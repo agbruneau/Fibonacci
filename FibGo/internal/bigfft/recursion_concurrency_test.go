@@ -398,3 +398,89 @@ func TestRunPointwiseChunkZeroPanicWaitsForWorker(t *testing.T) {
 		_, _ = p.Mul(&q)
 	})
 }
+
+// TestNormalizeInvTransformParallelAndFallback verifies that the parallel
+// in-place invTransform normalization matches sequential Shift(-k) across wide
+// spans, narrow worker clamps, and an exhausted semaphore (PERF-04, ANOM-10).
+func TestNormalizeInvTransformParallelAndFallback(t *testing.T) {
+	runCase := func(t *testing.T, k uint, n int, exhaustSem bool) {
+		t.Helper()
+		K := 1 << k
+		if K*(n+1) < reconstructionMinParallelWords {
+			t.Fatalf("setup must reach parallel gate: %d < %d", K*(n+1), reconstructionMinParallelWords)
+		}
+		if exhaustSem {
+			sem := getSemaphore()
+			filled := 0
+			for filling := true; filling; {
+				select {
+				case sem <- struct{}{}:
+					filled++
+				default:
+					filling = false
+				}
+			}
+			defer func() {
+				for i := 0; i < filled; i++ {
+					<-sem
+				}
+			}()
+		}
+
+		p := newFermatVec(K, n)
+		fillFermatVec(p, 55)
+		ref := cloneFermatVec(p)
+
+		u := make(fermat, n+1)
+		for i := range ref {
+			u.Shift(ref[i], -int(k))
+			copy(ref[i], u)
+		}
+
+		a := make([]nat, K)
+		normalizeInvTransform(a, p, k, n)
+
+		for i := range ref {
+			assertFermatEqual(t, fermat(a[i]), ref[i])
+		}
+	}
+
+	t.Run("parallel span", func(t *testing.T) {
+		runCase(t, 7, 511, false)
+	})
+	t.Run("narrow span clamps workers", func(t *testing.T) {
+		runCase(t, 2, 16383, false)
+	})
+	t.Run("semaphore exhausted falls back to caller", func(t *testing.T) {
+		runCase(t, 7, 511, true)
+	})
+}
+
+// TestNormalizeInvTransformPanicWaitsForWorker ensures panics in chunk 0 or a
+// worker goroutine during parallel invTransform wait for all workers and
+// release every semaphore token before re-panicking (ADR-0002, FFT-02, PERF-04).
+func TestNormalizeInvTransformPanicWaitsForWorker(t *testing.T) {
+	const (
+		k = uint(7)
+		n = 511
+	)
+	K := 1 << k
+
+	t.Run("chunk 0 panic waits for workers", func(t *testing.T) {
+		p := newFermatVec(K, n)
+		p[0] = make(fermat, 0) // panics inside divByPow2
+		a := make([]nat, K)
+		tokenReleasedBeforePanic(t, getSemaphore(), func() {
+			normalizeInvTransform(a, p, k, n)
+		})
+	})
+
+	t.Run("worker panic propagates and releases tokens", func(t *testing.T) {
+		p := newFermatVec(K, n)
+		p[K-1] = make(fermat, 0) // panics inside worker chunk
+		a := make([]nat, K)
+		tokenReleasedBeforePanic(t, getSemaphore(), func() {
+			normalizeInvTransform(a, p, k, n)
+		})
+	})
+}

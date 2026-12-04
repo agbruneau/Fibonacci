@@ -5,10 +5,13 @@ package bigfft
 import (
 	"container/list"
 	"context"
+	"encoding/binary"
+	"hash/maphash"
 	"log/slog"
 	"math/big"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -55,7 +58,7 @@ func DefaultTransformCacheConfig() TransformCacheConfig {
 
 // cacheEntry holds a cached FFT transform result.
 type cacheEntry struct {
-	key     uint64     // FNV-1a hash of input
+	key     uint64     // 64-bit maphash key of input
 	values  []fermat   // cached polValues.values (sub-slices of backing)
 	backing []big.Word // contiguous storage for values; never recycled on eviction (E1-R4)
 	k       uint       // FFT size parameter
@@ -148,11 +151,11 @@ func GetTransformCache() *TransformCache {
 	return globalTransformCache
 }
 
-// FNV-1a constants for 64-bit hash.
-const (
-	offset64 = 14695981039346656037
-	prime64  = 1099511628211
-)
+// cacheHashSeed is the process-wide maphash seed shared by computeCacheKey and
+// computePolyKey so flat nat inputs and split Poly coefficient slices always
+// produce bit-identical 64-bit keys while leveraging Go's hardware-accelerated
+// hash/maphash instead of byte-by-byte FNV-1a (PERF-04, ANOM-08).
+var cacheHashSeed = maphash.MakeSeed()
 
 // SetTransformCacheConfig updates the global cache configuration.
 // This should be called before any FFT operations for consistent behavior.
@@ -185,60 +188,44 @@ func SetTransformCacheConfig(config TransformCacheConfig) {
 	}
 }
 
-// cacheKeyBuilder accumulates an FNV-1a 64-bit hash. It is the single
-// implementation behind every cache-key computation in this file; both
-// computeCacheKey and computePolyKey use it to ensure bit-identical hashes
-// across input shapes (nat slice vs. polynomial coefficients).
+// cacheKeyBuilder accumulates a 64-bit hash/maphash digest. Both
+// computeCacheKey and computePolyKey route through it so streaming writes of
+// nat slices and Poly.A coefficient chunks produce bit-identical keys without
+// intermediate flattening or byte-at-a-time loops (PERF-04, ANOM-08).
 type cacheKeyBuilder struct {
-	h uint64
+	h maphash.Hash
 }
 
-// newCacheKeyBuilder returns a builder initialized with the FNV-1a offset.
-func newCacheKeyBuilder() cacheKeyBuilder {
-	return cacheKeyBuilder{h: offset64}
+// newCacheKeyBuilder initializes a stack-local maphash.Hash with the shared
+// process seed and mixes the (k, n) transform shape header into it.
+func newCacheKeyBuilder(k uint, n int) cacheKeyBuilder {
+	var b cacheKeyBuilder
+	b.h.SetSeed(cacheHashSeed)
+	var hdr [16]byte
+	binary.LittleEndian.PutUint64(hdr[0:8], uint64(k))
+	binary.LittleEndian.PutUint64(hdr[8:16], uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for hash key; n is a non-negative size
+	_, _ = b.h.Write(hdr[:])
+	return b
 }
 
-// writeUint64 mixes a uint64 into the hash, byte by byte in little-endian
-// order. This matches the historical fnvWriteUint64 byte-ordering exactly so
-// that previously persisted/expected keys remain valid.
-func (b *cacheKeyBuilder) writeUint64(x uint64) {
-	h := b.h
-	h ^= x & 0xff
-	h *= prime64
-	h ^= (x >> 8) & 0xff
-	h *= prime64
-	h ^= (x >> 16) & 0xff
-	h *= prime64
-	h ^= (x >> 24) & 0xff
-	h *= prime64
-	h ^= (x >> 32) & 0xff
-	h *= prime64
-	h ^= (x >> 40) & 0xff
-	h *= prime64
-	h ^= (x >> 48) & 0xff
-	h *= prime64
-	h ^= (x >> 56) & 0xff
-	h *= prime64
-	b.h = h
-}
-
-// writeNat mixes every word of a nat into the hash in slice order.
+// writeNat feeds the raw word bytes of data directly into the streaming
+// maphash.Hash with zero copies and zero heap allocations (PERF-04, ANOM-08).
 func (b *cacheKeyBuilder) writeNat(data nat) {
-	for _, word := range data {
-		b.writeUint64(uint64(word))
+	if len(data) == 0 {
+		return
 	}
+	const wordBytes = int(unsafe.Sizeof(big.Word(0)))
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(data))), len(data)*wordBytes)
+	_, _ = b.h.Write(raw)
 }
 
 // sum returns the accumulated 64-bit hash.
-func (b *cacheKeyBuilder) sum() uint64 { return b.h }
+func (b *cacheKeyBuilder) sum() uint64 { return b.h.Sum64() }
 
-// computeCacheKey generates a cache key from the input data using FNV-1a.
-// FNV-1a is much faster than SHA-256 and provides sufficient collision
-// resistance for cache key purposes.
+// computeCacheKey generates a 64-bit cache key from a flat nat slice using
+// hardware-accelerated hash/maphash (PERF-04, ANOM-08).
 func computeCacheKey(data nat, k uint, n int) uint64 {
-	b := newCacheKeyBuilder()
-	b.writeUint64(uint64(k))
-	b.writeUint64(uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for FNV hash; n is a non-negative size
+	b := newCacheKeyBuilder(k, n)
 	b.writeNat(data)
 	return b.sum()
 }
@@ -251,9 +238,7 @@ func computeCacheKey(data nat, k uint, n int) uint64 {
 // calling this, so small operands never pay the hash. A sampled (partial) key
 // was rejected: it would break the documented bit-identical-hash contract.
 func computePolyKey(p *Poly, k uint, n int) uint64 {
-	b := newCacheKeyBuilder()
-	b.writeUint64(uint64(k))
-	b.writeUint64(uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for FNV hash; n is a non-negative size
+	b := newCacheKeyBuilder(k, n)
 	for _, a := range p.A {
 		b.writeNat(a)
 	}

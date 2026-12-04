@@ -361,18 +361,11 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 		}
 	}
 
-	// Divide by K, and untwist q to recover p.
-	// Use allocator for temporary u
-	u, cleanup := alloc.allocFermatTemp(n)
-	defer cleanup()
-
-	// Use pooled allocation for a
+	// Divide by K = 2^k in place and populate Poly.A without allocating a
+	// temporary fermat u or copying each residue back; parallelize across
+	// chunks on getSemaphore() for large transforms (PERF-04, ANOM-10).
 	a := acquireNatSlice(K)
-	for i := 0; i < K; i++ {
-		u.Shift(p[i], -int(k)) // #nosec G115 -- k is an FFT level (< 64 by construction), so int(k) cannot overflow
-		copy(p[i], u)
-		a[i] = nat(p[i])
-	}
+	normalizeInvTransform(a, p, k, n)
 
 	return Poly{
 		K:             k,
@@ -381,6 +374,88 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 		pooledBacking: pbits,
 		pooledA:       true,
 	}, nil
+}
+
+// normalizeInvTransformRange divides p[lo:hi] by 2^k in place and records each
+// residue as a nat view in a[lo:hi]. Package-scoped so the sequential path does
+// not allocate a closure (PERF-04, ANOM-10).
+func normalizeInvTransformRange(a []nat, p []fermat, lo, hi int, k uint) {
+	for i := lo; i < hi; i++ {
+		p[i].divByPow2(k)
+		a[i] = nat(p[i])
+	}
+}
+
+// normalizeInvTransformWorker runs one inverse-transform normalization chunk on
+// a semaphore-bounded worker goroutine and forwards any panic to panicCh for
+// re-propagation on the calling goroutine (ADR-0002, PERF-04).
+func normalizeInvTransformWorker(a []nat, p []fermat, lo, hi int, k uint, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
+	defer wg.Done()
+	defer func() { <-sem }()
+	defer func() {
+		if r := recover(); r != nil {
+			select {
+			case panicCh <- r:
+			default:
+			}
+		}
+	}()
+	normalizeInvTransformRange(a, p, lo, hi, k)
+}
+
+// normalizeInvTransform divides every residue in p by 2^k in place and assigns
+// a[i] = nat(p[i]), parallelizing across chunks via non-blocking semaphore
+// acquisition once K*(n+1) reaches reconstructionMinParallelWords (PERF-04, ANOM-10).
+func normalizeInvTransform(a []nat, p []fermat, k uint, n int) {
+	K := len(p)
+	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
+		normalizeInvTransformRange(a, p, 0, K, k)
+		return
+	}
+
+	workers := runtime.NumCPU()
+	if workers > K {
+		workers = K
+	}
+	chunk := (K + workers - 1) / workers
+
+	sem := getSemaphore()
+	var wg sync.WaitGroup
+	panicCh := make(chan any, 1)
+
+	for lo := chunk; lo < K; lo += chunk {
+		hi := lo + chunk
+		if hi > K {
+			hi = K
+		}
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go normalizeInvTransformWorker(a, p, lo, hi, k, sem, &wg, panicCh)
+		default:
+			normalizeInvTransformRange(a, p, lo, hi, k)
+		}
+	}
+
+	hi := chunk
+	if hi > K {
+		hi = K
+	}
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		normalizeInvTransformRange(a, p, 0, hi, k)
+	}()
+
+	wg.Wait()
+	if rSync != nil {
+		panic(rSync)
+	}
+	select {
+	case r := <-panicCh:
+		panic(r)
+	default:
+	}
 }
 
 // NTransform evaluates p at θω^i for i = 0...K-1, where
@@ -608,9 +683,9 @@ func (v *PolValues) mul(q *PolValues, alloc tempAllocator) (PolValues, error) {
 	// The K coefficient products are independent (disjoint destinations);
 	// runPointwise spreads them across cores for large transforms. The
 	// scratch buffer needs 8*n words, consistent with the historical code.
+	// mulTo reduces directly into r.Values[i] without an extra copy (PERF-04, ANOM-10).
 	runPointwise(K, n, alloc, func(i int, buf fermat) {
-		z := buf.Mul(v.Values[i], q.Values[i])
-		copy(r.Values[i], z)
+		buf.mulTo(r.Values[i], v.Values[i], q.Values[i])
 	})
 
 	r.pooledBacking = bits
@@ -644,10 +719,10 @@ func (v *PolValues) sqr(alloc tempAllocator) (PolValues, error) {
 		r.Values[i] = bits[i*(n+1) : (i+1)*(n+1)]
 	}
 
-	// Same parallel dispatch as mul; Sqr is the specialized squaring.
+	// Same parallel dispatch as mul; sqrTo reduces directly into r.Values[i]
+	// without an extra copy (PERF-04, ANOM-10).
 	runPointwise(K, n, alloc, func(i int, buf fermat) {
-		z := buf.Sqr(v.Values[i])
-		copy(r.Values[i], z)
+		buf.sqrTo(r.Values[i], v.Values[i])
 	})
 
 	r.pooledBacking = bits

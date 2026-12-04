@@ -238,6 +238,15 @@ const reconstructionMinParallelWords = 1 << 16
 // recursive level, eliminating the dominant object-allocation source on the
 // sequential FFT path (PERF-02, ANOM-04).
 func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fermat) {
+	if lo == 0 && hi > 0 {
+		// At i == 0 the twiddle factor is theta^0 = 1, so copying dst2[0]
+		// directly skips ShiftHalf, Shift, and norm on every recursion node
+		// (PERF-04, ANOM-09).
+		copy(tmp, dst2[0])
+		dst2[0].Sub(dst1[0], tmp)
+		dst1[0].Add(dst1[0], tmp)
+		lo = 1
+	}
 	for i := lo; i < hi; i++ {
 		tmp.ShiftHalf(dst2[i], i*omega2shift, tmp2)
 		dst2[i].Sub(dst1[i], tmp)

@@ -248,6 +248,195 @@ func TestFermatSafeWrappersReturnError(t *testing.T) {
 	})
 }
 
+// TestShrVU verifies pure-Go shrVU both out-of-place and in-place against
+// big.Int.Rsh across all valid bit shifts [0, _W-1] (PERF-04, ANOM-09).
+func TestShrVU(t *testing.T) {
+	t.Parallel()
+	if got := shrVU(nil, nil, 3); got != 0 {
+		t.Fatalf("shrVU(nil, nil, 3) = %#x, want 0", got)
+	}
+
+	rng := rand.New(rand.NewSource(20261204))
+	for _, length := range []int{1, 2, 5, 17, 64} {
+		x := make([]Word, length)
+		for i := range x {
+			x[i] = Word(rng.Uint64())
+		}
+		xBig := new(big.Int).SetBits(append([]Word(nil), x...))
+
+		for _, s := range []uint{0, 1, 7, 15, uint(_W / 2), uint(_W - 1)} {
+			wantBig := new(big.Int).Rsh(xBig, s)
+			wantRem := Word(0)
+			if s > 0 {
+				wantRem = x[0] << (uint(_W) - s)
+			}
+
+			// Out-of-place
+			zOut := make([]Word, length)
+			cOut := shrVU(zOut, x, s)
+			if cOut != wantRem {
+				t.Fatalf("len=%d s=%d out-of-place carry=%#x, want %#x", length, s, cOut, wantRem)
+			}
+			if got := new(big.Int).SetBits(zOut); got.Cmp(wantBig) != 0 {
+				t.Fatalf("len=%d s=%d out-of-place value mismatch", length, s)
+			}
+
+			// In-place (z aliases x)
+			zIn := append([]Word(nil), x...)
+			cIn := shrVU(zIn, zIn, s)
+			if cIn != wantRem {
+				t.Fatalf("len=%d s=%d in-place carry=%#x, want %#x", length, s, cIn, wantRem)
+			}
+			if got := new(big.Int).SetBits(zIn); got.Cmp(wantBig) != 0 {
+				t.Fatalf("len=%d s=%d in-place value mismatch", length, s)
+			}
+		}
+	}
+}
+
+// TestFermatDivByPow2MatchesShift verifies that in-place divByPow2(k) agrees
+// bit-for-bit with Shift(x, -int(k)) across zero, one, -1 (top word 1),
+// all-ones, and pseudo-random residues for k = 0..16 (PERF-04, ANOM-10).
+func TestFermatDivByPow2MatchesShift(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(9911))
+
+	for _, n := range []int{1, 2, 4, 16, 35} {
+		inputs := []fermat{
+			make(fermat, n+1), // 0
+			func() fermat { f := make(fermat, n+1); f[0] = 1; return f }(),
+			func() fermat { f := make(fermat, n+1); f[n] = 1; return f }(), // 2^(n*_W) ≡ -1
+			func() fermat {
+				f := make(fermat, n+1)
+				for i := 0; i < n; i++ {
+					f[i] = ^big.Word(0)
+				}
+				return f
+			}(), // 2^(n*_W)-1 ≡ -2
+			func() fermat {
+				f := make(fermat, n+1)
+				for i := 0; i < n; i++ {
+					f[i] = big.Word(rng.Uint64())
+				}
+				return f
+			}(),
+		}
+
+		for idx, in := range inputs {
+			for k := uint(0); k <= 16; k++ {
+				want := make(fermat, n+1)
+				want.Shift(in, -int(k))
+
+				got := append(fermat(nil), in...)
+				got.divByPow2(k)
+
+				for j := range want {
+					if got[j] != want[j] {
+						t.Fatalf("n=%d case=%d k=%d word %d: got %#x, want %#x", n, idx, k, j, got[j], want[j])
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestFermatShiftFastPaths checks k == 0, multiples of 2*n*_W, word-aligned
+// shifts (kb == 0), and negation shifts against big.Int arithmetic modulo
+// 2^(n*_W)+1 (PERF-04, ANOM-09).
+func TestFermatShiftFastPaths(t *testing.T) {
+	t.Parallel()
+	const n = 5
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(n*_W))
+	mod.Add(mod, big.NewInt(1))
+
+	x := fermat{0x12345678, ^big.Word(0), 0, 0xCAFEBABE, 7, 0}
+	xBig := new(big.Int).SetBits(x)
+
+	shifts := []int{0, 2 * n * _W, -2 * n * _W, _W, 2 * _W, n * _W, n*_W + _W, -_W, 13, -13}
+	for _, k := range shifts {
+		got := make(fermat, n+1)
+		got.Shift(x, k)
+		gotBig := new(big.Int).SetBits(got)
+		gotBig.Mod(gotBig, mod)
+
+		eff := k % (2 * n * _W)
+		if eff < 0 {
+			eff += 2 * n * _W
+		}
+		wantBig := new(big.Int).Lsh(xBig, uint(eff))
+		wantBig.Mod(wantBig, mod)
+
+		if gotBig.Cmp(wantBig) != 0 {
+			t.Errorf("Shift(k=%d): got %s, want %s", k, gotBig, wantBig)
+		}
+	}
+}
+
+// TestBasicSqrCarryPropagation stresses single-pass diagonal carry propagation
+// in basicSqr on all-ones and alternating ^Word(0)/0 inputs (PERF-04, ANOM-09).
+func TestBasicSqrCarryPropagation(t *testing.T) {
+	t.Parallel()
+	patterns := []fermat{
+		{^big.Word(0), ^big.Word(0), ^big.Word(0), ^big.Word(0)},
+		{^big.Word(0), 0, ^big.Word(0), 0, ^big.Word(0)},
+		{0, ^big.Word(0), 0, ^big.Word(0), 0, ^big.Word(0)},
+		{^big.Word(0)},
+		{1, 0, 0, ^big.Word(0), ^big.Word(0), 0, ^big.Word(0)},
+	}
+	for idx, x := range patterns {
+		zMul := make(fermat, 2*len(x))
+		zSqr := make(fermat, 2*len(x))
+		basicMul(zMul, x, x)
+		basicSqr(zSqr, x)
+		for i := range zMul {
+			if zSqr[i] != zMul[i] {
+				t.Fatalf("pattern %d word %d: basicSqr=%#x, basicMul=%#x", idx, i, zSqr[i], zMul[i])
+			}
+		}
+	}
+}
+
+// TestFermatMulToSqrToDirect verifies that mulTo and sqrTo writing directly
+// into a disjoint dst match Mul/Sqr across small, threshold, large, short, and
+// 2^(n*_W) boundary operands (PERF-04, ANOM-10).
+func TestFermatMulToSqrToDirect(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(777))
+	for _, n := range []int{2, 15, 29, 30, 31, 45} {
+		// Standard random operands
+		x := make(fermat, n+1)
+		y := make(fermat, n+1)
+		for i := 0; i < n; i++ {
+			x[i] = big.Word(rng.Uint64())
+			y[i] = big.Word(rng.Uint64())
+		}
+
+		scratch1 := make(fermat, 8*n+1)
+		scratch2 := make(fermat, 8*n+1)
+		dst := make(fermat, n+1)
+
+		wantMul := scratch1.Mul(x, y)
+		gotMul := scratch2.mulTo(dst, x, y)
+		assertFermatEqual(t, gotMul, wantMul)
+		assertFermatEqual(t, dst, wantMul)
+
+		wantSqr := scratch1.Sqr(x)
+		gotSqr := scratch2.sqrTo(dst, x)
+		assertFermatEqual(t, gotSqr, wantSqr)
+		assertFermatEqual(t, dst, wantSqr)
+
+		// Boundary x = y = 2^(n*_W) where raw product has top word src[2*n] == 1
+		neg1 := make(fermat, n+1)
+		neg1[n] = 1
+		wantNeg1 := scratch1.Mul(neg1, neg1)
+		gotNeg1 := scratch2.mulTo(dst, neg1, neg1)
+		assertFermatEqual(t, gotNeg1, wantNeg1)
+		if gotNeg1[0] != 1 || gotNeg1[n] != 0 {
+			t.Fatalf("n=%d: (-1)*(-1) mod (2^n+1) = %v, want 1", n, gotNeg1)
+		}
+	}
+}
+
 // BenchmarkFermatSqrVsMul benchmarks fermat.Sqr vs fermat.Mul at sizes
 // below and above smallMulThreshold.
 func BenchmarkFermatSqrVsMul(b *testing.B) {
