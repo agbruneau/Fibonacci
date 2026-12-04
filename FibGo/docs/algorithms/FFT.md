@@ -1,13 +1,13 @@
 # FFT Multiplication for Large Integers
 
-> **Complexity**: the method is Schönhage–Strassen's Fermat-ring FFT, whose bound is O(n log n log log n) when the pointwise products recurse [[1]](../REFERENCES.md#ref-1). `internal/bigfft` does not recurse: it runs **one** transform level, hands the pointwise products to `math/big` (Karatsuba) and caps the transform length at 2^16, so its own asymptotic class is Θ(n^log2 3), with a smaller constant than `math/big` alone — see [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
-> **Used by**: `"fft"` at every size; `"fast"` only from `n = 1 440 422` up and `"matrix"` only from `n = 1 768 788` up, with the default threshold — see [FFT Routing](#fft-routing), which is the canonical description of the switch.
+> **Complexity**: Schönhage–Strassen Fermat-ring FFT [[1]](../REFERENCES.md#ref-1). Since `v5.1.0` (`PERF-13`), `fermat.Mul` and `fermat.Sqr` recurse into a negacyclic FFT above `1,800` words (`getFermatRecursiveFFTThreshold()`) with `k'` growing past `16`, achieving the true **$O(n \log n \log \log n)$** asymptotic bound — see [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
+> **Used by**: `"fft"` at every size; `"fast"` from `n = 633 790` up and `"matrix"` from `n = 841 183` up at the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`, `bench-fft-threshold-2026-12.txt`) — see [FFT Routing](#fft-routing), which is the canonical description of the switch.
 
 ## Introduction
 
-FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the fully recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). The single-level variant this repository runs does not reach the last bound: asymptotically it keeps Karatsuba's exponent and lowers the constant. Why, and by how much, is in [Complexity Analysis](#complexity-analysis). In this project the nominal switch sits at `DefaultFFTThreshold = 500_000` bits — but that is a **configured default, not a measured crossover**: `internal/fibonacci/constants.go` states "This default is conservative, not an estimate of the crossover", the real crossover being host-dependent and measured only by `(*MicroBenchmark).findFFTCrossover` in `internal/calibration`.
+FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). Prior to `v5.1.0`, `internal/bigfft` ran a single FFT level over Karatsuba (`Θ(n^log2 3)`); since `PERF-13`, `fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,800 words, restoring true O(n log n log log n) scaling ([Complexity Analysis](#complexity-analysis)). In `v5.1.0`, `DefaultFFTThreshold` was tuned from `500_000` to **`220_000` bits** via an idle ABBA sweep ([`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt), `PERF-14`), and `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) is aligned to `220_000` bits on 64-bit targets (`110_000` bits on 32-bit).
 
-And 500 000 bits is not the number to hold in your head when asking "will *my* run use the FFT?". The threshold is compared against an intermediate operand, not against `F(n)`, and each calculator compares it somewhere else — the whole mechanism is laid out in [FFT Routing](#fft-routing) below.
+Even at 220,000 bits, that figure is compared against an intermediate operand, not against `F(n)`, and each calculator compares it at a different site — the full mechanism is laid out in [FFT Routing](#fft-routing) below.
 
 ## Mathematical Principle
 
@@ -77,27 +77,24 @@ propagate carries — takes this concrete form in `internal/bigfft` (`fftSize`,
    2^n'+1 (2^n' = 2^(K·l/4)). An integer power of 2 is a shift; the half power uses
    √2 ≡ 2^(3n'/4) − 2^(n'/4) (`fermat.ShiftHalf`), so every butterfly is shifts, an add and
    a subtract — no multiplication — radix-2 as in [[4]](../REFERENCES.md#ref-4).
-4. **Pointwise products.** K products mod 2^n'+1, each a full n'×n' product by
-   `math/big` (or `basicMul` under 30 words) followed by a linear-time fold
-   (`fermat.Mul`/`Sqr`, `fermat.go`). **This is where Schönhage–Strassen recurses and this
-   code does not.**
-5. **Inverse transform and recombination**, with carries, back into a `big.Int`.
+4. **Pointwise products.** K products mod 2^n'+1 (`fermat.Mul`/`Sqr`, `fermat.go`):
+   - Under `smallMulThreshold` (30 words): schoolbook `basicMul` / single-pass `basicSqr` (`PERF-04`).
+   - Between 30 and `getFermatRecursiveFFTThreshold()` (`1,800` words by default): `math/big` Karatsuba followed by linear-time `reduceTo`.
+   - **Above `1,800` words (`PERF-13`)**: recursive **negacyclic FFT** (`fermatNegacyclicMulTo`/`SqrTo` via `ntransformWithBump`/`invNTransformWithBump`) when `K' = 2^k' >= 4` divides `n'` (with `negacyclicTargetK` scaling past `k = 16`), or uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`) for arbitrary `n'`, strictly decreasing `subN < n'` until termination.
+5. **Inverse transform and recombination**, with parallel in-place `divByPow2` normalization (`normalizeInvTransform`, `PERF-04`) and carry propagation back into a `big.Int`.
 
-Squaring transforms one operand instead of two (2 transforms instead of 3). The FFT step
-of the `"fast"` and `"fft"` calculators goes further: it transforms F(k) and F(k+1) once and
-derives all three products of a doubling step from them — 2 forward and 3 inverse
-transforms instead of 7 (`executeDoublingStepFFT`, `internal/fibonacci/fft.go`).
-
-GMP's FFT [[11]](../REFERENCES.md#ref-11) differs at step 1: it computes products *mod
-2^N+1* through a negacyclic convolution, which is what lets a pointwise product mod
-2^N'+1 recurse into the same routine. `internal/bigfft` has a negacyclic transform
-(`NTransform`), but its only callers are tests.
+Squaring transforms one operand instead of two (2 transforms instead of 3). On the
+`"fast"` and `"fft"` calculators under Takahashi's 2-squaring recurrence (`PERF-09`),
+each interior doubling step performs **4 transforms** (`executeTakahashiStepFFT`: 2
+forward + 2 pointwise squares + 2 inverse, down from 5 transforms in the old 3-product
+loop), and the final bit `i == 0` performs **3 transforms** (`executeTakahashiFinalStepFFT`:
+2 forward + 1 pointwise product + 1 inverse) for both even and odd `n`.
 
 ## Implementation in FibCalc
 
 The FFT multiplication is implemented in the `internal/bigfft` package using a **Fermat FFT** operating in the ring Z/(2^n' + 1), where the roots of unity are powers of √2 and multiplying by them becomes shifts and adds (steps 2–3 above). The package is derived from `remyoudompheng/bigfft` [[12]](../REFERENCES.md#ref-12).
 
-For the implementation itself (public API, Fermat arithmetic, memory management, transform cache), see [BIGFFT.md](BIGFFT.md).
+For the implementation itself (public API, Fermat arithmetic, recursive negacyclic FFT, memory management, transform cache, fast decimal/scientific formatting), see [BIGFFT.md](BIGFFT.md).
 
 ## FFT Routing
 
@@ -109,41 +106,41 @@ The short version: there is **no single FFT switch**. `FFTThreshold` is compared
 
 | Path | Decision site | Predicate | What runs above it | Reads the transform cache? |
 |---|---|---|---|---|
-| `"fast"` (`FastDoublingCalculator`, the default algorithm) | `AdaptiveStrategy.ExecuteStep`, `internal/fibonacci/strategy.go:101` | `opts.FFTThreshold > 0 && state.FK1.BitLen() > opts.FFTThreshold` — a **single** operand, the larger of the two | `executeDoublingStepFFT` (`internal/fibonacci/fft.go:99`): `PolyFromInt` + `TransformWithBump`, three pointwise products, **no further threshold test** | **no** |
-| `"fast"`, below that gate | `executeDoublingStepMultiplications` → `smartMultiply` / `smartSquare` (`fft.go:49`, `fft.go:72`) | `bx > t && by > t` (both operands); `smartSquare` gates on `bx > t` alone | nothing — unreachable here, see below | n/a |
-| `"fft"` (`FFTBasedCalculator`) | `FFTOnlyStrategy.ExecuteStep`, `strategy.go:156` | none | `executeDoublingStepFFT` on every step at every size; `FFTThreshold` is **not read** on this path | **no** |
-| `"matrix"` (`MatrixCalculator`) | `multiplicationTask.execute` / `squaringTask.execute`, `internal/fibonacci/common.go:150` and `:167` | `smartMultiply`: `bx > t && by > t`; `smartSquare`: `bx > t` | `bigfft.MulTo` / `bigfft.SqrTo` | **yes** — the only calculator that does (`internal/calibration/microbench.go` also reaches it, outside the calculators) |
+| `"fast"` (`FastDoublingCalculator`, the default algorithm) | `AdaptiveStrategy.executeTakahashiStep` / `executeTakahashiFinalStep`, `internal/fibonacci/strategy.go` | `opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold` — a **single** operand `a = F(k)` (the fallback 3-product `ExecuteStep`/`ExecuteFinalStep` tests `state.FK1.BitLen()`) | `executeTakahashiStepFFT` (4 transforms) / `executeTakahashiFinalStepFFT` (3 transforms) in `internal/fibonacci/fft.go`: `PolyFromInt` + `TransformWithBump`, **no further threshold test** | **no** |
+| `"fast"`, below that gate | `executeTakahashiStepMultiplications` / `executeTakahashiFinalStepMultiplications` → `smartSquare` / `smartMultiply` | `bx > t` / `bx > t && by > t` | nothing — unreachable on interior steps (`c < a <= t`) | n/a |
+| `"fft"` (`FFTBasedCalculator`) | `FFTOnlyStrategy.executeTakahashiStep` / `executeTakahashiFinalStep`, `strategy.go` | none | `executeTakahashiStepFFT` / `executeTakahashiFinalStepFFT` on every step past the `uint64` prefix; `FFTThreshold` is **not read** on this path | **no** |
+| `"matrix"` (`MatrixCalculator`) | `executeMatrixFFTProducts` / `squareThreeMatrixElementsFFT` (`matrix_ops.go`) and `multiplicationTask` / `squaringTask` (`common.go`) | `bx > t && by > t` (products); `bx > t` (squares) | `localFFTCache` + `TransformCachedWithBump` (bulk ops, `PERF-10`) or `bigfft.MulTo` / `bigfft.SqrTo` | **yes** — local intra-op sharing + global `TransformCache` (`internal/calibration/microbench.go` also reaches global cache) |
 | `-tags gmp` (`GMPCalculator`) | — | — | libgmp picks its own algorithm; the `Options` thresholds are ignored ([GMP.md](GMP.md)) | n/a |
 
 Two consequences follow immediately, and both contradict the "2-tier multiplication" story the name `smartMultiply` suggests:
 
-1. **Tier 1 of `smartMultiply` is dead code on `"fast"`.** Reaching `smartMultiply` means the gate at `strategy.go:101` was false, so `FK1.BitLen() <= t`; the sequence is non-decreasing, so `FK.BitLen() <= FK1.BitLen() <= t`. `bx > t && by > t` cannot hold. The full argument, with the branch diagram, is in [FAST_DOUBLING.md § Where this actually fires — and where it cannot](FAST_DOUBLING.md#where-this-actually-fires--and-where-it-cannot).
-2. **The FFT step on `"fast"` never consults the transform cache.** `executeDoublingStepFFT` transforms through `TransformWithBump`, while the cache is read only by `bigfft.Mul`/`MulTo`/`Sqr`/`SqrTo` (`internal/fibonacci/options.go:97-108`, `configureFFTCache`). Tuning `FFTCacheMaxEntries` on a `"fast"` run changes nothing. See [BIGFFT.md § FFT Transform Caching](BIGFFT.md#fft-transform-caching).
+1. **Tier 1 of `smartSquare` is dead code on `"fast"` interior steps.** Reaching `executeTakahashiStepMultiplications` means `state.FK.BitLen() <= t`, and `c = F(k-1) <= F(k) = a`, so both operands are at or below `t` (`smartMultiply` on `2*a + c` at the final odd bit can exceed `t` by at most 2 bits only in the rare boundary where `a` sits within 2 bits of `t`). See [FAST_DOUBLING.md § Where this actually fires — and where it cannot](FAST_DOUBLING.md#where-this-actually-fires--and-where-it-cannot).
+2. **The FFT step on `"fast"` never consults the transform cache.** `executeTakahashiStepFFT` transforms through `TransformWithBump`, while the global cache is read only by `TransformCachedWithBump` / `bigfft.Mul`/`MulTo`/`Sqr`/`SqrTo` (`internal/fibonacci/options.go:configureFFTCache`). Tuning `FFTCacheMaxEntries` on a `"fast"` run changes nothing. See [BIGFFT.md § FFT Transform Caching](BIGFFT.md#fft-transform-caching).
 
 ### Routing diagram
 
 ```mermaid
 flowchart TD
-    Opts["opts.FFTThreshold = t<br/>normalizeOptions rewrites 0 to 500 000"]
+    Opts["opts.FFTThreshold = t<br/>normalizeOptions rewrites 0 to 220 000"]
 
     subgraph FAST["algo fast — FastDoublingCalculator"]
-        FA["AdaptiveStrategy.ExecuteStep<br/>strategy.go:99"] --> FG{"FK1.BitLen() &gt; t ?"}
-        FG -- yes --> FFFT["executeDoublingStepFFT<br/>fft.go:99<br/>no threshold re-check<br/>no transform cache"]
-        FG -- no --> FSTD["executeDoublingStepMultiplications<br/>smartMultiply / smartSquare"]
-        FSTD --> FT2["Tier 2: math/big Karatsuba<br/>Tier 1 unreachable here"]
+        FA["AdaptiveStrategy.executeTakahashiStep<br/>strategy.go"] --> FG{"FK.BitLen() &gt; t ?"}
+        FG -- yes --> FFFT["executeTakahashiStepFFT / FinalStepFFT<br/>fft.go (4 / 3 transforms)<br/>no threshold re-check, no transform cache"]
+        FG -- no --> FSTD["executeTakahashiStepMultiplications<br/>smartSquare / smartMultiply"]
+        FSTD --> FT2["Tier 2: math/big Karatsuba"]
     end
 
     subgraph FFTC["algo fft — FFTBasedCalculator"]
-        XA["FFTOnlyStrategy.ExecuteStep<br/>strategy.go:156"] --> XFFT["executeDoublingStepFFT<br/>unconditional, t ignored"]
+        XA["FFTOnlyStrategy.executeTakahashiStep<br/>strategy.go"] --> XFFT["executeTakahashiStepFFT / FinalStepFFT<br/>unconditional, t ignored"]
     end
 
     subgraph MAT["algo matrix — MatrixCalculator"]
-        MA["ExecuteMatrixLoop, iteration i<br/>matrix_framework.go:63<br/>p = Q^(2^i), res = Q^(e mod 2^i), e = n-1"]
-        MA --> MSQ["squareSymmetricMatrix<br/>matrix_ops.go:205<br/>every iteration but the last"]
-        MA --> MMU["multiplyMatrices<br/>only when bit i of e is set"]
-        MSQ --> MGS{"first gate to open:<br/>smartSquare on a = F(2^i+1)<br/>one operand, bx &gt; t ?"}
-        MMU --> MGM{"first gate to open:<br/>smartMultiply P2 = res.a x p.a<br/>both operands, so decided by<br/>the smaller: res.a = F(r+1)"}
-        MGS -- yes --> MT1["Tier 1: bigfft.SqrTo / MulTo"]
+        MA["ExecuteMatrixLoop, iteration i<br/>matrix_framework.go<br/>p = Q^(2^i), res = Q^(e mod 2^i), e = n-1"]
+        MA --> MSQ["squareSymmetricMatrix (3 sqrs on Q^k)<br/>matrix_ops.go"]
+        MA --> MMU["multiplyMatrices (6 Strassen on Q^r)<br/>matrix_ops.go"]
+        MSQ --> MGS{"first gate to open:<br/>a = F(2^i+1), bx &gt; t ?"}
+        MMU --> MGM{"first gate to open:<br/>P2 = res.a x p.a, both &gt; t ?"}
+        MGS -- yes --> MT1["Tier 1: localFFTCache + TransformCachedWithBump / bigfft"]
         MGM -- yes --> MT1
         MGS -- no --> MT2["Tier 2: math/big Karatsuba"]
         MGM -- no --> MT2
@@ -151,8 +148,8 @@ flowchart TD
 
     Opts --> FA
     Opts --> MA
-    MT1 --> IG{"second gate, inside bigfft:<br/>both operands &gt; 1800 words<br/>= 115 200 bits"}
-    IG -- yes --> CORE["fftmulTo — reads the transform cache"]
+    MT1 --> IG{"second gate, inside bigfft:<br/>both operands &gt; 1800 words<br/>= 115 200 bits (64-bit) / 57 600 (32-bit)"}
+    IG -- yes --> CORE["fftmulTo / localFFTCache — reads TransformCache"]
     IG -- no --> MB["math/big fallback"]
 ```
 
@@ -160,58 +157,49 @@ The `-tags gmp` calculator has no box in this diagram because it has no branch: 
 
 ### The two gates are in series, not the same gate
 
-`fibonacci.Options.FFTThreshold` counts **bits**; `bigfft`'s own `fftThreshold` counts **words** and defaults to `defaultFFTThresholdWords = 1800` (`internal/bigfft/fft.go:48`), i.e. 115 200 bits on a 64-bit host. Passing the first gate does not exempt an operand from the second: `bigfft.MulTo` re-tests `xwords > t && ywords > t` (`internal/bigfft/fft.go:101`) and silently falls back to `math/big` below it.
+`fibonacci.Options.FFTThreshold` counts **bits**; `bigfft`'s own `fftThreshold` counts **words** and defaults to `defaultFFTThresholdWords = 1800` (`internal/bigfft/fft.go`), i.e. 115,200 bits on a 64-bit host (57,600 bits on 32-bit). Passing the first gate does not exempt an operand from the second: `bigfft.MulTo` re-tests `xwords > t && ywords > t` and silently falls back to `math/big` below it.
 
-In practice the second gate never bites on the `"matrix"` path for any value the heuristic can produce, since the smallest of those is 250 000 bits — more than twice 115 200; an explicit `--fft-threshold` below 115 200 would be a different story, the bit gate opening while the word gate stays shut. It also matters for `"fft"`: `FFTOnlyStrategy.Multiply`/`Square` route through `bigfft.MulTo`/`SqrTo` and therefore honour the word gate, while `FFTOnlyStrategy.ExecuteStep` calls `executeDoublingStepFFT`, which bypasses it entirely. That asymmetry is why "`"fft"` forces FFT at every size" is true of the doubling step and false of the `Multiplier` methods.
+In practice the second gate never bites on the `"matrix"` path for the calibrated heuristic values (`220,000` bits on 64-bit, `110,000` bits on 32-bit — both nearly 2× the `1,800`-word floor); an explicit `--fft-threshold` below 115,200 bits on 64-bit would open the bit gate while the word gate stays shut. It also matters for `"fft"`: `FFTOnlyStrategy.Multiply`/`Square` route through `bigfft.MulTo`/`SqrTo` and therefore honour the word gate, while `FFTOnlyStrategy.executeTakahashiStep` calls `executeTakahashiStepFFT`, which bypasses it entirely.
 
 ### Which values of n reach the FFT
 
 Three production paths, three different answers, and none of them is a threshold on
-`bitlen(F(n))`. Two are trivial: `FFTOnlyStrategy.ExecuteStep` never reads
-`FFTThreshold`, so `"fft"` takes `executeDoublingStepFFT` at every step for every
-`n ≥ 1`; and `-tags gmp` has no threshold at all ([GMP.md](GMP.md)). The two paths
-that answer with a number — `"fast"` and `"matrix"` — are below, and **they do not
-answer the same number**: 1 440 422 and 1 768 788 respectively, at the default
-threshold.
+`bitlen(F(n))`. Two are trivial: `FFTOnlyStrategy` never reads `FFTThreshold`, so
+`"fft"` takes `executeTakahashiStepFFT` on every step past the `uint64` prefix; and
+`-tags gmp` has no threshold at all ([GMP.md](GMP.md)). The two paths that answer
+with a number — `"fast"` and `"matrix"` — are below, and at the calibrated
+`DefaultFFTThreshold = 220_000` bits (`PERF-14`) they cross at **633,790** and
+**841,183** respectively.
 
 #### The `"fast"` path
 
-On the `"fast"` calculator the gate reads `FK1`, the running `F(k+1)` — **not** `F(n)`. At the entry of the last doubling step, `k = ⌊n/2⌋`, so the largest value the gate ever sees is `bitlen(F(⌊n/2⌋ + 1)) ≈ 0.694 · n/2`. The FFT therefore fires only from
+On the `"fast"` calculator (Takahashi), the gate reads `state.FK`, the running `F(k)` — **not** `F(n)`. At the entry of the final step (`i == 0`), `k = ⌊n/2⌋`, so the largest value the gate ever sees is `bitlen(F(⌊n/2⌋)) ≈ 0.69424 · n/2`. The FFT therefore fires only from
 
 ```
-n  >  2 · t / log2(phi)  ≈  2.881 · t
+n  ≥  2 · M(t)  ≈  2.881 · t
 ```
 
-upward — that is, only once `F(n)` is roughly **twice** the threshold. Solved exactly, per threshold value the heuristic can produce:
+upward — once `F(n)` is roughly **twice** the threshold. Solved exactly for the current 32-bit and 64-bit defaults (and the pre-`v5.1.0` `500,000`-bit default for reference):
 
 | `FFTThreshold` (and where it comes from) | Smallest `n` with at least one FFT step | `bitlen(F(n))` there |
 |---|---|---|
-| 250 000 — non-64-bit word size | 720 212 | 500 001 |
-| 460 000 — 64-bit + AVX-512 | 1 325 188 | 920 000 |
-| 480 000 — 64-bit + AVX2 | 1 382 806 | 960 001 |
-| 500 000 — 64-bit, no AVX2/AVX-512, and the static default | 1 440 422 | 1 000 001 |
+| **110 000** — 32-bit heuristic (`estimateFFTThresholdForHeuristic`, `PERF-14`) | **316 896** | 220 002 |
+| **220 000** — 64-bit default & heuristic (`DefaultFFTThreshold`, `PERF-14`) | **633 790** | 440 003 |
+| 500 000 — historical pre-`v5.1.0` default | 1 440 424 *(1 440 422 on legacy `FK1`)* | 1 000 002 |
 
-And, at the default 500 000, how many of the loop's steps take the FFT branch:
+And, at the current **`220,000`-bit** default, how many of the loop's steps take the FFT branch:
 
-| `n` | doubling steps (`bits.Len64(n)`) | of which routed to `executeDoublingStepFFT` |
+| `n` | doubling steps (`bits.Len64(n)`) | of which routed to `executeTakahashi*StepFFT` |
 |---|---|---|
 | 400 000 | 19 | 0 |
-| 1 000 000 | 20 | 0 |
-| 1 500 000 | 21 | 1 |
-| 10 000 000 | 24 | 3 |
-| 100 000 000 | 27 | 7 |
+| 600 000 | 20 | 0 |
+| 700 000 | 20 | 1 |
+| 1 000 000 | 20 | **1** |
+| 1 500 000 | 21 | 2 |
+| 10 000 000 | 24 | 4 |
+| 100 000 000 | 27 | 8 |
 
-So: **`-n 400000` does not use the FFT on the `"fast"` calculator, at any SIMD level.** Neither does `-n 1000000` on a 64-bit host. Even at `-n 10000000` only the last 3 of 24 steps take the FFT branch — though operands roughly double at every step, so those 3 carry by far the largest multiplications. How the runtime actually splits between the two branches is not measured by any artifact in this repo; the step counts above are structural, not timings.
-
-These figures are arithmetic on Fibonacci bit lengths plus the gate read at `strategy.go:101`; they are not benchmark results and no measurement artifact is claimed for them. To re-derive them, iterate `k = n >> (i+1)` for `i` from `bits.Len64(n)-1` down to `0` — that is exactly the state the loop holds at the entry of step `i` (`internal/fibonacci/doubling_framework.go:162`) — and count how often `bitlen(F(k+1)) > t`:
-
-```go
-// F returns F(k), F(k+1); any correct implementation will do.
-for i := bits.Len64(n) - 1; i >= 0; i-- {
-    _, fk1 := F(n >> uint(i+1))
-    if fk1.BitLen() > t { /* this step routes to executeDoublingStepFFT */ }
-}
-```
+Thus at `v5.1.0` (`DefaultFFTThreshold = 220_000`), **`-n 1000000` now takes 1 FFT step** (at `F(500,000)` = `347,121` bits), which drove the **−40.81 %** speedup on `FastDoubling/1M` in [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt). `-n 400000` and `-n 600000` still remain purely in `math/big`. To re-derive these counts, iterate `k = n >> (i+1)` for `i` from `bits.Len64(n)-1` down to `0` and count how often `bitlen(F(k)) > t`.
 
 #### The `"matrix"` path
 
@@ -285,74 +273,27 @@ changes how many products fire, not whether any does.
 
 | `FFTThreshold` | `M(t)` | `J(t)` | Smallest `n` with ≥ 1 FFT product | First product to fire | Smallest `n` at which the squaring branch alone fires |
 |---|---|---|---|---|---|
-| 250 000 | 360 107 | 19 | **884 395** | `P2`, iteration 19 | 1 048 577 |
-| 460 000 | 662 595 | 20 | **1 711 171** | `P2`, iteration 20 | 2 097 153 |
-| 480 000 | 691 404 | 20 | **1 739 980** | `P2`, iteration 20 | 2 097 153 |
-| 500 000 | 720 212 | 20 | **1 768 788** | `P2`, iteration 20 | 2 097 153 |
+| **110 000** (32-bit heuristic, `PERF-14`) | 158 448 | 18 | **420 592** | `P2`, iteration 18 | 524 289 |
+| **220 000** (64-bit default & heuristic, `PERF-14`) | 316 895 | 19 | **841 183** | `P2`, iteration 19 | 1 048 577 |
+| 500 000 (historical pre-`v5.1.0` default) | 720 212 | 20 | 1 768 788 | `P2`, iteration 20 | 2 097 153 |
 
-And, at the default 500 000, how much of the work takes the FFT tier:
-
-| `n` | loop iterations (`bits.Len64(n-1)`) | iterations with ≥ 1 FFT product | FFT products / all entry products |
-|---|---|---|---|
-| 400 000 | 19 | 0 | 0 / 166 |
-| 1 000 000 | 20 | 0 | 0 / 167 |
-| 1 500 000 | 21 | 0 | 0 / 186 |
-| 10 000 000 | 24 | 4 | 18 / 200 |
-| 100 000 000 | 27 | 7 | 54 / 245 |
-
-The denominator is specific to the `n` on its row, not a function of `n` alone in the
-way the `"fast"` step count is: each set bit of `n - 1` adds a 7- or 8-product matrix
-multiply on top of that iteration's 4-product squaring, so it tracks
-`popcount(n - 1)` as much as size. As on `"fast"`, the FFT products are the last and
-by far the largest ones; no artifact in this repo measures how the runtime splits
-between the tiers.
-
-These figures are arithmetic on Fibonacci bit lengths plus the guards at
-`fft.go:49` / `fft.go:72` as reached from `matrix_ops.go`; they are not benchmark
-results and no measurement artifact is claimed for them. They were cross-checked
-against an exact `math/big` replay of `ExecuteMatrixLoop` / `multiplyMatrices` /
-`squareSymmetricMatrix` — a replay that reproduces F(10) and F(100) correctly — at
-seventeen values of `n`, spanning both sides of every boundary in the first table and
-every row of the second below 10 000 000. The 10 000 000 and 100 000 000 rows come
-from the bit-length model alone, which agreed with the replay at every `n` where the
-replay was cheap enough to run. To re-derive them, walk the loop and count what each
-guard sees:
-
-```go
-// bl(k) = bitlen(F(k)) = floor(k*log2(phi) - log2(sqrt 5)) + 1 for k >= 2.
-e := n - 1
-nb := bits.Len64(e)
-for i := 0; i < nb; i++ {
-    m := uint64(1) << uint(i) // p = Q^m
-    r := e & (m - 1)          // res = Q^r
-    if (e>>uint(i))&1 == 1 {
-        // res x p: P2 (Strassen) / ae (classic) = res.a * p.a is the first to open
-        if bl(r+1) > t && bl(m+1) > t { /* this product routes to bigfft.MulTo */ }
-    }
-    if i < nb-1 {
-        // square p: smartSquare on a = F(2^i+1) is the first to open
-        if bl(m+1) > t { /* this product routes to bigfft.SqrTo */ }
-    }
-}
-```
+Note: since `PERF-10`, `multiplyMatrixStrassen` skips `P1 = S2 * S6` whenever `S2 == 0` (all Fibonacci `Q^r`), `squareSymmetricMatrix` uses 3 squarings (`b*(a+d) = a^2 - d^2`) when `a - d == b`, and bulk FFT operations share forward transforms locally via `localFFTCache` + `TransformCachedWithBump`. At `220,000` bits, `MatrixExp/1M` drops **−14.93 %** and `MatrixExp/10M` drops **−18.42 %** compared to `500,000` bits ([`bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)).
 
 #### Reading these numbers under `-algo all`
 
 The CLI default is `-algo all` (`DefaultAlgo = "all"`,
-`internal/config/config.go:29`), and `GetCalculatorsToRun` then runs **every**
-registered calculator (`internal/orchestration/calculator_selection.go:17-27`). A
-single default invocation therefore exercises all three answers at once, and no one
-number covers it:
+`internal/config/config.go`), and `GetCalculatorsToRun` runs **every**
+registered calculator (`internal/orchestration/calculator_selection.go`). At the
+calibrated `DefaultFFTThreshold = 220_000` bits:
 
-| `n`, default threshold | `"fast"` | `"matrix"` | `"fft"` |
+| `n`, default threshold (`220 000` bits) | `"fast"` | `"matrix"` | `"fft"` |
 |---|---|---|---|
-| 400 000 | no FFT | no FFT | FFT at every step |
-| 1 440 422 | first FFT step | no FFT | FFT at every step |
-| 1 768 788 | FFT | first FFT product | FFT at every step |
+| 400 000 | no FFT | no FFT | FFT at every big-int step |
+| 633 790 | **first FFT step** | no FFT | FFT at every big-int step |
+| 841 183 | FFT | **first FFT product** | FFT at every big-int step |
+| 1 000 000 | 1 FFT step (`347K` bits) | FFT active | FFT at every big-int step |
 
-So a default `-n 400000` run does execute FFT code — inside the `"fft"` calculator,
-never inside `"fast"` or `"matrix"`. Pass `-algo fast` or `-algo matrix` to isolate
-the path a table above describes.
+Pass `-algo fast` or `-algo matrix` to isolate the path a table above describes.
 
 ### Configuration
 
@@ -360,76 +301,39 @@ The FFT threshold is configured via the `fibonacci.Options` struct:
 
 ```go
 opts := fibonacci.Options{
-    FFTThreshold: 500_000,  // Default: 500,000 bits
+    FFTThreshold: 220_000,  // Default: 220,000 bits (calibrated PERF-14)
 }
 ```
 
 Setting `FFTThreshold` to 0 does **not** disable FFT: `normalizeOptions()` rewrites a
-zero threshold to `DefaultFFTThreshold` (500,000) on every calculation path. To keep
-FFT off, set the threshold above the largest operand you expect — and note that this
-works on `"fast"` and `"matrix"` only: the `"fft"` calculator never reads the field, so
-no value of it will keep that calculator off the FFT path.
+zero threshold to `DefaultFFTThreshold` (`220_000`) on every calculation path. Pass
+`-1` (`config.ThresholdDisabled`) to disable FFT on `"fast"` and `"matrix"`; `"fft"`
+never reads the field.
 
 ### Where the threshold value comes from
 
-Two mechanisms produce a value for `FFTThreshold`, and only one of them measures anything.
+Two mechanisms produce a value for `FFTThreshold`:
 
-**1. Static hardware heuristic** — `EstimateOptimalFFTThreshold`
+**1. Calibrated hardware heuristic** — `EstimateOptimalFFTThreshold`
 (`internal/config/thresholds.go`) is applied by `ApplyAdaptiveThresholds` to a
-CLI threshold still left at 0. It reads exactly two inputs: word size and the
-detected SIMD level. Nothing else — not L3 size, not clock, not core count:
+CLI threshold left at 0. Since `v5.1.0` (`PERF-14`,
+[`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)),
+it aligns directly with `DefaultFFTThreshold` and scales by machine word size:
 
 | Condition | Threshold returned |
 |-----------|--------------------|
-| word size != 64 (32-bit) | 250,000 bits |
-| 64-bit, AVX-512 | 460,000 bits |
-| 64-bit, AVX2 | 480,000 bits |
-| 64-bit, otherwise | 500,000 bits |
+| word size != 64 (32-bit) | **110,000 bits** (proportional to `bigfft`'s half-sized 32-bit word floor) |
+| 64-bit (all SIMD tiers) | **220,000 bits** (measured ABBA optimum across `FastDoubling` and `MatrixExp`) |
 
-These four constants are hard-coded and unbacked by any benchmark in the repo.
+**2. Timed calibration** — `internal/calibration` runs micro-benchmarks
+(`FastStrategy`) and full sweeps (`CompleteStrategy` over `GenerateFFTThresholds()`,
+bracketing `220,000` from `150K` to `1M` bits alongside `-1`), writing a **v5**
+profile (`CurrentProfileVersion = 5`, `ADR-0015 D6`). See [CALIBRATION.md](../CALIBRATION.md).
 
-**2. Timed calibration** — `internal/calibration` runs micro-benchmarks and
-`(*MicroBenchmark).findFFTCrossover(bySize)` returns `(bitSize, decisiveness)`.
-This is the only path that produces a threshold from measurement rather than
-assertion, and since audit M-01 it accepts a size only under three conditions
-(`internal/calibration/microbench.go:findFFTCrossover`):
-
-| Condition | Where | Why |
-|---|---|---|
-| Sizes at or below `bigfft.FFTThresholdWords` (1,800 words) get no FFT arm at all | `runTests` | below it both arms run the same `math/big` code, so the comparison was a workload against itself |
-| FFT must win by **10 %** (`fftCrossoverMargin = 0.9`) | `microbench.go:423` | same margin `findParallelCrossover` has always required |
-| The win must be **monotone**: every larger measured size must win too | `microbench.go:481-493` | a transition that reverses above itself is boundary noise, not a crossover |
-
-When no size qualifies, `findFFTCrossover` returns `0` and `analyzeResults`
-keeps `FFTThreshold = 500000` with `Confidence = 0.0`
-(`microbench.go:analyzeResults`) — a default is not a measurement and does not
-carry the confidence of one.
-
-> **What this still does not settle.** [`docs/audits/microbench-stability-2026-09.txt`](../audits/microbench-stability-2026-09.txt)
-> records `QuickCalibrate()` run ten times back to back on an idle host. Before
-> M-01 the runs flapped between 115,200 and 460,800 bits — a factor of four —
-> and reported **both** with the same 0.70 confidence, which cleared the
-> escalation bar (`EscalationConfidenceThreshold = 0.5`,
-> `internal/calibration/strategy.go:35`) every time, so the coin flip got
-> persisted. After M-01, eight of the ten runs fall below the bar and hand over
-> to `CompleteStrategy`; the two that clear it (0.71 and 0.64) agree on
-> 460,800. The artifact says plainly that this is
-> better, not solved: the 2,000-word test size sits just past `bigfft`'s own
-> activation threshold, so whether FFT wins there is genuinely marginal on that
-> CPU. What changed is that the ambiguity is now visible in the confidence
-> score instead of being flattened into a constant. `CurrentProfileVersion` went
-> 3 → 4 so version-3 profiles are invalidated rather than replayed.
-
-**Resolution order.** A cached calibration profile
-(`~/.fibcalc_calibration.json`) does **not** outrank an explicit flag. The chain
-documented at the head of `internal/config/thresholds.go` is, highest first:
-CLI flags (`--fft-threshold`) → environment (`FIBCALC_FFT_THRESHOLD`) → cached
-profile → adaptive hardware estimation (the table above) → the static defaults
-in `fibonacci/constants.go`. Flags and environment variables both mark a
-threshold *explicit*, and `calibration.LoadCachedCalibration` fills only the
-ones left implicit. Until audit M-03 (2026-09) the profile overwrote all three
-unconditionally — that inversion was documented here and in the source as a
-"KNOWN SURPRISE"; it is decided now, in favour of the flag.
+**Resolution order.** Highest first:
+CLI flags (`--fft-threshold`) → environment (`FIBCALC_FFT_THRESHOLD`) → valid v5
+cached profile → hardware heuristic (`220,000` / `110,000`) → static default
+`DefaultFFTThreshold = 220_000` in `internal/fibonacci/constants.go`.
 
 ## Interaction with Parallelism
 
@@ -439,7 +343,7 @@ The FFT algorithm tends to **saturate CPU resources** as it performs many parall
 
 ### Implemented Solution
 
-`shouldParallelizeMultiplicationCached` (in `internal/fibonacci/fastdoubling.go`) disables external parallelism when FFT is active, except for very large numbers. The decision uses `maxBitLen` (the larger of the two operands' bit lengths), because the squaring operations trigger FFT as soon as a single operand exceeds the threshold:
+Both `shouldParallelizeMultiplicationCached` (`internal/fibonacci/fastdoubling.go`) and `shouldParallelizeMatrix` (`internal/fibonacci/matrix_framework.go`, `PERF-10`) disable external parallelism when FFT is active, re-enabling it only above `ParallelFFTThreshold = 5,000,000` bits:
 
 ```go
 // shouldParallelizeMultiplicationCached, internal/fibonacci/fastdoubling.go
@@ -453,10 +357,12 @@ if opts.FFTThreshold > 0 && maxBitLen > opts.FFTThreshold {
 
 ## FFT-Based Calculator
 
-The `"fft"` calculator uses the `DoublingFramework` with an `FFTOnlyStrategy`:
+The `"fft"` calculator uses `DoublingFramework` with `FFTOnlyStrategy`. Since `v5.1.0` (`PERF-07`, `PERF-09`), it shares `stateCache` (GC-immune arena + bump slot), runs Takahashi's 2-squaring recurrence, and honors `ParallelThreshold` / `ParallelFFTThreshold` on the same footing as `FastDoublingCalculator`:
 
 ```go
-type FFTBasedCalculator struct{}
+type FFTBasedCalculator struct {
+    stateCache
+}
 
 func (c *FFTBasedCalculator) Name() string {
     return "FFT-Based Doubling"
@@ -464,119 +370,72 @@ func (c *FFTBasedCalculator) Name() string {
 
 func (c *FFTBasedCalculator) CalculateCore(ctx context.Context, reporter progress.ProgressCallback,
     n uint64, opts Options) (*big.Int, error) {
-    // State-bound arena, pre-sized for F(n)
-    s := AcquireStateForN(n)
+    s := c.acquireStateForN(n)
+    normalizedOpts := normalizeOptions(opts)
+    useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
     strategy := &FFTOnlyStrategy{}
     framework := NewDoublingFramework(strategy)
 
-    raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, opts, s, false)
+    raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, normalizedOpts, s, useParallel)
     if err != nil {
-        ReleaseState(s)
+        c.releaseState(s)
         return nil, err
     }
-    // Deep-copies the result out of the arena so it never aliases pooled memory
-    return ReleaseStateWithResult(s, raw), nil
+    return c.releaseStateWithResult(s, raw), nil
 }
 ```
 
-This calculator is primarily used for:
-- FFT performance benchmarking
-- Regression testing
-- Multiplication algorithm comparison
+This calculator is used to isolate the FFT path for benchmarking, regression testing, and algorithm comparison; on the 2-vCPU 2026-12 host it slightly edges out `FastDoubling` at F(100M) (`825.7 ms` vs `881.2 ms`, [`bench-scale-2026-12.txt`](../audits/bench-scale-2026-12.txt)).
 
 ## Complexity Analysis
-### Three bounds, one implementation
+
+### Four bounds, one implementation
 
 | Algorithm | Bound for an n-bit product | Present in this project? |
 |---|---|---|
 | Schoolbook | Θ(n^2) | yes — `basicMul`/`basicSqr` in `bigfft/fermat.go` under 30 words; `math/big` under 40 words [[13]](../REFERENCES.md#ref-13) |
-| Karatsuba [[3]](../REFERENCES.md#ref-3) | Θ(n^log2 3) ≈ n^1.585 | yes — `math/big.Int.Mul`, Tier 2 of `smartMultiply`, and every pointwise product of `internal/bigfft` |
+| Karatsuba [[3]](../REFERENCES.md#ref-3) | Θ(n^log2 3) ≈ n^1.585 | yes — `math/big.Int.Mul`, Tier 2 of `smartMultiply`, and Fermat residues from 30 to `1,800` words |
 | Toom-Cook 3 | Θ(n^log3 5) ≈ n^1.465 | **no** — `math/big` stops at Karatsuba [[13]](../REFERENCES.md#ref-13) |
-| Schönhage–Strassen, recursive [[1]](../REFERENCES.md#ref-1) | O(n log n log log n) | **no** — see below |
+| **Schönhage–Strassen, recursive** [[1]](../REFERENCES.md#ref-1) | **$O(n \log n \log \log n)$** | **yes (since `v5.1.0`, `PERF-13`)** — `fermat.Mul`/`Sqr` recurse via negacyclic FFT above `1,800` words with `k'` unbounded past `16` |
 | Harvey–van der Hoeven [[2]](../REFERENCES.md#ref-2) | O(n log n) | **no** — nor in GMP 6.3.0 [[11]](../REFERENCES.md#ref-11) |
-| `internal/bigfft` (one level, K ≤ 2^16) | Θ(n^log2 3), smaller constant than Karatsuba alone | yes — this package, derived from [[12]](../REFERENCES.md#ref-12) |
 
-The Schönhage–Strassen bound needs step 4 of [the algorithm above](#fft-multiplication-algorithm)
-to recurse: each pointwise product mod 2^n'+1 is itself done by the same FFT, with a
-transform length that grows with n' at every level, and the log log n factor counts those
-levels. GMP does exactly that when it pays [[11]](../REFERENCES.md#ref-11). `internal/bigfft`
-does not: `fermat.Mul` hands every pointwise product to `math/big`, so the transform is a
-single level on top of Karatsuba. Its cost for a product of N bits, read off the code, is
+Prior to `v5.1.0`, `fermat.Mul` sent every pointwise product back to `math/big` Karatsuba and `fftSize` capped `k` at `16`, leaving asymptotic complexity at `Θ(n^log2 3)` past `n ≈ 9.06·10^8`. In `v5.1.0` (`PERF-13`), `fermat.Mul` / `fermat.Sqr` (`internal/bigfft/fermat.go`) check `n >= getFermatRecursiveFFTThreshold()` (default `max(getFFTThreshold(), 1800)` = **1,800 words**):
 
-```
-C(N) =  t · Θ(K log K) shift/add butterflies on n'-bit residues      t = 3 (product), 2 (square)
-      + K · M_big(n')                                                  K = 2^k, n' ≈ 2N/K
-```
+- **Direct negacyclic recursion (`fermatNegacyclicMulTo` / `fermatNegacyclicSqrTo`)**: `selectNegacyclicFFTParams(n)` selects `K' = 2^k' >= 4` dividing `n` near `negacyclicTargetK(n)` (scaling smoothly past `k = 16` above 600 MiB bits), rounds `subN*_W >= 2*m'*_W + k' + 1` to a multiple of `max(K', _W)` so `θ` is an exact primitive `(2K')`-th root of unity, enforces strict `subN < n` termination, and executes bump-backed `ntransformWithBump` / `invNTransformWithBump` with zero bump fallbacks and non-blocking `getSemaphore()` parallelism.
+- **Arbitrary-`n` fallback (`fermatCyclicMulTo` / `fermatCyclicSqrTo`)**: when no suitable power-of-two `K'` divides `n`, runs an uncached cyclic FFT followed by `reduceTo` (never polluting `TransformCache` with ephemeral inner residues).
 
-with M_big the `math/big` product. The transforms are Θ(N log K). What decides the class is
-how `k` grows:
+Because each recursive level reduces operand size from `n'` to `O(√n')` with `O(log log n)` recursion depth, every pure-Go calculator (`"fast"`, `"fft"`, `"matrix"`) now achieves true Schönhage–Strassen **$O(n \log n \log \log n)$** asymptotic bit complexity.
 
-- **Up to 600·2^20 bits of product** (`fftSizeThreshold[15]`), `k` follows the table, which
-  keeps K of the order of √N, so the residues stay short — 66 to 288 words in the rows below the cap, with 2√N/K between 2.0 and 4.0.
-- **Above it**, `k` is pinned at 16 (`GetFFTParams` and `fftSize` return
-  `len(fftSizeThreshold)`; `valueSize` rejects anything larger). K = 65 536 is then a constant,
-  n' grows linearly with N, and the pointwise term is 2^16 · M_big(2N/2^16) = Θ(N^log2 3). In the
-  pure power model M_big(x) = c·x^log2 3 that term is 3 · 2^(16(1 − log2 3)) ≈ 1/219 of one
-  Karatsuba product of the full size — a model figure, not a measurement.
+Measured scaling of recursive negacyclic `fermat.Mul` / `fermat.Sqr` against Karatsuba (`BenchmarkFermatRecursiveVsKaratsuba`, `linux/amd64`, 2 vCPUs, `PERF-13`):
 
-On the `"fast"` and `"fft"` FFT step (product ≈ 2·len(F(k+1)) + 2 words, last doubling step
-shown), the shapes are:
-
-| n | product (words) | k | K | residue n' (words) |
+| Residue `n` (words) | `Mul` recursive vs Karatsuba | Speedup | `Sqr` recursive vs Karatsuba | Speedup |
 |---|---|---|---|---|
-| 1.5·10^6 | 16 274 | 9 | 512 | 66 |
-| 10^7 | 108 478 | 11 | 2 048 | 112 |
-| 10^8 | 1 084 756 | 13 | 8 192 | 288 |
-| 10^9 | 10 847 532 | **16** | 65 536 | 512 |
-| 10^10 | 108 475 302 | 16 | 65 536 | 3 328 |
-| 10^11 | 1 084 752 994 | 16 | 65 536 | 33 280 |
-
-The cap is reached from n ≈ 9.06·10^8 on this path. Past it, each decade of n multiplies the
-residue length by ten, and the pointwise Karatsuba products take over the cost.
-The rows come from a verbatim copy of `GetFFTParams` and `valueSize` (`internal/bigfft/fft.go`)
-fed with bitlen(F(⌊n/2⌋+1)) ≈ (n/2)·log2 φ; no timing backs them.
-
-Two consequences:
-
-- **"FFT wins eventually" is a constant-factor statement here**, not a change of exponent.
-  The exponent only drops if the pointwise products recurse — through a mod 2^N+1 product, which
-  the package has in test-only form (`NTransform`) — and no benchmark in this repo measures
-  either the current constant or what recursion would buy.
-- Any O(·) for a calculator built on this package (`"fast"`, `"fft"`, `"matrix"`) inherits
-  Θ(n^log2 3), not the Schönhage–Strassen bound. Only `-tags gmp` gets GMP's recursive FFT.
+| 2,048 | 810 µs vs 1,468 µs | **1.81×** | 590 µs vs 1,009 µs | **1.71×** |
+| 3,328 | 1,101 µs vs 3,122 µs | **2.84×** | 881 µs vs 2,124 µs | **2.41×** |
+| 8,192 | 3,490 µs vs 13,370 µs | **3.83×** | 2,150 µs vs 9,143 µs | **4.25×** |
+| 16,384 | 6,798 µs vs 39,453 µs | **5.80×** | 4,527 µs vs 27,618 µs | **6.10×** |
 
 ### Crossover Point
 
 ```
                     |
     Calculation     |     /
-     time           |    /  <- math/big Karatsuba, c1 * n^1.585
+     time           |    /  <- math/big Karatsuba, Θ(n^1.585)
                     |   /
                     |  /
-                    | /          <- internal/bigfft: one FFT level over Karatsuba,
-                    |/     _______   same exponent past the k = 16 cap, smaller constant
+                    | /       <- internal/bigfft: recursive Schönhage-Strassen FFT,
+                    |/     ______   O(n log n log log n)
                     +------------------
-                          500k bits     Size (bits)
+                         220k bits      Operand size (bits)
 ```
 
-The 500k mark on that sketch is where the code **switches**, not where the two
-curves have been observed to cross: it is `DefaultFFTThreshold = 500_000`
-(`internal/fibonacci/constants.go`), whose own comment calls it a conservative,
-unmeasured placement. The sketch is qualitative; no measurement in this repo
-plots either curve.
-
-It is also the mark for an *operand*, not for `F(n)`. On the `"fast"` calculator
-the branch is taken against `FK1`, so the sketch's 500k corresponds to a result
-around 1 000 000 bits — `n = 1 440 422`. On `"matrix"` it is taken against the
-entries of `p = Q^(2^i)` and of the accumulated `res`, and the first pair to cross
-it is `res.a × p.a`, at `n = 1 768 788`. See [The `"fast"` path](#the-fast-path)
-and [The `"matrix"` path](#the-matrix-path).
+The 220k-bit mark is the measured ABBA optimum `DefaultFFTThreshold = 220_000` (`internal/fibonacci/constants.go`, [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)). Because it applies to an *operand*, it activates at **`n = 633,790`** on `"fast"` (`F(k)`) and **`n = 841,183`** on `"matrix"` (`res.a × p.a`).
 
 ### FFT Overhead
 
 FFT overhead comes from:
-1. Conversion big.Int -> FFT representation
+1. Conversion `big.Int` → FFT polynomial representation
 2. Padding to next power of 2
 3. Forward and inverse FFT
 4. Carry propagation
@@ -597,26 +456,26 @@ result, _ := calc.Calculate(ctx, progressChan, 0, 100_000_000, fibonacci.Options
 # Benchmark FFT-based calculator (sub-benchmark of BenchmarkFibonacci)
 go test -bench='BenchmarkFibonacci/FFTBased' -benchmem -run='^$' ./internal/fibonacci/
 
-# Benchmark bigfft package directly
+# Benchmark bigfft package directly (incl. BenchmarkFermatRecursiveVsKaratsuba)
 go test -bench=. -benchmem ./internal/bigfft/
 ```
 
 ## Cross-References
 
-- [BIGFFT.md](BIGFFT.md) -- Implementation internals: public API, Fermat arithmetic, memory management, transform caching
-- [FAST_DOUBLING.md](FAST_DOUBLING.md) -- The `"fast"` path: why Tier 1 of `smartMultiply` is unreachable there, with the branch diagram
-- [MATRIX.md](MATRIX.md) -- The one production path where the 2-tier `smartMultiply` really is 2-tier
+- [BIGFFT.md](BIGFFT.md) -- Implementation internals: public API, Fermat arithmetic, recursive negacyclic FFT, memory management, transform caching, fast decimal/scientific formatting
+- [FAST_DOUBLING.md](FAST_DOUBLING.md) -- The `"fast"` path: Takahashi 2-squaring and FFT step gating
+- [MATRIX.md](MATRIX.md) -- The one production path where the 2-tier `smartMultiply` really is 2-tier, plus local FFT sharing
 - [COMPARISON.md](COMPARISON.md) -- Algorithm comparison and benchmarks
 - [GMP.md](GMP.md) -- The path that ignores `FFTThreshold` entirely
 
 ## References
 
 Full entries, with verified DOIs, in [`docs/REFERENCES.md`](../REFERENCES.md):
-[[1]](../REFERENCES.md#ref-1) Schönhage & Strassen 1971 — the method and its recursive bound;
+[[1]](../REFERENCES.md#ref-1) Schönhage & Strassen 1971 — recursive Fermat-ring FFT bound;
 [[2]](../REFERENCES.md#ref-2) Harvey & van der Hoeven 2021 — the O(n log n) bound, not implemented;
 [[3]](../REFERENCES.md#ref-3) Karatsuba & Ofman 1962;
 [[4]](../REFERENCES.md#ref-4) Cooley & Tukey 1965;
 [[10]](../REFERENCES.md#ref-10) Brent & Zimmermann 2010, ch. 2;
-[[11]](../REFERENCES.md#ref-11) GMP 6.3.0 manual, § FFT Multiplication — the recursive counterpart;
+[[11]](../REFERENCES.md#ref-11) GMP 6.3.0 manual, § FFT Multiplication;
 [[12]](../REFERENCES.md#ref-12) `remyoudompheng/bigfft`, the upstream;
-[[13]](../REFERENCES.md#ref-13) `math/big` `natmul.go`, where the pointwise products end.
+[[13]](../REFERENCES.md#ref-13) `math/big` `natmul.go`.

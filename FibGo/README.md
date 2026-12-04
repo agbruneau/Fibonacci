@@ -9,31 +9,34 @@ Ce dépôt est un **laboratoire d'expérimentation algorithmique et d'ingénieri
 (*computational sandbox*) : un bac à sable où l'on pousse un problème volontairement simple — calculer F(n) — jusqu'à ses limites, pour y expérimenter des techniques réelles et **mesurer** ce qu'elles valent.
 Le nombre de Fibonacci n'est pas la finalité; c'est le banc d'essai. Il a l'avantage d'avoir une réponse exactement vérifiable, de se calculer par plusieurs algorithmes comparables entre eux, et de devenir arbitrairement coûteux quand n grandit — tout écart de conception se voit donc au chronomètre et à la mémoire, sans place pour l'opinion.
 
-Ce qu'on y expérimente : algorithmique (Fast Doubling, exponentiation matricielle Strassen-Winograd, multiplication FFT Schönhage-Strassen), ingénierie de performance (pooling, allocateur bump, contrôle du GC, parallélisme adaptatif, PGO, auto-calibration), et méthode logicielle (Clean Architecture, tests golden et property-based, ADR, gate de qualité local). Toute affirmation chiffrée doit venir d'un artefact de mesure du dépôt; ce qui n'a pas été réexécuté est signalé comme tel. **FibCalc**, le binaire qui en sort, calcule des nombres de Fibonacci arbitrairement grands à très haute vitesse. Écrit en Go ; le plus grand indice chronométré dans le dépôt est n = 100 000 000 ([`bench-scale-2026-09.txt`](docs/audits/bench-scale-2026-09.txt)).
+Ce qu'on y expérimente : algorithmique (Fast Doubling de Takahashi à 2 carrés, exponentiation matricielle Strassen-Winograd, multiplication FFT récursive Schönhage-Strassen), ingénierie de performance (pooling, allocateur bump, contrôle du GC sans STW, parallélisme adaptatif, PGO, auto-calibration), et méthode logicielle (Clean Architecture, tests golden et property-based, ADR, gate de qualité local). Toute affirmation chiffrée doit venir d'un artefact de mesure du dépôt; ce qui n'a pas été réexécuté est signalé comme tel. **FibCalc**, le binaire qui en sort, calcule des nombres de Fibonacci arbitrairement grands à très haute vitesse. Écrit en Go ; le plus grand indice chronométré dans le dépôt est n = 100 000 000 ([`bench-scale-2026-12.txt`](docs/audits/bench-scale-2026-12.txt) et relevé historique [`bench-scale-2026-09.txt`](docs/audits/bench-scale-2026-09.txt)).
 
 ### Historique
 
-Neuf campagnes d'audit entre mai 2026 et septembre 2026, avec pour chacune ce
+Dix campagnes d'audit entre mai 2026 et décembre 2026, avec pour chacune ce
 qui a été mesuré, ce qui a été rejeté et pourquoi :
 [`docs/audits/HISTORY.md`](docs/audits/HISTORY.md). Le détail commit par commit
 est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
-[`docs/adr/`](docs/adr/).
+[`docs/adr/`](docs/adr/) (`0001`–`0015`).
 
-**État vérifié le 2026-11-07** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci),
-à l'audit qui suit `642e7ae` (Windows 11, `go1.27.3`, `golangci-lint v2.15.0`) :
-`scripts/check.ps1` vert de bout en bout — build, vet, `go test -race -shuffle=on
--count=1` sur les 22 paquets, lint à **0 finding** (et sous `GOOS=linux` et `darwin`),
-couverture **94,3 %** (plancher 90 %), `govulncheck` sans vulnérabilité ; `GOARCH=386 go test ./...`
-vert lui aussi. Relevé précédent : 2026-10-11, `0590ab8` du dépôt d'origine
-[`agbruneau/FiboGo`](https://github.com/agbruneau/FiboGo), couverture 96,0 % sous `go1.27.0`. La même séquence tourne en CI sur Ubuntu
-et Windows à chaque poussée vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et
-l'image Docker. Dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce
-projet vit sous `FibGo/`, ce workflow ne s'exécute pas : GitHub ne lit que le `.github/` de la racine.
+**État vérifié le 2026-12-04 (`v5.1.0`)** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
+(Linux x86_64, `go1.26.1`, 2 vCPUs Intel Xeon 2,30 GHz, `golangci-lint v2.15.0`, `libgmp 6.3.0`) :
+`bash scripts/check.sh` vert de bout en bout — `go build`, `go vet`, `go test -race -shuffle=on -count=1`
+sur les **22 paquets** (`make stats` : **21 532 LOC** de production, **35 921 LOC** de tests),
+`-tags gmp` vert (4 calculateurs), `golangci-lint` à **0 finding**, couverture **93,3 %** (plancher 90 %),
+`govulncheck` sans vulnérabilité ; `-tags purego` et cross-compilations `386` (vet + tests paquets modifiés),
+`arm` et `arm64` verts ; **47 arêtes d'import exactes** (`internal/arch_test.go`).
+Relevés antérieurs : 2026-11-07 (`642e7ae`, Windows 11, `go1.27.3`, couverture 94,3 % sous `scripts/check.ps1`,
+`GOARCH=386 go test ./...` vert) et 2026-10-11 (`0590ab8` dans [`agbruneau/FiboGo`](https://github.com/agbruneau/FiboGo),
+couverture 96,0 % sous `go1.27.0`). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
+vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
+[`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibGo/`, ce workflow
+ne s'exécute pas : GitHub ne lit que le `.github/` de la racine.
 
-⚠ **Limites déclarées.** Le backend `gmp` ne se compile pas sur cet hôte (pas
-d'en-têtes libgmp) ; il est couvert par le job CI `gmp`. Les cibles 32 bits
-compilent depuis le 2026-09-07 mais ne sont ni testées en CI ni distribuées ; leur suite de tests
-passe sous `GOARCH=386` depuis le 2026-11-07 ([`docs/PORTABILITY.md`](docs/PORTABILITY.md) §1).
+⚠ **Limites déclarées.** Le backend `gmp` exige les en-têtes `libgmp-dev` (vérifié sous Linux/WSL et par le
+job CI `gmp` ; sauté sous Windows natif sans MinGW/WSL). Les cibles 32 bits compilent depuis le 2026-09-07
+et leur suite de tests passe sous `GOARCH=386` depuis le 2026-11-07, mais elles ne sont ni testées en CI
+ni distribuées en binaires précompilés ([`docs/PORTABILITY.md`](docs/PORTABILITY.md) §1).
 
 ---
 
@@ -96,74 +99,69 @@ make all      # clean + build + test
 
 | `-algo` | Coût de F(n) | Notes |
 |---|---|---|
-| `fast` (défaut) — **Fast Doubling** | Θ(M(n)) — O(log n) multiplications | Identité F(2k) = F(k)·(2F(k+1) − F(k)) ; `AdaptiveStrategy` choisit M pas par pas ; pooling état+arène+scratch FFT |
-| `matrix` — **Exponentiation matricielle** | Θ(M(n)) — O(log n) multiplications | Variante **Strassen-Winograd** (7 multiplications, 15 add/sub) pour les grandes matrices ; choisit M lui aussi, mais à un autre point du graphe d'appel |
-| `fft` — **FFT-Based Doubling** | Θ(M(n)), M **toujours** FFT | **Pas un troisième algorithme** : `FFTBasedCalculator.CalculateCore` relance la boucle de `fast` — le même `ExecuteDoublingLoop` — en échangeant `AdaptiveStrategy` contre `FFTOnlyStrategy`, qui ne consulte plus aucun seuil. C'est un banc d'essai du chemin FFT isolé, et il n'est **plus rapide que `fast`** à aucune des quatre tailles mesurées ([Performance](#performance)) |
-| `gmp` (tag de build `gmp`) — **GMP** | Θ(M(n)), M de GMP | Même boucle de doublement, sur les entiers `mpz` ; backend GNU MP (CGO + libgmp) ; `scripts/check.sh` étape 3b le compile et le teste **si** les en-têtes libgmp sont présentes sur l'hôte, sinon l'étape est sautée (`check.ps1` n'a pas d'équivalent) |
+| `fast` (défaut) — **Fast Doubling** | Θ(M(n)) — O(log n) carrés | Récurrence de **Takahashi à 2 carrés** par bit intérieur (`PERF-09`, [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md) D2 `(a)`), 1 seul produit au bit final, préfixe pur `uint64` ; `AdaptiveStrategy` bascule en FFT au-delà de **220 000 bits** ; pooling état+arène équilibrée 2×+scratch FFT |
+| `matrix` — **Exponentiation matricielle** | Θ(M(n)) — O(log n) produits matriciels | Variante **Strassen-Winograd** (7 produits en général, **6** sur $Q^k$ car $P_1=0$), carré symétrique réduit à **3 carrés** via $a-d=b$, optimisation des extrémités, partage FFT local et 0 échappement tas (`PERF-08`, `PERF-10`) |
+| `fft` — **FFT-Based Doubling** | Θ(M(n)), M **toujours** FFT | **Pas un troisième algorithme** : `FFTBasedCalculator.CalculateCore` relance la même boucle de Takahashi via `FFTOnlyStrategy` (sans test de seuil), avec son propre `stateCache` GC-immune et le parallélisme aligné sur `fast` depuis `v5.1.0` (`PERF-07`). Banc d'essai du chemin FFT isolé ; devance `fast` à F(100M) sur l'hôte 2 vCPUs (`825,7 ms` vs `881,2 ms`, [`bench-scale-2026-12.txt`](docs/audits/bench-scale-2026-12.txt)) |
+| `gmp` (tag de build `gmp`) — **GMP** | Θ(M(n)), M de GMP | Même boucle de **Takahashi à 2 carrés** avec échanges de pointeurs sur les entiers `mpz` de GNU MP (`ncw/gmp`, `PERF-11`) ; annulation par bit et progression préservées ; vérifié par `scripts/check.sh` étape 3b quand `libgmp-dev` est présent (`check.ps1` n'a pas d'équivalent) |
 
 M(n) est le coût d'**une** multiplication de deux nombres de n bits, pas celui de F(n) : `math/big`
-(Karatsuba [[3]](docs/REFERENCES.md#ref-3), M(n) = Θ(n^1,585) [[13]](docs/REFERENCES.md#ref-13)) sous le seuil FFT, `internal/bigfft` au-dessus. Ce
-dernier est une FFT de Schönhage-Strassen [[1]](docs/REFERENCES.md#ref-1) **à un seul niveau** : ses produits point à point
-retournent à `math/big` et sa longueur de transformée plafonne à 2^16, donc sa classe reste
-Θ(n^1,585), avec une constante plus petite. La borne O(n log n log log n) [[1]](docs/REFERENCES.md#ref-1) suppose la récursion,
-que ce code ne fait pas ; O(n log n) est le résultat de Harvey et van der Hoeven [[2]](docs/REFERENCES.md#ref-2), non
-implémenté. Les trois calculateurs font O(log n) multiplications sur des opérandes qui doublent à
-chaque étape, d'où un coût total Θ(M(n)), et non O(log n) × M(n). Ils ne diffèrent que par la
-routine qu'ils y branchent et par l'endroit où ils la choisissent : **aucune ligne du tableau ne
-domine donc les autres asymptotiquement**. Ce qui les sépare tient aux constantes et se lit au
-chronomètre ([Performance](#performance)), pas dans la colonne « Coût ». `fast` n'est d'ailleurs pas
-la formulation la plus économe : GMP et Takahashi [[7]](docs/REFERENCES.md#ref-7)[[11]](docs/REFERENCES.md#ref-11) doublent avec deux carrés par bit,
-contre un produit et deux carrés ici
-([`FAST_DOUBLING.md`](docs/algorithms/FAST_DOUBLING.md#against-the-two-squaring-formulations)). Qui
-prend quel chemin, à quel moment et avec quel seuil :
+(Karatsuba [[3]](docs/REFERENCES.md#ref-3), M(n) = Θ(n^1,585) [[13]](docs/REFERENCES.md#ref-13)) sous le seuil FFT, `internal/bigfft` au-dessus.
+Depuis `v5.1.0` (`PERF-13`), `internal/bigfft` implémente une **FFT de Schönhage-Strassen récursive** [[1]](docs/REFERENCES.md#ref-1) :
+au-delà de `1 800` mots de résidu Fermat, `fermat.Mul` et `fermat.Sqr` récursent directement par FFT
+négacyclique (`ntransformWithBump`/`invNTransformWithBump`) avec un exposant `k'` non plafonné à 16,
+faisant passer la complexité asymptotique de $\Theta(n^{\log_2 3})$ à **$O(n \log n \log \log n)$** (O(n log n)
+est le résultat de Harvey et van der Hoeven [[2]](docs/REFERENCES.md#ref-2), non implémenté). Les trois
+calculateurs font O(log n) opérations sur des opérandes qui doublent à chaque étape, d'où un coût total
+Θ(M(n)), et non O(log n) × M(n). Depuis `v5.1.0` (`PERF-09`, [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md) D2 `(a)`),
+`fast`, `fft` et `gmp` emploient tous la **formulation de Takahashi à deux carrés par bit** [[7]](docs/REFERENCES.md#ref-7)[[11]](docs/REFERENCES.md#ref-11)
+et un seul produit au bit final ([`FAST_DOUBLING.md`](docs/algorithms/FAST_DOUBLING.md#against-the-two-squaring-formulations)).
+Qui prend quel chemin, à quel moment et avec quel seuil :
 [`docs/algorithms/FFT.md` § FFT Routing](docs/algorithms/FFT.md#fft-routing), description canonique
 du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 
-Détails mathématiques : [`docs/algorithms/`](docs/algorithms/) — [FAST_DOUBLING](docs/algorithms/FAST_DOUBLING.md),
-[MATRIX](docs/algorithms/MATRIX.md), [FFT](docs/algorithms/FFT.md), [GMP](docs/algorithms/GMP.md),
-[COMPARISON](docs/algorithms/COMPARISON.md) ; internes d'implémentation :
-[BIGFFT](docs/algorithms/BIGFFT.md) (`internal/bigfft`) et
-[PROGRESS_BAR_ALGORITHM](docs/algorithms/PROGRESS_BAR_ALGORITHM.md) (progression des boucles O(log n)).
-
-> **Le seuil FFT est une table de constantes, pas une mesure.** `estimateFFTThresholdForHeuristic`
-> (`internal/config/thresholds.go`) le fixe au démarrage sur la seule détection du jeu d'instructions :
-> 250 000 bits si le mot machine n'a pas 64 bits, sinon **460 000** (AVX-512), **480 000** (AVX2),
-> **500 000** par défaut. Aucun chronomètre n'intervient et rien ne s'ajuste en cours de route : deux hôtes
-> au même SIMD obtiennent la même valeur. Sur `-algo fast`, la bascule compare ensuite ce seuil à la
-> taille de l'**opérande courant** (`FK1.BitLen()`, à chaque tour de la boucle de doublement), jamais
-> à `n` ni à la taille du résultat — sur l'hôte de ce dépôt (amd64/AVX2, seuil **480 000 bits**, affiché à chaque exécution non
-> silencieuse sous « Optimization thresholds »), `-algo fast -n 400000` plafonne à **138 848 bits**
-> d'opérande et `-n 1000000`, la commande du démarrage rapide, à **347 121 bits** : ni l'un ni l'autre
-> n'emprunte la FFT, bien que F(1 000 000) fasse 694 241 bits, et sur ce chemin la bascule ne commence
-> que vers **n ≈ 1,38 million**. Ce chiffre ne vaut **que pour `fast`** : `matrix` lit le même seuil
-> ailleurs dans le graphe d'appel et bascule plus tard (`n ≥ 1 739 980` sur cet hôte), `fft` ne le lit
-> pas du tout. Le binaire n'annonce pas non plus qu'un pas est réellement parti en FFT : il
-> n'imprime que le seuil. Seul `-auto-calibrate` le mesure — et seulement à défaut d'un profil frais en
-> cache ; `-calibrate`, lui, ne mesure que le seuil de parallélisme et recopie la table pour les deux
-> autres. Mécanisme complet, chemin par chemin :
+> **Le seuil FFT par défaut est calibré à `220 000` bits (64 bits) depuis `v5.1.0`.**
+> Le balayage ABBA [`docs/audits/bench-fft-threshold-2026-12.txt`](docs/audits/bench-fft-threshold-2026-12.txt)
+> (`PERF-14`, `180K/220K/260K` contre l'ancien défaut `500K`) a fixé `DefaultFFTThreshold = 220_000` bits
+> et aligné `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) à **`220 000` bits** en
+> 64 bits (**`110 000` bits** en 32 bits), sans dépendance SIMD. Sur `-algo fast` (Takahashi), la bascule
+> compare ce seuil à la taille de l'**opérande courant `FK` = F(k)** à chaque tour de boucle, jamais à `n`
+> ni au résultat final : la bascule commence donc à **`n = 633 790`** (`F(1 000 000)` prend désormais
+> **1 étape FFT** à `347 121` bits, contre 0 avec l'ancien défaut `500 000`, d'où `−40,81 %` sur
+> `FastDoubling/1M`). Sur `matrix`, le même seuil déclenche la FFT dès **`n = 841 183`** ; `fft` ne lit
+> aucun seuil. Pour mesurer un seuil propre à votre hôte, utilisez `-auto-calibrate` ou `-calibrate`
+> (format de profil **v5** depuis `v5.1.0`). Mécanisme complet :
 > [`docs/algorithms/FFT.md` § FFT Routing](docs/algorithms/FFT.md#fft-routing).
 
 ### Ingénierie de performance
 
-- **Pooling agressif** : `sync.Pool` pour `big.Int` ; `CalculationState` possède son arène **et** son scratch FFT
-  (bump allocator acquis une fois par calcul). Un **slot GC-immune par calculateur** conserve l'état entre les
-  appels (le GC forcé post-calcul purge les `sync.Pool`) — source des gains −12 à −15 % mesurés sur F(10M).
-- **Arène dimensionnée ×10** : sur-dimensionnement mesuré par balayage complet (ADR-0009 R4, addendum
-  2026-07-07) — mémoire FFT 10M −16 % B/op vs l'ancien ×15, à coût CPU nul ; la valeur optimale est
-  microarchitecture-dépendante et gardée par le protocole de re-balayage documenté.
-- **Allocateur bump** O(1) sans fragmentation pour les tampons FFT.
-- **GC désactivé** pendant les grands calculs (N ≥ 1M), panic-safe (`WithGC`), refcount concurrent (ADR-0005).
-- **Parallélisme adaptatif** : produits pointwise et butterflies FFT répartis sur les cœurs (sémaphore global,
-  acquisition non bloquante) — **−14 % à −35 %** sur F(10M) selon l'algorithme (2026-06-09, chiffres
-  consignés dans [`CHANGELOG.md`](CHANGELOG.md) ; le rapport de mesure a été purgé, pas de sortie archivée).
-- **Cache LRU de transformées FFT** — bénéficie aux chemins qui le consultent (`bigfft.Mul/Sqr` directs,
-  stratégie `fft`) ; le mode Fast Doubling par défaut ne le consulte pas (mesure 2026-06-10 : zéro hit).
-  Borné en **octets** depuis l'audit 2026-09 (M-08) : un plafond en nombre d'entrées n'est pas une borne
-  mémoire, la taille d'une entrée croissant linéairement avec n.
-- **Auto-calibration** (`-calibrate`) avec profil persistant et clé matérielle d'invalidation
-  ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
-- **PGO** : `make build-pgo` (profil régénéré le 2026-07-07).
-- **Mode `-last-digits K`** : derniers K chiffres décimaux en mémoire O(K), pour des N arbitrairement grands.
+- **Pooling et arène équilibrée 2×** : `sync.Pool` pour `big.Int` et 33 classes de tailles dans `bigfft`
+  (plus le pool `*[]fermat` conforme SA6002 sur `BumpAllocator`) ; `CalculationArena` conserve son
+  budget ×10 (ADR-0009 R4) réparti équitablement en **`2 * wordsNeeded`** sur chacun des 5 slots
+  (`PERF-07`, `ADR-0015 D4` — zéro réallocation dans `(*Poly).IntTo`). Un **slot `stateCache` GC-immune**
+  est partagé par `FastDoublingCalculator` et `FFTBasedCalculator`.
+- **Allocateur bump O(1)** exact (`EstimateBumpCapacity` aligné sur `GetFFTParams(wordLen+2)` jusqu'à `k=16`,
+  `AllocUnsafe` dans `(*Poly).transform`, 0 repli tas jusqu'à F(100M), `PERF-02`).
+- **GC sans pauses STW et plancher sûr** : `GCController` (`PERF-01`) et le TUI (`PERF-06`) lisent
+  `runtime/metrics` au lieu de `runtime.ReadMemStats` ; le plancher `GOMEMLIMIT` garantit au moins
+  `2 × EstimateMemoryUsage(n)` tout en respectant une limite utilisateur explicite ; `runtime.GC()` en
+  fin de calcul est limité au mode `aggressive` (`ADR-0015 D5`) — **`gc_cycles=0`** vérifié sous
+  `--algo all` à F(10M) et F(100M) ([`mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt)).
+- **Parallélisme adaptatif et bas niveau** : `reconstructRange` et `matrix_ops` à 0 échappement tas,
+  `//go:noescape` sur les liaisons `math/big`, `normalizeInvTransform` parallèle sur place, pré-chauffage
+  paresseux aux seuls points d'entrée FFT (`PERF-02`, `PERF-04`, `PERF-07`, `PERF-10`).
+- **Cache LRU de transformées FFT** : clé `hash/maphash` (~6 Go/s, 0 alloc, `PERF-04`), borné en octets
+  (`48 × size(F(n))`, M-08 / ADR-0010 R1) et complété par un partage FFT local intra-opération sur `matrix`
+  (`localFFTCache`, `PERF-10`).
+- **Formatage décimal rapide et `--details` en $O(1)$** : `FormatScientific128` calcule le nombre de chiffres
+  et la notation scientifique en $O(1)$ sans conversion base 10 sous `-d` (`0,088 s` à F(10M), `0,892 s` à
+  F(100M)) ; `FormatDecimalFast` (diviser-pour-régner Newton-Barrett sur `bigfft`) accélère `-c`/`-v`/`-q`/`-o`,
+  avec export `-o` dédupliqué et tampon `bufio` 256 Kio (`PERF-04`, `PERF-12`).
+- **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais
+  entrelacés, profil **v5** avec clé matérielle d'invalidation ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
+- **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-04`, `411,16 s`
+  d'échantillons CPU ; `−3,02 %` geomean CLI sans régression).
+- **Mode `-last-digits K`** : derniers K chiffres décimaux en mémoire O(K) à 3 paliers (`uint64` 0 alloc
+  pour $K \le 18$, `big.Int` sans `Mod` linéaire, réduction de Barrett sur `bigfft` pour $K > 50\,000$, `PERF-11`).
 
 ### Interfaces
 
@@ -202,11 +200,56 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 
 ## Performance
 
-Médianes de 10 échantillons calculées par `benchstat` sur
-[`docs/audits/bench-scale-2026-09.txt`](docs/audits/bench-scale-2026-09.txt) — la courbe d'échelle
-(EVAL-09) : Windows 11, `go1.27.0`, Intel Core Ultra 9 275HX, 24 fils, commit `751c1cc`,
-`-count=10 -benchtime=1x`. Intervalle de confiance à 95 % et B/op médian, dans les unités binaires
-de `benchstat` :
+### Relevé `v5.1.0` (`2026-12-04`, linux/amd64, 2 vCPUs)
+
+Baseline de non-régression rafraîchie [`docs/audits/bench-baseline.txt`](docs/audits/bench-baseline.txt)
+(`ADR-0015 D7`, `go1.26.1 linux/amd64`, Intel Xeon 2,30 GHz, `GOMAXPROCS=2`, commit `d861483` + profil PGO
+régénéré, passe de chauffe `1x` écartée puis `-count=8 -benchtime=3x`) et courbe d'échelle
+[`docs/audits/bench-scale-2026-12.txt`](docs/audits/bench-scale-2026-12.txt) (`100M` : `-count=5 -benchtime=1x`).
+
+Comparaison `benchstat` contre `base-v0.txt` (avant campagne `PERF-00`–`PERF-15`, mêmes hôte et protocole) :
+geomean **`−50,49 %` en `sec/op`** (`18,28 ms → 9,051 ms`, 9/9 gains significatifs à $p \le 0{,}001$),
+**`−71,80 %` en `B/op`** (`1,373 Mio → 396,4 Kio`) et **`−77,38 %` en `allocs/op`** (`1 505 → 340,4`).
+
+| N | Fast Doubling (`bench-baseline.txt` / `scale`) | Matrix Exp. | FFT-Based | Chiffres décimaux |
+|---|---|---|---|---|
+| 100 000 | **493,8 µs** (−43,42 %) / 10,65 Kio *(scale : 373,7 µs)* | 1,052 ms (−30,89 %) / 72,99 Kio | 1,605 ms (−50,97 %) / 65,35 Kio | 20 899 |
+| 1 000 000 | **5,885 ms** (−60,31 %) / 113,1 Kio *(scale : 6,236 ms)* | 21,57 ms (−54,13 %) / 1,821 Mio | 7,540 ms (−59,18 %) / 1,232 Mio | 208 988 |
+| 10 000 000 | **58,99 ms** (−49,70 %) / 1 010,2 Kio, 510 allocs | 143,0 ms (−50,49 %) / 15,88 Mio | 60,57 ms (−49,62 %) / 1,065 Mio | 2 089 877 |
+| 100 000 000 *(scale `n=5`)* | 881,2 ms / 425,2 Mio, 2 142 allocs | 2,905 s / 883,3 Mio | **825,7 ms** / 418,1 Mio, 3 232 allocs | 20 898 764 |
+
+Pour rejouer `benchstat` sur la baseline ou la courbe d'échelle :
+`go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70 docs/audits/bench-baseline.txt`
+(et idem sur `docs/audits/bench-scale-2026-12.txt`).
+
+**Positionnement GMP (`v5.1.0`, [`docs/audits/bench-gmp-2026-12.txt`](docs/audits/bench-gmp-2026-12.txt)).**
+Sur le même hôte (`go1.26.1 linux/amd64`, 2 vCPUs, `libgmp 6.3.0`, 8 échantillons × `-benchtime=3x`),
+`GMPCalculator` (boucle Takahashi sur `ncw/gmp`, `PERF-11`) atteint **`3,730 ms`** à F(1M) et **`53,43 ms`**
+à F(10M) (`18 allocs/op` Go ; libgmp alloue ses membres hors tas Go). `FastDoubling` en Go pur
+(`FFTThreshold=220_000`) mesure **`6,007 ms`** à F(1M) (`fast ÷ gmp = 1,61`, $p=0{,}000$) et **`60,30 ms`**
+à F(10M), soit à **1,13×** de GMP C/assembleur (`+12,85 %`, $p=0{,}000$). Un prototype CGO direct
+`C.mpz_fib_ui` a été mesuré à `3,272 ms` @ 1M / `47,749 ms` @ 10M mais écarté au profit de `ncw/gmp`
+pour préserver l'annulation par bit, la progression et la compatibilité `golangci-lint --build-tags=gmp`
+([`GMP.md` § Performance](docs/algorithms/GMP.md#performance)).
+
+**CLI PGO et empreinte résidente ([`docs/audits/mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt)).**
+Un processus neuf par ligne, binaire compilé avec `-pgo=auto` (`cmd/fibcalc/default.pgo`, vérification
+ABBA `-pgo=off` vs `-pgo=auto` : **−3,02 %** geomean CLI, 0 régression), heuristiques par défaut
+(`Parallelism=16384 bits, FFT=220000 bits`) :
+
+| Commande (`fibcalc -n <N> ...`) | N = 10 000 000 | N = 100 000 000 | Notes vérifiées |
+|---|---|---|---|
+| `-algo fast` (nu) | **0,081 s** / 24,1 Mio RSS | **0,882 s** / 203,4 Mio RSS | Calcul + résumé binaire seul |
+| `-algo fast -d` (sans `-c`) | **0,088 s** / 24,7 Mio RSS | **0,892 s** / 203,7 Mio RSS | Métadonnées en $O(1)$ (`FormatScientific128`, `+7–10 ms` vs nu) |
+| `-algo fast -d -o out.txt` | **0,759 s** / 129,7 Mio RSS | **18,881 s** / 1 530,2 Mio RSS | `FormatDecimalFast` unique + `bufio` 256 Kio, parité SHA-256 avec `-q` |
+| `-algo fast -q > q.txt` | **0,774 s** / 124,4 Mio RSS | **16,541 s** / 1 525,2 Mio RSS | Écriture des 2,09 M / 20,90 M chiffres sur stdout |
+| `--algo all -log-level debug` | **0,321 s** / 91,0 Mio RSS | **4,811 s** / 883,1 Mio RSS | **`gc_cycles=0`** sur les 3 algorithmes (zéro GC d'urgence) |
+
+### Relevés historiques (`v5.0.0`, 2026-09, autre hôte — Windows 11, 24 fils)
+
+Conservés pour mémoire ; autre CPU (Intel Core Ultra 9 275HX, 24 fils), autre OS (Windows 11) et autre
+version Go (`go1.27.0`), donc **non comparables directement** au relevé Linux 2 vCPUs ci-dessus.
+Médianes de 10 échantillons (`-benchtime=1x`) sur [`docs/audits/bench-scale-2026-09.txt`](docs/audits/bench-scale-2026-09.txt) (EVAL-09) :
 
 | N | Fast Doubling | Matrix Exp. | FFT-Based | Chiffres décimaux |
 |---|---|---|---|---|
@@ -215,74 +258,24 @@ de `benchstat` :
 | 10 000 000 | **32,28 ms ± 13 %** / 16,63 Mio | 35,23 ms ± 5 % / 84,95 Mio | 36,53 ms ± 13 % / 29,52 Mio | 2 089 877 |
 | 100 000 000 | **193,2 ms ± 11 %** / 561,5 Mio | 351,4 ms ± 19 % / 1,059 Gio | 272,0 ms ± 3 % / 347,1 Mio | 20 898 764 |
 
-Pour rejouer :
-`go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70 docs/audits/bench-scale-2026-09.txt`
-(préfixer `MSYS_NO_PATHCONV=1` sous Git Bash).
+Sur ce même hôte 24 fils, la référence GMP historique [`docs/audits/bench-gmp-2026-09.txt`](docs/audits/bench-gmp-2026-09.txt)
+(WSL2, anciennes boucles à 3 produits, `n=5`) donnait `fast ÷ gmp` = 1,21 à F(1M) (non significatif, $p=0{,}151$)
+et 0,77 à F(10M) (31,49 ms vs 41,06 ms, $p=0{,}008$), et le relevé mémoire historique
+[`docs/audits/mem-baseline-2026-09.txt`](docs/audits/mem-baseline-2026-09.txt) (delta `MemStats.Sys`, base de
+l'estimateur `--memory-limit`, majorant d'au plus **2,47×**) mesurait :
 
-Ce que ces chiffres mesurent : un appel à `Calculate`, résultat rendu en `*big.Int` sans conversion
-décimale, en temps écoulé sur 24 fils — aucun temps CPU n'est relevé. `-benchtime=1x` : un appel par
-échantillon, sans itération de rodage écartée ; le premier échantillon est le plus lent de son groupe
-dans 6 groupes sur 12. La médiane et l'intervalle y résistent, mais à 100 000 les autres échantillons
-se dispersent aussi (± 46 %) : ligne à lire comme un ordre de grandeur. Un seul
-hôte, non reproduit ailleurs. `fast` a la médiane la plus basse aux quatre tailles ; au seuil de Bonferroni
-(0,05 / 12 comparaisons ≈ 0,004), l'écart est significatif à 100K, 1M et 100M, pas à 10M, où les trois
-calculateurs ne se séparent pas. À 100M, `fft` alloue toutefois moins que `fast`.
-Comparaisons par paires, pente entre tailles et confrontation à la borne Θ(n^1,585) de
-[`FFT.md`](docs/algorithms/FFT.md#complexity-analysis) :
-[`docs/PERFORMANCE.md` § Scale curve](docs/PERFORMANCE.md#scale-curve-four-sizes-one-host). En bref, la
-pente ne confirme ni ne réfute la borne : celle-ci est asymptotique, son régime commence vers
-n ≈ 9·10⁸, et un temps écoulé sur 24 fils mêle le travail et l'efficacité du parallélisme.
-
-F(100 000 000) est donc désormais chronométré : 193,2 ms en médiane pour `fast`, calcul seul. Ce chiffre
-remplace le 0,204 s consigné sans artefact dans [`CHANGELOG.md`](CHANGELOG.md) au 2026-06-09.
-
-La **baseline du gate de non-régression** reste
-[`docs/audits/bench-baseline.txt`](docs/audits/bench-baseline.txt) (linux/amd64, 24 fils, `-count=5
--benchtime=1x`, estampille `baseline-2026-07-07`, arène ×10) : 3,15 ms et 23,87 ms pour `fast` à F(1M) et
-F(10M). Autre hôte, autre OS, autre version de Go : elle ne se compare pas à la courbe ci-dessus, et
-`benchstat` refuse d'ailleurs d'aligner les deux fichiers. Les autres fichiers de
-[`docs/audits/`](docs/audits/) sont des A/B ciblés (seuils dynamiques et leur retrait, cache FFT,
-memclr des pools, stabilité du micro-benchmark), un relevé mémoire, et la mesure GMP ci-dessous.
-
-**Positionnement.** [`docs/audits/bench-gmp-2026-09.txt`](docs/audits/bench-gmp-2026-09.txt) (EVAL-07 :
-WSL2 Ubuntu sur le même processeur, `go1.26.1`, libgmp 6.3.0, 5 échantillons) oppose `fast` à
-`GMPCalculator` — la **même boucle de doublement à trois produits**, exécutée sur les entiers `mpz` de
-GMP. Ce n'est **pas** `mpz_fib_ui`, la fonction Fibonacci de GMP, qui double avec deux carrés par bit
-[[11]](docs/REFERENCES.md#ref-11) ; ni elle ni le `fibonacci()` de PARI/GP ne sont mesurés ici
-([`COMPARISON.md` § Related work](docs/algorithms/COMPARISON.md#related-work-not-measured)). Rapport
-`fast` ÷ `gmp` : **1,21** à F(1M) (4,037 ms contre 3,324 ms), écart **non significatif** (p = 0,151,
-n = 5 — un premier échantillon GMP lent emporte le verdict) ; **0,77** à F(10M) (31,49 ms contre
-41,06 ms, p = 0,008). `fast` peut paralléliser, `GMPCalculator` est séquentiel : c'est un rapport de
-temps écoulé sur 24 fils, pas une comparaison d'arithmétique à cœur égal, et le dépôt n'établit donc
-pas que `math/big` multiplie plus vite que GMP. Les B/op de GMP ne se comparent pas non plus (libgmp
-alloue hors du tas Go). Détail et limites : [`GMP.md` § Performance](docs/algorithms/GMP.md#performance).
-
-Côté mémoire, l'adoption du multiplicateur d'arène ×10 (2026-07-07) réduit les B/op FFT à F(10M) de **−16 %**
-vs ×15, allocations inchangées — gain confirmé en ordre d'exécution inversé (addendum
-[ADR-0009](docs/adr/0009-audit-2026-07-cleanup-and-rejected-fib05.md)).
-
-L'**empreinte réelle du processus** est un chiffre distinct des B/op ci-dessus : elle est relevée dans
-[`docs/audits/mem-baseline-2026-09.txt`](docs/audits/mem-baseline-2026-09.txt) (delta de
-`runtime.MemStats.Sys`, **un processus par point** — `Sys` ne redescend jamais, plusieurs points dans un
-même processus ne rapporteraient que leur maximum) :
-
-| N | `-algo fast` | `-algo fft` | `-algo matrix` | `-algo all` (défaut, trois calculateurs de front) |
+| N | `-algo fast` | `-algo fft` | `-algo matrix` | `-algo all` (trois calculateurs de front) |
 |---|---|---|---|---|
 | 1 000 000 | 9 Mo | 18 Mo | 13 Mo | 23 Mo |
 | 10 000 000 | 62 Mo | 67 Mo | 141 Mo | 101 Mo |
 | 100 000 000 | 617 Mo | 460 Mo | — | — |
 
-C'est cet ordre de grandeur que l'estimation de `--memory-limit` manquait d'un facteur 5 à 12 avant
-l'audit 2026-09 : 12 Mo annoncés pour 141 Mo réels à F(10M). Le modèle actuel ne passe jamais sous le
-réel et le majore d'au plus **2,47×** ; il reste donc une borne haute, pas une prédiction.
-
-**Choix d'algorithme** : `fast` pour l'usage général (le plus régulier) ; `matrix` pour la pédagogie et la
-validation croisée ; `fft` — la même boucle de doublement que `fast`, multiplication forcée en FFT
-(cf. [Algorithmes](#algorithmes)) — n'est plus rapide que `fast` à aucune des quatre tailles mesurées
-(à égalité statistique à F(10M), 41 % plus lent à F(100M)) ; qu'il devienne compétitif au-delà de F(100M)
-reste une hypothèse que le dépôt ne teste pas. Méthodologie, tuning et suivi de
-non-régression : [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) ; baseline du gate perf :
-`docs/audits/bench-baseline.txt` (régénérée le 2026-07-07).
+**Choix d'algorithme** : `fast` pour l'usage général (le plus régulier à toutes les tailles) ; `matrix`
+pour la pédagogie et la validation croisée ; `fft` — la même boucle Takahashi que `fast` avec FFT forcée
+à chaque pas — pour isoler le moteur `bigfft` (devient compétitif aux très grandes tailles : 825,7 ms vs
+881,2 ms à F(100M) sur l'hôte 2 vCPUs) ; `gmp` (`-tags gmp`) pour disposer de la référence GNU MP.
+Méthodologie, tuning et suivi de non-régression : [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) ;
+baseline du gate perf : `docs/audits/bench-baseline.txt` (rafraîchie le `2026-12-04`).
 
 ---
 
@@ -294,24 +287,24 @@ fibcalc [flags]
 
 | Flag | Raccourci | Défaut | Description |
 |---|---|---|---|
-| `-n` | | 100 000 000 | Indice Fibonacci. La commande nue (donc `-algo all`) prend 2,1 s et 675 Mo de mémoire résidente sur l'hôte de référence ([`mem-baseline-2026-09.txt`](docs/audits/mem-baseline-2026-09.txt), addendum) ; `-q` y ajoute l'écriture des 20,9 millions de chiffres. Un n dont l'estimation mémoire dépasse le tas adressable par Go (256 Tio en 64 bits, soit n au-delà d'environ 1,8·10¹³ ; 4 Gio en 32 bits) est refusé, code 4 ; `-last-digits` reste disponible. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
+| `-n` | | 100 000 000 | Indice Fibonacci. La commande nue (donc `-algo all`) prend 4,81 s et 883 Mio RSS sur l'hôte Linux 2 vCPUs ([`mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt), `gc_cycles=0`) — ou 2,1 s et 675 Mo sur l'hôte Windows 24 fils ([`mem-baseline-2026-09.txt`](docs/audits/mem-baseline-2026-09.txt)) ; `-q` y ajoute l'écriture des 20,9 millions de chiffres. Un n dont l'estimation mémoire dépasse le tas adressable par Go (256 Tio en 64 bits, soit n au-delà d'environ 1,8·10¹³ ; 4 Gio en 32 bits) est refusé, code 4 ; `-last-digits` reste disponible. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
 | `-algo` | | `all` | `fast`, `matrix`, `fft` ou `all` (comparaison) ; `gmp` en plus sous `-tags gmp` |
-| `-calculate` | `-c` | `false` | Affiche la valeur calculée |
-| `-verbose` | `-v` | `false` | Affiche la valeur complète |
-| `-details` | `-d` | `false` | Détails de performance et métadonnées |
-| `-output` | `-o` | | Écrit le résultat dans un fichier, y compris sous `-last-digits` |
+| `-calculate` | `-c` | `false` | Affiche la valeur calculée (`FormatDecimalFast`) |
+| `-verbose` | `-v` | `false` | Affiche la valeur complète (`FormatDecimalFast`) |
+| `-details` | `-d` | `false` | Détails de performance et métadonnées en $O(1)$ sans conversion décimale (`FormatScientific128` + `digitalRoot`/`lastNDigits` sans alloc `big.Int`) |
+| `-output` | `-o` | | Écrit le résultat dans un fichier (dédupliqué avec `-c`/`-v`/`-q`, `bufio` 256 Kio), y compris sous `-last-digits` |
 | `-quiet` | `-q` | `false` | Sortie minimale (scripts) |
 | `-machine` | | `false` | Sortie machine (sans ANSI) |
-| `-tui` | | `false` | Dashboard TUI interactif |
+| `-tui` | | `false` | Dashboard TUI interactif (métriques mémoire non-STW via `runtime/metrics`) |
 | `-tui-theme` | | `dark` | Palette TUI : `dark` ou `high-contrast` |
-| `-last-digits` | | `0` | Derniers K chiffres décimaux (mémoire O(K)) |
-| `-memory-limit` | | | Budget mémoire (ex. `8G`) ; l'estimation préalable est une **borne haute** (re-modélisée en 2026-09 : elle sous-estimait d'un facteur 5 à 12) |
-| `-gc-control` | | `auto` | GC pendant le calcul : `auto`, `aggressive`, `disabled` |
+| `-last-digits` | | `0` | Derniers K chiffres décimaux (mémoire O(K) ; `uint64` 0 alloc ≤ 18, Barrett FFT > 50 000) |
+| `-memory-limit` | | | Budget mémoire (ex. `8G`) ; l'estimation préalable est une **borne haute** (re-modélisée en 2026-09) |
+| `-gc-control` | | `auto` | GC pendant le calcul : `auto` (sans `runtime.GC()` final), `aggressive` (purge finale), `disabled` |
 | `-timeout` | | `5m` | Durée maximale du calcul |
 | `-log-level` | | `off` | Diagnostics sur stderr : `off`, `error`, `warn`, `info`, `debug` |
-| `-threshold` / `-fft-threshold` | | `0` (auto) | Seuils en bits (0 = valeur lue dans une table selon le matériel détecté — nombre de CPU, SIMD, taille de mot —, **pas une mesure** ; `-1` = désactive) |
-| `-strassen-threshold` | | `0` (auto) | Seuil en bits (0 = même table matérielle ; `-1` invalide, voir ci-dessous) |
-| `-calibrate` / `-auto-calibrate` | | `false` | Calibration des seuils pour cet hôte |
+| `-threshold` / `-fft-threshold` | | `0` (auto) | Seuils en bits (0 = heuristiques calibrées `16384/32768` et `220000` [64b] / `110000` [32b] ; `-1` = désactive) |
+| `-strassen-threshold` | | `0` (auto) | Seuil en bits (0 = heuristique `1024` [≥4 CPU] / `2048` [<4 CPU] ; `-1` invalide, voir ci-dessous) |
+| `-calibrate` / `-auto-calibrate` | | `false` | Calibration des seuils pour cet hôte (chauffe + médiane sur 3 essais entrelacés, profil v5) |
 | `-calibration-profile` | | | Chemin du profil de calibration |
 | `-profile-max-age` | | `168h` | Âge maximal d'un profil de calibration en cache avant recalibration |
 | `-cpuprofile` / `-memprofile` | | | Profils pprof (CPU pendant le calcul, tas après) écrits dans le fichier donné |
@@ -352,7 +345,7 @@ Une variable `FIBCALC_*` n'est lue que si le flag correspondant est absent de la
 > `ParseConfig` (`internal/app/app.go:New`), et celle-ci consulte les marqueurs posés par `ParseConfig`
 > pour laisser intact ce qui a été fixé explicitement (`internal/config/thresholds.go`).
 > Le profil est lu à `--calibration-profile`, ou à `~/.fibcalc_calibration.json` par défaut ; il n'est
-> retenu que si `IsValid()` passe (version de profil, nombre de CPU, `GOARCH`, taille de mot, clé
+> retenu que si `IsValid()` passe (version de profil **5**, nombre de CPU, `GOARCH`, taille de mot, clé
 > heuristique SIMD) et si la config résultante valide encore. Sans profil valide,
 > `ApplyAdaptiveThresholds` ne remplit que les seuils laissés à 0.
 >
@@ -379,42 +372,31 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
-- **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.ps1` et la CI ; dernière mesure
-  **94,3 %** des instructions (2026-11-07, `go1.27.3 windows/amd64`, 22 paquets ; 96,0 % le 2026-10-11
-  sous `go1.27.0`). Le chiffre est
-  daté, pas figé ; le plancher, relevé de 80 à 90 % le 2026-09-23, laisse 4 points sous la mesure
-  de la CI Ubuntu (94,0 % le 2026-09-21). Détail, commande de re-datation et angles morts :
-  [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage) (directive A5-04, amendée le 2026-09-04).
+- **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
+  dernière mesure **93,3 %** des instructions (2026-12-04, `go1.26.1 linux/amd64`, 22 paquets ;
+  94,3 % le 2026-11-07 sous `go1.27.3 windows/amd64`). Le chiffre est daté, pas figé ; le plancher,
+  relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
+  angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
   non-régression (étendu à F(50k/100k/200k) sous ADR-0004 §B5) — aucune mise à jour sans ADR.
-- **Race detector** : exige CGO et un compilateur C. `scripts/check.ps1` sonde les deux et active `-race`
-  quand ils sont présents — relevé du 2026-11-07 : 22 paquets verts sur cet hôte Windows. Sans compilateur
-  C, la passe complète se fait via **WSL** (`wsl go test -race ./...`). Les scripts shell sont épinglés en
-  LF (`.gitattributes`) pour rester exécutables côté WSL.
-- **Lint bloquant** : depuis l'audit 2026-09 (GATE-01), `golangci-lint` **v2** fait échouer
-  `check.sh`/`check.ps1`, y compris quand le binaire est absent. Il était consultatif : les scripts
-  affichaient l'échec puis écrivaient `Overall: PASS`.
+- **Race detector** : exige CGO et un compilateur C. `scripts/check.sh` et `scripts/check.ps1` activent
+  `-race -shuffle=on -count=1` sur les **22 paquets** — verts le 2026-12-04 (Linux) et le 2026-11-07
+  (Windows). Les scripts shell sont épinglés en LF (`.gitattributes`) pour rester exécutables côté WSL.
+- **Lint bloquant** : depuis l'audit 2026-09 (GATE-01), `golangci-lint` **v2** (`v2.15.0`) fait échouer
+  `check.sh`/`check.ps1`, y compris quand le binaire est absent.
 - **Backend GMP sous gate** : depuis 2026-07, `scripts/check.sh` compile et teste `-tags gmp -race`
-  (étape 3b, **dure** quand les headers libgmp sont présents, SKIP sinon) — le tag ne peut plus casser
-  silencieusement. Validation manuelle : `wsl go test -tags gmp -race ./internal/fibonacci/`.
+  (étape 3b, **dure** quand les headers libgmp sont présents, SKIP sinon) — vert le 2026-12-04 avec
+  `libgmp 6.3.0`. Validation manuelle : `go test -tags gmp -race ./internal/fibonacci/`.
 - Environnement reproductible : [`.devcontainer/`](.devcontainer/devcontainer.json) (Go + CGO + libgmp +
   benchstat) ou [`Dockerfile`](Dockerfile) multi-étages.
-- Décisions architecturales : [`docs/adr/`](docs/adr/) (0001–0014, plus `0000-template.md`).
-  ⚠ **Dernière campagne : le suivi d'évaluation du 2026-10-10**
-  ([ADR-0014](docs/adr/0014-suivi-2026-10-decisions.md)), après l'évaluation académique du 2026-09-15,
-  exécutée le 2026-09-23 ([ADR-0013](docs/adr/0013-evaluation-2026-09-decisions.md)), et l'audit « livre »
-  du 2026-09-07 ([ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md)). Avant eux, l'audit du 2026-09-03,
-  en deux passes — l'audit exhaustif (23 constats,
-  [ADR-0010](docs/adr/0010-audit-2026-09-decisions.md)) puis la passe de sur-ingénierie
-  ([ADR-0011](docs/adr/0011-audit-2026-09-ponytail.md)). Les deux ADR consignent les décisions retenues
-  **et** les candidats rejetés, avec la mesure ou l'ADR qui les rejette, pour qu'un audit futur ne les
-  re-propose pas sans élément nouveau. Le plan de travail du premier (`audit.md`) a été **retiré de
-  l'arbre** une fois exécuté et se relit à l'historique git.
-  Les audits 2026-07 ([ADR-0009](docs/adr/0009-audit-2026-07-cleanup-and-rejected-fib05.md)) et 2026-08-07
-  ont suivi la même règle ; celui de 2026-08-07 **n'a pas d'ADR** — il ne tranchait aucune décision
-  d'architecture, et son journal de boucle (`gauntlet-log.md`) a été retiré le 2026-08-08.
+- Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0015`, plus `0000-template.md`).
+  **Dernière campagne : l'audit de performance du 2026-12-04** (`v5.1.0`,
+  [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md), `audit.md`, `plan.md`), après l'audit du
+  2026-11-07, le suivi d'évaluation du 2026-10-10 ([ADR-0014](docs/adr/0014-suivi-2026-10-decisions.md)),
+  l'évaluation académique exécutée le 2026-09-23 ([ADR-0013](docs/adr/0013-evaluation-2026-09-decisions.md))
+  et l'audit « livre » du 2026-09-07 ([ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md)).
   Le tableau « Historique des audits et jalons » de
-  [`docs/audits/HISTORY.md`](docs/audits/HISTORY.md) en porte le détail.
+  [`docs/audits/HISTORY.md`](docs/audits/HISTORY.md) en porte le détail complet.
 
 Commandes principales (équivalents `go` pour Windows sans GNU make) :
 
@@ -425,10 +407,10 @@ make test-win        # go test -v -cover ./...         (Windows sans gcc, sans -
 make lint            # golangci-lint run ./...  (v2 : 21 linters + formateur gofmt)
 make coverage        # rapport HTML            (équiv. : go test ./... -coverprofile=coverage.out && go tool cover -html=coverage.out -o coverage.html)
 make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benchmem ./internal/fibonacci/)
-make bench-baseline  # rafraîchit la baseline de non-régression docs/audits/
+make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC
+make stats           # décompte canonique packages/LOC (22 paquets, 21 532 LOC prod, 35 921 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :
@@ -440,7 +422,7 @@ Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, gold
 
 ## Contribution et licence
 
-- Changements notables : [`CHANGELOG.md`](CHANGELOG.md) (format Keep-a-Changelog, SemVer — release courante : `v5.0.0`).
+- Changements notables : [`CHANGELOG.md`](CHANGELOG.md) (format Keep-a-Changelog, SemVer — release courante : **`v5.1.0`**).
 - Workflow de contribution : [`CONTRIBUTING.md`](CONTRIBUTING.md) — test rouge → fix → vert,
   validation locale complète avant chaque commit.
 - Langue des documents : narratif (README, CHANGELOG, ADR, `docs/audits/`) en français, référence
@@ -457,14 +439,12 @@ Le cœur de multiplication FFT de `internal/bigfft` dérive de
 [`NOTICE`](NOTICE), l'image Docker l'embarque, et chaque fichier dérivé l'indique en en-tête.
 
 Architecture et algorithmique inspirées de la littérature classique (Schönhage-Strassen, Strassen-Winograd,
-fast doubling) ; outillage : Go, Bubble Tea, benchstat, golangci-lint, gosec. Audits, refactorisation et
-optimisation 2026 réalisés avec [Claude Fable 5](https://www.anthropic.com/news/claude-fable-5-mythos-5),
-Claude Opus 4.8 et Claude Opus 5 (Anthropic) : audit exhaustif 2026-07 (~40 findings, orchestration
-multi-agents — Claude Opus 4.8 pilote, exécuteurs Claude Sonnet), suivi 2026-07-07 (release v4.0.0, gate GMP,
-balayage arène ×10 — Claude Fable 5), audit qualité et documentation 2026-08-07 (boucle
-bâtisseur/critique, lint et gosec à zéro — Claude Opus 5), audit exhaustif du code Go 2026-09-03
-(23 constats, trois défauts hauts corrigés, lint rendu bloquant — Claude Opus 5), puis passe de
-sur-ingénierie 2026-09-03 (~25 suppressions ou replis, build `gmp` réparé — Claude Opus 5), audit « livre »
-2026-09-07 (CI, outils épinglés, `v4.1.0` — Claude Fable 5.1), évaluation académique du 2026-09-15 (grille
-universitaire C1–C10 — Claude Fable 5.1) et exécution de son plan le 2026-09-23 (`v5.0.0`, boucle
-bâtisseur/critique à l'aveugle — Claude Opus 5.5).
+Takahashi fast doubling) ; outillage : Go, Bubble Tea, benchstat, golangci-lint, gosec. Audits,
+refactorisation et optimisation 2026 réalisés avec [Claude Fable 5](https://www.anthropic.com/news/claude-fable-5-mythos-5),
+Claude Opus 4.8, Claude Opus 5 / 5.5 (Anthropic) et Gemini (Google DeepMind) : audit exhaustif 2026-07
+(~40 findings, orchestration multi-agents), suivi 2026-07-07 (`v4.0.0`, gate GMP, balayage arène ×10),
+audit qualité et documentation 2026-08-07 (lint et gosec à zéro), audit exhaustif 2026-09-03 (23 constats,
+lint bloquant) et passe de sur-ingénierie, audit « livre » 2026-09-07 (CI, outils épinglés, `v4.1.0`),
+évaluation académique 2026-09-15 / 2026-09-23 (`v5.0.0`), suivi 2026-10-10 (`internal/clock`), audit
+du dépôt 2026-11-07, et audit de performance et de profilage 2026-12-04 (`v5.1.0`, `PERF-00`–`PERF-15`,
+`−50,49 %` geomean `sec/op`, `−77,38 %` `allocs/op`).

@@ -47,15 +47,20 @@ permettent de rejouer une comparaison.
 
 | Fichier | Contenu |
 |---|---|
-| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % |
+| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % ; rafraîchie le 2026-12-04 (`PERF-15`, `ADR-0015 D7`, commit `d861483` + PGO : `100K/1M/10M`, `-count=8 -benchtime=3x` après chauffe `1x`, linux/amd64 2 vCPUs ; geomean −50,49 % vs `base-v0.txt`) |
 | [`bench-dtm-2026-09.txt`](bench-dtm-2026-09.txt) | Seuils dynamiques, mesure qui a réfuté le gain d'ADR-0001 |
 | [`bench-dtm-removal-2026-09.txt`](bench-dtm-removal-2026-09.txt) | Suppression des seuils dynamiques (EVAL-10) : `main` contre la branche, ordre ABBA puis alternances, sec/op neutre |
+| [`bench-fft-threshold-2026-12.txt`](bench-fft-threshold-2026-12.txt) | Balayage ABBA de `DefaultFFTThreshold` (`{180K, 220K, 260K}` vs `500K` bits, `PERF-14`) : établit `220_000` bits (`FastDoubling/1M` −40,81 % multi-cœur, −25,92 % mono-cœur, `MatrixExp/1M` −14,93 %, `MatrixExp/10M` −18,42 %, zéro régression) |
 | [`bench-fftcache-2026-09.txt`](bench-fftcache-2026-09.txt) | Plafond de la cache FFT, mesure du rejet ADR-0010 R1 |
-| [`bench-gmp-2026-09.txt`](bench-gmp-2026-09.txt) | Référence externe (EVAL-07) : `FastDoubling` contre `GMPCalculator` — même boucle de doublement sur `mpz`, séquentielle, pas `mpz_fib_ui` — à F(1M) et F(10M), 5 échantillons, WSL2 ; lu dans [`GMP.md` § Performance](../algorithms/GMP.md#performance) |
+| [`bench-gmp-2026-09.txt`](bench-gmp-2026-09.txt) | Référence externe historique (EVAL-07) : `FastDoubling` contre `GMPCalculator` — ancienne boucle à 3 produits sur `mpz`, séquentielle — à F(1M) et F(10M), 5 échantillons, WSL2 ; lu dans [`GMP.md` § Performance](../algorithms/GMP.md#performance) |
+| [`bench-gmp-2026-12.txt`](bench-gmp-2026-12.txt) | Référence externe `v5.1.0` (`PERF-15`, `libgmp 6.3.0`, linux/amd64 2 vCPUs, 8 échantillons `-benchtime=3x`) : `FastDoubling` Takahashi (`FFTThreshold=220K`) contre `GMPCalculator` Takahashi sur `ncw/gmp` à F(1M) et F(10M) (`fast ÷ gmp` = 1,13 à 10M) ; lu dans [`GMP.md` § Performance](../algorithms/GMP.md#performance) |
 | [`bench-poolclear-2026-09.txt`](bench-poolclear-2026-09.txt) | Vidage de pool |
 | [`bench-purego-2026-10.txt`](bench-purego-2026-10.txt) | `go:linkname` (défaut) contre `-tags purego` à F(10M), six tours entrelacés, Windows ; fonde ADR-0014 D2 |
-| [`bench-scale-2026-09.txt`](bench-scale-2026-09.txt) | Courbe d'échelle (EVAL-09) : `BenchmarkFibonacci`, trois calculateurs à 100K, 1M, 10M et 100M, 10 échantillons, Windows ; pas une baseline de gate ; lue dans [`PERFORMANCE.md` § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host) |
-| [`mem-baseline-2026-09.txt`](mem-baseline-2026-09.txt) | Empreinte mémoire mesurée, base de l'estimateur ; sonde recopiée et addendum sur la commande nue (2026-10-10) |
+| [`bench-scale-2026-09.txt`](bench-scale-2026-09.txt) | Courbe d'échelle historique (EVAL-09) : `BenchmarkFibonacci`, trois calculateurs à 100K, 1M, 10M et 100M, 10 échantillons, Windows 24 fils ; pas une baseline de gate ; lue dans [`PERFORMANCE.md` § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host) |
+| [`bench-scale-2026-12.txt`](bench-scale-2026-12.txt) | Courbe d'échelle `v5.1.0` (`PERF-15`) : `BenchmarkFibonacci`, trois calculateurs à 100K, 1M, 10M (`n=8`, `-benchtime=3x`) et 100M (`n=5`, `-benchtime=1x`) après chauffe, linux/amd64 2 vCPUs ; lue dans [`PERFORMANCE.md` § Scale curve](../PERFORMANCE.md#scale-curve-2026-12-v510) |
+| [`bench-takahashi-2026-12.txt`](bench-takahashi-2026-12.txt) | Duel ABBA `PERF-09` (`ADR-0015 D2`) : boucle Takahashi à 2 carrés contre `PERF-08` (3 produits + pas final spécialisé) à `100K/1M/10M/100M`, `GOMAXPROCS=1` et `2` ; fonde le verdict `(a)` (adoption globale, −15,93 % à −26,85 % sur FFT, zéro régression sous-FFT) |
+| [`mem-baseline-2026-09.txt`](mem-baseline-2026-09.txt) | Empreinte mémoire mesurée historique, base de l'estimateur ; sonde recopiée et addendum sur la commande nue (2026-10-10) |
+| [`mem-baseline-2026-12.txt`](mem-baseline-2026-12.txt) | Relevé CLI PGO et empreinte résidente `v5.1.0` (`PERF-15`, linux/amd64 2 vCPUs) : temps muraux, RSS pic, `gc_cycles=0` vérifié sous `--algo all -log-level debug`, parité SHA-256 `-d -o` vs `-q` à F(10M) et F(100M), et vérification ABBA `-pgo=off` vs `-pgo=auto` (−3,02 % geomean) |
 | [`microbench-stability-2026-09.txt`](microbench-stability-2026-09.txt) | Stabilité des micro-benchmarks de calibration ; addendum 2026-10-10 sur la résolution de l'horloge Windows (ADR-0014 D1) |
 | [`tags-rewrite-2026-10.txt`](tags-rewrite-2026-10.txt) | Sauvegarde des 18 étiquettes `rewrite/*` supprimées le 2026-10-10 (ADR-0014 D5) : nom, commit, messages des deux annotées |
 

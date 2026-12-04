@@ -198,66 +198,70 @@ layer are in the later sections of this document.
 ```mermaid
 flowchart TD
   A["cmd/fibcalc/main.go — run()"] --> B["app.New — ParseConfig: flags, then FIBCALC_*"]
-  B --> C{"Calibration profile<br/>loaded and valid?"}
+  B --> C{"Calibration profile v5<br/>loaded and valid?"}
   C -->|yes| D["applyProfileThresholds<br/>fills the thresholds left unset"]
-  C -->|no| E["ApplyAdaptiveThresholds<br/>hardware table: CPU / SIMD / word"]
+  C -->|no| E["ApplyAdaptiveThresholds<br/>calibrated heuristics: 16384/32768, 220K/110K, 1024/2048"]
   D --> F["Application.Run — dispatch<br/>completion · calibrate · tui · calculate"]
   E --> F
   F --> G["runCalculate<br/>--memory-limit guard, timeout, SIGINT/SIGTERM"]
   G --> H["orchestration.ExecuteCalculations<br/>1 calculator direct, errgroup under -algo all"]
-  H --> I["FibCalculator.CalculateWithObservers<br/>n ≤ 93 direct · FFT cache · GCController"]
-  I --> J["FastDoublingCalculator.CalculateCore<br/>borrowed state + arena, AdaptiveStrategy"]
-  J --> K["ExecuteDoublingLoop<br/>bits.Len64(n) rounds — 20 for n = 1,000,000"]
-  K --> L{"FK1.BitLen() above<br/>the FFT threshold?"}
-  L -->|yes| M["executeDoublingStepFFT<br/>internal/bigfft, transforms reused"]
-  L -->|no| N["smartMultiply / smartSquare<br/>per-operand re-test, else math/big"]
-  M --> O["F(2k) = 2·T3 − T2 ; F(2k+1) = T1 + T2<br/>pointer rotation, addition step if bit = 1"]
+  H --> I["FibCalculator.CalculateWithObservers<br/>n ≤ 93 uint64 · FFT cache · non-STW GCController"]
+  I --> J["FastDoublingCalculator.CalculateCore<br/>stateCache / pool + 2x balanced arena, AdaptiveStrategy"]
+  J --> K["ExecuteDoublingLoop (Takahashi)<br/>uint64 prefix, then 2 squarings/bit, 1 mult on final bit"]
+  K --> L{"FK.BitLen() above<br/>FFTThreshold (220,000)?"}
+  L -->|yes| M["executeTakahashi*StepFFT (lazy pool warm)<br/>internal/bigfft, 4 / 3 transforms"]
+  L -->|no| N["executeTakahashi*StepMultiplications<br/>math/big Karatsuba (parallel2 above threshold)"]
+  M --> O["F(2k-1)=sa+sc ; F(2k+1)=4sa-sc+2(-1)^k<br/>pointer rotation, final bit 1 multiply"]
   N --> O
   O --> K
   K --> P["releaseStateWithResult<br/>result copied out of the arena"]
-  P --> Q["AnalyzeComparisonResults + CLIResultPresenter<br/>POSIX exit code to os.Exit"]
+  P --> Q["AnalyzeComparisonResults + CLIResultPresenter<br/>O(1) --details / FormatDecimalFast · POSIX exit"]
 ```
 
 1. **`cmd/fibcalc/main.go` — `run`.** `-V` / `-version` short-circuits everything else
    (`app.HasVersionFlag`). Otherwise `app.New` builds the application; it only fails while parsing or
    validating the configuration, so its error maps to code 4 (`ExitErrorConfig`) — except `--help`, which is 0.
 2. **`internal/app/app.go` — `New`.** `config.ParseConfig` reads the flags, then the `FIBCALC_*` variables
-   for those absent from the command line. The three thresholds are resolved right after: a calibration
-   profile that loads **and** validates fills the ones you did not set; failing that,
-   `config.ApplyAdaptiveThresholds` reads them from the hardware table (FFT-threshold box above).
+   for those absent from the command line. The three thresholds are resolved right after: a valid v5 calibration
+   profile fills the ones you did not set; failing that,
+   `config.ApplyAdaptiveThresholds` applies the calibrated heuristics (`Parallelism`: `16,384`/`32,768`,
+   `FFT`: `220,000` 64-bit / `110,000` 32-bit, `Strassen`: `1,024`/`2,048`, `PERF-05`/`PERF-14`).
 3. **`Run` — dispatch.** `-completion`, `-calibrate`, `-auto-calibrate` and `-tui` each go elsewhere;
    everything else falls into `runCalculate`.
 4. **`internal/app/calculate.go` — `runCalculate`.** `-last-digits K` branches to
-   `orchestration.ComputeLastDigits` (O(K) memory, no `big.Int` the size of F(n)). Otherwise: the
-   `--memory-limit` budget check, then `context.WithTimeout(-timeout)` wrapped in
-   `signal.NotifyContext(SIGINT, SIGTERM)` — that single context carries cancellation down to the core
-   of the loop.
+   `orchestration.ComputeLastDigits` (3-tier O(K) modular doubling: `uint64` ≤ 18 digits, linear-reduced
+   `big.Int`, FFT-Barrett > 50,000 digits, `PERF-11`). Otherwise: the `--memory-limit` budget check,
+   `context.WithTimeout(-timeout)`, and `signal.NotifyContext(SIGINT, SIGTERM)`.
 5. **`executeCalculations`.** `orchestration.GetCalculatorsToRun("fast", factory)` returns one calculator;
    `all` returns three (four under `-tags gmp`), sorted by name. The configuration's thresholds and GC mode
    become a `fibonacci.Options` here, the only vehicle of settings to the lower layers.
 6. **`internal/orchestration/orchestrator.go` — `ExecuteCalculations`.** One goroutine drains the progress
    channel. A single calculator takes a direct path; several go through `errgroup`, where the failure of
    one cancels the others through the shared context.
-7. **`internal/fibonacci/calculator.go` — `CalculateWithObservers`.** n ≤ 93: iterative addition and
-   immediate return. Beyond that: defence-in-depth memory guard, FFT cache configured, `bigfft` pools
-   pre-warmed, then execution under `GCController` — in `auto` mode, GC is switched off from
-   n ≥ 1,000,000 and restored even on panic (`WithGC`).
-8. **`fastdoubling.go` — `CalculateCore`.** Borrows a `CalculationState` and its arena (the calculator's
-   GC-immune slot, else `sync.Pool`), picks `AdaptiveStrategy`, then starts the loop.
-9. **`doubling_framework.go` — `ExecuteDoublingLoop`.** `bits.Len64(n)` rounds — **20** for
-   n = 1,000,000 — from the most significant bit to the least. Per round: three products
-   (T3 = FK·FK1, T1 = FK1², T2 = FK²), then F(2k) = 2·T3 − T2 and F(2k+1) = T1 + T2, pointer
-   rotation, and an addition step when the current bit is 1.
-10. **`strategy.go` — `AdaptiveStrategy.ExecuteStep`.** The only place the FFT is chosen:
-    `FK1.BitLen() > FFTThreshold` sends the whole step to `executeDoublingStepFFT`, which transforms
-    F(k) and F(k+1) once for the three products; otherwise `smartMultiply` / `smartSquare` re-test the
-    threshold operand by operand and fall back to `math/big`. At `-n 1000000` on this host that branch is
-    never taken.
-11. **Return.** `releaseStateWithResult` copies the result out of the arena before handing the state back
-    to the pool — otherwise the result would alias memory reused by the next call.
-    `AnalyzeComparisonResults` sorts the results, checks that they agree (that is where `-algo all`
-    detects a divergence, code 3) and renders them through `cli.CLIResultPresenter`; the POSIX code travels
-    up to `os.Exit`.
+7. **`internal/fibonacci/calculator.go` — `CalculateWithObservers`.** `n ≤ 93`: pure `uint64` iterative
+   addition (`calculateSmall`, 0 intermediate allocs, `PERF-11`). Beyond that: defence-in-depth memory guard,
+   FFT cache configured, then execution under `GCController` (`PERF-01`) — reads non-STW `runtime/metrics`,
+   sets a safe `GOMEMLIMIT` floor (`>= 2 × EstimateMemoryUsage(n)`) without overwriting an explicit user limit,
+   switches off GOGC for `n ≥ 1,000,000` in `auto` mode, and restores on exit without forcing `runtime.GC()`
+   unless in `aggressive` mode (`ADR-0015 D5`). `bigfft` pool warming happens **lazily** only when FFT is
+   actually entered (`PERF-07`), and `FibCalculator.Calculate` skips allocating `ProgressSubject` when
+   `progressChan == nil`.
+8. **`fastdoubling.go` — `CalculateCore`.** Borrows a `CalculationState` and its balanced `2x`-per-slot arena
+   (`stateCache`, shared with `FFTBasedCalculator`, `PERF-07`), picks `AdaptiveStrategy`, and starts the loop.
+9. **`doubling_framework.go` — `ExecuteDoublingLoop`.** `advanceUint64Prefix` consumes leading MSB bits in
+   `uint64` registers (`PERF-08`), then `executeDoublingLoopTakahashi` runs **Takahashi's 2-squaring recurrence**
+   (`PERF-09`, `ADR-0015 D2 (a)`): 2 squarings per interior bit, and 1 multiplication on the final bit `i == 0`
+   for both even and odd `n`.
+10. **`strategy.go` — `AdaptiveStrategy.executeTakahashiStep` / `executeTakahashiFinalStep`.** Tests
+    `FK.BitLen() > FFTThreshold` (`220,000` bits by default, `PERF-14`). At `-n 1000000`, the final step sees
+    `F(500,000)` (`347,121` bits > `220,000`) and executes `executeTakahashiFinalStepFFT` (3 transforms + 1
+    pointwise product); earlier steps stay on `math/big`.
+11. **Return.** `releaseStateWithResult` copies the result out of the arena before returning the state to
+    `stateCache` / pool. `AnalyzeComparisonResults` verifies cross-algorithm parity (code 3 on mismatch) and
+    presents via `cli.CLIResultPresenter` (`PERF-12`: `--details` without `-c`/`-v` uses $O(1)$
+    `orchestration.DecimalMetadata` → `bigfft.FormatScientific128` without decimal conversion; full decimal
+    output uses `orchestration.FormatDecimal` → `bigfft.FormatDecimalFast` and is deduplicated into `-o`
+    over a 256 KiB `bufio` writer).
 
 ---
 
@@ -273,7 +277,7 @@ flowchart TD
 ```text
 .
 ├── cmd/
-│   ├── fibcalc/                 # Main application entrypoint
+│   ├── fibcalc/                 # Main application entrypoint (+ default.pgo)
 │   └── generate-golden/         # Golden-data generator for tests
 ├── internal/                    # top-level packages (run `make stats` for the authoritative count)
 ├── test/
@@ -294,35 +298,36 @@ flowchart TD
 
 ```text
 internal/
-├── app/                         # Lifecycle, mode dispatch, version, DI via WithFactory()
-├── bigfft/                      # FFT multiplication engine for big.Int
+├── app/                         # Lifecycle, mode dispatch, version, -o dedup, DI via WithFactory()
+├── bigfft/                      # Recursive FFT multiplication & decimal engine for big.Int
 │   ├── fft.go                   # Public API: Mul, MulTo, Sqr, SqrTo
 │   ├── fft_core.go              # Core FFT algorithm
-│   ├── fft_recursion.go         # Recursive FFT decomposition, parallelism config
-│   ├── fft_poly.go              # Polynomial operations
-│   ├── fft_cache.go             # FFT transform caching
-│   ├── memory_est.go            # Memory estimates for transforms
-│   ├── fermat.go                # Fermat ring arithmetic (Z/(2^k+1))
-│   ├── pool.go, pool_warming.go # Size-class pools, adaptive pre-warming
-│   ├── allocator.go, bump.go    # Memory allocators (bump allocator)
-│   ├── arith_decl.go            # go:linkname declarations into math/big (!purego)
+│   ├── fft_recursion.go         # Recursive FFT decomposition, zero-escape reconstructRange
+│   ├── fft_poly.go              # Polynomial ops, parallel normalizeInvTransform, negacyclic bump FFT
+│   ├── fft_cache.go             # FFT transform cache (maphash keyed, byte-bounded LRU)
+│   ├── decimal.go               # FormatDecimalFast (Newton-Barrett) & FormatScientific128 (O(1))
+│   ├── memory_est.go            # Exact pool memory estimates via GetFFTParams/valueSize
+│   ├── fermat.go                # Fermat ring arithmetic Z/(2^k+1) + recursive negacyclic FFT
+│   ├── pool.go, pool_warming.go # Size-class pools, monotone mutex-barrier pre-warming
+│   ├── allocator.go, bump.go    # Allocators, AllocUnsafe, SA6002-clean *[]fermat bump pool
+│   ├── arith_decl.go            # go:linkname + //go:noescape declarations into math/big (!purego)
 │   ├── arith_purego.go          # pure-Go replacements, -tags purego (EVAL-21)
 │   └── arith.go                 # AddVV/SubVV/AddMulVVW wrappers (no build-tag split)
-├── calibration/                 # Threshold benchmarking + profile persistence
-├── cli/                         # CLI output/presenter/spinner
+├── calibration/                 # Threshold benchmarking (warm-up + 3-trial median) + v5 profile
+├── cli/                         # CLI output/presenter/spinner, O(1) --details, 256 KiB bufio
 │   └── completion/              # Shell completion generators (bash/zsh/fish/powershell)
 ├── clock/                       # High-resolution interval timing (QueryPerformanceCounter on Windows)
-├── config/                      # Flag parsing, env override, adaptive thresholds
+├── config/                      # Flag parsing, env override, calibrated adaptive thresholds
 ├── apperrors/                   # Typed app errors + exit code handling
-├── fibonacci/                   # Core Fibonacci algorithms + framework/strategy/factory
+├── fibonacci/                   # Core Fibonacci algorithms + framework/strategy/factory + decimal.go relay
 │   ├── fibmath/                 # Size of F(n): GrowthFactor, BitsFor
-│   └── memory/                  # Arena allocator, GC control, memory budget
+│   └── memory/                  # Balanced 2x arena allocator, non-STW GC control, memory budget
 ├── format/                      # Duration/number/progress ETA formatting
-├── metrics/                     # Runtime performance/memory indicators
-├── orchestration/               # Concurrent execution and result analysis
+├── metrics/                     # Zero-alloc digitalRoot mod 9 & CRT lastNDigits indicators
+├── orchestration/               # Concurrent execution, analysis, decimal.go relay (ADR-0015 D3)
 ├── progress/                    # Observer pattern (subject/observers/update model)
 ├── testutil/                    # Shared test helpers
-├── tui/                         # Bubble Tea interactive dashboard
+├── tui/                         # Bubble Tea interactive dashboard (non-STW runtime/metrics)
 └── ui/                          # Themes/colors/NO_COLOR behavior
 ```
 
@@ -334,31 +339,31 @@ internal/
 > The package cards below name the types; the figure shows their **signatures, fields
 > and collaborations** — `FibCalculator` aggregates a `CoreCalculator` instead of
 > implementing it, `DoublingFramework` receives a `ProgressCallback` and never a
-> `*ProgressSubject`, the `TransformCache` is read only from `Mul`/`Sqr`. Mind the kind
-> of arrow: it is a `classDiagram`, its edges are class relations, **not** package
-> imports (those are in [§2](#2-high-level-architecture-clean-architecture)).
+> `*ProgressSubject`, the `TransformCache` is read only from `Mul`/`Sqr` and matrix
+> bulk FFT helpers. Mind the kind of arrow: it is a `classDiagram`, its edges are
+> class relations, **not** package imports (those are in [§2](#2-high-level-architecture-clean-architecture)).
 
 ## `internal/app`
-- **Responsibility:** startup + runtime mode orchestration (completion, calibration, TUI, normal calculation).
+- **Responsibility:** startup + runtime mode orchestration (completion, calibration, TUI, normal calculation), plus `-o` formatted-string deduplication (`capturingCLIResultPresenter`, `PERF-12`).
 - **Key types/functions:** `Application`, `New`, `Run`, `runCalculate`, `runTUI`, `runCalibration`, `runLastDigits`, `runAutoCalibrationIfEnabled`.
 - **DI support:** `AppOption` functional options, `WithFactory()` for injecting a custom `CalculatorRegistry` — consumer-defined (`orchestration.CalculatorSource` plus `GetAll`) ; `fibonacci.DefaultFactory` satisfies it.
 - **Logging:** `--log-level` (or `FIBCALC_LOG_LEVEL`) builds one `*slog.Logger` on stderr (`internal/app/logging.go`, JSON without timestamps under `--machine`) and injects it through `fibonacci.Options.Logger` and `bigfft.SetTransformCacheLogger`. `off`, the default, injects nothing ; the domain falls back to `slog.DiscardHandler`.
-- **Lifecycle flow:** `New()` → parse config → load calibration profile (or apply adaptive thresholds) → `Run()` → mode dispatch.
+- **Lifecycle flow:** `New()` → parse config → load v5 calibration profile (or apply adaptive thresholds) → `Run()` → mode dispatch.
 
 ## `internal/config`
-- **Responsibility:** parse CLI flags, validate configuration, apply `FIBCALC_` env overrides, apply adaptive thresholds.
-- **Key types:** `AppConfig` (29 fields: 26 runtime parameters + the three `*Explicit` markers added by audit M-03 — `internal/config/config.go`, the `AppConfig` struct), `HardwareHeuristic` / `SIMDKind` (CPU class for default thresholds).
-- **Key functions:** `ParseConfig`, `ApplyAdaptiveThresholds`, `DetectHardwareHeuristic`, `EstimateOptimalParallelThreshold`, `EstimateOptimalFFTThreshold`, `EstimateOptimalStrassenThreshold`. The per-heuristic variants `estimateParallelThresholdForHeuristic` / `estimateFFTThresholdForHeuristic` / `estimateStrassenThresholdForHeuristic` (`internal/config/thresholds.go`, the three `estimate*ThresholdForHeuristic` functions) are **unexported** — reachable only from in-package tests, not from diagnostics outside `internal/config`.
-- **Precedence chain:** CLI flags > env vars (`applyEnvOverrides` skips any flag explicitly set on the command line, `internal/config/env.go:applyEnvOverrides`) > static defaults — **uniformly, including the three thresholds since audit M-03 (2026-09)**. `ParseConfig` records which of `--threshold`, `--fft-threshold`, `--strassen-threshold` arrived from the user (flag *or* `FIBCALC_*`) in `ThresholdExplicit`/`FFTThresholdExplicit`/`StrassenThresholdExplicit` (`internal/config/env.go:markExplicitThresholds`), and a cached calibration profile fills only the ones left to the tool; see [§9 Configuration and Environment](#9-configuration-and-environment).
+- **Responsibility:** parse CLI flags, validate configuration, apply `FIBCALC_` env overrides, apply calibrated adaptive thresholds (`PERF-05`, `PERF-14`).
+- **Key types:** `AppConfig` (29 fields: 26 runtime parameters + the three `*Explicit` markers added by audit M-03 — `internal/config/config.go`), `HardwareHeuristic` / `SIMDKind` (CPU class for calibration profile invalidation keys).
+- **Key functions:** `ParseConfig`, `ApplyAdaptiveThresholds`, `DetectHardwareHeuristic`, `EstimateOptimalParallelThreshold` (`0`/`16384`/`32768`), `EstimateOptimalFFTThreshold` (`220,000` 64-bit / `110,000` 32-bit), `EstimateOptimalStrassenThreshold` (`1024`/`2048`).
+- **Precedence chain:** CLI flags > env vars (`applyEnvOverrides`) > valid v5 cached calibration profile > calibrated hardware heuristics > static defaults.
 
 ## `internal/calibration`
-- **Responsibility:** full/quick calibration, adaptive threshold candidate generation, micro-benchmarks, profile file persistence.
-- **Key types:** `CalibrationProfile`, `CalibrationOptions`, `MicroBenchmark`, `ThresholdResults` (per-pass rows use the unexported `calibrationResult`), and the `Reporter` port (`Notice`, `Warning`, `Error`, `Summary` ; `NopReporter` by default) through which the package addresses the user without importing `ui` or `format` — `cli.CalibrationReporter` is the adapter.
-- **Key functions:** `RunCalibration`, `AutoCalibrate`, `AutoCalibrateWithProfile`, `LoadCachedCalibration`, `LoadOrCreateProfile`, `SaveProfile`, `(*MicroBenchmark).RunQuick`, `GenerateParallelThresholds`. (The free function `QuickCalibrate` was removed by the 2026-09-03 over-engineering pass — [ADR-0011](adr/0011-audit-2026-09-ponytail.md); `RunQuick` is the entry point.)
-- **Three-tier calibration:** (1) cached profile → (2) quick micro-benchmarks (`FastStrategy`; `internal/calibration/microbench.go`'s file comment states ~100 ms as the design target and `MicroBenchTimeout` caps a pass at 400 ms — no measurement artifact in the repo) → (3) full benchmark with adaptive threshold search (`CompleteStrategy`). Tier detail: [CALIBRATION.md](CALIBRATION.md#auto-calibration).
+- **Responsibility:** full/quick calibration (untimed warm-up + 3-trial interleaved median + `Confidence = 0.33` for partial sweeps, `PERF-14`), adaptive threshold candidate generation, micro-benchmarks, v5 profile file persistence (`CurrentProfileVersion = 5`, `ADR-0015 D6`).
+- **Key types:** `CalibrationProfile`, `CalibrationOptions`, `MicroBenchmark`, `ThresholdResults` (per-pass rows use `calibrationResult`), and the `Reporter` port (`Notice`, `Warning`, `Error`, `Summary` ; `NopReporter` by default).
+- **Key functions:** `RunCalibration`, `AutoCalibrate`, `AutoCalibrateWithProfile`, `LoadCachedCalibration`, `LoadOrCreateProfile`, `SaveProfile`, `(*MicroBenchmark).RunQuick`, `GenerateParallelThresholds` (widened to `65536`), `GenerateFFTThresholds` (bracketing `220,000`), `GenerateQuickStrassenThresholds` (`768..4096`).
+- **Three-tier calibration:** (1) cached v5 profile → (2) quick micro-benchmarks (`FastStrategy`, 400 ms cap) → (3) full benchmark with adaptive threshold search (`CompleteStrategy`). Tier detail: [CALIBRATION.md](CALIBRATION.md#auto-calibration).
 
 ## `internal/orchestration`
-- **Responsibility:** execute calculators concurrently, collect durations/errors/results, compare consistency, present summary.
+- **Responsibility:** execute calculators concurrently, collect durations/errors/results, compare consistency, present summary, and re-export `FormatDecimal` / `DecimalMetadata` from `fibonacci` (`internal/orchestration/decimal.go`, `ADR-0015 D3` zero-edge relay).
 - **Key types:** `CalculationResult`, `PresentationOptions`, `ProgressAggregator`.
 - **Key interfaces:**
   - `CalculatorSource` — `List` / `Get`, the two lookups `--algo` resolution needs ; defined here, on the consumer side, so `fibonacci` exports no registry interface
@@ -368,27 +373,27 @@ internal/
 - **Concurrency model:** single-calculator fast path (no errgroup overhead) vs multi-calculator errgroup fan-out.
 
 ## `internal/fibonacci`
-- **Responsibility:** domain algorithms, strategy selection, factory/registry, pooled state, framework loops, modular arithmetic.
+- **Responsibility:** domain algorithms, strategy selection, factory/registry, pooled state, framework loops, 3-tier modular arithmetic, and `FormatDecimal` / `DecimalMetadata` relay (`internal/fibonacci/decimal.go`, `ADR-0015 D3`).
 - **Key interfaces (layered by scope):**
   - `Calculator` (public) — full calculation with context, progress channel, options
   - `CoreCalculator` (exported extension point) — pure algorithm computation with callback-based progress
   - no registry interface of its own : `DefaultFactory` is consumed through `orchestration.CalculatorSource` and `app.CalculatorRegistry`, both defined by their consumers
   - `Multiplier` (narrow ISP) — multiply/square only
-  - `DoublingStepExecutor` (wide) — extends Multiplier with full doubling-step awareness
+  - `DoublingStepExecutor` (wide) — extends `Multiplier` with `ExecuteStep` and `ExecuteFinalStep` (`PERF-08`); internal `takahashiStepExecutor` extension powers Takahashi 2-squaring (`PERF-09`)
 - **Key types:**
-  - `FibCalculator` (decorator) — wraps CoreCalculator with GC control, FFT cache config, pool warming, small-N fast path, observer adaptation
-  - `FastDoublingCalculator` — Fast Doubling O(log n) with parallel multiplication; holds a per-instance GC-immune `cachedState` slot (`atomic.Pointer`, arenas ≤ 4M words) consulted before the shared `sync.Pool`
-  - `MatrixExponentiationCalculator` — Matrix exponentiation O(log n) with Strassen dispatch
-  - `FFTBasedCalculator` — FFT-only multiplication for benchmark/large-N scenarios
+  - `FibCalculator` (decorator) — wraps `CoreCalculator` with GC control, FFT cache config, pure-`uint64` small-N fast path (`n <= 93`), and nil-channel observer fast path (lazy FFT pool warming moved to actual `bigfft` entry points, `PERF-07`)
+  - `FastDoublingCalculator` — Takahashi 2-squaring Fast Doubling with `uint64` prefix, 1-multiply final bit, and `stateCache` (GC-immune slot, arenas ≤ 4M words)
+  - `MatrixExponentiationCalculator` — Matrix exponentiation with endpoint optimizations, Strassen `P1=0` skip, 3-squaring symmetric `a-d=b` invariant, local FFT sharing, `ParallelFFTThreshold` guard, and zero-escape pre-allocated task arrays (`PERF-08`, `PERF-10`)
+  - `FFTBasedCalculator` — Takahashi FFT-only doubling sharing `stateCache` and parallelism parity with `FastDoublingCalculator` (`PERF-07`, `PERF-09`)
   - `Options` — comprehensive configuration (thresholds, FFT cache, GC mode, memory limit, `Logger`)
-  - `CalculationState` — pooled 5-variable state (FK, FK1, T1-T3) for doubling algorithms
+  - `CalculationState` — pooled 5-variable state (`FK, FK1, T1-T3`), balanced `2x` arena, reusable FFT bump allocator, and `targetN`
   - `DefaultFactory` — thread-safe factory with lazy creation, double-check locking, caching
 
 ### `internal/fibonacci/memory`
 - **Responsibility:** memory management during large computations.
 - **Key types/functions:**
-  - `CalculationArena` — contiguous bump-style arena with `PreSizeFromArena` for state big.Int
-  - `GCController` (`auto`/`aggressive`/`disabled`) — disables GC for N ≥ 1M, uses `debug.SetMemoryLimit` as OOM safety net
+  - `CalculationArena` — contiguous bump-style arena (`10 * wordsNeeded`, split evenly into `2 * wordsNeeded` across all 5 slots, `ADR-0015 D4`)
+  - `GCController` (`auto`/`aggressive`/`disabled`) — reads non-STW `runtime/metrics` (`PERF-01`), disables GOGC for `N >= 1M`, installs an overflow-safe `GOMEMLIMIT` floor (`max(3*sysBytes, 2*EstimateMemoryUsage(n).TotalBytes)`) while leaving explicit user `GOMEMLIMIT` untouched, and restricts synchronous `runtime.GC()` on exit to `GCModeAggressive` (`ADR-0015 D5`)
   - `EstimateMemoryUsage`, `ParseMemoryLimit`, `FormatMemoryEstimate`
 
 ### `internal/fibonacci/fibmath`
@@ -399,41 +404,37 @@ internal/
 - **Responsibility:** Observer pattern for progress updates, decoupled from fibonacci package.
 - **Key types/interfaces:** `ProgressObserver` (interface), `ProgressSubject` (observable with `Register`, `Freeze`, `ObserverCount`), `ProgressUpdate` (DTO), `ProgressCallback` (functional type).
 - **Implementations:** `ChannelObserver`, `LoggingObserver`, `NoOpObserver`.
-- **Optimization:** `Freeze()` creates a lock-free snapshot to avoid lock acquisition in hot computation loops.
+- **Optimization:** `Freeze()` creates a lock-free snapshot to avoid lock acquisition in hot computation loops; `FibCalculator.Calculate` skips constructing `ProgressSubject` altogether when `progressChan == nil` (`PERF-07`).
 
 ## `internal/bigfft`
-- **Responsibility:** high-performance FFT-based multiplication/squaring for `big.Int`.
-- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`.
+- **Responsibility:** recursive Schönhage–Strassen FFT multiplication/squaring and fast decimal/scientific formatting for `big.Int`.
+- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`, `FormatDecimalFast`, `FormatScientific128`.
 - **Subsystems:**
-  - FFT recursion with configurable parallelism (`FFTParallelismConfig`)
-  - Transform cache for reuse across operations
-  - Size-class object pools with adaptive pre-warming
-  - Bump allocator for batch temporary allocations
-  - Fermat ring arithmetic (`Z/(2^k+1)`) with `smallMulThreshold` cutover
-  - Architecture-neutral arithmetic via `go:linkname` to `math/big` internals
-    (declarations in `arith_decl.go`, replaced by `arith_purego.go` under
-    `-tags purego`; this package performs **no**
-    CPU-feature probing — `golang.org/x/sys/cpu` is read only by
-    `internal/config/hardware.go`, for threshold heuristics)
+  - Recursive Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `1,800` words (`PERF-13`) and `smallMulThreshold` (30 words) schoolbook cutover
+  - Cooley–Tukey radix-2 FFT recursion with zero-escape `reconstructRange` (`PERF-02`) and parallel in-place `normalizeInvTransform` (`PERF-04`)
+  - `hash/maphash`-keyed byte-bounded LRU transform cache (`PERF-04`)
+  - Size-class object pools (33 classes) with mutex + monotone `warmedMaxN` barrier (`PERF-02`)
+  - Exact bump allocator (`EstimateBumpCapacity` supporting `k=16`, `AllocUnsafe`, SA6002-clean `*[]fermat` pool, `PERF-02`)
+  - Architecture-neutral arithmetic via `go:linkname` + `//go:noescape` to `math/big` internals (`arith_decl.go`, replaced by `arith_purego.go` under `-tags purego`)
 
 ## `internal/cli`
-- **Responsibility:** terminal UX for non-TUI mode (progress, table/result output).
-- **Key components:** `CLIResultPresenter` (also satisfies `orchestration.ErrorHandler`), `WriteCalculationStatus` (the presentation half of error handling, paired with `apperrors.ExitCodeFor`), `CalibrationReporter` (adapter for `calibration.Reporter`), `progressLine` (single-line progress redrawn on the existing ticker ; replaced `briandowns/spinner` on 2026-09-07), `DisplayProgress` (wrapped by `orchestration.ProgressReporterFunc`), `DisplayResult`, `DisplayQuietResult`, `WriteResultToFile`, `PrintExecutionConfig`, `PrintExecutionMode`.
-- **Not here:** shell completion. It lives in the leaf subpackage `internal/cli/completion` (`Generate`), and `internal/cli` does **not** import it — `internal/app` does, from `runCompletion` (`internal/app/app.go`). The dependency graph draws that arrow from `app`, not from `cli`.
+- **Responsibility:** terminal UX for non-TUI mode (progress, table/result output, `O(1)` `--details`, deduplicated `-o` export over 256 KiB `bufio`, `PERF-12`).
+- **Key components:** `CLIResultPresenter` (also satisfies `orchestration.ErrorHandler`), `WriteCalculationStatus`, `CalibrationReporter`, `progressLine`, `DisplayProgress`, `DisplayResult` / `DisplayResultWithFormatted`, `DisplayQuietResult` / `DisplayQuietResultWithFormatted`, `WriteResultToFile` / `WriteFormattedResultToFile`, `PrintExecutionConfig`, `PrintExecutionMode`.
+- **Not here:** shell completion. It lives in the leaf subpackage `internal/cli/completion` (`Generate`), and `internal/cli` does **not** import it — `internal/app` does, from `runCompletion` (`internal/app/app.go`).
 
 ## `internal/tui`
 - **Responsibility:** Bubble Tea Elm-style dashboard (`Model-Update-View`) for interactive execution.
-- **Sub-models:** Header (title, version, elapsed), Chart (progress bar, ETA, sparklines), Metrics (memory, heap, GC, goroutines), Logs (scrollable viewport), Footer (keymap, status).
+- **Sub-models:** Header (title, version, elapsed), Chart (progress bar, ETA, sparklines), Metrics (memory, heap, GC, goroutines — sampled every 500 ms via non-STW `runtime/metrics` since `PERF-06`), Logs (scrollable viewport), Footer (keymap, status).
 - **Integration:** `TUIProgressReporter` and `TUIResultPresenter` implement orchestration interfaces.
 - **Theme:** Orange-dominant dark palette with lipgloss rounded borders.
 
 ## `internal/apperrors`
 - **Responsibility:** typed errors, wrappers, exit code mapping — and nothing user-facing.
 - **Key types:** `ConfigError`, `CalculationError`, `MemoryError` (timeout/cancellation are classified via `errors.Is` on context sentinels, not dedicated types — OVR-07).
-- **Key helpers:** `NewConfigError`, `WrapCalculationError`, `ExitCodeFor` (pure `error → int` ; the message lives in `cli.WriteCalculationStatus`). The former `HandleCalculationError` / `ColorProvider` pair, which mixed both, was removed on 2026-09-07 (audit ARC-02).
+- **Key helpers:** `NewConfigError`, `WrapCalculationError`, `ExitCodeFor` (pure `error → int` ; the message lives in `cli.WriteCalculationStatus`).
 
 ## `internal/metrics`, `internal/format`, `internal/ui`, `internal/testutil`, `internal/clock`
-- **Responsibility:** telemetry formatting, performance indicators (throughput, O(1) properties), theming/color controls (`NO_COLOR` support), test helpers, and the interval clock that times calculations and calibration (`internal/clock`: Go's runtime clock steps by ~0.5 ms on Windows). Host CPU/memory sampling is inlined in `internal/tui` (its only consumer — audit Fable5 DEAD-05).
+- **Responsibility:** zero-allocation `digitalRoot` (mod 9 via `wordBaseMod9`: `4` on 32-bit, `7` on 64-bit) and CRT `lastNDigits` indicators (`PERF-03`), telemetry formatting, theming/color controls (`NO_COLOR` support), test helpers, and the high-resolution interval clock (`internal/clock`: `QueryPerformanceCounter` on Windows). Host CPU/memory sampling is inlined in `internal/tui`.
 
 ---
 
@@ -692,34 +693,27 @@ Level 1: Algorithm-level parallelism
       (single calculator: direct call, no errgroup overhead)
 
 Level 2: Intra-algorithm operation parallelism
-   └─ executeParallel3(): 3 goroutines for doubling step multiplications
-      (the 3 goroutines are SPAWNED first; each acquires its token inside
-       runParallel3Op, so the semaphore throttles work, not spawning)
-      └─ Controlled by shouldParallelizeMultiplicationCached(), computed in
-         ExecuteDoublingLoop BEFORE ExecuteStep and passed down as inParallel:
-         ├─ Enabled when: operand > ParallelThreshold (default: 4096 bits)
+   └─ executeParallel2() (Takahashi 2-squaring, PERF-09) / executeParallel3() (fallback):
+      bounded by getTaskSemaphore() (runtime.GOMAXPROCS(0) tokens, shared with Matrix tasks)
+      └─ Controlled by shouldParallelizeMultiplicationCached() / shouldParallelizeMatrix() (PERF-10):
+         ├─ Enabled when: operand > ParallelThreshold (lib default 4096; CLI heuristic 16384/32768)
          ├─ Suppressed when: FFT active (FFT saturates CPU cores)
          └─ Re-enabled when: operand > ParallelFFTThreshold (5M bits)
-      └─ Semaphore: runtime.GOMAXPROCS(0) concurrent goroutines max
-         (shared with executeTasks / executeMixedTasks on the matrix path)
 
 Level 3: FFT internal parallelism
-   └─ bigfft recursive decomposition + pointwise chunking: configurable limit
+   └─ bigfft recursive decomposition, butterfly reconstruction, pointwise ops, inverse
+      normalization, and negacyclic twist/untwist (PERF-04, PERF-13)
       └─ Semaphore: runtime.NumCPU() concurrent goroutines max, acquired
-         NON-BLOCKING — a chunk with no free token runs on the caller
-      └─ Total system: up to GOMAXPROCS(0) + NumCPU simultaneous goroutines
-         (equal by default; mitigated by Level 2 suppression during FFT)
+         NON-BLOCKING — a chunk with no free token runs on the caller (deadlock-free
+         even under nested negacyclic FFT recursion)
 ```
 
 ### Progress Propagation Flow
 
 ```text
 FibCalculator.CalculateWithObservers
-   └─ reporter := subject.Freeze(calcIndex)   [copies the observer slice once,
-       │                                       returns a lock-free closure of
-       │                                       type progress.ProgressCallback;
-       │                                       there is no FrozenProgressSubject
-       │                                       type — the closure IS the snapshot]
+   └─ reporter := subject.Freeze(calcIndex)   [when progressChan == nil, Calculate skips
+       │                                       ProgressSubject allocation altogether (PERF-07)]
        └─ handed to CoreCalculator.CalculateCore as `reporter`
            └─ Core Algorithm calls reporter(float64)
                [per-iteration, throttled by ReportStepProgress to ≥1% change,
@@ -737,75 +731,35 @@ FibCalculator.CalculateWithObservers
 > **Three figures, one per pipeline** — [`flows/fastdoubling.md`](architecture/flows/fastdoubling.md)
 > (A), [`flows/matrix.md`](architecture/flows/matrix.md) (B),
 > [`flows/fft-pipeline.md`](architecture/flows/fft-pipeline.md) (the `bigfft` engine under
-> A and B). The subsections below give the mathematical identities, the costs and the
-> invariants; the figures give the path — which branch is taken, in what order, and where
-> the loop returns.
->
-> **FFT routing** (from which operand size the switch happens, and on which path): the
-> canonical description is in
-> [`docs/algorithms/FFT.md` § FFT Routing](algorithms/FFT.md#fft-routing). What follows keeps
-> only the structural implication — which object decides, and where.
+> A and B). **FFT routing** canonical description:
+> [`docs/algorithms/FFT.md` § FFT Routing](algorithms/FFT.md#fft-routing).
 
 ### A. Fast Doubling (`FastDoublingCalculator`)
 
-> **Figure — [`flows/fastdoubling.md`](architecture/flows/fastdoubling.md).** Subgraphs
-> `Input` (decorator), `Strategy` (choice of the `CoreCalculator`), `Framework` (loop over
-> the bits), `Multiply` (FFT decision and parallelism decision, taken in two different
-> places), `FFTPipeline`, `Parallel`, `Result` (detachment from the arena).
-- **Complexity:** O(log n) arithmetic operations; the operands double at every step, so the total is Θ(M(n)), not O(log n × M(n)) — M(n) being the cost of one n-bit multiplication ([FAST_DOUBLING.md § Complexity Analysis](algorithms/FAST_DOUBLING.md#complexity-analysis))
-- Core identities (derived from Q-matrix squaring):
-  - `F(2k)   = F(k) * (2F(k+1) - F(k))`
-  - `F(2k+1) = F(k+1)² + F(k)²`
-- Uses `DoublingFramework` + `AdaptiveStrategy`.
-- Employs pooled `CalculationState` (5 big.Int + bound `CalculationArena`), and memory arena pre-sizing.
-- **Result detachment:** `ReleaseStateWithResult` deep-copies the result out of the arena (~850 KB for F(10M): ⌈10e6 × 0.69424⌉ bits ÷ 8; the repo carries no measurement of that copy's share of runtime) so the arena can safely be reset and reused on the next acquisition. The previous "steal `s.FK`" zero-copy trick was dropped because it left the result aliasing pooled memory the next tenant would overwrite.
+- **Complexity:** `O(log n)` operations; total bit complexity `Θ(M(n))` = **$O(n \log n \log \log n)$** with recursive `internal/bigfft` (`PERF-13`, [FAST_DOUBLING.md § Complexity Analysis](algorithms/FAST_DOUBLING.md#complexity-analysis)).
+- **Recurrence (`PERF-08`, `PERF-09`, `ADR-0015 D2 (a)`):** pure `uint64` MSB prefix (`advanceUint64Prefix`), then **Takahashi's 2-squaring recurrence** on `(a, c) = (F(k), F(k-1))` (2 squarings per interior bit: `F(2k-1)=a²+c²`, `F(2k+1)=4a²-c²+2(-1)^k`, `F(2k)=F(2k+1)-F(2k-1)`), and **1 multiplication** on the final bit `i == 0` for both parities.
+- Uses `DoublingFramework` + `AdaptiveStrategy` (`DefaultFFTThreshold = 220,000` bits, `PERF-14`).
+- Employs pooled `CalculationState` + `stateCache` (GC-immune slot) with balanced **`2 * wordsNeeded`** across all 5 arena slots (`ADR-0015 D4`, 0 heap spills in `(*Poly).IntTo`).
+- **Result detachment:** `ReleaseStateWithResult` deep-copies the result out of the arena (~850 KB for F(10M)) so the arena can safely be reset and reused.
 
 ### B. Matrix Exponentiation (`MatrixExponentiationCalculator`)
 
-> **Figure — [`flows/matrix.md`](architecture/flows/matrix.md).** Its `Multiply` subgraph
-> carries the warning that matters: the Strassen decision is reached only from
-> `multiplyMatrices` (`res × p`); the squaring path never consults `StrassenThreshold`.
-
-- Uses binary exponentiation of Fibonacci Q-matrix: `[[1,1],[1,0]]^(n-1)`.
-- `MatrixFramework` drives loop (LSB → MSB iteration over the bits of `n-1`).
-- The `result × base` multiply switches between naive 2×2 multiply and Strassen
-  based on `StrassenThreshold`. The **squaring** path does not: it goes straight
-  from `squareSymmetricMatrix` to `smartSquare`/`smartMultiply` and never
-  consults `StrassenThreshold`.
-- Symmetric squaring is applied **unconditionally** — `MatrixFramework.SquareFunc`
-  is wired to `squareSymmetricMatrix` at construction and called on every
-  iteration but the last. There is no symmetry test and no "standard squaring"
-  alternative in the code; `[a,b; b,d]` symmetry is an invariant of the Q-matrix
-  powers, not a runtime condition. Cost: 3 squarings + 1 multiply instead of 4
-  multiplies.
-- The squaring is skipped on the final bit (`if i < numBits-1`).
-- **Zero-copy result return:** steals `res.a` from matrix state. Matrix exponentiation does not use the state-bound arena, so the steal trick is still safe here.
+- Binary exponentiation of Fibonacci Q-matrix: `[[1,1],[1,0]]^(n-1)` driven by `MatrixFramework` (LSB → MSB).
+- **Endpoint optimizations (`PERF-08`):** first set bit swaps `res, p = p, res` in $O(1)$; final bit skips squaring and computes only `res.a = res.a*p.a + res.b*p.c` in 2 multiplications (`multiplyFinalMatrixEntry`).
+- **Strassen-Winograd (`PERF-10`):** skips `P1` whenever `S2 == 0 || S6 == 0` (**6 products** on all Fibonacci `Q^r`, preserving 7 for arbitrary matrices); CLI heuristic `1,024`/`2,048` bits (`PERF-05`).
+- **Symmetric squaring (`PERF-10`):** checks `a - d == b` in $O(\text{words})$ and computes `b*(a+d) = a² - d²` from existing squares (**3 squarings** on all `Q^k`, 4-product fallback for arbitrary symmetric matrices).
+- **Zero-escape pooling, `ParallelFFTThreshold` & local FFT sharing (`PERF-10`):** fixed `mulTasks`/`sqrTasks`/`fftProds` + `fftBump` on `matrixState` (0 task escapes); `shouldParallelizeMatrix` enforces `ParallelFFTThreshold` (`5M` bits); `localFFTCache` deduplicates intra-op forward transforms ($\le 8$ instead of 12–14) while consulting `TransformCachedWithBump` on misses.
+- **Zero-copy result return:** steals `res.a` from matrix state.
 
 ### C. FFT-Based Doubling (`FFTBasedCalculator`)
 
-> **Figure — [`flows/fft-pipeline.md`](architecture/flows/fft-pipeline.md)** for the `bigfft`
-> engine itself (entry threshold, bump allocation, polynomial conversion, transform,
-> pointwise product, inverse transform, reconstruction with carries); this calculator's
-> place in the doubling loop is in
-> [`flows/fastdoubling.md`](architecture/flows/fastdoubling.md), subgraph `Strategy`,
-> node `B3`.
-
-- Same doubling loop model (via `DoublingFramework`), but strategy is `FFTOnlyStrategy`.
-- Every doubling step routes to `executeDoublingStepFFT` with no threshold test,
-  regardless of operand size. It also passes `useParallel = false` to
-  `ExecuteDoublingLoop`, so its three per-step operations always run sequentially.
-- Useful for benchmarking FFT performance and extremely large-input scenarios.
+- Same `DoublingFramework` and Takahashi 2-squaring loop (`PERF-09`), paired with `FFTOnlyStrategy` (no threshold check).
+- Since `v5.1.0` (`PERF-07`), embeds the shared `stateCache` (GC-immune arena + bump slot) and enables `useParallel` via normalized `ParallelThreshold` / `ParallelFFTThreshold`, reaching full feature parity with `FastDoublingCalculator`.
 
 ### D. Modular Fast Doubling (`FastDoublingMod`)
-- Dedicated `--last-digits` mode: computes F(N) mod 10^K.
-- Uses O(K) memory regardless of N.
-- Same fast doubling identities applied modularly.
+- Dedicated `--last-digits K` mode: computes `F(N) mod 10^K` in $O(K)$ memory via a 3-tier engine (`PERF-11`): 0-alloc `uint64` (`K <= 18`), linear-reduced pointer-swapped `big.Int` (`19 <= K <= 50,000`), and `bigfft`-backed Barrett reduction (`K > 50,000`).
 
 ### Strategy System
-
-*The figure of these interfaces and their implementations is
-[`patterns/interface-hierarchy.md`](architecture/patterns/interface-hierarchy.md); the
-sketch below keeps only the signatures and the routing of `ExecuteStep`.*
 
 ```text
 Multiplier (narrow interface)
@@ -814,36 +768,27 @@ Multiplier (narrow interface)
    └─ Name() → string
 
 DoublingStepExecutor (wide interface, extends Multiplier)
-   └─ ExecuteStep(ctx, state, opts, inParallel) → error
+   ├─ ExecuteStep(ctx, state, opts, inParallel) → error
+   └─ ExecuteFinalStep(ctx, state, nOdd, opts, inParallel) → error   (PERF-08)
+
+takahashiStepExecutor (internal extension implemented by both built-in strategies, PERF-09)
+   ├─ executeTakahashiStep(ctx, state, opts, inParallel) → error
+   └─ executeTakahashiFinalStep(ctx, state, nOdd, signMinus, opts) → error
 
 Implementations:
-   ├─ AdaptiveStrategy:  threshold-driven math/big vs FFT selection
-   │     └─ ExecuteStep: if FFT-sized → executeDoublingStepFFT (transform reuse)
-   │                     else → executeDoublingStepMultiplications (standard)
-   └─ FFTOnlyStrategy:   ExecuteStep always routes to executeDoublingStepFFT,
-                         with no threshold test at all. (Its Multiply/Square
-                         call bigfft.MulTo/SqrTo — or mulFFT/sqrFFT when the
-                         destination is nil — but ExecuteStep never invokes
-                         them, so they are unreachable from the doubling loop.)
+   ├─ AdaptiveStrategy:  FK.BitLen() > FFTThreshold (220,000) → executeTakahashi*StepFFT (4/3 transforms)
+   │                     else → executeTakahashi*StepMultiplications (math/big)
+   └─ FFTOnlyStrategy:   unconditionally routes to executeTakahashi*StepFFT (ignores FFTThreshold)
 ```
 
 ### `internal/bigfft` Role
-- Provides efficient arithmetic primitives for huge operands (hundreds of millions of bits):
-  - **Fermat ring arithmetic:** operations in Z/(2^k+1) for FFT kernel
-  - **Recursive FFT decomposition** with configurable parallelism
-  - **Transform caching:** consulted only by the `Mul`/`MulTo`/`Sqr`/`SqrTo`
-    entry points (via `TransformCachedWithBump`), which the matrix path reaches
-    through `smartMultiply`/`smartSquare`. No doubling loop touches it:
-    `executeDoublingStepFFT` calls `TransformWithBump` directly.
-  - **Size-class pools** with adaptive pre-warming based on estimated operand sizes
-  - **Bump allocator** for batch temporary allocations with O(1) reset
-  - **Architecture-neutral:** `go:linkname` to `math/big` internal word
-    operations, declared in `arith_decl.go` — no per-architecture split and
-    **no CPU-feature detection**. The SIMD assembly exploited is `math/big`'s
-    own, on every architecture. The one build tag is `purego` (EVAL-21):
-    `arith_purego.go` then replaces the linkname declarations with `math/bits`
-    code ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)).
-- Public API used by Fibonacci layer via `Mul/MulTo/Sqr/SqrTo`.
+- Provides recursive Schönhage–Strassen FFT multiplication ($O(n \log n \log \log n)$, `PERF-13`) and fast decimal/scientific formatting (`decimal.go`, `PERF-04`):
+  - **Recursive Fermat ring arithmetic (`Z/(2^k+1)`)**: negacyclic FFT recursion above `1,800` words (`ntransformWithBump`/`invNTransformWithBump`), in-place `divByPow2`, single-pass `basicSqr`, direct `reduceTo`.
+  - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
+  - **Transform caching (`hash/maphash` keyed, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
+  - **Size-class pools (33 classes) + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity` (`k=16`), `AllocUnsafe`, SA6002 `*[]fermat` pool.
+  - **Architecture-neutral arithmetic**: `go:linkname` + `//go:noescape` (`arith_decl.go`), replaced by `arith_purego.go` under `-tags purego`.
+- Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `FormatDecimalFast`, `FormatScientific128`.
 
 ---
 
@@ -867,12 +812,7 @@ GetAll() → lazily initializes all, returns copy
 
 ### Configuration Cascade
 
-> **Figure — [`flows/config-flow.md`](architecture/flows/config-flow.md).** It draws the
-> five sources (`Sources`), flag parsing and `*Explicit` marking (`Parse`), resolution by
-> profile or by heuristic (`Calibration`, `Adaptive`) and the construction of
-> `fibonacci.Options` (`Options`) — including the dotted loop showing that a profile
-> written today is read back only on a **later run**. The two cascades below are its
-> ordered reading.
+> **Figure — [`flows/config-flow.md`](architecture/flows/config-flow.md).**
 
 Two different cascades, applied in this order.
 
@@ -886,39 +826,23 @@ FIBCALC_* environment variables
 Static flag defaults (registerFlags)
 ```
 
-**The three thresholds** (`Threshold`, `FFTThreshold`, `StrassenThreshold`) — `app.New`
-runs a second stage *after* `ParseConfig`, but that stage no longer outranks the user
-(audit M-03, 2026-09; before it the profile overwrote all three unconditionally, and a
-silently discarded `--fft-threshold` was the observable symptom):
+**The three thresholds** (`Threshold`, `FFTThreshold`, `StrassenThreshold`):
 
 ```text
 CLI flag / FIBCALC_* value                               ← HIGHEST
    │  ParseConfig sets ThresholdExplicit / FFTThresholdExplicit /
-   │  StrassenThresholdExplicit (markExplicitThresholds) when the value
-   │  came from the user, by flag OR by environment variable.
+   │  StrassenThresholdExplicit (markExplicitThresholds)
    ↓ marker false
-Valid cached calibration profile (~/.fibcalc_calibration.json, or
---calibration-profile / FIBCALC_CALIBRATION_PROFILE)
+Valid v5 cached calibration profile (~/.fibcalc_calibration.json, CurrentProfileVersion = 5)
    │  applyProfileThresholds fills ONLY the non-explicit fields.
-   │  Kept only if the resulting AppConfig still passes Validate().
    ↓ no valid profile → config.ApplyAdaptiveThresholds()
-CPU-adaptive estimation (runtime.NumCPU, GOARCH, x86 SIMD tier), for the
-fields still at 0
+Calibrated heuristics (Parallel 0/16384/32768, FFT 220000/110000, Strassen 1024/2048)
    ↓
-Static defaults (in constants.go)
+Static defaults (in constants.go: 4096 / 220000 / 3072)
 ```
 
 A fresh `--calibrate` / `--auto-calibrate` pass stays outside this rule: the user asked for a
 measurement, so it is the measurement that is displayed, stored and applied.
-
-Re-verified 2026-09-03 on the binary: with a profile carrying
-`optimal_parallel_threshold: 777777` / `optimal_fft_threshold: 888888` and a matching
-`cpu_heuristic_key`, `fibcalc -n 100 -algo fast -d --calibration-profile <p>` prints
-`Parallelism=777777 bits, FFT=888888 bits`; adding `--threshold 4242 --fft-threshold 4243` to
-the same command prints `Parallelism=4242 bits, FFT=4243 bits` — the reverse of what the
-2026-08-07 run recorded here. Sources: `internal/calibration/calibration.go:LoadCachedCalibration`
-and `applyProfileThresholds`, `internal/config/env.go:markExplicitThresholds`,
-`internal/app/app.go:New`.
 
 ### Presentation Layer Integration
 
@@ -927,13 +851,13 @@ group "Observation Interfaces": it adds `ErrorHandler`, the third collaboration 
 of `internal/orchestration`, which both presenters also satisfy.*
 
 ```text
-internal/orchestration (defines interfaces)
+internal/orchestration (defines interfaces + relays FormatDecimal / DecimalMetadata)
    ├─ ProgressReporter interface
    │    ├─ internal/cli/display.go → ProgressReporterFunc(DisplayProgress)
    │    ├─ internal/tui/bridge.go → TUIProgressReporter
-   │    └─ NullProgressReporter (quiet mode, testing)
+   │    └─ NullProgressReporter (quiet mode, calibration timed passes, testing)
    └─ ResultPresenter interface
-        ├─ internal/cli/presenter.go → CLIResultPresenter
+        ├─ internal/cli/presenter.go → CLIResultPresenter (O(1) --details, -o dedup)
         └─ internal/tui/bridge.go → TUIResultPresenter
 ```
 
@@ -943,71 +867,53 @@ internal/orchestration (defines interfaces)
 Three-tier calibration approach:
 
 1. CACHED PROFILE (one file read, no benchmark)
-   LoadOrCreateProfile(path) → check IsValid() → apply thresholds
+   LoadOrCreateProfile(path) → check IsValid() (ProfileVersion == 5, ADR-0015 D6) → apply thresholds
 
-2. QUICK MICRO-BENCHMARKS (design target ~100 ms per microbench.go's file comment; the
-   enforced cap is the MicroBenchTimeout constant, 400 ms, in microbench.go. The repo has
-   no measurement of the actual wall time — CALIBRATION.md quotes ~125 ms from ADR-0010)
-   NewMicroBenchmark().RunQuick(ctx) → parallel/FFT threshold tests
-   → escalates to tier 3 when confidence < EscalationConfidenceThreshold
-     (= 0.5, strategy.go:EscalationConfidenceThreshold; used in calibration.go:tryFastThenEscalate)
+2. QUICK MICRO-BENCHMARKS (MicroBenchTimeout = 400 ms)
+   NewMicroBenchmark().RunQuick(ctx) → escalates to tier 3 when confidence < 0.5
 
-3. FULL CALIBRATION (seconds to minutes)
-   RunCalibration(ctx, out, rep, registry, profilePath, progressDisplay)
-   ├─ registry["fast"] is the only calculator used  (calibration.go:configureHardwareDetection)
-   ├─ GenerateParallelThresholds() → CPU-adaptive candidates  (idem)
-   ├─ For each threshold: Calculate(ctx, progressChan, 0, CalibrationN, opts)
-   ├─ Find best parallel threshold by duration — THE ONLY DIMENSION SWEPT
-   ├─ FFT / Strassen come from the static heuristics, NOT from a sweep:
-   │    config.EstimateOptimalFFTThreshold() / …StrassenThreshold()
-   │    (calibration.go:persistCalibrationProfile)
-   └─ SaveProfile(path) → persist for future runs
+3. FULL CALIBRATION (RunCalibration, PERF-14)
+   ├─ registry["fast"] sweeps GenerateParallelThresholds() (widened through 65,536 bits)
+   ├─ Untimed warm-up pass + 3 interleaved forward/reverse trials collapsed via medianDuration
+   ├─ Progress channel nil (no concurrent terminal UI redraw inside timed window)
+   ├─ FFT / Strassen filled from calibrated heuristics (220K / 1024-2048); Confidence = 0.33
+   └─ SaveProfile(path) → persists v5 profile
 ```
 
-Only the `--auto-calibrate` escalation tier actually sweeps FFT and Strassen:
-`CompleteStrategy.Calibrate` runs the shared `runner.go:findBest` sweep over
-`GenerateFFTThresholds()` (`[-1]` — the sequential no-FFT baseline, prepended
-before the loop — then 200K→1M bits, step 50K: 18 candidates) with the
-`"fast"` calculator, and again over `GenerateQuickStrassenThresholds()` with
-the `"matrix"` calculator when it is registered
-(`internal/calibration/strategy_complete.go:CompleteStrategy.Calibrate`,
-`adaptive.go:GenerateFFTThresholds`).
+`CompleteStrategy.Calibrate` (`--auto-calibrate` escalation) sweeps `GenerateQuickParallelThresholds()`, `GenerateFFTThresholds()` (12 candidates bracketing `220,000` bits), and `GenerateQuickStrassenThresholds()` (`768..4096`).
 
 ---
 
 ## 9) Configuration and Environment
 
-> **Figure — [`flows/config-flow.md`](architecture/flows/config-flow.md).** The tables
-> below list the flags, the variables and the constants; the figure says which wins over
-> which. Read them together: a value from these tables applies only if the `Sources`
-> subgraph leaves room for it.
+> **Figure — [`flows/config-flow.md`](architecture/flows/config-flow.md).**
 
 ### Core CLI flags (selected)
 
 | Flag | Meaning |
 |---|---|
 | `-n` | Fibonacci index (default: 100,000,000) |
-| `-algo` | `all`, `fast`, `matrix`, `fft`, and `gmp` in a `-tags gmp` build: `calculator_gmp.go`'s `init()` appends to `taggedRegistrations`, which every `NewDefaultFactory()` applies (`internal/fibonacci/registry.go`). Until 2026-09-23 that `init()` registered into a private factory nothing read, and `-algo gmp` was refused even with the tag (EVAL-23). |
+| `-algo` | `all`, `fast`, `matrix`, `fft`, and `gmp` in a `-tags gmp` build |
 | `-timeout` | Global execution timeout (default: 5m) |
-| `-threshold` | Parallelism threshold (bits), `0` = auto, `-1` = disabled (audit H-02) |
-| `-fft-threshold` | FFT threshold (bits), `0` = auto, `-1` = disabled (audit H-02) |
-| `-strassen-threshold` | Strassen threshold (bits), `0` = auto. **No `-1`**: its consumer compares `size <= threshold`, so a negative value would force Strassen on permanently |
-| `-calibrate` / `-auto-calibrate` | Full calibration / startup calibration |
+| `-threshold` | Parallelism threshold (bits), `0` = auto (`16384`/`32768`), `-1` = disabled |
+| `-fft-threshold` | FFT threshold (bits), `0` = auto (`220000` 64b / `110000` 32b), `-1` = disabled |
+| `-strassen-threshold` | Strassen threshold (bits), `0` = auto (`1024`/`2048`). **No `-1`** |
+| `-calibrate` / `-auto-calibrate` | Full calibration / startup calibration (v5 profile) |
 | `-calibration-profile` | Profile path override |
-| `-tui` | Launch TUI mode |
-| `-calculate` (`-c`) | Print value |
-| `-details` (`-d`) | Show metadata/perf details |
-| `-verbose` (`-v`) | Full value output |
+| `-tui` | Launch TUI mode (non-STW `runtime/metrics` telemetry) |
+| `-calculate` (`-c`) | Print value (`FormatDecimalFast`) |
+| `-details` (`-d`) | Show metadata/perf details ($O(1)$ without `-c`/`-v`) |
+| `-verbose` (`-v`) | Full value output (`FormatDecimalFast`) |
 | `-quiet` (`-q`) | Minimal output |
-| `-output` (`-o`) | Write result to file (the full value, or the K digits under `--last-digits`) |
+| `-output` (`-o`) | Write result to file (deduplicated with `-c`/`-v`/`-q`, 256 KiB `bufio`), including `--last-digits` |
 | `-completion` | Shell completion script (bash, zsh, fish, powershell) |
-| `--last-digits` | Modular computation mode (O(K) memory) |
+| `--last-digits` | 3-tier modular computation mode ($O(K)$ memory) |
 | `--memory-limit` | Memory budget guard (e.g., "8G", "512M") |
-| `--gc-control` | `auto` / `aggressive` / `disabled` |
+| `--gc-control` | `auto` (no final `runtime.GC()`) / `aggressive` (final purge) / `disabled` |
 
 ### Environment variable overrides (`FIBCALC_` prefix)
 
-A `FIBCALC_*` variable is read only when the matching flag is absent from the command line, so the order is **CLI flags > env vars > static defaults** (`internal/config/env.go:applyEnvOverrides`). Since audit M-03 this holds for `FIBCALC_THRESHOLD` / `FIBCALC_FFT_THRESHOLD` / `FIBCALC_STRASSEN_THRESHOLD` too: a value supplied by either route marks the threshold explicit, and a cached calibration profile fills only what was left unset; see [Configuration Cascade](#configuration-cascade) above.
+A `FIBCALC_*` variable is read only when the matching flag is absent from the command line, so the order is **CLI flags > env vars > static defaults** (`internal/config/env.go:applyEnvOverrides`).
 
 Supported keys include:
 
@@ -1019,29 +925,19 @@ Supported keys include:
 - `FIBCALC_MACHINE_OUTPUT`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`
 - `FIBCALC_LOG_LEVEL`, `FIBCALC_PROFILE_MAX_AGE`
 
-The list above is `envOverrides` (`internal/config/env.go`), the single reader
-since 2026-09-07 (audit CFG-02) : `FIBCALC_TUI_THEME` and `FIBCALC_PROFILE_MAX_AGE`
-used to be read by `internal/ui` and `internal/calibration` respectively, outside
-the flag precedence chain. `--cpuprofile` and `--memprofile` have no environment
-form.
-
 Also honors standard `NO_COLOR` behavior.
 
 ### Calibration profiles
-- File-backed JSON profile (`~/.fibcalc_calibration.json` by default).
-- Stores hardware signature and tuned thresholds:
-  - parallel
-  - FFT
-  - Strassen
-- Validity checks include profile version, CPU count, arch, and word size.
+- File-backed JSON profile (`~/.fibcalc_calibration.json` by default), **format v5** (`CurrentProfileVersion = 5`, `ADR-0015 D6`).
+- Validity checks: `ProfileVersion == 5`, `NumCPU`, `GOARCH`, `WordSize`, and `CPUHeuristicKey`.
 
 ### Performance-Tuning Constants
 
 | Constant | Value | Purpose |
 |---|---|---|
-| `DefaultParallelThreshold` | 4,096 bits | Minimum operand size for parallel multiplication |
-| `DefaultFFTThreshold` | 500,000 bits | Crossover point: math/big → FFT multiplication |
-| `DefaultStrassenThreshold` | 3,072 bits | Crossover: naive matrix → Strassen multiplication |
+| `DefaultParallelThreshold` | 4,096 bits *(CLI heuristic: 16,384 / 32,768)* | Minimum operand size for parallel multiplication |
+| `DefaultFFTThreshold` | **220,000 bits** *(calibrated `PERF-14`, 110,000 32-bit)* | Crossover point: math/big → FFT multiplication |
+| `DefaultStrassenThreshold` | 3,072 bits *(CLI heuristic: 1,024 / 2,048)* | Crossover: naive matrix → Strassen multiplication |
 | `ParallelFFTThreshold` | 5,000,000 bits | Re-enable parallelism when FFT is active |
 | `CalibrationN` | 10,000,000 | Default N for calibration benchmarks |
 | `MaxPooledBitLen` | 50,000,000 bits | Maximum big.Int size kept in pool (~6.25 MB) |
@@ -1062,10 +958,9 @@ Also honors standard `NO_COLOR` behavior.
 | `CalculationError` | Wraps underlying computation failure cause (with `Unwrap()`) |
 
 Timeouts and cancellations carry no dedicated type: they are classified with
-`errors.Is` against `context.DeadlineExceeded`/`context.Canceled` (OVR-07
-removed the former `TimeoutError`/`ValidationError`).
+`errors.Is` against `context.DeadlineExceeded`/`context.Canceled` (OVR-07).
 
-Additional helpers: `WrapCalculationError` (contextual wrapping with `%w` around a `CalculationContext`). Context classification is done inline in `ExitCodeFor` via `errors.Is` against `context.DeadlineExceeded`/`context.Canceled` — there is no `IsContextError` helper.
+Additional helpers: `WrapCalculationError` (contextual wrapping with `%w` around a `CalculationContext`). Context classification is done inline in `ExitCodeFor` via `errors.Is`.
 
 ### Exit codes
 
@@ -1078,7 +973,7 @@ Additional helpers: `WrapCalculationError` (contextual wrapping with `%w` around
 | `4` | `ExitErrorConfig` | Configuration error |
 | `130` | `ExitErrorCanceled` | Canceled (signal/context) |
 
-`apperrors.ExitCodeFor` maps timeout/cancel/generic failures to an exit status and nothing else ; `cli.WriteCalculationStatus` writes the matching user-facing line. The split (audit ARC-02, 2026-09-07) is what lets `internal/apperrors` import no presentation package.
+`apperrors.ExitCodeFor` maps failures to an exit status; `cli.WriteCalculationStatus` writes the matching user-facing line.
 
 ---
 
@@ -1086,22 +981,17 @@ Additional helpers: `WrapCalculationError` (contextual wrapping with `%w` around
 
 > **What the documentation itself guarantees —
 > [`architecture/validation/validation-report.md`](architecture/validation/validation-report.md).**
-> The figures are not covered by `go test`: they are `.md` files. What stands in for a test
-> is the validation report, which gives the `go list` command that reproduces the import
-> graph, the date it last ran, and the **dated** list of edges that turned out to be
-> wrong. It also names what is not checked automatically: the class members of
-> `component-diagram.md` drift independently of the edge check.
 
 FibCalc uses a layered testing approach with 100+ `*_test.go` files:
 
 - **Unit tests:** extensive table-driven tests across internal packages.
 - **Golden file tests:** canonical expected Fibonacci outputs (`internal/fibonacci/testdata/fibonacci_golden.json`), plus CLI output goldens.
-- **Fuzz testing:** Go fuzzing for cross-algorithm consistency, identities, monotonic progress, modular arithmetic.
+- **Fuzz testing:** Go fuzzing (`FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFastDoublingMod`, `FuzzProgressMonotonicity`, `FuzzMul`, `FuzzSqr`).
 - **Property-based tests:** `gopter` checks mathematical invariants (e.g., Cassini identity).
-- **Benchmarks:** algorithm and subsystem benchmarks with alloc stats and profiling hooks.
-- **Race detector:** standard test invocation includes `-race`.
+- **Benchmarks & Allocation Guards:** `testing.AllocsPerRun`, escape-analysis checks, cold-allocation subprocess tests (`TestColdAlloc_FastDoubling100K`, `TestColdAlloc_GMPCalculator1M`), and ABBA `benchstat` protocol (`ADR-0015 D7`).
+- **Race detector & AST guards:** `go test -race -shuffle=on -count=1 ./...` + AST checks banning `runtime.ReadMemStats` in `memory/` and `tui/` (`PERF-01`, `PERF-06`).
 - **E2E tests:** build and execute binary subprocesses in `test/e2e`.
-- **Spy/mock patterns:** orchestration spy tests; for the algorithm core, implement [`fibonacci.CoreCalculator`](../internal/fibonacci/calculator.go) (exported interface) — a minimal stub fits in ~30 lines (see `coreStub` in `internal/orchestration/contract_test.go`).
+- **Spy/mock patterns:** orchestration spy tests; implement `fibonacci.CoreCalculator` (`coreStub` in `internal/orchestration/contract_test.go`).
 
 Typical commands:
 
@@ -1120,10 +1010,10 @@ The project uses standard Go tooling + Makefile workflows.
 ### Key Make targets
 
 - **Build:** `build`, `build-all`, `build-linux`, `build-linux-arm64`, `build-windows`, `build-windows-arm64`, `build-darwin`
-- **Test/quality:** `test`, `test-short`, `coverage`, `benchmark`, `lint`, `security`, `vulncheck`, `check`
+- **Test/quality:** `test`, `test-short`, `coverage`, `benchmark`, `bench-baseline` (warm-up `1x` + `-count=8 -benchtime=3x`, `ADR-0015 D7`), `lint`, `security`, `vulncheck`, `check`
 - **Dev hygiene:** `format`, `tidy`, `deps`, `upgrade`
 - **PGO:** `pgo-profile`, `pgo-check`, `build-pgo`, `build-pgo-all`, `pgo-rebuild`, `pgo-clean`
-- **Tools:** none to install — versions are pinned in `scripts/tools.env` and run via `go run <pkg>@<version>`
+- **Tools:** pinned in `scripts/tools.env` and run via `go run <pkg>@<version>`
 
 ### Version injection
 
@@ -1135,7 +1025,7 @@ Build-time version injection via linker flags:
 ```
 
 ### PGO support
-- Profile path: `cmd/fibcalc/default.pgo`
+- Profile path: `cmd/fibcalc/default.pgo` (regenerated `2026-12-04`, `411.16 s` CPU samples, `−3.02 %` CLI geomean vs `-pgo=off`)
 - `make pgo-profile` generates profile from benchmark workload (`BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)` with `-benchtime=5s -count=3`).
 - `make build-pgo` compiles with `-pgo=...`.
 - Build target auto-detects PGO profile and uses it if present.
@@ -1144,24 +1034,17 @@ Build-time version injection via linker flags:
 - `make build-all` covers Linux, Windows and macOS in both `amd64` and `arm64`. The PGO variant (`build-pgo-all`) covers linux/amd64, windows/amd64 and macOS amd64+arm64 only.
 
 ### GMP build tag
-- Optional calculator in `internal/fibonacci/calculator_gmp.go`.
+- Optional calculator in `internal/fibonacci/calculator_gmp.go` (Takahashi 2-squaring over `ncw/gmp`, `PERF-11`).
 - Build with:
 
 ```bash
 go build -tags=gmp -o fibcalc ./cmd/fibcalc
 ```
 
-- The `init()` in that file appends `RegisterGMPCalculator` to
-  `taggedRegistrations`, so `-algo gmp` is available and `-algo all` compares
-  four calculators; the CI `gmp` job checks both (EVAL-23).
-
 ### Linting and security
-- `.golangci.yml` configures comprehensive linting rules — **schema v2** since audit GATE-01
-  (2026-09-03): a binary from the pinned v1 line cannot analyze this module under a go1.27
-  toolchain (`export data version 4`).
-- `gosec` for security audits (enabled as a linter, plus the standalone `make security` target).
-- Lint is a **hard** step of `scripts/check.sh` and `scripts/check.ps1`: a missing or failing
-  `golangci-lint` fails the gate instead of being reported and passed over.
+- `.golangci.yml` configures comprehensive linting rules — **schema v2** (`golangci-lint@v2.15.0`, `0 issues.`).
+- `gosec` enabled as a linter, plus standalone `make security`.
+- Lint is a **hard** step of `scripts/check.sh` and `scripts/check.ps1`.
 
 ---
 
@@ -1186,64 +1069,50 @@ From `go.mod`, direct dependencies are:
 
 ## 14) Architectural Decision Records (ADR)
 
-> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0014`, four-digit numbering and different subjects); read that directory for the canonical ADRs.
+> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0015`, four-digit numbering and different subjects); read that directory for the canonical ADRs, especially [ADR-0015](adr/0015-perf-audit-2026-12-decisions.md) for the `v5.1.0` (`2026-12-04`) performance audit decisions `D1`–`D8`.
 
 ### ADR-001: Using `sync.Pool` for Calculation States
 - **Context:** Fibonacci calculations for large N require numerous temporary `big.Int` objects.
-- **Decision:** Use `sync.Pool` to recycle `CalculationState` and `matrixState` objects.
+- **Decision:** Use `sync.Pool` + per-calculator GC-immune `stateCache` (shared by `FastDoubling` and `FFTBased` since `PERF-07`) to recycle `CalculationState` and `matrixState` objects.
 - **Guard:** Objects exceeding `MaxPooledBitLen` (50M bits / ~6.25 MB) are discarded to prevent memory bloat.
-- **Results:** fewer allocations per calculation. No measurement of a speed-up from pooling alone exists in this repo; the throughput baseline `docs/audits/bench-baseline.txt` measures whole calculators, not this decision in isolation, and the five targeted A/B artifacts beside it under [`docs/audits/`](audits/) cover other decisions.
 
 ### ADR-002: Dynamic Multiplication Algorithm Selection
-- **Context:** FFT multiplication beats Karatsuba by a constant factor at large sizes (one-level Schönhage-Strassen, [FFT.md § Complexity Analysis](algorithms/FFT.md#complexity-analysis)) but has significant overhead for small operands.
-- **Decision:** 2-tier `smartMultiply` function: FFT (> FFTThreshold bits) or `math/big` Karatsuba (below).
-- **Results:** Optimal performance across entire value range; configurable via threshold.
-- **Scope, as the code stands today:** `smartMultiply` really is that 2-tier switch only on the
-  `"matrix"` path. On the default `"fast"` calculator the threshold is read earlier — in
-  `AdaptiveStrategy.ExecuteStep`, which selects a whole doubling-step implementation, leaving
-  `smartMultiply`'s tier 1 unreachable — and on `"fft"` it is not read at all. Do not take this
-  entry as the routing model: that is
-  [`docs/algorithms/FFT.md` § FFT Routing](algorithms/FFT.md#fft-routing).
+- **Context:** Recursive Schönhage–Strassen FFT (`PERF-13`, $O(n \log n \log \log n)$) outperforms Karatsuba above ~220,000 bits.
+- **Decision:** `DefaultFFTThreshold = 220,000` bits (`PERF-14`, [`bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt)). On `"fast"`, `AdaptiveStrategy.executeTakahashiStep` switches at `FK.BitLen() > FFTThreshold`; on `"matrix"`, `matrix_ops.go` and `smartMultiply` switch per operand pair; on `"fft"`, FFT runs unconditionally. Canonical routing: [`docs/algorithms/FFT.md` § FFT Routing](algorithms/FFT.md#fft-routing).
 
 ### ADR-003: Adaptive Parallelism
-- **Context:** Parallelism has synchronization cost exceeding gains for small calculations.
-- **Decision:** Enable parallelism only above `ParallelThreshold` (default: 4096 bits). Suppress during FFT (CPU saturation), re-enable above 5M bits.
-- **Results:** Optimal performance by calculation size; avoids CPU over-subscription.
+- **Context:** Parallelism has synchronization cost exceeding gains for small operands.
+- **Decision:** Enable parallelism above `ParallelThreshold` (CLI heuristic `16,384`/`32,768` bits since `PERF-05`; library default `4,096`). Suppress during FFT on both Fast Doubling and Matrix (`PERF-10`), re-enable above `ParallelFFTThreshold` (`5M` bits).
 
 ### ADR-004: Interface-Based Decoupling (Orchestration → Presentation)
 - **Context:** Orchestration was importing CLI packages, violating Clean Architecture.
-- **Decision:** Define `ProgressReporter` and `ResultPresenter` interfaces in orchestration; implement in CLI and TUI packages.
-- **Results:** Clean dependency flow validated by TUI as second implementation; improved testability.
+- **Decision:** Define `ProgressReporter` and `ResultPresenter` interfaces in orchestration (and relay `FormatDecimal`/`DecimalMetadata` via `fibonacci` → `orchestration` → `cli` to keep exactly 47 edges, `ADR-0015 D3`).
 
 ### ADR-005: Calculation Arena for Contiguous Allocation
 - **Context:** Per-buffer GC tracking adds significant overhead for very large N.
-- **Decision:** Pre-allocate contiguous block via `CalculationArena` for state big.Int backing arrays.
-- **Results:** Reduced GC pressure, coexists with sync.Pool (pool recycles state objects, arena pre-sizes backing arrays).
+- **Decision:** Pre-allocate contiguous `10 * wordsNeeded` block via `CalculationArena`, distributed evenly at `2 * wordsNeeded` across all 5 slots (`PERF-07`, `ADR-0015 D4`) for zero heap spills in `(*Poly).IntTo`.
 
 ### ADR-006: GC Control During Large Calculations
-- **Context:** Go's default `GOGC=100` lets the live heap double before a cycle runs, so a large calculation carries roughly twice its working set.
-- **Decision:** Disable GC during computation for N ≥ 1M (auto mode), with `debug.SetMemoryLimit` as OOM safety net.
-- **Results:** No *GOGC-driven* cycle runs inside the guarded region; configurable via `--gc-control`. The region is not GC-free, though: the same `Begin()` installs `SetMemoryLimit(3 × Sys)`, which the runtime honours even with `GOGC=off` — by design, per the `DefaultMemoryLimitMultiplier` doc comment ("the Go runtime will trigger emergency GC"). See [PERFORMANCE.md](PERFORMANCE.md) §6. The repo carries no peak-RSS measurement for this decision — `memory.EstimateMemoryUsage` is a model, not an observation (see [PERFORMANCE.md](PERFORMANCE.md) §7).
+- **Context:** Go's default `GOGC=100` lets the live heap double before a cycle runs, while `runtime.ReadMemStats` triggers STW pauses and `3 × Sys` undershot `--algo all` working sets.
+- **Decision:** Disable GOGC for `N >= 1M` (`auto` mode), read non-STW `runtime/metrics`, set overflow-safe `GOMEMLIMIT` floor `max(3*sysBytes, 2*EstimateMemoryUsage(n))` without overriding explicit user limits, and restrict synchronous `runtime.GC()` on exit to `GCModeAggressive` (`PERF-01`, `ADR-0015 D5`).
+- **Results:** Verified `gc_cycles=0` across all three calculators under `--algo all` at `N = 10M` and `N = 100M` ([`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt)).
 
 ### ADR-007: Observer Pattern for Progress Reporting
 - **Context:** Progress reporting was tightly coupled to channel-based communication.
-- **Decision:** Introduce `ProgressObserver` interface with `ProgressSubject` (observable). Use `Freeze()` for lock-free snapshot in hot loops.
-- **Results:** Supports multiple concurrent observers; decouples progress from transport mechanism.
+- **Decision:** `ProgressObserver` + `ProgressSubject.Freeze()` lock-free snapshot (skipped altogether when `progressChan == nil`, `PERF-07`).
 
 ### ADR-008: Framework Pattern for Algorithm Loops
 - **Context:** Fast Doubling and FFT-Based algorithms shared identical loop structures with different multiplication strategies.
-- **Decision:** Extract `DoublingFramework` and `MatrixFramework` to own bit-iteration, progress reporting, and context checks, delegating operations to pluggable strategies.
-- **Results:** Eliminated significant code duplication; new strategies can be added without modifying loop logic.
+- **Decision:** `DoublingFramework` (Takahashi 2-squaring via `takahashiStepExecutor`, `PERF-09`, with 3-product `DoublingStepExecutor` fallback) and `MatrixFramework` (`PERF-08` endpoints) own bit-iteration, progress reporting, and context checks.
 
 ### ADR-009: Hardware heuristic for the default thresholds
-- **Context:** Thresholds left at 0 (auto) should not depend on `runtime.NumCPU()` alone, while the FFT paths and wide multiplications benefit strongly from the x86 instruction sets (AVX2 / AVX-512).
-- **Decision:** `internal/config/hardware.go` classifies the host (`DetectHardwareHeuristic`); `thresholds.go` adjusts the FFT / Strassen / parallelism estimates accordingly. The calibration profile carries `cpu_heuristic_key` to invalidate a cache when the SIMD class changes.
-- **Results:** Documented and testable through the unexported variants `estimate*ThresholdForHeuristic` (`internal/config/thresholds.go`), exercised by the `config` package tests; earlier profiles obsolete (`CurrentProfileVersion = 4` since audit 2026-09 M-01, `internal/calibration/profile.go:CurrentProfileVersion`). A one-host measurement of 2026-09-23 found these estimates worse than the constants on that host ([CALIBRATION.md § Where the Defaults Come From](CALIBRATION.md#where-the-defaults-come-from)).
+- **Context:** Thresholds left at 0 (auto) should reflect empirical crossover behavior without needing a benchmark on every run.
+- **Decision:** `internal/config/thresholds.go` sets calibrated heuristics (`Parallel`: `0`/`16384`/`32768`; `FFT`: `220,000` 64-bit / `110,000` 32-bit; `Strassen`: `1,024`/`2,048`, `PERF-05` & `PERF-14`). Calibration profiles use `CurrentProfileVersion = 5` (`ADR-0015 D6`) and carry `cpu_heuristic_key` to invalidate stale caches.
 
 ### ADR-010: Arithmetic backends other than GMP (research decision)
 - **Context:** external libraries (FLINT and others) could be evaluated for research comparison; build load, licences and heterogeneous CI.
-- **Decision:** No further C/C++ integration on `main` until a reproducible build matrix, a licence review and equivalence tests on a subset of `N` are in place. Supported extension point: `Register` on a factory built with `fibonacci.NewDefaultFactory()`, or, for a backend behind a build tag, an append to `taggedRegistrations` from `init()` (the `gmp` model).
-- **Results:** **No-go** for a second mandatory backend; experiments possible on a dedicated branch or fork following [docs/algorithms/GMP.md](algorithms/GMP.md) (research section).
+- **Decision:** No further C/C++ integration on `main` until a reproducible build matrix, a licence review and equivalence tests on a subset of `N` are in place. Supported extension point: `Register` on a factory built with `fibonacci.NewDefaultFactory()`, or `taggedRegistrations` from `init()` (the `gmp` model).
+- **Results:** **No-go** for a second mandatory backend; see [docs/algorithms/GMP.md](algorithms/GMP.md) (including the `PERF-11` `C.mpz_fib_ui` vs `ncw/gmp` evaluation).
 
 ---
 

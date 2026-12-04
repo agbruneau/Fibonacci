@@ -42,16 +42,16 @@ The calibration system tunes three thresholds that control algorithm and concurr
 
 | Threshold | Default | Unit | Description |
 |-----------|---------|------|-------------|
-| `ParallelThreshold` | 4096 | bits | Goroutine parallelism activation point for multiplication steps |
-| `FFTThreshold` | 500,000 | bits | Crossover point from standard math/big to FFT multiplication |
-| `StrassenThreshold` | 3072 | bits | Activation point for Strassen matrix multiplication |
+| `ParallelThreshold` | 4096 *(heuristic: 16,384 / 32,768)* | bits | Goroutine parallelism activation point for multiplication steps |
+| `FFTThreshold` | **220,000** *(tuned `PERF-14`, was 500,000)* | bits | Crossover point from standard math/big to FFT multiplication |
+| `StrassenThreshold` | 3072 *(heuristic: 1,024 / 2,048)* | bits | Activation point for Strassen matrix multiplication |
 
 These values interact with the 2-tier adaptive multiplication system described in [PERFORMANCE.md](PERFORMANCE.md) — for *which* calculator reads `FFTThreshold` where, and from which `n` the FFT actually runs, see [algorithms/FFT.md § FFT Routing](algorithms/FFT.md#fft-routing):
 
 ```go
 opts := fibonacci.Options{
     ParallelThreshold:  4096,
-    FFTThreshold:       500_000,
+    FFTThreshold:       220_000,
     StrassenThreshold:  3072,
 }
 ```
@@ -94,14 +94,16 @@ its 7 or 8 products; that path was not measured here.
   host, the argument gets the decade of the default right, and the crossover is
   4 to 16 times higher.
 
-**FFT: 500,000 bits.**
+**FFT: 220,000 bits (`v5.1.0`, `PERF-14`; pre-`v5.1.0` default was 500,000 bits).**
 `smartMultiply` sends a product to `internal/bigfft` when both operands exceed
 `FFTThreshold`. `smartSquare` does the same for a square whose operand exceeds
 it. Below the threshold, `math/big` runs schoolbook multiplication under 40
 words and Karatsuba, O(n^log2 3), above; it has no Toom-3. `bigfft` multiplies
 modulo 2^N+1, splitting the operands into 2^k pieces. `fftSize` picks k from
-`fftSizeThreshold` according to bits(x)+bits(y). `fermat.Mul` hands each
-pointwise product back to `math/big`, so the FFT never recurses into itself.
+`fftSizeThreshold` according to bits(x)+bits(y). *(In `v5.0.0`, `fermat.Mul`
+handed every pointwise product back to `math/big` without recursing; since
+`v5.1.0` / `PERF-13`, `fermat.Mul` and `fermat.Sqr` recurse via negacyclic FFT
+above `1,800` words, achieving $O(n \log n \log \log n)$ asymptotically.)*
 
 - *Argument.* For a full product, an FFT with 2^k pieces does 2^k pointwise
   products. Each one is about 1/2^(k−2) of the operand size: pieces of
@@ -156,17 +158,25 @@ entries, and 7 on products.
 These estimators matter more than the constants for the CLI. Without a cached
 profile, `internal/app/app.go` calls `config.ApplyAdaptiveThresholds` before
 `normalizeOptions` runs, so a CLI run gets the estimates. The constants mainly
-reach library callers. The no-benchmark estimators in
-`internal/config/thresholds.go` go against these measurements on a many-core
-host.
-`EstimateOptimalParallelThreshold` returns 512 bits above 16 CPUs; at that size
-parallel measured 15 times slower. `EstimateOptimalStrassenThreshold` returns
-224 to 256 bits with 4 or more CPUs; classic measured 1.65 times faster at 256.
-`EstimateOptimalFFTThreshold` returns 460,000 to 500,000 bits. This is one host,
-so the mismatch is reported here, not corrected.
+reach library callers.
+
+> **2026-12-04 Recalibration (`v5.1.0`, `PERF-05`, `PERF-14`, `ANOM-07`, `ANOM-13`):**
+> The mismatch flagged by the 2026-09-23 measurement below has now been resolved:
+> 1. `internal/config/thresholds.go` realigned the benchmark-free heuristics to the
+>    measured crossovers (`Parallel`: `0` / `16,384` / `32,768` bits, removing the
+>    inverted SIMD subtraction; `Strassen`: `1,024` bits on `>= 4` CPUs, `2,048`
+>    below; `FFT`: `220,000` bits on 64-bit, `110,000` on 32-bit).
+> 2. `internal/fibonacci/constants.go` lowered `DefaultFFTThreshold` from `500,000`
+>    to **`220,000` bits** following an idle ABBA sweep
+>    ([`docs/audits/bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt):
+>    `FastDoubling/1M` **−40.81 %** multi-core / **−25.92 %** single-core,
+>    `MatrixExp/1M` **−14.93 %**, `MatrixExp/10M` **−18.42 %**, 0 regressions).
+> 3. `CurrentProfileVersion` was bumped from `4` to **`5`** (`ADR-0015 D6`),
+>    invalidating prior biased profiles.
 
 #### Measurement
 
+*(Historical single-host check, 2026-09-23.)*
 The run took place on 2026-09-23: an Intel Core Ultra 9 275HX (24 cores, 24
 threads) under Windows 11, with `go1.27.0 windows/amd64` and `GOMAXPROCS=24`
 unless noted otherwise. The benchmarks were written for this evaluation and
@@ -220,26 +230,23 @@ host. They are not portable values; calibration measures those.
 
 Entry point: `RunCalibration()` in `internal/calibration/calibration.go`.
 
-Full calibration runs a real Fibonacci calculation (N=10,000,000, defined by `calibration.CalibrationN`) with the "fast" algorithm for every candidate threshold value. It measures wall-clock time for each run and selects the fastest.
+Full calibration runs a real Fibonacci calculation (`N=10,000,000`, defined by `calibration.CalibrationN`) with the `"fast"` algorithm for every candidate parallel threshold value. Since `v5.1.0` (`PERF-14`, `ANOM-13`), `runPassSequence` eliminates first-candidate cold-start bias and terminal UI jitter:
 
-The process:
-
-1. `GenerateParallelThresholds()` produces a CPU-adaptive candidate list (see Adaptive Threshold Generation below).
-2. For each candidate, the "fast" calculator runs `Calculate()` with that threshold.
-3. Execution times are recorded in a `calibrationResult` slice.
-4. The threshold that produced the shortest duration is selected.
-5. FFT and Strassen thresholds are estimated via heuristics (`EstimateOptimalFFTThreshold()`, `EstimateOptimalStrassenThreshold()`).
-6. Results are printed as a formatted table and the profile is saved to the path given by `--calibration-profile` (default: `~/.fibcalc_calibration.json`).
+1. `GenerateParallelThresholds()` produces a CPU-adaptive candidate list spanning up to `65,536` bits.
+2. `runCalibrationWarmup()` performs an **untimed warm-up pass** so pools, arenas, and CPU frequencies settle before timing starts.
+3. `runInterleavedTrials()` executes **`calibrationPassTrials = 3` interleaved alternating forward/reverse rounds** across all candidates with progress channel set to `nil` (suppressing concurrent terminal UI redraws inside the timed window).
+4. `summarizePassSamples()` collapses each candidate's samples via **`medianDuration`** and selects the shortest median duration.
+5. FFT and Strassen thresholds are filled from the calibrated hardware heuristics (`EstimateOptimalFFTThreshold()`, `EstimateOptimalStrassenThreshold()`); because only `OptimalParallelThreshold` is empirically swept on this path, `persistCalibrationProfile` records an honest **`partialCalibrationConfidence = 0.33`** (instead of `1.0`).
+6. Results are printed as a formatted table and the v5 profile is saved to `--calibration-profile` (default: `~/.fibcalc_calibration.json`).
 
 ```
 --- Calibration Summary ---
   Threshold      | Execution Time
   ──────────────┼─────────────────────────
   Sequential     | 3.842s
-  512 bits       | 2.651s
-  1024 bits      | 2.412s
-  2048 bits      | 2.318s (Optimal)
-  4096 bits      | 2.445s
+  2048 bits      | 2.412s
+  16384 bits     | 2.318s (Optimal)
+  32768 bits     | 2.445s
 ```
 
 ### Auto-Calibration
@@ -277,7 +284,7 @@ thresholds, re-calibrating"` and fall through to the escalation chain.
 
 `IsValid()` checks **five** conditions, all of which must hold (`internal/calibration/profile.go:CalibrationProfile.IsValid`):
 
-1. `ProfileVersion == CurrentProfileVersion` (4 since the 2026-09 audit; the bump invalidates profiles written by the old FFT-crossover search, see M-01 below)
+1. `ProfileVersion == CurrentProfileVersion` (**5** since `v5.1.0` / `PERF-14` / `ADR-0015 D6`; the bump invalidates v4 profiles produced without warm-up/median stabilization or with inflated `Confidence = 1.0`)
 2. `NumCPU == runtime.NumCPU()`
 3. `GOARCH == runtime.GOARCH`
 4. `WordSize` matches the host's (32 or 64)
@@ -332,9 +339,9 @@ The test sizes are chosen to span the critical algorithm crossover ranges:
 | Word Count | Approximate Bit Size | Region |
 |------------|---------------------|--------|
 | 500 | ~32K bits | Standard math/big territory |
-| 2,000 | ~128K bits | Near parallel threshold |
-| 8,000 | ~512K bits | Near FFT threshold |
-| 16,000 | ~1M bits | FFT territory |
+| 2,000 | ~128K bits | Near parallel/FFT crossover |
+| 8,000 | ~512K bits | FFT territory |
+| 16,000 | ~1M bits | Deep FFT territory |
 
 ### Test Matrix
 
@@ -382,13 +389,10 @@ After all tests complete, the engine analyzes results:
   `minRatio = 1 / fftCrossoverMargin = 1 / 0.9 ≈ 1.11×` **and every larger
   measured size clears it too** — the scan runs from the largest size downward
   and stops at the first loser, so the answer is a monotone suffix, not merely
-  the smallest winner (audit M-01: taking the smallest winner let the boundary
-  size at 2 000 words move the persisted threshold by 4× between two
-  consecutive start-ups). The reported value is
+  the smallest winner (audit M-01). The reported value is
   `winningWordSize × bits.UintSize × 9 / 10` — the 10 % margin. It returns
-  `(0, 0)` when nothing qualifies; the conservative default
-  (`FFTThreshold: 500000`) is owned by `analyzeResults()`, not by this function
-  (FIB-03: a fallback is not a measurement).
+  `(0, 0)` when nothing qualifies; the default fallback is owned by
+  `analyzeResults()`, not by this function (FIB-03: a fallback is not a measurement).
 
 - `findParallelCrossover()` measures nothing today. It compares rows flagged
   `parallel` against sequential rows among the non-FFT results, but no row is
@@ -426,9 +430,7 @@ Confidence = timingStability(results) × decisiveness      (then capped at 1.0)
 `FastStrategy`'s result is kept only when
 `Confidence >= EscalationConfidenceThreshold` (**0.5**,
 `internal/calibration/strategy.go`); below it, `AutoCalibrateWithProfile`
-escalates to `CompleteStrategy`. The pre-M-01 formula — a flat 0.5 base plus
-0.2 for having found any crossover — made that test unreachable, since the base
-alone equalled the bar.
+escalates to `CompleteStrategy`.
 
 ## Calibration Profile
 
@@ -458,7 +460,7 @@ type CalibrationProfile struct {
 }
 ```
 
-`NewProfile()` populates the hardware fields from `runtime`, sets `CPUHeuristicKey` from `config.CurrentHardwareHeuristicKey()` (the SIMD-class / arch tag that drives the default thresholds), and sets `ProfileVersion` to `CurrentProfileVersion` (currently **4**, bumped by audit M-01 so profiles written by the old FFT-crossover search are re-measured rather than replayed).
+`NewProfile()` populates the hardware fields from `runtime`, sets `CPUHeuristicKey` from `config.CurrentHardwareHeuristicKey()` (the SIMD-class / arch tag that drives the hardware signature), and sets `ProfileVersion` to `CurrentProfileVersion` (**5** since `v5.1.0` / `PERF-14` / `ADR-0015 D6`, invalidating v4 profiles written without warm-up/median stabilization or with inflated `Confidence = 1.0`).
 
 ### Validation
 
@@ -466,15 +468,15 @@ type CalibrationProfile struct {
 
 | Field | Comparison |
 |-------|-----------|
-| `ProfileVersion` | Must equal `CurrentProfileVersion` |
+| `ProfileVersion` | Must equal `CurrentProfileVersion` (**5**) |
 | `NumCPU` | Must equal `runtime.NumCPU()` |
 | `GOARCH` | Must equal `runtime.GOARCH` |
 | `WordSize` | Must equal system word size (32 or 64) |
 | `CPUHeuristicKey` | Must equal `config.CurrentHardwareHeuristicKey()` (ex. `amd64-avx2`, `amd64-generic`) |
 
-If any field differs, the profile is invalid and a fresh calibration is triggered. **v2**-format profiles (without `cpu_heuristic_key`) and **v3** profiles (written by the pre-M-01 crossover search) are no longer accepted after the version bumps.
+If any field differs, the profile is invalid and a fresh calibration is triggered. **v2**, **v3**, and **v4** profiles are automatically rejected after the v5 bump.
 
-**Migration:** delete or rename `~/.fibcalc_calibration.json` when upgrading from an earlier binary, or re-run `--calibrate` / `--auto-calibrate` to regenerate a v4 profile.
+**Migration:** delete or rename `~/.fibcalc_calibration.json` when upgrading from an earlier binary, or re-run `--calibrate` / `--auto-calibrate` to regenerate a v5 profile.
 
 `IsStale(maxAge time.Duration)` provides time-based invalidation. A profile older than `maxAge` is considered stale. This can be used to trigger periodic re-calibration.
 
@@ -487,9 +489,7 @@ File: `internal/calibration/profile.go` (save/load methods) and `internal/calibr
 - `LoadOrCreateProfile(path)`: Loads an existing valid profile, or returns `NewProfile(), false`. That fallback profile is **not empty** — `NewProfile()` populates nine fields from the running host (`CPUModel`, `NumCPU`, `GOARCH`, `GOOS`, `GoVersion`, `WordSize`, `CPUHeuristicKey`, `CalibratedAt`, `ProfileVersion` — `internal/calibration/profile.go:NewProfile`). Only the three `Optimal*Threshold` values and `Confidence` are left at zero.
 - `GetDefaultProfilePath()`: Returns `~/.fibcalc_calibration.json` (falls back to the current directory if `$HOME` is unavailable).
 
-Example profile on disk. `json.MarshalIndent` emits keys in struct-declaration order, so a
-real file always has exactly this key sequence — `cpu_heuristic_key` sits with the hardware
-block (before the thresholds), and `confidence` is always present:
+Example v5 profile on disk (`json.MarshalIndent` emits keys in struct-declaration order):
 
 ```json
 {
@@ -497,50 +497,49 @@ block (before the thresholds), and `confidence` is always present:
   "num_cpu": 12,
   "goarch": "amd64",
   "goos": "linux",
-  "go_version": "go1.26.0",
+  "go_version": "go1.26.1",
   "word_size": 64,
   "cpu_heuristic_key": "amd64-avx2",
-  "optimal_parallel_threshold": 2048,
-  "optimal_fft_threshold": 500000,
-  "optimal_strassen_threshold": 256,
-  "calibrated_at": "2025-03-15T10:30:00Z",
+  "optimal_parallel_threshold": 16384,
+  "optimal_fft_threshold": 220000,
+  "optimal_strassen_threshold": 1024,
+  "calibrated_at": "2026-12-04T10:30:00Z",
   "calibration_n": 10000000,
-  "calibration_time": "45.2s",
-  "confidence": 1,
-  "profile_version": 4
+  "calibration_time": "12.4s",
+  "confidence": 0.33,
+  "profile_version": 5
 }
 ```
 
 `calibration_time` is populated only on the `--calibrate` path
-(`persistCalibrationProfile`). On the `--auto-calibrate` path the persisted profile is rebuilt
-by `saveCalibrationProfile`, which copies the thresholds, `CalibrationN` and `Confidence` but
-not `CalibrationTime` — so an auto-calibrated file carries `"calibration_time": ""`.
+(`persistCalibrationProfile`), where `confidence` is `0.33` because only the
+parallel threshold is empirically swept. On the `--auto-calibrate` path the
+persisted profile is rebuilt by `saveCalibrationProfile`, which copies the
+thresholds, `CalibrationN` and `Confidence` but not `CalibrationTime` — so an
+auto-calibrated file carries `"calibration_time": ""`.
 
 ## Adaptive Threshold Generation
 
 File: `internal/calibration/adaptive.go`
 
-The **benchmark-free estimates** (`EstimateOptimal*`, used when the thresholds are left at 0 and no valid profile loads) live in `internal/config/thresholds.go`. They read the core count and, on **amd64/386**, the **AVX2 / AVX-512** capabilities detected through `golang.org/x/sys/cpu` (`internal/config/hardware.go`). See also [PERFORMANCE.md](PERFORMANCE.md#hardware-heuristic-defaults).
+The **benchmark-free estimates** (`EstimateOptimal*`, used when the thresholds are left at 0 and no valid profile loads) live in `internal/config/thresholds.go`. See also [PERFORMANCE.md](PERFORMANCE.md#hardware-heuristic-defaults).
 
 ### Parallel Threshold Candidates
 
-`GenerateParallelThresholds()` produces a CPU-adaptive candidate list:
+`GenerateParallelThresholds()` (via `parallelThresholdsFor`, widened through `65,536` bits in `PERF-14`) produces a CPU-adaptive candidate list:
 
 The baseline element is `-1` (`config.ThresholdDisabled`, the genuine sequential
 value), not `0` — `0` would be rewritten to the package default by
 `normalizeOptions()` and the no-parallelism run would never be measured
-(FIB-02). When that baseline wins, `-1` is what gets written to the profile;
-`config.Validate` accepts it since the 2026-09 audit (H-02), so the profile
-survives the next start instead of being discarded without a message and
-replaced by a plain default.
+(FIB-02).
 
-| Core Count | Candidates |
-|-----------|------------|
+| Core Count | Candidates (`PERF-14`) |
+|-----------|------------------------|
 | 1 | `[-1]` |
-| 2-4 | `[-1, 512, 1024, 2048, 4096]` |
-| 5-8 | `[-1, 256, 512, 1024, 2048, 4096, 8192]` |
-| 9-16 | `[-1, 256, 512, 1024, 2048, 4096, 8192, 16384]` |
-| 17+ | `[-1, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]` |
+| 2-4 | `[-1, 2048, 4096, 8192, 16384, 32768, 65536]` |
+| 5-8 | `[-1, 1024, 2048, 4096, 8192, 16384, 32768, 65536]` |
+| 9-16 | `[-1, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]` |
+| 17+ | `[-1, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]` |
 
 `GenerateQuickParallelThresholds()` returns a reduced set for auto-calibration (Tier 3 fallback):
 
@@ -553,38 +552,28 @@ replaced by a plain default.
 
 ### FFT and Strassen Candidates
 
-- `GenerateFFTThresholds()` (exported, `adaptive.go:GenerateFFTThresholds`): `[-1]` plus 200 000 → 1 000 000 in steps of 50 000 — 18 candidates. **This is the list the full runner actually sweeps** (`strategy_complete.go`, FFT sweep).
-- `GenerateQuickStrassenThresholds()` (`adaptive.go:GenerateQuickStrassenThresholds`): `[192, 256, 384, 512]` — used by the Strassen sweep in `strategy_complete.go`.
+- `GenerateFFTThresholds()` (exported, `adaptive.go:GenerateFFTThresholds`, `PERF-14`): `[-1, 150000, 180000, 220000, 260000, 300000, 350000, 400000, 500000, 600000, 750000, 1000000]` — 12 candidates bracketing the measured `220,000`-bit crossover. **This is the list `CompleteStrategy` sweeps.**
+- `GenerateQuickStrassenThresholds()` (`adaptive.go:GenerateQuickStrassenThresholds`, `PERF-14`): `[768, 1024, 1536, 2048, 3072, 4096]` — spanning the measured ~1,024-bit classic-vs-Winograd crossover (replacing the obsolete `[192, 256, 384, 512]` grid).
 
 ### Heuristic Estimation (No Benchmarks)
 
-When benchmarks cannot run (e.g., timeout or missing calculator), heuristic functions provide reasonable defaults:
+When no valid calibration profile is loaded (`internal/config/thresholds.go`, realigned in `PERF-05` and `PERF-14`):
 
-**`EstimateOptimalParallelThreshold()`**:
+**`EstimateOptimalParallelThreshold()`** (`parallelThresholdFromCPUCount`):
 
-| Core Count | Estimated Threshold |
-|-----------|-------------------|
-| 1 | 0 |
-| 2 | 8192 |
-| 3-4 | 4096 |
-| 5-8 | 2048 |
-| 9-16 | 1024 |
-| 17+ | 512 |
+| Core Count | Estimated Threshold (`PERF-05`) |
+|-----------|---------------------------------|
+| 1 | `0` (sequential via `GOMAXPROCS(0) > 1` gate) |
+| 2–16 | **`16,384` bits** (measured break-even floor) |
+| 17+ | **`32,768` bits** (wider multi-CCX/socket wakeup latency) |
 
-> A returned `0` does **not** disable parallelism by itself: `normalizeOptions`
-> (`internal/fibonacci/options.go`) rewrites a zero `ParallelThreshold` to
-> `DefaultParallelThreshold` (4096). What actually disables parallelism on a
-> single-core host is the `runtime.GOMAXPROCS(0) > 1` gate in
-> `internal/fibonacci/fastdoubling.go`.
+> Higher SIMD throughput (AVX2/AVX-512) speeds up sequential arithmetic without
+> reducing goroutine wakeup latency, so SIMD no longer subtracts from the
+> parallel threshold (`PERF-05`, `ANOM-07`).
 
-> **SIMD adjustment** — on hosts with 8+ cores and a table value above 512,
-> `estimateParallelThresholdForHeuristic()` (`internal/config/thresholds.go`)
-> lowers the estimate for higher SIMD throughput: `max(512, base - 512)` with
-> AVX-512, `max(512, base - 256)` with AVX2.
+**`EstimateOptimalFFTThreshold()`**: **`220,000` bits** on 64-bit systems (`DefaultFFTThreshold`, aligned to [`docs/audits/bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt), `PERF-14`); **`110,000` bits** on 32-bit systems (proportional to `bigfft`'s half-sized 32-bit word floor).
 
-**`EstimateOptimalFFTThreshold()`**: on 64-bit systems, 500,000 bits (generic), 480,000 (AVX2) or 460,000 (AVX-512); 250,000 bits on 32-bit systems.
-
-**`EstimateOptimalStrassenThreshold()`**: on systems with 4+ cores, 256 bits (generic), 240 (AVX2) or 224 (AVX-512); 3,072 bits otherwise.
+**`EstimateOptimalStrassenThreshold()`**: **`1,024` bits** on systems with `>= 4` cores; **`2,048` bits** below 4 cores (`PERF-05`, aligned with the measured 1,024-bit classic-vs-Winograd crossover).
 
 ## Calibration Runner
 
@@ -616,27 +605,26 @@ Each sweep returns the best threshold and its duration. If all trials fail (time
 | File | Responsibility |
 |------|---------------|
 | `calibration.go` | Entry points: `RunCalibration()`, `AutoCalibrate()`, `AutoCalibrateWithProfile()`, `LoadCachedCalibration()` |
-| `adaptive.go` | CPU-adaptive candidate-list generation only (`Generate*Thresholds`). It holds no estimation code: the `EstimateOptimal*` heuristics live in `internal/config/thresholds.go` and the former pass-through delegates were removed (audit 2026-06) |
+| `adaptive.go` | CPU-adaptive candidate-list generation only (`Generate*Thresholds`). It holds no estimation code: the `EstimateOptimal*` heuristics live in `internal/config/thresholds.go` |
 | `microbench.go` | Quick micro-benchmarking engine (`MicroBenchmark`, `RunQuick()`) |
-| `profile.go` | `CalibrationProfile` data structure, validation, serialization |
+| `profile.go` | `CalibrationProfile` data structure, validation (`CurrentProfileVersion = 5`), serialization |
 | `io.go` | Result formatting and output (`printCalibrationResults()`, `printCalibrationOutput()`) |
 | `runner.go` | `calibrationRunner` with the shared `findBest()` sweep |
-| `strategy.go` | `CalibrationStrategy` interface (Strategy pattern, see the Architecture note under Auto-Calibration) |
+| `strategy.go` | `CalibrationStrategy` interface (Strategy pattern) |
 | `strategy_fast.go` | `FastStrategy` -- micro-benchmark tier |
 | `strategy_complete.go` | `CompleteStrategy` -- full calibration runner tier |
 | `doc.go` | Package documentation |
 
 ## Tuning Recommendations
 
-| Hardware | ParallelThreshold | FFTThreshold | Notes |
-|----------|-------------------|--------------|-------|
-| Laptop (4 cores) | 2048-4096 | 500,000 | Conservative to avoid thermal throttling |
-| Desktop (8 cores) | 1024-2048 | 500,000 | Good parallelism gains |
-| Server (16+ cores) | 256-1024 | 250,000-500,000 | Maximum parallelism beneficial |
-| Low memory (< 8 GB) | 4096+ | 1,000,000 | Higher FFT threshold reduces memory pressure |
-| 32-bit system | 4096 | 250,000 | Smaller word size shifts crossover points |
+| Hardware | ParallelThreshold | FFTThreshold | StrassenThreshold | Notes |
+|----------|-------------------|--------------|-------------------|-------|
+| Laptop / Desktop (2–16 cores) | 16,384 | 220,000 | 1,024 (≥4c) / 2,048 | Matches calibrated `v5.1.0` heuristics (`PERF-05`, `PERF-14`) |
+| Server (17+ cores) | 32,768 | 220,000 | 1,024 | Avoids multi-socket goroutine wakeup overhead below 32K bits |
+| Low memory (< 8 GB) | 16,384+ | 500,000+ | 2,048 | Higher FFT threshold delays FFT transform buffer allocation |
+| 32-bit system | 16,384 | 110,000 | 1,024–2,048 | Half-sized words halve `bigfft`'s 1,800-word bit floor |
 
-For most users, running `fibcalc --auto-calibrate` once is sufficient. The saved profile will be reused on subsequent runs until the hardware configuration changes (e.g., different core count after a VM resize).
+For most users, running `fibcalc --auto-calibrate` once (or relying on the `v5.1.0` defaults) is sufficient. The saved v5 profile will be reused on subsequent runs until the hardware configuration changes.
 
 ## Environment Variables
 

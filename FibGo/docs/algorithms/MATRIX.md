@@ -120,12 +120,11 @@ MatrixFibonacci(n):
 > `internal/fibonacci/matrix_framework.go`): it does not shift a running
 > `exponent` down to 0. It computes `exponent := n - 1` and
 > `numBits := bits.Len64(exponent)` once, then walks
-> `i` from `0` to `numBits-1`, testing `(exponent>>i)&1`. The squaring is guarded
-> by `if i < numBits-1`, so the final iteration skips it — the pseudocode above
-> squares one extra time and discards the result. Both diagrams and the
-> pseudocode are otherwise faithful: `res` starts as the identity, `p` as Q
-> (`matrixState.Reset`), the exponent is `n-1`, and the returned value is
-> `res.a` = `Q^(n-1)[0][0]` = F(n). `n == 0` returns 0 before the loop.
+> `i` from `0` to `numBits-1`, testing `(exponent>>i)&1`. Three endpoint
+> optimizations avoid wasted work (`PERF-08`):
+> 1. **First set bit**: swaps `res, p = p, res` in $O(1)$ instead of multiplying by the identity matrix (saving 6–8 products and any 4-element copy), then squares `res → p` if more bits follow.
+> 2. **Final bit (`i == numBits-1`)**: skips squaring `p`, and when `res` is already initialized computes only the returned entry `res.a = res.a*p.a + res.b*p.c` via `multiplyFinalMatrixEntry` (2 multiplications instead of a full 2×2 matrix multiply).
+> 3. **Small/edge cases**: `n == 0` returns 0, `n == 1` (`exponent == 0`) returns 1, and power-of-two exponents (`n = 2^k + 1`) avoid any full matrix multiplication altogether.
 
 ### Go Implementation
 
@@ -158,7 +157,7 @@ type matrix struct{ a, b, c, d *big.Int }
 
 ## Implemented Optimizations
 
-### 1. Strassen Algorithm (Winograd Variant)
+### 1. Strassen Algorithm (Winograd Variant, with `P1 = 0` Short-Circuit)
 
 For 2x2 matrices with large elements, Strassen-style multiplication reduces the number of multiplications from 8 to 7 [[5]](../REFERENCES.md#ref-5). The implementation (`multiplyMatrixStrassen` in `matrix_ops.go`) uses the **Strassen-Winograd variant** [[6]](../REFERENCES.md#ref-6), which needs only 15 additions/subtractions instead of the 18 required by the classical Strassen formulation:
 
@@ -174,7 +173,7 @@ Strassen-Winograd 2x2 (1-based indices: A11 = A[0][0], ..., B22 = B[1][1]):
 
   Pre-computations (8 additions/subtractions, computeStrassenIntermediates):
     S1 = A21 + A22
-    S2 = S1 - A11
+    S2 = S1 - A11       // identically 0 on all Fibonacci Q^r (F(r)+F(r-1)-F(r+1) = 0)
     S3 = A11 - A21
     S4 = A12 - S2
     S5 = B12 - B11
@@ -182,8 +181,8 @@ Strassen-Winograd 2x2 (1-based indices: A11 = A[0][0], ..., B22 = B[1][1]):
     S7 = B22 - B12
     S8 = S6 - B21
 
-  Products (7 multiplications):
-    P1 = S2 * S6
+  Products (7 in general; 6 on Fibonacci Q^r because P1 = 0):
+    P1 = S2 * S6        // skipped (p1 = 0) whenever S2 == 0 || S6 == 0 (PERF-10)
     P2 = A11 * B11
     P3 = A12 * B21
     P4 = S3 * S7
@@ -200,7 +199,7 @@ Strassen-Winograd 2x2 (1-based indices: A11 = A[0][0], ..., B22 = B[1][1]):
     C21 = T2 - P7
     C22 = T2 + P5
 
-  Total: 7 multiplications + 15 additions/subtractions
+  Total: 6 multiplications on Fibonacci Q^r (7 for arbitrary matrices) + 15 additions/subtractions
 ```
 
 **Strassen-Winograd Decomposition Diagram** (dataflow as implemented in `matrix_ops.go`):
@@ -224,7 +223,7 @@ graph TD
     end
 
     subgraph Products
-        P1["P1 = S2 * S6"]
+        P1["P1 = S2 * S6 (0 on Q^r)"]
         P2["P2 = A11 * B11"]
         P3["P3 = A12 * B21"]
         P4["P4 = S3 * S7"]
@@ -288,12 +287,13 @@ graph TD
 
 #### Threshold Mechanism
 
-The `multiplyMatrices()` function dynamically dispatches between the classic and Strassen algorithms based on operand bit size. Two threshold levels exist:
+The `multiplyMatrices()` function dynamically dispatches between the classic and Strassen algorithms based on operand bit size. Three threshold levels exist:
 
 | Threshold | Value | Scope |
 |-----------|-------|-------|
-| Internal default (`defaultStrassenThresholdBits`) | 256 bits | Set at package init, controls `multiplyMatrices()` when no explicit threshold is provided |
-| Config default (`DefaultStrassenThreshold`) | 3,072 bits | Used by `normalizeOptions()` when `Options.StrassenThreshold == 0` |
+| Internal default (`defaultStrassenThresholdBits`) | 256 bits | Test-only package fallback (`SetDefaultStrassenThreshold`) |
+| Config heuristic (`estimateStrassenThresholdForHeuristic`) | 1,024 bits ($\ge 4$ CPUs) / 2,048 bits (< 4 CPUs) | Applied by `ApplyAdaptiveThresholds` on CLI runs without a cached profile (`PERF-05`) |
+| Library static default (`DefaultStrassenThreshold`) | 3,072 bits | Used by `normalizeOptions()` when `Options.StrassenThreshold == 0` |
 
 When `Options.StrassenThreshold` is set explicitly, it takes precedence over both defaults. When `Options.StrassenThreshold == 0`, `normalizeOptions()` fills it with `DefaultStrassenThreshold` (3,072).
 
@@ -321,162 +321,136 @@ it; the only callers outside `matrix_ops.go` are in
 The `multiplyMatrixStrassen()` function uses a three-phase approach:
 
 1. **`computeStrassenIntermediates()`** -- Pre-computes the eight sums/differences S1-S8 using temporary storage from the pooled `matrixState`.
-2. **Product phase** -- `multiplyMatrixStrassen()` dispatches the seven multiplications P1-P7 through the generic task executor.
+2. **Product phase** -- Skips `P1` whenever `s2.Sign() == 0 || s6.Sign() == 0` (`p1.SetInt64(0)`, saving one full product on every Fibonacci `Q^r` while executing all 7 on arbitrary matrices, `PERF-10`), then dispatches the remaining products either through `executeMatrixFFTProducts` (with intra-op local FFT sharing above `FFTThreshold` and `bigfft.FFTThresholdWords()`) or through `executeTasks` using pre-allocated `state.mulTasks`.
 3. **`assembleStrassenResult()`** -- Computes T1/T2 and combines the products into the four result matrix elements.
 
 Independent Strassen products can be parallelized; see [Parallelism](#4-parallelism) for the exact gate.
 
-### 2. Symmetric Matrix Squaring
+### 2. Symmetric Matrix Squaring (3-Squaring Fibonacci Invariant)
 
-Since the Fibonacci Q-matrix powers are always symmetric (b = c), squaring can be done with only 4 multiplications instead of 8:
+For any symmetric matrix (`b = c`), squaring requires 3 squarings and 1 multiplication (`b*(a+d)`). Moreover, every power of the Fibonacci Q-matrix satisfies the invariant **`a - d == b`** (`F(k+1) - F(k-1) = F(k)`), which implies:
 
 ```
-[ a  b ]^2   [ a^2+b^2    b(a+d) ]
-[      ]   = [                    ]
-[ b  d ]     [ b(a+d)     b^2+d^2 ]
+b * (a + d) = (a - d) * (a + d) = a^2 - d^2
 ```
 
-The `squareSymmetricMatrix` function in `matrix_ops.go` implements this optimization.
+Since `a^2` and `d^2` are already computed for the diagonal entries, `squareSymmetricMatrix` (`matrix_ops.go`, `PERF-10`) checks `a - d == b` in $O(\text{words})$ without mutating the matrix:
+- **When `a - d == b` holds (all Fibonacci `Q^k`)**: computes only **3 squarings** (`a^2`, `b^2`, `d^2`) and obtains `b*(a+d)` via a single linear subtraction `a^2 - d^2` (above `FFTThreshold`, via `squareThreeMatrixElementsFFT` reusing `state.fftBump`).
+- **For arbitrary symmetric matrices (`a - d != b`)**: falls back cleanly to the general 4-operation path (3 squarings + `b*(a+d)`) via `executeMixedTasks`.
 
-### 3. State Pooling with sync.Pool
+### 3. State Pooling & Zero-Escape Task Arrays
 
-Matrix states are recycled via a `sync.Pool`:
+Matrix states are recycled via a `sync.Pool` and carry pre-allocated fixed task arrays plus a reusable FFT bump allocator (`internal/fibonacci/matrix_types.go`, `PERF-10`):
 
 ```go
 type matrixState struct {
     res, p, tempMatrix *matrix
-    // Temporaries for Strassen (p1-p7, s1-s8)
-    // Temporaries for symmetric square (t1-t5)
+    // Temporaries for Strassen (p1-p7, s1-s8) and symmetric square (t1-t5)
+    mulTasks [8]multiplicationTask
+    sqrTasks [3]squaringTask
+    fftProds [8]matrixFFTProduct
+    fftBump  *bigfft.BumpAllocator
 }
 ```
 
+Writing tasks directly into `state.mulTasks`, `state.sqrTasks`, and `state.fftProds` with `&state.*` field pointers eliminated all 23 historical heap task escapes in `matrix_ops.go` (verified via `go build -gcflags="-m"`). Task slices are cleared before pool return, and `fftBump` is released on oversized state drops.
+
 ### 4. Parallelism
 
-The independent multiplications — P1-P7 for Strassen, the 8 products of
-`multiplyMatrix2x2`, and the 3 squarings + 1 multiplication of
+The independent multiplications — the 6 (or 7) Strassen products, the 8 products of
+`multiplyMatrix2x2`, and the 3 squarings (or 3 squarings + 1 product) of
 `squareSymmetricMatrix` — are dispatched through the generic task executor
 (`executeTasks` / `executeMixedTasks`, `common.go`), which runs them on an
 `errgroup` bounded by a package-level semaphore of `runtime.GOMAXPROCS(0)`
 tokens.
 
-The gate is computed once per loop iteration in `ExecuteMatrixLoop`, not inside
-the multiplication routines:
+Since `v5.1.0` (`PERF-10`), `shouldParallelizeMatrix(opts, minOpBits, maxOpBits)` (`internal/fibonacci/matrix_framework.go`) enforces `ParallelFFTThreshold` (`5,000,000` bits) whenever **both** operands exceed `opts.FFTThreshold` (matching Fast Doubling to prevent outer-goroutine contention against `bigfft`'s internal parallelism), while keeping asymmetric `math/big` Karatsuba products parallel when only one operand exceeds `FFTThreshold`.
 
-```go
-useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
-// ... per iteration, for both the multiply and the square branch:
-inParallel := useParallel && maxBitLenMatrix(state.p) > normalizedOpts.ParallelThreshold
-```
+### 5. FFT Multiplication & Local Transform Sharing
 
-Two consequences worth knowing: the predicate reads **only `state.p`** (the
-running power of Q), including on the `res × p` multiply branch where `res` is
-not consulted; and unlike Fast Doubling there is no FFT-related suppression —
-`ParallelFFTThreshold` is read solely by
-`shouldParallelizeMultiplicationCached` in `fastdoubling.go` and never on the
-matrix path.
+Every `math/big`-fallback product and square of matrix entries goes through `multiplicationTask` /
+`squaringTask` (`internal/fibonacci/common.go`), calling `smartMultiply` / `smartSquare` (`internal/fibonacci/fft.go`). Above `opts.FFTThreshold` (`DefaultFFTThreshold = 220,000` bits since `PERF-14`) and `bigfft.FFTThresholdWords()` (`1,800` words), `matrix_ops.go` routes bulk operations through **`executeMatrixFFTProducts`** and **`squareThreeMatrixElementsFFT`** with a per-operation **`localFFTCache`** (`PERF-10`):
 
-### 5. FFT Multiplication of Matrix Entries
-
-Every product and square of matrix entries goes through `multiplicationTask` /
-`squaringTask` (`internal/fibonacci/common.go:150` and `:167`), which call
-`smartMultiply` / `smartSquare` (`internal/fibonacci/fft.go:49`, `:72`). Those
-compare the entries' bit lengths against `FFTThreshold` and route to
-`bigfft.MulTo` / `bigfft.SqrTo` above it.
+- Lazily warms `bigfft` pools only when FFT is actually entered (`PERF-07`).
+- Deduplicates repeated operands within a single Strassen or classic 2×2 matrix multiply — e.g. `S1 == m1.a`, `S3 == m1.d`, `S4 == m1.b`, `|S5| == |m2.d|` in Strassen (**$\le 8$ forward transforms instead of 12–14**) and `b == c` in symmetric 2×2.
+- On local cache misses, consults the global `TransformCachedWithBump` (preserving `ADR-0010 R1` cross-call cache hits) using `state.fftBump`.
 
 This makes the matrix calculator the **only production path where the "2-tier
 adaptive multiplication" really has two live tiers** — on the `"fast"` path an
-upstream gate makes Tier 1 unreachable — and, as a consequence, the only one that
-reads the bigfft transform cache. Do not restate the rule here: the canonical
-description of the routing and of where the threshold value comes from is
-[FFT.md § FFT Routing](FFT.md#fft-routing), and the sizes at which each tier fires
-on *this* path — which of the four products of `squareSymmetricMatrix` carries the
-decisive guard, why the `res × p` multiply crosses before any squaring does, and the
-smallest `n` for which any entry product reaches `bigfft` — are in
-[FFT.md § The `"matrix"` path](FFT.md#the-matrix-path).
-
-Note the asymmetry with the parallelism gate above: parallelism reads only
-`state.p`, while the FFT tier is decided per operand pair inside each task.
+upstream gate makes Tier 1 unreachable — and the only calculator that reads the
+global `bigfft` transform cache. The canonical routing rules and exact crossover
+sizes (`n >= 841,183` at `DefaultFFTThreshold = 220,000`) are in
+[FFT.md § FFT Routing](FFT.md#fft-routing) and [FFT.md § The `"matrix"` path](FFT.md#the-matrix-path).
 
 ## Complexity Analysis
 
-### Operations per Iteration
+### Operations per Matrix Operation
 
-| Operation | Classic | Strassen* | Symmetric Square |
-|-----------|---------|-----------|------------------|
-| Multiplications | 8 | 7 | 4 |
-| Additions | 4 | 15 | 3 |
+| Operation | Classic | Strassen* (Fibonacci `Q^r` / general) | Symmetric Square (Fibonacci `Q^k` / general) |
+|-----------|---------|---------------------------------------|----------------------------------------------|
+| Multiplications / Squarings | 8 | **6** (`P1=0` skipped) / 7 | **3 squarings** (`a-d=b`) / 4 |
+| Additions / Subtractions | 4 | 15 | 4 / 3 |
 
 \* Strassen-Winograd variant as implemented in `matrix_ops.go` (15 additions/subtractions; the classical Strassen formulation requires 18).
 
 ### Number of Iterations
 
 - `bits.Len64(n-1)` = ⌊log2(n−1)⌋ + 1 iterations (`ExecuteMatrixLoop`, `matrix_framework.go`)
-- At each iteration: 1 symmetric squaring (skipped on the last) + 1 multiplication when the
-  exponent bit is set
+- First set bit: $O(1)$ pointer swap `res, p = p, res` (0 multiplications)
+- Interior iterations: 1 symmetric squaring (3 squarings on `Q^k`) + 1 multiplication when the exponent bit is set (6 Strassen products on `Q^r` above `StrassenThreshold`, 8 classic below)
+- Final bit (`i == numBits-1`): squaring skipped; only `res.a = res.a*p.a + res.b*p.c` computed in **2 multiplications**
 
 ### Total Complexity
 
-At iteration i the loop holds p = Q^(2^i) and res = Q^r with r < 2^i, so every operand of
-every product is an entry of size at most about γ·2^i bits (γ = log2 φ ≈ 0.694). With at most
-12 products per iteration and M(x)/x non-decreasing,
+At iteration i the loop holds `p = Q^(2^i)` and `res = Q^r` with `r < 2^i`, so every operand of
+every product is an entry of size at most about `γ·2^i` bits (`γ = log2 φ ≈ 0.694`). With at most
+9 products per interior bit on Fibonacci `Q^k` (3 squarings + 6 Strassen) and `M(x)/x` non-decreasing,
 
 ```
-T(n) ≤ 12 · Σ_{i < nb} M(γ·2^i)  ≤  12 · M(γ·2^nb)  ≤  12 · M(2γn),     nb = bits.Len64(n−1)
+T(n) ≤ 9 · Σ_{i < nb} M(γ·2^i)  ≤  9 · M(γ·2^nb)  ≤  9 · M(2γn),     nb = bits.Len64(n−1)
 ```
 
-so **T(n) = Θ(M(n))**, the same class as Fast Doubling and, with this repository's
-multiplication routines, Θ(n^log2 3) — `internal/bigfft` included, since its FFT is one level
-over Karatsuba ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). The constant is
-larger and depends on the bit pattern of n − 1: 4 products per clear bit, 11 or 12 per set bit,
-against Fast Doubling's flat 3; the largest products are the unbalanced `res × p` of the last
-iteration.
+so **T(n) = Θ(M(n))**, the same asymptotic class as Fast Doubling — **$O(n \log n \log \log n)$**
+asymptotically since `v5.1.0` (`PERF-13` recursive negacyclic FFT in `internal/bigfft`,
+[FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). The constant remains
+larger than Takahashi Fast Doubling (3 squarings per clear bit, 9 products per set bit,
+against Takahashi's flat 2 squarings per interior bit and 1 product on the final bit).
 
 ## Comparison with Fast Doubling
 
-| Criterion | Matrix Exp. | Fast Doubling |
-|-----------|-------------|---------------|
-| Multiplications per matrix operation | 4 (symmetric square), 7 (Strassen), 8 (classic) | n/a |
-| Multiplications per loop iteration | 4 (bit clear) or 11-12 (bit set) | 3 |
+| Criterion | Matrix Exp. (`v5.1.0`) | Fast Doubling (`v5.1.0`, Takahashi) |
+|-----------|------------------------|-------------------------------------|
+| Ops per matrix operation | 3 squarings (Fibonacci `Q^k`), 6 (Strassen `Q^r`), 8 (classic), 2 (final bit) | n/a |
+| Ops per interior loop bit | 3 (bit clear) or 9 (bit set, Strassen) | **2 squarings** (1 multiply on final bit) |
 | Mathematical complexity | More intuitive | More compact |
-| Measured performance (1M / 10M) | 6.03 ms / 30.84 ms | 3.15 ms / 23.87 ms |
+| Measured performance (`bench-baseline.txt`, 2026-12-04, 100K / 1M / 10M) | 1.052 ms / 21.57 ms / 143.0 ms | **493.8 µs / 5.885 ms / 58.99 ms** |
+| Allocated bytes per op (`bench-baseline.txt`, 100K / 1M / 10M) | 72.99 KiB / 1.821 MiB / 15.88 MiB | **10.65 KiB / 113.1 KiB / 1,010.2 KiB** |
 
-The per-iteration row follows `ExecuteMatrixLoop`: every iteration but the last
-squares (4 multiplications), and an iteration whose exponent bit is set adds one
-full matrix multiplication (7 or 8) on top. The performance row is the median of
-the five samples per case in [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt),
-which covers N = 1M and N = 10M and nothing else.
-[`../PERFORMANCE.md`](../PERFORMANCE.md) warns the time ordering can invert at
-N ≥ 10M on some CPUs. On the same artifact Fast Doubling allocates ~4.8x fewer
-bytes per op than Matrix at F(1M) and ~5.3x fewer at F(10M) (17.38 MB vs
-92.25 MB).
+The performance and allocation rows are the `benchstat` medians of the 8 × `3x`
+samples per case in [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt)
+(`go1.26.1 linux/amd64`, 2 vCPUs, commit `d861483` + PGO). Even after cutting
+MatrixExp's own 10M latency by **−50.49 %** (288.9 ms → 143.0 ms) and allocations
+by **−93.79 %** (15,710 → 976 allocs/op) during the 2026-12 audit, Fast Doubling
+remains ~2.4× faster and allocates ~16× fewer bytes per op at F(10M) because of its
+2-squaring recurrence and state-bound arena.
 
-**Allocated bytes are not resident bytes, and the two disagree here.** The
+**Allocated bytes are not resident bytes, and the two still differ.** The
 `-benchmem` B/op figure counts every byte the allocator ever handed out during
-an op; it says nothing about how much is live at once. The repo does carry a
-resident measurement — [`docs/audits/mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt),
-`runtime.MemStats.Sys` delta across one calculation, **one process per data
-point** (Sys never shrinks, so several points in one process would report a
-shared high-water mark):
+an op; it says nothing about how much is live at once. Historical resident
+measurements (`runtime.MemStats.Sys` delta, one process per data point, Windows
+24 threads) live in [`docs/audits/mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt):
 
 | n | `fast` | `fft` | `matrix` |
 |---|---|---|---|
 | 1,000,000 | 9 MB | 18 MB | **13 MB** |
 | 10,000,000 | 62 MB | 67 MB | **141 MB** |
 
-At F(10M) the resident gap is **2.3x**, not the 5.3x the B/op ratio suggests —
-most of Matrix's extra allocation is churn through pooled and arena-backed
-buffers, not retained footprint. At F(1M) the two metrics disagree on the
-*order*: Matrix allocates more than FFT-Based (6.33 MB vs 5.38 MB B/op) yet
-holds less (13 MB vs 18 MB Sys). Quote whichever number answers the question
-being asked, and do not read one as a proxy for the other.
-
-This also qualifies [`../PERFORMANCE.md`](../PERFORMANCE.md)'s claim that Fast
-Doubling's memory advantage is the hardware-independent part of the ranking.
-It holds at F(10M) on both metrics, but at F(1M) the Matrix / FFT-Based order
-depends on which metric you pick — and the two artifacts are from different
-hosts and operating systems (linux/amd64 for `bench-baseline.txt`,
-windows/amd64 for `mem-baseline-2026-09.txt`), so the disagreement is not
-demonstrably a metric effect alone.
+In the 2026-12 PGO CLI baseline ([`docs/audits/mem-baseline-2026-12.txt`](../audits/mem-baseline-2026-12.txt),
+linux/amd64, 2 vCPUs), `--algo all -log-level debug` logs `gc_cycles=0` across all
+three calculators (`heap_alloc_bytes` after Matrix completion: 109.7 MiB at F(10M),
+1,240.7 MiB at F(100M); full process peak RSS for all three concurrently: 91.0 MiB
+at F(10M), 883.1 MiB at F(100M)). Quote whichever metric — B/op or RSS/heap —
+answers the question being asked, and do not read one as a proxy for the other.
 
 ## Usage
 

@@ -1,16 +1,11 @@
 # Fast Doubling Algorithm
 
-> **Arithmetic operations**: `bits.Len64(n)` doubling steps, each one product and two squares
-> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; O(log n · M(n)) is true but loose. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
+> **Arithmetic operations**: pure `uint64` prefix for leading bits (`k <= 92/93`), then Takahashi's 2-squaring recurrence per interior bit (2 squarings) and **1 multiplication** on the final bit (`i == 0`) for both even and odd `n` (`PERF-08`, `PERF-09`)
+> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; with `internal/bigfft`'s recursive negacyclic FFT (`PERF-13`), M(n) = O(n log n log log n) asymptotically. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
 
 ## Introduction
 
-The **Fast Doubling** algorithm computes F(n) from the pair (F(k), F(k+1)) by doubling k
-along the bits of n, so it needs O(log n) arithmetic operations
-[[8]](../REFERENCES.md#ref-8), [[14]](../REFERENCES.md#ref-14). It is not the cheapest
-formulation known: GMP [[11]](../REFERENCES.md#ref-11) and Takahashi
-[[7]](../REFERENCES.md#ref-7) use two squarings per bit where this loop uses one product and
-two squarings — see [Against the two-squaring formulations](#against-the-two-squaring-formulations).
+The **Fast Doubling** algorithm computes F(n) in O(log n) arithmetic operations by doubling the index along the bits of n [[8]](../REFERENCES.md#ref-8), [[14]](../REFERENCES.md#ref-14). Since `v5.1.0` (`PERF-09`, [ADR-0015](../adr/0015-perf-audit-2026-12-decisions.md) D2 verdict `(a)`), `DoublingFramework` executes **Takahashi's two-squaring formulation** [[7]](../REFERENCES.md#ref-7) [[11]](../REFERENCES.md#ref-11) on both `AdaptiveStrategy` (`FastDoubling`) and `FFTOnlyStrategy` (`FFTBased`): 2 squarings per interior bit and 1 multiplication on the final bit, matching GMP's asymptotic operation count while retaining the classical 3-product `(F(k), F(k+1))` loop as a fallback for custom `DoublingStepExecutor` implementations — see [Against the two-squaring formulations](#against-the-two-squaring-formulations).
 
 ## Mathematical Foundation
 
@@ -89,24 +84,31 @@ The identities hold for all n >= 1 by the properties of matrix exponentiation.
 
 ## Visualization
 
-The algorithm iterates through the bits of N from MSB to LSB. The diagram below
-follows `DoublingFramework.ExecuteDoublingLoop`
-(`internal/fibonacci/doubling_framework.go`) step for step, including the
-expanded form of the F(2k) identity that the loop actually evaluates.
+The algorithm iterates through the bits of N from MSB to LSB. Since `v5.1.0`
+(`PERF-08`, `PERF-09`), `DoublingFramework.ExecuteDoublingLoop`
+(`internal/fibonacci/doubling_framework.go`) consumes the leading bits in pure
+`uint64` registers (`advanceUint64Prefix`, up to `k <= 92` / final `n <= 93`),
+converts `(F(k), F(k+1))` to Takahashi's `(a, c) = (F(k), F(k-1))` pair, and
+runs `executeDoublingLoopTakahashi` (2 squarings per interior bit, 1 product on
+the final bit `i == 0` for both parities):
 
 ```mermaid
 graph TD
-    Start([Start]) --> Init[Initialize FK=0, FK1=1]
-    Init --> CheckBits{Bits left?}
-    CheckBits -- No --> Done([Return FK])
-    CheckBits -- Yes --> Doubling["Doubling Step — strategy.ExecuteStep<br/>T3 = FK·FK1, T2 = FK², T1 = FK1²"]
-    Doubling --> Combine["Combine<br/>F(2k) = 2·T3 - T2<br/>F(2k+1) = T1 + T2"]
-    Combine --> UpdateState[Rotate pointers: FK, FK1 = T3, T1]
-    UpdateState --> IsBitSet{Current Bit == 1?}
-    IsBitSet -- No --> NextBit[Next Bit]
-    IsBitSet -- Yes --> Addition[Addition Step<br/>FK, FK1 = FK1, FK + FK1]
-    Addition --> NextBit
-    NextBit --> CheckBits
+    Start([Start]) --> Prefix["advanceUint64Prefix (pure uint64)<br/>leading bits while index <= 92/93"]
+    Prefix --> DoneEarly{Done in uint64?}
+    DoneEarly -- Yes --> RetEarly([Return F(n)])
+    DoneEarly -- No --> Init["Init a = F(k), c = F(k+1)-F(k), sign = (-1)^k"]
+    Init --> CheckLast{"i == 0 (final bit)?"}
+    CheckLast -- Yes --> Final["executeTakahashiFinalStep (1 multiply)<br/>even: a*(a+2c)<br/>odd: (2a-c)*(2a+c) + 2*(-1)^k"]
+    Final --> Done([Return F(n)])
+    CheckLast -- No --> Sqr["executeTakahashiStep (2 squarings)<br/>sa = a², sc = c²"]
+    Sqr --> Combine["F(2k-1) = sa + sc<br/>F(2k+1) = 4*sa - sc + 2*(-1)^k<br/>F(2k) = F(2k+1) - F(2k-1)"]
+    Combine --> IsBitSet{Current Bit == 1?}
+    IsBitSet -- No --> Even["(a, c) = (F(2k), F(2k-1)), sign = +1"]
+    IsBitSet -- Yes --> Odd["(a, c) = (F(2k+1), F(2k)), sign = -1"]
+    Even --> NextBit[Next Bit]
+    Odd --> NextBit
+    NextBit --> CheckLast
 ```
 
 ## Algorithm
@@ -158,7 +160,7 @@ func FastDoublingSimple(n uint64) (*big.Int, *big.Int) {
 
 ## Implemented Optimizations
 
-### 1. DoublingFramework with Strategy Pattern
+### 1. DoublingFramework with Strategy Pattern & Takahashi 2-Squaring
 
 The recursive version is converted to an iterative `DoublingFramework` that accepts a pluggable `DoublingStepExecutor`:
 
@@ -174,66 +176,45 @@ framework := NewDoublingFramework(strategy)
 result, err := framework.ExecuteDoublingLoop(ctx, reporter, n, opts, state, inParallel)
 ```
 
-The `FastDoublingCalculator` uses an `AdaptiveStrategy` that selects between standard `math/big` and FFT multiplication based on operand size. The `FFTBasedCalculator` uses an `FFTOnlyStrategy` that forces FFT for all operations.
+Both `AdaptiveStrategy` (`FastDoublingCalculator`) and `FFTOnlyStrategy` (`FFTBasedCalculator`) implement the internal `takahashiStepExecutor` extension (`executeTakahashiStep` / `executeTakahashiFinalStep`), so `ExecuteDoublingLoop` runs Takahashi's 2-squaring recurrence unconditionally on both production calculators (`PERF-09`, `ADR-0015 D2 (a)`). Custom external strategies that only implement the exported `DoublingStepExecutor` (`ExecuteStep` + `ExecuteFinalStep`, `PERF-08`) seamlessly run the 3-product fallback loop with 1-multiply/2-squaring final-bit specialization.
 
-### 2. State Pooling with sync.Pool
+Before allocating or mutating any `big.Int` buffers inside the loop, `advanceUint64Prefix` (`PERF-08`) processes the leading MSB bits of `n` in pure `uint64` registers while the resulting index stays `<= 92` (or `<= 93` on `i == 0`), skipping the first 6–7 `big.Int` iterations with zero allocations.
 
-Calculation states are recycled via a `sync.Pool`. The `CalculationState` type is public; besides five `*big.Int` temporaries it owns its calculation arena and its FFT scratch allocator (nine fields total):
+### 2. State Pooling with sync.Pool & Shared `stateCache`
+
+Calculation states are recycled via a `sync.Pool`. The `CalculationState` type is public; besides five `*big.Int` temporaries it owns its calculation arena, its FFT scratch allocator, and the target index for lazy FFT pool warming (ten fields total):
 
 ```go
 type CalculationState struct {
     FK, FK1, T1, T2, T3 *big.Int
 
-    arena         *memory.CalculationArena // state-bound arena (see "Calculation Arena" below)
+    arena         *memory.CalculationArena // state-bound arena (5 balanced 2x slots, PERF-07)
     arenaCapWords int                      // cached arena capacity in words
 
     bump            *bigfft.BumpAllocator // FFT forward-transform scratch, acquired once per calculation (F-012)
     fftBumpCapWords int                   // bump capacity targeted at the final doubling step
+    targetN         uint64                // target Fibonacci index for lazy FFT pool warming (PERF-07)
 }
-
-// Acquire a state from the pool sized for n (resets FK=0, FK1=1)
-s := AcquireStateForN(n)
-raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, opts, s, false)
-if err != nil {
-    ReleaseState(s)          // error path only
-    return nil, err
-}
-return ReleaseStateWithResult(s, raw), nil  // success path: deep-copies out
 ```
 
-`defer ReleaseState(state)` is **not** the production pattern and no caller uses
-it. The two releases are not interchangeable: `ReleaseState` is the error path,
-`ReleaseStateWithResult` is the success path and deep-copies the result out of the
-arena before the state goes back to the pool — deferring the former would return
-the arena while the result still aliases it. See
-`internal/fibonacci/fft_based.go:FFTBasedCalculator.CalculateCore` for the only
-production shape — `AcquireStateForN`, then either `ReleaseState` on the error
-path or `ReleaseStateWithResult` on success.
+Both `FastDoublingCalculator` and `FFTBasedCalculator` embed the shared `stateCache` (`PERF-07`), acquiring via `c.acquireStateForN(n)` and releasing via `c.releaseState(s)` on error or `c.releaseStateWithResult(s, raw)` on success (deep-copying the result out of the arena before returning the state to the GC-immune slot or `sync.Pool`). The public `AcquireStateForN`/`ReleaseState`/`ReleaseStateWithResult` functions remain exported for custom callers.
 
 Objects exceeding `MaxPooledBitLen` (50M bits) are left for GC rather than returned to the pool.
 
-### 3. Calculation Arena (state-bound)
+### 3. Calculation Arena (Balanced 2× Slots, State-Bound)
 
-For N > 1,000, a `CalculationArena` pre-allocates a single contiguous block for all `big.Int` backing arrays. This reduces GC pressure and improves cache locality. The arena is owned by the pooled `CalculationState`, so the same `[]big.Word` block is reused across calls when the previous tenancy was wide enough — only `Reset()` runs in the hot path:
+For N > 1,000, a `CalculationArena` pre-allocates a single contiguous `10 * wordsNeeded` block (ADR-0009 R4) for all five `big.Int` backing arrays. Since `v5.1.0` (`PERF-07`, `ADR-0015 D4`), `prepareStateForN` distributes that budget evenly at **`2 * wordsNeeded` words per slot** across all five variables (`FK`, `FK1`, `T1`, `T2`, `T3`) — eliminating the 50 % unused-arena waste that previously forced `(*Poly).IntTo` to spill to the heap on the final doubling step (verified at **0 bytes / 0 heap reallocations** across all five slots on F(1.5M) and F(10M)).
 
-```go
-s := AcquireStateForN(n)         // reuses or grows the bound arena
-// ... Fast Doubling loop fills s.FK / s.FK1 / s.T1..3 from the arena
-result := ReleaseStateWithResult(s, s.FK)  // deep-copies result OUT of arena, resets, returns to pool
-```
+If the arena is exhausted, allocation falls back to the standard heap. Past `maxArenaPoolWords` (~50M words / ~400 MB), the arena is dropped rather than pooled. `ReleaseStateWithResult` performs a single deep-copy of the result out of the arena (~850 KB for F(10M)) so the arena can be reset and reused safely.
 
-If the arena is exhausted, allocation falls back to the standard heap. Past `maxArenaPoolWords` (~50M words / ~400 MB), the arena is dropped rather than pooled. A "steal `s.FK`" zero-copy trick is incompatible with arena reuse: stealing the slice would leave the released result aliasing pooled memory that the next tenant's `Reset()` overwrites. Instead, `ReleaseStateWithResult` performs a single deep-copy of the result out of the arena: one linear pass, `~850 KB` for F(10M). Its share of total runtime is not measured by any artifact in this repo and is therefore not claimed here.
+Two refinements layered on top of the pool (now shared by both `FastDoublingCalculator` and `FFTBasedCalculator` via `stateCache`, `PERF-07`):
 
-Since the 2026-06 audit loop, the default `FastDoublingCalculator` layers two refinements on top of the pool (the public `AcquireStateForN`/`ReleaseStateWithResult` pair above remains the mechanism used by `FFTBasedCalculator`):
-
-- **GC-immune cache slot** (commit `fa13bfd`) — each calculator instance keeps the last released state in a single slot (`cachedState`, an `atomic.Pointer[CalculationState]`). The GC-disable pattern of large calculations (`memory.GCController`) triggers a collection after every call, and that collection flushes `sync.Pool`: the pool alone never retained the arena across calls (arena recreation was ~46 % of all allocations at F(10M)). The slot survives those collections. It is bounded by `maxCachedArenaWords` (4M words, ~32 MB; larger arenas stay pool-only), and every release still goes through the single teardown path `finalizeStateReleaseTo` (order: `checkLimit` → `clearStateAliases` → sink).
-- **Per-calculation FFT bump allocator** (commit `7999c39`, F-012) — the forward-transform `BumpAllocator` is acquired once per calculation, sized for the final doubling step (`fftBumpCapWords`), carried by the state, and only `Reset()` between steps. Its retention follows the arena's anti-bloat drop policy.
-
-Measured 2026-06-10 for the two changes combined (see [`CHANGELOG.md`](../../CHANGELOG.md)): FastDoubling/10M 33.30 ms → 28.20 ms, geomean sec/op −12.0 %, B/op at 10M roughly −70 %.
+- **GC-immune cache slot** (`cachedState`, `atomic.Pointer[CalculationState]`): bounded by `maxCachedArenaWords` (4M words, ~32 MB, covering `n` up to ≈ 36.9M), surviving any GC cycles between calls.
+- **Per-calculation FFT bump allocator** (`fftBumpCapWords`): sized once with the exact `bigfft.EstimateBumpCapacity` (`PERF-02`, 0 heap fallbacks up to `N = 10^8`), carried by the state, and `Reset()` between steps.
 
 ### 4. Parallel Multiplication via Strategy
 
-The `DoublingStepExecutor.ExecuteStep` method performs the three multiplications required for a doubling step. The strategy does **not** decide whether to parallelize: `DoublingFramework.ExecuteDoublingLoop` (`doubling_framework.go`) calls `shouldParallelizeMultiplicationCached(opts, fkBitLen, fk1BitLen)` and passes the verdict in as `inParallel`. That decision reads three thresholds, not just `ParallelThreshold` — when the operand exceeds `FFTThreshold`, parallelism is suppressed unless it also exceeds `ParallelFFTThreshold` (`fastdoubling.go`):
+Under Takahashi's 2-squaring recurrence (`PERF-09`), `executeTakahashiStepMultiplications` runs the two independent squarings (`a^2` and `c^2`) concurrently via `executeParallel2` (1-alloc `[2]error` struct bounded by `getTaskSemaphore()`), and `executeTakahashiStepFFT` parallelizes the two FFT squarings/inverse transforms when `inParallel` is true (`PERF-08`, `PERF-09`). `DoublingFramework.ExecuteDoublingLoop` computes `shouldParallelizeMultiplicationCached(opts, fkBitLen, fk1BitLen)` and passes the verdict as `inParallel`:
 
 ```go
 // Narrow interface for basic operations
@@ -243,22 +224,24 @@ type Multiplier interface {
     Name() string
 }
 
-// Wide interface with optimized doubling step
+// Wide interface with doubling-step and final-step awareness
 type DoublingStepExecutor interface {
     Multiplier
     ExecuteStep(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error
+    ExecuteFinalStep(ctx context.Context, s *CalculationState, nOdd bool, opts Options, inParallel bool) error
 }
 ```
 
 Parallelism considerations:
-- **Activation threshold**: `ParallelThreshold` (default: 4096 bits)
-- **Disabled with FFT**: FFT already saturates CPU cores
+- **Activation threshold**: `DefaultParallelThreshold` = 4,096 bits (library default); CLI heuristic `16,384` bits (`<= 16` CPUs) / `32,768` bits (`> 16` CPUs) (`PERF-05`)
+- **Disabled with FFT**: FFT already saturates CPU cores internally
 - **Re-enabled for very large numbers**: Above `ParallelFFTThreshold` (5,000,000 bits)
 
 ### 5. 2-Tier Adaptive Multiplication
 
 The `smartMultiply` function (`internal/fibonacci/fft.go`) selects the
-multiplication algorithm from the operand sizes. Verbatim, minus the comments:
+multiplication algorithm from the operand sizes (with lazy FFT pool warming via
+`warmFFTPoolsForOperandBits` whenever crossing into `bigfft`, `PERF-07`):
 
 ```go
 func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
@@ -271,6 +254,7 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 
     // Tier 1: FFT Multiplication for very large operands.
     if fftThreshold > 0 && bx > fftThreshold && by > fftThreshold {
+        warmFFTPoolsForOperandBits(avgOperandBits(bx, by))
         return bigfft.MulTo(z, x, y)
     }
 
@@ -279,163 +263,81 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 }
 ```
 
-The `&&` (BOTH operands above the threshold) is deliberate: the source comment
-records it as a correctness-axis choice, `math/big.Mul` staying exact for
-asymmetric operands, with a `max(bx, by)` criterion filed as a separate
-performance question (A1-07). `smartSquare` is the one-operand twin and gates on
-`bx > fftThreshold` alone.
+The `&&` (BOTH operands above the threshold) is deliberate (`A1-07`). `smartSquare` is the one-operand twin and gates on `bx > fftThreshold` alone.
 
 #### Where this actually fires — and where it cannot
 
 > The canonical routing description — every entry point, the threshold's origin,
 > and the `n` from which the FFT actually runs — lives in
-> [FFT.md § FFT Routing](FFT.md#fft-routing). What follows is the part specific
-> to this calculator: why its own gate makes Tier 1 unreachable.
+> [FFT.md § FFT Routing](FFT.md#fft-routing).
 
-The routing decision is taken one level up, in `AdaptiveStrategy.ExecuteStep`
-(`internal/fibonacci/strategy.go:99-106`), and it tests a **single** operand:
+On `"fast"`, the routing decision is taken one level up in `AdaptiveStrategy.executeTakahashiStep` / `executeTakahashiFinalStep` (`internal/fibonacci/strategy.go`), testing `state.FK.BitLen() > opts.FFTThreshold` (where `state.FK = a = F(k)`):
 
 ```go
-if opts.FFTThreshold > 0 && state.FK1.BitLen() > opts.FFTThreshold {
-    return executeDoublingStepFFT(ctx, state, opts, inParallel)   // no smartMultiply at all
+if opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold {
+    return executeTakahashiStepFFT(ctx, state, inParallel)
 }
-return executeDoublingStepMultiplications(ctx, s, state, opts, inParallel)
+return executeTakahashiStepMultiplications(ctx, s, state, opts, inParallel)
 ```
 
-Follow both branches:
+Because `c = F(k-1) <= F(k) = a`, reaching `executeTakahashiStepMultiplications` guarantees `c.BitLen() <= a.BitLen() <= FFTThreshold`, so Tier 1 of `smartSquare` is unreachable on interior `"fast"` steps (only the matrix path genuinely uses both tiers of `smartMultiply`/`smartSquare` and consults the global FFT transform cache).
 
-```mermaid
-flowchart TD
-    Step["AdaptiveStrategy.ExecuteStep"] --> Gate{"FK1.BitLen() &gt; FFTThreshold?"}
-    Gate -- yes --> FFTPath["executeDoublingStepFFT<br/>PolyFromInt + TransformWithBump<br/>bigfft, no threshold re-check<br/>no transform cache"]
-    Gate -- no --> Std["executeDoublingStepMultiplications<br/>→ smartMultiply / smartSquare"]
-    Std --> Tier{"smartMultiply:<br/>bx &gt; t AND by &gt; t?"}
-    Tier -- "yes — cannot happen<br/>on this path" --> T1["Tier 1: bigfft.MulTo"]
-    Tier -- "no — always taken here" --> T2["Tier 2: math/big (Karatsuba)"]
-    Matrix["matrix path:<br/>multiplicationTask / squaringTask"] --> Tier
-    style T1 stroke-dasharray: 5 5
-```
-
-Tier 1 (dashed) is reachable only from the matrix entry. The `"fast"` path's own
-gate has already excluded it by the time `smartMultiply` runs.
-
-The `Tier 1` arm is **dead on the `"fast"` calculator**. Reaching
-`smartMultiply` at all means the gate above was false, so
-`FK1.BitLen() <= FFTThreshold`; and since the Fibonacci sequence is
-non-decreasing, `FK.BitLen() <= FK1.BitLen()`. Both operands are therefore at or
-below the threshold and `bx > t && by > t` cannot hold. The same argument kills
-`smartSquare`'s Tier 1: its only operand is `FK` or `FK1`, both bounded by the
-same gate.
-
-So the "2-tier adaptive multiplication" is genuinely 2-tier only on the **matrix**
-path, where `smartMultiply`/`smartSquare` are reached through
-`multiplicationTask` / `squaringTask` (`internal/fibonacci/common.go:150` and
-`:167`) with no such upstream gate — which is also why the matrix calculator is
-the one production path that consults the FFT transform cache
-([BIGFFT.md](BIGFFT.md#fft-transform-caching)). On the `"fast"` path,
-`FFTThreshold` selects between *two different doubling-step implementations*,
-not between two multiplication routines.
-
-Because the gate reads `FK1` — the running `F(k+1)`, at most `F(⌊n/2⌋+1)` — and
-not the final result, it stays shut far longer than the bare threshold value
-suggests: with the 500 000-bit default, no step of a `"fast"` run takes the FFT
-branch below `n = 1 440 422`. The per-threshold figures and the derivation are in
-[FFT.md § Which values of n reach the FFT](FFT.md#which-values-of-n-reach-the-fft).
+With the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`, [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)), the FFT branch activates on `"fast"` starting at **`n = 633,790`** (`F(1,000,000)` now takes 1 FFT step on its final bit at `347,121` bits). See [FFT.md § Which values of n reach the FFT](FFT.md#which-values-of-n-reach-the-fft).
 
 ## Complexity Analysis
 
 ### Number of Operations
 
-At each iteration of the main loop:
-- 1 left shift (O(n) bits)
-- 1 subtraction (O(n) bits)
-- 3 large integer multiplications
-- 1 addition (O(n) bits)
-- Potentially 1 additional addition (if bit = 1)
+- Leading MSB bits (`k <= 92` / final `n <= 93`): pure `uint64` registers (`advanceUint64Prefix`), 0 `big.Int` operations.
+- Each interior bit (`i > 0`): **2 squarings** (`sa = a^2`, `sc = c^2`), 1 left shift (`4*sa`), 3 additions/subtractions, and a ±2 Cassini parity adjustment (`2*(-1)^k`).
+- Final bit (`i == 0`): **1 multiplication** (`a*(a+2*c)` if `n` is even; `(2*a-c)*(2*a+c) + 2*(-1)^k` if `n` is odd).
 
-Number of iterations: `bits.Len64(n)` = ⌊log2 n⌋ + 1 (`doubling_framework.go`,
-`numBits := bits.Len64(n)`; the loop runs `i` from `numBits-1` down to `0`).
+Total iterations: `bits.Len64(n)` = `⌊log2 n⌋ + 1`.
 
 ### Multiplication Cost
 
-F(n) is the integer nearest φ^n/√5, so it has γn − log2 √5 + O(1) ≈ 0.69424·n bits, with
-γ = log2 φ.
-The routines that stand behind M in this code:
+F(n) has `γn − log2 √5 + O(1) ≈ 0.69424·n` bits, with `γ = log2 φ`.
+The routines behind `M`:
 
-- `math/big`: schoolbook under 40 words, Karatsuba above — Θ(n^log2 3) ≈ n^1.585
+- `math/big`: schoolbook under 40 words, Karatsuba above — `Θ(n^log2 3) ≈ n^1.585`
   [[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13).
-- `internal/bigfft`: a single-level Schönhage–Strassen FFT whose pointwise products go back to
-  `math/big` and whose transform length stops growing at 2^16. Asymptotically it is
-  **Θ(n^log2 3) as well**, with a smaller constant — not the O(n log n log log n) of the
-  recursive algorithm [[1]](../REFERENCES.md#ref-1), still less the O(n log n) of
-  Harvey–van der Hoeven [[2]](../REFERENCES.md#ref-2). Derivation in
-  [FFT.md § Complexity Analysis](FFT.md#complexity-analysis).
+- `internal/bigfft`: since `v5.1.0` (`PERF-13`), a **recursive** Schönhage–Strassen
+  Fermat-ring FFT (`fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,800 words,
+  with `k'` growing past 16) — true **$O(n \log n \log \log n)$** [[1]](../REFERENCES.md#ref-1).
+  Harvey–van der Hoeven $O(n \log n)$ [[2]](../REFERENCES.md#ref-2) is not implemented.
+  Derivation in [FFT.md § Complexity Analysis](FFT.md#complexity-analysis).
 - `-tags gmp`: GMP's own multiplication [[11]](../REFERENCES.md#ref-11); the `Options`
   thresholds are not read ([GMP.md](GMP.md)).
 
 ### Total Complexity
 
-At the step that reads bit i (counting down from the top), the loop holds F(k), F(k+1) with
-k = ⌊n / 2^(i+1)⌋, about γn/2^(i+1) bits. The operands halve going backwards, so for any M with
-M(x)/x non-decreasing — true of all three routines above — M(γn/2^j) ≤ M(γn)/2^j and
+At step `i` (counting down from the top), the loop holds `(F(k), F(k-1))` with `k = ⌊n / 2^(i+1)⌋` (~`γn / 2^(i+1)` bits). Because operand bit-lengths halve going backwards and `M(x)/x` is non-decreasing, the work forms a geometric series dominated by the final two steps:
 
 ```
-T(n) = Σ_j [ M + 2·S ](γn / 2^j)  ≤  3 · M(γn) · Σ_j 2^-j  ≤  3 · M(γn)
+T(n) = M(γn/2) + Σ_{j >= 2} 2·S(γn / 2^j)  =  Θ(M(n))
 ```
 
-(S the cost of a square, S ≤ M). The shift, add and subtract of each step are linear in the
-operand size and sum to O(n) the same way. So **T(n) = Θ(M(n))**: the log n factor of the
-usual "O(log n) operations × M(n)" is absorbed by the geometric series. For a power law
-M(x) = c·x^α the sum is 3·M(γn/2) / (1 − 2^-α); with Karatsuba (α = log2 3) that is
-1.5·M(γn), counting the squares as full products.
-
-With the routines of this repository that makes F(n) cost Θ(n^log2 3) on `"fast"`, `"fft"` and
-`"matrix"` alike; the FFT and the choice of calculator change the constant, not the exponent.
+So **T(n) = Θ(M(n))** — asymptotically **$O(n \log n \log \log n)$** with `internal/bigfft` (`PERF-13`).
 
 ### Against the two-squaring formulations
 
-GMP's `mpz_fib_ui` [[11]](../REFERENCES.md#ref-11) and Takahashi's algorithm
-[[7]](../REFERENCES.md#ref-7) need **two squarings per bit** and one product at the end. The
-(−1)^k correction terms that make this possible are Cassini's identity
-[[8]](../REFERENCES.md#ref-8) at work: GMP doubles (F(k), F(k−1)) through
-F(2k−1) = F(k)² + F(k−1)² and F(2k+1) = 4F(k)² − F(k−1)² + 2(−1)^k, Takahashi doubles
-(F(k), L(k)) through F(2k) = 2F(k+1)² − 3F(k)² − 2(−1)^k and L(2k) = 5F(k)² + 2(−1)^k.
-This loop keeps the (F(k), F(k+1)) pair of [[14]](../REFERENCES.md#ref-14) and pays one
-product and two squares per bit, **including the last**, where it computes F(n+1) that nobody
-reads.
+Prior to `v5.1.0`, `DoublingFramework` evaluated the classical 3-product `(F(k), F(k+1))` pair [[14]](../REFERENCES.md#ref-14) on every bit including the last. During `PERF-09` (`ADR-0015 D2`), an idle ABBA `benchstat` duel ([`docs/audits/bench-takahashi-2026-12.txt`](../audits/bench-takahashi-2026-12.txt), `n=10+10` across `100K/1M/10M/100M` on both `GOMAXPROCS=2` and `GOMAXPROCS=1`) compared Takahashi's 2-squaring recurrence against `PERF-08` (3-product + specialized final bit):
 
-Under Takahashi's own cost model — FFT-dominated, a square costing 2/3 of a product (two
-transforms against three), M linear — the totals are:
-
-| Loop | Per bit | Last step | Total |
-|---|---|---|---|
-| this loop, `math/big` step | 1 M + 2 S | same | ≈ (7/3) · M(γn) |
-| this loop, FFT step (2 forward + 3 inverse transforms, shared) | 5 transforms | same | ≈ (5/3) · M(γn) |
-| Takahashi [[7]](../REFERENCES.md#ref-7) | 2 S | 1 M, F(n) only | ≤ (7/6) · M(γn), the paper's (16) |
-| GMP [[11]](../REFERENCES.md#ref-11) | 2 S | 1 M, F(n) only | same operation count as [[7]](../REFERENCES.md#ref-7); the manual gives no total |
-
-So in that model the loop does about twice the multiplication work of the best known
-doubling on the `math/big` path, and about 1.4 times on the FFT path. These ratios are
-arithmetic in a model, not a measurement: no benchmark in this repository runs a
-two-squaring variant, and no ADR records why the pair form was kept.
+| Loop | Per interior bit | Last step (`i == 0`) | FFT-model total | Measured ABBA delta vs `PERF-08` (`bench-takahashi-2026-12.txt`) |
+|---|---|---|---|---|
+| Legacy 3-product (pre-`PERF-08`) | 1 M + 2 S (5 FFT transforms) | same | ≈ (5/3) · M(γn) | baseline prior to `PERF-08` |
+| `PERF-08` (3-product + specialized final) | 1 M + 2 S (5 FFT transforms) | 1 M (even) / 2 S (odd) | ≈ (4/3) · M(γn) | duel arm A |
+| **Takahashi 2-squaring (`v5.1.0`, `PERF-09`)** | **2 S (4 FFT transforms)** | **1 M (3 FFT transforms)** | **≤ (7/6) · M(γn)** [[7]](../REFERENCES.md#ref-7) | **Verdict `D2 = (a)` — adopted everywhere**: `FFTBased/10M-2` **−24.03 %** (p=0.000), `FastDoubling/10M-2` **−15.93 %** (p=0.002), `FastDoubling/100M-2` **−23.76 %** (p=0.000), `FFTBased/100M-2` **−21.06 %** (p=0.000), `FastDoubling/1M-2` **−7.61 %** (p=0.001), 1-core geomean **−21.23 %**, 0 sub-FFT regressions |
 
 ## Comparison with Other Methods
 
-| Method | Bit complexity | Multiplications per bit of n | Note |
-|--------|------------|---------------------------|-----------|
-| Fast Doubling (this loop) | Θ(M(n)) | 3 (1 product, 2 squares) | Fewest among the calculators here |
-| Two-squaring doubling [[7]](../REFERENCES.md#ref-7), [[11]](../REFERENCES.md#ref-11) | Θ(M(n)) | 2 squares | Not implemented |
-| Matrix Exp. | Θ(M(n)) | 4 to 12 | See [MATRIX.md](MATRIX.md) |
-| Naive recursion | Θ(φ^n) additions | 0 | Impractical |
-| Iteration | Θ(n²) bit operations (n additions of up to γn bits) | 0 | Simple, slow for large n |
-
-Matrix Exp. per-iteration count, read off `MatrixFramework.ExecuteMatrixLoop`
-(`matrix_framework.go`): every iteration but the last does one symmetric squaring
-(4 multiplications, `squareSymmetricMatrix`), and an iteration whose exponent bit
-is set adds one matrix multiplication — 7 with Strassen-Winograd, 8 classic. So
-4 when the bit is clear, 11 or 12 when it is set. The two calculators are only
-measured against each other at N=1M and N=10M
-(`docs/audits/bench-baseline.txt`); see [COMPARISON.md](COMPARISON.md).
+| Method | Bit complexity | Multiplications per interior bit | Final bit | Note |
+|--------|----------------|----------------------------------|-----------|------|
+| **Fast Doubling (Takahashi, `v5.1.0`)** | Θ(M(n)) = O(n log n log log n) | **2 squarings** (4 FFT transforms) | **1 multiply** (3 FFT transforms) | Implemented in `fast`, `fft`, and `gmp` (`PERF-09`, `PERF-11`) |
+| Legacy 3-product Fast Doubling | Θ(M(n)) | 3 (1 product, 2 squares) | 1 M / 2 S | Retained as fallback for custom `DoublingStepExecutor` |
+| Matrix Exp. (`v5.1.0`) | Θ(M(n)) = O(n log n log log n) | 3 squarings (bit clear) or 9 (bit set, Strassen `P1=0`) | 2 multiplies | See [MATRIX.md](MATRIX.md) |
+| Naive recursion | Θ(φ^n) additions | 0 | — | Impractical |
+| Iteration | Θ(n²) bit operations | 0 | — | Simple, slow for large n |
 
 ## Usage
 
@@ -445,8 +347,8 @@ measured against each other at N=1M and N=10M
 factory := fibonacci.NewDefaultFactory()
 calc, _ := factory.Get("fast")
 result, _ := calc.Calculate(ctx, progressChan, 0, n, fibonacci.Options{
-    ParallelThreshold: 4096,
-    FFTThreshold:      500_000,
+    ParallelThreshold: 16_384,
+    FFTThreshold:      220_000,
 })
 ```
 
@@ -459,11 +361,13 @@ go test -bench='BenchmarkFibonacci/FastDoubling' -benchmem -run='^$' ./internal/
 # Compare with other algorithms
 go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' -benchmem -run='^$' ./internal/fibonacci/
 
-# benchstat-comparable run against docs/audits/bench-baseline.txt: reuse the
-# baseline's own flags and write elsewhere, then compare
-go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' \
-    -benchmem -run='^$' -count=5 -benchtime=1x ./internal/fibonacci/ > new.txt
-benchstat docs/audits/bench-baseline.txt new.txt
+# benchstat-comparable run against docs/audits/bench-baseline.txt (ADR-0015 D7):
+# discard 1x warm-up, then record -count=8 -benchtime=3x across 100K/1M/10M
+go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' \
+    -benchmem -run='^$' -count=1 -benchtime=1x ./internal/fibonacci/ > /dev/null
+go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' \
+    -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/ > /tmp/new.txt
+benchstat docs/audits/bench-baseline.txt /tmp/new.txt
 ```
 
 `make bench-baseline` is **not** the comparison command: it *overwrites*
@@ -474,10 +378,10 @@ it only when deliberately refreshing the baseline — see
 ## References
 
 Full entries in [`docs/REFERENCES.md`](../REFERENCES.md):
-[[7]](../REFERENCES.md#ref-7) Takahashi 2000 — two squarings per bit;
+[[7]](../REFERENCES.md#ref-7) Takahashi 2000 — two squarings per bit (implemented in `v5.1.0`);
 [[8]](../REFERENCES.md#ref-8) Knuth, TAOCP vol. 1, §1.2.8 — Q matrix, Cassini;
 [[9]](../REFERENCES.md#ref-9) Knuth, TAOCP vol. 2, §4.6.3 — binary exponentiation;
 [[11]](../REFERENCES.md#ref-11) GMP 6.3.0 manual, § Fibonacci Numbers;
-[[14]](../REFERENCES.md#ref-14) Project Nayuki — the (F(k), F(k+1)) doubling pair used here;
+[[14]](../REFERENCES.md#ref-14) Project Nayuki — the (F(k), F(k+1)) fallback pair;
 [[1]](../REFERENCES.md#ref-1), [[2]](../REFERENCES.md#ref-2), [[3]](../REFERENCES.md#ref-3),
 [[13]](../REFERENCES.md#ref-13) for the multiplication bounds.

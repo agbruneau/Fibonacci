@@ -1,34 +1,81 @@
+# FibGo regression baseline (ADR-0015 D7, PERF-15)
+# date: 2026-12-04T16:23:58Z
+# go_version: go version go1.26.1 linux/amd64
+# commit: d86148305029488db6dd4b92e7ad3540cb0ec79e
+# command: go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/
 goos: linux
 goarch: amd64
 pkg: github.com/agbruneau/FibGo/internal/fibonacci
-cpu: baseline-2026-07-07
-BenchmarkFibonacci/FastDoubling/1M-24         	       1	   4501888 ns/op	10574536 B/op	     192 allocs/op
-BenchmarkFibonacci/FastDoubling/1M-24         	       1	   3461529 ns/op	 1345336 B/op	     115 allocs/op
-BenchmarkFibonacci/FastDoubling/1M-24         	       1	   3148853 ns/op	 1322528 B/op	     109 allocs/op
-BenchmarkFibonacci/FastDoubling/1M-24         	       1	   3069782 ns/op	 1313552 B/op	     109 allocs/op
-BenchmarkFibonacci/FastDoubling/1M-24         	       1	   3112757 ns/op	 1323824 B/op	     109 allocs/op
-BenchmarkFibonacci/MatrixExp/1M-24            	       1	   5781043 ns/op	 6331816 B/op	     744 allocs/op
-BenchmarkFibonacci/MatrixExp/1M-24            	       1	   6026386 ns/op	 6356096 B/op	     738 allocs/op
-BenchmarkFibonacci/MatrixExp/1M-24            	       1	   6599425 ns/op	 6399744 B/op	     724 allocs/op
-BenchmarkFibonacci/MatrixExp/1M-24            	       1	   5367404 ns/op	 6320328 B/op	     721 allocs/op
-BenchmarkFibonacci/MatrixExp/1M-24            	       1	   6238563 ns/op	 6323944 B/op	     729 allocs/op
-BenchmarkFibonacci/FFTBased/1M-24             	       1	   5134173 ns/op	 5380024 B/op	    8014 allocs/op
-BenchmarkFibonacci/FFTBased/1M-24             	       1	   5362148 ns/op	 5374864 B/op	    8002 allocs/op
-BenchmarkFibonacci/FFTBased/1M-24             	       1	   5217294 ns/op	 5385384 B/op	    8018 allocs/op
-BenchmarkFibonacci/FFTBased/1M-24             	       1	   4964385 ns/op	 5379136 B/op	    8008 allocs/op
-BenchmarkFibonacci/FFTBased/1M-24             	       1	   4922054 ns/op	 5379624 B/op	    8009 allocs/op
-BenchmarkFibonacci/FastDoubling/10M-24        	       1	  33259957 ns/op	30076080 B/op	   15724 allocs/op
-BenchmarkFibonacci/FastDoubling/10M-24        	       1	  25071828 ns/op	17337608 B/op	   15537 allocs/op
-BenchmarkFibonacci/FastDoubling/10M-24        	       1	  23383633 ns/op	17381856 B/op	   15586 allocs/op
-BenchmarkFibonacci/FastDoubling/10M-24        	       1	  21820657 ns/op	17266480 B/op	   15506 allocs/op
-BenchmarkFibonacci/FastDoubling/10M-24        	       1	  23869417 ns/op	17378640 B/op	   15557 allocs/op
-BenchmarkFibonacci/MatrixExp/10M-24           	       1	  60570821 ns/op	151153712 B/op	   46039 allocs/op
-BenchmarkFibonacci/MatrixExp/10M-24           	       1	  36036681 ns/op	92459240 B/op	   19318 allocs/op
-BenchmarkFibonacci/MatrixExp/10M-24           	       1	  30033072 ns/op	92199696 B/op	   19005 allocs/op
-BenchmarkFibonacci/MatrixExp/10M-24           	       1	  30839752 ns/op	90199544 B/op	   19166 allocs/op
-BenchmarkFibonacci/MatrixExp/10M-24           	       1	  30371438 ns/op	92248304 B/op	   19262 allocs/op
-BenchmarkFibonacci/FFTBased/10M-24            	       1	  30951589 ns/op	30872936 B/op	   23421 allocs/op
-BenchmarkFibonacci/FFTBased/10M-24            	       1	  29075999 ns/op	30881800 B/op	   23418 allocs/op
-BenchmarkFibonacci/FFTBased/10M-24            	       1	  30480984 ns/op	30857704 B/op	   23413 allocs/op
-BenchmarkFibonacci/FFTBased/10M-24            	       1	  27724666 ns/op	30875224 B/op	   23437 allocs/op
-BenchmarkFibonacci/FFTBased/10M-24            	       1	  25976652 ns/op	30927184 B/op	   23435 allocs/op
+cpu: Intel(R) Xeon(R) CPU @ 2.30GHz
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    467751 ns/op	   17874 B/op	      26 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    443163 ns/op	   10920 B/op	      25 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    487298 ns/op	   11042 B/op	      25 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    500370 ns/op	   11448 B/op	      26 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    606416 ns/op	   10882 B/op	      24 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    556209 ns/op	   10882 B/op	      24 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    415342 ns/op	   10882 B/op	      24 allocs/op
+BenchmarkFibonacci/FastDoubling/100K-2         	       3	    517955 ns/op	   10882 B/op	      24 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	   1411936 ns/op	   19344 B/op	      55 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	    907036 ns/op	   18053 B/op	      52 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	    782216 ns/op	   17573 B/op	      51 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	   1102561 ns/op	   74746 B/op	     107 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	   1094020 ns/op	   74784 B/op	     107 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	    979024 ns/op	   74784 B/op	     107 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	   1009494 ns/op	   74746 B/op	     107 allocs/op
+BenchmarkFibonacci/MatrixExp/100K-2            	       3	   1160455 ns/op	   74746 B/op	     107 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   2461414 ns/op	   60104 B/op	     766 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   2100795 ns/op	   72448 B/op	     798 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   2518436 ns/op	   71098 B/op	     770 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   1479367 ns/op	   62722 B/op	     751 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   1578334 ns/op	   65242 B/op	     735 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   1527667 ns/op	   60909 B/op	     748 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   1566575 ns/op	   68592 B/op	     755 allocs/op
+BenchmarkFibonacci/FFTBased/100K-2             	       3	   1631174 ns/op	   70186 B/op	     780 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  21594482 ns/op	 1598858 B/op	     284 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  22515230 ns/op	 1909312 B/op	     286 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  21435423 ns/op	 1908789 B/op	     280 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  22165408 ns/op	 1909445 B/op	     289 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  20998185 ns/op	 1909045 B/op	     280 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  21555150 ns/op	 1909045 B/op	     280 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  22352783 ns/op	 1909397 B/op	     284 allocs/op
+BenchmarkFibonacci/MatrixExp/1M-2              	       3	  21525168 ns/op	 1598336 B/op	     277 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	  10409427 ns/op	 1490613 B/op	    1225 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7653110 ns/op	 1292629 B/op	    1136 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7661716 ns/op	 1290560 B/op	    1154 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7462025 ns/op	 1292376 B/op	    1149 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7517485 ns/op	 1286930 B/op	    1117 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7208789 ns/op	 1288578 B/op	    1127 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7426342 ns/op	 1290365 B/op	    1149 allocs/op
+BenchmarkFibonacci/FFTBased/1M-2               	       3	   7561821 ns/op	 1294466 B/op	    1152 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   6323350 ns/op	  960010 B/op	     150 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   6009597 ns/op	  115320 B/op	     129 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5908454 ns/op	  121533 B/op	     135 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5720027 ns/op	  115712 B/op	     129 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5726710 ns/op	  115304 B/op	     127 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5861168 ns/op	  115845 B/op	     132 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5799617 ns/op	  119701 B/op	     125 allocs/op
+BenchmarkFibonacci/FastDoubling/1M-2           	       3	   5968506 ns/op	  115669 B/op	     130 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  62842867 ns/op	 4808256 B/op	     550 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  58933529 ns/op	 1038866 B/op	     508 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  57596549 ns/op	 1034104 B/op	     508 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  59094881 ns/op	 1034237 B/op	     511 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  60455236 ns/op	 1034477 B/op	     518 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  58709206 ns/op	 1034394 B/op	     508 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  59040151 ns/op	 1034120 B/op	     509 allocs/op
+BenchmarkFibonacci/FastDoubling/10M-2          	       3	  58605081 ns/op	 1034720 B/op	     514 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 141646444 ns/op	16656410 B/op	     977 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 144435711 ns/op	16652120 B/op	     975 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 139717705 ns/op	16716485 B/op	     963 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 156209843 ns/op	16645426 B/op	     973 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 158714207 ns/op	16712808 B/op	     983 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 140026595 ns/op	15941162 B/op	     972 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 138468994 ns/op	16712541 B/op	     977 allocs/op
+BenchmarkFibonacci/MatrixExp/10M-2             	       3	 159866062 ns/op	16596573 B/op	    1010 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  84617449 ns/op	 1156314 B/op	    1573 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  59701207 ns/op	 1105650 B/op	    1479 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  59872234 ns/op	 1134608 B/op	    1458 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  59524436 ns/op	 1122200 B/op	    1463 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  60983202 ns/op	 1106298 B/op	    1455 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  67108759 ns/op	 1126264 B/op	    1526 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  66289520 ns/op	 1110240 B/op	    1469 allocs/op
+BenchmarkFibonacci/FFTBased/10M-2              	       3	  60156413 ns/op	 1109306 B/op	    1478 allocs/op

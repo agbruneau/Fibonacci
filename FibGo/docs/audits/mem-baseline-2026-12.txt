@@ -1,0 +1,66 @@
+# Memory & CLI Wall-Clock Baseline — Perf Audit 2026-12 (PERF-15 / FibGo v5.1.0)
+#
+# date: 2026-12-04T16:25Z..16:26Z
+# host: Linux 6.18.65 x86_64 (NixOS devbox), Intel(R) Xeon(R) CPU @ 2.30GHz, 2 vCPUs (GOMAXPROCS=2)
+# go_version: go version go1.26.1 linux/amd64
+# commit: d86148305029488db6dd4b92e7ad3540cb0ec79e (+ regenerated cmd/fibcalc/default.pgo, 411.16s CPU samples)
+# binary: go build -trimpath -pgo=auto -o $TMP_DIR/fibcalc ./cmd/fibcalc
+#   go version -m verification: build -pgo=default.pgo
+# calibration profile: none (~/.fibcalc_calibration.json absent -> adaptive heuristics Parallelism=16384 bits, FFT=220000 bits)
+# measurement: one fresh OS subprocess per row via os.wait4 (wall-clock monotonic seconds, user/sys CPU, Linux ru_maxrss peak RSS in MiB);
+#              heap_alloc_bytes and gc_cycles captured from -log-level debug structured logs (runtime/metrics, non-STW).
+#
+# ── 1. Fresh PGO CLI Wall-Clock & Peak RSS Table ──────────────────────────────
+#
+#   N            command                         real      user      sys    peak RSS   gc_cycles / notes
+#   10,000,000   -algo fast (bare)             0.081 s   0.093 s   0.030 s   24.1 MiB   summary only (6,942,418 bits)
+#   10,000,000   -algo fast -d (no -c)         0.088 s   0.102 s   0.023 s   24.7 MiB   O(1) 128-bit metadata (+7 ms vs bare; 2,089,877 digits, 1.129834e+2089876)
+#   10,000,000   -algo fast -d -o out10m.txt   0.759 s   1.082 s   0.157 s  129.7 MiB   single FormatDecimalFast + 256 KiB bufio (2,090,057 B file)
+#   10,000,000   -algo fast -q > q10m.txt      0.774 s   1.095 s   0.148 s  124.4 MiB   FormatDecimalFast stdout (2,089,878 B)
+#   10,000,000   --algo all -log-level debug   0.321 s   0.481 s   0.105 s   91.0 MiB   gc_cycles=0 on all 3 algos (FFT 147ms, Fast 179ms, Matrix 306ms)
+#   100,000,000  -algo fast (bare)             0.882 s   1.425 s   0.171 s  203.4 MiB   summary only (69,424,191 bits)
+#   100,000,000  -algo fast -d (no -c)         0.892 s   1.452 s   0.162 s  203.7 MiB   O(1) 128-bit metadata (+10 ms vs bare; 20,898,764 digits, 4.737103e+20898763)
+#   100,000,000  -algo fast -d -o out100m.txt 18.881 s  21.858 s   9.192 s 1530.2 MiB   single FormatDecimalFast + 256 KiB bufio (20,898,949 B file)
+#   100,000,000  -algo fast -q > q100m.txt    16.541 s  22.001 s   6.511 s 1525.2 MiB   FormatDecimalFast stdout (20,898,765 B)
+#   100,000,000  --algo all -log-level debug   4.811 s   7.895 s   1.222 s  883.1 MiB   gc_cycles=0 on all 3 algos (FFT 2.211s, Fast 2.466s, Matrix 4.729s)
+#
+# ── 2. SHA-256 Output Parity (-d -o digit body vs -q stdout) ──────────────────
+#
+#   N = 10,000,000  (2,089,877 digits + '\n' = 2,089,878 bytes; out10m.txt = 2,090,057 bytes):
+#     out10m.txt body: 1937a6d705d3577845d2d62f033e3dd8bfb4b867b9d9bacb7920f9379ff5acc5
+#     q10m.txt:        1937a6d705d3577845d2d62f033e3dd8bfb4b867b9d9bacb7920f9379ff5acc5
+#     status:          EXACT MATCH
+#
+#   N = 100,000,000 (20,898,764 digits + '\n' = 20,898,765 bytes; out100m.txt = 20,898,949 bytes):
+#     out100m.txt body: 381853f94833a5c817f979773a15b12aaf059679a298d4ccc27c22c41bf8de48
+#     q100m.txt:        381853f94833a5c817f979773a15b12aaf059679a298d4ccc27c22c41bf8de48
+#     status:           EXACT MATCH
+#
+# ── 3. Verbatim -log-level debug Traces (gc_cycles=0 Verification) ────────────
+#
+# N = 10,000,000 (--algo all -log-level debug):
+#   time=2026-12-04T16:25:29.971Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=89472
+#   time=2026-12-04T16:25:29.972Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=129792
+#   time=2026-12-04T16:25:29.972Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=8813312
+#   time=2026-12-04T16:25:30.119Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=71378848 gc_cycles=0
+#   time=2026-12-04T16:25:30.119Z level=DEBUG msg="calculation completed" algo="FFT-Based Doubling" n=10000000 duration_seconds=0.146990497 status=success
+#   time=2026-12-04T16:25:30.151Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=77137696 gc_cycles=0
+#   time=2026-12-04T16:25:30.151Z level=DEBUG msg="calculation completed" algo="Fast Doubling" n=10000000 duration_seconds=0.179029344 status=success
+#   time=2026-12-04T16:25:30.277Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=115056704 gc_cycles=0
+#   time=2026-12-04T16:25:30.277Z level=DEBUG msg="calculation completed" algo="Matrix Exponentiation" n=10000000 duration_seconds=0.30586112 status=success
+#
+# N = 100,000,000 (--algo all -log-level debug):
+#   time=2026-12-04T16:26:07.496Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=81792
+#   time=2026-12-04T16:26:07.496Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=81792
+#   time=2026-12-04T16:26:07.496Z level=DEBUG msg="gc disabled" mode=auto heap_alloc_bytes=81792
+#   time=2026-12-04T16:26:09.706Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=932018112 gc_cycles=0
+#   time=2026-12-04T16:26:09.707Z level=DEBUG msg="calculation completed" algo="FFT-Based Doubling" n=100000000 duration_seconds=2.2109190930000002 status=success
+#   time=2026-12-04T16:26:09.962Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=992498384 gc_cycles=0
+#   time=2026-12-04T16:26:09.962Z level=DEBUG msg="calculation completed" algo="Fast Doubling" n=100000000 duration_seconds=2.466420356 status=success
+#   time=2026-12-04T16:26:12.224Z level=DEBUG msg="gc re-enabled" mode=auto heap_alloc_bytes=1300931488 gc_cycles=0
+#   time=2026-12-04T16:26:12.224Z level=DEBUG msg="calculation completed" algo="Matrix Exponentiation" n=100000000 duration_seconds=4.728821002 status=success
+#
+# ── 4. PGO Verification (-pgo=off vs -pgo=auto, ABBA CLI) ─────────────────────
+#   CLI/10M-fast  (n=10+10): 91.72ms ± 16% (-pgo=off) -> 87.88ms ± 3% (-pgo=auto), -4.19% median (~ p=0.105)
+#   CLI/100M-fast (n=6+6):   899.7ms ±  4% (-pgo=off) -> 883.3ms ± 1% (-pgo=auto), -1.83% (p=0.004)
+#   geomean:                 287.3ms                  -> 278.6ms,                  -3.02% (0 regressions)

@@ -242,11 +242,10 @@ stats:
 
 # POSIX-only (requires bash/date/tee)
 ## bench-baseline: Refresh docs/audits/bench-baseline.txt regression baseline
-# Protocol note: -benchtime=1x keeps the pool/arena warm-up outlier in the
-# samples (~46% intra-sample scatter observed), which widens benchstat CIs and
-# desensitizes the 5% gate. At the NEXT justified regeneration, prefer
-# -benchtime=3x (or -count=6 and drop the first sample). Do not regenerate the
-# baseline without a cause: it is the reference the 5% perf gate compares to.
+# Protocol (ADR-0015 D7, PERF-15): discard a 1x warm-up pass before recording
+# -benchtime=3x -count=8 across 100K/1M/10M so cold pool/arena initialization
+# does not inflate benchstat CIs and desensitize the 5% gate. Do not regenerate
+# the baseline without a cause: it is the reference the 5% perf gate compares to.
 ##
 ## Use benchstat locally to compare new runs against this baseline at the
 ## documented 5% threshold (see docs/PERFORMANCE.md). Run this target on a
@@ -254,14 +253,17 @@ stats:
 bench-baseline:
 	@echo "Refreshing docs/audits/bench-baseline.txt ..."
 	@mkdir -p docs/audits
+	@$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' \
+		-benchmem -run='^$$' -count=1 -benchtime=1x ./internal/fibonacci/ > /dev/null
 	@{ \
-		echo "goos: $$(go env GOOS)"; \
-		echo "goarch: $$(go env GOARCH)"; \
-		echo "pkg: github.com/agbruneau/FibGo/internal/fibonacci"; \
-		echo "cpu: baseline-$$(date -u +%Y-%m-%d)"; \
-		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' \
-			-benchmem -run='^$$' -count=5 -benchtime=1x ./internal/fibonacci/ \
-			| grep -E '^Benchmark'; \
+		echo "# FibGo regression baseline (ADR-0015 D7, PERF-15)"; \
+		echo "# date: $$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+		echo "# go_version: $$($(GO) version)"; \
+		echo "# commit: $$(git rev-parse HEAD 2>/dev/null || echo unknown)"; \
+		echo "# command: $(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' -benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fibonacci/"; \
+		$(GO) test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$$' \
+			-benchmem -run='^$$' -count=8 -benchtime=3x ./internal/fibonacci/ \
+			| grep -E '^(goos:|goarch:|pkg:|cpu:|Benchmark)'; \
 	} > docs/audits/bench-baseline.txt
 	@echo "Baseline written. Review the diff and commit."
 

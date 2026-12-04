@@ -4,11 +4,11 @@
 
 The GMP-based calculator utilizes the [GNU Multiple Precision Arithmetic Library (GMP)](https://gmplib.org/) to perform Fibonacci calculations, delegating every arithmetic operation to GMP's C/assembly routines instead of Go's `math/big`. Whether that wins is measured at two sizes only, on one host — see [Performance](#performance) below. Until 2026-09-23 the type comment in `calculator_gmp.go` asserted an advantage above N = 100,000,000 and a CGO-overhead penalty below it; it now states only what the measurement shows. The measurement stops at N = 10,000,000, so it tests neither former claim directly, and at the sizes it covers it does not show the penalty.
 
-This implementation uses the **Fast Doubling** algorithm, like the `"fast"` strategy, but it is a separate loop, not the shared one:
+This implementation uses **Takahashi's 2-squaring Fast Doubling** recurrence (adopted across the pure-Go and GMP calculators in `v5.1.0`, `PERF-09` / `PERF-11`), as a dedicated loop over GMP `mpz` integers:
 
-- It does **not** use `DoublingFramework`, `AdaptiveStrategy`, `CalculationState`, the arena, or any parallelism. `CalculateCore` is a self-contained MSB→LSB loop over `bits.Len64(n)` (`internal/fibonacci/calculator_gmp.go:CalculateCore`).
-- It evaluates the **factored** identity `F(2k) = F(k)·(2·F(k+1) − F(k))` (`gmpDoublingStep`: `t1 = 2b − a`, then `t1 = a·t1`), whereas the shared loop evaluates the expanded `F(2k) = 2·F(k)·F(k+1) − F(k)²`. Both are algebraically the same and both cost three multiplications; the operand shapes differ.
-- The `--last-digits` path (`FastDoublingMod`, `modular.go`) uses the factored form too.
+- It does **not** use `DoublingFramework`, `AdaptiveStrategy`, `CalculationState`, the arena, or any parallelism. `CalculateCore` (`internal/fibonacci/calculator_gmp.go:CalculateCore`) consumes the leading MSB bits in pure `uint64` registers via `advanceUint64Prefix` (skipping the first 6–7 CGO iterations), then runs a self-contained MSB→LSB loop over the remaining bits of `n`.
+- Each interior bit executes `gmpTakahashiStep` (2 squarings per bit on `(a, c) = (F(k), F(k-1))` with `*gmp.Int` pointer rotation — zero `.Set()` limb copies), and the final bit `i == 0` executes `gmpTakahashiFinalStep` (1 multiplication for both even and odd `n`), matching `mpz_fib_ui`'s asymptotic operation count while retaining per-bit `ctx.Done()` cancellation and progress reporting.
+- The `--last-digits` path (`FastDoublingMod`, `modular.go`) remains a separate 3-tier modular loop (`uint64`, linear-reduced `big.Int`, and FFT-Barrett).
 
 ## Requirements
 
@@ -93,73 +93,98 @@ same work (aligned on 2026-09-23, EVAL-07; before that the two shared no N).
 
 ## Performance
 
-One measurement exists: [`docs/audits/bench-gmp-2026-09.txt`](../audits/bench-gmp-2026-09.txt)
-(EVAL-07). From its header (lines 2–6): `go1.26.1 linux/amd64` under WSL2 Ubuntu on
-an Intel Core Ultra 9 275HX, `nproc` 24, libgmp `2:6.3.0+dfsg-2ubuntu6.1`, commit
-`751c1cc`, 2026-09-23, five samples per row:
+### 2026-12-04 Reference (`v5.1.0`, Takahashi on both arms)
+
+Current artifact: [`docs/audits/bench-gmp-2026-12.txt`](../audits/bench-gmp-2026-12.txt)
+(`PERF-15`, `go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, `nproc` 2, libgmp
+`2:6.3.0+dfsg-2ubuntu6.1`, commit `d861483`, 8 samples × `-benchtime=3x` after
+one discarded warm-up pass):
 
 ```bash
-go test -tags gmp -bench='BenchmarkFibonacci/FastDoubling|BenchmarkGMPCalculator' \
-    -benchmem -run='^$' -count=5 -benchtime=1x ./internal/fibonacci/
+go test -tags gmp -bench='BenchmarkFibonacci/FastDoubling/(1M|10M)$|BenchmarkGMPCalculator/(1M|10M)$' \
+    -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/
 ```
 
-Medians from `go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260825160852-19be9d8e6c70 docs/audits/bench-gmp-2026-09.txt`;
-the verdict column compares the two rows of one N after renaming them to the same
-benchmark name, as in [PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host):
+Medians and pairwise Mann–Whitney comparisons from `benchstat`:
+
+| N | `fast` (`math/big`+`bigfft`, `FFTThreshold=220k`) | `gmp` (Takahashi on `ncw/gmp`) | fast ÷ gmp | benchstat, gmp → fast |
+|---|---|---|---|---|
+| 1,000,000 | 6.007 ms ± 17 % (937.3 KiB, 150.5 allocs) | **3.730 ms ± 7 %** (176.3 KiB, 18 allocs) | 1.61 | +61.06 % (p = 0.000, n = 8) |
+| 10,000,000 | 60.30 ms ± 3 % (1,018.3 KiB, 513.5 allocs) | **53.43 ms ± 5 %** (1.657 MiB, 18 allocs) | **1.13** | +12.85 % (p = 0.000, n = 8) |
+
+Switching `GMPCalculator` to Takahashi 2-squaring with pointer rotation cut its
+1M time from ~7.2 ms to **3.730 ms** (~−45 %) on this 2-vCPU host while pure-Go
+`FastDoubling/10M` closed within **1.13×** of sequential C/assembly GMP (remembering
+that `fast` can use both vCPUs while `gmp` is sequential, and `B/op` only tracks
+Go heap allocations, not libgmp's `malloc` limbs).
+
+### Direct CGO vs ncw/gmp Evaluation (PERF-11)
+
+During `PERF-11` (`2026-12-04`), direct CGO bindings (`#cgo LDFLAGS: -lgmp`)
+calling `C.mpz_fib_ui` and `C.mpz_export` were prototyped and measured on the
+same `linux/amd64` 2-vCPU host against `github.com/ncw/gmp v1.0.5`:
+
+- `github.com/ncw/gmp v1.0.5` keeps `i C.mpz_t` unexported and only exposes
+  `Bytes()` — neither `mpz_export` nor `mpz_fib_ui` is reachable through it.
+- **Direct CGO prototype timings** (measured before reverting `import "C"`):
+  - `C.mpz_fib_ui` + `C.mpz_export`: **3.272 ms** (`92,029 B/op`, `6 allocs`) at
+    F(1M) and **47.749 ms** (`868,410 B/op`, `4 allocs`) at F(10M) — halving Go
+    heap allocations (`180 KiB → 90 KiB` at 1M, `1.74 MiB → 868 KiB` at 10M) by
+    writing limbs directly into `[]big.Word`.
+  - Direct CGO 3-product doubling: 5.57 ms at F(1M), 66.06 ms at F(10M).
+- **Why `github.com/ncw/gmp` was retained in `calculator_gmp.go`**:
+  1. **Lint compatibility**: embedding raw `import "C"` directly inside
+     `internal/fibonacci/` causes `go tool cgo` to emit two synthesized `unsafe`
+     imports (`_cgo_unsafe "unsafe"` and `_ "unsafe"`) and strip the C preamble,
+     which triggers `gocritic` (`dupImport` and `uncheckedInlineErr` offset
+     errors) under pinned `golangci-lint@v2.15.0 --build-tags=gmp` without
+     weakening `.golangci.yml` or adding unapproved `//nolint` suppressions.
+  2. **Cancellation & progress**: `C.mpz_fib_ui` is an opaque C call that cannot
+     observe `ctx.Done()` or emit progress updates mid-calculation, whereas the
+     Takahashi loop over `ncw/gmp` reaches **3.730 ms** @ 1M and **53.43 ms** @
+     10M (within ~12–14 % of raw `C.mpz_fib_ui`) while remaining cancellable on
+     every bit and preserving progress reporting.
+
+### Historical Reference (2026-09-23, `v5.0.0`)
+
+Earlier artifact: [`docs/audits/bench-gmp-2026-09.txt`](../audits/bench-gmp-2026-09.txt)
+(EVAL-07). From its header (lines 2–6): `go1.26.1 linux/amd64` under WSL2 Ubuntu on
+an Intel Core Ultra 9 275HX, `nproc` 24, libgmp `2:6.3.0+dfsg-2ubuntu6.1`, commit
+`751c1cc`, 2026-09-23, five samples per row (`-benchtime=1x`, pre-Takahashi 3-product loops on both sides):
 
 | N | `fast` (`math/big`) | `gmp` | fast ÷ gmp | benchstat, gmp → fast |
 |---|---|---|---|---|
 | 1,000,000 | 4.037 ms | 3.324 ms | 1.21 | ~ (p = 0.151, n = 5): **no significant difference** |
 | 10,000,000 | 31.49 ms | 41.06 ms | 0.77 | −23.31 % (p = 0.008, n = 5): `fast` faster |
 
-What the ratio does and does not measure:
+What these ratios do and do not measure:
 
-- **Same loop, not GMP's Fibonacci.** `GMPCalculator` is this repo's doubling
-  loop with `mpz` arithmetic — three products per bit, like `fast`. It is **not**
-  `mpz_fib_ui`, GMP's own function, which doubles with two squarings per bit
-  [[11]](../REFERENCES.md#ref-11). The table measures GMP's arithmetic under this
-  loop; `mpz_fib_ui` is unmeasured here
-  ([COMPARISON.md § Related work](COMPARISON.md#related-work-not-measured)).
-- **Parallel against sequential.** `fast` may run its three products concurrently
-  and `internal/bigfft` recurses in parallel; `GMPCalculator` runs on one thread.
-  The ratio is elapsed time on a 24-thread machine, not efficiency per core — no
-  CPU time is recorded. The 10M win for `fast` is therefore not a claim that
-  `math/big` multiplies faster than GMP.
+- **Parallel against sequential.** `fast` can parallelize multiplications and
+  `internal/bigfft` recurses in parallel; `GMPCalculator` runs on one thread.
+  The ratio is elapsed time (on 24 threads in 2026-09, 2 threads in 2026-12), not
+  single-core arithmetic efficiency — no CPU time is recorded.
 - **Not the same exit.** The `gmp` time includes `gmpToStdBigInt`, one
-  serialize/parse of the result into a `big.Int`; `fast` returns its own.
-- **`B/op` is not comparable.** `gmp` reports 176.2 KiB at 1M and 1.656 MiB at
+  `Bytes()` + `SetBytes()` serialize/parse of the result into a `big.Int`; `fast`
+  copies out of its arena directly into a `big.Int`.
+- **`B/op` is not comparable.** `gmp` reports 176.3 KiB at 1M and 1.657 MiB at
   10M, about twice the byte size of F(n) (F(10M) ≈ 0.87 MB) — consistent with the
   `Bytes()` + `SetBytes` copy above. libgmp allocates its limbs with `malloc`,
-  outside the Go heap, where `-benchmem` does not look. (Inferred from the
-  arithmetic, not traced.)
-- **Five samples.** benchstat prints `± ∞` ("need >= 6 samples"), so there is no
-  interval. The 1M verdict turns on one sample: `GMPCalculator/1M`'s first run,
-  4,815,476 ns (line 11), is the slowest of both rows and of the same `-benchtime=1x`
-  kind described in PERFORMANCE.md. Without it the four remaining GMP samples are
-  all below every `fast` sample — which is why the 1.21 is a median ratio, not a
-  result.
-- **Same machine, not the scale curve's environment.** WSL2 and `go1.26.1` differ
-  from the Windows `go1.27.0` run of `bench-scale-2026-09.txt`; the `FastDoubling` rows of the two
-  files are not interchangeable (`FastDoubling/100M`: 219.1 ms here, 193.2 ms
-  there). Take the ratio within this file only.
+  outside the Go heap, where `-benchmem` does not look.
+- **Different hosts are not cross-comparable.** The 2026-09 WSL2 24-thread run
+  and the 2026-12 Linux 2-vCPU run use different CPUs and core counts; compare
+  ratios within one artifact only.
 
-Against the former type comment: at 1M no CGO penalty is visible (the two do not
-differ significantly), and at 10M the sequential GMP loop is slower than the
-parallel `math/big` one. Neither size reaches the N > 100,000,000 that comment was
-about; `BenchmarkGMPCalculator` stops at 10M.
-
-The CI `gmp` job (`.github/workflows/ci.yml`) runs the same command on every push
+The CI `gmp` job (`.github/workflows/ci.yml`) runs the benchmark on every push
 and uploads `bench-gmp.txt`, stamped with the runner, CPU model and run ID. The
-archived file is not one of those runs: it was taken locally, and a CI runner has a
-different CPU.
+archived files are local/devbox runs, not CI runner outputs.
 
 ## Implementation Details
 
-- **Algorithm**: Fast Doubling (iterative, MSB-to-LSB), factored identity `F(2k) = F(k)·(2·F(k+1) − F(k))` — `gmpDoublingStep`
+- **Algorithm**: Takahashi 2-squaring Fast Doubling (`gmpTakahashiStep` for interior bits, 1-multiply `gmpTakahashiFinalStep` on `i == 0`), preceded by pure `uint64` prefix `advanceUint64Prefix` (`PERF-11`)
 - **Arithmetic**: Uses `github.com/ncw/gmp` bindings to call `libgmp` (`go.mod`: `github.com/ncw/gmp v1.0.5`)
-- **Memory Management**: four `gmp.Int` (`a`, `b`, `t1`, `t2`) allocated per `CalculateCore` call and reused across every iteration of the loop; no `sync.Pool`, no arena
-- **Concurrency**: none — the three multiplications of a step run sequentially; the `Options` thresholds (`ParallelThreshold`, `FFTThreshold`, `StrassenThreshold`) are ignored on this path, libgmp selecting its own multiplication algorithm. For what those thresholds gate on the other paths, see [FFT.md § FFT Routing](FFT.md#fft-routing)
-- **Result conversion**: `gmpToStdBigInt` copies through `g.Bytes()` into a fresh `big.Int` — one full serialize/parse of the result per call
+- **Memory Management**: five `gmp.Int` registers (`aBuf`, `cBuf`, `t1Buf`, `t2Buf`, `t3Buf`) allocated per `CalculateCore` call, rotated by pointer swap (zero `.Set()` copies), and explicitly released via `defer ...Clear()` before return; no `sync.Pool`, no arena
+- **Concurrency**: none — the two squarings per step run sequentially; the `Options` thresholds (`ParallelThreshold`, `FFTThreshold`, `StrassenThreshold`) are ignored on this path, libgmp selecting its own multiplication algorithm. For what those thresholds gate on the other paths, see [FFT.md § FFT Routing](FFT.md#fft-routing)
+- **Result conversion**: `gmpToStdBigInt` copies through `g.Bytes()` into a fresh `big.Int` — one full serialize/parse of the result per call (see [Direct CGO vs ncw/gmp Evaluation](#direct-cgo-vs-ncwgmp-evaluation-perf-11) above)
 - **File**: `internal/fibonacci/calculator_gmp.go`
 - **Name()**: Returns `"GMP (Fast Doubling)"`
 - **Registration**: `"gmp"` key in every factory `NewDefaultFactory()` builds under `-tags gmp` — `init()` appends `RegisterGMPCalculator` to `taggedRegistrations` (`registry.go`), so `fibcalc -algo gmp` works; see [Auto-Registration](#auto-registration).

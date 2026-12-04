@@ -7,7 +7,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Corrigé
+## [5.1.0] - 2026-12-04
+
+### Audit de performance et de profilage 2026-12 (`PERF-00` à `PERF-15`)
+
+Audit [`audit.md`](audit.md) (`ANOM-01` à `ANOM-14`, `REQ-PERF-01` à `REQ-PERF-12`),
+plan [`plan.md`](plan.md) (`PERF-00` à `PERF-15`), décisions `D1`–`D8` dans
+[ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md). Aucune rupture d'option
+CLI, de variable d'environnement ni de code de sortie POSIX ; les 47 arêtes
+d'`internal/arch_test.go` sont strictement conservées (`D3`).
+
+#### Performance
+
+- **Gain global mesuré (`benchstat`, `base-v0.txt` → [`docs/audits/bench-baseline.txt`](docs/audits/bench-baseline.txt))**
+  (`go1.26.1 linux/amd64`, Intel Xeon 2,30 GHz, 2 vCPUs, `-count=8 -benchtime=3x`
+  après chauffe `1x`, `d861483` + PGO régénéré) : geomean **`−50,49 %` en `sec/op`**
+  (`18,28 ms → 9,051 ms`, 9/9 gains significatifs à $p \le 0{,}001$), **`−71,80 %` en `B/op`**
+  (`1,373 Mio → 396,4 Kio`) et **`−77,38 %` en `allocs/op`** (`1 505 → 340,4`).
+  Détail par point : `FastDoubling/100K` `−43,42 %` (`493,8 µs`), `FastDoubling/1M`
+  `−60,31 %` (`5,885 ms`), `FastDoubling/10M` `−49,70 %` (`58,99 ms`, `−87,96 %` B/op,
+  `−96,20 %` allocs/op), `MatrixExp/100K` `−30,89 %` (`1,052 ms`), `MatrixExp/1M`
+  `−54,13 %` (`21,57 ms`), `MatrixExp/10M` `−50,49 %` (`143,0 ms`, `−93,79 %` allocs/op),
+  `FFTBased/100K` `−50,97 %` (`1,605 ms`), `FFTBased/1M` `−59,18 %` (`7,540 ms`),
+  `FFTBased/10M` `−49,62 %` (`60,57 ms`, `−93,88 %` B/op, `−92,65 %` allocs/op).
+- **Récurrence de Takahashi à 2 carrés adoptée partout (`PERF-09`, `ADR-0015 D2 = (a)`)** :
+  remplace la boucle à 3 produits par 2 carrés par bit intérieur (`executeParallel2`
+  au-dessus de `ParallelThreshold`, 4 transformées FFT au lieu de 5) et 1 seul produit
+  au bit final `i == 0` quelle que soit la parité de $n$ (3 transformées FFT). Duel
+  ABBA archivé dans [`docs/audits/bench-takahashi-2026-12.txt`](docs/audits/bench-takahashi-2026-12.txt) :
+  `FFTBased/10M-2` `−24,03 %` ($p=0{,}000$), `FastDoubling/10M-2` `−15,93 %` ($p=0{,}002$),
+  `FastDoubling/100M-2` `−23,76 %` ($p=0{,}000$), `FFTBased/100M-2` `−21,06 %` ($p=0{,}000$),
+  `FastDoubling/1M-2` `−7,61 %` ($p=0{,}001$), mono-cœur `−21,23 %` geomean, zéro
+  régression sous-FFT.
+- **Préfixe `uint64`, spécialisation du bit final et extrémités matricielles (`PERF-08`)** :
+  `advanceUint64Prefix` exécute les premiers bits de poids fort sur registres `uint64`
+  purs ($k \le 92$ en interne, $n \le 93$ au bit final) ; `DoublingStepExecutor` gagne
+  `ExecuteFinalStep` (repli 3 produits conservé pour les stratégies tierces) ;
+  `MatrixFramework` échange `res, p = p, res` en $O(1)$ sur le premier bit à 1 de
+  $n-1$ et ne calcule plus que `res.a = res.a*p.a + res.b*p.c` en 2 produits au dernier bit.
+- **Récursion FFT négacyclique dans `fermat.Mul`/`Sqr` (`PERF-13`, `REQ-PERF-09`)** :
+  au-delà de `1 800` mots de résidu Fermat, `fermat.Mul` et `fermat.Sqr` récursent
+  directement via `ntransformWithBump`/`invNTransformWithBump` (`selectNegacyclicFFTParams`,
+  `k'` dépassant `16` pour les très grandes tailles), faisant passer `internal/bigfft`
+  de $\Theta(n^{\log_2 3})$ à **$O(n \log n \log \log n)$** (`BenchmarkFermatRecursiveVsKaratsuba` :
+  `1,81×` à `n=2048`, `2,84×` à `n=3328`, `3,83×` à `n=8192`, `5,80×` / `6,10×` à `n=16384`).
+- **`DefaultFFTThreshold` abaissé de `500_000` à `220_000` bits (`PERF-14`, `ANOM-07`)** :
+  balayage ABBA [`docs/audits/bench-fft-threshold-2026-12.txt`](docs/audits/bench-fft-threshold-2026-12.txt) —
+  `FastDoubling/1M` **`−40,81 %`** multi-cœur ($p=0{,}000$) et **`−25,92 %`** mono-cœur,
+  `FastDoubling/700K` `−30,79 %`, `MatrixExp/1M` `−14,93 %`, `MatrixExp/10M` `−18,42 %`,
+  zéro régression de latence ; `estimateFFTThresholdForHeuristic` aligné à `220_000` bits
+  (64 bits) et `110_000` bits (32 bits).
+- **Élimination des échappements tas, partage FFT local et invariants matriciels (`PERF-10`, `ANOM-08`)** :
+  tableaux de tâches pré-alloués (`mulTasks`, `sqrTasks`, `fftProds`) et `fftBump`
+  sur `matrixState` (0 échappement de tâche dans `matrix_ops.go`) ; `shouldParallelizeMatrix`
+  respecte désormais `ParallelFFTThreshold` (`5M` bits) ; `multiplyMatrixStrassen` saute
+  `P1` lorsque `S2 == 0` ou `S6 == 0` (7 → **6 produits** sur toutes les puissances de $Q$) ;
+  `squareSymmetricMatrix` exploite $a - d = b \implies b(a+d) = a^2 - d^2$ (4 → **3 carrés**
+  sur $Q^k$) ; `localFFTCache` partage les transformées FFT locales au sein d'une même
+  opération matricielle ($\le 8$ transformées directes au lieu de 12–14).
+- **Optimisations bas niveau `internal/bigfft` (`PERF-02`, `PERF-04`, `ANOM-02`, `04`, `05`, `09`, `10`)** :
+  `//go:noescape` sur les 6 déclarations `//go:linkname` d'`arith_decl.go` ; extraction
+  de `reconstructRange` hors fermeture (0 échappement tas dans `executeReconstruction`) ;
+  `AllocUnsafe` dans `(*Poly).transform` et pooling `*[]fermat` conforme SA6002 ;
+  `fermat.Shift` / `basicSqr` (passe linéaire `bits.Add`) / `reduceTo` direct ;
+  `normalizeInvTransform` parallèle sur place via `divByPow2` ; clé de cache `TransformCache`
+  migrée de FNV-1a octet par octet vers `hash/maphash` (~6 Go/s, 0 alloc).
+- **Équilibrage d'arène, alignement `FFTBased` et pré-chauffage paresseux (`PERF-07`, `ANOM-03`, `05`, `11`, `12`)** :
+  répartition égale `2 * wordsNeeded` sur chacun des 5 slots de `CalculationArena`
+  (budget `10 * wordsNeeded` conservé, `ADR-0015 D4` — 0 réallocation dans `(*Poly).IntTo`) ;
+  `stateCache` partagé et parallélisme activé sur `FFTBasedCalculator` ; pré-chauffage
+  `bigfft` déplacé paresseusement aux vrais points d'entrée FFT (à froid `FastDoubling/100K`
+  `< 150 Kio`, `GMPCalculator/1M` `< 300 Kio`) ; `ProgressSubject` sauté lorsque `progressChan == nil`.
+- **Formatage `--details` en $O(1)$, `FormatDecimalFast` et export `-o` dédupliqué (`PERF-04`, `PERF-12`, `ANOM-06`, `ADR-0015 D3`)** :
+  `bigfft.FormatScientific128` (arithmétique d'intervalles 256 bits à arrondi dirigé,
+  repli exact si `!ok`) + `bigfft.FormatDecimalFast` (diviser-pour-régner Newton-Barrett
+  parallèle sur `bigfft.MulTo`/`SqrTo`), relayés sans nouvelle arête d'import par
+  `fibonacci/decimal.go` → `orchestration/decimal.go` → `cli/display.go` ; `scientificNotation`
+  sur `[7]byte` pile ; déduplication de `-o` dans `app/calculate.go` et tampon `bufio` 256 Kio.
+  Mesuré dans [`docs/audits/mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt) :
+  `-algo fast -d` (sans `-c`) prend **`0,088 s`** à F(10M) (`+7 ms` vs `0,081 s` nu) et
+  **`0,892 s`** à F(100M) (`+10 ms` vs `0,882 s` nu), et `-d -o` à F(10M) **`0,759 s`**
+  (parité SHA-256 exacte avec `-q`).
+- **Chemins petits/modulaires/GMP et indicateurs (`PERF-03`, `PERF-11`, `ANOM-12`, `14`)** :
+  `digitalRoot` mod 9 (`wordBaseMod9` : `4` en 32 bits, `7` en 64 bits) et `lastNDigits(20)`
+  par CRT ($2^d \cdot 5^d$) sans allocation `big.Int` ; `calculateSmall` en registres `uint64`
+  (`159,6 ns/op`, 0 alloc intermédiaire) ; `FastDoublingMod` à 3 paliers (`uint64` 0 alloc
+  pour $K \le 18$, réductions linéaires + échanges de pointeurs `big.Int`, réduction de
+  Barrett sur `bigfft` pour $K > 50\,000$) ; `GMPCalculator` passé à Takahashi 2 carrés +
+  échanges de pointeurs + `Clear()` (`3,730 ms` @ 1M / `53,43 ms` @ 10M, `−45 %`,
+  [`docs/audits/bench-gmp-2026-12.txt`](docs/audits/bench-gmp-2026-12.txt)).
+- **Profil PGO régénéré (`PERF-15`, `ANOM-14`, `ADR-0015 D7`)** : `cmd/fibcalc/default.pgo`
+  reconstruit sur l'arbre finalisé (`411,16 s` d'échantillons CPU ; vérification ABBA CLI
+  `-pgo=off` vs `-pgo=auto` : geomean **`−3,02 %`**, `100M` `−1,83 %` $p=0{,}004$, 0 régression).
+
+#### Corrigé
+
+- **`GCController` : plancher OOM `GOMEMLIMIT`, `runtime/metrics` sans STW et préservation des pools (`PERF-01`, `ANOM-01`, `ADR-0015 D5`)** :
+  remplacement de tous les `runtime.ReadMemStats` par `runtime/metrics.Read` ; plancher
+  `max(3×Sys, 2×EstimateMemoryUsage(n).TotalBytes)` protégé contre le débordement ;
+  respect strict d'un `GOMEMLIMIT` utilisateur explicite ; `runtime.GC()` synchrone en
+  sortie limité au seul mode `GCModeAggressive`. Vérifié à **`gc_cycles=0`** sous
+  `--algo all -log-level debug` à F(10M) et F(100M) ([`mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt)).
+- **TUI sans pauses STW périodiques (`PERF-06`, `ANOM-12`)** : `internal/tui/commands.go`
+  lit désormais `runtime/metrics` au lieu de `runtime.ReadMemStats` toutes les 500 ms.
+- **Estimateurs et barrière de pré-chauffage `bigfft` (`PERF-02`, `ANOM-01`, `02`, `05`)** :
+  `EstimateBumpCapacity` aligné sur `GetFFTParams(wordLen+2)` et `valueSize` (support `k=16`,
+  0 repli tas jusqu'à $N=10^8$) ; `EstimateMemoryNeeds` basé sur `GetFFTParams(2*wordLen+2)` ;
+  `EnsurePoolsWarmed` protégé par mutex + barrière monotone `warmedMaxN` pour bloquer
+  les goroutines concurrentes jusqu'à fin du pré-chauffage.
+- **Heuristiques matérielles inversées et biais de calibration (`PERF-05`, `PERF-14`, `ANOM-07`, `13`)** :
+  `parallelThresholdFromCPUCount` recalé à `0` (1 cœur), `16384` (2–16 cœurs), `32768`
+  (> 16 cœurs) et `estimateStrassenThresholdForHeuristic` à `1024` ($\ge 4$ cœurs) /
+  `2048` (< 4 cœurs) ; `--calibrate` exécute une chauffe hors mesure, 3 essais entrelacés
+  par médiane sans rafraîchissement UI concurrent et enregistre `Confidence = 0.33`
+  (au lieu de `1.0`) lorsque FFT et Strassen restent heuristiques ; grilles élargies
+  (`parallelThresholdsFor` jusqu'à `65536`, `GenerateFFTThresholds` autour de `220_000`,
+  `GenerateQuickStrassenThresholds` `768..4096`).
+
+#### Modifié
+
+- **Format de profil de calibration v4 → v5 (`PERF-14`, `ADR-0015 D6`)** :
+  `CurrentProfileVersion = 5` dans `internal/calibration/profile.go` invalide
+  proprement les profils antérieurs biaisés.
+- **Protocole `make bench-baseline` (`PERF-15`, `ADR-0015 D7`)** : passe de chauffe `1x`
+  écartée puis `-count=8 -benchtime=3x` sur `100K/1M/10M` ; nouveaux artefacts archivés
+  dans [`docs/audits/INDEX.md`](docs/audits/INDEX.md) (`bench-takahashi-2026-12.txt`,
+  `bench-fft-threshold-2026-12.txt`, `bench-scale-2026-12.txt`, `mem-baseline-2026-12.txt`,
+  `bench-gmp-2026-12.txt`).
+
+#### Vérification
+
+- Gate `bash scripts/check.sh` (`go1.26.1 linux/amd64`, 2 vCPUs) : `Overall: PASS` —
+  `go build`, `go vet`, `go test -race -shuffle=on -count=1` sur les 22 paquets,
+  `-tags gmp` (`libgmp 6.3.0`), `golangci-lint@v2.15.0` (`0 issues.`), couverture
+  **93,3 %** ($\ge 90{,}0\,\%$), `govulncheck@v1.7.0` (`No vulnerabilities found.`).
+- Variantes multi-cibles : `go test -tags purego -count=1 ./internal/bigfft/` vert ;
+  `GOOS=linux GOARCH=386` build + vet + tests paquets modifiés verts ; `GOARCH=arm` et
+  `GOARCH=arm64` build verts ; fuzzing 15 s sur `FuzzFastDoublingConsistency`,
+  `FuzzFastDoublingMod`, `FuzzFFTBasedConsistency`, `FuzzMul`, `FuzzSqr` vert.
+- Architecture et traçabilité : `go test -v -count=1 ./internal/` vert (47 arêtes exactes,
+  tous les préfixes `PERF-`/`ANOM-` résolus via `docs/audits/INDEX.md`).
+
+### Autres changements inclus depuis `v5.0.0` (2026-10-10 et 2026-11-07)
+
+#### Corrigé
 
 Audit du 2026-11-07 (dépôt `agbruneau/Fibonacci`, go1.27.3 windows/amd64) :
 
@@ -84,21 +227,21 @@ Audit du 2026-11-07 (dépôt `agbruneau/Fibonacci`, go1.27.3 windows/amd64) :
   et « µ » en compte deux, si bien qu'une ligne en µs décalait sa colonne
   d'état d'un cran.
 
-### Modifié
+#### Modifié
 
 - **Porte d'architecture** (ADR-0014 D4) : `internal/arch_test.go` passe de six
   interdictions à une liste blanche exhaustive. Toute importation interne non
   listée, tout paquet non classé et toute arête listée disparue font échouer
   `go test`.
 
-### Retiré
+#### Retiré
 
 - **Étiquettes `rewrite/*`** (ADR-0013 D5, exécutée avec l'accord du
   mainteneur ; ADR-0014 D5) : les 18 étiquettes sont supprimées en local et sur
   `origin`. Sauvegarde dans `docs/audits/tags-rewrite-2026-10.txt`. Chaque
   commit étiqueté reste atteignable depuis `main`.
 
-### Documenté
+#### Documenté
 
 - **Surface et documentation** (ADR-0014 D6) : dette acceptée, sans refonte.
 - **`go:linkname` reste le défaut** (ADR-0014 D2) : `math/big` garde exprès
@@ -1421,7 +1564,8 @@ been purged ; the ADR series is the surviving source of truth.
 <!-- v4.0.0 and v3.0.0 are the release tags; no v1.0.0/v0.1.0 tags exist,
 so the 1.0.0 and 0.1.0 sections above are intentionally unlinked. -->
 
-[Unreleased]: https://github.com/agbruneau/Fibonacci/compare/v5.0.0...HEAD
+[Unreleased]: https://github.com/agbruneau/Fibonacci/compare/v5.1.0...HEAD
+[5.1.0]: https://github.com/agbruneau/Fibonacci/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/agbruneau/Fibonacci/compare/v4.1.1...v5.0.0
 [4.1.1]: https://github.com/agbruneau/Fibonacci/compare/v4.1.0...v4.1.1
 [4.1.0]: https://github.com/agbruneau/Fibonacci/compare/v4.0.0...v4.1.0
