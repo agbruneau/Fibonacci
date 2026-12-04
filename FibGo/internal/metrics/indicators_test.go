@@ -1,8 +1,12 @@
 package metrics
 
 import (
+	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
+	"math/rand/v2"
+	"sync"
 	"testing"
 	"time"
 )
@@ -256,5 +260,481 @@ func TestFormatDigitsPerSecond(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("FormatDigitsPerSecond(%f) = %q, want %q", tt.dps, got, tt.want)
 		}
+	}
+}
+
+// fibFast computes F(n) using standard math/big fast doubling so test cases
+// such as F(1_000_000) stay self-contained without importing internal/fibonacci.
+func fibFast(n uint64) *big.Int {
+	if n == 0 {
+		return big.NewInt(0)
+	}
+	fk := big.NewInt(0)
+	fk1 := big.NewInt(1)
+	t1 := new(big.Int)
+	t2 := new(big.Int)
+	c := new(big.Int)
+	d := new(big.Int)
+
+	for i := bits.Len64(n) - 1; i >= 0; i-- {
+		// c = F(2k) = F(k) * (2*F(k+1) - F(k))
+		t1.Lsh(fk1, 1)
+		t1.Sub(t1, fk)
+		c.Mul(fk, t1)
+
+		// d = F(2k+1) = F(k+1)^2 + F(k)^2
+		t1.Mul(fk1, fk1)
+		t2.Mul(fk, fk)
+		d.Add(t1, t2)
+
+		if (n>>uint(i))&1 == 1 {
+			fk.Set(d)
+			fk1.Add(c, d)
+		} else {
+			fk.Set(c)
+			fk1.Set(d)
+		}
+	}
+	return fk
+}
+
+var (
+	fib1MOnce sync.Once
+	fib1MVal  *big.Int
+)
+
+func fib1M() *big.Int {
+	fib1MOnce.Do(func() {
+		fib1MVal = fibFast(1_000_000)
+	})
+	return fib1MVal
+}
+
+func oracleDigitalRoot(x *big.Int) int {
+	if x == nil || x.Sign() <= 0 {
+		return 0
+	}
+	tmp := new(big.Int).Sub(x, big.NewInt(1))
+	tmp.Mod(tmp, big.NewInt(9))
+	return int(tmp.Int64()) + 1
+}
+
+func oracleLastNDigits(x *big.Int, n int) string {
+	if x == nil || x.Sign() <= 0 {
+		return "0"
+	}
+	mod := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	last := new(big.Int).Mod(x, mod)
+	s := last.String()
+	if len(s) < n && x.Cmp(mod) >= 0 {
+		s = fmt.Sprintf("%0*s", n, s)
+	}
+	return s
+}
+
+func pow10Big(n int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+}
+
+func TestDigitalRootOracleAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	p10_19 := pow10Big(19)
+	p10_20 := pow10Big(20)
+	one := big.NewInt(1)
+
+	cases := []struct {
+		name string
+		x    *big.Int
+	}{
+		{"nil", nil},
+		{"neg1", big.NewInt(-1)},
+		{"neg9", big.NewInt(-9)},
+		{"negLarge", new(big.Int).Neg(p10_20)},
+		{"zero", big.NewInt(0)},
+		{"one", big.NewInt(1)},
+		{"eight", big.NewInt(8)},
+		{"nine", big.NewInt(9)},
+		{"ten", big.NewInt(10)},
+		{"eighteen", big.NewInt(18)},
+		{"F93", fibFast(93)},
+		{"F94", fibFast(94)},
+		{"F1000", fibFast(1000)},
+		{"F1M", fib1M()},
+		{"10^19-1", new(big.Int).Sub(p10_19, one)},
+		{"10^19", p10_19},
+		{"10^19+1", new(big.Int).Add(p10_19, one)},
+		{"10^20-1", new(big.Int).Sub(p10_20, one)},
+		{"10^20", p10_20},
+		{"10^20+1", new(big.Int).Add(p10_20, one)},
+		{"sparse_2^5000+2^2500+7", func() *big.Int {
+			v := new(big.Int).Lsh(one, 5000)
+			v.Add(v, new(big.Int).Lsh(one, 2500))
+			return v.Add(v, big.NewInt(7))
+		}()},
+		{"huge_multiple_of_9", func() *big.Int {
+			v := new(big.Int).Lsh(one, 10000)
+			v.Add(v, new(big.Int).Lsh(one, 3333))
+			v.Add(v, one)
+			return v.Mul(v, big.NewInt(9))
+		}()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := digitalRoot(tc.x)
+			want := oracleDigitalRoot(tc.x)
+			if got != want {
+				t.Errorf("digitalRoot(%s) = %d, want %d", tc.name, got, want)
+			}
+		})
+	}
+
+	// Powers of 2 across 32-bit, 64-bit, 96-bit, 128-bit, 192-bit, and 256-bit
+	// limb boundaries, plus 2^k - 1 and 2^k + 1.
+	for k := uint(0); k <= 260; k++ {
+		p2 := new(big.Int).Lsh(one, k)
+		for delta := int64(-1); delta <= 1; delta++ {
+			v := new(big.Int).Add(p2, big.NewInt(delta))
+			if got, want := digitalRoot(v), oracleDigitalRoot(v); got != want {
+				t.Fatalf("digitalRoot(2^%d%+d) = %d, want %d", k, delta, got, want)
+			}
+		}
+	}
+
+	// All-ones multi-word values force carries in all three uint64 accumulator lanes.
+	for limbs := uint(1); limbs <= 30; limbs++ {
+		v := new(big.Int).Lsh(one, limbs*64)
+		v.Sub(v, one)
+		if got, want := digitalRoot(v), oracleDigitalRoot(v); got != want {
+			t.Fatalf("digitalRoot(2^(%d*64)-1) = %d, want %d", limbs, got, want)
+		}
+	}
+
+	// Deterministic random property sweep across varied bit lengths.
+	rng := rand.New(rand.NewPCG(0x50455246, 0x00000003))
+	for i := range 500 {
+		numWords := 1 + (i % 64)
+		raw := make([]byte, numWords*8)
+		for j := range raw {
+			raw[j] = byte(rng.Uint32())
+		}
+		v := new(big.Int).SetBytes(raw)
+		if got, want := digitalRoot(v), oracleDigitalRoot(v); got != want {
+			t.Fatalf("iter %d: digitalRoot mismatch: got %d, want %d", i, got, want)
+		}
+	}
+}
+
+func TestLastNDigitsOracleAndEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	one := big.NewInt(1)
+	p10_19 := pow10Big(19)
+	p10_20 := pow10Big(20)
+	p10_21 := pow10Big(21)
+
+	t.Run("nil_nonpositive_and_nonpositive_n", func(t *testing.T) {
+		if got := lastNDigits(nil, 20); got != "0" {
+			t.Errorf("lastNDigits(nil, 20) = %q, want \"0\"", got)
+		}
+		if got := lastNDigits(big.NewInt(0), 20); got != "0" {
+			t.Errorf("lastNDigits(0, 20) = %q, want \"0\"", got)
+		}
+		if got := lastNDigits(big.NewInt(-12345), 20); got != "0" {
+			t.Errorf("lastNDigits(-12345, 20) = %q, want \"0\"", got)
+		}
+		if got := lastNDigits(big.NewInt(12345), 0); got != "0" {
+			t.Errorf("lastNDigits(12345, 0) = %q, want \"0\"", got)
+		}
+		if got := lastNDigits(big.NewInt(12345), -3); got != "0" {
+			t.Errorf("lastNDigits(12345, -3) = %q, want \"0\"", got)
+		}
+	})
+
+	t.Run("fallback_n_gt_20", func(t *testing.T) {
+		vals := []*big.Int{
+			big.NewInt(42),
+			p10_20,
+			new(big.Int).Sub(p10_21, one),
+			p10_21,
+			new(big.Int).Add(p10_21, big.NewInt(7)),
+			fibFast(500),
+		}
+		for _, v := range vals {
+			for _, d := range []int{21, 25, 30} {
+				if got, want := lastNDigits(v, d), oracleLastNDigits(v, d); got != want {
+					t.Errorf("lastNDigits(x, %d) = %q, want %q", d, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("all_fast_widths_boundaries", func(t *testing.T) {
+		for d := 1; d <= maxFastLastDigits; d++ {
+			pd := pow10Big(d)
+			candidates := []*big.Int{
+				big.NewInt(1),
+				big.NewInt(9),
+				big.NewInt(10),
+				new(big.Int).Sub(pd, one),
+				pd,
+				new(big.Int).Add(pd, one),
+				new(big.Int).Add(pd, big.NewInt(7)),
+				new(big.Int).Mul(pd, big.NewInt(2)),
+				new(big.Int).Sub(new(big.Int).Mul(pd, big.NewInt(2)), one),
+			}
+			for _, v := range candidates {
+				if got, want := lastNDigits(v, d), oracleLastNDigits(v, d); got != want {
+					t.Fatalf("d=%d x=%s: got %q, want %q", d, v, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("targeted_values_and_fibonacci", func(t *testing.T) {
+		sparse := new(big.Int).Lsh(one, 10000)
+		pow5Big := new(big.Int).SetUint64(pow5Table[20])
+		pow2Big := new(big.Int).Lsh(one, 20)
+
+		vals := []*big.Int{
+			big.NewInt(0),
+			big.NewInt(1),
+			big.NewInt(9),
+			big.NewInt(10),
+			fibFast(93),
+			fibFast(94),
+			fibFast(100),
+			fibFast(1000),
+			fib1M(),
+			new(big.Int).Sub(p10_19, one),
+			p10_19,
+			new(big.Int).Add(p10_19, one),
+			new(big.Int).Mul(p10_19, big.NewInt(2)),
+			new(big.Int).Sub(p10_20, one),
+			p10_20,
+			new(big.Int).Add(p10_20, one),
+			new(big.Int).Add(p10_20, big.NewInt(12345)),
+			new(big.Int).Sub(new(big.Int).Lsh(one, 32), one),
+			new(big.Int).Lsh(one, 32),
+			new(big.Int).Add(new(big.Int).Lsh(one, 32), one),
+			new(big.Int).Sub(new(big.Int).Lsh(one, 64), one),
+			new(big.Int).Lsh(one, 64),
+			new(big.Int).Add(new(big.Int).Lsh(one, 64), one),
+			new(big.Int).Lsh(one, 96),
+			new(big.Int).Sub(new(big.Int).Lsh(one, 128), one),
+			new(big.Int).Lsh(one, 128),
+			new(big.Int).Add(new(big.Int).Lsh(one, 128), one),
+			new(big.Int).Lsh(one, 192),
+			new(big.Int).Sub(new(big.Int).Lsh(one, 256), one),
+			sparse,
+			new(big.Int).Add(sparse, one),
+			new(big.Int).Sub(sparse, one),
+			pow10Big(500),
+			new(big.Int).Add(pow10Big(500), big.NewInt(42)),
+			new(big.Int).Sub(pow10Big(500), one),
+			// Multiples of 5^20 and 2^20 stress r5 == 0, r2 == 0, and r2 < r5 underflow.
+			new(big.Int).Mul(pow5Big, big.NewInt(1_048_577)),
+			new(big.Int).Mul(pow2Big, new(big.Int).Add(pow5Big, big.NewInt(1234567))),
+		}
+
+		for idx, v := range vals {
+			for _, d := range []int{1, 2, 5, 10, 18, 19, 20} {
+				if got, want := lastNDigits(v, d), oracleLastNDigits(v, d); got != want {
+					t.Fatalf("val[%d] d=%d: got %q, want %q", idx, d, got, want)
+				}
+			}
+		}
+	})
+
+	t.Run("random_property_sweep", func(t *testing.T) {
+		rng := rand.New(rand.NewPCG(0x4d455452, 0x00000003))
+		widths := []int{1, 2, 5, 9, 10, 15, 18, 19, 20, 21}
+		for i := range 300 {
+			numBytes := 1 + (i % 512)
+			raw := make([]byte, numBytes)
+			for j := range raw {
+				raw[j] = byte(rng.Uint32())
+			}
+			v := new(big.Int).SetBytes(raw)
+			d := widths[i%len(widths)]
+			if got, want := lastNDigits(v, d), oracleLastNDigits(v, d); got != want {
+				t.Fatalf("iter %d (bytes=%d, d=%d): got %q, want %q", i, numBytes, d, got, want)
+			}
+		}
+	})
+}
+
+func TestModPow5AndCRTTableInvariants(t *testing.T) {
+	t.Parallel()
+
+	for d := 1; d <= maxFastLastDigits; d++ {
+		mask := (uint64(1) << uint(d)) - 1
+		if prod := (pow5Table[d] * invPow5Mod2Table[d]) & mask; prod != 1 {
+			t.Fatalf("d=%d: (5^d * inv) mod 2^d = %d, want 1", d, prod)
+		}
+	}
+
+	// Adversarial limb patterns stressing normalized division boundaries (q1 wrap,
+	// rNorm > q0 correction, rNorm >= dNorm correction, odd/even 32-bit limbs).
+	patterns := []*big.Int{
+		new(big.Int).SetUint64(math.MaxUint64),
+		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 96), big.NewInt(1)),
+		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(1)),
+		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 160), big.NewInt(1)),
+		new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)),
+		new(big.Int).Lsh(big.NewInt(1), 127),
+		new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(math.MaxInt64)),
+		fib1M(),
+	}
+	for d := 1; d <= maxFastLastDigits; d++ {
+		m5 := pow5Table[d]
+		m5Big := new(big.Int).SetUint64(m5)
+		// Construct (m5 - 1)*2^64 + (2^64 - 1), the maximum single-step dividend.
+		maxStep := new(big.Int).Lsh(new(big.Int).SetUint64(m5-1), 64)
+		maxStep.Or(maxStep, new(big.Int).SetUint64(math.MaxUint64))
+
+		all := append([]*big.Int{maxStep}, patterns...)
+		for idx, x := range all {
+			got := modPow5(x.Bits(), m5)
+			want := new(big.Int).Mod(x, m5Big).Uint64()
+			if got != want {
+				t.Fatalf("d=%d case=%d: modPow5 = %d, want %d", d, idx, got, want)
+			}
+		}
+	}
+}
+
+var (
+	allocSinkInt int
+	allocSinkStr string
+)
+
+// TestMetricsAllocations guards PERF-03 zero-allocation invariants: digitalRoot
+// and formatLastNDigits perform 0 heap allocations, and lastNDigits performs
+// at most 1 heap allocation (the returned Go string, with 0 big.Int allocations).
+// Intentionally non-parallel because testing.AllocsPerRun measures global allocs.
+func TestMetricsAllocations(t *testing.T) {
+	f93 := fibFast(93)
+	p10_20 := pow10Big(20)
+	f1M := fib1M()
+
+	cases := []struct {
+		name string
+		x    *big.Int
+	}{
+		{"F93", f93},
+		{"10^20", p10_20},
+		{"F1M", f1M},
+	}
+
+	for _, tc := range cases {
+		if allocs := testing.AllocsPerRun(100, func() {
+			allocSinkInt = digitalRoot(tc.x)
+		}); allocs != 0 {
+			t.Errorf("digitalRoot(%s) allocated %.0f times, want 0", tc.name, allocs)
+		}
+
+		var buf [maxFastLastDigits]byte
+		if allocs := testing.AllocsPerRun(100, func() {
+			allocSinkInt = formatLastNDigits(&buf, tc.x, 20)
+		}); allocs != 0 {
+			t.Errorf("formatLastNDigits(%s, 20) allocated %.0f times, want 0", tc.name, allocs)
+		}
+
+		if allocs := testing.AllocsPerRun(100, func() {
+			allocSinkStr = lastNDigits(tc.x, 20)
+		}); allocs > 1 {
+			t.Errorf("lastNDigits(%s, 20) allocated %.0f times, want <= 1", tc.name, allocs)
+		}
+	}
+}
+
+func BenchmarkDigitalRoot(b *testing.B) {
+	inputs := []struct {
+		name string
+		x    *big.Int
+	}{
+		{"F93", fibFast(93)},
+		{"F1000", fibFast(1000)},
+		{"F100K", fibFast(100_000)},
+		{"F1M", fib1M()},
+	}
+	for _, in := range inputs {
+		b.Run(in.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var r int
+			for b.Loop() {
+				r = digitalRoot(in.x)
+			}
+			allocSinkInt = r
+		})
+	}
+}
+
+func BenchmarkFormatLastNDigits(b *testing.B) {
+	inputs := []struct {
+		name string
+		x    *big.Int
+	}{
+		{"F93", fibFast(93)},
+		{"F1000", fibFast(1000)},
+		{"F100K", fibFast(100_000)},
+		{"F1M", fib1M()},
+	}
+	for _, in := range inputs {
+		b.Run(in.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var buf [maxFastLastDigits]byte
+			var start int
+			for b.Loop() {
+				start = formatLastNDigits(&buf, in.x, 20)
+			}
+			allocSinkInt = start
+		})
+	}
+}
+
+func BenchmarkLastNDigits(b *testing.B) {
+	inputs := []struct {
+		name string
+		x    *big.Int
+	}{
+		{"F93", fibFast(93)},
+		{"F1000", fibFast(1000)},
+		{"F100K", fibFast(100_000)},
+		{"F1M", fib1M()},
+	}
+	for _, in := range inputs {
+		b.Run(in.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var s string
+			for b.Loop() {
+				s = lastNDigits(in.x, 20)
+			}
+			allocSinkStr = s
+		})
+	}
+}
+
+func BenchmarkCompute(b *testing.B) {
+	inputs := []struct {
+		name string
+		n    uint64
+		x    *big.Int
+	}{
+		{"F93", 93, fibFast(93)},
+		{"F100K", 100_000, fibFast(100_000)},
+		{"F1M", 1_000_000, fib1M()},
+	}
+	for _, in := range inputs {
+		b.Run(in.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var ind *Indicators
+			for b.Loop() {
+				ind = Compute(in.x, in.n, time.Second)
+			}
+			allocSinkInt = ind.DigitalRoot
+		})
 	}
 }
