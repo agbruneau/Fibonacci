@@ -20,15 +20,15 @@ import (
 const maxArenaPoolWords = 50_000_000
 
 // maxCachedArenaWords caps the size of a CalculationArena retained in the
-// per-calculator cache slot (FastDoublingCalculator.cachedState). The slot is
-// GC-immune, unlike statePool: the GC-disable pattern of large calculations
-// (memory.GCController) re-enables GC right after every call, and the
-// resulting collection keeps flushing sync.Pool, so repeated calls paid a
-// full arena reallocation each time (~46 % of all allocations at F(10M) —
-// CHANGELOG.md, entry `fa13bfd` of 2026-06-10). Because the slot pins its
-// arena until the next call (or the calculator is dropped), the cap is
-// deliberately much tighter than maxArenaPoolWords: 4M words = 32 MB on a
-// 64-bit word. With the ADR-0009 R4 arena factor of 10 —
+// per-calculator cache slot (stateCache.cachedState, embedded by
+// FastDoublingCalculator and FFTBasedCalculator). The slot is GC-immune,
+// unlike statePool: whenever GC runs between calls (e.g. under GCModeAggressive
+// or normal runtime collections), sync.Pool entries are demoted and cleared, so
+// repeated calls paid a full arena reallocation each time (~46 % of all
+// allocations at F(10M) — CHANGELOG.md, entry `fa13bfd` of 2026-06-10). Because
+// the slot pins its arena until the next call (or the calculator is dropped),
+// the cap is deliberately much tighter than maxArenaPoolWords: 4M words = 32 MB
+// on a 64-bit word. With the ADR-0009 R4 arena factor of 10 —
 // arenaTotalWords(n) = (⌊n*log2(φ)/64⌋+1)*10, memory/arena.go — that covers
 // n up to ≈ 36.9M. (The previous "roughly 20M" here was computed against the
 // pre-ADR-0009 ×15 factor and was never updated.) Larger arenas keep the
@@ -97,14 +97,22 @@ const maxCachedArenaWords = 4_000_000
 //     500,000 bits. That default is deliberately conservative rather than
 //     measured; calibration is what locates the real crossover on a host.
 type FastDoublingCalculator struct {
-	// cachedState is a single-slot, GC-immune cache of the last released
-	// CalculationState (and its bound arena). It exists because statePool
-	// alone cannot retain the arena across calls: every large calculation
-	// re-enables GC on exit (memory.GCController), and that collection
-	// demotes/clears sync.Pool entries, so each repeated call reallocated
-	// and re-zeroed the full arena. Swap(nil) hands exclusive ownership to
-	// one caller; concurrent calls on the same instance fall back to the
-	// shared pool path. See maxCachedArenaWords for the retention bound.
+	stateCache
+}
+
+// stateCache holds a single-slot, GC-immune cache of the last released
+// CalculationState (and its bound arena and FFT bump scratch). Embedded by
+// both FastDoublingCalculator and FFTBasedCalculator so both doubling
+// calculators share the same acquire/release/isolation lifecycle without
+// duplicating code (PERF-07, ANOM-11).
+//
+// Why a per-calculator slot exists alongside statePool: whenever GC runs
+// between calls (e.g. under GCModeAggressive or background runtime
+// collections), sync.Pool entries are demoted and cleared, forcing repeated
+// full arena reallocations. Swap(nil) hands exclusive ownership to one caller;
+// concurrent calls on the same instance fall back to the shared statePool.
+// See maxCachedArenaWords for the retention bound.
+type stateCache struct {
 	cachedState atomic.Pointer[CalculationState]
 }
 
@@ -251,6 +259,10 @@ type CalculationState struct {
 	// doubling step (set by prepareStateForN), so the first FFT step acquires
 	// the allocator once at full size instead of growing it on every step.
 	fftBumpCapWords int
+	// targetN records the calculation's target Fibonacci index n so
+	// executeDoublingStepFFT can lazily warm bigfft's sync.Pools once for the
+	// final step's operand size (n/2 + 1) upon first FFT entry (PERF-07, ANOM-05).
+	targetN uint64
 }
 
 // Reset prepares the state for a new calculation.
@@ -321,8 +333,9 @@ func AcquireStateForN(n uint64) *CalculationState {
 // prepareStateForN pre-sizes the (already Reset) state's big.Int slots from
 // its bound arena for F(n), reusing the arena when large enough and
 // allocating a fresh one otherwise. Shared by AcquireStateForN (pool path)
-// and FastDoublingCalculator.acquireStateForN (per-calculator cache path).
+// and stateCache.acquireStateForN (per-calculator cache path).
 func prepareStateForN(s *CalculationState, n uint64) {
+	s.targetN = n
 	if n > 1000 {
 		wordsNeeded, totalWords := acquireSizingForN(n)
 
@@ -333,16 +346,26 @@ func prepareStateForN(s *CalculationState, n uint64) {
 			s.arena.Reset()
 		}
 
-		s.arena.PreSizeFromArena(s.FK, wordsNeeded)
-		s.arena.PreSizeFromArena(s.FK1, wordsNeeded)
+		// Distribute the full 10*wordsNeeded arena evenly across all 5 slots
+		// (2*wordsNeeded words per slot, preserving ADR-0009 R4 with zero extra
+		// arena bytes). Previously each slot received only 1*wordsNeeded, leaving
+		// half the arena dormant while (*Poly).IntTo required K*m + 1 + (nWords+1)
+		// words (> wordsNeeded) on the final FFT step and fell back to heap
+		// reallocations for T1, T2, and T3 (PERF-07, ANOM-03).
+		slotWords := 2 * wordsNeeded
+		if maxSlot := totalWords / 5; slotWords > maxSlot {
+			slotWords = maxSlot
+		}
+		s.arena.PreSizeFromArena(s.FK, slotWords)
+		s.arena.PreSizeFromArena(s.FK1, slotWords)
 		// SetInt64 must come AFTER PreSizeFromArena: PreSizeFromArena calls
 		// big.Int.SetBits with a length-0 slice (zeroing the value), so we
 		// re-establish FK=0, FK1=1 after the arena hand-off.
 		s.FK.SetInt64(0)
 		s.FK1.SetInt64(1)
-		s.arena.PreSizeFromArena(s.T1, wordsNeeded)
-		s.arena.PreSizeFromArena(s.T2, wordsNeeded)
-		s.arena.PreSizeFromArena(s.T3, wordsNeeded)
+		s.arena.PreSizeFromArena(s.T1, slotWords)
+		s.arena.PreSizeFromArena(s.T2, slotWords)
+		s.arena.PreSizeFromArena(s.T3, slotWords)
 		// Target capacity for the FFT bump scratch at the FINAL step (the
 		// operands double each step, so sizing for the last step lets
 		// executeDoublingStepFFT acquire the allocator exactly once). The
@@ -360,8 +383,8 @@ func prepareStateForN(s *CalculationState, n uint64) {
 
 // acquireStateForN prefers the calculator's cached state (whose arena then
 // survives across calls) and falls back to the shared pool path.
-func (fd *FastDoublingCalculator) acquireStateForN(n uint64) *CalculationState {
-	if s := fd.cachedState.Swap(nil); s != nil {
+func (sc *stateCache) acquireStateForN(n uint64) *CalculationState {
+	if s := sc.cachedState.Swap(nil); s != nil {
 		s.Reset()
 		prepareStateForN(s, n)
 		return s
@@ -370,21 +393,21 @@ func (fd *FastDoublingCalculator) acquireStateForN(n uint64) *CalculationState {
 }
 
 // releaseState is the error-path release for states acquired through
-// (*FastDoublingCalculator).acquireStateForN: same teardown contract as
-// ReleaseState, but the state is offered to the calculator's cache slot
-// before the shared pool.
-func (fd *FastDoublingCalculator) releaseState(s *CalculationState) {
+// (*stateCache).acquireStateForN: same teardown contract as ReleaseState,
+// but the state is offered to the calculator's cache slot before the shared
+// pool.
+func (sc *stateCache) releaseState(s *CalculationState) {
 	if s == nil {
 		return
 	}
-	finalizeStateReleaseTo(s, fd.cacheOrPool)
+	finalizeStateReleaseTo(s, sc.cacheOrPool)
 }
 
 // releaseStateWithResult is the success-path counterpart of
 // ReleaseStateWithResult for states acquired through
-// (*FastDoublingCalculator).acquireStateForN. The deep copy of src out of
-// the arena is mandatory for the same reason (see ReleaseStateWithResult).
-func (fd *FastDoublingCalculator) releaseStateWithResult(s *CalculationState, src *big.Int) *big.Int {
+// (*stateCache).acquireStateForN. The deep copy of src out of the arena is
+// mandatory for the same reason (see ReleaseStateWithResult).
+func (sc *stateCache) releaseStateWithResult(s *CalculationState, src *big.Int) *big.Int {
 	if s == nil {
 		return src
 	}
@@ -392,7 +415,7 @@ func (fd *FastDoublingCalculator) releaseStateWithResult(s *CalculationState, sr
 	if src != nil {
 		result = new(big.Int).Set(src)
 	}
-	finalizeStateReleaseTo(s, fd.cacheOrPool)
+	finalizeStateReleaseTo(s, sc.cacheOrPool)
 	return result
 }
 
@@ -401,8 +424,8 @@ func (fd *FastDoublingCalculator) releaseStateWithResult(s *CalculationState, sr
 // (CompareAndSwap keeps at most one cached state per instance under
 // concurrency); everything else goes back to the shared pool. States dropped
 // by finalizeStateReleaseTo (overLimit) never reach this sink.
-func (fd *FastDoublingCalculator) cacheOrPool(s *CalculationState) {
-	if s.arena != nil && s.arenaCapWords <= maxCachedArenaWords && fd.cachedState.CompareAndSwap(nil, s) {
+func (sc *stateCache) cacheOrPool(s *CalculationState) {
+	if s.arena != nil && s.arenaCapWords <= maxCachedArenaWords && sc.cachedState.CompareAndSwap(nil, s) {
 		return
 	}
 	statePool.Put(s)
@@ -515,6 +538,7 @@ func finalizeStateReleaseTo(s *CalculationState, put func(*CalculationState)) {
 	// path (nominal or overLimit) so that no big.Int header survives pointing
 	// into arena memory after this function returns.
 	clearStateAliases(s)
+	s.targetN = 0
 
 	if s.arena != nil {
 		s.arena.Reset()

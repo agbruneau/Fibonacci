@@ -3,6 +3,7 @@ package fibonacci
 import (
 	"context"
 	"math/big"
+	"runtime"
 
 	"github.com/agbruneau/FibGo/internal/progress"
 )
@@ -22,7 +23,13 @@ import (
 // crossover where forcing FFT at every size pays off lies beyond F(10M) and
 // is unmeasured here — so "use this for very large n" is a hypothesis, not a
 // result.
-type FFTBasedCalculator struct{}
+type FFTBasedCalculator struct {
+	// stateCache pins the last released CalculationState (with its bound arena
+	// and FFT bump allocator) in a GC-immune atomic slot shared with
+	// FastDoublingCalculator so repeated calls reuse buffers without
+	// reallocating the arena (PERF-07, ANOM-11).
+	stateCache
+}
 
 // Name returns the name of the algorithm, indicating its reliance on FFT.
 //
@@ -45,26 +52,33 @@ func (c *FFTBasedCalculator) Name() string {
 //   - ctx: The context for managing cancellation and deadlines.
 //   - reporter: The function used for reporting progress.
 //   - n: The index of the Fibonacci number to calculate.
-//   - opts: Configuration options for the calculation (thresholds ignored).
+//   - opts: Configuration options for the calculation (ParallelThreshold honored;
+//     FFTThreshold is ignored because FFT is forced on every step).
 //
 // Returns:
 //   - *big.Int: The calculated Fibonacci number.
 //   - error: An error if one occurred (e.g., context cancellation).
 func (c *FFTBasedCalculator) CalculateCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (*big.Int, error) {
-	// AcquireStateForN: state-bound arena (see fastdoubling.go for the
-	// invariant). On success we hand off via ReleaseStateWithResult so the
-	// returned big.Int does not alias pooled arena memory.
-	s := AcquireStateForN(n)
+	// acquireStateForN reuses (or grows) the state's bound arena and FFT bump
+	// scratch via the per-calculator cache slot, falling back to the shared
+	// pool. On success releaseStateWithResult deep-copies the result out of
+	// the arena before releasing the state (PERF-07, ANOM-11).
+	s := c.acquireStateForN(n)
+
+	// Normalize options so ParallelThreshold defaults match FastDoublingCalculator
+	// and ExecuteDoublingLoop can parallelize the three FFT inverse transforms
+	// once operands exceed ParallelFFTThreshold (PERF-07, ANOM-11).
+	normalizedOpts := normalizeOptions(opts)
+	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
 	// Use framework with FFT-only strategy
 	strategy := &FFTOnlyStrategy{}
 	framework := NewDoublingFramework(strategy)
 
-	// Execute the doubling loop (no parallelization for FFT-based)
-	raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, opts, s, false)
+	raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, normalizedOpts, s, useParallel)
 	if err != nil {
-		ReleaseState(s)
+		c.releaseState(s)
 		return nil, err
 	}
-	return ReleaseStateWithResult(s, raw), nil
+	return c.releaseStateWithResult(s, raw), nil
 }

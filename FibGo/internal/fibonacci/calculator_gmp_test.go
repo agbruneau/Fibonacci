@@ -5,6 +5,8 @@ package fibonacci
 import (
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -121,6 +123,43 @@ func TestDefaultFactory_ListsGMP(t *testing.T) {
 
 	if !slices.Contains(NewDefaultFactory().List(), "gmp") {
 		t.Fatalf("NewDefaultFactory().List() = %v, want it to contain \"gmp\"", NewDefaultFactory().List())
+	}
+}
+
+// TestColdAllocGMPHelper is the subprocess entrypoint used by
+// TestColdAlloc_GMPCalculator1M to measure truly cold first-call allocations.
+func TestColdAllocGMPHelper(t *testing.T) {
+	if os.Getenv("FIBGO_COLD_ALLOC_GMP_HELPER") != "gmp1m" {
+		return
+	}
+
+	calc := MustNewCalculator(&GMPCalculator{})
+	opts := Options{ParallelThreshold: DefaultParallelThreshold}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, err := calc.Calculate(context.Background(), nil, 0, 1_000_000, opts)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("GMP Calculate(1M) error: %v", err)
+	}
+	if res == nil || res.Sign() <= 0 {
+		t.Fatalf("invalid result: %v", res)
+	}
+	fmt.Printf("COLD_ALLOC_BYTES=%d\n", after.TotalAlloc-before.TotalAlloc)
+}
+
+// TestColdAlloc_GMPCalculator1M verifies that a cold GMPCalculator call at
+// N=1M pays zero bigfft pool pre-warming overhead and stays under 300 KiB
+// (down from ~8.15 MiB before PERF-07) (PERF-07, ANOM-05).
+func TestColdAlloc_GMPCalculator1M(t *testing.T) {
+	t.Parallel()
+	got := measureColdAllocInSubprocess(t, "TestColdAllocGMPHelper", "FIBGO_COLD_ALLOC_GMP_HELPER", "gmp1m")
+	const limit = uint64(300 << 10)
+	if got >= limit {
+		t.Errorf("cold GMPCalculator/1M allocated %d bytes (%.1f KiB), want < %d bytes (%.1f KiB); bigfft pool warming should not run on GMP",
+			got, float64(got)/1024, limit, float64(limit)/1024)
 	}
 }
 

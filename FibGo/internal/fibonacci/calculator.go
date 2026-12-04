@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/agbruneau/FibGo/internal/apperrors"
-	"github.com/agbruneau/FibGo/internal/bigfft"
 	"github.com/agbruneau/FibGo/internal/fibonacci/fibmath"
 	"github.com/agbruneau/FibGo/internal/fibonacci/memory"
 	"github.com/agbruneau/FibGo/internal/progress"
@@ -146,11 +145,15 @@ func (c *FibCalculator) Name() string {
 //   - *big.Int: The calculated Fibonacci number.
 //   - error: An error if one occurred.
 func (c *FibCalculator) Calculate(ctx context.Context, progressChan chan<- progress.ProgressUpdate, calcIndex int, n uint64, opts Options) (result *big.Int, err error) {
+	// Skip allocating a ProgressSubject when no channel was supplied:
+	// CalculateWithObservers treats a nil subject as a no-op reporter, avoiding
+	// unnecessary heap allocations on non-reporting calls (PERF-07, ANOM-12).
+	if progressChan == nil {
+		return c.CalculateWithObservers(ctx, nil, calcIndex, n, opts)
+	}
 	// Create a subject with a channel observer for backward compatibility
 	subject := progress.NewProgressSubject()
-	if progressChan != nil {
-		subject.Register(progress.NewChannelObserver(progressChan))
-	}
+	subject.Register(progress.NewChannelObserver(progressChan))
 	return c.CalculateWithObservers(ctx, subject, calcIndex, n, opts)
 }
 
@@ -266,8 +269,9 @@ func (c *FibCalculator) CalculateWithObservers(ctx context.Context, subject *pro
 	// Configure FFT cache based on options for optimal performance
 	configureFFTCache(opts, n)
 
-	// Pre-warm pools once for large calculations (one-time initialization)
-	bigfft.EnsurePoolsWarmed(n)
+	// FFT pools are warmed lazily inside internal/fibonacci/fft.go only when a
+	// calculation actually enters a bigfft path, so non-FFT workloads (small N
+	// FastDoubling, GMP) avoid paying pool pre-allocation costs (PERF-07, ANOM-05).
 
 	// Run the core calculation under panic-safe GC control. WithGC guarantees
 	// debug.SetGCPercent restoration even if CalculateCore panics, preventing

@@ -142,32 +142,70 @@ func TestCalculatorStateCache_SequentialResultsIndependent(t *testing.T) {
 // mid-test (Go resumes parallel tests only after the sequential pass ends, so a
 // non-parallel test never overlaps them).
 func TestStateBump_PinnedAcrossCachedCalls(t *testing.T) {
-	resetStatePoolForTest(t)
-	fd := &FastDoublingCalculator{}
 	ctx := context.Background()
 	noop := func(float64) {}
-	// F(1.5M) has ~1.04M bits, above the default FFT threshold, so the last
-	// doubling steps run executeDoublingStepFFT and acquire the bump scratch.
+	// F(1.5M) has ~1.04M bits, above the default FFT threshold, so both
+	// FastDoubling (final steps) and FFTBased (all steps) run
+	// executeDoublingStepFFT and acquire the bump scratch (PERF-07, ANOM-11).
 	opts := Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold}
 
-	if _, err := fd.CalculateCore(ctx, noop, 1_500_000, opts); err != nil {
-		t.Fatalf("CalculateCore #1 error: %v", err)
+	cases := []struct {
+		name    string
+		newCalc func() (CoreCalculator, func() *CalculationState)
+	}{
+		{
+			name: "FastDoubling",
+			newCalc: func() (CoreCalculator, func() *CalculationState) {
+				fd := &FastDoublingCalculator{}
+				return fd, fd.cachedState.Load
+			},
+		},
+		{
+			name: "FFTBased",
+			newCalc: func() (CoreCalculator, func() *CalculationState) {
+				fc := &FFTBasedCalculator{}
+				return fc, fc.cachedState.Load
+			},
+		},
 	}
-	s := fd.cachedState.Load()
-	if s == nil {
-		t.Fatal("state not cached after first call")
-	}
-	if s.bump == nil {
-		t.Fatal("bump scratch not pinned with the cached state after an FFT calculation")
-	}
-	b1 := s.bump
 
-	if _, err := fd.CalculateCore(ctx, noop, 1_500_000, opts); err != nil {
-		t.Fatalf("CalculateCore #2 error: %v", err)
-	}
-	s2 := fd.cachedState.Load()
-	if s2 == nil || s2.bump != b1 {
-		t.Error("bump scratch was reacquired instead of reused across cached calls")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetStatePoolForTest(t)
+			calc, loadCached := tc.newCalc()
+
+			r1, err := calc.CalculateCore(ctx, noop, 1_500_000, opts)
+			if err != nil {
+				t.Fatalf("CalculateCore #1 error: %v", err)
+			}
+			s := loadCached()
+			if s == nil {
+				t.Fatal("state not cached after first call")
+			}
+			if s.arena == nil {
+				t.Fatal("arena not pinned with the cached state after first call")
+			}
+			if s.bump == nil {
+				t.Fatal("bump scratch not pinned with the cached state after an FFT calculation")
+			}
+			arena1 := s.arena
+			b1 := s.bump
+
+			r2, err := calc.CalculateCore(ctx, noop, 1_500_000, opts)
+			if err != nil {
+				t.Fatalf("CalculateCore #2 error: %v", err)
+			}
+			s2 := loadCached()
+			if s2 == nil || s2.arena != arena1 {
+				t.Error("arena was reallocated instead of reused across cached calls")
+			}
+			if s2 == nil || s2.bump != b1 {
+				t.Error("bump scratch was reacquired instead of reused across cached calls")
+			}
+			if r1.Cmp(r2) != 0 {
+				t.Error("results differ across cached calls")
+			}
+		})
 	}
 }
 
@@ -230,4 +268,94 @@ func TestCalculatorStateCache_ConcurrentCalls(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+// TestFFTBasedStateCache_SequentialResultsIndependent verifies that
+// FFTBasedCalculator preserves deep-copy isolation out of its cached arena
+// across consecutive calls of shrinking n (PERF-07, ANOM-11).
+func TestFFTBasedStateCache_SequentialResultsIndependent(t *testing.T) {
+	t.Parallel()
+	fc := &FFTBasedCalculator{}
+	ctx := context.Background()
+	noop := func(float64) {}
+	opts := Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold}
+
+	r1, err := fc.CalculateCore(ctx, noop, 100_000, opts)
+	if err != nil {
+		t.Fatalf("CalculateCore(100k) error: %v", err)
+	}
+	snapshot := new(big.Int).Set(r1)
+
+	// Reuse the same arena on a smaller n; r1 must remain untouched.
+	if _, err = fc.CalculateCore(ctx, noop, 80_000, opts); err != nil {
+		t.Fatalf("CalculateCore(80k) error: %v", err)
+	}
+	if r1.Cmp(snapshot) != 0 {
+		t.Error("FFTBasedCalculator result mutated by a subsequent call reusing the cached arena")
+	}
+
+	r3, err := fc.CalculateCore(ctx, noop, 100_000, opts)
+	if err != nil {
+		t.Fatalf("CalculateCore(100k) #2 error: %v", err)
+	}
+	if r3.Cmp(snapshot) != 0 {
+		t.Error("FFTBasedCalculator same-n results differ across cached calls")
+	}
+}
+
+// TestFFTBased_ParallelConsistency verifies that FFTBasedCalculator produces
+// identical results with parallelism enabled and disabled, and matches
+// FastDoublingCalculator under concurrent execution (PERF-07, ANOM-11).
+func TestFFTBased_ParallelConsistency(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	noop := func(float64) {}
+
+	const n = 100_000
+	fd := &FastDoublingCalculator{}
+	want, err := fd.CalculateCore(ctx, noop, n, Options{ParallelThreshold: DefaultParallelThreshold})
+	if err != nil {
+		t.Fatalf("FastDoubling CalculateCore(%d) error: %v", n, err)
+	}
+
+	fc := &FFTBasedCalculator{}
+	seqRes, err := fc.CalculateCore(ctx, noop, n, Options{ParallelThreshold: -1})
+	if err != nil {
+		t.Fatalf("FFTBased sequential CalculateCore(%d) error: %v", n, err)
+	}
+	if seqRes.Cmp(want) != 0 {
+		t.Fatal("FFTBased sequential result disagrees with FastDoubling")
+	}
+
+	parRes, err := fc.CalculateCore(ctx, noop, n, Options{ParallelThreshold: DefaultParallelThreshold})
+	if err != nil {
+		t.Fatalf("FFTBased parallel CalculateCore(%d) error: %v", n, err)
+	}
+	if parRes.Cmp(want) != 0 {
+		t.Fatal("FFTBased parallel result disagrees with FastDoubling")
+	}
+
+	// Concurrent calls on a single FFTBasedCalculator exercise the stateCache
+	// Swap/CompareAndSwap fallback to statePool alongside parallel FFT steps.
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, calcErr := fc.CalculateCore(ctx, noop, n, Options{ParallelThreshold: DefaultParallelThreshold})
+			if calcErr != nil {
+				errs <- calcErr
+				return
+			}
+			if got.Cmp(want) != 0 {
+				errs <- &mismatchErr{N: n}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatal(e)
+	}
 }

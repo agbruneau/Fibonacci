@@ -2,6 +2,7 @@ package fibonacci
 
 import (
 	"context"
+	"math"
 	"math/big"
 	"testing"
 )
@@ -166,5 +167,63 @@ func TestSmartSquare_InPlace_BufferReuse(t *testing.T) {
 	}
 	if result.Cmp(expected) != 0 {
 		t.Errorf("smartSquare = %s, want %s", result.String(), expected.String())
+	}
+}
+
+// TestAvgOperandBits checks ceil((bx+by)/2) parity combinations and verifies
+// no signed-int overflow occurs near math.MaxInt (including GOARCH=386)
+// (PERF-07, ANOM-05).
+func TestAvgOperandBits(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		bx, by, want int
+	}{
+		{0, 0, 0},
+		{0, 1, 1},
+		{1, 0, 1},
+		{10, 10, 10},
+		{11, 10, 11},
+		{10, 11, 11},
+		{11, 11, 11},
+		{math.MaxInt, math.MaxInt, math.MaxInt},
+		{math.MaxInt - 1, math.MaxInt, math.MaxInt},
+	}
+	for _, tc := range cases {
+		if got := avgOperandBits(tc.bx, tc.by); got != tc.want {
+			t.Errorf("avgOperandBits(%d, %d) = %d, want %d", tc.bx, tc.by, got, tc.want)
+		}
+	}
+}
+
+// TestExecuteDoublingStepFFT_ZeroProductRetainsArena verifies that when FK == 0
+// (the initial doubling step of FFTBasedCalculator), zero products T3 = FK*FK1
+// and T2 = FK^2 preserve their arena-backed slice capacities instead of being
+// detached by (*Poly).IntTo returning nil (PERF-07, ANOM-03).
+func TestExecuteDoublingStepFFT_ZeroProductRetainsArena(t *testing.T) {
+	t.Parallel()
+
+	s := &CalculationState{
+		FK:  new(big.Int),
+		FK1: new(big.Int),
+		T1:  new(big.Int),
+		T2:  new(big.Int),
+		T3:  new(big.Int),
+	}
+	prepareStateForN(s, 100_000)
+	defer finalizeStateReleaseTo(s, func(*CalculationState) {})
+
+	wordsNeeded, _ := acquireSizingForN(100_000)
+	wantCap := 2 * wordsNeeded
+
+	if err := executeDoublingStepFFT(context.Background(), s, Options{}, false); err != nil {
+		t.Fatalf("executeDoublingStepFFT(FK=0, FK1=1) error: %v", err)
+	}
+	if s.T3.Sign() != 0 || s.T2.Sign() != 0 || s.T1.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("unexpected step-0 products: T3=%v T1=%v T2=%v, want 0, 1, 0", s.T3, s.T1, s.T2)
+	}
+	for name, slot := range map[string]*big.Int{"T1": s.T1, "T2": s.T2, "T3": s.T3} {
+		if gotCap := cap(slot.Bits()); gotCap != wantCap {
+			t.Errorf("slot %s cap = %d after zero-product FFT step, want %d (arena backing detached)", name, gotCap, wantCap)
+		}
 	}
 }

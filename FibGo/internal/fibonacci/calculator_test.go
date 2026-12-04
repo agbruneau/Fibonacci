@@ -3,12 +3,20 @@ package fibonacci
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"math/big"
+	"os"
+	"os/exec"
+	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/agbruneau/FibGo/internal/apperrors"
 	"github.com/agbruneau/FibGo/internal/fibonacci/memory"
+	"github.com/agbruneau/FibGo/internal/progress"
 )
 
 func TestFibCalculator_Name(t *testing.T) {
@@ -194,4 +202,165 @@ func TestCalculateWithObservers_MemoryLimitAllowed(t *testing.T) {
 			t.Fatalf("expected positive result, got %v", got)
 		}
 	})
+}
+
+// zeroAllocStubCore is a minimal CoreCalculator returning a preallocated
+// constant so allocation tests can isolate FibCalculator wrapper overhead
+// (PERF-07, ANOM-12).
+type zeroAllocStubCore struct {
+	res *big.Int
+}
+
+func (s *zeroAllocStubCore) CalculateCore(_ context.Context, _ progress.ProgressCallback, _ uint64, _ Options) (*big.Int, error) {
+	return s.res, nil
+}
+
+func (s *zeroAllocStubCore) Name() string { return "stub" }
+
+// TestFibCalculator_NilProgressChanSkipsSubjectAlloc verifies that passing a
+// nil progressChan to FibCalculator.Calculate bypasses ProgressSubject
+// allocation completely (matching CalculateWithObservers(..., nil, ...)) while
+// non-nil channels continue delivering progress updates (PERF-07, ANOM-12).
+//
+// Deliberately non-parallel because testing.AllocsPerRun reads process-wide
+// MemStats.Mallocs.
+func TestFibCalculator_NilProgressChanSkipsSubjectAlloc(t *testing.T) {
+	calc := &FibCalculator{core: &zeroAllocStubCore{res: big.NewInt(1)}}
+	ctx := context.Background()
+	opts := Options{GCMode: "disabled"}
+
+	// Warm once so one-time globals (such as the global transform cache) are
+	// already initialized before counting per-call allocations.
+	if _, err := calc.Calculate(ctx, nil, 0, 100, opts); err != nil {
+		t.Fatalf("warmup Calculate error: %v", err)
+	}
+
+	allocsNilChan := testing.AllocsPerRun(50, func() {
+		_, _ = calc.Calculate(ctx, nil, 0, 100, opts)
+	})
+	allocsNilSubject := testing.AllocsPerRun(50, func() {
+		_, _ = calc.CalculateWithObservers(ctx, nil, 0, 100, opts)
+	})
+	if allocsNilChan != allocsNilSubject {
+		t.Errorf("Calculate(nil progressChan) allocated %.1f objects/run, want %.1f (same as CalculateWithObservers(nil); ProgressSubject should not be allocated)",
+			allocsNilChan, allocsNilSubject)
+	}
+
+	ch := make(chan progress.ProgressUpdate, 4)
+	allocsWithChan := testing.AllocsPerRun(50, func() {
+		_, _ = calc.Calculate(ctx, ch, 0, 100, opts)
+		for len(ch) > 0 {
+			<-ch
+		}
+	})
+	if allocsWithChan <= allocsNilChan {
+		t.Errorf("expected non-nil progressChan to allocate more than nil path: withChan=%.1f nilChan=%.1f",
+			allocsWithChan, allocsNilChan)
+	}
+
+	// Verify non-nil channel still receives the final 1.0 update.
+	if _, err := calc.Calculate(ctx, ch, 0, 100, opts); err != nil {
+		t.Fatalf("Calculate with channel error: %v", err)
+	}
+	select {
+	case u := <-ch:
+		if u.Value != 1.0 {
+			t.Errorf("progress update = %v, want 1.0", u.Value)
+		}
+	default:
+		t.Error("expected a progress update on non-nil progressChan")
+	}
+}
+
+func raceDetectorEnabled() bool {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return false
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "-race" && s.Value == "true" {
+			return true
+		}
+	}
+	return false
+}
+
+// measureColdAllocInSubprocess spawns a fresh test binary process so bigfft's
+// package-level pools and statePool start genuinely cold regardless of
+// -shuffle=on test ordering (PERF-07, ANOM-05).
+func measureColdAllocInSubprocess(t *testing.T, helperTest, envKey, mode string) uint64 {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^"+helperTest+"$")
+	cmd.Env = append(os.Environ(), envKey+"="+mode)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cold alloc subprocess (%s) failed: %v\noutput:\n%s", mode, err, string(out))
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if after, ok := strings.CutPrefix(strings.TrimSpace(line), "COLD_ALLOC_BYTES="); ok {
+			n, parseErr := strconv.ParseUint(after, 10, 64)
+			if parseErr != nil {
+				t.Fatalf("parse COLD_ALLOC_BYTES=%q: %v", after, parseErr)
+			}
+			return n
+		}
+	}
+	t.Fatalf("COLD_ALLOC_BYTES line not found in subprocess output:\n%s", string(out))
+	return 0
+}
+
+// TestColdAllocHelper is the subprocess entrypoint used by
+// TestColdAlloc_FastDoubling100K to measure truly cold first-call allocations.
+func TestColdAllocHelper(t *testing.T) {
+	mode := os.Getenv("FIBGO_COLD_ALLOC_HELPER")
+	if mode == "" {
+		return
+	}
+	if mode != "fast100k" {
+		t.Fatalf("unknown mode %q", mode)
+	}
+
+	// Pin GOMAXPROCS=1 so math/big's per-P Karatsuba scratch pool allocates a
+	// single deterministic stack (~27 KiB) rather than 1..3 stacks depending on
+	// scheduler interleaving across host cores (PERF-07, ANOM-05).
+	runtime.GOMAXPROCS(1)
+
+	calc := MustNewCalculator(&FastDoublingCalculator{})
+	opts := Options{ParallelThreshold: DefaultParallelThreshold}
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	res, err := calc.Calculate(context.Background(), nil, 0, 100_000, opts)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatalf("Calculate(100k) error: %v", err)
+	}
+	if res == nil || res.Sign() <= 0 {
+		t.Fatalf("invalid result: %v", res)
+	}
+	fmt.Printf("COLD_ALLOC_BYTES=%d\n", after.TotalAlloc-before.TotalAlloc)
+}
+
+// TestColdAlloc_FastDoubling100K verifies that a cold FastDoubling calculation
+// below DefaultFFTThreshold does not eagerly warm bigfft's sync.Pools and stays
+// below 150 KiB on normal builds (~127 KiB measured vs ~767 KiB before PERF-07;
+// under -race, runtime instrumentation adds ~22 KiB so the bound relaxes to
+// 220 KiB while still catching any ~650 KiB eager-warming regression)
+// (PERF-07, ANOM-05).
+func TestColdAlloc_FastDoubling100K(t *testing.T) {
+	t.Parallel()
+	got := measureColdAllocInSubprocess(t, "TestColdAllocHelper", "FIBGO_COLD_ALLOC_HELPER", "fast100k")
+	limit := uint64(150 << 10)
+	if raceDetectorEnabled() {
+		limit = 220 << 10
+	}
+	if got >= limit {
+		t.Errorf("cold FastDoubling/100K allocated %d bytes (%.1f KiB), want < %d bytes (%.1f KiB); eager bigfft pool warming may have regressed",
+			got, float64(got)/1024, limit, float64(limit)/1024)
+	}
 }

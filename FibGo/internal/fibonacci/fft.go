@@ -11,6 +11,35 @@ import (
 // FFTSafetyMarginWords is the safety margin added to FFT word count to avoid overflow.
 const FFTSafetyMarginWords = 2
 
+// avgOperandBits returns ceil((bx + by) / 2) without signed integer overflow.
+// bigfft.MulTo selects FFT parameters from len(x) + len(y), whereas
+// bigfft.EstimateMemoryNeeds doubles a single operand size; averaging bx and by
+// maps the product size accurately onto EstimateMemoryNeeds (PERF-07, ANOM-05).
+func avgOperandBits(bx, by int) int {
+	return bx/2 + by/2 + ((bx&1 + by&1 + 1) / 2)
+}
+
+// warmFFTPoolsForOperandBits lazily pre-warms bigfft's sync.Pools for an FFT
+// operation whose operand has approximately operandBits bits, or whose target
+// Fibonacci calculation requires peak operands of index targetOperandN.
+//
+// Passing the operand-sized index (F(n/2+1) for a doubling calculation of F(n))
+// aligns with bigfft.EstimateMemoryNeeds, which computes GetFFTParams(2*wordLen+2)
+// for two operand-sized inputs — warming the exact runtime pool buckets once
+// without under-warming or overshooting into the next FFT tier (PERF-07, ANOM-05).
+func warmFFTPoolsForOperandBits(operandBits int, targetOperandN uint64) {
+	warmN := targetOperandN
+	if operandBits > 0 {
+		estN := uint64(float64(operandBits)/FibonacciGrowthFactor) + 1
+		if estN > warmN {
+			warmN = estN
+		}
+	}
+	if warmN > 0 {
+		bigfft.EnsurePoolsWarmed(warmN)
+	}
+}
+
 // mulFFT performs the multiplication of two *big.Int instances, x and y.
 // It uses an algorithm based on the Fast Fourier Transform (FFT), and returns
 // the result as a new *big.Int. This method is particularly efficient for
@@ -27,6 +56,9 @@ const FFTSafetyMarginWords = 2
 //   - *big.Int: The product of x and y.
 //   - error: An error if the calculation failed.
 func mulFFT(x, y *big.Int) (*big.Int, error) {
+	if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
+		warmFFTPoolsForOperandBits(avgOperandBits(x.BitLen(), y.BitLen()), 0)
+	}
 	return bigfft.Mul(x, y)
 }
 
@@ -43,6 +75,9 @@ func mulFFT(x, y *big.Int) (*big.Int, error) {
 //   - *big.Int: The result of x * x.
 //   - error: An error if the calculation failed.
 func sqrFFT(x *big.Int) (*big.Int, error) {
+	if len(x.Bits()) > bigfft.FFTThresholdWords() {
+		warmFFTPoolsForOperandBits(x.BitLen(), 0)
+	}
 	return bigfft.Sqr(x)
 }
 
@@ -60,6 +95,12 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 	// max(bx,by) criterion would be a performance tweak (A1-07), to evaluate
 	// separately under the perf gate, not a correctness fix.
 	if fftThreshold > 0 && bx > fftThreshold && by > fftThreshold {
+		// Warm bigfft pools lazily only once operands actually cross bigfft's
+		// internal word threshold so non-FFT paths (small N, GMP) pay zero
+		// pre-warming overhead (PERF-07, ANOM-05).
+		if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
+			warmFFTPoolsForOperandBits(avgOperandBits(bx, by), 0)
+		}
 		return bigfft.MulTo(z, x, y)
 	}
 
@@ -78,6 +119,12 @@ func smartSquare(z, x *big.Int, fftThreshold int) (*big.Int, error) {
 
 	// Tier 1: FFT Squaring for very large operands
 	if fftThreshold > 0 && bx > fftThreshold {
+		// Warm bigfft pools lazily only once the operand actually crosses
+		// bigfft's internal word threshold so non-FFT paths incur zero
+		// pre-warming overhead (PERF-07, ANOM-05).
+		if len(x.Bits()) > bigfft.FFTThresholdWords() {
+			warmFFTPoolsForOperandBits(bx, 0)
+		}
 		return bigfft.SqrTo(z, x)
 	}
 
@@ -112,6 +159,18 @@ func executeDoublingStepFFT(ctx context.Context, s *CalculationState, opts Optio
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled before FFT transforms: %w", err)
 	}
+
+	// Lazily warm bigfft pools only when a calculation actually enters the FFT
+	// doubling path so non-FFT calculations (small N, GMP) pay zero pool
+	// pre-allocation. When s.targetN is known from prepareStateForN, target the
+	// final step's operand index (n/2 + 1) so pools are warmed once for the
+	// actual peak FFT tier rather than step-by-step or one tier too high
+	// (PERF-07, ANOM-05).
+	var targetOperandN uint64
+	if s.targetN > 0 {
+		targetOperandN = s.targetN/2 + 1
+	}
+	warmFFTPoolsForOperandBits(s.FK1.BitLen(), targetOperandN)
 
 	// Transform operands once
 	// Use ValueSize to get the correct coefficient length n in words
@@ -163,15 +222,10 @@ func executeDoublingStepFFT(ctx context.Context, s *CalculationState, opts Optio
 	return executeFFTTransforms(ctx, &fkPoly, &fk1Poly, s, m, inParallel)
 }
 
-// fftInvTransformInto performs `mul()` to obtain a PolValues product, runs
-// the inverse transform, and writes the resulting big.Int into *dst, reusing
-// dst's existing storage. It is the per-operation body shared by the three
-// FFT pointwise multiplications of a doubling step.
-func fftInvTransformInto(dst **big.Int, m int, mul func() (bigfft.PolValues, error)) error {
-	v, err := mul()
-	if err != nil {
-		return err
-	}
+// fftInvTransformPolValues runs the inverse transform on v (releasing v and
+// the intermediate Poly) and writes the resulting big.Int into *dst, reusing
+// dst's existing arena-backed storage.
+func fftInvTransformPolValues(dst **big.Int, m int, v bigfft.PolValues) error {
 	defer v.Release()
 	p, err := v.InvTransform()
 	if err != nil {
@@ -179,7 +233,16 @@ func fftInvTransformInto(dst **big.Int, m int, mul func() (bigfft.PolValues, err
 	}
 	defer p.Release()
 	p.M = m
+	// Preserve *dst's arena-backed capacity when the product evaluates to zero:
+	// (*Poly).IntTo trims an all-zero result to nil, and SetBits(nil) would
+	// permanently detach the slot from CalculationArena (notably on step 0 of
+	// FFTBasedCalculator where FK == 0), forcing heap reallocations in
+	// (*Poly).IntTo on every subsequent doubling step (PERF-07, ANOM-03).
+	prev := (*dst).Bits()
 	*dst = p.IntToBigInt(*dst)
+	if (*dst).Sign() == 0 && cap(prev) > 0 {
+		(*dst).SetBits(prev[:0])
+	}
 	return nil
 }
 
@@ -191,7 +254,8 @@ func fftInvTransformInto(dst **big.Int, m int, mul func() (bigfft.PolValues, err
 //
 // When inParallel is true the three operations run concurrently via
 // executeParallel3 (semaphore-bounded, see common.go). Otherwise they run
-// sequentially with explicit context cancellation checks between operations.
+// sequentially without allocating wrapper closures, with explicit context
+// cancellation checks between operations.
 //
 // Optimization: no clones needed. PolValues.Mul() and PolValues.Sqr() are
 // read-only on their receivers — they read p.Values[i] as operands to
@@ -200,31 +264,54 @@ func fftInvTransformInto(dst **big.Int, m int, mul func() (bigfft.PolValues, err
 // is safe, eliminating two Clone() calls that would each allocate and copy
 // K*(n+1) words (e.g., ~hundreds of KB for F(10M)).
 func executeFFTTransforms(ctx context.Context, fkPoly, fk1Poly *bigfft.PolValues, s *CalculationState, m int, inParallel bool) error {
-	op1 := func() error {
-		return fftInvTransformInto(&s.T3, m, func() (bigfft.PolValues, error) { return fkPoly.Mul(fk1Poly) })
-	}
-	op2 := func() error {
-		return fftInvTransformInto(&s.T1, m, fk1Poly.Sqr)
-	}
-	op3 := func() error {
-		return fftInvTransformInto(&s.T2, m, fkPoly.Sqr)
-	}
-
 	if inParallel {
+		op1 := func() error {
+			v, err := fkPoly.Mul(fk1Poly)
+			if err != nil {
+				return err
+			}
+			return fftInvTransformPolValues(&s.T3, m, v)
+		}
+		op2 := func() error {
+			v, err := fk1Poly.Sqr()
+			if err != nil {
+				return err
+			}
+			return fftInvTransformPolValues(&s.T1, m, v)
+		}
+		op3 := func() error {
+			v, err := fkPoly.Sqr()
+			if err != nil {
+				return err
+			}
+			return fftInvTransformPolValues(&s.T2, m, v)
+		}
 		return executeParallel3(ctx, op1, op2, op3)
 	}
 
-	if err := op1(); err != nil {
+	v, err := fkPoly.Mul(fk1Poly)
+	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("canceled after FFT multiply: %w", err)
+	if invErr := fftInvTransformPolValues(&s.T3, m, v); invErr != nil {
+		return invErr
 	}
-	if err := op2(); err != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled after FFT multiply: %w", ctxErr)
+	}
+	v, err = fk1Poly.Sqr()
+	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("canceled after FFT square FK1: %w", err)
+	if invErr := fftInvTransformPolValues(&s.T1, m, v); invErr != nil {
+		return invErr
 	}
-	return op3()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled after FFT square FK1: %w", ctxErr)
+	}
+	v, err = fkPoly.Sqr()
+	if err != nil {
+		return err
+	}
+	return fftInvTransformPolValues(&s.T2, m, v)
 }

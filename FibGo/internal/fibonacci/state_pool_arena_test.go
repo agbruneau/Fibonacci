@@ -2,9 +2,14 @@ package fibonacci
 
 import (
 	"context"
+	"fmt"
 	"math/big"
+	"math/bits"
 	"sync"
 	"testing"
+	"unsafe"
+
+	"github.com/agbruneau/FibGo/internal/bigfft"
 )
 
 // noopReporter is a non-nil ProgressCallback used by tests that drive
@@ -233,5 +238,130 @@ func TestReleaseState_OverLimit_AliasesCleared(t *testing.T) {
 		// concurrently mutated by AcquireStateForN in parallel tests.
 		finalizeStateReleaseTo(s, func(*CalculationState) {})
 		assertCleared(t, s, captured)
+	})
+}
+
+// TestArenaSlotsBalanced2x_NoIntToOverflow verifies that prepareStateForN
+// distributes the entire 10*wordsNeeded CalculationArena (ADR-0009 R4) evenly
+// across all 5 slots at 2*wordsNeeded words per slot, and that neither
+// FastDoubling nor FFTBased overflows a slot into heap reallocations inside
+// (*Poly).IntTo across an entire FFT-regime calculation (PERF-07, ANOM-03).
+func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SlotDistributionAndIntToMargin", func(t *testing.T) {
+		t.Parallel()
+		for _, n := range []uint64{100_000, 1_500_000, 10_000_000} {
+			wordsNeeded, totalWords := acquireSizingForN(n)
+			wantSlotCap := 2 * wordsNeeded
+
+			s := &CalculationState{
+				FK: new(big.Int), FK1: new(big.Int),
+				T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
+			}
+			prepareStateForN(s, n)
+
+			if got := s.arena.CapacityWords(); got != totalWords {
+				t.Errorf("n=%d: arena.CapacityWords() = %d, want %d (10*wordsNeeded, ADR-0009 R4)", n, got, totalWords)
+			}
+			if got := s.arena.UsedWords(); got != totalWords {
+				t.Errorf("n=%d: arena.UsedWords() = %d, want %d (full arena utilization)", n, got, totalWords)
+			}
+			for name, slot := range map[string]*big.Int{"FK": s.FK, "FK1": s.FK1, "T1": s.T1, "T2": s.T2, "T3": s.T3} {
+				if gotCap := cap(slot.Bits()); gotCap != wantSlotCap {
+					t.Errorf("n=%d: slot %s cap = %d, want %d (2*wordsNeeded)", n, name, gotCap, wantSlotCap)
+				}
+			}
+
+			// On 64-bit targets, verify 2*wordsNeeded strictly covers the final
+			// FFT step's (*Poly).IntTo length = (1<<k)*m + 1 + (nWords+1).
+			if bits.UintSize == 64 {
+				fk1Words := wordsNeeded/2 + 1
+				k, m := bigfft.GetFFTParams(2*fk1Words + FFTSafetyMarginWords)
+				nWords := bigfft.ValueSize(k, m, 2)
+				intToLen := (1<<k)*m + 1 + (nWords + 1)
+				if wantSlotCap < intToLen {
+					t.Errorf("n=%d: slot cap %d < final (*Poly).IntTo length %d", n, wantSlotCap, intToLen)
+				}
+			}
+
+			finalizeStateReleaseTo(s, func(*CalculationState) {})
+		}
+	})
+
+	t.Run("EndToEndZeroHeapRealloc", func(t *testing.T) {
+		if bits.UintSize != 64 {
+			t.Skip("64-bit arena word-count invariant")
+		}
+		t.Parallel()
+
+		sizes := []uint64{1_500_000}
+		if !testing.Short() {
+			sizes = append(sizes, 10_000_000)
+		}
+
+		strategies := []struct {
+			name     string
+			strategy DoublingStepExecutor
+		}{
+			{"FastDoubling", &AdaptiveStrategy{}},
+			{"FFTBased", &FFTOnlyStrategy{}},
+		}
+
+		opts := normalizeOptions(Options{
+			ParallelThreshold: DefaultParallelThreshold,
+			FFTThreshold:      DefaultFFTThreshold,
+		})
+
+		for _, n := range sizes {
+			for _, st := range strategies {
+				t.Run(fmt.Sprintf("%s/%d", st.name, n), func(t *testing.T) {
+					t.Parallel()
+					wordsNeeded, _ := acquireSizingForN(n)
+					wantSlotCap := 2 * wordsNeeded
+
+					s := &CalculationState{
+						FK: new(big.Int), FK1: new(big.Int),
+						T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
+					}
+					prepareStateForN(s, n)
+					defer finalizeStateReleaseTo(s, func(*CalculationState) {})
+
+					// Capture the 5 arena-backed slice base pointers before running
+					// the doubling loop; pointer rotations permute slots, so the
+					// set of 5 backing pointers must stay invariant if zero slots
+					// reallocated onto the heap.
+					initialPtrs := map[*big.Word]bool{
+						unsafe.SliceData(s.FK.Bits()):  true,
+						unsafe.SliceData(s.FK1.Bits()): true,
+						unsafe.SliceData(s.T1.Bits()):  true,
+						unsafe.SliceData(s.T2.Bits()):  true,
+						unsafe.SliceData(s.T3.Bits()):  true,
+					}
+					if len(initialPtrs) != 5 {
+						t.Fatalf("expected 5 distinct arena slot backings, got %d", len(initialPtrs))
+					}
+
+					fw := NewDoublingFramework(st.strategy)
+					raw, err := fw.ExecuteDoublingLoop(context.Background(), noopReporter, n, opts, s, true)
+					if err != nil {
+						t.Fatalf("ExecuteDoublingLoop(%s, %d) error: %v", st.name, n, err)
+					}
+					if raw == nil || raw.Sign() <= 0 {
+						t.Fatalf("invalid result: %v", raw)
+					}
+
+					for name, slot := range map[string]*big.Int{"FK": s.FK, "FK1": s.FK1, "T1": s.T1, "T2": s.T2, "T3": s.T3} {
+						b := slot.Bits()
+						if cap(b) != wantSlotCap {
+							t.Errorf("slot %s cap = %d after loop, want %d (heap reallocation occurred)", name, cap(b), wantSlotCap)
+						}
+						if !initialPtrs[unsafe.SliceData(b)] {
+							t.Errorf("slot %s backing pointer left CalculationArena (heap reallocation in (*Poly).IntTo or arithmetic op)", name)
+						}
+					}
+				})
+			}
+		}
 	})
 }
