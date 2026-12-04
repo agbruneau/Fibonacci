@@ -96,10 +96,24 @@ type matrixState struct {
 }
 
 // Reset resets the state for a new use.
-// It sets the result matrix to identity and the base power matrix to Q.
+// It sets the result matrix to identity, the base power matrix to Q, and
+// zeroes tempMatrix and all Strassen/squaring temporaries via SetInt64(0),
+// clearing stale signs and values while preserving their backing slice
+// capacities for pool reuse.
 func (s *matrixState) Reset() {
 	s.res.SetIdentity()
 	s.p.SetBaseQ()
+	s.tempMatrix.a.SetInt64(0)
+	s.tempMatrix.b.SetInt64(0)
+	s.tempMatrix.c.SetInt64(0)
+	s.tempMatrix.d.SetInt64(0)
+	for _, z := range [...]*big.Int{
+		s.p1, s.p2, s.p3, s.p4, s.p5, s.p6, s.p7,
+		s.s1, s.s2, s.s3, s.s4, s.s5, s.s6, s.s7, s.s8,
+		s.t1, s.t2, s.t3, s.t4, s.t5,
+	} {
+		z.SetInt64(0)
+	}
 }
 
 // matrixStatePool is a `sync.Pool` for `matrixState` objects. Object pools are a
