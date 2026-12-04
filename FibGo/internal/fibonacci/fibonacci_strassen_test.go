@@ -120,3 +120,137 @@ func TestStrassenOptionsPrecedence(t *testing.T) {
 		t.Error("Results mismatch")
 	}
 }
+
+func naiveMatrixMul(m1, m2 *matrix) *matrix {
+	return &matrix{
+		a: new(big.Int).Add(new(big.Int).Mul(m1.a, m2.a), new(big.Int).Mul(m1.b, m2.c)),
+		b: new(big.Int).Add(new(big.Int).Mul(m1.a, m2.b), new(big.Int).Mul(m1.b, m2.d)),
+		c: new(big.Int).Add(new(big.Int).Mul(m1.c, m2.a), new(big.Int).Mul(m1.d, m2.c)),
+		d: new(big.Int).Add(new(big.Int).Mul(m1.c, m2.b), new(big.Int).Mul(m1.d, m2.d)),
+	}
+}
+
+func assertMatrixEqual(t *testing.T, label string, got, want *matrix) {
+	t.Helper()
+	if got.a.Cmp(want.a) != 0 || got.b.Cmp(want.b) != 0 || got.c.Cmp(want.c) != 0 || got.d.Cmp(want.d) != 0 {
+		t.Errorf("%s mismatch:\n  got  = [[%s, %s], [%s, %s]]\n  want = [[%s, %s], [%s, %s]]",
+			label, got.a, got.b, got.c, got.d, want.a, want.b, want.c, want.d)
+	}
+}
+
+// TestMultiplyMatrixStrassen_ArbitraryAndFibonacci validates Strassen (and
+// classic 2x2) on both Fibonacci Q-powers (where S2 == 0 skips P1) and
+// arbitrary signed matrices (where S2 != 0 executes all 7 products), across
+// math/big and local intra-op FFT sharing paths (PERF-10, ANOM-08).
+func TestMultiplyMatrixStrassen_ArbitraryAndFibonacci(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Fibonacci Q^50 * Q^75 = Q^125 -> verifies S2 == 0 skips P1 cleanly.
+	q50 := &matrix{a: independentFib(51), b: independentFib(50), c: independentFib(50), d: independentFib(49)}
+	q75 := &matrix{a: independentFib(76), b: independentFib(75), c: independentFib(75), d: independentFib(74)}
+	wantFib := naiveMatrixMul(q50, q75)
+
+	for _, par := range []bool{false, true} {
+		state := acquireMatrixState()
+		// Seed p1 with a non-zero sentinel to confirm skipP1 zeroes it.
+		state.p1.SetInt64(9999)
+		dest := newMatrix()
+		if err := multiplyMatrixStrassen(ctx, dest, q50, q75, state, par, DefaultFFTThreshold); err != nil {
+			releaseMatrixState(state)
+			t.Fatalf("Strassen(Q^50*Q^75, par=%v) error: %v", par, err)
+		}
+		if state.p1.Sign() != 0 {
+			t.Errorf("Strassen(Q^50*Q^75, par=%v): expected state.p1 == 0 on S2==0 skip, got %s", par, state.p1)
+		}
+		releaseMatrixState(state)
+		assertMatrixEqual(t, "Strassen(Fibonacci)", dest, wantFib)
+	}
+
+	// 2. Arbitrary signed matrices where S2 = c + d - a != 0 and S6 != 0
+	// (requires full 7-product Strassen including P1).
+	arb1 := &matrix{a: big.NewInt(17), b: big.NewInt(-23), c: big.NewInt(31), d: big.NewInt(-41)}
+	arb2 := &matrix{a: big.NewInt(-13), b: big.NewInt(29), c: big.NewInt(-37), d: big.NewInt(53)}
+	wantArb := naiveMatrixMul(arb1, arb2)
+
+	for _, par := range []bool{false, true} {
+		state := acquireMatrixState()
+		dest := newMatrix()
+		if err := multiplyMatrixStrassen(ctx, dest, arb1, arb2, state, par, DefaultFFTThreshold); err != nil {
+			releaseMatrixState(state)
+			t.Fatalf("Strassen(arbitrary, par=%v) error: %v", par, err)
+		}
+		if state.p1.Sign() == 0 {
+			t.Errorf("Strassen(arbitrary, par=%v): expected non-zero P1 when S2!=0 and S6!=0", par)
+		}
+		releaseMatrixState(state)
+		assertMatrixEqual(t, "Strassen(arbitrary)", dest, wantArb)
+	}
+
+	// 3. Large FFT-regime matrices (> 120K bits, above bigfft.FFTThresholdWords):
+	// exercise local intra-op FFT sharing in BOTH multiplyMatrixStrassen
+	// (Fibonacci S2==0 AND arbitrary signed S2!=0) and multiplyMatrix2x2.
+	f180k := independentFastDoubling(180_000) // ~125K bits > 115.2K word threshold
+	f180k1 := independentFastDoubling(180_001)
+	f180km1 := new(big.Int).Sub(f180k1, f180k)
+	fibLarge := &matrix{a: f180k1, b: f180k, c: f180k, d: f180km1}
+
+	// Arbitrary signed matrix with S2 != 0 in the FFT regime (also exercises
+	// negative operands and sign restoration inside executeMatrixFFTProducts).
+	arbLarge1 := &matrix{
+		a: new(big.Int).Add(f180k1, big.NewInt(7)),
+		b: new(big.Int).Neg(f180k),
+		c: new(big.Int).Add(f180k, big.NewInt(13)),
+		d: new(big.Int).Neg(f180km1),
+	}
+	arbLarge2 := &matrix{
+		a: new(big.Int).Add(f180k, big.NewInt(19)),
+		b: new(big.Int).Add(f180k1, big.NewInt(23)),
+		c: new(big.Int).Neg(f180km1),
+		d: new(big.Int).Add(f180k1, big.NewInt(29)),
+	}
+
+	cases := []struct {
+		name   string
+		m1, m2 *matrix
+	}{
+		{"FFT_Fibonacci_S2Zero", fibLarge, fibLarge},
+		{"FFT_ArbitrarySigned_S2NonZero", arbLarge1, arbLarge2},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Reference computed via math/big (fftThreshold = 1<<30).
+			refState := acquireMatrixState()
+			want := newMatrix()
+			if err := multiplyMatrix2x2(ctx, want, tc.m1, tc.m2, refState, false, 1<<30); err != nil {
+				releaseMatrixState(refState)
+				t.Fatalf("reference multiplyMatrix2x2 error: %v", err)
+			}
+			releaseMatrixState(refState)
+
+			for _, par := range []bool{false, true} {
+				// Strassen with local FFT sharing (fftThreshold = 64).
+				st := acquireMatrixState()
+				gotStrassen := newMatrix()
+				if err := multiplyMatrixStrassen(ctx, gotStrassen, tc.m1, tc.m2, st, par, 64); err != nil {
+					releaseMatrixState(st)
+					t.Fatalf("Strassen FFT (par=%v) error: %v", par, err)
+				}
+				releaseMatrixState(st)
+				assertMatrixEqual(t, tc.name+"/StrassenFFT", gotStrassen, want)
+
+				// Classic 2x2 with local FFT sharing (fftThreshold = 64).
+				st2 := acquireMatrixState()
+				got2x2 := newMatrix()
+				if err := multiplyMatrix2x2(ctx, got2x2, tc.m1, tc.m2, st2, par, 64); err != nil {
+					releaseMatrixState(st2)
+					t.Fatalf("2x2 FFT (par=%v) error: %v", par, err)
+				}
+				releaseMatrixState(st2)
+				assertMatrixEqual(t, tc.name+"/2x2FFT", got2x2, want)
+			}
+		})
+	}
+}

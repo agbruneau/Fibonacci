@@ -99,6 +99,29 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 	return result, nil
 }
 
+// shouldParallelizeMatrix determines whether a matrix operation whose operands
+// have maximum bit lengths (minOpBits, maxOpBits) should dispatch
+// sub-operations concurrently.
+//
+// For squaring, pass (matBits, matBits). For multiplication m1*m2, pass
+// (min(b1, b2), max(b1, b2)): multiplication enters bigfft only when BOTH
+// matrices exceed opts.FFTThreshold (matching smartMultiply and
+// shouldUseMatrixFFT), so asymmetric products (e.g. bit 20 of F(10M), where
+// res is ~387K bits and p is ~728K bits) still execute via single-threaded
+// math/big and benefit from parallel Strassen tasks. Once both operands enter
+// bigfft, apply the same ParallelFFTThreshold (5M-bit) anti-contention guard
+// as FastDoubling (PERF-10, ANOM-08).
+func shouldParallelizeMatrix(opts Options, minOpBits, maxOpBits int) bool {
+	if opts.FFTThreshold > 0 && minOpBits > opts.FFTThreshold {
+		return maxOpBits > ParallelFFTThreshold
+	}
+	parallelThreshold := opts.ParallelThreshold
+	if parallelThreshold == 0 {
+		parallelThreshold = DefaultParallelThreshold
+	}
+	return maxOpBits > parallelThreshold
+}
+
 // executeMatrixStep executes one binary-exponentiation iteration of Q^(n-1):
 //   - On the first set bit (*resInitialized == false), res is still the
 //     identity matrix I, so I*p = p is assigned in O(1) via pointer swap
@@ -120,7 +143,8 @@ func (f *MatrixFramework) executeMatrixStep(
 		state.res, state.p = state.p, state.res
 		*resInitialized = true
 		if !isLast {
-			inParallel := useParallel && maxBitLenMatrix(state.res) > opts.ParallelThreshold
+			resBits := maxBitLenMatrix(state.res)
+			inParallel := useParallel && shouldParallelizeMatrix(opts, resBits, resBits)
 			if err := f.SquareFunc(ctx, state.p, state.res, state, inParallel, opts.FFTThreshold); err != nil {
 				return fmt.Errorf("matrix squaring failed: %w", err)
 			}
@@ -129,7 +153,9 @@ func (f *MatrixFramework) executeMatrixStep(
 	}
 
 	if bitSet {
-		inParallel := useParallel && maxBitLenMatrix(state.p) > opts.ParallelThreshold
+		resBits := maxBitLenMatrix(state.res)
+		pBits := maxBitLenMatrix(state.p)
+		inParallel := useParallel && shouldParallelizeMatrix(opts, min(resBits, pBits), max(resBits, pBits))
 		if isLast {
 			if err := multiplyFinalMatrixEntry(ctx, state, inParallel, opts.FFTThreshold); err != nil {
 				return fmt.Errorf("final matrix multiplication failed: %w", err)
@@ -143,7 +169,8 @@ func (f *MatrixFramework) executeMatrixStep(
 	}
 
 	if !isLast {
-		inParallel := useParallel && maxBitLenMatrix(state.p) > opts.ParallelThreshold
+		pBits := maxBitLenMatrix(state.p)
+		inParallel := useParallel && shouldParallelizeMatrix(opts, pBits, pBits)
 		if err := f.SquareFunc(ctx, state.tempMatrix, state.p, state, inParallel, opts.FFTThreshold); err != nil {
 			return fmt.Errorf("matrix squaring failed: %w", err)
 		}

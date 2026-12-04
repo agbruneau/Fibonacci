@@ -3,6 +3,8 @@ package fibonacci
 import (
 	"math/big"
 	"sync"
+
+	"github.com/agbruneau/FibGo/internal/bigfft"
 )
 
 // matrix represents a 2x2 matrix of *big.Int values.
@@ -80,6 +82,17 @@ type matrixState struct {
 	s1, s2, s3, s4, s5, s6, s7, s8 *big.Int
 	// General purpose temporaries for symmetric squaring
 	t1, t2, t3, t4, t5 *big.Int
+	// Pre-allocated fixed task buffers eliminating per-step []multiplicationTask
+	// and []squaringTask slice allocations and local pointer escapes in
+	// matrix_ops.go while preserving executeTasks / executeMixedTasks seams per
+	// ADR-0008 R2 (PERF-10, ANOM-08).
+	mulTasks [8]multiplicationTask
+	sqrTasks [3]squaringTask
+	fftProds [8]matrixFFTProduct
+	// fftBump supplies transient forward/inverse FFT buffers for local
+	// intra-operation transform sharing in matrix_ops.go; released whenever an
+	// oversized matrixState is dropped from the pool (PERF-10, ANOM-08).
+	fftBump *bigfft.BumpAllocator
 }
 
 // Reset resets the state for a new use.
@@ -151,9 +164,18 @@ func acquireMatrixState() *matrixState {
 // Parameters:
 //   - s: The matrixState to return to the pool. Safe to call with nil.
 func releaseMatrixState(s *matrixState) {
-	if matrixStateOversized(s) {
+	if s == nil {
 		return
 	}
+	if matrixStateOversized(s) {
+		bigfft.ReleaseBumpAllocator(s.fftBump) // nil-safe
+		s.fftBump = nil
+		return
+	}
+	// Clear task slots so pooled states never pin stale operand pointers.
+	clear(s.mulTasks[:])
+	clear(s.sqrTasks[:])
+	clear(s.fftProds[:])
 	matrixStatePool.Put(s)
 }
 

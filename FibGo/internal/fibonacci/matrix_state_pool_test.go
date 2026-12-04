@@ -3,6 +3,8 @@ package fibonacci
 import (
 	"math/big"
 	"testing"
+
+	"github.com/agbruneau/FibGo/internal/bigfft"
 )
 
 // TestReleaseMatrixState_Oversize guards the anti-pinning branch of
@@ -30,6 +32,7 @@ func TestReleaseMatrixState_Oversize(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := acquireMatrixState()
+			s.fftBump = bigfft.AcquireBumpAllocator(64)
 			z := tc.element(s)
 			z.SetBit(z, MaxPooledBitLen+1, 1)
 			if !checkLimit(z) {
@@ -39,8 +42,11 @@ func TestReleaseMatrixState_Oversize(t *testing.T) {
 			if !matrixStateOversized(s) {
 				t.Fatalf("expected matrixStateOversized=true after inflating %s", tc.name)
 			}
-			// Exercise the early-return (no Put) branch; must not panic.
+			// Exercise the early-return (no Put) branch; must release fftBump and not panic.
 			releaseMatrixState(s)
+			if s.fftBump != nil {
+				t.Errorf("expected fftBump to be released (nil) on oversized matrixState")
+			}
 		})
 	}
 
@@ -51,5 +57,10 @@ func TestReleaseMatrixState_Oversize(t *testing.T) {
 			t.Fatalf("freshly reset state should not be reported oversized")
 		}
 		releaseMatrixState(s)
+	})
+
+	t.Run("nil_safe", func(t *testing.T) {
+		t.Parallel()
+		releaseMatrixState(nil)
 	})
 }
