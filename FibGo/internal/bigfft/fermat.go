@@ -15,8 +15,10 @@ package bigfft
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"math/bits"
+	"sync/atomic"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -46,6 +48,33 @@ import (
 // setup overhead against basicMul's O(n²) inner loop; 30 words is a setting,
 // with no benchmark in the repo pinning it against a nearby value.
 const smallMulThreshold = 30
+
+// fermatRecursiveFFTThresholdOverride, when positive, overrides the recursive
+// FFT activation threshold in fermat.mulTo and fermat.sqrTo. Held in an
+// atomic.Int64 so unit tests can exercise both recursive paths on small
+// residues without mutating outer fftThreshold or racing with readers
+// (REQ-PERF-09, PERF-13).
+var fermatRecursiveFFTThresholdOverride atomic.Int64
+
+// getFermatRecursiveFFTThreshold returns the residue size (in words) above
+// which fermat.Mul and fermat.Sqr switch from math/big Karatsuba + reduceTo
+// to recursive FFT multiplication in O(n log n log log n).
+//
+// By default it tracks max(getFFTThreshold(), defaultFFTThresholdWords) so
+// residues never stay in Karatsuba Θ(n^1.585) once the outer FFT saturates at
+// k = 16 (REQ-PERF-09, PERF-13).
+func getFermatRecursiveFFTThreshold() int {
+	if v := int(fermatRecursiveFFTThresholdOverride.Load()); v > 0 {
+		return v
+	}
+	return max(getFFTThreshold(), defaultFFTThresholdWords)
+}
+
+// setFermatRecursiveFFTThresholdOverride sets (when v > 0) or clears (when
+// v <= 0) the test override for getFermatRecursiveFFTThreshold.
+func setFermatRecursiveFFTThresholdOverride(v int) {
+	fermatRecursiveFFTThresholdOverride.Store(int64(v))
+}
 
 // Arithmetic modulo 2^n+1.
 
@@ -255,11 +284,29 @@ func (z fermat) Mul(x, y fermat) fermat {
 // mulTo computes x*y mod 2^(n*_W)+1 using z as scratch and writes the
 // normalized (n+1)-word residue directly into dst, avoiding a trailing copy
 // in PolValues.mul (PERF-04, ANOM-10). dst may alias z.
+//
+// When n exceeds getFermatRecursiveFFTThreshold() (default >= 1800 words,
+// matching outer k=16 saturation), mulTo switches from math/big Karatsuba +
+// reduceTo to recursive FFT multiplication in O(n log n log log n):
+//   - Direct negacyclic FFT modulo 2^(n*_W)+1 whenever a near-optimal power of
+//     two K' = 2^k' divides n (always satisfied by valueSize-chosen residues
+//     at k=16 saturation, avoiding cyclic doubling and trailing reduction).
+//   - Recursive cyclic FFT + reduceTo fallback for arbitrary n without a
+//     large power-of-two factor (e.g. odd n).
+//
+// Operands with x[n] > 1 or y[n] > 1 fall through to math/big + reduceTo so
+// malformed top words keep triggering the ADR-0002 post-condition panics
+// (REQ-PERF-09, PERF-13).
 func (z fermat) mulTo(dst, x, y fermat) fermat {
 	if len(x) != len(y) {
 		panic("Mul: len(x) != len(y)")
 	}
 	n := len(x) - 1
+	if n > getFermatRecursiveFFTThreshold() && x[n] <= 1 && y[n] <= 1 {
+		if res, ok := fermatRecursiveMulTo(dst, x, y, n); ok {
+			return res
+		}
+	}
 	var raw fermat
 	if n < smallMulThreshold {
 		raw = z[:2*n+2]
@@ -326,8 +373,10 @@ func reduceTo(dst, src fermat, n int, who string) fermat {
 // because:
 //   - For n < smallMulThreshold: basicSqr exploits the symmetry of x*x to
 //     skip roughly half of the partial products.
-//   - For n >= smallMulThreshold: uses the same big.Int pointer for both
-//     operands so that Go's math/big can detect squaring internally.
+//   - For smallMulThreshold <= n <= getFermatRecursiveFFTThreshold(): uses the
+//     same big.Int pointer for both operands so math/big detects squaring.
+//   - For n > getFermatRecursiveFFTThreshold(): uses recursive FFT squaring
+//     with a single forward transform (REQ-PERF-09, PERF-13).
 func (z fermat) Sqr(x fermat) fermat {
 	return z.sqrTo(z, x)
 }
@@ -337,6 +386,11 @@ func (z fermat) Sqr(x fermat) fermat {
 // in PolValues.sqr (PERF-04, ANOM-10). dst may alias z.
 func (z fermat) sqrTo(dst, x fermat) fermat {
 	n := len(x) - 1
+	if n > getFermatRecursiveFFTThreshold() && x[n] <= 1 {
+		if res, ok := fermatRecursiveSqrTo(dst, x, n); ok {
+			return res
+		}
+	}
 	var raw fermat
 	if n < smallMulThreshold {
 		raw = z[:2*n+2]
@@ -350,6 +404,440 @@ func (z fermat) sqrTo(dst, x fermat) fermat {
 		raw = fermat(zi.Mul(&xi, &xi).Bits())
 	}
 	return reduceTo(dst, raw, n, "Sqr")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recursive Schönhage–Strassen FFT in Z/(2^(n*_W)+1)Z (REQ-PERF-09, PERF-13)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// negacyclicTargetK returns the target FFT level k' for a negacyclic transform
+// spanning n words (n*_W bits). Below fftSizeThreshold's ceiling (600 MiB of
+// bits) it matches GetFFTParams(n); above it, k' grows as ~log2(sqrt(n*_W)) so
+// recursive Fermat multiplication scales in O(n log n log log n) without
+// saturating at k = 16 (REQ-PERF-09, PERF-13).
+func negacyclicTargetK(n int) uint {
+	bits64 := int64(n) * int64(_W)
+	for i := range fftSizeThreshold {
+		if fftSizeThreshold[i] > bits64 {
+			return uint(i)
+		}
+	}
+	k := uint((bits.Len64(uint64(bits64)) + 2) / 2)
+	if k < uint(len(fftSizeThreshold)) {
+		k = uint(len(fftSizeThreshold))
+	}
+	return k
+}
+
+// selectNegacyclicFFTParams checks whether an n-word Fermat modulus 2^(n*_W)+1
+// admits an efficient word-aligned negacyclic convolution modulo X^K' + 1
+// (over X = 2^(m'*_W) with K' = 2^k' dividing n).
+//
+// Divisibility and sizing invariants:
+//  1. K' = 2^k' >= 4 must divide n (so m' = n/K' >= 1 is exact in words and
+//     sub-residue size ~2*m' strictly shrinks n).
+//  2. k' must stay within 2 levels of negacyclicTargetK(n) so K' tracks
+//     sqrt(n*_W) instead of degenerating to small fixed K' (which would lose
+//     O(n log n log log n) scaling). Outer valueSize-chosen residues at k=16
+//     saturation always have v2(n) >= 8 (64-bit) / 9 (32-bit), satisfying this
+//     directly; arbitrary n (such as odd n) return ok=false and fall back to
+//     recursive cyclic FFT + reduceTo.
+//  3. Signed negacyclic coefficients satisfy |c_r| < K'*b^(2*m') = 2^(2*m'*_W+k').
+//     Setting subN*_W >= 2*m'*_W + k' + 1 rounded up to a multiple of max(K', _W)
+//     simultaneously guarantees:
+//     - non-negative c_r lie in [0, 2^(subN*_W-1)) and negative c_r wrap into
+//     (2^(subN*_W-1), 2^(subN*_W)] for O(1) top-bit sign decoding;
+//     - K' divides subN*_W, so θ = 2^((subN*_W)>>k') is an exact primitive
+//     (2*K')-th root of unity in Z/(2^(subN*_W)+1)Z and ω = θ^2 satisfies
+//     fourier's 4*subN*_W divisibility precondition;
+//     - subN < n, guaranteeing strict size decrease and termination.
+//
+// (REQ-PERF-09, PERF-13)
+func selectNegacyclicFFTParams(n int) (k uint, m, subN, bumpCap int, ok bool) {
+	if n < 4 || int64(n) > math.MaxInt64/int64(_W) {
+		return 0, 0, 0, 0, false
+	}
+	v2 := uint(bits.TrailingZeros(uint(n)))
+	if v2 < 2 {
+		return 0, 0, 0, 0, false
+	}
+	targetK := negacyclicTargetK(n)
+	k = min(targetK, v2)
+	if targetK-k > 2 || k >= uint(bits.UintSize-2) {
+		return 0, 0, 0, 0, false
+	}
+	m = n >> k
+	if m <= 0 {
+		return 0, 0, 0, 0, false
+	}
+
+	bitsNeeded := int64(2)*int64(m)*int64(_W) + int64(k) + 1
+	alignBits := int64(1) << k
+	if alignBits < int64(_W) {
+		alignBits = int64(_W)
+	}
+	nBits := ((bitsNeeded + alignBits - 1) / alignBits) * alignBits
+	subN64 := nBits / int64(_W)
+	if subN64 <= 0 || subN64 >= int64(n) || nBits > int64(math.MaxInt)/2 {
+		return 0, 0, 0, 0, false
+	}
+
+	K := int64(1) << k
+	coeffTerms := 2*K + 10
+	if (subN64 + 1) > int64(math.MaxInt)/coeffTerms {
+		return 0, 0, 0, 0, false
+	}
+	// Exact BumpAllocator capacity covering mulTo (and strictly covering sqrTo):
+	// 2 normalized copies + 2 forward ntransformWithBump + 8*subN pointwise
+	// scratch + 1 inverse invNTransformWithBump + pos/neg/mag recombination + margin.
+	bumpCap64 := coeffTerms*(subN64+1) + 8*subN64 + 1 + 4*(int64(n)+1) + 64
+	if bumpCap64 <= 0 || bumpCap64 > int64(math.MaxInt) {
+		return 0, 0, 0, 0, false
+	}
+	return k, m, int(subN64), int(bumpCap64), true
+}
+
+// negateFermat computes -x mod (2^(n*_W)+1) into dst for a normalized (n+1)-word
+// residue x. Safe when dst aliases x (REQ-PERF-09, PERF-13).
+func negateFermat(dst, x fermat) fermat {
+	n := len(x) - 1
+	dst = dst[:n+1]
+	if x[n] != 0 {
+		// Normalized x with x[n] == 1 represents 2^(n*_W) ≡ -1, so -x ≡ 1.
+		clear(dst)
+		dst[0] = 1
+		return dst
+	}
+	isZero := true
+	for i := 0; i < n; i++ {
+		if x[i] != 0 {
+			isZero = false
+			break
+		}
+	}
+	if isZero {
+		clear(dst)
+		return dst
+	}
+	// For 1 <= x < 2^(n*_W), (2^(n*_W) + 1) - x = (^x[:n]) + 2.
+	for i := 0; i < n; i++ {
+		dst[i] = ^x[i]
+	}
+	dst[n] = addVW(dst[:n], dst[:n], 2)
+	return dst
+}
+
+// normalizeFermatWithBump returns a normalized view of x without mutating x.
+// When x[n] == 0 (the common case), x is already normalized and returned
+// directly with zero copies (REQ-PERF-09, PERF-13).
+func normalizeFermatWithBump(x fermat, ba *BumpAllocator) fermat {
+	if x[len(x)-1] == 0 {
+		return x
+	}
+	norm := ba.allocFermat(len(x) - 1)
+	copy(norm, x)
+	norm.norm()
+	return norm
+}
+
+// extractSignedCoeff decodes a normalized (subN+1)-word Fermat residue c into
+// its signed magnitude under the bound |c_r| < 2^(subN*_W - 1): non-negative
+// values occupy [0, 2^(subN*_W-1)) while negative values wrap into
+// (2^(subN*_W-1), 2^(subN*_W)] and decode as (2^(subN*_W)+1) - c
+// (REQ-PERF-09, PERF-13).
+func extractSignedCoeff(c nat, subN int, magBuf []big.Word, who string) (mag nat, isNeg bool) {
+	if c[subN] != 0 {
+		magBuf[0] = 1
+		return nat(magBuf[:1]), true
+	}
+	if c[subN-1]>>(_W-1) != 0 {
+		for j := 0; j < subN; j++ {
+			magBuf[j] = ^c[j]
+		}
+		if carry := addVW(magBuf, magBuf, 2); carry != 0 {
+			panic("fermat." + who + ": unexpected carry after normalization")
+		}
+		return trim(nat(magBuf)), true
+	}
+	return trim(c[:subN]), false
+}
+
+// addShiftedModFermat adds mag * 2^(offset*_W) modulo 2^(n*_W)+1 by adding the
+// low words into lowDst[offset:] and folding words at or above n into
+// highDst[0:] via 2^(n*_W) ≡ -1 (REQ-PERF-09, PERF-13).
+func addShiftedModFermat(lowDst, highDst fermat, mag nat, offset, n int, who string) {
+	split := n - offset
+	lowLen := min(len(mag), split)
+	if c1 := addVV(lowDst[offset:offset+lowLen], lowDst[offset:offset+lowLen], mag[:lowLen]); c1 != 0 {
+		if c2 := addVW(lowDst[offset+lowLen:], lowDst[offset+lowLen:], c1); c2 != 0 {
+			panic("fermat." + who + ": unexpected carry after normalization")
+		}
+	}
+	if len(mag) > split {
+		high := mag[split:]
+		if c1 := addVV(highDst[:len(high)], highDst[:len(high)], high); c1 != 0 {
+			if c2 := addVW(highDst[len(high):], highDst[len(high):], c1); c2 != 0 {
+				panic("fermat." + who + ": unexpected carry after normalization")
+			}
+		}
+	}
+}
+
+// recombineNegacyclicTo evaluates sum_{r=0}^{K'-1} c_r * 2^(r*m*_W) modulo
+// 2^(n*_W)+1 into dst[:n+1]. Accumulating positive and negative contributions
+// separately into pos and neg bounds pos[n], neg[n] <= K' (no word overflow on
+// 32- or 64-bit targets) before normalizing and computing pos - neg
+// (REQ-PERF-09, PERF-13).
+func recombineNegacyclicTo(dst fermat, coeffs []nat, m, n, subN int, who string, ba *BumpAllocator) fermat {
+	pos := ba.allocFermat(n)
+	neg := ba.allocFermat(n)
+	magBuf := ba.AllocUnsafe(subN)
+
+	for r, c := range coeffs {
+		mag, isNeg := extractSignedCoeff(c, subN, magBuf, who)
+		if len(mag) == 0 {
+			continue
+		}
+		if isNeg {
+			addShiftedModFermat(neg, pos, mag, r*m, n, who)
+		} else {
+			addShiftedModFermat(pos, neg, mag, r*m, n, who)
+		}
+	}
+
+	pos.norm()
+	neg.norm()
+	dst = dst[:n+1]
+	return dst.Sub(pos, neg)
+}
+
+// fermatRecursiveMulTo dispatches x*y mod (2^(n*_W)+1) to direct negacyclic FFT
+// when selectNegacyclicFFTParams succeeds, or falls back to recursive cyclic
+// FFT + reduceTo for arbitrary n (REQ-PERF-09, PERF-13).
+func fermatRecursiveMulTo(dst, x, y fermat, n int) (res fermat, ok bool) {
+	if k, m, subN, bumpCap, canNegacyclic := selectNegacyclicFFTParams(n); canNegacyclic {
+		return fermatNegacyclicMulTo(dst, x, y, n, k, m, subN, bumpCap), true
+	}
+	return fermatCyclicMulTo(dst, x, y, n)
+}
+
+// fermatRecursiveSqrTo dispatches x*x mod (2^(n*_W)+1) to direct negacyclic FFT
+// squaring when selectNegacyclicFFTParams succeeds, or falls back to recursive
+// cyclic FFT squaring + reduceTo for arbitrary n (REQ-PERF-09, PERF-13).
+func fermatRecursiveSqrTo(dst, x fermat, n int) (res fermat, ok bool) {
+	if k, m, subN, bumpCap, canNegacyclic := selectNegacyclicFFTParams(n); canNegacyclic {
+		return fermatNegacyclicSqrTo(dst, x, n, k, m, subN, bumpCap), true
+	}
+	return fermatCyclicSqrTo(dst, x, n)
+}
+
+// fermatNegacyclicMulTo computes x*y mod (2^(n*_W)+1) directly via a K'-point
+// negacyclic convolution in Z/(2^(subN*_W)+1)Z with zero extra modular fold
+// (REQ-PERF-09, PERF-13).
+func fermatNegacyclicMulTo(dst, x, y fermat, n int, k uint, m, subN, bumpCap int) fermat {
+	ba := AcquireBumpAllocator(bumpCap)
+	defer ReleaseBumpAllocator(ba)
+
+	xNorm := normalizeFermatWithBump(x, ba)
+	yNorm := normalizeFermatWithBump(y, ba)
+	if xNorm[n] != 0 {
+		return negateFermat(dst, yNorm)
+	}
+	if yNorm[n] != 0 {
+		return negateFermat(dst, xNorm)
+	}
+
+	K := 1 << k
+	xCoeffs := acquireNatSlice(K)
+	defer releaseNatSlice(xCoeffs)
+	yCoeffs := acquireNatSlice(K)
+	defer releaseNatSlice(yCoeffs)
+	for i := 0; i < K; i++ {
+		xCoeffs[i] = nat(xNorm[i*m : (i+1)*m])
+		yCoeffs[i] = nat(yNorm[i*m : (i+1)*m])
+	}
+
+	xp := Poly{K: k, M: m, A: xCoeffs}
+	yp := Poly{K: k, M: m, A: yCoeffs}
+
+	pv, err := xp.ntransformWithBump(subN, ba)
+	if err != nil {
+		panic(err)
+	}
+	defer pv.Release()
+
+	qv, err := yp.ntransformWithBump(subN, ba)
+	if err != nil {
+		panic(err)
+	}
+	defer qv.Release()
+
+	rv, err := pv.mul(&qv, ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rv.Release()
+
+	rp, err := rv.invNTransformWithBump(ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rp.Release()
+
+	return recombineNegacyclicTo(dst, rp.A, m, n, subN, "Mul", ba)
+}
+
+// fermatNegacyclicSqrTo computes x*x mod (2^(n*_W)+1) directly via a single
+// forward K'-point negacyclic transform and pointwise squaring
+// (REQ-PERF-09, PERF-13).
+func fermatNegacyclicSqrTo(dst, x fermat, n int, k uint, m, subN, bumpCap int) fermat {
+	ba := AcquireBumpAllocator(bumpCap)
+	defer ReleaseBumpAllocator(ba)
+
+	xNorm := normalizeFermatWithBump(x, ba)
+	if xNorm[n] != 0 {
+		// (-1)^2 ≡ 1 mod (2^(n*_W)+1).
+		dst = dst[:n+1]
+		clear(dst)
+		dst[0] = 1
+		return dst
+	}
+
+	K := 1 << k
+	xCoeffs := acquireNatSlice(K)
+	defer releaseNatSlice(xCoeffs)
+	for i := 0; i < K; i++ {
+		xCoeffs[i] = nat(xNorm[i*m : (i+1)*m])
+	}
+
+	xp := Poly{K: k, M: m, A: xCoeffs}
+
+	pv, err := xp.ntransformWithBump(subN, ba)
+	if err != nil {
+		panic(err)
+	}
+	defer pv.Release()
+
+	rv, err := pv.sqr(ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rv.Release()
+
+	rp, err := rv.invNTransformWithBump(ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rp.Release()
+
+	return recombineNegacyclicTo(dst, rp.A, m, n, subN, "Sqr", ba)
+}
+
+// fermatCyclicMulTo computes x*y mod (2^(n*_W)+1) via uncached cyclic FFT
+// followed by reduceTo for arbitrary n where no near-optimal power of two
+// divides n. Returns ok=false if cyclic FFT cannot strictly shrink n, letting
+// mulTo fall back to math/big + reduceTo (REQ-PERF-09, PERF-13).
+func fermatCyclicMulTo(dst, x, y fermat, n int) (res fermat, ok bool) {
+	xNorm := x
+	if x[n] != 0 {
+		xBuf := acquireFermat(n + 1)
+		defer releaseFermat(xBuf)
+		copy(xBuf, x)
+		xBuf.norm()
+		xNorm = xBuf
+	}
+	yNorm := y
+	if y[n] != 0 {
+		yBuf := acquireFermat(n + 1)
+		defer releaseFermat(yBuf)
+		copy(yBuf, y)
+		yBuf.norm()
+		yNorm = yBuf
+	}
+	if xNorm[n] != 0 {
+		return negateFermat(dst, yNorm), true
+	}
+	if yNorm[n] != 0 {
+		return negateFermat(dst, xNorm), true
+	}
+
+	xTrim := trim(nat(xNorm[:n]))
+	yTrim := trim(nat(yNorm[:n]))
+	if len(xTrim) == 0 || len(yTrim) == 0 {
+		dst = dst[:n+1]
+		clear(dst)
+		return dst, true
+	}
+
+	k, m := fftSize(xTrim, yTrim)
+	subN := valueSize(k, m, 2)
+	if subN >= n {
+		return nil, false
+	}
+
+	ba := AcquireBumpAllocator(EstimateBumpCapacity(len(xTrim) + len(yTrim)))
+	defer ReleaseBumpAllocator(ba)
+
+	xp := polyFromNat(xTrim, k, m)
+	yp := polyFromNat(yTrim, k, m)
+	rp, err := xp.MulWithBump(&yp, ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rp.Release()
+
+	rawBuf := acquireWordSliceUnsafe(len(rp.A)*rp.M + 1 + subN + 1)
+	defer releaseWordSlice(rawBuf)
+	raw := rp.IntTo(rawBuf)
+	return reduceTo(dst, fermat(raw), n, "Mul"), true
+}
+
+// fermatCyclicSqrTo computes x*x mod (2^(n*_W)+1) via uncached cyclic FFT
+// squaring followed by reduceTo for arbitrary n where direct negacyclic FFT
+// does not apply (REQ-PERF-09, PERF-13).
+func fermatCyclicSqrTo(dst, x fermat, n int) (res fermat, ok bool) {
+	xNorm := x
+	if x[n] != 0 {
+		xBuf := acquireFermat(n + 1)
+		defer releaseFermat(xBuf)
+		copy(xBuf, x)
+		xBuf.norm()
+		xNorm = xBuf
+	}
+	if xNorm[n] != 0 {
+		dst = dst[:n+1]
+		clear(dst)
+		dst[0] = 1
+		return dst, true
+	}
+
+	xTrim := trim(nat(xNorm[:n]))
+	if len(xTrim) == 0 {
+		dst = dst[:n+1]
+		clear(dst)
+		return dst, true
+	}
+
+	k, m := fftSizeSqr(xTrim)
+	subN := valueSize(k, m, 2)
+	if subN >= n {
+		return nil, false
+	}
+
+	ba := AcquireBumpAllocator(EstimateBumpCapacity(2 * len(xTrim)))
+	defer ReleaseBumpAllocator(ba)
+
+	xp := polyFromNat(xTrim, k, m)
+	rp, err := xp.sqrWithBump(ba)
+	if err != nil {
+		panic(err)
+	}
+	defer rp.Release()
+
+	rawBuf := acquireWordSliceUnsafe(len(rp.A)*rp.M + 1 + subN + 1)
+	defer releaseWordSlice(rawBuf)
+	raw := rp.IntTo(rawBuf)
+	return reduceTo(dst, fermat(raw), n, "Sqr"), true
 }
 
 // MulSafe is the error-returning counterpart of (fermat).Mul. It validates

@@ -195,6 +195,33 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 	return r, nil
 }
 
+// sqrWithBump squares p modulo X^K-1 using a bump allocator while bypassing
+// the global TransformCache. Used by the arbitrary-n cyclic FFT fallback in
+// fermat.sqrTo so ephemeral inner Fermat residues never pollute or thrash the
+// outer transform cache (REQ-PERF-09, PERF-13).
+func (p *Poly) sqrWithBump(ba *BumpAllocator) (Poly, error) {
+	n := valueSize(p.K, p.M, 2)
+
+	pv, err := p.transform(n, ba)
+	if err != nil {
+		return Poly{}, err
+	}
+	defer pv.Release()
+
+	rv, err := pv.sqr(ba)
+	if err != nil {
+		return Poly{}, err
+	}
+	defer rv.Release()
+
+	r, err := rv.invTransform(ba)
+	if err != nil {
+		return Poly{}, err
+	}
+	r.M = p.M
+	return r, nil
+}
+
 // A PolValues represents the value of a Poly at the powers of a
 // K-th root of unity θ=2^(l/2) in Z/(b^n+1)Z, where b^n = 2^(K/4*l).
 type PolValues struct {
@@ -548,6 +575,264 @@ func (v *PolValues) InvNTransform() (Poly, error) {
 		a[i] = nat(q[i])
 	}
 	return Poly{K: k, M: 0, A: a}, nil
+}
+
+// twistRange multiplies coefficients coeffs[lo:hi] by θ^i = 2^(i*thetaShift)
+// modulo 2^(n*_W)+1 into twisted[lo:hi], using src as an (n+1)-word scratch
+// buffer. Package-scoped so the sequential path allocates no closure
+// (REQ-PERF-09, PERF-13).
+func twistRange(twisted []fermat, coeffs []nat, lo, hi, thetaShift int, src fermat) {
+	numCoeffs := len(coeffs)
+	for i := lo; i < hi; i++ {
+		if i >= numCoeffs {
+			clear(twisted[i])
+			continue
+		}
+		if i == 0 {
+			// θ^0 = 1: copy directly and clear the unwritten tail without Shift.
+			written := copy(twisted[0], coeffs[0])
+			clear(twisted[0][written:])
+			continue
+		}
+		written := copy(src, coeffs[i])
+		clear(src[written:])
+		twisted[i].Shift(src, thetaShift*i)
+	}
+}
+
+// twistWorker runs one forward-twist chunk on a semaphore-bounded goroutine
+// with a pooled scratch buffer (never touching the caller's BumpAllocator) and
+// forwards panics to panicCh for re-propagation on the caller (ADR-0002,
+// REQ-PERF-09, PERF-13).
+func twistWorker(twisted []fermat, coeffs []nat, lo, hi, thetaShift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
+	defer wg.Done()
+	defer func() { <-sem }()
+	defer func() {
+		if r := recover(); r != nil {
+			select {
+			case panicCh <- r:
+			default:
+			}
+		}
+	}()
+	src, cleanup := defaultPoolAllocator.allocFermatTemp(n)
+	defer cleanup()
+	twistRange(twisted, coeffs, lo, hi, thetaShift, src)
+}
+
+// twistWithBump twists coeffs by powers of θ into twisted. For large spans it
+// dispatches chunks via non-blocking acquisition on getSemaphore() so recursive
+// Fermat calls can never deadlock even when an outer FFT holds every token
+// (REQ-PERF-09, PERF-13).
+func twistWithBump(twisted []fermat, coeffs []nat, thetaShift, n int, ba *BumpAllocator) {
+	K := len(twisted)
+	src := ba.allocFermat(n)
+	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
+		twistRange(twisted, coeffs, 0, K, thetaShift, src)
+		return
+	}
+
+	workers := min(runtime.NumCPU(), K)
+	chunk := (K + workers - 1) / workers
+
+	sem := getSemaphore()
+	var wg sync.WaitGroup
+	panicCh := make(chan any, 1)
+
+	for lo := chunk; lo < K; lo += chunk {
+		hi := min(lo+chunk, K)
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go twistWorker(twisted, coeffs, lo, hi, thetaShift, n, sem, &wg, panicCh)
+		default:
+			twistRange(twisted, coeffs, lo, hi, thetaShift, src)
+		}
+	}
+
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		twistRange(twisted, coeffs, 0, min(chunk, K), thetaShift, src)
+	}()
+
+	wg.Wait()
+	if rSync != nil {
+		panic(rSync)
+	}
+	select {
+	case r := <-panicCh:
+		panic(r)
+	default:
+	}
+}
+
+// ntransformWithBump evaluates p at θω^i for i = 0..K-1 using a bump allocator
+// for temporary buffers and pooled storage for the returned PolValues (callers
+// must Release). Unlike the test-oracle NTransform (which requires len(p.A) < K),
+// this accepts all K = 1<<p.K coefficients of a polynomial in Z[X]/(X^K+1) so
+// recursive negacyclic Fermat multiplication can feed K exact chunks directly.
+//
+// Precondition: K = 1<<p.K must divide n*_W so that θ = 2^((n*_W)>>p.K) is an
+// exact primitive (2K)-th root of unity modulo 2^(n*_W)+1 with θ^K ≡ -1 and
+// ω = θ^2 satisfying fourier's 4*n*_W divisibility precondition
+// (REQ-PERF-09, PERF-13).
+func (p *Poly) ntransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
+	k := p.K
+	K := 1 << k
+	if len(p.A) > K {
+		return PolValues{}, fmt.Errorf("ntransformWithBump: len(p.A)=%d exceeds 1<<%d", len(p.A), k)
+	}
+	if (n*_W)&(K-1) != 0 {
+		return PolValues{}, fmt.Errorf("ntransformWithBump: %d*_W is not divisible by 1<<%d", n, k)
+	}
+	thetaShift := (n * _W) >> k
+
+	twisted, _, cleanup := ba.allocFermatSliceUnsafe(K, n)
+	defer cleanup()
+	twistWithBump(twisted, p.A, thetaShift, n, ba)
+
+	wordCount := (n + 1) * K
+	valbits := acquireWordSliceUnsafe(wordCount)
+	values := acquireFermatSlice(K)
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlice(valbits)
+			releaseFermatSlice(values)
+		}
+	}()
+	for i := 0; i < K; i++ {
+		values[i] = fermat(valbits[i*(n+1) : (i+1)*(n+1)])
+	}
+	if err := fourierWithBump(values, twisted, false, n, k, ba); err != nil {
+		return PolValues{}, fmt.Errorf("ntransformWithBump: forward fourier failed: %w", err)
+	}
+	completed = true
+	return PolValues{K: k, N: n, Values: values, pooledBacking: valbits, pooledValues: true}, nil
+}
+
+// untwistRange divides q[lo:hi] by K = 2^k and untwists by θ^(-i) modulo
+// 2^(n*_W)+1, recording each normalized residue as a nat view in a[lo:hi].
+// Package-scoped so the sequential path allocates no closure (REQ-PERF-09, PERF-13).
+func untwistRange(a []nat, q []fermat, lo, hi int, k uint, thetaShift int, u fermat) {
+	for i := lo; i < hi; i++ {
+		if i == 0 && k < uint(_W) {
+			// At i == 0, θ^0 = 1 so only division by 2^k is needed; do it in place.
+			q[0].divByPow2(k)
+			a[0] = nat(q[0])
+			continue
+		}
+		u.Shift(q[i], -int(k)-i*thetaShift) // #nosec G115 -- k is bounded by FFT level (< 64)
+		copy(q[i], u)
+		a[i] = nat(q[i])
+	}
+}
+
+// untwistWorker runs one inverse-untwist chunk on a semaphore-bounded goroutine
+// with a pooled scratch buffer and forwards panics to panicCh (ADR-0002,
+// REQ-PERF-09, PERF-13).
+func untwistWorker(a []nat, q []fermat, lo, hi int, k uint, thetaShift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
+	defer wg.Done()
+	defer func() { <-sem }()
+	defer func() {
+		if r := recover(); r != nil {
+			select {
+			case panicCh <- r:
+			default:
+			}
+		}
+	}()
+	u, cleanup := defaultPoolAllocator.allocFermatTemp(n)
+	defer cleanup()
+	untwistRange(a, q, lo, hi, k, thetaShift, u)
+}
+
+// untwistWithBump normalizes and untwists every residue of q, parallelizing
+// across chunks via non-blocking acquisition on getSemaphore() so recursive
+// Fermat calls can never deadlock (REQ-PERF-09, PERF-13).
+func untwistWithBump(a []nat, q []fermat, k uint, thetaShift, n int, ba *BumpAllocator) {
+	K := len(q)
+	u := ba.allocFermat(n)
+	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
+		untwistRange(a, q, 0, K, k, thetaShift, u)
+		return
+	}
+
+	workers := min(runtime.NumCPU(), K)
+	chunk := (K + workers - 1) / workers
+
+	sem := getSemaphore()
+	var wg sync.WaitGroup
+	panicCh := make(chan any, 1)
+
+	for lo := chunk; lo < K; lo += chunk {
+		hi := min(lo+chunk, K)
+		select {
+		case sem <- struct{}{}:
+			wg.Add(1)
+			go untwistWorker(a, q, lo, hi, k, thetaShift, n, sem, &wg, panicCh)
+		default:
+			untwistRange(a, q, lo, hi, k, thetaShift, u)
+		}
+	}
+
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		untwistRange(a, q, 0, min(chunk, K), k, thetaShift, u)
+	}()
+
+	wg.Wait()
+	if rSync != nil {
+		panic(rSync)
+	}
+	select {
+	case r := <-panicCh:
+		panic(r)
+	default:
+	}
+}
+
+// invNTransformWithBump reconstructs a polynomial modulo X^K+1 from its
+// evaluations at θω^i using a bump allocator for scratch and pooled storage
+// for the returned Poly (callers must Release). Precondition: K = 1<<v.K must
+// divide v.N*_W so θ = 2^((v.N*_W)>>v.K) is exact (REQ-PERF-09, PERF-13).
+func (v *PolValues) invNTransformWithBump(ba *BumpAllocator) (Poly, error) {
+	k, n := v.K, v.N
+	K := 1 << k
+	if (n*_W)&(K-1) != 0 {
+		return Poly{}, fmt.Errorf("invNTransformWithBump: %d*_W is not divisible by 1<<%d", n, k)
+	}
+	thetaShift := (n * _W) >> k
+
+	wordCount := (n + 1) * K
+	qbits := acquireWordSliceUnsafe(wordCount)
+	q := acquireFermatSlice(K)
+	defer releaseFermatSlice(q)
+
+	var a []nat
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlice(qbits)
+			if a != nil {
+				releaseNatSlice(a)
+			}
+		}
+	}()
+
+	for i := 0; i < K; i++ {
+		q[i] = fermat(qbits[i*(n+1) : (i+1)*(n+1)])
+	}
+	if err := fourierWithBump(q, v.Values, true, n, k, ba); err != nil {
+		return Poly{}, fmt.Errorf("invNTransformWithBump: inverse fourier failed: %w", err)
+	}
+
+	a = acquireNatSlice(K)
+	untwistWithBump(a, q, k, thetaShift, n, ba)
+	completed = true
+	return Poly{K: k, M: 0, A: a, pooledBacking: qbits, pooledA: true}, nil
 }
 
 // pointwiseMinParallelWords gates the parallel pointwise path: below this
