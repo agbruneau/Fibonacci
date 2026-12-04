@@ -118,28 +118,73 @@ func TestEstimateOptimalStrassenThreshold_Positive(t *testing.T) {
 }
 
 // TestParallelThresholdFromCPUCount pins the full CPU-count ladder, including
-// tiers (e.g. 9-16 cores) that host-detected heuristics never reach on a
-// given machine. A reshuffled tier would silently change parallelism defaults.
+// tiers (e.g. >16 cores) that host-detected heuristics never reach on a given
+// machine, and verifies monotonicity across multi-core tiers (ANOM-07,
+// PERF-05).
 func TestParallelThresholdFromCPUCount(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		numCPU int
 		want   int
 	}{
+		{0, 0},
 		{1, 0},
-		{2, 8192},
-		{3, 4096},
-		{4, 4096},
-		{5, 2048},
-		{8, 2048},
-		{9, 1024},
-		{16, 1024},
-		{17, 512},
-		{64, 512},
+		{2, 16384},
+		{3, 16384},
+		{4, 16384},
+		{5, 16384},
+		{8, 16384},
+		{9, 16384},
+		{16, 16384},
+		{17, 32768},
+		{24, 32768},
+		{64, 32768},
 	}
+	prev := 0
 	for _, tc := range cases {
-		if got := parallelThresholdFromCPUCount(tc.numCPU); got != tc.want {
+		got := parallelThresholdFromCPUCount(tc.numCPU)
+		if got != tc.want {
 			t.Errorf("parallelThresholdFromCPUCount(%d) = %d, want %d", tc.numCPU, got, tc.want)
+		}
+		if got < prev {
+			t.Errorf("parallelThresholdFromCPUCount(%d) = %d dropped below previous tier %d", tc.numCPU, got, prev)
+		}
+		prev = got
+	}
+}
+
+// TestHeuristicThresholdInvariants verifies that neither SIMD class nor high
+// core count pushes the heuristic thresholds back below the measured
+// docs/CALIBRATION.md crossover floors (16,384 bits parallel, 1,024 bits
+// Strassen; ANOM-07, PERF-05).
+func TestHeuristicThresholdInvariants(t *testing.T) {
+	t.Parallel()
+
+	simds := []SIMDKind{SIMDNone, SIMDAVX2, SIMDAVX512}
+	for _, simd := range simds {
+		for _, cpus := range []int{0, 1, 2, 3, 4, 8, 16, 17, 24, 64} {
+			h := HardwareHeuristic{NumCPU: cpus, GOARCH: "amd64", SIMD: simd}
+
+			gotPar := estimateParallelThresholdForHeuristic(h)
+			wantPar := parallelThresholdFromCPUCount(cpus)
+			if gotPar != wantPar {
+				t.Errorf("parallel(%+v) = %d, want %d", h, gotPar, wantPar)
+			}
+			if cpus >= 2 && gotPar < 16384 {
+				t.Errorf("parallel(%+v) = %d fell below measured 16384-bit crossover floor", h, gotPar)
+			}
+
+			gotStrassen := estimateStrassenThresholdForHeuristic(h)
+			wantStrassen := 2048
+			if cpus >= 4 {
+				wantStrassen = 1024
+			}
+			if gotStrassen != wantStrassen {
+				t.Errorf("strassen(%+v) = %d, want %d", h, gotStrassen, wantStrassen)
+			}
+			if gotStrassen < 1024 {
+				t.Errorf("strassen(%+v) = %d fell below measured 1024-bit crossover floor", h, gotStrassen)
+			}
 		}
 	}
 }

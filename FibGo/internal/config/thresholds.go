@@ -59,38 +59,36 @@ func EstimateOptimalParallelThreshold() int {
 	return estimateParallelThresholdForHeuristic(DetectHardwareHeuristic())
 }
 
-// estimateParallelThresholdForHeuristic applies the same rules as EstimateOptimalParallelThreshold
-// for a simulated host (tests, diagnostics).
+// estimateParallelThresholdForHeuristic applies the same rules as
+// EstimateOptimalParallelThreshold for a simulated host (tests, diagnostics).
+//
+// Higher SIMD throughput (AVX2/AVX-512) accelerates sequential arithmetic
+// without reducing goroutine wakeup/dispatch latency, so SIMD no longer lowers
+// the parallel threshold below the core-count tier; lowering it inverted the
+// physical crossover and pushed many-core hosts into 512-bit dispatch where
+// sequential execution is 15x faster (ANOM-07, PERF-05).
 func estimateParallelThresholdForHeuristic(h HardwareHeuristic) int {
-	base := parallelThresholdFromCPUCount(h.NumCPU)
-	// Slightly more aggressive parallelism when SIMD throughput is high and enough cores exist.
-	switch h.SIMD {
-	case SIMDAVX512:
-		if h.NumCPU >= 8 && base > 512 {
-			return max(512, base-512)
-		}
-	case SIMDAVX2:
-		if h.NumCPU >= 8 && base > 512 {
-			return max(512, base-256)
-		}
-	}
-	return base
+	return parallelThresholdFromCPUCount(h.NumCPU)
 }
 
+// parallelThresholdFromCPUCount maps core count to a conservative bit-size
+// threshold for launching parallel doubling and matrix tasks.
+//
+// Calibration measurements in docs/CALIBRATION.md show goroutine dispatch
+// overhead dominates below 16,384 bits (sequential wins 15x at 512 bits, 3.9x
+// at 2,048 bits, 1.7x at 4,096 bits, 1.3x at 8,192 bits, tied at 16,384 bits,
+// parallel wins 2.1x at 65,536 bits) and wakeup contention grows with wider
+// core topologies. Above 16 cores the heuristic steps up to 32,768 bits
+// (matching the power-of-2 candidate grid) instead of dropping toward 512 bits
+// (ANOM-07, PERF-05).
 func parallelThresholdFromCPUCount(numCPU int) int {
 	switch {
-	case numCPU == 1:
-		return 0 // No parallelism
-	case numCPU <= 2:
-		return 8192 // High threshold - parallelism overhead is significant
-	case numCPU <= 4:
-		return 4096 // Default
-	case numCPU <= 8:
-		return 2048 // Can use more parallelism
+	case numCPU <= 1:
+		return 0 // Sequential execution on single-core hosts
 	case numCPU <= 16:
-		return 1024 // Many cores available
+		return 16384 // Measured break-even floor for parallel dispatch
 	default:
-		return 512 // High core count - aggressive parallelism
+		return 32768 // Wider multi-CCX/socket wakeup latency needs larger operands
 	}
 }
 
@@ -125,18 +123,18 @@ func EstimateOptimalStrassenThreshold() int {
 	return estimateStrassenThresholdForHeuristic(DetectHardwareHeuristic())
 }
 
-// estimateStrassenThresholdForHeuristic applies the same rules as EstimateOptimalStrassenThreshold
-// for a simulated host (tests, diagnostics).
+// estimateStrassenThresholdForHeuristic applies the same rules as
+// EstimateOptimalStrassenThreshold for a simulated host (tests, diagnostics).
+//
+// Calibration measurements in docs/CALIBRATION.md show classic 2x2 matrix
+// multiplication beats Strassen-Winograd at 256 bits (1.65x faster) and 512
+// bits (1.12x faster) because the 11 extra additions outweigh saving one
+// multiplication, while Winograd wins 1.10x starting at 1,024 bits. Using
+// 1,024 bits on 4+ cores (and a conservative 2,048 bits below 4 cores) aligns
+// the heuristic with the measured crossover (ANOM-07, PERF-05).
 func estimateStrassenThresholdForHeuristic(h HardwareHeuristic) int {
-	if h.NumCPU < 4 {
-		return 3072 // Default from constants when parallelism is limited
+	if h.NumCPU >= 4 {
+		return 1024
 	}
-	switch h.SIMD {
-	case SIMDAVX512:
-		return 224
-	case SIMDAVX2:
-		return 240
-	default:
-		return 256
-	}
+	return 2048
 }

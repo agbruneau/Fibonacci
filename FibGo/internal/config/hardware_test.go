@@ -34,12 +34,14 @@ func TestEstimateParallelThresholdForHeuristic(t *testing.T) {
 		want int
 	}{
 		{"1cpu", HardwareHeuristic{NumCPU: 1, GOARCH: "amd64", SIMD: SIMDNone}, 0},
-		{"2cpu", HardwareHeuristic{NumCPU: 2, GOARCH: "amd64", SIMD: SIMDNone}, 8192},
-		{"4cpu", HardwareHeuristic{NumCPU: 4, GOARCH: "amd64", SIMD: SIMDNone}, 4096},
-		{"8cpu_generic", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}, 2048},
-		{"8cpu_avx2", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}, 1792},
-		{"8cpu_avx512", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}, 1536},
-		{"32cpu_arm64", HardwareHeuristic{NumCPU: 32, GOARCH: "arm64", SIMD: SIMDNone}, 512},
+		{"2cpu", HardwareHeuristic{NumCPU: 2, GOARCH: "amd64", SIMD: SIMDNone}, 16384},
+		{"4cpu", HardwareHeuristic{NumCPU: 4, GOARCH: "amd64", SIMD: SIMDNone}, 16384},
+		{"8cpu_generic", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}, 16384},
+		{"8cpu_avx2", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}, 16384},
+		{"8cpu_avx512", HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}, 16384},
+		{"16cpu_generic", HardwareHeuristic{NumCPU: 16, GOARCH: "amd64", SIMD: SIMDNone}, 16384},
+		{"32cpu_arm64", HardwareHeuristic{NumCPU: 32, GOARCH: "arm64", SIMD: SIMDNone}, 32768},
+		{"32cpu_avx512", HardwareHeuristic{NumCPU: 32, GOARCH: "amd64", SIMD: SIMDAVX512}, 32768},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,17 +73,20 @@ func TestEstimateFFTThresholdForHeuristic(t *testing.T) {
 
 func TestEstimateStrassenThresholdForHeuristic(t *testing.T) {
 	t.Parallel()
-	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 2, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 3072 {
-		t.Errorf("numCPU<4: got %d, want 3072", got)
+	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 2, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 2048 {
+		t.Errorf("numCPU<4: got %d, want 2048", got)
 	}
-	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}); got != 256 {
-		t.Errorf("8cpu generic: got %d, want 256", got)
+	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 4, GOARCH: "amd64", SIMD: SIMDNone}); got != 1024 {
+		t.Errorf("4cpu generic: got %d, want 1024", got)
 	}
-	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != 240 {
-		t.Errorf("avx2: got %d, want 240", got)
+	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}); got != 1024 {
+		t.Errorf("8cpu generic: got %d, want 1024", got)
 	}
-	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 224 {
-		t.Errorf("avx512: got %d, want 224", got)
+	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != 1024 {
+		t.Errorf("avx2: got %d, want 1024", got)
+	}
+	if got := estimateStrassenThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 1024 {
+		t.Errorf("avx512: got %d, want 1024", got)
 	}
 }
 
