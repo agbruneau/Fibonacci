@@ -77,8 +77,9 @@ func TestGMPCalculator_Name(t *testing.T) {
 
 // TestGMPCalculator_CrossValidateFastDoubling cross-validates the GMP backend
 // against the native Fast Doubling calculator across the small, large, and
-// FFT-regime size classes. n=1_000_000 (~694k bits) exceeds DefaultFFTThreshold
-// (500_000 bits), so the native path exercises FFT multiplication.
+// FFT-regime size classes. n=1_000_000 (final operand ≈347k bits) exceeds
+// DefaultFFTThreshold (220_000 bits), so the native path exercises FFT
+// multiplication.
 func TestGMPCalculator_CrossValidateFastDoubling(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping GMP cross-validation in -short mode")

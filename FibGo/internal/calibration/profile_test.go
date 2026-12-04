@@ -343,10 +343,41 @@ func TestProfileIsValid(t *testing.T) {
 		t.Error("Expected profile with wrong CPUHeuristicKey to be invalid")
 	}
 
+	// Invalid: version-4 profile from pre-PERF-14 calibration
+	v4Profile := NewProfile()
+	v4Profile.ProfileVersion = 4
+	if v4Profile.IsValid() {
+		t.Error("Expected version-4 profile to be invalid after v5 bump")
+	}
+
 	// Nil profile
 	var nilProfile *CalibrationProfile
 	if nilProfile.IsValid() {
 		t.Error("Expected nil profile to be invalid")
+	}
+}
+
+func TestCurrentProfileVersionIsV5AndRejectsV4(t *testing.T) {
+	t.Parallel()
+
+	if CurrentProfileVersion != 5 {
+		t.Fatalf("CurrentProfileVersion = %d, want 5", CurrentProfileVersion)
+	}
+
+	profilePath := filepath.Join(t.TempDir(), "v4_profile.json")
+	legacy := NewProfile()
+	legacy.ProfileVersion = 4
+	legacy.OptimalParallelThreshold = 2048
+	if err := legacy.SaveProfile(profilePath); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+
+	loaded, ok := LoadOrCreateProfile(profilePath)
+	if ok {
+		t.Fatal("LoadOrCreateProfile should reject a version-4 profile")
+	}
+	if loaded.ProfileVersion != CurrentProfileVersion {
+		t.Errorf("fallback ProfileVersion = %d, want %d", loaded.ProfileVersion, CurrentProfileVersion)
 	}
 }
 

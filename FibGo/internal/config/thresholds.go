@@ -100,21 +100,22 @@ func EstimateOptimalFFTThreshold() int {
 
 // estimateFFTThresholdForHeuristic applies the same rules as EstimateOptimalFFTThreshold
 // for a simulated host (tests, diagnostics).
+//
+// An idle interleaved ABBA sweep (docs/audits/bench-fft-threshold-2026-12.txt)
+// established 220,000 bits as the optimal 64-bit FFT crossover across
+// FastDoubling (-40.81% at 1M, -30.79% at 700K) and MatrixExp (-14.93% at 1M,
+// -18.42% at 10M) with zero latency regressions, matching
+// fibonacci.DefaultFFTThreshold. On 32-bit targets, bigfft's 1,800-word floor
+// halves from 115,200 to 57,600 bits, so the heuristic scales proportionally
+// to 110,000 bits (PERF-14, ANOM-07).
 func estimateFFTThresholdForHeuristic(h HardwareHeuristic) int {
+	_ = h // SIMD class does not shift the measured 220,000-bit crossover further (PERF-14, ANOM-07)
 	wordSize := 32 << (^uint(0) >> 63)
 
 	if wordSize != 64 {
-		return 250000 // 32-bit: lower due to smaller word size
+		return 110000 // 32-bit: scales proportionally with 32-bit word size (half of 220,000)
 	}
-	// On 64-bit x86 with strong SIMD, FFT paths become attractive slightly earlier (lower crossover).
-	switch h.SIMD {
-	case SIMDAVX512:
-		return 460000
-	case SIMDAVX2:
-		return 480000
-	default:
-		return 500000
-	}
+	return 220000
 }
 
 // EstimateOptimalStrassenThreshold provides a heuristic estimate of the optimal

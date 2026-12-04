@@ -56,18 +56,19 @@ func TestEstimateParallelThresholdForHeuristic(t *testing.T) {
 
 func TestEstimateFFTThresholdForHeuristic(t *testing.T) {
 	t.Parallel()
+	want := 220000
 	if 32<<(^uint(0)>>63) != 64 {
-		t.Skip("SIMD-tuned FFT defaults are defined for 64-bit words")
+		want = 110000
 	}
 	h64 := HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}
-	if got := estimateFFTThresholdForHeuristic(h64); got != 500000 {
-		t.Errorf("generic 64-bit: got %d, want 500000", got)
+	if got := estimateFFTThresholdForHeuristic(h64); got != want {
+		t.Errorf("generic: got %d, want %d", got, want)
 	}
-	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != 480000 {
-		t.Errorf("avx2: got %d, want 480000", got)
+	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != want {
+		t.Errorf("avx2: got %d, want %d", got, want)
 	}
-	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 460000 {
-		t.Errorf("avx512: got %d, want 460000", got)
+	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != want {
+		t.Errorf("avx512: got %d, want %d", got, want)
 	}
 }
 

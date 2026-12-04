@@ -23,6 +23,9 @@ func TestNormalizeOptions(t *testing.T) {
 		if normalized.FFTThreshold != DefaultFFTThreshold {
 			t.Errorf("FFTThreshold = %d, want %d", normalized.FFTThreshold, DefaultFFTThreshold)
 		}
+		if DefaultFFTThreshold != 220_000 {
+			t.Errorf("DefaultFFTThreshold = %d, want 220000 (PERF-14)", DefaultFFTThreshold)
+		}
 		if normalized.StrassenThreshold != DefaultStrassenThreshold {
 			t.Errorf("StrassenThreshold = %d, want %d", normalized.StrassenThreshold, DefaultStrassenThreshold)
 		}

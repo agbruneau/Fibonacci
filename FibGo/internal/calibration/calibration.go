@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +27,20 @@ import (
 // Moved from internal/fibonacci/constants.go (audit 2026-06): the constant
 // is consumed exclusively by this package.
 const CalibrationN = 10_000_000
+
+// calibrationPassTrials is the number of interleaved timed trials executed
+// per candidate threshold in runPassSequence. Three rounds allow selecting the
+// median duration so single-trial scheduling spikes do not distort the winner,
+// while alternating candidate order cancels monotonic thermal drift
+// (PERF-14, ANOM-13).
+const calibrationPassTrials = 3
+
+// partialCalibrationConfidence is recorded when RunCalibration persists a
+// profile whose parallel threshold was measured while OptimalFFTThreshold and
+// OptimalStrassenThreshold were filled from static hardware heuristics. Only
+// one of the three dimensions was empirically measured, so recording 1.0 would
+// misrepresent unmeasured fallbacks as calibrated data (PERF-14, ANOM-13).
+const partialCalibrationConfidence = 0.33
 
 // DefaultProfileMaxAge is the default freshness window for a cached
 // calibration profile. Beyond this age, AutoCalibrateWithProfile ignores
@@ -99,6 +114,12 @@ func RunCalibration(ctx context.Context, out io.Writer, rep Reporter, calculator
 // so each concern stays under the package's funlen / cyclo thresholds and
 // can be exercised independently by tests.
 func RunCalibrationWithOptions(ctx context.Context, out io.Writer, rep Reporter, calculatorRegistry map[string]fibonacci.Calculator, opts CalibrationOptions, progressDisplay ProgressDisplayFunc) int {
+	// Timed calibration passes suppress concurrent progress rendering and pass
+	// a nil progress channel (null progress reporting) so terminal UI I/O does
+	// not skew candidate timings; out and progressDisplay remain in the
+	// exported signature for caller compatibility (PERF-14, ANOM-13).
+	_, _ = out, progressDisplay
+
 	rep.Notice("--- Calibration Mode: Finding the Optimal Parallelism Threshold ---")
 
 	// Try to load existing profile if requested
@@ -112,7 +133,7 @@ func RunCalibrationWithOptions(ctx context.Context, out io.Writer, rep Reporter,
 	}
 
 	calibrationStart := time.Now()
-	bestThreshold, results, code := runPassSequence(ctx, out, rep, calculator, thresholdsToTest, progressDisplay)
+	bestThreshold, results, code := runPassSequence(ctx, rep, calculator, thresholdsToTest)
 	if code != apperrors.ExitSuccess {
 		return code
 	}
@@ -167,84 +188,162 @@ func configureHardwareDetection(rep Reporter, calculatorRegistry map[string]fibo
 	return calculator, thresholdsToTest, apperrors.ExitSuccess
 }
 
-// runPassSequence executes one calibration pass per threshold, tracking
-// the fastest. It manages the progress-display goroutine lifecycle and
-// translates context cancellation / calculation errors into exit codes.
+// runPassSequence executes an untimed warm-up followed by calibrationPassTrials
+// interleaved measurement rounds across thresholdsToTest, selecting the
+// threshold with the lowest median duration.
+//
+// Each calculation runs with a nil progress channel (null progress reporting)
+// rather than spawning a concurrent terminal progress renderer, eliminating
+// terminal I/O and ProgressSubject allocation bias during the timed window
+// (PERF-14, ANOM-13).
 //
 // Returns:
-//   - bestThreshold: the threshold that yielded the shortest duration.
-//   - results: every pass's outcome (used for the summary table).
-//   - code: ExitSuccess when at least one pass produced a valid timing;
-//     ExitErrorCanceled on context cancellation mid-loop;
-//     ExitErrorGeneric when every pass failed to produce a valid result;
-//     apperrors.ExitCodeFor's code on an unrecoverable calculation error.
-func runPassSequence(ctx context.Context, out io.Writer, rep Reporter, calculator fibonacci.Calculator, thresholdsToTest []int, progressDisplay ProgressDisplayFunc) (bestThreshold int, results []PassResult, code int) {
-	results = make([]PassResult, 0, len(thresholdsToTest))
-	bestDuration := time.Duration(1<<63 - 1)
-
-	// One progress consumer PER PASS (audit L-07). A single consumer shared by
-	// every threshold saw progress restart from 0 at each new calculation, so
-	// the smoothed rate it maintains — and the ETA derived from it — described
-	// a curve no individual run followed, and the closing "100%" line printed
-	// once for the whole sweep instead of once per pass.
-	runPass := func(threshold int) (time.Duration, error) {
-		var wg sync.WaitGroup
-		progressChan := make(chan progress.ProgressUpdate, 5)
-		wg.Add(1)
-		go progressDisplay(&wg, progressChan, 1, out)
-
-		startTime := clock.Now()
-		_, err := calculator.Calculate(ctx, progressChan, 0, CalibrationN, fibonacci.Options{ParallelThreshold: threshold})
-		duration := clock.Since(startTime)
-
-		close(progressChan)
-		wg.Wait()
-		return duration, err
+//   - bestThreshold: the threshold that yielded the shortest median duration.
+//   - results: every candidate's outcome in thresholdsToTest order (used for
+//     the summary table).
+//   - code: ExitSuccess when at least one candidate produced a valid timing;
+//     ExitErrorCanceled / ExitErrorTimeout on context cancellation or deadline;
+//     ExitErrorGeneric when every candidate failed to produce a valid result.
+func runPassSequence(ctx context.Context, rep Reporter, calculator fibonacci.Calculator, thresholdsToTest []int) (bestThreshold int, results []PassResult, code int) {
+	// Reachable from the binary since audit CON-01: --calibrate runs under the
+	// signal root and --timeout budget. Check cancellation before warming up so
+	// an already-canceled or expired context reports the interruption promptly.
+	if err := ctx.Err(); err != nil {
+		rep.Warning("Calibration interrupted.")
+		return 0, nil, apperrors.ExitCodeFor(err)
+	}
+	if len(thresholdsToTest) == 0 {
+		rep.Error("Calibration failed: no valid results obtained.")
+		return 0, nil, apperrors.ExitErrorGeneric
 	}
 
-	for _, threshold := range thresholdsToTest {
-		// Reachable from the binary since audit CON-01: --calibrate now runs
-		// under the signal root and the --timeout budget. Distinguish the two
-		// so the exit code matches the cause, as HandleCalculationError does
-		// for a failure raised inside a pass.
-		if err := ctx.Err(); err != nil {
-			rep.Warning("Calibration interrupted.")
-			if errors.Is(err, context.DeadlineExceeded) {
-				return 0, results, apperrors.ExitErrorTimeout
-			}
-			return 0, results, apperrors.ExitErrorCanceled
-		}
-
-		duration, err := runPass(threshold)
-
-		if err != nil {
-			rep.Error("Failure (%v)", err)
-			results = append(results, PassResult{threshold, 0, err})
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				// The pass failure has already been printed above; all that is
-				// needed from the error is the exit code (audit API-04).
-				return 0, results, apperrors.ExitCodeFor(err)
-			}
-			continue
-		}
-
-		results = append(results, PassResult{threshold, duration, nil})
-		if duration < bestDuration {
-			bestDuration, bestThreshold = duration, threshold
-		}
+	if warmCode := runCalibrationWarmup(ctx, rep, calculator, thresholdsToTest[0]); warmCode != apperrors.ExitSuccess {
+		return 0, nil, warmCode
 	}
 
-	if bestDuration == time.Duration(1<<63-1) {
+	samples, lastErr, trialCode := runInterleavedTrials(ctx, rep, calculator, thresholdsToTest)
+	bestThreshold, bestDuration, results := summarizePassSamples(thresholdsToTest, samples, lastErr)
+	if trialCode != apperrors.ExitSuccess {
+		return 0, results, trialCode
+	}
+	if bestDuration == noTiming {
 		rep.Error("Calibration failed: no valid results obtained.")
 		return 0, results, apperrors.ExitErrorGeneric
 	}
 	return bestThreshold, results, apperrors.ExitSuccess
 }
 
-// persistCalibrationProfile materializes a full-confidence profile for
-// the winning parallel threshold and writes it to profilePath. Warnings
-// are printed to out but save errors are non-fatal (the caller's exit
-// code reflects calibration success, not persistence success).
+// runCalibrationWarmup runs a single untimed pass at CalibrationN before any
+// candidate timing is recorded, stabilizing CPU frequency, bigfft pools, and
+// CalculationArena state so the first candidate does not absorb cold-start
+// costs (PERF-14, ANOM-13). Only context cancellation or deadline errors abort
+// the sweep here; calculation errors are left to the timed loop so each
+// candidate's failure is recorded normally.
+func runCalibrationWarmup(ctx context.Context, rep Reporter, calculator fibonacci.Calculator, threshold int) int {
+	_, err := calculator.Calculate(ctx, nil, 0, CalibrationN, fibonacci.Options{ParallelThreshold: threshold})
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		rep.Error("Failure (%v)", err)
+		return apperrors.ExitCodeFor(err)
+	}
+	return apperrors.ExitSuccess
+}
+
+// runInterleavedTrials executes calibrationPassTrials rounds across all
+// candidates, alternating forward and reverse order on successive rounds so
+// linear thermal or load drift affects early and late candidates symmetrically
+// (PERF-14, ANOM-13).
+func runInterleavedTrials(ctx context.Context, rep Reporter, calculator fibonacci.Calculator, thresholdsToTest []int) (samples [][]time.Duration, lastErr []error, code int) {
+	n := len(thresholdsToTest)
+	samples = make([][]time.Duration, n)
+	for i := range samples {
+		samples[i] = make([]time.Duration, 0, calibrationPassTrials)
+	}
+	lastErr = make([]error, n)
+
+	for round := 0; round < calibrationPassTrials; round++ {
+		for step := 0; step < n; step++ {
+			idx := step
+			if round%2 == 1 {
+				idx = n - 1 - step
+			}
+			if lastErr[idx] != nil {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				rep.Warning("Calibration interrupted.")
+				return samples, lastErr, apperrors.ExitCodeFor(err)
+			}
+
+			startTime := clock.Now()
+			_, err := calculator.Calculate(ctx, nil, 0, CalibrationN, fibonacci.Options{ParallelThreshold: thresholdsToTest[idx]})
+			duration := clock.Since(startTime)
+
+			if err != nil {
+				rep.Error("Failure (%v)", err)
+				lastErr[idx] = err
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					// The pass failure has already been printed above; all that is
+					// needed from the error is the exit code (audit API-04).
+					return samples, lastErr, apperrors.ExitCodeFor(err)
+				}
+				continue
+			}
+
+			samples[idx] = append(samples[idx], duration)
+		}
+	}
+
+	return samples, lastErr, apperrors.ExitSuccess
+}
+
+// summarizePassSamples collapses each candidate's trial samples into its median
+// duration and returns the winning threshold alongside the ordered results.
+func summarizePassSamples(thresholdsToTest []int, samples [][]time.Duration, lastErr []error) (bestThreshold int, bestDuration time.Duration, results []PassResult) {
+	results = make([]PassResult, 0, len(thresholdsToTest))
+	bestDuration = noTiming
+
+	for i, threshold := range thresholdsToTest {
+		if lastErr[i] != nil {
+			results = append(results, PassResult{Threshold: threshold, Err: lastErr[i]})
+			continue
+		}
+		if len(samples[i]) == 0 {
+			continue
+		}
+		med := medianDuration(samples[i])
+		results = append(results, PassResult{Threshold: threshold, Duration: med})
+		if med < bestDuration {
+			bestDuration, bestThreshold = med, threshold
+		}
+	}
+
+	return bestThreshold, bestDuration, results
+}
+
+// medianDuration returns the median of a duration slice without mutating the
+// caller's slice. Returns 0 when samples is empty.
+func medianDuration(samples []time.Duration) time.Duration {
+	if len(samples) == 0 {
+		return 0
+	}
+	ordered := slices.Clone(samples)
+	slices.Sort(ordered)
+	mid := len(ordered) / 2
+	if len(ordered)%2 == 1 {
+		return ordered[mid]
+	}
+	return ordered[mid-1] + (ordered[mid]-ordered[mid-1])/2
+}
+
+// persistCalibrationProfile materializes a partial-confidence profile for the
+// winning parallel threshold and writes it to profilePath. Warnings are
+// printed via rep, and save errors are non-fatal (the caller's exit code
+// reflects calibration success, not persistence success).
+//
+// Because RunCalibration sweeps only ParallelThreshold and fills
+// OptimalFFTThreshold and OptimalStrassenThreshold from static hardware
+// heuristics, Confidence is set to partialCalibrationConfidence rather than
+// 1.0 (PERF-14, ANOM-13).
 func persistCalibrationProfile(rep Reporter, profilePath string, bestThreshold int, calibrationDuration time.Duration) {
 	profile := NewProfile()
 	profile.OptimalParallelThreshold = bestThreshold
@@ -252,7 +351,7 @@ func persistCalibrationProfile(rep Reporter, profilePath string, bestThreshold i
 	profile.OptimalStrassenThreshold = config.EstimateOptimalStrassenThreshold()
 	profile.CalibrationN = CalibrationN
 	profile.CalibrationTime = calibrationDuration.String()
-	profile.Confidence = 1.0
+	profile.Confidence = partialCalibrationConfidence
 
 	if err := profile.SaveProfile(profilePath); err != nil {
 		rep.Warning("failed to save profile: %v", err)

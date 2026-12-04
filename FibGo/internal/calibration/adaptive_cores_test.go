@@ -28,15 +28,16 @@ func TestParallelThresholdsFor_EveryCoreBranch(t *testing.T) {
 		numCPU int
 		want   []int
 	}{
+		{"zero cores is sequential only", 0, []int{seq}},
 		{"single core is sequential only", 1, []int{seq}},
-		{"two cores", 2, []int{seq, 512, 1024, 2048, 4096}},
-		{"four cores, upper bound of the branch", 4, []int{seq, 512, 1024, 2048, 4096}},
-		{"five cores crosses into the medium branch", 5, []int{seq, 256, 512, 1024, 2048, 4096, 8192}},
-		{"eight cores, upper bound", 8, []int{seq, 256, 512, 1024, 2048, 4096, 8192}},
-		{"nine cores", 9, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384}},
-		{"sixteen cores, upper bound", 16, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384}},
-		{"seventeen cores takes the full range", 17, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768}},
-		{"very high core count", 128, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768}},
+		{"two cores", 2, []int{seq, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"four cores, upper bound of the branch", 4, []int{seq, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"five cores crosses into the medium branch", 5, []int{seq, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"eight cores, upper bound", 8, []int{seq, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"nine cores", 9, []int{seq, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"sixteen cores, upper bound", 16, []int{seq, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"seventeen cores takes the full range", 17, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
+		{"very high core count", 128, []int{seq, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536}},
 	}
 
 	for _, tt := range tests {
@@ -87,8 +88,12 @@ func TestParallelThresholds_AlwaysCarryTheSequentialBaseline(t *testing.T) {
 	t.Parallel()
 
 	for _, numCPU := range []int{1, 2, 3, 4, 6, 8, 12, 16, 24, 64, 256} {
+		full := parallelThresholdsFor(numCPU)
+		if numCPU > 1 && full[len(full)-1] != 65536 {
+			t.Errorf("numCPU=%d: highest parallel candidate = %d, want 65536", numCPU, full[len(full)-1])
+		}
 		for _, got := range [][]int{
-			parallelThresholdsFor(numCPU),
+			full,
 			quickParallelThresholdsFor(numCPU),
 		} {
 			if len(got) == 0 {
@@ -101,6 +106,11 @@ func TestParallelThresholds_AlwaysCarryTheSequentialBaseline(t *testing.T) {
 			if slices.Contains(got, 0) {
 				t.Errorf("numCPU=%d: candidate list contains 0, which normalizeOptions "+
 					"rewrites to the package default: %v", numCPU, got)
+			}
+			for i := 1; i < len(got); i++ {
+				if got[i] <= got[i-1] {
+					t.Errorf("numCPU=%d: candidates not strictly increasing at index %d: %v", numCPU, i, got)
+				}
 			}
 		}
 	}

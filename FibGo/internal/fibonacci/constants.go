@@ -62,16 +62,21 @@ const (
 	// places the crossover no lower than k = 6. It says nothing that singles
 	// out 500,000 bits.
 	//
-	// Observed: bigfft's 1800 words rests on an upstream TestCalibrate run
-	// (the comment on defaultFFTThresholdWords; the test is not in this
-	// repo). There, fftSize picks k = 8, two steps past the argument, the same
-	// kind of gap GMP reports against Toom-3. 500,000 bits is 4.3x that
-	// threshold (k = 9). No rationale for the 4.3x survives. On one host,
-	// bigfft beat math/big from 1800 words on and was 2.3-3x faster at 8000
-	// words (512,000 bits). This default is conservative, not an estimate of
-	// the crossover. (*MicroBenchmark).findFFTCrossover, in
-	// internal/calibration, is what measures it.
-	DefaultFFTThreshold = 500_000
+	// Measured (docs/audits/bench-fft-threshold-2026-12.txt): bigfft's own
+	// 1,800-word floor (115,200 bits on 64-bit) rests on an upstream
+	// TestCalibrate run (k = 8). The legacy 500,000-bit default (4.3x that
+	// floor) was a conservative safety margin that kept FastDoubling/1M
+	// (347,121 bits at the final step) stuck in math/big Karatsuba. An idle
+	// interleaved ABBA sweep across {180K, 220K, 260K, 500K} bits established
+	// 220,000 bits as strictly optimal: FastDoubling/1M drops -40.81%
+	// (p=0.000) multi-core and -25.92% (p=0.000) single-core with zero
+	// latency regressions across 100K..10M, FastDoubling/700K drops -30.79%
+	// (which 260,000 misses), and MatrixExp improves -14.93% at 1M and
+	// -18.42% at 10M while avoiding 180,000's premature FFT entry at
+	// 182K..217K bits (PERF-14, ANOM-07). (*MicroBenchmark).findFFTCrossover
+	// and CompleteStrategy in internal/calibration measure host-specific
+	// overrides.
+	DefaultFFTThreshold = 220_000
 
 	// DefaultStrassenThreshold is the matrix-entry size, in bits, above which
 	// multiplyMatrices switches from the classic 2x2 product (8 products, 4

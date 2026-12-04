@@ -3,6 +3,7 @@ package calibration
 import (
 	"context"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/agbruneau/FibGo/internal/config"
@@ -33,42 +34,36 @@ func TestGenerateParallelThresholds(t *testing.T) {
 			t.Errorf("For 1 CPU, expected 1 threshold, got %d", len(thresholds))
 		}
 	case numCPU <= 4:
-		if len(thresholds) < 5 {
-			t.Errorf("For %d CPUs, expected at least 5 thresholds, got %d", numCPU, len(thresholds))
+		if len(thresholds) < 7 {
+			t.Errorf("For %d CPUs, expected at least 7 thresholds, got %d", numCPU, len(thresholds))
 		}
 		// The sequential baseline is config.ThresholdDisabled (-1), not 0.
 		// FIB-02 changed the generator because normalizeOptions replaces a 0
 		// with the package default, so 0 silently duplicated the default
-		// candidate instead of measuring the no-parallelism run. This
-		// expectation was not updated with it, and it went unnoticed for
-		// months: the branch only runs on a host with 4 or fewer CPUs, which
-		// the maintainer's 24-core machine is not. The first CI run, on a
-		// 4-core GitHub runner, failed here immediately (audit PRO-01).
-		expected := []int{config.ThresholdDisabled, 512, 1024, 2048, 4096}
+		// candidate instead of measuring the no-parallelism run. PERF-14
+		// widened the multi-core grid through 65,536 bits to cover the
+		// measured parallel break-even region (ANOM-07, ANOM-13).
+		expected := []int{config.ThresholdDisabled, 2048, 4096, 8192, 16384, 32768, 65536}
 		for _, exp := range expected {
-			found := false
-			for _, th := range thresholds {
-				if th == exp {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if !slices.Contains(thresholds, exp) {
 				t.Errorf("Expected threshold %d not found in %v", exp, thresholds)
 			}
 		}
 	case numCPU <= 8:
-		if len(thresholds) < 7 {
-			t.Errorf("For %d CPUs, expected at least 7 thresholds, got %d", numCPU, len(thresholds))
-		}
-	case numCPU <= 16:
 		if len(thresholds) < 8 {
 			t.Errorf("For %d CPUs, expected at least 8 thresholds, got %d", numCPU, len(thresholds))
 		}
-	default:
+	case numCPU <= 16:
 		if len(thresholds) < 9 {
 			t.Errorf("For %d CPUs, expected at least 9 thresholds, got %d", numCPU, len(thresholds))
 		}
+	default:
+		if len(thresholds) < 10 {
+			t.Errorf("For %d CPUs, expected at least 10 thresholds, got %d", numCPU, len(thresholds))
+		}
+	}
+	if numCPU > 1 && !slices.Contains(thresholds, 65536) {
+		t.Errorf("For %d CPUs, expected 65536 in thresholds, got %v", numCPU, thresholds)
 	}
 
 	// Log the thresholds for visibility
@@ -118,12 +113,35 @@ func TestGenerateQuickParallelThresholds(t *testing.T) {
 func TestGenerateQuickStrassenThresholds(t *testing.T) {
 	t.Parallel()
 	thresholds := GenerateQuickStrassenThresholds()
+	want := []int{768, 1024, 1536, 2048, 3072, 4096}
 
-	if len(thresholds) < 2 {
-		t.Error("Expected multiple quick Strassen thresholds")
+	if !slices.Equal(thresholds, want) {
+		t.Errorf("GenerateQuickStrassenThresholds() = %v, want %v", thresholds, want)
 	}
 
 	t.Logf("Generated %d quick Strassen thresholds: %v", len(thresholds), thresholds)
+}
+
+func TestGenerateFFTThresholds(t *testing.T) {
+	t.Parallel()
+	thresholds := GenerateFFTThresholds()
+	if len(thresholds) == 0 || thresholds[0] != config.ThresholdDisabled {
+		t.Fatalf("GenerateFFTThresholds() = %v, want first element %d", thresholds, config.ThresholdDisabled)
+	}
+	if slices.Contains(thresholds, 0) {
+		t.Errorf("GenerateFFTThresholds() must not contain 0: %v", thresholds)
+	}
+	for i := 1; i < len(thresholds); i++ {
+		if thresholds[i] <= thresholds[i-1] {
+			t.Errorf("GenerateFFTThresholds() not strictly increasing at %d: %v", i, thresholds)
+		}
+	}
+	// Must bracket the measured 220,000-bit crossover on both sides.
+	for _, mustInclude := range []int{180000, 220000, 260000, 500000, 1000000} {
+		if !slices.Contains(thresholds, mustInclude) {
+			t.Errorf("GenerateFFTThresholds() = %v missing expected candidate %d", thresholds, mustInclude)
+		}
+	}
 }
 
 // TestBaselineCandidateIsGenuinelySequential is the FIB-02 red test: the

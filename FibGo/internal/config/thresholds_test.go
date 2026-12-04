@@ -185,6 +185,15 @@ func TestHeuristicThresholdInvariants(t *testing.T) {
 			if gotStrassen < 1024 {
 				t.Errorf("strassen(%+v) = %d fell below measured 1024-bit crossover floor", h, gotStrassen)
 			}
+
+			gotFFT := estimateFFTThresholdForHeuristic(h)
+			wantFFT := 220000
+			if 32<<(^uint(0)>>63) != 64 {
+				wantFFT = 110000
+			}
+			if gotFFT != wantFFT {
+				t.Errorf("fft(%+v) = %d, want %d", h, gotFFT, wantFFT)
+			}
 		}
 	}
 }

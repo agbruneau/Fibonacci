@@ -3,15 +3,20 @@ package calibration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agbruneau/FibGo/internal/apperrors"
 	"github.com/agbruneau/FibGo/internal/config"
 	"github.com/agbruneau/FibGo/internal/fibonacci"
 	"github.com/agbruneau/FibGo/internal/progress"
@@ -52,8 +57,8 @@ func (m *MockCalculator) Calculate(ctx context.Context, progressChan chan<- prog
 		duration -= 20 * time.Millisecond
 	}
 
-	// Strassen speedup
-	if opts.StrassenThreshold >= 192 && opts.StrassenThreshold <= 512 {
+	// Strassen speedup aligned with the widened GenerateQuickStrassenThresholds grid
+	if opts.StrassenThreshold >= 1024 && opts.StrassenThreshold <= 3072 {
 		duration -= 20 * time.Millisecond
 	}
 
@@ -709,5 +714,275 @@ func TestLoadCachedCalibrationRespectsExplicit(t *testing.T) {
 	}
 	if updated.StrassenThreshold != 4093 {
 		t.Errorf("StrassenThreshold = %d, want 4093 (from the profile, not pinned)", updated.StrassenThreshold)
+	}
+}
+
+// scriptedCalc records every Calculate invocation and delegates per-call delay
+// or error decisions to fn so tests can deterministically exercise warm-up,
+// interleaving, outlier rejection, and cancellation.
+type scriptedCalc struct {
+	mu                sync.Mutex
+	calls             []int
+	sawNonNilProgress bool
+	fn                func(ctx context.Context, callIdx int, threshold int) error
+}
+
+func (s *scriptedCalc) Name() string { return "scripted" }
+
+func (s *scriptedCalc) Calculate(ctx context.Context, progressChan chan<- progress.ProgressUpdate, _ int, _ uint64, opts fibonacci.Options) (*big.Int, error) {
+	s.mu.Lock()
+	callIdx := len(s.calls)
+	s.calls = append(s.calls, opts.ParallelThreshold)
+	if progressChan != nil {
+		s.sawNonNilProgress = true
+	}
+	s.mu.Unlock()
+
+	if s.fn != nil {
+		if err := s.fn(ctx, callIdx, opts.ParallelThreshold); err != nil {
+			return nil, err
+		}
+	}
+	return big.NewInt(1), nil
+}
+
+func TestRunPassSequence_WarmupInterleavedMedianAndNoProgressUI(t *testing.T) {
+	t.Parallel()
+
+	thresholds := []int{config.ThresholdDisabled, 4096, 16384}
+	// Track timed trial index per threshold (excluding the initial warm-up).
+	trialCount := make(map[int]int)
+	var mu sync.Mutex
+
+	calc := &scriptedCalc{
+		fn: func(ctx context.Context, callIdx int, threshold int) error {
+			var delay time.Duration
+			if callIdx == 0 {
+				// Cold-start spike on the untimed warm-up must not distort the
+				// first candidate's recorded median duration.
+				delay = 60 * time.Millisecond
+			} else {
+				mu.Lock()
+				idx := trialCount[threshold]
+				trialCount[threshold] = idx + 1
+				mu.Unlock()
+
+				switch threshold {
+				case config.ThresholdDisabled:
+					delay = 28 * time.Millisecond
+				case 4096:
+					// Single-trial outlier spike in round 1; median stays 3ms.
+					if idx == 1 {
+						delay = 80 * time.Millisecond
+					} else {
+						delay = 3 * time.Millisecond
+					}
+				case 16384:
+					delay = 16 * time.Millisecond
+				}
+			}
+
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+				return nil
+			}
+		},
+	}
+
+	best, results, code := runPassSequence(context.Background(), NopReporter{}, calc, thresholds)
+	if code != apperrors.ExitSuccess {
+		t.Fatalf("runPassSequence exit code = %d, want %d", code, apperrors.ExitSuccess)
+	}
+	if best != 4096 {
+		t.Errorf("bestThreshold = %d, want 4096 (median should reject single-trial 80ms outlier)", best)
+	}
+	if calc.sawNonNilProgress {
+		t.Error("runPassSequence passed a non-nil progress channel during timed calibration")
+	}
+
+	wantOrder := []int{
+		config.ThresholdDisabled,              // untimed warm-up
+		config.ThresholdDisabled, 4096, 16384, // round 0 (forward)
+		16384, 4096, config.ThresholdDisabled, // round 1 (reverse)
+		config.ThresholdDisabled, 4096, 16384, // round 2 (forward)
+	}
+	if !slices.Equal(calc.calls, wantOrder) {
+		t.Errorf("call order = %v, want %v", calc.calls, wantOrder)
+	}
+
+	if len(results) != len(thresholds) {
+		t.Fatalf("len(results) = %d, want %d", len(results), len(thresholds))
+	}
+	for i, wantTh := range thresholds {
+		if results[i].Threshold != wantTh {
+			t.Errorf("results[%d].Threshold = %d, want %d", i, results[i].Threshold, wantTh)
+		}
+		if results[i].Err != nil {
+			t.Errorf("results[%d].Err = %v, want nil", i, results[i].Err)
+		}
+	}
+	if results[0].Duration >= 50*time.Millisecond {
+		t.Errorf("results[0].Duration = %v; warm-up cold-start spike leaked into candidate 0", results[0].Duration)
+	}
+	if results[1].Duration >= 25*time.Millisecond {
+		t.Errorf("results[1].Duration = %v; single-trial outlier distorted median for candidate 4096", results[1].Duration)
+	}
+}
+
+func TestRunCalibration_SuppressesProgressDisplayAndPersistsPartialConfidence(t *testing.T) {
+	t.Parallel()
+
+	calc := &scriptedCalc{}
+	registry := map[string]fibonacci.Calculator{"fast": calc}
+	profilePath := filepath.Join(t.TempDir(), "partial_profile.json")
+
+	var progressCalls atomic.Int32
+	spyProgress := func(wg *sync.WaitGroup, progressChan <-chan progress.ProgressUpdate, _ int, _ io.Writer) {
+		progressCalls.Add(1)
+		defer wg.Done()
+		for range progressChan {
+		}
+	}
+
+	exitCode := RunCalibration(context.Background(), io.Discard, newTestReporter(io.Discard), registry, profilePath, spyProgress)
+	if exitCode != apperrors.ExitSuccess {
+		t.Fatalf("RunCalibration exit code = %d, want %d", exitCode, apperrors.ExitSuccess)
+	}
+	if got := progressCalls.Load(); got != 0 {
+		t.Errorf("progressDisplay called %d times, want 0 during timed calibration", got)
+	}
+	if calc.sawNonNilProgress {
+		t.Error("RunCalibration passed a non-nil progress channel to calculator")
+	}
+
+	loaded, err := loadProfile(profilePath)
+	if err != nil {
+		t.Fatalf("loadProfile failed: %v", err)
+	}
+	if loaded.ProfileVersion != CurrentProfileVersion {
+		t.Errorf("ProfileVersion = %d, want %d", loaded.ProfileVersion, CurrentProfileVersion)
+	}
+	if loaded.Confidence <= 0 || loaded.Confidence >= 1.0 {
+		t.Errorf("Confidence = %v, want strictly in (0, 1) when FFT/Strassen are static heuristics", loaded.Confidence)
+	}
+	if loaded.Confidence != partialCalibrationConfidence {
+		t.Errorf("Confidence = %v, want %v", loaded.Confidence, partialCalibrationConfidence)
+	}
+	if loaded.OptimalFFTThreshold != config.EstimateOptimalFFTThreshold() {
+		t.Errorf("OptimalFFTThreshold = %d, want heuristic %d",
+			loaded.OptimalFFTThreshold, config.EstimateOptimalFFTThreshold())
+	}
+	if loaded.OptimalStrassenThreshold != config.EstimateOptimalStrassenThreshold() {
+		t.Errorf("OptimalStrassenThreshold = %d, want heuristic %d",
+			loaded.OptimalStrassenThreshold, config.EstimateOptimalStrassenThreshold())
+	}
+}
+
+func TestRunPassSequence_EdgeCasesAndCancellation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty thresholds returns generic error", func(t *testing.T) {
+		t.Parallel()
+		calc := &scriptedCalc{}
+		_, _, code := runPassSequence(context.Background(), NopReporter{}, calc, nil)
+		if code != apperrors.ExitErrorGeneric {
+			t.Errorf("code = %d, want %d", code, apperrors.ExitErrorGeneric)
+		}
+		if len(calc.calls) != 0 {
+			t.Errorf("expected 0 calculator calls, got %d", len(calc.calls))
+		}
+	})
+
+	t.Run("canceled during warmup aborts immediately", func(t *testing.T) {
+		t.Parallel()
+		calc := &scriptedCalc{
+			fn: func(_ context.Context, _ int, _ int) error {
+				return context.Canceled
+			},
+		}
+		_, _, code := runPassSequence(context.Background(), NopReporter{}, calc, []int{config.ThresholdDisabled, 4096})
+		if code != apperrors.ExitErrorCanceled {
+			t.Errorf("code = %d, want %d", code, apperrors.ExitErrorCanceled)
+		}
+		if len(calc.calls) != 1 {
+			t.Errorf("expected exactly 1 call (warm-up), got %d", len(calc.calls))
+		}
+	})
+
+	t.Run("deadline exceeded mid-sweep aborts promptly", func(t *testing.T) {
+		t.Parallel()
+		calc := &scriptedCalc{
+			fn: func(_ context.Context, callIdx int, _ int) error {
+				if callIdx == 2 {
+					return context.DeadlineExceeded
+				}
+				return nil
+			},
+		}
+		_, _, code := runPassSequence(context.Background(), NopReporter{}, calc, []int{config.ThresholdDisabled, 4096, 16384})
+		if code != apperrors.ExitErrorTimeout {
+			t.Errorf("code = %d, want %d", code, apperrors.ExitErrorTimeout)
+		}
+		if len(calc.calls) != 3 {
+			t.Errorf("expected sweep to stop after 3 calls, got %d", len(calc.calls))
+		}
+	})
+
+	t.Run("partial candidate failure is skipped on later rounds", func(t *testing.T) {
+		t.Parallel()
+		simErr := errors.New("boom")
+		calc := &scriptedCalc{
+			fn: func(_ context.Context, callIdx int, threshold int) error {
+				if callIdx > 0 && threshold == 4096 {
+					return simErr
+				}
+				return nil
+			},
+		}
+		best, results, code := runPassSequence(context.Background(), NopReporter{}, calc, []int{config.ThresholdDisabled, 4096})
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("code = %d, want %d", code, apperrors.ExitSuccess)
+		}
+		if best != config.ThresholdDisabled {
+			t.Errorf("best = %d, want %d", best, config.ThresholdDisabled)
+		}
+		if len(results) != 2 || results[1].Err == nil {
+			t.Fatalf("expected candidate 4096 to record error, got %+v", results)
+		}
+		// 1 warm-up + 3 trials for -1 + 1 failed trial for 4096 = 5 calls.
+		if len(calc.calls) != 5 {
+			t.Errorf("expected 5 calls (failed candidate skipped in rounds 1-2), got %d (%v)", len(calc.calls), calc.calls)
+		}
+	})
+}
+
+func TestMedianDuration(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		in   []time.Duration
+		want time.Duration
+	}{
+		{"empty", nil, 0},
+		{"single", []time.Duration{7 * time.Millisecond}, 7 * time.Millisecond},
+		{"odd unsorted", []time.Duration{90 * time.Millisecond, 10 * time.Millisecond, 30 * time.Millisecond}, 30 * time.Millisecond},
+		{"even unsorted", []time.Duration{40 * time.Millisecond, 10 * time.Millisecond, 30 * time.Millisecond, 20 * time.Millisecond}, 25 * time.Millisecond},
+		{"overflow safe midpoint", []time.Duration{time.Duration(math.MaxInt64 - 2), time.Duration(math.MaxInt64)}, time.Duration(math.MaxInt64 - 1)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			snapshot := slices.Clone(tt.in)
+			if got := medianDuration(tt.in); got != tt.want {
+				t.Errorf("medianDuration(%v) = %v, want %v", tt.in, got, tt.want)
+			}
+			if !slices.Equal(tt.in, snapshot) {
+				t.Errorf("medianDuration mutated caller slice: got %v, want %v", tt.in, snapshot)
+			}
+		})
 	}
 }

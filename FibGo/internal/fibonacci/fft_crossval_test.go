@@ -11,10 +11,10 @@ import (
 // independent modular oracle.
 //
 // The FFT branch of AdaptiveStrategy.ExecuteStep is taken when the operand
-// FK1 = F(k+1) exceeds DefaultFFTThreshold (500_000 bits), and the largest k a
-// doubling loop reaches is about n/2. F(k) has about 0.694·k bits, so n must
-// exceed ≈ 1.44M; n = 1_000_000, used here until 2026-09-23, never reached the
-// branch (EVAL-13). n = 1_500_000 gives an FK1 of ≈ 520k bits on the last step.
+// exceeds DefaultFFTThreshold (220_000 bits, tuned from 500_000 in PERF-14),
+// and the largest k a doubling loop reaches is about n/2. F(k) has about
+// 0.694·k bits, so n = 1_500_000 gives an operand of ≈ 520k bits on the last
+// step and stays well inside the FFT regime (EVAL-13).
 func TestCalculators_AboveDefaultFFTThreshold(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping FFT-regime cross-validation in -short mode")

@@ -155,7 +155,7 @@ func TestShouldParallelizeMatrix_ParallelFFTGuard(t *testing.T) {
 	}{
 		{"below_parallel_threshold", opts, 1000, 2000, false},
 		{"sub_fft_parallel", opts, 10_000, 50_000, true},
-		{"asymmetric_mathbig_stays_parallel", opts, 387_000, 728_000, true},
+		{"asymmetric_mathbig_stays_parallel", opts, DefaultFFTThreshold - 50_000, DefaultFFTThreshold + 200_000, true},
 		{"both_fft_below_5M_sequential", opts, 700_000, 2_900_000, false},
 		{"both_fft_at_5M_sequential", opts, 1_000_000, ParallelFFTThreshold, false},
 		{"both_fft_above_5M_parallel", opts, 1_120_000, ParallelFFTThreshold + 1, true},
