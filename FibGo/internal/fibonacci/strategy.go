@@ -82,6 +82,19 @@ type DoublingStepExecutor interface {
 	ExecuteFinalStep(ctx context.Context, s *CalculationState, nOdd bool, opts Options, inParallel bool) error
 }
 
+// takahashiStepExecutor is an internal extension implemented by both
+// AdaptiveStrategy and FFTOnlyStrategy to execute Takahashi's 2-squaring
+// recurrence on the (a, c) = (F(k), F(k-1)) invariant (2 squarings per
+// interior bit, 1 multiplication on the final bit for both even and odd n).
+// Adopted everywhere per ADR-0015 D2 verdict (a) (see
+// docs/audits/bench-takahashi-2026-12.txt); keeping it as an internal
+// extension preserves the exported DoublingStepExecutor contract
+// (REQ-PERF-02, PERF-09).
+type takahashiStepExecutor interface {
+	executeTakahashiStep(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error
+	executeTakahashiFinalStep(ctx context.Context, s *CalculationState, nOdd, signMinus bool, opts Options) error
+}
+
 // AdaptiveStrategy uses smartMultiply and smartSquare to adaptively choose
 // between math/big and FFT-based multiplication based on operand sizes
 // and thresholds.
@@ -121,6 +134,26 @@ func (s *AdaptiveStrategy) ExecuteFinalStep(ctx context.Context, state *Calculat
 		return executeFinalDoublingStepFFT(ctx, state, nOdd, inParallel)
 	}
 	return executeFinalDoublingStepMultiplications(ctx, s, state, nOdd, opts, inParallel)
+}
+
+// executeTakahashiStep computes T1 = a^2 and T2 = c^2 for Takahashi's
+// 2-squaring recurrence, routing to the 4-transform FFT path once a = F(k)
+// exceeds FFTThreshold (PERF-09).
+func (s *AdaptiveStrategy) executeTakahashiStep(ctx context.Context, state *CalculationState, opts Options, inParallel bool) error {
+	if opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold {
+		return executeTakahashiStepFFT(ctx, state, inParallel)
+	}
+	return executeTakahashiStepMultiplications(ctx, s, state, opts, inParallel)
+}
+
+// executeTakahashiFinalStep computes F(n) in 1 multiplication for both even
+// and odd n on the final bit, routing to the 3-transform FFT product once
+// a = F(k) exceeds FFTThreshold (PERF-09).
+func (s *AdaptiveStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, opts Options) error {
+	if opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold {
+		return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus)
+	}
+	return executeTakahashiFinalStepMultiplications(s, state, nOdd, signMinus, opts)
 }
 
 // FFTOnlyStrategy forces FFT-based multiplication for all operations,
@@ -180,4 +213,16 @@ func (s *FFTOnlyStrategy) ExecuteStep(ctx context.Context, state *CalculationSta
 // even, 4 transforms + 2 pointwise squarings when n is odd) (PERF-08).
 func (s *FFTOnlyStrategy) ExecuteFinalStep(ctx context.Context, state *CalculationState, nOdd bool, _ Options, inParallel bool) error {
 	return executeFinalDoublingStepFFT(ctx, state, nOdd, inParallel)
+}
+
+// executeTakahashiStep computes T1 = a^2 and T2 = c^2 via the 4-transform FFT
+// squaring step (PERF-09).
+func (s *FFTOnlyStrategy) executeTakahashiStep(ctx context.Context, state *CalculationState, _ Options, inParallel bool) error {
+	return executeTakahashiStepFFT(ctx, state, inParallel)
+}
+
+// executeTakahashiFinalStep computes F(n) via a single 3-transform FFT product
+// for both even and odd n (PERF-09).
+func (s *FFTOnlyStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, _ Options) error {
+	return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus)
 }

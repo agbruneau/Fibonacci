@@ -245,16 +245,180 @@ func advanceUint64Prefix(n uint64, numBits int) (fk, fk1 uint64, nextBit int, do
 	return fk, fk1, -1, true
 }
 
+// bigTwo is an immutable package-level constant used for the 2*(-1)^k term in
+// Takahashi's 2-squaring recurrence without per-step heap allocation (PERF-09).
+var bigTwo = big.NewInt(2)
+
+// executeTakahashiStepMultiplications computes the two squarings T1 = a^2 and
+// T2 = c^2 required by an interior Takahashi doubling step (PERF-09).
+func executeTakahashiStepMultiplications(ctx context.Context, strategy Multiplier, s *CalculationState, opts Options, inParallel bool) error {
+	if inParallel {
+		return executeParallel2(ctx,
+			func() error {
+				var err error
+				s.T1, err = strategy.Square(s.T1, s.FK, opts)
+				if err != nil {
+					return fmt.Errorf("parallel Takahashi square a failed: %w", err)
+				}
+				return nil
+			},
+			func() error {
+				var err error
+				s.T2, err = strategy.Square(s.T2, s.FK1, opts)
+				if err != nil {
+					return fmt.Errorf("parallel Takahashi square c failed: %w", err)
+				}
+				return nil
+			},
+		)
+	}
+
+	var err error
+	s.T1, err = strategy.Square(s.T1, s.FK, opts)
+	if err != nil {
+		return fmt.Errorf("takahashi square a failed: %w", err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled after takahashi square a: %w", ctxErr)
+	}
+	s.T2, err = strategy.Square(s.T2, s.FK1, opts)
+	if err != nil {
+		return fmt.Errorf("takahashi square c failed: %w", err)
+	}
+	return nil
+}
+
+// executeTakahashiFinalStepMultiplications computes F(n) on the final bit
+// (i == 0) using a single multiplication for both parities and stores F(n) in
+// s.FK (PERF-09):
+//   - even (n = 2k):   F(2k)   = a * (a + 2*c)
+//   - odd  (n = 2k+1): F(2k+1) = (2*a - c) * (2*a + c) + 2*(-1)^k
+func executeTakahashiFinalStepMultiplications(strategy Multiplier, s *CalculationState, nOdd, signMinus bool, opts Options) error {
+	if !nOdd {
+		s.T1.Lsh(s.FK1, 1)
+		s.T1.Add(s.T1, s.FK)
+		var err error
+		s.T3, err = strategy.Multiply(s.T3, s.FK, s.T1, opts)
+		if err != nil {
+			return fmt.Errorf("final Takahashi even multiply a*(a+2*c) failed: %w", err)
+		}
+		s.FK, s.T3 = s.T3, s.FK
+		return nil
+	}
+
+	s.T1.Lsh(s.FK, 1)
+	s.T2.Sub(s.T1, s.FK1) // 2*a - c
+	s.T1.Add(s.T1, s.FK1) // 2*a + c
+	var err error
+	s.T3, err = strategy.Multiply(s.T3, s.T2, s.T1, opts)
+	if err != nil {
+		return fmt.Errorf("final Takahashi odd multiply (2*a-c)*(2*a+c) failed: %w", err)
+	}
+	if signMinus {
+		s.T3.Sub(s.T3, bigTwo)
+	} else {
+		s.T3.Add(s.T3, bigTwo)
+	}
+	s.FK, s.T3 = s.T3, s.FK
+	return nil
+}
+
+// executeDoublingLoopTakahashi runs the Fast Doubling loop with Takahashi's
+// 2-squaring invariant (a, c) = (F(k), F(k-1)) in (s.FK, s.FK1), tracking
+// (-1)^k via signMinus = (k & 1 == 1). Adopted across both sub-FFT and FFT
+// regimes under ADR-0015 D2 verdict (a) after the ABBA duel in
+// docs/audits/bench-takahashi-2026-12.txt measured -15.93% to -24.03%
+// multi-core and -16.24% to -26.85% single-core with zero sub-FFT regression
+// (REQ-PERF-02, PERF-09).
+func executeDoublingLoopTakahashi(
+	ctx context.Context,
+	reporter progress.ProgressCallback,
+	n uint64,
+	numBits int,
+	currentOpts Options,
+	s *CalculationState,
+	useParallel bool,
+	ts takahashiStepExecutor,
+) (*big.Int, error) {
+	lastReportedProgress := -1.0
+
+	fkU64, fk1U64, startBit, done := advanceUint64Prefix(n, numBits)
+	if done {
+		s.FK.SetUint64(fkU64)
+		progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
+		return s.FK, nil
+	}
+
+	// Convert prefix output (F(k), F(k+1)) into (a, c) = (F(k), F(k-1)) via
+	// F(k-1) = F(k+1) - F(k). Because done is false only for n >= 94, k >= 46
+	// always holds so fk1U64 >= fkU64.
+	s.FK.SetUint64(fkU64)
+	s.FK1.SetUint64(fk1U64 - fkU64)
+	signMinus := ((n >> (startBit + 1)) & 1) == 1
+
+	for i := startBit; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("fast doubling calculation canceled at bit %d/%d: %w", i, numBits-1, err)
+		}
+
+		fkBitLen := s.FK.BitLen()
+		fk1BitLen := s.FK1.BitLen()
+		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, fkBitLen, fk1BitLen)
+
+		if i == 0 {
+			if err := ts.executeTakahashiFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts); err != nil {
+				return nil, fmt.Errorf("final doubling step failed: %w", err)
+			}
+			progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
+			break
+		}
+
+		// Compute T1 = a^2 (sa) and T2 = c^2 (sc) using 2 squarings only.
+		if err := ts.executeTakahashiStep(ctx, s, currentOpts, shouldParallel); err != nil {
+			return nil, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
+		}
+
+		// Post-squaring linear combination in arena slots (0 allocations):
+		//   T3 = F(2k-1) = sa + sc
+		//   T1 = F(2k+1) = 4*sa - sc + 2*(-1)^k
+		//   T2 = F(2k)   = F(2k+1) - F(2k-1)
+		s.T3.Add(s.T1, s.T2)
+		s.T1.Lsh(s.T1, 2)
+		s.T1.Sub(s.T1, s.T2)
+		if signMinus {
+			s.T1.Sub(s.T1, bigTwo)
+		} else {
+			s.T1.Add(s.T1, bigTwo)
+		}
+		s.T2.Sub(s.T1, s.T3)
+
+		if (n>>i)&1 == 1 {
+			// Next index 2k+1 (odd): (a, c) = (F(2k+1), F(2k)) = (T1, T2).
+			s.FK, s.FK1, s.T1, s.T2 = s.T1, s.T2, s.FK, s.FK1
+			signMinus = true
+		} else {
+			// Next index 2k (even): (a, c) = (F(2k), F(2k-1)) = (T2, T3).
+			s.FK, s.FK1, s.T2, s.T3 = s.T2, s.T3, s.FK, s.FK1
+			signMinus = false
+		}
+
+		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
+	}
+	return s.FK, nil
+}
+
 // ExecuteDoublingLoop executes the Fast Doubling algorithm loop.
 // This is the core computation logic shared by FastDoublingCalculator and
 // FFTBasedCalculator.
 //
 // The algorithm iterates over the bits of n from most significant to least
 // significant, consuming the leading bits in uint64 registers while values fit
-// in 64 bits, then performing big.Int doubling and addition steps, and finally
-// specializing the last bit (i == 0) to compute only F(n) (PERF-08).
-// When useParallel is true and operands are large enough, multiplications
-// are executed in parallel to leverage multi-core processors.
+// in 64 bits, then performing big.Int doubling steps via Takahashi's 2-squaring
+// recurrence (adopted under ADR-0015 D2 — see docs/audits/bench-takahashi-2026-12.txt,
+// REQ-PERF-02, PERF-09), and finally specializing the last bit (i == 0) to
+// compute only F(n) in 1 multiplication (PERF-08, PERF-09).
+// Custom DoublingStepExecutor implementations that do not implement the
+// internal Takahashi extension fall back cleanly to the 3-product loop.
 //
 // Parameters:
 //   - ctx: The context for managing cancellation and deadlines.
@@ -277,10 +441,16 @@ func (f *DoublingFramework) ExecuteDoublingLoop(ctx context.Context, reporter pr
 		return nil, fmt.Errorf("fast doubling calculation canceled before start: %w", err)
 	}
 
-	lastReportedProgress := -1.0
-
 	// Normalize options to ensure consistent default threshold handling
 	currentOpts := normalizeOptions(opts)
+
+	// Takahashi 2-squaring recurrence adopted across all regimes per ADR-0015 D2
+	// verdict (a) (docs/audits/bench-takahashi-2026-12.txt, REQ-PERF-02, PERF-09).
+	if ts, ok := f.strategy.(takahashiStepExecutor); ok {
+		return executeDoublingLoopTakahashi(ctx, reporter, n, numBits, currentOpts, s, useParallel, ts)
+	}
+
+	lastReportedProgress := -1.0
 
 	// Consume the leading MSB bits in pure uint64 registers while all values
 	// fit in 64 bits, avoiding 6-7 big.Int/FFT iterations and per-step BitLen

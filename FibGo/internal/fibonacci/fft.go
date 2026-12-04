@@ -219,6 +219,95 @@ func executeDoublingStepFFT(ctx context.Context, s *CalculationState, opts Optio
 	return executeFFTTransforms(ctx, &fkPoly, &fk1Poly, s, m, inParallel)
 }
 
+// executeFFTProductInto computes s.T3 = x * y via 2 forward transforms, 1
+// pointwise Mul, and 1 inverse transform using s.bump (3 transforms total),
+// preserving s.T3's arena-backed capacity (PERF-08, PERF-09).
+func executeFFTProductInto(ctx context.Context, s *CalculationState, x, y *big.Int) error {
+	xWords := len(x.Bits())
+	yWords := len(y.Bits())
+	targetWords := xWords + yWords + FFTSafetyMarginWords
+	k, m := bigfft.GetFFTParams(targetWords)
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before final FFT transforms: %w", err)
+	}
+
+	var targetOperandN uint64
+	if s.targetN > 0 {
+		targetOperandN = s.targetN/2 + 1
+	}
+	warmFFTPoolsForOperandBits(avgOperandBits(x.BitLen(), y.BitLen()), targetOperandN)
+
+	nWords := bigfft.ValueSize(k, m, 2)
+	ba := acquireStateBump(s, xWords+yWords)
+
+	pX := bigfft.PolyFromInt(x, k, m)
+	xPoly, err := pX.TransformWithBump(nWords, ba)
+	if err != nil {
+		return fmt.Errorf("final FFT transform operand 1 failed: %w", err)
+	}
+	defer xPoly.Release()
+
+	pY := bigfft.PolyFromInt(y, k, m)
+	yPoly, err := pY.TransformWithBump(nWords, ba)
+	if err != nil {
+		return fmt.Errorf("final FFT transform operand 2 failed: %w", err)
+	}
+	defer yPoly.Release()
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled before final FFT multiply: %w", ctxErr)
+	}
+
+	v, err := xPoly.Mul(&yPoly)
+	if err != nil {
+		return fmt.Errorf("final FFT pointwise multiply failed: %w", err)
+	}
+	if invErr := fftInvTransformPolValues(&s.T3, m, v); invErr != nil {
+		return fmt.Errorf("final FFT inverse transform failed: %w", invErr)
+	}
+	return nil
+}
+
+// executeTwoFFTSquares executes two pointwise squarings and inverse transforms
+// (*dst1 = poly1², *dst2 = poly2²), running concurrently via executeParallel2
+// when inParallel is true (PERF-08, PERF-09).
+func executeTwoFFTSquares(ctx context.Context, poly1, poly2 *bigfft.PolValues, dst1, dst2 **big.Int, m int, inParallel bool) error {
+	if inParallel {
+		op1 := func() error {
+			v, err := poly1.Sqr()
+			if err != nil {
+				return err
+			}
+			return fftInvTransformPolValues(dst1, m, v)
+		}
+		op2 := func() error {
+			v, err := poly2.Sqr()
+			if err != nil {
+				return err
+			}
+			return fftInvTransformPolValues(dst2, m, v)
+		}
+		return executeParallel2(ctx, op1, op2)
+	}
+
+	v, err := poly1.Sqr()
+	if err != nil {
+		return err
+	}
+	if invErr := fftInvTransformPolValues(dst1, m, v); invErr != nil {
+		return invErr
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled after FFT square 1: %w", ctxErr)
+	}
+	v, err = poly2.Sqr()
+	if err != nil {
+		return err
+	}
+	return fftInvTransformPolValues(dst2, m, v)
+}
+
 // executeFinalDoublingStepFFT computes only F(n) on the final doubling step
 // (i == 0), writing the result into s.FK and discarding F(n+1) (PERF-08).
 func executeFinalDoublingStepFFT(ctx context.Context, s *CalculationState, nOdd, inParallel bool) error {
@@ -234,49 +323,8 @@ func executeFinalDoublingStepFFT(ctx context.Context, s *CalculationState, nOdd,
 func executeFinalDoublingEvenFFT(ctx context.Context, s *CalculationState) error {
 	s.T1.Lsh(s.FK1, 1)
 	s.T1.Sub(s.T1, s.FK)
-
-	fkWords := len(s.FK.Bits())
-	t1Words := len(s.T1.Bits())
-	targetWords := fkWords + t1Words + FFTSafetyMarginWords
-	k, m := bigfft.GetFFTParams(targetWords)
-
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("canceled before final FFT transforms: %w", err)
-	}
-
-	var targetOperandN uint64
-	if s.targetN > 0 {
-		targetOperandN = s.targetN/2 + 1
-	}
-	warmFFTPoolsForOperandBits(avgOperandBits(s.FK.BitLen(), s.T1.BitLen()), targetOperandN)
-
-	nWords := bigfft.ValueSize(k, m, 2)
-	ba := acquireStateBump(s, fkWords+t1Words)
-
-	pFk := bigfft.PolyFromInt(s.FK, k, m)
-	fkPoly, err := pFk.TransformWithBump(nWords, ba)
-	if err != nil {
-		return fmt.Errorf("final FFT transform FK failed: %w", err)
-	}
-	defer fkPoly.Release()
-
-	pT1 := bigfft.PolyFromInt(s.T1, k, m)
-	t1Poly, err := pT1.TransformWithBump(nWords, ba)
-	if err != nil {
-		return fmt.Errorf("final FFT transform (2*FK1-FK) failed: %w", err)
-	}
-	defer t1Poly.Release()
-
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("canceled before final FFT multiply: %w", ctxErr)
-	}
-
-	v, err := fkPoly.Mul(&t1Poly)
-	if err != nil {
-		return fmt.Errorf("final FFT pointwise multiply failed: %w", err)
-	}
-	if invErr := fftInvTransformPolValues(&s.T3, m, v); invErr != nil {
-		return fmt.Errorf("final FFT inverse transform failed: %w", invErr)
+	if err := executeFFTProductInto(ctx, s, s.FK, s.T1); err != nil {
+		return err
 	}
 	s.FK, s.T3 = s.T3, s.FK
 	return nil
@@ -317,7 +365,7 @@ func executeFinalDoublingOddFFT(ctx context.Context, s *CalculationState, inPara
 	}
 	defer fk1Poly.Release()
 
-	if invErr := executeFinalOddFFTTransforms(ctx, &fkPoly, &fk1Poly, s, m, inParallel); invErr != nil {
+	if invErr := executeTwoFFTSquares(ctx, &fk1Poly, &fkPoly, &s.T1, &s.T2, m, inParallel); invErr != nil {
 		return invErr
 	}
 	s.T1.Add(s.T1, s.T2)
@@ -325,43 +373,74 @@ func executeFinalDoublingOddFFT(ctx context.Context, s *CalculationState, inPara
 	return nil
 }
 
-// executeFinalOddFFTTransforms executes only the two pointwise squarings and
-// inverse transforms (T1 = FK1², T2 = FK²) needed for odd final step F(2k+1)
-// (PERF-08).
-func executeFinalOddFFTTransforms(ctx context.Context, fkPoly, fk1Poly *bigfft.PolValues, s *CalculationState, m int, inParallel bool) error {
-	if inParallel {
-		op1 := func() error {
-			v, err := fk1Poly.Sqr()
-			if err != nil {
-				return err
-			}
-			return fftInvTransformPolValues(&s.T1, m, v)
-		}
-		op2 := func() error {
-			v, err := fkPoly.Sqr()
-			if err != nil {
-				return err
-			}
-			return fftInvTransformPolValues(&s.T2, m, v)
-		}
-		return executeParallel2(ctx, op1, op2)
+// executeTakahashiStepFFT computes T1 = a^2 and T2 = c^2 for an interior
+// Takahashi doubling step using 2 forward transforms, 2 pointwise squarings,
+// and 2 inverse transforms (4 transforms total instead of 5; adopted under
+// ADR-0015 D2 — docs/audits/bench-takahashi-2026-12.txt) (REQ-PERF-02, PERF-09).
+func executeTakahashiStepFFT(ctx context.Context, s *CalculationState, inParallel bool) error {
+	maxWords := max(len(s.FK.Bits()), len(s.FK1.Bits()))
+	targetWords := 2*maxWords + FFTSafetyMarginWords
+	k, m := bigfft.GetFFTParams(targetWords)
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before Takahashi FFT transforms: %w", err)
 	}
 
-	v, err := fk1Poly.Sqr()
+	var targetOperandN uint64
+	if s.targetN > 0 {
+		targetOperandN = s.targetN/2 + 1
+	}
+	warmFFTPoolsForOperandBits(max(s.FK.BitLen(), s.FK1.BitLen()), targetOperandN)
+
+	nWords := bigfft.ValueSize(k, m, 2)
+	ba := acquireStateBump(s, 2*maxWords)
+
+	pA := bigfft.PolyFromInt(s.FK, k, m)
+	aPoly, err := pA.TransformWithBump(nWords, ba)
 	if err != nil {
+		return fmt.Errorf("takahashi FFT transform a failed: %w", err)
+	}
+	defer aPoly.Release()
+
+	pC := bigfft.PolyFromInt(s.FK1, k, m)
+	cPoly, err := pC.TransformWithBump(nWords, ba)
+	if err != nil {
+		return fmt.Errorf("takahashi FFT transform c failed: %w", err)
+	}
+	defer cPoly.Release()
+
+	return executeTwoFFTSquares(ctx, &aPoly, &cPoly, &s.T1, &s.T2, m, inParallel)
+}
+
+// executeTakahashiFinalStepFFT computes F(n) on the final bit (i == 0) via a
+// single 3-transform FFT product for both parities and stores F(n) in s.FK
+// (REQ-PERF-02, PERF-09):
+//   - even (n = 2k):   F(2k)   = a * (a + 2*c)
+//   - odd  (n = 2k+1): F(2k+1) = (2*a - c) * (2*a + c) + 2*(-1)^k
+func executeTakahashiFinalStepFFT(ctx context.Context, s *CalculationState, nOdd, signMinus bool) error {
+	if !nOdd {
+		s.T1.Lsh(s.FK1, 1)
+		s.T1.Add(s.T1, s.FK)
+		if err := executeFFTProductInto(ctx, s, s.FK, s.T1); err != nil {
+			return err
+		}
+		s.FK, s.T3 = s.T3, s.FK
+		return nil
+	}
+
+	s.T1.Lsh(s.FK, 1)
+	s.T2.Sub(s.T1, s.FK1) // 2*a - c
+	s.T1.Add(s.T1, s.FK1) // 2*a + c
+	if err := executeFFTProductInto(ctx, s, s.T2, s.T1); err != nil {
 		return err
 	}
-	if invErr := fftInvTransformPolValues(&s.T1, m, v); invErr != nil {
-		return invErr
+	if signMinus {
+		s.T3.Sub(s.T3, bigTwo)
+	} else {
+		s.T3.Add(s.T3, bigTwo)
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("canceled after final FFT square FK1: %w", ctxErr)
-	}
-	v, err = fkPoly.Sqr()
-	if err != nil {
-		return err
-	}
-	return fftInvTransformPolValues(&s.T2, m, v)
+	s.FK, s.T3 = s.T3, s.FK
+	return nil
 }
 
 // fftInvTransformPolValues runs the inverse transform on v (releasing v and
