@@ -232,6 +232,42 @@ func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, d
 // benchmarks on a 24-thread host (2026-06).
 const reconstructionMinParallelWords = 1 << 16
 
+// reconstructRange applies the radix-2 butterfly step over indices [lo, hi)
+// using the caller's scratch buffers tmp and tmp2. Extracted to package scope
+// so executeReconstruction does not allocate a heap-escaping closure on every
+// recursive level, eliminating the dominant object-allocation source on the
+// sequential FFT path (PERF-02, ANOM-04).
+func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fermat) {
+	for i := lo; i < hi; i++ {
+		tmp.ShiftHalf(dst2[i], i*omega2shift, tmp2)
+		dst2[i].Sub(dst1[i], tmp)
+		dst1[i].Add(dst1[i], tmp)
+	}
+}
+
+// reconstructWorker executes one butterfly chunk on a worker goroutine with
+// pooled scratch buffers and forwards panics to panicCh for re-propagation on
+// the calling goroutine (ADR-0002). Defined at package scope rather than as a
+// closure inside executeReconstruction so executeReconstruction stays free of
+// heap-escaping function literals (PERF-02, ANOM-04).
+func reconstructWorker(dst1, dst2 []fermat, lo, hi, omega2shift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
+	defer wg.Done()
+	defer func() { <-sem }()
+	defer func() {
+		if r := recover(); r != nil {
+			select {
+			case panicCh <- r:
+			default:
+			}
+		}
+	}()
+	t1, cleanup1 := defaultPoolAllocator.allocFermatTemp(n)
+	t2, cleanup2 := defaultPoolAllocator.allocFermatTemp(n)
+	defer cleanup1()
+	defer cleanup2()
+	reconstructRange(dst1, dst2, lo, hi, omega2shift, t1, t2)
+}
+
 // executeReconstruction applies the butterfly reconstruction step, combining
 // the two halves of the FFT transform using the twiddle factor shift.
 //
@@ -244,16 +280,8 @@ const reconstructionMinParallelWords = 1 << 16
 // tmp/tmp2 stay reserved for the chunks that run on the calling goroutine.
 // Worker panics are re-panicked on the calling goroutine (ADR-0002).
 func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) error {
-	body := func(lo, hi int, t1, t2 fermat) {
-		for i := lo; i < hi; i++ {
-			t1.ShiftHalf(dst2[i], i*ω2shift, t2)
-			dst2[i].Sub(dst1[i], t1)
-			dst1[i].Add(dst1[i], t1)
-		}
-	}
-
 	if len(dst1)*len(tmp) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
-		body(0, len(dst1), tmp, tmp2)
+		reconstructRange(dst1, dst2, 0, len(dst1), ω2shift, tmp, tmp2)
 		return nil
 	}
 
@@ -278,25 +306,9 @@ func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) 
 		select {
 		case sem <- struct{}{}:
 			wg.Add(1)
-			go func(lo, hi int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				defer func() {
-					if r := recover(); r != nil {
-						select {
-						case panicCh <- r:
-						default:
-						}
-					}
-				}()
-				t1, cleanup1 := defaultPoolAllocator.allocFermatTemp(n)
-				t2, cleanup2 := defaultPoolAllocator.allocFermatTemp(n)
-				defer cleanup1()
-				defer cleanup2()
-				body(lo, hi, t1, t2)
-			}(lo, hi)
+			go reconstructWorker(dst1, dst2, lo, hi, ω2shift, n, sem, &wg, panicCh)
 		default:
-			body(lo, hi, tmp, tmp2)
+			reconstructRange(dst1, dst2, lo, hi, ω2shift, tmp, tmp2)
 		}
 	}
 
@@ -310,7 +322,7 @@ func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) 
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		body(0, hi, tmp, tmp2)
+		reconstructRange(dst1, dst2, 0, hi, ω2shift, tmp, tmp2)
 	}()
 
 	wg.Wait()

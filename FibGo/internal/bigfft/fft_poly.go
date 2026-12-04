@@ -258,9 +258,32 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 	k := p.K
 	K := 1 << k
 	wordCount := (n + 1) * K
+	numCoeffs := min(len(p.A), K)
 
-	// Use allocator for temporary input buffers
-	input, _, cleanup := alloc.allocFermatSlice(K, n)
+	// Use allocator for temporary input buffers. When backed by a
+	// BumpAllocator, allocate unzeroed storage via AllocUnsafe so we do not
+	// pay for clearing words immediately overwritten by copy; only each active
+	// coefficient's unwritten tail and the unused trailing slots [numCoeffs:K]
+	// are cleared (PERF-02, ANOM-10).
+	ba, isBump := alloc.(*BumpAllocator)
+	var input []fermat
+	var cleanup func()
+	if isBump {
+		var inbits []big.Word
+		input, inbits, cleanup = ba.allocFermatSliceUnsafe(K, n)
+		for i := 0; i < numCoeffs; i++ {
+			written := copy(input[i], p.A[i])
+			clear(input[i][written:])
+		}
+		if numCoeffs < K {
+			clear(inbits[numCoeffs*(n+1):])
+		}
+	} else {
+		input, _, cleanup = alloc.allocFermatSlice(K, n)
+		for i := 0; i < numCoeffs; i++ {
+			copy(input[i], p.A[i])
+		}
+	}
 	defer cleanup()
 
 	// Use pooled allocation for output buffers (contiguous backing array)
@@ -268,14 +291,11 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 	values := acquireFermatSlice(K)
 
 	for i := 0; i < K; i++ {
-		if i < len(p.A) {
-			copy(input[i], p.A[i])
-		}
 		values[i] = fermat(valbits[i*(n+1) : (i+1)*(n+1)])
 	}
 
 	// Determine if we are using bump allocator to pass down
-	if ba, ok := alloc.(*BumpAllocator); ok {
+	if isBump {
 		if err := fourierWithBump(values, input, false, n, k, ba); err != nil {
 			releaseWordSlice(valbits)
 			releaseFermatSlice(values)

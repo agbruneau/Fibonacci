@@ -177,3 +177,74 @@ func TestPoolAllocatorSliceAllocsSteadyState(t *testing.T) {
 			"so the cleanup closure captures them by value", avg, maxAllocsPerRun)
 	}
 }
+
+// TestExecuteReconstructionSequentialZeroAllocs guards against closure-escape
+// regressions in executeReconstruction: on the sequential path (below
+// reconstructionMinParallelWords), calling reconstructRange must perform 0 heap
+// allocations per run (PERF-02, ANOM-04).
+//
+// Not marked t.Parallel(): testing.AllocsPerRun panics in parallel tests.
+func TestExecuteReconstructionSequentialZeroAllocs(t *testing.T) {
+	const (
+		count = 16
+		n     = 31
+	)
+	if count*(n+1) >= reconstructionMinParallelWords {
+		t.Fatalf("setup must stay on the sequential path: %d >= %d", count*(n+1), reconstructionMinParallelWords)
+	}
+
+	dst1 := newFermatVec(count, n)
+	dst2 := newFermatVec(count, n)
+	fillFermatVec(dst1, 11)
+	fillFermatVec(dst2, 13)
+	tmp := make(fermat, n+1)
+	tmp2 := make(fermat, n+1)
+
+	avg := testing.AllocsPerRun(50, func() {
+		if err := executeReconstruction(dst1, dst2, 17, tmp, tmp2); err != nil {
+			t.Fatalf("executeReconstruction failed: %v", err)
+		}
+	})
+	if avg != 0 {
+		t.Fatalf("executeReconstruction sequential path allocated %.1f objects/run, want 0 (ANOM-04)", avg)
+	}
+}
+
+// TestBumpAllocatorFermatSliceZeroAllocs pins the steady-state 0-allocation
+// guarantee of BumpAllocator.allocFermatSlice and allocFermatSliceUnsafe:
+// *[]fermat slice headers come from bumpFermatSlicePools (pointer-typed, no
+// SA6002 boxing) and cleanup returns noopCleanup without allocating a closure
+// (PERF-02, ANOM-10).
+//
+// Not marked t.Parallel(): testing.AllocsPerRun panics in parallel tests.
+func TestBumpAllocatorFermatSliceZeroAllocs(t *testing.T) {
+	const (
+		K = 32
+		n = 15
+	)
+	ba := AcquireBumpAllocator(K * (n + 1) * 2)
+	defer ReleaseBumpAllocator(ba)
+
+	// Warm both the pool bucket and ba.fermatSlices backing slice.
+	_, _, c := ba.allocFermatSlice(K, n)
+	c()
+	ba.Reset()
+
+	avgSafe := testing.AllocsPerRun(50, func() {
+		_, _, cleanup := ba.allocFermatSlice(K, n)
+		cleanup()
+		ba.Reset()
+	})
+	if avgSafe != 0 {
+		t.Fatalf("BumpAllocator.allocFermatSlice allocated %.1f objects/run, want 0", avgSafe)
+	}
+
+	avgUnsafe := testing.AllocsPerRun(50, func() {
+		_, _, cleanup := ba.allocFermatSliceUnsafe(K, n)
+		cleanup()
+		ba.Reset()
+	})
+	if avgUnsafe != 0 {
+		t.Fatalf("BumpAllocator.allocFermatSliceUnsafe allocated %.1f objects/run, want 0", avgUnsafe)
+	}
+}

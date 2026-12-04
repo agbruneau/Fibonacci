@@ -131,6 +131,34 @@ func TestExecuteReconstructionMatchesSequentialReference(t *testing.T) {
 	})
 }
 
+// TestReconstructRangeSubRange verifies that calling reconstructRange over
+// contiguous sub-ranges [0, mid) and [mid, count) produces the exact same
+// twiddle-shifted butterflies as a single pass over [0, count) (PERF-02).
+func TestReconstructRangeSubRange(t *testing.T) {
+	t.Parallel()
+	const (
+		count = 16
+		mid   = 6
+		n     = 15
+		shift = 37
+	)
+	dst1 := newFermatVec(count, n)
+	dst2 := newFermatVec(count, n)
+	fillFermatVec(dst1, 7)
+	fillFermatVec(dst2, 9)
+	ref1 := cloneFermatVec(dst1)
+	ref2 := cloneFermatVec(dst2)
+
+	reconstructRange(ref1, ref2, 0, count, shift, make(fermat, n+1), make(fermat, n+1))
+	reconstructRange(dst1, dst2, 0, mid, shift, make(fermat, n+1), make(fermat, n+1))
+	reconstructRange(dst1, dst2, mid, count, shift, make(fermat, n+1), make(fermat, n+1))
+
+	for i := 0; i < count; i++ {
+		assertFermatEqual(t, dst1[i], ref1[i])
+		assertFermatEqual(t, dst2[i], ref2[i])
+	}
+}
+
 // TestExecuteReconstructionPanicPropagates plants one malformed element in
 // the parallel span: the panic raised inside the butterfly body must surface
 // to the caller (ADR-0002 re-propagation), wherever the chunk runs.

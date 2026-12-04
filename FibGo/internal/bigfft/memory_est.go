@@ -1,6 +1,6 @@
 package bigfft
 
-import "math/bits"
+import "math"
 
 // MemoryEstimate contains estimated maximum sizes for various data structures
 // needed during the calculation of F(n).
@@ -19,67 +19,47 @@ type MemoryEstimate struct {
 const log2Phi = 0.6942419136306174
 
 // EstimateMemoryNeeds estimates the memory requirements for calculating F(n).
-// This is a heuristic estimation used for pool pre-warming.
+// It derives the FFT size classes directly from GetFFTParams and valueSize so
+// pool pre-warming targets the actual buckets used at runtime rather than
+// oversized heuristic tiers (PERF-02, ANOM-05).
 func EstimateMemoryNeeds(n uint64) MemoryEstimate {
-	// F(n) has approximately n * log10(phi) / log10(2) bits
+	// F(n) has approximately n * log2(phi) bits.
 	bitLen := uint64(float64(n) * log2Phi)
-	// bitLen is bounded by n (practical limit ~10^9 ⇒ bitLen fits in int).
-	// This is a heuristic estimate for pool sizing.
-	wordLen := int((bitLen + 63) / 64) // #nosec G115 -- bitLen ≈ 0.7*n and n is a Fibonacci index (< 2^53 in practice), so the /64 quotient is far below MaxInt
+	wordLenU := (bitLen + uint64(_W) - 1) / uint64(_W)
 
-	// In the worst case (FFT multiplication), we need buffers larger than the number itself
-	// The FFT size K is roughly related to the number of words
-
-	// Estimate K (FFT size)
-	// K is a power of 2 such that K * m * 64 > 2 * wordLen * 64
-	// Rough approximation for pre-warming
-
-	// Max word slice: large enough to hold the number + overhead
-	maxWordSlice := wordLen * 2
-
-	// Max fermat size depends on K and m.
-	// For very large N, fermat size can be significant.
-	// We'll use a conservative estimate based on word length.
-	// Extended to support new larger pool sizes.
-	maxFermat := 2048 // Default reasonable max for pool warming
-	switch {
-	case wordLen > 1000000:
-		maxFermat = 2097152 // Use largest fermat pool
-	case wordLen > 100000:
-		maxFermat = 524288
-	case wordLen > 10000:
-		maxFermat = 131072
+	// Bound targetWords = 2*wordLen + 2 so it fits in int (including 32-bit
+	// GOARCH=386) and int64(targetWords)*int64(_W) inside GetFFTParams cannot
+	// overflow int64 (PERF-02).
+	maxTarget := uint64(math.MaxInt)
+	if limit := uint64(math.MaxInt64) / uint64(_W); limit < maxTarget {
+		maxTarget = limit
+	}
+	var targetWords int
+	if wordLenU > (maxTarget-2)/2 {
+		targetWords = int(maxTarget) // #nosec G115 -- maxTarget <= math.MaxInt by construction
+	} else {
+		targetWords = int(2*wordLenU + 2) // #nosec G115 -- 2*wordLenU+2 <= maxTarget <= math.MaxInt
 	}
 
-	// Max slice sizes (number of coefficients)
-	// Typically K, which can be 1024, 2048, etc.
-	// Extended to support new larger pool sizes.
-	maxNatSlice := 2048
-	maxFermatSlice := 2048
-	if wordLen > 1000000 {
-		maxNatSlice = 32768
-		maxFermatSlice = 32768
-	} else if wordLen > 100000 {
-		maxNatSlice = 8192
-		maxFermatSlice = 8192
-	}
+	k, m := GetFFTParams(targetWords)
+	nWords := valueSize(k, m, 2)
 
-	// Determine K roughly
-	if wordLen > 0 {
-		k := bits.Len(uint(wordLen))
-		if k > 10 {
-			kVal := 1 << (k - 3) // Heuristic
-			if kVal > maxNatSlice {
-				maxNatSlice = kVal
-				maxFermatSlice = kVal
-			}
-		}
+	maxFermat := nWords + 1
+	sliceCount := 1 << k
+	// Guard (nWords + 1) << k against 32-bit int overflow by saturating at
+	// math.MaxInt; getWordSlicePoolIndex treats sizes above the largest bucket
+	// as non-poolable (-1) (PERF-02).
+	var maxWordSlice int
+	if maxFermat > math.MaxInt>>k {
+		maxWordSlice = math.MaxInt
+	} else {
+		maxWordSlice = maxFermat << k
 	}
 
 	return MemoryEstimate{
 		MaxWordSliceSize:   maxWordSlice,
 		MaxFermatSize:      maxFermat,
-		MaxNatSliceSize:    maxNatSlice,
-		MaxFermatSliceSize: maxFermatSlice,
+		MaxNatSliceSize:    sliceCount,
+		MaxFermatSliceSize: sliceCount,
 	}
 }

@@ -16,73 +16,106 @@ func TestLog2PhiIsExact(t *testing.T) {
 
 func TestEstimateMemoryNeeds(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name string
-		n    uint64
-		want MemoryEstimate
-	}{
-		{
-			name: "Small n",
-			n:    100,
-			want: MemoryEstimate{
-				MaxWordSliceSize:   4, // (⌊100 * log2φ⌋ + 63)/64 * 2 = 2 * 2 = 4
-				MaxFermatSize:      2048,
-				MaxNatSliceSize:    2048,
-				MaxFermatSliceSize: 2048,
-			},
-		},
-		{
-			name: "Medium n (wordLen > 10000)",
-			n:    1000000, // bitLen 694241, wordLen 10848
-			want: MemoryEstimate{
-				MaxWordSliceSize:   21696,
-				MaxFermatSize:      131072,
-				MaxNatSliceSize:    2048,
-				MaxFermatSliceSize: 2048,
-			},
-		},
-		{
-			name: "Large n (wordLen > 100000)",
-			n:    10000000, // bitLen 6942419, wordLen 108476
-			// k = bits.Len(108476) = 17
-			// kVal = 1 << (17-3) = 16384
-			want: MemoryEstimate{
-				MaxWordSliceSize:   216952,
-				MaxFermatSize:      524288,
-				MaxNatSliceSize:    16384,
-				MaxFermatSliceSize: 16384,
-			},
-		},
-		{
-			name: "Huge n (wordLen > 1000000)",
-			n:    100000000, // bitLen 69424191, wordLen 1084753
-			// k = bits.Len(1084753) = 21
-			// kVal = 1 << (21-3) = 262144
-			want: MemoryEstimate{
-				MaxWordSliceSize:   2169506,
-				MaxFermatSize:      2097152,
-				MaxNatSliceSize:    262144,
-				MaxFermatSliceSize: 262144,
-			},
-		},
+
+	// Architecture-independent verification against GetFFTParams(2*wordLen+2)
+	// and valueSize(k, m, 2) across small through huge Fibonacci indices.
+	for _, n := range []uint64{0, 100, 1_000_000, 10_000_000, 100_000_000} {
+		got := EstimateMemoryNeeds(n)
+		bitLen := uint64(float64(n) * log2Phi)
+		wordLen := int((bitLen + uint64(_W) - 1) / uint64(_W))
+		k, m := GetFFTParams(2*wordLen + 2)
+		nWords := valueSize(k, m, 2)
+		want := MemoryEstimate{
+			MaxWordSliceSize:   (nWords + 1) << k,
+			MaxFermatSize:      nWords + 1,
+			MaxNatSliceSize:    1 << k,
+			MaxFermatSliceSize: 1 << k,
+		}
+		if got != want {
+			t.Errorf("EstimateMemoryNeeds(%d) = %+v, want %+v", n, got, want)
+		}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := EstimateMemoryNeeds(tt.n)
-			if got.MaxWordSliceSize != tt.want.MaxWordSliceSize {
-				t.Errorf("MaxWordSliceSize = %v, want %v", got.MaxWordSliceSize, tt.want.MaxWordSliceSize)
-			}
-			if got.MaxFermatSize != tt.want.MaxFermatSize {
-				t.Errorf("MaxFermatSize = %v, want %v", got.MaxFermatSize, tt.want.MaxFermatSize)
-			}
-			if got.MaxNatSliceSize != tt.want.MaxNatSliceSize {
-				t.Errorf("MaxNatSliceSize = %v, want %v", got.MaxNatSliceSize, tt.want.MaxNatSliceSize)
-			}
-			if got.MaxFermatSliceSize != tt.want.MaxFermatSliceSize {
-				t.Errorf("MaxFermatSliceSize = %v, want %v", got.MaxFermatSliceSize, tt.want.MaxFermatSliceSize)
-			}
-		})
+	// Pin exact 64-bit values to ensure pool warming targets the true FFT
+	// buckets (e.g. MaxFermatSize = 113 -> bucket 128 at N=10M instead of the
+	// old 524288 heuristic that wasted 24 MiB) (PERF-02, ANOM-05).
+	if _W == 64 {
+		tests := []struct {
+			name string
+			n    uint64
+			want MemoryEstimate
+		}{
+			{
+				name: "Small n",
+				n:    100,
+				want: MemoryEstimate{
+					MaxWordSliceSize:   32,
+					MaxFermatSize:      4,
+					MaxNatSliceSize:    8,
+					MaxFermatSliceSize: 8,
+				},
+			},
+			{
+				name: "Medium n (1M)",
+				n:    1_000_000,
+				want: MemoryEstimate{
+					MaxWordSliceSize:   50_176,
+					MaxFermatSize:      49,
+					MaxNatSliceSize:    1024,
+					MaxFermatSliceSize: 1024,
+				},
+			},
+			{
+				name: "Large n (10M)",
+				n:    10_000_000,
+				want: MemoryEstimate{
+					MaxWordSliceSize:   462_848,
+					MaxFermatSize:      113,
+					MaxNatSliceSize:    4096,
+					MaxFermatSliceSize: 4096,
+				},
+			},
+			{
+				name: "Huge n (100M)",
+				n:    100_000_000,
+				want: MemoryEstimate{
+					MaxWordSliceSize:   5_259_264,
+					MaxFermatSize:      321,
+					MaxNatSliceSize:    16_384,
+					MaxFermatSliceSize: 16_384,
+				},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				got := EstimateMemoryNeeds(tt.n)
+				if got != tt.want {
+					t.Errorf("EstimateMemoryNeeds(%d) = %+v, want %+v", tt.n, got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// TestEstimateMemoryNeedsOverflowSafe guards against int/int64 overflow under
+// extreme Fibonacci indices, especially on 32-bit targets (GOARCH=386) where
+// (nWords+1)<<k and 2*wordLen+2 can exceed math.MaxInt32 (PERF-02).
+func TestEstimateMemoryNeedsOverflowSafe(t *testing.T) {
+	t.Parallel()
+	extremes := []uint64{
+		0,
+		1_000_000_000,
+		100_000_000_000,
+		1 << 50,
+		math.MaxUint64,
+	}
+	for _, n := range extremes {
+		got := EstimateMemoryNeeds(n)
+		if got.MaxWordSliceSize <= 0 || got.MaxFermatSize <= 0 ||
+			got.MaxNatSliceSize <= 0 || got.MaxFermatSliceSize <= 0 {
+			t.Errorf("EstimateMemoryNeeds(%d) produced non-positive field: %+v", n, got)
+		}
 	}
 }

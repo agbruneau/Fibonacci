@@ -11,7 +11,9 @@ import (
 	"log/slog"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // makeBigInt builds a big.Int with the given word count and a deterministic
@@ -202,20 +204,146 @@ func TestTransformCachedWithBumpGlobalMissThenHit(t *testing.T) {
 	}
 }
 
-// TestEnsurePoolsWarmedFlag verifies the warm-once contract on the package
-// flag: the first call flips it, subsequent calls are no-ops.
-func TestEnsurePoolsWarmedFlag(t *testing.T) {
-	orig := poolsWarmed.Load()
-	t.Cleanup(func() { poolsWarmed.Store(orig) })
+// resetWarmedMaxN resets warmedMaxN under poolWarmMu and restores the previous
+// value on test cleanup so global-state tests remain clean under -shuffle=on
+// and -race (PERF-02).
+func resetWarmedMaxN(t *testing.T) {
+	t.Helper()
+	poolWarmMu.Lock()
+	orig := warmedMaxN.Swap(0)
+	poolWarmMu.Unlock()
+	t.Cleanup(func() {
+		poolWarmMu.Lock()
+		warmedMaxN.Store(orig)
+		poolWarmMu.Unlock()
+	})
+}
 
-	poolsWarmed.Store(false)
-	EnsurePoolsWarmed(1000)
-	if !poolsWarmed.Load() {
-		t.Fatal("EnsurePoolsWarmed must mark pools as warmed")
+// TestEnsurePoolsWarmedMonotone verifies the monotone high-water-mark contract
+// on warmedMaxN: 0 is a no-op, equal or smaller n are no-ops, and larger n
+// extend the warmed pools monotonically (PERF-02, ANOM-05).
+func TestEnsurePoolsWarmedMonotone(t *testing.T) {
+	resetWarmedMaxN(t)
+
+	EnsurePoolsWarmed(0)
+	if got := warmedMaxN.Load(); got != 0 {
+		t.Fatalf("EnsurePoolsWarmed(0) changed warmedMaxN to %d, want 0", got)
 	}
-	EnsurePoolsWarmed(1000) // second call must be a no-op and not panic
-	if !poolsWarmed.Load() {
-		t.Fatal("warmed flag must stay set after a redundant call")
+
+	EnsurePoolsWarmed(1000)
+	if got := warmedMaxN.Load(); got != 1000 {
+		t.Fatalf("warmedMaxN = %d after EnsurePoolsWarmed(1000), want 1000", got)
+	}
+
+	// Redundant and smaller calls must not downgrade or panic.
+	EnsurePoolsWarmed(1000)
+	EnsurePoolsWarmed(500)
+	if got := warmedMaxN.Load(); got != 1000 {
+		t.Fatalf("warmedMaxN = %d after smaller/redundant calls, want 1000", got)
+	}
+
+	// Same bucket tier, slight increment (no-op delta on already-warmed buckets).
+	EnsurePoolsWarmed(1001)
+	if got := warmedMaxN.Load(); got != 1001 {
+		t.Fatalf("warmedMaxN = %d after EnsurePoolsWarmed(1001), want 1001", got)
+	}
+
+	// Crossing into higher buffer-count and bucket tiers extends monotonically.
+	EnsurePoolsWarmed(100_000)
+	if got := warmedMaxN.Load(); got != 100_000 {
+		t.Fatalf("warmedMaxN = %d after EnsurePoolsWarmed(100_000), want 100_000", got)
+	}
+
+	EnsurePoolsWarmed(1_000_000)
+	if got := warmedMaxN.Load(); got != 1_000_000 {
+		t.Fatalf("warmedMaxN = %d after EnsurePoolsWarmed(1_000_000), want 1_000_000", got)
+	}
+
+	// Verify warmPoolDelta edge cases directly.
+	if got := warmPoolDelta(-1, -1, 0, 6); got != 0 {
+		t.Errorf("warmPoolDelta(-1, -1, 0, 6) = %d, want 0", got)
+	}
+	if got := warmPoolDelta(2, 2, 4, 6); got != 2 {
+		t.Errorf("warmPoolDelta(2, 2, 4, 6) = %d, want 2", got)
+	}
+	if got := warmPoolDelta(2, 2, 6, 6); got != 0 {
+		t.Errorf("warmPoolDelta(2, 2, 6, 6) = %d, want 0", got)
+	}
+}
+
+// TestEnsurePoolsWarmedBarrierBlocksConcurrentCallers proves that
+// EnsurePoolsWarmed blocks concurrent callers until in-progress warming
+// finishes rather than returning immediately on a lost CompareAndSwap
+// (PERF-02, ANOM-01).
+func TestEnsurePoolsWarmedBarrierBlocksConcurrentCallers(t *testing.T) {
+	resetWarmedMaxN(t)
+
+	// Simulate an in-progress warm by holding poolWarmMu while warmedMaxN == 0.
+	poolWarmMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		EnsurePoolsWarmed(10_000)
+		close(done)
+	}()
+
+	// Give the goroutine a chance to reach poolWarmMu.Lock(); it must remain
+	// blocked until we release the lock.
+	select {
+	case <-done:
+		poolWarmMu.Unlock()
+		t.Fatal("EnsurePoolsWarmed returned before poolWarmMu was released")
+	case <-time.After(15 * time.Millisecond):
+	}
+
+	poolWarmMu.Unlock()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("EnsurePoolsWarmed did not finish after poolWarmMu was released")
+	}
+	if got := warmedMaxN.Load(); got != 10_000 {
+		t.Fatalf("warmedMaxN = %d after barrier release, want 10_000", got)
+	}
+}
+
+// TestEnsurePoolsWarmedConcurrentMonotone hammers EnsurePoolsWarmed from many
+// goroutines with mixed sizes: every goroutine must observe warmedMaxN >= its
+// requested maxN immediately upon return (post-warm happens-before guarantee)
+// and the final high-water mark must equal the largest requested n (PERF-02).
+func TestEnsurePoolsWarmedConcurrentMonotone(t *testing.T) {
+	resetWarmedMaxN(t)
+
+	targets := []uint64{1_000, 10_000, 100_000, 1_000_000}
+	const workersPerTarget = 4
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errCh := make(chan string, len(targets)*workersPerTarget)
+
+	for _, target := range targets {
+		for w := 0; w < workersPerTarget; w++ {
+			wg.Add(1)
+			go func(n uint64) {
+				defer wg.Done()
+				<-start
+				EnsurePoolsWarmed(n)
+				if got := warmedMaxN.Load(); got < n {
+					errCh <- "EnsurePoolsWarmed returned before pools reached requested n"
+				}
+			}(target)
+		}
+	}
+
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+	if got := warmedMaxN.Load(); got != 1_000_000 {
+		t.Fatalf("final warmedMaxN = %d, want 1_000_000", got)
 	}
 }
 
