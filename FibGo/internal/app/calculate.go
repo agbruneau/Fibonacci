@@ -196,9 +196,25 @@ func (a *Application) runLastDigits(ctx context.Context, out io.Writer) int {
 	return apperrors.ExitSuccess
 }
 
+// capturingCLIResultPresenter wraps cli.CLIResultPresenter to retain the
+// base-10 decimal string produced during presentation (-c/-v or a
+// DecimalMetadata fallback) so --output export reuses it without running a
+// second full conversion, while keeping orchestration.ResultPresenter and
+// cli.CLIResultPresenter signatures untouched (PERF-12, ANOM-06).
+type capturingCLIResultPresenter struct {
+	cli.CLIResultPresenter
+	formatted string
+}
+
+func (p *capturingCLIResultPresenter) PresentResult(result orchestration.CalculationResult, n uint64, verbose, details, showValue bool, out io.Writer) {
+	p.formatted = cli.DisplayResultWithFormatted(result.Result, n, result.Duration, verbose, details, showValue, out)
+}
+
 // analyzeResultsWithOutput chains the three result-handling responsibilities:
 // selecting the best result, presenting it (quiet vs verbose), and saving it
-// to a file when requested.
+// to a file when requested. Any full base-10 string materialized during
+// presentation is threaded into file export so combined flags such as
+// `-d -c -o` or `-q -o` convert the result only once (PERF-12, ANOM-06).
 func (a *Application) analyzeResultsWithOutput(results []orchestration.CalculationResult, outputCfg cli.OutputConfig, out io.Writer) int {
 	bestPtr := findBestResult(results)
 	// Copy the value out before present(): AnalyzeComparisonResults sorts
@@ -208,9 +224,9 @@ func (a *Application) analyzeResultsWithOutput(results []orchestration.Calculati
 		v := *bestPtr
 		best = &v
 	}
-	exitCode := a.present(results, bestPtr, outputCfg, out)
+	exitCode, formatted := a.present(results, bestPtr, outputCfg, out)
 	if best != nil && exitCode == apperrors.ExitSuccess {
-		if err := a.saveResultIfNeeded(best, outputCfg); err != nil {
+		if err := a.saveFormattedResultIfNeeded(best, formatted, outputCfg); err != nil {
 			return apperrors.ExitErrorGeneric
 		}
 		if outputCfg.OutputFile != "" && !outputCfg.Quiet {
@@ -222,14 +238,17 @@ func (a *Application) analyzeResultsWithOutput(results []orchestration.Calculati
 }
 
 // present renders the results to the user and returns the resulting exit
-// code. In quiet mode with at least one success, it prints the value alone;
-// otherwise it delegates to the comparison analyzer.
+// code along with any base-10 rendering already produced during presentation
+// (empty when no full decimal conversion occurred) so --output export can
+// reuse it without converting twice (PERF-12, ANOM-06). In quiet mode with at
+// least one success, it prints the value alone; otherwise it delegates to the
+// comparison analyzer.
 func (a *Application) present(
 	results []orchestration.CalculationResult,
 	best *orchestration.CalculationResult,
 	outputCfg cli.OutputConfig,
 	out io.Writer,
-) int {
+) (exitCode int, formatted string) {
 	if outputCfg.Quiet && best != nil {
 		// Quiet mode must still honor comparison mode's purpose: never emit a
 		// value when the algorithms disagree. Without this, `--algo all --quiet`
@@ -241,10 +260,9 @@ func (a *Application) present(
 		// stdout still gets exactly nothing.
 		if orchestration.HasResultMismatch(results) {
 			fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
-			return apperrors.ExitErrorMismatch
+			return apperrors.ExitErrorMismatch, ""
 		}
-		cli.DisplayQuietResult(out, best.Result)
-		return apperrors.ExitSuccess
+		return apperrors.ExitSuccess, cli.DisplayQuietResultWithFormatted(out, best.Result)
 	}
 	presOpts := orchestration.PresentationOptions{
 		N:         a.Config.N,
@@ -252,8 +270,11 @@ func (a *Application) present(
 		Details:   a.Config.Details,
 		ShowValue: a.Config.ShowValue,
 	}
-	presenter := cli.CLIResultPresenter{MachineOutput: a.Config.MachineOutput}
-	return orchestration.AnalyzeComparisonResults(results, presOpts, presenter, presenter, out, a.ErrWriter)
+	presenter := &capturingCLIResultPresenter{
+		CLIResultPresenter: cli.CLIResultPresenter{MachineOutput: a.Config.MachineOutput},
+	}
+	code := orchestration.AnalyzeComparisonResults(results, presOpts, presenter, presenter, out, a.ErrWriter)
+	return code, presenter.formatted
 }
 
 // findBestResult picks the fastest successful result, or nil if there is none.
@@ -270,10 +291,14 @@ func findBestResult(results []orchestration.CalculationResult) *orchestration.Ca
 }
 
 func (a *Application) saveResultIfNeeded(res *orchestration.CalculationResult, cfg cli.OutputConfig) error {
+	return a.saveFormattedResultIfNeeded(res, "", cfg)
+}
+
+func (a *Application) saveFormattedResultIfNeeded(res *orchestration.CalculationResult, formatted string, cfg cli.OutputConfig) error {
 	if cfg.OutputFile == "" {
 		return nil
 	}
-	if err := cli.WriteResultToFile(res.Result, a.Config.N, res.Duration, res.Name, cfg); err != nil {
+	if err := cli.WriteFormattedResultToFile(res.Result, formatted, a.Config.N, res.Duration, res.Name, cfg); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error saving result: %v\n", err)
 		return err
 	}

@@ -27,7 +27,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -120,16 +120,17 @@ func displayResultHeader(out io.Writer, bitLen int) {
 // displayDetailedAnalysis prints detailed execution metrics including
 // calculation time, number of digits, and scientific notation for large numbers.
 //
-// resultStr is the caller's single decimal rendering of the result (audit
-// L-11): big.Int.String() on a multi-million-digit value costs seconds, so this
-// function does not produce its own copy alongside displayCalculatedValue's and
-// writeResult's. Every figure here derives from that string.
+// Taking pre-resolved (numDigits, sci) decouples --details from full base-10
+// string conversion: callers without -c/-v resolve both figures in O(1) via
+// orchestration.DecimalMetadata, avoiding multi-second formatting passes just
+// to print two metadata lines (PERF-12, ANOM-06).
 //
 // Parameters:
 //   - out: The io.Writer for the output.
-//   - resultStr: result rendered in base 10, converted once by the caller.
+//   - numDigits: Exact decimal digit count of the result.
+//   - sci: 7-significant-digit scientific notation (printed when numDigits > 6).
 //   - duration: The time taken for the calculation.
-func displayDetailedAnalysis(out io.Writer, resultStr string, duration time.Duration) {
+func displayDetailedAnalysis(out io.Writer, numDigits int, sci string, duration time.Duration) {
 	fmt.Fprintf(out, "\n%s--- Detailed result analysis ---%s\n", ui.ColorBold(), ui.ColorReset())
 
 	durationStr := format.FormatExecutionDuration(duration)
@@ -138,12 +139,11 @@ func displayDetailedAnalysis(out io.Writer, resultStr string, duration time.Dura
 	}
 	fmt.Fprintf(out, "Calculation time        : %s%s%s\n", ui.ColorGreen(), durationStr, ui.ColorReset())
 
-	numDigits := len(resultStr)
 	fmt.Fprintf(out, "Number of digits      : %s%s%s\n",
-		ui.ColorCyan(), format.FormatNumberString(fmt.Sprintf("%d", numDigits)), ui.ColorReset())
+		ui.ColorCyan(), format.FormatNumberString(strconv.Itoa(numDigits)), ui.ColorReset())
 
 	if numDigits > 6 {
-		fmt.Fprintf(out, "Scientific notation    : %s%s%s\n", ui.ColorCyan(), scientificNotation(resultStr), ui.ColorReset())
+		fmt.Fprintf(out, "Scientific notation    : %s%s%s\n", ui.ColorCyan(), sci, ui.ColorReset())
 	}
 }
 
@@ -151,34 +151,104 @@ func displayDetailedAnalysis(out io.Writer, resultStr string, duration time.Dura
 // leading zeros) as d.dddddde+XX, i.e. exactly what fmt's %.6e prints for the
 // same integer: seven significant digits, rounded half-to-even on an exact tie.
 //
-// It works on the digits the caller already has instead of going through
-// big.Float: Float.Text materializes the whole integer to convert it, so the
-// previous %.6e cost a second full base-10 conversion of the result — the
-// same seconds-long pass the L-11 audit had just deduplicated — to print a
-// 15-character line.
+// All mantissa rounding and formatting stays in stack-allocated [7]byte and
+// [32]byte buffers without copying digits to []byte or invoking strings.Repeat
+// / strings.TrimRight, eliminating multi-megabyte heap copies on million-digit
+// strings (PERF-12, ANOM-06).
 func scientificNotation(digits string) string {
+	var buf [32]byte
+	return string(formatScientificBytes(&buf, digits))
+}
+
+// formatScientificBytes formats digits as d.dddddde+XX into the caller's stack
+// buffer with zero heap allocations, preserving IEEE half-to-even rounding
+// parity with fmt's %.6e (PERF-12, ANOM-06).
+func formatScientificBytes(dst *[32]byte, digits string) []byte {
 	const sig = 7
-	exp := len(digits) - 1
-	mant := []byte(digits)
-	if len(mant) < sig {
-		mant = append(mant, strings.Repeat("0", sig-len(mant))...)
+	if digits == "" {
+		return append(dst[:0], "0.000000e+00"...)
 	}
-	rest := mant[sig:]
-	mant = mant[:sig]
-	if len(rest) > 0 && (rest[0] > '5' ||
-		(rest[0] == '5' && (strings.TrimRight(string(rest[1:]), "0") != "" || (mant[sig-1]-'0')%2 == 1))) {
-		i := sig - 1
-		for ; i >= 0 && mant[i] == '9'; i-- {
+
+	exp := len(digits) - 1
+	var mant [sig]byte
+	if len(digits) < sig {
+		copy(mant[:], digits)
+		for i := len(digits); i < sig; i++ {
 			mant[i] = '0'
 		}
-		if i < 0 {
-			mant[0] = '1' // 9999999 rounds to 1000000 one decade up
-			exp++
-		} else {
-			mant[i]++
+	} else {
+		copy(mant[:], digits[:sig])
+		if shouldRoundUpHalfEven(mant[sig-1], digits[sig:]) {
+			carried := true
+			for i := sig - 1; i >= 0; i-- {
+				if mant[i] < '9' {
+					mant[i]++
+					carried = false
+					break
+				}
+				mant[i] = '0'
+			}
+			if carried {
+				mant[0] = '1' // 9999999 rounds to 1000000 one decade up
+				exp++
+			}
 		}
 	}
-	return fmt.Sprintf("%c.%se+%02d", mant[0], mant[1:], exp)
+
+	dst[0] = mant[0]
+	dst[1] = '.'
+	copy(dst[2:8], mant[1:7])
+	dst[8] = 'e'
+	dst[9] = '+'
+	pos := 10
+	if exp < 10 {
+		dst[pos] = '0'
+		pos++
+	}
+	return strconv.AppendInt(dst[:pos], int64(exp), 10)
+}
+
+// shouldRoundUpHalfEven reports whether rounding after lastDigit rounds up
+// under IEEE half-to-even given the remaining decimal tail rest, scanning the
+// string in place without allocating a slice or trimmed copy (PERF-12, ANOM-06).
+func shouldRoundUpHalfEven(lastDigit byte, rest string) bool {
+	if rest == "" || rest[0] < '5' {
+		return false
+	}
+	if rest[0] > '5' {
+		return true
+	}
+	for i := 1; i < len(rest); i++ {
+		if rest[i] != '0' {
+			return true
+		}
+	}
+	return (lastDigit-'0')%2 == 1
+}
+
+// resolveDetailMetadata returns the exact decimal digit count and scientific
+// notation for displayDetailedAnalysis. When resultStr was already materialized
+// for -c/-v, both figures are derived directly from it; otherwise it queries
+// orchestration.DecimalMetadata in O(1) and falls back to
+// orchestration.FormatDecimal only if the 128-bit interval straddles a decade
+// or half-even tie (PERF-12, ANOM-06).
+func resolveDetailMetadata(result *big.Int, resultStr string) (numDigits int, sci, formatted string) {
+	if resultStr != "" {
+		numDigits = len(resultStr)
+		if numDigits > 6 {
+			sci = scientificNotation(resultStr)
+		}
+		return numDigits, sci, resultStr
+	}
+	if nDigits, s, ok := orchestration.DecimalMetadata(result); ok {
+		return nDigits, s, ""
+	}
+	formatted = orchestration.FormatDecimal(result)
+	numDigits = len(formatted)
+	if numDigits > 6 {
+		sci = scientificNotation(formatted)
+	}
+	return numDigits, sci, formatted
 }
 
 // displayCalculatedValue prints the Fibonacci value, truncating if necessary.
@@ -231,18 +301,31 @@ func displayCalculatedValue(out io.Writer, resultStr string, n uint64, verbose b
 //   - showValue: If true, displays the calculated value section (disabled by default).
 //   - out: The io.Writer for the output.
 func DisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) {
+	_ = DisplayResultWithFormatted(result, n, duration, verbose, details, showValue, out)
+}
+
+// DisplayResultWithFormatted behaves like DisplayResult and additionally
+// returns the full base-10 string of result whenever one was produced during
+// presentation (for showValue == true or on an ambiguous DecimalMetadata
+// fallback), or "" when no full conversion was needed (e.g. -d alone).
+// Returning the already-formatted string lets callers exporting to --output
+// reuse it instead of running a second full conversion (PERF-12, ANOM-06).
+func DisplayResultWithFormatted(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) string {
 	displayResultHeader(out, result.BitLen())
 
-	// One base-10 conversion for the whole function (audit L-11). It is the
-	// dominant cost here at large n — seconds for a 21-million-digit F(100M) —
-	// and `-d -c` would otherwise pay for it twice, once per section.
+	// Materialize the full decimal string up front only when the value itself
+	// will be printed; --details without -c resolves digit count and scientific
+	// notation in O(1) via orchestration.DecimalMetadata (PERF-12, ANOM-06).
 	var resultStr string
-	if details || showValue {
-		resultStr = result.String()
+	if showValue {
+		resultStr = orchestration.FormatDecimal(result)
 	}
 
 	if details {
-		displayDetailedAnalysis(out, resultStr, duration)
+		var numDigits int
+		var sci string
+		numDigits, sci, resultStr = resolveDetailMetadata(result, resultStr)
+		displayDetailedAnalysis(out, numDigits, sci, duration)
 		if duration > 0 {
 			displayIndicators(out, metrics.Compute(result, n, duration))
 		}
@@ -251,6 +334,8 @@ func DisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, d
 	if showValue {
 		displayCalculatedValue(out, resultStr, n, verbose)
 	}
+
+	return resultStr
 }
 
 // displayIndicators prints post-calculation indicators of interest.
@@ -286,6 +371,11 @@ func displayIndicators(out io.Writer, ind *metrics.Indicators) {
 
 // === Persistence fichier ===
 
+// fileWriteBufferSize is the bufio.Writer buffer size (256 KiB) used when
+// persisting Fibonacci results to disk. Replacing Go's default 4 KiB buffer
+// cuts write(2) syscalls by 64x for multi-million-digit exports (PERF-12, ANOM-06).
+const fileWriteBufferSize = 256 << 10
+
 // OutputConfig holds configuration for result output.
 type OutputConfig struct {
 	// OutputFile is the path to save the result (empty for no file output).
@@ -310,8 +400,17 @@ type OutputConfig struct {
 // Returns:
 //   - error: An error if the file cannot be written.
 func WriteResultToFile(result *big.Int, n uint64, duration time.Duration, algo string, config OutputConfig) error {
+	return WriteFormattedResultToFile(result, "", n, duration, algo, config)
+}
+
+// WriteFormattedResultToFile writes a calculation result to config.OutputFile,
+// reusing resultStr when the caller already formatted result in base 10 (e.g.
+// during -c, -v, or -q presentation) so combined flags like -d -c -o or -q -o
+// format the integer only once. When resultStr is empty, it converts result via
+// orchestration.FormatDecimal (PERF-12, ANOM-06).
+func WriteFormattedResultToFile(result *big.Int, resultStr string, n uint64, duration time.Duration, algo string, config OutputConfig) error {
 	return writeOutputFile(config.OutputFile, func(w io.Writer) error {
-		return writeResult(w, result, n, duration, algo)
+		return writeFormattedResult(w, result, resultStr, n, duration, algo)
 	})
 }
 
@@ -358,9 +457,11 @@ func writeOutputFile(path string, write func(io.Writer) error) (err error) {
 	return write(file)
 }
 
-// writeLastDigits writes the last len(digits) digits of F(n) to w.
+// writeLastDigits writes the last len(digits) digits of F(n) to w using a
+// 256 KiB bufio.Writer to minimize syscalls on large --last-digits outputs
+// (PERF-12, ANOM-06).
 func writeLastDigits(w io.Writer, digits string, n uint64, duration time.Duration) error {
-	bw := bufio.NewWriter(w)
+	bw := bufio.NewWriterSize(w, fileWriteBufferSize)
 
 	fmt.Fprintf(bw, "# Fibonacci Calculation Result\n")
 	fmt.Fprintf(bw, "# Generated: %s\n", time.Now().Format(time.RFC3339))
@@ -370,7 +471,13 @@ func writeLastDigits(w io.Writer, digits string, n uint64, duration time.Duratio
 	fmt.Fprintf(bw, "# Digits: %d (the last %d of F(%d))\n", len(digits), len(digits), n)
 	fmt.Fprintf(bw, "\n")
 
-	fmt.Fprintf(bw, "F(%d) mod 10^%d =\n%s\n", n, len(digits), digits)
+	fmt.Fprintf(bw, "F(%d) mod 10^%d =\n", n, len(digits))
+	if _, err := bw.WriteString(digits); err != nil {
+		return fmt.Errorf("failed to write result: %w", err)
+	}
+	if err := bw.WriteByte('\n'); err != nil {
+		return fmt.Errorf("failed to write result: %w", err)
+	}
 
 	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("failed to write result: %w", err)
@@ -378,14 +485,25 @@ func writeLastDigits(w io.Writer, digits string, n uint64, duration time.Duratio
 	return nil
 }
 
-// writeResult writes the formatted result to w. Fprintf errors are sticky in
-// the bufio.Writer, so the single Flush check surfaces the first failure.
+// writeResult writes the formatted result to w by delegating to
+// writeFormattedResult with an empty pre-formatted string.
 func writeResult(w io.Writer, result *big.Int, n uint64, duration time.Duration, algo string) error {
-	bw := bufio.NewWriter(w)
+	return writeFormattedResult(w, result, "", n, duration, algo)
+}
 
-	// One base-10 conversion, shared by the Digits header and the body
-	// (audit L-11): String() is the dominant cost at large n.
-	resultStr := result.String()
+// writeFormattedResult writes the result header and base-10 body to w using a
+// 256 KiB bufio.Writer. When resultStr is empty, result is converted once via
+// orchestration.FormatDecimal (backed by bigfft.FormatDecimalFast); writing
+// resultStr with WriteString avoids a full-size temporary buffer copy inside
+// fmt.Fprintf (PERF-12, ANOM-06).
+func writeFormattedResult(w io.Writer, result *big.Int, resultStr string, n uint64, duration time.Duration, algo string) error {
+	bw := bufio.NewWriterSize(w, fileWriteBufferSize)
+
+	// Reuse the caller's base-10 string when already computed during
+	// presentation; otherwise convert once with the fast formatter (audit L-11, PERF-12, ANOM-06).
+	if resultStr == "" {
+		resultStr = orchestration.FormatDecimal(result)
+	}
 
 	// Write header
 	fmt.Fprintf(bw, "# Fibonacci Calculation Result\n")
@@ -397,8 +515,14 @@ func writeResult(w io.Writer, result *big.Int, n uint64, duration time.Duration,
 	fmt.Fprintf(bw, "# Digits: %d\n", len(resultStr))
 	fmt.Fprintf(bw, "\n")
 
-	// Write result
-	fmt.Fprintf(bw, "F(%d) =\n%s\n", n, resultStr)
+	// Write result directly so large strings bypass fmt's internal formatting buffer.
+	fmt.Fprintf(bw, "F(%d) =\n", n)
+	if _, err := bw.WriteString(resultStr); err != nil {
+		return fmt.Errorf("failed to write result: %w", err)
+	}
+	if err := bw.WriteByte('\n'); err != nil {
+		return fmt.Errorf("failed to write result: %w", err)
+	}
 
 	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("failed to write result: %w", err)
@@ -409,7 +533,19 @@ func writeResult(w io.Writer, result *big.Int, n uint64, duration time.Duration,
 // === Special modes ===
 
 // DisplayQuietResult outputs a result in quiet mode: the bare decimal value on
-// one line, suitable for scripting.
+// one line, suitable for scripting. It formats via orchestration.FormatDecimal
+// so multi-million-digit quiet runs use the parallel FFT converter instead of
+// sequential big.Int.String (PERF-12, ANOM-06).
 func DisplayQuietResult(out io.Writer, result *big.Int) {
-	fmt.Fprintln(out, result.String())
+	_ = DisplayQuietResultWithFormatted(out, result)
+}
+
+// DisplayQuietResultWithFormatted writes result in quiet mode via
+// orchestration.FormatDecimal and returns the formatted decimal string so
+// callers combining --quiet with --output avoid converting twice (PERF-12, ANOM-06).
+func DisplayQuietResultWithFormatted(out io.Writer, result *big.Int) string {
+	resultStr := orchestration.FormatDecimal(result)
+	_, _ = io.WriteString(out, resultStr)
+	_, _ = io.WriteString(out, "\n")
+	return resultStr
 }
