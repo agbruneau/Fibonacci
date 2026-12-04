@@ -3,9 +3,17 @@ package memory
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
 	"log/slog"
+	"math"
+	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -216,7 +224,7 @@ func TestGCController_SetLogger_EmitsGCEvents(t *testing.T) {
 	}
 
 	out := buf.String()
-	for _, want := range []string{"gc disabled", "gc re-enabled", string(GCModeAggressive)} {
+	for _, want := range []string{"gc disabled", "gc re-enabled", string(GCModeAggressive), "heap_alloc_bytes=", "gc_cycles="} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log output missing %q: %s", want, out)
 		}
@@ -240,4 +248,410 @@ func TestGCController_WithGC_InactiveNoOp(t *testing.T) {
 	if !called {
 		t.Error("fn was not invoked")
 	}
+}
+
+// TestGCController_NoUserMemoryLimit_AppliesSafeFloor verifies that when no
+// GOMEMLIMIT is active (math.MaxInt64), Begin installs a finite soft limit at
+// least 2*EstimateMemoryUsage(n).TotalBytes even with a DiscardHandler, and
+// End restores math.MaxInt64 (PERF-01, ANOM-01).
+//
+// Not parallel: mutates and probes process-global GOGC and GOMEMLIMIT.
+func TestGCController_NoUserMemoryLimit_AppliesSafeFloor(t *testing.T) {
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	const n uint64 = 10_000_000
+	wantFloor := saturatingDouble(EstimateMemoryUsage(n).TotalBytes)
+
+	// nil logger installs slog.DiscardHandler; safeLimit must still be computed
+	// from non-STW /memory/classes/total:bytes and EstimateMemoryUsage(n).
+	gc := NewGCController("auto", n, nil)
+	if !gc.active {
+		t.Fatal("test prerequisite: auto controller must be active for N=10M")
+	}
+
+	var activeLimit int64
+	if err := gc.WithGC(func() error {
+		activeLimit = debug.SetMemoryLimit(-1)
+		return nil
+	}); err != nil {
+		t.Fatalf("WithGC: %v", err)
+	}
+
+	if activeLimit < wantFloor {
+		t.Errorf("active GOMEMLIMIT below 2*EstimateMemoryUsage(10M): got %d, want >= %d", activeLimit, wantFloor)
+	}
+	if activeLimit == math.MaxInt64 {
+		t.Errorf("active GOMEMLIMIT should be a finite OOM safety net, got math.MaxInt64")
+	}
+	if restored := debug.SetMemoryLimit(-1); restored != math.MaxInt64 {
+		t.Errorf("GOMEMLIMIT not restored to math.MaxInt64 after End: got %d", restored)
+	}
+}
+
+// TestGCController_UserMemoryLimit_Monotonicity verifies that an explicit
+// user/container GOMEMLIMIT (0 < limit < math.MaxInt64) is preserved untouched
+// during and after WithGC: neither raised when stricter than safeLimit nor
+// lowered when more generous than safeLimit (PERF-01, ANOM-01).
+//
+// Not parallel: mutates and probes process-global GOMEMLIMIT.
+func TestGCController_UserMemoryLimit_Monotonicity(t *testing.T) {
+	tests := []struct {
+		name      string
+		userLimit int64
+		n         uint64
+	}{
+		{
+			name:      "stricter 64 MiB limit is not raised",
+			userLimit: int64(64) << 20,
+			n:         10_000_000,
+		},
+		{
+			name:      "generous 4 GiB limit is not lowered",
+			userLimit: int64(4) << 30,
+			n:         10_000_000,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			origLimit := debug.SetMemoryLimit(tc.userLimit)
+			defer debug.SetMemoryLimit(origLimit)
+
+			gc := NewGCController("auto", tc.n, nil)
+			if !gc.active {
+				t.Fatal("test prerequisite: controller must be active")
+			}
+
+			var observedDuring int64
+			if err := gc.WithGC(func() error {
+				observedDuring = debug.SetMemoryLimit(-1)
+				return nil
+			}); err != nil {
+				t.Fatalf("WithGC: %v", err)
+			}
+
+			if observedDuring != tc.userLimit {
+				t.Errorf("user GOMEMLIMIT mutated during WithGC: got %d, want %d", observedDuring, tc.userLimit)
+			}
+			if after := debug.SetMemoryLimit(-1); after != tc.userLimit {
+				t.Errorf("user GOMEMLIMIT not preserved after End: got %d, want %d", after, tc.userLimit)
+			}
+		})
+	}
+}
+
+// TestComputeSafeMemoryLimit_AndOverflowGuards verifies the safeLimit formula
+// and saturation guards against signed int64 overflow on both 32-bit and
+// 64-bit targets (PERF-01).
+func TestComputeSafeMemoryLimit_AndOverflowGuards(t *testing.T) {
+	t.Parallel()
+
+	t.Run("saturatingDouble", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			in   uint64
+			want int64
+		}{
+			{0, 0},
+			{1024, 2048},
+			{uint64(math.MaxInt64 / 2), math.MaxInt64 - 1},
+			{uint64(math.MaxInt64/2) + 1, math.MaxInt64},
+			{math.MaxInt64, math.MaxInt64},
+			{math.MaxUint64, math.MaxInt64},
+		}
+		for _, tc := range cases {
+			if got := saturatingDouble(tc.in); got != tc.want {
+				t.Errorf("saturatingDouble(%d) = %d, want %d", tc.in, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("saturatingScaleSysBytes", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			in   uint64
+			want int64
+		}{
+			{0, 0},
+			{10 << 20, 30 << 20},
+			{uint64(math.MaxInt64/3) + 1, math.MaxInt64},
+			{uint64(math.MaxInt64), math.MaxInt64},
+			{math.MaxUint64, math.MaxInt64},
+		}
+		for _, tc := range cases {
+			if got := saturatingScaleSysBytes(tc.in); got != tc.want {
+				t.Errorf("saturatingScaleSysBytes(%d) = %d, want %d", tc.in, got, tc.want)
+			}
+		}
+		// A value just under MaxInt64/3 must remain strictly positive and finite.
+		nearMax := saturatingScaleSysBytes(uint64(math.MaxInt64/3) - 1024)
+		if nearMax <= 0 {
+			t.Errorf("saturatingScaleSysBytes(nearMax) overflowed to %d", nearMax)
+		}
+	})
+
+	t.Run("computeSafeMemoryLimit", func(t *testing.T) {
+		t.Parallel()
+		est10M := saturatingDouble(EstimateMemoryUsage(10_000_000).TotalBytes)
+
+		// Cold-start small sysBytes: 2*EstimateMemoryUsage(10M) dominates 3*sysBytes.
+		coldStart := computeSafeMemoryLimit(4<<20, 10_000_000)
+		if coldStart != est10M {
+			t.Errorf("cold-start safeLimit = %d, want %d (2*EstimateMemoryUsage(10M))", coldStart, est10M)
+		}
+
+		// Large existing heap: 3*sysBytes dominates 2*EstimateMemoryUsage(1M).
+		const largeSys uint64 = 1 << 30
+		warmHeap := computeSafeMemoryLimit(largeSys, 1_000_000)
+		wantWarm := int64(3) << 30
+		if warmHeap != wantWarm {
+			t.Errorf("warm-heap safeLimit = %d, want %d", warmHeap, wantWarm)
+		}
+
+		// Huge n saturates to math.MaxInt64 without negative wrap-around.
+		if got := computeSafeMemoryLimit(4<<20, math.MaxUint64); got != math.MaxInt64 {
+			t.Errorf("computeSafeMemoryLimit(4MiB, MaxUint64) = %d, want math.MaxInt64", got)
+		}
+
+		// Huge sysBytes saturates to math.MaxInt64 without negative wrap-around.
+		if got := computeSafeMemoryLimit(math.MaxUint64, 1_000_000); got != math.MaxInt64 {
+			t.Errorf("computeSafeMemoryLimit(MaxUint64, 1M) = %d, want math.MaxInt64", got)
+		}
+	})
+}
+
+// TestRuntimeMetricsHelpers verifies non-STW metric helpers return sensible
+// values on live runtime samples and handle unsupported sample kinds safely
+// (PERF-01).
+func TestRuntimeMetricsHelpers(t *testing.T) {
+	t.Parallel()
+
+	if got := sampleUint64(metrics.Sample{}); got != 0 {
+		t.Errorf("sampleUint64(zero sample) = %d, want 0", got)
+	}
+	if total := readTotalMemoryBytes(); total == 0 {
+		t.Error("readTotalMemoryBytes() returned 0, expected > 0")
+	}
+	heap, _ := readDebugMetrics()
+	if heap == 0 {
+		t.Error("readDebugMetrics() returned heapBytes == 0, expected > 0")
+	}
+}
+
+// TestGCController_End_GCOnlyInAggressiveMode verifies that End() does not
+// force a synchronous runtime.GC() in GCModeAuto (preserving bigfft's
+// sync.Pools across calls), while GCModeAggressive still triggers one
+// (PERF-01, ADR-0015 D5).
+//
+// Not parallel: observes process-wide GC cycle count and mutates GOGC/GOMEMLIMIT.
+func TestGCController_End_GCOnlyInAggressiveMode(t *testing.T) {
+	origPercent := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	// Settle any pending GC work before sampling the baseline cycle count.
+	runtime.GC()
+	_, beforeAuto := readDebugMetrics()
+
+	gcAuto := NewGCController("auto", 10_000_000, nil)
+	if err := gcAuto.WithGC(func() error { return nil }); err != nil {
+		t.Fatalf("auto WithGC: %v", err)
+	}
+	_, afterAuto := readDebugMetrics()
+	if afterAuto != beforeAuto {
+		t.Errorf("GCModeAuto End() triggered unexpected GC cycles: before=%d after=%d", beforeAuto, afterAuto)
+	}
+
+	gcAggressive := NewGCController("aggressive", 100, nil)
+	if err := gcAggressive.WithGC(func() error { return nil }); err != nil {
+		t.Fatalf("aggressive WithGC: %v", err)
+	}
+	_, afterAggressive := readDebugMetrics()
+	if afterAggressive <= afterAuto {
+		t.Errorf("GCModeAggressive End() did not trigger synchronous GC: before=%d after=%d", afterAuto, afterAggressive)
+	}
+}
+
+// TestGCController_DebugLogger_GatedSampling verifies that metrics sampling
+// and debug records are skipped when debug logging is disabled, and emitted
+// with exact gc_cycles=0 when debug logging is enabled (PERF-01).
+//
+// Not parallel: mutates process-global GOGC and GOMEMLIMIT.
+func TestGCController_DebugLogger_GatedSampling(t *testing.T) {
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	var infoBuf bytes.Buffer
+	infoLogger := slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	gcInfo := NewGCController("auto", 10_000_000, infoLogger)
+	if err := gcInfo.WithGC(func() error { return nil }); err != nil {
+		t.Fatalf("info WithGC: %v", err)
+	}
+	if gcInfo.sampledStart {
+		t.Error("expected sampledStart=false when debug logging is disabled")
+	}
+	if infoBuf.Len() != 0 {
+		t.Errorf("expected no log output at Info level, got: %s", infoBuf.String())
+	}
+
+	var debugBuf bytes.Buffer
+	debugLogger := slog.New(slog.NewTextHandler(&debugBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	gcDebug := NewGCController("auto", 10_000_000, debugLogger)
+	if err := gcDebug.WithGC(func() error { return nil }); err != nil {
+		t.Fatalf("debug WithGC: %v", err)
+	}
+	if !gcDebug.sampledStart {
+		t.Error("expected sampledStart=true when debug logging is enabled")
+	}
+	out := debugBuf.String()
+	for _, want := range []string{"gc disabled", "gc re-enabled", "mode=auto", "heap_alloc_bytes=", "gc_cycles=0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("debug log missing %q: %s", want, out)
+		}
+	}
+}
+
+// TestGCController_ConcurrentGoroutines_PanicSafe exercises concurrent WithGC
+// callers under -race, including panicking workers and mixed loggers, and
+// verifies that GOGC, GOMEMLIMIT, and gcActiveDepth are restored exactly once
+// when all workers finish (ADR-0005, PERF-01).
+//
+// Not parallel: mutates and probes process-global GC state.
+func TestGCController_ConcurrentGoroutines_PanicSafe(t *testing.T) {
+	const sentinelPercent = 150
+	origPercent := debug.SetGCPercent(sentinelPercent)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	const (
+		workers = 8
+		n       = uint64(10_000_000)
+	)
+	wantFloor := saturatingDouble(EstimateMemoryUsage(n).TotalBytes)
+
+	entered := make(chan struct{}, workers)
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+		wg.Wait()
+	}()
+
+	debugLogger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	for i := range workers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			mode := "auto"
+			if id%2 == 1 {
+				mode = "aggressive"
+			}
+			var logger *slog.Logger
+			if id%2 == 0 {
+				logger = debugLogger
+			}
+			gc := NewGCController(mode, n, logger)
+			defer func() {
+				_ = recover()
+			}()
+			_ = gc.WithGC(func() error {
+				entered <- struct{}{}
+				<-release
+				if id < 2 {
+					panic("simulated concurrent worker panic")
+				}
+				return nil
+			})
+		}(i)
+	}
+
+	for range workers {
+		<-entered
+	}
+
+	if cur := debug.SetGCPercent(-1); cur != -1 {
+		t.Errorf("GC must be disabled while concurrent workers are active: got %d, want -1", cur)
+	}
+	if curLimit := debug.SetMemoryLimit(-1); curLimit < wantFloor || curLimit == math.MaxInt64 {
+		t.Errorf("active GOMEMLIMIT = %d, want finite value >= %d", curLimit, wantFloor)
+	}
+	gcGlobalMu.Lock()
+	depth := gcActiveDepth
+	gcGlobalMu.Unlock()
+	if depth != workers {
+		t.Errorf("gcActiveDepth = %d, want %d", depth, workers)
+	}
+
+	released = true
+	close(release)
+	wg.Wait()
+
+	gcGlobalMu.Lock()
+	finalDepth := gcActiveDepth
+	gcGlobalMu.Unlock()
+	if finalDepth != 0 {
+		t.Errorf("gcActiveDepth not zero after all workers finished: got %d", finalDepth)
+	}
+	if cur := debug.SetGCPercent(sentinelPercent); cur != sentinelPercent {
+		t.Errorf("GOGC not restored after concurrent panic-safe run: got %d, want %d", cur, sentinelPercent)
+	}
+	if curLimit := debug.SetMemoryLimit(-1); curLimit != math.MaxInt64 {
+		t.Errorf("GOMEMLIMIT not restored to math.MaxInt64: got %d", curLimit)
+	}
+}
+
+// TestGCController_UnbalancedEnd_DoesNotClobberGlobalState verifies that a
+// stray End() without a matching Begin() neither underflows gcActiveDepth nor
+// overwrites GOGC/GOMEMLIMIT with zero values (ADR-0005).
+//
+// Not parallel: probes process-global GC state.
+func TestGCController_UnbalancedEnd_DoesNotClobberGlobalState(t *testing.T) {
+	const (
+		sentinelPercent       = 125
+		sentinelLimit   int64 = int64(256) << 20
+	)
+	origPercent := debug.SetGCPercent(sentinelPercent)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(sentinelLimit)
+	defer debug.SetMemoryLimit(origLimit)
+
+	gc := NewGCController("auto", 2_000_000, nil)
+	gc.End()
+
+	if cur := debug.SetGCPercent(sentinelPercent); cur != sentinelPercent {
+		t.Errorf("unbalanced End() clobbered GOGC: got %d, want %d", cur, sentinelPercent)
+	}
+	if curLimit := debug.SetMemoryLimit(-1); curLimit != sentinelLimit {
+		t.Errorf("unbalanced End() clobbered GOMEMLIMIT: got %d, want %d", curLimit, sentinelLimit)
+	}
+}
+
+// TestGCController_NoReadMemStatsInSource is a static regression guard
+// ensuring gc_control.go never reintroduces stop-the-world runtime.ReadMemStats
+// calls (PERF-01, ANOM-01).
+func TestGCController_NoReadMemStatsInSource(t *testing.T) {
+	t.Parallel()
+
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "gc_control.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse gc_control.go: %v", err)
+	}
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if ok && sel.Sel.Name == "ReadMemStats" {
+			t.Errorf("gc_control.go calls ReadMemStats at %s; use non-STW runtime/metrics instead",
+				fset.Position(sel.Pos()))
+		}
+		return true
+	})
 }

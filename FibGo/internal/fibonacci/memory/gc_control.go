@@ -3,8 +3,10 @@ package memory
 import (
 	"context"
 	"log/slog"
+	"math"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sync"
 )
 
@@ -20,11 +22,13 @@ const (
 // GCAutoThreshold is the minimum N for auto GC control to activate.
 const GCAutoThreshold uint64 = 1_000_000
 
-// DefaultMemoryLimitMultiplier is the factor applied to runtime.MemStats.Sys
-// to derive the soft GOMEMLIMIT installed while GC is disabled. It acts as
-// an OOM safety net: if the calculation runs away, the Go runtime will
-// trigger emergency GC instead of letting the process consume unbounded
-// memory.
+// DefaultMemoryLimitMultiplier is the factor applied to the runtime's total
+// mapped bytes (/memory/classes/total:bytes) to derive the soft GOMEMLIMIT
+// floor installed while GC is disabled (combined with 2*EstimateMemoryUsage(n)
+// so cold-start runs do not throttle below their expected working set;
+// PERF-01). It acts as an OOM safety net: if the calculation runs away, the Go
+// runtime will trigger emergency GC instead of letting the process consume
+// unbounded memory.
 //
 // The value (3.0) is a headroom setting, not a measured one: it is meant to
 // leave room for the doubling-loop working set (a + b + temp + arena)
@@ -32,6 +36,12 @@ const GCAutoThreshold uint64 = 1_000_000
 // it here; it did not measure it, and no artifact in the repo pins 3.0
 // against any other factor.
 const DefaultMemoryLimitMultiplier = 3.0
+
+const (
+	metricTotalBytes  = "/memory/classes/total:bytes"
+	metricHeapObjects = "/memory/classes/heap/objects:bytes"
+	metricGCCycles    = "/gc/cycles/total:gc-cycles"
+)
 
 // Concurrency-safe process-wide GC control (A2-01 / ADR-0005).
 //
@@ -57,11 +67,12 @@ var (
 // It disables GC during computation and restores it afterward, reducing
 // pause times and memory overhead for large calculations.
 type GCController struct {
-	mode       GCMode
-	active     bool
-	logger     *slog.Logger
-	startStats runtime.MemStats
-	endStats   runtime.MemStats
+	mode          GCMode
+	n             uint64
+	active        bool
+	logger        *slog.Logger
+	startGCCycles uint64
+	sampledStart  bool
 }
 
 // NewGCController creates a GC controller for the given mode and N.
@@ -78,7 +89,7 @@ func NewGCController(mode string, n uint64, logger *slog.Logger) *GCController {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	gc := &GCController{mode: GCMode(mode), logger: logger}
+	gc := &GCController{mode: GCMode(mode), n: n, logger: logger}
 	switch gc.mode {
 	case GCModeAggressive:
 		gc.active = true
@@ -111,60 +122,162 @@ func (gc *GCController) Begin() {
 	if !gc.active {
 		return
 	}
-	runtime.ReadMemStats(&gc.startStats)
 
 	gcGlobalMu.Lock()
 	if gcActiveDepth == 0 {
 		// First active controller: capture the TRUE original GOGC and soft
-		// memory limit, disable GC process-wide, then install our own soft
-		// memory limit as an OOM net. SetMemoryLimit(-1) reads the current
-		// limit without changing it.
+		// memory limit, then disable GC process-wide. SetMemoryLimit(-1) reads
+		// the current limit without changing it.
 		gcSavedPercent = debug.SetGCPercent(-1)
 		gcSavedMemLimit = debug.SetMemoryLimit(-1)
-		if gc.startStats.Sys > 0 {
-			if limit := int64(float64(gc.startStats.Sys) * DefaultMemoryLimitMultiplier); limit > 0 {
-				debug.SetMemoryLimit(limit)
+
+		// Only install an OOM safety net when no explicit GOMEMLIMIT is active
+		// (math.MaxInt64 is Go's "unlimited" sentinel). When the user or
+		// container already set a finite limit, keep it untouched so we neither
+		// relax a stricter cap nor throttle a generous limit down to a
+		// cold-start heuristic (PERF-01, ANOM-01).
+		if gcSavedMemLimit == math.MaxInt64 {
+			sysBytes := readTotalMemoryBytes()
+			if safeLimit := computeSafeMemoryLimit(sysBytes, gc.n); safeLimit > 0 && safeLimit < math.MaxInt64 {
+				debug.SetMemoryLimit(safeLimit)
 			}
 		}
 	}
 	gcActiveDepth++
 	gcGlobalMu.Unlock()
 
-	gc.logger.LogAttrs(context.Background(), slog.LevelDebug, "gc disabled",
-		slog.String("mode", string(gc.mode)),
-		slog.Uint64("heap_alloc_bytes", gc.startStats.HeapAlloc),
-	)
+	// Sample debug metrics only when debug logging is enabled, after GC has
+	// been disabled so the cycle delta reflects only cycles that occurred
+	// inside the guarded region, without any stop-the-world ReadMemStats pause
+	// (PERF-01, ANOM-01).
+	gc.startGCCycles = 0
+	gc.sampledStart = false
+	ctx := context.Background()
+	if gc.logger.Enabled(ctx, slog.LevelDebug) {
+		startHeap, startCycles := readDebugMetrics()
+		gc.startGCCycles = startCycles
+		gc.sampledStart = true
+		gc.logger.LogAttrs(ctx, slog.LevelDebug, "gc disabled",
+			slog.String("mode", string(gc.mode)),
+			slog.Uint64("heap_alloc_bytes", startHeap),
+		)
+	}
 }
 
-// End restores original GC settings and triggers a collection.
+// End restores original GC settings when the last active controller exits and
+// triggers a synchronous collection only in GCModeAggressive.
 func (gc *GCController) End() {
 	if !gc.active {
 		return
 	}
-	runtime.ReadMemStats(&gc.endStats)
+
+	ctx := context.Background()
+	debugEnabled := gc.logger.Enabled(ctx, slog.LevelDebug)
+	var endHeap, endGCCycles uint64
+	if debugEnabled {
+		endHeap, endGCCycles = readDebugMetrics()
+	}
 
 	gcGlobalMu.Lock()
+	last := false
 	if gcActiveDepth > 0 {
 		gcActiveDepth--
-	}
-	last := gcActiveDepth == 0
-	if last {
-		// Last active controller: no sibling is still computing, so it is safe
-		// to restore the original GOGC and soft memory limit (restoring, not
-		// zeroing, so a pre-existing GOMEMLIMIT survives).
-		debug.SetGCPercent(gcSavedPercent)
-		debug.SetMemoryLimit(gcSavedMemLimit)
+		last = gcActiveDepth == 0
+		if last {
+			// Last active controller: no sibling is still computing, so it is safe
+			// to restore the original GOGC and soft memory limit (restoring, not
+			// zeroing, so a pre-existing GOMEMLIMIT survives).
+			debug.SetGCPercent(gcSavedPercent)
+			debug.SetMemoryLimit(gcSavedMemLimit)
+		}
 	}
 	gcGlobalMu.Unlock()
 
-	if last {
+	// Only trigger a synchronous GC in aggressive mode: forcing runtime.GC() on
+	// every auto calculation purges bigfft's sync.Pools between back-to-back
+	// runs (benchmarks, calibration, TUI) and adds STW latency to the final
+	// exiting worker (PERF-01, ANOM-01, ADR-0015 D5).
+	if last && gc.mode == GCModeAggressive {
 		runtime.GC()
 	}
 
-	gc.logger.LogAttrs(context.Background(), slog.LevelDebug, "gc re-enabled",
-		slog.String("mode", string(gc.mode)),
-		slog.Uint64("heap_alloc_bytes", gc.endStats.HeapAlloc),
-		slog.Uint64("total_alloc_bytes", gc.endStats.TotalAlloc-gc.startStats.TotalAlloc),
-		slog.Uint64("gc_cycles", uint64(gc.endStats.NumGC-gc.startStats.NumGC)),
-	)
+	if debugEnabled {
+		var gcCycles uint64
+		if gc.sampledStart && endGCCycles >= gc.startGCCycles {
+			gcCycles = endGCCycles - gc.startGCCycles
+		}
+		gc.logger.LogAttrs(ctx, slog.LevelDebug, "gc re-enabled",
+			slog.String("mode", string(gc.mode)),
+			slog.Uint64("heap_alloc_bytes", endHeap),
+			slog.Uint64("gc_cycles", gcCycles),
+		)
+	}
+}
+
+// computeSafeMemoryLimit derives the soft GOMEMLIMIT floor installed while GC
+// is disabled. Taking the maximum of 3*sysBytes and 2*EstimateMemoryUsage(n)
+// prevents cold-start runs from throttling below the expected calculation
+// working set (which previously triggered dozens to hundreds of emergency GC
+// cycles under --algo all), while retaining an OOM safety net (PERF-01,
+// ANOM-01).
+func computeSafeMemoryLimit(sysBytes, n uint64) int64 {
+	est := EstimateMemoryUsage(n)
+	sysLimit := saturatingScaleSysBytes(sysBytes)
+	estLimit := saturatingDouble(est.TotalBytes)
+	return max(sysLimit, estLimit)
+}
+
+// saturatingScaleSysBytes computes int64(float64(sysBytes) * DefaultMemoryLimitMultiplier),
+// clamping to math.MaxInt64 instead of overflowing signed 64-bit bounds
+// (PERF-01).
+func saturatingScaleSysBytes(sysBytes uint64) int64 {
+	if sysBytes == 0 {
+		return 0
+	}
+	scaled := float64(sysBytes) * DefaultMemoryLimitMultiplier
+	// float64(math.MaxInt64) rounds up to 2^63, so any value strictly below it
+	// converts to int64 without overflow; anything >= 2^63 must saturate.
+	if scaled >= float64(math.MaxInt64) {
+		return math.MaxInt64
+	}
+	return int64(scaled)
+}
+
+// saturatingDouble returns 2*v as int64, clamping to math.MaxInt64 on overflow
+// so huge uint64 estimates never wrap negative on 32-bit or 64-bit targets
+// (PERF-01).
+func saturatingDouble(v uint64) int64 {
+	const maxHalfInt64 = uint64(math.MaxInt64 / 2)
+	if v > maxHalfInt64 {
+		return math.MaxInt64
+	}
+	return int64(v * 2)
+}
+
+// readTotalMemoryBytes reads the runtime's total mapped bytes without a
+// stop-the-world pause, replacing runtime.ReadMemStats.Sys (PERF-01, ANOM-01).
+func readTotalMemoryBytes() uint64 {
+	samples := [1]metrics.Sample{{Name: metricTotalBytes}}
+	metrics.Read(samples[:])
+	return sampleUint64(samples[0])
+}
+
+// readDebugMetrics reads heap object bytes and completed GC cycle count via
+// runtime/metrics without stop-the-world pauses (PERF-01, ANOM-01).
+func readDebugMetrics() (heapBytes, gcCycles uint64) {
+	samples := [2]metrics.Sample{
+		{Name: metricHeapObjects},
+		{Name: metricGCCycles},
+	}
+	metrics.Read(samples[:])
+	return sampleUint64(samples[0]), sampleUint64(samples[1])
+}
+
+// sampleUint64 extracts a uint64 metric value safely, returning 0 if the
+// runtime reports a non-uint64 or unsupported sample kind.
+func sampleUint64(s metrics.Sample) uint64 {
+	if s.Value.Kind() == metrics.KindUint64 {
+		return s.Value.Uint64()
+	}
+	return 0
 }
