@@ -72,6 +72,14 @@ type DoublingStepExecutor interface {
 	// Returns:
 	//   - error: An error if the calculation failed.
 	ExecuteStep(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error
+
+	// ExecuteFinalStep computes only F(n) on the final doubling iteration
+	// (i == 0), writing the result into s.FK and discarding F(n+1). Because
+	// the final step dominates the geometric cost of Fast Doubling, computing
+	// F(2k) = F(k)*(2*F(k+1)-F(k)) with 1 multiplication (nOdd == false) or
+	// F(2k+1) = F(k+1)^2 + F(k)^2 with 2 squarings (nOdd == true) avoids
+	// computing the unused F(n+1) term (PERF-08).
+	ExecuteFinalStep(ctx context.Context, s *CalculationState, nOdd bool, opts Options, inParallel bool) error
 }
 
 // AdaptiveStrategy uses smartMultiply and smartSquare to adaptively choose
@@ -103,6 +111,16 @@ func (s *AdaptiveStrategy) ExecuteStep(ctx context.Context, state *CalculationSt
 	}
 	// Fallback to standard doubling step multiplication
 	return executeDoublingStepMultiplications(ctx, s, state, opts, inParallel)
+}
+
+// ExecuteFinalStep computes only F(n) on the final doubling iteration, routing
+// to the specialized FFT final step above FFTThreshold and to the 1-multiply /
+// 2-squaring math/big path below it (PERF-08).
+func (s *AdaptiveStrategy) ExecuteFinalStep(ctx context.Context, state *CalculationState, nOdd bool, opts Options, inParallel bool) error {
+	if opts.FFTThreshold > 0 && state.FK1.BitLen() > opts.FFTThreshold {
+		return executeFinalDoublingStepFFT(ctx, state, nOdd, inParallel)
+	}
+	return executeFinalDoublingStepMultiplications(ctx, s, state, nOdd, opts, inParallel)
 }
 
 // FFTOnlyStrategy forces FFT-based multiplication for all operations,
@@ -155,4 +173,11 @@ func (s *FFTOnlyStrategy) Square(z, x *big.Int, opts Options) (*big.Int, error) 
 // ExecuteStep performs a doubling step using FFT transform reuse.
 func (s *FFTOnlyStrategy) ExecuteStep(ctx context.Context, state *CalculationState, opts Options, inParallel bool) error {
 	return executeDoublingStepFFT(ctx, state, opts, inParallel)
+}
+
+// ExecuteFinalStep computes only F(n) on the final doubling iteration using
+// the specialized FFT final step (3 transforms + 1 pointwise product when n is
+// even, 4 transforms + 2 pointwise squarings when n is odd) (PERF-08).
+func (s *FFTOnlyStrategy) ExecuteFinalStep(ctx context.Context, state *CalculationState, nOdd bool, _ Options, inParallel bool) error {
+	return executeFinalDoublingStepFFT(ctx, state, nOdd, inParallel)
 }

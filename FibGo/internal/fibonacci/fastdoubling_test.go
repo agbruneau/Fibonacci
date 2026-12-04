@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"testing"
 
 	"github.com/agbruneau/FibGo/internal/fibonacci/memory"
@@ -203,6 +204,128 @@ func TestFFTBased_ReducedState_Correctness(t *testing.T) {
 			}
 			if tc.want != "" && result.String() != tc.want {
 				t.Errorf("Calculate(%d) = %s, want %s", tc.n, result.String(), tc.want)
+			}
+		})
+	}
+}
+
+// TestAdvanceUint64Prefix_Boundaries exhaustively validates advanceUint64Prefix
+// over [0, 200], locking in both the exact F(0)..F(93) uint64 fast completions
+// and the safe handoff boundaries (especially n=94, 95, 186, 187 where F(94)
+// would overflow uint64 if the prefix did not stop before nextIdx == 93 on
+// interior bits) (PERF-08).
+func TestAdvanceUint64Prefix_Boundaries(t *testing.T) {
+	t.Parallel()
+
+	for n := uint64(0); n <= 200; n++ {
+		fk, fk1, nextBit, done := advanceUint64Prefix(n, bits.Len64(n))
+		if n <= MaxFibUint64 {
+			if !done || nextBit != -1 {
+				t.Fatalf("n=%d: got (nextBit=%d, done=%v), want (-1, true)", n, nextBit, done)
+			}
+			want := independentFib(n).Uint64()
+			if fk != want {
+				t.Errorf("n=%d: fk=%d, want F(%d)=%d", n, fk, n, want)
+			}
+			continue
+		}
+		if done || nextBit < 0 {
+			t.Fatalf("n=%d: got (nextBit=%d, done=%v), want (>=0, false)", n, nextBit, done)
+		}
+		k := n >> (nextBit + 1)
+		if k > MaxFibUint64-1 {
+			t.Errorf("n=%d: handoff index k=%d exceeds %d (F(k+1) overflows uint64)", n, k, MaxFibUint64-1)
+		}
+		wantFK := independentFib(k).Uint64()
+		wantFK1 := independentFib(k + 1).Uint64()
+		if fk != wantFK || fk1 != wantFK1 {
+			t.Errorf("n=%d (k=%d, nextBit=%d): got (%d, %d), want (%d, %d)",
+				n, k, nextBit, fk, fk1, wantFK, wantFK1)
+		}
+	}
+
+	// Pin the subtle 186/187 boundary where bit 1 would produce nextIdx == 93
+	// and require F(94) > MaxUint64: prefix must hand off at nextBit == 1 with k == 46.
+	for _, n := range []uint64{186, 187} {
+		_, _, nextBit, done := advanceUint64Prefix(n, bits.Len64(n))
+		if done || nextBit != 1 {
+			t.Errorf("n=%d: got (nextBit=%d, done=%v), want (1, false)", n, nextBit, done)
+		}
+	}
+}
+
+// TestBoundaryEvenOddIndices_AllCalculators cross-validates FastDoubling,
+// FFTBased, and MatrixExp directly via CalculateCore (exercising the uint64
+// prefix, final-step specialization, and matrix endpoints even for n <= 93)
+// across all key even and odd boundaries through F(1.5M+1) (PERF-08).
+func TestBoundaryEvenOddIndices_AllCalculators(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	opts := Options{
+		ParallelThreshold: DefaultParallelThreshold,
+		FFTThreshold:      DefaultFFTThreshold,
+	}
+
+	smallBoundaries := []uint64{
+		0, 1, 2, 3, 4, 5, 8, 9,
+		45, 46, 47, 48,
+		91, 92, 93, 94, 95,
+		184, 185, 186, 187,
+		1000, 1001,
+	}
+	for _, n := range smallBoundaries {
+		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
+			t.Parallel()
+			want := independentFib(n)
+			for _, core := range []CoreCalculator{
+				&FastDoublingCalculator{},
+				&FFTBasedCalculator{},
+				&MatrixExponentiationCalculator{},
+			} {
+				got, err := core.CalculateCore(ctx, noopReporter, n, opts)
+				if err != nil {
+					t.Fatalf("%s CalculateCore(%d) error: %v", core.Name(), n, err)
+				}
+				if got.Cmp(want) != 0 {
+					t.Errorf("%s CalculateCore(%d) = %s, want %s", core.Name(), n, got, want)
+				}
+			}
+		})
+	}
+
+	if testing.Short() {
+		return
+	}
+
+	// Large even/odd boundaries straddling non-FFT (1M/1M+1) and default FFT
+	// (1.5M/1.5M+1) regimes, verified across all three calculators and an
+	// independent modular oracle mod 10^50.
+	mod := new(big.Int).Exp(big.NewInt(10), big.NewInt(50), nil)
+	for _, n := range []uint64{1_000_000, 1_000_001, 1_500_000, 1_500_001} {
+		t.Run(fmt.Sprintf("LargeN=%d", n), func(t *testing.T) {
+			t.Parallel()
+			fd := &FastDoublingCalculator{}
+			gotFD, err := fd.CalculateCore(ctx, noopReporter, n, opts)
+			if err != nil {
+				t.Fatalf("FastDoubling(%d) error: %v", n, err)
+			}
+
+			for _, core := range []CoreCalculator{&FFTBasedCalculator{}, &MatrixExponentiationCalculator{}} {
+				got, calcErr := core.CalculateCore(ctx, noopReporter, n, opts)
+				if calcErr != nil {
+					t.Fatalf("%s(%d) error: %v", core.Name(), n, calcErr)
+				}
+				if got.Cmp(gotFD) != 0 {
+					t.Errorf("%s(%d) disagrees with FastDoubling(%d)", core.Name(), n, n)
+				}
+			}
+
+			wantMod, err := FastDoublingMod(ctx, n, mod)
+			if err != nil {
+				t.Fatalf("FastDoublingMod(%d) error: %v", n, err)
+			}
+			if gotMod := new(big.Int).Mod(gotFD, mod); gotMod.Cmp(wantMod) != 0 {
+				t.Errorf("F(%d) mod 10^50 = %s, want %s", n, gotMod, wantMod)
 			}
 		})
 	}

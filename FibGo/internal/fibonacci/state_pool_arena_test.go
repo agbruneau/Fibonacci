@@ -295,9 +295,9 @@ func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 		}
 		t.Parallel()
 
-		sizes := []uint64{1_500_000}
+		sizes := []uint64{1_500_000, 1_500_001}
 		if !testing.Short() {
-			sizes = append(sizes, 10_000_000)
+			sizes = append(sizes, 10_000_000, 10_000_001)
 		}
 
 		strategies := []struct {

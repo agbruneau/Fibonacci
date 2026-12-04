@@ -59,6 +59,7 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
 	lastReportedProgress := -1.0
+	resInitialized := false
 
 	for i := 0; i < numBits; i++ {
 		if err := ctx.Err(); err != nil {
@@ -67,21 +68,10 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 
 		// i is a bit index in [0, bits.Len64(exponent)-1] ⊂ [0, 63]; Go accepts
 		// a signed shift count, so no uint conversion is needed.
-		if (exponent>>i)&1 == 1 {
-			// Decide on parallelism based on the max size of the operands involved
-			inParallel := useParallel && maxBitLenMatrix(state.p) > normalizedOpts.ParallelThreshold
-			if err := multiplyMatrices(ctx, state.tempMatrix, state.res, state.p, state, inParallel, normalizedOpts.FFTThreshold, normalizedOpts.StrassenThreshold); err != nil {
-				return nil, fmt.Errorf("matrix multiplication failed at bit %d/%d: %w", i, numBits-1, err)
-			}
-			state.res, state.tempMatrix = state.tempMatrix, state.res
-		}
-
-		if i < numBits-1 {
-			inParallel := useParallel && maxBitLenMatrix(state.p) > normalizedOpts.ParallelThreshold
-			if err := f.SquareFunc(ctx, state.tempMatrix, state.p, state, inParallel, normalizedOpts.FFTThreshold); err != nil {
-				return nil, fmt.Errorf("matrix squaring failed at bit %d/%d: %w", i, numBits-1, err)
-			}
-			state.p, state.tempMatrix = state.tempMatrix, state.p
+		bitSet := (exponent>>i)&1 == 1
+		isLast := i == numBits-1
+		if err := f.executeMatrixStep(ctx, state, &resInitialized, bitSet, isLast, useParallel, normalizedOpts); err != nil {
+			return nil, fmt.Errorf("matrix step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
 
 		// Harmonized reporting via common utility function
@@ -107,4 +97,95 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 	result := state.res.a
 	state.res.a = new(big.Int)
 	return result, nil
+}
+
+// executeMatrixStep executes one binary-exponentiation iteration of Q^(n-1):
+//   - On the first set bit (*resInitialized == false), res is still the
+//     identity matrix I, so I*p = p is assigned in O(1) via pointer swap
+//     (avoiding 7-8 multiplications and any 4-element copy). If more bits
+//     follow, the swapped power (now in state.res) is squared directly into
+//     state.p (PERF-08).
+//   - On the final bit (isLast == true, always set for exponent > 0) when res
+//     is already initialized, only the returned top-left entry
+//     res.a = res.a*p.a + res.b*p.c is computed via 2 multiplications instead
+//     of a full 2x2 matrix product (PERF-08).
+func (f *MatrixFramework) executeMatrixStep(
+	ctx context.Context,
+	state *matrixState,
+	resInitialized *bool,
+	bitSet, isLast, useParallel bool,
+	opts Options,
+) error {
+	if bitSet && !*resInitialized {
+		state.res, state.p = state.p, state.res
+		*resInitialized = true
+		if !isLast {
+			inParallel := useParallel && maxBitLenMatrix(state.res) > opts.ParallelThreshold
+			if err := f.SquareFunc(ctx, state.p, state.res, state, inParallel, opts.FFTThreshold); err != nil {
+				return fmt.Errorf("matrix squaring failed: %w", err)
+			}
+		}
+		return nil
+	}
+
+	if bitSet {
+		inParallel := useParallel && maxBitLenMatrix(state.p) > opts.ParallelThreshold
+		if isLast {
+			if err := multiplyFinalMatrixEntry(ctx, state, inParallel, opts.FFTThreshold); err != nil {
+				return fmt.Errorf("final matrix multiplication failed: %w", err)
+			}
+			return nil
+		}
+		if err := multiplyMatrices(ctx, state.tempMatrix, state.res, state.p, state, inParallel, opts.FFTThreshold, opts.StrassenThreshold); err != nil {
+			return fmt.Errorf("matrix multiplication failed: %w", err)
+		}
+		state.res, state.tempMatrix = state.tempMatrix, state.res
+	}
+
+	if !isLast {
+		inParallel := useParallel && maxBitLenMatrix(state.p) > opts.ParallelThreshold
+		if err := f.SquareFunc(ctx, state.tempMatrix, state.p, state, inParallel, opts.FFTThreshold); err != nil {
+			return fmt.Errorf("matrix squaring failed: %w", err)
+		}
+		state.p, state.tempMatrix = state.tempMatrix, state.p
+	}
+	return nil
+}
+
+// multiplyFinalMatrixEntry computes only the top-left coefficient
+// res.a = res.a*p.a + res.b*p.c on the final bit of binary exponentiation,
+// cutting the last (most expensive) step from 7-8 products down to 2 (PERF-08).
+func multiplyFinalMatrixEntry(ctx context.Context, state *matrixState, inParallel bool, fftThreshold int) error {
+	if inParallel {
+		op1 := func() error {
+			var err error
+			state.t1, err = smartMultiply(state.t1, state.res.a, state.p.a, fftThreshold)
+			return err
+		}
+		op2 := func() error {
+			var err error
+			state.t2, err = smartMultiply(state.t2, state.res.b, state.p.c, fftThreshold)
+			return err
+		}
+		if err := executeParallel2(ctx, op1, op2); err != nil {
+			return err
+		}
+		state.res.a.Add(state.t1, state.t2)
+		return nil
+	}
+
+	var err error
+	state.t1, err = smartMultiply(state.t1, state.res.a, state.p.a, fftThreshold)
+	if err != nil {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled during final matrix multiply: %w", ctxErr)
+	}
+	state.t2, err = smartMultiply(state.t2, state.res.b, state.p.c, fftThreshold)
+	if err != nil {
+		return err
+	}
+	state.res.a.Add(state.t1, state.t2)
+	return nil
 }

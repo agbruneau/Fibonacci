@@ -1,6 +1,8 @@
 package fibonacci
 
 import (
+	"context"
+	"fmt"
 	"math/big"
 	"testing"
 )
@@ -174,4 +176,91 @@ func TestDoublingStepExecutorInterface(t *testing.T) {
 	t.Parallel()
 	var _ DoublingStepExecutor = &AdaptiveStrategy{}
 	var _ DoublingStepExecutor = &FFTOnlyStrategy{}
+}
+
+// TestExecuteFinalStep_EvenAndOdd verifies ExecuteFinalStep on both
+// AdaptiveStrategy (math/big and bigfft tiers) and FFTOnlyStrategy across even
+// (1 multiply) and odd (2 squarings) parities and sequential/parallel modes
+// (PERF-08).
+func TestExecuteFinalStep_EvenAndOdd(t *testing.T) {
+	t.Parallel()
+
+	// Build a large pair (FK, FK1) = (F(5000), F(5001)) (~3471 bits) so both
+	// math/big and bigfft paths exercise multi-word arithmetic cleanly.
+	fkRef := independentFastDoubling(5000)
+	fk1Ref := independentFastDoubling(5001)
+	// Expected F(10000) via the even doubling identity and F(10001) via the odd identity.
+	wantEven := new(big.Int).Lsh(fk1Ref, 1)
+	wantEven.Sub(wantEven, fkRef)
+	wantEven.Mul(wantEven, fkRef)
+	wantOdd := new(big.Int).Add(
+		new(big.Int).Mul(fk1Ref, fk1Ref),
+		new(big.Int).Mul(fkRef, fkRef),
+	)
+
+	configs := []struct {
+		name     string
+		strategy DoublingStepExecutor
+		opts     Options
+	}{
+		{
+			name:     "Adaptive_MathBig",
+			strategy: &AdaptiveStrategy{},
+			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1 << 20},
+		},
+		{
+			name:     "Adaptive_FFT",
+			strategy: &AdaptiveStrategy{},
+			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: 1000},
+		},
+		{
+			name:     "FFTOnly",
+			strategy: &FFTOnlyStrategy{},
+			opts:     Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold},
+		},
+	}
+
+	for _, cfg := range configs {
+		for _, nOdd := range []bool{false, true} {
+			for _, inParallel := range []bool{false, true} {
+				label := fmt.Sprintf("%s/odd=%v/parallel=%v", cfg.name, nOdd, inParallel)
+				t.Run(label, func(t *testing.T) {
+					t.Parallel()
+					s := &CalculationState{
+						FK: new(big.Int), FK1: new(big.Int),
+						T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
+					}
+					prepareStateForN(s, 10_002)
+					defer finalizeStateReleaseTo(s, func(*CalculationState) {})
+					s.FK.Set(fkRef)
+					s.FK1.Set(fk1Ref)
+
+					if err := cfg.strategy.ExecuteFinalStep(context.Background(), s, nOdd, cfg.opts, inParallel); err != nil {
+						t.Fatalf("ExecuteFinalStep(%s) error: %v", label, err)
+					}
+
+					want := wantEven
+					if nOdd {
+						want = wantOdd
+					}
+					if s.FK.Cmp(want) != 0 {
+						t.Errorf("ExecuteFinalStep(%s) mismatch", label)
+					}
+				})
+			}
+		}
+	}
+
+	// Verify canceled context fails cleanly on both even and odd FFT final steps.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, nOdd := range []bool{false, true} {
+		s := &CalculationState{
+			FK: new(big.Int).Set(fkRef), FK1: new(big.Int).Set(fk1Ref),
+			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
+		}
+		if err := (&FFTOnlyStrategy{}).ExecuteFinalStep(canceledCtx, s, nOdd, Options{}, false); err == nil {
+			t.Errorf("ExecuteFinalStep(canceled, odd=%v) expected error, got nil", nOdd)
+		}
+	}
 }

@@ -17,13 +17,21 @@ func FuzzFastDoublingConsistency(f *testing.F) {
 	f.Add(uint64(0))
 	f.Add(uint64(1))
 	f.Add(uint64(2))
+	f.Add(uint64(3))
 	f.Add(uint64(10))
+	f.Add(uint64(46)) // Max k whose doubling step stays in uint64
+	f.Add(uint64(47)) // First k whose F(k+1)^2 exceeds uint64
 	f.Add(uint64(50))
 	f.Add(uint64(92)) // Near max uint64 Fibonacci
 	f.Add(uint64(93)) // Max Fibonacci that fits in uint64
+	f.Add(uint64(94)) // First Fibonacci exceeding uint64 (even)
+	f.Add(uint64(95)) // First odd Fibonacci exceeding uint64
 	f.Add(uint64(100))
+	f.Add(uint64(186)) // Subtle boundary where n>>1 == 93 (even)
+	f.Add(uint64(187)) // Subtle boundary where n>>1 == 93 (odd)
 	f.Add(uint64(500))
 	f.Add(uint64(1000))
+	f.Add(uint64(1001))
 	f.Add(uint64(5000))
 	f.Add(uint64(50_000))  // boundary of the historical cap
 	f.Add(uint64(100_000)) // FFT regime entry
@@ -76,8 +84,19 @@ func FuzzFFTBasedConsistency(f *testing.F) {
 	// Seed corpus
 	f.Add(uint64(0))
 	f.Add(uint64(1))
+	f.Add(uint64(2))
+	f.Add(uint64(3))
+	f.Add(uint64(46))
+	f.Add(uint64(47))
+	f.Add(uint64(92))
+	f.Add(uint64(93))
+	f.Add(uint64(94))
+	f.Add(uint64(95))
 	f.Add(uint64(100))
+	f.Add(uint64(186))
+	f.Add(uint64(187))
 	f.Add(uint64(1000))
+	f.Add(uint64(1001))
 	f.Add(uint64(5000))
 	f.Add(uint64(10000))
 
@@ -322,7 +341,16 @@ func FuzzFastDoublingMod(f *testing.F) {
 
 // FuzzProgressMonotonicity verifies that progress updates are always monotonically increasing.
 func FuzzProgressMonotonicity(f *testing.F) {
+	f.Add(uint64(10))
+	f.Add(uint64(46))
+	f.Add(uint64(47))
+	f.Add(uint64(92))
+	f.Add(uint64(93))
+	f.Add(uint64(94))
+	f.Add(uint64(95))
 	f.Add(uint64(100))
+	f.Add(uint64(186))
+	f.Add(uint64(187))
 	f.Add(uint64(1000))
 	f.Add(uint64(5000))
 	f.Add(uint64(10000))
