@@ -287,28 +287,26 @@ func (c *FibCalculator) CalculateWithObservers(ctx context.Context, subject *pro
 	return result, err
 }
 
-// calculateSmall returns the n-th Fibonacci number for small n using
-// iterative addition. This replaces the old LUT approach.
+// calculateSmall returns the n-th Fibonacci number for n <= MaxFibUint64 (93)
+// using pure uint64 registers and a single big.Int allocation on exit (zero
+// intermediate heap allocations) (PERF-11, ANOM-12).
 //
-// P2-04: intentionally duplicates cmd/generate-golden.fibBig. The
-// golden-data oracle must not import this package (using the library
-// to generate the library's own ground truth would turn every golden
-// test into a tautology). If this function changes, update
-// cmd/generate-golden/main.go#fibBig in lock-step, regenerate the
-// golden JSON, and verify the Fibonacci golden suite still passes —
-// otherwise drift silently invalidates every downstream test.
+// P2-04: mathematically identical to cmd/generate-golden.fibBig over the
+// small-N domain [0, MaxFibUint64] (F(93) = 12200160415121876738 < 2^64).
+// The golden-data oracle must not import this package (using the library to
+// generate the library's own ground truth would turn every golden test into a
+// tautology); TestCalculateSmall_OracleEquivalence locks equivalence across
+// [0, 93].
 func calculateSmall(n uint64) *big.Int {
 	if n == 0 {
-		return big.NewInt(0)
+		return new(big.Int)
 	}
 	if n == 1 {
 		return big.NewInt(1)
 	}
-	a := big.NewInt(0)
-	b := big.NewInt(1)
+	var a, b uint64 = 0, 1
 	for i := uint64(2); i <= n; i++ {
-		a.Add(a, b)
-		a, b = b, a
+		a, b = b, a+b
 	}
-	return b
+	return new(big.Int).SetUint64(b)
 }

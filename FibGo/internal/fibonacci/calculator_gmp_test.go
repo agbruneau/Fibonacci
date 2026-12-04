@@ -181,3 +181,28 @@ func BenchmarkGMPCalculator(b *testing.B) {
 		})
 	}
 }
+
+// TestGMPCalculator_EvenOddBoundaries verifies GMPCalculator's pointer-swapped
+// Takahashi 2-squaring doubling loop and uint64 prefix against FastDoubling
+// across even and odd boundaries (PERF-11, ANOM-14).
+func TestGMPCalculator_EvenOddBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	gmpCalc := &GMPCalculator{}
+	fd := &FastDoublingCalculator{}
+	opts := Options{ParallelThreshold: DefaultParallelThreshold, FFTThreshold: DefaultFFTThreshold}
+
+	for _, n := range []uint64{0, 1, 2, 3, 46, 47, 92, 93, 94, 95, 186, 187, 1000, 1001, 100_000, 100_001} {
+		want, err := fd.CalculateCore(ctx, noopReporter, n, opts)
+		if err != nil {
+			t.Fatalf("FastDoubling(%d) error: %v", n, err)
+		}
+		got, err := gmpCalc.CalculateCore(ctx, noopReporter, n, opts)
+		if err != nil {
+			t.Fatalf("GMPCalculator(%d) error: %v", n, err)
+		}
+		if got.Cmp(want) != 0 {
+			t.Errorf("GMPCalculator(%d) disagrees with FastDoubling", n)
+		}
+	}
+}

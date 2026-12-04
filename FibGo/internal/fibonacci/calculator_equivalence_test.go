@@ -92,3 +92,34 @@ func TestCalculateSmall_KnownAnchors(t *testing.T) {
 		}
 	}
 }
+
+// TestCalculateSmall_NoIntermediateAllocs verifies that calculateSmall(93)
+// computes entirely in uint64 registers and only allocates the returned
+// *big.Int (<= 2 allocations: header + backing words, zero loop allocations)
+// (PERF-11, ANOM-12).
+func TestCalculateSmall_NoIntermediateAllocs(t *testing.T) {
+	if raceDetectorEnabled() {
+		t.Skip("allocation count is inflated by -race instrumentation")
+	}
+	var sink *big.Int
+	allocs := testing.AllocsPerRun(100, func() {
+		sink = calculateSmall(MaxFibUint64)
+	})
+	if sink == nil || sink.String() != "12200160415121876738" {
+		t.Fatalf("calculateSmall(93) = %v, want 12200160415121876738", sink)
+	}
+	if allocs > 2 {
+		t.Errorf("calculateSmall(93) allocated %.1f allocs/run, want <= 2 (zero intermediate heap allocs)", allocs)
+	}
+}
+
+// BenchmarkCalculateSmall measures the pure-uint64 calculateSmall fast path
+// at the upper boundary n=93 (PERF-11, ANOM-12).
+func BenchmarkCalculateSmall(b *testing.B) {
+	b.ReportAllocs()
+	var sink *big.Int
+	for b.Loop() {
+		sink = calculateSmall(MaxFibUint64)
+	}
+	_ = sink
+}
