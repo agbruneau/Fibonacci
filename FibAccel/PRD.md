@@ -1,10 +1,10 @@
 # PRD — FibAccel : calculateur Fibonacci exact accéléré sur CPU AVX2 (FLINT 3.6) et GPU CUDA (Google Colab)
 
-Version 1.0 · 2026-12-05 · André-Guy Bruneau. Spécification normative autonome destinée à être déposée telle quelle dans [`agbruneau/Fibonacci/FibAccel/PRD.md`](https://github.com/agbruneau/Fibonacci). Le vocabulaire du sous-projet vit dans `CONTEXT.md`, les décisions d'architecture durables dans `docs/adr/`, et les campagnes de mesures reproductibles dans `docs/audits/`.
+Version 1.1 · 2026-12-05 · André-Guy Bruneau (v1.0 auditée et corrigée le même jour : voir § 12 et [`docs/audits/prd-audit-2026-12-05.md`](docs/audits/prd-audit-2026-12-05.md)). Spécification normative autonome déposée dans [`agbruneau/Fibonacci/FibAccel/PRD.md`](https://github.com/agbruneau/Fibonacci). Le vocabulaire du sous-projet vit dans `CONTEXT.md`, les décisions d'architecture durables dans `docs/adr/`, et les campagnes de mesures reproductibles dans `docs/audits/`.
 
 ## 1. Contexte, finalité et objectifs mesurables
 
-Le dépôt [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) utilise le calcul exact du *n*-ième nombre de Fibonacci *F*(*n*) comme banc d'essai reproductible et vérifiable à l'octet près. L'étalon local [`FibGo/`](../FibGo/) (`FibCalc` v5.1.0, Go 1.26.1+) atteint en mesures vérifiées de décembre 2026 **825,7 ms** (médiane, 2 vCPUs Intel Xeon 2,30 GHz) et **193,2 ms** (24 threads Intel Core Ultra 9 275HX) à *n* = 10⁸ (69 424 191 bits), puis bute sur le temps CPU et la bande passante mémoire locale dès *n* ≥ 10⁹–10¹⁰.
+Le dépôt [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) utilise le calcul exact du *n*-ième nombre de Fibonacci *F*(*n*) comme banc d'essai reproductible et vérifiable à l'octet près. L'étalon local [`FibGo/`](../FibGo/) (`FibCalc` v5.1.0, Go 1.26.1+) atteint à *n* = 10⁸ (69 424 191 bits), en mesures vérifiées de décembre 2026 (`benchstat`, médiane de 5 échantillons, `go1.26.1 linux/amd64`, Intel Xeon 2,30 GHz, `GOMAXPROCS=2`, PGO), **881,2 ms** en Fast Doubling et **825,7 ms** avec le calculateur FFT-Based ; le relevé historique de **193,2 ms** (Fast Doubling, `v5.0.0`, septembre 2026, Windows 11, Intel Core Ultra 9 275HX 24 fils, `go1.27.0`) n'est pas directement comparable (`FibGo/README.md`). `FibGo` bute sur le temps CPU et la bande passante mémoire locale dès *n* ≥ 10⁹–10¹⁰.
 
 **Finalité de `FibAccel/`** : pousser la vitesse et l'échelle du calcul binaire exact d'un unique *F*(*n*) massif (*n* = 10⁸ à 10¹¹+) bien au-delà de `FibGo/` en combinant un moteur CPU AVX2 multithreadé (FLINT 3.6.0) et deux moteurs GPU CUDA (FFT FP64 `cuFFT`, puis NTT déterministe 2 premiers 64 bits + CRT + CUB), orchestrés depuis Windows 11 + WSL Ubuntu 24.04 dans le cadre des Compute Units (CU) incluses dans un abonnement Google Colab (Colab Pro/Pro+, Google AI Pro 200 CU/mois ou Google AI Ultra 2 000 CU/mois), sans facturation cloud à la carte.
 
@@ -12,15 +12,15 @@ Le dépôt [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) utili
 
 1. **Calcul binaire exact** — Fast Doubling de Takahashi en *O*(*M*(*B*)) (~3,5 à 4,0 équivalents-carrés de taille finale *B*, concentrés dans les 4 à 6 derniers pas). C'est le seul temps mesuré par `compute_ms`.
 2. **Conversion binaire vers base 10** — *O*(*M*(*B*) log *B*), 15× à 35× plus coûteuse que le calcul binaire et gonflant la sortie d'un facteur 2,408× (mesuré dans `FibGo` à *n* = 10⁸ : `0,882 s` et `203,4 MiB` pic RSS en calcul binaire pur contre `16,541–18,881 s` et `1 525–1 530 MiB` dès qu'on formate la chaîne décimale). Elle est exclue du chemin par défaut et réservée à `--export-dec` via `cpu-flint` (`radix`).
-3. **Vérification exacte** — Protocole cryptographique et modulaire *commit-then-challenge* en *O*(*B*) échangeant **< 2 Ko** (~990 octets) en quelques millisecondes, sans convertir en décimal ni rapatrier des centaines de mégaoctets.
+3. **Vérification exacte** — Protocole cryptographique et modulaire *commit-then-challenge* en *O*(*B*) échangeant **< 2 Ko** (~1 000 octets) en quelques millisecondes, sans convertir en décimal ni rapatrier des centaines de mégaoctets.
 
-> **Distinction faits mesurés vs estimations analytiques** : les mesures de `FibGo` v5.1.0, les benchmarks mono-thread FLINT 3.5-dev (Fredrik Johansson, février 2026) et les résultats TPU CROSS/MORPH sont des mesures primaires vérifiées. Toutes les latences GPU CUDA et Colab CPU 8 vCPUs présentées en § 3.5 sont des **estimations analytiques** (modèle Roofline HBM/GDDR6 et extrapolation multithread), et les taux CU/h proviennent de relevés communautaires 2024–2026 non contractuels. Les jalons `J0` à `J3` ont pour objet de les remplacer par des mesures archivées dans `docs/audits/`.
+> **Distinction faits mesurés vs estimations analytiques** : les mesures de `FibGo` v5.1.0, les benchmarks mono-thread FLINT 3.5-dev (Fredrik Johansson, février 2026) et les résultats TPU CROSS/MORPH sont des mesures publiées par des tiers (citées, non rejouées dans ce dépôt). Toutes les latences GPU CUDA et Colab CPU 8 vCPUs présentées en § 3.5 sont des **estimations analytiques** (modèle Roofline HBM/GDDR6 et extrapolation multithread), et les taux CU/h proviennent de relevés communautaires 2024–2026 non contractuels. Les jalons `J0` à `J3` ont pour objet de les remplacer par des mesures archivées dans `docs/audits/`. Le rapport [`docs/audits/prd-audit-2026-12-05.md`](docs/audits/prd-audit-2026-12-05.md) distingue en outre les constantes **recalculées** (script `docs/audits/prd-check/verify_prd_constants.py`), les faits **vérifiés dans les sources locales** (`FibGo/`, référence Antigravity intégrée) et les faits **externes non revérifiés** (internes FLINT 3.6.0, `google-colab-cli`, images Colab, CUDA 13.0), à reconfirmer aux tickets `T03`, `T04` et `T06`.
 
 ### Objectifs mesurables (`O1`–`O5`)
 
 - **O1 — Orchestration reproductible sans fuite de Compute Units** : binaire Go 1.26+ `fibaccel` pilotant l'exécution locale et Google Colab via WSL Ubuntu 24.04 (`google-colab-cli --auth=adc`), avec contrat CLI déterministe, garde `SessionGuard` idempotente sur erreurs et signaux (`SIGINT`/`SIGTERM`), et zéro session orpheline.
-- **O2 — Étalon CPU AVX2 multithreadé et haute RAM (`cpu-flint`, J0)** : moteur C17 lié statiquement à FLINT 3.6.0 (`--enable-avx2`) + GMP 6.3.0, contournant `fmpz_fib_ui` et la limite 32 bits `mpz_t`, validé sur Colab CPU High-RAM (8 vCPUs, 51 Go RAM, ~0,14 CU/h) jusqu'à *n* = 10¹⁰ et capable de franchir le mur `1,98 × 10¹¹` via la couche 64 bits `flint_mpn_*`.
-- **O3 — Accélération GPU mesurée puis exactitude déterministe (`cuda-cufft` J1, `cuda-ntt` J2)** : prototype `cuFFT` FP64 R2C avec garde `maxROE < 0,40` sur `A100` 80 Go / `H100` 80 Go, suivi du moteur phare CUDA NTT à 2 premiers 64 bits + CRT + `cub::DeviceScan` Look-Back Carry compilé en *fatbinary* `sm_75;sm_80;sm_89;sm_90;sm_120`, couvrant `A100`, `H100` et `G4` 96 Go jusqu'à *n* ≈ 1,2–1,9 × 10¹¹.
+- **O2 — Étalon CPU AVX2 multithreadé et haute RAM (`cpu-flint`, J0)** : moteur C17 lié statiquement à FLINT 3.6.0 (`--enable-avx2`) + GMP 6.3.0, contournant `fmpz_fib_ui` et la limite 32 bits `mpz_t`, validé sur Colab CPU High-RAM (8 vCPUs, 51 Go RAM, ~0,14 CU/h) jusqu'à *n* = 10¹⁰ (plafond RAM de cette VM ≈ 5 × 10¹⁰ selon la garde du § 3.2), et conçu pour franchir le mur `1,98 × 10¹¹` grâce à l'indexation 64 bits `flint_mpn_*` ; la démonstration effective au-delà du mur exige un hôte offrant ≈ 200 Go de `MemAvailable` (hors VM CPU High-RAM) et n'est pas un critère bloquant.
+- **O3 — Accélération GPU mesurée puis exactitude déterministe (`cuda-cufft` J1, `cuda-ntt` J2)** : prototype `cuFFT` FP64 R2C avec garde `maxROE < 0,40` sur `A100` 80 Go / `H100` 80 Go, suivi du moteur phare CUDA NTT à 2 premiers 64 bits + CRT + `cub::DeviceScan` Look-Back Carry compilé en *fatbinary* `sm_75;sm_80;sm_89;sm_90;sm_120`, couvrant `A100`, `H100` et `G4` 96 Go jusqu'à *n* ≤ 1,4848 × 10¹¹ (`N = 2³¹`), puis jusqu'à la borne CRT *n* ≤ 2,227 × 10¹¹ en extension mixte `N = 3 · 2³⁰` sur `G4` 96 Go (`J3`).
 - **O4 — Certificat universel `< 2 Ko` et parité bit à bit** : format binaire canonique `"FIBC"` v1, protocole JSONL *commit-then-challenge* à 8 premiers 64 bits disjoints (probabilité de non-détection `≤ 1,60 × 10⁻⁷²` à *n* = 10¹⁰, strictement `0` pour tout basculement d'un bit isolé), parité SHA-256 complète contre `FibGo/` jusqu'à *n* = 10⁸ et recoupement `mod10e18` contre `../FibGo/fibcalc`.
 - **O5 — Intégration complète de `googlecolab` dans Antigravity (`agy`) et poussée d'échelle (`J3`)** : activation documentée et vérifiée de `google-colab-cli` + skill `colab-operator` (WSL) et `colab-mcp` (Windows natif), calcul certifié à *n* = 10¹¹ sur GPU 80–96 Go, et ADR statuant sur l'intégration éventuelle à `FibGo/`.
 
@@ -43,11 +43,11 @@ Le dépôt [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) utili
 ### Garanties strictes d'isolation et contrat de lecture avec `FibGo/`
 
 1. **Intégrité absolue des sous-projets voisins** : `FibAccel/` ne modifie aucun fichier de `FibGo/` ni de `FibPolyglotte/`. Les 47 arêtes d'import internes de `FibGo/internal/arch_test.go`, sa couverture de 93,3 %, `golangci-lint` à zéro alerte et son absence de dépendance réseau/CUDA/WSL restent strictement intacts.
-2. **Note CI** : GitHub Actions ne lit que `.github/` à la racine de `agbruneau/Fibonacci`. Les portes qualité de `FibAccel/` s'exécutent localement et en WSL via `Makefile` / `scripts/check.ps1` / `scripts/check.sh` (une intégration CI racine reste hors périmètre J0–J3).
+2. **Note CI** : GitHub Actions ne lit que `.github/` à la racine de `agbruneau/Fibonacci`. Les portes qualité de `FibAccel/` s'exécutent localement et en WSL via `Makefile` / `scripts/check.ps1` / `scripts/check.sh` (une intégration CI racine reste hors périmètre J0–J3 ; constaté le 2026-12-05 : la racine du monorepo n'a aucun `.github/`, si bien que `FibGo/.github/` n'y est pas exécuté non plus).
 3. **Interface réelle vérifiée de `../FibGo/fibcalc`** (vérifiée dans `FibGo/internal/config/config.go`, `apperrors/errors.go`, `orchestration/lastdigits.go` et `fibonacci/modular.go`) :
    - `fibcalc` utilise `flag.FlagSet` standard Go et **rejette tout argument positionnel en code `4`**.
-   - **Recoupement `mod10e18`** : `fibcalc -n <N> -last-digits 18 -q -machine` → exécute `fastDoublingModUint64` (0 allocation, `< 10 µs`) et écrit exactement **18 chiffres décimaux ASCII complétés à gauche par des zéros** + `\n` (`000000000000000000\n` pour *n* = 0, `000000000000000055\n` pour *n* = 10).
-   - **Parité SHA-256 complète (*n* ≤ 10⁸)** : `fibcalc -n <N> -algo fast -q -machine` → écrit la représentation décimale nue de *F*(*n*) + `\n` sur `stdout`, parsée en `big.Int`, sérialisée en `"FIBC"` v1 puis hachée en SHA-256.
+   - **Recoupement `mod10e18`** : `fibcalc -n <N> -last-digits 18 -q -machine` → exécute `orchestration.ComputeLastDigits`, qui délègue à `fibonacci.FastDoublingMod` puis, pour tout module de `≤ 63` bits (dont 10¹⁸), à `fastDoublingModUint64` (aucune allocation multi-précision dans la boucle, `< 10 µs`), et écrit exactement **18 chiffres décimaux ASCII complétés à gauche par des zéros** + `\n` (`000000000000000000\n` pour *n* = 0, `000000000000000055\n` pour *n* = 10, `037656499560546875\n` pour *n* = 10¹¹ ; sorties relevées le 2026-12-05 sur `FibGo` au commit `d72c2db`).
+   - **Parité SHA-256 complète (*n* ≤ 10⁸)** : `fibcalc -n <N> -algo fast -q -machine` → écrit la représentation décimale nue de *F*(*n*) + `\n` sur `stdout`, parsée en `big.Int`, sérialisée en `"FIBC"` v1 puis hachée en SHA-256. Coût mesuré dans `FibGo` à *n* = 10⁸ : `16,541 s` et `1 525,2 MiB` de RSS ; cette parité est donc réservée à `fibaccel verify --parity` et aux suites de tests, jamais exécutée par `run`.
    - **Jeu d'essai doré partagé** : `../FibGo/internal/fibonacci/testdata/fibonacci_golden.json` est un tableau JSON de **26 objets** au schéma exact `{"n": <uint64>, "result": "<chaîne décimale ASCII>"}` (clé `"result"`, jamais `"value"`), couvrant *n* ∈ `{0, 1, 2, 3, 4, 5, 10, 20, 50, 92, 93, 94, 100, 128, 256, 512, 1000, 1024, 2000, 2048, 5000, 8192, 10000, 50000, 100000, 200000}`.
 4. **Exclusion des TPU Colab (`v5e-1`, `v6e-1`) du chemin critique** : l'absence de `float64`/`int64` natifs, la pénurie arithmétique de premiers NTT `≤ 31` bits (0 premier `< 2²⁸` pour `2²⁶`, 3 premiers `< 2³¹` pour `2²⁶`, 1 seul pour `2²⁷`), l'effondrement en `batch = 1` sur puce unique mesuré dans CROSS (HPCA 2026) et MORPH (DAC 2026, pénalité 3,9×–5,4×), l'expansion mémoire RNS/BAT (`n_max ≈ 1–2 × 10¹⁰` sur `v6e-1`) et la compilation XLA à froid (10–40+ s) rendent le TPU perdant en latence et en plafond mémoire sur un unique *F*(*n*). Un dossier optionnel `tpu-exp/` reste isolé hors des portes qualité.
 
@@ -89,7 +89,7 @@ Le dépôt [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci) utili
     ```text
     a = F(k),   c = F(k + 1) - F(k),   s = k & 1 = (n >> (startBit + 1)) & 1
     ```
-  - **Amorce hôte GPU (`cuda-cufft`, `cuda-ntt`)** : le CPU hôte poursuit les 15–18 premiers bits en multi-précision légère tant que `bitlen(F(k)) < 10⁵` bits (*k* ≲ 144 000, durée `< 0,1 ms`), puis effectue **un unique transfert H2D** vers la VRAM ; les 12–25 derniers pas s'exécutent intégralement en VRAM sans aller-retour PCIe.
+  - **Amorce hôte GPU (`cuda-cufft`, `cuda-ntt`)** : le CPU hôte poursuit les 15–18 premiers bits en multi-précision légère tant que `bitlen(F(k)) < 10⁵` bits (*k* ≲ 144 000, durée `< 0,1 ms`), puis effectue **un unique transfert H2D** vers la VRAM ; les 10–23 derniers pas (*n* = 10⁸ à 10¹²) s'exécutent intégralement en VRAM sans aller-retour PCIe.
 
 #### Table des tailles exactes de *F*(*n*) (10⁶ à 10¹²)
 
@@ -122,9 +122,9 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
   - Bornes `bn_bound` vérifiées (en limbs `uint64`) : `np=4/84b ≤ 2 536 637 511`, `np=5/112b ≤ 32 822 700`, `np=6/136b ≤ 144 789 875`, **`np=7/160b ≤ 613 493 872`**, `np=8/184b ≤ 2 177 184 315`.
   - **Politique normative `--threads 0` (auto)** :
     - Hors fenêtre contrainte en RAM, choisir *T* dans `{1, 2, 4, 8}` (plus grande puissance de 2 `≤ min(nproc, 8)`, soit ***T* = 8** sur Colab CPU High-RAM 8 vCPUs, évitant tout repli dégénéré sur `T ∈ {3, 5, 6}`).
-    - Dans la fenêtre `bn ∈ (144 789 875, 613 493 872]` limbs (qui inclut le dernier pas de *n* = 10¹¹, *k* = 5 × 10¹⁰ ⇒ `bn ≈ 542,4 M` limbs) : avec `T = 8`, FLINT saute `np = 7` et sélectionne proprement **`np = 8, bits = 184`** (`8 % 8 == 0`, 1 premier/thread) ; si `MemAvailable` ne couvre pas le pic `np = 8` mais couvre `np = 7` (~12,5 % plus léger), l'auto-sélection RAM ou l'utilisateur règle explicitement **`flint_set_num_threads(7)`** pour activer `np = 7, bits = 160` (`7 % 7 == 0`).
+    - Dans la fenêtre `bn ∈ (144 789 875, 613 493 872]` limbs (qui inclut le dernier pas de *n* = 10¹¹, *k* = 5 × 10¹⁰ ⇒ `bn ≈ 542,4 M` limbs ; d'après la garde RAM ci-dessous, ce cas exige ≈ 101 Go de `MemAvailable`, donc un autre hôte que la VM CPU High-RAM de 51 Go) : avec `T = 8`, FLINT saute `np = 7` et sélectionne proprement **`np = 8, bits = 184`** (`8 % 8 == 0`, 1 premier/thread) ; si `MemAvailable` ne couvre pas le pic `np = 8` mais couvre `np = 7` (~12,5 % plus léger), l'auto-sélection RAM ou l'utilisateur règle explicitement **`flint_set_num_threads(7)`** pour activer `np = 7, bits = 160` (`7 % 7 == 0`).
 - **Option décimale `radix` FLINT 3.5+ (`--export-dec`)** : utilise `<flint/radix.h>` avec `radix_init(rad, 10, 19)` (base de limb `10¹⁹ < 2⁶⁴`, 19 chiffres/limb). Le chemin certifié `fibaccel run --export-dec` convertit depuis le résultat binaire `mpn` (`radix_set_mpn_need_alloc`, `radix_set_mpn`, `radix_get_str_decimal`) afin de conserver l'engagement `"FIBC"` v1 (`sha256`) sur les limbs binaires ; la boucle de Takahashi directe en base `10¹⁹` (`radix_sqr`, `radix_add`, `radix_sub`, supprimant le facteur log *B*) reste réservée à un éventuel mode décimal hors certificat.
-- **Garde pré-allocation RAM** : avant allocation, vérifier que le pic estimé (`V_ram ≈ 10,5 · S` en `fft_small`, où `S = 8 · ⌈bitlen / 64⌉`) vérifie `V_ram ≤ 0,90 · MemAvailable` (lu dans `/proc/meminfo`) ; en cas de dépassement, refuser proprement en **code `4`**.
+- **Garde pré-allocation RAM** : avant allocation, vérifier que le pic estimé (`V_ram ≈ 10,5 · S` en `fft_small`, où `S = 8 · ⌈bitlen / 64⌉`) vérifie `V_ram ≤ 0,90 · MemAvailable` (lu dans `/proc/meminfo`) ; en cas de dépassement, refuser proprement en **code `4`**. Le facteur `10,5` est une estimation à calibrer en `J0` (`T04` : pic RSS réel consigné dans `docs/audits/j0-cpu-flint.md`). Conséquences estimées : `MemAvailable` requis ≈ `10,1 Go` à *n* = 10¹⁰, `50,6 Go` à 5 × 10¹⁰, `101,2 Go` à 10¹¹ et `200,5 Go` à `1,98 × 10¹¹`.
 
 ### 3.3 Moteur `cuda-cufft` (J1 — `engines/cuda/` → `build/fib_cuda --mode cufft`)
 
@@ -144,7 +144,7 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
     Re' = (x^2 - y^2) / N_fft,   Im' = (2 * x * y) / N_fft
     ```
   - Libérer les plans des tailles précédentes dès que `N_fft` augmente.
-- **Découpage signé équilibré dans `[−2^(b−1), 2^(b−1)]`** : tout opérande `x ≥ 0` de `B_x` bits est découpé en `L = ⌈(B_x + 1) / b⌉` mots signés `d_i ∈ [−2^(b−1), 2^(b−1)]` (le `+1` bit réserve la retenue de signe en tête ; si `w_i = x_i + c_i ≥ 2^(b−1)` alors `d_i = w_i − 2^b` et `c_{i+1} = 1`, sinon `d_i = w_i` et `c_{i+1} = 0`, résolu en parallèle via `cub::DeviceScan`). Remplissage acyclique : `buf[0..L-1] = (double)d[i]`, `buf[L..N_fft-1] = 0.0` avec `N_fft = 2^⌈log₂(2L)⌉`. La variance est divisée par 4 (`2^(2b)/12` contre `2^(2b)/3`), offrant +1 bit de densité.
+- **Découpage signé équilibré dans `[−2^(b−1), 2^(b−1)]`** : tout opérande `x ≥ 0` de `B_x` bits est découpé en `L = ⌈(B_x + 1) / b⌉` mots signés `d_i ∈ [−2^(b−1), 2^(b−1)]` (le `+1` bit réserve la retenue de signe en tête ; si `w_i = x_i + c_i ≥ 2^(b−1)` alors `d_i = w_i − 2^b` et `c_{i+1} = 1`, sinon `d_i = w_i` et `c_{i+1} = 0`, résolu en parallèle via `cub::DeviceScan`). Remplissage acyclique : `buf[0..L-1] = (double)d[i]`, `buf[L..N_fft-1] = 0.0` avec `N_fft = 2^⌈log₂(2L)⌉`. La moyenne quadratique `E[d²]` des mots est divisée par 4 (`2^(2b)/12` contre `2^(2b)/3` pour des mots non signés uniformes ; la variance, elle, est identique), ce qui divise par 4 la magnitude RMS des coefficients du produit et offre +1 bit de densité par mot.
 - **Table normative de `b` (bits/mot) en fonction de `N_fft`** (calibrée sur la loi RMS de Percival `√(N_fft log₂ N_fft) · 2⁻⁵³` et `PRPLL`/`gpuowl` `src/fftbpw.h` sous `cuFFT` stock) :
 
 | Plage de `N_fft` | `b` nominal (bits/mot) | Capacité max produit `N_fft · b` | *n*<sub>max</sub> couvert | `maxROE` estimé |
@@ -184,7 +184,7 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
   V_alloc,cufft = 2 * (8 * N_fft + 16) + max(workSize_fwd, workSize_inv) + align256(ceil(1.5 * S)) + W_carry
   Condition     : V_alloc,cufft <= min(0.92 * free_bytes, free_bytes - V_guard)
   ```
-  Vérifiée via `cudaMemGetInfo(&free_bytes, &total_bytes)` avant tout `cudaMalloc` ; dépassement → refus immédiat en **code `4`**.
+  où `W_carry = 10 · N_ext + temp_storage_CUB(N_ext)` (8 o par position pour `e_i` en `int64_t`, 2 × 1 o pour les codes `SignedCarryOp` d'entrée et de sortie du scan, plus le stockage temporaire renvoyé par `cub::DeviceScan::ExclusiveScan` appelé avec `d_temp_storage = NULL`). Vérifiée via `cudaMemGetInfo(&free_bytes, &total_bytes)` avant tout `cudaMalloc` ; dépassement → refus immédiat en **code `4`**.
 
 ### 3.4 Moteur `cuda-ntt` (J2–J3 — `engines/cuda/` → `build/fib_cuda --mode ntt`)
 
@@ -207,14 +207,14 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
 - **Condition normative acyclique (`N ≤ 2³¹`, `b = 48` bits/mot)** :
   - Pour `L ≤ N / 2 ≤ 2³⁰` mots non signés de `b = 48` bits complétés par `N − L` zéros :
     ```text
-    L * (2^48 - 1)^2 <= 2^30 * (2^48 - 1)^2 < 2^126 ~= 0.250000001 * P < p1 * p2
+    L * (2^48 - 1)^2 <= 2^30 * (2^48 - 1)^2 < 2^126 ~= 0.2500000003 * P < p1 * p2
     ```
   - Capacité déterministe absolue à `N = 2³¹` : opérande jusqu'à `51,54 Gbits`, produit / *F*(*n*) jusqu'à **`103,08 Gbits`**, soit ***n* ≤ `1,4847 × 10¹¹`**.
-  - *Extension J3 mixte `N = 3 · 2^k ≤ 3 · 2³⁰` (pour `G4` 96 Go)* : nativement prise en charge puisque `3 · 2³² ∣ (p₁ − 1)` et `3 · 2³⁴ ∣ (p₂ − 1)`, avec `L = 3 · 2²⁹ ⇒ L(2⁴⁸ − 1)² < 3 · 2¹²⁵ ≈ 0,375 P < P` (`154,6 Gbits`, *n* ≈ `1,9 × 10¹¹`).
+  - *Extension J3 mixte `N = 3 · 2^k ≤ 3 · 2³⁰` (pour `G4` 96 Go)* : nativement prise en charge puisque `3 · 2³² ∣ (p₁ − 1)` et `3 · 2³⁴ ∣ (p₂ − 1)`, avec `L = 3 · 2²⁹ ⇒ L(2⁴⁸ − 1)² < 3 · 2¹²⁵ ≈ 0,375 P < P` : produit / *F*(*n*) jusqu'à `154,62 Gbits`, soit la borne CRT ***n* ≤ `2,227 × 10¹¹`** (au-delà du mur `mpz_t` de `1,98 × 10¹¹`, qui ne concerne pas le chemin GPU). À cette borne, `V_alloc,ntt ≈ 80,57 Go` (`75,04 GiB`) hors garde : seule la `G4` 96 Go l'admet ; sur 80 Go, la condition pré-vol fixe le plafond effectif (≈ 1,9–2,0 × 10¹¹ selon `free_bytes`, à mesurer en `J3`).
 - **Ordonnancement VRAM à 2 tampons *in-place* et budget exact** :
   - Deux tampons NTT `d_ntt1` (`8N` o) et `d_ntt2` (`8N` o) = **`16N` octets** (`0,333 o/bit` utile = `2,67×` la taille binaire brute de *F*(*n*) à remplissage plein).
   - Chronologie d'un pas de Takahashi :
-    1. `a²` : dépaquetage 64→48 bits de `a` dans `d_ntt1` → NTT 4-step/6-step mod `p₁` + carré ponctuel fusionné avec `N⁻¹ mod p₁` + INTT mod `p₁` → `R₁` dans `d_ntt1` ; même passe de `a` dans `d_ntt2` mod `p₂` → `R₂` dans `d_ntt2` ; CRT + retenues CUB + repaquetage 48→64 bits (4 mots 48 b ↔ 3 limbs 64 b, alignement 192 bits exact) écrit `S_a` (`S` o) et libère `a` (`S/2` o).
+    1. `a²` : dépaquetage 64→48 bits de `a` dans `d_ntt1` → NTT 4-step/6-step mod `p₁` + carré ponctuel fusionné avec `N⁻¹ mod p₁` + INTT mod `p₁` → `R₁` dans `d_ntt1` ; même passe de `a` dans `d_ntt2` mod `p₂` → `R₂` dans `d_ntt2` ; CRT + retenues CUB + repaquetage 48→64 bits (4 mots 48 b ↔ 3 limbs 64 b, alignement 192 bits exact) écrit `S_a` (`S` o) et libère `a` (`S/2` o). Au pas final `i = 0`, les résidus `a mod p_int` et `c mod p_int` dont `doubling_ok` a besoin (§ 4.2) sont calculés **avant** la libération de `a`, puis de `c`.
     2. `c²` : exécution séquentielle dans `d_ntt1` (`R₁`) et `d_ntt2` (`R₂`) pendant que `S_a` (`S` o) et `c` (`S/2` o) résident en VRAM ; la sortie `S_c` (`S ≤ 6N < 8N` o) est écrite **directement dans `d_ntt1`**, libérant `c` et laissant `d_ntt2` (`8N > S`) comme troisième tampon pour les combinaisons linéaires de Takahashi.
   - **Formule exacte du budget VRAM (`V_alloc,ntt` hors `V_guard`, `B_tile = 256`, `V_guard = 1 GiB`)** :
     ```text
@@ -229,6 +229,8 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
 | 7 × 10¹⁰ | `2³⁰` | `6,075 Go` (`5,657 GiB`) | **`26,31 Go` (`24,50 GiB`)** | `27,38 Go` (`25,50 GiB`) | `A100` 40/80 Go, `G4` 96 Go, `H100` 80 Go |
 | 10¹¹ | `2³¹` | `8,678 Go` (`8,082 GiB`) | **`47,41 Go` (`44,16 GiB`)** | `48,49 Go` (`45,16 GiB`) | `A100` 80 Go, `G4` 96 Go, `H100` 80 Go |
 | 1,48 × 10¹¹ | `2³¹` | `12,843 Go` (`11,961 GiB`) | **`53,66 Go` (`49,97 GiB`)** | `54,73 Go` (`50,97 GiB`) | `A100` 80 Go, `G4` 96 Go, `H100` 80 Go |
+| 1,9 × 10¹¹ | `3 · 2³⁰` | `16,488 Go` (`15,356 GiB`) | **`76,32 Go` (`71,07 GiB`)** | `77,39 Go` (`72,07 GiB`) | `G4` 96 Go ; 80 Go limite selon `free_bytes` (`J3`) |
+| 2,227 × 10¹¹ | `3 · 2³⁰` | `19,326 Go` (`17,999 GiB`) | **`80,57 Go` (`75,04 GiB`)** | `81,65 Go` (`76,04 GiB`) | `G4` 96 Go uniquement |
 
 - **Reconstruction CRT exacte en `uint128`** (fusionnée après la passe inverse de `p₂`, bit à bit identique dans ses deux formes) :
   ```cpp
@@ -272,13 +274,13 @@ Calculée par Binet en précision 80 chiffres (toutes parties fractionnaires él
 
 | Plateforme / moteur | Statut des temps | *n* = 10⁸ (pur) | *n* = 10⁹ (pur) | *n* = 10¹⁰ (pur) | *n*<sub>max</sub> en mémoire | CU/h communautaire (2 min) |
 |---|---|---|---|---|---|---|
-| **`FibGo` v5.1.0** (local) | **Mesuré** à 10⁸ | **825,7 ms** *(2 vCPU)* / **193,2 ms** *(24 thr.)* | *~10–15 s (est.)* | *~150–250 s (est.)* | RAM poste local | `0 CU` (local) |
-| **Colab CPU High-RAM** (8 vCPUs, 51 Go) + **`cpu-flint`** | Extrapolé depuis FLINT 1T Zen 3 (`22,0 s` mesuré à 10¹⁰) | ~70–110 ms | ~0,7–1,2 s | ~9–16 s | ~5 × 10¹⁰ (`fft_small`) ; 10¹¹+ (SSA / RAM hôte) | ~0,14 CU/h (~0,005 CU) |
+| **`FibGo` v5.1.0** (local) | **Mesuré** à 10⁸ | **881,2 ms** Fast Doubling / **825,7 ms** FFT-Based *(2 vCPU, déc. 2026)* ; **193,2 ms** *(v5.0.0, 24 fils, sept. 2026, non comparable)* | *~10–15 s (est.)* | *~150–250 s (est.)* | RAM poste local | `0 CU` (local) |
+| **Colab CPU High-RAM** (8 vCPUs, 51 Go) + **`cpu-flint`** | Extrapolé depuis FLINT 1T Zen 3 (`22,0 s` mesuré à 10¹⁰) | ~70–110 ms | ~0,7–1,2 s | ~9–16 s | ~5 × 10¹⁰ (garde `10,5 · S`, 51 Go) ; 10¹¹ exige ≈ 101 Go de RAM hôte | ~0,14 CU/h (~0,005 CU) |
 | **Colab `T4` / `L4`** (16 / 24 Go GDDR6) + **`cuda-ntt`** | Estimation analytique | ~5–10 ms | ~35–55 ms | ~335–520 ms *(FP64 bloqué)* | ~2,4–3,2 × 10¹⁰ (`T4`) ; ~3,6–4,8 × 10¹⁰ (`L4`) | ~1,07–1,71 CU/h (~0,04–0,06 CU) |
-| **Colab `A100` 80 Go** (`--high-mem`) + **`cuda-cufft`** | Estimation Roofline HBM | ~5–10 ms | ~19–32 ms | ~155–250 ms | ~3,5–5,6 × 10¹⁰ | ~6,77–7,52 CU/h (~0,23–0,25 CU) |
-| **Colab `A100` 80 Go** + **`cuda-ntt`** | Estimation analytique | ~2,5–5 ms | ~12–20 ms | ~120–185 ms | ~1,2–1,6 × 10¹¹ | ~6,77–7,52 CU/h (~0,23–0,25 CU) |
-| **Colab `G4`** (RTX PRO 6000 Blackwell 96 Go) + **`cuda-ntt`** | Estimation analytique | ~2,5–5 ms | ~12–20 ms | ~100–170 ms *(FP64 bloqué)* | **~1,4–1,9 × 10¹¹** *(plafond GPU)* | ~8,71–8,90 CU/h (~0,29–0,30 CU) |
-| **Colab `H100` 80 Go** + **`cuda-cufft`** / **`cuda-ntt`** | Estimation analytique | ~5–10 ms / ~2–4 ms | ~13–24 ms / ~8–14 ms | ~95–160 ms / ~75–120 ms | ~3,5–5,6 × 10¹⁰ / ~1,2–1,6 × 10¹¹ | ~18,05 CU/h (~0,60 CU) |
+| **Colab `A100` 80 Go** (`--high-mem`) + **`cuda-cufft`** | Estimation Roofline HBM | ~5–10 ms | ~19–32 ms | ~155–250 ms | ~3,5–4,0 × 10¹⁰ (borne de la table `b(N_fft)`) | ~6,77–7,52 CU/h (~0,23–0,25 CU) |
+| **Colab `A100` 80 Go** + **`cuda-ntt`** | Estimation analytique | ~2,5–5 ms | ~12–20 ms | ~120–185 ms | ~1,48 × 10¹¹ (`N = 2³¹`) | ~6,77–7,52 CU/h (~0,23–0,25 CU) |
+| **Colab `G4`** (RTX PRO 6000 Blackwell 96 Go) + **`cuda-ntt`** | Estimation analytique | ~2,5–5 ms | ~12–20 ms | ~100–170 ms *(FP64 bloqué)* | **~1,48 × 10¹¹** (`N = 2³¹`) ; **~2,2 × 10¹¹** (`3 · 2³⁰`, `J3`) | ~8,71–8,90 CU/h (~0,29–0,30 CU) |
+| **Colab `H100` 80 Go** + **`cuda-cufft`** / **`cuda-ntt`** | Estimation analytique | ~5–10 ms / ~2–4 ms | ~13–24 ms / ~8–14 ms | ~95–160 ms / ~75–120 ms | ~3,5–4,0 × 10¹⁰ / ~1,48 × 10¹¹ | ~18,05 CU/h (~0,60 CU) |
 
 ## 4. Format binaire canonique `"FIBC"` v1 et protocole JSONL *commit-then-challenge*
 
@@ -313,28 +315,29 @@ Représentation unique et déterministe de *F*(*n*) pour tout *n* ≥ 0, avec en
 
 ### 4.2 Protocole JSONL *commit-then-challenge* (`< 2 Ko`)
 
-Le dialogue entre l'orchestrateur Go et le worker (`build/fib_flint` ou `build/fib_cuda`) transite par lignes JSON compactes terminées par `\n` (LF, ASCII/UTF-8 pur) sur `stdin`/`stdout`. Aucun autre octet n'est écrit sur `stdout` (les diagnostics vont sur `stderr` ; tout export `--export-bin` écrit dans un fichier séparé, jamais sur `stdout`). Les entiers 64 bits pouvant excéder `2⁵³` (`primes`, `fn_mod_p`, `fnm1_mod_p`) sont encodés en **chaînes décimales ASCII** (`^[0-9]+$`) ; `n`, `bitlen` et `num_limbs` demeurent `< 2⁵³` sur toute la plage exécutable en RAM/VRAM.
+Le dialogue entre l'orchestrateur Go et le worker (`build/fib_flint` ou `build/fib_cuda`) transite par lignes JSON compactes terminées par `\n` (LF, ASCII/UTF-8 pur) sur `stdin`/`stdout`. Aucun autre octet n'est écrit sur `stdout` (les diagnostics vont sur `stderr` ; tout export `--export-bin` écrit dans un fichier séparé, jamais sur `stdout`). Les entiers 64 bits pouvant excéder `2⁵³` (`primes`, `fn_mod_p`, `fnm1_mod_p`) sont encodés en **chaînes décimales ASCII** (`^[0-9]+$`) ; `n`, `bitlen` et `num_limbs` demeurent `< 2⁵³` sur toute la plage exécutable en RAM/VRAM. Chaque ligne fait au plus **2 048 octets**, `\n` compris ; l'orchestrateur lit sous cette borne et traite comme une violation de protocole (**code `3`**) toute ligne plus longue, tout JSON invalide, tout champ manquant ou inconnu, tout `type` inattendu et tout octet hors ligne JSON sur `stdout`.
 
-1. **Message 1 — `COMMIT`** (worker → orchestrateur Go sur `stdout`, ~270 o), émis **avant** toute lecture de `stdin` dès l'engagement linéaire de `(F(n), F(n − 1))` :
+1. **Message 1 — `COMMIT`** (worker → orchestrateur Go sur `stdout`, ~300 o), émis **avant** toute lecture de `stdin` dès l'engagement linéaire de `(F(n), F(n − 1))` :
    ```json
    {"type":"COMMIT","protocol_version":1,"engine":"cuda-ntt","n":100000000000,"bitlen":69424191362,"num_limbs":1084752991,"sha256":"<64 hex minuscules>","top18_digits":"445029063904865895","mod10e18":"037656499560546875","compute_ms":912.40,"max_roe":null}
    ```
    - `engine` ∈ `{"cpu-flint", "cuda-cufft", "cuda-ntt"}` ; `max_roe` vaut un réel `< 0.40` pour `"cuda-cufft"`, `null` pour `"cpu-flint"` et `"cuda-ntt"`.
-2. **Message 2 — `CHALLENGE`** (orchestrateur Go → worker sur `stdin`, ~235 o), émis **uniquement après** pré-validation de `COMMIT` (`bitlen`, `top18_digits`, `mod10e18` contre l'oracle intégré et `FibGo`) :
+2. **Message 2 — `CHALLENGE`** (orchestrateur Go → worker sur `stdin`, ~230 o), émis **uniquement après** pré-validation de `COMMIT` (`bitlen`, `top18_digits`, `mod10e18` contre l'oracle intégré et `FibGo`) :
    ```json
    {"type":"CHALLENGE","protocol_version":1,"primes":["5764607523034235009","6123456789012345773","6891234567890123467","7234567890123456823","7789012345678901279","8123456789012345743","8567890123456789067","9123456789012345697"]}
    ```
-   - Exactement **8 nombres premiers distincts** tirés uniformément via `crypto/rand` dans **`[2⁶², 2⁶³)`**, hors `FORBIDDEN_PRIMES` (§ 4.3).
+   - Exactement **8 nombres premiers distincts** tirés uniformément via `crypto/rand` dans **`[2⁶², 2⁶³)`**, hors `FORBIDDEN_PRIMES` (§ 4.3), par **échantillonnage par rejet** : tirer un entier impair uniforme de l'intervalle, le garder s'il est premier (`big.Int.ProbablyPrime(0)`, exact sous `2⁶⁴`), sinon recommencer. Ce procédé rend tous les premiers équiprobables, hypothèse de la borne du § 4.3 ; la méthode « premier suivant un entier aléatoire » est interdite (biais proportionnel aux écarts entre premiers). Les 8 premiers de l'exemple ci-dessus sont réels (primalité vérifiée le 2026-12-05).
    - **Validation côté worker** : vérifie `len(primes) == 8`, l'appartenance à `[2⁶², 2⁶³)`, l'unicité deux à deux, l'exclusion de `FORBIDDEN_PRIMES`, **et la primalité exacte** de chaque `p_i` par **Miller–Rabin déterministe 64 bits** avec les 7 bases prouvées suffisantes pour tout entier `< 2⁶⁴` (`{2, 325, 9375, 28178, 450775, 9780504, 1795265022}`, Sinclair 2011). Tout défi invalide ou composé est rejeté immédiatement en **code `2`**.
-3. **Message 3 — `PROOF`** (worker → orchestrateur Go sur `stdout`, ~485 o) :
+3. **Message 3 — `PROOF`** (worker → orchestrateur Go sur `stdout`, ~475 o) :
    ```json
    {"type":"PROOF","protocol_version":1,"fn_mod_p":["...","...","...","...","...","...","...","..."],"fnm1_mod_p":["...","...","...","...","...","...","...","..."],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.84}
    ```
-   - `fn_mod_p[i] = F(n) mod p_i` et `fnm1_mod_p[i] = F(n − 1) mod p_i` (avec `F(−1) = 1` pour *n* = 0), dans `[0, p_i − 1]`.
+   - `fn_mod_p[i] = F(n) mod p_i` et `fnm1_mod_p[i] = F(n − 1) mod p_i` (avec `F(−1) = 1` pour *n* = 0), dans `[0, p_i − 1]`. **Règle de non-tautologie** : ces résidus sont obtenus par réduction (Horner `uint128` ou réduction tuilée GPU) des **mêmes tampons de limbs** que ceux hachés dans `sha256` et réduits pour `mod10e18`, jamais par une récurrence modulaire indépendante dans le worker ; sans cette règle, `PROOF` ne prouverait rien sur le résultat calculé.
    - `cassini_ok` : auto-contrôle local vérifiant `((r_n + r_{n-1}) mod p_i) · r_{n-1} − r_n² ≡ (−1)ⁿ (mod p_i)` pour les 8 `p_i`.
    - `doubling_ok` : auto-contrôle local du dernier pas vérifié pendant `i = 0` (avant libération de `(a, c)`) modulo `p_int = 2⁶¹ − 1 = 2 305 843 009 213 693 951` (`true` trivialement pour `n ≤ 93`).
-   - **Volume total échangé** : **~990 octets** (`< 1 Ko ≪ 2 Ko`).
+   - **Volume total échangé** : **~1 000 octets** (999 o recalculés sur l'exemple *n* = 10¹¹ ci-dessus ; tous les champs étant de longueur bornée, le total reste `< 2 Ko`).
    - **Validation souveraine Go** : recalcul indépendant de `(F(n) mod p_i, F(n − 1) mod p_i)` par `fastDoublingModPairUint64` (0 allocation, `< 10 µs` total). Exige l'égalité exacte des 16 résidus + `cassini_ok == true` + `doubling_ok == true` ; tout écart → **code `3`** (`ExitVerifyFailed`). *(L'égalité des 16 résidus implique déjà algébriquement Cassini mod `p_i` ; `cassini_ok`/`doubling_ok` fournissent une détection précoce côté worker.)*
+   - **Modèle de menace** : le protocole détecte les fautes accidentelles (matériel, arrondi FP64, bogue de retenue, corruption mémoire ou de transport) avec la probabilité du § 4.3. Il ne protège pas contre un worker malveillant qui violerait la règle de non-tautologie ; le contrôle indépendant d'un résultat exporté passe par `fibaccel verify`, qui recalcule tout depuis le fichier.
 
 ### 4.3 Borne probabiliste et liste explicite des 36 premiers interdits (`FORBIDDEN_PRIMES`)
 
@@ -342,7 +345,7 @@ Le dialogue entre l'orchestrateur Go et le worker (`build/fib_flint` ou `build/f
   ```text
   P_miss <= C(m, 8) / C(M, 8) <= (m / M)^8
   ```
-  Soit `≤ 1,60 × 10⁻¹⁰⁴` (*n* = 10⁶), `≤ 1,60 × 10⁻⁹⁶` (10⁷), **`≤ 1,60 × 10⁻⁸⁸` (10⁸)**, **`≤ 1,60 × 10⁻⁸⁰` (10⁹)**, **`≤ 1,60 × 10⁻⁷²` (10¹⁰)**, **`≤ 1,60 × 10⁻⁶⁴` (10¹¹)**, **`≤ 1,60 × 10⁻⁵⁶` (10¹²)** — et **strictement `0`** pour tout basculement isolé d'un bit (`D = 2^j` n'a aucun facteur premier impair).
+  Avec l'estimation prudente `M ≈ 1,056 × 10¹⁷` (qui sous-estime `M`, donc majore la borne), soit `≤ 1,60 × 10⁻¹⁰⁴` (*n* = 10⁶), `≤ 1,60 × 10⁻⁹⁶` (10⁷), **`≤ 1,60 × 10⁻⁸⁸` (10⁸)**, **`≤ 1,60 × 10⁻⁸⁰` (10⁹)**, **`≤ 1,60 × 10⁻⁷²` (10¹⁰)**, **`≤ 1,60 × 10⁻⁶⁴` (10¹¹)**, **`≤ 1,60 × 10⁻⁵⁶` (10¹²)** — et **strictement `0`** pour tout basculement isolé d'un bit (`D = 2^j` n'a aucun facteur premier impair). Avec `M ≈ 1,0636 × 10¹⁷` (intégrale de `1/ln t` sur l'intervalle), chaque borne tombe à `1,51 × 10⁻ᵏ`.
 - **Liste noire explicite (`FORBIDDEN_PRIMES`, 36 premiers)** : bien que `[2⁶², 2⁶³)` soit déjà disjoint de `< 2⁵⁰`, de `2⁶¹ − 1` et de `> 2⁶³`, l'orchestrateur Go et les workers maintiennent explicitement ces 36 premiers interdits (gardés par tests unitaires) :
   1. **2 premiers NTT CUDA 64 bits** : `18446744069414584321` (`p₁`), `18446744056529682433` (`p₂`).
   2. **1 premier interne d'auto-contrôle** : `2305843009213693951` (`p_int = 2⁶¹ − 1`).
@@ -355,8 +358,8 @@ Le dialogue entre l'orchestrateur Go et le worker (`build/fib_flint` ou `build/f
   - **Convention exacte** : pour **`0 ≤ n ≤ 87`** (`≤ 18` chiffres décimaux : `F(87) = 679891637638612258` a 18 chiffres ; `F(88) = 1100087778366101931` est le premier terme à 19 chiffres), chaîne décimale exacte sans zéro de tête (`"0"`, `"1"`, `"55"`, …) ; pour **`n ≥ 88`**, les **18 premiers chiffres décimaux significatifs par troncature** (`decimal(F(n))[:18]`, sans arrondi).
   - **Calcul côté worker en *O*(1) à partir des limbs produits** *(jamais recalculé depuis Binet côté worker, afin d'engager les bits de poids fort calculés)* :
     1. Si `bitlen ≤ 128` (**`0 ≤ n ≤ 186`** : `F(186)` a 128 bits, `F(187)` en a 129) : conversion exacte `uint128` → décimal ASCII, tronquée à 18 caractères.
-    2. Si `bitlen > 128` (`n ≥ 187`) : extraire les 128 bits de poids fort `(hi, lo) = floor(F(n) / 2^(bitlen − 128))` depuis `limbs[L-1..L-3]`, encadrer `x_lo = (2⁶⁴·hi + lo)·2^(bitlen−128) ≤ F(n) < (2⁶⁴·hi + lo + 1)·2^(bitlen−128) = x_hi` en arithmétique d'intervalles à arrondi dirigé 256 bits (`MPFR` dans `cpu-flint`, table statique `10^(2^j)` 256 bits `j ∈ [0, 39]` dans `cuda`), aligner `e = ⌊log₁₀ F(n)⌋` et encadrer `[m_lo, m_hi) = [x_lo / 10^(e−17), x_hi / 10^(e−17))`. Si `⌊m_lo⌋ == ⌊m_hi⌋` (échec ~10⁻²⁰), formater `%018llu` ; sinon élargir l'extraction à 256 bits de poids fort (toujours *O*(1)).
-  - **Recoupement côté orchestrateur Go** : calcul exact pour `n < 100` ; formule de Binet en `big.Float` 256 bits (`x = n log₁₀ φ − ½ log₁₀ 5 ⇒ ⌊10^({x} + 17)⌋`) pour `n ≥ 100` (`> 40` chiffres de garde car `φ⁻²ⁿ < 10⁻⁴¹`).
+    2. Si `bitlen > 128` (`n ≥ 187`) : extraire les 128 bits de poids fort `(hi, lo) = floor(F(n) / 2^(bitlen − 128))` depuis `limbs[L-1..L-3]`, encadrer `x_lo = (2⁶⁴·hi + lo)·2^(bitlen−128) ≤ F(n) < (2⁶⁴·hi + lo + 1)·2^(bitlen−128) = x_hi` en arithmétique d'intervalles à arrondi dirigé 256 bits (`MPFR` dans `cpu-flint`, table statique `10^(2^j)` 256 bits `j ∈ [0, 39]` dans `cuda`), aligner `e = ⌊log₁₀ F(n)⌋` et encadrer `[m_lo, m_hi) = [x_lo / 10^(e−17), x_hi / 10^(e−17))`. Si `⌊m_lo⌋ == ⌈m_hi⌉ − 1` (l'intervalle semi-ouvert ne contient qu'un candidat ; probabilité d'échec ≈ 6 × 10⁻²¹ avec 128 bits), formater `%018llu` ; sinon élargir l'extraction à 256 puis 512 bits de poids fort (toujours *O*(1)) ; si l'ambiguïté persiste, repli exact par la division `F(n) / 10^(e−17)` (coût *O*(*M*(*B*) log *B*), événement journalisé sur `stderr`), jamais de troncature devinée.
+  - **Recoupement côté orchestrateur Go** : calcul exact pour `n < 100` ; formule de Binet en `big.Float` 256 bits (`x = n log₁₀ φ − ½ log₁₀ 5 ⇒ ⌊10^({x} + 17)⌋`) pour `n ≥ 100` (`> 40` chiffres de garde car `φ⁻²ⁿ < 10⁻⁴¹`). **Piège** : `math/big` ne fournit ni `Log` ni `Exp` ; `internal/oracle` implémente `ln` et `exp` en `big.Float` (réduction d'argument et série, précision de travail ≥ 320 bits) et encadre le résultat par arithmétique d'intervalles. Si l'encadrement chevauche une frontière entière, doubler la précision jusqu'à 4 096 bits ; au-delà, sortir en **code `4`** plutôt que conclure. Validation : égalité avec la conversion exacte `big.Int` sur les 26 cas de `fibonacci_golden.json` et avec la colonne `top18_digits` de la table du § 3.1.
 - **`mod10e18`** :
   - **Convention exacte** : `F(n) mod 10¹⁸` formaté en **18 chiffres décimaux ASCII avec zéros de tête (`%018llu`)**, identique à l'octet près à `../FibGo/fibcalc -n <N> -last-digits 18 -q -machine`.
   - **Calcul côté worker en *O*(*L*) sur les limbs canoniques** (Horner `uint128` CPU ou réduction tuilée GPU avec `R64 = 2⁶⁴ mod 10¹⁸ = 446 744 073 709 551 616`) :
@@ -377,10 +380,11 @@ Le dialogue entre l'orchestrateur Go et le worker (`build/fib_flint` ou `build/f
 
 ### 5.1 Grammaire et validation stricte de `N`
 
-1. **Pré-règle prioritaire** : si un argument vaut exactement `--help` ou `-h` (à la racine ou après une sous-commande valide), le texte d'usage correspondant va sur `stdout`, code `0`, quels que soient les autres arguments. Au niveau racine uniquement, `--version` ou `-V` (sans erreur préalable) écrit `fibaccel <version> (<commit>)\n` sur `stdout`, code `0`.
+1. **Pré-règle prioritaire** : si un argument placé avant tout `--` vaut exactement `--help` ou `-h` (à la racine ou après une sous-commande valide), le texte d'usage correspondant va sur `stdout`, code `0`, quels que soient les autres arguments. Au niveau racine uniquement, `--version` ou `-V` (sans erreur préalable) écrit `fibaccel <version> (<commit>)\n` sur `stdout`, code `0`.
 2. **Sous-commandes** : le premier argument (hors aide/version) doit être exactement l'une des quatre sous-commandes : `run`, `verify`, `bench`, `colab`. Absence d'argument ou sous-commande inconnue → **code `2`**.
 3. **Options** : formes `--opt VAL` et `--opt=VAL` pour les options à valeur ; drapeaux booléens `--flag` (`-q` alias de `--quiet`). Options et arguments positionnels peuvent apparaître dans n'importe quel ordre avant `--` ; après `--`, tous les arguments sont positionnels. Chaque occurrence d'une option répétée doit être valide (sinon code `2`) ; la dernière gagne. Valeur manquante ou vide sur option à valeur → code `2`. Tout argument inconnu commençant par `-` (dont `-1`) avant `--` → code `2`.
 4. **Validation stricte de `N`** : chaque indice `N` positionnel doit correspondre octet par octet à **`^[0-9]+$`** (chiffres ASCII `0`–`9` uniquement) **avant toute conversion**. Les zéros de tête sont permis (`007` → `7`). Sont rejetés en **code `2`** : `""`, `+5`, `-1`, `1_000`, `1,000`, `0x10`, `1e8`, `" 5 "`, chiffres non ASCII (`٣`), saut de ligne final, et tout débordement `uint64` (`> 18446744073709551615`). Les cas limites `0`, `1` et `2` sont valides.
+5. **Arité positionnelle** : `run` exige exactement 1 `N`, `verify` exactement 1 chemin, `bench` au moins 1 `N`, et `colab` exactement 1 action parmi `status`, `usage`, `stop-all` et `doctor` ; tout manque ou surplus → **code `2`**.
 
 Texte d'usage racine (identique à l'octet près sur `stdout` avec `--help` / `-h`) :
 
@@ -397,24 +401,24 @@ usage: fibaccel run [OPTIONS] N
 
 #### 1. `fibaccel run [OPTIONS] N`
 
-Calcule *F*(*N*) sur la cible et le moteur demandés, exécute obligatoirement le protocole *commit-then-challenge* (`< 2 Ko`, 8 premiers 64 bits disjoints) et le recoupement `FibGo` (sauf `--no-fibgo`), exporte le fichier demandé uniquement après validation complète de `PROOF`, puis libère toute session Colab créée (sauf `--keep`).
+Calcule *F*(*N*) sur la cible et le moteur demandés, exécute obligatoirement le protocole *commit-then-challenge* (`< 2 Ko`, 8 premiers 64 bits disjoints) et le recoupement `mod10e18` contre `FibGo` (sauf `--no-fibgo` ; aucune parité SHA-256 complète dans `run`), exporte le fichier demandé uniquement après validation complète de `PROOF`, puis libère toute session Colab créée (sauf `--keep`).
 
 | Option | Valeurs / Type | Défaut | Règles et contraintes |
 |---|---|---|---|
 | `--target` | `local\|colab` | `local` | Défaut `local` : 0 CU consommée sans demande explicite. |
-| `--engine` | `auto\|cpu-flint\|cuda-cufft\|cuda-ntt` | `auto` | `auto` → `cpu-flint` si `local` ou `--accelerator cpu` ; `cuda-ntt` si GPU. `--engine cuda-*` avec `--target colab --accelerator cpu` → code `2`. |
+| `--engine` | `auto\|cpu-flint\|cuda-cufft\|cuda-ntt` | `auto` | `auto` → `cpu-flint` si `local` ou `--accelerator cpu` ; `cuda-ntt` si GPU (avant la livraison de `J2`, `auto` sur GPU résout à `cuda-cufft`, avec ses gardes FP64). `--engine cuda-*` avec `--target colab --accelerator cpu` → code `2`. Les contraintes de moteur des autres options (`--threads`, `--allow-slow-fp64`, `--remote-build`, `--export-dec`) portent sur le **moteur effectif**, après résolution de `auto`. |
 | `--accelerator` | `cpu\|T4\|L4\|A100\|G4\|H100` | `cpu` *(si `colab`)* | **Sensible à la casse** (toute autre valeur ou casse → code `2`). Interdit avec `--target local` (code `2`). |
 | `--high-mem` | bool | `false` | Interdit avec `--target local` (code `2`). Sur `L4` (forme unique), avertissement sur `stderr` puis ignoré comme `google-colab-cli`. |
-| `--session` | `NAME` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) | auto (`fibaccel-<6hex>`) | Interdit avec `--target local` (code `2`). Réutilise une session Colab existante sans la détruire en fin de `run` (si créée par `fibaccel` sans `--keep`, elle est détruite). |
+| `--session` | `NAME` (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) | auto (`fibaccel-<6hex>`) | Interdit avec `--target local` (code `2`). Si `NAME` existe déjà, `fibaccel` la réutilise et ne la détruit jamais ; sinon il la crée sous ce nom et la détruit en fin de commande, sauf `--keep`. |
 | `--keep` | bool | `false` | Interdit avec `--target local` (code `2`). Conserve la session créée pour appels chauds ultérieurs. |
-| `--threads` | entier `>= 0` | `0` *(auto)* | Applicable à `cpu-flint` (`0` = auto § 3.2). Interdit avec `--engine cuda-*` (code `2`). |
-| `--allow-slow-fp64` | bool | `false` | Lève la garde FP64 (`perfRatio > 8`) de `cuda-cufft` sur `T4`/`L4`/`G4`. Sans ce drapeau : rejet pré-vol **code `2`** (0 CU) sur `--accelerator T4\|L4\|G4` **et** vérification côté GPU (code `4`). |
-| `--timeout` | durée Go `> 0` (ex. `15m`) | `15m` | Délai mur global côté orchestrateur Go. Indépendant de `--timeout 0` toujours transmis à `google-colab-cli` (évite le faux timeout d'inactivité de 30 s). |
+| `--threads` | entier `>= 0` | `0` *(auto)* | Applicable à `cpu-flint` (`0` = auto § 3.2). Interdit si le moteur effectif n'est pas `cpu-flint` (code `2`). |
+| `--allow-slow-fp64` | bool | `false` | Lève la garde FP64 (`perfRatio > 8`) de `cuda-cufft` sur `T4`/`L4`/`G4` ; interdit si le moteur effectif n'est pas `cuda-cufft` (code `2`). Sans ce drapeau : rejet pré-vol **code `2`** (0 CU) sur `--accelerator T4\|L4\|G4` **et** vérification côté GPU (code `4`). |
+| `--timeout` | durée Go `> 0` (ex. `15m`) | `15m` | Délai mur global côté orchestrateur Go (sous `bench`, appliqué à chaque exécution, de chauffe ou mesurée). Indépendant de `--timeout 0` toujours transmis à `google-colab-cli` (évite le faux timeout d'inactivité de 30 s). |
 | `--remote-build` | bool | `false` | Compile les sources CUDA sur la VM Colab (`nvcc -arch=native`) au lieu d'envoyer le fatbinary local. Interdit avec `--target local` ou `--engine cpu-flint` (code `2`). |
 | `--export-bin` | `PATH` | vide | Exporte le flux `"FIBC"` v1 sur disque uniquement après validation complète de `PROOF` : en `--target local`, le worker écrit dans un fichier temporaire que `fibaccel` renomme atomiquement vers `PATH` après `PROOF` (ou supprime sur échec) ; en `--target colab`, le worker écrit en fichier temporaire distant, streamé via `colab ssh -s <name> -- cat <tmp> </dev/null` sans PTY après `PROOF`, puis supprimé sur la VM. |
 | `--zstd` | bool | `false` | Exige `--export-bin` (sinon code `2`). Encapsule `"FIBC"` v1 dans un cadre `libzstd` avec somme xxHash64 (`ZSTD_c_checksumFlag = 1`). |
-| `--export-dec` | `PATH` | vide | Exporte *F*(*N*) en décimal ASCII via `cpu-flint` (`radix` depuis `mpn`), avec la même atomicité post-`PROOF` que `--export-bin` (fichier temporaire renommé atomiquement en local, ou streamé puis supprimé sur Colab ; supprimé sur échec). Interdit avec `--engine cuda-*` (code `2`). Combinable avec `--export-bin` uniquement sous `--engine cpu-flint` et vers deux chemins distincts (chemins identiques → code `2`). |
-| `--fibgo-bin` | `PATH` | auto (`../FibGo/fibcalc(.exe)`) | Binaire `FibGo` invoqué pour `mod10e18` (`-n <N> -last-digits 18 -q -machine`) et parité SHA-256 (`-n <N> -algo fast -q -machine`). |
+| `--export-dec` | `PATH` | vide | Exporte *F*(*N*) en décimal ASCII via `cpu-flint` (`radix` depuis `mpn`), avec la même atomicité post-`PROOF` que `--export-bin` (fichier temporaire renommé atomiquement en local, ou streamé puis supprimé sur Colab ; supprimé sur échec). Interdit si le moteur effectif n'est pas `cpu-flint` (code `2`). Combinable avec `--export-bin` uniquement sous `--engine cpu-flint` et vers deux chemins distincts (chemins identiques → code `2`). |
+| `--fibgo-bin` | `PATH` | auto | Binaire `FibGo` invoqué **toujours en local**, jamais sur la VM : pour `mod10e18` (`-n <N> -last-digits 18 -q -machine`) et, sous `verify --parity` seulement, pour la parité SHA-256 (`-n <N> -algo fast -q -machine`). Résolution auto : `<racine FibAccel>/../FibGo/fibcalc(.exe)`, la racine étant le parent du dossier `build/` qui contient `fibaccel`. Binaire introuvable sans `--no-fibgo` → **code `4`**, avec un message qui nomme `--fibgo-bin` et `--no-fibgo`. |
 | `--no-fibgo` | bool | `false` | Désactive le recoupement externe par `fibcalc` (l'oracle modulaire 64 bits intégré et les 8 défis premiers restent **toujours** obligatoires). |
 | `--colab-config` | `PATH` | défaut CLI | Propagé à `colab --config PATH` pour isoler l'état local entre exécutions parallèles. |
 | `--json` | bool | `false` | Écrit un unique objet JSON canonique sur `stdout` (`schema_version: 1`). |
@@ -442,6 +446,9 @@ Campagne reproductible sur un ou plusieurs indices `N` (chacun validé `^[0-9]+$
 - **`stdout` mode `--json`** : unique objet JSON valide suivi de `\n`, harmonisé avec `COMMIT`/`PROOF` (§ 4.2) :
   - Sur `run` : `schema_version` (`1`), `n`, `engine`, `target`, `accelerator`, `bitlen`, `num_limbs`, `sha256`, `top18_digits`, `mod10e18`, `max_roe`, `verified`, `challenge_primes_count` (`8`), `cassini_ok`, `doubling_ok`, `fibgo_cross_check`, `compute_ms`, `verify_ms`, `wall_ms`, `cu_delta`.
   - Sur `verify` : `schema_version` (`1`), `file`, `n`, `bitlen`, `num_limbs`, `sha256`, `top18_digits`, `mod10e18`, `verified`, `challenge_primes_count` (`8`), `fibgo_cross_check`, `parity_ok`, `verify_ms`.
+  - Sur `bench` : `schema_version` (`1`), `engine`, `target`, `accelerator`, `warmup`, `runs`, `cu_before`, `cu_after`, `cu_delta`, et `results`, tableau d'objets `{n, verified, compute_ms: {min, median, p95, max}, wall_ms: {min, median, p95, max}}` dans l'ordre des `N` fournis.
+  - Sur `colab status|usage|stop-all|doctor` : `schema_version` (`1`), `action`, puis respectivement `sessions` (`[{name, accelerator, orphan}]`), `cu_balance` / `cu_rate_per_hour` / `active_assignments`, `stopped` (noms libérés) et `remaining` (vide exigé), ou `checks` (`[{id, ok, detail}]` : 6 contrôles, plus `colab-mcp` sous `--check-mcp`).
+- **`stdout` mode humain hors `run`** : mêmes champs que `--json`, en lignes `clé=valeur` ; pour `bench`, une ligne par `N` préfixée `n=<N>` ; pour `doctor`, une ligne `check=<id> ok=<true|false> detail=<texte ASCII>` par contrôle.
 - **`stderr` et erreurs** : progression préfixée `[fibaccel] ...` (coupée par `-q`). Sur toute erreur (`code != 0`), **`stdout` reste strictement vide** et `stderr` reçoit exactement une ligne finale préfixée `fibaccel: <message>\n` (pas de panique, pas de trace de pile, pas de texte d'usage recopié).
 - **Hors contrat** (aligné sur `FibPolyglotte/PRD.md` § 4) : `stdout` fermé au lancement ou en cours d'écriture (`EPIPE`), flux ouvert dont l'écriture échoue (`/dev/full`, `ENOSPC`), limites OS (`ulimit`), ordre d'entrelacement sur flux fusionné (`2>&1`). **Exception dans le contrat** : un `stderr` fermé au lancement (`2>&-`) ne modifie ni `stdout` ni le code de sortie.
 
@@ -456,6 +463,18 @@ Campagne reproductible sur un ou plusieurs indices `N` (chacun validé `^[0-9]+$
 | **`5`** | `ExitTimeoutOrCanceled` | Expiration du délai (`--timeout`) ou interruption par signal (`SIGINT`/`SIGTERM`) | Délai mur global dépassé ; `Ctrl+C` (`SIGINT`) ou `SIGTERM` (après exécution garantie du nettoyage Colab) |
 
 Tout autre code (ex. `1`) signale une défaillance interne non prévue hors contrat.
+
+**Correspondance des codes des workers** (`build/fib_flint`, `build/fib_cuda` ; codes internes, jamais renvoyés tels quels par `fibaccel`) :
+
+| Issue du worker | Code `fibaccel` | Justification |
+|---|---|---|
+| `0` après validation complète de `PROOF` | `0` | Succès |
+| `2` (`CHALLENGE` invalide ou composé) | `3` | Violation de protocole : seuls un bogue ou une altération de l'orchestrateur la produisent, jamais une erreur d'usage |
+| `3` (`maxROE` irrécupérable, assertion de retenue, auto-contrôle faux) | `3` | Échec d'exactitude |
+| `4` (garde RAM/VRAM, GPU FP64 bridé, erreur CUDA/FLINT) | `4` | Infrastructure ou capacité |
+| JSONL invalide, octets parasites sur `stdout`, ou sortie `0` sans `PROOF` complet | `3` | Violation de protocole |
+| Tout autre code ou mort par signal (`SIGSEGV`, OOM killer, etc.) | `4` | Défaillance native, diagnostic sur `stderr` |
+| Worker interrompu par `fibaccel` sur `--timeout` ou sur signal reçu | `5` | Expiration ou annulation |
 
 ### 5.5 Garanties anti-fuite de Compute Units (`SessionGuard` / signaux)
 
@@ -485,7 +504,7 @@ Fibonacci/
     ├── .agents/
     │   └── skills/
     │       └── colab-operator/
-    │           └── SKILL.md        # Variante workspace du skill colab-operator enrichi Windows/WSL
+    │           └── SKILL.md        # Skill colab-operator enrichi Windows/WSL (actif si le CWD de session est sous FibAccel/, § 7.1)
     ├── cmd/
     │   └── fibaccel/
     │       └── main.go             # Point d'entrée mince (signaux, code de sortie)
@@ -509,7 +528,7 @@ Fibonacci/
     │       └── tests/              # Tests unitaires hôte/GPU (tables b(N), maxROE, NTT, CRT, CUB carry)
     ├── contracts/                  # Vecteurs dorés "FIBC" v1 (n=0,1,2,10,93,94) et harnais CLI
     ├── scripts/
-    │   ├── tools.env               # Versions épinglées (GOLANGCI_LINT, GOVULNCHECK) — source unique
+    │   ├── tools.env               # Versions épinglées (GOLANGCI_LINT, GOVULNCHECK, GMP, MPFR, FLINT) — source unique
     │   ├── check.sh                # Porte locale POSIX/WSL
     │   ├── check.ps1               # Porte locale Windows PowerShell 5.1 (InvariantCulture fr-CA)
     │   ├── check-wsl.sh            # Porte WSL (Go + cpu-flint + cuda si nvcc + parité FibGo + doctor)
@@ -520,7 +539,7 @@ Fibonacci/
     └── docs/
         ├── colab-antigravity-setup.md
         ├── adr/                    # 0001-architecture.md, 0002-h100-specialization.md, 0003-integration-fibgo.md
-        └── audits/                 # Artéfacts de mesures reproductibles (j0, j1, j2, j3)
+        └── audits/                 # Artéfacts reproductibles : prd-audit-2026-12-05.md, prd-check/, j0..j3
 ```
 
 ### 6.2 Exigences de build par composant et dépendances autorisées
@@ -530,7 +549,7 @@ Les images VM Google Colab vérifiées (`googlecolab/backend-info`, décembre 20
 | Composant | Chaîne d'outils minimale | Règles de compilation et d'édition de liens | Dépendances autorisées |
 |---|---|---|---|
 | **Orchestrateur `fibaccel`** | Go 1.26+ (Windows 11 et WSL Ubuntu 24.04) | `go build -trimpath -ldflags ... -o build/fibaccel(.exe) ./cmd/fibaccel` | **0 dépendance tierce** dans `go.mod` (stdlib Go seule). Outils qualité épinglés dans `scripts/tools.env` (`golangci-lint`, `govulncheck`) via `go run <pkg>@<ver>`. |
-| **Moteur `cpu-flint`** | `gcc-13` (C17) en WSL Ubuntu 24.04 (`libc6` 2.39) | Compilation depuis sources : GMP 6.3.0 (`--enable-static --disable-shared --with-pic`), MPFR (`--enable-static --disable-shared`), FLINT 3.6.0 (`--enable-avx2 --enable-static --disable-shared --disable-assert`). Binaire `build/fib_flint` compilé avec `-O3 -march=haswell -mavx2 -mfma -Wall -Wextra -Werror`, lié statiquement à `libflint.a libmpfr.a libgmp.a` (`-lpthread -lm`, lien dynamique `-lzstd` fourni par `libzstd1` préinstallé sur Ubuntu 24.04 Colab/WSL). Interdiction d'`apt install libflint-dev` (3.0.1). | GMP 6.3.0, MPFR, FLINT 3.6.0, `libzstd`. |
+| **Moteur `cpu-flint`** | `gcc-13` (C17) en WSL Ubuntu 24.04 (`libc6` 2.39), avec `build-essential`, `m4` (exigé par le `configure` de GMP) et `libzstd-dev` | Compilation depuis les archives de version (versions épinglées dans `scripts/tools.env`) : GMP 6.3.0 (`--enable-static --disable-shared --with-pic`), MPFR 4.x stable épinglée (`--enable-static --disable-shared`), FLINT 3.6.0 (`--enable-avx2 --enable-static --disable-shared --disable-assert`). Binaire `build/fib_flint` compilé avec `-O3 -march=haswell -mavx2 -mfma -Wall -Wextra -Werror`, lié statiquement à `libflint.a libmpfr.a libgmp.a` (`-lpthread -lm`, lien dynamique `-lzstd` fourni par `libzstd1` préinstallé sur Ubuntu 24.04 Colab/WSL). Interdiction d'`apt install libflint-dev` (3.0.1). | GMP 6.3.0, MPFR, FLINT 3.6.0, `libzstd`. |
 | **Moteurs `cuda-cufft` et `cuda-ntt`** | `nvcc` 13.0 (C++20) en WSL Ubuntu 24.04 ou sur VM Colab (`--remote-build`) | Fatbinary `build/fib_cuda` : `-std=c++20 -O3 -gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_120,code=sm_120 -gencode arch=compute_90,code=compute_90`. Lien statique `libcudart_static`, lien dynamique `libcufft` et `libzstd` (préinstallés sur Colab). Repli `--remote-build` : `-arch=native` sur la VM. | CUDA 13.0 (`cudart`, `cufft`, `CCCL`/`CUB`), `libzstd`. |
 | **Orchestration Colab** | WSL Ubuntu 24.04 + Windows 11 | `google-colab-cli` (`uv tool install`) + `google-cloud-cli` (`gcloud`) + `openssh-client` + `rsync` en WSL ; `uvx` + `colab-mcp` côté Windows natif pour notebooks interactifs. | `google-colab-cli`, `colab-mcp`. |
 
@@ -628,9 +647,9 @@ Attendus (0 VM créée, 0 CU) : `whoami` affiche `Auth provider: adc`, `Email`, 
 
 #### Étape 5 — Installation du skill `colab-operator` dans Antigravity (`agy`)
 
-Antigravity découvre les skills à deux niveaux (`agy-customizations/docs/skills.md`) :
+Antigravity découvre les skills à deux niveaux (skill intégré `agy-customizations` : `SKILL.md` § *Customization Discovery and Locations* et `docs/skills.md`, vérifiés le 2026-12-05) :
 - **Global (App, IDE et CLI)** : `C:\Users\agbru\.gemini\config\skills\colab-operator\SKILL.md` (`~/.gemini/config/skills/colab-operator/SKILL.md`).
-- **Espace de travail (prioritaire sur le global, versionnable)** : `<workspace>\.agents\skills\colab-operator\SKILL.md` (ex. `FibAccel/.agents/skills/colab-operator/SKILL.md`).
+- **Projet (prioritaire sur le global, versionnable)** : `.agents/skills/colab-operator/SKILL.md`, dans un dossier situé entre le répertoire de travail (CWD) de la session et la racine du dépôt (dossier contenant `.git`). La découverte remonte du CWD vers la racine, jamais vers les sous-dossiers : `FibAccel/.agents/skills/colab-operator/SKILL.md` n'est donc actif que si la session démarre dans `FibAccel/` ou plus bas. Depuis la racine du monorepo, le déclarer dans `Fibonacci/.agents/skills.json` (`{"entries": [{"path": "FibAccel/.agents/skills"}]}`) ou l'installer en portée globale.
 
 > **Piège PowerShell 5.1 vérifié** : ne **jamais** utiliser `Set-Content -Encoding UTF8` sous Windows PowerShell 5.1, car il écrit un BOM UTF-8 (`EF BB BF`) + CRLF susceptible de casser le frontmatter YAML `---` de `SKILL.md`. Utiliser l'une des deux commandes suivantes (UTF-8 sans BOM + LF `\n`) :
 
@@ -643,6 +662,7 @@ if ($LASTEXITCODE -ne 0) { throw "colab skill export failed ($LASTEXITCODE)" }
 $skillDir = 'C:\Users\agbru\.gemini\config\skills\colab-operator'
 New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
 $skillPath = Join-Path $skillDir 'SKILL.md'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)  # sinon PowerShell 5.1 décode la sortie de wsl avec la page OEM et corrompt tout caractère non ASCII
 $raw = (wsl -e bash -lc 'colab skill') -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "colab skill failed ($LASTEXITCODE)" }
 [System.IO.File]::WriteAllText($skillPath, $raw + "`n", [System.Text.UTF8Encoding]::new($false))
@@ -657,7 +677,7 @@ if ($LASTEXITCODE -ne 0) { throw "colab skill failed ($LASTEXITCODE)" }
 4. Libérer chaque session (`colab --auth=adc stop -s <name>` ou `stop --all`) en fin de tâche ou sur erreur.
 5. Ne jamais invoquer de commandes TTY interactives depuis un agent (`colab repl`, `colab ssh` sans `-- CMD`, `colab auth`, `colab drivemount`).
 
-Prise en compte dans Antigravity : exécuter `/skills reload` en CLI (expose `/colab-operator`) ou ouvrir une nouvelle conversation ; vérifier dans le panneau **Customizations** (App / IDE).
+Prise en compte dans Antigravity : ouvrir une nouvelle conversation (méthode sûre) ; la commande CLI `/skills reload` n'est pas documentée dans la référence locale et reste à confirmer ; vérifier dans le panneau **Customizations** (App / IDE).
 
 ### 7.2 Voie complémentaire interactive : `googlecolab/colab-mcp` (Windows natif + `mcp_config.json`)
 
@@ -666,27 +686,26 @@ Prise en compte dans Antigravity : exécuter `/skills reload` en CLI (expose `/c
 **Pourquoi installer/exécuter `colab-mcp` côté Windows natif (`uvx` Windows) et NON dans WSL** :
 1. L'outil d'amorçage `open_colab_browser_connection` (`src/colab_mcp/session.py`) appelle `webbrowser.open_new("https://colab.research.google.com/notebooks/empty.ipynb#mcpProxyToken=<token>&mcpProxyPort=<port>")` dans le processus serveur ; sous Windows natif, cela ouvre directement le navigateur Windows déjà authentifié.
 2. `ColabWebSocketServer` (`src/colab_mcp/websocket_server.py`) écoute `ws://localhost:<port>` (port éphémère, sous-protocole `mcp`, origines autorisées `https://colab.research.google.com` et `https://colab.google.com`) ; l'exécution native évite tout écart de loopback WSL2.
-3. `colab-mcp` requiert Python ≥ 3.13 (`pyproject.toml`), résolu automatiquement par `uvx` Windows (`winget install astral-sh.uv`). Antigravity prend en charge `notifications/tools/list_changed` (`docs/mcp.md`) et recharge dynamiquement les outils notebook après connexion.
+3. `colab-mcp` requiert Python ≥ 3.13 (`pyproject.toml`), résolu automatiquement par `uvx` Windows (`winget install astral-sh.uv`). La prise en charge de `notifications/tools/list_changed` par Antigravity (rechargement dynamique des outils notebook après connexion) n'est pas documentée dans la référence locale : à confirmer sur https://antigravity.google/docs/mcp.md ; à défaut, rouvrir une conversation après connexion.
 
 #### Configuration dans `C:\Users\agbru\.gemini\config\mcp_config.json`
 
-Fusionner uniquement l'entrée `"colab-mcp"` dans l'objet `"mcpServers"` de `C:\Users\agbru\.gemini\config\mcp_config.json` (portée globale commune App, IDE et CLI ; optionnellement `.agents/mcp_config.json` en portée projet), sans écraser les autres serveurs existants :
+Fusionner uniquement l'entrée `"colab-mcp"` dans l'objet `"mcpServers"` de `C:\Users\agbru\.gemini\config\mcp_config.json` (portée globale commune App, IDE et CLI ; la référence locale `agy-customizations/docs/mcp_servers.md` ne documente que cette portée globale et la portée plugin, pas de `mcp_config.json` de projet), sans écraser les autres serveurs existants :
 
 ```json
 {
   "mcpServers": {
     "colab-mcp": {
       "command": "uvx",
-      "args": ["git+https://github.com/googlecolab/colab-mcp"],
-      "timeoutSeconds": 180
+      "args": ["git+https://github.com/googlecolab/colab-mcp"]
     }
   }
 }
 ```
 
-*(Équivalent CLI : `agy mcp add colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp`.)*
+*(Équivalent CLI présumé : `agy mcp add colab-mcp -- uvx git+https://github.com/googlecolab/colab-mcp`, syntaxe non documentée dans la référence locale, à confirmer par `agy --help`.)*
 
-> **Piège de schéma vérifié** : ne **pas** recopier `"timeout": 30000` depuis le `README.md` de `colab-mcp` (champ en millisecondes propre à Gemini CLI). Antigravity utilise `timeoutSeconds` en **secondes** (défaut `180` s par appel, `300` s à la connexion) ; un délai de 30 s interromprait la fenêtre de connexion navigateur de 60 s.
+> **Piège de schéma** : ne **pas** recopier `"timeout": 30000` depuis le `README.md` de `colab-mcp` (champ en millisecondes propre à Gemini CLI) : un délai de 30 s interromprait la fenêtre de connexion navigateur de 60 s. Le schéma documenté localement (`agy-customizations/docs/mcp_servers.md`) ne compte que `command`, `args`, `env` et `url`. La clé `timeoutSeconds` que citait la v1.0 (défauts de `180` s et `300` s) n'y figure pas ; ne l'ajouter qu'après confirmation sur https://antigravity.google/docs/mcp.md.
 
 #### Vérification dans Antigravity et cycle de connexion
 
@@ -722,7 +741,17 @@ Les cycles TDD ciblent exclusivement les quatre frontières suivantes :
 - **A3 — Exactitude cryptographique et parité bit à bit (`J0`–`J2`)** : `cpu-flint`, `cuda-cufft` et `cuda-ntt` concordent en SHA-256 `"FIBC"` v1 avec `../FibGo/fibcalc` sur *n* ∈ `{0, 1, 2, 93, 94, 1000, 10⁶, 10⁷, 10⁸}` et les 26 cas de `fibonacci_golden.json`, valident les 8 défis disjoints (`< 2 Ko`) à *n* = 10⁹ et 10¹⁰, et sortent en code `3` sur toute faute injectée.
 - **A4 — Étalon CPU High-RAM (`J0`) mesuré** : `cpu-flint` (FLINT 3.6.0 `--enable-avx2`, Takahashi sur `flint_mpn_*`, sans `fmpz_fib_ui`) certifie *F*(10⁹) et *F*(10¹⁰) sur Colab CPU High-RAM (`--high-mem`), avec relevés `lscpu`, `free -h`, médianes et CU/h réel consignés dans `docs/audits/j0-cpu-flint.md`.
 - **A5 — Accélération GPU mesurée et exactitude déterministe (`J1`–`J2`)** : `cuda-cufft` (`J1`, `A100` 80 Go / `H100`, `maxROE < 0,40`, refus FP64 bridé sans `--allow-slow-fp64`) puis `cuda-ntt` (`J2`, 2×64 bits + CRT + `cub::DeviceScan`, fatbinary `sm_75..sm_120`) démontrent un croisement net face à `cpu-flint` et `FibGo` dès *n* ≥ 10⁹–10¹⁰, avec banc comparatif mesuré (`A100` 80 Go vs `G4` 96 Go vs `H100` 80 Go) dans `docs/audits/j2-cuda-ntt-compare.md`.
-- **A6 — Échelle record (`J3`) et décision d'intégration** : calcul certifié `< 2 Ko` à *n* = 10¹¹ sur GPU 80–96 Go (`cuda-ntt`), validation du chemin 64 bits `flint_mpn_*` franchissant le plafond `mpz_t` (`1,98 × 10¹¹`), export binaire streamé sans PTY validé par `fibaccel verify`, et ADR `docs/adr/0003-integration-fibgo.md` statuant sur le maintien autonome de `FibAccel/` ou l'ajout éventuel d'un adaptateur `-tags colab` dans `FibGo/`.
+- **A6 — Échelle record (`J3`) et décision d'intégration** : calcul certifié `< 2 Ko` à *n* = 10¹¹ sur GPU 80–96 Go (`cuda-ntt`), validation du chemin 64 bits `flint_mpn_*` au-delà du plafond `mpz_t` (`1,98 × 10¹¹`), par des tests d'indexation `mp_size_t` et un refus propre en code `4` quand `MemAvailable` ne couvre pas le pic (démonstration réelle optionnelle, sur un hôte ≈ 200 Go), export binaire streamé sans PTY validé par `fibaccel verify`, et ADR `docs/adr/0003-integration-fibgo.md` statuant sur le maintien autonome de `FibAccel/` ou l'ajout éventuel d'un adaptateur `-tags colab` dans `FibGo/`.
+
+### Traçabilité objectifs → critères → tickets
+
+| Objectif | Critères d'acceptation | Tickets |
+|---|---|---|
+| `O1` Orchestration sans fuite de CU | `A1`, `A2` | `T01`, `T03`, `T05` |
+| `O2` Étalon `cpu-flint` | `A3`, `A4`, `A6` | `T04`, `T05`, `T11` |
+| `O3` Moteurs GPU | `A3`, `A5`, `A6` | `T06` à `T11` |
+| `O4` Certificat et parité | `A1`, `A3` | `T02`, `T04`, `T06`, `T09` |
+| `O5` Intégration Antigravity et échelle | `A2`, `A6` | `T03`, `T05`, `T11`, `T12` |
 
 ## 9. Feuille de route (`J0`–`J3`) et catalogue de tickets atomiques (`T01`–`T12`)
 
@@ -765,8 +794,8 @@ Sont explicitement exclus de ce PRD (J0–J3) :
 
 - **FLINT 3.6 et GMP 6.3.0** : `fmpz_fib_ui` délègue à `mpz_fib_ui` mono-thread dès *n* ≥ 184 ; `mpz_t._mp_size` (32 bits signé sur LP64) plafonne dur à `n = 1,9797 × 10¹¹` ; `apt install libflint-dev` sur Ubuntu 24.04 Noble livre FLINT 3.0.1 sans `radix` ni `--enable-avx2` ; `mpn_ctx_best_profile` rejette tout profil `np` non divisible par `nthreads` (effet `k = 7` à *n* = 10¹¹) ; `fft_small` utilise `vec8d` (2× `__m256d` AVX2/FMA) et ne requiert pas AVX-512.
 - **CUDA 13.0 et arithmétique GPU** : `cudaDeviceProp::singleToDoublePrecisionPerfRatio` est retiré en CUDA 13.0 → utiliser `cudaDeviceGetAttribute(..., cudaDevAttrSingleToDoublePrecisionPerfRatio)` ; `G4` (RTX PRO 6000 Blackwell, 96 Go GDDR7) a un ratio FP64 de `1/64` (`perfRatio = 64`), inadapté à `cuda-cufft` mais optimal pour `cuda-ntt` ; `INT64` est émulé par `IMAD` 32 bits sur CC 7.5–12.0 ; dans le CRT 2 premiers, `p₁ > p₂` impose une pré-réduction `r1 >= P2` si l'on réduit mod `p₂` (évitée par la forme optimisée mod `p₁` avec `p₂⁻¹ mod p₁ = 0x55555555`) ; `CarryOp` et `SignedCarryOp` sont associatifs mais **non commutatifs** (`left` = indices inférieurs, `right` = indice supérieur) ; ne jamais compter `V_guard` à la fois dans `V_alloc` et dans `free_bytes − V_guard`.
-- **Go, PowerShell 5.1, JSON et `FibGo`** : `go run` écrase le code de sortie par `1` et pollue `stderr` ; sous PowerShell 5.1, `&&`/`||` sont invalides (utiliser `;` et `$LASTEXITCODE`) et `Set-Content -Encoding UTF8` ajoute un BOM `EF BB BF` + CRLF cassant le YAML de `SKILL.md` ; les entiers 64 bits `> 2⁵³` perdent en précision dans les parseurs JSON JS/jq → encodage en chaînes décimales ASCII dans `CHALLENGE`/`PROOF` ; les limbs binaires ont une entropie ~8 bits/octet (`zstd` donne ~1,00× et sert au cadrage xxHash64) ; `../FibGo/fibcalc` interdit les arguments positionnels et `fibonacci_golden.json` utilise la clé `"result"`.
-- **`google-colab-cli`, `colab-mcp` et Antigravity** : placer `--auth=adc` **avant** la sous-commande ; ne jamais appeler `colab auth` (TTY distant) ; passer `--timeout 0` sur `exec`/`run` silencieux (défaut 30 s d'inactivité) ; `ssh-rsa` est rejeté en HTTP 400 (`ed25519`/`ecdsa` requis) ; `colab upload`/`download` encode en Base64 en RAM et perd `+x` → streamer via `colab ssh </dev/null` ; le jeton proxy expire après 1 h ; `colab-mcp` doit tourner côté Windows natif (`webbrowser.open_new` + `ws://localhost`), utilise `timeoutSeconds` (et non `"timeout"` ms de Gemini CLI) et refuse toute seconde connexion onglet en WebSocket `1013`.
+- **Go, PowerShell 5.1, JSON et `FibGo`** : `go run` écrase le code de sortie par `1` et pollue `stderr` ; sous PowerShell 5.1, `&&`/`||` sont invalides (utiliser `;` et `$LASTEXITCODE`) et `Set-Content -Encoding UTF8` ajoute un BOM `EF BB BF` + CRLF cassant le YAML de `SKILL.md` ; les entiers 64 bits `> 2⁵³` perdent en précision dans les parseurs JSON JS/jq → encodage en chaînes décimales ASCII dans `CHALLENGE`/`PROOF` ; les limbs binaires ont une entropie ~8 bits/octet (`zstd` donne ~1,00× et sert au cadrage xxHash64) ; `../FibGo/fibcalc` interdit les arguments positionnels et `fibonacci_golden.json` utilise la clé `"result"` ; `math/big` n'offre ni `Log` ni `Exp` (Binet de `top18_digits` à implémenter, § 4.4) ; sous PowerShell 5.1, la sortie capturée d'un exécutable natif (`wsl ...`) est décodée selon `[Console]::OutputEncoding` (page OEM par défaut) : la passer en UTF-8 avant toute capture de texte non ASCII.
+- **`google-colab-cli`, `colab-mcp` et Antigravity** : placer `--auth=adc` **avant** la sous-commande ; ne jamais appeler `colab auth` (TTY distant) ; passer `--timeout 0` sur `exec`/`run` silencieux (défaut 30 s d'inactivité) ; `ssh-rsa` est rejeté en HTTP 400 (`ed25519`/`ecdsa` requis) ; `colab upload`/`download` encode en Base64 en RAM et perd `+x` → streamer via `colab ssh </dev/null` ; le jeton proxy expire après 1 h ; `colab-mcp` doit tourner côté Windows natif (`webbrowser.open_new` + `ws://localhost`), ne doit pas reprendre `"timeout"` (en ms, propre à Gemini CLI) et refuse toute seconde connexion onglet en WebSocket `1013`.
 
 ### 11.2 Registre des risques
 
@@ -782,4 +811,12 @@ Sont explicitement exclus de ce PRD (J0–J3) :
 | Blocage trousseau WSL, clé SSH rejetée, BOM PowerShell 5.1 ou jeton proxy expiré | Authentification `--auth=adc` (4 scopes) vérifiée par `fibaccel colab doctor`, génération `ed25519`, écriture `SKILL.md` sans BOM + LF, et commandes SSH courtes renouvelant le jeton proxy `< 1 h`. |
 | Saturation réseau/disque lors d'un export complet à *n* = 10¹¹ (8,08 GiB incompressibles) | Certificat `< 2 Ko` seul par défaut ; export binaire opt-in (`--export-bin`) streamé sans PTY via `colab ssh </dev/null` (jamais `colab download` Base64). |
 | Régression involontaire dans `FibGo/` ou `FibPolyglotte/` | Isolation totale dans `FibAccel/`, lecture seule de `../FibGo/fibcalc` et `fibonacci_golden.json`, vérification de non-régression `../FibGo` incluse dans `T12`. |
-| Mauvaise configuration `colab-mcp` ou exposition de secrets locaux dans `mcp_config.json` | Fusion documentée de la seule clé `mcpServers.colab-mcp` avec `timeoutSeconds: 180` côté Windows natif ; `colab doctor --check-mcp` ne lit ni n'affiche aucune autre clé ni valeur secrète. |
+| Mauvaise configuration `colab-mcp` ou exposition de secrets locaux dans `mcp_config.json` | Fusion documentée de la seule clé `mcpServers.colab-mcp` (`command` + `args`) côté Windows natif ; `colab doctor --check-mcp` ne lit ni n'affiche aucune autre clé ni valeur secrète. |
+| Faits externes (internes FLINT 3.6.0, `google-colab-cli`, `colab-mcp`, images Colab, CUDA 13.0) divergents de la spécification | Reconfirmation obligatoire contre les sources épinglées aux tickets `T03`, `T04` et `T06` (liste dans `docs/audits/prd-audit-2026-12-05.md`) ; constantes mathématiques gardées par `docs/audits/prd-check/verify_prd_constants.py`. |
+
+## 12. Historique des révisions
+
+| Version | Date | Changements |
+|---|---|---|
+| 1.0 | 2026-12-05 | Version initiale. |
+| 1.1 | 2026-12-05 | Audit de validation ([`docs/audits/prd-audit-2026-12-05.md`](docs/audits/prd-audit-2026-12-05.md)) : constantes mathématiques recalculées sans écart (71 vérifications, `docs/audits/prd-check/verify_prd_constants.py`). Corrections : repères `FibGo` (§ 1, § 3.5) ; borne de l'extension NTT mixte, 2,227 × 10¹¹ (§ 3.4) ; plafonds RAM de `cpu-flint` (§ 1, § 3.2, `A6`) ; plafonds `cuda-cufft` (§ 3.5) ; intégration Antigravity (§ 7). Ajouts : règle de non-tautologie et modèle de menace, échantillonnage par rejet des défis, borne de 2 048 o par ligne JSONL (§ 4.2) ; correspondance des codes des workers (§ 5.4) ; arité positionnelle et moteur effectif (§ 5.1–5.2) ; schémas `bench`/`colab` (§ 5.3) ; définition de `W_carry` (§ 3.3) ; traçabilité O → A → T (§ 8). |
