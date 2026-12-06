@@ -84,12 +84,12 @@ if [ -d "/usr/local/cuda-13.0/bin" ]; then
 fi
 if [ -f "${REPO_ROOT}/engines/cuda/Makefile" ] && command -v nvcc >/dev/null 2>&1; then
     bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
-    make -C "${REPO_ROOT}/engines/cuda" test-host
+    make -C "${REPO_ROOT}/engines/cuda" test-host test-ntt-host
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-        make -C "${REPO_ROOT}/engines/cuda" test-gpu
+        make -C "${REPO_ROOT}/engines/cuda" test-gpu test-ntt-gpu
         CUDA_GATE_STATUS="PASS (host + GPU)"
     else
-        echo "SKIP: no NVIDIA GPU detected; test-gpu skipped (0 CU)"
+        echo "SKIP: no NVIDIA GPU detected; test-gpu and test-ntt-gpu skipped (0 CU)"
         CUDA_GATE_STATUS="PASS (host; GPU skipped)"
     fi
 else

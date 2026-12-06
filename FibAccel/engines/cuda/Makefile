@@ -6,6 +6,7 @@ OBJ_DIR := $(BUILD_ROOT)/cuda
 BIN := $(BUILD_ROOT)/fib_cuda
 TEST_HOST_BIN := $(BUILD_ROOT)/test_cufft_host
 TEST_GPU_BIN := $(BUILD_ROOT)/test_cufft_gpu
+TEST_NTT_BIN := $(BUILD_ROOT)/test_ntt_2p64
 
 CUDA_ARCH_FLAGS := \
 	-gencode arch=compute_75,code=sm_75 \
@@ -23,14 +24,15 @@ CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude
 LDLIBS := -lcufft -lzstd
 HOST_LDLIBS := -lzstd
 
-HEADERS := include/fibc.hpp include/protocol.hpp include/carry_cub.cuh
-CORE_OBJS := $(OBJ_DIR)/takahashi.o $(OBJ_DIR)/cufft_fp64.o
+HEADERS := include/fibc.hpp include/protocol.hpp include/carry_cub.cuh include/primes_ntt.cuh
+CORE_OBJS := $(OBJ_DIR)/takahashi.o $(OBJ_DIR)/cufft_fp64.o $(OBJ_DIR)/ntt_2p64.o
 MAIN_OBJ := $(OBJ_DIR)/main.o
 TEST_GPU_OBJ := $(OBJ_DIR)/test_cufft_gpu.o
+TEST_NTT_OBJ := $(OBJ_DIR)/test_ntt_2p64.o
 
-.PHONY: all remote-build test-host test-gpu clean
+.PHONY: all remote-build test-host test-gpu test-ntt test-ntt-host test-ntt-gpu clean
 
-all: $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN)
+all: $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN) $(TEST_NTT_BIN)
 
 $(OBJ_DIR):
 	@mkdir -p $(OBJ_DIR)
@@ -44,7 +46,13 @@ $(OBJ_DIR)/takahashi.o: src/takahashi.cu $(HEADERS) | $(OBJ_DIR)
 $(OBJ_DIR)/cufft_fp64.o: src/cufft_fp64.cu $(HEADERS) | $(OBJ_DIR)
 	$(NVCC) $(NVCCFLAGS) -c $< -o $@
 
+$(OBJ_DIR)/ntt_2p64.o: src/ntt_2p64.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
 $(OBJ_DIR)/test_cufft_gpu.o: tests/test_cufft_gpu.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/test_ntt_2p64.o: tests/test_ntt_2p64.cu $(HEADERS) | $(OBJ_DIR)
 	$(NVCC) $(NVCCFLAGS) -c $< -o $@
 
 $(BIN): $(MAIN_OBJ) $(CORE_OBJS)
@@ -55,13 +63,17 @@ $(TEST_GPU_BIN): $(TEST_GPU_OBJ) $(CORE_OBJS)
 	@mkdir -p $(BUILD_ROOT)
 	$(NVCC) $(NVCCFLAGS) $^ $(LDLIBS) -o $@
 
+$(TEST_NTT_BIN): $(TEST_NTT_OBJ) $(OBJ_DIR)/ntt_2p64.o
+	@mkdir -p $(BUILD_ROOT)
+	$(NVCC) $(NVCCFLAGS) $^ -o $@
+
 $(TEST_HOST_BIN): tests/test_cufft_host.cpp $(HEADERS)
 	@mkdir -p $(BUILD_ROOT)
 	$(CXX) $(CXXFLAGS) $< $(HOST_LDLIBS) -o $@
 
-remote-build: $(HEADERS) src/main.cu src/takahashi.cu src/cufft_fp64.cu
+remote-build: $(HEADERS) src/main.cu src/takahashi.cu src/cufft_fp64.cu src/ntt_2p64.cu
 	@mkdir -p $(BUILD_ROOT)
-	$(NVCC) $(NVCC_NATIVE_FLAGS) src/main.cu src/takahashi.cu src/cufft_fp64.cu $(LDLIBS) -o $(BIN)
+	$(NVCC) $(NVCC_NATIVE_FLAGS) src/main.cu src/takahashi.cu src/cufft_fp64.cu src/ntt_2p64.cu $(LDLIBS) -o $(BIN)
 
 test-host: $(TEST_HOST_BIN)
 	$(TEST_HOST_BIN)
@@ -69,5 +81,15 @@ test-host: $(TEST_HOST_BIN)
 test-gpu: $(TEST_GPU_BIN)
 	$(TEST_GPU_BIN)
 
+test-ntt-host: $(TEST_NTT_BIN)
+	$(TEST_NTT_BIN)
+
+test-ntt-gpu: $(TEST_NTT_BIN)
+	$(TEST_NTT_BIN) --gpu
+
+test-ntt: $(TEST_NTT_BIN)
+	$(TEST_NTT_BIN)
+	@if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then $(TEST_NTT_BIN) --gpu; fi
+
 clean:
-	rm -rf $(OBJ_DIR) $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN)
+	rm -rf $(OBJ_DIR) $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN) $(TEST_NTT_BIN)
