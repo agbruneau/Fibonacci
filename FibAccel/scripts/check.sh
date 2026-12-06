@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# check.sh - Local pre-commit quality gate for FibAccel (POSIX/WSL).
+
+set -euo pipefail
+
+COVERAGE_FLOOR=90.0
+EXPECTED_MODULE="github.com/agbruneau/Fibonacci/FibAccel"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${REPO_ROOT}"
+
+# shellcheck source=tools.env
+. "${SCRIPT_DIR}/tools.env"
+
+step() {
+    printf '\n==> %s\n' "$1"
+}
+
+check_coverage_floor() {
+    step "coverage floor (>= ${COVERAGE_FLOOR}%)"
+    total="$(LC_ALL=C go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+    if [ -z "${total}" ]; then
+        echo "FAIL: could not parse total coverage from coverage.out"
+        exit 1
+    fi
+    printf 'Total coverage: %s%%\n' "${total}"
+    if LC_ALL=C awk -v t="${total}" -v f="${COVERAGE_FLOOR}" 'BEGIN { exit (t+0 < f+0) }'; then
+        printf 'OK: coverage %s%% >= %s%%\n' "${total}" "${COVERAGE_FLOOR}"
+    else
+        printf 'FAIL: coverage %s%% < %s%%\n' "${total}" "${COVERAGE_FLOOR}"
+        exit 1
+    fi
+}
+
+if [ "${1:-}" = "--coverage-only" ]; then
+    step "building binary and running coverage-only suite"
+    mkdir -p build
+    go build -trimpath -o build/fibaccel ./cmd/fibaccel
+    export FIBACCEL_BIN="${REPO_ROOT}/build/fibaccel"
+    go test -shuffle=on -count=1 -coverprofile=coverage.out ./... >/dev/null
+    check_coverage_floor
+    exit 0
+fi
+
+# 1a. Build and verify zero third-party Go dependencies.
+step "1a. go build ./... and zero third-party deps"
+go build ./...
+mods="$(go list -m all)"
+line_count="$(printf '%s\n' "${mods}" | wc -l | tr -d ' ')"
+if [ "${line_count}" -ne 1 ] || [ "${mods}" != "${EXPECTED_MODULE}" ]; then
+    echo "FAIL: unexpected module dependencies in go list -m all:"
+    printf '%s\n' "${mods}"
+    exit 1
+fi
+echo "OK: go build and single module (${mods})"
+
+# 1b. Compile real binary and export FIBACCEL_BIN before running tests.
+step "1b. compile build/fibaccel and export FIBACCEL_BIN"
+mkdir -p build
+go build -trimpath -o build/fibaccel ./cmd/fibaccel
+export FIBACCEL_BIN="${REPO_ROOT}/build/fibaccel"
+echo "OK: FIBACCEL_BIN=${FIBACCEL_BIN}"
+
+# 2. Static vet
+step "2. go vet ./..."
+go vet ./...
+echo "OK: go vet"
+
+# 3. Full test suite with race detector, shuffle, no cache, and coverage
+step "3. go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./..."
+go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
+echo "OK: go test -race -shuffle=on"
+
+# 4. Architecture layering, repository invariants, and closed-stderr binary smoke
+step "4. arch_test, invariants_test, and closed-stderr binary check"
+go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
+ver_out="$(./build/fibaccel --version 2>&-)"
+if [ -z "${ver_out}" ]; then
+    echo "FAIL: ./build/fibaccel --version with closed stderr returned empty stdout"
+    exit 1
+fi
+if printf '%s' "${ver_out}" | grep -q $'\r'; then
+    echo "FAIL: ./build/fibaccel --version emitted CR bytes"
+    exit 1
+fi
+echo "OK: arch, invariants, and closed-stderr check (${ver_out})"
+
+# 5. Linter
+step "5. golangci-lint run ./... (${GOLANGCI_LINT})"
+if go run "${GOLANGCI_LINT}" run ./...; then
+    echo "OK: golangci-lint"
+else
+    lint_status=$?
+    echo "FAIL: golangci-lint exited ${lint_status}."
+    if [ "${lint_status}" -ne 1 ]; then
+        echo "      Exit != 1 indicates a linter runtime or configuration error rather than findings."
+        echo "      Verify GOLANGCI_LINT in scripts/tools.env and .golangci.yml."
+    fi
+    exit 1
+fi
+
+# 6. Coverage floor
+step "6. coverage check"
+check_coverage_floor
+
+# 7. Vulnerability scan
+step "7. govulncheck ./... (${GOVULNCHECK})"
+if go run "${GOVULNCHECK}" ./...; then
+    echo "OK: govulncheck"
+else
+    echo "FAIL: govulncheck reported reachable vulnerabilities or could not run."
+    exit 1
+fi
+
+echo ""
+echo "================ summary ================"
+echo "build/vet/test/coverage: PASS"
+echo "arch/invariants:         PASS"
+echo "lint:                    PASS"
+echo "govulncheck:             PASS"
+echo "========================================"
+echo "Overall: PASS"
+exit 0

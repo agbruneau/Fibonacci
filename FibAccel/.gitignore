@@ -1,0 +1,7 @@
+build/
+/coverage.*
+*.exe
+*.test
+*.tmp
+*.prof
+*.out
