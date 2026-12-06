@@ -1,0 +1,477 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fibonacci/FibAccel/internal/fibc"
+	"github.com/agbruneau/Fibonacci/FibAccel/internal/oracle"
+	"github.com/agbruneau/Fibonacci/FibAccel/internal/protocol"
+)
+
+type fakeWorker struct {
+	mu           sync.Mutex
+	stdoutReader io.Reader
+	stdinWriter  io.WriteCloser
+	stderrText   string
+	exitCode     int
+	waitErr      error
+	killed       bool
+	waitDone     chan struct{}
+}
+
+func (f *fakeWorker) Stdout() io.Reader     { return f.stdoutReader }
+func (f *fakeWorker) Stdin() io.WriteCloser { return f.stdinWriter }
+func (f *fakeWorker) StderrText() string    { return f.stderrText }
+func (f *fakeWorker) Wait() (int, error)    { <-f.waitDone; return f.exitCode, f.waitErr }
+func (f *fakeWorker) Kill() error           { f.mu.Lock(); f.killed = true; f.mu.Unlock(); return nil }
+func (f *fakeWorker) wasKilled() bool       { f.mu.Lock(); defer f.mu.Unlock(); return f.killed }
+
+func startSimulatedFlintWorker(
+	n uint64,
+	corruptResidue bool,
+	cassiniFalse bool,
+	doublingFalse bool,
+	writeExports bool,
+) func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+	return func(ctx context.Context, _ string, args []string) (workerProcess, error) {
+		val := fibBigForVerifyTest(int(n))
+		sha, bitlen, numLimbs, err := fibc.SHA256FromBigInt(n, val)
+		if err != nil {
+			return nil, err
+		}
+		top18, err := oracle.Top18Digits(n)
+		if err != nil {
+			return nil, err
+		}
+		mod18 := oracle.FormatMod10e18(n)
+
+		var exportBin, exportDec string
+		for i := 0; i < len(args)-1; i++ {
+			switch args[i] {
+			case "--export-bin":
+				exportBin = args[i+1]
+			case "--export-dec":
+				exportDec = args[i+1]
+			}
+		}
+
+		outR, outW := io.Pipe()
+		inR, inW := io.Pipe()
+		fw := &fakeWorker{
+			stdoutReader: outR,
+			stdinWriter:  inW,
+			waitDone:     make(chan struct{}),
+		}
+
+		go func() {
+			defer close(fw.waitDone)
+			defer func() { _ = outW.Close() }()
+
+			commit := fmt.Sprintf(
+				`{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
+				n, bitlen, numLimbs, sha, top18, mod18,
+			)
+			if _, wErr := io.WriteString(outW, commit); wErr != nil {
+				return
+			}
+
+			rawChal, rErr := io.ReadAll(inR)
+			if rErr != nil {
+				return
+			}
+			var chal struct {
+				Primes []string `json:"primes"`
+			}
+			if jErr := json.Unmarshal(rawChal, &chal); jErr != nil || len(chal.Primes) != 8 {
+				fw.exitCode = 2
+				return
+			}
+
+			fnMods := make([]string, 8)
+			fnm1Mods := make([]string, 8)
+			for i, ps := range chal.Primes {
+				var p uint64
+				_, _ = fmt.Sscanf(ps, "%d", &p)
+				rFn, rFnm1 := oracle.FastDoublingModPairUint64(n, p)
+				if corruptResidue && i == 0 {
+					rFn ^= 1
+				}
+				fnMods[i] = fmt.Sprintf("%d", rFn)
+				fnm1Mods[i] = fmt.Sprintf("%d", rFnm1)
+			}
+
+			proofPayload := map[string]any{
+				"type":             "PROOF",
+				"protocol_version": 1,
+				"fn_mod_p":         fnMods,
+				"fnm1_mod_p":       fnm1Mods,
+				"cassini_ok":       !cassiniFalse,
+				"doubling_ok":      !doublingFalse,
+				"verify_ms":        0.15,
+			}
+			proofBytes, _ := json.Marshal(proofPayload)
+			proofBytes = append(proofBytes, '\n')
+			if _, wErr := outW.Write(proofBytes); wErr != nil {
+				return
+			}
+
+			if writeExports && !corruptResidue && !cassiniFalse && !doublingFalse && !fw.wasKilled() && ctx.Err() == nil {
+				if exportBin != "" {
+					var buf bytes.Buffer
+					if eErr := fibc.WriteBigInt(&buf, n, val); eErr == nil {
+						_ = os.WriteFile(exportBin, buf.Bytes(), 0o600)
+					}
+				}
+				if exportDec != "" {
+					_ = os.WriteFile(exportDec, []byte(val.String()+"\n"), 0o600)
+				}
+			}
+		}()
+
+		return fw, nil
+	}
+}
+
+func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	outBin := filepath.Join(tmpDir, "fib10.fibc")
+	outDec := filepath.Join(tmpDir, "fib10.dec")
+
+	deps := runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveFibGo:     func(string) (string, error) { return "/mock/fibcalc", nil },
+		crossCheckFn: func(context.Context, uint64) (string, error) {
+			return "000000000000000055", nil
+		},
+		startWorker: startSimulatedFlintWorker(10, false, false, false, true),
+	}
+
+	cfg := RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetLocal,
+			Engine:          EngineAuto,
+			EffectiveEngine: EngineCPUFlint,
+			Timeout:         5 * time.Second,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N:         10,
+		ExportBin: outBin,
+		ExportDec: outDec,
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runWithDeps(t.Context(), cfg, IO{Out: &out, Err: &errBuf}, deps)
+	if code != ExitOK || errBuf.Len() != 0 {
+		t.Fatalf("run happy path code=%d err=%q", code, errBuf.String())
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid run JSON %q: %v", out.String(), err)
+	}
+	if decoded["schema_version"] != float64(1) || decoded["verified"] != true ||
+		decoded["accelerator"] != "local" || decoded["max_roe"] != nil ||
+		decoded["fibgo_cross_check"] != true || decoded["cu_delta"] != float64(0) ||
+		decoded["mod10e18"] != "000000000000000055" {
+		t.Errorf("unexpected run JSON payload: %v", decoded)
+	}
+
+	decBytes, err := os.ReadFile(outDec)
+	if err != nil || string(decBytes) != "55\n" {
+		t.Errorf("export-dec got %q err=%v, want \"55\\n\"", string(decBytes), err)
+	}
+	binFile, err := os.Open(outBin)
+	if err != nil {
+		t.Fatalf("open export-bin: %v", err)
+	}
+	defer func() { _ = binFile.Close() }()
+	gotN, gotVal, rErr := fibc.ReadBigInt(binFile)
+	if rErr != nil || gotN != 10 || gotVal.Int64() != 55 {
+		t.Errorf("export-bin read got (n=%d, val=%v, err=%v)", gotN, gotVal, rErr)
+	}
+
+	// Confirm no leftover temp files remain in tmpDir.
+	entries, _ := os.ReadDir(tmpDir)
+	if len(entries) != 2 {
+		t.Errorf("expected exactly 2 files after atomic rename, got %d", len(entries))
+	}
+
+	// Verify human output, progress line, and --zstd arg construction.
+	out.Reset()
+	errBuf.Reset()
+	humanCfg := RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetLocal,
+			Engine:          EngineCPUFlint,
+			EffectiveEngine: EngineCPUFlint,
+			NoFibGo:         true,
+			Quiet:           false,
+		},
+		N:         10,
+		ExportBin: filepath.Join(tmpDir, "fib10.fibc.zst"),
+		Zstd:      true,
+	}
+	code = runWithDeps(t.Context(), humanCfg, IO{Out: &out, Err: &errBuf}, deps)
+	if code != ExitOK || !strings.Contains(errBuf.String(), "[fibaccel] computing F(10)") ||
+		!strings.Contains(out.String(), "verified=true\n") {
+		t.Errorf("human run got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+func TestRunPostProofAtomicityRejectsExportsOnVerificationFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name          string
+		corruptRes    bool
+		cassiniFalse  bool
+		doublingFalse bool
+	}{
+		{name: "corrupt residue", corruptRes: true},
+		{name: "cassini false", cassiniFalse: true},
+		{name: "doubling false", doublingFalse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			outBin := filepath.Join(tmpDir, "fail.fibc")
+			outDec := filepath.Join(tmpDir, "fail.dec")
+
+			var spawned *fakeWorker
+			innerStart := startSimulatedFlintWorker(10, tc.corruptRes, tc.cassiniFalse, tc.doublingFalse, true)
+			deps := runDeps{
+				resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+				crossCheckFn: func(context.Context, uint64) (string, error) {
+					return "000000000000000055", nil
+				},
+				startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+					p, err := innerStart(ctx, bin, args)
+					if err != nil {
+						return nil, err
+					}
+					spawned = p.(*fakeWorker)
+					return p, nil
+				},
+			}
+
+			cfg := RunConfig{
+				TargetConfig: TargetConfig{
+					Target:          TargetLocal,
+					Engine:          EngineCPUFlint,
+					EffectiveEngine: EngineCPUFlint,
+					Timeout:         5 * time.Second,
+					Quiet:           true,
+				},
+				N:         10,
+				ExportBin: outBin,
+				ExportDec: outDec,
+			}
+
+			var out, errBuf bytes.Buffer
+			code := runWithDeps(t.Context(), cfg, IO{Out: &out, Err: &errBuf}, deps)
+			if code != ExitVerifyFailed || out.Len() != 0 {
+				t.Errorf("%s got code=%d out=%q, want code=3 empty stdout", tc.name, code, out.String())
+			}
+			if spawned == nil || !spawned.wasKilled() {
+				t.Errorf("%s expected worker to be killed immediately after PROOF failure", tc.name)
+			}
+			if _, err := os.Stat(outBin); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s: export-bin %s must not exist", tc.name, outBin)
+			}
+			if _, err := os.Stat(outDec); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s: export-dec %s must not exist", tc.name, outDec)
+			}
+			entries, _ := os.ReadDir(tmpDir)
+			if len(entries) != 0 {
+				t.Errorf("%s: expected temp files cleaned up, remaining=%d", tc.name, len(entries))
+			}
+		})
+	}
+}
+
+func TestRunErrorMappingsAndPreconditions(t *testing.T) {
+	t.Parallel()
+
+	// Missing worker binary -> ExitInfra (4).
+	depsNoWorker := runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "", errors.New("fib_flint missing") },
+	}
+	var out, errBuf bytes.Buffer
+	code := runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+	}, IO{Out: &out, Err: &errBuf}, depsNoWorker)
+	if code != ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "fib_flint missing") {
+		t.Errorf("missing worker got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Missing FibGo without --no-fibgo -> ExitInfra (4).
+	depsNoFibGo := runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveFibGo:     func(string) (string, error) { return "", oracle.ErrFibGoNotFound },
+	}
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, Quiet: true},
+		N:            10,
+	}, IO{Out: &out, Err: &errBuf}, depsNoFibGo)
+	if code != ExitInfra {
+		t.Errorf("missing FibGo got code=%d, want 4", code)
+	}
+
+	// Worker exiting 4 (e.g. RAM guard) -> ExitInfra (4) with diagnostic.
+	depsRAM := runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		startWorker: func(context.Context, string, []string) (workerProcess, error) {
+			r, w := io.Pipe()
+			_ = w.Close()
+			_, inW := io.Pipe()
+			ch := make(chan struct{})
+			close(ch)
+			return &fakeWorker{
+				stdoutReader: r,
+				stdinWriter:  inW,
+				stderrText:   "fib_flint: RAM pre-allocation guard exceeded",
+				exitCode:     4,
+				waitErr:      errors.New("exit status 4"),
+				waitDone:     ch,
+			}, nil
+		},
+	}
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+	}, IO{Out: &out, Err: &errBuf}, depsRAM)
+	if code != ExitInfra || !strings.Contains(errBuf.String(), "RAM pre-allocation guard") {
+		t.Errorf("worker exit 4 got code=%d err=%q", code, errBuf.String())
+	}
+
+	// Export path is a directory or missing parent dir -> ExitInfra (4).
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+		ExportBin:    t.TempDir(),
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+	})
+	if code != ExitInfra {
+		t.Errorf("export dir got code=%d, want 4", code)
+	}
+
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+		ExportDec:    filepath.Join(t.TempDir(), "no-such-dir", "out.dec"),
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+	})
+	if code != ExitInfra {
+		t.Errorf("missing export parent dir got code=%d, want 4", code)
+	}
+
+	// Start worker failure -> ExitInfra (4).
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		startWorker: func(context.Context, string, []string) (workerProcess, error) {
+			return nil, errors.New("exec failed")
+		},
+	})
+	if code != ExitInfra {
+		t.Errorf("startWorker error got code=%d, want 4", code)
+	}
+
+	// Broken stdout writer -> ExitInfra (4).
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		N:            10,
+	}, IO{Out: brokenWriter{}, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		startWorker:      startSimulatedFlintWorker(10, false, false, false, false),
+	})
+	if code != ExitInfra {
+		t.Errorf("broken stdout got code=%d, want 4", code)
+	}
+
+	// Non-local target / GPU engines in J0 -> ExitInfra (4).
+	for _, tc := range []RunConfig{
+		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineAutoGPU}},
+		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint}},
+		{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}},
+	} {
+		if c := runWithDeps(t.Context(), tc, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitInfra {
+			t.Errorf("unsupported target/engine %+v got code=%d, want 4", tc, c)
+		}
+	}
+
+	// Canceled context -> ExitTimeoutOrCanceled (5).
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if c := runWithDeps(canceledCtx, RunConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint}}, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitTimeoutOrCanceled {
+		t.Errorf("canceled ctx got code=%d, want 5", c)
+	}
+}
+
+func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
+	t.Parallel()
+
+	if _, err := resolveLocalWorkerBin(EngineCUDANTT); err == nil {
+		t.Error("expected unsupported engine error from resolveLocalWorkerBin")
+	}
+
+	if err := finalizeExportRenames(filepath.Join(t.TempDir(), "missing.tmp"), filepath.Join(t.TempDir(), "dst.fibc"), "", ""); err == nil {
+		t.Error("expected error renaming missing tmpBin")
+	}
+	if err := finalizeExportRenames("", "", filepath.Join(t.TempDir(), "missing.tmp"), filepath.Join(t.TempDir(), "dst.dec")); err == nil {
+		t.Error("expected error renaming missing tmpDec")
+	}
+
+	if got := formatWorkerFailure(protocol.ErrVerifyMismatch, nil, "detail line\nsecond"); !strings.Contains(got.Error(), "detail line") {
+		t.Errorf("unexpected formatWorkerFailure: %v", got)
+	}
+	if got := formatWorkerFailure(nil, nil, "  \nworker stderr\n"); got.Error() != "worker stderr" {
+		t.Errorf("unexpected formatWorkerFailure stderr-only: %v", got)
+	}
+	if got := formatWorkerFailure(nil, errors.New("exit 1"), ""); got.Error() != "exit 1" {
+		t.Errorf("unexpected formatWorkerFailure waitErr: %v", got)
+	}
+	if got := formatWorkerFailure(nil, nil, ""); got == nil {
+		t.Error("expected fallback error from formatWorkerFailure")
+	}
+
+	// Exercise startOSWorker and osWorkerProcess on a nonexistent binary and a real shell command.
+	if _, err := startOSWorker(t.Context(), filepath.Join(t.TempDir(), "nonexistent"), nil); err == nil {
+		t.Error("expected startOSWorker failure for nonexistent binary")
+	}
+	proc, err := startOSWorker(t.Context(), "/bin/sh", []string{"-c", "echo errline >&2; exit 4"})
+	if err != nil {
+		t.Fatalf("startOSWorker /bin/sh failed: %v", err)
+	}
+	_, _ = io.ReadAll(proc.Stdout())
+	_ = proc.Stdin().Close()
+	exitCode, waitErr := proc.Wait()
+	if exitCode != 4 || waitErr == nil || !strings.Contains(proc.StderrText(), "errline") {
+		t.Errorf("osWorkerProcess got code=%d err=%v stderr=%q", exitCode, waitErr, proc.StderrText())
+	}
+	_ = proc.Kill()
+}

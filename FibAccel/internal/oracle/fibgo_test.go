@@ -173,3 +173,19 @@ func TestFibGoLayoutAndErrors(t *testing.T) {
 		t.Errorf("malformed decimal ComputeFull got %v", fErr)
 	}
 }
+
+func TestComputeFullBigIntLargeDecimal(t *testing.T) {
+	t.Parallel()
+
+	largeDec := "1" + strings.Repeat("234567890", 1200)
+	adapter := oracle.FibGoAdapter{
+		Runner: &fakeFibGoRunner{stdout: largeDec + "\n"},
+	}
+	got, err := adapter.ComputeFullBigInt(t.Context(), "fake", 10)
+	if err != nil {
+		t.Fatalf("ComputeFullBigInt(large) failed: %v", err)
+	}
+	if got.String() != largeDec {
+		t.Fatalf("round-trip mismatch: got len %d, want len %d", len(got.String()), len(largeDec))
+	}
+}

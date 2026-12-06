@@ -183,6 +183,37 @@ func TestRepoInvariants(t *testing.T) {
 			t.Error(vErr)
 		}
 	})
+
+	t.Run("NoLegacyFlintTypes", func(t *testing.T) {
+		t.Parallel()
+		srcDir := filepath.Join(root, "engines", "cpu-flint", "src")
+		entries, err := os.ReadDir(srcDir)
+		if err != nil {
+			t.Fatalf("read %s: %v", srcDir, err)
+		}
+		foundC := false
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".c") && !strings.HasSuffix(name, ".h") {
+				continue
+			}
+			foundC = true
+			rel := filepath.ToSlash(filepath.Join("engines", "cpu-flint", "src", name))
+			data, rErr := os.ReadFile(filepath.Join(srcDir, name))
+			if rErr != nil {
+				t.Fatalf("read %s: %v", rel, rErr)
+			}
+			if vErr := checkNoLegacyFlintTypes(rel, data); vErr != nil {
+				t.Error(vErr)
+			}
+		}
+		if !foundC {
+			t.Fatal("expected C source files in engines/cpu-flint/src")
+		}
+	})
 }
 
 func TestInvariantCheckersRejectViolations(t *testing.T) {
@@ -250,6 +281,16 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 
 	if err := checkGoldenVectors(t.TempDir()); err == nil {
 		t.Error("expected missing vectors.json rejection")
+	}
+
+	if err := checkNoLegacyFlintTypes("bad.c", []byte("void f(void) { fmpz_fib_ui(x, 10); }\n")); err == nil {
+		t.Error("expected fmpz_fib_ui rejection")
+	}
+	if err := checkNoLegacyFlintTypes("bad.c", []byte("mpz_t a;\n")); err == nil {
+		t.Error("expected mpz_t rejection")
+	}
+	if err := checkNoLegacyFlintTypes("bad.c", []byte("fmpz_t a;\n")); err == nil {
+		t.Error("expected fmpz_t rejection")
 	}
 }
 
@@ -647,6 +688,15 @@ func checkGoldenVectors(contractsDir string) error {
 		if gotHex != vec.SHA256 {
 			return fmt.Errorf("vector %s sha256 = %s, want %s", vec.File, gotHex, vec.SHA256)
 		}
+	}
+	return nil
+}
+
+var legacyFlintTypeRe = regexp.MustCompile(`\b(fmpz_fib_ui|mpz_t|fmpz_t)\b`)
+
+func checkNoLegacyFlintTypes(rel string, data []byte) error {
+	if m := legacyFlintTypeRe.Find(data); m != nil {
+		return fmt.Errorf("%s uses forbidden legacy FLINT/GMP symbol %q (must use flint_mpn_* and mp_ptr)", rel, string(m))
 	}
 	return nil
 }

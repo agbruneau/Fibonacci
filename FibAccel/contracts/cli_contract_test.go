@@ -407,3 +407,121 @@ func TestColabSubcommandContract(t *testing.T) {
 		t.Fatalf("expected 7 checks ending in colab-mcp, got %+v", mDoc.Checks)
 	}
 }
+
+func TestLocalCPUFlintAndExportsContract(t *testing.T) {
+	t.Parallel()
+
+	flintName := "fib_flint"
+	if runtime.GOOS == "windows" {
+		flintName += ".exe"
+	}
+	flintBin := filepath.Join(filepath.Dir(compiledBinary), flintName)
+	if info, err := os.Stat(flintBin); err != nil || info.IsDir() {
+		t.Skip("build/fib_flint not built yet; exercised by make check-wsl")
+	}
+
+	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	if absErr != nil {
+		t.Fatalf("resolve FibGo dir: %v", absErr)
+	}
+	if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr != nil {
+		t.Skip("neighbor ../FibGo unavailable")
+	}
+	tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
+	if runtime.GOOS == "windows" {
+		tmpFibcalc += ".exe"
+	}
+	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+	if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
+	}
+
+	// FM-17: local cpu-flint run across boundary values.
+	for _, nArg := range []string{"0", "1", "2", "10", "93", "94", "1000"} {
+		code, stdout, stderr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint", "--fibgo-bin", tmpFibcalc, "--json", "-q", nArg)
+		if code != 0 || stderr != "" {
+			t.Fatalf("run n=%s got code=%d stderr=%q", nArg, code, stderr)
+		}
+		var got map[string]any
+		if jErr := json.Unmarshal([]byte(stdout), &got); jErr != nil {
+			t.Fatalf("run n=%s invalid JSON %q: %v", nArg, stdout, jErr)
+		}
+		if got["schema_version"] != float64(1) || got["verified"] != true ||
+			got["cassini_ok"] != true || got["doubling_ok"] != true ||
+			got["fibgo_cross_check"] != true || got["challenge_primes_count"] != float64(8) ||
+			got["cu_delta"] != float64(0) || got["accelerator"] != "local" || got["max_roe"] != nil {
+			t.Errorf("run n=%s JSON mismatch: %v", nArg, got)
+		}
+	}
+
+	// FM-18: --export-bin --zstd + --export-dec + verify --parity + fibcalc byte-for-byte parity.
+	expDir := t.TempDir()
+	outZst := filepath.Join(expDir, "fib_1000.fibc.zst")
+	outDec := filepath.Join(expDir, "fib_1000.dec")
+	rCode, _, rErr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint",
+		"--fibgo-bin", tmpFibcalc, "--export-bin", outZst, "--zstd", "--export-dec", outDec, "-q", "1000")
+	if rCode != 0 || rErr != "" {
+		t.Fatalf("run export n=1000 got code=%d stderr=%q", rCode, rErr)
+	}
+	vCode, vOut, vErr := runBinary(t, "verify", "--parity", "--fibgo-bin", tmpFibcalc, "--json", "-q", outZst)
+	if vCode != 0 || vErr != "" {
+		t.Fatalf("verify --parity zst got code=%d err=%q", vCode, vErr)
+	}
+	var vJSON map[string]any
+	if jErr := json.Unmarshal([]byte(vOut), &vJSON); jErr != nil || vJSON["parity_ok"] != true {
+		t.Fatalf("verify --parity JSON mismatch: %q (%v)", vOut, jErr)
+	}
+	wantDec, fErr := exec.CommandContext(t.Context(), tmpFibcalc, "-n", "1000", "-algo", "fast", "-q", "-machine").Output()
+	if fErr != nil {
+		t.Fatalf("fibcalc decimal failed: %v", fErr)
+	}
+	gotDec, dErr := os.ReadFile(outDec)
+	if dErr != nil || !bytes.Equal(gotDec, wantDec) {
+		t.Errorf("export-dec parity mismatch (err=%v)", dErr)
+	}
+
+	// FM-19: fib_flint --decompress-zstd (valid vs truncated) and RAM pre-allocation guard.
+	zstRaw, err := os.ReadFile(outZst)
+	if err != nil {
+		t.Fatalf("read outZst: %v", err)
+	}
+	decCmd := exec.CommandContext(t.Context(), flintBin, "--decompress-zstd")
+	decCmd.Stdin = bytes.NewReader(zstRaw)
+	decBytes, decErr := decCmd.Output()
+	if decErr != nil || !bytes.HasPrefix(decBytes, []byte("FIBC")) {
+		t.Fatalf("fib_flint --decompress-zstd failed: %v", decErr)
+	}
+	truncCmd := exec.CommandContext(t.Context(), flintBin, "--decompress-zstd")
+	truncCmd.Stdin = bytes.NewReader(zstRaw[:len(zstRaw)-4])
+	truncErr := truncCmd.Run()
+	var truncExit *exec.ExitError
+	if !errors.As(truncErr, &truncExit) || truncExit.ExitCode() != 3 {
+		t.Errorf("truncated --decompress-zstd got err=%v, want exit 3", truncErr)
+	}
+
+	ramCmd := exec.CommandContext(t.Context(), compiledBinary, "run", "--target", "local", "--engine", "cpu-flint", "--no-fibgo", "-q", "200000000000")
+	ramCmd.Env = append(os.Environ(), "FIBACCEL_TEST_MEM_AVAIL_BYTES=100000000000")
+	var ramOut, ramErr bytes.Buffer
+	ramCmd.Stdout = &ramOut
+	ramCmd.Stderr = &ramErr
+	ramRunErr := ramCmd.Run()
+	var ramExit *exec.ExitError
+	if !errors.As(ramRunErr, &ramExit) || ramExit.ExitCode() != 4 || ramOut.Len() != 0 || !strings.HasPrefix(ramErr.String(), "fibaccel: ") {
+		t.Errorf("RAM guard got err=%v out=%q stderr=%q, want exit 4 empty stdout", ramRunErr, ramOut.String(), ramErr.String())
+	}
+
+	// FM-20: fib_flint rejects composite CHALLENGE in exit 2 without creating export file.
+	badExport := filepath.Join(expDir, "should_not_exist.fibc")
+	badChalCmd := exec.CommandContext(t.Context(), flintBin, "--n", "10", "--export-bin", badExport)
+	badChalCmd.Stdin = strings.NewReader(
+		`{"type":"CHALLENGE","protocol_version":1,"primes":["5764607523034234889","6123456789012345773","6891234567890123467","7234567890123456823","7789012345678901279","8123456789012345743","8567890123456789067","9123456789012345697"]}` + "\n",
+	)
+	badChalErr := badChalCmd.Run()
+	var badChalExit *exec.ExitError
+	if !errors.As(badChalErr, &badChalExit) || badChalExit.ExitCode() != 2 {
+		t.Errorf("composite CHALLENGE got err=%v, want exit 2", badChalErr)
+	}
+	if _, stErr := os.Stat(badExport); !errors.Is(stErr, os.ErrNotExist) {
+		t.Errorf("composite CHALLENGE created export file %s", badExport)
+	}
+}

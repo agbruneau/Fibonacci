@@ -139,11 +139,48 @@ func (a FibGoAdapter) ComputeFullBigInt(ctx context.Context, bin string, n uint6
 	if dec == "" || !isAllDigits(dec) {
 		return nil, fmt.Errorf("%w: malformed fibcalc decimal output", ErrFibGoFailed)
 	}
-	val, ok := new(big.Int).SetString(dec, 10)
+	val, ok := parseDecimalBigInt(dec)
 	if !ok {
 		return nil, fmt.Errorf("%w: failed to parse decimal output", ErrFibGoFailed)
 	}
 	return val, nil
+}
+
+const decimalBaseCaseDigits = 4096
+
+func parseDecimalBigInt(dec string) (*big.Int, bool) {
+	if dec == "" {
+		return nil, false
+	}
+	if len(dec) <= decimalBaseCaseDigits {
+		return new(big.Int).SetString(dec, 10)
+	}
+	pow10Cache := make(map[int]*big.Int, 32)
+	ten := big.NewInt(10)
+	getPow10 := func(exp int) *big.Int {
+		if p, ok := pow10Cache[exp]; ok {
+			return p
+		}
+		p := new(big.Int).Exp(ten, big.NewInt(int64(exp)), nil)
+		pow10Cache[exp] = p
+		return p
+	}
+	var rec func(s string) (*big.Int, bool)
+	rec = func(s string) (*big.Int, bool) {
+		if len(s) <= decimalBaseCaseDigits {
+			return new(big.Int).SetString(s, 10)
+		}
+		mid := len(s) / 2
+		hi, okHi := rec(s[:mid])
+		lo, okLo := rec(s[mid:])
+		if !okHi || !okLo {
+			return nil, false
+		}
+		hi.Mul(hi, getPow10(len(s)-mid))
+		hi.Add(hi, lo)
+		return hi, true
+	}
+	return rec(dec)
 }
 
 func isAllDigits(s string) bool {

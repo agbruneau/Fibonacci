@@ -59,7 +59,15 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
     Run `./build/fibaccel colab doctor --check-mcp --json` (and `.\build\fibaccel.exe colab doctor --check-mcp --json` on Windows); confirm 7th check `id=colab-mcp`, zero third-party keys/secrets in `stdout` or `stderr`, and explicit Windows guidance on non-WSL Linux.
 16. **FM-16 Colab read-only `status` and `usage` (`0 CU`)**:
     When ADC is configured, run `./build/fibaccel colab status --json` and `./build/fibaccel colab usage --json` (confirm `0 CU` read-only JSON); when ADC is missing, confirm exit `4` with empty `stdout` and `fibaccel: ...` on `stderr`.
+17. **FM-17 Local `cpu-flint` compute & protocol (`0 CU`)**:
+    Run `./build/fibaccel run --target local --engine cpu-flint --fibgo-bin "$FIBGO_BIN" --json -q <N>` across `{0, 1, 2, 10, 93, 94, 1000, 1000000}`; confirm exit `0`, `verified=true`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `cu_delta=0`, `accelerator="local"`, `max_roe=null`.
+18. **FM-18 Local post-`PROOF` exports & parity (`0 CU`)**:
+    Run `./build/fibaccel run --target local --engine cpu-flint --fibgo-bin "$FIBGO_BIN" --export-bin <tmp>/f.fibc.zst --zstd --export-dec <tmp>/f.dec -q 1000`, verify with `verify --parity`, and `diff` against `"$FIBGO_BIN" -n 1000 -algo fast -q -machine`.
+19. **FM-19 `--decompress-zstd` and pre-allocation RAM guard (`0 CU`)**:
+    Verify `build/fib_flint --decompress-zstd` roundtrips valid `.fibc.zst` (`exit 0`) and rejects truncated/empty frames (`exit 3`), and `FIBACCEL_TEST_MEM_AVAIL_BYTES=100000000000 ./build/fibaccel run --target local --engine cpu-flint --no-fibgo 200000000000` exits `4` with empty `stdout`.
+20. **FM-20 Post-`PROOF` atomicity & challenge validation (`0 CU`)**:
+    Confirm `build/fib_flint --n 10 --export-bin <tmp>/x.fibc` exits `2` on composite/forbidden `CHALLENGE` without creating `<tmp>/x.fibc`, and `make check-wsl` exercises all 26 `fibonacci_golden.json` cases + `ldd`/`nm` static PIC checks.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-16`), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-20`), literal exit codes, coverage percentage, and isolation check output.

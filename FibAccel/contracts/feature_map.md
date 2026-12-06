@@ -23,7 +23,15 @@ Ce document inventorie les parcours observables de bout en bout à exécuter sur
 | **FM-15** | `./build/fibaccel colab doctor --check-mcp` et `.\build\fibaccel.exe colab doctor --check-mcp --json` | `mcp_config.json` Windows (`0 CU`) | `0` sous Windows configuré ; `4` hors Windows | Ajoute le 7e contrôle `colab-mcp` ; zéro exposition de clé ou secret tiers (`API_KEY`) dans `stdout`/`stderr` ; hors Windows sans interop, signale d'exécuter `build/fibaccel.exe colab doctor --check-mcp` côté Windows. |
 | **FM-16** | `./build/fibaccel colab status --json` et `./build/fibaccel colab usage --json` | Justificatifs ADC 4 scopes (`0 CU`) | `0` *(ou `4` si ADC absent)* | `0 CU` : retourne `schema_version=1`, `sessions` (`orphan` sur `[?]`), `cu_balance`/`cu_rate_per_hour`/`active_assignments`, ou code `4` avec `stdout` vide si ADC manque. |
 
-## Parcours planifiés (`T04`–`T12`)
+## Parcours actifs (`T04` — Moteur local AVX2 `cpu-flint`, protocole & exports, `0 CU`)
 
-- **Calcul local `cpu-flint` & exports (`T04`, `0 CU`)** : `run --target local --engine cpu-flint` (`n = 0..10^6`), `--json`, `-q`, `--export-bin --zstd` + `verify`, `--export-dec`.
+| ID | Commande sur binaire compilé | Préconditions | Code attendu | Observables obligatoires (`stdout` / `stderr`) |
+|---|---|---|---|---|
+| **FM-17** | `./build/fibaccel run --target local --engine cpu-flint --fibgo-bin "$FIBGO_BIN" --json -q <N>` pour `N ∈ {0, 1, 2, 10, 93, 94, 1000, 10^6}` | `build/fib_flint` compilé + `fibcalc` local | `0` | `schema_version=1`, `verified=true`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `challenge_primes_count=8`, `cu_delta=0`, `accelerator="local"`, `max_roe=null`, `stderr` vide. |
+| **FM-18** | `./build/fibaccel run --target local --engine cpu-flint --fibgo-bin "$FIBGO_BIN" --export-bin <tmp>/f.fibc.zst --zstd --export-dec <tmp>/f.dec -q 1000` puis `verify --parity` + `diff` `fibcalc` | `build/fib_flint` + `fibcalc` | `0` | `.fibc.zst` validé par `verify --parity` (`parity_ok=true`), `--export-dec` identique à l'octet près à `fibcalc -n 1000 -algo fast -q -machine`. |
+| **FM-19** | `build/fib_flint --decompress-zstd` (valide vs tronqué) et `FIBACCEL_TEST_MEM_AVAIL_BYTES=100000000000 ./build/fibaccel run --target local --engine cpu-flint --no-fibgo 200000000000` | `build/fib_flint` statique PIC | `0`, `3`, `4` | `--decompress-zstd` décompresse un flux `.fibc.zst` (`0`) et rejette un flux tronqué/vide (`3`) ; garde RAM rejette `2×10^11` sous `100 Go` en code `4` avec `stdout` vide. |
+| **FM-20** | Atomicité post-`PROOF` et rejet de challenge corrompu (`build/fib_flint --n 10` avec défi composite/interdit sur `stdin` ; `run` en échec `PROOF`) | `build/fib_flint` | `2` puis `3` | `fib_flint` rejette un `CHALLENGE` composite/interdit en code `2` sans créer d'export ; `fibaccel run` purge `<tmp>` et ne crée aucun fichier final sur échec `PROOF` (`3`, `stdout` vide). |
+
+## Parcours planifiés (`T05`–`T12`)
+
 - **Banc local & Colab (`T05`, `T07`, `T10`, `T11`)** : `bench` local (`0 CU`) puis campagnes série `CPU High-RAM`, `cuda-cufft`, `cuda-ntt`, record `10^11+` et export streamé sans PTY avec `0` session orpheline.
