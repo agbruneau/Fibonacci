@@ -1,6 +1,7 @@
 package colab
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,15 +9,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // DefaultRemoteDir is the temporary remote directory on Colab VMs holding deployed workers.
 const DefaultRemoteDir = "/tmp/fibaccel"
+
+// DefaultRemoteSourceDir is the staging directory on Colab VMs for --remote-build source archives.
+const DefaultRemoteSourceDir = "/tmp/fibaccel/src"
 
 // RemoteWorkerPath returns the canonical remote executable path inside DefaultRemoteDir.
 func RemoteWorkerPath(binaryName string) string {
@@ -31,6 +37,13 @@ func RemoteWorkerPath(binaryName string) string {
 type DeployOptions struct {
 	Session    string
 	LocalPath  string
+	RemotePath string
+}
+
+// RemoteBuildOptions configures streaming CUDA sources and remote nvcc compilation on Colab.
+type RemoteBuildOptions struct {
+	Session    string
+	SourceDir  string
 	RemotePath string
 }
 
@@ -105,6 +118,53 @@ func DeployBinary(ctx context.Context, client *Client, opts DeployOptions) (Depl
 	}, nil
 }
 
+// DeployRemoteBuild streams a tar archive of engines/cuda/ into /tmp/fibaccel/src over SSH
+// and executes `make -C /tmp/fibaccel/src/engines/cuda remote-build` to produce /tmp/fibaccel/fib_cuda.
+func DeployRemoteBuild(ctx context.Context, client *Client, opts RemoteBuildOptions) (DeployResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return DeployResult{}, ClassifyCommandError("ssh", RunResult{}, err)
+	}
+	if client == nil {
+		return DeployResult{}, fmt.Errorf("%w: colab client is nil", ErrInvalidCommand)
+	}
+	remotePath, err := validateRemoteBuildInputs(opts)
+	if err != nil {
+		return DeployResult{}, err
+	}
+
+	tarPayload, tarSHA, err := archiveCUDASources(opts.SourceDir)
+	if err != nil {
+		return DeployResult{}, err
+	}
+
+	remoteDir := path.Dir(remotePath)
+	builtBin := path.Join(DefaultRemoteSourceDir, "build", "fib_cuda")
+	buildCmd := fmt.Sprintf(
+		"mkdir -p %s %s && rm -rf %s %s && tar -xf - -C %s && export PATH=\"/usr/local/cuda-13.0/bin:/usr/local/cuda/bin:$PATH\" && make -C %s remote-build && chmod +x %s && mv -f %s %s",
+		posixShellArg(remoteDir),
+		posixShellArg(DefaultRemoteSourceDir),
+		posixShellArg(path.Join(DefaultRemoteSourceDir, "engines")),
+		posixShellArg(path.Join(DefaultRemoteSourceDir, "build")),
+		posixShellArg(DefaultRemoteSourceDir),
+		posixShellArg(path.Join(DefaultRemoteSourceDir, "engines", "cuda")),
+		posixShellArg(builtBin),
+		posixShellArg(builtBin),
+		posixShellArg(remotePath),
+	)
+
+	if err := streamReaderOverSSH(ctx, client, opts.Session, buildCmd, bytes.NewReader(tarPayload)); err != nil {
+		return DeployResult{}, err
+	}
+	return DeployResult{
+		RemotePath: remotePath,
+		SHA256:     tarSHA,
+		Uploaded:   true,
+	}, nil
+}
+
 func validateDeployInputs(opts DeployOptions) (remotePath, localSHA string, err error) {
 	if strings.TrimSpace(opts.Session) == "" {
 		return "", "", fmt.Errorf("%w: session name is required for deploy", ErrInvalidCommand)
@@ -112,18 +172,127 @@ func validateDeployInputs(opts DeployOptions) (remotePath, localSHA string, err 
 	if strings.TrimSpace(opts.LocalPath) == "" {
 		return "", "", fmt.Errorf("%w: local binary path is required for deploy", ErrInvalidCommand)
 	}
-	remotePath = strings.TrimSpace(opts.RemotePath)
-	if remotePath == "" {
-		remotePath = RemoteWorkerPath(filepath.Base(opts.LocalPath))
-	}
-	if !strings.HasPrefix(remotePath, "/") || remotePath == "/" || strings.HasSuffix(remotePath, "/") {
-		return "", "", fmt.Errorf("%w: invalid remote binary path %q", ErrInvalidCommand, remotePath)
+	remotePath, err = normalizeRemoteBinaryPath(opts.RemotePath, filepath.Base(opts.LocalPath))
+	if err != nil {
+		return "", "", err
 	}
 	localSHA, err = computeLocalFileSHA256(opts.LocalPath)
 	if err != nil {
 		return "", "", err
 	}
 	return remotePath, localSHA, nil
+}
+
+func validateRemoteBuildInputs(opts RemoteBuildOptions) (string, error) {
+	if strings.TrimSpace(opts.Session) == "" {
+		return "", fmt.Errorf("%w: session name is required for remote build", ErrInvalidCommand)
+	}
+	srcDir := strings.TrimSpace(opts.SourceDir)
+	if srcDir == "" {
+		return "", fmt.Errorf("%w: CUDA source directory is required for remote build", ErrInvalidCommand)
+	}
+	info, err := os.Stat(srcDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: stat CUDA source dir %q: %w", ErrInfra, srcDir, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: CUDA source path %q is not a directory", ErrInvalidCommand, srcDir)
+	}
+	makefileInfo, mErr := os.Stat(filepath.Join(srcDir, "Makefile"))
+	if mErr != nil || makefileInfo.IsDir() {
+		return "", fmt.Errorf("%w: missing Makefile in CUDA source dir %q", ErrInfra, srcDir)
+	}
+	return normalizeRemoteBinaryPath(opts.RemotePath, "fib_cuda")
+}
+
+func normalizeRemoteBinaryPath(explicit, defaultName string) (string, error) {
+	remotePath := strings.TrimSpace(explicit)
+	if remotePath == "" {
+		remotePath = RemoteWorkerPath(defaultName)
+	}
+	if !strings.HasPrefix(remotePath, "/") || remotePath == "/" || strings.HasSuffix(remotePath, "/") {
+		return "", fmt.Errorf("%w: invalid remote binary path %q", ErrInvalidCommand, remotePath)
+	}
+	return remotePath, nil
+}
+
+func archiveCUDASources(sourceDir string) (tarBytes []byte, tarSHA string, err error) {
+	root, err := os.OpenRoot(sourceDir)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: open CUDA source root %q: %w", ErrInfra, sourceDir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	fsys := root.FS()
+	epoch := time.Unix(0, 0).UTC()
+
+	walkErr := fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if d.IsDir() && (d.Name() == ".git" || d.Name() == "build") {
+			return fs.SkipDir
+		}
+		archivePath := "engines/cuda"
+		if rel != "." {
+			archivePath = path.Join("engines/cuda", rel)
+		}
+		if d.IsDir() {
+			return tw.WriteHeader(&tar.Header{
+				Typeflag: tar.TypeDir,
+				Name:     archivePath + "/",
+				Mode:     0o755,
+				ModTime:  epoch,
+			})
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		return writeRegularFileToTar(tw, fsys, rel, archivePath, epoch)
+	})
+	if walkErr != nil {
+		_ = tw.Close()
+		return nil, "", fmt.Errorf("%w: archive CUDA sources %q: %w", ErrInfra, sourceDir, walkErr)
+	}
+	if cErr := tw.Close(); cErr != nil {
+		return nil, "", fmt.Errorf("%w: finalize CUDA tar archive: %w", ErrInfra, cErr)
+	}
+
+	tarBytes = buf.Bytes()
+	sum := sha256.Sum256(tarBytes)
+	tarSHA = hex.EncodeToString(sum[:])
+	return tarBytes, tarSHA, nil
+}
+
+func writeRegularFileToTar(tw *tar.Writer, fsys fs.FS, rel, archivePath string, modTime time.Time) error {
+	f, err := fsys.Open(rel)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	mode := int64(0o644)
+	if info.Mode().Perm()&0o111 != 0 {
+		mode = 0o755
+	}
+	hdr := &tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     archivePath,
+		Size:     info.Size(),
+		Mode:     mode,
+		ModTime:  modTime,
+	}
+	if hErr := tw.WriteHeader(hdr); hErr != nil {
+		return hErr
+	}
+	_, err = io.Copy(tw, f)
+	return err
 }
 
 func computeLocalFileSHA256(localPath string) (string, error) {
@@ -204,8 +373,11 @@ func streamBinaryAtomic(ctx context.Context, client *Client, session, localPath,
 		posixShellArg(tmpPath),
 		posixShellArg(remotePath),
 	)
+	return streamReaderOverSSH(ctx, client, session, uploadCmd, f)
+}
 
-	stream, err := client.SSHStream(ctx, session, false, uploadCmd)
+func streamReaderOverSSH(ctx context.Context, client *Client, session, remoteCmd string, src io.Reader) error {
+	stream, err := client.SSHStream(ctx, session, false, remoteCmd)
 	if err != nil {
 		if errors.Is(err, ErrInvalidCommand) {
 			return err
@@ -228,7 +400,7 @@ func streamBinaryAtomic(ctx context.Context, client *Client, session, localPath,
 		_, _ = io.Copy(&errBuf, stream.Stderr)
 	}()
 
-	_, copyErr := io.Copy(stream.Stdin, f)
+	_, copyErr := io.Copy(stream.Stdin, src)
 	closeErr := stream.Stdin.Close()
 	wg.Wait()
 

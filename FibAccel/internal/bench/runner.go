@@ -51,6 +51,8 @@ type Config struct {
 	Session        string
 	Keep           bool
 	Threads        int
+	AllowSlowFP64  bool
+	RemoteBuild    bool
 	Timeout        time.Duration
 	Warmup         int
 	Runs           int
@@ -61,6 +63,7 @@ type Config struct {
 	NoFibGo        bool
 	ColabConfig    string
 	LocalWorkerBin string
+	CUDASourceDir  string
 	ErrOut         io.Writer
 	Ns             []uint64
 }
@@ -89,13 +92,14 @@ type Result struct {
 
 // Deps injects external execution hooks for deterministic unit testing.
 type Deps struct {
-	Client           *colab.Client
-	Preflight        func(ctx context.Context) error
-	DeployBinary     func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
-	StartLocalWorker func(ctx context.Context, bin string, args []string) (WorkerProcess, error)
-	PrimeSource      io.Reader
-	CrossCheckFn     func(ctx context.Context, n uint64) (string, error)
-	Now              func() time.Time
+	Client            *colab.Client
+	Preflight         func(ctx context.Context) error
+	DeployBinary      func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
+	DeployRemoteBuild func(ctx context.Context, client *colab.Client, opts colab.RemoteBuildOptions) (colab.DeployResult, error)
+	StartLocalWorker  func(ctx context.Context, bin string, args []string) (WorkerProcess, error)
+	PrimeSource       io.Reader
+	CrossCheckFn      func(ctx context.Context, n uint64) (string, error)
+	Now               func() time.Time
 }
 
 type runStarter func(ctx context.Context, n uint64) (WorkerProcess, error)
@@ -135,11 +139,8 @@ func Run(ctx context.Context, cfg Config, deps Deps) (Result, error) {
 }
 
 func validateConfig(cfg Config) error {
-	if cfg.Target != "local" && cfg.Target != "colab" {
-		return fmt.Errorf("%w: invalid target %q", ErrUsage, cfg.Target)
-	}
-	if cfg.Engine != "cpu-flint" {
-		return fmt.Errorf("%w: unsupported bench engine %q", ErrInfra, cfg.Engine)
+	if err := validateTargetAndEngine(cfg); err != nil {
+		return err
 	}
 	if len(cfg.Ns) == 0 {
 		return fmt.Errorf("%w: at least one N is required", ErrUsage)
@@ -153,6 +154,26 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
+func validateTargetAndEngine(cfg Config) error {
+	if cfg.Target != "local" && cfg.Target != "colab" {
+		return fmt.Errorf("%w: invalid target %q", ErrUsage, cfg.Target)
+	}
+	if cfg.Engine != "cpu-flint" && cfg.Engine != "cuda-cufft" {
+		return fmt.Errorf("%w: unsupported bench engine %q", ErrInfra, cfg.Engine)
+	}
+	if cfg.Target == "colab" && cfg.Engine == "cuda-cufft" && !cfg.AllowSlowFP64 && isSlowFP64Acc(cfg.Accelerator) {
+		return fmt.Errorf("%w: cuda-cufft on %s requires --allow-slow-fp64", ErrUsage, cfg.Accelerator)
+	}
+	if cfg.RemoteBuild && (cfg.Target != "colab" || cfg.Engine == "cpu-flint") {
+		return fmt.Errorf("%w: --remote-build requires --target colab and a CUDA engine", ErrUsage)
+	}
+	return nil
+}
+
+func isSlowFP64Acc(acc string) bool {
+	return acc == "T4" || acc == "L4" || acc == "G4"
+}
+
 func runLocalCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error) {
 	if deps.StartLocalWorker == nil {
 		return Result{}, fmt.Errorf("%w: local worker starter is not configured", ErrInfra)
@@ -162,7 +183,7 @@ func runLocalCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error
 	}
 
 	starter := func(runCtx context.Context, n uint64) (WorkerProcess, error) {
-		args := buildFlintArgs(n, cfg.Threads)
+		args := buildWorkerArgs(cfg, n)
 		return deps.StartLocalWorker(runCtx, cfg.LocalWorkerBin, args)
 	}
 
@@ -185,9 +206,39 @@ func runLocalCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error
 	}, nil
 }
 
-func runColabCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error) {
+func validateColabArtifacts(cfg Config) error {
+	if cfg.RemoteBuild {
+		if cfg.CUDASourceDir == "" {
+			return fmt.Errorf("%w: CUDA source directory is required for Colab remote build", ErrInfra)
+		}
+		return nil
+	}
 	if cfg.LocalWorkerBin == "" {
-		return Result{}, fmt.Errorf("%w: local worker binary path is required for Colab deploy", ErrInfra)
+		return fmt.Errorf("%w: local worker binary path is required for Colab deploy", ErrInfra)
+	}
+	return nil
+}
+
+func newColabWorkerStarter(cfg Config, client *colab.Client, session, remotePath string) runStarter {
+	return func(runCtx context.Context, n uint64) (WorkerProcess, error) {
+		sshCtx, sshCancel := context.WithCancel(runCtx)
+		cmdArgs := append([]string{remotePath}, buildWorkerArgs(cfg, n)...)
+		stream, sErr := client.SSHStream(sshCtx, session, false, cmdArgs...)
+		if sErr != nil {
+			sshCancel()
+			return nil, sErr
+		}
+		if stream == nil || stream.Stdout == nil || stream.Stdin == nil {
+			sshCancel()
+			return nil, fmt.Errorf("%w: incomplete SSH stream handle", ErrInfra)
+		}
+		return newColabStreamWorker(stream, sshCancel), nil
+	}
+}
+
+func runColabCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error) {
+	if err := validateColabArtifacts(cfg); err != nil {
+		return Result{}, err
 	}
 	client := deps.Client
 	if client == nil {
@@ -211,21 +262,7 @@ func runColabCampaign(ctx context.Context, cfg Config, deps Deps) (Result, error
 	}
 	defer func() { _ = guard.Close() }()
 
-	starter := func(runCtx context.Context, n uint64) (WorkerProcess, error) {
-		sshCtx, sshCancel := context.WithCancel(runCtx)
-		cmdArgs := append([]string{remotePath}, buildFlintArgs(n, cfg.Threads)...)
-		stream, sErr := client.SSHStream(sshCtx, guard.SessionName(), false, cmdArgs...)
-		if sErr != nil {
-			sshCancel()
-			return nil, sErr
-		}
-		if stream == nil || stream.Stdout == nil || stream.Stdin == nil {
-			sshCancel()
-			return nil, fmt.Errorf("%w: incomplete SSH stream handle", ErrInfra)
-		}
-		return newColabStreamWorker(stream, sshCancel), nil
-	}
-
+	starter := newColabWorkerStarter(cfg, client, guard.SessionName(), remotePath)
 	entries, err := executeSerialCampaign(ctx, cfg, deps, starter)
 	if err != nil {
 		return Result{}, err
@@ -311,17 +348,32 @@ func provisionAndDeploySession(
 		return nil, "", classifyColabError(ctx, provErr)
 	}
 
-	deployFn := deps.DeployBinary
-	if deployFn == nil {
-		deployFn = colab.EnsureBinaryDeployed
+	var deployRes colab.DeployResult
+	var dErr error
+	if cfg.RemoteBuild {
+		remoteBuildFn := deps.DeployRemoteBuild
+		if remoteBuildFn == nil {
+			remoteBuildFn = colab.DeployRemoteBuild
+		}
+		emitProgress(cfg, fmt.Sprintf("streaming CUDA sources and building remotely on session %s", guard.SessionName()))
+		deployRes, dErr = remoteBuildFn(provCtx, client, colab.RemoteBuildOptions{
+			Session:    guard.SessionName(),
+			SourceDir:  cfg.CUDASourceDir,
+			RemotePath: colab.RemoteWorkerPath("fib_cuda"),
+		})
+	} else {
+		deployFn := deps.DeployBinary
+		if deployFn == nil {
+			deployFn = colab.EnsureBinaryDeployed
+		}
+		targetRemote := colab.RemoteWorkerPath(filepath.Base(cfg.LocalWorkerBin))
+		emitProgress(cfg, fmt.Sprintf("deploying %s to session %s", filepath.Base(cfg.LocalWorkerBin), guard.SessionName()))
+		deployRes, dErr = deployFn(provCtx, client, colab.DeployOptions{
+			Session:    guard.SessionName(),
+			LocalPath:  cfg.LocalWorkerBin,
+			RemotePath: targetRemote,
+		})
 	}
-	targetRemote := colab.RemoteWorkerPath(filepath.Base(cfg.LocalWorkerBin))
-	emitProgress(cfg, fmt.Sprintf("deploying %s to session %s", filepath.Base(cfg.LocalWorkerBin), guard.SessionName()))
-	deployRes, dErr := deployFn(provCtx, client, colab.DeployOptions{
-		Session:    guard.SessionName(),
-		LocalPath:  cfg.LocalWorkerBin,
-		RemotePath: targetRemote,
-	})
 	if dErr != nil {
 		_ = guard.Close()
 		return nil, "", classifyColabError(ctx, dErr)
@@ -469,10 +521,20 @@ func firstNonEmptyLine(s string) string {
 	return ""
 }
 
-func buildFlintArgs(n uint64, threads int) []string {
+func buildWorkerArgs(cfg Config, n uint64) []string {
+	if cfg.Engine == "cuda-cufft" {
+		args := []string{
+			"--mode", "cufft",
+			"--n", strconv.FormatUint(n, 10),
+		}
+		if cfg.AllowSlowFP64 {
+			args = append(args, "--allow-slow-fp64")
+		}
+		return args
+	}
 	args := []string{"--n", strconv.FormatUint(n, 10)}
-	if threads > 0 {
-		args = append(args, "--threads", strconv.Itoa(threads))
+	if cfg.Threads > 0 {
+		args = append(args, "--threads", strconv.Itoa(cfg.Threads))
 	}
 	return args
 }

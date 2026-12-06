@@ -73,14 +73,16 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
     Run `./build/fibaccel run --target local --engine cuda-cufft --no-fibgo 10` on a no-GPU host and `./build/fib_cuda --mode ntt --n 10`; confirm exit `4`, empty `stdout`, and diagnostic on `stderr`.
 23. **FM-24 CUDA 13.0 fatbinary build & `test-host` (`0 CU`)**:
     Run `make build-cuda && make -C engines/cuda test-host`; confirm exit `0`, static cudart linkage (`ldd build/fib_cuda` has no `libcudart.so`), and all host tests (`SignedCarryOp` 19 683 triplets, `F(1674)` `b=14`, `maxROE`/`NaN`/`2^52`, `V_alloc,cufft`/`W_carry`, Miller-Rabin 7 bases) pass.
+24. **FM-25 `--remote-build` & J1 FP64 preflight checks (`0 CU`)**:
+    Run `./build/fibaccel run --target colab --accelerator <T4|L4|G4> [--engine cuda-cufft] --remote-build 10` (confirm exit `2`, empty `stdout`, 0 `colab new` calls); run `./build/fibaccel run --target colab --accelerator L4 --high-mem --allow-slow-fp64 --remote-build 10` (confirm `[fibaccel] warning:` on `stderr`, suppressed with `-q`, exit `4`); and run `CLOUDSDK_CONFIG=<empty-tmp> ./build/fibaccel run --target colab --accelerator A100 --remote-build --no-fibgo 10` (and `bench`) confirming exit `4` at `0 CU` without requiring prebuilt `build/fib_cuda`.
 
 ## Step 2b: Opt-In Colab Smoke Gate (`~0.002-0.005 CU`, explicit approval only)
 
 Do **NOT** run this step during default `0 CU` verification. When explicitly authorized for Colab smoke validation:
 
-24. **FM-22 Colab CPU smoke (`make check-colab-smoke`)**:
+25. **FM-22 Colab CPU smoke (`make check-colab-smoke`)**:
     Run `make check-colab-smoke` and confirm `colab doctor --json` passes, `F(1000000)` returns `verified=true`, `bitlen=694241`, `num_limbs=10848`, `top18_digits="195328212870775773"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `max_roe=null`, `sessions_after == sessions_before` (`0` `[?]` orphan), and `cu_delta >= 0`.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-21`, `FM-23`..`FM-24`, plus `FM-22` if opt-in authorized), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-21`, `FM-23`..`FM-25`, plus `FM-22` if opt-in authorized), literal exit codes, coverage percentage, and isolation check output.

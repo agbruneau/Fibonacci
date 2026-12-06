@@ -29,26 +29,30 @@ type workerProcess interface {
 }
 
 type runDeps struct {
-	resolveWorkerBin func(engine string) (string, error)
-	resolveFibGo     func(explicit string) (string, error)
-	startWorker      func(ctx context.Context, bin string, args []string) (workerProcess, error)
-	newColabClient   func(colabConfig string) *colab.Client
-	colabPreflight   func(ctx context.Context, client *colab.Client, colabConfig string) error
-	deployBinary     func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
-	crossCheckFn     func(ctx context.Context, n uint64) (string, error)
-	primeSource      io.Reader
+	resolveWorkerBin     func(engine string) (string, error)
+	resolveCUDASourceDir func() (string, error)
+	resolveFibGo         func(explicit string) (string, error)
+	startWorker          func(ctx context.Context, bin string, args []string) (workerProcess, error)
+	newColabClient       func(colabConfig string) *colab.Client
+	colabPreflight       func(ctx context.Context, client *colab.Client, colabConfig string) error
+	deployBinary         func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
+	deployRemoteBuild    func(ctx context.Context, client *colab.Client, opts colab.RemoteBuildOptions) (colab.DeployResult, error)
+	crossCheckFn         func(ctx context.Context, n uint64) (string, error)
+	primeSource          io.Reader
 }
 
 func defaultRunDeps() runDeps {
 	return runDeps{
-		resolveWorkerBin: resolveLocalWorkerBin,
-		resolveFibGo:     oracle.ResolveFibGoBin,
-		startWorker:      startOSWorker,
+		resolveWorkerBin:     resolveLocalWorkerBin,
+		resolveCUDASourceDir: resolveLocalCUDASourceDir,
+		resolveFibGo:         oracle.ResolveFibGoBin,
+		startWorker:          startOSWorker,
 		newColabClient: func(colabConfig string) *colab.Client {
 			return colab.NewClient(colab.NewDefaultRunner(), colabConfig)
 		},
-		colabPreflight: defaultColabRunPreflight,
-		deployBinary:   colab.EnsureBinaryDeployed,
+		colabPreflight:    defaultColabRunPreflight,
+		deployBinary:      colab.EnsureBinaryDeployed,
+		deployRemoteBuild: colab.DeployRemoteBuild,
 	}
 }
 
@@ -64,6 +68,14 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
+	if cfg.Target == TargetColab && cfg.EffectiveEngine == EngineCUDACuFFT && !cfg.AllowSlowFP64 && isSlowFP64Accelerator(cfg.Accelerator) {
+		RenderError(streams.Err, fmt.Sprintf("cuda-cufft on %s requires --allow-slow-fp64 (use cuda-ntt for native speed)", cfg.Accelerator))
+		return ExitUsage
+	}
+	if cfg.RemoteBuild && (cfg.Target != TargetColab || cfg.EffectiveEngine == EngineCPUFlint) {
+		RenderError(streams.Err, "--remote-build requires --target colab and a CUDA engine")
+		return ExitUsage
+	}
 	if cfg.EffectiveEngine == EngineCUDANTT {
 		RenderError(streams.Err, fmt.Sprintf("engine %s is not yet available (delivered in T09)", cfg.EffectiveEngine))
 		return ExitInfra
@@ -71,10 +83,6 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 	if cfg.Target == TargetColab {
 		if cfg.ExportBin != "" || cfg.ExportDec != "" {
 			RenderError(streams.Err, "colab streamed export not delivered until T11")
-			return ExitInfra
-		}
-		if cfg.RemoteBuild {
-			RenderError(streams.Err, "colab --remote-build not delivered until T07")
 			return ExitInfra
 		}
 		return runColabWorker(ctx, cfg, streams, deps)
@@ -271,11 +279,31 @@ func deployColabWorker(
 	deps runDeps,
 	client *colab.Client,
 	session string,
-	workerBin string,
+	workerArtifact string,
 	streams IO,
 ) (remotePath string, code int, err error) {
+	if cfg.RemoteBuild {
+		if !cfg.Quiet {
+			RenderProgress(streams.Err, fmt.Sprintf("streaming CUDA sources and building remotely on session %s", session))
+		}
+		remoteBuildFn := deps.deployRemoteBuild
+		if remoteBuildFn == nil {
+			remoteBuildFn = colab.DeployRemoteBuild
+		}
+		res, dErr := remoteBuildFn(ctx, client, colab.RemoteBuildOptions{
+			Session:    session,
+			SourceDir:  workerArtifact,
+			RemotePath: colab.RemoteWorkerPath("fib_cuda"),
+		})
+		if dErr != nil {
+			dCode, msg := mapColabError(ctx, dErr)
+			return "", dCode, errors.New(msg)
+		}
+		return res.RemotePath, ExitOK, nil
+	}
+
 	if !cfg.Quiet {
-		RenderProgress(streams.Err, fmt.Sprintf("deploying %s to session %s", filepath.Base(workerBin), session))
+		RenderProgress(streams.Err, fmt.Sprintf("deploying %s to session %s", filepath.Base(workerArtifact), session))
 	}
 	deployFn := deps.deployBinary
 	if deployFn == nil {
@@ -283,8 +311,8 @@ func deployColabWorker(
 	}
 	res, dErr := deployFn(ctx, client, colab.DeployOptions{
 		Session:    session,
-		LocalPath:  workerBin,
-		RemotePath: colab.RemoteWorkerPath(filepath.Base(workerBin)),
+		LocalPath:  workerArtifact,
+		RemotePath: colab.RemoteWorkerPath(filepath.Base(workerArtifact)),
 	})
 	if dErr != nil {
 		dCode, msg := mapColabError(ctx, dErr)
@@ -342,14 +370,27 @@ func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result,
 	}
 }
 
-func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerBin string, code int, err error) {
-	resolveWorker := deps.resolveWorkerBin
-	if resolveWorker == nil {
-		resolveWorker = resolveLocalWorkerBin
-	}
-	workerBin, wErr := resolveWorker(cfg.EffectiveEngine)
-	if wErr != nil {
-		return "", ExitInfra, wErr
+func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact string, code int, err error) {
+	if cfg.Target == TargetColab && cfg.RemoteBuild {
+		resolveSource := deps.resolveCUDASourceDir
+		if resolveSource == nil {
+			resolveSource = resolveLocalCUDASourceDir
+		}
+		srcDir, sErr := resolveSource()
+		if sErr != nil {
+			return "", ExitInfra, sErr
+		}
+		workerArtifact = srcDir
+	} else {
+		resolveWorker := deps.resolveWorkerBin
+		if resolveWorker == nil {
+			resolveWorker = resolveLocalWorkerBin
+		}
+		workerBin, wErr := resolveWorker(cfg.EffectiveEngine)
+		if wErr != nil {
+			return "", ExitInfra, wErr
+		}
+		workerArtifact = workerBin
 	}
 
 	if !cfg.NoFibGo && deps.crossCheckFn == nil {
@@ -368,7 +409,7 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerBin string, co
 	if dErr := validateExportDest(cfg.ExportDec); dErr != nil {
 		return "", ExitInfra, dErr
 	}
-	return workerBin, ExitOK, nil
+	return workerArtifact, ExitOK, nil
 }
 
 func validateExportDest(dest string) error {
@@ -450,7 +491,8 @@ func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 }
 
 func buildRemoteWorkerArgs(cfg RunConfig) []string {
-	if cfg.EffectiveEngine == EngineCUDACuFFT {
+	switch cfg.EffectiveEngine {
+	case EngineCUDACuFFT:
 		args := []string{
 			"--mode", "cufft",
 			"--n", strconv.FormatUint(cfg.N, 10),
@@ -459,12 +501,18 @@ func buildRemoteWorkerArgs(cfg RunConfig) []string {
 			args = append(args, "--allow-slow-fp64")
 		}
 		return args
+	case EngineCUDANTT:
+		return []string{
+			"--mode", "ntt",
+			"--n", strconv.FormatUint(cfg.N, 10),
+		}
+	default:
+		args := []string{"--n", strconv.FormatUint(cfg.N, 10)}
+		if cfg.Threads > 0 {
+			args = append(args, "--threads", strconv.Itoa(cfg.Threads))
+		}
+		return args
 	}
-	args := []string{"--n", strconv.FormatUint(cfg.N, 10)}
-	if cfg.Threads > 0 {
-		args = append(args, "--threads", strconv.Itoa(cfg.Threads))
-	}
-	return args
 }
 
 func buildFlintWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
@@ -610,6 +658,33 @@ func resolveLocalWorkerBin(engine string) (string, error) {
 		return cand, nil
 	}
 	return "", fmt.Errorf("worker binary %s not found; run %s", name, buildHint)
+}
+
+func resolveLocalCUDASourceDir() (string, error) {
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		if resolved, sErr := filepath.EvalSymlinks(exe); sErr == nil {
+			exe = resolved
+		}
+		dir := filepath.Dir(exe)
+		if filepath.Base(dir) == "build" {
+			candidates = append(candidates, filepath.Join(filepath.Dir(dir), "engines", "cuda"))
+		}
+	}
+	candidates = append(candidates, filepath.Join("engines", "cuda"))
+
+	for _, cand := range candidates {
+		info, err := os.Stat(cand)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		mkInfo, mErr := os.Stat(filepath.Join(cand, "Makefile"))
+		if mErr != nil || mkInfo.IsDir() {
+			continue
+		}
+		return cand, nil
+	}
+	return "", errors.New("CUDA source directory engines/cuda (with Makefile) not found")
 }
 
 type osWorkerProcess struct {

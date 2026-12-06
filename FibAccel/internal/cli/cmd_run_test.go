@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -415,10 +417,10 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		t.Errorf("broken stdout got code=%d, want 4", code)
 	}
 
-	// Unsupported T07/T09 branches -> ExitInfra (4).
+	// Unsupported T09 branches -> ExitInfra (4).
 	for _, tc := range []RunConfig{
-		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCUDACuFFT, RemoteBuild: true}},
 		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT}},
+		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT, RemoteBuild: true}},
 		{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}},
 	} {
 		if c := runWithDeps(t.Context(), tc, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitInfra {
@@ -988,5 +990,364 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(streamArgs, " "), "/tmp/fibaccel/fib_cuda --mode cufft --n 10") {
 		t.Fatalf("unexpected colab cuda-cufft stream command: %v", streamArgs)
+	}
+}
+
+func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	cudaSrcDir := filepath.Join(tmpDir, "engines", "cuda")
+	for _, sub := range []string{"include", "src"} {
+		if err := os.MkdirAll(filepath.Join(cudaSrcDir, sub), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cudaSrcDir, "Makefile"), []byte("remote-build:\n\t@true\n"), 0o644); err != nil {
+		t.Fatalf("write Makefile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cudaSrcDir, "src", "main.cu"), []byte("int main(){return 0;}\n"), 0o644); err != nil {
+		t.Fatalf("write main.cu: %v", err)
+	}
+
+	t.Run("remote_build_happy_path_without_local_binary", func(t *testing.T) {
+		t.Parallel()
+
+		var mu sync.Mutex
+		var usageCalls, newCalls, stopCalls int
+		var tarStream bytes.Buffer
+		var buildCmd string
+		var runArgs []string
+
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					usageCalls++
+					if usageCalls == 1 {
+						return colab.RunResult{Stdout: "Current balance: 80.00 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+					}
+					return colab.RunResult{Stdout: "Current balance: 79.92 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					newCalls++
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					stopCalls++
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				if len(spec.Args) < 4 || spec.Args[0] != "--auth=adc" {
+					t.Errorf("expected --auth=adc first, got %v", spec.Args)
+				}
+				remoteCmd := spec.Args[len(spec.Args)-1]
+				if strings.Contains(remoteCmd, "make -C /tmp/fibaccel/src/engines/cuda remote-build") {
+					mu.Lock()
+					buildCmd = remoteCmd
+					mu.Unlock()
+					inR, inW := io.Pipe()
+					outR, outW := io.Pipe()
+					errR, errW := io.Pipe()
+					var wg sync.WaitGroup
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						_, _ = io.Copy(&tarStream, inR)
+						_ = outW.Close()
+						_ = errW.Close()
+					}()
+					return &colab.Stream{
+						Stdin:  inW,
+						Stdout: outR,
+						Stderr: errR,
+						Wait: func() (int, error) {
+							wg.Wait()
+							return 0, nil
+						},
+					}, nil
+				}
+
+				mu.Lock()
+				runArgs = slices.Clone(spec.Args)
+				mu.Unlock()
+				p, err := startSimulatedCuFFTWorker(10, 0.05)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineAuto,
+				EffectiveEngine: EngineCUDACuFFT,
+				Accelerator:     AccelA100,
+				HighMem:         true,
+				RemoteBuild:     true,
+				ColabConfig:     "/tmp/rb.json",
+				NoFibGo:         true,
+				JSON:            true,
+				Quiet:           false,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) {
+				return "", errors.New("must not require prebuilt local fib_cuda during --remote-build")
+			},
+			resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
+			newColabClient:       func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:       func(context.Context, *colab.Client, string) error { return nil },
+		})
+		if code != ExitOK {
+			t.Fatalf("remote-build happy path code=%d err=%q", code, errBuf.String())
+		}
+		if newCalls != 1 || stopCalls != 1 {
+			t.Fatalf("expected new=1 stop=1, got new=%d stop=%d", newCalls, stopCalls)
+		}
+		if !strings.Contains(buildCmd, "tar -xf - -C /tmp/fibaccel/src") {
+			t.Fatalf("unexpected remote build cmd: %q", buildCmd)
+		}
+		if !strings.Contains(strings.Join(runArgs, " "), "/tmp/fibaccel/fib_cuda --mode cufft --n 10") {
+			t.Fatalf("unexpected remote worker run args: %v", runArgs)
+		}
+
+		tr := tar.NewReader(bytes.NewReader(tarStream.Bytes()))
+		var foundMakefile bool
+		for {
+			hdr, tErr := tr.Next()
+			if errors.Is(tErr, io.EOF) {
+				break
+			}
+			if tErr != nil {
+				t.Fatalf("parse streamed tar: %v", tErr)
+			}
+			if hdr.Name == "engines/cuda/Makefile" {
+				foundMakefile = true
+			}
+		}
+		if !foundMakefile {
+			t.Fatalf("streamed tar archive did not contain engines/cuda/Makefile")
+		}
+
+		var decoded RunResult
+		if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+			t.Fatalf("invalid remote-build JSON %q: %v", out.String(), err)
+		}
+		if !decoded.Verified || decoded.Engine != EngineCUDACuFFT || decoded.CUDelta <= 0 {
+			t.Fatalf("unexpected remote-build RunResult: %+v", decoded)
+		}
+	})
+
+	t.Run("nvcc_failure_closes_guard_and_exits_4", func(t *testing.T) {
+		t.Parallel()
+
+		var stopCalls atomic.Int32
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 80.00 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					stopCalls.Add(1)
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(_ context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+				inR, inW := io.Pipe()
+				outR, outW := io.Pipe()
+				errR, errW := io.Pipe()
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_, _ = io.Copy(io.Discard, inR)
+					_, _ = io.WriteString(errW, "nvcc fatal : unsupported architecture\n")
+					_ = outW.Close()
+					_ = errW.Close()
+				}()
+				return &colab.Stream{
+					Stdin:  inW,
+					Stdout: outR,
+					Stderr: errR,
+					Wait: func() (int, error) {
+						wg.Wait()
+						return 2, errors.New("exit status 2")
+					},
+				}, nil
+			},
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCUDACuFFT,
+				EffectiveEngine: EngineCUDACuFFT,
+				Accelerator:     AccelA100,
+				RemoteBuild:     true,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
+			newColabClient:       func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:       func(context.Context, *colab.Client, string) error { return nil },
+		})
+		if code != ExitInfra || out.Len() != 0 || stopCalls.Load() != 1 || !strings.Contains(errBuf.String(), "nvcc fatal") {
+			t.Fatalf("nvcc fail got code=%d out=%q stop=%d err=%q", code, out.String(), stopCalls.Load(), errBuf.String())
+		}
+	})
+
+	t.Run("missing_cuda_source_dir_blocks_new", func(t *testing.T) {
+		t.Parallel()
+		var newCalls atomic.Int32
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				if colabTestSubcmd(spec.Args) == "new" {
+					newCalls.Add(1)
+				}
+				return colab.RunResult{}, nil
+			},
+		}
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCUDACuFFT,
+				EffectiveEngine: EngineCUDACuFFT,
+				Accelerator:     AccelA100,
+				RemoteBuild:     true,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveCUDASourceDir: func() (string, error) { return "", errors.New("engines/cuda missing") },
+			newColabClient:       func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+		})
+		if code != ExitInfra || out.Len() != 0 || newCalls.Load() != 0 {
+			t.Fatalf("missing source dir got code=%d out=%q new=%d", code, out.String(), newCalls.Load())
+		}
+	})
+
+	t.Run("slow_fp64_preflight_non_regression_zero_colab_new", func(t *testing.T) {
+		t.Parallel()
+
+		for _, acc := range []string{AccelT4, AccelL4, AccelG4} {
+			for _, eng := range []string{EngineAuto, EngineCUDACuFFT} {
+				for _, rb := range []bool{false, true} {
+					args := []string{"run", "--target", "colab", "--accelerator", acc, "--engine", eng}
+					if rb {
+						args = append(args, "--remote-build")
+					}
+					args = append(args, "10")
+
+					var out, errBuf bytes.Buffer
+					cliCode := Run(t.Context(), args, IO{Out: &out, Err: &errBuf})
+					if cliCode != ExitUsage || out.Len() != 0 || !strings.HasPrefix(errBuf.String(), "fibaccel: ") {
+						t.Errorf("Run(%v) got code=%d out=%q err=%q, want code=2 empty stdout", args, cliCode, out.String(), errBuf.String())
+					}
+
+					// Also assert defense-in-depth inside runWithDeps directly: 0 preflight and 0 colab new calls.
+					var newCalls, preflightCalls atomic.Int32
+					runner := &colabBenchTestRunner{
+						runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+							if colabTestSubcmd(spec.Args) == "new" {
+								newCalls.Add(1)
+							}
+							return colab.RunResult{}, nil
+						},
+					}
+					out.Reset()
+					errBuf.Reset()
+					directCode := runWithDeps(t.Context(), RunConfig{
+						TargetConfig: TargetConfig{
+							Target:          TargetColab,
+							Engine:          eng,
+							EffectiveEngine: EngineCUDACuFFT,
+							Accelerator:     acc,
+							RemoteBuild:     rb,
+							NoFibGo:         true,
+							Quiet:           true,
+						},
+						N: 10,
+					}, IO{Out: &out, Err: &errBuf}, runDeps{
+						resolveWorkerBin:     func(string) (string, error) { return "/mock/fib_cuda", nil },
+						resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
+						newColabClient:       func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+						colabPreflight: func(context.Context, *colab.Client, string) error {
+							preflightCalls.Add(1)
+							return nil
+						},
+					})
+					if directCode != ExitUsage || out.Len() != 0 || newCalls.Load() != 0 || preflightCalls.Load() != 0 {
+						t.Errorf("direct slow-FP64 (%s,%s,rb=%t) got code=%d new=%d preflight=%d",
+							acc, eng, rb, directCode, newCalls.Load(), preflightCalls.Load())
+					}
+				}
+			}
+		}
+
+		// Defense-in-depth: --remote-build on local or cpu-flint in runWithDeps -> ExitUsage (2).
+		for _, tc := range []RunConfig{
+			{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDACuFFT, RemoteBuild: true}},
+			{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCPUFlint, RemoteBuild: true}},
+		} {
+			var out, errBuf bytes.Buffer
+			if c := runWithDeps(t.Context(), tc, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitUsage || out.Len() != 0 {
+				t.Errorf("invalid remote-build %+v got code=%d out=%q, want 2 empty stdout", tc, c, out.String())
+			}
+		}
+	})
+
+	nttArgs := buildRemoteWorkerArgs(RunConfig{
+		TargetConfig: TargetConfig{EffectiveEngine: EngineCUDANTT},
+		N:            42,
+	})
+	if !slices.Equal(nttArgs, []string{"--mode", "ntt", "--n", "42"}) {
+		t.Errorf("buildRemoteWorkerArgs(cuda-ntt) = %v", nttArgs)
+	}
+}
+
+func TestResolveLocalCUDASourceDir(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	if _, err := resolveLocalCUDASourceDir(); err == nil {
+		t.Fatal("expected error when engines/cuda is absent")
+	}
+
+	cudaDir := filepath.Join(tmpDir, "engines", "cuda")
+	if err := os.MkdirAll(cudaDir, 0o755); err != nil {
+		t.Fatalf("mkdir cudaDir: %v", err)
+	}
+	if _, err := resolveLocalCUDASourceDir(); err == nil {
+		t.Fatal("expected error when engines/cuda/Makefile is absent")
+	}
+	if err := os.WriteFile(filepath.Join(cudaDir, "Makefile"), []byte("remote-build:\n\t@true\n"), 0o644); err != nil {
+		t.Fatalf("write Makefile: %v", err)
+	}
+	got, err := resolveLocalCUDASourceDir()
+	if err != nil {
+		t.Fatalf("resolveLocalCUDASourceDir failed: %v", err)
+	}
+	if got != filepath.Join("engines", "cuda") {
+		t.Fatalf("resolveLocalCUDASourceDir = %q, want engines/cuda", got)
 	}
 }

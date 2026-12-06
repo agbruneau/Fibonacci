@@ -46,6 +46,12 @@ Ce document inventorie les parcours observables de bout en bout à exécuter sur
 | **FM-23** | `./build/fibaccel run --target local --engine cuda-cufft --no-fibgo 10` et `./build/fib_cuda --mode ntt --n 10` | `build/fib_cuda` compilé (`0 CU`) | `4` | Sur hôte sans GPU (ou `T4`/`L4`/`G4` sans `--allow-slow-fp64`), `fib_cuda --mode cufft` et `fibaccel run --target local --engine cuda-cufft` sortent proprement en code `4` avec `stdout` vide et diagnostic sur `stderr` ; `--mode ntt` sort en code `4` avant `T09`. |
 | **FM-24** | `make build-cuda && make -C engines/cuda test-host` | `nvcc` 13.0, `g++`, `libzstd-dev` (`0 CU`) | `0` | Fatbinary `sm_75..sm_120` + `compute_90` compilé sans avertissement (`--cudart static`) ; `test_cufft_host` valide table `b(N_fft)`, découpage signé (`F(1674)` `b=14`), 19 683 triplets `SignedCarryOp`, automate `maxROE`/`NaN`/`2^52`, `perfRatio`, `V_alloc,cufft`/`W_carry` et Miller-Rabin 7 bases. |
 
-## Parcours planifiés (`T07`–`T12`)
+## Parcours actifs (`J1` / `T07` — Pré-vol `--remote-build` & non-régression FP64, `0 CU`)
 
-- **Banc GPU, `cuda-ntt` & échelle (`T07`–`T12`)** : banc `A100`/`H100` + `--remote-build` (`T07`), `cuda-ntt` (`T08`–`T10`), record `10^11+` et export streamé Colab sans PTY (`T11`) avec `0` session orpheline.
+| ID | Commande sur binaire compilé | Préconditions | Code attendu | Observables obligatoires (`stdout` / `stderr`) |
+|---|---|---|---|---|
+| **FM-25** | `./build/fibaccel run --target colab --accelerator <T4\|L4\|G4> [--engine cuda-cufft] --remote-build 10`, `--target colab --accelerator A100 --remote-build --no-fibgo 10` (`run` et `bench`), et `--accelerator L4 --high-mem --allow-slow-fp64 --remote-build 10` (avec/sans `-q`) | `engines/cuda/Makefile` présent (`0 CU`, sans exiger `build/fib_cuda` précompilé) | `2`, `4`, `4` | `T4\|L4\|G4` sans `--allow-slow-fp64` (`--engine auto` ou `cuda-cufft`) échouent en code `2` avec `stdout` vide et **0 appel `colab new`** ; `A100 --remote-build` (`run` et `bench`) franchit le parseur sans exiger `build/fib_cuda` local et échoue proprement en pré-vol `colab doctor` (`4`, `0 CU`) ; `L4 --high-mem --allow-slow-fp64 --remote-build` émet `[fibaccel] warning:` (supprimé par `-q`) puis sort en code `4`. |
+
+## Parcours planifiés (`T07` banc Colab opt-in – `T12`)
+
+- **Banc GPU, `cuda-ntt` & échelle (`T07`–`T12`)** : campagne Colab `A100`/`H100` + `--remote-build` (`T07` opt-in), `cuda-ntt` (`T08`–`T10`), record `10^11+` et export streamé Colab sans PTY (`T11`) avec `0` session orpheline.

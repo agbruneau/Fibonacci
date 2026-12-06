@@ -955,3 +955,238 @@ func fibcSHA256Test(n, bitlen uint64, val *big.Int) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
+
+func simulateWorkerProtocolWithEngine(ctx context.Context, engine string, n uint64, computeMS float64, outW io.Writer, inR io.Reader) int {
+	_ = ctx
+	val := fibBigTest(n)
+	bitlen := uint64(val.BitLen())
+	var numLimbs uint64
+	if bitlen > 0 {
+		numLimbs = (bitlen-1)/64 + 1
+	}
+	sha := fibcSHA256Test(n, bitlen, val)
+	dec := val.String()
+	top18 := dec
+	if len(top18) > 18 {
+		top18 = top18[:18]
+	}
+	mod18 := fibMod10e18Test(n)
+	maxROEJSON := "null"
+	if engine == "cuda-cufft" {
+		maxROEJSON = "0.0625"
+	}
+
+	commit := fmt.Sprintf(
+		`{"type":"COMMIT","protocol_version":1,"engine":%q,"n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":%.2f,"max_roe":%s}`+"\n",
+		engine, n, bitlen, numLimbs, sha, top18, mod18, computeMS, maxROEJSON,
+	)
+	if _, err := io.WriteString(outW, commit); err != nil {
+		return 4
+	}
+
+	rawChal, err := io.ReadAll(inR)
+	if err != nil {
+		return 4
+	}
+	var chal struct {
+		Primes []string `json:"primes"`
+	}
+	if uErr := json.Unmarshal(rawChal, &chal); uErr != nil || len(chal.Primes) != 8 {
+		return 2
+	}
+
+	fnMods := make([]string, 8)
+	fnm1Mods := make([]string, 8)
+	for i, ps := range chal.Primes {
+		p, _ := strconv.ParseUint(ps, 10, 64)
+		pBig := new(big.Int).SetUint64(p)
+		fn := new(big.Int).Mod(val, pBig).Uint64()
+		fnm1 := uint64(1)
+		if n > 0 {
+			prev := fibBigTest(n - 1)
+			fnm1 = new(big.Int).Mod(prev, pBig).Uint64()
+		}
+		fnMods[i] = strconv.FormatUint(fn, 10)
+		fnm1Mods[i] = strconv.FormatUint(fnm1, 10)
+	}
+
+	proofPayload := map[string]any{
+		"type":             "PROOF",
+		"protocol_version": 1,
+		"fn_mod_p":         fnMods,
+		"fnm1_mod_p":       fnm1Mods,
+		"cassini_ok":       true,
+		"doubling_ok":      true,
+		"verify_ms":        0.1,
+	}
+	proofBytes, _ := json.Marshal(proofPayload)
+	proofBytes = append(proofBytes, '\n')
+	if _, err := outW.Write(proofBytes); err != nil {
+		return 4
+	}
+	return 0
+}
+
+func TestColabBenchCuFFTAndRemoteBuild(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	cudaSrcDir := filepath.Join(tmpDir, "engines", "cuda")
+	if err := os.MkdirAll(filepath.Join(cudaSrcDir, "src"), 0o755); err != nil {
+		t.Fatalf("mkdir cudaSrcDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cudaSrcDir, "Makefile"), []byte("remote-build:\n\t@true\n"), 0o644); err != nil {
+		t.Fatalf("write Makefile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cudaSrcDir, "src", "main.cu"), []byte("int main(){return 0;}\n"), 0o644); err != nil {
+		t.Fatalf("write main.cu: %v", err)
+	}
+
+	var mu sync.Mutex
+	var newCount, stopCount, usageCount, buildCount, runCount int
+	var workerSpecs [][]string
+
+	runner := &fakeColabRunner{
+		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch subcommandOf(spec.Args) {
+			case "usage":
+				usageCount++
+				if usageCount == 1 {
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+				}
+				return colab.RunResult{Stdout: "Current balance: 99.85 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+			case "new":
+				newCount++
+				return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+			case "stop":
+				stopCount++
+				return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+			default:
+				return colab.RunResult{}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+			cmdStr := spec.Args[len(spec.Args)-1]
+			if strings.Contains(cmdStr, "make -C /tmp/fibaccel/src/engines/cuda remote-build") {
+				mu.Lock()
+				buildCount++
+				mu.Unlock()
+				inR, inW := io.Pipe()
+				outR, outW := io.Pipe()
+				errR, errW := io.Pipe()
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					_, _ = io.Copy(io.Discard, inR)
+					_ = outW.Close()
+					_ = errW.Close()
+				}()
+				return &colab.Stream{
+					Stdin:  inW,
+					Stdout: outR,
+					Stderr: errR,
+					Wait: func() (int, error) {
+						wg.Wait()
+						return 0, nil
+					},
+				}, nil
+			}
+
+			mu.Lock()
+			runCount++
+			workerSpecs = append(workerSpecs, slices.Clone(spec.Args))
+			mu.Unlock()
+			n := parseNArg(t, spec.Args)
+			outR, outW := io.Pipe()
+			inR, inW := io.Pipe()
+			errR, errW := io.Pipe()
+			doneCh := make(chan struct{})
+			var code int
+			go func() {
+				defer close(doneCh)
+				defer func() { _ = outW.Close(); _ = errW.Close() }()
+				code = simulateWorkerProtocolWithEngine(ctx, "cuda-cufft", n, 0.5, outW, inR)
+			}()
+			return &colab.Stream{
+				Stdout: outR,
+				Stdin:  inW,
+				Stderr: errR,
+				Wait: func() (int, error) {
+					<-doneCh
+					return code, nil
+				},
+			}, nil
+		},
+	}
+
+	res, err := bench.Run(t.Context(), bench.Config{
+		Target:        "colab",
+		Engine:        "cuda-cufft",
+		Accelerator:   "L4",
+		AllowSlowFP64: true,
+		RemoteBuild:   true,
+		Warmup:        1,
+		Runs:          2,
+		Timeout:       5 * time.Second,
+		NoFibGo:       true,
+		Quiet:         true,
+		CUDASourceDir: cudaSrcDir,
+		Ns:            []uint64{10},
+	}, bench.Deps{
+		Client:    colab.NewClient(runner, ""),
+		Preflight: func(context.Context) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("bench.Run cuda-cufft remote-build failed: %v", err)
+	}
+	if newCount != 1 || stopCount != 1 || buildCount != 1 || runCount != 3 || res.CUDelta <= 0 {
+		t.Fatalf("unexpected counts new=%d stop=%d build=%d run=%d cu_delta=%v", newCount, stopCount, buildCount, runCount, res.CUDelta)
+	}
+	if len(workerSpecs) == 0 || !strings.Contains(strings.Join(workerSpecs[0], " "), "/tmp/fibaccel/fib_cuda --mode cufft --n 10 --allow-slow-fp64") {
+		t.Fatalf("unexpected cuda-cufft worker command: %v", workerSpecs)
+	}
+
+	// Slow FP64 without --allow-slow-fp64 -> ErrUsage, 0 new calls.
+	for _, acc := range []string{"T4", "L4", "G4"} {
+		if _, gErr := bench.Run(t.Context(), bench.Config{
+			Target:        "colab",
+			Engine:        "cuda-cufft",
+			Accelerator:   acc,
+			Warmup:        0,
+			Runs:          1,
+			CUDASourceDir: cudaSrcDir,
+			RemoteBuild:   true,
+			Ns:            []uint64{10},
+		}, bench.Deps{}); !errors.Is(gErr, bench.ErrUsage) {
+			t.Errorf("slow FP64 %s err = %v, want ErrUsage", acc, gErr)
+		}
+	}
+
+	// Invalid RemoteBuild targets -> ErrUsage.
+	if _, gErr := bench.Run(t.Context(), bench.Config{
+		Target:      "local",
+		Engine:      "cuda-cufft",
+		RemoteBuild: true,
+		Warmup:      0,
+		Runs:        1,
+		Ns:          []uint64{10},
+	}, bench.Deps{}); !errors.Is(gErr, bench.ErrUsage) {
+		t.Errorf("local RemoteBuild err = %v, want ErrUsage", gErr)
+	}
+
+	// Missing CUDASourceDir when RemoteBuild is true -> ErrInfra.
+	if _, gErr := bench.Run(t.Context(), bench.Config{
+		Target:      "colab",
+		Engine:      "cuda-cufft",
+		Accelerator: "A100",
+		RemoteBuild: true,
+		Warmup:      0,
+		Runs:        1,
+		Ns:          []uint64{10},
+	}, bench.Deps{}); !errors.Is(gErr, bench.ErrInfra) {
+		t.Errorf("missing CUDASourceDir err = %v, want ErrInfra", gErr)
+	}
+}

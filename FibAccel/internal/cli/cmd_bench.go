@@ -13,22 +13,25 @@ import (
 )
 
 type benchDeps struct {
-	resolveWorkerBin func(engine string) (string, error)
-	resolveFibGo     func(explicit string) (string, error)
-	runBench         func(ctx context.Context, cfg bench.Config, deps bench.Deps) (bench.Result, error)
-	newClient        func(colabConfig string) *colab.Client
-	preflight        func(ctx context.Context) error
-	deployBinary     func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
-	startLocalWorker func(ctx context.Context, bin string, args []string) (bench.WorkerProcess, error)
-	primeSource      io.Reader
-	crossCheckFn     func(ctx context.Context, n uint64) (string, error)
+	resolveWorkerBin     func(engine string) (string, error)
+	resolveCUDASourceDir func() (string, error)
+	resolveFibGo         func(explicit string) (string, error)
+	runBench             func(ctx context.Context, cfg bench.Config, deps bench.Deps) (bench.Result, error)
+	newClient            func(colabConfig string) *colab.Client
+	preflight            func(ctx context.Context) error
+	deployBinary         func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
+	deployRemoteBuild    func(ctx context.Context, client *colab.Client, opts colab.RemoteBuildOptions) (colab.DeployResult, error)
+	startLocalWorker     func(ctx context.Context, bin string, args []string) (bench.WorkerProcess, error)
+	primeSource          io.Reader
+	crossCheckFn         func(ctx context.Context, n uint64) (string, error)
 }
 
 func defaultBenchDeps() benchDeps {
 	return benchDeps{
-		resolveWorkerBin: resolveLocalWorkerBin,
-		resolveFibGo:     oracle.ResolveFibGoBin,
-		runBench:         bench.Run,
+		resolveWorkerBin:     resolveLocalWorkerBin,
+		resolveCUDASourceDir: resolveLocalCUDASourceDir,
+		resolveFibGo:         oracle.ResolveFibGoBin,
+		runBench:             bench.Run,
 		newClient: func(colabConfig string) *colab.Client {
 			return colab.NewClient(colab.NewDefaultRunner(), colabConfig)
 		},
@@ -48,24 +51,18 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
-	if cfg.EffectiveEngine != EngineCPUFlint {
-		RenderError(streams.Err, fmt.Sprintf("bench engine %s not yet wired for benchmark campaigns (T07/T09)", cfg.EffectiveEngine))
-		return ExitInfra
+	if code, msg := validateBenchPreconditions(cfg); code != ExitOK {
+		RenderError(streams.Err, msg)
+		return code
 	}
 
-	workerBin, fibgoBin, err := resolveBenchBinaries(cfg, deps)
+	workerBin, cudaSourceDir, fibgoBin, err := resolveBenchBinaries(cfg, deps)
 	if err != nil {
 		RenderError(streams.Err, err.Error())
 		return ExitInfra
 	}
 
-	acc := cfg.Accelerator
-	if cfg.Target == TargetLocal || acc == "" {
-		acc = TargetLocal
-		if cfg.Target == TargetColab {
-			acc = AccelCPU
-		}
-	}
+	acc := resolveBenchAccelerator(cfg)
 
 	bCfg := bench.Config{
 		Target:         cfg.Target,
@@ -75,6 +72,8 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		Session:        cfg.Session,
 		Keep:           cfg.Keep,
 		Threads:        cfg.Threads,
+		AllowSlowFP64:  cfg.AllowSlowFP64,
+		RemoteBuild:    cfg.RemoteBuild,
 		Timeout:        cfg.Timeout,
 		Warmup:         cfg.Warmup,
 		Runs:           cfg.Runs,
@@ -85,6 +84,7 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		NoFibGo:        cfg.NoFibGo,
 		ColabConfig:    cfg.ColabConfig,
 		LocalWorkerBin: workerBin,
+		CUDASourceDir:  cudaSourceDir,
 		ErrOut:         streams.Err,
 		Ns:             cfg.Ns,
 	}
@@ -109,14 +109,48 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 	return ExitOK
 }
 
-func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, fibgoBin string, err error) {
-	resolveWorker := deps.resolveWorkerBin
-	if resolveWorker == nil {
-		resolveWorker = resolveLocalWorkerBin
+func validateBenchPreconditions(cfg BenchConfig) (code int, msg string) {
+	if cfg.Target == TargetColab && cfg.EffectiveEngine == EngineCUDACuFFT && !cfg.AllowSlowFP64 && isSlowFP64Accelerator(cfg.Accelerator) {
+		return ExitUsage, fmt.Sprintf("cuda-cufft on %s requires --allow-slow-fp64 (use cuda-ntt for native speed)", cfg.Accelerator)
 	}
-	workerBin, err = resolveWorker(cfg.EffectiveEngine)
-	if err != nil {
-		return "", "", err
+	if cfg.RemoteBuild && (cfg.Target != TargetColab || cfg.EffectiveEngine == EngineCPUFlint) {
+		return ExitUsage, "--remote-build requires --target colab and a CUDA engine"
+	}
+	if cfg.EffectiveEngine != EngineCPUFlint && cfg.EffectiveEngine != EngineCUDACuFFT {
+		return ExitInfra, fmt.Sprintf("bench engine %s not yet wired for benchmark campaigns (T09)", cfg.EffectiveEngine)
+	}
+	return ExitOK, ""
+}
+
+func resolveBenchAccelerator(cfg BenchConfig) string {
+	if cfg.Target == TargetLocal {
+		return TargetLocal
+	}
+	if cfg.Accelerator == "" {
+		return AccelCPU
+	}
+	return cfg.Accelerator
+}
+
+func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourceDir, fibgoBin string, err error) {
+	if cfg.Target == TargetColab && cfg.RemoteBuild {
+		resolveSource := deps.resolveCUDASourceDir
+		if resolveSource == nil {
+			resolveSource = resolveLocalCUDASourceDir
+		}
+		cudaSourceDir, err = resolveSource()
+		if err != nil {
+			return "", "", "", err
+		}
+	} else {
+		resolveWorker := deps.resolveWorkerBin
+		if resolveWorker == nil {
+			resolveWorker = resolveLocalWorkerBin
+		}
+		workerBin, err = resolveWorker(cfg.EffectiveEngine)
+		if err != nil {
+			return "", "", "", err
+		}
 	}
 
 	fibgoBin = cfg.FibGoBin
@@ -127,19 +161,20 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, fibgoBin 
 		}
 		fibgoBin, err = resolveFG(cfg.FibGoBin)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
-	return workerBin, fibgoBin, nil
+	return workerBin, cudaSourceDir, fibgoBin, nil
 }
 
 func buildBenchDeps(cfg BenchConfig, deps benchDeps) bench.Deps {
 	bDeps := bench.Deps{
-		Preflight:        deps.preflight,
-		DeployBinary:     deps.deployBinary,
-		StartLocalWorker: deps.startLocalWorker,
-		PrimeSource:      deps.primeSource,
-		CrossCheckFn:     deps.crossCheckFn,
+		Preflight:         deps.preflight,
+		DeployBinary:      deps.deployBinary,
+		DeployRemoteBuild: deps.deployRemoteBuild,
+		StartLocalWorker:  deps.startLocalWorker,
+		PrimeSource:       deps.primeSource,
+		CrossCheckFn:      deps.crossCheckFn,
 	}
 	if bDeps.StartLocalWorker == nil {
 		bDeps.StartLocalWorker = startLocalBenchWorker
