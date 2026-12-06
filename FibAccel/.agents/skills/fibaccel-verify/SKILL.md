@@ -21,7 +21,7 @@ From `FibAccel/`:
   if ($LASTEXITCODE -ne 0) { throw "check.ps1 failed" }
   ```
 
-Verify that build, `go vet`, `-race` tests, `TestArchitectureLayering`, `TestRepoInvariants`, `golangci-lint`, coverage (`>= 90.0%`), and `govulncheck` all exit `0`.
+Verify that build, `go vet`, `-race` tests, `TestArchitectureLayering`, `TestRepoInvariants`, the 6 golden vector checks, `golangci-lint`, coverage (`>= 90.0%`), and `govulncheck` all exit `0`.
 
 ## Step 2: Replay Active `contracts/feature_map.md` Scenarios on Compiled Binary (0 CU)
 
@@ -41,7 +41,17 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
    Confirm `run --target colab --accelerator L4 --high-mem 10` emits `[fibaccel] warning:` on `stderr` and exits `4`, `-q` suppresses the warning while still exiting `4`, and `run --target colab --accelerator A100 10` exits `4` at 0 CU.
 7. **FM-07 Closed `stderr` invariance (POSIX)**:
    Run `./build/fibaccel --version 2>&-` (exit `0`, unchanged `stdout`) and `./build/fibaccel run -1 2>&-` (exit `2`, empty `stdout`).
+8. **FM-08 Golden `"FIBC"` v1 vectors (`verify --no-fibgo`)**:
+   Run `./build/fibaccel verify --no-fibgo` (human and `--json -q`) across all 6 `contracts/fib_{0,1,2,10,93,94}.fibc`; confirm exit `0`, `verified=true`, `challenge_primes_count=8`, `fibgo_cross_check=null`, `parity_ok=null`, `schema_version=1`, and exact PRD § 4.1 SHA-256 digests.
+9. **FM-09 FibGo parity (`verify --parity`)**:
+   Compile `../FibGo/cmd/fibcalc` into a temporary directory (zero writes to `FibGo/`) and run `./build/fibaccel verify --parity --fibgo-bin <tmp>/fibcalc --json -q contracts/fib_94.fibc`; confirm exit `0`, `fibgo_cross_check=true`, `parity_ok=true`.
+10. **FM-10 Zstd-wrapped FIBC (`verify` on `.fibc.zst`)**:
+    Compress `contracts/fib_10.fibc` with `zstd -c` into a temporary `.fibc.zst` file and run `./build/fibaccel verify --no-fibgo -q <tmp>/fib_10.fibc.zst`; confirm exit `0` and identical SHA-256.
+11. **FM-11 Corruption rejection (`verify` negative path)**:
+    Flip 1 bit in a temporary copy of `contracts/fib_94.fibc` (and truncate a `.fibc.zst` copy) and confirm `./build/fibaccel verify --no-fibgo` exits `3` with empty `stdout`.
+12. **FM-12 Missing FibGo guidance**:
+    When `../FibGo/fibcalc` is absent, run `./build/fibaccel verify contracts/fib_10.fibc` without `--no-fibgo` or `--fibgo-bin` and confirm exit `4` with `stderr` naming both `--fibgo-bin` and `--no-fibgo`.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-07`), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-12`), literal exit codes, coverage percentage, and isolation check output.

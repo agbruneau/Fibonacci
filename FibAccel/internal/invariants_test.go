@@ -2,6 +2,9 @@ package internal_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -171,6 +174,13 @@ func TestRepoInvariants(t *testing.T) {
 			t.Error(vErr)
 		}
 	})
+
+	t.Run("GoldenVectorsAligned", func(t *testing.T) {
+		t.Parallel()
+		if vErr := checkGoldenVectors(filepath.Join(root, "contracts")); vErr != nil {
+			t.Error(vErr)
+		}
+	})
 }
 
 func TestInvariantCheckersRejectViolations(t *testing.T) {
@@ -231,6 +241,10 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	}
 	if err := checkSkillMD("SKILL.md", []byte("---\nname: x\n---\n")); err == nil {
 		t.Error("expected missing description rejection")
+	}
+
+	if err := checkGoldenVectors(t.TempDir()); err == nil {
+		t.Error("expected missing vectors.json rejection")
 	}
 }
 
@@ -562,6 +576,72 @@ func checkMonorepoIsolation(t *testing.T, root string) error {
 	}
 	if strings.TrimSpace(string(out)) != "" {
 		return fmt.Errorf("monorepo isolation violation in neighbor projects:\n%s", string(out))
+	}
+	return nil
+}
+
+func checkGoldenVectors(contractsDir string) error {
+	expectedFiles := map[string]bool{
+		"fib_0.fibc":  true,
+		"fib_1.fibc":  true,
+		"fib_2.fibc":  true,
+		"fib_10.fibc": true,
+		"fib_93.fibc": true,
+		"fib_94.fibc": true,
+	}
+
+	entries, err := os.ReadDir(contractsDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", contractsDir, err)
+	}
+	foundFiles := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".fibc") {
+			continue
+		}
+		if !expectedFiles[entry.Name()] {
+			return fmt.Errorf("unexpected golden vector %s in %s", entry.Name(), contractsDir)
+		}
+		foundFiles++
+	}
+	if foundFiles != len(expectedFiles) {
+		return fmt.Errorf("expected %d .fibc files in %s, found %d", len(expectedFiles), contractsDir, foundFiles)
+	}
+
+	rawJSON, err := os.ReadFile(filepath.Join(contractsDir, "vectors.json"))
+	if err != nil {
+		return fmt.Errorf("read vectors.json: %w", err)
+	}
+	var vectors []struct {
+		File    string `json:"file"`
+		ByteLen int    `json:"byte_len"`
+		SHA256  string `json:"sha256"`
+	}
+	if uErr := json.Unmarshal(rawJSON, &vectors); uErr != nil {
+		return fmt.Errorf("parse vectors.json: %w", uErr)
+	}
+	if len(vectors) != len(expectedFiles) {
+		return fmt.Errorf("vectors.json count = %d, want %d", len(vectors), len(expectedFiles))
+	}
+
+	seen := make(map[string]bool, len(expectedFiles))
+	for _, vec := range vectors {
+		if !expectedFiles[vec.File] || seen[vec.File] {
+			return fmt.Errorf("vectors.json invalid or duplicate entry %q", vec.File)
+		}
+		seen[vec.File] = true
+		data, rErr := os.ReadFile(filepath.Join(contractsDir, vec.File))
+		if rErr != nil {
+			return fmt.Errorf("read vector %s: %w", vec.File, rErr)
+		}
+		if len(data) != vec.ByteLen {
+			return fmt.Errorf("vector %s byte_len = %d, want %d", vec.File, len(data), vec.ByteLen)
+		}
+		sum := sha256.Sum256(data)
+		gotHex := hex.EncodeToString(sum[:])
+		if gotHex != vec.SHA256 {
+			return fmt.Errorf("vector %s sha256 = %s, want %s", vec.File, gotHex, vec.SHA256)
+		}
 	}
 	return nil
 }

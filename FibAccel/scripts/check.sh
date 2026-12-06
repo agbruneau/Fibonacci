@@ -72,9 +72,18 @@ step "3. go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./..."
 go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
 echo "OK: go test -race -shuffle=on"
 
-# 4. Architecture layering, repository invariants, and closed-stderr binary smoke
-step "4. arch_test, invariants_test, and closed-stderr binary check"
+# 4. Architecture layering, repository invariants, golden vectors, and closed-stderr binary smoke
+step "4. arch_test, invariants_test, golden FIBC vectors, and closed-stderr binary check"
 go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
+vec_count=0
+for f in contracts/fib_*.fibc; do
+    ./build/fibaccel verify --no-fibgo -q "$f" >/dev/null
+    vec_count=$((vec_count + 1))
+done
+if [ "${vec_count}" -ne 6 ]; then
+    echo "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found ${vec_count}"
+    exit 1
+fi
 ver_out="$(./build/fibaccel --version 2>&-)"
 if [ -z "${ver_out}" ]; then
     echo "FAIL: ./build/fibaccel --version with closed stderr returned empty stdout"
@@ -84,7 +93,7 @@ if printf '%s' "${ver_out}" | grep -q $'\r'; then
     echo "FAIL: ./build/fibaccel --version emitted CR bytes"
     exit 1
 fi
-echo "OK: arch, invariants, and closed-stderr check (${ver_out})"
+echo "OK: arch, invariants, 6 golden vectors, and closed-stderr check (${ver_out})"
 
 # 5. Linter
 step "5. golangci-lint run ./... (${GOLANGCI_LINT})"

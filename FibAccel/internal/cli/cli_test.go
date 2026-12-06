@@ -88,7 +88,7 @@ func TestRunSubcommandStubsAndPrechecks(t *testing.T) {
 		{"bench gpu auto J0 preflight", []string{"bench", "--target", "colab", "--accelerator", "H100", "10"}, false, cli.ExitInfra},
 		{"verify missing file", []string{"verify", filepath.Join(tmpDir, "missing.fibc")}, false, cli.ExitUsage},
 		{"verify directory path", []string{"verify", tmpDir}, false, cli.ExitUsage},
-		{"verify existing file stub", []string{"verify", existingFile}, false, cli.ExitInfra},
+		{"verify truncated existing file", []string{"verify", existingFile}, false, cli.ExitVerifyFailed},
 		{"colab stop-all non-TTY without --yes", []string{"colab", "stop-all"}, false, cli.ExitUsage},
 		{"colab stop-all TTY without --yes stub", []string{"colab", "stop-all"}, true, cli.ExitInfra},
 		{"colab stop-all non-TTY with --yes stub", []string{"colab", "stop-all", "--yes"}, false, cli.ExitInfra},
@@ -106,8 +106,10 @@ func TestRunSubcommandStubsAndPrechecks(t *testing.T) {
 			if out.Len() != 0 {
 				t.Errorf("Run(%v) expected empty stdout on non-zero exit, got %q", tc.args, out.String())
 			}
-			if !strings.HasPrefix(errBuf.String(), "fibaccel: ") {
-				t.Errorf("Run(%v) stderr = %q, want fibaccel: prefix", tc.args, errBuf.String())
+			lines := strings.Split(strings.TrimSuffix(errBuf.String(), "\n"), "\n")
+			lastLine := lines[len(lines)-1]
+			if !strings.HasPrefix(lastLine, "fibaccel: ") {
+				t.Errorf("Run(%v) final stderr line = %q, want fibaccel: prefix (full=%q)", tc.args, lastLine, errBuf.String())
 			}
 		})
 	}

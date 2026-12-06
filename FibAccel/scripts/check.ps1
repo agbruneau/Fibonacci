@@ -93,10 +93,26 @@ Invoke-HardStep -Name "3. go test $raceArgs -shuffle=on -count=1 -coverprofile c
     go test @raceArgs '-shuffle=on' '-count=1' -coverprofile coverage.out ./...
 }
 
-# Step 4: Architecture layering, repository invariants, and binary smoke check.
+# Step 4: Architecture layering, repository invariants, golden vectors, and binary smoke check.
 Invoke-HardStep -Name "4. go test -count=1 ./internal (arch and invariants)" -Action {
     go test '-count=1' ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
 }
+
+Write-Step "4. verify 6 golden FIBC v1 vectors"
+$vecs = @(Get-ChildItem (Join-Path 'contracts' 'fib_*.fibc'))
+if ($vecs.Count -ne 6) {
+    Write-Host "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found $($vecs.Count)" -ForegroundColor Red
+    exit 1
+}
+foreach ($v in $vecs) {
+    $global:LASTEXITCODE = 0
+    & $env:FIBACCEL_BIN verify --no-fibgo -q $v.FullName | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: fibaccel verify failed on $($v.Name) (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+}
+Write-Host "OK: 6 golden FIBC v1 vectors verified" -ForegroundColor Green
 
 Write-Step "4. compiled binary --version smoke check"
 $global:LASTEXITCODE = 0

@@ -4,6 +4,7 @@ package contracts_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -217,5 +218,127 @@ func TestClosedStderrBehaviorContract(t *testing.T) {
 	var exitErr *exec.ExitError
 	if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 2 || len(outErr) != 0 {
 		t.Errorf("2>&- run -1 got err=%v out=%q, want exit=2 empty stdout", runErr, string(outErr))
+	}
+}
+
+func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
+	t.Parallel()
+
+	rawVectors, err := os.ReadFile("vectors.json")
+	if err != nil {
+		t.Fatalf("read vectors.json: %v", err)
+	}
+	var vectors []struct {
+		File     string `json:"file"`
+		N        uint64 `json:"n"`
+		Bitlen   uint64 `json:"bitlen"`
+		NumLimbs uint64 `json:"num_limbs"`
+		SHA256   string `json:"sha256"`
+		Top18    string `json:"top18_digits"`
+		Mod18    string `json:"mod10e18"`
+	}
+	if uErr := json.Unmarshal(rawVectors, &vectors); uErr != nil {
+		t.Fatalf("unmarshal vectors.json: %v", uErr)
+	}
+	if len(vectors) != 6 {
+		t.Fatalf("expected 6 vectors, got %d", len(vectors))
+	}
+
+	for _, vec := range vectors {
+		code, stdout, stderr := runBinary(t, "verify", "--no-fibgo", "--json", "-q", vec.File)
+		if code != 0 || stderr != "" {
+			t.Fatalf("verify %s got code=%d stderr=%q", vec.File, code, stderr)
+		}
+		var got map[string]any
+		if jErr := json.Unmarshal([]byte(stdout), &got); jErr != nil {
+			t.Fatalf("verify %s invalid JSON %q: %v", vec.File, stdout, jErr)
+		}
+		if got["schema_version"] != float64(1) || got["verified"] != true ||
+			got["sha256"] != vec.SHA256 || got["top18_digits"] != vec.Top18 ||
+			got["mod10e18"] != vec.Mod18 || got["challenge_primes_count"] != float64(8) ||
+			got["fibgo_cross_check"] != nil || got["parity_ok"] != nil {
+			t.Errorf("verify %s JSON mismatch: %v", vec.File, got)
+		}
+	}
+
+	// Bit-flipped copy (both top limb bitlen mismatch and low limb residue mismatch) must exit 3 with empty stdout.
+	raw94, err := os.ReadFile("fib_94.fibc")
+	if err != nil {
+		t.Fatalf("read fib_94.fibc: %v", err)
+	}
+	flipped := append([]byte(nil), raw94...)
+	flipped[len(flipped)-1] ^= 0x80
+	corruptPath := filepath.Join(t.TempDir(), "corrupt_94.fibc")
+	if wErr := os.WriteFile(corruptPath, flipped, 0o600); wErr != nil {
+		t.Fatalf("write corrupt file: %v", wErr)
+	}
+	cCode, cOut, cErr := runBinary(t, "verify", "--no-fibgo", corruptPath)
+	cLines := strings.Split(strings.TrimSuffix(cErr, "\n"), "\n")
+	if cCode != 3 || cOut != "" || !strings.HasPrefix(cLines[len(cLines)-1], "fibaccel: ") {
+		t.Errorf("corrupt fib_94 got code=%d out=%q err=%q, want code=3 empty stdout", cCode, cOut, cErr)
+	}
+
+	lowFlipped := append([]byte(nil), raw94...)
+	lowFlipped[24] ^= 0x01
+	lowCorruptPath := filepath.Join(t.TempDir(), "corrupt_94_low.fibc")
+	if wErr := os.WriteFile(lowCorruptPath, lowFlipped, 0o600); wErr != nil {
+		t.Fatalf("write low corrupt file: %v", wErr)
+	}
+	lCode, lOut, lErr := runBinary(t, "verify", "--no-fibgo", "-q", lowCorruptPath)
+	if lCode != 3 || lOut != "" || !strings.HasPrefix(lErr, "fibaccel: ") {
+		t.Errorf("low-limb corrupt fib_94 -q got code=%d out=%q err=%q, want code=3 empty stdout", lCode, lOut, lErr)
+	}
+
+	// Zstd-wrapped verification + truncated zstd rejection when zstd binary exists.
+	if _, lpErr := exec.LookPath("zstd"); lpErr == nil {
+		zstdCmd := exec.CommandContext(t.Context(), "zstd", "-c", "fib_10.fibc")
+		compressed, zErr := zstdCmd.Output()
+		if zErr != nil {
+			t.Fatalf("zstd -c fib_10.fibc: %v", zErr)
+		}
+		zstDir := t.TempDir()
+		zstPath := filepath.Join(zstDir, "fib_10.fibc.zst")
+		if wErr := os.WriteFile(zstPath, compressed, 0o600); wErr != nil {
+			t.Fatalf("write zstPath: %v", wErr)
+		}
+		zCode, zOut, zStdErr := runBinary(t, "verify", "--no-fibgo", "-q", zstPath)
+		if zCode != 0 || zStdErr != "" || !strings.Contains(zOut, "sha256=f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b\n") {
+			t.Errorf("verify zst got code=%d out=%q err=%q", zCode, zOut, zStdErr)
+		}
+
+		truncPath := filepath.Join(zstDir, "trunc.fibc.zst")
+		if wErr := os.WriteFile(truncPath, compressed[:len(compressed)-3], 0o600); wErr != nil {
+			t.Fatalf("write truncPath: %v", wErr)
+		}
+		tCode, tOut, _ := runBinary(t, "verify", "--no-fibgo", truncPath)
+		if tCode != 3 || tOut != "" {
+			t.Errorf("verify truncated zst got code=%d out=%q, want 3 empty stdout", tCode, tOut)
+		}
+	}
+
+	// Live FibGo parity verification via read-only temp build of ../FibGo/cmd/fibcalc.
+	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	if absErr == nil {
+		if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr == nil {
+			tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
+			if runtime.GOOS == "windows" {
+				tmpFibcalc += ".exe"
+			}
+			bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+			if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
+				t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
+			}
+			pCode, pOut, pErr := runBinary(t, "verify", "--parity", "--fibgo-bin", tmpFibcalc, "--json", "-q", "fib_94.fibc")
+			if pCode != 0 || pErr != "" {
+				t.Fatalf("verify --parity fib_94 got code=%d out=%q err=%q", pCode, pOut, pErr)
+			}
+			var decoded map[string]any
+			if jErr := json.Unmarshal([]byte(pOut), &decoded); jErr != nil {
+				t.Fatalf("invalid parity JSON %q: %v", pOut, jErr)
+			}
+			if decoded["parity_ok"] != true || decoded["fibgo_cross_check"] != true {
+				t.Errorf("expected parity_ok=true and fibgo_cross_check=true, got %v", decoded)
+			}
+		}
 	}
 }

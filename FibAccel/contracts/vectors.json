@@ -1,0 +1,62 @@
+[
+  {
+    "file": "fib_0.fibc",
+    "n": 0,
+    "bitlen": 0,
+    "num_limbs": 0,
+    "byte_len": 24,
+    "sha256": "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a",
+    "top18_digits": "0",
+    "mod10e18": "000000000000000000"
+  },
+  {
+    "file": "fib_1.fibc",
+    "n": 1,
+    "bitlen": 1,
+    "num_limbs": 1,
+    "byte_len": 32,
+    "sha256": "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9",
+    "top18_digits": "1",
+    "mod10e18": "000000000000000001"
+  },
+  {
+    "file": "fib_2.fibc",
+    "n": 2,
+    "bitlen": 1,
+    "num_limbs": 1,
+    "byte_len": 32,
+    "sha256": "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e",
+    "top18_digits": "1",
+    "mod10e18": "000000000000000001"
+  },
+  {
+    "file": "fib_10.fibc",
+    "n": 10,
+    "bitlen": 6,
+    "num_limbs": 1,
+    "byte_len": 32,
+    "sha256": "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b",
+    "top18_digits": "55",
+    "mod10e18": "000000000000000055"
+  },
+  {
+    "file": "fib_93.fibc",
+    "n": 93,
+    "bitlen": 64,
+    "num_limbs": 1,
+    "byte_len": 32,
+    "sha256": "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c",
+    "top18_digits": "122001604151218767",
+    "mod10e18": "200160415121876738"
+  },
+  {
+    "file": "fib_94.fibc",
+    "n": 94,
+    "bitlen": 65,
+    "num_limbs": 2,
+    "byte_len": 40,
+    "sha256": "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc",
+    "top18_digits": "197402742198682231",
+    "mod10e18": "740274219868223167"
+  }
+]
