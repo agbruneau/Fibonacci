@@ -37,6 +37,8 @@ type runDeps struct {
 	colabPreflight       func(ctx context.Context, client *colab.Client, colabConfig string) error
 	deployBinary         func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
 	deployRemoteBuild    func(ctx context.Context, client *colab.Client, opts colab.RemoteBuildOptions) (colab.DeployResult, error)
+	streamExport         func(ctx context.Context, client *colab.Client, opts colab.ExportOptions) error
+	removeRemoteTmp      func(ctx context.Context, client *colab.Client, session, remotePath string) error
 	crossCheckFn         func(ctx context.Context, n uint64) (string, error)
 	primeSource          io.Reader
 }
@@ -53,6 +55,8 @@ func defaultRunDeps() runDeps {
 		colabPreflight:    defaultColabRunPreflight,
 		deployBinary:      colab.EnsureBinaryDeployed,
 		deployRemoteBuild: colab.DeployRemoteBuild,
+		streamExport:      colab.StreamRemoteFile,
+		removeRemoteTmp:   colab.RemoveRemoteTemp,
 	}
 }
 
@@ -77,10 +81,6 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 		return ExitUsage
 	}
 	if cfg.Target == TargetColab {
-		if cfg.ExportBin != "" || cfg.ExportDec != "" {
-			RenderError(streams.Err, "colab streamed export not delivered until T11")
-			return ExitInfra
-		}
 		return runColabWorker(ctx, cfg, streams, deps)
 	}
 
@@ -226,6 +226,11 @@ func executeColabSession(
 	}
 	defer func() { _ = guard.Close() }()
 
+	remoteBinTmp, remoteDecTmp := buildRemoteExportTemps(cfg)
+	defer func() {
+		cleanupColabExportTemps(ctx, deps, client, guard.SessionName(), remoteBinTmp, remoteDecTmp)
+	}()
+
 	remotePath, dCode, dErr := deployColabWorker(ctx, cfg, deps, client, guard.SessionName(), workerBin, streams)
 	if dErr != nil {
 		return protocol.Result{}, dCode, dErr
@@ -234,12 +239,51 @@ func executeColabSession(
 	if !cfg.Quiet {
 		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) on Colab (%s) with %s", cfg.N, acc, cfg.EffectiveEngine))
 	}
-	protoRes, rCode, rErr := runColabWorkerStream(ctx, cfg, deps, client, guard.SessionName(), remotePath)
+	protoRes, rCode, rErr := runColabWorkerStream(
+		ctx, cfg, deps, client, guard.SessionName(), remotePath, remoteBinTmp, remoteDecTmp, streams)
 	if rErr != nil {
 		return protocol.Result{}, rCode, rErr
 	}
-	_ = guard.Close()
 	return protoRes, ExitOK, nil
+}
+
+func buildRemoteExportTemps(cfg RunConfig) (remoteBinTmp, remoteDecTmp string) {
+	stamp := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	if cfg.ExportBin != "" {
+		ext := ".fibc"
+		if cfg.Zstd {
+			ext = ".fibc.zst"
+		}
+		remoteBinTmp = colab.RemoteExportTempPath("export-" + stamp + ext)
+	}
+	if cfg.ExportDec != "" {
+		remoteDecTmp = colab.RemoteExportTempPath("export-" + stamp + ".dec")
+	}
+	return remoteBinTmp, remoteDecTmp
+}
+
+func cleanupColabExportTemps(
+	ctx context.Context,
+	deps runDeps,
+	client *colab.Client,
+	session string,
+	remoteBinTmp string,
+	remoteDecTmp string,
+) {
+	if remoteBinTmp == "" && remoteDecTmp == "" {
+		return
+	}
+	removeFn := deps.removeRemoteTmp
+	if removeFn == nil {
+		removeFn = colab.RemoveRemoteTemp
+	}
+	cleanCtx := context.WithoutCancel(ctx)
+	if remoteBinTmp != "" {
+		_ = removeFn(cleanCtx, client, session, remoteBinTmp)
+	}
+	if remoteDecTmp != "" {
+		_ = removeFn(cleanCtx, client, session, remoteDecTmp)
+	}
 }
 
 func resolveRunColabClient(cfg RunConfig, deps runDeps) *colab.Client {
@@ -324,8 +368,11 @@ func runColabWorkerStream(
 	client *colab.Client,
 	session string,
 	remotePath string,
+	remoteBinTmp string,
+	remoteDecTmp string,
+	streams IO,
 ) (protoRes protocol.Result, code int, err error) {
-	remoteArgs := append([]string{remotePath}, buildRemoteWorkerArgs(cfg)...)
+	remoteArgs := append([]string{remotePath}, buildRemoteWorkerArgs(cfg, remoteBinTmp, remoteDecTmp)...)
 
 	sshCtx, sshCancel := context.WithCancel(ctx)
 	stream, sErr := client.SSHStream(sshCtx, session, false, remoteArgs...)
@@ -339,7 +386,42 @@ func runColabWorkerStream(
 		return protocol.Result{}, ExitInfra, errors.New("incomplete Colab SSH stream")
 	}
 	proc := newColabStreamWorkerProc(stream, sshCancel)
-	return runProtocolOnWorker(ctx, cfg, deps, proc)
+	protoRes, rCode, rErr := runProtocolOnWorker(ctx, cfg, deps, proc)
+	if rErr != nil {
+		return protocol.Result{}, rCode, rErr
+	}
+
+	streamFn := deps.streamExport
+	if streamFn == nil {
+		streamFn = colab.StreamRemoteFile
+	}
+	if cfg.ExportBin != "" {
+		if !cfg.Quiet {
+			RenderProgress(streams.Err, fmt.Sprintf("streaming binary export from %s to %s", session, cfg.ExportBin))
+		}
+		if eErr := streamFn(ctx, client, colab.ExportOptions{
+			Session:    session,
+			RemotePath: remoteBinTmp,
+			LocalPath:  cfg.ExportBin,
+		}); eErr != nil {
+			eCode, msg := mapColabError(ctx, eErr)
+			return protocol.Result{}, eCode, errors.New(msg)
+		}
+	}
+	if cfg.ExportDec != "" {
+		if !cfg.Quiet {
+			RenderProgress(streams.Err, fmt.Sprintf("streaming decimal export from %s to %s", session, cfg.ExportDec))
+		}
+		if eErr := streamFn(ctx, client, colab.ExportOptions{
+			Session:    session,
+			RemotePath: remoteDecTmp,
+			LocalPath:  cfg.ExportDec,
+		}); eErr != nil {
+			eCode, msg := mapColabError(ctx, eErr)
+			return protocol.Result{}, eCode, errors.New(msg)
+		}
+	}
+	return protoRes, ExitOK, nil
 }
 
 func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result, elapsed time.Duration, cuDelta float64) RunResult {
@@ -415,6 +497,11 @@ func validateExportDest(dest string) error {
 	info, err := os.Stat(dest)
 	if err == nil && info.IsDir() {
 		return fmt.Errorf("export path %q is a directory", dest)
+	}
+	dir := filepath.Dir(dest)
+	dirInfo, dirErr := os.Stat(dir)
+	if dirErr != nil || !dirInfo.IsDir() {
+		return fmt.Errorf("export parent directory %q is invalid or missing", dir)
 	}
 	return nil
 }
@@ -500,7 +587,7 @@ func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 	}
 }
 
-func buildRemoteWorkerArgs(cfg RunConfig) []string {
+func buildRemoteWorkerArgs(cfg RunConfig, remoteBinTmp, remoteDecTmp string) []string {
 	switch cfg.EffectiveEngine {
 	case EngineCUDACuFFT:
 		args := []string{
@@ -510,16 +597,38 @@ func buildRemoteWorkerArgs(cfg RunConfig) []string {
 		if cfg.AllowSlowFP64 {
 			args = append(args, "--allow-slow-fp64")
 		}
+		if remoteBinTmp != "" {
+			args = append(args, "--export-bin", remoteBinTmp)
+		}
+		if cfg.Zstd {
+			args = append(args, "--zstd")
+		}
 		return args
 	case EngineCUDANTT:
-		return []string{
+		args := []string{
 			"--mode", "ntt",
 			"--n", strconv.FormatUint(cfg.N, 10),
 		}
+		if remoteBinTmp != "" {
+			args = append(args, "--export-bin", remoteBinTmp)
+		}
+		if cfg.Zstd {
+			args = append(args, "--zstd")
+		}
+		return args
 	default:
 		args := []string{"--n", strconv.FormatUint(cfg.N, 10)}
 		if cfg.Threads > 0 {
 			args = append(args, "--threads", strconv.Itoa(cfg.Threads))
+		}
+		if remoteBinTmp != "" {
+			args = append(args, "--export-bin", remoteBinTmp)
+		}
+		if cfg.Zstd {
+			args = append(args, "--zstd")
+		}
+		if remoteDecTmp != "" {
+			args = append(args, "--export-dec", remoteDecTmp)
 		}
 		return args
 	}

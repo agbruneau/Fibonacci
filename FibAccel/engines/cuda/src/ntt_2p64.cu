@@ -173,9 +173,108 @@ __global__ void k_ntt_col_sub(
     }
 }
 
+__host__ __device__ __forceinline__ void radix3_head_elem(
+    uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
+    uint64_t c1, uint64_t c2, uint64_t m_row,
+    uint64_t row, uint64_t j1,
+    uint64_t omega_n, uint64_t omega_3, uint64_t omega_3_inv,
+    int prime_idx, uint64_t mod) {
+    const uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
+    const uint64_t row_base = row * n2;
+
+    uint64_t x0 = buf[row_base + j1];
+    uint64_t x1 = buf[row_base + m_row + j1];
+    uint64_t x2 = buf[row_base + 2ULL * m_row + j1];
+
+    uint64_t w0 = ntt_powmod(omega_n, k1 * j1, prime_idx);
+    uint64_t w_step = ntt_powmod(omega_n, k1 * m_row, prime_idx);
+    uint64_t w1 = ntt_mulmod(w0, w_step, prime_idx);
+    uint64_t w2 = ntt_mulmod(w1, w_step, prime_idx);
+    x0 = ntt_mulmod(x0, w0, prime_idx);
+    x1 = ntt_mulmod(x1, w1, prime_idx);
+    x2 = ntt_mulmod(x2, w2, prime_idx);
+
+    uint64_t y0 = ntt_addmod(x0, ntt_addmod(x1, x2, mod), mod);
+    uint64_t y1 = ntt_addmod(x0, ntt_addmod(ntt_mulmod(x1, omega_3, prime_idx),
+                                            ntt_mulmod(x2, omega_3_inv, prime_idx), mod), mod);
+    uint64_t y2 = ntt_addmod(x0, ntt_addmod(ntt_mulmod(x1, omega_3_inv, prime_idx),
+                                            ntt_mulmod(x2, omega_3, prime_idx), mod), mod);
+
+    y1 = ntt_mulmod(y1, tw_lookup(tw, half_n2, j1, mod, false), prime_idx);
+    y2 = ntt_mulmod(y2, tw_lookup(tw, half_n2, 2ULL * j1, mod, false), prime_idx);
+
+    buf[row_base + j1] = y0;
+    buf[row_base + m_row + j1] = y1;
+    buf[row_base + 2ULL * m_row + j1] = y2;
+}
+
+__host__ __device__ __forceinline__ void radix3_tail_elem(
+    uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
+    uint64_t c1, uint64_t c2, uint64_t m_row,
+    uint64_t row, uint64_t j1,
+    uint64_t omega_n_inv, uint64_t omega_3, uint64_t omega_3_inv,
+    int prime_idx, uint64_t mod) {
+    const uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
+    const uint64_t row_base = row * n2;
+
+    uint64_t y0 = buf[row_base + j1];
+    uint64_t y1 = ntt_mulmod(buf[row_base + m_row + j1],
+                             tw_lookup(tw, half_n2, j1, mod, true), prime_idx);
+    uint64_t y2 = ntt_mulmod(buf[row_base + 2ULL * m_row + j1],
+                             tw_lookup(tw, half_n2, 2ULL * j1, mod, true), prime_idx);
+
+    uint64_t x0 = ntt_addmod(y0, ntt_addmod(y1, y2, mod), mod);
+    uint64_t x1 = ntt_addmod(y0, ntt_addmod(ntt_mulmod(y1, omega_3_inv, prime_idx),
+                                            ntt_mulmod(y2, omega_3, prime_idx), mod), mod);
+    uint64_t x2 = ntt_addmod(y0, ntt_addmod(ntt_mulmod(y1, omega_3, prime_idx),
+                                            ntt_mulmod(y2, omega_3_inv, prime_idx), mod), mod);
+
+    uint64_t w0 = ntt_powmod(omega_n_inv, k1 * j1, prime_idx);
+    uint64_t w_step = ntt_powmod(omega_n_inv, k1 * m_row, prime_idx);
+    uint64_t w1 = ntt_mulmod(w0, w_step, prime_idx);
+    uint64_t w2 = ntt_mulmod(w1, w_step, prime_idx);
+
+    buf[row_base + j1] = ntt_mulmod(x0, w0, prime_idx);
+    buf[row_base + m_row + j1] = ntt_mulmod(x1, w1, prime_idx);
+    buf[row_base + 2ULL * m_row + j1] = ntt_mulmod(x2, w2, prime_idx);
+}
+
+__global__ void k_ntt_row_radix3_head(
+    uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
+    uint64_t c1, uint64_t c2, uint64_t n1, uint64_t m_row,
+    uint64_t omega_n, int prime_idx, uint64_t mod) {
+    uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    uint64_t total = n1 * m_row;
+    if (tid >= total) {
+        return;
+    }
+    uint64_t row = tid / m_row;
+    uint64_t j1 = tid % m_row;
+    radix3_head_elem(buf, tw, n2, half_n2, c1, c2, m_row, row, j1,
+                     omega_n, ntt_cube_root_of(prime_idx, false),
+                     ntt_cube_root_of(prime_idx, true), prime_idx, mod);
+}
+
+__global__ void k_ntt_row_radix3_tail(
+    uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
+    uint64_t c1, uint64_t c2, uint64_t n1, uint64_t m_row,
+    uint64_t omega_n_inv, int prime_idx, uint64_t mod) {
+    uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    uint64_t total = n1 * m_row;
+    if (tid >= total) {
+        return;
+    }
+    uint64_t row = tid / m_row;
+    uint64_t j1 = tid % m_row;
+    radix3_tail_elem(buf, tw, n2, half_n2, c1, c2, m_row, row, j1,
+                     omega_n_inv, ntt_cube_root_of(prime_idx, false),
+                     ntt_cube_root_of(prime_idx, true), prime_idx, mod);
+}
+
 __global__ void k_ntt_row_col(
     uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
-    uint64_t c1, uint64_t c2, uint32_t r1, unsigned int log2_r1, uint64_t r2,
+    uint64_t c1, uint64_t c2, uint64_t r0, uint64_t m_row,
+    uint32_t r1, unsigned int log2_r1, uint64_t r2,
     uint64_t omega_n, uint64_t omega_n_inv,
     int prime_idx, uint64_t mod, bool inverse) {
     __shared__ uint64_t smem[64u * kRowColSmemStride];
@@ -183,24 +282,26 @@ __global__ void k_ntt_row_col(
     const uint64_t bid = static_cast<uint64_t>(blockIdx.x);
     const uint64_t num_x_tiles = r2 / kRowColTileX;
     const uint64_t tile_x = bid % num_x_tiles;
-    const uint64_t row = bid / num_x_tiles;
+    const uint64_t sub_row = bid / num_x_tiles;
+    const uint64_t row = sub_row / r0;
     const uint32_t tx = threadIdx.x;
     const uint32_t ty = threadIdx.y;
 
     const uint64_t j2 = tile_x * kRowColTileX + tx;
     const uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
-    const uint64_t row_base = row * n2;
+    const uint64_t row_base = sub_row * m_row;
+    const bool apply_step2 = (r0 == 1ULL);
 
     uint64_t w = 1ULL;
     uint64_t w_step = 1ULL;
-    if (!inverse) {
+    if (!inverse && apply_step2) {
         w = ntt_powmod(omega_n, k1 * (static_cast<uint64_t>(ty) * r2 + j2), prime_idx);
         w_step = ntt_powmod(omega_n, k1 * (static_cast<uint64_t>(kRowColTileY) * r2), prime_idx);
     }
 
     for (uint32_t j1 = ty; j1 < r1; j1 += kRowColTileY) {
         uint64_t val = buf[row_base + static_cast<uint64_t>(j1) * r2 + j2];
-        if (!inverse) {
+        if (!inverse && apply_step2) {
             val = ntt_mulmod(val, w, prime_idx);
             w = ntt_mulmod(w, w_step, prime_idx);
         }
@@ -211,13 +312,13 @@ __global__ void k_ntt_row_col(
     dev_smem_dit_1d(&smem[tx], kRowColSmemStride, r1, ty, kRowColTileY,
                     tw, half_n2, n2, prime_idx, mod, inverse);
 
-    if (inverse) {
+    if (inverse && apply_step2) {
         w = ntt_powmod(omega_n_inv, k1 * (static_cast<uint64_t>(ty) * r2 + j2), prime_idx);
         w_step = ntt_powmod(omega_n_inv, k1 * (static_cast<uint64_t>(kRowColTileY) * r2), prime_idx);
     }
     for (uint32_t j1 = ty; j1 < r1; j1 += kRowColTileY) {
         uint64_t val = smem[j1 * kRowColSmemStride + tx];
-        if (inverse) {
+        if (inverse && apply_step2) {
             val = ntt_mulmod(val, w, prime_idx);
             w = ntt_mulmod(w, w_step, prime_idx);
         }
@@ -227,27 +328,34 @@ __global__ void k_ntt_row_col(
 
 __global__ void k_ntt_row_contig(
     uint64_t* buf, const uint64_t* tw, uint64_t n2, uint64_t half_n2,
-    uint64_t c1, uint64_t c2, uint64_t r1, uint32_t r2, unsigned int log2_r2,
+    uint64_t c1, uint64_t c2, uint64_t r0, uint64_t m_row,
+    uint64_t r1, uint32_t r2, unsigned int log2_r2,
     uint64_t omega_n, uint64_t omega_n_inv,
     bool fuse_square, uint64_t n_inv,
     int prime_idx, uint64_t mod, bool inverse) {
     __shared__ uint64_t smem[1024];
 
     const uint64_t bid = static_cast<uint64_t>(blockIdx.x);
-    const uint64_t row = bid / r1;
+    const uint64_t sub_row = bid / r1;
+    const uint64_t row = sub_row / r0;
     const uint64_t k2a = bid % r1;
     const uint32_t tx = threadIdx.x;
-    uint64_t* base_ptr = buf + row * n2 + k2a * static_cast<uint64_t>(r2);
+    uint64_t* base_ptr = buf + sub_row * m_row + k2a * static_cast<uint64_t>(r2);
 
     const uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
 
     for (uint32_t j2 = tx; j2 < r2; j2 += kRowContigThreads) {
         uint64_t val = base_ptr[j2];
         if (!inverse) {
-            uint64_t w = (r1 == 1ULL)
-                ? ntt_powmod(omega_n, k1 * static_cast<uint64_t>(j2), prime_idx)
-                : tw_lookup(tw, half_n2, k2a * static_cast<uint64_t>(j2), mod, false);
-            val = ntt_mulmod(val, w, prime_idx);
+            if (r1 == 1ULL) {
+                if (r0 == 1ULL) {
+                    uint64_t w = ntt_powmod(omega_n, k1 * static_cast<uint64_t>(j2), prime_idx);
+                    val = ntt_mulmod(val, w, prime_idx);
+                }
+            } else {
+                uint64_t w = tw_lookup(tw, half_n2, r0 * k2a * static_cast<uint64_t>(j2), mod, false);
+                val = ntt_mulmod(val, w, prime_idx);
+            }
         }
         smem[bitrev_u32(j2, log2_r2)] = val;
     }
@@ -263,10 +371,15 @@ __global__ void k_ntt_row_contig(
             val = ntt_mulmod(val, n_inv, prime_idx);
         }
         if (inverse) {
-            uint64_t w = (r1 == 1ULL)
-                ? ntt_powmod(omega_n_inv, k1 * static_cast<uint64_t>(j2), prime_idx)
-                : tw_lookup(tw, half_n2, k2a * static_cast<uint64_t>(j2), mod, true);
-            val = ntt_mulmod(val, w, prime_idx);
+            if (r1 == 1ULL) {
+                if (r0 == 1ULL) {
+                    uint64_t w = ntt_powmod(omega_n_inv, k1 * static_cast<uint64_t>(j2), prime_idx);
+                    val = ntt_mulmod(val, w, prime_idx);
+                }
+            } else {
+                uint64_t w = tw_lookup(tw, half_n2, r0 * k2a * static_cast<uint64_t>(j2), mod, true);
+                val = ntt_mulmod(val, w, prime_idx);
+            }
         }
         base_ptr[j2] = val;
     }
@@ -308,7 +421,9 @@ void build_host_twiddles(uint64_t n2, int prime_idx, std::vector<uint64_t>& tw) 
 }
 
 void decompose_plan_axes(uint64_t n, uint64_t& n1, uint64_t& n2,
-                         uint64_t& c1, uint64_t& c2, uint64_t& r1, uint64_t& r2) {
+                         uint64_t& c1, uint64_t& c2,
+                         uint64_t& r0, uint64_t& m_row,
+                         uint64_t& r1, uint64_t& r2) {
     ntt_4step_dims(n, n1, n2);
     if (n1 <= 256ULL) {
         c1 = 1ULL;
@@ -317,12 +432,14 @@ void decompose_plan_axes(uint64_t n, uint64_t& n1, uint64_t& n2,
         c2 = 256ULL;
         c1 = n1 / c2;
     }
-    if (n2 <= 1024ULL) {
+    r0 = ((n % 3ULL) == 0ULL) ? 3ULL : 1ULL;
+    m_row = n2 / r0;
+    if (m_row <= 1024ULL) {
         r1 = 1ULL;
-        r2 = n2;
+        r2 = m_row;
     } else {
         r2 = 1024ULL;
-        r1 = n2 / r2;
+        r1 = m_row / r2;
     }
 }
 
@@ -330,12 +447,12 @@ void decompose_plan_axes(uint64_t n, uint64_t& n1, uint64_t& n2,
 
 int ntt_plan_init(NttPlan& plan, uint64_t n) {
     ntt_plan_destroy(plan);
-    if (!ntt_is_power_of_two(n) || n < 8ULL || n > NTT_MAX_N) {
+    if (!ntt_is_valid_len(n)) {
         std::fprintf(stderr, "fib_cuda: unsupported NTT transform length %" PRIu64 "\n", n);
         return 4;
     }
     plan.n = n;
-    decompose_plan_axes(n, plan.n1, plan.n2, plan.c1, plan.c2, plan.r1, plan.r2);
+    decompose_plan_axes(n, plan.n1, plan.n2, plan.c1, plan.c2, plan.r0, plan.m_row, plan.r1, plan.r2);
 
     for (int p = 0; p < 2; ++p) {
         uint64_t mod = ntt_prime_of(p);
@@ -373,6 +490,8 @@ void ntt_plan_destroy(NttPlan& plan) {
     plan.n2 = 0ULL;
     plan.c1 = 1ULL;
     plan.c2 = 0ULL;
+    plan.r0 = 1ULL;
+    plan.m_row = 0ULL;
     plan.r1 = 1ULL;
     plan.r2 = 0ULL;
     plan.twiddle_bytes = 0ULL;
@@ -434,22 +553,35 @@ int ntt_4step_forward_gpu(const NttPlan& plan, uint64_t* d_buf, int prime_idx, b
         NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
     }
 
-    // Step 2 + 3: Inter-axis twiddles + Row NTTs (N2 along stride 1) + optional fused squaring.
+    // Step 2 + 3: Optional radix-3 head + inter-axis twiddles + Row NTTs + optional fused squaring.
+    if (plan.r0 == 3ULL) {
+        uint64_t total_r3 = plan.n1 * plan.m_row;
+        uint64_t grid_r3 = (total_r3 + static_cast<uint64_t>(kUnpackBlockSize) - 1ULL) /
+                           static_cast<uint64_t>(kUnpackBlockSize);
+        k_ntt_row_radix3_head<<<grid_r3, kUnpackBlockSize>>>(
+            d_buf, d_tw, plan.n2, half_n2,
+            plan.c1, plan.c2, plan.n1, plan.m_row,
+            plan.omega_n[prime_idx], prime_idx, mod);
+        NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
+    }
+
     if (plan.r1 > 1ULL) {
-        uint64_t grid_3a = plan.n1 * (plan.r2 / kRowColTileX);
+        uint64_t grid_3a = plan.n1 * plan.r0 * (plan.r2 / kRowColTileX);
         dim3 rowcol_block(kRowColTileX, kRowColTileY);
         k_ntt_row_col<<<grid_3a, rowcol_block>>>(
             d_buf, d_tw, plan.n2, half_n2,
-            plan.c1, plan.c2, static_cast<uint32_t>(plan.r1), ntt_ctz_u64(plan.r1), plan.r2,
+            plan.c1, plan.c2, plan.r0, plan.m_row,
+            static_cast<uint32_t>(plan.r1), ntt_ctz_u64(plan.r1), plan.r2,
             plan.omega_n[prime_idx], plan.omega_n_inv[prime_idx],
             prime_idx, mod, false);
         NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
     }
 
-    uint64_t grid_3b = plan.n1 * plan.r1;
+    uint64_t grid_3b = plan.n1 * plan.r0 * plan.r1;
     k_ntt_row_contig<<<grid_3b, kRowContigThreads>>>(
         d_buf, d_tw, plan.n2, half_n2,
-        plan.c1, plan.c2, plan.r1, static_cast<uint32_t>(plan.r2), ntt_ctz_u64(plan.r2),
+        plan.c1, plan.c2, plan.r0, plan.m_row,
+        plan.r1, static_cast<uint32_t>(plan.r2), ntt_ctz_u64(plan.r2),
         plan.omega_n[prime_idx], plan.omega_n_inv[prime_idx],
         fuse_square, plan.n_inv[prime_idx],
         prime_idx, mod, false);
@@ -468,24 +600,37 @@ int ntt_4step_inverse_gpu(const NttPlan& plan, uint64_t* d_buf, int prime_idx, b
     const uint64_t num_col_tiles = (plan.n2 + kColTileWidth - 1ULL) / kColTileWidth;
     const dim3 col_block(static_cast<unsigned int>(kColTileWidth), kColBlockRows);
 
-    // Step 3^-1 + 2^-1: Inverse Row NTTs + inverse inter-axis twiddles.
-    uint64_t grid_3b = plan.n1 * plan.r1;
+    // Step 3^-1 + 2^-1: Inverse Row NTTs + inverse inter-axis twiddles + optional radix-3 tail.
+    uint64_t grid_3b = plan.n1 * plan.r0 * plan.r1;
     k_ntt_row_contig<<<grid_3b, kRowContigThreads>>>(
         d_buf, d_tw, plan.n2, half_n2,
-        plan.c1, plan.c2, plan.r1, static_cast<uint32_t>(plan.r2), ntt_ctz_u64(plan.r2),
+        plan.c1, plan.c2, plan.r0, plan.m_row,
+        plan.r1, static_cast<uint32_t>(plan.r2), ntt_ctz_u64(plan.r2),
         plan.omega_n[prime_idx], plan.omega_n_inv[prime_idx],
         false, plan.n_inv[prime_idx],
         prime_idx, mod, true);
     NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
 
     if (plan.r1 > 1ULL) {
-        uint64_t grid_3a = plan.n1 * (plan.r2 / kRowColTileX);
+        uint64_t grid_3a = plan.n1 * plan.r0 * (plan.r2 / kRowColTileX);
         dim3 rowcol_block(kRowColTileX, kRowColTileY);
         k_ntt_row_col<<<grid_3a, rowcol_block>>>(
             d_buf, d_tw, plan.n2, half_n2,
-            plan.c1, plan.c2, static_cast<uint32_t>(plan.r1), ntt_ctz_u64(plan.r1), plan.r2,
+            plan.c1, plan.c2, plan.r0, plan.m_row,
+            static_cast<uint32_t>(plan.r1), ntt_ctz_u64(plan.r1), plan.r2,
             plan.omega_n[prime_idx], plan.omega_n_inv[prime_idx],
             prime_idx, mod, true);
+        NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
+    }
+
+    if (plan.r0 == 3ULL) {
+        uint64_t total_r3 = plan.n1 * plan.m_row;
+        uint64_t grid_r3 = (total_r3 + static_cast<uint64_t>(kUnpackBlockSize) - 1ULL) /
+                           static_cast<uint64_t>(kUnpackBlockSize);
+        k_ntt_row_radix3_tail<<<grid_r3, kUnpackBlockSize>>>(
+            d_buf, d_tw, plan.n2, half_n2,
+            plan.c1, plan.c2, plan.n1, plan.m_row,
+            plan.omega_n_inv[prime_idx], prime_idx, mod);
         NTT_CUDA_CHECK_RET(cudaGetLastError(), 4);
     }
 
@@ -560,11 +705,13 @@ void ntt_pack_48to64_host(const uint64_t* words, size_t n_words, std::vector<uin
 }
 
 void ntt_4step_forward_host(uint64_t* buf, uint64_t n, int prime_idx, bool fuse_square) {
-    uint64_t n1 = 0ULL, n2 = 0ULL, c1 = 1ULL, c2 = 0ULL, r1 = 1ULL, r2 = 0ULL;
-    decompose_plan_axes(n, n1, n2, c1, c2, r1, r2);
+    uint64_t n1 = 0ULL, n2 = 0ULL, c1 = 1ULL, c2 = 0ULL, r0 = 1ULL, m_row = 0ULL, r1 = 1ULL, r2 = 0ULL;
+    decompose_plan_axes(n, n1, n2, c1, c2, r0, m_row, r1, r2);
     const uint64_t mod = ntt_prime_of(prime_idx);
     const uint64_t half_n2 = n2 >> 1;
     const uint64_t omega_n = ntt_root_for_size(n, prime_idx, false);
+    const uint64_t omega_3 = ntt_cube_root_of(prime_idx, false);
+    const uint64_t omega_3_inv = ntt_cube_root_of(prime_idx, true);
     const uint64_t n_inv = ntt_powmod(n, mod - 2ULL, prime_idx);
     std::vector<uint64_t> tw;
     build_host_twiddles(n2, prime_idx, tw);
@@ -594,31 +741,43 @@ void ntt_4step_forward_host(uint64_t* buf, uint64_t n, int prime_idx, bool fuse_
         }
     }
 
-    // Step 2 + 3: Inter-axis twiddles + Row NTTs + optional fused squaring.
+    // Step 2 + 3: Optional radix-3 head + inter-axis twiddles + Row NTTs + optional fused squaring.
     for (uint64_t row = 0ULL; row < n1; ++row) {
         uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
         uint64_t* row_ptr = buf + row * n2;
-        uint64_t w_row = 1ULL;
-        uint64_t w_step = ntt_powmod(omega_n, k1, prime_idx);
-        for (uint64_t j = 0ULL; j < n2; ++j) {
-            row_ptr[j] = ntt_mulmod(row_ptr[j], w_row, prime_idx);
-            w_row = ntt_mulmod(w_row, w_step, prime_idx);
-        }
-        if (r1 > 1ULL) {
-            for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
-                host_dit_1d(row_ptr + j2, r2, r1, tw.data(), half_n2, n2, prime_idx, mod, false);
-            }
-            for (uint64_t k2a = 0ULL; k2a < r1; ++k2a) {
-                uint64_t* seg = row_ptr + k2a * r2;
-                for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
-                    uint64_t w = tw_lookup(tw.data(), half_n2, k2a * j2, mod, false);
-                    seg[j2] = ntt_mulmod(seg[j2], w, prime_idx);
-                }
-                host_dit_1d(seg, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, false);
+        if (r0 == 3ULL) {
+            for (uint64_t j1 = 0ULL; j1 < m_row; ++j1) {
+                radix3_head_elem(buf, tw.data(), n2, half_n2, c1, c2, m_row, row, j1,
+                                 omega_n, omega_3, omega_3_inv, prime_idx, mod);
             }
         } else {
-            host_dit_1d(row_ptr, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, false);
+            uint64_t w_row = 1ULL;
+            uint64_t w_step = ntt_powmod(omega_n, k1, prime_idx);
+            for (uint64_t j = 0ULL; j < n2; ++j) {
+                row_ptr[j] = ntt_mulmod(row_ptr[j], w_row, prime_idx);
+                w_row = ntt_mulmod(w_row, w_step, prime_idx);
+            }
         }
+
+        for (uint64_t k0 = 0ULL; k0 < r0; ++k0) {
+            uint64_t* sub_ptr = row_ptr + k0 * m_row;
+            if (r1 > 1ULL) {
+                for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
+                    host_dit_1d(sub_ptr + j2, r2, r1, tw.data(), half_n2, n2, prime_idx, mod, false);
+                }
+                for (uint64_t k2a = 0ULL; k2a < r1; ++k2a) {
+                    uint64_t* seg = sub_ptr + k2a * r2;
+                    for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
+                        uint64_t w = tw_lookup(tw.data(), half_n2, r0 * k2a * j2, mod, false);
+                        seg[j2] = ntt_mulmod(seg[j2], w, prime_idx);
+                    }
+                    host_dit_1d(seg, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, false);
+                }
+            } else {
+                host_dit_1d(sub_ptr, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, false);
+            }
+        }
+
         if (fuse_square) {
             for (uint64_t j = 0ULL; j < n2; ++j) {
                 uint64_t v = ntt_mulmod(row_ptr[j], row_ptr[j], prime_idx);
@@ -629,39 +788,52 @@ void ntt_4step_forward_host(uint64_t* buf, uint64_t n, int prime_idx, bool fuse_
 }
 
 void ntt_4step_inverse_host(uint64_t* buf, uint64_t n, int prime_idx, bool scale_by_n_inv) {
-    uint64_t n1 = 0ULL, n2 = 0ULL, c1 = 1ULL, c2 = 0ULL, r1 = 1ULL, r2 = 0ULL;
-    decompose_plan_axes(n, n1, n2, c1, c2, r1, r2);
+    uint64_t n1 = 0ULL, n2 = 0ULL, c1 = 1ULL, c2 = 0ULL, r0 = 1ULL, m_row = 0ULL, r1 = 1ULL, r2 = 0ULL;
+    decompose_plan_axes(n, n1, n2, c1, c2, r0, m_row, r1, r2);
     const uint64_t mod = ntt_prime_of(prime_idx);
     const uint64_t half_n2 = n2 >> 1;
     const uint64_t omega_n_inv = ntt_root_for_size(n, prime_idx, true);
+    const uint64_t omega_3 = ntt_cube_root_of(prime_idx, false);
+    const uint64_t omega_3_inv = ntt_cube_root_of(prime_idx, true);
     const uint64_t n_inv = ntt_powmod(n, mod - 2ULL, prime_idx);
     std::vector<uint64_t> tw;
     build_host_twiddles(n2, prime_idx, tw);
 
-    // Step 3^-1 + 2^-1: Inverse Row NTTs + inverse inter-axis twiddles.
+    // Step 3^-1 + 2^-1: Inverse Row NTTs + inverse inter-axis twiddles + optional radix-3 tail.
     for (uint64_t row = 0ULL; row < n1; ++row) {
         uint64_t k1 = (c1 == 1ULL) ? row : ((row % c2) * c1 + (row / c2));
         uint64_t* row_ptr = buf + row * n2;
-        if (r1 > 1ULL) {
-            for (uint64_t k2a = 0ULL; k2a < r1; ++k2a) {
-                uint64_t* seg = row_ptr + k2a * r2;
-                host_dit_1d(seg, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, true);
-                for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
-                    uint64_t w = tw_lookup(tw.data(), half_n2, k2a * j2, mod, true);
-                    seg[j2] = ntt_mulmod(seg[j2], w, prime_idx);
+        for (uint64_t k0 = 0ULL; k0 < r0; ++k0) {
+            uint64_t* sub_ptr = row_ptr + k0 * m_row;
+            if (r1 > 1ULL) {
+                for (uint64_t k2a = 0ULL; k2a < r1; ++k2a) {
+                    uint64_t* seg = sub_ptr + k2a * r2;
+                    host_dit_1d(seg, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, true);
+                    for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
+                        uint64_t w = tw_lookup(tw.data(), half_n2, r0 * k2a * j2, mod, true);
+                        seg[j2] = ntt_mulmod(seg[j2], w, prime_idx);
+                    }
                 }
+                for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
+                    host_dit_1d(sub_ptr + j2, r2, r1, tw.data(), half_n2, n2, prime_idx, mod, true);
+                }
+            } else {
+                host_dit_1d(sub_ptr, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, true);
             }
-            for (uint64_t j2 = 0ULL; j2 < r2; ++j2) {
-                host_dit_1d(row_ptr + j2, r2, r1, tw.data(), half_n2, n2, prime_idx, mod, true);
+        }
+
+        if (r0 == 3ULL) {
+            for (uint64_t j1 = 0ULL; j1 < m_row; ++j1) {
+                radix3_tail_elem(buf, tw.data(), n2, half_n2, c1, c2, m_row, row, j1,
+                                 omega_n_inv, omega_3, omega_3_inv, prime_idx, mod);
             }
         } else {
-            host_dit_1d(row_ptr, 1ULL, r2, tw.data(), half_n2, n2, prime_idx, mod, true);
-        }
-        uint64_t w_row = 1ULL;
-        uint64_t w_step = ntt_powmod(omega_n_inv, k1, prime_idx);
-        for (uint64_t j = 0ULL; j < n2; ++j) {
-            row_ptr[j] = ntt_mulmod(row_ptr[j], w_row, prime_idx);
-            w_row = ntt_mulmod(w_row, w_step, prime_idx);
+            uint64_t w_row = 1ULL;
+            uint64_t w_step = ntt_powmod(omega_n_inv, k1, prime_idx);
+            for (uint64_t j = 0ULL; j < n2; ++j) {
+                row_ptr[j] = ntt_mulmod(row_ptr[j], w_row, prime_idx);
+                w_row = ntt_mulmod(w_row, w_step, prime_idx);
+            }
         }
     }
 

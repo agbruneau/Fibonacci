@@ -120,22 +120,17 @@ int main(int argc, char** argv) {
     struct timespec t_start{}, t_compute_end{}, t_verify_start{}, t_verify_end{};
     clock_gettime(CLOCK_MONOTONIC, &t_start);
 
+    if (is_ntt) {
+        return fibcuda::run_takahashi_ntt_streaming(n, export_bin, use_zstd, false, t_start);
+    }
+
     std::vector<uint64_t> fn;
     std::vector<uint64_t> fnm1;
     uint64_t bitlen = 0ULL;
     double max_roe = 0.0;
     bool doubling_ok = false;
 
-    if (is_ntt) {
-        fibcuda::NttComputeResult ntt_res = fibcuda::run_takahashi_ntt(n);
-        if (ntt_res.exit_code != 0) {
-            return ntt_res.exit_code;
-        }
-        fn = std::move(ntt_res.fn);
-        fnm1 = std::move(ntt_res.fnm1);
-        bitlen = ntt_res.bitlen;
-        doubling_ok = ntt_res.doubling_ok;
-    } else {
+    {
         fibcuda::CufftComputeResult cufft_res = fibcuda::run_takahashi_cufft(n, allow_slow_fp64);
         if (cufft_res.exit_code != 0) {
             return cufft_res.exit_code;

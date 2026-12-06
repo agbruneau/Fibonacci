@@ -268,6 +268,72 @@ __global__ void k_reduce_mod_pint_blocks(const uint64_t* limbs, uint64_t num_lim
     }
 }
 
+__global__ void k_reduce_mod_pint_level2(const uint64_t* l1_mods, uint64_t num_l1, uint64_t* l2_mods) {
+    __shared__ uint64_t s_acc[kTileSize];
+    const uint64_t bid = static_cast<uint64_t>(blockIdx.x);
+    const uint32_t tid = threadIdx.x;
+    const uint64_t idx = bid * NTT_B_TILE + tid;
+
+    uint64_t val = (idx < num_l1) ? (l1_mods[idx] % P_INT_MOD) : 0ULL;
+    s_acc[tid] = ntt_pint_mul_pow2exp(val, (36u * tid) % 61u);
+    __syncthreads();
+
+    for (uint32_t stride = kTileSize >> 1u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_acc[tid] = ntt_pint_add(s_acc[tid], s_acc[tid + stride]);
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) {
+        l2_mods[bid] = s_acc[0];
+    }
+}
+
+__device__ __forceinline__ uint64_t dev_mulmod_u64(uint64_t a, uint64_t b, uint64_t mod) {
+    return static_cast<uint64_t>((static_cast<ntt_u128_t>(a) * static_cast<ntt_u128_t>(b)) % mod);
+}
+
+__device__ __forceinline__ uint64_t dev_addmod_u64(uint64_t a, uint64_t b, uint64_t mod) {
+    ntt_u128_t sum = static_cast<ntt_u128_t>(a) + static_cast<ntt_u128_t>(b);
+    return (sum >= mod) ? static_cast<uint64_t>(sum - mod) : static_cast<uint64_t>(sum);
+}
+
+__device__ __forceinline__ uint64_t dev_powmod_u64(uint64_t base, uint32_t exp, uint64_t mod) {
+    uint64_t res = 1ULL;
+    uint64_t cur = base % mod;
+    while (exp > 0u) {
+        if ((exp & 1u) != 0u) {
+            res = dev_mulmod_u64(res, cur, mod);
+        }
+        cur = dev_mulmod_u64(cur, cur, mod);
+        exp >>= 1u;
+    }
+    return res;
+}
+
+__global__ void k_reduce_mod_u64_blocks(const uint64_t* limbs, uint64_t num_limbs,
+                                        uint64_t r_step, uint64_t mod, uint64_t* block_mods) {
+    __shared__ uint64_t s_acc[kTileSize];
+    const uint64_t bid = static_cast<uint64_t>(blockIdx.x);
+    const uint32_t tid = threadIdx.x;
+    const uint64_t idx = bid * NTT_B_TILE + tid;
+
+    uint64_t val = (idx < num_limbs) ? (limbs[idx] % mod) : 0ULL;
+    uint64_t w = dev_powmod_u64(r_step, tid, mod);
+    s_acc[tid] = dev_mulmod_u64(val, w, mod);
+    __syncthreads();
+
+    for (uint32_t stride = kTileSize >> 1u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            s_acc[tid] = dev_addmod_u64(s_acc[tid], s_acc[tid + stride], mod);
+        }
+        __syncthreads();
+    }
+    if (tid == 0u) {
+        block_mods[bid] = s_acc[0];
+    }
+}
+
 __global__ void k_xor_bit0(uint64_t* ptr) {
     if (threadIdx.x == 0 && blockIdx.x == 0) {
         ptr[0] ^= 1ULL;
@@ -473,8 +539,8 @@ struct NttWorkspace {
         }
         release_buffers();
 
-        if (!ntt_is_power_of_two(n_fft) || n_fft > NTT_MAX_N) {
-            std::fprintf(stderr, "fib_cuda: requested NTT size %" PRIu64 " exceeds deterministic cap 2^31\n", n_fft);
+        if (!ntt_is_valid_len(n_fft)) {
+            std::fprintf(stderr, "fib_cuda: requested NTT size %" PRIu64 " is not supported (max 3*2^30)\n", n_fft);
             return 4;
         }
 
@@ -566,37 +632,122 @@ struct NttWorkspace {
             return 0;
         }
         uint64_t num_blocks = grid_for_tile(len);
-        uint64_t* d_block_mods = nullptr;
+        bool use_l2 = (num_blocks > 4096ULL);
+        uint64_t l2_blocks = use_l2 ? grid_for_tile(num_blocks) : 0ULL;
+        uint64_t total_slots = num_blocks + l2_blocks;
+
+        uint64_t* d_mods = nullptr;
         bool free_tmp = false;
-        if (d_halo != nullptr && num_blocks <= 2ULL * cap_tiles) {
-            d_block_mods = d_halo;
+        if (d_halo != nullptr && total_slots <= 2ULL * cap_tiles) {
+            d_mods = d_halo;
         } else {
-            CRT_CUDA_CHECK_RET(cudaMalloc(&d_block_mods, static_cast<size_t>(num_blocks) * sizeof(uint64_t)), 4);
+            CRT_CUDA_CHECK_RET(cudaMalloc(&d_mods, static_cast<size_t>(total_slots) * sizeof(uint64_t)), 4);
             free_tmp = true;
         }
-        k_reduce_mod_pint_blocks<<<num_blocks, kTileSize>>>(d_limbs, len, d_block_mods);
+
+        k_reduce_mod_pint_blocks<<<num_blocks, kTileSize>>>(d_limbs, len, d_mods);
         cudaError_t kerr = cudaGetLastError();
         if (kerr != cudaSuccess) {
-            if (free_tmp) {
-                cudaFree(d_block_mods);
-            }
-            std::fprintf(stderr, "fib_cuda: CUDA error in k_reduce_mod_pint_blocks: %s\n",
-                         cudaGetErrorString(kerr));
+            if (free_tmp) { cudaFree(d_mods); }
+            std::fprintf(stderr, "fib_cuda: CUDA error in k_reduce_mod_pint_blocks: %s\n", cudaGetErrorString(kerr));
             return 4;
         }
-        std::vector<uint64_t> h_mods(static_cast<size_t>(num_blocks));
-        cudaError_t cerr = cudaMemcpy(h_mods.data(), d_block_mods,
-                                      static_cast<size_t>(num_blocks) * sizeof(uint64_t),
+
+        const uint64_t* d_host_src = d_mods;
+        uint64_t host_count = num_blocks;
+        uint64_t stride_factor = 1ULL << 36;
+        if (use_l2) {
+            uint64_t* d_l2 = d_mods + num_blocks;
+            k_reduce_mod_pint_level2<<<l2_blocks, kTileSize>>>(d_mods, num_blocks, d_l2);
+            kerr = cudaGetLastError();
+            if (kerr != cudaSuccess) {
+                if (free_tmp) { cudaFree(d_mods); }
+                std::fprintf(stderr, "fib_cuda: CUDA error in k_reduce_mod_pint_level2: %s\n", cudaGetErrorString(kerr));
+                return 4;
+            }
+            d_host_src = d_l2;
+            host_count = l2_blocks;
+            stride_factor = 1ULL << 5; // 2^(36 * 256) mod (2^61 - 1)
+        }
+
+        std::vector<uint64_t> h_mods(static_cast<size_t>(host_count));
+        cudaError_t cerr = cudaMemcpy(h_mods.data(), d_host_src,
+                                      static_cast<size_t>(host_count) * sizeof(uint64_t),
                                       cudaMemcpyDeviceToHost);
         if (free_tmp) {
-            cudaFree(d_block_mods);
+            cudaFree(d_mods);
         }
         if (cerr != cudaSuccess) {
-            std::fprintf(stderr, "fib_cuda: CUDA error copying block mods: %s\n",
-                         cudaGetErrorString(cerr));
+            std::fprintf(stderr, "fib_cuda: CUDA error copying block mods: %s\n", cudaGetErrorString(cerr));
             return 4;
         }
-        out_mod = ntt_combine_block_mods_pint(h_mods.data(), h_mods.size());
+        out_mod = ntt_combine_block_mods_pint_stride(h_mods.data(), h_mods.size(), stride_factor);
+        return 0;
+    }
+
+    int reduce_mod_u64(const uint64_t* d_limbs, uint64_t len, uint64_t mod, uint64_t& out_mod) {
+        if (len == 0ULL || mod <= 1ULL) {
+            out_mod = 0ULL;
+            return 0;
+        }
+        uint64_t r64 = static_cast<uint64_t>((static_cast<ntt_u128_t>(1ULL) << 64) % mod);
+        uint64_t num_blocks = grid_for_tile(len);
+        bool use_l2 = (num_blocks > 4096ULL);
+        uint64_t l2_blocks = use_l2 ? grid_for_tile(num_blocks) : 0ULL;
+        uint64_t total_slots = num_blocks + l2_blocks;
+
+        uint64_t* d_mods = nullptr;
+        bool free_tmp = false;
+        if (d_halo != nullptr && total_slots <= 2ULL * cap_tiles) {
+            d_mods = d_halo;
+        } else {
+            CRT_CUDA_CHECK_RET(cudaMalloc(&d_mods, static_cast<size_t>(total_slots) * sizeof(uint64_t)), 4);
+            free_tmp = true;
+        }
+
+        k_reduce_mod_u64_blocks<<<num_blocks, kTileSize>>>(d_limbs, len, r64, mod, d_mods);
+        cudaError_t kerr = cudaGetLastError();
+        if (kerr != cudaSuccess) {
+            if (free_tmp) { cudaFree(d_mods); }
+            std::fprintf(stderr, "fib_cuda: CUDA error in k_reduce_mod_u64_blocks: %s\n", cudaGetErrorString(kerr));
+            return 4;
+        }
+
+        uint64_t r_block = powmod_u64(r64, NTT_B_TILE, mod);
+        const uint64_t* d_host_src = d_mods;
+        uint64_t host_count = num_blocks;
+        uint64_t combine_stride = r_block;
+        if (use_l2) {
+            uint64_t* d_l2 = d_mods + num_blocks;
+            k_reduce_mod_u64_blocks<<<l2_blocks, kTileSize>>>(d_mods, num_blocks, r_block, mod, d_l2);
+            kerr = cudaGetLastError();
+            if (kerr != cudaSuccess) {
+                if (free_tmp) { cudaFree(d_mods); }
+                std::fprintf(stderr, "fib_cuda: CUDA error in k_reduce_mod_u64_level2: %s\n", cudaGetErrorString(kerr));
+                return 4;
+            }
+            d_host_src = d_l2;
+            host_count = l2_blocks;
+            combine_stride = powmod_u64(r_block, NTT_B_TILE, mod);
+        }
+
+        std::vector<uint64_t> h_mods(static_cast<size_t>(host_count));
+        cudaError_t cerr = cudaMemcpy(h_mods.data(), d_host_src,
+                                      static_cast<size_t>(host_count) * sizeof(uint64_t),
+                                      cudaMemcpyDeviceToHost);
+        if (free_tmp) {
+            cudaFree(d_mods);
+        }
+        if (cerr != cudaSuccess) {
+            std::fprintf(stderr, "fib_cuda: CUDA error copying challenge mods: %s\n", cudaGetErrorString(cerr));
+            return 4;
+        }
+        uint64_t acc = 0ULL;
+        for (size_t b = h_mods.size(); b > 0; --b) {
+            acc = static_cast<uint64_t>(
+                (static_cast<ntt_u128_t>(acc) * combine_stride + (h_mods[b - 1] % mod)) % mod);
+        }
+        out_mod = acc;
         return 0;
     }
 
@@ -618,7 +769,7 @@ struct NttWorkspace {
         }
 
         uint64_t l_words = ntt_num_words_48(op_bitlen);
-        uint64_t n_fft = ntt_next_pow2_len(l_words);
+        uint64_t n_fft = ntt_next_mixed_len(l_words);
         int rc = ensure_for_n(n_fft, active_operand_bytes);
         if (rc != 0) {
             return rc;
@@ -730,7 +881,7 @@ int check_ntt_device_preflight() {
 
 uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes) {
     uint64_t lo = 0ULL;
-    uint64_t hi = 148470000000ULL; // N <= 2^31 CRT acyclic cap
+    uint64_t hi = 222790000000ULL; // N <= 3*2^30 CRT acyclic cap
     while (lo < hi) {
         uint64_t mid = lo + (hi - lo + 1ULL) / 2ULL;
         uint64_t bits = estimate_fib_bitlen(mid);
@@ -738,8 +889,8 @@ uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes
         uint64_t s_bytes = limbs * 8ULL;
         uint64_t half_bits = (bits / 2ULL) + 64ULL;
         uint64_t l_words = ntt_num_words_48(half_bits);
-        uint64_t n_fft = ntt_next_pow2_len(l_words);
-        if (n_fft > NTT_MAX_N) {
+        uint64_t n_fft = ntt_next_mixed_len(l_words);
+        if (n_fft > NTT_J3_MAX_N) {
             hi = mid - 1ULL;
             continue;
         }
@@ -753,15 +904,30 @@ uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes
     return lo;
 }
 
-int ntt_run_gpu_takahashi(uint64_t n,
-                          int start_bit,
-                          int s_init,
-                          const std::vector<uint64_t>& a_init,
-                          const std::vector<uint64_t>& c_init,
-                          bool inject_fault,
-                          NttComputeResult& out_res) {
-    NttWorkspace ws;
-    if (ws.init_scalars() != 0) {
+namespace {
+
+double crt_elapsed_ms(struct timespec t0, struct timespec t1) {
+    double sec = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1000.0;
+    double nsec = static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
+    double d = sec + nsec;
+    return (d < 0.0) ? 0.0 : d;
+}
+
+// Executes Takahashi steps i = start_bit..0 in VRAM, leaving final F(n) in ws.d_ntt1 (out_fn_len)
+// and F(n-1) in ws.d_ntt2 (out_fnm1_len). Caller must have start_bit >= 0.
+int ntt_exec_gpu_loop(NttWorkspace& ws,
+                      uint64_t n,
+                      int start_bit,
+                      int s_init,
+                      const std::vector<uint64_t>& a_init,
+                      const std::vector<uint64_t>& c_init,
+                      bool inject_fault,
+                      uint64_t& out_fn_len,
+                      uint64_t& out_fnm1_len,
+                      uint64_t& out_last_a_mod,
+                      uint64_t& out_last_c_mod,
+                      int& out_last_s_in) {
+    if (start_bit < 0) {
         return 4;
     }
 
@@ -771,7 +937,7 @@ int ntt_run_gpu_takahashi(uint64_t n,
 
     uint64_t final_half_bits = (est_final_bits / 2ULL) + 64ULL;
     uint64_t l_worst = ntt_num_words_48(final_half_bits);
-    uint64_t n_fft_worst = ntt_next_pow2_len(l_worst);
+    uint64_t n_fft_worst = ntt_next_mixed_len(l_worst);
     if (ws.ensure_for_n(n_fft_worst, 0ULL) != 0) {
         return 4;
     }
@@ -803,12 +969,9 @@ int ntt_run_gpu_takahashi(uint64_t n,
     }
 
     int s = s_init;
-    uint64_t last_a_mod = 0ULL;
-    uint64_t last_c_mod = 0ULL;
-    int last_s_in = s_init;
-    uint64_t final_fn_len = 0ULL;
-    uint64_t final_fnm1_len = 0ULL;
-    bool copied_final_directly = false;
+    out_last_a_mod = 0ULL;
+    out_last_c_mod = 0ULL;
+    out_last_s_in = s_init;
 
     for (int i = start_bit; i >= 0; --i) {
         int bit_i = static_cast<int>((n >> i) & 1ULL);
@@ -824,9 +987,9 @@ int ntt_run_gpu_takahashi(uint64_t n,
         uint64_t n_fft_a = 0ULL;
         uint64_t op_bytes_a = (an + cn) * sizeof(uint64_t);
         if (is_last) {
-            last_s_in = s;
+            out_last_s_in = s;
         }
-        int rc = ws.square_to_words(&d_a, an, a_bitlen, op_bytes_a, is_last, last_a_mod, true, n_fft_a);
+        int rc = ws.square_to_words(&d_a, an, a_bitlen, op_bytes_a, is_last, out_last_a_mod, true, n_fft_a);
         if (rc != 0) {
             cleanup_ac();
             return rc;
@@ -866,7 +1029,7 @@ int ntt_run_gpu_takahashi(uint64_t n,
 
         uint64_t n_fft_c = 0ULL;
         uint64_t op_bytes_c = (san_cap + cn) * sizeof(uint64_t);
-        rc = ws.square_to_words(&d_c, cn, c_bitlen, op_bytes_c, is_last, last_c_mod, true, n_fft_c);
+        rc = ws.square_to_words(&d_c, cn, c_bitlen, op_bytes_c, is_last, out_last_c_mod, true, n_fft_c);
         if (rc != 0) {
             cudaFree(d_sa);
             cleanup_ac();
@@ -946,21 +1109,8 @@ int ntt_run_gpu_takahashi(uint64_t n,
         }
 
         if (is_last) {
-            final_fn_len = an;
-            final_fnm1_len = cn;
-            out_res.fn.resize(static_cast<size_t>(final_fn_len));
-            out_res.fnm1.resize(static_cast<size_t>(final_fnm1_len));
-            if (final_fn_len > 0ULL &&
-                cudaMemcpy(out_res.fn.data(), ws.d_ntt1, static_cast<size_t>(final_fn_len) * sizeof(uint64_t),
-                           cudaMemcpyDeviceToHost) != cudaSuccess) {
-                return 4;
-            }
-            if (final_fnm1_len > 0ULL &&
-                cudaMemcpy(out_res.fnm1.data(), ws.d_ntt2, static_cast<size_t>(final_fnm1_len) * sizeof(uint64_t),
-                           cudaMemcpyDeviceToHost) != cudaSuccess) {
-                return 4;
-            }
-            copied_final_directly = true;
+            out_fn_len = an;
+            out_fnm1_len = cn;
         } else {
             if (an > 0ULL) {
                 if (cudaMalloc(&d_a, static_cast<size_t>(an) * sizeof(uint64_t)) != cudaSuccess ||
@@ -981,20 +1131,45 @@ int ntt_run_gpu_takahashi(uint64_t n,
         }
     }
 
-    if (!copied_final_directly) {
-        out_res.fn.resize(static_cast<size_t>(an));
-        out_res.fnm1.resize(static_cast<size_t>(cn));
-        if (an > 0ULL && cudaMemcpy(out_res.fn.data(), d_a, static_cast<size_t>(an) * sizeof(uint64_t),
-                                    cudaMemcpyDeviceToHost) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-        if (cn > 0ULL && cudaMemcpy(out_res.fnm1.data(), d_c, static_cast<size_t>(cn) * sizeof(uint64_t),
-                                    cudaMemcpyDeviceToHost) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-        cleanup_ac();
+    return 0;
+}
+
+} // namespace
+
+int ntt_run_gpu_takahashi(uint64_t n,
+                          int start_bit,
+                          int s_init,
+                          const std::vector<uint64_t>& a_init,
+                          const std::vector<uint64_t>& c_init,
+                          bool inject_fault,
+                          NttComputeResult& out_res) {
+    NttWorkspace ws;
+    if (ws.init_scalars() != 0) {
+        return 4;
+    }
+
+    uint64_t final_fn_len = 0ULL;
+    uint64_t final_fnm1_len = 0ULL;
+    uint64_t last_a_mod = 0ULL;
+    uint64_t last_c_mod = 0ULL;
+    int last_s_in = s_init;
+    int rc = ntt_exec_gpu_loop(ws, n, start_bit, s_init, a_init, c_init, inject_fault,
+                               final_fn_len, final_fnm1_len, last_a_mod, last_c_mod, last_s_in);
+    if (rc != 0) {
+        return rc;
+    }
+
+    out_res.fn.resize(static_cast<size_t>(final_fn_len));
+    out_res.fnm1.resize(static_cast<size_t>(final_fnm1_len));
+    if (final_fn_len > 0ULL &&
+        cudaMemcpy(out_res.fn.data(), ws.d_ntt1, static_cast<size_t>(final_fn_len) * sizeof(uint64_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return 4;
+    }
+    if (final_fnm1_len > 0ULL &&
+        cudaMemcpy(out_res.fnm1.data(), ws.d_ntt2, static_cast<size_t>(final_fnm1_len) * sizeof(uint64_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return 4;
     }
 
     while (!out_res.fn.empty() && out_res.fn.back() == 0ULL) {
@@ -1011,6 +1186,143 @@ int ntt_run_gpu_takahashi(uint64_t n,
         last_a_mod, last_c_mod, last_s_in, static_cast<int>(n & 1ULL), fn_mod_pint, fnm1_mod_pint);
     out_res.exit_code = out_res.doubling_ok ? 0 : 3;
     return out_res.exit_code;
+}
+
+int ntt_run_gpu_takahashi_streaming(uint64_t n,
+                                    int start_bit,
+                                    int s_init,
+                                    const std::vector<uint64_t>& a_init,
+                                    const std::vector<uint64_t>& c_init,
+                                    bool inject_fault,
+                                    const char* export_bin,
+                                    bool use_zstd,
+                                    const struct timespec& t_start) {
+    NttWorkspace ws;
+    if (ws.init_scalars() != 0) {
+        return 4;
+    }
+
+    uint64_t fn_len = 0ULL;
+    uint64_t fnm1_len = 0ULL;
+    uint64_t last_a_mod = 0ULL;
+    uint64_t last_c_mod = 0ULL;
+    int last_s_in = s_init;
+    int rc = ntt_exec_gpu_loop(ws, n, start_bit, s_init, a_init, c_init, inject_fault,
+                               fn_len, fnm1_len, last_a_mod, last_c_mod, last_s_in);
+    if (rc != 0) {
+        return rc;
+    }
+
+    uint64_t top_limb = 0ULL;
+    if (fn_len > 0ULL && cudaMemcpy(&top_limb, ws.d_ntt1 + (fn_len - 1ULL),
+                                    sizeof(uint64_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        std::fprintf(stderr, "fib_cuda: failed to read top limb from VRAM\n");
+        return 4;
+    }
+    uint64_t bitlen = (fn_len == 0ULL) ? 0ULL : ((fn_len - 1ULL) * 64ULL + u64_bitlen(top_limb));
+
+    struct timespec t_compute_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
+    double compute_ms = crt_elapsed_ms(t_start, t_compute_end);
+
+    char top18[19];
+    size_t win_count = static_cast<size_t>(std::min(fn_len, uint64_t{10}));
+    std::vector<uint64_t> top_win(win_count, 0ULL);
+    if (win_count > 0u &&
+        cudaMemcpy(top_win.data(), ws.d_ntt1 + (fn_len - win_count),
+                   win_count * sizeof(uint64_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        std::fprintf(stderr, "fib_cuda: failed to copy top window from VRAM\n");
+        return 4;
+    }
+    if (!compute_top18_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len), bitlen, top18)) {
+        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits from VRAM window\n");
+        return 4;
+    }
+
+    auto read_fn_chunk = [&](size_t start_limb, size_t count, uint64_t* dst) -> bool {
+        if (count == 0u) {
+            return true;
+        }
+        return cudaMemcpy(dst, ws.d_ntt1 + start_limb,
+                          count * sizeof(uint64_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+    };
+
+    char sha_hex[65];
+    if (!compute_fibc_sha256_streamed(n, bitlen, static_cast<size_t>(fn_len), read_fn_chunk, sha_hex)) {
+        std::fprintf(stderr, "fib_cuda: failed to stream FIBC v1 SHA-256\n");
+        return 4;
+    }
+
+    char mod18[19];
+    if (!compute_mod10e18_streamed(static_cast<size_t>(fn_len), read_fn_chunk, mod18)) {
+        std::fprintf(stderr, "fib_cuda: failed to stream mod10e18\n");
+        return 4;
+    }
+
+    if (!emit_commit(stdout, "cuda-ntt", n, bitlen, fn_len,
+                     sha_hex, top18, mod18, compute_ms, 0.0, false)) {
+        std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
+        return 4;
+    }
+
+    char challenge_line[PROTOCOL_MAX_LINE + 1];
+    size_t challenge_len = 0;
+    if (!read_bounded_line(stdin, challenge_line, sizeof(challenge_line), &challenge_len)) {
+        std::fprintf(stderr, "fib_cuda: missing or oversized CHALLENGE line\n");
+        return 2;
+    }
+
+    uint64_t primes[8];
+    if (!parse_challenge_line(challenge_line, challenge_len, primes)) {
+        std::fprintf(stderr, "fib_cuda: invalid or composite CHALLENGE primes\n");
+        return 2;
+    }
+
+    struct timespec t_verify_start{}, t_verify_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
+
+    uint64_t fn_mod_p[8];
+    uint64_t fnm1_mod_p[8];
+    for (int i = 0; i < 8; ++i) {
+        if (ws.reduce_mod_u64(ws.d_ntt1, fn_len, primes[i], fn_mod_p[i]) != 0 ||
+            ws.reduce_mod_u64(ws.d_ntt2, fnm1_len, primes[i], fnm1_mod_p[i]) != 0) {
+            return 4;
+        }
+    }
+    bool cassini_ok = check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
+
+    uint64_t fn_mod_pint = 0ULL;
+    uint64_t fnm1_mod_pint = 0ULL;
+    if (ws.reduce_mod_pint(ws.d_ntt1, fn_len, fn_mod_pint) != 0 ||
+        ws.reduce_mod_pint(ws.d_ntt2, fnm1_len, fnm1_mod_pint) != 0) {
+        return 4;
+    }
+    bool doubling_ok = verify_last_doubling_step(
+        last_a_mod, last_c_mod, last_s_in, static_cast<int>(n & 1ULL), fn_mod_pint, fnm1_mod_pint);
+
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
+    double verify_ms = crt_elapsed_ms(t_verify_start, t_verify_end);
+
+    if (!emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, doubling_ok, verify_ms)) {
+        std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
+        return 4;
+    }
+
+    if (!cassini_ok || !doubling_ok) {
+        std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
+                     cassini_ok ? 1 : 0, doubling_ok ? 1 : 0);
+        return 3;
+    }
+
+    if (export_bin != nullptr) {
+        if (!write_fibc_file_streamed(export_bin, n, bitlen, static_cast<size_t>(fn_len),
+                                      read_fn_chunk, use_zstd)) {
+            std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
+            return 4;
+        }
+    }
+
+    return 0;
 }
 
 int ntt_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,

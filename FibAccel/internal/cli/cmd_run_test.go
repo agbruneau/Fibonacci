@@ -445,33 +445,34 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		t.Fatalf("write fake binary: %v", err)
 	}
 
-	// Until T11, --target colab with --export-bin or --export-dec must exit 4 with exact message at 0 CU.
+	// Missing parent directory for Colab export must fail fast before any colab new call (0 CU).
 	for _, tc := range []struct {
 		name string
 		cfg  RunConfig
 	}{
 		{
-			name: "export-bin",
+			name: "export-bin-missing-parent",
 			cfg: RunConfig{
-				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint},
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
 				N:            10,
-				ExportBin:    filepath.Join(tmpDir, "out.fibc"),
+				ExportBin:    filepath.Join(tmpDir, "missing-dir", "out.fibc"),
 			},
 		},
 		{
-			name: "export-dec",
+			name: "export-dec-is-dir",
 			cfg: RunConfig{
-				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint},
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
 				N:            10,
-				ExportDec:    filepath.Join(tmpDir, "out.dec"),
+				ExportDec:    tmpDir,
 			},
 		},
 	} {
-		t.Run("t11_export_guard_"+tc.name, func(t *testing.T) {
+		t.Run("colab_export_preflight_dest_"+tc.name, func(t *testing.T) {
 			t.Parallel()
 			var out, errBuf bytes.Buffer
 			var runnerTouched atomic.Bool
 			deps := runDeps{
+				resolveWorkerBin: func(string) (string, error) { return binPath, nil },
 				newColabClient: func(cfgPath string) *colab.Client {
 					return colab.NewClient(&colabBenchTestRunner{
 						runFn: func(context.Context, colab.CommandSpec) (colab.RunResult, error) {
@@ -482,14 +483,272 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				},
 			}
 			code := runWithDeps(t.Context(), tc.cfg, IO{Out: &out, Err: &errBuf}, deps)
-			if code != ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "colab streamed export not delivered until T11") {
+			if code != ExitInfra || out.Len() != 0 {
 				t.Fatalf("got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 			}
 			if runnerTouched.Load() {
-				t.Fatalf("Colab runner must not be called when export is rejected in J0")
+				t.Fatalf("Colab runner must not be called when export dest is invalid")
 			}
 		})
 	}
+
+	t.Run("colab_streamed_export_bin_zstd_and_keep_cleanup", func(t *testing.T) {
+		t.Parallel()
+		rawBytes := []byte{'F', 'I', 'B', 'C', 1, 0, 0, 0, 0x00, 0x0A, 0x0D, 0x1A, 0xFF, 0xFE}
+		var mu sync.Mutex
+		var workerArgs []string
+		var catArgs []string
+		var rmCmds []string
+
+		runner := &colabBenchTestRunner{
+			runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 1.07/hr\nActive assignments: 0\n"}, nil
+				case "sessions":
+					return colab.RunResult{Stdout: "[fibaccel-keep-j3] m-s-keepj3 | Hardware: T4 | Shape: Standard | Variant: GPU\n"}, nil
+				case "ssh":
+					if len(spec.Args) > 0 && strings.Contains(spec.Args[len(spec.Args)-1], "rm -f ") {
+						if ctx.Err() != nil {
+							t.Errorf("rm -f ctx was canceled: %v", ctx.Err())
+						}
+						mu.Lock()
+						rmCmds = append(rmCmds, spec.Args[len(spec.Args)-1])
+						mu.Unlock()
+					}
+					return colab.RunResult{}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				joined := strings.Join(spec.Args, " ")
+				if strings.Contains(joined, " -- cat ") {
+					mu.Lock()
+					catArgs = slices.Clone(spec.Args)
+					mu.Unlock()
+					if !spec.NullStdin {
+						t.Errorf("expected NullStdin=true on export cat stream")
+					}
+					return &colab.Stream{
+						Stdout: io.NopCloser(bytes.NewReader(rawBytes)),
+						Stderr: io.NopCloser(strings.NewReader("")),
+						Wait:   func() (int, error) { return 0, nil },
+					}, nil
+				}
+				mu.Lock()
+				workerArgs = slices.Clone(spec.Args)
+				mu.Unlock()
+				p, err := startSimulatedNTTWorker(10)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "f10.fibc.zst")
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCUDANTT,
+				EffectiveEngine: EngineCUDANTT,
+				Accelerator:     AccelT4,
+				Session:         "fibaccel-keep-j3",
+				Keep:            true,
+				NoFibGo:         true,
+				JSON:            true,
+			},
+			N:         10,
+			ExportBin: dest,
+			Zstd:      true,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: false}, nil
+			},
+		})
+		if code != ExitOK {
+			t.Fatalf("colab export code=%d err=%q", code, errBuf.String())
+		}
+		joinedWorker := strings.Join(workerArgs, " ")
+		if !strings.Contains(joinedWorker, "--export-bin /tmp/fibaccel/export-") || !strings.Contains(joinedWorker, ".fibc.zst --zstd") {
+			t.Fatalf("unexpected remote worker export args: %v", workerArgs)
+		}
+		if len(catArgs) == 0 || !strings.Contains(strings.Join(catArgs, " "), " -- cat /tmp/fibaccel/export-") {
+			t.Fatalf("expected non-PTY cat stream, got %v", catArgs)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, rawBytes) {
+			t.Fatalf("exported file mismatch: err=%v got=%x", err, got)
+		}
+		if len(rmCmds) != 1 || !strings.Contains(rmCmds[0], ".fibc.zst") {
+			t.Fatalf("expected remote rm -f cleanup under --keep, got %v", rmCmds)
+		}
+	})
+
+	t.Run("colab_export_proof_failure_skips_stream_and_cleans_remote_tmp", func(t *testing.T) {
+		t.Parallel()
+		var catCalled atomic.Bool
+		var rmCount atomic.Int32
+		var stopCount atomic.Int32
+
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					stopCount.Add(1)
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				case "ssh":
+					if len(spec.Args) > 0 && strings.Contains(spec.Args[len(spec.Args)-1], "rm -f ") {
+						rmCount.Add(1)
+					}
+					return colab.RunResult{}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				if strings.Contains(strings.Join(spec.Args, " "), " -- cat ") {
+					catCalled.Store(true)
+					return nil, errors.New("cat must not run on PROOF failure")
+				}
+				p, err := startSimulatedFlintWorker(10, true, false, false, false)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		dest := filepath.Join(t.TempDir(), "never.fibc")
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N:         10,
+			ExportBin: dest,
+			ExportDec: filepath.Join(t.TempDir(), "never.dec"),
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+			},
+		})
+		if code != ExitVerifyFailed {
+			t.Fatalf("PROOF failure got code=%d, want 3 (err=%q)", code, errBuf.String())
+		}
+		if catCalled.Load() {
+			t.Fatal("export cat stream must NOT run when PROOF fails")
+		}
+		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("local export file must not exist after PROOF failure (stat=%v)", err)
+		}
+		if rmCount.Load() != 2 || stopCount.Load() != 1 {
+			t.Fatalf("expected rmCount=2 stopCount=1, got rm=%d stop=%d", rmCount.Load(), stopCount.Load())
+		}
+	})
+
+	t.Run("colab_export_midstream_ssh_error_leaves_no_local_file_and_cleans_remote", func(t *testing.T) {
+		t.Parallel()
+		var rmCount atomic.Int32
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					return colab.RunResult{}, nil
+				case "ssh":
+					if len(spec.Args) > 0 && strings.Contains(spec.Args[len(spec.Args)-1], "rm -f ") {
+						rmCount.Add(1)
+					}
+					return colab.RunResult{}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				if strings.Contains(strings.Join(spec.Args, " "), " -- cat ") {
+					return &colab.Stream{
+						Stdout: io.NopCloser(bytes.NewReader([]byte("partial"))),
+						Stderr: io.NopCloser(strings.NewReader("Connection closed by remote host")),
+						Wait:   func() (int, error) { return 255, errors.New("exit 255") },
+					}, nil
+				}
+				p, err := startSimulatedFlintWorker(10, false, false, false, false)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "aborted.dec")
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N:         10,
+			ExportDec: dest,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+			},
+		})
+		if code != ExitInfra || out.Len() != 0 {
+			t.Fatalf("midstream ssh error got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+		if entries, err := os.ReadDir(destDir); err != nil || len(entries) != 0 {
+			t.Fatalf("expected clean empty destDir after SSH failure, got %+v (err=%v)", entries, err)
+		}
+		if rmCount.Load() != 1 {
+			t.Fatalf("expected rmCount=1 on SSH error, got %d", rmCount.Load())
+		}
+	})
 
 	t.Run("happy_path_single_session_and_local_fibgo", func(t *testing.T) {
 		t.Parallel()
@@ -1321,9 +1580,25 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 	nttArgs := buildRemoteWorkerArgs(RunConfig{
 		TargetConfig: TargetConfig{EffectiveEngine: EngineCUDANTT},
 		N:            42,
-	})
+	}, "", "")
 	if !slices.Equal(nttArgs, []string{"--mode", "ntt", "--n", "42"}) {
 		t.Errorf("buildRemoteWorkerArgs(cuda-ntt) = %v", nttArgs)
+	}
+	cufftExp := buildRemoteWorkerArgs(RunConfig{
+		TargetConfig: TargetConfig{EffectiveEngine: EngineCUDACuFFT, AllowSlowFP64: true},
+		N:            42,
+		Zstd:         true,
+	}, "/tmp/fibaccel/a.fibc.zst", "")
+	if !slices.Equal(cufftExp, []string{"--mode", "cufft", "--n", "42", "--allow-slow-fp64", "--export-bin", "/tmp/fibaccel/a.fibc.zst", "--zstd"}) {
+		t.Errorf("buildRemoteWorkerArgs(cuda-cufft export) = %v", cufftExp)
+	}
+	flintExp := buildRemoteWorkerArgs(RunConfig{
+		TargetConfig: TargetConfig{EffectiveEngine: EngineCPUFlint, Threads: 4},
+		N:            42,
+		Zstd:         true,
+	}, "/tmp/fibaccel/b.fibc.zst", "/tmp/fibaccel/b.dec")
+	if !slices.Equal(flintExp, []string{"--n", "42", "--threads", "4", "--export-bin", "/tmp/fibaccel/b.fibc.zst", "--zstd", "--export-dec", "/tmp/fibaccel/b.dec"}) {
+		t.Errorf("buildRemoteWorkerArgs(cpu-flint export) = %v", flintExp)
 	}
 }
 

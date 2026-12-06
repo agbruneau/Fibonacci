@@ -157,6 +157,21 @@ static inline void put_u64_le(uint8_t *dst, uint64_t v) {
     }
 }
 
+static inline uint32_t get_u32_le(const uint8_t *src) {
+    return (uint32_t)src[0] |
+           ((uint32_t)src[1] << 8) |
+           ((uint32_t)src[2] << 16) |
+           ((uint32_t)src[3] << 24);
+}
+
+static inline uint64_t get_u64_le(const uint8_t *src) {
+    uint64_t v = 0ULL;
+    for (int i = 0; i < 8; i++) {
+        v |= ((uint64_t)src[i] << (8 * i));
+    }
+    return v;
+}
+
 static int validate_canonical_limbs(uint64_t n, uint64_t bitlen, mp_srcptr limbs, mp_size_t num_limbs) {
     if ((n == 0) != (bitlen == 0)) {
         return -1;
@@ -184,6 +199,38 @@ void fib_fibc_encode_header(uint8_t hdr[24], uint64_t n, uint64_t bitlen) {
     put_u32_le(hdr + 4, 1u);
     put_u64_le(hdr + 8, n);
     put_u64_le(hdr + 16, bitlen);
+}
+
+int fib_fibc_decode_header(const uint8_t hdr[24], uint64_t *out_n, uint64_t *out_bitlen, uint64_t *out_num_limbs) {
+    if (hdr == NULL || hdr[0] != 'F' || hdr[1] != 'I' || hdr[2] != 'B' || hdr[3] != 'C') {
+        return -1;
+    }
+    if (get_u32_le(hdr + 4) != 1u) {
+        return -1;
+    }
+    uint64_t n = get_u64_le(hdr + 8);
+    uint64_t bitlen = get_u64_le(hdr + 16);
+    if ((n == 0ULL) != (bitlen == 0ULL)) {
+        return -1;
+    }
+    uint64_t num_limbs = (bitlen == 0ULL) ? 0ULL : ((bitlen - 1ULL) / 64ULL + 1ULL);
+    if (out_n != NULL) {
+        *out_n = n;
+    }
+    if (out_bitlen != NULL) {
+        *out_bitlen = bitlen;
+    }
+    if (out_num_limbs != NULL) {
+        *out_num_limbs = num_limbs;
+    }
+    return 0;
+}
+
+uint64_t fib_fibc_payload_byte_offset(uint64_t limb_idx) {
+    if (limb_idx > (UINT64_MAX - UINT64_C(24)) / UINT64_C(8)) {
+        return 0ULL;
+    }
+    return UINT64_C(24) + limb_idx * UINT64_C(8);
 }
 
 #define FIBC_CHUNK_LIMBS 4096

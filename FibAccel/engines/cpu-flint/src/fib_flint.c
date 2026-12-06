@@ -11,6 +11,8 @@
 
 _Static_assert(sizeof(mp_size_t) == 8, "mp_size_t must be 64-bit");
 _Static_assert(sizeof(mp_limb_t) == 8, "mp_limb_t must be 64-bit");
+_Static_assert(sizeof(unsigned long) == 8, "unsigned long must be 64-bit for MPFR shifts");
+_Static_assert(sizeof(size_t) == 8, "size_t must be 64-bit");
 
 const uint64_t fib_small_table[94] = {
     UINT64_C(0),

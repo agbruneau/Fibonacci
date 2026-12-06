@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <vector>
 
 namespace fibcuda {
@@ -478,6 +480,95 @@ NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault)
     res.doubling_ok = st.doubling_ok;
     res.exit_code = st.doubling_ok ? 0 : 3;
     return res;
+}
+
+int run_takahashi_ntt_streaming(uint64_t n,
+                                const char* export_bin,
+                                bool use_zstd,
+                                bool inject_fault,
+                                const struct timespec& t_start) {
+    if (check_ntt_device_preflight() != 0) {
+        return 4;
+    }
+
+    auto tak_elapsed_ms = [](const struct timespec& t0, const struct timespec& t1) -> double {
+        double sec = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1000.0;
+        double nsec = static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
+        double d = sec + nsec;
+        return (d < 0.0) ? 0.0 : d;
+    };
+
+    HostWarmupState st = takahashi_host_warmup(n, inject_fault);
+    if (st.finished_on_host) {
+        uint64_t bitlen = limbs_bitlen(st.a.data(), st.a.size());
+        struct timespec t_compute_end{};
+        clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
+        double compute_ms = tak_elapsed_ms(t_start, t_compute_end);
+
+        char sha_hex[65];
+        if (!compute_fibc_sha256(n, bitlen, st.a.data(), st.a.size(), sha_hex)) {
+            std::fprintf(stderr, "fib_cuda: failed to hash FIBC v1 stream\n");
+            return 4;
+        }
+        char top18[19];
+        if (!compute_top18(st.a.data(), st.a.size(), bitlen, top18)) {
+            std::fprintf(stderr, "fib_cuda: failed to compute top18_digits\n");
+            return 4;
+        }
+        char mod18[19];
+        compute_mod10e18(st.a.data(), st.a.size(), mod18);
+
+        if (!emit_commit(stdout, "cuda-ntt", n, bitlen,
+                         static_cast<uint64_t>(st.a.size()),
+                         sha_hex, top18, mod18, compute_ms, 0.0, false)) {
+            std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
+            return 4;
+        }
+
+        char challenge_line[PROTOCOL_MAX_LINE + 1];
+        size_t challenge_len = 0;
+        if (!read_bounded_line(stdin, challenge_line, sizeof(challenge_line), &challenge_len)) {
+            std::fprintf(stderr, "fib_cuda: missing or oversized CHALLENGE line\n");
+            return 2;
+        }
+        uint64_t primes[8];
+        if (!parse_challenge_line(challenge_line, challenge_len, primes)) {
+            std::fprintf(stderr, "fib_cuda: invalid or composite CHALLENGE primes\n");
+            return 2;
+        }
+
+        struct timespec t_verify_start{}, t_verify_end{};
+        clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
+        uint64_t fn_mod_p[8];
+        uint64_t fnm1_mod_p[8];
+        for (int i = 0; i < 8; ++i) {
+            fn_mod_p[i] = reduce_limbs_mod_u64(st.a.data(), st.a.size(), primes[i]);
+            fnm1_mod_p[i] = reduce_limbs_mod_u64(st.c.data(), st.c.size(), primes[i]);
+        }
+        bool cassini_ok = check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
+        clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
+        double verify_ms = tak_elapsed_ms(t_verify_start, t_verify_end);
+
+        if (!emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, st.doubling_ok, verify_ms)) {
+            std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
+            return 4;
+        }
+        if (!cassini_ok || !st.doubling_ok) {
+            std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
+                         cassini_ok ? 1 : 0, st.doubling_ok ? 1 : 0);
+            return 3;
+        }
+        if (export_bin != nullptr) {
+            if (!write_fibc_file(export_bin, n, bitlen, st.a.data(), st.a.size(), use_zstd)) {
+                std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
+                return 4;
+            }
+        }
+        return 0;
+    }
+
+    return ntt_run_gpu_takahashi_streaming(
+        n, st.next_bit, st.s, st.a, st.c, inject_fault, export_bin, use_zstd, t_start);
 }
 
 } // namespace fibcuda

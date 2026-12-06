@@ -27,7 +27,7 @@ bash "${SCRIPT_DIR}/check.sh"
 step "2. build-flint-wsl.sh and cpu-flint unit tests"
 bash "${SCRIPT_DIR}/build-flint-wsl.sh"
 FLINT_PREFIX="${FIBACCEL_FLINT_PREFIX:-${HOME}/.cache/fibaccel-deps/prefix}"
-FLINT_PREFIX="${FLINT_PREFIX}" make -C "${REPO_ROOT}/engines/cpu-flint" test
+FLINT_PREFIX="${FLINT_PREFIX}" make -C "${REPO_ROOT}/engines/cpu-flint" test test-mpn64
 
 step "2b. FibGo read-only parity and golden dataset verification"
 FIBGO_BIN="../FibGo/fibcalc"
@@ -84,9 +84,9 @@ if [ -d "/usr/local/cuda-13.0/bin" ]; then
 fi
 if [ -f "${REPO_ROOT}/engines/cuda/Makefile" ] && command -v nvcc >/dev/null 2>&1; then
     bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
-    make -C "${REPO_ROOT}/engines/cuda" test-host test-ntt-host test-crt-host
+    make -C "${REPO_ROOT}/engines/cuda" test-host test-ntt-host test-crt-host test-scale-host
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
-        make -C "${REPO_ROOT}/engines/cuda" test-gpu test-ntt-gpu test-crt-gpu
+        make -C "${REPO_ROOT}/engines/cuda" test-gpu test-ntt-gpu test-crt-gpu test-scale-gpu
         CUDA_GATE_STATUS="PASS (host + GPU)"
     else
         echo "SKIP: no NVIDIA GPU detected; GPU tests skipped (0 CU)"

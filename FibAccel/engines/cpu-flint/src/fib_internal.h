@@ -57,6 +57,8 @@ void fib_sha256_final(fib_sha256_ctx_t *ctx, uint8_t digest[32]);
 void fib_sha256_hex(const uint8_t digest[32], char hex_out[65]);
 
 void fib_fibc_encode_header(uint8_t hdr[24], uint64_t n, uint64_t bitlen);
+int fib_fibc_decode_header(const uint8_t hdr[24], uint64_t *out_n, uint64_t *out_bitlen, uint64_t *out_num_limbs);
+uint64_t fib_fibc_payload_byte_offset(uint64_t limb_idx);
 int fib_fibc_compute_sha256(uint64_t n, uint64_t bitlen, mp_srcptr limbs, mp_size_t num_limbs, char hex_out[65]);
 int fib_fibc_write_file(const char *path, uint64_t n, uint64_t bitlen, mp_srcptr limbs, mp_size_t num_limbs, int use_zstd);
 int fib_zstd_decompress_stream(FILE *in, FILE *out);

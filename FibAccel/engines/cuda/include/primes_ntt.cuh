@@ -22,6 +22,8 @@ inline constexpr uint64_t EPS1 = 0x00000000ffffffffULL; // 2^32 - 1
 inline constexpr uint64_t G1 = 7ULL;
 inline constexpr uint64_t OMEGA1_2_31 = 0x400a7f755588e659ULL;
 inline constexpr uint64_t OMEGA1_2_32 = 0x185629dcda58878cULL;
+inline constexpr uint64_t OMEGA1_3 = 0xfffffffe00000001ULL;
+inline constexpr uint64_t OMEGA1_3_INV = 0x00000000ffffffffULL;
 
 // p2 = 2^64 - 2^34 + 1 = 18446744056529682433, p2 - 1 = 2^34 * 3^2 * 7 * 11 * 31 * 151 * 331.
 inline constexpr uint64_t P2 = 0xfffffffc00000001ULL;
@@ -30,6 +32,8 @@ inline constexpr uint64_t G2 = 10ULL;
 inline constexpr uint64_t OMEGA2_2_31 = 0x109a4b1be22afbb7ULL;
 inline constexpr uint64_t OMEGA2_2_32 = 0x805ff23193e9a2a6ULL;
 inline constexpr uint64_t OMEGA2_2_34 = 0x7d8837688c46c287ULL;
+inline constexpr uint64_t OMEGA2_3 = 0x4420a908d0b378d9ULL;
+inline constexpr uint64_t OMEGA2_3_INV = 0xbbdf56f32f4c8727ULL;
 
 // Exact CRT inverses mod p1 and p2.
 inline constexpr uint64_t P2_INV_MOD_P1 = 0x0000000055555555ULL; // 1431655765
@@ -118,7 +122,7 @@ constexpr unsigned int ntt_ctz_u64(uint64_t x) {
     return c;
 }
 
-// Factors N = 2^k into N1 <= N2 with N1 | N2 (and N = 3 * 2^k into N1, N2 for T11 readiness).
+// Factors N = 2^k into N1 <= N2 with N1 | N2, and N = 3 * 2^k into N1 = 2^floor(k/2), N2 = 3 * 2^ceil(k/2) with N1 | N2.
 constexpr void ntt_4step_dims(uint64_t n, uint64_t& n1, uint64_t& n2) {
     if (ntt_is_power_of_two(n)) {
         unsigned int k = ntt_ctz_u64(n);
@@ -130,7 +134,7 @@ constexpr void ntt_4step_dims(uint64_t n, uint64_t& n1, uint64_t& n2) {
     }
     if ((n % 3ULL) == 0ULL && ntt_is_power_of_two(n / 3ULL)) {
         unsigned int k = ntt_ctz_u64(n / 3ULL);
-        unsigned int k1 = (k + 1u) / 2u;
+        unsigned int k1 = k / 2u;
         unsigned int k2 = k - k1;
         n1 = 1ULL << k1;
         n2 = 3ULL * (1ULL << k2);
@@ -138,6 +142,16 @@ constexpr void ntt_4step_dims(uint64_t n, uint64_t& n1, uint64_t& n2) {
     }
     n1 = 0ULL;
     n2 = 0ULL;
+}
+
+constexpr bool ntt_is_valid_len(uint64_t n) {
+    if (n < 8ULL || n > NTT_J3_MAX_N) {
+        return false;
+    }
+    if (ntt_is_power_of_two(n)) {
+        return true;
+    }
+    return (n % 3ULL) == 0ULL && ntt_is_power_of_two(n / 3ULL) && (n / 3ULL) >= 4ULL;
 }
 
 constexpr uint64_t ntt_twiddle_budget_bytes(uint64_t n) {
@@ -162,11 +176,17 @@ static_assert(ct_mulmod_u64(OMEGA1_2_32, OMEGA1_2_32, P1) == OMEGA1_2_31, "OMEGA
 static_assert(ct_powmod_u64(OMEGA1_2_31, 1ULL << 30, P1) == P1 - 1ULL, "OMEGA1_2_31 order != 2^31");
 static_assert(ct_powmod_u64(OMEGA1_2_31, 1ULL << 31, P1) == 1ULL, "OMEGA1_2_31^(2^31) != 1");
 static_assert(ct_powmod_u64(G1, (P1 - 1ULL) >> 32, P1) == OMEGA1_2_32, "OMEGA1_2_32 mismatch vs G1");
+static_assert(OMEGA1_3 != 1ULL, "OMEGA1_3 must not equal 1");
+static_assert(ct_powmod_u64(OMEGA1_3, 3ULL, P1) == 1ULL, "OMEGA1_3^3 != 1");
+static_assert(ct_mulmod_u64(OMEGA1_3, OMEGA1_3_INV, P1) == 1ULL, "OMEGA1_3 * OMEGA1_3_INV != 1");
 static_assert(ct_mulmod_u64(OMEGA2_2_32, OMEGA2_2_32, P2) == OMEGA2_2_31, "OMEGA2_2_32^2 != OMEGA2_2_31");
 static_assert(ct_powmod_u64(OMEGA2_2_34, 4ULL, P2) == OMEGA2_2_32, "OMEGA2_2_34^4 != OMEGA2_2_32");
 static_assert(ct_powmod_u64(OMEGA2_2_31, 1ULL << 30, P2) == P2 - 1ULL, "OMEGA2_2_31 order != 2^31");
 static_assert(ct_powmod_u64(OMEGA2_2_31, 1ULL << 31, P2) == 1ULL, "OMEGA2_2_31^(2^31) != 1");
 static_assert(ct_powmod_u64(G2, (P2 - 1ULL) >> 34, P2) == OMEGA2_2_34, "OMEGA2_2_34 mismatch vs G2");
+static_assert(OMEGA2_3 != 1ULL, "OMEGA2_3 must not equal 1");
+static_assert(ct_powmod_u64(OMEGA2_3, 3ULL, P2) == 1ULL, "OMEGA2_3^3 != 1");
+static_assert(ct_mulmod_u64(OMEGA2_3, OMEGA2_3_INV, P2) == 1ULL, "OMEGA2_3 * OMEGA2_3_INV != 1");
 static_assert(ct_mulmod_p2_3pass(P2 - 1ULL, P2 - 1ULL) == 1ULL, "P2 3-pass fold failed on (P2-1)^2");
 static_assert(static_cast<ntt_u128_t>(NTT_MAX_L) *
                   static_cast<ntt_u128_t>(NTT_WORD_MASK) *
@@ -177,10 +197,13 @@ static_assert(static_cast<ntt_u128_t>(NTT_J3_MAX_L) *
                   static_cast<ntt_u128_t>(NTT_WORD_MASK) < CRT_PRODUCT_P,
               "Acyclic product at N=3*2^30 must be < P1*P2");
 static_assert(ntt_twiddle_bytes(1ULL << 3) <= ntt_twiddle_budget_bytes(1ULL << 3), "twiddles budget N=8");
+static_assert(ntt_twiddle_bytes(3ULL << 2) <= ntt_twiddle_budget_bytes(3ULL << 2), "twiddles budget N=12");
+static_assert(ntt_twiddle_bytes(3ULL << 3) <= ntt_twiddle_budget_bytes(3ULL << 3), "twiddles budget N=24");
 static_assert(ntt_twiddle_bytes(1ULL << 16) <= ntt_twiddle_budget_bytes(1ULL << 16), "twiddles budget N=2^16");
 static_assert(ntt_twiddle_bytes(1ULL << 30) <= ntt_twiddle_budget_bytes(1ULL << 30), "twiddles budget N=2^30");
 static_assert(ntt_twiddle_bytes(1ULL << 31) <= ntt_twiddle_budget_bytes(1ULL << 31), "twiddles budget N=2^31");
 static_assert(ntt_twiddle_bytes(1ULL << 31) < (2ULL << 20), "twiddles at N=2^31 must be < 2 MiB");
+static_assert(ntt_twiddle_bytes(3ULL << 29) <= ntt_twiddle_budget_bytes(3ULL << 29), "twiddles budget N=3*2^29");
 static_assert(ntt_twiddle_bytes(3ULL << 30) <= ntt_twiddle_budget_bytes(3ULL << 30), "twiddles budget N=3*2^30");
 
 FIB_NTT_HD_INLINE uint64_t ntt_addmod(uint64_t a, uint64_t b, uint64_t mod) {
@@ -359,6 +382,13 @@ inline uint64_t ntt_root_for_size(uint64_t n, int prime_idx, bool inverse) {
     return inverse ? ntt_powmod(w, n - 1ULL, 1) : w;
 }
 
+FIB_NTT_HD_INLINE uint64_t ntt_cube_root_of(int prime_idx, bool inverse) {
+    if (prime_idx == 0) {
+        return inverse ? OMEGA1_3_INV : OMEGA1_3;
+    }
+    return inverse ? OMEGA2_3_INV : OMEGA2_3;
+}
+
 inline uint64_t ntt_num_words_48(uint64_t bitlen) {
     if (bitlen == 0ULL) {
         return 1ULL;
@@ -375,13 +405,34 @@ inline uint64_t ntt_next_pow2_len(uint64_t l_words) {
     return n;
 }
 
-// Twiddle memory plan and 4-step NTT decomposition implemented in src/ntt_2p64.cu.
+inline uint64_t ntt_next_mixed_len(uint64_t l_words) {
+    uint64_t need = (l_words == 0ULL) ? 2ULL : (l_words * 2ULL);
+    if (need <= 8ULL) {
+        return 8ULL;
+    }
+    uint64_t pow2 = 8ULL;
+    while (pow2 < need && pow2 < NTT_MAX_N) {
+        pow2 <<= 1;
+    }
+    uint64_t best = (pow2 >= need) ? pow2 : (NTT_J3_MAX_N + 1ULL);
+    for (unsigned int k = 2u; k <= 30u; ++k) {
+        uint64_t cand = 3ULL << k;
+        if (cand >= need && cand < best) {
+            best = cand;
+        }
+    }
+    return best;
+}
+
+// Twiddle memory plan and 4-step (plus radix-3 mixed-radix) NTT decomposition implemented in src/ntt_2p64.cu.
 struct NttPlan {
     uint64_t n = 0ULL;
     uint64_t n1 = 0ULL;
     uint64_t n2 = 0ULL;
     uint64_t c1 = 1ULL;
     uint64_t c2 = 0ULL;
+    uint64_t r0 = 1ULL;
+    uint64_t m_row = 0ULL;
     uint64_t r1 = 1ULL;
     uint64_t r2 = 0ULL;
     uint64_t omega_n[2]{1ULL, 1ULL};

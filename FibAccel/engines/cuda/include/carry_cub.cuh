@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <vector>
 
 #ifdef __CUDACC__
@@ -193,19 +194,25 @@ FIB_HD_INLINE uint64_t ntt_pint_mul(uint64_t a, uint64_t b) {
     return (s >= P_INT_MOD) ? (s - P_INT_MOD) : s;
 }
 
+FIB_HD_INLINE uint64_t ntt_pint_mul_pow2exp(uint64_t val_mod_p, uint32_t exp_mod_61) {
+    return ((val_mod_p << exp_mod_61) & P_INT_MOD) | (val_mod_p >> (61u - exp_mod_61));
+}
+
 FIB_HD_INLINE uint64_t ntt_pint_mul_pow8(uint64_t val_mod_p, uint32_t idx_in_block) {
-    uint32_t r = (3u * idx_in_block) % 61u;
-    return ((val_mod_p << r) & P_INT_MOD) | (val_mod_p >> (61u - r));
+    return ntt_pint_mul_pow2exp(val_mod_p, (3u * idx_in_block) % 61u);
+}
+
+inline uint64_t ntt_combine_block_mods_pint_stride(const uint64_t* block_mods, size_t num_blocks, uint64_t stride_factor) {
+    uint64_t acc = 0ULL;
+    for (size_t b = num_blocks; b > 0; --b) {
+        acc = ntt_pint_add(ntt_pint_mul(acc, stride_factor), block_mods[b - 1] % P_INT_MOD);
+    }
+    return acc;
 }
 
 inline uint64_t ntt_combine_block_mods_pint(const uint64_t* block_mods, size_t num_blocks) {
     // Each 256-limb block shifts by 8^256 == 2^(3*256) == 2^(768 % 61) == 2^36 (mod 2^61 - 1).
-    constexpr uint64_t R_BLOCK = 1ULL << 36;
-    uint64_t acc = 0ULL;
-    for (size_t b = num_blocks; b > 0; --b) {
-        acc = ntt_pint_add(ntt_pint_mul(acc, R_BLOCK), block_mods[b - 1] % P_INT_MOD);
-    }
-    return acc;
+    return ntt_combine_block_mods_pint_stride(block_mods, num_blocks, 1ULL << 36);
 }
 
 inline uint64_t ntt_reduce_mod_pint_host_impl(const uint64_t* limbs, uint64_t len) {
@@ -224,7 +231,23 @@ inline uint64_t ntt_reduce_mod_pint_host_impl(const uint64_t* limbs, uint64_t le
         }
         block_mods[static_cast<size_t>(bid)] = acc;
     }
-    return ntt_combine_block_mods_pint(block_mods.data(), block_mods.size());
+    if (num_blocks <= 256ULL) {
+        return ntt_combine_block_mods_pint(block_mods.data(), block_mods.size());
+    }
+    uint64_t b2 = ntt_num_tiles(num_blocks);
+    std::vector<uint64_t> l2_mods(static_cast<size_t>(b2), 0ULL);
+    for (uint64_t bid2 = 0ULL; bid2 < b2; ++bid2) {
+        uint64_t acc = 0ULL;
+        uint64_t base2 = bid2 * NTT_B_TILE;
+        for (uint32_t tid = 0u; tid < static_cast<uint32_t>(NTT_B_TILE); ++tid) {
+            uint64_t idx2 = base2 + tid;
+            uint64_t val = (idx2 < num_blocks) ? (block_mods[static_cast<size_t>(idx2)] % P_INT_MOD) : 0ULL;
+            acc = ntt_pint_add(acc, ntt_pint_mul_pow2exp(val, (36u * tid) % 61u));
+        }
+        l2_mods[static_cast<size_t>(bid2)] = acc;
+    }
+    // 2^(36 * 256) == 2^(9216 % 61) == 2^5 == 32 (mod 2^61 - 1).
+    return ntt_combine_block_mods_pint_stride(l2_mods.data(), l2_mods.size(), 1ULL << 5);
 }
 
 inline bool cufft_vram_fits(uint64_t alloc_bytes, uint64_t free_bytes) {
@@ -431,6 +454,11 @@ struct NttComputeResult {
 NttComputeResult run_takahashi_ntt(uint64_t n);
 NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault);
 NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault);
+int run_takahashi_ntt_streaming(uint64_t n,
+                                const char* export_bin,
+                                bool use_zstd,
+                                bool inject_fault,
+                                const struct timespec& t_start);
 int check_ntt_device_preflight();
 uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes);
 
@@ -441,6 +469,16 @@ int ntt_run_gpu_takahashi(uint64_t n,
                           const std::vector<uint64_t>& c_init,
                           bool inject_fault,
                           NttComputeResult& out_res);
+
+int ntt_run_gpu_takahashi_streaming(uint64_t n,
+                                    int start_bit,
+                                    int s_init,
+                                    const std::vector<uint64_t>& a_init,
+                                    const std::vector<uint64_t>& c_init,
+                                    bool inject_fault,
+                                    const char* export_bin,
+                                    bool use_zstd,
+                                    const struct timespec& t_start);
 
 int ntt_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,
                          std::vector<uint64_t>& out_limbs);

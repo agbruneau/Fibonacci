@@ -218,10 +218,41 @@ inline void encode_fibc_header(uint8_t hdr[24], uint64_t n, uint64_t bitlen) {
     put_u64_le(hdr + 16, bitlen);
 }
 
-inline bool compute_fibc_sha256(uint64_t n, uint64_t bitlen, const uint64_t* limbs, size_t num_limbs, char hex_out[65]) {
-    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+inline constexpr size_t NTT_HOST_STAGE_BYTES = 16ULL << 20; // 16 MiB fixed staging buffer
+inline constexpr size_t NTT_HOST_STAGE_LIMBS = NTT_HOST_STAGE_BYTES / sizeof(uint64_t);
+static_assert(NTT_HOST_STAGE_BYTES <= (64ULL << 20), "host staging buffer must remain <= 64 MiB");
+static_assert(NTT_HOST_STAGE_LIMBS >= 1024u && (NTT_HOST_STAGE_BYTES % sizeof(uint64_t)) == 0u,
+              "host staging limbs must be positive multiple of 8 bytes");
+
+template <typename ReadChunkFn>
+inline bool compute_fibc_sha256_streamed(uint64_t n, uint64_t bitlen, size_t num_limbs,
+                                         ReadChunkFn read_chunk, char hex_out[65],
+                                         size_t max_stage_limbs = NTT_HOST_STAGE_LIMBS) {
+    if ((n == 0ULL) != (bitlen == 0ULL)) {
         return false;
     }
+    if (bitlen == 0ULL) {
+        if (num_limbs != 0) {
+            return false;
+        }
+        uint8_t hdr[24];
+        encode_fibc_header(hdr, n, bitlen);
+        Sha256Ctx ctx{};
+        sha256_init(&ctx);
+        sha256_update(&ctx, hdr, sizeof(hdr));
+        uint8_t digest[32];
+        sha256_final(&ctx, digest);
+        sha256_hex(digest, hex_out);
+        return true;
+    }
+    size_t expected_limbs = static_cast<size_t>((bitlen - 1ULL) / 64ULL + 1ULL);
+    if (num_limbs != expected_limbs || num_limbs == 0) {
+        return false;
+    }
+    if (max_stage_limbs == 0 || max_stage_limbs > NTT_HOST_STAGE_LIMBS) {
+        max_stage_limbs = NTT_HOST_STAGE_LIMBS;
+    }
+
     uint8_t hdr[24];
     encode_fibc_header(hdr, n, bitlen);
 
@@ -229,22 +260,60 @@ inline bool compute_fibc_sha256(uint64_t n, uint64_t bitlen, const uint64_t* lim
     sha256_init(&ctx);
     sha256_update(&ctx, hdr, sizeof(hdr));
 
+    size_t stage_cap = std::min(num_limbs, max_stage_limbs);
+    std::vector<uint64_t> stage(stage_cap);
     constexpr size_t kChunkLimbs = 4096;
     std::vector<uint8_t> chunk(kChunkLimbs * 8u);
+
     size_t idx = 0;
+    uint64_t top_limb = 0ULL;
     while (idx < num_limbs) {
-        size_t batch = std::min(kChunkLimbs, num_limbs - idx);
-        for (size_t j = 0; j < batch; ++j) {
-            put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
+        size_t take = std::min(stage_cap, num_limbs - idx);
+        if (!read_chunk(idx, take, stage.data())) {
+            return false;
         }
-        sha256_update(&ctx, chunk.data(), batch * 8u);
-        idx += batch;
+        if (idx + take == num_limbs) {
+            top_limb = stage[take - 1];
+        }
+        size_t off = 0;
+        while (off < take) {
+            size_t batch = std::min(kChunkLimbs, take - off);
+            for (size_t j = 0; j < batch; ++j) {
+                put_u64_le(chunk.data() + j * 8u, stage[off + j]);
+            }
+            sha256_update(&ctx, chunk.data(), batch * 8u);
+            off += batch;
+        }
+        idx += take;
+    }
+
+    if (top_limb == 0ULL) {
+        return false;
+    }
+    uint64_t actual_bitlen = static_cast<uint64_t>(num_limbs - 1) * 64ULL + u64_bitlen(top_limb);
+    if (actual_bitlen != bitlen) {
+        return false;
     }
 
     uint8_t digest[32];
     sha256_final(&ctx, digest);
     sha256_hex(digest, hex_out);
     return true;
+}
+
+inline bool compute_fibc_sha256(uint64_t n, uint64_t bitlen, const uint64_t* limbs, size_t num_limbs, char hex_out[65]) {
+    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+        return false;
+    }
+    return compute_fibc_sha256_streamed(
+        n, bitlen, num_limbs,
+        [limbs](size_t start, size_t count, uint64_t* dst) {
+            if (count > 0) {
+                std::memcpy(dst, limbs + start, count * sizeof(uint64_t));
+            }
+            return true;
+        },
+        hex_out);
 }
 
 inline bool zstd_write_chunk(ZSTD_CCtx* cctx, FILE* fp, const void* src, size_t len,
@@ -271,13 +340,28 @@ inline bool zstd_write_chunk(ZSTD_CCtx* cctx, FILE* fp, const void* src, size_t 
     return true;
 }
 
-inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
-                            const uint64_t* limbs, size_t num_limbs, bool use_zstd) {
+template <typename ReadChunkFn>
+inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitlen,
+                                     size_t num_limbs, ReadChunkFn read_chunk, bool use_zstd,
+                                     size_t max_stage_limbs = NTT_HOST_STAGE_LIMBS) {
     if (path == nullptr || path[0] == '\0') {
         return false;
     }
-    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+    if ((n == 0ULL) != (bitlen == 0ULL)) {
         return false;
+    }
+    if (bitlen == 0ULL) {
+        if (num_limbs != 0) {
+            return false;
+        }
+    } else {
+        size_t expected_limbs = static_cast<size_t>((bitlen - 1ULL) / 64ULL + 1ULL);
+        if (num_limbs != expected_limbs || num_limbs == 0) {
+            return false;
+        }
+    }
+    if (max_stage_limbs == 0 || max_stage_limbs > NTT_HOST_STAGE_LIMBS) {
+        max_stage_limbs = NTT_HOST_STAGE_LIMBS;
     }
 
     uint8_t hdr[24];
@@ -288,6 +372,8 @@ inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
         return false;
     }
 
+    size_t stage_cap = (num_limbs == 0) ? 1u : std::min(num_limbs, max_stage_limbs);
+    std::vector<uint64_t> stage(stage_cap);
     constexpr size_t kChunkLimbs = 4096;
     std::vector<uint8_t> chunk(kChunkLimbs * 8u);
     bool ok = true;
@@ -298,15 +384,24 @@ inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
         }
         size_t idx = 0;
         while (ok && idx < num_limbs) {
-            size_t batch = std::min(kChunkLimbs, num_limbs - idx);
-            for (size_t j = 0; j < batch; ++j) {
-                put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
-            }
-            size_t nbytes = batch * 8u;
-            if (std::fwrite(chunk.data(), 1, nbytes, fp) != nbytes) {
+            size_t take = std::min(stage_cap, num_limbs - idx);
+            if (!read_chunk(idx, take, stage.data())) {
                 ok = false;
+                break;
             }
-            idx += batch;
+            size_t off = 0;
+            while (ok && off < take) {
+                size_t batch = std::min(kChunkLimbs, take - off);
+                for (size_t j = 0; j < batch; ++j) {
+                    put_u64_le(chunk.data() + j * 8u, stage[off + j]);
+                }
+                size_t nbytes = batch * 8u;
+                if (std::fwrite(chunk.data(), 1, nbytes, fp) != nbytes) {
+                    ok = false;
+                }
+                off += batch;
+            }
+            idx += take;
         }
     } else {
         size_t out_cap = ZSTD_CStreamOutSize();
@@ -324,14 +419,24 @@ inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
             ok = zstd_write_chunk(cctx, fp, hdr, sizeof(hdr), out_buf.data(), out_cap, ZSTD_e_continue);
             size_t idx = 0;
             while (ok && idx < num_limbs) {
-                size_t batch = std::min(kChunkLimbs, num_limbs - idx);
-                for (size_t j = 0; j < batch; ++j) {
-                    put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
+                size_t take = std::min(stage_cap, num_limbs - idx);
+                if (!read_chunk(idx, take, stage.data())) {
+                    ok = false;
+                    break;
                 }
-                size_t nbytes = batch * 8u;
-                ZSTD_EndDirective dir = (idx + batch == num_limbs) ? ZSTD_e_end : ZSTD_e_continue;
-                ok = zstd_write_chunk(cctx, fp, chunk.data(), nbytes, out_buf.data(), out_cap, dir);
-                idx += batch;
+                size_t off = 0;
+                while (ok && off < take) {
+                    size_t batch = std::min(kChunkLimbs, take - off);
+                    for (size_t j = 0; j < batch; ++j) {
+                        put_u64_le(chunk.data() + j * 8u, stage[off + j]);
+                    }
+                    size_t nbytes = batch * 8u;
+                    bool is_final = (idx + off + batch == num_limbs);
+                    ZSTD_EndDirective dir = is_final ? ZSTD_e_end : ZSTD_e_continue;
+                    ok = zstd_write_chunk(cctx, fp, chunk.data(), nbytes, out_buf.data(), out_cap, dir);
+                    off += batch;
+                }
+                idx += take;
             }
         }
         if (cctx != nullptr) {
@@ -349,6 +454,54 @@ inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
         unlink(path);
     }
     return ok;
+}
+
+inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
+                            const uint64_t* limbs, size_t num_limbs, bool use_zstd) {
+    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+        return false;
+    }
+    return write_fibc_file_streamed(
+        path, n, bitlen, num_limbs,
+        [limbs](size_t start, size_t count, uint64_t* dst) {
+            if (count > 0) {
+                std::memcpy(dst, limbs + start, count * sizeof(uint64_t));
+            }
+            return true;
+        },
+        use_zstd);
+}
+
+template <typename ReadChunkFn>
+inline bool compute_mod10e18_streamed(size_t num_limbs, ReadChunkFn read_chunk, char out[19],
+                                      size_t max_stage_limbs = NTT_HOST_STAGE_LIMBS) {
+    if (num_limbs == 0) {
+        std::snprintf(out, 19, "%018" PRIu64, uint64_t{0});
+        return true;
+    }
+    if (max_stage_limbs == 0 || max_stage_limbs > NTT_HOST_STAGE_LIMBS) {
+        max_stage_limbs = NTT_HOST_STAGE_LIMBS;
+    }
+    size_t stage_cap = std::min(num_limbs, max_stage_limbs);
+    std::vector<uint64_t> stage(stage_cap);
+
+    uint64_t acc = 0ULL;
+    size_t rem = num_limbs;
+    while (rem > 0) {
+        size_t take = std::min(stage_cap, rem);
+        size_t start = rem - take;
+        if (!read_chunk(start, take, stage.data())) {
+            return false;
+        }
+        for (size_t i = take; i > 0; --i) {
+            uint64_t term = stage[i - 1] % MOD18;
+            __extension__ unsigned __int128 prod = static_cast<unsigned __int128>(acc) * R64_MOD18 + term;
+            acc = static_cast<uint64_t>(prod % MOD18);
+        }
+        rem = start;
+    }
+    std::snprintf(out, 19, "%018" PRIu64, acc);
+    return true;
 }
 
 inline void compute_mod10e18(const uint64_t* limbs, size_t num_limbs, char out[19]) {
@@ -685,23 +838,30 @@ inline BigInterval<W> pow10_interval(uint64_t exp10) {
 }
 
 template <size_t W, unsigned int WindowBits>
-inline bool try_top18_window(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen, char out[19]) {
+inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_t bitlen,
+                             char out[19], size_t base_limb_offset = 0) {
     static_assert(WindowBits % 64u == 0u && WindowBits / 64u <= W, "window must fit in BigFloat");
     constexpr unsigned int nw = WindowBits / 64u;
     uint64_t shift = (bitlen > WindowBits) ? (bitlen - WindowBits) : 0ULL;
     size_t skip_limbs = static_cast<size_t>(shift / 64ULL);
     unsigned int rem_bits = static_cast<unsigned int>(shift % 64ULL);
+    size_t total_limbs = base_limb_offset + window_count;
+
+    if (skip_limbs < base_limb_offset) {
+        return false;
+    }
 
     std::array<uint64_t, nw> top{};
     for (unsigned int j = 0; j < nw; ++j) {
         size_t idx = skip_limbs + j;
         uint64_t word = 0ULL;
-        if (idx < num_limbs) {
+        if (idx < total_limbs) {
+            size_t rel = idx - base_limb_offset;
             if (rem_bits == 0u) {
-                word = limbs[idx];
+                word = limbs[rel];
             } else {
-                uint64_t lo_part = limbs[idx] >> rem_bits;
-                uint64_t hi_part = (idx + 1 < num_limbs) ? (limbs[idx + 1] << (64u - rem_bits)) : 0ULL;
+                uint64_t lo_part = limbs[rel] >> rem_bits;
+                uint64_t hi_part = (idx + 1 < total_limbs) ? (limbs[rel + 1] << (64u - rem_bits)) : 0ULL;
                 word = lo_part | hi_part;
             }
         }
@@ -938,8 +1098,34 @@ inline bool compute_top18(const uint64_t* limbs, size_t num_limbs, uint64_t bitl
         if (detail::try_top18_window<9, 256>(limbs, num_limbs, bitlen, out)) {
             return true;
         }
+        if (detail::try_top18_window<9, 512>(limbs, num_limbs, bitlen, out)) {
+            return true;
+        }
     }
     return detail::top18_exact_division_fallback(limbs, num_limbs, bitlen, out);
+}
+
+inline bool compute_top18_from_top_window(const uint64_t* top_limbs, size_t window_count,
+                                          size_t total_limbs, uint64_t bitlen, char out[19]) {
+    if (bitlen == 0ULL || total_limbs == 0) {
+        out[0] = '0';
+        out[1] = '\0';
+        return true;
+    }
+    if (window_count == 0 || window_count > total_limbs || top_limbs == nullptr) {
+        return false;
+    }
+    size_t base_offset = total_limbs - window_count;
+    if (bitlen <= 128ULL && base_offset == 0) {
+        return compute_top18(top_limbs, window_count, bitlen, out, false);
+    }
+    if (detail::try_top18_window<5, 128>(top_limbs, window_count, bitlen, out, base_offset)) {
+        return true;
+    }
+    if (detail::try_top18_window<9, 256>(top_limbs, window_count, bitlen, out, base_offset)) {
+        return true;
+    }
+    return detail::try_top18_window<9, 512>(top_limbs, window_count, bitlen, out, base_offset);
 }
 
 } // namespace fibcuda

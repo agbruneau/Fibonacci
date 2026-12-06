@@ -63,7 +63,7 @@ if ! printf '%s\n' "${LDD_OUT}" | grep -q 'libzstd\.so'; then
 fi
 
 if [ "${NATIVE_BUILD}" -eq 0 ]; then
-    for test_bin in "${REPO_ROOT}/build/test_ntt_2p64" "${REPO_ROOT}/build/test_crt_carry"; do
+    for test_bin in "${REPO_ROOT}/build/test_ntt_2p64" "${REPO_ROOT}/build/test_crt_carry" "${REPO_ROOT}/build/test_vram_scale"; do
         if [ ! -x "${test_bin}" ]; then
             echo "FAIL: ${test_bin} was not produced" >&2
             exit 1

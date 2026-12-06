@@ -77,14 +77,20 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
     Run `./build/fibaccel run --target colab --accelerator <T4|L4|G4> --engine cuda-cufft --remote-build 10` (confirm exit `2`, empty `stdout`, 0 `colab new` calls); run `./build/fibaccel run --target colab --accelerator L4 --engine cuda-cufft --high-mem --allow-slow-fp64 --remote-build 10` (confirm `[fibaccel] warning:` on `stderr`, suppressed with `-q`, exit `4`); and run `CLOUDSDK_CONFIG=<empty-tmp> ./build/fibaccel run --target colab --accelerator A100 --remote-build --no-fibgo 10` (and `bench`) confirming exit `4` at `0 CU` without requiring prebuilt `build/fib_cuda`.
 25. **FM-26 `cuda-ntt` CRT/Carry verification & J2 `auto -> cuda-ntt` preflight (`0 CU`)**:
     Run `make -C engines/cuda test-ntt-host test-crt-host`; confirm exit `0`, `INTT(NTT(a))==a` up to `2^22`, saturated `2^48-1` convolution vs `O(L^2)`, CRT optimized vs canonical equivalence, `CarryOp` 27 triplets + `>3*B_tile` carry chain, Takahashi `±2` with `S_c[0]=0xFFFFFFFFFFFFFFF9`, `doubling_ok=false` fault exit `3`, and `V_alloc,ntt` 6-row table/OOM checks pass; confirm `CLOUDSDK_CONFIG=<empty-tmp> ./build/fibaccel run --target colab --accelerator T4 --remote-build --no-fibgo -q 10` resolves `auto -> cuda-ntt` without `--allow-slow-fp64` and exits `4` at `0 CU`.
+26. **FM-27 Mixed-radix `3*2^30`, `<=64 MiB` host staging & 64-bit `flint_mpn_*` scale bounds (`0 CU`)**:
+    Run `make -C engines/cuda test-scale-host`, `make -C engines/cpu-flint test-mpn64`, and `./build/fib_flint --n 200000000000`; confirm `test-scale-host` exits `0` (verifying `OMEGA1_3`/`OMEGA2_3`, `INTT(NTT(a))==a` on `3*2^k`, squaring `3*2^k == 2^(k+2)` bit-for-bit, `V_alloc,ntt` up to `2.227e11` passing `G4` 96 GiB and refusing 80 GiB, and streamed SHA-256/FIBC `<= 64 MiB`), `test-mpn64` exits `0` (`sizeof(mp_size_t)==8`, `"FIBC"` v1 offsets `> INT32_MAX`, `2e11` RAM guard, zero forbidden symbols), and `fib_flint --n 200000000000` exits `4` with empty `stdout` on `<200 GB` RAM host.
+27. **FM-28 Non-PTY streamed Colab export preflight (`0 CU`)**:
+    Confirm `./build/fibaccel run --target colab --accelerator cpu --export-bin <tmp>/missing/out.fibc --no-fibgo 10` fails preflight in exit `4` with empty `stdout` at `0 CU`, and `go test ./internal/colab ./internal/cli` verifies raw binary stream (`0x00, 0x0A, 0x0D, 0x1A, 0xFF`), zero local target on `PROOF`/SSH failure, and `rm -f` cleanup under `WithoutCancel`.
 
-## Step 2b: Opt-In Colab Smoke Gate (`~0.002-0.005 CU`, explicit approval only)
+## Step 2b: Opt-In Colab Smoke & Scale Gates (explicit approval only)
 
-Do **NOT** run this step during default `0 CU` verification. When explicitly authorized for Colab smoke validation:
+Do **NOT** run these steps during default `0 CU` verification. When explicitly authorized for live Colab validation:
 
-26. **FM-22 Colab CPU smoke (`make check-colab-smoke`)**:
+28. **FM-22 Colab CPU smoke (`make check-colab-smoke`, `~0.002-0.005 CU`)**:
     Run `make check-colab-smoke` and confirm `colab doctor --json` passes, `F(1000000)` returns `verified=true`, `bitlen=694241`, `num_limbs=10848`, `top18_digits="195328212870775773"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `max_roe=null`, `sessions_after == sessions_before` (`0` `[?]` orphan), and `cu_delta >= 0`.
+29. **FM-28b Opt-in `G4` scale (`10^11..2.227e11`) & streamed export (`--export-bin [--zstd]` -> `verify --parity`)**:
+    When authorized for `T11` GPU execution, run `n=10^11` (and `2e11`, `2.227e11` on `G4` 96 GiB) plus `--export-bin [--zstd] 100000000` followed by local `verify --parity`, explicitly stop named session (`colab --auth=adc stop -s fibaccel-j3`), and confirm `fibaccel colab status` shows `0` orphan sessions.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-21`, `FM-23`..`FM-26`, plus `FM-22` if opt-in authorized), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-21`, `FM-23`..`FM-28`, plus `FM-22`/`FM-28b` if opt-in authorized), literal exit codes, coverage percentage, and isolation check output.
