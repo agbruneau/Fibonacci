@@ -32,6 +32,13 @@ Ce document inventorie les parcours observables de bout en bout à exécuter sur
 | **FM-19** | `build/fib_flint --decompress-zstd` (valide vs tronqué) et `FIBACCEL_TEST_MEM_AVAIL_BYTES=100000000000 ./build/fibaccel run --target local --engine cpu-flint --no-fibgo 200000000000` | `build/fib_flint` statique PIC | `0`, `3`, `4` | `--decompress-zstd` décompresse un flux `.fibc.zst` (`0`) et rejette un flux tronqué/vide (`3`) ; garde RAM rejette `2×10^11` sous `100 Go` en code `4` avec `stdout` vide. |
 | **FM-20** | Atomicité post-`PROOF` et rejet de challenge corrompu (`build/fib_flint --n 10` avec défi composite/interdit sur `stdin` ; `run` en échec `PROOF`) | `build/fib_flint` | `2` puis `3` | `fib_flint` rejette un `CHALLENGE` composite/interdit en code `2` sans créer d'export ; `fibaccel run` purge `<tmp>` et ne crée aucun fichier final sur échec `PROOF` (`3`, `stdout` vide). |
 
-## Parcours planifiés (`T05`–`T12`)
+## Parcours actifs (`T05` — Banc local `0 CU` et smoke Colab opt-in)
 
-- **Banc local & Colab (`T05`, `T07`, `T10`, `T11`)** : `bench` local (`0 CU`) puis campagnes série `CPU High-RAM`, `cuda-cufft`, `cuda-ntt`, record `10^11+` et export streamé sans PTY avec `0` session orpheline.
+| ID | Commande sur binaire compilé | Préconditions | Code attendu | Observables obligatoires (`stdout` / `stderr`) |
+|---|---|---|---|---|
+| **FM-21** | `./build/fibaccel bench --target local --warmup 1 --runs 3 --fibgo-bin "$FIBGO_BIN" 1000 10000 --json --out <tmp>/bench-local.txt` (et variantes humaines sans `--json`) | `build/fib_flint` compilé + `fibcalc` local | `0` | `schema_version=1`, `engine="cpu-flint"`, `target="local"`, `accelerator="local"`, `warmup=1`, `runs=3`, `cu_before=null`, `cu_after=null`, `cu_delta=0`, `results` pour `1000` et `10000` (`verified=true`, `min <= median <= p95 <= max`) et `<tmp>/bench-local.txt` écrit atomiquement (JSON avec `--json`, table d'audit texte LF sans `--json`). |
+| **FM-22** | `make check-colab-smoke` *(opt-in explicite uniquement, `~0,002–0,005 CU`)* | `colab doctor` vert (ADC 4 scopes + `ed25519`), `build/fibaccel` + `build/fib_flint` | `0` | Pré-vol `colab doctor --json` (`0 CU`), `run --target colab --accelerator cpu --engine cpu-flint --fibgo-bin "$FIBGO_BIN" --json 1000000` (`verified=true`, `bitlen=694241`, `num_limbs=10848`, `top18_digits="195328212870775773"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `max_roe=null`), `sessions_after == sessions_before` (`0` orphelin `[?]`) et `cu_delta >= 0`. |
+
+## Parcours planifiés (`T06`–`T12`)
+
+- **Moteurs GPU & échelle (`T06`–`T12`)** : `cuda-cufft` (`T06`–`T07`), `cuda-ntt` (`T08`–`T10`), record `10^11+` et export streamé Colab sans PTY (`T11`) avec `0` session orpheline.

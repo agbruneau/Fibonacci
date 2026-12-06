@@ -84,7 +84,6 @@ func TestRunSubcommandStubsAndPrechecks(t *testing.T) {
 	}{
 		{"run local stub", []string{"run", "10"}, false, cli.ExitInfra},
 		{"run gpu auto J0 preflight", []string{"run", "--target", "colab", "--accelerator", "A100", "10"}, false, cli.ExitInfra},
-		{"bench local stub", []string{"bench", "10", "20"}, false, cli.ExitInfra},
 		{"bench gpu auto J0 preflight", []string{"bench", "--target", "colab", "--accelerator", "H100", "10"}, false, cli.ExitInfra},
 		{"verify missing file", []string{"verify", filepath.Join(tmpDir, "missing.fibc")}, false, cli.ExitUsage},
 		{"verify directory path", []string{"verify", tmpDir}, false, cli.ExitUsage},

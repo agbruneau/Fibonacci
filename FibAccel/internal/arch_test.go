@@ -12,8 +12,7 @@ import (
 const modulePath = "github.com/agbruneau/Fibonacci/FibAccel/"
 
 // allowedImports defines the exact 9-package, 9-edge module DAG (PLAN.md 1.4).
-// Forward allowlist checks are enforced immediately; reverse bijection checks
-// activate in T05 once all nine packages exist.
+// Both forward allowlist and reverse bijection checks are enforced strictly.
 var allowedImports = map[string][]string{
 	"cmd/fibaccel": {"internal/cli"},
 	"contracts":    nil,
@@ -50,6 +49,16 @@ func TestArchitectureLayering(t *testing.T) {
 			if !slices.Contains(allowed, imp) {
 				t.Errorf("architecture violation: %s imports %s, which is not permitted by allowedImports", pkg, imp)
 			}
+		}
+		for _, imp := range allowed {
+			if !slices.Contains(imports, imp) {
+				t.Errorf("allowedImports lists %s -> %s, which no longer exists: remove it", pkg, imp)
+			}
+		}
+	}
+	for pkg := range allowedImports {
+		if _, ok := graph[pkg]; !ok {
+			t.Errorf("allowedImports lists package %s, which no longer exists: remove it", pkg)
 		}
 	}
 }

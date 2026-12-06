@@ -525,3 +525,121 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		t.Errorf("composite CHALLENGE created export file %s", badExport)
 	}
 }
+
+func TestLocalBenchContract(t *testing.T) {
+	t.Parallel()
+
+	flintName := "fib_flint"
+	if runtime.GOOS == "windows" {
+		flintName += ".exe"
+	}
+	flintBin := filepath.Join(filepath.Dir(compiledBinary), flintName)
+	if info, err := os.Stat(flintBin); err != nil || info.IsDir() {
+		t.Skip("build/fib_flint not built yet; exercised by make check-wsl")
+	}
+
+	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	if absErr != nil {
+		t.Fatalf("resolve FibGo dir: %v", absErr)
+	}
+	if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr != nil {
+		t.Skip("neighbor ../FibGo unavailable")
+	}
+	tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
+	if runtime.GOOS == "windows" {
+		tmpFibcalc += ".exe"
+	}
+	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+	if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
+	}
+
+	outDir := t.TempDir()
+	outJSON := filepath.Join(outDir, "bench-local.json")
+	code, stdout, stderr := runBinary(
+		t,
+		"bench",
+		"--target", "local",
+		"--warmup", "1",
+		"--runs", "3",
+		"--fibgo-bin", tmpFibcalc,
+		"--json",
+		"--out", outJSON,
+		"-q",
+		"1000", "10000",
+	)
+	if code != 0 || stderr != "" {
+		t.Fatalf("bench local JSON got code=%d stderr=%q", code, stderr)
+	}
+
+	var decoded struct {
+		SchemaVersion int      `json:"schema_version"`
+		Engine        string   `json:"engine"`
+		Target        string   `json:"target"`
+		Accelerator   string   `json:"accelerator"`
+		Warmup        int      `json:"warmup"`
+		Runs          int      `json:"runs"`
+		CUBefore      *float64 `json:"cu_before"`
+		CUAfter       *float64 `json:"cu_after"`
+		CUDelta       float64  `json:"cu_delta"`
+		Results       []struct {
+			N         uint64 `json:"n"`
+			Verified  bool   `json:"verified"`
+			ComputeMS struct {
+				Min    float64 `json:"min"`
+				Median float64 `json:"median"`
+				P95    float64 `json:"p95"`
+				Max    float64 `json:"max"`
+			} `json:"compute_ms"`
+			WallMS struct {
+				Min    float64 `json:"min"`
+				Median float64 `json:"median"`
+				P95    float64 `json:"p95"`
+				Max    float64 `json:"max"`
+			} `json:"wall_ms"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+		t.Fatalf("bench local invalid JSON %q: %v", stdout, err)
+	}
+	if decoded.SchemaVersion != 1 || decoded.Engine != "cpu-flint" || decoded.Target != "local" ||
+		decoded.Accelerator != "local" || decoded.Warmup != 1 || decoded.Runs != 3 ||
+		decoded.CUBefore != nil || decoded.CUAfter != nil || decoded.CUDelta != 0 ||
+		len(decoded.Results) != 2 {
+		t.Fatalf("unexpected bench JSON payload: %+v", decoded)
+	}
+	for i, wantN := range []uint64{1000, 10000} {
+		r := decoded.Results[i]
+		if r.N != wantN || !r.Verified ||
+			r.ComputeMS.Min > r.ComputeMS.Median || r.ComputeMS.Median > r.ComputeMS.P95 || r.ComputeMS.P95 > r.ComputeMS.Max ||
+			r.WallMS.Min > r.WallMS.Median || r.WallMS.Median > r.WallMS.P95 || r.WallMS.P95 > r.WallMS.Max {
+			t.Errorf("bench result[%d] invalid: %+v", i, r)
+		}
+	}
+
+	rawOutJSON, err := os.ReadFile(outJSON)
+	if err != nil || !strings.Contains(string(rawOutJSON), `"schema_version":1`) {
+		t.Errorf("expected valid JSON in --out file %s (err=%v)", outJSON, err)
+	}
+
+	// Default --out audit text table without --json.
+	outText := filepath.Join(outDir, "bench-local.txt")
+	tCode, tOut, tErr := runBinary(
+		t,
+		"bench",
+		"--target", "local",
+		"--warmup", "0",
+		"--runs", "2",
+		"--fibgo-bin", tmpFibcalc,
+		"--out", outText,
+		"-q",
+		"1000",
+	)
+	if tCode != 0 || tErr != "" || !strings.Contains(tOut, "accelerator=local\n") || !strings.Contains(tOut, "n=1000 verified=true ") {
+		t.Fatalf("bench local human got code=%d out=%q err=%q", tCode, tOut, tErr)
+	}
+	rawText, err := os.ReadFile(outText)
+	if err != nil || !strings.Contains(string(rawText), "# FibAccel benchmark audit report\n") || strings.Contains(string(rawText), "\r") {
+		t.Errorf("unexpected audit text file %s (err=%v): %q", outText, err, string(rawText))
+	}
+}

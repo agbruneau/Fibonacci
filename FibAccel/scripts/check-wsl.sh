@@ -80,25 +80,10 @@ echo "OK: all ${golden_count} cases from fibonacci_golden.json verified"
 step "3. cuda engine gate"
 echo "SKIP: cuda engine not yet implemented (T06)"
 
-# Step 4: Colab environment doctor (0 CU).
+# Step 4: Colab environment doctor (0 CU, HARD since T05).
 step "4. fibaccel colab doctor"
-ADC_FILE="${HOME}/.config/gcloud/application_default_credentials.json"
-if [ -f "${ADC_FILE}" ]; then
-    ./build/fibaccel colab doctor
-    echo "OK: fibaccel colab doctor exited 0"
-else
-    doc_json="$(./build/fibaccel colab doctor --json -q || true)"
-    printf '%s\n' "${doc_json}"
-    python3 - "${doc_json}" <<'PYEOF'
-import json, sys
-data = json.loads(sys.argv[1])
-checks = {c["id"]: c for c in data.get("checks", [])}
-for required in ("wsl", "wsl_build_tools"):
-    if not checks.get(required, {}).get("ok"):
-        raise SystemExit(f"FAIL: colab doctor check '{required}' failed unexpectedly: {checks.get(required)}")
-PYEOF
-    echo "SKIP: ADC not configured before T05 (${ADC_FILE} absent)"
-fi
+./build/fibaccel colab doctor
+echo "OK: fibaccel colab doctor exited 0"
 
 # Step 5: Monorepo isolation check (IA-R4).
 step "5. monorepo isolation check"
@@ -115,6 +100,7 @@ echo "================ check-wsl summary ================"
 echo "scripts/check.sh:        PASS"
 echo "cpu-flint + FibGo:       PASS"
 echo "cuda:                    SKIP (T06)"
+echo "colab doctor:            PASS"
 echo "monorepo isolation:      PASS"
 echo "==================================================="
 exit 0

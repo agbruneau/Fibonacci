@@ -15,7 +15,7 @@ BUILD_FLAGS := -ldflags="-s -w -X github.com/agbruneau/Fibonacci/FibAccel/intern
 
 include scripts/tools.env
 
-.PHONY: build build-win build-flint check check-wsl test lint vulncheck clean help
+.PHONY: build build-win build-flint check check-wsl check-colab-smoke test lint vulncheck clean help
 
 build:
 	@mkdir -p $(BUILD_DIR)
@@ -34,6 +34,9 @@ check:
 check-wsl:
 	@bash scripts/check-wsl.sh
 
+check-colab-smoke:
+	@bash scripts/check-colab-smoke.sh
+
 test: build
 	FIBACCEL_BIN="$(CURDIR)/build/$(BINARY_NAME)" $(GO) test -v -race -shuffle=on -count=1 ./...
 
@@ -48,6 +51,6 @@ clean:
 	@$(GO) clean
 
 help:
-	@echo "Available targets: build, build-win, build-flint, check, check-wsl, test, lint, vulncheck, clean"
+	@echo "Available targets: build, build-win, build-flint, check, check-wsl, check-colab-smoke, test, lint, vulncheck, clean"
 
 .DEFAULT_GOAL := help

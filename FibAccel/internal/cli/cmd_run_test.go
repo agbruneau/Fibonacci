@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibAccel/internal/colab"
 	"github.com/agbruneau/Fibonacci/FibAccel/internal/fibc"
 	"github.com/agbruneau/Fibonacci/FibAccel/internal/oracle"
 	"github.com/agbruneau/Fibonacci/FibAccel/internal/protocol"
@@ -416,7 +418,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	// Non-local target / GPU engines in J0 -> ExitInfra (4).
 	for _, tc := range []RunConfig{
 		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineAutoGPU}},
-		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint}},
+		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT}},
 		{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}},
 	} {
 		if c := runWithDeps(t.Context(), tc, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitInfra {
@@ -430,6 +432,291 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	if c := runWithDeps(canceledCtx, RunConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint}}, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitTimeoutOrCanceled {
 		t.Errorf("canceled ctx got code=%d, want 5", c)
 	}
+}
+
+func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "fib_flint")
+	if err := os.WriteFile(binPath, []byte("elf-flint"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	// Until T11, --target colab with --export-bin or --export-dec must exit 4 with exact message at 0 CU.
+	for _, tc := range []struct {
+		name string
+		cfg  RunConfig
+	}{
+		{
+			name: "export-bin",
+			cfg: RunConfig{
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint},
+				N:            10,
+				ExportBin:    filepath.Join(tmpDir, "out.fibc"),
+			},
+		},
+		{
+			name: "export-dec",
+			cfg: RunConfig{
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint},
+				N:            10,
+				ExportDec:    filepath.Join(tmpDir, "out.dec"),
+			},
+		},
+	} {
+		t.Run("t11_export_guard_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			var runnerTouched atomic.Bool
+			deps := runDeps{
+				newColabClient: func(cfgPath string) *colab.Client {
+					return colab.NewClient(&colabBenchTestRunner{
+						runFn: func(context.Context, colab.CommandSpec) (colab.RunResult, error) {
+							runnerTouched.Store(true)
+							return colab.RunResult{}, nil
+						},
+					}, cfgPath)
+				},
+			}
+			code := runWithDeps(t.Context(), tc.cfg, IO{Out: &out, Err: &errBuf}, deps)
+			if code != ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "colab streamed export not delivered until T11") {
+				t.Fatalf("got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+			}
+			if runnerTouched.Load() {
+				t.Fatalf("Colab runner must not be called when export is rejected in J0")
+			}
+		})
+	}
+
+	t.Run("happy_path_single_session_and_local_fibgo", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var usageCalls, newCalls, stopCalls int
+		var streamArgs []string
+		var fibGoChecked bool
+
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					usageCalls++
+					if usageCalls == 1 {
+						return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+					}
+					return colab.RunResult{Stdout: "Current balance: 99.97 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					newCalls++
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					stopCalls++
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				mu.Lock()
+				streamArgs = append([]string(nil), spec.Args...)
+				mu.Unlock()
+				p, err := startSimulatedFlintWorker(10, false, false, false, false)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		deps := runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+			},
+			crossCheckFn: func(_ context.Context, n uint64) (string, error) {
+				fibGoChecked = true
+				return oracle.FormatMod10e18(n), nil
+			},
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				HighMem:         true,
+				Threads:         4,
+				ColabConfig:     "/tmp/run-cfg.json",
+				Timeout:         5 * time.Second,
+				JSON:            true,
+				Quiet:           false,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, deps)
+		if code != ExitOK {
+			t.Fatalf("colab run code=%d err=%q", code, errBuf.String())
+		}
+		if newCalls != 1 || stopCalls != 1 || !fibGoChecked {
+			t.Fatalf("expected new=1 stop=1 fibGo=true, got new=%d stop=%d fibGo=%v", newCalls, stopCalls, fibGoChecked)
+		}
+		if len(streamArgs) < 9 || streamArgs[0] != "--auth=adc" || streamArgs[1] != "--config" || streamArgs[2] != "/tmp/run-cfg.json" || streamArgs[3] != "ssh" {
+			t.Fatalf("unexpected SSHStream args: %v", streamArgs)
+		}
+		if !strings.Contains(strings.Join(streamArgs, " "), "/tmp/fibaccel/fib_flint --n 10 --threads 4") {
+			t.Fatalf("expected remote fib_flint command with --n 10 --threads 4, got %v", streamArgs)
+		}
+
+		var decoded RunResult
+		if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+			t.Fatalf("invalid colab run JSON %q: %v", out.String(), err)
+		}
+		if !decoded.Verified || decoded.Target != TargetColab || decoded.Accelerator != AccelCPU ||
+			decoded.FibGoCrossCheck == nil || !*decoded.FibGoCrossCheck || decoded.CUDelta <= 0 {
+			t.Fatalf("unexpected colab RunResult: %+v", decoded)
+		}
+	})
+
+	t.Run("guard_closes_on_verify_failure_and_preflight_blocks_new", func(t *testing.T) {
+		t.Parallel()
+		var stopCalls, newCalls atomic.Int32
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					newCalls.Add(1)
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					stopCalls.Add(1)
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(ctx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+				p, err := startSimulatedFlintWorker(10, true, false, false, false)(ctx, "", nil)
+				if err != nil {
+					return nil, err
+				}
+				return &colab.Stream{
+					Stdout: io.NopCloser(p.Stdout()),
+					Stdin:  p.Stdin(),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   p.Wait,
+				}, nil
+			},
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+			},
+		})
+		if code != ExitVerifyFailed || out.Len() != 0 || stopCalls.Load() != 1 {
+			t.Fatalf("verify fail got code=%d out=%q stop=%d", code, out.String(), stopCalls.Load())
+		}
+
+		// Preflight failure must block colab new (0 CU).
+		newCalls.Store(0)
+		errBuf.Reset()
+		code = runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return colab.ErrAuth },
+		})
+		if code != ExitInfra || newCalls.Load() != 0 {
+			t.Fatalf("preflight fail got code=%d newCalls=%d", code, newCalls.Load())
+		}
+
+		// Real defaultColabRunPreflight failing on colab version error -> ExitInfra, 0 new calls.
+		errBuf.Reset()
+		code = runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient: func(cfgPath string) *colab.Client {
+				return colab.NewClient(&colabBenchTestRunner{
+					runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+						if len(spec.Args) > 0 && spec.Args[0] == "version" {
+							return colab.RunResult{ExitCode: 127, Stderr: "colab missing"}, errors.New("exit 127")
+						}
+						return colab.RunResult{}, nil
+					},
+				}, cfgPath)
+			},
+		})
+		if code != ExitInfra || !strings.Contains(errBuf.String(), "colab doctor preflight failed") {
+			t.Fatalf("defaultColabRunPreflight fail got code=%d err=%q", code, errBuf.String())
+		}
+
+		// Deploy failure closes SessionGuard and returns ExitInfra.
+		stopCalls.Store(0)
+		errBuf.Reset()
+		code = runWithDeps(t.Context(), RunConfig{
+			TargetConfig: TargetConfig{
+				Target:          TargetColab,
+				Engine:          EngineCPUFlint,
+				EffectiveEngine: EngineCPUFlint,
+				Accelerator:     AccelCPU,
+				NoFibGo:         true,
+				Quiet:           true,
+			},
+			N: 10,
+		}, IO{Out: &out, Err: &errBuf}, runDeps{
+			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(context.Context, *colab.Client, colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{}, colab.ErrSSH
+			},
+		})
+		if code != ExitInfra || stopCalls.Load() != 1 {
+			t.Fatalf("deploy fail got code=%d stopCalls=%d", code, stopCalls.Load())
+		}
+	})
 }
 
 func TestRunHelpersAndOSWorkerProcess(t *testing.T) {

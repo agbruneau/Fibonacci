@@ -12,8 +12,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibAccel/internal/colab"
 	"github.com/agbruneau/Fibonacci/FibAccel/internal/oracle"
 	"github.com/agbruneau/Fibonacci/FibAccel/internal/protocol"
 )
@@ -30,6 +32,9 @@ type runDeps struct {
 	resolveWorkerBin func(engine string) (string, error)
 	resolveFibGo     func(explicit string) (string, error)
 	startWorker      func(ctx context.Context, bin string, args []string) (workerProcess, error)
+	newColabClient   func(colabConfig string) *colab.Client
+	colabPreflight   func(ctx context.Context, client *colab.Client, colabConfig string) error
+	deployBinary     func(ctx context.Context, client *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error)
 	crossCheckFn     func(ctx context.Context, n uint64) (string, error)
 	primeSource      io.Reader
 }
@@ -39,6 +44,11 @@ func defaultRunDeps() runDeps {
 		resolveWorkerBin: resolveLocalWorkerBin,
 		resolveFibGo:     oracle.ResolveFibGoBin,
 		startWorker:      startOSWorker,
+		newColabClient: func(colabConfig string) *colab.Client {
+			return colab.NewClient(colab.NewDefaultRunner(), colabConfig)
+		},
+		colabPreflight: defaultColabRunPreflight,
+		deployBinary:   colab.EnsureBinaryDeployed,
 	}
 }
 
@@ -58,9 +68,16 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 		RenderError(streams.Err, fmt.Sprintf("GPU engines are not yet available in J0 (target=%s, accelerator=%s)", cfg.Target, cfg.Accelerator))
 		return ExitInfra
 	}
-	if cfg.Target != TargetLocal {
-		RenderError(streams.Err, fmt.Sprintf("colab execution is not yet implemented (target=%s, engine=%s)", cfg.Target, cfg.EffectiveEngine))
-		return ExitInfra
+	if cfg.Target == TargetColab {
+		if cfg.ExportBin != "" || cfg.ExportDec != "" {
+			RenderError(streams.Err, "colab streamed export not delivered until T11")
+			return ExitInfra
+		}
+		if cfg.EffectiveEngine != EngineCPUFlint {
+			RenderError(streams.Err, fmt.Sprintf("colab engine %s requires GPU worker (not yet available in J0)", cfg.EffectiveEngine))
+			return ExitInfra
+		}
+		return runColabCPUFlint(ctx, cfg, streams, deps)
 	}
 	if cfg.EffectiveEngine != EngineCPUFlint {
 		RenderError(streams.Err, fmt.Sprintf("local engine %s requires GPU worker (not yet available in J0)", cfg.EffectiveEngine))
@@ -116,11 +133,204 @@ func runLocalCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDe
 		return ExitInfra
 	}
 
-	res := RunResult{
+	res := buildRunResult(cfg, TargetLocal, protoRes, time.Since(start), 0)
+	if wErr := RenderRun(streams.Out, res, cfg.JSON); wErr != nil {
+		RenderError(streams.Err, wErr.Error())
+		return ExitInfra
+	}
+	return ExitOK
+}
+
+func runColabCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) int {
+	start := time.Now()
+	if cfg.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.Timeout)
+		defer cancel()
+	}
+
+	workerBin, code, err := prepareLocalDependencies(cfg, deps)
+	if err != nil {
+		RenderError(streams.Err, err.Error())
+		return code
+	}
+
+	client := resolveRunColabClient(cfg, deps)
+	if !cfg.Quiet {
+		RenderProgress(streams.Err, "running 0-CU Colab preflight checks")
+	}
+	preflight := deps.colabPreflight
+	if preflight == nil {
+		preflight = defaultColabRunPreflight
+	}
+	if pErr := preflight(ctx, client, cfg.ColabConfig); pErr != nil {
+		pCode, msg := mapColabError(ctx, pErr)
+		RenderError(streams.Err, msg)
+		return pCode
+	}
+
+	usageBefore, uErr := client.Usage(ctx)
+	if uErr != nil {
+		uCode, msg := mapColabError(ctx, uErr)
+		RenderError(streams.Err, msg)
+		return uCode
+	}
+
+	acc := cfg.Accelerator
+	if acc == "" {
+		acc = AccelCPU
+	}
+	protoRes, rCode, rErr := executeColabSession(ctx, cfg, deps, client, acc, workerBin, streams)
+	if rErr != nil {
+		RenderError(streams.Err, rErr.Error())
+		return rCode
+	}
+
+	usageAfter, afterErr := client.Usage(ctx)
+	if afterErr != nil {
+		aCode, msg := mapColabError(ctx, afterErr)
+		RenderError(streams.Err, msg)
+		return aCode
+	}
+	cuDelta := colab.ComputeCUDelta(usageBefore.Balance, usageAfter.Balance)
+
+	res := buildRunResult(cfg, acc, protoRes, time.Since(start), cuDelta)
+	if wErr := RenderRun(streams.Out, res, cfg.JSON); wErr != nil {
+		RenderError(streams.Err, wErr.Error())
+		return ExitInfra
+	}
+	return ExitOK
+}
+
+func executeColabSession(
+	ctx context.Context,
+	cfg RunConfig,
+	deps runDeps,
+	client *colab.Client,
+	acc string,
+	workerBin string,
+	streams IO,
+) (protoRes protocol.Result, code int, err error) {
+	if !cfg.Quiet {
+		RenderProgress(streams.Err, fmt.Sprintf("provisioning Colab session (%s)", acc))
+	}
+	guard, _, provErr := colab.ProvisionSession(ctx, client, colab.ProvisionOptions{
+		Session:     cfg.Session,
+		Accelerator: acc,
+		HighMem:     cfg.HighMem,
+		Keep:        cfg.Keep,
+	}, streams.Err)
+	if provErr != nil {
+		gCode, msg := mapColabError(ctx, provErr)
+		return protocol.Result{}, gCode, errors.New(msg)
+	}
+	defer func() { _ = guard.Close() }()
+
+	remotePath, dCode, dErr := deployColabWorker(ctx, cfg, deps, client, guard.SessionName(), workerBin, streams)
+	if dErr != nil {
+		return protocol.Result{}, dCode, dErr
+	}
+
+	if !cfg.Quiet {
+		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) on Colab (%s) with %s", cfg.N, acc, cfg.EffectiveEngine))
+	}
+	protoRes, rCode, rErr := runColabWorkerStream(ctx, cfg, deps, client, guard.SessionName(), remotePath)
+	if rErr != nil {
+		return protocol.Result{}, rCode, rErr
+	}
+	_ = guard.Close()
+	return protoRes, ExitOK, nil
+}
+
+func resolveRunColabClient(cfg RunConfig, deps runDeps) *colab.Client {
+	if deps.newColabClient != nil {
+		return deps.newColabClient(cfg.ColabConfig)
+	}
+	return colab.NewClient(colab.NewDefaultRunner(), cfg.ColabConfig)
+}
+
+func defaultColabRunPreflight(ctx context.Context, client *colab.Client, colabConfig string) error {
+	report := colab.RunDoctor(ctx, colab.DoctorOptions{
+		ColabConfig: colabConfig,
+		Runner:      client.Runner,
+	})
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !report.AllOK() {
+		var failed []string
+		for i := range report.Checks {
+			if !report.Checks[i].OK {
+				failed = append(failed, report.Checks[i].ID)
+			}
+		}
+		return fmt.Errorf("%w: colab doctor preflight failed: %s", colab.ErrInfra, strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func deployColabWorker(
+	ctx context.Context,
+	cfg RunConfig,
+	deps runDeps,
+	client *colab.Client,
+	session string,
+	workerBin string,
+	streams IO,
+) (remotePath string, code int, err error) {
+	if !cfg.Quiet {
+		RenderProgress(streams.Err, fmt.Sprintf("deploying %s to session %s", filepath.Base(workerBin), session))
+	}
+	deployFn := deps.deployBinary
+	if deployFn == nil {
+		deployFn = colab.EnsureBinaryDeployed
+	}
+	res, dErr := deployFn(ctx, client, colab.DeployOptions{
+		Session:    session,
+		LocalPath:  workerBin,
+		RemotePath: colab.RemoteWorkerPath(filepath.Base(workerBin)),
+	})
+	if dErr != nil {
+		dCode, msg := mapColabError(ctx, dErr)
+		return "", dCode, errors.New(msg)
+	}
+	return res.RemotePath, ExitOK, nil
+}
+
+func runColabWorkerStream(
+	ctx context.Context,
+	cfg RunConfig,
+	deps runDeps,
+	client *colab.Client,
+	session string,
+	remotePath string,
+) (protoRes protocol.Result, code int, err error) {
+	remoteArgs := []string{remotePath, "--n", strconv.FormatUint(cfg.N, 10)}
+	if cfg.Threads > 0 {
+		remoteArgs = append(remoteArgs, "--threads", strconv.Itoa(cfg.Threads))
+	}
+
+	sshCtx, sshCancel := context.WithCancel(ctx)
+	stream, sErr := client.SSHStream(sshCtx, session, false, remoteArgs...)
+	if sErr != nil {
+		sshCancel()
+		sCode, msg := mapColabError(ctx, sErr)
+		return protocol.Result{}, sCode, errors.New(msg)
+	}
+	if stream == nil || stream.Stdout == nil || stream.Stdin == nil {
+		sshCancel()
+		return protocol.Result{}, ExitInfra, errors.New("incomplete Colab SSH stream")
+	}
+	proc := newColabStreamWorkerProc(stream, sshCancel)
+	return runProtocolOnWorker(ctx, cfg, deps, proc)
+}
+
+func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result, elapsed time.Duration, cuDelta float64) RunResult {
+	return RunResult{
 		N:                    protoRes.N,
 		Engine:               protoRes.Engine,
 		Target:               cfg.Target,
-		Accelerator:          TargetLocal,
+		Accelerator:          accelerator,
 		Bitlen:               protoRes.Bitlen,
 		NumLimbs:             protoRes.NumLimbs,
 		SHA256:               protoRes.SHA256,
@@ -134,14 +344,9 @@ func runLocalCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDe
 		FibGoCrossCheck:      protoRes.FibGoCrossCheck,
 		ComputeMS:            protoRes.ComputeMS,
 		VerifyMS:             protoRes.VerifyMS,
-		WallMS:               float64(time.Since(start).Microseconds()) / 1000.0,
-		CUDelta:              0,
+		WallMS:               float64(elapsed.Microseconds()) / 1000.0,
+		CUDelta:              cuDelta,
 	}
-	if wErr := RenderRun(streams.Out, res, cfg.JSON); wErr != nil {
-		RenderError(streams.Err, wErr.Error())
-		return ExitInfra
-	}
-	return ExitOK
 }
 
 func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerBin string, code int, err error) {
@@ -267,6 +472,15 @@ func executeWorkerProtocol(
 		return protocol.Result{}, ExitInfra, fmt.Errorf("start worker %s: %w", workerBin, sErr)
 	}
 
+	return runProtocolOnWorker(ctx, cfg, deps, proc)
+}
+
+func runProtocolOnWorker(
+	ctx context.Context,
+	cfg RunConfig,
+	deps runDeps,
+	proc workerProcess,
+) (protocol.Result, int, error) {
 	protoCfg := protocol.Config{
 		N:              cfg.N,
 		ExpectedEngine: cfg.EffectiveEngine,
@@ -420,4 +634,63 @@ func (p *osWorkerProcess) Kill() error {
 		return p.cmd.Process.Kill()
 	}
 	return nil
+}
+
+type colabStreamWorkerProc struct {
+	stream   *colab.Stream
+	cancel   context.CancelFunc
+	errBuf   bytes.Buffer
+	errMu    sync.Mutex
+	stderrWG sync.WaitGroup
+}
+
+func newColabStreamWorkerProc(stream *colab.Stream, cancel context.CancelFunc) *colabStreamWorkerProc {
+	w := &colabStreamWorkerProc{
+		stream: stream,
+		cancel: cancel,
+	}
+	if stream != nil && stream.Stderr != nil {
+		w.stderrWG.Add(1)
+		go func() {
+			defer w.stderrWG.Done()
+			var buf bytes.Buffer
+			_, _ = io.Copy(&buf, stream.Stderr)
+			w.errMu.Lock()
+			w.errBuf.Write(buf.Bytes())
+			w.errMu.Unlock()
+		}()
+	}
+	return w
+}
+
+func (w *colabStreamWorkerProc) Stdout() io.Reader {
+	return w.stream.Stdout
+}
+
+func (w *colabStreamWorkerProc) Stdin() io.WriteCloser {
+	return w.stream.Stdin
+}
+
+func (w *colabStreamWorkerProc) StderrText() string {
+	w.errMu.Lock()
+	defer w.errMu.Unlock()
+	return w.errBuf.String()
+}
+
+func (w *colabStreamWorkerProc) Wait() (int, error) {
+	if w.cancel != nil {
+		defer w.cancel()
+	}
+	w.stderrWG.Wait()
+	if w.stream.Wait == nil {
+		return -1, errors.New("missing stream Wait")
+	}
+	return w.stream.Wait()
+}
+
+func (w *colabStreamWorkerProc) Kill() error {
+	if w.cancel != nil {
+		w.cancel()
+	}
+	return w.stream.Stdin.Close()
 }

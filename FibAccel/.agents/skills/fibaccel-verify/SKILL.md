@@ -67,7 +67,16 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
     Verify `build/fib_flint --decompress-zstd` roundtrips valid `.fibc.zst` (`exit 0`) and rejects truncated/empty frames (`exit 3`), and `FIBACCEL_TEST_MEM_AVAIL_BYTES=100000000000 ./build/fibaccel run --target local --engine cpu-flint --no-fibgo 200000000000` exits `4` with empty `stdout`.
 20. **FM-20 Post-`PROOF` atomicity & challenge validation (`0 CU`)**:
     Confirm `build/fib_flint --n 10 --export-bin <tmp>/x.fibc` exits `2` on composite/forbidden `CHALLENGE` without creating `<tmp>/x.fibc`, and `make check-wsl` exercises all 26 `fibonacci_golden.json` cases + `ldd`/`nm` static PIC checks.
+21. **FM-21 Local benchmark campaign (`0 CU`)**:
+    Run `./build/fibaccel bench --target local --warmup 1 --runs 3 --fibgo-bin "$FIBGO_BIN" 1000 10000 --json --out <tmp>/bench-local.txt`; confirm exit `0`, `schema_version=1`, `engine="cpu-flint"`, `target="local"`, `accelerator="local"`, `cu_before=null`, `cu_after=null`, `cu_delta=0`, verified `compute_ms`/`wall_ms` stats (`min <= median <= p95 <= max`) for `1000` and `10000`, and `<tmp>/bench-local.txt` written atomically.
+
+## Step 2b: Opt-In Colab Smoke Gate (`~0.002-0.005 CU`, explicit approval only)
+
+Do **NOT** run this step during default `0 CU` verification. When explicitly authorized for Colab smoke validation:
+
+22. **FM-22 Colab CPU smoke (`make check-colab-smoke`)**:
+    Run `make check-colab-smoke` and confirm `colab doctor --json` passes, `F(1000000)` returns `verified=true`, `bitlen=694241`, `num_limbs=10848`, `top18_digits="195328212870775773"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibgo_cross_check=true`, `max_roe=null`, `sessions_after == sessions_before` (`0` `[?]` orphan), and `cu_delta >= 0`.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-20`), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-21`, plus `FM-22` if opt-in authorized), literal exit codes, coverage percentage, and isolation check output.
