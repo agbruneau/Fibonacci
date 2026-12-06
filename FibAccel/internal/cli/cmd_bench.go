@@ -48,12 +48,8 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
-	if cfg.EffectiveEngine == EngineAutoGPU {
-		RenderError(streams.Err, fmt.Sprintf("GPU engines are not yet available in J0 (target=%s, accelerator=%s)", cfg.Target, cfg.Accelerator))
-		return ExitInfra
-	}
 	if cfg.EffectiveEngine != EngineCPUFlint {
-		RenderError(streams.Err, fmt.Sprintf("bench engine %s requires GPU worker (not yet available in J0)", cfg.EffectiveEngine))
+		RenderError(streams.Err, fmt.Sprintf("bench engine %s not yet wired for benchmark campaigns (T07/T09)", cfg.EffectiveEngine))
 		return ExitInfra
 	}
 

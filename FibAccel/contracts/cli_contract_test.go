@@ -174,20 +174,35 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		t.Errorf("verify --parity --no-fibgo got code=%d stdout=%q stderr=%q", c, out, errStr)
 	}
 
-	// J0 GPU auto preflight exits 4 (0 CU).
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "A100", "10")
-	if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
-		t.Errorf("GPU auto J0 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
+	// J1 GPU auto resolves to cuda-cufft: slow-FP64 GPUs reject in code 2 without --allow-slow-fp64 (0 CU).
+	for _, acc := range []string{"T4", "L4", "G4"} {
+		c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", acc, "10")
+		if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
+			t.Errorf("GPU auto J1 on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
+		}
 	}
 
-	// L4 --high-mem warning behavior with and without -q.
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "10")
-	if c != 4 || out != "" || !strings.Contains(errStr, "[fibaccel] warning:") {
-		t.Errorf("L4 --high-mem got code=%d stdout=%q stderr=%q, want code=4 with warning", c, out, errStr)
+	// J1 A100 auto passes static parse and exits 4 on missing local fib_cuda / Colab preflight (0 CU).
+	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "A100", "10")
+	if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
+		t.Errorf("GPU auto J1 on A100 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
 	}
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "-q", "10")
+
+	// L4 --high-mem --allow-slow-fp64 warning behavior with and without -q.
+	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "10")
+	if c != 4 || out != "" || !strings.Contains(errStr, "[fibaccel] warning:") {
+		t.Errorf("L4 --high-mem --allow-slow-fp64 got code=%d stdout=%q stderr=%q, want code=4 with warning", c, out, errStr)
+	}
+	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "-q", "10")
 	if c != 4 || out != "" || strings.Contains(errStr, "[fibaccel] warning:") {
-		t.Errorf("L4 --high-mem -q got code=%d stdout=%q stderr=%q, want code=4 without warning", c, out, errStr)
+		t.Errorf("L4 --high-mem --allow-slow-fp64 -q got code=%d stdout=%q stderr=%q, want code=4 without warning", c, out, errStr)
+	}
+
+	// Local --engine cuda-cufft exits cleanly with code 4 on no-GPU host or missing build/fib_cuda.
+	c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", "cuda-cufft", "--no-fibgo", "10")
+	errLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
+	if c != 4 || out != "" || !strings.HasPrefix(errLines[len(errLines)-1], "fibaccel: ") {
+		t.Errorf("local cuda-cufft without GPU got code=%d stdout=%q stderr=%q, want code=4 empty stdout", c, out, errStr)
 	}
 }
 

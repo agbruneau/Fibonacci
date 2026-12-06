@@ -64,8 +64,8 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
-	if cfg.EffectiveEngine == EngineAutoGPU {
-		RenderError(streams.Err, fmt.Sprintf("GPU engines are not yet available in J0 (target=%s, accelerator=%s)", cfg.Target, cfg.Accelerator))
+	if cfg.EffectiveEngine == EngineCUDANTT {
+		RenderError(streams.Err, fmt.Sprintf("engine %s is not yet available (delivered in T09)", cfg.EffectiveEngine))
 		return ExitInfra
 	}
 	if cfg.Target == TargetColab {
@@ -73,21 +73,17 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 			RenderError(streams.Err, "colab streamed export not delivered until T11")
 			return ExitInfra
 		}
-		if cfg.EffectiveEngine != EngineCPUFlint {
-			RenderError(streams.Err, fmt.Sprintf("colab engine %s requires GPU worker (not yet available in J0)", cfg.EffectiveEngine))
+		if cfg.RemoteBuild {
+			RenderError(streams.Err, "colab --remote-build not delivered until T07")
 			return ExitInfra
 		}
-		return runColabCPUFlint(ctx, cfg, streams, deps)
-	}
-	if cfg.EffectiveEngine != EngineCPUFlint {
-		RenderError(streams.Err, fmt.Sprintf("local engine %s requires GPU worker (not yet available in J0)", cfg.EffectiveEngine))
-		return ExitInfra
+		return runColabWorker(ctx, cfg, streams, deps)
 	}
 
-	return runLocalCPUFlint(ctx, cfg, streams, deps)
+	return runLocalWorker(ctx, cfg, streams, deps)
 }
 
-func runLocalCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) int {
+func runLocalWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) int {
 	start := time.Now()
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -119,7 +115,7 @@ func runLocalCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDe
 		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) locally with %s", cfg.N, cfg.EffectiveEngine))
 	}
 
-	args := buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
+	args := buildWorkerArgs(cfg, tmpBin, tmpDec)
 	protoRes, pCode, pErr := executeWorkerProtocol(ctx, cfg, deps, workerBin, args)
 	if pErr != nil {
 		cleanTemps()
@@ -141,7 +137,7 @@ func runLocalCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDe
 	return ExitOK
 }
 
-func runColabCPUFlint(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) int {
+func runColabWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) int {
 	start := time.Now()
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -305,10 +301,7 @@ func runColabWorkerStream(
 	session string,
 	remotePath string,
 ) (protoRes protocol.Result, code int, err error) {
-	remoteArgs := []string{remotePath, "--n", strconv.FormatUint(cfg.N, 10)}
-	if cfg.Threads > 0 {
-		remoteArgs = append(remoteArgs, "--threads", strconv.Itoa(cfg.Threads))
-	}
+	remoteArgs := append([]string{remotePath}, buildRemoteWorkerArgs(cfg)...)
 
 	sshCtx, sshCancel := context.WithCancel(ctx)
 	stream, sErr := client.SSHStream(sshCtx, session, false, remoteArgs...)
@@ -436,6 +429,44 @@ func finalizeExportRenames(tmpBin, dstBin, tmpDec, dstDec string) error {
 	return nil
 }
 
+func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
+	if cfg.EffectiveEngine == EngineCUDACuFFT {
+		args := []string{
+			"--mode", "cufft",
+			"--n", strconv.FormatUint(cfg.N, 10),
+		}
+		if cfg.AllowSlowFP64 {
+			args = append(args, "--allow-slow-fp64")
+		}
+		if tmpBin != "" {
+			args = append(args, "--export-bin", tmpBin)
+		}
+		if cfg.Zstd {
+			args = append(args, "--zstd")
+		}
+		return args
+	}
+	return buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
+}
+
+func buildRemoteWorkerArgs(cfg RunConfig) []string {
+	if cfg.EffectiveEngine == EngineCUDACuFFT {
+		args := []string{
+			"--mode", "cufft",
+			"--n", strconv.FormatUint(cfg.N, 10),
+		}
+		if cfg.AllowSlowFP64 {
+			args = append(args, "--allow-slow-fp64")
+		}
+		return args
+	}
+	args := []string{"--n", strconv.FormatUint(cfg.N, 10)}
+	if cfg.Threads > 0 {
+		args = append(args, "--threads", strconv.Itoa(cfg.Threads))
+	}
+	return args
+}
+
 func buildFlintWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 	args := []string{
 		"--n", strconv.FormatUint(cfg.N, 10),
@@ -541,10 +572,17 @@ func firstLine(s string) string {
 }
 
 func resolveLocalWorkerBin(engine string) (string, error) {
-	if engine != EngineCPUFlint {
+	var name, buildHint string
+	switch engine {
+	case EngineCPUFlint:
+		name = "fib_flint"
+		buildHint = "scripts/build-flint-wsl.sh (or make build-flint)"
+	case EngineCUDACuFFT:
+		name = "fib_cuda"
+		buildHint = "scripts/build-cuda-wsl.sh (or make build-cuda)"
+	default:
 		return "", fmt.Errorf("unsupported local worker engine %q", engine)
 	}
-	name := "fib_flint"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -571,7 +609,7 @@ func resolveLocalWorkerBin(engine string) (string, error) {
 		}
 		return cand, nil
 	}
-	return "", fmt.Errorf("worker binary %s not found; run scripts/build-flint-wsl.sh (or make build-flint)", name)
+	return "", fmt.Errorf("worker binary %s not found; run %s", name, buildHint)
 }
 
 type osWorkerProcess struct {

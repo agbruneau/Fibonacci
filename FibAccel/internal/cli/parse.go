@@ -23,8 +23,6 @@ const (
 	EngineCPUFlint  = "cpu-flint"
 	EngineCUDACuFFT = "cuda-cufft"
 	EngineCUDANTT   = "cuda-ntt"
-	// EngineAutoGPU marks --engine auto on a Colab GPU target prior to J1/J2 engine delivery.
-	EngineAutoGPU = "auto-gpu"
 )
 
 // Accelerator constants (case-sensitive).
@@ -365,7 +363,7 @@ func isAlphaNum(b byte) bool {
 }
 
 // ResolveEffectiveEngine centralizes --engine auto resolution per ADR-0001 D2.
-// In J0, local or cpu accelerator resolves to cpu-flint; GPU accelerators resolve to EngineAutoGPU.
+// Local targets and cpu accelerators resolve to cpu-flint; GPU accelerators resolve to cuda-cufft (J1).
 func ResolveEffectiveEngine(target, accelerator, engine string) string {
 	if engine != EngineAuto {
 		return engine
@@ -373,7 +371,7 @@ func ResolveEffectiveEngine(target, accelerator, engine string) string {
 	if target == TargetLocal || accelerator == AccelCPU {
 		return EngineCPUFlint
 	}
-	return EngineAutoGPU
+	return EngineCUDACuFFT
 }
 
 func defaultTargetConfig() TargetConfig {

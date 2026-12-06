@@ -76,9 +76,25 @@ while read -r gn gres; do
 done < "${TMP_DIR}/golden.pairs"
 echo "OK: all ${golden_count} cases from fibonacci_golden.json verified"
 
-# Step 3: CUDA engine (explicitly deferred until T06).
+# Step 3: CUDA engine build and host unit tests (0 CU; GPU tests run only if nvidia-smi succeeds).
 step "3. cuda engine gate"
-echo "SKIP: cuda engine not yet implemented (T06)"
+CUDA_GATE_STATUS="SKIP (nvcc absent)"
+if [ -d "/usr/local/cuda-13.0/bin" ]; then
+    export PATH="/usr/local/cuda-13.0/bin:${PATH}"
+fi
+if [ -f "${REPO_ROOT}/engines/cuda/Makefile" ] && command -v nvcc >/dev/null 2>&1; then
+    bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
+    make -C "${REPO_ROOT}/engines/cuda" test-host
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+        make -C "${REPO_ROOT}/engines/cuda" test-gpu
+        CUDA_GATE_STATUS="PASS (host + GPU)"
+    else
+        echo "SKIP: no NVIDIA GPU detected; test-gpu skipped (0 CU)"
+        CUDA_GATE_STATUS="PASS (host; GPU skipped)"
+    fi
+else
+    echo "SKIP: nvcc not found on PATH"
+fi
 
 # Step 4: Colab environment doctor (0 CU, HARD since T05).
 step "4. fibaccel colab doctor"
@@ -99,7 +115,7 @@ echo ""
 echo "================ check-wsl summary ================"
 echo "scripts/check.sh:        PASS"
 echo "cpu-flint + FibGo:       PASS"
-echo "cuda:                    SKIP (T06)"
+echo "cuda:                    ${CUDA_GATE_STATUS}"
 echo "colab doctor:            PASS"
 echo "monorepo isolation:      PASS"
 echo "==================================================="

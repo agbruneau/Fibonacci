@@ -1,0 +1,947 @@
+#ifndef FIBCUDA_FIBC_HPP
+#define FIBCUDA_FIBC_HPP
+
+#include <zstd.h>
+
+#include <algorithm>
+#include <array>
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace fibcuda {
+
+constexpr uint64_t MOD18 = 1000000000000000000ULL;
+constexpr uint64_t R64_MOD18 = 446744073709551616ULL; // 2^64 mod 10^18
+
+__extension__ typedef unsigned __int128 u128_t;
+
+struct Sha256Ctx {
+    uint32_t state[8];
+    uint64_t count;
+    uint8_t buffer[64];
+};
+
+inline uint32_t rotr32(uint32_t x, unsigned int n) {
+    return (x >> n) | (x << (32u - n));
+}
+
+inline void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
+    static constexpr uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = (static_cast<uint32_t>(block[4 * i]) << 24) |
+               (static_cast<uint32_t>(block[4 * i + 1]) << 16) |
+               (static_cast<uint32_t>(block[4 * i + 2]) << 8) |
+               static_cast<uint32_t>(block[4 * i + 3]);
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint32_t a = ctx->state[0];
+    uint32_t b = ctx->state[1];
+    uint32_t c = ctx->state[2];
+    uint32_t d = ctx->state[3];
+    uint32_t e = ctx->state[4];
+    uint32_t f = ctx->state[5];
+    uint32_t g = ctx->state[6];
+    uint32_t h = ctx->state[7];
+
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+
+        h = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2;
+    }
+
+    ctx->state[0] += a;
+    ctx->state[1] += b;
+    ctx->state[2] += c;
+    ctx->state[3] += d;
+    ctx->state[4] += e;
+    ctx->state[5] += f;
+    ctx->state[6] += g;
+    ctx->state[7] += h;
+}
+
+inline void sha256_init(Sha256Ctx* ctx) {
+    ctx->state[0] = 0x6a09e667u;
+    ctx->state[1] = 0xbb67ae85u;
+    ctx->state[2] = 0x3c6ef372u;
+    ctx->state[3] = 0xa54ff53au;
+    ctx->state[4] = 0x510e527fu;
+    ctx->state[5] = 0x9b05688cu;
+    ctx->state[6] = 0x1f83d9abu;
+    ctx->state[7] = 0x5be0cd19u;
+    ctx->count = 0;
+}
+
+inline void sha256_update(Sha256Ctx* ctx, const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    size_t idx = static_cast<size_t>(ctx->count & 63u);
+    ctx->count += static_cast<uint64_t>(len);
+
+    if (idx > 0 && idx + len >= 64u) {
+        size_t take = 64u - idx;
+        std::memcpy(ctx->buffer + idx, p, take);
+        sha256_transform(ctx, ctx->buffer);
+        p += take;
+        len -= take;
+        idx = 0;
+    }
+    while (len >= 64u) {
+        sha256_transform(ctx, p);
+        p += 64u;
+        len -= 64u;
+    }
+    if (len > 0) {
+        std::memcpy(ctx->buffer + idx, p, len);
+    }
+}
+
+inline void sha256_final(Sha256Ctx* ctx, uint8_t digest[32]) {
+    uint64_t total_bits = ctx->count * 8u;
+    uint8_t pad = 0x80u;
+    sha256_update(ctx, &pad, 1);
+    uint8_t zero = 0x00u;
+    while ((ctx->count & 63u) != 56u) {
+        sha256_update(ctx, &zero, 1);
+    }
+    uint8_t len_be[8];
+    for (int i = 0; i < 8; ++i) {
+        len_be[i] = static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xffu);
+    }
+    sha256_update(ctx, len_be, 8);
+    for (int i = 0; i < 8; ++i) {
+        digest[4 * i + 0] = static_cast<uint8_t>((ctx->state[i] >> 24) & 0xffu);
+        digest[4 * i + 1] = static_cast<uint8_t>((ctx->state[i] >> 16) & 0xffu);
+        digest[4 * i + 2] = static_cast<uint8_t>((ctx->state[i] >> 8) & 0xffu);
+        digest[4 * i + 3] = static_cast<uint8_t>(ctx->state[i] & 0xffu);
+    }
+}
+
+inline void sha256_hex(const uint8_t digest[32], char hex_out[65]) {
+    static constexpr char hex_chars[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        hex_out[2 * i] = hex_chars[(digest[i] >> 4) & 0x0fu];
+        hex_out[2 * i + 1] = hex_chars[digest[i] & 0x0fu];
+    }
+    hex_out[64] = '\0';
+}
+
+inline void put_u32_le(uint8_t* dst, uint32_t v) {
+    dst[0] = static_cast<uint8_t>(v & 0xffu);
+    dst[1] = static_cast<uint8_t>((v >> 8) & 0xffu);
+    dst[2] = static_cast<uint8_t>((v >> 16) & 0xffu);
+    dst[3] = static_cast<uint8_t>((v >> 24) & 0xffu);
+}
+
+inline void put_u64_le(uint8_t* dst, uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        dst[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xffu);
+    }
+}
+
+inline uint64_t u64_bitlen(uint64_t x) {
+    return (x == 0ULL) ? 0ULL : static_cast<uint64_t>(64 - __builtin_clzll(x));
+}
+
+inline uint64_t limbs_bitlen(const uint64_t* limbs, size_t num_limbs) {
+    if (num_limbs == 0) {
+        return 0ULL;
+    }
+    return static_cast<uint64_t>(num_limbs - 1) * 64ULL + u64_bitlen(limbs[num_limbs - 1]);
+}
+
+inline bool validate_canonical_limbs(uint64_t n, uint64_t bitlen, const uint64_t* limbs, size_t num_limbs) {
+    if ((n == 0ULL) != (bitlen == 0ULL)) {
+        return false;
+    }
+    if (bitlen == 0ULL) {
+        return num_limbs == 0;
+    }
+    size_t expected_limbs = static_cast<size_t>((bitlen - 1ULL) / 64ULL + 1ULL);
+    if (num_limbs != expected_limbs || num_limbs == 0 || limbs == nullptr) {
+        return false;
+    }
+    uint64_t top = limbs[num_limbs - 1];
+    if (top == 0ULL) {
+        return false;
+    }
+    return limbs_bitlen(limbs, num_limbs) == bitlen;
+}
+
+inline void encode_fibc_header(uint8_t hdr[24], uint64_t n, uint64_t bitlen) {
+    hdr[0] = 'F';
+    hdr[1] = 'I';
+    hdr[2] = 'B';
+    hdr[3] = 'C';
+    put_u32_le(hdr + 4, 1u);
+    put_u64_le(hdr + 8, n);
+    put_u64_le(hdr + 16, bitlen);
+}
+
+inline bool compute_fibc_sha256(uint64_t n, uint64_t bitlen, const uint64_t* limbs, size_t num_limbs, char hex_out[65]) {
+    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+        return false;
+    }
+    uint8_t hdr[24];
+    encode_fibc_header(hdr, n, bitlen);
+
+    Sha256Ctx ctx{};
+    sha256_init(&ctx);
+    sha256_update(&ctx, hdr, sizeof(hdr));
+
+    constexpr size_t kChunkLimbs = 4096;
+    std::vector<uint8_t> chunk(kChunkLimbs * 8u);
+    size_t idx = 0;
+    while (idx < num_limbs) {
+        size_t batch = std::min(kChunkLimbs, num_limbs - idx);
+        for (size_t j = 0; j < batch; ++j) {
+            put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
+        }
+        sha256_update(&ctx, chunk.data(), batch * 8u);
+        idx += batch;
+    }
+
+    uint8_t digest[32];
+    sha256_final(&ctx, digest);
+    sha256_hex(digest, hex_out);
+    return true;
+}
+
+inline bool zstd_write_chunk(ZSTD_CCtx* cctx, FILE* fp, const void* src, size_t len,
+                             uint8_t* out_buf, size_t out_cap, ZSTD_EndDirective mode) {
+    ZSTD_inBuffer in = { src, len, 0 };
+    bool done = false;
+    do {
+        ZSTD_outBuffer out = { out_buf, out_cap, 0 };
+        size_t rem = ZSTD_compressStream2(cctx, &out, &in, mode);
+        if (ZSTD_isError(rem)) {
+            return false;
+        }
+        if (out.pos > 0) {
+            if (std::fwrite(out_buf, 1, out.pos, fp) != out.pos) {
+                return false;
+            }
+        }
+        if (mode == ZSTD_e_end) {
+            done = (rem == 0);
+        } else {
+            done = (in.pos == in.size);
+        }
+    } while (!done);
+    return true;
+}
+
+inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
+                            const uint64_t* limbs, size_t num_limbs, bool use_zstd) {
+    if (path == nullptr || path[0] == '\0') {
+        return false;
+    }
+    if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
+        return false;
+    }
+
+    uint8_t hdr[24];
+    encode_fibc_header(hdr, n, bitlen);
+
+    FILE* fp = std::fopen(path, "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+
+    constexpr size_t kChunkLimbs = 4096;
+    std::vector<uint8_t> chunk(kChunkLimbs * 8u);
+    bool ok = true;
+
+    if (!use_zstd) {
+        if (std::fwrite(hdr, 1, sizeof(hdr), fp) != sizeof(hdr)) {
+            ok = false;
+        }
+        size_t idx = 0;
+        while (ok && idx < num_limbs) {
+            size_t batch = std::min(kChunkLimbs, num_limbs - idx);
+            for (size_t j = 0; j < batch; ++j) {
+                put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
+            }
+            size_t nbytes = batch * 8u;
+            if (std::fwrite(chunk.data(), 1, nbytes, fp) != nbytes) {
+                ok = false;
+            }
+            idx += batch;
+        }
+    } else {
+        size_t out_cap = ZSTD_CStreamOutSize();
+        std::vector<uint8_t> out_buf(out_cap);
+        ZSTD_CCtx* cctx = ZSTD_createCCtx();
+        if (cctx == nullptr) {
+            ok = false;
+        }
+        if (ok && ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1))) {
+            ok = false;
+        }
+        if (ok && num_limbs == 0) {
+            ok = zstd_write_chunk(cctx, fp, hdr, sizeof(hdr), out_buf.data(), out_cap, ZSTD_e_end);
+        } else if (ok) {
+            ok = zstd_write_chunk(cctx, fp, hdr, sizeof(hdr), out_buf.data(), out_cap, ZSTD_e_continue);
+            size_t idx = 0;
+            while (ok && idx < num_limbs) {
+                size_t batch = std::min(kChunkLimbs, num_limbs - idx);
+                for (size_t j = 0; j < batch; ++j) {
+                    put_u64_le(chunk.data() + j * 8u, limbs[idx + j]);
+                }
+                size_t nbytes = batch * 8u;
+                ZSTD_EndDirective dir = (idx + batch == num_limbs) ? ZSTD_e_end : ZSTD_e_continue;
+                ok = zstd_write_chunk(cctx, fp, chunk.data(), nbytes, out_buf.data(), out_cap, dir);
+                idx += batch;
+            }
+        }
+        if (cctx != nullptr) {
+            ZSTD_freeCCtx(cctx);
+        }
+    }
+
+    if (std::fflush(fp) != 0) {
+        ok = false;
+    }
+    if (std::fclose(fp) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        unlink(path);
+    }
+    return ok;
+}
+
+inline void compute_mod10e18(const uint64_t* limbs, size_t num_limbs, char out[19]) {
+    uint64_t acc = 0ULL;
+    for (size_t i = num_limbs; i > 0; --i) {
+        uint64_t term = limbs[i - 1] % MOD18;
+        __extension__ unsigned __int128 prod = static_cast<unsigned __int128>(acc) * R64_MOD18 + term;
+        acc = static_cast<uint64_t>(prod % MOD18);
+    }
+    std::snprintf(out, 19, "%018" PRIu64, acc);
+}
+
+namespace detail {
+
+inline void u128_to_decimal(u128_t val, char* buf, size_t cap) {
+    char rev[48];
+    size_t n = 0;
+    if (val == 0) {
+        buf[0] = '0';
+        buf[1] = '\0';
+        return;
+    }
+    while (val > 0 && n < sizeof(rev)) {
+        rev[n++] = static_cast<char>('0' + static_cast<int>(val % 10));
+        val /= 10;
+    }
+    size_t out_len = 0;
+    while (n > 0 && out_len + 1 < cap) {
+        buf[out_len++] = rev[--n];
+    }
+    buf[out_len] = '\0';
+}
+
+struct Pow10TableEntry {
+    uint64_t mant[10]; // 640-bit normalized mantissa (floor)
+    int64_t exp2;
+    bool exact;
+};
+
+// Static 10^(2^j) table for j in [0, 39] at 640-bit normalized precision.
+inline constexpr Pow10TableEntry POW10_2J_TABLE[40] = {
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0xa000000000000000ULL}, 4LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0xc800000000000000ULL}, 7LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x9c40000000000000ULL}, 14LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0xbebc200000000000ULL}, 27LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x8e1bc9bf04000000ULL}, 54LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0xf020000000000000ULL, 0x9dc5ada82b70b59dULL}, 107LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x50f8080000000000ULL, 0x3cbf6b71c76b25fbULL, 0xc2781f49ffcfa6d5ULL}, 213LL, true},
+    {{0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x0000000000000000ULL, 0x424ba54f80400000ULL, 0x0bc3c54e3f40f7e6ULL, 0x0234f3fd7b08dd39ULL, 0xc66f336c36b10137ULL, 0x93ba47c980e98cdfULL}, 426LL, true},
+    {{0xcf80200000000000ULL, 0x33ee57da70eb7305ULL, 0xca18c242a5f0fb1bULL, 0xbb01f9e94dce0d7bULL, 0xccd604d64e2ddab2ULL, 0x5a6b43a2a6c495b8ULL, 0xae780c7fea81c788ULL, 0x851e4cbf3de2f98aULL, 0xddbb901b98feeab7ULL, 0xaa7eebfb9df9de8dULL}, 851LL, true},
+    {{0x9994e2bd75fd1f6dULL, 0x261fe034af3fe38aULL, 0x07cafb1af42d48c9ULL, 0x549d5d6f25948477ULL, 0x74a24bbae09b3399ULL, 0x0b9a1d7d634df2d8ULL, 0x422d38ea3584cde4ULL, 0x9c6583981d134cbaULL, 0xcc655c54bc5058f8ULL, 0xe319a0aea60e91c6ULL}, 1701LL, false},
+    {{0x5480643ee80d7eaaULL, 0x52a22f1246e7f13bULL, 0xd78016e010459004ULL, 0x8187a351927d3cc8ULL, 0x4a9cf154d24daa37ULL, 0x253069a5c329f9afULL, 0xd6f4b6d27bd1c61cULL, 0x526b988275249b0fULL, 0x650d3d28f18b50ceULL, 0xc976758681750c17ULL}, 3402LL, false},
+    {{0x53b7d77cd8c6be71ULL, 0x836230af908b40a7ULL, 0x22771e50f30278c9ULL, 0x928e61d08e2d6942ULL, 0x1b93cf2ee5ca6f7eULL, 0x8b21c11eb962b1b6ULL, 0x77154ce2bcba1964ULL, 0x6a3197bbebe3034fULL, 0xa74d28ce329ace52ULL, 0x9e8b3b5dc53d5de4ULL}, 6804LL, false},
+    {{0x50376d8dc86bf968ULL, 0x427aba16a9ee9d72ULL, 0x8092c808df0f983aULL, 0x2db0d164ea315c84ULL, 0xea38aac7e917a569ULL, 0xfff0d1d2e18469b1ULL, 0xdd5cf7c945f22a3fULL, 0x65761fb2444e2267ULL, 0xc94c153f804a4a92ULL, 0xc46052028a20979aULL}, 13607LL, false},
+    {{0x479adb9c174df73fULL, 0x441cd8b0460d2abfULL, 0x35fbdab262df61c0ULL, 0xd54759925092b445ULL, 0x0c3f77471b93102aULL, 0x98ab274a132284c8ULL, 0x412e0901a7bb6c7dULL, 0x072b211aceb5055eULL, 0x0c7c2892305f4e12ULL, 0x96a3a1d17faf211aULL}, 27214LL, false},
+    {{0x9c5cbbb6d014e5bcULL, 0xdf384b6dad804ce9ULL, 0xbf9b9037ac0f1c00ULL, 0x9984733ae85f4836ULL, 0x2b5b0598d235b819ULL, 0xa23cb61d4e761864ULL, 0x7c4f561e933c14d4ULL, 0xeea4a43b2888144aULL, 0x6226e1134dc6c888ULL, 0xb1485471f16603b5ULL}, 54427LL, false},
+    {{0x963c29b9655554e3ULL, 0xa48e089a8b707cbcULL, 0x4b807ea36d1934f3ULL, 0x3dd8ece4f5b52fd5ULL, 0x962356cdefe0ea0fULL, 0x26ff6a4c606cf3f9ULL, 0x00ba376f07afc6c5ULL, 0xa3a3210f13afdf93ULL, 0xb3c1068fdbaa558bULL, 0xf58a326a5783a749ULL}, 108853LL, false},
+    {{0xb0062e3592d64529ULL, 0x6756a3ee7e4e2d09ULL, 0xb97d115cc45c39a9ULL, 0x0b783161dd0b904dULL, 0x3113f680b5b060fbULL, 0x50d4a3d75514e6a8ULL, 0x0c03d8b3134c5b9eULL, 0x4ba19289c718ebe1ULL, 0x71cf55536ae2e412ULL, 0xeb81cf19f0160e7fULL}, 217706LL, false},
+    {{0xf334f95124a39f9fULL, 0xe369ffacc898cdbbULL, 0x9410500921eeea49ULL, 0x32d368da6306f6a1ULL, 0x4f411a904733b27cULL, 0xbd165810b2181f41ULL, 0x741442da159de9aaULL, 0x1cd54215cfa3bc72ULL, 0x084da5a21ee8580dULL, 0xd8a7940bfe7769bdULL}, 435412LL, false},
+    {{0x5598677b58137885ULL, 0x5fb0ea88970c18dcULL, 0xc8822f58eefba841ULL, 0x9143c3d1af4579caULL, 0xa5943f6f1d015a17ULL, 0x2ec9e02d62d75239ULL, 0xd391e3b3292701d8ULL, 0xf662839762ea5dc8ULL, 0xe01ab22ec1c080a6ULL, 0xb75b3786baad6104ULL}, 870824LL, false},
+    {{0xc71d6a88c7b858e2ULL, 0xcf1a37e0a1f03a55ULL, 0xe34e191a63b1e4bbULL, 0x3e81dd8c2758db81ULL, 0x68bc4862ab1856edULL, 0x11aa6e24412496d1ULL, 0x75dd3ccda6e2ff6cULL, 0x7c8bc2d930803234ULL, 0x672f8d86f5c3f7eaULL, 0x835389e324b7c316ULL}, 1741648LL, false},
+    {{0xa666d1a03de9f3c0ULL, 0x9df15f751bc80ea0ULL, 0x0074c8e46b9db55bULL, 0xe40df3c2526cae95ULL, 0x6767b837c3c3e5d9ULL, 0x0e41438b846cf140ULL, 0x7e8105a1f75b0e54ULL, 0xf3b04ad448277f26ULL, 0x802f75412922cc45ULL, 0x86bd34c256458f50ULL}, 3483295LL, false},
+    {{0xdc079f00ed6f386bULL, 0x7f38acc7078dc70cULL, 0x59f471f1ad14d2e6ULL, 0xe19d87267c4b7a13ULL, 0x88fcb770db846df6ULL, 0x47f429b123707f60ULL, 0xb3b65c47342a13acULL, 0x6b770ccd9d7b65fcULL, 0x078f5c33212ebf2bULL, 0x8dd53e24c84776a2ULL}, 6966589LL, false},
+    {{0x409d6f0c3198123dULL, 0xc387033a3c293cc5ULL, 0x588079f28d0af0cbULL, 0xfa386d0af11d0c68ULL, 0xf4ff9d2c44c50ee1ULL, 0x9b001e726b550358ULL, 0x1fc7f1037c41ec5aULL, 0x5e7e637731b66934ULL, 0xe8682d57028ebfddULL, 0x9d293029f9d3abcaULL}, 13933177LL, false},
+    {{0x87b8e6579b639eacULL, 0xea49e7fde88e5325ULL, 0x1a89ca24d4786d41ULL, 0x0c571ef435334429ULL, 0x684028b47ee0c458ULL, 0x52a08399ffad5af9ULL, 0x9d7096c7f5931eebULL, 0x31b4e55be541c7d7ULL, 0x842994ac3a7f0e40ULL, 0xc0f71767e5ded62aULL}, 27866353LL, false},
+    {{0x621e00b449f49d44ULL, 0xffe7d944047e47e1ULL, 0xb30c4444502715faULL, 0x8a40a3d6044483fcULL, 0xc045f4d8fa7ff98cULL, 0x364b6bd006db10e5ULL, 0xa1d21c01ca6076f8ULL, 0xd308a9f0af9b56fcULL, 0xde7dce55439ec3c6ULL, 0x9173919a056faab9ULL}, 55732706LL, false},
+    {{0x01807898445f265eULL, 0x9de9c078f1d4ff54ULL, 0xba7ef850a72b6da7ULL, 0x804f9e0c5a42624eULL, 0x1da16fe506a7306cULL, 0xd2ecae6514bb34f6ULL, 0xc422ed863a96818bULL, 0x0099d93c6a2fe470ULL, 0xf5cbd79dd8115a6aULL, 0xa5483e393ab27119ULL}, 111465411LL, false},
+    {{0x857f7551cd9c6bbaULL, 0xb647780de1259d42ULL, 0x279cc021258cb477ULL, 0x8badea86647ba39fULL, 0xd1561913fe3da96dULL, 0x5839ce368db52090ULL, 0xd5f4fe90080dd45dULL, 0xbefbb783ddfb4c63ULL, 0x6a4e9db45ff0f81aULL, 0xd56c6931a9f59ec9ULL}, 222930821LL, false},
+    {{0xcdd2b02550554ed9ULL, 0xe778184da04488c5ULL, 0x0adfcd7af0ea60e6ULL, 0x561f60b04588f306ULL, 0x768f949e024fb446ULL, 0x629cf4999c039dd5ULL, 0xa6043f2e7ba187d1ULL, 0x665437e408132aa3ULL, 0x21f6be61a5acca51ULL, 0xb1ed94f591f3e887ULL}, 445861642LL, false},
+    {{0x445bc4a83dd2412fULL, 0xd64a76c9e1c5aa86ULL, 0xeb737589d14fc36cULL, 0xddd67f3b8b6a9e60ULL, 0x44a1bfeb8bbb0175ULL, 0xcbd754569def6812ULL, 0x4014370b697ce650ULL, 0x577dc17bc51d745eULL, 0x38333bb05d10664cULL, 0xf754c8f17260c2f4ULL}, 891723283LL, false},
+    {{0x7f3cdc0a7ec76939ULL, 0x307cb60debde2e42ULL, 0x10e7b8ae6f1df364ULL, 0x75ac979fb35e7454ULL, 0x7e0f09378e275e77ULL, 0xa909d876599eccaaULL, 0xee5e8ee9e9083227ULL, 0xf745eb5a01133b5dULL, 0xf29eb8a3aabb8161ULL, 0xeef4b7d666e3ee22ULL}, 1783446566LL, false},
+    {{0x2a027a8d4499af15ULL, 0x88ef1a23dc57c310ULL, 0x4e3ac7f911bcdd16ULL, 0x2b928810220c2dadULL, 0x8f050dca66b87e49ULL, 0xb11195d542fcd1c1ULL, 0x3b036dc9b508146aULL, 0xa4b3c640be17a887ULL, 0xfaa023e0df9e8a3cULL, 0xdf0befc19c082bf0ULL}, 3566893132LL, false},
+    {{0x842a29db3b2acb1fULL, 0xfd1bd3cc10a75193ULL, 0xa9c1487d8f25d0a7ULL, 0x56e82c1fe3ebe9d3ULL, 0xd69a36e4ce2c1ca5ULL, 0x095c6a4f21ac4773ULL, 0x123eede42db37f11ULL, 0xb79633350314c2f0ULL, 0x80d0b3663b6b13d5ULL, 0xc255cc41c904b905ULL}, 7133786264LL, false},
+    {{0xe80b033d47653ba7ULL, 0x9deec78bf4f0267bULL, 0x3090da2ec6883fbcULL, 0x0dfcec761fd1a105ULL, 0x1d7dd8d61578d1a5ULL, 0xc6cb4a5d7680bcc1ULL, 0x286826df3befabd3ULL, 0xfaea606082d7059eULL, 0x6e02ff370e047c4fULL, 0x93862654fb538ed6ULL}, 14267572528LL, false},
+    {{0x4dbcbb563ffb45afULL, 0xd52a0a3c566e5fddULL, 0x5cd6190e28acee47ULL, 0x7369cb023324bd86ULL, 0xe675fac7806d1d26ULL, 0x53cb087ae5b71fc1ULL, 0x37cba19f3dcd3f8fULL, 0xd0aec95040b6f2e2ULL, 0xfd99edf7cfdee79eULL, 0xaa06aca37eacd0acULL}, 28535145055LL, false},
+    {{0x83d739325cc78c3eULL, 0x1d16500bbb6a37ebULL, 0x1529a3487842cf52ULL, 0xe2ecab0862d71d05ULL, 0xae1f9744c98edb4aULL, 0xb4a19b9161eb0265ULL, 0x9f64f70c03a2a10aULL, 0x402a36e7c3aba9c8ULL, 0xa02a2cd2db5b621fULL, 0xe1d9baeb60a71fc4ULL}, 57070290109LL, false},
+    {{0xe229a4f14dfaef5eULL, 0xbf7f9f790ee8eb27ULL, 0x08ada01b858f26a6ULL, 0xdb4706cace863685ULL, 0x2400239d481f8ba0ULL, 0xb20e2691dc715fcbULL, 0x6754354658c39fe5ULL, 0x4763b87d69f99eacULL, 0xee5d7af3e83903bbULL, 0xc74073c02b6a8208ULL}, 114140580218LL, false},
+    {{0xb19da2284ed52ba8ULL, 0x2766990254703a30ULL, 0xf907ee7adef1785cULL, 0x4b81f81ecc20687aULL, 0xeb2f7a4126aacbd4ULL, 0xd291017b2e2cbb22ULL, 0x3628446407c1dffdULL, 0x0c29660e6747a7afULL, 0xbf008b7127322fedULL, 0x9b15442ed7eb82adULL}, 228281160436LL, false},
+    {{0xf5d15784adee98e0ULL, 0x325badaaad1f9ae9ULL, 0xcd18d9e5797e5042ULL, 0x77cbab3e23265d37ULL, 0xd67fdd8a11046019ULL, 0xf7a43ecb03986bfbULL, 0x825eb7dfca54ac19ULL, 0xfb1d7af79634ca39ULL, 0x83f16207b1a3ddc3ULL, 0xbbe584a9f69f1052ULL}, 456562320871LL, false},
+    {{0x387023e77d844e58ULL, 0xe24c4d2d6fde6870ULL, 0xd1989aa233e02346ULL, 0x55ca8e1f347114dfULL, 0xbf60f739ed5e7540ULL, 0xc5fc3b3ba931fbe8ULL, 0x7a16d7f4a44d954cULL, 0x1e6384eda8b4bf4aULL, 0x54d16e479e32cbd6ULL, 0x89e91d96eb1f5197ULL}, 913124641742LL, false},
+    {{0x9ba14c014719983aULL, 0xa7ce2b1fb042c1f2ULL, 0xeeea2f874ffb6697ULL, 0x8677c3b9a8785032ULL, 0x2a931758c40accc6ULL, 0x1e593719101bf9f5ULL, 0x19c0c41f39fdef90ULL, 0x0578a023fd7ef250ULL, 0xeec5eee5e0f3e972ULL, 0x9496abe4cf961d27ULL}, 1826249283483LL, false}
+};
+
+// Fixed-width normalized positive float: value = (mant / 2^(64*W)) * 2^exp2, top bit mant[W-1] == 1.
+template <size_t W>
+struct BigFloat {
+    std::array<uint64_t, W> mant{};
+    int64_t exp2 = 0;
+
+    static BigFloat one() {
+        BigFloat r;
+        r.mant.fill(0);
+        r.mant[W - 1] = 1ULL << 63;
+        r.exp2 = 1;
+        return r;
+    }
+
+    static BigFloat from_table(int j, bool round_up) {
+        const Pow10TableEntry& e = POW10_2J_TABLE[j];
+        BigFloat r;
+        constexpr size_t offset = 10 - W;
+        for (size_t i = 0; i < W; ++i) {
+            r.mant[i] = e.mant[offset + i];
+        }
+        r.exp2 = e.exp2;
+        if (round_up) {
+            bool truncated_nonzero = !e.exact;
+            for (size_t i = 0; i < offset; ++i) {
+                if (e.mant[i] != 0ULL) {
+                    truncated_nonzero = true;
+                    break;
+                }
+            }
+            if (truncated_nonzero) {
+                r.inc_ulp();
+            }
+        }
+        return r;
+    }
+
+    void inc_ulp() {
+        uint64_t carry = 1ULL;
+        for (size_t i = 0; i < W && carry; ++i) {
+            uint64_t next = mant[i] + carry;
+            carry = (next < mant[i]) ? 1ULL : 0ULL;
+            mant[i] = next;
+        }
+        if (carry) {
+            for (size_t i = 0; i + 1 < W; ++i) {
+                mant[i] = (mant[i] >> 1) | (mant[i + 1] << 63);
+            }
+            mant[W - 1] = (mant[W - 1] >> 1) | (1ULL << 63);
+            exp2 += 1;
+        }
+    }
+
+    static int cmp(const BigFloat& a, const BigFloat& b) {
+        if (a.exp2 != b.exp2) {
+            return (a.exp2 < b.exp2) ? -1 : 1;
+        }
+        for (size_t i = W; i > 0; --i) {
+            if (a.mant[i - 1] != b.mant[i - 1]) {
+                return (a.mant[i - 1] < b.mant[i - 1]) ? -1 : 1;
+            }
+        }
+        return 0;
+    }
+
+    static BigFloat mul(const BigFloat& a, const BigFloat& b, bool round_up) {
+        std::array<uint64_t, 2 * W> prod{};
+        for (size_t i = 0; i < W; ++i) {
+            uint64_t carry = 0ULL;
+            for (size_t j = 0; j < W; ++j) {
+                __extension__ unsigned __int128 cur =
+                    static_cast<unsigned __int128>(a.mant[i]) * b.mant[j] +
+                    prod[i + j] + carry;
+                prod[i + j] = static_cast<uint64_t>(cur);
+                carry = static_cast<uint64_t>(cur >> 64);
+            }
+            prod[i + W] += carry;
+        }
+
+        // Since both inputs have top bit set (in [0.5, 1)), product top limb is in [0.25, 1).
+        bool top_bit = (prod[2 * W - 1] >> 63) != 0ULL;
+        BigFloat res;
+        res.exp2 = a.exp2 + b.exp2 - (top_bit ? 0 : 1);
+
+        bool discarded_nonzero = false;
+        if (top_bit) {
+            for (size_t i = 0; i < W; ++i) {
+                if (prod[i] != 0ULL) {
+                    discarded_nonzero = true;
+                    break;
+                }
+            }
+            for (size_t i = 0; i < W; ++i) {
+                res.mant[i] = prod[W + i];
+            }
+        } else {
+            for (size_t i = 0; i < W - 1; ++i) {
+                if (prod[i] != 0ULL) {
+                    discarded_nonzero = true;
+                    break;
+                }
+            }
+            if ((prod[W - 1] & ((1ULL << 63) - 1ULL)) != 0ULL) {
+                discarded_nonzero = true;
+            }
+            for (size_t i = 0; i < W; ++i) {
+                uint64_t hi = prod[W + i] << 1;
+                uint64_t lo = prod[W + i - 1] >> 63;
+                res.mant[i] = hi | lo;
+            }
+        }
+        if (round_up && discarded_nonzero) {
+            res.inc_ulp();
+        }
+        return res;
+    }
+
+    static BigFloat div(const BigFloat& a, const BigFloat& b, bool round_up) {
+        std::array<uint64_t, W + 1> rem{};
+        for (size_t i = 0; i < W; ++i) {
+            rem[i] = a.mant[i];
+        }
+        rem[W] = 0ULL;
+
+        auto ge_b = [&]() -> bool {
+            if (rem[W] != 0ULL) {
+                return true;
+            }
+            for (size_t i = W; i > 0; --i) {
+                if (rem[i - 1] != b.mant[i - 1]) {
+                    return rem[i - 1] > b.mant[i - 1];
+                }
+            }
+            return true;
+        };
+        auto sub_b = [&]() {
+            uint64_t borrow = 0ULL;
+            for (size_t i = 0; i < W; ++i) {
+                uint64_t bi = b.mant[i];
+                uint64_t diff = rem[i] - bi - borrow;
+                borrow = (rem[i] < bi + borrow || (borrow && bi == UINT64_MAX)) ? 1ULL : 0ULL;
+                rem[i] = diff;
+            }
+            rem[W] -= borrow;
+        };
+        auto shl1_rem = [&]() {
+            uint64_t carry = 0ULL;
+            for (size_t i = 0; i <= W; ++i) {
+                uint64_t next_c = rem[i] >> 63;
+                rem[i] = (rem[i] << 1) | carry;
+                carry = next_c;
+            }
+        };
+
+        BigFloat res;
+        res.mant.fill(0);
+        bool a_ge_b = ge_b();
+        res.exp2 = a.exp2 - b.exp2 + (a_ge_b ? 1 : 0);
+        if (!a_ge_b) {
+            shl1_rem();
+        }
+
+        const size_t total_bits = W * 64;
+        for (size_t bit = total_bits; bit > 0; --bit) {
+            size_t idx = bit - 1;
+            if (ge_b()) {
+                sub_b();
+                res.mant[idx / 64] |= (1ULL << (idx % 64));
+            }
+            if (idx > 0) {
+                shl1_rem();
+            }
+        }
+
+        if (round_up) {
+            bool rem_nonzero = false;
+            for (size_t i = 0; i <= W; ++i) {
+                if (rem[i] != 0ULL) {
+                    rem_nonzero = true;
+                    break;
+                }
+            }
+            if (rem_nonzero) {
+                res.inc_ulp();
+            }
+        }
+        return res;
+    }
+
+    // Extract floor(this) if value is in [0, 2^64).
+    bool floor_u64(uint64_t* out) const {
+        if (exp2 <= 0) {
+            *out = 0ULL;
+            return true;
+        }
+        if (exp2 > 64) {
+            return false;
+        }
+        unsigned int shift = 64u - static_cast<unsigned int>(exp2);
+        *out = mant[W - 1] >> shift;
+        return true;
+    }
+
+    // Extract ceil(this) if value is in (0, 2^64).
+    bool ceil_u64(uint64_t* out) const {
+        if (exp2 <= 0) {
+            *out = 1ULL;
+            return true;
+        }
+        if (exp2 > 64) {
+            return false;
+        }
+        unsigned int shift = 64u - static_cast<unsigned int>(exp2);
+        uint64_t floor_v = mant[W - 1] >> shift;
+        bool frac = false;
+        if (shift > 0 && (mant[W - 1] & ((1ULL << shift) - 1ULL)) != 0ULL) {
+            frac = true;
+        }
+        for (size_t i = 0; i + 1 < W; ++i) {
+            if (mant[i] != 0ULL) {
+                frac = true;
+                break;
+            }
+        }
+        if (frac && floor_v == UINT64_MAX) {
+            return false;
+        }
+        *out = floor_v + (frac ? 1ULL : 0ULL);
+        return true;
+    }
+};
+
+template <size_t W>
+struct BigInterval {
+    BigFloat<W> lo;
+    BigFloat<W> hi;
+};
+
+template <size_t W>
+inline BigInterval<W> pow10_interval(uint64_t exp10) {
+    BigInterval<W> acc{BigFloat<W>::one(), BigFloat<W>::one()};
+    for (int j = 0; j < 40 && exp10 > 0ULL; ++j) {
+        if ((exp10 >> j) & 1ULL) {
+            BigFloat<W> fj_lo = BigFloat<W>::from_table(j, false);
+            BigFloat<W> fj_hi = BigFloat<W>::from_table(j, true);
+            acc.lo = BigFloat<W>::mul(acc.lo, fj_lo, false);
+            acc.hi = BigFloat<W>::mul(acc.hi, fj_hi, true);
+        }
+    }
+    return acc;
+}
+
+template <size_t W, unsigned int WindowBits>
+inline bool try_top18_window(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen, char out[19]) {
+    static_assert(WindowBits % 64u == 0u && WindowBits / 64u <= W, "window must fit in BigFloat");
+    constexpr unsigned int nw = WindowBits / 64u;
+    uint64_t shift = (bitlen > WindowBits) ? (bitlen - WindowBits) : 0ULL;
+    size_t skip_limbs = static_cast<size_t>(shift / 64ULL);
+    unsigned int rem_bits = static_cast<unsigned int>(shift % 64ULL);
+
+    std::array<uint64_t, nw> top{};
+    for (unsigned int j = 0; j < nw; ++j) {
+        size_t idx = skip_limbs + j;
+        uint64_t word = 0ULL;
+        if (idx < num_limbs) {
+            if (rem_bits == 0u) {
+                word = limbs[idx];
+            } else {
+                uint64_t lo_part = limbs[idx] >> rem_bits;
+                uint64_t hi_part = (idx + 1 < num_limbs) ? (limbs[idx + 1] << (64u - rem_bits)) : 0ULL;
+                word = lo_part | hi_part;
+            }
+        }
+        top[j] = word;
+    }
+
+    // Build normalized x_lo = top * 2^shift and x_hi = (top + 1) * 2^shift.
+    unsigned int top_bl = static_cast<unsigned int>(u64_bitlen(top[nw - 1]));
+    unsigned int norm_sh = 64u - top_bl;
+
+    BigFloat<W> x_lo{};
+    x_lo.mant.fill(0);
+    for (unsigned int j = 0; j < nw; ++j) {
+        uint64_t hi_part = top[j] << norm_sh;
+        uint64_t lo_part = (j > 0 && norm_sh > 0) ? (top[j - 1] >> (64u - norm_sh)) : 0ULL;
+        x_lo.mant[W - nw + j] = hi_part | lo_part;
+    }
+    x_lo.exp2 = static_cast<int64_t>(shift) + static_cast<int64_t>((nw - 1) * 64u + top_bl);
+
+    BigFloat<W> x_hi = x_lo;
+    uint64_t add_val = (norm_sh == 0u) ? 1ULL : (1ULL << norm_sh);
+    uint64_t carry = add_val;
+    for (size_t idx = W - nw; idx < W && carry; ++idx) {
+        uint64_t next = x_hi.mant[idx] + carry;
+        carry = (next < x_hi.mant[idx]) ? 1ULL : 0ULL;
+        x_hi.mant[idx] = next;
+    }
+    if (carry) {
+        for (size_t idx = 0; idx + 1 < W; ++idx) {
+            x_hi.mant[idx] = (x_hi.mant[idx] >> 1) | (x_hi.mant[idx + 1] << 63);
+        }
+        x_hi.mant[W - 1] = (x_hi.mant[W - 1] >> 1) | (1ULL << 63);
+        x_hi.exp2 += 1;
+    }
+
+    // Estimate e = floor(log10(x)) and verify strictly against 10^e <= x_lo < x_hi <= 10^(e+1).
+    constexpr long double LOG10_2 = 0.30102999566398119521373889L;
+    long double est_ld = static_cast<long double>(bitlen - 1ULL) * LOG10_2;
+    uint64_t e = (est_ld > 1.0L) ? static_cast<uint64_t>(est_ld) : 0ULL;
+
+    for (int iter = 0; iter < 4; ++iter) {
+        BigInterval<W> p_e = pow10_interval<W>(e);
+        BigInterval<W> p_ep1 = pow10_interval<W>(e + 1ULL);
+        if (BigFloat<W>::cmp(x_hi, p_e.lo) <= 0) {
+            if (e == 0ULL) {
+                return false;
+            }
+            e -= 1ULL;
+            continue;
+        }
+        if (BigFloat<W>::cmp(x_lo, p_ep1.hi) >= 0) {
+            e += 1ULL;
+            continue;
+        }
+        // Check strictly inside [10^e, 10^(e+1)) with no boundary straddle.
+        if (BigFloat<W>::cmp(x_lo, p_e.hi) < 0 || BigFloat<W>::cmp(x_hi, p_ep1.lo) > 0) {
+            return false;
+        }
+        if (e < 17ULL) {
+            return false;
+        }
+        BigInterval<W> div_p = pow10_interval<W>(e - 17ULL);
+        BigFloat<W> m_lo = BigFloat<W>::div(x_lo, div_p.hi, false);
+        BigFloat<W> m_hi = BigFloat<W>::div(x_hi, div_p.lo, true);
+
+        uint64_t cand_lo = 0ULL;
+        uint64_t cand_hi_ceil = 0ULL;
+        if (!m_lo.floor_u64(&cand_lo) || !m_hi.ceil_u64(&cand_hi_ceil) || cand_hi_ceil == 0ULL) {
+            return false;
+        }
+        uint64_t cand_hi = cand_hi_ceil - 1ULL;
+        if (cand_lo == cand_hi && cand_lo >= 100000000000000000ULL && cand_lo < MOD18) {
+            std::snprintf(out, 19, "%018" PRIu64, cand_lo);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+inline void mpn_norm_vec(std::vector<uint64_t>& v) {
+    while (!v.empty() && v.back() == 0ULL) {
+        v.pop_back();
+    }
+}
+
+inline int mpn_cmp_vec(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
+    if (a.size() != b.size()) {
+        return (a.size() < b.size()) ? -1 : 1;
+    }
+    for (size_t i = a.size(); i > 0; --i) {
+        if (a[i - 1] != b[i - 1]) {
+            return (a[i - 1] < b[i - 1]) ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+inline std::vector<uint64_t> mpn_mul_vec(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
+    if (a.empty() || b.empty()) {
+        return {};
+    }
+    std::vector<uint64_t> r(a.size() + b.size(), 0ULL);
+    for (size_t i = 0; i < a.size(); ++i) {
+        uint64_t carry = 0ULL;
+        for (size_t j = 0; j < b.size(); ++j) {
+            __extension__ unsigned __int128 cur =
+                static_cast<unsigned __int128>(a[i]) * b[j] + r[i + j] + carry;
+            r[i + j] = static_cast<uint64_t>(cur);
+            carry = static_cast<uint64_t>(cur >> 64);
+        }
+        r[i + b.size()] += carry;
+    }
+    mpn_norm_vec(r);
+    return r;
+}
+
+inline std::vector<uint64_t> mpn_pow10_vec(uint64_t exp10) {
+    std::vector<uint64_t> res{1ULL};
+    std::vector<uint64_t> base{10ULL};
+    while (exp10 > 0ULL) {
+        if (exp10 & 1ULL) {
+            res = mpn_mul_vec(res, base);
+        }
+        exp10 >>= 1;
+        if (exp10 > 0ULL) {
+            base = mpn_mul_vec(base, base);
+        }
+    }
+    return res;
+}
+
+inline void mpn_sub_inplace(std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
+    uint64_t borrow = 0ULL;
+    for (size_t i = 0; i < a.size(); ++i) {
+        uint64_t bi = (i < b.size()) ? b[i] : 0ULL;
+        uint64_t diff = a[i] - bi - borrow;
+        borrow = (a[i] < bi + borrow || (borrow && bi == UINT64_MAX)) ? 1ULL : 0ULL;
+        a[i] = diff;
+    }
+    mpn_norm_vec(a);
+}
+
+inline std::vector<uint64_t> mpn_div_vec(const std::vector<uint64_t>& num, const std::vector<uint64_t>& den) {
+    if (mpn_cmp_vec(num, den) < 0) {
+        return {};
+    }
+    uint64_t n_bits = limbs_bitlen(num.data(), num.size());
+    uint64_t d_bits = limbs_bitlen(den.data(), den.size());
+    size_t q_words = static_cast<size_t>((n_bits - d_bits) / 64ULL + 1ULL);
+    std::vector<uint64_t> q(q_words, 0ULL);
+    std::vector<uint64_t> rem;
+    rem.reserve(den.size() + 1);
+
+    for (uint64_t bit = n_bits; bit > 0; --bit) {
+        uint64_t idx = bit - 1ULL;
+        uint64_t carry = (num[static_cast<size_t>(idx / 64ULL)] >> (idx % 64ULL)) & 1ULL;
+        for (size_t i = 0; i < rem.size(); ++i) {
+            uint64_t next_c = rem[i] >> 63;
+            rem[i] = (rem[i] << 1) | carry;
+            carry = next_c;
+        }
+        if (carry) {
+            rem.push_back(carry);
+        }
+        mpn_norm_vec(rem);
+        if (mpn_cmp_vec(rem, den) >= 0) {
+            mpn_sub_inplace(rem, den);
+            q[static_cast<size_t>(idx / 64ULL)] |= (1ULL << (idx % 64ULL));
+        }
+    }
+    mpn_norm_vec(q);
+    return q;
+}
+
+inline bool top18_exact_division_fallback(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen, char out[19]) {
+    std::fprintf(stderr, "fib_cuda: top18_digits exact division fallback (bitlen=%" PRIu64 ")\n", bitlen);
+
+    constexpr long double LOG10_2 = 0.30102999566398119521373889L;
+    long double est_ld = static_cast<long double>(bitlen - 1ULL) * LOG10_2;
+    uint64_t e_est = (est_ld > 1.0L) ? static_cast<uint64_t>(est_ld) : 0ULL;
+    uint64_t exp17 = (e_est >= 17ULL) ? (e_est - 17ULL) : 0ULL;
+
+    std::vector<uint64_t> num(limbs, limbs + num_limbs);
+    mpn_norm_vec(num);
+    std::vector<uint64_t> div10 = mpn_pow10_vec(exp17);
+    std::vector<uint64_t> q = mpn_div_vec(num, div10);
+    if (q.empty() || q.size() > 2) {
+        return false;
+    }
+
+    __extension__ unsigned __int128 qval = q[0];
+    if (q.size() == 2) {
+        qval |= (static_cast<unsigned __int128>(q[1]) << 64);
+    }
+    char dec_buf[48];
+    u128_to_decimal(qval, dec_buf, sizeof(dec_buf));
+    size_t len = std::strlen(dec_buf);
+    if (len < 18) {
+        return false;
+    }
+    std::memcpy(out, dec_buf, 18);
+    out[18] = '\0';
+    return true;
+}
+
+} // namespace detail
+
+inline bool compute_top18(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen,
+                          char out[19], bool force_exact_fallback = false) {
+    if (bitlen == 0ULL || num_limbs == 0) {
+        out[0] = '0';
+        out[1] = '\0';
+        return true;
+    }
+    if (bitlen <= 128ULL) {
+        __extension__ unsigned __int128 val = (num_limbs >= 2)
+            ? ((static_cast<unsigned __int128>(limbs[1]) << 64) | static_cast<unsigned __int128>(limbs[0]))
+            : static_cast<unsigned __int128>(limbs[0]);
+        char tmp[48];
+        detail::u128_to_decimal(val, tmp, sizeof(tmp));
+        size_t len = std::strlen(tmp);
+        if (len > 18u) {
+            len = 18u;
+        }
+        std::memcpy(out, tmp, len);
+        out[len] = '\0';
+        return true;
+    }
+    if (!force_exact_fallback) {
+        if (detail::try_top18_window<5, 128>(limbs, num_limbs, bitlen, out)) {
+            return true;
+        }
+        if (detail::try_top18_window<9, 256>(limbs, num_limbs, bitlen, out)) {
+            return true;
+        }
+    }
+    return detail::top18_exact_division_fallback(limbs, num_limbs, bitlen, out);
+}
+
+} // namespace fibcuda
+
+#endif // FIBCUDA_FIBC_HPP

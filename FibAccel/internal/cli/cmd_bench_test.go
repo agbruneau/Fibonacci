@@ -225,11 +225,11 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	if c := benchWithDeps(canceled, BenchConfig{}, IO{}, defaultBenchDeps()); c != ExitTimeoutOrCanceled {
 		t.Errorf("canceled code=%d, want 5", c)
 	}
-	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineAutoGPU}}, IO{}, defaultBenchDeps()); c != ExitInfra {
-		t.Errorf("GPU auto J0 code=%d, want 4", c)
+	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCUDACuFFT}}, IO{}, defaultBenchDeps()); c != ExitInfra {
+		t.Errorf("cuda-cufft bench pre-T07 code=%d, want 4", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{}, defaultBenchDeps()); c != ExitInfra {
-		t.Errorf("cuda-ntt J0 code=%d, want 4", c)
+		t.Errorf("cuda-ntt pre-T09 code=%d, want 4", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint}}, IO{}, benchDeps{
 		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing worker") },

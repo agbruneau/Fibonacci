@@ -1,0 +1,73 @@
+NVCC ?= nvcc
+CXX ?= g++
+
+BUILD_ROOT := ../../build
+OBJ_DIR := $(BUILD_ROOT)/cuda
+BIN := $(BUILD_ROOT)/fib_cuda
+TEST_HOST_BIN := $(BUILD_ROOT)/test_cufft_host
+TEST_GPU_BIN := $(BUILD_ROOT)/test_cufft_gpu
+
+CUDA_ARCH_FLAGS := \
+	-gencode arch=compute_75,code=sm_75 \
+	-gencode arch=compute_80,code=sm_80 \
+	-gencode arch=compute_89,code=sm_89 \
+	-gencode arch=compute_90,code=sm_90 \
+	-gencode arch=compute_120,code=sm_120 \
+	-gencode arch=compute_90,code=compute_90
+
+NVCC_COMMON := -std=c++20 -O3 --cudart static -Xcompiler -Wall,-Wextra,-Werror -Iinclude
+NVCCFLAGS ?= $(NVCC_COMMON) $(CUDA_ARCH_FLAGS)
+NVCC_NATIVE_FLAGS := $(NVCC_COMMON) -arch=native
+
+CXXFLAGS ?= -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude
+LDLIBS := -lcufft -lzstd
+HOST_LDLIBS := -lzstd
+
+HEADERS := include/fibc.hpp include/protocol.hpp include/carry_cub.cuh
+CORE_OBJS := $(OBJ_DIR)/takahashi.o $(OBJ_DIR)/cufft_fp64.o
+MAIN_OBJ := $(OBJ_DIR)/main.o
+TEST_GPU_OBJ := $(OBJ_DIR)/test_cufft_gpu.o
+
+.PHONY: all remote-build test-host test-gpu clean
+
+all: $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN)
+
+$(OBJ_DIR):
+	@mkdir -p $(OBJ_DIR)
+
+$(OBJ_DIR)/main.o: src/main.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/takahashi.o: src/takahashi.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/cufft_fp64.o: src/cufft_fp64.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/test_cufft_gpu.o: tests/test_cufft_gpu.cu $(HEADERS) | $(OBJ_DIR)
+	$(NVCC) $(NVCCFLAGS) -c $< -o $@
+
+$(BIN): $(MAIN_OBJ) $(CORE_OBJS)
+	@mkdir -p $(BUILD_ROOT)
+	$(NVCC) $(NVCCFLAGS) $^ $(LDLIBS) -o $@
+
+$(TEST_GPU_BIN): $(TEST_GPU_OBJ) $(CORE_OBJS)
+	@mkdir -p $(BUILD_ROOT)
+	$(NVCC) $(NVCCFLAGS) $^ $(LDLIBS) -o $@
+
+$(TEST_HOST_BIN): tests/test_cufft_host.cpp $(HEADERS)
+	@mkdir -p $(BUILD_ROOT)
+	$(CXX) $(CXXFLAGS) $< $(HOST_LDLIBS) -o $@
+
+remote-build: $(HEADERS) src/main.cu src/takahashi.cu src/cufft_fp64.cu
+	@mkdir -p $(BUILD_ROOT)
+	$(NVCC) $(NVCC_NATIVE_FLAGS) src/main.cu src/takahashi.cu src/cufft_fp64.cu $(LDLIBS) -o $(BIN)
+
+test-host: $(TEST_HOST_BIN)
+	$(TEST_HOST_BIN)
+
+test-gpu: $(TEST_GPU_BIN)
+	$(TEST_GPU_BIN)
+
+clean:
+	rm -rf $(OBJ_DIR) $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN)

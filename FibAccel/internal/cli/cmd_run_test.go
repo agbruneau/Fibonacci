@@ -415,9 +415,9 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		t.Errorf("broken stdout got code=%d, want 4", code)
 	}
 
-	// Non-local target / GPU engines in J0 -> ExitInfra (4).
+	// Unsupported T07/T09 branches -> ExitInfra (4).
 	for _, tc := range []RunConfig{
-		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineAutoGPU}},
+		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCUDACuFFT, RemoteBuild: true}},
 		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT}},
 		{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}},
 	} {
@@ -761,4 +761,232 @@ func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
 		t.Errorf("osWorkerProcess got code=%d err=%v stderr=%q", exitCode, waitErr, proc.StderrText())
 	}
 	_ = proc.Kill()
+}
+
+func startSimulatedCuFFTWorker(n uint64, maxROE float64) func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+	return func(ctx context.Context, _ string, args []string) (workerProcess, error) {
+		val := fibBigForVerifyTest(int(n))
+		sha, bitlen, numLimbs, err := fibc.SHA256FromBigInt(n, val)
+		if err != nil {
+			return nil, err
+		}
+		top18, err := oracle.Top18Digits(n)
+		if err != nil {
+			return nil, err
+		}
+		mod18 := oracle.FormatMod10e18(n)
+
+		var exportBin string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--export-bin" {
+				exportBin = args[i+1]
+			}
+		}
+
+		outR, outW := io.Pipe()
+		inR, inW := io.Pipe()
+		fw := &fakeWorker{
+			stdoutReader: outR,
+			stdinWriter:  inW,
+			waitDone:     make(chan struct{}),
+		}
+
+		go func() {
+			defer close(fw.waitDone)
+			defer func() { _ = outW.Close() }()
+
+			commit := fmt.Sprintf(
+				`{"type":"COMMIT","protocol_version":1,"engine":"cuda-cufft","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.42,"max_roe":%.6f}`+"\n",
+				n, bitlen, numLimbs, sha, top18, mod18, maxROE,
+			)
+			if _, wErr := io.WriteString(outW, commit); wErr != nil {
+				return
+			}
+
+			rawChal, rErr := io.ReadAll(inR)
+			if rErr != nil {
+				return
+			}
+			var chal struct {
+				Primes []string `json:"primes"`
+			}
+			if jErr := json.Unmarshal(rawChal, &chal); jErr != nil || len(chal.Primes) != 8 {
+				fw.exitCode = 2
+				return
+			}
+
+			fnMods := make([]string, 8)
+			fnm1Mods := make([]string, 8)
+			for i, ps := range chal.Primes {
+				var p uint64
+				_, _ = fmt.Sscanf(ps, "%d", &p)
+				rFn, rFnm1 := oracle.FastDoublingModPairUint64(n, p)
+				fnMods[i] = fmt.Sprintf("%d", rFn)
+				fnm1Mods[i] = fmt.Sprintf("%d", rFnm1)
+			}
+
+			proofPayload := map[string]any{
+				"type":             "PROOF",
+				"protocol_version": 1,
+				"fn_mod_p":         fnMods,
+				"fnm1_mod_p":       fnm1Mods,
+				"cassini_ok":       true,
+				"doubling_ok":      true,
+				"verify_ms":        0.12,
+			}
+			proofBytes, _ := json.Marshal(proofPayload)
+			proofBytes = append(proofBytes, '\n')
+			if _, wErr := outW.Write(proofBytes); wErr != nil {
+				return
+			}
+
+			if exportBin != "" && !fw.wasKilled() && ctx.Err() == nil {
+				var buf bytes.Buffer
+				if eErr := fibc.WriteBigInt(&buf, n, val); eErr == nil {
+					_ = os.WriteFile(exportBin, buf.Bytes(), 0o600)
+				}
+			}
+		}()
+
+		return fw, nil
+	}
+}
+
+func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	cudaBin := filepath.Join(tmpDir, "fib_cuda")
+	if err := os.WriteFile(cudaBin, []byte("elf-cuda"), 0o755); err != nil {
+		t.Fatalf("write fake cuda binary: %v", err)
+	}
+	outBin := filepath.Join(tmpDir, "cufft10.fibc")
+
+	var localArgs []string
+	depsLocal := runDeps{
+		resolveWorkerBin: func(engine string) (string, error) {
+			if engine != EngineCUDACuFFT {
+				return "", fmt.Errorf("unexpected engine %q", engine)
+			}
+			return cudaBin, nil
+		},
+		resolveFibGo: func(string) (string, error) { return "/mock/fibcalc", nil },
+		crossCheckFn: func(context.Context, uint64) (string, error) { return "000000000000000055", nil },
+		startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+			localArgs = append([]string(nil), args...)
+			return startSimulatedCuFFTWorker(10, 0.125)(ctx, bin, args)
+		},
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetLocal,
+			Engine:          EngineCUDACuFFT,
+			EffectiveEngine: EngineCUDACuFFT,
+			AllowSlowFP64:   true,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N:         10,
+		ExportBin: outBin,
+		Zstd:      true,
+	}, IO{Out: &out, Err: &errBuf}, depsLocal)
+	if code != ExitOK || errBuf.Len() != 0 {
+		t.Fatalf("local cuda-cufft code=%d err=%q", code, errBuf.String())
+	}
+	joinedLocal := strings.Join(localArgs, " ")
+	if !strings.Contains(joinedLocal, "--mode cufft --n 10 --allow-slow-fp64") || !strings.Contains(joinedLocal, "--zstd") {
+		t.Fatalf("unexpected local fib_cuda args: %v", localArgs)
+	}
+
+	var decoded RunResult
+	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid cuda-cufft JSON: %v", err)
+	}
+	if decoded.Engine != EngineCUDACuFFT || decoded.MaxROE == nil || *decoded.MaxROE != 0.125 || !decoded.Verified {
+		t.Fatalf("unexpected cuda-cufft RunResult: %+v", decoded)
+	}
+
+	// Reject max_roe >= 0.40 in ExitVerifyFailed (3).
+	out.Reset()
+	errBuf.Reset()
+	badROE := depsLocal
+	badROE.startWorker = startSimulatedCuFFTWorker(10, 0.40)
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetLocal,
+			Engine:          EngineCUDACuFFT,
+			EffectiveEngine: EngineCUDACuFFT,
+			NoFibGo:         true,
+			Quiet:           true,
+		},
+		N: 10,
+	}, IO{Out: &out, Err: &errBuf}, badROE)
+	if code != ExitVerifyFailed || out.Len() != 0 {
+		t.Fatalf("max_roe=0.40 got code=%d out=%q, want code=3 empty stdout", code, out.String())
+	}
+
+	// Colab cuda-cufft deploys fib_cuda to /tmp/fibaccel/fib_cuda and invokes --mode cufft --n 10.
+	var deployedLocal, deployedRemote string
+	var streamArgs []string
+	runner := &colabBenchTestRunner{
+		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			switch colabTestSubcmd(spec.Args) {
+			case "usage":
+				return colab.RunResult{Stdout: "Current balance: 50.00 compute units\nUsage rate: 7.52/hr\nActive assignments: 0\n"}, nil
+			case "new":
+				return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+			case "stop":
+				return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+			default:
+				return colab.RunResult{}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+			streamArgs = append([]string(nil), spec.Args...)
+			p, err := startSimulatedCuFFTWorker(10, 0.08)(ctx, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			return &colab.Stream{
+				Stdout: io.NopCloser(p.Stdout()),
+				Stdin:  p.Stdin(),
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait:   p.Wait,
+			}, nil
+		},
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetColab,
+			Engine:          EngineAuto,
+			EffectiveEngine: EngineCUDACuFFT,
+			Accelerator:     AccelA100,
+			HighMem:         true,
+			NoFibGo:         true,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N: 10,
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return cudaBin, nil },
+		newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+		colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+			deployedLocal = opts.LocalPath
+			deployedRemote = opts.RemotePath
+			return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+		},
+	})
+	if code != ExitOK || deployedLocal != cudaBin || deployedRemote != "/tmp/fibaccel/fib_cuda" {
+		t.Fatalf("colab cuda-cufft code=%d deployedLocal=%q deployedRemote=%q err=%q",
+			code, deployedLocal, deployedRemote, errBuf.String())
+	}
+	if !strings.Contains(strings.Join(streamArgs, " "), "/tmp/fibaccel/fib_cuda --mode cufft --n 10") {
+		t.Fatalf("unexpected colab cuda-cufft stream command: %v", streamArgs)
+	}
 }
