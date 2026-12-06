@@ -116,8 +116,8 @@ func validateBenchPreconditions(cfg BenchConfig) (code int, msg string) {
 	if cfg.RemoteBuild && (cfg.Target != TargetColab || cfg.EffectiveEngine == EngineCPUFlint) {
 		return ExitUsage, "--remote-build requires --target colab and a CUDA engine"
 	}
-	if cfg.EffectiveEngine != EngineCPUFlint && cfg.EffectiveEngine != EngineCUDACuFFT {
-		return ExitInfra, fmt.Sprintf("bench engine %s not yet wired for benchmark campaigns (T09)", cfg.EffectiveEngine)
+	if cfg.EffectiveEngine != EngineCPUFlint && cfg.EffectiveEngine != EngineCUDACuFFT && cfg.EffectiveEngine != EngineCUDANTT {
+		return ExitInfra, fmt.Sprintf("unsupported bench engine %s", cfg.EffectiveEngine)
 	}
 	return ExitOK, ""
 }

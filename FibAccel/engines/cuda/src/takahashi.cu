@@ -301,31 +301,29 @@ std::vector<uint64_t> host_sqr(const std::vector<uint64_t>& a) {
     return host_mul_kara(a.data(), a.size(), a.data(), a.size());
 }
 
-} // namespace
+struct HostWarmupState {
+    bool finished_on_host = false;
+    int next_bit = -1;
+    int s = 0;
+    std::vector<uint64_t> a;
+    std::vector<uint64_t> c;
+    bool doubling_ok = false;
+};
 
-CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
-    CufftComputeResult res{};
-
-    // Mandatory FP64 device guard before any cudaMalloc (PRD 3.3).
-    if (check_cufft_device_preflight(allow_slow_fp64) != 0) {
-        res.exit_code = 4;
-        return res;
-    }
-
+HostWarmupState takahashi_host_warmup(uint64_t n, bool inject_fault_on_last) {
+    HostWarmupState st{};
     if (n <= 93ULL) {
         uint64_t fn_val = SMALL_FIB[n];
         uint64_t fnm1_val = (n == 0ULL) ? 1ULL : SMALL_FIB[n - 1ULL];
         if (fn_val != 0ULL) {
-            res.fn.push_back(fn_val);
+            st.a.push_back(fn_val);
         }
         if (fnm1_val != 0ULL) {
-            res.fnm1.push_back(fnm1_val);
+            st.c.push_back(fnm1_val);
         }
-        res.bitlen = u64_bitlen(fn_val);
-        res.max_roe = 0.0;
-        res.doubling_ok = true;
-        res.exit_code = 0;
-        return res;
+        st.finished_on_host = true;
+        st.doubling_ok = !inject_fault_on_last;
+        return st;
     }
 
     int top_bit = 63 - __builtin_clzll(n);
@@ -372,6 +370,9 @@ CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
         }
 
         std::vector<uint64_t> sa = host_sqr(a);
+        if (i == 0 && inject_fault_on_last && !sa.empty()) {
+            sa[0] ^= 1ULL;
+        }
         std::vector<uint64_t> sc = host_sqr(c);
 
         std::vector<uint64_t> f2km1 = host_add(sa, sc);
@@ -392,23 +393,90 @@ CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
         --i;
     }
 
+    st.a = std::move(a);
+    st.c = std::move(c);
+    st.s = s;
+    st.next_bit = i;
     if (i < 0) {
-        res.fn = std::move(a);
-        res.fnm1 = std::move(c);
-        res.bitlen = limbs_bitlen(res.fn.data(), res.fn.size());
-        res.max_roe = 0.0;
-        uint64_t fn_mod_pint = reduce_limbs_mod_u64(res.fn.data(), res.fn.size(), INTERNAL_CHECK_PRIME);
-        uint64_t fnm1_mod_pint = reduce_limbs_mod_u64(res.fnm1.data(), res.fnm1.size(), INTERNAL_CHECK_PRIME);
-        res.doubling_ok = verify_last_doubling_step(
+        st.finished_on_host = true;
+        uint64_t fn_mod_pint = reduce_limbs_mod_u64(st.a.data(), st.a.size(), INTERNAL_CHECK_PRIME);
+        uint64_t fnm1_mod_pint = reduce_limbs_mod_u64(st.c.data(), st.c.size(), INTERNAL_CHECK_PRIME);
+        st.doubling_ok = verify_last_doubling_step(
             last_a_mod, last_c_mod, last_s_in, static_cast<int>(n & 1ULL), fn_mod_pint, fnm1_mod_pint);
-        res.exit_code = 0;
+    }
+    return st;
+}
+
+} // namespace
+
+CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
+    CufftComputeResult res{};
+
+    // Mandatory FP64 device guard before any cudaMalloc (PRD 3.3).
+    if (check_cufft_device_preflight(allow_slow_fp64) != 0) {
+        res.exit_code = 4;
         return res;
     }
 
-    int gpu_rc = cufft_run_gpu_takahashi(n, i, s, a, c, res);
+    HostWarmupState st = takahashi_host_warmup(n, false);
+    if (st.finished_on_host) {
+        res.fn = std::move(st.a);
+        res.fnm1 = std::move(st.c);
+        res.bitlen = limbs_bitlen(res.fn.data(), res.fn.size());
+        res.max_roe = 0.0;
+        res.doubling_ok = st.doubling_ok;
+        res.exit_code = st.doubling_ok ? 0 : 3;
+        return res;
+    }
+
+    int gpu_rc = cufft_run_gpu_takahashi(n, st.next_bit, st.s, st.a, st.c, res);
     if (gpu_rc != 0) {
         res.exit_code = gpu_rc;
     }
+    return res;
+}
+
+NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault) {
+    NttComputeResult res{};
+
+    if (check_ntt_device_preflight() != 0) {
+        res.exit_code = 4;
+        return res;
+    }
+
+    HostWarmupState st = takahashi_host_warmup(n, inject_fault);
+    if (st.finished_on_host) {
+        res.fn = std::move(st.a);
+        res.fnm1 = std::move(st.c);
+        res.bitlen = limbs_bitlen(res.fn.data(), res.fn.size());
+        res.doubling_ok = st.doubling_ok;
+        res.exit_code = st.doubling_ok ? 0 : 3;
+        return res;
+    }
+
+    int gpu_rc = ntt_run_gpu_takahashi(n, st.next_bit, st.s, st.a, st.c, inject_fault, res);
+    if (gpu_rc != 0) {
+        res.exit_code = gpu_rc;
+    }
+    return res;
+}
+
+NttComputeResult run_takahashi_ntt(uint64_t n) {
+    return run_takahashi_ntt_ex(n, false);
+}
+
+NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault) {
+    NttComputeResult res{};
+    HostWarmupState st = takahashi_host_warmup(n, inject_fault);
+    if (!st.finished_on_host) {
+        res.exit_code = 4;
+        return res;
+    }
+    res.fn = std::move(st.a);
+    res.fnm1 = std::move(st.c);
+    res.bitlen = limbs_bitlen(res.fn.data(), res.fn.size());
+    res.doubling_ok = st.doubling_ok;
+    res.exit_code = st.doubling_ok ? 0 : 3;
     return res;
 }
 

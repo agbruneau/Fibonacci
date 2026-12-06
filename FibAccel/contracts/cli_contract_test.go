@@ -174,26 +174,34 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		t.Errorf("verify --parity --no-fibgo got code=%d stdout=%q stderr=%q", c, out, errStr)
 	}
 
-	// J1 GPU auto resolves to cuda-cufft: slow-FP64 GPUs reject in code 2 without --allow-slow-fp64 (0 CU).
+	// J2 GPU auto resolves to cuda-ntt (works on T4/L4/G4 without --allow-slow-fp64, exits 4 at 0 CU when preflight/worker missing);
+	// explicit --engine cuda-cufft on slow-FP64 GPUs MUST still reject in code 2 without --allow-slow-fp64 (0 CU).
 	for _, acc := range []string{"T4", "L4", "G4"} {
-		c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", acc, "10")
+		c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", acc, "--engine", "cuda-cufft", "10")
 		if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
-			t.Errorf("GPU auto J1 on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
-		}
-		c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "10")
-		if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
-			t.Errorf("GPU auto J1 --remote-build on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
+			t.Errorf("explicit cuda-cufft on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
 		}
 		c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", acc, "--engine", "cuda-cufft", "--remote-build", "10")
 		if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
-			t.Errorf("cuda-cufft --remote-build on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
+			t.Errorf("explicit cuda-cufft --remote-build on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
+		}
+		// Auto (cuda-ntt) --remote-build on T4/L4/G4 passes static parse and exits 4 at 0 CU preflight.
+		cmd := exec.CommandContext(t.Context(), compiledBinary, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "--no-fibgo", "-q", "10")
+		cmd.Env = append(os.Environ(), "CLOUDSDK_CONFIG="+t.TempDir())
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		runErr := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 4 || outBuf.Len() != 0 || !strings.HasPrefix(errBuf.String(), "fibaccel: ") {
+			t.Errorf("auto cuda-ntt --remote-build on %s got err=%v out=%q stderr=%q, want exit=4", acc, runErr, outBuf.String(), errBuf.String())
 		}
 	}
 
-	// J1 A100 auto passes static parse and exits 4 on missing local fib_cuda / Colab preflight (0 CU).
+	// J2 A100 auto resolves to cuda-ntt and passes static parse (exits 4 on missing worker / Colab preflight at 0 CU).
 	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "A100", "10")
 	if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibaccel: ") {
-		t.Errorf("GPU auto J1 on A100 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
+		t.Errorf("GPU auto J2 on A100 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
 	}
 
 	// FM-25: --remote-build on A100 (run and bench) passes static parse without requiring local build/fib_cuda and exits 4 at 0 CU when preflight fails.
@@ -214,21 +222,23 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		}
 	}
 
-	// L4 --high-mem --allow-slow-fp64 warning behavior with and without -q (including --remote-build).
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "10")
+	// L4 --high-mem warning behavior with and without -q (both auto cuda-ntt and explicit cuda-cufft --allow-slow-fp64).
+	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "10")
 	if c != 4 || out != "" || !strings.Contains(errStr, "[fibaccel] warning:") {
-		t.Errorf("L4 --high-mem --allow-slow-fp64 got code=%d stdout=%q stderr=%q, want code=4 with warning", c, out, errStr)
+		t.Errorf("L4 --high-mem auto got code=%d stdout=%q stderr=%q, want code=4 with warning", c, out, errStr)
 	}
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "--remote-build", "-q", "10")
+	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--engine", "cuda-cufft", "--high-mem", "--allow-slow-fp64", "--remote-build", "-q", "10")
 	if c != 4 || out != "" || strings.Contains(errStr, "[fibaccel] warning:") {
-		t.Errorf("L4 --high-mem --allow-slow-fp64 --remote-build -q got code=%d stdout=%q stderr=%q, want code=4 without warning", c, out, errStr)
+		t.Errorf("L4 --high-mem cuda-cufft --allow-slow-fp64 --remote-build -q got code=%d stdout=%q stderr=%q, want code=4 without warning", c, out, errStr)
 	}
 
-	// Local --engine cuda-cufft exits cleanly with code 4 on no-GPU host or missing build/fib_cuda.
-	c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", "cuda-cufft", "--no-fibgo", "10")
-	errLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
-	if c != 4 || out != "" || !strings.HasPrefix(errLines[len(errLines)-1], "fibaccel: ") {
-		t.Errorf("local cuda-cufft without GPU got code=%d stdout=%q stderr=%q, want code=4 empty stdout", c, out, errStr)
+	// Local --engine cuda-cufft and --engine cuda-ntt exit cleanly with code 4 on no-GPU host or missing build/fib_cuda.
+	for _, eng := range []string{"cuda-cufft", "cuda-ntt"} {
+		c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", eng, "--no-fibgo", "10")
+		errLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
+		if c != 4 || out != "" || !strings.HasPrefix(errLines[len(errLines)-1], "fibaccel: ") {
+			t.Errorf("local %s without GPU got code=%d stdout=%q stderr=%q, want code=4 empty stdout", eng, c, out, errStr)
+		}
 	}
 }
 

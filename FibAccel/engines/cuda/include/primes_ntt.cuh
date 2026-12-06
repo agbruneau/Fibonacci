@@ -203,7 +203,7 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p1(uint64_t a, uint64_t b) {
     uint64_t hi;
     asm("mul.lo.u64 %0, %2, %3;\n\t"
         "mul.hi.u64 %1, %2, %3;\n\t"
-        : "=l"(lo), "=l"(hi)
+        : "=&l"(lo), "=&l"(hi)
         : "l"(a), "l"(b));
 
     uint64_t h0 = hi & 0xffffffffULL;
@@ -214,7 +214,7 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p1(uint64_t a, uint64_t b) {
     uint64_t carry;
     asm("add.cc.u64 %0, %2, %3;\n\t"
         "addc.u64 %1, 0, 0;\n\t"
-        : "=l"(s1), "=l"(carry)
+        : "=&l"(s1), "=&l"(carry)
         : "l"(lo), "l"(t1));
     if (carry != 0ULL) {
         s1 += EPS1;
@@ -224,7 +224,7 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p1(uint64_t a, uint64_t b) {
     uint64_t borrow;
     asm("sub.cc.u64 %0, %2, %3;\n\t"
         "subc.u64 %1, 0, 0;\n\t"
-        : "=l"(res), "=l"(borrow)
+        : "=&l"(res), "=&l"(borrow)
         : "l"(s1), "l"(h1));
     if (borrow != 0ULL) {
         res += P1;
@@ -262,35 +262,35 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p2(uint64_t a, uint64_t b) {
     uint64_t hi0;
     asm("mul.lo.u64 %0, %2, %3;\n\t"
         "mul.hi.u64 %1, %2, %3;\n\t"
-        : "=l"(lo0), "=l"(hi0)
+        : "=&l"(lo0), "=&l"(hi0)
         : "l"(a), "l"(b));
 
     uint64_t p1_lo;
     uint64_t p1_hi;
     asm("mul.lo.u64 %0, %2, %3;\n\t"
         "mul.hi.u64 %1, %2, %3;\n\t"
-        : "=l"(p1_lo), "=l"(p1_hi)
+        : "=&l"(p1_lo), "=&l"(p1_hi)
         : "l"(hi0), "l"(EPS2));
 
     uint64_t lo1;
     uint64_t hi1;
     asm("add.cc.u64 %0, %2, %3;\n\t"
         "addc.u64 %1, %4, 0;\n\t"
-        : "=l"(lo1), "=l"(hi1)
+        : "=&l"(lo1), "=&l"(hi1)
         : "l"(lo0), "l"(p1_lo), "l"(p1_hi));
 
     uint64_t p2_lo;
     uint64_t p2_hi;
     asm("mul.lo.u64 %0, %2, %3;\n\t"
         "mul.hi.u64 %1, %2, %3;\n\t"
-        : "=l"(p2_lo), "=l"(p2_hi)
+        : "=&l"(p2_lo), "=&l"(p2_hi)
         : "l"(hi1), "l"(EPS2));
 
     uint64_t lo2;
     uint64_t hi2;
     asm("add.cc.u64 %0, %2, %3;\n\t"
         "addc.u64 %1, %4, 0;\n\t"
-        : "=l"(lo2), "=l"(hi2)
+        : "=&l"(lo2), "=&l"(hi2)
         : "l"(lo1), "l"(p2_lo), "l"(p2_hi));
 
     uint64_t p3_lo = hi2 * EPS2;
@@ -298,7 +298,7 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p2(uint64_t a, uint64_t b) {
     uint64_t hi3;
     asm("add.cc.u64 %0, %2, %3;\n\t"
         "addc.u64 %1, 0, 0;\n\t"
-        : "=l"(lo3), "=l"(hi3)
+        : "=&l"(lo3), "=&l"(hi3)
         : "l"(lo2), "l"(p3_lo));
 
     uint64_t res = lo3 + ((hi3 != 0ULL) ? EPS2 : 0ULL);

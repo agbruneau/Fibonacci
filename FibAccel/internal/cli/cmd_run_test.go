@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -417,15 +418,14 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		t.Errorf("broken stdout got code=%d, want 4", code)
 	}
 
-	// Unsupported T09 branches -> ExitInfra (4).
-	for _, tc := range []RunConfig{
-		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT}},
-		{TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelH100, EffectiveEngine: EngineCUDANTT, RemoteBuild: true}},
-		{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}},
-	} {
-		if c := runWithDeps(t.Context(), tc, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitInfra {
-			t.Errorf("unsupported target/engine %+v got code=%d, want 4", tc, c)
-		}
+	// Unsupported engine or missing cuda-ntt local binary -> ExitInfra (4).
+	if c := runWithDeps(t.Context(), RunConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: "bogus"}}, IO{Out: &out, Err: &errBuf}, defaultRunDeps()); c != ExitInfra {
+		t.Errorf("unsupported engine got code=%d, want 4", c)
+	}
+	if c := runWithDeps(t.Context(), RunConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing fib_cuda") },
+	}); c != ExitInfra {
+		t.Errorf("missing cuda-ntt binary got code=%d, want 4", c)
 	}
 
 	// Canceled context -> ExitTimeoutOrCanceled (5).
@@ -724,7 +724,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
 	t.Parallel()
 
-	if _, err := resolveLocalWorkerBin(EngineCUDANTT); err == nil {
+	if _, err := resolveLocalWorkerBin("bogus"); err == nil {
 		t.Error("expected unsupported engine error from resolveLocalWorkerBin")
 	}
 
@@ -1251,21 +1251,22 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 		t.Parallel()
 
 		for _, acc := range []string{AccelT4, AccelL4, AccelG4} {
-			for _, eng := range []string{EngineAuto, EngineCUDACuFFT} {
-				for _, rb := range []bool{false, true} {
-					args := []string{"run", "--target", "colab", "--accelerator", acc, "--engine", eng}
-					if rb {
-						args = append(args, "--remote-build")
-					}
-					args = append(args, "10")
+			for _, rb := range []bool{false, true} {
+				// Explicit --engine cuda-cufft on T4|L4|G4 without --allow-slow-fp64 must reject at exit 2 (0 CU).
+				args := []string{"run", "--target", "colab", "--accelerator", acc, "--engine", EngineCUDACuFFT}
+				if rb {
+					args = append(args, "--remote-build")
+				}
+				args = append(args, "10")
 
-					var out, errBuf bytes.Buffer
-					cliCode := Run(t.Context(), args, IO{Out: &out, Err: &errBuf})
-					if cliCode != ExitUsage || out.Len() != 0 || !strings.HasPrefix(errBuf.String(), "fibaccel: ") {
-						t.Errorf("Run(%v) got code=%d out=%q err=%q, want code=2 empty stdout", args, cliCode, out.String(), errBuf.String())
-					}
+				var out, errBuf bytes.Buffer
+				cliCode := Run(t.Context(), args, IO{Out: &out, Err: &errBuf})
+				if cliCode != ExitUsage || out.Len() != 0 || !strings.HasPrefix(errBuf.String(), "fibaccel: ") {
+					t.Errorf("Run(%v) got code=%d out=%q err=%q, want code=2 empty stdout", args, cliCode, out.String(), errBuf.String())
+				}
 
-					// Also assert defense-in-depth inside runWithDeps directly: 0 preflight and 0 colab new calls.
+				// Defense-in-depth inside runWithDeps: EffectiveEngine == EngineCUDACuFFT on slow-FP64 GPU -> 0 preflight / 0 new calls.
+				for _, eng := range []string{EngineAuto, EngineCUDACuFFT} {
 					var newCalls, preflightCalls atomic.Int32
 					runner := &colabBenchTestRunner{
 						runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
@@ -1326,6 +1327,205 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 	}
 }
 
+func startSimulatedNTTWorker(n uint64) func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+	return func(ctx context.Context, _ string, args []string) (workerProcess, error) {
+		val := fibBigForVerifyTest(int(n))
+		sha, bitlen, numLimbs, err := fibc.SHA256FromBigInt(n, val)
+		if err != nil {
+			return nil, err
+		}
+		top18, err := oracle.Top18Digits(n)
+		if err != nil {
+			return nil, err
+		}
+		mod18 := oracle.FormatMod10e18(n)
+
+		var exportBin string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--export-bin" {
+				exportBin = args[i+1]
+			}
+		}
+
+		outR, outW := io.Pipe()
+		inR, inW := io.Pipe()
+		fw := &fakeWorker{
+			stdoutReader: outR,
+			stdinWriter:  inW,
+			waitDone:     make(chan struct{}),
+		}
+
+		go func() {
+			defer close(fw.waitDone)
+			defer func() { _ = outW.Close() }()
+
+			commit := fmt.Sprintf(
+				`{"type":"COMMIT","protocol_version":1,"engine":"cuda-ntt","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
+				n, bitlen, numLimbs, sha, top18, mod18,
+			)
+			if _, wErr := io.WriteString(outW, commit); wErr != nil {
+				return
+			}
+
+			rawChal, rErr := io.ReadAll(inR)
+			if rErr != nil {
+				return
+			}
+			var chal struct {
+				Primes []string `json:"primes"`
+			}
+			if jErr := json.Unmarshal(rawChal, &chal); jErr != nil || len(chal.Primes) != 8 {
+				fw.exitCode = 2
+				return
+			}
+
+			fnMods := make([]string, 8)
+			fnm1Mods := make([]string, 8)
+			for i, ps := range chal.Primes {
+				var p uint64
+				_, _ = fmt.Sscanf(ps, "%d", &p)
+				rFn, rFnm1 := oracle.FastDoublingModPairUint64(n, p)
+				fnMods[i] = fmt.Sprintf("%d", rFn)
+				fnm1Mods[i] = fmt.Sprintf("%d", rFnm1)
+			}
+
+			proofPayload := map[string]any{
+				"type":             "PROOF",
+				"protocol_version": 1,
+				"fn_mod_p":         fnMods,
+				"fnm1_mod_p":       fnm1Mods,
+				"cassini_ok":       true,
+				"doubling_ok":      true,
+				"verify_ms":        0.08,
+			}
+			proofBytes, _ := json.Marshal(proofPayload)
+			proofBytes = append(proofBytes, '\n')
+			if _, wErr := outW.Write(proofBytes); wErr != nil {
+				return
+			}
+
+			if exportBin != "" && !fw.wasKilled() && ctx.Err() == nil {
+				var buf bytes.Buffer
+				if eErr := fibc.WriteBigInt(&buf, n, val); eErr == nil {
+					_ = os.WriteFile(exportBin, buf.Bytes(), 0o600)
+				}
+			}
+		}()
+
+		return fw, nil
+	}
+}
+
+func TestRunCUDANTTLocalAndColab(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	cudaBin := filepath.Join(tmpDir, "fib_cuda")
+	if err := os.WriteFile(cudaBin, []byte("elf-cuda"), 0o755); err != nil {
+		t.Fatalf("write fake cuda binary: %v", err)
+	}
+	outBin := filepath.Join(tmpDir, "ntt10.fibc")
+
+	var capturedArgs []string
+	var out, errBuf bytes.Buffer
+	code := runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetLocal,
+			Engine:          EngineCUDANTT,
+			EffectiveEngine: EngineCUDANTT,
+			NoFibGo:         true,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N:         10,
+		ExportBin: outBin,
+		Zstd:      true,
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(engine string) (string, error) {
+			if engine != EngineCUDANTT {
+				return "", fmt.Errorf("unexpected engine %q", engine)
+			}
+			return cudaBin, nil
+		},
+		startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
+			capturedArgs = append([]string(nil), args...)
+			return startSimulatedNTTWorker(10)(ctx, bin, args)
+		},
+	})
+	if code != ExitOK {
+		t.Fatalf("local cuda-ntt code=%d err=%q", code, errBuf.String())
+	}
+	joined := strings.Join(capturedArgs, " ")
+	if !strings.Contains(joined, "--mode ntt --n 10 --export-bin ") || !strings.Contains(joined, " --zstd") {
+		t.Fatalf("unexpected local cuda-ntt args: %v", capturedArgs)
+	}
+	var res RunResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("invalid local cuda-ntt JSON %q: %v", out.String(), err)
+	}
+	if !res.Verified || res.Engine != EngineCUDANTT || res.MaxROE != nil {
+		t.Fatalf("unexpected local cuda-ntt result: %+v", res)
+	}
+	if _, err := os.Stat(outBin); err != nil {
+		t.Fatalf("expected exported fibc at %q: %v", outBin, err)
+	}
+
+	// Colab T4 auto -> cuda-ntt (succeeds without --allow-slow-fp64, runs --mode ntt --n 10).
+	var streamArgs []string
+	runner := &colabBenchTestRunner{
+		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			switch colabTestSubcmd(spec.Args) {
+			case "usage":
+				return colab.RunResult{Stdout: "Current balance: 50.00 compute units\nUsage rate: 1.50/hr\nActive assignments: 0\n"}, nil
+			case "new":
+				return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+			case "stop":
+				return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+			default:
+				return colab.RunResult{}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+			streamArgs = slices.Clone(spec.Args)
+			p, err := startSimulatedNTTWorker(10)(ctx, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			return &colab.Stream{
+				Stdout: io.NopCloser(p.Stdout()),
+				Stdin:  p.Stdin(),
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait:   p.Wait,
+			}, nil
+		},
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetColab,
+			Engine:          EngineAuto,
+			EffectiveEngine: EngineCUDANTT,
+			Accelerator:     AccelT4,
+			NoFibGo:         true,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N: 10,
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		resolveWorkerBin: func(string) (string, error) { return cudaBin, nil },
+		newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+		colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+			return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+		},
+	})
+	if code != ExitOK || !strings.Contains(strings.Join(streamArgs, " "), "/tmp/fibaccel/fib_cuda --mode ntt --n 10") {
+		t.Fatalf("colab T4 cuda-ntt code=%d streamArgs=%v err=%q", code, streamArgs, errBuf.String())
+	}
+}
+
 func TestResolveLocalCUDASourceDir(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
@@ -1349,5 +1549,35 @@ func TestResolveLocalCUDASourceDir(t *testing.T) {
 	}
 	if got != filepath.Join("engines", "cuda") {
 		t.Fatalf("resolveLocalCUDASourceDir = %q, want engines/cuda", got)
+	}
+}
+
+func TestResolveLocalWorkerBinCUDANTT(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+
+	if _, err := resolveLocalWorkerBin(EngineCUDANTT); err == nil {
+		t.Fatal("expected error when build/fib_cuda is absent")
+	}
+	buildDir := filepath.Join(tmpDir, "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatalf("mkdir build: %v", err)
+	}
+	cudaName := "fib_cuda"
+	if runtime.GOOS == "windows" {
+		cudaName += ".exe"
+	}
+	cudaPath := filepath.Join(buildDir, cudaName)
+	if err := os.WriteFile(cudaPath, []byte("stub"), 0o755); err != nil {
+		t.Fatalf("write stub fib_cuda: %v", err)
+	}
+	for _, eng := range []string{EngineCUDANTT, EngineCUDACuFFT} {
+		got, err := resolveLocalWorkerBin(eng)
+		if err != nil {
+			t.Fatalf("resolveLocalWorkerBin(%q) failed: %v", eng, err)
+		}
+		if got != filepath.Join("build", cudaName) {
+			t.Fatalf("resolveLocalWorkerBin(%q) = %q, want %q", eng, got, filepath.Join("build", cudaName))
+		}
 	}
 }

@@ -158,7 +158,7 @@ func validateTargetAndEngine(cfg Config) error {
 	if cfg.Target != "local" && cfg.Target != "colab" {
 		return fmt.Errorf("%w: invalid target %q", ErrUsage, cfg.Target)
 	}
-	if cfg.Engine != "cpu-flint" && cfg.Engine != "cuda-cufft" {
+	if cfg.Engine != "cpu-flint" && cfg.Engine != "cuda-cufft" && cfg.Engine != "cuda-ntt" {
 		return fmt.Errorf("%w: unsupported bench engine %q", ErrInfra, cfg.Engine)
 	}
 	if cfg.Target == "colab" && cfg.Engine == "cuda-cufft" && !cfg.AllowSlowFP64 && isSlowFP64Acc(cfg.Accelerator) {
@@ -522,7 +522,8 @@ func firstNonEmptyLine(s string) string {
 }
 
 func buildWorkerArgs(cfg Config, n uint64) []string {
-	if cfg.Engine == "cuda-cufft" {
+	switch cfg.Engine {
+	case "cuda-cufft":
 		args := []string{
 			"--mode", "cufft",
 			"--n", strconv.FormatUint(n, 10),
@@ -531,12 +532,18 @@ func buildWorkerArgs(cfg Config, n uint64) []string {
 			args = append(args, "--allow-slow-fp64")
 		}
 		return args
+	case "cuda-ntt":
+		return []string{
+			"--mode", "ntt",
+			"--n", strconv.FormatUint(n, 10),
+		}
+	default:
+		args := []string{"--n", strconv.FormatUint(n, 10)}
+		if cfg.Threads > 0 {
+			args = append(args, "--threads", strconv.Itoa(cfg.Threads))
+		}
+		return args
 	}
-	args := []string{"--n", strconv.FormatUint(n, 10)}
-	if cfg.Threads > 0 {
-		args = append(args, "--threads", strconv.Itoa(cfg.Threads))
-	}
-	return args
 }
 
 func withOptionalTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

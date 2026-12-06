@@ -51,19 +51,26 @@ func TestRunDispatchAndExitCodes(t *testing.T) {
 		t.Fatalf("nil streams invalid run code=%d, want %d", c, cli.ExitUsage)
 	}
 
-	// L4 --high-mem warning emits without -q and is suppressed with -q.
+	// L4 --high-mem warning emits without -q and is suppressed with -q (auto -> cuda-ntt and explicit cuda-cufft).
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "10"}, cli.IO{Out: &out, Err: &errBuf})
+	code = cli.Run(t.Context(), []string{"run", "--target", "colab", "--accelerator", "L4", "--high-mem", "10"}, cli.IO{Out: &out, Err: &errBuf})
 	if code != cli.ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "[fibaccel] warning:") {
-		t.Fatalf("L4 --high-mem --allow-slow-fp64 code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		t.Fatalf("L4 --high-mem auto code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	code = cli.Run(t.Context(), []string{"run", "--target", "colab", "--accelerator", "L4", "--high-mem", "--allow-slow-fp64", "-q", "10"}, cli.IO{Out: &out, Err: &errBuf})
+	code = cli.Run(t.Context(), []string{"run", "--target", "colab", "--accelerator", "L4", "--engine", "cuda-cufft", "--high-mem", "--allow-slow-fp64", "10"}, cli.IO{Out: &out, Err: &errBuf})
+	if code != cli.ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "[fibaccel] warning:") {
+		t.Fatalf("L4 --high-mem cuda-cufft --allow-slow-fp64 code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = cli.Run(t.Context(), []string{"run", "--target", "colab", "--accelerator", "L4", "--high-mem", "-q", "10"}, cli.IO{Out: &out, Err: &errBuf})
 	if code != cli.ExitInfra || out.Len() != 0 || strings.Contains(errBuf.String(), "[fibaccel] warning:") {
-		t.Fatalf("L4 --high-mem --allow-slow-fp64 -q code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		t.Fatalf("L4 --high-mem -q code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
 
@@ -83,8 +90,8 @@ func TestRunSubcommandStubsAndPrechecks(t *testing.T) {
 		wantCode int
 	}{
 		{"run local stub", []string{"run", "10"}, false, cli.ExitInfra},
-		{"run gpu auto J1 preflight", []string{"run", "--target", "colab", "--accelerator", "A100", "10"}, false, cli.ExitInfra},
-		{"bench gpu auto J1 preflight", []string{"bench", "--target", "colab", "--accelerator", "H100", "10"}, false, cli.ExitInfra},
+		{"run gpu auto J2 preflight", []string{"run", "--target", "colab", "--accelerator", "A100", "10"}, false, cli.ExitInfra},
+		{"bench gpu auto J2 preflight", []string{"bench", "--target", "colab", "--accelerator", "H100", "10"}, false, cli.ExitInfra},
 		{"verify missing file", []string{"verify", filepath.Join(tmpDir, "missing.fibc")}, false, cli.ExitUsage},
 		{"verify directory path", []string{"verify", tmpDir}, false, cli.ExitUsage},
 		{"verify truncated existing file", []string{"verify", existingFile}, false, cli.ExitVerifyFailed},

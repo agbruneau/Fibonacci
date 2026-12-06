@@ -363,7 +363,7 @@ func isAlphaNum(b byte) bool {
 }
 
 // ResolveEffectiveEngine centralizes --engine auto resolution per ADR-0001 D2.
-// Local targets and cpu accelerators resolve to cpu-flint; GPU accelerators resolve to cuda-cufft (J1).
+// Local targets and cpu accelerators resolve to cpu-flint; GPU accelerators resolve to cuda-ntt (J2).
 func ResolveEffectiveEngine(target, accelerator, engine string) string {
 	if engine != EngineAuto {
 		return engine
@@ -371,7 +371,7 @@ func ResolveEffectiveEngine(target, accelerator, engine string) string {
 	if target == TargetLocal || accelerator == AccelCPU {
 		return EngineCPUFlint
 	}
-	return EngineCUDACuFFT
+	return EngineCUDANTT
 }
 
 func defaultTargetConfig() TargetConfig {

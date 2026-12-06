@@ -63,15 +63,16 @@ if ! printf '%s\n' "${LDD_OUT}" | grep -q 'libzstd\.so'; then
 fi
 
 if [ "${NATIVE_BUILD}" -eq 0 ]; then
-    NTT_TEST_BIN="${REPO_ROOT}/build/test_ntt_2p64"
-    if [ ! -x "${NTT_TEST_BIN}" ]; then
-        echo "FAIL: ${NTT_TEST_BIN} was not produced" >&2
-        exit 1
-    fi
-    if ldd "${NTT_TEST_BIN}" | grep -q 'libcudart\.so'; then
-        echo "FAIL: ${NTT_TEST_BIN} dynamically links libcudart.so; --cudart static is required" >&2
-        exit 1
-    fi
+    for test_bin in "${REPO_ROOT}/build/test_ntt_2p64" "${REPO_ROOT}/build/test_crt_carry"; do
+        if [ ! -x "${test_bin}" ]; then
+            echo "FAIL: ${test_bin} was not produced" >&2
+            exit 1
+        fi
+        if ldd "${test_bin}" | grep -q 'libcudart\.so'; then
+            echo "FAIL: ${test_bin} dynamically links libcudart.so; --cudart static is required" >&2
+            exit 1
+        fi
+    done
 fi
 
 echo "OK: ${BIN} built and verified via ldd"

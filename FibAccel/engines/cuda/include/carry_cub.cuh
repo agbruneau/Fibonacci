@@ -126,6 +126,107 @@ inline uint64_t cufft_vram_alloc_bytes(uint64_t n_fft, uint64_t s_bytes,
     return fft_bufs + max_work + operand_pool + w_carry;
 }
 
+inline constexpr uint64_t NTT_B_TILE = 256ULL;
+
+inline uint64_t ntt_num_tiles(uint64_t n_fft) {
+    return (n_fft + NTT_B_TILE - 1ULL) / NTT_B_TILE;
+}
+
+inline uint64_t ntt_halo_bytes(uint64_t n_fft) {
+    return 16ULL * ntt_num_tiles(n_fft);
+}
+
+inline uint64_t ntt_w_cub_bytes(uint64_t n_fft, size_t cub_temp_bytes) {
+    uint64_t num_tiles = ntt_num_tiles(n_fft);
+    return 2ULL * num_tiles + ntt_halo_bytes(n_fft) + static_cast<uint64_t>(cub_temp_bytes);
+}
+
+inline uint64_t ntt_vram_alloc_bytes(uint64_t n_fft, uint64_t s_bytes,
+                                     uint64_t w_twiddles_bytes, size_t cub_temp_bytes) {
+    uint64_t operand_pool = align256_u64((3ULL * s_bytes + 1ULL) / 2ULL);
+    return 16ULL * n_fft + operand_pool + w_twiddles_bytes + ntt_w_cub_bytes(n_fft, cub_temp_bytes);
+}
+
+inline uint64_t ntt_midloop_vram_req_bytes(uint64_t n_fft, uint64_t s_final_bytes,
+                                           uint64_t active_operand_bytes,
+                                           uint64_t w_twiddles_bytes, size_t cub_temp_bytes) {
+    uint64_t pool_est = std::max(align256_u64((3ULL * s_final_bytes + 1ULL) / 2ULL),
+                                 align256_u64(active_operand_bytes));
+    return 16ULL * n_fft + pool_est + w_twiddles_bytes + ntt_w_cub_bytes(n_fft, cub_temp_bytes);
+}
+
+FIB_HD_INLINE constexpr uint32_t carry_reduce_first_stride() {
+    return 1u;
+}
+
+FIB_HD_INLINE constexpr bool carry_reduce_done(uint32_t stride) {
+    return stride >= static_cast<uint32_t>(NTT_B_TILE);
+}
+
+FIB_HD_INLINE constexpr uint32_t carry_reduce_next_stride(uint32_t stride) {
+    return stride << 1u;
+}
+
+FIB_HD_INLINE void carry_reduce_combine_at(uint8_t* s_op, uint32_t tid, uint32_t stride) {
+    if ((tid & ((stride << 1u) - 1u)) == 0u) {
+        s_op[tid] = CarryOp{}(s_op[tid], s_op[tid + stride]);
+    }
+}
+
+inline constexpr uint64_t P_INT_MOD = 2305843009213693951ULL; // 2^61 - 1
+
+FIB_HD_INLINE uint64_t ntt_pint_add(uint64_t a, uint64_t b) {
+    uint64_t s = a + b;
+    if (s >= P_INT_MOD) {
+        s -= P_INT_MOD;
+    }
+    return s;
+}
+
+FIB_HD_INLINE uint64_t ntt_pint_mul(uint64_t a, uint64_t b) {
+    __extension__ unsigned __int128 prod =
+        static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
+    uint64_t lo = static_cast<uint64_t>(prod) & P_INT_MOD;
+    uint64_t hi = static_cast<uint64_t>(prod >> 61);
+    uint64_t s = lo + hi;
+    s = (s & P_INT_MOD) + (s >> 61);
+    return (s >= P_INT_MOD) ? (s - P_INT_MOD) : s;
+}
+
+FIB_HD_INLINE uint64_t ntt_pint_mul_pow8(uint64_t val_mod_p, uint32_t idx_in_block) {
+    uint32_t r = (3u * idx_in_block) % 61u;
+    return ((val_mod_p << r) & P_INT_MOD) | (val_mod_p >> (61u - r));
+}
+
+inline uint64_t ntt_combine_block_mods_pint(const uint64_t* block_mods, size_t num_blocks) {
+    // Each 256-limb block shifts by 8^256 == 2^(3*256) == 2^(768 % 61) == 2^36 (mod 2^61 - 1).
+    constexpr uint64_t R_BLOCK = 1ULL << 36;
+    uint64_t acc = 0ULL;
+    for (size_t b = num_blocks; b > 0; --b) {
+        acc = ntt_pint_add(ntt_pint_mul(acc, R_BLOCK), block_mods[b - 1] % P_INT_MOD);
+    }
+    return acc;
+}
+
+inline uint64_t ntt_reduce_mod_pint_host_impl(const uint64_t* limbs, uint64_t len) {
+    if (len == 0ULL) {
+        return 0ULL;
+    }
+    uint64_t num_blocks = ntt_num_tiles(len);
+    std::vector<uint64_t> block_mods(static_cast<size_t>(num_blocks), 0ULL);
+    for (uint64_t bid = 0ULL; bid < num_blocks; ++bid) {
+        uint64_t acc = 0ULL;
+        uint64_t base = bid * NTT_B_TILE;
+        for (uint32_t tid = 0u; tid < static_cast<uint32_t>(NTT_B_TILE); ++tid) {
+            uint64_t idx = base + tid;
+            uint64_t val = (idx < len) ? (limbs[idx] % P_INT_MOD) : 0ULL;
+            acc = ntt_pint_add(acc, ntt_pint_mul_pow8(val, tid));
+        }
+        block_mods[static_cast<size_t>(bid)] = acc;
+    }
+    return ntt_combine_block_mods_pint(block_mods.data(), block_mods.size());
+}
+
 inline bool cufft_vram_fits(uint64_t alloc_bytes, uint64_t free_bytes) {
     if (free_bytes <= VRAM_GUARD_BYTES) {
         return false;
@@ -135,6 +236,10 @@ inline bool cufft_vram_fits(uint64_t alloc_bytes, uint64_t free_bytes) {
     uint64_t cap_guard = free_bytes - VRAM_GUARD_BYTES;
     uint64_t budget = std::min(cap92, cap_guard);
     return alloc_bytes <= budget;
+}
+
+inline bool ntt_vram_fits(uint64_t alloc_bytes, uint64_t free_bytes) {
+    return cufft_vram_fits(alloc_bytes, free_bytes);
 }
 
 inline bool evaluate_fp64_perf_guard(int perf_ratio, bool allow_slow_fp64) {
@@ -313,6 +418,46 @@ int cufft_run_gpu_takahashi(uint64_t n,
 int cufft_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,
                            std::vector<uint64_t>& out_limbs,
                            double& out_max_roe);
+
+struct NttComputeResult {
+    std::vector<uint64_t> fn;
+    std::vector<uint64_t> fnm1;
+    uint64_t bitlen = 0ULL;
+    bool doubling_ok = false;
+    int exit_code = 0; // 0 = OK, 3 = verify/carry/fault failure, 4 = infra/VRAM/unsupported
+};
+
+// Implemented across takahashi.cu and crt_carry.cu.
+NttComputeResult run_takahashi_ntt(uint64_t n);
+NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault);
+NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault);
+int check_ntt_device_preflight();
+uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes);
+
+int ntt_run_gpu_takahashi(uint64_t n,
+                          int start_bit,
+                          int s_init,
+                          const std::vector<uint64_t>& a_init,
+                          const std::vector<uint64_t>& c_init,
+                          bool inject_fault,
+                          NttComputeResult& out_res);
+
+int ntt_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,
+                         std::vector<uint64_t>& out_limbs);
+
+// Host CRT + CarryOp + Takahashi linear combination reference/test seams (0 CU).
+void ntt_crt_carry_host_resolve(const uint64_t* r1,
+                                const uint64_t* r2,
+                                size_t n_fft,
+                                std::vector<uint64_t>& out_words,
+                                int& out_final_carry);
+
+int ntt_takahashi_linear_host(const std::vector<uint64_t>& sa,
+                              const std::vector<uint64_t>& sc,
+                              int s_in,
+                              int bit_i,
+                              std::vector<uint64_t>& out_a_next,
+                              std::vector<uint64_t>& out_c_next);
 
 } // namespace fibcuda
 

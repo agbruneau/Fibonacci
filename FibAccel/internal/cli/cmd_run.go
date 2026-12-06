@@ -76,10 +76,6 @@ func runWithDeps(ctx context.Context, cfg RunConfig, streams IO, deps runDeps) i
 		RenderError(streams.Err, "--remote-build requires --target colab and a CUDA engine")
 		return ExitUsage
 	}
-	if cfg.EffectiveEngine == EngineCUDANTT {
-		RenderError(streams.Err, fmt.Sprintf("engine %s is not yet available (delivered in T09)", cfg.EffectiveEngine))
-		return ExitInfra
-	}
 	if cfg.Target == TargetColab {
 		if cfg.ExportBin != "" || cfg.ExportDec != "" {
 			RenderError(streams.Err, "colab streamed export not delivered until T11")
@@ -471,7 +467,8 @@ func finalizeExportRenames(tmpBin, dstBin, tmpDec, dstDec string) error {
 }
 
 func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
-	if cfg.EffectiveEngine == EngineCUDACuFFT {
+	switch cfg.EffectiveEngine {
+	case EngineCUDACuFFT:
 		args := []string{
 			"--mode", "cufft",
 			"--n", strconv.FormatUint(cfg.N, 10),
@@ -486,8 +483,21 @@ func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 			args = append(args, "--zstd")
 		}
 		return args
+	case EngineCUDANTT:
+		args := []string{
+			"--mode", "ntt",
+			"--n", strconv.FormatUint(cfg.N, 10),
+		}
+		if tmpBin != "" {
+			args = append(args, "--export-bin", tmpBin)
+		}
+		if cfg.Zstd {
+			args = append(args, "--zstd")
+		}
+		return args
+	default:
+		return buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
 	}
-	return buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
 }
 
 func buildRemoteWorkerArgs(cfg RunConfig) []string {
@@ -625,7 +635,7 @@ func resolveLocalWorkerBin(engine string) (string, error) {
 	case EngineCPUFlint:
 		name = "fib_flint"
 		buildHint = "scripts/build-flint-wsl.sh (or make build-flint)"
-	case EngineCUDACuFFT:
+	case EngineCUDACuFFT, EngineCUDANTT:
 		name = "fib_cuda"
 		buildHint = "scripts/build-cuda-wsl.sh (or make build-cuda)"
 	default:

@@ -115,39 +115,59 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "fib_cuda: --zstd requires --export-bin\n");
         return 2;
     }
-    if (std::strcmp(mode, "ntt") == 0) {
-        std::fprintf(stderr, "fib_cuda: --mode ntt is not yet implemented (T09)\n");
-        return 4;
-    }
 
+    const bool is_ntt = (std::strcmp(mode, "ntt") == 0);
     struct timespec t_start{}, t_compute_end{}, t_verify_start{}, t_verify_end{};
     clock_gettime(CLOCK_MONOTONIC, &t_start);
 
-    fibcuda::CufftComputeResult res = fibcuda::run_takahashi_cufft(n, allow_slow_fp64);
-    if (res.exit_code != 0) {
-        return res.exit_code;
+    std::vector<uint64_t> fn;
+    std::vector<uint64_t> fnm1;
+    uint64_t bitlen = 0ULL;
+    double max_roe = 0.0;
+    bool doubling_ok = false;
+
+    if (is_ntt) {
+        fibcuda::NttComputeResult ntt_res = fibcuda::run_takahashi_ntt(n);
+        if (ntt_res.exit_code != 0) {
+            return ntt_res.exit_code;
+        }
+        fn = std::move(ntt_res.fn);
+        fnm1 = std::move(ntt_res.fnm1);
+        bitlen = ntt_res.bitlen;
+        doubling_ok = ntt_res.doubling_ok;
+    } else {
+        fibcuda::CufftComputeResult cufft_res = fibcuda::run_takahashi_cufft(n, allow_slow_fp64);
+        if (cufft_res.exit_code != 0) {
+            return cufft_res.exit_code;
+        }
+        fn = std::move(cufft_res.fn);
+        fnm1 = std::move(cufft_res.fnm1);
+        bitlen = cufft_res.bitlen;
+        max_roe = cufft_res.max_roe;
+        doubling_ok = cufft_res.doubling_ok;
     }
     clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
     double compute_ms = elapsed_ms(t_start, t_compute_end);
 
     char sha_hex[65];
-    if (!fibcuda::compute_fibc_sha256(n, res.bitlen, res.fn.data(), res.fn.size(), sha_hex)) {
+    if (!fibcuda::compute_fibc_sha256(n, bitlen, fn.data(), fn.size(), sha_hex)) {
         std::fprintf(stderr, "fib_cuda: failed to hash FIBC v1 stream\n");
         return 4;
     }
 
     char top18[19];
-    if (!fibcuda::compute_top18(res.fn.data(), res.fn.size(), res.bitlen, top18)) {
+    if (!fibcuda::compute_top18(fn.data(), fn.size(), bitlen, top18)) {
         std::fprintf(stderr, "fib_cuda: failed to compute top18_digits\n");
         return 4;
     }
 
     char mod18[19];
-    fibcuda::compute_mod10e18(res.fn.data(), res.fn.size(), mod18);
+    fibcuda::compute_mod10e18(fn.data(), fn.size(), mod18);
 
-    if (!fibcuda::emit_commit(stdout, "cuda-cufft", n, res.bitlen,
-                              static_cast<uint64_t>(res.fn.size()),
-                              sha_hex, top18, mod18, compute_ms, res.max_roe, true)) {
+    const char* engine_name = is_ntt ? "cuda-ntt" : "cuda-cufft";
+    if (!fibcuda::emit_commit(stdout, engine_name, n, bitlen,
+                              static_cast<uint64_t>(fn.size()),
+                              sha_hex, top18, mod18, compute_ms, max_roe, !is_ntt)) {
         std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
         return 4;
     }
@@ -169,26 +189,26 @@ int main(int argc, char** argv) {
     uint64_t fn_mod_p[8];
     uint64_t fnm1_mod_p[8];
     for (int i = 0; i < 8; ++i) {
-        fn_mod_p[i] = fibcuda::reduce_limbs_mod_u64(res.fn.data(), res.fn.size(), primes[i]);
-        fnm1_mod_p[i] = fibcuda::reduce_limbs_mod_u64(res.fnm1.data(), res.fnm1.size(), primes[i]);
+        fn_mod_p[i] = fibcuda::reduce_limbs_mod_u64(fn.data(), fn.size(), primes[i]);
+        fnm1_mod_p[i] = fibcuda::reduce_limbs_mod_u64(fnm1.data(), fnm1.size(), primes[i]);
     }
     bool cassini_ok = fibcuda::check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
     clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
     double verify_ms = elapsed_ms(t_verify_start, t_verify_end);
 
-    if (!fibcuda::emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, res.doubling_ok, verify_ms)) {
+    if (!fibcuda::emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, doubling_ok, verify_ms)) {
         std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
         return 4;
     }
 
-    if (!cassini_ok || !res.doubling_ok) {
+    if (!cassini_ok || !doubling_ok) {
         std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
-                     cassini_ok ? 1 : 0, res.doubling_ok ? 1 : 0);
+                     cassini_ok ? 1 : 0, doubling_ok ? 1 : 0);
         return 3;
     }
 
     if (export_bin != nullptr) {
-        if (!fibcuda::write_fibc_file(export_bin, n, res.bitlen, res.fn.data(), res.fn.size(), use_zstd)) {
+        if (!fibcuda::write_fibc_file(export_bin, n, bitlen, fn.data(), fn.size(), use_zstd)) {
             std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
             return 4;
         }

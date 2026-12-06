@@ -245,8 +245,13 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	}, IO{}, defaultBenchDeps()); c != ExitUsage {
 		t.Errorf("local remote-build bench code=%d, want 2", c)
 	}
-	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{}, defaultBenchDeps()); c != ExitInfra {
-		t.Errorf("cuda-ntt pre-T09 code=%d, want 4", c)
+	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{}, benchDeps{
+		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing fib_cuda") },
+	}); c != ExitInfra {
+		t.Errorf("cuda-ntt missing worker code=%d, want 4", c)
+	}
+	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: "bogus"}}, IO{}, defaultBenchDeps()); c != ExitInfra {
+		t.Errorf("unsupported engine code=%d, want 4", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint}}, IO{}, benchDeps{
 		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing worker") },

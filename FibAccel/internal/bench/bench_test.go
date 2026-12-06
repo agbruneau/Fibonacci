@@ -519,7 +519,7 @@ func TestBenchConfigAndOutValidationErrors(t *testing.T) {
 		want error
 	}{
 		{"bad target", bench.Config{Target: "tpu", Engine: "cpu-flint", Warmup: 0, Runs: 1, Ns: []uint64{10}}, bench.ErrUsage},
-		{"bad engine", bench.Config{Target: "local", Engine: "cuda-ntt", Warmup: 0, Runs: 1, Ns: []uint64{10}}, bench.ErrInfra},
+		{"bad engine", bench.Config{Target: "local", Engine: "bogus", Warmup: 0, Runs: 1, Ns: []uint64{10}}, bench.ErrInfra},
 		{"empty Ns", bench.Config{Target: "local", Engine: "cpu-flint", Warmup: 0, Runs: 1}, bench.ErrUsage},
 		{"negative warmup", bench.Config{Target: "local", Engine: "cpu-flint", Warmup: -1, Runs: 1, Ns: []uint64{10}}, bench.ErrUsage},
 		{"zero runs", bench.Config{Target: "local", Engine: "cpu-flint", Warmup: 0, Runs: 0, Ns: []uint64{10}}, bench.ErrUsage},
@@ -1188,5 +1188,47 @@ func TestColabBenchCuFFTAndRemoteBuild(t *testing.T) {
 		Ns:          []uint64{10},
 	}, bench.Deps{}); !errors.Is(gErr, bench.ErrInfra) {
 		t.Errorf("missing CUDASourceDir err = %v, want ErrInfra", gErr)
+	}
+}
+
+func TestBenchCUDANTT(t *testing.T) {
+	t.Parallel()
+
+	var capturedArgs [][]string
+	res, err := bench.Run(t.Context(), bench.Config{
+		Target:         "local",
+		Engine:         "cuda-ntt",
+		Warmup:         0,
+		Runs:           2,
+		NoFibGo:        true,
+		Quiet:          true,
+		LocalWorkerBin: "/mock/fib_cuda",
+		Ns:             []uint64{10},
+	}, bench.Deps{
+		StartLocalWorker: func(ctx context.Context, _ string, args []string) (bench.WorkerProcess, error) {
+			capturedArgs = append(capturedArgs, slices.Clone(args))
+			outR, outW := io.Pipe()
+			inR, inW := io.Pipe()
+			proc := &fakeWorkerProc{
+				stdout:   outR,
+				stdin:    inW,
+				waitDone: make(chan struct{}),
+			}
+			go func() {
+				defer close(proc.waitDone)
+				defer func() { _ = outW.Close() }()
+				proc.exitCode = simulateWorkerProtocolWithEngine(ctx, "cuda-ntt", 10, 0.25, outW, inR)
+			}()
+			return proc, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("bench.Run cuda-ntt failed: %v", err)
+	}
+	if res.Engine != "cuda-ntt" || len(res.Results) != 1 || !res.Results[0].Verified {
+		t.Fatalf("unexpected cuda-ntt bench result: %+v", res)
+	}
+	if len(capturedArgs) != 2 || !slices.Equal(capturedArgs[0], []string{"--mode", "ntt", "--n", "10"}) {
+		t.Fatalf("unexpected cuda-ntt worker args: %v", capturedArgs)
 	}
 }
