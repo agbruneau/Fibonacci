@@ -2,7 +2,7 @@
 
 Ce document inventorie les parcours observables de bout en bout à exécuter sur le **binaire compilé réel** (`./build/fibaccel` sous Linux/WSL ou `.\build\fibaccel.exe` sous Windows — jamais via `go run`).
 
-## Parcours actifs (`J0` / `T01`–`T02` — CLI noyau, erreurs & `verify`, `0 CU`)
+## Parcours actifs (`J0` / `T01`–`T03` — CLI noyau, `verify` & pré-vol `colab`, `0 CU`)
 
 | ID | Commande sur binaire compilé | Préconditions | Code attendu | Observables obligatoires (`stdout` / `stderr`) |
 |---|---|---|---|---|
@@ -18,9 +18,12 @@ Ce document inventorie les parcours observables de bout en bout à exécuter sur
 | **FM-10** | `./build/fibaccel verify --no-fibgo -q <tmp>/fib_10.fibc.zst` | `zstd` disponible ; archive `.fibc.zst` générée depuis `contracts/fib_10.fibc` | `0` | Décompression streamée RFC 8878 (`28 B5 2F FD`), même `sha256`, `top18_digits=55`, `mod10e18=000000000000000055`. |
 | **FM-11** | `./build/fibaccel verify --no-fibgo <tmp>/corrupt.fibc` et `<tmp>/truncated.fibc.zst` | Copie avec 1 bit inversé ou archive `.zst` tronquée | `3` | Détection cryptographique / xxHash64 / unicité : code `3`, `stdout` strictement vide, diagnostic `fibaccel: ...` sur `stderr`. |
 | **FM-12** | `./build/fibaccel verify contracts/fib_10.fibc` sans `FibGo` ni `--no-fibgo` ; `verify` sur absent/répertoire/`--parity --no-fibgo`/`--parity` avec `n > 10^8` | `../FibGo/fibcalc` absent du répertoire par défaut | `4` puis `2` | Absence de `FibGo` → code `4` en nommant `--fibgo-bin` et `--no-fibgo` ; chemin absent/répertoire/`--parity --no-fibgo`/`n > 10^8` → code `2` avec `stdout` vide. |
+| **FM-13** | `./build/fibaccel colab stop-all` et `./build/fibaccel colab stop-all --json` *(hors TTY, sans `--yes`)* | Entrée non interactive | `2` | Refus immédiat à `0 CU` sans aucun appel `colab` : code `2`, `stdout` strictement vide (même avec `--json`), ligne unique `fibaccel: ...` sur `stderr`. |
+| **FM-14** | `./build/fibaccel colab doctor` et `./build/fibaccel colab doctor --json -q` | Environnement WSL/Linux (`0 CU`) | `0` *(ou `4` si ADC absent)* | Émet les 6 contrôles (`wsl`, `colab_cli`, `ssh_key`, `adc_scopes`, `sessions_usage`, `wsl_build_tools`) en `check=<id> ok=<bool> detail=<ASCII>` ou JSON (`schema_version=1`) sur `stdout` même sur code `4`, avec `fibaccel: ...` sur `stderr` si échec. |
+| **FM-15** | `./build/fibaccel colab doctor --check-mcp` et `.\build\fibaccel.exe colab doctor --check-mcp --json` | `mcp_config.json` Windows (`0 CU`) | `0` sous Windows configuré ; `4` hors Windows | Ajoute le 7e contrôle `colab-mcp` ; zéro exposition de clé ou secret tiers (`API_KEY`) dans `stdout`/`stderr` ; hors Windows sans interop, signale d'exécuter `build/fibaccel.exe colab doctor --check-mcp` côté Windows. |
+| **FM-16** | `./build/fibaccel colab status --json` et `./build/fibaccel colab usage --json` | Justificatifs ADC 4 scopes (`0 CU`) | `0` *(ou `4` si ADC absent)* | `0 CU` : retourne `schema_version=1`, `sessions` (`orphan` sur `[?]`), `cu_balance`/`cu_rate_per_hour`/`active_assignments`, ou code `4` avec `stdout` vide si ADC manque. |
 
-## Parcours planifiés (`T03`–`T12`)
+## Parcours planifiés (`T04`–`T12`)
 
-- **Colab pré-vol & sécurité (`T03`, `T06`, `0 CU`)** : `colab doctor --check-mcp`, `colab status`, `colab usage`, zéro fuite de secret tiers.
 - **Calcul local `cpu-flint` & exports (`T04`, `0 CU`)** : `run --target local --engine cpu-flint` (`n = 0..10^6`), `--json`, `-q`, `--export-bin --zstd` + `verify`, `--export-dec`.
 - **Banc local & Colab (`T05`, `T07`, `T10`, `T11`)** : `bench` local (`0 CU`) puis campagnes série `CPU High-RAM`, `cuda-cufft`, `cuda-ntt`, record `10^11+` et export streamé sans PTY avec `0` session orpheline.

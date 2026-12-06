@@ -51,7 +51,15 @@ Execute these checks directly against `./build/fibaccel` (or `.\build\fibaccel.e
     Flip 1 bit in a temporary copy of `contracts/fib_94.fibc` (and truncate a `.fibc.zst` copy) and confirm `./build/fibaccel verify --no-fibgo` exits `3` with empty `stdout`.
 12. **FM-12 Missing FibGo guidance**:
     When `../FibGo/fibcalc` is absent, run `./build/fibaccel verify contracts/fib_10.fibc` without `--no-fibgo` or `--fibgo-bin` and confirm exit `4` with `stderr` naming both `--fibgo-bin` and `--no-fibgo`.
+13. **FM-13 Non-TTY `colab stop-all` guard**:
+    Run `./build/fibaccel colab stop-all` and `./build/fibaccel colab stop-all --json` with closed/non-TTY stdin; confirm exit `2`, empty `stdout`, and `fibaccel: ...` on `stderr` at 0 CU.
+14. **FM-14 Colab doctor (`0 CU`)**:
+    Run `./build/fibaccel colab doctor` and `./build/fibaccel colab doctor --json -q`; confirm 6 structured checks (`wsl`, `colab_cli`, `ssh_key`, `adc_scopes`, `sessions_usage`, `wsl_build_tools`) on `stdout` (`schema_version=1` in `--json`) even when failing in exit `4` (e.g. missing ADC).
+15. **FM-15 Colab MCP secret-safe check (`--check-mcp`)**:
+    Run `./build/fibaccel colab doctor --check-mcp --json` (and `.\build\fibaccel.exe colab doctor --check-mcp --json` on Windows); confirm 7th check `id=colab-mcp`, zero third-party keys/secrets in `stdout` or `stderr`, and explicit Windows guidance on non-WSL Linux.
+16. **FM-16 Colab read-only `status` and `usage` (`0 CU`)**:
+    When ADC is configured, run `./build/fibaccel colab status --json` and `./build/fibaccel colab usage --json` (confirm `0 CU` read-only JSON); when ADC is missing, confirm exit `4` with empty `stdout` and `fibaccel: ...` on `stderr`.
 
 ## Step 3: Verify Monorepo Isolation and Record Evidence
 
-Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-12`), literal exit codes, coverage percentage, and isolation check output.
+Confirm `git status --short ../FibGo ../FibPolyglotte` is empty. Report `PASS` or `FAIL` per scenario (`FM-01`..`FM-16`), literal exit codes, coverage percentage, and isolation check output.

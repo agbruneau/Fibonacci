@@ -148,9 +148,11 @@ func TestRepoInvariants(t *testing.T) {
 		if _, err := os.Stat(monoSkillsJSON); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s must not exist (stat err=%v)", monoSkillsJSON, err)
 		}
-		verifySkill := filepath.Join(root, ".agents", "skills", "fibaccel-verify", "SKILL.md")
-		if _, err := os.Stat(verifySkill); err != nil {
-			t.Fatalf("missing required skill %s: %v", verifySkill, err)
+		for _, skillName := range []string{"fibaccel-verify", "colab-operator"} {
+			skillPath := filepath.Join(root, ".agents", "skills", skillName, "SKILL.md")
+			if _, err := os.Stat(skillPath); err != nil {
+				t.Fatalf("missing required skill %s: %v", skillPath, err)
+			}
 		}
 		skills := findNamedFiles(t, filepath.Join(root, ".agents", "skills"), "SKILL.md")
 		if len(skills) == 0 {
@@ -236,6 +238,9 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected excuse comment rejection")
 	}
 
+	if err := checkSkillMD("SKILL.md", []byte{0xEF, 0xBB, 0xBF, '-', '-', '-', '\n', 'n', 'a', 'm', 'e', ':', ' ', 'x', '\n', 'd', 'e', 's', 'c', 'r', 'i', 'p', 't', 'i', 'o', 'n', ':', ' ', 'y', '\n', '-', '-', '-', '\n'}); err == nil {
+		t.Error("expected UTF-8 BOM rejection in SKILL.md")
+	}
 	if err := checkSkillMD("SKILL.md", []byte("\n---\nname: x\ndescription: y\n---\n")); err == nil {
 		t.Error("expected leading newline before --- rejection")
 	}

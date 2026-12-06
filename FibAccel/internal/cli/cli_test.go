@@ -90,9 +90,6 @@ func TestRunSubcommandStubsAndPrechecks(t *testing.T) {
 		{"verify directory path", []string{"verify", tmpDir}, false, cli.ExitUsage},
 		{"verify truncated existing file", []string{"verify", existingFile}, false, cli.ExitVerifyFailed},
 		{"colab stop-all non-TTY without --yes", []string{"colab", "stop-all"}, false, cli.ExitUsage},
-		{"colab stop-all TTY without --yes stub", []string{"colab", "stop-all"}, true, cli.ExitInfra},
-		{"colab stop-all non-TTY with --yes stub", []string{"colab", "stop-all", "--yes"}, false, cli.ExitInfra},
-		{"colab doctor stub", []string{"colab", "doctor"}, false, cli.ExitInfra},
 	}
 
 	for _, tc := range cases {

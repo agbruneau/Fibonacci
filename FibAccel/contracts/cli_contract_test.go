@@ -342,3 +342,68 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		}
 	}
 }
+
+func TestColabSubcommandContract(t *testing.T) {
+	t.Parallel()
+
+	// Non-TTY colab stop-all without --yes must exit 2 with empty stdout even with --json.
+	for _, args := range [][]string{
+		{"colab", "stop-all"},
+		{"colab", "stop-all", "--json"},
+	} {
+		code, stdout, stderr := runBinary(t, args...)
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "fibaccel: ") {
+			t.Errorf("%v got code=%d stdout=%q stderr=%q, want code=2 empty stdout", args, code, stdout, stderr)
+		}
+	}
+
+	// Zero-CU colab doctor --json emits structured 6-check report on exit 0 or 4.
+	code, stdout, stderr := runBinary(t, "colab", "doctor", "--json", "-q")
+	if code != 0 && code != 4 {
+		t.Fatalf("colab doctor --json -q exit = %d (want 0 or 4), stderr=%q", code, stderr)
+	}
+	var doc struct {
+		SchemaVersion int    `json:"schema_version"`
+		Action        string `json:"action"`
+		Checks        []struct {
+			ID     string `json:"id"`
+			OK     bool   `json:"ok"`
+			Detail string `json:"detail"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("colab doctor invalid JSON %q: %v", stdout, err)
+	}
+	if doc.SchemaVersion != 1 || doc.Action != "doctor" || len(doc.Checks) != 6 {
+		t.Fatalf("unexpected colab doctor payload: %+v", doc)
+	}
+	wantIDs := []string{"wsl", "colab_cli", "ssh_key", "adc_scopes", "sessions_usage", "wsl_build_tools"}
+	for i, wantID := range wantIDs {
+		if doc.Checks[i].ID != wantID {
+			t.Errorf("check[%d].ID = %q, want %q", i, doc.Checks[i].ID, wantID)
+		}
+	}
+	if code == 4 && !strings.HasPrefix(stderr, "fibaccel: ") {
+		t.Errorf("colab doctor exit 4 stderr = %q, want fibaccel: prefix", stderr)
+	}
+	if code == 0 && stderr != "" {
+		t.Errorf("colab doctor exit 0 -q stderr = %q, want empty", stderr)
+	}
+
+	// With --check-mcp, 7th check id must be colab-mcp.
+	mCode, mOut, mErr := runBinary(t, "colab", "doctor", "--check-mcp", "--json", "-q")
+	if mCode != 0 && mCode != 4 {
+		t.Fatalf("colab doctor --check-mcp exit = %d, stderr=%q", mCode, mErr)
+	}
+	var mDoc struct {
+		Checks []struct {
+			ID string `json:"id"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(mOut), &mDoc); err != nil {
+		t.Fatalf("colab doctor --check-mcp invalid JSON: %v", err)
+	}
+	if len(mDoc.Checks) != 7 || mDoc.Checks[6].ID != "colab-mcp" {
+		t.Fatalf("expected 7 checks ending in colab-mcp, got %+v", mDoc.Checks)
+	}
+}
