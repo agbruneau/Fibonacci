@@ -1,0 +1,37 @@
+# CONTEXT — Index minimal et glossaire `FibGPU`
+
+Index de contexte minimal (`IA-R5`) pointant vers [`PRD.md`](PRD.md) v1.3, [`PLAN.md`](PLAN.md) v1.2 et [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md).
+
+## Pointeur de jalon et de vague
+
+- **Jalon actif** : `J0` — Socle Go/WSL, intégration Colab/Antigravity, étalon `cpu-flint` et vérificateur (`T01`–`T05`, clôture `GATE-J0`).
+- **Vague active** : `V0` (`T01` — Socle `FibGPU/`, portes qualité, gardes IA et contrat CLI noyau ; `0,00 CU`).
+- **ADR actif** : [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (*Proposed* en `T01`, mise à jour `EXT-01`–`EXT-04` en `T05`, passage *Accepted* à `GATE-J0`).
+- **Trajectoire des jalons** :
+  - `J0` (`V0`–`V3` : `T01`–`T05` → `GATE-J0`) : socle CLI/portes, `"FIBC"` v1 / oracle / JSONL, adaptateur Colab + Antigravity, moteur `cpu-flint`, banc CPU High-RAM (`docs/audits/j0-cpu-flint.md`).
+  - `J1` (`V4`–`V5` : `T06`–`T07` → `GATE-J1`) : prototype GPU `cuda-cufft` FP64 R2C, validation `A100` 80 Go / `H100` (`docs/audits/j1-cuda-cufft.md`).
+  - `J2` (`V6`–`V8` : `T08`–`T10` → `GATE-J2`) : moteur déterministe `cuda-ntt` 2×64 bits + CRT + CUB, banc comparatif multi-GPU (`docs/audits/j2-cuda-ntt-compare.md`) et `docs/adr/0002-h100-specialization.md`.
+  - `J3` (`V9`–`V10` : `T11`–`T12` → `GATE-J3`) : échelle *n* ≥ 10¹¹ (`3 · 2³⁰` + `flint_mpn_*`), export streamé, `docs/audits/j3-scale-record.md`, `README.md` et `docs/adr/0003-integration-fibgo.md`.
+
+## Glossaire de vague
+
+- **`"FIBC"` v1** : Format binaire canonique petit-boutiste de *F*(*n*) composé d'un en-tête de 24 octets (`magic` `"FIBC"`, `version = 1`, `n`, `bitlen`) suivi de `L = ⌈bitlen / 64⌉` limbs `uint64_le` sans limb nul en tête (`L = 0` ssi `n = 0`), haché en SHA-256 à l'état décompressé et optionnellement encapsulé en cadre `libzstd` avec somme xxHash64 (RFC 8878 `28 B5 2F FD`) ([`PRD.md`](PRD.md) § 4.1).
+- ***Commit-then-challenge*** : Protocole JSONL (`< 2 Ko` total, borne de `2 048` octets/ligne `\n` compris) entre l'orchestrateur Go et un worker natif : le worker émet `COMMIT` (`sha256`, `top18_digits`, `mod10e18`, `max_roe`) avant toute lecture de `stdin`, reçoit `CHALLENGE` (8 premiers distincts tirés par échantillonnage par rejet dans `[2⁶², 2⁶³)` hors des 36 `FORBIDDEN_PRIMES`), puis renvoie `PROOF` (16 résidus mod `p_i`, `cassini_ok`, `doubling_ok`) avant tout export ([`PRD.md`](PRD.md) § 4.2–§ 4.4).
+- **Non-tautologie** : Propriété selon laquelle `PROOF` (`fn_mod_p`, `fnm1_mod_p`), `sha256`, `top18_digits` et `mod10e18` proviennent de la réduction directe des mêmes tampons de limbs calculés par le moteur (sans récurrence modulaire séparée côté worker), tandis que la vérification repose sur des oracles indépendants (`fastDoublingModPairUint64`, Binet `big.Float`, `../FibGo/fibcalc`, `fibonacci_golden.json`) ([`PRD.md`](PRD.md) § 4.2, § 8.2 ; [`PLAN.md`](PLAN.md) § 2.1 `D6`).
+- **Modèle de menace (`PRD.md` § 4.2)** : Le protocole *commit-then-challenge* détecte les fautes accidentelles (matériel, arrondi FP64, bogue de retenue, corruption mémoire ou transport) avec probabilité de non-détection `P_miss <= 1,60 × 10⁻⁷²` à *n* = 10¹⁰ et `0` pour tout basculement d'un bit isolé ; il ne protège pas contre un worker malveillant qui contournerait la non-tautologie (la validation indépendante d'un fichier exporté passe par `fibgpu verify`).
+- **`SessionGuard`** : Garde idempotente (`sync.Once`) armée avec `<name>` avant l'allocation `colab --auth=adc new -s <name>` (hors `--session` réutilisée ou `--keep`) et exécutant `colab --auth=adc stop -s <name>` sous `context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)` sur erreur, dépassement `--timeout` ou signal `SIGINT`/`SIGTERM`, tout en tolérant « session inexistante » ([`PRD.md`](PRD.md) § 5.5 ; [`PLAN.md`](PLAN.md) § 2.1 `D8`).
+- **`maxROE`** : Erreur maximale d'arrondi flottant `max_i |val_i − llrint(val_i)|` mesurée après `CUFFT_Z2D` dans `cuda-cufft` ; critère d'acceptation `isfinite(maxROE) && isfinite(maxAbsVal) && maxROE < 0,40 && maxAbsVal < 2⁵²` (rejet immédiat code `3` si non fini, reprise `b ← b − 1` jusqu'à `b_min = 10` si fini hors borne) ([`PRD.md`](PRD.md) § 3.3).
+- **`CU` (*Compute Units*)** : Unité de quota d'un abonnement Google Colab (`~0,14 CU/h` CPU High-RAM, `~1,07` `T4`, `~1,71` `L4`, `~7,52` `A100` 80 Go, `~8,90` `G4` 96 Go, `~18,05` `H100` 80 Go selon relevés communautaires). `--target local` consomme `0 CU` ; les plafonds jalons sont `0,50 / 5,00 / 12,00 / 7,50 CU` (alerte `25,00 CU`, arrêt dur `30,00 CU`) ([`PRD.md`](PRD.md) § 3.5, § 5.5 ; [`PLAN.md`](PLAN.md) § 5.3).
+- **`flint_mpn_*`** : Primitives bas niveau de FLINT 3.6.0 (`flint_mpn_sqr`, `flint_mpn_mul`) opérant sur des tampons `mp_ptr` (`uint64_t *`) indexés par `mp_size_t` signé 64 bits dans `cpu-flint`, contournant `fmpz_fib_ui` (mono-thread dès `n >= 184`) et le plafond 32 bits `mpz_t._mp_size` (`n_max = 1,9797 × 10¹¹`) ([`PRD.md`](PRD.md) § 3.2 ; [`PLAN.md`](PLAN.md) § 2.1 `D9`).
+- **`SignedCarryOp` / `CarryOp`** : Opérateurs associatifs **non commutatifs** (`uint8_t`, `left` = indices inférieurs, `right` = indice supérieur) passés à `cub::DeviceScan::ExclusiveScan` : `SignedCarryOp` (encodage 6 bits, élément neutre `INIT_SIGNED = 0x24`, `N_ext = N_fft + 6`) résout les retenues/emprunts signés `{−1, 0, +1}` post-`CUFFT_Z2D` dans `cuda-cufft`, tandis que `CarryOp` (`bit 0 = P`, `bit 1 = G`, neutre `0x01`, tuilé `B_tile = 256`) propage les retenues 48 bits post-CRT ainsi que les combinaisons linéaires Takahashi `±2` dans `cuda-ntt` ([`PRD.md`](PRD.md) § 3.3–§ 3.4).
+
+## Index des sections par rôle
+
+| Rôle | Tickets / Gates | Sections `PRD.md` v1.3 | Sections `PLAN.md` v1.2 |
+|---|---|---|---|
+| `orchestrator` | `T01`, `T05`, `T07`, `T10`, `T12`, `GATE-J0`–`GATE-J3` | § 1, § 2, § 3.5, § 6.1, § 8.1, § 8.3–§ 8.4, § 9, § 10, § 11.2 | Principes, § 1.1–§ 1.3, § 2.1–§ 2.3 (`D1`–`D13`, `ADR-0001`–`0003`), § 3.1–§ 3.4, § 4 (`T01`, `T05`, `T07`, `T10`, `T12`, `GATE-J0`–`GATE-J3`), § 5.3–§ 5.4, § 6–§ 7 |
+| `go-core` | `T01`, `T02`, appoint `T06`, `T07`, `T09` | § 2, § 3.1, § 4.1–§ 4.4, § 5.1–§ 5.6, § 6.1–§ 6.3, § 7.4, § 8.1–§ 8.3 | § 1.1, § 1.4 (`arch_test.go`, `protocol.Config`), § 2.1 (`D1`–`D7`, `D10`–`D13`), § 3.3, § 4 (`T01`, `T02`, `T06`, `T07`, `T09`), § 5.1–§ 5.2, § 5.4 |
+| `colab-ops` | `T03`, `T05`, `T07`, `T11` | § 3.5, § 5.2–§ 5.6, § 6.2–§ 6.3, § 7.1–§ 7.4, § 8.1–§ 8.2, § 11.1–§ 11.2 | § 1.1, § 1.4, § 2.1 (`D1`, `D2`, `D4`, `D8`, `D10`, `D11`), § 3.3 (`EXT-02`–`EXT-04`), § 4 (`T03`, `T05`, `T07`, `T11`), § 5.2–§ 5.3, § 6 (`R1`, `R8`, `R11`, `R12`) |
+| `cpu-flint` | `T04`, `T11` | § 2, § 3.1–§ 3.2, § 4.1–§ 4.4, § 5.2, § 5.4, § 5.6, § 6.2–§ 6.3, § 8.2, § 11.1 | § 1.1, § 2.1 (`D3`, `D4`, `D6`, `D7`, `D9`, `D10`), § 3.3 (`EXT-01`), § 4 (`T04`, `T11`), § 5.2 (`check-wsl.sh`), § 6 (`R3`, `R4`, `R7`) |
+| `cuda-eng` | `T06`, `T08`, `T09`, `T10`, `T11` | § 3.1, § 3.3–§ 3.5, § 4.1–§ 4.4, § 5.2, § 5.4, § 5.6, § 6.2–§ 6.3, § 8.1–§ 8.2, § 10, § 11.1–§ 11.2 | § 1.1, § 2.1 (`D2`, `D6`, `D10`, `D12`), § 2.2 (`ADR-0002`), § 3.3 (`EXT-04`–`EXT-06`), § 4 (`T06`, `T08`–`T11`), § 5.2–§ 5.3, § 6 (`R2`–`R4`, `R6`, `R7`, `R10`) |
+| `qa-bench` | *Grader* `T01`–`T12` ; métrologue `T05`, `T07`, `T10`, `T11`, `T12` ; `GATE-J0`–`GATE-J3` | § 1–§ 2, § 3.5, § 4.1–§ 4.4, § 5.2–§ 5.6, § 6.3, § 7.3–§ 7.4, § 8.1–§ 8.4, § 11.2 (`R13`–`R16`) | Principes, § 1.1–§ 1.3, § 2.2–§ 2.3, § 3.1–§ 3.3 (`EXT-01`–`EXT-06`), § 4 (`T01`–`T12`, `GATE-J0`–`GATE-J3`), § 5.2–§ 5.4, § 6–§ 7 |

@@ -1,0 +1,440 @@
+package protocol_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fibonacci/FibGPU/internal/protocol"
+)
+
+type nopWriteCloser struct {
+	bytes.Buffer
+	closed bool
+}
+
+func (n *nopWriteCloser) Close() error {
+	n.closed = true
+	return nil
+}
+
+// independentSmallPair computes (F(n) mod p, F(n-1) mod p) via exact big.Int for non-tautological tests.
+func independentSmallPair(n, p uint64) (fn, fnm1 uint64) {
+	pBig := new(big.Int).SetUint64(p)
+	if n == 0 {
+		return 0, 1 % p
+	}
+	a := big.NewInt(0)
+	b := big.NewInt(1)
+	for i := uint64(0); i < n-1; i++ {
+		a.Add(a, b)
+		a, b = b, a
+	}
+	fn = new(big.Int).Mod(b, pBig).Uint64()
+	fnm1 = new(big.Int).Mod(a, pBig).Uint64()
+	return fn, fnm1
+}
+
+func buildProofJSON(t *testing.T, n uint64, challengeLine []byte, cassini, doubling bool, tamperIdx int) string {
+	t.Helper()
+	var ch struct {
+		Primes []string `json:"primes"`
+	}
+	if err := json.Unmarshal(challengeLine, &ch); err != nil {
+		t.Fatalf("unmarshal challenge: %v", err)
+	}
+	fnMod := make([]string, 8)
+	fnm1Mod := make([]string, 8)
+	for i, ps := range ch.Primes {
+		p, err := protocol.ParseStrictUint64String(ps)
+		if err != nil {
+			t.Fatalf("parse challenge prime %d: %v", i, err)
+		}
+		fn, fnm1 := independentSmallPair(n, p)
+		if i == tamperIdx {
+			fn ^= 1
+		}
+		fnMod[i] = fmt.Sprintf("%d", fn)
+		fnm1Mod[i] = fmt.Sprintf("%d", fnm1)
+	}
+	payload := map[string]any{
+		"type":             "PROOF",
+		"protocol_version": 1,
+		"fn_mod_p":         fnMod,
+		"fnm1_mod_p":       fnm1Mod,
+		"cassini_ok":       cassini,
+		"doubling_ok":      doubling,
+		"verify_ms":        0.45,
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal proof: %v", err)
+	}
+	return string(b) + "\n"
+}
+
+func validCommit10(engine string, maxROE any) string {
+	roePart := "null"
+	if maxROE != nil {
+		roePart = fmt.Sprintf("%v", maxROE)
+	}
+	return fmt.Sprintf(
+		`{"type":"COMMIT","protocol_version":1,"engine":%q,"n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25,"max_roe":%s}`+"\n",
+		engine, strings.Repeat("a", 64), roePart,
+	)
+}
+
+func runPipeSession(t *testing.T, cfg protocol.Config, commitLine string, tamperIdx int, cassini, doubling bool, trailing string) (res protocol.Result, challengeSent bool, err error) {
+	t.Helper()
+	workerOutR, workerOutW := io.Pipe()
+	workerInR, workerInW := io.Pipe()
+
+	sentCh := make(chan bool, 1)
+	go func() {
+		defer func() { _ = workerOutW.Close() }()
+		_, _ = io.WriteString(workerOutW, commitLine)
+
+		buf := make([]byte, protocol.MaxLineBytes+16)
+		nRead, _ := workerInR.Read(buf)
+		sent := nRead > 0
+		if sent {
+			proof := buildProofJSON(t, cfg.N, buf[:nRead], cassini, doubling, tamperIdx)
+			_, _ = io.WriteString(workerOutW, proof+trailing)
+		}
+		_ = workerInR.Close()
+		sentCh <- sent
+	}()
+
+	res, err = protocol.RunSession(t.Context(), cfg, workerOutR, workerInW)
+	_ = workerInW.Close()
+	_ = workerOutR.Close()
+	challengeSent = <-sentCh
+	return res, challengeSent, err
+}
+
+func TestSessionNominalAndMaxROEVariants(t *testing.T) {
+	t.Parallel()
+
+	// Nominal cpu-flint with max_roe: null (< 2 KiB total).
+	res, sent, err := runPipeSession(t, protocol.Config{
+		N:              10,
+		ExpectedEngine: "cpu-flint",
+		NoFibGo:        true,
+	}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if err != nil || !sent || res.ChallengePrimesCount != 8 || res.FibGoCrossCheck != nil {
+		t.Fatalf("nominal cpu-flint got res=%+v sent=%t err=%v", res, sent, err)
+	}
+
+	// Nominal cuda-cufft with numeric max_roe < 0.40 and FibGo cross-check enabled.
+	res2, sent2, err2 := runPipeSession(t, protocol.Config{
+		N:              10,
+		ExpectedEngine: "cuda-cufft",
+		CrossCheckFn:   func(_ context.Context, _ uint64) (string, error) { return "000000000000000055", nil },
+	}, validCommit10("cuda-cufft", 0.19), -1, true, true, "")
+	if err2 != nil || !sent2 || res2.MaxROE == nil || *res2.MaxROE != 0.19 || res2.FibGoCrossCheck == nil || !*res2.FibGoCrossCheck {
+		t.Fatalf("nominal cuda-cufft got res=%+v sent=%t err=%v", res2, sent2, err2)
+	}
+}
+
+func TestProtocolFaultInjections(t *testing.T) {
+	t.Parallel()
+
+	// 1. Missing required field (omitted "max_roe" or omitted "sha256") -> ErrProtocolViolation.
+	omittedMaxROE := fmt.Sprintf(
+		`{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25}`+"\n",
+		strings.Repeat("a", 64),
+	)
+	if _, err := protocol.DecodeCommit([]byte(omittedMaxROE)); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("omitted max_roe got %v, want ErrProtocolViolation", err)
+	}
+
+	omittedSHA := `{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25,"max_roe":null}` + "\n"
+	if _, err := protocol.DecodeCommit([]byte(omittedSHA)); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("omitted sha256 got %v, want ErrProtocolViolation", err)
+	}
+
+	// 2. Unknown field -> ErrProtocolViolation.
+	unknownField := strings.Replace(validCommit10("cpu-flint", nil), `"max_roe":null`, `"max_roe":null,"extra":1`, 1)
+	if _, err := protocol.DecodeCommit([]byte(unknownField)); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("unknown field got %v, want ErrProtocolViolation", err)
+	}
+
+	// 3. Unexpected type -> ErrProtocolViolation.
+	wrongType := strings.Replace(validCommit10("cpu-flint", nil), `"COMMIT"`, `"HELLO"`, 1)
+	if _, err := protocol.DecodeCommit([]byte(wrongType)); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("wrong type got %v, want ErrProtocolViolation", err)
+	}
+
+	// 4. Oversized line (2049 bytes including '\n') -> ErrProtocolViolation.
+	oversized := strings.Repeat(" ", 2048) + "\n"
+	var wIn nopWriteCloser
+	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(oversized), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("2049-byte line got %v, want ErrProtocolViolation", err)
+	}
+	if wIn.Len() != 0 {
+		t.Error("CHALLENGE must not be sent after invalid COMMIT")
+	}
+
+	// 5. Stray non-JSON bytes on stdout before COMMIT and after PROOF.
+	wIn = nopWriteCloser{}
+	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader("banner\n"), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("stray stdout banner got %v, want ErrProtocolViolation", err)
+	}
+	_, _, errTrailing := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "stray")
+	if !errors.Is(errTrailing, protocol.ErrProtocolViolation) {
+		t.Errorf("trailing bytes after PROOF got %v, want ErrProtocolViolation", errTrailing)
+	}
+
+	// 6. Bad COMMIT blocks CHALLENGE (wrong bitlen, wrong mod10e18, max_roe >= 0.40, FibGo mismatch).
+	badBitlen := strings.Replace(validCommit10("cpu-flint", nil), `"bitlen":6`, `"bitlen":7`, 1)
+	_, sentBit, errBit := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badBitlen, -1, true, true, "")
+	if sentBit || !errors.Is(errBit, protocol.ErrVerifyMismatch) {
+		t.Errorf("bad bitlen got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentBit, errBit)
+	}
+
+	badROE := validCommit10("cuda-cufft", 0.40)
+	_, sentROE, errROE := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badROE, -1, true, true, "")
+	if sentROE || !errors.Is(errROE, protocol.ErrVerifyMismatch) {
+		t.Errorf("max_roe=0.40 got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentROE, errROE)
+	}
+
+	_, sentFib, errFib := runPipeSession(t, protocol.Config{
+		N:            10,
+		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) { return "000000000000000099", nil },
+	}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if sentFib || !errors.Is(errFib, protocol.ErrVerifyMismatch) {
+		t.Errorf("FibGo mismatch got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentFib, errFib)
+	}
+
+	// 7. PROOF residue tampered, cassini_ok=false, doubling_ok=false -> ErrVerifyMismatch.
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), 3, true, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("tampered residue got %v, want ErrVerifyMismatch", err)
+	}
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, false, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("cassini_ok=false got %v, want ErrVerifyMismatch", err)
+	}
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, false, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("doubling_ok=false got %v, want ErrVerifyMismatch", err)
+	}
+}
+
+func TestMapWorkerExitPRD54(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		exitCode int
+		canceled bool
+		err      error
+		want     int
+	}{
+		{"0 with PROOF", 0, false, nil, 0},
+		{"0 without PROOF", 0, false, protocol.ErrProtocolViolation, 3},
+		{"0 with unexpected EOF err", 0, false, errors.New("eof"), 3},
+		{"worker 2 bad CHALLENGE", 2, false, nil, 3},
+		{"worker 3 self check failed", 3, false, nil, 3},
+		{"worker 4 guard", 4, false, nil, 4},
+		{"worker 1 generic failure", 1, false, nil, 4},
+		{"worker 127 missing binary", 127, false, nil, 4},
+		{"worker killed by SIGSEGV 139", 139, false, nil, 4},
+		{"verify mismatch even if worker exited 1", 1, false, protocol.ErrVerifyMismatch, 3},
+		{"FibGo infra err during COMMIT", 1, false, protocol.ErrWorkerInfra, 4},
+		{"timeout/canceled", -1, true, context.DeadlineExceeded, 5},
+		{"context canceled", 1, false, context.Canceled, 5},
+	}
+
+	for _, tc := range cases {
+		if got := protocol.MapWorkerExit(tc.exitCode, tc.canceled, tc.err); got != tc.want {
+			t.Errorf("%s: MapWorkerExit(%d, %t, %v) = %d, want %d", tc.name, tc.exitCode, tc.canceled, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestProtocolConfigExposesNoOracleTypes(t *testing.T) {
+	t.Parallel()
+
+	assertNoOracle := func(label string, typ reflect.Type) {
+		if typ == nil {
+			return
+		}
+		if strings.Contains(typ.String(), "oracle") {
+			t.Errorf("ADR-0001 D1 violation: %s exposes oracle type %s", label, typ.String())
+		}
+	}
+
+	cfgType := reflect.TypeFor[protocol.Config]()
+	for i := 0; i < cfgType.NumField(); i++ {
+		f := cfgType.Field(i)
+		assertNoOracle("protocol.Config."+f.Name, f.Type)
+	}
+	resType := reflect.TypeFor[protocol.Result]()
+	for i := 0; i < resType.NumField(); i++ {
+		f := resType.Field(i)
+		assertNoOracle("protocol.Result."+f.Name, f.Type)
+	}
+	fnType := reflect.TypeOf(protocol.RunSession)
+	for i := 0; i < fnType.NumIn(); i++ {
+		assertNoOracle("RunSession param", fnType.In(i))
+	}
+	for i := 0; i < fnType.NumOut(); i++ {
+		assertNoOracle("RunSession result", fnType.Out(i))
+	}
+}
+
+func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
+	t.Parallel()
+
+	// Invalid COMMIT field formats and values.
+	badCommits := []string{
+		"not json\n",
+		"{}\n",
+		validCommit10("cpu-flint", nil) + " ",
+		strings.TrimSuffix(validCommit10("cpu-flint", nil), "\n"),
+		strings.Replace(validCommit10("cpu-flint", nil), `"n":10`, `"n":10.5`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"sha256":`, `"sha256":null,"x":`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"cpu-flint"`, `"gpu-magic"`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), strings.Repeat("a", 64), strings.Repeat("A", 64), 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"55"`, `""`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"000000000000000055"`, `"55"`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `0.25`, `-1`, 1),
+		validCommit10("cpu-flint", 0.1),
+		validCommit10("cuda-cufft", nil),
+		strings.Replace(validCommit10("cpu-flint", nil), `"protocol_version":1`, `"protocol_version":2`, 1),
+	}
+	for i, raw := range badCommits {
+		if _, err := protocol.DecodeCommit([]byte(raw)); err == nil {
+			t.Errorf("badCommits[%d] expected error for %q", i, raw)
+		}
+	}
+
+	// Invalid PROOF lines.
+	validProof := `{"type":"PROOF","protocol_version":1,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n"
+	badProofs := []string{
+		`{"type":"COMMIT","protocol_version":1,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n",
+		strings.Replace(validProof, `"1","1","1","1","1","1","1","1"`, `"1","1"`, 1),
+		strings.Replace(validProof, `"1"`, `"abc"`, 1),
+		strings.Replace(validProof, `"fnm1_mod_p":["1"`, `"fnm1_mod_p":["bad"`, 1),
+		strings.Replace(validProof, `0.1`, `-0.5`, 1),
+		strings.Replace(validProof, `"verify_ms":0.1`, `"verify_ms":0.1,"extra":1`, 1),
+	}
+	for i, raw := range badProofs {
+		if _, err := protocol.DecodeProof([]byte(raw)); err == nil {
+			t.Errorf("badProofs[%d] expected error for %q", i, raw)
+		}
+	}
+
+	// Prevalidation mismatches (ExpectedEngine, N, NumLimbs, Top18Digits, Mod10e18, FibGo infra err).
+	_, sent, err := runPipeSession(t, protocol.Config{N: 10, ExpectedEngine: "cuda-ntt", NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("ExpectedEngine mismatch got sent=%t err=%v", sent, err)
+	}
+	_, sent, err = runPipeSession(t, protocol.Config{N: 11, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("N mismatch got sent=%t err=%v", sent, err)
+	}
+	badLimbs := strings.Replace(validCommit10("cpu-flint", nil), `"num_limbs":1`, `"num_limbs":2`, 1)
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badLimbs, -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("NumLimbs mismatch got sent=%t err=%v", sent, err)
+	}
+	badTop18 := strings.Replace(validCommit10("cpu-flint", nil), `"top18_digits":"55"`, `"top18_digits":"56"`, 1)
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badTop18, -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("Top18 mismatch got sent=%t err=%v", sent, err)
+	}
+	badMod := strings.Replace(validCommit10("cpu-flint", nil), `"mod10e18":"000000000000000055"`, `"mod10e18":"000000000000000056"`, 1)
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badMod, -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("Mod10e18 mismatch got sent=%t err=%v", sent, err)
+	}
+	_, sent, err = runPipeSession(t, protocol.Config{
+		N:            10,
+		CrossCheckFn: func(context.Context, uint64) (string, error) { return "", errors.New("fibgo died") },
+	}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if sent || !errors.Is(err, protocol.ErrWorkerInfra) {
+		t.Errorf("CrossCheckFn error got sent=%t err=%v", sent, err)
+	}
+
+	// Canceled context before RunSession returns context.Canceled.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var wIn nopWriteCloser
+	if _, cErr := protocol.RunSession(ctx, protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(""), &wIn); !errors.Is(cErr, context.Canceled) {
+		t.Errorf("canceled RunSession got %v, want context.Canceled", cErr)
+	}
+
+	// Default FibGoBin missing without CrossCheckFn returns ErrWorkerInfra and blocks CHALLENGE.
+	wIn = nopWriteCloser{}
+	_, fErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, FibGoBin: "/no/such/fibcalc"}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
+	if !errors.Is(fErr, protocol.ErrWorkerInfra) || wIn.Len() != 0 {
+		t.Errorf("missing default FibGoBin got err=%v wIn=%d", fErr, wIn.Len())
+	}
+
+	// Missing PROOF line after CHALLENGE -> ErrUnexpectedWorkerEOF (maps to exit 3 if worker exited 0, 4 if crashed).
+	wIn = nopWriteCloser{}
+	if _, pErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn); !errors.Is(pErr, protocol.ErrUnexpectedWorkerEOF) {
+		t.Errorf("missing PROOF after CHALLENGE got %v, want ErrUnexpectedWorkerEOF", pErr)
+	}
+}
+
+func TestWorkerCrashMapsViaRunSessionToExit4(t *testing.T) {
+	t.Parallel()
+
+	// Case A: worker closes stdout cleanly (empty EOF) before COMMIT.
+	for _, tc := range []struct {
+		exitCode int
+		want     int
+	}{
+		{1, 4},
+		{127, 4},
+		{137, 4},
+		{139, 4},
+		{2, 3},
+		{3, 3},
+		{4, 4},
+		{0, 3},
+	} {
+		var wIn nopWriteCloser
+		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(""), &wIn)
+		if err == nil {
+			t.Fatalf("expected error on empty stdout")
+		}
+		if got := protocol.MapWorkerExit(tc.exitCode, false, err); got != tc.want {
+			t.Errorf("empty stdout before COMMIT with exit=%d: MapWorkerExit=%d, want %d (err=%v)", tc.exitCode, got, tc.want, err)
+		}
+	}
+
+	// Case B: worker emits valid COMMIT, receives CHALLENGE, then crashes with EOF before PROOF.
+	for _, tc := range []struct {
+		exitCode int
+		want     int
+	}{
+		{1, 4},
+		{127, 4},
+		{139, 4},
+		{0, 3},
+	} {
+		var wIn nopWriteCloser
+		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
+		if err == nil || wIn.Len() == 0 {
+			t.Fatalf("expected error after CHALLENGE was sent")
+		}
+		if got := protocol.MapWorkerExit(tc.exitCode, false, err); got != tc.want {
+			t.Errorf("EOF before PROOF with exit=%d: MapWorkerExit=%d, want %d (err=%v)", tc.exitCode, got, tc.want, err)
+		}
+	}
+
+	// Case C: worker writes stray non-JSON bytes on stdout and exits 1 -> code 3.
+	var wIn nopWriteCloser
+	_, strayErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader("unexpected stdout text\n"), &wIn)
+	if got := protocol.MapWorkerExit(1, false, strayErr); got != 3 {
+		t.Errorf("stray stdout + exit 1: MapWorkerExit=%d, want 3 (err=%v)", got, strayErr)
+	}
+}

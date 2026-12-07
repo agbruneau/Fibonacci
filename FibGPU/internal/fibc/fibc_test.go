@@ -1,0 +1,413 @@
+package fibc_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"math"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fibonacci/FibGPU/internal/fibc"
+)
+
+type errReader struct {
+	err error
+}
+
+func (e errReader) Read(_ []byte) (int, error) {
+	return 0, e.err
+}
+
+type zeroThenEOFReader struct {
+	calls int
+}
+
+func (z *zeroThenEOFReader) Read(_ []byte) (int, error) {
+	z.calls++
+	if z.calls == 1 {
+		return 0, nil
+	}
+	return 0, io.EOF
+}
+
+func fibBig(n int) *big.Int {
+	a := big.NewInt(0)
+	b := big.NewInt(1)
+	for i := 0; i < n; i++ {
+		a.Add(a, b)
+		a, b = b, a
+	}
+	return a
+}
+
+func TestGoldenSHA256AndRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	// Independent normative SHA-256 digests from PRD 4.1.
+	vectors := []struct {
+		n       uint64
+		bitlen  uint64
+		limbs   uint64
+		sha256  string
+		mod18   string
+		exactF  *big.Int
+		topLimb uint64
+	}{
+		{0, 0, 0, "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a", "000000000000000000", big.NewInt(0), 0},
+		{1, 1, 1, "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9", "000000000000000001", big.NewInt(1), 1},
+		{2, 1, 1, "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e", "000000000000000001", big.NewInt(1), 1},
+		{10, 6, 1, "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b", "000000000000000055", big.NewInt(55), 55},
+		{93, 64, 1, "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c", "200160415121876738", fibBig(93), 12200160415121876738},
+		{94, 65, 2, "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc", "740274219868223167", fibBig(94), 1},
+	}
+
+	primes := []uint64{5764607523034235009, 9123456789012345697}
+	for _, tc := range vectors {
+		gotHex, bitlen, limbs, err := fibc.SHA256FromBigInt(tc.n, tc.exactF)
+		if err != nil {
+			t.Fatalf("SHA256FromBigInt(%d): %v", tc.n, err)
+		}
+		if gotHex != tc.sha256 || bitlen != tc.bitlen || limbs != tc.limbs {
+			t.Fatalf("n=%d got=(%s,%d,%d) want=(%s,%d,%d)", tc.n, gotHex, bitlen, limbs, tc.sha256, tc.bitlen, tc.limbs)
+		}
+
+		var buf bytes.Buffer
+		if wErr := fibc.WriteBigInt(&buf, tc.n, tc.exactF); wErr != nil {
+			t.Fatalf("WriteBigInt(%d): %v", tc.n, wErr)
+		}
+		if uint64(buf.Len()) != fibc.HeaderSize+8*tc.limbs {
+			t.Fatalf("n=%d encoded len=%d, want %d", tc.n, buf.Len(), fibc.HeaderSize+8*tc.limbs)
+		}
+
+		sum, isZstd, aErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(buf.Bytes()), primes, nil)
+		if aErr != nil || isZstd {
+			t.Fatalf("AnalyzeAuto(%d): err=%v isZstd=%t", tc.n, aErr, isZstd)
+		}
+		if sum.SHA256 != tc.sha256 || sum.Mod10e18 != tc.mod18 {
+			t.Errorf("n=%d summary=(%s,%s) want=(%s,%s)", tc.n, sum.SHA256, sum.Mod10e18, tc.sha256, tc.mod18)
+		}
+		for i, p := range primes {
+			wantRes := new(big.Int).Mod(tc.exactF, new(big.Int).SetUint64(p)).Uint64()
+			if sum.Residues[i] != wantRes {
+				t.Errorf("n=%d prime[%d] residue=%d, want %d", tc.n, i, sum.Residues[i], wantRes)
+			}
+		}
+
+		gotN, gotVal, rErr := fibc.ReadBigIntAuto(t.Context(), bytes.NewReader(buf.Bytes()), nil)
+		if rErr != nil || gotN != tc.n || gotVal.Cmp(tc.exactF) != 0 {
+			t.Errorf("ReadBigIntAuto(%d) failed: err=%v gotN=%d cmp=%v", tc.n, rErr, gotN, gotVal.Cmp(tc.exactF))
+		}
+	}
+}
+
+func TestOverflowAndUniquenessRejections(t *testing.T) {
+	t.Parallel()
+
+	// bitlen in [2^64-63, 2^64-1] must yield 2^58 limbs without wrapping around to 0.
+	if l64 := fibc.LimbsCount(math.MaxUint64 - 63); l64 != (uint64(1)<<58)-1 {
+		t.Fatalf("LimbsCount(2^64-64) = %d, want 2^58-1", l64)
+	}
+	for off := uint64(0); off < 63; off++ {
+		bl := math.MaxUint64 - off
+		l := fibc.LimbsCount(bl)
+		if l != (uint64(1) << 58) {
+			t.Fatalf("LimbsCount(2^64-1-%d) = %d, want 2^58", off, l)
+		}
+		if expLen, err := fibc.ExpectedByteLen(bl); err != nil || expLen != fibc.HeaderSize+(uint64(1)<<61) {
+			t.Fatalf("ExpectedByteLen(2^64-1-%d) = (%d, %v)", off, expLen, err)
+		}
+
+		// A 24-byte header claiming bitlen in [2^64-63, 2^64-1] must fail ErrInvalidFormat (no OOM).
+		hdr, err := fibc.EncodeHeader(1, bl)
+		if err != nil {
+			t.Fatalf("EncodeHeader: %v", err)
+		}
+		if _, _, aErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(hdr[:]), nil, nil); !errors.Is(aErr, fibc.ErrInvalidFormat) {
+			t.Fatalf("AnalyzeAuto truncated huge bitlen got %v, want ErrInvalidFormat", aErr)
+		}
+		if _, _, rErr := fibc.ReadBigInt(bytes.NewReader(hdr[:])); !errors.Is(rErr, fibc.ErrInvalidFormat) {
+			t.Fatalf("ReadBigInt truncated huge bitlen got %v, want ErrInvalidFormat", rErr)
+		}
+	}
+
+	// Bad magic, bad version, bitlen==0 vs n!=0, n==0 vs bitlen!=0.
+	badHeaders := make([][24]byte, 0, 4)
+	makeHdr := func(magic string, ver uint32, n, bl uint64) [24]byte {
+		var h [24]byte
+		copy(h[0:4], magic)
+		binary.LittleEndian.PutUint32(h[4:8], ver)
+		binary.LittleEndian.PutUint64(h[8:16], n)
+		binary.LittleEndian.PutUint64(h[16:24], bl)
+		return h
+	}
+	badHeaders = append(badHeaders,
+		makeHdr("NOPE", 1, 0, 0),
+		makeHdr("FIBC", 2, 0, 0),
+		makeHdr("FIBC", 1, 5, 0),
+		makeHdr("FIBC", 1, 0, 1),
+	)
+	for i, h := range badHeaders {
+		if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(h[:]), nil, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+			t.Errorf("badHeaders[%d] got %v, want ErrInvalidFormat", i, err)
+		}
+	}
+
+	// Leading zero limb violation (rule 1).
+	hdr1 := makeHdr("FIBC", 1, 94, 65)
+	withZeroTop := append(hdr1[:], make([]byte, 16)...)
+	withZeroTop[24] = 1 // low limb non-zero, high limb zero
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(withZeroTop), nil, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("leading zero limb got %v, want ErrInvalidFormat", err)
+	}
+
+	// Bitlen mismatch in top limb (rule 1: top limb has 7 bits instead of 6).
+	hdr10 := makeHdr("FIBC", 1, 10, 6)
+	badBitlen := make([]byte, 32)
+	copy(badBitlen[:24], hdr10[:])
+	binary.LittleEndian.PutUint64(badBitlen[24:32], 64)
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(badBitlen), nil, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("top limb bitlen mismatch got %v, want ErrInvalidFormat", err)
+	}
+
+	// Trailing byte violation (rule 2).
+	hdr0 := makeHdr("FIBC", 1, 0, 0)
+	withTrailing := append(hdr0[:], 0x00)
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(withTrailing), nil, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("trailing byte on n=0 got %v, want ErrInvalidFormat", err)
+	}
+	if _, _, err := fibc.ReadBigInt(bytes.NewReader(withTrailing)); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("ReadBigInt trailing byte got %v, want ErrInvalidFormat", err)
+	}
+
+	// Non-EOF read error maps to ErrReadIO.
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), errReader{err: errors.New("disk I/O failed")}, nil, nil); !errors.Is(err, fibc.ErrReadIO) {
+		t.Errorf("errReader got %v, want ErrReadIO", err)
+	}
+	// Reader returning (0, nil) then io.EOF still succeeds on n=0.
+	if nGot, vGot, err := fibc.ReadBigInt(io.MultiReader(bytes.NewReader(hdr0[:]), &zeroThenEOFReader{})); err != nil || nGot != 0 || vGot.Sign() != 0 {
+		t.Errorf("zeroThenEOFReader got (%d, %v, %v)", nGot, vGot, err)
+	}
+}
+
+func TestZstdSeamAndFallback(t *testing.T) {
+	t.Parallel()
+
+	if !fibc.HasZstdMagic([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x00}) {
+		t.Fatal("HasZstdMagic failed on valid RFC 8878 prefix")
+	}
+	if fibc.HasZstdMagic([]byte{0x46, 0x49, 0x42, 0x43}) {
+		t.Fatal("HasZstdMagic matched FIBC header")
+	}
+
+	var rawFIBC bytes.Buffer
+	if err := fibc.WriteBigInt(&rawFIBC, 10, fibBig(10)); err != nil {
+		t.Fatalf("WriteBigInt: %v", err)
+	}
+
+	fakeZstdPayload := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0xAA, 0xBB}, rawFIBC.Bytes()...)
+
+	// Case 1: zstd exits non-zero (corruption/xxHash64 failure) -> MUST return ErrInvalidFormat WITHOUT fallback.
+	fallbackCalled := false
+	decCorrupt := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     filepath.Join(t.TempDir(), "fake-zstd"),
+		FibFlintBin: filepath.Join(t.TempDir(), "fake-flint"),
+		RunCmd: func(_ context.Context, spec fibc.CmdSpec) (int, error) {
+			if strings.Contains(spec.Path, "flint") {
+				fallbackCalled = true
+			}
+			return 1, errors.New("corrupt zstd frame")
+		},
+	}
+	// Create fake-zstd file so resolveExecutable finds it.
+	createDummyFile(t, decCorrupt.ZstdBin)
+	createDummyFile(t, decCorrupt.FibFlintBin)
+
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decCorrupt); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("corrupt zstd got %v, want ErrInvalidFormat", err)
+	}
+	if fallbackCalled {
+		t.Error("fallback to fib_flint must NOT occur when zstd is present and fails with corruption")
+	}
+
+	// Case 2: zstd missing (ErrNotFound) -> falls back to fib_flint --decompress-zstd and succeeds.
+	missingZstd := filepath.Join(t.TempDir(), "missing-zstd")
+	flintPath := filepath.Join(t.TempDir(), "fib_flint")
+	createDummyFile(t, flintPath)
+	decFallback := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     missingZstd,
+		FibFlintBin: flintPath,
+		RunCmd: func(_ context.Context, spec fibc.CmdSpec) (int, error) {
+			if spec.Path != flintPath || len(spec.Args) != 1 || spec.Args[0] != "--decompress-zstd" {
+				t.Errorf("unexpected fallback CmdSpec: %+v", spec)
+			}
+			_, _ = io.Copy(io.Discard, spec.In)
+			_, err := spec.Out.Write(rawFIBC.Bytes())
+			return 0, err
+		},
+	}
+	sum, isZstd, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decFallback)
+	if err != nil || !isZstd || sum.N != 10 {
+		t.Fatalf("fallback AnalyzeAuto got sum=%+v isZstd=%t err=%v", sum, isZstd, err)
+	}
+	gotN, gotBig, err := fibc.ReadBigIntAuto(t.Context(), bytes.NewReader(fakeZstdPayload), decFallback)
+	if err != nil || gotN != 10 || gotBig.Cmp(fibBig(10)) != 0 {
+		t.Fatalf("fallback ReadBigIntAuto got (%d, %v, %v)", gotN, gotBig, err)
+	}
+
+	// Case 3: Both zstd and fib_flint missing -> ErrZstdUnavailable (exit 4).
+	decNone := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     missingZstd,
+		FibFlintBin: filepath.Join(t.TempDir(), "missing-flint"),
+	}
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decNone); !errors.Is(err, fibc.ErrZstdUnavailable) {
+		t.Errorf("missing zstd and fib_flint got %v, want ErrZstdUnavailable", err)
+	}
+	if _, _, err := fibc.ReadBigIntAuto(t.Context(), bytes.NewReader(fakeZstdPayload), decNone); !errors.Is(err, fibc.ErrZstdUnavailable) {
+		t.Errorf("ReadBigIntAuto missing tools got %v, want ErrZstdUnavailable", err)
+	}
+
+	// Case 4: Live real zstd test when zstd binary is installed on host.
+	if _, lpErr := exec.LookPath("zstd"); lpErr == nil {
+		cmd := exec.CommandContext(t.Context(), "zstd", "-c")
+		cmd.Stdin = bytes.NewReader(rawFIBC.Bytes())
+		compressed, cErr := cmd.Output()
+		if cErr != nil {
+			t.Fatalf("compress with zstd: %v", cErr)
+		}
+		liveSum, liveZstd, lErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(compressed), nil, nil)
+		if lErr != nil || !liveZstd || liveSum.Mod10e18 != "000000000000000055" {
+			t.Fatalf("live zstd AnalyzeAuto got sum=%+v isZstd=%t err=%v", liveSum, liveZstd, lErr)
+		}
+		// Truncated real zstd frame must fail with ErrInvalidFormat (exit 3).
+		if _, _, tErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(compressed[:len(compressed)-3]), nil, nil); !errors.Is(tErr, fibc.ErrInvalidFormat) {
+			t.Errorf("truncated real zstd got %v, want ErrInvalidFormat", tErr)
+		}
+	}
+}
+
+func createDummyFile(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte("stub"), 0o755); err != nil {
+		t.Fatalf("create dummy file %s: %v", path, err)
+	}
+}
+
+func TestAdditionalFibcEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Fallback fib_flint exit 4 -> ErrZstdUnavailable; exit 3 -> ErrInvalidFormat.
+	missingZstd := filepath.Join(t.TempDir(), "missing-zstd")
+	flintBin := filepath.Join(t.TempDir(), "fib_flint")
+	createDummyFile(t, flintBin)
+	zstFrame := []byte{0x28, 0xB5, 0x2F, 0xFD, 0x00}
+
+	dec4 := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     missingZstd,
+		FibFlintBin: flintBin,
+		RunCmd:      func(context.Context, fibc.CmdSpec) (int, error) { return 4, errors.New("infra") },
+	}
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(zstFrame), nil, dec4); !errors.Is(err, fibc.ErrZstdUnavailable) {
+		t.Errorf("fib_flint exit 4 got %v, want ErrZstdUnavailable", err)
+	}
+
+	dec3 := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     missingZstd,
+		FibFlintBin: flintBin,
+		RunCmd:      func(context.Context, fibc.CmdSpec) (int, error) { return 3, errors.New("bad checksum") },
+	}
+	if _, _, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(zstFrame), nil, dec3); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("fib_flint exit 3 got %v, want ErrInvalidFormat", err)
+	}
+
+	// Nil / negative WriteBigInt and SHA256FromBigInt reject cleanly.
+	var buf bytes.Buffer
+	if err := fibc.WriteBigInt(&buf, 1, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("WriteBigInt(nil) got %v", err)
+	}
+	if err := fibc.WriteBigInt(&buf, 1, big.NewInt(-1)); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("WriteBigInt(-1) got %v", err)
+	}
+	if _, _, _, err := fibc.SHA256FromBigInt(1, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("SHA256FromBigInt(nil) got %v", err)
+	}
+
+	// Multi-buffer streaming (> 4096 bytes) verifies chunk flush boundaries cleanly.
+	bigVal := fibBig(60000)
+	var bigBuf bytes.Buffer
+	if err := fibc.WriteBigInt(&bigBuf, 60000, bigVal); err != nil {
+		t.Fatalf("WriteBigInt(60000): %v", err)
+	}
+	gotHex, _, _, sErr := fibc.SHA256FromBigInt(60000, bigVal)
+	if sErr != nil {
+		t.Fatalf("SHA256FromBigInt(60000): %v", sErr)
+	}
+	sum, _, aErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(bigBuf.Bytes()), []uint64{5764607523034235009}, nil)
+	if aErr != nil || sum.SHA256 != gotHex {
+		t.Fatalf("AnalyzeAuto(60000) got (%s, %v), want %s", sum.SHA256, aErr, gotHex)
+	}
+}
+
+func TestCustomZstdAndFlintPathsOutsidePATHAndNonExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX chmod 0644 and sh script test")
+	}
+
+	var rawFIBC bytes.Buffer
+	if err := fibc.WriteBigInt(&rawFIBC, 10, fibBig(10)); err != nil {
+		t.Fatalf("WriteBigInt: %v", err)
+	}
+	fakeZstdPayload := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02}, rawFIBC.Bytes()...)
+
+	binDir := t.TempDir()
+	rawOctal := strings.Builder{}
+	for _, b := range rawFIBC.Bytes() {
+		rawOctal.WriteByte('\\')
+		rawOctal.WriteByte('0' + ((b >> 6) & 7))
+		rawOctal.WriteByte('0' + ((b >> 3) & 7))
+		rawOctal.WriteByte('0' + (b & 7))
+	}
+
+	customZstd := filepath.Join(binDir, "custom-zstd")
+	zstdScript := "#!/bin/sh\n[ \"$1\" = \"-dc\" ] || exit 9\n/bin/cat >/dev/null\nprintf '" + rawOctal.String() + "'\n"
+	if err := os.WriteFile(customZstd, []byte(zstdScript), 0o755); err != nil {
+		t.Fatalf("write custom-zstd: %v", err)
+	}
+
+	customFlint := filepath.Join(binDir, "my_flint")
+	flintScript := "#!/bin/sh\n[ \"$1\" = \"--decompress-zstd\" ] || exit 9\n/bin/cat >/dev/null\nprintf '" + rawOctal.String() + "'\n"
+	if err := os.WriteFile(customFlint, []byte(flintScript), 0o755); err != nil {
+		t.Fatalf("write my_flint: %v", err)
+	}
+
+	nonExecZstd := filepath.Join(binDir, "nonexec-zstd")
+	if err := os.WriteFile(nonExecZstd, []byte(zstdScript), 0o644); err != nil {
+		t.Fatalf("write nonexec-zstd: %v", err)
+	}
+
+	// Hide system zstd from PATH to prove custom absolute paths execute directly.
+	t.Setenv("PATH", "/nonexistent")
+
+	decCustomZstd := &fibc.ExternalZstdDecompressor{ZstdBin: customZstd}
+	sum, isZstd, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decCustomZstd)
+	if err != nil || !isZstd || sum.N != 10 {
+		t.Fatalf("custom ZstdBin outside PATH failed: sum=%+v isZstd=%t err=%v", sum, isZstd, err)
+	}
+
+	// Non-executable 0644 ZstdBin must be treated as unavailable/skipped so fallback to custom my_flint succeeds.
+	decNonExecFallback := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     nonExecZstd,
+		FibFlintBin: customFlint,
+	}
+	sum2, isZstd2, err2 := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decNonExecFallback)
+	if err2 != nil || !isZstd2 || sum2.N != 10 {
+		t.Fatalf("0644 ZstdBin fallback to my_flint failed: sum=%+v isZstd=%t err=%v", sum2, isZstd2, err2)
+	}
+}
