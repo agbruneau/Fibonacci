@@ -218,3 +218,86 @@ type brokenWriter struct{}
 func (brokenWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write failed")
 }
+
+type brokenReader struct{}
+
+func (brokenReader) Read([]byte) (int, error) {
+	return 0, errors.New("read failed")
+}
+
+func TestVerifyParityHeaderPreflight(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+
+	// Exact 24-byte FIBC v1 header for n = 10^11 (bitlen = 69424191362), without 8.68 GiB body.
+	rawHdr, err := fibc.EncodeHeader(100_000_000_000, 69_424_191_362)
+	if err != nil {
+		t.Fatalf("EncodeHeader: %v", err)
+	}
+	hdr100G := filepath.Join(tmpDir, "hdr_100g.fibc")
+	if wErr := os.WriteFile(hdr100G, rawHdr[:], 0o600); wErr != nil {
+		t.Fatalf("WriteFile hdr100G: %v", wErr)
+	}
+
+	// --parity MUST fail fast from the 24-byte header in ExitUsage (2) without calling analyzeFn.
+	analyzeCalled := false
+	depsNoStream := defaultVerifyDeps()
+	depsNoStream.analyze = func(context.Context, io.Reader, []uint64, fibc.ZstdDecompressor) (fibc.Summary, bool, error) {
+		analyzeCalled = true
+		return fibc.Summary{}, false, nil
+	}
+	var out, errBuf bytes.Buffer
+	code := verifyWithDeps(t.Context(), VerifyConfig{File: hdr100G, Parity: true}, IO{Out: &out, Err: &errBuf}, depsNoStream)
+	if code != ExitUsage || out.Len() != 0 || analyzeCalled {
+		t.Errorf("--parity on n=10^11 header got code=%d out=%q analyzeCalled=%v stderr=%q, want code=2 empty stdout analyzeCalled=false",
+			code, out.String(), analyzeCalled, errBuf.String())
+	}
+	if !strings.HasPrefix(errBuf.String(), "fibgpu: --parity is only supported for n <= 100000000") {
+		t.Errorf("unexpected stderr for --parity header preflight: %q", errBuf.String())
+	}
+
+	// Without --parity, the same truncated header-only file MUST still fail with ExitVerifyFailed (3).
+	out.Reset()
+	errBuf.Reset()
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: hdr100G, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	if code != ExitVerifyFailed || out.Len() != 0 {
+		t.Errorf("non-parity on truncated n=10^11 header got code=%d out=%q stderr=%q, want code=3 empty stdout",
+			code, out.String(), errBuf.String())
+	}
+
+	// Invalid header (rule 3 violation: n > 0 with bitlen == 0) with --parity MUST still fail with ExitVerifyFailed (3).
+	badHdr := rawHdr
+	for i := 16; i < 24; i++ {
+		badHdr[i] = 0
+	}
+	badHdrPath := filepath.Join(tmpDir, "bad_hdr_100g.fibc")
+	if wErr := os.WriteFile(badHdrPath, badHdr[:], 0o600); wErr != nil {
+		t.Fatalf("WriteFile badHdrPath: %v", wErr)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: badHdrPath, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	if code != ExitVerifyFailed || out.Len() != 0 {
+		t.Errorf("--parity on invalid header got code=%d out=%q stderr=%q, want code=3 empty stdout",
+			code, out.String(), errBuf.String())
+	}
+
+	// Short/empty files with --parity MUST still fail with ExitVerifyFailed (3).
+	shortPath := filepath.Join(tmpDir, "short.fibc")
+	if wErr := os.WriteFile(shortPath, []byte("FIBC"), 0o600); wErr != nil {
+		t.Fatalf("WriteFile shortPath: %v", wErr)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: shortPath, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	if code != ExitVerifyFailed || out.Len() != 0 {
+		t.Errorf("--parity on short file got code=%d out=%q stderr=%q, want code=3 empty stdout",
+			code, out.String(), errBuf.String())
+	}
+
+	// Non-EOF I/O error during header preflight maps to ExitInfra (4).
+	if _, ioCode, ioErr := preflightParityHeader(t.Context(), true, brokenReader{}); ioErr == nil || ioCode != ExitInfra {
+		t.Errorf("preflightParityHeader brokenReader got code=%d err=%v, want ExitInfra", ioCode, ioErr)
+	}
+}

@@ -4,6 +4,7 @@ package contracts_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,6 +173,21 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 	c, out, errStr := runBinary(t, "verify", "--parity", "--no-fibgo", existing)
 	if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
 		t.Errorf("verify --parity --no-fibgo got code=%d stdout=%q stderr=%q", c, out, errStr)
+	}
+
+	// FM-12: verify --parity on a FIBC v1 file whose header has n > 10^8 (e.g. 10^11) must exit 2 statically without streaming limbs.
+	var hdr100G [24]byte
+	copy(hdr100G[0:4], "FIBC")
+	binary.LittleEndian.PutUint32(hdr100G[4:8], 1)
+	binary.LittleEndian.PutUint64(hdr100G[8:16], 100_000_000_000)
+	binary.LittleEndian.PutUint64(hdr100G[16:24], 69_424_191_362)
+	hdr100GPath := filepath.Join(t.TempDir(), "fib_100g_hdr.fibc")
+	if err := os.WriteFile(hdr100GPath, hdr100G[:], 0o600); err != nil {
+		t.Fatalf("create hdr100G file: %v", err)
+	}
+	c, out, errStr = runBinary(t, "verify", "--parity", hdr100GPath)
+	if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
+		t.Errorf("verify --parity n=10^11 header got code=%d stdout=%q stderr=%q, want code=2 empty stdout", c, out, errStr)
 	}
 
 	// J2 GPU auto resolves to cuda-ntt (works on T4/L4/G4 without --allow-slow-fp64, exits 4 at 0 CU when preflight/worker missing);

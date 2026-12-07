@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,12 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 	}
 	defer func() { _ = f.Close() }()
 
+	input, preCode, preErr := preflightParityHeader(ctx, cfg.Parity, f)
+	if preErr != nil {
+		RenderError(streams.Err, preErr.Error())
+		return preCode
+	}
+
 	if !cfg.Quiet {
 		RenderProgress(streams.Err, fmt.Sprintf("verifying %s", cfg.File))
 	}
@@ -67,7 +74,7 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 	if analyzeFn == nil {
 		analyzeFn = fibc.AnalyzeAuto
 	}
-	sum, _, aErr := analyzeFn(ctx, f, primes[:], deps.zstd)
+	sum, _, aErr := analyzeFn(ctx, input, primes[:], deps.zstd)
 	if aErr != nil {
 		errCode, msg := mapAnalyzeError(ctx, aErr)
 		RenderError(streams.Err, msg)
@@ -127,6 +134,27 @@ func openVerifyFile(path string) (*os.File, int, error) {
 		return nil, ExitUsage, fmt.Errorf("verify path %q is a directory", path)
 	}
 	return f, ExitOK, nil
+}
+
+func preflightParityHeader(ctx context.Context, parity bool, r io.Reader) (io.Reader, int, error) {
+	if !parity {
+		return r, ExitOK, nil
+	}
+	var raw [fibc.HeaderSize]byte
+	nRead, rErr := io.ReadFull(r, raw[:])
+	if rErr != nil && !errors.Is(rErr, io.EOF) && !errors.Is(rErr, io.ErrUnexpectedEOF) {
+		errCode, msg := mapAnalyzeError(ctx, fmt.Errorf("%w: %w", fibc.ErrReadIO, rErr))
+		return nil, errCode, errors.New(msg)
+	}
+	if rErr == nil {
+		if hdr, hErr := fibc.ValidateHeader(raw); hErr == nil && hdr.N > maxParityN {
+			return nil, ExitUsage, fmt.Errorf("--parity is only supported for n <= %d (got %d)", maxParityN, hdr.N)
+		}
+	}
+	if nRead > 0 {
+		return io.MultiReader(bytes.NewReader(raw[:nRead]), r), ExitOK, nil
+	}
+	return r, ExitOK, nil
 }
 
 func mapAnalyzeError(ctx context.Context, err error) (code int, msg string) {
@@ -201,9 +229,6 @@ func verifyWithFibGo(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum
 
 	if !cfg.Parity {
 		return &crossVal, nil, ExitOK, nil
-	}
-	if cfg.Parity && sum.N > maxParityN {
-		return nil, nil, ExitUsage, fmt.Errorf("--parity is only supported for n <= %d", maxParityN)
 	}
 
 	fullVal, fErr := deps.computeFull(ctx, bin, sum.N)
