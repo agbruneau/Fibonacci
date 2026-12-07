@@ -1,5 +1,7 @@
 # FibCalc — Calculateur Fibonacci haute performance
 
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibGo/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md)
+
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=for-the-badge&logo=go)](https://go.dev/)
 [![Release](https://img.shields.io/github/v/tag/agbruneau/FiboGo?style=for-the-badge&label=Release&color=2ea44f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge&logo=apache)](LICENSE)
@@ -63,8 +65,8 @@ Prérequis : **Go 1.26.1+** (`go.mod` déclare `go 1.26.1`, sans directive `tool
 `-o fibcalc` produit un fichier **sans extension** que le shell refuse d'exécuter : écrire
 `go build -o fibcalc.exe ./cmd/fibcalc` puis `.\fibcalc.exe`.
 
-Le projet vit dans le dossier `FibGo/` du dépôt **`agbruneau/Fibonacci`**, avec
-Fib (`FibPolyglotte/`). Son dépôt d'origine, avec l'historique des commits et les
+Le projet vit dans le dossier `FibGo/` du dépôt [**`agbruneau/Fibonacci`**](../README.md), aux côtés de
+[Fib (`FibPolyglotte/`)](../FibPolyglotte/README.md) et [FibGPU (`FibGPU/`)](../FibGPU/README.md). Son dépôt d'origine, avec l'historique des commits et les
 étiquettes de version, est **`agbruneau/FiboGo`**. Le chemin de module est resté
 `github.com/agbruneau/FibGo`, nom d'origine du dépôt. L'écart est délibéré :
 changer un chemin de module casse tous les imports existants, et la redirection
@@ -180,7 +182,7 @@ Clean Architecture — `cmd → app → orchestration → fibonacci → bigfft`,
 et n'importe aucun package interne. Étanchéité gardée par `internal/arch_test.go`
 (liste blanche exhaustive : chaque paquet et chacune de ses importations internes permises, ADR-0014 D4).
 Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
-[`docs/architecture/`](docs/architecture/) (diagrammes C4,
+[`docs/architecture/`](docs/architecture/README.md) (diagrammes C4,
 [graphe de dépendances](docs/architecture/dependency-graph.md)).
 
 | Package | Responsabilité |
@@ -391,7 +393,7 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   benchstat) ou [`Dockerfile`](Dockerfile) multi-étages.
 - Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0015`, plus `0000-template.md`).
   **Dernière campagne : l'audit de performance du 2026-12-04** (`v5.1.0`,
-  [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md), `audit.md`, `plan.md`), après l'audit du
+  [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md)), après l'audit du
   2026-11-07, le suivi d'évaluation du 2026-10-10 ([ADR-0014](docs/adr/0014-suivi-2026-10-decisions.md)),
   l'évaluation académique exécutée le 2026-09-23 ([ADR-0013](docs/adr/0013-evaluation-2026-09-decisions.md))
   et l'audit « livre » du 2026-09-07 ([ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md)).

@@ -1,10 +1,12 @@
 # Fib
 
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibGo/` (FibCalc)](../FibGo/README.md) · **`FibPolyglotte/` (Fib, ici)** · [`FibGPU/`](../FibGPU/README.md)
+
 Une même CLI de calcul de la suite de Fibonacci, écrite quatre fois, en Go, Rust, TypeScript et Python, sous un contrat commun vérifié à l'octet près.
 
-Fib est un terrain d'essai académique. Il sert à explorer, avec Claude Code, les [skills d'ingénierie de Matt Pocock](https://github.com/mattpocock/skills), du PRD jusqu'à la revue de code. Le calcul de Fibonacci n'est qu'un prétexte. Depuis l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), le temps de réponse prime sur la brièveté du code, et chaque optimisation porte un commentaire d'une ligne qui dit pourquoi. Fib reprend un sous-ensemble de [FibCalc](../FibGo/).
+Fib est un terrain d'essai académique. Il sert à explorer, avec Claude Code, les [skills d'ingénierie de Matt Pocock](https://github.com/mattpocock/skills), du PRD jusqu'à la revue de code. Le calcul de Fibonacci n'est qu'un prétexte. Depuis l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), le temps de réponse prime sur la brièveté du code, et chaque optimisation porte un commentaire d'une ligne qui dit pourquoi. Fib reprend un sous-ensemble de [FibCalc](../FibGo/README.md).
 
-Fib vit dans le dossier `FibPolyglotte/` du dépôt [agbruneau/Fibonacci](https://github.com/agbruneau/Fibonacci), à côté de FibCalc (`FibGo/`) : les commandes ci-dessous se lancent depuis ce dossier. Son dépôt d'origine, avec l'historique des commits et les issues citées plus bas, est [agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte), anciennement `agbruneau/Fib`, nom vers lequel pointent encore les liens.
+Fib vit dans le dossier `FibPolyglotte/` du dépôt [`agbruneau/Fibonacci`](../README.md), aux côtés de [FibCalc (`FibGo/`)](../FibGo/README.md) et [FibGPU (`FibGPU/`)](../FibGPU/README.md) : les commandes ci-dessous se lancent depuis ce dossier. Son dépôt d'origine, avec l'historique des commits et les issues citées plus bas, est [agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte), anciennement `agbruneau/Fib`, nom vers lequel pointent encore les liens.
 
 ## État
 
@@ -114,7 +116,7 @@ Les durées affichées sont illustratives. Ici, `fib` désigne l'une des quatre 
 - **Bornes** : N ≤ 1 000 000 pour un terme, N ≤ 10 000 pour une liste.
 - **Codes de sortie** : 0 succès, 2 erreur d'usage, 3 discordance entre algorithmes. Hors contrat (PRD § 4 : flux en échec d'écriture, limites de ressources), le code est libre.
 
-Le contrat complet est au § 4 du [PRD](PRD.md) : grammaire, formats, erreurs.
+Le contrat complet (grammaire, formats, erreurs) est vérifié par le harnais décrit dans [`contracts/README.md`](contracts/README.md) et le catalogue [`docs/cas-de-test.md`](docs/cas-de-test.md) (le PRD d'origine reste consultable dans l'historique d'[agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte)).
 
 ## Lancer une implémentation
 
@@ -181,7 +183,7 @@ Le fichier `.gitattributes` force les fins de ligne LF, dont le contrat a besoin
 
 ```
 FibPolyglotte/
-├── README.md, PRD.md, CLAUDE.md, CONTEXT.md
+├── README.md, CLAUDE.md, CONTEXT.md
 ├── docs/
 │   ├── adr/             décisions durables
 │   ├── agents/          configuration des skills de Matt Pocock
@@ -199,7 +201,7 @@ Les quatre implémentations ne partagent aucun code ([ADR-0001](docs/adr/0001-im
 
 ## Documentation
 
-- [PRD.md](PRD.md) : exigences, contrat de la CLI, pièges vérifiés par langage, démarche.
+- [contracts/README.md](contracts/README.md) : contrat commun, oracle, harnais de tests, banc d'essai A/B et boucle différentielle.
 - [CONTEXT.md](CONTEXT.md) : glossaire du domaine (indice, terme, liste, comparaison, discordance, écart, oracle…).
 - [docs/cas-de-test.md](docs/cas-de-test.md) : les cas de test, leurs attendus, leurs sources et l'ordre des cycles TDD.
 - [docs/adr/](docs/adr/) : [implémentations indépendantes](docs/adr/0001-implementations-independantes.md), [analyse manuelle des arguments](docs/adr/0002-analyse-manuelle-des-arguments.md), [taille de l'implémentation Go](docs/adr/0003-taille-de-l-implementation-go.md) (caduque depuis l'ADR-0004) et [performance du calcul](docs/adr/0004-performance-du-calcul.md).

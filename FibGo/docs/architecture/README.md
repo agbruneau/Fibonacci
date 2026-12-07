@@ -1,5 +1,7 @@
 # FibGo Architecture — Detailed Reference
 
+> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`FibGo/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`FibPolyglotte/` (Fib)](../../../FibPolyglotte/README.md) · [`FibGPU/`](../../../FibGPU/README.md)
+
 This directory holds the detailed architecture documentation of the FibCalc project: technical diagrams, data flows, and the invariant validation record (§5). The ADRs (Architectural Decision Records) do not live here but in [`docs/adr/`](../adr/); §4 below gives only their index.
 
 > **Division of labor with [`docs/ARCH.md`](../ARCH.md).** This directory **draws**;
@@ -78,6 +80,7 @@ The Architectural Decision Records live in [`docs/adr/`](../adr/):
 | [0012](../adr/0012-audit-2026-09-livre-decisions.md) | 2026-09-07 audit against *Building Enterprise Projects with Go* — CI, pinned tools, language rule (amended by 0013) | Accepted |
 | [0013](../adr/0013-evaluation-2026-09-decisions.md) | 2026-09-15 academic evaluation — DTM removed, language rule amended, coverage floor, GMP reachable | Accepted |
 | [0014](../adr/0014-suivi-2026-10-decisions.md) | 2026-10-10 follow-up on academic evaluation — QPC clock on Windows, purego benchmarked, calibration profile path | Accepted |
+| [0015](../adr/0015-perf-audit-2026-12-decisions.md) | 2026-12-04 performance and profiling audit (`v5.1.0`) — decisions D1 to D8 | Accepted |
 
 ⚠ **ADR-0006 carries "Accepted" and its subject is no longer in the tree.** The opt-in `FFTContext` API
 (`NewFFTContext`, `*WithContext`, `fourierRecursiveCtx`) was **removed** — zero occurrences in
@@ -117,4 +120,4 @@ replaced six forbidden-import rules on 2026-10-10
     Living reference, to re-verify and update in place when the structure changes.
 
 ---
-[← Back to the overview (ARCH.md)](../ARCH.md)
+[← Back to the overview (`ARCH.md`)](../ARCH.md) · [FibCalc README](../../README.md) · [Fibonacci monorepo](../../../README.md)
