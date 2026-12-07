@@ -3,13 +3,13 @@
 - **Status**: Proposed
 - **Date**: 2026-12-05
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: [`PRD.md`](../../PRD.md) v1.3 (§ 1–§ 12) et [`PLAN.md`](../../PLAN.md) v1.2 (§ 1–§ 7, décisions pré-arbitrées `D1`–`D13`) ; référence de discipline : [`../../../FibGo/`](../../../FibGo/). Créé en statut *Proposed* à `T01`, mis à jour avec les verdicts `EXT-01`–`EXT-04` en `T05`, puis soumis à revue factuelle vierge (`IA-R3`) et approbation humaine (*one-way door*, `IA-R4`) pour passage en statut *Accepted* à `GATE-J0`.
+- **Context source**: `PRD.md` v1.3 (historique Git, § 1–§ 12) et `PLAN.md` v1.2 (historique Git, § 1–§ 7, décisions pré-arbitrées `D1`–`D13`) ; référence de discipline : [`../../../FibGo/`](../../../FibGo/). Créé en statut *Proposed* à `T01`, mis à jour avec les verdicts `EXT-01`–`EXT-04` en `T05`, puis soumis à revue factuelle vierge (`IA-R3`) et approbation humaine (*one-way door*, `IA-R4`) pour passage en statut *Accepted* à `GATE-J0`.
 
 ## Context
 
-Le sous-projet [`FibGo/`](../../../FibGo/) (`FibCalc` v5.1.0, Go 1.26.1+) plafonne sur la bande passante mémoire et le temps CPU locaux dès *n* ≥ 10⁹–10¹⁰. [`FibGPU/`](../../PRD.md) constitue le troisième sous-projet autonome du monorepo `agbruneau/Fibonacci`, dédié au calcul binaire exact de *F*(*n*) à très grande échelle (*n* = 10⁸ à 10¹¹+) en combinant un moteur CPU AVX2 multithreadé (`cpu-flint`, FLINT 3.6.0 + GMP 6.3.0) et deux moteurs GPU CUDA (`cuda-cufft` FP64 R2C puis `cuda-ntt` 2 premiers 64 bits + CRT + CUB), orchestrés depuis Windows 11 + WSL Ubuntu 24.04 vers Google Colab (`google-colab-cli` et `colab-mcp`).
+Le sous-projet [`FibGo/`](../../../FibGo/) (`FibCalc` v5.1.0, Go 1.26.1+) plafonne sur la bande passante mémoire et le temps CPU locaux dès *n* ≥ 10⁹–10¹⁰. [`FibGPU/`](../../README.md) constitue le troisième sous-projet autonome du monorepo `agbruneau/Fibonacci`, dédié au calcul binaire exact de *F*(*n*) à très grande échelle (*n* = 10⁸ à 10¹¹+) en combinant un moteur CPU AVX2 multithreadé (`cpu-flint`, FLINT 3.6.0 + GMP 6.3.0) et deux moteurs GPU CUDA (`cuda-cufft` FP64 R2C puis `cuda-ntt` 2 premiers 64 bits + CRT + CUB), orchestrés depuis Windows 11 + WSL Ubuntu 24.04 vers Google Colab (`google-colab-cli` et `colab-mcp`).
 
-Cette architecture répond à six contraintes structurelles documentées dans [`PRD.md`](../../PRD.md) v1.3 et [`PLAN.md`](../../PLAN.md) v1.2 :
+Cette architecture répond à six contraintes structurelles documentées dans `PRD.md` v1.3 (historique Git) et `PLAN.md` v1.2 (historique Git) :
 
 1. **Isolation stricte du monorepo (`PRD.md` § 2, § 8.1)** : `FibGo/` (47 arêtes dans `FibGo/internal/arch_test.go`, aucune dépendance réseau/CUDA/WSL) et `FibPolyglotte/` demeurent en lecture seule absolue.
 2. **Séparation des complexités (`PRD.md` § 1)** : isoler le calcul binaire exact (*O*(*M*(*B*))), exclure la conversion décimale (*O*(*M*(*B*) log *B*), 15×–35× plus coûteuse) du chemin par défaut, et certifier chaque résultat par un échange `"FIBC"` v1 / *commit-then-challenge* de `< 2 Ko` (`PRD.md` § 4).
@@ -20,7 +20,7 @@ Cette architecture répond à six contraintes structurelles documentées dans [`
 
 ## Decision
 
-Les treize décisions d'architecture pré-arbitrées (`D1` à `D13`, [`PLAN.md`](../../PLAN.md) § 2.1) régissent l'ensemble des jalons `J0` à `J3` :
+Les treize décisions d'architecture pré-arbitrées (`D1` à `D13`, `PLAN.md` v1.2 — historique Git, § 2.1) régissent l'ensemble des jalons `J0` à `J3` :
 
 | # | Sujet d'architecture | Décision | Tickets impactés |
 |---|---|---|---|
@@ -95,7 +95,7 @@ Total : **9 paquets, 9 arêtes d'import internes, 3 feuilles pures, 2 paquets `*
 
 ## References
 
-- Spécification et plan : [`PRD.md`](../../PRD.md) (v1.3), [`PLAN.md`](../../PLAN.md) (v1.2), [`CONTEXT.md`](../../CONTEXT.md)
+- Spécification et plan : `PRD.md` v1.3 (historique Git), `PLAN.md` v1.2 (historique Git), [`CONTEXT.md`](../../CONTEXT.md)
 - Implementation file(s) : `go.mod`, `.golangci.yml`, `.gitattributes`, `.gitignore`, `Makefile`, `scripts/tools.env`, `scripts/check.sh`, `scripts/check.ps1`, `cmd/fibgpu/main.go`, `internal/cli/`, `contracts/feature_map.md`, `.agents/skills/fibgpu-verify/SKILL.md` *(initialisés en `T01`)* ; `internal/{fibc,oracle,protocol,colab,bench}/`, `engines/{cpu-flint,cuda}/`, `scripts/{build-flint-wsl,build-cuda-wsl,check-wsl,check-colab-smoke}.sh` *(livrés en `T02`–`T11`)*
 - Test(s) : `internal/arch_test.go`, `internal/invariants_test.go`, `internal/cli/{parse,render,cli}_test.go`, `contracts/cli_contract_test.go` *(créés en `T01`)* ; suites `T02`–`T11`
 - Related ADR(s) : [`../../../FibGo/docs/adr/0000-template.md`](../../../FibGo/docs/adr/0000-template.md) *(gabarit)* ; `docs/adr/0002-h100-specialization.md` *(prévu `T10`)* ; `docs/adr/0003-integration-fibgo.md` *(prévu `T12`)*

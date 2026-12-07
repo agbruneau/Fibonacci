@@ -35,7 +35,7 @@ L'orchestrateur Go suit une architecture en couches verrouillée par [`internal/
 
 ```text
 FibGPU/
-├── README.md, PRD.md, PLAN.md, CONTEXT.md
+├── README.md, CONTEXT.md
 ├── Makefile, go.mod, .golangci.yml, .gitattributes, .gitignore
 ├── cmd/fibgpu/              point d'entrée CLI Go
 ├── internal/                arch_test.go, invariants_test.go et paquets internes (cli, bench, colab, fibc, oracle, protocol)
@@ -152,7 +152,7 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 
 ## État vérifié
 
-Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`PLAN.md`](PLAN.md) `D12`), aucune estimation analytique de latence GPU ni taux communautaire CU/h n'est présentée ici comme mesure.
+Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), aucune estimation analytique de latence GPU ni taux communautaire CU/h n'est présentée ici comme mesure.
 
 - **Orchestrateur Go (`fibgpu`) — vérifié (`0 CU`)** :
   - `scripts/check.ps1` sous Windows : **PASS** avec `-race`, couverture **`90,2 %`** (plancher `90,0 %`), `golangci-lint` **`0 issues`**, `govulncheck` **`0`** vulnérabilité.
@@ -164,10 +164,8 @@ Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`PLAN.md
 
 ## Documentation
 
-- [`PRD.md`](PRD.md) : spécification normative complète (exigences, algorithmes, contrat CLI, protocole `"FIBC"` v1 / JSONL, discipline `IA-R1`–`IA-R5`).
-- [`PLAN.md`](PLAN.md) : plan d'exécution opérationnel par jalons (`J0`–`J3`), tickets (`T01`–`T12`), décisions `D1`–`D13` et registre de faits externes `EXT-01`–`EXT-06`.
 - [`CONTEXT.md`](CONTEXT.md) : index minimal et glossaire du domaine (`"FIBC"` v1, `SessionGuard`, `maxROE`, `flint_mpn_*`, `SignedCarryOp`/`CarryOp`).
-- [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13`).
+- [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13` ; la spécification et le plan d'origine restent consultables dans l'historique Git).
 - [`docs/colab-antigravity-setup.md`](docs/colab-antigravity-setup.md) : configuration WSL `google-colab-cli`, clé `ed25519`, ADC 4 scopes, skill `colab-operator` et `colab-mcp` sous Windows.
 - [`contracts/feature_map.md`](contracts/feature_map.md) : carte des parcours observables sur binaire compilé (`FM-01`–`FM-28`).
 - [`.agents/skills/fibgpu-verify/SKILL.md`](.agents/skills/fibgpu-verify/SKILL.md) et [`.agents/skills/colab-operator/SKILL.md`](.agents/skills/colab-operator/SKILL.md) : skills Antigravity versionnés dans le sous-projet.

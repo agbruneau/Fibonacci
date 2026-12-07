@@ -1,11 +1,11 @@
 # Guide de configuration Google Colab et Antigravity (`agy`) pour `FibGPU`
 
-Ce guide décrit la mise en place complète, reproductible et sans fuite de Compute Units (CU) des deux intégrations officielles `googlecolab` utilisées par [`FibGPU`](../PRD.md) sous Windows 11 + WSL Ubuntu 24.04 :
+Ce guide décrit la mise en place complète, reproductible et sans fuite de Compute Units (CU) des deux intégrations officielles `googlecolab` utilisées par [`FibGPU`](../README.md) sous Windows 11 + WSL Ubuntu 24.04 :
 
 1. **`google-colab-cli`** + skill **`colab-operator`** dans WSL Ubuntu 24.04 (voie principale sans tête pour le provisioning VM, SSH-over-WebSocket sans PTY et les campagnes reproductibles).
 2. **`colab-mcp`** côté Windows natif (`uvx` Windows dans `%USERPROFILE%\.gemini\config\mcp_config.json`) pour le prototypage interactif dans un notebook.
 
-> **Rappel sécurité et budget (`0 CU` par défaut)** : `--target local` ne consomme aucune CU. Toute création de session Colab ou modification des justificatifs ADC / de `mcp_config.json` relève d'une porte à sens unique (*one-way door*, `PRD.md` § 8.1). Ne jamais créer `Fibonacci/.agents/skills.json` ni exposer les autres serveurs de `mcp_config.json`.
+> **Rappel sécurité et budget (`0 CU` par défaut)** : `--target local` ne consomme aucune CU. Toute création de session Colab ou modification des justificatifs ADC / de `mcp_config.json` relève d'une porte à sens unique (*one-way door*, [`ADR-0001`](adr/0001-architecture.md) `D13`). Ne jamais créer `Fibonacci/.agents/skills.json` ni exposer les autres serveurs de `mcp_config.json`.
 
 ---
 

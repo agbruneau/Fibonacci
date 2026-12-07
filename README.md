@@ -69,7 +69,7 @@ Accélération matérielle du calcul exact de F(n) massif combinant un moteur CP
   Sous Windows : `go build -trimpath -o build\fibgpu.exe ./cmd/fibgpu`, puis `.\build\fibgpu.exe --version` et `.\build\fibgpu.exe verify --no-fibgo contracts\fib_94.fibc`.
 - **Porte qualité** : `.\scripts\check.ps1` sous Windows (`0 CU`, couverture 90,2 %), ou `make check` / `bash scripts/check.sh` et `make check-wsl` sous Linux/WSL (`0 CU` ; `make check-colab-smoke` opt-in).
 - **Licence** : Apache 2.0 ([`LICENSE`](LICENSE)).
-- **Documentation** : [`FibGPU/README.md`](FibGPU/README.md), [`FibGPU/PRD.md`](FibGPU/PRD.md), [`FibGPU/PLAN.md`](FibGPU/PLAN.md), [`FibGPU/CONTEXT.md`](FibGPU/CONTEXT.md) et [`FibGPU/docs/adr/0001-architecture.md`](FibGPU/docs/adr/0001-architecture.md).
+- **Documentation** : [`FibGPU/README.md`](FibGPU/README.md), [`FibGPU/CONTEXT.md`](FibGPU/CONTEXT.md), [`FibGPU/contracts/feature_map.md`](FibGPU/contracts/feature_map.md), [`FibGPU/docs/colab-antigravity-setup.md`](FibGPU/docs/colab-antigravity-setup.md) et [`FibGPU/docs/adr/0001-architecture.md`](FibGPU/docs/adr/0001-architecture.md).
 
 ## Organisation
 
