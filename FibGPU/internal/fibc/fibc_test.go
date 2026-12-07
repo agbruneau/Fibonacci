@@ -355,59 +355,138 @@ func TestAdditionalFibcEdgeCases(t *testing.T) {
 	}
 }
 
-func TestCustomZstdAndFlintPathsOutsidePATHAndNonExecutable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX chmod 0644 and sh script test")
+func buildFakeZstdHelperBinary(t *testing.T, dir string) []byte {
+	t.Helper()
+	srcDir := filepath.Join(dir, "helper-src")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatalf("mkdir helper-src: %v", err)
 	}
+	src := `package main
 
+import (
+	"bytes"
+	"io"
+	"os"
+)
+
+func main() {
+	if len(os.Args) != 2 || (os.Args[1] != "-dc" && os.Args[1] != "--decompress-zstd") {
+		_, _ = os.Stderr.WriteString("unexpected args\n")
+		os.Exit(9)
+	}
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		_, _ = os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(2)
+	}
+	corruptMagic := []byte{0x28, 0xB5, 0x2F, 0xFD, 0xDE, 0xAD}
+	if len(data) < 6 || bytes.HasPrefix(data, corruptMagic) {
+		_, _ = os.Stderr.WriteString("corrupt zstd frame\n")
+		os.Exit(1)
+	}
+	if _, err := os.Stdout.Write(data[6:]); err != nil {
+		os.Exit(2)
+	}
+}
+`
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte(src), 0o600); err != nil {
+		t.Fatalf("write helper main.go: %v", err)
+	}
+	outName := "fake_zstd_helper"
+	if runtime.GOOS == "windows" {
+		outName += ".exe"
+	}
+	outPath := filepath.Join(dir, outName)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", outPath, srcFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake zstd helper: %v\n%s", err, string(out))
+	}
+	binBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read compiled helper: %v", err)
+	}
+	return binBytes
+}
+
+func TestCustomZstdAndFlintPathsOutsidePATHAndNonExecutable(t *testing.T) {
 	var rawFIBC bytes.Buffer
 	if err := fibc.WriteBigInt(&rawFIBC, 10, fibBig(10)); err != nil {
 		t.Fatalf("WriteBigInt: %v", err)
 	}
 	fakeZstdPayload := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02}, rawFIBC.Bytes()...)
+	corruptZstdPayload := []byte{0x28, 0xB5, 0x2F, 0xFD, 0xDE, 0xAD, 0x00}
 
 	binDir := t.TempDir()
-	rawOctal := strings.Builder{}
-	for _, b := range rawFIBC.Bytes() {
-		rawOctal.WriteByte('\\')
-		rawOctal.WriteByte('0' + ((b >> 6) & 7))
-		rawOctal.WriteByte('0' + ((b >> 3) & 7))
-		rawOctal.WriteByte('0' + (b & 7))
+	helperBytes := buildFakeZstdHelperBinary(t, binDir)
+	exeExt := ""
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
 	}
 
-	customZstd := filepath.Join(binDir, "custom-zstd")
-	zstdScript := "#!/bin/sh\n[ \"$1\" = \"-dc\" ] || exit 9\n/bin/cat >/dev/null\nprintf '" + rawOctal.String() + "'\n"
-	if err := os.WriteFile(customZstd, []byte(zstdScript), 0o755); err != nil {
+	customZstd := filepath.Join(binDir, "custom-zstd"+exeExt)
+	if err := os.WriteFile(customZstd, helperBytes, 0o755); err != nil {
 		t.Fatalf("write custom-zstd: %v", err)
 	}
 
-	customFlint := filepath.Join(binDir, "my_flint")
-	flintScript := "#!/bin/sh\n[ \"$1\" = \"--decompress-zstd\" ] || exit 9\n/bin/cat >/dev/null\nprintf '" + rawOctal.String() + "'\n"
-	if err := os.WriteFile(customFlint, []byte(flintScript), 0o755); err != nil {
+	customFlint := filepath.Join(binDir, "my_flint"+exeExt)
+	if err := os.WriteFile(customFlint, helperBytes, 0o755); err != nil {
 		t.Fatalf("write my_flint: %v", err)
 	}
 
-	nonExecZstd := filepath.Join(binDir, "nonexec-zstd")
-	if err := os.WriteFile(nonExecZstd, []byte(zstdScript), 0o644); err != nil {
-		t.Fatalf("write nonexec-zstd: %v", err)
-	}
-
 	// Hide system zstd from PATH to prove custom absolute paths execute directly.
-	t.Setenv("PATH", "/nonexistent")
+	emptyPathDir := filepath.Join(binDir, "empty-path")
+	if err := os.MkdirAll(emptyPathDir, 0o755); err != nil {
+		t.Fatalf("mkdir empty-path: %v", err)
+	}
+	t.Setenv("PATH", emptyPathDir)
 
 	decCustomZstd := &fibc.ExternalZstdDecompressor{ZstdBin: customZstd}
 	sum, isZstd, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decCustomZstd)
 	if err != nil || !isZstd || sum.N != 10 {
 		t.Fatalf("custom ZstdBin outside PATH failed: sum=%+v isZstd=%t err=%v", sum, isZstd, err)
 	}
+	if _, _, cErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(corruptZstdPayload), nil, decCustomZstd); !errors.Is(cErr, fibc.ErrInvalidFormat) {
+		t.Fatalf("corrupt custom ZstdBin got %v, want ErrInvalidFormat", cErr)
+	}
 
-	// Non-executable 0644 ZstdBin must be treated as unavailable/skipped so fallback to custom my_flint succeeds.
-	decNonExecFallback := &fibc.ExternalZstdDecompressor{
-		ZstdBin:     nonExecZstd,
+	// Missing ZstdBin falls back to real custom my_flint subprocess (--decompress-zstd).
+	decMissingFallback := &fibc.ExternalZstdDecompressor{
+		ZstdBin:     filepath.Join(binDir, "missing-zstd"+exeExt),
 		FibFlintBin: customFlint,
 	}
-	sum2, isZstd2, err2 := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decNonExecFallback)
-	if err2 != nil || !isZstd2 || sum2.N != 10 {
-		t.Fatalf("0644 ZstdBin fallback to my_flint failed: sum=%+v isZstd=%t err=%v", sum2, isZstd2, err2)
+	sumFB, isZstdFB, errFB := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decMissingFallback)
+	if errFB != nil || !isZstdFB || sumFB.N != 10 {
+		t.Fatalf("missing ZstdBin fallback to my_flint failed: sum=%+v isZstd=%t err=%v", sumFB, isZstdFB, errFB)
+	}
+
+	// On POSIX systems, a non-executable 0644 ZstdBin must also be skipped so fallback succeeds.
+	if runtime.GOOS != "windows" {
+		nonExecZstd := filepath.Join(binDir, "nonexec-zstd")
+		if err := os.WriteFile(nonExecZstd, helperBytes, 0o644); err != nil {
+			t.Fatalf("write nonexec-zstd: %v", err)
+		}
+		decNonExecFallback := &fibc.ExternalZstdDecompressor{
+			ZstdBin:     nonExecZstd,
+			FibFlintBin: customFlint,
+		}
+		sum2, isZstd2, err2 := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decNonExecFallback)
+		if err2 != nil || !isZstd2 || sum2.N != 10 {
+			t.Fatalf("0644 ZstdBin fallback to my_flint failed: sum=%+v isZstd=%t err=%v", sum2, isZstd2, err2)
+		}
+	}
+
+	// Place zstd binary on PATH and exercise NewDefaultZstdDecompressor via AnalyzeAuto(..., nil).
+	pathZstdDir := filepath.Join(binDir, "path-zstd")
+	if err := os.MkdirAll(pathZstdDir, 0o755); err != nil {
+		t.Fatalf("mkdir path-zstd: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pathZstdDir, "zstd"+exeExt), helperBytes, 0o755); err != nil {
+		t.Fatalf("write PATH zstd: %v", err)
+	}
+	t.Setenv("PATH", pathZstdDir)
+	sumDef, isZstdDef, errDef := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, nil)
+	if errDef != nil || !isZstdDef || sumDef.N != 10 {
+		t.Fatalf("default zstd decompressor via PATH failed: sum=%+v isZstd=%t err=%v", sumDef, isZstdDef, errDef)
 	}
 }

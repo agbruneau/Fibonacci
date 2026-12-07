@@ -156,7 +156,7 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 	outDec := filepath.Join(tmpDir, "fib10.dec")
 
 	deps := runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibGo:     func(string) (string, error) { return "/mock/fibcalc", nil },
 		crossCheckFn: func(context.Context, uint64) (string, error) {
 			return "000000000000000055", nil
@@ -259,7 +259,7 @@ func TestRunPostProofAtomicityRejectsExportsOnVerificationFailure(t *testing.T) 
 			var spawned *fakeWorker
 			innerStart := startSimulatedFlintWorker(10, tc.corruptRes, tc.cassiniFalse, tc.doublingFalse, true)
 			deps := runDeps{
-				resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+				resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 				crossCheckFn: func(context.Context, uint64) (string, error) {
 					return "000000000000000055", nil
 				},
@@ -313,7 +313,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 
 	// Missing worker binary -> ExitInfra (4).
 	depsNoWorker := runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "", errors.New("fib_flint missing") },
+		resolveWorkerBin: func(string, string) (string, error) { return "", errors.New("fib_flint missing") },
 	}
 	var out, errBuf bytes.Buffer
 	code := runWithDeps(t.Context(), RunConfig{
@@ -326,7 +326,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 
 	// Missing FibGo without --no-fibgo -> ExitInfra (4).
 	depsNoFibGo := runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibGo:     func(string) (string, error) { return "", oracle.ErrFibGoNotFound },
 	}
 	errBuf.Reset()
@@ -340,7 +340,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 
 	// Worker exiting 4 (e.g. RAM guard) -> ExitInfra (4) with diagnostic.
 	depsRAM := runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		startWorker: func(context.Context, string, []string) (workerProcess, error) {
 			r, w := io.Pipe()
 			_ = w.Close()
@@ -373,7 +373,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		N:            10,
 		ExportBin:    t.TempDir(),
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 	})
 	if code != ExitInfra {
 		t.Errorf("export dir got code=%d, want 4", code)
@@ -385,7 +385,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		N:            10,
 		ExportDec:    filepath.Join(t.TempDir(), "no-such-dir", "out.dec"),
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 	})
 	if code != ExitInfra {
 		t.Errorf("missing export parent dir got code=%d, want 4", code)
@@ -397,7 +397,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
 		N:            10,
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		startWorker: func(context.Context, string, []string) (workerProcess, error) {
 			return nil, errors.New("exec failed")
 		},
@@ -411,7 +411,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
 		N:            10,
 	}, IO{Out: brokenWriter{}, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		startWorker:      startSimulatedFlintWorker(10, false, false, false, false),
 	})
 	if code != ExitInfra {
@@ -423,7 +423,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 		t.Errorf("unsupported engine got code=%d, want 4", c)
 	}
 	if c := runWithDeps(t.Context(), RunConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing fib_cuda") },
+		resolveWorkerBin: func(string, string) (string, error) { return "", errors.New("missing fib_cuda") },
 	}); c != ExitInfra {
 		t.Errorf("missing cuda-ntt binary got code=%d, want 4", c)
 	}
@@ -472,7 +472,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			var out, errBuf bytes.Buffer
 			var runnerTouched atomic.Bool
 			deps := runDeps{
-				resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+				resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 				newColabClient: func(cfgPath string) *colab.Client {
 					return colab.NewClient(&colabBenchTestRunner{
 						runFn: func(context.Context, colab.CommandSpec) (colab.RunResult, error) {
@@ -570,7 +570,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			ExportBin: dest,
 			Zstd:      true,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -654,7 +654,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			ExportBin: dest,
 			ExportDec: filepath.Join(t.TempDir(), "never.dec"),
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -732,7 +732,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			N:         10,
 			ExportDec: dest,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -796,7 +796,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		}
 
 		deps := runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -891,7 +891,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			N: 10,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -916,7 +916,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			N: 10,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return colab.ErrAuth },
 		})
@@ -937,7 +937,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			N: 10,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient: func(cfgPath string) *colab.Client {
 				return colab.NewClient(&colabBenchTestRunner{
 					runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
@@ -967,7 +967,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			N: 10,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 			deployBinary: func(context.Context, *colab.Client, colab.DeployOptions) (colab.DeployResult, error) {
@@ -980,10 +980,33 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 	})
 }
 
+func TestOSWorkerHelperProcess(_ *testing.T) {
+	idx := slices.Index(os.Args, "--")
+	if idx < 0 || idx+2 >= len(os.Args) || os.Args[idx+1] != "fibgpu-osworker-helper" {
+		return
+	}
+	switch os.Args[idx+2] {
+	case "exit4-stderr":
+		_, _ = fmt.Fprintln(os.Stderr, "errline")
+		os.Exit(4)
+	case "exit0":
+		os.Exit(0)
+	}
+}
+
+func testOSWorkerHelperCmd(t *testing.T, mode string) (bin string, args []string) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	return exe, []string{"-test.run=^TestOSWorkerHelperProcess$", "--", "fibgpu-osworker-helper", mode}
+}
+
 func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
 	t.Parallel()
 
-	if _, err := resolveLocalWorkerBin("bogus"); err == nil {
+	if _, err := resolveLocalWorkerBin(TargetLocal, "bogus"); err == nil {
 		t.Error("expected unsupported engine error from resolveLocalWorkerBin")
 	}
 
@@ -1007,13 +1030,14 @@ func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
 		t.Error("expected fallback error from formatWorkerFailure")
 	}
 
-	// Exercise startOSWorker and osWorkerProcess on a nonexistent binary and a real shell command.
+	// Exercise startOSWorker and osWorkerProcess on a nonexistent binary and a real child process.
 	if _, err := startOSWorker(t.Context(), filepath.Join(t.TempDir(), "nonexistent"), nil); err == nil {
 		t.Error("expected startOSWorker failure for nonexistent binary")
 	}
-	proc, err := startOSWorker(t.Context(), "/bin/sh", []string{"-c", "echo errline >&2; exit 4"})
+	helperBin, helperArgs := testOSWorkerHelperCmd(t, "exit4-stderr")
+	proc, err := startOSWorker(t.Context(), helperBin, helperArgs)
 	if err != nil {
-		t.Fatalf("startOSWorker /bin/sh failed: %v", err)
+		t.Fatalf("startOSWorker helper failed: %v", err)
 	}
 	_, _ = io.ReadAll(proc.Stdout())
 	_ = proc.Stdin().Close()
@@ -1125,9 +1149,9 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 
 	var localArgs []string
 	depsLocal := runDeps{
-		resolveWorkerBin: func(engine string) (string, error) {
-			if engine != EngineCUDACuFFT {
-				return "", fmt.Errorf("unexpected engine %q", engine)
+		resolveWorkerBin: func(target, engine string) (string, error) {
+			if target != TargetLocal || engine != EngineCUDACuFFT {
+				return "", fmt.Errorf("unexpected target=%q engine=%q", target, engine)
 			}
 			return cudaBin, nil
 		},
@@ -1234,7 +1258,7 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 		},
 		N: 10,
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return cudaBin, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return cudaBin, nil },
 		newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 		colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -1362,7 +1386,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 			},
 			N: 10,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
-			resolveWorkerBin: func(string) (string, error) {
+			resolveWorkerBin: func(string, string) (string, error) {
 				return "", errors.New("must not require prebuilt local fib_cuda during --remote-build")
 			},
 			resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
@@ -1549,7 +1573,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 						},
 						N: 10,
 					}, IO{Out: &out, Err: &errBuf}, runDeps{
-						resolveWorkerBin:     func(string) (string, error) { return "/mock/fib_cuda", nil },
+						resolveWorkerBin:     func(string, string) (string, error) { return "/mock/fib_cuda", nil },
 						resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
 						newColabClient:       func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 						colabPreflight: func(context.Context, *colab.Client, string) error {
@@ -1716,9 +1740,9 @@ func TestRunCUDANTTLocalAndColab(t *testing.T) {
 		ExportBin: outBin,
 		Zstd:      true,
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(engine string) (string, error) {
-			if engine != EngineCUDANTT {
-				return "", fmt.Errorf("unexpected engine %q", engine)
+		resolveWorkerBin: func(target, engine string) (string, error) {
+			if target != TargetLocal || engine != EngineCUDANTT {
+				return "", fmt.Errorf("unexpected target=%q engine=%q", target, engine)
 			}
 			return cudaBin, nil
 		},
@@ -1789,7 +1813,7 @@ func TestRunCUDANTTLocalAndColab(t *testing.T) {
 		},
 		N: 10,
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
-		resolveWorkerBin: func(string) (string, error) { return cudaBin, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return cudaBin, nil },
 		newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
 		colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
 		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
@@ -1831,28 +1855,137 @@ func TestResolveLocalWorkerBinCUDANTT(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Chdir(tmpDir)
 
-	if _, err := resolveLocalWorkerBin(EngineCUDANTT); err == nil {
+	if _, err := resolveLocalWorkerBin(TargetLocal, EngineCUDANTT); err == nil {
 		t.Fatal("expected error when build/fib_cuda is absent")
 	}
 	buildDir := filepath.Join(tmpDir, "build")
 	if err := os.MkdirAll(buildDir, 0o755); err != nil {
 		t.Fatalf("mkdir build: %v", err)
 	}
-	cudaName := "fib_cuda"
-	if runtime.GOOS == "windows" {
-		cudaName += ".exe"
+	for _, name := range []string{"fib_cuda", "fib_cuda.exe", "fib_flint", "fib_flint.exe"} {
+		if err := os.WriteFile(filepath.Join(buildDir, name), []byte("stub"), 0o755); err != nil {
+			t.Fatalf("write stub %s: %v", name, err)
+		}
 	}
-	cudaPath := filepath.Join(buildDir, cudaName)
-	if err := os.WriteFile(cudaPath, []byte("stub"), 0o755); err != nil {
-		t.Fatalf("write stub fib_cuda: %v", err)
+
+	localCudaName := "fib_cuda"
+	localFlintName := "fib_flint"
+	if runtime.GOOS == "windows" {
+		localCudaName += ".exe"
+		localFlintName += ".exe"
 	}
 	for _, eng := range []string{EngineCUDANTT, EngineCUDACuFFT} {
-		got, err := resolveLocalWorkerBin(eng)
+		got, err := resolveLocalWorkerBin(TargetLocal, eng)
 		if err != nil {
-			t.Fatalf("resolveLocalWorkerBin(%q) failed: %v", eng, err)
+			t.Fatalf("resolveLocalWorkerBin(local, %q) failed: %v", eng, err)
 		}
-		if got != filepath.Join("build", cudaName) {
-			t.Fatalf("resolveLocalWorkerBin(%q) = %q, want %q", eng, got, filepath.Join("build", cudaName))
+		if got != filepath.Join("build", localCudaName) {
+			t.Fatalf("resolveLocalWorkerBin(local, %q) = %q, want %q", eng, got, filepath.Join("build", localCudaName))
 		}
+	}
+	if got, err := resolveLocalWorkerBin(TargetLocal, EngineCPUFlint); err != nil || got != filepath.Join("build", localFlintName) {
+		t.Fatalf("resolveLocalWorkerBin(local, cpu-flint) = (%q, %v), want %q", got, err, filepath.Join("build", localFlintName))
+	}
+
+	// Colab always runs Linux ELF workers and must never resolve a .exe binary, even on Windows.
+	cases := []struct {
+		goos   string
+		target string
+		engine string
+		want   string
+	}{
+		{goos: "windows", target: TargetColab, engine: EngineCPUFlint, want: filepath.Join("build", "fib_flint")},
+		{goos: "windows", target: TargetColab, engine: EngineCUDANTT, want: filepath.Join("build", "fib_cuda")},
+		{goos: "windows", target: TargetColab, engine: EngineCUDACuFFT, want: filepath.Join("build", "fib_cuda")},
+		{goos: "windows", target: TargetLocal, engine: EngineCPUFlint, want: filepath.Join("build", "fib_flint.exe")},
+		{goos: "windows", target: TargetLocal, engine: EngineCUDANTT, want: filepath.Join("build", "fib_cuda.exe")},
+		{goos: "linux", target: TargetColab, engine: EngineCPUFlint, want: filepath.Join("build", "fib_flint")},
+		{goos: "linux", target: TargetColab, engine: EngineCUDANTT, want: filepath.Join("build", "fib_cuda")},
+		{goos: "linux", target: TargetLocal, engine: EngineCPUFlint, want: filepath.Join("build", "fib_flint")},
+		{goos: "linux", target: TargetLocal, engine: EngineCUDANTT, want: filepath.Join("build", "fib_cuda")},
+	}
+	for _, tc := range cases {
+		got, err := resolveWorkerBinForHost(tc.goos, tc.target, tc.engine)
+		if err != nil {
+			t.Fatalf("resolveWorkerBinForHost(%q, %q, %q) failed: %v", tc.goos, tc.target, tc.engine, err)
+		}
+		if got != tc.want {
+			t.Fatalf("resolveWorkerBinForHost(%q, %q, %q) = %q, want %q", tc.goos, tc.target, tc.engine, got, tc.want)
+		}
+		if tc.target == TargetColab && strings.HasSuffix(got, ".exe") {
+			t.Fatalf("colab target resolved .exe path: %q", got)
+		}
+	}
+
+	// Verify real resolveLocalWorkerBin(TargetColab, ...) succeeds when only ELF binaries exist.
+	for _, exeName := range []string{"fib_cuda.exe", "fib_flint.exe"} {
+		if err := os.Remove(filepath.Join(buildDir, exeName)); err != nil {
+			t.Fatalf("remove %s: %v", exeName, err)
+		}
+	}
+	for _, tc := range []struct {
+		engine string
+		want   string
+	}{
+		{engine: EngineCPUFlint, want: filepath.Join("build", "fib_flint")},
+		{engine: EngineCUDANTT, want: filepath.Join("build", "fib_cuda")},
+		{engine: EngineCUDACuFFT, want: filepath.Join("build", "fib_cuda")},
+	} {
+		got, err := resolveLocalWorkerBin(TargetColab, tc.engine)
+		if err != nil || got != tc.want {
+			t.Fatalf("resolveLocalWorkerBin(colab, %q) = (%q, %v), want %q", tc.engine, got, err, tc.want)
+		}
+	}
+
+	// Verify runWithDeps default resolver deploys Linux ELF remote path (no .exe) on --target colab.
+	var deployedLocal, deployedRemote string
+	runner := &colabBenchTestRunner{
+		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			switch colabTestSubcmd(spec.Args) {
+			case "usage":
+				return colab.RunResult{Stdout: "Current balance: 50.00 compute units\nUsage rate: 1.50/hr\nActive assignments: 0\n"}, nil
+			case "new":
+				return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+			case "stop":
+				return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+			default:
+				return colab.RunResult{}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+			p, err := startSimulatedNTTWorker(10)(ctx, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			return &colab.Stream{
+				Stdout: io.NopCloser(p.Stdout()),
+				Stdin:  p.Stdin(),
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait:   p.Wait,
+			}, nil
+		},
+	}
+	var out, errBuf bytes.Buffer
+	code := runWithDeps(t.Context(), RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetColab,
+			Engine:          EngineCUDANTT,
+			EffectiveEngine: EngineCUDANTT,
+			Accelerator:     AccelT4,
+			NoFibGo:         true,
+			Quiet:           true,
+		},
+		N: 10,
+	}, IO{Out: &out, Err: &errBuf}, runDeps{
+		newColabClient: func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+		colabPreflight: func(context.Context, *colab.Client, string) error { return nil },
+		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+			deployedLocal = opts.LocalPath
+			deployedRemote = opts.RemotePath
+			return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+		},
+	})
+	if code != ExitOK || deployedLocal != filepath.Join("build", "fib_cuda") || deployedRemote != "/tmp/fibgpu/fib_cuda" {
+		t.Fatalf("colab default resolver got code=%d local=%q remote=%q err=%q", code, deployedLocal, deployedRemote, errBuf.String())
 	}
 }

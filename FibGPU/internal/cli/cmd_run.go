@@ -29,7 +29,7 @@ type workerProcess interface {
 }
 
 type runDeps struct {
-	resolveWorkerBin     func(engine string) (string, error)
+	resolveWorkerBin     func(target, engine string) (string, error)
 	resolveCUDASourceDir func() (string, error)
 	resolveFibGo         func(explicit string) (string, error)
 	startWorker          func(ctx context.Context, bin string, args []string) (workerProcess, error)
@@ -464,7 +464,7 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact strin
 		if resolveWorker == nil {
 			resolveWorker = resolveLocalWorkerBin
 		}
-		workerBin, wErr := resolveWorker(cfg.EffectiveEngine)
+		workerBin, wErr := resolveWorker(cfg.Target, cfg.EffectiveEngine)
 		if wErr != nil {
 			return "", ExitInfra, wErr
 		}
@@ -738,7 +738,11 @@ func firstLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
-func resolveLocalWorkerBin(engine string) (string, error) {
+func resolveLocalWorkerBin(target, engine string) (string, error) {
+	return resolveWorkerBinForHost(runtime.GOOS, target, engine)
+}
+
+func resolveWorkerBinForHost(hostGOOS, target, engine string) (string, error) {
 	var name, buildHint string
 	switch engine {
 	case EngineCPUFlint:
@@ -750,7 +754,7 @@ func resolveLocalWorkerBin(engine string) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported local worker engine %q", engine)
 	}
-	if runtime.GOOS == "windows" {
+	if hostGOOS == "windows" && target == TargetLocal {
 		name += ".exe"
 	}
 

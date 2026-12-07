@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -94,7 +95,11 @@ func TestFibGoLiveReadOnlyVerification(t *testing.T) {
 		t.Skip("FibGo sibling directory not available")
 	}
 
-	tmpBin := filepath.Join(t.TempDir(), "fibcalc")
+	binName := "fibcalc"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	tmpBin := filepath.Join(t.TempDir(), binName)
 	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpBin, "./cmd/fibcalc")
 	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
 		t.Fatalf("build read-only fibcalc into temp dir failed: %v\n%s", bErr, string(out))

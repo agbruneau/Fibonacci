@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -470,11 +471,13 @@ func TestClientSSHConfigAndStopAllOrphans(t *testing.T) {
 func TestExecRunnerRunAndStream(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
-		t.Skip("live bash pipe test runs natively on Linux/WSL; Windows WSL invocation is covered by TestBuildColabArgsAndInvocation")
+		if _, err := exec.LookPath("wsl"); err != nil {
+			t.Skip("wsl.exe not found on Windows PATH")
+		}
 	}
 
 	r := colab.NewDefaultRunner()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	res, err := r.Run(ctx, colab.CommandSpec{
@@ -496,7 +499,7 @@ func TestExecRunnerRunAndStream(t *testing.T) {
 		t.Fatalf("ExecRunner.Run failure = (%+v, %v)", failRes, failErr)
 	}
 
-	if _, badErr := r.Run(ctx, colab.CommandSpec{Program: "not-allowed-bin"}); !errors.Is(badErr, colab.ErrInvalidCommand) {
+	if _, badErr := (&colab.ExecRunner{GOOS: "linux"}).Run(ctx, colab.CommandSpec{Program: "not-allowed-bin"}); !errors.Is(badErr, colab.ErrInvalidCommand) {
 		t.Fatalf("expected ErrInvalidCommand for unsupported binary, got %v", badErr)
 	}
 

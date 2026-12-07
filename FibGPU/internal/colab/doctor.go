@@ -67,8 +67,7 @@ func (d DoctorDeps) lookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-func (d DoctorDeps) readFileInDir(dir, fileName string) ([]byte, error) {
-	fullPath := filepath.Join(dir, fileName)
+func (d DoctorDeps) readFile(fullPath string) ([]byte, error) {
 	if d.ReadFile != nil {
 		return d.ReadFile(fullPath)
 	}
@@ -82,6 +81,10 @@ func (d DoctorDeps) readFileInDir(dir, fileName string) ([]byte, error) {
 	}
 	defer func() { _ = root.Close() }()
 	return root.ReadFile(filepath.Base(resolved))
+}
+
+func (d DoctorDeps) readFileInDir(dir, fileName string) ([]byte, error) {
+	return d.readFile(filepath.Join(dir, fileName))
 }
 
 // DoctorOptions configures `RunDoctor`.
@@ -139,7 +142,7 @@ func checkWSL(ctx context.Context, deps DoctorDeps, runner CommandRunner) Check 
 		return Check{ID: "wsl", OK: true, Detail: pretty}
 	}
 
-	raw, err := deps.readFileInDir("/etc", "os-release")
+	raw, err := deps.readFile("/etc/os-release")
 	if err != nil {
 		return Check{ID: "wsl", OK: false, Detail: fmt.Sprintf("cannot read /etc/os-release: %v", err)}
 	}

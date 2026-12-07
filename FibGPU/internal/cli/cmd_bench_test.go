@@ -34,7 +34,7 @@ func TestBenchLocalHumanJSONAndOut(t *testing.T) {
 	outText := filepath.Join(tmpDir, "audit.txt")
 
 	deps := benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibGo:     func(string) (string, error) { return "/mock/fibcalc", nil },
 		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
 			return oracle.FormatMod10e18(n), nil
@@ -174,7 +174,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	}
 
 	deps := benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 		newClient: func(cfgPath string) *colab.Client {
 			return colab.NewClient(runner, cfgPath)
 		},
@@ -246,7 +246,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("local remote-build bench code=%d, want 2", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCUDANTT}}, IO{}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing fib_cuda") },
+		resolveWorkerBin: func(string, string) (string, error) { return "", errors.New("missing fib_cuda") },
 	}); c != ExitInfra {
 		t.Errorf("cuda-ntt missing worker code=%d, want 4", c)
 	}
@@ -254,7 +254,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("unsupported engine code=%d, want 4", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint}}, IO{}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return "", errors.New("missing worker") },
+		resolveWorkerBin: func(string, string) (string, error) { return "", errors.New("missing worker") },
 	}); c != ExitInfra {
 		t.Errorf("missing worker code=%d, want 4", c)
 	}
@@ -264,7 +264,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		Runs:         1,
 		Ns:           []uint64{10},
 	}, IO{}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 		startLocalWorker: startSimulatedBenchWorker(10, true),
 	}); c != ExitVerifyFailed {
 		t.Errorf("corrupt proof code=%d, want 3", c)
@@ -275,7 +275,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		Runs:         1,
 		Ns:           []uint64{10},
 	}, IO{}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 	}); c != ExitUsage {
 		t.Errorf("invalid warmup code=%d, want 2", c)
 	}
@@ -285,7 +285,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		Runs:         1,
 		Ns:           []uint64{10},
 	}, IO{Out: brokenWriter{}}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return binPath, nil },
+		resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 		startLocalWorker: startSimulatedBenchWorker(10, false),
 	}); c != ExitInfra {
 		t.Errorf("broken stdout code=%d, want 4", c)
@@ -316,16 +316,17 @@ func TestBenchHelpersAndMissingFibGo(t *testing.T) {
 		Runs:         1,
 		Ns:           []uint64{10},
 	}, IO{Err: &errBuf}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) { return "/mock/fib_flint", nil },
+		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibGo:     func(string) (string, error) { return "", oracle.ErrFibGoNotFound },
 	})
 	if code != ExitInfra || !strings.Contains(errBuf.String(), "fibcalc") {
 		t.Fatalf("missing FibGo got code=%d err=%q", code, errBuf.String())
 	}
 
-	proc, err := startLocalBenchWorker(t.Context(), "/bin/sh", []string{"-c", "exit 0"})
+	helperBin, helperArgs := testOSWorkerHelperCmd(t, "exit0")
+	proc, err := startLocalBenchWorker(t.Context(), helperBin, helperArgs)
 	if err != nil {
-		t.Fatalf("startLocalBenchWorker /bin/sh failed: %v", err)
+		t.Fatalf("startLocalBenchWorker helper failed: %v", err)
 	}
 	_, _ = io.ReadAll(proc.Stdout())
 	_ = proc.Stdin().Close()
@@ -364,7 +365,7 @@ func TestBenchColabCuFFTRemoteBuild(t *testing.T) {
 		Runs:   1,
 		Ns:     []uint64{10},
 	}, IO{Out: &out, Err: &errBuf}, benchDeps{
-		resolveWorkerBin: func(string) (string, error) {
+		resolveWorkerBin: func(string, string) (string, error) {
 			return "", errors.New("must not require prebuilt fib_cuda")
 		},
 		resolveCUDASourceDir: func() (string, error) { return cudaSrcDir, nil },
@@ -404,6 +405,72 @@ func TestBenchColabCuFFTRemoteBuild(t *testing.T) {
 	})
 	if code != ExitOK || !remoteBuildCalled {
 		t.Fatalf("bench remote-build got code=%d called=%t err=%q", code, remoteBuildCalled, errBuf.String())
+	}
+}
+
+func TestBenchColabDefaultResolverNoExe(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
+	buildDir := filepath.Join(tmpDir, "build")
+	if err := os.MkdirAll(buildDir, 0o755); err != nil {
+		t.Fatalf("mkdir build: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(buildDir, "fib_flint"), []byte("elf"), 0o755); err != nil {
+		t.Fatalf("write stub fib_flint: %v", err)
+	}
+
+	var deployedLocal, deployedRemote string
+	runner := &colabBenchTestRunner{
+		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			switch colabTestSubcmd(spec.Args) {
+			case "usage":
+				return colab.RunResult{Stdout: "Current balance: 50.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+			case "new":
+				return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+			case "stop":
+				return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+			default:
+				return colab.RunResult{}, nil
+			}
+		},
+		streamFn: func(ctx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+			p, err := startSimulatedFlintWorker(10, false, false, false, false)(ctx, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			return &colab.Stream{
+				Stdout: io.NopCloser(p.Stdout()),
+				Stdin:  p.Stdin(),
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait:   p.Wait,
+			}, nil
+		},
+	}
+
+	var out, errBuf bytes.Buffer
+	code := benchWithDeps(t.Context(), BenchConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetColab,
+			Engine:          EngineCPUFlint,
+			EffectiveEngine: EngineCPUFlint,
+			Accelerator:     AccelCPU,
+			NoFibGo:         true,
+			Quiet:           true,
+		},
+		Warmup: 0,
+		Runs:   1,
+		Ns:     []uint64{10},
+	}, IO{Out: &out, Err: &errBuf}, benchDeps{
+		newClient: func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+		preflight: func(context.Context) error { return nil },
+		deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+			deployedLocal = opts.LocalPath
+			deployedRemote = opts.RemotePath
+			return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+		},
+	})
+	if code != ExitOK || deployedLocal != filepath.Join("build", "fib_flint") || deployedRemote != "/tmp/fibgpu/fib_flint" {
+		t.Fatalf("bench colab default resolver got code=%d local=%q remote=%q err=%q", code, deployedLocal, deployedRemote, errBuf.String())
 	}
 }
 

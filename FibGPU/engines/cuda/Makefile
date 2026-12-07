@@ -9,6 +9,7 @@ TEST_GPU_BIN := $(BUILD_ROOT)/test_cufft_gpu
 TEST_NTT_BIN := $(BUILD_ROOT)/test_ntt_2p64
 TEST_CRT_BIN := $(BUILD_ROOT)/test_crt_carry
 TEST_SCALE_BIN := $(BUILD_ROOT)/test_vram_scale
+CUDA_BINS := $(BIN) $(TEST_GPU_BIN) $(TEST_NTT_BIN) $(TEST_CRT_BIN) $(TEST_SCALE_BIN)
 
 CUDA_ARCH_FLAGS := \
 	-gencode arch=compute_75,code=sm_75 \
@@ -34,7 +35,7 @@ TEST_NTT_OBJ := $(OBJ_DIR)/test_ntt_2p64.o
 TEST_CRT_OBJ := $(OBJ_DIR)/test_crt_carry.o
 TEST_SCALE_OBJ := $(OBJ_DIR)/test_vram_scale.o
 
-.PHONY: all remote-build test-host test-gpu test-ntt test-ntt-host test-ntt-gpu test-crt test-crt-host test-crt-gpu test-scale test-scale-host test-scale-gpu clean
+.PHONY: all remote-build check-static test-host test-gpu test-ntt test-ntt-host test-ntt-gpu test-crt test-crt-host test-crt-gpu test-scale test-scale-host test-scale-gpu clean
 
 all: $(BIN) $(TEST_HOST_BIN) $(TEST_GPU_BIN) $(TEST_NTT_BIN) $(TEST_CRT_BIN) $(TEST_SCALE_BIN)
 
@@ -95,6 +96,15 @@ $(TEST_HOST_BIN): tests/test_cufft_host.cpp $(HEADERS)
 remote-build: $(HEADERS) src/main.cu src/takahashi.cu src/cufft_fp64.cu src/ntt_2p64.cu src/crt_carry.cu
 	@mkdir -p $(BUILD_ROOT)
 	$(NVCC) $(NVCC_NATIVE_FLAGS) src/main.cu src/takahashi.cu src/cufft_fp64.cu src/ntt_2p64.cu src/crt_carry.cu $(LDLIBS) -o $(BIN)
+
+check-static: $(CUDA_BINS)
+	@for bin in $(CUDA_BINS); do \
+		if ldd "$$bin" | grep -q 'libcudart\.so'; then \
+			echo "FAIL: $$bin dynamically links libcudart.so; --cudart static is required"; \
+			ldd "$$bin"; \
+			exit 1; \
+		fi; \
+	done
 
 test-host: $(TEST_HOST_BIN)
 	$(TEST_HOST_BIN)

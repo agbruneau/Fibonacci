@@ -13,7 +13,7 @@ import (
 )
 
 type benchDeps struct {
-	resolveWorkerBin     func(engine string) (string, error)
+	resolveWorkerBin     func(target, engine string) (string, error)
 	resolveCUDASourceDir func() (string, error)
 	resolveFibGo         func(explicit string) (string, error)
 	runBench             func(ctx context.Context, cfg bench.Config, deps bench.Deps) (bench.Result, error)
@@ -147,7 +147,7 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourc
 		if resolveWorker == nil {
 			resolveWorker = resolveLocalWorkerBin
 		}
-		workerBin, err = resolveWorker(cfg.EffectiveEngine)
+		workerBin, err = resolveWorker(cfg.Target, cfg.EffectiveEngine)
 		if err != nil {
 			return "", "", "", err
 		}
