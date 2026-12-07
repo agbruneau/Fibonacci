@@ -1989,3 +1989,155 @@ func TestResolveLocalWorkerBinCUDANTT(t *testing.T) {
 		t.Fatalf("colab default resolver got code=%d local=%q remote=%q err=%q", code, deployedLocal, deployedRemote, errBuf.String())
 	}
 }
+
+func TestRunColabStreamWorkerPreservesExitCodes3And4(t *testing.T) {
+	t.Parallel()
+
+	newColabDeps := func(streamFn func(context.Context, colab.CommandSpec) (*colab.Stream, error)) runDeps {
+		runner := &colabBenchTestRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch colabTestSubcmd(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 50.00 compute units\nUsage rate: 1.50/hr\nActive assignments: 0\n"}, nil
+				case "new":
+					return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+				case "stop":
+					return colab.RunResult{Stdout: "[colab] STOPPED\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: streamFn,
+		}
+		return runDeps{
+			resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_cuda", nil },
+			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
+			colabPreflight:   func(context.Context, *colab.Client, string) error { return nil },
+			deployBinary: func(_ context.Context, _ *colab.Client, opts colab.DeployOptions) (colab.DeployResult, error) {
+				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
+			},
+		}
+	}
+
+	baseCfg := RunConfig{
+		TargetConfig: TargetConfig{
+			Target:          TargetColab,
+			Engine:          EngineCUDANTT,
+			EffectiveEngine: EngineCUDANTT,
+			Accelerator:     AccelA100,
+			NoFibGo:         true,
+			JSON:            true,
+			Quiet:           true,
+		},
+		N: 10,
+	}
+
+	// 1 & 2: Worker exits early (before COMMIT) with exit code 4 (VRAM) or 3 (self-check).
+	// If runProtocolOnWorker calls Kill() on ErrUnexpectedWorkerEOF, sshCtx is canceled and
+	// Wait() returns context.Canceled (exit 5) instead of the worker's real exit code.
+	for _, tc := range []struct {
+		name       string
+		workerExit int
+		stderrLine string
+		wantExit   int
+	}{
+		{
+			name:       "early exit 4 insufficient VRAM",
+			workerExit: 4,
+			stderrLine: "fib_cuda: insufficient VRAM for cuda-ntt (requested_bytes=38900879871)\n",
+			wantExit:   ExitInfra,
+		},
+		{
+			name:       "early exit 3 self-check failure",
+			workerExit: 3,
+			stderrLine: "fib_cuda: self-check failed\n",
+			wantExit:   ExitVerifyFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out, errBuf bytes.Buffer
+			deps := newColabDeps(func(sshCtx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+				_, inW := io.Pipe()
+				return &colab.Stream{
+					Stdout: io.NopCloser(strings.NewReader("")),
+					Stdin:  inW,
+					Stderr: io.NopCloser(strings.NewReader(tc.stderrLine)),
+					Wait: func() (int, error) {
+						if sshCtx.Err() != nil {
+							return -1, sshCtx.Err()
+						}
+						return tc.workerExit, fmt.Errorf("exit status %d", tc.workerExit)
+					},
+				}, nil
+			})
+			code := runWithDeps(t.Context(), baseCfg, IO{Out: &out, Err: &errBuf}, deps)
+			if code != tc.wantExit {
+				t.Fatalf("%s: got exit code %d, want %d (err=%q)", tc.name, code, tc.wantExit, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), strings.TrimSpace(tc.stderrLine)) {
+				t.Errorf("%s: stderr %q missing %q", tc.name, errBuf.String(), strings.TrimSpace(tc.stderrLine))
+			}
+		})
+	}
+
+	// 3: Verification failure after PROOF kills SSH stream immediately (to prevent exports),
+	// so Wait() sees sshCtx canceled while parent ctx is still active -> must map to ExitVerifyFailed (3), not 5.
+	t.Run("post-proof verify mismatch kills ssh but keeps exit 3", func(t *testing.T) {
+		t.Parallel()
+		var sshCanceled atomic.Bool
+		var out, errBuf bytes.Buffer
+		deps := newColabDeps(func(sshCtx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+			p, err := startSimulatedFlintWorker(10, true, false, false, false)(sshCtx, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			return &colab.Stream{
+				Stdout: io.NopCloser(p.Stdout()),
+				Stdin:  p.Stdin(),
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait: func() (int, error) {
+					if sshCtx.Err() != nil {
+						sshCanceled.Store(true)
+						return -1, sshCtx.Err()
+					}
+					return p.Wait()
+				},
+			}, nil
+		})
+		cfg := baseCfg
+		cfg.Engine = EngineCPUFlint
+		cfg.EffectiveEngine = EngineCPUFlint
+		cfg.Accelerator = AccelCPU
+		code := runWithDeps(t.Context(), cfg, IO{Out: &out, Err: &errBuf}, deps)
+		if code != ExitVerifyFailed {
+			t.Fatalf("got exit code %d, want %d (err=%q)", code, ExitVerifyFailed, errBuf.String())
+		}
+		if !sshCanceled.Load() {
+			t.Fatal("expected orchestrator to cancel sshCtx on verification mismatch")
+		}
+	})
+
+	// 4: Parent context deadline exceeded still returns ExitTimeoutOrCanceled (5).
+	t.Run("parent timeout still returns exit 5", func(t *testing.T) {
+		t.Parallel()
+		parentCtx, cancel := context.WithCancel(t.Context())
+		var out, errBuf bytes.Buffer
+		deps := newColabDeps(func(sshCtx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+			_, inW := io.Pipe()
+			cancel()
+			return &colab.Stream{
+				Stdout: io.NopCloser(strings.NewReader("")),
+				Stdin:  inW,
+				Stderr: io.NopCloser(strings.NewReader("")),
+				Wait: func() (int, error) {
+					return -1, sshCtx.Err()
+				},
+			}, nil
+		})
+		code := runWithDeps(parentCtx, baseCfg, IO{Out: &out, Err: &errBuf}, deps)
+		if code != ExitTimeoutOrCanceled {
+			t.Fatalf("got exit code %d, want %d (err=%q)", code, ExitTimeoutOrCanceled, errBuf.String())
+		}
+	})
+}

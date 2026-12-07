@@ -54,9 +54,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func runBinary(t *testing.T, args ...string) (exitCode int, stdout, stderr string) {
+func runBinaryWithEnv(t *testing.T, extraEnv []string, args ...string) (exitCode int, stdout, stderr string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), compiledBinary, args...)
+	if len(extraEnv) > 0 {
+		cmd.Env = extraEnv
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -70,6 +73,50 @@ func runBinary(t *testing.T, args ...string) (exitCode int, stdout, stderr strin
 		}
 	}
 	return exitCode, outBuf.String(), errBuf.String()
+}
+
+func runBinary(t *testing.T, args ...string) (exitCode int, stdout, stderr string) {
+	t.Helper()
+	return runBinaryWithEnv(t, nil, args...)
+}
+
+// runBinaryNoADC isolates ADC credentials on both Linux/WSL and Windows (via WSLENV)
+// so 0-CU contract tests never reach real Google Colab credentials, never probe GCE
+// metadata (instant fail via nonexistent GOOGLE_APPLICATION_CREDENTIALS), and never
+// provision a VM.
+func runBinaryNoADC(t *testing.T, args ...string) (exitCode int, stdout, stderr string) {
+	t.Helper()
+	emptyGCloud := t.TempDir()
+	const missingCreds = "/nonexistent/fibgpu-0cu-no-adc.json"
+	base := os.Environ()
+	env := make([]string, 0, len(base)+3)
+	var existingWSL string
+	for _, kv := range base {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(k, "CLOUDSDK_CONFIG") || strings.EqualFold(k, "GOOGLE_APPLICATION_CREDENTIALS") {
+			continue
+		}
+		if runtime.GOOS == "windows" && strings.EqualFold(k, "WSLENV") {
+			existingWSL = v
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
+		"CLOUDSDK_CONFIG="+emptyGCloud,
+		"GOOGLE_APPLICATION_CREDENTIALS="+missingCreds,
+	)
+	if runtime.GOOS == "windows" {
+		wslEnv := "CLOUDSDK_CONFIG/p:GOOGLE_APPLICATION_CREDENTIALS"
+		if existingWSL != "" {
+			wslEnv = existingWSL + ":" + wslEnv
+		}
+		env = append(env, "WSLENV="+wslEnv)
+	}
+	return runBinaryWithEnv(t, env, args...)
 }
 
 func TestRootHelpAndVersionContract(t *testing.T) {
@@ -202,20 +249,14 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 			t.Errorf("explicit cuda-cufft --remote-build on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
 		}
 		// Auto (cuda-ntt) --remote-build on T4/L4/G4 passes static parse and exits 4 at 0 CU preflight.
-		cmd := exec.CommandContext(t.Context(), compiledBinary, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "--no-fibgo", "-q", "10")
-		cmd.Env = append(os.Environ(), "CLOUDSDK_CONFIG="+t.TempDir())
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		runErr := cmd.Run()
-		var exitErr *exec.ExitError
-		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 4 || outBuf.Len() != 0 || !strings.HasPrefix(errBuf.String(), "fibgpu: ") {
-			t.Errorf("auto cuda-ntt --remote-build on %s got err=%v out=%q stderr=%q, want exit=4", acc, runErr, outBuf.String(), errBuf.String())
+		c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "--no-fibgo", "-q", "10")
+		if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
+			t.Errorf("auto cuda-ntt --remote-build on %s got code=%d out=%q stderr=%q, want exit=4", acc, c, out, errStr)
 		}
 	}
 
 	// J2 A100 auto resolves to cuda-ntt and passes static parse (exits 4 on missing worker / Colab preflight at 0 CU).
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "A100", "10")
+	c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", "A100", "10")
 	if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
 		t.Errorf("GPU auto J2 on A100 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
 	}
@@ -225,25 +266,19 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		{"run", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibgo", "10"},
 		{"bench", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibgo", "10"},
 	} {
-		cmd := exec.CommandContext(t.Context(), compiledBinary, args...)
-		cmd.Env = append(os.Environ(), "CLOUDSDK_CONFIG="+t.TempDir())
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		runErr := cmd.Run()
-		var exitErr *exec.ExitError
-		rbLines := strings.Split(strings.TrimSuffix(errBuf.String(), "\n"), "\n")
-		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() != 4 || outBuf.Len() != 0 || !strings.HasPrefix(rbLines[len(rbLines)-1], "fibgpu: ") {
-			t.Errorf("%v got err=%v out=%q stderr=%q, want exit=4 empty stdout", args, runErr, outBuf.String(), errBuf.String())
+		c, out, errStr = runBinaryNoADC(t, args...)
+		rbLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
+		if c != 4 || out != "" || !strings.HasPrefix(rbLines[len(rbLines)-1], "fibgpu: ") {
+			t.Errorf("%v got code=%d out=%q stderr=%q, want exit=4 empty stdout", args, c, out, errStr)
 		}
 	}
 
 	// L4 --high-mem warning behavior with and without -q (both auto cuda-ntt and explicit cuda-cufft --allow-slow-fp64).
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "10")
+	c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", "L4", "--high-mem", "10")
 	if c != 4 || out != "" || !strings.Contains(errStr, "[fibgpu] warning:") {
 		t.Errorf("L4 --high-mem auto got code=%d stdout=%q stderr=%q, want code=4 with warning", c, out, errStr)
 	}
-	c, out, errStr = runBinary(t, "run", "--target", "colab", "--accelerator", "L4", "--engine", "cuda-cufft", "--high-mem", "--allow-slow-fp64", "--remote-build", "-q", "10")
+	c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", "L4", "--engine", "cuda-cufft", "--high-mem", "--allow-slow-fp64", "--remote-build", "-q", "10")
 	if c != 4 || out != "" || strings.Contains(errStr, "[fibgpu] warning:") {
 		t.Errorf("L4 --high-mem cuda-cufft --allow-slow-fp64 --remote-build -q got code=%d stdout=%q stderr=%q, want code=4 without warning", c, out, errStr)
 	}

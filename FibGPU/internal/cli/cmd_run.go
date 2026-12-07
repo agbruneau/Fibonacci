@@ -689,8 +689,12 @@ func runProtocolOnWorker(
 	}
 
 	protoRes, protoErr := protocol.RunSession(ctx, protoCfg, proc.Stdout(), proc.Stdin())
-	if protoErr != nil {
+	killedByOrchestrator := false
+	if protoErr != nil && !errors.Is(protoErr, protocol.ErrUnexpectedWorkerEOF) {
 		// Kill immediately before Wait so post-PROOF exports cannot run on verification failure.
+		// When stdout already reached EOF (worker exited before COMMIT/PROOF), wait without
+		// canceling the transport so the worker's real exit code (3 or 4) is preserved.
+		killedByOrchestrator = true
 		_ = proc.Kill()
 	}
 
@@ -698,8 +702,7 @@ func runProtocolOnWorker(
 	canceledOrTimedOut := (ctx.Err() != nil) ||
 		errors.Is(protoErr, context.Canceled) ||
 		errors.Is(protoErr, context.DeadlineExceeded) ||
-		errors.Is(waitErr, context.Canceled) ||
-		errors.Is(waitErr, context.DeadlineExceeded)
+		(!killedByOrchestrator && (errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded)))
 
 	mapped := protocol.MapWorkerExit(workerCode, canceledOrTimedOut, protoErr)
 	if mapped != ExitOK {
