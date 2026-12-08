@@ -4,7 +4,7 @@
 // # Role
 //
 // This package is the large-multiplication backend used by the Fibonacci
-// calculators once operand sizes exceed the FFT threshold (≈ 500k bits by
+// calculators once operand sizes exceed the FFT threshold (≈ 220k bits by
 // default). It provides a faster-than-Karatsuba multiplier for very large
 // integers, plus the supporting infrastructure: a pooled bump allocator, an
 // LRU FFT transform-result cache, and Fermat ring arithmetic.
