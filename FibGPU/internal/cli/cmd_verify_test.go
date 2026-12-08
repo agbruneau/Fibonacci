@@ -47,19 +47,19 @@ func TestVerifyWithDepsPathsAndGolden(t *testing.T) {
 	f10 := writeTestFIBC(t, tmpDir, "fib_10.fibc", 10, fibBigForVerifyTest(10))
 	f94 := writeTestFIBC(t, tmpDir, "fib_94.fibc", 94, fibBigForVerifyTest(94))
 
-	// Valid --no-fibgo human + JSON output.
+	// Valid --no-fibcpu human + JSON output.
 	var out, errBuf bytes.Buffer
-	code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
 	if code != ExitOK || errBuf.Len() != 0 {
-		t.Fatalf("verify f10 no-fibgo code=%d err=%q", code, errBuf.String())
+		t.Fatalf("verify f10 no-fibcpu code=%d err=%q", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "verified=true\n") || !strings.Contains(out.String(), "fibgo_cross_check=null\n") || !strings.Contains(out.String(), "parity_ok=null\n") {
+	if !strings.Contains(out.String(), "verified=true\n") || !strings.Contains(out.String(), "fibcpu_cross_check=null\n") || !strings.Contains(out.String(), "parity_ok=null\n") {
 		t.Errorf("unexpected human verify output:\n%s", out.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	code = verifyWithDeps(t.Context(), VerifyConfig{File: f94, NoFibGo: true, JSON: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: f94, NoFibCPU: true, JSON: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
 	if code != ExitOK || !strings.Contains(errBuf.String(), "[fibgpu] verifying ") {
 		t.Fatalf("verify f94 JSON code=%d err=%q", code, errBuf.String())
 	}
@@ -71,9 +71,9 @@ func TestVerifyWithDepsPathsAndGolden(t *testing.T) {
 		t.Errorf("unexpected decoded verify JSON: %v", decoded)
 	}
 
-	// Valid --parity with mocked FibGo.
+	// Valid --parity with mocked FibCPU.
 	depsOK := defaultVerifyDeps()
-	depsOK.resolveFibGo = func(string) (string, error) { return "/mock/fibcalc", nil }
+	depsOK.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
 	depsOK.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
 	depsOK.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return fibBigForVerifyTest(10), nil }
 
@@ -83,7 +83,7 @@ func TestVerifyWithDepsPathsAndGolden(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("verify --parity mock code=%d err=%q", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), `"fibgo_cross_check":true`) || !strings.Contains(out.String(), `"parity_ok":true`) {
+	if !strings.Contains(out.String(), `"fibcpu_cross_check":true`) || !strings.Contains(out.String(), `"parity_ok":true`) {
 		t.Errorf("expected cross check & parity true in JSON: %s", out.String())
 	}
 }
@@ -105,15 +105,15 @@ func TestVerifyErrorMappings(t *testing.T) {
 		t.Fatalf("WriteFile corrupt: %v", wErr)
 	}
 	var out, errBuf bytes.Buffer
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: corrupt, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitVerifyFailed || out.Len() != 0 {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: corrupt, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitVerifyFailed || out.Len() != 0 {
 		t.Errorf("corrupt file got code=%d out=%q, want 3 empty stdout", code, out.String())
 	}
 
 	// Missing file and directory -> ExitUsage (2).
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: filepath.Join(tmpDir, "absent.fibc"), NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: filepath.Join(tmpDir, "absent.fibc"), NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
 		t.Errorf("absent file got code=%d, want 2", code)
 	}
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: tmpDir, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: tmpDir, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
 		t.Errorf("directory path got code=%d, want 2", code)
 	}
 
@@ -122,7 +122,7 @@ func TestVerifyErrorMappings(t *testing.T) {
 		unreadable := filepath.Join(tmpDir, "unreadable.fibc")
 		if wErr := os.WriteFile(unreadable, []byte("x"), 0o000); wErr == nil {
 			t.Cleanup(func() { _ = os.Chmod(unreadable, 0o600) })
-			if code := verifyWithDeps(t.Context(), VerifyConfig{File: unreadable, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
+			if code := verifyWithDeps(t.Context(), VerifyConfig{File: unreadable, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps()); code != ExitUsage {
 				t.Errorf("unreadable file got code=%d, want 2", code)
 			}
 		}
@@ -144,7 +144,7 @@ func TestVerifyErrorMappings(t *testing.T) {
 	depsIO.analyze = func(context.Context, io.Reader, []uint64, fibc.ZstdDecompressor) (fibc.Summary, bool, error) {
 		return fibc.Summary{}, false, fibc.ErrReadIO
 	}
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsIO); code != ExitInfra {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsIO); code != ExitInfra {
 		t.Errorf("ErrReadIO got code=%d, want 4", code)
 	}
 
@@ -153,39 +153,39 @@ func TestVerifyErrorMappings(t *testing.T) {
 	depsNoZstd.analyze = func(context.Context, io.Reader, []uint64, fibc.ZstdDecompressor) (fibc.Summary, bool, error) {
 		return fibc.Summary{}, true, fibc.ErrZstdUnavailable
 	}
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsNoZstd); code != ExitInfra {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsNoZstd); code != ExitInfra {
 		t.Errorf("ErrZstdUnavailable got code=%d, want 4", code)
 	}
 
-	// Missing FibGo without --no-fibgo -> ExitInfra (4) mentioning --fibgo-bin and --no-fibgo.
-	depsNoFibGo := defaultVerifyDeps()
-	depsNoFibGo.resolveFibGo = func(string) (string, error) {
-		return "", oracle.ErrFibGoNotFound
+	// Missing FibCPU without --no-fibcpu -> ExitInfra (4) mentioning --fibcpu-bin and --no-fibcpu.
+	depsNoFibCPU := defaultVerifyDeps()
+	depsNoFibCPU.resolveFibCPU = func(string) (string, error) {
+		return "", oracle.ErrFibCPUNotFound
 	}
 	errBuf.Reset()
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsNoFibGo); code != ExitInfra {
-		t.Errorf("missing FibGo got code=%d, want 4", code)
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsNoFibCPU); code != ExitInfra {
+		t.Errorf("missing FibCPU got code=%d, want 4", code)
 	}
 
-	// FibGo mod10e18 mismatch -> ExitVerifyFailed (3).
+	// FibCPU mod10e18 mismatch -> ExitVerifyFailed (3).
 	depsModMismatch := defaultVerifyDeps()
-	depsModMismatch.resolveFibGo = func(string) (string, error) { return "/mock/fibcalc", nil }
+	depsModMismatch.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
 	depsModMismatch.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "999999999999999999", nil }
 	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsModMismatch); code != ExitVerifyFailed {
-		t.Errorf("FibGo mod mismatch got code=%d, want 3", code)
+		t.Errorf("FibCPU mod mismatch got code=%d, want 3", code)
 	}
 
-	// FibGo SHA-256 parity mismatch -> ExitVerifyFailed (3).
+	// FibCPU SHA-256 parity mismatch -> ExitVerifyFailed (3).
 	depsSHAMismatch := defaultVerifyDeps()
-	depsSHAMismatch.resolveFibGo = func(string) (string, error) { return "/mock/fibcalc", nil }
+	depsSHAMismatch.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
 	depsSHAMismatch.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
 	depsSHAMismatch.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return big.NewInt(56), nil }
 	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsSHAMismatch); code != ExitVerifyFailed {
-		t.Errorf("FibGo SHA mismatch got code=%d, want 3", code)
+		t.Errorf("FibCPU SHA mismatch got code=%d, want 3", code)
 	}
 
 	// Broken stdout writer -> ExitInfra (4).
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: brokenWriter{}, Err: &errBuf}, defaultVerifyDeps()); code != ExitInfra {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: brokenWriter{}, Err: &errBuf}, defaultVerifyDeps()); code != ExitInfra {
 		t.Errorf("broken stdout got code=%d, want 4", code)
 	}
 
@@ -194,7 +194,7 @@ func TestVerifyErrorMappings(t *testing.T) {
 	depsBadSum.analyze = func(context.Context, io.Reader, []uint64, fibc.ZstdDecompressor) (fibc.Summary, bool, error) {
 		return fibc.Summary{N: 10, Bitlen: 7}, false, nil
 	}
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsBadSum); code != ExitVerifyFailed {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsBadSum); code != ExitVerifyFailed {
 		t.Errorf("oracle bitlen mismatch got code=%d, want 3", code)
 	}
 	depsBadRes := defaultVerifyDeps()
@@ -208,7 +208,7 @@ func TestVerifyErrorMappings(t *testing.T) {
 			Residues: make([]uint64, 8),
 		}, false, nil
 	}
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsBadRes); code != ExitVerifyFailed {
+	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsBadRes); code != ExitVerifyFailed {
 		t.Errorf("oracle residue mismatch got code=%d, want 3", code)
 	}
 }
@@ -260,7 +260,7 @@ func TestVerifyParityHeaderPreflight(t *testing.T) {
 	// Without --parity, the same truncated header-only file MUST still fail with ExitVerifyFailed (3).
 	out.Reset()
 	errBuf.Reset()
-	code = verifyWithDeps(t.Context(), VerifyConfig{File: hdr100G, NoFibGo: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: hdr100G, NoFibCPU: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
 	if code != ExitVerifyFailed || out.Len() != 0 {
 		t.Errorf("non-parity on truncated n=10^11 header got code=%d out=%q stderr=%q, want code=3 empty stdout",
 			code, out.String(), errBuf.String())

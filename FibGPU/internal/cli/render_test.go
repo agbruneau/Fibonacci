@@ -54,7 +54,7 @@ func TestRenderRunHumanAndJSON(t *testing.T) {
 		ChallengePrimesCount: 8,
 		CassiniOK:            true,
 		DoublingOK:           true,
-		FibGoCrossCheck:      nil,
+		FibCPUCrossCheck:     nil,
 		ComputeMS:            1.5,
 		VerifyMS:             0.25,
 		WallMS:               2.0,
@@ -66,14 +66,14 @@ func TestRenderRunHumanAndJSON(t *testing.T) {
 		t.Fatalf("RenderRun human error: %v", err)
 	}
 	assertPureASCIIAndLF(t, human.String())
-	for _, want := range []string{"max_roe=null\n", "fibgo_cross_check=null\n", "cu_delta=0\n", "accelerator=local\n"} {
+	for _, want := range []string{"max_roe=null\n", "fibcpu_cross_check=null\n", "cu_delta=0\n", "accelerator=local\n"} {
 		if !strings.Contains(human.String(), want) {
 			t.Errorf("human output missing %q:\n%s", want, human.String())
 		}
 	}
 
 	res.MaxROE = &roe
-	res.FibGoCrossCheck = &cross
+	res.FibCPUCrossCheck = &cross
 	var jsonBuf bytes.Buffer
 	if err := cli.RenderRun(&jsonBuf, res, true); err != nil {
 		t.Fatalf("RenderRun json error: %v", err)
@@ -108,7 +108,7 @@ func TestRenderVerifyBenchAndColab(t *testing.T) {
 		Mod10e18:             "000000000000000055",
 		Verified:             true,
 		ChallengePrimesCount: 8,
-		FibGoCrossCheck:      &parity,
+		FibCPUCrossCheck:     &parity,
 		ParityOK:             nil,
 		VerifyMS:             0.42,
 	}

@@ -31,7 +31,7 @@ type workerProcess interface {
 type runDeps struct {
 	resolveWorkerBin     func(target, engine string) (string, error)
 	resolveCUDASourceDir func() (string, error)
-	resolveFibGo         func(explicit string) (string, error)
+	resolveFibCPU        func(explicit string) (string, error)
 	startWorker          func(ctx context.Context, bin string, args []string) (workerProcess, error)
 	newColabClient       func(colabConfig string) *colab.Client
 	colabPreflight       func(ctx context.Context, client *colab.Client, colabConfig string) error
@@ -47,7 +47,7 @@ func defaultRunDeps() runDeps {
 	return runDeps{
 		resolveWorkerBin:     resolveLocalWorkerBin,
 		resolveCUDASourceDir: resolveLocalCUDASourceDir,
-		resolveFibGo:         oracle.ResolveFibGoBin,
+		resolveFibCPU:        oracle.ResolveFibCPUBin,
 		startWorker:          startOSWorker,
 		newColabClient: func(colabConfig string) *colab.Client {
 			return colab.NewClient(colab.NewDefaultRunner(), colabConfig)
@@ -440,7 +440,7 @@ func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result,
 		ChallengePrimesCount: protoRes.ChallengePrimesCount,
 		CassiniOK:            protoRes.CassiniOK,
 		DoublingOK:           protoRes.DoublingOK,
-		FibGoCrossCheck:      protoRes.FibGoCrossCheck,
+		FibCPUCrossCheck:     protoRes.FibCPUCrossCheck,
 		ComputeMS:            protoRes.ComputeMS,
 		VerifyMS:             protoRes.VerifyMS,
 		WallMS:               float64(elapsed.Microseconds()) / 1000.0,
@@ -471,12 +471,12 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact strin
 		workerArtifact = workerBin
 	}
 
-	if !cfg.NoFibGo && deps.crossCheckFn == nil {
-		resolveFG := deps.resolveFibGo
+	if !cfg.NoFibCPU && deps.crossCheckFn == nil {
+		resolveFG := deps.resolveFibCPU
 		if resolveFG == nil {
-			resolveFG = oracle.ResolveFibGoBin
+			resolveFG = oracle.ResolveFibCPUBin
 		}
-		if _, fErr := resolveFG(cfg.FibGoBin); fErr != nil {
+		if _, fErr := resolveFG(cfg.FibCPUBin); fErr != nil {
 			return "", ExitInfra, fErr
 		}
 	}
@@ -682,8 +682,8 @@ func runProtocolOnWorker(
 	protoCfg := protocol.Config{
 		N:              cfg.N,
 		ExpectedEngine: cfg.EffectiveEngine,
-		FibGoBin:       cfg.FibGoBin,
-		NoFibGo:        cfg.NoFibGo,
+		FibCPUBin:      cfg.FibCPUBin,
+		NoFibCPU:       cfg.NoFibCPU,
 		PrimeSource:    deps.primeSource,
 		CrossCheckFn:   deps.crossCheckFn,
 	}

@@ -106,7 +106,7 @@ if ($vecs.Count -ne 6) {
 }
 foreach ($v in $vecs) {
     $global:LASTEXITCODE = 0
-    & $env:FIBGPU_BIN verify --no-fibgo -q $v.FullName | Out-Null
+    & $env:FIBGPU_BIN verify --no-fibcpu -q $v.FullName | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL: fibgpu verify failed on $($v.Name) (exit $LASTEXITCODE)" -ForegroundColor Red
         exit 1

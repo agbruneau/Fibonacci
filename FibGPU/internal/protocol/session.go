@@ -22,8 +22,8 @@ const (
 type Config struct {
 	N              uint64
 	ExpectedEngine string
-	FibGoBin       string
-	NoFibGo        bool
+	FibCPUBin      string
+	NoFibCPU       bool
 	PrimeSource    io.Reader
 	CrossCheckFn   func(ctx context.Context, n uint64) (string, error)
 }
@@ -43,7 +43,7 @@ type Result struct {
 	CassiniOK            bool
 	DoublingOK           bool
 	ChallengePrimesCount int
-	FibGoCrossCheck      *bool
+	FibCPUCrossCheck     *bool
 }
 
 // RunSession executes the complete COMMIT -> CHALLENGE -> PROOF handshake against a worker.
@@ -73,7 +73,7 @@ func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn i
 	if err != nil {
 		return Result{}, err
 	}
-	fibgoCross, err := prevalidateCommit(ctx, cfg, commit)
+	fibcpuCross, err := prevalidateCommit(ctx, cfg, commit)
 	if err != nil {
 		return Result{}, err
 	}
@@ -107,7 +107,7 @@ func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn i
 		CassiniOK:            proof.CassiniOK,
 		DoublingOK:           proof.DoublingOK,
 		ChallengePrimesCount: oracle.ChallengePrimeCount,
-		FibGoCrossCheck:      fibgoCross,
+		FibCPUCrossCheck:     fibcpuCross,
 	}, nil
 }
 
@@ -202,22 +202,22 @@ func prevalidateCommit(ctx context.Context, cfg Config, commit CommitMessage) (*
 		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != expected %q", ErrVerifyMismatch, commit.Mod10e18, wantMod18)
 	}
 
-	if cfg.NoFibGo {
+	if cfg.NoFibCPU {
 		return nil, nil
 	}
 
-	fibgoMod18, err := runFibGoCheck(ctx, cfg)
+	fibcpuMod18, err := runFibCPUCheck(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if fibgoMod18 != commit.Mod10e18 {
-		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != FibGo %q", ErrVerifyMismatch, commit.Mod10e18, fibgoMod18)
+	if fibcpuMod18 != commit.Mod10e18 {
+		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != FibCPU %q", ErrVerifyMismatch, commit.Mod10e18, fibcpuMod18)
 	}
 	ok := true
 	return &ok, nil
 }
 
-func runFibGoCheck(ctx context.Context, cfg Config) (string, error) {
+func runFibCPUCheck(ctx context.Context, cfg Config) (string, error) {
 	if cfg.CrossCheckFn != nil {
 		digits, err := cfg.CrossCheckFn(ctx, cfg.N)
 		if err != nil {
@@ -228,11 +228,11 @@ func runFibGoCheck(ctx context.Context, cfg Config) (string, error) {
 		}
 		return digits, nil
 	}
-	bin, err := oracle.ResolveFibGoBin(cfg.FibGoBin)
+	bin, err := oracle.ResolveFibCPUBin(cfg.FibCPUBin)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrWorkerInfra, err)
 	}
-	digits, err := (oracle.FibGoAdapter{}).CrossCheckLastDigits18(ctx, bin, cfg.N)
+	digits, err := (oracle.FibCPUAdapter{}).CrossCheckLastDigits18(ctx, bin, cfg.N)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()

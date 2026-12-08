@@ -157,7 +157,7 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 
 	deps := runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
-		resolveFibGo:     func(string) (string, error) { return "/mock/fibcalc", nil },
+		resolveFibCPU:    func(string) (string, error) { return "/mock/fibcalc", nil },
 		crossCheckFn: func(context.Context, uint64) (string, error) {
 			return "000000000000000055", nil
 		},
@@ -190,7 +190,7 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 	}
 	if decoded["schema_version"] != float64(1) || decoded["verified"] != true ||
 		decoded["accelerator"] != "local" || decoded["max_roe"] != nil ||
-		decoded["fibgo_cross_check"] != true || decoded["cu_delta"] != float64(0) ||
+		decoded["fibcpu_cross_check"] != true || decoded["cu_delta"] != float64(0) ||
 		decoded["mod10e18"] != "000000000000000055" {
 		t.Errorf("unexpected run JSON payload: %v", decoded)
 	}
@@ -223,7 +223,7 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 			Target:          TargetLocal,
 			Engine:          EngineCPUFlint,
 			EffectiveEngine: EngineCPUFlint,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			Quiet:           false,
 		},
 		N:         10,
@@ -317,25 +317,25 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	}
 	var out, errBuf bytes.Buffer
 	code := runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 	}, IO{Out: &out, Err: &errBuf}, depsNoWorker)
 	if code != ExitInfra || out.Len() != 0 || !strings.Contains(errBuf.String(), "fib_flint missing") {
 		t.Errorf("missing worker got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
-	// Missing FibGo without --no-fibgo -> ExitInfra (4).
-	depsNoFibGo := runDeps{
+	// Missing FibCPU without --no-fibcpu -> ExitInfra (4).
+	depsNoFibCPU := runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
-		resolveFibGo:     func(string) (string, error) { return "", oracle.ErrFibGoNotFound },
+		resolveFibCPU:    func(string) (string, error) { return "", oracle.ErrFibCPUNotFound },
 	}
 	errBuf.Reset()
 	code = runWithDeps(t.Context(), RunConfig{
 		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, Quiet: true},
 		N:            10,
-	}, IO{Out: &out, Err: &errBuf}, depsNoFibGo)
+	}, IO{Out: &out, Err: &errBuf}, depsNoFibCPU)
 	if code != ExitInfra {
-		t.Errorf("missing FibGo got code=%d, want 4", code)
+		t.Errorf("missing FibCPU got code=%d, want 4", code)
 	}
 
 	// Worker exiting 4 (e.g. RAM guard) -> ExitInfra (4) with diagnostic.
@@ -359,7 +359,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	}
 	errBuf.Reset()
 	code = runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 	}, IO{Out: &out, Err: &errBuf}, depsRAM)
 	if code != ExitInfra || !strings.Contains(errBuf.String(), "RAM pre-allocation guard") {
@@ -369,7 +369,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	// Export path is a directory or missing parent dir -> ExitInfra (4).
 	errBuf.Reset()
 	code = runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 		ExportBin:    t.TempDir(),
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
@@ -381,7 +381,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 
 	errBuf.Reset()
 	code = runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 		ExportDec:    filepath.Join(t.TempDir(), "no-such-dir", "out.dec"),
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
@@ -394,7 +394,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	// Start worker failure -> ExitInfra (4).
 	errBuf.Reset()
 	code = runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
@@ -408,7 +408,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 
 	// Broken stdout writer -> ExitInfra (4).
 	code = runWithDeps(t.Context(), RunConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true, Quiet: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
 	}, IO{Out: brokenWriter{}, Err: &errBuf}, runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
@@ -453,7 +453,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		{
 			name: "export-bin-missing-parent",
 			cfg: RunConfig{
-				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 				N:            10,
 				ExportBin:    filepath.Join(tmpDir, "missing-dir", "out.fibc"),
 			},
@@ -461,7 +461,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		{
 			name: "export-dec-is-dir",
 			cfg: RunConfig{
-				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
+				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 				N:            10,
 				ExportDec:    tmpDir,
 			},
@@ -563,7 +563,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Accelerator:     AccelT4,
 				Session:         "fibgpu-keep-j3",
 				Keep:            true,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				JSON:            true,
 			},
 			N:         10,
@@ -647,7 +647,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N:         10,
@@ -726,7 +726,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N:         10,
@@ -750,12 +750,12 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("happy_path_single_session_and_local_fibgo", func(t *testing.T) {
+	t.Run("happy_path_single_session_and_local_fibcpu", func(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
 		var usageCalls, newCalls, stopCalls int
 		var streamArgs []string
-		var fibGoChecked bool
+		var fibCPUChecked bool
 
 		runner := &colabBenchTestRunner{
 			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
@@ -803,7 +803,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
 			},
 			crossCheckFn: func(_ context.Context, n uint64) (string, error) {
-				fibGoChecked = true
+				fibCPUChecked = true
 				return oracle.FormatMod10e18(n), nil
 			},
 		}
@@ -827,8 +827,8 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		if code != ExitOK {
 			t.Fatalf("colab run code=%d err=%q", code, errBuf.String())
 		}
-		if newCalls != 1 || stopCalls != 1 || !fibGoChecked {
-			t.Fatalf("expected new=1 stop=1 fibGo=true, got new=%d stop=%d fibGo=%v", newCalls, stopCalls, fibGoChecked)
+		if newCalls != 1 || stopCalls != 1 || !fibCPUChecked {
+			t.Fatalf("expected new=1 stop=1 fibCPU=true, got new=%d stop=%d fibCPU=%v", newCalls, stopCalls, fibCPUChecked)
 		}
 		if len(streamArgs) < 9 || streamArgs[0] != "--auth=adc" || streamArgs[1] != "--config" || streamArgs[2] != "/tmp/run-cfg.json" || streamArgs[3] != "ssh" {
 			t.Fatalf("unexpected SSHStream args: %v", streamArgs)
@@ -842,7 +842,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			t.Fatalf("invalid colab run JSON %q: %v", out.String(), err)
 		}
 		if !decoded.Verified || decoded.Target != TargetColab || decoded.Accelerator != AccelCPU ||
-			decoded.FibGoCrossCheck == nil || !*decoded.FibGoCrossCheck || decoded.CUDelta <= 0 {
+			decoded.FibCPUCrossCheck == nil || !*decoded.FibCPUCrossCheck || decoded.CUDelta <= 0 {
 			t.Fatalf("unexpected colab RunResult: %+v", decoded)
 		}
 	})
@@ -886,7 +886,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -911,7 +911,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -932,7 +932,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -962,7 +962,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Engine:          EngineCPUFlint,
 				EffectiveEngine: EngineCPUFlint,
 				Accelerator:     AccelCPU,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -1155,8 +1155,8 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 			}
 			return cudaBin, nil
 		},
-		resolveFibGo: func(string) (string, error) { return "/mock/fibcalc", nil },
-		crossCheckFn: func(context.Context, uint64) (string, error) { return "000000000000000055", nil },
+		resolveFibCPU: func(string) (string, error) { return "/mock/fibcalc", nil },
+		crossCheckFn:  func(context.Context, uint64) (string, error) { return "000000000000000055", nil },
 		startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
 			localArgs = append([]string(nil), args...)
 			return startSimulatedCuFFTWorker(10, 0.125)(ctx, bin, args)
@@ -1203,7 +1203,7 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 			Target:          TargetLocal,
 			Engine:          EngineCUDACuFFT,
 			EffectiveEngine: EngineCUDACuFFT,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			Quiet:           true,
 		},
 		N: 10,
@@ -1252,7 +1252,7 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 			EffectiveEngine: EngineCUDACuFFT,
 			Accelerator:     AccelA100,
 			HighMem:         true,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			JSON:            true,
 			Quiet:           true,
 		},
@@ -1380,7 +1380,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 				HighMem:         true,
 				RemoteBuild:     true,
 				ColabConfig:     "/tmp/rb.json",
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				JSON:            true,
 				Quiet:           false,
 			},
@@ -1484,7 +1484,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 				EffectiveEngine: EngineCUDACuFFT,
 				Accelerator:     AccelA100,
 				RemoteBuild:     true,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -1517,7 +1517,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 				EffectiveEngine: EngineCUDACuFFT,
 				Accelerator:     AccelA100,
 				RemoteBuild:     true,
-				NoFibGo:         true,
+				NoFibCPU:        true,
 				Quiet:           true,
 			},
 			N: 10,
@@ -1568,7 +1568,7 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 							EffectiveEngine: EngineCUDACuFFT,
 							Accelerator:     acc,
 							RemoteBuild:     rb,
-							NoFibGo:         true,
+							NoFibCPU:        true,
 							Quiet:           true,
 						},
 						N: 10,
@@ -1732,7 +1732,7 @@ func TestRunCUDANTTLocalAndColab(t *testing.T) {
 			Target:          TargetLocal,
 			Engine:          EngineCUDANTT,
 			EffectiveEngine: EngineCUDANTT,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			JSON:            true,
 			Quiet:           true,
 		},
@@ -1807,7 +1807,7 @@ func TestRunCUDANTTLocalAndColab(t *testing.T) {
 			Engine:          EngineAuto,
 			EffectiveEngine: EngineCUDANTT,
 			Accelerator:     AccelT4,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			JSON:            true,
 			Quiet:           true,
 		},
@@ -1972,7 +1972,7 @@ func TestResolveLocalWorkerBinCUDANTT(t *testing.T) {
 			Engine:          EngineCUDANTT,
 			EffectiveEngine: EngineCUDANTT,
 			Accelerator:     AccelT4,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			Quiet:           true,
 		},
 		N: 10,
@@ -2025,7 +2025,7 @@ func TestRunColabStreamWorkerPreservesExitCodes3And4(t *testing.T) {
 			Engine:          EngineCUDANTT,
 			EffectiveEngine: EngineCUDANTT,
 			Accelerator:     AccelA100,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			JSON:            true,
 			Quiet:           true,
 		},

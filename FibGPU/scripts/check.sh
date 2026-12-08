@@ -77,7 +77,7 @@ step "4. arch_test, invariants_test, golden FIBC vectors, and closed-stderr bina
 go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
 vec_count=0
 for f in contracts/fib_*.fibc; do
-    ./build/fibgpu verify --no-fibgo -q "$f" >/dev/null
+    ./build/fibgpu verify --no-fibcpu -q "$f" >/dev/null
     vec_count=$((vec_count + 1))
 done
 if [ "${vec_count}" -ne 6 ]; then

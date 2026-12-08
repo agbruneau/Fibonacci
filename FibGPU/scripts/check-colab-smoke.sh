@@ -27,14 +27,14 @@ if [ ! -x "./build/fib_flint" ]; then
     bash "${SCRIPT_DIR}/build-flint-wsl.sh"
 fi
 
-# Step 1: Preflight 0-CU doctor check and read-only FibGo binary resolution.
+# Step 1: Preflight 0-CU doctor check and read-only FibCPU binary resolution.
 step "1. fibgpu colab doctor --json (0 CU)"
 ./build/fibgpu colab doctor --json -q >/dev/null
 
-FIBGO_BIN="../FibGo/fibcalc"
-if [ ! -x "${FIBGO_BIN}" ]; then
-    go build -C ../FibGo -o "${TMP_DIR}/fibcalc" ./cmd/fibcalc
-    FIBGO_BIN="${TMP_DIR}/fibcalc"
+FIBCPU_BIN="../FibCPU/fibcalc"
+if [ ! -x "${FIBCPU_BIN}" ]; then
+    go build -C ../FibCPU -o "${TMP_DIR}/fibcalc" ./cmd/fibcalc
+    FIBCPU_BIN="${TMP_DIR}/fibcalc"
 fi
 
 # Step 2: Snapshot sessions and CU usage before provisioning.
@@ -43,8 +43,8 @@ sessions_before_json="$(./build/fibgpu colab status --json -q)"
 usage_before_json="$(./build/fibgpu colab usage --json -q)"
 
 # Step 3: Execute certified F(10^6) on Colab CPU standard via cpu-flint.
-step "3. run F(1000000) on Colab CPU with local FibGo cross-check"
-run_json="$(./build/fibgpu run --target colab --accelerator cpu --engine cpu-flint --fibgo-bin "${FIBGO_BIN}" --json 1000000)"
+step "3. run F(1000000) on Colab CPU with local FibCPU cross-check"
+run_json="$(./build/fibgpu run --target colab --accelerator cpu --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" --json 1000000)"
 printf '%s\n' "${run_json}"
 
 python3 - "${run_json}" <<'PYEOF'
@@ -60,7 +60,7 @@ checks = [
     ("challenge_primes_count", data.get("challenge_primes_count") == 8),
     ("cassini_ok", data.get("cassini_ok") is True),
     ("doubling_ok", data.get("doubling_ok") is True),
-    ("fibgo_cross_check", data.get("fibgo_cross_check") is True),
+    ("fibcpu_cross_check", data.get("fibcpu_cross_check") is True),
     ("max_roe", data.get("max_roe") is None),
 ]
 failed = [name for name, ok in checks if not ok]

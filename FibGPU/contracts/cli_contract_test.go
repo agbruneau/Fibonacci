@@ -199,7 +199,7 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		{"run", "--target", "colab", "--accelerator", "t4", "10"},
 		{"run", "--target", "colab", "--accelerator", "T4", "--engine", "cuda-cufft", "10"},
 		{"run", "--target", "colab", "--accelerator", "cpu", "--engine", "auto", "--remote-build", "10"},
-		{"run", "--fibgo-bin", "/tmp/fibcalc", "--no-fibgo", "10"},
+		{"run", "--fibcpu-bin", "/tmp/fibcalc", "--no-fibcpu", "10"},
 		{"bench", "--export-bin", "x.fibc", "10"},
 		{"verify", "/path/that/does/not/exist.fibc"},
 		{"verify", t.TempDir()},
@@ -212,14 +212,14 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 		}
 	}
 
-	// Verify --parity --no-fibgo on an existing regular file must exit 2.
+	// Verify --parity --no-fibcpu on an existing regular file must exit 2.
 	existing := filepath.Join(t.TempDir(), "sample.fibc")
 	if err := os.WriteFile(existing, []byte("FIBC"), 0o600); err != nil {
 		t.Fatalf("create sample file: %v", err)
 	}
-	c, out, errStr := runBinary(t, "verify", "--parity", "--no-fibgo", existing)
+	c, out, errStr := runBinary(t, "verify", "--parity", "--no-fibcpu", existing)
 	if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
-		t.Errorf("verify --parity --no-fibgo got code=%d stdout=%q stderr=%q", c, out, errStr)
+		t.Errorf("verify --parity --no-fibcpu got code=%d stdout=%q stderr=%q", c, out, errStr)
 	}
 
 	// FM-12: verify --parity on a FIBC v1 file whose header has n > 10^8 (e.g. 10^11) must exit 2 statically without streaming limbs.
@@ -249,7 +249,7 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 			t.Errorf("explicit cuda-cufft --remote-build on %s got code=%d stdout=%q stderr=%q, want code=2", acc, c, out, errStr)
 		}
 		// Auto (cuda-ntt) --remote-build on T4/L4/G4 passes static parse and exits 4 at 0 CU preflight.
-		c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "--no-fibgo", "-q", "10")
+		c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", acc, "--remote-build", "--no-fibcpu", "-q", "10")
 		if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
 			t.Errorf("auto cuda-ntt --remote-build on %s got code=%d out=%q stderr=%q, want exit=4", acc, c, out, errStr)
 		}
@@ -263,8 +263,8 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 
 	// FM-25: --remote-build on A100 (run and bench) passes static parse without requiring local build/fib_cuda and exits 4 at 0 CU when preflight fails.
 	for _, args := range [][]string{
-		{"run", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibgo", "10"},
-		{"bench", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibgo", "10"},
+		{"run", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibcpu", "10"},
+		{"bench", "--target", "colab", "--accelerator", "A100", "--remote-build", "--no-fibcpu", "10"},
 	} {
 		c, out, errStr = runBinaryNoADC(t, args...)
 		rbLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
@@ -285,7 +285,7 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 
 	// Local --engine cuda-cufft and --engine cuda-ntt exit cleanly with code 4 on no-GPU host or missing build/fib_cuda.
 	for _, eng := range []string{"cuda-cufft", "cuda-ntt"} {
-		c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", eng, "--no-fibgo", "10")
+		c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", eng, "--no-fibcpu", "10")
 		errLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
 		if c != 4 || out != "" || !strings.HasPrefix(errLines[len(errLines)-1], "fibgpu: ") {
 			t.Errorf("local %s without GPU got code=%d stdout=%q stderr=%q, want code=4 empty stdout", eng, c, out, errStr)
@@ -347,7 +347,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 	}
 
 	for _, vec := range vectors {
-		code, stdout, stderr := runBinary(t, "verify", "--no-fibgo", "--json", "-q", vec.File)
+		code, stdout, stderr := runBinary(t, "verify", "--no-fibcpu", "--json", "-q", vec.File)
 		if code != 0 || stderr != "" {
 			t.Fatalf("verify %s got code=%d stderr=%q", vec.File, code, stderr)
 		}
@@ -358,7 +358,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		if got["schema_version"] != float64(1) || got["verified"] != true ||
 			got["sha256"] != vec.SHA256 || got["top18_digits"] != vec.Top18 ||
 			got["mod10e18"] != vec.Mod18 || got["challenge_primes_count"] != float64(8) ||
-			got["fibgo_cross_check"] != nil || got["parity_ok"] != nil {
+			got["fibcpu_cross_check"] != nil || got["parity_ok"] != nil {
 			t.Errorf("verify %s JSON mismatch: %v", vec.File, got)
 		}
 	}
@@ -374,7 +374,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 	if wErr := os.WriteFile(corruptPath, flipped, 0o600); wErr != nil {
 		t.Fatalf("write corrupt file: %v", wErr)
 	}
-	cCode, cOut, cErr := runBinary(t, "verify", "--no-fibgo", corruptPath)
+	cCode, cOut, cErr := runBinary(t, "verify", "--no-fibcpu", corruptPath)
 	cLines := strings.Split(strings.TrimSuffix(cErr, "\n"), "\n")
 	if cCode != 3 || cOut != "" || !strings.HasPrefix(cLines[len(cLines)-1], "fibgpu: ") {
 		t.Errorf("corrupt fib_94 got code=%d out=%q err=%q, want code=3 empty stdout", cCode, cOut, cErr)
@@ -386,7 +386,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 	if wErr := os.WriteFile(lowCorruptPath, lowFlipped, 0o600); wErr != nil {
 		t.Fatalf("write low corrupt file: %v", wErr)
 	}
-	lCode, lOut, lErr := runBinary(t, "verify", "--no-fibgo", "-q", lowCorruptPath)
+	lCode, lOut, lErr := runBinary(t, "verify", "--no-fibcpu", "-q", lowCorruptPath)
 	if lCode != 3 || lOut != "" || !strings.HasPrefix(lErr, "fibgpu: ") {
 		t.Errorf("low-limb corrupt fib_94 -q got code=%d out=%q err=%q, want code=3 empty stdout", lCode, lOut, lErr)
 	}
@@ -403,7 +403,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		if wErr := os.WriteFile(zstPath, compressed, 0o600); wErr != nil {
 			t.Fatalf("write zstPath: %v", wErr)
 		}
-		zCode, zOut, zStdErr := runBinary(t, "verify", "--no-fibgo", "-q", zstPath)
+		zCode, zOut, zStdErr := runBinary(t, "verify", "--no-fibcpu", "-q", zstPath)
 		if zCode != 0 || zStdErr != "" || !strings.Contains(zOut, "sha256=f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b\n") {
 			t.Errorf("verify zst got code=%d out=%q err=%q", zCode, zOut, zStdErr)
 		}
@@ -412,25 +412,25 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		if wErr := os.WriteFile(truncPath, compressed[:len(compressed)-3], 0o600); wErr != nil {
 			t.Fatalf("write truncPath: %v", wErr)
 		}
-		tCode, tOut, _ := runBinary(t, "verify", "--no-fibgo", truncPath)
+		tCode, tOut, _ := runBinary(t, "verify", "--no-fibcpu", truncPath)
 		if tCode != 3 || tOut != "" {
 			t.Errorf("verify truncated zst got code=%d out=%q, want 3 empty stdout", tCode, tOut)
 		}
 	}
 
-	// Live FibGo parity verification via read-only temp build of ../FibGo/cmd/fibcalc.
-	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	// Live FibCPU parity verification via read-only temp build of ../FibCPU/cmd/fibcalc.
+	fibCPUDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibCPU"))
 	if absErr == nil {
-		if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr == nil {
+		if _, stErr := os.Stat(filepath.Join(fibCPUDir, "go.mod")); stErr == nil {
 			tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
 			if runtime.GOOS == "windows" {
 				tmpFibcalc += ".exe"
 			}
-			bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+			bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibCPUDir, "-o", tmpFibcalc, "./cmd/fibcalc")
 			if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
 				t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
 			}
-			pCode, pOut, pErr := runBinary(t, "verify", "--parity", "--fibgo-bin", tmpFibcalc, "--json", "-q", "fib_94.fibc")
+			pCode, pOut, pErr := runBinary(t, "verify", "--parity", "--fibcpu-bin", tmpFibcalc, "--json", "-q", "fib_94.fibc")
 			if pCode != 0 || pErr != "" {
 				t.Fatalf("verify --parity fib_94 got code=%d out=%q err=%q", pCode, pOut, pErr)
 			}
@@ -438,8 +438,8 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 			if jErr := json.Unmarshal([]byte(pOut), &decoded); jErr != nil {
 				t.Fatalf("invalid parity JSON %q: %v", pOut, jErr)
 			}
-			if decoded["parity_ok"] != true || decoded["fibgo_cross_check"] != true {
-				t.Errorf("expected parity_ok=true and fibgo_cross_check=true, got %v", decoded)
+			if decoded["parity_ok"] != true || decoded["fibcpu_cross_check"] != true {
+				t.Errorf("expected parity_ok=true and fibcpu_cross_check=true, got %v", decoded)
 			}
 		}
 	}
@@ -522,25 +522,25 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		t.Skip("build/fib_flint not built yet; exercised by make check-wsl")
 	}
 
-	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	fibCPUDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibCPU"))
 	if absErr != nil {
-		t.Fatalf("resolve FibGo dir: %v", absErr)
+		t.Fatalf("resolve FibCPU dir: %v", absErr)
 	}
-	if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr != nil {
-		t.Skip("neighbor ../FibGo unavailable")
+	if _, stErr := os.Stat(filepath.Join(fibCPUDir, "go.mod")); stErr != nil {
+		t.Skip("neighbor ../FibCPU unavailable")
 	}
 	tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
 	if runtime.GOOS == "windows" {
 		tmpFibcalc += ".exe"
 	}
-	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibCPUDir, "-o", tmpFibcalc, "./cmd/fibcalc")
 	if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
 		t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
 	}
 
 	// FM-17: local cpu-flint run across boundary values.
 	for _, nArg := range []string{"0", "1", "2", "10", "93", "94", "1000"} {
-		code, stdout, stderr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint", "--fibgo-bin", tmpFibcalc, "--json", "-q", nArg)
+		code, stdout, stderr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint", "--fibcpu-bin", tmpFibcalc, "--json", "-q", nArg)
 		if code != 0 || stderr != "" {
 			t.Fatalf("run n=%s got code=%d stderr=%q", nArg, code, stderr)
 		}
@@ -550,7 +550,7 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		}
 		if got["schema_version"] != float64(1) || got["verified"] != true ||
 			got["cassini_ok"] != true || got["doubling_ok"] != true ||
-			got["fibgo_cross_check"] != true || got["challenge_primes_count"] != float64(8) ||
+			got["fibcpu_cross_check"] != true || got["challenge_primes_count"] != float64(8) ||
 			got["cu_delta"] != float64(0) || got["accelerator"] != "local" || got["max_roe"] != nil {
 			t.Errorf("run n=%s JSON mismatch: %v", nArg, got)
 		}
@@ -561,11 +561,11 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 	outZst := filepath.Join(expDir, "fib_1000.fibc.zst")
 	outDec := filepath.Join(expDir, "fib_1000.dec")
 	rCode, _, rErr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint",
-		"--fibgo-bin", tmpFibcalc, "--export-bin", outZst, "--zstd", "--export-dec", outDec, "-q", "1000")
+		"--fibcpu-bin", tmpFibcalc, "--export-bin", outZst, "--zstd", "--export-dec", outDec, "-q", "1000")
 	if rCode != 0 || rErr != "" {
 		t.Fatalf("run export n=1000 got code=%d stderr=%q", rCode, rErr)
 	}
-	vCode, vOut, vErr := runBinary(t, "verify", "--parity", "--fibgo-bin", tmpFibcalc, "--json", "-q", outZst)
+	vCode, vOut, vErr := runBinary(t, "verify", "--parity", "--fibcpu-bin", tmpFibcalc, "--json", "-q", outZst)
 	if vCode != 0 || vErr != "" {
 		t.Fatalf("verify --parity zst got code=%d err=%q", vCode, vErr)
 	}
@@ -601,7 +601,7 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		t.Errorf("truncated --decompress-zstd got err=%v, want exit 3", truncErr)
 	}
 
-	ramCmd := exec.CommandContext(t.Context(), compiledBinary, "run", "--target", "local", "--engine", "cpu-flint", "--no-fibgo", "-q", "200000000000")
+	ramCmd := exec.CommandContext(t.Context(), compiledBinary, "run", "--target", "local", "--engine", "cpu-flint", "--no-fibcpu", "-q", "200000000000")
 	ramCmd.Env = append(os.Environ(), "FIBGPU_TEST_MEM_AVAIL_BYTES=100000000000")
 	var ramOut, ramErr bytes.Buffer
 	ramCmd.Stdout = &ramOut
@@ -640,18 +640,18 @@ func TestLocalBenchContract(t *testing.T) {
 		t.Skip("build/fib_flint not built yet; exercised by make check-wsl")
 	}
 
-	fibGoDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibGo"))
+	fibCPUDir, absErr := filepath.Abs(filepath.Join("..", "..", "FibCPU"))
 	if absErr != nil {
-		t.Fatalf("resolve FibGo dir: %v", absErr)
+		t.Fatalf("resolve FibCPU dir: %v", absErr)
 	}
-	if _, stErr := os.Stat(filepath.Join(fibGoDir, "go.mod")); stErr != nil {
-		t.Skip("neighbor ../FibGo unavailable")
+	if _, stErr := os.Stat(filepath.Join(fibCPUDir, "go.mod")); stErr != nil {
+		t.Skip("neighbor ../FibCPU unavailable")
 	}
 	tmpFibcalc := filepath.Join(t.TempDir(), "fibcalc")
 	if runtime.GOOS == "windows" {
 		tmpFibcalc += ".exe"
 	}
-	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibGoDir, "-o", tmpFibcalc, "./cmd/fibcalc")
+	bCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibCPUDir, "-o", tmpFibcalc, "./cmd/fibcalc")
 	if bOut, bErr := bCmd.CombinedOutput(); bErr != nil {
 		t.Fatalf("build read-only fibcalc: %v\n%s", bErr, string(bOut))
 	}
@@ -664,7 +664,7 @@ func TestLocalBenchContract(t *testing.T) {
 		"--target", "local",
 		"--warmup", "1",
 		"--runs", "3",
-		"--fibgo-bin", tmpFibcalc,
+		"--fibcpu-bin", tmpFibcalc,
 		"--json",
 		"--out", outJSON,
 		"-q",
@@ -732,7 +732,7 @@ func TestLocalBenchContract(t *testing.T) {
 		"--target", "local",
 		"--warmup", "0",
 		"--runs", "2",
-		"--fibgo-bin", tmpFibcalc,
+		"--fibcpu-bin", tmpFibcalc,
 		"--out", outText,
 		"-q",
 		"1000",

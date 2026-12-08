@@ -59,8 +59,8 @@ type Config struct {
 	OutPath        string
 	JSON           bool
 	Quiet          bool
-	FibGoBin       string
-	NoFibGo        bool
+	FibCPUBin      string
+	NoFibCPU       bool
 	ColabConfig    string
 	LocalWorkerBin string
 	CUDASourceDir  string
@@ -439,8 +439,8 @@ func executeSingleRun(
 	protoCfg := protocol.Config{
 		N:              n,
 		ExpectedEngine: cfg.Engine,
-		FibGoBin:       cfg.FibGoBin,
-		NoFibGo:        cfg.NoFibGo,
+		FibCPUBin:      cfg.FibCPUBin,
+		NoFibCPU:       cfg.NoFibCPU,
 		PrimeSource:    deps.PrimeSource,
 		CrossCheckFn:   deps.CrossCheckFn,
 	}
@@ -650,7 +650,7 @@ func WriteAuditReport(outPath string, res Result, asJSON bool) error {
 	return nil
 }
 
-// FormatAuditText renders a deterministic LF-only ASCII audit table aligned with FibGo/docs/audits/.
+// FormatAuditText renders a deterministic LF-only ASCII audit table aligned with FibCPU/docs/audits/.
 func FormatAuditText(res Result) string {
 	res.SchemaVersion = SchemaVersion
 	if res.CUDelta < 0 {

@@ -15,7 +15,7 @@ import (
 type benchDeps struct {
 	resolveWorkerBin     func(target, engine string) (string, error)
 	resolveCUDASourceDir func() (string, error)
-	resolveFibGo         func(explicit string) (string, error)
+	resolveFibCPU        func(explicit string) (string, error)
 	runBench             func(ctx context.Context, cfg bench.Config, deps bench.Deps) (bench.Result, error)
 	newClient            func(colabConfig string) *colab.Client
 	preflight            func(ctx context.Context) error
@@ -30,7 +30,7 @@ func defaultBenchDeps() benchDeps {
 	return benchDeps{
 		resolveWorkerBin:     resolveLocalWorkerBin,
 		resolveCUDASourceDir: resolveLocalCUDASourceDir,
-		resolveFibGo:         oracle.ResolveFibGoBin,
+		resolveFibCPU:        oracle.ResolveFibCPUBin,
 		runBench:             bench.Run,
 		newClient: func(colabConfig string) *colab.Client {
 			return colab.NewClient(colab.NewDefaultRunner(), colabConfig)
@@ -56,7 +56,7 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		return code
 	}
 
-	workerBin, cudaSourceDir, fibgoBin, err := resolveBenchBinaries(cfg, deps)
+	workerBin, cudaSourceDir, fibcpuBin, err := resolveBenchBinaries(cfg, deps)
 	if err != nil {
 		RenderError(streams.Err, err.Error())
 		return ExitInfra
@@ -80,8 +80,8 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		OutPath:        cfg.Out,
 		JSON:           cfg.JSON,
 		Quiet:          cfg.Quiet,
-		FibGoBin:       fibgoBin,
-		NoFibGo:        cfg.NoFibGo,
+		FibCPUBin:      fibcpuBin,
+		NoFibCPU:       cfg.NoFibCPU,
 		ColabConfig:    cfg.ColabConfig,
 		LocalWorkerBin: workerBin,
 		CUDASourceDir:  cudaSourceDir,
@@ -132,7 +132,7 @@ func resolveBenchAccelerator(cfg BenchConfig) string {
 	return cfg.Accelerator
 }
 
-func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourceDir, fibgoBin string, err error) {
+func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourceDir, fibcpuBin string, err error) {
 	if cfg.Target == TargetColab && cfg.RemoteBuild {
 		resolveSource := deps.resolveCUDASourceDir
 		if resolveSource == nil {
@@ -153,18 +153,18 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourc
 		}
 	}
 
-	fibgoBin = cfg.FibGoBin
-	if !cfg.NoFibGo && deps.crossCheckFn == nil {
-		resolveFG := deps.resolveFibGo
+	fibcpuBin = cfg.FibCPUBin
+	if !cfg.NoFibCPU && deps.crossCheckFn == nil {
+		resolveFG := deps.resolveFibCPU
 		if resolveFG == nil {
-			resolveFG = oracle.ResolveFibGoBin
+			resolveFG = oracle.ResolveFibCPUBin
 		}
-		fibgoBin, err = resolveFG(cfg.FibGoBin)
+		fibcpuBin, err = resolveFG(cfg.FibCPUBin)
 		if err != nil {
 			return "", "", "", err
 		}
 	}
-	return workerBin, cudaSourceDir, fibgoBin, nil
+	return workerBin, cudaSourceDir, fibcpuBin, nil
 }
 
 func buildBenchDeps(cfg BenchConfig, deps benchDeps) bench.Deps {

@@ -74,8 +74,8 @@ const RunUsage = "" +
 	"  --export-bin PATH                      Export canonical FIBC v1 file\n" +
 	"  --zstd                                 Wrap --export-bin output in zstd frame\n" +
 	"  --export-dec PATH                      Export decimal output (cpu-flint only)\n" +
-	"  --fibgo-bin PATH                       Path to local fibcalc binary\n" +
-	"  --no-fibgo                             Disable external fibcalc cross-check\n" +
+	"  --fibcpu-bin PATH                      Path to local fibcalc binary\n" +
+	"  --no-fibcpu                            Disable external fibcalc cross-check\n" +
 	"  --colab-config PATH                    Path to colab CLI config directory\n" +
 	"  --json                                 Emit canonical JSON (schema_version 1)\n" +
 	"  --quiet, -q                            Suppress progress lines on stderr\n" +
@@ -86,9 +86,9 @@ const VerifyUsage = "" +
 	"usage: fibgpu verify [OPTIONS] <file.fibc>\n" +
 	"\n" +
 	"Options:\n" +
-	"  --parity             Verify full SHA-256 parity against FibGo (N <= 10^8)\n" +
-	"  --fibgo-bin PATH     Path to local fibcalc binary\n" +
-	"  --no-fibgo           Disable external fibcalc cross-check\n" +
+	"  --parity             Verify full SHA-256 parity against FibCPU (N <= 10^8)\n" +
+	"  --fibcpu-bin PATH    Path to local fibcalc binary\n" +
+	"  --no-fibcpu          Disable external fibcalc cross-check\n" +
 	"  --json               Emit canonical JSON (schema_version 1)\n" +
 	"  --quiet, -q          Suppress progress lines on stderr\n" +
 	"  --help, -h           Show this help message\n"
@@ -112,8 +112,8 @@ const BenchUsage = "" +
 	"  --warmup N                             Warmup runs >= 0 (default: 1)\n" +
 	"  --runs N                               Measured runs >= 1 (default: 5)\n" +
 	"  --out PATH                             Write structured audit report to PATH\n" +
-	"  --fibgo-bin PATH                       Path to local fibcalc binary\n" +
-	"  --no-fibgo                             Disable external fibcalc cross-check\n" +
+	"  --fibcpu-bin PATH                      Path to local fibcalc binary\n" +
+	"  --no-fibcpu                            Disable external fibcalc cross-check\n" +
 	"  --colab-config PATH                    Path to colab CLI config directory\n" +
 	"  --json                                 Emit canonical JSON (schema_version 1)\n" +
 	"  --quiet, -q                            Suppress progress lines on stderr\n" +
@@ -162,7 +162,7 @@ type TargetConfig struct {
 	EffectiveEngine string
 	Accelerator     string
 	Session         string
-	FibGoBin        string
+	FibCPUBin       string
 	ColabConfig     string
 	Threads         int
 	Timeout         time.Duration
@@ -170,7 +170,7 @@ type TargetConfig struct {
 	Keep            bool
 	AllowSlowFP64   bool
 	RemoteBuild     bool
-	NoFibGo         bool
+	NoFibCPU        bool
 	JSON            bool
 	Quiet           bool
 
@@ -189,12 +189,12 @@ type RunConfig struct {
 
 // VerifyConfig holds validated options and file path for fibgpu verify.
 type VerifyConfig struct {
-	File     string
-	FibGoBin string
-	Parity   bool
-	NoFibGo  bool
-	JSON     bool
-	Quiet    bool
+	File      string
+	FibCPUBin string
+	Parity    bool
+	NoFibCPU  bool
+	JSON      bool
+	Quiet     bool
 }
 
 // BenchConfig holds validated options and operands for fibgpu bench.
@@ -553,9 +553,9 @@ func applyBenchFlag(cfg *BenchConfig, name, val string, hasEq bool, args []strin
 
 func applyTargetFlag(cfg *TargetConfig, name, val string, hasEq bool, args []string, idx int) (bool, error) {
 	switch name {
-	case "--target", "--engine", "--accelerator", "--session", "--threads", "--timeout", "--fibgo-bin", "--colab-config":
+	case "--target", "--engine", "--accelerator", "--session", "--threads", "--timeout", "--fibcpu-bin", "--colab-config":
 		return applyTargetValueFlag(cfg, name, val, hasEq, args, idx)
-	case "--high-mem", "--keep", "--allow-slow-fp64", "--remote-build", "--no-fibgo", "--json", "--quiet", "-q":
+	case "--high-mem", "--keep", "--allow-slow-fp64", "--remote-build", "--no-fibcpu", "--json", "--quiet", "-q":
 		if hasEq {
 			return false, fmt.Errorf("%s does not accept a value", name)
 		}
@@ -576,7 +576,7 @@ func applyTargetValueFlag(cfg *TargetConfig, name, val string, hasEq bool, args 
 		if pErr := applyColabAndEngineValue(cfg, name, v); pErr != nil {
 			return false, pErr
 		}
-	case "--threads", "--timeout", "--fibgo-bin", "--colab-config":
+	case "--threads", "--timeout", "--fibcpu-bin", "--colab-config":
 		if pErr := applyRuntimeValue(cfg, name, v); pErr != nil {
 			return false, pErr
 		}
@@ -626,8 +626,8 @@ func applyRuntimeValue(cfg *TargetConfig, name, v string) error {
 			return fmt.Errorf("invalid --timeout %q: expected positive Go duration", v)
 		}
 		cfg.Timeout = d
-	case "--fibgo-bin":
-		cfg.FibGoBin = v
+	case "--fibcpu-bin":
+		cfg.FibCPUBin = v
 	case "--colab-config":
 		cfg.ColabConfig = v
 	}
@@ -644,8 +644,8 @@ func applyTargetBoolFlag(cfg *TargetConfig, name string) {
 		cfg.AllowSlowFP64 = true
 	case "--remote-build":
 		cfg.RemoteBuild = true
-	case "--no-fibgo":
-		cfg.NoFibGo = true
+	case "--no-fibcpu":
+		cfg.NoFibCPU = true
 	case "--json":
 		cfg.JSON = true
 	case "--quiet", "-q":
@@ -693,8 +693,8 @@ func validateTargetConfig(cfg *TargetConfig) ([]string, error) {
 	if err := validateEngineConstraints(cfg); err != nil {
 		return nil, err
 	}
-	if cfg.FibGoBin != "" && cfg.NoFibGo {
-		return nil, errors.New("--fibgo-bin and --no-fibgo are mutually exclusive")
+	if cfg.FibCPUBin != "" && cfg.NoFibCPU {
+		return nil, errors.New("--fibcpu-bin and --no-fibcpu are mutually exclusive")
 	}
 	if cfg.Timeout <= 0 {
 		return nil, errors.New("--timeout must be > 0")
@@ -819,11 +819,11 @@ func parseVerify(args []string) (Command, error) {
 	}
 	cfg.File = positionals[0]
 
-	if cfg.FibGoBin != "" && cfg.NoFibGo {
-		return Command{}, errors.New("--fibgo-bin and --no-fibgo are mutually exclusive")
+	if cfg.FibCPUBin != "" && cfg.NoFibCPU {
+		return Command{}, errors.New("--fibcpu-bin and --no-fibcpu are mutually exclusive")
 	}
-	if cfg.Parity && cfg.NoFibGo {
-		return Command{}, errors.New("--parity cannot be combined with --no-fibgo")
+	if cfg.Parity && cfg.NoFibCPU {
+		return Command{}, errors.New("--parity cannot be combined with --no-fibcpu")
 	}
 
 	return Command{
@@ -836,12 +836,12 @@ func parseVerify(args []string) (Command, error) {
 
 func applyVerifyFlag(cfg *VerifyConfig, name, val string, hasEq bool, args []string, idx int) (bool, error) {
 	switch name {
-	case "--fibgo-bin":
+	case "--fibcpu-bin":
 		v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
 		if err != nil {
 			return false, err
 		}
-		cfg.FibGoBin = v
+		cfg.FibCPUBin = v
 		return consumed, nil
 	case "--parity":
 		if hasEq {
@@ -849,11 +849,11 @@ func applyVerifyFlag(cfg *VerifyConfig, name, val string, hasEq bool, args []str
 		}
 		cfg.Parity = true
 		return false, nil
-	case "--no-fibgo":
+	case "--no-fibcpu":
 		if hasEq {
 			return false, fmt.Errorf("%s does not accept a value", name)
 		}
-		cfg.NoFibGo = true
+		cfg.NoFibCPU = true
 		return false, nil
 	case "--json":
 		if hasEq {

@@ -258,7 +258,7 @@ func TestParseRunD2Constraints(t *testing.T) {
 		{"allow-slow-fp64 on cpu-flint", []string{"run", "--engine", "cpu-flint", "--allow-slow-fp64", "10"}},
 		{"allow-slow-fp64 on auto GPU (cuda-ntt)", []string{"run", "--target", "colab", "--accelerator", "A100", "--allow-slow-fp64", "10"}},
 		{"allow-slow-fp64 on cuda-ntt", []string{"run", "--target", "colab", "--accelerator", "A100", "--engine", "cuda-ntt", "--allow-slow-fp64", "10"}},
-		{"fibgo-bin and no-fibgo", []string{"run", "--fibgo-bin", "/tmp/fibcalc", "--no-fibgo", "10"}},
+		{"fibcpu-bin and no-fibcpu", []string{"run", "--fibcpu-bin", "/tmp/fibcalc", "--no-fibcpu", "10"}},
 		{"timeout zero", []string{"run", "--timeout", "0s", "10"}},
 		{"timeout negative", []string{"run", "--timeout", "-5s", "10"}},
 		{"timeout invalid", []string{"run", "--timeout", "bad", "10"}},
@@ -312,7 +312,7 @@ func TestParseBenchVerifyColab(t *testing.T) {
 		}
 	}
 
-	vCmd, err := cli.Parse([]string{"verify", "--parity", "--fibgo-bin", "/tmp/fibcalc", "--json", "-q", "test.fibc"})
+	vCmd, err := cli.Parse([]string{"verify", "--parity", "--fibcpu-bin", "/tmp/fibcalc", "--json", "-q", "test.fibc"})
 	if err != nil {
 		t.Fatalf("verify valid parse failed: %v", err)
 	}
@@ -323,8 +323,8 @@ func TestParseBenchVerifyColab(t *testing.T) {
 	for _, bad := range [][]string{
 		{"verify"},
 		{"verify", "a.fibc", "b.fibc"},
-		{"verify", "--parity", "--no-fibgo", "a.fibc"},
-		{"verify", "--fibgo-bin", "/tmp/f", "--no-fibgo", "a.fibc"},
+		{"verify", "--parity", "--no-fibcpu", "a.fibc"},
+		{"verify", "--fibcpu-bin", "/tmp/f", "--no-fibcpu", "a.fibc"},
 		{"verify", "--parity=true", "a.fibc"},
 		{"verify", "--bogus", "a.fibc"},
 		{"verify", "--", ""},

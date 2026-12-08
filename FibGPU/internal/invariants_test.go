@@ -609,12 +609,12 @@ func checkSkillMD(rel string, data []byte) error {
 func checkMonorepoIsolation(t *testing.T, root string) error {
 	t.Helper()
 	parent := filepath.Dir(root)
-	for _, neighbor := range []string{"FibGo", "FibPolyglotte"} {
+	for _, neighbor := range []string{"FibCPU", "FibPolyglotte"} {
 		if _, err := os.Stat(filepath.Join(parent, neighbor)); err != nil {
 			return fmt.Errorf("neighbor directory %s missing: %w", neighbor, err)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), "git", "status", "--porcelain", "--", "../FibGo", "../FibPolyglotte")
+	cmd := exec.CommandContext(t.Context(), "git", "status", "--porcelain", "--", "../FibCPU", "../FibPolyglotte")
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {

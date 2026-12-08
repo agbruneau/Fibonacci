@@ -35,7 +35,7 @@ func TestBenchLocalHumanJSONAndOut(t *testing.T) {
 
 	deps := benchDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
-		resolveFibGo:     func(string) (string, error) { return "/mock/fibcalc", nil },
+		resolveFibCPU:    func(string) (string, error) { return "/mock/fibcalc", nil },
 		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
 			return oracle.FormatMod10e18(n), nil
 		},
@@ -127,7 +127,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	var mu sync.Mutex
 	var usageCalls int
 	var stopCalls atomic.Int32
-	var fibGoChecked bool
+	var fibCPUChecked bool
 
 	runner := &colabBenchTestRunner{
 		runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
@@ -183,7 +183,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 			return colab.DeployResult{RemotePath: opts.RemotePath, Uploaded: true}, nil
 		},
 		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
-			fibGoChecked = true
+			fibCPUChecked = true
 			return oracle.FormatMod10e18(n), nil
 		},
 	}
@@ -208,8 +208,8 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	if code != ExitOK || errBuf.Len() != 0 {
 		t.Fatalf("bench colab code=%d err=%q", code, errBuf.String())
 	}
-	if !fibGoChecked || stopCalls.Load() != 1 {
-		t.Fatalf("expected local FibGo cross-check and SessionGuard stop, fibGo=%v stop=%d", fibGoChecked, stopCalls.Load())
+	if !fibCPUChecked || stopCalls.Load() != 1 {
+		t.Fatalf("expected local FibCPU cross-check and SessionGuard stop, fibCPU=%v stop=%d", fibCPUChecked, stopCalls.Load())
 	}
 	var decoded BenchResult
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
@@ -226,7 +226,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("canceled code=%d, want 5", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{
-		TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCUDACuFFT, RemoteBuild: true, NoFibGo: true},
+		TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelA100, EffectiveEngine: EngineCUDACuFFT, RemoteBuild: true, NoFibCPU: true},
 		Warmup:       0,
 		Runs:         1,
 		Ns:           []uint64{10},
@@ -259,7 +259,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("missing worker code=%d, want 4", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 		Warmup:       0,
 		Runs:         1,
 		Ns:           []uint64{10},
@@ -270,7 +270,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("corrupt proof code=%d, want 3", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 		Warmup:       -1,
 		Runs:         1,
 		Ns:           []uint64{10},
@@ -280,7 +280,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		t.Errorf("invalid warmup code=%d, want 2", c)
 	}
 	if c := benchWithDeps(t.Context(), BenchConfig{
-		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibGo: true},
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 		Warmup:       0,
 		Runs:         1,
 		Ns:           []uint64{10},
@@ -298,11 +298,11 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 	}
 }
 
-func TestBenchHelpersAndMissingFibGo(t *testing.T) {
+func TestBenchHelpersAndMissingFibCPU(t *testing.T) {
 	t.Parallel()
 
 	d := defaultBenchDeps()
-	if d.newClient == nil || d.startLocalWorker == nil || d.resolveFibGo == nil {
+	if d.newClient == nil || d.startLocalWorker == nil || d.resolveFibCPU == nil {
 		t.Fatalf("defaultBenchDeps missing hooks: %+v", d)
 	}
 	if client := d.newClient("/tmp/c.json"); client == nil || client.ColabConfig != "/tmp/c.json" {
@@ -317,10 +317,10 @@ func TestBenchHelpersAndMissingFibGo(t *testing.T) {
 		Ns:           []uint64{10},
 	}, IO{Err: &errBuf}, benchDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
-		resolveFibGo:     func(string) (string, error) { return "", oracle.ErrFibGoNotFound },
+		resolveFibCPU:    func(string) (string, error) { return "", oracle.ErrFibCPUNotFound },
 	})
 	if code != ExitInfra || !strings.Contains(errBuf.String(), "fibcalc") {
-		t.Fatalf("missing FibGo got code=%d err=%q", code, errBuf.String())
+		t.Fatalf("missing FibCPU got code=%d err=%q", code, errBuf.String())
 	}
 
 	helperBin, helperArgs := testOSWorkerHelperCmd(t, "exit0")
@@ -357,7 +357,7 @@ func TestBenchColabCuFFTRemoteBuild(t *testing.T) {
 			Accelerator:     AccelA100,
 			HighMem:         true,
 			RemoteBuild:     true,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			JSON:            true,
 			Quiet:           true,
 		},
@@ -454,7 +454,7 @@ func TestBenchColabDefaultResolverNoExe(t *testing.T) {
 			Engine:          EngineCPUFlint,
 			EffectiveEngine: EngineCPUFlint,
 			Accelerator:     AccelCPU,
-			NoFibGo:         true,
+			NoFibCPU:        true,
 			Quiet:           true,
 		},
 		Warmup: 0,

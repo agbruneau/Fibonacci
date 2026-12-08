@@ -126,19 +126,19 @@ func TestSessionNominalAndMaxROEVariants(t *testing.T) {
 	res, sent, err := runPipeSession(t, protocol.Config{
 		N:              10,
 		ExpectedEngine: "cpu-flint",
-		NoFibGo:        true,
+		NoFibCPU:       true,
 	}, validCommit10("cpu-flint", nil), -1, true, true, "")
-	if err != nil || !sent || res.ChallengePrimesCount != 8 || res.FibGoCrossCheck != nil {
+	if err != nil || !sent || res.ChallengePrimesCount != 8 || res.FibCPUCrossCheck != nil {
 		t.Fatalf("nominal cpu-flint got res=%+v sent=%t err=%v", res, sent, err)
 	}
 
-	// Nominal cuda-cufft with numeric max_roe < 0.40 and FibGo cross-check enabled.
+	// Nominal cuda-cufft with numeric max_roe < 0.40 and FibCPU cross-check enabled.
 	res2, sent2, err2 := runPipeSession(t, protocol.Config{
 		N:              10,
 		ExpectedEngine: "cuda-cufft",
 		CrossCheckFn:   func(_ context.Context, _ uint64) (string, error) { return "000000000000000055", nil },
 	}, validCommit10("cuda-cufft", 0.19), -1, true, true, "")
-	if err2 != nil || !sent2 || res2.MaxROE == nil || *res2.MaxROE != 0.19 || res2.FibGoCrossCheck == nil || !*res2.FibGoCrossCheck {
+	if err2 != nil || !sent2 || res2.MaxROE == nil || *res2.MaxROE != 0.19 || res2.FibCPUCrossCheck == nil || !*res2.FibCPUCrossCheck {
 		t.Fatalf("nominal cuda-cufft got res=%+v sent=%t err=%v", res2, sent2, err2)
 	}
 }
@@ -175,7 +175,7 @@ func TestProtocolFaultInjections(t *testing.T) {
 	// 4. Oversized line (2049 bytes including '\n') -> ErrProtocolViolation.
 	oversized := strings.Repeat(" ", 2048) + "\n"
 	var wIn nopWriteCloser
-	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(oversized), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
+	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(oversized), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("2049-byte line got %v, want ErrProtocolViolation", err)
 	}
 	if wIn.Len() != 0 {
@@ -184,23 +184,23 @@ func TestProtocolFaultInjections(t *testing.T) {
 
 	// 5. Stray non-JSON bytes on stdout before COMMIT and after PROOF.
 	wIn = nopWriteCloser{}
-	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader("banner\n"), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
+	if _, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader("banner\n"), &wIn); !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("stray stdout banner got %v, want ErrProtocolViolation", err)
 	}
-	_, _, errTrailing := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "stray")
+	_, _, errTrailing := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, true, true, "stray")
 	if !errors.Is(errTrailing, protocol.ErrProtocolViolation) {
 		t.Errorf("trailing bytes after PROOF got %v, want ErrProtocolViolation", errTrailing)
 	}
 
-	// 6. Bad COMMIT blocks CHALLENGE (wrong bitlen, wrong mod10e18, max_roe >= 0.40, FibGo mismatch).
+	// 6. Bad COMMIT blocks CHALLENGE (wrong bitlen, wrong mod10e18, max_roe >= 0.40, FibCPU mismatch).
 	badBitlen := strings.Replace(validCommit10("cpu-flint", nil), `"bitlen":6`, `"bitlen":7`, 1)
-	_, sentBit, errBit := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badBitlen, -1, true, true, "")
+	_, sentBit, errBit := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badBitlen, -1, true, true, "")
 	if sentBit || !errors.Is(errBit, protocol.ErrVerifyMismatch) {
 		t.Errorf("bad bitlen got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentBit, errBit)
 	}
 
 	badROE := validCommit10("cuda-cufft", 0.40)
-	_, sentROE, errROE := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badROE, -1, true, true, "")
+	_, sentROE, errROE := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badROE, -1, true, true, "")
 	if sentROE || !errors.Is(errROE, protocol.ErrVerifyMismatch) {
 		t.Errorf("max_roe=0.40 got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentROE, errROE)
 	}
@@ -210,17 +210,17 @@ func TestProtocolFaultInjections(t *testing.T) {
 		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) { return "000000000000000099", nil },
 	}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sentFib || !errors.Is(errFib, protocol.ErrVerifyMismatch) {
-		t.Errorf("FibGo mismatch got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentFib, errFib)
+		t.Errorf("FibCPU mismatch got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentFib, errFib)
 	}
 
 	// 7. PROOF residue tampered, cassini_ok=false, doubling_ok=false -> ErrVerifyMismatch.
-	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), 3, true, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, validCommit10("cpu-flint", nil), 3, true, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("tampered residue got %v, want ErrVerifyMismatch", err)
 	}
-	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, false, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, false, true, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("cassini_ok=false got %v, want ErrVerifyMismatch", err)
 	}
-	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, false, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
+	if _, _, err := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, true, false, ""); !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("doubling_ok=false got %v, want ErrVerifyMismatch", err)
 	}
 }
@@ -245,7 +245,7 @@ func TestMapWorkerExitPRD54(t *testing.T) {
 		{"worker 127 missing binary", 127, false, nil, 4},
 		{"worker killed by SIGSEGV 139", 139, false, nil, 4},
 		{"verify mismatch even if worker exited 1", 1, false, protocol.ErrVerifyMismatch, 3},
-		{"FibGo infra err during COMMIT", 1, false, protocol.ErrWorkerInfra, 4},
+		{"FibCPU infra err during COMMIT", 1, false, protocol.ErrWorkerInfra, 4},
 		{"timeout/canceled", -1, true, context.DeadlineExceeded, 5},
 		{"context canceled", 1, false, context.Canceled, 5},
 	}
@@ -330,33 +330,33 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 		}
 	}
 
-	// Prevalidation mismatches (ExpectedEngine, N, NumLimbs, Top18Digits, Mod10e18, FibGo infra err).
-	_, sent, err := runPipeSession(t, protocol.Config{N: 10, ExpectedEngine: "cuda-ntt", NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	// Prevalidation mismatches (ExpectedEngine, N, NumLimbs, Top18Digits, Mod10e18, FibCPU infra err).
+	_, sent, err := runPipeSession(t, protocol.Config{N: 10, ExpectedEngine: "cuda-ntt", NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("ExpectedEngine mismatch got sent=%t err=%v", sent, err)
 	}
-	_, sent, err = runPipeSession(t, protocol.Config{N: 11, NoFibGo: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	_, sent, err = runPipeSession(t, protocol.Config{N: 11, NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("N mismatch got sent=%t err=%v", sent, err)
 	}
 	badLimbs := strings.Replace(validCommit10("cpu-flint", nil), `"num_limbs":1`, `"num_limbs":2`, 1)
-	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badLimbs, -1, true, true, "")
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badLimbs, -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("NumLimbs mismatch got sent=%t err=%v", sent, err)
 	}
 	badTop18 := strings.Replace(validCommit10("cpu-flint", nil), `"top18_digits":"55"`, `"top18_digits":"56"`, 1)
-	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badTop18, -1, true, true, "")
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badTop18, -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("Top18 mismatch got sent=%t err=%v", sent, err)
 	}
 	badMod := strings.Replace(validCommit10("cpu-flint", nil), `"mod10e18":"000000000000000055"`, `"mod10e18":"000000000000000056"`, 1)
-	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibGo: true}, badMod, -1, true, true, "")
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badMod, -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("Mod10e18 mismatch got sent=%t err=%v", sent, err)
 	}
 	_, sent, err = runPipeSession(t, protocol.Config{
 		N:            10,
-		CrossCheckFn: func(context.Context, uint64) (string, error) { return "", errors.New("fibgo died") },
+		CrossCheckFn: func(context.Context, uint64) (string, error) { return "", errors.New("fibcpu died") },
 	}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrWorkerInfra) {
 		t.Errorf("CrossCheckFn error got sent=%t err=%v", sent, err)
@@ -366,20 +366,20 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	var wIn nopWriteCloser
-	if _, cErr := protocol.RunSession(ctx, protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(""), &wIn); !errors.Is(cErr, context.Canceled) {
+	if _, cErr := protocol.RunSession(ctx, protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(""), &wIn); !errors.Is(cErr, context.Canceled) {
 		t.Errorf("canceled RunSession got %v, want context.Canceled", cErr)
 	}
 
-	// Default FibGoBin missing without CrossCheckFn returns ErrWorkerInfra and blocks CHALLENGE.
+	// Default FibCPUBin missing without CrossCheckFn returns ErrWorkerInfra and blocks CHALLENGE.
 	wIn = nopWriteCloser{}
-	_, fErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, FibGoBin: "/no/such/fibcalc"}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
+	_, fErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, FibCPUBin: "/no/such/fibcalc"}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
 	if !errors.Is(fErr, protocol.ErrWorkerInfra) || wIn.Len() != 0 {
-		t.Errorf("missing default FibGoBin got err=%v wIn=%d", fErr, wIn.Len())
+		t.Errorf("missing default FibCPUBin got err=%v wIn=%d", fErr, wIn.Len())
 	}
 
 	// Missing PROOF line after CHALLENGE -> ErrUnexpectedWorkerEOF (maps to exit 3 if worker exited 0, 4 if crashed).
 	wIn = nopWriteCloser{}
-	if _, pErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn); !errors.Is(pErr, protocol.ErrUnexpectedWorkerEOF) {
+	if _, pErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn); !errors.Is(pErr, protocol.ErrUnexpectedWorkerEOF) {
 		t.Errorf("missing PROOF after CHALLENGE got %v, want ErrUnexpectedWorkerEOF", pErr)
 	}
 }
@@ -402,7 +402,7 @@ func TestWorkerCrashMapsViaRunSessionToExit4(t *testing.T) {
 		{0, 3},
 	} {
 		var wIn nopWriteCloser
-		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(""), &wIn)
+		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(""), &wIn)
 		if err == nil {
 			t.Fatalf("expected error on empty stdout")
 		}
@@ -422,7 +422,7 @@ func TestWorkerCrashMapsViaRunSessionToExit4(t *testing.T) {
 		{0, 3},
 	} {
 		var wIn nopWriteCloser
-		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
+		_, err := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(validCommit10("cpu-flint", nil)), &wIn)
 		if err == nil || wIn.Len() == 0 {
 			t.Fatalf("expected error after CHALLENGE was sent")
 		}
@@ -433,7 +433,7 @@ func TestWorkerCrashMapsViaRunSessionToExit4(t *testing.T) {
 
 	// Case C: worker writes stray non-JSON bytes on stdout and exits 1 -> code 3.
 	var wIn nopWriteCloser
-	_, strayErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibGo: true}, strings.NewReader("unexpected stdout text\n"), &wIn)
+	_, strayErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader("unexpected stdout text\n"), &wIn)
 	if got := protocol.MapWorkerExit(1, false, strayErr); got != 3 {
 		t.Errorf("stray stdout + exit 1: MapWorkerExit=%d, want 3 (err=%v)", got, strayErr)
 	}

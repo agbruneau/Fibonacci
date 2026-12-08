@@ -34,8 +34,8 @@ func TestBinetAgainstExactGoldenAndPRDTable(t *testing.T) {
 		a, b = b, a
 	}
 
-	// Verify all 26 FibGo golden cases against ExpectedBitLen and Top18Digits.
-	for _, tc := range loadFibGoGolden(t) {
+	// Verify all 26 FibCPU golden cases against ExpectedBitLen and Top18Digits.
+	for _, tc := range loadFibCPUGolden(t) {
 		val, ok := new(big.Int).SetString(tc.Result, 10)
 		if !ok {
 			t.Fatalf("invalid decimal for n=%d", tc.N)

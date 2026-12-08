@@ -17,22 +17,22 @@ import (
 const maxParityN uint64 = 100_000_000
 
 type verifyDeps struct {
-	primeSource  io.Reader
-	zstd         fibc.ZstdDecompressor
-	analyze      func(ctx context.Context, r io.Reader, primes []uint64, dec fibc.ZstdDecompressor) (fibc.Summary, bool, error)
-	resolveFibGo func(explicit string) (string, error)
-	crossCheck18 func(ctx context.Context, bin string, n uint64) (string, error)
-	computeFull  func(ctx context.Context, bin string, n uint64) (*big.Int, error)
+	primeSource   io.Reader
+	zstd          fibc.ZstdDecompressor
+	analyze       func(ctx context.Context, r io.Reader, primes []uint64, dec fibc.ZstdDecompressor) (fibc.Summary, bool, error)
+	resolveFibCPU func(explicit string) (string, error)
+	crossCheck18  func(ctx context.Context, bin string, n uint64) (string, error)
+	computeFull   func(ctx context.Context, bin string, n uint64) (*big.Int, error)
 }
 
 func defaultVerifyDeps() verifyDeps {
-	adapter := oracle.FibGoAdapter{}
+	adapter := oracle.FibCPUAdapter{}
 	return verifyDeps{
-		zstd:         fibc.NewDefaultZstdDecompressor(),
-		analyze:      fibc.AnalyzeAuto,
-		resolveFibGo: oracle.ResolveFibGoBin,
-		crossCheck18: adapter.CrossCheckLastDigits18,
-		computeFull:  adapter.ComputeFullBigInt,
+		zstd:          fibc.NewDefaultZstdDecompressor(),
+		analyze:       fibc.AnalyzeAuto,
+		resolveFibCPU: oracle.ResolveFibCPUBin,
+		crossCheck18:  adapter.CrossCheckLastDigits18,
+		computeFull:   adapter.ComputeFullBigInt,
 	}
 }
 
@@ -92,7 +92,7 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 		return oCode
 	}
 
-	fibgoCross, parityOK, fgCode, fgErr := verifyWithFibGo(ctx, cfg, deps, sum)
+	fibcpuCross, parityOK, fgCode, fgErr := verifyWithFibCPU(ctx, cfg, deps, sum)
 	if fgErr != nil {
 		RenderError(streams.Err, fgErr.Error())
 		return fgCode
@@ -108,7 +108,7 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 		Mod10e18:             sum.Mod10e18,
 		Verified:             true,
 		ChallengePrimesCount: oracle.ChallengePrimeCount,
-		FibGoCrossCheck:      fibgoCross,
+		FibCPUCrossCheck:     fibcpuCross,
 		ParityOK:             parityOK,
 		VerifyMS:             float64(time.Since(start).Microseconds()) / 1000.0,
 	}
@@ -206,12 +206,12 @@ func verifySummaryAgainstOracle(sum fibc.Summary, primes [oracle.ChallengePrimeC
 	return fileTop18, ExitOK, nil
 }
 
-func verifyWithFibGo(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum fibc.Summary) (cross, parity *bool, code int, err error) {
-	if cfg.NoFibGo {
+func verifyWithFibCPU(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum fibc.Summary) (cross, parity *bool, code int, err error) {
+	if cfg.NoFibCPU {
 		return nil, nil, ExitOK, nil
 	}
 
-	bin, rErr := deps.resolveFibGo(cfg.FibGoBin)
+	bin, rErr := deps.resolveFibCPU(cfg.FibCPUBin)
 	if rErr != nil {
 		return nil, nil, ExitInfra, rErr
 	}
@@ -223,7 +223,7 @@ func verifyWithFibGo(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum
 		return nil, nil, ExitInfra, cErr
 	}
 	if gotMod18 != sum.Mod10e18 {
-		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibGo mod10e18 mismatch for n=%d: file=%q, fibcalc=%q", sum.N, sum.Mod10e18, gotMod18)
+		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibCPU mod10e18 mismatch for n=%d: file=%q, fibcalc=%q", sum.N, sum.Mod10e18, gotMod18)
 	}
 	crossVal := true
 
@@ -243,7 +243,7 @@ func verifyWithFibGo(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum
 		return nil, nil, ExitInfra, sErr
 	}
 	if wantSHA != sum.SHA256 {
-		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibGo SHA-256 parity mismatch for n=%d: file=%s, fibcalc=%s", sum.N, sum.SHA256, wantSHA)
+		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibCPU SHA-256 parity mismatch for n=%d: file=%s, fibcalc=%s", sum.N, sum.SHA256, wantSHA)
 	}
 	parityVal := true
 	return &crossVal, &parityVal, ExitOK, nil

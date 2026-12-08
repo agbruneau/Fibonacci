@@ -16,19 +16,19 @@ type goldenEntry struct {
 	Result string `json:"result"`
 }
 
-func loadFibGoGolden(t *testing.T) []goldenEntry {
+func loadFibCPUGolden(t *testing.T) []goldenEntry {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "FibGo", "internal", "fibonacci", "testdata", "fibonacci_golden.json")
+	path := filepath.Join("..", "..", "..", "FibCPU", "internal", "fibonacci", "testdata", "fibonacci_golden.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read FibGo golden file %s: %v", path, err)
+		t.Fatalf("read FibCPU golden file %s: %v", path, err)
 	}
 	var entries []goldenEntry
 	if uErr := json.Unmarshal(data, &entries); uErr != nil {
 		t.Fatalf("unmarshal golden JSON: %v", uErr)
 	}
 	if len(entries) != 26 {
-		t.Fatalf("expected 26 FibGo golden cases, got %d", len(entries))
+		t.Fatalf("expected 26 FibCPU golden cases, got %d", len(entries))
 	}
 	return entries
 }
@@ -63,9 +63,9 @@ func TestFastDoublingModZeroAllocsAndIdentities(t *testing.T) {
 		t.Fatalf("FormatMod10e18(10^11) = %s", oracle.FormatMod10e18(100_000_000_000))
 	}
 
-	// Verify against all 26 FibGo golden entries (independent external truth).
+	// Verify against all 26 FibCPU golden entries (independent external truth).
 	modBig := new(big.Int).SetUint64(oracle.Mod10e18)
-	for _, tc := range loadFibGoGolden(t) {
+	for _, tc := range loadFibCPUGolden(t) {
 		val, ok := new(big.Int).SetString(tc.Result, 10)
 		if !ok {
 			t.Fatalf("invalid golden decimal for n=%d", tc.N)

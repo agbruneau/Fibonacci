@@ -23,35 +23,35 @@ trap cleanup EXIT
 step "1. scripts/check.sh (Go race, arch, invariants, lint, coverage, govulncheck)"
 bash "${SCRIPT_DIR}/check.sh"
 
-# Step 2: Static AVX2 FLINT 3.6.0 build, C unit tests, and full FibGo/golden parity.
+# Step 2: Static AVX2 FLINT 3.6.0 build, C unit tests, and full FibCPU/golden parity.
 step "2. build-flint-wsl.sh and cpu-flint unit tests"
 bash "${SCRIPT_DIR}/build-flint-wsl.sh"
 FLINT_PREFIX="${FIBGPU_FLINT_PREFIX:-${HOME}/.cache/fibgpu-deps/prefix}"
 FLINT_PREFIX="${FLINT_PREFIX}" make -C "${REPO_ROOT}/engines/cpu-flint" test test-mpn64
 
-step "2b. FibGo read-only parity and golden dataset verification"
-FIBGO_BIN="../FibGo/fibcalc"
-if [ ! -x "${FIBGO_BIN}" ]; then
-    go build -C ../FibGo -o "${TMP_DIR}/fibcalc" ./cmd/fibcalc
-    FIBGO_BIN="${TMP_DIR}/fibcalc"
+step "2b. FibCPU read-only parity and golden dataset verification"
+FIBCPU_BIN="../FibCPU/fibcalc"
+if [ ! -x "${FIBCPU_BIN}" ]; then
+    go build -C ../FibCPU -o "${TMP_DIR}/fibcalc" ./cmd/fibcalc
+    FIBCPU_BIN="${TMP_DIR}/fibcalc"
 fi
 
 for n in 0 1 2 93 94 1000 1000000 10000000; do
     out_fibc="${TMP_DIR}/fib_${n}.fibc"
-    ./build/fibgpu run --target local --engine cpu-flint --fibgo-bin "${FIBGO_BIN}" --export-bin "${out_fibc}" -q "${n}" >/dev/null
-    ./build/fibgpu verify --parity --fibgo-bin "${FIBGO_BIN}" -q "${out_fibc}" >/dev/null
+    ./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" --export-bin "${out_fibc}" -q "${n}" >/dev/null
+    ./build/fibgpu verify --parity --fibcpu-bin "${FIBCPU_BIN}" -q "${out_fibc}" >/dev/null
 done
 echo "OK: SHA-256 parity verified on {0, 1, 2, 93, 94, 1000, 10^6, 10^7}"
 
-./build/fibgpu run --target local --engine cpu-flint --fibgo-bin "${FIBGO_BIN}" \
+./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" \
     --export-bin "${TMP_DIR}/fib_1000.fibc.zst" --zstd \
     --export-dec "${TMP_DIR}/fib_1000.dec" -q 1000 >/dev/null
-./build/fibgpu verify --parity --fibgo-bin "${FIBGO_BIN}" -q "${TMP_DIR}/fib_1000.fibc.zst" >/dev/null
-"${FIBGO_BIN}" -n 1000 -algo fast -q -machine > "${TMP_DIR}/fib_1000.fibgo.dec"
-diff -u "${TMP_DIR}/fib_1000.fibgo.dec" "${TMP_DIR}/fib_1000.dec"
+./build/fibgpu verify --parity --fibcpu-bin "${FIBCPU_BIN}" -q "${TMP_DIR}/fib_1000.fibc.zst" >/dev/null
+"${FIBCPU_BIN}" -n 1000 -algo fast -q -machine > "${TMP_DIR}/fib_1000.fibcpu.dec"
+diff -u "${TMP_DIR}/fib_1000.fibcpu.dec" "${TMP_DIR}/fib_1000.dec"
 echo "OK: --export-bin --zstd + verify --parity + --export-dec verified on n=1000"
 
-GOLDEN_JSON="../FibGo/internal/fibonacci/testdata/fibonacci_golden.json"
+GOLDEN_JSON="../FibCPU/internal/fibonacci/testdata/fibonacci_golden.json"
 python3 - "${GOLDEN_JSON}" "${TMP_DIR}/golden.pairs" <<'PYEOF'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -66,7 +66,7 @@ PYEOF
 golden_count=0
 while read -r gn gres; do
     dec_file="${TMP_DIR}/golden_${gn}.dec"
-    ./build/fibgpu run --target local --engine cpu-flint --fibgo-bin "${FIBGO_BIN}" --export-dec "${dec_file}" -q "${gn}" >/dev/null
+    ./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" --export-dec "${dec_file}" -q "${gn}" >/dev/null
     got_dec="$(tr -d '\n' < "${dec_file}")"
     if [ "${got_dec}" != "${gres}" ]; then
         echo "FAIL: golden mismatch at n=${gn}" >&2
@@ -103,18 +103,18 @@ echo "OK: fibgpu colab doctor exited 0"
 
 # Step 5: Monorepo isolation check (IA-R4).
 step "5. monorepo isolation check"
-NEIGHBOR_STATUS="$(git status --short -- ../FibGo ../FibPolyglotte)"
+NEIGHBOR_STATUS="$(git status --short -- ../FibCPU ../FibPolyglotte)"
 if [ -n "${NEIGHBOR_STATUS}" ]; then
     echo "FAIL: monorepo isolation violation in neighbor directories:" >&2
     printf '%s\n' "${NEIGHBOR_STATUS}" >&2
     exit 1
 fi
-echo "OK: ../FibGo and ../FibPolyglotte are clean"
+echo "OK: ../FibCPU and ../FibPolyglotte are clean"
 
 echo ""
 echo "================ check-wsl summary ================"
 echo "scripts/check.sh:        PASS"
-echo "cpu-flint + FibGo:       PASS"
+echo "cpu-flint + FibCPU:      PASS"
 echo "cuda:                    ${CUDA_GATE_STATUS}"
 echo "colab doctor:            PASS"
 echo "monorepo isolation:      PASS"

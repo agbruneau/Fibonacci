@@ -1,6 +1,6 @@
 # FibGPU
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibGo/` (FibCalc)](../FibGo/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · **`FibGPU/` (ici)**
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · **`FibGPU/` (ici)**
 
 Calculateur exact de grands nombres de Fibonacci *F*(*n*) combinant un moteur CPU AVX2 multithreadé (`cpu-flint` sur FLINT 3.6.0 / `flint_mpn_*`) et deux moteurs GPU CUDA (`cuda-cufft` FP64 R2C, puis `cuda-ntt` déterministe à 2 premiers 64 bits + CRT + CUB), pilotés par une CLI Go autonome (`fibgpu`) en exécution locale (`0 CU` par défaut) ou sur Google Colab (opt-in via WSL).
 
@@ -12,7 +12,7 @@ La conception repose sur quatre principes :
 
 - **Séparation des trois complexités.** Le chemin par défaut mesure uniquement le calcul binaire exact en *O*(*M*(*B*)) (Fast Doubling de Takahashi à 2 carrés par bit). La conversion binaire vers base 10 (*O*(*M*(*B*) log *B*)) est exclue par défaut et réservée à `--export-dec` (`cpu-flint` via `<flint/radix.h>`). Chaque résultat est certifié en *O*(*B*) par un échange *commit-then-challenge* de `< 2 Ko`.
 - **Zéro dépendance Go tierce.** Le module `github.com/agbruneau/Fibonacci/FibGPU` (`go 1.26`) s'appuie uniquement sur la bibliothèque standard Go ; les outils qualité et les archives natives sont épinglés avec leurs empreintes dans [`scripts/tools.env`](scripts/tools.env).
-- **Isolation stricte du monorepo.** `FibGPU/` ne modifie aucun fichier de [`FibGo/`](../FibGo/) ni de [`FibPolyglotte/`](../FibPolyglotte/). Le recoupement externe utilise `../FibGo/fibcalc` et `../FibGo/internal/fibonacci/testdata/fibonacci_golden.json` en lecture seule uniquement.
+- **Isolation stricte du monorepo.** `FibGPU/` ne modifie aucun fichier de [`FibCPU/`](../FibCPU/) ni de [`FibPolyglotte/`](../FibPolyglotte/). Le recoupement externe utilise `../FibCPU/fibcalc` et `../FibCPU/internal/fibonacci/testdata/fibonacci_golden.json` en lecture seule uniquement.
 - **Périmètre matériel.** Les TPU Colab restent hors du chemin critique (absence de `float64`/`int64` natifs et de premiers NTT 31 bits suffisants pour un unique *F*(*n*) en `batch = 1`).
 
 ## Architecture et moteurs
@@ -25,7 +25,7 @@ L'orchestrateur Go suit une architecture en couches verrouillée par [`internal/
 | [`internal/cli/`](internal/cli/) | Façade CLI et rendu | Analyse manuelle des arguments, résolution `--engine auto`, mapping des codes `0/2/3/4/5`, sorties ASCII LF ou JSON (`schema_version = 1`). |
 | [`internal/protocol/`](internal/protocol/) | Machine à états JSONL | Protocole *commit-then-challenge* (`< 2 Ko`, borne `2 048` octets/ligne), agnostique du transport. |
 | [`internal/fibc/`](internal/fibc/) | Codec `"FIBC"` v1 | Feuille pure : lecture/écriture canonique petit-boutiste, SHA-256, détection/décompression `zstd` (RFC 8878). |
-| [`internal/oracle/`](internal/oracle/) | Oracles indépendants | Feuille pure : `FastDoublingModPairUint64` (0 alloc), Binet par intervalles `big.Float` (320→4 096 bits), 36 `FORBIDDEN_PRIMES`, adaptateur `FibGo`. |
+| [`internal/oracle/`](internal/oracle/) | Oracles indépendants | Feuille pure : `FastDoublingModPairUint64` (0 alloc), Binet par intervalles `big.Float` (320→4 096 bits), 36 `FORBIDDEN_PRIMES`, adaptateur `FibCPU`. |
 | [`internal/colab/`](internal/colab/) | Adaptateur Google Colab | Feuille pure : passerelle WSL `google-colab-cli --auth=adc`, `SessionGuard` (`sync.Once` + `context.WithoutCancel`), `doctor`, `deploy`, `export` streamé. |
 | [`internal/bench/`](internal/bench/) | Banc en série | Exécution sur session chaude (`warmup`, `runs`), statistiques `min`/`median`/`p95`/`max`, suivi `cu_delta >= 0`. |
 | [`engines/cpu-flint/`](engines/cpu-flint/) | Moteur CPU AVX2 (`fib_flint`) | C17 lié statiquement à FLINT 3.6.0 (`--enable-avx2`) + GMP 6.3.0 (`--enable-fat`) + MPFR 4.2.2 + `libzstd`. Utilise `flint_mpn_sqr` sur `mp_ptr` / `mp_size_t` 64 bits (zéro `fmpz_fib_ui`, `mpz_t` ni `fmpz_t`), politique de threads `k = 7`, garde pré-allocation RAM et `--export-dec` (`radix`). |
@@ -68,7 +68,7 @@ Sous Linux / WSL :
 ```bash
 make build
 ./build/fibgpu --version
-./build/fibgpu verify --no-fibgo contracts/fib_94.fibc
+./build/fibgpu verify --no-fibcpu contracts/fib_94.fibc
 ```
 
 Sous Windows PowerShell 5.1 :
@@ -76,7 +76,7 @@ Sous Windows PowerShell 5.1 :
 ```powershell
 go build -trimpath -o build\fibgpu.exe ./cmd/fibgpu
 .\build\fibgpu.exe --version
-.\build\fibgpu.exe verify --no-fibgo contracts\fib_94.fibc
+.\build\fibgpu.exe verify --no-fibcpu contracts\fib_94.fibc
 ```
 
 ### Grammaire des sous-commandes
@@ -92,8 +92,8 @@ usage: fibgpu run [OPTIONS] N
 
 | Sous-commande | Usage principal | Options clés |
 |---|---|---|
-| `run` | Calcule *F*(*N*) via le moteur sélectionné et exécute la vérification *commit-then-challenge*. | `--target <local\|colab>`, `--engine <auto\|cpu-flint\|cuda-cufft\|cuda-ntt>`, `--accelerator <cpu\|T4\|L4\|A100\|G4\|H100>`, `--high-mem`, `--threads N`, `--allow-slow-fp64`, `--remote-build`, `--export-bin PATH`, `--zstd`, `--export-dec PATH`, `--fibgo-bin PATH`, `--no-fibgo`, `--timeout DURATION`, `--json`, `-q` |
-| `verify` | Vérifie hors ligne un fichier `.fibc` ou `.fibc.zst` (en-tête canonique, SHA-256, 8 résidus modulaires, Binet `top18_digits`, `mod10e18` et recoupement `FibGo`). | `--parity` (parité SHA-256 complète contre `FibGo`, `N <= 10^8`), `--fibgo-bin PATH`, `--no-fibgo`, `--json`, `-q` |
+| `run` | Calcule *F*(*N*) via le moteur sélectionné et exécute la vérification *commit-then-challenge*. | `--target <local\|colab>`, `--engine <auto\|cpu-flint\|cuda-cufft\|cuda-ntt>`, `--accelerator <cpu\|T4\|L4\|A100\|G4\|H100>`, `--high-mem`, `--threads N`, `--allow-slow-fp64`, `--remote-build`, `--export-bin PATH`, `--zstd`, `--export-dec PATH`, `--fibcpu-bin PATH`, `--no-fibcpu`, `--timeout DURATION`, `--json`, `-q` |
+| `verify` | Vérifie hors ligne un fichier `.fibc` ou `.fibc.zst` (en-tête canonique, SHA-256, 8 résidus modulaires, Binet `top18_digits`, `mod10e18` et recoupement `FibCPU`). | `--parity` (parité SHA-256 complète contre `FibCPU`, `N <= 10^8`), `--fibcpu-bin PATH`, `--no-fibcpu`, `--json`, `-q` |
 | `bench` | Mesure en série sur session chaude (`warmup` + `runs`) et calcule `min`/`median`/`p95`/`max` + `cu_delta`. | Mêmes options de ciblage que `run` (sans `--export-*`), plus `--warmup N` (défaut `1`), `--runs N` (défaut `5`), `--out PATH` |
 | `colab` | Diagnostique et administre l'environnement Google Colab en lecture seule ou nettoyage sécurisé. | `status`, `usage`, `doctor [--check-mcp]`, `stop-all [--yes]` (`--yes` obligatoire hors TTY), `--colab-config PATH`, `--json`, `-q` |
 
@@ -103,8 +103,8 @@ Exemples courants (une fois les moteurs natifs compilés ou l'environnement Cola
 # Calcul local certifié avec cpu-flint (0 CU)
 ./build/fibgpu run --target local --engine cpu-flint 1000000
 
-# Vérification d'un vecteur doré avec parité SHA-256 contre FibGo (0 CU)
-./build/fibgpu verify --parity --fibgo-bin ../FibGo/fibcalc contracts/fib_94.fibc
+# Vérification d'un vecteur doré avec parité SHA-256 contre FibCPU (0 CU)
+./build/fibgpu verify --parity --fibcpu-bin ../FibCPU/fibcalc contracts/fib_94.fibc
 
 # Banc local reproductible en JSON (0 CU)
 ./build/fibgpu bench --target local --warmup 1 --runs 5 --json 100000 1000000
@@ -125,7 +125,7 @@ Pour inclure le contrôle du serveur `colab-mcp` côté Windows natif (`0 CU`) :
 |---|---|
 | `0` | Succès (calcul ou fichier vérifié, ou commande diagnostique verte). |
 | `2` | Erreur d'usage, argument invalide ou combinaison d'options interdite (rejet statique à `0 CU`, `stdout` vide). |
-| `3` | Échec de vérification (format `"FIBC"` v1 ou `.zst` invalide, discordance modulaire/Binet/`FibGo`, échec `Cassini`/`doubling`, dépassement `maxROE`). |
+| `3` | Échec de vérification (format `"FIBC"` v1 ou `.zst` invalide, discordance modulaire/Binet/`FibCPU`, échec `Cassini`/`doubling`, dépassement `maxROE`). |
 | `4` | Erreur d'infrastructure ou de ressource (moteur ou `fibcalc` introuvable, garde RAM/VRAM, GPU FP64 lent sans `--allow-slow-fp64`, échec Colab/SSH/ADC). |
 | `5` | Dépassement de `--timeout` ou annulation par signal (`SIGINT`/`SIGTERM`). |
 
@@ -136,7 +136,7 @@ Pour inclure le contrôle du serveur `colab-mcp` côté Windows natif (`0 CU`) :
   1. Le worker calcule `(F(n), F(n − 1))` puis émet `COMMIT` (`sha256`, `bitlen`, `num_limbs`, `top18_digits`, `mod10e18`, `max_roe`) avant toute lecture sur `stdin`.
   2. L'orchestrateur tire 8 nombres premiers distincts dans `[2⁶², 2⁶³)` (hors des 36 `FORBIDDEN_PRIMES`) par échantillonnage par rejet (`crypto/rand`) et envoie `CHALLENGE`.
   3. Le worker réduit directement les mêmes tampons de limbs (non-tautologie) pour émettre `PROOF` (`fn_mod_p`, `fnm1_mod_p`, `cassini_ok`, `doubling_ok`).
-  4. L'orchestrateur valide les 8 paires modulaires contre `FastDoublingModPairUint64`, `top18_digits` contre l'oracle Binet par intervalles et `mod10e18` contre `../FibGo/fibcalc` (sauf `--no-fibgo`).
+  4. L'orchestrateur valide les 8 paires modulaires contre `FastDoublingModPairUint64`, `top18_digits` contre l'oracle Binet par intervalles et `mod10e18` contre `../FibCPU/fibcalc` (sauf `--no-fibcpu`).
 - **Modèle de menace et atomicité** : le protocole détecte les fautes accidentelles (calcul, arrondi FP64, retenue, mémoire ou transport) avec probabilité de non-détection `P_miss ≤ 1,60 × 10⁻⁷²` à *n* = 10¹⁰ et `0` pour tout basculement d'un bit isolé. Aucun fichier `--export-bin` ni `--export-dec` n'est rendu visible avant validation complète de `PROOF` (écriture en fichier temporaire puis renommage atomique).
 
 ## Portes qualité
@@ -147,7 +147,7 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 |---|---|---|---|
 | `.\scripts\check.ps1` | Windows PowerShell 5.1 | `0 CU` | `go build`, 0 dépendance tierce, `go vet`, `go test -shuffle=on -count=1` (avec `-race` si CGO disponible), `arch_test.go`, `invariants_test.go`, 6 vecteurs dorés `contracts/fib_*.fibc`, `golangci-lint` (0 finding), couverture `>= 90,0 %`, `govulncheck`. |
 | `make check` (`bash scripts/check.sh`) | Linux / WSL | `0 CU` | Même chaîne Go avec `-race` obligatoire et sonde `stderr` fermé (`2>&-`) sur le binaire compilé. |
-| `make check-wsl` (`bash scripts/check-wsl.sh`) | WSL Ubuntu 24.04 | `0 CU` | `scripts/check.sh`, compilation statique `cpu-flint` + `test` + `test-mpn64`, parité SHA-256 contre `FibGo` (`0..10^7`), 26 cas de `fibonacci_golden.json`, build/tests `cuda` si `nvcc` présent, `fibgpu colab doctor` et contrôle d'isolation `../FibGo` / `../FibPolyglotte`. |
+| `make check-wsl` (`bash scripts/check-wsl.sh`) | WSL Ubuntu 24.04 | `0 CU` | `scripts/check.sh`, compilation statique `cpu-flint` + `test` + `test-mpn64`, parité SHA-256 contre `FibCPU` (`0..10^7`), 26 cas de `fibonacci_golden.json`, build/tests `cuda` si `nvcc` présent, `fibgpu colab doctor` et contrôle d'isolation `../FibCPU` / `../FibPolyglotte`. |
 | `make check-colab-smoke` | WSL Ubuntu 24.04 (opt-in) | Opt-in faible | Pré-vol `colab doctor`, calcul certifié *F*(10⁶) sur Colab CPU via `SessionGuard`, vérification `0` session orpheline après arrêt et `cu_delta >= 0`. |
 
 ## État vérifié
@@ -157,7 +157,7 @@ Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/ad
 - **Orchestrateur Go (`fibgpu`) — vérifié (`0 CU`)** :
   - `scripts/check.ps1` sous Windows : **PASS** avec `-race`, couverture **`90,2 %`** (plancher `90,0 %`), `golangci-lint` **`0 issues`**, `govulncheck` **`0`** vulnérabilité.
   - Sous WSL (Go 1.27) : `go test -race` **PASS**, couverture **`91,4 %`**.
-  - Sont couverts et vérifiés : CLI manuelle (`run`, `verify`, `bench`, `colab`), bijection 9 paquets / 9 arêtes (`internal/arch_test.go`), invariants du dépôt (`internal/invariants_test.go`), codec `"FIBC"` v1, protocole JSONL `< 2 Ko`, oracles modulaire / Binet / `FibGo`, 6 vecteurs dorés (`contracts/fib_{0,1,2,10,93,94}.fibc`), adaptateur Colab WSL, `SessionGuard` et `colab doctor --check-mcp`.
+  - Sont couverts et vérifiés : CLI manuelle (`run`, `verify`, `bench`, `colab`), bijection 9 paquets / 9 arêtes (`internal/arch_test.go`), invariants du dépôt (`internal/invariants_test.go`), codec `"FIBC"` v1, protocole JSONL `< 2 Ko`, oracles modulaire / Binet / `FibCPU`, 6 vecteurs dorés (`contracts/fib_{0,1,2,10,93,94}.fibc`), adaptateur Colab WSL, `SessionGuard` et `colab doctor --check-mcp`.
 - **Moteurs natifs (`engines/cpu-flint`, `engines/cuda`) — code et harnais de tests prêts, en attente d'exécution sur cible** :
   - Les sources C17 (`cpu-flint` : `flint_mpn_*`, `radix`, `--decompress-zstd`, tests unitaires et 64 bits `test_mpn_64bit.c`) et C++20/CUDA (`cuda-cufft` FP64 R2C + `cuda-ntt` 2×64 bits + CRT + CUB + extension mixte `3·2³⁰`, suites hôte et GPU) sont implémentées dans le dépôt.
   - Leur compilation et leurs mesures effectives attendent le provisionnement des chaînes d'outils locales/WSL (`m4`, `libzstd-dev`, FLINT 3.6.0, CUDA 13.0 `nvcc`) ou l'exécution opt-in sur Google Colab ; les rapports d'audit mesurés des jalons `J0` à `J3` ne sont pas encore générés.

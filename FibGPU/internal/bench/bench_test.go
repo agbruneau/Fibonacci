@@ -604,7 +604,7 @@ func TestBenchFailurePathsAndDefaultPreflight(t *testing.T) {
 		Engine:         "cpu-flint",
 		Warmup:         1,
 		Runs:           1,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		LocalWorkerBin: binPath,
 		Ns:             []uint64{10},
 	}, bench.Deps{
@@ -633,7 +633,7 @@ func TestBenchFailurePathsAndDefaultPreflight(t *testing.T) {
 		Engine:         "cpu-flint",
 		Warmup:         0,
 		Runs:           1,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		LocalWorkerBin: binPath,
 		Ns:             []uint64{10},
 	}, bench.Deps{
@@ -651,7 +651,7 @@ func TestBenchFailurePathsAndDefaultPreflight(t *testing.T) {
 		Engine:         "cpu-flint",
 		Warmup:         0,
 		Runs:           1,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		LocalWorkerBin: binPath,
 		Ns:             []uint64{10},
 	}, bench.Deps{
@@ -675,7 +675,7 @@ func TestBenchFailurePathsAndDefaultPreflight(t *testing.T) {
 		Accelerator:    "cpu",
 		Warmup:         0,
 		Runs:           1,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		LocalWorkerBin: binPath,
 		Ns:             []uint64{10},
 	}, bench.Deps{
@@ -700,7 +700,7 @@ func TestBenchFailurePathsAndDefaultPreflight(t *testing.T) {
 		Accelerator:    "cpu",
 		Warmup:         0,
 		Runs:           1,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		LocalWorkerBin: binPath,
 		Ns:             []uint64{10},
 	}, bench.Deps{
@@ -1131,7 +1131,7 @@ func TestColabBenchCuFFTAndRemoteBuild(t *testing.T) {
 		Warmup:        1,
 		Runs:          2,
 		Timeout:       5 * time.Second,
-		NoFibGo:       true,
+		NoFibCPU:      true,
 		Quiet:         true,
 		CUDASourceDir: cudaSrcDir,
 		Ns:            []uint64{10},
@@ -1200,7 +1200,7 @@ func TestBenchCUDANTT(t *testing.T) {
 		Engine:         "cuda-ntt",
 		Warmup:         0,
 		Runs:           2,
-		NoFibGo:        true,
+		NoFibCPU:       true,
 		Quiet:          true,
 		LocalWorkerBin: "/mock/fib_cuda",
 		Ns:             []uint64{10},

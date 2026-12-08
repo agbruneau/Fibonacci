@@ -29,7 +29,7 @@ type RunResult struct {
 	ChallengePrimesCount int      `json:"challenge_primes_count"`
 	CassiniOK            bool     `json:"cassini_ok"`
 	DoublingOK           bool     `json:"doubling_ok"`
-	FibGoCrossCheck      *bool    `json:"fibgo_cross_check"`
+	FibCPUCrossCheck     *bool    `json:"fibcpu_cross_check"`
 	ComputeMS            float64  `json:"compute_ms"`
 	VerifyMS             float64  `json:"verify_ms"`
 	WallMS               float64  `json:"wall_ms"`
@@ -48,7 +48,7 @@ type VerifyResult struct {
 	Mod10e18             string  `json:"mod10e18"`
 	Verified             bool    `json:"verified"`
 	ChallengePrimesCount int     `json:"challenge_primes_count"`
-	FibGoCrossCheck      *bool   `json:"fibgo_cross_check"`
+	FibCPUCrossCheck     *bool   `json:"fibcpu_cross_check"`
 	ParityOK             *bool   `json:"parity_ok"`
 	VerifyMS             float64 `json:"verify_ms"`
 }
@@ -175,7 +175,7 @@ func RenderRun(out io.Writer, res RunResult, asJSON bool) error {
 	fmt.Fprintf(&buf, "max_roe=%s\n", formatFloatPtr(res.MaxROE))
 	fmt.Fprintf(&buf, "cassini_ok=%t\n", res.CassiniOK)
 	fmt.Fprintf(&buf, "doubling_ok=%t\n", res.DoublingOK)
-	fmt.Fprintf(&buf, "fibgo_cross_check=%s\n", formatBoolPtr(res.FibGoCrossCheck))
+	fmt.Fprintf(&buf, "fibcpu_cross_check=%s\n", formatBoolPtr(res.FibCPUCrossCheck))
 	fmt.Fprintf(&buf, "compute_ms=%s\n", formatFloat(res.ComputeMS))
 	fmt.Fprintf(&buf, "verify_ms=%s\n", formatFloat(res.VerifyMS))
 	fmt.Fprintf(&buf, "wall_ms=%s\n", formatFloat(res.WallMS))
@@ -199,7 +199,7 @@ func RenderVerify(out io.Writer, res VerifyResult, asJSON bool) error {
 	fmt.Fprintf(&buf, "mod10e18=%s\n", sanitizeSingleLineASCII(res.Mod10e18))
 	fmt.Fprintf(&buf, "verified=%t\n", res.Verified)
 	fmt.Fprintf(&buf, "challenge_primes_count=%d\n", res.ChallengePrimesCount)
-	fmt.Fprintf(&buf, "fibgo_cross_check=%s\n", formatBoolPtr(res.FibGoCrossCheck))
+	fmt.Fprintf(&buf, "fibcpu_cross_check=%s\n", formatBoolPtr(res.FibCPUCrossCheck))
 	fmt.Fprintf(&buf, "parity_ok=%s\n", formatBoolPtr(res.ParityOK))
 	fmt.Fprintf(&buf, "verify_ms=%s\n", formatFloat(res.VerifyMS))
 	return writeASCII(out, buf.String())
