@@ -109,6 +109,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.layoutPanels()
+		m.syncLogsViewportHeight()
 		m.logs.flushContent()
 		return m, nil
 
@@ -130,6 +131,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case IndicatorsMsg:
 		if msg.Generation == m.generation {
 			m.metrics.UpdateIndicators(msg.Indicators)
+			m.syncLogsViewportHeight()
 		}
 		return m, nil
 
@@ -204,4 +206,20 @@ func (m *Model) layoutPanels() {
 	m.logs.SetSize(m.logsWidth(), m.logsHeight())
 	m.metrics.SetSize(m.rightWidth(), m.metricsHeight())
 	m.chart.SetSize(m.rightWidth(), m.chartHeight())
+}
+
+// syncLogsViewportHeight aligns m.logs's persisted viewport height with the
+// height rendered by View(). In side-by-side mode the right column can expand
+// past the nominal layout height once indicators appear; syncing here keeps
+// keyboard scrolling (AtBottom/YOffset) accurate.
+func (m *Model) syncLogsViewportHeight() {
+	if m.width == 0 || m.height == 0 {
+		return
+	}
+	h := m.logsHeight()
+	if !m.isNarrow() {
+		rightCol := lipgloss.JoinVertical(lipgloss.Left, m.metrics.View(), m.chart.View())
+		h = lipgloss.Height(rightCol)
+	}
+	m.logs.SyncHeight(h)
 }

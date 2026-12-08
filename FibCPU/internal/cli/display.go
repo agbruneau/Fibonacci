@@ -113,9 +113,10 @@ func DisplayProgress(wg *sync.WaitGroup, progressChan <-chan progress.ProgressUp
 // Parameters:
 //   - out: The io.Writer for the output.
 //   - bitLen: The number of bits in the result.
-func displayResultHeader(out io.Writer, bitLen int) {
-	fmt.Fprintf(out, "Result binary size: %s%s%s bits.\n",
+func displayResultHeader(out io.Writer, bitLen int) error {
+	_, err := fmt.Fprintf(out, "Result binary size: %s%s%s bits.\n",
 		ui.ColorCyan(), format.FormatNumberString(fmt.Sprintf("%d", bitLen)), ui.ColorReset())
+	return err
 }
 
 // displayDetailedAnalysis prints detailed execution metrics including
@@ -131,21 +132,30 @@ func displayResultHeader(out io.Writer, bitLen int) {
 //   - numDigits: Exact decimal digit count of the result.
 //   - sci: 7-significant-digit scientific notation (printed when numDigits > 6).
 //   - duration: The time taken for the calculation.
-func displayDetailedAnalysis(out io.Writer, numDigits int, sci string, duration time.Duration) {
-	fmt.Fprintf(out, "\n%s--- Detailed result analysis ---%s\n", ui.ColorBold(), ui.ColorReset())
+func displayDetailedAnalysis(out io.Writer, numDigits int, sci string, duration time.Duration) error {
+	if _, err := fmt.Fprintf(out, "\n%s--- Detailed result analysis ---%s\n", ui.ColorBold(), ui.ColorReset()); err != nil {
+		return err
+	}
 
 	durationStr := format.FormatExecutionDuration(duration)
 	if duration == 0 {
 		durationStr = "< 1µs"
 	}
-	fmt.Fprintf(out, "Calculation time        : %s%s%s\n", ui.ColorGreen(), durationStr, ui.ColorReset())
+	if _, err := fmt.Fprintf(out, "Calculation time        : %s%s%s\n", ui.ColorGreen(), durationStr, ui.ColorReset()); err != nil {
+		return err
+	}
 
-	fmt.Fprintf(out, "Number of digits      : %s%s%s\n",
-		ui.ColorCyan(), format.FormatNumberString(strconv.Itoa(numDigits)), ui.ColorReset())
+	if _, err := fmt.Fprintf(out, "Number of digits      : %s%s%s\n",
+		ui.ColorCyan(), format.FormatNumberString(strconv.Itoa(numDigits)), ui.ColorReset()); err != nil {
+		return err
+	}
 
 	if numDigits > 6 {
-		fmt.Fprintf(out, "Scientific notation    : %s%s%s\n", ui.ColorCyan(), sci, ui.ColorReset())
+		if _, err := fmt.Fprintf(out, "Scientific notation    : %s%s%s\n", ui.ColorCyan(), sci, ui.ColorReset()); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // scientificNotation renders a non-empty decimal digit string (no sign, no
@@ -261,39 +271,55 @@ func resolveDetailMetadata(result *big.Int, resultStr string) (numDigits int, sc
 //   - resultStr: result rendered in base 10, converted once by the caller.
 //   - n: The index of the Fibonacci number calculated.
 //   - verbose: If true, prints the full number regardless of size.
-func displayCalculatedValue(out io.Writer, resultStr string, n uint64, verbose bool) {
+func displayCalculatedValue(out io.Writer, resultStr string, n uint64, verbose bool) error {
 	numDigits := len(resultStr)
 
-	fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset())
+	if _, err := fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset()); err != nil {
+		return err
+	}
 
 	if verbose {
-		bw := bufio.NewWriterSize(out, fileWriteBufferSize)
-		fmt.Fprintf(bw, "F(%s%d%s) =\n%s",
-			ui.ColorMagenta(), n, ui.ColorReset(), ui.ColorGreen())
-		_ = format.WriteNumberString(bw, resultStr)
-		fmt.Fprintf(bw, "%s\n", ui.ColorReset())
-		_ = bw.Flush()
-		return
+		return writeVerboseCalculatedValue(out, resultStr, n)
 	}
 
 	if numDigits > TruncationLimit {
-		displayTruncatedValue(out, resultStr[:DisplayEdges], resultStr[numDigits-DisplayEdges:], n)
-		return
+		return displayTruncatedValue(out, resultStr[:DisplayEdges], resultStr[numDigits-DisplayEdges:], n)
 	}
 
-	fmt.Fprintf(out, "F(%s%d%s) = %s%s%s\n",
+	_, err := fmt.Fprintf(out, "F(%s%d%s) = %s%s%s\n",
 		ui.ColorMagenta(), n, ui.ColorReset(),
 		ui.ColorGreen(), format.FormatNumberString(resultStr), ui.ColorReset())
+	return err
+}
+
+// writeVerboseCalculatedValue streams the comma-grouped full decimal value
+// through a buffered writer, stopping on the first write or flush error.
+func writeVerboseCalculatedValue(out io.Writer, resultStr string, n uint64) error {
+	bw := bufio.NewWriterSize(out, fileWriteBufferSize)
+	if _, err := fmt.Fprintf(bw, "F(%s%d%s) =\n%s",
+		ui.ColorMagenta(), n, ui.ColorReset(), ui.ColorGreen()); err != nil {
+		return err
+	}
+	if err := format.WriteNumberString(bw, resultStr); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(bw, "%s\n", ui.ColorReset()); err != nil {
+		return err
+	}
+	return bw.Flush()
 }
 
 // displayTruncatedValue prints the truncated edge preview for values exceeding
 // TruncationLimit digits.
-func displayTruncatedValue(out io.Writer, prefix, suffix string, n uint64) {
-	fmt.Fprintf(out, "F(%s%d%s) (truncated) = %s%s...%s%s\n",
+func displayTruncatedValue(out io.Writer, prefix, suffix string, n uint64) error {
+	if _, err := fmt.Fprintf(out, "F(%s%d%s) (truncated) = %s%s...%s%s\n",
 		ui.ColorMagenta(), n, ui.ColorReset(),
-		ui.ColorGreen(), prefix, suffix, ui.ColorReset())
-	fmt.Fprintf(out, "(Tip: use the %s-v%s or %s--verbose%s option to display the full value)\n",
+		ui.ColorGreen(), prefix, suffix, ui.ColorReset()); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "(Tip: use the %s-v%s or %s--verbose%s option to display the full value)\n",
 		ui.ColorYellow(), ui.ColorReset(), ui.ColorYellow(), ui.ColorReset())
+	return err
 }
 
 // DisplayResult formats and prints the final calculation result.
@@ -323,10 +349,21 @@ func DisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, d
 const truncatedPreviewMinBits = 400
 
 func DisplayResultWithFormatted(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) string {
+	resultStr, _ := WriteDisplayResult(result, n, duration, verbose, details, showValue, out)
+	return resultStr
+}
+
+// WriteDisplayResult behaves like DisplayResultWithFormatted and additionally
+// returns the first write or flush error encountered on out so callers with an
+// error channel (such as app.Application) can surface broken-pipe or full-disk
+// failures instead of exiting 0 silently.
+func WriteDisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) (string, error) {
 	if result == nil {
-		return ""
+		return "", nil
 	}
-	displayResultHeader(out, result.BitLen())
+	if err := displayResultHeader(out, result.BitLen()); err != nil {
+		return "", fmt.Errorf("failed to write result header: %w", err)
+	}
 
 	// Materialize the full decimal string up front only when needed. For
 	// truncated -c display on huge results (>400 bits, strictly >100 digits),
@@ -345,56 +382,95 @@ func DisplayResultWithFormatted(result *big.Int, n uint64, duration time.Duratio
 	}
 
 	if details {
-		var numDigits int
-		var sci string
-		numDigits, sci, resultStr = resolveDetailMetadata(result, resultStr)
-		displayDetailedAnalysis(out, numDigits, sci, duration)
-		if duration > 0 {
-			displayIndicators(out, metrics.Compute(result, n, duration))
+		var err error
+		resultStr, err = writeDisplayDetails(out, result, resultStr, n, duration)
+		if err != nil {
+			return resultStr, err
 		}
 	}
 
 	if showValue {
-		if hasPreview && resultStr == "" {
-			fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset())
-			displayTruncatedValue(out, previewPrefix, previewSuffix, n)
-		} else {
-			displayCalculatedValue(out, resultStr, n, verbose)
+		if err := writeDisplayValue(out, resultStr, previewPrefix, previewSuffix, hasPreview, n, verbose); err != nil {
+			return resultStr, err
 		}
 	}
 
-	return resultStr
+	return resultStr, nil
+}
+
+func writeDisplayDetails(out io.Writer, result *big.Int, resultStr string, n uint64, duration time.Duration) (string, error) {
+	numDigits, sci, formatted := resolveDetailMetadata(result, resultStr)
+	if err := displayDetailedAnalysis(out, numDigits, sci, duration); err != nil {
+		return formatted, fmt.Errorf("failed to write result analysis: %w", err)
+	}
+	if duration > 0 {
+		if err := displayIndicators(out, metrics.Compute(result, n, duration)); err != nil {
+			return formatted, fmt.Errorf("failed to write result indicators: %w", err)
+		}
+	}
+	return formatted, nil
+}
+
+func writeDisplayValue(out io.Writer, resultStr, previewPrefix, previewSuffix string, hasPreview bool, n uint64, verbose bool) error {
+	if hasPreview && resultStr == "" {
+		if _, err := fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset()); err != nil {
+			return fmt.Errorf("failed to write calculated value header: %w", err)
+		}
+		if err := displayTruncatedValue(out, previewPrefix, previewSuffix, n); err != nil {
+			return fmt.Errorf("failed to write truncated value: %w", err)
+		}
+		return nil
+	}
+	if err := displayCalculatedValue(out, resultStr, n, verbose); err != nil {
+		return fmt.Errorf("failed to write calculated value: %w", err)
+	}
+	return nil
 }
 
 // displayIndicators prints post-calculation indicators of interest.
 // These are computed after the calculation completes, so they have zero
 // impact on the measured execution time.
-func displayIndicators(out io.Writer, ind *metrics.Indicators) {
-	fmt.Fprintf(out, "\n%s--- Indicators of interest ---%s\n", ui.ColorBold(), ui.ColorReset())
+func displayIndicators(out io.Writer, ind *metrics.Indicators) error {
+	if _, err := fmt.Fprintf(out, "\n%s--- Indicators of interest ---%s\n", ui.ColorBold(), ui.ColorReset()); err != nil {
+		return err
+	}
 
 	// Performance
-	fmt.Fprintf(out, "Throughput (bits)       : %s%s%s\n",
-		ui.ColorGreen(), metrics.FormatBitsPerSecond(ind.BitsPerSecond), ui.ColorReset())
-	fmt.Fprintf(out, "Throughput (digits)     : %s%s%s\n",
-		ui.ColorGreen(), metrics.FormatDigitsPerSecond(ind.DigitsPerSecond), ui.ColorReset())
-	fmt.Fprintf(out, "Doubling steps          : %s%d%s  (%s%.2f steps/s%s)\n",
+	if _, err := fmt.Fprintf(out, "Throughput (bits)       : %s%s%s\n",
+		ui.ColorGreen(), metrics.FormatBitsPerSecond(ind.BitsPerSecond), ui.ColorReset()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Throughput (digits)     : %s%s%s\n",
+		ui.ColorGreen(), metrics.FormatDigitsPerSecond(ind.DigitsPerSecond), ui.ColorReset()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Doubling steps          : %s%d%s  (%s%.2f steps/s%s)\n",
 		ui.ColorCyan(), ind.DoublingSteps, ui.ColorReset(),
-		ui.ColorCyan(), ind.StepsPerSecond, ui.ColorReset())
+		ui.ColorCyan(), ind.StepsPerSecond, ui.ColorReset()); err != nil {
+		return err
+	}
 
 	// Mathematical
-	fmt.Fprintf(out, "Golden ratio deviation  : %s%.4f%%%s\n",
-		ui.ColorMagenta(), ind.GoldenRatioDeviation, ui.ColorReset())
-	fmt.Fprintf(out, "Digital root            : %s%d%s\n",
-		ui.ColorMagenta(), ind.DigitalRoot, ui.ColorReset())
-	fmt.Fprintf(out, "Last 20 digits          : %s%s%s\n",
-		ui.ColorMagenta(), ind.LastDigits, ui.ColorReset())
+	if _, err := fmt.Fprintf(out, "Golden ratio deviation  : %s%.4f%%%s\n",
+		ui.ColorMagenta(), ind.GoldenRatioDeviation, ui.ColorReset()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Digital root            : %s%d%s\n",
+		ui.ColorMagenta(), ind.DigitalRoot, ui.ColorReset()); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Last 20 digits          : %s%s%s\n",
+		ui.ColorMagenta(), ind.LastDigits, ui.ColorReset()); err != nil {
+		return err
+	}
 
 	parity := "odd"
 	if ind.IsEven {
 		parity = "even"
 	}
-	fmt.Fprintf(out, "Parity                  : %s%s%s\n",
+	_, err := fmt.Fprintf(out, "Parity                  : %s%s%s\n",
 		ui.ColorMagenta(), parity, ui.ColorReset())
+	return err
 }
 
 // === Persistence fichier ===
@@ -594,11 +670,23 @@ func DisplayQuietResult(out io.Writer, result *big.Int) {
 // orchestration.FormatDecimal and returns the formatted decimal string so
 // callers combining --quiet with --output avoid converting twice (PERF-12, ANOM-06).
 func DisplayQuietResultWithFormatted(out io.Writer, result *big.Int) string {
+	resultStr, _ := WriteQuietResult(out, result)
+	return resultStr
+}
+
+// WriteQuietResult writes result in quiet mode via orchestration.FormatDecimal
+// and returns both the formatted decimal string (for reuse by --output) and
+// any write error on out.
+func WriteQuietResult(out io.Writer, result *big.Int) (string, error) {
 	if result == nil {
-		return ""
+		return "", nil
 	}
 	resultStr := orchestration.FormatDecimal(result)
-	_, _ = io.WriteString(out, resultStr)
-	_, _ = io.WriteString(out, "\n")
-	return resultStr
+	if _, err := io.WriteString(out, resultStr); err != nil {
+		return resultStr, fmt.Errorf("failed to write quiet result: %w", err)
+	}
+	if _, err := io.WriteString(out, "\n"); err != nil {
+		return resultStr, fmt.Errorf("failed to write quiet result newline: %w", err)
+	}
+	return resultStr, nil
 }

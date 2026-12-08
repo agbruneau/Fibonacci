@@ -114,10 +114,10 @@ func TestFibBig_LargeValues(t *testing.T) {
 	}
 }
 
-// TestFibBig_FFTBound exercises the oracle on an input whose result crosses
-// the default FFT threshold (~500k bits). F(800000) has ~555k bits, which
-// ensures any downstream consumer that switches to Schönhage–Strassen at
-// 500k bits gets a golden value in the FFT regime.
+// TestFibBig_FFTBound exercises the oracle on an input whose doubling operands
+// (~277k bits) and result (~555k bits) cross the default FFT threshold
+// (~220k bits), ensuring any downstream consumer that switches to
+// Schönhage–Strassen gets a golden value well inside the FFT regime.
 //
 // Instead of hard-coding the 800k-digit expected string, we validate the
 // result using Fibonacci's identity: F(n-1) + F(n-2) = F(n). This keeps the

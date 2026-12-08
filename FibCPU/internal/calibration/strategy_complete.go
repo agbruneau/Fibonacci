@@ -32,11 +32,10 @@ var ErrNoUsefulResults = errors.New("calibration: no usable timings collected")
 // fibonacci.Calculator, picking the best timing per dimension. It is slower
 // than FastStrategy by construction — it times real F(n) computations across
 // three candidate sets instead of bigfft micro-benchmarks — but provides the
-// authoritative value recorded with full confidence (1.0). Neither strategy's
-// wall time is measured in the repo, and this one does not report its own
-// either: CalibrationProfile.CalibrationTime is assigned only by
-// strategy_fast.go and by persistCalibrationProfile (calibration.go), so a
-// profile produced by this strategy alone persists an empty CalibrationTime.
+// authoritative value recorded with full confidence (1.0). The sweep records
+// its wall-clock duration in CalibrationProfile.CalibrationTime (rounded to
+// milliseconds) so profiles produced by CompleteStrategy carry a non-empty
+// timing even when invoked directly without persistCalibrationProfile.
 type CompleteStrategy struct{}
 
 // NewCompleteStrategy returns a ready-to-use CompleteStrategy.

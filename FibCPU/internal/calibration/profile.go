@@ -83,7 +83,7 @@ func GetDefaultProfilePath() string {
 func NewProfile() *CalibrationProfile {
 	return &CalibrationProfile{
 		CPUModel:        getCPUModel(),
-		NumCPU:          runtime.NumCPU(),
+		NumCPU:          effectiveNumCPU(),
 		GOARCH:          runtime.GOARCH,
 		GOOS:            runtime.GOOS,
 		GoVersion:       runtime.Version(),
@@ -97,10 +97,10 @@ func NewProfile() *CalibrationProfile {
 // getCPUModel attempts to get a CPU model identifier.
 // This is platform-specific and may return a generic value.
 func getCPUModel() string {
-	// On most systems, we can use GOARCH + NumCPU as a reasonable identifier
+	// On most systems, we can use GOARCH + effective GOMAXPROCS as a reasonable identifier
 	// A more sophisticated implementation could read /proc/cpuinfo on Linux
 	// or use syscalls on other platforms
-	return fmt.Sprintf("%s-%d-cores", runtime.GOARCH, runtime.NumCPU())
+	return fmt.Sprintf("%s-%d-cores", runtime.GOARCH, effectiveNumCPU())
 }
 
 // loadProfile loads a calibration profile from the specified path.
@@ -268,7 +268,7 @@ func (p *CalibrationProfile) IsValid() bool {
 	}
 
 	// Check hardware compatibility
-	if p.NumCPU != runtime.NumCPU() {
+	if p.NumCPU != effectiveNumCPU() {
 		return false
 	}
 

@@ -66,6 +66,22 @@ func (l *LogsModel) SetSize(w, h int) {
 	l.dirty = true
 }
 
+// SyncHeight aligns the persisted panel and viewport height with the actual
+// rendered height (matching the right column in side-by-side mode) without
+// forcing a content rebuild when the inner viewport height is unchanged.
+func (l *LogsModel) SyncHeight(h int) {
+	l.height = h
+	innerH := max(h-2, 0)
+	if l.viewport.Height == innerH {
+		return
+	}
+	l.viewport.Height = innerH
+	l.flushContent()
+	if l.autoScroll {
+		l.viewport.GotoBottom()
+	}
+}
+
 func formatTUIThreshold(bits int) string {
 	if bits == config.ThresholdDisabled {
 		return "disabled"
@@ -100,7 +116,7 @@ func (l *LogsModel) AddExecutionConfig(cfg config.AppConfig) {
 		st.logAlgo.Render(fmt.Sprintf("F(%d)", cfg.N)),
 		st.metricValue.Render(cfg.Timeout.String())))
 	l.pushEntry(fmt.Sprintf("  Environment: %s logical processors, Go %s.",
-		st.metricValue.Render(fmt.Sprintf("%d", runtime.NumCPU())),
+		st.metricValue.Render(fmt.Sprintf("%d", max(runtime.GOMAXPROCS(0), 1))),
 		st.metricValue.Render(runtime.Version())))
 	l.pushEntry(fmt.Sprintf("  Optimization thresholds: Parallelism=%s, FFT=%s.",
 		st.metricValue.Render(formatTUIThreshold(cfg.Threshold)),

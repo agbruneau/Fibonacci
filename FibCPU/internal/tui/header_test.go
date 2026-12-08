@@ -76,3 +76,31 @@ func TestHeaderModel_View_FrozenAfterDone(t *testing.T) {
 		t.Errorf("expected frozen elapsed 'Elapsed: 1m30s', got %q", view)
 	}
 }
+
+func TestHeaderModel_SetDone_Idempotent(t *testing.T) {
+	t.Parallel()
+	h := NewHeaderModel("v1.0.0")
+	h.SetDone()
+	firstEnd := h.endTime
+	if firstEnd.IsZero() {
+		t.Fatal("expected SetDone to set endTime")
+	}
+
+	// Shift endTime into the past so a non-idempotent second SetDone() would
+	// visibly overwrite it with a newer time.Now().
+	pinned := firstEnd.Add(-10 * time.Second)
+	h.endTime = pinned
+	h.SetDone()
+	if !h.endTime.Equal(pinned) {
+		t.Errorf("second SetDone overwrote endTime: got %v, want %v", h.endTime, pinned)
+	}
+
+	h.Reset()
+	if !h.endTime.IsZero() {
+		t.Errorf("Reset must clear endTime, got %v", h.endTime)
+	}
+	h.SetDone()
+	if h.endTime.IsZero() {
+		t.Error("expected SetDone after Reset to set endTime")
+	}
+}

@@ -21,8 +21,9 @@ package config
 //     decided; it is decided now, in favor of the flag. A profile is the
 //     tool's guess at what the user did not specify.
 //  4. Adaptive hardware estimation (ApplyAdaptiveThresholds, this file). It
-//     runs only on the no-cached-profile branch and fills only the values
-//     still left at 0.
+//     runs unconditionally after cached-profile loading and fills only the
+//     values still left at 0 (auto), so partial cached profiles still receive
+//     hardware-estimated defaults for unspecified thresholds.
 //  5. Static defaults in fibonacci/constants.go, applied by
 //     fibonacci.normalizeOptions to anything still 0 at the calculator
 //     boundary (e.g. the single-CPU case, where the estimator returns 0).

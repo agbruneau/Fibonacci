@@ -254,7 +254,7 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("--tui is incompatible with --output: the TUI dashboard does not save results to a file")
 	}
 
-	switch c.GCControl {
+	switch strings.ToLower(strings.TrimSpace(c.GCControl)) {
 	case "", string(memory.GCModeAuto), string(memory.GCModeAggressive), string(memory.GCModeDisabled):
 		// valid
 	default:
@@ -407,6 +407,10 @@ func ParseConfig(programName string, args []string, errorWriter io.Writer, avail
 	markExplicitThresholds(&config, fs)
 
 	config.Algo = strings.ToLower(config.Algo)
+	config.Completion = strings.ToLower(strings.TrimSpace(config.Completion))
+	config.GCControl = strings.ToLower(strings.TrimSpace(config.GCControl))
+	config.LogLevel = strings.ToLower(strings.TrimSpace(config.LogLevel))
+	config.TUITheme = strings.ToLower(strings.TrimSpace(config.TUITheme))
 	if err := config.Validate(availableAlgos); err != nil {
 		fmt.Fprintln(errorWriter, "Configuration error:", err)
 		fs.Usage()

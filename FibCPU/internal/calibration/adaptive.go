@@ -12,6 +12,13 @@ import (
 // Adaptive Parallel Threshold Generation
 // ─────────────────────────────────────────────────────────────────────────────
 
+// effectiveNumCPU returns the effective logical processor budget for the
+// current process, tracking runtime.GOMAXPROCS(0) consistently with
+// config.DetectHardwareHeuristic and internal/fibonacci's parallel gate.
+func effectiveNumCPU() int {
+	return max(runtime.GOMAXPROCS(0), 1)
+}
+
 // GenerateParallelThresholds generates a list of parallel thresholds to test
 // based on the number of available CPU cores.
 //
@@ -20,7 +27,7 @@ import (
 //   - Multi-core: cover the measured parallel break-even region up to 65,536 bits,
 //     with wider core counts sweeping down to finer thresholds as well
 func GenerateParallelThresholds() []int {
-	return parallelThresholdsFor(runtime.NumCPU())
+	return parallelThresholdsFor(effectiveNumCPU())
 }
 
 // parallelThresholdsFor is the pure core of GenerateParallelThresholds, split
@@ -76,7 +83,7 @@ func parallelThresholdsFor(numCPU int) []int {
 // GenerateQuickParallelThresholds generates a smaller set of thresholds for
 // quick auto-calibration at startup.
 func GenerateQuickParallelThresholds() []int {
-	return quickParallelThresholdsFor(runtime.NumCPU())
+	return quickParallelThresholdsFor(effectiveNumCPU())
 }
 
 // quickParallelThresholdsFor is the pure core of

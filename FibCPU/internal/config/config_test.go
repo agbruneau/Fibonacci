@@ -406,7 +406,8 @@ func TestValidate_RejectsUnknownGCControl(t *testing.T) {
 		{"disabled is valid", "disabled", false},
 		{"empty is tolerated (effective default)", "", false},
 		{"unknown is rejected", "turbo", true},
-		{"case mismatch is rejected", "Auto", true},
+		{"case-insensitive auto is valid", "Auto", false},
+		{"trimmed uppercase auto is valid", "  AUTO  ", false},
 	}
 
 	for _, tt := range tests {
@@ -439,6 +440,8 @@ func TestValidate_RejectsUnknownCompletion(t *testing.T) {
 		{"zsh is valid", "zsh", false},
 		{"fish is valid", "fish", false},
 		{"powershell is valid", "powershell", false},
+		{"uppercase bash is valid", "BASH", false},
+		{"padded mixed-case powershell is valid", " PowerShell ", false},
 		{"unknown is rejected", "tcsh", true},
 	}
 
@@ -453,6 +456,70 @@ func TestValidate_RejectsUnknownCompletion(t *testing.T) {
 			}
 			if !tt.wantErr && err != nil {
 				t.Errorf("Completion=%q: expected no error, got: %v", tt.value, err)
+			}
+		})
+	}
+}
+
+func TestParseConfig_NormalizesEnumFlags(t *testing.T) {
+	t.Parallel()
+	algos := []string{"fast", "matrix"}
+
+	tests := []struct {
+		name           string
+		args           []string
+		wantCompletion string
+		wantGCControl  string
+		wantLogLevel   string
+		wantTUITheme   string
+	}{
+		{
+			name:           "completion uppercase",
+			args:           []string{"--completion", "BASH"},
+			wantCompletion: "bash",
+			wantGCControl:  "auto",
+			wantLogLevel:   "off",
+		},
+		{
+			name:           "completion padded mixed case",
+			args:           []string{"--completion", " PowerShell "},
+			wantCompletion: "powershell",
+			wantGCControl:  "auto",
+			wantLogLevel:   "off",
+		},
+		{
+			name:          "gc-control uppercase",
+			args:          []string{"--gc-control", "AUTO"},
+			wantGCControl: "auto",
+			wantLogLevel:  "off",
+		},
+		{
+			name:          "gc-control padded disabled",
+			args:          []string{"--gc-control", " Disabled ", "--log-level", " WARN ", "--tui-theme", " High-Contrast "},
+			wantGCControl: "disabled",
+			wantLogLevel:  "warn",
+			wantTUITheme:  "high-contrast",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := ParseConfig("fibcalc", tt.args, io.Discard, algos)
+			if err != nil {
+				t.Fatalf("ParseConfig(%v) unexpected error: %v", tt.args, err)
+			}
+			if cfg.Completion != tt.wantCompletion {
+				t.Errorf("Completion = %q, want %q", cfg.Completion, tt.wantCompletion)
+			}
+			if cfg.GCControl != tt.wantGCControl {
+				t.Errorf("GCControl = %q, want %q", cfg.GCControl, tt.wantGCControl)
+			}
+			if cfg.LogLevel != tt.wantLogLevel {
+				t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, tt.wantLogLevel)
+			}
+			if cfg.TUITheme != tt.wantTUITheme {
+				t.Errorf("TUITheme = %q, want %q", cfg.TUITheme, tt.wantTUITheme)
 			}
 		})
 	}
