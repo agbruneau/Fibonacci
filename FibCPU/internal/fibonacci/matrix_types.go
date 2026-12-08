@@ -191,7 +191,7 @@ func releaseMatrixState(s *matrixState) {
 	s.knownFibDet = 0
 	if s.fftBump != nil {
 		s.fftBump.Reset()
-		if s.fftBump.Remaining() > maxCachedArenaWords {
+		if s.fftBump.Cap() > maxCachedArenaWords {
 			bigfft.ReleaseBumpAllocator(s.fftBump)
 			s.fftBump = nil
 		}

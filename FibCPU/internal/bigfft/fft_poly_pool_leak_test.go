@@ -248,3 +248,35 @@ func TestBumpAllocatorFermatSliceZeroAllocs(t *testing.T) {
 		t.Fatalf("BumpAllocator.allocFermatSliceUnsafe allocated %.1f objects/run, want 0", avgUnsafe)
 	}
 }
+
+// TestAcquirePointwiseWorkerScratchZeroAllocs pins the zero-closure,
+// zero-allocation contract of acquirePointwiseWorkerScratch + release across
+// both bump-backed and pool-backed scratch paths (PERF-16).
+//
+// Not marked t.Parallel(): testing.AllocsPerRun panics in parallel tests.
+func TestAcquirePointwiseWorkerScratchZeroAllocs(t *testing.T) {
+	ba := AcquireBumpAllocator(4096)
+	defer ReleaseBumpAllocator(ba)
+
+	// Warm both bump and pool paths before measuring.
+	w1 := acquirePointwiseWorkerScratch(64, ba)
+	w1.release()
+	w2 := acquirePointwiseWorkerScratch(64, nil)
+	w2.release()
+
+	avgBump := testing.AllocsPerRun(50, func() {
+		ws := acquirePointwiseWorkerScratch(64, ba)
+		defer ws.release()
+	})
+	if avgBump != 0 {
+		t.Fatalf("acquirePointwiseWorkerScratch(bump) allocated %.1f objects/run, want 0", avgBump)
+	}
+
+	avgPool := testing.AllocsPerRun(50, func() {
+		ws := acquirePointwiseWorkerScratch(64, nil)
+		defer ws.release()
+	})
+	if avgPool != 0 {
+		t.Fatalf("acquirePointwiseWorkerScratch(pool) allocated %.1f objects/run, want 0", avgPool)
+	}
+}

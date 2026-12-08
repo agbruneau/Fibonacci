@@ -631,9 +631,16 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 	}
 	defer cleanup()
 
-	// Pooled output storage (zero-boxing pointer handles, PERF-16).
+	// Pooled output storage (zero-boxing pointer handles, panic-safe release, PERF-16).
 	valPtr, valbits := acquireWordSliceUnsafePtr(wordCount)
 	valsPtr, values := acquireFermatSlicePtr(K)
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlicePtr(valPtr)
+			releaseFermatSlicePtr(valsPtr)
+		}
+	}()
 	for i := 0; i < K; i++ {
 		values[i] = fermat(valbits[i*(n+1) : (i+1)*(n+1)])
 	}
@@ -645,11 +652,10 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 		err = fourier(values, input, false, n, k)
 	}
 	if err != nil {
-		releaseWordSlicePtr(valPtr)
-		releaseFermatSlicePtr(valsPtr)
 		return PolValues{}, err
 	}
 
+	completed = true
 	return PolValues{
 		K:                k,
 		N:                n,
@@ -681,6 +687,18 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 	pbitsPtr, pbits := acquireWordSliceUnsafePtr(wordCount)
 	pPtr, p := acquireFermatSlicePtr(K)
 	defer releaseFermatSlicePtr(pPtr)
+
+	var aPtr *[]nat
+	var a []nat
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlicePtr(pbitsPtr)
+			if aPtr != nil {
+				releaseNatSlicePtr(aPtr)
+			}
+		}
+	}()
 	for i := 0; i < K; i++ {
 		p[i] = fermat(pbits[i*(n+1) : (i+1)*(n+1)])
 	}
@@ -688,19 +706,19 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 	var err error
 	if ba, ok := alloc.(*BumpAllocator); ok {
 		mark := ba.save()
+		defer ba.restore(mark)
 		err = fourierWithBump(p, v.Values, true, n, k, ba)
-		ba.restore(mark)
 	} else {
 		err = fourier(p, v.Values, true, n, k)
 	}
 	if err != nil {
-		releaseWordSlicePtr(pbitsPtr)
 		return Poly{}, err
 	}
 
-	aPtr, a := acquireNatSlicePtr(K)
+	aPtr, a = acquireNatSlicePtr(K)
 	normalizeInvTransform(a, p, k, n)
 
+	completed = true
 	return Poly{
 		K:                k,
 		M:                0,
@@ -1219,31 +1237,72 @@ func runPointwise(count, n int, alloc tempAllocator, body func(i int, buf fermat
 	ps.finishAndRepanic(rSync)
 }
 
-// pointwiseWorkerResources acquires per-worker scratch once for all stolen
-// residues in runPointwiseMulSlices / runPointwiseSqrSlices:
+// pointwiseScratch holds per-worker scratch resources by value so releasing
+// them via defer ws.release() incurs zero heap-escaping closures (PERF-16).
+type pointwiseScratch struct {
+	scratch    fermat
+	scratchPtr *fermat
+	workerBa   *BumpAllocator
+	callerBa   *BumpAllocator
+	mark       bumpMark
+	ownedBa    bool
+}
+
+func (ws *pointwiseScratch) release() {
+	if ws.ownedBa {
+		ReleaseBumpAllocator(ws.workerBa)
+		ws.workerBa = nil
+		ws.ownedBa = false
+	}
+	if ws.callerBa != nil {
+		ws.callerBa.restore(ws.mark)
+		ws.callerBa = nil
+	}
+	if ws.scratchPtr != nil {
+		releaseFermatPtr(ws.scratchPtr)
+		ws.scratchPtr = nil
+	}
+}
+
+// acquirePointwiseWorkerScratch acquires per-worker scratch once for all stolen
+// residues in runPointwiseMulSlices / runPointwiseSqrSlices without allocating
+// a cleanup closure:
 //   - when recursive negacyclic Fermat applies (n > threshold): one reusable
-//     BumpAllocator sized to negBumpCap (0 word-pool round-trips per residue!);
+//     BumpAllocator sized to negBumpCap (0 word-pool round-trips per residue);
 //   - otherwise: one exact (2*n+2)-word fermat scratch (4x smaller than 8*n)
 //     (PERF-16).
-func acquirePointwiseWorkerScratch(n int, callerBa *BumpAllocator) (scratch fermat, workerBa *BumpAllocator, release func()) {
+func acquirePointwiseWorkerScratch(n int, callerBa *BumpAllocator) pointwiseScratch {
 	if n > getFermatRecursiveFFTThreshold() {
 		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
 			if callerBa != nil && callerBa.Remaining() >= negBumpCap {
-				mark := callerBa.save()
-				return nil, callerBa, func() { callerBa.restore(mark) }
+				return pointwiseScratch{
+					workerBa: callerBa,
+					callerBa: callerBa,
+					mark:     callerBa.save(),
+				}
 			}
-			ba := AcquireBumpAllocator(negBumpCap)
-			return nil, ba, func() { ReleaseBumpAllocator(ba) }
+			return pointwiseScratch{
+				workerBa: AcquireBumpAllocator(negBumpCap),
+				ownedBa:  true,
+			}
 		}
-		return nil, nil, noopCleanup
+		return pointwiseScratch{}
 	}
 	need := 2*n + 2
 	if callerBa != nil && callerBa.Remaining() >= need {
 		mark := callerBa.save()
-		return fermat(callerBa.AllocUnsafe(need)), callerBa, func() { callerBa.restore(mark) }
+		return pointwiseScratch{
+			scratch:  fermat(callerBa.AllocUnsafe(need)),
+			workerBa: callerBa,
+			callerBa: callerBa,
+			mark:     mark,
+		}
 	}
 	fp, buf := acquireFermatUnsafePtr(need)
-	return buf, nil, func() { releaseFermatPtr(fp) }
+	return pointwiseScratch{
+		scratch:    buf,
+		scratchPtr: fp,
+	}
 }
 
 func pointwiseMulStealWorker(dst, x, y []fermat, n int, sem chan struct{}, ps *parallelSteal) {
@@ -1254,27 +1313,15 @@ func pointwiseMulStealWorker(dst, x, y []fermat, n int, sem chan struct{}, ps *p
 			ps.recordPanic(r)
 		}
 	}()
-	// Acquire per-worker scratch / recursive bump allocator once without
-	// allocating a cleanup closure.
-	var scratch fermat
-	var workerBa *BumpAllocator
-	var scratchPtr *fermat
-	if n > getFermatRecursiveFFTThreshold() {
-		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
-			workerBa = AcquireBumpAllocator(negBumpCap)
-			defer ReleaseBumpAllocator(workerBa)
-		}
-	} else {
-		scratchPtr, scratch = acquireFermatUnsafePtr(2*n + 2)
-		defer releaseFermatPtr(scratchPtr)
-	}
+	ws := acquirePointwiseWorkerScratch(n, nil)
+	defer ws.release()
 	for {
 		lo, hi, ok := ps.claim()
 		if !ok {
 			return
 		}
 		for i := lo; i < hi; i++ {
-			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+			ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
 		}
 	}
 }
@@ -1287,25 +1334,15 @@ func pointwiseSqrStealWorker(dst, x []fermat, n int, sem chan struct{}, ps *para
 			ps.recordPanic(r)
 		}
 	}()
-	var scratch fermat
-	var workerBa *BumpAllocator
-	var scratchPtr *fermat
-	if n > getFermatRecursiveFFTThreshold() {
-		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
-			workerBa = AcquireBumpAllocator(negBumpCap)
-			defer ReleaseBumpAllocator(workerBa)
-		}
-	} else {
-		scratchPtr, scratch = acquireFermatUnsafePtr(2*n + 2)
-		defer releaseFermatPtr(scratchPtr)
-	}
+	ws := acquirePointwiseWorkerScratch(n, nil)
+	defer ws.release()
 	for {
 		lo, hi, ok := ps.claim()
 		if !ok {
 			return
 		}
 		for i := lo; i < hi; i++ {
-			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+			ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)
 		}
 	}
 }
@@ -1318,10 +1355,10 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	ba, _ := alloc.(*BumpAllocator)
 	workers := maxFFTWorkers()
 	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
-		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
-		defer release()
+		ws := acquirePointwiseWorkerScratch(n, ba)
+		defer ws.release()
 		for i := 0; i < count; i++ {
-			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+			ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
 		}
 		return
 	}
@@ -1347,10 +1384,10 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
-		defer release()
+		ws := acquirePointwiseWorkerScratch(n, ba)
+		defer ws.release()
 		for i := 0; i < firstHi; i++ {
-			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+			ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
 		}
 		for {
 			lo, hi, ok := ps.claim()
@@ -1358,7 +1395,7 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 				return
 			}
 			for i := lo; i < hi; i++ {
-				scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+				ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
 			}
 		}
 	}()
@@ -1373,10 +1410,10 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	ba, _ := alloc.(*BumpAllocator)
 	workers := maxFFTWorkers()
 	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
-		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
-		defer release()
+		ws := acquirePointwiseWorkerScratch(n, ba)
+		defer ws.release()
 		for i := 0; i < count; i++ {
-			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+			ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)
 		}
 		return
 	}
@@ -1402,10 +1439,10 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
-		defer release()
+		ws := acquirePointwiseWorkerScratch(n, ba)
+		defer ws.release()
 		for i := 0; i < firstHi; i++ {
-			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+			ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)
 		}
 		for {
 			lo, hi, ok := ps.claim()
@@ -1413,7 +1450,7 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 				return
 			}
 			for i := lo; i < hi; i++ {
-				scratch.sqrToWithBump(dst[i], x[i], workerBa)
+				ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)
 			}
 		}
 	}()

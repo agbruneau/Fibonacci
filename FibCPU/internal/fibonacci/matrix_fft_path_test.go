@@ -2,7 +2,10 @@ package fibonacci
 
 import (
 	"context"
+	"math/big"
 	"testing"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
 )
 
 // TestMatrixExponentiation_FFTPathIsolation closes an audit coverage gap:
@@ -66,5 +69,73 @@ func TestMatrixExponentiation_FFTPathIsolation(t *testing.T) {
 		StrassenThreshold: 128,
 	}); got != want {
 		t.Error("matrix exponentiation result differs when FFT and Strassen paths are forced")
+	}
+}
+
+// TestFFTMulSignedPolValues_BumpAndPoolMatch verifies that fftMulSignedPolValues
+// produces identical signed products whether executing sequentially with a
+// BumpAllocator (MulWithBump + InvTransformWithBump) or concurrently via the
+// pool path (Mul + InvTransform) (PERF-10, ANOM-08).
+func TestFFTMulSignedPolValues_BumpAndPoolMatch(t *testing.T) {
+	t.Parallel()
+
+	// Build two ~2048-word operands (above bigfft's 1800-word floor) with
+	// non-trivial word patterns so pointwise products exercise full carries.
+	const words = 2048
+	xWords := make([]big.Word, words)
+	yWords := make([]big.Word, words)
+	for i := range words {
+		xWords[i] = big.Word(uint64(i)*0x9E3779B97F4A7C15 + 0x12345)
+		yWords[i] = big.Word(uint64(i)*0xBF58476D1CE4E5B9 + 0x6789B)
+	}
+	x := new(big.Int).SetBits(xWords)
+	y := new(big.Int).SetBits(yWords)
+	wantPos := new(big.Int).Mul(x, y)
+	wantNeg := new(big.Int).Neg(wantPos)
+
+	targetWords := 2*words + FFTSafetyMarginWords
+	k, m := bigfft.GetFFTParams(targetWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+	ba := bigfft.AcquireBumpAllocator(bigfft.EstimateTransformBumpCapacity(targetWords))
+	defer bigfft.ReleaseBumpAllocator(ba)
+
+	pxPoly := bigfft.PolyFromIntPooled(x, k, m)
+	defer pxPoly.Release()
+	px, err := pxPoly.TransformWithBump(nWords, ba)
+	if err != nil {
+		t.Fatalf("forward transform x failed: %v", err)
+	}
+	defer px.Release()
+
+	ba.Reset()
+	pyPoly := bigfft.PolyFromIntPooled(y, k, m)
+	defer pyPoly.Release()
+	py, err := pyPoly.TransformWithBump(nWords, ba)
+	if err != nil {
+		t.Fatalf("forward transform y failed: %v", err)
+	}
+	defer py.Release()
+
+	for _, neg := range []bool{false, true} {
+		want := wantPos
+		if neg {
+			want = wantNeg
+		}
+
+		gotBump := new(big.Int)
+		if err := fftMulSignedPolValues(gotBump, m, &px, &py, neg, ba); err != nil {
+			t.Fatalf("fftMulSignedPolValues(neg=%v, bump) error: %v", neg, err)
+		}
+		if gotBump.Cmp(want) != 0 {
+			t.Errorf("fftMulSignedPolValues(neg=%v, bump) mismatch", neg)
+		}
+
+		gotPool := new(big.Int)
+		if err := fftMulSignedPolValues(gotPool, m, &px, &py, neg, nil); err != nil {
+			t.Fatalf("fftMulSignedPolValues(neg=%v, pool) error: %v", neg, err)
+		}
+		if gotPool.Cmp(want) != 0 {
+			t.Errorf("fftMulSignedPolValues(neg=%v, pool) mismatch", neg)
+		}
 	}
 }

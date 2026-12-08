@@ -685,17 +685,13 @@ func (f *DoublingFramework) ExecuteDoublingLoop(ctx context.Context, reporter pr
 		// Harmonized reporting via common utility function
 		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
 	}
-	// P1-04: do NOT "steal" s.FK here. The state's big.Ints alias the
-	// state-bound arena's backing buffer. If we returned s.FK directly and
-	// nulled the slot, the result would still alias the arena that the
-	// pooled state retains — the next AcquireStateForN that reuses the
-	// arena would Reset() its offset and the next allocation would silently
-	// overwrite this result. ReleaseStateWithResult at the call site
-	// performs the necessary deep-copy out of the arena. That copy is one
-	// linear pass over the result (≈ 850 KB for F(10M): n*0.69424 bits), i.e.
-	// O(n) against the loop's O(log n) multiplications of O(n)-bit operands —
-	// asymptotically dominated, but its share of runtime has not been measured
-	// here, so none is claimed. The alternative (returning s.FK directly) is
-	// not a speed/safety trade at all: it is the aliasing bug described above.
+	// P1-04 / PERF-02: do NOT "steal" an arena-aliased s.FK slot here.
+	// Interior slots alias s.arena's backing buffer, which the next
+	// AcquireStateForN resets and overwrites. Built-in strategies instead
+	// write the final-step F(n) into a freshly heap-allocated
+	// s.detachedResult (also assigned to s.FK), which ReleaseStateWithResult
+	// and releaseStateWithResult hand off zero-copy; any arena-aliased result
+	// (e.g. small-n uint64 prefix or custom strategy) is still deep-copied
+	// out of the arena at release time.
 	return s.FK, nil
 }

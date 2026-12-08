@@ -128,13 +128,15 @@ func releaseBumpFermatSlice(fp *[]fermat) {
 		return
 	}
 	s := *fp
-	// Clear element pointers before returning to the pool so idle headers never
-	// pin backing arrays (including any heap-fallback buffers) in GC (PERF-02).
-	clear(s)
 	c := cap(s)
+	s = s[:c]
+	// Clear the full backing capacity before returning to the pool so idle
+	// headers never pin backing arrays even when a shortened sub-slice is
+	// released (PERF-02, ANOM-15).
+	clear(s)
 	idx := getBumpFermatSlicePoolIndex(c)
 	if idx >= 0 && (1<<(idx+bumpFermatSliceMinShift)) == c {
-		*fp = s[:c]
+		*fp = s
 		bumpFermatSlicePools[idx].Put(fp)
 	}
 }
@@ -360,6 +362,16 @@ var noopCleanup = func() {}
 // Remaining returns the number of words still available in the buffer.
 func (ba *BumpAllocator) Remaining() int {
 	return len(ba.buffer) - ba.offset
+}
+
+// Cap returns the underlying backing capacity (in words) of the allocator's
+// buffer, unlike Remaining which reflects only the resliced session length.
+// Safe to call with nil (returns 0).
+func (ba *BumpAllocator) Cap() int {
+	if ba == nil {
+		return 0
+	}
+	return cap(ba.buffer)
 }
 
 // Used returns the number of words that have been allocated.

@@ -221,17 +221,19 @@ func TestBumpFermatSlicePoolIndexingAndRelease(t *testing.T) {
 		t.Fatalf("Reset must drain tracked fermatSlices, still have %d", len(ba.fermatSlices))
 	}
 
-	// Verify releaseBumpFermatSlice clears element pointers (tested on a
+	// Verify releaseBumpFermatSlice clears element pointers across full
+	// capacity even when a shortened sub-slice is released (tested on a
 	// non-bucket capacity so it is not Put back into the shared pool, keeping
 	// the assertion race-free under t.Parallel() + -race).
 	nonBucket := make([]fermat, 7)
 	for i := range nonBucket {
 		nonBucket[i] = fermat{1}
 	}
-	releaseBumpFermatSlice(&nonBucket)
+	short := nonBucket[:1]
+	releaseBumpFermatSlice(&short)
 	for i, f := range nonBucket {
 		if f != nil {
-			t.Fatalf("releaseBumpFermatSlice did not clear slot %d", i)
+			t.Fatalf("releaseBumpFermatSlice did not clear slot %d beyond len", i)
 		}
 	}
 }
@@ -563,6 +565,23 @@ func TestBumpAllocatorSaveRestoreTiersAndAntiBloat(t *testing.T) {
 	if manualBig.buffer != nil {
 		t.Fatal("ReleaseBumpAllocator must drop oversized buffer to GC")
 	}
+
+	// Cap() reflects underlying backing capacity even when AcquireBumpAllocator
+	// reslices ba.buffer to a smaller session length (and handles nil).
+	var nilBa *BumpAllocator
+	if got := nilBa.Cap(); got != 0 {
+		t.Fatalf("nil.Cap() = %d, want 0", got)
+	}
+	resliced := &BumpAllocator{buffer: make([]big.Word, 200_000)[:80_000]}
+	if resliced.Remaining() != 80_000 || resliced.Cap() != 200_000 {
+		t.Fatalf("resliced Remaining=%d Cap=%d, want 80000 and 200000", resliced.Remaining(), resliced.Cap())
+	}
+	// Verify AcquireBumpAllocator reslice preserves Cap() >= len(buffer).
+	baSmall := AcquireBumpAllocator(50_000)
+	if baSmall.Remaining() != 50_000 || baSmall.Cap() < 50_000 {
+		t.Fatalf("AcquireBumpAllocator(50000): Remaining=%d Cap=%d", baSmall.Remaining(), baSmall.Cap())
+	}
+	ReleaseBumpAllocator(baSmall)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

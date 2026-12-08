@@ -61,13 +61,14 @@ func (c *FFTBasedCalculator) Name() string {
 func (c *FFTBasedCalculator) CalculateCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (*big.Int, error) {
 	// acquireStateForN reuses (or grows) the state's bound arena and FFT bump
 	// scratch via the per-calculator cache slot, falling back to the shared
-	// pool. On success releaseStateWithResult deep-copies the result out of
-	// the arena before releasing the state (PERF-07, ANOM-11).
+	// pool. On success releaseStateWithResult hands off a detached heap final
+	// result zero-copy, or deep-copies an arena-aliased result out before
+	// releasing the state (PERF-02, PERF-07, ANOM-11).
 	s := c.acquireStateForN(n)
 
 	// Normalize options so ParallelThreshold defaults match FastDoublingCalculator
-	// and ExecuteDoublingLoop can parallelize the three FFT inverse transforms
-	// once operands exceed ParallelFFTThreshold (PERF-07, ANOM-11).
+	// and ExecuteDoublingLoop can parallelize FFT transforms when operand sizes
+	// fall in (ParallelFFTThreshold, ParallelFFTMaxBits] (PERF-04, PERF-07, ANOM-11).
 	normalizedOpts := normalizeOptions(opts)
 	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
 
