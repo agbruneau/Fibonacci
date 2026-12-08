@@ -204,10 +204,11 @@ func (a *Application) runLastDigits(ctx context.Context, out io.Writer) int {
 type capturingCLIResultPresenter struct {
 	cli.CLIResultPresenter
 	formatted string
+	writeErr  error
 }
 
 func (p *capturingCLIResultPresenter) PresentResult(result orchestration.CalculationResult, n uint64, verbose, details, showValue bool, out io.Writer) {
-	p.formatted = cli.DisplayResultWithFormatted(result.Result, n, result.Duration, verbose, details, showValue, out)
+	p.formatted, p.writeErr = cli.WriteDisplayResult(result.Result, n, result.Duration, verbose, details, showValue, out)
 }
 
 // analyzeResultsWithOutput chains the three result-handling responsibilities:
@@ -262,7 +263,12 @@ func (a *Application) present(
 			fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
 			return apperrors.ExitErrorMismatch, ""
 		}
-		return apperrors.ExitSuccess, cli.DisplayQuietResultWithFormatted(out, best.Result)
+		formatted, err := cli.WriteQuietResult(out, best.Result)
+		if err != nil {
+			fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", err)
+			return apperrors.ExitErrorGeneric, formatted
+		}
+		return apperrors.ExitSuccess, formatted
 	}
 	presOpts := orchestration.PresentationOptions{
 		N:         a.Config.N,
@@ -274,6 +280,10 @@ func (a *Application) present(
 		CLIResultPresenter: cli.CLIResultPresenter{MachineOutput: a.Config.MachineOutput},
 	}
 	code := orchestration.AnalyzeComparisonResults(results, presOpts, presenter, presenter, out, a.ErrWriter)
+	if code == apperrors.ExitSuccess && presenter.writeErr != nil {
+		fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", presenter.writeErr)
+		return apperrors.ExitErrorGeneric, presenter.formatted
+	}
 	return code, presenter.formatted
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"os"
@@ -477,4 +478,50 @@ func TestPresentQuietMismatchWritesStderr(t *testing.T) {
 	if !strings.HasSuffix(errBuf.String(), "\n") {
 		t.Error("the diagnostic must be newline-terminated")
 	}
+}
+
+type failingOutWriter struct{}
+
+func (failingOutWriter) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
+func TestPresentWriteErrorsReturnGenericExitCode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("quiet mode", func(t *testing.T) {
+		t.Parallel()
+		var errBuf bytes.Buffer
+		app := &Application{
+			Config:    config.AppConfig{N: 10, Quiet: true},
+			ErrWriter: &errBuf,
+		}
+		results := []orchestration.CalculationResult{
+			{Name: "fast", Result: big.NewInt(55), Duration: time.Millisecond},
+		}
+		code := app.analyzeResultsWithOutput(results, cli.OutputConfig{Quiet: true}, failingOutWriter{})
+		if code != apperrors.ExitErrorGeneric {
+			t.Errorf("quiet write error exit code = %d, want %d", code, apperrors.ExitErrorGeneric)
+		}
+		if !strings.Contains(errBuf.String(), "Error writing result:") {
+			t.Errorf("expected write error diagnostic on stderr, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("verbose value mode", func(t *testing.T) {
+		t.Parallel()
+		var errBuf bytes.Buffer
+		app := &Application{
+			Config:    config.AppConfig{N: 10, Verbose: true, ShowValue: true},
+			ErrWriter: &errBuf,
+		}
+		results := []orchestration.CalculationResult{
+			{Name: "fast", Result: big.NewInt(55), Duration: time.Millisecond},
+		}
+		code := app.analyzeResultsWithOutput(results, cli.OutputConfig{Verbose: true, ShowValue: true}, failingOutWriter{})
+		if code != apperrors.ExitErrorGeneric {
+			t.Errorf("verbose write error exit code = %d, want %d", code, apperrors.ExitErrorGeneric)
+		}
+		if !strings.Contains(errBuf.String(), "Error writing result:") {
+			t.Errorf("expected write error diagnostic on stderr, got %q", errBuf.String())
+		}
+	})
 }

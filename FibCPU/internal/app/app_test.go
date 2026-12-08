@@ -127,7 +127,7 @@ func TestNew(t *testing.T) {
 		wordSize := 32 << (^uint(0) >> 63)
 		forged := calibration.CalibrationProfile{
 			ProfileVersion:  calibration.CurrentProfileVersion,
-			NumCPU:          runtime.NumCPU(),
+			NumCPU:          max(runtime.GOMAXPROCS(0), 1),
 			GOARCH:          runtime.GOARCH,
 			WordSize:        wordSize,
 			CPUHeuristicKey: config.CurrentHardwareHeuristicKey(),
@@ -178,7 +178,7 @@ func TestNew(t *testing.T) {
 		wordSize := 32 << (^uint(0) >> 63)
 		sequential := calibration.CalibrationProfile{
 			ProfileVersion:           calibration.CurrentProfileVersion,
-			NumCPU:                   runtime.NumCPU(),
+			NumCPU:                   max(runtime.GOMAXPROCS(0), 1),
 			GOARCH:                   runtime.GOARCH,
 			WordSize:                 wordSize,
 			CPUHeuristicKey:          config.CurrentHardwareHeuristicKey(),
@@ -692,7 +692,7 @@ func TestRunAutoCalibrationIfEnabled(t *testing.T) {
 		wordSize := 32 << (^uint(0) >> 63)
 		profile := calibration.CalibrationProfile{
 			ProfileVersion:           calibration.CurrentProfileVersion,
-			NumCPU:                   runtime.NumCPU(),
+			NumCPU:                   max(runtime.GOMAXPROCS(0), 1),
 			GOARCH:                   runtime.GOARCH,
 			WordSize:                 wordSize,
 			CPUHeuristicKey:          config.CurrentHardwareHeuristicKey(),

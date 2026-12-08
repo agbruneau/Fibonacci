@@ -98,6 +98,26 @@ func TestGenerate_AllShells(t *testing.T) {
 			},
 		},
 		{
+			name:      "Uppercase Bash normalized",
+			shell:     "BASH",
+			expectErr: false,
+			checkFunc: func(t *testing.T, output string) {
+				if !strings.Contains(output, "Bash completion script") {
+					t.Error("Bash script should contain 'Bash completion script'")
+				}
+			},
+		},
+		{
+			name:      "Trimmed mixed-case PowerShell alias normalized",
+			shell:     " PS ",
+			expectErr: false,
+			checkFunc: func(t *testing.T, output string) {
+				if !strings.Contains(output, "PowerShell completion script") {
+					t.Error("PowerShell script should contain 'PowerShell completion script'")
+				}
+			},
+		},
+		{
 			name:      "Unsupported shell",
 			shell:     "unsupported",
 			expectErr: true,

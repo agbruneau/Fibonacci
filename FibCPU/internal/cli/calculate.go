@@ -23,7 +23,7 @@ func PrintExecutionConfig(cfg config.AppConfig, out io.Writer) {
 	fmt.Fprintf(out, "Calculating %sF(%d)%s with a timeout of %s%s%s.\n",
 		ui.ColorMagenta(), cfg.N, ui.ColorReset(), ui.ColorYellow(), cfg.Timeout, ui.ColorReset())
 	fmt.Fprintf(out, "Environment: %s%d%s logical processors, Go %s%s%s.\n",
-		ui.ColorCyan(), runtime.NumCPU(), ui.ColorReset(), ui.ColorCyan(), runtime.Version(), ui.ColorReset())
+		ui.ColorCyan(), max(runtime.GOMAXPROCS(0), 1), ui.ColorReset(), ui.ColorCyan(), runtime.Version(), ui.ColorReset())
 	fmt.Fprintf(out, "Optimization thresholds: Parallelism=%s%s%s, FFT=%s%s%s.\n",
 		ui.ColorCyan(), formatThreshold(cfg.Threshold), ui.ColorReset(),
 		ui.ColorCyan(), formatThreshold(cfg.FFTThreshold), ui.ColorReset())

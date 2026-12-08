@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
@@ -1334,4 +1335,99 @@ func TestInitTUIStyles_ConcurrentWithView_NoRace(t *testing.T) {
 	}
 	<-done
 	initTUIStyles("")
+}
+
+func TestModel_ErrorMsg_MarksChartFailedAndPreservesHeaderEndTime(t *testing.T) {
+	t.Parallel()
+	m := newTestModelWithSize(t, 100, 30)
+	m.chart.AddDataPoint(0.35, 4*time.Second)
+
+	updated, _ := m.Update(ErrorMsg{
+		Err:        errors.New("boom"),
+		Duration:   2 * time.Second,
+		Generation: m.generation,
+	})
+	afterErr := updated.(Model)
+
+	if !afterErr.chart.failed {
+		t.Fatal("expected chart.failed = true after ErrorMsg")
+	}
+	if afterErr.chart.elapsed != 2*time.Second {
+		t.Errorf("chart.elapsed = %v, want 2s", afterErr.chart.elapsed)
+	}
+	if !strings.Contains(afterErr.chart.View(), "Failed after") {
+		t.Errorf("expected chart view to show failure status after ErrorMsg, got %q", afterErr.chart.View())
+	}
+
+	// Pin header.endTime so a non-idempotent SetDone on CalculationCompleteMsg
+	// would noticeably change it.
+	pinnedEnd := afterErr.header.endTime.Add(-5 * time.Second)
+	afterErr.header.endTime = pinnedEnd
+
+	updated2, _ := afterErr.Update(CalculationCompleteMsg{
+		ExitCode:   apperrors.ExitErrorGeneric,
+		Generation: afterErr.generation,
+	})
+	afterComplete := updated2.(Model)
+
+	if !afterComplete.header.endTime.Equal(pinnedEnd) {
+		t.Errorf("CalculationCompleteMsg overwrote header.endTime: got %v, want %v",
+			afterComplete.header.endTime, pinnedEnd)
+	}
+	if afterComplete.chart.elapsed != 2*time.Second {
+		t.Errorf("CalculationCompleteMsg overwrote chart.elapsed: got %v, want 2s", afterComplete.chart.elapsed)
+	}
+}
+
+func TestModel_SyncLogsViewportHeight_AfterIndicatorsMsg(t *testing.T) {
+	t.Parallel()
+	// Short side-by-side terminal (100x14): compact metrics panel expands past
+	// its nominal height once IndicatorsMsg adds the two extra indicator rows.
+	m := newTestModelWithSize(t, 100, 14)
+
+	rightBefore := lipgloss.JoinVertical(lipgloss.Left, m.metrics.View(), m.chart.View())
+	wantBefore := max(lipgloss.Height(rightBefore)-2, 0)
+	if m.logs.viewport.Height != wantBefore {
+		t.Fatalf("after WindowSizeMsg: viewport.Height = %d, want %d", m.logs.viewport.Height, wantBefore)
+	}
+
+	// Fill logs with enough lines to scroll.
+	for i := range 40 {
+		m.logs.AddProgressEntry(ProgressMsg{CalculatorIndex: 0, Value: float64(i) / 40.0})
+	}
+	m.logs.flushContent()
+
+	ind := &metrics.Indicators{
+		BitsPerSecond:   1e6,
+		DigitsPerSecond: 3e5,
+		DoublingSteps:   20,
+		StepsPerSecond:  100,
+		IsEven:          true,
+	}
+	updated, _ := m.Update(IndicatorsMsg{Indicators: ind, Generation: m.generation})
+	afterInd := updated.(Model)
+
+	rightAfter := lipgloss.JoinVertical(lipgloss.Left, afterInd.metrics.View(), afterInd.chart.View())
+	wantAfter := max(lipgloss.Height(rightAfter)-2, 0)
+	if wantAfter <= wantBefore {
+		t.Fatalf("precondition failed: expected rightCol height to grow after IndicatorsMsg (%d -> %d)", wantBefore, wantAfter)
+	}
+	if afterInd.logs.viewport.Height != wantAfter {
+		t.Errorf("after IndicatorsMsg: viewport.Height = %d, want %d", afterInd.logs.viewport.Height, wantAfter)
+	}
+	if !afterInd.logs.viewport.AtBottom() {
+		t.Error("expected auto-scrolled viewport to remain at bottom after height sync")
+	}
+
+	// Scrolling up then back down must remain consistent with the synced height.
+	upModel, _ := afterInd.Update(tea.KeyMsg{Type: tea.KeyUp})
+	scrolledUp := upModel.(Model)
+	if scrolledUp.logs.viewport.AtBottom() {
+		t.Error("expected viewport not to be at bottom after scrolling up")
+	}
+	downModel, _ := scrolledUp.Update(tea.KeyMsg{Type: tea.KeyDown})
+	scrolledDown := downModel.(Model)
+	if !scrolledDown.logs.viewport.AtBottom() {
+		t.Error("expected viewport to return to bottom after scrolling down")
+	}
 }

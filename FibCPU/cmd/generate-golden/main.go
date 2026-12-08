@@ -72,9 +72,10 @@ func run() (err error) {
 	// Targets cover three regimes:
 	//   - Small: edge cases + early indices.
 	//   - Medium: 1k..10k, schoolbook + Karatsuba.
-	//   - Large (Audit-PRD E8-R1 / ADR-0004 §B5): exercise the FFT
-	//     activation regime (default fftThreshold ≈ 220 kbits ≈ 66k
-	//     decimal digits, so large targets cross into the FFT regime).
+	//   - Large (Audit-PRD E8-R1 / ADR-0004 §B5): 50k..200k (F(200_000) is
+	//     ≈ 138.8 kbits with ≈ 69.4 kbit doubling operands), exercising
+	//     Karatsuba/Toom-Cook under the default 220 kbit FFT threshold and
+	//     the FFT path when tests lower FFTThreshold below ~70 kbits.
 	targets := []uint64{
 		0, 1, 2, 3, 4, 5, 10, 20, 50, 92, 93, 94, 100,
 		128, 256, 512, 1000, 1024,

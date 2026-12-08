@@ -69,14 +69,24 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Get-GoVersion {
+    param([string]$Version)
+    if ($Version -match '^go(\d+)\.(\d+)(?:\.(\d+))?') {
+        $patch = if ($Matches.ContainsKey(3) -and -not [string]::IsNullOrEmpty($Matches[3])) {
+            [int]$Matches[3]
+        } else {
+            0
+        }
+        return [version]::new([int]$Matches[1], [int]$Matches[2], $patch)
+    }
+    return $null
+}
+
 function Test-GoVersionGe26 {
     param([string]$Version)
-    if ($Version -match '^go(\d+)\.(\d+)') {
-        $major = [int]$Matches[1]
-        $minor = [int]$Matches[2]
-        return ($major -gt 1) -or ($major -eq 1 -and $minor -ge 26)
-    }
-    return $false
+    $ver = Get-GoVersion $Version
+    if ($null -eq $ver) { return $false }
+    return ($ver.Major -gt 1) -or ($ver.Major -eq 1 -and $ver.Minor -ge 26)
 }
 
 function Initialize-GoToolchain {
@@ -109,8 +119,9 @@ function Initialize-GoToolchain {
     $bestVer = $null
     foreach ($cand in $candidates) {
         if (-not (Test-Path $cand)) { continue }
-        $candVer = (& { $env:GOTOOLCHAIN = 'local'; & $cand env GOVERSION 2>$null })
-        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $candVer)) {
+        $candVerStr = (& { $env:GOTOOLCHAIN = 'local'; & $cand env GOVERSION 2>$null })
+        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $candVerStr)) {
+            $candVer = Get-GoVersion $candVerStr
             if ($null -eq $bestVer -or $candVer -gt $bestVer) {
                 $bestVer = $candVer
                 $bestBin = $cand

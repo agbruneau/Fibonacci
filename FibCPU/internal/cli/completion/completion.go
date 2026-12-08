@@ -3,6 +3,7 @@ package completion
 import (
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Generate generates a shell completion script for the specified shell.
@@ -15,7 +16,7 @@ import (
 // Returns:
 //   - error: An error if the shell is not supported.
 func Generate(out io.Writer, shell string, algorithms []string) error {
-	switch shell {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash":
 		return GenerateBash(out, algorithms)
 	case "zsh":

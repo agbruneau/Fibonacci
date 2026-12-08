@@ -21,8 +21,9 @@ func TestNewProfile(t *testing.T) {
 		t.Fatal("NewProfile returned nil")
 	}
 
-	if profile.NumCPU != runtime.NumCPU() {
-		t.Errorf("NumCPU = %d, want %d", profile.NumCPU, runtime.NumCPU())
+	wantCPU := effectiveNumCPU()
+	if profile.NumCPU != wantCPU {
+		t.Errorf("NumCPU = %d, want %d", profile.NumCPU, wantCPU)
 	}
 
 	if profile.GOARCH != runtime.GOARCH {
@@ -494,5 +495,26 @@ func TestGetDefaultProfilePath(t *testing.T) {
 	// Should end with the default filename
 	if filepath.Base(path) != DefaultProfileFileName {
 		t.Errorf("Path %s doesn't end with %s", path, DefaultProfileFileName)
+	}
+}
+
+// Not parallel: temporarily overrides GOMAXPROCS for this process to verify
+// that NewProfile and IsValid track runtime.GOMAXPROCS(0) consistently with
+// config.DetectHardwareHeuristic.
+func TestProfileIsValid_TracksGOMAXPROCS(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(prev)
+
+	singleCore := NewProfile()
+	if singleCore.NumCPU != 1 {
+		t.Fatalf("under GOMAXPROCS=1: NumCPU = %d, want 1", singleCore.NumCPU)
+	}
+	if !singleCore.IsValid() {
+		t.Fatal("profile calibrated under GOMAXPROCS=1 must be valid while GOMAXPROCS=1")
+	}
+
+	runtime.GOMAXPROCS(2)
+	if singleCore.IsValid() {
+		t.Error("profile calibrated under GOMAXPROCS=1 must be invalidated when GOMAXPROCS changes to 2")
 	}
 }

@@ -2,7 +2,6 @@ package calibration
 
 import (
 	"context"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -27,7 +26,7 @@ func TestGenerateParallelThresholds(t *testing.T) {
 	}
 
 	// Verify thresholds are appropriate for CPU count
-	numCPU := runtime.NumCPU()
+	numCPU := effectiveNumCPU()
 	switch {
 	case numCPU == 1:
 		if len(thresholds) != 1 {
@@ -87,7 +86,7 @@ func TestGenerateQuickParallelThresholds(t *testing.T) {
 	}
 
 	// Verify thresholds are appropriate for CPU count
-	numCPU := runtime.NumCPU()
+	numCPU := effectiveNumCPU()
 	switch {
 	case numCPU == 1:
 		if len(thresholds) != 1 || thresholds[0] != -1 {

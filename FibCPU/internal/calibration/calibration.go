@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -193,7 +192,7 @@ func configureHardwareDetection(rep Reporter, calculatorRegistry map[string]fibo
 		return nil, nil, apperrors.ExitErrorGeneric
 	}
 	thresholdsToTest = GenerateParallelThresholds()
-	rep.Notice("Using adaptive thresholds for %d CPU cores", runtime.NumCPU())
+	rep.Notice("Using adaptive thresholds for %d CPU cores", effectiveNumCPU())
 	return calculator, thresholdsToTest, apperrors.ExitSuccess
 }
 

@@ -288,3 +288,78 @@ func TestDisplayQuietResultWithFormatted(t *testing.T) {
 		t.Errorf("written quiet output mismatch: len got=%d want=%d", buf.Len(), len(want)+1)
 	}
 }
+
+type failAfterNWriter struct {
+	remaining int
+}
+
+func (w *failAfterNWriter) Write(p []byte) (int, error) {
+	if w.remaining <= 0 {
+		return 0, io.ErrShortWrite
+	}
+	w.remaining--
+	return len(p), nil
+}
+
+func TestDisplayWriteErrors(t *testing.T) {
+	t.Parallel()
+
+	f1000 := fastFibTest(1000)
+
+	t.Run("WriteQuietResult surfaces first write error", func(t *testing.T) {
+		t.Parallel()
+		got, err := WriteQuietResult(errWriter{}, f1000)
+		if err == nil {
+			t.Fatal("WriteQuietResult(errWriter) expected error, got nil")
+		}
+		if got != f1000.String() {
+			t.Errorf("WriteQuietResult still returns formatted string on write error: len=%d", len(got))
+		}
+	})
+
+	t.Run("WriteQuietResult surfaces newline write error", func(t *testing.T) {
+		t.Parallel()
+		w := &failAfterNWriter{remaining: 1}
+		if _, err := WriteQuietResult(w, f1000); err == nil {
+			t.Fatal("WriteQuietResult expected newline write error, got nil")
+		}
+	})
+
+	t.Run("WriteQuietResult handles nil", func(t *testing.T) {
+		t.Parallel()
+		got, err := WriteQuietResult(errWriter{}, nil)
+		if err != nil || got != "" {
+			t.Errorf("WriteQuietResult(nil) = (%q, %v), want (\"\", nil)", got, err)
+		}
+	})
+
+	t.Run("displayCalculatedValue verbose surfaces write and flush errors", func(t *testing.T) {
+		t.Parallel()
+		// Failing immediately on header.
+		if err := displayCalculatedValue(errWriter{}, "1234567890", 10, true); err == nil {
+			t.Error("expected header write error")
+		}
+		// Header succeeds, buffered verbose flush fails.
+		if err := displayCalculatedValue(&failAfterNWriter{remaining: 1}, "1234567890", 10, true); err == nil {
+			t.Error("expected buffered verbose flush error")
+		}
+		// Header succeeds, streaming >256 KiB payload fails mid-stream in WriteNumberString.
+		oversized := strings.Repeat("9", fileWriteBufferSize+1024)
+		if err := displayCalculatedValue(&failAfterNWriter{remaining: 1}, oversized, 10, true); err == nil {
+			t.Error("expected WriteNumberString streaming error")
+		}
+	})
+
+	t.Run("WriteDisplayResult surfaces errors on header, details, and value", func(t *testing.T) {
+		t.Parallel()
+		if _, err := WriteDisplayResult(f1000, 1000, time.Millisecond, true, true, true, errWriter{}); err == nil {
+			t.Error("expected header error")
+		}
+		if _, err := WriteDisplayResult(f1000, 1000, time.Millisecond, false, true, false, &failAfterNWriter{remaining: 1}); err == nil {
+			t.Error("expected details analysis write error")
+		}
+		if _, err := WriteDisplayResult(f1000, 1000, time.Millisecond, false, false, true, &failAfterNWriter{remaining: 1}); err == nil {
+			t.Error("expected truncated value write error")
+		}
+	})
+}

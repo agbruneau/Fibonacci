@@ -27,8 +27,12 @@ func (m *Model) handleProgress(msg ProgressMsg) {
 	m.chart.AddDataPoint(msg.AverageProgress, msg.ETA)
 	m.metrics.UpdateProgress(msg.AverageProgress)
 	// Refresh live indicators from progress data
+	hadIndicators := m.metrics.indicators != nil
 	elapsed := time.Since(m.header.startTime)
 	m.metrics.UpdateIndicators(metrics.ComputeLive(m.config.N, msg.AverageProgress, elapsed))
+	if !hadIndicators {
+		m.syncLogsViewportHeight()
+	}
 }
 
 // handleFinalResult writes the final result to the logs and, when a numeric
@@ -61,6 +65,11 @@ func (m *Model) handleError(msg ErrorMsg) {
 		m.cancel()
 	}
 	m.header.SetDone()
+	elapsed := msg.Duration
+	if elapsed <= 0 {
+		elapsed = m.header.endTime.Sub(m.header.startTime)
+	}
+	m.chart.SetFailed(elapsed)
 	m.footer.SetDone(true)
 }
 
@@ -102,7 +111,7 @@ func (m *Model) handleCalculationComplete(msg CalculationCompleteMsg) {
 		m.cancel()
 	}
 	m.header.SetDone()
-	elapsed := time.Since(m.header.startTime)
+	elapsed := m.header.endTime.Sub(m.header.startTime)
 	if msg.ExitCode != apperrors.ExitSuccess {
 		if msg.ExitCode == apperrors.ExitErrorMismatch {
 			m.logs.AddError(ErrorMsg{
@@ -111,7 +120,9 @@ func (m *Model) handleCalculationComplete(msg CalculationCompleteMsg) {
 			})
 		}
 		m.footer.SetError(true)
-		m.chart.SetFailed(elapsed)
+		if !m.chart.failed {
+			m.chart.SetFailed(elapsed)
+		}
 	} else {
 		m.chart.SetDone(elapsed)
 	}
@@ -173,6 +184,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, m.keymap.Up), key.Matches(msg, m.keymap.Down),
 		key.Matches(msg, m.keymap.PageUp), key.Matches(msg, m.keymap.PageDown):
+		m.syncLogsViewportHeight()
 		m.logs.Update(msg)
 		return m, nil
 	}
@@ -202,6 +214,7 @@ func (m Model) handleReset() (tea.Model, tea.Cmd) {
 	m.chart.Reset()
 	m.metrics = NewMetricsModel()
 	m.metrics.SetSize(m.metricsWidth(), m.metricsHeight())
+	m.syncLogsViewportHeight()
 	m.footer.SetDone(false)
 	m.footer.SetError(false)
 	m.footer.SetPaused(false)

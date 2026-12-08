@@ -26,8 +26,13 @@ func NewHeaderModel(version string) HeaderModel {
 	}
 }
 
-// SetDone freezes the elapsed timer at the current time.
+// SetDone freezes the elapsed timer at the current time. It is idempotent
+// until Reset is called, so a later terminal notification cannot overwrite the
+// timestamp recorded by the first completion or error.
 func (h *HeaderModel) SetDone() {
+	if !h.endTime.IsZero() {
+		return
+	}
 	h.endTime = time.Now()
 }
 
