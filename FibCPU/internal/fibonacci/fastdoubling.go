@@ -2,7 +2,9 @@ package fibonacci
 
 import (
 	"context"
+	"math"
 	"math/big"
+	"math/bits"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -298,6 +300,42 @@ var statePool = sync.Pool{
 	},
 }
 
+// noopRelease is a zero-allocation release hook returned when
+// reserveLargeWordCapForN does not install a large-word pool hint.
+var noopRelease = func() {}
+
+// reserveLargeWordCapForN installs a scoped 64-bit bigfft large-word capacity
+// hint sized for F(n)'s final FFT transform so multi-GiB doubling steps
+// (F(1B)..F(10B)) reuse the same 3-4 demand-paged buffers across steps instead
+// of allocating throwaway slices per step (PERF-01, PERF-02).
+//
+// Returns noopRelease on 32-bit targets, small n, or when the final transform
+// fits in standard pools (<= 16M words, i.e. n <= ~600M).
+func reserveLargeWordCapForN(n uint64) func() {
+	if bits.UintSize < 64 || n <= 1000 {
+		return noopRelease
+	}
+	wordsNeeded, _, _ := acquireSizingForN(n)
+	if wordsNeeded <= 0 || wordsNeeded > math.MaxInt-2*FFTSafetyMarginWords {
+		return noopRelease
+	}
+	targetWords := wordsNeeded + 2*FFTSafetyMarginWords
+	k, m := bigfft.GetFFTParams(targetWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+	if k >= bits.UintSize-1 || nWords < 0 {
+		return noopRelease
+	}
+	K := 1 << k
+	if nWords+1 > math.MaxInt/K {
+		return noopRelease
+	}
+	wordCount := K * (nWords + 1)
+	if bumpCap := bigfft.EstimateTransformBumpCapacity(targetWords); bumpCap > wordCount {
+		wordCount = bumpCap
+	}
+	return bigfft.ReserveLargeWordCap(wordCount)
+}
+
 // acquireSizingForN delegates to memory.ArenaSizingForN so memory/arena.go and
 // fibonacci/fastdoubling.go share one single word-size-portable sizing formula
 // (ANOM-01, PERF-02).
@@ -354,10 +392,10 @@ func prepareStateForN(s *CalculationState, n uint64) {
 		s.arena.PreSizeFromArena(s.T2, slotWords)
 		s.arena.PreSizeFromArena(s.T3, slotWords)
 		// Target capacity for the FFT bump scratch at the FINAL step, whose
-		// product is F(n) (~wordsNeeded words, NOT F(2n) = 2*wordsNeeded).
-		// Sizing for wordsNeeded + FFTSafetyMarginWords avoids jumping an extra
-		// FFT level and saves ~3.5 GiB of dead bump memory at F(10B) (PERF-01).
-		s.fftBumpCapWords = bigfft.EstimateBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
+		// product is F(n) (~wordsNeeded words, NOT F(2n) = 2*wordsNeeded),
+		// using bigfft.EstimateTransformBumpCapacity for single-phase reuse
+		// (~1.75 GiB vs ~7.0 GiB legacy at F(10B)) (PERF-01).
+		s.fftBumpCapWords = bigfft.EstimateTransformBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
 	} else {
 		if s.arena != nil {
 			// Even on the small-N path we reset the arena so any previous

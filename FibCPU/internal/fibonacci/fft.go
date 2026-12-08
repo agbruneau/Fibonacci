@@ -133,10 +133,11 @@ func smartSquare(z, x *big.Int, fftThreshold int) (*big.Int, error) {
 }
 
 // acquireStateBump resets and returns s.bump when its remaining capacity
-// covers wordLen (and s.fftBumpCapWords), or replaces it with a pooled
-// BumpAllocator sized for the final step (F-012, PERF-08).
+// covers single-phase EstimateTransformBumpCapacity(wordLen) (and
+// s.fftBumpCapWords), or replaces it with a pooled BumpAllocator sized for the
+// final step (F-012, PERF-01, PERF-08).
 func acquireStateBump(s *CalculationState, wordLen int) *bigfft.BumpAllocator {
-	baCap := bigfft.EstimateBumpCapacity(wordLen)
+	baCap := bigfft.EstimateTransformBumpCapacity(wordLen)
 	if s.fftBumpCapWords > baCap {
 		baCap = s.fftBumpCapWords
 	}
@@ -187,14 +188,18 @@ func transformPairWithBump(
 ) (xPoly, yPoly bigfft.PolValues, err error) {
 	if !inParallel {
 		ba.Reset()
-		pX := bigfft.PolyFromInt(x, k, m)
+		pX := bigfft.PolyFromIntPooled(x, k, m)
+		defer pX.Release()
 		xPoly, err = pX.TransformWithBump(nWords, ba)
+		pX.Release()
 		if err != nil {
 			return bigfft.PolValues{}, bigfft.PolValues{}, fmt.Errorf("FFT transform operand 1 failed: %w", err)
 		}
 		ba.Reset()
-		pY := bigfft.PolyFromInt(y, k, m)
+		pY := bigfft.PolyFromIntPooled(y, k, m)
+		defer pY.Release()
 		yPoly, err = pY.TransformWithBump(nWords, ba)
+		pY.Release()
 		if err != nil {
 			xPoly.Release()
 			return bigfft.PolValues{}, bigfft.PolValues{}, fmt.Errorf("FFT transform operand 2 failed: %w", err)
@@ -205,9 +210,10 @@ func transformPairWithBump(
 	ba.Reset()
 	parErr := executeParallel2(ctx,
 		func() error {
-			workerBA := bigfft.AcquireBumpAllocator(bigfft.EstimateBumpCapacity(baWordLen))
+			workerBA := bigfft.AcquireBumpAllocator(bigfft.EstimateTransformBumpCapacity(baWordLen))
 			defer bigfft.ReleaseBumpAllocator(workerBA)
-			pY := bigfft.PolyFromInt(y, k, m)
+			pY := bigfft.PolyFromIntPooled(y, k, m)
+			defer pY.Release()
 			var yErr error
 			yPoly, yErr = pY.TransformWithBump(nWords, workerBA)
 			if yErr != nil {
@@ -216,7 +222,8 @@ func transformPairWithBump(
 			return nil
 		},
 		func() error {
-			pX := bigfft.PolyFromInt(x, k, m)
+			pX := bigfft.PolyFromIntPooled(x, k, m)
+			defer pX.Release()
 			var xErr error
 			xPoly, xErr = pX.TransformWithBump(nWords, ba)
 			if xErr != nil {

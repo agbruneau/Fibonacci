@@ -55,6 +55,9 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 		return big.NewInt(0), nil
 	}
 
+	releaseLargeCap := reserveLargeWordCapForN(n)
+	defer releaseLargeCap()
+
 	exponent := n - 1
 	numBits := bits.Len64(exponent)
 	// Normalize options to ensure consistent default threshold handling

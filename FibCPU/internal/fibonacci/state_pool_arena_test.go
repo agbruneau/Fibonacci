@@ -273,8 +273,9 @@ func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 				}
 			}
 
-			// Verify bump sizing targets F(n) (wordsNeeded + 2), not F(2n) (PERF-01).
-			wantBump := bigfft.EstimateBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
+			// Verify bump sizing targets F(n) (wordsNeeded + 2) via
+			// single-phase EstimateTransformBumpCapacity, not F(2n) (PERF-01).
+			wantBump := bigfft.EstimateTransformBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
 			if s.fftBumpCapWords != wantBump {
 				t.Errorf("n=%d: fftBumpCapWords = %d, want %d", n, s.fftBumpCapWords, wantBump)
 			}

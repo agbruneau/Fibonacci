@@ -118,6 +118,22 @@ func TestAcquireStateForN_HugeN_NoPanic(t *testing.T) {
 	ReleaseState(s)
 }
 
+// TestReserveLargeWordCapForN_ScopedNoPanic verifies that reserveLargeWordCapForN
+// safely handles small indices, standard-pool indices, multi-GiB indices
+// (1B/10B), and MaxUint64 without overflow or panics, and that its release
+// callback is idempotent (PERF-01, PERF-02).
+func TestReserveLargeWordCapForN_ScopedNoPanic(t *testing.T) {
+	t.Parallel()
+	for _, n := range []uint64{0, 100, 1000, 100_000, 100_000_000, 1_000_000_000, 10_000_000_000, math.MaxUint64} {
+		rel := reserveLargeWordCapForN(n)
+		if rel == nil {
+			t.Fatalf("reserveLargeWordCapForN(%d) returned nil release func", n)
+		}
+		rel()
+		rel() // idempotent
+	}
+}
+
 // TestPreSizing_ReducesAllocations verifies pre-sizing doesn't break correctness
 // and produces correct results for medium-sized calculations.
 func TestPreSizing_ReducesAllocations(t *testing.T) {

@@ -107,13 +107,14 @@ const (
 	ParallelFFTThreshold = 1_000_000
 
 	// ParallelFFTMaxBits caps outer FFT parallelism once single-operand size
-	// exceeds 500M bits (e.g. F(10B) final steps, where each transform exceeds
-	// 1 GiB and saturates DRAM bandwidth internally). Above this ceiling,
-	// running two transforms concurrently duplicates multi-GiB bump/PolValues
-	// buffers and degrades wall time via memory-bandwidth contention and GC
-	// pressure, so bigfft's internal parallelism owns all cores on one
-	// transform at a time (PERF-01, PERF-04, PERF-05).
-	ParallelFFTMaxBits = 500_000_000
+	// exceeds 4M bits. With bigfft's dynamic maxParallelFFTDepth (up to 32
+	// branches + work-stealing, gated by minDeepParallelWords=4096), operands
+	// in (1M, 4M] bits (F(10M) steps at 1.74M..3.47M bits) fit in L3 and gain
+	// 5-14% from overlapping two transforms, whereas above 4M bits (F(100M)
+	// through F(10B)) a single transform saturates all 24 cores internally and
+	// outer parallelism degrades both latency and RSS by duplicating bump and
+	// PolValues buffers (PERF-01, PERF-04, PERF-05).
+	ParallelFFTMaxBits = 4_000_000
 )
 
 // ─────────────────────────────────────────────────────────────────────────────

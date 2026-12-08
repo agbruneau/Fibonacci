@@ -612,6 +612,12 @@ func (f *DoublingFramework) ExecuteDoublingLoop(ctx context.Context, reporter pr
 		return s.FK, nil
 	}
 
+	// Scope bigfft's 64-bit large-word recycler hint to this calculation so
+	// F(1B)..F(10B) reuse 3-4 demand-paged buffers across doubling steps with
+	// zero leak into subsequent smaller calculations (PERF-01, PERF-02).
+	releaseLargeCap := reserveLargeWordCapForN(n)
+	defer releaseLargeCap()
+
 	// Normalize options to ensure consistent default threshold handling
 	currentOpts := normalizeOptions(opts)
 

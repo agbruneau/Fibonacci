@@ -52,10 +52,10 @@ func GetDefaultStrassenThreshold() int {
 }
 
 // acquireMatrixBump resets and returns state.fftBump when its remaining
-// capacity covers wordLen, or acquires a larger pooled BumpAllocator
-// (PERF-10, ANOM-08).
+// capacity covers single-phase EstimateTransformBumpCapacity(wordLen), or
+// acquires a larger pooled BumpAllocator (PERF-01, PERF-10, ANOM-08).
 func acquireMatrixBump(state *matrixState, wordLen int) *bigfft.BumpAllocator {
-	baCap := bigfft.EstimateBumpCapacity(wordLen)
+	baCap := bigfft.EstimateTransformBumpCapacity(wordLen)
 	ba := state.fftBump
 	if ba != nil {
 		ba.Reset()
@@ -99,7 +99,8 @@ func (c *localFFTCache) get(x *big.Int) (*bigfft.PolValues, error) {
 		return nil, fmt.Errorf("local FFT cache capacity (%d) exceeded", len(c.entries))
 	}
 	c.ba.Reset()
-	p := bigfft.PolyFromInt(x, c.k, c.m)
+	p := bigfft.PolyFromIntPooled(x, c.k, c.m)
+	defer p.Release()
 	// Consult the global TransformCache on local misses so repeated runs of the
 	// same N (TUI replay, calibration, benchmarks — ADR-0010 R1) still hit
 	// cached forward transforms, while localFFTCache deduplicates intra-op
@@ -499,8 +500,10 @@ func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	nWords := bigfft.ValueSize(k, m, 2)
 
 	ba.Reset()
-	px := bigfft.PolyFromInt(x, k, m)
+	px := bigfft.PolyFromIntPooled(x, k, m)
+	defer px.Release()
 	pv, err := px.TransformCachedWithBump(nWords, ba)
+	px.Release()
 	if err != nil {
 		return err
 	}
@@ -556,15 +559,17 @@ func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixS
 	var bPoly, dPoly bigfft.PolValues
 	parErr := executeParallel2(ctx,
 		func() error {
-			workerBA := bigfft.AcquireBumpAllocator(bigfft.EstimateBumpCapacity(2 * maxWords))
+			workerBA := bigfft.AcquireBumpAllocator(bigfft.EstimateTransformBumpCapacity(2 * maxWords))
 			defer bigfft.ReleaseBumpAllocator(workerBA)
-			pd := bigfft.PolyFromInt(mat.d, k, m)
+			pd := bigfft.PolyFromIntPooled(mat.d, k, m)
+			defer pd.Release()
 			var dErr error
 			dPoly, dErr = pd.TransformCachedWithBump(nWords, workerBA)
 			return dErr
 		},
 		func() error {
-			pb := bigfft.PolyFromInt(mat.b, k, m)
+			pb := bigfft.PolyFromIntPooled(mat.b, k, m)
+			defer pb.Release()
 			var bErr error
 			bPoly, bErr = pb.TransformCachedWithBump(nWords, ba)
 			return bErr
@@ -623,24 +628,30 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 	nWords := bigfft.ValueSize(k, m, 2)
 
 	ba.Reset()
-	pa := bigfft.PolyFromInt(mat.a, k, m)
+	pa := bigfft.PolyFromIntPooled(mat.a, k, m)
+	defer pa.Release()
 	aPoly, err := pa.TransformCachedWithBump(nWords, ba)
+	pa.Release()
 	if err != nil {
 		return err
 	}
 	defer aPoly.Release()
 
 	ba.Reset()
-	pb := bigfft.PolyFromInt(mat.b, k, m)
+	pb := bigfft.PolyFromIntPooled(mat.b, k, m)
+	defer pb.Release()
 	bPoly, err := pb.TransformCachedWithBump(nWords, ba)
+	pb.Release()
 	if err != nil {
 		return err
 	}
 	defer bPoly.Release()
 
 	ba.Reset()
-	pd := bigfft.PolyFromInt(mat.d, k, m)
+	pd := bigfft.PolyFromIntPooled(mat.d, k, m)
+	defer pd.Release()
 	dPoly, err := pd.TransformCachedWithBump(nWords, ba)
+	pd.Release()
 	if err != nil {
 		return err
 	}
