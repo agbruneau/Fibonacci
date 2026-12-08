@@ -139,3 +139,55 @@ func TestFFTMulSignedPolValues_BumpAndPoolMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestMatrixExponentiation_TransformCacheMixedMParity guards against false
+// TransformCache hits when multiplyMatrixFibSymmetric and squareFibPowerMatrix
+// transform the same operand with distinct chunk widths m1 != m2 that map to
+// the same (k, n) pair. At N = 10_445_568 (bit 20: (k=10, m=22, n=48) followed
+// by (k=10, m=23, n=48)), a missing p.M / chunk-boundary term in
+// computePolyKey silently corrupted Q^(2^21) and produced the wrong bit length
+// (PERF-10, ANOM-08).
+//
+// Not parallel: configures and clears the process-global TransformCache.
+func TestMatrixExponentiation_TransformCacheMixedMParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping F(10_445_568) matrix FFT cache parity test in -short mode")
+	}
+
+	const n = 10_445_568
+	orig := bigfft.GetTransformCache().Config()
+	defer func() {
+		bigfft.GetTransformCache().Clear()
+		bigfft.SetTransformCacheConfig(orig)
+	}()
+
+	enabled := true
+	opts := Options{
+		ParallelThreshold: DefaultParallelThreshold,
+		FFTThreshold:      DefaultFFTThreshold,
+		FFTCacheEnabled:   &enabled,
+	}
+	configureFFTCache(opts, n)
+	bigfft.GetTransformCache().Clear()
+
+	ctx := context.Background()
+	matrixCalc := &MatrixExponentiationCalculator{}
+	got, err := matrixCalc.CalculateCore(ctx, noopReporter, n, opts)
+	if err != nil {
+		t.Fatalf("MatrixExponentiationCalculator.CalculateCore(%d) error: %v", n, err)
+	}
+	if stats := bigfft.GetTransformCache().Stats(); stats.Size == 0 {
+		t.Fatalf("expected TransformCache to be active and populated during matrix FFT run, got Size=0")
+	}
+
+	fastCalc := &FastDoublingCalculator{}
+	want, err := fastCalc.CalculateCore(ctx, noopReporter, n, opts)
+	if err != nil {
+		t.Fatalf("FastDoublingCalculator.CalculateCore(%d) error: %v", n, err)
+	}
+
+	if got.Sign() <= 0 || got.BitLen() != want.BitLen() || got.Cmp(want) != 0 {
+		t.Fatalf("F(%d) matrix vs fast-doubling mismatch: got sign=%d bits=%d, want sign=%d bits=%d",
+			n, got.Sign(), got.BitLen(), want.Sign(), want.BitLen())
+	}
+}
