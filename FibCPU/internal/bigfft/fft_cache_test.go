@@ -859,12 +859,12 @@ func BenchmarkCachePut(b *testing.B) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Hash shape-equivalence & performance regression tests (PERF-04, ANOM-08)
+// Hash domain separation, chunk-boundary & regression tests (PERF-04, ANOM-08)
 //
-// computeCacheKey and computePolyKey both stream through cacheKeyBuilder
-// (hash/maphash with a shared process seed). Because TransformCache lookups may
-// query either a flat nat slice or a Poly's chunked coefficients, both paths
-// must produce bit-identical 64-bit keys for identical word sequences.
+// computeCacheKey (domain 0) and computePolyKey (domain 1) stream through
+// cacheKeyBuilder with explicit domain tags, p.M, and per-chunk length
+// delimiters so flat nat keys, distinct chunk widths m1 != m2 sharing (k, n),
+// and jagged polynomials with identical word streams never collide.
 // ─────────────────────────────────────────────────────────────────────────────
 
 func flattenPoly(p *Poly) nat {
@@ -879,59 +879,220 @@ func flattenPoly(p *Poly) nat {
 	return flat
 }
 
-func TestComputeCacheKeyMatchesPolyKey(t *testing.T) {
+func TestComputeKeyDomainSeparationAndChunkBoundaries(t *testing.T) {
 	t.Parallel()
 
-	makePoly := func(coeffs [][]big.Word) *Poly {
-		p := &Poly{A: make([]nat, len(coeffs))}
+	makePoly := func(m int, coeffs [][]big.Word) *Poly {
+		p := &Poly{M: m, A: make([]nat, len(coeffs))}
 		for i, c := range coeffs {
 			p.A[i] = nat(c)
 		}
 		return p
 	}
 
-	cases := []struct {
-		name string
-		poly *Poly
-		k    uint
-		n    int
-	}{
-		{"empty_poly", makePoly(nil), 0, 0},
-		{"single_empty_coeff", makePoly([][]big.Word{{}}), 1, 1},
-		{"single_zero", makePoly([][]big.Word{{0}}), 1, 1},
-		{"single_max", makePoly([][]big.Word{{^big.Word(0)}}), 7, 13},
-		{"uniform_small", makePoly([][]big.Word{
-			{1, 2, 3},
-			{4, 5, 6},
-			{7, 8, 9},
-		}), 3, 27},
-		{"jagged", makePoly([][]big.Word{
-			{0xdeadbeef},
-			{},
-			{1, 2, 3, 4, 5, 6, 7, 8},
-			{^big.Word(0)},
-		}), 5, 200},
-		{"large_polyFromNat", func() *Poly {
-			data := make(nat, 4096)
-			for i := range data {
-				data[i] = big.Word(uint64(i)*0x9E3779B97F4A7C15 + 1)
-			}
-			p := polyFromNat(data, 8, 16)
-			return &p
-		}(), 8, 36},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+	// (a) Domain separation: computeCacheKey(flatten(p)) != computePolyKey(p)
+	// even when both observe the exact same underlying word sequence.
+	t.Run("domain separation between flat nat and Poly", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			poly *Poly
+			k    uint
+			n    int
+		}{
+			{"empty_poly", makePoly(0, nil), 0, 0},
+			{"single_empty_coeff", makePoly(1, [][]big.Word{{}}), 1, 1},
+			{"single_zero", makePoly(1, [][]big.Word{{0}}), 1, 1},
+			{"uniform_small", makePoly(3, [][]big.Word{{1, 2, 3}, {4, 5, 6}, {7, 8, 9}}), 3, 27},
+			{"jagged", makePoly(4, [][]big.Word{{0xdeadbeef}, {}, {1, 2, 3, 4}, {^big.Word(0)}}), 5, 200},
+			{"large_polyFromNat", func() *Poly {
+				data := make(nat, 4096)
+				for i := range data {
+					data[i] = big.Word(uint64(i)*0x9E3779B97F4A7C15 + 1)
+				}
+				p := polyFromNat(data, 8, 16)
+				return &p
+			}(), 8, 36},
+		}
+		for _, tc := range cases {
 			flat := flattenPoly(tc.poly)
 			keyFlat := computeCacheKey(flat, tc.k, tc.n)
 			keyPoly := computePolyKey(tc.poly, tc.k, tc.n)
-			if keyFlat != keyPoly {
-				t.Errorf("%s: key mismatch between computeCacheKey (%#x) and computePolyKey (%#x)",
-					tc.name, keyFlat, keyPoly)
+			if keyFlat == keyPoly {
+				t.Errorf("%s: domain collision between computeCacheKey and computePolyKey (%#x)", tc.name, keyFlat)
 			}
-		})
+			// Stability: repeated calls produce identical keys.
+			if got := computePolyKey(tc.poly, tc.k, tc.n); got != keyPoly {
+				t.Errorf("%s: computePolyKey not deterministic: %#x != %#x", tc.name, got, keyPoly)
+			}
+			if got := computeCacheKey(flat, tc.k, tc.n); got != keyFlat {
+				t.Errorf("%s: computeCacheKey not deterministic: %#x != %#x", tc.name, got, keyFlat)
+			}
+		}
+	})
+
+	// (b) Distinct keys when m1 != m2 at identical (k, n) for the same integer x:
+	// pins the exact (k=10, m=22/23, n=48) and (k=12, m=43/45, n=96) collision pairs.
+	t.Run("distinct keys for m1 != m2 at same (k, n)", func(t *testing.T) {
+		t.Parallel()
+		pairs := []struct {
+			k      uint
+			m1, m2 int
+			n      int
+			words  int
+		}{
+			{k: 10, m1: 22, m2: 23, n: 48, words: 11_264},
+			{k: 12, m1: 43, m2: 45, n: 96, words: 90_000},
+		}
+		for _, pair := range pairs {
+			if _W == 64 {
+				if v1 := valueSize(pair.k, pair.m1, 2); v1 != pair.n {
+					t.Fatalf("precondition: valueSize(%d,%d,2)=%d, want %d", pair.k, pair.m1, v1, pair.n)
+				}
+				if v2 := valueSize(pair.k, pair.m2, 2); v2 != pair.n {
+					t.Fatalf("precondition: valueSize(%d,%d,2)=%d, want %d", pair.k, pair.m2, v2, pair.n)
+				}
+			}
+			x := makeBigInt(77+pair.m1, pair.words)
+			p1 := PolyFromInt(x, pair.k, pair.m1)
+			p2 := PolyFromInt(x, pair.k, pair.m2)
+			k1 := computePolyKey(&p1, pair.k, pair.n)
+			k2 := computePolyKey(&p2, pair.k, pair.n)
+			if k1 == k2 {
+				t.Errorf("key collision for same x at (k=%d, n=%d) with m1=%d vs m2=%d: %#x",
+					pair.k, pair.n, pair.m1, pair.m2, k1)
+			}
+		}
+	})
+
+	// (c) Distinct keys for jagged polynomials with identical flattenPoly output.
+	t.Run("distinct keys for jagged polys with identical flattening", func(t *testing.T) {
+		t.Parallel()
+		p1 := makePoly(0, [][]big.Word{{1, 2}, {3, 4}})
+		p2 := makePoly(0, [][]big.Word{{1}, {2, 3, 4}})
+		p3 := makePoly(0, [][]big.Word{{1, 2}, {}, {3, 4}})
+		p4 := makePoly(0, [][]big.Word{{1, 2, 3, 4}})
+
+		flat1 := flattenPoly(p1)
+		for idx, p := range []*Poly{p2, p3, p4} {
+			f := flattenPoly(p)
+			if len(f) != len(flat1) {
+				t.Fatalf("precondition: jagged poly %d flatten len mismatch", idx)
+			}
+			for j := range flat1 {
+				if f[j] != flat1[j] {
+					t.Fatalf("precondition: jagged poly %d flatten word %d mismatch", idx, j)
+				}
+			}
+		}
+
+		keys := []uint64{
+			computePolyKey(p1, 4, 16),
+			computePolyKey(p2, 4, 16),
+			computePolyKey(p3, 4, 16),
+			computePolyKey(p4, 4, 16),
+		}
+		for i := 0; i < len(keys); i++ {
+			for j := i + 1; j < len(keys); j++ {
+				if keys[i] == keys[j] {
+					t.Errorf("jagged poly %d and %d collided on key %#x", i, j, keys[i])
+				}
+			}
+		}
+	})
+}
+
+// TestTransformCacheMixedMParity verifies that TransformCached,
+// TransformCachedWithBump, Mul, and Sqr never suffer cross-M cache corruption
+// when the same integer x is transformed under two distinct chunk widths
+// m1 != m2 sharing the exact same (k, n).
+//
+// Not parallel: configures and inspects the global TransformCache.
+func TestTransformCacheMixedMParity(t *testing.T) {
+	cache := GetTransformCache()
+	origCfg := cache.Config()
+	t.Cleanup(func() {
+		SetTransformCacheConfig(origCfg)
+		cache.Clear()
+	})
+	SetTransformCacheConfig(TransformCacheConfig{
+		MaxEntries: 128,
+		MinBitLen:  0,
+		MaxBytes:   0,
+		Enabled:    true,
+	})
+	cache.Clear()
+
+	// Part 1: Direct TransformCached & TransformCachedWithBump on (k=10, m=22 vs 23).
+	const (
+		k  uint = 10
+		m1 int  = 22
+		m2 int  = 23
+	)
+	n1 := valueSize(k, m1, 2)
+	n2 := valueSize(k, m2, 2)
+	x := makeBigInt(314, 11_264) // 2*11264 = 22528 words -> k=10, m_sqr=23 on 64-bit
+	y := makeBigInt(271, 10_240) // 11264+10240 = 21504 words -> k=10, m_mul=22 on 64-bit
+
+	p1 := PolyFromInt(x, k, m1)
+	p2 := PolyFromInt(x, k, m2)
+	ba := AcquireBumpAllocator(EstimateTransformBumpCapacity(2 * len(x.Bits())))
+	defer ReleaseBumpAllocator(ba)
+
+	// Populate cache with m1, then transform the exact same x with m2.
+	pv1Cached, err := p1.TransformCachedWithBump(n1, ba)
+	if err != nil {
+		t.Fatalf("p1.TransformCachedWithBump failed: %v", err)
+	}
+	defer pv1Cached.Release()
+
+	pv2Cached, err := p2.TransformCachedWithBump(n2, ba)
+	if err != nil {
+		t.Fatalf("p2.TransformCachedWithBump failed: %v", err)
+	}
+	defer pv2Cached.Release()
+
+	pv1Ref, err := p1.Transform(n1)
+	if err != nil {
+		t.Fatalf("p1.Transform failed: %v", err)
+	}
+	defer pv1Ref.Release()
+	pv2Ref, err := p2.Transform(n2)
+	if err != nil {
+		t.Fatalf("p2.Transform failed: %v", err)
+	}
+	defer pv2Ref.Release()
+
+	assertSamePolValues(t, &pv1Cached, &pv1Ref)
+	assertSamePolValues(t, &pv2Cached, &pv2Ref)
+
+	// Also exercise non-bump TransformCached on the cached entries.
+	pv2Hit, err := p2.TransformCached(n2)
+	if err != nil {
+		t.Fatalf("p2.TransformCached failed: %v", err)
+	}
+	defer pv2Hit.Release()
+	assertSamePolValues(t, &pv2Hit, &pv2Ref)
+
+	// Part 2: End-to-end Mul(x, y) followed by Sqr(x) through the global cache
+	// (reproduces the exact k=10, n=48, m_mul=22 vs m_sqr=23 collision on 64-bit).
+	cache.Clear()
+	gotMul, err := Mul(x, y)
+	if err != nil {
+		t.Fatalf("Mul(x, y) failed: %v", err)
+	}
+	wantMul := new(big.Int).Mul(x, y)
+	if gotMul.Cmp(wantMul) != 0 {
+		t.Fatalf("Mul(x, y) mismatch: got bitlen=%d, want %d", gotMul.BitLen(), wantMul.BitLen())
+	}
+
+	gotSqr, err := Sqr(x)
+	if err != nil {
+		t.Fatalf("Sqr(x) failed: %v", err)
+	}
+	wantSqr := new(big.Int).Mul(x, x)
+	if gotSqr.Cmp(wantSqr) != 0 {
+		t.Fatalf("Sqr(x) corrupted after cached Mul(x, y): got bitlen=%d, want %d", gotSqr.BitLen(), wantSqr.BitLen())
 	}
 }
 
@@ -945,6 +1106,21 @@ func BenchmarkComputeCacheKey(b *testing.B) {
 	var sink uint64
 	for i := 0; i < b.N; i++ {
 		sink ^= computeCacheKey(data, 12, 112)
+	}
+	_ = sink
+}
+
+func BenchmarkComputePolyKey(b *testing.B) {
+	data := make(nat, 108_476)
+	for i := range data {
+		data[i] = big.Word(uint64(i)*0x9E3779B97F4A7C15 + 1)
+	}
+	p := polyFromNat(data, 12, 27)
+	b.ReportAllocs()
+	b.ResetTimer()
+	var sink uint64
+	for i := 0; i < b.N; i++ {
+		sink ^= computePolyKey(&p, 12, 112)
 	}
 	_ = sink
 }
