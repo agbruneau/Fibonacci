@@ -76,9 +76,8 @@ func TestSqrPrecisionVeryLarge(t *testing.T) {
 		t.Skip("Skipping very large number test in short mode")
 	}
 
-	// Create numbers large enough to definitely use FFT
-	// 10000 digits
-	xBytes := make([]byte, 5000)
+	// Create numbers large enough to exceed defaultFFTThresholdWords (1800 words = 14400 bytes on 64-bit).
+	xBytes := make([]byte, 20000)
 
 	// Fill with random data
 	if _, err := rand.Read(xBytes); err != nil {
@@ -240,8 +239,8 @@ func TestSqrVeryLargeConsistency(t *testing.T) {
 		t.Skip("Skipping very large consistency test in short mode")
 	}
 
-	// Create a number large enough to trigger FFT
-	xBytes := make([]byte, 5000)
+	// Create a number large enough to exceed defaultFFTThresholdWords (1800 words).
+	xBytes := make([]byte, 20000)
 	if _, err := rand.Read(xBytes); err != nil {
 		t.Fatalf("Failed to generate random data: %v", err)
 	}
@@ -385,7 +384,7 @@ func BenchmarkSqrLarge(b *testing.B) {
 		b.Skip("Skipping large benchmark in short mode")
 	}
 
-	xBytes := make([]byte, 10000)
+	xBytes := make([]byte, 20000)
 	_, _ = rand.Read(xBytes)
 	x := new(big.Int).SetBytes(xBytes)
 
@@ -408,10 +407,10 @@ func BenchmarkSqrToReuse(b *testing.B) {
 	}
 }
 
-// BenchmarkSqrVsMul compares Sqr performance against Mul(x,x).
+// BenchmarkSqrVsMul compares Sqr performance against Mul(x,x) on the FFT path.
 func BenchmarkSqrVsMul(b *testing.B) {
 	b.ReportAllocs()
-	xBytes := make([]byte, 5000)
+	xBytes := make([]byte, 20000)
 	_, _ = rand.Read(xBytes)
 	x := new(big.Int).SetBytes(xBytes)
 

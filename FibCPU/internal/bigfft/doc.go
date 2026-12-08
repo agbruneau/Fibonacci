@@ -24,8 +24,8 @@
 //     per-architecture split. The one build tag, purego, replaces those
 //     bindings with the math/bits code of arith_purego.go.
 //   - The FFT transform-result cache (fft_cache.go) is thread-safe
-//     (sync.RWMutex + LRU); it caches computed PolValues keyed by an FNV-1a
-//     hash of the input, not precomputed FFT plans.
+//     (sync.RWMutex + LRU); it caches computed PolValues keyed by a
+//     hash/maphash digest of the input, not precomputed FFT plans.
 //
 // # Example
 //

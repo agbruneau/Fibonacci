@@ -188,8 +188,10 @@ func TestBumpFermatSlicePoolIndexingAndRelease(t *testing.T) {
 		{2048, 8},
 		{32768, 12},
 		{32769, 13},
-		{65536, 13}, // k = 16
-		{65537, -1},
+		{65536, 13},  // k = 16
+		{131072, 14}, // k = 17
+		{262144, 15}, // k = 18
+		{262145, -1},
 	}
 	for _, tc := range cases {
 		if got := getBumpFermatSlicePoolIndex(tc.size); got != tc.want {
@@ -200,10 +202,10 @@ func TestBumpFermatSlicePoolIndexingAndRelease(t *testing.T) {
 	// Nil release must be safe.
 	releaseBumpFermatSlice(nil)
 
-	// Unpooled size (> 1<<16) falls back cleanly to make without tracking.
-	fp, s := acquireBumpFermatSlice(65537)
-	if fp != nil || len(s) != 65537 {
-		t.Fatalf("acquireBumpFermatSlice(65537) = (%v, len %d), want (nil, 65537)", fp, len(s))
+	// Unpooled size (> 1<<18) falls back cleanly to make without tracking.
+	fp, s := acquireBumpFermatSlice(262145)
+	if fp != nil || len(s) != 262145 {
+		t.Fatalf("acquireBumpFermatSlice(262145) = (%v, len %d), want (nil, 262145)", fp, len(s))
 	}
 
 	// Pooled size including k = 16 (65536) tracks and releases cleanly on Reset.
@@ -370,7 +372,7 @@ func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
 		w := int((bitLen + uint64(_W) - 1) / uint64(_W))
 		wordLens = append(wordLens, w, 2*w)
 	}
-	k16Words := int((600<<20)/int64(_W)) + 10
+	k16Words := int((900<<20)/int64(_W)) + 10
 	wordLens = append(wordLens, k16Words, k16Words*2)
 
 	for _, w := range wordLens {
@@ -378,19 +380,22 @@ func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
 		if got <= 0 {
 			t.Fatalf("EstimateBumpCapacity(%d) = %d, want > 0", w, got)
 		}
+		if gotTr := EstimateTransformBumpCapacity(w); gotTr != got {
+			t.Errorf("EstimateTransformBumpCapacity(%d) = %d, want %d", w, gotTr, got)
+		}
 
 		// Consumer 1: executeDoublingStepFFT uses GetFFTParams(wordLen + 2)
-		// and performs 2 forward transforms, each allocating (K + 2) * (n + 1).
+		// and performs sequential transforms reclaimed via ba.save/restore,
+		// needing peak (K + 2) * (n + 1) per phase (PERF-16).
 		kStep, mStep := GetFFTParams(w + 2)
 		nStep := valueSize(kStep, mStep, 2)
-		stepActual := 2 * ((int64(1) << kStep) + 2) * (int64(nStep) + 1)
+		stepActual := ((int64(1) << kStep) + 2) * (int64(nStep) + 1)
 
-		// Consumer 2: fftmulTo uses fftSize (GetFFTParams(wordLen)) and
-		// performs 2 forward transforms + 1 pointwise scratch (8*n + 1) +
-		// 1 inverse transform (3*(n + 1)).
+		// Consumer 2: fftmulTo uses GetFFTParams(wordLen) and reclaims each
+		// transform/pointwise/inverse phase via ba.save/restore (PERF-16).
 		kMul, mMul := GetFFTParams(w)
 		nMul := valueSize(kMul, mMul, 2)
-		mulActual := (2*(int64(1)<<kMul)+7)*(int64(nMul)+1) + 8*int64(nMul) + 1
+		mulActual := max(((int64(1)<<kMul)+2)*(int64(nMul)+1), 8*int64(nMul)+3*(int64(nMul)+1))
 
 		if int64(got) < stepActual {
 			t.Errorf("wordLen=%d (kStep=%d): EstimateBumpCapacity=%d < executeDoublingStepFFT need=%d",
@@ -402,13 +407,13 @@ func TestEstimateBumpCapacityCoversAllConsumersAndK16(t *testing.T) {
 		}
 	}
 
-	// Explicitly verify k = 16 handling above 600 << 20 bits.
+	// Explicitly verify k = 16 handling above 900 << 20 bits.
 	k16, m16 := GetFFTParams(k16Words + 2)
 	if k16 != 16 {
-		t.Fatalf("expected k = 16 for wordLen=%d (bits > 600<<20), got k=%d", k16Words, k16)
+		t.Fatalf("expected k = 16 for wordLen=%d (bits > 900<<20), got k=%d", k16Words, k16)
 	}
 	n16 := valueSize(k16, m16, 2)
-	wantK16 := (2*(int64(1)<<16)+7)*(int64(n16)+1) + 8*int64(n16) + 64
+	wantK16 := ((int64(1)<<16)+2)*(int64(n16)+1) + 64
 	if got := EstimateBumpCapacity(k16Words); int64(got) != wantK16 {
 		t.Errorf("EstimateBumpCapacity(%d) for k=16 = %d, want %d", k16Words, got, wantK16)
 	}
@@ -484,6 +489,79 @@ func TestBumpAllocatorNoFallbackRealOps(t *testing.T) {
 					words, baStep.fallbacks, baStep.Used(), len(baStep.buffer))
 			}
 		})
+	}
+}
+
+// TestBumpAllocatorSaveRestoreTiersAndAntiBloat exercises save/restore scoping,
+// non-positive allocation guards, allocFermatTemp, size-tiered pools, and the
+// anti-bloat cap for > 16M-word buffers (PERF-16, ANOM-15).
+func TestBumpAllocatorSaveRestoreTiersAndAntiBloat(t *testing.T) {
+	t.Parallel()
+
+	// Negative/zero guards.
+	ba := AcquireBumpAllocator(-10)
+	if ba.Alloc(0) != nil || ba.Alloc(-3) != nil || ba.AllocUnsafe(0) != nil || ba.AllocUnsafe(-3) != nil {
+		t.Fatal("non-positive Alloc/AllocUnsafe must return nil")
+	}
+	ReleaseBumpAllocator(ba)
+
+	// Scoped save/restore rewinds offset and nested fermatSlices only.
+	ba2 := AcquireBumpAllocator(4096)
+	defer ReleaseBumpAllocator(ba2)
+	_ = ba2.Alloc(100)
+	fTmp, cleanup := ba2.allocFermatTemp(15)
+	if len(fTmp) != 16 {
+		t.Fatalf("allocFermatTemp(15) len = %d, want 16", len(fTmp))
+	}
+	cleanup()
+	mark := ba2.save()
+	_, _, _ = ba2.allocFermatSliceUnsafe(16, 7)
+	if ba2.Used() <= mark.offset || len(ba2.fermatSlices) != 1 {
+		t.Fatalf("expected nested allocation past mark")
+	}
+	ba2.restore(mark)
+	if ba2.Used() != mark.offset || len(ba2.fermatSlices) != mark.fermatSlices {
+		t.Fatalf("restore did not rewind state: used=%d (want %d), slices=%d (want %d)",
+			ba2.Used(), mark.offset, len(ba2.fermatSlices), mark.fermatSlices)
+	}
+
+	// Tier mapping across all 4 tiers and oversized (-1).
+	tierCases := []struct {
+		cap  int
+		want int
+	}{
+		{0, 0},
+		{4096, 0},
+		{4097, 1},
+		{65536, 1},
+		{65537, 2},
+		{1048576, 2},
+		{1048577, 3},
+		{bumpMaxPooledWords, 3},
+		{bumpMaxPooledWords + 1, -1},
+	}
+	for _, tc := range tierCases {
+		if got := getBumpPoolTier(tc.cap); got != tc.want {
+			t.Errorf("getBumpPoolTier(%d) = %d, want %d", tc.cap, got, tc.want)
+		}
+	}
+
+	// Anti-bloat cap: oversized BumpAllocators (> 16M words) drop ba.buffer on Release.
+	if largeWordPoolEnabled {
+		bigBa := AcquireBumpAllocator(17 << 20)
+		if bigBa.largeBufPtr == nil || len(bigBa.buffer) != 17<<20 {
+			t.Fatalf("oversized AcquireBumpAllocator did not use largeWordPools")
+		}
+		ReleaseBumpAllocator(bigBa)
+		if bigBa.buffer != nil || bigBa.largeBufPtr != nil {
+			t.Fatal("oversized ReleaseBumpAllocator must clear buffer and largeBufPtr")
+		}
+	}
+	// Non-pool oversized buffer (no largeBufPtr) must also be dropped on Release.
+	manualBig := &BumpAllocator{buffer: make([]big.Word, bumpMaxPooledWords+1)}
+	ReleaseBumpAllocator(manualBig)
+	if manualBig.buffer != nil {
+		t.Fatal("ReleaseBumpAllocator must drop oversized buffer to GC")
 	}
 }
 

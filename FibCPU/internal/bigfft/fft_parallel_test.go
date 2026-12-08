@@ -28,6 +28,11 @@ func TestFFTParallelization(t *testing.T) {
 			x:    new(big.Int).Exp(big.NewInt(10), big.NewInt(100), nil),
 			y:    new(big.Int).Exp(big.NewInt(10), big.NewInt(100), nil),
 		},
+		{
+			name: "fft threshold numbers",
+			x:    makeBigInt(101, 2500),
+			y:    makeBigInt(102, 2500),
+		},
 	}
 
 	for _, tc := range testCases {
@@ -53,9 +58,9 @@ func TestFFTParallelization(t *testing.T) {
 // BenchmarkFFTParallelization benchmarks FFT multiplication to verify
 // that parallelization provides performance benefits for large numbers.
 func BenchmarkFFTParallelization(b *testing.B) {
-	// Create large numbers that will trigger FFT and parallelization
-	x := new(big.Int).Exp(big.NewInt(2), big.NewInt(10000), nil)
-	y := new(big.Int).Exp(big.NewInt(3), big.NewInt(10000), nil)
+	// Create large numbers (> defaultFFTThresholdWords) that trigger FFT and parallelization.
+	x := makeBigInt(201, 4000)
+	y := makeBigInt(202, 4000)
 
 	b.ReportAllocs()
 	b.ResetTimer()

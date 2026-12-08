@@ -356,3 +356,38 @@ func TestIntegrationWithBigInt(t *testing.T) {
 		}
 	})
 }
+
+// TestAddVWSubVWParity verifies addVW and subVW (both linkname and -tags purego
+// builds) across empty, carry-free early-exit, full carry/borrow propagation,
+// out-of-place, and in-place aliasing cases (PERF-16).
+func TestAddVWSubVWParity(t *testing.T) {
+	t.Parallel()
+
+	if c := addVW(nil, nil, 7); c != 7 {
+		t.Fatalf("addVW(nil, nil, 7) = %d, want 7", c)
+	}
+	if b := subVW(nil, nil, 7); b != 7 {
+		t.Fatalf("subVW(nil, nil, 7) = %d, want 7", b)
+	}
+
+	x := []Word{10, 20, 30, 40}
+	zOut := make([]Word, len(x))
+	if c := addVW(zOut, x, 5); c != 0 || zOut[0] != 15 || zOut[3] != 40 {
+		t.Fatalf("addVW out-of-place early-exit got c=%d z=%v", c, zOut)
+	}
+	if b := subVW(zOut, zOut, 5); b != 0 || zOut[0] != 10 || zOut[3] != 40 {
+		t.Fatalf("subVW in-place early-exit got b=%d z=%v", b, zOut)
+	}
+
+	// Full carry chain & borrow chain.
+	allMax := []Word{^Word(0), ^Word(0), ^Word(0)}
+	zCarry := make([]Word, len(allMax))
+	if c := addVW(zCarry, allMax, 1); c != 1 || zCarry[0] != 0 || zCarry[2] != 0 {
+		t.Fatalf("addVW full carry chain got c=%d z=%v", c, zCarry)
+	}
+	allZero := []Word{0, 0, 0}
+	zBorrow := make([]Word, len(allZero))
+	if b := subVW(zBorrow, allZero, 1); b != 1 || zBorrow[0] != ^Word(0) || zBorrow[2] != ^Word(0) {
+		t.Fatalf("subVW full borrow chain got b=%d z=%v", b, zBorrow)
+	}
+}

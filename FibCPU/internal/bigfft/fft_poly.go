@@ -8,18 +8,17 @@
 // comments on twisting by θ and on the roots of unity.
 //
 // Modifications Copyright 2026 André-Guy Bruneau, licensed under Apache-2.0
-// (see /LICENSE and /NOTICE): exported types and fields, pooled backing
-// arrays with Release, error returns, bump-allocator variants (the
-// *WithBump methods and the tempAllocator parameter), IntTo and IntToBigInt,
-// the pointwise Sqr, Clone, and parallel pointwise products (runPointwise).
+// (see /LICENSE and /NOTICE): exported types and fields, pointer-boxed pooled
+// backing arrays with Release, error returns, bump-allocator variants with
+// scoped save/restore reclamation, parallel IntTo and input preparation,
+// IntToBigInt, pointwise Sqr, Clone, and zero-closure dynamic work-stealing
+// parallel pointwise products.
 
 package bigfft
 
 import (
 	"fmt"
 	"math/big"
-	"runtime"
-	"sync"
 )
 
 // Poly represents an integer via a polynomial in Z[x]/(x^K+1)
@@ -31,59 +30,98 @@ type Poly struct {
 	M int   // the M such that P(b^M) is the original number.
 	A []nat // a slice of at most 1<<K M-word coefficients.
 
-	// pooledBacking, if non-nil, is the big.Word backing that should be
-	// returned to the word-slice pool when Release() is called. This is set
-	// by invTransform() which acquires the backing via acquireWordSliceUnsafe.
-	// Left nil when Poly is constructed directly (e.g. polyFromNat) or copied
-	// from non-pooled memory.
-	pooledBacking []big.Word
+	// pooledBacking, if non-nil, is the big.Word backing returned to the
+	// word-slice pool when Release() is called. pooledBackingPtr carries the
+	// matching pool pointer box so Release() incurs zero boxing allocations
+	// (PERF-16).
+	pooledBacking    []big.Word
+	pooledBackingPtr *[]big.Word
 	// pooledA indicates whether A itself was obtained from the []nat pool and
-	// should be released on Release().
-	pooledA bool
+	// should be released on Release(); pooledAPtr holds its pointer box.
+	pooledA    bool
+	pooledAPtr *[]nat
 }
 
 // Release returns any pooled backing buffers of p to their sync.Pool shards.
 // Safe to call multiple times and on a zero-value Poly. After Release() the
 // Poly must not be used again.
-//
-// This addresses audit finding P0-01: without a release API, callers of
-// Transform/InvTransform/Mul/Sqr leak pool buffers.
 func (p *Poly) Release() {
 	if p == nil {
 		return
 	}
-	if p.pooledBacking != nil {
+	if p.pooledBackingPtr != nil {
+		releaseWordSlicePtr(p.pooledBackingPtr)
+		p.pooledBackingPtr = nil
+		p.pooledBacking = nil
+	} else if p.pooledBacking != nil {
 		releaseWordSlice(p.pooledBacking)
 		p.pooledBacking = nil
 	}
-	if p.pooledA && p.A != nil {
+	if p.pooledAPtr != nil {
+		releaseNatSlicePtr(p.pooledAPtr)
+		p.pooledAPtr = nil
+	} else if p.pooledA && p.A != nil {
 		releaseNatSlice(p.A)
 	}
 	p.A = nil
 	p.pooledA = false
 }
 
-// polyFromNat slices the number x into a Polynomial
-// with 1<<k coefficients made of m words.
-func polyFromNat(x nat, k uint, m int) Poly {
-	p := Poly{K: k, M: m}
-	// Calculate exact length needed to avoid over-allocation
-	// We need ceil(len(x) / m) coefficients
-	length := (len(x) + m - 1) / m
-	if length == 0 {
-		length = 1 // At least one coefficient for zero
+// fillPolyCoeffs slices x into destination coefficient slice dst in chunks of
+// m words. A non-empty trailing partial chunk (< m words) is referenced
+// directly without copying into a fresh m-word allocation (PERF-16); empty
+// input yields one m-word zero slice.
+func fillPolyCoeffs(dst []nat, x nat, m int) {
+	if len(x) == 0 {
+		dst[0] = make(nat, m)
+		return
 	}
-	p.A = make([]nat, length)
-	for i := range p.A {
+	for i := range dst {
 		if len(x) < m {
-			p.A[i] = make(nat, m)
-			copy(p.A[i], x)
+			dst[i] = x
 			break
 		}
-		p.A[i] = x[:m]
+		dst[i] = x[:m]
 		x = x[m:]
 	}
+}
+
+// polyFromNat slices the number x into a Polynomial with up to 1<<k
+// coefficients made of m words.
+func polyFromNat(x nat, k uint, m int) Poly {
+	if m <= 0 {
+		panic("bigfft.polyFromNat: non-positive m")
+	}
+	p := Poly{K: k, M: m}
+	length := (len(x) + m - 1) / m
+	if length == 0 {
+		length = 1
+	}
+	p.A = make([]nat, length)
+	fillPolyCoeffs(p.A, x, m)
 	return p
+}
+
+// polyFromNatPooled is like polyFromNat but acquires the []nat header slice
+// from natSlicePools (zero-boxing via pooledAPtr). Callers MUST call Release()
+// on the returned Poly (PERF-16).
+func polyFromNatPooled(x nat, k uint, m int) Poly {
+	if m <= 0 {
+		panic("bigfft.polyFromNat: non-positive m")
+	}
+	length := (len(x) + m - 1) / m
+	if length == 0 {
+		length = 1
+	}
+	aPtr, a := acquireNatSlicePtr(length)
+	fillPolyCoeffs(a, x, m)
+	return Poly{
+		K:          k,
+		M:          m,
+		A:          a,
+		pooledA:    true,
+		pooledAPtr: aPtr,
+	}
 }
 
 // IntToBigInt converts the Poly back to a *big.Int, reusing its buffer if possible.
@@ -99,42 +137,258 @@ func (p *Poly) Int() []big.Word {
 	return p.IntTo(nil)
 }
 
+// trimmedLen returns the length of a after stripping trailing zero words.
+func trimmedLen(a nat) int {
+	l := len(a)
+	for l > 0 && a[l-1] == 0 {
+		l--
+	}
+	return l
+}
+
+// accumulateIntToStripe clears (when needsClear) n[segStart:segEnd] and
+// accumulates coefficients p.A[lo:hi] into n[segStart:segEnd] with any
+// words or carries extending past segEnd captured into spill (which represents
+// absolute positions [segEnd, segEnd+len(spill))) (PERF-16).
+func accumulateIntToStripe(n nat, coeffs []nat, lo, hi, m, segStart, segEnd int, needsClear bool, spill []big.Word) {
+	seg := n[segStart:segEnd]
+	if needsClear {
+		clear(seg)
+	}
+	for i := lo; i < hi; i++ {
+		l := trimmedLen(coeffs[i])
+		if l == 0 {
+			continue
+		}
+		a := coeffs[i][:l]
+		pos := i * m
+		if pos+l <= segEnd {
+			dstOff := pos - segStart
+			if c := addVV(seg[dstOff:dstOff+l], seg[dstOff:dstOff+l], a); c != 0 {
+				if c = addVWInPlace(seg[dstOff+l:], c); c != 0 && len(spill) > 0 {
+					addVWInPlace(spill, c)
+				}
+			}
+			continue
+		}
+		var c Word
+		if pos < segEnd {
+			inLen := segEnd - pos
+			dstOff := pos - segStart
+			c = addVV(seg[dstOff:], seg[dstOff:], a[:inLen])
+			a = a[inLen:]
+			pos = segEnd
+		}
+		spillOff := pos - segEnd
+		if c != 0 {
+			addVWInPlace(spill[spillOff:], c)
+		}
+		if len(a) > 0 {
+			if c2 := addVV(spill[spillOff:spillOff+len(a)], spill[spillOff:spillOff+len(a)], a); c2 != 0 {
+				addVWInPlace(spill[spillOff+len(a):], c2)
+			}
+		}
+	}
+}
+
+type intToStripeDesc struct {
+	lo       int
+	hi       int
+	segStart int
+	segEnd   int
+	spill    []big.Word
+}
+
+func intToStripeWorker(n nat, coeffs []nat, m int, needsClear bool, stripes []intToStripeDesc, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			ps.recordPanic(r)
+		}
+	}()
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		for s := lo; s < hi; s++ {
+			st := &stripes[s]
+			accumulateIntToStripe(n, coeffs, st.lo, st.hi, m, st.segStart, st.segEnd, needsClear, st.spill)
+		}
+	}
+}
+
+// buildIntToStripes partitions activeCoeffs into contiguous disjoint output
+// stripes with exact per-stripe spillover slices.
+func buildIntToStripes(totalLen int, coeffs []nat, activeCoeffs, m, numStripes int) []intToStripeDesc {
+	stripes := make([]intToStripeDesc, 0, numStripes)
+	perStripe := (activeCoeffs + numStripes - 1) / numStripes
+	for s := 0; s < numStripes; s++ {
+		lo := s * perStripe
+		if lo >= activeCoeffs {
+			break
+		}
+		hi := min(lo+perStripe, activeCoeffs)
+		segStart := lo * m
+		if segStart >= totalLen {
+			break
+		}
+		segEnd := hi * m
+		if hi == activeCoeffs || segEnd > totalLen {
+			segEnd = totalLen
+		}
+		var spill []big.Word
+		if segEnd < totalLen {
+			stripeMaxEnd := segEnd
+			for i := lo; i < hi; i++ {
+				if end := i*m + trimmedLen(coeffs[i]); end > stripeMaxEnd {
+					stripeMaxEnd = end
+				}
+			}
+			spillLen := min((stripeMaxEnd-segEnd)+1, totalLen-segEnd)
+			if spillLen > 0 {
+				spill = make([]big.Word, spillLen)
+			}
+		}
+		stripes = append(stripes, intToStripeDesc{
+			lo: lo, hi: hi, segStart: segStart, segEnd: segEnd, spill: spill,
+		})
+	}
+	return stripes
+}
+
+func runIntToStripeRange(n nat, coeffs []nat, m int, needsClear bool, stripes []intToStripeDesc, lo, hi int) {
+	for s := lo; s < hi; s++ {
+		st := &stripes[s]
+		accumulateIntToStripe(n, coeffs, st.lo, st.hi, m, st.segStart, st.segEnd, needsClear, st.spill)
+	}
+}
+
+// intToParallel executes 2-phase parallel stripe accumulation + sequential
+// spillover stitch for large polynomials (PERF-16).
+func intToParallel(n nat, coeffs []nat, activeCoeffs, m int, needsClear bool, workers int) {
+	numStripes := min(workers, activeCoeffs/4)
+	stripes := buildIntToStripes(len(n), coeffs, activeCoeffs, m, numStripes)
+	if len(stripes) < 2 {
+		if needsClear {
+			clear(n)
+		}
+		accumulateIntToStripe(n, coeffs, 0, activeCoeffs, m, 0, len(n), false, nil)
+		return
+	}
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(len(stripes), 1)
+	helpers := min(workers-1, remBlocks)
+	sem := getSemaphore()
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go intToStripeWorker(n, coeffs, m, needsClear, stripes, sem, &ps)
+		} else {
+			break
+		}
+	}
+
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		runIntToStripeRange(n, coeffs, m, needsClear, stripes, 0, firstHi)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			runIntToStripeRange(n, coeffs, m, needsClear, stripes, lo, hi)
+		}
+	}()
+	ps.finishAndRepanic(rSync)
+
+	// Phase 2: stitch small stripe spillovers sequentially.
+	for i := range stripes {
+		st := &stripes[i]
+		spLen := trimmedLen(st.spill)
+		if spLen == 0 {
+			continue
+		}
+		dst := n[st.segEnd:]
+		if c := addVV(dst[:spLen], dst[:spLen], st.spill[:spLen]); c != 0 {
+			addVWInPlace(dst[spLen:], c)
+		}
+	}
+}
+
+func intToSequential(n nat, coeffs []nat, activeCoeffs, m int, needsClear bool) {
+	if needsClear {
+		clear(n)
+	}
+	np := n
+	for i := 0; i < activeCoeffs; i++ {
+		if l := trimmedLen(coeffs[i]); l > 0 {
+			if c := addVV(np[:l], np[:l], coeffs[i][:l]); c != 0 {
+				if np[l] < ^big.Word(0) {
+					np[l] += c
+				} else {
+					addVWInPlace(np[l:], c)
+				}
+			}
+		}
+		if i+1 < activeCoeffs {
+			np = np[m:]
+		}
+	}
+}
+
 // IntTo evaluates back a Poly to its integer value, reusing the provided
 // destination buffer if it has sufficient capacity. If dst is nil or too
 // small, a new slice is allocated.
 //
-// This optimization reduces memory allocations when the caller already has
-// a buffer that can be reused, which is common in iterative multiplication
-// scenarios like Fibonacci calculations.
+// Computes the exact maximum output span across all coefficients (handling
+// arbitrary jagged lengths safely, ANOM-15), trims trailing zero words per
+// coefficient, and parallelizes large evaluations (PERF-16).
 func (p *Poly) IntTo(dst []big.Word) []big.Word {
-	length := len(p.A)*p.M + 1
-	if na := len(p.A); na > 0 {
-		length += len(p.A[na-1])
+	if len(p.A) == 0 {
+		return nil
+	}
+	m := p.M
+	if m <= 0 {
+		panic("bigfft.Poly.IntTo: non-positive M")
 	}
 
-	// Reuse dst if it has sufficient capacity, otherwise allocate new
+	maxEnd := 0
+	activeCoeffs := 0
+	for i, ai := range p.A {
+		l := trimmedLen(ai)
+		if l == 0 {
+			continue
+		}
+		activeCoeffs = i + 1
+		if end := i*m + l; end > maxEnd {
+			maxEnd = end
+		}
+	}
+	if maxEnd == 0 {
+		return nil
+	}
+	length := maxEnd + 1
+
 	var n nat
+	needsClear := false
 	if cap(dst) >= length {
 		n = dst[:length]
-		clear(n)
+		needsClear = true
 	} else {
 		n = make(nat, length)
 	}
 
-	m := p.M
-	np := n
-	for i := range p.A {
-		l := len(p.A[i])
-		c := addVV(np[:l], np[:l], p.A[i])
-		if np[l] < ^big.Word(0) {
-			np[l] += c
-		} else {
-			addVW(np[l:], np[l:], c)
-		}
-		np = np[m:]
+	workers := maxFFTWorkers()
+	if length >= reconstructionMinParallelWords && workers > 1 && activeCoeffs >= 8 {
+		intToParallel(n, p.A, activeCoeffs, m, needsClear, workers)
+		return trim(n)
 	}
-	n = trim(n)
-	return n
+	intToSequential(n, p.A, activeCoeffs, m, needsClear)
+	return trim(n)
 }
 
 func trim(n nat) nat {
@@ -171,8 +425,6 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
-	// pv is not returned — release its pooled backing once mul() finishes.
-	// invTransform below no longer needs pv after producing rv.
 	defer pv.Release()
 
 	qv, err := q.transform(n, alloc)
@@ -185,6 +437,10 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	// Release pv/qv immediately before invTransform allocates output storage
+	// to cut peak pool footprint (PERF-16). Deferred calls stay idempotent.
+	pv.Release()
+	qv.Release()
 	defer rv.Release()
 
 	r, err := rv.invTransform(alloc)
@@ -196,9 +452,7 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 }
 
 // sqrWithBump squares p modulo X^K-1 using a bump allocator while bypassing
-// the global TransformCache. Used by the arbitrary-n cyclic FFT fallback in
-// fermat.sqrTo so ephemeral inner Fermat residues never pollute or thrash the
-// outer transform cache (REQ-PERF-09, PERF-13).
+// the global TransformCache.
 func (p *Poly) sqrWithBump(ba *BumpAllocator) (Poly, error) {
 	n := valueSize(p.K, p.M, 2)
 
@@ -212,6 +466,7 @@ func (p *Poly) sqrWithBump(ba *BumpAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	pv.Release()
 	defer rv.Release()
 
 	r, err := rv.invTransform(ba)
@@ -229,35 +484,33 @@ type PolValues struct {
 	N      int      // the length of coefficients, n*_W a multiple of K/4.
 	Values []fermat // a slice of 1<<K (n+1)-word values
 
-	// pooledBacking, if non-nil, is the big.Word backing that should be
-	// returned to the word-slice pool when Release() is called. This is set
-	// only when PolValues was built from sync.Pool buffers (see transform(),
-	// PolValues.mul, PolValues.sqr).
-	//
-	// It is deliberately left nil on cache hits (see TransformCache.getByKey)
-	// so that callers that Release() a cache-shared PolValues do not poison
-	// the pool.
-	pooledBacking []big.Word
-	// pooledValues indicates Values was obtained from the []fermat pool.
-	pooledValues bool
+	// pooledBacking / pooledBackingPtr track pooled word storage (nil on
+	// cache hits so Release() is a safe no-op).
+	pooledBacking    []big.Word
+	pooledBackingPtr *[]big.Word
+	// pooledValues / pooledValuesPtr track pooled []fermat headers.
+	pooledValues    bool
+	pooledValuesPtr *[]fermat
 }
 
 // Release returns any pooled backing buffers of v to their sync.Pool shards.
-// Safe to call on a zero-value PolValues and on cache-shared values
-// (which have no pooled backing — Release() becomes a no-op).
-// After Release() the PolValues must not be used again.
-//
-// This addresses audit finding P0-01/P0-09: without a release API,
-// Transform/InvTransform/Mul/Sqr leak pool buffers.
+// Safe to call on a zero-value PolValues and on cache-shared values.
 func (v *PolValues) Release() {
 	if v == nil {
 		return
 	}
-	if v.pooledBacking != nil {
+	if v.pooledBackingPtr != nil {
+		releaseWordSlicePtr(v.pooledBackingPtr)
+		v.pooledBackingPtr = nil
+		v.pooledBacking = nil
+	} else if v.pooledBacking != nil {
 		releaseWordSlice(v.pooledBacking)
 		v.pooledBacking = nil
 	}
-	if v.pooledValues && v.Values != nil {
+	if v.pooledValuesPtr != nil {
+		releaseFermatSlicePtr(v.pooledValuesPtr)
+		v.pooledValuesPtr = nil
+	} else if v.pooledValues && v.Values != nil {
 		releaseFermatSlice(v.Values)
 	}
 	v.Values = nil
@@ -267,18 +520,90 @@ func (v *PolValues) Release() {
 // Transform evaluates p at θ^i for i = 0...K-1, where
 // θ is a K-th primitive root of unity in Z/(b^n+1)Z.
 //
-// Test oracle: production code uses TransformWithBump/TransformCached*; this
-// pool-backed variant is retained as the reference for cross-validation
-// (audit OVR-10).
+// Test oracle: retained as the reference for cross-validation (audit OVR-10).
 func (p *Poly) Transform(n int) (PolValues, error) {
 	return p.transform(n, defaultPoolAllocator)
 }
 
 // TransformWithBump evaluates p at θ^i for i = 0...K-1, using a bump allocator
-// for temporary allocations. This provides better cache locality and reduces
-// GC pressure compared to Transform().
+// for temporary allocations.
 func (p *Poly) TransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
 	return p.transform(n, ba)
+}
+
+func fillTransformInputRange(input []fermat, coeffs []nat, lo, hi, numCoeffs int) {
+	for i := lo; i < hi; i++ {
+		if i < numCoeffs {
+			written := copy(input[i], coeffs[i])
+			clear(input[i][written:])
+		} else {
+			clear(input[i])
+		}
+	}
+}
+
+func fillTransformInputWorker(input []fermat, coeffs []nat, numCoeffs int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			ps.recordPanic(r)
+		}
+	}()
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		fillTransformInputRange(input, coeffs, lo, hi, numCoeffs)
+	}
+}
+
+// prepareTransformInput populates input[0:K] from coeffs[0:numCoeffs] and
+// clears unwritten tails/slots, parallelizing via work-stealing on large
+// transforms (PERF-16).
+func prepareTransformInput(input []fermat, inbits []big.Word, coeffs []nat, numCoeffs, n int) {
+	K := len(input)
+	workers := maxFFTWorkers()
+	if K*(n+1) < reconstructionMinParallelWords || workers <= 1 {
+		for i := 0; i < numCoeffs; i++ {
+			written := copy(input[i], coeffs[i])
+			clear(input[i][written:])
+		}
+		if numCoeffs < K {
+			clear(inbits[numCoeffs*(n+1):])
+		}
+		return
+	}
+	if workers > K {
+		workers = K
+	}
+	block := computeStealBlock(K, workers, n+1, 6)
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(K, block)
+	helpers := min(workers-1, remBlocks)
+	sem := getSemaphore()
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go fillTransformInputWorker(input, coeffs, numCoeffs, sem, &ps)
+		} else {
+			break
+		}
+	}
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		fillTransformInputRange(input, coeffs, 0, firstHi, numCoeffs)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			fillTransformInputRange(input, coeffs, lo, hi, numCoeffs)
+		}
+	}()
+	ps.finishAndRepanic(rSync)
 }
 
 func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
@@ -287,24 +612,17 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 	wordCount := (n + 1) * K
 	numCoeffs := min(len(p.A), K)
 
-	// Use allocator for temporary input buffers. When backed by a
-	// BumpAllocator, allocate unzeroed storage via AllocUnsafe so we do not
-	// pay for clearing words immediately overwritten by copy; only each active
-	// coefficient's unwritten tail and the unused trailing slots [numCoeffs:K]
-	// are cleared (PERF-02, ANOM-10).
 	ba, isBump := alloc.(*BumpAllocator)
 	var input []fermat
 	var cleanup func()
 	if isBump {
+		// Reclaim transient transform allocations on return so sequential
+		// transforms share one single-phase bump buffer (PERF-16).
+		mark := ba.save()
+		defer ba.restore(mark)
 		var inbits []big.Word
 		input, inbits, cleanup = ba.allocFermatSliceUnsafe(K, n)
-		for i := 0; i < numCoeffs; i++ {
-			written := copy(input[i], p.A[i])
-			clear(input[i][written:])
-		}
-		if numCoeffs < K {
-			clear(inbits[numCoeffs*(n+1):])
-		}
+		prepareTransformInput(input, inbits, p.A, numCoeffs, n)
 	} else {
 		input, _, cleanup = alloc.allocFermatSlice(K, n)
 		for i := 0; i < numCoeffs; i++ {
@@ -313,35 +631,33 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 	}
 	defer cleanup()
 
-	// Use pooled allocation for output buffers (contiguous backing array)
-	valbits := acquireWordSliceUnsafe(wordCount)
-	values := acquireFermatSlice(K)
-
+	// Pooled output storage (zero-boxing pointer handles, PERF-16).
+	valPtr, valbits := acquireWordSliceUnsafePtr(wordCount)
+	valsPtr, values := acquireFermatSlicePtr(K)
 	for i := 0; i < K; i++ {
 		values[i] = fermat(valbits[i*(n+1) : (i+1)*(n+1)])
 	}
 
-	// Determine if we are using bump allocator to pass down
+	var err error
 	if isBump {
-		if err := fourierWithBump(values, input, false, n, k, ba); err != nil {
-			releaseWordSlice(valbits)
-			releaseFermatSlice(values)
-			return PolValues{}, err
-		}
+		err = fourierWithBump(values, input, false, n, k, ba)
 	} else {
-		if err := fourier(values, input, false, n, k); err != nil {
-			releaseWordSlice(valbits)
-			releaseFermatSlice(values)
-			return PolValues{}, err
-		}
+		err = fourier(values, input, false, n, k)
+	}
+	if err != nil {
+		releaseWordSlicePtr(valPtr)
+		releaseFermatSlicePtr(valsPtr)
+		return PolValues{}, err
 	}
 
 	return PolValues{
-		K:             k,
-		N:             n,
-		Values:        values,
-		pooledBacking: valbits,
-		pooledValues:  true,
+		K:                k,
+		N:                n,
+		Values:           values,
+		pooledBacking:    valbits,
+		pooledBackingPtr: valPtr,
+		pooledValues:     true,
+		pooledValuesPtr:  valsPtr,
 	}, nil
 }
 
@@ -362,50 +678,42 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 	K := 1 << k
 	wordCount := (n + 1) * K
 
-	// Perform an inverse Fourier transform to recover p.
-	// Use pooled allocation for output buffers (contiguous backing array).
-	// pbits ends up shared with the returned Poly.A via a[i] = nat(p[i]).
-	// p (the []fermat slice container) is only needed locally and can be
-	// released before we return — its elements continue to reference pbits
-	// through the nat slices in a.
-	pbits := acquireWordSliceUnsafe(wordCount)
-	p := acquireFermatSlice(K)
-	defer releaseFermatSlice(p)
+	pbitsPtr, pbits := acquireWordSliceUnsafePtr(wordCount)
+	pPtr, p := acquireFermatSlicePtr(K)
+	defer releaseFermatSlicePtr(pPtr)
 	for i := 0; i < K; i++ {
 		p[i] = fermat(pbits[i*(n+1) : (i+1)*(n+1)])
 	}
 
-	// Determine if we are using bump allocator to pass down
+	var err error
 	if ba, ok := alloc.(*BumpAllocator); ok {
-		if err := fourierWithBump(p, v.Values, true, n, k, ba); err != nil {
-			releaseWordSlice(pbits)
-			return Poly{}, err
-		}
+		mark := ba.save()
+		err = fourierWithBump(p, v.Values, true, n, k, ba)
+		ba.restore(mark)
 	} else {
-		if err := fourier(p, v.Values, true, n, k); err != nil {
-			releaseWordSlice(pbits)
-			return Poly{}, err
-		}
+		err = fourier(p, v.Values, true, n, k)
+	}
+	if err != nil {
+		releaseWordSlicePtr(pbitsPtr)
+		return Poly{}, err
 	}
 
-	// Divide by K = 2^k in place and populate Poly.A without allocating a
-	// temporary fermat u or copying each residue back; parallelize across
-	// chunks on getSemaphore() for large transforms (PERF-04, ANOM-10).
-	a := acquireNatSlice(K)
+	aPtr, a := acquireNatSlicePtr(K)
 	normalizeInvTransform(a, p, k, n)
 
 	return Poly{
-		K:             k,
-		M:             0,
-		A:             a,
-		pooledBacking: pbits,
-		pooledA:       true,
+		K:                k,
+		M:                0,
+		A:                a,
+		pooledBacking:    pbits,
+		pooledBackingPtr: pbitsPtr,
+		pooledA:          true,
+		pooledAPtr:       aPtr,
 	}, nil
 }
 
 // normalizeInvTransformRange divides p[lo:hi] by 2^k in place and records each
-// residue as a nat view in a[lo:hi]. Package-scoped so the sequential path does
-// not allocate a closure (PERF-04, ANOM-10).
+// residue as a nat view in a[lo:hi].
 func normalizeInvTransformRange(a []nat, p []fermat, lo, hi int, k uint) {
 	for i := lo; i < hi; i++ {
 		p[i].divByPow2(k)
@@ -413,270 +721,239 @@ func normalizeInvTransformRange(a []nat, p []fermat, lo, hi int, k uint) {
 	}
 }
 
-// normalizeInvTransformWorker runs one inverse-transform normalization chunk on
-// a semaphore-bounded worker goroutine and forwards any panic to panicCh for
-// re-propagation on the calling goroutine (ADR-0002, PERF-04).
-func normalizeInvTransformWorker(a []nat, p []fermat, lo, hi int, k uint, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
-	defer wg.Done()
-	defer func() { <-sem }()
+func normalizeInvTransformStealWorker(a []nat, p []fermat, k uint, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
 	defer func() {
 		if r := recover(); r != nil {
-			select {
-			case panicCh <- r:
-			default:
-			}
+			ps.recordPanic(r)
 		}
 	}()
-	normalizeInvTransformRange(a, p, lo, hi, k)
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		normalizeInvTransformRange(a, p, lo, hi, k)
+	}
 }
 
 // normalizeInvTransform divides every residue in p by 2^k in place and assigns
-// a[i] = nat(p[i]), parallelizing across chunks via non-blocking semaphore
-// acquisition once K*(n+1) reaches reconstructionMinParallelWords (PERF-04, ANOM-10).
+// a[i] = nat(p[i]), parallelizing via dynamic work-stealing across
+// maxFFTWorkers() once K*(n+1) reaches reconstructionMinParallelWords (PERF-16).
 func normalizeInvTransform(a []nat, p []fermat, k uint, n int) {
 	K := len(p)
-	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
+	workers := maxFFTWorkers()
+	if K*(n+1) < reconstructionMinParallelWords || workers <= 1 {
 		normalizeInvTransformRange(a, p, 0, K, k)
 		return
 	}
-
-	workers := runtime.NumCPU()
 	if workers > K {
 		workers = K
 	}
-	chunk := (K + workers - 1) / workers
+	block := computeStealBlock(K, workers, n+1, 6)
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(K, block)
+	helpers := min(workers-1, remBlocks)
 
 	sem := getSemaphore()
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 1)
-
-	for lo := chunk; lo < K; lo += chunk {
-		hi := lo + chunk
-		if hi > K {
-			hi = K
-		}
-		select {
-		case sem <- struct{}{}:
-			wg.Add(1)
-			go normalizeInvTransformWorker(a, p, lo, hi, k, sem, &wg, panicCh)
-		default:
-			normalizeInvTransformRange(a, p, lo, hi, k)
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go normalizeInvTransformStealWorker(a, p, k, sem, &ps)
+		} else {
+			break
 		}
 	}
 
-	hi := chunk
-	if hi > K {
-		hi = K
-	}
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		normalizeInvTransformRange(a, p, 0, hi, k)
+		normalizeInvTransformRange(a, p, 0, firstHi, k)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			normalizeInvTransformRange(a, p, lo, hi, k)
+		}
 	}()
-
-	wg.Wait()
-	if rSync != nil {
-		panic(rSync)
-	}
-	select {
-	case r := <-panicCh:
-		panic(r)
-	default:
-	}
+	ps.finishAndRepanic(rSync)
 }
 
 // NTransform evaluates p at θω^i for i = 0...K-1, where
 // θ is a (2K)-th primitive root of unity in Z/(b^n+1)Z
 // and ω = θ².
 //
-// Returns an error if the underlying Fourier transform fails validation
-// (e.g. malformed operand sizes). Callers must not discard this error
-// (audit P2-12).
-//
-// Test oracle: no production caller (Mul/MulTo/Sqr/SqrTo route through
-// TransformWithBump via executeDoublingStepFFT); retained as a
-// cross-validation reference (audit OVR-10).
+// Test oracle: retained as a cross-validation reference (audit OVR-10).
 func (p *Poly) NTransform(n int) (PolValues, error) {
 	k := p.K
 	if len(p.A) >= 1<<k {
 		panic("Transform: len(p.A) >= 1<<k")
 	}
-	// θ is represented as a shift.
 	θshift := (n * _W) >> k
-	// p(x) = a_0 + a_1 x + ... + a_{K-1} x^(K-1)
-	// p(θx) = q(x) where
-	// q(x) = a_0 + θa_1 x + ... + θ^(K-1) a_{K-1} x^(K-1)
-	//
-	// Twist p by θ to obtain q.
 	wordCount := (n + 1) << k
-	tbits := acquireWordSlice(wordCount)
-	defer releaseWordSlice(tbits)
+	tbitsPtr, tbits := acquireWordSlicePtr(wordCount)
+	defer releaseWordSlicePtr(tbitsPtr)
 
 	K := 1 << k
-	twisted := acquireFermatSlice(K)
-	defer releaseFermatSlice(twisted)
+	twistedPtr, twisted := acquireFermatSlicePtr(K)
+	defer releaseFermatSlicePtr(twistedPtr)
 
-	src := fermat(acquireWordSliceUnsafe(n + 1))
-	defer releaseWordSlice([]big.Word(src))
+	srcPtr, src := acquireFermatUnsafePtr(n + 1)
+	defer releaseFermatPtr(srcPtr)
 
 	for i := range twisted {
 		twisted[i] = fermat(tbits[i*(n+1) : (i+1)*(n+1)])
 		if i < len(p.A) {
-			clear(src)
-			copy(src, p.A[i])
-			twisted[i].Shift(src, θshift*i)
+			twistChunkIntoFermat(twisted[i], p.A[i], n, θshift*i, src)
 		}
 	}
 
-	// Now computed q(ω^i) for i = 0 ... K-1
-	valbits := acquireWordSliceUnsafe(wordCount)
-	values := acquireFermatSlice(K)
+	valPtr, valbits := acquireWordSliceUnsafePtr(wordCount)
+	valsPtr, values := acquireFermatSlicePtr(K)
 	for i := range values {
 		values[i] = fermat(valbits[i*(n+1) : (i+1)*(n+1)])
 	}
 	if err := fourier(values, twisted, false, n, k); err != nil {
-		releaseWordSlice(valbits)
-		releaseFermatSlice(values)
+		releaseWordSlicePtr(valPtr)
+		releaseFermatSlicePtr(valsPtr)
 		return PolValues{}, fmt.Errorf("NTransform: forward fourier failed: %w", err)
 	}
-	return PolValues{K: k, N: n, Values: values, pooledBacking: valbits, pooledValues: true}, nil
+	return PolValues{
+		K:                k,
+		N:                n,
+		Values:           values,
+		pooledBacking:    valbits,
+		pooledBackingPtr: valPtr,
+		pooledValues:     true,
+		pooledValuesPtr:  valsPtr,
+	}, nil
 }
 
 // InvNTransform reconstructs a polynomial from its values at
-// roots of x^K+1. The M field of the returned polynomial
-// is unspecified.
+// roots of x^K+1. The M field of the returned polynomial is unspecified.
 //
-// Returns an error if the underlying inverse Fourier transform fails
-// validation. Callers must not discard this error (audit P2-12).
-//
-// Test oracle: no production caller; pairs with NTransform as a
-// round-trip cross-validation reference (audit OVR-10).
+// Test oracle: pairs with NTransform as a round-trip cross-validation
+// reference (audit OVR-10). Uses pooled buffers so repeated calls do not
+// churn the heap (ANOM-15).
 func (v *PolValues) InvNTransform() (Poly, error) {
 	k := v.K
 	n := v.N
+	K := 1 << k
 	θshift := (n * _W) >> k
+	wordCount := (n + 1) << k
 
-	// Perform an inverse Fourier transform to recover q.
-	qbits := make([]big.Word, (n+1)<<k)
-	q := make([]fermat, 1<<k)
+	qbitsPtr, qbits := acquireWordSliceUnsafePtr(wordCount)
+	qPtr, q := acquireFermatSlicePtr(K)
+	defer releaseFermatSlicePtr(qPtr)
 	for i := range q {
 		q[i] = fermat(qbits[i*(n+1) : (i+1)*(n+1)])
 	}
 	if err := fourier(q, v.Values, true, n, k); err != nil {
+		releaseWordSlicePtr(qbitsPtr)
 		return Poly{}, fmt.Errorf("InvNTransform: inverse fourier failed: %w", err)
 	}
 
-	// Divide by K, and untwist q to recover p.
-	u := make(fermat, n+1)
-	a := make([]nat, 1<<k)
+	uPtr, u := acquireFermatUnsafePtr(n + 1)
+	defer releaseFermatPtr(uPtr)
+	aPtr, a := acquireNatSlicePtr(K)
 	for i := range q {
 		u.Shift(q[i], -int(k)-i*θshift) // #nosec G115 -- k is an FFT level (< 64 by construction), so int(k) cannot overflow
 		copy(q[i], u)
 		a[i] = nat(q[i])
 	}
-	return Poly{K: k, M: 0, A: a}, nil
+	return Poly{
+		K:                k,
+		M:                0,
+		A:                a,
+		pooledBacking:    qbits,
+		pooledBackingPtr: qbitsPtr,
+		pooledA:          true,
+		pooledAPtr:       aPtr,
+	}, nil
 }
 
 // twistRange multiplies coefficients coeffs[lo:hi] by θ^i = 2^(i*thetaShift)
-// modulo 2^(n*_W)+1 into twisted[lo:hi], using src as an (n+1)-word scratch
-// buffer. Package-scoped so the sequential path allocates no closure
-// (REQ-PERF-09, PERF-13).
-func twistRange(twisted []fermat, coeffs []nat, lo, hi, thetaShift int, src fermat) {
+// modulo 2^(n*_W)+1 into twisted[lo:hi], using twistChunkIntoFermat to avoid
+// redundant full-width copies when len(coeffs[i]) <= n (PERF-16).
+func twistRange(twisted []fermat, coeffs []nat, lo, hi, thetaShift, n int, src fermat) {
 	numCoeffs := len(coeffs)
 	for i := lo; i < hi; i++ {
 		if i >= numCoeffs {
 			clear(twisted[i])
 			continue
 		}
-		if i == 0 {
-			// θ^0 = 1: copy directly and clear the unwritten tail without Shift.
-			written := copy(twisted[0], coeffs[0])
-			clear(twisted[0][written:])
-			continue
-		}
-		written := copy(src, coeffs[i])
-		clear(src[written:])
-		twisted[i].Shift(src, thetaShift*i)
+		twistChunkIntoFermat(twisted[i], coeffs[i], n, thetaShift*i, src)
 	}
 }
 
-// twistWorker runs one forward-twist chunk on a semaphore-bounded goroutine
-// with a pooled scratch buffer (never touching the caller's BumpAllocator) and
-// forwards panics to panicCh for re-propagation on the caller (ADR-0002,
-// REQ-PERF-09, PERF-13).
-func twistWorker(twisted []fermat, coeffs []nat, lo, hi, thetaShift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
-	defer wg.Done()
-	defer func() { <-sem }()
+func twistStealWorker(twisted []fermat, coeffs []nat, thetaShift, n int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
 	defer func() {
 		if r := recover(); r != nil {
-			select {
-			case panicCh <- r:
-			default:
-			}
+			ps.recordPanic(r)
 		}
 	}()
-	src, cleanup := defaultPoolAllocator.allocFermatTemp(n)
-	defer cleanup()
-	twistRange(twisted, coeffs, lo, hi, thetaShift, src)
+	srcPtr, src := acquireFermatUnsafePtr(n + 1)
+	defer releaseFermatPtr(srcPtr)
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		twistRange(twisted, coeffs, lo, hi, thetaShift, n, src)
+	}
 }
 
-// twistWithBump twists coeffs by powers of θ into twisted. For large spans it
-// dispatches chunks via non-blocking acquisition on getSemaphore() so recursive
-// Fermat calls can never deadlock even when an outer FFT holds every token
-// (REQ-PERF-09, PERF-13).
+// twistWithBump twists coeffs by powers of θ into twisted using dynamic
+// work-stealing across maxFFTWorkers() (PERF-16).
 func twistWithBump(twisted []fermat, coeffs []nat, thetaShift, n int, ba *BumpAllocator) {
 	K := len(twisted)
-	src := ba.allocFermat(n)
-	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
-		twistRange(twisted, coeffs, 0, K, thetaShift, src)
+	src := ba.allocFermatUnsafe(n)
+	workers := maxFFTWorkers()
+	if K*(n+1) < reconstructionMinParallelWords || workers <= 1 {
+		twistRange(twisted, coeffs, 0, K, thetaShift, n, src)
 		return
 	}
+	if workers > K {
+		workers = K
+	}
+	block := computeStealBlock(K, workers, n+1, 6)
 
-	workers := min(runtime.NumCPU(), K)
-	chunk := (K + workers - 1) / workers
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(K, block)
+	helpers := min(workers-1, remBlocks)
 
 	sem := getSemaphore()
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 1)
-
-	for lo := chunk; lo < K; lo += chunk {
-		hi := min(lo+chunk, K)
-		select {
-		case sem <- struct{}{}:
-			wg.Add(1)
-			go twistWorker(twisted, coeffs, lo, hi, thetaShift, n, sem, &wg, panicCh)
-		default:
-			twistRange(twisted, coeffs, lo, hi, thetaShift, src)
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go twistStealWorker(twisted, coeffs, thetaShift, n, sem, &ps)
+		} else {
+			break
 		}
 	}
 
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		twistRange(twisted, coeffs, 0, min(chunk, K), thetaShift, src)
+		twistRange(twisted, coeffs, 0, firstHi, thetaShift, n, src)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			twistRange(twisted, coeffs, lo, hi, thetaShift, n, src)
+		}
 	}()
-
-	wg.Wait()
-	if rSync != nil {
-		panic(rSync)
-	}
-	select {
-	case r := <-panicCh:
-		panic(r)
-	default:
-	}
+	ps.finishAndRepanic(rSync)
 }
 
 // ntransformWithBump evaluates p at θω^i for i = 0..K-1 using a bump allocator
-// for temporary buffers and pooled storage for the returned PolValues (callers
-// must Release). Unlike the test-oracle NTransform (which requires len(p.A) < K),
-// this accepts all K = 1<<p.K coefficients of a polynomial in Z[X]/(X^K+1) so
-// recursive negacyclic Fermat multiplication can feed K exact chunks directly.
-//
-// Precondition: K = 1<<p.K must divide n*_W so that θ = 2^((n*_W)>>p.K) is an
-// exact primitive (2K)-th root of unity modulo 2^(n*_W)+1 with θ^K ≡ -1 and
-// ω = θ^2 satisfying fourier's 4*n*_W divisibility precondition
-// (REQ-PERF-09, PERF-13).
+// for temporary buffers and pooled storage for the returned PolValues.
 func (p *Poly) ntransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
 	k := p.K
 	K := 1 << k
@@ -688,18 +965,21 @@ func (p *Poly) ntransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
 	}
 	thetaShift := (n * _W) >> k
 
+	mark := ba.save()
+	defer ba.restore(mark)
+
 	twisted, _, cleanup := ba.allocFermatSliceUnsafe(K, n)
 	defer cleanup()
 	twistWithBump(twisted, p.A, thetaShift, n, ba)
 
 	wordCount := (n + 1) * K
-	valbits := acquireWordSliceUnsafe(wordCount)
-	values := acquireFermatSlice(K)
+	valPtr, valbits := acquireWordSliceUnsafePtr(wordCount)
+	valsPtr, values := acquireFermatSlicePtr(K)
 	completed := false
 	defer func() {
 		if !completed {
-			releaseWordSlice(valbits)
-			releaseFermatSlice(values)
+			releaseWordSlicePtr(valPtr)
+			releaseFermatSlicePtr(valsPtr)
 		}
 	}()
 	for i := 0; i < K; i++ {
@@ -709,16 +989,22 @@ func (p *Poly) ntransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
 		return PolValues{}, fmt.Errorf("ntransformWithBump: forward fourier failed: %w", err)
 	}
 	completed = true
-	return PolValues{K: k, N: n, Values: values, pooledBacking: valbits, pooledValues: true}, nil
+	return PolValues{
+		K:                k,
+		N:                n,
+		Values:           values,
+		pooledBacking:    valbits,
+		pooledBackingPtr: valPtr,
+		pooledValues:     true,
+		pooledValuesPtr:  valsPtr,
+	}, nil
 }
 
 // untwistRange divides q[lo:hi] by K = 2^k and untwists by θ^(-i) modulo
 // 2^(n*_W)+1, recording each normalized residue as a nat view in a[lo:hi].
-// Package-scoped so the sequential path allocates no closure (REQ-PERF-09, PERF-13).
 func untwistRange(a []nat, q []fermat, lo, hi int, k uint, thetaShift int, u fermat) {
 	for i := lo; i < hi; i++ {
 		if i == 0 && k < uint(_W) {
-			// At i == 0, θ^0 = 1 so only division by 2^k is needed; do it in place.
 			q[0].divByPow2(k)
 			a[0] = nat(q[0])
 			continue
@@ -729,75 +1015,72 @@ func untwistRange(a []nat, q []fermat, lo, hi int, k uint, thetaShift int, u fer
 	}
 }
 
-// untwistWorker runs one inverse-untwist chunk on a semaphore-bounded goroutine
-// with a pooled scratch buffer and forwards panics to panicCh (ADR-0002,
-// REQ-PERF-09, PERF-13).
-func untwistWorker(a []nat, q []fermat, lo, hi int, k uint, thetaShift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
-	defer wg.Done()
-	defer func() { <-sem }()
+func untwistStealWorker(a []nat, q []fermat, k uint, thetaShift, n int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
 	defer func() {
 		if r := recover(); r != nil {
-			select {
-			case panicCh <- r:
-			default:
-			}
+			ps.recordPanic(r)
 		}
 	}()
-	u, cleanup := defaultPoolAllocator.allocFermatTemp(n)
-	defer cleanup()
-	untwistRange(a, q, lo, hi, k, thetaShift, u)
+	uPtr, u := acquireFermatUnsafePtr(n + 1)
+	defer releaseFermatPtr(uPtr)
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		untwistRange(a, q, lo, hi, k, thetaShift, u)
+	}
 }
 
-// untwistWithBump normalizes and untwists every residue of q, parallelizing
-// across chunks via non-blocking acquisition on getSemaphore() so recursive
-// Fermat calls can never deadlock (REQ-PERF-09, PERF-13).
+// untwistWithBump normalizes and untwists every residue of q using dynamic
+// work-stealing across maxFFTWorkers() (PERF-16).
 func untwistWithBump(a []nat, q []fermat, k uint, thetaShift, n int, ba *BumpAllocator) {
 	K := len(q)
-	u := ba.allocFermat(n)
-	if K*(n+1) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
+	u := ba.allocFermatUnsafe(n)
+	workers := maxFFTWorkers()
+	if K*(n+1) < reconstructionMinParallelWords || workers <= 1 {
 		untwistRange(a, q, 0, K, k, thetaShift, u)
 		return
 	}
+	if workers > K {
+		workers = K
+	}
+	block := computeStealBlock(K, workers, n+1, 6)
 
-	workers := min(runtime.NumCPU(), K)
-	chunk := (K + workers - 1) / workers
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(K, block)
+	helpers := min(workers-1, remBlocks)
 
 	sem := getSemaphore()
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 1)
-
-	for lo := chunk; lo < K; lo += chunk {
-		hi := min(lo+chunk, K)
-		select {
-		case sem <- struct{}{}:
-			wg.Add(1)
-			go untwistWorker(a, q, lo, hi, k, thetaShift, n, sem, &wg, panicCh)
-		default:
-			untwistRange(a, q, lo, hi, k, thetaShift, u)
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go untwistStealWorker(a, q, k, thetaShift, n, sem, &ps)
+		} else {
+			break
 		}
 	}
 
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		untwistRange(a, q, 0, min(chunk, K), k, thetaShift, u)
+		untwistRange(a, q, 0, firstHi, k, thetaShift, u)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			untwistRange(a, q, lo, hi, k, thetaShift, u)
+		}
 	}()
-
-	wg.Wait()
-	if rSync != nil {
-		panic(rSync)
-	}
-	select {
-	case r := <-panicCh:
-		panic(r)
-	default:
-	}
+	ps.finishAndRepanic(rSync)
 }
 
 // invNTransformWithBump reconstructs a polynomial modulo X^K+1 from its
 // evaluations at θω^i using a bump allocator for scratch and pooled storage
-// for the returned Poly (callers must Release). Precondition: K = 1<<v.K must
-// divide v.N*_W so θ = 2^((v.N*_W)>>v.K) is exact (REQ-PERF-09, PERF-13).
+// for the returned Poly.
 func (v *PolValues) invNTransformWithBump(ba *BumpAllocator) (Poly, error) {
 	k, n := v.K, v.N
 	K := 1 << k
@@ -806,18 +1089,22 @@ func (v *PolValues) invNTransformWithBump(ba *BumpAllocator) (Poly, error) {
 	}
 	thetaShift := (n * _W) >> k
 
-	wordCount := (n + 1) * K
-	qbits := acquireWordSliceUnsafe(wordCount)
-	q := acquireFermatSlice(K)
-	defer releaseFermatSlice(q)
+	mark := ba.save()
+	defer ba.restore(mark)
 
+	wordCount := (n + 1) * K
+	qbitsPtr, qbits := acquireWordSliceUnsafePtr(wordCount)
+	qPtr, q := acquireFermatSlicePtr(K)
+	defer releaseFermatSlicePtr(qPtr)
+
+	var aPtr *[]nat
 	var a []nat
 	completed := false
 	defer func() {
 		if !completed {
-			releaseWordSlice(qbits)
-			if a != nil {
-				releaseNatSlice(a)
+			releaseWordSlicePtr(qbitsPtr)
+			if aPtr != nil {
+				releaseNatSlicePtr(aPtr)
 			}
 		}
 	}()
@@ -829,35 +1116,58 @@ func (v *PolValues) invNTransformWithBump(ba *BumpAllocator) (Poly, error) {
 		return Poly{}, fmt.Errorf("invNTransformWithBump: inverse fourier failed: %w", err)
 	}
 
-	a = acquireNatSlice(K)
+	aPtr, a = acquireNatSlicePtr(K)
 	untwistWithBump(a, q, k, thetaShift, n, ba)
 	completed = true
-	return Poly{K: k, M: 0, A: a, pooledBacking: qbits, pooledA: true}, nil
+	return Poly{
+		K:                k,
+		M:                0,
+		A:                a,
+		pooledBacking:    qbits,
+		pooledBackingPtr: qbitsPtr,
+		pooledA:          true,
+		pooledAPtr:       aPtr,
+	}, nil
 }
 
 // pointwiseMinParallelWords gates the parallel pointwise path: below this
 // total output size (K*(n+1) words) goroutine dispatch and pool traffic
-// cost more than the coefficient multiplications they spread. Selected by
-// paired end-to-end benchmarks on a 24-thread host (2026-06): F(10M)-class
-// inputs (~245k words) engage it, matrix-path coefficients stay far below.
+// cost more than the coefficient multiplications they spread.
 const pointwiseMinParallelWords = 1 << 16
 
-// runPointwise executes body(i, buf) for every i in [0, count). Each invocation
-// must write only to destination index i (disjoint writes); buf is an
-// 8*n-word fermat scratch reserved for the invocation's exclusive use.
-//
-// When the total output (count*(n+1) words) reaches pointwiseMinParallelWords,
-// chunks of the index space run on extra goroutines bounded by the global
-// FFT semaphore with a non-blocking acquire — the same contract as
-// fourierRecursiveUnified: when no token is available the chunk simply runs
-// on the calling goroutine, so this can never deadlock against the
-// recursion's token usage. Parallel workers draw their scratch from the
-// pool allocator because bump allocators are not thread-safe (same rule as
-// the parallel recursion). Worker panics are captured and re-panicked in
-// the calling goroutine so the public entry points' recover policy
-// (ADR-0002 sentinel re-propagation) keeps applying unchanged.
+func runPointwiseStealWorker(n int, body func(i int, buf fermat), sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			ps.recordPanic(r)
+		}
+	}()
+	fp, buf := acquireFermatPtr(8*n + 1)
+	defer releaseFermatPtr(fp)
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		for i := lo; i < hi; i++ {
+			body(i, buf)
+		}
+	}
+}
+
+// runPointwise executes body(i, buf) for every i in [0, count) with an
+// 8*n+1-word fermat scratch buffer. Retained for custom pointwise callers and
+// tests (TestRunPointwiseVisitsEveryIndexExactlyOnce); PolValues.mul and
+// PolValues.sqr use the zero-closure runPointwiseMulSlices /
+// runPointwiseSqrSlices helpers below (PERF-16).
 func runPointwise(count, n int, alloc tempAllocator, body func(i int, buf fermat)) {
-	if count*(n+1) < pointwiseMinParallelWords || runtime.NumCPU() == 1 {
+	workers := maxFFTWorkers()
+	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
+		if ba, ok := alloc.(*BumpAllocator); ok {
+			mark := ba.save()
+			defer ba.restore(mark)
+		}
 		buf, cleanup := alloc.allocFermatTemp(8 * n)
 		defer cleanup()
 		for i := 0; i < count; i++ {
@@ -865,79 +1175,249 @@ func runPointwise(count, n int, alloc tempAllocator, body func(i int, buf fermat
 		}
 		return
 	}
-
-	workers := runtime.NumCPU()
 	if workers > count {
 		workers = count
 	}
-	chunk := (count + workers - 1) / workers
+	block := computeStealBlock(count, workers, n+1, 8)
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(count, block)
+	helpers := min(workers-1, remBlocks)
 
 	sem := getSemaphore()
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 1)
-
-	runChunk := func(lo, hi int) {
-		buf, cleanup := defaultPoolAllocator.allocFermatTemp(8 * n)
-		defer cleanup()
-		for i := lo; i < hi; i++ {
-			body(i, buf)
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go runPointwiseStealWorker(n, body, sem, &ps)
+		} else {
+			break
 		}
 	}
 
-	// Chunk 0 is reserved for the calling goroutine (processed below with
-	// the caller-provided allocator); the rest spawn when a token is free.
-	for lo := chunk; lo < count; lo += chunk {
-		hi := lo + chunk
-		if hi > count {
-			hi = count
-		}
-		select {
-		case sem <- struct{}{}:
-			wg.Add(1)
-			go func(lo, hi int) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				defer func() {
-					if r := recover(); r != nil {
-						select {
-						case panicCh <- r:
-						default:
-						}
-					}
-				}()
-				runChunk(lo, hi)
-			}(lo, hi)
-		default:
-			runChunk(lo, hi)
-		}
-	}
-
-	// Chunk 0 runs wrapped so a panic here still lets wg.Wait() run below
-	// instead of unwinding straight past it — otherwise a spawned worker could
-	// still be reading/writing shared buffers when the caller returns (FFT-02).
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
+		if ba, ok := alloc.(*BumpAllocator); ok {
+			mark := ba.save()
+			defer ba.restore(mark)
+		}
 		buf, cleanup := alloc.allocFermatTemp(8 * n)
 		defer cleanup()
-		hi := chunk
-		if hi > count {
-			hi = count
-		}
-		for i := 0; i < hi; i++ {
+		for i := 0; i < firstHi; i++ {
 			body(i, buf)
 		}
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			for i := lo; i < hi; i++ {
+				body(i, buf)
+			}
+		}
 	}()
+	ps.finishAndRepanic(rSync)
+}
 
-	wg.Wait()
-	if rSync != nil {
-		panic(rSync)
+// pointwiseWorkerResources acquires per-worker scratch once for all stolen
+// residues in runPointwiseMulSlices / runPointwiseSqrSlices:
+//   - when recursive negacyclic Fermat applies (n > threshold): one reusable
+//     BumpAllocator sized to negBumpCap (0 word-pool round-trips per residue!);
+//   - otherwise: one exact (2*n+2)-word fermat scratch (4x smaller than 8*n)
+//     (PERF-16).
+func acquirePointwiseWorkerScratch(n int, callerBa *BumpAllocator) (scratch fermat, workerBa *BumpAllocator, release func()) {
+	if n > getFermatRecursiveFFTThreshold() {
+		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
+			if callerBa != nil && callerBa.Remaining() >= negBumpCap {
+				mark := callerBa.save()
+				return nil, callerBa, func() { callerBa.restore(mark) }
+			}
+			ba := AcquireBumpAllocator(negBumpCap)
+			return nil, ba, func() { ReleaseBumpAllocator(ba) }
+		}
+		return nil, nil, noopCleanup
 	}
-	select {
-	case r := <-panicCh:
-		panic(r)
-	default:
+	need := 2*n + 2
+	if callerBa != nil && callerBa.Remaining() >= need {
+		mark := callerBa.save()
+		return fermat(callerBa.AllocUnsafe(need)), callerBa, func() { callerBa.restore(mark) }
 	}
+	fp, buf := acquireFermatUnsafePtr(need)
+	return buf, nil, func() { releaseFermatPtr(fp) }
+}
+
+func pointwiseMulStealWorker(dst, x, y []fermat, n int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			ps.recordPanic(r)
+		}
+	}()
+	// Acquire per-worker scratch / recursive bump allocator once without
+	// allocating a cleanup closure.
+	var scratch fermat
+	var workerBa *BumpAllocator
+	var scratchPtr *fermat
+	if n > getFermatRecursiveFFTThreshold() {
+		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
+			workerBa = AcquireBumpAllocator(negBumpCap)
+			defer ReleaseBumpAllocator(workerBa)
+		}
+	} else {
+		scratchPtr, scratch = acquireFermatUnsafePtr(2*n + 2)
+		defer releaseFermatPtr(scratchPtr)
+	}
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		for i := lo; i < hi; i++ {
+			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+		}
+	}
+}
+
+func pointwiseSqrStealWorker(dst, x []fermat, n int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			ps.recordPanic(r)
+		}
+	}()
+	var scratch fermat
+	var workerBa *BumpAllocator
+	var scratchPtr *fermat
+	if n > getFermatRecursiveFFTThreshold() {
+		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
+			workerBa = AcquireBumpAllocator(negBumpCap)
+			defer ReleaseBumpAllocator(workerBa)
+		}
+	} else {
+		scratchPtr, scratch = acquireFermatUnsafePtr(2*n + 2)
+		defer releaseFermatPtr(scratchPtr)
+	}
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		for i := lo; i < hi; i++ {
+			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+		}
+	}
+}
+
+// runPointwiseMulSlices computes dst[i] = x[i] * y[i] mod (2^(n*_W)+1) across
+// [0, len(dst)) with zero closures, exact (2*n+2)-word or bump-hosted scratch,
+// and dynamic work-stealing across maxFFTWorkers() (PERF-16).
+func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
+	count := len(dst)
+	ba, _ := alloc.(*BumpAllocator)
+	workers := maxFFTWorkers()
+	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
+		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
+		defer release()
+		for i := 0; i < count; i++ {
+			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+		}
+		return
+	}
+	if workers > count {
+		workers = count
+	}
+	block := computeStealBlock(count, workers, n+1, 16)
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(count, block)
+	helpers := min(workers-1, remBlocks)
+
+	sem := getSemaphore()
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go pointwiseMulStealWorker(dst, x, y, n, sem, &ps)
+		} else {
+			break
+		}
+	}
+
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
+		defer release()
+		for i := 0; i < firstHi; i++ {
+			scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+		}
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			for i := lo; i < hi; i++ {
+				scratch.mulToWithBump(dst[i], x[i], y[i], workerBa)
+			}
+		}
+	}()
+	ps.finishAndRepanic(rSync)
+}
+
+// runPointwiseSqrSlices computes dst[i] = x[i]^2 mod (2^(n*_W)+1) across
+// [0, len(dst)) with zero closures, exact (2*n+2)-word or bump-hosted scratch,
+// and dynamic work-stealing across maxFFTWorkers() (PERF-16).
+func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
+	count := len(dst)
+	ba, _ := alloc.(*BumpAllocator)
+	workers := maxFFTWorkers()
+	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
+		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
+		defer release()
+		for i := 0; i < count; i++ {
+			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+		}
+		return
+	}
+	if workers > count {
+		workers = count
+	}
+	block := computeStealBlock(count, workers, n+1, 16)
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(count, block)
+	helpers := min(workers-1, remBlocks)
+
+	sem := getSemaphore()
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go pointwiseSqrStealWorker(dst, x, n, sem, &ps)
+		} else {
+			break
+		}
+	}
+
+	var rSync any
+	func() {
+		defer func() { rSync = recover() }()
+		scratch, workerBa, release := acquirePointwiseWorkerScratch(n, ba)
+		defer release()
+		for i := 0; i < firstHi; i++ {
+			scratch.sqrToWithBump(dst[i], x[i], workerBa)
+		}
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			for i := lo; i < hi; i++ {
+				scratch.sqrToWithBump(dst[i], x[i], workerBa)
+			}
+		}
+	}()
+	ps.finishAndRepanic(rSync)
 }
 
 // Mul returns the pointwise product of v and q.
@@ -957,29 +1437,32 @@ func (v *PolValues) mul(q *PolValues, alloc tempAllocator) (PolValues, error) {
 	var r PolValues
 	r.K, r.N = v.K, v.N
 
-	// Use pooled allocation for returned data (contiguous backing array)
-	r.Values = acquireFermatSlice(K)
+	valsPtr, vals := acquireFermatSlicePtr(K)
 	wordCount := K * (n + 1)
-	bits := acquireWordSliceUnsafe(wordCount)
+	bitsPtr, bitsBuf := acquireWordSliceUnsafePtr(wordCount)
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlicePtr(bitsPtr)
+			releaseFermatSlicePtr(valsPtr)
+		}
+	}()
 	for i := 0; i < K; i++ {
-		r.Values[i] = bits[i*(n+1) : (i+1)*(n+1)]
+		vals[i] = bitsBuf[i*(n+1) : (i+1)*(n+1)]
 	}
 
-	// The K coefficient products are independent (disjoint destinations);
-	// runPointwise spreads them across cores for large transforms. The
-	// scratch buffer needs 8*n words, consistent with the historical code.
-	// mulTo reduces directly into r.Values[i] without an extra copy (PERF-04, ANOM-10).
-	runPointwise(K, n, alloc, func(i int, buf fermat) {
-		buf.mulTo(r.Values[i], v.Values[i], q.Values[i])
-	})
+	runPointwiseMulSlices(vals, v.Values, q.Values, n, alloc)
 
-	r.pooledBacking = bits
+	completed = true
+	r.Values = vals
+	r.pooledBacking = bitsBuf
+	r.pooledBackingPtr = bitsPtr
 	r.pooledValues = true
+	r.pooledValuesPtr = valsPtr
 	return r, nil
 }
 
 // Sqr returns the pointwise square of v (v[i] * v[i] for each i).
-// This is optimized for squaring as we don't need a second set of values.
 func (v *PolValues) Sqr() (PolValues, error) {
 	return v.sqr(defaultPoolAllocator)
 }
@@ -996,43 +1479,43 @@ func (v *PolValues) sqr(alloc tempAllocator) (PolValues, error) {
 	var r PolValues
 	r.K, r.N = v.K, v.N
 
-	// Use pooled allocation for returned data (contiguous backing array)
-	r.Values = acquireFermatSlice(K)
+	valsPtr, vals := acquireFermatSlicePtr(K)
 	wordCount := K * (n + 1)
-	bits := acquireWordSliceUnsafe(wordCount)
+	bitsPtr, bitsBuf := acquireWordSliceUnsafePtr(wordCount)
+	completed := false
+	defer func() {
+		if !completed {
+			releaseWordSlicePtr(bitsPtr)
+			releaseFermatSlicePtr(valsPtr)
+		}
+	}()
 	for i := 0; i < K; i++ {
-		r.Values[i] = bits[i*(n+1) : (i+1)*(n+1)]
+		vals[i] = bitsBuf[i*(n+1) : (i+1)*(n+1)]
 	}
 
-	// Same parallel dispatch as mul; sqrTo reduces directly into r.Values[i]
-	// without an extra copy (PERF-04, ANOM-10).
-	runPointwise(K, n, alloc, func(i int, buf fermat) {
-		buf.sqrTo(r.Values[i], v.Values[i])
-	})
+	runPointwiseSqrSlices(vals, v.Values, n, alloc)
 
-	r.pooledBacking = bits
+	completed = true
+	r.Values = vals
+	r.pooledBacking = bitsBuf
+	r.pooledBackingPtr = bitsPtr
 	r.pooledValues = true
+	r.pooledValuesPtr = valsPtr
 	return r, nil
 }
 
 // Clone creates a deep copy of PolValues to allow safe concurrent usage.
-// This is essential when the same transformed polynomial needs to be used
-// in multiple goroutines simultaneously (e.g., for both Mul and Sqr operations).
-//
-// Test oracle: no production caller today; retained for tests that need an
-// independent, aliasing-free copy to diff against a mutated original
-// (audit OVR-10).
+// Test oracle: retained for tests that need an independent copy (audit OVR-10).
 func (v *PolValues) Clone() PolValues {
 	K := len(v.Values)
 	n := v.N
 	wordCount := K * (n + 1)
 
-	// Allocate new backing array and values slice
-	bits := make([]big.Word, wordCount)
+	bitsBuf := make([]big.Word, wordCount)
 	values := make([]fermat, K)
 
 	for i := 0; i < K; i++ {
-		values[i] = fermat(bits[i*(n+1) : (i+1)*(n+1)])
+		values[i] = fermat(bitsBuf[i*(n+1) : (i+1)*(n+1)])
 		copy(values[i], v.Values[i])
 	}
 

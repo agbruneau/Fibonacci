@@ -83,12 +83,15 @@ func preWarmPoolsDelta(prevN, n uint64, hasPrev bool) {
 		prevFermatSliceIdx = getFermatSlicePoolIndex(prevEst.MaxFermatSliceSize)
 	}
 
-	// Pre-warm word slice pools
+	// Pre-warm standard word slice pools only (<= 16M words). Large-word
+	// buffers (> 16M words) are recycled on demand by largeWordPools and are
+	// deliberately never pre-warmed here to avoid speculative multi-GiB
+	// pre-allocation (PERF-16).
 	wordIdx := getWordSlicePoolIndex(est.MaxWordSliceSize)
 	if count := warmPoolDelta(prevWordIdx, wordIdx, prevBufs, newBufs); count > 0 {
 		for i := 0; i < count; i++ {
 			buf := make([]big.Word, wordSliceSizes[wordIdx])
-			wordSlicePools[wordIdx].Put(buf)
+			wordSlicePools[wordIdx].Put(&buf)
 		}
 	}
 
@@ -97,7 +100,7 @@ func preWarmPoolsDelta(prevN, n uint64, hasPrev bool) {
 	if count := warmPoolDelta(prevFermatIdx, fermatIdx, prevBufs, newBufs); count > 0 {
 		for i := 0; i < count; i++ {
 			buf := make(fermat, fermatSizes[fermatIdx])
-			fermatPools[fermatIdx].Put(buf)
+			fermatPools[fermatIdx].Put(&buf)
 		}
 	}
 
@@ -106,7 +109,7 @@ func preWarmPoolsDelta(prevN, n uint64, hasPrev bool) {
 	if count := warmPoolDelta(prevNatIdx, natIdx, prevBufs, newBufs); count > 0 {
 		for i := 0; i < count; i++ {
 			buf := make([]nat, natSliceSizes[natIdx])
-			natSlicePools[natIdx].Put(buf)
+			natSlicePools[natIdx].Put(&buf)
 		}
 	}
 
@@ -115,7 +118,7 @@ func preWarmPoolsDelta(prevN, n uint64, hasPrev bool) {
 	if count := warmPoolDelta(prevFermatSliceIdx, fermatSliceIdx, prevBufs, newBufs); count > 0 {
 		for i := 0; i < count; i++ {
 			buf := make([]fermat, fermatSliceSizes[fermatSliceIdx])
-			fermatSlicePools[fermatSliceIdx].Put(buf)
+			fermatSlicePools[fermatSliceIdx].Put(&buf)
 		}
 	}
 }

@@ -19,7 +19,6 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
-	"runtime"
 	"strconv"
 	"sync"
 )
@@ -59,9 +58,16 @@ const (
 	// the 128-bit input truncation (~2^-127).
 	sciIntervalPrec = 256
 
-	// sciPow10TableBits is the number of precomputed 10^(2^j) interval entries
-	// (j = 0..29, covering exponents up to 2^30 - 1 > big.MaxExp/log2(10)).
-	sciPow10TableBits = 30
+	// sciPow10TableBits is the number of precomputed 10^(2^j) normalized
+	// interval entries (j = 0..60, covering exponents up to 2^61 - 1 ≈ 2.3e18
+	// without int64 binary-exponent overflow: pow10Pow2[60].exp ≈ 3.83e18 < MaxInt64/2,
+	// and accumulated rounding error <= 2^(60-255) = 2^-195 << 2^-127) (ANOM-15).
+	sciPow10TableBits = 61
+
+	// decimalLeafMaxPoolBytes caps the retained capacity of pooled leaf byte
+	// buffers used by renderDecimalLeaf so huge fallback leaves never bloat
+	// the pool (PERF-16).
+	decimalLeafMaxPoolBytes = 1 << 20
 
 	// log10Of2Upper strictly upper-bounds log10(2) = 0.3010299956639812 so
 	// int(float64(bitLen)*log10Of2Upper) + 16 always exceeds the true decimal
@@ -69,23 +75,56 @@ const (
 	log10Of2Upper = 0.30103
 )
 
+// sciFloat represents a positive real value mant * 2^exp where mant is a
+// 256-bit big.Float normalized in [0.5, 1) and exp is an int64 binary
+// exponent decoupled from big.Float's 32-bit exponent limit (ANOM-15).
+type sciFloat struct {
+	mant big.Float
+	exp  int64
+}
+
+// mulSciFloat sets dst = a * b using dst.mant's configured precision and
+// directed rounding mode, keeping dst.mant normalized in [0.5, 1) with zero
+// allocations (MantExp(&dst.mant) is an exact power-of-two shift) (ANOM-15).
+func mulSciFloat(dst, a, b *sciFloat) {
+	dst.mant.Mul(&a.mant, &b.mant)
+	de := dst.mant.MantExp(&dst.mant)
+	dst.exp = a.exp + b.exp + int64(de)
+}
+
 var (
 	bigOne   = big.NewInt(1)
 	bigPow19 = new(big.Int).SetUint64(10_000_000_000_000_000_000)
 
-	// Read-only directed-rounding enclosures pow10Pow2Lo[j] <= 10^(2^j) <=
-	// pow10Pow2Hi[j] initialized once at package startup so FormatScientific128
-	// evaluates pow10Interval without squaring on every call (PERF-04, ANOM-06).
-	pow10Pow2Lo [sciPow10TableBits]big.Float
-	pow10Pow2Hi [sciPow10TableBits]big.Float
+	// Read-only directed-rounding decoupled-exponent enclosures
+	// pow10Pow2Lo[j] <= 10^(2^j) <= pow10Pow2Hi[j] initialized once at package
+	// startup so FormatScientific128 works for arbitrary bitLen > big.MaxExp
+	// (including F(10B) at 6.94e9 bits) without squaring per call (PERF-04, ANOM-15).
+	pow10Pow2Lo [sciPow10TableBits]sciFloat
+	pow10Pow2Hi [sciPow10TableBits]sciFloat
+
+	// decimalLeafBufPool pools scratch byte slices for renderDecimalLeaf so
+	// divide-and-conquer leaves do not allocate a fresh ~155 KiB buffer per
+	// leaf (PERF-16).
+	decimalLeafBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 1<<18)
+			return &b
+		},
+	}
 )
 
 func init() {
-	pow10Pow2Lo[0].SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf).SetUint64(10)
-	pow10Pow2Hi[0].SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf).SetUint64(10)
+	// 10 = 0.625 * 2^4 is exact in binary floating point.
+	pow10Pow2Lo[0].mant.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf).SetFloat64(0.625)
+	pow10Pow2Lo[0].exp = 4
+	pow10Pow2Hi[0].mant.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf).SetFloat64(0.625)
+	pow10Pow2Hi[0].exp = 4
 	for j := 1; j < sciPow10TableBits; j++ {
-		pow10Pow2Lo[j].SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf).Mul(&pow10Pow2Lo[j-1], &pow10Pow2Lo[j-1])
-		pow10Pow2Hi[j].SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf).Mul(&pow10Pow2Hi[j-1], &pow10Pow2Hi[j-1])
+		pow10Pow2Lo[j].mant.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
+		mulSciFloat(&pow10Pow2Lo[j], &pow10Pow2Lo[j-1], &pow10Pow2Lo[j-1])
+		pow10Pow2Hi[j].mant.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf)
+		mulSciFloat(&pow10Pow2Hi[j], &pow10Pow2Hi[j-1], &pow10Pow2Hi[j-1])
 	}
 }
 
@@ -134,6 +173,11 @@ func formatDecimalDC(x *big.Int) string {
 	bitLen := abs.BitLen()
 	powers := buildDecimalPowers(bitLen)
 	topLevel := len(powers) - 1
+	// Guard decimalChunkDigits << (topLevel+1) against signed int overflow on
+	// 32-bit targets (ANOM-15).
+	if topLevel >= bits.UintSize-6 {
+		return x.Text(10)
+	}
 	invs := buildDecimalReciprocals(powers)
 
 	// Single pre-sized output buffer; every recursive branch writes to a
@@ -151,18 +195,17 @@ func formatDecimalDC(x *big.Int) string {
 	return string(buf[start:])
 }
 
-// buildDecimalPowers computes powers[j] = 10^(19 * 2^j) using bigfft.SqrTo
-// until powers[last]^2 is guaranteed strictly greater than any bitLen-bit
-// integer (2*BitLen(P) - 2 >= bitLen => P^2 >= 2^bitLen > u).
+// buildDecimalPowers computes powers[j] = 10^(19 * 2^j) using uncached FFT
+// squaring until powers[last]^2 is guaranteed strictly greater than any
+// bitLen-bit integer (2*BitLen(P) - 2 >= bitLen => P^2 >= 2^bitLen > u).
+// Bypassing TransformCache prevents single-use powers from thrashing the
+// global cache (PERF-16).
 func buildDecimalPowers(bitLen int) []*big.Int {
 	powers := make([]*big.Int, 1, 24)
 	powers[0] = bigPow19
 	for 2*powers[len(powers)-1].BitLen()-2 < bitLen {
 		prev := powers[len(powers)-1]
-		next := new(big.Int)
-		if _, err := SqrTo(next, prev); err != nil {
-			next.Mul(prev, prev)
-		}
+		next := sqrFastUncached(new(big.Int), prev)
 		powers = append(powers, next)
 	}
 	return powers
@@ -183,12 +226,23 @@ func buildDecimalReciprocals(powers []*big.Int) []*big.Int {
 	return invs
 }
 
-// mulFast multiplies a*b into dst via bigfft.MulTo, falling back to big.Int.Mul
-// if an unexpected internal error is reported so decimal formatting stays total.
+// mulFast multiplies a*b into dst via uncached FFT multiplication, avoiding
+// global TransformCache pollution on ephemeral decimal conversion operands
+// while falling back to big.Int.Mul on error so formatting stays total (PERF-16).
 func mulFast(dst, a, b *big.Int) *big.Int {
-	res, err := MulTo(dst, a, b)
+	res, err := mulToUncached(dst, a, b)
 	if err != nil {
 		return dst.Mul(a, b)
+	}
+	return res
+}
+
+// sqrFastUncached squares a into dst via uncached FFT squaring, falling back
+// to big.Int.Mul on error (PERF-16).
+func sqrFastUncached(dst, a *big.Int) *big.Int {
+	res, err := sqrToUncached(dst, a)
+	if err != nil {
+		return dst.Mul(a, a)
 	}
 	return res
 }
@@ -307,8 +361,13 @@ func renderDecimalLeaf(buf []byte, end, width int, u *big.Int, padZero bool) int
 		buf[end-1] = '0'
 		return end - 1
 	}
-	digits := u.Append(nil, 10)
+	bp := decimalLeafBufPool.Get().(*[]byte)
+	digits := u.Append((*bp)[:0], 10)
 	copy(buf[end-len(digits):end], digits)
+	if cap(digits) <= decimalLeafMaxPoolBytes {
+		*bp = digits[:0]
+		decimalLeafBufPool.Put(bp)
+	}
 	if padZero {
 		fillZeroBytes(buf[end-width : end-len(digits)])
 		return end - width
@@ -341,7 +400,7 @@ func renderDecimalRec(buf []byte, end, width int, u *big.Int, level int, powers,
 
 	// Parallelize large subtrees via non-blocking acquire on getSemaphore() so
 	// nested calls can never deadlock against concurrent FFT workers (PERF-04).
-	if level >= decimalParallelMinLevel && runtime.NumCPU() > 1 {
+	if level >= decimalParallelMinLevel && maxFFTWorkers() > 1 {
 		sem := getSemaphore()
 		select {
 		case sem <- struct{}{}:
@@ -392,11 +451,11 @@ func renderDecimalParallel(buf []byte, end, halfWidth int, q, r *big.Int, nextLe
 
 // sciScratch holds pre-sized 256-bit big.Float temporaries reused across
 // FormatScientific128 calls via sciScratchPool (pointer-typed to satisfy
-// staticcheck SA6002 with zero boxing allocations) (PERF-04, ANOM-06).
+// staticcheck SA6002 with zero boxing allocations) (PERF-04, ANOM-06, ANOM-15).
 type sciScratch struct {
-	xLo, xHi       big.Float
+	xLo, xHi       sciFloat
 	fHi, fLo       big.Float
-	pLo, pHi       big.Float
+	pLo, pHi       sciFloat
 	mLo, mHi       big.Float
 	halfLo, halfHi big.Float
 }
@@ -409,12 +468,12 @@ var (
 	sciScratchPool = sync.Pool{
 		New: func() any {
 			s := &sciScratch{}
-			s.xLo.SetPrec(sciIntervalPrec)
-			s.xHi.SetPrec(sciIntervalPrec)
+			s.xLo.mant.SetPrec(sciIntervalPrec)
+			s.xHi.mant.SetPrec(sciIntervalPrec)
 			s.fHi.SetPrec(sciIntervalPrec)
 			s.fLo.SetPrec(sciIntervalPrec)
-			s.pLo.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
-			s.pHi.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf)
+			s.pLo.mant.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
+			s.pHi.mant.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf)
 			s.mLo.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
 			s.mHi.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf)
 			s.halfLo.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
@@ -432,11 +491,12 @@ func init() {
 
 // FormatScientific128 computes the exact base-10 digit count and 7-significant-digit
 // half-to-even scientific notation ("d.dddddde+XX") of a non-negative integer x
-// in O(1) time from its top 128 bits (PERF-04, ANOM-06).
+// in O(1) time from its top 128 bits (PERF-04, ANOM-06, ANOM-15).
 //
 // For x with BitLen <= 128, exact formatting is always produced (ok = true).
-// For larger x, directed-rounding 256-bit interval arithmetic proves whether
-// both the decimal decade (10^e <= x < 10^(e+1)) and the nearest 7-digit
+// For larger x (including bitLen > big.MaxExp such as F(10^10) at 6.94e9 bits),
+// decoupled int64-exponent 256-bit directed-rounding interval arithmetic proves
+// whether both the decimal decade (10^e <= x < 10^(e+1)) and the nearest 7-digit
 // mantissa are uniquely determined by the top 128 bits. If the proven interval
 // straddles a decade boundary (e.g. 10^k ± 1) or a half-way rounding boundary
 // (e.g. ...500000...), FormatScientific128 returns (0, "", false) so the caller
@@ -455,24 +515,37 @@ func FormatScientific128(x *big.Int) (numDigits int, sci string, ok bool) {
 		digits := x.Text(10)
 		return len(digits), formatScientificFromDigits(digits), true
 	}
-	if bitLen > big.MaxExp-1024 {
-		return 0, "", false
-	}
 
 	hi, lo := extractTop128(x.Bits())
-	shift := bitLen - 128
+	nDigits, sci, ok := formatScientific128Top(hi, lo, int64(bitLen))
+	if !ok || nDigits > int64(math.MaxInt) {
+		return 0, "", false
+	}
+	return int(nDigits), sci, true
+}
+
+// formatScientific128Top evaluates FormatScientific128 purely from the top 128
+// bits (hi, lo) and int64 bitLen (> 128, with bit 63 of hi set). Separating
+// this core allows unit tests to verify arbitrary multi-billion-bit inputs
+// (such as F(10^10) at bitLen=6_942_419_136) in O(1) time and memory (ANOM-15).
+func formatScientific128Top(hi, lo uint64, bitLen int64) (numDigits int64, sci string, ok bool) {
+	if bitLen <= 128 || hi < uint64(1)<<63 {
+		return 0, "", false
+	}
 
 	sc := sciScratchPool.Get().(*sciScratch)
 	defer sciScratchPool.Put(sc)
 
-	// Construct the mathematically exact enclosure xLo <= x < xHi in 256-bit
-	// big.Float arithmetic (zero rounding error: 129-bit mantissas fit in 256).
-	buildTop128Interval(sc, hi, lo, shift, bitLen)
+	// Construct the mathematically exact normalized enclosure xLo <= x < xHi
+	// with decoupled int64 binary exponents (zero rounding error: 129-bit
+	// mantissas fit in 256-bit big.Float).
+	buildTop128Interval(sc, hi, lo, bitLen)
 
-	// Initial estimate of e = floor(log10(x)) accurate to within +/- 1.
+	// Initial estimate of e = floor(log10(x)) accurate to within +/- 1 for all
+	// physically addressable integers (bitLen <= 2^51).
 	// Bit 63 of hi is always 1, so f = float64(hi)/2^63 lies in [1, 2).
 	f := float64(hi) / float64(uint64(1)<<63)
-	expEst := int(math.Floor((float64(bitLen-1) + math.Log2(f)) * (math.Ln2 / math.Ln10)))
+	expEst := int64(math.Floor((float64(bitLen-1) + math.Log2(f)) * (math.Ln2 / math.Ln10)))
 
 	expAligned, aligned := alignScientificDecade(sc, expEst)
 	if !aligned {
@@ -504,16 +577,40 @@ func FormatScientific128(x *big.Int) (numDigits int, sci string, ok bool) {
 // alignScientificDecade refines expEst by at most +/-1 until the 256-bit
 // enclosure [sc.mLo, sc.mHi) of x/10^(exp-6) is proven to lie inside
 // [10^6, 10^7], returning ok = false if the enclosure straddles a decade
-// boundary (PERF-04, ANOM-06).
-func alignScientificDecade(sc *sciScratch, expEst int) (alignedExp int, ok bool) {
+// boundary (PERF-04, ANOM-06, ANOM-15).
+func alignScientificDecade(sc *sciScratch, expEst int64) (alignedExp int64, ok bool) {
+	// 10^6 has binary exponent 20 (2^19 < 10^6 < 2^20);
+	// 10^7 has binary exponent 24 (2^23 < 10^7 < 2^24).
+	const (
+		minDecadeBinExp = 20
+		maxDecadeBinExp = 24
+	)
 	for attempt := 0; attempt < 3; attempt++ {
 		scaleExp := expEst - 6
-		if scaleExp < 0 || scaleExp >= 1<<sciPow10TableBits {
+		if scaleExp < 0 || scaleExp >= int64(1)<<sciPow10TableBits {
 			return 0, false
 		}
 		pow10IntervalInto(&sc.pLo, &sc.pHi, scaleExp)
-		sc.mLo.Quo(&sc.xLo, &sc.pHi)
-		sc.mHi.Quo(&sc.xHi, &sc.pLo)
+
+		sc.mLo.Quo(&sc.xLo.mant, &sc.pHi.mant)
+		mLoExp := sc.xLo.exp - sc.pHi.exp + int64(sc.mLo.MantExp(&sc.mLo))
+		sc.mHi.Quo(&sc.xHi.mant, &sc.pLo.mant)
+		mHiExp := sc.xHi.exp - sc.pLo.exp + int64(sc.mHi.MantExp(&sc.mHi))
+
+		// Adjust expEst via decoupled exponents before calling SetMantExp.
+		if mHiExp < minDecadeBinExp {
+			expEst--
+			continue
+		}
+		if mLoExp > maxDecadeBinExp {
+			expEst++
+			continue
+		}
+		if mLoExp < -1024 || mLoExp > 1024 || mHiExp < -1024 || mHiExp > 1024 {
+			return 0, false
+		}
+		sc.mLo.SetMantExp(&sc.mLo, int(mLoExp))
+		sc.mHi.SetMantExp(&sc.mHi, int(mHiExp))
 
 		// Adjust expEst if the enclosure proves x lies strictly outside [10^e, 10^(e+1)).
 		if sc.mHi.Cmp(&sciConst1e6) <= 0 {
@@ -524,13 +621,13 @@ func alignScientificDecade(sc *sciScratch, expEst int) (alignedExp int, ok bool)
 			expEst++
 			continue
 		}
-		break
+		// Since x < xHi strictly, mHi == 10^7 still proves x < 10^(expEst+1).
+		if sc.mLo.Cmp(&sciConst1e6) < 0 || sc.mHi.Cmp(&sciConst1e7) > 0 {
+			return 0, false
+		}
+		return expEst, true
 	}
-	// Since x < xHi strictly, mHi == 10^7 still proves x < 10^(expEst+1).
-	if sc.mLo.Cmp(&sciConst1e6) < 0 || sc.mHi.Cmp(&sciConst1e7) > 0 {
-		return 0, false
-	}
-	return expEst, true
+	return 0, false
 }
 
 // extractTop128 extracts floor(x / 2^(bitLen-128)) as (hi, lo) directly from
@@ -563,42 +660,46 @@ func extractTop128(words []big.Word) (hi, lo uint64) {
 	return (w0 << lsh) | (w1 >> rsh), (w1 << lsh) | (w2 >> rsh)
 }
 
-// buildTop128Interval constructs exact 256-bit floats xLo = (hi*2^64+lo)*2^shift
-// and xHi = (hi*2^64+lo+1)*2^shift enclosing xLo <= x < xHi.
-func buildTop128Interval(sc *sciScratch, hi, lo uint64, shift, bitLen int) {
-	setFloatFromUint128(&sc.xLo, &sc.fHi, &sc.fLo, hi, lo, shift)
+// buildTop128Interval constructs exact normalized 256-bit sciFloats
+// xLo = (hi*2^64+lo)*2^(bitLen-128) and xHi = (hi*2^64+lo+1)*2^(bitLen-128)
+// enclosing xLo <= x < xHi (ANOM-15).
+func buildTop128Interval(sc *sciScratch, hi, lo uint64, bitLen int64) {
+	setSciFloatFromUint128(&sc.xLo, &sc.fHi, &sc.fLo, hi, lo, bitLen)
 	loNext, carry := bits.Add64(lo, 1, 0)
 	hiNext, overflow := bits.Add64(hi, 0, carry)
 	if overflow != 0 {
-		// All 128 top bits are 1, so (top + 1) * 2^shift == 2^bitLen.
-		sc.xHi.SetUint64(1)
-		sc.xHi.SetMantExp(&sc.xHi, bitLen)
+		// All 128 top bits are 1, so (top + 1) * 2^(bitLen-128) == 2^bitLen = 0.5 * 2^(bitLen+1).
+		sc.xHi.mant.SetFloat64(0.5)
+		sc.xHi.exp = bitLen + 1
 		return
 	}
-	setFloatFromUint128(&sc.xHi, &sc.fHi, &sc.fLo, hiNext, loNext, shift)
+	setSciFloatFromUint128(&sc.xHi, &sc.fHi, &sc.fLo, hiNext, loNext, bitLen)
 }
 
-// setFloatFromUint128 sets dst to the exact 256-bit big.Float equal to
-// (hi*2^64 + lo) * 2^shift. Caller guarantees hi != 0 and prec == sciIntervalPrec.
-func setFloatFromUint128(dst, fHi, fLo *big.Float, hi, lo uint64, shift int) {
+// setSciFloatFromUint128 sets dst to the exact normalized 256-bit sciFloat
+// equal to (hi*2^64 + lo) * 2^(bitLen-128). Caller guarantees bit 63 of hi is 1
+// and prec == sciIntervalPrec (ANOM-15).
+func setSciFloatFromUint128(dst *sciFloat, fHi, fLo *big.Float, hi, lo uint64, bitLen int64) {
 	fHi.SetUint64(hi)
 	fHi.SetMantExp(fHi, 64)
 	fLo.SetUint64(lo)
-	dst.Add(fHi, fLo)
-	if shift != 0 {
-		dst.SetMantExp(dst, shift)
-	}
+	dst.mant.Add(fHi, fLo)
+	de := dst.mant.MantExp(&dst.mant)
+	dst.exp = bitLen - 128 + int64(de)
 }
 
-// pow10IntervalInto computes a rigorous directed-rounding enclosure
-// lo <= 10^exp <= hi from the precomputed pow10Pow2Lo/Hi table.
-func pow10IntervalInto(lo, hi *big.Float, exp int) {
-	lo.SetUint64(1)
-	hi.SetUint64(1)
-	for j, e := 0, uint(exp); e > 0; j, e = j+1, e>>1 { // #nosec G115 -- exp >= 0 enforced by caller
+// pow10IntervalInto computes a rigorous directed-rounding decoupled-exponent
+// enclosure lo <= 10^exp <= hi from the precomputed pow10Pow2Lo/Hi table (ANOM-15).
+func pow10IntervalInto(lo, hi *sciFloat, exp int64) {
+	// 1 = 0.5 * 2^1 is exact in binary floating point.
+	lo.mant.SetFloat64(0.5)
+	lo.exp = 1
+	hi.mant.SetFloat64(0.5)
+	hi.exp = 1
+	for j, e := 0, uint64(exp); e > 0; j, e = j+1, e>>1 { // #nosec G115 -- exp >= 0 enforced by caller
 		if e&1 != 0 {
-			lo.Mul(lo, &pow10Pow2Lo[j])
-			hi.Mul(hi, &pow10Pow2Hi[j])
+			mulSciFloat(lo, lo, &pow10Pow2Lo[j])
+			mulSciFloat(hi, hi, &pow10Pow2Hi[j])
 		}
 	}
 }
@@ -633,7 +734,7 @@ func formatScientificFromDigits(digits string) string {
 			}
 		}
 	}
-	return formatSciMantissa(mant, exp)
+	return formatSciMantissa(mant, int64(exp))
 }
 
 // shouldRoundUpHalfEven reports whether rounding at the boundary after lastDigit
@@ -655,7 +756,7 @@ func shouldRoundUpHalfEven(lastDigit byte, rest string) bool {
 
 // formatSciFromInt64 formats a 7-digit integer mant in [1_000_000, 9_999_999]
 // and non-negative exponent exp as d.dddddde+XX.
-func formatSciFromInt64(mant int64, exp int) string {
+func formatSciFromInt64(mant, exp int64) string {
 	var d [7]byte
 	v := mant
 	for i := 6; i >= 0; i-- {
@@ -666,7 +767,7 @@ func formatSciFromInt64(mant int64, exp int) string {
 }
 
 // formatSciMantissa formats mant[0..6] and exp >= 0 as "%c.%se+%02d" on stack.
-func formatSciMantissa(mant [7]byte, exp int) string {
+func formatSciMantissa(mant [7]byte, exp int64) string {
 	var buf [32]byte
 	buf[0] = mant[0]
 	buf[1] = '.'
@@ -678,6 +779,6 @@ func formatSciMantissa(mant [7]byte, exp int) string {
 		buf[pos] = '0'
 		pos++
 	}
-	out := strconv.AppendInt(buf[:pos], int64(exp), 10)
+	out := strconv.AppendInt(buf[:pos], exp, 10)
 	return string(out)
 }

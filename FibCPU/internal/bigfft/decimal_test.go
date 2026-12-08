@@ -354,6 +354,99 @@ func TestFormatScientific128BoundariesAndFib(t *testing.T) {
 	}
 }
 
+// TestFormatScientific128DecoupledExponent exercises formatScientific128Top
+// well beyond math/big.MaxExp (~2.15e9 bits), including the exact F(10^10)
+// bit length (6,942,419,136 bits) and decade boundaries (ANOM-15).
+func TestFormatScientific128DecoupledExponent(t *testing.T) {
+	t.Parallel()
+
+	// Exact top 128 bits of F(10^10): floor(F(10^10) / 2^(6942419136-128)).
+	// F(10^10) = 1.41352122961470245... * 10^2089876402, bitLen = 6,942,419,136.
+	const f10BBitLen int64 = 6_942_419_136
+	var pLo, pHi, mantSF, val sciFloat
+	pLo.mant.SetPrec(sciIntervalPrec).SetMode(big.ToNegativeInf)
+	pHi.mant.SetPrec(sciIntervalPrec).SetMode(big.ToPositiveInf)
+	pow10IntervalInto(&pLo, &pHi, 2_089_876_402)
+	mantSF.mant.SetPrec(sciIntervalPrec).SetMode(big.ToNearestEven)
+	mantSF.mant.SetString("1.41352122961470245")
+	mantSF.exp = int64(mantSF.mant.MantExp(&mantSF.mant))
+	val.mant.SetPrec(sciIntervalPrec).SetMode(big.ToNearestEven)
+	mulSciFloat(&val, &mantSF, &pLo)
+	// Scale to 128-bit integer: val.mant * 2^(val.exp - (bitLen - 128)).
+	shift := val.exp - (f10BBitLen - 128)
+	if shift != 128 {
+		t.Fatalf("unexpected F(10^10) binary exponent shift: got %d, want 128", shift)
+	}
+	var scaled big.Float
+	scaled.SetPrec(sciIntervalPrec)
+	scaled.SetMantExp(&val.mant, int(shift))
+	topInt, _ := scaled.Int(nil)
+	hi := new(big.Int).Rsh(topInt, 64).Uint64()
+	lo := topInt.Uint64()
+
+	numDigits, sci, ok := formatScientific128Top(hi, lo, f10BBitLen)
+	if !ok {
+		t.Fatalf("formatScientific128Top(F(10^10)) returned ok=false")
+	}
+	if numDigits != 2_089_876_403 || sci != "1.413521e+2089876402" {
+		t.Fatalf("F(10^10) = (%d, %q), want (2089876403, %q)", numDigits, sci, "1.413521e+2089876402")
+	}
+
+	// Verify exact 2^E well above big.MaxExp (e.g. 2^(3e9), 2^(10e9), 2^(big.MaxExp+1)).
+	for _, bitLen := range []int64{int64(big.MaxExp) + 1, 3_000_000_000, 10_000_000_000} {
+		// 2^(bitLen-1) has hi = 1<<63, lo = 0.
+		d, s, gotOK := formatScientific128Top(1<<63, 0, bitLen)
+		if !gotOK {
+			t.Fatalf("formatScientific128Top(2^%d) returned ok=false", bitLen-1)
+		}
+		if d <= 0 || !strings.Contains(s, "e+") {
+			t.Fatalf("formatScientific128Top(2^%d) = (%d, %q), invalid output", bitLen-1, d, s)
+		}
+		// All-ones top 128 bits exercises hi+1 carry in buildTop128Interval.
+		d2, s2, gotOK2 := formatScientific128Top(^uint64(0), ^uint64(0), bitLen)
+		if !gotOK2 || d2 <= 0 || !strings.Contains(s2, "e+") {
+			t.Fatalf("formatScientific128Top(allOnes, bitLen=%d) = (%d, %q, %v)", bitLen, d2, s2, gotOK2)
+		}
+	}
+
+	// Invalid inputs must return ok=false cleanly.
+	if _, _, badOK := formatScientific128Top(0, 0, 200); badOK {
+		t.Fatal("expected ok=false when MSB of hi is 0")
+	}
+	if _, _, badOK := formatScientific128Top(1<<63, 0, 128); badOK {
+		t.Fatal("expected ok=false when bitLen <= 128")
+	}
+	if _, _, badOK := formatScientific128Top(1<<63, 0, int64(1)<<62); badOK {
+		t.Fatal("expected ok=false when bitLen exceeds 61-bit table range")
+	}
+}
+
+// TestFormatDecimalFastBypassesTransformCache verifies that decimal conversion
+// routes through uncached FFT multiplication/squaring and never pollutes the
+// global TransformCache (PERF-16).
+func TestFormatDecimalFastBypassesTransformCache(t *testing.T) {
+	// Not parallel: inspects global TransformCache counters.
+	cache := GetTransformCache()
+	origCfg := cache.Config()
+	t.Cleanup(func() {
+		SetTransformCacheConfig(origCfg)
+		cache.Clear()
+	})
+	SetTransformCacheConfig(TransformCacheConfig{
+		MaxEntries: 64,
+		MinBitLen:  1000,
+		Enabled:    true,
+	})
+	f := fastFib(5_000_000)
+	cache.Clear()
+	_ = FormatDecimalFast(f)
+
+	stats := cache.Stats()
+	if stats.Hits != 0 || stats.Misses != 0 || stats.Size != 0 {
+		t.Fatalf("FormatDecimalFast touched TransformCache: stats=%+v, want all zero", stats)
+	}
+}
+
 func BenchmarkFormatScientific128(b *testing.B) {
 	for _, fibN := range []uint64{1_000_000, 10_000_000} {
 		f := fastFib(fibN)

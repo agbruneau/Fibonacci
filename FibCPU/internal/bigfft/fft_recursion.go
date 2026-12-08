@@ -9,35 +9,70 @@
 //
 // Modifications Copyright 2026 André-Guy Bruneau, licensed under Apache-2.0
 // (see /LICENSE and /NOTICE): the closure became fourierRecursiveUnified with
-// error returns; parallel recursion bounded by a NumCPU semaphore, with
-// worker panic capture and re-propagation (ADR-0002); tunable parallelism
-// thresholds (FFTParallelismConfig); parallel butterfly reconstruction
-// (executeReconstruction).
+// error returns; parallel recursion bounded by a GOMAXPROCS semaphore with
+// dynamic depth scaling, radix-4 base case, zero-allocation worker panic
+// capture and re-propagation (ADR-0002); tunable parallelism thresholds
+// (FFTParallelismConfig); dynamic work-stealing parallel butterfly
+// reconstruction (executeReconstruction); and a zero-overhead sequential path
+// (fourierSequential) for small inner Fermat transforms.
 
 package bigfft
 
 import (
 	"fmt"
+	"math/bits"
 	"runtime"
 	"sync"
 	"sync/atomic"
 )
 
-// concurrencySemaphore is a buffered channel used to limit the number of
-// concurrent goroutines in the FFT recursion.
-var concurrencySemaphore chan struct{}
-var concurrencyOnce sync.Once
+// concurrencySemaphore is a buffered channel limiting concurrent goroutines
+// in FFT recursion and parallel loops. Initialized eagerly at init() sized to
+// runtime.GOMAXPROCS(0) so container CPU quotas are respected and first-call
+// sync.Once allocations never skew AllocsPerRun measurements (ANOM-15).
+var (
+	concurrencySemaphore chan struct{}
+	semInUse             atomic.Int64
+)
 
-// getSemaphore returns the global concurrency semaphore for FFT recursion,
-// initializing it to runtime.NumCPU() on the first call. This is independent
-// from the Fibonacci-level task semaphore (fibonacci/common.go), which is
-// sized runtime.GOMAXPROCS(0), not NumCPU.
-// See getTaskSemaphore documentation for interaction details.
+// getSemaphore returns the global concurrency semaphore for FFT recursion.
 func getSemaphore() chan struct{} {
-	concurrencyOnce.Do(func() {
-		concurrencySemaphore = make(chan struct{}, runtime.NumCPU())
-	})
 	return concurrencySemaphore
+}
+
+// maxFFTWorkers returns the effective worker cap respecting both the current
+// GOMAXPROCS setting and the semaphore capacity (ANOM-15).
+func maxFFTWorkers() int {
+	p := runtime.GOMAXPROCS(0)
+	if c := cap(concurrencySemaphore); c < p {
+		p = c
+	}
+	if p < 1 {
+		return 1
+	}
+	return p
+}
+
+// tryAcquireFFTToken attempts a non-blocking acquire on sem, short-circuiting
+// via an atomic load when internal workers already hold every slot while still
+// honoring external direct channel fills used by tests (PERF-16).
+func tryAcquireFFTToken(sem chan struct{}) bool {
+	if semInUse.Load() >= int64(cap(sem)) {
+		return false
+	}
+	select {
+	case sem <- struct{}{}:
+		semInUse.Add(1)
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseFFTToken returns a token acquired via tryAcquireFFTToken.
+func releaseFFTToken(sem chan struct{}) {
+	<-sem
+	semInUse.Add(-1)
 }
 
 // parallelFFTRecursionThreshold is the minimum size (in bits of k, where K=2^k)
@@ -49,13 +84,36 @@ func getSemaphore() chan struct{} {
 var parallelFFTRecursionThreshold atomic.Uint64
 
 // maxParallelFFTDepth limits the maximum depth of parallel recursion to avoid
-// excessive goroutine creation. Once this depth is reached, recursion continues
-// sequentially. See parallelFFTRecursionThreshold for the concurrency contract.
+// excessive goroutine creation. Initialized dynamically to
+// max(3, ceil(log2(GOMAXPROCS))) so high-core hosts (e.g. 24 threads -> depth 5)
+// saturate all cores during FFT descent (PERF-16).
 var maxParallelFFTDepth atomic.Uint64
 
+// minDeepParallelWords gates parallel spawns at recursion depth >= 3 so tiny
+// transforms stay sequential while large transforms fan out across all cores
+// (PERF-16). Depth < 3 retains the historical threshold so small-size
+// concurrency/panic tests keep exercising the async branch.
+const minDeepParallelWords = 4096
+
+func defaultMaxParallelFFTDepth(procs int) uint {
+	if procs <= 1 {
+		return 3
+	}
+	d := uint(bits.Len(uint(procs - 1)))
+	if d < 3 {
+		return 3
+	}
+	return d
+}
+
 func init() {
+	slots := runtime.GOMAXPROCS(0)
+	if slots < 1 {
+		slots = 1
+	}
+	concurrencySemaphore = make(chan struct{}, slots)
 	parallelFFTRecursionThreshold.Store(4)
-	maxParallelFFTDepth.Store(3)
+	maxParallelFFTDepth.Store(uint64(defaultMaxParallelFFTDepth(slots)))
 }
 
 // GetParallelFFTRecursionThreshold returns the current parallel-recursion
@@ -75,10 +133,7 @@ type FFTParallelismConfig struct {
 
 // SetFFTParallelismConfig updates the FFT parallelism thresholds atomically.
 // Concurrent readers observe either the pre- or post-update value, never a
-// torn write. Test-only in practice (same status as SetFFTThreshold): no
-// production caller exists — the hot path reads the private atomics via
-// GetParallelFFTRecursionThreshold/GetMaxParallelFFTDepth, and calibration
-// never calls this (audit Fable5 DEAD-09).
+// torn write. Test-only in practice (same status as SetFFTThreshold).
 func SetFFTParallelismConfig(config FFTParallelismConfig) {
 	if config.RecursionThreshold > 0 {
 		parallelFFTRecursionThreshold.Store(uint64(config.RecursionThreshold))
@@ -89,7 +144,6 @@ func SetFFTParallelismConfig(config FFTParallelismConfig) {
 }
 
 // GetFFTParallelismConfig returns the current FFT parallelism configuration.
-// Test-only in practice, like its Set twin (audit Fable5 DEAD-09).
 func GetFFTParallelismConfig() FFTParallelismConfig {
 	return FFTParallelismConfig{
 		RecursionThreshold: GetParallelFFTRecursionThreshold(),
@@ -97,9 +151,224 @@ func GetFFTParallelismConfig() FFTParallelismConfig {
 	}
 }
 
+// parallelSteal coordinates dynamic work-stealing across index range [0, total)
+// in chunks of block elements. Chunk [0, min(block, total)) is reserved for the
+// calling goroutine while up to workers-1 helpers steal remaining blocks
+// dynamically, balancing hybrid P-core/E-core topologies while preserving
+// ADR-0002 panic propagation and FFT-02 unconditional wg.Wait() (PERF-16).
+type parallelSteal struct {
+	next     atomic.Int64
+	total    int64
+	block    int64
+	wg       sync.WaitGroup
+	panicked atomic.Bool
+	panicMu  sync.Mutex
+	panicVal any
+}
+
+func computeStealBlock(total, workers, wordsPerItem, blocksPerWorker int) int64 {
+	minBlock := 1
+	if wordsPerItem > 0 && wordsPerItem < 4096 {
+		minBlock = 4096 / wordsPerItem
+	}
+	denom := workers * blocksPerWorker
+	if denom < 1 {
+		denom = 1
+	}
+	target := total / denom
+	if target < minBlock {
+		target = minBlock
+	}
+	if target > total {
+		target = total
+	}
+	if target < 1 {
+		target = 1
+	}
+	return int64(target)
+}
+
+func (ps *parallelSteal) init(total int, block int64) (firstHi, maxHelpers int) {
+	ps.total = int64(total)
+	ps.block = block
+	if block >= ps.total {
+		ps.next.Store(ps.total)
+		return total, 0
+	}
+	ps.next.Store(block)
+	rem := ps.total - block
+	remBlocks := int((rem + block - 1) / block)
+	return int(block), remBlocks
+}
+
+func (ps *parallelSteal) claim() (lo, hi int, ok bool) {
+	if ps.panicked.Load() {
+		return 0, 0, false
+	}
+	end := ps.next.Add(ps.block)
+	start := end - ps.block
+	if start >= ps.total {
+		return 0, 0, false
+	}
+	if end > ps.total {
+		end = ps.total
+	}
+	return int(start), int(end), true
+}
+
+func (ps *parallelSteal) recordPanic(r any) {
+	ps.panicked.Store(true)
+	ps.panicMu.Lock()
+	if ps.panicVal == nil {
+		ps.panicVal = r
+	}
+	ps.panicMu.Unlock()
+}
+
+func (ps *parallelSteal) finishAndRepanic(rSync any) {
+	if rSync != nil {
+		ps.recordPanic(rSync)
+	}
+	ps.wg.Wait()
+	if rSync != nil {
+		panic(rSync)
+	}
+	if ps.panicked.Load() {
+		ps.panicMu.Lock()
+		r := ps.panicVal
+		ps.panicMu.Unlock()
+		if r != nil {
+			panic(r)
+		}
+	}
+}
+
+// fourierBase2 executes the unrolled radix-4 (size == 2) FFT leaf directly,
+// eliminating two recursive calls, two validation checks, and redundant
+// scratch copies per 4-point leaf (PERF-16).
+// Precondition: dst and src do not alias; halfShift = omega2shift / 2.
+func fourierBase2(dst, src []fermat, idxShift uint, halfShift int, tmp, tmp2 fermat) {
+	step := 1 << idxShift
+	x0 := src[0]
+	x1 := src[step]
+	x2 := src[2*step]
+	x3 := src[3*step]
+
+	dst[0].Add(x0, x2)
+	dst[1].Sub(x0, x2)
+
+	tmp.Add(x1, x3)
+	dst[2].Sub(dst[0], tmp)
+	dst[0].Add(dst[0], tmp)
+
+	tmp2.Sub(x1, x3)
+	tmp.Shift(tmp2, halfShift)
+	dst[3].Sub(dst[1], tmp)
+	dst[1].Add(dst[1], tmp)
+}
+
+// fourierBase2Validate validates the two sub-call entry elements that the
+// unrolled size==2 leaf would have validated on size==1 recursive entries.
+func fourierBase2Validate(dst, src []fermat, idxShift uint, n int) error {
+	step := 1 << idxShift
+	if len(src[step]) != n+1 || len(dst[2]) != n+1 {
+		return fmt.Errorf("FFT recursion validation failed: len(src[step])=%d, len(dst[2])=%d, expected n+1=%d", len(src[step]), len(dst[2]), n+1)
+	}
+	return nil
+}
+
+// fourierSequential executes the FFT recursion strictly sequentially without
+// semaphore probes or goroutine spawning. Used for small inner negacyclic
+// Fermat transforms where K*(n+1) sits well below parallel thresholds (PERF-16).
+func fourierSequential(dst, src []fermat, backward bool, n int, k, size uint, tmp, tmp2 fermat) error {
+	idxShift := k - size
+	ω2shift := (4 * n * _W) >> size
+	if backward {
+		ω2shift = -ω2shift
+	}
+
+	if len(src[0]) != n+1 || len(dst[0]) != n+1 {
+		return fmt.Errorf("FFT recursion validation failed: len(src[0])=%d, len(dst[0])=%d, expected n+1=%d", len(src[0]), len(dst[0]), n+1)
+	}
+
+	switch size {
+	case 0:
+		copy(dst[0], src[0])
+		return nil
+	case 1:
+		dst[0].Add(src[0], src[1<<idxShift])
+		dst[1].Sub(src[0], src[1<<idxShift])
+		return nil
+	case 2:
+		if err := fourierBase2Validate(dst, src, idxShift, n); err != nil {
+			return err
+		}
+		fourierBase2(dst, src, idxShift, ω2shift/2, tmp, tmp2)
+		return nil
+	}
+
+	dst1 := dst[:1<<(size-1)]
+	dst2 := dst[1<<(size-1):]
+	if err := fourierSequential(dst1, src, backward, n, k, size-1, tmp, tmp2); err != nil {
+		return err
+	}
+	if err := fourierSequential(dst2, src[1<<idxShift:], backward, n, k, size-1, tmp, tmp2); err != nil {
+		return err
+	}
+	reconstructRange(dst1, dst2, 0, len(dst1), ω2shift, tmp, tmp2)
+	return nil
+}
+
+// fourierRecursiveParallel executes the two recursive halves concurrently
+// using one already-acquired semaphore token, unconditionally joining the
+// worker before re-propagating any panic (ADR-0002, FFT-02).
+func fourierRecursiveParallel(dst1, dst2, src []fermat, backward bool, n int, k, size, depth, idxShift uint, ω2shift int, tmp, tmp2 fermat, sem chan struct{}) error {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	var errAsync error
+	var rAsync any
+	go func() {
+		defer wg.Done()
+		defer releaseFFTToken(sem)
+		defer func() {
+			if r := recover(); r != nil {
+				rAsync = r
+			}
+		}()
+
+		fp1, t1 := acquireFermatPtr(n + 1)
+		fp2, t2 := acquireFermatPtr(n + 1)
+		defer releaseFermatPtr(fp1)
+		defer releaseFermatPtr(fp2)
+
+		errAsync = fourierRecursiveUnified(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, t1, t2)
+	}()
+
+	var rSync any
+	var errSync error
+	func() {
+		defer func() { rSync = recover() }()
+		errSync = fourierRecursiveUnified(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2)
+	}()
+
+	wg.Wait()
+	if rSync != nil {
+		panic(rSync)
+	}
+	if rAsync != nil {
+		panic(rAsync)
+	}
+	if errAsync != nil {
+		return errAsync
+	}
+	if errSync != nil {
+		return errSync
+	}
+	return executeReconstruction(dst1, dst2, ω2shift, tmp, tmp2)
+}
+
 // fourierRecursiveUnified is the unified recursive FFT function that works with
-// any tempAllocator implementation. This eliminates code duplication between
-// pool-based and bump-allocator-based variants.
+// pooled worker scratch buffers and caller-provided sequential scratch buffers.
 //
 // Parameters:
 //   - dst: destination slice for FFT results
@@ -110,16 +379,6 @@ func GetFFTParallelismConfig() FFTParallelismConfig {
 //   - size: current recursion size
 //   - depth: current recursion depth
 //   - tmp, tmp2: temporary buffers for this goroutine
-//
-// The recursion takes no allocator (audit L-06). A tempAllocator parameter
-// would only ever be handed to its own recursive calls: the parallel branch
-// deliberately draws from defaultPoolAllocator, because BumpAllocator is not
-// thread-safe, and the sequential branch reuses the caller's tmp/tmp2. Such a
-// parameter would make fourierWithBump appear to thread its bump allocator
-// through the whole transform while the allocator allocates nothing below the
-// two initial buffers.
-//
-//nolint:gocognit // FFT recursion dispatch: sequential branch + parallel branch (non-blocking token) with worker panic capture/re-propagation (ADR-0002); splitting it would obscure the hot path. Behavior pinned by TestFourierRecursive*/golden.
 func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, depth uint, tmp, tmp2 fermat) error {
 	idxShift := k - size
 	ω2shift := (4 * n * _W) >> size
@@ -127,12 +386,10 @@ func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, d
 		ω2shift = -ω2shift
 	}
 
-	// Validation
 	if len(src[0]) != n+1 || len(dst[0]) != n+1 {
 		return fmt.Errorf("FFT recursion validation failed: len(src[0])=%d, len(dst[0])=%d, expected n+1=%d", len(src[0]), len(dst[0]), n+1)
 	}
 
-	// Base cases
 	switch size {
 	case 0:
 		copy(dst[0], src[0])
@@ -141,80 +398,29 @@ func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, d
 		dst[0].Add(src[0], src[1<<idxShift])
 		dst[1].Sub(src[0], src[1<<idxShift])
 		return nil
+	case 2:
+		if err := fourierBase2Validate(dst, src, idxShift, n); err != nil {
+			return err
+		}
+		fourierBase2(dst, src, idxShift, ω2shift/2, tmp, tmp2)
+		return nil
 	}
 
-	// Split destination vectors in halves
 	dst1 := dst[:1<<(size-1)]
 	dst2 := dst[1<<(size-1):]
 
-	// Try to acquire token for parallelism
-	// We only try to parallelize if the size is large enough to justify overhead
-	// and we haven't exceeded the maximum parallelism depth
-	if size >= GetParallelFFTRecursionThreshold() && depth < GetMaxParallelFFTDepth() {
-		select {
-		case getSemaphore() <- struct{}{}:
-			// Got token, run second half in parallel
-			var wg sync.WaitGroup
-			wg.Add(1)
-			var errAsync error
-			panicCh := make(chan any, 1)
-			go func() {
-				defer wg.Done()
-				defer func() { <-getSemaphore() }()
-				defer func() {
-					if r := recover(); r != nil {
-						select {
-						case panicCh <- r:
-						default:
-						}
-					}
-				}()
-
-				// Allocate new temps for this branch using the allocator
-				// For parallel goroutines, we always use pool to avoid race conditions
-				// on non-thread-safe bump allocators
-				t1, cleanup1 := defaultPoolAllocator.allocFermatTemp(n)
-				t2, cleanup2 := defaultPoolAllocator.allocFermatTemp(n)
-				defer cleanup1()
-				defer cleanup2()
-
-				errAsync = fourierRecursiveUnified(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, t1, t2)
-			}()
-
-			// Run first half in current thread with current temps. The call is
-			// wrapped so a panic here still lets wg.Wait() run below instead of
-			// unwinding straight past it — otherwise the async worker could still
-			// be reading/writing pooled buffers (tmp/tmp2, dst2) when this
-			// goroutine's defers recycle them (FFT-02).
-			var rSync any
-			var errSync error
-			func() {
-				defer func() { rSync = recover() }()
-				errSync = fourierRecursiveUnified(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2)
-			}()
-
-			wg.Wait()
-			if rSync != nil {
-				panic(rSync)
-			}
-			select {
-			case r := <-panicCh:
-				panic(r)
-			default:
-			}
-			if errAsync != nil {
-				return errAsync
-			}
-			if errSync != nil {
-				return errSync
-			}
-			return executeReconstruction(dst1, dst2, ω2shift, tmp, tmp2)
-		default:
-			// Fallthrough to sequential
+	// Depth >= 3 requires a minimum subtree word span so small transforms stay
+	// sequential while large transforms fan out across all cores (PERF-16).
+	allowParallel := size >= GetParallelFFTRecursionThreshold() && depth < GetMaxParallelFFTDepth()
+	if allowParallel && depth >= 3 && (1<<size)*(n+1) < minDeepParallelWords {
+		allowParallel = false
+	}
+	if allowParallel {
+		if sem := getSemaphore(); tryAcquireFFTToken(sem) {
+			return fourierRecursiveParallel(dst1, dst2, src, backward, n, k, size, depth, idxShift, ω2shift, tmp, tmp2, sem)
 		}
 	}
 
-	// Recursive calls (Sequential)
 	if err := fourierRecursiveUnified(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2); err != nil {
 		return err
 	}
@@ -226,17 +432,12 @@ func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, d
 
 // reconstructionMinParallelWords gates the parallel butterfly path: below
 // this span (len(dst1) * coefficient words) goroutine dispatch costs more
-// than the linear Shift/Sub/Add work it spreads. The butterflies of the
-// top one or two recursion levels of a large transform sit above it; every
-// level of a small transform stays sequential. Tuned by paired end-to-end
-// benchmarks on a 24-thread host (2026-06).
+// than the linear Shift/Sub/Add work it spreads.
 const reconstructionMinParallelWords = 1 << 16
 
 // reconstructRange applies the radix-2 butterfly step over indices [lo, hi)
-// using the caller's scratch buffers tmp and tmp2. Extracted to package scope
-// so executeReconstruction does not allocate a heap-escaping closure on every
-// recursive level, eliminating the dominant object-allocation source on the
-// sequential FFT path (PERF-02, ANOM-04).
+// using the caller's scratch buffers tmp and tmp2. Specializes even
+// omega2shift to call Shift directly without ShiftHalf dispatch (PERF-16).
 func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fermat) {
 	if lo == 0 && hi > 0 {
 		// At i == 0 the twiddle factor is theta^0 = 1, so copying dst2[0]
@@ -247,6 +448,15 @@ func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fe
 		dst1[0].Add(dst1[0], tmp)
 		lo = 1
 	}
+	if omega2shift&1 == 0 {
+		halfShift := omega2shift / 2
+		for i := lo; i < hi; i++ {
+			tmp.Shift(dst2[i], i*halfShift)
+			dst2[i].Sub(dst1[i], tmp)
+			dst1[i].Add(dst1[i], tmp)
+		}
+		return
+	}
 	for i := lo; i < hi; i++ {
 		tmp.ShiftHalf(dst2[i], i*omega2shift, tmp2)
 		dst2[i].Sub(dst1[i], tmp)
@@ -254,95 +464,77 @@ func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fe
 	}
 }
 
-// reconstructWorker executes one butterfly chunk on a worker goroutine with
-// pooled scratch buffers and forwards panics to panicCh for re-propagation on
-// the calling goroutine (ADR-0002). Defined at package scope rather than as a
-// closure inside executeReconstruction so executeReconstruction stays free of
-// heap-escaping function literals (PERF-02, ANOM-04).
-func reconstructWorker(dst1, dst2 []fermat, lo, hi, omega2shift, n int, sem chan struct{}, wg *sync.WaitGroup, panicCh chan any) {
-	defer wg.Done()
-	defer func() { <-sem }()
+// reconstructStealWorker steals butterfly blocks from ps on a worker goroutine
+// with zero-boxing pooled scratch buffers and forwards panics safely
+// (ADR-0002, PERF-16).
+func reconstructStealWorker(dst1, dst2 []fermat, omega2shift, n int, sem chan struct{}, ps *parallelSteal) {
+	defer ps.wg.Done()
+	defer releaseFFTToken(sem)
 	defer func() {
 		if r := recover(); r != nil {
-			select {
-			case panicCh <- r:
-			default:
-			}
+			ps.recordPanic(r)
 		}
 	}()
-	t1, cleanup1 := defaultPoolAllocator.allocFermatTemp(n)
-	t2, cleanup2 := defaultPoolAllocator.allocFermatTemp(n)
-	defer cleanup1()
-	defer cleanup2()
-	reconstructRange(dst1, dst2, lo, hi, omega2shift, t1, t2)
+	fp1, t1 := acquireFermatPtr(n + 1)
+	fp2, t2 := acquireFermatPtr(n + 1)
+	defer releaseFermatPtr(fp1)
+	defer releaseFermatPtr(fp2)
+
+	for {
+		lo, hi, ok := ps.claim()
+		if !ok {
+			return
+		}
+		reconstructRange(dst1, dst2, lo, hi, omega2shift, t1, t2)
+	}
 }
 
 // executeReconstruction applies the butterfly reconstruction step, combining
 // the two halves of the FFT transform using the twiddle factor shift.
-//
-// Each index i touches only dst1[i]/dst2[i], so for large spans the loop is
-// chunked across goroutines bounded by the global FFT semaphore with a
-// non-blocking acquire (same contract as fourierRecursiveUnified and
-// runPointwise — no token means the chunk runs on the calling goroutine,
-// so no deadlock against other token holders is possible). Parallel
-// workers draw their tmp/tmp2 scratch from the pool allocator; the caller's
-// tmp/tmp2 stay reserved for the chunks that run on the calling goroutine.
-// Worker panics are re-panicked on the calling goroutine (ADR-0002).
+// Uses dynamic atomic work-stealing across maxFFTWorkers() so hybrid P/E-core
+// hosts stay balanced without deadlocking when getSemaphore() is saturated
+// (PERF-16, ANOM-15).
 func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) error {
-	if len(dst1)*len(tmp) < reconstructionMinParallelWords || runtime.NumCPU() == 1 {
-		reconstructRange(dst1, dst2, 0, len(dst1), ω2shift, tmp, tmp2)
+	total := len(dst1)
+	workers := maxFFTWorkers()
+	if total*len(tmp) < reconstructionMinParallelWords || workers <= 1 {
+		reconstructRange(dst1, dst2, 0, total, ω2shift, tmp, tmp2)
 		return nil
 	}
-
-	workers := runtime.NumCPU()
-	if workers > len(dst1) {
-		workers = len(dst1)
+	if workers > total {
+		workers = total
 	}
-	chunk := (len(dst1) + workers - 1) / workers
 	n := len(tmp) - 1
+	block := computeStealBlock(total, workers, len(tmp), 6)
+
+	var ps parallelSteal
+	firstHi, remBlocks := ps.init(total, block)
+	helpers := min(workers-1, remBlocks)
 
 	sem := getSemaphore()
-	var wg sync.WaitGroup
-	panicCh := make(chan any, 1)
-
-	// Chunk 0 is reserved for the calling goroutine (run below with the
-	// caller's temps); the rest spawn when a semaphore token is free.
-	for lo := chunk; lo < len(dst1); lo += chunk {
-		hi := lo + chunk
-		if hi > len(dst1) {
-			hi = len(dst1)
-		}
-		select {
-		case sem <- struct{}{}:
-			wg.Add(1)
-			go reconstructWorker(dst1, dst2, lo, hi, ω2shift, n, sem, &wg, panicCh)
-		default:
-			reconstructRange(dst1, dst2, lo, hi, ω2shift, tmp, tmp2)
+	for w := 0; w < helpers; w++ {
+		if tryAcquireFFTToken(sem) {
+			ps.wg.Add(1)
+			go reconstructStealWorker(dst1, dst2, ω2shift, n, sem, &ps)
+		} else {
+			break
 		}
 	}
 
-	hi := chunk
-	if hi > len(dst1) {
-		hi = len(dst1)
-	}
-	// Chunk 0 runs wrapped so a panic here still lets wg.Wait() run below
-	// instead of unwinding straight past it — otherwise a spawned worker could
-	// still be reading/writing dst1/dst2 when the caller returns (FFT-02).
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		reconstructRange(dst1, dst2, 0, hi, ω2shift, tmp, tmp2)
+		reconstructRange(dst1, dst2, 0, firstHi, ω2shift, tmp, tmp2)
+		for {
+			lo, hi, ok := ps.claim()
+			if !ok {
+				return
+			}
+			reconstructRange(dst1, dst2, lo, hi, ω2shift, tmp, tmp2)
+		}
 	}()
 
-	wg.Wait()
-	if rSync != nil {
-		panic(rSync)
-	}
-	select {
-	case r := <-panicCh:
-		panic(r)
-	default:
-	}
+	ps.finishAndRepanic(rSync)
 	return nil
 }
 

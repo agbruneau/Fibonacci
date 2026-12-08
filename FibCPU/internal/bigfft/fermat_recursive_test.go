@@ -218,8 +218,8 @@ func TestSelectNegacyclicFFTParams(t *testing.T) {
 func TestFermatRecursiveDefaultProductionThreshold(t *testing.T) {
 	t.Parallel()
 
-	if thresh := getFermatRecursiveFFTThreshold(); thresh < defaultFFTThresholdWords {
-		t.Fatalf("default recursive threshold = %d, want >= %d", thresh, defaultFFTThresholdWords)
+	if thresh := getFermatRecursiveFFTThreshold(); thresh < defaultFermatRecursiveFFTThreshold {
+		t.Fatalf("default recursive threshold = %d, want >= %d", thresh, defaultFermatRecursiveFFTThreshold)
 	}
 
 	cases := []struct {
@@ -227,6 +227,7 @@ func TestFermatRecursiveDefaultProductionThreshold(t *testing.T) {
 		n              int
 		wantNegacyclic bool
 	}{
+		{"negacyclic_1792_f10b_step1", 1792, true},
 		{"negacyclic_2048", 2048, true},
 		{"negacyclic_3328_k16_residue", 3328, true},
 		{"cyclic_1801_odd", 1801, false},
@@ -705,7 +706,7 @@ func TestFermatNegacyclicUnitMinusOneCoeff(t *testing.T) {
 // math/big Karatsuba in fermat.Mul and fermat.Sqr for large Fermat residues
 // (n >= 2048 words, representative of outer k=16 saturation) (REQ-PERF-09, PERF-13).
 func BenchmarkFermatRecursiveVsKaratsuba(b *testing.B) {
-	for _, n := range []int{2048, 3328, 8192, 16384} {
+	for _, n := range []int{768, 1024, 1280, 1536, 1792, 2048, 3328, 8192, 16384} {
 		rng := rand.New(rand.NewSource(42 + int64(n)))
 		x := make(fermat, n+1)
 		y := make(fermat, n+1)
@@ -715,8 +716,9 @@ func BenchmarkFermatRecursiveVsKaratsuba(b *testing.B) {
 		}
 
 		b.Run(fmt.Sprintf("n=%d/RecursiveFFT/Mul", n), func(b *testing.B) {
-			setFermatRecursiveFFTThresholdOverride(0)
-			buf := make(fermat, 8*n)
+			setFermatRecursiveFFTThresholdOverride(512)
+			defer setFermatRecursiveFFTThresholdOverride(0)
+			buf := make(fermat, 2*n+2)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				buf.Mul(x, y)
@@ -726,7 +728,7 @@ func BenchmarkFermatRecursiveVsKaratsuba(b *testing.B) {
 		b.Run(fmt.Sprintf("n=%d/Karatsuba/Mul", n), func(b *testing.B) {
 			setFermatRecursiveFFTThresholdOverride(1 << 20)
 			defer setFermatRecursiveFFTThresholdOverride(0)
-			buf := make(fermat, 8*n)
+			buf := make(fermat, 2*n+2)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				buf.Mul(x, y)
@@ -734,8 +736,9 @@ func BenchmarkFermatRecursiveVsKaratsuba(b *testing.B) {
 		})
 
 		b.Run(fmt.Sprintf("n=%d/RecursiveFFT/Sqr", n), func(b *testing.B) {
-			setFermatRecursiveFFTThresholdOverride(0)
-			buf := make(fermat, 8*n)
+			setFermatRecursiveFFTThresholdOverride(512)
+			defer setFermatRecursiveFFTThresholdOverride(0)
+			buf := make(fermat, 2*n+2)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				buf.Sqr(x)
@@ -745,7 +748,7 @@ func BenchmarkFermatRecursiveVsKaratsuba(b *testing.B) {
 		b.Run(fmt.Sprintf("n=%d/Karatsuba/Sqr", n), func(b *testing.B) {
 			setFermatRecursiveFFTThresholdOverride(1 << 20)
 			defer setFermatRecursiveFFTThresholdOverride(0)
-			buf := make(fermat, 8*n)
+			buf := make(fermat, 2*n+2)
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				buf.Sqr(x)

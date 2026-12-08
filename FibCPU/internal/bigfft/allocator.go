@@ -56,8 +56,8 @@ type poolAllocator struct{}
 //
 // This ensures the buffer is returned to the pool even if an error occurs.
 func (p *poolAllocator) allocFermatTemp(n int) (buf fermat, cleanup func()) {
-	f := acquireFermat(n + 1)
-	return f, func() { releaseFermat(f) }
+	fp, f := acquireFermatPtr(n + 1)
+	return f, func() { releaseFermatPtr(fp) }
 }
 
 // allocFermatSlice allocates count fermat numbers using pooled buffers.
@@ -68,14 +68,13 @@ func (p *poolAllocator) allocFermatTemp(n int) (buf fermat, cleanup func()) {
 //	defer cleanup()
 //
 // This ensures all buffers are returned to the pool even if an error occurs.
-// The results are named for the interface contract only; the buffers live in
-// locals so the cleanup closure captures them by value. Assigning them to the
-// named results instead makes each captured slice header escape on its own
-// (3 -> 5 allocations per call, caught by TestPoolAllocatorSliceAllocsSteadyState).
+// The results are named for the interface contract only; the pointer boxes live
+// in locals so the cleanup closure captures them without boxing on Put
+// (PERF-16, caught by TestPoolAllocatorSliceAllocsSteadyState).
 func (p *poolAllocator) allocFermatSlice(count, n int) (fermats []fermat, bits []big.Word, cleanup func()) {
 	wordCount := count * (n + 1)
-	words := acquireWordSlice(wordCount)
-	bufs := acquireFermatSlice(count)
+	wordsPtr, words := acquireWordSlicePtr(wordCount)
+	bufsPtr, bufs := acquireFermatSlicePtr(count)
 
 	// Initialize bufs to point to words slices
 	for i := 0; i < count; i++ {
@@ -83,8 +82,8 @@ func (p *poolAllocator) allocFermatSlice(count, n int) (fermats []fermat, bits [
 	}
 
 	return bufs, words, func() {
-		releaseWordSlice(words)
-		releaseFermatSlice(bufs)
+		releaseWordSlicePtr(wordsPtr)
+		releaseFermatSlicePtr(bufsPtr)
 	}
 }
 
