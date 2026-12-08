@@ -98,9 +98,11 @@ const (
 //
 // Counting only five big.Int for the state, three for FFT buffers and two for
 // the cache under-estimates by 5x to 12x (audit H-03): the model must also
-// cover the x10 arena over-sizing, sync.Pool pre-warming (the largest single
-// term), and the fact that --algo all runs three calculators at once.
-// Measured MemStats.Sys deltas against that count ("old est"):
+// cover the CalculationArena (~2.66x F(n)) plus detached final result, FFT
+// bump/buffer scratch, capped TransformCache (512 MiB) and sync.Pool
+// pre-warming (768 MiB), and --algo all running three calculators at once
+// (PERF-02, PERF-03). Historical 2026-09 MemStats.Sys deltas used to fit the
+// 100K..100M envelope ("old est"):
 //
 //	n      old est   fast    fft   matrix    all
 //	100k     0 MB     0       -       -        6

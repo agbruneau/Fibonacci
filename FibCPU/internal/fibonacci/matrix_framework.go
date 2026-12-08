@@ -96,10 +96,12 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 	// matrixState's big.Ints are independent new(big.Int) allocations — there
 	// is no shared arena backing. Once the pointer is detached from the state
 	// (the slot is overwritten with a fresh big.Int before pool return),
-	// nothing the pool does can touch the stolen value. The doubling state,
-	// by contrast, aliases a state-bound arena whose buffer is Reset() and
-	// reused by the next AcquireStateForN, so its result MUST be deep-copied
-	// out (ReleaseStateWithResult).
+	// nothing the pool does can touch the stolen value. The doubling state's
+	// interior slots, by contrast, alias a state-bound arena whose buffer is
+	// Reset() and reused by the next AcquireStateForN, so only an explicitly
+	// heap-detached final result (s.detachedResult) can be handed off
+	// zero-copy by ReleaseStateWithResult, while arena-aliased slots are
+	// deep-copied out (PERF-02).
 	result := state.res.a
 	state.res.a = new(big.Int)
 	return result, nil
@@ -115,8 +117,8 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 // shouldUseMatrixFFT), so asymmetric products (e.g. bit 20 of F(10M), where
 // res is ~387K bits and p is ~728K bits) still execute via single-threaded
 // math/big and benefit from parallel Strassen tasks. Once both operands enter
-// bigfft, apply the same ParallelFFTThreshold (5M-bit) anti-contention guard
-// as FastDoubling (PERF-10, ANOM-08).
+// bigfft, apply the same (ParallelFFTThreshold, ParallelFFTMaxBits]
+// (1M..4M-bit) anti-contention window as FastDoubling (PERF-04, PERF-10, ANOM-08).
 func shouldParallelizeMatrix(opts Options, minOpBits, maxOpBits int) bool {
 	if opts.FFTThreshold > 0 && minOpBits > opts.FFTThreshold {
 		return maxOpBits > ParallelFFTThreshold && maxOpBits <= ParallelFFTMaxBits

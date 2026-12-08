@@ -134,3 +134,22 @@ func TestMatrixState_ResetClearsNegativeTemporaries(t *testing.T) {
 			s.p1.BitLen(), MaxPooledBitLen)
 	}
 }
+
+// TestReleaseMatrixState_ReslicedOversizedBumpReleased verifies that
+// releaseMatrixState evicts s.fftBump based on backing Cap() rather than
+// resliced Remaining() so a Tier-3 16M-word backing slice resliced to <= 4M
+// words is never retained on a pooled matrixState (ANOM-04).
+//
+// Deliberately non-parallel so Tier-3 sync.Pool reuse stays deterministic and
+// reading s.fftBump after releaseMatrixState cannot race with parallel tests.
+func TestReleaseMatrixState_ReslicedOversizedBumpReleased(t *testing.T) {
+	s := matrixStatePool.New().(*matrixState)
+	s.Reset()
+	s.fftBump = acquireReslicedOversizedBump(t, 1_100_000, maxCachedArenaWords+1024)
+
+	releaseMatrixState(s)
+
+	if s.fftBump != nil {
+		t.Error("expected resliced oversized-Cap fftBump to be released (nil) by releaseMatrixState")
+	}
+}

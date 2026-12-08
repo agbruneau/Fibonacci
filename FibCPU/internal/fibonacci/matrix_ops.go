@@ -132,12 +132,21 @@ type matrixFFTProduct struct {
 	use  bool
 }
 
-// fftMulSignedPolValues multiplies two forward-transformed magnitudes, runs
-// the inverse transform (using ba when non-nil on the sequential path, or the
-// pool allocator when concurrent), writes into dst, and restores the sign
-// (PERF-10, ANOM-08).
+// fftMulSignedPolValues multiplies two forward-transformed magnitudes and runs
+// the inverse transform — reusing ba across both phases when non-nil on the
+// sequential path, or the pool allocator when concurrent — writes into dst,
+// and restores the sign (PERF-10, ANOM-08).
 func fftMulSignedPolValues(dst *big.Int, m int, px, py *bigfft.PolValues, neg bool, ba *bigfft.BumpAllocator) error {
-	v, err := px.Mul(py)
+	var (
+		v   bigfft.PolValues
+		err error
+	)
+	if ba != nil {
+		ba.Reset()
+		v, err = px.MulWithBump(py, ba)
+	} else {
+		v, err = px.Mul(py)
+	}
 	if err != nil {
 		return err
 	}

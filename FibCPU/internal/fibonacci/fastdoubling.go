@@ -70,11 +70,10 @@ const maxCachedArenaWords = 4_000_000
 // is Θ(M(n)), at most 3*M(0.694*n). With the routines this package uses:
 //   - math/big: schoolbook, then Karatsuba above 40 words — M(n) = Θ(n^log2(3)),
 //     n^1.585.
-//   - internal/bigfft: a Schönhage–Strassen FFT of one level only — its
-//     pointwise products go back to math/big and its transform length stops at
-//     2^16 — so M(n) is Θ(n^log2(3)) too, with a smaller constant. The
-//     O(n log n log log n) bound belongs to the recursive algorithm, which this
-//     code does not implement.
+//   - internal/bigfft: Schönhage–Strassen FFT over Fermat rings with
+//     recursive negacyclic FFT for pointwise products above 1,152 words
+//     (whose inner transform length scales dynamically past 2^16), yielding
+//     O(n log n log log n) asymptotic multiplication (PERF-16).
 //
 // Derivations and the two-squarings-per-bit alternative (GMP, Takahashi 2000):
 // docs/algorithms/FAST_DOUBLING.md § Complexity Analysis and
@@ -160,8 +159,9 @@ func (fd *FastDoublingCalculator) CalculateCore(ctx context.Context, reporter pr
 
 	// Execute the doubling loop with parallelization support.
 	// On error we must release without preserving a result; on success we
-	// hand off to ReleaseStateWithResult which deep-copies the result out
-	// of the arena before returning the state (and arena) to the pool.
+	// hand off to releaseStateWithResult, which transfers a detached heap
+	// final result zero-copy or deep-copies an arena-aliased result out
+	// before returning the state (and arena) to the cache/pool (PERF-02).
 	raw, err := framework.ExecuteDoublingLoop(ctx, reporter, n, normalizedOpts, s, useParallel)
 	if err != nil {
 		fd.releaseState(s)
@@ -178,8 +178,9 @@ func (fd *FastDoublingCalculator) CalculateCore(ctx context.Context, reporter pr
 //   - It checks if the operands are large enough to benefit from parallelism.
 //   - It considers FFT threshold to avoid contention when FFT is in use,
 //     as FFT implementations often saturate CPU cores.
-//   - For FFT-sized operands, parallelism is only enabled for very large
-//     numbers (> ParallelFFTThreshold bits) to overcome concurrency overhead.
+//   - For FFT-sized operands, outer parallelism is only enabled inside
+//     (ParallelFFTThreshold, ParallelFFTMaxBits] (1M..4M bits) to overlap
+//     transforms without duplicating multi-GiB buffers above 4M bits.
 //
 // It accepts pre-computed BitLen() values (rather than a *CalculationState)
 // so the caller can read FK/FK1 bit lengths once per doubling step instead of
@@ -211,10 +212,10 @@ func shouldParallelizeMultiplicationCached(opts Options, fkBitLen, fk1BitLen int
 	// Therefore, if ANY operand exceeds the FFT threshold, at least one
 	// multiplication will use FFT and cause CPU saturation.
 	//
-	// We only re-enable parallelism for extremely large numbers
-	// (> ParallelFFTThreshold bits) where the benefit is expected to outweigh
-	// contention. See constants.go for the provenance of that value — it is a
-	// setting, not a measured crossover.
+	// We only re-enable outer parallelism in the measured window
+	// (ParallelFFTThreshold, ParallelFFTMaxBits] (1M..4M bits), where L3-fit
+	// operands benefit from overlapping two transforms before single-transform
+	// depth-5 FFT saturates all cores above 4M bits (see constants.go).
 	// Note: opts should already be normalized, but we check for safety
 	if opts.FFTThreshold > 0 && maxBitLen > opts.FFTThreshold {
 		return maxBitLen > ParallelFFTThreshold && maxBitLen <= ParallelFFTMaxBits
@@ -461,7 +462,7 @@ func (sc *stateCache) releaseStateWithResult(s *CalculationState, src *big.Int) 
 // States dropped by finalizeStateReleaseTo (overLimit) never reach this sink
 // (ANOM-04).
 func (sc *stateCache) cacheOrPool(s *CalculationState) {
-	bumpOversized := s.bump != nil && s.bump.Remaining() > maxCachedArenaWords
+	bumpOversized := s.bump != nil && s.bump.Cap() > maxCachedArenaWords
 	if s.arena != nil && s.arenaCapWords <= maxCachedArenaWords && !bumpOversized && sc.cachedState.CompareAndSwap(nil, s) {
 		return
 	}
@@ -496,20 +497,21 @@ func ReleaseState(s *CalculationState) {
 	finalizeStateRelease(s)
 }
 
-// ReleaseStateWithResult is the success-path release. It deep-copies src out
-// of the arena (so the returned big.Int does not alias arena memory), then
-// detaches every state slot, resets the arena, applies anti-bloat, and
-// returns the state to the pool.
+// ReleaseStateWithResult is the success-path release. When src is the state's
+// heap-allocated detached final result (s.detachedResult, guaranteed not to
+// alias s.arena), it hands src off zero-copy; otherwise it deep-copies src
+// out of the arena so the returned big.Int never aliases arena memory. It
+// then detaches every state slot, resets the arena, applies anti-bloat, and
+// returns the state to the pool (PERF-02).
 //
-// The deep copy is mandatory — see the package note on P1-04. Without it,
-// the next AcquireStateForN that reuses the arena would call arena.Reset()
-// and the next allocation would silently overwrite the previous result's
-// backing memory.
+// For any arena-aliased slot the deep copy remains mandatory (P1-04):
+// without it, the next AcquireStateForN that reuses the arena would call
+// arena.Reset() and silently overwrite the previous result's backing memory.
 //
 // Parameters:
 //   - s: The calculation state to release. Safe to call with nil (src is
 //     returned as-is in that case).
-//   - src: The big.Int result aliasing the arena.
+//   - src: The big.Int result (either s.detachedResult or an arena-aliased slot).
 //
 // Returns:
 //   - *big.Int: An independent big.Int whose backing memory is not owned by
@@ -577,7 +579,7 @@ func finalizeStateReleaseTo(s *CalculationState, put func(*CalculationState)) {
 
 	if s.bump != nil {
 		s.bump.Reset()
-		if s.bump.Remaining() > maxArenaPoolWords {
+		if s.bump.Cap() > maxArenaPoolWords {
 			bigfft.ReleaseBumpAllocator(s.bump)
 			s.bump = nil
 			s.fftBumpCapWords = 0

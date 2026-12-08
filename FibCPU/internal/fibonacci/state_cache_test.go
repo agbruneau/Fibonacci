@@ -67,6 +67,24 @@ func TestCalculatorStateCache_OverCapGoesToPool(t *testing.T) {
 	}
 }
 
+// acquireReslicedOversizedBump acquires a BumpAllocator whose active Remaining()
+// equals requested (<= maxCachedArenaWords) while its backing Cap() exceeds
+// maxCachedArenaWords, reproducing Tier-3 bumpAllocatorPools reslicing (ANOM-04).
+func acquireReslicedOversizedBump(t *testing.T, requested, backing int) *bigfft.BumpAllocator {
+	t.Helper()
+	for range 8 {
+		large := bigfft.AcquireBumpAllocator(backing)
+		bigfft.ReleaseBumpAllocator(large)
+		ba := bigfft.AcquireBumpAllocator(requested)
+		if ba.Remaining() == requested && ba.Cap() >= backing {
+			return ba
+		}
+		bigfft.ReleaseBumpAllocator(ba)
+	}
+	t.Fatalf("failed to obtain resliced Tier-3 BumpAllocator (requested=%d, backing=%d)", requested, backing)
+	return nil
+}
+
 // TestCalculatorStateCache_OversizedBumpNotCached verifies that a state whose
 // arena fits within maxCachedArenaWords but whose bump scratch exceeds
 // maxCachedArenaWords is not pinned in the GC-immune slot (ANOM-04).
@@ -81,6 +99,25 @@ func TestCalculatorStateCache_OversizedBumpNotCached(t *testing.T) {
 
 	if fd.cachedState.Load() != nil {
 		t.Error("state with oversized bump scratch must not be retained in the calculator slot")
+	}
+}
+
+// TestCalculatorStateCache_ReslicedOversizedBumpNotCached guards against a
+// Tier-3 BumpAllocator whose active Remaining() was resliced below
+// maxCachedArenaWords while its backing Cap() still exceeds maxCachedArenaWords
+// being pinned permanently in the GC-immune calculator slot (ANOM-04).
+//
+// Deliberately non-parallel so Tier-3 sync.Pool reuse stays deterministic.
+func TestCalculatorStateCache_ReslicedOversizedBumpNotCached(t *testing.T) {
+	fd := &FastDoublingCalculator{}
+
+	s := &CalculationState{FK: new(big.Int), FK1: new(big.Int), T1: new(big.Int), T2: new(big.Int), T3: new(big.Int)}
+	prepareStateForN(s, 2_000_000)
+	s.bump = acquireReslicedOversizedBump(t, 1_100_000, maxCachedArenaWords+1024)
+	fd.releaseState(s)
+
+	if fd.cachedState.Load() != nil {
+		t.Error("state with resliced oversized-Cap bump scratch must not be retained in the calculator slot")
 	}
 }
 

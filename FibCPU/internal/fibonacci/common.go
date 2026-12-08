@@ -28,10 +28,10 @@ import (
 // Sizing: runtime.GOMAXPROCS(0). The previous value was NumCPU*2, which
 // allowed oversubscription when big.Int arithmetic is already
 // CPU-saturating (e.g. FFT paths). GOMAXPROCS(0) tracks the actual parallel
-// capacity the runtime is allowed to use (whereas the bigfft FFT-level
-// semaphore uses runtime.NumCPU()). The two semaphores remain separate because
-// collapsing them across packages would require internal/bigfft to import
-// internal/fibonacci — a layering inversion.
+// capacity the runtime is allowed to use (matching internal/bigfft's own
+// GOMAXPROCS(0)-sized FFT semaphore). The two semaphores remain separate
+// because collapsing them across packages would require internal/bigfft to
+// import internal/fibonacci — a layering inversion.
 //
 // globalSem is lazily initialized on first use so tests that adjust
 // GOMAXPROCS before importing this package still get the correct sizing.
