@@ -66,6 +66,72 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
+export PATH="${HOME}/.local/bin:${PATH}"
+
+ensure_go_toolchain() {
+    go_version_ge_26() {
+        local v="$1"
+        case "$v" in
+            go1.*)
+                local rest="${v#go1.}"
+                local min="${rest%%.*}"
+                [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
+                ;;
+            go[2-9].*)
+                return 0
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    }
+
+    if command -v go >/dev/null 2>&1; then
+        local cur_ver
+        cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+        if go_version_ge_26 "${cur_ver}"; then
+            return 0
+        fi
+    fi
+
+    local gopath_val best_bin="" best_ver="" candidate cand_ver
+    gopath_val="$(GOTOOLCHAIN=local go env GOPATH 2>/dev/null || true)"
+    gopath_val="${gopath_val:-${HOME}/go}"
+
+    shopt -s nullglob
+    for candidate in \
+        "/usr/local/go/bin/go" \
+        "${HOME}/sdk"/go1.*/bin/go \
+        "${HOME}/sdk"/go2.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go*.linux-*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go*.darwin-*/bin/go; do
+        [ -x "${candidate}" ] || continue
+        cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
+        if go_version_ge_26 "${cand_ver}"; then
+            if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
+                best_ver="${cand_ver}"
+                best_bin="${candidate}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+
+    if [ -n "${best_bin}" ]; then
+        export PATH="$(dirname "${best_bin}"):${PATH}"
+        return 0
+    fi
+
+    echo "FAIL: Go >= 1.26 toolchain not found on PATH or in ${gopath_val}/pkg/mod/golang.org" >&2
+    exit 1
+}
+
+ensure_go_toolchain
+
+if [ "${1:-}" = "--print-go" ]; then
+    command -v go
+    exit 0
+fi
+
 # Pinned tool versions (single source of truth, shared with check.ps1, the
 # Makefile and the CI workflow).
 # shellcheck source=tools.env
@@ -77,13 +143,13 @@ step() {
 
 check_coverage_floor() {
     step "coverage floor (>= ${COVERAGE_FLOOR}%)"
-    total="$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+    total="$(LC_ALL=C go tool cover -func=coverage.out | LC_ALL=C awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
     if [ -z "${total}" ]; then
         echo "FAIL: could not parse total coverage from coverage.out"
         exit 1
     fi
     printf 'Total coverage: %s%%\n' "${total}"
-    if awk -v t="${total}" -v f="${COVERAGE_FLOOR}" 'BEGIN { exit (t+0 < f+0) }'; then
+    if LC_ALL=C awk -v t="${total}" -v f="${COVERAGE_FLOOR}" 'BEGIN { exit (t+0 < f+0) }'; then
         printf 'OK: coverage %s%% >= %s%%\n' "${total}" "${COVERAGE_FLOOR}"
     else
         printf 'FAIL: coverage %s%% < %s%%\n' "${total}" "${COVERAGE_FLOOR}"
@@ -121,7 +187,7 @@ echo "OK: go test -race -shuffle=on"
 # it has silently broken before (globalFactory, fixed in the 2026-07 audit).
 # Header search covers the Debian/Ubuntu multiarch path as well as /usr/include.
 step "gmp build tag (-tags gmp)"
-if [ -f /usr/include/gmp.h ] || [ -f /usr/include/x86_64-linux-gnu/gmp.h ]; then
+if [ -f /usr/include/gmp.h ] || [ -f /usr/include/x86_64-linux-gnu/gmp.h ] || [ -f /usr/include/aarch64-linux-gnu/gmp.h ] || [ -f /opt/homebrew/include/gmp.h ] || [ -f /usr/local/include/gmp.h ]; then
     go build -tags gmp ./...
     go vet -tags gmp ./internal/fibonacci/
     go test -tags gmp -race -shuffle=on -count=1 ./internal/fibonacci/

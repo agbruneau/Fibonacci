@@ -118,6 +118,12 @@ func TestMetricsModel_View(t *testing.T) {
 	if !strings.Contains(view, "Speed") {
 		t.Error("expected view to contain 'Speed' label")
 	}
+	if !strings.Contains(view, "calculating...") {
+		t.Errorf("expected zero-speed view to display calculating..., got: %q", view)
+	}
+	if strings.Contains(view, "16m40s") {
+		t.Errorf("zero-speed view must not display bogus 16m40s/calc: %q", view)
+	}
 	if !strings.Contains(view, "Goroutines") {
 		t.Error("expected view to contain 'Goroutines' label")
 	}

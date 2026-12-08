@@ -7,7 +7,9 @@ package calibration
 import (
 	"context"
 	"errors"
+	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
 )
 
@@ -64,8 +66,18 @@ func (s CompleteStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (
 		return nil, 0, ErrMissingFastCalculator
 	}
 
+	start := clock.Now()
 	runner := newCalibrationRunner(ctx, opts.BaseConfig.Timeout)
 	base := opts.BaseConfig
+
+	// Single warm-up pass so the first candidate does not absorb cold pool /
+	// cache startup latency.
+	if ctx.Err() == nil {
+		_, _ = runner.runTrial(fastCalc, fibonacci.Options{
+			ParallelThreshold: base.Threshold,
+			FFTThreshold:      base.FFTThreshold,
+		})
+	}
 
 	bestPar, bestParDur := runner.findBest(fastCalc, GenerateQuickParallelThresholds(), base.Threshold,
 		func(t int) fibonacci.Options { return fibonacci.Options{ParallelThreshold: t} })
@@ -76,7 +88,11 @@ func (s CompleteStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (
 	if matCalc := opts.CalculatorRegistry["matrix"]; matCalc != nil {
 		bestStrassen, bestStrassenDur = runner.findBest(matCalc, GenerateQuickStrassenThresholds(), base.StrassenThreshold,
 			func(t int) fibonacci.Options {
-				return fibonacci.Options{ParallelThreshold: bestPar, StrassenThreshold: t}
+				return fibonacci.Options{
+					ParallelThreshold: bestPar,
+					FFTThreshold:      bestFFT,
+					StrassenThreshold: t,
+				}
 			})
 	}
 
@@ -93,6 +109,7 @@ func (s CompleteStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (
 	profile.OptimalFFTThreshold = updated.FFTThreshold
 	profile.OptimalStrassenThreshold = updated.StrassenThreshold
 	profile.CalibrationN = CalibrationN
+	profile.CalibrationTime = clock.Since(start).Round(time.Millisecond).String()
 	profile.Confidence = 1.0
 
 	return profile, 1.0, nil

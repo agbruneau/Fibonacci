@@ -147,6 +147,21 @@ func TestGenerateCompletion_EmptyAlgorithms(t *testing.T) {
 	if !strings.Contains(output, "algorithms=\" all\"") {
 		t.Error("Should handle empty algorithm list")
 	}
+
+	var psBuf bytes.Buffer
+	if err := Generate(&psBuf, "powershell", nil); err != nil {
+		t.Fatalf("PowerShell empty algorithms error: %v", err)
+	}
+	psOut := psBuf.String()
+	if strings.Contains(psOut, "@(, 'all')") {
+		t.Errorf("PowerShell empty algorithms emitted invalid syntax:\n%s", psOut)
+	}
+	if !strings.Contains(psOut, "$fibcalcAlgorithms = @('all')") {
+		t.Errorf("PowerShell empty algorithms missing @('all'):\n%s", psOut)
+	}
+	if !strings.Contains(psOut, "$wordToComplete -eq ''") {
+		t.Error("PowerShell script must handle trailing-space flag value completion")
+	}
 }
 
 func TestGenerateCompletion_MultipleAlgorithms(t *testing.T) {

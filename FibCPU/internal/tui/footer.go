@@ -42,38 +42,33 @@ func (f *FooterModel) SetError(e bool) {
 
 // View renders the footer.
 func (f FooterModel) View() string {
+	st := currentStyles()
 	shortcuts := fmt.Sprintf(
 		"%s: %s   %s: %s   %s: %s",
-		footerKeyStyle.Render("q"), footerDescStyle.Render("Quit"),
-		footerKeyStyle.Render("r"), footerDescStyle.Render("Restart"),
-		footerKeyStyle.Render("space"), footerDescStyle.Render("Pause/Resume"),
+		st.footerKey.Render("q"), st.footerDesc.Render("Quit"),
+		st.footerKey.Render("r"), st.footerDesc.Render("Restart"),
+		st.footerKey.Render("space"), st.footerDesc.Render("Pause/Resume"),
 	)
 
 	var status string
 	switch {
 	case f.hasErr:
-		status = statusErrorStyle.Render("[!] Status: Error")
+		status = st.statusError.Render("[!] Status: Error")
 	case f.done:
-		status = statusDoneStyle.Render("[OK] Status: Done")
+		status = st.statusDone.Render("[OK] Status: Done")
 	case f.paused:
-		status = statusPausedStyle.Render("[||] Status: Paused")
+		status = st.statusPaused.Render("[||] Status: Paused")
 	default:
-		status = statusRunningStyle.Render("[>] Status: Running")
+		status = st.statusRunning.Render("[>] Status: Running")
 	}
 
-	innerWidth := f.width - 2
-	if innerWidth < 0 {
-		innerWidth = 0
-	}
+	innerWidth := max(f.width-2, 0)
 
 	shortcutsWidth := lipgloss.Width(shortcuts)
 	statusWidth := lipgloss.Width(status)
-	gap := innerWidth - shortcutsWidth - statusWidth
-	if gap < 2 {
-		gap = 2
-	}
+	gap := max(innerWidth-shortcutsWidth-statusWidth, 2)
 
 	row := shortcuts + strings.Repeat(" ", gap) + status
 
-	return headerStyle.Width(f.width).Render(row)
+	return st.header.Width(max(f.width, 0)).Render(row)
 }

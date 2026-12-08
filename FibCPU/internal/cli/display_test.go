@@ -144,8 +144,9 @@ func TestDisplayResult_DetailsFallbackWhenMetadataAmbiguous(t *testing.T) {
 }
 
 // TestDisplayResultWithFormatted_ShowValueAndDetails verifies that combining
-// -d and -c converts once, renders both sections accurately, and returns the
-// full decimal string for --output reuse (PERF-12, ANOM-06).
+// -d and -c without -v uses the O(1) truncated preview (formatted == "") while
+// rendering both sections accurately, and that adding -v converts once and
+// returns the full decimal string for --output reuse (PERF-12, ANOM-06).
 func TestDisplayResultWithFormatted_ShowValueAndDetails(t *testing.T) {
 	t.Parallel()
 
@@ -154,8 +155,8 @@ func TestDisplayResultWithFormatted_ShowValueAndDetails(t *testing.T) {
 
 	var buf bytes.Buffer
 	formatted := DisplayResultWithFormatted(f10K, 10_000, 5*time.Millisecond, false, true, true, &buf)
-	if formatted != wantStr {
-		t.Fatalf("returned formatted string len=%d, want %d", len(formatted), len(wantStr))
+	if formatted != "" {
+		t.Fatalf("truncated -d -c returned formatted string len=%d, want empty (O(1) preview)", len(formatted))
 	}
 
 	out := testutil.StripAnsiCodes(buf.String())
@@ -165,8 +166,44 @@ func TestDisplayResultWithFormatted_ShowValueAndDetails(t *testing.T) {
 	if !strings.Contains(out, "--- Calculated value ---") {
 		t.Errorf("missing calculated value section:\n%s", out)
 	}
+	wantTrunc := wantStr[:DisplayEdges] + "..." + wantStr[len(wantStr)-DisplayEdges:]
+	if !strings.Contains(out, wantTrunc) {
+		t.Errorf("truncated preview mismatch: missing %s in:\n%s", wantTrunc, out)
+	}
 	if !strings.Contains(out, "Scientific notation    : "+scientificNotation(wantStr)) {
 		t.Errorf("scientific notation mismatch:\n%s", out)
+	}
+
+	// Verbose -d -c -v materializes the full string once, streams comma-grouped
+	// digits, and returns the raw decimal string for --output reuse.
+	var verboseBuf bytes.Buffer
+	verboseFormatted := DisplayResultWithFormatted(f10K, 10_000, 5*time.Millisecond, true, true, true, &verboseBuf)
+	if verboseFormatted != wantStr {
+		t.Fatalf("verbose returned formatted string len=%d, want %d", len(verboseFormatted), len(wantStr))
+	}
+	if !strings.Contains(testutil.StripAnsiCodes(verboseBuf.String()), ",") {
+		t.Error("verbose output missing thousand separators")
+	}
+
+	// Nil guards must not panic.
+	if got := DisplayResultWithFormatted(nil, 10, time.Millisecond, true, true, true, &bytes.Buffer{}); got != "" {
+		t.Errorf("DisplayResultWithFormatted(nil) = %q, want empty", got)
+	}
+	if got := DisplayQuietResultWithFormatted(&bytes.Buffer{}, nil); got != "" {
+		t.Errorf("DisplayQuietResultWithFormatted(nil) = %q, want empty", got)
+	}
+	if err := writeFormattedResult(&bytes.Buffer{}, nil, "", 10, time.Millisecond, "fast"); err == nil {
+		t.Error("writeFormattedResult(nil) expected error, got nil")
+	}
+
+	// PrintExecutionMode with empty names must not panic.
+	var modeBuf bytes.Buffer
+	PrintExecutionMode(nil, &modeBuf)
+	if modeBuf.Len() != 0 {
+		t.Errorf("PrintExecutionMode(nil) wrote %q, want nothing", modeBuf.String())
+	}
+	if got := FormatDuration(42 * time.Microsecond); got != "42µs" {
+		t.Errorf("FormatDuration(42µs) = %q, want 42µs", got)
 	}
 }
 

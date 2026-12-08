@@ -44,13 +44,14 @@ func (h *HeaderModel) SetWidth(w int) {
 
 // View renders the header.
 func (h HeaderModel) View() string {
+	st := currentStyles()
 	titleText := "FibCPU Monitor"
 	if h.version != "" && h.version != "dev" {
 		titleText += " " + h.version
 	}
-	title := titleStyle.Render(titleText)
+	title := st.title.Render(titleText)
 
-	pipe := versionStyle.Render(" | ")
+	pipe := st.version.Render(" | ")
 
 	var duration time.Duration
 	if !h.endTime.IsZero() {
@@ -58,17 +59,14 @@ func (h HeaderModel) View() string {
 	} else {
 		duration = time.Since(h.startTime)
 	}
-	elapsed := elapsedStyle.Render(fmt.Sprintf("Elapsed: %s", format.FormatExecutionDuration(duration)))
+	elapsed := st.elapsed.Render(fmt.Sprintf("Elapsed: %s", format.FormatExecutionDuration(duration)))
 
 	leftPart := title + pipe + elapsed
 	leftLen := lipgloss.Width(leftPart)
 
-	innerWidth := h.width - 2
-	if innerWidth < 0 {
-		innerWidth = 0
-	}
+	innerWidth := max(h.width-2, 0)
 
 	row := leftPart + strings.Repeat(" ", max(innerWidth-leftLen, 0))
 
-	return headerStyle.Width(h.width).Render(row)
+	return st.header.Width(max(h.width, 0)).Render(row)
 }

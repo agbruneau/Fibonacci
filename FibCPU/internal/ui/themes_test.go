@@ -181,9 +181,8 @@ func TestColorFunctions(t *testing.T) {
 // The palette is chosen by name, not by reading FIBCALC_TUI_THEME here
 // (audit CFG-02): internal/config parses that variable like every other one.
 // This test therefore needs no environment at all, which is the improvement.
+// Not parallel: mutates process-global currentTheme via setCurrentTheme.
 func TestTUIThemeFor(t *testing.T) {
-	t.Parallel()
-
 	orig := GetCurrentTheme()
 	t.Cleanup(func() { setCurrentTheme(orig) })
 	setCurrentTheme(DarkTheme)

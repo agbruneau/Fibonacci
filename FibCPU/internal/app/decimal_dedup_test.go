@@ -59,13 +59,16 @@ func TestPresentAndExport_DeduplicatesDecimalConversion(t *testing.T) {
 		wantPresentNonVoid bool
 	}{
 		{
-			name:               "details_and_calculate_with_output",
-			n:                  100_000,
-			val:                f100K,
-			wantStr:            f100KStr,
-			details:            true,
-			showValue:          true,
-			wantPresentNonVoid: true,
+			name:      "details_and_calculate_with_output",
+			n:         100_000,
+			val:       f100K,
+			wantStr:   f100KStr,
+			details:   true,
+			showValue: true,
+			// Non-verbose -c now uses the O(1) TruncatedDecimalPreview, so
+			// present() avoids materializing the full string; --output then
+			// converts once when exporting.
+			wantPresentNonVoid: false,
 		},
 		{
 			name:               "verbose_calculate_with_output",

@@ -32,9 +32,11 @@ type HardwareHeuristic struct {
 }
 
 // DetectHardwareHeuristic returns a snapshot of the current host for threshold heuristics.
+// NumCPU tracks runtime.GOMAXPROCS(0) so containerized runs and explicit
+// GOMAXPROCS limits match the parallel gate used by internal/fibonacci.
 func DetectHardwareHeuristic() HardwareHeuristic {
 	h := HardwareHeuristic{
-		NumCPU: runtime.NumCPU(),
+		NumCPU: max(runtime.GOMAXPROCS(0), 1),
 		GOARCH: runtime.GOARCH,
 		SIMD:   SIMDNone,
 	}

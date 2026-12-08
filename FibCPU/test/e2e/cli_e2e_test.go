@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,6 +32,11 @@ var (
 // t.TempDir() is not available here because the directory has to outlive any
 // single test and be created before the first one runs.
 func TestMain(m *testing.M) {
+	flag.Parse()
+	if testing.Short() {
+		os.Exit(m.Run())
+	}
+
 	dir, err := os.MkdirTemp("", "fibcalc-e2e-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: cannot create a build directory: %v\n", err)
@@ -221,6 +227,8 @@ func TestCLI_InvalidFlags(t *testing.T) {
 				if exitErr.ExitCode() == 0 {
 					t.Errorf("Expected non-zero exit code, got 0.\nOutput: %s", outStr)
 				}
+			} else {
+				t.Fatalf("Expected *exec.ExitError, got %T: %v\nOutput: %s", err, err, outStr)
 			}
 		})
 	}
@@ -294,6 +302,8 @@ func TestCLI_TimeoutLargeN(t *testing.T) {
 		if exitErr.ExitCode() != 2 {
 			t.Errorf("Timeout exit code: got %d, want 2 (ExitErrorTimeout)", exitErr.ExitCode())
 		}
+	} else {
+		t.Fatalf("Expected *exec.ExitError on timeout, got %T: %v", err, err)
 	}
 }
 
@@ -598,7 +608,10 @@ func TestMemoryLimitValidatedOnEveryMode(t *testing.T) {
 			t.Parallel()
 			cmd := exec.Command(binPath, tt.args...)
 			cmd.Env = append(os.Environ(), "NO_COLOR=1")
-			output, _ := cmd.CombinedOutput()
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil {
+				t.Fatalf("process failed to start: %v\nOutput: %s", err, string(output))
+			}
 
 			code := cmd.ProcessState.ExitCode()
 			if code != 4 {

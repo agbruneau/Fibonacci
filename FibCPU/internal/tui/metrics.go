@@ -86,22 +86,27 @@ func (m *MetricsModel) UpdateIndicators(ind *metrics.Indicators) {
 
 // View renders the metrics panel.
 func (m MetricsModel) View() string {
+	st := currentStyles()
 	var rows strings.Builder
 
 	// Compact top line: Heap: X / Y | GC: N (Xms)
-	heapStr := metricValueStyle.Render(format.FormatBytes(m.alloc) + " / " + format.FormatBytes(m.heapSys))
-	gcPauseStr := metricValueStyle.Render(fmt.Sprintf("%d (%.1fms)", m.numGC, float64(m.pauseTotalNs)/1e6))
-	pipe := metricLabelStyle.Render(" | ")
+	heapStr := st.metricValue.Render(format.FormatBytes(m.alloc) + " / " + format.FormatBytes(m.heapSys))
+	gcPauseStr := st.metricValue.Render(fmt.Sprintf("%d (%.1fms)", m.numGC, float64(m.pauseTotalNs)/1e6))
+	pipe := st.metricLabel.Render(" | ")
 	topLine := fmt.Sprintf("  %s %s%s%s %s",
-		metricLabelStyle.Render("Heap:"), heapStr,
+		st.metricLabel.Render("Heap:"), heapStr,
 		pipe,
-		metricLabelStyle.Render("GC:"), gcPauseStr)
+		st.metricLabel.Render("GC:"), gcPauseStr)
 	rows.WriteString(topLine)
 
-	colWidth := (m.width - 6) / 2
+	colWidth := max((m.width-6)/2, 0)
 
+	speedVal := "calculating..."
+	if m.speed > 0 {
+		speedVal = format.FormatETA(time.Duration(float64(time.Second)/max(m.speed, 0.001))) + "/calc"
+	}
 	leftCol := []string{
-		formatMetricCol("Speed:", format.FormatETA(time.Duration(float64(time.Second)/max(m.speed, 0.001)))+"/calc", colWidth),
+		formatMetricCol("Speed:", speedVal, colWidth),
 	}
 	rightCol := []string{
 		formatMetricCol("Goroutines:", fmt.Sprintf("%d", m.numGoroutine), colWidth),
@@ -128,16 +133,17 @@ func (m MetricsModel) View() string {
 		rows.WriteString(rightCol[i])
 	}
 
-	return panelStyle.
-		Width(m.width - 2).
-		Height(m.height - 2).
+	return st.panel.
+		Width(max(m.width-2, 0)).
+		Height(max(m.height-2, 0)).
 		Render(rows.String())
 }
 
 func formatMetricCol(label, value string, colWidth int) string {
+	st := currentStyles()
 	cell := fmt.Sprintf(" %s %s",
-		metricLabelStyle.Render(fmt.Sprintf("%-12s", label)),
-		metricValueStyle.Render(value))
+		st.metricLabel.Render(fmt.Sprintf("%-12s", label)),
+		st.metricValue.Render(value))
 	// Pad to fixed column width using lipgloss-aware width
 	visible := lipgloss.Width(cell)
 	if visible < colWidth {

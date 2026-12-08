@@ -16,6 +16,7 @@ type ChartModel struct {
 	eta             time.Duration
 	elapsed         time.Duration
 	done            bool
+	failed          bool
 	width           int
 	height          int
 
@@ -58,7 +59,16 @@ func (c *ChartModel) UpdateSysStats(cpuPct, memPct float64) {
 // SetDone marks the chart as complete with the total elapsed time.
 func (c *ChartModel) SetDone(elapsed time.Duration) {
 	c.done = true
+	c.failed = false
 	c.averageProgress = 1.0
+	c.elapsed = elapsed
+}
+
+// SetFailed marks the chart as terminated with an error, preserving the actual
+// progress reached instead of snapping the bar to 100%.
+func (c *ChartModel) SetFailed(elapsed time.Duration) {
+	c.done = true
+	c.failed = true
 	c.elapsed = elapsed
 }
 
@@ -68,23 +78,28 @@ func (c *ChartModel) Reset() {
 	c.eta = 0
 	c.elapsed = 0
 	c.done = false
+	c.failed = false
 	c.cpuHistory.Reset()
 	c.memHistory.Reset()
 }
 
 // View renders the chart panel.
 func (c ChartModel) View() string {
+	st := currentStyles()
 	var b strings.Builder
 
-	// Header: "Progress Chart" left, ETA right
+	// Header: "Progress Chart" left, ETA/status right
 	var statusStr string
-	if c.done {
+	switch {
+	case c.failed:
+		statusStr = fmt.Sprintf("Failed after %s", format.FormatExecutionDuration(c.elapsed))
+	case c.done:
 		statusStr = fmt.Sprintf("Completed in %s", format.FormatExecutionDuration(c.elapsed))
-	} else {
+	default:
 		statusStr = fmt.Sprintf("ETA: %s", format.FormatETA(c.eta))
 	}
-	titleLeft := metricLabelStyle.Render("  Progress Chart")
-	titleRight := elapsedStyle.Render(statusStr + "  ")
+	titleLeft := st.metricLabel.Render("  Progress Chart")
+	titleRight := st.elapsed.Render(statusStr + "  ")
 	gap := c.width - 4 - lipgloss.Width(titleLeft) - lipgloss.Width(titleRight)
 	if gap < 1 {
 		gap = 1
@@ -107,9 +122,9 @@ func (c ChartModel) View() string {
 		b.WriteString(c.renderSparklineSection())
 	}
 
-	return panelStyle.
-		Width(c.width - 2).
-		Height(c.height - 2).
+	return st.panel.
+		Width(max(c.width-2, 0)).
+		Height(max(c.height-2, 0)).
 		Render(b.String())
 }
 
@@ -128,9 +143,10 @@ func (c ChartModel) renderProgressBar() string {
 	}
 	empty := barWidth - filled
 
-	filledStr := chartBarStyle.Render(strings.Repeat("█", filled))
-	emptyStr := chartEmptyStyle.Render(strings.Repeat("░", empty))
-	pctStr := metricValueStyle.Render(fmt.Sprintf("%5.1f%%", c.averageProgress*100))
+	st := currentStyles()
+	filledStr := st.chartBar.Render(strings.Repeat("█", filled))
+	emptyStr := st.chartEmpty.Render(strings.Repeat("░", empty))
+	pctStr := st.metricValue.Render(fmt.Sprintf("%5.1f%%", c.averageProgress*100))
 
 	return fmt.Sprintf("[%s%s] %s", filledStr, emptyStr, pctStr)
 }
@@ -147,22 +163,23 @@ func (c ChartModel) sparklineWidth() int {
 
 // renderSparklineSection renders CPU and MEM sparkline indicators.
 func (c ChartModel) renderSparklineSection() string {
+	st := currentStyles()
 	var b strings.Builder
 
 	// CPU label: percentage after colon, then sparkline
 	cpuPct := c.cpuHistory.Last()
 	cpuLabel := fmt.Sprintf("  %s %s [%s]",
-		metricLabelStyle.Render("CPU:"),
-		metricValueStyle.Render(fmt.Sprintf("%5.1f%%", cpuPct)),
-		cpuSparklineStyle.Render(RenderSparkline(c.cpuHistory.Slice())))
+		st.metricLabel.Render("CPU:"),
+		st.metricValue.Render(fmt.Sprintf("%5.1f%%", cpuPct)),
+		st.cpuSparkline.Render(RenderSparkline(c.cpuHistory.Slice())))
 	b.WriteString(cpuLabel)
 
 	// MEM label: percentage after colon, then sparkline
 	memPct := c.memHistory.Last()
 	memLabel := fmt.Sprintf("\n  %s %s [%s]",
-		metricLabelStyle.Render("MEM:"),
-		metricValueStyle.Render(fmt.Sprintf("%5.1f%%", memPct)),
-		memSparklineStyle.Render(RenderSparkline(c.memHistory.Slice())))
+		st.metricLabel.Render("MEM:"),
+		st.metricValue.Render(fmt.Sprintf("%5.1f%%", memPct)),
+		st.memSparkline.Render(RenderSparkline(c.memHistory.Slice())))
 	b.WriteString(memLabel)
 
 	return b.String()

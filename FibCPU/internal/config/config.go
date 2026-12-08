@@ -261,14 +261,14 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("unrecognized gc-control mode: '%s'. Valid modes are: auto, aggressive, disabled", c.GCControl)
 	}
 
-	switch c.LogLevel {
-	case "", "off", "error", "warn", "info", "debug":
+	switch strings.ToLower(strings.TrimSpace(c.LogLevel)) {
+	case "", "off", "error", "warn", "warning", "info", "debug":
 		// valid
 	default:
 		add("unrecognized log-level: '%s'. Valid levels are: off, error, warn, info, debug", c.LogLevel)
 	}
 
-	switch c.Completion {
+	switch strings.ToLower(strings.TrimSpace(c.Completion)) {
 	case "", "bash", "zsh", "fish", "powershell":
 		// valid
 	default:

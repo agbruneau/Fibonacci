@@ -56,19 +56,27 @@ func TestEstimateParallelThresholdForHeuristic(t *testing.T) {
 
 func TestEstimateFFTThresholdForHeuristic(t *testing.T) {
 	t.Parallel()
-	want := 220000
-	if 32<<(^uint(0)>>63) != 64 {
-		want = 110000
-	}
 	h64 := HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDNone}
-	if got := estimateFFTThresholdForHeuristic(h64); got != want {
-		t.Errorf("generic: got %d, want %d", got, want)
+	if got := estimateFFTThresholdForHeuristic(h64); got != 220000 {
+		t.Errorf("amd64 generic: got %d, want 220000", got)
 	}
-	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != want {
-		t.Errorf("avx2: got %d, want %d", got, want)
+	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX2}); got != 220000 {
+		t.Errorf("amd64 avx2: got %d, want 220000", got)
 	}
-	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != want {
-		t.Errorf("avx512: got %d, want %d", got, want)
+	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 8, GOARCH: "amd64", SIMD: SIMDAVX512}); got != 220000 {
+		t.Errorf("amd64 avx512: got %d, want 220000", got)
+	}
+	for _, arch32 := range []string{"386", "arm", "wasm"} {
+		if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 4, GOARCH: arch32}); got != 110000 {
+			t.Errorf("%s: got %d, want 110000", arch32, got)
+		}
+	}
+	wantHost := 220000
+	if 32<<(^uint(0)>>63) != 64 {
+		wantHost = 110000
+	}
+	if got := estimateFFTThresholdForHeuristic(HardwareHeuristic{NumCPU: 4}); got != wantHost {
+		t.Errorf("empty GOARCH: got %d, want %d", got, wantHost)
 	}
 }
 

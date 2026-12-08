@@ -69,6 +69,28 @@ func TestRun_InterruptedExitsCanceled(t *testing.T) {
 	}
 }
 
+func TestRun_CancelsLatestGenerationOnError(t *testing.T) {
+	orig := runProgram
+	t.Cleanup(func() { runProgram = orig })
+
+	restarted := NewModel(context.Background(), nil, config.AppConfig{Timeout: time.Minute}, "test", nil)
+	restartedCtx := restarted.ctx
+	runProgram = func(_ *tea.Program) (tea.Model, error) {
+		return restarted, tea.ErrInterrupted
+	}
+
+	var errBuf bytes.Buffer
+	code := Run(context.Background(), nil, config.AppConfig{Timeout: time.Minute}, "test", &errBuf, nil)
+	if code != apperrors.ExitErrorCanceled {
+		t.Fatalf("exit code = %d, want %d", code, apperrors.ExitErrorCanceled)
+	}
+	select {
+	case <-restartedCtx.Done():
+	default:
+		t.Error("Run must cancel finalModel context even when runProgram returns an error")
+	}
+}
+
 // TestSampleMemStatsCmd_PopulatesRuntimeMetrics verifies that sampleMemStatsCmd
 // preserves the MemStatsMsg contract consumed by MetricsModel using non-STW
 // runtime/metrics (ANOM-12, PERF-06).
@@ -77,7 +99,7 @@ func TestSampleMemStatsCmd_PopulatesRuntimeMetrics(t *testing.T) {
 
 	runtime.GC()
 
-	cmd := sampleMemStatsCmd()
+	cmd := sampleMemStatsCmd(0)
 	if cmd == nil {
 		t.Fatal("expected non-nil tea.Cmd from sampleMemStatsCmd")
 	}

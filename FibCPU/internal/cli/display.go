@@ -22,6 +22,7 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -266,24 +267,33 @@ func displayCalculatedValue(out io.Writer, resultStr string, n uint64, verbose b
 	fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset())
 
 	if verbose {
-		fmt.Fprintf(out, "F(%s%d%s) =\n%s%s%s\n",
-			ui.ColorMagenta(), n, ui.ColorReset(),
-			ui.ColorGreen(), format.FormatNumberString(resultStr), ui.ColorReset())
+		bw := bufio.NewWriterSize(out, fileWriteBufferSize)
+		fmt.Fprintf(bw, "F(%s%d%s) =\n%s",
+			ui.ColorMagenta(), n, ui.ColorReset(), ui.ColorGreen())
+		_ = format.WriteNumberString(bw, resultStr)
+		fmt.Fprintf(bw, "%s\n", ui.ColorReset())
+		_ = bw.Flush()
 		return
 	}
 
 	if numDigits > TruncationLimit {
-		fmt.Fprintf(out, "F(%s%d%s) (truncated) = %s%s...%s%s\n",
-			ui.ColorMagenta(), n, ui.ColorReset(),
-			ui.ColorGreen(), resultStr[:DisplayEdges], resultStr[numDigits-DisplayEdges:], ui.ColorReset())
-		fmt.Fprintf(out, "(Tip: use the %s-v%s or %s--verbose%s option to display the full value)\n",
-			ui.ColorYellow(), ui.ColorReset(), ui.ColorYellow(), ui.ColorReset())
+		displayTruncatedValue(out, resultStr[:DisplayEdges], resultStr[numDigits-DisplayEdges:], n)
 		return
 	}
 
 	fmt.Fprintf(out, "F(%s%d%s) = %s%s%s\n",
 		ui.ColorMagenta(), n, ui.ColorReset(),
 		ui.ColorGreen(), format.FormatNumberString(resultStr), ui.ColorReset())
+}
+
+// displayTruncatedValue prints the truncated edge preview for values exceeding
+// TruncationLimit digits.
+func displayTruncatedValue(out io.Writer, prefix, suffix string, n uint64) {
+	fmt.Fprintf(out, "F(%s%d%s) (truncated) = %s%s...%s%s\n",
+		ui.ColorMagenta(), n, ui.ColorReset(),
+		ui.ColorGreen(), prefix, suffix, ui.ColorReset())
+	fmt.Fprintf(out, "(Tip: use the %s-v%s or %s--verbose%s option to display the full value)\n",
+		ui.ColorYellow(), ui.ColorReset(), ui.ColorYellow(), ui.ColorReset())
 }
 
 // DisplayResult formats and prints the final calculation result.
@@ -310,15 +320,28 @@ func DisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, d
 // fallback), or "" when no full conversion was needed (e.g. -d alone).
 // Returning the already-formatted string lets callers exporting to --output
 // reuse it instead of running a second full conversion (PERF-12, ANOM-06).
+const truncatedPreviewMinBits = 400
+
 func DisplayResultWithFormatted(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) string {
+	if result == nil {
+		return ""
+	}
 	displayResultHeader(out, result.BitLen())
 
-	// Materialize the full decimal string up front only when the value itself
-	// will be printed; --details without -c resolves digit count and scientific
-	// notation in O(1) via orchestration.DecimalMetadata (PERF-12, ANOM-06).
+	// Materialize the full decimal string up front only when needed. For
+	// truncated -c display on huge results (>400 bits, strictly >100 digits),
+	// compute the 25-digit edges directly via TruncatedDecimalPreview without
+	// full base-10 conversion; fall back to FormatDecimal on ambiguity.
 	var resultStr string
+	var previewPrefix, previewSuffix string
+	hasPreview := false
 	if showValue {
-		resultStr = orchestration.FormatDecimal(result)
+		if !verbose && result.BitLen() > truncatedPreviewMinBits {
+			previewPrefix, previewSuffix, hasPreview = orchestration.TruncatedDecimalPreview(result, DisplayEdges)
+		}
+		if !hasPreview {
+			resultStr = orchestration.FormatDecimal(result)
+		}
 	}
 
 	if details {
@@ -332,7 +355,12 @@ func DisplayResultWithFormatted(result *big.Int, n uint64, duration time.Duratio
 	}
 
 	if showValue {
-		displayCalculatedValue(out, resultStr, n, verbose)
+		if hasPreview && resultStr == "" {
+			fmt.Fprintf(out, "\n%s--- Calculated value ---%s\n", ui.ColorBold(), ui.ColorReset())
+			displayTruncatedValue(out, previewPrefix, previewSuffix, n)
+		} else {
+			displayCalculatedValue(out, resultStr, n, verbose)
+		}
 	}
 
 	return resultStr
@@ -426,8 +454,9 @@ func WriteLastDigitsToFile(digits string, n uint64, duration time.Duration, conf
 	})
 }
 
-// writeOutputFile creates path (and its directory), hands it to write, and
-// reports a failed close: the shared part of the two result writers.
+// writeOutputFile atomically writes path (creating its parent directory if
+// needed) via a same-directory temp file and rename so a failed write or full
+// disk never leaves a truncated target file behind.
 func writeOutputFile(path string, write func(io.Writer) error) (err error) {
 	if path == "" {
 		return nil
@@ -441,20 +470,38 @@ func writeOutputFile(path string, write func(io.Writer) error) (err error) {
 		}
 	}
 
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	tmp, err := os.CreateTemp(dir, ".fibcalc-out-*")
 	if err != nil {
 		return fmt.Errorf("failed to create output file: %w", err)
 	}
+	tmpName := tmp.Name()
+	cleanup := true
 	defer func() {
-		// Close flushes OS buffers; on a full disk this is where the
-		// failure often surfaces. Losing it would report a saved result
-		// that was never durably written.
-		if cerr := file.Close(); cerr != nil && err == nil {
-			err = fmt.Errorf("failed to close output file: %w", cerr)
+		if cleanup {
+			_ = os.Remove(tmpName)
 		}
 	}()
 
-	return write(file)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("failed to set output file permissions: %w", err)
+	}
+
+	if err := write(tmp); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("failed to close output file: %w", err)
+	}
+
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("failed to finalize output file: %w", err)
+	}
+
+	cleanup = false
+	return nil
 }
 
 // writeLastDigits writes the last len(digits) digits of F(n) to w using a
@@ -497,6 +544,9 @@ func writeResult(w io.Writer, result *big.Int, n uint64, duration time.Duration,
 // resultStr with WriteString avoids a full-size temporary buffer copy inside
 // fmt.Fprintf (PERF-12, ANOM-06).
 func writeFormattedResult(w io.Writer, result *big.Int, resultStr string, n uint64, duration time.Duration, algo string) error {
+	if result == nil {
+		return errors.New("cannot write nil calculation result")
+	}
 	bw := bufio.NewWriterSize(w, fileWriteBufferSize)
 
 	// Reuse the caller's base-10 string when already computed during
@@ -544,6 +594,9 @@ func DisplayQuietResult(out io.Writer, result *big.Int) {
 // orchestration.FormatDecimal and returns the formatted decimal string so
 // callers combining --quiet with --output avoid converting twice (PERF-12, ANOM-06).
 func DisplayQuietResultWithFormatted(out io.Writer, result *big.Int) string {
+	if result == nil {
+		return ""
+	}
 	resultStr := orchestration.FormatDecimal(result)
 	_, _ = io.WriteString(out, resultStr)
 	_, _ = io.WriteString(out, "\n")

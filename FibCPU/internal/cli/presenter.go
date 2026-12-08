@@ -37,15 +37,15 @@ func (CLIResultPresenter) PresentComparisonTable(results []orchestration.Calcula
 	maxDurationLen := 8 // "Duration" header length
 	durations := make([]string, len(results))
 	for i, res := range results {
-		if len(res.Name) > maxNameLen {
-			maxNameLen = len(res.Name)
+		if nameLen := utf8.RuneCountInString(res.Name); nameLen > maxNameLen {
+			maxNameLen = nameLen
 		}
 		durations[i] = format.FormatExecutionDuration(res.Duration)
 		if res.Duration == 0 {
 			durations[i] = "< 1µs"
 		}
-		if utf8.RuneCountInString(durations[i]) > maxDurationLen {
-			maxDurationLen = utf8.RuneCountInString(durations[i])
+		if durLen := utf8.RuneCountInString(durations[i]); durLen > maxDurationLen {
+			maxDurationLen = durLen
 		}
 	}
 	pad := func(n int) string { return strings.Repeat(" ", max(n, 0)) }
@@ -65,7 +65,7 @@ func (CLIResultPresenter) PresentComparisonTable(results []orchestration.Calcula
 			status = fmt.Sprintf("%s✅ Success%s", ui.ColorGreen(), ui.ColorReset())
 		}
 		fmt.Fprintf(out, "%s%s%s%s   %s%s%s%s   %s\n",
-			ui.ColorBlue(), res.Name, ui.ColorReset(), pad(maxNameLen-len(res.Name)),
+			ui.ColorBlue(), res.Name, ui.ColorReset(), pad(maxNameLen-utf8.RuneCountInString(res.Name)),
 			ui.ColorYellow(), durations[i], ui.ColorReset(), pad(maxDurationLen-utf8.RuneCountInString(durations[i])),
 			status)
 	}

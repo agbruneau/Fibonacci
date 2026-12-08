@@ -6,7 +6,20 @@
 
 package calibration
 
-import "github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+import (
+	"fmt"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+)
+
+// formatThresholdBits renders a threshold value for calibration notices,
+// printing "disabled" instead of "-1 bits" for config.ThresholdDisabled.
+func formatThresholdBits(bits int) string {
+	if bits == config.ThresholdDisabled {
+		return "disabled"
+	}
+	return fmt.Sprintf("%d bits", bits)
+}
 
 // printCalibrationOutput reports the thresholds a calibration settled on.
 //
@@ -14,6 +27,8 @@ import "github.com/agbruneau/Fibonacci/FibCPU/internal/config"
 //   - cfg: The updated configuration with calibration results.
 //   - rep: The reporter that renders it.
 func printCalibrationOutput(cfg config.AppConfig, rep Reporter) {
-	rep.Notice("Auto-calibration: parallelism=%d bits, FFT=%d bits, Strassen=%d bits",
-		cfg.Threshold, cfg.FFTThreshold, cfg.StrassenThreshold)
+	rep.Notice("Auto-calibration: parallelism=%s, FFT=%s, Strassen=%s",
+		formatThresholdBits(cfg.Threshold),
+		formatThresholdBits(cfg.FFTThreshold),
+		formatThresholdBits(cfg.StrassenThreshold))
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
@@ -45,8 +46,12 @@ func ComputeLastDigits(ctx context.Context, n uint64, k int) (LastDigitsResult, 
 		return LastDigitsResult{}, err
 	}
 
-	// modulus = 10^k. k is bounded by user input; treat as an int64 exponent.
-	mod := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(k)), nil)
+	// modulus = 10^k. Check context between squarings for large k so timeout
+	// or cancellation is honored promptly even before FastDoublingMod begins.
+	mod, err := pow10WithContext(ctx, k)
+	if err != nil {
+		return LastDigitsResult{}, err
+	}
 
 	start := clock.Now()
 	value, err := fibonacci.FastDoublingMod(ctx, n, mod)
@@ -56,9 +61,42 @@ func ComputeLastDigits(ctx context.Context, n uint64, k int) (LastDigitsResult, 
 		return LastDigitsResult{}, err
 	}
 
+	// FormatDecimal uses subquadratic base-10 conversion for large k instead
+	// of math/big's O(k^2) String().
+	digits := FormatDecimal(value)
+	if len(digits) < k {
+		digits = strings.Repeat("0", k-len(digits)) + digits
+	}
+
 	return LastDigitsResult{
 		Value:    value,
-		Digits:   fmt.Sprintf("%0*s", k, value.String()), // zero-padded on the left to exactly k digits
+		Digits:   digits,
 		Duration: elapsed,
 	}, nil
+}
+
+const pow10DirectLimit = 10_000
+
+// pow10WithContext computes 10^k, checking ctx.Err() at each squaring step
+// when k is large.
+func pow10WithContext(ctx context.Context, k int) (*big.Int, error) {
+	if k < pow10DirectLimit {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(k)), nil), nil
+	}
+	res := big.NewInt(1)
+	base := big.NewInt(10)
+	exp := k
+	for exp > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if exp&1 == 1 {
+			res.Mul(res, base)
+		}
+		exp >>= 1
+		if exp > 0 {
+			base.Mul(base, base)
+		}
+	}
+	return res, nil
 }

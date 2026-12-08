@@ -33,15 +33,18 @@ func WriteCalculationStatus(out io.Writer, err error, duration time.Duration) in
 		return apperrors.ExitSuccess
 	}
 
-	suffix := ""
-	if duration > 0 {
-		suffix = fmt.Sprintf(" after %s%s%s", ui.ColorYellow(), duration, ui.ColorReset())
-	}
-
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
+		suffix := ""
+		if duration > 0 {
+			suffix = fmt.Sprintf(" after %s%s%s", ui.ColorYellow(), duration, ui.ColorReset())
+		}
 		fmt.Fprintf(out, "Status: Failure (Timeout). The execution limit was reached%s.\n", suffix)
 	case errors.Is(err, context.Canceled):
+		suffix := ""
+		if duration > 0 {
+			suffix = fmt.Sprintf(" after %s", duration)
+		}
 		fmt.Fprintf(out, "%sStatus: Canceled%s.%s\n", ui.ColorYellow(), suffix, ui.ColorReset())
 	default:
 		fmt.Fprintf(out, "Status: Failure. An unexpected error occurred: %v\n", err)

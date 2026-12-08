@@ -1,37 +1,46 @@
 package tui
 
 import (
+	"sync/atomic"
+
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
 )
 
-// Style variables for the TUI dashboard.
-// Initialized from the ui theme system via initTUIStyles().
-var (
-	panelStyle         lipgloss.Style
-	headerStyle        lipgloss.Style
-	titleStyle         lipgloss.Style
-	versionStyle       lipgloss.Style
-	elapsedStyle       lipgloss.Style
-	logTimeStyle       lipgloss.Style
-	logAlgoStyle       lipgloss.Style
-	logProgressStyle   lipgloss.Style
-	logSuccessStyle    lipgloss.Style
-	logErrorStyle      lipgloss.Style
-	metricLabelStyle   lipgloss.Style
-	metricValueStyle   lipgloss.Style
-	chartBarStyle      lipgloss.Style
-	chartEmptyStyle    lipgloss.Style
-	footerKeyStyle     lipgloss.Style
-	footerDescStyle    lipgloss.Style
-	statusRunningStyle lipgloss.Style
-	statusPausedStyle  lipgloss.Style
-	statusDoneStyle    lipgloss.Style
-	statusErrorStyle   lipgloss.Style
-	cpuSparklineStyle  lipgloss.Style
-	memSparklineStyle  lipgloss.Style
-)
+// tuiStyles holds an immutable snapshot of all lipgloss styles used by the TUI
+// dashboard. Swapping the snapshot atomically via activeStyles prevents data
+// races between initTUIStyles and concurrent renderers under -race.
+type tuiStyles struct {
+	panel         lipgloss.Style
+	header        lipgloss.Style
+	title         lipgloss.Style
+	version       lipgloss.Style
+	elapsed       lipgloss.Style
+	logTime       lipgloss.Style
+	logAlgo       lipgloss.Style
+	logProgress   lipgloss.Style
+	logSuccess    lipgloss.Style
+	logError      lipgloss.Style
+	metricLabel   lipgloss.Style
+	metricValue   lipgloss.Style
+	chartBar      lipgloss.Style
+	chartEmpty    lipgloss.Style
+	footerKey     lipgloss.Style
+	footerDesc    lipgloss.Style
+	statusRunning lipgloss.Style
+	statusPaused  lipgloss.Style
+	statusDone    lipgloss.Style
+	statusError   lipgloss.Style
+	cpuSparkline  lipgloss.Style
+	memSparkline  lipgloss.Style
+}
+
+var activeStyles atomic.Pointer[tuiStyles]
+
+func currentStyles() *tuiStyles {
+	return activeStyles.Load()
+}
 
 // init builds the TUI styles once at package load so that tests and callers
 // that exercise rendering helpers without going through Run() observe a
@@ -45,90 +54,68 @@ func init() {
 
 // initTUIStyles rebuilds all TUI styles from the current ui theme and the named
 // palette ("" or "dark" for the default, "high-contrast" for the accessible
-// one). Idempotent: safe to call multiple times.
-//
-// The palette arrives as an argument because internal/ui no longer reads
-// FIBCALC_TUI_THEME for itself (audit CFG-02): the value is parsed by
-// internal/config, like every other setting, and travels down with the config.
+// one) and publishes the snapshot atomically. Idempotent and safe for concurrent
+// readers.
 func initTUIStyles(themeName string) {
 	t := ui.TUIThemeFor(themeName)
-
-	panelStyle = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(t.Border).
-		Background(t.Bg).
-		Foreground(t.Text)
-
-	headerStyle = lipgloss.NewStyle().
-		Bold(true).
-		Foreground(t.Accent).
-		Background(t.Bg).
-		Padding(0, 1)
-
-	titleStyle = lipgloss.NewStyle().
-		Bold(true).
-		Foreground(t.Accent)
-
-	versionStyle = lipgloss.NewStyle().
-		Foreground(t.Dim)
-
-	elapsedStyle = lipgloss.NewStyle().
-		Foreground(t.Accent)
-
-	logTimeStyle = lipgloss.NewStyle().
-		Foreground(t.Dim)
-
-	logAlgoStyle = lipgloss.NewStyle().
-		Foreground(t.Info)
-
-	logProgressStyle = lipgloss.NewStyle().
-		Foreground(t.Accent)
-
-	logSuccessStyle = lipgloss.NewStyle().
-		Foreground(t.Success)
-
-	logErrorStyle = lipgloss.NewStyle().
-		Foreground(t.Error)
-
-	metricLabelStyle = lipgloss.NewStyle().
-		Foreground(t.Dim)
-
-	metricValueStyle = lipgloss.NewStyle().
-		Foreground(t.Accent).
-		Bold(true)
-
-	chartBarStyle = lipgloss.NewStyle().
-		Foreground(t.Accent)
-
-	chartEmptyStyle = lipgloss.NewStyle().
-		Foreground(t.Dim)
-
-	footerKeyStyle = lipgloss.NewStyle().
-		Foreground(t.Accent).
-		Bold(true)
-
-	footerDescStyle = lipgloss.NewStyle().
-		Foreground(t.Dim)
-
-	statusRunningStyle = lipgloss.NewStyle().
-		Foreground(t.Success).
-		Bold(true)
-
-	statusPausedStyle = lipgloss.NewStyle().
-		Foreground(t.Warning).
-		Bold(true)
-
-	statusDoneStyle = lipgloss.NewStyle().
-		Foreground(t.Accent).
-		Bold(true)
-
-	statusErrorStyle = lipgloss.NewStyle().
-		Foreground(t.Error).
-		Bold(true)
-
-	cpuSparklineStyle = lipgloss.NewStyle().
-		Foreground(t.Accent)
-
-	memSparklineStyle = lipgloss.NewStyle().
-		Foreground(t.Warning)
+	s := &tuiStyles{
+		panel: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(t.Border).
+			Background(t.Bg).
+			Foreground(t.Text),
+		header: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(t.Accent).
+			Background(t.Bg).
+			Padding(0, 1),
+		title: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(t.Accent),
+		version: lipgloss.NewStyle().
+			Foreground(t.Dim),
+		elapsed: lipgloss.NewStyle().
+			Foreground(t.Accent),
+		logTime: lipgloss.NewStyle().
+			Foreground(t.Dim),
+		logAlgo: lipgloss.NewStyle().
+			Foreground(t.Info),
+		logProgress: lipgloss.NewStyle().
+			Foreground(t.Accent),
+		logSuccess: lipgloss.NewStyle().
+			Foreground(t.Success),
+		logError: lipgloss.NewStyle().
+			Foreground(t.Error),
+		metricLabel: lipgloss.NewStyle().
+			Foreground(t.Dim),
+		metricValue: lipgloss.NewStyle().
+			Foreground(t.Accent).
+			Bold(true),
+		chartBar: lipgloss.NewStyle().
+			Foreground(t.Accent),
+		chartEmpty: lipgloss.NewStyle().
+			Foreground(t.Dim),
+		footerKey: lipgloss.NewStyle().
+			Foreground(t.Accent).
+			Bold(true),
+		footerDesc: lipgloss.NewStyle().
+			Foreground(t.Dim),
+		statusRunning: lipgloss.NewStyle().
+			Foreground(t.Success).
+			Bold(true),
+		statusPaused: lipgloss.NewStyle().
+			Foreground(t.Warning).
+			Bold(true),
+		statusDone: lipgloss.NewStyle().
+			Foreground(t.Accent).
+			Bold(true),
+		statusError: lipgloss.NewStyle().
+			Foreground(t.Error).
+			Bold(true),
+		cpuSparkline: lipgloss.NewStyle().
+			Foreground(t.Accent),
+		memSparkline: lipgloss.NewStyle().
+			Foreground(t.Warning),
+	}
+	activeStyles.Store(s)
 }

@@ -100,10 +100,23 @@ func (s *ProgressSubject) Unregister(observer ProgressObserver) {
 //   - calcIndex: The calculator instance identifier.
 //   - progress: The normalized progress value (0.0 to 1.0).
 func (s *ProgressSubject) Notify(calcIndex int, progress float64) {
+	var stackBuf [4]ProgressObserver
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	n := len(s.observers)
+	if n == 0 {
+		s.mu.RUnlock()
+		return
+	}
+	var snapshot []ProgressObserver
+	if n <= len(stackBuf) {
+		snapshot = stackBuf[:n]
+	} else {
+		snapshot = make([]ProgressObserver, n)
+	}
+	copy(snapshot, s.observers)
+	s.mu.RUnlock()
 
-	for _, observer := range s.observers {
+	for _, observer := range snapshot {
 		observer.Update(calcIndex, progress)
 	}
 }

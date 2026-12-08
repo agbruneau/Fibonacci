@@ -73,8 +73,8 @@ func run() (err error) {
 	//   - Small: edge cases + early indices.
 	//   - Medium: 1k..10k, schoolbook + Karatsuba.
 	//   - Large (Audit-PRD E8-R1 / ADR-0004 §B5): exercise the FFT
-	//     activation regime (default fftThreshold ≈ 115 kbits ≈ 35k
-	//     decimal digits, so F(100k) and above sit in the FFT regime).
+	//     activation regime (default fftThreshold ≈ 220 kbits ≈ 66k
+	//     decimal digits, so large targets cross into the FFT regime).
 	targets := []uint64{
 		0, 1, 2, 3, 4, 5, 10, 20, 50, 92, 93, 94, 100,
 		128, 256, 512, 1000, 1024,

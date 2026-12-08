@@ -101,7 +101,7 @@ func stepProgress(i, numBits int) float64 {
 //   - i: The current bit index being processed, counting down from numBits-1.
 //   - numBits: The total number of bits in n.
 func ReportStepProgress(progressReporter ProgressCallback, lastReported *float64, i, numBits int) {
-	if numBits <= 0 {
+	if numBits <= 0 || progressReporter == nil || lastReported == nil {
 		return
 	}
 	currentProgress := stepProgress(i, numBits)

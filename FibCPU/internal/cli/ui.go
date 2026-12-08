@@ -61,12 +61,14 @@ func (p *progressLine) Draw(text string) {
 	p.frame++
 
 	line := frame + text
+	lineLen := utf8.RuneCountInString(line)
 	// Pad to the previous width so a shrinking line does not leave a tail
 	// behind — the ETA field in particular goes from "ETA: 1m20s" to "ETA: < 1s".
-	if pad := p.width - utf8.RuneCountInString(line); pad > 0 {
+	if pad := p.width - lineLen; pad > 0 {
 		line += strings.Repeat(" ", pad)
+		lineLen = p.width
 	}
-	p.width = utf8.RuneCountInString(line)
+	p.width = lineLen
 
 	fmt.Fprintf(p.out, "\r%s", line)
 }

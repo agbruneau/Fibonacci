@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math/big"
+	"sync"
 	"testing"
 )
 
@@ -130,14 +131,18 @@ func TestFibBig_FFTBound(t *testing.T) {
 	const n uint64 = 800_000
 	const fftThresholdBits = 500_000
 
-	fn := fibBig(n)
+	var fn, fn1, fn2 *big.Int
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); fn = fibBig(n) }()
+	go func() { defer wg.Done(); fn1 = fibBig(n - 1) }()
+	go func() { defer wg.Done(); fn2 = fibBig(n - 2) }()
+	wg.Wait()
+
 	if fn.BitLen() < fftThresholdBits {
 		t.Fatalf("F(%d) has %d bits, expected >= %d (FFT-bound precondition)",
 			n, fn.BitLen(), fftThresholdBits)
 	}
-
-	fn1 := fibBig(n - 1)
-	fn2 := fibBig(n - 2)
 
 	sum := new(big.Int).Add(fn1, fn2)
 	if sum.Cmp(fn) != 0 {

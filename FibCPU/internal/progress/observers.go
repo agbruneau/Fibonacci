@@ -5,6 +5,7 @@ package progress
 import (
 	"context"
 	"log/slog"
+	"math"
 	"sync"
 )
 
@@ -53,12 +54,14 @@ func NewChannelObserver(ch chan<- ProgressUpdate) *ChannelObserver {
 //   - calcIndex: The calculator instance identifier.
 //   - progress: The normalized progress value (0.0 to 1.0).
 func (o *ChannelObserver) Update(calcIndex int, progress float64) {
-	if o.channel == nil {
+	if o.channel == nil || math.IsNaN(progress) {
 		return
 	}
 
-	// Clamp progress to valid range
-	if progress > 1.0 {
+	// Clamp progress to valid [0.0, 1.0] range
+	if progress < 0.0 {
+		progress = 0.0
+	} else if progress > 1.0 {
 		progress = 1.0
 	}
 

@@ -163,22 +163,35 @@ func TestComputeNilResult(t *testing.T) {
 func TestComputeZeroDuration(t *testing.T) {
 	t.Parallel()
 	ind := Compute(big.NewInt(55), 10, 0)
-	if ind.BitsPerSecond != 0 {
-		t.Errorf("expected zero indicators for zero duration")
+	if ind.BitsPerSecond != 0 || ind.DigitsPerSecond != 0 || ind.StepsPerSecond != 0 {
+		t.Errorf("expected zero throughput for zero duration, got bps=%f dps=%f sps=%f",
+			ind.BitsPerSecond, ind.DigitsPerSecond, ind.StepsPerSecond)
+	}
+	if ind.DigitalRoot != 1 {
+		t.Errorf("DigitalRoot = %d, want 1 for F(10)=55", ind.DigitalRoot)
+	}
+	if ind.LastDigits != "55" {
+		t.Errorf("LastDigits = %q, want \"55\"", ind.LastDigits)
+	}
+	if ind.DoublingSteps != 4 {
+		t.Errorf("DoublingSteps = %d, want 4", ind.DoublingSteps)
 	}
 }
 
 func TestGoldenRatioDeviationConverges(t *testing.T) {
 	t.Parallel()
-	// For larger n, the deviation should get smaller
-	prevDeviation := math.MaxFloat64
-	for _, n := range []int{50, 100, 500, 1000} {
-		result := fibSmall(n)
-		ind := Compute(result, uint64(n), time.Second)
-		if ind.GoldenRatioDeviation >= prevDeviation {
-			t.Logf("n=%d: deviation=%f%% (prev=%f%%)", n, ind.GoldenRatioDeviation, prevDeviation)
-		}
-		prevDeviation = ind.GoldenRatioDeviation
+	ns := []uint64{50, 100, 500, 1000}
+	devs := make([]float64, len(ns))
+	for i, n := range ns {
+		ind := Compute(fibSmall(int(n)), n, time.Second)
+		devs[i] = ind.GoldenRatioDeviation
+	}
+	if !(devs[len(devs)-1] < devs[0]) {
+		t.Errorf("expected GoldenRatioDeviation to shrink from n=%d (%f%%) to n=%d (%f%%)",
+			ns[0], devs[0], ns[len(ns)-1], devs[len(devs)-1])
+	}
+	if devs[len(devs)-1] >= 0.5 {
+		t.Errorf("expected GoldenRatioDeviation(1000) < 0.5%%, got %f%%", devs[len(devs)-1])
 	}
 }
 
@@ -188,6 +201,9 @@ func TestFormatBitsPerSecond(t *testing.T) {
 		bps  float64
 		want string
 	}{
+		{math.NaN(), "0 bit/s"},
+		{math.Inf(1), "0 bit/s"},
+		{-10, "0 bit/s"},
 		{500, "500 bit/s"},
 		{1500, "1.50 Kbit/s"},
 		{2_500_000, "2.50 Mbit/s"},
@@ -245,20 +261,119 @@ func TestComputeLiveZeroProgress(t *testing.T) {
 	}
 }
 
+func TestComputeLiveEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		progress float64
+	}{
+		{"NaN", math.NaN()},
+		{"PosInf", math.Inf(1)},
+		{"NegInf", math.Inf(-1)},
+		{"Negative", -0.5},
+	} {
+		ind := ComputeLive(1_000_000, tc.progress, time.Second)
+		if ind.BitsPerSecond != 0 || ind.DigitsPerSecond != 0 || ind.StepsPerSecond != 0 {
+			t.Errorf("ComputeLive(%s) returned non-zero throughput: %+v", tc.name, ind)
+		}
+	}
+
+	clamped := ComputeLive(1_000_000, 2.5, time.Second)
+	full := ComputeLive(1_000_000, 1.0, time.Second)
+	if clamped.BitsPerSecond != full.BitsPerSecond || clamped.StepsPerSecond != full.StepsPerSecond {
+		t.Errorf("ComputeLive(2.5) = %+v, want clamped to 1.0 = %+v", clamped, full)
+	}
+}
+
 func TestFormatDigitsPerSecond(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		dps  float64
 		want string
 	}{
+		{math.NaN(), "0 digits/s"},
+		{math.Inf(1), "0 digits/s"},
+		{-1, "0 digits/s"},
 		{500, "500 digits/s"},
 		{1500, "1.50 K digits/s"},
 		{2_500_000, "2.50 M digits/s"},
+		{3_500_000_000, "3.50 G digits/s"},
 	}
 	for _, tt := range tests {
 		got := FormatDigitsPerSecond(tt.dps)
 		if got != tt.want {
 			t.Errorf("FormatDigitsPerSecond(%f) = %q, want %q", tt.dps, got, tt.want)
+		}
+	}
+}
+
+func TestFormatUint128UnpaddedZero(t *testing.T) {
+	t.Parallel()
+	var buf [maxFastLastDigits]byte
+	start := formatUint128Unpadded(&buf, 0, 0)
+	if got := string(buf[start:]); got != "0" {
+		t.Errorf("formatUint128Unpadded(0, 0) = %q, want \"0\"", got)
+	}
+}
+
+func TestParallelScansMatchSequentialOracle(t *testing.T) {
+	t.Parallel()
+
+	// Build a deterministic large integer exceeding 2*parallelScanThresholdChunks
+	// (~70K 64-bit chunks ≈ 560 KiB) with an odd word count on 32-bit targets too.
+	const numChunks = 2*parallelScanThresholdChunks + 17
+	raw := make([]byte, numChunks*8+3)
+	rng := rand.New(rand.NewPCG(0x50415241, 0x00000001))
+	for i := range raw {
+		raw[i] = byte(rng.Uint32())
+	}
+	raw[0] |= 0x80 // guarantee non-zero top byte
+	bigVal := new(big.Int).SetBytes(raw)
+	words := bigVal.Bits()
+
+	wantDR := oracleDigitalRoot(bigVal)
+	wantLast20 := oracleLastNDigits(bigVal, 20)
+	m5 := pow5Table[20]
+	wantR5 := new(big.Int).Mod(bigVal, new(big.Int).SetUint64(m5)).Uint64()
+
+	// Exercise public Compute (fused parallel path) as well as standalone helpers.
+	ind := Compute(bigVal, 10_000_000, 2*time.Second)
+	if ind.DigitalRoot != wantDR {
+		t.Errorf("Compute parallel DigitalRoot = %d, want %d", ind.DigitalRoot, wantDR)
+	}
+	if ind.LastDigits != wantLast20 {
+		t.Errorf("Compute parallel LastDigits = %q, want %q", ind.LastDigits, wantLast20)
+	}
+	if got := digitalRoot(bigVal); got != wantDR {
+		t.Errorf("digitalRoot parallel = %d, want %d", got, wantDR)
+	}
+	if got := modPow5(words, m5); got != wantR5 {
+		t.Errorf("modPow5 parallel = %d, want %d", got, wantR5)
+	}
+
+	// Verify parallel block helpers directly across varied multiple-of-3 chunk sizes
+	// (including block sizes smaller and larger than fusedTileChunks).
+	n64 := chunkCount64(len(words))
+	for _, chunkN64 := range []int{300, 4095, 4098, 12288, 32769} {
+		numBlocks := (n64 + chunkN64 - 1) / chunkN64
+		if numBlocks < 2 {
+			continue
+		}
+		if gotDR, gotLast := computeFusedParallel(words, 20, chunkN64, numBlocks); gotDR != wantDR || gotLast != wantLast20 {
+			t.Fatalf("computeFusedParallel(chunk=%d, blocks=%d) = (%d, %q), want (%d, %q)",
+				chunkN64, numBlocks, gotDR, gotLast, wantDR, wantLast20)
+		}
+		gotMod9 := digitalRootParallelMod9(words, chunkN64, numBlocks)
+		gotDR := int(gotMod9)
+		if gotDR == 0 {
+			gotDR = 9
+		}
+		if gotDR != wantDR {
+			t.Fatalf("digitalRootParallelMod9(chunk=%d) = %d, want %d", chunkN64, gotDR, wantDR)
+		}
+		if gotR5 := modPow5Parallel(words, m5, chunkN64, numBlocks); gotR5 != wantR5 {
+			t.Fatalf("modPow5Parallel(chunk=%d) = %d, want %d", chunkN64, gotR5, wantR5)
 		}
 	}
 }

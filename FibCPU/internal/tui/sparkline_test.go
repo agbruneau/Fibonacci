@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"math"
 	"testing"
 )
 
@@ -80,6 +81,13 @@ func TestRingBuffer_Reset(t *testing.T) {
 	}
 	if rb.Slice() != nil {
 		t.Error("expected nil slice after reset")
+	}
+
+	rs := NewRing[string](3)
+	rs.Push("retained-secret")
+	rs.Reset()
+	if rs.data[0] != "" {
+		t.Errorf("Reset must clear backing slice references, got %q", rs.data[0])
 	}
 }
 
@@ -200,13 +208,16 @@ func TestRenderSparkline_Gradient(t *testing.T) {
 
 func TestRenderSparkline_Clamping(t *testing.T) {
 	t.Parallel()
-	got := RenderSparkline([]float64{-10, 150})
+	got := RenderSparkline([]float64{-10, 150, math.NaN(), math.Inf(1), math.Inf(-1)})
 	runes := []rune(got)
-	if runes[0] != '▁' {
-		t.Errorf("negative not clamped to min: got %c", runes[0])
+	if len(runes) != 5 {
+		t.Fatalf("expected 5 runes, got %d", len(runes))
 	}
-	if runes[1] != '█' {
-		t.Errorf("over-100 not clamped to max: got %c", runes[1])
+	if runes[0] != '▁' || runes[2] != '▁' || runes[4] != '▁' {
+		t.Errorf("negative/NaN/-Inf not clamped to min: %q", got)
+	}
+	if runes[1] != '█' || runes[3] != '█' {
+		t.Errorf("over-100/+Inf not clamped to max: %q", got)
 	}
 }
 

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"sort"
 	"sync"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
@@ -36,12 +38,21 @@ const ProgressBufferMultiplier = 5
 // Returns:
 //   - []CalculationResult: A slice containing the results of each calculation.
 func ExecuteCalculations(ctx context.Context, cfg ExecutionConfig) []CalculationResult {
+	reporter := cfg.ProgressReporter
+	if reporter == nil {
+		reporter = NullProgressReporter{}
+	}
+	out := cfg.Out
+	if out == nil {
+		out = io.Discard
+	}
+
 	results := make([]CalculationResult, len(cfg.Calculators))
 	progressChan := make(chan progress.ProgressUpdate, len(cfg.Calculators)*ProgressBufferMultiplier)
 
 	var displayWg sync.WaitGroup
 	displayWg.Add(1)
-	go cfg.ProgressReporter.DisplayProgress(&displayWg, progressChan, len(cfg.Calculators), cfg.Out)
+	go reporter.DisplayProgress(&displayWg, progressChan, len(cfg.Calculators), out)
 
 	// Fast path: single calculator doesn't need errgroup overhead
 	if len(cfg.Calculators) == 1 {
@@ -133,6 +144,7 @@ func AnalyzeComparisonResults(results []CalculationResult, presOpts Presentation
 
 	var firstValidResult *CalculationResult
 	var firstError error
+	var firstErrorDuration time.Duration
 	successCount := 0
 
 	for i := range results {
@@ -144,6 +156,7 @@ func AnalyzeComparisonResults(results []CalculationResult, presOpts Presentation
 			// fall back to the first error when all are cancellations.
 			if firstError == nil || (errors.Is(firstError, context.Canceled) && !errors.Is(results[i].Err, context.Canceled)) {
 				firstError = results[i].Err
+				firstErrorDuration = results[i].Duration
 			}
 		} else {
 			successCount++
@@ -164,7 +177,7 @@ func AnalyzeComparisonResults(results []CalculationResult, presOpts Presentation
 			// failure — never report success.
 			return apperrors.ExitErrorGeneric
 		}
-		return errHandler.HandleError(firstError, 0, errOut)
+		return errHandler.HandleError(firstError, firstErrorDuration, errOut)
 	}
 
 	if HasResultMismatch(results) {
@@ -188,16 +201,25 @@ const MismatchMessage = "Global Status: CRITICAL ERROR! An inconsistency was det
 // cross-algorithm consistency check, shared by the comparison report and the
 // quiet-mode fast path so the two cannot drift.
 func HasResultMismatch(results []CalculationResult) bool {
-	firstIdx := -1
+	var firstResult *big.Int
+	hasFirst := false
 	for i := range results {
 		if results[i].Err != nil {
 			continue
 		}
-		if firstIdx == -1 {
-			firstIdx = i
+		if !hasFirst {
+			firstResult = results[i].Result
+			hasFirst = true
 			continue
 		}
-		if results[i].Result.Cmp(results[firstIdx].Result) != 0 {
+		a := results[i].Result
+		if a == nil || firstResult == nil {
+			if a != firstResult {
+				return true
+			}
+			continue
+		}
+		if a.Cmp(firstResult) != 0 {
 			return true
 		}
 	}

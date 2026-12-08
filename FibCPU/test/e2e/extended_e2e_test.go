@@ -51,6 +51,15 @@ func TestCLI_ErrorCases(t *testing.T) {
 	skipShortE2E(t)
 	binPath := buildBinary(t)
 
+	// Create a regular file whose path is used as a parent directory for --output
+	// so os.MkdirAll fails deterministically at runtime on all platforms (an
+	// embedded NUL byte in argv fails fork/exec before fibcalc even starts).
+	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("failed to create blocker file: %v", err)
+	}
+	invalidOutPath := filepath.Join(blockerFile, "out.txt")
+
 	tests := []struct {
 		name     string
 		args     []string
@@ -68,7 +77,7 @@ func TestCLI_ErrorCases(t *testing.T) {
 		},
 		{
 			name:     "Invalid Output Path",
-			args:     []string{"-n", "10", "--output", "\x00invalid/path.txt"},
+			args:     []string{"-n", "10", "--output", invalidOutPath},
 			wantCode: 1, // ExitErrorGeneric: runtime file write error
 		},
 		{
@@ -115,6 +124,8 @@ func TestCLI_ErrorCases(t *testing.T) {
 				if exitErr.ExitCode() != tt.wantCode {
 					t.Errorf("Expected exit code %d, got %d", tt.wantCode, exitErr.ExitCode())
 				}
+			} else {
+				t.Fatalf("Expected *exec.ExitError, got %T: %v", err, err)
 			}
 		})
 	}

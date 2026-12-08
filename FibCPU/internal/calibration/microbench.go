@@ -6,12 +6,12 @@ import (
 	"context"
 	"math/big"
 	"math/bits"
-	"runtime"
 	"sort"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -54,9 +54,10 @@ const MicroBenchTimeout = 400 * time.Millisecond
 // synchronization (audit TYP-02).
 var microBenchTestSizes = [...]int{
 	500,   // ~32K bits - small, standard math/big territory
-	2000,  // ~128K bits - medium, near parallel threshold
-	8000,  // ~512K bits - large, near FFT threshold
-	16000, // ~1M bits - very large, FFT territory
+	2000,  // ~128K bits - medium, just past bigfft floor
+	3500,  // ~224K bits - brackets the measured 220K-bit FFT crossover
+	8000,  // ~512K bits - large, clear FFT win
+	16000, // ~1M bits - very large, deep FFT territory
 }
 
 // MicroBenchTestSizes returns the default word sizes tested by the quick
@@ -357,8 +358,8 @@ func (mb *MicroBenchmark) analyzeResults(results []testResult) ThresholdResults 
 		// always accepted and persisted, however marginal, and CompleteStrategy
 		// was unreachable except on total failure. Defaults are not a
 		// measurement and must not carry the confidence of one.
-		FFTThreshold:      500000,
-		ParallelThreshold: 4096,
+		FFTThreshold:      config.EstimateOptimalFFTThreshold(),
+		ParallelThreshold: config.EstimateOptimalParallelThreshold(),
 		Confidence:        0.0,
 	}
 
@@ -388,11 +389,6 @@ func (mb *MicroBenchmark) analyzeResults(results []testResult) ThresholdResults 
 		tr.FFTThreshold = fftCrossover
 		tr.Confidence = timingStability(results) * decisiveness
 	}
-
-	// Parallel crossover is not currently measured (runSingleTest ignores
-	// the parallel flag); keep the conservative default without a
-	// confidence bonus.
-	_ = mb.findParallelCrossover(bySize)
 
 	// Cap confidence at 1.0
 	if tr.Confidence > 1.0 {
@@ -440,7 +436,6 @@ const (
 	// as a crossover. Without it (audit M-01) a one-percent difference — well
 	// inside the spread these short runs show — was enough to move the
 	// persisted threshold by a factor of four between consecutive startups.
-	// findParallelCrossover has always required the same 10%.
 	fftCrossoverMargin = 0.9
 
 	// decisiveSpeedup is the speedup at which a crossover is considered
@@ -543,49 +538,4 @@ func decisivenessOf(ratio float64) float64 {
 		return 1
 	}
 	return d
-}
-
-// findParallelCrossover determines the bit size where parallelism becomes
-// beneficial. Returns 0 when no crossover was observed — analyzeResults
-// owns the conservative default (see findFFTCrossover; FIB-03 applies
-// identically here, and today the crossover it computes is unused for a
-// confidence bonus since runSingleTest does not branch on parallel).
-func (mb *MicroBenchmark) findParallelCrossover(bySize map[int][]testResult) int {
-	if runtime.NumCPU() <= 1 {
-		return 0 // No parallelism on single-core
-	}
-
-	var crossoverSize int
-
-	for size, results := range bySize {
-		var seqDur, parDur time.Duration
-		var seqCount, parCount int
-
-		for _, r := range results {
-			if !r.useFFT { // Only compare math/big seq vs par
-				if r.parallel {
-					parDur += r.duration
-					parCount++
-				} else {
-					seqDur += r.duration
-					seqCount++
-				}
-			}
-		}
-
-		if seqCount > 0 && parCount > 0 {
-			avgSeq := seqDur / time.Duration(seqCount)
-			avgPar := parDur / time.Duration(parCount)
-
-			// Parallel is faster at this size (require at least 10% improvement)
-			if avgPar < avgSeq*9/10 {
-				bitSize := size * bits.UintSize
-				if crossoverSize == 0 || bitSize < crossoverSize {
-					crossoverSize = bitSize
-				}
-			}
-		}
-	}
-
-	return crossoverSize
 }

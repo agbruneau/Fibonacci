@@ -187,12 +187,8 @@ func TestHeuristicThresholdInvariants(t *testing.T) {
 			}
 
 			gotFFT := estimateFFTThresholdForHeuristic(h)
-			wantFFT := 220000
-			if 32<<(^uint(0)>>63) != 64 {
-				wantFFT = 110000
-			}
-			if gotFFT != wantFFT {
-				t.Errorf("fft(%+v) = %d, want %d", h, gotFFT, wantFFT)
+			if gotFFT != 220000 {
+				t.Errorf("fft(%+v) = %d, want 220000", h, gotFFT)
 			}
 		}
 	}

@@ -84,9 +84,10 @@ func New(args []string, errWriter io.Writer, opts ...AppOption) (*Application, e
 
 	if cfgWithProfile, loaded := calibration.LoadCachedCalibration(cfg, cfg.CalibrationProfile); loaded && cfgWithProfile.Validate(availableAlgos) == nil {
 		cfg = cfgWithProfile
-	} else {
-		cfg = config.ApplyAdaptiveThresholds(cfg)
 	}
+	// Always fill any threshold still left at 0 (auto), even after loading a
+	// partial cached profile; explicit or cached non-zero values are preserved.
+	cfg = config.ApplyAdaptiveThresholds(cfg)
 
 	app.Config = cfg
 	return app, nil

@@ -1,10 +1,13 @@
 package orchestration
 
 import (
+	"math"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
 )
+
+const maxETADuration = 24 * time.Hour
 
 // ProgressAggregator manages multi-calculator progress aggregation with ETA
 // estimation: it keeps the latest fraction reported by each calculator,
@@ -56,15 +59,29 @@ type AggregatedProgress struct {
 // ETA stays stable even when updates arrive at irregular intervals. Updates
 // carrying an out-of-range CalculatorIndex are ignored.
 func (a *ProgressAggregator) Update(update progress.ProgressUpdate) AggregatedProgress {
-	if i := update.CalculatorIndex; i >= 0 && i < len(a.progresses) {
-		a.progresses[i] = update.Value
+	i := update.CalculatorIndex
+	if i < 0 || i >= len(a.progresses) || math.IsNaN(update.Value) || math.IsInf(update.Value, 0) {
+		avg := a.CalculateAverage()
+		return AggregatedProgress{
+			CalculatorIndex: update.CalculatorIndex,
+			Value:           update.Value,
+			AverageProgress: avg,
+			ETA:             capETA(a.progressRate, avg),
+		}
 	}
+	val := update.Value
+	if val < 0 {
+		val = 0
+	} else if val > 1 {
+		val = 1
+	}
+	a.progresses[i] = val
 	avg := a.CalculateAverage()
 	eta := a.recomputeETA(avg)
 
 	return AggregatedProgress{
 		CalculatorIndex: update.CalculatorIndex,
-		Value:           update.Value,
+		Value:           val,
 		AverageProgress: avg,
 		ETA:             eta,
 	}
@@ -144,13 +161,17 @@ func DrainChannel(progressChan <-chan progress.ProgressUpdate) {
 // duration, capped at 24h. Returns 0 when the estimate is not yet meaningful.
 // frac, not progress: see recomputeETA (gocritic importShadow).
 func capETA(rate, frac float64) time.Duration {
-	if rate <= 0 || frac >= 1.0 {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate <= 0 ||
+		math.IsNaN(frac) || math.IsInf(frac, 0) || frac >= 1.0 {
 		return 0
 	}
-	remaining := 1.0 - frac
-	eta := time.Duration((remaining / rate) * float64(time.Second))
-	if eta > 24*time.Hour {
-		eta = 24 * time.Hour
+	if frac < 0 {
+		frac = 0
 	}
-	return eta
+	remaining := 1.0 - frac
+	etaSec := remaining / rate
+	if math.IsNaN(etaSec) || math.IsInf(etaSec, 0) || etaSec >= maxETADuration.Seconds() {
+		return maxETADuration
+	}
+	return time.Duration(etaSec * float64(time.Second))
 }

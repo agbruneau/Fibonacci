@@ -92,7 +92,7 @@ func NewModel(parentCtx context.Context, calculators []orchestration.Calculator,
 // Init returns the initial commands.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
-		tickCmd(),
+		tickCmd(m.generation),
 		startCalculationCmd(m.ctx, m.ref, m.calculators, m.config, m.generation, m.logger),
 		watchContextCmd(m.ctx, m.generation),
 	)
@@ -109,6 +109,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.layoutPanels()
+		m.logs.flushContent()
 		return m, nil
 
 	case ProgressMsg:
@@ -118,6 +119,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ComparisonResultsMsg:
 		if msg.Generation == m.generation {
 			m.logs.AddResults(msg.Results)
+			m.logs.flushContent()
 		}
 		return m, nil
 
@@ -136,15 +138,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case TickMsg:
-		cmd := m.handleTick()
+		cmd := m.handleTick(msg)
 		return m, cmd
 
 	case MemStatsMsg:
-		m.metrics.UpdateMemStats(msg)
+		if msg.Generation == m.generation && !m.paused && !m.done {
+			m.metrics.UpdateMemStats(msg)
+		}
 		return m, nil
 
 	case SysStatsMsg:
-		m.chart.UpdateSysStats(msg.CPUPercent, msg.MemPercent)
+		if msg.Generation == m.generation && !m.paused && !m.done {
+			m.chart.UpdateSysStats(msg.CPUPercent, msg.MemPercent)
+		}
 		return m, nil
 
 	case CalculationCompleteMsg:

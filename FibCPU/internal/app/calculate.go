@@ -63,7 +63,7 @@ func (a *Application) executeCalculations(ctx context.Context, out io.Writer) []
 
 	var progressReporter orchestration.ProgressReporter
 	progressOut := out
-	if a.Config.Quiet {
+	if a.Config.Quiet || a.Config.MachineOutput {
 		progressOut = io.Discard
 		progressReporter = orchestration.NullProgressReporter{}
 	} else {
@@ -177,7 +177,7 @@ func (a *Application) runLastDigits(ctx context.Context, out io.Writer) int {
 		fmt.Fprintln(out, res.Digits)
 	} else {
 		fmt.Fprintf(out, "Last %d digits of F(%d): %s\n", k, n, res.Digits)
-		fmt.Fprintf(out, "Computed in %s\n", res.Duration.Round(time.Millisecond))
+		fmt.Fprintf(out, "Computed in %s\n", cli.FormatDuration(res.Duration))
 	}
 
 	// --output is honored here too (audit 2026-11-07): this path used to return

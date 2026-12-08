@@ -473,7 +473,7 @@ func TestModel_Update_TickMsg_NotPaused(t *testing.T) {
 	t.Parallel()
 	m := newTestModel(t)
 
-	updated, cmd := m.Update(TickMsg(time.Now()))
+	updated, cmd := m.Update(TickMsg{Time: time.Now(), Generation: m.generation})
 	_ = updated
 
 	// When not paused, should return a batch of sampleMemStatsCmd + tickCmd
@@ -487,7 +487,7 @@ func TestModel_Update_TickMsg_Paused(t *testing.T) {
 	m := newTestModel(t)
 	m.paused = true
 
-	updated, cmd := m.Update(TickMsg(time.Now()))
+	updated, cmd := m.Update(TickMsg{Time: time.Now(), Generation: m.generation})
 	_ = updated
 
 	// When paused, should return only tickCmd (no mem stats sampling)
@@ -522,7 +522,7 @@ func TestModel_Update_TickMsg_Done(t *testing.T) {
 	m := newTestModel(t)
 	m.done = true
 
-	_, cmd := m.Update(TickMsg(time.Now()))
+	_, cmd := m.Update(TickMsg{Time: time.Now(), Generation: m.generation})
 	if cmd != nil {
 		t.Error("expected the tick loop to stop once the model is done")
 	}
@@ -637,19 +637,22 @@ func TestModel_Update_IndicatorsMsg_StaleGeneration(t *testing.T) {
 
 func TestTickCmd_DeliversTickMsg(t *testing.T) {
 	t.Parallel()
-	cmd := tickCmd()
+	cmd := tickCmd(3)
 	if cmd == nil {
 		t.Fatal("expected non-nil command from tickCmd")
 	}
 	// Executing the command blocks for the 500ms tick interval, then must
-	// yield a TickMsg carrying the firing time.
+	// yield a TickMsg carrying the firing time and generation.
 	msg := cmd()
 	tick, ok := msg.(TickMsg)
 	if !ok {
 		t.Fatalf("expected TickMsg, got %T", msg)
 	}
-	if time.Time(tick).IsZero() {
+	if tick.Time.IsZero() {
 		t.Error("expected tick message to carry a non-zero timestamp")
+	}
+	if tick.Generation != 3 {
+		t.Errorf("tick.Generation = %d, want 3", tick.Generation)
 	}
 }
 
@@ -789,13 +792,17 @@ func TestModel_Init_ReturnsCommands(t *testing.T) {
 
 func TestSampleMemStatsCmd_ReturnsMemStatsMsg(t *testing.T) {
 	t.Parallel()
-	cmd := sampleMemStatsCmd()
+	cmd := sampleMemStatsCmd(2)
 	if cmd == nil {
 		t.Fatal("expected non-nil command from sampleMemStatsCmd")
 	}
 	msg := cmd()
-	if _, ok := msg.(MemStatsMsg); !ok {
+	ms, ok := msg.(MemStatsMsg)
+	if !ok {
 		t.Errorf("expected MemStatsMsg, got %T", msg)
+	}
+	if ms.Generation != 2 {
+		t.Errorf("MemStatsMsg.Generation = %d, want 2", ms.Generation)
 	}
 }
 
@@ -927,7 +934,7 @@ func TestModel_metricsHeight_SmallTerminal(t *testing.T) {
 
 func TestTickCmd_ReturnsCmd(t *testing.T) {
 	t.Parallel()
-	cmd := tickCmd()
+	cmd := tickCmd(0)
 	if cmd == nil {
 		t.Error("expected non-nil command from tickCmd")
 	}
@@ -975,13 +982,17 @@ func TestModel_Update_SysStatsMsg(t *testing.T) {
 
 func TestSampleSysStatsCmd_ReturnsSysStatsMsg(t *testing.T) {
 	t.Parallel()
-	cmd := sampleSysStatsCmd()
+	cmd := sampleSysStatsCmd(5)
 	if cmd == nil {
 		t.Fatal("expected non-nil command from sampleSysStatsCmd")
 	}
 	msg := cmd()
-	if _, ok := msg.(SysStatsMsg); !ok {
+	ss, ok := msg.(SysStatsMsg)
+	if !ok {
 		t.Errorf("expected SysStatsMsg, got %T", msg)
+	}
+	if ss.Generation != 5 {
+		t.Errorf("SysStatsMsg.Generation = %d, want 5", ss.Generation)
 	}
 }
 
@@ -1223,4 +1234,104 @@ func TestModel_ContextCancelledAfterDone_KeepsExitCode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestModel_StaleTickAndStatsDroppedAfterReset(t *testing.T) {
+	t.Parallel()
+	m := newTestModelWithSize(t, 100, 30)
+
+	// Reset increments generation from 0 to 1.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	restarted := updated.(Model)
+	t.Cleanup(restarted.cancel)
+
+	if restarted.generation != 1 {
+		t.Fatalf("generation = %d, want 1", restarted.generation)
+	}
+
+	// Stale TickMsg from generation 0 must NOT re-arm a duplicate tick chain.
+	_, staleCmd := restarted.Update(TickMsg{Time: time.Now(), Generation: 0})
+	if staleCmd != nil {
+		t.Error("stale generation TickMsg must return nil cmd")
+	}
+
+	// Stale MemStatsMsg and SysStatsMsg from generation 0 must be dropped.
+	afterStaleMem, _ := restarted.Update(MemStatsMsg{Alloc: 99999, Generation: 0})
+	if afterStaleMem.(Model).metrics.alloc != 0 {
+		t.Error("stale MemStatsMsg should be dropped after reset")
+	}
+	afterStaleSys, _ := restarted.Update(SysStatsMsg{CPUPercent: 88, MemPercent: 77, Generation: 0})
+	if afterStaleSys.(Model).chart.cpuHistory.Len() != 0 {
+		t.Error("stale SysStatsMsg should be dropped after reset")
+	}
+}
+
+func TestModel_CalculationComplete_CancelsContextAndHandlesFailureMismatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("success cancels run context to prevent timer and goroutine leak", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModelWithSize(t, 100, 30)
+		runCtx := m.ctx
+		updated, _ := m.Update(CalculationCompleteMsg{ExitCode: apperrors.ExitSuccess, Generation: m.generation})
+		fin := updated.(Model)
+		select {
+		case <-runCtx.Done():
+		default:
+			t.Error("expected CalculationCompleteMsg to cancel run context")
+		}
+		if fin.logs.dirty {
+			t.Error("expected CalculationCompleteMsg to commit logs.flushContent()")
+		}
+	})
+
+	t.Run("failure does not snap progress bar to 100%", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModelWithSize(t, 100, 30)
+		m.chart.AddDataPoint(0.4, 5*time.Second)
+		updated, _ := m.Update(CalculationCompleteMsg{ExitCode: apperrors.ExitErrorGeneric, Generation: m.generation})
+		fin := updated.(Model)
+		if fin.chart.averageProgress != 0.4 {
+			t.Errorf("failed run overwrote progress to %f, want 0.4", fin.chart.averageProgress)
+		}
+		if !fin.footer.hasErr {
+			t.Error("expected footer.hasErr = true on non-zero ExitCode")
+		}
+		if !strings.Contains(fin.chart.View(), "Failed after") {
+			t.Errorf("expected chart view to report failure, got: %q", fin.chart.View())
+		}
+	})
+
+	t.Run("mismatch logs error and marks footer error", func(t *testing.T) {
+		t.Parallel()
+		m := newTestModelWithSize(t, 100, 30)
+		updated, _ := m.Update(CalculationCompleteMsg{ExitCode: apperrors.ExitErrorMismatch, Generation: m.generation})
+		fin := updated.(Model)
+		if !fin.footer.hasErr {
+			t.Error("expected footer.hasErr = true on mismatch")
+		}
+		joined := strings.Join(fin.logs.entries, "\n")
+		if !strings.Contains(joined, orchestration.MismatchMessage) {
+			t.Errorf("expected mismatch message in TUI logs, got: %q", joined)
+		}
+	})
+}
+
+func TestInitTUIStyles_ConcurrentWithView_NoRace(t *testing.T) {
+	t.Parallel()
+	m := newTestModelWithSize(t, 100, 30)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			initTUIStyles("dark")
+			initTUIStyles("high-contrast")
+		}
+	}()
+	for range 50 {
+		_ = m.View()
+	}
+	<-done
+	initTUIStyles("")
 }

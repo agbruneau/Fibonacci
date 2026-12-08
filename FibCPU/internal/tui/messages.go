@@ -41,8 +41,13 @@ type ErrorMsg struct {
 	Generation uint64
 }
 
-// TickMsg triggers periodic metric sampling.
-type TickMsg time.Time
+// TickMsg triggers periodic metric sampling. Generation tags the run that
+// scheduled the tick so obsolete ticks after a Restart cannot spawn duplicate
+// concurrent timer chains.
+type TickMsg struct {
+	Time       time.Time
+	Generation uint64
+}
 
 // MemStatsMsg carries runtime memory statistics.
 type MemStatsMsg struct {
@@ -51,6 +56,7 @@ type MemStatsMsg struct {
 	NumGC        uint32
 	PauseTotalNs uint64
 	NumGoroutine int
+	Generation   uint64
 }
 
 // CalculationCompleteMsg signals that all calculations have finished.
@@ -63,6 +69,7 @@ type CalculationCompleteMsg struct {
 type SysStatsMsg struct {
 	CPUPercent float64 // 0.0 .. 100.0
 	MemPercent float64 // 0.0 .. 100.0
+	Generation uint64
 }
 
 // IndicatorsMsg carries post-calculation indicators of interest for display.

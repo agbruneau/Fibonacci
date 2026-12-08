@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
 )
 
@@ -41,6 +43,9 @@ func formatThreshold(bits int) string {
 // PrintExecutionMode displays the execution mode (single algorithm vs comparison).
 // names is the list of human-readable algorithm names that will run.
 func PrintExecutionMode(names []string, out io.Writer) {
+	if len(names) == 0 {
+		return
+	}
 	var modeDesc string
 	if len(names) > 1 {
 		modeDesc = "Parallel comparison of all algorithms"
@@ -50,4 +55,11 @@ func PrintExecutionMode(names []string, out io.Writer) {
 	}
 	fmt.Fprintf(out, "Execution mode: %s.\n", modeDesc)
 	fmt.Fprintf(out, "\n--- Starting Execution ---\n")
+}
+
+// FormatDuration formats an execution duration with sub-millisecond precision
+// (microseconds below 1ms, milliseconds below 1s, standard Go duration above)
+// so callers in internal/app avoid importing internal/format directly.
+func FormatDuration(d time.Duration) string {
+	return format.FormatExecutionDuration(d)
 }

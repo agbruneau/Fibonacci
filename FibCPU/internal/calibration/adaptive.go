@@ -83,18 +83,21 @@ func GenerateQuickParallelThresholds() []int {
 // GenerateQuickParallelThresholds; see parallelThresholdsFor for why the core
 // count is a parameter rather than a runtime read.
 func quickParallelThresholdsFor(numCPU int) []int {
-	if numCPU == 1 {
+	if numCPU <= 1 {
 		return []int{config.ThresholdDisabled}
 	}
 
-	// Reduced set for quick calibration
+	// Reduced set for quick calibration, covering the measured 16K..64K
+	// break-even band on wider topologies (PERF-14, ANOM-07).
 	switch {
 	case numCPU <= 4:
 		return []int{config.ThresholdDisabled, 2048, 4096}
 	case numCPU <= 8:
 		return []int{config.ThresholdDisabled, 2048, 4096, 8192}
-	default:
+	case numCPU <= 16:
 		return []int{config.ThresholdDisabled, 2048, 4096, 8192, 16384}
+	default:
+		return []int{config.ThresholdDisabled, 4096, 8192, 16384, 32768, 65536}
 	}
 }
 

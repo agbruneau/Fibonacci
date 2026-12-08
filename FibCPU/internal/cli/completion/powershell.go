@@ -42,7 +42,7 @@ func GeneratePowerShell(out io.Writer, algorithms []string) error {
 	// Non-algo value flags in reverse registry order (completion before timeout)
 	var psValueFlags []FlagCompletion
 	for _, f := range flagRegistry {
-		if !f.IsAlgo && !f.IsFile && f.BashGroup == "" && len(f.Values) > 0 {
+		if !f.IsAlgo && !f.IsFile && !f.OmitPowerShellSwitch && len(f.Values) > 0 {
 			psValueFlags = append(psValueFlags, f)
 		}
 	}
@@ -52,12 +52,15 @@ func GeneratePowerShell(out io.Writer, algorithms []string) error {
 
 	// Format algorithm list for PowerShell with escape-aware single-quote
 	// doubling so metacharacters in algorithm names cannot break the array.
-	psAlgoList := formatAlgoListPowerShell(algorithms)
+	psAlgoArray := "'all'"
+	if psAlgoList := formatAlgoListPowerShell(algorithms); psAlgoList != "" {
+		psAlgoArray = psAlgoList + ", 'all'"
+	}
 
 	script := fmt.Sprintf(`# PowerShell completion script for fibcalc
 # Add this to your $PROFILE
 
-$fibcalcAlgorithms = @(%s, 'all')
+$fibcalcAlgorithms = @(%s)
 
 Register-ArgumentCompleter -CommandName 'fibcalc' -Native -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
@@ -67,8 +70,13 @@ Register-ArgumentCompleter -CommandName 'fibcalc' -Native -ScriptBlock {
     )
 
     $elements = $commandAst.CommandElements
-    $lastElement = if ($elements.Count -gt 1) { $elements[-1].ToString() } else { '' }
-    $prevElement = if ($elements.Count -gt 2) { $elements[-2].ToString() } else { '' }
+    $prevElement = if ($wordToComplete -eq '' -and $elements.Count -gt 1) {
+        $elements[-1].ToString()
+    } elseif ($elements.Count -gt 2) {
+        $elements[-2].ToString()
+    } else {
+        ''
+    }
 
     # Context-aware completions
     switch ($prevElement) {
@@ -80,10 +88,12 @@ Register-ArgumentCompleter -CommandName 'fibcalc' -Native -ScriptBlock {
         [System.Management.Automation.CompletionResult]::new($_.Name, $_.Name, 'ParameterName', $_.Description)
     }
 }
-`, psAlgoList, strings.Join(optionEntries, "\n"), strings.Join(switchEntries, "\n"))
+`, psAlgoArray, strings.Join(optionEntries, "\n"), strings.Join(switchEntries, "\n"))
 
-	_, err := fmt.Fprint(out, script)
-	return err
+	if _, err := fmt.Fprint(out, script); err != nil {
+		return fmt.Errorf("completion powershell generation failed: %w", err)
+	}
+	return nil
 }
 
 // psSwitchEntry builds a single PowerShell switch entry for a flag with static values.

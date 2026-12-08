@@ -481,21 +481,25 @@ func TestMultipleAlgorithms(t *testing.T) {
 
 func TestApplyAdaptiveThresholds(t *testing.T) {
 	t.Parallel()
-	// Test case where defaults are present and should be replaced
+	// Test case where zero defaults are replaced by hardware heuristics
 	t.Run("ReplaceDefaults", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.AppConfig{
-			Threshold:         fibonacci.DefaultParallelThreshold,
-			FFTThreshold:      fibonacci.DefaultFFTThreshold,
-			StrassenThreshold: fibonacci.DefaultStrassenThreshold,
+			Threshold:         0,
+			FFTThreshold:      0,
+			StrassenThreshold: 0,
 		}
 
-		// Since we can't easily check internal calls without mocking,
-		// we mainly check that it runs safely and returns a valid config.
-		// The thresholds might remain default if the environment matches the defaults,
-		// or change if it differs.
 		newCfg := config.ApplyAdaptiveThresholds(cfg)
-		_ = newCfg
+		if newCfg.Threshold != config.EstimateOptimalParallelThreshold() {
+			t.Errorf("Threshold = %d, want %d", newCfg.Threshold, config.EstimateOptimalParallelThreshold())
+		}
+		if newCfg.FFTThreshold != config.EstimateOptimalFFTThreshold() {
+			t.Errorf("FFTThreshold = %d, want %d", newCfg.FFTThreshold, config.EstimateOptimalFFTThreshold())
+		}
+		if newCfg.StrassenThreshold != config.EstimateOptimalStrassenThreshold() {
+			t.Errorf("StrassenThreshold = %d, want %d", newCfg.StrassenThreshold, config.EstimateOptimalStrassenThreshold())
+		}
 	})
 
 	// Test case where user overrides should be preserved

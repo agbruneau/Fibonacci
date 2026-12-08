@@ -163,13 +163,22 @@ func RunCalibrationWithOptions(ctx context.Context, out io.Writer, rep Reporter,
 // fresh calibration; false when the caller must calibrate.
 func tryUseCachedCalibrationProfile(profilePath string, rep Reporter) bool {
 	profile, loaded := LoadOrCreateProfile(profilePath)
-	if !loaded || !profile.IsValid() {
+	if !loaded || !profile.IsValid() || !profileThresholdsInRange(profile) {
 		return false
 	}
 	rep.Notice("Loaded existing calibration profile from %s", effectiveProfilePath(profilePath))
 	rep.Notice("Profile: %s", profile.String())
 	rep.Notice("Using cached calibration: --threshold %d", profile.OptimalParallelThreshold)
 	return true
+}
+
+// profileThresholdsInRange enforces the same bounds as config.Validate on a
+// profile loaded from disk so forged or corrupted threshold values trigger
+// re-calibration instead of leaking into the running config.
+func profileThresholdsInRange(profile *CalibrationProfile) bool {
+	return profile.OptimalParallelThreshold >= config.ThresholdDisabled &&
+		profile.OptimalFFTThreshold >= config.ThresholdDisabled &&
+		profile.OptimalStrassenThreshold >= 0
 }
 
 // configureHardwareDetection resolves the calculator used for calibration
@@ -434,9 +443,7 @@ func AutoCalibrateWithProfile(parentCtx context.Context, cfg config.AppConfig, r
 		// config. The bounds mirror config.Validate exactly, ThresholdDisabled
 		// included: rejecting -1 here (audit H-02) threw away the calibration's
 		// own sequential/no-FFT result and silently replaced it with a default.
-		if profile.OptimalParallelThreshold >= config.ThresholdDisabled &&
-			profile.OptimalFFTThreshold >= config.ThresholdDisabled &&
-			profile.OptimalStrassenThreshold >= 0 {
+		if profileThresholdsInRange(profile) {
 			return applyCachedProfile(cfg, profile, rep), true
 		}
 		rep.Warning("Cached calibration profile has invalid thresholds, re-calibrating")
@@ -502,8 +509,10 @@ func applyCachedProfile(cfg config.AppConfig, profile *CalibrationProfile, rep R
 
 	// Report the EFFECTIVE values, which are what the calculation will use:
 	// a threshold the user pinned shows their value, not the profile's.
-	rep.Notice("Using cached calibration: parallelism=%d bits, FFT=%d bits, Strassen=%d bits",
-		updated.Threshold, updated.FFTThreshold, updated.StrassenThreshold)
+	rep.Notice("Using cached calibration: parallelism=%s, FFT=%s, Strassen=%s",
+		formatThresholdBits(updated.Threshold),
+		formatThresholdBits(updated.FFTThreshold),
+		formatThresholdBits(updated.StrassenThreshold))
 	return updated
 }
 
@@ -551,7 +560,7 @@ func finalizeStrategyResult(cfg config.AppConfig, profile *CalibrationProfile, p
 	updated.FFTThreshold = profile.OptimalFFTThreshold
 	updated.StrassenThreshold = profile.OptimalStrassenThreshold
 
-	saveCalibrationProfile(updated, profilePath, rep, profile.Confidence)
+	saveCalibrationProfile(updated, profilePath, rep, profile.Confidence, profile.CalibrationTime)
 	if announce {
 		printCalibrationOutput(updated, rep)
 	}
@@ -613,12 +622,13 @@ func applyCalibrationResults(cfg config.AppConfig, bestPar int, bestParDur time.
 //   - profilePath: The path to save the profile.
 //   - rep: The Reporter for warning messages.
 //   - confidence: The confidence score of the calibration.
-func saveCalibrationProfile(cfg config.AppConfig, profilePath string, rep Reporter, confidence float64) {
+func saveCalibrationProfile(cfg config.AppConfig, profilePath string, rep Reporter, confidence float64, calibrationTime string) {
 	profile := NewProfile()
 	profile.OptimalParallelThreshold = cfg.Threshold
 	profile.OptimalFFTThreshold = cfg.FFTThreshold
 	profile.OptimalStrassenThreshold = cfg.StrassenThreshold
 	profile.CalibrationN = CalibrationN
+	profile.CalibrationTime = calibrationTime
 	profile.Confidence = confidence
 
 	if err := profile.SaveProfile(profilePath); err != nil {
