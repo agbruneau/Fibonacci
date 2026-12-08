@@ -1,6 +1,6 @@
 # Approche 3 — FibGPU (`FibGPU/`)
 
-> **Dossier d'architecture globale** · [Vue d'ensemble](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · **Approche 3 — FibGPU (ici)** · [Analyse comparative et décision](analyse-comparative-et-decision.md)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · **Approche 3 — FibGPU (ici)** · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
 
 ## 1. Rôle et philosophie architecturale
 

@@ -1,6 +1,6 @@
 # Approche 2 — Fib (`FibPolyglotte/`)
 
-> **Dossier d'architecture globale** · [Vue d'ensemble](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · **Approche 2 — FibPolyglotte (ici)** · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · **Approche 2 — FibPolyglotte (ici)** · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
 >
 > **Sources internes** · [Racine du monorepo](../../README.md) · [`FibPolyglotte/README.md`](../../FibPolyglotte/README.md) · [`contracts/README.md`](../../FibPolyglotte/contracts/README.md) · [`CONTEXT.md`](../../FibPolyglotte/CONTEXT.md)
 

@@ -1,6 +1,6 @@
 # Analyse comparative et guide de décision
 
-> **Dossier d'architecture globale** · [Vue d'ensemble](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · **Analyse comparative et décision (ici)**
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · **Analyse comparative et décision (ici)** · [Présentation HTML](presentation.html)
 
 Ce document compare les trois approches du monorepo [`agbruneau/Fibonacci`](../../README.md) sur six axes d'architecture, recense les synergies existantes et potentielles, puis propose un guide de choix opérationnel. Tous les chiffres proviennent directement des trois fiches d'approche et des sources vérifiées du dépôt.
 

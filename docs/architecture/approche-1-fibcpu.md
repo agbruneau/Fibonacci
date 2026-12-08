@@ -1,6 +1,6 @@
 # Approche 1 — FibCalc (`FibCPU/`)
 
-> **Dossier d'architecture globale** · [Vue d'ensemble](README.md) · **Approche 1 — FibCPU (ici)** · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · **Approche 1 — FibCPU (ici)** · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
 >
 > **Monorepo `agbruneau/Fibonacci`** · Module Go `github.com/agbruneau/Fibonacci/FibCPU` · Version vérifiée : **`v5.1.0`** (`2026-12-04`) · Licence Apache 2.0 (cœur `bigfft` sous BSD-3-Clause, voir [`FibCPU/NOTICE`](../../FibCPU/NOTICE)).
 
