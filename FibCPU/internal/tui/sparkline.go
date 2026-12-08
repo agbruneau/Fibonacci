@@ -1,5 +1,7 @@
 package tui
 
+import "math"
+
 // sparklineChars maps values 0..7 to Unicode block elements ▁▂▃▄▅▆▇█.
 var sparklineChars = [8]rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
 
@@ -10,14 +12,15 @@ func RenderSparkline(values []float64) string {
 	}
 	runes := make([]rune, len(values))
 	for i, v := range values {
-		if v < 0 {
+		if math.IsNaN(v) || math.IsInf(v, -1) || v < 0 {
 			v = 0
-		}
-		if v > 100 {
+		} else if math.IsInf(v, 1) || v > 100 {
 			v = 100
 		}
 		idx := int(v / 100.0 * 7.0)
-		if idx > 7 {
+		if idx < 0 {
+			idx = 0
+		} else if idx > 7 {
 			idx = 7
 		}
 		runes[i] = sparklineChars[idx]

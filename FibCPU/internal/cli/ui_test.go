@@ -13,25 +13,6 @@ import (
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
 )
 
-// MockSpinner is retained only for tests that still reference it.
-type MockSpinner struct {
-	started bool
-	stopped bool
-	suffix  string
-}
-
-func (m *MockSpinner) Start() {
-	m.started = true
-}
-
-func (m *MockSpinner) Stop() {
-	m.stopped = true
-}
-
-func (m *MockSpinner) UpdateSuffix(suffix string) {
-	m.suffix = suffix
-}
-
 func TestDisplayResult(t *testing.T) {
 	// Initialize theme
 	ui.InitTheme(false)

@@ -61,12 +61,15 @@ func TestQuickParallelThresholdsFor_EveryCoreBranch(t *testing.T) {
 		numCPU int
 		want   []int
 	}{
+		{"zero cores is sequential only", 0, []int{seq}},
 		{"single core is sequential only", 1, []int{seq}},
 		{"two cores", 2, []int{seq, 2048, 4096}},
 		{"four cores, upper bound", 4, []int{seq, 2048, 4096}},
 		{"five cores", 5, []int{seq, 2048, 4096, 8192}},
 		{"eight cores, upper bound", 8, []int{seq, 2048, 4096, 8192}},
-		{"nine cores takes the full set", 9, []int{seq, 2048, 4096, 8192, 16384}},
+		{"nine cores", 9, []int{seq, 2048, 4096, 8192, 16384}},
+		{"sixteen cores, upper bound", 16, []int{seq, 2048, 4096, 8192, 16384}},
+		{"twenty-four cores includes 32K and 64K", 24, []int{seq, 4096, 8192, 16384, 32768, 65536}},
 	}
 
 	for _, tt := range tests {

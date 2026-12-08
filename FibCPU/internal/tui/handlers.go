@@ -10,6 +10,7 @@ import (
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/metrics"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
 )
 
 // handleProgress applies a progress update to the chart, metrics and logs.
@@ -38,50 +39,84 @@ func (m *Model) handleFinalResult(msg FinalResultMsg) tea.Cmd {
 		return nil
 	}
 	m.logs.AddFinalResult(msg)
+	m.logs.flushContent()
 	if msg.Result.Result != nil {
 		return computeIndicatorsCmd(msg)
 	}
 	return nil
 }
 
-// handleError records an error in the logs and flips header/footer to the
-// "done with error" terminal state.
+// handleError records an error in the logs, cancels the active run context to
+// release the timeout timer and watchContextCmd goroutine, and flips
+// header/footer to the "done with error" terminal state.
 func (m *Model) handleError(msg ErrorMsg) {
 	if msg.Generation != m.generation {
 		return
 	}
 	m.logs.AddError(msg)
+	m.logs.flushContent()
 	m.footer.SetError(true)
 	m.done = true
+	if m.cancel != nil {
+		m.cancel()
+	}
 	m.header.SetDone()
 	m.footer.SetDone(true)
 }
 
-// handleTick fires the periodic sampling commands when running. When paused
-// we still re-arm the tick so resuming picks up immediately, but skip the
-// expensive sampling work.
-func (m *Model) handleTick() tea.Cmd {
-	if m.done {
+// handleTick fires the periodic sampling commands when running. Obsolete ticks
+// from a previous generation (after Reset) are dropped so only one tick chain
+// stays active. When paused we still re-arm the tick so resuming picks up
+// immediately, but skip the expensive sampling work.
+func (m *Model) handleTick(msg TickMsg) tea.Cmd {
+	if m.done || msg.Generation != m.generation {
 		return nil
 	}
+	m.logs.flushContent()
 	if m.paused {
-		return tickCmd()
+		return tickCmd(m.generation)
 	}
-	return tea.Batch(sampleMemStatsCmd(), sampleSysStatsCmd(), tickCmd())
+	return tea.Batch(
+		sampleMemStatsCmd(m.generation),
+		sampleSysStatsCmd(m.generation),
+		tickCmd(m.generation),
+	)
 }
+
+type resultMismatchError struct{}
+
+func (resultMismatchError) Error() string { return orchestration.MismatchMessage }
 
 // handleCalculationComplete transitions the model to the terminal "done"
 // state for the matching generation. Stale messages from a previous
-// generation (after Reset) are dropped.
+// generation (after Reset) are dropped. Cancels the run context immediately
+// after setting m.done so the timeout timer and watchContextCmd goroutine do
+// not leak while the dashboard remains open.
 func (m *Model) handleCalculationComplete(msg CalculationCompleteMsg) {
 	if msg.Generation != m.generation {
 		return
 	}
 	m.done = true
 	m.exitCode = msg.ExitCode
+	if m.cancel != nil {
+		m.cancel()
+	}
 	m.header.SetDone()
-	m.chart.SetDone(time.Since(m.header.startTime))
+	elapsed := time.Since(m.header.startTime)
+	if msg.ExitCode != apperrors.ExitSuccess {
+		if msg.ExitCode == apperrors.ExitErrorMismatch {
+			m.logs.AddError(ErrorMsg{
+				Err:        resultMismatchError{},
+				Generation: msg.Generation,
+			})
+		}
+		m.footer.SetError(true)
+		m.chart.SetFailed(elapsed)
+	} else {
+		m.chart.SetDone(elapsed)
+	}
 	m.footer.SetDone(true)
+	m.logs.flushContent()
 }
 
 // handleContextCancelled marks the model done, maps the cancellation cause to
@@ -176,7 +211,7 @@ func (m Model) handleReset() (tea.Model, tea.Cmd) {
 
 	// Restart calculation and watchers.
 	return m, tea.Batch(
-		tickCmd(),
+		tickCmd(m.generation),
 		startCalculationCmd(m.ctx, m.ref, m.calculators, m.config, m.generation, m.logger),
 		watchContextCmd(m.ctx, m.generation),
 	)

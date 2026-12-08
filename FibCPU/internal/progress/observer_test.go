@@ -3,8 +3,8 @@ package progress
 import (
 	"bytes"
 	"log/slog"
+	"math"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -457,8 +457,6 @@ func TestMultipleObserversIntegration(t *testing.T) {
 	loggingObs := NewLoggingObserver(logger, 0.1)
 
 	// Set up mock observer to count
-	var updateCount int64
-	countingObs := &struct{ ProgressObserver }{} // Anonymous observer
 	countingObsImpl := newMockObserver()
 
 	subject.Register(channelObs)
@@ -475,10 +473,69 @@ func TestMultipleObserversIntegration(t *testing.T) {
 	}
 
 	// Verify mock received updates
-	if countingObsImpl.updateCount() != 2 {
-		t.Errorf("expected 2 mock updates, got %d", atomic.LoadInt64(&updateCount))
+	if got := countingObsImpl.updateCount(); got != 2 {
+		t.Errorf("expected 2 mock updates, got %d", got)
+	}
+}
+
+type reentrantUnregisterObserver struct {
+	subject *ProgressSubject
+	called  int
+}
+
+func (r *reentrantUnregisterObserver) Update(_ int, _ float64) {
+	r.called++
+	r.subject.Unregister(r)
+}
+
+func TestProgressSubject_NotifyReentrantAndManyObservers(t *testing.T) {
+	t.Parallel()
+
+	s := NewProgressSubject()
+	// Empty subject no-op
+	s.Notify(0, 0.5)
+
+	// Reentrant Unregister during Notify must not deadlock.
+	re := &reentrantUnregisterObserver{subject: s}
+	s.Register(re)
+	s.Notify(0, 0.5)
+	s.Notify(0, 1.0)
+	if re.called != 1 {
+		t.Errorf("reentrant observer called %d times, want 1", re.called)
 	}
 
-	// Verify no panics occurred (implicit)
-	_ = countingObs
+	// >4 observers exercises the heap snapshot path.
+	mocks := make([]*mockObserver, 6)
+	for i := range mocks {
+		mocks[i] = newMockObserver()
+		s.Register(mocks[i])
+	}
+	s.Notify(0, 0.75)
+	for i, m := range mocks {
+		if m.updateCount() != 1 {
+			t.Errorf("observer %d called %d times, want 1", i, m.updateCount())
+		}
+	}
+}
+
+func TestChannelObserver_ClampsNegativeAndIgnoresNaN(t *testing.T) {
+	t.Parallel()
+
+	ch := make(chan ProgressUpdate, 4)
+	obs := NewChannelObserver(ch)
+	obs.Update(0, math.NaN())
+	obs.Update(0, -0.5)
+
+	if len(ch) != 1 {
+		t.Fatalf("expected 1 update (NaN dropped, -0.5 clamped), got %d", len(ch))
+	}
+	upd := <-ch
+	if upd.Value != 0.0 {
+		t.Errorf("clamped value = %f, want 0.0", upd.Value)
+	}
+
+	// Nil guards in ReportStepProgress must not panic.
+	var last float64
+	ReportStepProgress(nil, &last, 0, 10)
+	ReportStepProgress(func(float64) {}, nil, 0, 10)
 }

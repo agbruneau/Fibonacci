@@ -47,6 +47,12 @@ func Run(ctx context.Context, calculators []orchestration.Calculator, cfg config
 	model.ref.SetProgram(p)
 
 	finalModel, err := runProgram(p)
+	// Always cancel the latest generation's context (not just generation 0
+	// handled by defer model.cancel()) even on p.Run error/interruption after
+	// one or more restarts, preventing timer and watchContextCmd leaks.
+	if m, ok := finalModel.(Model); ok && m.cancel != nil {
+		m.cancel()
+	}
 	if err != nil {
 		if errors.Is(err, tea.ErrInterrupted) {
 			return apperrors.ExitErrorCanceled
@@ -56,7 +62,6 @@ func Run(ctx context.Context, calculators []orchestration.Calculator, cfg config
 	}
 
 	if m, ok := finalModel.(Model); ok {
-		m.cancel()
 		return m.exitCode
 	}
 	return apperrors.ExitSuccess
@@ -97,10 +102,10 @@ func startCalculationCmd(ctx context.Context, ref *programRef, calculators []orc
 	}
 }
 
-// tickCmd returns a command that sends a TickMsg after 500ms.
-func tickCmd() tea.Cmd {
+// tickCmd returns a command that sends a generation-tagged TickMsg after 500ms.
+func tickCmd(gen uint64) tea.Cmd {
 	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
-		return TickMsg(t)
+		return TickMsg{Time: t, Generation: gen}
 	})
 }
 
@@ -120,9 +125,11 @@ const (
 // Stop-The-World pauses while Fibonacci calculations were running; reading
 // runtime/metrics instead reports the same heap, cycle-count, and GC-pause
 // counters without pausing worker goroutines (ANOM-12, PERF-06).
-func sampleMemStatsCmd() tea.Cmd {
+func sampleMemStatsCmd(gen uint64) tea.Cmd {
 	return func() tea.Msg {
-		return readRuntimeMemStats()
+		msg := readRuntimeMemStats()
+		msg.Generation = gen
+		return msg
 	}
 }
 
@@ -196,9 +203,9 @@ func gcPauseCPUSecToWallNs(cpuSec float64, maxProcs int) uint64 {
 // SysStatsMsg. CPU uses interval=0 (delta since last call); zero values on
 // error. Inlined from the former internal/metrics/system package — tui was
 // its only caller (audit Fable5 DEAD-05).
-func sampleSysStatsCmd() tea.Cmd {
+func sampleSysStatsCmd(gen uint64) tea.Cmd {
 	return func() tea.Msg {
-		var msg SysStatsMsg
+		msg := SysStatsMsg{Generation: gen}
 		if cpuPcts, err := cpu.Percent(0, false); err == nil && len(cpuPcts) > 0 {
 			msg.CPUPercent = cpuPcts[0]
 		}

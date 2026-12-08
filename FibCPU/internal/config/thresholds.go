@@ -109,13 +109,25 @@ func EstimateOptimalFFTThreshold() int {
 // halves from 115,200 to 57,600 bits, so the heuristic scales proportionally
 // to 110,000 bits (PERF-14, ANOM-07).
 func estimateFFTThresholdForHeuristic(h HardwareHeuristic) int {
-	_ = h // SIMD class does not shift the measured 220,000-bit crossover further (PERF-14, ANOM-07)
-	wordSize := 32 << (^uint(0) >> 63)
-
-	if wordSize != 64 {
-		return 110000 // 32-bit: scales proportionally with 32-bit word size (half of 220,000)
+	// SIMD class does not shift the measured 220,000-bit crossover further (PERF-14, ANOM-07),
+	// but 32-bit architectures halve bigfft's 1,800-word floor and scale to 110,000 bits.
+	if is32BitArch(h.GOARCH) {
+		return 110000
 	}
 	return 220000
+}
+
+// is32BitArch reports whether goarch names a 32-bit Go target. When empty, it
+// falls back to the compiled host pointer/uint size.
+func is32BitArch(goarch string) bool {
+	switch goarch {
+	case "386", "arm", "mips", "mipsle", "wasm":
+		return true
+	case "":
+		return 32<<(^uint(0)>>63) != 64
+	default:
+		return false
+	}
 }
 
 // EstimateOptimalStrassenThreshold provides a heuristic estimate of the optimal

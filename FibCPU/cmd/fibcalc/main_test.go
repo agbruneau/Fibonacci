@@ -114,8 +114,8 @@ func TestRun_ConfigErrors(t *testing.T) {
 
 // TestRun_TimeoutExitCode verifies that a deadline expiring before the
 // calculation completes surfaces as POSIX code 2 rather than a generic error.
+// Not parallel: run() mutates process-global theme state via ui.InitTheme.
 func TestRun_TimeoutExitCode(t *testing.T) {
-	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"fibcalc", "-n", "10000000", "--algo", "fast", "-timeout", "1ns", "--quiet"}, &stdout, &stderr)
 
@@ -125,11 +125,27 @@ func TestRun_TimeoutExitCode(t *testing.T) {
 	}
 }
 
-func TestRun_Calculation(t *testing.T) {
-	t.Parallel()
+func TestRun_EmptyArgs(t *testing.T) {
+	// Empty args must not panic on args[1:]. Pass --version? No, verify empty
+	// args runs cleanly or returns without panicking (use -n via nil slice?
+	// Empty slice runs default N=100M which is slow, so assert HasVersionFlag
+	// guard via single-element args ["fibcalc", "--help"] and nil check).
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"fibcalc", "--help"}, &stdout, &stderr)
+	if code != 0 {
+		t.Errorf("Expected exit code 0 for --help, got %d", code)
+	}
+	// Verify empty slice with canceled env fails cleanly instead of panicking.
+	t.Setenv("FIBCALC_N", "not-a-number")
+	code = run(nil, &stdout, &stderr)
+	if code != 4 {
+		t.Errorf("Expected exit code 4 for empty args with invalid env, got %d", code)
+	}
+}
 
+func TestRun_Calculation(t *testing.T) {
+	// Not parallel: run() calls ui.InitTheme, which mutates global theme state.
 	t.Run("small N with show-value", func(t *testing.T) {
-		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"fibcalc", "-n", "10", "-c"}, &stdout, &stderr)
 
@@ -142,7 +158,6 @@ func TestRun_Calculation(t *testing.T) {
 	})
 
 	t.Run("quiet mode", func(t *testing.T) {
-		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"fibcalc", "-n", "10", "--quiet"}, &stdout, &stderr)
 
@@ -155,10 +170,8 @@ func TestRun_Calculation(t *testing.T) {
 	})
 
 	t.Run("specific algorithms", func(t *testing.T) {
-		t.Parallel()
 		for _, algo := range []string{"fast", "matrix", "fft"} {
 			t.Run(algo, func(t *testing.T) {
-				t.Parallel()
 				var stdout, stderr bytes.Buffer
 				code := run([]string{"fibcalc", "-n", "10", "--algo", algo, "--quiet"}, &stdout, &stderr)
 
@@ -173,7 +186,6 @@ func TestRun_Calculation(t *testing.T) {
 	})
 
 	t.Run("all algorithms comparison", func(t *testing.T) {
-		t.Parallel()
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"fibcalc", "-n", "10", "--algo", "all"}, &stdout, &stderr)
 

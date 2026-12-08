@@ -4,6 +4,7 @@ package format
 
 import (
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -20,8 +21,8 @@ func FormatNumberString(s string) string {
 		return ""
 	}
 	prefix := ""
-	if s[0] == '-' {
-		prefix = "-"
+	if s[0] == '-' || s[0] == '+' {
+		prefix = s[:1]
 		s = s[1:]
 	}
 	n := len(s)
@@ -48,6 +49,57 @@ func FormatNumberString(s string) string {
 		builder.WriteString(s[i : i+3])
 	}
 	return builder.String()
+}
+
+// WriteNumberString streams s to w with thousand comma separators inserted,
+// using a fixed 4 KiB stack buffer instead of allocating a formatted copy.
+// This avoids multi-gigabyte peak RAM spikes when printing huge results under
+// verbose mode (-c -v at 1B/10B).
+func WriteNumberString(w io.Writer, s string) error {
+	if s == "" {
+		return nil
+	}
+	var buf [4096]byte
+	pos := 0
+	flush := func() error {
+		if pos == 0 {
+			return nil
+		}
+		_, err := w.Write(buf[:pos])
+		pos = 0
+		return err
+	}
+
+	if s[0] == '-' || s[0] == '+' {
+		buf[pos] = s[0]
+		pos++
+		s = s[1:]
+	}
+	n := len(s)
+	if n <= 3 {
+		pos += copy(buf[pos:], s)
+		return flush()
+	}
+
+	firstGroupLen := n % 3
+	if firstGroupLen == 0 {
+		firstGroupLen = 3
+	}
+	pos += copy(buf[pos:], s[:firstGroupLen])
+
+	for i := firstGroupLen; i < n; i += 3 {
+		if pos+4 > len(buf) {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		buf[pos] = ','
+		buf[pos+1] = s[i]
+		buf[pos+2] = s[i+1]
+		buf[pos+3] = s[i+2]
+		pos += 4
+	}
+	return flush()
 }
 
 // FormatBytes formats a byte count as a human-readable string.

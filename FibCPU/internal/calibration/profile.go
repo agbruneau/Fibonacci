@@ -173,6 +173,12 @@ func (p *CalibrationProfile) SaveProfile(path string) error {
 	dir := filepath.Dir(path)
 	base := filepath.Base(path)
 
+	if dir != "" && dir != "." {
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			return fmt.Errorf("failed to create profile directory: %w", mkErr)
+		}
+	}
+
 	tmp, err := os.CreateTemp(dir, base+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp profile: %w", err)
@@ -220,13 +226,16 @@ func (p *CalibrationProfile) SaveProfile(path string) error {
 // not spuriously fail; on POSIX the first attempt succeeds and the loop is a
 // no-op.
 func renameAtomic(src, dst string) error {
+	if runtime.GOOS != "windows" {
+		return os.Rename(src, dst)
+	}
 	const (
 		maxAttempts = 40
 		baseDelay   = 5 * time.Millisecond
 		maxDelay    = 50 * time.Millisecond
 	)
 	var err error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		if err = os.Rename(src, dst); err == nil {
 			return nil
 		}

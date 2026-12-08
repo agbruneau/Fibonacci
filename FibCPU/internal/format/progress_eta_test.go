@@ -1,6 +1,10 @@
 package format
 
 import (
+	"bytes"
+	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,8 +52,11 @@ func TestProgressBar(t *testing.T) {
 		{0.0, 10, "░░░░░░░░░░"},
 		{0.5, 10, "█████░░░░░"},
 		{1.0, 10, "██████████"},
-		{1.2, 10, "██████████"},  // Cap at 1.0
-		{-0.1, 10, "░░░░░░░░░░"}, // Floor at 0.0
+		{1.2, 10, "██████████"},        // Cap at 1.0
+		{-0.1, 10, "░░░░░░░░░░"},       // Floor at 0.0
+		{math.NaN(), 10, "░░░░░░░░░░"}, // NaN floors to 0.0
+		{0.5, 0, ""},  // Zero length
+		{0.5, -5, ""}, // Negative length must not panic
 	}
 
 	for _, tt := range tests {
@@ -71,6 +78,10 @@ func TestFormatExecutionDuration(t *testing.T) {
 		{10 * time.Microsecond, "10µs"},
 		{10 * time.Millisecond, "10ms"},
 		{2 * time.Second, "2s"},
+		{-10 * time.Microsecond, "-10µs"},
+		{-250 * time.Millisecond, "-250ms"},
+		{-5 * time.Second, "-5s"},
+		{time.Duration(math.MinInt64), time.Duration(math.MinInt64).String()},
 	}
 
 	for _, tt := range tests {
@@ -96,6 +107,8 @@ func TestFormatNumberString(t *testing.T) {
 		{"123456", "123,456"},
 		{"1234567", "1,234,567"},
 		{"-1234", "-1,234"},
+		{"+123", "+123"},
+		{"+1234567", "+1,234,567"},
 	}
 
 	for _, tt := range tests {
@@ -103,6 +116,45 @@ func TestFormatNumberString(t *testing.T) {
 		if got != tt.expected {
 			t.Errorf("FormatNumberString(%q) = %q; want %q", tt.input, got, tt.expected)
 		}
+		var buf bytes.Buffer
+		if err := WriteNumberString(&buf, tt.input); err != nil {
+			t.Errorf("WriteNumberString(%q) error: %v", tt.input, err)
+		}
+		if buf.String() != tt.expected {
+			t.Errorf("WriteNumberString(%q) = %q; want %q", tt.input, buf.String(), tt.expected)
+		}
+	}
+}
+
+type failAfterWriter struct {
+	limit int
+	wrote int
+}
+
+func (f *failAfterWriter) Write(p []byte) (int, error) {
+	if f.wrote+len(p) > f.limit {
+		return 0, errors.New("write failed")
+	}
+	f.wrote += len(p)
+	return len(p), nil
+}
+
+func TestWriteNumberString_LargeStreamingAndError(t *testing.T) {
+	t.Parallel()
+
+	// Exceed the 4096-byte internal stack buffer to exercise streaming flushes.
+	bigDigits := strings.Repeat("1234567890", 1200) // 12,000 digits
+	var buf bytes.Buffer
+	if err := WriteNumberString(&buf, bigDigits); err != nil {
+		t.Fatalf("WriteNumberString(12000 digits) error: %v", err)
+	}
+	want := FormatNumberString(bigDigits)
+	if buf.String() != want {
+		t.Errorf("WriteNumberString mismatch: len=%d want len=%d", buf.Len(), len(want))
+	}
+
+	if err := WriteNumberString(&failAfterWriter{limit: 100}, bigDigits); err == nil {
+		t.Error("expected WriteNumberString to propagate writer error")
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"runtime"
+	"sync"
 	"time"
 )
 
@@ -27,7 +29,8 @@ type Indicators struct {
 }
 
 // log2Phi is log₂(φ) where φ = (1+√5)/2 ≈ 1.6180339887.
-// Used for theoretical bit-length estimation: F(n) ≈ φⁿ/√5 → bitLen ≈ n·log₂(φ).
+// By Binet's formula, F(n) ≈ φⁿ/√5, so log₂(F(n)) ≈ n·log₂(φ) - log₂(√5)
+// (a constant ≈ 1.161-bit offset whose relative deviation vanishes as O(1/n)).
 var log2Phi = math.Log2(math.Phi)
 
 const (
@@ -62,6 +65,18 @@ const (
 	// wordsPerUint64 is the number of big.Word limbs packed into one uint64
 	// chunk (1 on 64-bit targets, 2 on 32-bit targets).
 	wordsPerUint64 = 64 / bits.UintSize
+
+	// parallelScanThresholdChunks is the minimum number of 64-bit chunks per
+	// worker block (256 KiB) to fan out digitalRoot and modPow5 scans across
+	// goroutines (PERF-03). F(1M) (~10,848 chunks) stays sequential with 0
+	// heap allocations.
+	parallelScanThresholdChunks = 32_768
+
+	// fusedTileChunks is the L1-friendly tile size (~32 KiB) used when fusing
+	// digitalRoot and modPow5 over the same limb range. It is a multiple of 3
+	// so every tile starts at a limb offset divisible by 3 on both 32-bit and
+	// 64-bit targets.
+	fusedTileChunks = 4_095
 )
 
 // pow5Table stores 5^d for 0 <= d <= 20 so modPow5 avoids runtime exponentiation
@@ -146,11 +161,14 @@ var pow10Table = [maxFastLastDigits]uint64{
 // scaled by progress. Mathematical indicators that require the actual result
 // (digital root, last digits, golden ratio deviation) are left at zero.
 func ComputeLive(n uint64, progress float64, elapsed time.Duration) *Indicators {
-	if elapsed <= 0 || progress <= 0 || n <= 1 {
+	if elapsed <= 0 || math.IsNaN(progress) || math.IsInf(progress, 0) || progress <= 0 || n <= 1 {
 		return &Indicators{
 			DoublingSteps: bits.Len64(n),
 			IsEven:        n%3 == 0,
 		}
+	}
+	if progress > 1.0 {
+		progress = 1.0
 	}
 
 	seconds := elapsed.Seconds()
@@ -173,22 +191,27 @@ func ComputeLive(n uint64, progress float64, elapsed time.Duration) *Indicators 
 // It scans x.Bits() directly for the digital root and last 20 decimal digits,
 // avoiding full-result string conversion and multi-word big.Int copies or
 // divisions to keep post-calculation overhead minimal (ANOM-12, PERF-03).
+// Above parallelScanThresholdChunks, both scans are fused per L1 tile across
+// worker blocks so huge operands (e.g. F(10B)) are streamed from DRAM once.
 func Compute(result *big.Int, n uint64, duration time.Duration) *Indicators {
-	if result == nil || duration <= 0 {
+	if result == nil {
 		return &Indicators{}
 	}
 
 	bitLen := result.BitLen()
-	seconds := duration.Seconds()
-	estimatedDigits := float64(bitLen) * math.Log10(2)
 	doublingSteps := bits.Len64(n)
 
 	ind := &Indicators{
-		BitsPerSecond:   float64(bitLen) / seconds,
-		DigitsPerSecond: estimatedDigits / seconds,
-		DoublingSteps:   doublingSteps,
-		StepsPerSecond:  float64(doublingSteps) / seconds,
-		IsEven:          n%3 == 0,
+		DoublingSteps: doublingSteps,
+		IsEven:        n%3 == 0,
+	}
+
+	if duration > 0 {
+		seconds := duration.Seconds()
+		estimatedDigits := float64(bitLen) * math.Log10(2)
+		ind.BitsPerSecond = float64(bitLen) / seconds
+		ind.DigitsPerSecond = estimatedDigits / seconds
+		ind.StepsPerSecond = float64(doublingSteps) / seconds
 	}
 
 	// Golden ratio deviation: compare actual bitLen to theoretical n·log₂(φ)
@@ -197,19 +220,32 @@ func Compute(result *big.Int, n uint64, duration time.Duration) *Indicators {
 		ind.GoldenRatioDeviation = math.Abs(float64(bitLen)-theoretical) / theoretical * 100
 	}
 
+	// For large positive results, fuse the mod-9 and mod-5^20 scans in one
+	// parallel L1-tiled pass so the limb backing array is read from DRAM once.
+	if result.Sign() > 0 {
+		words := result.Bits()
+		n64 := chunkCount64(len(words))
+		if chunkN64, numBlocks := parallelBlockPlan(n64); numBlocks > 1 {
+			dr, last := computeFusedParallel(words, maxFastLastDigits, chunkN64, numBlocks)
+			ind.DigitalRoot = dr
+			ind.LastDigits = last
+			return ind
+		}
+	}
+
 	// Digital root via direct O(len(words)) mod-9 limb accumulation (PERF-03).
 	ind.DigitalRoot = digitalRoot(result)
 
 	// Last 20 decimal digits via O(len(words)) CRT mod 2^20 * 5^20 (PERF-03).
-	ind.LastDigits = lastNDigits(result, 20)
+	ind.LastDigits = lastNDigits(result, maxFastLastDigits)
 
 	return ind
 }
 
 // digitalRoot computes the digital root of x (repeated digit sum until single digit).
-// Scanning x.Bits() directly runs in O(len(x.Bits())) with zero allocations,
-// eliminating the full-integer copy in big.Int.Sub(x, 1) and multi-word Mod
-// (ANOM-12, PERF-03).
+// Scanning x.Bits() directly runs in O(len(x.Bits())) with zero allocations below
+// parallelScanThresholdChunks, eliminating the full-integer copy in big.Int.Sub(x, 1)
+// and multi-word Mod (ANOM-12, PERF-03).
 //
 // Because (2^bits.UintSize)^3 is a power of 2^6 = 64 ≡ 1 (mod 9) on both 32-bit
 // and 64-bit targets, limbs spaced 3 apart share the same weight modulo 9
@@ -221,6 +257,21 @@ func digitalRoot(x *big.Int) int {
 	}
 
 	words := x.Bits()
+	var rem uint64
+	if chunkN64, numBlocks := parallelBlockPlan(chunkCount64(len(words))); numBlocks > 1 {
+		rem = digitalRootParallelMod9(words, chunkN64, numBlocks)
+	} else {
+		rem = digitalRootSliceMod9(words)
+	}
+	if rem == 0 {
+		return 9
+	}
+	return int(rem)
+}
+
+// digitalRootSliceMod9 returns the residue modulo 9 of a slice of little-endian
+// limbs whose starting offset in the parent integer is a multiple of 3 limbs.
+func digitalRootSliceMod9(words []big.Word) uint64 {
 	var s0, s1, s2 uint64
 	var c0, c1, c2 uint64
 	var carry uint64
@@ -246,11 +297,97 @@ func digitalRoot(x *big.Int) int {
 	r0 := (s0%9 + uint64CarryMod9*(c0%9)) % 9
 	r1 := (s1%9 + uint64CarryMod9*(c1%9)) % 9
 	r2 := (s2%9 + uint64CarryMod9*(c2%9)) % 9
-	rem := (r0 + wordBaseMod9*r1 + wordBaseSqMod9*r2) % 9
-	if rem == 0 {
-		return 9
+	return (r0 + wordBaseMod9*r1 + wordBaseSqMod9*r2) % 9
+}
+
+// digitalRootParallelMod9 reduces words modulo 9 across numBlocks goroutines.
+// Precondition: chunkN64 % 3 == 0 so every block starts at a limb offset
+// divisible by 3 on both 32-bit and 64-bit targets (weight 1 mod 9).
+func digitalRootParallelMod9(words []big.Word, chunkN64, numBlocks int) uint64 {
+	n64 := chunkCount64(len(words))
+	blockRems := make([]uint64, numBlocks)
+
+	var wg sync.WaitGroup
+	wg.Add(numBlocks)
+	for b := range numBlocks {
+		lo := b * chunkN64
+		hi := min(lo+chunkN64, n64)
+		go func(idx, loChunk, hiChunk int) {
+			defer wg.Done()
+			blockRems[idx] = digitalRootSliceMod9(sliceChunkWords(words, loChunk, hiChunk))
+		}(b, lo, hi)
 	}
-	return int(rem)
+	wg.Wait()
+
+	var total uint64
+	for _, r := range blockRems {
+		total += r
+	}
+	return total % 9
+}
+
+// computeFusedParallel computes both digitalRoot and lastNDigits (1 <= n <= 20)
+// in one L1-tiled parallel pass over words.
+func computeFusedParallel(words []big.Word, n, chunkN64, numBlocks int) (dr int, last string) {
+	n64 := chunkCount64(len(words))
+	m5 := pow5Table[n]
+	shift, dNorm, inv := mollerGranlundPrep(m5)
+
+	blockDR := make([]uint64, numBlocks)
+	blockR5 := make([]uint64, numBlocks)
+
+	var wg sync.WaitGroup
+	wg.Add(numBlocks)
+	for b := range numBlocks {
+		lo := b * chunkN64
+		hi := min(lo+chunkN64, n64)
+		go func(idx, loChunk, hiChunk int) {
+			defer wg.Done()
+			bDR, bR5 := scanBlockFused(words, loChunk, hiChunk, shift, dNorm, inv)
+			blockDR[idx] = bDR
+			blockR5[idx] = bR5
+		}(b, lo, hi)
+	}
+	wg.Wait()
+
+	var totalDR uint64
+	for _, r := range blockDR {
+		totalDR += r
+	}
+	dr = int(totalDR % 9)
+	if dr == 0 {
+		dr = 9
+	}
+
+	r5 := recombineModPow5Blocks(blockR5, chunkN64, m5)
+	var buf [maxFastLastDigits]byte
+	start := formatLastNDigitsFromMod5(&buf, words, n, r5)
+	last = string(buf[start:])
+	return dr, last
+}
+
+// scanBlockFused scans chunks [loChunk, hiChunk) in descending L1-sized tiles,
+// running modPow5Step first to pull each tile into L1 cache and digitalRootSliceMod9
+// immediately after on the same cached limbs.
+// Precondition: loChunk % 3 == 0 and fusedTileChunks % 3 == 0.
+func scanBlockFused(words []big.Word, loChunk, hiChunk int, shift uint, dNorm, inv uint64) (drMod9, r5 uint64) {
+	var rNorm uint64
+	var drAcc uint64
+
+	tileHi := hiChunk
+	if rem := (hiChunk - loChunk) % fusedTileChunks; rem > 0 {
+		tileLo := tileHi - rem
+		rNorm = modPow5Step(words, tileLo, tileHi, rNorm, shift, dNorm, inv)
+		drAcc += digitalRootSliceMod9(sliceChunkWords(words, tileLo, tileHi))
+		tileHi = tileLo
+	}
+	for tileHi > loChunk {
+		tileLo := tileHi - fusedTileChunks
+		rNorm = modPow5Step(words, tileLo, tileHi, rNorm, shift, dNorm, inv)
+		drAcc += digitalRootSliceMod9(sliceChunkWords(words, tileLo, tileHi))
+		tileHi = tileLo
+	}
+	return drAcc % 9, rNorm >> shift
 }
 
 // lastNDigits returns the last n decimal digits of x, zero-padded to width n
@@ -292,10 +429,16 @@ func formatLastNDigits(buf *[maxFastLastDigits]byte, x *big.Int, n int) int {
 
 	// Factor 10^n = 2^n * 5^n. Because n <= 20 < 32 <= bits.UintSize, x mod 2^n
 	// always fits inside the lowest limb words[0] on both 32-bit and 64-bit targets.
+	r5 := modPow5(words, pow5Table[n])
+	return formatLastNDigitsFromMod5(buf, words, n, r5)
+}
+
+// formatLastNDigitsFromMod5 completes Garner's CRT recombination and decimal
+// formatting once r5 = x mod 5^n is known.
+func formatLastNDigitsFromMod5(buf *[maxFastLastDigits]byte, words []big.Word, n int, r5 uint64) int {
 	mask2 := (uint64(1) << uint(n)) - 1
 	r2 := uint64(words[0]) & mask2
 	m5 := pow5Table[n]
-	r5 := modPow5(words, m5)
 
 	// Recombine via Garner's CRT form: R = r5 + k*5^n with
 	// k = ((r2 - r5) * (5^n)^(-1)) mod 2^n. Because 0 <= k < 2^n and
@@ -322,23 +465,56 @@ func formatLastNDigits(buf *[maxFastLastDigits]byte, x *big.Int, n int) int {
 	return 0
 }
 
+// mollerGranlundPrep precomputes the normalized divisor and 2-by-1 reciprocal
+// for Möller-Granlund division by m5 (5 <= m5 <= 5^20 < 2^47).
+func mollerGranlundPrep(m5 uint64) (shift uint, dNorm, inv uint64) {
+	shift = uint(bits.LeadingZeros64(m5))
+	dNorm = m5 << shift
+	// dNorm >= 2^63 implies ^dNorm = 2^64 - 1 - dNorm < dNorm, so Div64 cannot overflow.
+	inv, _ = bits.Div64(^dNorm, ^uint64(0), dNorm)
+	return shift, dNorm, inv
+}
+
 // modPow5 reduces the positive little-endian limb slice words modulo m5 using
-// Horner's method in 64-bit chunks with zero allocations (PERF-03).
-//
-// Each 128-by-64 step uses Moller-Granlund 2-by-1 division by the normalized
-// divisor dNorm = m5 << shift with a single precomputed reciprocal, replacing a
-// per-word hardware DIV instruction with two Mul64 operations.
+// Horner's method in 64-bit chunks (PERF-03). Above parallelScanThresholdChunks
+// it fans out independent chunk blocks across goroutines and recombines them
+// top-down with (2^64)^chunkN64 mod m5.
 // Precondition: 5 <= m5 <= 5^20 < 2^47, guaranteeing 17 <= shift <= 61.
 func modPow5(words []big.Word, m5 uint64) uint64 {
-	shift := uint(bits.LeadingZeros64(m5))
-	dNorm := m5 << shift
-	// dNorm >= 2^63 implies ^dNorm = 2^64 - 1 - dNorm < dNorm, so Div64 cannot overflow.
-	inv, _ := bits.Div64(^dNorm, ^uint64(0), dNorm)
-	invShift := 64 - shift
+	n64 := chunkCount64(len(words))
+	if chunkN64, numBlocks := parallelBlockPlan(n64); numBlocks > 1 {
+		return modPow5Parallel(words, m5, chunkN64, numBlocks)
+	}
+	shift, dNorm, inv := mollerGranlundPrep(m5)
+	return modPow5Step(words, 0, n64, 0, shift, dNorm, inv) >> shift
+}
 
-	n64 := (len(words) + wordsPerUint64 - 1) / wordsPerUint64
-	var rNorm uint64
-	for i := n64 - 1; i >= 0; i-- {
+// modPow5Parallel reduces words modulo m5 across numBlocks goroutines.
+func modPow5Parallel(words []big.Word, m5 uint64, chunkN64, numBlocks int) uint64 {
+	n64 := chunkCount64(len(words))
+	shift, dNorm, inv := mollerGranlundPrep(m5)
+	blockR5 := make([]uint64, numBlocks)
+
+	var wg sync.WaitGroup
+	wg.Add(numBlocks)
+	for b := range numBlocks {
+		lo := b * chunkN64
+		hi := min(lo+chunkN64, n64)
+		go func(idx, loChunk, hiChunk int) {
+			defer wg.Done()
+			blockR5[idx] = modPow5Step(words, loChunk, hiChunk, 0, shift, dNorm, inv) >> shift
+		}(b, lo, hi)
+	}
+	wg.Wait()
+
+	return recombineModPow5Blocks(blockR5, chunkN64, m5)
+}
+
+// modPow5Step advances the normalized remainder rNorm across 64-bit chunks
+// [loChunk, hiChunk) in descending order using Möller-Granlund 2-by-1 division.
+func modPow5Step(words []big.Word, loChunk, hiChunk int, rNorm uint64, shift uint, dNorm, inv uint64) uint64 {
+	invShift := 64 - shift
+	for i := hiChunk - 1; i >= loChunk; i-- {
 		w := readUint64Word(words, i)
 		// Keeping rNorm = r5 << shift leaves the low shift bits zero, so
 		// u1 = rNorm | (w >> invShift) <= (dNorm - 2^shift) + (2^shift - 1) < dNorm.
@@ -359,7 +535,79 @@ func modPow5(words []big.Word, m5 uint64) uint64 {
 			rNorm -= dNorm
 		}
 	}
-	return rNorm >> shift
+	return rNorm
+}
+
+// recombineModPow5Blocks combines block remainders modulo m5 from highest block
+// to lowest block. Every block 0..len-2 has exact length chunkN64 64-bit chunks.
+func recombineModPow5Blocks(blockR5 []uint64, chunkN64 int, m5 uint64) uint64 {
+	_, base64ModM5 := bits.Div64(1, 0, m5)
+	blockPow := powMod64(base64ModM5, uint64(chunkN64), m5)
+
+	acc := blockR5[len(blockR5)-1]
+	for b := len(blockR5) - 2; b >= 0; b-- {
+		acc = addMod64(mulMod64(acc, blockPow, m5), blockR5[b], m5)
+	}
+	return acc
+}
+
+func mulMod64(a, b, m uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	_, rem := bits.Div64(hi, lo, m)
+	return rem
+}
+
+func addMod64(a, b, m uint64) uint64 {
+	s := a + b
+	if s >= m {
+		s -= m
+	}
+	return s
+}
+
+func powMod64(base, exp, m uint64) uint64 {
+	res := uint64(1)
+	b := base % m
+	for exp > 0 {
+		if exp&1 == 1 {
+			res = mulMod64(res, b, m)
+		}
+		exp >>= 1
+		if exp > 0 {
+			b = mulMod64(b, b, m)
+		}
+	}
+	return res
+}
+
+func chunkCount64(wordLen int) int {
+	return (wordLen + wordsPerUint64 - 1) / wordsPerUint64
+}
+
+func sliceChunkWords(words []big.Word, loChunk, hiChunk int) []big.Word {
+	start := loChunk * wordsPerUint64
+	end := min(hiChunk*wordsPerUint64, len(words))
+	return words[start:end]
+}
+
+// parallelBlockPlan selects a block size (aligned up to a multiple of 3 64-bit
+// chunks) and block count for parallel scanning. Returns numBlocks=1 when the
+// operand is below threshold or GOMAXPROCS <= 1.
+func parallelBlockPlan(n64 int) (chunkN64, numBlocks int) {
+	maxWorkers := runtime.GOMAXPROCS(0)
+	if maxWorkers <= 1 || n64 < parallelScanThresholdChunks {
+		return n64, 1
+	}
+	workers := min(maxWorkers, n64/parallelScanThresholdChunks)
+	if workers <= 1 {
+		return n64, 1
+	}
+	chunkN64 = (n64 + workers - 1) / workers
+	if rem := chunkN64 % 3; rem != 0 {
+		chunkN64 += 3 - rem
+	}
+	numBlocks = (n64 + chunkN64 - 1) / chunkN64
+	return chunkN64, numBlocks
 }
 
 // extractUint128 decodes words into a 128-bit (hi, lo) pair when the value fits
@@ -393,6 +641,10 @@ func readUint64Word(words []big.Word, idx int) uint64 {
 // formatUint128Unpadded writes a positive 128-bit value < 10^20 right-aligned
 // at the end of buf without leading zeros and returns the starting index.
 func formatUint128Unpadded(buf *[maxFastLastDigits]byte, hi, lo uint64) int {
+	if hi == 0 && lo == 0 {
+		buf[maxFastLastDigits-1] = '0'
+		return maxFastLastDigits - 1
+	}
 	if hi > 0 || lo >= tenPow19 {
 		topDigit, low19 := bits.Div64(hi, lo, tenPow19)
 		buf[0] = byte('0' + topDigit)
@@ -435,6 +687,9 @@ func lastNDigitsBig(x *big.Int, n int) string {
 
 // FormatBitsPerSecond formats a bits/s value with appropriate unit suffix.
 func FormatBitsPerSecond(bps float64) string {
+	if math.IsNaN(bps) || math.IsInf(bps, 0) || bps < 0 {
+		return "0 bit/s"
+	}
 	switch {
 	case bps >= 1e9:
 		return fmt.Sprintf("%.2f Gbit/s", bps/1e9)
@@ -449,7 +704,12 @@ func FormatBitsPerSecond(bps float64) string {
 
 // FormatDigitsPerSecond formats a digits/s value with appropriate unit suffix.
 func FormatDigitsPerSecond(dps float64) string {
+	if math.IsNaN(dps) || math.IsInf(dps, 0) || dps < 0 {
+		return "0 digits/s"
+	}
 	switch {
+	case dps >= 1e9:
+		return fmt.Sprintf("%.2f G digits/s", dps/1e9)
 	case dps >= 1e6:
 		return fmt.Sprintf("%.2f M digits/s", dps/1e6)
 	case dps >= 1e3:

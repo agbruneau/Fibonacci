@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,16 +53,37 @@ func (l *LogsModel) Reset() {
 	l.buffer.Reset()
 	l.entries = nil
 	l.autoScroll = true
-	l.updateContent()
+	l.dirty = true
+	l.flushContent()
 }
 
 // SetSize updates the viewport dimensions.
 func (l *LogsModel) SetSize(w, h int) {
 	l.width = w
 	l.height = h
-	l.viewport.Width = w - 2
-	l.viewport.Height = h - 2
-	l.updateContent()
+	l.viewport.Width = max(w-2, 0)
+	l.viewport.Height = max(h-2, 0)
+	l.dirty = true
+}
+
+func formatTUIThreshold(bits int) string {
+	if bits == config.ThresholdDisabled {
+		return "disabled"
+	}
+	return fmt.Sprintf("%d bits", bits)
+}
+
+// pushEntry appends entry to the ring buffer and maintains the chronological
+// entries slice in amortized O(1) while below capacity (and 0 heap allocations
+// via SliceInto once saturated).
+func (l *LogsModel) pushEntry(entry string) {
+	l.buffer.Push(entry)
+	if len(l.entries) < l.buffer.Cap() {
+		l.entries = append(l.entries, entry)
+	} else {
+		l.entries = l.buffer.SliceInto(l.entries[:0])
+	}
+	l.dirty = true
 }
 
 // AddExecutionConfig adds the execution configuration summary as initial log entries.
@@ -72,103 +94,103 @@ func (l *LogsModel) SetSize(w, h int) {
 // scrollback buffer, so a shared helper would need to abstract over both
 // output models. Won't-fix (audit APP-17) unless one side changes again.
 func (l *LogsModel) AddExecutionConfig(cfg config.AppConfig) {
-	l.buffer.Push(logAlgoStyle.Render("--- Execution Configuration ---"))
-	l.buffer.Push(fmt.Sprintf("  Calculating %s with a timeout of %s.",
-		logAlgoStyle.Render(fmt.Sprintf("F(%d)", cfg.N)),
-		metricValueStyle.Render(cfg.Timeout.String())))
-	l.buffer.Push(fmt.Sprintf("  Environment: %s logical processors, Go %s.",
-		metricValueStyle.Render(fmt.Sprintf("%d", runtime.NumCPU())),
-		metricValueStyle.Render(runtime.Version())))
-	l.buffer.Push(fmt.Sprintf("  Optimization thresholds: Parallelism=%s bits, FFT=%s bits.",
-		metricValueStyle.Render(fmt.Sprintf("%d", cfg.Threshold)),
-		metricValueStyle.Render(fmt.Sprintf("%d", cfg.FFTThreshold))))
+	st := currentStyles()
+	l.pushEntry(st.logAlgo.Render("--- Execution Configuration ---"))
+	l.pushEntry(fmt.Sprintf("  Calculating %s with a timeout of %s.",
+		st.logAlgo.Render(fmt.Sprintf("F(%d)", cfg.N)),
+		st.metricValue.Render(cfg.Timeout.String())))
+	l.pushEntry(fmt.Sprintf("  Environment: %s logical processors, Go %s.",
+		st.metricValue.Render(fmt.Sprintf("%d", runtime.NumCPU())),
+		st.metricValue.Render(runtime.Version())))
+	l.pushEntry(fmt.Sprintf("  Optimization thresholds: Parallelism=%s, FFT=%s.",
+		st.metricValue.Render(formatTUIThreshold(cfg.Threshold)),
+		st.metricValue.Render(formatTUIThreshold(cfg.FFTThreshold))))
 
 	var modeDesc string
 	if len(l.algoNames) > 1 {
 		modeDesc = "Parallel comparison of all algorithms"
 	} else if len(l.algoNames) == 1 {
-		modeDesc = fmt.Sprintf("Single calculation with the %s algorithm", logSuccessStyle.Render(l.algoNames[0]))
+		modeDesc = fmt.Sprintf("Single calculation with the %s algorithm", st.logSuccess.Render(l.algoNames[0]))
 	}
-	l.buffer.Push(fmt.Sprintf("  Execution mode: %s.", modeDesc))
-	l.buffer.Push("")
-	l.updateContent()
+	l.pushEntry(fmt.Sprintf("  Execution mode: %s.", modeDesc))
+	l.pushEntry("")
 }
 
 // AddProgressEntry adds a progress log line.
 func (l *LogsModel) AddProgressEntry(msg ProgressMsg) {
-	ts := logTimeStyle.Render(time.Now().Format("15:04:05"))
+	st := currentStyles()
+	ts := st.logTime.Render(time.Now().Format("15:04:05"))
 	name := l.algoName(msg.CalculatorIndex)
-	algoStr := logAlgoStyle.Render(fmt.Sprintf("%-16s", name))
+	algoStr := st.logAlgo.Render(fmt.Sprintf("%-16s", name))
 
 	var progressStr string
 	if msg.Value >= 1.0 {
-		progressStr = logSuccessStyle.Render("100% OK")
+		progressStr = st.logSuccess.Render("100% OK")
 	} else {
-		progressStr = logProgressStyle.Render(fmt.Sprintf("%5.1f%%", msg.Value*100))
+		progressStr = st.logProgress.Render(fmt.Sprintf("%5.1f%%", msg.Value*100))
 	}
 
 	entry := fmt.Sprintf("[%s] %s %s", ts, algoStr, progressStr)
-	l.buffer.Push(entry)
-	l.updateContent()
+	l.pushEntry(entry)
 }
 
 // AddResults adds comparison results to the log.
 func (l *LogsModel) AddResults(results []orchestration.CalculationResult) {
-	l.buffer.Push("")
-	l.buffer.Push(logAlgoStyle.Render("--- Comparison Summary ---"))
+	st := currentStyles()
+	l.pushEntry("")
+	l.pushEntry(st.logAlgo.Render("--- Comparison Summary ---"))
 
-	// Find max name and duration widths for column alignment
+	// Find max rune-based name and duration widths for column alignment
 	maxNameLen := 0
 	maxDurLen := 0
-	for _, res := range results {
-		if len(res.Name) > maxNameLen {
-			maxNameLen = len(res.Name)
+	durations := make([]string, len(results))
+	for i, res := range results {
+		if n := utf8.RuneCountInString(res.Name); n > maxNameLen {
+			maxNameLen = n
 		}
 		dur := format.FormatExecutionDuration(res.Duration)
-		if len(dur) > maxDurLen {
-			maxDurLen = len(dur)
+		durations[i] = dur
+		if n := utf8.RuneCountInString(dur); n > maxDurLen {
+			maxDurLen = n
 		}
 	}
 
-	nameFmt := fmt.Sprintf("%%-%ds", maxNameLen)
-	durFmt := fmt.Sprintf("%%%ds", maxDurLen)
-
-	for _, res := range results {
+	for i, res := range results {
 		var status string
 		if res.Err != nil {
-			status = logErrorStyle.Render(fmt.Sprintf("FAIL (%v)", res.Err))
+			status = st.logError.Render(fmt.Sprintf("FAIL (%v)", res.Err))
 		} else {
-			status = logSuccessStyle.Render("OK")
+			status = st.logSuccess.Render("OK")
 		}
-		duration := format.FormatExecutionDuration(res.Duration)
-		entry := fmt.Sprintf("  %s  %s  %s",
-			logAlgoStyle.Render(fmt.Sprintf(nameFmt, res.Name)),
-			metricValueStyle.Render(fmt.Sprintf(durFmt, duration)),
+		namePad := strings.Repeat(" ", max(maxNameLen-utf8.RuneCountInString(res.Name), 0))
+		durPad := strings.Repeat(" ", max(maxDurLen-utf8.RuneCountInString(durations[i]), 0))
+		entry := fmt.Sprintf("  %s%s  %s%s  %s",
+			st.logAlgo.Render(res.Name), namePad,
+			durPad, st.metricValue.Render(durations[i]),
 			status)
-		l.buffer.Push(entry)
+		l.pushEntry(entry)
 	}
-	l.updateContent()
 }
 
 // AddFinalResult adds the final result to the log.
 func (l *LogsModel) AddFinalResult(msg FinalResultMsg) {
-	l.buffer.Push("")
-	l.buffer.Push(logSuccessStyle.Render("--- Final Result ---"))
-	l.buffer.Push(fmt.Sprintf("  Algorithm: %s", logAlgoStyle.Render(msg.Result.Name)))
-	l.buffer.Push(fmt.Sprintf("  Duration:  %s", metricValueStyle.Render(format.FormatExecutionDuration(msg.Result.Duration))))
+	st := currentStyles()
+	l.pushEntry("")
+	l.pushEntry(st.logSuccess.Render("--- Final Result ---"))
+	l.pushEntry(fmt.Sprintf("  Algorithm: %s", st.logAlgo.Render(msg.Result.Name)))
+	l.pushEntry(fmt.Sprintf("  Duration:  %s", st.metricValue.Render(format.FormatExecutionDuration(msg.Result.Duration))))
 	if msg.Result.Result != nil {
 		bits := msg.Result.Result.BitLen()
-		l.buffer.Push(fmt.Sprintf("  Bits:      %s", metricValueStyle.Render(format.FormatNumberString(fmt.Sprintf("%d", bits)))))
+		l.pushEntry(fmt.Sprintf("  Bits:      %s", st.metricValue.Render(format.FormatNumberString(fmt.Sprintf("%d", bits)))))
 	}
-	l.updateContent()
 }
 
 // AddError adds an error entry to the log.
 func (l *LogsModel) AddError(msg ErrorMsg) {
-	ts := logTimeStyle.Render(time.Now().Format("15:04:05"))
-	entry := fmt.Sprintf("[%s] %s", ts, logErrorStyle.Render(fmt.Sprintf("ERROR: %v", msg.Err)))
-	l.buffer.Push(entry)
-	l.updateContent()
+	st := currentStyles()
+	ts := st.logTime.Render(time.Now().Format("15:04:05"))
+	entry := fmt.Sprintf("[%s] %s", ts, st.logError.Render(fmt.Sprintf("ERROR: %v", msg.Err)))
+	l.pushEntry(entry)
 }
 
 // Update handles viewport keyboard events. It flushes any pending content
@@ -203,34 +225,26 @@ func (l LogsModel) View() string {
 // Mutating the copy is intentional: the persisted viewport scroll state is
 // committed separately in Update (which also flushes), so View stays pure.
 func (l LogsModel) renderToHeight(h int) string {
+	innerH := max(h-2, 0)
+	if l.viewport.Height != innerH {
+		l.viewport.Height = innerH
+		if l.autoScroll {
+			l.viewport.GotoBottom()
+		}
+	}
 	l.flushContent()
-	return panelStyle.
-		Width(l.width - 2).
-		Height(max(h-2, 0)).
+	return currentStyles().panel.
+		Width(max(l.width-2, 0)).
+		Height(innerH).
 		Render(l.viewport.View())
-}
-
-// updateContent refreshes the chronological snapshot from the ring buffer and
-// marks the rendered viewport content stale. It is the cheap half of the
-// former eager updateContent: the white-box tests and the orchestration layer
-// rely on LogsModel.entries being current immediately after every push, but
-// the expensive strings.Join + viewport.SetContent (O(N) over up to
-// maxLogEntries lines) is deferred to flushContent at render time.
-//
-// Before A-22 this method also joined and re-set the viewport on every push,
-// so a long session paid O(N) per progress message — O(N²) overall. Now each
-// push only pays the chronological slice; the join happens once per rendered
-// frame regardless of how many entries were pushed in between.
-func (l *LogsModel) updateContent() {
-	l.entries = l.buffer.Slice()
-	l.dirty = true
 }
 
 // flushContent materializes the deferred viewport content. It is idempotent:
 // when nothing has been pushed since the last flush (dirty == false) it is a
-// no-op, so calling it on every render frame is cheap. autoScroll is honored
-// here exactly as the eager path did, preserving the observable scroll
-// behavior (GotoBottom after each content change while pinned to bottom).
+// no-op, so calling it on every render frame is cheap once Update commits the
+// flush on the persisted model. autoScroll is honored here, preserving the
+// observable scroll behavior (GotoBottom after each content change while pinned
+// to bottom).
 func (l *LogsModel) flushContent() {
 	if !l.dirty {
 		return

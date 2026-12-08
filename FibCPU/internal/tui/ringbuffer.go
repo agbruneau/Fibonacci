@@ -61,14 +61,26 @@ func (r *Ring[T]) Slice() []T {
 		return nil
 	}
 	result := make([]T, r.count)
+	return r.SliceInto(result[:0])
+}
+
+// SliceInto appends all samples in chronological order (oldest first) to dst
+// using at most two contiguous copy operations, allowing callers to reuse
+// backing storage without allocating on every snapshot.
+func (r *Ring[T]) SliceInto(dst []T) []T {
+	if r.count == 0 {
+		return dst
+	}
 	start := r.head - r.count
 	if start < 0 {
 		start += len(r.data)
 	}
-	for i := range r.count {
-		result[i] = r.data[(start+i)%len(r.data)]
+	first := min(r.count, len(r.data)-start)
+	dst = append(dst, r.data[start:start+first]...)
+	if first < r.count {
+		dst = append(dst, r.data[:r.count-first]...)
 	}
-	return result
+	return dst
 }
 
 // Resize changes the capacity, preserving the most recent samples that fit.
@@ -94,8 +106,10 @@ func (r *Ring[T]) Resize(newCap int) {
 	}
 }
 
-// Reset clears all samples without releasing the underlying storage.
+// Reset clears all samples (zeroing elements so GC can reclaim references)
+// without releasing the underlying backing slice.
 func (r *Ring[T]) Reset() {
+	clear(r.data)
 	r.head = 0
 	r.count = 0
 }

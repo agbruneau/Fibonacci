@@ -101,9 +101,13 @@ func TestGenerateQuickParallelThresholds(t *testing.T) {
 		if len(thresholds) != 4 {
 			t.Errorf("For %d CPUs, expected 4 thresholds, got %d", numCPU, len(thresholds))
 		}
-	default:
+	case numCPU <= 16:
 		if len(thresholds) != 5 {
 			t.Errorf("For %d CPUs, expected 5 thresholds, got %d", numCPU, len(thresholds))
+		}
+	default:
+		if len(thresholds) != 6 {
+			t.Errorf("For %d CPUs, expected 6 thresholds, got %d", numCPU, len(thresholds))
 		}
 	}
 

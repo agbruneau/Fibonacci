@@ -6,14 +6,14 @@ package completion
 // enforces that this list stays in sync with config.registerFlags (the canonical
 // flag set), so a new CLI flag added there fails the build until it is added here.
 type FlagCompletion struct {
-	Long      string   // long flag name without "--" (e.g., "help")
-	Short     string   // short flag without "-" (e.g., "h")
-	Help      string   // description text
-	Values    []string // suggested completion values (nil = boolean/no suggestions)
-	ValueName string   // label for the value in zsh (e.g., "number", "duration")
-	IsFile    bool     // true if the flag takes a file path
-	IsAlgo    bool     // true if values come from algorithm list (dynamic)
-	BashGroup string   // flags with same non-empty BashGroup share a bash case entry
+	Long                 string   // long flag name without "--" (e.g., "help")
+	Short                string   // short flag without "-" (e.g., "h")
+	Help                 string   // description text
+	Values               []string // suggested completion values (nil = boolean/no suggestions)
+	ValueName            string   // label for the value in zsh (e.g., "number", "duration")
+	IsFile               bool     // true if the flag takes a file path
+	IsAlgo               bool     // true if values come from algorithm list (dynamic)
+	OmitPowerShellSwitch bool     // true if PowerShell omits a dedicated static value switch entry
 }
 
 // flagRegistry is the central list of all CLI flags for completion generation.
@@ -29,9 +29,9 @@ var flagRegistry = []FlagCompletion{
 	// "-1" disables the threshold outright (config.ThresholdDisabled); it is a
 	// valid value since audit H-02 and is what calibration persists when the
 	// sequential / no-FFT baseline wins, so it belongs in the suggestions.
-	{Long: "threshold", Help: "Parallelism threshold in bits (-1 disables)", Values: []string{"-1", "1024", "2048", "4096", "8192", "16384"}, ValueName: "bits", BashGroup: "threshold"},
-	{Long: "fft-threshold", Help: "FFT threshold in bits (-1 disables)", Values: []string{"-1", "100000", "500000", "1000000"}, ValueName: "bits", BashGroup: "threshold"},
-	{Long: "strassen-threshold", Help: "Strassen threshold", Values: []string{"1024", "2048", "3072", "4096"}, ValueName: "bits", BashGroup: "threshold"},
+	{Long: "threshold", Help: "Parallelism threshold in bits (-1 disables)", Values: []string{"-1", "1024", "2048", "4096", "8192", "16384"}, ValueName: "bits", OmitPowerShellSwitch: true},
+	{Long: "fft-threshold", Help: "FFT threshold in bits (-1 disables)", Values: []string{"-1", "100000", "500000", "1000000"}, ValueName: "bits", OmitPowerShellSwitch: true},
+	{Long: "strassen-threshold", Help: "Strassen threshold", Values: []string{"1024", "2048", "3072", "4096"}, ValueName: "bits", OmitPowerShellSwitch: true},
 	{Long: "calibrate", Help: "Run calibration mode"},
 	{Long: "auto-calibrate", Help: "Enable auto-calibration"},
 	{Long: "calibration-profile", Help: "Calibration profile file", IsFile: true, ValueName: "file"},

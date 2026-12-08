@@ -58,10 +58,10 @@ func (s FastStrategy) Calibrate(ctx context.Context, opts StrategyOptions) (*Cal
 	profile.CalibrationTime = results.Duration.String()
 	profile.Confidence = float64(results.Confidence)
 
-	opts.Reporter.Notice("Quick calibration (%v): parallelism=%d bits, FFT=%d bits (confidence: %.0f%%)",
+	opts.Reporter.Notice("Quick calibration (%v): parallelism=%s, FFT=%s (confidence: %.0f%%)",
 		results.Duration.Round(time.Millisecond),
-		profile.OptimalParallelThreshold,
-		profile.OptimalFFTThreshold,
+		formatThresholdBits(profile.OptimalParallelThreshold),
+		formatThresholdBits(profile.OptimalFFTThreshold),
 		results.Confidence*100)
 
 	return profile, Confidence(results.Confidence), nil

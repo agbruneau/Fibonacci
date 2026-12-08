@@ -21,8 +21,7 @@ import (
 func TestWriteCalculationStatus(t *testing.T) {
 	// Not parallel: ui.InitTheme mutates the process-global theme.
 	testutil.Unsetenv(t, "NO_COLOR")
-	original := ui.GetCurrentTheme()
-	t.Cleanup(func() { ui.InitTheme(false); _ = original })
+	t.Cleanup(func() { ui.InitTheme(false) })
 	ui.InitTheme(true) // no-color theme: assert on wording, not escapes
 
 	tests := []struct {
@@ -137,5 +136,8 @@ func TestWriteCalculationStatus_ColorFollowsTheme(t *testing.T) {
 	if testutil.StripAnsiCodes(colored.String()) != plain.String() {
 		t.Errorf("wording differs between themes:\n colored=%q\n plain=%q",
 			testutil.StripAnsiCodes(colored.String()), plain.String())
+	}
+	if strings.Contains(colored.String(), "\x1b[0m.\x1b[0m") {
+		t.Errorf("canceled status emitted redundant ANSI reset before period: %q", colored.String())
 	}
 }

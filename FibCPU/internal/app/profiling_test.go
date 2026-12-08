@@ -14,9 +14,8 @@ import (
 // `go test -bench`, so a user who hit a slowdown at their own n could not
 // profile the binary that produced it.
 
+// Not parallel: pprof.StartCPUProfile acquires a single process-wide profiler.
 func TestStartProfiling_WritesBothProfiles(t *testing.T) {
-	t.Parallel()
-
 	dir := t.TempDir()
 	cpuPath := filepath.Join(dir, "cpu.prof")
 	memPath := filepath.Join(dir, "mem.prof")

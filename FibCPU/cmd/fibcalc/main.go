@@ -18,7 +18,7 @@ func main() {
 // run contains the core logic extracted from main for testability and returns
 // the POSIX exit code (internal/apperrors.Exit*).
 func run(args []string, stdout, stderr io.Writer) int {
-	if app.HasVersionFlag(args[1:]) {
+	if len(args) > 1 && app.HasVersionFlag(args[1:]) {
 		app.PrintVersion(stdout)
 		return apperrors.ExitSuccess
 	}

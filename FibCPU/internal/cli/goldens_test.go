@@ -14,7 +14,7 @@ import (
 // We store expected output string literals here to verify exact formatting.
 
 func TestDisplayResult_Golden(t *testing.T) {
-	ui.InitTheme(false) // Disable colors for deterministic output
+	ui.InitTheme(false) // Enable theme; StripAnsiCodes below normalizes escapes for golden checks
 
 	tests := []struct {
 		name      string

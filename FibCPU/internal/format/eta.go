@@ -2,6 +2,7 @@ package format
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -53,16 +54,19 @@ func FormatETA(eta time.Duration) string {
 // Returns:
 //   - string: A string representation of the progress bar.
 func ProgressBar(progress float64, length int) string {
-	if progress > 1.0 {
-		progress = 1.0
+	if length <= 0 {
+		return ""
 	}
-	if progress < 0.0 {
+	if math.IsNaN(progress) || progress < 0.0 {
 		progress = 0.0
+	} else if progress > 1.0 {
+		progress = 1.0
 	}
 	count := int(progress * float64(length))
 	var builder strings.Builder
-	builder.Grow(length)
-	for i := 0; i < length; i++ {
+	// Each block rune ('█' / '░') encodes to 3 UTF-8 bytes.
+	builder.Grow(length * 3)
+	for i := range length {
 		if i < count {
 			builder.WriteRune('█')
 		} else {

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/calibration"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
@@ -61,17 +61,26 @@ func (r *CalibrationReporter) Error(msg string, args ...any) {
 func (r *CalibrationReporter) Summary(results []calibration.PassResult, best int) {
 	fmt.Fprintf(r.out, "\n--- Calibration Summary ---\n")
 
-	tw := tabwriter.NewWriter(r.out, 0, 0, 3, ' ', 0)
-	fmt.Fprintf(tw, "  %sThreshold%s    │ %sExecution Time%s\n",
-		ui.ColorUnderline(), ui.ColorReset(), ui.ColorUnderline(), ui.ColorReset())
-	fmt.Fprintf(tw, "  %s┼%s\n", strings.Repeat("─", 14), strings.Repeat("─", 25))
-
-	for _, res := range results {
-		thresholdLabel := fmt.Sprintf("%d bits", res.Threshold)
+	labels := make([]string, len(results))
+	colWidth := 12 // minimum width covering "Threshold" (9) and historical 12-char column
+	for i, res := range results {
+		label := fmt.Sprintf("%d bits", res.Threshold)
 		if res.Threshold < 0 {
-			thresholdLabel = "Sequential"
+			label = "Sequential"
 		}
+		labels[i] = label
+		if n := utf8.RuneCountInString(label); n > colWidth {
+			colWidth = n
+		}
+	}
+	pad := func(n int) string { return strings.Repeat(" ", max(n, 0)) }
 
+	fmt.Fprintf(r.out, "  %sThreshold%s%s │ %sExecution Time%s\n",
+		ui.ColorUnderline(), ui.ColorReset(), pad(colWidth-len("Threshold")),
+		ui.ColorUnderline(), ui.ColorReset())
+	fmt.Fprintf(r.out, "  %s┼%s\n", strings.Repeat("─", colWidth+1), strings.Repeat("─", 25))
+
+	for i, res := range results {
 		durationStr := fmt.Sprintf("%sN/A%s", ui.ColorRed(), ui.ColorReset())
 		if res.Err == nil {
 			durationStr = format.FormatExecutionDuration(res.Duration)
@@ -85,16 +94,8 @@ func (r *CalibrationReporter) Summary(results []calibration.PassResult, best int
 			highlight = fmt.Sprintf(" %s(Optimal)%s", ui.ColorGreen(), ui.ColorReset())
 		}
 
-		fmt.Fprintf(tw, "  %s%-12s%s │ %s%s%s%s\n",
-			ui.ColorCyan(), thresholdLabel, ui.ColorReset(),
+		fmt.Fprintf(r.out, "  %s%s%s%s │ %s%s%s%s\n",
+			ui.ColorCyan(), labels[i], ui.ColorReset(), pad(colWidth-utf8.RuneCountInString(labels[i])),
 			ui.ColorYellow(), durationStr, ui.ColorReset(), highlight)
-	}
-
-	// tabwriter.Flush can only fail when the underlying io.Writer fails. Report
-	// it, but do not propagate: this is a cosmetic summary printer and its
-	// caller has no recovery beyond what the writer has already done.
-	if err := tw.Flush(); err != nil {
-		fmt.Fprintf(r.out, "%scalibration summary: tabwriter flush failed: %v%s\n",
-			ui.ColorRed(), err, ui.ColorReset())
 	}
 }

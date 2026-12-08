@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -144,52 +145,76 @@ func TestProgressAggregator_GetETA(t *testing.T) {
 // underlying ProgressState through the aggregator.
 func TestProgressAggregator_EdgeCases(t *testing.T) {
 	t.Parallel()
-	t.Run("Progress exceeds 1.0", func(t *testing.T) {
+	t.Run("Progress exceeds 1.0 clamped by Update", func(t *testing.T) {
 		t.Parallel()
 		agg := NewProgressAggregator(1)
-		agg.progresses[0] = 1.5
-		p := agg.CalculateAverage()
-		if p < 0 {
-			t.Errorf("progress should not be negative, got %f", p)
+		ap := agg.Update(progress.ProgressUpdate{CalculatorIndex: 0, Value: 1.5})
+		if ap.Value != 1.0 || ap.AverageProgress != 1.0 {
+			t.Errorf("Update(1.5) = (%f, %f), want clamped (1.0, 1.0)", ap.Value, ap.AverageProgress)
 		}
 	})
 
-	t.Run("Negative progress", func(t *testing.T) {
+	t.Run("Negative progress clamped by Update", func(t *testing.T) {
 		t.Parallel()
 		agg := NewProgressAggregator(1)
-		agg.progresses[0] = -0.5
-		p := agg.CalculateAverage()
-		if p > 1.0 {
-			t.Errorf("progress should not exceed 1.0, got %f", p)
+		ap := agg.Update(progress.ProgressUpdate{CalculatorIndex: 0, Value: -0.5})
+		if ap.Value != 0.0 || ap.AverageProgress != 0.0 {
+			t.Errorf("Update(-0.5) = (%f, %f), want clamped (0.0, 0.0)", ap.Value, ap.AverageProgress)
 		}
 	})
 
-	t.Run("Invalid calculator index", func(t *testing.T) {
+	t.Run("NaN and Inf ignored by Update", func(t *testing.T) {
+		t.Parallel()
+		agg := NewProgressAggregator(1)
+		agg.Update(progress.ProgressUpdate{CalculatorIndex: 0, Value: 0.4})
+		for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+			ap := agg.Update(progress.ProgressUpdate{CalculatorIndex: 0, Value: bad})
+			if ap.AverageProgress != 0.4 {
+				t.Errorf("Update(%v) corrupted average to %f, want 0.4", bad, ap.AverageProgress)
+			}
+		}
+	})
+
+	t.Run("Invalid calculator index does not mutate lastUpdate", func(t *testing.T) {
 		t.Parallel()
 		agg := NewProgressAggregator(2)
-		// Should not panic with invalid index.
+		before := agg.lastUpdate
 		agg.Update(progress.ProgressUpdate{CalculatorIndex: 5, Value: 0.5})
 		agg.Update(progress.ProgressUpdate{CalculatorIndex: -1, Value: 0.5})
-		p := agg.CalculateAverage()
-		if p < 0 || p > 1.0 {
-			t.Errorf("progress should be valid, got %f", p)
+		if agg.CalculateAverage() != 0 {
+			t.Errorf("average should remain 0, got %f", agg.CalculateAverage())
+		}
+		if !agg.lastUpdate.Equal(before) {
+			t.Errorf("out-of-range Update mutated lastUpdate from %v to %v", before, agg.lastUpdate)
 		}
 	})
 }
 
-// TestProgressAggregator_ETACapping verifies that ETA is capped at 24h even
-// when the rate is very small.
+// TestProgressAggregator_ETACapping verifies that ETA is capped at 24h without
+// int64 overflow even when the rate is tiny or non-finite.
 func TestProgressAggregator_ETACapping(t *testing.T) {
 	t.Parallel()
-	agg := NewProgressAggregator(1)
-	agg.progresses[0] = 0.001    // Very small progress
-	agg.progressRate = 0.0000001 // Very slow rate
-
-	eta := agg.GetETA()
 	maxETA := 24 * time.Hour
 
-	if eta > maxETA {
-		t.Errorf("ETA = %v, should be capped at %v", eta, maxETA)
+	for _, rate := range []float64{1e-7, 1e-12, 1e-30} {
+		agg := NewProgressAggregator(1)
+		agg.progresses[0] = 0.001
+		agg.progressRate = rate
+
+		eta := agg.GetETA()
+		if eta != maxETA {
+			t.Errorf("rate=%g: ETA = %v, want capped %v", rate, eta, maxETA)
+		}
+	}
+
+	if got := capETA(math.NaN(), 0.5); got != 0 {
+		t.Errorf("capETA(NaN, 0.5) = %v, want 0", got)
+	}
+	if got := capETA(0.1, math.NaN()); got != 0 {
+		t.Errorf("capETA(0.1, NaN) = %v, want 0", got)
+	}
+	if got := capETA(0.5, -0.2); got != 2*time.Second {
+		t.Errorf("capETA(0.5, -0.2) = %v, want 2s", got)
 	}
 }
 

@@ -35,10 +35,10 @@ func escapeBashDoubleQuoted(s string) string {
 		case '\\', '$', '"', '`':
 			b.WriteByte('\\')
 			b.WriteRune(r)
-		case '\n':
-			// Splitting algorithms by newline inside the bash array would
+		case '\n', '\r':
+			// Splitting algorithms by newline/CR inside the bash array would
 			// inject an extra command line. Replace by space — algorithm
-			// names containing newlines are nonsensical anyway.
+			// names containing line breaks are nonsensical anyway.
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
@@ -51,7 +51,7 @@ func escapeBashDoubleQuoted(s string) string {
 // fish single-quoted string. Per fish docs, only \ and ' are special
 // inside '...'.
 func escapeFishSingleQuoted(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\n", ` `)
+	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`, "\r", ` `, "\n", ` `)
 	return r.Replace(s)
 }
 
@@ -59,7 +59,7 @@ func escapeFishSingleQuoted(s string) string {
 // single-quoted string. zsh closes the literal on the first '. The
 // canonical workaround is to close-escape-reopen: ' → '\”.
 func escapeZshSingleQuoted(s string) string {
-	r := strings.NewReplacer(`'`, `'\''`, "\n", ` `)
+	r := strings.NewReplacer(`'`, `'\''`, "\r", ` `, "\n", ` `)
 	return r.Replace(s)
 }
 
@@ -82,7 +82,7 @@ func escapeZshArgSpec(s string) string {
 		case ':', '[', ']':
 			b.WriteByte('\\')
 			b.WriteRune(r)
-		case '\n':
+		case '\n', '\r':
 			b.WriteByte(' ')
 		default:
 			b.WriteRune(r)
@@ -95,7 +95,7 @@ func escapeZshArgSpec(s string) string {
 // PowerShell single quotes are literal except that ' is escaped by
 // doubling: ”.
 func escapePowerShellSingleQuoted(s string) string {
-	r := strings.NewReplacer(`'`, `''`, "\n", ` `)
+	r := strings.NewReplacer(`'`, `''`, "\r", ` `, "\n", ` `)
 	return r.Replace(s)
 }
 

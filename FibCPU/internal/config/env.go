@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -106,7 +107,7 @@ func malformedEnvError(envKey, value string, cause error) error {
 // Accepts "true", "1", "yes" as true; "false", "0", "no" as false (case-insensitive).
 // Anything else is an error, never a silent fallback to the default (APP-09).
 func parseBoolEnv(val string) (bool, error) {
-	switch strings.ToLower(val) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "true", "1", "yes":
 		return true, nil
 	case "false", "0", "no":
@@ -142,23 +143,23 @@ func markExplicitThresholds(config *AppConfig, fs *flag.FlagSet) {
 // Supported environment variables (all prefixed with FIBCALC_):
 //   - N, ALGO, TIMEOUT, THRESHOLD, FFT_THRESHOLD, STRASSEN_THRESHOLD, LAST_DIGITS,
 //     VERBOSE, DETAILS, QUIET, MACHINE_OUTPUT, CALIBRATE, AUTO_CALIBRATE, CALCULATE,
-//     OUTPUT, CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, TUI
+//     OUTPUT, CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,
+//     PROFILE_MAX_AGE, TUI
 //   - FIBCALC_TUI_THEME: TUI palette, e.g. high-contrast
 //
-// It returns a structured ConfigError (without mutating further) the first
-// time an explicitly-set environment variable holds an unparsable value, so
-// that a malformed override is rejected loudly instead of silently falling
-// back to the default.
+// All malformed overrides are collected and returned via errors.Join so the
+// user sees every bad environment variable at once instead of one per run.
 func applyEnvOverrides(config *AppConfig, fs *flag.FlagSet) error {
+	var errs []error
 	for _, o := range envOverrides {
 		if isFlagSet(fs, o.flags...) {
 			continue
 		}
 		if val := os.Getenv(EnvPrefix + o.envKey); val != "" {
 			if err := o.apply(config, val); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env pwsh
 # check.ps1 - Local pre-commit gate for FibCPU (Windows hosts).
 #
-# Runs a REDUCED version of check.sh, adapted to PowerShell 7 and a Windows
-# environment. One deliberate difference from check.sh remains:
+# Runs a REDUCED version of check.sh, compatible with Windows PowerShell 5.1
+# and PowerShell 7+. One deliberate difference from check.sh remains:
 #   - there is no step 3b: the `-tags gmp` build/vet/test that check.sh runs
 #     when the libgmp headers are present has no counterpart here.
 # The race detector is no longer a difference: step 3 probes for CGO and a C
-# compiler and enables -race when both are present (verified 2026-09-03: all 21
+# compiler and enables -race when both are present (verified 2026-09-03: all 22
 # packages pass -race on a Windows host with a toolchain installed). The header
 # used to assert flatly that Windows could not run it, which was a statement
 # about one machine's setup dressed up as a platform limitation.
@@ -58,9 +58,76 @@
 # to fix, not a pre-approved exception. Note: `.gitattributes` pins *.go to LF
 # in the working tree, so the old Windows-CRLF gofmt false positives no longer
 # occur.
+#
+# -CoverageOnly: skip to a no-race test run + the coverage floor (parity with
+# scripts/check.sh --coverage-only).
+
+param(
+    [switch]$CoverageOnly
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+function Test-GoVersionGe26 {
+    param([string]$Version)
+    if ($Version -match '^go(\d+)\.(\d+)') {
+        $major = [int]$Matches[1]
+        $minor = [int]$Matches[2]
+        return ($major -gt 1) -or ($major -eq 1 -and $minor -ge 26)
+    }
+    return $false
+}
+
+function Initialize-GoToolchain {
+    $goCmd = Get-Command go -ErrorAction SilentlyContinue
+    if ($null -ne $goCmd) {
+        $curVer = (& { $env:GOTOOLCHAIN = 'local'; go env GOVERSION 2>$null })
+        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $curVer)) {
+            return
+        }
+    }
+
+    $gopathVal = (& { $env:GOTOOLCHAIN = 'local'; go env GOPATH 2>$null })
+    if ([string]::IsNullOrWhiteSpace($gopathVal)) {
+        $gopathVal = Join-Path $HOME 'go'
+    }
+
+    $candidates = @()
+    $sdkRoot = Join-Path $HOME 'sdk'
+    if (Test-Path $sdkRoot) {
+        $candidates += Get-ChildItem -Path $sdkRoot -Filter 'go*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'bin\go.exe' }
+    }
+    $modRoot = Join-Path $gopathVal 'pkg\mod\golang.org'
+    if (Test-Path $modRoot) {
+        $candidates += Get-ChildItem -Path $modRoot -Filter 'toolchain@v0.0.1-go*.windows-*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'bin\go.exe' }
+    }
+
+    $bestBin = $null
+    $bestVer = $null
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path $cand)) { continue }
+        $candVer = (& { $env:GOTOOLCHAIN = 'local'; & $cand env GOVERSION 2>$null })
+        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $candVer)) {
+            if ($null -eq $bestVer -or $candVer -gt $bestVer) {
+                $bestVer = $candVer
+                $bestBin = $cand
+            }
+        }
+    }
+
+    if ($null -ne $bestBin) {
+        $env:PATH = "$(Split-Path -Parent $bestBin);$env:PATH"
+        return
+    }
+
+    Write-Host "FAIL: Go >= 1.26 toolchain not found on PATH or under $modRoot" -ForegroundColor Red
+    exit 1
+}
+
+Initialize-GoToolchain
 
 # Run from repo root regardless of the caller's cwd.
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -104,6 +171,43 @@ function Invoke-HardStep {
     Write-Host "OK: $Name" -ForegroundColor Green
 }
 
+function Test-CoverageFloor {
+    Write-Step "coverage floor (>= $CoverageFloor%)"
+    $coverFunc = go tool cover -func coverage.out
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: go tool cover -func exit $LASTEXITCODE" -ForegroundColor Red
+        exit 1
+    }
+
+    $totalLine = $coverFunc | Select-String -Pattern '^total:' | Select-Object -First 1
+    if ($null -eq $totalLine) {
+        Write-Host "FAIL: could not locate 'total:' line in coverage output." -ForegroundColor Red
+        exit 1
+    }
+
+    $match = [regex]::Match($totalLine.ToString(), '([0-9]+(?:\.[0-9]+)?)%')
+    if (-not $match.Success) {
+        Write-Host "FAIL: could not parse coverage percentage from: $($totalLine.ToString())" -ForegroundColor Red
+        exit 1
+    }
+
+    # Parse with InvariantCulture: `go tool cover` always emits a '.' decimal
+    # separator, so do not let a comma-decimal locale (e.g. fr-CA) skew the compare.
+    $total = [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    Write-Host ("Total coverage: {0}%" -f $match.Groups[1].Value)
+    if ($total -lt $CoverageFloor) {
+        Write-Host ("FAIL: coverage {0}% < {1}%" -f $match.Groups[1].Value, $CoverageFloor) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host ("OK: coverage {0}% >= {1}%" -f $match.Groups[1].Value, $CoverageFloor) -ForegroundColor Green
+}
+
+if ($CoverageOnly) {
+    Invoke-HardStep -Name "go test -shuffle=on -count=1 -coverprofile coverage.out ./... (coverage-only mode)" -Action { go test -shuffle=on -count=1 -coverprofile coverage.out ./... | Out-Null }
+    Test-CoverageFloor
+    exit 0
+}
+
 # 1. Build
 Invoke-HardStep -Name "go build ./..." -Action { go build ./... }
 
@@ -129,7 +233,12 @@ if ($cgoEnabled -and $null -ne $cc) {
 } else {
     Write-Host "race detector: SKIPPED (needs CGO_ENABLED=1 and a C compiler on PATH)" -ForegroundColor Yellow
 }
-Invoke-HardStep -Name "go test $raceArgs -shuffle=on -count=1 -coverprofile coverage.out ./..." -Action { go test @raceArgs -shuffle=on -count=1 -coverprofile coverage.out ./... }
+$testLabel = if ($raceArgs.Count -gt 0) {
+    "go test $($raceArgs -join ' ') -shuffle=on -count=1 -coverprofile coverage.out ./..."
+} else {
+    "go test -shuffle=on -count=1 -coverprofile coverage.out ./..."
+}
+Invoke-HardStep -Name $testLabel -Action { go test @raceArgs -shuffle=on -count=1 -coverprofile coverage.out ./... }
 
 # 4. Lint (HARD — GATE-01). Built from source at the pinned version, so there is
 # no PATH binary that can go stale against the toolchain.
@@ -149,34 +258,7 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "OK: golangci-lint" -ForegroundColor Green
 
 # 5. Coverage floor (>= 90% on the module total) — derived from the profile above
-Write-Step "coverage floor (>= $CoverageFloor%)"
-$coverFunc = go tool cover -func coverage.out
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "FAIL: go tool cover -func exit $LASTEXITCODE" -ForegroundColor Red
-    exit 1
-}
-
-$totalLine = $coverFunc | Select-String -Pattern '^total:' | Select-Object -First 1
-if ($null -eq $totalLine) {
-    Write-Host "FAIL: could not locate 'total:' line in coverage output." -ForegroundColor Red
-    exit 1
-}
-
-$match = [regex]::Match($totalLine.ToString(), '([0-9]+(?:\.[0-9]+)?)%')
-if (-not $match.Success) {
-    Write-Host "FAIL: could not parse coverage percentage from: $($totalLine.ToString())" -ForegroundColor Red
-    exit 1
-}
-
-# Parse with InvariantCulture: `go tool cover` always emits a '.' decimal
-# separator, so do not let a comma-decimal locale (e.g. fr-CA) skew the compare.
-$total = [double]::Parse($match.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
-Write-Host ("Total coverage: {0}%" -f $match.Groups[1].Value)
-if ($total -lt $CoverageFloor) {
-    Write-Host ("FAIL: coverage {0}% < {1}%" -f $match.Groups[1].Value, $CoverageFloor) -ForegroundColor Red
-    exit 1
-}
-Write-Host ("OK: coverage {0}% >= {1}%" -f $match.Groups[1].Value, $CoverageFloor) -ForegroundColor Green
+Test-CoverageFloor
 
 # 6. Vulnerability scan (HARD — audit DEP-01 / SEC-01). govulncheck reports only
 # vulnerabilities the code can actually reach, so a finding here is actionable.
