@@ -31,8 +31,8 @@ L'audit précédent (`ADR-0015`, `v5.1.0`) avait doublé la vitesse de `FibCPU` 
 - **`benchstat` Go (`a3e9b13` → `5b93e9a`, WSL2 `go1.27.4`, 24 threads)** : geomean **`−15,78 %` en `sec/op`** (`−15,98 %` sur la baseline rafraîchie [`bench-baseline.txt`](../audits/bench-baseline.txt)) et **`−43,01 %` en `allocs/op`** (`MatrixExp/10M` `−35,74 %`, `FastDoubling/100K` `−29,37 %`, `FFTBased/10M` `−17,41 %`, `FastDoubling/10M` `−12,59 %`).
 - **Profil `pprof 100M` (`FastDoubling/100M`, `-benchtime=5s`)** : `111,67 → 79,55 ms/op` (`−28,8 %`), parallélisme `525,4 % → 802,5 %` (`+52,7 %`), `B/op` `−66,4 %`, `allocs/op` `−68,2 %`, `allocFermatTemp`/`releaseFermat` éliminés du top 15.
 - **CLI PGO `1M..10B` sans `GOMEMLIMIT` manuel** :
-  - `wsl-fast-d` : `100M` **`86,04 ms`** (`−32,4 %`, RSS `−27,1 %`), `1B` **`885,88 ms`** (`−38,7 %`, RSS `−43,2 %`), `10B` **`10,662 s`** (`−27,1 %`, RSS `10,89 GiB` `−26,0 %`, **`gc_cycles = 0`** vs `2`).
-  - `win-fast-d` : `100M` **`72,39 ms`**, `1B` **`789,80 ms`**, `10B` **`8,795 s`** (`11,16 GiB`, `gc_cycles = 0`) — à **`1,34×`** de `cpu-flint (T=8)` et **`4,18×` plus rapide** que `wsl-gmp`.
+  - `wsl-fast-d` : `100M` **`86,04 ms`** (`−32,4 %`, RSS `−27,1 %`), `1B` **`885,88 ms`** (`−38,7 %`, RSS `−43,2 %`), `10B` **`10,662 s`** (`−27,1 %`, RSS `10,63 GiB` `−26,0 %`, **`gc_cycles = 0`** vs `2`).
+  - `win-fast-d` : `100M` **`72,39 ms`**, `1B` **`789,80 ms`**, `10B` **`8,795 s`** (`10,90 GiB`, `gc_cycles = 0`) — à **`1,34×`** de `cpu-flint (T=8)` et **`4,18×` plus rapide** que `wsl-gmp`.
 - **Certification croisée `FibGPU`** (`--target local`, `0 CU`) : **`5/5` PASS** sur `1M..10B` (parité SHA-256 `"FIBC"` v1 exacte) et `7/7` PASS sur `matrix -d` (`1M..1B` + régressions `REV-14`).
 
 ## Consequences

@@ -345,7 +345,7 @@ and combines linear state/FFT terms (`state = 6×`, `fft = 10×`, linear overhea
 capped subsystems (`cache = min(48×, 512 MiB)` matching `FFTCacheMaxBytesCap`, and pool-warming
 `min(114×, 768 MiB)` matching `6 × 128 MiB`), plus the flat **10 MiB** floor for `n > 93`. Below
 `n ≈ 50M` the sum remains identical to the calibrated `180×` envelope; at `1B..10B` the caps eliminate
-the historical 10× overshoot (`145.5 GiB` → `15.8 GB` at `10B`, matching `10.89 GiB` measured RSS):
+the historical 10× overshoot (`145.5 GiB` → `15.8 GB` at `10B`, matching `10.63 GiB` measured RSS):
 
 | N | Estimated Peak Memory (`ADR-0016 D2`) |
 |---|---|
@@ -556,7 +556,7 @@ make build-pgo
 
 ## Known Limitations
 
-1. **Memory**: `EstimateMemoryUsage` puts F(1B) at ~2.7 GB and F(10B) at ~15.8 GB (safety bound, recalibrated in `ADR-0016 D2`; measured F(10B) peak RSS is `10.89 GiB` in WSL2 / `11.16 GiB` PeakWS on Windows with `gc_cycles = 0` and no manual `GOMEMLIMIT`). Use `--memory-limit` to validate before starting.
+1. **Memory**: `EstimateMemoryUsage` puts F(1B) at ~2.7 GB and F(10B) at ~15.8 GB (safety bound, recalibrated in `ADR-0016 D2`; measured F(10B) peak RSS is `10.63 GiB` in WSL2 / `10.90 GiB` PeakWS on Windows with `gc_cycles = 0` and no manual `GOMEMLIMIT`). Use `--memory-limit` to validate before starting.
 2. **Time**: largest timed and cross-verified `N` in the repo is **`10,000,000,000`** (`8.80 s` Windows PGO / `10.66 s` WSL2 PGO on 24 threads in [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md)).
 3. **FFT Contention**: Internal FFT parallelism saturates 24 threads above `4M` bits, so outer FFT parallelism is bounded to `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits (`ADR-0016 D3`).
 4. **Workaround**: Use `--last-digits K` for $O(K)$ memory usage with arbitrarily large `N` (2–4 ms at `K=20` up to `N = 10B`).

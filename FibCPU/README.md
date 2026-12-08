@@ -193,7 +193,7 @@ geomean **`1,829 ms`** (`−15,98 %` vs `a3e9b13`), **`369,4 allocs/op`** (`−4
 | 1 000 000 000 | **789,80 ms** | 885,88 ms *(−38,7 %)* | 1 544,4 MiB (`0`) | 3 147,92 ms | 500,50 ms | 234,35 ms | 208 987 640 |
 | 10 000 000 000 | **8 795,32 ms** | 10 662,10 ms *(−27,1 %)* | **10 887,2 MiB** (`0`) | 36 803,11 ms | 6 572,83 ms | 1 045,08 ms | 2 089 876 403 |
 
-À `10B`, `win-fast` (`8,80 s`, `11,16 GiB`, `gc=0`) tourne à **`1,34×`** de `cpu-flint (T=8)` et **`4,18×` plus vite** que `wsl-gmp` ; les 5 tailles `1M..10B` passent la certification croisée SHA-256 `"FIBC"` v1 avec `FibGPU`.
+À `10B`, `win-fast` (`8,80 s`, `10,90 GiB`, `gc=0`) tourne à **`1,34×`** de `cpu-flint (T=8)` et **`4,18×` plus vite** que `wsl-gmp` ; les 5 tailles `1M..10B` passent la certification croisée SHA-256 `"FIBC"` v1 avec `FibGPU`.
 
 ### Relevé historique `v5.1.0` (`2026-12-04`, linux/amd64, 2 vCPUs)
 
