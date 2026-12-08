@@ -21,12 +21,71 @@ rest of [`docs/audits/`](audits/) holds targeted ABBA/A/B runs (Takahashi
 memclr, micro-benchmark stability) and resident-memory / CLI wall-clock readings
 (`mem-baseline-2026-12.txt`, `mem-baseline-2026-09.txt`).
 
-**Current baseline (`2026-12-04`, `v5.1.0`, `PERF-15`, `ADR-0015 D7`).**
+**Current baseline (`2026-12-08`, commit `5b93e9a`, `ADR-0016`).**
 Medians of 8 samples × `-benchtime=3x` after 1 discarded warm-up pass, computed
 by `benchstat` from [`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt)
-(`go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, `GOMAXPROCS=2`, commit `d861483` +
-regenerated `cmd/fibcalc/default.pgo`), with cumulative delta vs pre-audit
-`base-v0.txt` on the same idle host:
+(`go1.27.4 linux/amd64`, Intel Core Ultra 9 275HX, `GOMAXPROCS=24`, commit `5b93e9a` +
+regenerated `cmd/fibcalc/default.pgo`), alongside the controlled pre/post delta vs
+`a3e9b13` on the same idle host ([`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md)):
+
+| N | Fast Doubling | Matrix Exp. | FFT-Based |
+|---|---|---|---|
+| 100,000 | **82.41 µs** (−32.86 %) / 10.71 KiB, 13.0 allocs | 214.6 µs (~) / 81.53 KiB, 76.5 allocs | 497.6 µs (~) / 140.2 KiB, 554.5 allocs |
+| 1,000,000 | **1.828 ms** (~) / 306.7 KiB, 131.5 allocs | 3.155 ms (−20.00 %) / 1.455 MiB, 215.0 allocs | 2.217 ms (−10.77 %) / 1.432 MiB, 1.029k allocs |
+| 10,000,000 | **10.84 ms** (−15.88 %) / 6.180 MiB\*, 1.633k allocs | 16.74 ms (−35.19 %) / 15.43 MiB, 1.964k allocs | 11.23 ms (−16.80 %) / 6.801 MiB\*, 2.489k allocs |
+| **Geomean vs `a3e9b13`** | **sec/op: −15.98 %** (2.177 ms → 1.829 ms) | **B/op: −3.96 %** (757.5 KiB → 727.5 KiB) | **allocs/op: −43.40 %** (652.7 → 369.4) |
+
+*(Controlled Phase 4 `benchstat` pair `a3e9b13` vs `5b93e9a` in `audit-et-bench-2026-12-08.md` §3.1:
+geomean `sec/op` **−15.78 %** (`2.177 ms → 1.834 ms`) and `allocs/op` **−43.01 %** (`652.7 → 371.9`).
+\*At `10M`, the higher `B/op` reflects the outer-parallel `(1M, 4M]` worker bump and `detachedResult`,
+offset by −12.6 % to −17.4 % lower latency at `10M` and **−66.4 % `B/op`** at `100M` in `pprof`.)*
+
+### Scale & Cross-Engine Benchmarks (`1M..10B`, `2026-12-08`, `ADR-0016`)
+
+Measured serially on an idle 24-thread host (`Intel Core Ultra 9 275HX`, 8P+16E, 63.38 GiB RAM,
+RTX 5080 Laptop 16 GiB VRAM, `go1.27.4`, PGO release binaries built from `5b93e9a`, **no manual
+`GOMEMLIMIT`**, `FibGPU` strictly `--target local` / `0 CU`; full tables in
+[`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md) §3–§5):
+
+- **`BenchmarkFibonacci` at `100M`** (`-count=5 -benchtime=1x`, 1x warm-up): `FastDoubling/100M-24`
+  median **91.00 ms/op** (237.9 MB/op, 7,140 allocs/op); `FFTBased/100M-24` median **88.60 ms/op**
+  (230.4 MB/op, 8,074 allocs/op).
+- **`pprof 100M`** (`FastDoubling/100M`, `-benchtime=5s`, `a3e9b13 → 5b93e9a`): **111.67 → 79.55 ms/op**
+  (**−28.8 %**), CPU parallelism **525.4 % → 802.5 %** (**+52.7 %**), **124.52 → 41.78 MB/op**
+  (**−66.4 %**), **20,335 → 6,462 allocs/op** (**−68.2 %**), `allocFermatTemp`/`releaseFermat`
+  removed from top 15.
+
+**CLI PGO `wsl-fast-d` before vs after (`a3e9b13` → `5b93e9a`, no manual `GOMEMLIMIT`):**
+
+| N | `W/R` | Base `compute_ms` med | Opt `compute_ms` med (Δ) | Opt `wall_ms` med (Δ) | Opt Max RSS (Δ) | `gc` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1M | 1/5 | 3.237 | **3.004** (−7.2 %) | 5.675 (−7.5 %) | 10.7 MiB (−0.9 %) | 0 |
+| 10M | 1/5 | 19.814 | **14.742** (−25.6 %) | 19.444 (−16.5 %) | 28.3 MiB (+2.5 %) | 0 |
+| 100M | 1/5 | 127.330 | **86.040** (−32.4 %) | 93.298 (−31.1 %) | **160.0 MiB** (−27.1 %) | 0 |
+| 1B | 1/3 | 1,444.119 | **885.880** (−38.7 %) | 919.002 (−38.4 %) | **1,544.4 MiB** (−43.2 %) | 0 |
+| 10B | 1/3 | 14,625.24 *(24GiB)* | **10,662.101** (−27.1 %) | **10,865.414** (−26.9 %) | **10,887.2 MiB** (−26.0 %) | **0** *(vs 2)* |
+
+**Cross-engine median `compute_ms` (`FibCPU` PGO vs local `FibGPU`, `0 CU`):**
+
+| N | `win-fast` (Go) | `wsl-fast` (Go) | `wsl-fft` (Go) | `wsl-gmp` (C) | `cpu-flint (T=8)` | `cuda-ntt` (5080) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1M | **2.60 ms** | 3.00 ms | 4.77 ms | 1.62 ms | 1.67 ms | 164.22 ms |
+| 10M | **13.31 ms** | 14.74 ms | 19.31 ms | 18.08 ms | 6.64 ms | 161.34 ms |
+| 100M | **72.39 ms** | 86.04 ms | 106.73 ms | 270.32 ms | 49.45 ms | 161.14 ms |
+| 1B | **789.80 ms** | 885.88 ms | 1,016.74 ms | 3,147.92 ms | 500.50 ms | 234.35 ms |
+| 10B | **8,795.32 ms** | 10,662.10 ms | 10,853.41 ms | 36,803.11 ms | 6,572.83 ms | 1,045.08 ms |
+
+At `10B`, native Windows Go (`win-fast-d`, `11,156.9 MiB` PeakWS, `gc=0`) runs at **1.34×** of
+multithreaded C `cpu-flint (T=8)` and **4.18× faster** than `wsl-gmp`, while `cuda-ntt` leads by
+8.42× on the RTX 5080 (`cuda-cufft` cleanly hits its VRAM guard `exit 4` at `10B`: 19.56 GB > 15.78 GB free).
+All five `1M..10B` outputs pass direct SHA-256 `"FIBC"` v1 cross-verification with `FibGPU`.
+
+---
+
+**Previous baseline (`2026-12-04`, `v5.1.0`, `PERF-15`, `ADR-0015 D7`, 2 vCPUs).**
+Medians of 8 samples × `-benchtime=3x` after 1 discarded warm-up pass on the 2-vCPU
+Linux host (`go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, `GOMAXPROCS=2`, commit `d861483`),
+retained for historical comparison against `base-v0.txt`:
 
 | N | Fast Doubling | Matrix Exp. | FFT-Based |
 |---|---|---|---|
@@ -201,15 +260,15 @@ var statePool = sync.Pool{
 ```
 
 #### Impact
-- Fewer allocations per calculation: in `docs/audits/bench-baseline.txt` (`v5.1.0`,
-  `2026-12-04`), Fast Doubling allocates **113.1 KiB/op** at F(1M) and **1,010.2 KiB/op**
-  at F(10M) (510 allocs/op, −96.20 % vs `base-v0.txt`), against 1.821 MiB / 15.88 MiB
-  for Matrix Exponentiation.
-- Reduced GC pause times.
+- Fewer allocations per calculation: in [`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt)
+  (`2026-12-08`, `5b93e9a`, 24 threads), Fast Doubling allocates **10.71 KiB / 13.0 allocs** at F(100K)
+  and **306.7 KiB / 131.5 allocs** at F(1M), and in `pprof 100M` drops from **124.52 MB / 20,335 allocs**
+  down to **41.78 MB / 6,462 allocs** (−66.4 % `B/op`, −68.2 % `allocs/op`).
+- Reduced GC pause times (`gc_cycles = 0` during calculation through F(10B)).
 
-**Calculation Arena (balanced 2× slots, state-bound)**: For N > 1,000 a contiguous `CalculationArena` pre-allocates all 5 `big.Int` backing arrays from a single `10 * wordsNeeded` `[]big.Word` block (ADR-0009 R4). Since `v5.1.0` (`PERF-07`, `ADR-0015 D4`), `prepareStateForN` allocates **`2 * wordsNeeded` words to each of the 5 slots** (`FK`, `FK1`, `T1`, `T2`, `T3`), eliminating heap spills in `(*Poly).IntTo` (0 B / 0 heap reallocs across all 5 slots on F(1.5M) and F(10M)). `ReleaseStateWithResult(s, src)` deep-copies the result out of the arena before resetting it. Past `maxArenaPoolWords` (~50M words ≈ 400 MB), the arena is dropped rather than pooled.
+**Calculation Arena (`~2.66×` interior slots + zero-copy `detachedResult`, `ADR-0016 D2`)**: For N > 1,000 a contiguous `CalculationArena` (`ArenaSizingForN`, portable `bits.UintSize`) pre-allocates the 5 `big.Int` backing arrays with interior slot size `w/2 + w/32 + 512` (total **`~2.66 * wordsNeeded`**, replacing the legacy `10 * wordsNeeded` budget — saving ~6 GiB at F(10B)). On the final iteration (`i == 0`), the result is allocated directly on the heap outside the arena and handed off zero-copy via `s.detachedResult` (`ReleaseStateWithResult` preserves deep-copy semantics for any other `src`).
 
-**GC-immune `stateCache` and per-state FFT scratch**: Both `FastDoublingCalculator` and `FFTBasedCalculator` embed `stateCache` (`PERF-07`), retaining the last released state in an `atomic.Pointer[CalculationState]` capped at `maxCachedArenaWords` (4M words ≈ 32 MB, covering `n` up to ≈ 36.9M) alongside its per-calculation `BumpAllocator` (exact `EstimateBumpCapacity` supporting `k=16` + `AllocUnsafe` + SA6002-clean `*[]fermat` pool, `PERF-02`).
+**GC-immune `stateCache`, tiered bump pools, and 64-bit `largeWordPools` (`ADR-0016 D1`)**: Both `FastDoublingCalculator` and `FFTBasedCalculator` embed `stateCache`, retaining the last released state in an `atomic.Pointer[CalculationState]` capped via `(*BumpAllocator).Cap()` (`REV-01`) at `maxCachedArenaWords` (4M words ≈ 32 MiB) alongside its per-calculation `BumpAllocator` (4-tier `bumpAllocatorPools` `4K/64K/1M/16M`, scoped `ba.save/restore`, 3-index slicing `[lo:hi:hi]`, `EstimateTransformBumpCapacity`, and `PolyFromIntPooled`). Beyond 16M words on 64-bit targets, `largeWordPools` recycles multi-GiB slices across 20 quarter-octave buckets (`20M..512M` words, `New: nil`, never pre-warmed) guided by scoped `ReserveLargeWordCap`. All `bigfft` slice pools store pointers (0 SA6002 boxing) and clear full capacity `s[:cap]` on release (`REV-04`).
 
 ### 2. 2-Tier Adaptive Multiplication
 
@@ -235,40 +294,38 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 }
 ```
 
-| Tier | Algorithm | Complexity | Activation Threshold (`v5.1.0`) |
-|------|-----------|------------|---------------------------------|
-| 1 | Recursive FFT (Schönhage-Strassen, negacyclic recursion > 1,800 words, `PERF-13`) | **$O(n \log n \log \log n)$** ([FFT.md](algorithms/FFT.md#complexity-analysis)) | **> 220,000 bits** (`PERF-14`, 110,000 on 32-bit) |
+| Tier | Algorithm | Complexity | Activation Threshold |
+|------|-----------|------------|----------------------|
+| 1 | Recursive FFT (Schönhage-Strassen, bump-hosted negacyclic recursion > **1,152 words**, `ADR-0016 D3`) | **$O(n \log n \log \log n)$** ([FFT.md](algorithms/FFT.md#complexity-analysis)) | **> 220,000 bits** (`PERF-14`, 110,000 on 32-bit) |
 | 2 | Standard `math/big` | O(n^2) / O(n^1.585) | Below FFT threshold |
 
 ### 3. Multi-core Parallelism & Takahashi 2-Squaring
 
-Since `v5.1.0` (`PERF-09`, `ADR-0015 D2 (a)`), both `FastDoublingCalculator` and `FFTBasedCalculator` run **Takahashi's 2-squaring recurrence** (2 squarings per interior bit via `executeParallel2`, 4 FFT transforms instead of 5; 1 multiplication on the final bit `i == 0` via 3 FFT transforms for both even and odd `n`, preceded by `advanceUint64Prefix` for leading MSB bits, `PERF-08`).
+Both `FastDoublingCalculator` and `FFTBasedCalculator` run **Takahashi's 2-squaring recurrence** (2 squarings per interior bit via `executeParallel2` with inline caller execution, 1-pass fused `takahashiCombine` + $O(1)$ `addTwoInPlace`/`subTwoInPlace`, 1 multiplication on the final bit `i == 0` for both even and odd `n`, preceded by `advanceUint64Prefix` for leading MSB bits).
 
 #### Considerations
 
-- **Activation threshold**: `DefaultParallelThreshold` = 4,096 bits (library default); CLI heuristic **`16,384` bits** (`<= 16` CPUs) / **`32,768` bits** (`> 16` CPUs) (`PERF-05`)
-- **Disabled with FFT**: Parallelism is disabled when FFT is active (both Fast Doubling and Matrix via `shouldParallelizeMatrix`, `PERF-10`) because FFT saturates cores internally
-- **Parallel FFT threshold**: Re-enabled above 5,000,000 bits (`ParallelFFTThreshold`)
+- **Activation threshold**: `DefaultParallelThreshold` = **16,384 bits** (library default, aligned with empirical crossover); CLI heuristic **`16,384` bits** (`<= 16` CPUs) / **`32,768` bits** (`> 16` CPUs)
+- **Internal FFT parallelism (`ADR-0016 D3`)**: `maxParallelFFTDepth = max(3, ceil(log2(GOMAXPROCS)))` (`5` on 24 threads, guarded by `minDeepParallelWords = 4,096`) with lock-free atomic work-stealing (`parallelSteal`) to balance hybrid P-cores and E-cores, plus parallel `prepareTransformInput` and 2-phase `IntTo`
+- **Outer parallel FFT window**: enabled strictly in **`(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits** (`F(10M)` steps overlap in L3 for 5–14 % speedup; above `4M` bits `bigfft` saturates all 24 cores internally without duplicating multi-GiB bump/PolValues buffers)
 
-### 4. Strassen Algorithm (`P1 = 0` Short-Circuit & Local FFT Sharing)
+### 4. Matrix Multiplication (3-Product Fibonacci Symmetry & Strassen-Winograd)
 
-For matrix exponentiation, Strassen-Winograd reduces 2×2 multiplication from 8 to 7 products (15 additions/subtractions). On every Fibonacci `Q^r`, `S2 = F(r) + F(r-1) - F(r+1) == 0`, so `multiplyMatrixStrassen` (`PERF-10`) short-circuits `P1 = 0` directly (**6 multiplications** on `Q^r`, preserving all 7 for arbitrary matrices). Above `FFTThreshold`, `localFFTCache` deduplicates shared forward transforms within each matrix multiply ($\le 8$ forward transforms instead of 12–14) while consulting `TransformCachedWithBump` on misses, and pre-allocated task arrays on `matrixState` eliminate all 23 historical heap task escapes.
+For Fibonacci power matrices satisfying `a - d == b == c` (`isFibSymMatrix`, `ADR-0016`), `multiplyMatrixFibSymmetric` reduces `Q^r * Q^s` to **3 products** (`a1*a2`, `b1*b2`, `d1*d2` with `C12 = C21 = C11 - C22`, zero negative intermediates). For arbitrary 2×2 matrices, Strassen-Winograd (`DefaultStrassenThreshold = 1,024` bits; CLI heuristic `1,024` for `>= 4` CPUs / `2,048` for `< 4` CPUs) short-circuits `P1 = 0` when `S2 == 0` or `S6 == 0` (**6–7 products**). Above `FFTThreshold`, `localFFTCache` deduplicates shared forward transforms within each matrix multiply (including `multiplyFinalMatrixEntry`) while consulting `TransformCachedWithBump` on misses, reusing `state.fftBump` (`REV-07`).
 
-CLI heuristic: **`1,024` bits** (`>= 4` CPUs) / **`2,048` bits** (`< 4` CPUs) (`PERF-05`); library default `DefaultStrassenThreshold = 3,072` bits.
+### 5. Symmetric Matrix Squaring (2-Squaring `Q^(2^i)` Invariant)
 
-### 5. Symmetric Matrix Squaring (3-Squaring Fibonacci Invariant)
+For `Q^(2^i)` matrices with tracked determinant `det = s = (-1)^(2^i)` (`knownFibDet`, `ADR-0016`), `a² = 3*b² - d² + 2*s` reduces squaring to **2 squarings (`b², d²`)**, skipping the largest square (`a²`) — driving a **−35.7 %** speedup on `MatrixExp/10M`. Arbitrary symmetric Fibonacci matrices fall back to 3 squarings (`b*(a+d) = a² - d²`), and arbitrary symmetric matrices to 4 products.
 
-For symmetric matrices (`b = c`), squaring normally takes 4 products. Since `PERF-10`, `squareSymmetricMatrix` checks the Fibonacci invariant `a - d == b` in $O(\text{words})$: when satisfied (all `Q^k`), `b*(a+d) = a^2 - d^2` reuses the already-computed squares, reducing squaring from **4 products to 3 squarings** (falling back to 4 products for arbitrary symmetric matrices). Endpoint optimizations (`PERF-08`) also swap `res, p = p, res` on the first set bit and compute only `res.a = res.a*p.a + res.b*p.c` (2 multiplies) on the final bit.
+### 6. GC Controller (Non-STW `runtime/metrics` & Monotonic OOM Floor)
 
-### 6. GC Controller (Non-STW `runtime/metrics` & Safe OOM Floor)
-
-For large calculations (`N >= 1M`), `GCController` (`internal/fibonacci/memory/gc_control.go`) suppresses heap-growth-triggered GC (`debug.SetGCPercent(-1)`). Since `v5.1.0` (`PERF-01`, `ANOM-01`, `ADR-0015 D5`):
+For large calculations (`N >= 1M`), `GCController` (`internal/fibonacci/memory/gc_control.go`) suppresses heap-growth-triggered GC (`debug.SetGCPercent(-1)`). Since `ADR-0015 D5` and `ADR-0016 D2`:
 
 - **Non-STW telemetry**: all `runtime.ReadMemStats` calls are replaced by `runtime/metrics.Read` (`/memory/classes/total:bytes`, `/memory/classes/heap/objects:bytes`, `/gc/cycles/total:gc-cycles`), with heap/GC-cycle debug sampling gated on `logger.Enabled(ctx, slog.LevelDebug)`.
-- **Overflow-safe OOM floor & user monotonicity**: `safeLimit = max(saturatingScaleSysBytes(sysBytes), saturatingDouble(EstimateMemoryUsage(gc.n).TotalBytes))` is installed **only** when the caller did not set an explicit `GOMEMLIMIT` (`gcSavedMemLimit == math.MaxInt64`), preventing premature emergency GC thrashing during concurrent `--algo all` runs while respecting container memory limits.
-- **Pool-preserving exit**: synchronous `runtime.GC()` in `End()` runs **only** under `GCModeAggressive` (`last && gc.mode == GCModeAggressive`), keeping `bigfft`'s 33 `sync.Pool` hierarchies warm in `auto` mode.
+- **Monotonic OOM floor & instance safety**: `safeLimit = max(saturatingScaleSysBytes(sysBytes), saturatingDouble(EstimateMemoryUsage(gc.n).TotalBytes))` is installed when no explicit user `GOMEMLIMIT` is set, raised monotonically (`gcAppliedLimit`) when a larger concurrent `Begin()` overlaps a smaller one, guarded by per-instance `begun atomic.Bool`, and preserves deferred `runtime.GC()` (`gcAggressivePending`) across mixed `aggressive`+`auto` runs.
+- **Pool-preserving exit**: synchronous `runtime.GC()` in `End()` runs **only** under `GCModeAggressive` (`last && (gc.mode == GCModeAggressive || gcAggressivePending)`), keeping `bigfft` pools warm in `auto` mode.
 
-Verified in [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt): **`gc_cycles=0`** across all three calculators under `--algo all -log-level debug` at both `N = 10,000,000` and `N = 100,000,000`.
+Verified in [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md) with `GODEBUG=gctrace=1`: **`gc_cycles = 0`** during calculation on `100M`, `1B`, and **`10B`** without any manual `GOMEMLIMIT` (and across `--algo all` at `10M`/`100M` in `mem-baseline-2026-12.txt`).
 
 | Mode | Activation | Behavior |
 |------|-----------|----------|
@@ -283,54 +340,58 @@ Verified in [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12
 Pre-calculate estimated memory usage before starting with `--memory-limit`:
 
 `memory.EstimateMemoryUsage(n)` (`internal/fibonacci/memory/budget.go`) is the sole
-source of these numbers. It computes `bytesPerFib = (⌊n × log2 φ / 64⌋ + 1) × 8` (log2 φ = `fibmath.GrowthFactor`) and
-totals **180 × bytesPerFib**, plus a flat **10 MiB** floor once the FFT machinery is
-engaged at all (`n > 93`). The four terms are a descriptive split of one calibrated
-total — state 36× + FFT buffers 39× + transform cache 48× + overhead 57× — so moving
-weight between them (as the M-08 cache bound did, 4× → 48×) must keep the sum constant.
+source of these numbers. Since `ADR-0016 D2`, it computes `bytesPerFib = (⌊n × log2 φ / 64⌋ + 1) × 8`
+and combines linear state/FFT terms (`state = 6×`, `fft = 10×`, linear overhead `2×`) with physically
+capped subsystems (`cache = min(48×, 512 MiB)` matching `FFTCacheMaxBytesCap`, and pool-warming
+`min(114×, 768 MiB)` matching `6 × 128 MiB`), plus the flat **10 MiB** floor for `n > 93`. Below
+`n ≈ 50M` the sum remains identical to the calibrated `180×` envelope; at `1B..10B` the caps eliminate
+the historical 10× overshoot (`145.5 GiB` → `15.8 GB` at `10B`, matching `10.89 GiB` measured RSS):
 
-| N | Estimated Peak Memory |
+| N | Estimated Peak Memory (`ADR-0016 D2`) |
 |---|---|
 | 1M | ~24.9 MB |
-| 10M | ~159 MB |
-| 100M | ~1.5 GB |
-| 1B | ~14.6 GB |
-| 5B | ~72.7 GB |
+| 10M | ~159.0 MB |
+| 100M | ~1.3 GB |
+| 1B | ~2.7 GB |
+| 5B | ~8.5 GB |
+| 10B | ~15.8 GB |
 
-Measured on the binary, 2026-09-03 and re-verified 2026-09-04 (same five totals):
+Measured on the live binary (`5b93e9a`, `2026-12-08`):
 `fibcalc -n <N> -memory-limit 1K -algo fast` prints the estimate in its refusal
-message, e.g. at N=10M `State: 29.8 MB, FFT: 32.3 MB, Cache: 39.7 MB,
-Overhead: 57.2 MB, Total: 159.0 MB exceeds limit 1K.`
+message, e.g. at N=10B `State: 4.8 GB, FFT: 8.1 GB, Cache: 512.0 MB, Overhead: 2.4 GB, Total: 15.8 GB exceeds limit 1K.`
+(`ParseMemoryLimit` supports `K`/`M`/`G`/`T` suffixes.)
 
-> **Re-modelled by audit H-03 (2026-09).** The estimate is a deliberate **safety bound**,
-> between 1.0× and 2.5× the measured figure across the range and never under. Raw
-> measurements: [`docs/audits/mem-baseline-2026-09.txt`](audits/mem-baseline-2026-09.txt)
-> and [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt).
+> **Safety bound (`ADR-0016 D2`).** The estimate stays deliberately conservative (above actual peak
+> RSS across `100K..10B`) so `--memory-limit` rejects workloads that will not fit while allowing
+> `F(10B)` under realistic limits (`--memory-limit 24G`/`32G`). Raw measurements:
+> [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md),
+> [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt) and
+> [`docs/audits/mem-baseline-2026-09.txt`](audits/mem-baseline-2026-09.txt).
 
 If the estimate exceeds the limit, the tool exits with an error and suggests `--last-digits K` as an alternative.
 
 ### 8. Partial Computation (Last Digits)
 
-The `--last-digits K` mode computes `F(N) mod 10^K` in $O(\log N)$ doubling steps and $O(K)$ memory via a **3-tier** `FastDoublingMod` (`internal/fibonacci/modular.go`, `PERF-11`):
+The `--last-digits K` mode computes `F(N) mod 10^K` in $O(\log N)$ Takahashi 2-squaring steps and $O(K)$ memory via a **3-tier** `FastDoublingMod` (`internal/fibonacci/modular.go`, `PERF-11`, `ADR-0016`):
 
-1. **`K <= 18` (`m < 2^63`)**: 0-alloc pure `uint64` doubling using `bits.Mul64` + `bits.Div64` (`2.25 µs` @ `K=18`, `0` inner allocs).
-2. **`19 <= K <= 50,000`**: `big.Int` doubling with $O(\log m)$ conditional `Add`/`Sub` linear reductions and pointer swaps (zero `.Set()` copies).
-3. **`K > 50,000`**: precomputed **Barrett reducer** backed by `bigfft.MulTo`/`SqrTo`, reducing asymptotic complexity from $O(K^2)$ to $O(M(K) \log N)$ (`22.4 ms` @ `K=60,000`).
+1. **`K <= 19` (`m <= math.MaxUint64`)**: 0-alloc pure `uint64` Takahashi doubling using carry-safe `addMod64`/`subMod64` + `bits.Mul64`/`bits.Div64` (covers `10^19` at 0 inner allocs).
+2. **`20 <= K <= 50,000`**: `big.Int` Takahashi doubling with $O(\log m)$ linear reductions and pointer swaps (zero `.Set()` copies).
+3. **`K > 50,000`**: precomputed **Barrett reducer** backed by `bigfft.MulTo`/`SqrTo`, with `FormatDecimal` subquadratic output and context-aware `pow10WithContext` (`O(M(K) log N)`).
 
 ```bash
 fibcalc -n 10000000000 --last-digits 100
 ```
 
-### 9. CLI Formatting, Indicators & Output (`PERF-03`, `PERF-04`, `PERF-12`)
+### 9. CLI Formatting, Indicators & Output (`ADR-0016 D4`)
 
-- **$O(1)$ `--details` without `-c`/`-v`**: `cli/display.go` computes digit count and 6-digit scientific notation via `orchestration.DecimalMetadata` → `bigfft.FormatScientific128` (256-bit directed-rounding interval arithmetic, ~6.2 µs at F(10M), automatic exact fallback on decade/half-even boundaries), avoiding base-10 conversion altogether (`0.088 s` at F(10M), `0.892 s` at F(100M) in `mem-baseline-2026-12.txt`).
-- **Fast base-10 conversion & `-o` deduplication**: when full digits are needed (`-c`, `-v`, `-q`, `-o`), `orchestration.FormatDecimal` → `bigfft.FormatDecimalFast` uses parallel Newton-Barrett divide-and-conquer (~2.74× faster than `big.Int.String()` at F(10M)), converts at most once across `-d -c -o` / `-q -o`, and writes through a 256 KiB `bufio.Writer`.
-- **Zero-alloc indicators (`internal/metrics`)**: `digitalRoot` scans `x.Bits()` mod 9 in 3 carry lanes (`wordBaseMod9`: `4` on 32-bit, `7` on 64-bit; 0 allocs) and `lastNDigits(x, 20)` combines `x mod 2^d` and `x mod 5^d` via Garner CRT (0 `big.Int` allocs).
-- **Non-STW TUI telemetry (`internal/tui/commands.go`, `PERF-06`)**: samples heap/GC metrics every 500 ms via `runtime/metrics` instead of `runtime.ReadMemStats`.
+- **$O(1)$ `--details` through `F(10B)` (`ANOM-BIGFFT-01`)**: `bigfft.FormatScientific128` uses `sciFloat{mant big.Float, exp int64}` normalized to `[0.5, 1)` with a 61-bit directed-rounding `pow10Pow2Lo/Hi` table (`bitLen` up to `7.66 × 10^18`), lifting the `big.MaxExp` limit that previously caused a 31.2 GiB OOM on `fibcalc -n 10000000000 -d`.
+- **$O(1)$ truncated `-c` preview & streaming `-c -v`**: `orchestration.TruncatedDecimalPreview` computes the first 25 and last 25 digits (`[:25]...[-25:]`) via directed `big.Float` interval framing and parallel CRT mod $2^{25}\cdot 5^{25}$ without materializing the full decimal string (`F(10B) -c` completes in 9.75 s). Full verbose output (`-c -v`) streams via `format.WriteNumberString` (4 KiB stack buffer) into a 256 KiB `bufio.Writer`; `-o` writes atomically via temp file + `os.Rename`, and `FormatDecimalFast` routes internal multiplies uncached (`mulToUncached`/`sqrToUncached`) to avoid polluting `TransformCache`.
+- **Parallel L1-tiled indicators (`internal/metrics`)**: pure stdlib (`0` internal imports), fusing `digitalRoot` and `modPow5` into a single DRAM pass over L1 tiles (4,095 chunks aligned to multiples of 3 on 32/64-bit) above 32,768 chunks, while staying sequential at 0 allocs below the threshold.
+- **Non-STW TUI telemetry (`internal/tui`)**: samples heap/GC metrics every 500 ms via `runtime/metrics`, tags `TickMsg`/`MemStatsMsg`/`SysStatsMsg` with `Generation`, stores styles in `atomic.Pointer[tuiStyles]`, and commits log viewport flushes in `Update`.
 
 ### 10. Profile-Guided Optimization (`cmd/fibcalc/default.pgo`)
 
-`cmd/fibcalc/default.pgo` was regenerated on `2026-12-04` (`PERF-15`, `ADR-0015 D7`) via `make pgo-profile` (`411.16 s` CPU samples; top flat: `math/big.addMulVVWW` 46.42 %, `addVV` 7.91 %, `subVV` 7.42 %, 0 GC frames in top 15). Interleaved ABBA verification (`-pgo=off` vs `-pgo=auto`, [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt)) measured **−3.02 %** CLI geomean (`CLI/100M-fast` **−1.83 %**, `p=0.004`, 0 regressions).
+`cmd/fibcalc/default.pgo` was regenerated on `2026-12-08` (`commit d92852b`, `ADR-0016`) via `make pgo-profile` in WSL2 (`402,411` bytes, `265.29 s` wall / `828.66 s` CPU samples across `100K/1M/10M/100M`; top flat: `math/big.addMulVVWW` 45.56 %, `addVV` 13.94 %, `subVV` 12.10 %, `lshVU` 6.00 %, `memclrNoHeapPointers` 2.19 %, `basicSqr` 1.61 % / 19.91 % cum, `futex` 1.46 %, `memmove` 1.39 %). Both Windows and WSL2 `-pgo=cmd/fibcalc/default.pgo` release builds are verified.
 
 ## Tuning Guide
 
@@ -352,11 +413,11 @@ fibcalc --auto-calibrate
 
 #### Algorithm Thresholds
 
-| Parameter | Library Default | CLI Heuristic (`v5.1.0`) | Description |
-|-----------|-----------------|--------------------------|-------------|
-| `ParallelThreshold` | 4,096 bits | **16,384** (`<=16` CPU) / **32,768** (`>16` CPU) | Parallelism activation threshold (`PERF-05`) |
+| Parameter | Library Default | CLI Heuristic | Description |
+|-----------|-----------------|---------------|-------------|
+| `ParallelThreshold` | **16,384 bits** | **16,384** (`<=16` CPU) / **32,768** (`>16` CPU) | Parallelism activation threshold (`PERF-05`, `ADR-0016`) |
 | `FFTThreshold` | **220,000 bits** | **220,000** (64-bit) / **110,000** (32-bit) | FFT multiplication threshold (`PERF-14`) |
-| `StrassenThreshold` | 3,072 bits | **1,024** (`>=4` CPU) / **2,048** (`<4` CPU) | Strassen algorithm threshold (`PERF-05`) |
+| `StrassenThreshold` | **1,024 bits** | **1,024** (`>=4` CPU) / **2,048** (`<4` CPU) | Strassen algorithm threshold (`PERF-05`, `ADR-0016`) |
 
 #### FFT Cache Settings
 
@@ -364,8 +425,8 @@ fibcalc --auto-calibrate
 |-----------|---------|-------------|
 | `FFTCacheMinBitLen` | 100,000 bits | Minimum operand bit length to cache FFT transforms |
 | `FFTCacheMaxEntries` | `clamp(2*bits.Len64(n), 64, 4096)` (256 if `n==0`) | Maximum number of cached FFT transforms |
-| `FFTCacheEnabled` | `true` | Enable/disable FFT transform caching (`hash/maphash` keyed since `PERF-04`) |
-| (no option) `MaxBytes` | `48 × size(F(n))` | Byte ceiling on the whole cache, installed by `configureFFTCache` from `n` (audit M-08 / ADR-0010 R1) |
+| `FFTCacheEnabled` | `true` | Enable/disable FFT transform caching (domain-separated `hash/maphash` keyed with `p.M` & chunk lengths, `REV-14`) |
+| (no option) `MaxBytes` | `min(48 × size(F(n)), 512 MiB)` | Byte ceiling on the whole cache, capped at `FFTCacheMaxBytesCap = 512 MiB` (`ADR-0016 D5`) |
 
 **Cache reach is path-specific — `"fast"` and `"fft"` doubling steps never touch it.** Only `"matrix"` (`localFFTCache` → `TransformCachedWithBump` and `smartMultiply`/`smartSquare` → `bigfft.MulTo`/`SqrTo`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go` consult the global `TransformCache`.
 
@@ -374,7 +435,7 @@ fibcalc --auto-calibrate
 | Variable (unexported atomic) | Accessor | Default | Description |
 |----------|----------|---------|-------------|
 | `parallelFFTRecursionThreshold` | `bigfft.GetParallelFFTRecursionThreshold()` | 4 | Minimum FFT size (log2) for parallel recursion |
-| `maxParallelFFTDepth` | `bigfft.GetMaxParallelFFTDepth()` | 3 | Maximum depth of parallel FFT recursion |
+| `maxParallelFFTDepth` | `bigfft.GetMaxParallelFFTDepth()` | `max(3, ceil(log2(GOMAXPROCS)))` (`5` on 24 threads) | Dynamic maximum depth of parallel FFT recursion (`ADR-0016 D3`) |
 
 Both are `atomic.Uint64` package variables seeded in `init()`; they are runtime-configurable via `bigfft.SetFFTParallelismConfig()`.
 
@@ -435,30 +496,30 @@ Verifies zero closure/task escapes on hot loops (`PERF-02`, `PERF-10`).
 
 ## Algorithm Comparison
 
-### Fast Doubling (`v5.1.0`, Takahashi)
+### Fast Doubling (`ADR-0016`, Takahashi)
 
 **Advantages**:
-- Fastest general-purpose calculator across `100K`–`10M` (`493.8 µs`, `5.885 ms`, `58.99 ms` in `bench-baseline.txt`)
-- Only **2 squarings per interior bit** and **1 multiply on the final bit** (`PERF-09`), with pure `uint64` leading-bit prefix (`PERF-08`)
-- Balanced `2x` state-bound arena + `stateCache` (1,010.2 KiB / 510 allocs at F(10M))
+- Fastest general-purpose calculator across `100K..10B` (`82.41 µs`, `1.828 ms`, `10.84 ms` in `bench-baseline.txt`; `86.04 ms` at `100M`, `885.88 ms` at `1B`, `10.66 s` WSL2 / `8.80 s` Windows at `10B` with `gc_cycles = 0`)
+- Only **2 squarings per interior bit** (1-pass fused `takahashiCombine`) and **1 multiply on the final bit**, with pure `uint64` leading-bit prefix
+- `~2.66×` arena + zero-copy `detachedResult` + `largeWordPools` + `stateCache`
 
 **Disadvantages**:
 - More complex state management than naive matrix exponentiation
 
-### Matrix Exponentiation (`v5.1.0`)
+### Matrix Exponentiation (`ADR-0016`)
 
 **Advantages**:
 - Clear mathematical foundation (`Q^(n-1)`)
-- Fibonacci invariants cut Strassen to 6 products (`P1=0`), symmetric squaring to 3 squarings (`a-d=b`), and final bit to 2 products, with local FFT sharing and 0 task escapes (`PERF-08`, `PERF-10`)
+- Fibonacci invariants cut symmetric product to **3 products** (`isFibSymMatrix`), `Q^(2^i)` squaring to **2 squarings** (`knownFibDet`), and final bit to 2 products, with local FFT sharing and bump reuse (`MatrixExp/10M` **−35.7 %** to `16.60–16.74 ms`)
 
 **Disadvantages**:
-- 3 squarings per clear bit, 9 products per set bit (vs Takahashi's flat 2 squarings), so ~2.4× slower than Fast Doubling at F(10M) (`143.0 ms` vs `58.99 ms`)
+- Still ~1.5× slower than Fast Doubling at F(10M) (`16.74 ms` vs `10.84 ms`) and uses more memory at `100M..1B`
 
-### FFT-Based (`v5.1.0`)
+### FFT-Based (`ADR-0016`)
 
 **Advantages**:
-- Isolates the FFT path (`FFTOnlyStrategy`) while now sharing `stateCache`, Takahashi 2-squaring, and parallelism parity (`PERF-07`, `PERF-09`)
-- Slightly edges `FastDoubling` at F(100M) on the 2-vCPU host (`825.7 ms` vs `881.2 ms` in `bench-scale-2026-12.txt`)
+- Isolates the FFT path (`FFTOnlyStrategy`) while sharing `stateCache`, Takahashi 2-squaring, and parallelism parity
+- Matches Fast Doubling closely at `100M..10B` (`88.60 ms` benchmark median at `100M`; `10.85 s` CLI at `10B`)
 
 **Disadvantages**:
 - Higher overhead at small/medium `N` (`100K`–`1M`) where `math/big` Karatsuba wins
@@ -495,7 +556,7 @@ make build-pgo
 
 ## Known Limitations
 
-1. **Memory**: `EstimateMemoryUsage` puts F(1 billion) at ~14.6 GB (safety bound, re-modelled by audit H-03). Use `--memory-limit` to validate before starting.
-2. **Time**: largest timed `N` in the repo is `100,000,000` (`0.882 s` CLI bare on 2 vCPUs in `mem-baseline-2026-12.txt`; `0.193 s` `FastDoubling` on 24 threads in historical `bench-scale-2026-09.txt`).
-3. **FFT Contention**: The FFT algorithm saturates cores internally, so external parallelism is gated above `ParallelFFTThreshold = 5,000,000` bits.
-4. **Workaround**: Use `--last-digits K` for $O(K)$ memory usage with arbitrarily large `N`.
+1. **Memory**: `EstimateMemoryUsage` puts F(1B) at ~2.7 GB and F(10B) at ~15.8 GB (safety bound, recalibrated in `ADR-0016 D2`; measured F(10B) peak RSS is `10.89 GiB` in WSL2 / `11.16 GiB` PeakWS on Windows with `gc_cycles = 0` and no manual `GOMEMLIMIT`). Use `--memory-limit` to validate before starting.
+2. **Time**: largest timed and cross-verified `N` in the repo is **`10,000,000,000`** (`8.80 s` Windows PGO / `10.66 s` WSL2 PGO on 24 threads in [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md)).
+3. **FFT Contention**: Internal FFT parallelism saturates 24 threads above `4M` bits, so outer FFT parallelism is bounded to `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits (`ADR-0016 D3`).
+4. **Workaround**: Use `--last-digits K` for $O(K)$ memory usage with arbitrarily large `N` (2–4 ms at `K=20` up to `N = 10B`).

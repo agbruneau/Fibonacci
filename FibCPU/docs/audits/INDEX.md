@@ -34,7 +34,7 @@ Un identifiant n'est admis que si son préfixe figure dans le tableau ci-dessous
 | `ARCH-` | Constats de couches, campagne Fable5 (2026-07) | `CHANGELOG.md`, section « Vague post-v4.0.0 — audit Fable5 » |
 | `P0-`, `P1-`, `P2-`, `P3-` | Audit remediation (mai 2026), lots de priorité 0 à 3 | `CHANGELOG.md`, section « Audit remediation (May 2026) » |
 | `EVAL-` | Évaluation académique 2026-09-15 (grille universitaire C1–C10), tâches du plan d'exécution | [`evaluation-academique-2026-09-15.md`](evaluation-academique-2026-09-15.md), plan [`plan-evaluation-2026-09-15.md`](plan-evaluation-2026-09-15.md), décisions dans [ADR-0013](../adr/0013-evaluation-2026-09-decisions.md) |
-| `PERF-`, `ANOM-` | Audit de performance 2026-12 (`FibGo v5.1.0`), anomalies `ANOM-01`–`ANOM-14`, exigences `REQ-PERF-01`–`REQ-PERF-12` et tâches `PERF-00`–`PERF-15` | [`audit.md`](../../audit.md), plan [`plan.md`](../../plan.md), décisions dans [ADR-0015](../adr/0015-perf-audit-2026-12-decisions.md) |
+| `PERF-`, `ANOM-`, `REV-` | Audits de performance 2026-12 (`v5.1.0` : `ANOM-01`–`14`, `REQ-PERF-01`–`12`, `PERF-00`–`15`) et mise à l'échelle `F(10B)` 2026-12-08 (`112` constats : `PERF-{BIGFFT,FIB,APP}-*`, `ANOM-{BIGFFT,FIB,APP}-*`, `REV-01`–`14`) | [`audit-et-bench-2026-12-08.md`](audit-et-bench-2026-12-08.md), [ADR-0015](../adr/0015-perf-audit-2026-12-decisions.md), [ADR-0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) |
 | `ADR-00NN` | Décision d'architecture | [`docs/adr/`](../adr/) |
 
 Une décision notée `D1`…`D8` sans autre contexte appartient à l'ADR cité dans la
@@ -47,7 +47,8 @@ permettent de rejouer une comparaison.
 
 | Fichier | Contenu |
 |---|---|
-| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % ; rafraîchie le 2026-12-04 (`PERF-15`, `ADR-0015 D7`, commit `d861483` + PGO : `100K/1M/10M`, `-count=8 -benchtime=3x` après chauffe `1x`, linux/amd64 2 vCPUs ; geomean −50,49 % vs `base-v0.txt`) |
+| [`audit-et-bench-2026-12-08.md`](audit-et-bench-2026-12-08.md) | Rapport complet de la campagne 2026-12-08 (`112` constats, `benchstat`, profils `pprof 100M`, certification `1M..10B` + croisée `FibGPU` `5/5`, banc comparatif `FibCPU` vs `FibGPU`, gates WSL2/Windows) |
+| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % ; rafraîchie le 2026-12-08 (`ADR-0016`, commit `5b93e9a` + PGO : `100K/1M/10M`, `-count=8 -benchtime=3x` après chauffe `1x`, `go1.27.4 linux/amd64` Intel Core Ultra 9 275HX 24 threads ; geomean `1,829 ms`, `−15,98 %` sec/op et `−43,40 %` allocs/op vs `a3e9b13`) |
 | [`bench-dtm-2026-09.txt`](bench-dtm-2026-09.txt) | Seuils dynamiques, mesure qui a réfuté le gain d'ADR-0001 |
 | [`bench-dtm-removal-2026-09.txt`](bench-dtm-removal-2026-09.txt) | Suppression des seuils dynamiques (EVAL-10) : `main` contre la branche, ordre ABBA puis alternances, sec/op neutre |
 | [`bench-fft-threshold-2026-12.txt`](bench-fft-threshold-2026-12.txt) | Balayage ABBA de `DefaultFFTThreshold` (`{180K, 220K, 260K}` vs `500K` bits, `PERF-14`) : établit `220_000` bits (`FastDoubling/1M` −40,81 % multi-cœur, −25,92 % mono-cœur, `MatrixExp/1M` −14,93 %, `MatrixExp/10M` −18,42 %, zéro régression) |

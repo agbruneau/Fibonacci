@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Audit exhaustif, mise à l'échelle `F(10B)` et banc `FibCPU` vs `FibGPU` (2026-12-08)
+
+Campagne de **112 constats** (`30` `bigfft` + `25` `fib-engine` + `43` `app-cli-runtime` + `14` revue/certification `REV-01..14`), documentée dans [`docs/audits/audit-et-bench-2026-12-08.md`](docs/audits/audit-et-bench-2026-12-08.md) et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`a3e9b13` → `5b93e9a`). Les 47 arêtes d'`internal/arch_test.go` et l'isolation monorepo (`0` fichier hors `FibCPU/`) sont strictement conservées.
+
+#### Performance
+
+- **Gains mesurés `benchstat` (`a3e9b13` → `5b93e9a`, WSL2 `go1.27.4`, Ultra 9 275HX 24 threads)** : geomean **`−15,78 %` en `sec/op`** et **`−43,01 %` en `allocs/op`** (`−15,98 %` / `−43,40 %` sur [`docs/audits/bench-baseline.txt`](docs/audits/bench-baseline.txt) rafraîchie ; `MatrixExp/10M` `−35,74 %`, `FastDoubling/100K` `−29,37 %`, `FFTBased/10M` `−17,41 %`, `FastDoubling/10M` `−12,59 %`). Profil `pprof 100M` : `111,67 → 79,55 ms/op` (`−28,8 %`), parallélisme CPU `525,4 % → 802,5 %` (`+52,7 %`), `B/op` `−66,4 %`, `allocs/op` `−68,2 %`.
+- **CLI PGO `1M..10B` sans `GOMEMLIMIT` manuel** : `wsl-fast-d` `100M` **`86,04 ms`** (`−32,4 %`, RSS `−27,1 %`), `1B` **`885,88 ms`** (`−38,7 %`, RSS `−43,2 %`), `10B` **`10,662 s`** (`−27,1 %`, RSS `10,89 GiB` `−26,0 %`, **`gc_cycles = 0`** vs `2`) ; `win-fast-d` `10B` **`8,795 s`** (`11,16 GiB`, `gc = 0`, **`1,34×`** de `cpu-flint T=8` et **`4,18×` plus rapide** que `wsl-gmp`).
+- **Mémoire `1B..10B` (`ADR-0016 D1/D2`)** : recycleur 64 bits `largeWordPools` (20 classes quart d'octave `20M..512M` mots, `New: nil`) + `ReserveLargeWordCap` scopé ; pools de pointeurs (0 boxing SA6002) étendus jusqu'à `k=18` (`262 144`) ; `ba.save/restore`, découpage 3 indices `[lo:hi:hi]`, `EstimateTransformBumpCapacity`, `PolyFromIntPooled` ; `CalculationArena` ramenée de `10×` à **`~2,66×`** avec transfert zéro-copie `detachedResult` au pas final `i == 0` ; `EstimateMemoryUsage` plafonné (`512 MiB` cache, `768 MiB` pre-warm → `15,8 GiB` à `10B`).
+- **Parallélisme hybride et FFT négacyclique (`ADR-0016 D3`)** : `maxParallelFFTDepth` dynamique `max(3, ceil(log2(GOMAXPROCS)))` (`5` sur 24 threads, garde `minDeepParallelWords = 4096`), work-stealing atomique `parallelSteal`, FFT négacyclique 100 % bump worker (`0 alloc/op`, `fourierSequential`), `defaultFermatRecursiveFFTThreshold = 1 152` mots, `fftSizeThreshold[15] = 900<<20`, parallélisation de `prepareTransformInput`/`IntTo`, fenêtre outer-parallel `(1M, 4M]` bits, `DefaultParallelThreshold = 16384`, `DefaultStrassenThreshold = 1024`.
+- **Algorithmes, CLI et métriques (`ADR-0016 D4`)** : `matrix` 3 produits symétriques (`isFibSymMatrix`) et 2 carrés `Q^(2^i)` (`knownFibDet`) ; `takahashiCombine` fusionné 1 passe + `addTwoInPlace`/`subTwoInPlace` $O(1)$ ; `FastDoublingMod` Takahashi 2 carrés sur 3 paliers et `uint64` 0-alloc jusqu'à `K <= 19` ; carrés `GMPCalculator` parallèles ; `internal/metrics` tuilé L1 parallèle (stdlib pure) ; aperçu `-c` en $O(1)$ (`TruncatedDecimalPreview`), streaming `-c -v` (`WriteNumberString` 4 KiO + `bufio` 256 KiO) ; TUI `Ring.SliceInto` et flush viewport commité en `Update` ; profil PGO `cmd/fibcalc/default.pgo` régénéré (`402 411` octets, `828,66 s` d'échantillons).
+
+#### Corrigé
+
+- **Critique — Corruption silencieuse `TransformCache` (`REV-14`, `ADR-0016 D5`)** : séparation de domaine (`cacheKeyDomainNat = 0` vs `cacheKeyDomainPoly = 1`) et hachage de `p.M`, `len(p.A)` et `len(a)` par tranche à `0 alloc/op` dans `internal/bigfft/fft_cache.go`, fermant les faux cache hits `m1 != m2` à `(k, n)` identiques (ex. `matrix` à `N = 10 445 568` et `100M`).
+- **Critique — OOM `31,2 Gio` sur `F(10B) -d` (`ANOM-BIGFFT-01`, `ADR-0016 D4`)** : `sciFloat{mant big.Float, exp int64}` normalisé `[0.5, 1)` + table 61 bits à arrondi dirigé (`formatScientific128Top`), levant la limite `big.MaxExp`.
+- **Mémoire, concurrence et portabilité** : `(*BumpAllocator).Cap()` anti-bloat (`REV-01`), `s = s[:cap]` avant `clear(s)` (`REV-04`), `GCController` monotone/idempotent (`ANOM-FIB-02`), `ArenaSizingForN` portable `bits.UintSize` (`ANOM-FIB-01`), `len(z) != len(y)` dans `fermat.Add`/`Sub` (`ANOM-BIGFFT-05`), `currBytes = 0` sur désactivation cache (`ANOM-BIGFFT-02`), `ParseMemoryLimit` suffixe `T`/`t`, `capETA` sans overflow `int64` (`ANOM-APP-12`).
+- **CLI, config, calibration, TUI et scripts** : normalisation casse/espaces `Completion`/`GCControl`/`LogLevel`/`TUITheme` (`REV-02`), propagation des erreurs d'écriture `-q`/`-c`/`-o` (`REV-11`) et export `-o` atomique (`ANOM-APP-20`), `GOMAXPROCS(0)` unifié (`REV-12`), TUI générations `TickMsg`/`MemStatsMsg`/`SysStatsMsg`, `m.cancel()` immédiat, `atomic.Pointer[tuiStyles]`, `SyncHeight` (`REV-09`), `SetFailed` + `SetDone` idempotent (`REV-10`), `RenderSparkline`/`ProgressBar` sans panic `NaN` ; auto-détection Go `>= 1.26` et `LC_ALL=C` dans `scripts/check.sh`, `Makefile` et `scripts/check.ps1` (comparaison numérique `[version]`, `REV-03`).
+
+#### Modifié
+
+- **Baseline `docs/audits/bench-baseline.txt`** rafraîchie via `make bench-baseline` sur `5b93e9a` (`go1.27.4 linux/amd64`, Intel Core Ultra 9 275HX 24 threads).
+- **Documentation** : création de [`docs/audits/audit-et-bench-2026-12-08.md`](docs/audits/audit-et-bench-2026-12-08.md) et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) ; mise à jour de `INDEX.md`, `HISTORY.md`, `PERFORMANCE.md` et `README.md`.
+
+#### Vérification
+
+- **Certification croisée `FibGPU` (`--target local`, `0 CU`)** : **`5/5` PASS** sur `1M..10B` (parité SHA-256 `"FIBC"` v1 exacte) ; `matrix -d` **`7/7` PASS** (`1M..1B` + cas `REV-14` `10 445 568`, `44M`, `50M`).
+- **Gate WSL2 `bash scripts/check.sh` sans `PATH` manuel** : `Overall: PASS` (`go1.27.4` auto-détecté, `22/22` `-race -shuffle=on -count=1`, `OK: gmp build tag`, `golangci-lint v2.15.0` `0 issues.`, couverture **`93,1 %`**, `govulncheck v1.7.0` `No vulnerabilities found.`) ; `-tags purego` PASS + `0 issues.`, cross-builds `386`/`arm`/`arm64` OK, `7/7` fuzz smoke `> 12,5M` exécutions.
+- **Windows `scripts/check.ps1`** : étapes 1–5 PASS (couverture **`93,3 %`**, `golangci-lint` `0 issues.`) ; étape 6 `govulncheck` limitée par le magasin CA TLS de l'hôte Windows (`x509: certificate signed by unknown authority`), compensée par `govulncheck` PASS en WSL2.
+
 ## [5.1.0] - 2026-12-04
 
 ### Audit de performance et de profilage 2026-12 (`PERF-00` à `PERF-15`)
