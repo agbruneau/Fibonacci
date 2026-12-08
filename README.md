@@ -34,7 +34,7 @@ Calcul de nombres de Fibonacci arbitrairement grands, jusqu'à n = 100 000 000 d
   Sous Windows : `go build -o fibcalc.exe ./cmd/fibcalc`, puis `.\fibcalc.exe -n 100 -c`.
 - **Porte qualité** : `.\scripts\check.ps1` sous Windows, ou `bash scripts/check.sh` sous Linux/WSL (plancher de couverture 90 %, dernière mesure 93,3 %).
 - **Licence** : Apache 2.0 ; le code dérivé de `bigfft` reste sous BSD-3-Clause ([`FibCPU/NOTICE`](FibCPU/NOTICE)).
-- **Documentation** : [`FibCPU/README.md`](FibCPU/README.md), [`FibCPU/docs/ARCH.md`](FibCPU/docs/ARCH.md), [`FibCPU/docs/architecture/README.md`](FibCPU/docs/architecture/README.md), [`FibCPU/docs/audits/HISTORY.md`](FibCPU/docs/audits/HISTORY.md) et [`FibCPU/docs/adr/`](FibCPU/docs/adr/).
+- **Documentation** : [`FibCPU/README.md`](FibCPU/README.md), [`FibCPU/docs/ARCH.md`](FibCPU/docs/ARCH.md), [`FibCPU/docs/architecture/README.md`](FibCPU/docs/architecture/README.md), [`FibCPU/CHANGELOG.md`](FibCPU/CHANGELOG.md) et [`FibCPU/docs/adr/`](FibCPU/docs/adr/).
 
 ## Fib (`FibPolyglotte/`)
 

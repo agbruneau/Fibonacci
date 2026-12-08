@@ -46,7 +46,6 @@ FibGPU/
 ├── scripts/                 tools.env, check.ps1, check.sh, check-wsl.sh, check-colab-smoke.sh, build-*-wsl.sh
 ├── docs/
 │   ├── adr/                 0001-architecture.md
-│   ├── audits/              audit-et-bench-2026-12.md (audit 87 constats, certification et banc 1M..10B local + Colab)
 │   └── colab-antigravity-setup.md
 └── .agents/skills/          fibgpu-verify/SKILL.md et colab-operator/SKILL.md
 ```
@@ -153,7 +152,7 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 
 ## État vérifié
 
-Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées (en local `0 CU` et lors de la campagne opt-in Google Colab `2,53 CU`) sont rapportées ci-dessous ; aucune latence d'accélérateur non alloué (`G4`, `H100`) n'est extrapolée. Les résultats complets figurent dans [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md).
+Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées (en local `0 CU` et lors de la campagne opt-in Google Colab `2,53 CU`) sont rapportées ci-dessous ; aucune latence d'accélérateur non alloué (`G4`, `H100`) n'est extrapolée.
 
 - **Portes qualité et conformité (`0 CU`)** :
   - **Windows (`scripts/check.ps1`)** : **PASS** (`go1.27.4`, `-race` actif, couverture **`90,4 %`** ≥ `90,0 %`, `golangci-lint v2.15.0` **`0 issues`**, `govulncheck v1.7.0` **`0`** vulnérabilité, 9 paquets / 9 arêtes `internal/arch_test.go`, `internal/invariants_test.go`, 6 vecteurs dorés `contracts/fib_*.fibc`).
@@ -175,8 +174,7 @@ Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/ad
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) : index minimal et glossaire du domaine (`"FIBC"` v1, `SessionGuard`, `maxROE`, `flint_mpn_*`, `SignedCarryOp`/`CarryOp`).
-- [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13` ; la spécification et le plan d'origine restent consultables dans l'historique Git).
-- [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md) : rapport d'audit complet (87 constats), certification bit-à-bit `1M..10B` et banc comparatif `FibGPU` vs `FibCPU` (local et Google Colab multi-GPU).
+- [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13` ; la spécification, le plan d'origine et le rapport d'audit `2026-12` restent consultables dans l'historique Git).
 - [`docs/colab-antigravity-setup.md`](docs/colab-antigravity-setup.md) : configuration WSL `google-colab-cli`, clé `ed25519`, ADC 4 scopes, skill `colab-operator` et `colab-mcp` sous Windows.
 - [`contracts/feature_map.md`](contracts/feature_map.md) : carte des parcours observables sur binaire compilé (`FM-01`–`FM-28`).
 - [`.agents/skills/fibgpu-verify/SKILL.md`](.agents/skills/fibgpu-verify/SKILL.md) et [`.agents/skills/colab-operator/SKILL.md`](.agents/skills/colab-operator/SKILL.md) : skills Antigravity versionnés dans le sous-projet.
