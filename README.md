@@ -1,6 +1,6 @@
 # Fibonacci
 
-> **Monorepo `agbruneau/Fibonacci` (ici)** · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md)
+> **Monorepo `agbruneau/Fibonacci` (ici)** · [Architecture globale](docs/architecture/README.md) · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md)
 
 Trois laboratoires d'expérimentation qui prennent un problème volontairement simple, calculer F(n), comme banc d'essai : la réponse est exactement vérifiable, plusieurs algorithmes se comparent entre eux, et le coût grandit avec n, si bien que tout écart de conception se mesure.
 
@@ -75,15 +75,16 @@ Accélération matérielle du calcul exact de F(n) massif combinant un moteur CP
 
 ```text
 Fibonacci/
-├── README.md        vue d'ensemble et navigation du monorepo
-├── LICENSE          Apache 2.0, pour tout le dépôt
-├── NOTICE           droits d'auteur et code tiers
-├── FibCPU/          FibCalc (README.md, docs/architecture/README.md) — issu de agbruneau/FiboGo
-├── FibPolyglotte/   Fib (README.md, contracts/README.md) — issu de agbruneau/FiboPolyGlotte
-└── FibGPU/          FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA
+├── README.md           vue d'ensemble et navigation du monorepo
+├── LICENSE             Apache 2.0, pour tout le dépôt
+├── NOTICE              droits d'auteur et code tiers
+├── docs/architecture/  dossier d'architecture globale et analyse comparative (README.md)
+├── FibCPU/             FibCalc (README.md, docs/architecture/README.md) — issu de agbruneau/FiboGo
+├── FibPolyglotte/      Fib (README.md, contracts/README.md) — issu de agbruneau/FiboPolyGlotte
+└── FibGPU/             FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA
 ```
 
-Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
+Le [dossier d'architecture globale](docs/architecture/README.md) présente la vue d'ensemble du monorepo, chacune des trois approches et leur [analyse comparative](docs/architecture/analyse-comparative-et-decision.md). Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
 
 ## Limites de l'intégration
 
