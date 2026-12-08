@@ -1,6 +1,6 @@
 # Document d'architecture de solution (SAD) — Monorepo `agbruneau/Fibonacci`
 
-> **Dossier d'architecture globale (SAD)** · **SAD global (ici)** · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
+> **Dossier d'architecture globale (SAD)** · **SAD global (ici)** · [SAD exhaustif (MD)](SAD-architecture-detaillee.md) · [SAD exhaustif (PDF)](SAD-architecture-detaillee.pdf) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
 
 *Structuré selon le chapitre 17 (« Solution Architecture Document ») du **Solutions Architect's Handbook** (4e édition) et fondé sur les trois approches de calcul exact de $F(n)$ du monorepo [`agbruneau/Fibonacci`](../../README.md).*
 
@@ -283,7 +283,9 @@ Chaque sous-projet possède sa propre chaîne de build et ses propres portes qua
 
 | Document | Rôle et contenu |
 |---|---|
-| **[SAD global](README.md)** *(ce fichier)* | Document d'architecture de solution structuré selon le chapitre 17 (*Solutions Architect's Handbook*, 4e éd.). |
+| **[SAD global](README.md)** *(ce fichier)* | Document d'architecture de solution condensé structuré selon le chapitre 17 (*Solutions Architect's Handbook*, 4e éd.). |
+| **[SAD exhaustif (Markdown)](SAD-architecture-detaillee.md)** | Version complète et autonome de l'architecture détaillée (sections 1 à 3.7, inventaires des paquets/arêtes, protocoles, mesures par hôte, sécurité et registre des 20 ADR). |
+| **[SAD exhaustif (PDF)](SAD-architecture-detaillee.pdf)** | Édition imprimable A4 vectorielle générée depuis `SAD-architecture-detaillee.md` via [`scripts/build-sad-pdf.mjs`](scripts/build-sad-pdf.mjs) (page de garde, 6 diagrammes SVG, pagination). |
 | **[Approche 1 — FibCalc (`FibCPU/`)](approche-1-fibcpu.md)** | Clean Architecture 22 paquets / 47 arêtes, algorithmes (`fast`, `matrix`, `fft`, `gmp`, modulaire), `bigfft` Schönhage-Strassen, arène mémoire / `GCController` / calibration / PGO, mesures `v5.1.0` et limites. |
 | **[Approche 2 — Fib (`FibPolyglotte/`)](approche-2-fibpolyglotte.md)** | Contrat CLI à l'octet près, oracle Binet (`b000045.txt`), harnais `contracts/` (`414` tests, différentiel, banc A/B), conception comparée Go / Rust / TypeScript / Python, `70` gardes `PERF`, mesures et limites. |
 | **[Approche 3 — FibGPU (`FibGPU/`)](approche-3-fibgpu.md)** | Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 9 invariants), moteurs natifs (`cpu-flint`, `cuda-cufft`, `cuda-ntt`), format `"FIBC"` v1, protocole *commit-then-challenge* `< 2 Ko`, topologie locale (`0 CU`) / Colab opt-in et limites. |

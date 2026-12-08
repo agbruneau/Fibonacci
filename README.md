@@ -78,13 +78,13 @@ Fibonacci/
 ├── README.md           vue d'ensemble et navigation du monorepo
 ├── LICENSE             Apache 2.0, pour tout le dépôt
 ├── NOTICE              droits d'auteur et code tiers
-├── docs/architecture/  document d'architecture de solution (SAD, README.md), fiches et présentation HTML
+├── docs/architecture/  document d'architecture de solution (SAD condensé, exhaustif MD/PDF, fiches et présentation HTML)
 ├── FibCPU/             FibCalc (README.md, docs/architecture/README.md) — issu de agbruneau/FiboGo
 ├── FibPolyglotte/      Fib (README.md, contracts/README.md) — issu de agbruneau/FiboPolyGlotte
 └── FibGPU/             FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA
 ```
 
-Le [document d'architecture de solution (SAD)](docs/architecture/README.md) — structuré selon le chapitre 17 du *Solutions Architect's Handbook* (4e éd.) — présente l'architecture globale du monorepo, chacune des trois approches et leur [analyse comparative](docs/architecture/analyse-comparative-et-decision.md), également synthétisés dans une [présentation HTML interactive](docs/architecture/presentation.html) autonome hors ligne. Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
+Le [document d'architecture de solution (SAD)](docs/architecture/README.md) — structuré selon le chapitre 17 du *Solutions Architect's Handbook* (4e éd.) — présente l'architecture globale du monorepo, chacune des trois approches et leur [analyse comparative](docs/architecture/analyse-comparative-et-decision.md). Il est complété par une [version détaillée exhaustive en Markdown](docs/architecture/SAD-architecture-detaillee.md), sa [version PDF imprimable](docs/architecture/SAD-architecture-detaillee.pdf) et une [présentation HTML interactive](docs/architecture/presentation.html) autonome hors ligne. Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
 
 ## Limites de l'intégration
 
