@@ -324,23 +324,223 @@ func TestNTransformPanicsWhenPolyOverflowsK(t *testing.T) {
 func TestPoolNewClosuresMatchBucketSizes(t *testing.T) {
 	t.Parallel()
 	for i := range wordSlicePools {
-		if got := len(wordSlicePools[i].New().([]big.Word)); got != wordSliceSizes[i] {
+		if got := len(*wordSlicePools[i].New().(*[]big.Word)); got != wordSliceSizes[i] {
 			t.Errorf("wordSlicePools[%d].New len = %d, want %d", i, got, wordSliceSizes[i])
 		}
 	}
 	for i := range fermatPools {
-		if got := len(fermatPools[i].New().(fermat)); got != fermatSizes[i] {
+		if got := len(*fermatPools[i].New().(*fermat)); got != fermatSizes[i] {
 			t.Errorf("fermatPools[%d].New len = %d, want %d", i, got, fermatSizes[i])
 		}
 	}
 	for i := range natSlicePools {
-		if got := len(natSlicePools[i].New().([]nat)); got != natSliceSizes[i] {
+		if got := len(*natSlicePools[i].New().(*[]nat)); got != natSliceSizes[i] {
 			t.Errorf("natSlicePools[%d].New len = %d, want %d", i, got, natSliceSizes[i])
 		}
 	}
 	for i := range fermatSlicePools {
-		if got := len(fermatSlicePools[i].New().([]fermat)); got != fermatSliceSizes[i] {
+		if got := len(*fermatSlicePools[i].New().(*[]fermat)); got != fermatSliceSizes[i] {
 			t.Errorf("fermatSlicePools[%d].New len = %d, want %d", i, got, fermatSliceSizes[i])
+		}
+	}
+}
+
+// TestPublicEntryPointsNilAndEdgeGuards validates nil-operand errors,
+// GetFFTParams/ValueSize edge guards, FFTThresholdWords, PolyFromIntPooled,
+// IntTo jagged/parallel evaluation, InvNTransform pooling, and
+// fourierSequential (PERF-16, ANOM-15).
+func TestPublicEntryPointsNilAndEdgeGuards(t *testing.T) {
+	t.Parallel()
+
+	one := big.NewInt(1)
+	z := new(big.Int)
+	if _, err := Mul(nil, one); err == nil {
+		t.Error("Mul(nil, 1) must return error")
+	}
+	if _, err := Mul(one, nil); err == nil {
+		t.Error("Mul(1, nil) must return error")
+	}
+	if _, err := MulTo(nil, one, one); err == nil {
+		t.Error("MulTo(nil, 1, 1) must return error")
+	}
+	if _, err := MulTo(z, nil, one); err == nil {
+		t.Error("MulTo(z, nil, 1) must return error")
+	}
+	if _, err := Sqr(nil); err == nil {
+		t.Error("Sqr(nil) must return error")
+	}
+	if _, err := SqrTo(nil, one); err == nil {
+		t.Error("SqrTo(nil, 1) must return error")
+	}
+	if _, err := SqrTo(z, nil); err == nil {
+		t.Error("SqrTo(z, nil) must return error")
+	}
+	if _, err := mulToUncached(nil, one, one); err == nil {
+		t.Error("mulToUncached(nil, 1, 1) must return error")
+	}
+	if _, err := sqrToUncached(nil, one); err == nil {
+		t.Error("sqrToUncached(nil, 1) must return error")
+	}
+
+	if got := FFTThresholdWords(); got <= 0 {
+		t.Errorf("FFTThresholdWords() = %d, want > 0", got)
+	}
+	if k, m := GetFFTParams(0); k != 3 || m != 1 {
+		t.Errorf("GetFFTParams(0) = (%d, %d), want (3, 1)", k, m)
+	}
+	if k, m := GetFFTParams(-5); k != 3 || m != 1 {
+		t.Errorf("GetFFTParams(-5) = (%d, %d), want (3, 1)", k, m)
+	}
+	// ValueSize with k < extra must not underflow uint and divide by zero.
+	if vs := ValueSize(1, 1, 2); vs <= 0 {
+		t.Errorf("ValueSize(1, 1, 2) = %d, want > 0", vs)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("ValueSize with negative m must panic")
+			}
+		}()
+		ValueSize(3, -1, 2)
+	}()
+
+	// PolyFromIntPooled matches PolyFromInt and releases cleanly.
+	for _, x := range []*big.Int{big.NewInt(0), makeBigInt(17, 25), makeBigInt(19, 32)} {
+		ref := PolyFromInt(x, 4, 8)
+		pooled := PolyFromIntPooled(x, 4, 8)
+		if !pooled.pooledA || pooled.pooledAPtr == nil {
+			t.Fatal("PolyFromIntPooled must set pooledA and pooledAPtr")
+		}
+		if len(pooled.A) != len(ref.A) {
+			t.Fatalf("PolyFromIntPooled len(A)=%d, want %d", len(pooled.A), len(ref.A))
+		}
+		if got := new(big.Int).SetBits(pooled.Int()); got.Cmp(x) != 0 {
+			t.Fatalf("PolyFromIntPooled round-trip mismatch")
+		}
+		pooled.Release()
+	}
+
+	// Non-positive m panics on polyFromNat / polyFromNatPooled / IntTo.
+	for _, fn := range []func(){
+		func() { _ = polyFromNat(nat{1}, 3, 0) },
+		func() { _ = polyFromNatPooled(nat{1}, 3, 0) },
+		func() { p := Poly{K: 2, M: 0, A: []nat{{1}}}; _ = p.Int() },
+	} {
+		panicked := false
+		func() {
+			defer func() { panicked = recover() != nil }()
+			fn()
+		}()
+		if !panicked {
+			t.Error("expected panic on non-positive m")
+		}
+	}
+
+	// Jagged polynomial IntTo (A[0] much longer than A[last]) must not panic.
+	jagged := Poly{
+		K: 2,
+		M: 1,
+		A: []nat{
+			{1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+			{^big.Word(0), ^big.Word(0)},
+			{0, 0, 0},
+		},
+	}
+	gotJagged := new(big.Int).SetBits(jagged.Int())
+	wantJagged := new(big.Int).SetBits(jagged.A[0])
+	term1 := new(big.Int).Lsh(new(big.Int).SetBits(jagged.A[1]), uint(_W))
+	wantJagged.Add(wantJagged, term1)
+	if gotJagged.Cmp(wantJagged) != 0 {
+		t.Fatalf("jagged IntTo mismatch: got %s, want %s", gotJagged, wantJagged)
+	}
+	if empty := (&Poly{K: 2, M: 1}).Int(); empty != nil {
+		t.Fatalf("empty Poly.Int() = %v, want nil", empty)
+	}
+
+	// Parallel IntTo (length >= reconstructionMinParallelWords) must match sequential
+	// reference both with nil dst and with dirty pre-allocated dst.
+	const (
+		parM      = 64
+		parCoeffs = 1024 // Reaches reconstructionMinParallelWords (65536 words).
+	)
+	parA := make([]nat, parCoeffs)
+	for i := range parA {
+		c := make(nat, 2*parM+2)
+		for j := 0; j < 2*parM; j++ {
+			c[j] = big.Word(uint64(i+1)*0x9E3779B97F4A7C15 + uint64(j)*17)
+		}
+		// Force carry across stripe boundaries at every 64th coefficient.
+		if i%64 == 63 {
+			for j := 0; j < 2*parM; j++ {
+				c[j] = ^big.Word(0)
+			}
+		}
+		parA[i] = c
+	}
+	parPoly := Poly{K: 10, M: parM, A: parA}
+	gotPar := parPoly.IntTo(nil)
+
+	seqBuf := make(nat, parCoeffs*parM+2*parM+3)
+	intToSequential(seqBuf, parA, parCoeffs, parM, false)
+	wantPar := trim(seqBuf)
+	if len(gotPar) != len(wantPar) {
+		t.Fatalf("parallel IntTo len=%d, want %d", len(gotPar), len(wantPar))
+	}
+	for i := range wantPar {
+		if gotPar[i] != wantPar[i] {
+			t.Fatalf("parallel IntTo word %d = %#x, want %#x", i, gotPar[i], wantPar[i])
+		}
+	}
+	dirtyDst := make(nat, len(wantPar)+128)
+	for i := range dirtyDst {
+		dirtyDst[i] = ^big.Word(0)
+	}
+	gotParReuse := parPoly.IntTo(dirtyDst)
+	if len(gotParReuse) != len(wantPar) {
+		t.Fatalf("parallel IntTo(dirtyDst) len=%d, want %d", len(gotParReuse), len(wantPar))
+	}
+	for i := range wantPar {
+		if gotParReuse[i] != wantPar[i] {
+			t.Fatalf("parallel IntTo(dirtyDst) word %d = %#x, want %#x", i, gotParReuse[i], wantPar[i])
+		}
+	}
+
+	// fourierSequential matches fourierRecursive across k=0..4 and validates errors.
+	for _, k := range []uint{0, 1, 2, 3, 4} {
+		const n = 4
+		K := 1 << k
+		src := newFermatVec(K, n)
+		fillFermatVec(src, uint64(k)+10)
+		dstSeq := newFermatVec(K, n)
+		dstRef := newFermatVec(K, n)
+		if err := fourierSequential(dstSeq, src, false, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
+			t.Fatalf("fourierSequential(k=%d) error: %v", k, err)
+		}
+		if err := fourierRecursive(dstRef, src, false, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
+			t.Fatalf("fourierRecursive(k=%d) error: %v", k, err)
+		}
+		for i := range dstRef {
+			assertFermatEqual(t, dstSeq[i], dstRef[i])
+		}
+	}
+	badSrc := newFermatVec(4, 4)
+	badSrc[1] = make(fermat, 2)
+	if err := fourierSequential(newFermatVec(4, 4), badSrc, false, 4, 2, 2, make(fermat, 5), make(fermat, 5)); err == nil {
+		t.Error("fourierSequential(k=2) must reject malformed src[1]")
+	}
+	if err := fourierRecursive(newFermatVec(4, 4), badSrc, false, 4, 2, 2, make(fermat, 5), make(fermat, 5)); err == nil {
+		t.Error("fourierRecursive(k=2) must reject malformed src[1]")
+	}
+
+	// defaultMaxParallelFFTDepth scaling across core counts.
+	for _, tc := range []struct {
+		procs int
+		want  uint
+	}{
+		{1, 3}, {4, 3}, {8, 3}, {16, 4}, {24, 5}, {32, 5}, {64, 6},
+	} {
+		if got := defaultMaxParallelFFTDepth(tc.procs); got != tc.want {
+			t.Errorf("defaultMaxParallelFFTDepth(%d) = %d, want %d", tc.procs, got, tc.want)
 		}
 	}
 }

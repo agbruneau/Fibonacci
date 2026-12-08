@@ -25,30 +25,66 @@ import (
 //
 // Thread Safety: BumpAllocator is NOT thread-safe. Each goroutine should
 // have its own instance. Use AcquireBumpAllocator/ReleaseBumpAllocator
-// which manage per-goroutine instances via sync.Pool.
+// which manage per-goroutine instances via size-tiered sync.Pools.
 type BumpAllocator struct {
 	buffer       []big.Word
+	largeBufPtr  *[]big.Word // non-nil when oversized buffer came from largeWordPools
 	offset       int
-	fermatSlices []*[]fermat // pooled *[]fermat headers released in Reset/ReleaseBumpAllocator
+	fermatSlices []*[]fermat // pooled *[]fermat headers released in Reset/restore/ReleaseBumpAllocator
 	fallbacks    int         // heap fallbacks triggered when buffer capacity was exceeded
 }
 
-// bumpAllocatorPool pools BumpAllocator instances for reuse.
-// The underlying buffer is retained between uses to avoid re-allocation.
-var bumpAllocatorPool = sync.Pool{
-	New: func() any {
-		return &BumpAllocator{}
-	},
+// bumpMark captures a checkpoint of a BumpAllocator so nested FFT phases can
+// reclaim their own transient allocations on return without clobbering
+// allocations made earlier by the caller (PERF-16).
+type bumpMark struct {
+	offset       int
+	fermatSlices int
+}
+
+// bumpPoolTierCaps separates small recursive Fermat bump allocators (<= 64K
+// words) from medium/large outer FFT bump allocators (<= 16M words = 128 MiB)
+// and caps pooled retention at bumpMaxPooledWords so multi-GiB buffers (F(1B),
+// F(10B)) are never pinned in the pool after ReleaseBumpAllocator (ANOM-15).
+const bumpMaxPooledWords = 16777216
+
+var bumpPoolTierCaps = [...]int{
+	4096,               // Tier 0: small transforms
+	65536,              // Tier 1: recursive negacyclic Fermat allocators (~35K words)
+	1048576,            // Tier 2: F(1M)..F(10M)
+	bumpMaxPooledWords, // Tier 3: F(100M) (128 MiB on 64-bit)
+}
+
+var bumpAllocatorPools [len(bumpPoolTierCaps)]sync.Pool
+
+func init() {
+	for i := range bumpAllocatorPools {
+		bumpAllocatorPools[i].New = func() any {
+			return &BumpAllocator{}
+		}
+	}
+}
+
+func getBumpPoolTier(capacity int) int {
+	if capacity <= 0 {
+		return 0
+	}
+	for i, limit := range bumpPoolTierCaps {
+		if capacity <= limit {
+			return i
+		}
+	}
+	return -1
 }
 
 // bumpFermatSlicePools pools *[]fermat slice headers by exact power-of-two FFT
-// length from 1<<3 (8) through 1<<16 (65536). Storing pointer types (*[]fermat)
+// length from 1<<3 (8) through 1<<18 (262144). Storing pointer types (*[]fermat)
 // avoids interface-boxing allocations and satisfies staticcheck SA6002 without
 // linter exclusions, while cutting GC scanObject traffic from per-transform
-// make([]fermat, K) allocations (PERF-02, ANOM-10).
+// make([]fermat, K) allocations (PERF-02, PERF-16, ANOM-10).
 const (
 	bumpFermatSliceMinShift = 3
-	bumpFermatSliceMaxShift = 16
+	bumpFermatSliceMaxShift = 18
 	bumpFermatSliceBuckets  = bumpFermatSliceMaxShift - bumpFermatSliceMinShift + 1
 )
 
@@ -113,15 +149,29 @@ func (ba *BumpAllocator) releaseAllFermatSlices() {
 	ba.fermatSlices = ba.fermatSlices[:0]
 }
 
+// save records the current bump offset and tracked fermat-slice stack depth so
+// a matching restore reclaims only the allocations made inside this scope
+// without disturbing earlier caller allocations (PERF-16).
+func (ba *BumpAllocator) save() bumpMark {
+	return bumpMark{
+		offset:       ba.offset,
+		fermatSlices: len(ba.fermatSlices),
+	}
+}
+
+// restore rewinds ba back to mark and returns any *[]fermat headers acquired
+// after mark to bumpFermatSlicePools (PERF-16).
+func (ba *BumpAllocator) restore(m bumpMark) {
+	for i := len(ba.fermatSlices) - 1; i >= m.fermatSlices; i-- {
+		releaseBumpFermatSlice(ba.fermatSlices[i])
+		ba.fermatSlices[i] = nil
+	}
+	ba.fermatSlices = ba.fermatSlices[:m.fermatSlices]
+	ba.offset = m.offset
+}
+
 // AcquireBumpAllocator gets a bump allocator with at least the specified capacity.
 // The allocator should be released with ReleaseBumpAllocator when done.
-//
-// The returned allocator must be released using ReleaseBumpAllocator, preferably with defer:
-//
-//	allocator := AcquireBumpAllocator(capacity)
-//	defer ReleaseBumpAllocator(allocator)
-//
-// This ensures the allocator is returned to the pool even if an error occurs or a panic is triggered.
 //
 // Parameters:
 //   - capacity: Minimum number of big.Word elements needed for all allocations.
@@ -129,16 +179,31 @@ func (ba *BumpAllocator) releaseAllFermatSlices() {
 // Returns:
 //   - *BumpAllocator: A ready-to-use bump allocator.
 func AcquireBumpAllocator(capacity int) *BumpAllocator {
-	ba := bumpAllocatorPool.Get().(*BumpAllocator)
+	if capacity < 0 {
+		capacity = 0
+	}
+	tier := getBumpPoolTier(capacity)
+	if tier < 0 {
+		// Oversized (> bumpMaxPooledWords): borrow from the 64-bit GC-reclaimable
+		// large-word recycler (no-op direct make on 32-bit or > 512M words) and
+		// never store the BumpAllocator in bumpAllocatorPools (PERF-16, ANOM-15).
+		sp, buf := acquireWordSliceUnsafePtr(capacity)
+		return &BumpAllocator{
+			buffer:      buf,
+			largeBufPtr: sp,
+		}
+	}
 
-	// Grow buffer if needed, otherwise reuse existing
+	ba := bumpAllocatorPools[tier].Get().(*BumpAllocator)
+
+	// Grow buffer if needed, otherwise reuse existing.
 	if cap(ba.buffer) < capacity {
 		ba.buffer = make([]big.Word, capacity)
 	} else {
 		ba.buffer = ba.buffer[:capacity]
 	}
 
-	// Reset session state for new allocation session
+	// Reset session state for new allocation session.
 	ba.releaseAllFermatSlices()
 	ba.offset = 0
 	ba.fallbacks = 0
@@ -146,50 +211,60 @@ func AcquireBumpAllocator(capacity int) *BumpAllocator {
 	return ba
 }
 
-// ReleaseBumpAllocator returns a bump allocator to the pool for reuse.
-// After calling this, the allocator and any slices allocated from it
-// should not be used.
-//
-// This should be called with defer immediately after AcquireBumpAllocator to ensure
-// proper resource cleanup even in case of errors or panics:
-//
-//	allocator := AcquireBumpAllocator(capacity)
-//	defer ReleaseBumpAllocator(allocator)
-//
-// Parameters:
-//   - ba: The bump allocator to release. Safe to call with nil.
+// ReleaseBumpAllocator returns a bump allocator to its size-tiered pool for
+// reuse, or drops its backing buffer to GC when cap(ba.buffer) exceeds
+// bumpMaxPooledWords (anti-bloat cap) (ANOM-15).
+// Safe to call with nil.
 func ReleaseBumpAllocator(ba *BumpAllocator) {
 	if ba == nil {
 		return
 	}
-	// Release pooled []fermat headers and reset offset while keeping buffer for reuse
 	ba.releaseAllFermatSlices()
 	ba.offset = 0
 	ba.fallbacks = 0
-	bumpAllocatorPool.Put(ba)
+
+	if ba.largeBufPtr != nil {
+		// Return oversized backing slice to the GC-reclaimable large-word pool
+		// and drop references without pinning the BumpAllocator in
+		// bumpAllocatorPools (PERF-16, ANOM-15).
+		releaseWordSlicePtr(ba.largeBufPtr)
+		ba.largeBufPtr = nil
+		ba.buffer = nil
+		return
+	}
+
+	tier := getBumpPoolTier(cap(ba.buffer))
+	if tier < 0 {
+		// Drop oversized backing buffer to GC rather than pinning multi-GiB
+		// memory inside a sync.Pool across calculations (ANOM-15).
+		ba.buffer = nil
+		return
+	}
+	bumpAllocatorPools[tier].Put(ba)
 }
 
 // Alloc allocates n words from the bump allocator.
-// Returns a zeroed slice of exactly n words.
+// Returns a zeroed slice of exactly n words (or nil if n <= 0).
 //
 // If the allocation would exceed the buffer capacity, falls back to
 // a regular make() allocation. This ensures correctness even if the
 // capacity estimate was too small.
-//
-// Parameters:
-//   - n: Number of big.Word elements to allocate.
-//
-// Returns:
-//   - []big.Word: A zeroed slice of n words.
 func (ba *BumpAllocator) Alloc(n int) []big.Word {
+	if n <= 0 {
+		return nil
+	}
 	if n > len(ba.buffer)-ba.offset {
 		// Fallback: capacity exceeded, allocate directly
 		ba.fallbacks++
 		return make([]big.Word, n)
 	}
 
-	slice := ba.buffer[ba.offset : ba.offset+n]
-	ba.offset += n
+	// Three-index slice cap prevents math/big.alias() false positives when
+	// two disjoint bump allocations (e.g. operand and scratch) share ba.buffer
+	// (PERF-16).
+	end := ba.offset + n
+	slice := ba.buffer[ba.offset:end:end]
+	ba.offset = end
 
 	// Zero the slice for safety (Go 1.21+ built-in)
 	clear(slice)
@@ -198,53 +273,52 @@ func (ba *BumpAllocator) Alloc(n int) []big.Word {
 }
 
 // AllocUnsafe allocates n words from the bump allocator without clearing the
-// returned slice. Callers must overwrite [0:written] and clear any unwritten
-// tail [written:] before reading the slice. Skipping the upfront clear avoids
-// redundant memclr passes in (*Poly).Transform where copied coefficient words
-// immediately fill the prefix (PERF-02, ANOM-10).
+// returned slice (or nil if n <= 0). Callers must overwrite [0:written] and
+// clear any unwritten tail [written:] before reading the slice. Skipping the
+// upfront clear avoids redundant memclr passes in (*Poly).Transform where
+// copied coefficient words immediately fill the prefix (PERF-02, ANOM-10).
 //
 // If the allocation would exceed the remaining buffer capacity, it falls back
 // to a heap make([]big.Word, n) allocation.
-//
-// Parameters:
-//   - n: Number of big.Word elements to allocate.
-//
-// Returns:
-//   - []big.Word: An unzeroed slice of n words (or zeroed on heap fallback).
 func (ba *BumpAllocator) AllocUnsafe(n int) []big.Word {
+	if n <= 0 {
+		return nil
+	}
 	if n > len(ba.buffer)-ba.offset {
 		// Fallback: capacity exceeded, allocate directly on the heap
 		ba.fallbacks++
 		return make([]big.Word, n)
 	}
 
-	slice := ba.buffer[ba.offset : ba.offset+n]
-	ba.offset += n
+	// Three-index slice cap prevents math/big.alias() false positives between
+	// disjoint bump allocations sharing ba.buffer (PERF-16).
+	end := ba.offset + n
+	slice := ba.buffer[ba.offset:end:end]
+	ba.offset = end
 
 	return slice
 }
 
 // allocFermat allocates a fermat number buffer of the given size.
 // Fermat numbers need n+1 words (the extra word for overflow handling).
-//
-// Parameters:
-//   - n: The n parameter for fermat (resulting slice has n+1 elements).
-//
-// Returns:
-//   - fermat: A zeroed fermat slice.
 func (ba *BumpAllocator) allocFermat(n int) fermat {
 	return fermat(ba.Alloc(n + 1))
 }
 
+// allocFermatUnsafe allocates an unzeroed fermat number buffer of size n+1.
+func (ba *BumpAllocator) allocFermatUnsafe(n int) fermat {
+	return fermat(ba.AllocUnsafe(n + 1))
+}
+
 // allocFermatTemp implements tempAllocator. It allocates a fermat buffer of
 // size n+1 from the bump allocator. The cleanup function is a no-op since the
-// bump allocator releases all memory at once when ReleaseBumpAllocator is called.
+// bump allocator releases all memory at once via restore/Reset/Release.
 func (ba *BumpAllocator) allocFermatTemp(n int) (buf fermat, cleanup func()) {
 	return ba.allocFermat(n), noopCleanup
 }
 
 // bindFermatHeaders acquires a pooled []fermat header of length count, tracks
-// it on ba for bulk release on Reset/ReleaseBumpAllocator (avoiding any
+// it on ba for bulk release on restore/Reset/ReleaseBumpAllocator (avoiding any
 // per-call closure allocation), and binds each entry to its (n+1)-word subslice
 // of words (PERF-02, ANOM-10).
 func (ba *BumpAllocator) bindFermatHeaders(words []big.Word, count, n int) []fermat {
@@ -254,31 +328,14 @@ func (ba *BumpAllocator) bindFermatHeaders(words []big.Word, count, n int) []fer
 	}
 	stride := n + 1
 	for i := 0; i < count; i++ {
-		fermats[i] = fermat(words[i*stride : (i+1)*stride])
+		end := (i + 1) * stride
+		fermats[i] = fermat(words[i*stride : end : end])
 	}
 	return fermats
 }
 
 // allocFermatSlice allocates count fermat numbers, each of size n+1.
-// Returns the slice of fermat references, the backing word buffer, and a
-// cleanup function. The cleanup function is a no-op since the bump allocator
-// releases all memory and pooled slice headers at once on Reset or
-// ReleaseBumpAllocator.
-//
-// This signature satisfies the tempAllocator interface, so *BumpAllocator can
-// be passed wherever a tempAllocator is expected.
-//
-// This is optimized for FFT where we need K coefficient buffers that are
-// accessed sequentially, benefiting from cache locality.
-//
-// Parameters:
-//   - count: Number of fermat slices to allocate.
-//   - n: The n parameter for each fermat (each slice has n+1 elements).
-//
-// Returns:
-//   - []fermat: Slice of count fermat references.
-//   - []big.Word: The backing buffer (for potential release tracking).
-//   - func(): No-op cleanup (bulk release via Reset / ReleaseBumpAllocator).
+// Satisfies the tempAllocator interface.
 func (ba *BumpAllocator) allocFermatSlice(count, n int) (fermats []fermat, words []big.Word, cleanup func()) {
 	wordCount := count * (n + 1)
 	words = ba.Alloc(wordCount)
@@ -297,8 +354,7 @@ func (ba *BumpAllocator) allocFermatSliceUnsafe(count, n int) (fermats []fermat,
 }
 
 // noopCleanup is a shared no-op cleanup closure used by BumpAllocator's
-// tempAllocator methods. The bump allocator releases all memory at once via
-// ReleaseBumpAllocator, so per-allocation cleanup is unnecessary.
+// tempAllocator methods and no-op reservation releases.
 var noopCleanup = func() {}
 
 // Remaining returns the number of words still available in the buffer.
@@ -324,39 +380,34 @@ func (ba *BumpAllocator) Reset() {
 // Capacity Estimation
 // ─────────────────────────────────────────────────────────────────────────────
 
-// bumpCapForParams computes the exact word requirements of a doubling step
-// (2 forward transforms) and a full FFT multiplication (2 forward + pointwise
-// scratch + inverse) for FFT parameters (k, m) in int64 to prevent 32-bit
-// overflow (PERF-02, ANOM-02).
-func bumpCapForParams(k uint, m int) (stepCap, mulCap int64) {
+// singlePhaseBumpCapForParams computes the exact peak word requirement for a
+// single FFT phase (one forward transform: (K+2)*(nWords+1), or one sequential
+// pointwise+inverse pass: max(2*nWords+3, 3*(nWords+1))) in int64 to prevent
+// 32-bit overflow. Because (*Poly).transform, (*PolValues).invTransform, and
+// pointwise passes reclaim their bump allocations via ba.save/ba.restore on
+// return, peak capacity across any sequence of transforms, pointwise products,
+// and inverse transforms equals this single-phase footprint — cutting bump RAM
+// in half compared to the historical 2*K sizing (PERF-16).
+func singlePhaseBumpCapForParams(k uint, m int) int64 {
 	nWords := valueSize(k, m, 2)
 	K := int64(1) << k
 	n1 := int64(nWords) + 1
-	stepCap = 2 * (K + 2) * n1
-	mulCap = (2*K+7)*n1 + 8*int64(nWords)
-	return stepCap, mulCap
+	transformCap := (K + 2) * n1
+	// Also cover legacy 8*nWords + 3*(nWords+1) sequential pointwise+inverse
+	// footprint (strictly smaller than (K+2)*(nWords+1) for all k >= 4, and
+	// bounded for k = 3 where K = 8).
+	pointwiseInvCap := 8*int64(nWords) + 3*n1
+	return max(transformCap, pointwiseInvCap)
 }
 
-// EstimateBumpCapacity estimates the bump allocator capacity needed for
-// FFT operations on numbers of the given word length.
-//
-// It derives k, m, and nWords directly from GetFFTParams(wordLen + 2) and
-// valueSize(k, m, 2) so all FFT levels (including k = 16 above 600 MiB of bits)
-// match the real allocation footprint of both consumers without falling back to
-// heap make() (PERF-02, ANOM-02):
-//   - Doubling step (2 forward transforms): 2 * (K + 2) * (nWords + 1)
-//   - Full FFT multiplication (2 forward + 8*nWords pointwise scratch +
-//     inverse 3*(nWords + 1)): (2*K + 7) * (nWords + 1) + 8*nWords
+// EstimateTransformBumpCapacity returns the exact bump allocator capacity (in
+// words) required for a single forward FFT transform or sequential
+// pointwise+inverse pass for an operand product of wordLen words, covering both
+// wordLen and wordLen+2 across FFT threshold boundaries (PERF-16).
 //
 // Intermediate products use int64 and saturate at math.MaxInt so 32-bit targets
 // (GOARCH=386/arm) never wrap to a negative capacity.
-//
-// Parameters:
-//   - wordLen: Number of words in the numbers being multiplied.
-//
-// Returns:
-//   - int: Estimated capacity in words.
-func EstimateBumpCapacity(wordLen int) int {
+func EstimateTransformBumpCapacity(wordLen int) int {
 	if wordLen <= 0 {
 		return 0
 	}
@@ -375,21 +426,19 @@ func EstimateBumpCapacity(wordLen int) int {
 	}
 
 	kStep, mStep := GetFFTParams(targetWords)
-	stepCap, mulCap := bumpCapForParams(kStep, mStep)
-	needed := max(stepCap, mulCap)
+	needed := singlePhaseBumpCapForParams(kStep, mStep)
 
 	// fftmulTo sizes its FFT from wordLen without the +2 doubling margin. In
 	// the 2-word window just below an fftSizeThreshold boundary, wordLen stays
-	// at k-1 with a larger residue size whose 15*nWords scratch term can exceed
-	// the level-k estimate (notably on 32-bit GOARCH=386); cover that level too
-	// so neither consumer ever falls back to heap allocation (PERF-02, ANOM-02).
+	// at k-1 with a larger residue size whose peak footprint can exceed the
+	// level-k estimate; cover both levels so neither consumer falls back to
+	// heap allocation (PERF-02, PERF-16, ANOM-02).
 	rawWords := wordLen
 	if int64(rawWords) > maxTarget {
 		rawWords = int(maxTarget)
 	}
 	if kMul, mMul := GetFFTParams(rawWords); kMul != kStep {
-		_, rawMulCap := bumpCapForParams(kMul, mMul)
-		needed = max(needed, rawMulCap)
+		needed = max(needed, singlePhaseBumpCapForParams(kMul, mMul))
 	}
 
 	total := needed + 64
@@ -397,4 +446,16 @@ func EstimateBumpCapacity(wordLen int) int {
 		return math.MaxInt
 	}
 	return int(total)
+}
+
+// EstimateBumpCapacity estimates the bump allocator capacity needed for FFT
+// operations on numbers of the given product word length.
+//
+// Because (*Poly).transform, (*PolValues).invTransform, and pointwise passes
+// reclaim their transient bump allocations via scoped save/restore on return,
+// sequential forward transforms and full FFT multiplications reuse the same
+// single-phase buffer, matching EstimateTransformBumpCapacity (half the
+// historical 2*K footprint) with zero heap fallbacks (PERF-02, PERF-16, ANOM-02).
+func EstimateBumpCapacity(wordLen int) int {
+	return EstimateTransformBumpCapacity(wordLen)
 }

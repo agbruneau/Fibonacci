@@ -437,6 +437,109 @@ func TestFermatMulToSqrToDirect(t *testing.T) {
 	}
 }
 
+// TestFermatAddSubSecondOperandMismatchPanics verifies that Add and Sub guard
+// len(z) != len(y) in addition to len(z) != len(x) so linkname assembly cannot
+// read out of bounds (ANOM-15).
+func TestFermatAddSubSecondOperandMismatchPanics(t *testing.T) {
+	t.Parallel()
+	z := make(fermat, 5)
+	x := make(fermat, 5)
+	shortY := make(fermat, 3)
+
+	t.Run("Add panics on len(z) != len(y)", func(t *testing.T) {
+		t.Parallel()
+		defer func() {
+			if r := recover(); r != "Add: len(z) != len(y)" {
+				t.Fatalf("got panic %v, want %q", r, "Add: len(z) != len(y)")
+			}
+		}()
+		z.Add(x, shortY)
+	})
+
+	t.Run("Sub panics on len(z) != len(y)", func(t *testing.T) {
+		t.Parallel()
+		defer func() {
+			if r := recover(); r != "fermat.Sub: len(z) != len(y)" {
+				t.Fatalf("got panic %v, want %q", r, "fermat.Sub: len(z) != len(y)")
+			}
+		}()
+		z.Sub(x, shortY)
+	})
+}
+
+// TestShrVUAndShlVUMultipleOfWordSize verifies that shift counts equal to
+// multiples of _W behave identically to s == 0 without corrupting z (ANOM-15).
+func TestShrVUAndShlVUMultipleOfWordSize(t *testing.T) {
+	t.Parallel()
+	x := []Word{0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666}
+	for _, s := range []uint{uint(_W), 2 * uint(_W)} {
+		zR := make([]Word, len(x))
+		if c := shrVU(zR, x, s); c != 0 {
+			t.Fatalf("shrVU(s=%d) carry = %#x, want 0", s, c)
+		}
+		for i := range x {
+			if zR[i] != x[i] {
+				t.Fatalf("shrVU(s=%d) word %d = %#x, want %#x", s, i, zR[i], x[i])
+			}
+		}
+		zL := make([]Word, len(x))
+		if c := shlVU(zL, x, s); c != 0 {
+			t.Fatalf("shlVU(s=%d) carry = %#x, want 0", s, c)
+		}
+		for i := range x {
+			if zL[i] != x[i] {
+				t.Fatalf("shlVU(s=%d) word %d = %#x, want %#x", s, i, zL[i], x[i])
+			}
+		}
+	}
+}
+
+// TestTwistChunkIntoFermatAllBranches cross-validates twistChunkIntoFermat
+// against fermat.Shift across empty, zero-shift, non-wrapping, wrapping,
+// bit-shift, oversized-chunk, and negative-shift cases (PERF-16).
+func TestTwistChunkIntoFermatAllBranches(t *testing.T) {
+	t.Parallel()
+	const n = 8
+	chunks := []nat{
+		nil,
+		{1, 2, 3},
+		{^big.Word(0), ^big.Word(0), ^big.Word(0), ^big.Word(0)},
+		{0, 0, 1, 0},
+		make(nat, n+1), // triggers len(chunk) > n fallback
+	}
+	chunks[4][0] = 7
+	chunks[4][n] = 1
+
+	shifts := []int{0, 1, 13, _W, 2 * _W, 4*_W + 7, 6*_W + 11, 7*_W + 3, n * _W, -17}
+	for ci, ch := range chunks {
+		for _, sh := range shifts {
+			src := make(fermat, n+1)
+			copy(src, ch)
+			want := make(fermat, n+1)
+			want.Shift(src, sh)
+
+			got := make(fermat, n+1)
+			for j := range got {
+				got[j] = 0xDEADBEEF
+			}
+			twistChunkIntoFermat(got, ch, n, sh, nil)
+			assertFermatEqual(t, got, want)
+
+			// Verify non-empty chunk mismatch still panics.
+			if ci == 1 && sh == 1 {
+				panicked := false
+				func() {
+					defer func() { panicked = recover() != nil }()
+					twistChunkIntoFermat(make(fermat, 2), ch, n, sh, nil)
+				}()
+				if !panicked {
+					t.Fatal("expected panic on wrong dst length")
+				}
+			}
+		}
+	}
+}
+
 // BenchmarkFermatSqrVsMul benchmarks fermat.Sqr vs fermat.Mul at sizes
 // below and above smallMulThreshold.
 func BenchmarkFermatSqrVsMul(b *testing.B) {

@@ -39,13 +39,13 @@ func TestGetTransformCache(t *testing.T) {
 }
 
 func TestSetTransformCacheConfig(t *testing.T) {
-	t.Parallel()
-
-	// The two subtests below mutate the GLOBAL transform-cache singleton via
-	// SetTransformCacheConfig. They must NOT run in parallel with each other:
-	// a concurrent Set from one subtest lands between the Put and the entry
-	// count of the other, which fails deterministically when the test runs
-	// in isolation (go test -run TestSetTransformCacheConfig).
+	// Not parallel: mutates the global transform-cache singleton and restores
+	// its prior configuration via t.Cleanup (ANOM-15).
+	orig := GetTransformCache().Config()
+	t.Cleanup(func() {
+		SetTransformCacheConfig(orig)
+		GetTransformCache().Clear()
+	})
 	t.Run("Set config with enabled cache", func(t *testing.T) {
 		config := TransformCacheConfig{
 			MaxEntries: 64,
@@ -119,10 +119,75 @@ func TestSetTransformCacheConfig(t *testing.T) {
 
 		cache.mu.Lock()
 		entryCountAfter := len(cache.entries)
+		bytesAfter := cache.currBytes
 		cache.mu.Unlock()
 
 		if entryCountAfter != 0 {
 			t.Errorf("Expected cache to be cleared when disabled, got %d entries", entryCountAfter)
+		}
+		if bytesAfter != 0 {
+			t.Errorf("Expected currBytes == 0 when disabled, got %d", bytesAfter)
+		}
+	})
+
+	t.Run("Shrinking MaxEntries or MaxBytes evicts excess entries immediately", func(t *testing.T) {
+		SetTransformCacheConfig(TransformCacheConfig{
+			MaxEntries: 10,
+			MinBitLen:  0,
+			MaxBytes:   0,
+			Enabled:    true,
+		})
+		cache := GetTransformCache()
+		cache.Clear()
+
+		makePV := func(v big.Word) PolValues {
+			vals := make([]fermat, 4)
+			for i := range vals {
+				vals[i] = fermat{v, big.Word(i), 0}
+			}
+			return PolValues{K: 2, N: 2, Values: vals}
+		}
+		for i := 1; i <= 5; i++ {
+			cache.putByKey(uint64(i), makePV(big.Word(i)))
+		}
+		if got := cache.Stats().Size; got != 5 {
+			t.Fatalf("precondition: cache size = %d, want 5", got)
+		}
+
+		// Shrink MaxEntries to 2.
+		SetTransformCacheConfig(TransformCacheConfig{
+			MaxEntries: 2,
+			MinBitLen:  0,
+			MaxBytes:   0,
+			Enabled:    true,
+		})
+		if got := cache.Stats().Size; got != 2 {
+			t.Fatalf("after shrinking MaxEntries to 2: size = %d, want 2", got)
+		}
+
+		// Shrink MaxBytes to fit at most 1 entry (each entry = 4*3 words).
+		oneEntryBytes := 4 * 3 * (_W / 8)
+		SetTransformCacheConfig(TransformCacheConfig{
+			MaxEntries: 2,
+			MinBitLen:  0,
+			MaxBytes:   oneEntryBytes,
+			Enabled:    true,
+		})
+		if got := cache.Stats().Size; got != 1 || cache.Bytes() != oneEntryBytes {
+			t.Fatalf("after shrinking MaxBytes to 1 entry: size=%d bytes=%d, want 1 and %d",
+				got, cache.Bytes(), oneEntryBytes)
+		}
+
+		// MaxEntries <= 0 clears entries and rejects subsequent inserts.
+		SetTransformCacheConfig(TransformCacheConfig{
+			MaxEntries: 0,
+			MinBitLen:  0,
+			MaxBytes:   0,
+			Enabled:    true,
+		})
+		cache.putByKey(99, makePV(99))
+		if got := cache.Stats().Size; got != 0 || cache.Bytes() != 0 {
+			t.Fatalf("MaxEntries=0 must keep cache empty, got size=%d bytes=%d", got, cache.Bytes())
 		}
 	})
 }

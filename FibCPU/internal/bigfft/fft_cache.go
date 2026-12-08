@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"log/slog"
+	"math"
 	"math/big"
 	"sync"
 	"sync/atomic"
@@ -34,11 +35,7 @@ type TransformCacheConfig struct {
 	//
 	// MaxEntries alone is not a memory bound (audit M-08): an entry stores
 	// K*(n+1) words, roughly twice the operand, so its size grows linearly
-	// with the Fibonacci index while the entry count stays fixed. At F(10M)
-	// the matrix path retained 20 entries of ~1.7 MB; the same 64-128 entry
-	// budget at F(100M) would allow a multi-gigabyte cache. Nothing frees it
-	// between calculations in a long-lived process (TUI restarts, calibration
-	// sweeps), and EstimateMemoryUsage budgets a flat 2x F(n) for this.
+	// with the Fibonacci index while the entry count stays fixed.
 	MaxBytes int
 
 	// Enabled controls whether caching is active.
@@ -119,11 +116,6 @@ func NewTransformCache(config TransformCacheConfig) *TransformCache {
 // SetTransformCacheLogger installs the logger for the global FFT transform
 // cache, which emits periodic hit/miss/eviction statistics.
 //
-// Exported since audit OBS-01. It was setCacheLogger, unexported and reachable
-// only from this package's tests, so logPeriodicStats could not emit anything
-// in a real run: the only way to see the cache's effectiveness was to edit the
-// code. app installs the process logger here at startup.
-//
 // A nil logger restores the discarding default. Safe to call concurrently with
 // FFT operations: the logger lives in an atomic.Pointer (A2-02).
 func SetTransformCacheLogger(l *slog.Logger) {
@@ -131,8 +123,6 @@ func SetTransformCacheLogger(l *slog.Logger) {
 		l = slog.New(slog.DiscardHandler)
 	}
 	cache := GetTransformCache()
-	// Same reasoning as SetTransformCacheConfig: the caller runs once per
-	// Calculate with a logger that does not change between calculations.
 	if cache.logger.Load() == l {
 		return
 	}
@@ -157,16 +147,48 @@ func GetTransformCache() *TransformCache {
 // hash/maphash instead of byte-by-byte FNV-1a (PERF-04, ANOM-08).
 var cacheHashSeed = maphash.MakeSeed()
 
+// evictOldestLocked removes the least-recently-used entry and updates
+// currBytes and evictions. Caller must hold tc.mu.Lock().
+func (tc *TransformCache) evictOldestLocked() bool {
+	oldest := tc.lru.Back()
+	if oldest == nil {
+		return false
+	}
+	tc.lru.Remove(oldest)
+	entry := oldest.Value.(*cacheEntry)
+	delete(tc.entries, entry.key)
+	tc.currBytes -= len(entry.backing) * (_W / 8)
+	if tc.currBytes < 0 {
+		tc.currBytes = 0
+	}
+	tc.evictions.Add(1)
+	return true
+}
+
+// enforceLimitsLocked evicts oldest entries until both MaxEntries and MaxBytes
+// invariants hold. Caller must hold tc.mu.Lock().
+func (tc *TransformCache) enforceLimitsLocked() {
+	if tc.config.MaxEntries <= 0 {
+		tc.entries = make(map[uint64]*list.Element)
+		tc.lru.Init()
+		tc.currBytes = 0
+		return
+	}
+	for tc.lru.Len() > 0 &&
+		(tc.lru.Len() > tc.config.MaxEntries ||
+			(tc.config.MaxBytes > 0 && tc.currBytes > tc.config.MaxBytes)) {
+		if !tc.evictOldestLocked() {
+			break
+		}
+	}
+}
+
 // SetTransformCacheConfig updates the global cache configuration.
 // This should be called before any FFT operations for consistent behavior.
 //
-// An unchanged configuration is a no-op (audit TYP-02). The caller,
-// fibonacci.configureFFTCache, runs once per Calculate, and under `--algo all`
-// three calculators run concurrently and derive the same configuration from the
-// same n — so the common case was three goroutines taking the write lock to
-// store identical values, on a path that also disables the cache when Enabled
-// is false. Comparing first keeps the write, and the cache clear it can trigger,
-// for a configuration that actually differs.
+// An unchanged configuration is a no-op (audit TYP-02). Disabling the cache
+// resets entries, LRU, and currBytes together (ANOM-15). Shrinking MaxEntries
+// or MaxBytes immediately evicts excess entries (ANOM-15).
 func SetTransformCacheConfig(config TransformCacheConfig) {
 	cache := GetTransformCache()
 
@@ -181,11 +203,13 @@ func SetTransformCacheConfig(config TransformCacheConfig) {
 	defer cache.mu.Unlock()
 	cache.config = config
 
-	// Optionally clear cache if disabled
 	if !config.Enabled {
 		cache.entries = make(map[uint64]*list.Element)
 		cache.lru.Init()
+		cache.currBytes = 0
+		return
 	}
+	cache.enforceLimitsLocked()
 }
 
 // cacheKeyBuilder accumulates a 64-bit hash/maphash digest. Both
@@ -232,11 +256,6 @@ func computeCacheKey(data nat, k uint, n int) uint64 {
 
 // computePolyKey generates a cache key directly from polynomial coefficients,
 // avoiding the intermediate allocation of flattenPolyData.
-//
-// Cost is O(total words): it hashes every coefficient word (A3-02). This only
-// runs above MinBitLen — callers (TransformCached*) gate on cacheGate() BEFORE
-// calling this, so small operands never pay the hash. A sampled (partial) key
-// was rejected: it would break the documented bit-identical-hash contract.
 func computePolyKey(p *Poly, k uint, n int) uint64 {
 	b := newCacheKeyBuilder(k, n)
 	for _, a := range p.A {
@@ -250,13 +269,9 @@ func computePolyKey(p *Poly, k uint, n int) uint64 {
 // IMPORTANT: The returned PolValues references internal cache data and MUST NOT
 // be modified. PolValues.Mul() and PolValues.Sqr() are safe as they create new
 // result values without mutating the receiver.
-//
-// Test oracle: production paths go through getByKey (called from
-// TransformCachedWithBump); this by-value entry point is exercised directly
-// by cache behavior tests (audit OVR-10).
 func (tc *TransformCache) Get(data nat, k uint, n int) (PolValues, bool) {
 	enabled, minBitLen := tc.cacheGate()
-	if !enabled || len(data)*_W < minBitLen {
+	if !enabled || int64(len(data))*int64(_W) < int64(minBitLen) {
 		return PolValues{}, false
 	}
 
@@ -267,20 +282,6 @@ func (tc *TransformCache) Get(data nat, k uint, n int) (PolValues, bool) {
 
 // getByKey retrieves a cached transform by precomputed key.
 // The returned PolValues shares its backing data with the cache.
-// Callers MUST NOT modify the returned values. PolValues.Mul() and
-// PolValues.Sqr() are safe as they produce new result values.
-//
-// Hot-path optimization (R3.9): under a single RLock we both look up the
-// entry and snapshot its (immutable) fields. We then check whether the
-// element is already at the LRU front; if so, no exclusive lock is taken
-// (a MoveToFront on the front is a documented no-op, so LRU order is
-// strictly preserved). Otherwise we acquire a brief Lock for MoveToFront.
-// On a very hot cache (entries that stay near the front), this eliminates
-// the exclusive Lock on every such hit, leaving only RLock on the common
-// path — a structural reduction in writer contention; the repo records no
-// measurement of it. Cache entries are immutable after insertion, so reading
-// k/n/values via the snapshot under RLock is safe even if the element is
-// later evicted concurrently.
 func (tc *TransformCache) getByKey(key uint64) (PolValues, bool) {
 	tc.mu.RLock()
 	elem, found := tc.entries[key]
@@ -299,20 +300,14 @@ func (tc *TransformCache) getByKey(key uint64) (PolValues, bool) {
 		N:      entry.n,
 		Values: entry.values,
 	}
-	// Fast path: if the element is already at the front, MoveToFront would
-	// be a no-op. Skip the exclusive Lock entirely. Reading lru.Front() is
-	// safe under RLock (no concurrent mutators).
 	atFront := tc.lru.Front() == elem
 	tc.mu.RUnlock()
 
 	if !atFront {
 		tc.mu.Lock()
-		// Re-check membership: a concurrent eviction between RUnlock and
-		// Lock would have removed elem from the list. MoveToFront is
-		// documented as a no-op when the element is not in the list, so
-		// this is safe — but the explicit guard avoids any future
-		// container/list semantic drift and documents the intent.
-		if _, stillPresent := tc.entries[key]; stillPresent {
+		// Verify exact element identity in case key was evicted and
+		// reinserted with a new list element between RUnlock and Lock (ANOM-15).
+		if cur, stillPresent := tc.entries[key]; stillPresent && cur == elem {
 			tc.lru.MoveToFront(elem)
 		}
 		tc.mu.Unlock()
@@ -350,13 +345,9 @@ func (tc *TransformCache) logPeriodicStats() {
 }
 
 // Put stores a transform result in the cache.
-//
-// Test oracle: production paths go through putByKey (called from
-// TransformCachedWithBump); this by-value entry point is exercised directly
-// by cache behavior tests (audit OVR-10).
 func (tc *TransformCache) Put(data nat, pv PolValues) {
 	enabled, minBitLen := tc.cacheGate()
-	if !enabled || len(data)*_W < minBitLen {
+	if !enabled || int64(len(data))*int64(_W) < int64(minBitLen) {
 		return
 	}
 
@@ -365,80 +356,82 @@ func (tc *TransformCache) Put(data nat, pv PolValues) {
 	tc.putByKey(key, pv)
 }
 
-// putByKey stores a transform result in the cache by precomputed key.
-//
-// Concurrency contract (Audit-PRD E1-R4 / ADR-0002 follow-up): evicted
-// entries' backing buffers are NEVER recycled into the new entry. Salvaging
-// the LRU-tail buffer opens a use-after-free aliasing window — a caller
-// still iterating over a PolValues returned by Get() would observe its
-// backing words being overwritten by the new entry. The audit flagged this
-// as a risk to close before any library-style multi-tenant exposure. Each
-// putByKey at capacity therefore allocates a fresh wordCount-sized backing
-// and lets GC reclaim the evicted ones.
-// Net cost: at most one extra wordCount-sized allocation per
-// put-on-full-cache. Whether that matters depends entirely on the hit/miss
-// ratio of the workload — it is bounded by the miss rate, and a low
-// MinBitLen makes misses the common case (see fibonacci.Options
-// FFTCacheMinBitLen). Correctness was preferred over the salvage regardless;
-// no measurement of the cost is recorded here.
-func (tc *TransformCache) putByKey(key uint64, pv PolValues) {
-	tc.mu.Lock()
-	defer tc.mu.Unlock()
-
-	// Check if already cached
-	if _, found := tc.entries[key]; found {
-		return
-	}
-
+// validateCacheEntryShape validates pv and returns its backing word count and
+// byte size in int, guarding against malformed shapes ([A-05]) and 32-bit
+// integer overflows (ANOM-15).
+func validateCacheEntryShape(pv PolValues) (wordCount, entryBytes int, ok bool) {
 	K := len(pv.Values)
 	n := pv.N
-	wordCount := K * (n + 1)
-
-	// [A-05] Reject malformed PolValues: every coefficient must be exactly
-	// n+1 words, otherwise the copy below silently truncates (len < n+1) or
-	// drops trailing words (len > n+1) and the cache would later serve a
-	// corrupt transform with no error surfaced. Drop the entry — a rejected
-	// Put leaves the cache unchanged, so a subsequent Get is a clean miss
-	// and callers fall back to recompute. Guarded by
-	// TestPutByKeyRejectsMalformedShape.
+	if n < 0 {
+		return 0, 0, false
+	}
 	for _, v := range pv.Values {
 		if len(v) != n+1 {
-			return
+			return 0, 0, false
 		}
 	}
+	n1 := int64(n) + 1
+	if K > 0 && int64(K) > int64(math.MaxInt)/n1 {
+		return 0, 0, false
+	}
+	wc64 := int64(K) * n1
+	wordBytes := int64(_W / 8)
+	if wc64 > int64(math.MaxInt)/wordBytes {
+		return 0, 0, false
+	}
+	eb64 := wc64 * wordBytes
+	return int(wc64), int(eb64), true
+}
 
-	entryBytes := wordCount * (_W / 8)
-
-	// A single entry larger than the whole budget can never fit: caching it
-	// would mean evicting everything and still being over. Drop it (audit
-	// M-08); the caller recomputes, which is what a miss already costs.
+// canAcceptLocked reports whether an entry of entryBytes for key can be
+// inserted under the current configuration and membership state. Caller must
+// hold tc.mu.RLock() or tc.mu.Lock().
+func (tc *TransformCache) canAcceptLocked(key uint64, entryBytes int) bool {
+	if !tc.config.Enabled || tc.config.MaxEntries <= 0 {
+		return false
+	}
 	if tc.config.MaxBytes > 0 && entryBytes > tc.config.MaxBytes {
+		return false
+	}
+	_, found := tc.entries[key]
+	return !found
+}
+
+// evictForInsertLocked evicts oldest entries until inserting entryBytes keeps
+// both MaxEntries and MaxBytes bounds satisfied. Caller must hold tc.mu.Lock().
+func (tc *TransformCache) evictForInsertLocked(entryBytes int) {
+	for tc.lru.Len() > 0 &&
+		(tc.lru.Len() >= tc.config.MaxEntries ||
+			(tc.config.MaxBytes > 0 && int64(tc.currBytes)+int64(entryBytes) > int64(tc.config.MaxBytes))) {
+		if !tc.evictOldestLocked() {
+			break
+		}
+	}
+}
+
+// putByKey stores a transform result in the cache by precomputed key.
+//
+// Validation, backing allocation, and copying happen OUTSIDE tc.mu.Lock() so
+// readers are never blocked during multi-megabyte copies (PERF-16).
+// Concurrency contract (E1-R4): evicted entries' backing buffers are never
+// recycled into new entries, preventing use-after-free aliasing.
+func (tc *TransformCache) putByKey(key uint64, pv PolValues) {
+	wordCount, entryBytes, ok := validateCacheEntryShape(pv)
+	if !ok {
 		return
 	}
 
-	// Evict oldest entries until BOTH bounds hold. We deliberately do NOT
-	// salvage the evicted backing buffers — see the function-level
-	// concurrency contract above.
-	for tc.lru.Len() > 0 &&
-		(tc.lru.Len() >= tc.config.MaxEntries ||
-			(tc.config.MaxBytes > 0 && tc.currBytes+entryBytes > tc.config.MaxBytes)) {
-		oldest := tc.lru.Back()
-		if oldest == nil {
-			break
-		}
-		tc.lru.Remove(oldest)
-		entry := oldest.Value.(*cacheEntry)
-		delete(tc.entries, entry.key)
-		tc.currBytes -= len(entry.backing) * (_W / 8)
-		tc.evictions.Add(1)
-		// entry.backing is intentionally left to the garbage collector;
-		// any concurrent caller still iterating over a PolValues whose
-		// Values slice aliases entry.backing remains safe because nothing
-		// will write to that buffer after this point.
+	tc.mu.RLock()
+	accept := tc.canAcceptLocked(key, entryBytes)
+	tc.mu.RUnlock()
+	if !accept {
+		return
 	}
 
+	// Allocate and copy backing storage outside the write lock (PERF-16).
+	K := len(pv.Values)
+	n := pv.N
 	backing := make([]big.Word, wordCount)
-
 	valuesCopy := make([]fermat, K)
 	for i, v := range pv.Values {
 		valuesCopy[i] = fermat(backing[i*(n+1) : (i+1)*(n+1)])
@@ -453,21 +446,26 @@ func (tc *TransformCache) putByKey(key uint64, pv PolValues) {
 		n:       pv.N,
 	}
 
+	tc.mu.Lock()
+	defer tc.mu.Unlock()
+	if !tc.canAcceptLocked(key, entryBytes) {
+		return
+	}
+
+	tc.evictForInsertLocked(entryBytes)
 	elem := tc.lru.PushFront(entry)
 	tc.entries[key] = elem
 	tc.currBytes += entryBytes
 }
 
 // Bytes returns the total backing memory currently held by the cache.
-// Exposed so the memory estimator and its tests can check the bound against
-// the real figure rather than a flat guess (audit M-08).
 func (tc *TransformCache) Bytes() int {
 	tc.mu.RLock()
 	defer tc.mu.RUnlock()
 	return tc.currBytes
 }
 
-// Stats returns cache statistics.
+// CacheStats returns cache statistics.
 type CacheStats struct {
 	Hits      uint64
 	Misses    uint64
@@ -500,10 +498,7 @@ func (tc *TransformCache) Stats() CacheStats {
 	}
 }
 
-// Clear removes all entries from the cache.
-//
-// Test oracle: no production caller; used by tests to reset global cache
-// state between cases (audit OVR-10).
+// Clear removes all entries from the cache and resets all counters.
 func (tc *TransformCache) Clear() {
 	tc.mu.Lock()
 	defer tc.mu.Unlock()
@@ -514,54 +509,46 @@ func (tc *TransformCache) Clear() {
 	tc.hits.Store(0)
 	tc.misses.Store(0)
 	tc.evictions.Store(0)
+	tc.accesses.Store(0)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cached Transform Functions
 // ─────────────────────────────────────────────────────────────────────────────
 
-// polyBitLen estimates the total bit length of polynomial coefficients.
-func polyBitLen(p *Poly) int {
-	totalWords := 0
+// polyBitLen estimates the total bit length of polynomial coefficients in
+// int64 so 32-bit targets never wrap on large operands (ANOM-15).
+func polyBitLen(p *Poly) int64 {
+	var totalWords int64
 	for _, a := range p.A {
-		totalWords += len(a)
+		totalWords += int64(len(a))
 	}
-	return totalWords * _W
+	if totalWords > math.MaxInt64/int64(_W) {
+		return math.MaxInt64
+	}
+	return totalWords * int64(_W)
 }
 
 // TransformCached is like Transform but uses the global cache.
-// If the transform result is cached, it returns the cached value.
-// Otherwise, it computes the transform and caches the result.
-//
-// Test oracle: production code uses TransformCachedWithBump; this non-bump
-// variant is retained as a simpler reference for cache behavior tests
-// (audit OVR-10).
 func (p *Poly) TransformCached(n int) (PolValues, error) {
 	cache := GetTransformCache()
 
-	// Check if caching is applicable
 	enabled, minBitLen := cache.cacheGate()
-	if !enabled || polyBitLen(p) < minBitLen {
+	if !enabled || polyBitLen(p) < int64(minBitLen) {
 		return p.Transform(n)
 	}
 
-	// Compute key directly from polynomial coefficients (no intermediate allocation)
 	key := computePolyKey(p, p.K, n)
-
-	// Try cache lookup
 	if cached, found := cache.getByKey(key); found {
 		return cached, nil
 	}
 
-	// Compute transform
 	pv, err := p.Transform(n)
 	if err != nil {
 		return PolValues{}, err
 	}
 
-	// Cache the result
 	cache.putByKey(key, pv)
-
 	return pv, nil
 }
 
@@ -569,36 +556,26 @@ func (p *Poly) TransformCached(n int) (PolValues, error) {
 func (p *Poly) TransformCachedWithBump(n int, ba *BumpAllocator) (PolValues, error) {
 	cache := GetTransformCache()
 
-	// Check if caching is applicable
 	enabled, minBitLen := cache.cacheGate()
-	if !enabled || polyBitLen(p) < minBitLen {
+	if !enabled || polyBitLen(p) < int64(minBitLen) {
 		return p.TransformWithBump(n, ba)
 	}
 
-	// Compute key directly from polynomial coefficients (no intermediate allocation)
 	key := computePolyKey(p, p.K, n)
-
-	// Try cache lookup
 	if cached, found := cache.getByKey(key); found {
 		return cached, nil
 	}
 
-	// Compute transform
 	pv, err := p.TransformWithBump(n, ba)
 	if err != nil {
 		return PolValues{}, err
 	}
 
-	// Cache the result
 	cache.putByKey(key, pv)
-
 	return pv, nil
 }
 
 // MulCached multiplies p and q using cached transforms when beneficial.
-//
-// Test oracle: production code uses MulCachedWithBump; this non-bump variant
-// is retained as a reference for cache-path correctness tests (audit OVR-10).
 func (p *Poly) MulCached(q *Poly) (Poly, error) {
 	n := valueSize(p.K, p.M, 2)
 
@@ -606,8 +583,6 @@ func (p *Poly) MulCached(q *Poly) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
-	// Release pv/qv pooled backing (no-op on cache hits because the cache
-	// stores its own, non-pooled copy).
 	defer pv.Release()
 
 	qv, err := q.TransformCached(n)
@@ -620,6 +595,11 @@ func (p *Poly) MulCached(q *Poly) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	// Release pv/qv immediately before InvTransform allocates output storage so
+	// peak pool footprint drops by 2x PolValues (PERF-16). Deferred releases
+	// remain idempotent guards for panic/error unwinding.
+	pv.Release()
+	qv.Release()
 	defer rv.Release()
 
 	r, err := rv.InvTransform()
@@ -638,9 +618,6 @@ func (p *Poly) MulCachedWithBump(q *Poly, ba *BumpAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
-	// Release pv/qv pooled backing (no-op on cache hits; the bump-allocator
-	// path still uses sync.Pool for the returned PolValues storage — see
-	// transform() — so Release is meaningful here too).
 	defer pv.Release()
 
 	qv, err := q.TransformCachedWithBump(n, ba)
@@ -653,6 +630,8 @@ func (p *Poly) MulCachedWithBump(q *Poly, ba *BumpAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	pv.Release()
+	qv.Release()
 	defer rv.Release()
 
 	r, err := rv.InvTransformWithBump(ba)
@@ -664,9 +643,6 @@ func (p *Poly) MulCachedWithBump(q *Poly, ba *BumpAllocator) (Poly, error) {
 }
 
 // SqrCached computes p*p using cached transform when beneficial.
-//
-// Test oracle: production code uses SqrCachedWithBump; this non-bump variant
-// is retained as a reference for cache-path correctness tests (audit OVR-10).
 func (p *Poly) SqrCached() (Poly, error) {
 	n := valueSize(p.K, p.M, 2)
 
@@ -680,6 +656,7 @@ func (p *Poly) SqrCached() (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	pv.Release()
 	defer rv.Release()
 
 	r, err := rv.InvTransform()
@@ -704,6 +681,7 @@ func (p *Poly) SqrCachedWithBump(ba *BumpAllocator) (Poly, error) {
 	if err != nil {
 		return Poly{}, err
 	}
+	pv.Release()
 	defer rv.Release()
 
 	r, err := rv.InvTransformWithBump(ba)

@@ -10,9 +10,9 @@
 // (see /LICENSE and /NOTICE): the threshold became an atomic.Int64 with
 // SetFFTThreshold/FFTThresholdWords (ADR-0003); Mul returns an error and
 // recovers panics (ADR-0002); added MulTo, Sqr, SqrTo, sqrFFT, fftSizeSqr,
-// PolyFromInt, GetFFTParams, ValueSize and the panic-to-error mapping.
-// fftmul and fourier moved to fft_core.go, the poly methods to fft_poly.go and
-// the transform recursion to fft_recursion.go.
+// PolyFromInt, PolyFromIntPooled, GetFFTParams, ValueSize and the
+// panic-to-error mapping. fftmul and fourier moved to fft_core.go, the poly
+// methods to fft_poly.go and the transform recursion to fft_recursion.go.
 //
 // The implementation is based on the Schönhage-Strassen method
 // using integer FFT modulo 2^n+1.
@@ -20,7 +20,9 @@
 package bigfft
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"runtime/debug"
 	"sync/atomic"
@@ -89,6 +91,9 @@ func FFTThresholdWords() int { return getFFTThreshold() }
 // reduction surface as panics in tests/CI rather than masquerading as
 // opaque errors. See isFermatPostConditionPanic for the sentinel list.
 func Mul(x, y *big.Int) (res *big.Int, err error) {
+	if x == nil || y == nil {
+		return nil, errors.New("bigfft.Mul: nil operand")
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fermatPanicToError(r, "Mul")
@@ -107,6 +112,9 @@ func Mul(x, y *big.Int) (res *big.Int, err error) {
 //
 // Panic policy: see Mul.
 func MulTo(z, x, y *big.Int) (res *big.Int, err error) {
+	if z == nil || x == nil || y == nil {
+		return nil, errors.New("bigfft.MulTo: nil operand")
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fermatPanicToError(r, "MulTo")
@@ -138,6 +146,9 @@ func MulTo(z, x, y *big.Int) (res *big.Int, err error) {
 //
 // Panic policy: see Mul.
 func Sqr(x *big.Int) (res *big.Int, err error) {
+	if x == nil {
+		return nil, errors.New("bigfft.Sqr: nil operand")
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fermatPanicToError(r, "Sqr")
@@ -154,6 +165,9 @@ func Sqr(x *big.Int) (res *big.Int, err error) {
 //
 // Panic policy: see Mul.
 func SqrTo(z, x *big.Int) (res *big.Int, err error) {
+	if z == nil || x == nil {
+		return nil, errors.New("bigfft.SqrTo: nil operand")
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			err = fermatPanicToError(r, "SqrTo")
@@ -191,35 +205,50 @@ func PolyFromInt(x *big.Int, k uint, m int) Poly {
 	return polyFromNat(x.Bits(), k, m)
 }
 
+// PolyFromIntPooled converts a *big.Int to a Poly whose coefficient slice A is
+// drawn from the []nat pool. Callers MUST invoke Release() on the returned Poly
+// once it is no longer needed (PERF-16).
+func PolyFromIntPooled(x *big.Int, k uint, m int) Poly {
+	return polyFromNatPooled(x.Bits(), k, m)
+}
+
+// getFFTParams64 computes FFT parameters (k, m) for a target product size of
+// words words using int64 arithmetic so 32-bit platforms cannot overflow on
+// large sums (ANOM-15). Non-positive word counts return the minimum valid
+// FFT level (3, 1).
+func getFFTParams64(words int64) (k uint, m int) {
+	if words <= 0 {
+		return 3, 1
+	}
+	k = uint(len(fftSizeThreshold))
+	if words <= math.MaxInt64/int64(_W) {
+		bits64 := words * int64(_W)
+		for i := range fftSizeThreshold {
+			if fftSizeThreshold[i] > bits64 {
+				k = uint(i)
+				break
+			}
+		}
+	}
+	m64 := words>>k + 1
+	if m64 > int64(math.MaxInt) {
+		m = math.MaxInt
+	} else {
+		m = int(m64)
+	}
+	return k, m
+}
+
 // GetFFTParams returns the FFT parameters k and m suitable for a result
 // of a given number of words.
 func GetFFTParams(words int) (k uint, m int) {
-	bits := int64(words) * int64(_W)
-	k = uint(len(fftSizeThreshold))
-	for i := range fftSizeThreshold {
-		if fftSizeThreshold[i] > bits {
-			k = uint(i)
-			break
-		}
-	}
-	m = words>>k + 1
-	return
+	return getFFTParams64(int64(words))
 }
 
 // fftSizeSqr returns the FFT parameters for squaring x.
 // For squaring, the result size is 2*len(x) words.
 func fftSizeSqr(x nat) (k uint, m int) {
-	words := 2 * len(x) // x*x has at most 2*len(x) words
-	bits := int64(words) * int64(_W)
-	k = uint(len(fftSizeThreshold))
-	for i := range fftSizeThreshold {
-		if fftSizeThreshold[i] > bits {
-			k = uint(i)
-			break
-		}
-	}
-	m = words>>k + 1
-	return
+	return getFFTParams64(2 * int64(len(x)))
 }
 
 func mulFFT(x, y *big.Int) (*big.Int, error) {
@@ -240,30 +269,23 @@ func mulFFT(x, y *big.Int) (*big.Int, error) {
 // N = x.Bitlen() + y.Bitlen().
 
 // fftSizeThreshold[i] is the maximal size (in bits) where we should use
-// fft size i.
+// fft size i. Entry 15 is raised from 600<<20 to 900<<20 so F(1B)-class
+// products (~662 MiB bits) stay at k=15 (n=768, 192 MiB PolValues) instead of
+// jumping prematurely to k=16 (256 MiB PolValues, +30% butterfly traffic)
+// while keeping all smaller sizes (<= F(100M)) unchanged (PERF-16).
 var fftSizeThreshold = [...]int64{0, 0, 0,
 	4 << 10, 8 << 10, 16 << 10, // 5
 	32 << 10, 64 << 10, 1 << 18, 1 << 20, 3 << 20, // 10
-	8 << 20, 30 << 20, 100 << 20, 300 << 20, 600 << 20,
+	8 << 20, 30 << 20, 100 << 20, 300 << 20, 900 << 20,
 }
 
 // returns the FFT length k, m the number of words per chunk
 // such that m << k is larger than the number of words
 // in x*y.
 func fftSize(x, y nat) (k uint, m int) {
-	words := len(x) + len(y)
-	bits := int64(words) * int64(_W)
-	k = uint(len(fftSizeThreshold))
-	for i := range fftSizeThreshold {
-		if fftSizeThreshold[i] > bits {
-			k = uint(i)
-			break
-		}
-	}
 	// The 1<<k chunks of m words must have N bits so that
-	// 2^N-1 is larger than x*y. That is, m<<k > words
-	m = words>>k + 1
-	return
+	// 2^N-1 is larger than x*y. That is, m<<k > words.
+	return getFFTParams64(int64(len(x)) + int64(len(y)))
 }
 
 // ValueSize returns the length (in words) to use for polynomial
@@ -283,16 +305,28 @@ func valueSize(k uint, m int, extra uint) int {
 	if k > uint(len(fftSizeThreshold)) {
 		panic("bigfft.valueSize: k is not a valid FFT level")
 	}
+	if m < 0 {
+		panic("bigfft.valueSize: negative m")
+	}
 	// The coefficients of P*Q are less than b^(2m)*K
-	// so we need W * valueSize >= 2*m*W+K.
-	// n is the number of necessary bits.
-	n := 2*m*_W + int(k)
-	K := 1 << (k - extra)
-	if K < _W {
-		K = _W
+	// so we need W * valueSize >= 2*m*W+k.
+	// Use int64 arithmetic so 32-bit platforms cannot overflow 2*m*_W, and
+	// guard k < extra against unsigned underflow (ANOM-15).
+	n := 2*int64(m)*int64(_W) + int64(k)
+	var shift uint
+	if k > extra {
+		shift = k - extra
+	}
+	K := int64(1) << shift
+	if K < int64(_W) {
+		K = int64(_W)
 	}
 	n = ((n / K) + 1) * K // round to a multiple of K
-	return n / _W
+	words := n / int64(_W)
+	if words > int64(math.MaxInt) {
+		panic("bigfft.valueSize: result exceeds platform int")
+	}
+	return int(words)
 }
 
 // fermatPostConditionPanics enumerates the panic messages emitted from
