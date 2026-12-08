@@ -280,3 +280,31 @@ func TestAcquirePointwiseWorkerScratchZeroAllocs(t *testing.T) {
 		t.Fatalf("acquirePointwiseWorkerScratch(pool) allocated %.1f objects/run, want 0", avgPool)
 	}
 }
+
+// TestComputeCacheAndPolyKeyZeroAllocs verifies that both domain-separated
+// cache key builders allocate 0 heap objects per call (PERF-04, ANOM-08).
+//
+// Not marked t.Parallel(): testing.AllocsPerRun panics in parallel tests.
+func TestComputeCacheAndPolyKeyZeroAllocs(t *testing.T) {
+	data := make(nat, 4096)
+	for i := range data {
+		data[i] = big.Word(i + 1)
+	}
+	p := polyFromNat(data, 10, 22)
+
+	var sink uint64
+	avgFlat := testing.AllocsPerRun(50, func() {
+		sink ^= computeCacheKey(data, 10, 48)
+	})
+	if avgFlat != 0 {
+		t.Fatalf("computeCacheKey allocated %.1f objects/run, want 0", avgFlat)
+	}
+
+	avgPoly := testing.AllocsPerRun(50, func() {
+		sink ^= computePolyKey(&p, 10, 48)
+	})
+	if avgPoly != 0 {
+		t.Fatalf("computePolyKey allocated %.1f objects/run, want 0", avgPoly)
+	}
+	_ = sink
+}

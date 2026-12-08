@@ -212,24 +212,37 @@ func SetTransformCacheConfig(config TransformCacheConfig) {
 	cache.enforceLimitsLocked()
 }
 
-// cacheKeyBuilder accumulates a 64-bit hash/maphash digest. Both
-// computeCacheKey and computePolyKey route through it so streaming writes of
-// nat slices and Poly.A coefficient chunks produce bit-identical keys without
-// intermediate flattening or byte-at-a-time loops (PERF-04, ANOM-08).
+// Domain separation tags preventing flat nat keys (Get/Put) and chunked
+// polynomial keys (TransformCached*) from ever colliding in TransformCache.
+const (
+	cacheKeyDomainNat  uint64 = 0
+	cacheKeyDomainPoly uint64 = 1
+)
+
+// cacheKeyBuilder accumulates a 64-bit hash/maphash digest with zero heap
+// allocations (PERF-04, ANOM-08).
 type cacheKeyBuilder struct {
 	h maphash.Hash
 }
 
 // newCacheKeyBuilder initializes a stack-local maphash.Hash with the shared
-// process seed and mixes the (k, n) transform shape header into it.
-func newCacheKeyBuilder(k uint, n int) cacheKeyBuilder {
+// process seed and mixes the domain tag and (k, n) transform shape header.
+func newCacheKeyBuilder(domain, k uint64, n int) cacheKeyBuilder {
 	var b cacheKeyBuilder
 	b.h.SetSeed(cacheHashSeed)
-	var hdr [16]byte
-	binary.LittleEndian.PutUint64(hdr[0:8], uint64(k))
-	binary.LittleEndian.PutUint64(hdr[8:16], uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for hash key; n is a non-negative size
+	var hdr [24]byte
+	binary.LittleEndian.PutUint64(hdr[0:8], domain)
+	binary.LittleEndian.PutUint64(hdr[8:16], k)
+	binary.LittleEndian.PutUint64(hdr[16:24], uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for hash key; n is a non-negative size
 	_, _ = b.h.Write(hdr[:])
 	return b
+}
+
+// writeUint64 feeds an 8-byte little-endian integer into the streaming hash.
+func (b *cacheKeyBuilder) writeUint64(v uint64) {
+	var buf [8]byte
+	binary.LittleEndian.PutUint64(buf[:], v)
+	_, _ = b.h.Write(buf[:])
 }
 
 // writeNat feeds the raw word bytes of data directly into the streaming
@@ -247,18 +260,27 @@ func (b *cacheKeyBuilder) writeNat(data nat) {
 func (b *cacheKeyBuilder) sum() uint64 { return b.h.Sum64() }
 
 // computeCacheKey generates a 64-bit cache key from a flat nat slice using
-// hardware-accelerated hash/maphash (PERF-04, ANOM-08).
+// hardware-accelerated hash/maphash, domain-separated from polynomial keys
+// (PERF-04, ANOM-08).
 func computeCacheKey(data nat, k uint, n int) uint64 {
-	b := newCacheKeyBuilder(k, n)
+	b := newCacheKeyBuilder(cacheKeyDomainNat, uint64(k), n)
+	b.writeUint64(uint64(len(data)))
 	b.writeNat(data)
 	return b.sum()
 }
 
-// computePolyKey generates a cache key directly from polynomial coefficients,
-// avoiding the intermediate allocation of flattenPolyData.
+// computePolyKey generates a 64-bit cache key directly from polynomial
+// metadata (M, len(A)) and length-delimited coefficient chunks. Including p.M
+// and per-chunk boundaries ensures distinct polynomial splittings of the same
+// integer never alias when valueSize rounds them to the same (k, n).
 func computePolyKey(p *Poly, k uint, n int) uint64 {
-	b := newCacheKeyBuilder(k, n)
+	b := newCacheKeyBuilder(cacheKeyDomainPoly, uint64(k), n)
+	var meta [16]byte
+	binary.LittleEndian.PutUint64(meta[0:8], uint64(p.M)) // #nosec G115 -- bit-pattern reinterpretation for hash key; M is non-negative
+	binary.LittleEndian.PutUint64(meta[8:16], uint64(len(p.A)))
+	_, _ = b.h.Write(meta[:])
 	for _, a := range p.A {
+		b.writeUint64(uint64(len(a)))
 		b.writeNat(a)
 	}
 	return b.sum()
