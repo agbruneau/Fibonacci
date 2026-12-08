@@ -1,0 +1,750 @@
+package fibonacci
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"math/big"
+	"sync/atomic"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"golang.org/x/sync/errgroup"
+)
+
+// defaultStrassenThresholdBits is a package-level fallback threshold read by
+// multiplyMatrices ONLY when it is handed a zero strassenThreshold. In
+// production that never happens: normalizeOptions (options.go) rewrites a zero
+// Options.StrassenThreshold to the non-zero DefaultStrassenThreshold (3072)
+// before any matrix multiply, so the effective threshold always comes from the
+// caller's Options, not this atomic. The knob (and Set/GetDefaultStrassenThreshold)
+// therefore exists only as a test-only safety net for callers that bypass
+// normalizeOptions and pass 0 directly. Access is atomic for that test use.
+var defaultStrassenThresholdBits atomic.Int32
+
+// init sets the test-only fallback Strassen threshold. Not a production tuning
+// knob: see defaultStrassenThresholdBits — the production threshold comes from
+// normalized Options, which this init value never overrides.
+func init() {
+	defaultStrassenThresholdBits.Store(256)
+}
+
+// SetDefaultStrassenThreshold sets the test-only fallback Strassen threshold in
+// bits (see defaultStrassenThresholdBits). It does not affect production runs,
+// which always carry a non-zero Options.StrassenThreshold. This function is
+// thread-safe. The caller is expected to pass a non-negative threshold that
+// fits in int32 (practical values are < 10^6).
+//
+// Out-of-range handling: the guard below can only fire where int is wider than
+// int32. Every target this project builds is 64-bit (amd64/arm64), so there a
+// value outside the int32 range is silently ignored — the stored threshold
+// keeps its previous value rather than wrapping to an unrelated one. How the
+// guard behaves on a 32-bit GOARCH is deliberately NOT asserted here: no build
+// and no test in this tree targets one, so such a claim could never be
+// contradicted by anything in the project and would be documentation no gate
+// backs. The invariant to rely on holds at any int width and is the whole
+// point of the guard: the stored threshold is never a wrapped value.
+func SetDefaultStrassenThreshold(bits int) {
+	if bits < math.MinInt32 || bits > math.MaxInt32 {
+		return
+	}
+	defaultStrassenThresholdBits.Store(int32(bits))
+}
+
+// GetDefaultStrassenThreshold returns the test-only fallback Strassen threshold
+// in bits (see defaultStrassenThresholdBits). This function is thread-safe.
+func GetDefaultStrassenThreshold() int {
+	return int(defaultStrassenThresholdBits.Load())
+}
+
+// acquireMatrixBump resets and returns state.fftBump when its remaining
+// capacity covers wordLen, or acquires a larger pooled BumpAllocator
+// (PERF-10, ANOM-08).
+func acquireMatrixBump(state *matrixState, wordLen int) *bigfft.BumpAllocator {
+	baCap := bigfft.EstimateBumpCapacity(wordLen)
+	ba := state.fftBump
+	if ba != nil {
+		ba.Reset()
+	}
+	if ba == nil || ba.Remaining() < baCap {
+		bigfft.ReleaseBumpAllocator(ba) // nil-safe
+		ba = bigfft.AcquireBumpAllocator(baCap)
+		state.fftBump = ba
+	}
+	return ba
+}
+
+// localFFTEntry pairs a source operand with its forward FFT PolValues inside a
+// single matrix operation so shared operands (e.g. S1==m1.a, S3==m1.d,
+// S4==m1.b, |S5|==|m2.d| in Strassen, or symmetric b==c in 2x2) are transformed
+// once locally without touching the global TransformCache (PERF-10, ANOM-08).
+type localFFTEntry struct {
+	src *big.Int
+	pv  bigfft.PolValues
+}
+
+// localFFTCache deduplicates forward FFT transforms by absolute magnitude
+// within one matrix multiplication call using a fixed-size buffer (at most 14
+// distinct operands in 7-product Strassen or 8 in 2x2 multiplication).
+type localFFTCache struct {
+	entries [14]localFFTEntry
+	count   int
+	k       uint
+	m       int
+	nWords  int
+	ba      *bigfft.BumpAllocator
+}
+
+func (c *localFFTCache) get(x *big.Int) (*bigfft.PolValues, error) {
+	for i := 0; i < c.count; i++ {
+		if c.entries[i].src == x || c.entries[i].src.CmpAbs(x) == 0 {
+			return &c.entries[i].pv, nil
+		}
+	}
+	c.ba.Reset()
+	p := bigfft.PolyFromInt(x, c.k, c.m)
+	// Consult the global TransformCache on local misses so repeated runs of the
+	// same N (TUI replay, calibration, benchmarks — ADR-0010 R1) still hit
+	// cached forward transforms, while localFFTCache deduplicates intra-op
+	// operands (S1==m1.a, S3==m1.d, S4==m1.b, |S5|==|m2.d|) without extra locks.
+	pv, err := p.TransformCachedWithBump(c.nWords, c.ba)
+	if err != nil {
+		return nil, err
+	}
+	idx := c.count
+	c.entries[idx] = localFFTEntry{src: x, pv: pv}
+	c.count++
+	return &c.entries[idx].pv, nil
+}
+
+func (c *localFFTCache) release() {
+	for i := 0; i < c.count; i++ {
+		c.entries[i].pv.Release()
+	}
+}
+
+// matrixFFTProduct describes one signed product dst = x * y inside a local FFT
+// matrix multiplication batch.
+type matrixFFTProduct struct {
+	dst  *big.Int
+	x, y *big.Int
+	px   *bigfft.PolValues
+	py   *bigfft.PolValues
+	neg  bool
+	use  bool
+}
+
+// fftMulSignedPolValues multiplies two forward-transformed magnitudes, runs
+// the inverse transform (using ba when non-nil on the sequential path, or the
+// pool allocator when concurrent), writes into dst, and restores the sign
+// (PERF-10, ANOM-08).
+func fftMulSignedPolValues(dst *big.Int, m int, px, py *bigfft.PolValues, neg bool, ba *bigfft.BumpAllocator) error {
+	v, err := px.Mul(py)
+	if err != nil {
+		return err
+	}
+	defer v.Release()
+
+	var p bigfft.Poly
+	if ba != nil {
+		ba.Reset()
+		p, err = v.InvTransformWithBump(ba)
+	} else {
+		p, err = v.InvTransform()
+	}
+	if err != nil {
+		return err
+	}
+	defer p.Release()
+	p.M = m
+	prev := dst.Bits()
+	p.IntToBigInt(dst)
+	if dst.Sign() == 0 && cap(prev) > 0 {
+		dst.SetBits(prev[:0])
+	}
+	if neg && dst.Sign() != 0 {
+		dst.Neg(dst)
+	}
+	return nil
+}
+
+// matrixFFTBounds computes maximum left/right word and bit lengths across a
+// batch of matrix products so one shared FFT shape (k, m, nWords) covers every
+// product without wraparound (PERF-10, ANOM-08).
+func matrixFFTBounds(products []matrixFFTProduct) (maxLW, maxRW, maxLB, maxRB int) {
+	for i := range products {
+		maxLW = max(maxLW, len(products[i].x.Bits()))
+		maxRW = max(maxRW, len(products[i].y.Bits()))
+		maxLB = max(maxLB, products[i].x.BitLen())
+		maxRB = max(maxRB, products[i].y.BitLen())
+	}
+	return maxLW, maxRW, maxLB, maxRB
+}
+
+// prepareMatrixFFTProducts resolves zero/small products directly via math/big
+// and forward-transforms all FFT-eligible unique operands into cache (PERF-10).
+func prepareMatrixFFTProducts(ctx context.Context, cache *localFFTCache, products []matrixFFTProduct) error {
+	minWords := bigfft.FFTThresholdWords()
+	for i := range products {
+		pr := &products[i]
+		sx := pr.x.Sign()
+		sy := pr.y.Sign()
+		if sx == 0 || sy == 0 {
+			pr.dst.SetInt64(0)
+			continue
+		}
+		if len(pr.x.Bits()) <= minWords || len(pr.y.Bits()) <= minWords {
+			pr.dst.Mul(pr.x, pr.y)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("canceled during matrix FFT forward transforms: %w", err)
+		}
+		px, err := cache.get(pr.x)
+		if err != nil {
+			return err
+		}
+		py, err := cache.get(pr.y)
+		if err != nil {
+			return err
+		}
+		pr.px = px
+		pr.py = py
+		pr.neg = (sx < 0) != (sy < 0)
+		pr.use = true
+	}
+	return nil
+}
+
+// runMatrixFFTInverseProducts executes the pointwise multiplications and
+// inverse transforms for all FFT-flagged entries in products, sequentially on
+// ba or concurrently bounded by the package task semaphore (PERF-10).
+func runMatrixFFTInverseProducts(ctx context.Context, m int, ba *bigfft.BumpAllocator, products []matrixFFTProduct, inParallel bool) error {
+	if !inParallel {
+		for i := range products {
+			pr := &products[i]
+			if !pr.use {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("canceled during matrix FFT inverse transforms: %w", err)
+			}
+			if err := fftMulSignedPolValues(pr.dst, m, pr.px, pr.py, pr.neg, ba); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	sem := getTaskSemaphore()
+	g, gctx := errgroup.WithContext(ctx)
+	for i := range products {
+		pr := &products[i]
+		if !pr.use {
+			continue
+		}
+		g.Go(func() error {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			return fftMulSignedPolValues(pr.dst, m, pr.px, pr.py, pr.neg, nil)
+		})
+	}
+	return g.Wait()
+}
+
+// executeMatrixFFTProducts transforms all unique operands in products once via
+// localFFTCache and computes each product into its destination big.Int.
+// Operands that are zero or below bigfft.FFTThresholdWords fall back cleanly
+// to math/big.Mul so arbitrary mixed-size matrices remain fast and exact
+// (PERF-10, ANOM-08).
+func executeMatrixFFTProducts(ctx context.Context, state *matrixState, products []matrixFFTProduct, inParallel bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before matrix FFT transforms: %w", err)
+	}
+
+	maxLeftWords, maxRightWords, maxLeftBits, maxRightBits := matrixFFTBounds(products)
+	// Lazily warm bigfft pools because local FFT sharing bypasses smartMultiply
+	// (PERF-07, PERF-10).
+	warmFFTPoolsForOperandBits(avgOperandBits(maxLeftBits, maxRightBits), 0)
+
+	targetWords := maxLeftWords + maxRightWords + FFTSafetyMarginWords
+	k, m := bigfft.GetFFTParams(targetWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+	ba := acquireMatrixBump(state, maxLeftWords+maxRightWords)
+
+	cache := localFFTCache{k: k, m: m, nWords: nWords, ba: ba}
+	defer cache.release()
+
+	if err := prepareMatrixFFTProducts(ctx, &cache, products); err != nil {
+		return err
+	}
+	return runMatrixFFTInverseProducts(ctx, m, ba, products, inParallel)
+}
+
+// shouldUseMatrixFFT reports whether both matrices exceed fftThreshold and
+// bigfft's internal word threshold, making local intra-op FFT sharing
+// profitable without padding tiny matrices up to huge FFT sizes (PERF-10).
+func shouldUseMatrixFFT(m1, m2 *matrix, fftThreshold int) bool {
+	if fftThreshold <= 0 {
+		return false
+	}
+	if maxBitLenMatrix(m1) <= fftThreshold || maxBitLenMatrix(m2) <= fftThreshold {
+		return false
+	}
+	minWords := bigfft.FFTThresholdWords()
+	return maxWordLenMatrix(m1) > minWords && maxWordLenMatrix(m2) > minWords
+}
+
+// multiplyMatrices dynamically decides between the classic and Strassen
+// multiplication algorithms.
+// The decision is based on a threshold on the bit size of the operands. For
+// smaller sizes, the classic version is used to avoid the overhead of
+// Strassen's additions.
+//
+// Parameters:
+//   - dest: The destination matrix.
+//   - m1: The first matrix operand.
+//   - m2: The second matrix operand.
+//   - state: The matrix state providing temporary storage.
+//   - inParallel: Whether to execute the operation in parallel.
+//   - fftThreshold: The threshold for using FFT-based multiplication.
+//   - strassenThreshold: The bit size threshold to switch to Strassen's algorithm.
+//
+// Returns:
+//   - error: An error if the calculation failed.
+func multiplyMatrices(ctx context.Context, dest, m1, m2 *matrix, state *matrixState, inParallel bool, fftThreshold, strassenThreshold int) error {
+	strassenThresholdBits := strassenThreshold
+	if strassenThresholdBits == 0 {
+		strassenThresholdBits = GetDefaultStrassenThreshold()
+	}
+	if maxBitLenTwoMatrices(m1, m2) <= strassenThresholdBits {
+		return multiplyMatrix2x2(ctx, dest, m1, m2, state, inParallel, fftThreshold)
+	}
+	return multiplyMatrixStrassen(ctx, dest, m1, m2, state, inParallel, fftThreshold)
+}
+
+// multiplyMatrixStrassen implements the Strassen-Winograd algorithm for 2x2 matrices.
+// This variant reduces the number of additions/subtractions from 18 to 15 compared to
+// the standard Strassen algorithm, while maintaining 7 multiplications (6 on
+// Fibonacci Q-powers where S2 = A21 + A22 - A11 == 0 implies P1 == 0) (PERF-10, ANOM-08).
+//
+// Parameters:
+//   - dest: The destination matrix.
+//   - m1: The first matrix operand.
+//   - m2: The second matrix operand.
+//   - state: The matrix state providing temporary storage.
+//   - inParallel: Whether to execute the operation in parallel.
+//   - fftThreshold: The threshold for using FFT-based multiplication.
+//
+// Returns:
+//   - error: An error if the calculation failed.
+func multiplyMatrixStrassen(ctx context.Context, dest, m1, m2 *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+	// 1. Pre-computations (S1-S8)
+	computeStrassenIntermediates(state, m1, m2)
+
+	// On all Fibonacci Q^r matrices, S2 = F(r) + F(r-1) - F(r+1) == 0, so
+	// P1 = S2 * S6 == 0 identically (cutting 7 products down to 6 while
+	// preserving full 7-product correctness for arbitrary matrices) (PERF-10, ANOM-08).
+	skipP1 := state.s2.Sign() == 0 || state.s6.Sign() == 0
+	if skipP1 {
+		state.p1.SetInt64(0)
+	}
+
+	// 2. Execute multiplications: use local intra-op FFT transform sharing
+	// above fftThreshold (bypassing global TransformCache thrashing and sharing
+	// S1==m1.a, S3==m1.d, S4==m1.b, |S5|==|m2.d|), or pre-allocated matrixState
+	// task buffers below fftThreshold (0 heap task escapes, preserving
+	// executeTasks seam per ADR-0008 R2) (PERF-10, ANOM-08).
+	if shouldUseMatrixFFT(m1, m2, fftThreshold) {
+		nProds := 0
+		if !skipP1 {
+			state.fftProds[nProds] = matrixFFTProduct{dst: state.p1, x: state.s2, y: state.s6}
+			nProds++
+		}
+		state.fftProds[nProds] = matrixFFTProduct{dst: state.p2, x: m1.a, y: m2.a}
+		state.fftProds[nProds+1] = matrixFFTProduct{dst: state.p3, x: m1.b, y: m2.c}
+		state.fftProds[nProds+2] = matrixFFTProduct{dst: state.p4, x: state.s3, y: state.s7}
+		state.fftProds[nProds+3] = matrixFFTProduct{dst: state.p5, x: state.s1, y: state.s5}
+		state.fftProds[nProds+4] = matrixFFTProduct{dst: state.p6, x: state.s4, y: m2.d}
+		state.fftProds[nProds+5] = matrixFFTProduct{dst: state.p7, x: m1.d, y: state.s8}
+		nProds += 6
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:nProds], inParallel); err != nil {
+			return err
+		}
+	} else {
+		nTasks := 0
+		if !skipP1 {
+			state.mulTasks[nTasks] = multiplicationTask{&state.p1, state.s2, state.s6, fftThreshold}
+			nTasks++
+		}
+		state.mulTasks[nTasks] = multiplicationTask{&state.p2, m1.a, m2.a, fftThreshold}
+		state.mulTasks[nTasks+1] = multiplicationTask{&state.p3, m1.b, m2.c, fftThreshold}
+		state.mulTasks[nTasks+2] = multiplicationTask{&state.p4, state.s3, state.s7, fftThreshold}
+		state.mulTasks[nTasks+3] = multiplicationTask{&state.p5, state.s1, state.s5, fftThreshold}
+		state.mulTasks[nTasks+4] = multiplicationTask{&state.p6, state.s4, m2.d, fftThreshold}
+		state.mulTasks[nTasks+5] = multiplicationTask{&state.p7, m1.d, state.s8, fftThreshold}
+		nTasks += 6
+		if err := executeTasks[multiplicationTask, *multiplicationTask](ctx, state.mulTasks[:nTasks], inParallel); err != nil {
+			return err
+		}
+	}
+
+	// 3. Post-computations and Assembly
+	assembleStrassenResult(dest, state)
+
+	return nil
+}
+
+// computeStrassenIntermediates performs the 8 additions/subtractions required
+// for the pre-computation phase of Strassen's algorithm (Winograd variant).
+//
+// Parameters:
+//   - state: The matrix state providing temporary storage (S1-S8).
+//   - m1: The first matrix operand.
+//   - m2: The second matrix operand.
+func computeStrassenIntermediates(state *matrixState, m1, m2 *matrix) {
+	// Map temporaries to state variables
+	s1, s2, s3, s4 := state.s1, state.s2, state.s3, state.s4
+	s5, s6, s7, s8 := state.s5, state.s6, state.s7, state.s8
+
+	// Pre-computations
+	s1.Add(m1.c, m1.d) // S1: A21 + A22
+	s2.Sub(s1, m1.a)   // S2: S1 - A11
+	s3.Sub(m1.a, m1.c) // S3: A11 - A21
+	s4.Sub(m1.b, s2)   // S4: A12 - S2
+	s5.Sub(m2.b, m2.a) // S5: B12 - B11
+	s6.Sub(m2.d, s5)   // S6: B22 - S5
+	s7.Sub(m2.d, m2.b) // S7: B22 - B12
+	s8.Sub(s6, m2.c)   // S8: S6 - B21
+}
+
+// assembleStrassenResult performs the post-computations (T1, T2) and
+// assembles the final result matrix.
+//
+// Parameters:
+//   - dest: The destination matrix.
+//   - state: The matrix state with computed products (P1-P7) and temporaries.
+func assembleStrassenResult(dest *matrix, state *matrixState) {
+	// Map temporaries
+	p1, p2, p3, p4 := state.p1, state.p2, state.p3, state.p4
+	p5, p6, p7 := state.p5, state.p6, state.p7
+	t1, t2 := state.t1, state.t2
+
+	// Post-computations
+	t1.Add(p1, p2) // T1: P1 + P2
+	t2.Add(t1, p4) // T2: T1 + P4
+
+	// Calculate final matrix elements
+	// C11: P2 + P3
+	dest.a.Add(p2, p3)
+
+	// C12: T1 + P5 + P6
+	dest.b.Add(t1, p5)
+	dest.b.Add(dest.b, p6)
+
+	// C21: T2 - P7
+	dest.c.Sub(t2, p7)
+
+	// C22: T2 + P5
+	dest.d.Add(t2, p5)
+}
+
+// fftSqrMatrixElement squares x into dst using state.fftBump and
+// TransformCachedWithBump (preserving ADR-0010 R1 cache replay wins while
+// reusing state.fftBump across the 3 squarings) (PERF-10, ANOM-08).
+func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
+	if x.Sign() == 0 {
+		dst.SetInt64(0)
+		return nil
+	}
+	xWords := len(x.Bits())
+	k, m := bigfft.GetFFTParams(2*xWords + FFTSafetyMarginWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+
+	ba.Reset()
+	px := bigfft.PolyFromInt(x, k, m)
+	pv, err := px.TransformCachedWithBump(nWords, ba)
+	if err != nil {
+		return err
+	}
+	defer pv.Release()
+
+	v, err := pv.Sqr()
+	if err != nil {
+		return err
+	}
+	defer v.Release()
+
+	ba.Reset()
+	p, err := v.InvTransformWithBump(ba)
+	if err != nil {
+		return err
+	}
+	defer p.Release()
+	p.M = m
+	p.IntToBigInt(dst)
+	return nil
+}
+
+// squareThreeMatrixElementsFFT computes state.t1 = a², state.t2 = b², and
+// state.t3 = d² locally via bigfft using a single reused state.fftBump and
+// TransformCachedWithBump (preserving ADR-0010 R1 replay hits). When
+// inParallel is true (above ParallelFFTThreshold), forward transforms run
+// sequentially on ba and the 3 pointwise-Sqr + InvTransform passes run
+// concurrently via executeParallel3 (PERF-10, ANOM-08).
+func squareThreeMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixState, inParallel bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before matrix FFT squaring: %w", err)
+	}
+
+	maxWords := max(len(mat.a.Bits()), len(mat.b.Bits()), len(mat.d.Bits()))
+	warmFFTPoolsForOperandBits(max(mat.a.BitLen(), mat.b.BitLen(), mat.d.BitLen()), 0)
+	ba := acquireMatrixBump(state, 2*maxWords)
+
+	if inParallel {
+		return squareThreeMatrixElementsFFTParallel(ctx, mat, state, maxWords, ba)
+	}
+
+	if err := fftSqrMatrixElement(state.t1, mat.a, ba); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
+	}
+	if err := fftSqrMatrixElement(state.t2, mat.b, ba); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
+	}
+	return fftSqrMatrixElement(state.t3, mat.d, ba)
+}
+
+// squareThreeMatrixElementsFFTParallel runs forward transforms sequentially on
+// ba and dispatches the 3 pointwise-Sqr + InvTransform passes concurrently via
+// executeParallel3 (PERF-10, ANOM-08).
+func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, state *matrixState, maxWords int, ba *bigfft.BumpAllocator) error {
+	k, m := bigfft.GetFFTParams(2*maxWords + FFTSafetyMarginWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+
+	ba.Reset()
+	pa := bigfft.PolyFromInt(mat.a, k, m)
+	aPoly, err := pa.TransformCachedWithBump(nWords, ba)
+	if err != nil {
+		return err
+	}
+	defer aPoly.Release()
+
+	ba.Reset()
+	pb := bigfft.PolyFromInt(mat.b, k, m)
+	bPoly, err := pb.TransformCachedWithBump(nWords, ba)
+	if err != nil {
+		return err
+	}
+	defer bPoly.Release()
+
+	ba.Reset()
+	pd := bigfft.PolyFromInt(mat.d, k, m)
+	dPoly, err := pd.TransformCachedWithBump(nWords, ba)
+	if err != nil {
+		return err
+	}
+	defer dPoly.Release()
+
+	op1 := func() error {
+		v, sqrErr := aPoly.Sqr()
+		if sqrErr != nil {
+			return sqrErr
+		}
+		return fftInvTransformPolValues(&state.t1, m, v)
+	}
+	op2 := func() error {
+		v, sqrErr := bPoly.Sqr()
+		if sqrErr != nil {
+			return sqrErr
+		}
+		return fftInvTransformPolValues(&state.t2, m, v)
+	}
+	op3 := func() error {
+		v, sqrErr := dPoly.Sqr()
+		if sqrErr != nil {
+			return sqrErr
+		}
+		return fftInvTransformPolValues(&state.t3, m, v)
+	}
+	return executeParallel3(ctx, op1, op2, op3)
+}
+
+// squareSymmetricMatrix computes the square of a symmetric matrix.
+//
+// This function reduces the number of integer multiplications required to
+// square a symmetric matrix (where b == c):
+//   - For any matrix satisfying a - d == b (all Fibonacci Q^k powers),
+//     b*(a+d) = (a-d)*(a+d) = a² - d² is deduced from the already-computed
+//     squares a² and d², reducing 4 multiplications to 3 squarings (PERF-10, ANOM-08).
+//   - For arbitrary symmetric matrices (a - d != b), the general 4-product path
+//     (3 squarings + 1 multiplication via executeMixedTasks) is preserved.
+//
+// Parameters:
+//   - dest: The destination matrix.
+//   - mat: The symmetric matrix to square.
+//   - state: The matrix state providing temporary storage.
+//   - inParallel: Whether to execute the operation in parallel.
+//   - fftThreshold: The threshold for using FFT-based multiplication.
+//
+// Returns:
+//   - error: An error if the calculation failed.
+func squareSymmetricMatrix(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+	// Check the Fibonacci symmetric invariant a - d == b in O(words) without
+	// mutating mat: when satisfied, b*(a+d) == a² - d² (PERF-10, ANOM-08).
+	state.t5.Sub(mat.a, mat.d)
+	isFibSym := state.t5.Cmp(mat.b) == 0
+
+	if isFibSym {
+		minWords := bigfft.FFTThresholdWords()
+		useFFT := fftThreshold > 0 &&
+			mat.a.BitLen() > fftThreshold && mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold &&
+			len(mat.a.Bits()) > minWords && len(mat.b.Bits()) > minWords && len(mat.d.Bits()) > minWords
+		if useFFT {
+			if err := squareThreeMatrixElementsFFT(ctx, mat, state, inParallel); err != nil {
+				return err
+			}
+		} else {
+			state.sqrTasks[0] = squaringTask{&state.t1, mat.a, fftThreshold}
+			state.sqrTasks[1] = squaringTask{&state.t2, mat.b, fftThreshold}
+			state.sqrTasks[2] = squaringTask{&state.t3, mat.d, fftThreshold}
+			if err := executeTasks[squaringTask, *squaringTask](ctx, state.sqrTasks[:3], inParallel); err != nil {
+				return err
+			}
+		}
+		state.t4.Sub(state.t1, state.t3) // b*(a+d) = a² - d²
+		dest.a.Add(state.t1, state.t2)
+		dest.b.Set(state.t4)
+		dest.c.Set(state.t4)
+		dest.d.Add(state.t2, state.t3)
+		return nil
+	}
+
+	// General symmetric matrix path (a - d != b): 3 squarings + b*(a+d).
+	state.t5.Add(mat.a, mat.d)
+	state.sqrTasks[0] = squaringTask{&state.t1, mat.a, fftThreshold}
+	state.sqrTasks[1] = squaringTask{&state.t2, mat.b, fftThreshold}
+	state.sqrTasks[2] = squaringTask{&state.t3, mat.d, fftThreshold}
+	state.mulTasks[0] = multiplicationTask{&state.t4, mat.b, state.t5, fftThreshold}
+
+	if err := executeMixedTasks(ctx, state.sqrTasks[:3], state.mulTasks[:1], inParallel); err != nil {
+		return err
+	}
+
+	dest.a.Add(state.t1, state.t2)
+	dest.b.Set(state.t4)
+	dest.c.Set(state.t4)
+	dest.d.Add(state.t2, state.t3)
+	return nil
+}
+
+// multiplyMatrix2x2 performs a classic 2x2 matrix multiplication (8 products).
+// Above fftThreshold it shares forward FFT transforms locally across rows and
+// columns via localFFTCache (6 forward transforms for symmetric matrices, 8 for
+// general matrices instead of 16); below fftThreshold it uses pre-allocated
+// state.mulTasks (0 heap task escapes) (PERF-10, ANOM-08).
+//
+// Parameters:
+//   - dest: The destination matrix.
+//   - m1: The first matrix operand.
+//   - m2: The second matrix operand.
+//   - state: The matrix state providing temporary storage.
+//   - inParallel: Whether to execute the operation in parallel.
+//   - fftThreshold: The threshold for using FFT-based multiplication.
+//
+// Returns:
+//   - error: An error if the calculation failed.
+func multiplyMatrix2x2(ctx context.Context, dest, m1, m2 *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+	// m1 = [[a,b],[c,d]], m2 = [[e,f],[g,h]]
+	// a = a*e + b*g, b = a*f + b*h, c = c*e + d*g, d = c*f + d*h
+	if shouldUseMatrixFFT(m1, m2, fftThreshold) {
+		state.fftProds[0] = matrixFFTProduct{dst: state.p1, x: m1.a, y: m2.a}
+		state.fftProds[1] = matrixFFTProduct{dst: state.p2, x: m1.b, y: m2.c}
+		state.fftProds[2] = matrixFFTProduct{dst: state.p3, x: m1.a, y: m2.b}
+		state.fftProds[3] = matrixFFTProduct{dst: state.p4, x: m1.b, y: m2.d}
+		state.fftProds[4] = matrixFFTProduct{dst: state.p5, x: m1.c, y: m2.a}
+		state.fftProds[5] = matrixFFTProduct{dst: state.p6, x: m1.d, y: m2.c}
+		state.fftProds[6] = matrixFFTProduct{dst: state.s1, x: m1.c, y: m2.b}
+		state.fftProds[7] = matrixFFTProduct{dst: state.s2, x: m1.d, y: m2.d}
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:8], inParallel); err != nil {
+			return err
+		}
+	} else {
+		state.mulTasks[0] = multiplicationTask{&state.p1, m1.a, m2.a, fftThreshold}
+		state.mulTasks[1] = multiplicationTask{&state.p2, m1.b, m2.c, fftThreshold}
+		state.mulTasks[2] = multiplicationTask{&state.p3, m1.a, m2.b, fftThreshold}
+		state.mulTasks[3] = multiplicationTask{&state.p4, m1.b, m2.d, fftThreshold}
+		state.mulTasks[4] = multiplicationTask{&state.p5, m1.c, m2.a, fftThreshold}
+		state.mulTasks[5] = multiplicationTask{&state.p6, m1.d, m2.c, fftThreshold}
+		state.mulTasks[6] = multiplicationTask{&state.s1, m1.c, m2.b, fftThreshold}
+		state.mulTasks[7] = multiplicationTask{&state.s2, m1.d, m2.d, fftThreshold}
+		if err := executeTasks[multiplicationTask, *multiplicationTask](ctx, state.mulTasks[:8], inParallel); err != nil {
+			return err
+		}
+	}
+
+	dest.a.Add(state.p1, state.p2)
+	dest.b.Add(state.p3, state.p4)
+	dest.c.Add(state.p5, state.p6)
+	dest.d.Add(state.s1, state.s2)
+	return nil
+}
+
+// maxWordLenMatrix returns the maximum big.Word slice length among the 4
+// elements of m.
+func maxWordLenMatrix(m *matrix) int {
+	return max(len(m.a.Bits()), len(m.b.Bits()), len(m.c.Bits()), len(m.d.Bits()))
+}
+
+// maxBitLenMatrix returns the maximum bit length among the 4 elements
+// of the matrix. This function caches BitLen() calls to avoid redundant
+// traversals of the internal big.Int representation.
+//
+// Parameters:
+//   - m: The matrix to check.
+//
+// Returns:
+//   - int: The maximum bit length found.
+func maxBitLenMatrix(m *matrix) int {
+	// Cache all BitLen() calls first to avoid redundant traversals
+	aLen := m.a.BitLen()
+	bLen := m.b.BitLen()
+	cLen := m.c.BitLen()
+	dLen := m.d.BitLen()
+
+	maxLen := aLen
+	if bLen > maxLen {
+		maxLen = bLen
+	}
+	if cLen > maxLen {
+		maxLen = cLen
+	}
+	if dLen > maxLen {
+		maxLen = dLen
+	}
+	return maxLen
+}
+
+// maxBitLenTwoMatrices returns the maximum bit length between all elements
+// of two matrices. This function is optimized to cache BitLen() calls.
+//
+// Parameters:
+//   - m1: The first matrix.
+//   - m2: The second matrix.
+//
+// Returns:
+//   - int: The overall maximum bit length.
+func maxBitLenTwoMatrices(m1, m2 *matrix) int {
+	maxLen := maxBitLenMatrix(m1)
+	if v := maxBitLenMatrix(m2); v > maxLen {
+		maxLen = v
+	}
+	return maxLen
+}
