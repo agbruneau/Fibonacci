@@ -1,6 +1,6 @@
 # Architecture globale — Monorepo `agbruneau/Fibonacci`
 
-> **Dossier d'architecture globale** · **Vue d'ensemble (ici)** · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md)
+> **Dossier d'architecture globale** · **Vue d'ensemble (ici)** · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
 
 ---
 
@@ -98,6 +98,7 @@ flowchart LR
 | **[Approche 2 — Fib (`FibPolyglotte/`)](approche-2-fibpolyglotte.md)** | Contrat CLI à l'octet près, oracle Binet (`b000045.txt`), harnais `contracts/` (414 tests, différentiel, banc A/B), conception comparée Go / Rust / TypeScript / Python, 70 gardes `PERF`, mesures et limites. |
 | **[Approche 3 — FibGPU (`FibGPU/`)](approche-3-fibgpu.md)** | Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 9 invariants), moteurs natifs (`cpu-flint`, `cuda-cufft`, `cuda-ntt`), format `"FIBC"` v1, protocole *commit-then-challenge* `< 2 Ko`, topologie locale (`0 CU`) / Colab opt-in et limites. |
 | **[Analyse comparative et guide de décision](analyse-comparative-et-decision.md)** | Comparaison transversale sur 6 axes, convergences et divergences, synergies existantes et potentielles, matrice et arbre de décision. |
+| **[Présentation interactive (HTML)](presentation.html)** | Deck autonome en 12 diapositives (thème Black Dark, diagrammes SVG, notes d'orateur et sélecteur de décision), ouvrable localement sans dépendance externe. |
 
 ---
 

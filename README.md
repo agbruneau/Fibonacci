@@ -84,7 +84,7 @@ Fibonacci/
 └── FibGPU/             FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA
 ```
 
-Le [dossier d'architecture globale](docs/architecture/README.md) présente la vue d'ensemble du monorepo, chacune des trois approches et leur [analyse comparative](docs/architecture/analyse-comparative-et-decision.md). Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
+Le [dossier d'architecture globale](docs/architecture/README.md) présente la vue d'ensemble du monorepo, chacune des trois approches et leur [analyse comparative](docs/architecture/analyse-comparative-et-decision.md) — également synthétisés dans une [présentation HTML interactive](docs/architecture/presentation.html) autonome hors ligne. Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
 
 ## Limites de l'intégration
 
