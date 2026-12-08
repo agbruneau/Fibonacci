@@ -1,12 +1,12 @@
 # Fib
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibGo/` (FibCalc)](../FibGo/README.md) · **`FibPolyglotte/` (Fib, ici)** · [`FibGPU/`](../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · **`FibPolyglotte/` (Fib, ici)** · [`FibGPU/`](../FibGPU/README.md)
 
 Une même CLI de calcul de la suite de Fibonacci, écrite quatre fois, en Go, Rust, TypeScript et Python, sous un contrat commun vérifié à l'octet près.
 
-Fib est un terrain d'essai académique. Il sert à explorer, avec Claude Code, les [skills d'ingénierie de Matt Pocock](https://github.com/mattpocock/skills), du PRD jusqu'à la revue de code. Le calcul de Fibonacci n'est qu'un prétexte. Depuis l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), le temps de réponse prime sur la brièveté du code, et chaque optimisation porte un commentaire d'une ligne qui dit pourquoi. Fib reprend un sous-ensemble de [FibCalc](../FibGo/README.md).
+Fib est un terrain d'essai académique. Il sert à explorer, avec Claude Code, les [skills d'ingénierie de Matt Pocock](https://github.com/mattpocock/skills), du PRD jusqu'à la revue de code. Le calcul de Fibonacci n'est qu'un prétexte. Depuis l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), le temps de réponse prime sur la brièveté du code, et chaque optimisation porte un commentaire d'une ligne qui dit pourquoi. Fib reprend un sous-ensemble de [FibCalc](../FibCPU/README.md).
 
-Fib vit dans le dossier `FibPolyglotte/` du dépôt [`agbruneau/Fibonacci`](../README.md), aux côtés de [FibCalc (`FibGo/`)](../FibGo/README.md) et [FibGPU (`FibGPU/`)](../FibGPU/README.md) : les commandes ci-dessous se lancent depuis ce dossier. Son dépôt d'origine, avec l'historique des commits et les issues citées plus bas, est [agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte), anciennement `agbruneau/Fib`, nom vers lequel pointent encore les liens.
+Fib vit dans le dossier `FibPolyglotte/` du dépôt [`agbruneau/Fibonacci`](../README.md), aux côtés de [FibCalc (`FibCPU/`)](../FibCPU/README.md) et [FibGPU (`FibGPU/`)](../FibGPU/README.md) : les commandes ci-dessous se lancent depuis ce dossier. Son dépôt d'origine, avec l'historique des commits et les issues citées plus bas, est [agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte), anciennement `agbruneau/Fib`, nom vers lequel pointent encore les liens.
 
 ## État
 

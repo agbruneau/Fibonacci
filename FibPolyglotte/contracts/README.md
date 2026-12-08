@@ -1,6 +1,6 @@
 # Contrat commun
 
-> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [`FibGo/` (FibCalc)](../../FibGo/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [`FibCPU/` (FibCalc)](../../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md)
 
 - `b000045.txt` : l'oracle, soit F(0) à F(2000), une ligne `n F(n)` par indice, au format du b-file OEIS A000045.
 - `generer_oracle.py` : génère l'oracle par la formule de Binet (`python contracts/generer_oracle.py`).
