@@ -553,7 +553,9 @@ struct CufftWorkspace {
             return 0;
         }
         uint64_t num_blocks = grid_for(num_limbs);
-        uint64_t* d_block_mods = reinterpret_cast<uint64_t*>(d_e);
+        // Use d_fft_spec (dead after square_to_words) rather than d_e, which holds squared words
+        // needed by k_pack_b_to_u64 right after reduce_mod_pint on the final Takahashi iteration.
+        uint64_t* d_block_mods = reinterpret_cast<uint64_t*>(d_fft_spec);
         k_reduce_mod_pint_blocks<<<num_blocks, kBlockSize>>>(d_limbs, num_limbs, d_block_mods);
         CUDA_CHECK_RET(cudaGetLastError(), 4);
 
