@@ -46,7 +46,7 @@ FibGPU/
 ├── scripts/                 tools.env, check.ps1, check.sh, check-wsl.sh, check-colab-smoke.sh, build-*-wsl.sh
 ├── docs/
 │   ├── adr/                 0001-architecture.md
-│   ├── audits/              audit-et-bench-2026-12.md (audit 87 constats, certification et banc 1M..10B)
+│   ├── audits/              audit-et-bench-2026-12.md (audit 87 constats, certification et banc 1M..10B local + Colab)
 │   └── colab-antigravity-setup.md
 └── .agents/skills/          fibgpu-verify/SKILL.md et colab-operator/SKILL.md
 ```
@@ -153,12 +153,12 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 
 ## État vérifié
 
-Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées localement (`0 CU`) sont rapportées ci-dessous ; aucune latence Google Colab distante ni taux CU/h n'est extrapolé. Les résultats complets figurent dans [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md).
+Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées (en local `0 CU` et lors de la campagne opt-in Google Colab `2,53 CU`) sont rapportées ci-dessous ; aucune latence d'accélérateur non alloué (`G4`, `H100`) n'est extrapolée. Les résultats complets figurent dans [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md).
 
 - **Portes qualité et conformité (`0 CU`)** :
   - **Windows (`scripts/check.ps1`)** : **PASS** (`go1.27.4`, `-race` actif, couverture **`90,4 %`** ≥ `90,0 %`, `golangci-lint v2.15.0` **`0 issues`**, `govulncheck v1.7.0` **`0`** vulnérabilité, 9 paquets / 9 arêtes `internal/arch_test.go`, `internal/invariants_test.go`, 6 vecteurs dorés `contracts/fib_*.fibc`).
   - **WSL2 Ubuntu 24.04 (`bash scripts/check-wsl.sh`)** : **PASS** (Go `-race`, couverture **`90,9 %`**, `golangci-lint` **`0`**, `govulncheck` **`0`**, `cpu-flint` statique PIC AVX2 FLINT 3.6.0 + `test_fib_flint` + `test_mpn_64bit` + parité `FibCPU` `0..10⁷` + `26/26` cas `fibonacci_golden.json`, `cuda` fatbinary `sm_75..sm_120` `--cudart static` + `4/4` suites hôte + `4/4` suites GPU RTX 5080, `colab doctor` `6/6 OK`, isolation `../FibCPU` et `../FibPolyglotte` vierge).
-  - **Carte de fonctionnalités (`contracts/feature_map.md`)** : **27/27 scénarios `0 CU` PASS** (`FM-01`–`FM-21`, `FM-23`–`FM-28` sur binaire compilé, + `FM-15` `7/7 OK` sur Windows `build\fibgpu.exe`). Les parcours Google Colab opt-in (`FM-22`, `FM-28b`) n'ont pas été lancés (`0 CU`).
+  - **Carte de fonctionnalités (`contracts/feature_map.md`)** : **28/28 scénarios vérifiés** (`27/27` locaux `0 CU` PASS sur binaire compilé + `FM-15` `7/7 OK` Windows, `FM-22` `scripts/check-colab-smoke.sh` PASS sur Colab CPU, et export streamé `FM-28` `.fibc.zst` `100M` → `verify --parity` validé sur Colab `T4`/`L4`/`A100` ; le jalon `100B` sur `G4` reste bloqué par l'indisponibilité backend `G4`).
 - **Audit et optimisation (`87/87` constats résolus et contre-vérifiés `Builder ≠ Grader`)** :
   - `cpu-flint` (`16` constats), `cuda` (`42` constats) et orchestrateur Go (`29` constats) optimisés et validés (SHA-NI runtime confiné, NTT 4-step DIF/carré/DIT fusionné, réductions batchées Montgomery GPU, streaming pinné `<= 64 MiB`, Möller-Granlund Go `0 DIVQ`/limb).
 - **Certification bit-à-bit et banc local `FibGPU` vs `FibCPU` (`1M..10B`, WSL2, Core Ultra 9 275HX 24 threads + RTX 5080 Laptop 16 Gio)** :
@@ -166,12 +166,17 @@ Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/ad
   - Sur `1M..100M`, `cpu-flint` est le plus rapide (`1,41 ms`, `6,93 ms`, `56,70 ms` médianes `compute_ms`, soit **`1,98×`–`2,62×`** plus rapide que `FibCPU fast`).
   - Sur `1B` et `10B`, `cuda-ntt` domine largement : **`236,11 ms`** à `1B` (**`5,56×`** vs `FibCPU fast`, **`6,92×`** vs `FibCPU fft`) et **`962,82 ms`** à `10B` (`1 241,27 ms` wall-to-wall avec certification complète, **`15,19×`** vs `FibCPU fast` `14 625,24 ms`, **`16,52×`** vs `FibCPU fft` `15 906,32 ms`, **`6,96×`** vs `cpu-flint` `6 702,05 ms`), avec seulement **`141,1 MiB`** de RAM hôte (**`104,3×`** moins que `FibCPU` `14 714,3 MiB`).
   - `cuda-cufft --allow-slow-fp64` (ratio matériel RTX 5080 `FP32/FP64 = 64`) certifie `1M..1B` (`484,45 ms` à `1B`, `max_roe = 0,0117 < 0,40`, **`2,71×`** vs `FibCPU fast`) et déclenche proprement la garde VRAM (`exit 4`, `19,56 Go > 15,78 Go` libres) à `10B`.
+- **Campagne multi-GPU et test fumée Google Colab (opt-in, `2,53 CU` / `15,0 CU`, `0` orphelin)** :
+  - Compatibilité VM Colab (Ubuntu 24.04.4, CUDA 13.0, pilote `580.82.07`) confirmée **sans retouche de code** : fatbinary précompilé `./build/fib_cuda` exécuté directement sur `T4`, `L4` et `A100`, `--remote-build` validé sur `T4`, `SessionGuard` éphémère, avertissement `L4 --high-mem`, export streamé `100M` `.fibc.zst` + `verify --parity` sur les 3 GPU et test fumée `FM-22` (`scripts/check-colab-smoke.sh`) **PASS** (`compute = 4,41 ms`, `0` orphelin).
+  - Parité SHA-256 bit-à-bit certifiée sur `1M..10B` (`T4`, `L4`, `A100`) ; **`cuda-cufft` certifié jusqu'à `10B`** (`19,56 Go` VRAM, `max_roe = 0,0472 < 0,40`) en natif **sans `--allow-slow-fp64`** sur **`A100-SXM4-80GB`** (FP64 `1:2`) et avec `--allow-slow-fp64` sur **`L4`** (`22,5 Gio`).
+  - Médianes `compute_ms` sur session chaude à `10B` : **`A100 cuda-cufft` natif `780,55 ms`** (**`1,21×`** devant **`A100 cuda-ntt` `944,78 ms`**, **`18,74×`** devant `FibCPU fast`), **`L4 cuda-ntt` `1 922,67 ms`** (**`1,57×`** devant `L4 cuda-cufft` `3 013,56 ms`), **`T4 cuda-ntt` `3 218,65 ms`** — illustrant le croisement FP64 `1:2` (`A100`) vs FP64 lent (`L4`/`T4`/`RTX 5080`).
+  - Concurrence de compte limitée à `1` GPU actif (`HTTP 503` sur allocations parallèles) ; **`G4`** et **`H100`** confirmés indisponibles même en exclusivité (`0,00 CU`, cubins `sm_120`/`sm_90` + `sm_90.ptx` vérifiés dans `./build/fib_cuda`). Solde final `3 792,87 → 3 790,34 CU` (`active_assignments = 0`, `cu_rate_per_hour = 0`, `0` session orpheline).
 
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) : index minimal et glossaire du domaine (`"FIBC"` v1, `SessionGuard`, `maxROE`, `flint_mpn_*`, `SignedCarryOp`/`CarryOp`).
 - [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13` ; la spécification et le plan d'origine restent consultables dans l'historique Git).
-- [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md) : rapport d'audit complet (87 constats), certification bit-à-bit `1M..10B` et banc comparatif `FibGPU` vs `FibCPU`.
+- [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md) : rapport d'audit complet (87 constats), certification bit-à-bit `1M..10B` et banc comparatif `FibGPU` vs `FibCPU` (local et Google Colab multi-GPU).
 - [`docs/colab-antigravity-setup.md`](docs/colab-antigravity-setup.md) : configuration WSL `google-colab-cli`, clé `ed25519`, ADC 4 scopes, skill `colab-operator` et `colab-mcp` sous Windows.
 - [`contracts/feature_map.md`](contracts/feature_map.md) : carte des parcours observables sur binaire compilé (`FM-01`–`FM-28`).
 - [`.agents/skills/fibgpu-verify/SKILL.md`](.agents/skills/fibgpu-verify/SKILL.md) et [`.agents/skills/colab-operator/SKILL.md`](.agents/skills/colab-operator/SKILL.md) : skills Antigravity versionnés dans le sous-projet.

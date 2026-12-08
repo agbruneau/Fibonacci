@@ -1,9 +1,9 @@
 # Audit complet, optimisations et banc comparatif `FibGPU` vs `FibCPU` (`1M..10B`)
 
 Date : 2026-12-08
-Périmètre : `FibGPU/` (orchestrateur Go `fibgpu`, moteur CPU `cpu-flint`, moteurs GPU `cuda-ntt` et `cuda-cufft`), comparé en lecture seule à `FibCPU/` (`fibcalc`, compilé vers `/tmp/fibcalc` puis supprimé).
-Coût cloud : **`0 CU`** (exécution strictement locale, aucune VM Google Colab allouée).
-Statut global : **87/87 constats résolus et contre-vérifiés (`Builder ≠ Grader`), 27/27 scénarios locaux `feature_map.md` PASS, parité bit-à-bit SHA-256 certifiée sur `1M..10B`, isolation monorepo intacte**.
+Périmètre : `FibGPU/` (orchestrateur Go `fibgpu`, moteur CPU `cpu-flint`, moteurs GPU `cuda-ntt` et `cuda-cufft`), comparé en lecture seule à `FibCPU/` (`fibcalc`, compilé vers `/tmp/fibcalc*` puis supprimé), en exécution locale WSL2 (`0 CU`) puis en campagne multi-GPU et test fumée Google Colab opt-in (`T4`, `L4`, `A100-SXM4-80GB`, CPU `FM-22` ; essais d'exclusivité `G4` et `H100`).
+Coût cloud : **`0 CU`** pour l'audit, les portes qualité et le banc local (§ 1–5) ; **`2,53 CU`** (sur plafond `15,0 CU`, solde `3 792,87 → 3 790,34 CU`, `0` session orpheline) pour la campagne opt-in Google Colab (§ 6).
+Statut global : **87/87 constats résolus et contre-vérifiés (`Builder ≠ Grader`), 28/28 scénarios `feature_map.md` vérifiés (`27/27` locaux `0 CU` + `FM-22` + export streamé `FM-28` sur `T4`/`L4`/`A100`), parité bit-à-bit SHA-256 certifiée sur `1M..10B` (local + Colab `T4`/`L4`/`A100`), `cuda-cufft` natif FP64 `1:2` certifié jusqu'à `10B` sur `A100`, isolation monorepo intacte**.
 
 ---
 
@@ -20,7 +20,7 @@ Statut global : **87/87 constats résolus et contre-vérifiés (`Builder ≠ Gra
 | Chaîne Go | Windows `go1.27.4` (CGO/`gcc.exe` `-race` actif) ; WSL `go1.27.4` (auto-sélectionné `>= 1.26`), zéro dépendance tierce (`go.mod` : `go 1.26`, pas de `go.sum`) |
 | Chaîne C (`cpu-flint`) | `gcc 13.3.0`, GMP `6.3.0` (`--enable-fat`), MPFR `4.2.2`, FLINT `3.6.0` (`--enable-avx2 -fPIC`), `libzstd` `1.5.5`, liens statiques GMP/MPFR/FLINT vérifiés par `ldd`/`nm` |
 | Chaîne CUDA (`fib_cuda`) | CUDA Toolkit `13.0` (`nvcc Build cuda_13.0.r13.0/compiler.36424714_0`), fatbinary `sm_75;sm_80;sm_89;sm_90;sm_120` + `compute_90`, `--cudart static` |
-| Outils qualité épinglés | `golangci-lint v2.15.0` (`0` issue), `govulncheck v1.7.0` (`0` vulnérabilité), `google-colab-cli 0.8.1` (`0 CU`) |
+| Outils qualité épinglés | `golangci-lint v2.15.0` (`0` issue), `govulncheck v1.7.0` (`0` vulnérabilité), `google-colab-cli 0.8.1` (`0 CU` en local, opt-in en § 6) |
 
 ### 1.2 Protocole de mesure comparatif
 
@@ -176,7 +176,7 @@ Comparaison des médianes locales (`--target local --no-fibcpu --json -q`, `0 CU
 
 - **Windows (`scripts/check.ps1`)** : **PASS** (`exit 0`, `-race` actif, couverture **`90,4 %`**, `golangci-lint` = `0`, `govulncheck` = `0`, `TestArchitectureLayering` 9 paquets / 9 arêtes, `TestRepoInvariants`, 6 vecteurs dorés).
 - **WSL (`bash scripts/check-wsl.sh`)** : **PASS** (`exit 0`, Go `-race`, couverture **`90,9 %`** après #25, `golangci-lint` = `0`, `govulncheck` = `0`, `cpu-flint` statique PIC AVX2 + `test_fib_flint` + `test_mpn_64bit` + parité `FibCPU` `0..10^7` + `26/26` cas `fibonacci_golden.json`, `cuda` `--cudart static` + `4/4` tests hôte + `4/4` tests GPU RTX 5080, `colab doctor` `6/6 OK`, isolation monorepo vierge).
-- **Carte de fonctionnalités (`contracts/feature_map.md`)** : **27/27 scénarios `0 CU` PASS** (`FM-01..FM-21`, `FM-23..FM-28` sur `./build/fibgpu`, plus `FM-15` confirmé `7/7 OK` sur `build\fibgpu.exe` Windows ; `FM-22` et `FM-28b` non lancés pour préserver `0 CU`).
+- **Carte de fonctionnalités (`contracts/feature_map.md`)** : **27/27 scénarios locaux `0 CU` PASS** (`FM-01..FM-21`, `FM-23..FM-28` pré-vol sur `./build/fibgpu`, plus `FM-15` confirmé `7/7 OK` sur `build\fibgpu.exe` Windows) ; les parcours opt-in Google Colab (`FM-22` et export streamé `FM-28` sur `T4`/`L4`/`A100`) ont ensuite été validés dans la campagne cloud de la section 6.
 
 ### 4.2 Parité bit-à-bit multi-moteurs (`--target local --fibcpu-bin /tmp/fibcalc --json -q`)
 
@@ -273,11 +273,112 @@ Testés depuis `cuda-ntt` vers `/tmp` (nettoyés ensuite) avec recoupement `/tmp
 
 ---
 
-## 6. Enseignements et limites documentées
+## 6. Campagne multi-GPU et test fumée Google Colab (opt-in, `2,53 CU`)
+
+### 6.1 Environnement des VM Colab, compatibilité binaire et capacité observée
+
+Les essais distants ont été orchestrés par `./build/fibgpu` depuis WSL2 via `google-colab-cli 0.8.1` (`--auth=adc`, fichiers `--colab-config /tmp/colab-<gpu>.json` isolés, oracle local `/tmp/fibcalc*` compilé en lecture seule depuis `../FibCPU` puis supprimé).
+
+- **Image logicielle VM Colab** (relevée sur `T4`, confirmée par exécution directe sur `L4` et `A100`) : Ubuntu `24.04.4 LTS` (Noble Numbat), pilote NVIDIA `580.82.07`, CUDA `13.0` (`nvcc V13.0.88`), `g++ 13.3.0`, `glibc 2.39`, `GLIBCXX_3.4.30..33`, `libcufft.so.12`, `libzstd1` / `libzstd-dev` `1.5.5+dfsg2-2build1.1`.
+- **Parité binaire sans retouche de code** : aucun fichier source (`engines/**`, `internal/**`, `cmd/**`, `contracts/**`) n'a été modifié pour Colab. Le fatbinary précompilé local `./build/fib_cuda` (vérifié indépendamment via `cuobjdump` : cubins natifs `sm_75`, `sm_80`, `sm_89`, `sm_90`, `sm_120` et PTX `sm_90`, `--cudart static`) a tourné directement sur `T4`, `L4` et `A100`. Sur `T4` (`N = 1 000 000`, `cuda-ntt`), les deux modes de déploiement produisent la même empreinte certifiée (`465629b3...98ab`, `verified=true`, `fibcpu_cross_check=true`) :
+  - précompilé local (`./build/fib_cuda`) : `compute = 326,20 ms`, `wall = 21 412,19 ms` (`RC=0`) ;
+  - compilation distante (`--remote-build`, `nvcc -arch=native`) : `compute = 301,54 ms`, `wall = 71 567,63 ms` (`RC=0`, surcoût de compilation distante `~50,2 s`).
+- **Limite de concurrence observée** : pendant que `fibgpu-a100` détenait l'unique allocation active (`active_assignments = 1`, taux `13,10 CU/h`), les allocations concurrentes `L4`, `G4` et `H100` ont toutes reçu `HTTP 503` (capacité temporairement indisponible) sans code `429` explicite. Dès la libération du slot (`active_assignments = 0`), `L4` s'est alloué au premier essai en `44 s`.
+- **Indisponibilité confirmée `G4` et `H100` en exclusivité (`0,00 CU`)** : relancés chacun seul avec `active_assignments = 0`, `G4` et `H100` ont renvoyé un rejet immédiat avec `--high-mem` (`Backend rejected accelerator 'G4'` / `'H100'`) et `HTTP 503` sur 2 tentatives en forme standard (~3 min par essai). Leur prise en charge binaire (`sm_120` pour `G4`, `sm_90` + `sm_90.ptx` pour `H100`) est confirmée présente dans `./build/fib_cuda`.
+
+| Accélérateur Colab | Statut | GPU et architecture | VRAM | Hôte VM (vCPUs / RAM / swap) | Moteurs certifiés |
+|---|---|---|---|---|---|
+| `T4` (`--gpu T4`) | **Alloué — PASS** | `Tesla T4` (`sm_75`, FP64 lent) | `15 360 MiB` (`15 Gio`) | `2` vCPUs, `12 GiB` RAM, `0 B` swap | `cuda-ntt` `1M..10B` ; `cuda-cufft --allow-slow-fp64` `1M..100M` ; `--remote-build` `1M` |
+| `L4` (`--gpu L4`) | **Alloué — PASS** | `NVIDIA L4` (`sm_89`, FP64 lent `1:64`) | `23 034 MiB` (`~22,5 Gio`) | `12` vCPUs, `52 GiB` RAM, `0 B` swap | `cuda-ntt` `1M..10B` ; `cuda-cufft --allow-slow-fp64` `1M..10B` |
+| `A100` (`--gpu A100 --high-mem`) | **Alloué — PASS** | `NVIDIA A100-SXM4-80GB` (`sm_80`, **FP64 natif `1:2`**) | `81 920 MiB` (`80 Gio`) | `12` vCPUs, `167 GiB` RAM, `0 B` swap | `cuda-ntt` `1M..10B` ; **`cuda-cufft` natif sans `--allow-slow-fp64`** `1M..10B` |
+| `G4` (`--gpu G4`) | **Indisponible (`0,00 CU`)** | Cible `sm_120` (non allouée) | — | — | Cubin `sm_120` + `sm_90.ptx` vérifiés localement (`cuobjdump`) |
+| `H100` (`--gpu H100`) | **Indisponible (`0,00 CU`)** | Cible `sm_90` (non allouée) | — | — | Cubin `sm_90` + `sm_90.ptx` vérifiés localement (`cuobjdump`) |
+| `cpu` (`FM-22` smoke) | **Alloué — PASS** | VM CPU standard (`fibgpu-1a5e2d`) | — | VM CPU standard Colab | `cpu-flint` `1M` (`scripts/check-colab-smoke.sh`) |
+
+### 6.2 Certification fonctionnelle Colab (SHA-256, `cuda-cufft` à `10B`, `--high-mem`, export streamé, `SessionGuard` et `FM-22`)
+
+- **Parité SHA-256 bit-à-bit (`1M..10B`)** : l'ensemble des certificats émis sur **Colab `T4`**, **Colab `L4`** et **Colab `A100`** (`verified=true`, `cassini_ok=true`, `doubling_ok=true`, `fibcpu_cross_check=true`, `challenge_primes_count=8`) correspondent bit à bit aux 5 empreintes locales de la section 4.2 (`465629b3...98ab` à `1M`, `eecaad08...dfc` à `10M`, `db66424f...6a711` à `100M`, `c084099b...092` à `1B`, `725499fa...4217` à `10B`).
+- **Validation de `cuda-cufft` à `10B` (`19,56 Go` VRAM) et garde `max_roe < 0,40`** :
+  - Sur `A100` (`80 Gio`, FP64 `1:2`), `cuda-cufft` s'exécute **en natif sans `--allow-slow-fp64`** de `1M` jusqu'à `10B` (`compute = 775,21 ms`, `verify = 16,84 ms` sur le run certifié `10B`), validant l'échelle `10B` impossible sur la RTX 5080 Laptop locale de `16 Gio`.
+  - Sur `L4` (`23 034 MiB`, FP64 lent), `cuda-cufft --allow-slow-fp64` passe également jusqu'à `10B` (`compute = 3 013,56 ms`, `verify = 24,87 ms`).
+  - Sur les trois GPU Colab (`libcufft.so.12` / CUDA 13.0), `max_roe` est identique et largement sous la garde `0,40` : `0,002197` (`1M`), `0,006836` (`10M`), `0,009766` (`100M` et `1B`) et **`0,047241` (`10B`, marge `8,5×`)**.
+- **Avertissement `--high-mem` sur `L4`** : sur `fibgpu-l4` (`N = 1 000 000`, sans `-q`), `stderr` émet `[fibgpu] warning: --high-mem is ignored on L4 accelerator` et le calcul certifie `F(1M)` (`verified=true`, `compute = 261,78 ms`, SHA-256 exact).
+- **Export streamé distant `100M` (`.fibc.zst`) + `verify --parity`** : validé sur les 3 GPU alloués (archive `8,3 Mio`, transfert SSH brut non-PTY sans corruption, vérification hors ligne `parity_ok=true`, `fibcpu_cross_check=true`, SHA-256 `db66424f...6a711`) :
+  - `T4` : export `compute = 322,54 ms` (`wall = 48 764,48 ms`), `verify --parity` en `8 659,81 ms` ;
+  - `L4` : export `compute = 233,35 ms` (`wall = 21 804,53 ms`), `verify --parity` en `8 796,43 ms` ;
+  - `A100` : export `compute = 365,73 ms` (`wall = 30 064,08 ms`), `verify --parity` en `8 869,16 ms`.
+- **Arrêt automatique `SessionGuard`** : vérifié sur `T4` en exécution éphémère sans `--session` ni `--keep` (`fibgpu-a86f0b`, `N = 1 000 000`, `verified=true`, `compute = 352,09 ms`, `wall = 58 813,07 ms`) puis confirmé par `sessions` vide (`0` orphelin).
+- **Test fumée `FM-22` (`bash scripts/check-colab-smoke.sh`)** : **PASS** (`RC=0`, `Overall: PASS`) sur Colab CPU (`fibgpu-1a5e2d`, `cpu-flint`, `N = 1 000 000`) : `verified=true`, `cassini_ok=true`, `doubling_ok=true`, `fibcpu_cross_check=true`, `challenge_primes_count=8`, `max_roe=null`, SHA-256 `465629b3...98ab`, `compute = 4,41 ms`, `verify = 0,74 ms`, `wall = 22 601,37 ms`, `0` orphelin (`sessions_before == sessions_after == 0`), `cu_delta = 0,0000`.
+
+### 6.3 Bancs chauds Colab (`--no-fibcpu --warmup 1 --runs 3`) et synthèse multi-GPU vs local (`1M..10B`)
+
+#### Détails `min / median / p95 / max` sur sessions chaudes Google Colab (`ms`, tous `verified=true`)
+
+| Cible Colab et moteur | `N` | `compute_ms` (`min / med / p95 / max`) | `wall_ms` (`min / med / p95 / max`) |
+|---|---:|---:|---:|
+| `A100` — `cuda-cufft` (natif FP64 `1:2`) | `1M` | `363,67 / 366,65 / 373,97 / 373,97` | `4 397,43 / 5 238,06 / 5 304,69 / 5 304,69` |
+| `A100` — `cuda-cufft` (natif FP64 `1:2`) | `10M` | `384,83 / 385,91 / 392,31 / 392,31` | `4 481,92 / 5 244,52 / 5 388,11 / 5 388,11` |
+| `A100` — `cuda-cufft` (natif FP64 `1:2`) | `100M` | `402,48 / 405,87 / 422,71 / 422,71` | `5 307,23 / 5 317,26 / 5 350,23 / 5 350,23` |
+| `A100` — `cuda-cufft` (natif FP64 `1:2`) | `1B` | `457,48 / 459,53 / 460,59 / 460,59` | `5 039,46 / 5 148,06 / 6 026,44 / 6 026,44` |
+| `A100` — `cuda-cufft` (natif FP64 `1:2`) | `10B` | **`777,27 / 780,55 / 785,71 / 785,71`** | `10 192,61 / 10 633,69 / 11 072,53 / 11 072,53` |
+| `A100` — `cuda-ntt` | `1M` | `348,19 / 353,28 / 356,22 / 356,22` | `4 527,28 / 5 315,24 / 38 173,34 / 38 173,34` |
+| `A100` — `cuda-ntt` | `10M` | `351,40 / 355,24 / 356,91 / 356,91` | `5 134,46 / 5 173,98 / 5 261,57 / 5 261,57` |
+| `A100` — `cuda-ntt` | `100M` | `355,99 / 362,12 / 365,03 / 365,03` | `4 377,90 / 4 538,78 / 6 496,37 / 6 496,37` |
+| `A100` — `cuda-ntt` | `1B` | `410,81 / 414,75 / 421,02 / 421,02` | `5 663,83 / 5 746,22 / 5 812,88 / 5 812,88` |
+| `A100` — `cuda-ntt` | `10B` | **`934,99 / 944,78 / 955,81 / 955,81`** | `10 453,05 / 10 698,94 / 11 282,14 / 11 282,14` |
+| `L4` — `cuda-ntt` | `1M` | `219,65 / 219,86 / 225,52 / 225,52` | `4 270,42 / 4 288,85 / 4 372,25 / 4 372,25` |
+| `L4` — `cuda-ntt` | `10M` | `217,64 / 221,55 / 223,00 / 223,00` | `4 307,57 / 4 355,69 / 35 885,12 / 35 885,12` |
+| `L4` — `cuda-ntt` | `100M` | `226,18 / 226,78 / 227,38 / 227,38` | `3 805,30 / 4 330,32 / 4 363,60 / 4 363,60` |
+| `L4` — `cuda-ntt` | `1B` | `324,83 / 325,79 / 328,84 / 328,84` | `4 924,09 / 4 978,62 / 5 023,60 / 5 023,60` |
+| `L4` — `cuda-ntt` | `10B` | `1 913,85 / 1 922,67 / 1 927,80 / 1 927,80` | `11 466,86 / 11 856,51 / 39 834,96 / 39 834,96` |
+| `T4` — `cuda-ntt` | `1M` | `288,45 / 289,60 / 290,49 / 290,49` | `med 4 970,84` |
+| `T4` — `cuda-ntt` | `10M` | `292,59 / 294,52 / 296,95 / 296,95` | `med 4 897,93` |
+| `T4` — `cuda-ntt` | `100M` | `314,41 / 316,12 / 327,56 / 327,56` | `med 5 199,21` |
+| `T4` — `cuda-ntt` | `1B` | `504,07 / 579,23 / 631,82 / 631,82` | `med 5 808,35` |
+| `T4` — `cuda-ntt` | `10B` | `3 090,50 / 3 218,65 / 3 223,38 / 3 223,38` | `med 13 815,74` |
+
+#### Tableau comparatif consolidé `1M..10B` (`compute_ms` médian / `wall_ms` médian)
+
+| `N` | Colab `A100` `cuda-cufft` (natif) | Colab `A100` `cuda-ntt` | Colab `L4` `cuda-ntt` | Colab `L4` `cuda-cufft`\* (`R=1`) | Colab `T4` `cuda-ntt` | Local `RTX 5080` `cuda-ntt` | Local `cpu-flint` (`T=8`) | Local `FibCPU fast` (`24` thr.) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1M` | `366,65 / 5 238,06` | `353,28 / 5 315,24` | `219,86 / 4 288,85` | `489,12 / 12 887,25` | `289,60 / 4 970,84` | `154,80 / 183,06` | **`1,41 / 3,99`** | `2,80 / 6,10` |
+| `10M` | `385,91 / 5 244,52` | `355,24 / 5 173,98` | `221,55 / 4 355,69` | `356,59 / 43 663,48` | `294,52 / 4 897,93` | `172,93 / 213,11` | **`6,93 / 11,18`** | `18,14 / 21,25` |
+| `100M` | `405,87 / 5 317,26` | `362,12 / 4 538,78` | `226,78 / 4 330,32` | `278,46 / 26 736,65` | `316,12 / 5 199,21` | `166,57 / 205,29` | **`56,70 / 73,50`** | `116,31 / 122,92` |
+| `1B` | `459,53 / 5 148,06` | `414,75 / 5 746,22` | `325,79 / 4 978,62` | `581,81 / 12 335,16` | `579,23 / 5 808,35` | **`236,11 / 301,81`** | `523,93 / 650,46` | `1 313,33 / 1 355,89` |
+| `10B` | **`780,55`** `/ 10 633,69` | `944,78 / 10 698,94` | `1 922,67 / 11 856,51` | `3 013,56 / 20 061,96` | `3 218,65 / 13 815,74` | `962,82 /` **`1 241,27`** | `6 702,05 / 7 895,98` | `14 625,24 / 14 860,50` |
+
+*\*Colonne `Colab L4 cuda-cufft` : runs certifiés individuels (`R=1`, `--allow-slow-fp64 --fibcpu-bin`), dont `wall_ms` inclut le recoupement local `FibCPU` et la latence d'amorçage SSH ; sur `T4`, `cuda-cufft --allow-slow-fp64` (`R=1` certifié) atteint `592,19 ms` (`1M`), `447,12 ms` (`10M`) et `376,35 ms` (`100M`).*
+
+**Croisement architectural FP64 `1:2` (`A100`) vs FP64 lent (`L4` / `T4` / `RTX 5080`)** :
+- Sur **`A100` (`sm_80`, FP64 natif `1:2`)**, à `N = 10^10` (`10B`), **`cuda-cufft` natif (`780,55 ms`) bat `cuda-ntt` (`944,78 ms`) de `1,21×`**, devient le temps de calcul pur le plus rapide de toute la campagne (`1,23×` devant la `RTX 5080 Laptop` en `cuda-ntt`, **`8,59×`** devant `cpu-flint` et **`18,74×`** devant `FibCPU fast`). Sur `1M..1B`, l'initialisation fixe du plan cuFFT et du contexte CUDA sur `A100` (`~350–400 ms`) laisse `cuda-ntt` légèrement devant (`353–415 ms` vs `367–460 ms`).
+- Sur **`L4` (`sm_89`, FP64 lent `1:64`)**, **`T4` (`sm_75`, FP64 lent)** et **`RTX 5080 Laptop` (`sm_120`, FP64 `1:64`)**, le rapport s'inverse complètement : **`cuda-ntt` bat `cuda-cufft --allow-slow-fp64` de `1,57×` sur `L4` à `10B` (`1 922,99` vs `3 013,56 ms`), de `1,75×` sur `L4` à `1B` (`331,91` vs `581,81 ms`), et de `2,05×` sur `RTX 5080` à `1B` (`236,11` vs `484,45 ms`)**. Cette inversion confirme empiriquement la politique par défaut `--engine auto -> cuda-ntt` et la garde FP64 de `cuda-cufft`.
+- Même en incluant la latence réseau SSH Colab (`~4–5 s` sur `1M..1B`, `~9,8–10,6 s` sur `10B`), à `10B` les temps `wall_ms` médians de `A100` (`10,63 s`), `L4` (`11,86 s`) et `T4` (`13,82 s`) restent tous inférieurs à `FibCPU fast` local (`14,86 s`).
+
+### 6.4 Bilan exact des Compute Units (CU) et propreté (`0` orphelin)
+
+| Phase / Accélérateur | Solde avant (`CU`) | Relevé immédiat après arrêt (`CU`) | Solde consolidé suivant (`CU`) | Coût consolidé (`CU`) | État final (`active_assignments` / orphelins) |
+|---|---:|---:|---:|---:|---|
+| Ligne de base pré-campagne | `3 792,87` | — | — | — | `0` / `0` |
+| Stage 1 — `T4` (`fibgpu-t4` + `fibgpu-a86f0b` éphémère) | `3 792,87` | `3 792,70` | `3 792,70` | `0,17` | `0` / `0` |
+| Stage 2 — `A100-SXM4-80GB` (`fibgpu-a100`, `550 s` à `~13,10 CU/h`) | `3 792,70` | `3 791,75` | `3 790,67` | `2,03` | `0` / `0` |
+| Stage 2 — `L4` (`fibgpu-l4`, `~385 s`) | `3 790,67` | `3 790,56` | `3 790,34` | `0,33` | `0` / `0` |
+| Stage 2 — `G4` (indisponible `HTTP 503` / rejet `--high-mem`) | `3 790,34` | `3 790,34` | `3 790,34` | `0,00` | `0` / `0` |
+| Stage 2 — `H100` (indisponible `HTTP 503` / rejet `--high-mem`) | `3 790,34` | `3 790,34` | `3 790,34` | `0,00` | `0` / `0` |
+| Stage 3 — `FM-22` CPU (`check-colab-smoke.sh`, `fibgpu-1a5e2d`) | `3 790,34` | `3 790,34` | `3 790,34` | `0,00` | `0` / `0` |
+| **Total campagne Colab** | **`3 792,87`** | — | **`3 790,34`** | **`2,53` / `15,00` (`16,9 %`)** | **`sessions: []`, `active_assignments: 0`, `cu_rate_per_hour: 0`, `0` orphelin** |
+
+*Note de facturation : le backend `colab usage` consolide le solde par paliers avec quelques dizaines de secondes de latence après `stop`, d'où la différence entre le relevé immédiat post-arrêt et le solde consolidé à l'étape suivante ; la consommation totale exacte de bout en bout est **`2,53 CU`** (`3 792,87 → 3 790,34 CU`), confirmée à `active_assignments = 0`, `cu_rate_per_hour = 0` et `sessions = []` après `FM-22`.*
+
+---
+
+## 7. Enseignements consolidés et limites documentées
 
 1. **Régime CPU (`N <= 10^8`) vs régime GPU (`N >= 10^9`)** :
-   - Sur `1M..100M`, l'initialisation fixe du runtime CUDA sous WSL2 (`~150 ms`) domine la latence GPU ; **`cpu-flint` est le moteur le plus rapide** (`1,41 ms`, `6,93 ms`, `56,70 ms`), battant `FibCPU fast` de **`1,98×` à `2,62×`** en calcul (`1,53×` à `2,08×` wall-to-wall, certification cryptographique incluse) avec `1,6×` à `2,8×` moins de RAM.
-   - À partir du point de croisement (`~150M–200M`), **`cuda-ntt` prend nettement l'avantage** : **`5,56×`** plus rapide que `FibCPU fast` à `1B` (`236,11 ms`) et **`15,19×`** plus rapide à `10B` (**`962,82 ms`** sous la seconde, `6,96×` devant `cpu-flint`), tout en effectuant la certification complète SHA-256 + 8 premiers + Cassini + doubling + Binet.
-2. **Empreinte mémoire hôte quasi constante (`O(1)`) de `cuda-ntt`** : grâce au streaming pinné double-buffer (`2 × 8 MiB = 16 MiB <= 64 MiB`) et aux réductions modulaires/MOD18 directement en VRAM, la RAM hôte de `cuda-ntt` plafonne à **`141,1 MiB`** à `N = 10^10` (pour un résultat de `867,8 Mio`), soit **`104,3×`** moins que `FibCPU` (`14,37 GiB`) et **`61,2×`** moins que `cpu-flint` (`8,43 GiB`).
-3. **Sûreté des gardes matérielles** : sur GPU grand public 16 Gio (`FP32/FP64 = 64`), `cuda-cufft` bloque par défaut sans `--allow-slow-fp64` (`exit 4`) et refuse proprement `N = 10^10` avant allocation (`19,56 Go > 15,78 Go` libres, `exit 4`). `cuda-ntt` s'exécute en arithmétique entière 64 bits exacte (`0` erreur d'arrondi, `5,62 Go` VRAM à `10^10`, extension mixte `3·2^30` validée en tests hôte jusqu'à `2,227 × 10^11` sur GPU 96 Gio).
-4. **Périmètre non exécuté (`0 CU`)** : les jalons Google Colab payants (`FM-22` et `FM-28b`, cibles T4/L4/A100/G4) n'ont pas été lancés dans cette campagne locale ; leur chaîne de pré-vol `0 CU` (`colab doctor` 6/6 et `--check-mcp` 7/7) est vérifiée et verte.
+   - Sur `1M..100M`, l'initialisation fixe du runtime CUDA (`~150 ms` local WSL2, `~220–350 ms` sur VM Colab) domine la latence GPU ; **`cpu-flint` est le moteur le plus rapide** (`1,41 ms`, `6,93 ms`, `56,70 ms`), battant `FibCPU fast` de **`1,98×` à `2,62×`** en calcul (`1,53×` à `2,08×` wall-to-wall, certification cryptographique incluse) avec `1,6×` à `2,8×` moins de RAM.
+   - À partir du point de croisement (`~150M–200M`), le GPU prend nettement l'avantage : en local, **`cuda-ntt` (`RTX 5080 Laptop`)** atteint `236,11 ms` à `1B` (**`5,56×`** vs `FibCPU fast`) et `962,82 ms` à `10B` (**`15,19×`** vs `FibCPU fast`, **`6,96×`** vs `cpu-flint`, `1 241,27 ms` wall-to-wall). Sur Google Colab à `10B`, **`A100 cuda-cufft` natif** descend à **`780,55 ms`** (**`18,74×`** vs `FibCPU fast`), **`A100 cuda-ntt`** à `944,78 ms` (**`15,48×`**), **`L4 cuda-ntt`** à `1 922,67 ms` (**`7,61×`**) et **`T4 cuda-ntt`** à `3 218,65 ms` (**`4,54×`**).
+2. **Spécialisation des moteurs GPU (`cuda-ntt` vs `cuda-cufft`)** :
+   - **`cuda-ntt`** est le moteur universel le plus sûr et le plus efficace sur tous les GPU à FP64 lent (`RTX 5080`, `L4`, `T4`) : arithmétique entière 64 bits exacte (`0` erreur d'arrondi), `5,62 Go` VRAM seulement à `10^10`, et **`1,57×`–`2,05×`** plus rapide que `cuda-cufft --allow-slow-fp64`.
+   - **`cuda-cufft`** prend l'avantage à grande échelle sur GPU centre de données à FP64 natif `1:2` (`A100` : **`1,21×`** devant `cuda-ntt` à `10B`, `max_roe = 0,0472 < 0,40`), au prix d'une empreinte VRAM `3,5×` plus élevée (`19,56 Go` vs `5,62 Go` à `10B`).
+3. **Empreinte mémoire hôte quasi constante (`O(1)`) de `cuda-ntt`** : grâce au streaming pinné double-buffer (`2 × 8 MiB = 16 MiB <= 64 MiB`) et aux réductions modulaires/MOD18 directement en VRAM, la RAM hôte de `cuda-ntt` plafonne à **`141,1 MiB`** à `N = 10^10` (pour un résultat de `867,8 Mio`), soit **`104,3×`** moins que `FibCPU` (`14,37 GiB`) et **`61,2×`** moins que `cpu-flint` (`8,43 GiB`).
+4. **Sûreté des gardes matérielles et cycle de vie cloud** : sur GPU grand public 16 Gio (`FP32/FP64 = 64`), `cuda-cufft` bloque par défaut sans `--allow-slow-fp64` (`exit 4`) et refuse proprement `N = 10^10` avant allocation (`19,56 Go > 15,78 Go` libres, `exit 4`). Sur Colab, `SessionGuard`, `scripts/check-colab-smoke.sh` (`FM-22`), l'avertissement `L4 --high-mem`, le streaming `.fibc.zst` non-PTY et le contrôle `0` orphelin ont tous fonctionné sans retouche de code.
+5. **Limites de capacité cloud documentées** : le compte Colab limite les allocations actives à **1 GPU simultané** (`HTTP 503` sur les demandes parallèles), et les accélérateurs **`G4`** (`sm_120`) et **`H100`** (`sm_90`) étaient indisponibles sur le backend Colab lors de la campagne même en exclusivité (`active_assignments = 0`, `0,00 CU`). Le jalon d'échelle `100B..2,227 × 10^11` en `3·2^30` (nécessitant une VRAM `>= 80–96 Go` sur `G4`/`H100`) demeure donc couvert par la suite hôte `test_vram_scale` et les cubins natifs `sm_90`/`sm_120` vérifiés dans `./build/fib_cuda`.
