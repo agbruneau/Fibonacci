@@ -15,11 +15,33 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// DefaultRequestTimeout caps individual HTTP provisioning and CLI API requests.
-const DefaultRequestTimeout = 120 * time.Second
+const (
+	// DefaultRequestTimeout caps individual HTTP provisioning and CLI API requests.
+	DefaultRequestTimeout = 120 * time.Second
+	defaultCmdWaitDelay   = 5 * time.Second
+	maxCapturedStderrSize = 64 * 1024
+)
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	cap int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.cap - l.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = l.buf.Write(p)
+		} else {
+			_, _ = l.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
 
 // CommandSpec describes a subprocess invocation to execute locally or inside WSL.
 type CommandSpec struct {
@@ -159,7 +181,8 @@ func (r *ExecRunner) Run(ctx context.Context, spec CommandSpec) (RunResult, erro
 		return RunResult{}, err
 	}
 
-	var outBuf, errBuf bytes.Buffer
+	var outBuf bytes.Buffer
+	errBuf := limitedBuffer{cap: maxCapturedStderrSize}
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if !spec.NullStdin && spec.Stdin != nil {
@@ -169,7 +192,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec CommandSpec) (RunResult, erro
 	runErr := cmd.Run()
 	res := RunResult{
 		Stdout: outBuf.String(),
-		Stderr: errBuf.String(),
+		Stderr: errBuf.buf.String(),
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
@@ -260,8 +283,15 @@ func (r *ExecRunner) prepareCmd(ctx context.Context, spec CommandSpec) (*exec.Cm
 	if err != nil {
 		return nil, err
 	}
+	cmd.WaitDelay = defaultCmdWaitDelay
 	if goos != "windows" {
 		cmd.Env = mergeEnv(os.Environ(), r.localBinDir(), spec.Env)
+		if resolved, lpErr := lookPathInEnv(bin, pathFromEnv(cmd.Env)); lpErr == nil {
+			cmd.Path = resolved
+			cmd.Err = nil
+		} else {
+			cmd.Err = lpErr
+		}
 	}
 	return cmd, nil
 }
@@ -293,31 +323,44 @@ func commandForAllowedBinary(ctx context.Context, bin string, args []string) (*e
 
 func mergeEnv(base []string, localBinDir string, overrides map[string]string) []string {
 	out := make([]string, 0, len(base)+len(overrides)+1)
-	pathSet := false
+	pathVal := ""
+	hasPath := false
 	for _, entry := range base {
 		k, v, hasEq := strings.Cut(entry, "=")
 		if !hasEq {
 			continue
 		}
-		if _, overridden := overrides[k]; overridden {
+		if k == "PATH" {
+			pathVal = v
+			hasPath = true
 			continue
 		}
-		if k == "PATH" {
-			pathSet = true
-			if localBinDir != "" && !pathContainsDir(v, localBinDir) {
-				v = localBinDir + string(os.PathListSeparator) + v
-			}
-			out = append(out, "PATH="+v)
+		if _, overridden := overrides[k]; overridden {
 			continue
 		}
 		out = append(out, entry)
 	}
-	if !pathSet && localBinDir != "" {
-		out = append(out, "PATH="+localBinDir)
+	if overridePath, ok := overrides["PATH"]; ok {
+		pathVal = overridePath
+		hasPath = true
+	}
+	if localBinDir != "" {
+		if pathVal == "" {
+			pathVal = localBinDir
+		} else if !pathContainsDir(pathVal, localBinDir) {
+			pathVal = localBinDir + string(os.PathListSeparator) + pathVal
+		}
+		hasPath = true
+	}
+	if hasPath {
+		out = append(out, "PATH="+pathVal)
 	}
 	if len(overrides) > 0 {
 		keys := make([]string, 0, len(overrides))
 		for k := range overrides {
+			if k == "PATH" {
+				continue
+			}
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
@@ -326,6 +369,33 @@ func mergeEnv(base []string, localBinDir string, overrides map[string]string) []
 		}
 	}
 	return out
+}
+
+func pathFromEnv(env []string) string {
+	for _, entry := range env {
+		if v, ok := strings.CutPrefix(entry, "PATH="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func lookPathInEnv(bin, pathVal string) (string, error) {
+	for dir := range strings.SplitSeq(pathVal, string(os.PathListSeparator)) {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, bin)
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		return candidate, nil
+	}
+	return "", &exec.Error{Name: bin, Err: exec.ErrNotFound}
 }
 
 func pathContainsDir(pathVal, dir string) bool {
@@ -475,17 +545,33 @@ func (c *Client) Sessions(ctx context.Context) ([]SessionInfo, error) {
 	return ParseSessions(res.Stdout)
 }
 
-// Status combines `colab --auth=adc sessions` and `colab --auth=adc status` (0 CU).
+// Status combines `colab --auth=adc sessions` and `colab --auth=adc status` (0 CU) in parallel.
 func (c *Client) Status(ctx context.Context) ([]SessionInfo, error) {
-	serverSessions, err := c.Sessions(ctx)
-	if err != nil {
-		return nil, err
+	var (
+		serverSessions []SessionInfo
+		sessionsErr    error
+		statusRes      RunResult
+		statusErr      error
+		wg             sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		serverSessions, sessionsErr = c.Sessions(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		statusRes, statusErr = c.runColab(ctx, "status", "status")
+	}()
+	wg.Wait()
+
+	if sessionsErr != nil {
+		return nil, sessionsErr
 	}
-	res, err := c.runColab(ctx, "status", "status")
-	if err != nil {
-		return nil, err
+	if statusErr != nil {
+		return nil, statusErr
 	}
-	localStatus, err := ParseStatus(res.Stdout)
+	localStatus, err := ParseStatus(statusRes.Stdout)
 	if err != nil {
 		return nil, err
 	}

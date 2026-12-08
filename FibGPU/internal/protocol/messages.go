@@ -89,27 +89,35 @@ var proofRequiredKeys = []string{
 	"verify_ms",
 }
 
-// ReadBoundedJSONLine reads one '\n'-terminated JSONL line up to MaxLineBytes (2048) inclusive.
+// ReadBoundedJSONLine reads one '\n'-terminated JSONL line up to MaxLineBytes (2048) inclusive,
+// regardless of the internal buffer size of r.
 func ReadBoundedJSONLine(r *bufio.Reader) ([]byte, error) {
-	line, err := r.ReadSlice('\n')
-	if errors.Is(err, bufio.ErrBufferFull) {
-		return nil, fmt.Errorf("%w: JSONL line exceeds %d bytes", ErrProtocolViolation, MaxLineBytes)
-	}
-	if len(line) > MaxLineBytes {
-		return nil, fmt.Errorf("%w: JSONL line exceeds %d bytes (%d)", ErrProtocolViolation, MaxLineBytes, len(line))
-	}
-	if err != nil {
+	var out []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if len(out)+len(chunk) > MaxLineBytes {
+			return nil, fmt.Errorf("%w: JSONL line exceeds %d bytes", ErrProtocolViolation, MaxLineBytes)
+		}
+		if err == nil {
+			if len(out) == 0 {
+				cp := make([]byte, len(chunk))
+				copy(cp, chunk)
+				return cp, nil
+			}
+			return append(out, chunk...), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			out = append(out, chunk...)
+			continue
+		}
 		if errors.Is(err, io.EOF) {
-			if len(line) == 0 {
+			if len(out) == 0 && len(chunk) == 0 {
 				return nil, fmt.Errorf("%w", ErrUnexpectedWorkerEOF)
 			}
 			return nil, fmt.Errorf("%w: JSONL line missing trailing newline", ErrProtocolViolation)
 		}
 		return nil, fmt.Errorf("%w: read JSONL line: %w", ErrWorkerInfra, err)
 	}
-	cp := make([]byte, len(line))
-	copy(cp, line)
-	return cp, nil
 }
 
 // DecodeCommit strictly parses and validates a COMMIT JSONL line.
@@ -183,15 +191,9 @@ func decodeStrictObjectMap(line []byte, required []string, nullable map[string]b
 		return nil, fmt.Errorf("%w: line must be a compact JSON object", ErrProtocolViolation)
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var rawMap map[string]json.RawMessage
-	if err := dec.Decode(&rawMap); err != nil || rawMap == nil {
-		return nil, fmt.Errorf("%w: invalid JSON object (%v)", ErrProtocolViolation, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%w: trailing non-JSON data on line", ErrProtocolViolation)
+	rawMap, err := readUniqueObjectFields(trimmed, len(required))
+	if err != nil {
+		return nil, err
 	}
 	if len(rawMap) != len(required) {
 		return nil, fmt.Errorf("%w: expected %d fields, got %d", ErrProtocolViolation, len(required), len(rawMap))
@@ -204,6 +206,39 @@ func decodeStrictObjectMap(line []byte, required []string, nullable map[string]b
 		if !nullable[key] && bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
 			return nil, fmt.Errorf("%w: field %q must not be null", ErrProtocolViolation, key)
 		}
+	}
+	return rawMap, nil
+}
+
+func readUniqueObjectFields(trimmed []byte, capHint int) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return nil, fmt.Errorf("%w: invalid JSON object (%v)", ErrProtocolViolation, err)
+	}
+	rawMap := make(map[string]json.RawMessage, capHint)
+	for dec.More() {
+		kTok, kErr := dec.Token()
+		key, ok := kTok.(string)
+		if kErr != nil || !ok {
+			return nil, fmt.Errorf("%w: invalid JSON object key", ErrProtocolViolation)
+		}
+		if _, dup := rawMap[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate JSON key %q", ErrProtocolViolation, key)
+		}
+		var rawVal json.RawMessage
+		if vErr := dec.Decode(&rawVal); vErr != nil {
+			return nil, fmt.Errorf("%w: invalid JSON value for %q (%v)", ErrProtocolViolation, key, vErr)
+		}
+		rawMap[key] = rawVal
+	}
+	endTok, endErr := dec.Token()
+	if endErr != nil || endTok != json.Delim('}') {
+		return nil, fmt.Errorf("%w: unterminated JSON object", ErrProtocolViolation)
+	}
+	if _, trailingErr := dec.Token(); !errors.Is(trailingErr, io.EOF) {
+		return nil, fmt.Errorf("%w: trailing non-JSON data on line", ErrProtocolViolation)
 	}
 	return rawMap, nil
 }

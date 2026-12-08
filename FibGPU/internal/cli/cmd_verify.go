@@ -8,6 +8,7 @@ import (
 	"io"
 	"math/big"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/fibc"
@@ -15,6 +16,8 @@ import (
 )
 
 const maxParityN uint64 = 100_000_000
+
+var errParityLimitExceeded = errors.New("parity limit exceeded")
 
 type verifyDeps struct {
 	primeSource   io.Reader
@@ -29,7 +32,6 @@ func defaultVerifyDeps() verifyDeps {
 	adapter := oracle.FibCPUAdapter{}
 	return verifyDeps{
 		zstd:          fibc.NewDefaultZstdDecompressor(),
-		analyze:       fibc.AnalyzeAuto,
 		resolveFibCPU: oracle.ResolveFibCPUBin,
 		crossCheck18:  adapter.CrossCheckLastDigits18,
 		computeFull:   adapter.ComputeFullBigInt,
@@ -40,8 +42,84 @@ func verifySubcommand(ctx context.Context, cfg VerifyConfig, streams IO) int {
 	return verifyWithDeps(ctx, cfg, streams, defaultVerifyDeps())
 }
 
+type speculativeFibCPU struct {
+	n          uint64
+	withParity bool
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	crossDone  chan struct{}
+	fullDone   chan struct{}
+	gotMod18   string
+	crossErr   error
+	fullVal    *big.Int
+	fullErr    error
+}
+
+func startSpeculativeFibCPU(ctx context.Context, withParity bool, deps verifyDeps, bin string, n uint64) *speculativeFibCPU {
+	parCtx, parCancel := context.WithCancel(ctx)
+	s := &speculativeFibCPU{
+		n:          n,
+		withParity: withParity,
+		cancel:     parCancel,
+		crossDone:  make(chan struct{}),
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer close(s.crossDone)
+		s.gotMod18, s.crossErr = deps.crossCheck18(parCtx, bin, n)
+		if s.crossErr != nil {
+			parCancel()
+		}
+	}()
+	if withParity {
+		s.fullDone = make(chan struct{})
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer close(s.fullDone)
+			s.fullVal, s.fullErr = deps.computeFull(parCtx, bin, n)
+			if s.fullErr != nil {
+				parCancel()
+			}
+		}()
+	}
+	return s
+}
+
+func (s *speculativeFibCPU) abortAndWait() {
+	if s == nil {
+		return
+	}
+	s.cancel()
+	s.wg.Wait()
+}
+
+func maybeStartSpeculativeFibCPU(
+	ctx context.Context,
+	cfg VerifyConfig,
+	deps verifyDeps,
+	hasPeekHdr bool,
+	peekHdr fibc.Header,
+) *speculativeFibCPU {
+	if cfg.NoFibCPU || !hasPeekHdr || deps.resolveFibCPU == nil || deps.crossCheck18 == nil {
+		return nil
+	}
+	if cfg.Parity && deps.computeFull == nil {
+		return nil
+	}
+	bin, err := deps.resolveFibCPU(cfg.FibCPUBin)
+	if err != nil {
+		return nil
+	}
+	return startSpeculativeFibCPU(ctx, cfg.Parity, deps, bin, peekHdr.N)
+}
+
 func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps verifyDeps) int {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
@@ -54,7 +132,7 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 	}
 	defer func() { _ = f.Close() }()
 
-	input, preCode, preErr := preflightParityHeader(ctx, cfg.Parity, f)
+	input, peekHdr, hasPeekHdr, preCode, preErr := peekVerifyHeader(ctx, cfg.Parity, f)
 	if preErr != nil {
 		RenderError(streams.Err, preErr.Error())
 		return preCode
@@ -70,11 +148,12 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 		return ExitInfra
 	}
 
-	analyzeFn := deps.analyze
-	if analyzeFn == nil {
-		analyzeFn = fibc.AnalyzeAuto
+	spec := maybeStartSpeculativeFibCPU(ctx, cfg, deps, hasPeekHdr, peekHdr)
+	if spec != nil {
+		defer func() { spec.abortAndWait() }()
 	}
-	sum, _, aErr := analyzeFn(ctx, input, primes[:], deps.zstd)
+
+	sum, aErr := runVerifyAnalyze(ctx, cfg.Parity, input, primes[:], deps)
 	if aErr != nil {
 		errCode, msg := mapAnalyzeError(ctx, aErr)
 		RenderError(streams.Err, msg)
@@ -92,7 +171,7 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 		return oCode
 	}
 
-	fibcpuCross, parityOK, fgCode, fgErr := verifyWithFibCPU(ctx, cfg, deps, sum)
+	fibcpuCross, parityOK, fgCode, fgErr := verifyWithFibCPU(ctx, cfg, deps, sum, spec)
 	if fgErr != nil {
 		RenderError(streams.Err, fgErr.Error())
 		return fgCode
@@ -119,6 +198,24 @@ func verifyWithDeps(ctx context.Context, cfg VerifyConfig, streams IO, deps veri
 	return ExitOK
 }
 
+func runVerifyAnalyze(ctx context.Context, parity bool, input io.Reader, primes []uint64, deps verifyDeps) (fibc.Summary, error) {
+	if deps.analyze != nil {
+		sum, _, err := deps.analyze(ctx, input, primes, deps.zstd)
+		return sum, err
+	}
+	var onHeader func(fibc.Header) error
+	if parity {
+		onHeader = func(hdr fibc.Header) error {
+			if hdr.N > maxParityN {
+				return fmt.Errorf("%w: --parity is only supported for n <= %d (got %d)", errParityLimitExceeded, maxParityN, hdr.N)
+			}
+			return nil
+		}
+	}
+	sum, _, err := fibc.AnalyzeAutoWithHeaderCheck(ctx, input, primes, deps.zstd, onHeader)
+	return sum, err
+}
+
 func openVerifyFile(path string) (*os.File, int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -140,24 +237,41 @@ func preflightParityHeader(ctx context.Context, parity bool, r io.Reader) (io.Re
 	if !parity {
 		return r, ExitOK, nil
 	}
+	input, _, _, code, err := peekVerifyHeader(ctx, true, r)
+	return input, code, err
+}
+
+func peekVerifyHeader(ctx context.Context, parity bool, r io.Reader) (input io.Reader, hdr fibc.Header, valid bool, code int, err error) {
 	var raw [fibc.HeaderSize]byte
 	nRead, rErr := io.ReadFull(r, raw[:])
 	if rErr != nil && !errors.Is(rErr, io.EOF) && !errors.Is(rErr, io.ErrUnexpectedEOF) {
 		errCode, msg := mapAnalyzeError(ctx, fmt.Errorf("%w: %w", fibc.ErrReadIO, rErr))
-		return nil, errCode, errors.New(msg)
+		return nil, fibc.Header{}, false, errCode, errors.New(msg)
 	}
 	if rErr == nil {
-		if hdr, hErr := fibc.ValidateHeader(raw); hErr == nil && hdr.N > maxParityN {
-			return nil, ExitUsage, fmt.Errorf("--parity is only supported for n <= %d (got %d)", maxParityN, hdr.N)
+		if parsed, hErr := fibc.ValidateHeader(raw); hErr == nil {
+			if parity && parsed.N > maxParityN {
+				return nil, fibc.Header{}, false, ExitUsage, fmt.Errorf("--parity is only supported for n <= %d (got %d)", maxParityN, parsed.N)
+			}
+			hdr = parsed
+			valid = true
 		}
 	}
 	if nRead > 0 {
-		return io.MultiReader(bytes.NewReader(raw[:nRead]), r), ExitOK, nil
+		if rs, ok := r.(io.ReadSeeker); ok {
+			if _, sErr := rs.Seek(-int64(nRead), io.SeekCurrent); sErr == nil {
+				return r, hdr, valid, ExitOK, nil
+			}
+		}
+		return io.MultiReader(bytes.NewReader(raw[:nRead]), r), hdr, valid, ExitOK, nil
 	}
-	return r, ExitOK, nil
+	return r, hdr, valid, ExitOK, nil
 }
 
 func mapAnalyzeError(ctx context.Context, err error) (code int, msg string) {
+	if errors.Is(err, errParityLimitExceeded) {
+		return ExitUsage, err.Error()
+	}
 	if (ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ExitTimeoutOrCanceled, err.Error()
 	}
@@ -168,7 +282,7 @@ func mapAnalyzeError(ctx context.Context, err error) (code int, msg string) {
 }
 
 func verifySummaryAgainstOracle(sum fibc.Summary, primes [oracle.ChallengePrimeCount]uint64) (fileTop18 string, code int, err error) {
-	wantBitlen, err := oracle.ExpectedBitLen(sum.N)
+	wantBitlen, wantTop18, err := oracle.ExpectedBitLenAndTop18(sum.N)
 	if err != nil {
 		return "", ExitInfra, err
 	}
@@ -176,10 +290,6 @@ func verifySummaryAgainstOracle(sum fibc.Summary, primes [oracle.ChallengePrimeC
 		return "", ExitVerifyFailed, fmt.Errorf("bitlen mismatch for n=%d: got %d, want %d", sum.N, sum.Bitlen, wantBitlen)
 	}
 
-	wantTop18, err := oracle.Top18Digits(sum.N)
-	if err != nil {
-		return "", ExitInfra, err
-	}
 	fileTop18, err = oracle.Top18DigitsFromWindow(sum.Bitlen, sum.TopLimbs)
 	if err != nil {
 		return "", ExitInfra, err
@@ -206,24 +316,30 @@ func verifySummaryAgainstOracle(sum fibc.Summary, primes [oracle.ChallengePrimeC
 	return fileTop18, ExitOK, nil
 }
 
-func verifyWithFibCPU(ctx context.Context, cfg VerifyConfig, deps verifyDeps, sum fibc.Summary) (cross, parity *bool, code int, err error) {
+func verifyWithFibCPU(
+	ctx context.Context,
+	cfg VerifyConfig,
+	deps verifyDeps,
+	sum fibc.Summary,
+	spec *speculativeFibCPU,
+) (cross, parity *bool, code int, err error) {
 	if cfg.NoFibCPU {
 		return nil, nil, ExitOK, nil
 	}
 
-	bin, rErr := deps.resolveFibCPU(cfg.FibCPUBin)
-	if rErr != nil {
-		return nil, nil, ExitInfra, rErr
-	}
-	gotMod18, cErr := deps.crossCheck18(ctx, bin, sum.N)
-	if cErr != nil {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, nil, ExitTimeoutOrCanceled, cErr
+	activeSpec := spec
+	if activeSpec == nil || activeSpec.n != sum.N || activeSpec.withParity != cfg.Parity {
+		bin, rErr := deps.resolveFibCPU(cfg.FibCPUBin)
+		if rErr != nil {
+			return nil, nil, ExitInfra, rErr
 		}
-		return nil, nil, ExitInfra, cErr
+		activeSpec = startSpeculativeFibCPU(ctx, cfg.Parity, deps, bin, sum.N)
+		defer func() { activeSpec.abortAndWait() }()
 	}
-	if gotMod18 != sum.Mod10e18 {
-		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibCPU mod10e18 mismatch for n=%d: file=%q, fibcalc=%q", sum.N, sum.Mod10e18, gotMod18)
+
+	if code, err = checkSpecCross(ctx, activeSpec, sum); err != nil {
+		activeSpec.abortAndWait()
+		return nil, nil, code, err
 	}
 	crossVal := true
 
@@ -231,20 +347,49 @@ func verifyWithFibCPU(ctx context.Context, cfg VerifyConfig, deps verifyDeps, su
 		return &crossVal, nil, ExitOK, nil
 	}
 
-	fullVal, fErr := deps.computeFull(ctx, bin, sum.N)
-	if fErr != nil {
-		if ctx != nil && ctx.Err() != nil {
-			return nil, nil, ExitTimeoutOrCanceled, fErr
-		}
-		return nil, nil, ExitInfra, fErr
-	}
-	wantSHA, _, _, sErr := fibc.SHA256FromBigInt(sum.N, fullVal)
-	if sErr != nil {
-		return nil, nil, ExitInfra, sErr
-	}
-	if wantSHA != sum.SHA256 {
-		return nil, nil, ExitVerifyFailed, fmt.Errorf("FibCPU SHA-256 parity mismatch for n=%d: file=%s, fibcalc=%s", sum.N, sum.SHA256, wantSHA)
+	if code, err = checkSpecParity(ctx, activeSpec, sum); err != nil {
+		activeSpec.abortAndWait()
+		return nil, nil, code, err
 	}
 	parityVal := true
 	return &crossVal, &parityVal, ExitOK, nil
+}
+
+func checkSpecCross(ctx context.Context, activeSpec *speculativeFibCPU, sum fibc.Summary) (int, error) {
+	<-activeSpec.crossDone
+	if activeSpec.crossErr != nil {
+		if ctx.Err() != nil {
+			return ExitTimeoutOrCanceled, activeSpec.crossErr
+		}
+		// If computeFull failed first and canceled parCtx, surface computeFull's root error.
+		if activeSpec.withParity && errors.Is(activeSpec.crossErr, context.Canceled) {
+			<-activeSpec.fullDone
+			if activeSpec.fullErr != nil && !errors.Is(activeSpec.fullErr, context.Canceled) {
+				return ExitInfra, activeSpec.fullErr
+			}
+		}
+		return ExitInfra, activeSpec.crossErr
+	}
+	if activeSpec.gotMod18 != sum.Mod10e18 {
+		return ExitVerifyFailed, fmt.Errorf("FibCPU mod10e18 mismatch for n=%d: file=%q, fibcalc=%q", sum.N, sum.Mod10e18, activeSpec.gotMod18)
+	}
+	return ExitOK, nil
+}
+
+func checkSpecParity(ctx context.Context, activeSpec *speculativeFibCPU, sum fibc.Summary) (int, error) {
+	<-activeSpec.fullDone
+	if activeSpec.fullErr != nil {
+		if ctx.Err() != nil {
+			return ExitTimeoutOrCanceled, activeSpec.fullErr
+		}
+		return ExitInfra, activeSpec.fullErr
+	}
+	wantSHA, _, _, sErr := fibc.SHA256FromBigInt(sum.N, activeSpec.fullVal)
+	if sErr != nil {
+		return ExitInfra, sErr
+	}
+	if wantSHA != sum.SHA256 {
+		return ExitVerifyFailed, fmt.Errorf("FibCPU SHA-256 parity mismatch for n=%d: file=%s, fibcalc=%s", sum.N, sum.SHA256, wantSHA)
+	}
+	return ExitOK, nil
 }

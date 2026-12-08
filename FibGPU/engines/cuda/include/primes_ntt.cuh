@@ -114,6 +114,9 @@ constexpr bool ntt_is_power_of_two(uint64_t n) {
 }
 
 constexpr unsigned int ntt_ctz_u64(uint64_t x) {
+    if (x == 0ULL) {
+        return 64u;
+    }
     unsigned int c = 0u;
     while ((x & 1ULL) == 0ULL) {
         x >>= 1;
@@ -166,6 +169,30 @@ constexpr uint64_t ntt_twiddle_bytes(uint64_t n) {
     return (n1 == 0ULL || n2 == 0ULL) ? 0ULL : (8ULL * n2);
 }
 
+// Worst-case twiddle buffer reservation to reuse a single device pair across all valid n <= max_n:
+// any mixed-radix n = 3*2^(k-2) < max_n = 2^k has n2 = 1.5 * n2(max_n), still <= ntt_twiddle_budget_bytes(max_n).
+constexpr uint64_t ntt_twiddle_reserved_bytes(uint64_t max_n) {
+    uint64_t max_n1 = 0ULL;
+    uint64_t max_n2 = 0ULL;
+    ntt_4step_dims(max_n, max_n1, max_n2);
+    if (max_n1 == 0ULL || max_n2 == 0ULL) {
+        return 0ULL;
+    }
+    uint64_t worst_n2 = max_n2;
+    if (ntt_is_power_of_two(max_n)) {
+        unsigned int k = ntt_ctz_u64(max_n);
+        if (k >= 4u) {
+            uint64_t m_n1 = 0ULL;
+            uint64_t m_n2 = 0ULL;
+            ntt_4step_dims(3ULL << (k - 2u), m_n1, m_n2);
+            if (m_n2 > worst_n2) {
+                worst_n2 = m_n2;
+            }
+        }
+    }
+    return 8ULL * worst_n2;
+}
+
 // Compile-time invariants (IA-R5).
 static_assert(P1 == (0ULL - (1ULL << 32) + 1ULL), "P1 constant mismatch");
 static_assert(P2 == (0ULL - (1ULL << 34) + 1ULL), "P2 constant mismatch");
@@ -205,6 +232,9 @@ static_assert(ntt_twiddle_bytes(1ULL << 31) <= ntt_twiddle_budget_bytes(1ULL << 
 static_assert(ntt_twiddle_bytes(1ULL << 31) < (2ULL << 20), "twiddles at N=2^31 must be < 2 MiB");
 static_assert(ntt_twiddle_bytes(3ULL << 29) <= ntt_twiddle_budget_bytes(3ULL << 29), "twiddles budget N=3*2^29");
 static_assert(ntt_twiddle_bytes(3ULL << 30) <= ntt_twiddle_budget_bytes(3ULL << 30), "twiddles budget N=3*2^30");
+static_assert(ntt_twiddle_reserved_bytes(1ULL << 30) <= ntt_twiddle_budget_bytes(1ULL << 30), "reserved twiddles budget N=2^30");
+static_assert(ntt_twiddle_reserved_bytes(1ULL << 31) <= ntt_twiddle_budget_bytes(1ULL << 31), "reserved twiddles budget N=2^31");
+static_assert(ntt_twiddle_reserved_bytes(3ULL << 30) == ntt_twiddle_bytes(3ULL << 30), "reserved twiddles exact at N=3*2^30");
 
 FIB_NTT_HD_INLINE uint64_t ntt_addmod(uint64_t a, uint64_t b, uint64_t mod) {
     uint64_t s = a + b;
@@ -334,6 +364,43 @@ FIB_NTT_HD_INLINE uint64_t ntt_mulmod_p2(uint64_t a, uint64_t b) {
 #endif
 }
 
+template <int PrimeIdx>
+FIB_NTT_HD_INLINE constexpr uint64_t ntt_prime_t() {
+    return (PrimeIdx == 0) ? P1 : P2;
+}
+
+template <int PrimeIdx, bool Inverse>
+FIB_NTT_HD_INLINE constexpr uint64_t ntt_cube_root_t() {
+    if constexpr (PrimeIdx == 0) {
+        return Inverse ? OMEGA1_3_INV : OMEGA1_3;
+    } else {
+        return Inverse ? OMEGA2_3_INV : OMEGA2_3;
+    }
+}
+
+template <int PrimeIdx>
+FIB_NTT_HD_INLINE uint64_t ntt_addmod_t(uint64_t a, uint64_t b) {
+    constexpr uint64_t Mod = ntt_prime_t<PrimeIdx>();
+    uint64_t s = a + b;
+    bool sub = (s < a) || (s >= Mod);
+    return sub ? (s - Mod) : s;
+}
+
+template <int PrimeIdx>
+FIB_NTT_HD_INLINE uint64_t ntt_submod_t(uint64_t a, uint64_t b) {
+    constexpr uint64_t Mod = ntt_prime_t<PrimeIdx>();
+    return (a >= b) ? (a - b) : (a + (Mod - b));
+}
+
+template <int PrimeIdx>
+FIB_NTT_HD_INLINE uint64_t ntt_mulmod_t(uint64_t a, uint64_t b) {
+    if constexpr (PrimeIdx == 0) {
+        return ntt_mulmod_p1(a, b);
+    } else {
+        return ntt_mulmod_p2(a, b);
+    }
+}
+
 FIB_NTT_HD_INLINE uint64_t ntt_prime_of(int prime_idx) {
     return (prime_idx == 0) ? P1 : P2;
 }
@@ -357,6 +424,9 @@ FIB_NTT_HD_INLINE uint64_t ntt_powmod(uint64_t base, uint64_t exp, int prime_idx
 }
 
 inline uint64_t ntt_root_for_size(uint64_t n, int prime_idx, bool inverse) {
+    if (n == 0ULL) {
+        return 0ULL;
+    }
     uint64_t w = 1ULL;
     if (prime_idx == 0) {
         if (ntt_is_power_of_two(n)) {
@@ -399,7 +469,7 @@ inline uint64_t ntt_num_words_48(uint64_t bitlen) {
 inline uint64_t ntt_next_pow2_len(uint64_t l_words) {
     uint64_t need = (l_words == 0ULL) ? 2ULL : (l_words * 2ULL);
     uint64_t n = 8ULL;
-    while (n < need) {
+    while (n < need && n < (1ULL << 63)) {
         n <<= 1;
     }
     return n;
@@ -440,15 +510,23 @@ struct NttPlan {
     uint64_t n_inv[2]{1ULL, 1ULL};
     uint64_t* d_twiddles[2]{nullptr, nullptr};
     uint64_t twiddle_bytes = 0ULL;
+    uint64_t twiddle_cap_elems = 0ULL;
 };
 
 int ntt_plan_init(NttPlan& plan, uint64_t n);
+int ntt_plan_reserve_max(NttPlan& plan, uint64_t max_n);
+int ntt_plan_configure_inplace(NttPlan& plan, uint64_t n);
 void ntt_plan_destroy(NttPlan& plan);
 
 int ntt_unpack_64to48_gpu(const uint64_t* d_limbs, size_t num_limbs,
                           uint64_t bitlen, uint64_t n_fft, uint64_t* d_buf);
+int ntt_unpack_64to48_dual_gpu(const uint64_t* d_limbs, size_t num_limbs,
+                               uint64_t bitlen, uint64_t n_fft,
+                               uint64_t* d_buf1, uint64_t* d_buf2,
+                               void* stream = nullptr);
 int ntt_4step_forward_gpu(const NttPlan& plan, uint64_t* d_buf, int prime_idx, bool fuse_square);
 int ntt_4step_inverse_gpu(const NttPlan& plan, uint64_t* d_buf, int prime_idx, bool scale_by_n_inv);
+int ntt_4step_square_gpu(const NttPlan& plan, uint64_t* d_buf, int prime_idx, void* stream = nullptr);
 
 void ntt_unpack_64to48_host(const uint64_t* limbs, size_t num_limbs,
                             uint64_t bitlen, uint64_t n_fft, uint64_t* out_words);

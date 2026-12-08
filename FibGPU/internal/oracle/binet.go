@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"sync"
 )
 
 // ErrPrecisionExhausted indicates Binet interval bounds remained ambiguous at 4096 bits.
@@ -19,6 +20,41 @@ type bfInterval struct {
 	hi *big.Float
 }
 
+type precConstants struct {
+	once      sync.Once
+	workPrec  uint
+	ln2       bfInterval
+	halfSqrt2 bfInterval
+	ln5       bfInterval
+	ln10      bfInterval
+	lnPhi     bfInterval
+	halfLn5   bfInterval
+	two64     *big.Float
+}
+
+var ladderCache [len(precisionLadder)]precConstants
+
+func getLadderConstants(idx int) *precConstants {
+	c := &ladderCache[idx]
+	c.once.Do(func() {
+		wp := precisionLadder[idx] + 64
+		c.workPrec = wp
+		c.ln2 = computeIvLn2(wp)
+		c.halfSqrt2 = ivQuoPos(ivSqrtPos(ivExactUint64(2, wp), wp), ivExactUint64(2, wp), wp)
+		five := ivExactUint64(5, wp)
+		c.ln5 = ivLnPointWithConsts(five.lo, wp, c.ln2, c.halfSqrt2)
+		c.ln10 = ivAdd(c.ln2, c.ln5, wp)
+		sqrt5 := ivSqrtPos(five, wp)
+		phi := ivQuoPos(ivAdd(ivExactUint64(1, wp), sqrt5, wp), ivExactUint64(2, wp), wp)
+		c.lnPhi = ivLnIntervalWithConsts(phi, wp, c.ln2, c.halfSqrt2)
+		c.halfLn5 = ivQuoPos(c.ln5, ivExactUint64(2, wp), wp)
+		two64 := new(big.Float).SetPrec(wp).SetUint64(1)
+		two64.SetMantExp(two64, 64)
+		c.two64 = two64
+	})
+	return c
+}
+
 // ExpectedBitLen returns the exact bit length of F(n) for any n >= 0.
 func ExpectedBitLen(n uint64) (uint64, error) {
 	if n == 0 {
@@ -28,12 +64,12 @@ func ExpectedBitLen(n uint64) (uint64, error) {
 		return uint64(exactSmallFib(n).BitLen()), nil
 	}
 
-	for _, prec := range precisionLadder {
-		workPrec := prec + 64
-		lnFn, ln2 := binetLnFibonacci(n, workPrec)
-		log2Fn := ivQuoPos(lnFn, ln2, workPrec)
-		loFloor, okLo := floorUint64(log2Fn.lo)
-		hiFloor, okHi := floorUint64(log2Fn.hi)
+	for idx := range precisionLadder {
+		c := getLadderConstants(idx)
+		lnFn := binetLnFibonacciWithConsts(n, c)
+		log2Fn := ivQuoPos(lnFn, c.ln2, c.workPrec)
+		loFloor, okLo := floorUint64WithBound(log2Fn.lo, c.two64)
+		hiFloor, okHi := floorUint64WithBound(log2Fn.hi, c.two64)
 		if okLo && okHi && loFloor == hiFloor {
 			return loFloor + 1, nil
 		}
@@ -44,67 +80,114 @@ func ExpectedBitLen(n uint64) (uint64, error) {
 // Top18Digits returns the leading up to 18 significant decimal digits of F(n) by truncation.
 func Top18Digits(n uint64) (string, error) {
 	if n < binetExactCutoff {
-		s := exactSmallFib(n).String()
-		if len(s) > 18 {
-			return s[:18], nil
-		}
-		return s, nil
+		return formatSmallTop18(exactSmallFib(n)), nil
 	}
 
-	for _, prec := range precisionLadder {
-		workPrec := prec + 64
-		lnFn, ln2 := binetLnFibonacci(n, workPrec)
-		ln5 := ivLnUint64(5, workPrec)
-		ln10 := ivAdd(ln2, ln5, workPrec)
-		if digits, ok := top18FromLnInterval(lnFn, ln10, workPrec); ok {
+	for idx := range precisionLadder {
+		c := getLadderConstants(idx)
+		lnFn := binetLnFibonacciWithConsts(n, c)
+		if digits, ok := top18FromLnIntervalWithConsts(lnFn, c); ok {
 			return digits, nil
 		}
 	}
 	return "", fmt.Errorf("%w: top18_digits for n=%d", ErrPrecisionExhausted, n)
 }
 
+// ExpectedBitLenAndTop18 returns both exact bit length and top 18 decimal digits
+// of F(n), reusing a single Binet interval evaluation per precision step.
+func ExpectedBitLenAndTop18(n uint64) (bitlen uint64, top18 string, err error) {
+	if n == 0 {
+		return 0, "0", nil
+	}
+	if n < binetExactCutoff {
+		f := exactSmallFib(n)
+		return uint64(f.BitLen()), formatSmallTop18(f), nil
+	}
+
+	var gotBL, gotTop bool
+	for idx := range precisionLadder {
+		c := getLadderConstants(idx)
+		lnFn := binetLnFibonacciWithConsts(n, c)
+		if !gotBL {
+			log2Fn := ivQuoPos(lnFn, c.ln2, c.workPrec)
+			loFloor, okLo := floorUint64WithBound(log2Fn.lo, c.two64)
+			hiFloor, okHi := floorUint64WithBound(log2Fn.hi, c.two64)
+			if okLo && okHi && loFloor == hiFloor {
+				bitlen = loFloor + 1
+				gotBL = true
+			}
+		}
+		if !gotTop {
+			if digits, ok := top18FromLnIntervalWithConsts(lnFn, c); ok {
+				top18 = digits
+				gotTop = true
+			}
+		}
+		if gotBL && gotTop {
+			return bitlen, top18, nil
+		}
+	}
+	if !gotBL {
+		return 0, "", fmt.Errorf("%w: bitlen for n=%d", ErrPrecisionExhausted, n)
+	}
+	return 0, "", fmt.Errorf("%w: top18_digits for n=%d", ErrPrecisionExhausted, n)
+}
+
+func formatSmallTop18(f *big.Int) string {
+	s := f.String()
+	if len(s) > 18 {
+		return s[:18]
+	}
+	return s
+}
+
 // Top18DigitsFromWindow computes the leading up to 18 decimal digits directly from
 // the top limbs window [limbs[L-k], ..., limbs[L-1]] and total bitlen.
 func Top18DigitsFromWindow(bitlen uint64, topLimbs []uint64) (string, error) {
-	if bitlen == 0 || len(topLimbs) == 0 {
+	if bitlen == 0 {
 		return "0", nil
+	}
+	if len(topLimbs) == 0 {
+		return "", fmt.Errorf("empty top limbs window for non-zero bitlen %d", bitlen)
 	}
 
 	totalLimbs := (bitlen-1)/64 + 1
-	skippedLimbs := totalLimbs - uint64(len(topLimbs))
+	winLen := uint64(len(topLimbs))
+	if winLen > totalLimbs {
+		return "", fmt.Errorf("top limbs window length %d exceeds total limbs %d for bitlen %d", winLen, totalLimbs, bitlen)
+	}
+	if topLimbs[len(topLimbs)-1] == 0 {
+		return "", fmt.Errorf("most significant limb is zero for non-zero bitlen %d", bitlen)
+	}
+	// winLen >= 1 guarantees skippedLimbs <= (MaxUint64-1)/64, so skippedLimbs*64 cannot overflow uint64.
+	skippedLimbs := totalLimbs - winLen
 	topBig := bigIntFromUint64Window(topLimbs)
 	if skippedLimbs == 0 {
-		s := topBig.String()
-		if len(s) > 18 {
-			return s[:18], nil
-		}
-		return s, nil
+		return formatSmallTop18(topBig), nil
 	}
 
 	// Safe because F(n) >= 2^64 when skippedLimbs >= 1, so F(n) always has >= 19 digits.
 	topPlusOne := new(big.Int).Add(topBig, big.NewInt(1))
 	shiftBits := skippedLimbs * 64
 
-	for _, prec := range precisionLadder {
-		workPrec := prec + 64
-		ln2 := ivLn2(workPrec)
-		ln5 := ivLnUint64(5, workPrec)
-		ln10 := ivAdd(ln2, ln5, workPrec)
-
-		lnLow := ivAdd(ivLnBigInt(topBig, workPrec), ivMulScalarUint64(ln2, shiftBits, workPrec), workPrec)
-		lnHigh := ivAdd(ivLnBigInt(topPlusOne, workPrec), ivMulScalarUint64(ln2, shiftBits, workPrec), workPrec)
+	for idx := range precisionLadder {
+		c := getLadderConstants(idx)
+		shiftLn2 := ivMulScalarUint64(c.ln2, shiftBits, c.workPrec)
+		lnLow := ivAdd(ivLnBigIntWithConsts(topBig, c.workPrec, c.ln2, c.halfSqrt2), shiftLn2, c.workPrec)
+		lnHigh := ivAdd(ivLnBigIntWithConsts(topPlusOne, c.workPrec, c.ln2, c.halfSqrt2), shiftLn2, c.workPrec)
 		lnVal := bfInterval{lo: lnLow.lo, hi: lnHigh.hi}
-		if digits, ok := top18FromLnInterval(lnVal, ln10, workPrec); ok {
+		if digits, ok := top18FromLnIntervalWithConsts(lnVal, c); ok {
 			return digits, nil
 		}
 	}
 	return "", fmt.Errorf("%w: top18_digits from bitlen=%d", ErrPrecisionExhausted, bitlen)
 }
 
-func top18FromLnInterval(lnVal, ln10 bfInterval, prec uint) (string, bool) {
-	log10Val := ivQuoPos(lnVal, ln10, prec)
-	eLo, okLo := floorUint64(log10Val.lo)
-	eHi, okHi := floorUint64(log10Val.hi)
+func top18FromLnIntervalWithConsts(lnVal bfInterval, c *precConstants) (string, bool) {
+	prec := c.workPrec
+	log10Val := ivQuoPos(lnVal, c.ln10, prec)
+	eLo, okLo := floorUint64WithBound(log10Val.lo, c.two64)
+	eHi, okHi := floorUint64WithBound(log10Val.hi, c.two64)
 	if !okLo || !okHi || eLo != eHi {
 		return "", false
 	}
@@ -114,11 +197,11 @@ func top18FromLnInterval(lnVal, ln10 bfInterval, prec uint) (string, bool) {
 	if frac.lo.Sign() < 0 {
 		return "", false
 	}
-	expArg := ivMulPos(ivAdd(frac, ivExactUint64(17, prec), prec), ln10, prec)
-	mant := ivExp(expArg, prec)
+	expArg := ivMulPos(ivAdd(frac, ivExactUint64(17, prec), prec), c.ln10, prec)
+	mant := ivExpWithLn2(expArg, prec, c.ln2)
 
-	mLo, okMLo := floorUint64(mant.lo)
-	mHi, okMHi := floorUint64(mant.hi)
+	mLo, okMLo := floorUint64WithBound(mant.lo, c.two64)
+	mHi, okMHi := floorUint64WithBound(mant.hi, c.two64)
 	if !okMLo || !okMHi || mLo != mHi {
 		return "", false
 	}
@@ -128,26 +211,28 @@ func top18FromLnInterval(lnVal, ln10 bfInterval, prec uint) (string, bool) {
 	return strconv.FormatUint(mLo, 10), true
 }
 
-func binetLnFibonacci(n uint64, prec uint) (lnFn, ln2 bfInterval) {
-	ln2 = ivLn2(prec)
-	five := ivExactUint64(5, prec)
-	ln5 := ivLnPoint(five.lo, prec)
-	sqrt5 := ivSqrtPos(five, prec)
-	phi := ivQuoPos(ivAdd(ivExactUint64(1, prec), sqrt5, prec), ivExactUint64(2, prec), prec)
-	lnPhi := ivLnInterval(phi, prec)
+func binetLnFibonacciWithConsts(n uint64, c *precConstants) bfInterval {
+	prec := c.workPrec
+	mainTerm := ivMulScalarUint64(c.lnPhi, n, prec)
+	center := ivSub(mainTerm, c.halfLn5, prec)
 
-	mainTerm := ivMulScalarUint64(lnPhi, n, prec)
-	halfLn5 := ivQuoPos(ln5, ivExactUint64(2, prec), prec)
-	center := ivSub(mainTerm, halfLn5, prec)
-
-	// For n >= 100, |ln(1 - (-1)^n * phi^(-2n))| <= 2 * phi^(-200) < 2^(-137).
+	// For n >= 100, |ln(1 - (-1)^n * phi^(-2n))| <= 2 * phi^(-2n) < 2^(-max(137, min(n, prec+64)))
+	// because phi^2 > 2.618 > 2^1.388, so 2 * phi^(-2n) < 2^(-137) at n=100 and < 2^(-n) for all n >= 100.
+	epsExp := 137
+	capExp := int(prec) + 64
+	if n > uint64(epsExp) {
+		if n >= uint64(capExp) {
+			epsExp = capExp
+		} else {
+			epsExp = int(n)
+		}
+	}
 	eps := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetInt64(1)
-	eps.SetMantExp(eps, -137)
-	epsIv := bfInterval{lo: eps, hi: eps}
+	eps.SetMantExp(eps, -epsExp)
 
-	lo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).Sub(center.lo, epsIv.hi)
-	hi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Add(center.hi, epsIv.hi)
-	return bfInterval{lo: lo, hi: hi}, ln2
+	lo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).Sub(center.lo, eps)
+	hi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Add(center.hi, eps)
+	return bfInterval{lo: lo, hi: hi}
 }
 
 func exactSmallFib(n uint64) *big.Int {
@@ -171,15 +256,15 @@ func bigIntFromUint64Window(limbs []uint64) *big.Int {
 	return val
 }
 
-func floorUint64(x *big.Float) (uint64, bool) {
-	if x.Sign() < 0 {
+func floorUint64WithBound(x, two64 *big.Float) (uint64, bool) {
+	if x.Sign() < 0 || x.IsInf() {
+		return 0, false
+	}
+	if x.Cmp(two64) >= 0 {
 		return 0, false
 	}
 	v, acc := x.Uint64()
 	if acc == big.Above && v == 0 {
-		return 0, false
-	}
-	if x.Cmp(new(big.Float).SetPrec(x.Prec()).SetUint64(^uint64(0))) > 0 {
 		return 0, false
 	}
 	return v, true
@@ -238,25 +323,18 @@ func ivSqrtPos(a bfInterval, prec uint) bfInterval {
 	return bfInterval{lo: lo, hi: hi}
 }
 
-func ivLnUint64(v uint64, prec uint) bfInterval {
-	if v == 2 {
-		return ivLn2(prec)
-	}
-	return ivLnInterval(ivExactUint64(v, prec), prec)
+func ivLnBigIntWithConsts(v *big.Int, prec uint, ln2, halfSqrt2 bfInterval) bfInterval {
+	return ivLnIntervalWithConsts(ivExactBigInt(v, prec), prec, ln2, halfSqrt2)
 }
 
-func ivLnBigInt(v *big.Int, prec uint) bfInterval {
-	return ivLnInterval(ivExactBigInt(v, prec), prec)
-}
-
-func ivLnInterval(x bfInterval, prec uint) bfInterval {
-	low := ivLnPoint(x.lo, prec)
-	high := ivLnPoint(x.hi, prec)
+func ivLnIntervalWithConsts(x bfInterval, prec uint, ln2, halfSqrt2 bfInterval) bfInterval {
+	low := ivLnPointWithConsts(x.lo, prec, ln2, halfSqrt2)
+	high := ivLnPointWithConsts(x.hi, prec, ln2, halfSqrt2)
 	return bfInterval{lo: low.lo, hi: high.hi}
 }
 
-// ivLn2 computes ln(2) = 2*ln(4/3) + ln(9/8) rigorously without circularity.
-func ivLn2(prec uint) bfInterval {
+// computeIvLn2 computes ln(2) = 2*ln(4/3) + ln(9/8) rigorously without circularity.
+func computeIvLn2(prec uint) bfInterval {
 	fourThirds := ivQuoPos(ivExactUint64(4, prec), ivExactUint64(3, prec), prec)
 	nineEighths := ivQuoPos(ivExactUint64(9, prec), ivExactUint64(8, prec), prec)
 	ln43 := ivLnReduced(fourThirds, prec)
@@ -264,7 +342,7 @@ func ivLn2(prec uint) bfInterval {
 	return ivAdd(ivMulScalarUint64(ln43, 2, prec), ln98, prec)
 }
 
-func ivLnPoint(v *big.Float, prec uint) bfInterval {
+func ivLnPointWithConsts(v *big.Float, prec uint, ln2, halfSqrt2 bfInterval) bfInterval {
 	one := ivExactUint64(1, prec)
 	if v.Cmp(one.lo) == 0 {
 		z := new(big.Float).SetPrec(prec)
@@ -274,7 +352,6 @@ func ivLnPoint(v *big.Float, prec uint) bfInterval {
 	m := new(big.Float).SetPrec(prec)
 	exp2 := v.MantExp(m)
 
-	halfSqrt2 := ivQuoPos(ivSqrtPos(ivExactUint64(2, prec), prec), ivExactUint64(2, prec), prec)
 	if m.Cmp(halfSqrt2.lo) < 0 {
 		m.SetMantExp(m, 1)
 		exp2--
@@ -289,14 +366,13 @@ func ivLnPoint(v *big.Float, prec uint) bfInterval {
 		return lnM
 	}
 
-	ln2 := ivLn2(prec)
 	if exp2 > 0 {
 		return ivAdd(lnM, ivMulScalarUint64(ln2, uint64(exp2), prec), prec)
 	}
 	return ivSub(lnM, ivMulScalarUint64(ln2, uint64(-exp2), prec), prec)
 }
 
-// ivLnReduced computes ln(m) for m in [sqrt(2)/2, sqrt(2)].
+// ivLnReduced computes ln(m) for m in [sqrt(2)/2, sqrt(2)] reusing scratch big.Floats.
 func ivLnReduced(m bfInterval, prec uint) bfInterval {
 	one := ivExactUint64(1, prec)
 	if m.lo.Cmp(one.lo) == 0 && m.hi.Cmp(one.hi) == 0 {
@@ -322,50 +398,60 @@ func ivLnReduced(m bfInterval, prec uint) bfInterval {
 	u := ivQuoPos(num, den, prec)
 	u2 := ivMulPos(u, u, prec)
 
-	sum := bfInterval{
-		lo: new(big.Float).SetPrec(prec),
-		hi: new(big.Float).SetPrec(prec),
-	}
-	pow := u
-
-	thresh := new(big.Float).SetPrec(prec).SetInt64(1)
-	thresh.SetMantExp(thresh, -int(prec))
-
-	var lastTerm bfInterval
-	for k := uint64(0); ; k++ {
-		denom := ivExactUint64(2*k+1, prec)
-		term := ivQuoPos(pow, denom, prec)
-		sum = ivAdd(sum, term, prec)
-		lastTerm = term
-		if term.hi.Cmp(thresh) < 0 || k >= 4096 {
-			break
-		}
-		pow = ivMulPos(pow, u2, prec)
-	}
-
-	two := ivExactUint64(2, prec)
-	res := ivMulPos(two, sum, prec)
-	// Truncation remainder <= 2 * lastTerm / (1 - u^2) < 4 * lastTerm since u^2 <= 0.03.
-	remBound := ivMulScalarUint64(lastTerm, 4, prec)
-	res = bfInterval{
-		lo: res.lo,
-		hi: new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Add(res.hi, remBound.hi),
-	}
+	res := ivLnSeries(u, u2, prec)
 	if negate {
 		return ivNeg(res)
 	}
 	return res
 }
 
-func ivExp(x bfInterval, prec uint) bfInterval {
-	low := ivExpPoint(x.lo, prec)
-	high := ivExpPoint(x.hi, prec)
+func ivLnSeries(u, u2 bfInterval, prec uint) bfInterval {
+	sumLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf)
+	sumHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf)
+	powLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).Set(u.lo)
+	powHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Set(u.hi)
+	termLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf)
+	termHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf)
+	denom := new(big.Float).SetPrec(prec)
+
+	thresh := new(big.Float).SetPrec(prec).SetInt64(1)
+	thresh.SetMantExp(thresh, -int(prec))
+
+	for k := uint64(0); ; k++ {
+		denom.SetUint64(2*k + 1)
+		termLo.Quo(powLo, denom)
+		termHi.Quo(powHi, denom)
+		sumLo.Add(sumLo, termLo)
+		sumHi.Add(sumHi, termHi)
+		if termHi.Cmp(thresh) < 0 || k >= 4096 {
+			break
+		}
+		powLo.Mul(powLo, u2.lo)
+		powHi.Mul(powHi, u2.hi)
+	}
+
+	// Multiply sum by 2 and add truncation remainder bound < 4 * lastTerm (since u^2 <= 0.03).
+	sumLo.SetMantExp(sumLo, 1)
+	sumHi.SetMantExp(sumHi, 1)
+	termHi.SetMantExp(termHi, 2)
+	sumHi.Add(sumHi, termHi)
+	return bfInterval{lo: sumLo, hi: sumHi}
+}
+
+func ivExpWithLn2(x bfInterval, prec uint, ln2 bfInterval) bfInterval {
+	low := ivExpPointWithLn2(x.lo, prec, ln2)
+	high := ivExpPointWithLn2(x.hi, prec, ln2)
 	return bfInterval{lo: low.lo, hi: high.hi}
 }
 
-func ivExpPoint(v *big.Float, prec uint) bfInterval {
-	ln2 := ivLn2(prec)
+func ivExpPointWithLn2(v *big.Float, prec uint, ln2 bfInterval) bfInterval {
 	kFloat := new(big.Float).SetPrec(prec).Quo(v, ln2.lo)
+	half := new(big.Float).SetPrec(prec).SetFloat64(0.5)
+	if kFloat.Sign() >= 0 {
+		kFloat.Add(kFloat, half)
+	} else {
+		kFloat.Sub(kFloat, half)
+	}
 	kInt, _ := kFloat.Int64()
 
 	vIv := bfInterval{
@@ -405,24 +491,29 @@ func ivExpPoint(v *big.Float, prec uint) bfInterval {
 }
 
 func ivExpNonNeg(r bfInterval, prec uint) bfInterval {
-	sum := ivExactUint64(1, prec)
-	term := ivExactUint64(1, prec)
+	sumLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).SetUint64(1)
+	sumHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetUint64(1)
+	termLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).SetUint64(1)
+	termHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetUint64(1)
+	jFloat := new(big.Float).SetPrec(prec)
+
 	thresh := new(big.Float).SetPrec(prec).SetInt64(1)
 	thresh.SetMantExp(thresh, -int(prec))
 
-	var lastTerm bfInterval
 	for j := uint64(1); ; j++ {
-		term = ivQuoPos(ivMulPos(term, r, prec), ivExactUint64(j, prec), prec)
-		sum = ivAdd(sum, term, prec)
-		lastTerm = term
-		if term.hi.Cmp(thresh) < 0 || j >= 4096 {
+		jFloat.SetUint64(j)
+		termLo.Mul(termLo, r.lo)
+		termLo.Quo(termLo, jFloat)
+		termHi.Mul(termHi, r.hi)
+		termHi.Quo(termHi, jFloat)
+		sumLo.Add(sumLo, termLo)
+		sumHi.Add(sumHi, termHi)
+		if termHi.Cmp(thresh) < 0 || j >= 4096 {
 			break
 		}
 	}
 	// Remainder bounded by 2 * lastTerm when |r| < 1 and j >= 2.
-	remBound := ivMulScalarUint64(lastTerm, 2, prec)
-	return bfInterval{
-		lo: sum.lo,
-		hi: new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Add(sum.hi, remBound.hi),
-	}
+	termHi.SetMantExp(termHi, 1)
+	sumHi.Add(sumHi, termHi)
+	return bfInterval{lo: sumLo, hi: sumHi}
 }

@@ -489,4 +489,199 @@ func TestCustomZstdAndFlintPathsOutsidePATHAndNonExecutable(t *testing.T) {
 	if errDef != nil || !isZstdDef || sumDef.N != 10 {
 		t.Fatalf("default zstd decompressor via PATH failed: sum=%+v isZstd=%t err=%v", sumDef, isZstdDef, errDef)
 	}
+
+	// Direct Decompress call exercises runPreparedCmd with bounded stderr + WaitDelay.
+	var directOut bytes.Buffer
+	if dErr := decCustomZstd.Decompress(t.Context(), bytes.NewReader(fakeZstdPayload), &directOut); dErr != nil {
+		t.Fatalf("direct Decompress failed: %v", dErr)
+	}
+	if !bytes.Equal(directOut.Bytes(), rawFIBC.Bytes()) {
+		t.Fatal("direct Decompress output mismatch")
+	}
+
+	// On POSIX, fallback to $HOME/.local/bin/zstd when PATH has no zstd (GO-ANOM-17).
+	if runtime.GOOS != "windows" {
+		fakeHome := t.TempDir()
+		localBin := filepath.Join(fakeHome, ".local", "bin")
+		if err := os.MkdirAll(localBin, 0o755); err != nil {
+			t.Fatalf("mkdir localBin: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(localBin, "zstd"), helperBytes, 0o755); err != nil {
+			t.Fatalf("write ~/.local/bin/zstd: %v", err)
+		}
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("PATH", emptyPathDir)
+		sumHome, isZstdHome, errHome := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(fakeZstdPayload), nil, nil)
+		if errHome != nil || !isZstdHome || sumHome.N != 10 {
+			t.Fatalf("HOME/.local/bin/zstd fallback failed: sum=%+v isZstd=%t err=%v", sumHome, isZstdHome, errHome)
+		}
+	}
+}
+
+func TestParallelReducersMollerGranlundAndLargeStream(t *testing.T) {
+	t.Parallel()
+
+	// Build a deterministic 40,000-limb (> 32768 chunk boundary, > 8192 parallel threshold) FIBC v1 stream
+	// with tricky bit patterns (0, MaxUint64, alternating patterns) to verify Moller-Granlund reduction
+	// across shift=0, shift=1, shift=4, small primes, and degenerate moduli 0/1.
+	const numLimbs = 40000
+	words := make([]big.Word, numLimbs)
+	rawLimbs := make([]byte, numLimbs*8)
+	var state uint64 = 0x9e3779b97f4a7c15
+	for i := 0; i < numLimbs; i++ {
+		var v uint64
+		switch i {
+		case 0:
+			v = math.MaxUint64
+		case 1:
+			v = 0
+		case numLimbs - 1:
+			v = (uint64(1) << 63) | 0x123456789abcdef
+		default:
+			state ^= state << 13
+			state ^= state >> 7
+			state ^= state << 17
+			v = state
+		}
+		binary.LittleEndian.PutUint64(rawLimbs[i*8:(i+1)*8], v)
+		words[i] = big.Word(v)
+	}
+	exactVal := new(big.Int).SetBits(words)
+	hdr, err := fibc.EncodeHeader(424242, uint64(exactVal.BitLen()))
+	if err != nil {
+		t.Fatalf("EncodeHeader: %v", err)
+	}
+	streamBytes := make([]byte, fibc.HeaderSize+len(rawLimbs))
+	copy(streamBytes[:fibc.HeaderSize], hdr[:])
+	copy(streamBytes[fibc.HeaderSize:], rawLimbs)
+
+	primes := []uint64{
+		0,                   // GO-ANOM-11 guard (no div-by-zero)
+		1,                   // GO-ANOM-11 guard
+		2,                   // shift=62
+		3,                   // shift=62
+		1_000_000_007,       // 32-bit prime
+		5764607523034235009, // shift=1 challenge prime
+		9123456789012345697, // shift=1 challenge prime
+		(uint64(1) << 63),   // shift=0 exact 2^63
+		math.MaxUint64 - 58, // shift=0 largest 64-bit prime
+		math.MaxUint64,      // shift=0 2^64-1 edge case
+	}
+
+	sum, err := fibc.Analyze(bytes.NewReader(streamBytes), primes)
+	if err != nil {
+		t.Fatalf("Analyze(40000 limbs): %v", err)
+	}
+	wantSHA, _, _, sErr := fibc.SHA256FromBigInt(424242, exactVal)
+	if sErr != nil || sum.SHA256 != wantSHA {
+		t.Fatalf("SHA256 mismatch: got %s (err=%v), want %s", sum.SHA256, sErr, wantSHA)
+	}
+	wantMod18 := new(big.Int).Mod(exactVal, new(big.Int).SetUint64(1_000_000_000_000_000_000)).Uint64()
+	if gotMod18 := sum.Mod10e18; gotMod18 != pad18(wantMod18) {
+		t.Fatalf("Mod10e18 = %s, want %018d", gotMod18, wantMod18)
+	}
+	for i, p := range primes {
+		var want uint64
+		if p > 1 {
+			want = new(big.Int).Mod(exactVal, new(big.Int).SetUint64(p)).Uint64()
+		}
+		if sum.Residues[i] != want {
+			t.Errorf("prime[%d]=%d residue=%d, want %d", i, p, sum.Residues[i], want)
+		}
+	}
+	if len(sum.TopLimbs) != 8 {
+		t.Fatalf("len(TopLimbs) = %d, want 8", len(sum.TopLimbs))
+	}
+	for i := 0; i < 8; i++ {
+		wantLimb := binary.LittleEndian.Uint64(rawLimbs[(numLimbs-8+i)*8 : (numLimbs-7+i)*8])
+		if sum.TopLimbs[i] != wantLimb {
+			t.Errorf("TopLimbs[%d] = %x, want %x", i, sum.TopLimbs[i], wantLimb)
+		}
+	}
+
+	// ReadBigInt direct-to-big.Word streaming across > 4096 limbs (GO-PERF-05).
+	gotN, gotVal, rErr := fibc.ReadBigInt(bytes.NewReader(streamBytes))
+	if rErr != nil || gotN != 424242 || gotVal.Cmp(exactVal) != 0 {
+		t.Fatalf("ReadBigInt(40000 limbs) failed: n=%d err=%v eq=%t", gotN, rErr, gotVal != nil && gotVal.Cmp(exactVal) == 0)
+	}
+}
+
+func pad18(v uint64) string {
+	s := new(big.Int).SetUint64(v).String()
+	if len(s) < 18 {
+		return strings.Repeat("0", 18-len(s)) + s
+	}
+	return s
+}
+
+func TestHeaderCheckEarlyAbortAndErrorPrecedence(t *testing.T) {
+	t.Parallel()
+
+	var rawFIBC bytes.Buffer
+	if err := fibc.WriteBigInt(&rawFIBC, 10, fibBig(10)); err != nil {
+		t.Fatalf("WriteBigInt: %v", err)
+	}
+	fakeZstdPayload := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02}, rawFIBC.Bytes()...)
+
+	// 1. Header check aborts immediately on both raw and zstd streams (GO-ANOM-09).
+	sentinel := errors.New("n exceeds parity limit")
+	if _, _, err := fibc.AnalyzeAutoWithHeaderCheck(t.Context(), bytes.NewReader(rawFIBC.Bytes()), nil, nil, func(hdr fibc.Header) error {
+		if hdr.N == 10 {
+			return sentinel
+		}
+		return nil
+	}); !errors.Is(err, sentinel) {
+		t.Fatalf("raw onHeader abort got %v, want sentinel", err)
+	}
+
+	binDir := t.TempDir()
+	helperBytes := buildFakeZstdHelperBinary(t, binDir)
+	exeExt := ""
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
+	}
+	customZstd := filepath.Join(binDir, "zstd-abort"+exeExt)
+	if err := os.WriteFile(customZstd, helperBytes, 0o755); err != nil {
+		t.Fatalf("write custom zstd: %v", err)
+	}
+	decReal := &fibc.ExternalZstdDecompressor{ZstdBin: customZstd}
+
+	if _, isZstd, err := fibc.AnalyzeAutoWithHeaderCheck(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decReal, func(hdr fibc.Header) error {
+		if hdr.N == 10 {
+			return sentinel
+		}
+		return nil
+	}); !isZstd || !errors.Is(err, sentinel) {
+		t.Fatalf("real zstd onHeader abort got (isZstd=%t, err=%v), want (true, sentinel)", isZstd, err)
+	}
+
+	// 2. Structural FIBC error inside a valid zstd stream preserves exact FIBC error (GO-ANOM-10).
+	badMagicInsideZstd := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02}, []byte("NOPE01234567890123456789")...)
+	if _, isZstd, err := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(badMagicInsideZstd), nil, decReal); !isZstd || !errors.Is(err, fibc.ErrInvalidFormat) || !strings.Contains(err.Error(), "bad magic") {
+		t.Fatalf("bad magic inside zstd got (isZstd=%t, err=%v), want bad magic ErrInvalidFormat", isZstd, err)
+	}
+
+	// 3. Same early abort via custom RunCmd (io.Pipe path) must cancel decCtx and return sentinel.
+	decPipe := &fibc.ExternalZstdDecompressor{
+		ZstdBin: customZstd,
+		RunCmd: func(ctx context.Context, spec fibc.CmdSpec) (int, error) {
+			if _, wErr := spec.Out.Write(rawFIBC.Bytes()); wErr != nil {
+				return 1, wErr
+			}
+			<-ctx.Done()
+			return 1, ctx.Err()
+		},
+	}
+	if _, isZstd, err := fibc.AnalyzeAutoWithHeaderCheck(t.Context(), bytes.NewReader(fakeZstdPayload), nil, decPipe, func(fibc.Header) error {
+		return sentinel
+	}); !isZstd || !errors.Is(err, sentinel) {
+		t.Fatalf("pipe onHeader abort got (isZstd=%t, err=%v), want (true, sentinel)", isZstd, err)
+	}
+
+	// 4. Pre-canceled context returns context.Canceled immediately.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := fibc.AnalyzeWithHeaderCheck(canceledCtx, bytes.NewReader(rawFIBC.Bytes()), nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled AnalyzeWithHeaderCheck got %v, want context.Canceled", err)
+	}
 }

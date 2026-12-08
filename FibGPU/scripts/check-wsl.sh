@@ -9,6 +9,49 @@ cd "${REPO_ROOT}"
 
 export PATH="${HOME}/.local/bin:${PATH}"
 
+ensure_go_toolchain() {
+    go_minor_ge_26() {
+        local v="$1"
+        case "$v" in
+            go1.*)
+                local rest="${v#go1.}"
+                local min="${rest%%.*}"
+                [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    if command -v go >/dev/null 2>&1; then
+        local cur_ver
+        cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cur_ver}"; then
+            return 0
+        fi
+    fi
+    local gopath_val best_bin="" best_ver="" candidate cand_ver
+    gopath_val="$(GOTOOLCHAIN=local go env GOPATH 2>/dev/null || echo "${HOME}/go")"
+    shopt -s nullglob
+    for candidate in \
+        "/usr/local/go/bin/go" \
+        "${HOME}/sdk"/go1.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go1.*.linux-*/bin/go; do
+        [ -x "${candidate}" ] || continue
+        cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cand_ver}"; then
+            if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
+                best_ver="${cand_ver}"
+                best_bin="${candidate}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+    if [ -n "${best_bin}" ]; then
+        export PATH="$(dirname "${best_bin}"):${PATH}"
+    fi
+}
+
+ensure_go_toolchain
+
 step() {
     printf '\n==> [check-wsl] %s\n' "$1"
 }
@@ -79,6 +122,9 @@ echo "OK: all ${golden_count} cases from fibonacci_golden.json verified"
 # Step 3: CUDA engine build and host unit tests (0 CU; GPU tests run only if nvidia-smi succeeds).
 step "3. cuda engine gate"
 CUDA_GATE_STATUS="SKIP (nvcc absent)"
+if [ -d "/usr/local/cuda/bin" ]; then
+    export PATH="/usr/local/cuda/bin:${PATH}"
+fi
 if [ -d "/usr/local/cuda-13.0/bin" ]; then
     export PATH="/usr/local/cuda-13.0/bin:${PATH}"
 fi

@@ -9,6 +9,8 @@ cd "${REPO_ROOT}"
 
 if [ -d "/usr/local/cuda-13.0/bin" ]; then
     export PATH="/usr/local/cuda-13.0/bin:${PATH}"
+elif [ -d "/usr/local/cuda/bin" ]; then
+    export PATH="/usr/local/cuda/bin:${PATH}"
 fi
 
 NATIVE_BUILD=0
@@ -38,7 +40,7 @@ if [ "${NATIVE_BUILD}" -eq 1 ]; then
     make -C "${REPO_ROOT}/engines/cuda" remote-build
 else
     echo "==> Building build/fib_cuda fatbinary (sm_75..sm_120) and test binaries"
-    make -C "${REPO_ROOT}/engines/cuda" all
+    make -j"$(nproc)" -C "${REPO_ROOT}/engines/cuda" all
 fi
 
 BIN="${REPO_ROOT}/build/fib_cuda"

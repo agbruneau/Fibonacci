@@ -146,6 +146,15 @@ int main() {
         assert_true(fibcuda::check_cassini_residues(sc.n, primes, fn_mod, fnm1_mod), "scale GPU Cassini");
     }
 
+    // CUDA-ANOM-06: start_bit < 0 must fail cleanly with exit code 4.
+    {
+        fibcuda::CufftComputeResult bad{};
+        std::vector<uint64_t> a{1ULL}, c{1ULL};
+        assert_true(fibcuda::cufft_run_gpu_takahashi(100ULL, -1, 0, a, c, bad) == 4,
+                    "cufft_run_gpu_takahashi start_bit < 0 -> 4");
+        assert_true(bad.exit_code == 4, "cufft_run_gpu_takahashi start_bit < 0 exit_code == 4");
+    }
+
     std::printf("PASS: all cuda-cufft GPU tests\n");
     return 0;
 }

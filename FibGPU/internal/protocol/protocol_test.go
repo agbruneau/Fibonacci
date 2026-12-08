@@ -1,8 +1,10 @@
 package protocol_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -438,3 +440,125 @@ func TestWorkerCrashMapsViaRunSessionToExit4(t *testing.T) {
 		t.Errorf("stray stdout + exit 1: MapWorkerExit=%d, want 3 (err=%v)", got, strayErr)
 	}
 }
+
+func TestSessionOverlapCancellationAndFramingHardening(t *testing.T) {
+	t.Parallel()
+
+	// 1. Prove FibCPU cross-check runs concurrently during worker COMMIT computation (GO-PERF-01).
+	crossStarted := make(chan struct{})
+	workerOutR, workerOutW := io.Pipe()
+	workerInR, workerInW := io.Pipe()
+	go func() {
+		defer func() { _ = workerOutW.Close() }()
+		// Worker waits until CrossCheckFn has already started — succeeds ONLY if overlapped!
+		<-crossStarted
+		_, _ = io.WriteString(workerOutW, validCommit10("cpu-flint", nil))
+		buf := make([]byte, protocol.MaxLineBytes+16)
+		nRead, _ := workerInR.Read(buf)
+		if nRead > 0 {
+			_, _ = io.WriteString(workerOutW, buildProofJSON(t, 10, buf[:nRead], true, true, -1))
+		}
+		_ = workerInR.Close()
+	}()
+
+	res, err := protocol.RunSession(t.Context(), protocol.Config{
+		N:              10,
+		ExpectedEngine: "cpu-flint",
+		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) {
+			close(crossStarted)
+			return "000000000000000055", nil
+		},
+	}, workerOutR, workerInW)
+	_ = workerInW.Close()
+	_ = workerOutR.Close()
+	if err != nil || res.FibCPUCrossCheck == nil || !*res.FibCPUCrossCheck {
+		t.Fatalf("overlapped RunSession failed: res=%+v err=%v", res, err)
+	}
+
+	// 2. When COMMIT fails early, overlapped FibCPU context must be canceled cleanly.
+	fibCanceled := make(chan struct{})
+	var wIn nopWriteCloser
+	_, badErr := protocol.RunSession(t.Context(), protocol.Config{
+		N: 10,
+		CrossCheckFn: func(ctx context.Context, _ uint64) (string, error) {
+			<-ctx.Done()
+			close(fibCanceled)
+			return "", ctx.Err()
+		},
+	}, strings.NewReader("not-json\n"), &wIn)
+	if !errors.Is(badErr, protocol.ErrProtocolViolation) {
+		t.Fatalf("bad COMMIT got %v, want ErrProtocolViolation", badErr)
+	}
+	<-fibCanceled
+
+	// 3. Custom PrimeSource must NOT be touched concurrently or consumed on COMMIT failure.
+	prdPrimes := []uint64{
+		5764607523034235009, 6123456789012345773, 6891234567890123467, 7234567890123456823,
+		7789012345678901279, 8123456789012345743, 8567890123456789067, 9123456789012345697,
+	}
+	var primeBuf bytes.Buffer
+	for _, p := range prdPrimes {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], p)
+		primeBuf.Write(b[:])
+	}
+	resCustom, sentCustom, errCustom := runPipeSession(t, protocol.Config{
+		N:           10,
+		NoFibCPU:    true,
+		PrimeSource: &primeBuf,
+	}, validCommit10("cpu-flint", nil), -1, true, true, "")
+	if errCustom != nil || !sentCustom || resCustom.ChallengePrimesCount != 8 {
+		t.Fatalf("custom PrimeSource session failed: res=%+v sent=%t err=%v", resCustom, sentCustom, errCustom)
+	}
+
+	// 4. ReadBoundedJSONLine works with a tiny 16-byte bufio.Reader and still caps at MaxLineBytes (GO-ANOM-15).
+	line := validCommit10("cpu-flint", nil)
+	gotLine, rErr := protocol.ReadBoundedJSONLine(bufio.NewReaderSize(strings.NewReader(line), 16))
+	if rErr != nil || string(gotLine) != line {
+		t.Fatalf("small bufio.Reader ReadBoundedJSONLine got (%q, %v)", string(gotLine), rErr)
+	}
+	tooLong := strings.Repeat("a", protocol.MaxLineBytes) + "\n"
+	if _, lErr := protocol.ReadBoundedJSONLine(bufio.NewReaderSize(strings.NewReader(tooLong), 16)); !errors.Is(lErr, protocol.ErrProtocolViolation) {
+		t.Fatalf("small bufio.Reader oversized line got %v, want ErrProtocolViolation", lErr)
+	}
+
+	// 5. Duplicate JSON keys must be rejected as ErrProtocolViolation (GO-ANOM-15).
+	dupCommit := strings.Replace(line, `"type":"COMMIT",`, `"type":"COMMIT","type":"COMMIT",`, 1)
+	if _, dErr := protocol.DecodeCommit([]byte(dupCommit)); !errors.Is(dErr, protocol.ErrProtocolViolation) {
+		t.Fatalf("duplicate JSON key got %v, want ErrProtocolViolation", dErr)
+	}
+
+	// 6. Canceled context during blocking read propagates context.Canceled (GO-ANOM-15).
+	cCtx, cCancel := context.WithCancel(t.Context())
+	rPipe, wPipe := io.Pipe()
+	go func() {
+		cCancel()
+		_ = wPipe.CloseWithError(errors.New("pipe broken after cancel"))
+	}()
+	var cIn nopWriteCloser
+	if _, cErr := protocol.RunSession(cCtx, protocol.Config{N: 10, NoFibCPU: true}, rPipe, &cIn); !errors.Is(cErr, context.Canceled) {
+		t.Fatalf("canceled mid-read got %v, want context.Canceled", cErr)
+	}
+	_ = rPipe.Close()
+
+	// 7. Failing workerIn.Write returns ErrWorkerInfra; CrossCheckFn returning context.Canceled propagates context.Canceled.
+	if _, wErr := protocol.RunSession(t.Context(), protocol.Config{N: 10, NoFibCPU: true}, strings.NewReader(line), errWriteCloser{}); !errors.Is(wErr, protocol.ErrWorkerInfra) {
+		t.Fatalf("failing workerIn.Write got %v, want ErrWorkerInfra", wErr)
+	}
+	ccCtx, ccCancel := context.WithCancel(t.Context())
+	var ccIn nopWriteCloser
+	if _, ccErr := protocol.RunSession(ccCtx, protocol.Config{
+		N: 10,
+		CrossCheckFn: func(context.Context, uint64) (string, error) {
+			ccCancel()
+			return "", context.Canceled
+		},
+	}, strings.NewReader(line), &ccIn); !errors.Is(ccErr, context.Canceled) {
+		t.Fatalf("canceled CrossCheckFn got %v, want context.Canceled", ccErr)
+	}
+}
+
+type errWriteCloser struct{}
+
+func (errWriteCloser) Write([]byte) (int, error) { return 0, errors.New("write broken") }
+func (errWriteCloser) Close() error              { return nil }

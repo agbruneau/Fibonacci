@@ -365,6 +365,165 @@ void test_fibc_and_protocol() {
     unlink(tmp_zst);
 }
 
+void test_regression_anomalies_and_shani() {
+    // 1. CUDA-ANOM-01: try_top18_window with bitlen < WindowBits (129..255 bits) must not UB-shift by 64.
+    // 10^40 = 0x1d6329f1c35ca4bfabb9f5610000000000 (133 bits, 3 limbs): test 10^40 - 1, 10^40, 10^40 + 1!
+    std::vector<uint64_t> p10_40 = fibcuda::detail::mpn_pow10_vec(40ULL);
+    assert_true(p10_40.size() == 3u, "10^40 has 3 limbs");
+    uint64_t bl_40 = fibcuda::limbs_bitlen(p10_40.data(), p10_40.size());
+    assert_true(bl_40 == 133ULL, "10^40 bitlen == 133");
+
+    std::vector<uint64_t> p10_40_m1 = p10_40;
+    {
+        uint64_t borrow = 1ULL;
+        for (size_t i = 0; i < p10_40_m1.size() && borrow; ++i) {
+            uint64_t prev = p10_40_m1[i];
+            p10_40_m1[i] = prev - borrow;
+            borrow = (prev < borrow) ? 1ULL : 0ULL;
+        }
+    }
+    std::vector<uint64_t> p10_40_p1 = p10_40;
+    p10_40_p1[0] += 1ULL;
+
+    char t18[19]{};
+    // Direct call to <9, 256> and <9, 512> on 133-bit value exercises bitlen < WindowBits (shift == 0, top[nw-1] == 0).
+    assert_true(fibcuda::detail::try_top18_window<9, 256>(p10_40_m1.data(), p10_40_m1.size(), bl_40, t18),
+                "try_top18_window<9,256> on 10^40 - 1");
+    assert_true(std::strcmp(t18, "999999999999999999") == 0, "10^40 - 1 top18 == 999999999999999999");
+    assert_true(fibcuda::detail::try_top18_window<9, 512>(p10_40_p1.data(), p10_40_p1.size(), bl_40, t18),
+                "try_top18_window<9,512> on 10^40 + 1");
+    assert_true(std::strcmp(t18, "100000000000000000") == 0, "10^40 + 1 top18 == 100000000000000000");
+    assert_true(fibcuda::compute_top18(p10_40_m1.data(), p10_40_m1.size(), bl_40, t18), "compute_top18 10^40 - 1");
+    assert_true(std::strcmp(t18, "999999999999999999") == 0, "compute_top18 10^40 - 1 exact");
+    assert_true(fibcuda::compute_top18(p10_40.data(), p10_40.size(), bl_40, t18), "compute_top18 10^40");
+    assert_true(std::strcmp(t18, "100000000000000000") == 0, "compute_top18 10^40 exact");
+    assert_true(fibcuda::compute_top18(p10_40_p1.data(), p10_40_p1.size(), bl_40, t18), "compute_top18 10^40 + 1");
+    assert_true(std::strcmp(t18, "100000000000000000") == 0, "compute_top18 10^40 + 1 exact");
+
+    // 2. CUDA-ANOM-07: write_fibc_file_streamed rejects non-canonical top limb and unlinks target file.
+    {
+        char tmp_bad[] = "/tmp/fibcuda_bad_canon_XXXXXX";
+        int fd = mkstemp(tmp_bad);
+        assert_true(fd >= 0, "mkstemp bad canon");
+        close(fd);
+        auto bad_reader = [](size_t, size_t count, uint64_t* dst) -> bool {
+            for (size_t i = 0; i < count; ++i) dst[i] = 0ULL;
+            return true;
+        };
+        assert_true(!fibcuda::write_fibc_file_streamed(tmp_bad, 10ULL, 6ULL, 1u, bad_reader, false),
+                    "write_fibc_file_streamed must reject top_limb == 0");
+        assert_true(access(tmp_bad, F_OK) != 0, "failed write_fibc_file_streamed must unlink file");
+    }
+
+    // 3. CUDA-ANOM-08: mpn_div_vec guards empty denominator.
+    {
+        std::vector<uint64_t> num{12345ULL};
+        std::vector<uint64_t> empty_den;
+        assert_true(fibcuda::detail::mpn_div_vec(num, empty_den).empty(), "mpn_div_vec empty den safe");
+    }
+
+    // 4. CUDA-ANOM-09: cufft_next_fft_len terminates cleanly on extreme inputs.
+    assert_true(fibcuda::cufft_next_fft_len(1ULL << 62) == (1ULL << 63), "cufft_next_fft_len bounded");
+
+    // 5. CUDA-ANOM-12: powmod_u64 mod<=1, leading-zero prime rejection, Cassini overflow-safe for p > 2^63.
+    assert_true(fibcuda::powmod_u64(5ULL, 0ULL, 1ULL) == 0ULL, "powmod_u64(..., 0, 1) == 0");
+    assert_true(fibcuda::powmod_u64(5ULL, 3ULL, 0ULL) == 0ULL, "powmod_u64(..., 0) == 0");
+
+    uint64_t primes_out[8]{};
+    const char* lead0_chal =
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "[\"05764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
+        "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
+        "\"8567890123456789067\",\"9123456789012345697\"]}\n";
+    assert_true(!fibcuda::parse_challenge_line(lead0_chal, std::strlen(lead0_chal), primes_out),
+                "leading-zero challenge prime rejected");
+
+    // Cassini with p > 2^63 (e.g. Goldilocks P1) and huge residues near P1 - 1 (rn + rnm1 > 2^64).
+    // F(n-1) = P1 - 2, F(n) = P1 - 1 -> F(n+1) = P1 - 3 (mod P1).
+    // F(n+1)*F(n-1) - F(n)^2 = (-3)*(-2) - (-1)^2 = 6 - 1 = 5 (not +/-1).
+    // Use real Fibonacci values mod P1: n = 94 (even), shift check on P1 = 2^64 - 2^32 + 1 (> 2^63):
+    // Take n = 2 (even): F(2)=1, F(1)=1 -> ok; take symbolic high residues rn = P1 - 1, rnm1 = P1 - 1 ->
+    // wait: (-1 + -1)*(-1) - (-1)^2 = 2 - 1 = +1 == (-1)^0 (even n)! Exact!
+    {
+        constexpr uint64_t big_p = 0xffffffff00000001ULL; // P1 > 2^63
+        uint64_t big_primes[8] = {big_p, big_p, big_p, big_p, big_p, big_p, big_p, big_p};
+        uint64_t rn[8] = {big_p - 1ULL, big_p - 1ULL, big_p - 1ULL, big_p - 1ULL,
+                          big_p - 1ULL, big_p - 1ULL, big_p - 1ULL, big_p - 1ULL};
+        uint64_t rnm1[8] = {big_p - 1ULL, big_p - 1ULL, big_p - 1ULL, big_p - 1ULL,
+                            big_p - 1ULL, big_p - 1ULL, big_p - 1ULL, big_p - 1ULL};
+        assert_true(fibcuda::check_cassini_residues(2ULL, big_primes, rn, rnm1),
+                    "check_cassini_residues overflow-safe for p > 2^63");
+    }
+
+    // 6. CUDA-PERF-09 & ANOM-16: SHA-NI vs scalar parity across multi-block buffers and unaligned updates.
+    {
+        std::vector<uint8_t> msg(1000u * 64u + 59u);
+        uint64_t s = 0x123456789abcdef0ULL;
+        for (size_t i = 0; i < msg.size(); ++i) {
+            s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+            msg[i] = static_cast<uint8_t>(s >> 56);
+        }
+
+        // Scalar reference block-by-block.
+        fibcuda::Sha256Ctx ref_ctx{};
+        fibcuda::sha256_init(&ref_ctx);
+        for (size_t blk = 0; blk < 1000u; ++blk) {
+            fibcuda::sha256_transform_scalar(ref_ctx.state, msg.data() + blk * 64u);
+        }
+        ref_ctx.count = 1000u * 64u;
+        std::memcpy(ref_ctx.buffer, msg.data() + 1000u * 64u, 59u);
+        ref_ctx.count += 59u;
+        // Finish scalar padding manually.
+        uint64_t total_bits = ref_ctx.count * 8u;
+        ref_ctx.buffer[59] = 0x80u;
+        std::memset(ref_ctx.buffer + 60, 0, 4u);
+        fibcuda::sha256_transform_scalar(ref_ctx.state, ref_ctx.buffer);
+        std::memset(ref_ctx.buffer, 0, 56u);
+        for (int i = 0; i < 8; ++i) {
+            ref_ctx.buffer[56 + i] = static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xffu);
+        }
+        fibcuda::sha256_transform_scalar(ref_ctx.state, ref_ctx.buffer);
+        uint8_t ref_dig[32]{};
+        for (int i = 0; i < 8; ++i) {
+            ref_dig[4 * i + 0] = static_cast<uint8_t>((ref_ctx.state[i] >> 24) & 0xffu);
+            ref_dig[4 * i + 1] = static_cast<uint8_t>((ref_ctx.state[i] >> 16) & 0xffu);
+            ref_dig[4 * i + 2] = static_cast<uint8_t>((ref_ctx.state[i] >> 8) & 0xffu);
+            ref_dig[4 * i + 3] = static_cast<uint8_t>(ref_ctx.state[i] & 0xffu);
+        }
+
+        // Dispatched SHA-256 (SHA-NI when supported) in one shot AND split at odd offsets (1, 13, 63, 129, rest).
+        fibcuda::Sha256Ctx fast_ctx{};
+        fibcuda::sha256_init(&fast_ctx);
+        fibcuda::sha256_update(&fast_ctx, msg.data(), msg.size());
+        uint8_t fast_dig[32]{};
+        fibcuda::sha256_final(&fast_ctx, fast_dig);
+        assert_true(std::memcmp(ref_dig, fast_dig, 32u) == 0, "SHA-256 dispatched == scalar (1000 blocks + 59B)");
+
+        fibcuda::Sha256Ctx chunked_ctx{};
+        fibcuda::sha256_init(&chunked_ctx);
+        size_t off = 0u;
+        const size_t splits[] = {1u, 13u, 63u, 129u, 512u, 4097u};
+        for (size_t sp : splits) {
+            fibcuda::sha256_update(&chunked_ctx, msg.data() + off, sp);
+            off += sp;
+        }
+        fibcuda::sha256_update(&chunked_ctx, msg.data() + off, msg.size() - off);
+        uint8_t chunked_dig[32]{};
+        fibcuda::sha256_final(&chunked_ctx, chunked_dig);
+        assert_true(std::memcmp(ref_dig, chunked_dig, 32u) == 0, "SHA-256 chunked update == scalar");
+
+        // Verify Mersenne fast path in reduce_limbs_mod_u64 matches naive.
+        std::vector<uint64_t> rlimbs(500);
+        for (size_t i = 0; i < rlimbs.size(); ++i) {
+            s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+            rlimbs[i] = s;
+        }
+        uint64_t got_p = fibcuda::reduce_limbs_mod_u64(rlimbs.data(), rlimbs.size(), fibcuda::INTERNAL_CHECK_PRIME);
+        uint64_t want_p = fibcuda::ntt_reduce_mod_pint_host_impl(rlimbs.data(), rlimbs.size());
+        assert_true(got_p == want_p, "reduce_limbs_mod_u64 Mersenne fast path == host impl");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -374,6 +533,7 @@ int main() {
     test_roe_and_fp64_guards();
     test_vram_budget_formulas();
     test_fibc_and_protocol();
+    test_regression_anomalies_and_shani();
     std::printf("PASS: all cuda-cufft host tests (0 CU)\n");
     return 0;
 }

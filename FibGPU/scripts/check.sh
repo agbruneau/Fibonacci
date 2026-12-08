@@ -10,6 +10,51 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
+export PATH="${HOME}/.local/bin:${PATH}"
+
+ensure_go_toolchain() {
+    go_minor_ge_26() {
+        local v="$1"
+        case "$v" in
+            go1.*)
+                local rest="${v#go1.}"
+                local min="${rest%%.*}"
+                [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    if command -v go >/dev/null 2>&1; then
+        local cur_ver
+        cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cur_ver}"; then
+            return 0
+        fi
+    fi
+    local gopath_val best_bin="" best_ver="" candidate cand_ver
+    gopath_val="$(GOTOOLCHAIN=local go env GOPATH 2>/dev/null || echo "${HOME}/go")"
+    shopt -s nullglob
+    for candidate in \
+        "/usr/local/go/bin/go" \
+        "${HOME}/sdk"/go1.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go1.*.linux-*/bin/go; do
+        [ -x "${candidate}" ] || continue
+        cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cand_ver}"; then
+            if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
+                best_ver="${cand_ver}"
+                best_bin="${candidate}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+    if [ -n "${best_bin}" ]; then
+        export PATH="$(dirname "${best_bin}"):${PATH}"
+    fi
+}
+
+ensure_go_toolchain
+
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
 
@@ -76,10 +121,12 @@ echo "OK: go test -race -shuffle=on"
 step "4. arch_test, invariants_test, golden FIBC vectors, and closed-stderr binary check"
 go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
 vec_count=0
+shopt -s nullglob
 for f in contracts/fib_*.fibc; do
     ./build/fibgpu verify --no-fibcpu -q "$f" >/dev/null
     vec_count=$((vec_count + 1))
 done
+shopt -u nullglob
 if [ "${vec_count}" -ne 6 ]; then
     echo "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found ${vec_count}"
     exit 1

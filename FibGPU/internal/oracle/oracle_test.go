@@ -2,6 +2,8 @@ package oracle_test
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"math/big"
 	"os"
@@ -174,6 +176,34 @@ func TestForbiddenPrimesAndChallengeSampling(t *testing.T) {
 		drawnSet[p] = struct{}{}
 	}
 
+	// Explicit crypto/rand.Reader exercises the batched fast path (GO-PERF-07).
+	if randPrimes, rErr := oracle.DrawChallengePrimes(rand.Reader); rErr != nil {
+		t.Fatalf("DrawChallengePrimes(rand.Reader): %v", rErr)
+	} else {
+		for _, p := range randPrimes {
+			if !oracle.ValidateChallengePrime(p) {
+				t.Errorf("rand.Reader prime %d failed ValidateChallengePrime", p)
+			}
+		}
+	}
+
+	// Deterministic custom reader exercises the exact unbatched 8-byte read path.
+	var customBuf bytes.Buffer
+	for _, p := range prdExample {
+		var b [8]byte
+		binary.BigEndian.PutUint64(b[:], p)
+		customBuf.Write(b[:])
+	}
+	detPrimes, dErr := oracle.DrawChallengePrimes(&customBuf)
+	if dErr != nil {
+		t.Fatalf("DrawChallengePrimes(deterministic): %v", dErr)
+	}
+	for i, want := range prdExample {
+		if detPrimes[i] != want {
+			t.Errorf("detPrimes[%d] = %d, want %d", i, detPrimes[i], want)
+		}
+	}
+
 	// Deterministic failing reader triggers clean error.
 	if _, rErr := oracle.DrawChallengePrimes(bytes.NewReader(nil)); rErr == nil {
 		t.Error("expected DrawChallengePrimes failure on empty reader")
@@ -186,6 +216,7 @@ func TestForbiddenPrimesAndChallengeSampling(t *testing.T) {
 		oracle.MaxChallengePrimeExclusive,
 		oracle.MinChallengePrime + 2, // even composite in range
 		oracle.MinChallengePrime + 1, // 2^62+1 is composite (divisible by 5)
+		oracle.MinChallengePrime + 5, // divisible by 3
 		oracle.ForbiddenPrimes[2],
 	} {
 		if oracle.ValidateChallengePrime(badP) {

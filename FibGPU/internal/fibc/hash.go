@@ -1,6 +1,7 @@
 package fibc
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,9 +10,16 @@ import (
 	"io"
 	"math/big"
 	"math/bits"
+	"runtime"
+	"sync"
 )
 
-const mod10e18 uint64 = 1_000_000_000_000_000_000
+const (
+	mod10e18          uint64 = 1_000_000_000_000_000_000
+	analyzeChunkLog2         = 15
+	analyzeChunkLimbs uint64 = 1 << analyzeChunkLog2
+	parallelMinLimbs  uint64 = 8192
+)
 
 // Summary holds all cryptographic and modular values computed in one streaming pass over FIBC v1.
 type Summary struct {
@@ -27,16 +35,34 @@ type Summary struct {
 // Analyze streams an uncompressed FIBC v1 stream once, validating all 3 uniqueness
 // rules while computing SHA-256, F(n) mod 10^18, top limbs (up to 8), and F(n) mod p_i.
 func Analyze(r io.Reader, primes []uint64) (Summary, error) {
+	return AnalyzeWithHeaderCheck(context.Background(), r, primes, nil)
+}
+
+// AnalyzeWithHeaderCheck streams an uncompressed FIBC v1 stream once, invoking onHeader
+// immediately after validating the 24-byte header and checking ctx between 256 KiB chunks.
+func AnalyzeWithHeaderCheck(ctx context.Context, r io.Reader, primes []uint64, onHeader func(Header) error) (Summary, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Summary{}, err
+	}
+
 	hdr, rawHdr, err := ReadHeader(r)
 	if err != nil {
 		return Summary{}, err
+	}
+	if onHeader != nil {
+		if cbErr := onHeader(hdr); cbErr != nil {
+			return Summary{}, cbErr
+		}
 	}
 
 	hasher := sha256.New()
 	_, _ = hasher.Write(rawHdr[:])
 
-	red := newStreamReducers(primes)
-	topWindow, topLimb, err := streamLimbsForAnalyze(r, hasher, hdr.Limbs, &red)
+	reducers := newModReducers(primes)
+	topWindow, topLimb, err := streamLimbsForAnalyze(ctx, r, hasher, hdr.Limbs, reducers)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -47,14 +73,19 @@ func Analyze(r io.Reader, primes []uint64) (Summary, error) {
 		return Summary{}, eofErr
 	}
 
+	residues := make([]uint64, len(primes))
+	for i := range primes {
+		residues[i] = reducers[i+1].acc
+	}
+
 	return Summary{
 		N:        hdr.N,
 		Bitlen:   hdr.Bitlen,
 		NumLimbs: hdr.Limbs,
 		SHA256:   hex.EncodeToString(hasher.Sum(nil)),
-		Mod10e18: fmt.Sprintf("%018d", red.mod18Acc),
+		Mod10e18: fmt.Sprintf("%018d", reducers[0].acc),
 		TopLimbs: topWindow,
-		Residues: red.primeAccs,
+		Residues: residues,
 	}, nil
 }
 
@@ -76,89 +107,187 @@ func SHA256FromBigInt(n uint64, val *big.Int) (sha256Hex string, bitlen, numLimb
 	return hex.EncodeToString(hasher.Sum(nil)), bitlen, LimbsCount(bitlen), nil
 }
 
-type streamReducers struct {
-	mod18Acc  uint64
-	mod18Pow  uint64
-	mod18R64  uint64
-	primes    []uint64
-	primeAccs []uint64
-	primePows []uint64
-	primeR64s []uint64
+type modReducer struct {
+	m      uint64
+	d      uint64 // m << shift (normalized so MSB is 1)
+	v      uint64 // Moller-Granlund reciprocal floor((2^128-1)/d) - 2^64
+	shift  uint
+	rChunk uint64 // (2^64)^analyzeChunkLimbs mod m
+	acc    uint64
+	pow    uint64
 }
 
-func newStreamReducers(primes []uint64) streamReducers {
-	r64Mod18 := mod64Pow2_64(mod10e18)
-	pAccs := make([]uint64, len(primes))
-	pPows := make([]uint64, len(primes))
-	pR64s := make([]uint64, len(primes))
-	for idx, p := range primes {
-		pPows[idx] = 1 % p
-		pR64s[idx] = mod64Pow2_64(p)
+func newModReducers(primes []uint64) []modReducer {
+	reducers := make([]modReducer, 1+len(primes))
+	reducers[0] = newModReducer(mod10e18)
+	for i, p := range primes {
+		reducers[i+1] = newModReducer(p)
 	}
-	return streamReducers{
-		mod18Pow:  1,
-		mod18R64:  r64Mod18,
-		primes:    primes,
-		primeAccs: pAccs,
-		primePows: pPows,
-		primeR64s: pR64s,
+	return reducers
+}
+
+func newModReducer(m uint64) modReducer {
+	if m <= 1 {
+		return modReducer{m: m}
+	}
+	shift := uint(bits.LeadingZeros64(m))
+	d := m << shift
+	v, _ := bits.Div64(^d, ^uint64(0), d)
+	_, r64 := bits.Div64(1, 0, m)
+	// analyzeChunkLimbs = 1 << analyzeChunkLog2 => analyzeChunkLog2 squarings yield (2^64)^analyzeChunkLimbs mod m.
+	rChunk := r64
+	for i := 0; i < analyzeChunkLog2; i++ {
+		rChunk = mulMod64(rChunk, rChunk, m)
+	}
+	return modReducer{
+		m:      m,
+		d:      d,
+		v:      v,
+		shift:  shift,
+		rChunk: rChunk,
+		pow:    1,
 	}
 }
 
-func (sr *streamReducers) feedLimb(limb uint64) {
-	sr.mod18Acc = addMulMod64(sr.mod18Acc, limb, sr.mod18Pow, mod10e18)
-	sr.mod18Pow = mulMod64(sr.mod18Pow, sr.mod18R64, mod10e18)
-	for i, p := range sr.primes {
-		sr.primeAccs[i] = addMulMod64(sr.primeAccs[i], limb, sr.primePows[i], p)
-		sr.primePows[i] = mulMod64(sr.primePows[i], sr.primeR64s[i], p)
+// rem128Preinv returns (u1*2^64 + u0) mod d using Moller-Granlund Algorithm 4,
+// requiring u1 < d and d >= 2^63.
+func rem128Preinv(u1, u0, d, v uint64) uint64 {
+	q1, q0 := bits.Mul64(v, u1)
+	q0, carry := bits.Add64(q0, u0, 0)
+	q1, _ = bits.Add64(q1, u1, carry)
+	q1++
+	r := u0 - q1*d
+	if r > q0 {
+		r += d
+	}
+	if r >= d {
+		r -= d
+	}
+	return r
+}
+
+func (r *modReducer) feedChunk(limbs []uint64, updatePow bool) {
+	if r.m <= 1 || len(limbs) == 0 {
+		return
+	}
+	d := r.d
+	v := r.v
+	shift := r.shift
+	var h uint64
+	if shift == 0 {
+		for i := len(limbs) - 1; i >= 0; i-- {
+			h = rem128Preinv(h, limbs[i], d, v)
+		}
+	} else {
+		invShift := 64 - shift
+		for i := len(limbs) - 1; i >= 0; i-- {
+			limb := limbs[i]
+			u1 := (h << shift) | (limb >> invShift)
+			u0 := limb << shift
+			h = rem128Preinv(u1, u0, d, v) >> shift
+		}
+	}
+	r.acc = addMulMod64(r.acc, h, r.pow, r.m)
+	if updatePow {
+		r.pow = mulMod64(r.pow, r.rChunk, r.m)
 	}
 }
 
-func streamLimbsForAnalyze(r io.Reader, hasher hash.Hash, count uint64, red *streamReducers) (topWindow []uint64, topLimb uint64, err error) {
+func streamLimbsForAnalyze(ctx context.Context, r io.Reader, hasher hash.Hash, count uint64, reducers []modReducer) (topWindow []uint64, topLimb uint64, err error) {
 	if count == 0 {
 		return nil, 0, nil
 	}
-	const (
-		chunkLimbs    = 4096
-		topWindowSize = 8
-	)
-	buf := make([]byte, chunkLimbs*8)
+	const topWindowSize = 8
+	chunkCap := min(count, analyzeChunkLimbs)
+	buf := make([]byte, chunkCap*8)
+	limbs := make([]uint64, chunkCap)
 	var ring [topWindowSize]uint64
 	var seen uint64
 	remaining := count
+	parallel := count >= parallelMinLimbs && runtime.GOMAXPROCS(0) > 1
 
 	for remaining > 0 {
-		batch := min(remaining, chunkLimbs)
+		if cErr := ctx.Err(); cErr != nil {
+			return nil, 0, cErr
+		}
+		batch := min(remaining, analyzeChunkLimbs)
 		byteLen := int(batch * 8)
 		if rErr := readExact(r, buf[:byteLen]); rErr != nil {
 			return nil, 0, rErr
 		}
-		_, _ = hasher.Write(buf[:byteLen])
 		for i := uint64(0); i < batch; i++ {
-			limb := binary.LittleEndian.Uint64(buf[i*8 : (i+1)*8])
-			red.feedLimb(limb)
-			ring[seen%topWindowSize] = limb
-			topLimb = limb
-			seen++
+			limbs[i] = binary.LittleEndian.Uint64(buf[i*8 : (i+1)*8])
 		}
+		updateTopWindow(&ring, &seen, limbs[:batch])
+		topLimb = limbs[batch-1]
 		remaining -= batch
+		processChunk(buf[:byteLen], limbs[:batch], remaining > 0, parallel, hasher, reducers)
 	}
 
-	keep := int(min(seen, topWindowSize))
-	topWindow = make([]uint64, keep)
-	start := seen - uint64(keep)
-	for i := 0; i < keep; i++ {
-		topWindow[i] = ring[(start+uint64(i))%topWindowSize]
-	}
-	return topWindow, topLimb, nil
+	return extractTopWindow(&ring, seen), topLimb, nil
 }
 
-func mod64Pow2_64(m uint64) uint64 {
-	if m <= 1 {
-		return 0
+func updateTopWindow(ring *[8]uint64, seen *uint64, batch []uint64) {
+	const topWindowSize = 8
+	start := 0
+	if len(batch) > topWindowSize {
+		start = len(batch) - topWindowSize
+		*seen += uint64(start)
 	}
-	_, rem := bits.Div64(1, 0, m)
-	return rem
+	for i := start; i < len(batch); i++ {
+		ring[*seen%topWindowSize] = batch[i]
+		*seen++
+	}
+}
+
+func extractTopWindow(ring *[8]uint64, seen uint64) []uint64 {
+	const topWindowSize = 8
+	keep := int(min(seen, topWindowSize))
+	out := make([]uint64, keep)
+	start := seen - uint64(keep)
+	for i := 0; i < keep; i++ {
+		out[i] = ring[(start+uint64(i))%topWindowSize]
+	}
+	return out
+}
+
+func processChunk(raw []byte, limbs []uint64, updatePow, parallel bool, hasher hash.Hash, reducers []modReducer) {
+	if !parallel {
+		_, _ = hasher.Write(raw)
+		for i := range reducers {
+			reducers[i].feedChunk(limbs, updatePow)
+		}
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_, _ = hasher.Write(raw)
+	}()
+
+	workers := min(max(runtime.GOMAXPROCS(0)-1, 1), len(reducers))
+	chunk := (len(reducers) + workers - 1) / workers
+	for w := 1; w < workers; w++ {
+		lo := w * chunk
+		if lo >= len(reducers) {
+			break
+		}
+		hi := min(lo+chunk, len(reducers))
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			for i := start; i < end; i++ {
+				reducers[i].feedChunk(limbs, updatePow)
+			}
+		}(lo, hi)
+	}
+	firstEnd := min(chunk, len(reducers))
+	for i := 0; i < firstEnd; i++ {
+		reducers[i].feedChunk(limbs, updatePow)
+	}
+	wg.Wait()
 }
 
 func mulMod64(a, b, m uint64) uint64 {
@@ -170,11 +299,11 @@ func mulMod64(a, b, m uint64) uint64 {
 	return rem
 }
 
-func addMulMod64(acc, limb, pow, m uint64) uint64 {
+func addMulMod64(acc, val, pow, m uint64) uint64 {
 	if m <= 1 {
 		return 0
 	}
-	term := mulMod64(limb, pow, m)
+	term := mulMod64(val, pow, m)
 	sum, carry := bits.Add64(acc, term, 0)
 	if carry != 0 || sum >= m {
 		sum -= m

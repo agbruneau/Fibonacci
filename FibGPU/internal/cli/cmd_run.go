@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +21,37 @@ import (
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/oracle"
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/protocol"
 )
+
+const (
+	workerWaitDelay    = 5 * time.Second
+	maxWorkerStderrCap = 64 * 1024
+)
+
+type syncLimitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	cap int
+}
+
+func (l *syncLimitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rem := l.cap - l.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = l.buf.Write(p)
+		} else {
+			_, _ = l.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
+func (l *syncLimitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
 
 type workerProcess interface {
 	Stdout() io.Reader
@@ -95,10 +128,13 @@ func runLocalWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps
 		defer cancel()
 	}
 
-	workerBin, code, err := prepareLocalDependencies(cfg, deps)
+	workerBin, fibcpuBin, code, err := prepareLocalDependencies(cfg, deps)
 	if err != nil {
 		RenderError(streams.Err, err.Error())
 		return code
+	}
+	if fibcpuBin != "" {
+		cfg.FibCPUBin = fibcpuBin
 	}
 
 	tmpBin, tmpDec, eErr := prepareLocalExportTemps(cfg)
@@ -106,14 +142,18 @@ func runLocalWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps
 		RenderError(streams.Err, eErr.Error())
 		return ExitInfra
 	}
-	cleanTemps := func() {
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
 		if tmpBin != "" {
 			_ = os.Remove(tmpBin)
 		}
 		if tmpDec != "" {
 			_ = os.Remove(tmpDec)
 		}
-	}
+	}()
 
 	if !cfg.Quiet {
 		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) locally with %s", cfg.N, cfg.EffectiveEngine))
@@ -122,16 +162,15 @@ func runLocalWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps
 	args := buildWorkerArgs(cfg, tmpBin, tmpDec)
 	protoRes, pCode, pErr := executeWorkerProtocol(ctx, cfg, deps, workerBin, args)
 	if pErr != nil {
-		cleanTemps()
 		RenderError(streams.Err, pErr.Error())
 		return pCode
 	}
 
 	if fErr := finalizeExportRenames(tmpBin, cfg.ExportBin, tmpDec, cfg.ExportDec); fErr != nil {
-		cleanTemps()
 		RenderError(streams.Err, fErr.Error())
 		return ExitInfra
 	}
+	committed = true
 
 	res := buildRunResult(cfg, TargetLocal, protoRes, time.Since(start), 0)
 	if wErr := RenderRun(streams.Out, res, cfg.JSON); wErr != nil {
@@ -149,10 +188,13 @@ func runColabWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps
 		defer cancel()
 	}
 
-	workerBin, code, err := prepareLocalDependencies(cfg, deps)
+	workerBin, fibcpuBin, code, err := prepareLocalDependencies(cfg, deps)
 	if err != nil {
 		RenderError(streams.Err, err.Error())
 		return code
+	}
+	if fibcpuBin != "" {
+		cfg.FibCPUBin = fibcpuBin
 	}
 
 	client := resolveRunColabClient(cfg, deps)
@@ -248,7 +290,9 @@ func executeColabSession(
 }
 
 func buildRemoteExportTemps(cfg RunConfig) (remoteBinTmp, remoteDecTmp string) {
-	stamp := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	var rnd [8]byte
+	_, _ = rand.Read(rnd[:])
+	stamp := fmt.Sprintf("%d-%d-%s", os.Getpid(), time.Now().UnixNano(), hex.EncodeToString(rnd[:]))
 	if cfg.ExportBin != "" {
 		ext := ".fibc"
 		if cfg.Zstd {
@@ -381,7 +425,8 @@ func runColabWorkerStream(
 		sCode, msg := mapColabError(ctx, sErr)
 		return protocol.Result{}, sCode, errors.New(msg)
 	}
-	if stream == nil || stream.Stdout == nil || stream.Stdin == nil {
+	if stream == nil || stream.Stdout == nil || stream.Stdin == nil || stream.Wait == nil {
+		closeColabStream(stream)
 		sshCancel()
 		return protocol.Result{}, ExitInfra, errors.New("incomplete Colab SSH stream")
 	}
@@ -448,7 +493,7 @@ func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result,
 	}
 }
 
-func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact string, code int, err error) {
+func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact, fibcpuBin string, code int, err error) {
 	if cfg.Target == TargetColab && cfg.RemoteBuild {
 		resolveSource := deps.resolveCUDASourceDir
 		if resolveSource == nil {
@@ -456,7 +501,7 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact strin
 		}
 		srcDir, sErr := resolveSource()
 		if sErr != nil {
-			return "", ExitInfra, sErr
+			return "", "", ExitInfra, sErr
 		}
 		workerArtifact = srcDir
 	} else {
@@ -466,28 +511,31 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact strin
 		}
 		workerBin, wErr := resolveWorker(cfg.Target, cfg.EffectiveEngine)
 		if wErr != nil {
-			return "", ExitInfra, wErr
+			return "", "", ExitInfra, wErr
 		}
 		workerArtifact = workerBin
 	}
 
+	fibcpuBin = cfg.FibCPUBin
 	if !cfg.NoFibCPU && deps.crossCheckFn == nil {
 		resolveFG := deps.resolveFibCPU
 		if resolveFG == nil {
 			resolveFG = oracle.ResolveFibCPUBin
 		}
-		if _, fErr := resolveFG(cfg.FibCPUBin); fErr != nil {
-			return "", ExitInfra, fErr
+		resolved, fErr := resolveFG(cfg.FibCPUBin)
+		if fErr != nil {
+			return "", "", ExitInfra, fErr
 		}
+		fibcpuBin = resolved
 	}
 
 	if dErr := validateExportDest(cfg.ExportBin); dErr != nil {
-		return "", ExitInfra, dErr
+		return "", "", ExitInfra, dErr
 	}
 	if dErr := validateExportDest(cfg.ExportDec); dErr != nil {
-		return "", ExitInfra, dErr
+		return "", "", ExitInfra, dErr
 	}
-	return workerArtifact, ExitOK, nil
+	return workerArtifact, fibcpuBin, ExitOK, nil
 }
 
 func validateExportDest(dest string) error {
@@ -553,35 +601,29 @@ func finalizeExportRenames(tmpBin, dstBin, tmpDec, dstDec string) error {
 	return nil
 }
 
+func buildCUDAWorkerArgs(cfg RunConfig, mode, exportBin string) []string {
+	args := []string{
+		"--mode", mode,
+		"--n", strconv.FormatUint(cfg.N, 10),
+	}
+	if mode == "cufft" && cfg.AllowSlowFP64 {
+		args = append(args, "--allow-slow-fp64")
+	}
+	if exportBin != "" {
+		args = append(args, "--export-bin", exportBin)
+	}
+	if cfg.Zstd {
+		args = append(args, "--zstd")
+	}
+	return args
+}
+
 func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 	switch cfg.EffectiveEngine {
 	case EngineCUDACuFFT:
-		args := []string{
-			"--mode", "cufft",
-			"--n", strconv.FormatUint(cfg.N, 10),
-		}
-		if cfg.AllowSlowFP64 {
-			args = append(args, "--allow-slow-fp64")
-		}
-		if tmpBin != "" {
-			args = append(args, "--export-bin", tmpBin)
-		}
-		if cfg.Zstd {
-			args = append(args, "--zstd")
-		}
-		return args
+		return buildCUDAWorkerArgs(cfg, "cufft", tmpBin)
 	case EngineCUDANTT:
-		args := []string{
-			"--mode", "ntt",
-			"--n", strconv.FormatUint(cfg.N, 10),
-		}
-		if tmpBin != "" {
-			args = append(args, "--export-bin", tmpBin)
-		}
-		if cfg.Zstd {
-			args = append(args, "--zstd")
-		}
-		return args
+		return buildCUDAWorkerArgs(cfg, "ntt", tmpBin)
 	default:
 		return buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
 	}
@@ -590,32 +632,9 @@ func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
 func buildRemoteWorkerArgs(cfg RunConfig, remoteBinTmp, remoteDecTmp string) []string {
 	switch cfg.EffectiveEngine {
 	case EngineCUDACuFFT:
-		args := []string{
-			"--mode", "cufft",
-			"--n", strconv.FormatUint(cfg.N, 10),
-		}
-		if cfg.AllowSlowFP64 {
-			args = append(args, "--allow-slow-fp64")
-		}
-		if remoteBinTmp != "" {
-			args = append(args, "--export-bin", remoteBinTmp)
-		}
-		if cfg.Zstd {
-			args = append(args, "--zstd")
-		}
-		return args
+		return buildCUDAWorkerArgs(cfg, "cufft", remoteBinTmp)
 	case EngineCUDANTT:
-		args := []string{
-			"--mode", "ntt",
-			"--n", strconv.FormatUint(cfg.N, 10),
-		}
-		if remoteBinTmp != "" {
-			args = append(args, "--export-bin", remoteBinTmp)
-		}
-		if cfg.Zstd {
-			args = append(args, "--zstd")
-		}
-		return args
+		return buildCUDAWorkerArgs(cfg, "ntt", remoteBinTmp)
 	default:
 		args := []string{"--n", strconv.FormatUint(cfg.N, 10)}
 		if cfg.Threads > 0 {
@@ -817,28 +836,36 @@ type osWorkerProcess struct {
 	cmd    *exec.Cmd
 	stdout io.ReadCloser
 	stdin  io.WriteCloser
-	stderr bytes.Buffer
+	stderr syncLimitedBuffer
 }
 
 func startOSWorker(ctx context.Context, bin string, args []string) (workerProcess, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cmd := exec.CommandContext(ctx, "./fib_flint")
 	cmd.Path = bin
 	cmd.Args = append([]string{bin}, args...)
+	cmd.WaitDelay = workerWaitDelay
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		_ = stdout.Close()
 		return nil, err
 	}
 	proc := &osWorkerProcess{
 		cmd:    cmd,
 		stdout: stdout,
 		stdin:  stdin,
+		stderr: syncLimitedBuffer{cap: maxWorkerStderrCap},
 	}
 	cmd.Stderr = &proc.stderr
 	if sErr := cmd.Start(); sErr != nil {
+		_ = stdout.Close()
+		_ = stdin.Close()
 		return nil, sErr
 	}
 	return proc, nil
@@ -875,11 +902,25 @@ func (p *osWorkerProcess) Kill() error {
 	return nil
 }
 
+func closeColabStream(stream *colab.Stream) {
+	if stream == nil {
+		return
+	}
+	if stream.Stdin != nil {
+		_ = stream.Stdin.Close()
+	}
+	if stream.Stdout != nil {
+		_ = stream.Stdout.Close()
+	}
+	if stream.Stderr != nil {
+		_ = stream.Stderr.Close()
+	}
+}
+
 type colabStreamWorkerProc struct {
 	stream   *colab.Stream
 	cancel   context.CancelFunc
-	errBuf   bytes.Buffer
-	errMu    sync.Mutex
+	errBuf   syncLimitedBuffer
 	stderrWG sync.WaitGroup
 }
 
@@ -887,16 +928,13 @@ func newColabStreamWorkerProc(stream *colab.Stream, cancel context.CancelFunc) *
 	w := &colabStreamWorkerProc{
 		stream: stream,
 		cancel: cancel,
+		errBuf: syncLimitedBuffer{cap: maxWorkerStderrCap},
 	}
 	if stream != nil && stream.Stderr != nil {
 		w.stderrWG.Add(1)
 		go func() {
 			defer w.stderrWG.Done()
-			var buf bytes.Buffer
-			_, _ = io.Copy(&buf, stream.Stderr)
-			w.errMu.Lock()
-			w.errBuf.Write(buf.Bytes())
-			w.errMu.Unlock()
+			_, _ = io.Copy(&w.errBuf, stream.Stderr)
 		}()
 	}
 	return w
@@ -911,8 +949,6 @@ func (w *colabStreamWorkerProc) Stdin() io.WriteCloser {
 }
 
 func (w *colabStreamWorkerProc) StderrText() string {
-	w.errMu.Lock()
-	defer w.errMu.Unlock()
 	return w.errBuf.String()
 }
 
@@ -921,7 +957,7 @@ func (w *colabStreamWorkerProc) Wait() (int, error) {
 		defer w.cancel()
 	}
 	w.stderrWG.Wait()
-	if w.stream.Wait == nil {
+	if w.stream == nil || w.stream.Wait == nil {
 		return -1, errors.New("missing stream Wait")
 	}
 	return w.stream.Wait()
@@ -931,5 +967,8 @@ func (w *colabStreamWorkerProc) Kill() error {
 	if w.cancel != nil {
 		w.cancel()
 	}
-	return w.stream.Stdin.Close()
+	if w.stream != nil && w.stream.Stdin != nil {
+		return w.stream.Stdin.Close()
+	}
+	return nil
 }

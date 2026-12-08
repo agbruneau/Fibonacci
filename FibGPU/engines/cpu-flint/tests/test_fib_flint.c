@@ -1,6 +1,7 @@
 #include "../src/fib_internal.h"
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,6 +314,340 @@ static void test_mod_reduction_and_zstd_roundtrip(void) {
     fib_pair_free(&p1e6);
 }
 
+static void test_shani_vs_scalar_parity(void) {
+    int has_shani = fib_sha256_cpu_has_shani();
+    assert_true(has_shani == 0 || has_shani == 1, "cpu_has_shani boolean");
+
+    /* FIPS 180-4 empty and "abc" known answers plus all block-padding boundaries. */
+    {
+        fib_sha256_ctx_t c_abc_fast, c_abc_scalar;
+        uint8_t d_fast[32], d_scalar[32];
+        char h_fast[65], h_scalar[65];
+
+        fib_sha256_init(&c_abc_fast);
+        fib_sha256_update(&c_abc_fast, "abc", 3u);
+        fib_sha256_final(&c_abc_fast, d_fast);
+        fib_sha256_hex(d_fast, h_fast);
+
+        fib_sha256_init(&c_abc_scalar);
+        fib_sha256_update_scalar(&c_abc_scalar, "abc", 3u);
+        static const uint8_t abc_pad[53] = { 0x80u };
+        static const uint8_t abc_len[8] = { 0, 0, 0, 0, 0, 0, 0, 24u };
+        fib_sha256_update_scalar(&c_abc_scalar, abc_pad, sizeof(abc_pad));
+        fib_sha256_update_scalar(&c_abc_scalar, abc_len, sizeof(abc_len));
+        for (int w = 0; w < 8; w++) {
+            d_scalar[4 * w + 0] = (uint8_t)((c_abc_scalar.state[w] >> 24) & 0xffu);
+            d_scalar[4 * w + 1] = (uint8_t)((c_abc_scalar.state[w] >> 16) & 0xffu);
+            d_scalar[4 * w + 2] = (uint8_t)((c_abc_scalar.state[w] >> 8) & 0xffu);
+            d_scalar[4 * w + 3] = (uint8_t)(c_abc_scalar.state[w] & 0xffu);
+        }
+        fib_sha256_hex(d_scalar, h_scalar);
+
+        const char *want_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_true(strcmp(h_fast, want_abc) == 0, "SHA-256 \"abc\" vector fast");
+        assert_true(strcmp(h_scalar, want_abc) == 0, "SHA-256 \"abc\" vector scalar");
+    }
+
+    static const size_t lengths[] = { 0u, 1u, 3u, 55u, 56u, 57u, 63u, 64u, 65u, 119u, 120u, 128u, 4096u };
+    uint8_t data[4096];
+    for (size_t i = 0; i < sizeof(data); i++) {
+        data[i] = (uint8_t)((i * 131u + 17u) & 0xffu);
+    }
+
+    for (size_t k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
+        size_t len = lengths[k];
+        fib_sha256_ctx_t c_fast, c_scalar;
+        uint8_t d_fast[32], d_scalar[32];
+        char h_fast[65], h_scalar[65];
+
+        fib_sha256_init(&c_fast);
+        fib_sha256_update(&c_fast, data, len);
+        fib_sha256_final(&c_fast, d_fast);
+        fib_sha256_hex(d_fast, h_fast);
+
+        fib_sha256_init(&c_scalar);
+        fib_sha256_update_scalar(&c_scalar, data, len);
+        /* Finalize scalar via direct zero padding + length using scalar update. */
+        uint64_t total_bits = c_scalar.count * 8u;
+        static const uint8_t pad[64] = { 0x80u };
+        size_t idx = (size_t)(c_scalar.count & 63u);
+        size_t pad_len = (idx < 56u) ? (56u - idx) : (120u - idx);
+        fib_sha256_update_scalar(&c_scalar, pad, pad_len);
+        uint8_t len_be[8];
+        for (int b = 0; b < 8; b++) {
+            len_be[b] = (uint8_t)((total_bits >> ((7 - b) * 8)) & 0xffu);
+        }
+        fib_sha256_update_scalar(&c_scalar, len_be, sizeof(len_be));
+        for (int w = 0; w < 8; w++) {
+            d_scalar[4 * w + 0] = (uint8_t)((c_scalar.state[w] >> 24) & 0xffu);
+            d_scalar[4 * w + 1] = (uint8_t)((c_scalar.state[w] >> 16) & 0xffu);
+            d_scalar[4 * w + 2] = (uint8_t)((c_scalar.state[w] >> 8) & 0xffu);
+            d_scalar[4 * w + 3] = (uint8_t)(c_scalar.state[w] & 0xffu);
+        }
+        fib_sha256_hex(d_scalar, h_scalar);
+
+        assert_true(strcmp(h_fast, h_scalar) == 0, "SHA-NI vs scalar parity mismatch");
+        if (len == 0u) {
+            assert_true(strcmp(h_fast, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0,
+                        "SHA-256 empty vector");
+        }
+    }
+
+    /* Compare fib_fibc_compute_sha256 vs fib_fibc_compute_sha256_scalar on multi-limb F(1e6). */
+    fib_pair_t p;
+    assert_true(fib_compute_pair(1000000ULL, &p) == 0, "compute F(1e6) for SHA parity");
+    char sha_fast[65], sha_scalar[65];
+    assert_true(fib_fibc_compute_sha256(1000000ULL, p.bitlen, p.fn, p.fn_len, sha_fast) == 0, "sha fast");
+    assert_true(fib_fibc_compute_sha256_scalar(1000000ULL, p.bitlen, p.fn, p.fn_len, sha_scalar) == 0, "sha scalar");
+    assert_true(strcmp(sha_fast, sha_scalar) == 0, "FIBC SHA-NI == scalar");
+    assert_true(strcmp(sha_fast, "465629b3b1ae63ef284e686f412853634563615852500f66ddb3dc528cde98ab") == 0,
+                "F(1e6) exact sha256");
+
+    /* Defensive NULL checks (FLINT-ANOM-06 / REV-FLINT-02). */
+    fib_sha256_init(NULL);
+    fib_fibc_encode_header(NULL, 0ULL, 0ULL);
+    assert_true(fib_fibc_compute_sha256(10ULL, 6ULL, NULL, 1, sha_fast) != 0, "reject NULL limbs");
+    assert_true(fib_fibc_compute_sha256(10ULL, 6ULL, p.fn, p.fn_len, NULL) != 0, "reject NULL hex_out");
+    fib_pair_free(&p);
+}
+
+static void test_zstd_boundary_flush_and_ex(void) {
+    fib_pair_t p;
+    assert_true(fib_compute_pair(1000000ULL, &p) == 0, "compute F(1e6) for zstd boundary");
+
+    char raw_path[] = "/tmp/fib_flint_braw_XXXXXX";
+    char zst_path[] = "/tmp/fib_flint_bzst_XXXXXX";
+    char dec_path[] = "/tmp/fib_flint_bdec_XXXXXX";
+    int fd1 = mkstemp(raw_path);
+    int fd2 = mkstemp(zst_path);
+    int fd3 = mkstemp(dec_path);
+    assert_true(fd1 >= 0 && fd2 >= 0 && fd3 >= 0, "mkstemp boundary");
+    close(fd1);
+    close(fd2);
+    close(fd3);
+
+    assert_true(fib_fibc_write_file_ex(raw_path, 1000000ULL, p.bitlen, p.fn, p.fn_len, 0, 4) == 0, "write raw ex");
+    assert_true(fib_fibc_write_file_ex(zst_path, 1000000ULL, p.bitlen, p.fn, p.fn_len, 1, 4) == 0, "write zst ex");
+
+    /*
+     * Total FIBC bytes for F(1e6) = 24 + 10848*8 = 86808 (divisible by 8, 24, 72, 86808).
+     * Decompress with small output capacities dividing 86808 and large input capacity so the
+     * last input chunk consumes input.pos == input.size while output.pos == out_cap && ret > 0 (FLINT-ANOM-02).
+     */
+    static const size_t out_caps[] = { 8u, 24u, 72u, 1024u, 86808u };
+    for (size_t k = 0; k < sizeof(out_caps) / sizeof(out_caps[0]); k++) {
+        FILE *zin = fopen(zst_path, "rb");
+        FILE *dout = fopen(dec_path, "wb");
+        assert_true(zin != NULL && dout != NULL, "fopen boundary");
+        assert_true(fib_zstd_decompress_stream_bufsize(zin, dout, 131072u, out_caps[k]) == 0,
+                    "decompress exact output boundary must succeed");
+        fclose(zin);
+        fclose(dout);
+
+        FILE *fraw = fopen(raw_path, "rb");
+        FILE *fdec = fopen(dec_path, "rb");
+        assert_true(fraw != NULL && fdec != NULL, "fopen compare boundary");
+        int c1, c2;
+        do {
+            c1 = fgetc(fraw);
+            c2 = fgetc(fdec);
+            assert_true(c1 == c2, "boundary decompressed != raw");
+        } while (c1 != EOF);
+        fclose(fraw);
+        fclose(fdec);
+    }
+
+    FILE *zin = fopen(zst_path, "rb");
+    assert_true(zin != NULL, "fopen null check");
+    assert_true(fib_zstd_decompress_stream(NULL, zin) == 4, "decompress NULL in -> 4");
+    assert_true(fib_zstd_decompress_stream(zin, NULL) == 4, "decompress NULL out -> 4");
+    assert_true(fib_zstd_decompress_stream_bufsize(zin, zin, 0u, 64u) == 4, "decompress 0 in_cap -> 4");
+    fclose(zin);
+
+    unlink(raw_path);
+    unlink(zst_path);
+    unlink(dec_path);
+    fib_pair_free(&p);
+
+    /* Exercise ZSTD_c_nbWorkers path (> FIBC_DIRECT_SLICE_LIMBS = 131072 limbs) on F(13,000,000). */
+    fib_pair_t p13m;
+    assert_true(fib_compute_pair(13000000ULL, &p13m) == 0, "compute F(13e6) for MT zstd");
+    assert_true(p13m.fn_len > 131072, "F(13e6) exceeds 131072 limbs for ZSTD_c_nbWorkers");
+    char mt_zst[] = "/tmp/fib_flint_mtzst_XXXXXX";
+    char mt_dec[] = "/tmp/fib_flint_mtdec_XXXXXX";
+    int fd4 = mkstemp(mt_zst);
+    int fd5 = mkstemp(mt_dec);
+    assert_true(fd4 >= 0 && fd5 >= 0, "mkstemp mt zstd");
+    close(fd4);
+    close(fd5);
+
+    assert_true(fib_fibc_write_file_ex(mt_zst, 13000000ULL, p13m.bitlen, p13m.fn, p13m.fn_len, 1, 4) == 0,
+                "write MT zst F(13e6)");
+    FILE *mzin = fopen(mt_zst, "rb");
+    FILE *mdout = fopen(mt_dec, "wb");
+    assert_true(mzin != NULL && mdout != NULL, "fopen MT zst roundtrip");
+    assert_true(fib_zstd_decompress_stream(mzin, mdout) == 0, "decompress MT zst F(13e6)");
+    fclose(mzin);
+    fclose(mdout);
+
+    /* Hash decompressed MT file and compare against fib_fibc_compute_sha256(F(13e6)). */
+    char want_sha[65], got_sha[65];
+    assert_true(fib_fibc_compute_sha256(13000000ULL, p13m.bitlen, p13m.fn, p13m.fn_len, want_sha) == 0,
+                "sha256 F(13e6)");
+    FILE *fchk = fopen(mt_dec, "rb");
+    assert_true(fchk != NULL, "fopen MT dec check");
+    fib_sha256_ctx_t hctx;
+    fib_sha256_init(&hctx);
+    uint8_t rbuf[65536];
+    size_t nr;
+    while ((nr = fread(rbuf, 1, sizeof(rbuf), fchk)) > 0u) {
+        fib_sha256_update(&hctx, rbuf, nr);
+    }
+    assert_true(!ferror(fchk), "fread MT dec check");
+    fclose(fchk);
+    uint8_t dig[32];
+    fib_sha256_final(&hctx, dig);
+    fib_sha256_hex(dig, got_sha);
+    assert_true(strcmp(want_sha, got_sha) == 0, "MT zstd roundtrip SHA-256 mismatch");
+
+    unlink(mt_zst);
+    unlink(mt_dec);
+    fib_pair_free(&p13m);
+}
+
+static void test_parallel_proof_and_commit_fields(void) {
+    /* N = 7,000,000 => ~75,933 limbs (> 65536 threshold for 2-thread COMMIT and pair reduction). */
+    fib_pair_t p;
+    assert_true(fib_compute_pair(7000000ULL, &p) == 0, "compute F(7e6)");
+    assert_true(p.doubling_ok == 1, "F(7e6) doubling_ok");
+    assert_true(p.fn_len > 65536, "F(7e6) exercises >65536 parallel thresholds");
+
+    static const uint64_t primes[8] = {
+        UINT64_C(5764607523034235009),
+        UINT64_C(6123456789012345773),
+        UINT64_C(6891234567890123467),
+        UINT64_C(7234567890123456823),
+        UINT64_C(7789012345678901279),
+        UINT64_C(8123456789012345743),
+        UINT64_C(8567890123456789067),
+        UINT64_C(9123456789012345697)
+    };
+
+    uint64_t ref_fn[8], ref_fnm1[8];
+    fib_reduce_proof_residues(p.fn, p.fn_len, p.fnm1, p.fnm1_len, primes, 1, ref_fn, ref_fnm1);
+    assert_true(fib_check_cassini_residues(7000000ULL, primes, ref_fn, ref_fnm1) == 1, "F(7e6) Cassini seq");
+
+    static const int thread_counts[] = { 2, 4, 8, 16 };
+    for (size_t k = 0; k < sizeof(thread_counts) / sizeof(thread_counts[0]); k++) {
+        uint64_t got_fn[8], got_fnm1[8];
+        memset(got_fn, 0, sizeof(got_fn));
+        memset(got_fnm1, 0, sizeof(got_fnm1));
+        fib_reduce_proof_residues(p.fn, p.fn_len, p.fnm1, p.fnm1_len, primes, thread_counts[k], got_fn, got_fnm1);
+        assert_true(memcmp(ref_fn, got_fn, sizeof(ref_fn)) == 0, "parallel PROOF fn mismatch");
+        assert_true(memcmp(ref_fnm1, got_fnm1, sizeof(ref_fnm1)) == 0, "parallel PROOF fnm1 mismatch");
+    }
+
+    /* Verify mod10e18 via mpn_mod_1 matches horner_mod_u64. */
+    char mod18_str[19];
+    fib_compute_mod10e18(p.fn, p.fn_len, mod18_str);
+    char expected_mod18[19];
+    snprintf(expected_mod18, sizeof(expected_mod18), "%018llu",
+             (unsigned long long)horner_mod_u64(p.fn, p.fn_len, FIB_MOD18));
+    assert_true(strcmp(mod18_str, expected_mod18) == 0, "mod10e18 mpn_mod_1 == horner");
+
+    /* Verify fib_compute_commit_fields seq vs parallel (eff_threads=1 vs 8). */
+    char sha1[65], top1[19], mod1[19];
+    char sha8[65], top8[19], mod8[19];
+    assert_true(fib_compute_commit_fields(7000000ULL, &p, 1, sha1, top1, mod1) == 0, "commit fields t=1");
+    assert_true(fib_compute_commit_fields(7000000ULL, &p, 8, sha8, top8, mod8) == 0, "commit fields t=8");
+    assert_true(strcmp(sha1, sha8) == 0 && strcmp(top1, top8) == 0 && strcmp(mod1, mod8) == 0,
+                "commit fields seq == parallel");
+
+    fib_pair_free(&p);
+}
+
+static void test_anomalies_and_defensive_guards(void) {
+    /* FLINT-ANOM-03: MPFR window/precision guards & exact fallback tight quotient. */
+    fib_pair_t p1e6;
+    assert_true(fib_compute_pair(1000000ULL, &p1e6) == 0, "compute 1e6 for guards");
+    char out18[19];
+    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 0u, 320, out18) == 0, "reject window=0");
+    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 96u, 320, out18) == 0, "reject window%64!=0");
+    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 128u, 128, out18) == 0, "reject prec<window+64");
+    assert_true(fib_try_top18_window(NULL, p1e6.fn_len, p1e6.bitlen, 128u, 320, out18) == 0, "reject NULL limbs");
+    assert_true(fib_compute_top18(p1e6.fn, p1e6.fn_len, p1e6.bitlen, NULL, 0) != 0, "reject NULL out");
+    assert_true(fib_compute_top18(NULL, p1e6.fn_len, p1e6.bitlen, out18, 0) != 0, "reject NULL limbs top18");
+    assert_true(fib_compute_top18(p1e6.fn, p1e6.fn_len, p1e6.bitlen, out18, 1) == 0, "exact fallback F(1e6)");
+    assert_true(strcmp(out18, "195328212870775773") == 0, "exact fallback F(1e6) top18");
+
+    /* FLINT-ANOM-04: negative requested_threads and invalid env RAM override. */
+    assert_true(fib_read_mem_available(NULL) != 0, "read_mem NULL");
+    int eff = 99;
+    uint64_t est = 99ULL, avail = 99ULL;
+    assert_true(fib_check_ram_guard(1000ULL, -1, 8L, &eff, &est, &avail) != 0, "reject requested_threads < 0");
+    assert_true(est == 0ULL && avail == 0ULL, "zeroed out params on invalid threads");
+
+    setenv("FIBGPU_TEST_MEM_AVAIL_BYTES", "not_a_number", 1);
+    est = 99ULL;
+    avail = 99ULL;
+    assert_true(fib_check_ram_guard(1000ULL, 0, 8L, &eff, &est, &avail) != 0, "reject invalid env mem");
+    assert_true(est == 0ULL && avail == 0ULL, "zeroed out params on invalid env mem");
+    unsetenv("FIBGPU_TEST_MEM_AVAIL_BYTES");
+
+    /* FLINT-ANOM-05: leading zeros in CHALLENGE, NaN/Inf in JSON emission, Cassini p >= 2^63, NULL guards. */
+    uint64_t parsed[8];
+    const char *lead_zero_line =
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "[\"05764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
+        "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
+        "\"8567890123456789067\",\"9123456789012345697\"]}\n";
+    assert_true(fib_parse_challenge_line(lead_zero_line, strlen(lead_zero_line), parsed) != 0,
+                "reject leading zero in challenge prime");
+    assert_true(fib_validate_challenge_primes(NULL) != 0, "validate NULL primes");
+    assert_true(fib_parse_challenge_line(lead_zero_line, strlen(lead_zero_line), NULL) != 0, "parse NULL out");
+
+    FILE *tf = tmpfile();
+    assert_true(tf != NULL, "tmpfile for JSON NaN/Inf");
+    char zero_sha[65];
+    memset(zero_sha, 'a', 64);
+    zero_sha[64] = '\0';
+    assert_true(fib_emit_commit(tf, 10ULL, 6ULL, 1ULL, zero_sha, "55", "000000000000000055", (double)NAN) == 0,
+                "emit commit NaN sanitized");
+    uint64_t z8[8] = {0};
+    assert_true(fib_emit_proof(tf, z8, z8, 1, 1, (double)INFINITY) == 0, "emit proof Inf sanitized");
+    rewind(tf);
+    char line1[FIB_PROTOCOL_MAX_LINE + 1];
+    char line2[FIB_PROTOCOL_MAX_LINE + 1];
+    assert_true(fgets(line1, sizeof(line1), tf) != NULL, "read commit line");
+    assert_true(fgets(line2, sizeof(line2), tf) != NULL, "read proof line");
+    fclose(tf);
+    assert_true(strstr(line1, "\"compute_ms\":0.000") != NULL, "NaN sanitized to 0.000");
+    assert_true(strstr(line2, "\"verify_ms\":0.000") != NULL, "Inf sanitized to 0.000");
+    assert_true(fib_emit_commit(NULL, 0ULL, 0ULL, 0ULL, zero_sha, "0", "000000000000000000", 0.0) != 0, "commit NULL");
+    assert_true(fib_emit_proof(NULL, z8, z8, 1, 1, 0.0) != 0, "proof NULL");
+
+    /* Cassini with 64-bit primes > 2^63 (must not overflow uint64_t). */
+    const uint64_t big_p = UINT64_C(18446744073709551557); /* 2^64 - 59, prime */
+    uint64_t big_primes[8], big_fn[8], big_fnm1[8];
+    for (int i = 0; i < 8; i++) {
+        big_primes[i] = big_p;
+        big_fn[i] = fib_reduce_mod_u64(p1e6.fn, p1e6.fn_len, big_p);
+        big_fnm1[i] = fib_reduce_mod_u64(p1e6.fnm1, p1e6.fnm1_len, big_p);
+    }
+    assert_true(fib_check_cassini_residues(1000000ULL, big_primes, big_fn, big_fnm1) == 1,
+                "Cassini overflow-free for p > 2^63");
+    assert_true(fib_check_cassini_residues(1000000ULL, NULL, big_fn, big_fnm1) == 0, "Cassini NULL guard");
+
+    /* FLINT-ANOM-06: NULL/negative guards on fib_compute_pair & fib_export_decimal_file. */
+    assert_true(fib_compute_pair(10ULL, NULL) != 0, "fib_compute_pair NULL");
+    assert_true(fib_export_decimal_file(NULL, p1e6.fn, p1e6.fn_len) != 0, "export_dec NULL path");
+    assert_true(fib_export_decimal_file("", p1e6.fn, p1e6.fn_len) != 0, "export_dec empty path");
+    assert_true(fib_export_decimal_file("/tmp/unused_dec_test", p1e6.fn, -1) != 0, "export_dec neg limbs");
+    assert_true(fib_export_decimal_file("/tmp/unused_dec_test", NULL, 1) != 0, "export_dec NULL limbs");
+
+    fib_pair_free(&p1e6);
+}
+
 int main(void) {
     flint_set_num_threads(2);
     test_golden_vectors();
@@ -320,6 +655,11 @@ int main(void) {
     test_primes_and_challenge_protocol();
     test_threads_and_ram_guard();
     test_mod_reduction_and_zstd_roundtrip();
+    test_shani_vs_scalar_parity();
+    test_zstd_boundary_flush_and_ex();
+    test_parallel_proof_and_commit_fields();
+    test_anomalies_and_defensive_guards();
+    mpfr_free_cache();
     flint_cleanup_master();
     printf("PASS: all cpu-flint unit tests\n");
     return 0;

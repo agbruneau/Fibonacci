@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <vector>
 
@@ -114,8 +115,8 @@ uint64_t estimate_fib_bitlen(uint64_t n) {
     if (n <= 93ULL) {
         return u64_bitlen(SMALL_FIB[n]);
     }
-    constexpr long double LOG2_PHI = 0.69424191363061730982L;
-    constexpr long double HALF_LOG2_5 = 1.16096404744368117393L;
+    constexpr long double LOG2_PHI = 0.694241913630617301739L;
+    constexpr long double HALF_LOG2_5 = 1.160964047443681173935L;
     long double bits = static_cast<long double>(n) * LOG2_PHI - HALF_LOG2_5;
     if (bits < 1.0L) {
         return 1ULL;
@@ -131,6 +132,27 @@ void host_norm(std::vector<uint64_t>& v) {
     while (!v.empty() && v.back() == 0ULL) {
         v.pop_back();
     }
+}
+
+size_t host_norm_len(const uint64_t* a, size_t n) {
+    while (n > 0u && a[n - 1u] == 0ULL) {
+        --n;
+    }
+    return n;
+}
+
+int host_cmp_raw(const uint64_t* a, size_t an, const uint64_t* b, size_t bn) {
+    an = host_norm_len(a, an);
+    bn = host_norm_len(b, bn);
+    if (an != bn) {
+        return (an < bn) ? -1 : 1;
+    }
+    for (size_t i = an; i > 0u; --i) {
+        if (a[i - 1u] != b[i - 1u]) {
+            return (a[i - 1u] < b[i - 1u]) ? -1 : 1;
+        }
+    }
+    return 0;
 }
 
 std::vector<uint64_t> host_add(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
@@ -211,96 +233,156 @@ std::vector<uint64_t> host_shl2(const std::vector<uint64_t>& a) {
     return r;
 }
 
-std::vector<uint64_t> host_sqr_schoolbook(const uint64_t* a, size_t n) {
-    if (n == 0) {
-        return {};
+// Symmetric schoolbook squaring writing exact 2*n limbs into out[0..2*n-1] (0 allocations).
+void host_sqr_schoolbook_into(const uint64_t* a, size_t n, uint64_t* out) {
+    std::memset(out, 0, 2u * n * sizeof(uint64_t));
+    if (n == 0u) {
+        return;
     }
-    std::vector<uint64_t> r(2 * n, 0ULL);
-    for (size_t i = 0; i < n; ++i) {
+    // 1. Off-diagonal cross terms a[i] * a[j] for i < j.
+    for (size_t i = 0u; i < n; ++i) {
+        uint64_t ai = a[i];
+        if (ai == 0ULL) {
+            continue;
+        }
         uint64_t carry = 0ULL;
-        for (size_t j = 0; j < n; ++j) {
+        for (size_t j = i + 1u; j < n; ++j) {
             __extension__ unsigned __int128 cur =
-                static_cast<unsigned __int128>(a[i]) * a[j] + r[i + j] + carry;
-            r[i + j] = static_cast<uint64_t>(cur);
+                static_cast<unsigned __int128>(ai) * a[j] + out[i + j] + carry;
+            out[i + j] = static_cast<uint64_t>(cur);
             carry = static_cast<uint64_t>(cur >> 64);
         }
-        r[i + n] += carry;
+        out[i + n] += carry;
     }
-    host_norm(r);
-    return r;
+    // 2. Double off-diagonal terms (shift left by 1) and add diagonal a[i]^2.
+    uint64_t sh_carry = 0ULL;
+    for (size_t k = 0u; k < 2u * n; ++k) {
+        uint64_t v = out[k];
+        out[k] = (v << 1) | sh_carry;
+        sh_carry = v >> 63;
+    }
+    uint64_t diag_carry = 0ULL;
+    for (size_t i = 0u; i < n; ++i) {
+        __extension__ unsigned __int128 sq = static_cast<unsigned __int128>(a[i]) * a[i];
+        __extension__ unsigned __int128 s0 = static_cast<unsigned __int128>(out[2u * i]) +
+                                             static_cast<uint64_t>(sq) + diag_carry;
+        out[2u * i] = static_cast<uint64_t>(s0);
+        __extension__ unsigned __int128 s1 = static_cast<unsigned __int128>(out[2u * i + 1u]) +
+                                             static_cast<uint64_t>(sq >> 64) +
+                                             static_cast<uint64_t>(s0 >> 64);
+        out[2u * i + 1u] = static_cast<uint64_t>(s1);
+        diag_carry = static_cast<uint64_t>(s1 >> 64);
+    }
 }
 
-std::vector<uint64_t> host_mul_schoolbook(const uint64_t* a, size_t an, const uint64_t* b, size_t bn) {
-    if (an == 0 || bn == 0) {
+// Flat-scratch symmetric Karatsuba squaring:
+// (a_lo + a_hi * B)^2 = z0 + (z0 + z2 - |a_hi - a_lo|^2) * B + z2 * B^2.
+// Zero heap allocations inside recursion!
+size_t host_sqr_kara_scratch_need(size_t n) {
+    if (n <= 32u) {
+        return 0u;
+    }
+    size_t lo_n = n / 2u;
+    size_t hi_n = n - lo_n;
+    size_t local = hi_n + 2u * hi_n + (2u * hi_n + 2u);
+    return local + host_sqr_kara_scratch_need(hi_n);
+}
+
+void host_sqr_kara_into(const uint64_t* a, size_t n, uint64_t* out, uint64_t* scratch) {
+    if (n == 0u) {
+        return;
+    }
+    if (n <= 32u) {
+        host_sqr_schoolbook_into(a, n, out);
+        return;
+    }
+
+    const size_t lo_n = n / 2u;
+    const size_t hi_n = n - lo_n; // hi_n in {lo_n, lo_n + 1}
+    const uint64_t* a_lo = a;
+    const uint64_t* a_hi = a + lo_n;
+
+    uint64_t* d_buf = scratch;                       // hi_n limbs
+    uint64_t* zd_buf = d_buf + hi_n;                 // 2 * hi_n limbs
+    uint64_t* mid_buf = zd_buf + 2u * hi_n;          // 2 * hi_n + 2 limbs
+    uint64_t* rec_scratch = mid_buf + 2u * hi_n + 2u;
+
+    // z0 -> out[0 .. 2*lo_n - 1], z2 -> out[2*lo_n .. 2*n - 1].
+    host_sqr_kara_into(a_lo, lo_n, out, rec_scratch);
+    host_sqr_kara_into(a_hi, hi_n, out + 2u * lo_n, rec_scratch);
+
+    // d = |a_hi - a_lo| (at most hi_n limbs, zero carry overflow).
+    const uint64_t* big = a_hi;
+    size_t big_n = hi_n;
+    const uint64_t* sml = a_lo;
+    size_t sml_n = lo_n;
+    if (host_cmp_raw(a_hi, hi_n, a_lo, lo_n) < 0) {
+        big = a_lo;
+        big_n = lo_n;
+        sml = a_hi;
+        sml_n = hi_n;
+    }
+    uint64_t borrow = 0ULL;
+    for (size_t i = 0u; i < hi_n; ++i) {
+        uint64_t bv = (i < big_n) ? big[i] : 0ULL;
+        uint64_t sv = (i < sml_n) ? sml[i] : 0ULL;
+        uint64_t diff = bv - sv - borrow;
+        borrow = (bv < sv + borrow || (borrow && sv == UINT64_MAX)) ? 1ULL : 0ULL;
+        d_buf[i] = diff;
+    }
+    size_t d_len = host_norm_len(d_buf, hi_n);
+
+    // zd = d^2 in zd_buf[0 .. 2*hi_n - 1].
+    std::memset(zd_buf, 0, 2u * hi_n * sizeof(uint64_t));
+    if (d_len > 0u) {
+        host_sqr_kara_into(d_buf, d_len, zd_buf, rec_scratch);
+    }
+
+    // mid = z0 + z2 - zd (guaranteed >= 0 because z0 + z2 - (a_hi - a_lo)^2 = 2 * a_lo * a_hi).
+    const size_t z0_n = 2u * lo_n;
+    const size_t z2_n = 2u * hi_n;
+    const size_t mid_n = z2_n + 1u;
+    uint64_t carry = 0ULL;
+    for (size_t i = 0u; i < mid_n; ++i) {
+        uint64_t v0 = (i < z0_n) ? out[i] : 0ULL;
+        uint64_t v2 = (i < z2_n) ? out[2u * lo_n + i] : 0ULL;
+        __extension__ unsigned __int128 s = static_cast<unsigned __int128>(v0) + v2 + carry;
+        mid_buf[i] = static_cast<uint64_t>(s);
+        carry = static_cast<uint64_t>(s >> 64);
+    }
+    borrow = 0ULL;
+    for (size_t i = 0u; i < mid_n; ++i) {
+        uint64_t zv = (i < 2u * hi_n) ? zd_buf[i] : 0ULL;
+        uint64_t cur = mid_buf[i];
+        uint64_t diff = cur - zv - borrow;
+        borrow = (cur < zv + borrow || (borrow && zv == UINT64_MAX)) ? 1ULL : 0ULL;
+        mid_buf[i] = diff;
+    }
+
+    // out += mid * B^lo_n.
+    size_t mid_eff = host_norm_len(mid_buf, mid_n);
+    carry = 0ULL;
+    for (size_t i = 0u; (i < mid_eff || carry != 0ULL) && (lo_n + i) < 2u * n; ++i) {
+        uint64_t mv = (i < mid_eff) ? mid_buf[i] : 0ULL;
+        __extension__ unsigned __int128 cur =
+            static_cast<unsigned __int128>(out[lo_n + i]) + mv + carry;
+        out[lo_n + i] = static_cast<uint64_t>(cur);
+        carry = static_cast<uint64_t>(cur >> 64);
+    }
+}
+
+std::vector<uint64_t> host_sqr_ws(const std::vector<uint64_t>& a, std::vector<uint64_t>& scratch) {
+    if (a.empty()) {
         return {};
     }
-    std::vector<uint64_t> r(an + bn, 0ULL);
-    for (size_t i = 0; i < an; ++i) {
-        uint64_t carry = 0ULL;
-        for (size_t j = 0; j < bn; ++j) {
-            __extension__ unsigned __int128 cur =
-                static_cast<unsigned __int128>(a[i]) * b[j] + r[i + j] + carry;
-            r[i + j] = static_cast<uint64_t>(cur);
-            carry = static_cast<uint64_t>(cur >> 64);
-        }
-        r[i + bn] += carry;
+    size_t need = host_sqr_kara_scratch_need(a.size());
+    if (scratch.size() < need) {
+        scratch.resize(need);
     }
-    host_norm(r);
-    return r;
-}
-
-std::vector<uint64_t> host_mul_kara(const uint64_t* a, size_t an, const uint64_t* b, size_t bn) {
-    if (an == 0 || bn == 0) {
-        return {};
-    }
-    if (std::min(an, bn) <= 32) {
-        return host_mul_schoolbook(a, an, b, bn);
-    }
-    size_t m = std::max(an, bn) / 2;
-    size_t a_lo_n = std::min(an, m);
-    size_t b_lo_n = std::min(bn, m);
-    const uint64_t* a_hi = (an > m) ? (a + m) : nullptr;
-    size_t a_hi_n = (an > m) ? (an - m) : 0;
-    const uint64_t* b_hi = (bn > m) ? (b + m) : nullptr;
-    size_t b_hi_n = (bn > m) ? (bn - m) : 0;
-
-    std::vector<uint64_t> z0 = host_mul_kara(a, a_lo_n, b, b_lo_n);
-    std::vector<uint64_t> z2 = host_mul_kara(a_hi, a_hi_n, b_hi, b_hi_n);
-
-    std::vector<uint64_t> a_sum = host_add(
-        std::vector<uint64_t>(a, a + a_lo_n),
-        std::vector<uint64_t>(a_hi, a_hi + a_hi_n));
-    std::vector<uint64_t> b_sum = host_add(
-        std::vector<uint64_t>(b, b + b_lo_n),
-        std::vector<uint64_t>(b_hi, b_hi + b_hi_n));
-    std::vector<uint64_t> z1 = host_mul_kara(a_sum.data(), a_sum.size(), b_sum.data(), b_sum.size());
-    z1 = host_sub(z1, z0);
-    z1 = host_sub(z1, z2);
-
-    std::vector<uint64_t> res(std::max({z0.size(), z1.size() + m, z2.size() + 2 * m}) + 2, 0ULL);
-    for (size_t i = 0; i < z0.size(); ++i) {
-        res[i] = z0[i];
-    }
-    auto add_shifted = [&](const std::vector<uint64_t>& src, size_t offset) {
-        uint64_t carry = 0ULL;
-        for (size_t i = 0; i < src.size() || carry; ++i) {
-            uint64_t sv = (i < src.size()) ? src[i] : 0ULL;
-            __extension__ unsigned __int128 cur = static_cast<unsigned __int128>(res[offset + i]) + sv + carry;
-            res[offset + i] = static_cast<uint64_t>(cur);
-            carry = static_cast<uint64_t>(cur >> 64);
-        }
-    };
-    add_shifted(z1, m);
-    add_shifted(z2, 2 * m);
-    host_norm(res);
-    return res;
-}
-
-std::vector<uint64_t> host_sqr(const std::vector<uint64_t>& a) {
-    if (a.size() <= 32) {
-        return host_sqr_schoolbook(a.data(), a.size());
-    }
-    return host_mul_kara(a.data(), a.size(), a.data(), a.size());
+    std::vector<uint64_t> out(2u * a.size(), 0ULL);
+    host_sqr_kara_into(a.data(), a.size(), out.data(), scratch.data());
+    host_norm(out);
+    return out;
 }
 
 struct HostWarmupState {
@@ -362,6 +444,7 @@ HostWarmupState takahashi_host_warmup(uint64_t n, bool inject_fault_on_last) {
     uint64_t last_a_mod = 0ULL;
     uint64_t last_c_mod = 0ULL;
     int last_s_in = s;
+    std::vector<uint64_t> kara_scratch;
 
     while (i >= 0 && limbs_bitlen(a.data(), a.size()) < kHostWarmupBitLimit) {
         int bit_i = static_cast<int>((n >> i) & 1ULL);
@@ -371,11 +454,11 @@ HostWarmupState takahashi_host_warmup(uint64_t n, bool inject_fault_on_last) {
             last_s_in = s;
         }
 
-        std::vector<uint64_t> sa = host_sqr(a);
+        std::vector<uint64_t> sa = host_sqr_ws(a, kara_scratch);
         if (i == 0 && inject_fault_on_last && !sa.empty()) {
             sa[0] ^= 1ULL;
         }
-        std::vector<uint64_t> sc = host_sqr(c);
+        std::vector<uint64_t> sc = host_sqr_ws(c, kara_scratch);
 
         std::vector<uint64_t> f2km1 = host_add(sa, sc);
         std::vector<uint64_t> sa4 = host_shl2(sa);
@@ -409,6 +492,84 @@ HostWarmupState takahashi_host_warmup(uint64_t n, bool inject_fault_on_last) {
     return st;
 }
 
+double tak_elapsed_ms(const struct timespec& t0, const struct timespec& t1) {
+    double sec = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1000.0;
+    double nsec = static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
+    double d = sec + nsec;
+    return (d < 0.0) ? 0.0 : d;
+}
+
+int finish_host_protocol_stream(const char* engine_name,
+                                uint64_t n,
+                                const std::vector<uint64_t>& fn,
+                                const std::vector<uint64_t>& fnm1,
+                                bool doubling_ok,
+                                bool has_max_roe,
+                                double max_roe,
+                                const char* export_bin,
+                                bool use_zstd,
+                                const struct timespec& t_start) {
+    uint64_t bitlen = limbs_bitlen(fn.data(), fn.size());
+    struct timespec t_compute_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
+    double compute_ms = tak_elapsed_ms(t_start, t_compute_end);
+
+    char sha_hex[65];
+    if (!compute_fibc_sha256(n, bitlen, fn.data(), fn.size(), sha_hex)) {
+        std::fprintf(stderr, "fib_cuda: failed to hash FIBC v1 stream\n");
+        return 4;
+    }
+    char top18[19];
+    if (!compute_top18(fn.data(), fn.size(), bitlen, top18)) {
+        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits\n");
+        return 4;
+    }
+    char mod18[19];
+    compute_mod10e18(fn.data(), fn.size(), mod18);
+
+    if (!emit_commit(stdout, engine_name, n, bitlen,
+                     static_cast<uint64_t>(fn.size()),
+                     sha_hex, top18, mod18, compute_ms, max_roe, has_max_roe)) {
+        std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
+        return 4;
+    }
+
+    uint64_t primes[8];
+    int chal_rc = read_and_parse_challenge(stdin, primes);
+    if (chal_rc != 0) {
+        return chal_rc;
+    }
+
+    struct timespec t_verify_start{}, t_verify_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
+    uint64_t fn_mod_p[8];
+    uint64_t fnm1_mod_p[8];
+    for (int i = 0; i < 8; ++i) {
+        fn_mod_p[i] = reduce_limbs_mod_u64(fn.data(), fn.size(), primes[i]);
+        fnm1_mod_p[i] = reduce_limbs_mod_u64(fnm1.data(), fnm1.size(), primes[i]);
+    }
+    bool cassini_ok = check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
+    double verify_ms = tak_elapsed_ms(t_verify_start, t_verify_end);
+
+    if (!emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, doubling_ok, verify_ms)) {
+        std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
+        return 4;
+    }
+    if (!cassini_ok || !doubling_ok) {
+        std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
+                     cassini_ok ? 1 : 0, doubling_ok ? 1 : 0);
+        return 3;
+    }
+    if (export_bin != nullptr) {
+        if (!write_fibc_file(export_bin, n, bitlen, fn.data(), fn.size(), use_zstd)) {
+            std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
+            return 4;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
@@ -436,6 +597,25 @@ CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
         res.exit_code = gpu_rc;
     }
     return res;
+}
+
+int run_takahashi_cufft_streaming(uint64_t n,
+                                  bool allow_slow_fp64,
+                                  const char* export_bin,
+                                  bool use_zstd,
+                                  const struct timespec& t_start) {
+    if (check_cufft_device_preflight(allow_slow_fp64) != 0) {
+        return 4;
+    }
+
+    HostWarmupState st = takahashi_host_warmup(n, false);
+    if (st.finished_on_host) {
+        return finish_host_protocol_stream(
+            "cuda-cufft", n, st.a, st.c, st.doubling_ok, true, 0.0, export_bin, use_zstd, t_start);
+    }
+
+    return cufft_run_gpu_takahashi_streaming(
+        n, st.next_bit, st.s, st.a, st.c, export_bin, use_zstd, t_start);
 }
 
 NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault) {
@@ -491,80 +671,10 @@ int run_takahashi_ntt_streaming(uint64_t n,
         return 4;
     }
 
-    auto tak_elapsed_ms = [](const struct timespec& t0, const struct timespec& t1) -> double {
-        double sec = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1000.0;
-        double nsec = static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
-        double d = sec + nsec;
-        return (d < 0.0) ? 0.0 : d;
-    };
-
     HostWarmupState st = takahashi_host_warmup(n, inject_fault);
     if (st.finished_on_host) {
-        uint64_t bitlen = limbs_bitlen(st.a.data(), st.a.size());
-        struct timespec t_compute_end{};
-        clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
-        double compute_ms = tak_elapsed_ms(t_start, t_compute_end);
-
-        char sha_hex[65];
-        if (!compute_fibc_sha256(n, bitlen, st.a.data(), st.a.size(), sha_hex)) {
-            std::fprintf(stderr, "fib_cuda: failed to hash FIBC v1 stream\n");
-            return 4;
-        }
-        char top18[19];
-        if (!compute_top18(st.a.data(), st.a.size(), bitlen, top18)) {
-            std::fprintf(stderr, "fib_cuda: failed to compute top18_digits\n");
-            return 4;
-        }
-        char mod18[19];
-        compute_mod10e18(st.a.data(), st.a.size(), mod18);
-
-        if (!emit_commit(stdout, "cuda-ntt", n, bitlen,
-                         static_cast<uint64_t>(st.a.size()),
-                         sha_hex, top18, mod18, compute_ms, 0.0, false)) {
-            std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
-            return 4;
-        }
-
-        char challenge_line[PROTOCOL_MAX_LINE + 1];
-        size_t challenge_len = 0;
-        if (!read_bounded_line(stdin, challenge_line, sizeof(challenge_line), &challenge_len)) {
-            std::fprintf(stderr, "fib_cuda: missing or oversized CHALLENGE line\n");
-            return 2;
-        }
-        uint64_t primes[8];
-        if (!parse_challenge_line(challenge_line, challenge_len, primes)) {
-            std::fprintf(stderr, "fib_cuda: invalid or composite CHALLENGE primes\n");
-            return 2;
-        }
-
-        struct timespec t_verify_start{}, t_verify_end{};
-        clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
-        uint64_t fn_mod_p[8];
-        uint64_t fnm1_mod_p[8];
-        for (int i = 0; i < 8; ++i) {
-            fn_mod_p[i] = reduce_limbs_mod_u64(st.a.data(), st.a.size(), primes[i]);
-            fnm1_mod_p[i] = reduce_limbs_mod_u64(st.c.data(), st.c.size(), primes[i]);
-        }
-        bool cassini_ok = check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
-        clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
-        double verify_ms = tak_elapsed_ms(t_verify_start, t_verify_end);
-
-        if (!emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, st.doubling_ok, verify_ms)) {
-            std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
-            return 4;
-        }
-        if (!cassini_ok || !st.doubling_ok) {
-            std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
-                         cassini_ok ? 1 : 0, st.doubling_ok ? 1 : 0);
-            return 3;
-        }
-        if (export_bin != nullptr) {
-            if (!write_fibc_file(export_bin, n, bitlen, st.a.data(), st.a.size(), use_zstd)) {
-                std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
-                return 4;
-            }
-        }
-        return 0;
+        return finish_host_protocol_stream(
+            "cuda-ntt", n, st.a, st.c, st.doubling_ok, false, 0.0, export_bin, use_zstd, t_start);
     }
 
     return ntt_run_gpu_takahashi_streaming(

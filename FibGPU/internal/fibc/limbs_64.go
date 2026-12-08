@@ -8,11 +8,16 @@ import (
 	"math/big"
 )
 
+const (
+	streamWriteBufSize = 32 * 1024
+	maxPreallocLimbs   = 65536
+)
+
 func streamBigIntLimbs(w io.Writer, words []big.Word) error {
 	if len(words) == 0 {
 		return nil
 	}
-	var buf [4096]byte
+	var buf [streamWriteBufSize]byte
 	pos := 0
 	for _, wd := range words {
 		binary.LittleEndian.PutUint64(buf[pos:pos+8], uint64(wd))
@@ -31,13 +36,26 @@ func streamBigIntLimbs(w io.Writer, words []big.Word) error {
 	return nil
 }
 
-func bigIntFromUint64Limbs(limbs []uint64) *big.Int {
-	if len(limbs) == 0 {
-		return new(big.Int)
+func makeWordsBuffer(count uint64) []big.Word {
+	if count == 0 {
+		return nil
 	}
-	words := make([]big.Word, len(limbs))
-	for i, v := range limbs {
-		words[i] = big.Word(v)
+	return make([]big.Word, 0, min(count, maxPreallocLimbs))
+}
+
+func appendLimbsAsWords(words []big.Word, raw []byte, batch uint64) (out []big.Word, topLimb uint64) {
+	out = words
+	for i := uint64(0); i < batch; i++ {
+		limb := binary.LittleEndian.Uint64(raw[i*8 : (i+1)*8])
+		out = append(out, big.Word(limb))
+		topLimb = limb
+	}
+	return out, topLimb
+}
+
+func finalizeBigIntWords(words []big.Word) *big.Int {
+	if len(words) == 0 {
+		return new(big.Int)
 	}
 	return new(big.Int).SetBits(words)
 }

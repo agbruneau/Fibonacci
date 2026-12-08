@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // SchemaVersion is the JSON output schema version defined in PRD 5.3.
@@ -331,7 +332,36 @@ func writeJSONLine(out io.Writer, v any) error {
 	if err := enc.Encode(v); err != nil {
 		return err
 	}
-	return writeASCII(out, buf.String())
+	return writeASCII(out, escapeJSONNonASCII(buf.String()))
+}
+
+// escapeJSONNonASCII replaces non-ASCII runes inside JSON string literals with lossless
+// \uXXXX (or UTF-16 surrogate pair) escapes so stdout remains strictly 7-bit ASCII LF-only.
+func escapeJSONNonASCII(s string) string {
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return s
+	}
+	var buf strings.Builder
+	buf.Grow(len(s) + 16)
+	for _, r := range s {
+		switch {
+		case r < 0x80:
+			buf.WriteByte(byte(r))
+		case r <= 0xFFFF:
+			fmt.Fprintf(&buf, "\\u%04x", r)
+		default:
+			r1, r2 := utf16.EncodeRune(r)
+			fmt.Fprintf(&buf, "\\u%04x\\u%04x", r1, r2)
+		}
+	}
+	return buf.String()
 }
 
 func writeASCII(out io.Writer, s string) error {

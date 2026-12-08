@@ -19,7 +19,7 @@ CUDA_ARCH_FLAGS := \
 	-gencode arch=compute_120,code=sm_120 \
 	-gencode arch=compute_90,code=compute_90
 
-NVCC_COMMON := -std=c++20 -O3 --cudart static -Xcompiler -Wall,-Wextra,-Werror -Iinclude
+NVCC_COMMON := -std=c++20 -O3 --threads 0 --cudart static -Xcompiler -Wall,-Wextra,-Werror -Iinclude
 NVCCFLAGS ?= $(NVCC_COMMON) $(CUDA_ARCH_FLAGS)
 NVCC_NATIVE_FLAGS := $(NVCC_COMMON) -arch=native
 

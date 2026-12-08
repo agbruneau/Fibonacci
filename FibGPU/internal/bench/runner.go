@@ -19,8 +19,28 @@ import (
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/protocol"
 )
 
-// SchemaVersion is the benchmark JSON schema version (PRD 5.3).
-const SchemaVersion = 1
+const (
+	// SchemaVersion is the benchmark JSON schema version (PRD 5.3).
+	SchemaVersion      = 1
+	maxWorkerStderrCap = 64 * 1024
+)
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	cap int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.cap - l.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = l.buf.Write(p)
+		} else {
+			_, _ = l.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
 
 var (
 	// ErrUsage indicates invalid benchmark parameters (maps to exit 2).
@@ -119,12 +139,15 @@ func Run(ctx context.Context, cfg Config, deps Deps) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %w", ErrInfra, err)
 	}
 
+	campaignCtx, cancel := withOptionalTimeout(ctx, cfg.Timeout)
+	defer cancel()
+
 	var res Result
 	var err error
 	if cfg.Target == "colab" {
-		res, err = runColabCampaign(ctx, cfg, deps)
+		res, err = runColabCampaign(campaignCtx, cfg, deps)
 	} else {
-		res, err = runLocalCampaign(ctx, cfg, deps)
+		res, err = runLocalCampaign(campaignCtx, cfg, deps)
 	}
 	if err != nil {
 		return Result{}, err
@@ -228,11 +251,27 @@ func newColabWorkerStarter(cfg Config, client *colab.Client, session, remotePath
 			sshCancel()
 			return nil, sErr
 		}
-		if stream == nil || stream.Stdout == nil || stream.Stdin == nil {
+		if stream == nil || stream.Stdout == nil || stream.Stdin == nil || stream.Wait == nil {
+			closeColabStreamPipes(stream)
 			sshCancel()
 			return nil, fmt.Errorf("%w: incomplete SSH stream handle", ErrInfra)
 		}
 		return newColabStreamWorker(stream, sshCancel), nil
+	}
+}
+
+func closeColabStreamPipes(stream *colab.Stream) {
+	if stream == nil {
+		return
+	}
+	if stream.Stdin != nil {
+		_ = stream.Stdin.Close()
+	}
+	if stream.Stdout != nil {
+		_ = stream.Stdout.Close()
+	}
+	if stream.Stderr != nil {
+		_ = stream.Stderr.Close()
 	}
 }
 
@@ -335,10 +374,7 @@ func provisionAndDeploySession(
 	deps Deps,
 	client *colab.Client,
 ) (guard *colab.SessionGuard, remotePath string, err error) {
-	provCtx, provCancel := withOptionalTimeout(ctx, cfg.Timeout)
-	defer provCancel()
-
-	guard, _, provErr := colab.ProvisionSession(provCtx, client, colab.ProvisionOptions{
+	guard, _, provErr := colab.ProvisionSession(ctx, client, colab.ProvisionOptions{
 		Session:     cfg.Session,
 		Accelerator: cfg.Accelerator,
 		HighMem:     cfg.HighMem,
@@ -356,7 +392,7 @@ func provisionAndDeploySession(
 			remoteBuildFn = colab.DeployRemoteBuild
 		}
 		emitProgress(cfg, fmt.Sprintf("streaming CUDA sources and building remotely on session %s", guard.SessionName()))
-		deployRes, dErr = remoteBuildFn(provCtx, client, colab.RemoteBuildOptions{
+		deployRes, dErr = remoteBuildFn(ctx, client, colab.RemoteBuildOptions{
 			Session:    guard.SessionName(),
 			SourceDir:  cfg.CUDASourceDir,
 			RemotePath: colab.RemoteWorkerPath("fib_cuda"),
@@ -368,7 +404,7 @@ func provisionAndDeploySession(
 		}
 		targetRemote := colab.RemoteWorkerPath(filepath.Base(cfg.LocalWorkerBin))
 		emitProgress(cfg, fmt.Sprintf("deploying %s to session %s", filepath.Base(cfg.LocalWorkerBin), guard.SessionName()))
-		deployRes, dErr = deployFn(provCtx, client, colab.DeployOptions{
+		deployRes, dErr = deployFn(ctx, client, colab.DeployOptions{
 			Session:    guard.SessionName(),
 			LocalPath:  cfg.LocalWorkerBin,
 			RemotePath: targetRemote,
@@ -419,18 +455,15 @@ func executeSingleRun(
 	starter runStarter,
 	n uint64,
 ) (protocol.Result, float64, error) {
-	runCtx, cancel := withOptionalTimeout(ctx, cfg.Timeout)
-	defer cancel()
-
 	nowFn := deps.Now
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	start := nowFn()
 
-	proc, sErr := starter(runCtx, n)
+	proc, sErr := starter(ctx, n)
 	if sErr != nil {
-		if ctx.Err() != nil || runCtx.Err() != nil || errors.Is(sErr, context.Canceled) || errors.Is(sErr, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(sErr, context.Canceled) || errors.Is(sErr, context.DeadlineExceeded) {
 			return protocol.Result{}, 0, fmt.Errorf("%w: %w", ErrTimeoutOrCanceled, sErr)
 		}
 		return protocol.Result{}, 0, fmt.Errorf("%w: start worker: %w", ErrInfra, sErr)
@@ -445,8 +478,10 @@ func executeSingleRun(
 		CrossCheckFn:   deps.CrossCheckFn,
 	}
 
-	protoRes, protoErr := protocol.RunSession(runCtx, protoCfg, proc.Stdout(), proc.Stdin())
-	if protoErr != nil {
+	protoRes, protoErr := protocol.RunSession(ctx, protoCfg, proc.Stdout(), proc.Stdin())
+	killedByOrchestrator := false
+	if protoErr != nil && !errors.Is(protoErr, protocol.ErrUnexpectedWorkerEOF) {
+		killedByOrchestrator = true
 		_ = proc.Kill()
 	}
 	workerCode, waitErr := proc.Wait()
@@ -455,7 +490,7 @@ func executeSingleRun(
 		wallMS = 0
 	}
 
-	if err := classifyRunOutcome(ctx, runCtx, workerCode, protoErr, waitErr, proc.StderrText()); err != nil {
+	if err := classifyRunOutcome(ctx, workerCode, killedByOrchestrator, protoErr, waitErr, proc.StderrText()); err != nil {
 		return protocol.Result{}, 0, err
 	}
 	return protoRes, wallMS, nil
@@ -463,18 +498,16 @@ func executeSingleRun(
 
 func classifyRunOutcome(
 	ctx context.Context,
-	runCtx context.Context,
 	workerCode int,
+	killedByOrchestrator bool,
 	protoErr error,
 	waitErr error,
 	stderrText string,
 ) error {
 	canceledOrTimedOut := (ctx.Err() != nil) ||
-		(runCtx.Err() != nil) ||
 		errors.Is(protoErr, context.Canceled) ||
 		errors.Is(protoErr, context.DeadlineExceeded) ||
-		errors.Is(waitErr, context.Canceled) ||
-		errors.Is(waitErr, context.DeadlineExceeded)
+		(!killedByOrchestrator && (errors.Is(waitErr, context.Canceled) || errors.Is(waitErr, context.DeadlineExceeded)))
 
 	mapped := protocol.MapWorkerExit(workerCode, canceledOrTimedOut, protoErr)
 	if mapped == 0 {
@@ -639,6 +672,10 @@ func WriteAuditReport(outPath string, res Result, asJSON bool) error {
 		cleanupTmp()
 		return fmt.Errorf("write audit report %q: %w", tmpName, err)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		cleanupTmp()
+		return fmt.Errorf("sync audit report %q: %w", tmpName, err)
+	}
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("close audit report %q: %w", tmpName, err)
@@ -703,7 +740,7 @@ func formatFloatPtr(p *float64) string {
 type colabStreamWorker struct {
 	stream   *colab.Stream
 	cancel   context.CancelFunc
-	errBuf   bytes.Buffer
+	errBuf   limitedBuffer
 	errMu    sync.Mutex
 	stderrWG sync.WaitGroup
 }
@@ -712,15 +749,16 @@ func newColabStreamWorker(stream *colab.Stream, cancel context.CancelFunc) *cola
 	w := &colabStreamWorker{
 		stream: stream,
 		cancel: cancel,
+		errBuf: limitedBuffer{cap: maxWorkerStderrCap},
 	}
 	if stream != nil && stream.Stderr != nil {
 		w.stderrWG.Add(1)
 		go func() {
 			defer w.stderrWG.Done()
-			var buf bytes.Buffer
+			buf := limitedBuffer{cap: maxWorkerStderrCap}
 			_, _ = io.Copy(&buf, stream.Stderr)
 			w.errMu.Lock()
-			w.errBuf.Write(buf.Bytes())
+			_, _ = w.errBuf.Write(buf.buf.Bytes())
 			w.errMu.Unlock()
 		}()
 	}
@@ -738,7 +776,7 @@ func (w *colabStreamWorker) Stdin() io.WriteCloser {
 func (w *colabStreamWorker) StderrText() string {
 	w.errMu.Lock()
 	defer w.errMu.Unlock()
-	return w.errBuf.String()
+	return w.errBuf.buf.String()
 }
 
 func (w *colabStreamWorker) Wait() (int, error) {
@@ -746,7 +784,7 @@ func (w *colabStreamWorker) Wait() (int, error) {
 		defer w.cancel()
 	}
 	w.stderrWG.Wait()
-	if w.stream.Wait == nil {
+	if w.stream == nil || w.stream.Wait == nil {
 		return -1, errors.New("missing stream Wait")
 	}
 	return w.stream.Wait()
@@ -756,5 +794,8 @@ func (w *colabStreamWorker) Kill() error {
 	if w.cancel != nil {
 		w.cancel()
 	}
-	return w.stream.Stdin.Close()
+	if w.stream != nil && w.stream.Stdin != nil {
+		return w.stream.Stdin.Close()
+	}
+	return nil
 }

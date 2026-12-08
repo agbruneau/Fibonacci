@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -451,5 +452,39 @@ func TestColabErrorWriterAndProgressBranches(t *testing.T) {
 	}
 	if c, _ := mapColabError(t.Context(), colab.ErrInvalidCommand); c != ExitUsage {
 		t.Errorf("mapColabError(ErrInvalidCommand) = %d, want 2", c)
+	}
+
+	// Nil context normalization (GO-ANOM-11) and bounded TTY confirmation read (GO-ANOM-18).
+	var nilCtx context.Context
+	out.Reset()
+	errBuf.Reset()
+	if code := colabWithDeps(nilCtx, ColabConfig{Action: ColabActionDoctor, Quiet: true}, IO{Out: &out, Err: &errBuf}, okDeps); code != ExitOK {
+		t.Errorf("colabWithDeps(nil ctx) = %d, want 0", code)
+	}
+	if confirmStopAllTTY(strings.NewReader(strings.Repeat("x", 4096)), &errBuf) {
+		t.Error("expected confirmStopAllTTY to reject oversized non-yes input")
+	}
+	tmpA, _ := buildRemoteExportTemps(RunConfig{ExportBin: "a.fibc"})
+	tmpB, _ := buildRemoteExportTemps(RunConfig{ExportBin: "a.fibc"})
+	if tmpA == tmpB {
+		t.Errorf("expected randomized distinct remote export temp names, got identical %q", tmpA)
+	}
+
+	// Verify closeColabStream closes all non-nil handles safely and syncLimitedBuffer caps overflow (GO-ANOM-06).
+	closeColabStream(nil)
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	closeColabStream(&colab.Stream{Stdin: inW, Stdout: outR, Stderr: errR})
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+
+	sb := syncLimitedBuffer{cap: 8}
+	_, _ = sb.Write([]byte("1234"))
+	_, _ = sb.Write([]byte("5678901234"))
+	_, _ = sb.Write([]byte("tail"))
+	if sb.String() != "12345678" {
+		t.Errorf("syncLimitedBuffer = %q, want 12345678", sb.String())
 	}
 }

@@ -321,7 +321,7 @@ func TestDoctorCheckMCPNonWindowsBehavior(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(winCfgDir, "mcp_config.json"), []byte(`{
   "mcpServers": {
     "secret": {"env": {"API_KEY": "`+secretSentinel+`"}},
-    "colab-mcp": {"command": "uvx", "args": ["git+https://github.com/googlecolab/colab-mcp"]}
+    "colab-mcp": {"command": "C:\\Users\\agbru\\.local\\bin\\uvx.exe", "args": ["git+https://github.com/googlecolab/colab-mcp"]}
   }
 }`), 0o600); err != nil {
 			t.Fatalf("write win mcp_config.json: %v", err)
@@ -334,6 +334,13 @@ func TestDoctorCheckMCPNonWindowsBehavior(t *testing.T) {
 					return colab.RunResult{Stdout: "C:\\Users\\agbru\r\n"}, nil
 				case "wslpath":
 					return colab.RunResult{Stdout: winMountedHome + "\n"}, nil
+				case "gcc":
+					return colab.RunResult{Stdout: "gcc (Ubuntu 13.3.0) 13.3.0\n"}, nil
+				case "nvcc":
+					if strings.Contains(spec.Env["PATH"], "/usr/local/cuda-13.0/bin") {
+						return colab.RunResult{Stdout: "nvcc: NVIDIA (R) Cuda compiler driver\nBuild cuda_13.0.r13.0/compiler.36424714_0\n"}, nil
+					}
+					return colab.RunResult{ExitCode: 1}, errors.New("not in PATH")
 				default:
 					return colab.RunResult{}, nil
 				}
@@ -359,10 +366,15 @@ func TestDoctorCheckMCPNonWindowsBehavior(t *testing.T) {
 		})
 		mcpCheck := report.Checks[len(report.Checks)-1]
 		if mcpCheck.ID != "colab-mcp" || !mcpCheck.OK {
-			t.Fatalf("expected colab-mcp OK via WSL interop, got %+v", mcpCheck)
+			t.Fatalf("expected colab-mcp OK via WSL interop with Windows uvx.exe path, got %+v", mcpCheck)
 		}
 		if strings.Contains(mcpCheck.Detail, secretSentinel) {
 			t.Fatalf("leaked secret via WSL interop: %q", mcpCheck.Detail)
+		}
+		// Verify nvcc fallback into /usr/local/cuda-13.0/bin succeeded (GO-ANOM-05).
+		toolsCheck := report.Checks[5]
+		if !toolsCheck.OK || !strings.Contains(toolsCheck.Detail, "Build cuda_13.0") {
+			t.Fatalf("expected nvcc fallback detection in wsl_build_tools, got %+v", toolsCheck)
 		}
 	})
 }

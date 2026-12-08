@@ -453,6 +453,63 @@ int run_gpu_ntt_tests() {
         assert_true(x_crt == naive[i], "GPU CRT saturated convolution vs naive O(L^2)");
     }
 
+    // 4. CUDA-ANOM-09 & 10 guards + fused DIF/DIT ntt_4step_square_gpu parity + in-place plan reuse.
+    assert_true(fibcuda::ntt_ctz_u64(0ULL) == 64u, "ntt_ctz_u64(0) == 64");
+    assert_true(fibcuda::ntt_root_for_size(0ULL, 0, false) == 0ULL, "ntt_root_for_size(0) == 0");
+    assert_true(fibcuda::ntt_next_pow2_len(1ULL << 62) == (1ULL << 63), "ntt_next_pow2_len bounded");
+
+    // Test fused ntt_4step_square_gpu vs forward(fuse_square=true)+inverse on both 2^k and 3*2^k,
+    // using a single ntt_plan_reserve_max(1<<16) + ntt_plan_configure_inplace across mixed-radix sizes
+    // (including 3*2^14 whose n2 = 3*2^7 > 2^8 = n2(2^16)!) and dual unpack.
+    {
+        fibcuda::NttPlan reuse_plan{};
+        assert_true(fibcuda::ntt_plan_reserve_max(reuse_plan, 1ULL << 16) == 0, "ntt_plan_reserve_max 2^16");
+        const uint64_t sq_sizes[] = {16ULL, 24ULL, 1024ULL, 1536ULL, 3ULL << 14, 1ULL << 16};
+        uint64_t* d_a = nullptr;
+        uint64_t* d_b = nullptr;
+        assert_true(cudaMalloc(&d_a, (1ULL << 16) * sizeof(uint64_t)) == cudaSuccess, "cudaMalloc sq d_a");
+        assert_true(cudaMalloc(&d_b, (1ULL << 16) * sizeof(uint64_t)) == cudaSuccess, "cudaMalloc sq d_b");
+        assert_true(fibcuda::ntt_unpack_64to48_gpu(nullptr, 1u, 64ULL, 8ULL, d_a) == 4,
+                    "ntt_unpack_64to48_gpu rejects null d_limbs with num_limbs > 0");
+
+        for (uint64_t n_sz : sq_sizes) {
+            assert_true(fibcuda::ntt_plan_configure_inplace(reuse_plan, n_sz) == 0, "ntt_plan_configure_inplace");
+            for (int p = 0; p < 2; ++p) {
+                uint64_t mod = fibcuda::ntt_prime_of(p);
+                std::vector<uint64_t> inp(static_cast<size_t>(n_sz), 0ULL);
+                for (size_t i = 0; i < static_cast<size_t>(n_sz / 2ULL); ++i) {
+                    inp[i] = splitmix64(rng) % mod;
+                }
+                assert_true(cudaMemcpy(d_a, inp.data(), inp.size() * sizeof(uint64_t), cudaMemcpyHostToDevice) == cudaSuccess, "H2D d_a");
+                assert_true(cudaMemcpy(d_b, inp.data(), inp.size() * sizeof(uint64_t), cudaMemcpyHostToDevice) == cudaSuccess, "H2D d_b");
+
+                assert_true(fibcuda::ntt_4step_forward_gpu(reuse_plan, d_a, p, true) == 0, "ref fwd sq");
+                assert_true(fibcuda::ntt_4step_inverse_gpu(reuse_plan, d_a, p, false) == 0, "ref inv");
+                assert_true(fibcuda::ntt_4step_square_gpu(reuse_plan, d_b, p) == 0, "fused ntt_4step_square_gpu");
+
+                std::vector<uint64_t> ref_out(inp.size()), fused_out(inp.size());
+                assert_true(cudaMemcpy(ref_out.data(), d_a, inp.size() * sizeof(uint64_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H ref");
+                assert_true(cudaMemcpy(fused_out.data(), d_b, inp.size() * sizeof(uint64_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H fused");
+                assert_true(ref_out == fused_out, "fused DIF/DIT ntt_4step_square_gpu == ref forward+inverse");
+            }
+        }
+
+        // Verify dual unpack parity.
+        uint64_t* d_raw = nullptr;
+        assert_true(cudaMalloc(&d_raw, raw_limbs.size() * sizeof(uint64_t)) == cudaSuccess, "cudaMalloc dual raw");
+        assert_true(cudaMemcpy(d_raw, raw_limbs.data(), raw_limbs.size() * sizeof(uint64_t), cudaMemcpyHostToDevice) == cudaSuccess, "H2D dual raw");
+        assert_true(fibcuda::ntt_unpack_64to48_dual_gpu(d_raw, raw_limbs.size(), raw_bitlen, raw_n, d_a, d_b) == 0,
+                    "ntt_unpack_64to48_dual_gpu");
+        std::vector<uint64_t> got1(raw_n), got2(raw_n);
+        assert_true(cudaMemcpy(got1.data(), d_a, raw_n * sizeof(uint64_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H dual 1");
+        assert_true(cudaMemcpy(got2.data(), d_b, raw_n * sizeof(uint64_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H dual 2");
+        assert_true(got1 == want_unpack && got2 == want_unpack, "dual unpack == host");
+        cudaFree(d_raw);
+        cudaFree(d_a);
+        cudaFree(d_b);
+        fibcuda::ntt_plan_destroy(reuse_plan);
+    }
+
     std::printf("PASS: all cuda-ntt GPU tests\n");
     return 0;
 }

@@ -182,15 +182,57 @@ func TestFibCPULayoutAndErrors(t *testing.T) {
 func TestComputeFullBigIntLargeDecimal(t *testing.T) {
 	t.Parallel()
 
-	largeDec := "1" + strings.Repeat("234567890", 1200)
-	adapter := oracle.FibCPUAdapter{
-		Runner: &fakeFibCPURunner{stdout: largeDec + "\n"},
+	// Exercise small, medium (<=304 digits), odd-leaf, even-leaf, and multi-level parallel parsing.
+	cases := []string{
+		"0",
+		"55",
+		strings.Repeat("9", 19),
+		"7" + strings.Repeat("1234567890", 30),   // 301 digits (single leaf)
+		"5" + strings.Repeat("9876543210", 50),   // 501 digits (2 leaves, sequential)
+		"1" + strings.Repeat("234567890", 1200),  // 10801 digits (parallel odd/even tree)
+		"9" + strings.Repeat("0123456789", 5000), // 50001 digits (deep parallel reduction)
 	}
-	got, err := adapter.ComputeFullBigInt(t.Context(), "fake", 10)
-	if err != nil {
-		t.Fatalf("ComputeFullBigInt(large) failed: %v", err)
+	for _, dec := range cases {
+		adapter := oracle.FibCPUAdapter{
+			Runner: &fakeFibCPURunner{stdout: dec + "\n"},
+		}
+		got, err := adapter.ComputeFullBigInt(t.Context(), "fake", 10)
+		if err != nil {
+			t.Fatalf("ComputeFullBigInt(len=%d) failed: %v", len(dec), err)
+		}
+		if got.String() != dec {
+			t.Fatalf("round-trip mismatch for len=%d: got len %d", len(dec), len(got.String()))
+		}
 	}
-	if got.String() != largeDec {
-		t.Fatalf("round-trip mismatch: got len %d, want len %d", len(got.String()), len(largeDec))
+
+	// Nil context normalization (GO-ANOM-11).
+	var nilCtx context.Context
+	nilCtxAdapter := oracle.FibCPUAdapter{
+		Runner: &fakeFibCPURunner{stdout: "000000000000000055\n"},
+	}
+	if got, err := nilCtxAdapter.CrossCheckLastDigits18(nilCtx, "fake", 10); err != nil || got != "000000000000000055" {
+		t.Fatalf("CrossCheckLastDigits18(nil ctx) = (%q, %v)", got, err)
+	}
+	if got, err := nilCtxAdapter.ComputeFullBigInt(nilCtx, "fake", 10); err != nil || got.Int64() != 55 {
+		t.Fatalf("ComputeFullBigInt(nil ctx) = (%v, %v)", got, err)
+	}
+
+	// Canceled context must propagate context.Canceled during large decimal parsing (GO-PERF-04).
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	bigAdapter := oracle.FibCPUAdapter{
+		Runner: &fakeFibCPURunner{stdout: "1" + strings.Repeat("234567890", 2000) + "\n"},
+	}
+	if _, err := bigAdapter.ComputeFullBigInt(canceledCtx, "fake", 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ComputeFullBigInt(canceled) = %v, want context.Canceled", err)
+	}
+
+	// Malformed character deep inside a large decimal must return ErrFibCPUFailed.
+	badLarge := "1" + strings.Repeat("234567890", 500) + "X" + strings.Repeat("234567890", 500)
+	badAdapter := oracle.FibCPUAdapter{
+		Runner: &fakeFibCPURunner{stdout: badLarge + "\n"},
+	}
+	if _, err := badAdapter.ComputeFullBigInt(t.Context(), "fake", 10); !errors.Is(err, oracle.ErrFibCPUFailed) {
+		t.Fatalf("ComputeFullBigInt(badLarge) = %v, want ErrFibCPUFailed", err)
 	}
 }

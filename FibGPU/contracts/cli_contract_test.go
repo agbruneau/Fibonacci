@@ -284,13 +284,28 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 	}
 
 	// Local --engine cuda-cufft and --engine cuda-ntt exit cleanly with code 4 on no-GPU host or missing build/fib_cuda.
+	// Mask CUDA devices explicitly via CUDA_VISIBLE_DEVICES="" so this contract stays deterministic on GPU hosts too.
+	noGPUEnv := envWithEmptyCUDA()
 	for _, eng := range []string{"cuda-cufft", "cuda-ntt"} {
-		c, out, errStr = runBinary(t, "run", "--target", "local", "--engine", eng, "--no-fibcpu", "10")
+		c, out, errStr = runBinaryWithEnv(t, noGPUEnv, "run", "--target", "local", "--engine", eng, "--no-fibcpu", "10")
 		errLines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
 		if c != 4 || out != "" || !strings.HasPrefix(errLines[len(errLines)-1], "fibgpu: ") {
 			t.Errorf("local %s without GPU got code=%d stdout=%q stderr=%q, want code=4 empty stdout", eng, c, out, errStr)
 		}
 	}
+}
+
+func envWithEmptyCUDA() []string {
+	base := os.Environ()
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || strings.EqualFold(k, "CUDA_VISIBLE_DEVICES") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "CUDA_VISIBLE_DEVICES=")
 }
 
 func TestClosedStderrBehaviorContract(t *testing.T) {

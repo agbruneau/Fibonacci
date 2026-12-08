@@ -193,9 +193,11 @@ func TestRemoveRemoteTempUsesWithoutCancel(t *testing.T) {
 
 	var cleanedCmd string
 	var ctxWasActive bool
+	var ctxHasDeadline bool
 	runner := &streamSeqRunner{
 		runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
 			ctxWasActive = (ctx.Err() == nil)
+			_, ctxHasDeadline = ctx.Deadline()
 			cleanedCmd = strings.Join(spec.Args, " ")
 			if !spec.NullStdin {
 				t.Error("expected NullStdin=true on RemoveRemoteTemp")
@@ -213,6 +215,9 @@ func TestRemoveRemoteTempUsesWithoutCancel(t *testing.T) {
 	}
 	if !ctxWasActive {
 		t.Error("expected RemoveRemoteTemp to pass non-canceled WithoutCancel context to runner")
+	}
+	if !ctxHasDeadline {
+		t.Error("expected RemoveRemoteTemp to bound cleanup context with DefaultStopTimeout (GO-ANOM-08)")
 	}
 	if !strings.Contains(cleanedCmd, "rm -f /tmp/fibgpu/export-abc.fibc") {
 		t.Errorf("unexpected cleanup cmd: %q", cleanedCmd)

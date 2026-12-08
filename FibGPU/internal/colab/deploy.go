@@ -385,10 +385,12 @@ func streamReaderOverSSH(ctx context.Context, client *Client, session, remoteCmd
 		return ClassifyCommandError("ssh", RunResult{}, err)
 	}
 	if stream == nil || stream.Stdin == nil || stream.Stdout == nil || stream.Stderr == nil || stream.Wait == nil {
+		closeStreamPipes(stream)
 		return fmt.Errorf("%w: incomplete SSH stream handle for deploy", ErrSSH)
 	}
 
-	var outBuf, errBuf bytes.Buffer
+	outBuf := limitedBuffer{cap: maxCapturedStderrSize}
+	errBuf := limitedBuffer{cap: maxCapturedStderrSize}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -407,8 +409,8 @@ func streamReaderOverSSH(ctx context.Context, client *Client, session, remoteCmd
 	exitCode, waitErr := stream.Wait()
 	runRes := RunResult{
 		ExitCode: exitCode,
-		Stdout:   outBuf.String(),
-		Stderr:   errBuf.String(),
+		Stdout:   outBuf.buf.String(),
+		Stderr:   errBuf.buf.String(),
 	}
 	if cErr := ClassifyCommandError("ssh", runRes, waitErr); cErr != nil {
 		return cErr
@@ -420,6 +422,21 @@ func streamReaderOverSSH(ctx context.Context, client *Client, session, remoteCmd
 		return fmt.Errorf("%w: close deploy stream: %w", ErrSSH, closeErr)
 	}
 	return nil
+}
+
+func closeStreamPipes(stream *Stream) {
+	if stream == nil {
+		return
+	}
+	if stream.Stdin != nil {
+		_ = stream.Stdin.Close()
+	}
+	if stream.Stdout != nil {
+		_ = stream.Stdout.Close()
+	}
+	if stream.Stderr != nil {
+		_ = stream.Stderr.Close()
+	}
 }
 
 func posixShellArg(s string) string {

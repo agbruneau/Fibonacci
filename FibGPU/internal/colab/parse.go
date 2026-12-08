@@ -250,33 +250,8 @@ func ParseUsage(output string) (UsageInfo, error) {
 		if trimmed == "" || isColabChatterLine(trimmed) {
 			continue
 		}
-		switch {
-		case strings.HasPrefix(trimmed, "Current balance:"):
-			raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Current balance:"))
-			raw = strings.TrimSpace(strings.TrimSuffix(raw, "compute units"))
-			v, err := parseFiniteFloat(raw)
-			if err != nil {
-				return UsageInfo{}, fmt.Errorf("%w: invalid CU balance %q: %w", ErrParse, raw, err)
-			}
-			usage.Balance = v
-			seenBalance = true
-		case strings.HasPrefix(trimmed, "Usage rate:"):
-			raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Usage rate:"))
-			raw = strings.TrimSpace(strings.TrimSuffix(raw, "/hr"))
-			v, err := parseFiniteFloat(raw)
-			if err != nil {
-				return UsageInfo{}, fmt.Errorf("%w: invalid CU usage rate %q: %w", ErrParse, raw, err)
-			}
-			usage.RatePerHour = v
-			seenRate = true
-		case strings.HasPrefix(trimmed, "Active assignments:"):
-			raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Active assignments:"))
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 {
-				return UsageInfo{}, fmt.Errorf("%w: invalid active assignments %q", ErrParse, raw)
-			}
-			usage.ActiveAssignments = n
-			seenCount = true
+		if err := applyUsageLine(&usage, &seenBalance, &seenRate, &seenCount, trimmed); err != nil {
+			return UsageInfo{}, err
 		}
 	}
 
@@ -284,6 +259,40 @@ func ParseUsage(output string) (UsageInfo, error) {
 		return UsageInfo{}, fmt.Errorf("%w: incomplete usage output", ErrParse)
 	}
 	return usage, nil
+}
+
+func applyUsageLine(usage *UsageInfo, seenBalance, seenRate, seenCount *bool, trimmed string) error {
+	switch {
+	case strings.HasPrefix(trimmed, "Current balance:"):
+		raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Current balance:"))
+		raw = strings.TrimSuffix(raw, "compute units")
+		raw = strings.TrimSuffix(raw, "compute unit")
+		raw = strings.TrimSpace(raw)
+		v, err := parseFiniteFloat(raw)
+		if err != nil || v < 0 {
+			return fmt.Errorf("%w: invalid CU balance %q", ErrParse, raw)
+		}
+		usage.Balance = v
+		*seenBalance = true
+	case strings.HasPrefix(trimmed, "Usage rate:"):
+		raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Usage rate:"))
+		raw = strings.TrimSpace(strings.TrimSuffix(raw, "/hr"))
+		v, err := parseFiniteFloat(raw)
+		if err != nil || v < 0 {
+			return fmt.Errorf("%w: invalid CU usage rate %q", ErrParse, raw)
+		}
+		usage.RatePerHour = v
+		*seenRate = true
+	case strings.HasPrefix(trimmed, "Active assignments:"):
+		raw := strings.TrimSpace(strings.TrimPrefix(trimmed, "Active assignments:"))
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return fmt.Errorf("%w: invalid active assignments %q", ErrParse, raw)
+		}
+		usage.ActiveAssignments = n
+		*seenCount = true
+	}
+	return nil
 }
 
 // ComputeCUDelta calculates non-negative Compute Units consumed between before and after

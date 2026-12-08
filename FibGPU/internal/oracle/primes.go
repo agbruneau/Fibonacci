@@ -68,10 +68,24 @@ func IsForbiddenPrime(p uint64) bool {
 	return slices.Contains(ForbiddenPrimes[:], p)
 }
 
+// smallOddPrimes is used as a fast zero-allocation pre-filter before big.Int.ProbablyPrime(0).
+// Every candidate in [2^62, 2^63) is strictly greater than 53, so rejecting multiples preserves
+// exact uniform rejection sampling over primes in [2^62, 2^63).
+var smallOddPrimes = [...]uint64{3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53}
+
+func hasSmallPrimeFactor(p uint64) bool {
+	for _, sp := range smallOddPrimes {
+		if p%sp == 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateChallengePrime checks that p lies in [2^62, 2^63), is outside ForbiddenPrimes,
 // and is deterministically prime (ProbablyPrime(0) is exact below 2^64).
 func ValidateChallengePrime(p uint64) bool {
-	if p < MinChallengePrime || p >= MaxChallengePrimeExclusive || IsForbiddenPrime(p) {
+	if p < MinChallengePrime || p >= MaxChallengePrimeExclusive || p&1 == 0 || hasSmallPrimeFactor(p) || IsForbiddenPrime(p) {
 		return false
 	}
 	return new(big.Int).SetUint64(p).ProbablyPrime(0)
@@ -81,23 +95,32 @@ func ValidateChallengePrime(p uint64) bool {
 // ForbiddenPrimes via rejection sampling over rng (defaults to crypto/rand.Reader).
 func DrawChallengePrimes(rng io.Reader) ([ChallengePrimeCount]uint64, error) {
 	var out [ChallengePrimeCount]uint64
-	if rng == nil {
+	useBatchedRand := false
+	switch rng {
+	case nil:
 		rng = rand.Reader
+		useBatchedRand = true
+	case rand.Reader:
+		useBatchedRand = true
 	}
 
-	var buf [8]byte
-	cand := new(big.Int)
-	count := 0
+	var (
+		batch    [512]byte
+		batchPos = len(batch)
+		single   [8]byte
+		cand     = new(big.Int)
+		count    = 0
+	)
 	const maxAttempts = 100_000
 
 	for attempts := 0; count < ChallengePrimeCount && attempts < maxAttempts; attempts++ {
-		if _, err := io.ReadFull(rng, buf[:]); err != nil {
+		raw, err := nextRandomUint64(rng, useBatchedRand, &batch, &batchPos, &single)
+		if err != nil {
 			return out, fmt.Errorf("read random bytes for challenge prime: %w", err)
 		}
-		raw := binary.BigEndian.Uint64(buf[:])
 		// Map uniformly onto odd integers in [2^62, 2^63).
 		p := MinChallengePrime | (raw & (MinChallengePrime - 1)) | 1
-		if IsForbiddenPrime(p) || containsPrime(out[:count], p) {
+		if hasSmallPrimeFactor(p) || IsForbiddenPrime(p) || containsPrime(out[:count], p) {
 			continue
 		}
 		cand.SetUint64(p)
@@ -111,6 +134,24 @@ func DrawChallengePrimes(rng io.Reader) ([ChallengePrimeCount]uint64, error) {
 		return out, errors.New("exhausted rejection sampling attempts drawing challenge primes")
 	}
 	return out, nil
+}
+
+func nextRandomUint64(rng io.Reader, batched bool, batch *[512]byte, batchPos *int, single *[8]byte) (uint64, error) {
+	if !batched {
+		if _, err := io.ReadFull(rng, single[:]); err != nil {
+			return 0, err
+		}
+		return binary.BigEndian.Uint64(single[:]), nil
+	}
+	if *batchPos+8 > len(batch) {
+		if _, err := io.ReadFull(rng, batch[:]); err != nil {
+			return 0, err
+		}
+		*batchPos = 0
+	}
+	v := binary.BigEndian.Uint64(batch[*batchPos : *batchPos+8])
+	*batchPos += 8
+	return v, nil
 }
 
 func containsPrime(slice []uint64, p uint64) bool {

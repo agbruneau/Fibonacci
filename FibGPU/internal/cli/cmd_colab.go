@@ -35,7 +35,10 @@ func colabSubcommand(ctx context.Context, cfg ColabConfig, streams IO) int {
 }
 
 func colabWithDeps(ctx context.Context, cfg ColabConfig, streams IO, deps colabDeps) int {
-	if ctx != nil && ctx.Err() != nil {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		RenderError(streams.Err, ctx.Err().Error())
 		return ExitTimeoutOrCanceled
 	}
@@ -158,6 +161,8 @@ func runColabStopAll(ctx context.Context, cfg ColabConfig, streams IO, deps cola
 	return ExitOK
 }
 
+const maxStopAllTTYInputBytes = 1024
+
 func confirmStopAllTTY(in io.Reader, errOut io.Writer) bool {
 	if errOut != nil {
 		_, _ = io.WriteString(errOut, "Stop all active Colab sessions? [y/N]: ")
@@ -165,7 +170,7 @@ func confirmStopAllTTY(in io.Reader, errOut io.Writer) bool {
 	if in == nil {
 		return false
 	}
-	reader := bufio.NewReader(in)
+	reader := bufio.NewReader(io.LimitReader(in, maxStopAllTTYInputBytes))
 	line, readErr := reader.ReadString('\n')
 	if readErr != nil && line == "" {
 		return false

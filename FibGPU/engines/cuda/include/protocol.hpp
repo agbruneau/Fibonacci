@@ -67,6 +67,9 @@ inline uint64_t mulmod_u64(uint64_t a, uint64_t b, uint64_t mod) {
 }
 
 inline uint64_t powmod_u64(uint64_t base, uint64_t exp, uint64_t mod) {
+    if (mod <= 1ULL) {
+        return 0ULL;
+    }
     uint64_t res = 1ULL;
     base %= mod;
     while (exp > 0ULL) {
@@ -341,7 +344,8 @@ inline bool parse_challenge_line(const char* line, size_t len, uint64_t primes_o
                 const char* ps = nullptr;
                 size_t ps_len = 0;
                 p = detail::parse_json_plain_string(p, end, &ps, &ps_len);
-                if (p == nullptr || !parse_strict_uint64(ps, ps_len, &primes_out[idx])) {
+                if (p == nullptr || (ps_len > 1 && ps[0] == '0') ||
+                    !parse_strict_uint64(ps, ps_len, &primes_out[idx])) {
                     return false;
                 }
             }
@@ -367,14 +371,41 @@ inline uint64_t reduce_limbs_mod_u64(const uint64_t* limbs, size_t num_limbs, ui
     if (num_limbs == 0 || limbs == nullptr || mod <= 1ULL) {
         return 0ULL;
     }
+    if (mod == INTERNAL_CHECK_PRIME) {
+        // Fast Mersenne reduction mod 2^61 - 1: 2^64 == 8 (mod 2^61 - 1).
+        constexpr uint64_t P = INTERNAL_CHECK_PRIME;
+        uint64_t acc = 0ULL;
+        for (size_t i = num_limbs; i > 0; --i) {
+            uint64_t x = limbs[i - 1];
+            uint64_t term = (x & P) + (x >> 61);
+            if (term >= P) {
+                term -= P;
+            }
+            uint64_t acc8 = ((acc << 3) & P) | (acc >> 58);
+            uint64_t sum = acc8 + term;
+            if (sum >= P) {
+                sum -= P;
+            }
+            acc = sum;
+        }
+        return acc;
+    }
     // 2^64 mod p = ((2^64 - p) mod p) when p in [2^62, 2^63), or exact uint128 mod.
     __extension__ unsigned __int128 two64 = static_cast<unsigned __int128>(1) << 64;
     uint64_t r64 = static_cast<uint64_t>(two64 % mod);
     uint64_t acc = 0ULL;
-    for (size_t i = num_limbs; i > 0; --i) {
-        uint64_t term = limbs[i - 1] % mod;
-        __extension__ unsigned __int128 cur = static_cast<unsigned __int128>(acc) * r64 + term;
-        acc = static_cast<uint64_t>(cur % mod);
+    if (mod < (1ULL << 63)) {
+        // acc * r64 <= (mod-1)^2 < 2^126, so acc * r64 + limbs[i-1] < 2^128 without pre-mod.
+        for (size_t i = num_limbs; i > 0; --i) {
+            __extension__ unsigned __int128 cur = static_cast<unsigned __int128>(acc) * r64 + limbs[i - 1];
+            acc = static_cast<uint64_t>(cur % mod);
+        }
+    } else {
+        for (size_t i = num_limbs; i > 0; --i) {
+            uint64_t term = limbs[i - 1] % mod;
+            __extension__ unsigned __int128 cur = static_cast<unsigned __int128>(acc) * r64 + term;
+            acc = static_cast<uint64_t>(cur % mod);
+        }
     }
     return acc;
 }
@@ -388,16 +419,30 @@ inline bool check_cassini_residues(uint64_t n, const uint64_t primes[8],
         if (p < 2ULL || rn >= p || rnm1 >= p) {
             return false;
         }
-        uint64_t rnp1 = (rn + rnm1) % p;
+        uint64_t rnp1 = (rn >= p - rnm1) ? (rn - (p - rnm1)) : (rn + rnm1);
         uint64_t lhs = mulmod_u64(rnp1, rnm1, p);
         uint64_t rn2 = mulmod_u64(rn, rn, p);
-        uint64_t diff = (lhs >= rn2) ? (lhs - rn2) : (lhs + p - rn2);
+        uint64_t diff = (lhs >= rn2) ? (lhs - rn2) : (p - (rn2 - lhs));
         uint64_t expected = (n & 1ULL) ? (p - 1ULL) : 1ULL;
         if (diff != expected) {
             return false;
         }
     }
     return true;
+}
+
+inline int read_and_parse_challenge(FILE* in, uint64_t primes_out[8]) {
+    char challenge_line[PROTOCOL_MAX_LINE + 1];
+    size_t challenge_len = 0;
+    if (!read_bounded_line(in, challenge_line, sizeof(challenge_line), &challenge_len)) {
+        std::fprintf(stderr, "fib_cuda: missing or oversized CHALLENGE line\n");
+        return 2;
+    }
+    if (!parse_challenge_line(challenge_line, challenge_len, primes_out)) {
+        std::fprintf(stderr, "fib_cuda: invalid or composite CHALLENGE primes\n");
+        return 2;
+    }
+    return 0;
 }
 
 inline bool verify_last_doubling_step(uint64_t a_m, uint64_t c_m, int s_in, int bit0,

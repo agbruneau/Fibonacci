@@ -1232,3 +1232,226 @@ func TestBenchCUDANTT(t *testing.T) {
 		t.Fatalf("unexpected cuda-ntt worker args: %v", capturedArgs)
 	}
 }
+
+func TestColabBenchExitClassificationAndGlobalTimeout(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	binPath := filepath.Join(tmpDir, "fib_flint")
+	if err := os.WriteFile(binPath, []byte("colab-flint"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	// Regression GO-ANOM-02: Colab worker exiting 3 or 4 without COMMIT, or failing verification
+	// with SSH Wait() returning sshCtx.Err() == context.Canceled, must NEVER map to ErrTimeoutOrCanceled.
+	for _, tc := range []struct {
+		name         string
+		emitTampered bool
+		exitCode     int
+		wantErr      error
+	}{
+		{name: "colab_worker_exit_3_self_check", exitCode: 3, wantErr: bench.ErrVerify},
+		{name: "colab_worker_exit_4_vram_guard", exitCode: 4, wantErr: bench.ErrInfra},
+		{name: "colab_tampered_proof_kill_wait_canceled", emitTampered: true, exitCode: 0, wantErr: bench.ErrVerify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner := &fakeColabRunner{
+				runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+					switch subcommandOf(spec.Args) {
+					case "usage":
+						return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+					case "new":
+						return colab.RunResult{Stdout: "[colab] READY\n"}, nil
+					case "stop":
+						return colab.RunResult{Stdout: "[colab] stopped\n"}, nil
+					default:
+						return colab.RunResult{}, nil
+					}
+				},
+				streamFn: func(sshCtx context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+					outR, outW := io.Pipe()
+					inR, inW := io.Pipe()
+					errR, errW := io.Pipe()
+					doneCh := make(chan struct{})
+					go func() {
+						defer close(doneCh)
+						defer func() { _ = outW.Close(); _ = errW.Close() }()
+						if tc.emitTampered {
+							_ = simulateWorkerProtocol(sshCtx, 100, 1.0, true, outW, inR)
+							return
+						}
+						_, _ = io.WriteString(errW, "remote worker failed\n")
+					}()
+					return &colab.Stream{
+						Stdout: outR,
+						Stdin:  inW,
+						Stderr: errR,
+						Wait: func() (int, error) {
+							<-doneCh
+							// Mirror real ExecRunner.StartStream Wait(), which returns sshCtx.Err() if canceled.
+							if sshCtx.Err() != nil {
+								return tc.exitCode, sshCtx.Err()
+							}
+							if tc.exitCode != 0 {
+								return tc.exitCode, fmt.Errorf("exit status %d", tc.exitCode)
+							}
+							return 0, nil
+						},
+					}, nil
+				},
+			}
+
+			_, err := bench.Run(t.Context(), bench.Config{
+				Target:         "colab",
+				Engine:         "cpu-flint",
+				Accelerator:    "cpu",
+				Warmup:         0,
+				Runs:           1,
+				NoFibCPU:       true,
+				LocalWorkerBin: binPath,
+				Ns:             []uint64{100},
+			}, bench.Deps{
+				Client:    colab.NewClient(runner, ""),
+				Preflight: func(context.Context) error { return nil },
+				DeployBinary: func(context.Context, *colab.Client, colab.DeployOptions) (colab.DeployResult, error) {
+					return colab.DeployResult{RemotePath: "/tmp/fibgpu/fib_flint", Uploaded: true}, nil
+				},
+			})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%s got err=%v, want %v", tc.name, err, tc.wantErr)
+			}
+		})
+	}
+
+	// Regression GO-ANOM-07: --timeout applies ONCE globally across all runs rather than resetting per run.
+	var firstDeadline time.Time
+	var secondDeadline time.Time
+	var callIdx atomic.Int32
+	_, err := bench.Run(t.Context(), bench.Config{
+		Target:         "local",
+		Engine:         "cpu-flint",
+		Warmup:         0,
+		Runs:           2,
+		Timeout:        5 * time.Second,
+		NoFibCPU:       true,
+		Quiet:          true,
+		LocalWorkerBin: binPath,
+		Ns:             []uint64{10},
+	}, bench.Deps{
+		StartLocalWorker: func(runCtx context.Context, _ string, _ []string) (bench.WorkerProcess, error) {
+			dl, ok := runCtx.Deadline()
+			if !ok {
+				t.Error("expected deadline on runCtx")
+			}
+			if callIdx.Add(1) == 1 {
+				firstDeadline = dl
+				time.Sleep(15 * time.Millisecond)
+			} else {
+				secondDeadline = dl
+			}
+			return startFakeWorkerProcess(runCtx, 10, 0.5, false, nil), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("global timeout bench.Run failed: %v", err)
+	}
+	if !firstDeadline.Equal(secondDeadline) {
+		t.Fatalf("expected identical global campaign deadline across runs, got first=%v second=%v", firstDeadline, secondDeadline)
+	}
+
+	// Regression GO-ANOM-06: incomplete SSH stream closes all non-nil pipes and oversized stderr (>64 KiB) is capped cleanly.
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	_, incErr := bench.Run(t.Context(), bench.Config{
+		Target:         "colab",
+		Engine:         "cpu-flint",
+		Accelerator:    "cpu",
+		Warmup:         0,
+		Runs:           1,
+		NoFibCPU:       true,
+		LocalWorkerBin: binPath,
+		Ns:             []uint64{10},
+	}, bench.Deps{
+		Preflight: func(context.Context) error { return nil },
+		DeployBinary: func(context.Context, *colab.Client, colab.DeployOptions) (colab.DeployResult, error) {
+			return colab.DeployResult{RemotePath: "/tmp/fibgpu/fib_flint", Uploaded: true}, nil
+		},
+		Client: colab.NewClient(&fakeColabRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch subcommandOf(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new", "stop":
+					return colab.RunResult{Stdout: "[colab] ok\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(context.Context, colab.CommandSpec) (*colab.Stream, error) {
+				// Non-nil pipes with nil Wait triggers closeColabStreamPipes cleanup.
+				return &colab.Stream{Stdin: inW, Stdout: outR, Stderr: errR}, nil
+			},
+		}, ""),
+	})
+	_ = inR.Close()
+	_ = outW.Close()
+	_ = errW.Close()
+	if !errors.Is(incErr, bench.ErrInfra) {
+		t.Fatalf("incomplete stream with non-nil pipes got %v, want ErrInfra", incErr)
+	}
+
+	// Oversized Colab stderr (> 64 KiB) must drain without blocking and stay capped.
+	_, bigErr := bench.Run(t.Context(), bench.Config{
+		Target:         "colab",
+		Engine:         "cpu-flint",
+		Accelerator:    "cpu",
+		Warmup:         0,
+		Runs:           1,
+		NoFibCPU:       true,
+		LocalWorkerBin: binPath,
+		Ns:             []uint64{10},
+	}, bench.Deps{
+		Preflight: func(context.Context) error { return nil },
+		DeployBinary: func(context.Context, *colab.Client, colab.DeployOptions) (colab.DeployResult, error) {
+			return colab.DeployResult{RemotePath: "/tmp/fibgpu/fib_flint", Uploaded: true}, nil
+		},
+		Client: colab.NewClient(&fakeColabRunner{
+			runFn: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				switch subcommandOf(spec.Args) {
+				case "usage":
+					return colab.RunResult{Stdout: "Current balance: 100.00 compute units\nUsage rate: 0.14/hr\nActive assignments: 0\n"}, nil
+				case "new", "stop":
+					return colab.RunResult{Stdout: "[colab] ok\n"}, nil
+				default:
+					return colab.RunResult{}, nil
+				}
+			},
+			streamFn: func(context.Context, colab.CommandSpec) (*colab.Stream, error) {
+				oR, oW := io.Pipe()
+				_, iW := io.Pipe()
+				eR, eW := io.Pipe()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_, _ = io.WriteString(eW, "first-line\n"+strings.Repeat("Z", 128*1024))
+					_ = eW.Close()
+					_ = oW.Close()
+				}()
+				return &colab.Stream{
+					Stdout: oR,
+					Stdin:  iW,
+					Stderr: eR,
+					Wait: func() (int, error) {
+						<-done
+						return 4, errors.New("exit 4")
+					},
+				}, nil
+			},
+		}, ""),
+	})
+	if !errors.Is(bigErr, bench.ErrInfra) || !strings.Contains(bigErr.Error(), "first-line") {
+		t.Fatalf("oversized stderr got %v, want ErrInfra with first-line", bigErr)
+	}
+}

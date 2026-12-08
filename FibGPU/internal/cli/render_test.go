@@ -127,6 +127,24 @@ func TestRenderVerifyBenchAndColab(t *testing.T) {
 	}
 	assertPureASCIIAndLF(t, out.String())
 
+	// Non-ASCII UTF-8 paths (BMP + supplementary plane) must stay pure 7-bit ASCII in JSON
+	// via \uXXXX escapes and round-trip losslessly via json.Unmarshal (GO-ANOM-14).
+	utf8Path := "donn\u00e9es/fib_\U0001f680.fibc"
+	vUTF8 := vRes
+	vUTF8.File = utf8Path
+	out.Reset()
+	if err := cli.RenderVerify(&out, vUTF8, true); err != nil {
+		t.Fatalf("RenderVerify UTF-8 json error: %v", err)
+	}
+	assertPureASCIIAndLF(t, out.String())
+	var decodedVerify cli.VerifyResult
+	if err := json.Unmarshal(out.Bytes(), &decodedVerify); err != nil {
+		t.Fatalf("unmarshal escaped UTF-8 JSON: %v", err)
+	}
+	if decodedVerify.File != utf8Path {
+		t.Fatalf("UTF-8 JSON round-trip mismatch: got %q, want %q", decodedVerify.File, utf8Path)
+	}
+
 	bRes := cli.BenchResult{
 		Engine:      cli.EngineCPUFlint,
 		Target:      cli.TargetLocal,

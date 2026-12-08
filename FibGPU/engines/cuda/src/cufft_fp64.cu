@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 namespace fibcuda {
@@ -18,6 +19,13 @@ namespace fibcuda {
 namespace {
 
 constexpr int kBlockSize = 256;
+
+struct RoeMetrics {
+    unsigned long long max_roe_bits;
+    unsigned long long max_abs_bits;
+    int nonfinite;
+    int pad;
+};
 
 #define CUDA_CHECK_RET(expr, code)                                                                 \
     do {                                                                                           \
@@ -42,21 +50,21 @@ constexpr int kBlockSize = 256;
 __device__ __forceinline__ uint64_t dev_extract_b_bits(const uint64_t* limbs, size_t num_limbs,
                                                        uint64_t word_idx, int b, uint64_t mask) {
     uint64_t bit_pos = word_idx * static_cast<uint64_t>(b);
-    size_t limb_idx = static_cast<size_t>(bit_pos / 64ULL);
-    unsigned int bit_off = static_cast<unsigned int>(bit_pos % 64ULL);
+    size_t limb_idx = static_cast<size_t>(bit_pos >> 6);
+    unsigned int bit_off = static_cast<unsigned int>(bit_pos & 63ULL);
     if (limb_idx >= num_limbs) {
         return 0ULL;
     }
     uint64_t val = limbs[limb_idx] >> bit_off;
-    if (bit_off + static_cast<unsigned int>(b) > 64u && (limb_idx + 1) < num_limbs) {
-        val |= (limbs[limb_idx + 1] << (64u - bit_off));
+    if (bit_off + static_cast<unsigned int>(b) > 64u && (limb_idx + 1u) < num_limbs) {
+        val |= (limbs[limb_idx + 1u] << (64u - bit_off));
     }
     return val & mask;
 }
 
-__global__ void k_extract_carry_flags(const uint64_t* limbs, size_t num_limbs,
+__global__ void k_extract_carry_flags(const uint64_t* __restrict__ limbs, size_t num_limbs,
                                       uint64_t l_words, int b, uint64_t mask,
-                                      uint64_t half, uint8_t* scan_in) {
+                                      uint64_t half, uint8_t* __restrict__ scan_in) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= l_words) {
         return;
@@ -66,10 +74,11 @@ __global__ void k_extract_carry_flags(const uint64_t* limbs, size_t num_limbs,
     scan_in[i] = flag;
 }
 
-__global__ void k_apply_signed_split(const uint64_t* limbs, size_t num_limbs,
+__global__ void k_apply_signed_split(const uint64_t* __restrict__ limbs, size_t num_limbs,
                                      uint64_t l_words, uint64_t n_fft,
                                      int b, uint64_t mask, int64_t half, int64_t base,
-                                     const uint8_t* scan_out, double* fft_real, int* guard_fail) {
+                                     const uint8_t* __restrict__ scan_out,
+                                     double* __restrict__ fft_real, int* __restrict__ guard_fail) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n_fft) {
         return;
@@ -88,7 +97,7 @@ __global__ void k_apply_signed_split(const uint64_t* limbs, size_t num_limbs,
     }
 }
 
-__global__ void k_pointwise_sqr_norm(cufftDoubleComplex* spec, uint64_t n_freq, double inv_n) {
+__global__ void k_pointwise_sqr_norm(cufftDoubleComplex* __restrict__ spec, uint64_t n_freq, double inv_n) {
     uint64_t k = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (k >= n_freq) {
         return;
@@ -102,10 +111,8 @@ __global__ void k_pointwise_sqr_norm(cufftDoubleComplex* spec, uint64_t n_freq, 
     spec[k] = out;
 }
 
-__global__ void k_roe_and_round(const double* fft_real, int64_t* out_r, uint64_t n_fft,
-                                unsigned long long* d_max_roe_bits,
-                                unsigned long long* d_max_abs_bits,
-                                int* d_nonfinite) {
+__global__ void k_roe_and_round(const double* __restrict__ fft_real, int64_t* __restrict__ out_r,
+                                uint64_t n_fft, RoeMetrics* __restrict__ d_metrics) {
     __shared__ double s_err[kBlockSize];
     __shared__ double s_abs[kBlockSize];
 
@@ -116,14 +123,20 @@ __global__ void k_roe_and_round(const double* fft_real, int64_t* out_r, uint64_t
     if (i < n_fft) {
         double val = fft_real[i];
         if (!isfinite(val)) {
-            atomicExch(d_nonfinite, 1);
+            atomicExch(&d_metrics->nonfinite, 1);
         } else {
             double av = fabs(val);
-            long long rounded = llrint(val);
-            double err = fabs(val - static_cast<double>(rounded));
-            out_r[i] = static_cast<int64_t>(rounded);
-            local_err = err;
             local_abs = av;
+            if (av >= MAX_ACCEPTED_ABS_VAL) {
+                // Avoid llrint overflow/unspecified result for huge finite values (>= 2^52).
+                out_r[i] = 0LL;
+                local_err = 0.5;
+            } else {
+                long long rounded = llrint(val);
+                double err = fabs(val - static_cast<double>(rounded));
+                out_r[i] = static_cast<int64_t>(rounded);
+                local_err = err;
+            }
         }
     }
 
@@ -142,45 +155,82 @@ __global__ void k_roe_and_round(const double* fft_real, int64_t* out_r, uint64_t
     if (threadIdx.x == 0) {
         unsigned long long err_bits = static_cast<unsigned long long>(__double_as_longlong(s_err[0]));
         unsigned long long abs_bits = static_cast<unsigned long long>(__double_as_longlong(s_abs[0]));
-        atomicMax(d_max_roe_bits, err_bits);
-        atomicMax(d_max_abs_bits, abs_bits);
+        if (err_bits > d_metrics->max_roe_bits) {
+            atomicMax(&d_metrics->max_roe_bits, err_bits);
+        }
+        if (abs_bits > d_metrics->max_abs_bits) {
+            atomicMax(&d_metrics->max_abs_bits, abs_bits);
+        }
     }
 }
 
-__device__ __forceinline__ int64_t compute_s_at(const int64_t* r, uint64_t n_fft,
-                                                uint64_t idx, int b, int64_t mask) {
+__device__ __forceinline__ int64_t compute_s_from_smem(const int64_t* s_r, int center_idx, int b, int64_t mask) {
     int64_t s = 0;
+#pragma unroll
     for (int k = 0; k < 6; ++k) {
-        if (idx >= static_cast<uint64_t>(k)) {
-            uint64_t src = idx - static_cast<uint64_t>(k);
-            if (src < n_fft) {
-                int64_t rv = r[src];
-                int64_t rk = (k < 5)
-                    ? (floor_rshift64(rv, static_cast<unsigned int>(k * b)) & mask)
-                    : floor_rshift64(rv, static_cast<unsigned int>(5 * b));
-                s += rk;
-            }
-        }
+        int64_t rv = s_r[center_idx - k];
+        int64_t rk = (k < 5)
+            ? (floor_rshift64(rv, static_cast<unsigned int>(k * b)) & mask)
+            : floor_rshift64(rv, static_cast<unsigned int>(5 * b));
+        s += rk;
     }
     return s;
 }
 
-__global__ void k_signed_carry_local_sum(const int64_t* r, uint64_t n_fft, uint64_t n_ext,
-                                         int b, int64_t mask, int64_t* d_e, uint8_t* d_scan_in) {
-    uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i >= n_ext) {
-        return;
+// Shared-memory halo version: 1.02 global reads/thread (down from 12) and 1 compute_s per thread (down from 2).
+__global__ void k_signed_carry_local_sum(const int64_t* __restrict__ r, uint64_t n_fft, uint64_t n_ext,
+                                         int b, int64_t mask, int64_t* __restrict__ d_e,
+                                         uint8_t* __restrict__ d_scan_in) {
+    __shared__ int64_t s_r[kBlockSize + 6];
+    __shared__ int64_t s_hi[kBlockSize];
+    __shared__ int64_t sh_hi_m1;
+
+    const uint64_t base = static_cast<uint64_t>(blockIdx.x) * kBlockSize;
+    const uint32_t tid = threadIdx.x;
+    const uint64_t i = base + tid;
+
+    s_r[6u + tid] = (i < n_fft) ? r[i] : 0LL;
+    if (tid < 6u) {
+        if (base + tid >= 6ULL) {
+            uint64_t src = base + tid - 6ULL;
+            s_r[tid] = (src < n_fft) ? r[src] : 0LL;
+        } else {
+            s_r[tid] = 0LL;
+        }
     }
-    int64_t s_i = compute_s_at(r, n_fft, i, b, mask);
-    int64_t lo_i = s_i & mask;
-    int64_t hi_prev = (i > 0ULL) ? floor_rshift64(compute_s_at(r, n_fft, i - 1ULL, b, mask), static_cast<unsigned int>(b)) : 0LL;
-    int64_t e_i = lo_i + hi_prev;
-    d_e[i] = e_i;
-    d_scan_in[i] = encode_signed_carry_op(e_i, b);
+    __syncthreads();
+
+    int64_t lo_i = 0LL;
+    if (i < n_ext) {
+        int64_t s_i = compute_s_from_smem(s_r, static_cast<int>(6u + tid), b, mask);
+        lo_i = s_i & mask;
+        s_hi[tid] = floor_rshift64(s_i, static_cast<unsigned int>(b));
+    } else {
+        s_hi[tid] = 0LL;
+    }
+    if (tid == 0u) {
+        if (base > 0ULL) {
+            int64_t s_m1 = compute_s_from_smem(s_r, 5, b, mask);
+            sh_hi_m1 = floor_rshift64(s_m1, static_cast<unsigned int>(b));
+        } else {
+            sh_hi_m1 = 0LL;
+        }
+    }
+    __syncthreads();
+
+    if (i < n_ext) {
+        int64_t hi_prev = (tid > 0u) ? s_hi[tid - 1u] : sh_hi_m1;
+        int64_t e_i = lo_i + hi_prev;
+        d_e[i] = e_i;
+        d_scan_in[i] = encode_signed_carry_op(e_i, b);
+    }
 }
 
-__global__ void k_signed_carry_apply(int64_t* d_e, const uint8_t* d_scan_in, const uint8_t* d_scan_out,
-                                     uint64_t n_fft, uint64_t n_ext, int64_t mask, int* d_guard_fail) {
+__global__ void k_signed_carry_apply(int64_t* __restrict__ d_e,
+                                     const uint8_t* __restrict__ d_scan_in,
+                                     const uint8_t* __restrict__ d_scan_out,
+                                     uint64_t n_fft, uint64_t n_ext, int64_t mask,
+                                     int* __restrict__ d_guard_fail) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= n_ext) {
         return;
@@ -202,22 +252,25 @@ __global__ void k_signed_carry_apply(int64_t* d_e, const uint8_t* d_scan_in, con
     }
 }
 
-__global__ void k_pack_b_to_u64(const uint64_t* words, uint64_t n_words, int b,
-                                uint64_t* out_limbs, uint64_t n_limbs) {
+// Compile-time B specialization turns bit_lo / B and bit_hi / B into constant mulhi + shift (zero 64-bit div).
+template <int B>
+__global__ void k_pack_b_to_u64_t(const uint64_t* __restrict__ words, uint64_t n_words,
+                                  uint64_t* __restrict__ out_limbs, uint64_t n_limbs) {
     uint64_t j = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (j >= n_limbs) {
         return;
     }
-    uint64_t bit_lo = j * 64ULL;
+    constexpr uint64_t UB = static_cast<uint64_t>(B);
+    uint64_t bit_lo = j << 6;
     uint64_t bit_hi = bit_lo + 63ULL;
-    uint64_t w_start = bit_lo / static_cast<uint64_t>(b);
-    uint64_t w_end = bit_hi / static_cast<uint64_t>(b);
+    uint64_t w_start = bit_lo / UB;
+    uint64_t w_end = bit_hi / UB;
     if (w_end >= n_words) {
         w_end = n_words - 1ULL;
     }
     uint64_t acc = 0ULL;
     for (uint64_t w = w_start; w <= w_end; ++w) {
-        uint64_t w_bit = w * static_cast<uint64_t>(b);
+        uint64_t w_bit = w * UB;
         if (w_bit >= bit_lo) {
             unsigned int sh = static_cast<unsigned int>(w_bit - bit_lo);
             if (sh < 64u) {
@@ -233,28 +286,41 @@ __global__ void k_pack_b_to_u64(const uint64_t* words, uint64_t n_words, int b,
     out_limbs[j] = acc;
 }
 
-__global__ void k_find_max_nonzero_idx(const uint64_t* limbs, uint64_t len, unsigned long long* d_max_len) {
-    __shared__ unsigned long long s_max[kBlockSize];
-    uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    unsigned long long local_v = (i < len && limbs[i] != 0ULL) ? static_cast<unsigned long long>(i + 1ULL) : 0ULL;
-    s_max[threadIdx.x] = local_v;
-    __syncthreads();
-    for (unsigned int stride = kBlockSize / 2u; stride > 0u; stride >>= 1u) {
-        if (threadIdx.x < stride) {
-            if (s_max[threadIdx.x + stride] > s_max[threadIdx.x]) {
-                s_max[threadIdx.x] = s_max[threadIdx.x + stride];
+__global__ void k_pack_b_to_u64_generic(const uint64_t* __restrict__ words, uint64_t n_words, int b,
+                                        uint64_t* __restrict__ out_limbs, uint64_t n_limbs) {
+    uint64_t j = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (j >= n_limbs) {
+        return;
+    }
+    uint64_t ub = static_cast<uint64_t>(b);
+    uint64_t bit_lo = j << 6;
+    uint64_t bit_hi = bit_lo + 63ULL;
+    uint64_t w_start = bit_lo / ub;
+    uint64_t w_end = bit_hi / ub;
+    if (w_end >= n_words) {
+        w_end = n_words - 1ULL;
+    }
+    uint64_t acc = 0ULL;
+    for (uint64_t w = w_start; w <= w_end; ++w) {
+        uint64_t w_bit = w * ub;
+        if (w_bit >= bit_lo) {
+            unsigned int sh = static_cast<unsigned int>(w_bit - bit_lo);
+            if (sh < 64u) {
+                acc |= (words[w] << sh);
+            }
+        } else {
+            unsigned int sh = static_cast<unsigned int>(bit_lo - w_bit);
+            if (sh < 64u) {
+                acc |= (words[w] >> sh);
             }
         }
-        __syncthreads();
     }
-    if (threadIdx.x == 0 && s_max[0] > 0ULL) {
-        atomicMax(d_max_len, s_max[0]);
-    }
+    out_limbs[j] = acc;
 }
 
-__global__ void k_add_prep(const uint64_t* a, uint64_t an,
-                           const uint64_t* b, uint64_t bn,
-                           uint64_t* out, uint8_t* scan_in, uint64_t m_len) {
+__global__ void k_add_prep(const uint64_t* __restrict__ a, uint64_t an,
+                           const uint64_t* __restrict__ b, uint64_t bn,
+                           uint64_t* __restrict__ out, uint8_t* __restrict__ scan_in, uint64_t m_len) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= m_len) {
         return;
@@ -268,10 +334,10 @@ __global__ void k_add_prep(const uint64_t* a, uint64_t an,
     scan_in[i] = static_cast<uint8_t>((g << 1) | p);
 }
 
-__global__ void k_takahashi_odd_prep(const uint64_t* sa, uint64_t san,
-                                     const uint64_t* sc, uint64_t scn,
+__global__ void k_takahashi_odd_prep(const uint64_t* __restrict__ sa, uint64_t san,
+                                     const uint64_t* __restrict__ sc, uint64_t scn,
                                      int s_even,
-                                     uint64_t* out, uint8_t* scan_in, uint64_t m_len) {
+                                     uint64_t* __restrict__ out, uint8_t* __restrict__ scan_in, uint64_t m_len) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= m_len) {
         return;
@@ -295,9 +361,9 @@ __global__ void k_takahashi_odd_prep(const uint64_t* sa, uint64_t san,
     scan_in[i] = static_cast<uint8_t>((g << 1) | p);
 }
 
-__global__ void k_sub_prep(const uint64_t* a, uint64_t an,
-                           const uint64_t* b, uint64_t bn,
-                           uint64_t* out, uint8_t* scan_in, uint64_t m_len) {
+__global__ void k_sub_prep(const uint64_t* __restrict__ a, uint64_t an,
+                           const uint64_t* __restrict__ b, uint64_t bn,
+                           uint64_t* __restrict__ out, uint8_t* __restrict__ scan_in, uint64_t m_len) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= m_len) {
         return;
@@ -311,8 +377,10 @@ __global__ void k_sub_prep(const uint64_t* a, uint64_t an,
     scan_in[i] = static_cast<uint8_t>((g << 1) | p);
 }
 
-__global__ void k_carry_apply_u64(uint64_t* out, const uint8_t* scan_in, const uint8_t* scan_out,
-                                  uint64_t m_len, int expect_cout, int* guard_fail) {
+__global__ void k_carry_apply_u64(uint64_t* __restrict__ out,
+                                  const uint8_t* __restrict__ scan_in,
+                                  const uint8_t* __restrict__ scan_out,
+                                  uint64_t m_len, int expect_cout, int* __restrict__ guard_fail) {
     uint64_t i = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= m_len) {
         return;
@@ -328,55 +396,56 @@ __global__ void k_carry_apply_u64(uint64_t* out, const uint8_t* scan_in, const u
     }
 }
 
-__device__ __forceinline__ uint64_t dev_mulmod_pint(uint64_t a, uint64_t b) {
-    constexpr uint64_t P = INTERNAL_CHECK_PRIME; // 2^61 - 1
-    __extension__ unsigned __int128 prod = static_cast<unsigned __int128>(a) * static_cast<unsigned __int128>(b);
-    uint64_t lo = static_cast<uint64_t>(prod) & P;
-    uint64_t hi = static_cast<uint64_t>(prod >> 61);
-    uint64_t sum = lo + hi;
-    sum = (sum & P) + (sum >> 61);
-    if (sum >= P) {
-        sum -= P;
-    }
-    return sum;
-}
-
-__global__ void k_reduce_mod_pint_blocks(const uint64_t* limbs, uint64_t num_limbs,
-                                         uint64_t* block_mods) {
-    uint64_t bid = blockIdx.x;
-    uint64_t start = bid * kBlockSize;
-    if (start >= num_limbs) {
-        return;
-    }
-    uint64_t end = start + kBlockSize;
-    if (end > num_limbs) {
-        end = num_limbs;
-    }
-    if (threadIdx.x == 0) {
-        constexpr uint64_t P = INTERNAL_CHECK_PRIME;
-        uint64_t acc = 0ULL;
-        for (uint64_t idx = end; idx > start; --idx) {
-            uint64_t term = limbs[idx - 1ULL] % P;
-            acc = dev_mulmod_pint(acc, 8ULL) + term;
-            if (acc >= P) {
-                acc -= P;
-            }
-        }
-        block_mods[bid] = acc;
-    }
-}
-
 uint64_t grid_for(uint64_t n) {
     return (n + kBlockSize - 1ULL) / kBlockSize;
+}
+
+void launch_pack_b_to_u64(const uint64_t* words, uint64_t n_words, int b,
+                          uint64_t* out_limbs, uint64_t n_limbs) {
+    uint64_t g = grid_for(n_limbs);
+    switch (b) {
+    case 10: k_pack_b_to_u64_t<10><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 11: k_pack_b_to_u64_t<11><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 12: k_pack_b_to_u64_t<12><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 13: k_pack_b_to_u64_t<13><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 14: k_pack_b_to_u64_t<14><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 15: k_pack_b_to_u64_t<15><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 16: k_pack_b_to_u64_t<16><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 17: k_pack_b_to_u64_t<17><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    case 18: k_pack_b_to_u64_t<18><<<g, kBlockSize>>>(words, n_words, out_limbs, n_limbs); break;
+    default: k_pack_b_to_u64_generic<<<g, kBlockSize>>>(words, n_words, b, out_limbs, n_limbs); break;
+    }
+}
+
+// Fixed-point stabilization of (b, n_fft) against cufft_nominal_bits_per_word(n_fft).
+void stabilize_cufft_b_and_len(uint64_t bitlen, int& b, uint64_t& l_words, uint64_t& n_fft) {
+    while (true) {
+        l_words = cufft_num_words(bitlen, b);
+        n_fft = cufft_next_fft_len(l_words);
+        int b_nom = std::min(b, cufft_nominal_bits_per_word(n_fft));
+        if (b_nom == b) {
+            break;
+        }
+        b = b_nom;
+    }
+}
+
+double cufft_elapsed_ms(struct timespec t0, struct timespec t1) {
+    double sec = static_cast<double>(t1.tv_sec - t0.tv_sec) * 1000.0;
+    double nsec = static_cast<double>(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
+    double d = sec + nsec;
+    return (d < 0.0) ? 0.0 : d;
 }
 
 struct CufftWorkspace {
     cufftHandle plan_fwd = 0;
     cufftHandle plan_inv = 0;
-    bool has_plans = false;
+    bool has_plan_fwd = false;
+    bool has_plan_inv = false;
     uint64_t planned_n_fft = 0ULL;
-    size_t work_size_fwd = 0;
-    size_t work_size_inv = 0;
+
+    uint64_t n_fft_cap = 0ULL;
+    size_t work_cap_bytes = 0;
     size_t cub_temp_bytes = 0;
 
     double* d_fft_real = nullptr;
@@ -387,9 +456,13 @@ struct CufftWorkspace {
     uint8_t* d_scan_out = nullptr;
     void* d_cub_temp = nullptr;
 
+    uint64_t* d_pool = nullptr;
+    uint64_t pool_limbs = 0ULL;
+
     unsigned long long* d_u64_scalar = nullptr;
-    unsigned long long* d_abs_scalar = nullptr;
-    int* d_int_scalar = nullptr;
+    RoeMetrics* d_roe_metrics = nullptr;
+    int* d_split_fail = nullptr;
+    int* d_carry_fail = nullptr;
 
     uint64_t initial_free_bytes = 0ULL;
     uint64_t total_bytes = 0ULL;
@@ -397,26 +470,25 @@ struct CufftWorkspace {
 
     ~CufftWorkspace() {
         release_fft_and_carry();
-        if (d_u64_scalar != nullptr) {
-            cudaFree(d_u64_scalar);
-        }
-        if (d_abs_scalar != nullptr) {
-            cudaFree(d_abs_scalar);
-        }
-        if (d_int_scalar != nullptr) {
-            cudaFree(d_int_scalar);
-        }
+        if (d_pool != nullptr) { cudaFree(d_pool); d_pool = nullptr; }
+        if (d_u64_scalar != nullptr) { cudaFree(d_u64_scalar); d_u64_scalar = nullptr; }
+        if (d_roe_metrics != nullptr) { cudaFree(d_roe_metrics); d_roe_metrics = nullptr; }
+        if (d_split_fail != nullptr) { cudaFree(d_split_fail); d_split_fail = nullptr; }
+        if (d_carry_fail != nullptr) { cudaFree(d_carry_fail); d_carry_fail = nullptr; }
     }
 
     void release_plans() {
-        if (has_plans) {
+        if (has_plan_fwd) {
             cufftDestroy(plan_fwd);
-            cufftDestroy(plan_inv);
             plan_fwd = 0;
-            plan_inv = 0;
-            has_plans = false;
-            planned_n_fft = 0ULL;
+            has_plan_fwd = false;
         }
+        if (has_plan_inv) {
+            cufftDestroy(plan_inv);
+            plan_inv = 0;
+            has_plan_inv = false;
+        }
+        planned_n_fft = 0ULL;
     }
 
     void release_fft_and_carry() {
@@ -428,8 +500,8 @@ struct CufftWorkspace {
         if (d_scan_in != nullptr) { cudaFree(d_scan_in); d_scan_in = nullptr; }
         if (d_scan_out != nullptr) { cudaFree(d_scan_out); d_scan_out = nullptr; }
         if (d_cub_temp != nullptr) { cudaFree(d_cub_temp); d_cub_temp = nullptr; }
-        work_size_fwd = 0;
-        work_size_inv = 0;
+        n_fft_cap = 0ULL;
+        work_cap_bytes = 0;
         cub_temp_bytes = 0;
     }
 
@@ -439,167 +511,203 @@ struct CufftWorkspace {
         initial_free_bytes = static_cast<uint64_t>(fb);
         total_bytes = static_cast<uint64_t>(tb);
         CUDA_CHECK_RET(cudaMalloc(&d_u64_scalar, sizeof(unsigned long long)), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_abs_scalar, sizeof(unsigned long long)), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_int_scalar, sizeof(int)), 4);
+        CUDA_CHECK_RET(cudaMalloc(&d_roe_metrics, sizeof(RoeMetrics)), 4);
+        CUDA_CHECK_RET(cudaMalloc(&d_split_fail, sizeof(int)), 4);
+        CUDA_CHECK_RET(cudaMalloc(&d_carry_fail, sizeof(int)), 4);
+        CUDA_CHECK_RET(cudaMemset(d_carry_fail, 0, sizeof(int)), 4);
         return 0;
     }
 
-    int ensure_plan_and_buffers(uint64_t n_fft, uint64_t current_operand_bytes) {
-        if (has_plans && planned_n_fft == n_fft) {
+    int alloc_buf(void** ptr, size_t bytes, const char* label) {
+        cudaError_t err = cudaMalloc(ptr, bytes);
+        if (err != cudaSuccess) {
+            std::fprintf(stderr, "fib_cuda: cudaMalloc failed for %s (%zu bytes): %s\n",
+                         label, bytes, cudaGetErrorString(err));
+            return 4;
+        }
+        return 0;
+    }
+
+    // Reuses pre-allocated worst-case buffers when n_fft <= n_fft_cap and work size fits;
+    // only reallocates buffers if a retry grows n_fft beyond n_fft_cap.
+    int ensure_plan_and_buffers(uint64_t n_fft, uint64_t min_pool_bytes = 0ULL) {
+        if (has_plan_fwd && has_plan_inv && planned_n_fft == n_fft) {
             return 0;
         }
 
-        // Release previous plans and buffers first when N_fft changes (PRD 3.3).
-        release_fft_and_carry();
+        // Release old plans first (buffers are kept if they already fit n_fft).
+        release_plans();
 
-        CUFFT_CHECK_RET(cufftCreate(&plan_fwd), 4);
-        CUFFT_CHECK_RET(cufftCreate(&plan_inv), 4);
-        has_plans = true;
-        CUFFT_CHECK_RET(cufftSetAutoAllocation(plan_fwd, 0), 4);
-        CUFFT_CHECK_RET(cufftSetAutoAllocation(plan_inv, 0), 4);
+        cufftResult cres = cufftCreate(&plan_fwd);
+        if (cres != CUFFT_SUCCESS) {
+            std::fprintf(stderr, "fib_cuda: cuFFT create fwd failed: code %d\n", static_cast<int>(cres));
+            return 4;
+        }
+        has_plan_fwd = true;
+
+        cres = cufftCreate(&plan_inv);
+        if (cres != CUFFT_SUCCESS) {
+            std::fprintf(stderr, "fib_cuda: cuFFT create inv failed: code %d\n", static_cast<int>(cres));
+            release_plans();
+            return 4;
+        }
+        has_plan_inv = true;
+
+        if (cufftSetAutoAllocation(plan_fwd, 0) != CUFFT_SUCCESS ||
+            cufftSetAutoAllocation(plan_inv, 0) != CUFFT_SUCCESS) {
+            release_plans();
+            return 4;
+        }
 
         long long int n_arr[1] = { static_cast<long long int>(n_fft) };
         size_t ws_fwd = 0;
         size_t ws_inv = 0;
-        CUFFT_CHECK_RET(cufftGetSizeMany64(plan_fwd, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0,
-                                           CUFFT_D2Z, 1, &ws_fwd), 4);
-        CUFFT_CHECK_RET(cufftGetSizeMany64(plan_inv, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0,
-                                           CUFFT_Z2D, 1, &ws_inv), 4);
-
-        uint64_t n_ext = n_fft + SIGNED_CARRY_GUARD_WORDS;
-        size_t temp_signed = 0;
-        size_t temp_carry = 0;
-        CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
-            nullptr, temp_signed, static_cast<const uint8_t*>(nullptr),
-            static_cast<uint8_t*>(nullptr), SignedCarryOp{}, INIT_SIGNED, n_ext), 4);
-        CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
-            nullptr, temp_carry, static_cast<const uint8_t*>(nullptr),
-            static_cast<uint8_t*>(nullptr), CarryOp{}, INIT_CARRY, n_ext), 4);
-        size_t req_cub_temp = std::max(temp_signed, temp_carry);
-        if (req_cub_temp == 0) {
-            req_cub_temp = 256;
-        }
-
-        uint64_t s_budget = std::max(s_final_bytes, current_operand_bytes);
-        uint64_t v_alloc = cufft_vram_alloc_bytes(n_fft, s_budget, ws_fwd, ws_inv, req_cub_temp);
-
-        size_t now_free = 0, now_total = 0;
-        CUDA_CHECK_RET(cudaMemGetInfo(&now_free, &now_total), 4);
-
-        if (!cufft_vram_fits(v_alloc, initial_free_bytes)) {
-            std::fprintf(stderr,
-                         "fib_cuda: VRAM pre-allocation guard exceeded (N_fft=%" PRIu64
-                         ", requested_bytes=%" PRIu64 ", free_bytes=%" PRIu64
-                         ", total_bytes=%" PRIu64 ")\n",
-                         n_fft, v_alloc, initial_free_bytes, total_bytes);
+        if (cufftGetSizeMany64(plan_fwd, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0, CUFFT_D2Z, 1, &ws_fwd) != CUFFT_SUCCESS ||
+            cufftGetSizeMany64(plan_inv, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0, CUFFT_Z2D, 1, &ws_inv) != CUFFT_SUCCESS) {
             release_plans();
             return 4;
         }
-        uint64_t non_operand_bytes = v_alloc - align256_u64((3ULL * s_budget + 1ULL) / 2ULL);
-        if (non_operand_bytes + VRAM_GUARD_BYTES > static_cast<uint64_t>(now_free)) {
-            std::fprintf(stderr,
-                         "fib_cuda: VRAM live free_bytes insufficient (needed=%" PRIu64
-                         ", now_free=%zu, guard=%" PRIu64 ")\n",
-                         non_operand_bytes, now_free, VRAM_GUARD_BYTES);
-            release_plans();
-            return 4;
-        }
-
-        size_t fft_bytes = static_cast<size_t>(8ULL * n_fft + 16ULL);
         size_t max_ws = std::max(ws_fwd, ws_inv);
         if (max_ws == 0) {
             max_ws = 256;
         }
 
-        CUDA_CHECK_RET(cudaMalloc(&d_fft_real, fft_bytes), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_fft_spec, fft_bytes), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_work, max_ws), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_e, static_cast<size_t>(n_ext) * sizeof(int64_t)), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_scan_in, static_cast<size_t>(n_ext)), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_scan_out, static_cast<size_t>(n_ext)), 4);
-        CUDA_CHECK_RET(cudaMalloc(&d_cub_temp, req_cub_temp), 4);
+        uint64_t n_ext = n_fft + SIGNED_CARRY_GUARD_WORDS;
+        size_t temp_signed = 0;
+        size_t temp_carry = 0;
+        if (cub::DeviceScan::ExclusiveScan(nullptr, temp_signed, static_cast<const uint8_t*>(nullptr),
+                                           static_cast<uint8_t*>(nullptr), SignedCarryOp{}, INIT_SIGNED, n_ext) != cudaSuccess ||
+            cub::DeviceScan::ExclusiveScan(nullptr, temp_carry, static_cast<const uint8_t*>(nullptr),
+                                           static_cast<uint8_t*>(nullptr), CarryOp{}, INIT_CARRY, n_ext) != cudaSuccess) {
+            release_plans();
+            return 4;
+        }
+        size_t req_cub_temp = std::max(temp_signed, temp_carry);
+        if (req_cub_temp == 0) {
+            req_cub_temp = 256;
+        }
 
-        CUFFT_CHECK_RET(cufftMakePlanMany64(plan_fwd, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0,
-                                            CUFFT_D2Z, 1, &ws_fwd), 4);
-        CUFFT_CHECK_RET(cufftMakePlanMany64(plan_inv, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0,
-                                            CUFFT_Z2D, 1, &ws_inv), 4);
-        CUFFT_CHECK_RET(cufftSetWorkArea(plan_fwd, d_work), 4);
-        CUFFT_CHECK_RET(cufftSetWorkArea(plan_inv, d_work), 4);
+        bool need_realloc = (n_fft > n_fft_cap) || (max_ws > work_cap_bytes) ||
+                            (req_cub_temp > cub_temp_bytes) || (d_fft_real == nullptr);
+
+        if (need_realloc) {
+            // Keep plan_fwd/plan_inv handles only after verifying VRAM budget; release old buffers first.
+            if (d_fft_real != nullptr) { cudaFree(d_fft_real); d_fft_real = nullptr; }
+            if (d_fft_spec != nullptr) { cudaFree(d_fft_spec); d_fft_spec = nullptr; }
+            if (d_work != nullptr) { cudaFree(d_work); d_work = nullptr; }
+            if (d_e != nullptr) { cudaFree(d_e); d_e = nullptr; }
+            if (d_scan_in != nullptr) { cudaFree(d_scan_in); d_scan_in = nullptr; }
+            if (d_scan_out != nullptr) { cudaFree(d_scan_out); d_scan_out = nullptr; }
+            if (d_cub_temp != nullptr) { cudaFree(d_cub_temp); d_cub_temp = nullptr; }
+            n_fft_cap = 0ULL;
+            work_cap_bytes = 0;
+            cub_temp_bytes = 0;
+
+            uint64_t v_alloc = cufft_vram_alloc_bytes(n_fft, s_final_bytes, ws_fwd, ws_inv, req_cub_temp);
+            uint64_t pool_bytes = std::max(align256_u64((3ULL * s_final_bytes + 1ULL) / 2ULL),
+                                           align256_u64(min_pool_bytes));
+            if (pool_bytes > align256_u64((3ULL * s_final_bytes + 1ULL) / 2ULL)) {
+                v_alloc += (pool_bytes - align256_u64((3ULL * s_final_bytes + 1ULL) / 2ULL));
+            }
+
+            if (!cufft_vram_fits(v_alloc, initial_free_bytes)) {
+                std::fprintf(stderr,
+                             "fib_cuda: VRAM pre-allocation guard exceeded (N_fft=%" PRIu64
+                             ", requested_bytes=%" PRIu64 ", free_bytes=%" PRIu64
+                             ", total_bytes=%" PRIu64 ")\n",
+                             n_fft, v_alloc, initial_free_bytes, total_bytes);
+                release_fft_and_carry();
+                return 4;
+            }
+
+            size_t now_free = 0, now_total = 0;
+            if (cudaMemGetInfo(&now_free, &now_total) != cudaSuccess) {
+                release_fft_and_carry();
+                return 4;
+            }
+            uint64_t already_pool = (d_pool != nullptr) ? (pool_limbs * sizeof(uint64_t)) : 0ULL;
+            uint64_t need_now = (v_alloc > already_pool) ? (v_alloc - already_pool) : 0ULL;
+            if (static_cast<uint64_t>(now_free) < VRAM_GUARD_BYTES ||
+                need_now > static_cast<uint64_t>(now_free) - VRAM_GUARD_BYTES) {
+                std::fprintf(stderr,
+                             "fib_cuda: VRAM live free_bytes insufficient (needed=%" PRIu64
+                             ", now_free=%zu, guard=%" PRIu64 ")\n",
+                             need_now, now_free, VRAM_GUARD_BYTES);
+                release_fft_and_carry();
+                return 4;
+            }
+
+            size_t fft_bytes = static_cast<size_t>(8ULL * n_fft + 16ULL);
+            if (alloc_buf(reinterpret_cast<void**>(&d_fft_real), fft_bytes, "d_fft_real") != 0 ||
+                alloc_buf(reinterpret_cast<void**>(&d_fft_spec), fft_bytes, "d_fft_spec") != 0 ||
+                alloc_buf(&d_work, max_ws, "d_work") != 0 ||
+                alloc_buf(reinterpret_cast<void**>(&d_e), static_cast<size_t>(n_ext) * sizeof(int64_t), "d_e") != 0 ||
+                alloc_buf(reinterpret_cast<void**>(&d_scan_in), static_cast<size_t>(n_ext), "d_scan_in") != 0 ||
+                alloc_buf(reinterpret_cast<void**>(&d_scan_out), static_cast<size_t>(n_ext), "d_scan_out") != 0 ||
+                alloc_buf(&d_cub_temp, req_cub_temp, "d_cub_temp") != 0) {
+                release_fft_and_carry();
+                return 4;
+            }
+            if (d_pool == nullptr && pool_bytes > 0ULL) {
+                if (alloc_buf(reinterpret_cast<void**>(&d_pool), static_cast<size_t>(pool_bytes), "d_pool") != 0) {
+                    release_fft_and_carry();
+                    return 4;
+                }
+                pool_limbs = pool_bytes / sizeof(uint64_t);
+            }
+
+            n_fft_cap = n_fft;
+            work_cap_bytes = max_ws;
+            cub_temp_bytes = req_cub_temp;
+        }
+
+        if (cufftMakePlanMany64(plan_fwd, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0, CUFFT_D2Z, 1, &ws_fwd) != CUFFT_SUCCESS ||
+            cufftMakePlanMany64(plan_inv, 1, n_arr, nullptr, 1, 0, nullptr, 1, 0, CUFFT_Z2D, 1, &ws_inv) != CUFFT_SUCCESS ||
+            cufftSetWorkArea(plan_fwd, d_work) != CUFFT_SUCCESS ||
+            cufftSetWorkArea(plan_inv, d_work) != CUFFT_SUCCESS) {
+            release_fft_and_carry();
+            return 4;
+        }
 
         planned_n_fft = n_fft;
-        work_size_fwd = ws_fwd;
-        work_size_inv = ws_inv;
-        cub_temp_bytes = req_cub_temp;
         return 0;
     }
 
-    int find_norm_len(const uint64_t* d_limbs, uint64_t max_len, uint64_t& out_len) {
-        if (max_len == 0ULL) {
-            out_len = 0ULL;
-            return 0;
+    int check_sticky_carry_error() {
+        int fail = 0;
+        CUDA_CHECK_RET(cudaMemcpy(&fail, d_carry_fail, sizeof(int), cudaMemcpyDeviceToHost), 4);
+        if (fail != 0) {
+            std::fprintf(stderr, "fib_cuda: SignedCarryOp or u64 carry guard failed on GPU\n");
+            return 3;
         }
-        CUDA_CHECK_RET(cudaMemset(d_u64_scalar, 0, sizeof(unsigned long long)), 4);
-        k_find_max_nonzero_idx<<<grid_for(max_len), kBlockSize>>>(d_limbs, max_len, d_u64_scalar);
-        CUDA_CHECK_RET(cudaGetLastError(), 4);
-        unsigned long long h_len = 0ULL;
-        CUDA_CHECK_RET(cudaMemcpy(&h_len, d_u64_scalar, sizeof(unsigned long long), cudaMemcpyDeviceToHost), 4);
-        out_len = static_cast<uint64_t>(h_len);
         return 0;
     }
 
     int reduce_mod_pint(const uint64_t* d_limbs, uint64_t num_limbs, uint64_t& out_mod) {
-        if (num_limbs == 0ULL) {
-            out_mod = 0ULL;
-            return 0;
-        }
-        uint64_t num_blocks = grid_for(num_limbs);
-        // Use d_fft_spec (dead after square_to_words) rather than d_e, which holds squared words
-        // needed by k_pack_b_to_u64 right after reduce_mod_pint on the final Takahashi iteration.
-        uint64_t* d_block_mods = reinterpret_cast<uint64_t*>(d_fft_spec);
-        k_reduce_mod_pint_blocks<<<num_blocks, kBlockSize>>>(d_limbs, num_limbs, d_block_mods);
-        CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-        std::vector<uint64_t> h_mods(static_cast<size_t>(num_blocks));
-        CUDA_CHECK_RET(cudaMemcpy(h_mods.data(), d_block_mods,
-                                  static_cast<size_t>(num_blocks) * sizeof(uint64_t),
-                                  cudaMemcpyDeviceToHost), 4);
-
-        uint64_t r_block = powmod_u64(8ULL, static_cast<uint64_t>(kBlockSize), INTERNAL_CHECK_PRIME);
-        uint64_t acc = 0ULL;
-        for (size_t b = static_cast<size_t>(num_blocks); b > 0; --b) {
-            uint64_t factor = (b == static_cast<size_t>(num_blocks))
-                ? powmod_u64(8ULL, num_limbs - (b - 1ULL) * kBlockSize, INTERNAL_CHECK_PRIME)
-                : r_block;
-            acc = (mulmod_u64(acc, factor, INTERNAL_CHECK_PRIME) + h_mods[b - 1]) % INTERNAL_CHECK_PRIME;
-        }
-        out_mod = acc;
-        return 0;
+        // d_fft_spec is dead after square_to_words (8*n_fft_cap + 16 bytes >= n_fft_cap uint64s).
+        return gpu_reduce_mod_pint_dev(
+            d_limbs, num_limbs, reinterpret_cast<uint64_t*>(d_fft_spec), n_fft_cap + 2ULL, out_mod);
     }
 
-    // Squares d_in[0..in_len-1] leaving out_len canonical limbs in d_e (packed) and updating max_roe.
+    // Squares d_in[0..in_len-1] leaving out_len b-bit words in d_e and updating max_roe.
     int square_to_words(const uint64_t* d_in, uint64_t in_len, uint64_t in_bitlen,
-                        uint64_t current_operand_bytes, int& out_b, uint64_t& out_n_fft,
-                        double& out_step_roe) {
+                        int& out_b, uint64_t& out_n_fft, double& out_step_roe) {
         if (in_len == 0ULL || in_bitlen == 0ULL) {
             out_n_fft = 0ULL;
             out_step_roe = 0.0;
             return 0;
         }
 
-        uint64_t l_init = cufft_num_words(in_bitlen, 15);
-        uint64_t n_fft_init = cufft_next_fft_len(l_init);
-        int b = cufft_nominal_bits_per_word(n_fft_init);
+        int b = 18;
+        uint64_t l_words = 0ULL;
+        uint64_t n_fft = 0ULL;
+        stabilize_cufft_b_and_len(in_bitlen, b, l_words, n_fft);
 
         for (int retry = 0; ; ++retry) {
-            uint64_t l_words = cufft_num_words(in_bitlen, b);
-            uint64_t n_fft = cufft_next_fft_len(l_words);
+            stabilize_cufft_b_and_len(in_bitlen, b, l_words, n_fft);
             uint64_t n_ext = n_fft + SIGNED_CARRY_GUARD_WORDS;
-            b = std::min(b, cufft_nominal_bits_per_word(n_fft));
-            l_words = cufft_num_words(in_bitlen, b);
-            n_fft = cufft_next_fft_len(l_words);
-            n_ext = n_fft + SIGNED_CARRY_GUARD_WORDS;
 
-            int plan_rc = ensure_plan_and_buffers(n_fft, current_operand_bytes);
+            int plan_rc = ensure_plan_and_buffers(n_fft);
             if (plan_rc != 0) {
                 return plan_rc;
             }
@@ -616,18 +724,11 @@ struct CufftWorkspace {
             CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
                 d_cub_temp, scan_bytes, d_scan_in, d_scan_out, CarryOp{}, INIT_CARRY, l_words), 4);
 
-            CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
+            CUDA_CHECK_RET(cudaMemsetAsync(d_split_fail, 0, sizeof(int), nullptr), 4);
             k_apply_signed_split<<<grid_for(n_fft), kBlockSize>>>(
                 d_in, in_len, l_words, n_fft, b, mask, static_cast<int64_t>(half_u), base_i,
-                d_scan_out, d_fft_real, d_int_scalar);
+                d_scan_out, d_fft_real, d_split_fail);
             CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-            int split_fail = 0;
-            CUDA_CHECK_RET(cudaMemcpy(&split_fail, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
-            if (split_fail != 0) {
-                std::fprintf(stderr, "fib_cuda: balanced signed split guard failed (c_L != 0)\n");
-                return 3;
-            }
 
             CUFFT_CHECK_RET(cufftExecD2Z(plan_fwd, d_fft_real, d_fft_spec), 4);
 
@@ -638,27 +739,26 @@ struct CufftWorkspace {
 
             CUFFT_CHECK_RET(cufftExecZ2D(plan_inv, d_fft_spec, d_fft_real), 4);
 
-            CUDA_CHECK_RET(cudaMemset(d_u64_scalar, 0, sizeof(unsigned long long)), 4);
-            CUDA_CHECK_RET(cudaMemset(d_abs_scalar, 0, sizeof(unsigned long long)), 4);
-            CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
+            CUDA_CHECK_RET(cudaMemsetAsync(d_roe_metrics, 0, sizeof(RoeMetrics), nullptr), 4);
 
             int64_t* d_r = reinterpret_cast<int64_t*>(d_fft_spec);
-            k_roe_and_round<<<grid_for(n_fft), kBlockSize>>>(
-                d_fft_real, d_r, n_fft, d_u64_scalar, d_abs_scalar, d_int_scalar);
+            k_roe_and_round<<<grid_for(n_fft), kBlockSize>>>(d_fft_real, d_r, n_fft, d_roe_metrics);
             CUDA_CHECK_RET(cudaGetLastError(), 4);
 
-            unsigned long long roe_bits = 0ULL;
-            unsigned long long abs_bits = 0ULL;
-            int nonfinite_flag = 0;
-            CUDA_CHECK_RET(cudaMemcpy(&roe_bits, d_u64_scalar, sizeof(unsigned long long), cudaMemcpyDeviceToHost), 4);
-            CUDA_CHECK_RET(cudaMemcpy(&abs_bits, d_abs_scalar, sizeof(unsigned long long), cudaMemcpyDeviceToHost), 4);
-            CUDA_CHECK_RET(cudaMemcpy(&nonfinite_flag, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
+            RoeMetrics h_metrics{};
+            int split_fail = 0;
+            CUDA_CHECK_RET(cudaMemcpy(&h_metrics, d_roe_metrics, sizeof(RoeMetrics), cudaMemcpyDeviceToHost), 4);
+            CUDA_CHECK_RET(cudaMemcpy(&split_fail, d_split_fail, sizeof(int), cudaMemcpyDeviceToHost), 4);
+            if (split_fail != 0) {
+                std::fprintf(stderr, "fib_cuda: balanced signed split guard failed (c_L != 0)\n");
+                return 3;
+            }
 
             double max_roe = 0.0;
             double max_abs = 0.0;
-            std::memcpy(&max_roe, &roe_bits, sizeof(double));
-            std::memcpy(&max_abs, &abs_bits, sizeof(double));
-            if (nonfinite_flag != 0) {
+            std::memcpy(&max_roe, &h_metrics.max_roe_bits, sizeof(double));
+            std::memcpy(&max_abs, &h_metrics.max_abs_bits, sizeof(double));
+            if (h_metrics.nonfinite != 0) {
                 max_roe = NAN;
                 max_abs = NAN;
             }
@@ -686,17 +786,9 @@ struct CufftWorkspace {
             CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
                 d_cub_temp, scan_bytes, d_scan_in, d_scan_out, SignedCarryOp{}, INIT_SIGNED, n_ext), 4);
 
-            CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
             k_signed_carry_apply<<<grid_for(n_ext), kBlockSize>>>(
-                d_e, d_scan_in, d_scan_out, n_fft, n_ext, static_cast<int64_t>(mask), d_int_scalar);
+                d_e, d_scan_in, d_scan_out, n_fft, n_ext, static_cast<int64_t>(mask), d_carry_fail);
             CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-            int carry_fail = 0;
-            CUDA_CHECK_RET(cudaMemcpy(&carry_fail, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
-            if (carry_fail != 0) {
-                std::fprintf(stderr, "fib_cuda: SignedCarryOp guard words or final carry non-zero\n");
-                return 3;
-            }
 
             out_b = b;
             out_n_fft = n_fft;
@@ -715,17 +807,9 @@ struct CufftWorkspace {
         CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
             d_cub_temp, scan_bytes, d_scan_in, d_scan_out, CarryOp{}, init_op, m_len), 4);
 
-        CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
         k_carry_apply_u64<<<grid_for(m_len), kBlockSize>>>(
-            out, d_scan_in, d_scan_out, m_len, expect_cout, d_int_scalar);
+            out, d_scan_in, d_scan_out, m_len, expect_cout, d_carry_fail);
         CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-        int fail = 0;
-        CUDA_CHECK_RET(cudaMemcpy(&fail, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
-        if (fail != 0) {
-            std::fprintf(stderr, "fib_cuda: u64 carry assertion failed\n");
-            return 3;
-        }
         return 0;
     }
 
@@ -740,17 +824,9 @@ struct CufftWorkspace {
         CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
             d_cub_temp, scan_bytes, d_scan_in, d_scan_out, CarryOp{}, init_op, m_len), 4);
 
-        CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
         k_carry_apply_u64<<<grid_for(m_len), kBlockSize>>>(
-            out, d_scan_in, d_scan_out, m_len, 1, d_int_scalar);
+            out, d_scan_in, d_scan_out, m_len, 1, d_carry_fail);
         CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-        int fail = 0;
-        CUDA_CHECK_RET(cudaMemcpy(&fail, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
-        if (fail != 0) {
-            std::fprintf(stderr, "fib_cuda: Takahashi odd linear combination carry != 1\n");
-            return 3;
-        }
         return 0;
     }
 
@@ -763,20 +839,207 @@ struct CufftWorkspace {
         CUDA_CHECK_RET(cub::DeviceScan::ExclusiveScan(
             d_cub_temp, scan_bytes, d_scan_in, d_scan_out, CarryOp{}, 0x02u, m_len), 4);
 
-        CUDA_CHECK_RET(cudaMemset(d_int_scalar, 0, sizeof(int)), 4);
         k_carry_apply_u64<<<grid_for(m_len), kBlockSize>>>(
-            out, d_scan_in, d_scan_out, m_len, 1, d_int_scalar);
+            out, d_scan_in, d_scan_out, m_len, 1, d_carry_fail);
         CUDA_CHECK_RET(cudaGetLastError(), 4);
-
-        int fail = 0;
-        CUDA_CHECK_RET(cudaMemcpy(&fail, d_int_scalar, sizeof(int), cudaMemcpyDeviceToHost), 4);
-        if (fail != 0) {
-            std::fprintf(stderr, "fib_cuda: Takahashi subtraction carry != 1\n");
-            return 3;
-        }
         return 0;
     }
 };
+
+// Executes Takahashi steps i = start_bit..0 in VRAM without per-iteration cudaMalloc/cudaFree.
+// Leaves final F(n) at out_d_fn, F(n-1) at out_d_fnm1, and a free scratch buffer at out_d_scratch.
+int cufft_exec_gpu_loop(CufftWorkspace& ws,
+                        uint64_t n,
+                        int start_bit,
+                        int s_init,
+                        const std::vector<uint64_t>& a_init,
+                        const std::vector<uint64_t>& c_init,
+                        uint64_t*& out_d_fn,
+                        uint64_t& out_fn_len,
+                        uint64_t& out_fn_top,
+                        uint64_t*& out_d_fnm1,
+                        uint64_t& out_fnm1_len,
+                        uint64_t*& out_d_scratch,
+                        uint64_t& out_scratch_cap,
+                        double& out_max_roe,
+                        uint64_t& out_last_a_mod,
+                        uint64_t& out_last_c_mod,
+                        int& out_last_s_in) {
+    if (start_bit < 0) {
+        return 4;
+    }
+
+    uint64_t est_final_bits = estimate_fib_bitlen(n);
+    uint64_t est_final_limbs = (est_final_bits == 0ULL) ? 0ULL : ((est_final_bits - 1ULL) / 64ULL + 1ULL);
+    ws.s_final_bytes = est_final_limbs * 8ULL;
+
+    // Upfront worst-case buffer + operand pool allocation (kept and reused across all steps!).
+    uint64_t final_half_bits = (est_final_bits / 2ULL) + 64ULL;
+    int b_worst = 18;
+    uint64_t l_worst = 0ULL;
+    uint64_t n_fft_worst = 0ULL;
+    stabilize_cufft_b_and_len(final_half_bits, b_worst, l_worst, n_fft_worst);
+    uint64_t init_bytes = (a_init.size() + c_init.size()) * sizeof(uint64_t);
+    if (ws.ensure_plan_and_buffers(n_fft_worst, init_bytes) != 0) {
+        return 4;
+    }
+
+    uint64_t an = static_cast<uint64_t>(a_init.size());
+    uint64_t cn = static_cast<uint64_t>(c_init.size());
+    if (an + cn > ws.pool_limbs) {
+        return 4;
+    }
+
+    uint64_t* d_a = ws.d_pool;
+    uint64_t* d_c = ws.d_pool + (ws.pool_limbs - cn);
+    uint64_t a_top = (an > 0ULL) ? a_init[static_cast<size_t>(an - 1ULL)] : 0ULL;
+    uint64_t c_top = (cn > 0ULL) ? c_init[static_cast<size_t>(cn - 1ULL)] : 0ULL;
+
+    if (an > 0ULL) {
+        CUDA_CHECK_RET(cudaMemcpy(d_a, a_init.data(), static_cast<size_t>(an) * sizeof(uint64_t),
+                                  cudaMemcpyHostToDevice), 4);
+    }
+    if (cn > 0ULL) {
+        CUDA_CHECK_RET(cudaMemcpy(d_c, c_init.data(), static_cast<size_t>(cn) * sizeof(uint64_t),
+                                  cudaMemcpyHostToDevice), 4);
+    }
+
+    int s = s_init;
+    out_max_roe = 0.0;
+    out_last_a_mod = 0ULL;
+    out_last_c_mod = 0ULL;
+    out_last_s_in = s_init;
+
+    for (int i = start_bit; i >= 0; --i) {
+        int bit_i = static_cast<int>((n >> i) & 1ULL);
+        bool is_last = (i == 0);
+
+        uint64_t a_bitlen = (an == 0ULL) ? 0ULL : ((an - 1ULL) * 64ULL + u64_bitlen(a_top));
+        int b_a = 15;
+        uint64_t n_fft_a = 0ULL;
+        double roe_a = 0.0;
+        int rc = ws.square_to_words(d_a, an, a_bitlen, b_a, n_fft_a, roe_a);
+        if (rc != 0) {
+            return rc;
+        }
+        out_max_roe = std::max(out_max_roe, roe_a);
+
+        if (is_last) {
+            if (ws.reduce_mod_pint(d_a, an, out_last_a_mod) != 0) {
+                return 4;
+            }
+            out_last_s_in = s;
+        }
+
+        // d_a (at d_pool + 0) is dead now; pack d_sa directly into d_pool + 0 while d_c sits at top of d_pool.
+        uint64_t san_cap = (n_fft_a > 0ULL)
+            ? std::min((n_fft_a * static_cast<uint64_t>(b_a) + 63ULL) / 64ULL, (2ULL * a_bitlen + 63ULL) / 64ULL)
+            : 0ULL;
+        if (cn >= ws.pool_limbs || san_cap > ws.pool_limbs - cn) {
+            std::fprintf(stderr,
+                         "fib_cuda: cuFFT operand pool overflow (san_cap=%" PRIu64
+                         ", cn=%" PRIu64 ", pool_limbs=%" PRIu64 ")\n",
+                         san_cap, cn, ws.pool_limbs);
+            return 4;
+        }
+        uint64_t* d_sa = ws.d_pool;
+        uint64_t san = 0ULL;
+        uint64_t sa_top = 0ULL;
+        if (san_cap > 0ULL) {
+            launch_pack_b_to_u64(reinterpret_cast<const uint64_t*>(ws.d_e), n_fft_a, b_a, d_sa, san_cap);
+            CUDA_CHECK_RET(cudaGetLastError(), 4);
+            if (gpu_find_norm_len_and_top(d_sa, san_cap, ws.d_u64_scalar, san, sa_top) != 0) {
+                return 4;
+            }
+        }
+
+        uint64_t c_bitlen = (cn == 0ULL) ? 0ULL : ((cn - 1ULL) * 64ULL + u64_bitlen(c_top));
+        int b_c = 15;
+        uint64_t n_fft_c = 0ULL;
+        double roe_c = 0.0;
+        rc = ws.square_to_words(d_c, cn, c_bitlen, b_c, n_fft_c, roe_c);
+        if (rc != 0) {
+            return rc;
+        }
+        out_max_roe = std::max(out_max_roe, roe_c);
+
+        if (is_last) {
+            if (ws.reduce_mod_pint(d_c, cn, out_last_c_mod) != 0) {
+                return 4;
+            }
+        }
+
+        uint64_t scn_cap = (n_fft_c > 0ULL)
+            ? std::min((n_fft_c * static_cast<uint64_t>(b_c) + 63ULL) / 64ULL, (2ULL * c_bitlen + 63ULL) / 64ULL)
+            : 0ULL;
+        uint64_t* d_sc = reinterpret_cast<uint64_t*>(ws.d_fft_real);
+        uint64_t scn = 0ULL;
+        uint64_t sc_top = 0ULL;
+        if (scn_cap > 0ULL) {
+            launch_pack_b_to_u64(reinterpret_cast<const uint64_t*>(ws.d_e), n_fft_c, b_c, d_sc, scn_cap);
+            CUDA_CHECK_RET(cudaGetLastError(), 4);
+            if (gpu_find_norm_len_and_top(d_sc, scn_cap, ws.d_u64_scalar, scn, sc_top) != 0) {
+                return 4;
+            }
+        }
+
+        // Reuse d_e for F(2k - 1), d_fft_spec for F(2k + 1), d_fft_real for F(2k).
+        uint64_t m_len = san + 1ULL;
+        uint64_t* d_f2km1 = reinterpret_cast<uint64_t*>(ws.d_e);
+        uint64_t* d_f2kp1 = reinterpret_cast<uint64_t*>(ws.d_fft_spec);
+        uint64_t* d_f2k = reinterpret_cast<uint64_t*>(ws.d_fft_real);
+
+        rc = ws.run_u64_add(d_sa, san, d_sc, scn, d_f2km1, m_len, false, 0);
+        if (rc != 0) {
+            return rc;
+        }
+
+        rc = ws.run_takahashi_odd(d_sa, san, d_sc, scn, ((s & 1) == 0) ? 1 : 0, d_f2kp1, m_len);
+        if (rc != 0) {
+            return rc;
+        }
+
+        rc = ws.run_u64_sub(d_f2kp1, m_len, d_f2km1, m_len, d_f2k, m_len);
+        if (rc != 0) {
+            return rc;
+        }
+
+        uint64_t* next_a_src = (bit_i == 0) ? d_f2k : d_f2kp1;
+        uint64_t* next_c_src = (bit_i == 0) ? d_f2km1 : d_f2k;
+        s = bit_i;
+
+        if (gpu_find_norm_len_and_top(next_a_src, m_len, ws.d_u64_scalar, an, a_top) != 0 ||
+            gpu_find_norm_len_and_top(next_c_src, m_len, ws.d_u64_scalar, cn, c_top) != 0) {
+            return 4;
+        }
+
+        if (is_last) {
+            out_d_fn = next_a_src;
+            out_fn_len = an;
+            out_fn_top = a_top;
+            out_d_fnm1 = next_c_src;
+            out_fnm1_len = cn;
+            out_d_scratch = (bit_i == 0) ? d_f2kp1 : d_f2km1;
+            out_scratch_cap = ws.n_fft_cap;
+        } else {
+            if (an + cn > ws.pool_limbs) {
+                return 4;
+            }
+            d_a = ws.d_pool;
+            d_c = ws.d_pool + (ws.pool_limbs - cn);
+            if (an > 0ULL) {
+                CUDA_CHECK_RET(cudaMemcpyAsync(d_a, next_a_src, static_cast<size_t>(an) * sizeof(uint64_t),
+                                               cudaMemcpyDeviceToDevice, nullptr), 4);
+            }
+            if (cn > 0ULL) {
+                CUDA_CHECK_RET(cudaMemcpyAsync(d_c, next_c_src, static_cast<size_t>(cn) * sizeof(uint64_t),
+                                               cudaMemcpyDeviceToDevice, nullptr), 4);
+            }
+        }
+    }
+
+    return ws.check_sticky_carry_error();
+}
 
 } // namespace
 
@@ -819,263 +1082,53 @@ int cufft_run_gpu_takahashi(uint64_t n,
                             const std::vector<uint64_t>& a_init,
                             const std::vector<uint64_t>& c_init,
                             CufftComputeResult& out_res) {
+    if (start_bit < 0) {
+        out_res.exit_code = 4;
+        return 4;
+    }
     CufftWorkspace ws;
     if (ws.init_scalars() != 0) {
         return 4;
     }
 
-    uint64_t est_final_bits = estimate_fib_bitlen(n);
-    uint64_t est_final_limbs = (est_final_bits == 0ULL) ? 0ULL : ((est_final_bits - 1ULL) / 64ULL + 1ULL);
-    ws.s_final_bytes = est_final_limbs * 8ULL;
-
-    // Upfront VRAM budget check for worst-case final N_fft before operand allocations.
-    uint64_t final_half_bits = (est_final_bits / 2ULL) + 64ULL;
-    uint64_t l_worst = cufft_num_words(final_half_bits, 15);
-    uint64_t n_fft_worst = cufft_next_fft_len(l_worst);
-    int b_worst = cufft_nominal_bits_per_word(n_fft_worst);
-    l_worst = cufft_num_words(final_half_bits, b_worst);
-    n_fft_worst = cufft_next_fft_len(l_worst);
-    if (ws.ensure_plan_and_buffers(n_fft_worst, 0ULL) != 0) {
-        return 4;
-    }
-    ws.release_fft_and_carry();
-
-    uint64_t* d_a = nullptr;
-    uint64_t* d_c = nullptr;
-    uint64_t an = static_cast<uint64_t>(a_init.size());
-    uint64_t cn = static_cast<uint64_t>(c_init.size());
-
-    auto cleanup_ac = [&]() {
-        if (d_a != nullptr) { cudaFree(d_a); d_a = nullptr; }
-        if (d_c != nullptr) { cudaFree(d_c); d_c = nullptr; }
-    };
-
-    if (an > 0ULL) {
-        if (cudaMalloc(&d_a, static_cast<size_t>(an) * sizeof(uint64_t)) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-        if (cudaMemcpy(d_a, a_init.data(), static_cast<size_t>(an) * sizeof(uint64_t),
-                       cudaMemcpyHostToDevice) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-    }
-    if (cn > 0ULL) {
-        if (cudaMalloc(&d_c, static_cast<size_t>(cn) * sizeof(uint64_t)) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-        if (cudaMemcpy(d_c, c_init.data(), static_cast<size_t>(cn) * sizeof(uint64_t),
-                       cudaMemcpyHostToDevice) != cudaSuccess) {
-            cleanup_ac();
-            return 4;
-        }
-    }
-
-    int s = s_init;
+    uint64_t* d_fn = nullptr;
+    uint64_t* d_fnm1 = nullptr;
+    uint64_t* d_scratch = nullptr;
+    uint64_t fn_len = 0ULL;
+    uint64_t fn_top = 0ULL;
+    uint64_t fnm1_len = 0ULL;
+    uint64_t scratch_cap = 0ULL;
     double max_roe_global = 0.0;
     uint64_t last_a_mod = 0ULL;
     uint64_t last_c_mod = 0ULL;
     int last_s_in = s_init;
 
-    for (int i = start_bit; i >= 0; --i) {
-        int bit_i = static_cast<int>((n >> i) & 1ULL);
-        bool is_last = (i == 0);
+    int rc = cufft_exec_gpu_loop(ws, n, start_bit, s_init, a_init, c_init,
+                                 d_fn, fn_len, fn_top, d_fnm1, fnm1_len,
+                                 d_scratch, scratch_cap, max_roe_global,
+                                 last_a_mod, last_c_mod, last_s_in);
+    if (rc != 0) {
+        return rc;
+    }
 
-        uint64_t a_top = 0ULL;
-        if (an > 0ULL) {
-            if (cudaMemcpy(&a_top, d_a + (an - 1ULL), sizeof(uint64_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
-                cleanup_ac();
-                return 4;
-            }
-        }
-        uint64_t a_bitlen = (an == 0ULL) ? 0ULL : ((an - 1ULL) * 64ULL + u64_bitlen(a_top));
-
-        int b_a = 15;
-        uint64_t n_fft_a = 0ULL;
-        double roe_a = 0.0;
-        uint64_t op_bytes_a = (an + cn) * sizeof(uint64_t);
-        int rc = ws.square_to_words(d_a, an, a_bitlen, op_bytes_a, b_a, n_fft_a, roe_a);
-        if (rc != 0) {
-            cleanup_ac();
-            return rc;
-        }
-        max_roe_global = std::max(max_roe_global, roe_a);
-
-        if (is_last) {
-            if (ws.reduce_mod_pint(d_a, an, last_a_mod) != 0) {
-                cleanup_ac();
-                return 4;
-            }
-            last_s_in = s;
-        }
-
-        // Free a before allocating S_a to hold operand pool <= 1.5 * S.
-        if (d_a != nullptr) {
-            cudaFree(d_a);
-            d_a = nullptr;
-        }
-
-        uint64_t san_cap = (n_fft_a > 0ULL) ? ((n_fft_a * static_cast<uint64_t>(b_a) + 63ULL) / 64ULL) : 0ULL;
-        uint64_t* d_sa = nullptr;
-        uint64_t san = 0ULL;
-        if (san_cap > 0ULL) {
-            if (cudaMalloc(&d_sa, static_cast<size_t>(san_cap) * sizeof(uint64_t)) != cudaSuccess) {
-                cleanup_ac();
-                return 4;
-            }
-            k_pack_b_to_u64<<<grid_for(san_cap), kBlockSize>>>(
-                reinterpret_cast<const uint64_t*>(ws.d_e), n_fft_a, b_a, d_sa, san_cap);
-            if (cudaGetLastError() != cudaSuccess || ws.find_norm_len(d_sa, san_cap, san) != 0) {
-                cudaFree(d_sa);
-                cleanup_ac();
-                return 4;
-            }
-        }
-
-        uint64_t c_top = 0ULL;
-        if (cn > 0ULL) {
-            if (cudaMemcpy(&c_top, d_c + (cn - 1ULL), sizeof(uint64_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
-                cudaFree(d_sa);
-                cleanup_ac();
-                return 4;
-            }
-        }
-        uint64_t c_bitlen = (cn == 0ULL) ? 0ULL : ((cn - 1ULL) * 64ULL + u64_bitlen(c_top));
-
-        int b_c = 15;
-        uint64_t n_fft_c = 0ULL;
-        double roe_c = 0.0;
-        uint64_t op_bytes_c = (san_cap + cn) * sizeof(uint64_t);
-        rc = ws.square_to_words(d_c, cn, c_bitlen, op_bytes_c, b_c, n_fft_c, roe_c);
-        if (rc != 0) {
-            cudaFree(d_sa);
-            cleanup_ac();
-            return rc;
-        }
-        max_roe_global = std::max(max_roe_global, roe_c);
-
-        if (is_last) {
-            if (ws.reduce_mod_pint(d_c, cn, last_c_mod) != 0) {
-                cudaFree(d_sa);
-                cleanup_ac();
-                return 4;
-            }
-        }
-
-        if (d_c != nullptr) {
-            cudaFree(d_c);
-            d_c = nullptr;
-        }
-
-        uint64_t scn_cap = (n_fft_c > 0ULL) ? ((n_fft_c * static_cast<uint64_t>(b_c) + 63ULL) / 64ULL) : 0ULL;
-        uint64_t* d_sc = reinterpret_cast<uint64_t*>(ws.d_fft_real);
-        uint64_t scn = 0ULL;
-        if (scn_cap > 0ULL) {
-            k_pack_b_to_u64<<<grid_for(scn_cap), kBlockSize>>>(
-                reinterpret_cast<const uint64_t*>(ws.d_e), n_fft_c, b_c, d_sc, scn_cap);
-            if (cudaGetLastError() != cudaSuccess || ws.find_norm_len(d_sc, scn_cap, scn) != 0) {
-                cudaFree(d_sa);
-                return 4;
-            }
-        }
-
-        // Reuse d_e for F(2k - 1) and d_fft_spec for F(2k + 1) (each >= 3.5 * S).
-        uint64_t m_len = san + 1ULL;
-        uint64_t* d_f2km1 = reinterpret_cast<uint64_t*>(ws.d_e);
-        uint64_t* d_f2kp1 = reinterpret_cast<uint64_t*>(ws.d_fft_spec);
-
-        rc = ws.run_u64_add(d_sa, san, d_sc, scn, d_f2km1, m_len, false, 0);
-        if (rc != 0) {
-            cudaFree(d_sa);
-            return rc;
-        }
-        uint64_t f2km1_len = 0ULL;
-        if (ws.find_norm_len(d_f2km1, m_len, f2km1_len) != 0) {
-            cudaFree(d_sa);
-            return 4;
-        }
-
-        rc = ws.run_takahashi_odd(d_sa, san, d_sc, scn, ((s & 1) == 0) ? 1 : 0, d_f2kp1, m_len);
-        cudaFree(d_sa);
-        d_sa = nullptr;
-        if (rc != 0) {
-            return rc;
-        }
-        uint64_t f2kp1_len = 0ULL;
-        if (ws.find_norm_len(d_f2kp1, m_len, f2kp1_len) != 0) {
-            return 4;
-        }
-
-        // Compute F(2k) = F(2k + 1) - F(2k - 1) into d_fft_real.
-        uint64_t* d_f2k = reinterpret_cast<uint64_t*>(ws.d_fft_real);
-        rc = ws.run_u64_sub(d_f2kp1, f2kp1_len, d_f2km1, f2km1_len, d_f2k, m_len);
-        if (rc != 0) {
-            return rc;
-        }
-        uint64_t f2k_len = 0ULL;
-        if (ws.find_norm_len(d_f2k, m_len, f2k_len) != 0) {
-            return 4;
-        }
-
-        if (bit_i == 0) {
-            an = f2k_len;
-            cn = f2km1_len;
-            if (an > 0ULL) {
-                if (cudaMalloc(&d_a, static_cast<size_t>(an) * sizeof(uint64_t)) != cudaSuccess ||
-                    cudaMemcpy(d_a, d_f2k, static_cast<size_t>(an) * sizeof(uint64_t),
-                               cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                    cleanup_ac();
-                    return 4;
-                }
-            }
-            if (cn > 0ULL) {
-                if (cudaMalloc(&d_c, static_cast<size_t>(cn) * sizeof(uint64_t)) != cudaSuccess ||
-                    cudaMemcpy(d_c, d_f2km1, static_cast<size_t>(cn) * sizeof(uint64_t),
-                               cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                    cleanup_ac();
-                    return 4;
-                }
-            }
-            s = 0;
-        } else {
-            an = f2kp1_len;
-            cn = f2k_len;
-            if (an > 0ULL) {
-                if (cudaMalloc(&d_a, static_cast<size_t>(an) * sizeof(uint64_t)) != cudaSuccess ||
-                    cudaMemcpy(d_a, d_f2kp1, static_cast<size_t>(an) * sizeof(uint64_t),
-                               cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                    cleanup_ac();
-                    return 4;
-                }
-            }
-            if (cn > 0ULL) {
-                if (cudaMalloc(&d_c, static_cast<size_t>(cn) * sizeof(uint64_t)) != cudaSuccess ||
-                    cudaMemcpy(d_c, d_f2k, static_cast<size_t>(cn) * sizeof(uint64_t),
-                               cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                    cleanup_ac();
-                    return 4;
-                }
-            }
-            s = 1;
-        }
+    uint64_t fn_mod_pint = 0ULL;
+    uint64_t fnm1_mod_pint = 0ULL;
+    if (gpu_reduce_mod_pint_dev(d_fn, fn_len, d_scratch, scratch_cap, fn_mod_pint) != 0 ||
+        gpu_reduce_mod_pint_dev(d_fnm1, fnm1_len, d_scratch, scratch_cap, fnm1_mod_pint) != 0) {
+        return 4;
     }
 
     // Single D2H copy at the end of Takahashi.
-    out_res.fn.resize(static_cast<size_t>(an));
-    out_res.fnm1.resize(static_cast<size_t>(cn));
-    if (an > 0ULL && cudaMemcpy(out_res.fn.data(), d_a, static_cast<size_t>(an) * sizeof(uint64_t),
-                                cudaMemcpyDeviceToHost) != cudaSuccess) {
-        cleanup_ac();
+    out_res.fn.resize(static_cast<size_t>(fn_len));
+    out_res.fnm1.resize(static_cast<size_t>(fnm1_len));
+    if (fn_len > 0ULL && cudaMemcpy(out_res.fn.data(), d_fn, static_cast<size_t>(fn_len) * sizeof(uint64_t),
+                                    cudaMemcpyDeviceToHost) != cudaSuccess) {
         return 4;
     }
-    if (cn > 0ULL && cudaMemcpy(out_res.fnm1.data(), d_c, static_cast<size_t>(cn) * sizeof(uint64_t),
-                                cudaMemcpyDeviceToHost) != cudaSuccess) {
-        cleanup_ac();
+    if (fnm1_len > 0ULL && cudaMemcpy(out_res.fnm1.data(), d_fnm1, static_cast<size_t>(fnm1_len) * sizeof(uint64_t),
+                                      cudaMemcpyDeviceToHost) != cudaSuccess) {
         return 4;
     }
-    cleanup_ac();
 
     while (!out_res.fn.empty() && out_res.fn.back() == 0ULL) {
         out_res.fn.pop_back();
@@ -1086,12 +1139,136 @@ int cufft_run_gpu_takahashi(uint64_t n,
 
     out_res.bitlen = limbs_bitlen(out_res.fn.data(), out_res.fn.size());
     out_res.max_roe = max_roe_global;
-
-    uint64_t fn_mod_pint = reduce_limbs_mod_u64(out_res.fn.data(), out_res.fn.size(), INTERNAL_CHECK_PRIME);
-    uint64_t fnm1_mod_pint = reduce_limbs_mod_u64(out_res.fnm1.data(), out_res.fnm1.size(), INTERNAL_CHECK_PRIME);
     out_res.doubling_ok = verify_last_doubling_step(
         last_a_mod, last_c_mod, last_s_in, static_cast<int>(n & 1ULL), fn_mod_pint, fnm1_mod_pint);
-    out_res.exit_code = 0;
+    out_res.exit_code = out_res.doubling_ok ? 0 : 3;
+    return out_res.exit_code;
+}
+
+int cufft_run_gpu_takahashi_streaming(uint64_t n,
+                                      int start_bit,
+                                      int s_init,
+                                      const std::vector<uint64_t>& a_init,
+                                      const std::vector<uint64_t>& c_init,
+                                      const char* export_bin,
+                                      bool use_zstd,
+                                      const struct timespec& t_start) {
+    if (start_bit < 0) {
+        return 4;
+    }
+    CufftWorkspace ws;
+    if (ws.init_scalars() != 0) {
+        return 4;
+    }
+
+    uint64_t* d_fn = nullptr;
+    uint64_t* d_fnm1 = nullptr;
+    uint64_t* d_scratch = nullptr;
+    uint64_t fn_len = 0ULL;
+    uint64_t fn_top = 0ULL;
+    uint64_t fnm1_len = 0ULL;
+    uint64_t scratch_cap = 0ULL;
+    double max_roe_global = 0.0;
+    uint64_t last_a_mod = 0ULL;
+    uint64_t last_c_mod = 0ULL;
+    int last_s_in = s_init;
+
+    int rc = cufft_exec_gpu_loop(ws, n, start_bit, s_init, a_init, c_init,
+                                 d_fn, fn_len, fn_top, d_fnm1, fnm1_len,
+                                 d_scratch, scratch_cap, max_roe_global,
+                                 last_a_mod, last_c_mod, last_s_in);
+    if (rc != 0) {
+        return rc;
+    }
+
+    uint64_t bitlen = (fn_len == 0ULL) ? 0ULL : ((fn_len - 1ULL) * 64ULL + u64_bitlen(fn_top));
+
+    struct timespec t_compute_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
+    double compute_ms = cufft_elapsed_ms(t_start, t_compute_end);
+
+    char top18[19];
+    size_t win_count = static_cast<size_t>(std::min(fn_len, uint64_t{10}));
+    std::vector<uint64_t> top_win(win_count, 0ULL);
+    if (win_count > 0u &&
+        cudaMemcpy(top_win.data(), d_fn + (fn_len - win_count),
+                   win_count * sizeof(uint64_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        std::fprintf(stderr, "fib_cuda: failed to copy top window from VRAM\n");
+        return 4;
+    }
+    if (!compute_top18_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len), bitlen, top18)) {
+        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits from VRAM window\n");
+        return 4;
+    }
+
+    uint64_t mod18_val = 0ULL;
+    if (gpu_reduce_mod_u64_dev(d_fn, fn_len, MOD18, d_scratch, scratch_cap, mod18_val) != 0) {
+        std::fprintf(stderr, "fib_cuda: failed to compute GPU mod10e18\n");
+        return 4;
+    }
+    char mod18[19];
+    std::snprintf(mod18, sizeof(mod18), "%018" PRIu64, mod18_val);
+
+    char sha_hex[65];
+    if (!gpu_stream_sha256_pinned(d_fn, n, bitlen, static_cast<size_t>(fn_len), sha_hex)) {
+        std::fprintf(stderr, "fib_cuda: failed to stream FIBC v1 SHA-256\n");
+        return 4;
+    }
+
+    if (!emit_commit(stdout, "cuda-cufft", n, bitlen, fn_len,
+                     sha_hex, top18, mod18, compute_ms, max_roe_global, true)) {
+        std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
+        return 4;
+    }
+
+    uint64_t primes[8];
+    int chal_rc = read_and_parse_challenge(stdin, primes);
+    if (chal_rc != 0) {
+        return chal_rc;
+    }
+
+    struct timespec t_verify_start{}, t_verify_end{};
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
+
+    uint64_t fn_mod_p[8];
+    uint64_t fnm1_mod_p[8];
+    if (gpu_reduce_mod_u64_batch8_dev(d_fn, fn_len, primes, d_scratch, scratch_cap, fn_mod_p) != 0 ||
+        gpu_reduce_mod_u64_batch8_dev(d_fnm1, fnm1_len, primes, d_scratch, scratch_cap, fnm1_mod_p) != 0) {
+        return 4;
+    }
+    bool cassini_ok = check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
+
+    uint64_t fn_mod_pint = 0ULL;
+    uint64_t fnm1_mod_pint = 0ULL;
+    if (gpu_reduce_mod_pint_dev(d_fn, fn_len, d_scratch, scratch_cap, fn_mod_pint) != 0 ||
+        gpu_reduce_mod_pint_dev(d_fnm1, fnm1_len, d_scratch, scratch_cap, fnm1_mod_pint) != 0) {
+        return 4;
+    }
+    bool doubling_ok = verify_last_doubling_step(
+        last_a_mod, last_c_mod, last_s_in, static_cast<int>(n & 1ULL), fn_mod_pint, fnm1_mod_pint);
+
+    clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
+    double verify_ms = cufft_elapsed_ms(t_verify_start, t_verify_end);
+
+    if (!emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, doubling_ok, verify_ms)) {
+        std::fprintf(stderr, "fib_cuda: failed to write PROOF\n");
+        return 4;
+    }
+
+    if (!cassini_ok || !doubling_ok) {
+        std::fprintf(stderr, "fib_cuda: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
+                     cassini_ok ? 1 : 0, doubling_ok ? 1 : 0);
+        return 3;
+    }
+
+    if (export_bin != nullptr) {
+        if (!gpu_stream_write_fibc_pinned(export_bin, d_fn, n, bitlen,
+                                          static_cast<size_t>(fn_len), use_zstd)) {
+            std::fprintf(stderr, "fib_cuda: failed to write FIBC export %s\n", export_bin);
+            return 4;
+        }
+    }
+
     return 0;
 }
 
@@ -1103,37 +1280,49 @@ int cufft_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,
         out_max_roe = 0.0;
         return 0;
     }
+    uint64_t bitlen = limbs_bitlen(in_limbs.data(), in_limbs.size());
+    if (bitlen == 0ULL) {
+        out_limbs.clear();
+        out_max_roe = 0.0;
+        return 0;
+    }
+
     CufftWorkspace ws;
     if (ws.init_scalars() != 0) {
         return 4;
     }
-    uint64_t bitlen = limbs_bitlen(in_limbs.data(), in_limbs.size());
     ws.s_final_bytes = ((bitlen * 2ULL + 63ULL) / 64ULL) * 8ULL;
 
-    uint64_t* d_in = nullptr;
-    CUDA_CHECK_RET(cudaMalloc(&d_in, in_limbs.size() * sizeof(uint64_t)), 4);
-    if (cudaMemcpy(d_in, in_limbs.data(), in_limbs.size() * sizeof(uint64_t), cudaMemcpyHostToDevice) != cudaSuccess) {
-        cudaFree(d_in);
+    int b_init = 18;
+    uint64_t l_init = 0ULL;
+    uint64_t n_fft_init = 0ULL;
+    stabilize_cufft_b_and_len(bitlen, b_init, l_init, n_fft_init);
+    size_t in_bytes = in_limbs.size() * sizeof(uint64_t);
+    if (ws.ensure_plan_and_buffers(n_fft_init, in_bytes) != 0) {
         return 4;
     }
 
+    CUDA_CHECK_RET(cudaMemcpy(ws.d_pool, in_limbs.data(), in_bytes, cudaMemcpyHostToDevice), 4);
+
     int b_used = 15;
     uint64_t n_fft = 0ULL;
-    int rc = ws.square_to_words(d_in, in_limbs.size(), bitlen, in_limbs.size() * sizeof(uint64_t),
-                                b_used, n_fft, out_max_roe);
-    cudaFree(d_in);
+    int rc = ws.square_to_words(ws.d_pool, in_limbs.size(), bitlen, b_used, n_fft, out_max_roe);
+    if (rc != 0) {
+        return rc;
+    }
+    rc = ws.check_sticky_carry_error();
     if (rc != 0) {
         return rc;
     }
 
     uint64_t out_cap = (n_fft * static_cast<uint64_t>(b_used) + 63ULL) / 64ULL;
     uint64_t* d_out = reinterpret_cast<uint64_t*>(ws.d_fft_real);
-    k_pack_b_to_u64<<<grid_for(out_cap), kBlockSize>>>(
-        reinterpret_cast<const uint64_t*>(ws.d_e), n_fft, b_used, d_out, out_cap);
+    launch_pack_b_to_u64(reinterpret_cast<const uint64_t*>(ws.d_e), n_fft, b_used, d_out, out_cap);
     CUDA_CHECK_RET(cudaGetLastError(), 4);
 
     uint64_t norm_len = 0ULL;
-    if (ws.find_norm_len(d_out, out_cap, norm_len) != 0) {
+    uint64_t top_limb = 0ULL;
+    if (gpu_find_norm_len_and_top(d_out, out_cap, ws.d_u64_scalar, norm_len, top_limb) != 0) {
         return 4;
     }
     out_limbs.resize(static_cast<size_t>(norm_len));

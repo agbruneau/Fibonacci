@@ -48,17 +48,17 @@ $(OBJ_DIR)/test_fib_flint.o: tests/test_fib_flint.c src/fib_internal.h | $(OBJ_D
 $(OBJ_DIR)/test_mpn_64bit.o: tests/test_mpn_64bit.c src/fib_internal.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BIN): $(MAIN_OBJ) $(LIB_OBJS)
+$(BIN): $(MAIN_OBJ) $(LIB_OBJS) $(STATIC_LIBS)
 	@mkdir -p $(BUILD_ROOT)
-	$(CC) $(CFLAGS) $^ $(STATIC_LIBS) $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) $(MAIN_OBJ) $(LIB_OBJS) $(STATIC_LIBS) $(LDLIBS) -o $@
 
-$(TEST_BIN): $(TEST_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS)
+$(TEST_BIN): $(TEST_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS) $(STATIC_LIBS)
 	@mkdir -p $(BUILD_ROOT)
-	$(CC) $(CFLAGS) $^ $(STATIC_LIBS) $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) $(TEST_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS) $(STATIC_LIBS) $(LDLIBS) -o $@
 
-$(TEST_MPN64_BIN): $(TEST_MPN64_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS)
+$(TEST_MPN64_BIN): $(TEST_MPN64_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS) $(STATIC_LIBS)
 	@mkdir -p $(BUILD_ROOT)
-	$(CC) $(CFLAGS) $^ $(STATIC_LIBS) $(LDLIBS) -o $@
+	$(CC) $(CFLAGS) $(TEST_MPN64_OBJ) $(TEST_LIB_OBJ) $(LIB_OBJS) $(STATIC_LIBS) $(LDLIBS) -o $@
 
 check-static: $(BIN) $(MAIN_OBJ) $(LIB_OBJS)
 	@if ldd $(BIN) | grep -qE 'lib(flint|gmp|mpfr)\.so'; then \

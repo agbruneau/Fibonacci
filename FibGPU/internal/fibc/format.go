@@ -139,24 +139,21 @@ func ReadBigInt(r io.Reader) (uint64, *big.Int, error) {
 		return hdr.N, new(big.Int), nil
 	}
 
-	limbs, err := readLimbsStreamed(r, hdr.Limbs, hdr.Bitlen)
+	words, err := readWordsStreamed(r, hdr.Limbs, hdr.Bitlen)
 	if err != nil {
 		return 0, nil, err
 	}
 	if tErr := assertEOF(r); tErr != nil {
 		return 0, nil, tErr
 	}
-	return hdr.N, bigIntFromUint64Limbs(limbs), nil
+	return hdr.N, finalizeBigIntWords(words), nil
 }
 
-func readLimbsStreamed(r io.Reader, count, bitlen uint64) ([]uint64, error) {
+func readWordsStreamed(r io.Reader, count, bitlen uint64) ([]big.Word, error) {
 	const chunkLimbs = 4096
-	var out []uint64
-	if count <= chunkLimbs {
-		out = make([]uint64, 0, count)
-	}
+	out := makeWordsBuffer(count)
 	buf := make([]byte, chunkLimbs*8)
-	var remaining = count
+	remaining := count
 	var topLimb uint64
 
 	for remaining > 0 {
@@ -165,11 +162,7 @@ func readLimbsStreamed(r io.Reader, count, bitlen uint64) ([]uint64, error) {
 		if err := readExact(r, buf[:byteLen]); err != nil {
 			return nil, err
 		}
-		for i := uint64(0); i < batch; i++ {
-			limb := binary.LittleEndian.Uint64(buf[i*8 : (i+1)*8])
-			out = append(out, limb)
-			topLimb = limb
-		}
+		out, topLimb = appendLimbsAsWords(out, buf[:byteLen], batch)
 		remaining -= batch
 	}
 

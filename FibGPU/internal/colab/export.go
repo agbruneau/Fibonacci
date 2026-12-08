@@ -1,7 +1,6 @@
 package colab
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 )
+
+const exportCopyBufSize = 256 * 1024
 
 // ExportOptions configures non-PTY raw binary streaming from a Colab VM to a local path.
 type ExportOptions struct {
@@ -89,13 +90,14 @@ func StreamRemoteFile(ctx context.Context, client *Client, opts ExportOptions) e
 
 func copyRemoteStreamToFile(stream *Stream, dst *os.File) error {
 	if stream == nil || stream.Stdout == nil || stream.Wait == nil {
+		closeStreamPipes(stream)
 		return fmt.Errorf("%w: incomplete SSH stream handle for export", ErrSSH)
 	}
 	if stream.Stdin != nil {
 		_ = stream.Stdin.Close()
 	}
 
-	var errBuf bytes.Buffer
+	errBuf := limitedBuffer{cap: maxCapturedStderrSize}
 	var errWg sync.WaitGroup
 	if stream.Stderr != nil {
 		errWg.Add(1)
@@ -105,14 +107,15 @@ func copyRemoteStreamToFile(stream *Stream, dst *os.File) error {
 		}()
 	}
 
-	_, copyErr := io.Copy(dst, stream.Stdout)
+	buf := make([]byte, exportCopyBufSize)
+	_, copyErr := io.CopyBuffer(dst, stream.Stdout, buf)
 	_ = stream.Stdout.Close()
 	errWg.Wait()
 
 	exitCode, waitErr := stream.Wait()
 	if cErr := ClassifyCommandError("ssh", RunResult{
 		ExitCode: exitCode,
-		Stderr:   errBuf.String(),
+		Stderr:   errBuf.buf.String(),
 	}, waitErr); cErr != nil {
 		return cErr
 	}
@@ -123,7 +126,7 @@ func copyRemoteStreamToFile(stream *Stream, dst *os.File) error {
 }
 
 // RemoveRemoteTemp deletes remotePath on session using context.WithoutCancel(ctx)
-// so cleanup completes even after caller cancellation, --keep reuse, or PROOF failure.
+// bounded by DefaultStopTimeout so cleanup completes without hanging indefinitely.
 func RemoveRemoteTemp(ctx context.Context, client *Client, session, remotePath string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -137,7 +140,8 @@ func RemoveRemoteTemp(ctx context.Context, client *Client, session, remotePath s
 	if err := validateRemoteFilePath(remotePath); err != nil {
 		return err
 	}
-	cleanCtx := context.WithoutCancel(ctx)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DefaultStopTimeout)
+	defer cancel()
 	_, err := client.SSHRun(cleanCtx, session, fmt.Sprintf("rm -f %s", posixShellArg(remotePath)))
 	return err
 }

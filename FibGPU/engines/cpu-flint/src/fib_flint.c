@@ -3,7 +3,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -120,10 +122,41 @@ static inline uint64_t mulmod_u64(uint64_t a, uint64_t b, uint64_t mod) {
 }
 
 uint64_t fib_reduce_mod_u64(mp_srcptr limbs, mp_size_t num_limbs, uint64_t mod) {
-    if (num_limbs <= 0 || mod <= 1ULL) {
+    if (limbs == NULL || num_limbs <= 0 || mod <= 1ULL) {
         return 0ULL;
     }
     return (uint64_t)mpn_mod_1(limbs, num_limbs, (mp_limb_t)mod);
+}
+
+typedef struct {
+    mp_srcptr limbs;
+    mp_size_t len;
+    uint64_t mod;
+    uint64_t result;
+} pair_mod_job_t;
+
+static void *pair_mod_worker(void *arg) {
+    pair_mod_job_t *job = (pair_mod_job_t *)arg;
+    job->result = fib_reduce_mod_u64(job->limbs, job->len, job->mod);
+    return NULL;
+}
+
+static void reduce_pair_mod_u64(mp_srcptr a, mp_size_t an,
+                                mp_srcptr b, mp_size_t bn,
+                                uint64_t mod,
+                                uint64_t *out_a, uint64_t *out_b) {
+    if (an >= 65536 && bn >= 65536 && flint_get_num_threads() >= 2) {
+        pair_mod_job_t job = { b, bn, mod, 0ULL };
+        pthread_t th;
+        if (pthread_create(&th, NULL, pair_mod_worker, &job) == 0) {
+            *out_a = fib_reduce_mod_u64(a, an, mod);
+            (void)pthread_join(th, NULL);
+            *out_b = job.result;
+            return;
+        }
+    }
+    *out_a = fib_reduce_mod_u64(a, an, mod);
+    *out_b = fib_reduce_mod_u64(b, bn, mod);
 }
 
 void fib_pair_free(fib_pair_t *pair) {
@@ -144,8 +177,9 @@ static int verify_last_doubling_step(uint64_t a_m, uint64_t c_m, int s_in, int b
                                      mp_srcptr fn, mp_size_t fn_len,
                                      mp_srcptr fnm1, mp_size_t fnm1_len) {
     const uint64_t p = FIB_INTERNAL_CHECK_PRIME;
-    uint64_t fn_m = fib_reduce_mod_u64(fn, fn_len, p);
-    uint64_t fnm1_m = fib_reduce_mod_u64(fnm1, fnm1_len, p);
+    uint64_t fn_m = 0ULL;
+    uint64_t fnm1_m = 0ULL;
+    reduce_pair_mod_u64(fn, fn_len, fnm1, fnm1_len, p, &fn_m, &fnm1_m);
 
     uint64_t sa_m = mulmod_u64(a_m, a_m, p);
     uint64_t sc_m = mulmod_u64(c_m, c_m, p);
@@ -167,6 +201,9 @@ static int verify_last_doubling_step(uint64_t a_m, uint64_t c_m, int s_in, int b
 }
 
 int fib_compute_pair(uint64_t n, fib_pair_t *out_pair) {
+    if (out_pair == NULL) {
+        return -1;
+    }
     memset(out_pair, 0, sizeof(*out_pair));
 
     if (n <= 93ULL) {
@@ -221,15 +258,26 @@ int fib_compute_pair(uint64_t n, fib_pair_t *out_pair) {
         i--;
     }
 
-    mp_ptr a = (mp_ptr)malloc(sizeof(mp_limb_t));
-    mp_ptr c = (mp_ptr)malloc(sizeof(mp_limb_t));
-    if (a == NULL || c == NULL) {
-        free(a);
-        free(c);
+    uint64_t est_bits = fib_estimate_bitlen(n);
+    uint64_t est_limbs = (est_bits == 0ULL) ? 1ULL : ((est_bits - 1ULL) / 64ULL + 1ULL);
+    if (est_limbs > (UINT64_MAX / sizeof(mp_limb_t)) - 16ULL ||
+        est_limbs > (uint64_t)PTRDIFF_MAX - 16ULL) {
         return -1;
     }
-    a[0] = (mp_limb_t)fk;
-    c[0] = (mp_limb_t)(fkp1 - fk);
+    mp_size_t buf_cap = (mp_size_t)est_limbs + 8;
+
+    mp_ptr buf_a = (mp_ptr)malloc((size_t)buf_cap * sizeof(mp_limb_t));
+    mp_ptr buf_c = (mp_ptr)malloc((size_t)buf_cap * sizeof(mp_limb_t));
+    mp_ptr buf_t = (mp_ptr)malloc((size_t)buf_cap * sizeof(mp_limb_t));
+    if (buf_a == NULL || buf_c == NULL || buf_t == NULL) {
+        free(buf_a);
+        free(buf_c);
+        free(buf_t);
+        return -1;
+    }
+
+    buf_a[0] = (mp_limb_t)fk;
+    buf_c[0] = (mp_limb_t)(fkp1 - fk);
     mp_size_t an = 1;
     mp_size_t cn = 1;
     int s = (int)(k & 1ULL);
@@ -240,116 +288,126 @@ int fib_compute_pair(uint64_t n, fib_pair_t *out_pair) {
 
     for (; i >= 0; i--) {
         int bit_i = (int)((n >> i) & 1ULL);
-        mp_size_t cap = 2 * an + 2;
-
-        mp_ptr sa = (mp_ptr)calloc((size_t)cap, sizeof(mp_limb_t));
-        mp_ptr u = (mp_ptr)calloc((size_t)cap, sizeof(mp_limb_t));
-        if (sa == NULL || u == NULL) {
-            free(sa);
-            free(u);
-            free(a);
-            free(c);
-            return -1;
+        mp_size_t need = 2 * an + 2;
+        if (need > buf_cap) {
+            mp_ptr na = (mp_ptr)realloc(buf_a, (size_t)need * sizeof(mp_limb_t));
+            if (na == NULL) {
+                free(buf_a);
+                free(buf_c);
+                free(buf_t);
+                return -1;
+            }
+            buf_a = na;
+            mp_ptr nc = (mp_ptr)realloc(buf_c, (size_t)need * sizeof(mp_limb_t));
+            if (nc == NULL) {
+                free(buf_a);
+                free(buf_c);
+                free(buf_t);
+                return -1;
+            }
+            buf_c = nc;
+            mp_ptr nt = (mp_ptr)realloc(buf_t, (size_t)need * sizeof(mp_limb_t));
+            if (nt == NULL) {
+                free(buf_a);
+                free(buf_c);
+                free(buf_t);
+                return -1;
+            }
+            buf_t = nt;
+            buf_cap = need;
         }
 
         if (i == 0) {
-            last_a_mod = fib_reduce_mod_u64(a, an, FIB_INTERNAL_CHECK_PRIME);
-            last_c_mod = fib_reduce_mod_u64(c, cn, FIB_INTERNAL_CHECK_PRIME);
+            reduce_pair_mod_u64(buf_a, an, buf_c, cn, FIB_INTERNAL_CHECK_PRIME, &last_a_mod, &last_c_mod);
             last_s_in = s;
         }
 
-        flint_mpn_sqr(sa, a, an);
+        /* Step 1: buf_t = S_a = a^2; buf_a becomes free scratch. */
+        flint_mpn_sqr(buf_t, buf_a, an);
         mp_size_t san = 2 * an;
-        MPN_NORM(sa, san);
-        free(a);
-        a = NULL;
+        MPN_NORM(buf_t, san);
 
-        mp_ptr sc = (mp_ptr)calloc((size_t)cap, sizeof(mp_limb_t));
-        if (sc == NULL) {
-            free(sa);
-            free(u);
-            free(c);
-            return -1;
-        }
-
+        /* Step 2: buf_a = S_c = c^2; buf_c becomes free scratch. */
+        mp_size_t scn = 0;
         if (cn > 0) {
-            flint_mpn_sqr(sc, c, cn);
+            flint_mpn_sqr(buf_a, buf_c, cn);
+            scn = 2 * cn;
+            MPN_NORM(buf_a, scn);
         }
-        mp_size_t scn = 2 * cn;
-        MPN_NORM(sc, scn);
-        free(c);
-        c = NULL;
 
-        /* u = 4*S_a - S_c + 2*(-1)^k */
-        mp_limb_t lsh_cy = mpn_lshift(u, sa, san, 2);
+        /* Step 3: buf_c = u = 4*S_a - S_c + 2*(-1)^k = F(2k + 1). */
+        mp_limb_t lsh_cy = mpn_lshift(buf_c, buf_t, san, 2);
         mp_size_t un = san;
         if (lsh_cy != 0) {
-            u[un++] = lsh_cy;
+            buf_c[un++] = lsh_cy;
         }
         if (scn > 0) {
-            mpn_sub(u, u, un, sc, scn);
+            mpn_sub(buf_c, buf_c, un, buf_a, scn);
         }
-        MPN_NORM(u, un);
+        MPN_NORM(buf_c, un);
         if ((s & 1) == 0) {
-            mp_limb_t add_cy = mpn_add_1(u, u, un, (mp_limb_t)2);
+            mp_limb_t add_cy = mpn_add_1(buf_c, buf_c, un, (mp_limb_t)2);
             if (add_cy != 0) {
-                u[un++] = add_cy;
+                buf_c[un++] = add_cy;
             }
         } else {
-            mpn_sub_1(u, u, un, (mp_limb_t)2);
-            MPN_NORM(u, un);
+            mpn_sub_1(buf_c, buf_c, un, (mp_limb_t)2);
+            MPN_NORM(buf_c, un);
         }
 
-        /* sa = F(2k - 1) = S_a + S_c */
+        /* Step 4: buf_t = F(2k - 1) = S_a + S_c; buf_a becomes free scratch. */
         mp_size_t f2km1_n = san;
         if (scn > 0) {
             if (san >= scn) {
-                mp_limb_t add_cy = mpn_add(sa, sa, san, sc, scn);
+                mp_limb_t add_cy = mpn_add(buf_t, buf_t, san, buf_a, scn);
                 if (add_cy != 0) {
-                    sa[f2km1_n++] = add_cy;
+                    buf_t[f2km1_n++] = add_cy;
                 }
             } else {
-                mp_limb_t add_cy = mpn_add(sa, sc, scn, sa, san);
+                mp_limb_t add_cy = mpn_add(buf_t, buf_a, scn, buf_t, san);
                 f2km1_n = scn;
                 if (add_cy != 0) {
-                    sa[f2km1_n++] = add_cy;
+                    buf_t[f2km1_n++] = add_cy;
                 }
             }
         }
-        MPN_NORM(sa, f2km1_n);
-        free(sc);
-        sc = NULL;
+        MPN_NORM(buf_t, f2km1_n);
 
+        /* Step 5: Advance (buf_a, buf_c, buf_t) by pointer swap without reallocations. */
         if (bit_i == 0) {
-            /* (F(2k), F(2k - 1)) = (u - sa, sa) */
-            mpn_sub(u, u, un, sa, f2km1_n);
-            MPN_NORM(u, un);
-            a = u;
+            /* (F(2k), F(2k - 1)) = (u - F(2k - 1), F(2k - 1)) */
+            mpn_sub(buf_c, buf_c, un, buf_t, f2km1_n);
+            MPN_NORM(buf_c, un);
+            mp_ptr old_a = buf_a;
+            buf_a = buf_c;
+            buf_c = buf_t;
+            buf_t = old_a;
             an = un;
-            c = sa;
             cn = f2km1_n;
             s = 0;
         } else {
-            /* (F(2k + 1), F(2k)) = (u, u - sa) */
-            mpn_sub(sa, u, un, sa, f2km1_n);
+            /* (F(2k + 1), F(2k)) = (u, u - F(2k - 1)) */
+            mpn_sub(buf_a, buf_c, un, buf_t, f2km1_n);
             mp_size_t f2k_n = un;
-            MPN_NORM(sa, f2k_n);
-            a = u;
+            MPN_NORM(buf_a, f2k_n);
+            mp_ptr old_a = buf_a;
+            buf_a = buf_c;
+            buf_c = old_a;
             an = un;
-            c = sa;
             cn = f2k_n;
             s = 1;
         }
     }
 
-    out_pair->fn = a;
+    free(buf_t);
+    out_pair->fn = buf_a;
     out_pair->fn_len = an;
-    out_pair->fnm1 = c;
+    out_pair->fnm1 = buf_c;
     out_pair->fnm1_len = cn;
-    out_pair->bitlen = (an > 0) ? ((uint64_t)(an - 1) * 64ULL + u64_bitlen(a[an - 1])) : 0ULL;
+    out_pair->bitlen = (an > 0) ? ((uint64_t)(an - 1) * 64ULL + u64_bitlen(buf_a[an - 1])) : 0ULL;
     out_pair->doubling_ok = verify_last_doubling_step(
         last_a_mod, last_c_mod, last_s_in, (int)(n & 1ULL),
-        a, an, c, cn);
+        buf_a, an, buf_c, cn);
     return 0;
 }
 
@@ -360,9 +418,9 @@ uint64_t fib_estimate_bitlen(uint64_t n) {
     if (n <= 93ULL) {
         return u64_bitlen(fib_small_table[n]);
     }
-    /* log2(phi) = 0.6942419136306173..., 0.5*log2(5) = 1.1609640474436811... */
-    const long double log2_phi = 0.69424191363061730982L;
-    const long double half_log2_5 = 1.16096404744368117393L;
+    /* log2(phi) = 0.694241913630617301739..., 0.5*log2(5) = 1.160964047443681173935... */
+    const long double log2_phi = 0.694241913630617301739L;
+    const long double half_log2_5 = 1.160964047443681173935L;
     long double bits = (long double)n * log2_phi - half_log2_5;
     if (bits < 1.0L) {
         return 1ULL;
@@ -411,6 +469,9 @@ int fib_select_auto_threads(long nproc, uint64_t final_half_limbs, uint64_t mem_
 }
 
 int fib_read_mem_available(uint64_t *out_bytes) {
+    if (out_bytes == NULL) {
+        return -1;
+    }
     const char *override = getenv("FIBGPU_TEST_MEM_AVAIL_BYTES");
     if (override != NULL && override[0] != '\0') {
         uint64_t parsed = 0;
@@ -428,7 +489,7 @@ int fib_read_mem_available(uint64_t *out_bytes) {
             uint64_t kb = 0;
             if (sscanf(line, "MemAvailable: %" SCNu64 " kB", &kb) == 1) {
                 fclose(fp);
-                *out_bytes = kb * UINT64_C(1024);
+                *out_bytes = (kb > UINT64_MAX / UINT64_C(1024)) ? UINT64_MAX : (kb * UINT64_C(1024));
                 return 0;
             }
         }
@@ -438,7 +499,9 @@ int fib_read_mem_available(uint64_t *out_bytes) {
     long pages = sysconf(_SC_AVPHYS_PAGES);
     long psize = sysconf(_SC_PAGESIZE);
     if (pages > 0 && psize > 0) {
-        *out_bytes = (uint64_t)pages * (uint64_t)psize;
+        uint64_t upages = (uint64_t)pages;
+        uint64_t upsize = (uint64_t)psize;
+        *out_bytes = (upages > UINT64_MAX / upsize) ? UINT64_MAX : (upages * upsize);
         return 0;
     }
     return -1;
@@ -446,6 +509,19 @@ int fib_read_mem_available(uint64_t *out_bytes) {
 
 int fib_check_ram_guard(uint64_t n, int requested_threads, long nproc,
                         int *out_effective_threads, uint64_t *out_est_ram, uint64_t *out_avail_ram) {
+    if (out_effective_threads != NULL) {
+        *out_effective_threads = 1;
+    }
+    if (out_est_ram != NULL) {
+        *out_est_ram = 0ULL;
+    }
+    if (out_avail_ram != NULL) {
+        *out_avail_ram = 0ULL;
+    }
+    if (requested_threads < 0) {
+        return -1;
+    }
+
     uint64_t avail = 0;
     if (fib_read_mem_available(&avail) != 0) {
         return -1;
@@ -466,6 +542,9 @@ int fib_check_ram_guard(uint64_t n, int requested_threads, long nproc,
             ram_factor = 10.5 * (7.0 / 8.0);
         }
     }
+    if (eff_threads < 1) {
+        eff_threads = 1;
+    }
 
     long double v_ram_ld = (long double)ram_factor * (long double)s_bytes;
     uint64_t v_ram = (v_ram_ld >= (long double)UINT64_MAX) ? UINT64_MAX : (uint64_t)v_ram_ld;
@@ -481,18 +560,17 @@ int fib_check_ram_guard(uint64_t n, int requested_threads, long nproc,
         *out_avail_ram = avail;
     }
 
-    if ((long double)v_ram > max_allowed) {
+    if (v_ram_ld > max_allowed) {
         return -1;
     }
     return 0;
 }
 
 void fib_compute_mod10e18(mp_srcptr limbs, mp_size_t num_limbs, char out[19]) {
-    uint64_t acc = 0ULL;
-    for (mp_size_t i = num_limbs - 1; i >= 0; i--) {
-        uint64_t term = limbs[i] % FIB_MOD18;
-        acc = (uint64_t)(((fib_u128_t)acc * FIB_R64_MOD18 + term) % FIB_MOD18);
+    if (out == NULL) {
+        return;
     }
+    uint64_t acc = fib_reduce_mod_u64(limbs, num_limbs, FIB_MOD18);
     snprintf(out, 19, "%018" PRIu64, acc);
 }
 
@@ -515,9 +593,21 @@ static void u128_to_decimal(fib_u128_t val, char *buf, size_t cap) {
     buf[out_len] = '\0';
 }
 
-static int mpfr_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen,
-                                 unsigned int window_bits, mpfr_prec_t prec, char out[19]) {
+int fib_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen,
+                         unsigned int window_bits, mpfr_prec_t prec, char out[19]) {
+    if (limbs == NULL || num_limbs <= 0 || bitlen == 0ULL || out == NULL) {
+        return 0;
+    }
+    if (window_bits < 64u || (window_bits % 64u) != 0u) {
+        return 0;
+    }
+    if (prec < MPFR_PREC_MIN || prec > MPFR_PREC_MAX || prec < (mpfr_prec_t)window_bits + 64) {
+        return 0;
+    }
     uint64_t shift = (bitlen > window_bits) ? (bitlen - window_bits) : 0ULL;
+    if (shift > (uint64_t)ULONG_MAX) {
+        return 0;
+    }
     mp_size_t skip_limbs = (mp_size_t)(shift / 64ULL);
     unsigned int rem_bits = (unsigned int)(shift % 64ULL);
     unsigned int nw = window_bits / 64u;
@@ -530,7 +620,7 @@ static int mpfr_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t 
                 ln_x_lo, ln_x_hi, log10_lo, log10_hi, e_lo_f, e_hi_f,
                 p17_lo, p17_hi, arg_lo, arg_hi, m_lo, m_hi, ten, (mpfr_ptr)0);
 
-    mpfr_set_ui(top_lo, 0UL, MPFR_RNDN);
+    mpfr_set_ui(top_lo, 0UL, MPFR_RNDD);
     for (int j = (int)nw - 1; j >= 0; j--) {
         mp_size_t idx = skip_limbs + j;
         uint64_t word = 0ULL;
@@ -543,10 +633,10 @@ static int mpfr_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t 
                 word = lo_part | hi_part;
             }
         }
-        mpfr_mul_2ui(top_lo, top_lo, 64UL, MPFR_RNDN);
-        mpfr_add_ui(top_lo, top_lo, (unsigned long)word, MPFR_RNDN);
+        mpfr_mul_2ui(top_lo, top_lo, 64UL, MPFR_RNDD);
+        mpfr_add_ui(top_lo, top_lo, (unsigned long)word, MPFR_RNDD);
     }
-    mpfr_add_ui(top_hi, top_lo, 1UL, MPFR_RNDN);
+    mpfr_add_ui(top_hi, top_lo, 1UL, MPFR_RNDU);
 
     mpfr_const_log2(ln2_lo, MPFR_RNDD);
     mpfr_const_log2(ln2_hi, MPFR_RNDU);
@@ -574,7 +664,7 @@ static int mpfr_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t 
     int ok = 0;
     if (mpfr_equal_p(e_lo_f, e_hi_f) && mpfr_fits_ulong_p(e_lo_f, MPFR_RNDN)) {
         uint64_t e = (uint64_t)mpfr_get_ui(e_lo_f, MPFR_RNDN);
-        if (e >= 17ULL) {
+        if (e >= 17ULL && (e - 17ULL) <= (uint64_t)ULONG_MAX) {
             uint64_t exp17 = e - 17ULL;
             mpfr_mul_ui(p17_lo, ln10_hi, (unsigned long)exp17, MPFR_RNDU);
             mpfr_mul_ui(p17_hi, ln10_lo, (unsigned long)exp17, MPFR_RNDD);
@@ -634,7 +724,7 @@ static int compute_pow10_mpn(uint64_t exp10, mp_ptr *out_limbs, mp_size_t *out_l
     while (e > 0ULL) {
         if (e & 1ULL) {
             mp_size_t prod_len = res_len + base_len;
-            mp_ptr prod = (mp_ptr)calloc((size_t)prod_len, sizeof(mp_limb_t));
+            mp_ptr prod = (mp_ptr)malloc((size_t)prod_len * sizeof(mp_limb_t));
             if (prod == NULL) {
                 free(res);
                 free(base);
@@ -653,7 +743,7 @@ static int compute_pow10_mpn(uint64_t exp10, mp_ptr *out_limbs, mp_size_t *out_l
         e >>= 1;
         if (e > 0ULL) {
             mp_size_t sq_len = 2 * base_len;
-            mp_ptr sq = (mp_ptr)calloc((size_t)sq_len, sizeof(mp_limb_t));
+            mp_ptr sq = (mp_ptr)malloc((size_t)sq_len * sizeof(mp_limb_t));
             if (sq == NULL) {
                 free(res);
                 free(base);
@@ -673,6 +763,9 @@ static int compute_pow10_mpn(uint64_t exp10, mp_ptr *out_limbs, mp_size_t *out_l
 }
 
 static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen, char out[19]) {
+    if (limbs == NULL || num_limbs <= 0 || bitlen == 0ULL || out == NULL || (bitlen - 1ULL) > (uint64_t)ULONG_MAX) {
+        return -1;
+    }
     fprintf(stderr, "fib_flint: top18_digits exact division fallback (bitlen=%" PRIu64 ")\n", bitlen);
 
     /* Estimate e = floor(log10(2) * (bitlen - 1)) as safe lower bound; adjust via exact comparison. */
@@ -685,10 +778,14 @@ static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, u
     mpfr_div(t, ln2, ln10, MPFR_RNDD);
     mpfr_mul_ui(t, t, (unsigned long)(bitlen - 1ULL), MPFR_RNDD);
     mpfr_floor(t, t);
-    if (mpfr_fits_ulong_p(t, MPFR_RNDN)) {
+    int fits = mpfr_fits_ulong_p(t, MPFR_RNDN);
+    if (fits) {
         e_est = (uint64_t)mpfr_get_ui(t, MPFR_RNDN);
     }
     mpfr_clears(ln2, ln10, t, (mpfr_ptr)0);
+    if (!fits) {
+        return -1;
+    }
 
     uint64_t exp17 = (e_est >= 17ULL) ? (e_est - 17ULL) : 0ULL;
     mp_ptr div10 = NULL;
@@ -697,8 +794,14 @@ static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, u
         return -1;
     }
 
-    mp_ptr qp = (mp_ptr)calloc((size_t)(num_limbs + 2), sizeof(mp_limb_t));
-    mp_ptr rp = (mp_ptr)calloc((size_t)(div_len + 1), sizeof(mp_limb_t));
+    if (div_len <= 0 || num_limbs < div_len || (num_limbs == div_len && mpn_cmp(limbs, div10, div_len) < 0)) {
+        free(div10);
+        return -1;
+    }
+
+    mp_size_t q_alloc = num_limbs - div_len + 1;
+    mp_ptr qp = (mp_ptr)malloc((size_t)q_alloc * sizeof(mp_limb_t));
+    mp_ptr rp = (mp_ptr)malloc((size_t)div_len * sizeof(mp_limb_t));
     if (qp == NULL || rp == NULL) {
         free(div10);
         free(qp);
@@ -706,15 +809,8 @@ static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, u
         return -1;
     }
 
-    if (num_limbs < div_len || (num_limbs == div_len && mpn_cmp(limbs, div10, div_len) < 0)) {
-        free(div10);
-        free(qp);
-        free(rp);
-        return -1;
-    }
-
     mpn_tdiv_qr(qp, rp, 0, limbs, num_limbs, div10, div_len);
-    mp_size_t qn = num_limbs - div_len + 1;
+    mp_size_t qn = q_alloc;
     MPN_NORM(qp, qn);
 
     char dec_buf[64];
@@ -745,10 +841,16 @@ static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, u
 }
 
 int fib_compute_top18(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen, char out[19], int force_exact_fallback) {
+    if (out == NULL) {
+        return -1;
+    }
     if (bitlen == 0ULL || num_limbs == 0) {
         out[0] = '0';
         out[1] = '\0';
         return 0;
+    }
+    if (limbs == NULL || num_limbs < 0) {
+        return -1;
     }
     if (bitlen <= 128ULL) {
         fib_u128_t val = (num_limbs >= 2)
@@ -766,26 +868,159 @@ int fib_compute_top18(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen, cha
     }
 
     if (!force_exact_fallback) {
-        if (mpfr_try_top18_window(limbs, num_limbs, bitlen, 128u, 320, out)) {
+        if (fib_try_top18_window(limbs, num_limbs, bitlen, 128u, 320, out)) {
             return 0;
         }
-        if (mpfr_try_top18_window(limbs, num_limbs, bitlen, 256u, 576, out)) {
+        if (fib_try_top18_window(limbs, num_limbs, bitlen, 256u, 576, out)) {
             return 0;
         }
-        if (mpfr_try_top18_window(limbs, num_limbs, bitlen, 512u, 768, out)) {
+        if (fib_try_top18_window(limbs, num_limbs, bitlen, 512u, 768, out)) {
             return 0;
         }
     }
     return top18_exact_division_fallback(limbs, num_limbs, bitlen, out);
 }
 
+typedef struct {
+    mp_srcptr fn;
+    mp_size_t fn_len;
+    mp_srcptr fnm1;
+    mp_size_t fnm1_len;
+    const uint64_t *primes;
+    uint64_t *fn_mod_p;
+    uint64_t *fnm1_mod_p;
+    int worker_id;
+    int nworkers;
+} proof_worker_arg_t;
+
+static void run_proof_worker_slice(const proof_worker_arg_t *arg) {
+    for (int task = arg->worker_id; task < 16; task += arg->nworkers) {
+        if (task < 8) {
+            arg->fn_mod_p[task] = fib_reduce_mod_u64(arg->fn, arg->fn_len, arg->primes[task]);
+        } else {
+            int p_idx = task - 8;
+            arg->fnm1_mod_p[p_idx] = fib_reduce_mod_u64(arg->fnm1, arg->fnm1_len, arg->primes[p_idx]);
+        }
+    }
+}
+
+static void *proof_worker_entry(void *varg) {
+    run_proof_worker_slice((const proof_worker_arg_t *)varg);
+    return NULL;
+}
+
+void fib_reduce_proof_residues(mp_srcptr fn, mp_size_t fn_len,
+                               mp_srcptr fnm1, mp_size_t fnm1_len,
+                               const uint64_t primes[8], int eff_threads,
+                               uint64_t fn_mod_p[8], uint64_t fnm1_mod_p[8]) {
+    if (primes == NULL || fn_mod_p == NULL || fnm1_mod_p == NULL) {
+        return;
+    }
+    if (eff_threads <= 1 || (fn_len < 4096 && fnm1_len < 4096)) {
+        for (int i = 0; i < 8; i++) {
+            fn_mod_p[i] = fib_reduce_mod_u64(fn, fn_len, primes[i]);
+            fnm1_mod_p[i] = fib_reduce_mod_u64(fnm1, fnm1_len, primes[i]);
+        }
+        return;
+    }
+
+    int nworkers = (eff_threads > 16) ? 16 : eff_threads;
+    pthread_t threads[16];
+    proof_worker_arg_t args[16];
+    int created[16];
+    memset(created, 0, sizeof(created));
+
+    for (int w = 0; w < nworkers; w++) {
+        args[w].fn = fn;
+        args[w].fn_len = fn_len;
+        args[w].fnm1 = fnm1;
+        args[w].fnm1_len = fnm1_len;
+        args[w].primes = primes;
+        args[w].fn_mod_p = fn_mod_p;
+        args[w].fnm1_mod_p = fnm1_mod_p;
+        args[w].worker_id = w;
+        args[w].nworkers = nworkers;
+    }
+
+    for (int w = 1; w < nworkers; w++) {
+        if (pthread_create(&threads[w], NULL, proof_worker_entry, &args[w]) == 0) {
+            created[w] = 1;
+        }
+    }
+
+    run_proof_worker_slice(&args[0]);
+    for (int w = 1; w < nworkers; w++) {
+        if (!created[w]) {
+            run_proof_worker_slice(&args[w]);
+        }
+    }
+    for (int w = 1; w < nworkers; w++) {
+        if (created[w]) {
+            (void)pthread_join(threads[w], NULL);
+        }
+    }
+}
+
+typedef struct {
+    mp_srcptr fn;
+    mp_size_t fn_len;
+    uint64_t bitlen;
+    char *top18;
+    char *mod18;
+    int top18_rc;
+} commit_aux_job_t;
+
+static void *commit_aux_worker(void *varg) {
+    commit_aux_job_t *job = (commit_aux_job_t *)varg;
+    fib_compute_mod10e18(job->fn, job->fn_len, job->mod18);
+    job->top18_rc = fib_compute_top18(job->fn, job->fn_len, job->bitlen, job->top18, 0);
+    mpfr_free_cache();
+    flint_cleanup();
+    return NULL;
+}
+
+int fib_compute_commit_fields(uint64_t n, const fib_pair_t *pair, int eff_threads,
+                              char sha_hex[65], char top18[19], char mod18[19]) {
+    if (pair == NULL || sha_hex == NULL || top18 == NULL || mod18 == NULL) {
+        return -1;
+    }
+
+    if (pair->fn_len >= 65536 && eff_threads >= 2) {
+        commit_aux_job_t job = { pair->fn, pair->fn_len, pair->bitlen, top18, mod18, -1 };
+        pthread_t th;
+        if (pthread_create(&th, NULL, commit_aux_worker, &job) == 0) {
+            int sha_rc = fib_fibc_compute_sha256(n, pair->bitlen, pair->fn, pair->fn_len, sha_hex);
+            (void)pthread_join(th, NULL);
+            if (sha_rc != 0 || job.top18_rc != 0) {
+                return -1;
+            }
+            return 0;
+        }
+    }
+
+    if (fib_fibc_compute_sha256(n, pair->bitlen, pair->fn, pair->fn_len, sha_hex) != 0) {
+        return -1;
+    }
+    if (fib_compute_top18(pair->fn, pair->fn_len, pair->bitlen, top18, 0) != 0) {
+        return -1;
+    }
+    fib_compute_mod10e18(pair->fn, pair->fn_len, mod18);
+    return 0;
+}
+
 int fib_export_decimal_file(const char *path, mp_srcptr limbs, mp_size_t num_limbs) {
-    if (path == NULL || path[0] == '\0') {
+    if (path == NULL || path[0] == '\0' || num_limbs < 0 || (num_limbs > 0 && limbs == NULL)) {
         return -1;
     }
     FILE *fp = fopen(path, "wb");
     if (fp == NULL) {
         return -1;
+    }
+
+    const size_t io_buf_sz = 262144u;
+    char *io_buf = (char *)malloc(io_buf_sz);
+    if (io_buf != NULL) {
+        (void)setvbuf(fp, io_buf, _IOFBF, io_buf_sz);
     }
 
     int rc = 0;
@@ -797,28 +1032,40 @@ int fib_export_decimal_file(const char *path, mp_srcptr limbs, mp_size_t num_lim
         radix_t rad;
         radix_init(rad, 10UL, 19u);
         slong alloc = radix_set_mpn_need_alloc(num_limbs, rad);
-        mp_ptr rlimbs = (mp_ptr)flint_malloc((size_t)alloc * sizeof(mp_limb_t));
-        slong rlen = radix_set_mpn(rlimbs, limbs, num_limbs, rad);
-        char *dec_str = radix_get_str_decimal(NULL, rlimbs, rlen, 0, rad);
-        if (dec_str == NULL) {
+        if (alloc <= 0) {
             rc = -1;
         } else {
-            size_t len = strlen(dec_str);
-            if (fwrite(dec_str, 1, len, fp) != len || fputc('\n', fp) == EOF) {
+            mp_ptr rlimbs = (mp_ptr)flint_malloc((size_t)alloc * sizeof(mp_limb_t));
+            if (rlimbs == NULL) {
                 rc = -1;
+            } else {
+                slong rlen = radix_set_mpn(rlimbs, limbs, num_limbs, rad);
+                char *dec_str = radix_get_str_decimal(NULL, rlimbs, rlen, 0, rad);
+                if (dec_str == NULL) {
+                    rc = -1;
+                } else {
+                    size_t len = strlen(dec_str);
+                    if (fwrite(dec_str, 1, len, fp) != len || fputc('\n', fp) == EOF) {
+                        rc = -1;
+                    }
+                    flint_free(dec_str);
+                }
+                flint_free(rlimbs);
             }
-            flint_free(dec_str);
         }
-        flint_free(rlimbs);
         radix_clear(rad);
     }
 
+    if (ferror(fp)) {
+        rc = -1;
+    }
     if (fflush(fp) != 0) {
         rc = -1;
     }
     if (fclose(fp) != 0) {
         rc = -1;
     }
+    free(io_buf);
     if (rc != 0) {
         unlink(path);
     }
@@ -966,14 +1213,22 @@ int main(int argc, char **argv) {
     uint64_t est_ram = 0ULL;
     uint64_t avail_ram = 0ULL;
     if (fib_check_ram_guard(n, threads, nproc, &eff_threads, &est_ram, &avail_ram) != 0) {
-        fprintf(stderr,
-                "fib_flint: RAM pre-allocation guard exceeded for n=%" PRIu64
-                " (est_ram=%" PRIu64 " bytes, avail=%" PRIu64 " bytes)\n",
-                n, est_ram, avail_ram);
+        if (avail_ram == 0ULL && est_ram == 0ULL) {
+            fprintf(stderr, "fib_flint: failed to read available RAM or invalid thread configuration\n");
+        } else {
+            fprintf(stderr,
+                    "fib_flint: RAM pre-allocation guard exceeded for n=%" PRIu64
+                    " (est_ram=%" PRIu64 " bytes, avail=%" PRIu64 " bytes)\n",
+                    n, est_ram, avail_ram);
+        }
         return 4;
     }
 
-    flint_set_num_threads(eff_threads);
+    uint64_t est_bits = fib_estimate_bitlen(n);
+    uint64_t est_limbs = (est_bits == 0ULL) ? 0ULL : ((est_bits - 1ULL) / 64ULL + 1ULL);
+    if (eff_threads > 1 && est_limbs >= UINT64_C(2048)) {
+        flint_set_num_threads(eff_threads);
+    }
 
     struct timespec t_start, t_compute_end, t_verify_start, t_verify_end;
     clock_gettime(CLOCK_MONOTONIC, &t_start);
@@ -981,6 +1236,7 @@ int main(int argc, char **argv) {
     fib_pair_t pair;
     if (fib_compute_pair(n, &pair) != 0) {
         fprintf(stderr, "fib_flint: allocation failure computing F(%" PRIu64 ")\n", n);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -988,27 +1244,20 @@ int main(int argc, char **argv) {
     double compute_ms = elapsed_ms(t_start, t_compute_end);
 
     char sha_hex[65];
-    if (fib_fibc_compute_sha256(n, pair.bitlen, pair.fn, pair.fn_len, sha_hex) != 0) {
-        fprintf(stderr, "fib_flint: failed to hash FIBC v1 stream\n");
-        fib_pair_free(&pair);
-        flint_cleanup_master();
-        return 4;
-    }
-
     char top18[19];
-    if (fib_compute_top18(pair.fn, pair.fn_len, pair.bitlen, top18, 0) != 0) {
-        fprintf(stderr, "fib_flint: failed to compute top18_digits\n");
+    char mod18[19];
+    if (fib_compute_commit_fields(n, &pair, eff_threads, sha_hex, top18, mod18) != 0) {
+        fprintf(stderr, "fib_flint: failed to compute COMMIT fields\n");
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
-
-    char mod18[19];
-    fib_compute_mod10e18(pair.fn, pair.fn_len, mod18);
 
     if (fib_emit_commit(stdout, n, pair.bitlen, (uint64_t)pair.fn_len, sha_hex, top18, mod18, compute_ms) != 0) {
         fprintf(stderr, "fib_flint: failed to write COMMIT\n");
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -1018,6 +1267,7 @@ int main(int argc, char **argv) {
     if (fib_read_bounded_line(stdin, challenge_line, sizeof(challenge_line), &challenge_len) != 0) {
         fprintf(stderr, "fib_flint: missing or oversized CHALLENGE line\n");
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 2;
     }
@@ -1026,6 +1276,7 @@ int main(int argc, char **argv) {
     if (fib_parse_challenge_line(challenge_line, challenge_len, primes) != 0) {
         fprintf(stderr, "fib_flint: invalid or composite CHALLENGE primes\n");
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 2;
     }
@@ -1033,10 +1284,8 @@ int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &t_verify_start);
     uint64_t fn_mod_p[8];
     uint64_t fnm1_mod_p[8];
-    for (int i = 0; i < 8; i++) {
-        fn_mod_p[i] = fib_reduce_mod_u64(pair.fn, pair.fn_len, primes[i]);
-        fnm1_mod_p[i] = fib_reduce_mod_u64(pair.fnm1, pair.fnm1_len, primes[i]);
-    }
+    fib_reduce_proof_residues(pair.fn, pair.fn_len, pair.fnm1, pair.fnm1_len,
+                              primes, eff_threads, fn_mod_p, fnm1_mod_p);
     int cassini_ok = fib_check_cassini_residues(n, primes, fn_mod_p, fnm1_mod_p);
     clock_gettime(CLOCK_MONOTONIC, &t_verify_end);
     double verify_ms = elapsed_ms(t_verify_start, t_verify_end);
@@ -1044,6 +1293,7 @@ int main(int argc, char **argv) {
     if (fib_emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, pair.doubling_ok, verify_ms) != 0) {
         fprintf(stderr, "fib_flint: failed to write PROOF\n");
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -1052,15 +1302,22 @@ int main(int argc, char **argv) {
         fprintf(stderr, "fib_flint: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
                 cassini_ok, pair.doubling_ok);
         fib_pair_free(&pair);
+        mpfr_free_cache();
         flint_cleanup_master();
         return 3;
     }
 
+    /* Release F(n - 1) immediately after PROOF before exports to lower peak RSS by ~S. */
+    free(pair.fnm1);
+    pair.fnm1 = NULL;
+    pair.fnm1_len = 0;
+
     /* Post-PROOF export strictly after PROOF + fflush(stdout). */
     if (export_bin != NULL) {
-        if (fib_fibc_write_file(export_bin, n, pair.bitlen, pair.fn, pair.fn_len, use_zstd) != 0) {
+        if (fib_fibc_write_file_ex(export_bin, n, pair.bitlen, pair.fn, pair.fn_len, use_zstd, eff_threads) != 0) {
             fprintf(stderr, "fib_flint: failed to write FIBC export %s\n", export_bin);
             fib_pair_free(&pair);
+            mpfr_free_cache();
             flint_cleanup_master();
             return 4;
         }
@@ -1069,12 +1326,14 @@ int main(int argc, char **argv) {
         if (fib_export_decimal_file(export_dec, pair.fn, pair.fn_len) != 0) {
             fprintf(stderr, "fib_flint: failed to write decimal export %s\n", export_dec);
             fib_pair_free(&pair);
+            mpfr_free_cache();
             flint_cleanup_master();
             return 4;
         }
     }
 
     fib_pair_free(&pair);
+    mpfr_free_cache();
     flint_cleanup_master();
     return 0;
 }

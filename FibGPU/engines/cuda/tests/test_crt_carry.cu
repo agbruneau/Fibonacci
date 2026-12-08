@@ -146,7 +146,7 @@ void test_carry_op_exhaustive_and_long_chain() {
     for (size_t i = 0; i < n_limbs; ++i) {
         in_limbs[i] = splitmix64(rng);
     }
-    in_limbs.back() &= ((1ULL << ((kBitlen % 64ULL == 0ULL) ? 64ULL : (kBitlen % 64ULL))) - 1ULL);
+    in_limbs.back() &= ((kBitlen % 64ULL == 0ULL) ? ~0ULL : ((1ULL << (kBitlen % 64ULL)) - 1ULL));
     if (in_limbs.back() == 0ULL) {
         in_limbs.back() = 1ULL;
     }
@@ -411,6 +411,112 @@ int run_gpu_crt_tests() {
     // 3. GPU fault injection -> doubling_ok == false -> exit_code == 3.
     fibcuda::NttComputeResult bad_res = fibcuda::run_takahashi_ntt_ex(1000000ULL, true);
     assert_true(!bad_res.doubling_ok && bad_res.exit_code == 3, "GPU fault injection -> exit 3");
+
+    // 4. GPU batched 8-prime reduction, MOD18 reduction, P_INT reduction, norm-len tail + fallback,
+    //    and double-buffered pinned SHA-256 + FIBC export parity (exercising >65536 limbs!).
+    {
+        constexpr size_t kBigLimbs = 70000u;
+        std::vector<uint64_t> big(kBigLimbs + 128u, 0ULL); // 128 trailing zeros force fallback GPU scan!
+        uint64_t rng = 0xfeedbeef12345678ULL;
+        for (size_t i = 0; i < kBigLimbs; ++i) {
+            big[i] = splitmix64(rng);
+        }
+        big[kBigLimbs - 1u] |= (1ULL << 60); // ensure non-zero top limb at index kBigLimbs - 1
+
+        uint64_t* d_big = nullptr;
+        uint64_t* d_scratch = nullptr;
+        unsigned long long* d_scalar = nullptr;
+        assert_true(cudaMalloc(&d_big, big.size() * sizeof(uint64_t)) == cudaSuccess, "cudaMalloc d_big");
+        assert_true(cudaMalloc(&d_scratch, 4096u * sizeof(uint64_t)) == cudaSuccess, "cudaMalloc d_scratch");
+        assert_true(cudaMalloc(&d_scalar, sizeof(unsigned long long)) == cudaSuccess, "cudaMalloc d_scalar");
+        assert_true(cudaMemcpy(d_big, big.data(), big.size() * sizeof(uint64_t), cudaMemcpyHostToDevice) == cudaSuccess, "H2D d_big");
+
+        // Fallback GPU scan (> 64 trailing zeros).
+        uint64_t got_len = 0ULL, got_top = 0ULL;
+        assert_true(fibcuda::gpu_find_norm_len_and_top(d_big, big.size(), d_scalar, got_len, got_top) == 0,
+                    "gpu_find_norm_len_and_top fallback");
+        assert_true(got_len == kBigLimbs && got_top == big[kBigLimbs - 1u], "fallback norm_len & top_limb exact");
+
+        // Tail short-circuit scan (<= 64 trailing zeros).
+        uint64_t got_len2 = 0ULL, got_top2 = 0ULL;
+        assert_true(fibcuda::gpu_find_norm_len_and_top(d_big, kBigLimbs + 10u, d_scalar, got_len2, got_top2) == 0,
+                    "gpu_find_norm_len_and_top tail fast path");
+        assert_true(got_len2 == kBigLimbs && got_top2 == big[kBigLimbs - 1u], "tail norm_len & top_limb exact");
+
+        // Batched 8-prime GPU reduction vs host reduce_limbs_mod_u64.
+        static constexpr uint64_t test_primes[8] = {
+            5764607523034235009ULL, 6123456789012345773ULL, 6891234567890123467ULL, 7234567890123456823ULL,
+            7789012345678901279ULL, 8123456789012345743ULL, 8567890123456789067ULL, 9123456789012345697ULL
+        };
+        uint64_t gpu_batch[8]{};
+        assert_true(fibcuda::gpu_reduce_mod_u64_batch8_dev(d_big, kBigLimbs, test_primes, d_scratch, 4096ULL, gpu_batch) == 0,
+                    "gpu_reduce_mod_u64_batch8_dev");
+        for (int p = 0; p < 8; ++p) {
+            uint64_t want = fibcuda::reduce_limbs_mod_u64(big.data(), kBigLimbs, test_primes[p]);
+            assert_true(gpu_batch[p] == want, "GPU batch8 mod p == host");
+        }
+
+        // GPU MOD18 reduction vs host compute_mod10e18.
+        uint64_t gpu_mod18 = 0ULL;
+        assert_true(fibcuda::gpu_reduce_mod_u64_dev(d_big, kBigLimbs, fibcuda::MOD18, d_scratch, 4096ULL, gpu_mod18) == 0,
+                    "gpu_reduce_mod_u64_dev MOD18");
+        char gpu_m18_str[19], host_m18_str[19];
+        std::snprintf(gpu_m18_str, sizeof(gpu_m18_str), "%018" PRIu64, gpu_mod18);
+        fibcuda::compute_mod10e18(big.data(), kBigLimbs, host_m18_str);
+        assert_true(std::strcmp(gpu_m18_str, host_m18_str) == 0, "GPU MOD18 == host compute_mod10e18");
+
+        // GPU P_INT reduction vs host reduce_limbs_mod_u64.
+        uint64_t gpu_pint = 0ULL;
+        assert_true(fibcuda::gpu_reduce_mod_pint_dev(d_big, kBigLimbs, d_scratch, 4096ULL, gpu_pint) == 0,
+                    "gpu_reduce_mod_pint_dev");
+        uint64_t host_pint = fibcuda::reduce_limbs_mod_u64(big.data(), kBigLimbs, fibcuda::P_INT_MOD);
+        assert_true(gpu_pint == host_pint, "GPU P_INT == host");
+
+        // Double-buffered pinned SHA-256 parity vs host compute_fibc_sha256.
+        uint64_t big_bl = fibcuda::limbs_bitlen(big.data(), kBigLimbs);
+        char sha_gpu[65], sha_host[65];
+        assert_true(fibcuda::gpu_stream_sha256_pinned(d_big, 7000000ULL, big_bl, kBigLimbs, sha_gpu),
+                    "gpu_stream_sha256_pinned");
+        assert_true(fibcuda::compute_fibc_sha256(7000000ULL, big_bl, big.data(), kBigLimbs, sha_host),
+                    "compute_fibc_sha256 host");
+        assert_true(std::strcmp(sha_gpu, sha_host) == 0, "pinned async SHA-256 == host SHA-256");
+
+        // Double-buffered pinned FIBC export parity (raw & zstd) vs host write_fibc_file.
+        char p_gpu[] = "/tmp/fibcuda_pinned_gpu_XXXXXX";
+        char p_host[] = "/tmp/fibcuda_pinned_host_XXXXXX";
+        int fd1 = mkstemp(p_gpu);
+        int fd2 = mkstemp(p_host);
+        assert_true(fd1 >= 0 && fd2 >= 0, "mkstemp pinned export");
+        close(fd1);
+        close(fd2);
+        auto read_bytes = [](const char* path) -> std::vector<uint8_t> {
+            FILE* fp = std::fopen(path, "rb");
+            assert_true(fp != nullptr, "open export");
+            std::fseek(fp, 0, SEEK_END);
+            long sz = std::ftell(fp);
+            std::fseek(fp, 0, SEEK_SET);
+            std::vector<uint8_t> out(static_cast<size_t>(sz));
+            assert_true(sz > 0 && std::fread(out.data(), 1, static_cast<size_t>(sz), fp) == static_cast<size_t>(sz), "read export");
+            std::fclose(fp);
+            return out;
+        };
+        assert_true(fibcuda::gpu_stream_write_fibc_pinned(p_gpu, d_big, 7000000ULL, big_bl, kBigLimbs, false),
+                    "pinned raw export");
+        assert_true(fibcuda::write_fibc_file(p_host, 7000000ULL, big_bl, big.data(), kBigLimbs, false),
+                    "host raw export");
+        assert_true(read_bytes(p_gpu) == read_bytes(p_host), "pinned raw export == host raw export");
+        assert_true(fibcuda::gpu_stream_write_fibc_pinned(p_gpu, d_big, 7000000ULL, big_bl, kBigLimbs, true),
+                    "pinned zstd export");
+        assert_true(fibcuda::write_fibc_file(p_host, 7000000ULL, big_bl, big.data(), kBigLimbs, true),
+                    "host zstd export");
+        assert_true(read_bytes(p_gpu) == read_bytes(p_host), "pinned zstd export == host zstd export");
+        unlink(p_gpu);
+        unlink(p_host);
+
+        cudaFree(d_big);
+        cudaFree(d_scratch);
+        cudaFree(d_scalar);
+    }
 
     std::printf("PASS: all cuda-ntt CRT/Carry GPU tests\n");
     return 0;

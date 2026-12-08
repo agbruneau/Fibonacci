@@ -474,6 +474,54 @@ func TestBenchColabDefaultResolverNoExe(t *testing.T) {
 	}
 }
 
+func TestBenchMemoizedCrossCheckPerN(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	failOnce := true
+	memo := newMemoizedCrossCheck(func(_ context.Context, n uint64) (string, error) {
+		calls.Add(1)
+		if n == 20 && failOnce {
+			failOnce = false
+			return "", errors.New("transient error")
+		}
+		return oracle.FormatMod10e18(n), nil
+	})
+
+	for i := 0; i < 4; i++ {
+		got, err := memo(t.Context(), 10)
+		if err != nil || got != "000000000000000055" {
+			t.Fatalf("memo(10) call %d = (%q, %v)", i, got, err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 underlying call for repeated n=10, got %d", calls.Load())
+	}
+
+	// Transient errors must NOT be cached.
+	if _, err := memo(t.Context(), 20); err == nil {
+		t.Fatal("expected first n=20 call to fail")
+	}
+	got20, err := memo(t.Context(), 20)
+	if err != nil || got20 != oracle.FormatMod10e18(20) {
+		t.Fatalf("retry n=20 = (%q, %v)", got20, err)
+	}
+	if _, err := memo(t.Context(), 20); err != nil {
+		t.Fatalf("cached n=20 = %v", err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 total underlying calls (1 for 10, 2 for 20), got %d", calls.Load())
+	}
+
+	// buildBenchDeps attaches memoized cross-check automatically when !NoFibCPU && crossCheckFn == nil.
+	bDeps := buildBenchDeps(BenchConfig{
+		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint},
+	}, benchDeps{}, "/mock/fibcalc")
+	if bDeps.CrossCheckFn == nil {
+		t.Fatal("expected buildBenchDeps to wire memoized CrossCheckFn when fibcpuBin is set")
+	}
+}
+
 type colabBenchTestRunner struct {
 	runFn    func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error)
 	streamFn func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error)

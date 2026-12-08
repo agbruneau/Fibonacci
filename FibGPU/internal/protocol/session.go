@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/oracle"
 )
@@ -46,7 +47,74 @@ type Result struct {
 	FibCPUCrossCheck     *bool
 }
 
+type expectedResiduePair struct {
+	fn   uint64
+	fnm1 uint64
+}
+
+type sessionPrecompute struct {
+	oracleDone chan struct{}
+	wantBitlen uint64
+	wantTop18  string
+	wantMod18  string
+	binetErr   error
+
+	hasPrimes bool
+	primes    [oracle.ChallengePrimeCount]uint64
+	wantPairs [oracle.ChallengePrimeCount]expectedResiduePair
+	primesErr error
+
+	fibDone     chan struct{}
+	fibcpuMod18 string
+	fibcpuErr   error
+	wg          sync.WaitGroup
+}
+
+func startSessionPrecompute(ctx context.Context, cfg Config) *sessionPrecompute {
+	sp := &sessionPrecompute{
+		oracleDone: make(chan struct{}),
+	}
+
+	sp.wg.Add(1)
+	go func() {
+		defer sp.wg.Done()
+		defer close(sp.oracleDone)
+		sp.wantBitlen, sp.wantTop18, sp.binetErr = oracle.ExpectedBitLenAndTop18(cfg.N)
+		sp.wantMod18 = oracle.FormatMod10e18(cfg.N)
+		if cfg.PrimeSource == nil {
+			primes, pErr := oracle.DrawChallengePrimes(nil)
+			sp.hasPrimes = true
+			sp.primes = primes
+			sp.primesErr = pErr
+			if pErr == nil {
+				for i, p := range primes {
+					fn, fnm1 := oracle.FastDoublingModPairUint64(cfg.N, p)
+					sp.wantPairs[i] = expectedResiduePair{fn: fn, fnm1: fnm1}
+				}
+			}
+		}
+	}()
+
+	if !cfg.NoFibCPU {
+		sp.fibDone = make(chan struct{})
+		sp.wg.Add(1)
+		go func() {
+			defer sp.wg.Done()
+			defer close(sp.fibDone)
+			sp.fibcpuMod18, sp.fibcpuErr = runFibCPUCheck(ctx, cfg)
+		}()
+	}
+
+	return sp
+}
+
+func (sp *sessionPrecompute) waitAll() {
+	sp.wg.Wait()
+}
+
 // RunSession executes the complete COMMIT -> CHALLENGE -> PROOF handshake against a worker.
+// Independent oracle checks, FibCPU cross-check, and default challenge prime draws overlap
+// with the worker's COMMIT phase while strictly preserving commit-then-challenge ordering.
 func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn io.WriteCloser) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -64,32 +132,42 @@ func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn i
 	}
 	defer func() { _ = closeIn() }()
 
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	pre := startSessionPrecompute(bgCtx, cfg)
+	defer func() {
+		bgCancel()
+		pre.waitAll()
+	}()
+
 	br := bufio.NewReaderSize(workerOut, MaxLineBytes+1)
 	commitLine, err := ReadBoundedJSONLine(br)
 	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
 		return Result{}, err
 	}
 	commit, err := DecodeCommit(commitLine)
 	if err != nil {
 		return Result{}, err
 	}
-	fibcpuCross, err := prevalidateCommit(ctx, cfg, commit)
+	fibcpuCross, err := prevalidateCommit(cfg, commit, pre)
 	if err != nil {
 		return Result{}, err
 	}
 
-	primes, err := oracle.DrawChallengePrimes(cfg.PrimeSource)
+	primes, wantPairs, err := resolveChallengePrimes(cfg, pre)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: draw challenge primes: %w", ErrWorkerInfra, err)
+		return Result{}, err
 	}
 	proof, err := exchangeChallengeAndProof(ctx, br, workerIn, closeIn, primes)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := verifyProofAgainstOracle(cfg.N, primes, proof); err != nil {
+	if err := verifyProofAgainstExpected(primes, wantPairs, proof); err != nil {
 		return Result{}, err
 	}
-	if err := assertNoTrailingStdout(br); err != nil {
+	if err := assertNoTrailingStdout(ctx, br); err != nil {
 		return Result{}, err
 	}
 
@@ -109,6 +187,26 @@ func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn i
 		ChallengePrimesCount: oracle.ChallengePrimeCount,
 		FibCPUCrossCheck:     fibcpuCross,
 	}, nil
+}
+
+func resolveChallengePrimes(cfg Config, pre *sessionPrecompute) ([oracle.ChallengePrimeCount]uint64, [oracle.ChallengePrimeCount]expectedResiduePair, error) {
+	<-pre.oracleDone
+	if pre.hasPrimes {
+		if pre.primesErr != nil {
+			return pre.primes, pre.wantPairs, fmt.Errorf("%w: draw challenge primes: %w", ErrWorkerInfra, pre.primesErr)
+		}
+		return pre.primes, pre.wantPairs, nil
+	}
+	primes, err := oracle.DrawChallengePrimes(cfg.PrimeSource)
+	if err != nil {
+		return primes, [oracle.ChallengePrimeCount]expectedResiduePair{}, fmt.Errorf("%w: draw challenge primes: %w", ErrWorkerInfra, err)
+	}
+	var pairs [oracle.ChallengePrimeCount]expectedResiduePair
+	for i, p := range primes {
+		fn, fnm1 := oracle.FastDoublingModPairUint64(cfg.N, p)
+		pairs[i] = expectedResiduePair{fn: fn, fnm1: fnm1}
+	}
+	return primes, pairs, nil
 }
 
 func exchangeChallengeAndProof(
@@ -133,6 +231,9 @@ func exchangeChallengeAndProof(
 	}
 	proofLine, err := ReadBoundedJSONLine(br)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ProofMessage{}, ctx.Err()
+		}
 		return ProofMessage{}, err
 	}
 	return DecodeProof(proofLine)
@@ -165,7 +266,7 @@ func MapWorkerExit(workerExitCode int, canceledOrTimedOut bool, protoErr error) 
 	return exitInfra
 }
 
-func prevalidateCommit(ctx context.Context, cfg Config, commit CommitMessage) (*bool, error) {
+func prevalidateCommit(cfg Config, commit CommitMessage, pre *sessionPrecompute) (*bool, error) {
 	if cfg.ExpectedEngine != "" && commit.Engine != cfg.ExpectedEngine {
 		return nil, fmt.Errorf("%w: expected engine %q, got %q", ErrProtocolViolation, cfg.ExpectedEngine, commit.Engine)
 	}
@@ -173,45 +274,38 @@ func prevalidateCommit(ctx context.Context, cfg Config, commit CommitMessage) (*
 		return nil, fmt.Errorf("%w: COMMIT n=%d != requested n=%d", ErrVerifyMismatch, commit.N, cfg.N)
 	}
 
-	wantBitlen, err := oracle.ExpectedBitLen(cfg.N)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrWorkerInfra, err)
+	<-pre.oracleDone
+	if pre.binetErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrWorkerInfra, pre.binetErr)
 	}
-	if commit.Bitlen != wantBitlen {
-		return nil, fmt.Errorf("%w: COMMIT bitlen=%d != expected %d", ErrVerifyMismatch, commit.Bitlen, wantBitlen)
+	if commit.Bitlen != pre.wantBitlen {
+		return nil, fmt.Errorf("%w: COMMIT bitlen=%d != expected %d", ErrVerifyMismatch, commit.Bitlen, pre.wantBitlen)
 	}
 
 	var wantLimbs uint64
-	if wantBitlen > 0 {
-		wantLimbs = (wantBitlen-1)/64 + 1
+	if pre.wantBitlen > 0 {
+		wantLimbs = (pre.wantBitlen-1)/64 + 1
 	}
 	if commit.NumLimbs != wantLimbs {
 		return nil, fmt.Errorf("%w: COMMIT num_limbs=%d != expected %d", ErrVerifyMismatch, commit.NumLimbs, wantLimbs)
 	}
-
-	wantTop18, err := oracle.Top18Digits(cfg.N)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrWorkerInfra, err)
+	if commit.Top18Digits != pre.wantTop18 {
+		return nil, fmt.Errorf("%w: COMMIT top18_digits=%q != expected %q", ErrVerifyMismatch, commit.Top18Digits, pre.wantTop18)
 	}
-	if commit.Top18Digits != wantTop18 {
-		return nil, fmt.Errorf("%w: COMMIT top18_digits=%q != expected %q", ErrVerifyMismatch, commit.Top18Digits, wantTop18)
-	}
-
-	wantMod18 := oracle.FormatMod10e18(cfg.N)
-	if commit.Mod10e18 != wantMod18 {
-		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != expected %q", ErrVerifyMismatch, commit.Mod10e18, wantMod18)
+	if commit.Mod10e18 != pre.wantMod18 {
+		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != expected %q", ErrVerifyMismatch, commit.Mod10e18, pre.wantMod18)
 	}
 
 	if cfg.NoFibCPU {
 		return nil, nil
 	}
 
-	fibcpuMod18, err := runFibCPUCheck(ctx, cfg)
-	if err != nil {
-		return nil, err
+	<-pre.fibDone
+	if pre.fibcpuErr != nil {
+		return nil, pre.fibcpuErr
 	}
-	if fibcpuMod18 != commit.Mod10e18 {
-		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != FibCPU %q", ErrVerifyMismatch, commit.Mod10e18, fibcpuMod18)
+	if pre.fibcpuMod18 != commit.Mod10e18 {
+		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != FibCPU %q", ErrVerifyMismatch, commit.Mod10e18, pre.fibcpuMod18)
 	}
 	ok := true
 	return &ok, nil
@@ -242,7 +336,11 @@ func runFibCPUCheck(ctx context.Context, cfg Config) (string, error) {
 	return digits, nil
 }
 
-func verifyProofAgainstOracle(n uint64, primes [oracle.ChallengePrimeCount]uint64, proof ProofMessage) error {
+func verifyProofAgainstExpected(
+	primes [oracle.ChallengePrimeCount]uint64,
+	wantPairs [oracle.ChallengePrimeCount]expectedResiduePair,
+	proof ProofMessage,
+) error {
 	if !proof.CassiniOK {
 		return fmt.Errorf("%w: worker reported cassini_ok=false", ErrVerifyMismatch)
 	}
@@ -258,22 +356,25 @@ func verifyProofAgainstOracle(n uint64, primes [oracle.ChallengePrimeCount]uint6
 		if err != nil {
 			return fmt.Errorf("%w: fnm1_mod_p[%d]: %w", ErrProtocolViolation, i, err)
 		}
-		wantFn, wantFnm1 := oracle.FastDoublingModPairUint64(n, p)
-		if gotFn != wantFn || gotFnm1 != wantFnm1 {
+		want := wantPairs[i]
+		if gotFn != want.fn || gotFnm1 != want.fnm1 {
 			return fmt.Errorf("%w: residue mismatch on prime[%d]=%d (got=(%d,%d), want=(%d,%d))",
-				ErrVerifyMismatch, i, p, gotFn, gotFnm1, wantFn, wantFnm1)
+				ErrVerifyMismatch, i, p, gotFn, gotFnm1, want.fn, want.fnm1)
 		}
 	}
 	return nil
 }
 
-func assertNoTrailingStdout(br *bufio.Reader) error {
+func assertNoTrailingStdout(ctx context.Context, br *bufio.Reader) error {
 	b, err := br.ReadByte()
 	if err == nil {
 		return fmt.Errorf("%w: stray trailing byte 0x%02x after PROOF", ErrProtocolViolation, b)
 	}
 	if errors.Is(err, io.EOF) {
 		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return fmt.Errorf("%w: trailing read error: %w", ErrWorkerInfra, err)
 }

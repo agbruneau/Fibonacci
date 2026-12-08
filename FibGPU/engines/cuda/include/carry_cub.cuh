@@ -102,7 +102,7 @@ inline uint64_t cufft_num_words(uint64_t bitlen, int b) {
 inline uint64_t cufft_next_fft_len(uint64_t l_words) {
     uint64_t need = (l_words == 0ULL) ? 2ULL : (l_words * 2ULL);
     uint64_t n_fft = 8ULL;
-    while (n_fft < need) {
+    while (n_fft < need && n_fft < (1ULL << 63)) {
         n_fft <<= 1;
     }
     return n_fft;
@@ -175,6 +175,11 @@ FIB_HD_INLINE void carry_reduce_combine_at(uint8_t* s_op, uint32_t tid, uint32_t
 }
 
 inline constexpr uint64_t P_INT_MOD = 2305843009213693951ULL; // 2^61 - 1
+
+FIB_HD_INLINE uint64_t ntt_pint_reduce_u64(uint64_t x) {
+    uint64_t v = (x & P_INT_MOD) + (x >> 61);
+    return (v >= P_INT_MOD) ? (v - P_INT_MOD) : v;
+}
 
 FIB_HD_INLINE uint64_t ntt_pint_add(uint64_t a, uint64_t b) {
     uint64_t s = a + b;
@@ -425,6 +430,11 @@ struct CufftComputeResult {
 
 // Implemented across takahashi.cu and cufft_fp64.cu.
 CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64);
+int run_takahashi_cufft_streaming(uint64_t n,
+                                  bool allow_slow_fp64,
+                                  const char* export_bin,
+                                  bool use_zstd,
+                                  const struct timespec& t_start);
 int check_cufft_device_preflight(bool allow_slow_fp64);
 uint64_t estimate_fib_bitlen(uint64_t n);
 
@@ -436,6 +446,35 @@ int cufft_run_gpu_takahashi(uint64_t n,
                             const std::vector<uint64_t>& a_init,
                             const std::vector<uint64_t>& c_init,
                             CufftComputeResult& out_res);
+
+int cufft_run_gpu_takahashi_streaming(uint64_t n,
+                                      int start_bit,
+                                      int s_init,
+                                      const std::vector<uint64_t>& a_init,
+                                      const std::vector<uint64_t>& c_init,
+                                      const char* export_bin,
+                                      bool use_zstd,
+                                      const struct timespec& t_start);
+
+// Shared GPU reduction, norm-length, and pinned double-buffered streaming helpers (implemented in crt_carry.cu).
+int gpu_find_norm_len_and_top(const uint64_t* d_limbs, uint64_t cap,
+                              unsigned long long* d_scalar,
+                              uint64_t& out_len, uint64_t& out_top_limb);
+int gpu_reduce_mod_pint_dev(const uint64_t* d_limbs, uint64_t len,
+                            uint64_t* d_scratch, uint64_t scratch_u64_cap,
+                            uint64_t& out_mod);
+int gpu_reduce_mod_u64_dev(const uint64_t* d_limbs, uint64_t len, uint64_t mod,
+                           uint64_t* d_scratch, uint64_t scratch_u64_cap,
+                           uint64_t& out_mod);
+int gpu_reduce_mod_u64_batch8_dev(const uint64_t* d_limbs, uint64_t len,
+                                  const uint64_t primes[8],
+                                  uint64_t* d_scratch, uint64_t scratch_u64_cap,
+                                  uint64_t out_mods[8]);
+bool gpu_stream_sha256_pinned(const uint64_t* d_limbs, uint64_t n, uint64_t bitlen,
+                              size_t num_limbs, char hex_out[65]);
+bool gpu_stream_write_fibc_pinned(const char* path, const uint64_t* d_limbs,
+                                  uint64_t n, uint64_t bitlen, size_t num_limbs,
+                                  bool use_zstd);
 
 // Single-operand GPU squaring helper exposed for test_cufft_gpu.cu.
 int cufft_square_limbs_gpu(const std::vector<uint64_t>& in_limbs,

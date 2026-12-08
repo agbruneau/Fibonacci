@@ -1,6 +1,7 @@
 #include "fib_internal.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <string.h>
 
 static const uint64_t forbidden_primes[36] = {
@@ -122,6 +123,9 @@ int fib_miller_rabin_is_prime_u64(uint64_t n) {
 }
 
 int fib_validate_challenge_primes(const uint64_t primes[8]) {
+    if (primes == NULL) {
+        return -1;
+    }
     const uint64_t min_p = UINT64_C(1) << 62;
     const uint64_t max_excl = UINT64_C(1) << 63;
 
@@ -239,7 +243,7 @@ static const char *parse_json_uint(const char *p, const char *end, uint64_t *val
 }
 
 int fib_parse_challenge_line(const char *line, size_t len, uint64_t primes_out[8]) {
-    if (line == NULL || len == 0 || len > FIB_PROTOCOL_MAX_LINE || line[len - 1] != '\n') {
+    if (line == NULL || primes_out == NULL || len == 0 || len > FIB_PROTOCOL_MAX_LINE || line[len - 1] != '\n') {
         return -1;
     }
     if (memchr(line, '\0', len) != NULL) {
@@ -329,7 +333,8 @@ int fib_parse_challenge_line(const char *line, size_t len, uint64_t primes_out[8
                 const char *ps = NULL;
                 size_t ps_len = 0;
                 p = parse_json_plain_string(p, end, &ps, &ps_len);
-                if (p == NULL || fib_parse_strict_uint64(ps, ps_len, &primes_out[idx]) != 0) {
+                if (p == NULL || (ps_len > 1 && ps[0] == '0') ||
+                    fib_parse_strict_uint64(ps, ps_len, &primes_out[idx]) != 0) {
                     return -1;
                 }
             }
@@ -353,8 +358,11 @@ int fib_parse_challenge_line(const char *line, size_t len, uint64_t primes_out[8
 
 int fib_emit_commit(FILE *out, uint64_t n, uint64_t bitlen, uint64_t num_limbs,
                     const char sha256_hex[65], const char *top18, const char *mod18, double compute_ms) {
+    if (out == NULL || sha256_hex == NULL || top18 == NULL || mod18 == NULL) {
+        return -1;
+    }
     char line[FIB_PROTOCOL_MAX_LINE + 1];
-    if (compute_ms < 0.0) {
+    if (!isfinite(compute_ms) || compute_ms < 0.0) {
         compute_ms = 0.0;
     }
     int written = snprintf(
@@ -378,8 +386,11 @@ int fib_emit_commit(FILE *out, uint64_t n, uint64_t bitlen, uint64_t num_limbs,
 
 int fib_emit_proof(FILE *out, const uint64_t fn_mod_p[8], const uint64_t fnm1_mod_p[8],
                    int cassini_ok, int doubling_ok, double verify_ms) {
+    if (out == NULL || fn_mod_p == NULL || fnm1_mod_p == NULL) {
+        return -1;
+    }
     char line[FIB_PROTOCOL_MAX_LINE + 1];
-    if (verify_ms < 0.0) {
+    if (!isfinite(verify_ms) || verify_ms < 0.0) {
         verify_ms = 0.0;
     }
     int written = snprintf(
@@ -412,6 +423,9 @@ int fib_emit_proof(FILE *out, const uint64_t fn_mod_p[8], const uint64_t fnm1_mo
 
 int fib_check_cassini_residues(uint64_t n, const uint64_t primes[8],
                                const uint64_t fn_mod_p[8], const uint64_t fnm1_mod_p[8]) {
+    if (primes == NULL || fn_mod_p == NULL || fnm1_mod_p == NULL) {
+        return 0;
+    }
     for (int i = 0; i < 8; i++) {
         uint64_t p = primes[i];
         uint64_t rn = fn_mod_p[i];
@@ -419,10 +433,10 @@ int fib_check_cassini_residues(uint64_t n, const uint64_t primes[8],
         if (p < 2ULL || rn >= p || rnm1 >= p) {
             return 0;
         }
-        uint64_t rnp1 = (rn + rnm1) % p;
+        uint64_t rnp1 = (rn >= p - rnm1) ? (rn - (p - rnm1)) : (rn + rnm1);
         uint64_t lhs = mulmod_u64(rnp1, rnm1, p);
         uint64_t rn2 = mulmod_u64(rn, rn, p);
-        uint64_t diff = (lhs >= rn2) ? (lhs - rn2) : (lhs + p - rn2);
+        uint64_t diff = (lhs >= rn2) ? (lhs - rn2) : (p - (rn2 - lhs));
         uint64_t expected = (n & 1ULL) ? (p - 1ULL) : 1ULL;
         if (diff != expected) {
             return 0;

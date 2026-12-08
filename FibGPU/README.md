@@ -46,6 +46,7 @@ FibGPU/
 ├── scripts/                 tools.env, check.ps1, check.sh, check-wsl.sh, check-colab-smoke.sh, build-*-wsl.sh
 ├── docs/
 │   ├── adr/                 0001-architecture.md
+│   ├── audits/              audit-et-bench-2026-12.md (audit 87 constats, certification et banc 1M..10B)
 │   └── colab-antigravity-setup.md
 └── .agents/skills/          fibgpu-verify/SKILL.md et colab-operator/SKILL.md
 ```
@@ -152,20 +153,25 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 
 ## État vérifié
 
-Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), aucune estimation analytique de latence GPU ni taux communautaire CU/h n'est présentée ici comme mesure.
+Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées localement (`0 CU`) sont rapportées ci-dessous ; aucune latence Google Colab distante ni taux CU/h n'est extrapolé. Les résultats complets figurent dans [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md).
 
-- **Orchestrateur Go (`fibgpu`) — vérifié (`0 CU`)** :
-  - `scripts/check.ps1` sous Windows : **PASS** avec `-race`, couverture **`90,2 %`** (plancher `90,0 %`), `golangci-lint` **`0 issues`**, `govulncheck` **`0`** vulnérabilité.
-  - Sous WSL (Go 1.27) : `go test -race` **PASS**, couverture **`91,4 %`**.
-  - Sont couverts et vérifiés : CLI manuelle (`run`, `verify`, `bench`, `colab`), bijection 9 paquets / 9 arêtes (`internal/arch_test.go`), invariants du dépôt (`internal/invariants_test.go`), codec `"FIBC"` v1, protocole JSONL `< 2 Ko`, oracles modulaire / Binet / `FibCPU`, 6 vecteurs dorés (`contracts/fib_{0,1,2,10,93,94}.fibc`), adaptateur Colab WSL, `SessionGuard` et `colab doctor --check-mcp`.
-- **Moteurs natifs (`engines/cpu-flint`, `engines/cuda`) — code et harnais de tests prêts, en attente d'exécution sur cible** :
-  - Les sources C17 (`cpu-flint` : `flint_mpn_*`, `radix`, `--decompress-zstd`, tests unitaires et 64 bits `test_mpn_64bit.c`) et C++20/CUDA (`cuda-cufft` FP64 R2C + `cuda-ntt` 2×64 bits + CRT + CUB + extension mixte `3·2³⁰`, suites hôte et GPU) sont implémentées dans le dépôt.
-  - Leur compilation et leurs mesures effectives attendent le provisionnement des chaînes d'outils locales/WSL (`m4`, `libzstd-dev`, FLINT 3.6.0, CUDA 13.0 `nvcc`) ou l'exécution opt-in sur Google Colab ; les rapports d'audit mesurés des jalons `J0` à `J3` ne sont pas encore générés.
+- **Portes qualité et conformité (`0 CU`)** :
+  - **Windows (`scripts/check.ps1`)** : **PASS** (`go1.27.4`, `-race` actif, couverture **`90,4 %`** ≥ `90,0 %`, `golangci-lint v2.15.0` **`0 issues`**, `govulncheck v1.7.0` **`0`** vulnérabilité, 9 paquets / 9 arêtes `internal/arch_test.go`, `internal/invariants_test.go`, 6 vecteurs dorés `contracts/fib_*.fibc`).
+  - **WSL2 Ubuntu 24.04 (`bash scripts/check-wsl.sh`)** : **PASS** (Go `-race`, couverture **`90,9 %`**, `golangci-lint` **`0`**, `govulncheck` **`0`**, `cpu-flint` statique PIC AVX2 FLINT 3.6.0 + `test_fib_flint` + `test_mpn_64bit` + parité `FibCPU` `0..10⁷` + `26/26` cas `fibonacci_golden.json`, `cuda` fatbinary `sm_75..sm_120` `--cudart static` + `4/4` suites hôte + `4/4` suites GPU RTX 5080, `colab doctor` `6/6 OK`, isolation `../FibCPU` et `../FibPolyglotte` vierge).
+  - **Carte de fonctionnalités (`contracts/feature_map.md`)** : **27/27 scénarios `0 CU` PASS** (`FM-01`–`FM-21`, `FM-23`–`FM-28` sur binaire compilé, + `FM-15` `7/7 OK` sur Windows `build\fibgpu.exe`). Les parcours Google Colab opt-in (`FM-22`, `FM-28b`) n'ont pas été lancés (`0 CU`).
+- **Audit et optimisation (`87/87` constats résolus et contre-vérifiés `Builder ≠ Grader`)** :
+  - `cpu-flint` (`16` constats), `cuda` (`42` constats) et orchestrateur Go (`29` constats) optimisés et validés (SHA-NI runtime confiné, NTT 4-step DIF/carré/DIT fusionné, réductions batchées Montgomery GPU, streaming pinné `<= 64 MiB`, Möller-Granlund Go `0 DIVQ`/limb).
+- **Certification bit-à-bit et banc local `FibGPU` vs `FibCPU` (`1M..10B`, WSL2, Core Ultra 9 275HX 24 threads + RTX 5080 Laptop 16 Gio)** :
+  - Parité SHA-256 bit-à-bit exacte entre `cuda-ntt`, `cpu-flint`, `cuda-cufft` (`1M..1B`), `cuda-ntt` == `cpu-flint` (`10B`), recoupement `FibCPU` (`-last-digits 18`) et `verify --parity` sur exports `.fibc.zst` (`1M..100M`, plus `verify` sur `1B` en `168,5 ms`).
+  - Sur `1M..100M`, `cpu-flint` est le plus rapide (`1,41 ms`, `6,93 ms`, `56,70 ms` médianes `compute_ms`, soit **`1,98×`–`2,62×`** plus rapide que `FibCPU fast`).
+  - Sur `1B` et `10B`, `cuda-ntt` domine largement : **`236,11 ms`** à `1B` (**`5,56×`** vs `FibCPU fast`, **`6,92×`** vs `FibCPU fft`) et **`962,82 ms`** à `10B` (`1 241,27 ms` wall-to-wall avec certification complète, **`15,19×`** vs `FibCPU fast` `14 625,24 ms`, **`16,52×`** vs `FibCPU fft` `15 906,32 ms`, **`6,96×`** vs `cpu-flint` `6 702,05 ms`), avec seulement **`141,1 MiB`** de RAM hôte (**`104,3×`** moins que `FibCPU` `14 714,3 MiB`).
+  - `cuda-cufft --allow-slow-fp64` (ratio matériel RTX 5080 `FP32/FP64 = 64`) certifie `1M..1B` (`484,45 ms` à `1B`, `max_roe = 0,0117 < 0,40`, **`2,71×`** vs `FibCPU fast`) et déclenche proprement la garde VRAM (`exit 4`, `19,56 Go > 15,78 Go` libres) à `10B`.
 
 ## Documentation
 
 - [`CONTEXT.md`](CONTEXT.md) : index minimal et glossaire du domaine (`"FIBC"` v1, `SessionGuard`, `maxROE`, `flint_mpn_*`, `SignedCarryOp`/`CarryOp`).
 - [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) : décisions d'architecture initiales (`D1`–`D13` ; la spécification et le plan d'origine restent consultables dans l'historique Git).
+- [`docs/audits/audit-et-bench-2026-12.md`](docs/audits/audit-et-bench-2026-12.md) : rapport d'audit complet (87 constats), certification bit-à-bit `1M..10B` et banc comparatif `FibGPU` vs `FibCPU`.
 - [`docs/colab-antigravity-setup.md`](docs/colab-antigravity-setup.md) : configuration WSL `google-colab-cli`, clé `ed25519`, ADC 4 scopes, skill `colab-operator` et `colab-mcp` sous Windows.
 - [`contracts/feature_map.md`](contracts/feature_map.md) : carte des parcours observables sur binaire compilé (`FM-01`–`FM-28`).
 - [`.agents/skills/fibgpu-verify/SKILL.md`](.agents/skills/fibgpu-verify/SKILL.md) et [`.agents/skills/colab-operator/SKILL.md`](.agents/skills/colab-operator/SKILL.md) : skills Antigravity versionnés dans le sous-projet.

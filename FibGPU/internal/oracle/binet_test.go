@@ -92,5 +92,43 @@ func TestBinetAgainstExactGoldenAndPRDTable(t *testing.T) {
 		if tErr != nil || gotTop != tc.top18 {
 			t.Errorf("PRD table Top18Digits(%d) = (%q, %v), want %q", tc.n, gotTop, tErr, tc.top18)
 		}
+		gotBothBL, gotBothTop, bothErr := oracle.ExpectedBitLenAndTop18(tc.n)
+		if bothErr != nil || gotBothBL != tc.bitlen || gotBothTop != tc.top18 {
+			t.Errorf("PRD table ExpectedBitLenAndTop18(%d) = (%d, %q, %v), want (%d, %q)", tc.n, gotBothBL, gotBothTop, bothErr, tc.bitlen, tc.top18)
+		}
+	}
+}
+
+func TestExpectedBitLenAndTop18SmallAndWindowValidation(t *testing.T) {
+	t.Parallel()
+
+	bl0, top0, err := oracle.ExpectedBitLenAndTop18(0)
+	if err != nil || bl0 != 0 || top0 != "0" {
+		t.Fatalf("ExpectedBitLenAndTop18(0) = (%d, %q, %v), want (0, \"0\", nil)", bl0, top0, err)
+	}
+	bl10, top10, err := oracle.ExpectedBitLenAndTop18(10)
+	if err != nil || bl10 != 6 || top10 != "55" {
+		t.Fatalf("ExpectedBitLenAndTop18(10) = (%d, %q, %v), want (6, \"55\", nil)", bl10, top10, err)
+	}
+	bl100, top100, err := oracle.ExpectedBitLenAndTop18(100)
+	if err != nil || bl100 != 69 || top100 != "354224848179261915" {
+		t.Fatalf("ExpectedBitLenAndTop18(100) = (%d, %q, %v)", bl100, top100, err)
+	}
+
+	// Top18DigitsFromWindow boundary and malformed window checks (GO-ANOM-12).
+	if got, wErr := oracle.Top18DigitsFromWindow(0, nil); wErr != nil || got != "0" {
+		t.Fatalf("Top18DigitsFromWindow(0, nil) = (%q, %v), want (\"0\", nil)", got, wErr)
+	}
+	if _, wErr := oracle.Top18DigitsFromWindow(64, nil); wErr == nil {
+		t.Error("expected error for non-zero bitlen with empty topLimbs")
+	}
+	if _, wErr := oracle.Top18DigitsFromWindow(64, []uint64{1, 2}); wErr == nil {
+		t.Error("expected error when len(topLimbs) exceeds totalLimbs")
+	}
+	if _, wErr := oracle.Top18DigitsFromWindow(64, []uint64{0}); wErr == nil {
+		t.Error("expected error for zero topLimbs with non-zero bitlen")
+	}
+	if _, wErr := oracle.Top18DigitsFromWindow(128, []uint64{1, 0}); wErr == nil {
+		t.Error("expected error when most significant limb is zero")
 	}
 }

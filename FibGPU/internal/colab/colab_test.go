@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -675,6 +677,15 @@ func TestParseAndErrorEdgeCases(t *testing.T) {
 	if _, err := colab.ParseUsage("Current balance: 10 compute units\n"); !errors.Is(err, colab.ErrParse) {
 		t.Fatalf("expected ErrParse on incomplete usage, got %v", err)
 	}
+	if uOne, err := colab.ParseUsage("Current balance: 1.00 compute unit\nUsage rate: 0.00/hr\nActive assignments: 0\n"); err != nil || uOne.Balance != 1.0 {
+		t.Fatalf("singular compute unit ParseUsage = (%+v, %v)", uOne, err)
+	}
+	if _, err := colab.ParseUsage("Current balance: -1.5 compute units\nUsage rate: 0.1/hr\nActive assignments: 0\n"); !errors.Is(err, colab.ErrParse) {
+		t.Fatalf("expected ErrParse on negative balance, got %v", err)
+	}
+	if _, err := colab.ParseUsage("Current balance: 10 compute units\nUsage rate: -0.1/hr\nActive assignments: 0\n"); !errors.Is(err, colab.ErrParse) {
+		t.Fatalf("expected ErrParse on negative rate, got %v", err)
+	}
 	if colab.ComputeCUDelta(math.NaN(), 10) != 0 || colab.ComputeCUDelta(10, math.Inf(1)) != 0 {
 		t.Fatal("ComputeCUDelta should clamp non-finite inputs to 0")
 	}
@@ -756,5 +767,24 @@ func TestExecRunnerAllowedBinariesAndStartFailure(t *testing.T) {
 	}
 	if _, err := colab.NewClient(&fakeRunner{alwaysErr: errors.New("boom")}, "").Status(context.Background()); err == nil {
 		t.Fatal("expected Status error")
+	}
+
+	// Verify ExecRunner resolves binaries located in LocalBinDir when absent from parent PATH (GO-ANOM-01).
+	if runtime.GOOS != "windows" {
+		localBin := t.TempDir()
+		colabStub := filepath.Join(localBin, "colab")
+		if err := os.WriteFile(colabStub, []byte("#!/bin/sh\necho 'Version: 0.9.9'\n"), 0o755); err != nil {
+			t.Fatalf("write localBin colab stub: %v", err)
+		}
+		t.Setenv("PATH", emptyDir)
+		rLocal := &colab.ExecRunner{GOOS: "linux", LocalBinDir: localBin}
+		res, err := rLocal.Run(context.Background(), colab.CommandSpec{
+			Program:   "colab",
+			Args:      []string{"version"},
+			NullStdin: true,
+		})
+		if err != nil || !strings.Contains(res.Stdout, "0.9.9") {
+			t.Fatalf("LocalBinDir resolution failed: res=%+v err=%v", res, err)
+		}
 	}
 }

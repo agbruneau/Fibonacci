@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/colab"
@@ -89,7 +90,7 @@ func benchWithDeps(ctx context.Context, cfg BenchConfig, streams IO, deps benchD
 		Ns:             cfg.Ns,
 	}
 
-	bDeps := buildBenchDeps(cfg, deps)
+	bDeps := buildBenchDeps(cfg, deps, fibcpuBin)
 	runner := deps.runBench
 	if runner == nil {
 		runner = bench.Run
@@ -167,14 +168,21 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourc
 	return workerBin, cudaSourceDir, fibcpuBin, nil
 }
 
-func buildBenchDeps(cfg BenchConfig, deps benchDeps) bench.Deps {
+func buildBenchDeps(cfg BenchConfig, deps benchDeps, fibcpuBin string) bench.Deps {
+	crossCheckFn := deps.crossCheckFn
+	if !cfg.NoFibCPU && crossCheckFn == nil && fibcpuBin != "" {
+		adapter := oracle.FibCPUAdapter{}
+		crossCheckFn = newMemoizedCrossCheck(func(ctx context.Context, n uint64) (string, error) {
+			return adapter.CrossCheckLastDigits18(ctx, fibcpuBin, n)
+		})
+	}
 	bDeps := bench.Deps{
 		Preflight:         deps.preflight,
 		DeployBinary:      deps.deployBinary,
 		DeployRemoteBuild: deps.deployRemoteBuild,
 		StartLocalWorker:  deps.startLocalWorker,
 		PrimeSource:       deps.primeSource,
-		CrossCheckFn:      deps.crossCheckFn,
+		CrossCheckFn:      crossCheckFn,
 	}
 	if bDeps.StartLocalWorker == nil {
 		bDeps.StartLocalWorker = startLocalBenchWorker
@@ -183,6 +191,27 @@ func buildBenchDeps(cfg BenchConfig, deps benchDeps) bench.Deps {
 		bDeps.Client = deps.newClient(cfg.ColabConfig)
 	}
 	return bDeps
+}
+
+func newMemoizedCrossCheck(fn func(ctx context.Context, n uint64) (string, error)) func(ctx context.Context, n uint64) (string, error) {
+	var mu sync.Mutex
+	cache := make(map[uint64]string)
+	return func(ctx context.Context, n uint64) (string, error) {
+		mu.Lock()
+		cached, ok := cache[n]
+		mu.Unlock()
+		if ok {
+			return cached, nil
+		}
+		digits, err := fn(ctx, n)
+		if err != nil {
+			return "", err
+		}
+		mu.Lock()
+		cache[n] = digits
+		mu.Unlock()
+		return digits, nil
+	}
 }
 
 func startLocalBenchWorker(ctx context.Context, bin string, args []string) (bench.WorkerProcess, error) {

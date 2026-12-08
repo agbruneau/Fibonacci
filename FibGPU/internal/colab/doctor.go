@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Check represents a single zero-CU diagnostic check from `colab doctor`.
@@ -95,7 +96,8 @@ type DoctorOptions struct {
 	Deps        DoctorDeps
 }
 
-// RunDoctor performs the 6 zero-CU environment checks (plus optional Windows colab-mcp check).
+// RunDoctor performs the 6 zero-CU environment checks (plus optional Windows colab-mcp check)
+// concurrently while preserving deterministic output order.
 func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	if ctx == nil {
 		ctx = context.Background()
@@ -106,18 +108,29 @@ func RunDoctor(ctx context.Context, opts DoctorOptions) DoctorReport {
 	}
 	client := NewClient(runner, opts.ColabConfig)
 
-	checks := make([]Check, 0, 7)
-	checks = append(checks,
-		checkWSL(ctx, opts.Deps, runner),
-		checkColabCLI(ctx, client),
-		checkSSHKey(ctx, opts.Deps, runner),
-		checkADCScopes(ctx, client),
-		checkSessionsUsage(ctx, client),
-		checkWSLBuildTools(ctx, opts.Deps, runner),
+	fns := make([]func() Check, 0, 7)
+	fns = append(fns,
+		func() Check { return checkWSL(ctx, opts.Deps, runner) },
+		func() Check { return checkColabCLI(ctx, client) },
+		func() Check { return checkSSHKey(ctx, opts.Deps, runner) },
+		func() Check { return checkADCScopes(ctx, client) },
+		func() Check { return checkSessionsUsage(ctx, client) },
+		func() Check { return checkWSLBuildTools(ctx, opts.Deps, runner) },
 	)
 	if opts.CheckMCP {
-		checks = append(checks, checkColabMCP(ctx, opts.Deps, runner))
+		fns = append(fns, func() Check { return checkColabMCP(ctx, opts.Deps, runner) })
 	}
+
+	checks := make([]Check, len(fns))
+	var wg sync.WaitGroup
+	wg.Add(len(fns))
+	for i, fn := range fns {
+		go func(idx int, run func() Check) {
+			defer wg.Done()
+			checks[idx] = run()
+		}(i, fn)
+	}
+	wg.Wait()
 	return DoctorReport{Checks: checks}
 }
 
@@ -238,13 +251,29 @@ func checkADCScopes(ctx context.Context, client *Client) Check {
 }
 
 func checkSessionsUsage(ctx context.Context, client *Client) Check {
-	sessions, err := client.Sessions(ctx)
-	if err != nil {
-		return Check{ID: "sessions_usage", OK: false, Detail: fmt.Sprintf("colab sessions failed: %v", err)}
+	var (
+		sessions    []SessionInfo
+		sessionsErr error
+		usage       UsageInfo
+		usageErr    error
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sessions, sessionsErr = client.Sessions(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		usage, usageErr = client.Usage(ctx)
+	}()
+	wg.Wait()
+
+	if sessionsErr != nil {
+		return Check{ID: "sessions_usage", OK: false, Detail: fmt.Sprintf("colab sessions failed: %v", sessionsErr)}
 	}
-	usage, err := client.Usage(ctx)
-	if err != nil {
-		return Check{ID: "sessions_usage", OK: false, Detail: fmt.Sprintf("colab usage failed: %v", err)}
+	if usageErr != nil {
+		return Check{ID: "sessions_usage", OK: false, Detail: fmt.Sprintf("colab usage failed: %v", usageErr)}
 	}
 	orphans := 0
 	for i := range sessions {
@@ -261,7 +290,7 @@ func checkSessionsUsage(ctx context.Context, client *Client) Check {
 
 func checkWSLBuildTools(ctx context.Context, deps DoctorDeps, runner CommandRunner) Check {
 	if deps.effectiveGOOS() == "windows" {
-		script := `if ! command -v gcc >/dev/null 2>&1; then echo "gcc=missing"; exit 1; fi; printf 'gcc=%s\n' "$(gcc --version | head -n1)"; if command -v nvcc >/dev/null 2>&1; then printf 'nvcc=%s\n' "$(nvcc --version | tail -n1)"; else echo "nvcc=absent"; fi`
+		script := `export PATH="/usr/local/cuda-13.0/bin:/usr/local/cuda/bin:$PATH"; if ! command -v gcc >/dev/null 2>&1; then echo "gcc=missing"; exit 1; fi; printf 'gcc=%s\n' "$(gcc --version | head -n1)"; if command -v nvcc >/dev/null 2>&1; then printf 'nvcc=%s\n' "$(nvcc --version | tail -n1)"; else echo "nvcc=absent"; fi`
 		res, err := runner.Run(ctx, CommandSpec{
 			Program:   "bash",
 			Args:      []string{"-lc", script},
@@ -282,17 +311,34 @@ func checkWSLBuildTools(ctx context.Context, deps DoctorDeps, runner CommandRunn
 		return Check{ID: "wsl_build_tools", OK: false, Detail: "gcc not found on PATH"}
 	}
 	gccLine := firstNonEmptyLine(gccRes.Stdout, "gcc")
-	nvccDetail := "nvcc=absent"
-	if nvccRes, nvccErr := runner.Run(ctx, CommandSpec{
+	nvccDetail := probeLocalNVCC(ctx, runner)
+	return Check{ID: "wsl_build_tools", OK: true, Detail: fmt.Sprintf("%s; %s", gccLine, nvccDetail)}
+}
+
+func probeLocalNVCC(ctx context.Context, runner CommandRunner) string {
+	nvccRes, nvccErr := runner.Run(ctx, CommandSpec{
 		Program:   "nvcc",
 		Args:      []string{"--version"},
 		NullStdin: true,
-	}); nvccErr == nil {
+	})
+	if nvccErr != nil {
+		cudaPath := "/usr/local/cuda-13.0/bin:/usr/local/cuda/bin"
+		if cur := os.Getenv("PATH"); cur != "" {
+			cudaPath += ":" + cur
+		}
+		nvccRes, nvccErr = runner.Run(ctx, CommandSpec{
+			Program:   "nvcc",
+			Args:      []string{"--version"},
+			Env:       map[string]string{"PATH": cudaPath},
+			NullStdin: true,
+		})
+	}
+	if nvccErr == nil {
 		if last := lastNonEmptyLine(nvccRes.Stdout); last != "" {
-			nvccDetail = "nvcc=" + last
+			return "nvcc=" + last
 		}
 	}
-	return Check{ID: "wsl_build_tools", OK: true, Detail: fmt.Sprintf("%s; %s", gccLine, nvccDetail)}
+	return "nvcc=absent"
 }
 
 func checkColabMCP(ctx context.Context, deps DoctorDeps, runner CommandRunner) Check {
@@ -387,7 +433,7 @@ func validateColabMCPJSON(data []byte, scope string) Check {
 	if !found {
 		return Check{ID: "colab-mcp", OK: false, Detail: "mcpServers.colab-mcp missing in mcp_config.json"}
 	}
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(cmd)))
+	base := strings.ToLower(baseNameAnySep(strings.TrimSpace(cmd)))
 	if base != "uvx" && base != "uvx.exe" {
 		return Check{ID: "colab-mcp", OK: false, Detail: "mcpServers.colab-mcp command must be uvx"}
 	}
@@ -459,4 +505,15 @@ func lastNonEmptyLine(text string) string {
 		}
 	}
 	return last
+}
+
+func baseNameAnySep(p string) string {
+	p = strings.TrimRight(p, `/\`)
+	if p == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(p, `/\`); idx >= 0 {
+		return p[idx+1:]
+	}
+	return p
 }

@@ -1,6 +1,7 @@
 package fibc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -12,6 +13,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
+)
+
+const (
+	maxZstdStderrBytes = 64 * 1024
+	zstdWaitDelay      = 5 * time.Second
+	zstdReadBufSize    = 256 * 1024
 )
 
 // ZstdMagic is the 4-byte RFC 8878 frame magic header (0xFD2FB528 little-endian).
@@ -55,24 +63,46 @@ func NewDefaultZstdDecompressor() *ExternalZstdDecompressor {
 	}
 }
 
+type limitedBuffer struct {
+	buf bytes.Buffer
+	cap int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.cap - l.buf.Len()
+	if rem > 0 {
+		if len(p) <= rem {
+			_, _ = l.buf.Write(p)
+		} else {
+			_, _ = l.buf.Write(p[:rem])
+		}
+	}
+	return len(p), nil
+}
+
 // Decompress decodes src into dst using zstd -dc, falling back to fib_flint --decompress-zstd
 // strictly on exec.ErrNotFound.
 func (d *ExternalZstdDecompressor) Decompress(ctx context.Context, src io.Reader, dst io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	resolvedPath, flag, isFlint, err := d.resolveTool()
+	if err != nil {
+		return err
+	}
+	code, rErr := d.runTool(ctx, resolvedPath, flag, src, dst)
+	return mapToolOutcome(ctx, isFlint, code, rErr)
+}
+
+func (d *ExternalZstdDecompressor) resolveTool() (resolvedPath, flag string, isFlint bool, err error) {
 	zstdPath := d.ZstdBin
 	if zstdPath == "" {
 		zstdPath = "zstd"
 	}
-
-	resolvedZstd, zErr := resolveExecutable(zstdPath)
-	if zErr == nil {
-		code, rErr := d.runZstd(ctx, resolvedZstd, src, dst)
-		return mapZstdOutcome(ctx, code, rErr)
-	}
-	if !errors.Is(zErr, exec.ErrNotFound) {
-		return fmt.Errorf("%w: %w", ErrZstdUnavailable, zErr)
+	if p, zErr := resolveExecutable(zstdPath); zErr == nil {
+		return p, "-dc", false, nil
+	} else if !errors.Is(zErr, exec.ErrNotFound) {
+		return "", "", false, fmt.Errorf("%w: %w", ErrZstdUnavailable, zErr)
 	}
 
 	flintBin := d.FibFlintBin
@@ -81,47 +111,91 @@ func (d *ExternalZstdDecompressor) Decompress(ctx context.Context, src io.Reader
 	}
 	resolvedFlint, fErr := resolveExecutable(flintBin)
 	if fErr != nil {
-		return fmt.Errorf("%w: neither zstd nor %s was found", ErrZstdUnavailable, flintBin)
+		return "", "", true, fmt.Errorf("%w: neither zstd nor %s was found", ErrZstdUnavailable, flintBin)
 	}
-
-	code, rErr := d.runFibFlint(ctx, resolvedFlint, src, dst)
-	return mapFlintDecompressOutcome(ctx, code, rErr)
+	return resolvedFlint, "--decompress-zstd", true, nil
 }
 
-func (d *ExternalZstdDecompressor) runZstd(ctx context.Context, resolvedPath string, src io.Reader, dst io.Writer) (int, error) {
+func (d *ExternalZstdDecompressor) runTool(ctx context.Context, resolvedPath, flag string, src io.Reader, dst io.Writer) (int, error) {
 	if d.RunCmd != nil {
-		return d.RunCmd(ctx, CmdSpec{Path: resolvedPath, Args: []string{"-dc"}, In: src, Out: dst})
+		return d.RunCmd(ctx, CmdSpec{Path: resolvedPath, Args: []string{flag}, In: src, Out: dst})
 	}
-	cmd := exec.CommandContext(ctx, "./zstd", "-dc")
-	cmd.Path = resolvedPath
-	cmd.Args = []string{resolvedPath, "-dc"}
+	cmd := prepareDecompressCmd(ctx, resolvedPath, flag)
 	return runPreparedCmd(cmd, src, dst)
 }
 
-func (d *ExternalZstdDecompressor) runFibFlint(ctx context.Context, resolvedPath string, src io.Reader, dst io.Writer) (int, error) {
-	if d.RunCmd != nil {
-		return d.RunCmd(ctx, CmdSpec{Path: resolvedPath, Args: []string{"--decompress-zstd"}, In: src, Out: dst})
+func prepareDecompressCmd(ctx context.Context, resolvedPath, flag string) *exec.Cmd {
+	placeholder := "./zstd"
+	if flag == "--decompress-zstd" {
+		placeholder = "./fib_flint"
 	}
-	cmd := exec.CommandContext(ctx, "./fib_flint", "--decompress-zstd")
+	cmd := exec.CommandContext(ctx, placeholder, flag)
 	cmd.Path = resolvedPath
-	cmd.Args = []string{resolvedPath, "--decompress-zstd"}
-	return runPreparedCmd(cmd, src, dst)
+	cmd.Args = []string{resolvedPath, flag}
+	cmd.WaitDelay = zstdWaitDelay
+	return cmd
 }
 
 func runPreparedCmd(cmd *exec.Cmd, src io.Reader, dst io.Writer) (int, error) {
 	cmd.Stdin = src
 	cmd.Stdout = dst
-	var errBuf bytes.Buffer
+	errBuf := limitedBuffer{cap: maxZstdStderrBytes}
 	cmd.Stderr = &errBuf
-	err := cmd.Run()
+	return exitCodeAndErr(cmd.Run(), errBuf.buf.String())
+}
+
+func exitCodeAndErr(err error, stderr string) (int, error) {
 	if err == nil {
 		return 0, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), fmt.Errorf("%s: %s", err.Error(), strings.TrimSpace(errBuf.String()))
+		return exitErr.ExitCode(), fmt.Errorf("%s: %s", err.Error(), strings.TrimSpace(stderr))
 	}
 	return -1, err
+}
+
+func (d *ExternalZstdDecompressor) streamConsume(ctx context.Context, src io.Reader, consume func(io.Reader) error) error {
+	resolvedPath, flag, isFlint, err := d.resolveTool()
+	if err != nil {
+		return err
+	}
+
+	decCtx, decCancel := context.WithCancel(ctx)
+	defer decCancel()
+
+	cmd := prepareDecompressCmd(decCtx, resolvedPath, flag)
+	cmd.Stdin = src
+	errBuf := limitedBuffer{cap: maxZstdStderrBytes}
+	cmd.Stderr = &errBuf
+
+	stdoutPipe, pipeErr := cmd.StdoutPipe()
+	if pipeErr != nil {
+		return fmt.Errorf("%w: %w", ErrReadIO, pipeErr)
+	}
+	if startErr := cmd.Start(); startErr != nil {
+		return mapToolOutcome(ctx, isFlint, -1, startErr)
+	}
+
+	consumeErr := consume(bufio.NewReaderSize(stdoutPipe, zstdReadBufSize))
+	if consumeErr != nil && !isConsumerStreamEndOrIO(consumeErr) {
+		decCancel()
+		_ = cmd.Wait()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return consumeErr
+	}
+
+	code, waitErr := exitCodeAndErr(cmd.Wait(), errBuf.buf.String())
+	decErr := mapToolOutcome(ctx, isFlint, code, waitErr)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if decErr != nil {
+		return decErr
+	}
+	return consumeErr
 }
 
 func resolveExecutable(bin string) (string, error) {
@@ -129,20 +203,32 @@ func resolveExecutable(bin string) (string, error) {
 		return "", exec.ErrNotFound
 	}
 	if strings.ContainsAny(bin, `/\`) {
-		info, err := os.Stat(bin)
-		if err != nil || info.IsDir() {
-			return "", fmt.Errorf("%w: %s", exec.ErrNotFound, bin)
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
-			return "", fmt.Errorf("%w: %s is not executable", exec.ErrNotFound, bin)
-		}
-		return bin, nil
+		return statExecutable(bin)
 	}
 	p, err := exec.LookPath(bin)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", exec.ErrNotFound, err)
+	if err == nil {
+		return p, nil
 	}
-	return p, nil
+	if runtime.GOOS != "windows" && bin == "zstd" {
+		if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+			candidate := filepath.Join(home, ".local", "bin", "zstd")
+			if verified, sErr := statExecutable(candidate); sErr == nil {
+				return verified, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("%w: %w", exec.ErrNotFound, err)
+}
+
+func statExecutable(bin string) (string, error) {
+	info, err := os.Stat(bin)
+	if err != nil || info.IsDir() {
+		return "", fmt.Errorf("%w: %s", exec.ErrNotFound, bin)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		return "", fmt.Errorf("%w: %s is not executable", exec.ErrNotFound, bin)
+	}
+	return bin, nil
 }
 
 func resolveDefaultFibFlintBin() string {
@@ -162,6 +248,13 @@ func resolveDefaultFibFlintBin() string {
 		}
 	}
 	return filepath.Join("build", name)
+}
+
+func mapToolOutcome(ctx context.Context, isFlint bool, code int, err error) error {
+	if isFlint {
+		return mapFlintDecompressOutcome(ctx, code, err)
+	}
+	return mapZstdOutcome(ctx, code, err)
 }
 
 func mapZstdOutcome(ctx context.Context, code int, err error) error {
@@ -192,41 +285,48 @@ func mapFlintDecompressOutcome(ctx context.Context, code int, err error) error {
 
 // AnalyzeAuto detects zstd magic RFC 8878 and runs single-pass FIBC v1 analysis.
 func AnalyzeAuto(ctx context.Context, r io.Reader, primes []uint64, dec ZstdDecompressor) (Summary, bool, error) {
+	return AnalyzeAutoWithHeaderCheck(ctx, r, primes, dec, nil)
+}
+
+// AnalyzeAutoWithHeaderCheck detects zstd magic RFC 8878, invokes onHeader right after
+// reading the 24-byte FIBC v1 header (canceling decompression immediately if onHeader fails),
+// and runs single-pass FIBC v1 analysis.
+func AnalyzeAutoWithHeaderCheck(
+	ctx context.Context,
+	r io.Reader,
+	primes []uint64,
+	dec ZstdDecompressor,
+	onHeader func(Header) error,
+) (Summary, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	full, isZstd, err := sniffZstdPrefix(r)
 	if err != nil {
 		return Summary{}, false, err
 	}
 	if !isZstd {
-		sum, aErr := Analyze(full, primes)
+		sum, aErr := AnalyzeWithHeaderCheck(ctx, full, primes, onHeader)
 		return sum, false, aErr
 	}
-	if dec == nil {
-		dec = NewDefaultZstdDecompressor()
-	}
 
-	pr, pw := io.Pipe()
-	decErrCh := make(chan error, 1)
-	go func() {
-		dErr := dec.Decompress(ctx, full, pw)
-		_ = pw.CloseWithError(dErr)
-		decErrCh <- dErr
-	}()
-
-	sum, aErr := Analyze(pr, primes)
-	_ = pr.CloseWithError(aErr)
-	decErr := <-decErrCh
-
-	if decErr != nil {
-		return Summary{}, true, decErr
-	}
-	if aErr != nil {
-		return Summary{}, true, aErr
+	var sum Summary
+	runErr := runZstdConsumer(ctx, full, dec, func(plain io.Reader) error {
+		var aErr error
+		sum, aErr = AnalyzeWithHeaderCheck(ctx, plain, primes, onHeader)
+		return aErr
+	})
+	if runErr != nil {
+		return Summary{}, true, runErr
 	}
 	return sum, true, nil
 }
 
 // ReadBigIntAuto detects zstd magic RFC 8878 and decodes FIBC v1 into (n, val).
 func ReadBigIntAuto(ctx context.Context, r io.Reader, dec ZstdDecompressor) (uint64, *big.Int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	full, isZstd, err := sniffZstdPrefix(r)
 	if err != nil {
 		return 0, nil, err
@@ -234,29 +334,62 @@ func ReadBigIntAuto(ctx context.Context, r io.Reader, dec ZstdDecompressor) (uin
 	if !isZstd {
 		return ReadBigInt(full)
 	}
+
+	var (
+		n   uint64
+		val *big.Int
+	)
+	runErr := runZstdConsumer(ctx, full, dec, func(plain io.Reader) error {
+		var rErr error
+		n, val, rErr = ReadBigInt(plain)
+		return rErr
+	})
+	if runErr != nil {
+		return 0, nil, runErr
+	}
+	return n, val, nil
+}
+
+func runZstdConsumer(ctx context.Context, src io.Reader, dec ZstdDecompressor, consume func(io.Reader) error) error {
 	if dec == nil {
 		dec = NewDefaultZstdDecompressor()
 	}
+	if ext, ok := dec.(*ExternalZstdDecompressor); ok && ext.RunCmd == nil {
+		return ext.streamConsume(ctx, src, consume)
+	}
+
+	decCtx, decCancel := context.WithCancel(ctx)
+	defer decCancel()
 
 	pr, pw := io.Pipe()
 	decErrCh := make(chan error, 1)
 	go func() {
-		dErr := dec.Decompress(ctx, full, pw)
+		dErr := dec.Decompress(decCtx, src, pw)
 		_ = pw.CloseWithError(dErr)
 		decErrCh <- dErr
 	}()
 
-	n, val, rErr := ReadBigInt(pr)
-	_ = pr.CloseWithError(rErr)
+	consumeErr := consume(pr)
+	earlyAbort := consumeErr != nil && !isConsumerStreamEndOrIO(consumeErr)
+	if earlyAbort {
+		decCancel()
+	}
+	_ = pr.CloseWithError(consumeErr)
 	decErr := <-decErrCh
-
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if earlyAbort {
+		return consumeErr
+	}
 	if decErr != nil {
-		return 0, nil, decErr
+		return decErr
 	}
-	if rErr != nil {
-		return 0, nil, rErr
-	}
-	return n, val, nil
+	return consumeErr
+}
+
+func isConsumerStreamEndOrIO(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, ErrReadIO)
 }
 
 func sniffZstdPrefix(r io.Reader) (full io.Reader, isZstd bool, err error) {
@@ -264,5 +397,11 @@ func sniffZstdPrefix(r io.Reader) (full io.Reader, isZstd bool, err error) {
 	if rErr := readExact(r, prefix[:]); rErr != nil {
 		return nil, false, rErr
 	}
-	return io.MultiReader(bytes.NewReader(prefix[:]), r), HasZstdMagic(prefix[:]), nil
+	isZstd = HasZstdMagic(prefix[:])
+	if rs, ok := r.(io.ReadSeeker); ok {
+		if _, sErr := rs.Seek(-int64(len(prefix)), io.SeekCurrent); sErr == nil {
+			return r, isZstd, nil
+		}
+	}
+	return io.MultiReader(bytes.NewReader(prefix[:]), r), isZstd, nil
 }

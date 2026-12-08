@@ -14,6 +14,14 @@
 #include <unistd.h>
 #include <vector>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDA_ARCH__)
+#include <cpuid.h>
+#include <immintrin.h>
+#define FIBCUDA_HAS_X86_SHANI_DISPATCH 1
+#else
+#define FIBCUDA_HAS_X86_SHANI_DISPATCH 0
+#endif
+
 namespace fibcuda {
 
 constexpr uint64_t MOD18 = 1000000000000000000ULL;
@@ -31,26 +39,26 @@ inline uint32_t rotr32(uint32_t x, unsigned int n) {
     return (x >> n) | (x << (32u - n));
 }
 
-inline void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
-    static constexpr uint32_t k[64] = {
-        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
-        0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
-        0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
-        0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
-        0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
-        0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
-        0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
-        0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
-        0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
-    };
+inline constexpr uint32_t SHA256_K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+    0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+    0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
 
+inline void sha256_transform_scalar(uint32_t state[8], const uint8_t block[64]) {
     uint32_t w[64];
     for (int i = 0; i < 16; ++i) {
         w[i] = (static_cast<uint32_t>(block[4 * i]) << 24) |
@@ -64,19 +72,19 @@ inline void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
         w[i] = w[i - 16] + s0 + w[i - 7] + s1;
     }
 
-    uint32_t a = ctx->state[0];
-    uint32_t b = ctx->state[1];
-    uint32_t c = ctx->state[2];
-    uint32_t d = ctx->state[3];
-    uint32_t e = ctx->state[4];
-    uint32_t f = ctx->state[5];
-    uint32_t g = ctx->state[6];
-    uint32_t h = ctx->state[7];
+    uint32_t a = state[0];
+    uint32_t b = state[1];
+    uint32_t c = state[2];
+    uint32_t d = state[3];
+    uint32_t e = state[4];
+    uint32_t f = state[5];
+    uint32_t g = state[6];
+    uint32_t h = state[7];
 
     for (int i = 0; i < 64; ++i) {
         uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
         uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+        uint32_t temp1 = h + S1 + ch + SHA256_K[i] + w[i];
         uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
         uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
         uint32_t temp2 = S0 + maj;
@@ -91,14 +99,165 @@ inline void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
         a = temp1 + temp2;
     }
 
-    ctx->state[0] += a;
-    ctx->state[1] += b;
-    ctx->state[2] += c;
-    ctx->state[3] += d;
-    ctx->state[4] += e;
-    ctx->state[5] += f;
-    ctx->state[6] += g;
-    ctx->state[7] += h;
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+}
+
+#if FIBCUDA_HAS_X86_SHANI_DISPATCH
+inline bool sha256_has_shani() {
+    static const bool supported = []() -> bool {
+        unsigned int eax = 0u, ebx = 0u, ecx = 0u, edx = 0u;
+        if (!__get_cpuid(1u, &eax, &ebx, &ecx, &edx)) {
+            return false;
+        }
+        const bool has_ssse3 = (ecx & (1u << 9)) != 0u;
+        const bool has_sse41 = (ecx & (1u << 19)) != 0u;
+        if (!has_ssse3 || !has_sse41) {
+            return false;
+        }
+        if (!__get_cpuid_count(7u, 0u, &eax, &ebx, &ecx, &edx)) {
+            return false;
+        }
+        return (ebx & (1u << 29)) != 0u;
+    }();
+    return supported;
+}
+
+__attribute__((target("sha,sse4.1,ssse3")))
+inline void sha256_transform_blocks_shani(uint32_t state[8], const uint8_t* data, size_t num_blocks) {
+    if (num_blocks == 0u) {
+        return;
+    }
+    const __m128i shuf_mask = _mm_set_epi64x(
+        static_cast<long long>(0x0c0d0e0f08090a0bULL),
+        static_cast<long long>(0x0405060700010203ULL));
+
+    __m128i tmp = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state));
+    __m128i state1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state + 4));
+    tmp = _mm_shuffle_epi32(tmp, 0xB1);
+    state1 = _mm_shuffle_epi32(state1, 0x1B);
+    __m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+    state1 = _mm_blend_epi16(state1, tmp, 0xF0);
+
+    for (size_t blk = 0u; blk < num_blocks; ++blk) {
+        const uint8_t* p = data + blk * 64u;
+        const __m128i abef_save = state0;
+        const __m128i cdgh_save = state1;
+
+        __m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 0)), shuf_mask);
+        __m128i msg = _mm_add_epi32(msg0, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 0)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        __m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 16)), shuf_mask);
+        msg = _mm_add_epi32(msg1, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 4)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+        __m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 32)), shuf_mask);
+        msg = _mm_add_epi32(msg2, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 8)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+        __m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + 48)), shuf_mask);
+        msg = _mm_add_epi32(msg3, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 12)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        tmp = _mm_alignr_epi8(msg3, msg2, 4);
+        msg0 = _mm_add_epi32(msg0, tmp);
+        msg0 = _mm_sha256msg2_epu32(msg0, msg3);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+        msg2 = _mm_sha256msg1_epu32(msg2, msg3);
+
+#define FIB_SHANI_MID_STEP(CUR, NEXT, PREV0, KOFF)                                                 \
+        do {                                                                                       \
+            __m128i mk__ = _mm_add_epi32(                                                          \
+                (CUR), _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + (KOFF))));      \
+            state1 = _mm_sha256rnds2_epu32(state1, state0, mk__);                                  \
+            __m128i t__ = _mm_alignr_epi8((CUR), (PREV0), 4);                                      \
+            (NEXT) = _mm_add_epi32((NEXT), t__);                                                   \
+            (NEXT) = _mm_sha256msg2_epu32((NEXT), (CUR));                                          \
+            mk__ = _mm_shuffle_epi32(mk__, 0x0E);                                                  \
+            state0 = _mm_sha256rnds2_epu32(state0, state1, mk__);                                  \
+            (PREV0) = _mm_sha256msg1_epu32((PREV0), (CUR));                                        \
+        } while (0)
+
+        FIB_SHANI_MID_STEP(msg0, msg1, msg3, 16);
+        FIB_SHANI_MID_STEP(msg1, msg2, msg0, 20);
+        FIB_SHANI_MID_STEP(msg2, msg3, msg1, 24);
+        FIB_SHANI_MID_STEP(msg3, msg0, msg2, 28);
+        FIB_SHANI_MID_STEP(msg0, msg1, msg3, 32);
+        FIB_SHANI_MID_STEP(msg1, msg2, msg0, 36);
+        FIB_SHANI_MID_STEP(msg2, msg3, msg1, 40);
+        FIB_SHANI_MID_STEP(msg3, msg0, msg2, 44);
+        FIB_SHANI_MID_STEP(msg0, msg1, msg3, 48);
+#undef FIB_SHANI_MID_STEP
+
+        // Rounds 52-55
+        msg = _mm_add_epi32(msg1, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 52)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        tmp = _mm_alignr_epi8(msg1, msg0, 4);
+        msg2 = _mm_add_epi32(msg2, tmp);
+        msg2 = _mm_sha256msg2_epu32(msg2, msg1);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        // Rounds 56-59
+        msg = _mm_add_epi32(msg2, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 56)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        tmp = _mm_alignr_epi8(msg2, msg1, 4);
+        msg3 = _mm_add_epi32(msg3, tmp);
+        msg3 = _mm_sha256msg2_epu32(msg3, msg2);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        // Rounds 60-63
+        msg = _mm_add_epi32(msg3, _mm_loadu_si128(reinterpret_cast<const __m128i*>(SHA256_K + 60)));
+        state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+        msg = _mm_shuffle_epi32(msg, 0x0E);
+        state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+
+        state0 = _mm_add_epi32(state0, abef_save);
+        state1 = _mm_add_epi32(state1, cdgh_save);
+    }
+
+    tmp = _mm_shuffle_epi32(state0, 0x1B);
+    state1 = _mm_shuffle_epi32(state1, 0xB1);
+    state0 = _mm_blend_epi16(tmp, state1, 0xF0);
+    state1 = _mm_alignr_epi8(state1, tmp, 8);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state), state0);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(state + 4), state1);
+}
+#endif
+
+inline void sha256_transform_blocks(Sha256Ctx* ctx, const uint8_t* blocks, size_t num_blocks) {
+    if (num_blocks == 0u) {
+        return;
+    }
+#if FIBCUDA_HAS_X86_SHANI_DISPATCH
+    if (sha256_has_shani()) {
+        sha256_transform_blocks_shani(ctx->state, blocks, num_blocks);
+        return;
+    }
+#endif
+    for (size_t i = 0u; i < num_blocks; ++i) {
+        sha256_transform_scalar(ctx->state, blocks + i * 64u);
+    }
+}
+
+inline void sha256_transform(Sha256Ctx* ctx, const uint8_t block[64]) {
+    sha256_transform_blocks(ctx, block, 1u);
 }
 
 inline void sha256_init(Sha256Ctx* ctx) {
@@ -118,37 +277,39 @@ inline void sha256_update(Sha256Ctx* ctx, const void* data, size_t len) {
     size_t idx = static_cast<size_t>(ctx->count & 63u);
     ctx->count += static_cast<uint64_t>(len);
 
-    if (idx > 0 && idx + len >= 64u) {
+    if (idx > 0u && len >= (64u - idx)) {
         size_t take = 64u - idx;
         std::memcpy(ctx->buffer + idx, p, take);
-        sha256_transform(ctx, ctx->buffer);
+        sha256_transform_blocks(ctx, ctx->buffer, 1u);
         p += take;
         len -= take;
-        idx = 0;
+        idx = 0u;
     }
-    while (len >= 64u) {
-        sha256_transform(ctx, p);
-        p += 64u;
-        len -= 64u;
+    if (len >= 64u) {
+        size_t nblocks = len >> 6;
+        sha256_transform_blocks(ctx, p, nblocks);
+        p += nblocks << 6;
+        len &= 63u;
     }
-    if (len > 0) {
+    if (len > 0u) {
         std::memcpy(ctx->buffer + idx, p, len);
     }
 }
 
 inline void sha256_final(Sha256Ctx* ctx, uint8_t digest[32]) {
     uint64_t total_bits = ctx->count * 8u;
-    uint8_t pad = 0x80u;
-    sha256_update(ctx, &pad, 1);
-    uint8_t zero = 0x00u;
-    while ((ctx->count & 63u) != 56u) {
-        sha256_update(ctx, &zero, 1);
+    size_t idx = static_cast<size_t>(ctx->count & 63u);
+    ctx->buffer[idx++] = 0x80u;
+    if (idx > 56u) {
+        std::memset(ctx->buffer + idx, 0, 64u - idx);
+        sha256_transform_blocks(ctx, ctx->buffer, 1u);
+        idx = 0u;
     }
-    uint8_t len_be[8];
+    std::memset(ctx->buffer + idx, 0, 56u - idx);
     for (int i = 0; i < 8; ++i) {
-        len_be[i] = static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xffu);
+        ctx->buffer[56 + i] = static_cast<uint8_t>((total_bits >> ((7 - i) * 8)) & 0xffu);
     }
-    sha256_update(ctx, len_be, 8);
+    sha256_transform_blocks(ctx, ctx->buffer, 1u);
     for (int i = 0; i < 8; ++i) {
         digest[4 * i + 0] = static_cast<uint8_t>((ctx->state[i] >> 24) & 0xffu);
         digest[4 * i + 1] = static_cast<uint8_t>((ctx->state[i] >> 16) & 0xffu);
@@ -224,6 +385,27 @@ static_assert(NTT_HOST_STAGE_BYTES <= (64ULL << 20), "host staging buffer must r
 static_assert(NTT_HOST_STAGE_LIMBS >= 1024u && (NTT_HOST_STAGE_BYTES % sizeof(uint64_t)) == 0u,
               "host staging limbs must be positive multiple of 8 bytes");
 
+inline void sha256_update_limbs_le(Sha256Ctx* ctx, const uint64_t* limbs, size_t count) {
+    if (count == 0u) {
+        return;
+    }
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    sha256_update(ctx, limbs, count * sizeof(uint64_t));
+#else
+    constexpr size_t kChunkLimbs = 4096;
+    uint8_t chunk[kChunkLimbs * 8u];
+    size_t off = 0u;
+    while (off < count) {
+        size_t batch = std::min(kChunkLimbs, count - off);
+        for (size_t j = 0u; j < batch; ++j) {
+            put_u64_le(chunk + j * 8u, limbs[off + j]);
+        }
+        sha256_update(ctx, chunk, batch * 8u);
+        off += batch;
+    }
+#endif
+}
+
 template <typename ReadChunkFn>
 inline bool compute_fibc_sha256_streamed(uint64_t n, uint64_t bitlen, size_t num_limbs,
                                          ReadChunkFn read_chunk, char hex_out[65],
@@ -262,8 +444,6 @@ inline bool compute_fibc_sha256_streamed(uint64_t n, uint64_t bitlen, size_t num
 
     size_t stage_cap = std::min(num_limbs, max_stage_limbs);
     std::vector<uint64_t> stage(stage_cap);
-    constexpr size_t kChunkLimbs = 4096;
-    std::vector<uint8_t> chunk(kChunkLimbs * 8u);
 
     size_t idx = 0;
     uint64_t top_limb = 0ULL;
@@ -275,15 +455,7 @@ inline bool compute_fibc_sha256_streamed(uint64_t n, uint64_t bitlen, size_t num
         if (idx + take == num_limbs) {
             top_limb = stage[take - 1];
         }
-        size_t off = 0;
-        while (off < take) {
-            size_t batch = std::min(kChunkLimbs, take - off);
-            for (size_t j = 0; j < batch; ++j) {
-                put_u64_le(chunk.data() + j * 8u, stage[off + j]);
-            }
-            sha256_update(&ctx, chunk.data(), batch * 8u);
-            off += batch;
-        }
+        sha256_update_limbs_le(&ctx, stage.data(), take);
         idx += take;
     }
 
@@ -305,15 +477,16 @@ inline bool compute_fibc_sha256(uint64_t n, uint64_t bitlen, const uint64_t* lim
     if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
         return false;
     }
-    return compute_fibc_sha256_streamed(
-        n, bitlen, num_limbs,
-        [limbs](size_t start, size_t count, uint64_t* dst) {
-            if (count > 0) {
-                std::memcpy(dst, limbs + start, count * sizeof(uint64_t));
-            }
-            return true;
-        },
-        hex_out);
+    uint8_t hdr[24];
+    encode_fibc_header(hdr, n, bitlen);
+    Sha256Ctx ctx{};
+    sha256_init(&ctx);
+    sha256_update(&ctx, hdr, sizeof(hdr));
+    sha256_update_limbs_le(&ctx, limbs, num_limbs);
+    uint8_t digest[32];
+    sha256_final(&ctx, digest);
+    sha256_hex(digest, hex_out);
+    return true;
 }
 
 inline bool zstd_write_chunk(ZSTD_CCtx* cctx, FILE* fp, const void* src, size_t len,
@@ -338,6 +511,60 @@ inline bool zstd_write_chunk(ZSTD_CCtx* cctx, FILE* fp, const void* src, size_t 
         }
     } while (!done);
     return true;
+}
+
+inline bool write_limbs_raw_le(FILE* fp, const uint64_t* limbs, size_t count) {
+    if (count == 0u) {
+        return true;
+    }
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    size_t nbytes = count * sizeof(uint64_t);
+    return std::fwrite(limbs, 1, nbytes, fp) == nbytes;
+#else
+    constexpr size_t kChunkLimbs = 4096;
+    uint8_t chunk[kChunkLimbs * 8u];
+    size_t off = 0u;
+    while (off < count) {
+        size_t batch = std::min(kChunkLimbs, count - off);
+        for (size_t j = 0u; j < batch; ++j) {
+            put_u64_le(chunk + j * 8u, limbs[off + j]);
+        }
+        size_t nbytes = batch * 8u;
+        if (std::fwrite(chunk, 1, nbytes, fp) != nbytes) {
+            return false;
+        }
+        off += batch;
+    }
+    return true;
+#endif
+}
+
+inline bool write_limbs_zstd_le(ZSTD_CCtx* cctx, FILE* fp, const uint64_t* limbs, size_t count,
+                                uint8_t* out_buf, size_t out_cap, bool is_final_chunk) {
+    if (count == 0u) {
+        return true;
+    }
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    ZSTD_EndDirective dir = is_final_chunk ? ZSTD_e_end : ZSTD_e_continue;
+    return zstd_write_chunk(cctx, fp, limbs, count * sizeof(uint64_t), out_buf, out_cap, dir);
+#else
+    constexpr size_t kChunkLimbs = 4096;
+    uint8_t chunk[kChunkLimbs * 8u];
+    size_t off = 0u;
+    while (off < count) {
+        size_t batch = std::min(kChunkLimbs, count - off);
+        for (size_t j = 0u; j < batch; ++j) {
+            put_u64_le(chunk + j * 8u, limbs[off + j]);
+        }
+        bool is_final = is_final_chunk && (off + batch == count);
+        ZSTD_EndDirective dir = is_final ? ZSTD_e_end : ZSTD_e_continue;
+        if (!zstd_write_chunk(cctx, fp, chunk, batch * 8u, out_buf, out_cap, dir)) {
+            return false;
+        }
+        off += batch;
+    }
+    return true;
+#endif
 }
 
 template <typename ReadChunkFn>
@@ -374,9 +601,8 @@ inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitl
 
     size_t stage_cap = (num_limbs == 0) ? 1u : std::min(num_limbs, max_stage_limbs);
     std::vector<uint64_t> stage(stage_cap);
-    constexpr size_t kChunkLimbs = 4096;
-    std::vector<uint8_t> chunk(kChunkLimbs * 8u);
     bool ok = true;
+    uint64_t top_limb = 0ULL;
 
     if (!use_zstd) {
         if (std::fwrite(hdr, 1, sizeof(hdr), fp) != sizeof(hdr)) {
@@ -389,17 +615,12 @@ inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitl
                 ok = false;
                 break;
             }
-            size_t off = 0;
-            while (ok && off < take) {
-                size_t batch = std::min(kChunkLimbs, take - off);
-                for (size_t j = 0; j < batch; ++j) {
-                    put_u64_le(chunk.data() + j * 8u, stage[off + j]);
-                }
-                size_t nbytes = batch * 8u;
-                if (std::fwrite(chunk.data(), 1, nbytes, fp) != nbytes) {
-                    ok = false;
-                }
-                off += batch;
+            if (idx + take == num_limbs) {
+                top_limb = stage[take - 1];
+            }
+            if (!write_limbs_raw_le(fp, stage.data(), take)) {
+                ok = false;
+                break;
             }
             idx += take;
         }
@@ -424,18 +645,11 @@ inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitl
                     ok = false;
                     break;
                 }
-                size_t off = 0;
-                while (ok && off < take) {
-                    size_t batch = std::min(kChunkLimbs, take - off);
-                    for (size_t j = 0; j < batch; ++j) {
-                        put_u64_le(chunk.data() + j * 8u, stage[off + j]);
-                    }
-                    size_t nbytes = batch * 8u;
-                    bool is_final = (idx + off + batch == num_limbs);
-                    ZSTD_EndDirective dir = is_final ? ZSTD_e_end : ZSTD_e_continue;
-                    ok = zstd_write_chunk(cctx, fp, chunk.data(), nbytes, out_buf.data(), out_cap, dir);
-                    off += batch;
+                bool is_final = (idx + take == num_limbs);
+                if (is_final) {
+                    top_limb = stage[take - 1];
                 }
+                ok = write_limbs_zstd_le(cctx, fp, stage.data(), take, out_buf.data(), out_cap, is_final);
                 idx += take;
             }
         }
@@ -444,6 +658,20 @@ inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitl
         }
     }
 
+    if (ok && num_limbs > 0u) {
+        if (top_limb == 0ULL) {
+            ok = false;
+        } else {
+            uint64_t actual_bitlen = static_cast<uint64_t>(num_limbs - 1) * 64ULL + u64_bitlen(top_limb);
+            if (actual_bitlen != bitlen) {
+                ok = false;
+            }
+        }
+    }
+
+    if (std::ferror(fp) != 0) {
+        ok = false;
+    }
     if (std::fflush(fp) != 0) {
         ok = false;
     }
@@ -458,18 +686,55 @@ inline bool write_fibc_file_streamed(const char* path, uint64_t n, uint64_t bitl
 
 inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
                             const uint64_t* limbs, size_t num_limbs, bool use_zstd) {
+    if (path == nullptr || path[0] == '\0') {
+        return false;
+    }
     if (!validate_canonical_limbs(n, bitlen, limbs, num_limbs)) {
         return false;
     }
-    return write_fibc_file_streamed(
-        path, n, bitlen, num_limbs,
-        [limbs](size_t start, size_t count, uint64_t* dst) {
-            if (count > 0) {
-                std::memcpy(dst, limbs + start, count * sizeof(uint64_t));
-            }
-            return true;
-        },
-        use_zstd);
+    uint8_t hdr[24];
+    encode_fibc_header(hdr, n, bitlen);
+
+    FILE* fp = std::fopen(path, "wb");
+    if (fp == nullptr) {
+        return false;
+    }
+    bool ok = true;
+    if (!use_zstd) {
+        if (std::fwrite(hdr, 1, sizeof(hdr), fp) != sizeof(hdr) ||
+            !write_limbs_raw_le(fp, limbs, num_limbs)) {
+            ok = false;
+        }
+    } else {
+        size_t out_cap = ZSTD_CStreamOutSize();
+        std::vector<uint8_t> out_buf(out_cap);
+        ZSTD_CCtx* cctx = ZSTD_createCCtx();
+        if (cctx == nullptr || ZSTD_isError(ZSTD_CCtx_setParameter(cctx, ZSTD_c_checksumFlag, 1))) {
+            ok = false;
+        }
+        if (ok && num_limbs == 0u) {
+            ok = zstd_write_chunk(cctx, fp, hdr, sizeof(hdr), out_buf.data(), out_cap, ZSTD_e_end);
+        } else if (ok) {
+            ok = zstd_write_chunk(cctx, fp, hdr, sizeof(hdr), out_buf.data(), out_cap, ZSTD_e_continue) &&
+                 write_limbs_zstd_le(cctx, fp, limbs, num_limbs, out_buf.data(), out_cap, true);
+        }
+        if (cctx != nullptr) {
+            ZSTD_freeCCtx(cctx);
+        }
+    }
+    if (std::ferror(fp) != 0) {
+        ok = false;
+    }
+    if (std::fflush(fp) != 0) {
+        ok = false;
+    }
+    if (std::fclose(fp) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        unlink(path);
+    }
+    return ok;
 }
 
 template <typename ReadChunkFn>
@@ -869,22 +1134,30 @@ inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_
     }
 
     // Build normalized x_lo = top * 2^shift and x_hi = (top + 1) * 2^shift.
-    unsigned int top_bl = static_cast<unsigned int>(u64_bitlen(top[nw - 1]));
+    // Find the highest non-zero word so bitlen < WindowBits never shifts by 64.
+    unsigned int hi_w = nw;
+    while (hi_w > 0u && top[hi_w - 1u] == 0ULL) {
+        --hi_w;
+    }
+    if (hi_w == 0u) {
+        return false;
+    }
+    unsigned int top_bl = static_cast<unsigned int>(u64_bitlen(top[hi_w - 1u]));
     unsigned int norm_sh = 64u - top_bl;
 
     BigFloat<W> x_lo{};
     x_lo.mant.fill(0);
-    for (unsigned int j = 0; j < nw; ++j) {
+    for (unsigned int j = 0u; j < hi_w; ++j) {
         uint64_t hi_part = top[j] << norm_sh;
-        uint64_t lo_part = (j > 0 && norm_sh > 0) ? (top[j - 1] >> (64u - norm_sh)) : 0ULL;
-        x_lo.mant[W - nw + j] = hi_part | lo_part;
+        uint64_t lo_part = (j > 0u && norm_sh > 0u) ? (top[j - 1u] >> (64u - norm_sh)) : 0ULL;
+        x_lo.mant[W - hi_w + j] = hi_part | lo_part;
     }
-    x_lo.exp2 = static_cast<int64_t>(shift) + static_cast<int64_t>((nw - 1) * 64u + top_bl);
+    x_lo.exp2 = static_cast<int64_t>(shift) + static_cast<int64_t>((hi_w - 1u) * 64u + top_bl);
 
     BigFloat<W> x_hi = x_lo;
-    uint64_t add_val = (norm_sh == 0u) ? 1ULL : (1ULL << norm_sh);
+    uint64_t add_val = 1ULL << norm_sh;
     uint64_t carry = add_val;
-    for (size_t idx = W - nw; idx < W && carry; ++idx) {
+    for (size_t idx = W - hi_w; idx < W && carry; ++idx) {
         uint64_t next = x_hi.mant[idx] + carry;
         carry = (next < x_hi.mant[idx]) ? 1ULL : 0ULL;
         x_hi.mant[idx] = next;
@@ -903,6 +1176,9 @@ inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_
     uint64_t e = (est_ld > 1.0L) ? static_cast<uint64_t>(est_ld) : 0ULL;
 
     for (int iter = 0; iter < 4; ++iter) {
+        if (e + 1ULL >= (1ULL << 40)) {
+            return false;
+        }
         BigInterval<W> p_e = pow10_interval<W>(e);
         BigInterval<W> p_ep1 = pow10_interval<W>(e + 1ULL);
         if (BigFloat<W>::cmp(x_hi, p_e.lo) <= 0) {
@@ -1006,7 +1282,7 @@ inline void mpn_sub_inplace(std::vector<uint64_t>& a, const std::vector<uint64_t
 }
 
 inline std::vector<uint64_t> mpn_div_vec(const std::vector<uint64_t>& num, const std::vector<uint64_t>& den) {
-    if (mpn_cmp_vec(num, den) < 0) {
+    if (den.empty() || mpn_cmp_vec(num, den) < 0) {
         return {};
     }
     uint64_t n_bits = limbs_bitlen(num.data(), num.size());
