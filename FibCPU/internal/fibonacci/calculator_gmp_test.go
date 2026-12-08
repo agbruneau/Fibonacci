@@ -60,9 +60,11 @@ func TestGMPCalculator_CalculateCore_Cancel(t *testing.T) {
 	noopReporter := func(float64) {}
 	opts := Options{}
 
-	_, err := calc.CalculateCore(ctx, noopReporter, 1000, opts)
-	if err == nil {
-		t.Error("CalculateCore(canceled context) expected error, got nil")
+	for _, n := range []uint64{0, 1, 1000} {
+		_, err := calc.CalculateCore(ctx, noopReporter, n, opts)
+		if err == nil {
+			t.Errorf("CalculateCore(canceled context, n=%d) expected error, got nil", n)
+		}
 	}
 }
 
@@ -204,6 +206,22 @@ func TestGMPCalculator_EvenOddBoundaries(t *testing.T) {
 		}
 		if got.Cmp(want) != 0 {
 			t.Errorf("GMPCalculator(%d) disagrees with FastDoubling", n)
+		}
+	}
+
+	// Exercise parallel GMP Takahashi squaring step under -race (PERF-10).
+	parOpts := Options{ParallelThreshold: 128, FFTThreshold: DefaultFFTThreshold}
+	for _, n := range []uint64{10_000, 100_001} {
+		want, err := fd.CalculateCore(ctx, noopReporter, n, opts)
+		if err != nil {
+			t.Fatalf("FastDoubling(%d) error: %v", n, err)
+		}
+		got, err := gmpCalc.CalculateCore(ctx, noopReporter, n, parOpts)
+		if err != nil {
+			t.Fatalf("GMPCalculator parallel(%d) error: %v", n, err)
+		}
+		if got.Cmp(want) != 0 {
+			t.Errorf("GMPCalculator parallel(%d) disagrees with FastDoubling", n)
 		}
 	}
 }

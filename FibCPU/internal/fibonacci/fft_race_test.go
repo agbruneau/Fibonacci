@@ -255,6 +255,7 @@ func TestPolValuesClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Transform failed: %v", err)
 	}
+	defer transformed.Release()
 
 	// Clone the transformed polynomial
 	cloned := transformed.Clone()

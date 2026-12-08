@@ -41,10 +41,10 @@ const (
 	// took about 1 µs and the dispatch about 1.6 µs. That puts 4096 in the
 	// right decade; it does not pin it.
 	//
-	// Measurement: on one 24-thread host the dispatch cost was not fixed; it
-	// grew with operand size, and parallel was still 1.7x slower at 4096 bits.
-	// The two were tied at 16,384 bits and parallel won 2.1x at 65,536 bits.
-	DefaultParallelThreshold = 4096
+	// Measurement: on a 24-thread host parallel dispatch was 1.7x slower at
+	// 4096 bits, broke even at 16,384 bits, and won 2.1x at 65,536 bits.
+	// Set to the measured crossover (PERF-05).
+	DefaultParallelThreshold = 16384
 
 	// DefaultFFTThreshold is the operand size, in bits, above which
 	// smartMultiply (both operands) and smartSquare hand the work to
@@ -91,29 +91,29 @@ const (
 	// eight (12.5%). With math/big timings from one host, the argument puts
 	// the crossover between 512 and 1024 bits, not at 3072.
 	//
-	// Measurement on the same host agrees with the argument, not with this
-	// value. Classic was 1.12x faster at 512 bits. Winograd was 9-13% faster
-	// from 1024 bits on, 3072 included. So 3072 has no derivation, and it
-	// sits 3-6x above the measured crossover. Only CompleteStrategy
-	// calibration measures this threshold (the micro-benchmarks do not
-	// exercise matrix multiplication).
-	DefaultStrassenThreshold = 3072
+	// Measurement on the same host agrees with the argument: classic was 1.12x
+	// faster at 512 bits and Winograd won 9-13% from 1024 bits onward (PERF-05).
+	DefaultStrassenThreshold = 1024
 
 	// ParallelFFTThreshold is the bit size threshold above which parallel
-	// execution of FFT multiplications becomes beneficial.
+	// execution of independent FFT transforms and pointwise/inverse passes
+	// becomes beneficial.
 	//
-	// FFT implementations (like bigfft) often saturate CPU cores internally.
-	// Running multiple FFT operations in parallel causes contention and
-	// reduces performance for numbers below this threshold. Consumed by
-	// shouldParallelizeMultiplicationCached (fastdoubling.go), which is the
-	// only reader.
-	//
-	// The value was lowered from 10M to 5M bits for high-core-count CPUs. No
-	// benchmark backing that change survives in the repo — docs/audits/
-	// bench-baseline.txt tops out at F(10M) (≈6.9M bits) and does not vary
-	// this constant — so treat 5M as an unvalidated setting, not a measured
-	// crossover.
-	ParallelFFTThreshold = 5_000_000
+	// Below this threshold, single-transform internal FFT parallelism already
+	// amortizes work well enough that dispatching two transforms concurrently
+	// adds scheduling overhead. Above 1M bits on multi-core hosts, overlapping
+	// the two Takahashi forward transforms and two inverse transforms improves
+	// core utilization significantly (PERF-04, PERF-05).
+	ParallelFFTThreshold = 1_000_000
+
+	// ParallelFFTMaxBits caps outer FFT parallelism once single-operand size
+	// exceeds 500M bits (e.g. F(10B) final steps, where each transform exceeds
+	// 1 GiB and saturates DRAM bandwidth internally). Above this ceiling,
+	// running two transforms concurrently duplicates multi-GiB bump/PolValues
+	// buffers and degrades wall time via memory-bandwidth contention and GC
+	// pressure, so bigfft's internal parallelism owns all cores on one
+	// transform at a time (PERF-01, PERF-04, PERF-05).
+	ParallelFFTMaxBits = 500_000_000
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -132,14 +132,22 @@ const (
 	FibonacciGrowthFactor = fibmath.GrowthFactor
 )
 
-// FFTCacheMaxBytesFactor is the byte budget configureFFTCache gives the global
-// transform cache, as a multiple of the byte size of F(n) (audit M-08).
-//
-// Sized to hold one calculation's transforms: the matrix path — the only
-// production path that reaches the cache — retained 20 entries of about twice
-// the operand each at F(10M), i.e. roughly 40x. 48x leaves headroom without
-// letting the cache grow to the ~256x its entry cap alone would permit.
-//
-// Do not tighten it without re-running the ADR-0009 R4 protocol: 4x was
-// measured at MatrixExp/10M +22% sec/op and +137% allocs/op and rejected.
-const FFTCacheMaxBytesFactor = 48
+const (
+	// FFTCacheMaxBytesFactor is the byte budget configureFFTCache gives the global
+	// transform cache, as a multiple of the byte size of F(n) (audit M-08).
+	//
+	// Sized to hold one calculation's transforms: the matrix path — the only
+	// production path that reaches the cache — retained 20 entries of about twice
+	// the operand each at F(10M), i.e. roughly 40x. 48x leaves headroom without
+	// letting the cache grow to the ~256x its entry cap alone would permit.
+	//
+	// Do not tighten it without re-running the ADR-0009 R4 protocol: 4x was
+	// measured at MatrixExp/10M +22% sec/op and +137% allocs/op and rejected.
+	FFTCacheMaxBytesFactor = 48
+
+	// FFTCacheMaxBytesCap bounds the global transform cache byte budget for
+	// huge indices (n >= ~125M) so configureFFTCache never allows multi-gigabyte
+	// cache retention or overflows 48*fibBytes (PERF-03, ANOM-03). Mirrors
+	// cacheMaxBytes in internal/fibonacci/memory/budget.go.
+	FFTCacheMaxBytesCap = 512 << 20
+)

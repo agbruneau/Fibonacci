@@ -322,29 +322,31 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 			}
 
 			for _, nOdd := range []bool{false, true} {
-				label := fmt.Sprintf("%s/k=%d/odd=%v", st.name, pair.k, nOdd)
-				t.Run("final/"+label, func(t *testing.T) {
-					t.Parallel()
-					s := &CalculationState{
-						FK: new(big.Int), FK1: new(big.Int),
-						T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
-					}
-					prepareStateForN(s, 2*pair.k+2)
-					defer finalizeStateReleaseTo(s, func(*CalculationState) {})
-					s.FK.Set(aRef)
-					s.FK1.Set(cRef)
+				for _, inParallel := range []bool{false, true} {
+					label := fmt.Sprintf("%s/k=%d/odd=%v/par=%v", st.name, pair.k, nOdd, inParallel)
+					t.Run("final/"+label, func(t *testing.T) {
+						t.Parallel()
+						s := &CalculationState{
+							FK: new(big.Int), FK1: new(big.Int),
+							T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
+						}
+						prepareStateForN(s, 2*pair.k+2)
+						defer finalizeStateReleaseTo(s, func(*CalculationState) {})
+						s.FK.Set(aRef)
+						s.FK1.Set(cRef)
 
-					if err := st.ts.executeTakahashiFinalStep(context.Background(), s, nOdd, pair.signMinus, st.opts); err != nil {
-						t.Fatalf("executeTakahashiFinalStep(%s) error: %v", label, err)
-					}
-					want := wantEven
-					if nOdd {
-						want = wantOdd
-					}
-					if s.FK.Cmp(want) != 0 {
-						t.Errorf("executeTakahashiFinalStep(%s) mismatch", label)
-					}
-				})
+						if err := st.ts.executeTakahashiFinalStep(context.Background(), s, nOdd, pair.signMinus, st.opts, inParallel); err != nil {
+							t.Fatalf("executeTakahashiFinalStep(%s) error: %v", label, err)
+						}
+						want := wantEven
+						if nOdd {
+							want = wantOdd
+						}
+						if s.FK.Cmp(want) != 0 {
+							t.Errorf("executeTakahashiFinalStep(%s) mismatch", label)
+						}
+					})
+				}
 			}
 		}
 	}
@@ -371,7 +373,7 @@ func TestTakahashiSteps_EvenOddAndSign(t *testing.T) {
 			FK: new(big.Int).Set(aRef), FK1: new(big.Int).Set(cRef),
 			T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
 		}
-		if err := (&FFTOnlyStrategy{}).executeTakahashiFinalStep(canceledCtx, s, nOdd, false, Options{}); err == nil {
+		if err := (&FFTOnlyStrategy{}).executeTakahashiFinalStep(canceledCtx, s, nOdd, false, Options{}, false); err == nil {
 			t.Errorf("FFTOnly executeTakahashiFinalStep(canceled, odd=%v) expected error", nOdd)
 		}
 	}

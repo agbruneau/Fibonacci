@@ -23,23 +23,45 @@ import (
 // Exported so fastdoubling.go shares this definition instead of repeating it.
 const MaxReasonableWords = 1 << (bits.UintSize - 4)
 
-// arenaTotalWords computes the arena size (in big.Word) for F(n): one int of
-// ~n*fibmath.GrowthFactor bits, times 10 temporaries (over-sizing factor swept
-// from 15 to 10 in ADR-0009 R4, 2026-07-07). The clamp only changes the result
-// for n far beyond the computable range; for realistic n it is bit-identical to
-// the naive estimatedBits/64+1 then ×10 computation.
-func arenaTotalWords(n uint64) int {
+// arenaSlotCount is the number of big.Int slots carved from a CalculationArena
+// (FK, FK1, T1, T2, T3).
+const arenaSlotCount = 5
+
+// ArenaSizingForN computes the per-Fibonacci word count, the per-slot interior
+// capacity, and the total CalculationArena capacity (in machine big.Word units)
+// for F(n) using bits.UintSize for 32-bit and 64-bit portability (ANOM-01,
+// PERF-02).
+//
+// In Takahashi's doubling loop, interior steps (i >= 1) never exceed
+// ~0.502*wordsNeeded (even including (*Poly).IntTo padding up to FFT level
+// k=18), while the sole full-size final result (i == 0) is allocated directly
+// on the heap for zero-copy handoff. Sizing each of the 5 slots to
+// wordsNeeded/2 + wordsNeeded/32 + 512 (~2.66*wordsNeeded total instead of
+// 10*wordsNeeded) eliminates ~6 GiB of dead arena memory at F(10B) while
+// preventing interior (*Poly).IntTo heap reallocations across 1001..10B.
+func ArenaSizingForN(n uint64) (wordsNeeded, slotWords, totalWords int) {
 	estimatedBits := fibmath.BitsFor(n)
+	wordBits := float64(bits.UintSize)
 	// A float64 outside the int range yields an impl-defined value on
 	// conversion; clamp before converting.
-	if estimatedBits/64 >= float64(MaxReasonableWords) {
-		return MaxReasonableWords
+	if estimatedBits/wordBits >= float64(MaxReasonableWords) {
+		maxSlot := MaxReasonableWords / arenaSlotCount
+		return maxSlot, maxSlot, MaxReasonableWords
 	}
-	wordsPerInt := int(estimatedBits/64) + 1
-	if wordsPerInt > MaxReasonableWords/10 {
-		return MaxReasonableWords
+	wordsNeeded = int(estimatedBits/wordBits) + 1
+	slotWords = wordsNeeded/2 + wordsNeeded/32 + 512
+	if slotWords > MaxReasonableWords/arenaSlotCount {
+		return wordsNeeded, MaxReasonableWords / arenaSlotCount, MaxReasonableWords
 	}
-	return wordsPerInt * 10
+	return wordsNeeded, slotWords, slotWords * arenaSlotCount
+}
+
+// arenaTotalWords computes the total CalculationArena capacity (in big.Word)
+// for F(n). Delegates to ArenaSizingForN so memory/arena.go and
+// fibonacci/fastdoubling.go share one single sizing formula (ANOM-01, PERF-02).
+func arenaTotalWords(n uint64) int {
+	_, _, totalWords := ArenaSizingForN(n)
+	return totalWords
 }
 
 // CalculationArena pre-allocates a contiguous block of big.Word memory
@@ -54,16 +76,12 @@ type CalculationArena struct {
 	offset int
 }
 
-// NewCalculationArena creates an arena sized for F(n).
-// It estimates the total memory needed for 10 big.Int temporaries
-// of size ~ n * fibmath.GrowthFactor bits.
+// NewCalculationArena creates an arena sized for the 5 interior big.Int slots
+// of an F(n) calculation via ArenaSizingForN (PERF-02).
 func NewCalculationArena(n uint64) *CalculationArena {
 	if n < 1000 {
 		return &CalculationArena{}
 	}
-	// x10 over-sizing = growth headroom for the big.Int temporaries; reduced
-	// from x15 by the ADR-0009 R4 sweep (2026-07-07): x10 is CPU-optimal on the
-	// reference machine (-2.9% geomean, -17% FFT B/op, flat allocs).
 	totalWords := arenaTotalWords(n)
 	return &CalculationArena{
 		buf: make([]big.Word, totalWords),

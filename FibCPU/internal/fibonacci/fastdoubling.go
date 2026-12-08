@@ -2,7 +2,6 @@ package fibonacci
 
 import (
 	"context"
-	"math"
 	"math/big"
 	"runtime"
 	"sync"
@@ -28,11 +27,10 @@ const maxArenaPoolWords = 50_000_000
 // allocations at F(10M) — CHANGELOG.md, entry `fa13bfd` of 2026-06-10). Because
 // the slot pins its arena until the next call (or the calculator is dropped),
 // the cap is deliberately much tighter than maxArenaPoolWords: 4M words = 32 MB
-// on a 64-bit word. With the ADR-0009 R4 arena factor of 10 —
-// arenaTotalWords(n) = (⌊n*log2(φ)/64⌋+1)*10, memory/arena.go — that covers
-// n up to ≈ 36.9M. (The previous "roughly 20M" here was computed against the
-// pre-ADR-0009 ×15 factor and was never updated.) Larger arenas keep the
-// historical pool-only behavior.
+// on a 64-bit word. With the ~2.66*wordsNeeded interior arena sizing
+// (memory.ArenaSizingForN), that covers n up to ≈ 138M while keeping the bump
+// scratch retention bounded by the same cap (PERF-02, ANOM-04). Larger arenas
+// keep the historical pool-only behavior.
 const maxCachedArenaWords = 4_000_000
 
 // FastDoublingCalculator provides a high-performance implementation of the "Fast
@@ -88,14 +86,13 @@ const maxCachedArenaWords = 4_000_000
 //     collector overhead during the main loop. It does not remove allocation:
 //     ~80 allocs/op remain at F(1M) (BenchmarkFibonacci/FastDoubling/1M).
 //   - Multi-core Parallelism: For very large numbers (exceeding a configurable
-//     `threshold`), the algorithm parallelizes the three core multiplications
-//     in the doubling step. The threshold defaults to 4096 bits — a starting
-//     point, not a measured optimum; see constants.go.
+//     `threshold`), the algorithm parallelizes the multiplications in each
+//     doubling step. The threshold defaults to 16,384 bits (PERF-05); see
+//     constants.go.
 //   - Adaptive Multiplication: To handle extremely large numbers efficiently,
 //     the calculator dynamically switches to an FFT-based multiplication method
 //     when the numbers exceed a specified `fftThreshold`, defaulting to
-//     500,000 bits. That default is deliberately conservative rather than
-//     measured; calibration is what locates the real crossover on a host.
+//     220,000 bits (ANOM-14). Calibration locates host-specific overrides.
 type FastDoublingCalculator struct {
 	stateCache
 }
@@ -218,7 +215,7 @@ func shouldParallelizeMultiplicationCached(opts Options, fkBitLen, fk1BitLen int
 	// setting, not a measured crossover.
 	// Note: opts should already be normalized, but we check for safety
 	if opts.FFTThreshold > 0 && maxBitLen > opts.FFTThreshold {
-		return maxBitLen > ParallelFFTThreshold
+		return maxBitLen > ParallelFFTThreshold && maxBitLen <= ParallelFFTMaxBits
 	}
 
 	// Use normalized threshold (should already be normalized, but ensure
@@ -260,9 +257,18 @@ type CalculationState struct {
 	// the allocator once at full size instead of growing it on every step.
 	fftBumpCapWords int
 	// targetN records the calculation's target Fibonacci index n so
-	// executeDoublingStepFFT can lazily warm bigfft's sync.Pools once for the
-	// final step's operand size (n/2 + 1) upon first FFT entry (PERF-07, ANOM-05).
+	// executeTakahashiStepFFT / executeDoublingStepFFT can lazily warm bigfft's
+	// sync.Pools once for the final step's peak operand size (n/2 + 2) upon
+	// first FFT entry (PERF-07, PERF-11, ANOM-05).
 	targetN uint64
+	// detachedResult points to a heap-allocated final-step *big.Int whose
+	// backing slice does not alias s.arena, enabling zero-copy handoff in
+	// releaseStateWithResult / ReleaseStateWithResult without violating P1-04
+	// arena isolation (PERF-02).
+	detachedResult *big.Int
+	// fftWarmed records whether bigfft's sync.Pools have already been warmed
+	// for targetN during this calculation (PERF-11).
+	fftWarmed bool
 }
 
 // Reset prepares the state for a new calculation.
@@ -275,6 +281,8 @@ type CalculationState struct {
 func (s *CalculationState) Reset() {
 	s.FK.SetInt64(0)
 	s.FK1.SetInt64(1)
+	s.detachedResult = nil
+	s.fftWarmed = false
 	// T1..T3 are temporaries used as scratch space, so we don't need to clear them.
 }
 
@@ -290,29 +298,11 @@ var statePool = sync.Pool{
 	},
 }
 
-// acquireSizingForN computes (wordsNeeded, totalWords) for F(n): one big.Int of
-// ~n*FibonacciGrowthFactor bits, with totalWords sized for 10 temporaries to
-// match NewCalculationArena (over-sizing factor swept from 15 to 10, ADR-0009
-// R4, 2026-07-07). The clamp only changes the result for n far beyond the
-// computable range; for realistic n it is bit-identical to the naive
-// estimatedBits/64+1 then ×10 computation.
-//
-// The cap comes from memory.MaxReasonableWords rather than a second local copy
-// of the same literal (audit TYP-01), and the overflow guard compares against
-// math.MaxInt, not math.MaxInt64: on a 32-bit target the int conversion below
-// overflows at 2^31, long before 2^63.
-func acquireSizingForN(n uint64) (wordsNeeded, totalWords int) {
-	estimatedFloat := float64(n) * FibonacciGrowthFactor
-	// A float64 outside the int range yields an impl-defined value on
-	// conversion; clamp before converting.
-	if estimatedFloat >= float64(math.MaxInt) {
-		return memory.MaxReasonableWords / 10, memory.MaxReasonableWords
-	}
-	wordsNeeded = int(estimatedFloat)/64 + 1
-	if wordsNeeded > memory.MaxReasonableWords/10 {
-		return wordsNeeded, memory.MaxReasonableWords
-	}
-	return wordsNeeded, wordsNeeded * 10
+// acquireSizingForN delegates to memory.ArenaSizingForN so memory/arena.go and
+// fibonacci/fastdoubling.go share one single word-size-portable sizing formula
+// (ANOM-01, PERF-02).
+func acquireSizingForN(n uint64) (wordsNeeded, slotWords, totalWords int) {
+	return memory.ArenaSizingForN(n)
 }
 
 // AcquireStateForN gets a state from the pool, resets it, and pre-sizes its
@@ -321,8 +311,8 @@ func acquireSizingForN(n uint64) (wordsNeeded, totalWords int) {
 // For n <= 1000 no pre-sizing is performed and any existing arena is reset.
 //
 // The returned state must be released via ReleaseStateWithResult on success
-// (which deep-copies the result out of the arena) or ReleaseState on the
-// error path.
+// (which hands off a detached final result zero-copy, or deep-copies an
+// arena-aliased result) or ReleaseState on the error path.
 func AcquireStateForN(n uint64) *CalculationState {
 	s := statePool.Get().(*CalculationState)
 	s.Reset()
@@ -336,8 +326,10 @@ func AcquireStateForN(n uint64) *CalculationState {
 // and stateCache.acquireStateForN (per-calculator cache path).
 func prepareStateForN(s *CalculationState, n uint64) {
 	s.targetN = n
+	s.detachedResult = nil
+	s.fftWarmed = false
 	if n > 1000 {
-		wordsNeeded, totalWords := acquireSizingForN(n)
+		wordsNeeded, slotWords, totalWords := acquireSizingForN(n)
 
 		if s.arena == nil || s.arenaCapWords < totalWords {
 			s.arena = memory.NewCalculationArena(n)
@@ -346,16 +338,11 @@ func prepareStateForN(s *CalculationState, n uint64) {
 			s.arena.Reset()
 		}
 
-		// Distribute the full 10*wordsNeeded arena evenly across all 5 slots
-		// (2*wordsNeeded words per slot, preserving ADR-0009 R4 with zero extra
-		// arena bytes). Previously each slot received only 1*wordsNeeded, leaving
-		// half the arena dormant while (*Poly).IntTo required K*m + 1 + (nWords+1)
-		// words (> wordsNeeded) on the final FFT step and fell back to heap
-		// reallocations for T1, T2, and T3 (PERF-07, ANOM-03).
-		slotWords := 2 * wordsNeeded
-		if maxSlot := totalWords / 5; slotWords > maxSlot {
-			slotWords = maxSlot
-		}
+		// Distribute the interior-sized arena evenly across all 5 slots
+		// (wordsNeeded/2 + wordsNeeded/32 + 512 words per slot, ~2.66*wordsNeeded
+		// total). Interior Takahashi steps stay <= ~0.52*wordsNeeded including
+		// (*Poly).IntTo padding, while the final full-size F(n) step writes
+		// directly into a detached heap *big.Int for zero-copy handoff (PERF-02).
 		s.arena.PreSizeFromArena(s.FK, slotWords)
 		s.arena.PreSizeFromArena(s.FK1, slotWords)
 		// SetInt64 must come AFTER PreSizeFromArena: PreSizeFromArena calls
@@ -366,11 +353,11 @@ func prepareStateForN(s *CalculationState, n uint64) {
 		s.arena.PreSizeFromArena(s.T1, slotWords)
 		s.arena.PreSizeFromArena(s.T2, slotWords)
 		s.arena.PreSizeFromArena(s.T3, slotWords)
-		// Target capacity for the FFT bump scratch at the FINAL step (the
-		// operands double each step, so sizing for the last step lets
-		// executeDoublingStepFFT acquire the allocator exactly once). The
-		// allocator itself is acquired lazily, only if the FFT path runs.
-		s.fftBumpCapWords = bigfft.EstimateBumpCapacity(2 * wordsNeeded)
+		// Target capacity for the FFT bump scratch at the FINAL step, whose
+		// product is F(n) (~wordsNeeded words, NOT F(2n) = 2*wordsNeeded).
+		// Sizing for wordsNeeded + FFTSafetyMarginWords avoids jumping an extra
+		// FFT level and saves ~3.5 GiB of dead bump memory at F(10B) (PERF-01).
+		s.fftBumpCapWords = bigfft.EstimateBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
 	} else {
 		if s.arena != nil {
 			// Even on the small-N path we reset the arena so any previous
@@ -403,29 +390,41 @@ func (sc *stateCache) releaseState(s *CalculationState) {
 	finalizeStateReleaseTo(s, sc.cacheOrPool)
 }
 
+// extractDetachedOrCopy returns src directly without copying when src is the
+// state's heap-allocated final result (guaranteed not to alias s.arena);
+// otherwise it returns an independent deep copy of src (PERF-02).
+func extractDetachedOrCopy(s *CalculationState, src *big.Int) *big.Int {
+	if src == nil {
+		return nil
+	}
+	if src == s.detachedResult {
+		return src
+	}
+	return new(big.Int).Set(src)
+}
+
 // releaseStateWithResult is the success-path counterpart of
 // ReleaseStateWithResult for states acquired through
-// (*stateCache).acquireStateForN. The deep copy of src out of the arena is
-// mandatory for the same reason (see ReleaseStateWithResult).
+// (*stateCache).acquireStateForN. Detached final results are handed off
+// zero-copy; arena-aliased results are deep-copied out before teardown (PERF-02).
 func (sc *stateCache) releaseStateWithResult(s *CalculationState, src *big.Int) *big.Int {
 	if s == nil {
 		return src
 	}
-	var result *big.Int
-	if src != nil {
-		result = new(big.Int).Set(src)
-	}
+	result := extractDetachedOrCopy(s, src)
 	finalizeStateReleaseTo(s, sc.cacheOrPool)
 	return result
 }
 
 // cacheOrPool is the sink used by the calculator-level releases: a finalized
-// state whose arena is worth pinning goes to the per-calculator slot
-// (CompareAndSwap keeps at most one cached state per instance under
-// concurrency); everything else goes back to the shared pool. States dropped
-// by finalizeStateReleaseTo (overLimit) never reach this sink.
+// state whose arena and bump scratch are both within maxCachedArenaWords goes
+// to the per-calculator slot (CompareAndSwap keeps at most one cached state per
+// instance under concurrency); everything else goes back to the shared pool.
+// States dropped by finalizeStateReleaseTo (overLimit) never reach this sink
+// (ANOM-04).
 func (sc *stateCache) cacheOrPool(s *CalculationState) {
-	if s.arena != nil && s.arenaCapWords <= maxCachedArenaWords && sc.cachedState.CompareAndSwap(nil, s) {
+	bumpOversized := s.bump != nil && s.bump.Remaining() > maxCachedArenaWords
+	if s.arena != nil && s.arenaCapWords <= maxCachedArenaWords && !bumpOversized && sc.cachedState.CompareAndSwap(nil, s) {
 		return
 	}
 	statePool.Put(s)
@@ -441,6 +440,8 @@ func clearStateAliases(s *CalculationState) {
 	s.T1 = new(big.Int)
 	s.T2 = new(big.Int)
 	s.T3 = new(big.Int)
+	s.detachedResult = nil
+	s.fftWarmed = false
 }
 
 // ReleaseState puts a state back into the pool. This is the error-path
@@ -480,13 +481,9 @@ func ReleaseStateWithResult(s *CalculationState, src *big.Int) *big.Int {
 		return src
 	}
 
-	// Deep-copy the result OUT of the arena before we touch anything else.
-	// If src happens to be nil (defensive), preserve the historical
-	// permissive contract: callers should not depend on this branch.
-	var result *big.Int
-	if src != nil {
-		result = new(big.Int).Set(src)
-	}
+	// Hand off detached heap results zero-copy, or deep-copy arena-aliased
+	// results before teardown resets the arena (PERF-02).
+	result := extractDetachedOrCopy(s, src)
 
 	finalizeStateRelease(s)
 	return result
@@ -539,6 +536,15 @@ func finalizeStateReleaseTo(s *CalculationState, put func(*CalculationState)) {
 	// into arena memory after this function returns.
 	clearStateAliases(s)
 	s.targetN = 0
+
+	if s.bump != nil {
+		s.bump.Reset()
+		if s.bump.Remaining() > maxArenaPoolWords {
+			bigfft.ReleaseBumpAllocator(s.bump)
+			s.bump = nil
+			s.fftBumpCapWords = 0
+		}
+	}
 
 	if s.arena != nil {
 		s.arena.Reset()

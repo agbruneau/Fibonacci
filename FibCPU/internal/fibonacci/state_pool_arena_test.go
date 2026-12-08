@@ -242,18 +242,18 @@ func TestReleaseState_OverLimit_AliasesCleared(t *testing.T) {
 }
 
 // TestArenaSlotsBalanced2x_NoIntToOverflow verifies that prepareStateForN
-// distributes the entire 10*wordsNeeded CalculationArena (ADR-0009 R4) evenly
-// across all 5 slots at 2*wordsNeeded words per slot, and that neither
-// FastDoubling nor FFTBased overflows a slot into heap reallocations inside
-// (*Poly).IntTo across an entire FFT-regime calculation (PERF-07, ANOM-03).
+// distributes the interior-sized CalculationArena (~2.66*wordsNeeded) evenly
+// across all 5 slots, that interior FFT steps (i >= 1) never overflow a slot
+// into heap reallocations inside (*Poly).IntTo, and that the final step (i == 0)
+// hands off a detached heap *big.Int zero-copy without aliasing the arena
+// (PERF-02, PERF-07, ANOM-03).
 func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 	t.Parallel()
 
 	t.Run("SlotDistributionAndIntToMargin", func(t *testing.T) {
 		t.Parallel()
 		for _, n := range []uint64{100_000, 1_500_000, 10_000_000} {
-			wordsNeeded, totalWords := acquireSizingForN(n)
-			wantSlotCap := 2 * wordsNeeded
+			wordsNeeded, slotWords, totalWords := acquireSizingForN(n)
 
 			s := &CalculationState{
 				FK: new(big.Int), FK1: new(big.Int),
@@ -262,34 +262,43 @@ func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 			prepareStateForN(s, n)
 
 			if got := s.arena.CapacityWords(); got != totalWords {
-				t.Errorf("n=%d: arena.CapacityWords() = %d, want %d (10*wordsNeeded, ADR-0009 R4)", n, got, totalWords)
+				t.Errorf("n=%d: arena.CapacityWords() = %d, want %d", n, got, totalWords)
 			}
 			if got := s.arena.UsedWords(); got != totalWords {
 				t.Errorf("n=%d: arena.UsedWords() = %d, want %d (full arena utilization)", n, got, totalWords)
 			}
 			for name, slot := range map[string]*big.Int{"FK": s.FK, "FK1": s.FK1, "T1": s.T1, "T2": s.T2, "T3": s.T3} {
-				if gotCap := cap(slot.Bits()); gotCap != wantSlotCap {
-					t.Errorf("n=%d: slot %s cap = %d, want %d (2*wordsNeeded)", n, name, gotCap, wantSlotCap)
+				if gotCap := cap(slot.Bits()); gotCap != slotWords {
+					t.Errorf("n=%d: slot %s cap = %d, want %d", n, name, gotCap, slotWords)
 				}
 			}
 
-			// On 64-bit targets, verify 2*wordsNeeded strictly covers the final
-			// FFT step's (*Poly).IntTo length = (1<<k)*m + 1 + (nWords+1).
-			if bits.UintSize == 64 {
-				fk1Words := wordsNeeded/2 + 1
-				k, m := bigfft.GetFFTParams(2*fk1Words + FFTSafetyMarginWords)
-				nWords := bigfft.ValueSize(k, m, 2)
-				intToLen := (1<<k)*m + 1 + (nWords + 1)
-				if wantSlotCap < intToLen {
-					t.Errorf("n=%d: slot cap %d < final (*Poly).IntTo length %d", n, wantSlotCap, intToLen)
-				}
+			// Verify bump sizing targets F(n) (wordsNeeded + 2), not F(2n) (PERF-01).
+			wantBump := bigfft.EstimateBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
+			if s.fftBumpCapWords != wantBump {
+				t.Errorf("n=%d: fftBumpCapWords = %d, want %d", n, s.fftBumpCapWords, wantBump)
 			}
 
 			finalizeStateReleaseTo(s, func(*CalculationState) {})
 		}
+
+		// Mathematical check across 100K..10B (no large allocation): interior
+		// slotWords must strictly cover the i=1 (*Poly).IntTo length.
+		if bits.UintSize == 64 {
+			for _, n := range []uint64{100_000, 755_000, 1_500_000, 3_020_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000} {
+				wordsNeeded, slotWords, _ := acquireSizingForN(n)
+				interiorOperandWords := wordsNeeded/4 + 1
+				k, m := bigfft.GetFFTParams(2*interiorOperandWords + FFTSafetyMarginWords)
+				nWords := bigfft.ValueSize(k, m, 2)
+				intToLen := (1<<k)*m + 1 + (nWords + 1)
+				if slotWords < intToLen {
+					t.Errorf("n=%d: interior slotWords %d < i=1 (*Poly).IntTo length %d", n, slotWords, intToLen)
+				}
+			}
+		}
 	})
 
-	t.Run("EndToEndZeroHeapRealloc", func(t *testing.T) {
+	t.Run("EndToEndZeroHeapReallocAndZeroCopyHandoff", func(t *testing.T) {
 		if bits.UintSize != 64 {
 			t.Skip("64-bit arena word-count invariant")
 		}
@@ -317,20 +326,14 @@ func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 			for _, st := range strategies {
 				t.Run(fmt.Sprintf("%s/%d", st.name, n), func(t *testing.T) {
 					t.Parallel()
-					wordsNeeded, _ := acquireSizingForN(n)
-					wantSlotCap := 2 * wordsNeeded
+					_, wantSlotCap, _ := acquireSizingForN(n)
 
 					s := &CalculationState{
 						FK: new(big.Int), FK1: new(big.Int),
 						T1: new(big.Int), T2: new(big.Int), T3: new(big.Int),
 					}
 					prepareStateForN(s, n)
-					defer finalizeStateReleaseTo(s, func(*CalculationState) {})
 
-					// Capture the 5 arena-backed slice base pointers before running
-					// the doubling loop; pointer rotations permute slots, so the
-					// set of 5 backing pointers must stay invariant if zero slots
-					// reallocated onto the heap.
 					initialPtrs := map[*big.Word]bool{
 						unsafe.SliceData(s.FK.Bits()):  true,
 						unsafe.SliceData(s.FK1.Bits()): true,
@@ -345,20 +348,37 @@ func TestArenaSlotsBalanced2x_NoIntToOverflow(t *testing.T) {
 					fw := NewDoublingFramework(st.strategy)
 					raw, err := fw.ExecuteDoublingLoop(context.Background(), noopReporter, n, opts, s, true)
 					if err != nil {
+						finalizeStateReleaseTo(s, func(*CalculationState) {})
 						t.Fatalf("ExecuteDoublingLoop(%s, %d) error: %v", st.name, n, err)
 					}
 					if raw == nil || raw.Sign() <= 0 {
+						finalizeStateReleaseTo(s, func(*CalculationState) {})
 						t.Fatalf("invalid result: %v", raw)
 					}
 
-					for name, slot := range map[string]*big.Int{"FK": s.FK, "FK1": s.FK1, "T1": s.T1, "T2": s.T2, "T3": s.T3} {
+					// All 4 interior working slots stay strictly inside the arena.
+					for name, slot := range map[string]*big.Int{"FK1": s.FK1, "T1": s.T1, "T2": s.T2, "T3": s.T3} {
 						b := slot.Bits()
 						if cap(b) != wantSlotCap {
-							t.Errorf("slot %s cap = %d after loop, want %d (heap reallocation occurred)", name, cap(b), wantSlotCap)
+							t.Errorf("slot %s cap = %d after loop, want %d (interior heap reallocation)", name, cap(b), wantSlotCap)
 						}
 						if !initialPtrs[unsafe.SliceData(b)] {
-							t.Errorf("slot %s backing pointer left CalculationArena (heap reallocation in (*Poly).IntTo or arithmetic op)", name)
+							t.Errorf("slot %s backing pointer left CalculationArena", name)
 						}
+					}
+
+					// Final result s.FK is detached from the arena for zero-copy handoff.
+					if s.detachedResult != raw || raw != s.FK {
+						t.Errorf("expected raw == s.FK == s.detachedResult for zero-copy handoff")
+					}
+					if initialPtrs[unsafe.SliceData(raw.Bits())] {
+						t.Errorf("detached final result must not alias CalculationArena")
+					}
+
+					handed := extractDetachedOrCopy(s, raw)
+					finalizeStateReleaseTo(s, func(*CalculationState) {})
+					if handed != raw {
+						t.Errorf("expected zero-copy handoff (same *big.Int pointer), got a copy")
 					}
 				})
 			}

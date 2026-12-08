@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"runtime/metrics"
 	"sync"
+	"sync/atomic"
 )
 
 // GCMode controls the garbage collector behavior during calculation.
@@ -57,10 +58,12 @@ const (
 // a user-supplied GOMEMLIMIT in effect across calculations. This preserves the
 // panic-safe WithGC contract while making concurrent activation correct.
 var (
-	gcGlobalMu      sync.Mutex
-	gcActiveDepth   int
-	gcSavedPercent  int
-	gcSavedMemLimit int64
+	gcGlobalMu          sync.Mutex
+	gcActiveDepth       int
+	gcSavedPercent      int
+	gcSavedMemLimit     int64
+	gcAppliedLimit      int64
+	gcAggressivePending bool
 )
 
 // GCController manages Go's garbage collector during intensive calculations.
@@ -70,6 +73,7 @@ type GCController struct {
 	mode          GCMode
 	n             uint64
 	active        bool
+	begun         atomic.Bool
 	logger        *slog.Logger
 	startGCCycles uint64
 	sampledStart  bool
@@ -114,12 +118,29 @@ func (gc *GCController) WithGC(fn func() error) (err error) {
 	return fn()
 }
 
+// applyOrRaiseSafeLimitLocked installs or monotonically raises the process
+// soft GOMEMLIMIT when no user-supplied limit was active before Begin.
+// Caller must hold gcGlobalMu (ANOM-02, PERF-03).
+func applyOrRaiseSafeLimitLocked(n uint64) {
+	if gcSavedMemLimit != math.MaxInt64 {
+		return
+	}
+	sysBytes := readTotalMemoryBytes()
+	safeLimit := computeSafeMemoryLimit(sysBytes, n)
+	if safeLimit > gcAppliedLimit && safeLimit < math.MaxInt64 {
+		debug.SetMemoryLimit(safeLimit)
+		gcAppliedLimit = safeLimit
+	}
+}
+
 // Deprecated: Use WithGC() for panic-safe usage. Begin/End used directly leak
 // GC settings if a panic escapes between the two calls.
 //
-// Begin disables GC if the controller is active.
+// Begin disables GC if the controller is active. Calling Begin more than once
+// on the same active controller without an intervening End is a no-op so the
+// global refcount cannot be inflated (ANOM-02).
 func (gc *GCController) Begin() {
-	if !gc.active {
+	if !gc.active || !gc.begun.CompareAndSwap(false, true) {
 		return
 	}
 
@@ -130,19 +151,16 @@ func (gc *GCController) Begin() {
 		// the current limit without changing it.
 		gcSavedPercent = debug.SetGCPercent(-1)
 		gcSavedMemLimit = debug.SetMemoryLimit(-1)
-
-		// Only install an OOM safety net when no explicit GOMEMLIMIT is active
-		// (math.MaxInt64 is Go's "unlimited" sentinel). When the user or
-		// container already set a finite limit, keep it untouched so we neither
-		// relax a stricter cap nor throttle a generous limit down to a
-		// cold-start heuristic (PERF-01, ANOM-01).
-		if gcSavedMemLimit == math.MaxInt64 {
-			sysBytes := readTotalMemoryBytes()
-			if safeLimit := computeSafeMemoryLimit(sysBytes, gc.n); safeLimit > 0 && safeLimit < math.MaxInt64 {
-				debug.SetMemoryLimit(safeLimit)
-			}
-		}
+		gcAppliedLimit = 0
+		gcAggressivePending = false
 	}
+	if gc.mode == GCModeAggressive {
+		gcAggressivePending = true
+	}
+	// Install or monotonically raise the OOM safety net so a larger concurrent
+	// calculation entering while a smaller one is active is never throttled to
+	// the smaller sibling's floor (PERF-01, PERF-03, ANOM-01, ANOM-02).
+	applyOrRaiseSafeLimitLocked(gc.n)
 	gcActiveDepth++
 	gcGlobalMu.Unlock()
 
@@ -165,9 +183,11 @@ func (gc *GCController) Begin() {
 }
 
 // End restores original GC settings when the last active controller exits and
-// triggers a synchronous collection only in GCModeAggressive.
+// triggers a synchronous collection if any controller in the active window ran
+// in GCModeAggressive. Calling End without a matching Begin (or calling End
+// twice) is a safe no-op that never disturbs sibling controllers (ANOM-02).
 func (gc *GCController) End() {
-	if !gc.active {
+	if !gc.active || !gc.begun.CompareAndSwap(true, false) {
 		return
 	}
 
@@ -180,6 +200,7 @@ func (gc *GCController) End() {
 
 	gcGlobalMu.Lock()
 	last := false
+	runGC := false
 	if gcActiveDepth > 0 {
 		gcActiveDepth--
 		last = gcActiveDepth == 0
@@ -189,15 +210,19 @@ func (gc *GCController) End() {
 			// zeroing, so a pre-existing GOMEMLIMIT survives).
 			debug.SetGCPercent(gcSavedPercent)
 			debug.SetMemoryLimit(gcSavedMemLimit)
+			gcAppliedLimit = 0
+			runGC = gcAggressivePending
+			gcAggressivePending = false
 		}
 	}
 	gcGlobalMu.Unlock()
 
-	// Only trigger a synchronous GC in aggressive mode: forcing runtime.GC() on
-	// every auto calculation purges bigfft's sync.Pools between back-to-back
-	// runs (benchmarks, calibration, TUI) and adds STW latency to the final
-	// exiting worker (PERF-01, ANOM-01, ADR-0015 D5).
-	if last && gc.mode == GCModeAggressive {
+	// Only trigger a synchronous GC when an aggressive controller ran in this
+	// active window: forcing runtime.GC() on every auto calculation purges
+	// bigfft's sync.Pools between back-to-back runs (benchmarks, calibration,
+	// TUI) and adds STW latency to the final exiting worker (PERF-01, ANOM-01,
+	// ANOM-02, ADR-0015 D5).
+	if last && runGC {
 		runtime.GC()
 	}
 

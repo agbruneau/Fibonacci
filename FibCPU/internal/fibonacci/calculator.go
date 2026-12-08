@@ -70,6 +70,14 @@ type CoreCalculator interface {
 	Name() string
 }
 
+// fftCacheSkipper is an internal extension implemented by backends that never
+// consult bigfft's global TransformCache (e.g. GMPCalculator) so
+// CalculateWithObservers skips mutating process-wide FFT cache settings
+// (ANOM-11).
+type fftCacheSkipper interface {
+	skipFFTCacheConfig() bool
+}
+
 // FibCalculator is an implementation of the Calculator interface that uses the
 // Decorator design pattern.
 // It wraps a CoreCalculator to add cross-cutting concerns, such as the lookup
@@ -261,13 +269,19 @@ func (c *FibCalculator) CalculateWithObservers(ctx context.Context, subject *pro
 		reporter = func(float64) {} // No-op reporter
 	}
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+
 	if n <= MaxFibUint64 {
 		reporter(1.0)
 		return calculateSmall(n), nil
 	}
 
-	// Configure FFT cache based on options for optimal performance
-	configureFFTCache(opts, n)
+	// Configure FFT cache based on options for calculators that use bigfft (ANOM-11).
+	if skipper, ok := c.core.(fftCacheSkipper); !ok || !skipper.skipFFTCacheConfig() {
+		configureFFTCache(opts, n)
+	}
 
 	// FFT pools are warmed lazily inside internal/fibonacci/fft.go only when a
 	// calculation actually enters a bigfft path, so non-FFT workloads (small N

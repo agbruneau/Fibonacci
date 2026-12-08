@@ -2,6 +2,7 @@ package fibonacci
 
 import (
 	"math/big"
+	"math/bits"
 	"sync"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
@@ -93,6 +94,11 @@ type matrixState struct {
 	// intra-operation transform sharing in matrix_ops.go; released whenever an
 	// oversized matrixState is dropped from the pool (PERF-10, ANOM-08).
 	fftBump *bigfft.BumpAllocator
+	// knownFibDet records the known determinant (-1 for Q^1, +1 for Q^(2^i)
+	// with i >= 1, 0 when unknown) around binary-exponentiation squarings so
+	// squareSymmetricMatrix can use the 2-squaring identity safely without
+	// affecting arbitrary matrix callers (PERF-06).
+	knownFibDet int8
 }
 
 // Reset resets the state for a new use.
@@ -101,6 +107,7 @@ type matrixState struct {
 // clearing stale signs and values while preserving their backing slice
 // capacities for pool reuse.
 func (s *matrixState) Reset() {
+	s.knownFibDet = 0
 	s.res.SetIdentity()
 	s.p.SetBaseQ()
 	s.tempMatrix.a.SetInt64(0)
@@ -181,6 +188,14 @@ func releaseMatrixState(s *matrixState) {
 	if s == nil {
 		return
 	}
+	s.knownFibDet = 0
+	if s.fftBump != nil {
+		s.fftBump.Reset()
+		if s.fftBump.Remaining() > maxCachedArenaWords {
+			bigfft.ReleaseBumpAllocator(s.fftBump)
+			s.fftBump = nil
+		}
+	}
 	if matrixStateOversized(s) {
 		bigfft.ReleaseBumpAllocator(s.fftBump) // nil-safe
 		s.fftBump = nil
@@ -193,12 +208,24 @@ func releaseMatrixState(s *matrixState) {
 	matrixStatePool.Put(s)
 }
 
+// matrixBigIntOversized reports whether z exceeds MaxPooledBitLen by either
+// active bit length or retained backing slice capacity (so a zeroed huge
+// temporary still triggers anti-bloat eviction) (ANOM-04).
+func matrixBigIntOversized(z *big.Int) bool {
+	if z == nil {
+		return false
+	}
+	return checkLimit(z) || cap(z.Bits()) > MaxPooledBitLen/bits.UintSize
+}
+
 // matrixStateOversized returns true when any big.Int held by s — the three
 // matrices' elements or any Strassen/squaring temporary — exceeds
-// MaxPooledBitLen, so the state is dropped to GC instead of pinning it.
+// MaxPooledBitLen (in active bits or retained capacity), so the state is
+// dropped to GC instead of pinning it (ANOM-04).
 func matrixStateOversized(s *matrixState) bool {
 	for _, m := range []*matrix{s.res, s.p, s.tempMatrix} {
-		if checkLimit(m.a) || checkLimit(m.b) || checkLimit(m.c) || checkLimit(m.d) {
+		if matrixBigIntOversized(m.a) || matrixBigIntOversized(m.b) ||
+			matrixBigIntOversized(m.c) || matrixBigIntOversized(m.d) {
 			return true
 		}
 	}
@@ -207,7 +234,7 @@ func matrixStateOversized(s *matrixState) bool {
 		s.s1, s.s2, s.s3, s.s4, s.s5, s.s6, s.s7, s.s8,
 		s.t1, s.t2, s.t3, s.t4, s.t5,
 	} {
-		if checkLimit(z) {
+		if matrixBigIntOversized(z) {
 			return true
 		}
 	}

@@ -1,11 +1,13 @@
 package memory
 
 import (
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
 	"math"
 	"math/big"
+	"math/bits"
 	"testing"
 	"unsafe"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
 )
 
 func TestCalculationArena_AllocBigInt(t *testing.T) {
@@ -114,32 +116,46 @@ func TestCalculationArena_PreSizeFromArena(t *testing.T) {
 }
 
 // TestArenaTotalWords_ClampNoUB checks the sizing helper: bit-identical to the
-// naive formula for realistic n, and clamped (no float->int UB, no int
-// overflow) for a physically uncomputable n. It does NOT allocate the clamped
-// size — only the integer sizing is exercised.
+// word-size-portable interior formula for realistic n, and clamped (no
+// float->int UB, no int overflow) for a physically uncomputable n. It does NOT
+// allocate the clamped size — only the integer sizing is exercised (ANOM-01, PERF-02).
 func TestArenaTotalWords_ClampNoUB(t *testing.T) {
 	t.Parallel()
 
-	naive := func(n uint64) int {
-		return (int(float64(n)*fibmath.GrowthFactor/64) + 1) * 10
+	naive := func(n uint64) (wordsNeeded, slotWords, totalWords int) {
+		w := int(fibmath.BitsFor(n)/float64(bits.UintSize)) + 1
+		s := w/2 + w/32 + 512
+		return w, s, s * arenaSlotCount
 	}
 
-	for _, n := range []uint64{1001, 100_000, 1_000_000, 1_000_000_000, 1_000_000_000_000} {
-		if (math.Floor(fibmath.BitsFor(n)/64)+1)*10 > float64(MaxReasonableWords) {
-			// 32-bit targets only (n = 10^12, 1<<28 words): the naive formula
-			// would overflow int, which is the case the clamp exists for.
+	for _, n := range []uint64{1001, 100_000, 1_000_000, 1_000_000_000, 10_000_000_000, 1_000_000_000_000} {
+		wFloat := math.Floor(fibmath.BitsFor(n)/float64(bits.UintSize)) + 1
+		sFloat := math.Floor(wFloat/2) + math.Floor(wFloat/32) + 512
+		if wFloat >= float64(MaxReasonableWords) || sFloat*arenaSlotCount > float64(MaxReasonableWords) {
+			// 32-bit targets (n >= 10^11): the naive formula would overflow int,
+			// which is the case the clamp exists for.
 			if got := arenaTotalWords(n); got != MaxReasonableWords {
 				t.Errorf("arenaTotalWords(%d) = %d, want clamp %d", n, got, MaxReasonableWords)
 			}
 			continue
 		}
-		if got, want := arenaTotalWords(n), naive(n); got != want {
-			t.Errorf("arenaTotalWords(%d) = %d, want %d (must match naive formula)", n, got, want)
+		wGot, sGot, tGot := ArenaSizingForN(n)
+		wWant, sWant, tWant := naive(n)
+		if wGot != wWant || sGot != sWant || tGot != tWant {
+			t.Errorf("ArenaSizingForN(%d) = (%d,%d,%d), want (%d,%d,%d)", n, wGot, sGot, tGot, wWant, sWant, tWant)
+		}
+		if got := arenaTotalWords(n); got != tWant {
+			t.Errorf("arenaTotalWords(%d) = %d, want %d", n, got, tWant)
 		}
 	}
 
-	if got := arenaTotalWords(math.MaxUint64); got != MaxReasonableWords {
-		t.Errorf("arenaTotalWords(MaxUint64) = %d, want clamp %d", got, MaxReasonableWords)
+	wMax, sMax, tMax := ArenaSizingForN(math.MaxUint64)
+	if wMax <= 0 || sMax <= 0 || tMax <= 0 || tMax > MaxReasonableWords {
+		t.Errorf("ArenaSizingForN(MaxUint64) = (%d,%d,%d), want positive values <= %d",
+			wMax, sMax, tMax, MaxReasonableWords)
+	}
+	if bits.UintSize == 32 && tMax != MaxReasonableWords {
+		t.Errorf("32-bit ArenaSizingForN(MaxUint64) total = %d, want clamp %d", tMax, MaxReasonableWords)
 	}
 }
 

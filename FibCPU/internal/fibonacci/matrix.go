@@ -36,14 +36,14 @@ import (
 //   - State Pooling: A sync.Pool recycles `matrixState` objects, reducing
 //     memory allocations and GC pressure (~600 allocs/op remain at F(1M)).
 //   - Parallel Processing: Matrix multiplications are parallelized above a
-//     `threshold` (default 4096 bits), leveraging multi-core processors.
+//     `threshold` (default 16384 bits), leveraging multi-core processors.
 //   - Symmetric Squaring: A specialized function, `squareSymmetricMatrix`, is
-//     used for squaring symmetric matrices, reducing the multiplication count.
-//   - Strassen's Algorithm: For matrices with elements larger than a
-//     `strassen-threshold` (default 3072 bits), Strassen's algorithm is used to
-//     reduce the number of expensive `big.Int` multiplications from 8 to 7.
-//     The threshold is set to overcome the overhead of the extra additions and
-//     subtractions involved.
+//     used for squaring symmetric matrices (2 squarings for Fibonacci Q^(2^i)
+//     powers, 3 squarings for general a-d==b matrices, 4 products otherwise).
+//   - Fibonacci Symmetric Multiply & Strassen's Algorithm: For Fibonacci
+//     symmetric matrices (b==c and a-d==b), multiplication collapses to 3
+//     products; arbitrary matrices above `strassen-threshold` (default 1024
+//     bits) use Strassen-Winograd (7 products instead of 8).
 type MatrixExponentiationCalculator struct{}
 
 // Name returns the descriptive name of the algorithm.

@@ -19,7 +19,8 @@ func TestEstimateMemoryUsage(t *testing.T) {
 	}{
 		{1_000_000, 1_000_000, 50_000_000},
 		{10_000_000, 10_000_000, 500_000_000},
-		{1_000_000_000, 1_000_000_000, 50_000_000_000},
+		{1_000_000_000, 2_000_000_000, 6_000_000_000},
+		{10_000_000_000, 14_000_000_000, 25_000_000_000},
 	}
 
 	for _, tc := range cases {
@@ -86,6 +87,8 @@ func TestParseMemoryLimit(t *testing.T) {
 		input string
 		want  uint64
 	}{
+		{"1T", 1024 * 1024 * 1024 * 1024},
+		{"2t", 2 * 1024 * 1024 * 1024 * 1024},
 		{"8G", 8 * 1024 * 1024 * 1024},
 		{"512M", 512 * 1024 * 1024},
 		{"1024K", 1024 * 1024},
@@ -295,7 +298,7 @@ func TestEstimateMemoryUsageMonotonic(t *testing.T) {
 	t.Parallel()
 
 	var prev uint64
-	for _, n := range []uint64{0, 1, 93, 94, 1000, 100_000, 1_000_000, 10_000_000, 100_000_000} {
+	for _, n := range []uint64{0, 1, 93, 94, 1000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000} {
 		est := EstimateMemoryUsage(n)
 		if est.TotalBytes < prev {
 			t.Errorf("n=%d: total %d is below the previous index's %d", n, est.TotalBytes, prev)
@@ -305,6 +308,9 @@ func TestEstimateMemoryUsageMonotonic(t *testing.T) {
 		sum := est.StateBytes + est.FFTBufferBytes + est.CacheBytes + est.OverheadBytes
 		if sum != est.TotalBytes {
 			t.Errorf("n=%d: components sum to %d but TotalBytes is %d", n, sum, est.TotalBytes)
+		}
+		if est.CacheBytes > cacheMaxBytes {
+			t.Errorf("n=%d: CacheBytes %d exceeds cacheMaxBytes %d", n, est.CacheBytes, cacheMaxBytes)
 		}
 	}
 }

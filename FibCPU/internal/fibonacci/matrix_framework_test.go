@@ -154,11 +154,12 @@ func TestShouldParallelizeMatrix_ParallelFFTGuard(t *testing.T) {
 		want             bool
 	}{
 		{"below_parallel_threshold", opts, 1000, 2000, false},
-		{"sub_fft_parallel", opts, 10_000, 50_000, true},
+		{"sub_fft_parallel", opts, 20_000, 50_000, true},
 		{"asymmetric_mathbig_stays_parallel", opts, DefaultFFTThreshold - 50_000, DefaultFFTThreshold + 200_000, true},
-		{"both_fft_below_5M_sequential", opts, 700_000, 2_900_000, false},
-		{"both_fft_at_5M_sequential", opts, 1_000_000, ParallelFFTThreshold, false},
-		{"both_fft_above_5M_parallel", opts, 1_120_000, ParallelFFTThreshold + 1, true},
+		{"both_fft_below_threshold_sequential", opts, 500_000, ParallelFFTThreshold - 1, false},
+		{"both_fft_at_threshold_sequential", opts, 500_000, ParallelFFTThreshold, false},
+		{"both_fft_above_threshold_parallel", opts, 500_000, ParallelFFTThreshold + 1, true},
+		{"both_fft_above_max_bits_sequential", opts, 500_000, ParallelFFTMaxBits + 1, false},
 		{"fft_disabled_parallel", Options{ParallelThreshold: 4096, FFTThreshold: 0}, 1_000_000, 2_000_000, true},
 		{"default_parallel_fallback", Options{ParallelThreshold: 0, FFTThreshold: DefaultFFTThreshold}, 5000, DefaultParallelThreshold + 1, true},
 	}
@@ -325,4 +326,112 @@ func TestMatrixExp_LocalFFTSharing_Equivalence10M(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMatrixFibOptimizationsAndGuards verifies the 3-product Fibonacci
+// symmetric multiply, 2-squaring Q^(2^i) path, FFT final matrix entry,
+// localFFTCache capacity guard (ANOM-10), and matrixStateOversized backing
+// capacity check (ANOM-04) (PERF-06).
+func TestMatrixFibOptimizationsAndGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("FibSymmetric3Prod_And_2Sqr_FFT", func(t *testing.T) {
+		t.Parallel()
+		f1 := independentFastDoubling(180_000)
+		f1p := independentFastDoubling(180_001)
+		q1 := &matrix{a: f1p, b: f1, c: f1, d: new(big.Int).Sub(f1p, f1)}
+
+		f2 := independentFastDoubling(190_000)
+		f2p := independentFastDoubling(190_001)
+		q2 := &matrix{a: f2p, b: f2, c: f2, d: new(big.Int).Sub(f2p, f2)}
+
+		wantProd := naiveMatrixMul(q1, q2)
+		for _, par := range []bool{false, true} {
+			for _, fftThr := range []int{1 << 30, 64} {
+				st := acquireMatrixState()
+				dest := newMatrix()
+				if err := multiplyMatrices(ctx, dest, q1, q2, st, par, fftThr, 1024); err != nil {
+					releaseMatrixState(st)
+					t.Fatalf("multiplyMatrices(par=%v, fftThr=%d) error: %v", par, fftThr, err)
+				}
+				releaseMatrixState(st)
+				assertMatrixEqual(t, fmt.Sprintf("fib3prod/par=%v/fft=%d", par, fftThr), dest, wantProd)
+			}
+		}
+
+		// 2-squaring Q^(2^i) with knownFibDet = +1 (even exponent 180_000).
+		wantSqr := naiveMatrixMul(q1, q1)
+		for _, par := range []bool{false, true} {
+			for _, fftThr := range []int{1 << 30, 64} {
+				st := acquireMatrixState()
+				st.knownFibDet = 1
+				dest := newMatrix()
+				if err := squareSymmetricMatrix(ctx, dest, q1, st, par, fftThr); err != nil {
+					releaseMatrixState(st)
+					t.Fatalf("squareFibPowerMatrix(par=%v, fftThr=%d) error: %v", par, fftThr, err)
+				}
+				releaseMatrixState(st)
+				assertMatrixEqual(t, fmt.Sprintf("fib2sqr/par=%v/fft=%d", par, fftThr), dest, wantSqr)
+			}
+		}
+
+		// FFT path of multiplyFinalMatrixEntry.
+		for _, par := range []bool{false, true} {
+			st := acquireMatrixState()
+			st.res.Set(q1)
+			st.p.Set(q2)
+			if err := multiplyFinalMatrixEntry(ctx, st, par, 64); err != nil {
+				releaseMatrixState(st)
+				t.Fatalf("multiplyFinalMatrixEntry FFT(par=%v) error: %v", par, err)
+			}
+			got := new(big.Int).Set(st.res.a)
+			releaseMatrixState(st)
+			if got.Cmp(wantProd.a) != 0 {
+				t.Errorf("multiplyFinalMatrixEntry FFT(par=%v) mismatch", par)
+			}
+		}
+
+		// Non-Fibonacci arbitrary matrices exercise classic 2x2, Strassen, and
+		// default strassenThreshold==0 dispatch inside multiplyMatrices.
+		arb1 := &matrix{a: big.NewInt(11), b: big.NewInt(7), c: big.NewInt(5), d: big.NewInt(3)}
+		arb2 := &matrix{a: big.NewInt(13), b: big.NewInt(17), c: big.NewInt(19), d: big.NewInt(23)}
+		wantArb := naiveMatrixMul(arb1, arb2)
+		for _, thr := range []int{0, 1, 1024} {
+			st := acquireMatrixState()
+			dest := newMatrix()
+			if err := multiplyMatrices(ctx, dest, arb1, arb2, st, false, DefaultFFTThreshold, thr); err != nil {
+				releaseMatrixState(st)
+				t.Fatalf("multiplyMatrices(arbitrary, thr=%d) error: %v", thr, err)
+			}
+			releaseMatrixState(st)
+			assertMatrixEqual(t, fmt.Sprintf("arbitrary/thr=%d", thr), dest, wantArb)
+		}
+	})
+
+	t.Run("LocalFFTCacheCapacityGuard", func(t *testing.T) {
+		t.Parallel()
+		ba := bigfft.AcquireBumpAllocator(256)
+		defer bigfft.ReleaseBumpAllocator(ba)
+		cache := localFFTCache{k: 3, m: 1, nWords: bigfft.ValueSize(3, 1, 2), ba: ba}
+		defer cache.release()
+		for i := range len(cache.entries) {
+			cache.entries[i] = localFFTEntry{src: big.NewInt(int64(i + 1))}
+		}
+		cache.count = len(cache.entries)
+		if _, err := cache.get(big.NewInt(999)); err == nil {
+			t.Error("expected error when localFFTCache is at full capacity")
+		}
+	})
+
+	t.Run("MatrixStateOversizedChecksBackingCap", func(t *testing.T) {
+		t.Parallel()
+		st := acquireMatrixState()
+		// Zeroed big.Int with huge retained backing slice must still be caught.
+		st.t1.SetBits(make([]big.Word, 0, MaxPooledBitLen/64+16))
+		if !matrixStateOversized(st) {
+			t.Error("matrixStateOversized must detect oversized backing capacity even when BitLen == 0")
+		}
+		releaseMatrixState(st)
+	})
 }

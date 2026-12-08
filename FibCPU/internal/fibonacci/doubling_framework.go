@@ -35,43 +35,60 @@ func NewDoublingFramework(strategy DoublingStepExecutor) *DoublingFramework {
 	return &DoublingFramework{strategy: strategy}
 }
 
-// parallel2Result bundles the WaitGroup and two per-operation error slots used
-// by executeParallel2 so the call requires a single heap allocation, matching
-// executeParallel3's pattern without taking *error pointers (PERF-08).
+// parallel2Result bundles the WaitGroup and the worker error slot used by
+// executeParallel2 so the call requires a single heap allocation while op2
+// runs inline on the calling goroutine (PERF-08, PERF-09).
 type parallel2Result struct {
 	wg   sync.WaitGroup
-	errs [2]error
+	err1 error
 }
 
 // runParallel2Op is the per-goroutine worker body for executeParallel2.
-func runParallel2Op(ctx context.Context, sem chan struct{}, r *parallel2Result, idx int, op func() error) {
+func runParallel2Op(ctx context.Context, sem chan struct{}, r *parallel2Result, op func() error) {
 	defer r.wg.Done()
 	sem <- struct{}{}
 	defer func() { <-sem }()
 	if err := ctx.Err(); err != nil {
-		r.errs[idx] = fmt.Errorf("canceled before parallel operation: %w", err)
+		r.err1 = fmt.Errorf("canceled before parallel operation: %w", err)
 		return
 	}
-	r.errs[idx] = op()
+	r.err1 = op()
 }
 
 // executeParallel2 runs two disjoint operations concurrently bounded by the
-// package task semaphore, returning the first error encountered. Used by the
-// odd final doubling step (F(k+1)² and F(k)²) and the final matrix endpoint
-// (res.a*p.a and res.b*p.c) (PERF-08).
+// package task semaphore, returning the first error encountered (op1 before
+// op2). op1 runs on one worker goroutine while op2 executes inline on the
+// calling goroutine to halve goroutine dispatch overhead; any panic in op2 is
+// deferred until r.wg.Wait() completes so op1 never races with an unwinding
+// caller (PERF-08, PERF-09).
 func executeParallel2(ctx context.Context, op1, op2 func() error) error {
 	sem := getTaskSemaphore()
 	r := &parallel2Result{}
-	r.wg.Add(2)
+	r.wg.Add(1)
 
-	go runParallel2Op(ctx, sem, r, 0, op1)
-	go runParallel2Op(ctx, sem, r, 1, op2)
+	go runParallel2Op(ctx, sem, r, op1)
+
+	var (
+		err2  error
+		rSync any
+	)
+	func() {
+		defer func() { rSync = recover() }()
+		if err := ctx.Err(); err != nil {
+			err2 = fmt.Errorf("canceled before parallel operation: %w", err)
+			return
+		}
+		err2 = op2()
+	}()
 
 	r.wg.Wait()
-	if r.errs[0] != nil {
-		return r.errs[0]
+	if rSync != nil {
+		panic(rSync)
 	}
-	return r.errs[1]
+	if r.err1 != nil {
+		return r.err1
+	}
+	return err2
 }
 
 // executeDoublingStepMultiplications performs the three multiplications required
@@ -152,12 +169,12 @@ func executeFinalDoublingStepMultiplications(ctx context.Context, strategy Multi
 	if !nOdd {
 		s.T1.Lsh(s.FK1, 1)
 		s.T1.Sub(s.T1, s.FK)
-		var err error
-		s.T3, err = strategy.Multiply(s.T3, s.FK, s.T1, opts)
+		out, err := strategy.Multiply(new(big.Int), s.FK, s.T1, opts)
 		if err != nil {
 			return fmt.Errorf("final even multiply FK*(2*FK1-FK) failed: %w", err)
 		}
-		s.FK, s.T3 = s.T3, s.FK
+		s.FK = out
+		s.detachedResult = out
 		return nil
 	}
 
@@ -198,8 +215,9 @@ func executeFinalDoublingStepMultiplications(ctx context.Context, strategy Multi
 		}
 	}
 
-	s.T1.Add(s.T1, s.T2)
-	s.FK, s.T1 = s.T1, s.FK
+	out := new(big.Int).Add(s.T1, s.T2)
+	s.FK = out
+	s.detachedResult = out
 	return nil
 }
 
@@ -246,8 +264,179 @@ func advanceUint64Prefix(n uint64, numBits int) (fk, fk1 uint64, nextBit int, do
 }
 
 // bigTwo is an immutable package-level constant used for the 2*(-1)^k term in
-// Takahashi's 2-squaring recurrence without per-step heap allocation (PERF-09).
+// modular Takahashi recurrences without per-step heap allocation (PERF-09).
 var bigTwo = big.NewInt(2)
+
+// addTwoInPlace adds 2 to non-negative z in place, stopping as soon as carry
+// reaches 0 (O(1) amortized vs math/big's O(N) full-slice addVW scan) (PERF-07).
+func addTwoInPlace(z *big.Int) {
+	if z.Sign() < 0 {
+		z.Add(z, bigTwo)
+		return
+	}
+	words := z.Bits()
+	if len(words) == 0 {
+		z.SetUint64(2)
+		return
+	}
+	sum, carry := bits.Add(uint(words[0]), 2, 0)
+	words[0] = big.Word(sum)
+	if carry == 0 {
+		return
+	}
+	for i := 1; i < len(words); i++ {
+		words[i]++
+		if words[i] != 0 {
+			return
+		}
+	}
+	words = append(words, 1)
+	z.SetBits(words)
+}
+
+// subTwoInPlace subtracts 2 from z >= 2 in place, stopping as soon as borrow
+// reaches 0 (O(1) amortized vs math/big's O(N) full-slice subVW scan) (PERF-07).
+func subTwoInPlace(z *big.Int) {
+	words := z.Bits()
+	if z.Sign() <= 0 || (len(words) == 1 && words[0] < 2) {
+		z.Sub(z, bigTwo)
+		return
+	}
+	diff, borrow := bits.Sub(uint(words[0]), 2, 0)
+	words[0] = big.Word(diff)
+	if borrow != 0 {
+		for i := 1; i < len(words); i++ {
+			prev := words[i]
+			words[i] = prev - 1
+			if prev != 0 {
+				break
+			}
+		}
+	}
+	if len(words) > 0 && words[len(words)-1] == 0 {
+		n := len(words)
+		for n > 0 && words[n-1] == 0 {
+			n--
+		}
+		z.SetBits(words[:n])
+	}
+}
+
+// resizeWordBuf returns a slice of length n backed by z's existing slice when
+// capacity suffices (preserving arena tenancy), or allocates a new slice.
+func resizeWordBuf(z *big.Int, n int) []big.Word {
+	b := z.Bits()
+	if cap(b) >= n {
+		return b[:n]
+	}
+	return make([]big.Word, n)
+}
+
+// trimWords strips trailing zero words while preserving backing capacity when
+// the value is zero (returning w[:0] instead of nil).
+func trimWords(w []big.Word) []big.Word {
+	n := len(w)
+	for n > 0 && w[n-1] == 0 {
+		n--
+	}
+	return w[:n]
+}
+
+// addSignedCarry adds a small signed carry in [-3, 3] into (hi*2^W + lo).
+func addSignedCarry(lo uint, hi, carry int) (outLo uint, outHi int) {
+	if carry >= 0 {
+		sum, c := bits.Add(lo, uint(carry), 0)
+		return sum, hi + int(c)
+	}
+	diff, b := bits.Sub(lo, uint(-carry), 0)
+	return diff, hi - int(b)
+}
+
+// takahashiCombineOdd fuses F(2k+1) = 4*sa - sc + delta and
+// F(2k) = 3*sa - 2*sc + delta into a single pass over (sa, sc) directly into
+// (dstA, dstC) without touching s.T3 (PERF-07).
+func takahashiCombineOdd(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
+	n := max(len(sa), len(sc))
+	outA := resizeWordBuf(dstA, n+1)
+	outC := resizeWordBuf(dstC, n+1)
+	carryA := delta
+	carryC := delta
+	for i := 0; i < n; i++ {
+		var a, b uint
+		if i < len(sa) {
+			a = uint(sa[i])
+		}
+		if i < len(sc) {
+			b = uint(sc[i])
+		}
+		loA, hiA := addSignedCarry(a<<2, int(a>>(bits.UintSize-2)), carryA)
+		loA, bwA := bits.Sub(loA, b, 0)
+		outA[i] = big.Word(loA)
+		carryA = hiA - int(bwA)
+
+		lo3, c3 := bits.Add(a<<1, a, 0)
+		hi3 := int(a>>(bits.UintSize-1)) + int(c3)
+		loC, hiC := addSignedCarry(lo3, hi3, carryC)
+		loC, bwC := bits.Sub(loC, b<<1, 0)
+		outC[i] = big.Word(loC)
+		carryC = hiC - int(b>>(bits.UintSize-1)) - int(bwC)
+	}
+	outA[n] = big.Word(carryA)
+	outC[n] = big.Word(carryC)
+	dstA.SetBits(trimWords(outA))
+	dstC.SetBits(trimWords(outC))
+}
+
+// takahashiCombineEven fuses F(2k) = 3*sa - 2*sc + delta and
+// F(2k-1) = sa + sc into a single pass over (sa, sc) directly into
+// (dstA, dstC) without touching s.T3 (PERF-07).
+func takahashiCombineEven(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
+	n := max(len(sa), len(sc))
+	outA := resizeWordBuf(dstA, n+1)
+	outC := resizeWordBuf(dstC, n+1)
+	carryA := delta
+	var carryC uint
+	for i := 0; i < n; i++ {
+		var a, b uint
+		if i < len(sa) {
+			a = uint(sa[i])
+		}
+		if i < len(sc) {
+			b = uint(sc[i])
+		}
+		lo3, c3 := bits.Add(a<<1, a, 0)
+		hi3 := int(a>>(bits.UintSize-1)) + int(c3)
+		loA, hiA := addSignedCarry(lo3, hi3, carryA)
+		loA, bwA := bits.Sub(loA, b<<1, 0)
+		outA[i] = big.Word(loA)
+		carryA = hiA - int(b>>(bits.UintSize-1)) - int(bwA)
+
+		var sumC uint
+		sumC, carryC = bits.Add(a, b, carryC)
+		outC[i] = big.Word(sumC)
+	}
+	outA[n] = big.Word(carryA)
+	outC[n] = big.Word(carryC)
+	dstA.SetBits(trimWords(outA))
+	dstC.SetBits(trimWords(outC))
+}
+
+// takahashiCombine computes the next (s.FK, s.FK1) pair directly from
+// (s.T1, s.T2) = (a^2, c^2) in one word-level pass, replacing 5 full-slice
+// math/big passes (3.25x less memory bandwidth on large operands) (PERF-07).
+func takahashiCombine(s *CalculationState, bitSet, signMinus bool) {
+	delta := 2
+	if signMinus {
+		delta = -2
+	}
+	sa := s.T1.Bits()
+	sc := s.T2.Bits()
+	if bitSet {
+		takahashiCombineOdd(s.FK, s.FK1, sa, sc, delta)
+		return
+	}
+	takahashiCombineEven(s.FK, s.FK1, sa, sc, delta)
+}
 
 // executeTakahashiStepMultiplications computes the two squarings T1 = a^2 and
 // T2 = c^2 required by an interior Takahashi doubling step (PERF-09).
@@ -297,29 +486,29 @@ func executeTakahashiFinalStepMultiplications(strategy Multiplier, s *Calculatio
 	if !nOdd {
 		s.T1.Lsh(s.FK1, 1)
 		s.T1.Add(s.T1, s.FK)
-		var err error
-		s.T3, err = strategy.Multiply(s.T3, s.FK, s.T1, opts)
+		out, err := strategy.Multiply(new(big.Int), s.FK, s.T1, opts)
 		if err != nil {
 			return fmt.Errorf("final Takahashi even multiply a*(a+2*c) failed: %w", err)
 		}
-		s.FK, s.T3 = s.T3, s.FK
+		s.FK = out
+		s.detachedResult = out
 		return nil
 	}
 
 	s.T1.Lsh(s.FK, 1)
 	s.T2.Sub(s.T1, s.FK1) // 2*a - c
 	s.T1.Add(s.T1, s.FK1) // 2*a + c
-	var err error
-	s.T3, err = strategy.Multiply(s.T3, s.T2, s.T1, opts)
+	out, err := strategy.Multiply(new(big.Int), s.T2, s.T1, opts)
 	if err != nil {
 		return fmt.Errorf("final Takahashi odd multiply (2*a-c)*(2*a+c) failed: %w", err)
 	}
 	if signMinus {
-		s.T3.Sub(s.T3, bigTwo)
+		subTwoInPlace(out)
 	} else {
-		s.T3.Add(s.T3, bigTwo)
+		addTwoInPlace(out)
 	}
-	s.FK, s.T3 = s.T3, s.FK
+	s.FK = out
+	s.detachedResult = out
 	return nil
 }
 
@@ -366,7 +555,7 @@ func executeDoublingLoopTakahashi(
 		shouldParallel := useParallel && shouldParallelizeMultiplicationCached(currentOpts, fkBitLen, fk1BitLen)
 
 		if i == 0 {
-			if err := ts.executeTakahashiFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts); err != nil {
+			if err := ts.executeTakahashiFinalStep(ctx, s, n&1 == 1, signMinus, currentOpts, shouldParallel); err != nil {
 				return nil, fmt.Errorf("final doubling step failed: %w", err)
 			}
 			progress.ReportStepProgress(reporter, &lastReportedProgress, 0, numBits)
@@ -378,29 +567,11 @@ func executeDoublingLoopTakahashi(
 			return nil, fmt.Errorf("doubling step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
 
-		// Post-squaring linear combination in arena slots (0 allocations):
-		//   T3 = F(2k-1) = sa + sc
-		//   T1 = F(2k+1) = 4*sa - sc + 2*(-1)^k
-		//   T2 = F(2k)   = F(2k+1) - F(2k-1)
-		s.T3.Add(s.T1, s.T2)
-		s.T1.Lsh(s.T1, 2)
-		s.T1.Sub(s.T1, s.T2)
-		if signMinus {
-			s.T1.Sub(s.T1, bigTwo)
-		} else {
-			s.T1.Add(s.T1, bigTwo)
-		}
-		s.T2.Sub(s.T1, s.T3)
-
-		if (n>>i)&1 == 1 {
-			// Next index 2k+1 (odd): (a, c) = (F(2k+1), F(2k)) = (T1, T2).
-			s.FK, s.FK1, s.T1, s.T2 = s.T1, s.T2, s.FK, s.FK1
-			signMinus = true
-		} else {
-			// Next index 2k (even): (a, c) = (F(2k), F(2k-1)) = (T2, T3).
-			s.FK, s.FK1, s.T2, s.T3 = s.T2, s.T3, s.FK, s.FK1
-			signMinus = false
-		}
+		// Single-pass fused linear combination directly into (s.FK, s.FK1),
+		// preserving arena tenancy with zero allocations (PERF-07).
+		bitSet := (n>>i)&1 == 1
+		takahashiCombine(s, bitSet, signMinus)
+		signMinus = bitSet
 
 		progress.ReportStepProgress(reporter, &lastReportedProgress, i, numBits)
 	}
@@ -432,13 +603,13 @@ func executeDoublingLoopTakahashi(
 //   - *big.Int: The calculated Fibonacci number F(n).
 //   - error: An error if one occurred (e.g., context cancellation).
 func (f *DoublingFramework) ExecuteDoublingLoop(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options, s *CalculationState, useParallel bool) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("fast doubling calculation canceled before start: %w", err)
+	}
+
 	numBits := bits.Len64(n)
 	if numBits == 0 {
 		return s.FK, nil
-	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("fast doubling calculation canceled before start: %w", err)
 	}
 
 	// Normalize options to ensure consistent default threshold handling

@@ -92,7 +92,7 @@ type DoublingStepExecutor interface {
 // (REQ-PERF-02, PERF-09).
 type takahashiStepExecutor interface {
 	executeTakahashiStep(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error
-	executeTakahashiFinalStep(ctx context.Context, s *CalculationState, nOdd, signMinus bool, opts Options) error
+	executeTakahashiFinalStep(ctx context.Context, s *CalculationState, nOdd, signMinus bool, opts Options, inParallel bool) error
 }
 
 // AdaptiveStrategy uses smartMultiply and smartSquare to adaptively choose
@@ -148,12 +148,17 @@ func (s *AdaptiveStrategy) executeTakahashiStep(ctx context.Context, state *Calc
 
 // executeTakahashiFinalStep computes F(n) in 1 multiplication for both even
 // and odd n on the final bit, routing to the 3-transform FFT product once
-// a = F(k) exceeds FFTThreshold (PERF-09).
-func (s *AdaptiveStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, opts Options) error {
+// a = F(k) exceeds FFTThreshold (PERF-04, PERF-09, ANOM-07).
+func (s *AdaptiveStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, opts Options, inParallel bool) error {
 	if opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold {
-		return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus)
+		return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, inParallel)
 	}
-	return executeTakahashiFinalStepMultiplications(s, state, nOdd, signMinus, opts)
+	// Clear FFTThreshold on the sub-FFT branch so odd-n operands (2*a-c, 2*a+c)
+	// just above a's bit length stay on math/big instead of silently entering
+	// bigfft.MulTo + TransformCache (ANOM-07).
+	subFFTOpts := opts
+	subFFTOpts.FFTThreshold = 0
+	return executeTakahashiFinalStepMultiplications(s, state, nOdd, signMinus, subFFTOpts)
 }
 
 // FFTOnlyStrategy forces FFT-based multiplication for all operations,
@@ -171,13 +176,16 @@ func (s *FFTOnlyStrategy) Name() string {
 // O(n) copy that mulFFT() plus a manual copy into z would incur. bigfft.MulTo
 // applies the same getFFTThreshold gate (and math/big fallback + sign
 // handling) as mulFFT, so the result is identical. A3-03.
-func (s *FFTOnlyStrategy) Multiply(z, x, y *big.Int, opts Options) (*big.Int, error) {
+func (s *FFTOnlyStrategy) Multiply(z, x, y *big.Int, _ Options) (*big.Int, error) {
 	if z == nil {
 		res, err := mulFFT(x, y)
 		if err != nil {
 			return nil, fmt.Errorf("FFT multiplication failed: %w", err)
 		}
 		return res, nil
+	}
+	if minWords := bigfft.FFTThresholdWords(); len(x.Bits()) > minWords && len(y.Bits()) > minWords {
+		warmFFTPoolsForOperandBits(avgOperandBits(x.BitLen(), y.BitLen()), 0)
 	}
 	res, err := bigfft.MulTo(z, x, y)
 	if err != nil {
@@ -188,13 +196,16 @@ func (s *FFTOnlyStrategy) Multiply(z, x, y *big.Int, opts Options) (*big.Int, er
 
 // Square performs FFT-based squaring. When z != nil it writes directly into z
 // via bigfft.SqrTo, avoiding the fresh allocation + O(n) copy. A3-03.
-func (s *FFTOnlyStrategy) Square(z, x *big.Int, opts Options) (*big.Int, error) {
+func (s *FFTOnlyStrategy) Square(z, x *big.Int, _ Options) (*big.Int, error) {
 	if z == nil {
 		res, err := sqrFFT(x)
 		if err != nil {
 			return nil, fmt.Errorf("FFT squaring failed: %w", err)
 		}
 		return res, nil
+	}
+	if len(x.Bits()) > bigfft.FFTThresholdWords() {
+		warmFFTPoolsForOperandBits(x.BitLen(), 0)
 	}
 	res, err := bigfft.SqrTo(z, x)
 	if err != nil {
@@ -222,7 +233,7 @@ func (s *FFTOnlyStrategy) executeTakahashiStep(ctx context.Context, state *Calcu
 }
 
 // executeTakahashiFinalStep computes F(n) via a single 3-transform FFT product
-// for both even and odd n (PERF-09).
-func (s *FFTOnlyStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, _ Options) error {
-	return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus)
+// for both even and odd n (PERF-04, PERF-09).
+func (s *FFTOnlyStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, _ Options, inParallel bool) error {
+	return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, inParallel)
 }

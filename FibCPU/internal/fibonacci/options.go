@@ -102,12 +102,13 @@ func normalizeOptions(opts Options) Options {
 // did not pin it.
 //
 // Scope of what this actually affects: the cache is only consulted by
-// bigfft.Mul/MulTo/Sqr/SqrTo (fft_core.go fftmulTo/fftsqrTo). The default Fast
-// Doubling FFT step goes through executeDoublingStepFFT, which transforms with
-// TransformWithBump and never reads the cache — so tuning these knobs does not
-// touch that path. The production callers it does reach are the
-// matrix-exponentiation calculator (matrix_ops.go, which calls smartMultiply
-// and smartSquare from fft.go) and internal/calibration/microbench.go.
+// bigfft.Mul/MulTo/Sqr/SqrTo (fft_core.go fftmulTo/fftsqrTo) and
+// TransformCachedWithBump. The default Fast Doubling FFT steps
+// (executeTakahashiStepFFT, executeFFTProductInto, executeDoublingStepFFT)
+// transform with TransformWithBump and never read the cache — so tuning these
+// knobs does not touch that path. The production callers it does reach are the
+// matrix-exponentiation calculator (matrix_ops.go) and
+// internal/calibration/microbench.go.
 //
 // No figure for the cache's effect is asserted here: the repo carries no
 // artifact measuring it, and no benchmark that would produce one —
@@ -154,7 +155,11 @@ func configureFFTCache(opts Options, n uint64) {
 	// not.
 	if n > 0 {
 		fibBytes := uint64(float64(n)*FibonacciGrowthFactor) / 8
-		if budget := FFTCacheMaxBytesFactor * fibBytes; budget > 0 && budget <= uint64(math.MaxInt) {
+		budget := uint64(FFTCacheMaxBytesCap)
+		if fibBytes < budget/FFTCacheMaxBytesFactor {
+			budget = FFTCacheMaxBytesFactor * fibBytes
+		}
+		if budget > 0 && budget <= uint64(math.MaxInt) {
 			config.MaxBytes = int(budget)
 		}
 	}

@@ -27,7 +27,11 @@ func (m *MockCalculator) Calculate(ctx context.Context, progressChan chan<- prog
 		return m.Fn(ctx, n)
 	}
 	if progressChan != nil {
-		progressChan <- progress.ProgressUpdate{CalculatorIndex: calcIndex, Value: 1.0}
+		select {
+		case progressChan <- progress.ProgressUpdate{CalculatorIndex: calcIndex, Value: 1.0}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	return m.Result, m.Err
 }

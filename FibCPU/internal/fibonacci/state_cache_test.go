@@ -49,10 +49,10 @@ func TestCalculatorStateCache_ReusesArena(t *testing.T) {
 func TestCalculatorStateCache_OverCapGoesToPool(t *testing.T) {
 	t.Parallel()
 	fd := &FastDoublingCalculator{}
-	// Sized so the arena exceeds maxCachedArenaWords (4M words) while staying
-	// far below maxArenaPoolWords: 50M * 0.694 / 64 * 10 ~= 5.4M words (N raised
-	// with the x15 -> x10 multiplier change so the premise stays valid, ADR-0009 R4).
-	const n = 50_000_000
+	// Sized so the ~2.66*wordsNeeded interior arena exceeds maxCachedArenaWords
+	// (4M words) while staying far below maxArenaPoolWords: 150M * 0.694 / 64 * 2.66
+	// ~= 4.32M words (PERF-02).
+	const n = 150_000_000
 
 	s := fd.acquireStateForN(n)
 	if s.arena == nil {
@@ -64,6 +64,23 @@ func TestCalculatorStateCache_OverCapGoesToPool(t *testing.T) {
 	fd.releaseState(s)
 	if fd.cachedState.Load() != nil {
 		t.Error("over-cap arena must not be retained in the calculator slot")
+	}
+}
+
+// TestCalculatorStateCache_OversizedBumpNotCached verifies that a state whose
+// arena fits within maxCachedArenaWords but whose bump scratch exceeds
+// maxCachedArenaWords is not pinned in the GC-immune slot (ANOM-04).
+func TestCalculatorStateCache_OversizedBumpNotCached(t *testing.T) {
+	t.Parallel()
+	fd := &FastDoublingCalculator{}
+
+	s := &CalculationState{FK: new(big.Int), FK1: new(big.Int), T1: new(big.Int), T2: new(big.Int), T3: new(big.Int)}
+	prepareStateForN(s, 2_000_000)
+	s.bump = bigfft.AcquireBumpAllocator(maxCachedArenaWords + 1)
+	fd.releaseState(s)
+
+	if fd.cachedState.Load() != nil {
+		t.Error("state with oversized bump scratch must not be retained in the calculator slot")
 	}
 }
 

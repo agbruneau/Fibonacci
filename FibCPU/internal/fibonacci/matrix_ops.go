@@ -14,7 +14,7 @@ import (
 // defaultStrassenThresholdBits is a package-level fallback threshold read by
 // multiplyMatrices ONLY when it is handed a zero strassenThreshold. In
 // production that never happens: normalizeOptions (options.go) rewrites a zero
-// Options.StrassenThreshold to the non-zero DefaultStrassenThreshold (3072)
+// Options.StrassenThreshold to the non-zero DefaultStrassenThreshold (1024)
 // before any matrix multiply, so the effective threshold always comes from the
 // caller's Options, not this atomic. The knob (and Set/GetDefaultStrassenThreshold)
 // therefore exists only as a test-only safety net for callers that bypass
@@ -34,15 +34,10 @@ func init() {
 // thread-safe. The caller is expected to pass a non-negative threshold that
 // fits in int32 (practical values are < 10^6).
 //
-// Out-of-range handling: the guard below can only fire where int is wider than
-// int32. Every target this project builds is 64-bit (amd64/arm64), so there a
-// value outside the int32 range is silently ignored — the stored threshold
-// keeps its previous value rather than wrapping to an unrelated one. How the
-// guard behaves on a 32-bit GOARCH is deliberately NOT asserted here: no build
-// and no test in this tree targets one, so such a claim could never be
-// contradicted by anything in the project and would be documentation no gate
-// backs. The invariant to rely on holds at any int width and is the whole
-// point of the guard: the stored threshold is never a wrapped value.
+// Out-of-range values outside [math.MinInt32, math.MaxInt32] are ignored so
+// narrowing int -> int32 never wraps on 64-bit targets; on 32-bit targets
+// every int is already in int32 range, preserving the same no-wrap invariant
+// across both 32-bit and 64-bit builds (ANOM-14).
 func SetDefaultStrassenThreshold(bits int) {
 	if bits < math.MinInt32 || bits > math.MaxInt32 {
 		return
@@ -99,6 +94,9 @@ func (c *localFFTCache) get(x *big.Int) (*bigfft.PolValues, error) {
 		if c.entries[i].src == x || c.entries[i].src.CmpAbs(x) == 0 {
 			return &c.entries[i].pv, nil
 		}
+	}
+	if c.count >= len(c.entries) {
+		return nil, fmt.Errorf("local FFT cache capacity (%d) exceeded", len(c.entries))
 	}
 	c.ba.Reset()
 	p := bigfft.PolyFromInt(x, c.k, c.m)
@@ -297,24 +295,60 @@ func shouldUseMatrixFFT(m1, m2 *matrix, fftThreshold int) bool {
 	return maxWordLenMatrix(m1) > minWords && maxWordLenMatrix(m2) > minWords
 }
 
-// multiplyMatrices dynamically decides between the classic and Strassen
-// multiplication algorithms.
-// The decision is based on a threshold on the bit size of the operands. For
-// smaller sizes, the classic version is used to avoid the overhead of
-// Strassen's additions.
+// isFibSymMatrix reports whether m satisfies the Fibonacci symmetric invariant
+// b == c and a - d == b (which holds for every Q^k and linear combination
+// x*Q + y*I, without assuming any determinant) (PERF-06).
+func isFibSymMatrix(m *matrix, scratch *big.Int) bool {
+	if m.b.Cmp(m.c) != 0 {
+		return false
+	}
+	scratch.Sub(m.a, m.d)
+	return scratch.Cmp(m.b) == 0
+}
+
+// multiplyMatrixFibSymmetric multiplies two Fibonacci symmetric matrices
+// (b == c and a - d == b) using only 3 products instead of 6–8:
 //
-// Parameters:
-//   - dest: The destination matrix.
-//   - m1: The first matrix operand.
-//   - m2: The second matrix operand.
-//   - state: The matrix state providing temporary storage.
-//   - inParallel: Whether to execute the operation in parallel.
-//   - fftThreshold: The threshold for using FFT-based multiplication.
-//   - strassenThreshold: The bit size threshold to switch to Strassen's algorithm.
+//	C11 = a1*a2 + b1*b2
+//	C22 = b1*b2 + d1*d2
+//	C12 = C21 = C11 - C22 = a1*a2 - d1*d2
 //
-// Returns:
-//   - error: An error if the calculation failed.
+// Proof: a1*b2 + b1*d2 = (b1+d1)*b2 + b1*d2 = b1*b2 + d1*b2 + b1*d2 =
+// (b1+d1)*(b2+d2) - d1*d2 = a1*a2 - d1*d2 (PERF-06).
+func multiplyMatrixFibSymmetric(ctx context.Context, dest, m1, m2 *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+	if shouldUseMatrixFFT(m1, m2, fftThreshold) {
+		state.fftProds[0] = matrixFFTProduct{dst: state.p1, x: m1.a, y: m2.a}
+		state.fftProds[1] = matrixFFTProduct{dst: state.p2, x: m1.b, y: m2.b}
+		state.fftProds[2] = matrixFFTProduct{dst: state.p3, x: m1.d, y: m2.d}
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:3], inParallel); err != nil {
+			return err
+		}
+	} else {
+		state.mulTasks[0] = multiplicationTask{&state.p1, m1.a, m2.a, fftThreshold}
+		state.mulTasks[1] = multiplicationTask{&state.p2, m1.b, m2.b, fftThreshold}
+		state.mulTasks[2] = multiplicationTask{&state.p3, m1.d, m2.d, fftThreshold}
+		if err := executeTasks[multiplicationTask, *multiplicationTask](ctx, state.mulTasks[:3], inParallel); err != nil {
+			return err
+		}
+	}
+
+	dest.a.Add(state.p1, state.p2)
+	dest.d.Add(state.p2, state.p3)
+	dest.b.Sub(dest.a, dest.d)
+	dest.c.Set(dest.b)
+	return nil
+}
+
+// multiplyMatrices dynamically selects the fastest exact multiplication
+// algorithm for m1*m2:
+//   - When both operands satisfy the Fibonacci symmetric invariant (b == c and
+//     a - d == b), it uses the 3-product identity (PERF-06).
+//   - Otherwise it switches between classic 2x2 (8 products) and
+//     Strassen-Winograd (7 products) based on strassenThreshold.
 func multiplyMatrices(ctx context.Context, dest, m1, m2 *matrix, state *matrixState, inParallel bool, fftThreshold, strassenThreshold int) error {
+	if isFibSymMatrix(m1, state.s1) && isFibSymMatrix(m2, state.s2) {
+		return multiplyMatrixFibSymmetric(ctx, dest, m1, m2, state, inParallel, fftThreshold)
+	}
 	strassenThresholdBits := strassenThreshold
 	if strassenThresholdBits == 0 {
 		strassenThresholdBits = GetDefaultStrassenThreshold()
@@ -453,7 +487,8 @@ func assembleStrassenResult(dest *matrix, state *matrixState) {
 
 // fftSqrMatrixElement squares x into dst using state.fftBump and
 // TransformCachedWithBump (preserving ADR-0010 R1 cache replay wins while
-// reusing state.fftBump across the 3 squarings) (PERF-10, ANOM-08).
+// reusing state.fftBump across forward, pointwise, and inverse phases)
+// (PERF-06, PERF-10, ANOM-08).
 func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	if x.Sign() == 0 {
 		dst.SetInt64(0)
@@ -471,11 +506,15 @@ func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	}
 	defer pv.Release()
 
-	v, err := pv.Sqr()
+	ba.Reset()
+	v, err := pv.SqrWithBump(ba)
 	if err != nil {
 		return err
 	}
 	defer v.Release()
+	// Release forward transform early before InvTransformWithBump allocates
+	// the output Poly backing array (idempotent with defer above).
+	pv.Release()
 
 	ba.Reset()
 	p, err := v.InvTransformWithBump(ba)
@@ -486,6 +525,60 @@ func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	p.M = m
 	p.IntToBigInt(dst)
 	return nil
+}
+
+// squareTwoMatrixElementsFFT computes state.t2 = b² and state.t3 = d² locally
+// via bigfft using state.fftBump and TransformCachedWithBump for Fibonacci
+// Q^(2^i) powers whose determinant is known (PERF-06).
+func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixState, inParallel bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before matrix FFT squaring: %w", err)
+	}
+
+	maxWords := max(len(mat.b.Bits()), len(mat.d.Bits()))
+	warmFFTPoolsForOperandBits(max(mat.b.BitLen(), mat.d.BitLen()), 0)
+	ba := acquireMatrixBump(state, 2*maxWords)
+
+	if !inParallel {
+		if err := fftSqrMatrixElement(state.t2, mat.b, ba); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
+		}
+		return fftSqrMatrixElement(state.t3, mat.d, ba)
+	}
+
+	k, m := bigfft.GetFFTParams(2*maxWords + FFTSafetyMarginWords)
+	nWords := bigfft.ValueSize(k, m, 2)
+
+	ba.Reset()
+	var bPoly, dPoly bigfft.PolValues
+	parErr := executeParallel2(ctx,
+		func() error {
+			workerBA := bigfft.AcquireBumpAllocator(bigfft.EstimateBumpCapacity(2 * maxWords))
+			defer bigfft.ReleaseBumpAllocator(workerBA)
+			pd := bigfft.PolyFromInt(mat.d, k, m)
+			var dErr error
+			dPoly, dErr = pd.TransformCachedWithBump(nWords, workerBA)
+			return dErr
+		},
+		func() error {
+			pb := bigfft.PolyFromInt(mat.b, k, m)
+			var bErr error
+			bPoly, bErr = pb.TransformCachedWithBump(nWords, ba)
+			return bErr
+		},
+	)
+	if parErr != nil {
+		bPoly.Release()
+		dPoly.Release()
+		return parErr
+	}
+	defer bPoly.Release()
+	defer dPoly.Release()
+
+	return executeTwoFFTSquares(ctx, &bPoly, &dPoly, state.t2, state.t3, m, ba, true)
 }
 
 // squareThreeMatrixElementsFFT computes state.t1 = a², state.t2 = b², and
@@ -558,49 +651,88 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 		if sqrErr != nil {
 			return sqrErr
 		}
-		return fftInvTransformPolValues(&state.t1, m, v)
+		aPoly.Release()
+		return fftInvTransformPolValues(state.t1, m, v, nil)
 	}
 	op2 := func() error {
 		v, sqrErr := bPoly.Sqr()
 		if sqrErr != nil {
 			return sqrErr
 		}
-		return fftInvTransformPolValues(&state.t2, m, v)
+		bPoly.Release()
+		return fftInvTransformPolValues(state.t2, m, v, nil)
 	}
 	op3 := func() error {
-		v, sqrErr := dPoly.Sqr()
+		ba.Reset()
+		v, sqrErr := dPoly.SqrWithBump(ba)
 		if sqrErr != nil {
 			return sqrErr
 		}
-		return fftInvTransformPolValues(&state.t3, m, v)
+		dPoly.Release()
+		return fftInvTransformPolValues(state.t3, m, v, ba)
 	}
 	return executeParallel3(ctx, op1, op2, op3)
+}
+
+// squareFibPowerMatrix squares a Fibonacci Q^(2^i) matrix with known
+// determinant s = state.knownFibDet in {-1, +1} using only 2 squarings
+// (b² and d², omitting the largest element a²):
+//
+//	dest.a = 4*b² - d² + 2*s
+//	dest.d = b² + d²
+//	dest.b = dest.c = dest.a - dest.d
+//
+// Derivation: a = b + d and a*d - b² = s => b*d = b² - d² + s =>
+// a² = b² + 2*b*d + d² = 3*b² - d² + 2*s (PERF-06).
+func squareFibPowerMatrix(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
+	minWords := bigfft.FFTThresholdWords()
+	useFFT := fftThreshold > 0 &&
+		mat.b.BitLen() > fftThreshold && mat.d.BitLen() > fftThreshold &&
+		len(mat.b.Bits()) > minWords && len(mat.d.Bits()) > minWords
+	if useFFT {
+		if err := squareTwoMatrixElementsFFT(ctx, mat, state, inParallel); err != nil {
+			return err
+		}
+	} else {
+		state.sqrTasks[0] = squaringTask{&state.t2, mat.b, fftThreshold}
+		state.sqrTasks[1] = squaringTask{&state.t3, mat.d, fftThreshold}
+		if err := executeTasks[squaringTask, *squaringTask](ctx, state.sqrTasks[:2], inParallel); err != nil {
+			return err
+		}
+	}
+
+	dest.a.Lsh(state.t2, 2)
+	dest.a.Sub(dest.a, state.t3)
+	if state.knownFibDet < 0 {
+		subTwoInPlace(dest.a)
+	} else {
+		addTwoInPlace(dest.a)
+	}
+	dest.d.Add(state.t2, state.t3)
+	dest.b.Sub(dest.a, dest.d)
+	dest.c.Set(dest.b)
+	return nil
 }
 
 // squareSymmetricMatrix computes the square of a symmetric matrix.
 //
 // This function reduces the number of integer multiplications required to
 // square a symmetric matrix (where b == c):
-//   - For any matrix satisfying a - d == b (all Fibonacci Q^k powers),
-//     b*(a+d) = (a-d)*(a+d) = a² - d² is deduced from the already-computed
-//     squares a² and d², reducing 4 multiplications to 3 squarings (PERF-10, ANOM-08).
+//   - For Q^(2^i) powers whose determinant is provided in state.knownFibDet
+//     ({-1, +1}) and a - d == b, it computes only 2 squarings (b², d²) (PERF-06).
+//   - For any other matrix satisfying a - d == b, b*(a+d) = a² - d² reduces 4
+//     multiplications to 3 squarings (PERF-10, ANOM-08).
 //   - For arbitrary symmetric matrices (a - d != b), the general 4-product path
 //     (3 squarings + 1 multiplication via executeMixedTasks) is preserved.
-//
-// Parameters:
-//   - dest: The destination matrix.
-//   - mat: The symmetric matrix to square.
-//   - state: The matrix state providing temporary storage.
-//   - inParallel: Whether to execute the operation in parallel.
-//   - fftThreshold: The threshold for using FFT-based multiplication.
-//
-// Returns:
-//   - error: An error if the calculation failed.
 func squareSymmetricMatrix(ctx context.Context, dest, mat *matrix, state *matrixState, inParallel bool, fftThreshold int) error {
 	// Check the Fibonacci symmetric invariant a - d == b in O(words) without
-	// mutating mat: when satisfied, b*(a+d) == a² - d² (PERF-10, ANOM-08).
+	// mutating mat.
 	state.t5.Sub(mat.a, mat.d)
 	isFibSym := state.t5.Cmp(mat.b) == 0
+
+	if isFibSym && state.knownFibDet != 0 {
+		return squareFibPowerMatrix(ctx, dest, mat, state, inParallel, fftThreshold)
+	}
 
 	if isFibSym {
 		minWords := bigfft.FFTThresholdWords()

@@ -48,38 +48,39 @@ func TestShouldParallelizeMultiplication(t *testing.T) {
 
 	t.Run("Should not parallelize when FFT threshold is low", func(t *testing.T) {
 		t.Parallel()
-		// Create numbers that would normally trigger parallelization
-		// But with low FFT threshold, FFT will be used instead of parallel multiplication
+		// Operands are 5001 bits (> FFTThreshold=4000 and <= ParallelFFTThreshold):
+		// FFT will be used and outer parallelism must be disabled to avoid
+		// contention (ANOM-13).
 		fk := new(big.Int).Exp(big.NewInt(2), big.NewInt(5000), nil)
 		fk1 := new(big.Int).Exp(big.NewInt(2), big.NewInt(5000), nil)
 
 		opts := Options{
-			ParallelThreshold: 4096,
-			FFTThreshold:      10000, // Low FFT threshold - FFT will be used instead
+			ParallelThreshold: 1024,
+			FFTThreshold:      4000,
 		}
 
-		shouldParallel := shouldParallelizeMultiplicationCached(opts, fk.BitLen(), fk1.BitLen())
-		// The function checks if FFT will be used, and if so, doesn't parallelize
-		// However, the actual logic might still parallelize if bit length is high enough
-		// So we just verify the function doesn't panic
-		_ = shouldParallel // May be true or false depending on implementation
+		if shouldParallelizeMultiplicationCached(opts, fk.BitLen(), fk1.BitLen()) {
+			t.Error("Should not parallelize when operands exceed FFTThreshold but stay below ParallelFFTThreshold")
+		}
 	})
 
-	t.Run("Edge case: exactly at threshold", func(t *testing.T) {
+	t.Run("Edge case: at and just above threshold", func(t *testing.T) {
 		t.Parallel()
-		// Create numbers exactly at threshold
-		fk := new(big.Int).Exp(big.NewInt(2), big.NewInt(4096), nil)
-		fk1 := new(big.Int).Exp(big.NewInt(2), big.NewInt(4096), nil)
-
 		opts := Options{
 			ParallelThreshold: 4096,
-			FFTThreshold:      1000000, // High FFT threshold
+			FFTThreshold:      1_000_000,
 		}
 
-		shouldParallel := shouldParallelizeMultiplicationCached(opts, fk.BitLen(), fk1.BitLen())
-		// Should parallelize when >= threshold
-		if !shouldParallel {
-			t.Error("Should parallelize when bit length equals threshold")
+		// 2^4096 - 1 has BitLen == 4096 (at threshold -> strict '>' returns false).
+		atThresh := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 4096), big.NewInt(1))
+		if shouldParallelizeMultiplicationCached(opts, atThresh.BitLen(), atThresh.BitLen()) {
+			t.Error("Should not parallelize when bit length strictly equals threshold")
+		}
+
+		// 2^4096 has BitLen == 4097 (strictly above threshold -> returns true).
+		aboveThresh := new(big.Int).Lsh(big.NewInt(1), 4096)
+		if !shouldParallelizeMultiplicationCached(opts, aboveThresh.BitLen(), aboveThresh.BitLen()) {
+			t.Error("Should parallelize when bit length exceeds threshold")
 		}
 	})
 }
@@ -93,28 +94,23 @@ func TestShouldParallelizeMultiplication(t *testing.T) {
 func TestAcquireStateForN_HugeN_NoPanic(t *testing.T) {
 	t.Parallel()
 
-	naive := func(n uint64) (int, int) {
-		w := int(float64(n)*FibonacciGrowthFactor)/64 + 1
-		return w, w * 10
-	}
-	for _, n := range []uint64{1001, 100_000, 1_000_000, 1_000_000_000, 1_000_000_000_000} {
-		wGot, tGot := acquireSizingForN(n)
-		wWant, tWant := naive(n)
-		if float64(n)*FibonacciGrowthFactor >= float64(math.MaxInt) {
-			// 32-bit targets only (n = 10^12): the naive int conversion would
-			// overflow, which is the case the clamp exists for.
-			wWant, tWant = memory.MaxReasonableWords/10, memory.MaxReasonableWords
-		}
-		if wGot != wWant || tGot != tWant {
-			t.Errorf("acquireSizingForN(%d) = (%d,%d), want (%d,%d)", n, wGot, tGot, wWant, tWant)
+	for _, n := range []uint64{1001, 100_000, 1_000_000, 1_000_000_000, 10_000_000_000, 1_000_000_000_000} {
+		wGot, sGot, tGot := acquireSizingForN(n)
+		wWant, sWant, tWant := memory.ArenaSizingForN(n)
+		if wGot != wWant || sGot != sWant || tGot != tWant {
+			t.Errorf("acquireSizingForN(%d) = (%d,%d,%d), want (%d,%d,%d)", n, wGot, sGot, tGot, wWant, sWant, tWant)
 		}
 	}
 
-	// MaxUint64: must clamp, not produce a garbage/overflowed value.
-	w, total := acquireSizingForN(math.MaxUint64)
-	if total != memory.MaxReasonableWords || w != memory.MaxReasonableWords/10 {
-		t.Errorf("acquireSizingForN(MaxUint64) = (%d,%d), want (%d,%d)",
-			w, total, memory.MaxReasonableWords/10, memory.MaxReasonableWords)
+	// MaxUint64: must not overflow or invoke float->int UB; clamps on 32-bit
+	// and stays strictly within MaxReasonableWords on 64-bit.
+	w, slot, total := acquireSizingForN(math.MaxUint64)
+	if w <= 0 || slot <= 0 || total <= 0 || total > memory.MaxReasonableWords {
+		t.Errorf("acquireSizingForN(MaxUint64) = (%d,%d,%d), want positive values <= %d",
+			w, slot, total, memory.MaxReasonableWords)
+	}
+	if bits.UintSize == 32 && total != memory.MaxReasonableWords {
+		t.Errorf("32-bit acquireSizingForN(MaxUint64) total = %d, want clamp %d", total, memory.MaxReasonableWords)
 	}
 
 	// Release path stays intact for a normal acquisition.

@@ -142,24 +142,16 @@ func (f *DefaultFactory) Create(name string) (Calculator, error) {
 //   - Calculator: The Calculator instance.
 //   - error: An error if the calculator type is not registered.
 func (f *DefaultFactory) Get(name string) (Calculator, error) {
-	// Check cache first with read lock
+	// Check cache and resolve creator under read lock so user-registered
+	// creators never run while f.mu is held (ANOM-12).
 	f.mu.RLock()
 	if calc, exists := f.calculators[name]; exists {
 		f.mu.RUnlock()
 		return calc, nil
 	}
+	creator, ok := f.creators[name]
 	f.mu.RUnlock()
 
-	// Create new calculator with write lock
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// Double-check after acquiring write lock
-	if calc, exists := f.calculators[name]; exists {
-		return calc, nil
-	}
-
-	creator, ok := f.creators[name]
 	if !ok {
 		return nil, fmt.Errorf("unknown calculator: %s", name)
 	}
@@ -167,6 +159,12 @@ func (f *DefaultFactory) Get(name string) (Calculator, error) {
 	calc, err := NewCalculator(creator())
 	if err != nil {
 		return nil, err
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if existing, exists := f.calculators[name]; exists {
+		return existing, nil
 	}
 	f.calculators[name] = calc
 	return calc, nil
@@ -204,19 +202,43 @@ func (f *DefaultFactory) List() []string {
 // Returns:
 //   - map[string]Calculator: A map of calculator names to Calculator instances.
 func (f *DefaultFactory) GetAll() map[string]Calculator {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	type pendingCreator struct {
+		name    string
+		creator func() CoreCalculator
+	}
 
-	// Ensure all calculators are initialized
+	// Snapshot uninitialized creators under read lock so user-registered
+	// creators execute without holding f.mu (ANOM-12).
+	f.mu.RLock()
+	var missing []pendingCreator
 	for name, creator := range f.creators {
 		if _, exists := f.calculators[name]; !exists {
-			if calc, err := NewCalculator(creator()); err == nil {
-				f.calculators[name] = calc
+			missing = append(missing, pendingCreator{name: name, creator: creator})
+		}
+	}
+	f.mu.RUnlock()
+
+	if len(missing) > 0 {
+		created := make(map[string]Calculator, len(missing))
+		for _, p := range missing {
+			if calc, err := NewCalculator(p.creator()); err == nil {
+				created[p.name] = calc
 			}
+		}
+		if len(created) > 0 {
+			f.mu.Lock()
+			for name, calc := range created {
+				if _, exists := f.calculators[name]; !exists {
+					f.calculators[name] = calc
+				}
+			}
+			f.mu.Unlock()
 		}
 	}
 
 	// Return a copy to prevent external modifications
+	f.mu.RLock()
+	defer f.mu.RUnlock()
 	result := make(map[string]Calculator, len(f.calculators))
 	for name, calc := range f.calculators {
 		result[name] = calc

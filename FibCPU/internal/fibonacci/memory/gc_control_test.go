@@ -634,6 +634,108 @@ func TestGCController_UnbalancedEnd_DoesNotClobberGlobalState(t *testing.T) {
 	}
 }
 
+// TestGCController_NestedLargerN_RaisesMemoryLimit verifies that when a nested
+// controller with a larger n begins while a smaller controller is already
+// active (and no user GOMEMLIMIT was set), GOMEMLIMIT is monotonically raised
+// to cover the larger calculation, then restored on the last End (ANOM-02, PERF-03).
+//
+// Not parallel: mutates and probes process-global GOGC and GOMEMLIMIT.
+func TestGCController_NestedLargerN_RaisesMemoryLimit(t *testing.T) {
+	origPercent := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	cSmall := NewGCController("auto", 2_000_000, nil)
+	cLarge := NewGCController("auto", 1_000_000_000, nil)
+
+	cSmall.Begin()
+	defer cSmall.End()
+	limitSmall := debug.SetMemoryLimit(-1)
+
+	cLarge.Begin()
+	limitLarge := debug.SetMemoryLimit(-1)
+	wantFloor := saturatingDouble(EstimateMemoryUsage(1_000_000_000).TotalBytes)
+	if limitLarge < wantFloor {
+		t.Errorf("nested larger Begin did not raise GOMEMLIMIT: got %d, want >= %d", limitLarge, wantFloor)
+	}
+	if limitLarge <= limitSmall {
+		t.Errorf("nested larger GOMEMLIMIT (%d) should exceed smaller (%d)", limitLarge, limitSmall)
+	}
+
+	cLarge.End()
+	cSmall.End()
+	if restored := debug.SetMemoryLimit(-1); restored != math.MaxInt64 {
+		t.Errorf("GOMEMLIMIT not restored after nested End: got %d", restored)
+	}
+}
+
+// TestGCController_DoubleBeginEnd_Idempotent verifies that repeated Begin() or
+// End() calls on the same controller instance are idempotent and cannot corrupt
+// gcActiveDepth (ANOM-02).
+//
+// Not parallel: mutates and probes process-global GC state.
+func TestGCController_DoubleBeginEnd_Idempotent(t *testing.T) {
+	origPercent := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	gc := NewGCController("auto", 2_000_000, nil)
+	gc.Begin()
+	gc.Begin() // idempotent no-op
+
+	gcGlobalMu.Lock()
+	depth := gcActiveDepth
+	gcGlobalMu.Unlock()
+	if depth != 1 {
+		t.Errorf("double Begin() incremented gcActiveDepth to %d, want 1", depth)
+	}
+
+	gc.End()
+	gc.End() // idempotent no-op
+
+	gcGlobalMu.Lock()
+	finalDepth := gcActiveDepth
+	gcGlobalMu.Unlock()
+	if finalDepth != 0 {
+		t.Errorf("double End() left gcActiveDepth = %d, want 0", finalDepth)
+	}
+}
+
+// TestGCController_MixedAggressiveAuto_PreservesDeferredGC verifies that when
+// an aggressive controller finishes while an auto controller is still active,
+// the final End() of the auto controller still executes the deferred
+// synchronous runtime.GC() requested by the aggressive caller (ANOM-02).
+//
+// Not parallel: observes process-wide GC cycle count and mutates GOGC/GOMEMLIMIT.
+func TestGCController_MixedAggressiveAuto_PreservesDeferredGC(t *testing.T) {
+	origPercent := debug.SetGCPercent(100)
+	defer debug.SetGCPercent(origPercent)
+	origLimit := debug.SetMemoryLimit(math.MaxInt64)
+	defer debug.SetMemoryLimit(origLimit)
+
+	runtime.GC()
+	_, before := readDebugMetrics()
+
+	cAuto := NewGCController("auto", 2_000_000, nil)
+	cAggr := NewGCController("aggressive", 100, nil)
+
+	cAuto.Begin()
+	cAggr.Begin()
+	cAggr.End() // cAuto still active -> GC deferred until last End
+	_, mid := readDebugMetrics()
+	if mid != before {
+		t.Errorf("aggressive End while auto active ran GC early: before=%d mid=%d", before, mid)
+	}
+
+	cAuto.End() // last End -> deferred aggressive GC must run now
+	_, after := readDebugMetrics()
+	if after <= mid {
+		t.Errorf("final End did not execute deferred aggressive runtime.GC(): mid=%d after=%d", mid, after)
+	}
+}
+
 // TestGCController_NoReadMemStatsInSource is a static regression guard
 // ensuring gc_control.go never reintroduces stop-the-world runtime.ReadMemStats
 // calls (PERF-01, ANOM-01).

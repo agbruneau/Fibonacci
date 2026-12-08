@@ -48,6 +48,9 @@ func NewMatrixFramework() *MatrixFramework {
 //   - *big.Int: The calculated Fibonacci number F(n).
 //   - error: An error if one occurred (e.g., context cancellation).
 func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options, state *matrixState) (*big.Int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("matrix exponentiation calculation canceled before start: %w", err)
+	}
 	if n == 0 {
 		return big.NewInt(0), nil
 	}
@@ -70,7 +73,7 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 		// a signed shift count, so no uint conversion is needed.
 		bitSet := (exponent>>i)&1 == 1
 		isLast := i == numBits-1
-		if err := f.executeMatrixStep(ctx, state, &resInitialized, bitSet, isLast, useParallel, normalizedOpts); err != nil {
+		if err := f.executeMatrixStep(ctx, state, &resInitialized, i, bitSet, isLast, useParallel, normalizedOpts); err != nil {
 			return nil, fmt.Errorf("matrix step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
 
@@ -113,7 +116,7 @@ func (f *MatrixFramework) ExecuteMatrixLoop(ctx context.Context, reporter progre
 // as FastDoubling (PERF-10, ANOM-08).
 func shouldParallelizeMatrix(opts Options, minOpBits, maxOpBits int) bool {
 	if opts.FFTThreshold > 0 && minOpBits > opts.FFTThreshold {
-		return maxOpBits > ParallelFFTThreshold
+		return maxOpBits > ParallelFFTThreshold && maxOpBits <= ParallelFFTMaxBits
 	}
 	parallelThreshold := opts.ParallelThreshold
 	if parallelThreshold == 0 {
@@ -122,12 +125,32 @@ func shouldParallelizeMatrix(opts Options, minOpBits, maxOpBits int) bool {
 	return maxOpBits > parallelThreshold
 }
 
+// squareFibPower runs f.SquareFunc on Q^(2^stepIdx) with state.knownFibDet set
+// to det(Q^(2^stepIdx)) (-1 for stepIdx==0, +1 for stepIdx>=1) and always
+// restores state.knownFibDet to 0 afterward (PERF-06).
+func (f *MatrixFramework) squareFibPower(
+	ctx context.Context,
+	dest, mat *matrix,
+	state *matrixState,
+	stepIdx int,
+	inParallel bool,
+	fftThreshold int,
+) error {
+	if stepIdx == 0 {
+		state.knownFibDet = -1
+	} else {
+		state.knownFibDet = 1
+	}
+	defer func() { state.knownFibDet = 0 }()
+	return f.SquareFunc(ctx, dest, mat, state, inParallel, fftThreshold)
+}
+
 // executeMatrixStep executes one binary-exponentiation iteration of Q^(n-1):
 //   - On the first set bit (*resInitialized == false), res is still the
 //     identity matrix I, so I*p = p is assigned in O(1) via pointer swap
-//     (avoiding 7-8 multiplications and any 4-element copy). If more bits
-//     follow, the swapped power (now in state.res) is squared directly into
-//     state.p (PERF-08).
+//     (avoiding multiplications and any 4-element copy). If more bits follow,
+//     the swapped power (now in state.res) is squared directly into state.p
+//     (PERF-08).
 //   - On the final bit (isLast == true, always set for exponent > 0) when res
 //     is already initialized, only the returned top-left entry
 //     res.a = res.a*p.a + res.b*p.c is computed via 2 multiplications instead
@@ -136,6 +159,7 @@ func (f *MatrixFramework) executeMatrixStep(
 	ctx context.Context,
 	state *matrixState,
 	resInitialized *bool,
+	stepIdx int,
 	bitSet, isLast, useParallel bool,
 	opts Options,
 ) error {
@@ -145,7 +169,7 @@ func (f *MatrixFramework) executeMatrixStep(
 		if !isLast {
 			resBits := maxBitLenMatrix(state.res)
 			inParallel := useParallel && shouldParallelizeMatrix(opts, resBits, resBits)
-			if err := f.SquareFunc(ctx, state.p, state.res, state, inParallel, opts.FFTThreshold); err != nil {
+			if err := f.squareFibPower(ctx, state.p, state.res, state, stepIdx, inParallel, opts.FFTThreshold); err != nil {
 				return fmt.Errorf("matrix squaring failed: %w", err)
 			}
 		}
@@ -171,7 +195,7 @@ func (f *MatrixFramework) executeMatrixStep(
 	if !isLast {
 		pBits := maxBitLenMatrix(state.p)
 		inParallel := useParallel && shouldParallelizeMatrix(opts, pBits, pBits)
-		if err := f.SquareFunc(ctx, state.tempMatrix, state.p, state, inParallel, opts.FFTThreshold); err != nil {
+		if err := f.squareFibPower(ctx, state.tempMatrix, state.p, state, stepIdx, inParallel, opts.FFTThreshold); err != nil {
 			return fmt.Errorf("matrix squaring failed: %w", err)
 		}
 		state.p, state.tempMatrix = state.tempMatrix, state.p
@@ -181,8 +205,20 @@ func (f *MatrixFramework) executeMatrixStep(
 
 // multiplyFinalMatrixEntry computes only the top-left coefficient
 // res.a = res.a*p.a + res.b*p.c on the final bit of binary exponentiation,
-// cutting the last (most expensive) step from 7-8 products down to 2 (PERF-08).
+// cutting the last (most expensive) step down to 2 products and routing FFT
+// operands through executeMatrixFFTProducts to reuse state.fftBump and
+// localFFTCache (PERF-06, PERF-08).
 func multiplyFinalMatrixEntry(ctx context.Context, state *matrixState, inParallel bool, fftThreshold int) error {
+	if shouldUseMatrixFFT(state.res, state.p, fftThreshold) {
+		state.fftProds[0] = matrixFFTProduct{dst: state.t1, x: state.res.a, y: state.p.a}
+		state.fftProds[1] = matrixFFTProduct{dst: state.t2, x: state.res.b, y: state.p.c}
+		if err := executeMatrixFFTProducts(ctx, state, state.fftProds[:2], inParallel); err != nil {
+			return err
+		}
+		state.res.a.Add(state.t1, state.t2)
+		return nil
+	}
+
 	if inParallel {
 		op1 := func() error {
 			var err error

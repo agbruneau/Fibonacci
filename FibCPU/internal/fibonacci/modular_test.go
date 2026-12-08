@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"testing"
 )
@@ -95,29 +96,32 @@ func TestFastDoublingMod_InvalidModulus(t *testing.T) {
 	}
 }
 
-// TestFastDoublingMod_Uint64Path_AllK1To18 verifies the 0-alloc uint64 fast
-// path for every 10^K (1 <= K <= 18) plus edge moduli (1, 2, 10^9+7, 2^63-1)
-// across even and odd n (PERF-11, ANOM-14).
-func TestFastDoublingMod_Uint64Path_AllK1To18(t *testing.T) {
+// TestFastDoublingMod_Uint64Path_AllK1To19 verifies the 0-alloc uint64 fast
+// path for every 10^K (1 <= K <= 19) plus edge moduli (1, 2, 10^9+7, 2^63-1,
+// 2^63, math.MaxUint64) across even and odd n (PERF-08, PERF-11, ANOM-14).
+func TestFastDoublingMod_Uint64Path_AllK1To19(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	indices := []uint64{0, 1, 2, 3, 10, 46, 47, 92, 93, 94, 95, 500, 501, 1000, 1001}
+	indices := []uint64{0, 1, 2, 3, 4, 5, 10, 46, 47, 92, 93, 94, 95, 500, 501, 1000, 1001}
 	fullVals := make(map[uint64]*big.Int, len(indices))
 	for _, n := range indices {
 		fullVals[n] = independentFastDoubling(n)
 	}
 
-	moduli := make([]*big.Int, 0, 22)
+	moduli := make([]*big.Int, 0, 26)
 	moduli = append(moduli,
 		big.NewInt(1),
 		big.NewInt(2),
+		big.NewInt(3),
 		big.NewInt(1_000_000_007),
 		new(big.Int).SetUint64((uint64(1)<<63)-1),
+		new(big.Int).SetUint64(uint64(1)<<63),
+		new(big.Int).SetUint64(math.MaxUint64),
 	)
 	p10 := big.NewInt(1)
 	ten := big.NewInt(10)
-	for k := 1; k <= 18; k++ {
+	for k := 1; k <= 19; k++ {
 		p10 = new(big.Int).Mul(p10, ten)
 		moduli = append(moduli, p10)
 	}
@@ -137,26 +141,28 @@ func TestFastDoublingMod_Uint64Path_AllK1To18(t *testing.T) {
 }
 
 // TestFastDoublingMod_Uint64ZeroAllocs locks in zero heap allocations inside
-// fastDoublingModUint64 for K <= 18 (PERF-11, ANOM-14).
+// fastDoublingModUint64 for K <= 19 (including 10^19 and math.MaxUint64)
+// (PERF-08, PERF-11, ANOM-14).
 func TestFastDoublingMod_Uint64ZeroAllocs(t *testing.T) {
 	if raceDetectorEnabled() {
 		t.Skip("allocation count is inflated by -race instrumentation")
 	}
 	ctx := context.Background()
-	const mod18 = uint64(1_000_000_000_000_000_000)
-	var sink uint64
-	allocs := testing.AllocsPerRun(100, func() {
-		v, err := fastDoublingModUint64(ctx, 1_000_000_000, mod18)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+	for _, mod := range []uint64{1_000_000_000_000_000_000, 10_000_000_000_000_000_000, math.MaxUint64} {
+		var sink uint64
+		allocs := testing.AllocsPerRun(100, func() {
+			v, err := fastDoublingModUint64(ctx, 1_000_000_000, mod)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			sink = v
+		})
+		if sink == 0 {
+			t.Fatalf("unexpected zero result for F(10^9) mod %d", mod)
 		}
-		sink = v
-	})
-	if sink == 0 {
-		t.Fatal("unexpected zero result for F(10^9) mod 10^18")
-	}
-	if allocs != 0 {
-		t.Errorf("fastDoublingModUint64 allocated %.1f allocs/run, want 0", allocs)
+		if allocs != 0 {
+			t.Errorf("fastDoublingModUint64(mod=%d) allocated %.1f allocs/run, want 0", mod, allocs)
+		}
 	}
 }
 
@@ -224,10 +230,12 @@ func TestFastDoublingMod_BigIntAndBarrettEquivalence(t *testing.T) {
 
 	// Exercise the real > 50,000-digit Barrett + bigfft.MulTo/SqrTo tier at
 	// K = 60,000 digits (~199,316 bits > defaultBarrettBitThreshold=166,096).
+	// n = 1_000_000 ensures interior operands (n/4 = 250K -> ~173K bits) cross
+	// bigfft.FFTThresholdWords so both sqrBarrett and mulBarrett hit FFT.
 	t.Run("Barrett_FFT_60K_Digits", func(t *testing.T) {
 		t.Parallel()
 		m60k := new(big.Int).Exp(big.NewInt(10), big.NewInt(60_000), nil)
-		for _, n := range []uint64{400_000, 400_001} {
+		for _, n := range []uint64{1_000_000, 1_000_001} {
 			gotBarrett, err := FastDoublingMod(ctx, n, m60k)
 			if err != nil {
 				t.Fatalf("FastDoublingMod(n=%d, 10^60000) error: %v", n, err)

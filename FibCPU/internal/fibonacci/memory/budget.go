@@ -42,36 +42,35 @@ type MemoryEstimate struct {
 	TotalBytes     uint64
 }
 
-// Multipliers over the byte size of F(n). They are an empirical envelope, not
-// a derivation: see EstimateMemoryUsage for the measurements they are fitted
-// to and for why a closed form is out of reach here.
+// Multipliers and physical ceilings over the byte size of F(n). Below the
+// cache and pool-warming caps (n <= ~50M), the linear multipliers sum to 180
+// (6 + 10 + 48 + 2 + 114), preserving the 2026-09 worst-algorithm envelope
+// across 100K..100M. Above 100M, capping the two bounded subsystems
+// (TransformCache at 512 MiB and sync.Pool pre-warming at 768 MiB) prevents the
+// 10x overshoot that previously predicted 145.5 GiB at F(10B) against 14.37 GiB
+// measured RSS (PERF-03).
 const (
-	// stateMultiplier covers, for the three calculators the default --algo all
-	// runs concurrently: the CalculationArena (10 words per word of F(n) since
-	// ADR-0009 R4), the five big.Int slots carved from it, and the deep copy
-	// ReleaseStateWithResult makes of the result.
-	stateMultiplier = 36
-	// fftBufferMultiplier covers the bump scratch (EstimateBumpCapacity sizes
-	// it at roughly 4x the operand) plus the PolValues alive across one
-	// doubling step: two forward transforms, three products, three inverses,
-	// each about twice its operand.
-	fftBufferMultiplier = 39
-	// cacheMultiplier matches fibonacci.FFTCacheMaxBytesFactor, the MaxBytes
-	// bound configureFFTCache installs on the transform cache (audit M-08).
-	// Before that bound the cache was capped in entries only, so this line of
-	// the estimate was unrelated to what the cache could actually hold.
+	// stateMultiplier covers the CalculationArena (~2.66x F(n)) plus the
+	// detached final result (~1.0x) and concurrent state headroom.
+	stateMultiplier = 6
+	// fftBufferMultiplier covers the FFT bump scratch (~2x) plus live PolValues
+	// and Poly buffers across a doubling step.
+	fftBufferMultiplier = 10
+	// cacheMultiplier matches fibonacci.FFTCacheMaxBytesFactor, capped at
+	// cacheMaxBytes to match fibonacci.FFTCacheMaxBytesCap (audit M-08, PERF-03).
 	cacheMultiplier = 48
-	// overheadMultiplier is dominated by sync.Pool pre-warming, which is what
-	// the old estimate missed entirely: PreWarmPools puts up to six buffers in
-	// each of four pools, and every buffer is rounded UP to the next
-	// power-of-four size class, so it can reach four times the size actually
-	// requested. GC headroom and runtime structures are in here too.
-	//
-	// The four multipliers are a DESCRIPTIVE split of a single calibrated
-	// total: it is the sum that is fitted to the measurements below, not each
-	// term independently. Moving weight between them (as the M-08 cache bound
-	// did, 4 -> 48) must keep the sum constant or the envelope test fails.
-	overheadMultiplier = 57
+	// cacheMaxBytes is the hard ceiling on global FFT transform cache bytes,
+	// mirroring fibonacci.FFTCacheMaxBytesCap (512 MiB).
+	cacheMaxBytes uint64 = 512 << 20
+	// overheadLinearMultiplier covers GC/runtime metadata that scales linearly
+	// with operand size at 1B..10B.
+	overheadLinearMultiplier = 2
+	// overheadPoolWarmMultiplier covers sync.Pool pre-warming (up to 6 buffers
+	// rounded up to power-of-four size classes) and --algo all concurrency up to
+	// overheadPoolWarmMaxBytes (6 * 128 MiB = 768 MiB, matching bigfft's max
+	// pre-warmed wordSlicePools class) (PERF-03).
+	overheadPoolWarmMultiplier        = 114
+	overheadPoolWarmMaxBytes   uint64 = 768 << 20
 
 	// baselineBytes is the floor that applies as soon as the FFT machinery is
 	// engaged at all. It is not proportional to n: the smallest pool size
@@ -132,8 +131,9 @@ func EstimateMemoryUsage(n uint64) MemoryEstimate {
 	// Defense-in-depth — for realistic n the result is bit-identical.
 	stateBytes := satMul(bytesPerFib, stateMultiplier)
 	fftBytes := satMul(bytesPerFib, fftBufferMultiplier)
-	cacheBytes := satMul(bytesPerFib, cacheMultiplier)
-	overheadBytes := satMul(bytesPerFib, overheadMultiplier)
+	cacheBytes := min(satMul(bytesPerFib, cacheMultiplier), cacheMaxBytes)
+	poolWarmBytes := min(satMul(bytesPerFib, overheadPoolWarmMultiplier), overheadPoolWarmMaxBytes)
+	overheadBytes := satAdd(satMul(bytesPerFib, overheadLinearMultiplier), poolWarmBytes)
 	if n > baselineMinN {
 		overheadBytes = satAdd(overheadBytes, baselineBytes)
 	}
@@ -148,7 +148,7 @@ func EstimateMemoryUsage(n uint64) MemoryEstimate {
 	}
 }
 
-// ParseMemoryLimit parses a human-readable memory limit (e.g., "8G", "512M").
+// ParseMemoryLimit parses a human-readable memory limit (e.g., "8G", "512M", "2T").
 func ParseMemoryLimit(s string) (uint64, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -167,6 +167,9 @@ func ParseMemoryLimit(s string) (uint64, error) {
 	case 'G', 'g':
 		multiplier = 1024 * 1024 * 1024
 		s = s[:len(s)-1]
+	case 'T', 't':
+		multiplier = 1024 * 1024 * 1024 * 1024
+		s = s[:len(s)-1]
 	}
 
 	// The cause only: both callers (config.Validate, config.MemoryLimitParseError)
@@ -179,7 +182,7 @@ func ParseMemoryLimit(s string) (uint64, error) {
 		if errors.As(err, &numErr) {
 			err = numErr.Err // strconv.ErrSyntax or strconv.ErrRange
 		}
-		return 0, fmt.Errorf("want a whole number of bytes with an optional K, M or G suffix (%w)", err)
+		return 0, fmt.Errorf("want a whole number of bytes with an optional K, M, G or T suffix (%w)", err)
 	}
 
 	return satMul(val, multiplier), nil

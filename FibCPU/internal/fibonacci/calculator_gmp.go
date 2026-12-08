@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"math/big"
 	"math/bits"
+	"runtime"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
 	"github.com/ncw/gmp"
@@ -72,77 +73,158 @@ func (c *GMPCalculator) Name() string {
 	return "GMP (Fast Doubling)"
 }
 
-// gmpTakahashiStep executes one interior Takahashi 2-squaring step on
-// (a, c) = (F(k), F(k-1)), rotating *gmp.Int pointers instead of calling Set()
-// to avoid O(n) limb copies on every bit (PERF-11, ANOM-14).
-func gmpTakahashiStep(a, c, t1, t2, t3 *gmp.Int, bitSet, signMinus bool) (nextA, nextC, nextT1, nextT2, nextT3 *gmp.Int) {
+// skipFFTCacheConfig tells FibCalculator that GMPCalculator never uses bigfft's
+// global TransformCache (ANOM-11).
+func (c *GMPCalculator) skipFFTCacheConfig() bool {
+	return true
+}
+
+// gmpTakahashiState holds the five mpz_t working buffers rotated across
+// Takahashi's 2-squaring doubling steps and tracks live handles so Clear() is
+// called at most once per buffer (PERF-10, PERF-11, ANOM-14).
+type gmpTakahashiState struct {
+	a, c, t1, t2, t3 *gmp.Int
+	bufs             [5]*gmp.Int
+}
+
+func newGMPTakahashiState() *gmpTakahashiState {
+	st := &gmpTakahashiState{}
+	for i := range st.bufs {
+		st.bufs[i] = gmp.NewInt(0)
+	}
+	st.a, st.c, st.t1, st.t2, st.t3 = st.bufs[0], st.bufs[1], st.bufs[2], st.bufs[3], st.bufs[4]
+	return st
+}
+
+func (st *gmpTakahashiState) clearAll() {
+	for i, b := range st.bufs {
+		if b != nil {
+			b.Clear()
+			st.bufs[i] = nil
+		}
+	}
+}
+
+func (st *gmpTakahashiState) clearBuf(target *gmp.Int) {
+	for i, b := range st.bufs {
+		if b == target {
+			b.Clear()
+			st.bufs[i] = nil
+		}
+	}
+}
+
+// takahashiStep executes one interior Takahashi 2-squaring step on
+// (a, c) = (F(k), F(k-1)), parallelizing a² and c² on disjoint mpz_t buffers
+// when inParallel is true and rotating *gmp.Int pointers instead of calling
+// Set() to avoid O(n) limb copies on every bit (PERF-10, PERF-11, ANOM-14).
+func (st *gmpTakahashiState) takahashiStep(ctx context.Context, bitSet, signMinus, inParallel bool) error {
 	// t1 = a^2 (sa), t2 = c^2 (sc)
-	t1.Mul(a, a)
-	t2.Mul(c, c)
+	if inParallel {
+		err := executeParallel2(ctx,
+			func() error {
+				st.t1.Mul(st.a, st.a)
+				return nil
+			},
+			func() error {
+				st.t2.Mul(st.c, st.c)
+				return nil
+			},
+		)
+		if err != nil {
+			return err
+		}
+	} else {
+		st.t1.Mul(st.a, st.a)
+		st.t2.Mul(st.c, st.c)
+	}
 
 	// t3 = F(2k-1) = sa + sc
-	t3.Add(t1, t2)
+	st.t3.Add(st.t1, st.t2)
 	// t1 = F(2k+1) = 4*sa - sc + 2*(-1)^k
-	t1.Lsh(t1, 2)
-	t1.Sub(t1, t2)
+	st.t1.Lsh(st.t1, 2)
+	st.t1.Sub(st.t1, st.t2)
 	if signMinus {
-		t1.SubUint32(t1, 2)
+		st.t1.SubUint32(st.t1, 2)
 	} else {
-		t1.AddUint32(t1, 2)
+		st.t1.AddUint32(st.t1, 2)
 	}
 	// t2 = F(2k) = F(2k+1) - F(2k-1)
-	t2.Sub(t1, t3)
+	st.t2.Sub(st.t1, st.t3)
 
 	if bitSet {
 		// Next index 2k+1 (odd): (a, c) = (F(2k+1), F(2k)) = (t1, t2).
-		return t1, t2, a, c, t3
+		st.a, st.c, st.t1, st.t2 = st.t1, st.t2, st.a, st.c
+	} else {
+		// Next index 2k (even): (a, c) = (F(2k), F(2k-1)) = (t2, t3).
+		st.a, st.c, st.t2, st.t3 = st.t2, st.t3, st.a, st.c
 	}
-	// Next index 2k (even): (a, c) = (F(2k), F(2k-1)) = (t2, t3).
-	return t2, t3, t1, a, c
+	return nil
 }
 
-// gmpTakahashiFinalStep computes F(n) on the final bit (i == 0) in a single
-// GMP multiplication for both even and odd n (PERF-11, ANOM-14):
+// takahashiFinalStep computes F(n) on the final bit (i == 0) in a single GMP
+// multiplication for both even and odd n (PERF-11, ANOM-14):
 //   - even (n = 2k):   F(2k)   = a * (a + 2*c)
 //   - odd  (n = 2k+1): F(2k+1) = (2*a - c) * (2*a + c) + 2*(-1)^k
-func gmpTakahashiFinalStep(a, c, t1, t2, t3 *gmp.Int, nOdd, signMinus bool) *gmp.Int {
+func (st *gmpTakahashiState) takahashiFinalStep(nOdd, signMinus bool) *gmp.Int {
 	if !nOdd {
-		t1.Lsh(c, 1)
-		t1.Add(t1, a)
-		t3.Mul(a, t1)
-		return t3
+		st.t1.Lsh(st.c, 1)
+		st.t1.Add(st.t1, st.a)
+		st.t3.Mul(st.a, st.t1)
+		return st.t3
 	}
-	t1.Lsh(a, 1)
-	t2.Sub(t1, c) // 2*a - c
-	t1.Add(t1, c) // 2*a + c
-	t3.Mul(t2, t1)
+	st.t1.Lsh(st.a, 1)
+	st.t2.Sub(st.t1, st.c) // 2*a - c
+	st.t1.Add(st.t1, st.c) // 2*a + c
+	st.t3.Mul(st.t2, st.t1)
 	if signMinus {
-		t3.SubUint32(t3, 2)
+		st.t3.SubUint32(st.t3, 2)
 	} else {
-		t3.AddUint32(t3, 2)
+		st.t3.AddUint32(st.t3, 2)
 	}
-	return t3
+	return st.t3
 }
 
-// gmpToStdBigInt converts a non-negative gmp.Int to a standard library big.Int.
-func gmpToStdBigInt(g *gmp.Int) *big.Int {
-	if g.Sign() == 0 {
+// toStdBigIntAndClear converts res into a *big.Int while clearing every dead
+// gmp.Int before extracting res.Bytes() and clearing res before SetBytes
+// allocates the Go big.Int, minimizing peak C+Go RSS (PERF-10).
+func (st *gmpTakahashiState) toStdBigIntAndClear(res *gmp.Int) *big.Int {
+	for i, b := range st.bufs {
+		if b != nil && b != res {
+			b.Clear()
+			st.bufs[i] = nil
+		}
+	}
+	if res.Sign() == 0 {
+		st.clearBuf(res)
 		return new(big.Int)
 	}
-	return new(big.Int).SetBytes(g.Bytes())
+	raw := res.Bytes()
+	st.clearBuf(res)
+	return new(big.Int).SetBytes(raw)
 }
 
 // CalculateCore executes the calculation using GMP's optimized arithmetic.
 func (c *GMPCalculator) CalculateCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (*big.Int, error) {
-	if n == 0 {
-		return new(big.Int), nil
-	}
-	if n == 1 {
-		return big.NewInt(1), nil
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if n == 0 {
+		if reporter != nil {
+			reporter(1.0)
+		}
+		return new(big.Int), nil
+	}
+	if n == 1 {
+		if reporter != nil {
+			reporter(1.0)
+		}
+		return big.NewInt(1), nil
+	}
+
+	normalizedOpts := normalizeOptions(opts)
+	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
+	parallelThreshold := float64(normalizedOpts.ParallelThreshold)
 
 	numBits := bits.Len64(n)
 	lastReported := -1.0
@@ -155,42 +237,31 @@ func (c *GMPCalculator) CalculateCore(ctx context.Context, reporter progress.Pro
 		return new(big.Int).SetUint64(fkU64), nil
 	}
 
-	aBuf := gmp.NewInt(0)
-	cBuf := gmp.NewInt(0)
-	t1Buf := gmp.NewInt(0)
-	t2Buf := gmp.NewInt(0)
-	t3Buf := gmp.NewInt(0)
-	defer func() {
-		aBuf.Clear()
-		cBuf.Clear()
-		t1Buf.Clear()
-		t2Buf.Clear()
-		t3Buf.Clear()
-	}()
+	st := newGMPTakahashiState()
+	defer st.clearAll()
 
-	a, cv, t1, t2, t3 := aBuf, cBuf, t1Buf, t2Buf, t3Buf
-	a.SetUint64(fkU64)
-	cv.SetUint64(fk1U64 - fkU64)
+	st.a.SetUint64(fkU64)
+	st.c.SetUint64(fk1U64 - fkU64)
 	signMinus := ((n >> (startBit + 1)) & 1) == 1
 
-	for i := startBit; i >= 0; i-- {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-
-		if i == 0 {
-			res := gmpTakahashiFinalStep(a, cv, t1, t2, t3, n&1 == 1, signMinus)
-			progress.ReportStepProgress(reporter, &lastReported, 0, numBits)
-			return gmpToStdBigInt(res), nil
+	for i := startBit; i >= 1; i-- {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 
 		bitSet := (n>>i)&1 == 1
-		a, cv, t1, t2, t3 = gmpTakahashiStep(a, cv, t1, t2, t3, bitSet, signMinus)
+		inParallel := useParallel && float64(n>>(i+1))*FibonacciGrowthFactor > parallelThreshold
+		if err := st.takahashiStep(ctx, bitSet, signMinus, inParallel); err != nil {
+			return nil, err
+		}
 		signMinus = bitSet
 		progress.ReportStepProgress(reporter, &lastReported, i, numBits)
 	}
 
-	return gmpToStdBigInt(a), nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	res := st.takahashiFinalStep(n&1 == 1, signMinus)
+	progress.ReportStepProgress(reporter, &lastReported, 0, numBits)
+	return st.toStdBigIntAndClear(res), nil
 }

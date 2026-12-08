@@ -364,3 +364,91 @@ func TestColdAlloc_FastDoubling100K(t *testing.T) {
 			got, float64(got)/1024, limit, float64(limit)/1024)
 	}
 }
+
+// TestCanceledContext_SmallNAndSequentialTasks verifies that canceled contexts
+// are honored on n=0/1/50 across FibCalculator, DoublingFramework,
+// MatrixFramework, sequential executeTasks/executeMixedTasks, MockCalculator,
+// and re-entrant DefaultFactory creators (ANOM-05, ANOM-08, ANOM-12).
+func TestCanceledContext_SmallNAndSequentialTasks(t *testing.T) {
+	t.Parallel()
+
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	t.Run("FibCalculator_SmallN", func(t *testing.T) {
+		t.Parallel()
+		calc := MustNewCalculator(&FastDoublingCalculator{})
+		for _, n := range []uint64{0, 1, 50, 93} {
+			if _, err := calc.Calculate(cctx, nil, 0, n, Options{}); !errors.Is(err, context.Canceled) {
+				t.Errorf("Calculate(canceled, n=%d) = %v, want context.Canceled", n, err)
+			}
+		}
+	})
+
+	t.Run("Frameworks_Zero", func(t *testing.T) {
+		t.Parallel()
+		s := AcquireStateForN(0)
+		defer ReleaseState(s)
+		fw := NewDoublingFramework(&AdaptiveStrategy{})
+		if _, err := fw.ExecuteDoublingLoop(cctx, noopReporter, 0, Options{}, s, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("ExecuteDoublingLoop(canceled, 0) = %v, want context.Canceled", err)
+		}
+
+		ms := acquireMatrixState()
+		defer releaseMatrixState(ms)
+		mfw := NewMatrixFramework()
+		if _, err := mfw.ExecuteMatrixLoop(cctx, noopReporter, 0, Options{}, ms); !errors.Is(err, context.Canceled) {
+			t.Errorf("ExecuteMatrixLoop(canceled, 0) = %v, want context.Canceled", err)
+		}
+		if _, err := mfw.ExecuteMatrixLoop(cctx, noopReporter, 1, Options{}, ms); !errors.Is(err, context.Canceled) {
+			t.Errorf("ExecuteMatrixLoop(canceled, 1) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("SequentialTasks_Cancel", func(t *testing.T) {
+		t.Parallel()
+		d1, d2 := new(big.Int), new(big.Int)
+		mulTasks := []multiplicationTask{{&d1, big.NewInt(3), big.NewInt(4), 1000}}
+		if err := executeTasks[multiplicationTask, *multiplicationTask](cctx, mulTasks, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("executeTasks(canceled, seq) = %v, want context.Canceled", err)
+		}
+		sqrTasks := []squaringTask{{&d2, big.NewInt(5), 1000}}
+		if err := executeMixedTasks(cctx, sqrTasks, mulTasks, false); !errors.Is(err, context.Canceled) {
+			t.Errorf("executeMixedTasks(canceled, seq) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("MockCalculator_UnbufferedCanceled", func(t *testing.T) {
+		t.Parallel()
+		mock := &MockCalculator{Result: big.NewInt(1)}
+		unbuf := make(chan progress.ProgressUpdate) // no reader -> would deadlock without select
+		if _, err := mock.Calculate(cctx, unbuf, 0, 10, Options{}); !errors.Is(err, context.Canceled) {
+			t.Errorf("MockCalculator.Calculate(canceled, unbuffered) = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("DefaultFactory_ReentrantCreator", func(t *testing.T) {
+		t.Parallel()
+		f := NewDefaultFactory()
+		if err := f.Register("reentrant", func() CoreCalculator {
+			// Must not deadlock calling f.List() from inside creator().
+			_ = f.List()
+			return &zeroAllocStubCore{res: big.NewInt(1)}
+		}); err != nil {
+			t.Fatalf("Register failed: %v", err)
+		}
+		if _, err := f.Get("reentrant"); err != nil {
+			t.Fatalf("Get(reentrant) failed: %v", err)
+		}
+		if err := f.Register("reentrant2", func() CoreCalculator {
+			_ = f.List()
+			return &zeroAllocStubCore{res: big.NewInt(2)}
+		}); err != nil {
+			t.Fatalf("Register 2 failed: %v", err)
+		}
+		all := f.GetAll()
+		if all["reentrant2"] == nil {
+			t.Error("GetAll missing reentrant2")
+		}
+	})
+}

@@ -24,32 +24,34 @@ func mulMod64(a, b, mod uint64) uint64 {
 	return rem
 }
 
-// addMod64 returns (a + b) % mod for 0 <= a, b < mod < 2^63 without overflow.
+// bigOne is an immutable constant for checking m == 1 without allocations.
+var bigOne = big.NewInt(1)
+
+// addMod64 returns (a + b) % mod for 0 <= a, b < mod <= math.MaxUint64 without
+// overflow, covering full 64-bit moduli including 10^19 (--last-digits 19)
+// (PERF-08).
 func addMod64(a, b, mod uint64) uint64 {
-	s := a + b
-	if s >= mod {
+	s, carry := bits.Add64(a, b, 0)
+	if carry != 0 || s >= mod {
 		s -= mod
 	}
 	return s
 }
 
-// twoSubMod64 returns (2*fk1 - fk) % mod in [0, mod) for 0 <= fk, fk1 < mod < 2^63.
-func twoSubMod64(fk1, fk, mod uint64) uint64 {
-	twoFk1 := fk1 << 1
-	if twoFk1 >= mod {
-		twoFk1 -= mod
+// subMod64 returns (a - b) % mod in [0, mod) for 0 <= a, b < mod <= math.MaxUint64
+// without overflow (PERF-08).
+func subMod64(a, b, mod uint64) uint64 {
+	if a >= b {
+		return a - b
 	}
-	if twoFk1 >= fk {
-		return twoFk1 - fk
-	}
-	return twoFk1 + mod - fk
+	return mod - (b - a)
 }
 
 // fastDoublingModUint64 computes F(n) mod mod in pure uint64 registers with
-// zero heap allocations for any modulus satisfying 1 <= mod < 2^63 (covering
-// all 10^K with 1 <= K <= 18 as well as all positive int64 moduli). Keeping
-// mod < 2^63 ensures 2*fk1, sq0+sq1, and c+d stay strictly below 2^64 without
-// carry handling (PERF-11, ANOM-14).
+// zero heap allocations for ANY uint64 modulus 1 <= mod <= math.MaxUint64
+// (covering every 10^K with 1 <= K <= 19). Uses Takahashi's 2-squaring
+// recurrence (2 mulMod64 per interior bit, 1 mulMod64 on the final bit for
+// both parities) (PERF-08, PERF-11, ANOM-14).
 func fastDoublingModUint64(ctx context.Context, n, mod uint64) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, fmt.Errorf("modular fast doubling canceled before start: %w", err)
@@ -57,28 +59,55 @@ func fastDoublingModUint64(ctx context.Context, n, mod uint64) (uint64, error) {
 	if mod == 1 || n == 0 {
 		return 0, nil
 	}
+	if n == 1 {
+		return 1, nil
+	}
 
-	var fk, fk1 uint64 = 0, 1
+	twoMod := uint64(2)
+	if mod == 2 {
+		twoMod = 0
+	}
+
+	// After consuming the always-set MSB of n >= 2: k = 1,
+	// (a, c) = (F(1), F(0)) = (1, 0), (-1)^k = -1 (signMinus = true).
+	var a, c uint64 = 1, 0
+	signMinus := true
 	numBits := bits.Len64(n)
 
-	for i := numBits - 1; i >= 1; i-- {
-		// F(2k) = F(k) * (2*F(k+1) - F(k)) mod mod
-		c := mulMod64(fk, twoSubMod64(fk1, fk, mod), mod)
-		// F(2k+1) = F(k+1)^2 + F(k)^2 mod mod
-		d := addMod64(mulMod64(fk, fk, mod), mulMod64(fk1, fk1, mod), mod)
+	for i := numBits - 2; i >= 1; i-- {
+		sa := mulMod64(a, a, mod)
+		sc := mulMod64(c, c, mod)
+		f2km1 := addMod64(sa, sc, mod)
+		twoSa := addMod64(sa, sa, mod)
+		fourSa := addMod64(twoSa, twoSa, mod)
+		f2kp1 := subMod64(fourSa, sc, mod)
+		if signMinus {
+			f2kp1 = subMod64(f2kp1, twoMod, mod)
+		} else {
+			f2kp1 = addMod64(f2kp1, twoMod, mod)
+		}
+		f2k := subMod64(f2kp1, f2km1, mod)
 
 		if (n>>i)&1 == 1 {
-			fk, fk1 = d, addMod64(c, d, mod)
+			a, c = f2kp1, f2k
+			signMinus = true
 		} else {
-			fk, fk1 = c, d
+			a, c = f2k, f2km1
+			signMinus = false
 		}
 	}
 
-	// Final bit (i == 0): only F(n) is required.
+	// Final bit (i == 0): only F(n) is required (1 multiplication for both parities).
 	if n&1 == 0 {
-		return mulMod64(fk, twoSubMod64(fk1, fk, mod), mod), nil
+		twoC := addMod64(c, c, mod)
+		return mulMod64(a, addMod64(a, twoC, mod), mod), nil
 	}
-	return addMod64(mulMod64(fk, fk, mod), mulMod64(fk1, fk1, mod), mod), nil
+	twoA := addMod64(a, a, mod)
+	prod := mulMod64(subMod64(twoA, c, mod), addMod64(twoA, c, mod), mod)
+	if signMinus {
+		return subMod64(prod, twoMod, mod), nil
+	}
+	return addMod64(prod, twoMod, mod), nil
 }
 
 // barrettReducer computes x mod m for any 0 <= x < 2*m^2 in O(M(k)) using
@@ -163,34 +192,58 @@ func (b *barrettReducer) reduce(dst, x *big.Int) (*big.Int, error) {
 	return dst, nil
 }
 
-// reduceModLinear normalizes a linear combination v in (-m, 2m) into [0, m)
-// using at most one conditional Add or Sub instead of Euclidean division
-// (PERF-11, ANOM-14).
-func reduceModLinear(v, m *big.Int) {
-	if v.Sign() < 0 {
+// reduceModSmallRange normalizes a bounded linear combination v in [-2*m, 5*m)
+// into [0, m) using conditional Add/Sub without Euclidean division (PERF-08,
+// PERF-11, ANOM-14).
+func reduceModSmallRange(v, m *big.Int) {
+	for v.Sign() < 0 {
 		v.Add(v, m)
-	} else if v.Cmp(m) >= 0 {
+	}
+	for v.Cmp(m) >= 0 {
 		v.Sub(v, m)
 	}
+}
+
+// takahashiCombineModBig combines sa = a² mod m and sc = c² mod m into the
+// next (a, c) pair for Takahashi's modular 2-squaring recurrence using O(log m)
+// linear operations (no Euclidean division) (PERF-08).
+func takahashiCombineModBig(a, c, sa, sc, t3, m *big.Int, bitSet, signMinus bool) (nextA, nextC, nextT1, nextT2, nextT3 *big.Int) {
+	// t3 = F(2k-1) = (sa + sc) mod m
+	t3.Add(sa, sc)
+	if t3.Cmp(m) >= 0 {
+		t3.Sub(t3, m)
+	}
+	// sa = F(2k+1) = (4*sa - sc + 2*(-1)^k) mod m
+	sa.Lsh(sa, 2)
+	sa.Sub(sa, sc)
+	if signMinus {
+		sa.Sub(sa, bigTwo)
+	} else {
+		sa.Add(sa, bigTwo)
+	}
+	reduceModSmallRange(sa, m)
+	// sc = F(2k) = (F(2k+1) - F(2k-1)) mod m
+	sc.Sub(sa, t3)
+	if sc.Sign() < 0 {
+		sc.Add(sc, m)
+	}
+	if bitSet {
+		return sa, sc, a, c, t3
+	}
+	return sc, t3, sa, a, c
 }
 
 // FastDoublingMod computes F(n) mod m using the fast doubling algorithm.
 // Memory usage is O(log(m)) regardless of n, making it suitable for
 // computing the last K digits of F(n) for arbitrarily large n.
 //
-// Execution tiers (PERF-11, ANOM-14):
-//   - m < 2^63 (covers all 10^K for K <= 18): pure uint64 registers with zero
-//     intermediate heap allocations.
-//   - 2^63 <= m <= 2^166096: big.Int doubling with O(log m) conditional
-//     Add/Sub for linear combinations, pointer swaps (no Set copies), and
-//     final-bit specialization.
-//   - m > 2^166096 (~50,000 decimal digits): Barrett modular reduction backed
-//     by bigfft.MulTo/SqrTo for O(M(K) log n) scaling instead of O(K^2).
-//
-// Uses the identities:
-//
-//	F(2k)   = F(k) * (2*F(k+1) - F(k))  mod m
-//	F(2k+1) = F(k+1)² + F(k)²            mod m
+// Execution tiers (PERF-08, PERF-11, ANOM-14):
+//   - m <= math.MaxUint64 (covers all 10^K for K <= 19): pure uint64 registers
+//     with Takahashi 2-squaring and zero intermediate heap allocations.
+//   - 2^64 <= m <= 2^166096: big.Int Takahashi 2-squaring with O(log m)
+//     conditional Add/Sub normalization, pointer swaps, and 1-mul final bit.
+//   - m > 2^166096 (~50,000 decimal digits): Takahashi 2-squaring with Barrett
+//     modular reduction backed by bigfft.MulTo/SqrTo.
 func FastDoublingMod(ctx context.Context, n uint64, m *big.Int) (*big.Int, error) {
 	return fastDoublingMod(ctx, n, m, defaultBarrettBitThreshold)
 }
@@ -207,10 +260,10 @@ func fastDoublingMod(ctx context.Context, n uint64, m *big.Int, barrettBitThresh
 		return new(big.Int), nil
 	}
 
-	// Fast 0-alloc uint64 path for all positive moduli strictly below 2^63
-	// (including every 10^K with 1 <= K <= 18) unless a test explicitly forces
-	// Barrett below 63 bits.
-	if m.BitLen() <= 63 && (barrettBitThreshold <= 0 || m.BitLen() <= barrettBitThreshold) {
+	// Fast 0-alloc uint64 path for all positive uint64 moduli (m.BitLen() <= 64,
+	// including every 10^K with 1 <= K <= 19) unless a test explicitly forces
+	// Barrett below 64 bits (PERF-08).
+	if m.BitLen() <= 64 && (barrettBitThreshold <= 0 || m.BitLen() <= barrettBitThreshold) {
 		res, err := fastDoublingModUint64(ctx, n, m.Uint64())
 		if err != nil {
 			return nil, err
@@ -224,93 +277,102 @@ func fastDoublingMod(ctx context.Context, n uint64, m *big.Int, barrettBitThresh
 	return fastDoublingModBigInt(ctx, n, m)
 }
 
-// fastDoublingModBigInt executes modular fast doubling with O(log m)
-// conditional Add/Sub linear normalization, pointer swaps, and final-bit
-// specialization (PERF-11, ANOM-14). Caller guarantees n > 0 and m > 1.
+// fastDoublingModBigInt executes modular Takahashi 2-squaring with O(log m)
+// conditional Add/Sub linear normalization, pointer swaps, and 1-multiply
+// final-bit specialization for both parities (PERF-08, PERF-11, ANOM-14).
 func fastDoublingModBigInt(ctx context.Context, n uint64, m *big.Int) (*big.Int, error) {
-	fk := new(big.Int)
-	fk1 := big.NewInt(1)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("modular fast doubling canceled before start: %w", err)
+	}
+	if m.Cmp(bigOne) == 0 {
+		return new(big.Int), nil
+	}
+	if n == 1 {
+		return big.NewInt(1), nil
+	}
+
+	a := big.NewInt(1)
+	c := new(big.Int)
 	t1 := new(big.Int)
 	t2 := new(big.Int)
 	t3 := new(big.Int)
+	signMinus := true
 
 	numBits := bits.Len64(n)
-	for i := numBits - 1; i >= 1; i-- {
+	for i := numBits - 2; i >= 1; i-- {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("modular fast doubling canceled at bit %d/%d: %w", numBits-1-i, numBits, err)
 		}
 
-		// F(2k) = F(k) * (2*F(k+1) - F(k)) mod m
-		t1.Lsh(fk1, 1)
-		t1.Sub(t1, fk)
-		reduceModLinear(t1, m)
-		t1.Mul(t1, fk)
+		// 2 squarings only: sa = a² mod m, sc = c² mod m.
+		t1.Mul(a, a)
 		t1.Mod(t1, m)
-
-		// F(2k+1) = F(k+1)² + F(k)² mod m
-		t2.Mul(fk1, fk1)
-		t3.Mul(fk, fk)
-		t2.Add(t2, t3)
+		t2.Mul(c, c)
 		t2.Mod(t2, m)
 
-		// Rotate pointers instead of copying via Set().
-		fk, fk1, t1, t2 = t1, t2, fk, fk1
-
-		if (n>>i)&1 == 1 {
-			t1.Add(fk, fk1)
-			if t1.Cmp(m) >= 0 {
-				t1.Sub(t1, m)
-			}
-			fk, fk1, t1 = fk1, t1, fk
-		}
+		bitSet := (n>>i)&1 == 1
+		a, c, t1, t2, t3 = takahashiCombineModBig(a, c, t1, t2, t3, m, bitSet, signMinus)
+		signMinus = bitSet
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("modular fast doubling canceled before final bit: %w", err)
 	}
+	// Final bit (i == 0): 1 multiplication for both parities.
 	if n&1 == 0 {
-		t1.Lsh(fk1, 1)
-		t1.Sub(t1, fk)
-		reduceModLinear(t1, m)
-		t1.Mul(t1, fk)
+		t1.Lsh(c, 1)
+		t1.Add(t1, a)
+		reduceModSmallRange(t1, m)
+		t1.Mul(a, t1)
 		t1.Mod(t1, m)
 		return t1, nil
 	}
-	t2.Mul(fk1, fk1)
-	t3.Mul(fk, fk)
-	t2.Add(t2, t3)
-	t2.Mod(t2, m)
-	return t2, nil
+	t1.Lsh(a, 1)
+	t2.Sub(t1, c)
+	reduceModSmallRange(t2, m)
+	t1.Add(t1, c)
+	reduceModSmallRange(t1, m)
+	t3.Mul(t2, t1)
+	t3.Mod(t3, m)
+	if signMinus {
+		t3.Sub(t3, bigTwo)
+	} else {
+		t3.Add(t3, bigTwo)
+	}
+	reduceModSmallRange(t3, m)
+	return t3, nil
 }
 
-// fastDoublingModBarrett executes modular fast doubling using Barrett
-// reduction and bigfft.MulTo/SqrTo for huge moduli (PERF-11, ANOM-14).
-// Caller guarantees n > 0 and m > 1.
+// fastDoublingModBarrett executes modular Takahashi 2-squaring using Barrett
+// reduction and bigfft.MulTo/SqrTo for huge moduli (PERF-08, PERF-11, ANOM-14).
 func fastDoublingModBarrett(ctx context.Context, n uint64, m *big.Int) (*big.Int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("modular fast doubling canceled before Barrett precompute: %w", err)
 	}
+	if m.Cmp(bigOne) == 0 {
+		return new(big.Int), nil
+	}
+	if n == 1 {
+		return big.NewInt(1), nil
+	}
 
 	br := newBarrettReducer(m)
-	fk := new(big.Int)
-	fk1 := big.NewInt(1)
+	a := big.NewInt(1)
+	c := new(big.Int)
 	t1 := new(big.Int)
 	t2 := new(big.Int)
 	t3 := new(big.Int)
 	prod := new(big.Int)
+	signMinus := true
 
 	numBits := bits.Len64(n)
-	for i := numBits - 1; i >= 1; i-- {
+	for i := numBits - 2; i >= 1; i-- {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("modular fast doubling canceled at bit %d/%d: %w", numBits-1-i, numBits, err)
 		}
 
-		// F(2k) = F(k) * (2*F(k+1) - F(k)) mod m
-		t1.Lsh(fk1, 1)
-		t1.Sub(t1, fk)
-		reduceModLinear(t1, m)
 		var err error
-		prod, err = mulBarrett(prod, t1, fk)
+		prod, err = sqrBarrett(prod, a)
 		if err != nil {
 			return nil, err
 		}
@@ -319,59 +381,57 @@ func fastDoublingModBarrett(ctx context.Context, n uint64, m *big.Int) (*big.Int
 			return nil, err
 		}
 
-		// F(2k+1) = F(k+1)² + F(k)² mod m
-		t2, err = sqrBarrett(t2, fk1)
+		prod, err = sqrBarrett(prod, c)
 		if err != nil {
 			return nil, err
 		}
-		t3, err = sqrBarrett(t3, fk)
-		if err != nil {
-			return nil, err
-		}
-		t2.Add(t2, t3)
-		t2, err = br.reduce(t2, t2)
+		t2, err = br.reduce(t2, prod)
 		if err != nil {
 			return nil, err
 		}
 
-		fk, fk1, t1, t2 = t1, t2, fk, fk1
-
-		if (n>>i)&1 == 1 {
-			t1.Add(fk, fk1)
-			if t1.Cmp(m) >= 0 {
-				t1.Sub(t1, m)
-			}
-			fk, fk1, t1 = fk1, t1, fk
-		}
+		bitSet := (n>>i)&1 == 1
+		a, c, t1, t2, t3 = takahashiCombineModBig(a, c, t1, t2, t3, m, bitSet, signMinus)
+		signMinus = bitSet
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("modular fast doubling canceled before final bit: %w", err)
 	}
-	return fastDoublingModBarrettFinal(br, fk, fk1, t1, t2, t3, prod, n&1 == 1)
+	return fastDoublingModBarrettFinal(br, a, c, t1, t2, t3, prod, n&1 == 1, signMinus)
 }
 
-func fastDoublingModBarrettFinal(br *barrettReducer, fk, fk1, t1, t2, t3, prod *big.Int, nOdd bool) (*big.Int, error) {
+func fastDoublingModBarrettFinal(br *barrettReducer, a, c, t1, t2, t3, prod *big.Int, nOdd, signMinus bool) (*big.Int, error) {
 	if !nOdd {
-		t1.Lsh(fk1, 1)
-		t1.Sub(t1, fk)
-		reduceModLinear(t1, br.m)
+		t1.Lsh(c, 1)
+		t1.Add(t1, a)
+		reduceModSmallRange(t1, br.m)
 		var err error
-		prod, err = mulBarrett(prod, t1, fk)
+		prod, err = mulBarrett(prod, a, t1)
 		if err != nil {
 			return nil, err
 		}
 		return br.reduce(t1, prod)
 	}
+	t1.Lsh(a, 1)
+	t2.Sub(t1, c)
+	reduceModSmallRange(t2, br.m)
+	t1.Add(t1, c)
+	reduceModSmallRange(t1, br.m)
 	var err error
-	t2, err = sqrBarrett(t2, fk1)
+	prod, err = mulBarrett(prod, t2, t1)
 	if err != nil {
 		return nil, err
 	}
-	t3, err = sqrBarrett(t3, fk)
+	t3, err = br.reduce(t3, prod)
 	if err != nil {
 		return nil, err
 	}
-	t2.Add(t2, t3)
-	return br.reduce(t2, t2)
+	if signMinus {
+		t3.Sub(t3, bigTwo)
+	} else {
+		t3.Add(t3, bigTwo)
+	}
+	reduceModSmallRange(t3, br.m)
+	return t3, nil
 }
