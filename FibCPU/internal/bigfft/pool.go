@@ -471,11 +471,12 @@ func releaseNatSlicePtr(sp *[]nat) {
 	if s == nil {
 		return
 	}
-	clear(s)
 	c := cap(s)
+	s = s[:c]
+	clear(s)
 	idx := getNatSlicePoolIndex(c)
 	if idx >= 0 && natSliceSizes[idx] == c {
-		*sp = s[:c]
+		*sp = s
 		natSlicePools[idx].Put(sp)
 	}
 }
@@ -486,17 +487,17 @@ func acquireNatSlice(size int) []nat {
 	return s
 }
 
-// releaseNatSlice clears element pointers so idle slices never pin backing
-// arrays in GC and returns the slice to natSlicePools (ANOM-15).
+// releaseNatSlice clears element pointers across full capacity so idle slices
+// never pin backing arrays in GC and returns the slice to natSlicePools (ANOM-15).
 func releaseNatSlice(slice []nat) {
 	if slice == nil {
 		return
 	}
-	clear(slice)
 	c := cap(slice)
+	s := slice[:c]
+	clear(s)
 	idx := getNatSlicePoolIndex(c)
 	if idx >= 0 && natSliceSizes[idx] == c {
-		s := slice[:c]
 		natSlicePools[idx].Put(&s)
 	}
 }
@@ -541,11 +542,12 @@ func releaseFermatSlicePtr(sp *[]fermat) {
 	if s == nil {
 		return
 	}
-	clear(s)
 	c := cap(s)
+	s = s[:c]
+	clear(s)
 	idx := getFermatSlicePoolIndex(c)
 	if idx >= 0 && fermatSliceSizes[idx] == c {
-		*sp = s[:c]
+		*sp = s
 		fermatSlicePools[idx].Put(sp)
 	}
 }
@@ -556,17 +558,17 @@ func acquireFermatSlice(size int) []fermat {
 	return s
 }
 
-// releaseFermatSlice clears element pointers so idle slices never pin backing
-// arrays in GC and returns the slice to fermatSlicePools (ANOM-15).
+// releaseFermatSlice clears element pointers across full capacity so idle slices
+// never pin backing arrays in GC and returns the slice to fermatSlicePools (ANOM-15).
 func releaseFermatSlice(slice []fermat) {
 	if slice == nil {
 		return
 	}
-	clear(slice)
 	c := cap(slice)
+	s := slice[:c]
+	clear(s)
 	idx := getFermatSlicePoolIndex(c)
 	if idx >= 0 && fermatSliceSizes[idx] == c {
-		s := slice[:c]
 		fermatSlicePools[idx].Put(&s)
 	}
 }

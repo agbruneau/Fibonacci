@@ -240,23 +240,26 @@ func TestLargeWordPoolIndexAndReserveCap(t *testing.T) {
 func TestReleaseSlicePoolsClearElementPointers(t *testing.T) {
 	t.Parallel()
 
-	// Non-bucket capacities are cleared and not returned to shared pools, so
-	// inspecting slots after release is race-free under t.Parallel().
+	// Non-bucket capacities are cleared across full capacity (including
+	// elements past len when a shortened sub-slice is passed) and not returned
+	// to shared pools, so inspecting slots after release is race-free under
+	// t.Parallel().
 	ns := make([]nat, 5)
 	ns[0] = nat{1, 2}
 	ns[4] = nat{3}
-	releaseNatSlice(ns)
+	releaseNatSlice(ns[:1])
 	for i, e := range ns {
 		if e != nil {
-			t.Fatalf("releaseNatSlice left slot %d non-nil", i)
+			t.Fatalf("releaseNatSlice left slot %d non-nil beyond len", i)
 		}
 	}
 
 	ns2 := make([]nat, 5)
 	ns2[2] = nat{9}
-	releaseNatSlicePtr(&ns2)
+	ns2Short := ns2[:1]
+	releaseNatSlicePtr(&ns2Short)
 	if ns2[2] != nil {
-		t.Fatal("releaseNatSlicePtr left slot 2 non-nil")
+		t.Fatal("releaseNatSlicePtr left slot 2 non-nil beyond len")
 	}
 	releaseNatSlicePtr(nil)
 	var nilNat []nat
@@ -264,16 +267,20 @@ func TestReleaseSlicePoolsClearElementPointers(t *testing.T) {
 
 	fs := make([]fermat, 5)
 	fs[1] = fermat{4, 5}
-	releaseFermatSlice(fs)
-	if fs[1] != nil {
-		t.Fatal("releaseFermatSlice left slot 1 non-nil")
+	fs[4] = fermat{6}
+	releaseFermatSlice(fs[:1])
+	for i, e := range fs {
+		if e != nil {
+			t.Fatalf("releaseFermatSlice left slot %d non-nil beyond len", i)
+		}
 	}
 
 	fs2 := make([]fermat, 5)
 	fs2[3] = fermat{7}
-	releaseFermatSlicePtr(&fs2)
+	fs2Short := fs2[:1]
+	releaseFermatSlicePtr(&fs2Short)
 	if fs2[3] != nil {
-		t.Fatal("releaseFermatSlicePtr left slot 3 non-nil")
+		t.Fatal("releaseFermatSlicePtr left slot 3 non-nil beyond len")
 	}
 	releaseFermatSlicePtr(nil)
 	var nilFerm []fermat
