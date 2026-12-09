@@ -635,12 +635,11 @@ func TestTUIFlag(t *testing.T) {
 	})
 }
 
-// TestValidateCatchesLateFailingFlags pins audit M-02: --memory-limit and
-// --last-digits were only checked on the paths that happened to reach
-// app.validateMemoryBudget / app.runLastDigits. A malformed limit combined
-// with --last-digits or --calibrate therefore ran to completion in silence,
-// and an oversized K coming from FIBCALC_LAST_DIGITS passed Validate. Both are
-// configuration errors and belong at parse time, where the usage is printed.
+// TestValidateCatchesLateFailingFlags pins audit M-02: --memory-limit used to
+// be checked only on paths that reached app.validateMemoryBudget, so a
+// malformed limit combined with --calibrate or other modes could slip through.
+// Validation now runs at parse/validate time for --memory-limit and list/range
+// specifications, returning a configuration error before any execution starts.
 func TestValidateCatchesLateFailingFlags(t *testing.T) {
 	t.Parallel()
 	algos := []string{"fast"}

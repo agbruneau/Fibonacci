@@ -274,7 +274,7 @@ func TestRunTUI_RejectsOversizedMemoryBudget(t *testing.T) {
 // panicked in the arena allocation ("makeslice: len out of range"), exit 2,
 // and n = 10^14 ran past --timeout. Both the CLI and the TUI path must now stop
 // at validateMemoryBudget with a configuration error, before any calculator
-// runs, and point at --last-digits.
+// runs, and report that F(n) cannot be computed in full.
 func TestValidateMemoryBudget_RefusesUnaddressableN(t *testing.T) {
 	t.Parallel()
 	for _, tui := range []bool{false, true} {

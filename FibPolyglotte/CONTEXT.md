@@ -93,5 +93,5 @@ L'outil de recherche (`npm run differentiel`) qui lance les implémentations d'u
 _Avoid_ : fuzzing, oracle par vote
 
 **Certification à l'échelle** :
-L'outil de vérification en flux continu à mémoire constante (`npm run echelle`, ADR-0005) qui valide les implémentations en série jusqu'à la borne `10 000 000 000` (de `1M` à `10B`) par faits mathématiques indépendants (`top20`, `last20`, nombre de chiffres, divisibilité par `F(2000)`, résidus modulaires `mod 1 000 000 007` et `mod 998 244 353`) et parité SHA-256 bit-à-bit entre langages. Elle reste séparée de `check`, de `contract` et de la boucle différentielle (`HAR-6`).
+L'outil de vérification en flux continu à mémoire constante (`npm run echelle`, ADR-0005 / ADR-0006) qui valide les implémentations en série jusqu'à la borne `10 000 000 000` (de `1M` à `10B`) sur le flux binaire canonique `"FIBC"` v1 par faits mathématiques indépendants (`bitlen`, `low64 = F(n) mod 2⁶⁴`, normalisation du limbe de tête, divisibilité par `F(2000)`, résidus modulaires `mod 1 000 000 007` et `mod 998 244 353`), parité SHA-256 bit-à-bit entre langages et vérification `--exp`. Elle reste séparée de `check`, de `contract` et de la boucle différentielle (`HAR-6`).
 _Avoid_ : benchmark massif, test de charge

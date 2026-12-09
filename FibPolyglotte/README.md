@@ -31,6 +31,7 @@ Fib vit dans le dossier `FibPolyglotte/` du dépôt [`agbruneau/Fibonacci`](../R
 | Audits par langage (anciens `go/`, `rust/`, `ts/` et `python/audit.md`, purgés en `e3d4869`) : constats vérifiés en workflow, gardes ajoutées ou étendues dans les quatre langages, témoin Windows de PERF-PY-23 corrigé, puis `/code-review` | 2026-10-14 | fait |
 | Intégration dans `agbruneau/Fibonacci` : l'extraction de révision (`bench --contre`, `differentiel --revision`) fonctionne depuis un sous-dossier du dépôt git, gardée par HAR-8 | 2026-11-07 | fait |
 | Passage à l'échelle à `10 000 000 000` ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)) : moteurs NTT décimaux multi-cœurs (Go, Rust, TS), streaming `stdout` dans les quatre langages, `launchStream`, `CLI-T15`, `HAR-9` à `HAR-11` et certification streaming `npm run echelle` (`1M`–`10B`, parité SHA-256 4/4) | 2026-12-09 | fait |
+| Élimination de la base 10 ([ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)) : sortie binaire canonique `"FIBC"` v1 par défaut, listes en streaming `O(N)` RAM (`MAX_LIST = 100 000`, `N` / `A..B` / `n1,n2,...`), format exponentiel `O(1)` (`--exp`, `--precision P`), `--format none`, oracle binaire `contracts/oracle.fibc` | 2026-12-09 | fait |
 
 Les quatre implémentations passent `npm run check` sous Windows 11, avec Go 1.27.4, Rust 1.99.1 (GNU), Node 26.14.0 et Python 3.14.10 (2026-12-09; précédemment vérifié le 2026-10-12 et le 2026-11-07 avec Go 1.26, Rust 1.98, Node 24.20 et Python 3.14), et sous Linux (2026-10-14), avec Go 1.26, Rust 1.97, Node 24.20 et Python 3.13. Sous Windows, `check:py` rougissait depuis #35 (2026-10-13) : un témoin de PERF-PY-23 attendait `\n` là où CPython écrit `\r\n`. Corrigé le 2026-10-14, ce point est revérifié au vert sous Windows 11. La suite Python et le contrat Python passent aussi sous Python 3.12 (3.12.3, Linux, 2026-10-13).
 
@@ -93,23 +94,25 @@ Le détail des décisions et des mesures est dans l'[ADR-0004](docs/adr/0004-per
 ## Utilisation
 
 ```
-usage: fib [--algo iterative|matrix|fast|all] [--time] N
-       fib --list [--time] N
+usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [--precision P] [--time] N
+       fib --list [--format bin|exp|none] [--exp] [--precision P] [--time] N|A..B|n1,n2,...
        fib --help
 ```
 
+Par défaut (`--format bin`), `stdout` émet une ou plusieurs trames binaires canoniques `"FIBC"` v1 little-endian ([ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). L'option `--exp` (équivalente à `--format exp`, avec `--precision P` de `1` à `34`, défaut `7`) produit une sortie textuelle ASCII en notation scientifique `O(1)` arrondie half-to-even :
+
 ```console
-$ fib 10
-55
-$ fib --list 5
+$ fib --exp 10
+5.500000e+01
+$ fib --list --exp 5
 0
-1
-1
-2
-3
-5
-$ fib --time --algo all 50
-12586269025
+1.000000e+00
+1.000000e+00
+2.000000e+00
+3.000000e+00
+5.000000e+00
+$ fib --time --exp --algo all 50
+1.258627e+10
 fast 0.012 ms
 iterative 0.004 ms
 matrix 0.015 ms
@@ -119,13 +122,13 @@ Les durées affichées sont illustratives. Ici, `fib` désigne l'une des quatre 
 
 | Algorithme | Principe | Coût |
 |---|---|---|
-| `iterative` | la définition, indice par indice : deux termes consécutifs, additionnés sur place en Go et en Rust | O(n) additions de grands entiers |
+| `iterative` | la définition, indice par indice : deux termes consécutifs, additionnés sur place en binaire | O(n) additions de grands entiers |
 | `matrix` | [[1,1],[1,0]]ⁿ par carrés successifs, du poids fort au poids faible de n, sur les trois coefficients d'une matrice symétrique; un bit à 1 multiplie par [[1,1],[1,0]] en additions | trois carrés par bit de n, soit O(log n) multiplications |
-| `fast` (par défaut) | doublement rapide : de F(k) à F(2k), puis F(2k+1) si le bit vaut 1, par les formules de GMP (nombres de Lucas en TypeScript sous `NTT_FROM = 8 000 000`, puis GMP en NTT décimale au-delà) | deux carrés par bit (un produit et un carré en TypeScript sous `8M`, puis deux carrés en NTT décimale), soit O(log n) multiplications |
+| `fast` (par défaut) | doublement rapide : de F(k) à F(2k), puis F(2k+1) si le bit vaut 1, par les formules de GMP (nombres de Lucas en TypeScript sous `NTT_FROM = 8 000 000`, puis GMP en NTT binaire base `2^26` au-delà) | deux carrés par bit (un produit et un carré en TypeScript sous `8M`, puis deux carrés en NTT binaire), soit O(log n) multiplications |
 
-`--algo all` compare les trois algorithmes et vérifie qu'ils concordent. `--list` additionne directement en décimal, sans conversion binaire → décimal. `--time` écrit la durée du calcul sur stderr.
+`--algo all` compare les trois algorithmes et vérifie qu'ils concordent. `--list` diffuse `0..N`, une plage `A..B` ou des indices `n1,n2,...` en streaming binaire `O(N)` RAM (`bin`, `exp` ou `none`), sans aucune conversion base 10. `--time` écrit la durée du calcul sur stderr.
 
-- **Bornes** : N ≤ 10 000 000 000 pour un terme ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)), N ≤ 10 000 pour une liste.
+- **Bornes** : N ≤ 10 000 000 000 pour un terme ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)), N ≤ 100 000 pour une liste ([ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)).
 - **Codes de sortie** : 0 succès, 2 erreur d'usage, 3 discordance entre algorithmes. Hors contrat (PRD § 4 : flux en échec d'écriture, limites de ressources), le code est libre.
 
 Le contrat complet (grammaire, formats, erreurs) est vérifié par le harnais décrit dans [`contracts/README.md`](contracts/README.md) et le catalogue [`docs/cas-de-test.md`](docs/cas-de-test.md) (le PRD d'origine reste consultable dans l'historique d'[agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte)).
@@ -171,9 +174,9 @@ npm run echelle
 - `check:<id>` vérifie un langage (`go`, `rust`, `ts` ou `py`) : analyse statique (aucune en Python), tests du langage, puis contrat.
 - `contract` compile Go, Rust et TypeScript, puis joue le contrat (421 tests) sur les implémentations présentes.
 - `check` vérifie les quatre langages.
-- `bench` compile, puis mesure le temps total et le temps de calcul de chaque langage sur huit scénarios, dont un terme à 1 000 000 et un terme impair, 999 999 (la branche impaire du dernier bit de `fast`). Il prend aussi des identifiants de langage; sans `--runs`, il fait 11 exécutions.
+- `bench` compile, puis mesure le temps total et le temps de calcul de chaque langage sur dix scénarios, dont un terme à 1 000 000, un terme impair (999 999, la branche impaire du dernier bit de `fast`) et `liste 10000` en `bin`, `exp` et `none`. Il prend aussi des identifiants de langage; sans `--runs`, il fait 11 exécutions.
 - `differentiel` lance la boucle différentielle, un outil de recherche hors de `check` et de `contract` (ADR-0001) : elle joue les quatre CLI sur les mêmes entrées et rend les écarts, sans attendu ni référence, en code 1 s'il y en a.
-- `echelle` lance la certification à l'échelle en flux continu à mémoire constante `O(1)` ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)), séparée de `check`, de `contract` et de `differentiel` : elle certifie en série `1M`, `10M`, `100M`, `1B` et `10B` (`X-1`, `X-3`, `X-4`, chiffres, `top20`, `last20`, divisibilité par `F(2000)`, résidus `mod 1 000 000 007` et `mod 998 244 353`, et parité SHA-256 bit-à-bit). Accepte des filtres optionnels : `npm run echelle -- go rust 1000000 10000000`.
+- `echelle` lance la certification à l'échelle en flux continu binaire `"FIBC"` v1 à mémoire constante `O(1)` ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) / [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)), séparée de `check`, de `contract` et de `differentiel` : elle certifie en série `1M`, `10M`, `100M`, `1B` et `10B` (`X-1`, `X-3`, en-tête 24 o, normalisation du limbe de tête, `bitlen`, `low64`, divisibilité par `F(2000)`, résidus `mod 1 000 000 007` et `mod 998 244 353`, parité SHA-256 bit-à-bit et sortie `--exp`). Accepte des filtres optionnels : `npm run echelle -- go rust 1000000 10000000`.
 - `bench -- <id> --contre REF` mesure un travail de démarrage par un A/B apparié : la révision REF, extraite sous `.build/revisions/` (à vider par `npm run bench -- --nettoyer`, jamais par `Remove-Item -Recurse` : chaque révision porte un lien vers `node_modules`), contre l'arbre de travail, lancées en alternance, avec la médiane des différences par paire (ADR-0004). Sans `--runs`, l'A/B fait 100 paires ; un `--runs` impair est arrondi au pair supérieur, pour que chaque côté parte le premier aussi souvent.
 
 ## Prérequis
@@ -218,7 +221,7 @@ Les quatre implémentations ne partagent aucun code ([ADR-0001](docs/adr/0001-im
 - [contracts/README.md](contracts/README.md) : contrat commun, oracle, harnais de tests, banc d'essai A/B, boucle différentielle et certification à l'échelle (`echelle.ts`).
 - [CONTEXT.md](CONTEXT.md) : glossaire du domaine (indice, terme, liste, comparaison, discordance, écart, oracle…).
 - [docs/cas-de-test.md](docs/cas-de-test.md) : les cas de test, leurs attendus, leurs sources et l'ordre des cycles TDD.
-- [docs/adr/](docs/adr/) : [implémentations indépendantes](docs/adr/0001-implementations-independantes.md), [analyse manuelle des arguments](docs/adr/0002-analyse-manuelle-des-arguments.md), [taille de l'implémentation Go](docs/adr/0003-taille-de-l-implementation-go.md) (caduque depuis l'ADR-0004), [performance du calcul](docs/adr/0004-performance-du-calcul.md) et [passage à l'échelle à 10 milliards et NTT décimale](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md).
+- [docs/adr/](docs/adr/) : [implémentations indépendantes](docs/adr/0001-implementations-independantes.md), [analyse manuelle des arguments](docs/adr/0002-analyse-manuelle-des-arguments.md), [taille de l'implémentation Go](docs/adr/0003-taille-de-l-implementation-go.md) (caduque depuis l'ADR-0004), [performance du calcul](docs/adr/0004-performance-du-calcul.md), [passage à l'échelle à 10 milliards et NTT décimale](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) et [élimination de la base 10, listes binaires et format exponentiel O(1)](docs/adr/0006-elimination-base-10-et-listes-binaires.md).
 - [docs/exploration.md](docs/exploration.md) : ce que chaque skill a apporté et ce qu'elle a coûté.
 
 ## Démarche
@@ -236,4 +239,4 @@ La répartition des rôles est décrite dans [CLAUDE.md](CLAUDE.md).
 
 Fib est sous licence Apache 2.0, la licence globale du dépôt `agbruneau/Fibonacci` : voir [`LICENSE`](../LICENSE) et [`NOTICE`](../NOTICE) à la racine.
 
-L'oracle des tests (`contracts/b000045.txt`) est généré par la formule de Binet et vérifié par la définition de la suite. Il coïncide avec la suite [A000045 de l'OEIS](https://oeis.org/A000045), qui reste la référence publique.
+L'oracle des tests (`contracts/oracle.fibc`) est généré en binaire pur par `contracts/generer_oracle.py` (formule de Binet en virgule fixe binaire via `math.isqrt`) et vérifié par la définition de la suite. Il coïncide avec la suite [A000045 de l'OEIS](https://oeis.org/A000045), qui reste la référence publique.

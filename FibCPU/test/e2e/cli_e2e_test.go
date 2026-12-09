@@ -582,12 +582,11 @@ func TestCLI_VersionDetails(t *testing.T) {
 	}
 }
 
-// TestMemoryLimitValidatedOnEveryMode pins audit M-02. --memory-limit was
-// parsed only by app.validateMemoryBudget, which the --last-digits and
-// --calibrate modes never reach, so a malformed limit was silently ignored on
-// exactly the paths where the user asked for a memory bound. Validation now
-// happens at parse time, so the same value is a configuration error (exit 4)
-// whatever mode it is combined with.
+// TestMemoryLimitValidatedOnEveryMode pins audit M-02. --memory-limit used to
+// be parsed only by app.validateMemoryBudget, so a malformed limit could be
+// silently ignored on modes that bypassed it. Validation now happens at parse
+// time across full calculation, list, and format modes, returning a
+// configuration error (exit 4) whatever mode it is combined with.
 func TestMemoryLimitValidatedOnEveryMode(t *testing.T) {
 	skipShortE2E(t)
 	binPath := buildBinary(t)

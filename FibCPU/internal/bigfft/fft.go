@@ -38,7 +38,7 @@ type nat []big.Word
 func (n nat) String() string {
 	v := new(big.Int)
 	v.SetBits(n)
-	return v.String()
+	return "0x" + v.Text(16)
 }
 
 // defaultFFTThresholdWords is the default size (in words) above which FFT is

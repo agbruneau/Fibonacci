@@ -133,10 +133,10 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 - **GC monotone sans pauses STW et budget `10B`** : `GCController` (`runtime/metrics`, hausse monotone `gcAppliedLimit`, idempotence `begun`) et `EstimateMemoryUsage` plafonné (`512 MiB` cache / `768 MiB` pre-warm → `15,8 GiB` à `10B`) assurent **`gc_cycles = 0`** sur `1M..10B` **sans `GOMEMLIMIT` manuel** ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)).
 - **Parallélisme hybride P/E-cores ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3)** : `maxParallelFFTDepth = max(3, ceil(log2(GOMAXPROCS)))` (`5` sur 24 threads), work-stealing atomique lock-free `parallelSteal`, `prepareTransformInput`/`IntTo` parallèles, fenêtre outer-parallel `(1M, 4M]` bits, `//go:noescape`.
 - **Cache LRU de transformées FFT ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D5)** : clé `hash/maphash` à séparation de domaine incluant `p.M` et les longueurs de tranches (`0 alloc/op`, `REV-14`), plafonné à `512 MiB` (`FFTCacheMaxBytesCap`), copie hors verrou et partage local `localFFTCache` sur `matrix`.
-- **Formatage `--details` et `-c` en $O(1)$ jusqu'à `10B` ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4)** : `sciFloat` à exposant `int64` (`FormatScientific128`, table 61 bits) élimine l'OOM de `F(10B) -d` ; `TruncatedDecimalPreview` sert `-c` tronqué en $O(1)$ (`9,75 s` à `10B`), `-c -v` diffuse via `WriteNumberString` + `bufio` 256 Kio, `-o` écrit atomiquement, et `internal/metrics` tuile L1 en parallèle (stdlib pure).
+- **Formatage binaire `FIBC` v1 et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, `StreamWriter` 64 Kio), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
 - **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés, profil **v5** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
 - **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-08`, `402 411` octets, `828,66 s` d'échantillons CPU).
-- **Mode `-last-digits K`** : derniers K chiffres décimaux en mémoire O(K) en Takahashi à 3 paliers (`uint64` 0 alloc pour **$K \le 19$**, `big.Int`, Barrett FFT pour $K > 50\,000$).
+- **Mode listes et plages (`-list`, `-range`)** : calcul en streaming de `0..N`, `A..B` (1 seul Fast Doubling initial + additions binaires en place sur 2 tampons roulants, $O(B)$ RAM, 0 alloc/terme) ou d'indices arbitraires `n1,n2,...` en formats `none`, `bin` (`FIBC` v1) ou `sci`.
 
 ### Interfaces
 
@@ -276,17 +276,20 @@ fibcalc [flags]
 
 | Flag | Raccourci | Défaut | Description |
 |---|---|---|---|
-| `-n` | | 100 000 000 | Indice Fibonacci. La commande nue (donc `-algo all`) prend 4,81 s et 883 Mio RSS sur l'hôte Linux 2 vCPUs (`v5.1.0`, `gc_cycles=0`) — ou 2,1 s et 675 Mo sur l'hôte Windows 24 fils (`v5.0.0`) ; `-q` y ajoute l'écriture des 20,9 millions de chiffres. Un n dont l'estimation mémoire dépasse le tas adressable par Go (256 Tio en 64 bits, soit n au-delà d'environ 1,8·10¹³ ; 4 Gio en 32 bits) est refusé, code 4 ; `-last-digits` reste disponible. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
+| `-n` | | 100 000 000 | Indice Fibonacci. Un n dont l'estimation mémoire dépasse le tas adressable par Go (256 Tio en 64 bits, soit n au-delà d'environ 1,8·10¹³ ; 4 Gio en 32 bits) est refusé, code 4. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
 | `-algo` | | `all` | `fast`, `matrix`, `fft` ou `all` (comparaison) ; `gmp` en plus sous `-tags gmp` |
-| `-calculate` | `-c` | `false` | Affiche la valeur calculée (aperçu tronqué `[:25]...[-25:]` en $O(1)$ sans `-v`, `FormatDecimalFast` sinon) |
-| `-verbose` | `-v` | `false` | Affiche la valeur complète en streaming (`FormatDecimalFast` + `WriteNumberString` + `bufio` 256 Kio) |
-| `-details` | `-d` | `false` | Détails de performance et métadonnées en $O(1)$ jusqu'à `10B+` sans conversion décimale (`sciFloat` + indicateurs parallèles tuilés L1) |
-| `-output` | `-o` | | Écrit le résultat atomiquement dans un fichier (dédupliqué avec `-c`/`-v`/`-q`, `bufio` 256 Kio), y compris sous `-last-digits` |
-| `-quiet` | `-q` | `false` | Sortie minimale (scripts) |
+| `-format` | | `none` | Format de sortie : `none` (résumé standard), `bin` (flux binaire canonique `FIBC` v1) ou `sci` (notation scientifique $O(1)$) |
+| `-precision` | | `7` | Nombre de chiffres significatifs en notation scientifique (`1..34`, arrondi half-to-even) |
+| `-list` | | | Liste Fibonacci : `N` (`0..N`), `A..B` (plage contiguë) ou `n1,n2,...` (indices arbitraires) |
+| `-range` | | | Plage Fibonacci contiguë inclusive `A..B` (mutuellement exclusif avec `-list`) |
+| `-calculate` | `-c` | `false` | Affiche la valeur calculée en notation scientifique $O(1)$ (sans conversion base 10) |
+| `-verbose` | `-v` | `false` | Affiche la sortie détaillée de la valeur calculée (notation scientifique $O(1)$) |
+| `-details` | `-d` | `false` | Détails de performance et métadonnées en $O(1)$ jusqu'à `10B+` sans conversion décimale |
+| `-output` | `-o` | | Écrit le résultat atomiquement dans un fichier (`FIBC` v1 sous `-format bin`, scientifique sinon) |
+| `-quiet` | `-q` | `false` | Sortie minimale (scripts ; flux brut sous `-format bin` ou `-format sci`) |
 | `-machine` | | `false` | Sortie machine (sans ANSI ni spinner) |
 | `-tui` | | `false` | Dashboard TUI interactif (métriques mémoire non-STW via `runtime/metrics`) |
 | `-tui-theme` | | `dark` | Palette TUI : `dark` ou `high-contrast` |
-| `-last-digits` | | `0` | Derniers K chiffres décimaux (mémoire O(K) ; `uint64` 0 alloc ≤ 19, Barrett FFT > 50 000) |
 | `-memory-limit` | | | Budget mémoire (ex. `8G`, `32G`, `1T`) ; l'estimation préalable est une **borne haute** recalibrée (`~15,8 Go` à `10B`, [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)) |
 | `-gc-control` | | `auto` | GC pendant le calcul : `auto` (sans `runtime.GC()` final), `aggressive` (purge finale), `disabled` |
 | `-timeout` | | `5m` | Durée maximale du calcul |
@@ -304,7 +307,8 @@ Exemples :
 
 ```bash
 ./fibcalc -n 10000000 -algo all -d                  # compare les trois algorithmes
-./fibcalc -n 100000000 -last-digits 10 -q -machine  # → 7760546875
+./fibcalc -n 100 -algo fast -format bin -q > f100.fibc  # trame binaire FIBC v1
+./fibcalc -list 0..10000 -format sci -precision 7 -q    # liste en notation scientifique O(1)
 ./fibcalc -n 1000000000 -memory-limit 8G            # validation mémoire préalable
 ./fibcalc -calibrate                                # calibre les seuils pour cet hôte
 ./fibcalc -n 10000000 -threshold -1                 # force le calcul séquentiel
@@ -344,7 +348,7 @@ Une variable `FIBCALC_*` n'est lue que si le flag correspondant est absent de la
 > elle est affichée, et c'est elle qui est enregistrée et appliquée.
 
 Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FIBCALC_ALGO`, `FIBCALC_TIMEOUT`,
-`FIBCALC_THRESHOLD`, `FIBCALC_FFT_THRESHOLD`, `FIBCALC_STRASSEN_THRESHOLD`, `FIBCALC_LAST_DIGITS`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`,
+`FIBCALC_THRESHOLD`, `FIBCALC_FFT_THRESHOLD`, `FIBCALC_STRASSEN_THRESHOLD`, `FIBCALC_FORMAT`, `FIBCALC_PRECISION`, `FIBCALC_LIST`, `FIBCALC_RANGE`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`,
 `FIBCALC_CALIBRATION_PROFILE`, `FIBCALC_PROFILE_MAX_AGE` (168h), `FIBCALC_MEMORY_LIMIT`, `FIBCALC_GC_CONTROL` et
 [`NO_COLOR`](https://no-color.org/).
 

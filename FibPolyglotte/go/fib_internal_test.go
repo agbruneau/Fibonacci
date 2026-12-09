@@ -664,10 +664,10 @@ func TestPERFGO22_PrimitivesArithmetiquesExp(t *testing.T) {
 		words5ToBig := func(w [5]uint64) *big.Int { return wordsToBigInt(w[:], BitLenWords(w[:])) }
 		words3ToBig := func(w [3]uint64) *big.Int { return wordsToBigInt(w[:], BitLenWords(w[:])) }
 		dens := [][3]uint64{
-			{0x123456789abcdef1, 0xfedcba9876543210, 1 << 62},           // lz = 1
-			{^uint64(0), ^uint64(0), (1 << 63) - 1},                     // lz = 1 max
-			{0x0000000000000001, 0x0000000000000000, 1 << 63},           // lz = 0 min
-			{^uint64(0), ^uint64(0), ^uint64(0)},                        // lz = 0 max
+			{0x123456789abcdef1, 0xfedcba9876543210, 1 << 62},            // lz = 1
+			{^uint64(0), ^uint64(0), (1 << 63) - 1},                      // lz = 1 max
+			{0x0000000000000001, 0x0000000000000000, 1 << 63},            // lz = 0 min
+			{^uint64(0), ^uint64(0), ^uint64(0)},                         // lz = 0 max
 			{0xaaaaaaaaaaaaaaaa, 0x5555555555555555, 0xc000000000000001}, // lz = 0
 		}
 		nums := [][5]uint64{

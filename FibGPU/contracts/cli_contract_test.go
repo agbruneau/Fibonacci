@@ -258,7 +258,8 @@ func TestStrictNAndD2ConstraintsContract(t *testing.T) {
 
 	// J2 A100 auto resolves to cuda-ntt and passes static parse (exits 4 on missing worker / Colab preflight at 0 CU).
 	c, out, errStr = runBinaryNoADC(t, "run", "--target", "colab", "--accelerator", "A100", "10")
-	if c != 4 || out != "" || !strings.HasPrefix(errStr, "fibgpu: ") {
+	a100Lines := strings.Split(strings.TrimSuffix(errStr, "\n"), "\n")
+	if c != 4 || out != "" || !strings.HasPrefix(a100Lines[len(a100Lines)-1], "fibgpu: ") {
 		t.Errorf("GPU auto J2 on A100 got code=%d stdout=%q stderr=%q, want code=4", c, out, errStr)
 	}
 

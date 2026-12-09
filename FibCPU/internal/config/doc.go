@@ -10,8 +10,9 @@
 //     through internal/config/env.go.
 //   - Validation: Validate() rejects nonsensical flag combinations and
 //     out-of-range values early (negative thresholds, incompatible
-//     --tui/--last-digits/--output combinations, unrecognized gc-control
-//     or completion modes). It does not check the memory cap against the
+//     --tui/--list/--range/--output combinations, invalid --format or
+//     --precision values, unrecognized gc-control or completion modes).
+//     It does not check the memory cap against the
 //     estimated working set for the requested N — that budget check runs
 //     later, against the actual N, in internal/app (validateMemoryBudget)
 //     and internal/fibonacci (the fibonacci.CanCalculate package function).

@@ -234,7 +234,7 @@ fuzz-smoke:
 		echo "==> internal/bigfft $$t"; \
 		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/bigfft/ || exit 1; \
 	done
-	@for t in FuzzFastDoublingConsistency FuzzFastDoublingMod FuzzFFTBasedConsistency FuzzFibonacciIdentities FuzzProgressMonotonicity; do \
+	@for t in FuzzFastDoublingConsistency FuzzFFTBasedConsistency FuzzFibonacciIdentities FuzzProgressMonotonicity; do \
 		echo "==> internal/fibonacci $$t"; \
 		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/fibonacci/ || exit 1; \
 	done

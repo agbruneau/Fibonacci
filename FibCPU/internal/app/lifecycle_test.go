@@ -16,11 +16,11 @@ import (
 
 // Lifecycle regression tests for audit CON-01.
 //
-// Before this fix, signal.NotifyContext was installed in runCalculate,
-// runLastDigits and runTUI but NOT in the two calibration paths, and only
-// runCalculate / runLastDigits applied --timeout. So `--calibrate` and the
-// `--auto-calibrate` phase ran on main's raw context: Ctrl-C reached the
-// runtime's default handler and killed the process, and --timeout was ignored.
+// Before this fix, signal.NotifyContext was installed in the main calculation
+// and TUI paths but NOT in the two calibration paths, and only calculation
+// paths applied --timeout. So `--calibrate` and the `--auto-calibrate` phase
+// ran on main's raw context: Ctrl-C reached the runtime's default handler and
+// killed the process, and --timeout was ignored.
 // The "Calibration interrupted" branch in internal/calibration existed but was
 // unreachable from the binary.
 //

@@ -281,8 +281,6 @@ jobs:
           - pkg: ./internal/fibonacci
             target: FuzzFastDoublingConsistency
           - pkg: ./internal/fibonacci
-            target: FuzzFastDoublingMod
-          - pkg: ./internal/fibonacci
             target: FuzzFFTBasedConsistency
           - pkg: ./internal/fibonacci
             target: FuzzFibonacciIdentities
