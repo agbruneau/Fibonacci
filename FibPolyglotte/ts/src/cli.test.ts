@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { terms } from '../../contracts/oracle.ts';
 import { algos as table, fib, type Algo } from './fib.ts';
-import { run, type Io } from './cli.ts';
+import { MAX_TERM, run, SINGLE_WRITE_LIMIT, STREAM_CHUNK_LIMBS, writeDecimalLimbs, type Io } from './cli.ts';
 
 // Un Io d'essai : chaque écriture est enregistrée, flux par flux. Sans substitut, fib est le vrai et l'horloge reste figée.
 function harness(substitutes: Partial<Pick<Io, 'fib' | 'clock'>> = {}) {
@@ -273,17 +273,17 @@ test('PERF-TS-11 : témoin, avec un fichier comme stdout, process.stdout charge 
 // (l'unité de la durée, plus haut : sa borne basse lâche laisse passer un calcul de remplacement que la charge ralentit). Le contrat non plus ne le voit pas : les trois algorithmes rendent les mêmes valeurs.
 // `run(args)` sans Io joue sous processIo : chaque ligne de durée doit avoir appelé l'entrée de la table `algos` (fib.ts, la même
 // instance de module que celle de cli.ts) qu'elle nomme. Des espions y remplacent les trois entrées : ils notent leur nom et rendent
-// 0n sans calculer, comme ceux de PERF-TS-10, donc n = 1000000 (la borne F8) ne coûte rien. Chaque entrée de EXECUTED est jouée à
-// n = 10 et à n = 1000000; stdout reçoit le seul `0\n`, et les entrées appelées sont les noms des lignes de durée, dans l'ordre.
+// 0n sans calculer (et sans remplir DecimalSink), comme ceux de PERF-TS-10, donc n = 10000000000 (la borne F8) ne coûte rien. Chaque
+// entrée de EXECUTED est jouée à n = 10, n = 1000000 et n = 10000000000; stdout reçoit le seul `0\n`, et les entrées appelées sont les
+// noms des lignes de durée, dans l'ordre.
 // Les flux du processus sont captés le temps de l'appel, synchrone : rien n'y passe jusqu'au lanceur, que l'isolation par processus
 // ou `--test-isolation=none` ou `node ts/src/cli.test.ts` hébergent. Aucune durée n'est jugée (l'horloge de processIo est la réelle) :
 // les lignes ne sont lues que par leur premier mot.
 // Rouge sous les mutants `fib: (n, algo) => fib(n, algo === 'matrix' ? 'fast' : algo)` (les tests et le contrat y restaient verts
-// avant cette garde), `fib: (n, algo) => fib(n, n > 10 && algo === 'matrix' ? 'fast' : algo)` (à n = 1000000 seulement) et
+// avant cette garde), `fib: (n, algo) => fib(n, n > 10 && algo === 'matrix' ? 'fast' : algo)` (à n = 1000000 et 10000000000) et
 // `fib: (n) => fib(n, 'fast')` (rouge aussi, d'ordinaire, sous PERF-TS-9, sans garantie) dans processIo (cli.ts).
-// Survivant connu, laissé à la revue de code : un aiguillage qui dépend de n hors de ces deux indices, tel que
-// `n > 10 && n < 1000000 && algo === 'matrix' ? 'fast' : algo`.
-const SPIED_INDEXES = [10, 1000000];
+// Survivant connu, laissé à la revue de code : un aiguillage qui dépend de n hors de ces trois indices.
+const SPIED_INDEXES = [10, 1_000_000, 10_000_000_000];
 
 // Remplace `write` sur un flux du processus et note les textes reçus, sans rien lui transmettre. `write` vient d'ordinaire du prototype
 // du flux, non de lui : restaurer, c'est alors supprimer la propriété posée, non la réaffecter, pour que le flux retrouve la valeur
@@ -346,3 +346,118 @@ for (const n of SPIED_INDEXES) {
     });
   }
 }
+
+// PERF-TS-17 : worker_threads n'est jamais chargé au démarrage ni sur les petits n (0 ms d'impact, ADR-0004).
+// Le témoin confirme que le crochet voit bien worker_threads lorsqu'il est effectivement chargé.
+const onlyWorker = (modules: string[]) => modules.filter((m) => /\b(worker_threads|internal\/worker)$/.test(m));
+
+for (const [args] of NO_PERF) {
+  test(`PERF-TS-17 : ${args.join(' ')} ne charge ni worker_threads ni internal/worker`, () => {
+    const r = launch([CLI, ...args]);
+    assert.deepEqual(onlyWorker(r.modules), []);
+  });
+}
+
+test('PERF-TS-17 : témoin, le crochet voit node:worker_threads chargé via process.getBuiltinModule', () => {
+  const loaded = onlyWorker(launch(['-e', "process.getBuiltinModule('node:worker_threads')"]).modules);
+  assert.ok(loaded.length > 0, 'worker_threads absent de moduleLoadList');
+});
+
+// PERF-TS-18 : borne F8 relevée à 10 000 000 000 (MAX_LIST inchangé à 10 000).
+test('PERF-TS-18 : MAX_TERM vaut 10 000 000 000 et refuse 10000000001 (avec ou sans zéros de tête) et --list 10001', () => {
+  assert.equal(MAX_TERM, 10_000_000_000);
+  for (const bad of [['10000000001'], ['0'.repeat(40) + '10000000001'], ['99999999999999999999']]) {
+    const { io, stdout, stderr } = harness();
+    assert.equal(run(bad, io), 2);
+    assert.deepEqual(stdout, []);
+    assert.deepEqual(stderr, ['fib: indice hors borne (10000000000 au plus)\n']);
+  }
+  const { io, stdout, stderr } = harness();
+  assert.equal(run(['--list', '10001'], io), 2);
+  assert.deepEqual(stdout, []);
+  assert.deepEqual(stderr, ['fib: indice hors borne (10000 au plus)\n']);
+});
+
+// PERF-TS-19 : writeDecimalLimbs (écriture unique <= 64 Mio, streaming par tranches latin1 de 16 Mio au-delà) et comparaison mixte F3.
+test('PERF-TS-19 : writeDecimalLimbs écrit en un seul appel sous 64 Mio et diffuse par tranches latin1 au-delà', () => {
+  assert.equal(SINGLE_WRITE_LIMIT, 64 * 1024 * 1024);
+  assert.ok(STREAM_CHUNK_LIMBS * 8 + 1 <= 16 * 1024 * 1024);
+  const runWrite = (limbs: Uint32Array, len: number, limit?: number, chunkLimbs?: number) => {
+    const chunks: [string, string][] = [];
+    writeDecimalLimbs({ write: (t, enc) => chunks.push([t, enc]) }, limbs, len, limit, chunkLimbs);
+    return chunks;
+  };
+  // Cas zéro et petits nombres (un seul appel latin1, sans zéros de tête, remplissage exact sur 8 chiffres internes).
+  assert.deepEqual(runWrite(new Uint32Array(0), 0), [['0\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([0]), 1), [['0\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([55]), 1), [['55\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([123, 45]), 2), [['4500000123\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([99_999_999, 1]), 2), [['199999999\n', 'latin1']]);
+
+  // Frontière exacte singleWriteLimit : 2 limbes [123, 45] = 10 chiffres + '\n' = 11 octets.
+  // À limit = 11 : un seul appel; à limit = 10 : diffusion en 2 tranches (chunkLimbs = 1), tue le mutant `<` vs `<=`.
+  const two = new Uint32Array([123, 45]);
+  assert.deepEqual(runWrite(two, 2, 11, 1), [['4500000123\n', 'latin1']]);
+  assert.deepEqual(runWrite(two, 2, 10, 1), [
+    ['45', 'latin1'],
+    ['00000123\n', 'latin1'],
+  ]);
+  // Multiple exact et non-multiple de chunkLimbs = 2.
+  const four = new Uint32Array([4, 3, 2, 1]);
+  assert.deepEqual(runWrite(four, 4, 10, 2), [
+    ['100000002', 'latin1'],
+    ['0000000300000004\n', 'latin1'],
+  ]);
+  const five = new Uint32Array([5, 4, 3, 2, 1]);
+  assert.deepEqual(runWrite(five, 5, 10, 2), [
+    ['100000002', 'latin1'],
+    ['0000000300000004', 'latin1'],
+    ['00000005\n', 'latin1'],
+  ]);
+
+  // Seuil réel de 64 Mio (67 108 864 octets) : 8 500 000 limbes = 68 000 000 chiffres (> 64 Mio) diffusés en 5 tranches <= 16 Mio.
+  const bigLen = 8_500_000;
+  const big = new Uint32Array(bigLen);
+  big[bigLen - 1] = 12_345_678;
+  big[0] = 87_654_321;
+  const streamed = runWrite(big, bigLen);
+  assert.ok(streamed.length > 1, 'un terme > 64 Mio doit être diffusé en plusieurs tranches');
+  let total = 0;
+  for (const [text, enc] of streamed) {
+    assert.equal(enc, 'latin1');
+    assert.ok(text.length <= 16 * 1024 * 1024, `tranche trop grande : ${text.length}`);
+    total += text.length;
+  }
+  assert.equal(total, bigLen * 8 + 1);
+  assert.ok(streamed[0][0].startsWith('1234567800000000'));
+  assert.ok(streamed[streamed.length - 1][0].endsWith('0000000087654321\n'));
+
+  // Comparaison mixte --algo all (DecimalSink pour fast/matrix, BigInt pour iterative) : concordance et discordance F3.
+  const okHarness = harness({
+    fib: (_n, algo, out) => {
+      if (algo === 'iterative') return 4500000123n;
+      if (out !== undefined) {
+        out.limbs = new Uint32Array([123, 45]);
+        out.len = 2;
+      }
+      return 0n;
+    },
+  });
+  assert.equal(run(['--algo', 'all', '10'], okHarness.io), 0);
+  assert.deepEqual(okHarness.stdout, [['4500000123\n', 'latin1']]);
+
+  const badHarness = harness({
+    fib: (_n, algo, out) => {
+      if (algo === 'iterative') return 4500000124n;
+      if (out !== undefined) {
+        out.limbs = new Uint32Array([123, 45]);
+        out.len = 2;
+      }
+      return 0n;
+    },
+  });
+  assert.equal(run(['--time', '--algo', 'all', '10'], badHarness.io), 3);
+  assert.deepEqual(badHarness.stdout, []);
+  assert.equal(badHarness.stderr.length, 1);
+  assert.match(badHarness.stderr[0], /^fib: discordance/);
+});
