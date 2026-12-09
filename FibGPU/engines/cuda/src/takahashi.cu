@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <unistd.h>
 #include <vector>
 
 namespace fibcuda {
@@ -501,6 +502,7 @@ double tak_elapsed_ms(const struct timespec& t0, const struct timespec& t1) {
 
 int finish_host_protocol_stream(const char* engine_name,
                                 uint64_t n,
+                                int precision,
                                 const std::vector<uint64_t>& fn,
                                 const std::vector<uint64_t>& fnm1,
                                 bool doubling_ok,
@@ -519,17 +521,15 @@ int finish_host_protocol_stream(const char* engine_name,
         std::fprintf(stderr, "fib_cuda: failed to hash FIBC v1 stream\n");
         return 4;
     }
-    char top18[19];
-    if (!compute_top18(fn.data(), fn.size(), bitlen, top18)) {
-        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits\n");
+    char sci[SCI_BUF_CAP];
+    if (!format_sci(fn.data(), fn.size(), bitlen, precision, sci, sizeof(sci))) {
+        std::fprintf(stderr, "fib_cuda: failed to compute sci\n");
         return 4;
     }
-    char mod18[19];
-    compute_mod10e18(fn.data(), fn.size(), mod18);
 
     if (!emit_commit(stdout, engine_name, n, bitlen,
                      static_cast<uint64_t>(fn.size()),
-                     sha_hex, top18, mod18, compute_ms, max_roe, has_max_roe)) {
+                     sha_hex, sci, compute_ms, max_roe, has_max_roe)) {
         std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
         return 4;
     }
@@ -601,6 +601,7 @@ CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64) {
 
 int run_takahashi_cufft_streaming(uint64_t n,
                                   bool allow_slow_fp64,
+                                  int precision,
                                   const char* export_bin,
                                   bool use_zstd,
                                   const struct timespec& t_start) {
@@ -611,11 +612,11 @@ int run_takahashi_cufft_streaming(uint64_t n,
     HostWarmupState st = takahashi_host_warmup(n, false);
     if (st.finished_on_host) {
         return finish_host_protocol_stream(
-            "cuda-cufft", n, st.a, st.c, st.doubling_ok, true, 0.0, export_bin, use_zstd, t_start);
+            "cuda-cufft", n, precision, st.a, st.c, st.doubling_ok, true, 0.0, export_bin, use_zstd, t_start);
     }
 
     return cufft_run_gpu_takahashi_streaming(
-        n, st.next_bit, st.s, st.a, st.c, export_bin, use_zstd, t_start);
+        n, st.next_bit, st.s, st.a, st.c, precision, export_bin, use_zstd, t_start);
 }
 
 NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault) {
@@ -663,6 +664,7 @@ NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault)
 }
 
 int run_takahashi_ntt_streaming(uint64_t n,
+                                int precision,
                                 const char* export_bin,
                                 bool use_zstd,
                                 bool inject_fault,
@@ -674,11 +676,398 @@ int run_takahashi_ntt_streaming(uint64_t n,
     HostWarmupState st = takahashi_host_warmup(n, inject_fault);
     if (st.finished_on_host) {
         return finish_host_protocol_stream(
-            "cuda-ntt", n, st.a, st.c, st.doubling_ok, false, 0.0, export_bin, use_zstd, t_start);
+            "cuda-ntt", n, precision, st.a, st.c, st.doubling_ok, false, 0.0, export_bin, use_zstd, t_start);
     }
 
     return ntt_run_gpu_takahashi_streaming(
-        n, st.next_bit, st.s, st.a, st.c, inject_fault, export_bin, use_zstd, t_start);
+        n, st.next_bit, st.s, st.a, st.c, inject_fault, precision, export_bin, use_zstd, t_start);
+}
+
+namespace {
+
+int compute_cuda_pair_for_list(const char* mode,
+                               uint64_t n,
+                               bool allow_slow_fp64,
+                               std::vector<uint64_t>& out_fn,
+                               std::vector<uint64_t>& out_fnm1) {
+    HostWarmupState st = takahashi_host_warmup(n, false);
+    if (st.finished_on_host) {
+        out_fn = std::move(st.a);
+        out_fnm1 = std::move(st.c);
+        return st.doubling_ok ? 0 : 3;
+    }
+    if (std::strcmp(mode, "ntt") == 0) {
+        NttComputeResult res{};
+        int rc = ntt_run_gpu_takahashi(n, st.next_bit, st.s, st.a, st.c, false, res);
+        if (rc != 0 || res.exit_code != 0) {
+            return (rc != 0) ? rc : res.exit_code;
+        }
+        out_fn = std::move(res.fn);
+        out_fnm1 = std::move(res.fnm1);
+        return 0;
+    }
+    (void)allow_slow_fp64;
+    CufftComputeResult res{};
+    int rc = cufft_run_gpu_takahashi(n, st.next_bit, st.s, st.a, st.c, res);
+    if (rc != 0 || res.exit_code != 0) {
+        return (rc != 0) ? rc : res.exit_code;
+    }
+    out_fn = std::move(res.fn);
+    out_fnm1 = std::move(res.fnm1);
+    return 0;
+}
+
+// In-place binary limb addition: dst[0..dst_len-1] += add[0..add_len-1].
+// Caller guarantees dst capacity >= std::max(dst_len, add_len) + 1. Zero reallocations per term.
+size_t add_limbs_inplace(uint64_t* dst, size_t dst_len, const uint64_t* add, size_t add_len) {
+    size_t common = std::min(dst_len, add_len);
+    uint64_t carry = 0ULL;
+    for (size_t i = 0u; i < common; ++i) {
+        __extension__ unsigned __int128 s = static_cast<unsigned __int128>(dst[i]) + add[i] + carry;
+        dst[i] = static_cast<uint64_t>(s);
+        carry = static_cast<uint64_t>(s >> 64);
+    }
+    if (add_len > dst_len) {
+        for (size_t i = common; i < add_len; ++i) {
+            __extension__ unsigned __int128 s = static_cast<unsigned __int128>(add[i]) + carry;
+            dst[i] = static_cast<uint64_t>(s);
+            carry = static_cast<uint64_t>(s >> 64);
+        }
+        dst_len = add_len;
+    } else {
+        for (size_t i = common; i < dst_len && carry != 0ULL; ++i) {
+            __extension__ unsigned __int128 s = static_cast<unsigned __int128>(dst[i]) + carry;
+            dst[i] = static_cast<uint64_t>(s);
+            carry = static_cast<uint64_t>(s >> 64);
+        }
+    }
+    if (carry != 0ULL) {
+        dst[dst_len] = carry;
+        ++dst_len;
+    }
+    return dst_len;
+}
+
+} // namespace
+
+int run_cuda_list_range(const char* mode,
+                        uint64_t start_n,
+                        uint64_t end_n,
+                        int list_fmt,
+                        int precision,
+                        const char* export_bin,
+                        bool allow_slow_fp64) {
+    if (start_n > end_n) {
+        return 2;
+    }
+    const char* engine_name = (std::strcmp(mode, "ntt") == 0) ? "cuda-ntt" : "cuda-cufft";
+    if (std::strcmp(mode, "ntt") == 0) {
+        if (check_ntt_device_preflight() != 0) {
+            return 4;
+        }
+    } else {
+        if (check_cufft_device_preflight(allow_slow_fp64) != 0) {
+            return 4;
+        }
+    }
+
+    struct timespec t0{}, t1{};
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    const size_t io_buf_sz = 262144u;
+    std::vector<char> io_buf(io_buf_sz);
+    FILE* bin_fp = nullptr;
+    FILE* sci_fp = nullptr;
+    bool stdout_rebuffered = false;
+    bool emit_summary = (list_fmt == 0 || export_bin != nullptr);
+
+    if (list_fmt == 1) {
+        if (export_bin != nullptr) {
+            bin_fp = std::fopen(export_bin, "wb");
+            if (bin_fp == nullptr) {
+                std::fprintf(stderr, "fib_cuda: failed to open %s\n", export_bin);
+                return 4;
+            }
+            (void)std::setvbuf(bin_fp, io_buf.data(), _IOFBF, io_buf_sz);
+        } else {
+            bin_fp = stdout;
+            (void)std::setvbuf(stdout, io_buf.data(), _IOFBF, io_buf_sz);
+            stdout_rebuffered = true;
+        }
+    } else if (list_fmt == 2) {
+        sci_fp = stdout;
+        (void)std::setvbuf(stdout, io_buf.data(), _IOFBF, io_buf_sz);
+        stdout_rebuffered = true;
+    }
+
+    uint64_t max_bits = estimate_fib_bitlen(end_n + 1ULL);
+    size_t cap_limbs = static_cast<size_t>((max_bits + 63ULL) / 64ULL) + 4u;
+    std::vector<uint64_t> buf0(cap_limbs, 0ULL);
+    std::vector<uint64_t> buf1(cap_limbs, 0ULL);
+    uint64_t* cur = buf0.data();
+    uint64_t* nxt = buf1.data();
+    size_t cur_len = 0u;
+    size_t nxt_len = 0u;
+
+    int rc = 0;
+    if (start_n == 0ULL) {
+        cur_len = 0u;
+        nxt[0] = 1ULL;
+        nxt_len = 1u;
+    } else {
+        std::vector<uint64_t> fn_a, fnm1_a;
+        rc = compute_cuda_pair_for_list(mode, start_n, allow_slow_fp64, fn_a, fnm1_a);
+        if (rc == 0) {
+            if (fn_a.size() > cap_limbs || fnm1_a.size() + 1u > cap_limbs) {
+                cap_limbs = std::max(fn_a.size(), fnm1_a.size()) + 4u;
+                buf0.resize(cap_limbs, 0ULL);
+                buf1.resize(cap_limbs, 0ULL);
+                cur = buf0.data();
+                nxt = buf1.data();
+            }
+            cur_len = fn_a.size();
+            if (cur_len > 0u) {
+                std::memcpy(cur, fn_a.data(), cur_len * sizeof(uint64_t));
+            }
+            if (start_n < end_n) {
+                nxt_len = fnm1_a.size();
+                if (nxt_len > 0u) {
+                    std::memcpy(nxt, fnm1_a.data(), nxt_len * sizeof(uint64_t));
+                }
+                nxt_len = add_limbs_inplace(nxt, nxt_len, cur, cur_len);
+            }
+        }
+    }
+
+    uint64_t count = 0ULL;
+    uint64_t total_bits = 0ULL;
+    uint64_t last_n = start_n;
+    uint64_t last_bitlen = 0ULL;
+    char last_sci[SCI_BUF_CAP];
+    last_sci[0] = '0';
+    last_sci[1] = '\0';
+
+    if (rc == 0) {
+        for (uint64_t k = start_n;; ++k) {
+            uint64_t bitlen = limbs_bitlen(cur, cur_len);
+            ++count;
+            total_bits += bitlen;
+            last_n = k;
+            last_bitlen = bitlen;
+
+            if (list_fmt == 1 && bin_fp != nullptr) {
+                if (!write_fibc_frame_stream(bin_fp, k, bitlen, cur, cur_len)) {
+                    rc = 4;
+                    break;
+                }
+            } else if (list_fmt == 2 && sci_fp != nullptr) {
+                char line[SCI_BUF_CAP + 2];
+                if (!format_sci(cur, cur_len, bitlen, precision, line, SCI_BUF_CAP)) {
+                    rc = 4;
+                    break;
+                }
+                size_t slen = std::strlen(line);
+                if (k == end_n) {
+                    std::memcpy(last_sci, line, slen + 1u);
+                }
+                line[slen] = '\n';
+                if (std::fwrite(line, 1u, slen + 1u, sci_fp) != slen + 1u) {
+                    rc = 4;
+                    break;
+                }
+            }
+
+            if (k == end_n) {
+                if (emit_summary && list_fmt != 2) {
+                    if (!format_sci(cur, cur_len, bitlen, precision, last_sci, sizeof(last_sci))) {
+                        rc = 4;
+                    }
+                }
+                break;
+            }
+
+            cur_len = add_limbs_inplace(cur, cur_len, nxt, nxt_len);
+            std::swap(cur, nxt);
+            std::swap(cur_len, nxt_len);
+        }
+    }
+
+    if (export_bin != nullptr && bin_fp != nullptr) {
+        if (std::fflush(bin_fp) != 0 || std::fclose(bin_fp) != 0) {
+            rc = 4;
+        }
+        if (rc != 0) {
+            unlink(export_bin);
+        }
+    } else {
+        if (std::fflush(stdout) != 0) {
+            rc = 4;
+        }
+        if (stdout_rebuffered) {
+            (void)std::setvbuf(stdout, nullptr, _IOLBF, 0u);
+        }
+    }
+
+    if (rc != 0) {
+        std::fprintf(stderr, "fib_cuda: list range computation failed\n");
+        return rc;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (emit_summary) {
+        if (!emit_list_result(stdout, engine_name, count, total_bits, last_n, last_bitlen,
+                              last_sci, tak_elapsed_ms(t0, t1))) {
+            std::fprintf(stderr, "fib_cuda: failed to emit LIST_RESULT\n");
+            return 4;
+        }
+    }
+    return 0;
+}
+
+int run_cuda_list_stdin(const char* mode,
+                        int list_fmt,
+                        int precision,
+                        const char* export_bin,
+                        bool allow_slow_fp64) {
+    const char* engine_name = (std::strcmp(mode, "ntt") == 0) ? "cuda-ntt" : "cuda-cufft";
+    if (std::strcmp(mode, "ntt") == 0) {
+        if (check_ntt_device_preflight() != 0) {
+            return 4;
+        }
+    } else {
+        if (check_cufft_device_preflight(allow_slow_fp64) != 0) {
+            return 4;
+        }
+    }
+
+    struct timespec t0{}, t1{};
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    const size_t io_buf_sz = 262144u;
+    std::vector<char> io_buf(io_buf_sz);
+    FILE* bin_fp = nullptr;
+    FILE* sci_fp = nullptr;
+    bool stdout_rebuffered = false;
+    bool emit_summary = (list_fmt == 0 || export_bin != nullptr);
+
+    if (list_fmt == 1) {
+        if (export_bin != nullptr) {
+            bin_fp = std::fopen(export_bin, "wb");
+            if (bin_fp == nullptr) {
+                std::fprintf(stderr, "fib_cuda: failed to open %s\n", export_bin);
+                return 4;
+            }
+            (void)std::setvbuf(bin_fp, io_buf.data(), _IOFBF, io_buf_sz);
+        } else {
+            bin_fp = stdout;
+            (void)std::setvbuf(stdout, io_buf.data(), _IOFBF, io_buf_sz);
+            stdout_rebuffered = true;
+        }
+    } else if (list_fmt == 2) {
+        sci_fp = stdout;
+        (void)std::setvbuf(stdout, io_buf.data(), _IOFBF, io_buf_sz);
+        stdout_rebuffered = true;
+    }
+
+    uint64_t count = 0ULL;
+    uint64_t total_bits = 0ULL;
+    uint64_t last_n = 0ULL;
+    uint64_t last_bitlen = 0ULL;
+    char last_sci[SCI_BUF_CAP];
+    last_sci[0] = '0';
+    last_sci[1] = '\0';
+
+    int rc = 0;
+    char line[128];
+    while (std::fgets(line, sizeof(line), stdin) != nullptr) {
+        size_t len = std::strlen(line);
+        while (len > 0u && (line[len - 1u] == '\n' || line[len - 1u] == '\r' ||
+                            line[len - 1u] == ' ' || line[len - 1u] == '\t')) {
+            --len;
+        }
+        size_t start = 0u;
+        while (start < len && (line[start] == ' ' || line[start] == '\t')) {
+            ++start;
+        }
+        if (start == len) {
+            continue;
+        }
+        uint64_t n = 0ULL;
+        if (!parse_strict_uint64(line + start, len - start, &n)) {
+            rc = 2;
+            break;
+        }
+        std::vector<uint64_t> fn, fnm1;
+        rc = compute_cuda_pair_for_list(mode, n, allow_slow_fp64, fn, fnm1);
+        if (rc != 0) {
+            break;
+        }
+        uint64_t bitlen = limbs_bitlen(fn.data(), fn.size());
+        ++count;
+        total_bits += bitlen;
+        last_n = n;
+        last_bitlen = bitlen;
+
+        if (list_fmt == 1 && bin_fp != nullptr) {
+            if (!write_fibc_frame_stream(bin_fp, n, bitlen, fn.data(), fn.size())) {
+                rc = 4;
+                break;
+            }
+        } else if (list_fmt == 2 && sci_fp != nullptr) {
+            char sci_line[SCI_BUF_CAP + 2];
+            if (!format_sci(fn.data(), fn.size(), bitlen, precision, sci_line, SCI_BUF_CAP)) {
+                rc = 4;
+                break;
+            }
+            size_t slen = std::strlen(sci_line);
+            std::memcpy(last_sci, sci_line, slen + 1u);
+            sci_line[slen] = '\n';
+            if (std::fwrite(sci_line, 1u, slen + 1u, sci_fp) != slen + 1u) {
+                rc = 4;
+                break;
+            }
+        }
+        if (emit_summary && list_fmt != 2) {
+            if (!format_sci(fn.data(), fn.size(), bitlen, precision, last_sci, sizeof(last_sci))) {
+                rc = 4;
+                break;
+            }
+        }
+    }
+    if (rc == 0 && (std::ferror(stdin) || count == 0ULL)) {
+        rc = 4;
+    }
+
+    if (export_bin != nullptr && bin_fp != nullptr) {
+        if (std::fflush(bin_fp) != 0 || std::fclose(bin_fp) != 0) {
+            rc = 4;
+        }
+        if (rc != 0) {
+            unlink(export_bin);
+        }
+    } else {
+        if (std::fflush(stdout) != 0) {
+            rc = 4;
+        }
+        if (stdout_rebuffered) {
+            (void)std::setvbuf(stdout, nullptr, _IOLBF, 0u);
+        }
+    }
+
+    if (rc != 0) {
+        std::fprintf(stderr, "fib_cuda: list stdin computation failed\n");
+        return rc;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (emit_summary) {
+        if (!emit_list_result(stdout, engine_name, count, total_bits, last_n, last_bitlen,
+                              last_sci, tak_elapsed_ms(t0, t1))) {
+            std::fprintf(stderr, "fib_cuda: failed to emit LIST_RESULT\n");
+            return 4;
+        }
+    }
+    return 0;
 }
 
 } // namespace fibcuda

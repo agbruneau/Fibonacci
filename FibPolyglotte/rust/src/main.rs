@@ -1,51 +1,148 @@
-//! Commande fib : adaptateur mince autour de la bibliothèque fib (PRD § 4, analyse manuelle selon l'ADR-0002).
-use fib::{Algo, DECIMAL_NTT_FROM, DecimalTerm, fib, fib_decimal, fib_list};
-use num_bigint::BigUint;
+//! Commande fib : adaptateur mince autour de la bibliothèque fib (analyse manuelle selon l'ADR-0002).
+//! Sortie canonique binaire `"FIBC"` v1 par défaut, notation scientifique `O(1)` (`--exp`/`--format exp`) ou `--format none`.
+use fib::{Algo, BinaryTerm, fib_term, format_exp_into, stream_fib_range, write_fibc_limbs};
 use std::{
     env,
+    hint::black_box,
     io::{BufWriter, Write},
     process::ExitCode,
     time::Instant,
 };
 
-const USAGE: &str = "usage: fib [--algo iterative|matrix|fast|all] [--time] N
-       fib --list [--time] N
+const USAGE: &str =
+    "usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [--precision P] [--time] N
+       fib --list [--format bin|exp|none] [--exp] [--precision P] [--time] N|A..B|n1,n2,...
        fib --help
 ";
 const MAX_TERM: u64 = 10_000_000_000;
-const MAX_LIST: u64 = 10_000;
+const MAX_LIST: u64 = 100_000;
+const MIN_PRECISION: u8 = 1;
+const MAX_PRECISION: u8 = 34;
+const DEFAULT_PRECISION: u8 = 7;
+
 const COMPARISON: [Algo; 3] = [Algo::Fast, Algo::Iterative, Algo::Matrix];
 const ONLY_FAST: [Algo; 1] = [Algo::Fast];
 const ONLY_ITERATIVE: [Algo; 1] = [Algo::Iterative];
 const ONLY_MATRIX: [Algo; 1] = [Algo::Matrix];
 
+/// Tampon de stdout de 64 Kio : réutilise la même mémoire pour les listes streaming et les grands termes `"FIBC"`.
+const STDOUT_BUFFER: usize = 1 << 16;
+
 /// Code de sortie (2 : erreur d'usage, 3 : discordance) et message, sans le préfixe `fib: `.
+#[derive(Debug)]
 struct CliError(u8, String);
 
 fn usage_error(msg: impl Into<String>) -> CliError {
     CliError(2, msg.into())
 }
 
-struct Options {
-    /// Tranche statique plutôt que `Vec<Algo>` : zéro allocation sur le tas dans `parse`.
-    algos: &'static [Algo],
-    list: bool,
-    time: bool,
-    n: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Bin,
+    Exp,
+    None,
 }
 
-/// Applique la grammaire du PRD § 4.
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    Single(u64),
+    Range(u64, u64),
+    Arbitrary(Vec<u64>),
+}
+
+#[derive(Debug)]
+struct Options {
+    algos: &'static [Algo],
+    format: Format,
+    precision: u8,
+    time: bool,
+    target: Target,
+}
+
+/// Analyse un entier décimal ASCII pur (`^[0-9]+$`), zéros de tête permis (y compris milliers de zéros).
+/// Un débordement de `u64` renvoie `u64::MAX`, qui dépasse toute borne de la CLI.
+fn parse_ascii_u64(s: &str, label: &str) -> Result<u64, CliError> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(usage_error(format!("{label} invalide : chiffres ASCII seulement")));
+    }
+    let trimmed = s.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    Ok(trimmed.parse().unwrap_or(u64::MAX))
+}
+
+fn parse_format(value: &str) -> Result<Format, CliError> {
+    match value {
+        "bin" => Ok(Format::Bin),
+        "exp" => Ok(Format::Exp),
+        "none" => Ok(Format::None),
+        _ => Err(usage_error(format!("format inconnu : \"{}\"", value.escape_default()))),
+    }
+}
+
+fn parse_precision(value: &str) -> Result<u8, CliError> {
+    let p = parse_ascii_u64(value, "precision")?;
+    if p < u64::from(MIN_PRECISION) || p > u64::from(MAX_PRECISION) {
+        return Err(usage_error(format!("precision hors borne ({MIN_PRECISION}..={MAX_PRECISION} attendu)")));
+    }
+    Ok(p as u8)
+}
+
+fn parse_list_target(pos: &str) -> Result<Target, CliError> {
+    if pos.contains(',') {
+        let mut indices = Vec::new();
+        let max_count = MAX_LIST as usize + 1;
+        for part in pos.split(',') {
+            if indices.len() >= max_count {
+                return Err(usage_error(format!("trop de termes dans la liste ({max_count} au plus)")));
+            }
+            let n = parse_ascii_u64(part, "indice")?;
+            if n > MAX_TERM {
+                return Err(usage_error(format!("indice hors borne ({MAX_TERM} au plus)")));
+            }
+            indices.push(n);
+        }
+        return Ok(Target::Arbitrary(indices));
+    }
+
+    if let Some((a_str, b_str)) = pos.split_once("..") {
+        if b_str.contains("..") {
+            return Err(usage_error("plage invalide : un seul separateur \"..\" attendu"));
+        }
+        let a = parse_ascii_u64(a_str, "indice")?;
+        let b = parse_ascii_u64(b_str, "indice")?;
+        if a > b {
+            return Err(usage_error("plage invalide : debut superieur a la fin"));
+        }
+        if b > MAX_TERM {
+            return Err(usage_error(format!("indice hors borne ({MAX_TERM} au plus)")));
+        }
+        if b - a > MAX_LIST {
+            return Err(usage_error(format!("plage trop longue ({MAX_LIST} d'ecart au plus)")));
+        }
+        return Ok(Target::Range(a, b));
+    }
+
+    let n = parse_ascii_u64(pos, "indice")?;
+    if n > MAX_LIST {
+        return Err(usage_error(format!("indice hors borne ({MAX_LIST} au plus)")));
+    }
+    Ok(Target::Range(0, n))
+}
+
+/// Analyse manuelle des arguments de la CLI.
 fn parse(args: &[String]) -> Result<Options, CliError> {
     let mut algos: Option<&'static [Algo]> = None;
+    let mut format = Format::Bin;
+    let mut precision = DEFAULT_PRECISION;
     let mut list = false;
     let mut time = false;
-    // Un seul indice positionnel attendu : un `Option<&str>` évite d'allouer un `Vec` au démarrage.
-    let mut index: Option<&str> = None;
+    let mut positional: Option<&str> = None;
+
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--algo" || a.starts_with("--algo=") {
-            // --algo X : X est l'argument suivant, quel qu'il soit;
-            // chaque occurrence doit être valide, la dernière gagne.
             let value = match a.strip_prefix("--algo=") {
                 Some(v) => v,
                 None => it.next().map(String::as_str).ok_or_else(|| usage_error("--algo demande une valeur"))?,
@@ -53,7 +150,6 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
             algos = Some(if value == "all" {
                 &COMPARISON
             } else {
-                // L'argument fautif est cité, en ASCII.
                 match value
                     .parse::<Algo>()
                     .map_err(|_| usage_error(format!("algorithme inconnu : \"{}\"", value.escape_default())))?
@@ -63,58 +159,49 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
                     Algo::Matrix => &ONLY_MATRIX,
                 }
             });
+        } else if a == "--format" || a.starts_with("--format=") {
+            let value = match a.strip_prefix("--format=") {
+                Some(v) => v,
+                None => it.next().map(String::as_str).ok_or_else(|| usage_error("--format demande une valeur"))?,
+            };
+            format = parse_format(value)?;
+        } else if a == "--exp" {
+            format = Format::Exp;
+        } else if a == "--precision" || a.starts_with("--precision=") {
+            let value = match a.strip_prefix("--precision=") {
+                Some(v) => v,
+                None => it.next().map(String::as_str).ok_or_else(|| usage_error("--precision demande une valeur"))?,
+            };
+            precision = parse_precision(value)?;
         } else if a == "--list" {
             list = true;
         } else if a == "--time" {
             time = true;
         } else if a.starts_with('-') {
             return Err(usage_error(format!("option inconnue : \"{}\"", a.escape_default())));
-        } else if index.replace(a.as_str()).is_some() {
+        } else if positional.replace(a.as_str()).is_some() {
             return Err(usage_error("exactement un indice attendu"));
         }
     }
+
     if list && algos.is_some() {
         return Err(usage_error("--list et --algo s'excluent"));
     }
-    let Some(index) = index else { return Err(usage_error("exactement un indice attendu")) };
-    // Chiffres ASCII seulement, avant toute conversion : `parse` accepte `+5`.
-    if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(usage_error("indice invalide : chiffres ASCII seulement"));
-    }
-    let n = index.parse().unwrap_or(u64::MAX); // un débordement de u64 dépasse toute borne
-    let bound = if list { MAX_LIST } else { MAX_TERM };
-    if n > bound {
-        return Err(usage_error(format!("indice hors borne ({bound} au plus)")));
-    }
-    Ok(Options { algos: algos.unwrap_or(&ONLY_FAST), list, time, n })
-}
-
-/// Terme calculé par un algorithme : entier binaire (`BigUint`) ou limbes décimaux 10^18 (`DecimalTerm`).
-enum TermValue {
-    Big(BigUint),
-    Decimal(DecimalTerm),
-}
-
-impl PartialEq for TermValue {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (TermValue::Big(a), TermValue::Big(b)) => a == b,
-            (TermValue::Decimal(a), TermValue::Decimal(b)) => a == b,
-            (TermValue::Decimal(d), TermValue::Big(b)) | (TermValue::Big(b), TermValue::Decimal(d)) => {
-                d.equals_biguint(b)
-            }
+    let Some(pos) = positional else { return Err(usage_error("exactement un indice attendu")) };
+    let target = if list {
+        parse_list_target(pos)?
+    } else {
+        let n = parse_ascii_u64(pos, "indice")?;
+        if n > MAX_TERM {
+            return Err(usage_error(format!("indice hors borne ({MAX_TERM} au plus)")));
         }
-    }
+        Target::Single(n)
+    };
+
+    Ok(Options { algos: algos.unwrap_or(&ONLY_FAST), format, precision, time, target })
 }
 
-/// Sortie de stdout : lignes texte (usage, liste, petits termes) ou flux décimal direct sans `String` géante.
-enum Output {
-    Lines(Vec<String>),
-    Decimal(DecimalTerm),
-}
-
-/// Une ligne « <algo> <durée> ms » par calcul si `measure` est vrai : le chronomètre ne couvre que le calcul,
-/// ignore la locale, et n'appelle ni `Instant::now()` ni `format!` lorsque `--time` est absent.
+/// Une ligne « <algo> <durée> ms\n » si `measure` est vrai (hors locale, zéro coût si `measure` est faux).
 fn timed<T>(measure: bool, name: &str, calc: impl FnOnce() -> T) -> (T, String) {
     if !measure {
         return (calc(), String::new());
@@ -125,117 +212,123 @@ fn timed<T>(measure: bool, name: &str, calc: impl FnOnce() -> T) -> (T, String) 
     (result, format!("{name} {ms:.3} ms\n"))
 }
 
-/// Calcul de production de la CLI : bascule vers `DecimalTerm` (base 10^18, NTT 3 premiers) dès `DECIMAL_NTT_FROM`
-/// pour `fast` et `matrix`, tout en préservant le calcul propre à chaque algorithme (F2).
-fn cli_term(n: u64, algo: Algo) -> TermValue {
-    if n >= DECIMAL_NTT_FROM
-        && let Some(dec) = fib_decimal(n, algo)
-    {
-        return TermValue::Decimal(dec);
-    }
-    TermValue::Big(fib(n, algo))
-}
-
-/// Rend la sortie stdout et les lignes de durée; avec `all`, les trois algorithmes doivent concorder.
-/// Rien n'est écrit ni formaté dans la fenêtre `--time` : une discordance (F3) laisse stdout vide et sans durée.
-fn compute_output(o: &Options, term: impl Fn(u64, Algo) -> TermValue) -> Result<(Output, String), CliError> {
-    if o.list {
-        let (lines, durations) = timed(o.time, "iterative", || fib_list(o.n));
-        return Ok((Output::Lines(lines), durations));
-    }
-    // Ne conserve que le premier terme et compare chaque suivant immédiatement (pic RAM 2 termes au lieu de 3 sur `all`,
-    // sans auto-comparaison `first != first`, tout en exécutant les 3 algorithmes conformément à F3/F6).
-    let mut first: Option<TermValue> = None;
-    let mut mismatch = false;
-    let mut durations = String::new();
-    for &algo in o.algos {
-        let (val, dur) = timed(o.time, algo.name(), || term(o.n, algo));
-        durations.push_str(&dur);
-        match &first {
-            None => first = Some(val),
-            Some(expected) => mismatch |= val != *expected,
+/// Écrit un terme unique sur `out` selon `format`, en ignorant les erreurs I/O (stdout fermé hors contrat).
+fn write_single<W: Write>(out: &mut BufWriter<W>, n: u64, term: &BinaryTerm, format: Format, precision: u8) {
+    match format {
+        Format::Bin => {
+            let _ = term.write_fibc(n, out);
+            let _ = out.flush();
+        }
+        Format::Exp => {
+            let mut line = String::with_capacity(precision as usize + 24);
+            format_exp_into(term.limbs(), precision, &mut line);
+            line.push('\n');
+            let _ = out.write_all(line.as_bytes());
+            let _ = out.flush();
+        }
+        Format::None => {
+            black_box(term.limbs().len());
         }
     }
-    if mismatch {
-        return Err(CliError(3, format!("discordance entre les algorithmes pour l'indice {}", o.n)));
-    }
-    let output = match first.expect("au moins un algorithme") {
-        TermValue::Big(val) => Output::Lines(vec![val.to_string()]),
-        TermValue::Decimal(dec) => Output::Decimal(dec),
-    };
-    Ok((output, durations))
 }
 
-/// Exécute la CLI avec un fournisseur de terme (`cli_term` pour `main`) et rend la sortie prête à diffuser sur stdout.
-fn run_output(args: &[String], term: impl Fn(u64, Algo) -> TermValue) -> Result<(Output, String), CliError> {
-    // L'aide l'emporte sur tout le reste, y compris à la place de la valeur de --algo.
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        // La sortie ajoute '\n' à chaque ligne : sans trim_end, l'aide finirait par une ligne vide.
-        return Ok((Output::Lines(vec![USAGE.trim_end().into()]), String::new()));
-    }
-    let options = parse(args)?;
-    compute_output(&options, term)
-}
-
-/// Point d'entrée testable de la CLI : calcule via `run_output`, diffuse sur `stdout` (strictement hors fenêtre
-/// `--time`), puis renvoie `(output, err)` afin que `main` puisse oublier `output` avant de sortir.
+/// Point d'entrée testable de la CLI : exécute `args`, écrit sur `stdout`, et rend `(terme_a_oublier, stderr)`.
 fn execute<W: Write>(
     args: &[String],
-    term: impl Fn(u64, Algo) -> TermValue,
+    term: impl Fn(u64, Algo) -> BinaryTerm,
     stdout: W,
-) -> Result<(Output, String), CliError> {
-    let (output, err) = run_output(args, term)?;
-    write_output(stdout, &output);
-    Ok((output, err))
-}
-
-/// Rend les lignes de stdout et le texte de stderr; `term` calcule un terme `BigUint` (gardé pour PERF-RS-11, 12, 14).
-#[cfg(test)]
-fn run(args: &[String], term: impl Fn(u64, Algo) -> BigUint) -> Result<(Vec<String>, String), CliError> {
-    let (output, err) = run_output(args, |n, algo| TermValue::Big(term(n, algo)))?;
-    let lines = match output {
-        Output::Lines(lines) => lines,
-        Output::Decimal(_) => unreachable!("run ne passe que TermValue::Big"),
-    };
-    Ok((lines, err))
-}
-
-/// Tampon de stdout : les ~10 Mo de `--list 10000` et les 2,09 Go de F(10^10) passent par des écritures de 64 Kio qui
-/// réutilisent la même mémoire, plutôt que par un seul texte géant (défauts de page et copie : mesuré 12 % plus lent).
-const STDOUT_BUFFER: usize = 1 << 16;
-
-/// Écrit chaque ligne suivie de `\n` par le tampon, puis le vide. `write_all` plutôt que `print!`, et les erreurs sont
-/// ignorées : un stdout fermé (hors contrat) ne doit pas faire paniquer.
-fn write_lines<W: Write>(w: W, lines: &[String]) {
-    let mut out = BufWriter::with_capacity(STDOUT_BUFFER, w);
-    for line in lines {
-        let _ = out.write_all(line.as_bytes());
-        let _ = out.write_all(b"\n");
+) -> Result<(Option<BinaryTerm>, String), CliError> {
+    // L'aide l'emporte sur tout le reste, y compris à la place d'une valeur d'option.
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        let mut out = BufWriter::with_capacity(STDOUT_BUFFER, stdout);
+        let _ = out.write_all(USAGE.as_bytes());
+        let _ = out.flush();
+        return Ok((None, String::new()));
     }
-    let _ = out.flush();
-}
 
-/// Écrit `Output` sur `w` : `Lines` par `write_lines`, `Decimal` en streaming direct `&[u8]` par blocs de 64 Kio.
-fn write_output<W: Write>(w: W, output: &Output) {
-    match output {
-        Output::Lines(lines) => write_lines(w, lines),
-        Output::Decimal(dec) => {
-            let mut out = BufWriter::with_capacity(STDOUT_BUFFER, w);
-            let _ = dec.write_to(&mut out);
-            let _ = out.write_all(b"\n");
-            let _ = out.flush();
+    let options = parse(args)?;
+    let mut out = BufWriter::with_capacity(STDOUT_BUFFER, stdout);
+
+    match options.target {
+        Target::Single(n) => {
+            let mut first: Option<BinaryTerm> = None;
+            let mut mismatch = false;
+            let mut durations = String::new();
+            for &algo in options.algos {
+                let (val, dur) = timed(options.time, algo.name(), || term(n, algo));
+                durations.push_str(&dur);
+                match &first {
+                    None => first = Some(val),
+                    Some(expected) => mismatch |= val != *expected,
+                }
+            }
+            if mismatch {
+                return Err(CliError(3, format!("discordance entre les algorithmes pour l'indice {n}")));
+            }
+            let val = first.expect("au moins un algorithme");
+            // Diffusion strictement hors fenêtre `--time` pour un terme unique.
+            write_single(&mut out, n, &val, options.format, options.precision);
+            Ok((Some(val), durations))
+        }
+        Target::Range(start, end) => {
+            let mut exp_buf = String::with_capacity(options.precision as usize + 24);
+            let ((), dur) = timed(options.time, "iterative", || {
+                let _ = stream_fib_range::<std::convert::Infallible>(start, end, |k, limbs| {
+                    match options.format {
+                        Format::Bin => {
+                            let _ = write_fibc_limbs(k, limbs, &mut out);
+                        }
+                        Format::Exp => {
+                            exp_buf.clear();
+                            format_exp_into(limbs, options.precision, &mut exp_buf);
+                            exp_buf.push('\n');
+                            let _ = out.write_all(exp_buf.as_bytes());
+                        }
+                        Format::None => {
+                            black_box(limbs.len());
+                        }
+                    }
+                    Ok(())
+                });
+                let _ = out.flush();
+            });
+            Ok((None, dur))
+        }
+        Target::Arbitrary(indices) => {
+            let mut exp_buf = String::with_capacity(options.precision as usize + 24);
+            let ((), dur) = timed(options.time, "fast", || {
+                for k in indices {
+                    let val = term(k, Algo::Fast);
+                    match options.format {
+                        Format::Bin => {
+                            let _ = val.write_fibc(k, &mut out);
+                        }
+                        Format::Exp => {
+                            exp_buf.clear();
+                            format_exp_into(val.limbs(), options.precision, &mut exp_buf);
+                            exp_buf.push('\n');
+                            let _ = out.write_all(exp_buf.as_bytes());
+                        }
+                        Format::None => {
+                            black_box(val.limbs().len());
+                        }
+                    }
+                }
+                let _ = out.flush();
+            });
+            Ok((None, dur))
         }
     }
 }
 
 fn main() -> ExitCode {
-    // `args_os` plutôt que `args`, qui paniquerait sur un argument qui n'est pas de l'Unicode valide.
+    // `args_os` plutôt que `args`, qui paniquerait sur un argument non Unicode.
     let args: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    match execute(&args, cli_term, std::io::stdout().lock()) {
-        Ok((output, err)) => {
+    match execute(&args, fib_term, std::io::stdout().lock()) {
+        Ok((keep, err)) => {
             let _ = std::io::stderr().write_all(err.as_bytes());
-            // Le processus se termine : libérer 10 001 chaînes ou ~886 Mio de limbes (F(10^10)) coûterait pour rien.
-            std::mem::forget(output);
+            // Le processus se termine : éviter de libérer un grand `BinaryTerm` (ex. ~867 Mio à N = 10^10).
+            std::mem::forget(keep);
             ExitCode::SUCCESS
         }
         Err(CliError(code, msg)) => {
@@ -248,6 +341,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fib::decode_fibc_stream;
     use std::cell::{Cell, RefCell};
     use std::{thread::sleep, time::Duration};
 
@@ -270,64 +364,58 @@ mod tests {
         }
     }
 
-    // PERF-RS-8, hors catalogue : garde de l'optimisation « écriture tamponnée de stdout » (ADR-0004). Elle compte les
-    // appels à `write` au lieu de chronométrer : un chronomètre serait instable, ce compte est exact. Observé : 162
-    // appels avec le tampon de 64 Kio, 1 394 avec `BufWriter::new` (8 Kio), 20 002 sans tampon. La borne ne dérive pas
-    // de `STDOUT_BUFFER`, la constante que la garde protège : avec `1 << 4` (16 octets), une borne tirée de la
-    // constante grimpe à 1,3 million d'appels et laisse passer le mutant. `MIN_BLOCK` est absolue, la moitié du tampon
-    // mesuré (comme `minBlock` de PERF-GO-6) : 320 appels au plus, soit un facteur 2 de marge sur les 162 observés.
-    #[test]
-    fn perf_rs_8_la_liste_maximale_s_ecrit_par_blocs_du_tampon_sans_perdre_un_octet() {
-        const MIN_BLOCK: usize = 32 << 10;
-        let lines = fib_list(MAX_LIST);
-        let total: usize = lines.iter().map(|l| l.len() + 1).sum();
-        let mut spy = Spy::default();
-        write_lines(&mut spy, &lines);
-        let at_most = total.div_ceil(MIN_BLOCK);
-        assert!(spy.writes <= at_most, "{} appels à write, attendu {at_most} au plus", spy.writes);
-        assert!(
-            spy.bytes == format!("{}\n", lines.join("\n")).as_bytes(),
-            "octets écrits différents des lignes jointes"
-        );
-    }
-
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
     }
 
-    // PERF-RS-11 (F3), hors catalogue : garde du code 3, que le contrat ne sait pas provoquer (catalogue § 6). `run`
-    // reçoit un terme discordant : le vrai plus 1 pour un algorithme, tour à tour à chacune des trois places. Le test
-    // ne recalcule aucun terme. Le type du résultat écarte les lignes de durée (`Err` ne porte que le code et le
-    // message), mais pas une durée glissée dans le message : d'où l'absence de `\n` et de ` ms`. Rouge sous
-    // `skip(3)`, `any(|_t| false)`, `take(2)`, `CliError(2, …)`, des durées ajoutées au message (une par ligne, ou sur
-    // sa ligne) et `fib::fib` en dur dans `compute`; la forme naïve `*t != *t` échoue à clippy (`eq_op`).
-    // Survivants connus, laissés à la revue : R7, un `eprint!` des durées avant l'erreur (stderr n'est pas dans le
-    // résultat); R8b, `ExitCode::from(code.min(2))` dans `main`; RW, `main` passe une closure qui fait tout par `fast`.
+    // PERF-RS-8, hors catalogue : la liste binaire `"FIBC"` v1 en streaming s'écrit par blocs de 64 Kio sans perdre
+    // un octet, et se décode exactement sur les 10 001 termes.
     #[test]
-    fn perf_rs_11_si_un_algorithme_differe_des_deux_autres_run_rend_3_sans_duree() {
+    fn perf_rs_8_la_liste_binaire_s_ecrit_par_blocs_de_64_kio_sans_perdre_un_octet() {
+        const MIN_BLOCK: usize = 32 << 10;
+        let mut spy = Spy::default();
+        let Ok((_, err)) = execute(&args(&["--list", "10000"]), fib_term, &mut spy) else {
+            panic!("execute(--list 10000) devait réussir");
+        };
+        assert!(err.is_empty());
+        let at_most = spy.bytes.len().div_ceil(MIN_BLOCK);
+        assert!(spy.writes <= at_most, "{} appels à write, attendu {at_most} au plus", spy.writes);
+        let frames = decode_fibc_stream(&mut spy.bytes.as_slice()).expect("flux FIBC valide");
+        assert_eq!(frames.len(), 10_001);
+        assert_eq!(frames[0], (0, BinaryTerm::zero()));
+        assert_eq!(frames[1], (1, BinaryTerm::from_u64(1)));
+        assert_eq!(frames[10_000], (10_000, fib_term(10_000, Algo::Fast)));
+    }
+
+    // PERF-RS-11 (F3), hors catalogue : garde du code 3 sans durée ni stdout lors d'une discordance `--algo all`.
+    #[test]
+    fn perf_rs_11_si_un_algorithme_differe_des_deux_autres_execute_rend_3_sans_duree() {
         for bad in [Algo::Fast, Algo::Iterative, Algo::Matrix] {
             let name = bad.name();
-            let result =
-                run(&args(&["--time", "--algo", "all", "10"]), |n, algo| fib(n, algo) + u32::from(algo == bad));
+            let mut spy = Spy::default();
+            let result = execute(
+                &args(&["--time", "--algo", "all", "10"]),
+                |n, algo| {
+                    let mut v = fib_term(n, algo).to_biguint();
+                    if algo == bad {
+                        v += 1u8;
+                    }
+                    BinaryTerm::from_biguint(&v)
+                },
+                &mut spy,
+            );
             let Err(CliError(code, msg)) = result else {
-                panic!("{name} diffère des deux autres : run devait échouer")
+                panic!("{name} diffère des deux autres : execute devait échouer");
             };
             assert_eq!(code, 3, "{name} diffère des deux autres");
-            assert!(!msg.is_empty(), "{name} diffère des deux autres : message vide");
-            assert!(!msg.contains('\n'), "{name} diffère des deux autres : plusieurs lignes dans le message {msg:?}");
-            assert!(!msg.contains(" ms"), "{name} diffère des deux autres : une durée (F6) dans le message {msg:?}");
+            assert!(spy.bytes.is_empty(), "{name} : stdout devait rester vide");
+            assert!(!msg.is_empty());
+            assert!(!msg.contains('\n'));
+            assert!(!msg.contains(" ms"));
         }
     }
 
-    // PERF-RS-12 (F2 et F6), hors catalogue : l'algorithme nommé par une ligne de durée est celui qui calcule, un appel
-    // chacun et dans l'ordre. Le contrat ne voit que le nom et le format de la ligne (catalogue § 6). Un espion note
-    // l'algorithme que `compute` passe à `term` et rend zéro sans calculer, comme PERF-TS-12 et PERF-PY-30 :
-    // n = MAX_TERM (la borne F8) ne coûte rien, et stdout ne porte que ce zéro. Mêmes quatre cas que PERF-GO-10,
-    // à n = 10 et à n = MAX_TERM. Rouge sous le mutant où un seul algorithme (`--algo iterative` ou `--algo matrix`)
-    // est calculé par `fast`, que PERF-RS-11 laisse passer, et sous celui où `compute` passe `Fast` à `term` pour
-    // `Matrix` quand n > 10, la ligne gardant son nom (vert à n = 10, rouge à n = MAX_TERM). Survivant connu, laissé à
-    // la revue : un aiguillage sur des valeurs de n que la garde ne joue pas, tel que `Matrix` calculé par `Fast` pour
-    // 10 < n < MAX_TERM.
+    // PERF-RS-12 (F2 et F6), hors catalogue : chaque ligne de durée nomme l'algorithme effectivement calculé.
     #[test]
     fn perf_rs_12_chaque_ligne_de_duree_nomme_l_algorithme_calcule() {
         let cases: [(&[&str], &[Algo]); 4] = [
@@ -339,162 +427,156 @@ mod tests {
         for n in [10, MAX_TERM] {
             for (rest, expected) in cases {
                 let calls = RefCell::new(Vec::new());
-                let argv = args(&[&["--time"][..], rest, &[&n.to_string()]].concat());
+                let argv = args(&[&["--time", "--exp"][..], rest, &[&n.to_string()]].concat());
                 let shown = argv.join(" ");
-                let Ok((lines, durations)) = run(&argv, |_, algo| {
-                    calls.borrow_mut().push(algo);
-                    BigUint::ZERO
-                }) else {
-                    panic!("{shown} : run devait réussir")
+                let mut spy = Spy::default();
+                let Ok((_, durations)) = execute(
+                    &argv,
+                    |_, algo| {
+                        calls.borrow_mut().push(algo);
+                        BinaryTerm::zero()
+                    },
+                    &mut spy,
+                ) else {
+                    panic!("{shown} : execute devait réussir");
                 };
                 let calls = calls.into_inner();
                 assert_eq!(calls, expected, "algorithmes calculés pour {shown}");
                 let named: Vec<&str> = durations.lines().map(|l| l.split(' ').next().unwrap_or("")).collect();
                 let called: Vec<&str> = calls.iter().map(|a| a.name()).collect();
                 assert_eq!(named, called, "lignes de durée pour {shown}");
-                assert_eq!(lines, ["0"], "stdout pour {shown}");
+                assert_eq!(spy.bytes, b"0\n", "stdout pour {shown}");
             }
         }
+        // `--list` plage rapporte `iterative`, `--list` arbitraire rapporte `fast`.
+        let mut s1 = Spy::default();
+        let Ok((_, d1)) = execute(&args(&["--time", "--list", "5..8", "--format", "none"]), fib_term, &mut s1) else {
+            panic!("plage devait réussir");
+        };
+        assert!(d1.starts_with("iterative ") && d1.ends_with(" ms\n"));
+        assert!(s1.bytes.is_empty());
+
+        let mut s2 = Spy::default();
+        let Ok((_, d2)) = execute(&args(&["--time", "--list", "0,10,100", "--exp"]), fib_term, &mut s2) else {
+            panic!("liste arbitraire devait réussir");
+        };
+        assert!(d2.starts_with("fast ") && d2.ends_with(" ms\n"));
+        assert_eq!(String::from_utf8(s2.bytes).unwrap(), "0\n5.500000e+01\n3.542248e+20\n");
     }
 
-    /// Rend le temps mural de `run` (ms) et les lignes de durée (nom, ms), lus par l'horloge de `timed`.
-    fn timed_run(argv: &[&str], term: impl Fn(u64, Algo) -> BigUint) -> (f64, Vec<(String, f64)>) {
+    /// Rend le temps mural de `execute` (ms) et les lignes de durée `(nom, ms)`.
+    fn timed_exec(argv: &[&str], term: impl Fn(u64, Algo) -> BinaryTerm) -> (f64, Vec<(String, f64)>) {
         let owned = args(argv);
+        let mut spy = Spy::default();
         let start = Instant::now();
-        let result = run(&owned, term);
-        // `run` et `compute` libèrent déjà `Options`, le Vec des termes et les tampons de fib_list dans la fenêtre :
-        // seul le Vec<String> rendu par `run` (10 001 chaînes de --list, ~2 ms à libérer) l'est après `wall`.
+        let result = execute(&owned, term, &mut spy);
         let wall = start.elapsed().as_secs_f64() * 1000.0;
-        let Ok((_, text)) = result else { panic!("{argv:?} : run devait réussir") };
+        let Ok((_, text)) = result else { panic!("{argv:?} : execute devait réussir") };
         let lines = text.lines().map(|l| l.split(' ').collect::<Vec<_>>());
         (wall, lines.map(|f| (f[0].to_string(), f[1].parse().expect("durée en ms"))).collect())
     }
 
-    // PERF-RS-14 (F6), hors catalogue : la durée est mesurée; le contrat ne lit que le format (`0.000 ms` passe). Trois
-    // tours de `--time --algo all 10`, un seul algorithme lent par tour : l'espion dort 20 ms, chronomètre son sommeil
-    // par `Instant`, l'horloge de `timed`, puis délègue à `fib`. Témoin : ce sommeil chronométré vaut au moins
-    // SLEEP / 2 (sinon la garde tourne à vide). Les fenêtres d'horloge (sommeil, `timed`, temps mural de `run`) sont
-    // emboîtées sur un fil : la ligne lente, plus l'arrondi de `{:.3}`, vaut au moins le sommeil, et les trois lignes
-    // au plus le temps mural de `run`, sans dépendre de la précision du sommeil. Les assertions des trois tours, et le
-    // plafond de `--list <MAX_LIST>` (la ligne vaut au plus le temps mural), sont exactes sous toute charge. Le
-    // plancher de `--list` ne l'est pas : la ligne vaut au moins le vingtième du temps mural, car fib_list le remplit
-    // presque seul, mais ce temps couvre aussi l'analyse des arguments, hors de la fenêtre chronométrée, et une
-    // suspension d'environ 19 fois la durée de fib_list hors de cette fenêtre rougirait la garde à tort : il dépend
-    // toujours de la charge. Lire le temps mural avant de libérer le Vec de 10 001 chaînes n'y change presque rien :
-    // mesuré ~1,3 ms sur une fenêtre de 100 à 134 ms, soit ~1 %. Rouge sous une durée 0.000 ou 1.234, le chronomètre
-    // lancé après le calcul, des secondes, des microsecondes, un départ commun (durées cumulées), des durées permutées,
-    // fib_list hors du chronomètre, `as_millis` et `subsec_millis`. Survivants connus, laissés à la revue : l'étendue
-    // exacte de la fenêtre du chronomètre (englober aussi la mise en forme du terme passerait); une durée qui perd ses
-    // secondes entières (`subsec_nanos`), car aucune ligne n'atteint 1 s, et trois sommeils d'une seconde coûteraient
-    // 3 s par passe; un facteur 1001 au lieu de 1000, une précision de 0,1 % que l'invariant ne promet pas.
+    // PERF-RS-14 (F6), hors catalogue : la durée de chaque ligne est réellement mesurée.
     #[test]
     fn perf_rs_14_la_duree_de_chaque_ligne_est_mesuree() {
         const SLEEP: Duration = Duration::from_millis(20);
         const ROUNDING: f64 = 0.0005;
         for slow in [Algo::Fast, Algo::Iterative, Algo::Matrix] {
             let slept = Cell::new(0.0);
-            let (wall, lines) = timed_run(&["--time", "--algo", "all", "10"], |n, algo| {
+            let (wall, lines) = timed_exec(&["--time", "--algo", "all", "10"], |n, algo| {
                 if algo == slow {
                     let start = Instant::now();
                     sleep(SLEEP);
                     slept.set(start.elapsed().as_secs_f64() * 1000.0);
                 }
-                fib(n, algo)
+                fib_term(n, algo)
             });
             let (name, slept) = (slow.name(), slept.get());
-            assert!(slept >= SLEEP.as_secs_f64() * 1000.0 / 2.0, "{name} lent : sommeil de {slept} ms, garde à vide");
+            assert!(slept >= SLEEP.as_secs_f64() * 1000.0 / 2.0, "{name} lent : sommeil de {slept} ms");
             let shown = lines.iter().find(|(l, _)| l == name).map_or(f64::NAN, |l| l.1);
-            assert!(shown + ROUNDING >= slept, "{name} lent : {lines:?} pour {slept} ms de sommeil");
+            assert!(shown + ROUNDING >= slept, "{name} lent : {lines:?} pour {slept} ms");
             let sum: f64 = lines.iter().map(|l| l.1).sum();
-            assert!(sum <= wall + 3.0 * ROUNDING, "{name} lent : {lines:?} dépasse le temps mural {wall} ms");
+            assert!(sum <= wall + 3.0 * ROUNDING, "{name} lent : {lines:?} dépasse {wall} ms");
         }
-        let max = MAX_LIST.to_string();
-        let (wall, lines) = timed_run(&["--time", "--list", &max], fib);
+        let (wall, lines) = timed_exec(&["--time", "--list", "20000"], fib_term);
         let ms = lines.first().map_or(f64::NAN, |l| l.1);
-        assert!(ms + ROUNDING >= wall / 20.0 && ms <= wall + ROUNDING, "--list : {ms} ms sur {wall} ms de temps mural");
+        assert!(ms + ROUNDING >= wall / 20.0 && ms <= wall + ROUNDING, "--list : {ms} ms / {wall} ms");
     }
 
-    // PERF-RS-18, hors catalogue : le chemin `DecimalTerm` en streaming écrit par blocs de 64 Kio (zéro `String`),
-    // produit exactement les mêmes octets ASCII que `fib().to_string()` + `\n` dès `DECIMAL_NTT_FROM` et conserve
-    // les repères exacts de F(1 000 000). L'exclusion de la diffusion hors `--time` est gardée par PERF-RS-20.
+    // PERF-RS-18, hors catalogue : F(1 000 000) en streaming `"FIBC"` v1 par blocs de 64 Kio, en `--exp` et en `--format none`.
     #[test]
-    fn perf_rs_18_decimal_term_ecrit_en_streaming_par_blocs_de_64_kio_identique_a_fib() {
+    fn perf_rs_18_streaming_fibc_et_exp_sur_grand_terme() {
         const MIN_BLOCK: usize = 32 << 10;
-        // Parité octet à octet contre `fib(n, Fast).to_string() + "\n"` dès le seuil `DECIMAL_NTT_FROM`.
-        let mut spy_seuil = Spy::default();
-        let Ok((out_seuil, _)) = execute(&args(&[&DECIMAL_NTT_FROM.to_string()]), cli_term, &mut spy_seuil) else {
-            panic!("execute({DECIMAL_NTT_FROM}) devait réussir");
-        };
-        assert!(matches!(out_seuil, Output::Decimal(_)), "n = {DECIMAL_NTT_FROM} doit passer par DecimalTerm");
-        assert!(
-            spy_seuil.bytes == format!("{}\n", fib(DECIMAL_NTT_FROM, Algo::Fast)).as_bytes(),
-            "octets diffusés différents de fib({DECIMAL_NTT_FROM}).to_string()"
-        );
-
-        // Streaming par blocs de 64 Kio à n = 1 000 000 (208 988 chiffres + '\n').
         let n = 1_000_000u64;
         let mut spy = Spy::default();
-        let Ok((output, err)) = execute(&args(&["--time", &n.to_string()]), cli_term, &mut spy) else {
+        let Ok((_, err)) = execute(&args(&["--time", &n.to_string()]), fib_term, &mut spy) else {
             panic!("execute({n}) devait réussir");
         };
-        assert!(matches!(output, Output::Decimal(_)), "n = {n} doit passer par DecimalTerm");
-        assert!(err.starts_with("fast ") && err.ends_with(" ms\n"), "ligne de durée invalide : {err:?}");
-        let expected_len = 208_988 + 1;
-        assert_eq!(spy.bytes.len(), expected_len);
-        assert!(spy.bytes[..208_988].iter().all(|b| b.is_ascii_digit()));
-        assert_eq!(spy.bytes[0], b'1');
-        assert_eq!(*spy.bytes.last().unwrap(), b'\n');
-        assert_eq!(&spy.bytes[..20], b"19532821287077577316");
-        assert_eq!(&spy.bytes[208_988 - 20..208_988], b"68996526838242546875");
-        let at_most = expected_len.div_ceil(MIN_BLOCK);
-        assert!(spy.writes <= at_most, "{} appels à write pour DecimalTerm, attendu {at_most} au plus", spy.writes);
+        assert!(err.starts_with("fast ") && err.ends_with(" ms\n"));
+        let frames = decode_fibc_stream(&mut spy.bytes.as_slice()).expect("FIBC valide");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].0, n);
+        assert_eq!(frames[0].1.bit_len(), 694_241);
+        let at_most = spy.bytes.len().div_ceil(MIN_BLOCK);
+        assert!(spy.writes <= at_most, "{} appels à write, attendu {at_most} au plus", spy.writes);
+
+        let mut spy_exp = Spy::default();
+        let Ok((_, _)) = execute(&args(&["--exp", "--precision", "17", &n.to_string()]), fib_term, &mut spy_exp) else {
+            panic!("execute(--exp {n}) devait réussir");
+        };
+        assert_eq!(String::from_utf8(spy_exp.bytes).unwrap(), "1.9532821287077577e+208987\n");
+
+        let mut spy_none = Spy::default();
+        let Ok((_, _)) = execute(&args(&["--format", "none", &n.to_string()]), fib_term, &mut spy_none) else {
+            panic!("execute(--format none {n}) devait réussir");
+        };
+        assert!(spy_none.bytes.is_empty());
     }
 
-    // PERF-RS-19, hors catalogue : concordance et discordance (code 3 sans durée) sur un mélange `DecimalTerm`/`BigUint`
-    // (comme `--algo all` au-delà de `DECIMAL_NTT_FROM`), et refus de `MAX_TERM + 1` (10 000 000 001).
+    // PERF-RS-19, hors catalogue : grammaire complète de `parse` (`--format`, `--exp`, `--precision`, plages,
+    // listes arbitraires, précédence, bornes `MAX_TERM`/`MAX_LIST`, erreurs ASCII code 2).
     #[test]
-    fn perf_rs_19_concordance_discordance_decimal_term_et_borne_10_milliards() {
-        // Concordance mixte : Fast/Matrix en DecimalTerm, Iterative en BigUint.
-        let Ok((output, _)) = run_output(&args(&["--algo", "all", "100"]), |n, algo| match fib_decimal(n, algo) {
-            Some(d) => TermValue::Decimal(d),
-            None => TermValue::Big(fib(n, algo)),
-        }) else {
-            panic!("concordance mixte devait réussir");
-        };
+    fn perf_rs_19_grammaire_cli_options_formats_listes_et_bornes() {
+        // Précédence dernier gagnant entre `--exp` et `--format`.
+        let o1 = parse(&args(&["--exp", "--format", "bin", "10"])).expect("exp puis bin");
+        assert_eq!(o1.format, Format::Bin);
+        let o2 = parse(&args(&["--format=none", "--exp", "10"])).expect("none puis exp");
+        assert_eq!(o2.format, Format::Exp);
+        let o3 = parse(&args(&["--precision=1", "--precision", "34", "10"])).expect("precision 34");
+        assert_eq!(o3.precision, 34);
+
+        // Bornes terme et liste.
+        assert!(parse(&args(&["10000000000"])).is_ok());
+        assert_eq!(parse(&args(&["10000000001"])).unwrap_err().0, 2);
+        assert!(parse(&args(&["--list", "100000"])).is_ok());
+        assert_eq!(parse(&args(&["--list", "100001"])).unwrap_err().0, 2);
+        assert_eq!(
+            parse(&args(&["--list", "9999900000..10000000000"])).expect("plage max").target,
+            Target::Range(9_999_900_000, 10_000_000_000)
+        );
+        assert_eq!(parse(&args(&["--list", "9999899999..10000000000"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--list", "10..5"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--list", "1..2..3"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--list", "1,,2"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--list", ",1"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--list", "1,"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--exp=1", "10"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--precision", "0", "10"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--precision", "35", "10"])).unwrap_err().0, 2);
+        assert_eq!(parse(&args(&["--format", "dec", "10"])).unwrap_err().0, 2);
+
+        // Aide exacte.
         let mut spy = Spy::default();
-        write_output(&mut spy, &output);
-        assert_eq!(spy.bytes, format!("{}\n", fib(100, Algo::Iterative)).as_bytes());
-
-        // Discordance mixte : tour à tour chacun des trois algorithmes s'écarte d'un rang -> code 3 sans durée.
-        for bad in [Algo::Fast, Algo::Iterative, Algo::Matrix] {
-            let res = run_output(&args(&["--time", "--algo", "all", "100"]), |n, algo| {
-                let target = if algo == bad { n + 1 } else { n };
-                match fib_decimal(target, algo) {
-                    Some(d) => TermValue::Decimal(d),
-                    None => TermValue::Big(fib(target, algo)),
-                }
-            });
-            let Err(CliError(code, msg)) = res else {
-                panic!("discordance mixte avec {} devait échouer", bad.name());
-            };
-            assert_eq!(code, 3);
-            assert!(!msg.contains('\n') && !msg.contains(" ms"));
-        }
-
-        // Borne 10 000 000 000 acceptée par `parse`, 10 000 000 001 refusée (code 2).
-        let ok = parse(&args(&["10000000000"]));
-        assert!(ok.is_ok(), "10_000_000_000 doit être accepté");
-        let Err(CliError(code, _)) = parse(&args(&["10000000001"])) else {
-            panic!("10_000_000_001 devait être refusé");
+        let Ok((_, err)) = execute(&args(&["--precision", "--help"]), fib_term, &mut spy) else {
+            panic!("--help devait réussir");
         };
-        assert_eq!(code, 2);
+        assert_eq!(spy.bytes, USAGE.as_bytes());
+        assert!(err.is_empty());
     }
 
-    // PERF-RS-20 (F6), hors catalogue : la fenêtre `--time` de `execute` s'arrête avant la diffusion sur `stdout` :
-    // un flux `Write` lent (sommeil de 25 ms) passé directement à `execute` gonfle le temps mural mais PAS la durée
-    // rapportée par `--time`. Rouge si `write_output` est déplacé dans `timed`.
+    // PERF-RS-20 (F6), hors catalogue : la fenêtre `--time` pour un terme unique s'arrête avant la diffusion sur stdout.
     #[test]
-    fn perf_rs_20_la_diffusion_streaming_est_hors_fenetre_time() {
+    fn perf_rs_20_la_diffusion_streaming_terme_unique_est_hors_fenetre_time() {
         struct SlowWriter(Duration);
         impl Write for SlowWriter {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -509,11 +591,7 @@ mod tests {
             }
         }
         let start = Instant::now();
-        let Ok((_, err)) = execute(
-            &args(&["--time", "50"]),
-            |n, algo| TermValue::Decimal(fib_decimal(n, algo).expect("fast decimal")),
-            SlowWriter(Duration::from_millis(25)),
-        ) else {
+        let Ok((_, err)) = execute(&args(&["--time", "50"]), fib_term, SlowWriter(Duration::from_millis(25))) else {
             panic!("execute devait réussir");
         };
         let wall_ms = start.elapsed().as_secs_f64() * 1000.0;

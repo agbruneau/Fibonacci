@@ -287,16 +287,15 @@ void test_fibc_and_protocol() {
         uint64_t n;
         uint64_t bitlen;
         size_t num_limbs;
-        const char* top18;
-        const char* mod18;
+        const char* sci;
         const char* sha256;
     } cases[6] = {
-        {0ULL, 0ULL, 0, "0", "000000000000000000", "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a"},
-        {1ULL, 1ULL, 1, "1", "000000000000000001", "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9"},
-        {2ULL, 1ULL, 1, "1", "000000000000000001", "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e"},
-        {10ULL, 6ULL, 1, "55", "000000000000000055", "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
-        {93ULL, 64ULL, 1, "122001604151218767", "200160415121876738", "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
-        {94ULL, 65ULL, 2, "197402742198682231", "740274219868223167", "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"}
+        {0ULL, 0ULL, 0, "0", "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a"},
+        {1ULL, 1ULL, 1, "1.000000e+00", "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9"},
+        {2ULL, 1ULL, 1, "1.000000e+00", "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e"},
+        {10ULL, 6ULL, 1, "5.500000e+01", "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
+        {93ULL, 64ULL, 1, "1.220016e+19", "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
+        {94ULL, 65ULL, 2, "1.974027e+19", "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"}
     };
 
     for (const auto& g : cases) {
@@ -307,25 +306,25 @@ void test_fibc_and_protocol() {
         char sha[65];
         assert_true(fibcuda::compute_fibc_sha256(g.n, bl, fn.data(), fn.size(), sha), "compute sha");
         assert_true(std::strcmp(sha, g.sha256) == 0, "golden sha256");
-        char top18[19];
-        assert_true(fibcuda::compute_top18(fn.data(), fn.size(), bl, top18), "compute top18");
-        assert_true(std::strcmp(top18, g.top18) == 0, "golden top18");
-        char mod18[19];
-        fibcuda::compute_mod10e18(fn.data(), fn.size(), mod18);
-        assert_true(std::strcmp(mod18, g.mod18) == 0, "golden mod18");
+        char sci[fibcuda::SCI_BUF_CAP];
+        assert_true(fibcuda::format_sci(fn.data(), fn.size(), bl, 7, sci, sizeof(sci)), "format sci");
+        assert_true(std::strcmp(sci, g.sci) == 0, "golden sci");
     }
 
-    // Test top18_digits across n = 186..220 (both O(1) 10^(2^j) interval table and exact fallback).
+    // Test O(1) scientific formatting on F(200) across precisions P=1, 7, 18, 34.
     std::vector<uint64_t> f200 = compute_fib_host_exact(200ULL);
     uint64_t f200_bl = fibcuda::limbs_bitlen(f200.data(), f200.size());
-    char t_o1[19], t_fb[19];
-    assert_true(fibcuda::compute_top18(f200.data(), f200.size(), f200_bl, t_o1, false), "F(200) O(1) top18");
-    assert_true(fibcuda::compute_top18(f200.data(), f200.size(), f200_bl, t_fb, true), "F(200) exact fallback");
-    assert_true(std::strcmp(t_o1, t_fb) == 0, "F(200) O(1) == exact fallback");
-    // F(200) = 280571172992510140037611932413038677189525 -> top 18 = 280571172992510140
-    assert_true(std::strcmp(t_o1, "280571172992510140") == 0, "F(200) exact top18");
+    char sci_buf[fibcuda::SCI_BUF_CAP];
+    assert_true(fibcuda::format_sci(f200.data(), f200.size(), f200_bl, 1, sci_buf, sizeof(sci_buf)), "F(200) P=1");
+    assert_true(std::strcmp(sci_buf, "3e+41") == 0, "F(200) P=1 exact");
+    assert_true(fibcuda::format_sci(f200.data(), f200.size(), f200_bl, 7, sci_buf, sizeof(sci_buf)), "F(200) P=7");
+    assert_true(std::strcmp(sci_buf, "2.805712e+41") == 0, "F(200) P=7 exact");
+    assert_true(fibcuda::format_sci(f200.data(), f200.size(), f200_bl, 18, sci_buf, sizeof(sci_buf)), "F(200) P=18");
+    assert_true(std::strcmp(sci_buf, "2.80571172992510140e+41") == 0, "F(200) P=18 exact");
+    assert_true(fibcuda::format_sci_from_top_window(f200.data(), f200.size(), f200.size(), f200_bl, 7, sci_buf, sizeof(sci_buf)), "F(200) win");
+    assert_true(std::strcmp(sci_buf, "2.805712e+41") == 0, "F(200) win exact");
 
-    // Verify Miller-Rabin 7 Sinclair bases + 36 FORBIDDEN_PRIMES + JSONL parser.
+    // Verify Miller-Rabin 7 Sinclair bases + 36 FORBIDDEN_PRIMES + JSONL v2 parser.
     assert_true(!fibcuda::miller_rabin_is_prime_u64(0ULL), "0 composite");
     assert_true(!fibcuda::miller_rabin_is_prime_u64(1ULL), "1 composite");
     assert_true(fibcuda::miller_rabin_is_prime_u64(2ULL), "2 prime");
@@ -336,7 +335,7 @@ void test_fibc_and_protocol() {
     assert_true(fibcuda::is_forbidden_prime(fibcuda::INTERNAL_CHECK_PRIME), "p_int forbidden");
 
     const char* good_chal =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"5764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
@@ -344,7 +343,7 @@ void test_fibc_and_protocol() {
     assert_true(fibcuda::parse_challenge_line(good_chal, std::strlen(good_chal), primes), "valid challenge");
 
     const char* comp_chal =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"5764607523034234889\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
@@ -366,10 +365,9 @@ void test_fibc_and_protocol() {
 }
 
 void test_regression_anomalies_and_shani() {
-    // 1. CUDA-ANOM-01: try_top18_window with bitlen < WindowBits (129..255 bits) must not UB-shift by 64.
-    // 10^40 = 0x1d6329f1c35ca4bfabb9f5610000000000 (133 bits, 3 limbs): test 10^40 - 1, 10^40, 10^40 + 1!
-    std::vector<uint64_t> p10_40 = fibcuda::detail::mpn_pow10_vec(40ULL);
-    assert_true(p10_40.size() == 3u, "10^40 has 3 limbs");
+    // 1. Rollover & half-to-even rounding around 10^40 (133 bits, 3 limbs).
+    // 10^40 = 0x000000000000001d_6329f1c35ca4bfab_b9f5610000000000 (little-endian limbs).
+    std::vector<uint64_t> p10_40 = {0xb9f5610000000000ULL, 0x6329f1c35ca4bfabULL, 0x1dULL};
     uint64_t bl_40 = fibcuda::limbs_bitlen(p10_40.data(), p10_40.size());
     assert_true(bl_40 == 133ULL, "10^40 bitlen == 133");
 
@@ -385,20 +383,20 @@ void test_regression_anomalies_and_shani() {
     std::vector<uint64_t> p10_40_p1 = p10_40;
     p10_40_p1[0] += 1ULL;
 
-    char t18[19]{};
-    // Direct call to <9, 256> and <9, 512> on 133-bit value exercises bitlen < WindowBits (shift == 0, top[nw-1] == 0).
-    assert_true(fibcuda::detail::try_top18_window<9, 256>(p10_40_m1.data(), p10_40_m1.size(), bl_40, t18),
-                "try_top18_window<9,256> on 10^40 - 1");
-    assert_true(std::strcmp(t18, "999999999999999999") == 0, "10^40 - 1 top18 == 999999999999999999");
-    assert_true(fibcuda::detail::try_top18_window<9, 512>(p10_40_p1.data(), p10_40_p1.size(), bl_40, t18),
-                "try_top18_window<9,512> on 10^40 + 1");
-    assert_true(std::strcmp(t18, "100000000000000000") == 0, "10^40 + 1 top18 == 100000000000000000");
-    assert_true(fibcuda::compute_top18(p10_40_m1.data(), p10_40_m1.size(), bl_40, t18), "compute_top18 10^40 - 1");
-    assert_true(std::strcmp(t18, "999999999999999999") == 0, "compute_top18 10^40 - 1 exact");
-    assert_true(fibcuda::compute_top18(p10_40.data(), p10_40.size(), bl_40, t18), "compute_top18 10^40");
-    assert_true(std::strcmp(t18, "100000000000000000") == 0, "compute_top18 10^40 exact");
-    assert_true(fibcuda::compute_top18(p10_40_p1.data(), p10_40_p1.size(), bl_40, t18), "compute_top18 10^40 + 1");
-    assert_true(std::strcmp(t18, "100000000000000000") == 0, "compute_top18 10^40 + 1 exact");
+    char sci[fibcuda::SCI_BUF_CAP]{};
+    // 10^40 - 1 rounds UP to 1.000000e+40 (rollover 9.999999... -> 1.000000e+40).
+    assert_true(fibcuda::format_sci(p10_40_m1.data(), p10_40_m1.size(), bl_40, 7, sci, sizeof(sci)), "sci 10^40 - 1");
+    assert_true(std::strcmp(sci, "1.000000e+40") == 0, "10^40 - 1 rollover exact");
+    assert_true(fibcuda::format_sci(p10_40.data(), p10_40.size(), bl_40, 7, sci, sizeof(sci)), "sci 10^40");
+    assert_true(std::strcmp(sci, "1.000000e+40") == 0, "10^40 exact");
+    assert_true(fibcuda::format_sci(p10_40_p1.data(), p10_40_p1.size(), bl_40, 7, sci, sizeof(sci)), "sci 10^40 + 1");
+    assert_true(std::strcmp(sci, "1.000000e+40") == 0, "10^40 + 1 exact");
+
+    // Half-to-even ties: 15 -> 2e+01, 25 -> 2e+01, 35 -> 4e+01 (P=1).
+    uint64_t v15 = 15ULL, v25 = 25ULL, v35 = 35ULL;
+    assert_true(fibcuda::format_sci(&v15, 1u, 4ULL, 1, sci, sizeof(sci)) && std::strcmp(sci, "2e+01") == 0, "15 half-to-even");
+    assert_true(fibcuda::format_sci(&v25, 1u, 5ULL, 1, sci, sizeof(sci)) && std::strcmp(sci, "2e+01") == 0, "25 half-to-even");
+    assert_true(fibcuda::format_sci(&v35, 1u, 6ULL, 1, sci, sizeof(sci)) && std::strcmp(sci, "4e+01") == 0, "35 half-to-even");
 
     // 2. CUDA-ANOM-07: write_fibc_file_streamed rejects non-canonical top limb and unlinks target file.
     {
@@ -415,23 +413,16 @@ void test_regression_anomalies_and_shani() {
         assert_true(access(tmp_bad, F_OK) != 0, "failed write_fibc_file_streamed must unlink file");
     }
 
-    // 3. CUDA-ANOM-08: mpn_div_vec guards empty denominator.
-    {
-        std::vector<uint64_t> num{12345ULL};
-        std::vector<uint64_t> empty_den;
-        assert_true(fibcuda::detail::mpn_div_vec(num, empty_den).empty(), "mpn_div_vec empty den safe");
-    }
-
-    // 4. CUDA-ANOM-09: cufft_next_fft_len terminates cleanly on extreme inputs.
+    // 3. CUDA-ANOM-09: cufft_next_fft_len terminates cleanly on extreme inputs.
     assert_true(fibcuda::cufft_next_fft_len(1ULL << 62) == (1ULL << 63), "cufft_next_fft_len bounded");
 
-    // 5. CUDA-ANOM-12: powmod_u64 mod<=1, leading-zero prime rejection, Cassini overflow-safe for p > 2^63.
+    // 4. CUDA-ANOM-12: powmod_u64 mod<=1, leading-zero prime rejection, Cassini overflow-safe for p > 2^63.
     assert_true(fibcuda::powmod_u64(5ULL, 0ULL, 1ULL) == 0ULL, "powmod_u64(..., 0, 1) == 0");
     assert_true(fibcuda::powmod_u64(5ULL, 3ULL, 0ULL) == 0ULL, "powmod_u64(..., 0) == 0");
 
     uint64_t primes_out[8]{};
     const char* lead0_chal =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"05764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";

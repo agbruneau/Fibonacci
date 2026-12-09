@@ -119,11 +119,11 @@ int main() {
         uint64_t n;
         uint64_t bitlen;
         size_t limbs;
-        const char* top18;
+        const char* sci;
     } scales[3] = {
-        {1000000ULL, 694241ULL, 10848, "195328212870775773"},
-        {10000000ULL, 6942418ULL, 108476, "112983437822539976"},
-        {100000000ULL, 69424191ULL, 1084753, "473710347345633696"}
+        {1000000ULL, 694241ULL, 10848, "1.953282e+208987"},
+        {10000000ULL, 6942418ULL, 108476, "1.129834e+2089876"},
+        {100000000ULL, 69424191ULL, 1084753, "4.737103e+20898763"}
     };
 
     for (const auto& sc : scales) {
@@ -134,9 +134,9 @@ int main() {
         assert_true(res.doubling_ok, "scale GPU doubling_ok");
         assert_true(res.max_roe < fibcuda::MAX_ACCEPTED_ROE, "scale GPU max_roe < 0.40");
 
-        char top18[19];
-        assert_true(fibcuda::compute_top18(res.fn.data(), res.fn.size(), res.bitlen, top18), "scale top18");
-        assert_true(std::strcmp(top18, sc.top18) == 0, "scale GPU top18 match");
+        char sci[fibcuda::SCI_BUF_CAP];
+        assert_true(fibcuda::format_sci(res.fn.data(), res.fn.size(), res.bitlen, 7, sci, sizeof(sci)), "scale sci");
+        assert_true(std::strcmp(sci, sc.sci) == 0, "scale GPU sci match");
 
         uint64_t fn_mod[8], fnm1_mod[8];
         for (int i = 0; i < 8; ++i) {

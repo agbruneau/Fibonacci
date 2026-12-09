@@ -286,34 +286,54 @@ func base() AppConfig {
 	return AppConfig{Timeout: 1 * time.Second, Threshold: 10, FFTThreshold: 10, Algo: "fast"}
 }
 
-func TestValidate_RejectsNegativeLastDigits(t *testing.T) {
+func TestValidate_PrecisionAndFormat(t *testing.T) {
 	t.Parallel()
 	algos := []string{"fast", "matrix"}
 
-	t.Run("negative is rejected", func(t *testing.T) {
+	t.Run("negative precision rejected", func(t *testing.T) {
 		t.Parallel()
 		c := base()
-		c.LastDigits = -5
+		c.Precision = -1
 		if err := c.Validate(algos); err == nil {
-			t.Error("Expected error for negative LastDigits")
+			t.Error("Expected error for negative Precision")
 		}
 	})
 
-	t.Run("zero is valid (disabled)", func(t *testing.T) {
+	t.Run("explicit zero precision rejected", func(t *testing.T) {
 		t.Parallel()
 		c := base()
-		c.LastDigits = 0
-		if err := c.Validate(algos); err != nil {
-			t.Errorf("LastDigits=0 should be valid (disabled), got: %v", err)
+		c.Precision = 0
+		c.PrecisionExplicit = true
+		if err := c.Validate(algos); err == nil {
+			t.Error("Expected error for explicit zero Precision")
 		}
 	})
 
-	t.Run("positive is valid", func(t *testing.T) {
+	t.Run("precision above max rejected", func(t *testing.T) {
 		t.Parallel()
 		c := base()
-		c.LastDigits = 10
+		c.Precision = MaxPrecision + 1
+		if err := c.Validate(algos); err == nil {
+			t.Error("Expected error for Precision > MaxPrecision")
+		}
+	})
+
+	t.Run("valid precision and format", func(t *testing.T) {
+		t.Parallel()
+		c := base()
+		c.Precision = 17
+		c.Format = FormatBin
 		if err := c.Validate(algos); err != nil {
-			t.Errorf("LastDigits=10 should be valid, got: %v", err)
+			t.Errorf("valid precision/format failed: %v", err)
+		}
+	})
+
+	t.Run("unknown format rejected", func(t *testing.T) {
+		t.Parallel()
+		c := base()
+		c.Format = "decimal"
+		if err := c.Validate(algos); err == nil {
+			t.Error("Expected error for unrecognized format")
 		}
 	})
 }
@@ -356,11 +376,19 @@ func TestValidate_RejectsIncompatibleTUICombinations(t *testing.T) {
 		}
 	}
 
-	t.Run("tui + last-digits rejected", func(t *testing.T) {
+	t.Run("tui + list rejected", func(t *testing.T) {
 		t.Parallel()
 		c := base()
 		c.TUI = true
-		c.LastDigits = 10
+		c.List = "100"
+		assertConfigError(t, c.Validate(algos))
+	})
+
+	t.Run("tui + format bin rejected", func(t *testing.T) {
+		t.Parallel()
+		c := base()
+		c.TUI = true
+		c.Format = FormatBin
 		assertConfigError(t, c.Validate(algos))
 	})
 
@@ -381,13 +409,13 @@ func TestValidate_RejectsIncompatibleTUICombinations(t *testing.T) {
 		}
 	})
 
-	t.Run("last-digits + output without tui is valid", func(t *testing.T) {
+	t.Run("list + output without tui is valid", func(t *testing.T) {
 		t.Parallel()
 		c := base()
-		c.LastDigits = 10
-		c.OutputFile = "result.txt"
+		c.List = "100"
+		c.OutputFile = "result.fibc"
 		if err := c.Validate(algos); err != nil {
-			t.Errorf("last-digits + output without tui should be valid, got: %v", err)
+			t.Errorf("list + output without tui should be valid, got: %v", err)
 		}
 	})
 }
@@ -642,21 +670,22 @@ func TestValidateCatchesLateFailingFlags(t *testing.T) {
 		}
 	})
 
-	t.Run("OversizedLastDigits", func(t *testing.T) {
+	t.Run("InvalidListSpec", func(t *testing.T) {
 		t.Parallel()
 		cfg := base()
-		cfg.LastDigits = MaxLastDigits + 1
+		cfg.List = "10..5"
 		if err := cfg.Validate(algos); err == nil {
-			t.Errorf("last-digits above %d must be rejected", MaxLastDigits)
+			t.Errorf("inverted range must be rejected")
 		}
 	})
 
-	t.Run("LastDigitsAtBound", func(t *testing.T) {
+	t.Run("ListAndRangeMutuallyExclusive", func(t *testing.T) {
 		t.Parallel()
 		cfg := base()
-		cfg.LastDigits = MaxLastDigits
-		if err := cfg.Validate(algos); err != nil {
-			t.Errorf("last-digits exactly at the bound must be accepted, got: %v", err)
+		cfg.List = "10"
+		cfg.Range = "0..10"
+		if err := cfg.Validate(algos); err == nil {
+			t.Errorf("-list and -range together must be rejected")
 		}
 	})
 }

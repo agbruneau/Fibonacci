@@ -1,25 +1,26 @@
-// Certification à l'échelle (ADR-0005) : valide les implémentations jusqu'à F(10 000 000 000) en mémoire constante O(1),
-// par flux continu (launchStream) et parité SHA-256 bit-à-bit inter-langages. Hors de `npm run check` et `npm run contract`.
+// Certification à l'échelle (ADR-0005 / ADR-0006) : valide les implémentations jusqu'à F(10 000 000 000) en mémoire constante O(1),
+// sur le flux binaire canonique « FIBC » v1 (launchStream) et parité SHA-256 bit-à-bit inter-langages, plus vérification `--exp` O(1).
+// Hors de `npm run check` et `npm run contract`.
 // Usage : node contracts/echelle.ts [go|rust|ts|py …] [N …]
 // Code 0 si 100 % PASS et parité SHA-256 unanime, 1 en cas d'échec ou de discordance, 2 pour une erreur d'usage.
 import { createHash, type Hash } from 'node:crypto';
-import { build, decimalInt, IDS, launchStream, present, type StreamResult } from './lancement.ts';
-import { terms } from './oracle.ts';
+import { build, decimalInt, IDS, launch, launchStream, present, type StreamResult } from './lancement.ts';
+import { bitLen64, FIBC_HEADER_SIZE, FIBC_MAGIC, FIBC_VERSION, limbsCount, terms } from './oracle.ts';
 
 export type ScaleTarget = {
   readonly n: number;
-  readonly digits: number;
-  readonly top20: string;
-  readonly last20: string;
+  readonly bitlen: bigint;
+  readonly low64: bigint;
+  readonly exp7: string;
 };
 
-// Cibles certifiées (1M à 10B) : nombre exact de chiffres (Binet haute précision), 20 premiers et 20 derniers chiffres (mod 10^20).
+// Cibles certifiées binaires (1M à 10B) : bitlen exact, low64 = F(n) mod 2^64, notation exponentielle canonique P=7.
 export const TARGETS: readonly ScaleTarget[] = Object.freeze([
-  Object.freeze({ n: 1_000_000, digits: 208_988, top20: '19532821287077577316', last20: '68996526838242546875' }),
-  Object.freeze({ n: 10_000_000, digits: 2_089_877, top20: '11298343782253997603', last20: '86998673686380546875' }),
-  Object.freeze({ n: 100_000_000, digits: 20_898_764, top20: '47371034734563369625', last20: '06082642167760546875' }),
-  Object.freeze({ n: 1_000_000_000, digits: 208_987_640, top20: '79523178745546834678', last20: '03172326981560546875' }),
-  Object.freeze({ n: 10_000_000_000, digits: 2_089_876_403, top20: '14135212296147024564', last20: '99069175119560546875' }),
+  Object.freeze({ n: 1_000_000, bitlen: 694_241n, low64: 0xc506ab88705714bbn, exp7: '1.953282e+208987' }),
+  Object.freeze({ n: 10_000_000, bitlen: 6_942_418n, low64: 0x8b7158eda9a60b3bn, exp7: '1.129834e+2089876' }),
+  Object.freeze({ n: 100_000_000, bitlen: 69_424_191n, low64: 0xc437dbe96c6dec3bn, exp7: '4.737103e+20898763' }),
+  Object.freeze({ n: 1_000_000_000, bitlen: 694_241_913n, low64: 0x2df4d2d25b5db63bn, exp7: '7.952318e+208987639' }),
+  Object.freeze({ n: 10_000_000_000, bitlen: 6_942_419_136n, low64: 0xc9f9f851459f9a3bn, exp7: '1.413521e+2089876402' }),
 ]);
 
 const TARGET_BY_N = new Map<number, ScaleTarget>(TARGETS.map((t) => [t.n, t]));
@@ -28,20 +29,26 @@ const TARGET_BY_N = new Map<number, ScaleTarget>(TARGETS.map((t) => [t.n, t]));
 export const MOD_PRIMES = [1_000_000_007n, 998_244_353n] as const;
 const [MOD1, MOD2] = MOD_PRIMES;
 
-// Regroupe 50 tranches exactes de 18 chiffres (900 chiffres) : divise par ~4 le coût BigInt sur 2,09 Go tout en gardant un tampon O(1) de 900 o.
-const BLOCK_DIGITS = 50 * 18;
-const POW_MOD1 = 10n ** BigInt(BLOCK_DIGITS) % MOD1;
-const POW_MOD2 = 10n ** BigInt(BLOCK_DIGITS) % MOD2;
-const ASCII_DIGITS = /^[0-9]+$/;
+// Regroupe 64 limbs uint64 (512 octets = 4 096 bits) par bloc de réduction modulaire en streaming LE, mémoire O(1).
+const BLOCK_LIMBS = 64;
+const BLOCK_BYTES = BLOCK_LIMBS * 8;
+const POW64_MOD1 = (1n << 64n) % MOD1;
+const POW64_MOD2 = (1n << 64n) % MOD2;
+const POW_BLOCK_MOD1 = (1n << BigInt(BLOCK_LIMBS * 64)) % MOD1;
+const POW_BLOCK_MOD2 = (1n << BigInt(BLOCK_LIMBS * 64)) % MOD2;
 const FAST_TIME = /^fast ([0-9]+\.[0-9]{3}) ms\n$/;
 
-let cachedF2000: { value: bigint; powBlock: bigint } | undefined;
+let cachedF2000: { value: bigint; pow64: bigint; powBlock: bigint } | undefined;
 
-// Chargement paresseux de F(2000) depuis l'oracle : importer ce module ne lit jamais le disque (catalogue § 3).
-function getF2000(): { value: bigint; powBlock: bigint } {
+// Chargement paresseux de F(2000) depuis l'oracle binaire : importer ce module ne lit jamais le disque (catalogue § 3).
+function getF2000(): { value: bigint; pow64: bigint; powBlock: bigint } {
   if (cachedF2000) return cachedF2000;
-  const value = BigInt(terms()[2000]);
-  return (cachedF2000 = { value, powBlock: 10n ** BigInt(BLOCK_DIGITS) % value });
+  const value = terms()[2000];
+  return (cachedF2000 = {
+    value,
+    pow64: (1n << 64n) % value,
+    powBlock: (1n << BigInt(BLOCK_LIMBS * 64)) % value,
+  });
 }
 
 type Mat2 = readonly [a: bigint, b: bigint, c: bigint, d: bigint];
@@ -72,10 +79,10 @@ export function fibMod(n: number | bigint, mod: bigint): bigint {
 }
 
 export type StreamSummary = {
-  readonly digits: number;
-  readonly top20: string;
-  readonly last20: string;
-  readonly endedWithNewline: boolean;
+  readonly n: bigint;
+  readonly bitlen: bigint;
+  readonly limbs: bigint;
+  readonly low64: bigint;
   readonly formatError?: string;
   readonly rF2000: bigint;
   readonly rMod1: bigint;
@@ -83,122 +90,155 @@ export type StreamSummary = {
   readonly sha256: string;
 };
 
-// Analyseur streaming à mémoire constante O(1) : vérifie X-4, chiffres, top20, last20, divisibilité par F(2000), résidus premiers et SHA-256.
+// Convertit `count` limbs uint64_le en BigInt en O(count) via hexadécimal (zéro base 10).
+function limbsBufferToBigInt(buf: Buffer, offset: number, count: number): bigint {
+  const parts = new Array<string>(count);
+  for (let i = 0; i < count; i++) {
+    parts[i] = buf.readBigUInt64LE(offset + (count - 1 - i) * 8).toString(16).padStart(16, '0');
+  }
+  return BigInt(`0x${parts.join('')}`);
+}
+
+// Analyseur streaming « FIBC » v1 à mémoire constante O(1) : vérifie en-tête 24 o, normalisation du limbe de tête,
+// exactitude de la taille, low64, divisibilité par F(2000), résidus premiers et SHA-256 intégral.
 export class StreamVerifier {
   readonly #hash: Hash = createHash('sha256');
-  readonly #topBuf: Buffer = Buffer.alloc(20);
-  readonly #lastBuf: Buffer = Buffer.alloc(20);
-  readonly #stageBuf: Buffer = Buffer.allocUnsafe(BLOCK_DIGITS);
+  readonly #headerBuf: Buffer = Buffer.allocUnsafe(FIBC_HEADER_SIZE);
+  readonly #stageBuf: Buffer = Buffer.allocUnsafe(BLOCK_BYTES);
   readonly #f2000: bigint;
-  readonly #powF2000: bigint;
-  #topLen = 0;
-  #lastLen = 0;
+  readonly #pow64F2000: bigint;
+  readonly #powBlockF2000: bigint;
+  #headerLen = 0;
+  #headerParsed = false;
+  #n = 0n;
+  #bitlen = 0n;
+  #expectedLimbs = 0n;
+  #seenLimbs = 0n;
+  #low64 = 0n;
+  #lastLimb = 0n;
   #stageLen = 0;
-  #digitCount = 0;
-  #firstByte = -1;
-  #ended = false;
   #formatError: string | undefined;
   #rF2000 = 0n;
   #rMod1 = 0n;
   #rMod2 = 0n;
+  #curPowF2000 = 1n;
+  #curPowMod1 = 1n;
+  #curPowMod2 = 1n;
   #finished = false;
 
   constructor(f2000?: bigint) {
     if (f2000 !== undefined) {
       if (f2000 <= 0n) throw new Error(`module F(2000) invalide : ${f2000}`);
       this.#f2000 = f2000;
-      this.#powF2000 = 10n ** BigInt(BLOCK_DIGITS) % f2000;
+      this.#pow64F2000 = (1n << 64n) % f2000;
+      this.#powBlockF2000 = (1n << BigInt(BLOCK_LIMBS * 64)) % f2000;
     } else {
       const f = getF2000();
       this.#f2000 = f.value;
-      this.#powF2000 = f.powBlock;
+      this.#pow64F2000 = f.pow64;
+      this.#powBlockF2000 = f.powBlock;
     }
   }
 
-  #consumeBlock(s: string, full: boolean): void {
-    if (this.#formatError !== undefined) return;
-    if (!ASCII_DIGITS.test(s)) {
-      this.#formatError = 'X-4 : octet hors chiffres ASCII 0x30..0x39';
+  #parseHeader(): void {
+    this.#headerParsed = true;
+    const magic = this.#headerBuf.toString('latin1', 0, 4);
+    if (magic !== FIBC_MAGIC) {
+      this.#formatError = `FIBC : magic invalide (${JSON.stringify(magic)})`;
       return;
     }
-    const x = BigInt(s);
-    if (full) {
-      this.#rF2000 = (this.#rF2000 * this.#powF2000 + x) % this.#f2000;
-      this.#rMod1 = (this.#rMod1 * POW_MOD1 + x) % MOD1;
-      this.#rMod2 = (this.#rMod2 * POW_MOD2 + x) % MOD2;
-    } else {
-      const p10 = 10n ** BigInt(s.length);
-      this.#rF2000 = (this.#rF2000 * (p10 % this.#f2000) + x) % this.#f2000;
-      this.#rMod1 = (this.#rMod1 * (p10 % MOD1) + x) % MOD1;
-      this.#rMod2 = (this.#rMod2 * (p10 % MOD2) + x) % MOD2;
+    const ver = this.#headerBuf.readUInt32LE(4);
+    if (ver !== FIBC_VERSION) {
+      this.#formatError = `FIBC : version non supportée (${ver})`;
+      return;
+    }
+    this.#n = this.#headerBuf.readBigUInt64LE(8);
+    this.#bitlen = this.#headerBuf.readBigUInt64LE(16);
+    if ((this.#bitlen === 0n) !== (this.#n === 0n)) {
+      this.#formatError = `FIBC : invariant bitlen==0 ssi n==0 violé (n=${this.#n}, bitlen=${this.#bitlen})`;
+      return;
+    }
+    this.#expectedLimbs = limbsCount(this.#bitlen);
+  }
+
+  #consumeLimbs(buf: Buffer, offset: number, count: number): void {
+    if (this.#formatError !== undefined || count === 0) return;
+    if (this.#seenLimbs + BigInt(count) > this.#expectedLimbs) {
+      this.#formatError = 'FIBC : octets excédentaires après le payload';
+      return;
+    }
+    if (this.#seenLimbs === 0n) {
+      this.#low64 = buf.readBigUInt64LE(offset);
+    }
+    this.#lastLimb = buf.readBigUInt64LE(offset + (count - 1) * 8);
+    this.#seenLimbs += BigInt(count);
+
+    if (count === BLOCK_LIMBS) {
+      const val = limbsBufferToBigInt(buf, offset, BLOCK_LIMBS);
+      this.#rF2000 = (this.#rF2000 + (val % this.#f2000) * this.#curPowF2000) % this.#f2000;
+      this.#rMod1 = (this.#rMod1 + (val % MOD1) * this.#curPowMod1) % MOD1;
+      this.#rMod2 = (this.#rMod2 + (val % MOD2) * this.#curPowMod2) % MOD2;
+      this.#curPowF2000 = (this.#curPowF2000 * this.#powBlockF2000) % this.#f2000;
+      this.#curPowMod1 = (this.#curPowMod1 * POW_BLOCK_MOD1) % MOD1;
+      this.#curPowMod2 = (this.#curPowMod2 * POW_BLOCK_MOD2) % MOD2;
+      return;
+    }
+
+    for (let i = 0; i < count; i++) {
+      const w = buf.readBigUInt64LE(offset + i * 8);
+      this.#rF2000 = (this.#rF2000 + (w % this.#f2000) * this.#curPowF2000) % this.#f2000;
+      this.#rMod1 = (this.#rMod1 + (w % MOD1) * this.#curPowMod1) % MOD1;
+      this.#rMod2 = (this.#rMod2 + (w % MOD2) * this.#curPowMod2) % MOD2;
+      this.#curPowF2000 = (this.#curPowF2000 * this.#pow64F2000) % this.#f2000;
+      this.#curPowMod1 = (this.#curPowMod1 * POW64_MOD1) % MOD1;
+      this.#curPowMod2 = (this.#curPowMod2 * POW64_MOD2) % MOD2;
     }
   }
 
   update(buf: Buffer): void {
     if (this.#finished) throw new Error('StreamVerifier déjà finalisé');
     if (buf.length === 0) return;
-    // Empreinte calculée sur le flux brut complet, fin de ligne comprise.
     this.#hash.update(buf);
-    if (this.#ended) {
-      this.#formatError ??= 'X-4 : octets présents après \\n final';
-      return;
-    }
-    const nl = buf.indexOf(0x0a);
-    let digits: Buffer;
-    if (nl !== -1) {
-      this.#ended = true;
-      if (nl !== buf.length - 1) this.#formatError ??= 'X-4 : octets présents après \\n final';
-      digits = buf.subarray(0, nl);
-    } else {
-      digits = buf;
-    }
-    if (digits.length === 0) return;
-
-    if (this.#firstByte === -1) {
-      this.#firstByte = digits[0];
-      if (this.#firstByte < 0x31 || this.#firstByte > 0x39) {
-        this.#formatError ??= `X-4 : premier octet invalide (0x${this.#firstByte.toString(16)})`;
-      }
-    }
-
-    if (this.#topLen < 20) {
-      const take = Math.min(20 - this.#topLen, digits.length);
-      digits.copy(this.#topBuf, this.#topLen, 0, take);
-      this.#topLen += take;
-    }
-
-    if (digits.length >= 20) {
-      digits.copy(this.#lastBuf, 0, digits.length - 20, digits.length);
-      this.#lastLen = 20;
-    } else {
-      const keep = Math.min(this.#lastLen, 20 - digits.length);
-      if (keep > 0) this.#lastBuf.copy(this.#lastBuf, 0, this.#lastLen - keep, this.#lastLen);
-      digits.copy(this.#lastBuf, keep, 0, digits.length);
-      this.#lastLen = keep + digits.length;
-    }
-
-    this.#digitCount += digits.length;
-    // Court-circuit dès la première infraction X-4 : évite les copies staging et toString sur le reste d'un flux de 2,09 Go.
     if (this.#formatError !== undefined) return;
 
     let pos = 0;
-    if (this.#stageLen > 0) {
-      const need = Math.min(BLOCK_DIGITS - this.#stageLen, digits.length);
-      digits.copy(this.#stageBuf, this.#stageLen, 0, need);
-      this.#stageLen += need;
+    if (!this.#headerParsed) {
+      const need = Math.min(FIBC_HEADER_SIZE - this.#headerLen, buf.length);
+      buf.copy(this.#headerBuf, this.#headerLen, 0, need);
+      this.#headerLen += need;
       pos = need;
-      if (this.#stageLen === BLOCK_DIGITS) {
-        this.#consumeBlock(this.#stageBuf.toString('latin1', 0, BLOCK_DIGITS), true);
+      if (this.#headerLen < FIBC_HEADER_SIZE) return;
+      this.#parseHeader();
+      if (this.#formatError !== undefined) return;
+    }
+
+    if (pos >= buf.length) return;
+    if (this.#expectedLimbs === 0n) {
+      this.#formatError = 'FIBC : octets excédentaires après le payload';
+      return;
+    }
+
+    if (this.#stageLen > 0) {
+      const need = Math.min(BLOCK_BYTES - this.#stageLen, buf.length - pos);
+      buf.copy(this.#stageBuf, this.#stageLen, pos, pos + need);
+      this.#stageLen += need;
+      pos += need;
+      if (this.#stageLen === BLOCK_BYTES) {
+        this.#consumeLimbs(this.#stageBuf, 0, BLOCK_LIMBS);
         this.#stageLen = 0;
+        if (this.#formatError !== undefined) return;
       }
     }
-    while (pos + BLOCK_DIGITS <= digits.length) {
-      this.#consumeBlock(digits.toString('latin1', pos, pos + BLOCK_DIGITS), true);
-      pos += BLOCK_DIGITS;
+
+    while (pos + BLOCK_BYTES <= buf.length) {
+      this.#consumeLimbs(buf, pos, BLOCK_LIMBS);
+      pos += BLOCK_BYTES;
+      if (this.#formatError !== undefined) return;
     }
-    if (pos < digits.length) {
-      const rem = digits.length - pos;
-      digits.copy(this.#stageBuf, 0, pos, digits.length);
+
+    if (pos < buf.length) {
+      const rem = buf.length - pos;
+      buf.copy(this.#stageBuf, 0, pos, buf.length);
       this.#stageLen = rem;
     }
   }
@@ -206,19 +246,39 @@ export class StreamVerifier {
   finish(): StreamSummary {
     if (this.#finished) throw new Error('StreamVerifier déjà finalisé');
     this.#finished = true;
-    if (this.#stageLen > 0) {
-      this.#consumeBlock(this.#stageBuf.toString('latin1', 0, this.#stageLen), false);
-      this.#stageLen = 0;
+
+    if (this.#formatError === undefined) {
+      if (!this.#headerParsed) {
+        this.#formatError = this.#headerLen === 0 ? 'FIBC : stdout vide' : 'FIBC : en-tête tronqué (< 24 octets)';
+      } else {
+        if (this.#stageLen % 8 !== 0) {
+          this.#formatError = 'FIBC : payload non aligné sur 8 octets';
+        } else if (this.#stageLen > 0) {
+          this.#consumeLimbs(this.#stageBuf, 0, this.#stageLen / 8);
+          this.#stageLen = 0;
+        }
+        if (this.#formatError === undefined && this.#seenLimbs !== this.#expectedLimbs) {
+          this.#formatError = `FIBC : payload tronqué (${this.#seenLimbs}/${this.#expectedLimbs} limbs)`;
+        }
+        if (this.#formatError === undefined && this.#expectedLimbs > 0n) {
+          if (this.#lastLimb === 0n) {
+            this.#formatError = 'FIBC : limbe de tête nul interdit';
+          } else {
+            const actualBits = 64n * (this.#expectedLimbs - 1n) + bitLen64(this.#lastLimb);
+            if (actualBits !== this.#bitlen) {
+              this.#formatError = `FIBC : bitlen incohérent (en-tête=${this.#bitlen}, réel=${actualBits})`;
+            }
+          }
+        }
+      }
     }
-    let formatError = this.#formatError;
-    if (formatError === undefined && this.#digitCount === 0) formatError = 'X-4 : stdout vide';
-    else if (formatError === undefined && !this.#ended) formatError = 'X-4 : absence de \\n final';
+
     return {
-      digits: this.#digitCount,
-      top20: this.#topBuf.toString('latin1', 0, this.#topLen),
-      last20: this.#lastBuf.toString('latin1', 0, this.#lastLen),
-      endedWithNewline: this.#ended,
-      formatError,
+      n: this.#n,
+      bitlen: this.#bitlen,
+      limbs: this.#seenLimbs,
+      low64: this.#low64,
+      formatError: this.#formatError,
       rF2000: this.#rF2000,
       rMod1: this.#rMod1,
       rMod2: this.#rMod2,
@@ -234,11 +294,11 @@ export type RunVerdict = {
   readonly errors: readonly string[];
   readonly wallMs: number;
   readonly calcMs?: number;
-  readonly digits: number;
+  readonly bitlen: bigint;
   readonly sha256: string;
 };
 
-// Évalue un lancement complet face aux 6 critères de certification (X-1, X-3, X-4, chiffres/top20/last20, F(2000), mod primes).
+// Évalue un lancement complet face aux critères binaires « FIBC » v1 (X-1, X-3, format FIBC, bitlen, low64, F(2000), mod primes).
 export function evaluateRun(id: string, target: ScaleTarget, result: StreamResult, summary: StreamSummary): RunVerdict {
   const errors: string[] = [];
   if (result.code !== 0) errors.push(`X-1 : code ${result.code}`);
@@ -247,10 +307,10 @@ export function evaluateRun(id: string, target: ScaleTarget, result: StreamResul
   if (!timeMatch) errors.push(`X-3 : stderr invalide (${JSON.stringify(result.err.slice(0, 120))})`);
   else calcMs = Number(timeMatch[1]);
   if (summary.formatError !== undefined) errors.push(summary.formatError);
-  if (summary.digits !== target.digits) errors.push(`chiffres : attendu ${target.digits}, reçu ${summary.digits}`);
-  if (summary.top20 !== target.top20) errors.push(`top20 : attendu ${target.top20}, reçu ${summary.top20}`);
-  if (summary.last20 !== target.last20) errors.push(`last20 : attendu ${target.last20}, reçu ${summary.last20}`);
   if (summary.formatError === undefined) {
+    if (summary.n !== BigInt(target.n)) errors.push(`indice en-tête : attendu ${target.n}, reçu ${summary.n}`);
+    if (summary.bitlen !== target.bitlen) errors.push(`bitlen : attendu ${target.bitlen}, reçu ${summary.bitlen}`);
+    if (summary.low64 !== target.low64) errors.push(`low64 : attendu 0x${target.low64.toString(16)}, reçu 0x${summary.low64.toString(16)}`);
     if (target.n % 2000 === 0 && summary.rF2000 !== 0n) errors.push('non divisible par F(2000)');
     const exp1 = fibMod(target.n, MOD1);
     const exp2 = fibMod(target.n, MOD2);
@@ -264,7 +324,7 @@ export function evaluateRun(id: string, target: ScaleTarget, result: StreamResul
     errors,
     wallMs: result.ms,
     calcMs,
-    digits: summary.digits,
+    bitlen: summary.bitlen,
     sha256: summary.sha256,
   };
 }
@@ -337,7 +397,6 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
 
-  // Pré-valide l'oracle et compile chaque implémentation avant toute mesure.
   try {
     getF2000();
     for (const id of ids) build(id);
@@ -371,9 +430,20 @@ export async function main(argv: readonly string[]): Promise<number> {
           ok: false,
           errors: [launchError ?? 'erreur de lancement inconnue'],
           wallMs: 0,
-          digits: summary.digits,
+          bitlen: summary.bitlen,
           sha256: summary.sha256,
         };
+      }
+      // Vérifie également --exp sur l'indice cible lorsque le flux binaire passe.
+      if (verdict.ok && target.n <= 10_000_000) {
+        const expRun = launch(id, ['--exp', String(target.n)]);
+        if (expRun.code !== 0 || expRun.out !== `${target.exp7}\n`) {
+          verdict = {
+            ...verdict,
+            ok: false,
+            errors: [...verdict.errors, `--exp : attendu ${JSON.stringify(`${target.exp7}\n`)}, reçu ${JSON.stringify(expRun.out)}`],
+          };
+        }
       }
       verdicts.push(verdict);
       const status = verdict.ok ? 'PASS' : `FAIL (${verdict.errors.join('; ')})`;
@@ -384,11 +454,11 @@ export async function main(argv: readonly string[]): Promise<number> {
     rows.push({ target, verdicts, parity });
   }
 
-  console.log('\nRésumé de certification à l’échelle :');
-  console.log(`${'N'.padStart(11)} | ${'chiffres'.padStart(13)} | ${'parité SHA-256'.padEnd(20)} | empreinte SHA-256`);
+  console.log('\nRésumé de certification à l’échelle (« FIBC » v1 binaire) :');
+  console.log(`${'N'.padStart(11)} | ${'bits'.padStart(13)} | ${'parité SHA-256'.padEnd(20)} | empreinte SHA-256`);
   for (const { target, parity } of rows) {
     console.log(
-      `${String(target.n).padStart(11)} | ${String(target.digits).padStart(13)} | ${parity.detail.padEnd(20)} | ${parity.sha256 ?? '—'}`,
+      `${String(target.n).padStart(11)} | ${String(target.bitlen).padStart(13)} | ${parity.detail.padEnd(20)} | ${parity.sha256 ?? '—'}`,
     );
   }
   console.log(`\nVerdict global : ${allOk ? 'PASS (100 % certifié)' : 'FAIL'}`);

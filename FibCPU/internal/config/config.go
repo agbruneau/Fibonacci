@@ -30,6 +30,20 @@ const (
 	DefaultTimeout = 5 * time.Minute
 	// DefaultAlgo is the default algorithm selection.
 	DefaultAlgo = "all"
+	// DefaultFormat is the default CLI output format ("none", "bin", or "sci").
+	DefaultFormat = "none"
+	// FormatNone disables raw binary/scientific streaming (standard summary).
+	FormatNone = "none"
+	// FormatBin selects canonical FIBC v1 binary framing.
+	FormatBin = "bin"
+	// FormatSci selects canonical O(1) scientific notation.
+	FormatSci = "sci"
+	// DefaultPrecision is the default scientific notation precision (7 digits).
+	DefaultPrecision = 7
+	// MinPrecision is the minimum supported scientific precision.
+	MinPrecision = 1
+	// MaxPrecision is the maximum supported scientific precision.
+	MaxPrecision = 34
 )
 
 // ThresholdDisabled is the value that turns a threshold OFF, as opposed to 0
@@ -53,17 +67,6 @@ const (
 // always, the opposite of disabling it. It keeps rejecting anything below 0,
 // and no candidate generator produces -1 for it.
 const ThresholdDisabled = -1
-
-// MaxLastDigits bounds the K accepted by --last-digits. The path is O(K)
-// memory (10^K as a big.Int, ~K*3.32 bits) and, unlike the full-N path, is
-// never checked against --memory-limit, so K itself must stay bounded whether
-// or not a limit was set (audit SEC-03).
-//
-// It lives here rather than in internal/app (audit M-02) so the bound applies
-// at parse time, on every mode, instead of only on the one path that reaches
-// runLastDigits. The app-level guard is kept as defense in depth for callers
-// that build an Application programmatically without going through Validate.
-const MaxLastDigits = 10_000_000
 
 // AppConfig aggregates the application's configuration parameters, parsed from
 // command-line flags. It encapsulates all settings that control the execution,
@@ -110,9 +113,16 @@ type AppConfig struct {
 	ShowValue bool
 	// TUI, if true, launches the interactive TUI dashboard instead of CLI mode.
 	TUI bool
-	// LastDigits, if > 0, computes only the last K decimal digits of F(N).
-	// Uses O(K) memory via modular arithmetic.
-	LastDigits int
+	// Format selects the output format: "none" (default summary), "bin"
+	// (canonical FIBC v1 binary stream), or "sci" (canonical O(1) scientific).
+	Format string
+	// Precision configures significant digits for O(1) scientific notation (1..34, default 7).
+	Precision int
+	// List specifies a Fibonacci list target: "N" (0..N), "A..B" (contiguous
+	// range), or "n1,n2,..." (arbitrary indices).
+	List string
+	// Range specifies a contiguous inclusive Fibonacci range "A..B".
+	Range string
 	// MemoryLimit, if set, specifies the maximum memory budget for calculation.
 	// Accepts human-readable formats like "8G", "512M", "1024K".
 	// The application warns and exits if the estimated memory exceeds this limit.
@@ -176,6 +186,42 @@ type AppConfig struct {
 	ThresholdExplicit         bool
 	FFTThresholdExplicit      bool
 	StrassenThresholdExplicit bool
+	FormatExplicit            bool
+	PrecisionExplicit         bool
+}
+
+// IsListMode reports whether a list or range target is configured.
+func (c AppConfig) IsListMode() bool {
+	return strings.TrimSpace(c.List) != "" || strings.TrimSpace(c.Range) != ""
+}
+
+// ParsedListSpec parses the configured List / Range specification.
+func (c AppConfig) ParsedListSpec() (ListSpec, error) {
+	return ParseListSpec(c.List, c.Range)
+}
+
+// EffectiveFormat returns the normalized output format ("none", "bin", or "sci").
+func (c AppConfig) EffectiveFormat() string {
+	switch strings.ToLower(strings.TrimSpace(c.Format)) {
+	case FormatBin:
+		return FormatBin
+	case FormatSci:
+		return FormatSci
+	default:
+		return FormatNone
+	}
+}
+
+// EffectivePrecision returns the scientific notation precision, defaulting to
+// DefaultPrecision when unset (0).
+func (c AppConfig) EffectivePrecision() int {
+	if c.Precision < MinPrecision {
+		return DefaultPrecision
+	}
+	if c.Precision > MaxPrecision {
+		return MaxPrecision
+	}
+	return c.Precision
 }
 
 // Validate checks the semantic consistency of the configuration parameters.
@@ -228,27 +274,36 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("Strassen threshold cannot be negative: %d", c.StrassenThreshold)
 	}
 
-	if c.LastDigits < 0 {
-		add("last-digits cannot be negative: %d (0 disables, >0 computes the last K digits)", c.LastDigits)
+	if c.Precision < 0 || c.Precision > MaxPrecision || (c.PrecisionExplicit && c.Precision < MinPrecision) {
+		add("precision must be between %d and %d: %d", MinPrecision, MaxPrecision, c.Precision)
 	}
-	if c.LastDigits > MaxLastDigits {
-		add("last-digits %d exceeds the maximum of %d digits", c.LastDigits, MaxLastDigits)
+
+	switch strings.ToLower(strings.TrimSpace(c.Format)) {
+	case "", FormatNone, FormatBin, FormatSci:
+		// valid
+	default:
+		add("unrecognized format: '%s'. Valid formats are: none, bin, sci", c.Format)
+	}
+
+	if c.IsListMode() {
+		if _, err := ParseListSpec(c.List, c.Range); err != nil {
+			add("%v", err)
+		}
 	}
 
 	// Parse --memory-limit here so a malformed value is a configuration error
-	// on every mode. app.validateMemoryBudget alone is not enough: the
-	// --last-digits and --calibrate paths never reach it, so
-	// `--last-digits 5 --memory-limit 4GB` would run to completion without a
-	// word about the unusable limit (audit M-02). The parsed value is discarded:
-	// ValidateMemoryBudget re-parses it when it actually needs the number.
+	// on every mode.
 	if c.MemoryLimit != "" {
 		if _, err := memory.ParseMemoryLimit(c.MemoryLimit); err != nil {
 			add("invalid memory limit %q: %v", c.MemoryLimit, err)
 		}
 	}
 
-	if c.TUI && c.LastDigits > 0 {
-		add("--tui is incompatible with --last-digits: the TUI dashboard always computes the full value")
+	if c.TUI && c.IsListMode() {
+		add("--tui is incompatible with --list / --range: the TUI dashboard computes a single F(N)")
+	}
+	if c.TUI && strings.EqualFold(strings.TrimSpace(c.Format), FormatBin) {
+		add("--tui is incompatible with --format bin: the TUI dashboard renders interactive UI")
 	}
 	if c.TUI && c.OutputFile != "" {
 		add("--tui is incompatible with --output: the TUI dashboard does not save results to a file")
@@ -324,7 +379,10 @@ func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string)
 	fs.BoolVar(&config.ShowValue, "calculate", false, "Display the calculated value (disabled by default).")
 	fs.BoolVar(&config.ShowValue, "c", false, "Display the calculated value (shorthand).")
 	fs.BoolVar(&config.TUI, "tui", false, "Launch interactive TUI dashboard.")
-	fs.IntVar(&config.LastDigits, "last-digits", 0, "Compute only the last K decimal digits (uses O(K) memory).")
+	fs.StringVar(&config.Format, "format", DefaultFormat, "Output format: none (default summary), bin (FIBC v1 binary), or sci (O(1) scientific).")
+	fs.IntVar(&config.Precision, "precision", DefaultPrecision, "Significant digits for O(1) scientific notation (1..34).")
+	fs.StringVar(&config.List, "list", "", "Compute a Fibonacci list: N (0..N), A..B (range), or n1,n2,... (indices).")
+	fs.StringVar(&config.Range, "range", "", "Compute a contiguous Fibonacci range A..B.")
 	fs.StringVar(&config.MemoryLimit, "memory-limit", "", "Maximum memory budget (e.g., 8G, 512M). Aborts with a config error if the estimate exceeds it.")
 	fs.StringVar(&config.GCControl, "gc-control", "auto", "GC control during calculation (auto, aggressive, disabled).")
 	fs.StringVar(&config.LogLevel, "log-level", "off", "Diagnostic log verbosity on stderr (off, error, warn, info, debug).")
@@ -407,6 +465,10 @@ func ParseConfig(programName string, args []string, errorWriter io.Writer, avail
 	markExplicitThresholds(&config, fs)
 
 	config.Algo = strings.ToLower(config.Algo)
+	config.Format = strings.ToLower(strings.TrimSpace(config.Format))
+	if config.Format == "" {
+		config.Format = DefaultFormat
+	}
 	config.Completion = strings.ToLower(strings.TrimSpace(config.Completion))
 	config.GCControl = strings.ToLower(strings.TrimSpace(config.GCControl))
 	config.LogLevel = strings.ToLower(strings.TrimSpace(config.LogLevel))

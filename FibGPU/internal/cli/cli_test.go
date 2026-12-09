@@ -123,6 +123,7 @@ func TestRunCanceledContextAndTerminalHelper(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"run", "10"},
+		{"list", "10"},
 		{"verify", "sample.fibc"},
 		{"bench", "10"},
 		{"colab", "status"},

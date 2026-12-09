@@ -50,14 +50,15 @@ var allowedImports = map[string][]string{
 	},
 	// Presentation: reaches fibonacci only through orchestration (audit STR-04).
 	"internal/cli": {
-		"internal/apperrors", "internal/calibration", "internal/config", "internal/format",
-		"internal/metrics", "internal/orchestration", "internal/progress", "internal/ui",
+		"internal/apperrors", "internal/calibration", "internal/config", "internal/fibc",
+		"internal/format", "internal/metrics", "internal/orchestration", "internal/progress", "internal/ui",
 	},
 	"internal/cli/completion": nil,
 	"internal/clock":          nil,
 	// Two documented lateral imports (config/doc.go); never fibonacci's root or
 	// bigfft, which would pull the computation core into flag parsing.
 	"internal/config": {"internal/apperrors", "internal/fibonacci/memory", "internal/ui"},
+	"internal/fibc":   nil,
 	"internal/fibonacci": {
 		"internal/apperrors", "internal/bigfft", "internal/fibonacci/fibmath",
 		"internal/fibonacci/memory", "internal/progress",

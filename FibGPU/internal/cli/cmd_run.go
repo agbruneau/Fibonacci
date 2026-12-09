@@ -137,36 +137,31 @@ func runLocalWorker(ctx context.Context, cfg RunConfig, streams IO, deps runDeps
 		cfg.FibCPUBin = fibcpuBin
 	}
 
-	tmpBin, tmpDec, eErr := prepareLocalExportTemps(cfg)
+	tmpBin, eErr := prepareLocalExportTemp(cfg.ExportBin)
 	if eErr != nil {
 		RenderError(streams.Err, eErr.Error())
 		return ExitInfra
 	}
 	committed := false
 	defer func() {
-		if committed {
+		if committed || tmpBin == "" {
 			return
 		}
-		if tmpBin != "" {
-			_ = os.Remove(tmpBin)
-		}
-		if tmpDec != "" {
-			_ = os.Remove(tmpDec)
-		}
+		_ = os.Remove(tmpBin)
 	}()
 
 	if !cfg.Quiet {
 		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) locally with %s", cfg.N, cfg.EffectiveEngine))
 	}
 
-	args := buildWorkerArgs(cfg, tmpBin, tmpDec)
+	args := buildWorkerArgs(cfg, tmpBin)
 	protoRes, pCode, pErr := executeWorkerProtocol(ctx, cfg, deps, workerBin, args)
 	if pErr != nil {
 		RenderError(streams.Err, pErr.Error())
 		return pCode
 	}
 
-	if fErr := finalizeExportRenames(tmpBin, cfg.ExportBin, tmpDec, cfg.ExportDec); fErr != nil {
+	if fErr := finalizeExportRename(tmpBin, cfg.ExportBin); fErr != nil {
 		RenderError(streams.Err, fErr.Error())
 		return ExitInfra
 	}
@@ -268,9 +263,9 @@ func executeColabSession(
 	}
 	defer func() { _ = guard.Close() }()
 
-	remoteBinTmp, remoteDecTmp := buildRemoteExportTemps(cfg)
+	remoteBinTmp := buildRemoteExportTemp(cfg)
 	defer func() {
-		cleanupColabExportTemps(ctx, deps, client, guard.SessionName(), remoteBinTmp, remoteDecTmp)
+		cleanupColabExportTemp(ctx, deps, client, guard.SessionName(), remoteBinTmp)
 	}()
 
 	remotePath, dCode, dErr := deployColabWorker(ctx, cfg, deps, client, guard.SessionName(), workerBin, streams)
@@ -282,39 +277,35 @@ func executeColabSession(
 		RenderProgress(streams.Err, fmt.Sprintf("computing F(%d) on Colab (%s) with %s", cfg.N, acc, cfg.EffectiveEngine))
 	}
 	protoRes, rCode, rErr := runColabWorkerStream(
-		ctx, cfg, deps, client, guard.SessionName(), remotePath, remoteBinTmp, remoteDecTmp, streams)
+		ctx, cfg, deps, client, guard.SessionName(), remotePath, remoteBinTmp, streams)
 	if rErr != nil {
 		return protocol.Result{}, rCode, rErr
 	}
 	return protoRes, ExitOK, nil
 }
 
-func buildRemoteExportTemps(cfg RunConfig) (remoteBinTmp, remoteDecTmp string) {
+func buildRemoteExportTemp(cfg RunConfig) string {
+	if cfg.ExportBin == "" {
+		return ""
+	}
 	var rnd [8]byte
 	_, _ = rand.Read(rnd[:])
 	stamp := fmt.Sprintf("%d-%d-%s", os.Getpid(), time.Now().UnixNano(), hex.EncodeToString(rnd[:]))
-	if cfg.ExportBin != "" {
-		ext := ".fibc"
-		if cfg.Zstd {
-			ext = ".fibc.zst"
-		}
-		remoteBinTmp = colab.RemoteExportTempPath("export-" + stamp + ext)
+	ext := ".fibc"
+	if cfg.Zstd {
+		ext = ".fibc.zst"
 	}
-	if cfg.ExportDec != "" {
-		remoteDecTmp = colab.RemoteExportTempPath("export-" + stamp + ".dec")
-	}
-	return remoteBinTmp, remoteDecTmp
+	return colab.RemoteExportTempPath("export-" + stamp + ext)
 }
 
-func cleanupColabExportTemps(
+func cleanupColabExportTemp(
 	ctx context.Context,
 	deps runDeps,
 	client *colab.Client,
 	session string,
 	remoteBinTmp string,
-	remoteDecTmp string,
 ) {
-	if remoteBinTmp == "" && remoteDecTmp == "" {
+	if remoteBinTmp == "" {
 		return
 	}
 	removeFn := deps.removeRemoteTmp
@@ -322,12 +313,7 @@ func cleanupColabExportTemps(
 		removeFn = colab.RemoveRemoteTemp
 	}
 	cleanCtx := context.WithoutCancel(ctx)
-	if remoteBinTmp != "" {
-		_ = removeFn(cleanCtx, client, session, remoteBinTmp)
-	}
-	if remoteDecTmp != "" {
-		_ = removeFn(cleanCtx, client, session, remoteDecTmp)
-	}
+	_ = removeFn(cleanCtx, client, session, remoteBinTmp)
 }
 
 func resolveRunColabClient(cfg RunConfig, deps runDeps) *colab.Client {
@@ -413,10 +399,9 @@ func runColabWorkerStream(
 	session string,
 	remotePath string,
 	remoteBinTmp string,
-	remoteDecTmp string,
 	streams IO,
 ) (protoRes protocol.Result, code int, err error) {
-	remoteArgs := append([]string{remotePath}, buildRemoteWorkerArgs(cfg, remoteBinTmp, remoteDecTmp)...)
+	remoteArgs := append([]string{remotePath}, buildRemoteWorkerArgs(cfg, remoteBinTmp)...)
 
 	sshCtx, sshCancel := context.WithCancel(ctx)
 	stream, sErr := client.SSHStream(sshCtx, session, false, remoteArgs...)
@@ -453,19 +438,6 @@ func runColabWorkerStream(
 			return protocol.Result{}, eCode, errors.New(msg)
 		}
 	}
-	if cfg.ExportDec != "" {
-		if !cfg.Quiet {
-			RenderProgress(streams.Err, fmt.Sprintf("streaming decimal export from %s to %s", session, cfg.ExportDec))
-		}
-		if eErr := streamFn(ctx, client, colab.ExportOptions{
-			Session:    session,
-			RemotePath: remoteDecTmp,
-			LocalPath:  cfg.ExportDec,
-		}); eErr != nil {
-			eCode, msg := mapColabError(ctx, eErr)
-			return protocol.Result{}, eCode, errors.New(msg)
-		}
-	}
 	return protoRes, ExitOK, nil
 }
 
@@ -478,8 +450,7 @@ func buildRunResult(cfg RunConfig, accelerator string, protoRes protocol.Result,
 		Bitlen:               protoRes.Bitlen,
 		NumLimbs:             protoRes.NumLimbs,
 		SHA256:               protoRes.SHA256,
-		Top18Digits:          protoRes.Top18Digits,
-		Mod10e18:             protoRes.Mod10e18,
+		Sci:                  protoRes.Sci,
 		MaxROE:               protoRes.MaxROE,
 		Verified:             true,
 		ChallengePrimesCount: protoRes.ChallengePrimesCount,
@@ -517,7 +488,7 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact, fibc
 	}
 
 	fibcpuBin = cfg.FibCPUBin
-	if !cfg.NoFibCPU && deps.crossCheckFn == nil {
+	if !cfg.NoFibCPU && deps.crossCheckFn == nil && cfg.N <= oracle.MaxFibCPUParityN {
 		resolveFG := deps.resolveFibCPU
 		if resolveFG == nil {
 			resolveFG = oracle.ResolveFibCPUBin
@@ -530,9 +501,6 @@ func prepareLocalDependencies(cfg RunConfig, deps runDeps) (workerArtifact, fibc
 	}
 
 	if dErr := validateExportDest(cfg.ExportBin); dErr != nil {
-		return "", "", ExitInfra, dErr
-	}
-	if dErr := validateExportDest(cfg.ExportDec); dErr != nil {
 		return "", "", ExitInfra, dErr
 	}
 	return workerArtifact, fibcpuBin, ExitOK, nil
@@ -554,23 +522,11 @@ func validateExportDest(dest string) error {
 	return nil
 }
 
-func prepareLocalExportTemps(cfg RunConfig) (tmpBin, tmpDec string, err error) {
-	if cfg.ExportBin != "" {
-		tmpBin, err = createAdjacentTemp(cfg.ExportBin)
-		if err != nil {
-			return "", "", err
-		}
+func prepareLocalExportTemp(exportBin string) (string, error) {
+	if exportBin == "" {
+		return "", nil
 	}
-	if cfg.ExportDec != "" {
-		tmpDec, err = createAdjacentTemp(cfg.ExportDec)
-		if err != nil {
-			if tmpBin != "" {
-				_ = os.Remove(tmpBin)
-			}
-			return "", "", err
-		}
-	}
-	return tmpBin, tmpDec, nil
+	return createAdjacentTemp(exportBin)
 }
 
 func createAdjacentTemp(dest string) (string, error) {
@@ -587,16 +543,12 @@ func createAdjacentTemp(dest string) (string, error) {
 	return name, nil
 }
 
-func finalizeExportRenames(tmpBin, dstBin, tmpDec, dstDec string) error {
-	if tmpBin != "" {
-		if err := os.Rename(tmpBin, dstBin); err != nil {
-			return fmt.Errorf("finalize --export-bin %q: %w", dstBin, err)
-		}
+func finalizeExportRename(tmpBin, dstBin string) error {
+	if tmpBin == "" {
+		return nil
 	}
-	if tmpDec != "" {
-		if err := os.Rename(tmpDec, dstDec); err != nil {
-			return fmt.Errorf("finalize --export-dec %q: %w", dstDec, err)
-		}
+	if err := os.Rename(tmpBin, dstBin); err != nil {
+		return fmt.Errorf("finalize --export-bin %q: %w", dstBin, err)
 	}
 	return nil
 }
@@ -609,6 +561,9 @@ func buildCUDAWorkerArgs(cfg RunConfig, mode, exportBin string) []string {
 	if mode == "cufft" && cfg.AllowSlowFP64 {
 		args = append(args, "--allow-slow-fp64")
 	}
+	if cfg.Precision > 0 && cfg.Precision != oracle.DefaultSciPrecision {
+		args = append(args, "--precision", strconv.Itoa(cfg.Precision))
+	}
 	if exportBin != "" {
 		args = append(args, "--export-bin", exportBin)
 	}
@@ -618,18 +573,18 @@ func buildCUDAWorkerArgs(cfg RunConfig, mode, exportBin string) []string {
 	return args
 }
 
-func buildWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
+func buildWorkerArgs(cfg RunConfig, tmpBin string) []string {
 	switch cfg.EffectiveEngine {
 	case EngineCUDACuFFT:
 		return buildCUDAWorkerArgs(cfg, "cufft", tmpBin)
 	case EngineCUDANTT:
 		return buildCUDAWorkerArgs(cfg, "ntt", tmpBin)
 	default:
-		return buildFlintWorkerArgs(cfg, tmpBin, tmpDec)
+		return buildFlintWorkerArgs(cfg, tmpBin)
 	}
 }
 
-func buildRemoteWorkerArgs(cfg RunConfig, remoteBinTmp, remoteDecTmp string) []string {
+func buildRemoteWorkerArgs(cfg RunConfig, remoteBinTmp string) []string {
 	switch cfg.EffectiveEngine {
 	case EngineCUDACuFFT:
 		return buildCUDAWorkerArgs(cfg, "cufft", remoteBinTmp)
@@ -640,32 +595,32 @@ func buildRemoteWorkerArgs(cfg RunConfig, remoteBinTmp, remoteDecTmp string) []s
 		if cfg.Threads > 0 {
 			args = append(args, "--threads", strconv.Itoa(cfg.Threads))
 		}
+		if cfg.Precision > 0 && cfg.Precision != oracle.DefaultSciPrecision {
+			args = append(args, "--precision", strconv.Itoa(cfg.Precision))
+		}
 		if remoteBinTmp != "" {
 			args = append(args, "--export-bin", remoteBinTmp)
 		}
 		if cfg.Zstd {
 			args = append(args, "--zstd")
 		}
-		if remoteDecTmp != "" {
-			args = append(args, "--export-dec", remoteDecTmp)
-		}
 		return args
 	}
 }
 
-func buildFlintWorkerArgs(cfg RunConfig, tmpBin, tmpDec string) []string {
+func buildFlintWorkerArgs(cfg RunConfig, tmpBin string) []string {
 	args := []string{
 		"--n", strconv.FormatUint(cfg.N, 10),
 		"--threads", strconv.Itoa(cfg.Threads),
+	}
+	if cfg.Precision > 0 && cfg.Precision != oracle.DefaultSciPrecision {
+		args = append(args, "--precision", strconv.Itoa(cfg.Precision))
 	}
 	if tmpBin != "" {
 		args = append(args, "--export-bin", tmpBin)
 	}
 	if cfg.Zstd {
 		args = append(args, "--zstd")
-	}
-	if tmpDec != "" {
-		args = append(args, "--export-dec", tmpDec)
 	}
 	return args
 }
@@ -700,6 +655,7 @@ func runProtocolOnWorker(
 ) (protocol.Result, int, error) {
 	protoCfg := protocol.Config{
 		N:              cfg.N,
+		Precision:      cfg.Precision,
 		ExpectedEngine: cfg.EffectiveEngine,
 		FibCPUBin:      cfg.FibCPUBin,
 		NoFibCPU:       cfg.NoFibCPU,

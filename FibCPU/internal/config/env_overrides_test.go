@@ -55,19 +55,23 @@ func TestEnvOverride_MalformedBool(t *testing.T) {
 	}
 }
 
-// TestEnvOverride_LastDigitsAndGCControl verifies that FIBCALC_LAST_DIGITS
-// and FIBCALC_GC_CONTROL are honored (APP-08).
-func TestEnvOverride_LastDigitsAndGCControl(t *testing.T) {
+// TestEnvOverride_FormatPrecisionAndGCControl verifies that FIBCALC_FORMAT,
+// FIBCALC_PRECISION and FIBCALC_GC_CONTROL are honored (APP-08).
+func TestEnvOverride_FormatPrecisionAndGCControl(t *testing.T) {
 	algos := []string{"fast", "matrix"}
-	t.Setenv(EnvPrefix+"LAST_DIGITS", "42")
+	t.Setenv(EnvPrefix+"FORMAT", "sci")
+	t.Setenv(EnvPrefix+"PRECISION", "17")
 	t.Setenv(EnvPrefix+"GC_CONTROL", "aggressive")
 
 	cfg, err := ParseConfig("test", []string{}, io.Discard, algos)
 	if err != nil {
 		t.Fatalf("ParseConfig: %v", err)
 	}
-	if cfg.LastDigits != 42 {
-		t.Errorf("LastDigits = %d, want 42 (env override)", cfg.LastDigits)
+	if cfg.Format != FormatSci {
+		t.Errorf("Format = %q, want %q (env override)", cfg.Format, FormatSci)
+	}
+	if cfg.Precision != 17 {
+		t.Errorf("Precision = %d, want 17 (env override)", cfg.Precision)
 	}
 	if cfg.GCControl != "aggressive" {
 		t.Errorf("GCControl = %q, want %q (env override)", cfg.GCControl, "aggressive")

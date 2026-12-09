@@ -53,13 +53,14 @@ func TestVerifyWithDepsPathsAndGolden(t *testing.T) {
 	if code != ExitOK || errBuf.Len() != 0 {
 		t.Fatalf("verify f10 no-fibcpu code=%d err=%q", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "verified=true\n") || !strings.Contains(out.String(), "fibcpu_cross_check=null\n") || !strings.Contains(out.String(), "parity_ok=null\n") {
+	if !strings.Contains(out.String(), "verified=true\n") || !strings.Contains(out.String(), "sci=5.500000e+01\n") ||
+		!strings.Contains(out.String(), "fibcpu_cross_check=null\n") || !strings.Contains(out.String(), "parity_ok=null\n") {
 		t.Errorf("unexpected human verify output:\n%s", out.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	code = verifyWithDeps(t.Context(), VerifyConfig{File: f94, NoFibCPU: true, JSON: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
+	code = verifyWithDeps(t.Context(), VerifyConfig{File: f94, Precision: 12, NoFibCPU: true, JSON: true}, IO{Out: &out, Err: &errBuf}, defaultVerifyDeps())
 	if code != ExitOK || !strings.Contains(errBuf.String(), "[fibgpu] verifying ") {
 		t.Fatalf("verify f94 JSON code=%d err=%q", code, errBuf.String())
 	}
@@ -67,15 +68,17 @@ func TestVerifyWithDepsPathsAndGolden(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("invalid verify JSON: %v", err)
 	}
-	if decoded["schema_version"] != float64(1) || decoded["verified"] != true || decoded["challenge_primes_count"] != float64(8) {
+	if decoded["schema_version"] != float64(2) || decoded["verified"] != true ||
+		decoded["challenge_primes_count"] != float64(8) || decoded["sci"] != "1.97402742199e+19" {
 		t.Errorf("unexpected decoded verify JSON: %v", decoded)
 	}
 
-	// Valid --parity with mocked FibCPU.
+	// Valid --parity with mocked FibCPU binary SHA-256.
 	depsOK := defaultVerifyDeps()
 	depsOK.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsOK.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
-	depsOK.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return fibBigForVerifyTest(10), nil }
+	depsOK.computeFIBCSHA256 = func(_ context.Context, _ string, n uint64) (string, error) {
+		return testFIBCSHA(n), nil
+	}
 
 	out.Reset()
 	errBuf.Reset()
@@ -157,7 +160,7 @@ func TestVerifyErrorMappings(t *testing.T) {
 		t.Errorf("ErrZstdUnavailable got code=%d, want 4", code)
 	}
 
-	// Missing FibCPU without --no-fibcpu -> ExitInfra (4) mentioning --fibcpu-bin and --no-fibcpu.
+	// Missing FibCPU without --no-fibcpu -> ExitInfra (4).
 	depsNoFibCPU := defaultVerifyDeps()
 	depsNoFibCPU.resolveFibCPU = func(string) (string, error) {
 		return "", oracle.ErrFibCPUNotFound
@@ -167,19 +170,12 @@ func TestVerifyErrorMappings(t *testing.T) {
 		t.Errorf("missing FibCPU got code=%d, want 4", code)
 	}
 
-	// FibCPU mod10e18 mismatch -> ExitVerifyFailed (3).
-	depsModMismatch := defaultVerifyDeps()
-	depsModMismatch.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsModMismatch.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "999999999999999999", nil }
-	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsModMismatch); code != ExitVerifyFailed {
-		t.Errorf("FibCPU mod mismatch got code=%d, want 3", code)
-	}
-
-	// FibCPU SHA-256 parity mismatch -> ExitVerifyFailed (3).
+	// FibCPU SHA-256 mismatch -> ExitVerifyFailed (3).
 	depsSHAMismatch := defaultVerifyDeps()
 	depsSHAMismatch.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsSHAMismatch.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
-	depsSHAMismatch.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return big.NewInt(56), nil }
+	depsSHAMismatch.computeFIBCSHA256 = func(context.Context, string, uint64) (string, error) {
+		return strings.Repeat("0", 64), nil
+	}
 	if code := verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsSHAMismatch); code != ExitVerifyFailed {
 		t.Errorf("FibCPU SHA mismatch got code=%d, want 3", code)
 	}
@@ -204,7 +200,6 @@ func TestVerifyErrorMappings(t *testing.T) {
 			Bitlen:   6,
 			NumLimbs: 1,
 			TopLimbs: []uint64{55},
-			Mod10e18: "000000000000000055",
 			Residues: make([]uint64, 8),
 		}, false, nil
 	}
@@ -301,7 +296,7 @@ func TestVerifyParityHeaderPreflight(t *testing.T) {
 		t.Errorf("preflightParityHeader brokenReader got code=%d err=%v, want ExitInfra", ioCode, ioErr)
 	}
 
-	// --parity on a zstd-wrapped stream with N > 10^8 MUST fail fast at the 24-byte header with ExitUsage (2) (GO-ANOM-09).
+	// --parity on a zstd-wrapped stream with N > 10^8 MUST fail fast at the 24-byte header with ExitUsage (2).
 	fakeZstdBig := append([]byte{0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x01}, rawHdr[:]...)
 	zstPath := filepath.Join(tmpDir, "hdr_100g.fibc.zst")
 	if wErr := os.WriteFile(zstPath, fakeZstdBig, 0o600); wErr != nil {
@@ -329,25 +324,17 @@ func TestVerifyParityHeaderPreflight(t *testing.T) {
 		t.Fatalf("--parity on zstd n=10^11 got code=%d out=%q err=%q, want ExitUsage empty stdout", code, out.String(), errBuf.String())
 	}
 
-	// Verify speculative overlap of FibCPU crossCheck18 + computeFull with AnalyzeAuto (GO-PERF-08)
-	// and nil context normalization (GO-ANOM-11).
+	// Verify speculative overlap of FibCPU binary SHA-256 with AnalyzeAuto and nil context normalization.
 	f10 := writeTestFIBC(t, tmpDir, "fib_10_overlap.fibc", 10, fibBigForVerifyTest(10))
-	crossStarted := make(chan struct{})
-	fullStarted := make(chan struct{})
+	shaStarted := make(chan struct{})
 	depsOverlap := defaultVerifyDeps()
 	depsOverlap.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsOverlap.crossCheck18 = func(context.Context, string, uint64) (string, error) {
-		close(crossStarted)
-		return "000000000000000055", nil
-	}
-	depsOverlap.computeFull = func(context.Context, string, uint64) (*big.Int, error) {
-		close(fullStarted)
-		return fibBigForVerifyTest(10), nil
+	depsOverlap.computeFIBCSHA256 = func(_ context.Context, _ string, n uint64) (string, error) {
+		close(shaStarted)
+		return testFIBCSHA(n), nil
 	}
 	depsOverlap.analyze = func(ctx context.Context, r io.Reader, primes []uint64, dec fibc.ZstdDecompressor) (fibc.Summary, bool, error) {
-		// Wait for both FibCPU calls to have started concurrently during analyze!
-		<-crossStarted
-		<-fullStarted
+		<-shaStarted
 		return fibc.AnalyzeAuto(ctx, r, primes, dec)
 	}
 	var nilCtx context.Context
@@ -358,37 +345,27 @@ func TestVerifyParityHeaderPreflight(t *testing.T) {
 		t.Fatalf("overlapped verify --parity got code=%d err=%q", code, errBuf.String())
 	}
 
-	// Verify crossCheck18 and computeFull error paths (non-canceled -> ExitInfra, canceled -> ExitTimeoutOrCanceled)
-	// and non-speculative fallback when summary N differs from peeked header N.
-	depsCrossErr := defaultVerifyDeps()
-	depsCrossErr.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsCrossErr.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "", errors.New("fibcalc failed") }
-	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsCrossErr); code != ExitInfra {
-		t.Errorf("crossCheck18 error got code=%d, want ExitInfra", code)
+	// FibCPU error -> ExitInfra (4).
+	depsErr := defaultVerifyDeps()
+	depsErr.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
+	depsErr.computeFIBCSHA256 = func(context.Context, string, uint64) (string, error) { return "", errors.New("fibcalc failed") }
+	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsErr); code != ExitInfra {
+		t.Errorf("computeFIBCSHA256 error got code=%d, want ExitInfra", code)
 	}
 
-	depsFullErr := defaultVerifyDeps()
-	depsFullErr.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsFullErr.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
-	depsFullErr.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return nil, errors.New("oom") }
-	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsFullErr); code != ExitInfra {
-		t.Errorf("computeFull error got code=%d, want ExitInfra", code)
-	}
-
-	// Canceled during computeFull -> ExitTimeoutOrCanceled (5).
+	// Canceled during FibCPU -> ExitTimeoutOrCanceled (5).
 	cCtx, cCancel := context.WithCancel(t.Context())
-	depsFullCancel := defaultVerifyDeps()
-	depsFullCancel.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsFullCancel.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
-	depsFullCancel.computeFull = func(context.Context, string, uint64) (*big.Int, error) {
+	depsCancel := defaultVerifyDeps()
+	depsCancel.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
+	depsCancel.computeFIBCSHA256 = func(context.Context, string, uint64) (string, error) {
 		cCancel()
-		return nil, context.Canceled
+		return "", context.Canceled
 	}
-	if code = verifyWithDeps(cCtx, VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsFullCancel); code != ExitTimeoutOrCanceled {
-		t.Errorf("computeFull cancel got code=%d, want ExitTimeoutOrCanceled", code)
+	if code = verifyWithDeps(cCtx, VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsCancel); code != ExitTimeoutOrCanceled {
+		t.Errorf("computeFIBCSHA256 cancel got code=%d, want ExitTimeoutOrCanceled", code)
 	}
 
-	// Non-speculative fallback when file is zstd-wrapped (no raw FIBC header peek).
+	// Non-speculative fallback when file is zstd-wrapped.
 	f10Bytes, rErr := os.ReadFile(f10)
 	if rErr != nil {
 		t.Fatalf("read f10: %v", rErr)
@@ -407,58 +384,10 @@ func TestVerifyParityHeaderPreflight(t *testing.T) {
 		},
 	}
 	depsZstdParity.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsZstdParity.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "000000000000000055", nil }
-	depsZstdParity.computeFull = func(context.Context, string, uint64) (*big.Int, error) { return fibBigForVerifyTest(10), nil }
+	depsZstdParity.computeFIBCSHA256 = func(_ context.Context, _ string, n uint64) (string, error) {
+		return testFIBCSHA(n), nil
+	}
 	if code = verifyWithDeps(t.Context(), VerifyConfig{File: zstF10Path, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsZstdParity); code != ExitOK {
 		t.Fatalf("zstd verify --parity fallback got code=%d err=%q", code, errBuf.String())
 	}
-
-	// Early sibling cancellation in verify --parity (#24 review fix 1):
-	// (a) crossCheck18 error cancels blocked computeFull immediately.
-	fullCanceledOnErr := make(chan struct{})
-	depsEarlyErr := defaultVerifyDeps()
-	depsEarlyErr.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsEarlyErr.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "", errors.New("cross boom") }
-	depsEarlyErr.computeFull = func(ctx context.Context, _ string, _ uint64) (*big.Int, error) {
-		<-ctx.Done()
-		close(fullCanceledOnErr)
-		return nil, ctx.Err()
-	}
-	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsEarlyErr); code != ExitInfra {
-		t.Fatalf("early crossCheck18 error got code=%d, want ExitInfra", code)
-	}
-	<-fullCanceledOnErr
-
-	// (b) crossCheck18 mod10e18 mismatch cancels blocked computeFull immediately.
-	fullCanceledOnMismatch := make(chan struct{})
-	depsEarlyMismatch := defaultVerifyDeps()
-	depsEarlyMismatch.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsEarlyMismatch.crossCheck18 = func(context.Context, string, uint64) (string, error) { return "999999999999999999", nil }
-	depsEarlyMismatch.computeFull = func(ctx context.Context, _ string, _ uint64) (*big.Int, error) {
-		<-ctx.Done()
-		close(fullCanceledOnMismatch)
-		return nil, ctx.Err()
-	}
-	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsEarlyMismatch); code != ExitVerifyFailed {
-		t.Fatalf("early crossCheck18 mismatch got code=%d, want ExitVerifyFailed", code)
-	}
-	<-fullCanceledOnMismatch
-
-	// (c) computeFull error cancels blocked crossCheck18 immediately and surfaces computeFull's root error.
-	crossCanceledOnFullErr := make(chan struct{})
-	depsEarlyFullErr := defaultVerifyDeps()
-	depsEarlyFullErr.resolveFibCPU = func(string) (string, error) { return "/mock/fibcalc", nil }
-	depsEarlyFullErr.crossCheck18 = func(ctx context.Context, _ string, _ uint64) (string, error) {
-		<-ctx.Done()
-		close(crossCanceledOnFullErr)
-		return "", ctx.Err()
-	}
-	depsEarlyFullErr.computeFull = func(context.Context, string, uint64) (*big.Int, error) {
-		return nil, errors.New("full oom root cause")
-	}
-	errBuf.Reset()
-	if code = verifyWithDeps(t.Context(), VerifyConfig{File: f10, Parity: true, Quiet: true}, IO{Out: &out, Err: &errBuf}, depsEarlyFullErr); code != ExitInfra || !strings.Contains(errBuf.String(), "full oom root cause") {
-		t.Fatalf("early computeFull error got code=%d err=%q, want ExitInfra with root cause", code, errBuf.String())
-	}
-	<-crossCanceledOnFullErr
 }

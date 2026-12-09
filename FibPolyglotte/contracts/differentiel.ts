@@ -17,16 +17,13 @@ type Run = ReturnType<typeof launch>;
 // Une entrée : les arguments de la CLI, et l'état dans lequel la lancer.
 type Entry = { args: string[]; env?: LaunchOptions['env']; stderrClosed?: boolean };
 
-// Ce que F10 interdit à stdout et à stderr, tel que le contrat l'applique : F10 se lit par X-4 (catalogue, ligne de traçabilité de F10), qui
-// n'admet que l'ASCII imprimable (0x20 à 0x7E) et `\n`, que le découpage par ligne a déjà retiré. Tout autre caractère enfreint F10 : un octet
-// de plus de 127, ESC (une séquence ANSI), le retour chariot (des fins de ligne `\n` partout), mais aussi la tabulation, DEL et les autres
-// caractères de contrôle. Plus permissif que X-4, le motif cacherait l'écart d'une implémentation qui en écrit un. Les flux se lisent en latin1 :
-// un octet égale un caractère.
+// Ce que F10 interdit à stderr (et à stdout en mode texte/aide/--exp) : uniquement l'ASCII imprimable (0x20 à 0x7E)
+// et `\n`, que le découpage par ligne a déjà retiré. Les flux se lisent en latin1 : un octet égale un caractère.
 const BREACHES_F10 = /[^\x20-\x7e]/;
 
-// Ce que le contrat fixe d'une exécution : le code, stdout à l'octet et stderr ligne à ligne. Le texte qui suit `fib: ` est libre
-// (F9), mais marqué s'il enfreint F10 (X-4). La valeur d'une durée varie par nature : elle est masquée, et l'algorithme chronométré reste
-// (F6). Toute autre ligne se compare au texte.
+// Ce que le contrat fixe d'une exécution : le code, stdout à l'octet (trames binaires FIBC v1 ou texte --exp/--help)
+// et stderr ligne à ligne. Le texte qui suit `fib: ` est libre (F9), mais marqué s'il enfreint F10 (X-4).
+// La valeur d'une durée varie par nature : elle est masquée, et l'algorithme chronométré reste (F6).
 function project({ code, out, err }: Pick<Run, 'code' | 'out' | 'err'>): string {
   const line = (l: string) => {
     if (l.startsWith('fib: ')) return BREACHES_F10.test(l) ? 'fib: … (hors F10)' : 'fib: …';
@@ -49,9 +46,7 @@ function group(projections: ReadonlyMap<string, string>): string[][] {
 // Plus d'un groupe : un écart.
 const hasGap = (groups: readonly string[][]) => groups.length > 1;
 
-// Le témoin, joué avant chaque recherche. Une projection trop large rendrait la boucle aveugle, une trop étroite la noierait sous
-// le texte libre et les durées, et un regroupement qui prendrait une implémentation pour référence en ferait un oracle. Il ne lance
-// rien, et le contrat ne le joue pas : HAR-6 interdit au contrat d'importer la boucle. Il se contrôle en le mutant à la main (catalogue § 6, « Le témoin de la boucle différentielle »).
+// Le témoin, joué avant chaque recherche.
 function witness(): void {
   const p = (code: number | null, out: string, err: string) => project({ code, out, err });
   assert.equal(p(2, '', 'fib: a\n'), p(2, '', 'fib: b\n'), 'le texte qui suit fib: est libre (F9)');
@@ -59,7 +54,6 @@ function witness(): void {
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: \xe9\n'), 'un octet de plus de 127');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\r\n'), 'un retour chariot');
   assert.equal(p(2, '', 'fib: \xe9\n'), p(2, '', 'fib: \xe8\n'), 'le marqueur tient lieu de texte');
-  // F10 se lit par X-4 (catalogue, ligne de traçabilité de F10) : rien que de l'ASCII imprimable, de 0x20 à 0x7E, et `\n`, que le découpage a retiré.
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\tb\n'), 'une tabulation : X-4 la refuse, elle est marquée');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\x07\n'), 'BEL, un caractère de contrôle');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\x7f\n'), 'DEL, que 0x7E borne');
@@ -69,19 +63,18 @@ function witness(): void {
   assert.equal(p(2, '', 'fib: a\n'), p(2, '', 'fib:  ~\n'), 'les bornes de X-4, l’espace (0x20) et le tilde (0x7E), restent du texte libre');
   assert.equal(p(2, '', 'fib: \xe9\n'), p(2, '', 'fib: \x1b[0m\r\xe8\xe8\n'), 'une infraction à F10 vaut une autre : le marqueur est le même');
   assert.equal(p(2, '', 'fib: \xe9\n'), p(2, '', 'fib: a\tb\x7f\x01\n'), 'la tabulation, DEL et les autres caractères de contrôle comme un octet de plus de 127');
-  assert.equal(p(0, '55\n', 'fast 0.010 ms\n'), p(0, '55\n', 'fast 1.250 ms\n'), 'la valeur d’une durée varie (F6)');
-  assert.notEqual(p(0, '55\n', 'fast 0.010 ms\n'), p(0, '55\n', 'matrix 0.010 ms\n'), 'mais l’algorithme chronométré compte');
-  assert.notEqual(p(0, '55\n', 'fast 0.010 ms\n'), p(0, '55\n', 'fast 0.01 ms\n'), 'et le format : trois décimales');
-  assert.notEqual(p(0, '55\n', 'fast 0.010 ms\n'), p(0, '55\n', 'fast 0.010 ms\niterative 0.010 ms\n'), 'et le nombre de lignes');
-  assert.notEqual(p(0, '55\n', ''), p(0, '55', ''), 'stdout se compare à l’octet : la fin de ligne');
-  assert.notEqual(p(0, '55\n', ''), p(0, '55\n\n', ''), 'une ligne de trop');
-  assert.notEqual(p(0, '55\n', ''), p(0, '55 \n', ''), 'une espace de trop');
+  assert.equal(p(0, 'FIBC\x01\x00', 'fast 0.010 ms\n'), p(0, 'FIBC\x01\x00', 'fast 1.250 ms\n'), 'la valeur d’une durée varie (F6)');
+  assert.notEqual(p(0, 'FIBC\x01\x00', 'fast 0.010 ms\n'), p(0, 'FIBC\x01\x00', 'matrix 0.010 ms\n'), 'mais l’algorithme chronométré compte');
+  assert.notEqual(p(0, 'FIBC\x01\x00', 'fast 0.010 ms\n'), p(0, 'FIBC\x01\x00', 'fast 0.01 ms\n'), 'et le format : trois décimales');
+  assert.notEqual(p(0, 'FIBC\x01\x00', 'fast 0.010 ms\n'), p(0, 'FIBC\x01\x00', 'fast 0.010 ms\niterative 0.010 ms\n'), 'et le nombre de lignes');
+  assert.notEqual(p(0, '5.500000e+01\n', ''), p(0, '5.500000e+01', ''), 'stdout se compare à l’octet : la fin de ligne');
+  assert.notEqual(p(0, 'FIBC\x01\x00', ''), p(0, 'FIBC\x02\x00', ''), 'stdout binaire se compare à l’octet');
   assert.notEqual(p(2, '', 'fib: a\n'), p(1, '', 'fib: a\n'), 'le code compte');
   assert.notEqual(p(0, 'x', ''), p(0, '', 'x'), 'stdout et stderr restent distincts');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\nfib: b\n'), 'stderr se compare ligne à ligne : une seule ligne fib: (F9)');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a'), 'stderr aussi garde la fin de ligne (F10)');
   assert.notEqual(p(2, '', 'fib: a\n'), p(2, '', 'fib: a\n\n'), 'stderr : une ligne vide de trop');
-  assert.notEqual(p(0, '55\n', 'trace x\n'), p(0, '55\n', 'trace y\n'), 'hors fib: et durées, une ligne se compare au texte');
+  assert.notEqual(p(0, 'x', 'trace x\n'), p(0, 'x', 'trace y\n'), 'hors fib: et durées, une ligne se compare au texte');
 
   const odd = new Map([['go', 'x'], ['rust', 'y'], ['ts', 'y'], ['py', 'y']]);
   assert.deepEqual(group(odd), [['go'], ['rust', 'ts', 'py']], 'un écart rend chaque groupe, la majorité comme les autres');
@@ -92,23 +85,18 @@ function witness(): void {
   assert.deepEqual(group(agree), [['go', 'py']], 'un accord est un seul groupe');
   assert.ok(hasGap(group(odd)) && hasGap(group(three)) && !hasGap(group(agree)), 'un écart, c’est plus d’un groupe');
 
-  // Les suites de jetons : de 0 à K, par longueur puis dans l'ordre des jetons, et le niveau K + 1, que rien ne joue, n'est jamais construit.
-  // Le niveau suivant se construit par un `map` sur les jetons, une fois par suite du niveau courant : 1 + 2 suites sous K = 2 avec deux jetons.
   let built = 0;
   const counted = new Proxy(['a', 'b'], { get: (target, key, receiver) => (key === 'map' && built++, Reflect.get(target, key, receiver)) });
   assert.deepEqual([...grammar(2, counted)].map(({ args }) => args.join('')), ['', 'a', 'b', 'aa', 'ab', 'ba', 'bb'], 'toutes les suites de 0 à K jetons, par longueur');
   assert.equal(built, 3, 'le niveau K + 1 est construit pour rien');
   assert.deepEqual([...grammar(0, ['a', 'b'])].map(({ args }) => args), [[]], 'K = 0 : la seule suite vide');
 
-  // La sélection : une dimension peut ne rien produire (les descripteurs sous Windows), pas toute la sélection. Une recherche sans entrée sortirait
-  // en 0, « sans écart », sans avoir rien cherché.
   assert.throws(() => selection(['descripteurs'], 2, 'win32'), /aucune entrée/, 'une sélection sans entrée doit échouer, non sortir en « sans écart »');
   assert.equal(selection(['descripteurs'], 2, 'linux')[0][1].length, SHORT_ARGS.length, 'les descripteurs jouent les lignes de commande courtes, sous POSIX');
   assert.ok(selection(['descripteurs'], 2, 'linux')[0][1].every((entry) => entry.stderrClosed === true), 'les descripteurs ferment le fd 2 (CLI-V04)');
   assert.deepEqual(selection([], 2, 'win32').map(([name, entries]) => [name, entries.length > 0]), [['grammaire', true], ['valeurs', true], ['environnement', true], ['descripteurs', false]], 'par défaut, une dimension vide ne rougit pas');
   assert.deepEqual(selection(['descripteurs', 'valeurs'], 2, 'win32').map(([name]) => name), ['descripteurs', 'valeurs'], 'une dimension vide parmi d’autres ne rougit pas');
 
-  // Les arguments : chaque erreur d'usage se lève dans parseArgs, donc avant ce témoin, toute extraction et tout build (code 2).
   const refused = (args: string[], message: RegExp, why: string) => assert.throws(() => parseArgs(args), message, why);
   assert.deepEqual(parseArgs([]), { ids: [], dimensions: [], tokens: 2, ref: undefined }, 'sans argument : les implémentations présentes, toutes les dimensions, K = 2');
   assert.equal(parseArgs(['--jetons', '0']).tokens, 0, '--jetons 0 est permis : la seule suite vide');
@@ -123,41 +111,50 @@ function witness(): void {
   refused(['perl'], /implémentation inconnue/, 'un identifiant inconnu accepté');
   refused([''], /implémentation inconnue : ""/, 'un argument vide est cité clairement');
   refused(['--bogus'], /option inconnue/, 'une option inconnue acceptée');
-  // Une seule implémentation demandée n'a rien à comparer : une erreur d'usage, avant la résolution de --revision, non un échec en code 3 après elle.
   for (const args of [['go'], ['go', 'go'], ['py', '--revision', 'HEAD'], ['--dimension', 'valeurs', 'ts']]) refused(args, /au moins deux implémentations/, `${args.join(' ')} : une seule implémentation acceptée`);
   assert.deepEqual(parseArgs(['go', 'py']).ids, ['go', 'py'], 'deux implémentations suffisent');
-  // Borne F8 (ADR-0005) : 10_000_000_001 teste le refus hors-borne en 0 ms, et 1_000_001 ne joue plus ce rôle.
   assert.ok(TERMS.includes(10_000_000_001) && !TERMS.includes(1_000_001), 'TERMS doit tester la borne 10_000_000_001 (ADR-0005)');
 }
 
-// Les jetons de la grammaire (PRD § 4, règles 1 à 6) : des valides, des invalides, des ambigus. Toutes les suites de 0 à K jetons.
-const TOKENS = ['5', '007', '', 'abc', '-1', '-', '--', '-h', '--help', '--list', '--time', '--algo', '--algo=fast', '--algo=', 'all',
-  'matrix', 'FAST', '--bogus', '10001', '5 6'];
+// Les jetons de la grammaire (binaire FIBC v1, --exp, --format, --precision, --list N|A..B|n1,n2) : toutes les suites de 0 à K jetons.
+const TOKENS = [
+  '5', '007', '', 'abc', '-1', '-', '--', '-h', '--help', '--list', '--time',
+  '--algo', '--algo=fast', '--algo=', 'all', 'matrix', 'FAST',
+  '--exp', '--format=exp', '--format=none', '--precision=1', '1..5', '0,5', '--bogus', '100001',
+];
 
 function* grammar(k: number, tokens: readonly string[] = TOKENS): Generator<Entry> {
   let sequences: string[][] = [[]];
   for (let length = 0; length <= k; length++) {
     for (const args of sequences) yield { args };
-    // Le niveau suivant ne se construit que s'il se joue : celui de K + 1 compterait 20 fois plus de suites que celui de K, pour rien.
     if (length < k) sequences = sequences.flatMap((s) => tokens.map((t) => [...s, t]));
   }
 }
 
-// Autour des bornes (F8, ADR-0005 : 10 000 000 001 hors-borne sans lancer F(10B)) et des seuils d'optimisation de l'ADR-0004 :
-// un uint64, mille chiffres, `Decimal` dès 170 000 et `str()` au-delà de 200 000 bits de Python (environ 288 086), un million.
-const TERMS = [0, 1, 2, 3, 92, 93, 94, 1000, 2000, 4781, 4782, 10_000, 10_001, 169_999, 170_000, 170_001, 288_085, 288_086, 288_087,
-  999_999, 1_000_000, 10_000_000_001];
-const LISTS = [0, 1, 2, 93, 94, 2000, 9999, 10_000, 10_001];
+// Autour des bornes (F8 : 10 000 000 001 hors-borne sans lancer F(10B)) et des frontières binaires :
+// uint64 (93/94), uint128 (185/186 pour --exp O(1)), 2000, 10 000, 100 000, 999 999, 1 000 000.
+const TERMS = [0, 1, 2, 3, 10, 16, 92, 93, 94, 184, 185, 186, 1000, 2000, 10_000, 100_000, 999_999, 1_000_000, 10_000_000_001];
+const LIST_SPECS = ['0', '1', '2', '93', '94', '2000', '10000', '100001', '10..20', '92..95', '1000..1005', '0,1,10,93,94,1000', '20..10', '1,,2'];
 
 function* values(): Generator<Entry> {
   for (const n of TERMS) {
-    // `iterative` et `all` restent sous 300 000 : à 1 000 000, Python y passe environ 5 s par lancement (F8).
-    for (const algo of n <= 300_000 ? ['fast', 'matrix', 'iterative', 'all'] : ['fast', 'matrix']) yield { args: ['--algo', algo, String(n)] };
+    for (const algo of n <= 100_000 ? ['fast', 'matrix', 'iterative', 'all'] : ['fast', 'matrix']) {
+      yield { args: ['--algo', algo, String(n)] };
+    }
+    if (n <= 1_000_000) {
+      yield { args: ['--exp', String(n)] };
+      yield { args: ['--exp', '--precision', '1', String(n)] };
+      yield { args: ['--exp', '--precision', '17', String(n)] };
+      yield { args: ['--format', 'none', String(n)] };
+    }
   }
-  for (const n of LISTS) yield { args: ['--list', String(n)] };
+  for (const spec of LIST_SPECS) {
+    yield { args: ['--list', spec] };
+    yield { args: ['--list', '--exp', spec] };
+  }
 }
 
-const SHORT_ARGS = [['10'], ['--time', '50'], ['--time', '--algo', 'all', '50'], ['--list', '3'], ['--help'], ['--bogus', '5'], []];
+const SHORT_ARGS = [['10'], ['--exp', '10'], ['--time', '50'], ['--time', '--algo', 'all', '50'], ['--list', '3'], ['--help'], ['--bogus', '5'], []];
 const ENVS: NonNullable<LaunchOptions['env']>[] = [
   { LANG: 'fr_CA.UTF-8', LC_ALL: 'fr_CA.UTF-8', LC_NUMERIC: 'fr_CA.UTF-8' },
   { LC_ALL: 'C' },
@@ -173,7 +170,6 @@ function* environment(): Generator<Entry> {
   for (const env of ENVS) for (const args of SHORT_ARGS) yield { args, env };
 }
 
-// L'état des descripteurs au lancement : la dimension qui a trouvé l'écart de l'étape 9 (CLI-V04). POSIX seulement.
 function* descriptors(platform: NodeJS.Platform): Generator<Entry> {
   if (platform !== 'win32') for (const args of SHORT_ARGS) yield { args, stderrClosed: true };
 }
@@ -185,8 +181,6 @@ const DIMENSIONS: Record<string, (tokens: number, platform: NodeJS.Platform) => 
   descripteurs: (_, platform) => descriptors(platform),
 };
 
-// Les entrées à jouer, par dimension : les demandées, ou les quatre dans l'ordre ci-dessus. Une dimension peut ne rien produire (les
-// descripteurs sous Windows), mais non toute la sélection : une recherche sans entrée sortirait en 0, « sans écart », sans rien chercher.
 function selection(dimensions: readonly string[], tokens: number, platform: NodeJS.Platform = process.platform): [name: string, entries: Entry[]][] {
   const chosen = (dimensions.length ? dimensions : Object.keys(DIMENSIONS)).map((name): [string, Entry[]] => [name, [...DIMENSIONS[name](tokens, platform)]]);
   if (chosen.every(([, entries]) => entries.length === 0)) {
@@ -195,11 +189,11 @@ function selection(dimensions: readonly string[], tokens: number, platform: Node
   return chosen;
 }
 
-// Un aperçu pour le diagnostic : la longueur de stdout et ses 24 premiers octets, les 100 premiers de stderr. Il garde le rapport court
-// (`--list 10000` écrit 10 Mo) et ne peut pas servir de fichier d'attendus, que la boucle ne lit ni ne compare. Une sortie plus courte s'y lit
-// en entier, et c'est voulu : l'écart d'une fin de ligne, d'une espace ou d'un chiffre se voit dans `55\n`, non dans une empreinte, et
-// presque tous les écarts tiennent dans une sortie courte. Tronquer toujours les rendrait illisibles.
-const preview = (r: Run) => `code ${r.code}, stdout ${r.out.length} o ${JSON.stringify(r.out.slice(0, 24))}, stderr ${JSON.stringify(r.err.slice(0, 100))}`;
+const previewOut = (out: string): string => {
+  if (out.startsWith('FIBC')) return `hex:${Buffer.from(out, 'latin1').subarray(0, 32).toString('hex')}`;
+  return JSON.stringify(out.slice(0, 32));
+};
+const preview = (r: Run) => `code ${r.code}, stdout ${r.out.length} o ${previewOut(r.out)}, stderr ${JSON.stringify(r.err.slice(0, 100))}`;
 
 const describeEntry = ({ args, env, stderrClosed }: Entry) =>
   [
@@ -214,9 +208,6 @@ const USAGE = 'usage : node contracts/differentiel.ts [go|rust|ts|py …] [--dim
 
 type Options = { ids: string[]; dimensions: string[]; tokens: number; ref?: string };
 
-// Toute erreur levée ici est une erreur d'usage (code 2, avant le témoin, la résolution de --revision et tout build). `--jetons` veut un
-// entier en chiffres décimaux et `--revision` une révision qui ne ressemble pas à une option : lancement.ts les valide, comme pour le banc.
-// Une seule implémentation demandée n'a rien à comparer; sans aucune, ce sont les présentes (une seule présente, c'est le code 3 de la recherche).
 function parseArgs(args: readonly string[]): Options {
   const ids: string[] = [];
   const dimensions: string[] = [];
@@ -251,11 +242,8 @@ function parseArgs(args: readonly string[]): Options {
 
 const count = (n: number, word: string) => `${n} ${word}${n > 1 ? 's' : ''}`;
 
-// La recherche : chaque entrée de chaque dimension se lance sur les mêmes implémentations, d'une même racine.
 function search({ ids: asked, dimensions, tokens, ref }: Options): number {
-  // La sélection d'abord : une sélection sans entrée échoue avant toute résolution, extraction et build.
   const plan = selection(dimensions, tokens);
-  // La résolution ensuite : une révision introuvable, ou sans le dossier d'un langage demandé, échoue avant toute extraction.
   const root = ref === undefined ? undefined : extract(resolve(ref, asked), REVISIONS);
   const available = present(root);
   const ids = asked.length ? asked : available;
@@ -293,7 +281,6 @@ function main(argv: readonly string[]): number {
   try {
     options = parseArgs(argv);
   } catch (e) {
-    // Avant le témoin et tout build : le code 2 des erreurs d'usage, sur stderr, sans pile.
     console.error(`differentiel: ${(e as Error).message}\n${USAGE}`);
     return 2;
   }
@@ -312,11 +299,6 @@ function main(argv: readonly string[]): number {
   }
 }
 
-// Un Node qui charge ce `.ts` mais n'a pas import.meta.main (23.6 et la suite de la ligne 23, 24.0 et 24.1, ou 22.6 à 22.17 et 23.0 à 23.5
-// lancés avec --experimental-strip-types) laisserait la boucle sans effet, en code 0, donc « sans écart » : échouer, en nommant la version
-// (le garde-fou du banc, PRD § 5). Le code 3, non l'erreur non rattrapée de Node : son code 1 serait un verdict. Ce garde ne couvre pas un
-// Node qui ne charge pas le `.ts` (avant 22.18 sans ce drapeau, 23.0 à 23.5) : il sort de lui-même en 1, ERR_UNKNOWN_FILE_EXTENSION sur
-// stderr, avant la première ligne d'ici, et ce 1 n'est pas un verdict. La contrainte du PRD (`^22.18 || >=24.2`) écarte les deux cas.
 if (import.meta.main === undefined) {
   console.error('differentiel: la boucle demande Node ^22.18 ou >=24.2 (import.meta.main est absent)');
   process.exitCode = 3;

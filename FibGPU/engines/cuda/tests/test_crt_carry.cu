@@ -253,12 +253,9 @@ void test_fault_injection_doubling_ok() {
     // Normal multi-limb Takahashi host run -> doubling_ok == true, exit_code == 0.
     fibcuda::NttComputeResult ok_res = fibcuda::run_takahashi_host_only_for_test(1000ULL, false);
     assert_true(ok_res.exit_code == 0 && ok_res.doubling_ok, "F(1000) normal run must pass doubling_ok");
-    char top18[19];
-    assert_true(fibcuda::compute_top18(ok_res.fn.data(), ok_res.fn.size(), ok_res.bitlen, top18), "F(1000) top18");
-    assert_true(std::strcmp(top18, "434665576869374564") == 0, "F(1000) top18 check");
-    char mod18[19];
-    fibcuda::compute_mod10e18(ok_res.fn.data(), ok_res.fn.size(), mod18);
-    assert_true(std::strcmp(mod18, "137795166849228875") == 0, "F(1000) mod10e18 check");
+    char sci1000[fibcuda::SCI_BUF_CAP];
+    assert_true(fibcuda::format_sci(ok_res.fn.data(), ok_res.fn.size(), ok_res.bitlen, 7, sci1000, sizeof(sci1000)), "F(1000) sci");
+    assert_true(std::strcmp(sci1000, "4.346656e+208") == 0, "F(1000) sci check");
 
     // Injected fault in final S_a -> doubling_ok == false -> exit_code == 3.
     fibcuda::NttComputeResult bad_res = fibcuda::run_takahashi_host_only_for_test(1000ULL, true);
@@ -404,15 +401,15 @@ int run_gpu_crt_tests() {
     fibcuda::NttComputeResult res = fibcuda::run_takahashi_ntt(1000000ULL);
     assert_true(res.exit_code == 0 && res.doubling_ok, "GPU F(1000000) ok");
     assert_true(res.bitlen == 694241ULL && res.fn.size() == 10848u, "F(1000000) dimensions");
-    char top18[19];
-    assert_true(fibcuda::compute_top18(res.fn.data(), res.fn.size(), res.bitlen, top18), "F(1000000) top18");
-    assert_true(std::strcmp(top18, "195328212870775773") == 0, "F(1000000) top18_digits");
+    char sci1m[fibcuda::SCI_BUF_CAP];
+    assert_true(fibcuda::format_sci(res.fn.data(), res.fn.size(), res.bitlen, 7, sci1m, sizeof(sci1m)), "F(1000000) sci");
+    assert_true(std::strcmp(sci1m, "1.953282e+208987") == 0, "F(1000000) sci exact");
 
     // 3. GPU fault injection -> doubling_ok == false -> exit_code == 3.
     fibcuda::NttComputeResult bad_res = fibcuda::run_takahashi_ntt_ex(1000000ULL, true);
     assert_true(!bad_res.doubling_ok && bad_res.exit_code == 3, "GPU fault injection -> exit 3");
 
-    // 4. GPU batched 8-prime reduction, MOD18 reduction, P_INT reduction, norm-len tail + fallback,
+    // 4. GPU batched 8-prime reduction, even-modulus reduction, P_INT reduction, norm-len tail + fallback,
     //    and double-buffered pinned SHA-256 + FIBC export parity (exercising >65536 limbs!).
     {
         constexpr size_t kBigLimbs = 70000u;
@@ -456,14 +453,13 @@ int run_gpu_crt_tests() {
             assert_true(gpu_batch[p] == want, "GPU batch8 mod p == host");
         }
 
-        // GPU MOD18 reduction vs host compute_mod10e18.
-        uint64_t gpu_mod18 = 0ULL;
-        assert_true(fibcuda::gpu_reduce_mod_u64_dev(d_big, kBigLimbs, fibcuda::MOD18, d_scratch, 4096ULL, gpu_mod18) == 0,
-                    "gpu_reduce_mod_u64_dev MOD18");
-        char gpu_m18_str[19], host_m18_str[19];
-        std::snprintf(gpu_m18_str, sizeof(gpu_m18_str), "%018" PRIu64, gpu_mod18);
-        fibcuda::compute_mod10e18(big.data(), kBigLimbs, host_m18_str);
-        assert_true(std::strcmp(gpu_m18_str, host_m18_str) == 0, "GPU MOD18 == host compute_mod10e18");
+        // GPU even-modulus reduction (2^18 * prime) vs host reduce_limbs_mod_u64.
+        constexpr uint64_t even_mod = (1ULL << 18) * 1000000007ULL;
+        uint64_t gpu_even_mod = 0ULL;
+        assert_true(fibcuda::gpu_reduce_mod_u64_dev(d_big, kBigLimbs, even_mod, d_scratch, 4096ULL, gpu_even_mod) == 0,
+                    "gpu_reduce_mod_u64_dev even_mod");
+        uint64_t host_even_mod = fibcuda::reduce_limbs_mod_u64(big.data(), kBigLimbs, even_mod);
+        assert_true(gpu_even_mod == host_even_mod, "GPU even_mod == host reduce_limbs_mod_u64");
 
         // GPU P_INT reduction vs host reduce_limbs_mod_u64.
         uint64_t gpu_pint = 0ULL;

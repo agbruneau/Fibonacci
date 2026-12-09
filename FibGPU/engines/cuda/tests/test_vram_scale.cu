@@ -199,17 +199,12 @@ void test_streamed_host_staging_under_64mib() {
                 "sha streamed");
     assert_true(std::strcmp(sha_mono, sha_stream) == 0, "streamed sha256 matches monolithic");
 
-    char mod_mono[19], mod_stream[19];
-    fibcuda::compute_mod10e18(res.fn.data(), res.fn.size(), mod_mono);
-    assert_true(fibcuda::compute_mod10e18_streamed(res.fn.size(), reader, mod_stream, 17u), "mod18 streamed");
-    assert_true(std::strcmp(mod_mono, mod_stream) == 0, "streamed mod10e18 matches monolithic");
-
-    char top_mono[19], top_win[19];
-    assert_true(fibcuda::compute_top18(res.fn.data(), res.fn.size(), res.bitlen, top_mono), "top18 mono");
+    char sci_mono[fibcuda::SCI_BUF_CAP], sci_win[fibcuda::SCI_BUF_CAP];
+    assert_true(fibcuda::format_sci(res.fn.data(), res.fn.size(), res.bitlen, 7, sci_mono, sizeof(sci_mono)), "sci mono");
     size_t win_cnt = std::min(res.fn.size(), size_t{10});
-    assert_true(fibcuda::compute_top18_from_top_window(
-        res.fn.data() + (res.fn.size() - win_cnt), win_cnt, res.fn.size(), res.bitlen, top_win), "top18 window");
-    assert_true(std::strcmp(top_mono, top_win) == 0, "window top18 matches monolithic");
+    assert_true(fibcuda::format_sci_from_top_window(
+        res.fn.data() + (res.fn.size() - win_cnt), win_cnt, res.fn.size(), res.bitlen, 7, sci_win, sizeof(sci_win)), "sci window");
+    assert_true(std::strcmp(sci_mono, sci_win) == 0, "window sci matches monolithic");
 
     char raw_a[] = "/tmp/fibgpu_scale_mono_XXXXXX";
     char raw_b[] = "/tmp/fibgpu_scale_strm_XXXXXX";

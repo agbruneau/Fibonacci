@@ -10,7 +10,7 @@ Calculateur exact de grands nombres de Fibonacci *F*(*n*) combinant un moteur CP
 
 La conception repose sur quatre principes :
 
-- **Séparation des trois complexités.** Le chemin par défaut mesure uniquement le calcul binaire exact en *O*(*M*(*B*)) (Fast Doubling de Takahashi à 2 carrés par bit). La conversion binaire vers base 10 (*O*(*M*(*B*) log *B*)) est exclue par défaut et réservée à `--export-dec` (`cpu-flint` via `<flint/radix.h>`). Chaque résultat est certifié en *O*(*B*) par un échange *commit-then-challenge* de `< 2 Ko`.
+- **Calcul 100 % binaire et notation exponentielle `O(1)` sur demande.** Toute la chaîne de calcul, de stockage et de protocole fonctionne en binaire pur (`"FIBC"` v1) sans aucune conversion base 10. La représentation humaine est fournie sur demande en notation exponentielle `O(1)` (`sci`, arrondi half-to-even, précision `--precision 1..34`, défaut `7`, zéro `float64`). Chaque résultat de `run` est certifié en *O*(*B*) par un échange *commit-then-challenge* v2 de `< 2 Ko`, et la sous-commande `list` calcule des plages ou listes arbitraires en streaming natif (`O(B)` RAM sur tampons roulants).
 - **Zéro dépendance Go tierce.** Le module `github.com/agbruneau/Fibonacci/FibGPU` (`go 1.26`) s'appuie uniquement sur la bibliothèque standard Go ; les outils qualité et les archives natives sont épinglés avec leurs empreintes dans [`scripts/tools.env`](scripts/tools.env).
 - **Isolation stricte du monorepo.** `FibGPU/` ne modifie aucun fichier de [`FibCPU/`](../FibCPU/) ni de [`FibPolyglotte/`](../FibPolyglotte/). Le recoupement externe utilise `../FibCPU/fibcalc` et `../FibCPU/internal/fibonacci/testdata/fibonacci_golden.json` en lecture seule uniquement.
 - **Périmètre matériel.** Les TPU Colab restent hors du chemin critique (absence de `float64`/`int64` natifs et de premiers NTT 31 bits suffisants pour un unique *F*(*n*) en `batch = 1`).
@@ -22,13 +22,13 @@ L'orchestrateur Go suit une architecture en couches verrouillée par [`internal/
 | Composant | Rôle | Détails clés |
 |---|---|---|
 | [`cmd/fibgpu/`](cmd/fibgpu/) | Point d'entrée mince | Gestion des signaux OS (`SIGINT`/`SIGTERM`), délégation à `internal/cli`, `os.Exit`. |
-| [`internal/cli/`](internal/cli/) | Façade CLI et rendu | Analyse manuelle des arguments, résolution `--engine auto`, mapping des codes `0/2/3/4/5`, sorties ASCII LF ou JSON (`schema_version = 1`). |
-| [`internal/protocol/`](internal/protocol/) | Machine à états JSONL | Protocole *commit-then-challenge* (`< 2 Ko`, borne `2 048` octets/ligne), agnostique du transport. |
-| [`internal/fibc/`](internal/fibc/) | Codec `"FIBC"` v1 | Feuille pure : lecture/écriture canonique petit-boutiste, SHA-256, détection/décompression `zstd` (RFC 8878). |
-| [`internal/oracle/`](internal/oracle/) | Oracles indépendants | Feuille pure : `FastDoublingModPairUint64` (0 alloc), Binet par intervalles `big.Float` (320→4 096 bits), 36 `FORBIDDEN_PRIMES`, adaptateur `FibCPU`. |
+| [`internal/cli/`](internal/cli/) | Façade CLI et rendu | Analyse manuelle des arguments, résolution `--engine auto`, sous-commande `list`, mapping des codes `0/2/3/4/5`, sorties ASCII LF ou JSON (`schema_version = 2`). |
+| [`internal/protocol/`](internal/protocol/) | Machine à états JSONL v2 | Protocole *commit-then-challenge* (`protocol_version = 2`, `< 2 Ko`, borne `2 048` octets/ligne) et `LIST_RESULT`, agnostique du transport. |
+| [`internal/fibc/`](internal/fibc/) | Codec `"FIBC"` v1 & `sci` `O(1)` | Feuille pure : lecture/écriture mono- et multi-trames petit-boutiste, SHA-256, formateur exponentiel `O(1)` sans `float64` (incluant `Seek` sur fichier non compressé), détection/décompression `zstd` (RFC 8878). |
+| [`internal/oracle/`](internal/oracle/) | Oracles indépendants | Feuille pure : `FastDoublingModPairUint64` (0 alloc), Binet par intervalles `big.Float` (`ExpectedSci`, 320→4 096 bits), 36 `FORBIDDEN_PRIMES`, adaptateur binaire `FibCPU`. |
 | [`internal/colab/`](internal/colab/) | Adaptateur Google Colab | Feuille pure : passerelle WSL `google-colab-cli --auth=adc`, `SessionGuard` (`sync.Once` + `context.WithoutCancel`), `doctor`, `deploy`, `export` streamé. |
 | [`internal/bench/`](internal/bench/) | Banc en série | Exécution sur session chaude (`warmup`, `runs`), statistiques `min`/`median`/`p95`/`max`, suivi `cu_delta >= 0`. |
-| [`engines/cpu-flint/`](engines/cpu-flint/) | Moteur CPU AVX2 (`fib_flint`) | C17 lié statiquement à FLINT 3.6.0 (`--enable-avx2`) + GMP 6.3.0 (`--enable-fat`) + MPFR 4.2.2 + `libzstd`. Utilise `flint_mpn_sqr` sur `mp_ptr` / `mp_size_t` 64 bits (zéro `fmpz_fib_ui`, `mpz_t` ni `fmpz_t`), politique de threads `k = 7`, garde pré-allocation RAM et `--export-dec` (`radix`). |
+| [`engines/cpu-flint/`](engines/cpu-flint/) | Moteur CPU AVX2 (`fib_flint`) | C17 lié statiquement à FLINT 3.6.0 (`--enable-avx2`) + GMP 6.3.0 (`--enable-fat`) + `libzstd`. Utilise `flint_mpn_sqr` sur `mp_ptr` / `mp_size_t` 64 bits (zéro `fmpz_fib_ui`, `mpz_t`, `fmpz_t` ni base 10), politique de threads `k = 7`, garde pré-allocation RAM et modes natifs `--list-range` (2 tampons roulants `mpn_add` 0 réalloc/terme) et `--list-stdin`. |
 | [`engines/cuda/`](engines/cuda/) | Moteurs GPU CUDA (`fib_cuda`) | C++20 / CUDA 13.0 (*fatbinary* `sm_75;sm_80;sm_89;sm_90;sm_120` + `compute_90`, `--cudart static`) : `cuda-cufft` (FP64 R2C `CUFFT_D2Z`/`CUFFT_Z2D`, découpage signé équilibré, `SignedCarryOp`, garde `maxROE < 0,40` et `perfRatio <= 8`) et `cuda-ntt` (2 premiers 64 bits `p₁ = 2⁶⁴ − 2³² + 1`, `p₂ = 2⁶⁴ − 2³⁴ + 1`, CRT `uint128`, `CarryOp` CUB, 2 tampons VRAM *in-place*, capacité déterministe `N = 2³¹` jusqu'à *n* ≤ 1,4847 × 10¹¹ et extension mixte `N = 3·2³⁰` jusqu'à *n* ≤ 2,227 × 10¹¹). |
 
 ### Organisation du dossier
@@ -83,6 +83,7 @@ go build -trimpath -o build\fibgpu.exe ./cmd/fibgpu
 
 ```text
 usage: fibgpu run [OPTIONS] N
+       fibgpu list [OPTIONS] <N | A..B | n1,n2,...>
        fibgpu verify [OPTIONS] <file.fibc>
        fibgpu bench [OPTIONS] N [N...]
        fibgpu colab <status|usage|stop-all|doctor> [OPTIONS]
@@ -92,8 +93,9 @@ usage: fibgpu run [OPTIONS] N
 
 | Sous-commande | Usage principal | Options clés |
 |---|---|---|
-| `run` | Calcule *F*(*N*) via le moteur sélectionné et exécute la vérification *commit-then-challenge*. | `--target <local\|colab>`, `--engine <auto\|cpu-flint\|cuda-cufft\|cuda-ntt>`, `--accelerator <cpu\|T4\|L4\|A100\|G4\|H100>`, `--high-mem`, `--threads N`, `--allow-slow-fp64`, `--remote-build`, `--export-bin PATH`, `--zstd`, `--export-dec PATH`, `--fibcpu-bin PATH`, `--no-fibcpu`, `--timeout DURATION`, `--json`, `-q` |
-| `verify` | Vérifie hors ligne un fichier `.fibc` ou `.fibc.zst` (en-tête canonique, SHA-256, 8 résidus modulaires, Binet `top18_digits`, `mod10e18` et recoupement `FibCPU`). | `--parity` (parité SHA-256 complète contre `FibCPU`, `N <= 10^8`), `--fibcpu-bin PATH`, `--no-fibcpu`, `--json`, `-q` |
+| `run` | Calcule *F*(*N*) via le moteur sélectionné et exécute la vérification *commit-then-challenge* v2. | `--target <local\|colab>`, `--engine <auto\|cpu-flint\|cuda-cufft\|cuda-ntt>`, `--accelerator <cpu\|T4\|L4\|A100\|G4\|H100>`, `--high-mem`, `--threads N`, `--allow-slow-fp64`, `--remote-build`, `--export-bin PATH`, `--zstd`, `--precision P`, `--fibcpu-bin PATH`, `--no-fibcpu`, `--timeout DURATION`, `--json`, `-q` |
+| `list` | Calcule une plage contiguë (`N` = `0..N`, `A..B`) ou une liste arbitraire (`n1,n2,...`) via un worker natif persistant (`O(B)` RAM sur tampons roulants). | `--engine <auto\|cpu-flint\|cuda-cufft\|cuda-ntt>`, `--format <none\|bin\|sci>`, `--sci`, `--precision P` (`1..34`, défaut `7`), `--export-bin PATH`, `--threads N`, `--allow-slow-fp64`, `--timeout DURATION`, `--json`, `-q` |
+| `verify` | Vérifie hors ligne un fichier `.fibc` ou `.fibc.zst` (en-tête canonique, SHA-256, 8 résidus modulaires, Binet `sci` `O(1)` et recoupement binaire `FibCPU`). | `--parity` (parité SHA-256 complète contre `FibCPU`, `N <= 10^8`), `--precision P`, `--fibcpu-bin PATH`, `--no-fibcpu`, `--json`, `-q` |
 | `bench` | Mesure en série sur session chaude (`warmup` + `runs`) et calcule `min`/`median`/`p95`/`max` + `cu_delta`. | Mêmes options de ciblage que `run` (sans `--export-*`), plus `--warmup N` (défaut `1`), `--runs N` (défaut `5`), `--out PATH` |
 | `colab` | Diagnostique et administre l'environnement Google Colab en lecture seule ou nettoyage sécurisé. | `status`, `usage`, `doctor [--check-mcp]`, `stop-all [--yes]` (`--yes` obligatoire hors TTY), `--colab-config PATH`, `--json`, `-q` |
 
@@ -131,13 +133,13 @@ Pour inclure le contrôle du serveur `colab-mcp` côté Windows natif (`0 CU`) :
 
 ## Format `"FIBC"` v1 et protocole *commit-then-challenge*
 
-- **Format binaire `"FIBC"` v1** : en-tête canonique de 24 octets (`magic` `"FIBC"`, `version = 1` en `uint32_le`, `n` en `uint64_le`, `bitlen` en `uint64_le`), suivi de `L = ⌈bitlen / 64⌉` limbs `uint64_le` sans limb de poids fort nul (`L = 0` si et seulement si `n = 0`). Le SHA-256 porte toujours sur le flux `"FIBC"` v1 décompressé ; l'option `--zstd` encapsule ce flux dans un cadre `libzstd` avec somme xxHash64 (RFC 8878, magie `28 B5 2F FD`).
-- **Protocole JSONL (`< 2 Ko` total, borne `2 048` octets/ligne)** :
-  1. Le worker calcule `(F(n), F(n − 1))` puis émet `COMMIT` (`sha256`, `bitlen`, `num_limbs`, `top18_digits`, `mod10e18`, `max_roe`) avant toute lecture sur `stdin`.
+- **Format binaire `"FIBC"` v1** : en-tête canonique de 24 octets (`magic` `"FIBC"`, `version = 1` en `uint32_le`, `n` en `uint64_le`, `bitlen` en `uint64_le`), suivi de `L = ⌈bitlen / 64⌉` limbs `uint64_le` sans limb de poids fort nul (`L = 0` si et seulement si `n = 0`). Un flux de liste est une concaténation directe de trames `"FIBC"` v1 valides. Le SHA-256 porte toujours sur le flux `"FIBC"` v1 décompressé ; l'option `--zstd` encapsule ce flux dans un cadre `libzstd` avec somme xxHash64 (RFC 8878, magie `28 B5 2F FD`).
+- **Protocole JSONL v2 (`protocol_version = 2`, `< 2 Ko` total, borne `2 048` octets/ligne)** :
+  1. Le worker calcule `(F(n), F(n − 1))` puis émet `COMMIT` (`sha256`, `bitlen`, `num_limbs`, `sci`, `max_roe`) avant toute lecture sur `stdin`.
   2. L'orchestrateur tire 8 nombres premiers distincts dans `[2⁶², 2⁶³)` (hors des 36 `FORBIDDEN_PRIMES`) par échantillonnage par rejet (`crypto/rand`) et envoie `CHALLENGE`.
   3. Le worker réduit directement les mêmes tampons de limbs (non-tautologie) pour émettre `PROOF` (`fn_mod_p`, `fnm1_mod_p`, `cassini_ok`, `doubling_ok`).
-  4. L'orchestrateur valide les 8 paires modulaires contre `FastDoublingModPairUint64`, `top18_digits` contre l'oracle Binet par intervalles et `mod10e18` contre `../FibCPU/fibcalc` (sauf `--no-fibcpu`).
-- **Modèle de menace et atomicité** : le protocole détecte les fautes accidentelles (calcul, arrondi FP64, retenue, mémoire ou transport) avec probabilité de non-détection `P_miss ≤ 1,60 × 10⁻⁷²` à *n* = 10¹⁰ et `0` pour tout basculement d'un bit isolé. Aucun fichier `--export-bin` ni `--export-dec` n'est rendu visible avant validation complète de `PROOF` (écriture en fichier temporaire puis renommage atomique).
+  4. L'orchestrateur valide les 8 paires modulaires contre `FastDoublingModPairUint64`, `sci` contre l'oracle Binet par intervalles (`ExpectedSci`) et le digest SHA-256 `"FIBC"` v1 contre `../FibCPU/fibcalc -format bin -q` (pour `n <= 10^8`, sauf `--no-fibcpu`).
+- **Modèle de menace et atomicité** : le protocole détecte les fautes accidentelles (calcul, arrondi FP64, retenue, mémoire ou transport) avec probabilité de non-détection `P_miss ≤ 1,60 × 10⁻⁷²` à *n* = 10¹⁰ et `0` pour tout basculement d'un bit isolé. Aucun fichier `--export-bin` n'est rendu visible avant validation complète de `PROOF` (écriture en fichier temporaire puis renommage atomique).
 
 ## Portes qualité
 

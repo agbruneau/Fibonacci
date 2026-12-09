@@ -6,15 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
 )
 
-// Golden file tests for CLI output
-// We store expected output string literals here to verify exact formatting.
-
 func TestDisplayResult_Golden(t *testing.T) {
-	ui.InitTheme(false) // Enable theme; StripAnsiCodes below normalizes escapes for golden checks
+	ui.InitTheme(false)
 
 	tests := []struct {
 		name      string
@@ -34,17 +32,17 @@ func TestDisplayResult_Golden(t *testing.T) {
 			verbose:   false,
 			details:   false,
 			showValue: true,
-			expected:  "Result binary size: 6 bits.\n\n--- Calculated value ---\nF(10) = 55\n",
+			expected:  "Result binary size: 6 bits.\n\n--- Calculated value ---\nF(10) ≈ 5.500000e+01 (6 bits)\n",
 		},
 		{
 			name:      "Detailed Result",
 			result:    big.NewInt(55),
 			n:         10,
-			duration:  0, // 0 duration -> < 1µs
+			duration:  0,
 			verbose:   false,
 			details:   true,
 			showValue: false,
-			expected:  "Result binary size: 6 bits.\n\n--- Detailed result analysis ---\nCalculation time        : < 1µs\nNumber of digits      : 2\n",
+			expected:  "Result binary size: 6 bits.\n\n--- Detailed result analysis ---\nCalculation time        : < 1µs\nNumber of digits        : 2\nScientific notation     : 5.500000e+01\n",
 		},
 	}
 
@@ -54,7 +52,6 @@ func TestDisplayResult_Golden(t *testing.T) {
 			DisplayResult(tt.result, tt.n, tt.duration, tt.verbose, tt.details, tt.showValue, &buf)
 			got := testutil.StripAnsiCodes(buf.String())
 
-			// Normalize line endings if needed
 			if got != tt.expected {
 				t.Errorf("Golden mismatch for %s.\nWant:\n%q\nGot:\n%q", tt.name, tt.expected, got)
 			}
@@ -62,12 +59,14 @@ func TestDisplayResult_Golden(t *testing.T) {
 	}
 }
 
-func TestDisplayQuietResult_Golden(t *testing.T) {
+func TestWriteFormattedOutput_SciGolden(t *testing.T) {
 	ui.InitTheme(false)
 	var buf bytes.Buffer
-	DisplayQuietResult(&buf, big.NewInt(12345))
-	expected := "12345\n"
+	if err := WriteFormattedOutput(&buf, big.NewInt(12345), 0, config.FormatSci, 7); err != nil {
+		t.Fatalf("WriteFormattedOutput: %v", err)
+	}
+	expected := "1.234500e+04\n"
 	if buf.String() != expected {
-		t.Errorf("Golden mismatch quiet. Want %q, Got %q", expected, buf.String())
+		t.Errorf("Golden mismatch sci. Want %q, Got %q", expected, buf.String())
 	}
 }

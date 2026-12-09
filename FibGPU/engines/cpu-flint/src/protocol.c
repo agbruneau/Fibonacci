@@ -357,8 +357,8 @@ int fib_parse_challenge_line(const char *line, size_t len, uint64_t primes_out[8
 }
 
 int fib_emit_commit(FILE *out, uint64_t n, uint64_t bitlen, uint64_t num_limbs,
-                    const char sha256_hex[65], const char *top18, const char *mod18, double compute_ms) {
-    if (out == NULL || sha256_hex == NULL || top18 == NULL || mod18 == NULL) {
+                    const char sha256_hex[65], const char *sci, double compute_ms) {
+    if (out == NULL || sha256_hex == NULL || sci == NULL) {
         return -1;
     }
     char line[FIB_PROTOCOL_MAX_LINE + 1];
@@ -369,9 +369,42 @@ int fib_emit_commit(FILE *out, uint64_t n, uint64_t bitlen, uint64_t num_limbs,
         line, sizeof(line),
         "{\"type\":\"COMMIT\",\"protocol_version\":%d,\"engine\":\"cpu-flint\","
         "\"n\":%" PRIu64 ",\"bitlen\":%" PRIu64 ",\"num_limbs\":%" PRIu64 ","
-        "\"sha256\":\"%s\",\"top18_digits\":\"%s\",\"mod10e18\":\"%s\","
+        "\"sha256\":\"%s\",\"sci\":\"%s\","
         "\"compute_ms\":%.3f,\"max_roe\":null}\n",
-        FIB_PROTOCOL_VERSION, n, bitlen, num_limbs, sha256_hex, top18, mod18, compute_ms);
+        FIB_PROTOCOL_VERSION, n, bitlen, num_limbs, sha256_hex, sci, compute_ms);
+    if (written <= 0 || (size_t)written > FIB_PROTOCOL_MAX_LINE) {
+        return -1;
+    }
+    if (fwrite(line, 1, (size_t)written, out) != (size_t)written) {
+        return -1;
+    }
+    if (fflush(out) != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+int fib_emit_list_result(FILE *out, const fib_list_summary_t *summary) {
+    if (out == NULL || summary == NULL) {
+        return -1;
+    }
+    char line[FIB_PROTOCOL_MAX_LINE + 1];
+    double ms = summary->compute_ms;
+    if (!isfinite(ms) || ms < 0.0) {
+        ms = 0.0;
+    }
+    int written = snprintf(
+        line, sizeof(line),
+        "{\"type\":\"LIST_RESULT\",\"protocol_version\":%d,\"engine\":\"cpu-flint\","
+        "\"count\":%" PRIu64 ",\"total_bits\":%" PRIu64 ",\"last_n\":%" PRIu64 ","
+        "\"last_bitlen\":%" PRIu64 ",\"last_sci\":\"%s\",\"compute_ms\":%.3f}\n",
+        FIB_PROTOCOL_VERSION,
+        summary->count,
+        summary->total_bits,
+        summary->last_n,
+        summary->last_bitlen,
+        summary->last_sci,
+        ms);
     if (written <= 0 || (size_t)written > FIB_PROTOCOL_MAX_LINE) {
         return -1;
     }

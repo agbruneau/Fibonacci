@@ -1150,6 +1150,7 @@ int cufft_run_gpu_takahashi_streaming(uint64_t n,
                                       int s_init,
                                       const std::vector<uint64_t>& a_init,
                                       const std::vector<uint64_t>& c_init,
+                                      int precision,
                                       const char* export_bin,
                                       bool use_zstd,
                                       const struct timespec& t_start) {
@@ -1187,7 +1188,7 @@ int cufft_run_gpu_takahashi_streaming(uint64_t n,
     clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
     double compute_ms = cufft_elapsed_ms(t_start, t_compute_end);
 
-    char top18[19];
+    char sci[SCI_BUF_CAP];
     size_t win_count = static_cast<size_t>(std::min(fn_len, uint64_t{10}));
     std::vector<uint64_t> top_win(win_count, 0ULL);
     if (win_count > 0u &&
@@ -1196,18 +1197,11 @@ int cufft_run_gpu_takahashi_streaming(uint64_t n,
         std::fprintf(stderr, "fib_cuda: failed to copy top window from VRAM\n");
         return 4;
     }
-    if (!compute_top18_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len), bitlen, top18)) {
-        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits from VRAM window\n");
+    if (!format_sci_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len),
+                                    bitlen, precision, sci, sizeof(sci))) {
+        std::fprintf(stderr, "fib_cuda: failed to compute sci from VRAM window\n");
         return 4;
     }
-
-    uint64_t mod18_val = 0ULL;
-    if (gpu_reduce_mod_u64_dev(d_fn, fn_len, MOD18, d_scratch, scratch_cap, mod18_val) != 0) {
-        std::fprintf(stderr, "fib_cuda: failed to compute GPU mod10e18\n");
-        return 4;
-    }
-    char mod18[19];
-    std::snprintf(mod18, sizeof(mod18), "%018" PRIu64, mod18_val);
 
     char sha_hex[65];
     if (!gpu_stream_sha256_pinned(d_fn, n, bitlen, static_cast<size_t>(fn_len), sha_hex)) {
@@ -1216,7 +1210,7 @@ int cufft_run_gpu_takahashi_streaming(uint64_t n,
     }
 
     if (!emit_commit(stdout, "cuda-cufft", n, bitlen, fn_len,
-                     sha_hex, top18, mod18, compute_ms, max_roe_global, true)) {
+                     sha_hex, sci, compute_ms, max_roe_global, true)) {
         std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
         return 4;
     }

@@ -1,6 +1,6 @@
-//! Gardes d'allocation (PERF-RS-9, 10 et 21), hors seams (catalogue § 6). Crate de test à part : son allocateur de
-//! comptage n'agit pas sur `bib.rs`.
-use fib::{Algo, fib, fib_decimal, fib_list};
+//! Gardes d'allocation (PERF-RS-9, 10 et 21), hors seams. Crate de test à part : son allocateur de comptage
+//! n'agit pas sur `bib.rs`.
+use fib::{Algo, fib, fib_term, format_exp_into, stream_fib_range, write_fibc_limbs};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -9,19 +9,16 @@ use std::{
 };
 
 thread_local! {
-    // Un compteur par fil, car libtest lance les tests en parallèle; initialisation `const`, donc sans allocation.
     static ALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Délègue à `System` et compte `alloc` et `realloc`. `alloc_zeroed` passe par `alloc`, donc par le compteur.
 struct Counting;
 
 fn count() {
-    // `try_with` plutôt que `with` : il ne panique pas si le fil détruit déjà ses variables locales.
     let _ = ALLOCS.try_with(|n| n.set(n.get() + 1));
 }
 
-// SAFETY : chaque méthode passe ses arguments tels quels à `System`, qui tient le contrat de `GlobalAlloc`.
+// SAFETY : chaque méthode délègue telle quelle à `System`.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
@@ -41,22 +38,13 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Les allocations que `f` fait sur ce fil.
 fn allocations<T>(f: impl FnOnce() -> T) -> usize {
     let before = ALLOCS.get();
     black_box(f());
     ALLOCS.get() - before
 }
 
-/// Plafond de PERF-RS-9. Observé : 4 (deux Vec<u64> préalloués, un Vec<u32> de conversion, le BigUint final),
-/// contre 16 avant préallocation; la marge absorbe les variations de la chaîne d'outils.
-const ITERATIVE_MAX_ALLOCS: usize = 8;
-
-/// Marge de PERF-RS-10 au-dessus d'une allocation par terme. Observé : 3 de plus (`terms`, `a`, `b` préalloués),
-/// contre 28 avant préallocation.
-const LIST_SLACK: usize = 8;
-
-/// Puits `Write` sans allocation qui ne compte que les octets reçus (pour garder `DecimalTerm::write_to`).
+/// Puits `Write` sans allocation qui ne compte que les octets reçus.
 #[derive(Default)]
 struct ByteCounter(usize);
 
@@ -71,43 +59,67 @@ impl Write for ByteCounter {
     }
 }
 
-// PERF-RS-9, hors catalogue : garde de l'optimisation d'iterative (limbes u64 préalloués et addition sur place) :
-// pas d'allocation par pas ni de réallocation par doublement. Elle compte les allocations au lieu de chronométrer :
-// un chronomètre serait instable, ce compte est exact. Observé : 4 (contre 16 avant préallocation, 20 123 avec
-// `a = &a + &b`).
+// PERF-RS-9, hors catalogue : `fib_term(20_000, iterative)` n'alloue que les 2 tampons préalloués (observé : 2),
+// et `fib(20_000, iterative)` au plus 8 (observé : 4).
 #[test]
 fn perf_rs_9_fib_20000_iterative_n_alloue_pas_par_pas() {
-    let got = allocations(|| fib(20_000, Algo::Iterative));
-    assert!(
-        got <= ITERATIVE_MAX_ALLOCS,
-        "fib(20000, iterative) alloue {got} fois, attendu {ITERATIVE_MAX_ALLOCS} au plus"
-    );
+    let term_allocs = allocations(|| fib_term(20_000, Algo::Iterative));
+    assert!(term_allocs <= 4, "fib_term(20000, iterative) alloue {term_allocs} fois, attendu 4 au plus");
+
+    let big_allocs = allocations(|| fib(20_000, Algo::Iterative));
+    assert!(big_allocs <= 8, "fib(20000, iterative) alloue {big_allocs} fois, attendu 8 au plus");
 }
 
-// PERF-RS-10, hors catalogue : garde de l'optimisation de `fib_list` (`add` sur place + préallocation de `terms`,
-// `a` et `b`) : l'addition n'alloue pas et les vecteurs ne grandissent plus par doublement. La chaîne de chaque terme
-// est inévitable : une allocation par terme est permise, plus 3 allocations fixes. Observé : 10 004 (10 001 + 3),
-// contre 10 029 avant préallocation et 20 249 avec un clone par pas.
+// PERF-RS-10, hors catalogue : `stream_fib_range(0, 10_000)` avec diffusion `"FIBC"` v1 directe n'alloue que les
+// deux tampons roulants `Vec<u64>` (observé : 2 allocations fixes au lieu de 10 004 avec l'ancienne liste base 10).
 #[test]
-fn perf_rs_10_fib_list_10000_n_alloue_que_la_chaine_de_chaque_terme() {
-    let n = 10_000;
-    let max = n as usize + 1 + LIST_SLACK; // F(0) … F(n) : n + 1 termes
-    let got = allocations(|| fib_list(n));
-    assert!(got <= max, "fib_list({n}) alloue {got} fois, attendu {max} au plus");
-}
-
-// PERF-RS-21, hors catalogue : `DecimalTerm::write_to` diffuse ses chiffres ASCII avec zéro allocation sur le tas
-// (tampon de pile de 4 608 octets, aucune `String` intermédiaire), et `fast`/`matrix` sous le seuil NTT réutilisent
-// leurs tampons sans allocations superflues par bit (observé : 33 pour `fast(20000)`, 43 pour `matrix(20000)`).
-#[test]
-fn perf_rs_21_streaming_decimal_term_zero_allocation_et_allocations_fast_matrix_maitrisees() {
-    let term = fib_decimal(100_000, Algo::Fast).expect("fast decimal");
+fn perf_rs_10_stream_fib_range_10000_n_alloue_que_les_deux_tampons_roulants() {
     let mut counter = ByteCounter::default();
-    let stream_allocs = allocations(|| term.write_to(&mut counter).expect("écriture"));
-    assert_eq!(counter.0, 20_899, "F(100 000) compte 20 899 chiffres");
-    assert_eq!(stream_allocs, 0, "DecimalTerm::write_to a alloué {stream_allocs} fois, attendu 0");
+    let got = allocations(|| {
+        stream_fib_range(0, 10_000, |k, limbs| write_fibc_limbs(k, limbs, &mut counter)).expect("stream FIBC");
+    });
+    assert!(counter.0 > 10_001 * 24, "flux FIBC trop court : {} octets", counter.0);
+    assert!(got <= 4, "stream_fib_range(0, 10000) + FIBC alloue {got} fois, attendu 4 au plus");
+}
 
-    // Sous le seuil NTT : fast(20 000) (observé 33) et matrix(20 000) (observé 43) gardent un facteur ~2 de marge.
+// PERF-RS-21, hors catalogue :
+// - `BinaryTerm::write_fibc` diffuse avec 0 allocation sur le tas;
+// - `format_exp_into` en `O(1)` (après échauffement de la table `5^(2^j)`) diffuse avec 0 allocation sur le tas,
+//   y compris en streaming sur 10 001 termes;
+// - `fast`/`matrix` sous le seuil NTT gardent des allocations maîtrisées.
+#[test]
+fn perf_rs_21_streaming_fibc_et_exp_zero_allocation_et_allocations_fast_matrix_maitrisees() {
+    let term = fib_term(100_000, Algo::Fast);
+    let mut counter = ByteCounter::default();
+    let fibc_allocs = allocations(|| term.write_fibc(100_000, &mut counter).expect("écriture FIBC"));
+    // 24 octets d'en-tête + ceil(69424 / 64) * 8 = 24 + 1085 * 8 = 8704 octets.
+    assert_eq!(counter.0, 24 + 1085 * 8);
+    assert_eq!(fibc_allocs, 0, "BinaryTerm::write_fibc a alloué {fibc_allocs} fois, attendu 0");
+
+    // Échauffe la table statique `5^(2^j)` une fois hors mesure, puis vérifie 0 allocation par terme sur `format_exp_into`.
+    let mut exp_buf = String::with_capacity(64);
+    format_exp_into(term.limbs(), 17, &mut exp_buf);
+    exp_buf.clear();
+    let exp_single_allocs = allocations(|| format_exp_into(term.limbs(), 17, &mut exp_buf));
+    assert_eq!(exp_single_allocs, 0, "format_exp_into a alloué {exp_single_allocs} fois, attendu 0");
+
+    // Liste complète 0..=10_000 en `--exp` streaming : uniquement les 2 tampons roulants `a` et `b` (0 alloc par terme).
+    let mut exp_bytes = 0usize;
+    let exp_stream_allocs = allocations(|| {
+        let _ = stream_fib_range::<std::convert::Infallible>(0, 10_000, |_, limbs| {
+            exp_buf.clear();
+            format_exp_into(limbs, 7, &mut exp_buf);
+            exp_bytes += exp_buf.len() + 1;
+            Ok(())
+        });
+    });
+    assert!(exp_bytes > 100_000);
+    assert!(
+        exp_stream_allocs <= 4,
+        "stream_fib_range + format_exp_into alloue {exp_stream_allocs} fois, attendu 4 au plus"
+    );
+
+    // Sous le seuil NTT : fast(20 000) et matrix(20 000) gardent leurs allocations maîtrisées.
     let fast_allocs = allocations(|| fib(20_000, Algo::Fast));
     let matrix_allocs = allocations(|| fib(20_000, Algo::Matrix));
     assert!(fast_allocs <= 64, "fib(20000, fast) alloue {fast_allocs} fois, attendu 64 au plus");

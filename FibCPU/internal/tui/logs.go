@@ -35,6 +35,7 @@ type LogsModel struct {
 	width      int
 	height     int
 	algoNames  []string // algorithm names for mapping index -> name
+	precision  int      // significant digits for O(1) scientific display
 }
 
 // NewLogsModel creates a new logs panel.
@@ -110,6 +111,7 @@ func (l *LogsModel) pushEntry(entry string) {
 // scrollback buffer, so a shared helper would need to abstract over both
 // output models. Won't-fix (audit APP-17) unless one side changes again.
 func (l *LogsModel) AddExecutionConfig(cfg config.AppConfig) {
+	l.precision = cfg.EffectivePrecision()
 	st := currentStyles()
 	l.pushEntry(st.logAlgo.Render("--- Execution Configuration ---"))
 	l.pushEntry(fmt.Sprintf("  Calculating %s with a timeout of %s.",
@@ -196,8 +198,14 @@ func (l *LogsModel) AddFinalResult(msg FinalResultMsg) {
 	l.pushEntry(fmt.Sprintf("  Algorithm: %s", st.logAlgo.Render(msg.Result.Name)))
 	l.pushEntry(fmt.Sprintf("  Duration:  %s", st.metricValue.Render(format.FormatExecutionDuration(msg.Result.Duration))))
 	if msg.Result.Result != nil {
-		bits := msg.Result.Result.BitLen()
-		l.pushEntry(fmt.Sprintf("  Bits:      %s", st.metricValue.Render(format.FormatNumberString(fmt.Sprintf("%d", bits)))))
+		bitLen := msg.Result.Result.BitLen()
+		l.pushEntry(fmt.Sprintf("  Bits:       %s", st.metricValue.Render(format.FormatNumberString(fmt.Sprintf("%d", bitLen)))))
+		prec := l.precision
+		if prec == 0 {
+			prec = orchestration.DefaultScientificPrecision
+		}
+		_, sci := orchestration.FormatScientific(msg.Result.Result, prec)
+		l.pushEntry(fmt.Sprintf("  Scientific: %s", st.metricValue.Render(sci)))
 	}
 }
 

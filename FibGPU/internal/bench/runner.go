@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// SchemaVersion is the benchmark JSON schema version (PRD 5.3).
-	SchemaVersion      = 1
+	// SchemaVersion is the benchmark JSON schema version (v2).
+	SchemaVersion      = 2
 	maxWorkerStderrCap = 64 * 1024
 )
 

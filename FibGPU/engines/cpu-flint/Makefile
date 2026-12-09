@@ -17,7 +17,7 @@ CFLAGS ?= $(CSTD) $(OPTFLAGS) $(WARNFLAGS) $(DEFS) $(INCLUDES)
 STATIC_LIBS := $(FLINT_PREFIX)/lib/libflint.a $(FLINT_PREFIX)/lib/libmpfr.a $(FLINT_PREFIX)/lib/libgmp.a
 LDLIBS := -lzstd -lpthread -lm
 
-LIB_OBJS := $(OBJ_DIR)/fibc_io.o $(OBJ_DIR)/protocol.o
+LIB_OBJS := $(OBJ_DIR)/fibc_io.o $(OBJ_DIR)/protocol.o $(OBJ_DIR)/fib_sci.o
 MAIN_OBJ := $(OBJ_DIR)/fib_flint.o
 TEST_LIB_OBJ := $(OBJ_DIR)/fib_flint_lib.o
 TEST_OBJ := $(OBJ_DIR)/test_fib_flint.o
@@ -34,6 +34,9 @@ $(OBJ_DIR)/fibc_io.o: src/fibc_io.c src/fib_internal.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/protocol.o: src/protocol.c src/fib_internal.h | $(OBJ_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/fib_sci.o: src/fib_sci.c src/fib_internal.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/fib_flint.o: src/fib_flint.c src/fib_internal.h | $(OBJ_DIR)
@@ -66,8 +69,8 @@ check-static: $(BIN) $(MAIN_OBJ) $(LIB_OBJS)
 		ldd $(BIN); \
 		exit 1; \
 	fi
-	@if nm -u $(MAIN_OBJ) $(LIB_OBJS) $(BIN) | grep -wE 'fmpz_fib_ui|mpz_fib_ui|fmpz_init|mpz_init'; then \
-		echo "FAIL: forbidden fmpz_fib_ui or legacy init symbol imported"; \
+	@if nm -u $(MAIN_OBJ) $(LIB_OBJS) $(BIN) | grep -wE 'fmpz_fib_ui|mpz_fib_ui|fmpz_init|mpz_init|radix_init|radix_get_str_decimal'; then \
+		echo "FAIL: forbidden fmpz_fib_ui, legacy init, or radix base-10 symbol imported"; \
 		exit 1; \
 	fi
 

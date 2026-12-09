@@ -1,7 +1,9 @@
 package oracle_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"os/exec"
@@ -16,23 +18,37 @@ import (
 
 type fakeFibCPURunner struct {
 	wantArgs []string
-	stdout   string
+	stdout   []byte
 	stderr   string
 	err      error
 }
 
-func (f *fakeFibCPURunner) Run(_ context.Context, _ string, args ...string) (stdout, stderr string, err error) {
+func (f *fakeFibCPURunner) Run(_ context.Context, _ string, args ...string) (stdout []byte, stderr string, err error) {
 	if f.wantArgs != nil && !slices.Equal(args, f.wantArgs) {
-		return "", "", errors.New("unexpected flags: " + strings.Join(args, " "))
+		return nil, "", errors.New("unexpected flags: " + strings.Join(args, " "))
 	}
 	return f.stdout, f.stderr, f.err
+}
+
+func makeRawFIBC(n, bitlen uint64, limbs ...uint64) []byte {
+	var buf bytes.Buffer
+	var hdr [24]byte
+	copy(hdr[0:4], "FIBC")
+	binary.LittleEndian.PutUint32(hdr[4:8], 1)
+	binary.LittleEndian.PutUint64(hdr[8:16], n)
+	binary.LittleEndian.PutUint64(hdr[16:24], bitlen)
+	buf.Write(hdr[:])
+	for _, l := range limbs {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], l)
+		buf.Write(b[:])
+	}
+	return buf.Bytes()
 }
 
 func TestResolveFibCPUBinAndAdapter(t *testing.T) {
 	t.Parallel()
 
-	// Test binaries do not live in build/, so auto-resolution must return ErrFibCPUNotFound
-	// with guidance naming --fibcpu-bin and --no-fibcpu.
 	_, err := oracle.ResolveFibCPUBin("")
 	if !errors.Is(err, oracle.ErrFibCPUNotFound) {
 		t.Fatalf("ResolveFibCPUBin(\"\") = %v, want ErrFibCPUNotFound", err)
@@ -54,79 +70,32 @@ func TestResolveFibCPUBinAndAdapter(t *testing.T) {
 		t.Fatalf("ResolveFibCPUBin(valid) = (%q, %v)", resolved, rErr)
 	}
 
-	adapter := oracle.FibCPUAdapter{
+	// Valid FIBC v1 frame for F(10) = 55.
+	adapter10 := oracle.FibCPUAdapter{
 		Runner: &fakeFibCPURunner{
-			wantArgs: []string{"-n", "10", "-last-digits", "18", "-q", "-machine"},
-			stdout:   "000000000000000055\n",
+			wantArgs: []string{"-n", "10", "-algo", "fast", "-format", "bin", "-q"},
+			stdout:   makeRawFIBC(10, 6, 55),
 		},
 	}
-	digits, dErr := adapter.CrossCheckLastDigits18(t.Context(), fakeBin, 10)
-	if dErr != nil || digits != "000000000000000055" {
-		t.Fatalf("CrossCheckLastDigits18 = (%q, %v)", digits, dErr)
+	sha10, err10 := adapter10.ComputeFIBCSHA256(t.Context(), fakeBin, 10)
+	if err10 != nil || sha10 != "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b" {
+		t.Fatalf("ComputeFIBCSHA256(10) = (%q, %v)", sha10, err10)
 	}
 
-	badOutAdapter := oracle.FibCPUAdapter{
-		Runner: &fakeFibCPURunner{stdout: "55\n"},
-	}
-	if _, bErr := badOutAdapter.CrossCheckLastDigits18(t.Context(), fakeBin, 10); !errors.Is(bErr, oracle.ErrFibCPUFailed) {
-		t.Errorf("malformed last-digits got %v, want ErrFibCPUFailed", bErr)
-	}
-
-	fullAdapter := oracle.FibCPUAdapter{
+	// Valid FIBC v1 frame for F(0) = 0.
+	adapter0 := oracle.FibCPUAdapter{
 		Runner: &fakeFibCPURunner{
-			wantArgs: []string{"-n", "10", "-algo", "fast", "-q", "-machine"},
-			stdout:   "55\n",
+			wantArgs: []string{"-n", "0", "-algo", "fast", "-format", "bin", "-q"},
+			stdout:   makeRawFIBC(0, 0),
 		},
 	}
-	fullVal, fErr := fullAdapter.ComputeFullBigInt(t.Context(), fakeBin, 10)
-	if fErr != nil || fullVal.Int64() != 55 {
-		t.Fatalf("ComputeFullBigInt = (%v, %v)", fullVal, fErr)
+	sha0, err0 := adapter0.ComputeFIBCSHA256(t.Context(), fakeBin, 0)
+	if err0 != nil || sha0 != "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a" {
+		t.Fatalf("ComputeFIBCSHA256(0) = (%q, %v)", sha0, err0)
 	}
 }
 
-func TestFibCPULiveReadOnlyVerification(t *testing.T) {
-	t.Parallel()
-
-	fibCPUDir, err := filepath.Abs(filepath.Join("..", "..", "..", "FibCPU"))
-	if err != nil {
-		t.Fatalf("abs FibCPU path: %v", err)
-	}
-	if _, sErr := os.Stat(filepath.Join(fibCPUDir, "go.mod")); sErr != nil {
-		t.Skip("FibCPU sibling directory not available")
-	}
-
-	binName := "fibcalc"
-	if runtime.GOOS == "windows" {
-		binName += ".exe"
-	}
-	tmpBin := filepath.Join(t.TempDir(), binName)
-	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-C", fibCPUDir, "-o", tmpBin, "./cmd/fibcalc")
-	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
-		t.Fatalf("build read-only fibcalc into temp dir failed: %v\n%s", bErr, string(out))
-	}
-
-	adapter := oracle.FibCPUAdapter{}
-	for _, tc := range []struct {
-		n    uint64
-		want string
-	}{
-		{0, "000000000000000000"},
-		{10, "000000000000000055"},
-		{100_000_000_000, "037656499560546875"},
-	} {
-		got, cErr := adapter.CrossCheckLastDigits18(t.Context(), tmpBin, tc.n)
-		if cErr != nil || got != tc.want {
-			t.Errorf("live fibcalc n=%d = (%q, %v), want %q", tc.n, got, cErr, tc.want)
-		}
-	}
-
-	v, fErr := adapter.ComputeFullBigInt(t.Context(), tmpBin, 94)
-	if fErr != nil || v.String() != "19740274219868223167" {
-		t.Errorf("live fibcalc full n=94 = (%v, %v)", v, fErr)
-	}
-}
-
-func TestFibCPULayoutAndErrors(t *testing.T) {
+func TestFibCPULayoutAndValidationErrors(t *testing.T) {
 	t.Parallel()
 
 	mono := t.TempDir()
@@ -160,79 +129,94 @@ func TestFibCPULayoutAndErrors(t *testing.T) {
 	}
 
 	a := oracle.FibCPUAdapter{Runner: &fakeFibCPURunner{err: errors.New("exit 1")}}
-	if _, cErr := a.CrossCheckLastDigits18(t.Context(), "", 10); !errors.Is(cErr, oracle.ErrFibCPUNotFound) {
-		t.Errorf("empty bin CrossCheck got %v", cErr)
+	if _, cErr := a.ComputeFIBCSHA256(t.Context(), "", 10); !errors.Is(cErr, oracle.ErrFibCPUNotFound) {
+		t.Errorf("empty bin ComputeFIBCSHA256 got %v", cErr)
 	}
-	if _, cErr := a.CrossCheckLastDigits18(t.Context(), wantCalc, 10); !errors.Is(cErr, oracle.ErrFibCPUFailed) {
-		t.Errorf("failing runner CrossCheck got %v", cErr)
-	}
-	if _, fErr := a.ComputeFullBigInt(t.Context(), "", 10); !errors.Is(fErr, oracle.ErrFibCPUNotFound) {
-		t.Errorf("empty bin ComputeFull got %v", fErr)
-	}
-	if _, fErr := a.ComputeFullBigInt(t.Context(), wantCalc, 10); !errors.Is(fErr, oracle.ErrFibCPUFailed) {
-		t.Errorf("failing runner ComputeFull got %v", fErr)
+	if _, cErr := a.ComputeFIBCSHA256(t.Context(), wantCalc, 10); !errors.Is(cErr, oracle.ErrFibCPUFailed) {
+		t.Errorf("failing runner ComputeFIBCSHA256 got %v", cErr)
 	}
 
-	badDec := oracle.FibCPUAdapter{Runner: &fakeFibCPURunner{stdout: "not_digits\n"}}
-	if _, fErr := badDec.ComputeFullBigInt(t.Context(), wantCalc, 10); !errors.Is(fErr, oracle.ErrFibCPUFailed) {
-		t.Errorf("malformed decimal ComputeFull got %v", fErr)
+	// Malformed binary outputs must all map to ErrFibCPUFailed.
+	badStreams := [][]byte{
+		[]byte("short"),
+		append([]byte("NOPE"), make([]byte, 20)...),
+		func() []byte {
+			b := makeRawFIBC(10, 6, 55)
+			b[4] = 2 // bad version
+			return b
+		}(),
+		makeRawFIBC(11, 6, 55),             // wrong N
+		makeRawFIBC(10, 0),                 // bitlen==0 for n!=0
+		makeRawFIBC(10, 6),                 // truncated payload
+		makeRawFIBC(10, 6, 0),              // leading zero limb
+		makeRawFIBC(10, 6, 64),             // bitlen mismatch
+		append(makeRawFIBC(10, 6, 55), 99), // trailing byte
+	}
+	for i, bad := range badStreams {
+		badAdapter := oracle.FibCPUAdapter{Runner: &fakeFibCPURunner{stdout: bad}}
+		if _, bErr := badAdapter.ComputeFIBCSHA256(t.Context(), wantCalc, 10); !errors.Is(bErr, oracle.ErrFibCPUFailed) {
+			t.Errorf("badStreams[%d] got %v, want ErrFibCPUFailed", i, bErr)
+		}
+	}
+
+	// Nil context and canceled context handling.
+	var nilCtx context.Context
+	okAdapter := oracle.FibCPUAdapter{Runner: &fakeFibCPURunner{stdout: makeRawFIBC(10, 6, 55)}}
+	if sha, nErr := okAdapter.ComputeFIBCSHA256(nilCtx, wantCalc, 10); nErr != nil || len(sha) != 64 {
+		t.Fatalf("ComputeFIBCSHA256(nilCtx) = (%q, %v)", sha, nErr)
+	}
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, cErr := okAdapter.ComputeFIBCSHA256(canceledCtx, wantCalc, 10); !errors.Is(cErr, context.Canceled) {
+		t.Fatalf("ComputeFIBCSHA256(canceled) = %v, want context.Canceled", cErr)
 	}
 }
 
-func TestComputeFullBigIntLargeDecimal(t *testing.T) {
+func TestStreamFibCalcFIBCEndToEnd(t *testing.T) {
 	t.Parallel()
 
-	// Exercise small, medium (<=304 digits), odd-leaf, even-leaf, and multi-level parallel parsing.
-	cases := []string{
-		"0",
-		"55",
-		strings.Repeat("9", 19),
-		"7" + strings.Repeat("1234567890", 30),   // 301 digits (single leaf)
-		"5" + strings.Repeat("9876543210", 50),   // 501 digits (2 leaves, sequential)
-		"1" + strings.Repeat("234567890", 1200),  // 10801 digits (parallel odd/even tree)
-		"9" + strings.Repeat("0123456789", 5000), // 50001 digits (deep parallel reduction)
-	}
-	for _, dec := range cases {
-		adapter := oracle.FibCPUAdapter{
-			Runner: &fakeFibCPURunner{stdout: dec + "\n"},
-		}
-		got, err := adapter.ComputeFullBigInt(t.Context(), "fake", 10)
-		if err != nil {
-			t.Fatalf("ComputeFullBigInt(len=%d) failed: %v", len(dec), err)
-		}
-		if got.String() != dec {
-			t.Fatalf("round-trip mismatch for len=%d: got len %d", len(dec), len(got.String()))
+	tmpDir := t.TempDir()
+	srcPath := filepath.Join(tmpDir, "fake_fibcalc.go")
+	const src = `package main
+import (
+	"encoding/binary"
+	"os"
+)
+func main() {
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-n" && os.Args[i+1] == "999" {
+			_, _ = os.Stderr.WriteString("simulated fibcalc failure\n")
+			os.Exit(1)
 		}
 	}
-
-	// Nil context normalization (GO-ANOM-11).
-	var nilCtx context.Context
-	nilCtxAdapter := oracle.FibCPUAdapter{
-		Runner: &fakeFibCPURunner{stdout: "000000000000000055\n"},
+	var hdr [32]byte
+	copy(hdr[0:4], "FIBC")
+	binary.LittleEndian.PutUint32(hdr[4:8], 1)
+	binary.LittleEndian.PutUint64(hdr[8:16], 10)
+	binary.LittleEndian.PutUint64(hdr[16:24], 6)
+	binary.LittleEndian.PutUint64(hdr[24:32], 55)
+	_, _ = os.Stdout.Write(hdr[:])
+}
+`
+	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+		t.Fatalf("write fake_fibcalc.go: %v", err)
 	}
-	if got, err := nilCtxAdapter.CrossCheckLastDigits18(nilCtx, "fake", 10); err != nil || got != "000000000000000055" {
-		t.Fatalf("CrossCheckLastDigits18(nil ctx) = (%q, %v)", got, err)
+	binPath := filepath.Join(tmpDir, "fake_fibcalc")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
 	}
-	if got, err := nilCtxAdapter.ComputeFullBigInt(nilCtx, "fake", 10); err != nil || got.Int64() != 55 {
-		t.Fatalf("ComputeFullBigInt(nil ctx) = (%v, %v)", got, err)
-	}
-
-	// Canceled context must propagate context.Canceled during large decimal parsing (GO-PERF-04).
-	canceledCtx, cancel := context.WithCancel(t.Context())
-	cancel()
-	bigAdapter := oracle.FibCPUAdapter{
-		Runner: &fakeFibCPURunner{stdout: "1" + strings.Repeat("234567890", 2000) + "\n"},
-	}
-	if _, err := bigAdapter.ComputeFullBigInt(canceledCtx, "fake", 10); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ComputeFullBigInt(canceled) = %v, want context.Canceled", err)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", binPath, srcPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake_fibcalc: %v\n%s", err, string(out))
 	}
 
-	// Malformed character deep inside a large decimal must return ErrFibCPUFailed.
-	badLarge := "1" + strings.Repeat("234567890", 500) + "X" + strings.Repeat("234567890", 500)
-	badAdapter := oracle.FibCPUAdapter{
-		Runner: &fakeFibCPURunner{stdout: badLarge + "\n"},
+	var defaultAdapter oracle.FibCPUAdapter
+	sha, err := defaultAdapter.ComputeFIBCSHA256(t.Context(), binPath, 10)
+	if err != nil || sha != "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b" {
+		t.Fatalf("streamFibCalcFIBC(10) = (%q, %v)", sha, err)
 	}
-	if _, err := badAdapter.ComputeFullBigInt(t.Context(), "fake", 10); !errors.Is(err, oracle.ErrFibCPUFailed) {
-		t.Fatalf("ComputeFullBigInt(badLarge) = %v, want ErrFibCPUFailed", err)
+	if _, err := defaultAdapter.ComputeFIBCSHA256(t.Context(), binPath, 999); !errors.Is(err, oracle.ErrFibCPUFailed) {
+		t.Errorf("streamFibCalcFIBC(999) got %v, want ErrFibCPUFailed", err)
 	}
 }

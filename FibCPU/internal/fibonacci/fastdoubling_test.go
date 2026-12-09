@@ -311,8 +311,8 @@ func TestBoundaryEvenOddIndices_AllCalculators(t *testing.T) {
 
 	// Large even/odd boundaries straddling non-FFT (1M/1M+1) and default FFT
 	// (1.5M/1.5M+1) regimes, verified across all three calculators and an
-	// independent modular oracle mod 10^50.
-	mod := new(big.Int).Exp(big.NewInt(10), big.NewInt(50), nil)
+	// independent binary modular oracle mod 2^256.
+	mask := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	for _, n := range []uint64{1_000_000, 1_000_001, 1_500_000, 1_500_001} {
 		t.Run(fmt.Sprintf("LargeN=%d", n), func(t *testing.T) {
 			t.Parallel()
@@ -332,13 +332,40 @@ func TestBoundaryEvenOddIndices_AllCalculators(t *testing.T) {
 				}
 			}
 
-			wantMod, err := FastDoublingMod(ctx, n, mod)
-			if err != nil {
-				t.Fatalf("FastDoublingMod(%d) error: %v", n, err)
-			}
-			if gotMod := new(big.Int).Mod(gotFD, mod); gotMod.Cmp(wantMod) != 0 {
-				t.Errorf("F(%d) mod 10^50 = %s, want %s", n, gotMod, wantMod)
+			wantMod := fibModPow2Test(n, mask)
+			if gotMod := new(big.Int).And(gotFD, mask); gotMod.Cmp(wantMod) != 0 {
+				t.Errorf("F(%d) mod 2^256 mismatch (got %x, want %x)", n, gotMod, wantMod)
 			}
 		})
 	}
+}
+
+// fibModPow2Test computes F(n) mod 2^k (given mask = 2^k - 1) via a simple
+// independent 2x2 binary matrix exponentiation for test cross-validation.
+func fibModPow2Test(n uint64, mask *big.Int) *big.Int {
+	if n == 0 {
+		return new(big.Int)
+	}
+	// Result matrix R = I, base matrix B = [[1,1],[1,0]].
+	r00, r01, r10, r11 := big.NewInt(1), big.NewInt(0), big.NewInt(0), big.NewInt(1)
+	b00, b01, b10, b11 := big.NewInt(1), big.NewInt(1), big.NewInt(1), big.NewInt(0)
+	mulMat := func(a00, a01, a10, a11, c00, c01, c10, c11 *big.Int) (*big.Int, *big.Int, *big.Int, *big.Int) {
+		p := func(x, y, u, v *big.Int) *big.Int {
+			t1 := new(big.Int).Mul(x, y)
+			t2 := new(big.Int).Mul(u, v)
+			t1.Add(t1, t2)
+			return t1.And(t1, mask)
+		}
+		return p(a00, c00, a01, c10), p(a00, c01, a01, c11),
+			p(a10, c00, a11, c10), p(a10, c01, a11, c11)
+	}
+	for e := n; e > 0; e >>= 1 {
+		if e&1 == 1 {
+			r00, r01, r10, r11 = mulMat(r00, r01, r10, r11, b00, b01, b10, b11)
+		}
+		if e > 1 {
+			b00, b01, b10, b11 = mulMat(b00, b01, b10, b11, b00, b01, b10, b11)
+		}
+	}
+	return r01
 }

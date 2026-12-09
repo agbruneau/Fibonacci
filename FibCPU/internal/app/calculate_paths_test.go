@@ -21,50 +21,31 @@ import (
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
 )
 
-// TestRunLastDigitsCalculationError covers the error branch of runLastDigits:
-// a pre-canceled context makes orchestration.ComputeLastDigits fail with
-// context.Canceled, which must map to the canceled exit code and write a
-// uniform "Status: Canceled" message to the error stream. Both color
-// selections (CLI colors vs plain machine-output colors) are exercised.
-func TestRunLastDigitsCalculationError(t *testing.T) {
+// TestRunListCancellationAndWriteErrors covers cancellation and write failure
+// paths in runList.
+func TestRunListCancellationAndWriteErrors(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name          string
-		machineOutput bool
-	}{
-		{"CLI color provider", false},
-		{"Machine output uses plain color provider", true},
+	var outBuf, errBuf bytes.Buffer
+	app := &Application{
+		Config: config.AppConfig{
+			List:    "0..1000",
+			Format:  config.FormatSci,
+			Timeout: 1 * time.Minute,
+		},
+		Factory:   fibonacci.NewDefaultFactory(),
+		ErrWriter: &errBuf,
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var outBuf, errBuf bytes.Buffer
-			app := &Application{
-				Config: config.AppConfig{
-					N:             1_000_000,
-					LastDigits:    5,
-					Timeout:       1 * time.Minute,
-					MachineOutput: tc.machineOutput,
-				},
-				Factory:   createMockFactory(big.NewInt(55), nil),
-				ErrWriter: &errBuf,
-			}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code := app.runList(ctx, &outBuf); code != apperrors.ExitErrorCanceled {
+		t.Errorf("canceled runList: got code %d, want %d", code, apperrors.ExitErrorCanceled)
+	}
 
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel() // ComputeLastDigits checks ctx.Err() upfront.
-
-			exitCode := app.runLastDigits(ctx, &outBuf)
-
-			if exitCode != apperrors.ExitErrorCanceled {
-				t.Errorf("Expected exit code %d (canceled), got %d",
-					apperrors.ExitErrorCanceled, exitCode)
-			}
-			errOut := testutil.StripAnsiCodes(errBuf.String())
-			if !strings.Contains(errOut, "Status: Canceled") {
-				t.Errorf("Error output should contain 'Status: Canceled'. Got:\n%s", errOut)
-			}
-		})
+	// Failing stdout writer in list mode
+	errBuf.Reset()
+	if code := app.runList(context.Background(), failingOutWriter{}); code != apperrors.ExitErrorGeneric {
+		t.Errorf("failing writer runList: got code %d, want %d", code, apperrors.ExitErrorGeneric)
 	}
 }
 
@@ -151,8 +132,8 @@ func TestPresentQuietAllConsistentPrintsValue(t *testing.T) {
 		t.Errorf("quiet+all with consistent results: got exit %d, want %d (success)",
 			exitCode, apperrors.ExitSuccess)
 	}
-	if !strings.Contains(outBuf.String(), "55") {
-		t.Errorf("quiet mode should print the value on success, got %q", outBuf.String())
+	if strings.TrimSpace(outBuf.String()) != "5.500000e+01" {
+		t.Errorf("quiet mode should print scientific value on success, got %q", outBuf.String())
 	}
 }
 
@@ -233,51 +214,28 @@ func TestAnalyzeResultsWithOutput_AllSucceedSavesFastest(t *testing.T) {
 	}
 }
 
-// TestValidateMemoryBudgetSuggestion pins the presentation branch on budget
-// overrun: the --last-digits hint must only appear when the user is not
-// already in last-digits mode.
-func TestValidateMemoryBudgetSuggestion(t *testing.T) {
+// TestValidateMemoryBudgetOverrun verifies that budget overrun writes its
+// diagnostic to ErrWriter while leaving stdout clean.
+func TestValidateMemoryBudgetOverrun(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name       string
-		lastDigits int
-		wantHint   bool
-	}{
-		{"Full computation suggests last-digits", 0, true},
-		{"Last-digits mode omits the hint", 7, false},
+	var outBuf, errBuf bytes.Buffer
+	app := &Application{
+		Config: config.AppConfig{
+			N:           10_000_000,
+			MemoryLimit: "1K",
+		},
+		ErrWriter: &errBuf,
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			var outBuf, errBuf bytes.Buffer
-			app := &Application{
-				Config: config.AppConfig{
-					N:           10_000_000, // addressable on 32-bit too
-					MemoryLimit: "1K",
-					LastDigits:  tc.lastDigits,
-				},
-				ErrWriter: &errBuf,
-			}
-
-			code := app.validateMemoryBudget(&outBuf)
-
-			if code != apperrors.ExitErrorConfig {
-				t.Fatalf("Expected exit code %d (config), got %d", apperrors.ExitErrorConfig, code)
-			}
-			// ERR-02: error text goes to ErrWriter, stdout stays clean.
-			output := errBuf.String()
-			if !strings.Contains(output, "exceeds limit") {
-				t.Errorf("ErrWriter should mention exceeding the limit. Got:\n%s", output)
-			}
-			if gotHint := strings.Contains(output, "last-digits"); gotHint != tc.wantHint {
-				t.Errorf("last-digits hint presence = %v, want %v. ErrWriter:\n%s",
-					gotHint, tc.wantHint, output)
-			}
-			if outBuf.Len() != 0 {
-				t.Errorf("stdout must stay clean on budget failure, got:\n%s", outBuf.String())
-			}
-		})
+	code := app.validateMemoryBudget(&outBuf)
+	if code != apperrors.ExitErrorConfig {
+		t.Fatalf("Expected exit code %d (config), got %d", apperrors.ExitErrorConfig, code)
+	}
+	if !strings.Contains(errBuf.String(), "exceeds limit") {
+		t.Errorf("ErrWriter should mention exceeding the limit. Got:\n%s", errBuf.String())
+	}
+	if outBuf.Len() != 0 {
+		t.Errorf("stdout must stay clean on budget failure, got:\n%s", outBuf.String())
 	}
 }
 
@@ -337,8 +295,8 @@ func TestValidateMemoryBudget_RefusesUnaddressableN(t *testing.T) {
 			t.Fatalf("tui=%v: exit code %d, want %d (config)", tui, code, apperrors.ExitErrorConfig)
 		}
 		stderr := errBuf.String()
-		if !strings.Contains(stderr, "cannot be computed in full") || !strings.Contains(stderr, "--last-digits") {
-			t.Errorf("tui=%v: stderr should explain the refusal and suggest --last-digits, got:\n%s", tui, stderr)
+		if !strings.Contains(stderr, "cannot be computed in full") {
+			t.Errorf("tui=%v: stderr should explain the refusal, got:\n%s", tui, stderr)
 		}
 		if outBuf.Len() != 0 {
 			t.Errorf("tui=%v: stdout must stay clean, got:\n%s", tui, outBuf.String())
@@ -391,30 +349,25 @@ func TestSaveResultIfNeeded_WritesToErrWriter(t *testing.T) {
 	}
 }
 
-// TestRunLastDigits_RejectsOversizedK reproduces audit.md SEC-03: the
-// last-digits path dispatches straight to ComputeLastDigits with no bound on
-// K, so 10^K allocates ~K*3.32 bits of memory regardless of --memory-limit.
-// An oversized K must be rejected (config error, no allocation attempted)
-// with the diagnostic written to a.ErrWriter.
-func TestRunLastDigits_RejectsOversizedK(t *testing.T) {
+// TestRunList_RejectsUnaddressableRange verifies that list mode validates
+// memory budget upfront before allocating rolling buffers.
+func TestRunList_RejectsUnaddressableRange(t *testing.T) {
 	t.Parallel()
 	var outBuf, errBuf bytes.Buffer
 	app := &Application{
 		Config: config.AppConfig{
-			N:          1_000_000,
-			LastDigits: config.MaxLastDigits + 1,
-			Timeout:    1 * time.Minute,
+			List:        "10000000",
+			MemoryLimit: "1K",
+			Timeout:     1 * time.Minute,
 		},
 		ErrWriter: &errBuf,
 	}
 
-	exitCode := app.runLastDigits(context.Background(), &outBuf)
-
-	if exitCode != apperrors.ExitErrorConfig {
+	if exitCode := app.runList(context.Background(), &outBuf); exitCode != apperrors.ExitErrorConfig {
 		t.Errorf("Expected exit code %d (config error), got %d", apperrors.ExitErrorConfig, exitCode)
 	}
-	if !strings.Contains(errBuf.String(), "last-digits") {
-		t.Errorf("Expected rejection diagnostic on a.ErrWriter, got: %q", errBuf.String())
+	if !strings.Contains(errBuf.String(), "exceeds limit") {
+		t.Errorf("Expected memory limit diagnostic on a.ErrWriter, got: %q", errBuf.String())
 	}
 }
 

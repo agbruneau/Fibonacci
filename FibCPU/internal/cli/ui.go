@@ -9,12 +9,6 @@ import (
 )
 
 const (
-	// TruncationLimit is the digit threshold from which a result is truncated
-	// in standard output to avoid cluttering the terminal.
-	TruncationLimit = 100
-	// DisplayEdges specifies the number of digits to display at the beginning
-	// and end of a truncated number.
-	DisplayEdges = 25
 	// ProgressRefreshRate defines the refresh frequency of the progress bar.
 	// Optimized to 200ms to reduce updates and improve performance.
 	ProgressRefreshRate = 200 * time.Millisecond

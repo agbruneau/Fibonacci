@@ -68,9 +68,15 @@ func (e IndexTooLargeError) Error() string {
 //     is also returned in this case so callers can format the estimate.
 //   - nil when no limit is set or the estimate fits.
 func ValidateMemoryBudget(cfg AppConfig) (MemoryBudgetReport, error) {
-	est := memory.EstimateMemoryUsage(cfg.N)
+	targetN := cfg.N
+	if cfg.IsListMode() {
+		if spec, err := cfg.ParsedListSpec(); err == nil {
+			targetN = spec.MaxN()
+		}
+	}
+	est := memory.EstimateMemoryUsage(targetN)
 	if !memory.IsAddressable(est) {
-		return MemoryBudgetReport{Estimate: est}, IndexTooLargeError{N: cfg.N, EstimateBytes: est.TotalBytes}
+		return MemoryBudgetReport{Estimate: est}, IndexTooLargeError{N: targetN, EstimateBytes: est.TotalBytes}
 	}
 
 	if cfg.MemoryLimit == "" {

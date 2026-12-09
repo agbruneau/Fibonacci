@@ -9,15 +9,9 @@
 // Modifications Copyright 2026 André-Guy Bruneau, licensed under Apache-2.0
 // (see /LICENSE and /NOTICE): pooled scratch buffers instead of make, error
 // returns, fourierWithBump, fftmulTo (destination reuse, bump allocator,
-// transform cache), fftsqr, fftsqrTo, and uncached internal variants for
-// decimal conversion.
+// transform cache), fftsqr, and fftsqrTo.
 
 package bigfft
-
-import (
-	"errors"
-	"math/big"
-)
 
 // fourier performs an unnormalized Fourier transform
 // of src, a length 1<<k vector of numbers modulo b^n+1
@@ -92,30 +86,6 @@ func fftmulTo(dst, x, y nat) (nat, error) {
 	return rp.IntTo(dst), nil
 }
 
-// fftmulToUncached performs FFT multiplication of x and y bypassing the global
-// TransformCache. Used by ephemeral internal workloads such as decimal
-// divide-and-conquer formatting so one-shot operands never hash or evict real
-// cache entries (PERF-16).
-func fftmulToUncached(dst, x, y nat) (nat, error) {
-	k, m := fftSize(x, y)
-
-	wordLen := len(x) + len(y)
-	ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
-	defer ReleaseBumpAllocator(ba)
-
-	xp := polyFromNatPooled(x, k, m)
-	defer xp.Release()
-	yp := polyFromNatPooled(y, k, m)
-	defer yp.Release()
-
-	rp, err := xp.MulWithBump(&yp, ba)
-	if err != nil {
-		return nil, err
-	}
-	defer rp.Release()
-	return rp.IntTo(dst), nil
-}
-
 func fftsqr(x nat) (nat, error) {
 	return fftsqrTo(nil, x)
 }
@@ -144,76 +114,4 @@ func fftsqrTo(dst, x nat) (nat, error) {
 	}
 	defer rp.Release()
 	return rp.IntTo(dst), nil
-}
-
-// fftsqrToUncached performs FFT squaring of x bypassing the global
-// TransformCache (PERF-16).
-func fftsqrToUncached(dst, x nat) (nat, error) {
-	k, m := fftSizeSqr(x)
-
-	wordLen := 2 * len(x)
-	ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
-	defer ReleaseBumpAllocator(ba)
-
-	xp := polyFromNatPooled(x, k, m)
-	defer xp.Release()
-
-	rp, err := xp.sqrWithBump(ba)
-	if err != nil {
-		return nil, err
-	}
-	defer rp.Release()
-	return rp.IntTo(dst), nil
-}
-
-// mulToUncached computes x*y into z using FFT above getFFTThreshold() while
-// bypassing TransformCache (PERF-16). Preserves ADR-0002 panic semantics.
-func mulToUncached(z, x, y *big.Int) (res *big.Int, err error) {
-	if z == nil || x == nil || y == nil {
-		return nil, errors.New("bigfft.mulToUncached: nil operand")
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "MulTo")
-		}
-	}()
-	xwords := len(x.Bits())
-	ywords := len(y.Bits())
-	if t := getFFTThreshold(); xwords > t && ywords > t {
-		var xb, yb nat = x.Bits(), y.Bits()
-		zb, err := fftmulToUncached(z.Bits(), xb, yb)
-		if err != nil {
-			return nil, err
-		}
-		z.SetBits(zb)
-		if x.Sign()*y.Sign() < 0 {
-			z.Neg(z)
-		}
-		return z, nil
-	}
-	return z.Mul(x, y), nil
-}
-
-// sqrToUncached computes x*x into z using FFT above getFFTThreshold() while
-// bypassing TransformCache (PERF-16). Preserves ADR-0002 panic semantics.
-func sqrToUncached(z, x *big.Int) (res *big.Int, err error) {
-	if z == nil || x == nil {
-		return nil, errors.New("bigfft.sqrToUncached: nil operand")
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			err = fermatPanicToError(r, "SqrTo")
-		}
-	}()
-	xwords := len(x.Bits())
-	if xwords > getFFTThreshold() {
-		var xb nat = x.Bits()
-		zb, err := fftsqrToUncached(z.Bits(), xb)
-		if err != nil {
-			return nil, err
-		}
-		z.SetBits(zb)
-		return z, nil
-	}
-	return z.Mul(x, x), nil
 }

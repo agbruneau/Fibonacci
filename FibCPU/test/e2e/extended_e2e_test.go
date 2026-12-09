@@ -19,19 +19,22 @@ func TestCLI_GoldenValues(t *testing.T) {
 	}{
 		{
 			n:    "1000",
-			want: "43466557686937456435688527675040625802564660517371780402481729089536555417949051890403879840079255169295922593080322634775209689623239873322471161642996440906533187938298969649928516003704476137795166849228875",
+			want: "4.346656e+208",
 		},
 		{
 			n:    "100",
-			want: "354224848179261915075",
+			want: "3.542248e+20",
+		},
+		{
+			n:    "0",
+			want: "0",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run("N="+tt.n, func(t *testing.T) {
 			t.Parallel()
-			// Use quiet mode to get just the number
-			cmd := exec.Command(binPath, "-n", tt.n, "--quiet", "-c")
+			cmd := exec.Command(binPath, "-n", tt.n, "-format", "sci", "--quiet")
 			cmd.Env = append(os.Environ(), "NO_COLOR=1")
 			output, err := cmd.Output()
 			if err != nil {
@@ -137,8 +140,8 @@ func TestCLI_ModesCombination(t *testing.T) {
 	binPath := buildBinary(t)
 	t.Parallel()
 
-	// Combination of --quiet, --last-digits and --algo
-	cmd := exec.Command(binPath, "-n", "1000", "--quiet", "--last-digits", "10", "--algo", "matrix")
+	// Combination of --quiet, --format sci, --precision 17 and --algo
+	cmd := exec.Command(binPath, "-n", "1000", "--quiet", "--format", "sci", "--precision", "17", "--algo", "matrix")
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	output, err := cmd.Output()
 	if err != nil {
@@ -146,52 +149,40 @@ func TestCLI_ModesCombination(t *testing.T) {
 	}
 
 	got := strings.TrimSpace(string(output))
-	// F(1000) ends in ...166849228875, so its last 10 decimal digits are
-	// 6849228875.
-	want := "6849228875"
-
+	want := "4.3466557686937456e+208"
 	if got != want {
 		t.Errorf("Combined mode mismatch.\nWant: %s\nGot:  %s", want, got)
 	}
 }
 
-// TestCLI_LastDigitsBeyondTheFullRange checks the two sides of the audit
-// 2026-11-07 fixes in last-digits mode: an n refused for a full calculation is
-// still computable there (O(K) memory), and --output is written.
-func TestCLI_LastDigitsBeyondTheFullRange(t *testing.T) {
+// TestCLI_ListOutputFile verifies streaming list export to a file in FIBC v1 format.
+func TestCLI_ListOutputFile(t *testing.T) {
 	skipShortE2E(t)
 	binPath := buildBinary(t)
 	t.Parallel()
 
-	outFile := filepath.Join(t.TempDir(), "last.txt")
-	cmd := exec.Command(binPath, "-n", "18446744073709551615", "--last-digits", "8", "-q", "-o", outFile)
+	outFile := filepath.Join(t.TempDir(), "list.fibc")
+	cmd := exec.Command(binPath, "-list", "100", "-format", "bin", "-q", "-o", outFile)
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	output, err := cmd.Output()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		t.Fatalf("Command failed: %v", err)
-	}
-	digits := strings.TrimSpace(string(output))
-	if len(digits) != 8 {
-		t.Fatalf("want 8 digits on stdout, got %q", digits)
 	}
 	saved, err := os.ReadFile(outFile)
 	if err != nil {
-		t.Fatalf("--output not written in last-digits mode: %v", err)
+		t.Fatalf("--output not written in list mode: %v", err)
 	}
-	if !strings.Contains(string(saved), "mod 10^8 =\n"+digits+"\n") {
-		t.Errorf("output file should hold the digits printed on stdout (%s), got:\n%s", digits, saved)
+	if len(saved) < 24 || string(saved[:4]) != "FIBC" {
+		t.Errorf("expected FIBC v1 binary stream file, got len=%d", len(saved))
 	}
 }
 
-// TestCLI_Formatting verifies that the output has thousands separators.
+// TestCLI_Formatting verifies O(1) scientific display and binary bit-size metadata.
 func TestCLI_Formatting(t *testing.T) {
 	skipShortE2E(t)
 	binPath := buildBinary(t)
 	t.Parallel()
 
-	// Use non-quiet mode, which should format the number
-	// Use N=70 (size between N=50 and N=100) to ensure formatting but avoid truncation
-	cmd := exec.Command(binPath, "-n", "70", "-c")
+	cmd := exec.Command(binPath, "-n", "70", "-d", "-c")
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -199,8 +190,8 @@ func TestCLI_Formatting(t *testing.T) {
 	}
 
 	outStr := string(output)
-	// F(70) is 190,392,490,709,135 once grouped with thousands separators.
-	if !strings.Contains(outStr, "190,392,490,709,135") {
-		t.Errorf("Result not correctly formatted with commas.\nGot:\n%s", outStr)
+	// F(70) = 190392490709135 -> 1.903925e+14 (48 bits)
+	if !strings.Contains(outStr, "1.903925e+14") || !strings.Contains(outStr, "48 bits") {
+		t.Errorf("Result missing O(1) scientific or bit-size metadata.\nGot:\n%s", outStr)
 	}
 }

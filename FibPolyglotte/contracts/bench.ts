@@ -16,7 +16,9 @@ const SCENARIOS: [name: string, args: string[]][] = [
   ['matrix 100000', ['--algo', 'matrix', '100000']],
   ['iterative 100000', ['--algo', 'iterative', '100000']],
   ['all 100000', ['--algo', 'all', '100000']],
-  ['liste 10000', ['--list', '10000']],
+  ['liste 10000 (bin)', ['--list', '10000']],
+  ['liste 10000 (exp)', ['--list', '10000', '--exp']],
+  ['liste 10000 (none)', ['--list', '10000', '--format', 'none']],
 ];
 
 // La médiane de toute mesure du banc (A, B et B − A). Un nombre pair : la moyenne des deux éléments centraux, car l'élément haut

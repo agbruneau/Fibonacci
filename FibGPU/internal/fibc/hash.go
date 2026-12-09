@@ -15,7 +15,6 @@ import (
 )
 
 const (
-	mod10e18          uint64 = 1_000_000_000_000_000_000
 	analyzeChunkLog2         = 15
 	analyzeChunkLimbs uint64 = 1 << analyzeChunkLog2
 	parallelMinLimbs  uint64 = 8192
@@ -27,20 +26,83 @@ type Summary struct {
 	Bitlen   uint64
 	NumLimbs uint64
 	SHA256   string
-	Mod10e18 string
 	TopLimbs []uint64
 	Residues []uint64
 }
 
 // Analyze streams an uncompressed FIBC v1 stream once, validating all 3 uniqueness
-// rules while computing SHA-256, F(n) mod 10^18, top limbs (up to 8), and F(n) mod p_i.
+// rules while computing SHA-256, top limbs (up to 8), and F(n) mod p_i.
 func Analyze(r io.Reader, primes []uint64) (Summary, error) {
 	return AnalyzeWithHeaderCheck(context.Background(), r, primes, nil)
 }
 
-// AnalyzeWithHeaderCheck streams an uncompressed FIBC v1 stream once, invoking onHeader
-// immediately after validating the 24-byte header and checking ctx between 256 KiB chunks.
+// AnalyzeWithHeaderCheck streams an uncompressed single-frame FIBC v1 stream once,
+// invoking onHeader immediately after validating the 24-byte header, checking ctx
+// between 256 KiB chunks, and rejecting any trailing bytes.
 func AnalyzeWithHeaderCheck(ctx context.Context, r io.Reader, primes []uint64, onHeader func(Header) error) (Summary, error) {
+	sum, err := analyzeSingleFrame(ctx, r, primes, onHeader, false)
+	if err != nil {
+		return Summary{}, err
+	}
+	if eofErr := assertEOF(r); eofErr != nil {
+		return Summary{}, eofErr
+	}
+	return sum, nil
+}
+
+// AnalyzeFrame reads and validates one FIBC v1 frame from a potentially multi-frame stream.
+// It returns io.EOF cleanly when no further frame starts at the current boundary.
+func AnalyzeFrame(ctx context.Context, r io.Reader, primes []uint64, onHeader func(Header) error) (Summary, error) {
+	return analyzeSingleFrame(ctx, r, primes, onHeader, true)
+}
+
+// ForEachFrame streams a concatenated multi-frame FIBC v1 stream and invokes fn for each frame.
+// An empty stream (zero frames) returns ErrInvalidFormat.
+func ForEachFrame(ctx context.Context, r io.Reader, primes []uint64, fn func(Summary) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	count := 0
+	for {
+		sum, err := AnalyzeFrame(ctx, r, primes, nil)
+		if err != nil {
+			if err == io.EOF {
+				if count == 0 {
+					return fmt.Errorf("%w: empty FIBC stream", ErrInvalidFormat)
+				}
+				return nil
+			}
+			return err
+		}
+		count++
+		if fn != nil {
+			if cbErr := fn(sum); cbErr != nil {
+				return cbErr
+			}
+		}
+	}
+}
+
+// AnalyzeStream decodes and validates all frames in a multi-frame FIBC v1 stream.
+func AnalyzeStream(ctx context.Context, r io.Reader, primes []uint64) ([]Summary, error) {
+	var out []Summary
+	err := ForEachFrame(ctx, r, primes, func(s Summary) error {
+		out = append(out, s)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func analyzeSingleFrame(
+	ctx context.Context,
+	r io.Reader,
+	primes []uint64,
+	onHeader func(Header) error,
+	allowCleanEOF bool,
+) (Summary, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -48,7 +110,16 @@ func AnalyzeWithHeaderCheck(ctx context.Context, r io.Reader, primes []uint64, o
 		return Summary{}, err
 	}
 
-	hdr, rawHdr, err := ReadHeader(r)
+	var (
+		hdr    Header
+		rawHdr [HeaderSize]byte
+		err    error
+	)
+	if allowCleanEOF {
+		hdr, rawHdr, err = ReadHeaderOrEOF(r)
+	} else {
+		hdr, rawHdr, err = ReadHeader(r)
+	}
 	if err != nil {
 		return Summary{}, err
 	}
@@ -69,13 +140,10 @@ func AnalyzeWithHeaderCheck(ctx context.Context, r io.Reader, primes []uint64, o
 	if uErr := validateTopLimb(hdr.Limbs, hdr.Bitlen, topLimb); uErr != nil {
 		return Summary{}, uErr
 	}
-	if eofErr := assertEOF(r); eofErr != nil {
-		return Summary{}, eofErr
-	}
 
 	residues := make([]uint64, len(primes))
 	for i := range primes {
-		residues[i] = reducers[i+1].acc
+		residues[i] = reducers[i].acc
 	}
 
 	return Summary{
@@ -83,7 +151,6 @@ func AnalyzeWithHeaderCheck(ctx context.Context, r io.Reader, primes []uint64, o
 		Bitlen:   hdr.Bitlen,
 		NumLimbs: hdr.Limbs,
 		SHA256:   hex.EncodeToString(hasher.Sum(nil)),
-		Mod10e18: fmt.Sprintf("%018d", reducers[0].acc),
 		TopLimbs: topWindow,
 		Residues: residues,
 	}, nil
@@ -118,10 +185,12 @@ type modReducer struct {
 }
 
 func newModReducers(primes []uint64) []modReducer {
-	reducers := make([]modReducer, 1+len(primes))
-	reducers[0] = newModReducer(mod10e18)
+	if len(primes) == 0 {
+		return nil
+	}
+	reducers := make([]modReducer, len(primes))
 	for i, p := range primes {
-		reducers[i+1] = newModReducer(p)
+		reducers[i] = newModReducer(p)
 	}
 	return reducers
 }
@@ -252,7 +321,7 @@ func extractTopWindow(ring *[8]uint64, seen uint64) []uint64 {
 }
 
 func processChunk(raw []byte, limbs []uint64, updatePow, parallel bool, hasher hash.Hash, reducers []modReducer) {
-	if !parallel {
+	if !parallel || len(reducers) == 0 {
 		_, _ = hasher.Write(raw)
 		for i := range reducers {
 			reducers[i].feedChunk(limbs, updatePow)

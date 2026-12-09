@@ -375,12 +375,6 @@ func TestPublicEntryPointsNilAndEdgeGuards(t *testing.T) {
 	if _, err := SqrTo(z, nil); err == nil {
 		t.Error("SqrTo(z, nil) must return error")
 	}
-	if _, err := mulToUncached(nil, one, one); err == nil {
-		t.Error("mulToUncached(nil, 1, 1) must return error")
-	}
-	if _, err := sqrToUncached(nil, one); err == nil {
-		t.Error("sqrToUncached(nil, 1) must return error")
-	}
 
 	if got := FFTThresholdWords(); got <= 0 {
 		t.Errorf("FFTThresholdWords() = %d, want > 0", got)

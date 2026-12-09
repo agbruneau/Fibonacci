@@ -66,3 +66,23 @@ func finalizeBigIntWords(words []big.Word) *big.Int {
 	}
 	return new(big.Int).SetBits(words)
 }
+
+func extractTopLimbsFromWords(words []big.Word, maxKeep int) []uint64 {
+	if len(words) == 0 {
+		return nil
+	}
+	totalLimbs := (len(words) + 1) / 2
+	keep := min(totalLimbs, maxKeep)
+	start := totalLimbs - keep
+	out := make([]uint64, keep)
+	for i := 0; i < keep; i++ {
+		wIdx := (start + i) * 2
+		lo := uint64(words[wIdx])
+		var hi uint64
+		if wIdx+1 < len(words) {
+			hi = uint64(words[wIdx+1])
+		}
+		out[i] = lo | (hi << 32)
+	}
+	return out
+}

@@ -24,8 +24,10 @@
 
 namespace fibcuda {
 
-constexpr uint64_t MOD18 = 1000000000000000000ULL;
-constexpr uint64_t R64_MOD18 = 446744073709551616ULL; // 2^64 mod 10^18
+constexpr int SCI_MIN_PRECISION = 1;
+constexpr int SCI_MAX_PRECISION = 34;
+constexpr int SCI_DEFAULT_PRECISION = 7;
+constexpr size_t SCI_BUF_CAP = 64;
 
 __extension__ typedef unsigned __int128 u128_t;
 
@@ -737,67 +739,77 @@ inline bool write_fibc_file(const char* path, uint64_t n, uint64_t bitlen,
     return ok;
 }
 
-template <typename ReadChunkFn>
-inline bool compute_mod10e18_streamed(size_t num_limbs, ReadChunkFn read_chunk, char out[19],
-                                      size_t max_stage_limbs = NTT_HOST_STAGE_LIMBS) {
-    if (num_limbs == 0) {
-        std::snprintf(out, 19, "%018" PRIu64, uint64_t{0});
-        return true;
+inline bool write_fibc_frame_stream(FILE* fp, uint64_t n, uint64_t bitlen,
+                                    const uint64_t* limbs, size_t num_limbs) {
+    uint8_t hdr[24];
+    encode_fibc_header(hdr, n, bitlen);
+    if (std::fwrite(hdr, 1, sizeof(hdr), fp) != sizeof(hdr)) {
+        return false;
     }
-    if (max_stage_limbs == 0 || max_stage_limbs > NTT_HOST_STAGE_LIMBS) {
-        max_stage_limbs = NTT_HOST_STAGE_LIMBS;
-    }
-    size_t stage_cap = std::min(num_limbs, max_stage_limbs);
-    std::vector<uint64_t> stage(stage_cap);
-
-    uint64_t acc = 0ULL;
-    size_t rem = num_limbs;
-    while (rem > 0) {
-        size_t take = std::min(stage_cap, rem);
-        size_t start = rem - take;
-        if (!read_chunk(start, take, stage.data())) {
-            return false;
-        }
-        for (size_t i = take; i > 0; --i) {
-            uint64_t term = stage[i - 1] % MOD18;
-            __extension__ unsigned __int128 prod = static_cast<unsigned __int128>(acc) * R64_MOD18 + term;
-            acc = static_cast<uint64_t>(prod % MOD18);
-        }
-        rem = start;
-    }
-    std::snprintf(out, 19, "%018" PRIu64, acc);
-    return true;
-}
-
-inline void compute_mod10e18(const uint64_t* limbs, size_t num_limbs, char out[19]) {
-    uint64_t acc = 0ULL;
-    for (size_t i = num_limbs; i > 0; --i) {
-        uint64_t term = limbs[i - 1] % MOD18;
-        __extension__ unsigned __int128 prod = static_cast<unsigned __int128>(acc) * R64_MOD18 + term;
-        acc = static_cast<uint64_t>(prod % MOD18);
-    }
-    std::snprintf(out, 19, "%018" PRIu64, acc);
+    return write_limbs_raw_le(fp, limbs, num_limbs);
 }
 
 namespace detail {
 
-inline void u128_to_decimal(u128_t val, char* buf, size_t cap) {
-    char rev[48];
-    size_t n = 0;
+// floor(log10(2) * 2^64) = 0x4d104d427de7fbcc
+inline constexpr uint64_t SCI_LOG10_TWO_FRAC64 = 0x4d104d427de7fbccULL;
+
+inline u128_t pow10_u128_val(int k) {
+    u128_t r = 1;
+    for (int i = 0; i < k; ++i) {
+        r *= 10;
+    }
+    return r;
+}
+
+inline bool format_sci_mantissa(u128_t mant, uint64_t exp10, int precision, char* out, size_t cap) {
+    if (precision < SCI_MIN_PRECISION || precision > SCI_MAX_PRECISION) {
+        return false;
+    }
+    char digits[40];
+    for (int i = precision - 1; i >= 0; --i) {
+        digits[i] = static_cast<char>('0' + static_cast<int>(mant % 10));
+        mant /= 10;
+    }
+    digits[precision] = '\0';
+
+    int written = (precision == 1)
+        ? std::snprintf(out, cap, "%ce+%02" PRIu64, digits[0], exp10)
+        : std::snprintf(out, cap, "%c.%se+%02" PRIu64, digits[0], digits + 1, exp10);
+    return written > 0 && static_cast<size_t>(written) < cap;
+}
+
+inline bool format_sci_u128(u128_t val, int precision, char* out, size_t cap) {
     if (val == 0) {
-        buf[0] = '0';
-        buf[1] = '\0';
-        return;
+        if (cap < 2u) {
+            return false;
+        }
+        out[0] = '0';
+        out[1] = '\0';
+        return true;
     }
-    while (val > 0 && n < sizeof(rev)) {
-        rev[n++] = static_cast<char>('0' + static_cast<int>(val % 10));
-        val /= 10;
+    int e = 0;
+    u128_t p10 = 1;
+    while (e < 38 && p10 <= val / 10) {
+        p10 *= 10;
+        ++e;
     }
-    size_t out_len = 0;
-    while (n > 0 && out_len + 1 < cap) {
-        buf[out_len++] = rev[--n];
+    uint64_t exp10 = static_cast<uint64_t>(e);
+    if (e + 1 <= precision) {
+        return format_sci_mantissa(val * pow10_u128_val(precision - 1 - e), exp10, precision, out, cap);
     }
-    buf[out_len] = '\0';
+    u128_t div = pow10_u128_val(e + 1 - precision);
+    u128_t q = val / div;
+    u128_t r = val % div;
+    u128_t twice_r = r << 1;
+    if (twice_r > div || (twice_r == div && (q & 1) != 0)) {
+        q += 1;
+    }
+    if (q == pow10_u128_val(precision)) {
+        q = pow10_u128_val(precision - 1);
+        ++exp10;
+    }
+    return format_sci_mantissa(q, exp10, precision, out, cap);
 }
 
 struct Pow10TableEntry {
@@ -850,6 +862,50 @@ inline constexpr Pow10TableEntry POW10_2J_TABLE[40] = {
     {{0x9ba14c014719983aULL, 0xa7ce2b1fb042c1f2ULL, 0xeeea2f874ffb6697ULL, 0x8677c3b9a8785032ULL, 0x2a931758c40accc6ULL, 0x1e593719101bf9f5ULL, 0x19c0c41f39fdef90ULL, 0x0578a023fd7ef250ULL, 0xeec5eee5e0f3e972ULL, 0x9496abe4cf961d27ULL}, 1826249283483LL, false}
 };
 
+// Static 10^(-2^j) table for j in [0, 39] at 640-bit normalized floor precision.
+inline constexpr Pow10TableEntry INV_POW10_2J_TABLE[40] = {
+    {{0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL, 0xccccccccccccccccULL}, -3LL, false},
+    {{0x0a3d70a3d70a3d70ULL, 0x70a3d70a3d70a3d7ULL, 0xd70a3d70a3d70a3dULL, 0x3d70a3d70a3d70a3ULL, 0xa3d70a3d70a3d70aULL, 0x0a3d70a3d70a3d70ULL, 0x70a3d70a3d70a3d7ULL, 0xd70a3d70a3d70a3dULL, 0x3d70a3d70a3d70a3ULL, 0xa3d70a3d70a3d70aULL}, -6LL, false},
+    {{0x36113404ea4a8c15ULL, 0x71758e219652bd3cULL, 0x31f8a0902de00d1bULL, 0xaacd9e83e425aee6ULL, 0x0f27bb2fec56d5cfULL, 0x923a29c779a6b50bULL, 0x67381d7dbf487fcbULL, 0xc154c985f06f6944ULL, 0xd3c36113404ea4a8ULL, 0xd1b71758e219652bULL}, -13LL, false},
+    {{0xf289cac489dd3900ULL, 0xb5d437d025f2addcULL, 0x94406951a83e4d17ULL, 0x55091bdd8125039aULL, 0x8dd947039f9cbde6ULL, 0x5705755fd37a3b04ULL, 0x7068f3b46d2f8350ULL, 0x3d4d3d758161697cULL, 0xfdc20d2b36ba7c3dULL, 0xabcc77118461cefcULL}, -26LL, false},
+    {{0x04093289cd450e52ULL, 0x56f524448ae28440ULL, 0x9c549671fcf03cb3ULL, 0xb82b4f8baffdb8f6ULL, 0x858294ca267ae62dULL, 0xd6e012cf7fa7cf42ULL, 0x23ccd3484db670aaULL, 0xbf716c1add27f085ULL, 0x4c2ebe687989a9b3ULL, 0xe69594bec44de15bULL}, -53LL, false},
+    {{0xab3728ce177e120fULL, 0xf7c25fc97727ac4eULL, 0xd94d6dd8a0d48efcULL, 0xd185e627c28efd14ULL, 0x3c7ede8038a3b843ULL, 0x56760892162196afULL, 0x59e338e387ad8e28ULL, 0x0b5b1aa028ccd99eULL, 0x67de18eda5814af2ULL, 0xcfb11ead453994baULL}, -106LL, false},
+    {{0x0e64ecddac3e5db4ULL, 0x952506ec10215c1fULL, 0x20a045fea510b02aULL, 0xeeb11beaf4823361ULL, 0xe4926e2d6669a035ULL, 0x6f203147025d1129ULL, 0x0e128b5d938cfb3fULL, 0x2a1fee40d90aab31ULL, 0x3f2398d747b36224ULL, 0xa87fea27a539e9a5ULL}, -212LL, false},
+    {{0xb55b1c645bbecab3ULL, 0x0390e18dd2e30f0bULL, 0x484db2c791d9d77aULL, 0x30eacfefed54ddebULL, 0xee49e1c12e611caaULL, 0xf2f3a45f9009f3c9ULL, 0x4ed775fc49f27952ULL, 0xe26ca6063461fffaULL, 0xac7cb3f6d05ddbdeULL, 0xddd0467c64bce4a0ULL}, -425LL, false},
+    {{0x231bb409bd2f7b29ULL, 0x4e21885de07dff83ULL, 0x46e7e44227c7792aULL, 0x996c8440ac86a8a5ULL, 0x55f3dff45e1bdf17ULL, 0x7a730e52e6e74360ULL, 0x9b03537708b1648fULL, 0xa23e2ed27766e8ccULL, 0xfa911155fefb5308ULL, 0xc0314325637a1939ULL}, -850LL, false},
+    {{0x0e42132539a47d37ULL, 0x0c1ec3eb3e8e0a80ULL, 0xe83184600e906d64ULL, 0x47d7c1375d35bafbULL, 0xe0e47572dfadea99ULL, 0xfefde89b01e51068ULL, 0xd4c94a9da0693e0cULL, 0xe7317d62209b6a93ULL, 0x7132d332e3f204d4ULL, 0x9049ee32db23d21cULL}, -1700LL, false},
+    {{0x790c0220e8f0ea8aULL, 0xf904a16e256d8390ULL, 0x64822d873d4584f7ULL, 0x791d963cf9e43fbcULL, 0x62702807d10d8cfaULL, 0x5191a70f9e339aa9ULL, 0xc0eaff3755a2ddcdULL, 0xf53e94d1b2357c32ULL, 0x87a601586bd3f698ULL, 0xa2a682a5da57c0bdULL}, -3401LL, false},
+    {{0x3b2d324c69a75d44ULL, 0xf05788d4fd98d935ULL, 0x9c8c0d9077ecce4dULL, 0x2cba0316ecf72da5ULL, 0x0583c8fe05b57dc3ULL, 0xddddc0dfbb0d6f2cULL, 0x71aad59046c74249ULL, 0x8263ca5cbc774bd9ULL, 0x492512d4f2ead2cbULL, 0xceae534f34362de4ULL}, -6803LL, false},
+    {{0xbc5f7fd87ac90addULL, 0x9a57c17fb08da860ULL, 0xf22c3f4705668d3eULL, 0xb1e18621d364461aULL, 0x9834265791e1cf28ULL, 0x04e663ac16d51215ULL, 0x5e2d7403972f6f2bULL, 0x20305d0244e091baULL, 0x2de38123a1c3cffcULL, 0xa6dd04c8d2ce9fdeULL}, -13606LL, false},
+    {{0xeddff5c3600498dbULL, 0xee8cf7290ce77a0cULL, 0xfd7b1c7700eddd40ULL, 0xdc43411943b307d5ULL, 0x4628bee7c8b0d71aULL, 0x354824302cb9572cULL, 0x6e7ad89a55416d56ULL, 0xeef183849aee88f7ULL, 0x5d1d4fd85b05f4c2ULL, 0xd986c20b686da869ULL}, -27213LL, false},
+    {{0x02e314479a9d1b52ULL, 0x0703e028bb4d7845ULL, 0xbb9e5f8ec9886ef0ULL, 0xffe9c27e143dc2a9ULL, 0x1876005af6efa18bULL, 0x1a29f86c2138b9fdULL, 0xed3491e867b318b7ULL, 0x538a30f4bfe56662ULL, 0x456e9e094283bb25ULL, 0xb8d5bbe70e108517ULL}, -54426LL, false},
+    {{0x3a1ebe90abcd9538ULL, 0x832cf07567d339d4ULL, 0x6ad0b829e2c1238eULL, 0xb64206fe2d649b78ULL, 0x197a57c855637174ULL, 0x74a104cf5e82cd5bULL, 0xd31f7cb6ffc3e1d3ULL, 0xd2b17e716f5893a0ULL, 0x718e8c4ea73abf7cULL, 0x8573f08e5ca085e5ULL}, -108852LL, false},
+    {{0x67c01003531aa40aULL, 0xc2063b0ebd412f05ULL, 0x4b96bed6302e70b4ULL, 0x5d8179ee450f3086ULL, 0x1509a10228680295ULL, 0xcaac64f8d86be15aULL, 0x0947fbefe1b7e2e9ULL, 0x99f6b65165d787bfULL, 0x2591506b30320e73ULL, 0x8b2358ebdc628061ULL}, -217705LL, false},
+    {{0x663d0c8fbb3343afULL, 0x93d7eb61a9bdf612ULL, 0x19fba1dfefcc545cULL, 0x3219388138d6228fULL, 0x2090f8357dc75bc3ULL, 0x6c03ed24bfa41e54ULL, 0xfec838f9b5d01eacULL, 0xfb30d3b4168e9301ULL, 0x586003998e195e6dULL, 0x973ecee321687655ULL}, -435411LL, false},
+    {{0x68cf27fc33dff257ULL, 0xf54bbb4f65fe5cedULL, 0x6c81d64a73ddb6d3ULL, 0x6c131d936cdca200ULL, 0x3d261d335adec36eULL, 0xbdc54d6b86351fd6ULL, 0xee9191606531f7d5ULL, 0x4b17aa38482448caULL, 0xc34ec2f101cf3b1eULL, 0xb2b64ef19d3f7af4ULL}, -870823LL, false},
+    {{0x3c84d0cf7c85e4a5ULL, 0xf7a0053213a0fe96ULL, 0x33863168eabec522ULL, 0x78b4d5bcb998065fULL, 0x49060d93847ca8b3ULL, 0x1bcd350a0533757bULL, 0xa6559d3232f33a4dULL, 0xc6f9d80bb630b0f5ULL, 0xa9519efc0abb2f92ULL, 0xf9840f38ad1ffa36ULL}, -1741647LL, false},
+    {{0xe402e85ad8bca996ULL, 0xb00bd9b2571b5616ULL, 0x108ee75133467f7eULL, 0x890d9ff6b5e4a9aeULL, 0xbdbc5d0932326ed8ULL, 0x2cabe219b421307dULL, 0xecac054fb6919961ULL, 0xa8630850b3e120a3ULL, 0x50237f6053c66c1fULL, 0xf33229bbf4226e8eULL}, -3483294LL, false},
+    {{0x7fd0f0e55d91c7ccULL, 0xd9d3095330f00e5fULL, 0xebcbfbf06736315dULL, 0x0aef8cad038138f9ULL, 0x94c965ac8eaae3c7ULL, 0x2069391c2fe8b64dULL, 0xf9716db3aa167f96ULL, 0x3fc4acdcfcdff49bULL, 0xf64372a3e9a3ec8fULL, 0xe708450f25b27986ULL}, -6966588LL, false},
+    {{0x8d146fe938295d74ULL, 0x2914f37a66b30f0fULL, 0x4f5bbfe970ab06acULL, 0xa3b527dcef21ef55ULL, 0xcba67b06db7ef117ULL, 0x6ae3227f422decc1ULL, 0x8fef4a4e92797fc0ULL, 0x581ed04f436faed8ULL, 0xced72f3a6e270b32ULL, 0xd07fece5b99b9db0ULL}, -13933176LL, false},
+    {{0x1bc85226fc602726ULL, 0x34ff8aae8356271eULL, 0xde59e2473c6bafb8ULL, 0x2883cc92bd99caa6ULL, 0x65a9adc4b5997bc7ULL, 0x031d84abe93601e0ULL, 0xfdd93864ed0ff5cdULL, 0x9c87cd6a054df827ULL, 0x47434a707b36c936ULL, 0xa9d020e234c36502ULL}, -27866352LL, false},
+    {{0xd2d5431607aaea0dULL, 0x0fcff2f5545df32bULL, 0x0f454f47d6872623ULL, 0xa3d8719a90c8a1c0ULL, 0x3fadf2ec1033edb3ULL, 0xdf524c73fba6c61fULL, 0xb56952aa2eabca3dULL, 0x6af9b938d7657503ULL, 0x65d30b482a519e33ULL, 0xe148e9403af21be6ULL}, -55732705LL, false},
+    {{0x702d8fe779842f4bULL, 0x712f25a8dcf7eb74ULL, 0x00e40cbe77a6be66ULL, 0x14ea5d3c3dbdc811ULL, 0x7648075c735dae1aULL, 0xc4da26d7bad66e8fULL, 0xc33c22e59a8e6eefULL, 0xc57687f85d2f8ba3ULL, 0xee0032b56fd0d410ULL, 0xc6413ec6f044b8a4ULL}, -111465410LL, false},
+    {{0xcd9fd8a25da88352ULL, 0x001ad7a0b468f2f6ULL, 0x649886e7d08769daULL, 0xde9a1f300ed6f194ULL, 0x4f520c84dffd7b99ULL, 0xb2d4fdbe908e8223ULL, 0xc678f5942a77f1bbULL, 0xf82ce6290efe214eULL, 0xb927999a85047278ULL, 0x9988fdbcac15477eULL}, -222930820LL, false},
+    {{0x4bfe38b647399d42ULL, 0xce7283d01eba21dcULL, 0xc77951d7c264bd06ULL, 0xac85e875571eec71ULL, 0x68a675b3992e358fULL, 0x858c4560b65cbccbULL, 0xb33ba591b74fb61fULL, 0xf0531f32363d806eULL, 0x64684b3a6d019783ULL, 0xb82a1134334d7a81ULL}, -445861641LL, false},
+    {{0xf577e6082ce8b3d2ULL, 0x0da0c57da9f3add7ULL, 0xad630cd80a4e4b46ULL, 0xf259704da4f2a0dcULL, 0xd31ae12af1e85499ULL, 0x9ea89e16c3d386c3ULL, 0x5e34625e3e6b214fULL, 0x284cc701083cc9bcULL, 0x5ed1c885cab1ea5aULL, 0x847c7fa4b0082efbULL}, -891723282LL, false},
+    {{0xbf4fdd91a421bd69ULL, 0x52b47e5daee27d6eULL, 0x8b1e089876b66749ULL, 0x20eac8cee2bc7227ULL, 0x829f942dc107a869ULL, 0x79115b52ecfcbf14ULL, 0x3ef259a0f94c0325ULL, 0x61fe85a5efaf4abcULL, 0xbee21a0cee2e5c96ULL, 0x8921405b796f91f5ULL}, -1783446565LL, false},
+    {{0xf6036fd0b4cc96fbULL, 0x4bdeb19623c6c565ULL, 0xcd64b26dd8da01fdULL, 0xfd4f42f813aeb705ULL, 0xeb543cce64a77a01ULL, 0x0c275267917cc954ULL, 0x855903ab3fc0affaULL, 0x67c7f67619951275ULL, 0xff2105db099b2c56ULL, 0x92e936671f792cc7ULL}, -3566893131LL, false},
+    {{0xab525d2a433f322eULL, 0x0c6a7c72e89d6a85ULL, 0x51d205f4fd67b80eULL, 0x6c3841d7f5525f5cULL, 0x3524df672bc8485eULL, 0xb1f33faf5b08e4d5ULL, 0xb7a2c4e58fc650a9ULL, 0x1075fb3a682ba22bULL, 0x32aa1f1f0ecc43daULL, 0xa89dad03665a58f2ULL}, -7133786263LL, false},
+    {{0xeca78ef2e0b2a7e6ULL, 0xe1375443ca985086ULL, 0x2195910cdcf6de31ULL, 0xb925105fd90d90f6ULL, 0x3b58c37dc05d945dULL, 0xbc2308718fdaefe5ULL, 0xf7062a90048ccb3cULL, 0x8c833f34098b48d8ULL, 0x4da5f4db6e47196eULL, 0xde1ea86442df6fe1ULL}, -14267572527LL, false},
+    {{0x21a2b3fc0f19a96bULL, 0x5df8ea6ba42d4165ULL, 0x96974dffb00a4de1ULL, 0xbcc944c49c6cb3e0ULL, 0xbfb35405c670202bULL, 0x070f3af0370cd13dULL, 0x137872c2ae283528ULL, 0x654c446177b87ad8ULL, 0x8e591e34b92c75f2ULL, 0xc0b92fb9ca3ef172ULL}, -28535145054LL, false},
+    {{0x3b29c5b51ec483e1ULL, 0xd7e7eb868acf2a66ULL, 0xde8a001146f1d226ULL, 0x72b80cb7ba543634ULL, 0x925601f7396f71a2ULL, 0x0b744646045366b6ULL, 0x46a04c68837c2915ULL, 0xbd034c243e61b536ULL, 0xd87fd675d3b5d17cULL, 0x91164d8cb2ca783dULL}, -57070290108LL, false},
+    {{0x9eb48f8ea7add6e0ULL, 0xde3e1a29a6883982ULL, 0xf38344829a3d4a7fULL, 0x3e9fbbfe89e1dd12ULL, 0x49869208a755d21bULL, 0xf2c1c347acbec895ULL, 0xc8b3084cfee7ccaaULL, 0x8fbbf3272dc06e21ULL, 0x2111dc48081e8d5aULL, 0xa4748b959c6c0fc9ULL}, -114140580217LL, false},
+    {{0x898ad2a1db50d154ULL, 0x60bd5e26e7c40217ULL, 0x2984cd47aebab54aULL, 0xa4a9478109ce988fULL, 0xd2f443e33d5e03d2ULL, 0x3491ff4d9e8e8938ULL, 0x5294ab7c2dc3a973ULL, 0xe834030f0496bafaULL, 0x9e4f0aa0855401caULL, 0xd34b0fccf8380ae9ULL}, -228281160435LL, false},
+    {{0x2aa5cfa832e1b08bULL, 0x003d7eec0d272b34ULL, 0xfb06f10dfa2cabdeULL, 0xaffb37917883060dULL, 0xbb7833759f0d69b9ULL, 0xcfaca78805591d9fULL, 0x6bc39569e65ed391ULL, 0x40eb1279996e3051ULL, 0x9b1e741fd073d65dULL, 0xae64d20e243f7c06ULL}, -456562320870LL, false},
+    {{0x11d63cb4224816e2ULL, 0x61055aa9c35d337cULL, 0x1530a74d87c58be7ULL, 0x72351b688f1ff2cdULL, 0x2db7e35e30c8f253ULL, 0xfe991a729fa36c47ULL, 0xafbdaed44709288cULL, 0xa75414e456cb3514ULL, 0x0729cefa12110eecULL, 0xed9a6a80015ba4e4ULL}, -913124641741LL, false},
+    {{0x24e893a982cb380cULL, 0x3d28649f72f0fa10ULL, 0xaf72f8155c3b9514ULL, 0xbbb15131f7622bf6ULL, 0xb687848a4e92beb0ULL, 0x32e31c57996e2762ULL, 0x209089c6a5008244ULL, 0xc1bf460b004c347cULL, 0xd7cf99963fe7c2d1ULL, 0xdc87465550d392b1ULL}, -1826249283482LL, false}
+};
+
 // Fixed-width normalized positive float: value = (mant / 2^(64*W)) * 2^exp2, top bit mant[W-1] == 1.
 template <size_t W>
 struct BigFloat {
@@ -864,8 +920,8 @@ struct BigFloat {
         return r;
     }
 
-    static BigFloat from_table(int j, bool round_up) {
-        const Pow10TableEntry& e = POW10_2J_TABLE[j];
+    static BigFloat from_table(const Pow10TableEntry (&tbl)[40], int j, bool round_up) {
+        const Pow10TableEntry& e = tbl[j];
         BigFloat r;
         constexpr size_t offset = 10 - W;
         for (size_t i = 0; i < W; ++i) {
@@ -874,10 +930,12 @@ struct BigFloat {
         r.exp2 = e.exp2;
         if (round_up) {
             bool truncated_nonzero = !e.exact;
-            for (size_t i = 0; i < offset; ++i) {
-                if (e.mant[i] != 0ULL) {
-                    truncated_nonzero = true;
-                    break;
+            if constexpr (offset > 0) {
+                for (size_t i = 0; i < offset; ++i) {
+                    if (e.mant[i] != 0ULL) {
+                        truncated_nonzero = true;
+                        break;
+                    }
                 }
             }
             if (truncated_nonzero) {
@@ -920,16 +978,13 @@ struct BigFloat {
         for (size_t i = 0; i < W; ++i) {
             uint64_t carry = 0ULL;
             for (size_t j = 0; j < W; ++j) {
-                __extension__ unsigned __int128 cur =
-                    static_cast<unsigned __int128>(a.mant[i]) * b.mant[j] +
-                    prod[i + j] + carry;
+                u128_t cur = static_cast<u128_t>(a.mant[i]) * b.mant[j] + prod[i + j] + carry;
                 prod[i + j] = static_cast<uint64_t>(cur);
                 carry = static_cast<uint64_t>(cur >> 64);
             }
             prod[i + W] += carry;
         }
 
-        // Since both inputs have top bit set (in [0.5, 1)), product top limb is in [0.25, 1).
         bool top_bit = (prod[2 * W - 1] >> 63) != 0ULL;
         BigFloat res;
         res.exp2 = a.exp2 + b.exp2 - (top_bit ? 0 : 1);
@@ -967,117 +1022,56 @@ struct BigFloat {
         return res;
     }
 
-    static BigFloat div(const BigFloat& a, const BigFloat& b, bool round_up) {
-        std::array<uint64_t, W + 1> rem{};
-        for (size_t i = 0; i < W; ++i) {
-            rem[i] = a.mant[i];
-        }
-        rem[W] = 0ULL;
+    static BigFloat mul_small(const BigFloat& f, uint64_t m, bool round_up) {
+        BigFloat mf{};
+        mf.mant.fill(0);
+        unsigned int bl = static_cast<unsigned int>(u64_bitlen(m));
+        mf.mant[W - 1] = m << (64u - bl);
+        mf.exp2 = static_cast<int64_t>(bl);
+        return mul(f, mf, round_up);
+    }
 
-        auto ge_b = [&]() -> bool {
-            if (rem[W] != 0ULL) {
-                return true;
+    bool floor_u128_with_frac(u128_t& out_floor, bool& out_has_frac) const {
+        out_has_frac = false;
+        if (exp2 <= 0) {
+            out_floor = 0;
+            out_has_frac = true;
+            return true;
+        }
+        if (exp2 > 128) {
+            return false;
+        }
+        uint64_t top0 = mant[W - 1];
+        uint64_t top1 = mant[W - 2];
+        if (exp2 <= 64) {
+            unsigned int sh = static_cast<unsigned int>(64 - exp2);
+            out_floor = static_cast<u128_t>(top0 >> sh);
+            if (sh > 0u && (top0 & ((1ULL << sh) - 1ULL)) != 0ULL) {
+                out_has_frac = true;
             }
-            for (size_t i = W; i > 0; --i) {
-                if (rem[i - 1] != b.mant[i - 1]) {
-                    return rem[i - 1] > b.mant[i - 1];
+            for (size_t i = 0; i + 1 < W && !out_has_frac; ++i) {
+                if (mant[i] != 0ULL) {
+                    out_has_frac = true;
                 }
             }
             return true;
-        };
-        auto sub_b = [&]() {
-            uint64_t borrow = 0ULL;
-            for (size_t i = 0; i < W; ++i) {
-                uint64_t bi = b.mant[i];
-                uint64_t diff = rem[i] - bi - borrow;
-                borrow = (rem[i] < bi + borrow || (borrow && bi == UINT64_MAX)) ? 1ULL : 0ULL;
-                rem[i] = diff;
-            }
-            rem[W] -= borrow;
-        };
-        auto shl1_rem = [&]() {
-            uint64_t carry = 0ULL;
-            for (size_t i = 0; i <= W; ++i) {
-                uint64_t next_c = rem[i] >> 63;
-                rem[i] = (rem[i] << 1) | carry;
-                carry = next_c;
-            }
-        };
-
-        BigFloat res;
-        res.mant.fill(0);
-        bool a_ge_b = ge_b();
-        res.exp2 = a.exp2 - b.exp2 + (a_ge_b ? 1 : 0);
-        if (!a_ge_b) {
-            shl1_rem();
         }
-
-        const size_t total_bits = W * 64;
-        for (size_t bit = total_bits; bit > 0; --bit) {
-            size_t idx = bit - 1;
-            if (ge_b()) {
-                sub_b();
-                res.mant[idx / 64] |= (1ULL << (idx % 64));
-            }
-            if (idx > 0) {
-                shl1_rem();
+        unsigned int sh = static_cast<unsigned int>(128 - exp2);
+        if (sh == 0u) {
+            out_floor = (static_cast<u128_t>(top0) << 64) | static_cast<u128_t>(top1);
+        } else {
+            uint64_t hi = top0 >> sh;
+            uint64_t lo = (top0 << (64u - sh)) | (top1 >> sh);
+            out_floor = (static_cast<u128_t>(hi) << 64) | static_cast<u128_t>(lo);
+            if ((top1 & ((1ULL << sh) - 1ULL)) != 0ULL) {
+                out_has_frac = true;
             }
         }
-
-        if (round_up) {
-            bool rem_nonzero = false;
-            for (size_t i = 0; i <= W; ++i) {
-                if (rem[i] != 0ULL) {
-                    rem_nonzero = true;
-                    break;
-                }
-            }
-            if (rem_nonzero) {
-                res.inc_ulp();
-            }
-        }
-        return res;
-    }
-
-    // Extract floor(this) if value is in [0, 2^64).
-    bool floor_u64(uint64_t* out) const {
-        if (exp2 <= 0) {
-            *out = 0ULL;
-            return true;
-        }
-        if (exp2 > 64) {
-            return false;
-        }
-        unsigned int shift = 64u - static_cast<unsigned int>(exp2);
-        *out = mant[W - 1] >> shift;
-        return true;
-    }
-
-    // Extract ceil(this) if value is in (0, 2^64).
-    bool ceil_u64(uint64_t* out) const {
-        if (exp2 <= 0) {
-            *out = 1ULL;
-            return true;
-        }
-        if (exp2 > 64) {
-            return false;
-        }
-        unsigned int shift = 64u - static_cast<unsigned int>(exp2);
-        uint64_t floor_v = mant[W - 1] >> shift;
-        bool frac = false;
-        if (shift > 0 && (mant[W - 1] & ((1ULL << shift) - 1ULL)) != 0ULL) {
-            frac = true;
-        }
-        for (size_t i = 0; i + 1 < W; ++i) {
+        for (size_t i = 0; i + 2 < W && !out_has_frac; ++i) {
             if (mant[i] != 0ULL) {
-                frac = true;
-                break;
+                out_has_frac = true;
             }
         }
-        if (frac && floor_v == UINT64_MAX) {
-            return false;
-        }
-        *out = floor_v + (frac ? 1ULL : 0ULL);
         return true;
     }
 };
@@ -1089,12 +1083,12 @@ struct BigInterval {
 };
 
 template <size_t W>
-inline BigInterval<W> pow10_interval(uint64_t exp10) {
+inline BigInterval<W> pow10_interval_tbl(const Pow10TableEntry (&tbl)[40], uint64_t exp10) {
     BigInterval<W> acc{BigFloat<W>::one(), BigFloat<W>::one()};
     for (int j = 0; j < 40 && exp10 > 0ULL; ++j) {
         if ((exp10 >> j) & 1ULL) {
-            BigFloat<W> fj_lo = BigFloat<W>::from_table(j, false);
-            BigFloat<W> fj_hi = BigFloat<W>::from_table(j, true);
+            BigFloat<W> fj_lo = BigFloat<W>::from_table(tbl, j, false);
+            BigFloat<W> fj_hi = BigFloat<W>::from_table(tbl, j, true);
             acc.lo = BigFloat<W>::mul(acc.lo, fj_lo, false);
             acc.hi = BigFloat<W>::mul(acc.hi, fj_hi, true);
         }
@@ -1102,9 +1096,87 @@ inline BigInterval<W> pow10_interval(uint64_t exp10) {
     return acc;
 }
 
+template <size_t W>
+inline bool resolve_normal_sci(const BigFloat<W>& x_lo, const BigFloat<W>& x_hi,
+                               uint64_t e, int precision, char* out, size_t cap) {
+    uint64_t p_minus_1 = static_cast<uint64_t>(precision - 1);
+    if (e < p_minus_1) {
+        return false;
+    }
+    BigInterval<W> inv = pow10_interval_tbl<W>(INV_POW10_2J_TABLE, e - p_minus_1);
+    BigFloat<W> m_lo = BigFloat<W>::mul(x_lo, inv.lo, false);
+    BigFloat<W> m_hi = BigFloat<W>::mul(x_hi, inv.hi, true);
+
+    BigFloat<W> two_m_lo = m_lo;
+    two_m_lo.exp2 += 1;
+    BigFloat<W> two_m_hi = m_hi;
+    two_m_hi.exp2 += 1;
+
+    u128_t f_lo = 0, f_hi = 0;
+    bool frac_lo = false, frac_hi = false;
+    if (!two_m_lo.floor_u128_with_frac(f_lo, frac_lo) ||
+        !two_m_hi.floor_u128_with_frac(f_hi, frac_hi)) {
+        return false;
+    }
+
+    u128_t cand = (f_lo + 1) >> 1;
+    u128_t two_cand = cand << 1;
+    u128_t two_cand_m1 = two_cand - 1;
+    bool gt_lower = (f_lo > two_cand_m1) || (f_lo == two_cand_m1 && frac_lo);
+    bool lt_upper = (f_hi <= two_cand);
+    if (!gt_lower || !lt_upper) {
+        return false;
+    }
+
+    u128_t p10 = pow10_u128_val(precision);
+    u128_t p10_m1 = pow10_u128_val(precision - 1);
+    if (cand == p10) {
+        cand = p10_m1;
+        ++e;
+    }
+    if (cand < p10_m1 || cand >= p10) {
+        return false;
+    }
+    return format_sci_mantissa(cand, e, precision, out, cap);
+}
+
+template <size_t W>
+inline bool resolve_rollover_sci(const BigFloat<W>& x_lo, const BigFloat<W>& x_hi,
+                                 uint64_t e_next, int precision, char* out, size_t cap) {
+    uint64_t p_minus_1 = static_cast<uint64_t>(precision - 1);
+    if (e_next < p_minus_1) {
+        return false;
+    }
+    BigInterval<W> inv = pow10_interval_tbl<W>(INV_POW10_2J_TABLE, e_next - p_minus_1);
+    BigFloat<W> m_lo = BigFloat<W>::mul(x_lo, inv.lo, false);
+    BigFloat<W> m_hi = BigFloat<W>::mul(x_hi, inv.hi, true);
+
+    BigFloat<W> twenty_m_lo = BigFloat<W>::mul_small(m_lo, 5ULL, false);
+    twenty_m_lo.exp2 += 2;
+    BigFloat<W> two_m_hi = m_hi;
+    two_m_hi.exp2 += 1;
+
+    u128_t f_lo20 = 0, f_hi2 = 0;
+    bool frac_lo20 = false, frac_hi2 = false;
+    if (!twenty_m_lo.floor_u128_with_frac(f_lo20, frac_lo20) ||
+        !two_m_hi.floor_u128_with_frac(f_hi2, frac_hi2)) {
+        return false;
+    }
+
+    u128_t base = pow10_u128_val(precision - 1);
+    u128_t lower = base * 20 - 1;
+    u128_t upper = base << 1;
+    bool gt_lower = (f_lo20 > lower) || (f_lo20 == lower && frac_lo20);
+    bool lt_upper = (f_hi2 <= upper);
+    if (!gt_lower || !lt_upper) {
+        return false;
+    }
+    return format_sci_mantissa(base, e_next, precision, out, cap);
+}
+
 template <size_t W, unsigned int WindowBits>
-inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_t bitlen,
-                             char out[19], size_t base_limb_offset = 0) {
+inline bool try_sci_window(const uint64_t* limbs, size_t window_count, uint64_t bitlen,
+                           int precision, char* out, size_t cap, size_t base_limb_offset = 0) {
     static_assert(WindowBits % 64u == 0u && WindowBits / 64u <= W, "window must fit in BigFloat");
     constexpr unsigned int nw = WindowBits / 64u;
     uint64_t shift = (bitlen > WindowBits) ? (bitlen - WindowBits) : 0ULL;
@@ -1133,8 +1205,6 @@ inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_
         top[j] = word;
     }
 
-    // Build normalized x_lo = top * 2^shift and x_hi = (top + 1) * 2^shift.
-    // Find the highest non-zero word so bitlen < WindowBits never shifts by 64.
     unsigned int hi_w = nw;
     while (hi_w > 0u && top[hi_w - 1u] == 0ULL) {
         --hi_w;
@@ -1155,253 +1225,226 @@ inline bool try_top18_window(const uint64_t* limbs, size_t window_count, uint64_
     x_lo.exp2 = static_cast<int64_t>(shift) + static_cast<int64_t>((hi_w - 1u) * 64u + top_bl);
 
     BigFloat<W> x_hi = x_lo;
-    uint64_t add_val = 1ULL << norm_sh;
-    uint64_t carry = add_val;
-    for (size_t idx = W - hi_w; idx < W && carry; ++idx) {
-        uint64_t next = x_hi.mant[idx] + carry;
-        carry = (next < x_hi.mant[idx]) ? 1ULL : 0ULL;
-        x_hi.mant[idx] = next;
-    }
-    if (carry) {
-        for (size_t idx = 0; idx + 1 < W; ++idx) {
-            x_hi.mant[idx] = (x_hi.mant[idx] >> 1) | (x_hi.mant[idx + 1] << 63);
+    if (shift > 0ULL) {
+        uint64_t carry = 1ULL << norm_sh;
+        for (size_t idx = W - hi_w; idx < W && carry; ++idx) {
+            uint64_t next = x_hi.mant[idx] + carry;
+            carry = (next < x_hi.mant[idx]) ? 1ULL : 0ULL;
+            x_hi.mant[idx] = next;
         }
-        x_hi.mant[W - 1] = (x_hi.mant[W - 1] >> 1) | (1ULL << 63);
-        x_hi.exp2 += 1;
+        if (carry) {
+            for (size_t idx = 0; idx + 1 < W; ++idx) {
+                x_hi.mant[idx] = (x_hi.mant[idx] >> 1) | (x_hi.mant[idx + 1] << 63);
+            }
+            x_hi.mant[W - 1] = (x_hi.mant[W - 1] >> 1) | (1ULL << 63);
+            x_hi.exp2 += 1;
+        }
     }
 
-    // Estimate e = floor(log10(x)) and verify strictly against 10^e <= x_lo < x_hi <= 10^(e+1).
-    constexpr long double LOG10_2 = 0.30102999566398119521373889L;
-    long double est_ld = static_cast<long double>(bitlen - 1ULL) * LOG10_2;
-    uint64_t e = (est_ld > 1.0L) ? static_cast<uint64_t>(est_ld) : 0ULL;
-
+    uint64_t e = static_cast<uint64_t>((static_cast<u128_t>(bitlen - 1ULL) * SCI_LOG10_TWO_FRAC64) >> 64);
     for (int iter = 0; iter < 4; ++iter) {
         if (e + 1ULL >= (1ULL << 40)) {
             return false;
         }
-        BigInterval<W> p_e = pow10_interval<W>(e);
-        BigInterval<W> p_ep1 = pow10_interval<W>(e + 1ULL);
+        BigInterval<W> p_e = pow10_interval_tbl<W>(POW10_2J_TABLE, e);
+        BigInterval<W> p_ep1 = pow10_interval_tbl<W>(POW10_2J_TABLE, e + 1ULL);
         if (BigFloat<W>::cmp(x_hi, p_e.lo) <= 0) {
             if (e == 0ULL) {
                 return false;
             }
-            e -= 1ULL;
+            --e;
             continue;
         }
         if (BigFloat<W>::cmp(x_lo, p_ep1.hi) >= 0) {
-            e += 1ULL;
+            ++e;
             continue;
         }
-        // Check strictly inside [10^e, 10^(e+1)) with no boundary straddle.
-        if (BigFloat<W>::cmp(x_lo, p_e.hi) < 0 || BigFloat<W>::cmp(x_hi, p_ep1.lo) > 0) {
-            return false;
+        if (BigFloat<W>::cmp(x_lo, p_e.hi) >= 0 && BigFloat<W>::cmp(x_hi, p_ep1.lo) <= 0) {
+            return resolve_normal_sci<W>(x_lo, x_hi, e, precision, out, cap);
         }
-        if (e < 17ULL) {
-            return false;
-        }
-        BigInterval<W> div_p = pow10_interval<W>(e - 17ULL);
-        BigFloat<W> m_lo = BigFloat<W>::div(x_lo, div_p.hi, false);
-        BigFloat<W> m_hi = BigFloat<W>::div(x_hi, div_p.lo, true);
-
-        uint64_t cand_lo = 0ULL;
-        uint64_t cand_hi_ceil = 0ULL;
-        if (!m_lo.floor_u64(&cand_lo) || !m_hi.ceil_u64(&cand_hi_ceil) || cand_hi_ceil == 0ULL) {
-            return false;
-        }
-        uint64_t cand_hi = cand_hi_ceil - 1ULL;
-        if (cand_lo == cand_hi && cand_lo >= 100000000000000000ULL && cand_lo < MOD18) {
-            std::snprintf(out, 19, "%018" PRIu64, cand_lo);
-            return true;
+        if (BigFloat<W>::cmp(x_lo, p_e.hi) >= 0 && BigFloat<W>::cmp(x_hi, p_ep1.lo) > 0) {
+            return resolve_rollover_sci<W>(x_lo, x_hi, e + 1ULL, precision, out, cap);
         }
         return false;
     }
     return false;
 }
 
-inline void mpn_norm_vec(std::vector<uint64_t>& v) {
-    while (!v.empty() && v.back() == 0ULL) {
-        v.pop_back();
+// Constant-time O(1) exact tie-breaker for <= 512-bit values (<= 8 limbs) on stack arrays.
+inline bool format_sci_exact_small(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen,
+                                   int precision, char* out, size_t cap) {
+    if (num_limbs == 0u || num_limbs > 8u || bitlen > 512ULL) {
+        return false;
     }
-}
-
-inline int mpn_cmp_vec(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
-    if (a.size() != b.size()) {
-        return (a.size() < b.size()) ? -1 : 1;
-    }
-    for (size_t i = a.size(); i > 0; --i) {
-        if (a[i - 1] != b[i - 1]) {
-            return (a[i - 1] < b[i - 1]) ? -1 : 1;
-        }
-    }
-    return 0;
-}
-
-inline std::vector<uint64_t> mpn_mul_vec(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
-    if (a.empty() || b.empty()) {
-        return {};
-    }
-    std::vector<uint64_t> r(a.size() + b.size(), 0ULL);
-    for (size_t i = 0; i < a.size(); ++i) {
+    auto mul10_small = [](uint64_t a[10], size_t& len) {
         uint64_t carry = 0ULL;
-        for (size_t j = 0; j < b.size(); ++j) {
-            __extension__ unsigned __int128 cur =
-                static_cast<unsigned __int128>(a[i]) * b[j] + r[i + j] + carry;
-            r[i + j] = static_cast<uint64_t>(cur);
+        for (size_t i = 0; i < len; ++i) {
+            u128_t cur = static_cast<u128_t>(a[i]) * 10u + carry;
+            a[i] = static_cast<uint64_t>(cur);
             carry = static_cast<uint64_t>(cur >> 64);
         }
-        r[i + b.size()] += carry;
-    }
-    mpn_norm_vec(r);
-    return r;
-}
-
-inline std::vector<uint64_t> mpn_pow10_vec(uint64_t exp10) {
-    std::vector<uint64_t> res{1ULL};
-    std::vector<uint64_t> base{10ULL};
-    while (exp10 > 0ULL) {
-        if (exp10 & 1ULL) {
-            res = mpn_mul_vec(res, base);
+        if (carry != 0ULL) {
+            a[len++] = carry;
         }
-        exp10 >>= 1;
-        if (exp10 > 0ULL) {
-            base = mpn_mul_vec(base, base);
+    };
+    auto cmp_small = [](const uint64_t* a, size_t an, const uint64_t* b, size_t bn) -> int {
+        while (an > 0 && a[an - 1] == 0ULL) --an;
+        while (bn > 0 && b[bn - 1] == 0ULL) --bn;
+        if (an != bn) return (an < bn) ? -1 : 1;
+        for (size_t i = an; i > 0; --i) {
+            if (a[i - 1] != b[i - 1]) return (a[i - 1] < b[i - 1]) ? -1 : 1;
+        }
+        return 0;
+    };
+
+    uint64_t e = static_cast<uint64_t>((static_cast<u128_t>(bitlen - 1ULL) * SCI_LOG10_TWO_FRAC64) >> 64);
+    uint64_t p10[10]{};
+    p10[0] = 1ULL;
+    size_t p10_len = 1u;
+    for (uint64_t k = 0; k < e; ++k) {
+        mul10_small(p10, p10_len);
+    }
+    for (;;) {
+        uint64_t nxt[10]{};
+        std::memcpy(nxt, p10, p10_len * sizeof(uint64_t));
+        size_t nxt_len = p10_len;
+        mul10_small(nxt, nxt_len);
+        if (cmp_small(limbs, num_limbs, nxt, nxt_len) >= 0) {
+            std::memcpy(p10, nxt, nxt_len * sizeof(uint64_t));
+            p10_len = nxt_len;
+            ++e;
+        } else {
+            break;
         }
     }
-    return res;
-}
-
-inline void mpn_sub_inplace(std::vector<uint64_t>& a, const std::vector<uint64_t>& b) {
-    uint64_t borrow = 0ULL;
-    for (size_t i = 0; i < a.size(); ++i) {
-        uint64_t bi = (i < b.size()) ? b[i] : 0ULL;
-        uint64_t diff = a[i] - bi - borrow;
-        borrow = (a[i] < bi + borrow || (borrow && bi == UINT64_MAX)) ? 1ULL : 0ULL;
-        a[i] = diff;
+    uint64_t p_minus_1 = static_cast<uint64_t>(precision - 1);
+    if (e <= p_minus_1) {
+        return false;
     }
-    mpn_norm_vec(a);
-}
-
-inline std::vector<uint64_t> mpn_div_vec(const std::vector<uint64_t>& num, const std::vector<uint64_t>& den) {
-    if (den.empty() || mpn_cmp_vec(num, den) < 0) {
-        return {};
+    uint64_t div10[10]{};
+    div10[0] = 1ULL;
+    size_t div_len = 1u;
+    for (uint64_t k = 0; k < e - p_minus_1; ++k) {
+        mul10_small(div10, div_len);
     }
-    uint64_t n_bits = limbs_bitlen(num.data(), num.size());
-    uint64_t d_bits = limbs_bitlen(den.data(), den.size());
-    size_t q_words = static_cast<size_t>((n_bits - d_bits) / 64ULL + 1ULL);
-    std::vector<uint64_t> q(q_words, 0ULL);
-    std::vector<uint64_t> rem;
-    rem.reserve(den.size() + 1);
 
-    for (uint64_t bit = n_bits; bit > 0; --bit) {
+    // Constant-time bitwise long division on <= 512 bits.
+    uint64_t rem[11]{};
+    size_t rem_len = 0u;
+    u128_t q = 0;
+    for (uint64_t bit = bitlen; bit > 0ULL; --bit) {
         uint64_t idx = bit - 1ULL;
-        uint64_t carry = (num[static_cast<size_t>(idx / 64ULL)] >> (idx % 64ULL)) & 1ULL;
-        for (size_t i = 0; i < rem.size(); ++i) {
-            uint64_t next_c = rem[i] >> 63;
+        uint64_t carry = (limbs[idx / 64ULL] >> (idx % 64ULL)) & 1ULL;
+        for (size_t i = 0; i < rem_len; ++i) {
+            uint64_t nc = rem[i] >> 63;
             rem[i] = (rem[i] << 1) | carry;
-            carry = next_c;
+            carry = nc;
         }
-        if (carry) {
-            rem.push_back(carry);
+        if (carry != 0ULL) {
+            rem[rem_len++] = carry;
         }
-        mpn_norm_vec(rem);
-        if (mpn_cmp_vec(rem, den) >= 0) {
-            mpn_sub_inplace(rem, den);
-            q[static_cast<size_t>(idx / 64ULL)] |= (1ULL << (idx % 64ULL));
+        q <<= 1;
+        if (cmp_small(rem, rem_len, div10, div_len) >= 0) {
+            uint64_t borrow = 0ULL;
+            for (size_t i = 0; i < rem_len; ++i) {
+                uint64_t bi = (i < div_len) ? div10[i] : 0ULL;
+                uint64_t diff = rem[i] - bi - borrow;
+                borrow = (rem[i] < bi + borrow || (borrow && bi == UINT64_MAX)) ? 1ULL : 0ULL;
+                rem[i] = diff;
+            }
+            while (rem_len > 0 && rem[rem_len - 1] == 0ULL) --rem_len;
+            q |= 1;
         }
     }
-    mpn_norm_vec(q);
-    return q;
-}
 
-inline bool top18_exact_division_fallback(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen, char out[19]) {
-    std::fprintf(stderr, "fib_cuda: top18_digits exact division fallback (bitlen=%" PRIu64 ")\n", bitlen);
-
-    constexpr long double LOG10_2 = 0.30102999566398119521373889L;
-    long double est_ld = static_cast<long double>(bitlen - 1ULL) * LOG10_2;
-    uint64_t e_est = (est_ld > 1.0L) ? static_cast<uint64_t>(est_ld) : 0ULL;
-    uint64_t exp17 = (e_est >= 17ULL) ? (e_est - 17ULL) : 0ULL;
-
-    std::vector<uint64_t> num(limbs, limbs + num_limbs);
-    mpn_norm_vec(num);
-    std::vector<uint64_t> div10 = mpn_pow10_vec(exp17);
-    std::vector<uint64_t> q = mpn_div_vec(num, div10);
-    if (q.empty() || q.size() > 2) {
-        return false;
+    // Double remainder to compare 2*rem vs div10 for exact half-to-even rounding.
+    uint64_t carry = 0ULL;
+    for (size_t i = 0; i < rem_len; ++i) {
+        uint64_t nc = rem[i] >> 63;
+        rem[i] = (rem[i] << 1) | carry;
+        carry = nc;
     }
-
-    __extension__ unsigned __int128 qval = q[0];
-    if (q.size() == 2) {
-        qval |= (static_cast<unsigned __int128>(q[1]) << 64);
+    if (carry != 0ULL) {
+        rem[rem_len++] = carry;
     }
-    char dec_buf[48];
-    u128_to_decimal(qval, dec_buf, sizeof(dec_buf));
-    size_t len = std::strlen(dec_buf);
-    if (len < 18) {
-        return false;
+    int c = cmp_small(rem, rem_len, div10, div_len);
+    if (c > 0 || (c == 0 && (q & 1) != 0)) {
+        q += 1;
     }
-    std::memcpy(out, dec_buf, 18);
-    out[18] = '\0';
-    return true;
+    if (q == pow10_u128_val(precision)) {
+        q = pow10_u128_val(precision - 1);
+        ++e;
+    }
+    return format_sci_mantissa(q, e, precision, out, cap);
 }
 
 } // namespace detail
 
-inline bool compute_top18(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen,
-                          char out[19], bool force_exact_fallback = false) {
-    if (bitlen == 0ULL || num_limbs == 0) {
+inline bool format_sci(const uint64_t* limbs, size_t num_limbs, uint64_t bitlen,
+                       int precision, char* out, size_t cap) {
+    if (out == nullptr || cap < 8u || precision < SCI_MIN_PRECISION || precision > SCI_MAX_PRECISION) {
+        return false;
+    }
+    if (bitlen == 0ULL || num_limbs == 0u) {
         out[0] = '0';
         out[1] = '\0';
         return true;
+    }
+    if (limbs == nullptr) {
+        return false;
     }
     if (bitlen <= 128ULL) {
-        __extension__ unsigned __int128 val = (num_limbs >= 2)
-            ? ((static_cast<unsigned __int128>(limbs[1]) << 64) | static_cast<unsigned __int128>(limbs[0]))
-            : static_cast<unsigned __int128>(limbs[0]);
-        char tmp[48];
-        detail::u128_to_decimal(val, tmp, sizeof(tmp));
-        size_t len = std::strlen(tmp);
-        if (len > 18u) {
-            len = 18u;
-        }
-        std::memcpy(out, tmp, len);
-        out[len] = '\0';
+        u128_t val = (num_limbs >= 2u)
+            ? ((static_cast<u128_t>(limbs[1]) << 64) | static_cast<u128_t>(limbs[0]))
+            : static_cast<u128_t>(limbs[0]);
+        return detail::format_sci_u128(val, precision, out, cap);
+    }
+    if (detail::try_sci_window<4, 128>(limbs, num_limbs, bitlen, precision, out, cap)) {
         return true;
     }
-    if (!force_exact_fallback) {
-        if (detail::try_top18_window<5, 128>(limbs, num_limbs, bitlen, out)) {
-            return true;
-        }
-        if (detail::try_top18_window<9, 256>(limbs, num_limbs, bitlen, out)) {
-            return true;
-        }
-        if (detail::try_top18_window<9, 512>(limbs, num_limbs, bitlen, out)) {
-            return true;
-        }
+    if (detail::try_sci_window<6, 256>(limbs, num_limbs, bitlen, precision, out, cap)) {
+        return true;
     }
-    return detail::top18_exact_division_fallback(limbs, num_limbs, bitlen, out);
+    if (detail::try_sci_window<10, 512>(limbs, num_limbs, bitlen, precision, out, cap)) {
+        return true;
+    }
+    if (bitlen <= 512ULL) {
+        return detail::format_sci_exact_small(limbs, num_limbs, bitlen, precision, out, cap);
+    }
+    return false;
 }
 
-inline bool compute_top18_from_top_window(const uint64_t* top_limbs, size_t window_count,
-                                          size_t total_limbs, uint64_t bitlen, char out[19]) {
-    if (bitlen == 0ULL || total_limbs == 0) {
+inline bool format_sci_from_top_window(const uint64_t* top_limbs, size_t window_count,
+                                       size_t total_limbs, uint64_t bitlen,
+                                       int precision, char* out, size_t cap) {
+    if (out == nullptr || cap < 8u || precision < SCI_MIN_PRECISION || precision > SCI_MAX_PRECISION) {
+        return false;
+    }
+    if (bitlen == 0ULL || total_limbs == 0u) {
         out[0] = '0';
         out[1] = '\0';
         return true;
     }
-    if (window_count == 0 || window_count > total_limbs || top_limbs == nullptr) {
+    if (window_count == 0u || window_count > total_limbs || top_limbs == nullptr) {
         return false;
     }
     size_t base_offset = total_limbs - window_count;
-    if (bitlen <= 128ULL && base_offset == 0) {
-        return compute_top18(top_limbs, window_count, bitlen, out, false);
+    if (base_offset == 0u && bitlen <= 128ULL) {
+        return format_sci(top_limbs, window_count, bitlen, precision, out, cap);
     }
-    if (detail::try_top18_window<5, 128>(top_limbs, window_count, bitlen, out, base_offset)) {
+    if (detail::try_sci_window<4, 128>(top_limbs, window_count, bitlen, precision, out, cap, base_offset)) {
         return true;
     }
-    if (detail::try_top18_window<9, 256>(top_limbs, window_count, bitlen, out, base_offset)) {
+    if (detail::try_sci_window<6, 256>(top_limbs, window_count, bitlen, precision, out, cap, base_offset)) {
         return true;
     }
-    return detail::try_top18_window<9, 512>(top_limbs, window_count, bitlen, out, base_offset);
+    if (detail::try_sci_window<10, 512>(top_limbs, window_count, bitlen, precision, out, cap, base_offset)) {
+        return true;
+    }
+    if (base_offset == 0u && bitlen <= 512ULL) {
+        return detail::format_sci_exact_small(top_limbs, window_count, bitlen, precision, out, cap);
+    }
+    return false;
 }
 
 } // namespace fibcuda

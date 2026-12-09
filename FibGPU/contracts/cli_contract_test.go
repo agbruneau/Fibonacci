@@ -124,6 +124,7 @@ func TestRootHelpAndVersionContract(t *testing.T) {
 
 	const expectedRootUsage = "" +
 		"usage: fibgpu run [OPTIONS] N\n" +
+		"       fibgpu list [OPTIONS] <N|A..B|n1,n2,...>\n" +
 		"       fibgpu verify [OPTIONS] <file.fibc>\n" +
 		"       fibgpu bench [OPTIONS] N [N...]\n" +
 		"       fibgpu colab <status|usage|stop-all|doctor> [OPTIONS]\n" +
@@ -351,8 +352,7 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		Bitlen   uint64 `json:"bitlen"`
 		NumLimbs uint64 `json:"num_limbs"`
 		SHA256   string `json:"sha256"`
-		Top18    string `json:"top18_digits"`
-		Mod18    string `json:"mod10e18"`
+		Sci      string `json:"sci"`
 	}
 	if uErr := json.Unmarshal(rawVectors, &vectors); uErr != nil {
 		t.Fatalf("unmarshal vectors.json: %v", uErr)
@@ -370,9 +370,9 @@ func TestVerifyGoldenZstdParityAndCorruptionContract(t *testing.T) {
 		if jErr := json.Unmarshal([]byte(stdout), &got); jErr != nil {
 			t.Fatalf("verify %s invalid JSON %q: %v", vec.File, stdout, jErr)
 		}
-		if got["schema_version"] != float64(1) || got["verified"] != true ||
-			got["sha256"] != vec.SHA256 || got["top18_digits"] != vec.Top18 ||
-			got["mod10e18"] != vec.Mod18 || got["challenge_primes_count"] != float64(8) ||
+		if got["schema_version"] != float64(2) || got["verified"] != true ||
+			got["sha256"] != vec.SHA256 || got["sci"] != vec.Sci ||
+			got["challenge_primes_count"] != float64(8) ||
 			got["fibcpu_cross_check"] != nil || got["parity_ok"] != nil {
 			t.Errorf("verify %s JSON mismatch: %v", vec.File, got)
 		}
@@ -491,7 +491,7 @@ func TestColabSubcommandContract(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 		t.Fatalf("colab doctor invalid JSON %q: %v", stdout, err)
 	}
-	if doc.SchemaVersion != 1 || doc.Action != "doctor" || len(doc.Checks) != 6 {
+	if doc.SchemaVersion != 2 || doc.Action != "doctor" || len(doc.Checks) != 6 {
 		t.Fatalf("unexpected colab doctor payload: %+v", doc)
 	}
 	wantIDs := []string{"wsl", "colab_cli", "ssh_key", "adc_scopes", "sessions_usage", "wsl_build_tools"}
@@ -563,7 +563,7 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		if jErr := json.Unmarshal([]byte(stdout), &got); jErr != nil {
 			t.Fatalf("run n=%s invalid JSON %q: %v", nArg, stdout, jErr)
 		}
-		if got["schema_version"] != float64(1) || got["verified"] != true ||
+		if got["schema_version"] != float64(2) || got["verified"] != true ||
 			got["cassini_ok"] != true || got["doubling_ok"] != true ||
 			got["fibcpu_cross_check"] != true || got["challenge_primes_count"] != float64(8) ||
 			got["cu_delta"] != float64(0) || got["accelerator"] != "local" || got["max_roe"] != nil {
@@ -571,14 +571,14 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 		}
 	}
 
-	// FM-18: --export-bin --zstd + --export-dec + verify --parity + fibcalc byte-for-byte parity.
+	// FM-18: --export-bin --zstd + verify --parity + fibcalc binary FIBC v1 parity.
 	expDir := t.TempDir()
 	outZst := filepath.Join(expDir, "fib_1000.fibc.zst")
-	outDec := filepath.Join(expDir, "fib_1000.dec")
+	outRaw := filepath.Join(expDir, "fib_1000.fibc")
 	rCode, _, rErr := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint",
-		"--fibcpu-bin", tmpFibcalc, "--export-bin", outZst, "--zstd", "--export-dec", outDec, "-q", "1000")
+		"--fibcpu-bin", tmpFibcalc, "--export-bin", outZst, "--zstd", "-q", "1000")
 	if rCode != 0 || rErr != "" {
-		t.Fatalf("run export n=1000 got code=%d stderr=%q", rCode, rErr)
+		t.Fatalf("run export zstd n=1000 got code=%d stderr=%q", rCode, rErr)
 	}
 	vCode, vOut, vErr := runBinary(t, "verify", "--parity", "--fibcpu-bin", tmpFibcalc, "--json", "-q", outZst)
 	if vCode != 0 || vErr != "" {
@@ -588,13 +588,39 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 	if jErr := json.Unmarshal([]byte(vOut), &vJSON); jErr != nil || vJSON["parity_ok"] != true {
 		t.Fatalf("verify --parity JSON mismatch: %q (%v)", vOut, jErr)
 	}
-	wantDec, fErr := exec.CommandContext(t.Context(), tmpFibcalc, "-n", "1000", "-algo", "fast", "-q", "-machine").Output()
-	if fErr != nil {
-		t.Fatalf("fibcalc decimal failed: %v", fErr)
+	r2Code, _, r2Err := runBinary(t, "run", "--target", "local", "--engine", "cpu-flint",
+		"--fibcpu-bin", tmpFibcalc, "--export-bin", outRaw, "-q", "1000")
+	if r2Code != 0 || r2Err != "" {
+		t.Fatalf("run export raw n=1000 got code=%d stderr=%q", r2Code, r2Err)
 	}
-	gotDec, dErr := os.ReadFile(outDec)
-	if dErr != nil || !bytes.Equal(gotDec, wantDec) {
-		t.Errorf("export-dec parity mismatch (err=%v)", dErr)
+	wantBin, fErr := exec.CommandContext(t.Context(), tmpFibcalc, "-n", "1000", "-algo", "fast", "-format", "bin", "-q").Output()
+	if fErr != nil {
+		t.Fatalf("fibcalc bin failed: %v", fErr)
+	}
+	gotBin, dErr := os.ReadFile(outRaw)
+	if dErr != nil || !bytes.Equal(gotBin, wantBin) {
+		t.Errorf("export-bin parity mismatch vs fibcalc (err=%v, got=%dB, want=%dB)", dErr, len(gotBin), len(wantBin))
+	}
+
+	// List subcommand contracts: range none/sci/bin+export-bin and arbitrary list.
+	listBin := filepath.Join(expDir, "list_0_10.fibc")
+	lCode, lOut, lErr := runBinary(t, "list", "--engine", "cpu-flint", "--format", "bin", "--export-bin", listBin, "--json", "-q", "0..10")
+	if lCode != 0 || lErr != "" {
+		t.Fatalf("list 0..10 --export-bin got code=%d stderr=%q", lCode, lErr)
+	}
+	var listJSON map[string]any
+	if jErr := json.Unmarshal([]byte(lOut), &listJSON); jErr != nil ||
+		listJSON["schema_version"] != float64(2) || listJSON["count"] != float64(11) ||
+		listJSON["last_n"] != float64(10) || listJSON["last_sci"] != "5.500000e+01" {
+		t.Fatalf("list 0..10 JSON mismatch: %q (%v)", lOut, jErr)
+	}
+	if rawListBin, rErr := os.ReadFile(listBin); rErr != nil || !bytes.HasPrefix(rawListBin, []byte("FIBC")) {
+		t.Errorf("list --export-bin did not produce valid FIBC stream (err=%v)", rErr)
+	}
+
+	lsCode, lsOut, lsErr := runBinary(t, "list", "--engine", "cpu-flint", "--sci", "--precision", "4", "-q", "0,1,10,94")
+	if lsCode != 0 || lsErr != "" || lsOut != "0\n1.000e+00\n5.500e+01\n1.974e+19\n" {
+		t.Errorf("list 0,1,10,94 --sci --precision 4 got code=%d out=%q err=%q", lsCode, lsOut, lsErr)
 	}
 
 	// FM-19: fib_flint --decompress-zstd (valid vs truncated) and RAM pre-allocation guard.
@@ -631,7 +657,7 @@ func TestLocalCPUFlintAndExportsContract(t *testing.T) {
 	badExport := filepath.Join(expDir, "should_not_exist.fibc")
 	badChalCmd := exec.CommandContext(t.Context(), flintBin, "--n", "10", "--export-bin", badExport)
 	badChalCmd.Stdin = strings.NewReader(
-		`{"type":"CHALLENGE","protocol_version":1,"primes":["5764607523034234889","6123456789012345773","6891234567890123467","7234567890123456823","7789012345678901279","8123456789012345743","8567890123456789067","9123456789012345697"]}` + "\n",
+		`{"type":"CHALLENGE","protocol_version":2,"primes":["5764607523034234889","6123456789012345773","6891234567890123467","7234567890123456823","7789012345678901279","8123456789012345743","8567890123456789067","9123456789012345697"]}` + "\n",
 	)
 	badChalErr := badChalCmd.Run()
 	var badChalExit *exec.ExitError
@@ -719,7 +745,7 @@ func TestLocalBenchContract(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
 		t.Fatalf("bench local invalid JSON %q: %v", stdout, err)
 	}
-	if decoded.SchemaVersion != 1 || decoded.Engine != "cpu-flint" || decoded.Target != "local" ||
+	if decoded.SchemaVersion != 2 || decoded.Engine != "cpu-flint" || decoded.Target != "local" ||
 		decoded.Accelerator != "local" || decoded.Warmup != 1 || decoded.Runs != 3 ||
 		decoded.CUBefore != nil || decoded.CUAfter != nil || decoded.CUDelta != 0 ||
 		len(decoded.Results) != 2 {
@@ -735,7 +761,7 @@ func TestLocalBenchContract(t *testing.T) {
 	}
 
 	rawOutJSON, err := os.ReadFile(outJSON)
-	if err != nil || !strings.Contains(string(rawOutJSON), `"schema_version":1`) {
+	if err != nil || !strings.Contains(string(rawOutJSON), `"schema_version":2`) {
 		t.Errorf("expected valid JSON in --out file %s (err=%v)", outJSON, err)
 	}
 

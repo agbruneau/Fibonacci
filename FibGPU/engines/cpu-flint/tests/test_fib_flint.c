@@ -28,16 +28,15 @@ static void test_golden_vectors(void) {
         uint64_t n;
         uint64_t bitlen;
         mp_size_t limbs;
-        const char *top18;
-        const char *mod18;
+        const char *sci7;
         const char *sha256;
     } cases[6] = {
-        {0ULL, 0ULL, 0, "0", "000000000000000000", "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a"},
-        {1ULL, 1ULL, 1, "1", "000000000000000001", "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9"},
-        {2ULL, 1ULL, 1, "1", "000000000000000001", "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e"},
-        {10ULL, 6ULL, 1, "55", "000000000000000055", "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
-        {93ULL, 64ULL, 1, "122001604151218767", "200160415121876738", "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
-        {94ULL, 65ULL, 2, "197402742198682231", "740274219868223167", "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"}
+        {0ULL, 0ULL, 0, "0", "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a"},
+        {1ULL, 1ULL, 1, "1.000000e+00", "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9"},
+        {2ULL, 1ULL, 1, "1.000000e+00", "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e"},
+        {10ULL, 6ULL, 1, "5.500000e+01", "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
+        {93ULL, 64ULL, 1, "1.220016e+19", "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
+        {94ULL, 65ULL, 2, "1.974027e+19", "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"}
     };
 
     for (size_t i = 0; i < 6; i++) {
@@ -51,77 +50,93 @@ static void test_golden_vectors(void) {
         assert_true(fib_fibc_compute_sha256(cases[i].n, pair.bitlen, pair.fn, pair.fn_len, sha) == 0, "sha256");
         assert_true(strcmp(sha, cases[i].sha256) == 0, "golden sha256 mismatch");
 
-        char top18[19];
-        assert_true(fib_compute_top18(pair.fn, pair.fn_len, pair.bitlen, top18, 0) == 0, "top18");
-        assert_true(strcmp(top18, cases[i].top18) == 0, "golden top18 mismatch");
-
-        char mod18[19];
-        fib_compute_mod10e18(pair.fn, pair.fn_len, mod18);
-        assert_true(strcmp(mod18, cases[i].mod18) == 0, "golden mod18 mismatch");
+        char sci[FIB_SCI_BUF_CAP];
+        assert_true(fib_format_sci(pair.fn, pair.fn_len, pair.bitlen, 7, sci, sizeof(sci)) == 0, "sci");
+        assert_true(strcmp(sci, cases[i].sci7) == 0, "golden sci7 mismatch");
 
         fib_pair_free(&pair);
     }
 }
 
-static void test_top18_and_radix_0_to_200(void) {
-    char tmp_path[] = "/tmp/fib_flint_test_dec_XXXXXX";
-    int fd = mkstemp(tmp_path);
-    assert_true(fd >= 0, "mkstemp dec");
-    close(fd);
+static void test_sci_and_list_modes(void) {
+    /* Verify half-to-even rounding, rollover, P=1..34, and 0..200 structural bounds. */
+    char sci[FIB_SCI_BUF_CAP];
+    mp_limb_t v9995 = 9995;
+    assert_true(fib_format_sci(&v9995, 1, 14, 3, sci, sizeof(sci)) == 0, "rollover 9995");
+    assert_true(strcmp(sci, "1.00e+04") == 0, "9995 -> 1.00e+04");
+
+    mp_limb_t v125 = 125;
+    assert_true(fib_format_sci(&v125, 1, 7, 2, sci, sizeof(sci)) == 0, "half-to-even 125");
+    assert_true(strcmp(sci, "1.2e+02") == 0, "125 -> 1.2e+02");
+
+    mp_limb_t v135 = 135;
+    assert_true(fib_format_sci(&v135, 1, 8, 2, sci, sizeof(sci)) == 0, "half-to-even 135");
+    assert_true(strcmp(sci, "1.4e+02") == 0, "135 -> 1.4e+02");
+
+    mp_limb_t v55 = 55;
+    assert_true(fib_format_sci(&v55, 1, 6, 1, sci, sizeof(sci)) == 0, "P=1 55");
+    assert_true(strcmp(sci, "6e+01") == 0, "55 P=1 -> 6e+01");
 
     for (uint64_t n = 0; n <= 200; n++) {
         fib_pair_t pair;
         assert_true(fib_compute_pair(n, &pair) == 0, "compute 0..200");
         assert_true(pair.doubling_ok == 1, "doubling_ok 0..200");
+        assert_true(fib_format_sci(pair.fn, pair.fn_len, pair.bitlen, 7, sci, sizeof(sci)) == 0, "sci7 0..200");
+        assert_true(fib_format_sci(pair.fn, pair.fn_len, pair.bitlen, 34, sci, sizeof(sci)) == 0, "sci34 0..200");
 
-        char top18_fast[19];
-        assert_true(fib_compute_top18(pair.fn, pair.fn_len, pair.bitlen, top18_fast, 0) == 0, "top18 fast");
-
-        assert_true(fib_export_decimal_file(tmp_path, pair.fn, pair.fn_len) == 0, "export dec");
-        FILE *fp = fopen(tmp_path, "rb");
-        assert_true(fp != NULL, "fopen dec");
-        char dec[256];
-        assert_true(fgets(dec, sizeof(dec), fp) != NULL, "fgets dec");
-        fclose(fp);
-        size_t len = strlen(dec);
-        if (len > 0 && dec[len - 1] == '\n') {
-            dec[--len] = '\0';
-        }
-        if (len > 18) {
-            dec[18] = '\0';
-        }
-        assert_true(strcmp(top18_fast, dec) == 0, "top18 fast vs radix decimal mismatch");
-
-        if (n >= 187) {
-            char top18_exact[19];
-            assert_true(fib_compute_top18(pair.fn, pair.fn_len, pair.bitlen, top18_exact, 1) == 0, "top18 exact fallback");
-            assert_true(strcmp(top18_exact, dec) == 0, "top18 exact fallback vs radix mismatch");
-        }
-
-        if (n == 87) {
-            assert_true(strlen(dec) == 18, "F(87) has 18 digits");
-        } else if (n == 88) {
-            assert_true(strcmp(top18_fast, "110008777836610193") == 0, "F(88) truncated to 18 digits");
-        } else if (n == 186) {
+        if (n == 186) {
             assert_true(pair.bitlen == 128ULL && pair.fn_len == 2, "F(186) is 128 bits");
         } else if (n == 187) {
             assert_true(pair.bitlen == 129ULL && pair.fn_len == 3, "F(187) is 129 bits");
         }
-
         fib_pair_free(&pair);
     }
 
-    /* Also test exact fallback on F(10000) */
     fib_pair_t p10k;
     assert_true(fib_compute_pair(10000ULL, &p10k) == 0, "compute 10000");
-    char t10k_fast[19], t10k_exact[19];
-    assert_true(fib_compute_top18(p10k.fn, p10k.fn_len, p10k.bitlen, t10k_fast, 0) == 0, "10k fast");
-    assert_true(fib_compute_top18(p10k.fn, p10k.fn_len, p10k.bitlen, t10k_exact, 1) == 0, "10k exact");
-    assert_true(strcmp(t10k_fast, t10k_exact) == 0, "10k fast == exact fallback");
-    assert_true(strcmp(t10k_fast, "336447648764317832") == 0, "F(10000) top18");
+    assert_true(fib_format_sci(p10k.fn, p10k.fn_len, p10k.bitlen, 7, sci, sizeof(sci)) == 0, "10k sci7");
+    assert_true(strcmp(sci, "3.364476e+2089") == 0, "F(10000) sci7");
+    assert_true(fib_format_sci(p10k.fn, p10k.fn_len, p10k.bitlen, 18, sci, sizeof(sci)) == 0, "10k sci18");
+    assert_true(strcmp(sci, "3.36447648764317833e+2089") == 0, "F(10000) sci18");
     fib_pair_free(&p10k);
 
-    unlink(tmp_path);
+    /* Test fib_list_range 0..200 in none, bin, and sci formats. */
+    fib_list_summary_t sum_none, sum_sub;
+    assert_true(fib_list_range(0ULL, 200ULL, FIB_LIST_FMT_NONE, 7, NULL, NULL, &sum_none) == 0, "list_range none");
+    assert_true(sum_none.count == 201ULL && sum_none.last_n == 200ULL && sum_none.last_bitlen == 138ULL, "list_range 0..200 summary");
+
+    FILE *bf = tmpfile();
+    assert_true(bf != NULL, "tmpfile bin list");
+    assert_true(fib_list_range(90ULL, 100ULL, FIB_LIST_FMT_BIN, 7, bf, NULL, &sum_sub) == 0, "list_range 90..100 bin");
+    assert_true(sum_sub.count == 11ULL && sum_sub.last_n == 100ULL && strcmp(sum_sub.last_sci, "3.542248e+20") == 0, "list_range 90..100 summary");
+    rewind(bf);
+    for (uint64_t k = 90ULL; k <= 100ULL; k++) {
+        uint8_t hdr[24];
+        assert_true(fread(hdr, 1, 24, bf) == 24, "read FIBC frame hdr");
+        uint64_t dec_n = 0, dec_bl = 0, dec_limbs = 0;
+        assert_true(fib_fibc_decode_header(hdr, &dec_n, &dec_bl, &dec_limbs) == 0, "decode FIBC frame hdr");
+        assert_true(dec_n == k, "frame n match");
+        mp_limb_t buf[4];
+        assert_true(dec_limbs <= 4 && fread(buf, sizeof(mp_limb_t), (size_t)dec_limbs, bf) == (size_t)dec_limbs, "read frame payload");
+    }
+    fclose(bf);
+
+    /* Test fib_list_stdin persistent worker loop. */
+    FILE *in_f = tmpfile();
+    FILE *sci_f = tmpfile();
+    assert_true(in_f != NULL && sci_f != NULL, "tmpfile list_stdin");
+    fputs("0\n1\n10\n94\n", in_f);
+    rewind(in_f);
+    fib_list_summary_t sum_in;
+    assert_true(fib_list_stdin(in_f, FIB_LIST_FMT_SCI, 7, NULL, sci_f, &sum_in) == 0, "list_stdin sci");
+    assert_true(sum_in.count == 4ULL && sum_in.last_n == 94ULL && strcmp(sum_in.last_sci, "1.974027e+19") == 0, "list_stdin summary");
+    rewind(sci_f);
+    char all_sci[256];
+    size_t nr = fread(all_sci, 1, sizeof(all_sci) - 1, sci_f);
+    all_sci[nr] = '\0';
+    assert_true(strcmp(all_sci, "0\n1.000000e+00\n5.500000e+01\n1.974027e+19\n") == 0, "list_stdin sci output");
+    fclose(in_f);
+    fclose(sci_f);
 }
 
 static void test_primes_and_challenge_protocol(void) {
@@ -157,7 +172,7 @@ static void test_primes_and_challenge_protocol(void) {
     assert_true(fib_is_forbidden_prime(UINT64_C(6597069766657)) == 1, "k=3 forbidden");
 
     const char *good_line =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"5764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
@@ -165,21 +180,21 @@ static void test_primes_and_challenge_protocol(void) {
     assert_true(fib_parse_challenge_line(good_line, strlen(good_line), parsed) == 0, "parse valid challenge");
 
     const char *dup_prime_line =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"5764607523034235009\",\"5764607523034235009\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
     assert_true(fib_parse_challenge_line(dup_prime_line, strlen(dup_prime_line), parsed) != 0, "reject duplicate prime");
 
     const char *comp_prime_line =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"5764607523034234889\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
     assert_true(fib_parse_challenge_line(comp_prime_line, strlen(comp_prime_line), parsed) != 0, "reject composite prime");
 
     const char *extra_field_line =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"extra\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"extra\":1,\"primes\":"
         "[\"5764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
@@ -226,9 +241,9 @@ static void test_mod_reduction_and_zstd_roundtrip(void) {
     assert_true(p1e6.fn_len == 10848, "F(1e6) num_limbs == 10848");
     assert_true(p1e6.doubling_ok == 1, "F(1e6) doubling_ok");
 
-    char top18[19];
-    assert_true(fib_compute_top18(p1e6.fn, p1e6.fn_len, p1e6.bitlen, top18, 0) == 0, "F(1e6) top18");
-    assert_true(strcmp(top18, "195328212870775773") == 0, "F(1e6) top18 match");
+    char sci[FIB_SCI_BUF_CAP];
+    assert_true(fib_format_sci(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 7, sci, sizeof(sci)) == 0, "F(1e6) sci");
+    assert_true(strcmp(sci, "1.953282e+208987") == 0, "F(1e6) sci match");
 
     static const uint64_t primes[8] = {
         UINT64_C(5764607523034235009),
@@ -547,38 +562,28 @@ static void test_parallel_proof_and_commit_fields(void) {
         assert_true(memcmp(ref_fnm1, got_fnm1, sizeof(ref_fnm1)) == 0, "parallel PROOF fnm1 mismatch");
     }
 
-    /* Verify mod10e18 via mpn_mod_1 matches horner_mod_u64. */
-    char mod18_str[19];
-    fib_compute_mod10e18(p.fn, p.fn_len, mod18_str);
-    char expected_mod18[19];
-    snprintf(expected_mod18, sizeof(expected_mod18), "%018llu",
-             (unsigned long long)horner_mod_u64(p.fn, p.fn_len, FIB_MOD18));
-    assert_true(strcmp(mod18_str, expected_mod18) == 0, "mod10e18 mpn_mod_1 == horner");
-
     /* Verify fib_compute_commit_fields seq vs parallel (eff_threads=1 vs 8). */
-    char sha1[65], top1[19], mod1[19];
-    char sha8[65], top8[19], mod8[19];
-    assert_true(fib_compute_commit_fields(7000000ULL, &p, 1, sha1, top1, mod1) == 0, "commit fields t=1");
-    assert_true(fib_compute_commit_fields(7000000ULL, &p, 8, sha8, top8, mod8) == 0, "commit fields t=8");
-    assert_true(strcmp(sha1, sha8) == 0 && strcmp(top1, top8) == 0 && strcmp(mod1, mod8) == 0,
+    char sha1[65], sci1[FIB_SCI_BUF_CAP];
+    char sha8[65], sci8[FIB_SCI_BUF_CAP];
+    assert_true(fib_compute_commit_fields(7000000ULL, &p, 7, 1, sha1, sci1) == 0, "commit fields t=1");
+    assert_true(fib_compute_commit_fields(7000000ULL, &p, 7, 8, sha8, sci8) == 0, "commit fields t=8");
+    assert_true(strcmp(sha1, sha8) == 0 && strcmp(sci1, sci8) == 0,
                 "commit fields seq == parallel");
 
     fib_pair_free(&p);
 }
 
 static void test_anomalies_and_defensive_guards(void) {
-    /* FLINT-ANOM-03: MPFR window/precision guards & exact fallback tight quotient. */
+    /* Defensive guards on fib_format_sci. */
     fib_pair_t p1e6;
     assert_true(fib_compute_pair(1000000ULL, &p1e6) == 0, "compute 1e6 for guards");
-    char out18[19];
-    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 0u, 320, out18) == 0, "reject window=0");
-    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 96u, 320, out18) == 0, "reject window%64!=0");
-    assert_true(fib_try_top18_window(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 128u, 128, out18) == 0, "reject prec<window+64");
-    assert_true(fib_try_top18_window(NULL, p1e6.fn_len, p1e6.bitlen, 128u, 320, out18) == 0, "reject NULL limbs");
-    assert_true(fib_compute_top18(p1e6.fn, p1e6.fn_len, p1e6.bitlen, NULL, 0) != 0, "reject NULL out");
-    assert_true(fib_compute_top18(NULL, p1e6.fn_len, p1e6.bitlen, out18, 0) != 0, "reject NULL limbs top18");
-    assert_true(fib_compute_top18(p1e6.fn, p1e6.fn_len, p1e6.bitlen, out18, 1) == 0, "exact fallback F(1e6)");
-    assert_true(strcmp(out18, "195328212870775773") == 0, "exact fallback F(1e6) top18");
+    char out_sci[FIB_SCI_BUF_CAP];
+    assert_true(fib_format_sci(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 0, out_sci, sizeof(out_sci)) != 0, "reject precision=0");
+    assert_true(fib_format_sci(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 35, out_sci, sizeof(out_sci)) != 0, "reject precision=35");
+    assert_true(fib_format_sci(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 7, NULL, sizeof(out_sci)) != 0, "reject NULL out");
+    assert_true(fib_format_sci(NULL, p1e6.fn_len, p1e6.bitlen, 7, out_sci, sizeof(out_sci)) != 0, "reject NULL limbs");
+    assert_true(fib_format_sci(p1e6.fn, p1e6.fn_len, p1e6.bitlen, 18, out_sci, sizeof(out_sci)) == 0, "F(1e6) sci18");
+    assert_true(strcmp(out_sci, "1.95328212870775773e+208987") == 0, "F(1e6) sci18 match");
 
     /* FLINT-ANOM-04: negative requested_threads and invalid env RAM override. */
     assert_true(fib_read_mem_available(NULL) != 0, "read_mem NULL");
@@ -597,7 +602,7 @@ static void test_anomalies_and_defensive_guards(void) {
     /* FLINT-ANOM-05: leading zeros in CHALLENGE, NaN/Inf in JSON emission, Cassini p >= 2^63, NULL guards. */
     uint64_t parsed[8];
     const char *lead_zero_line =
-        "{\"type\":\"CHALLENGE\",\"protocol_version\":1,\"primes\":"
+        "{\"type\":\"CHALLENGE\",\"protocol_version\":2,\"primes\":"
         "[\"05764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","
         "\"7234567890123456823\",\"7789012345678901279\",\"8123456789012345743\","
         "\"8567890123456789067\",\"9123456789012345697\"]}\n";
@@ -611,7 +616,7 @@ static void test_anomalies_and_defensive_guards(void) {
     char zero_sha[65];
     memset(zero_sha, 'a', 64);
     zero_sha[64] = '\0';
-    assert_true(fib_emit_commit(tf, 10ULL, 6ULL, 1ULL, zero_sha, "55", "000000000000000055", (double)NAN) == 0,
+    assert_true(fib_emit_commit(tf, 10ULL, 6ULL, 1ULL, zero_sha, "5.500000e+01", (double)NAN) == 0,
                 "emit commit NaN sanitized");
     uint64_t z8[8] = {0};
     assert_true(fib_emit_proof(tf, z8, z8, 1, 1, (double)INFINITY) == 0, "emit proof Inf sanitized");
@@ -623,7 +628,7 @@ static void test_anomalies_and_defensive_guards(void) {
     fclose(tf);
     assert_true(strstr(line1, "\"compute_ms\":0.000") != NULL, "NaN sanitized to 0.000");
     assert_true(strstr(line2, "\"verify_ms\":0.000") != NULL, "Inf sanitized to 0.000");
-    assert_true(fib_emit_commit(NULL, 0ULL, 0ULL, 0ULL, zero_sha, "0", "000000000000000000", 0.0) != 0, "commit NULL");
+    assert_true(fib_emit_commit(NULL, 0ULL, 0ULL, 0ULL, zero_sha, "0", 0.0) != 0, "commit NULL");
     assert_true(fib_emit_proof(NULL, z8, z8, 1, 1, 0.0) != 0, "proof NULL");
 
     /* Cassini with 64-bit primes > 2^63 (must not overflow uint64_t). */
@@ -638,12 +643,8 @@ static void test_anomalies_and_defensive_guards(void) {
                 "Cassini overflow-free for p > 2^63");
     assert_true(fib_check_cassini_residues(1000000ULL, NULL, big_fn, big_fnm1) == 0, "Cassini NULL guard");
 
-    /* FLINT-ANOM-06: NULL/negative guards on fib_compute_pair & fib_export_decimal_file. */
+    /* NULL guard on fib_compute_pair. */
     assert_true(fib_compute_pair(10ULL, NULL) != 0, "fib_compute_pair NULL");
-    assert_true(fib_export_decimal_file(NULL, p1e6.fn, p1e6.fn_len) != 0, "export_dec NULL path");
-    assert_true(fib_export_decimal_file("", p1e6.fn, p1e6.fn_len) != 0, "export_dec empty path");
-    assert_true(fib_export_decimal_file("/tmp/unused_dec_test", p1e6.fn, -1) != 0, "export_dec neg limbs");
-    assert_true(fib_export_decimal_file("/tmp/unused_dec_test", NULL, 1) != 0, "export_dec NULL limbs");
 
     fib_pair_free(&p1e6);
 }
@@ -651,7 +652,7 @@ static void test_anomalies_and_defensive_guards(void) {
 int main(void) {
     flint_set_num_threads(2);
     test_golden_vectors();
-    test_top18_and_radix_0_to_200();
+    test_sci_and_list_modes();
     test_primes_and_challenge_protocol();
     test_threads_and_ram_guard();
     test_mod_reduction_and_zstd_roundtrip();
@@ -659,7 +660,6 @@ int main(void) {
     test_zstd_boundary_flush_and_ex();
     test_parallel_proof_and_commit_fields();
     test_anomalies_and_defensive_guards();
-    mpfr_free_cache();
     flint_cleanup_master();
     printf("PASS: all cpu-flint unit tests\n");
     return 0;

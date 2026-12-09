@@ -1,67 +1,57 @@
-//! Seam 1 : la bibliothèque. Les attendus des cas BIB viennent de l'oracle (contracts/b000045.txt) ou de faits
-//! mathématiques; les gardes PERF-RS-1 à 3 et 22, hors seams, comparent à un autre algorithme ou à Cassini.
-use fib::{Algo, fib, fib_decimal, fib_list};
-use num_bigint::BigUint;
+//! Seam 1 : la bibliothèque binaire pure. Les attendus des cas BIB viennent de l'oracle binaire canonique
+//! (`contracts/oracle.fibc`, format `"FIBC"` v1) ou de faits mathématiques (bit_len, Cassini).
+use fib::{Algo, BinaryTerm, decode_fibc_stream, fib, fib_pair, fib_term, format_exp_limbs, stream_fib_range};
 use std::sync::OnceLock;
 
-/// F(0) … F(2000), lus à l'exécution et mis en cache pour éviter de relire et réanalyser le fichier à chaque test.
+/// F(0) … F(2000), lus depuis `contracts/oracle.fibc` et mis en cache.
 /// Un oracle absent ou invalide fait échouer le test; il ne sert jamais d'attendu par défaut.
-fn oracle_text() -> &'static [String] {
-    static TEXT: OnceLock<Vec<String>> = OnceLock::new();
-    TEXT.get_or_init(|| {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/b000045.txt");
-        let text = std::fs::read_to_string(path).expect("oracle illisible : contracts/b000045.txt");
-        let terms: Vec<String> = text
-            .lines()
-            .filter(|l| !l.is_empty())
-            .enumerate()
-            .map(|(i, l)| {
-                let (n, term) = l.split_once(' ').expect("oracle invalide : ligne sans espace");
-                assert_eq!(n, i.to_string(), "oracle invalide : indice hors séquence");
-                term.to_string()
-            })
-            .collect();
-        assert_eq!(terms.len(), 2001, "oracle invalide : 2 001 termes attendus");
+fn oracle() -> &'static [BinaryTerm] {
+    static TERMS: OnceLock<Vec<BinaryTerm>> = OnceLock::new();
+    TERMS.get_or_init(|| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/oracle.fibc");
+        let raw = std::fs::read(path).expect("oracle illisible : contracts/oracle.fibc");
+        let frames = decode_fibc_stream(&mut raw.as_slice()).expect("oracle FIBC invalide");
+        assert_eq!(frames.len(), 2001, "oracle invalide : 2 001 termes attendus");
+        let mut terms = Vec::with_capacity(2001);
+        for (i, (n, term)) in frames.into_iter().enumerate() {
+            assert_eq!(n, i as u64, "oracle invalide : indice hors séquence");
+            assert_eq!(term.bit_len() == 0, n == 0, "oracle invalide : invariant bitlen==0 ssi n==0");
+            terms.push(term);
+        }
+        assert_eq!(terms[2000].bit_len(), 1388, "oracle invalide : F(2000) compte 1 388 bits");
         terms
     })
 }
 
-/// Les mêmes termes en entiers : un terme non décimal fait échouer le test.
-fn oracle() -> &'static [BigUint] {
-    static TERMS: OnceLock<Vec<BigUint>> = OnceLock::new();
-    TERMS
-        .get_or_init(|| oracle_text().iter().map(|t| t.parse().expect("oracle invalide : terme non décimal")).collect())
-}
-
-/// fib(n, algo) égale l'oracle pour n = 0..2000.
+/// `fib_term(n, algo)` égale l'oracle binaire pour n = 0..=2000.
 fn sweep(algo: Algo) {
     for (n, want) in oracle().iter().enumerate() {
-        assert_eq!(fib(n as u64, algo), *want, "n = {n}");
+        assert_eq!(fib_term(n as u64, algo), *want, "n = {n}");
     }
 }
 
 // BIB-01
 #[test]
 fn bib_01_fib_0_iterative_vaut_0() {
-    assert_eq!(fib(0, Algo::Iterative), oracle()[0]);
+    assert_eq!(fib_term(0, Algo::Iterative), oracle()[0]);
 }
 
 // BIB-02
 #[test]
 fn bib_02_fib_1_iterative_vaut_1() {
-    assert_eq!(fib(1, Algo::Iterative), oracle()[1]);
+    assert_eq!(fib_term(1, Algo::Iterative), oracle()[1]);
 }
 
 // BIB-03
 #[test]
 fn bib_03_fib_2_iterative_vaut_1() {
-    assert_eq!(fib(2, Algo::Iterative), oracle()[2]);
+    assert_eq!(fib_term(2, Algo::Iterative), oracle()[2]);
 }
 
 // BIB-04
 #[test]
 fn bib_04_fib_10_iterative_vaut_55() {
-    assert_eq!(fib(10, Algo::Iterative), oracle()[10]);
+    assert_eq!(fib_term(10, Algo::Iterative), oracle()[10]);
 }
 
 // BIB-05
@@ -84,13 +74,13 @@ fn bib_07_matrix_egale_l_oracle_de_0_a_2000() {
 
 // BIB-08
 #[test]
-fn bib_08_fib_100000_rend_le_meme_terme_de_20899_chiffres_pour_les_trois_algorithmes() {
-    // Pas d'assert_eq! : il imprimerait deux fois 20 899 chiffres. Le message nomme l'algorithme fautif.
-    let terms = Algo::ALL.map(|a| fib(100_000, a));
+fn bib_08_fib_100000_rend_le_meme_terme_de_69424_bits_pour_les_trois_algorithmes() {
+    let terms = Algo::ALL.map(|a| fib_term(100_000, a));
     for (algo, term) in Algo::ALL.into_iter().zip(&terms).skip(1) {
         assert!(*term == terms[0], "{algo:?} rend un autre terme que {:?} pour n = 100000", Algo::ALL[0]);
     }
-    assert_eq!(terms[0].to_string().len(), 20_899);
+    assert_eq!(terms[0].bit_len(), 69_424);
+    assert_eq!(format_exp_limbs(terms[0].limbs(), 7), "2.597407e+20898");
 }
 
 // BIB-09
@@ -98,27 +88,46 @@ fn bib_08_fib_100000_rend_le_meme_terme_de_20899_chiffres_pour_les_trois_algorit
 fn bib_09_cassini_a_n_100000_pour_chaque_algorithme() {
     for algo in Algo::ALL {
         let [before, at, after] = [99_999, 100_000, 100_001].map(|n| fib(n, algo));
-        // BigUint est non signé : on compare before·after à at² + 1 plutôt que de soustraire.
-        assert_eq!(before * after, at.pow(2) + 1u8, "{algo:?}");
+        assert!(before * after == &at * &at + 1u8, "Cassini échoue pour {algo:?}");
     }
+}
+
+fn collect_range(start: u64, end: u64) -> Vec<(u64, BinaryTerm)> {
+    let mut out = Vec::new();
+    let _ = stream_fib_range::<std::convert::Infallible>(start, end, |k, limbs| {
+        out.push((k, BinaryTerm::from_limbs(limbs.to_vec())));
+        Ok(())
+    });
+    out
 }
 
 // BIB-10
 #[test]
-fn bib_10_fib_list_0_vaut_0() {
-    assert_eq!(fib_list(0), oracle_text()[..1]);
+fn bib_10_stream_fib_range_0_0_vaut_0() {
+    assert_eq!(collect_range(0, 0), vec![(0, oracle()[0].clone())]);
 }
 
 // BIB-11
 #[test]
-fn bib_11_fib_list_1_vaut_0_1() {
-    assert_eq!(fib_list(1), oracle_text()[..2]);
+fn bib_11_stream_fib_range_0_1_vaut_0_1() {
+    assert_eq!(collect_range(0, 1), vec![(0, oracle()[0].clone()), (1, oracle()[1].clone())]);
 }
 
 // BIB-12
 #[test]
-fn bib_12_fib_list_2000_rend_les_2001_termes_de_l_oracle_dans_l_ordre() {
-    assert_eq!(fib_list(2000), oracle_text());
+fn bib_12_stream_fib_range_2000_rend_les_2001_termes_de_l_oracle_dans_l_ordre() {
+    let got = collect_range(0, 2000);
+    assert_eq!(got.len(), 2001);
+    for (i, ((k, term), want)) in got.into_iter().zip(oracle()).enumerate() {
+        assert_eq!(k, i as u64);
+        assert_eq!(term, *want, "k = {i}");
+    }
+    // Vérifie aussi un démarrage en milieu de plage (`start > 0` via `fib_pair`).
+    let slice = collect_range(123, 2000);
+    assert_eq!(slice.len(), 2000 - 123 + 1);
+    for (k, term) in slice {
+        assert_eq!(term, oracle()[k as usize], "plage 123..2000 à k = {k}");
+    }
 }
 
 // BIB-13
@@ -129,21 +138,27 @@ fn bib_13_un_nom_d_algorithme_inconnu_est_refuse() {
     }
 }
 
-// BIB-14 ne s'applique pas : l'indice est un u64 (docs/cas-de-test.md § 4).
-
-// PERF-RS-1, hors catalogue : garde de l'optimisation « liste en limbes décimaux » (au-delà de l'oracle, contre fast).
+// PERF-RS-1, hors catalogue : garde du streaming binaire `stream_fib_range` (au-delà de l'oracle, contre fast)
+// et aller-retour `"FIBC"` v1.
 #[test]
-fn perf_rs_1_fib_list_5000_egale_fast_en_decimal_terme_par_terme() {
-    for (k, got) in fib_list(5000).iter().enumerate() {
-        assert_eq!(*got, fib(k as u64, Algo::Fast).to_string(), "k = {k}");
-    }
+fn perf_rs_1_stream_fib_range_5000_egale_fast_et_aller_retour_fibc() {
+    let mut encoded = Vec::new();
+    stream_fib_range(0, 5000, |k, limbs| {
+        assert_eq!(limbs, fib_term(k, Algo::Fast).limbs(), "k = {k}");
+        fib::write_fibc_limbs(k, limbs, &mut encoded)
+    })
+    .expect("encodage FIBC");
+    let decoded = decode_fibc_stream(&mut encoded.as_slice()).expect("décodage FIBC");
+    assert_eq!(decoded.len(), 5001);
+    assert_eq!(decoded[0], (0, BinaryTerm::zero()));
+    assert_eq!(decoded[5000], (5000, fib_term(5000, Algo::Fast)));
 }
 
 /// algo rend les termes d'iterative aux puissances de 2 jusqu'à 2^14 et à leurs voisins, tous bits à 1 compris.
 fn assert_agrees_around_powers_of_2(algo: Algo) {
     for j in 1..=14u32 {
         for n in [(1u64 << j) - 1, 1 << j, (1 << j) + 1] {
-            assert_eq!(fib(n, algo), fib(n, Algo::Iterative), "n = {n}");
+            assert_eq!(fib_term(n, algo), fib_term(n, Algo::Iterative), "n = {n}");
         }
     }
 }
@@ -160,22 +175,20 @@ fn perf_rs_3_fast_egale_iterative_autour_des_puissances_de_2_jusqu_a_2_puissance
     assert_agrees_around_powers_of_2(Algo::Fast);
 }
 
-// PERF-RS-22, hors catalogue : garde de `fib_decimal` sur tout l'oracle 0..=2000 et de la parité seam 1 (`BigUint`
-// NTT base 2^32) + `DecimalTerm` + identité de Cassini à n = 1 000 000 (au-dessus des deux seuils NTT).
+// PERF-RS-22, hors catalogue : parité binaire NTT (`fast` vs `matrix` vs `fib_pair`), identité de Cassini et
+// notation exponentielle `O(1)` à `n = 1 000 000` (au-delà de `BINARY_NTT_FROM`).
 #[test]
-fn perf_rs_22_fib_decimal_et_ntt_binaire_egaux_a_l_oracle_et_cassini_a_1_million() {
-    for (n, want) in oracle_text().iter().enumerate() {
-        for algo in [Algo::Fast, Algo::Matrix] {
-            let dec = fib_decimal(n as u64, algo).expect("decimal disponible");
-            assert_eq!(dec.to_decimal_string(), *want, "{algo:?} n = {n}");
-        }
-    }
+fn perf_rs_22_ntt_binaire_cassini_fib_pair_et_exp_a_1_million() {
     for algo in [Algo::Fast, Algo::Matrix] {
-        // n = 1 000 000 dépasse BINARY_NTT_FROM (500 000) et DECIMAL_NTT_FROM (50 000).
         let [before, at, after] = [999_999u64, 1_000_000, 1_000_001].map(|n| fib(n, algo));
         assert!(before * after == &at * &at + 1u8, "Cassini 1M échoue pour {algo:?}");
-        let dec = fib_decimal(1_000_000, algo).expect("decimal 1M");
-        assert_eq!(dec.digit_count(), 208_988);
-        assert!(dec.equals_biguint(&at), "fib_decimal != fib à 1M pour {algo:?}");
     }
+    let f = fib_term(1_000_000, Algo::Fast);
+    let m = fib_term(1_000_000, Algo::Matrix);
+    assert!(f == m, "fast vs matrix à 1M");
+    assert_eq!(f.bit_len(), 694_241);
+    assert_eq!(format_exp_limbs(f.limbs(), 7), "1.953282e+208987");
+    let (p0, p1) = fib_pair(1_000_000);
+    assert!(p0 == f);
+    assert!(p1 == fib_term(1_000_001, Algo::Fast));
 }

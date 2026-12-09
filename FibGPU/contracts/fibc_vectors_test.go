@@ -12,14 +12,13 @@ import (
 )
 
 type goldenVectorMeta struct {
-	File        string `json:"file"`
-	N           uint64 `json:"n"`
-	Bitlen      uint64 `json:"bitlen"`
-	NumLimbs    uint64 `json:"num_limbs"`
-	ByteLen     int    `json:"byte_len"`
-	SHA256      string `json:"sha256"`
-	Top18Digits string `json:"top18_digits"`
-	Mod10e18    string `json:"mod10e18"`
+	File     string `json:"file"`
+	N        uint64 `json:"n"`
+	Bitlen   uint64 `json:"bitlen"`
+	NumLimbs uint64 `json:"num_limbs"`
+	ByteLen  int    `json:"byte_len"`
+	SHA256   string `json:"sha256"`
+	Sci      string `json:"sci"`
 }
 
 func exactFibBig(n uint64) *big.Int {
@@ -95,7 +94,10 @@ func TestGoldenFIBCVectors(t *testing.T) {
 		}
 		wantVal := exactFibBig(vec.N)
 		if reconstructed.Cmp(wantVal) != 0 {
-			t.Errorf("%s reconstructed F(%d) = %s, want %s", vec.File, vec.N, reconstructed.String(), wantVal.String())
+			t.Errorf("%s reconstructed F(%d) mismatch (bitlen=%d, want %d)", vec.File, vec.N, reconstructed.BitLen(), wantVal.BitLen())
+		}
+		if vec.Sci == "" {
+			t.Errorf("%s missing expected sci notation", vec.File)
 		}
 	}
 }

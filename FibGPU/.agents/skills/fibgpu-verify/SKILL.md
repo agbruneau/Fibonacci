@@ -28,7 +28,7 @@ Verify that build, `go vet`, `-race` tests, `TestArchitectureLayering`, `TestRep
 Execute these checks directly against `./build/fibgpu` (or `.\build\fibgpu.exe`):
 
 1. **FM-01 Root usage (`--help` / `-h`)**:
-   Confirm exit `0`, empty `stderr`, LF-only ASCII `stdout` matching the 6-line root usage in `PRD.md` § 5.1.
+   Confirm exit `0`, empty `stderr`, LF-only ASCII `stdout` matching the 7-line root usage (including `list`).
 2. **FM-02 Version & arity (`--version` / `-V`)**:
    Confirm `--version` and `-V` exit `0` (`fibgpu <version> (<commit>)\n`), and `--version extra` exits `2` with empty `stdout` and a single `fibgpu: ...` line on `stderr`.
 3. **FM-03 Help priority**:
@@ -42,7 +42,7 @@ Execute these checks directly against `./build/fibgpu` (or `.\build\fibgpu.exe`)
 7. **FM-07 Closed `stderr` invariance (POSIX)**:
    Run `./build/fibgpu --version 2>&-` (exit `0`, unchanged `stdout`) and `./build/fibgpu run -1 2>&-` (exit `2`, empty `stdout`).
 8. **FM-08 Golden `"FIBC"` v1 vectors (`verify --no-fibcpu`)**:
-   Run `./build/fibgpu verify --no-fibcpu` (human and `--json -q`) across all 6 `contracts/fib_{0,1,2,10,93,94}.fibc`; confirm exit `0`, `verified=true`, `challenge_primes_count=8`, `fibcpu_cross_check=null`, `parity_ok=null`, `schema_version=1`, and exact PRD § 4.1 SHA-256 digests.
+   Run `./build/fibgpu verify --no-fibcpu` (human and `--json -q`) across all 6 `contracts/fib_{0,1,2,10,93,94}.fibc`; confirm exit `0`, `verified=true`, `challenge_primes_count=8`, `fibcpu_cross_check=null`, `parity_ok=null`, `schema_version=2`, canonical `sci`, and exact `vectors.json` SHA-256 digests.
 9. **FM-09 FibCPU parity (`verify --parity`)**:
    Compile `../FibCPU/cmd/fibcalc` into a temporary directory (zero writes to `FibCPU/`) and run `./build/fibgpu verify --parity --fibcpu-bin <tmp>/fibcalc --json -q contracts/fib_94.fibc`; confirm exit `0`, `fibcpu_cross_check=true`, `parity_ok=true`.
 10. **FM-10 Zstd-wrapped FIBC (`verify` on `.fibc.zst`)**:
@@ -54,21 +54,21 @@ Execute these checks directly against `./build/fibgpu` (or `.\build\fibgpu.exe`)
 13. **FM-13 Non-TTY `colab stop-all` guard**:
     Run `./build/fibgpu colab stop-all` and `./build/fibgpu colab stop-all --json` with closed/non-TTY stdin; confirm exit `2`, empty `stdout`, and `fibgpu: ...` on `stderr` at 0 CU.
 14. **FM-14 Colab doctor (`0 CU`)**:
-    Run `./build/fibgpu colab doctor` and `./build/fibgpu colab doctor --json -q`; confirm 6 structured checks (`wsl`, `colab_cli`, `ssh_key`, `adc_scopes`, `sessions_usage`, `wsl_build_tools`) on `stdout` (`schema_version=1` in `--json`) even when failing in exit `4` (e.g. missing ADC).
+    Run `./build/fibgpu colab doctor` and `./build/fibgpu colab doctor --json -q`; confirm 6 structured checks (`wsl`, `colab_cli`, `ssh_key`, `adc_scopes`, `sessions_usage`, `wsl_build_tools`) on `stdout` (`schema_version=2` in `--json`) even when failing in exit `4` (e.g. missing ADC).
 15. **FM-15 Colab MCP secret-safe check (`--check-mcp`)**:
     Run `./build/fibgpu colab doctor --check-mcp --json` (and `.\build\fibgpu.exe colab doctor --check-mcp --json` on Windows); confirm 7th check `id=colab-mcp`, zero third-party keys/secrets in `stdout` or `stderr`, and explicit Windows guidance on non-WSL Linux.
 16. **FM-16 Colab read-only `status` and `usage` (`0 CU`)**:
     When ADC is configured, run `./build/fibgpu colab status --json` and `./build/fibgpu colab usage --json` (confirm `0 CU` read-only JSON); when ADC is missing, confirm exit `4` with empty `stdout` and `fibgpu: ...` on `stderr`.
 17. **FM-17 Local `cpu-flint` compute & protocol (`0 CU`)**:
     Run `./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "$FIBCPU_BIN" --json -q <N>` across `{0, 1, 2, 10, 93, 94, 1000, 1000000}`; confirm exit `0`, `verified=true`, `cassini_ok=true`, `doubling_ok=true`, `fibcpu_cross_check=true`, `cu_delta=0`, `accelerator="local"`, `max_roe=null`.
-18. **FM-18 Local post-`PROOF` exports & parity (`0 CU`)**:
-    Run `./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "$FIBCPU_BIN" --export-bin <tmp>/f.fibc.zst --zstd --export-dec <tmp>/f.dec -q 1000`, verify with `verify --parity`, and `diff` against `"$FIBCPU_BIN" -n 1000 -algo fast -q -machine`.
+18. **FM-18 Local post-`PROOF` exports, list mode & parity (`0 CU`)**:
+    Run `./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "$FIBCPU_BIN" --export-bin <tmp>/f.fibc.zst --zstd -q 1000`, verify with `verify --parity`, compare raw `--export-bin` against `"$FIBCPU_BIN" -n 1000 -algo fast -format bin -q`, and run `./build/fibgpu list` (range `--format bin --export-bin` and values `--sci --precision P`).
 19. **FM-19 `--decompress-zstd` and pre-allocation RAM guard (`0 CU`)**:
     Verify `build/fib_flint --decompress-zstd` roundtrips valid `.fibc.zst` (`exit 0`) and rejects truncated/empty frames (`exit 3`), and `FIBGPU_TEST_MEM_AVAIL_BYTES=100000000000 ./build/fibgpu run --target local --engine cpu-flint --no-fibcpu 200000000000` exits `4` with empty `stdout`.
 20. **FM-20 Post-`PROOF` atomicity & challenge validation (`0 CU`)**:
     Confirm `build/fib_flint --n 10 --export-bin <tmp>/x.fibc` exits `2` on composite/forbidden `CHALLENGE` without creating `<tmp>/x.fibc`, and `make check-wsl` exercises all 26 `fibonacci_golden.json` cases + `ldd`/`nm` static PIC checks.
 21. **FM-21 Local benchmark campaign (`0 CU`)**:
-    Run `./build/fibgpu bench --target local --warmup 1 --runs 3 --fibcpu-bin "$FIBCPU_BIN" 1000 10000 --json --out <tmp>/bench-local.txt`; confirm exit `0`, `schema_version=1`, `engine="cpu-flint"`, `target="local"`, `accelerator="local"`, `cu_before=null`, `cu_after=null`, `cu_delta=0`, verified `compute_ms`/`wall_ms` stats (`min <= median <= p95 <= max`) for `1000` and `10000`, and `<tmp>/bench-local.txt` written atomically.
+    Run `./build/fibgpu bench --target local --warmup 1 --runs 3 --fibcpu-bin "$FIBCPU_BIN" 1000 10000 --json --out <tmp>/bench-local.txt`; confirm exit `0`, `schema_version=2`, `engine="cpu-flint"`, `target="local"`, `accelerator="local"`, `cu_before=null`, `cu_after=null`, `cu_delta=0`, verified `compute_ms`/`wall_ms` stats (`min <= median <= p95 <= max`) for `1000` and `10000`, and `<tmp>/bench-local.txt` written atomically.
 22. **FM-23 Local `cuda-cufft` & `cuda-ntt` preflight (`0 CU`)**:
     Run `./build/fibgpu run --target local --engine cuda-cufft --no-fibcpu 10` and `./build/fibgpu run --target local --engine cuda-ntt --no-fibcpu 10` on a no-GPU host; confirm exit `4`, empty `stdout`, and diagnostic on `stderr`.
 23. **FM-24 CUDA 13.0 fatbinary build & `test-host` (`0 CU`)**:
@@ -87,7 +87,7 @@ Execute these checks directly against `./build/fibgpu` (or `.\build\fibgpu.exe`)
 Do **NOT** run these steps during default `0 CU` verification. When explicitly authorized for live Colab validation:
 
 28. **FM-22 Colab CPU smoke (`make check-colab-smoke`, `~0.002-0.005 CU`)**:
-    Run `make check-colab-smoke` and confirm `colab doctor --json` passes, `F(1000000)` returns `verified=true`, `bitlen=694241`, `num_limbs=10848`, `top18_digits="195328212870775773"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibcpu_cross_check=true`, `max_roe=null`, `sessions_after == sessions_before` (`0` `[?]` orphan), and `cu_delta >= 0`.
+    Run `make check-colab-smoke` and confirm `colab doctor --json` passes, `F(1000000)` returns `schema_version=2`, `verified=true`, `bitlen=694241`, `num_limbs=10848`, `sci="1.953282e+208987"`, `challenge_primes_count=8`, `cassini_ok=true`, `doubling_ok=true`, `fibcpu_cross_check=true`, `max_roe=null`, `sessions_after == sessions_before` (`0` `[?]` orphan), and `cu_delta >= 0`.
 29. **FM-28b Opt-in `G4` scale (`10^11..2.227e11`) & streamed export (`--export-bin [--zstd]` -> `verify --parity`)**:
     When authorized for `T11` GPU execution, run `n=10^11` (and `2e11`, `2.227e11` on `G4` 96 GiB) plus `--export-bin [--zstd] 100000000` followed by local `verify --parity`, explicitly stop named session (`colab --auth=adc stop -s fibgpu-j3`), and confirm `fibgpu colab status` shows `0` orphan sessions.
 

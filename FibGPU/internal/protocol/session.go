@@ -22,6 +22,7 @@ const (
 // Config defines commit-then-challenge session parameters using stdlib types only (ADR-0001 D1).
 type Config struct {
 	N              uint64
+	Precision      int
 	ExpectedEngine string
 	FibCPUBin      string
 	NoFibCPU       bool
@@ -36,8 +37,7 @@ type Result struct {
 	Bitlen               uint64
 	NumLimbs             uint64
 	SHA256               string
-	Top18Digits          string
-	Mod10e18             string
+	Sci                  string
 	MaxROE               *float64
 	ComputeMS            float64
 	VerifyMS             float64
@@ -55,8 +55,7 @@ type expectedResiduePair struct {
 type sessionPrecompute struct {
 	oracleDone chan struct{}
 	wantBitlen uint64
-	wantTop18  string
-	wantMod18  string
+	wantSci    string
 	binetErr   error
 
 	hasPrimes bool
@@ -64,23 +63,40 @@ type sessionPrecompute struct {
 	wantPairs [oracle.ChallengePrimeCount]expectedResiduePair
 	primesErr error
 
-	fibDone     chan struct{}
-	fibcpuMod18 string
-	fibcpuErr   error
-	wg          sync.WaitGroup
+	fibDone      chan struct{}
+	fibcpuSHA256 string
+	fibcpuErr    error
+	wg           sync.WaitGroup
+}
+
+func effectivePrecision(p int) int {
+	if p == 0 {
+		return oracle.DefaultSciPrecision
+	}
+	return p
+}
+
+func shouldRunFibCPU(cfg Config) bool {
+	if cfg.NoFibCPU {
+		return false
+	}
+	if cfg.CrossCheckFn != nil {
+		return true
+	}
+	return cfg.N <= oracle.MaxFibCPUParityN
 }
 
 func startSessionPrecompute(ctx context.Context, cfg Config) *sessionPrecompute {
 	sp := &sessionPrecompute{
 		oracleDone: make(chan struct{}),
 	}
+	prec := effectivePrecision(cfg.Precision)
 
 	sp.wg.Add(1)
 	go func() {
 		defer sp.wg.Done()
 		defer close(sp.oracleDone)
-		sp.wantBitlen, sp.wantTop18, sp.binetErr = oracle.ExpectedBitLenAndTop18(cfg.N)
-		sp.wantMod18 = oracle.FormatMod10e18(cfg.N)
+		sp.wantBitlen, sp.wantSci, sp.binetErr = oracle.ExpectedBitLenAndSci(cfg.N, prec)
 		if cfg.PrimeSource == nil {
 			primes, pErr := oracle.DrawChallengePrimes(nil)
 			sp.hasPrimes = true
@@ -95,13 +111,13 @@ func startSessionPrecompute(ctx context.Context, cfg Config) *sessionPrecompute 
 		}
 	}()
 
-	if !cfg.NoFibCPU {
+	if shouldRunFibCPU(cfg) {
 		sp.fibDone = make(chan struct{})
 		sp.wg.Add(1)
 		go func() {
 			defer sp.wg.Done()
 			defer close(sp.fibDone)
-			sp.fibcpuMod18, sp.fibcpuErr = runFibCPUCheck(ctx, cfg)
+			sp.fibcpuSHA256, sp.fibcpuErr = runFibCPUCheck(ctx, cfg)
 		}()
 	}
 
@@ -177,8 +193,7 @@ func RunSession(ctx context.Context, cfg Config, workerOut io.Reader, workerIn i
 		Bitlen:               commit.Bitlen,
 		NumLimbs:             commit.NumLimbs,
 		SHA256:               commit.SHA256,
-		Top18Digits:          commit.Top18Digits,
-		Mod10e18:             commit.Mod10e18,
+		Sci:                  commit.Sci,
 		MaxROE:               commit.MaxROE,
 		ComputeMS:            commit.ComputeMS,
 		VerifyMS:             proof.VerifyMS,
@@ -289,14 +304,11 @@ func prevalidateCommit(cfg Config, commit CommitMessage, pre *sessionPrecompute)
 	if commit.NumLimbs != wantLimbs {
 		return nil, fmt.Errorf("%w: COMMIT num_limbs=%d != expected %d", ErrVerifyMismatch, commit.NumLimbs, wantLimbs)
 	}
-	if commit.Top18Digits != pre.wantTop18 {
-		return nil, fmt.Errorf("%w: COMMIT top18_digits=%q != expected %q", ErrVerifyMismatch, commit.Top18Digits, pre.wantTop18)
-	}
-	if commit.Mod10e18 != pre.wantMod18 {
-		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != expected %q", ErrVerifyMismatch, commit.Mod10e18, pre.wantMod18)
+	if commit.Sci != pre.wantSci {
+		return nil, fmt.Errorf("%w: COMMIT sci=%q != expected %q", ErrVerifyMismatch, commit.Sci, pre.wantSci)
 	}
 
-	if cfg.NoFibCPU {
+	if pre.fibDone == nil {
 		return nil, nil
 	}
 
@@ -304,8 +316,8 @@ func prevalidateCommit(cfg Config, commit CommitMessage, pre *sessionPrecompute)
 	if pre.fibcpuErr != nil {
 		return nil, pre.fibcpuErr
 	}
-	if pre.fibcpuMod18 != commit.Mod10e18 {
-		return nil, fmt.Errorf("%w: COMMIT mod10e18=%q != FibCPU %q", ErrVerifyMismatch, commit.Mod10e18, pre.fibcpuMod18)
+	if pre.fibcpuSHA256 != commit.SHA256 {
+		return nil, fmt.Errorf("%w: COMMIT sha256=%q != FibCPU %q", ErrVerifyMismatch, commit.SHA256, pre.fibcpuSHA256)
 	}
 	ok := true
 	return &ok, nil
@@ -313,27 +325,27 @@ func prevalidateCommit(cfg Config, commit CommitMessage, pre *sessionPrecompute)
 
 func runFibCPUCheck(ctx context.Context, cfg Config) (string, error) {
 	if cfg.CrossCheckFn != nil {
-		digits, err := cfg.CrossCheckFn(ctx, cfg.N)
+		shaHex, err := cfg.CrossCheckFn(ctx, cfg.N)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			return "", fmt.Errorf("%w: %w", ErrWorkerInfra, err)
 		}
-		return digits, nil
+		return shaHex, nil
 	}
 	bin, err := oracle.ResolveFibCPUBin(cfg.FibCPUBin)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrWorkerInfra, err)
 	}
-	digits, err := (oracle.FibCPUAdapter{}).CrossCheckLastDigits18(ctx, bin, cfg.N)
+	shaHex, err := (oracle.FibCPUAdapter{}).ComputeFIBCSHA256(ctx, bin, cfg.N)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return "", fmt.Errorf("%w: %w", ErrWorkerInfra, err)
 	}
-	return digits, nil
+	return shaHex, nil
 }
 
 func verifyProofAgainstExpected(

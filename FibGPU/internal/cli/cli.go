@@ -71,6 +71,8 @@ func dispatchAction(ctx context.Context, cmd Command, streams IO) int {
 		return ExitOK
 	case ActionRun:
 		return runSubcommand(ctx, cmd.Run, streams)
+	case ActionList:
+		return listSubcommand(ctx, cmd.List, streams)
 	case ActionVerify:
 		return verifySubcommand(ctx, cmd.Verify, streams)
 	case ActionBench:

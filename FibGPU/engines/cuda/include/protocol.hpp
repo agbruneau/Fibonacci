@@ -10,7 +10,7 @@
 namespace fibcuda {
 
 constexpr size_t PROTOCOL_MAX_LINE = 2048;
-constexpr int PROTOCOL_VERSION = 1;
+constexpr int PROTOCOL_VERSION = 2;
 constexpr uint64_t INTERNAL_CHECK_PRIME = 2305843009213693951ULL; // 2^61 - 1
 
 inline constexpr uint64_t FORBIDDEN_PRIMES[36] = {
@@ -465,9 +465,9 @@ inline bool verify_last_doubling_step(uint64_t a_m, uint64_t c_m, int s_in, int 
 }
 
 inline bool emit_commit(FILE* out, const char* engine, uint64_t n, uint64_t bitlen, uint64_t num_limbs,
-                        const char sha256_hex[65], const char* top18, const char* mod18,
+                        const char sha256_hex[65], const char* sci,
                         double compute_ms, double max_roe, bool has_max_roe) {
-    if (out == nullptr || engine == nullptr || sha256_hex == nullptr || top18 == nullptr || mod18 == nullptr) {
+    if (out == nullptr || engine == nullptr || sha256_hex == nullptr || sci == nullptr) {
         return false;
     }
     if (compute_ms < 0.0 || !std::isfinite(compute_ms)) {
@@ -488,10 +488,34 @@ inline bool emit_commit(FILE* out, const char* engine, uint64_t n, uint64_t bitl
         line, sizeof(line),
         "{\"type\":\"COMMIT\",\"protocol_version\":%d,\"engine\":\"%s\","
         "\"n\":%" PRIu64 ",\"bitlen\":%" PRIu64 ",\"num_limbs\":%" PRIu64 ","
-        "\"sha256\":\"%s\",\"top18_digits\":\"%s\",\"mod10e18\":\"%s\","
+        "\"sha256\":\"%s\",\"sci\":\"%s\","
         "\"compute_ms\":%.3f,\"max_roe\":%s}\n",
         PROTOCOL_VERSION, engine, n, bitlen, num_limbs,
-        sha256_hex, top18, mod18, compute_ms, roe_buf);
+        sha256_hex, sci, compute_ms, roe_buf);
+    if (written <= 0 || static_cast<size_t>(written) > PROTOCOL_MAX_LINE) {
+        return false;
+    }
+    if (std::fwrite(line, 1, static_cast<size_t>(written), out) != static_cast<size_t>(written)) {
+        return false;
+    }
+    return std::fflush(out) == 0;
+}
+
+inline bool emit_list_result(FILE* out, const char* engine, uint64_t count, uint64_t total_bits,
+                             uint64_t last_n, uint64_t last_bitlen, const char* last_sci, double compute_ms) {
+    if (out == nullptr || engine == nullptr || last_sci == nullptr) {
+        return false;
+    }
+    if (compute_ms < 0.0 || !std::isfinite(compute_ms)) {
+        compute_ms = 0.0;
+    }
+    char line[PROTOCOL_MAX_LINE + 1];
+    int written = std::snprintf(
+        line, sizeof(line),
+        "{\"type\":\"LIST_RESULT\",\"protocol_version\":%d,\"engine\":\"%s\","
+        "\"count\":%" PRIu64 ",\"total_bits\":%" PRIu64 ",\"last_n\":%" PRIu64 ","
+        "\"last_bitlen\":%" PRIu64 ",\"last_sci\":\"%s\",\"compute_ms\":%.3f}\n",
+        PROTOCOL_VERSION, engine, count, total_bits, last_n, last_bitlen, last_sci, compute_ms);
     if (written <= 0 || static_cast<size_t>(written) > PROTOCOL_MAX_LINE) {
         return false;
     }

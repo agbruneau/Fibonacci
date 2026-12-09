@@ -243,8 +243,8 @@ func TestApplicationRun(t *testing.T) {
 			t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
 		}
 		output := testutil.StripAnsiCodes(outBuf.String())
-		if !strings.Contains(output, "F(10) = 55") {
-			t.Errorf("Output should contain 'F(10) = 55'. Output:\n%s", output)
+		if !strings.Contains(output, "F(10) ≈ 5.500000e+01") {
+			t.Errorf("Output should contain 'F(10) ≈ 5.500000e+01'. Output:\n%s", output)
 		}
 	})
 
@@ -364,10 +364,10 @@ func TestApplicationRun(t *testing.T) {
 		if exitCode != apperrors.ExitSuccess {
 			t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
 		}
-		output := outBuf.String()
-		// Quiet mode should output just the result
-		if !strings.Contains(output, "55") {
-			t.Errorf("Quiet output should contain the result '55'. Output:\n%s", output)
+		output := strings.TrimSpace(outBuf.String())
+		// Quiet mode should output just the canonical scientific result
+		if output != "5.500000e+01" {
+			t.Errorf("Quiet output should be '5.500000e+01'. Output:\n%s", output)
 		}
 	})
 }
@@ -587,8 +587,8 @@ func TestAnalyzeResultsWithOutputVariety(t *testing.T) {
 		if exitCode != apperrors.ExitSuccess {
 			t.Errorf("Expected success, got %d", exitCode)
 		}
-		if !strings.Contains(outBuf.String(), "55") {
-			t.Errorf("Expected output 55, got %s", outBuf.String())
+		if strings.TrimSpace(outBuf.String()) != "5.500000e+01" {
+			t.Errorf("Expected output 5.500000e+01, got %q", outBuf.String())
 		}
 	})
 
@@ -945,165 +945,130 @@ func TestApplyAdaptiveThresholdsZeroValues(t *testing.T) {
 	}
 }
 
-// TestRunLastDigits tests the runLastDigits method for computing
-// the last K decimal digits of F(N).
-func TestRunLastDigits(t *testing.T) {
+// TestRunList exercises contiguous range, arbitrary list, binary FIBC, scientific,
+// pure compute ("none"), and --output file export paths via Application.Run.
+func TestRunList(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Compute last 5 digits of F(100)", func(t *testing.T) {
+	t.Run("range sci stdout", func(t *testing.T) {
 		t.Parallel()
-		var outBuf bytes.Buffer
-		factory := createMockFactory(big.NewInt(55), nil)
-
-		app := &Application{
-			Config: config.AppConfig{
-				N:          100,
-				LastDigits: 5,
-				Timeout:    1 * time.Minute,
-			},
-			Factory:   factory,
-			ErrWriter: &bytes.Buffer{},
-		}
-
-		exitCode := app.runLastDigits(context.Background(), &outBuf)
-
-		if exitCode != apperrors.ExitSuccess {
-			t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
-		}
-		output := outBuf.String()
-		// F(100) = 354224848179261915075, last 5 digits = 15075
-		if !strings.Contains(output, "15075") {
-			t.Errorf("Expected output to contain '15075'. Output:\n%s", output)
-		}
-	})
-
-	t.Run("Quiet mode outputs only digits", func(t *testing.T) {
-		t.Parallel()
-		var outBuf bytes.Buffer
-		factory := createMockFactory(big.NewInt(55), nil)
-
-		app := &Application{
-			Config: config.AppConfig{
-				N:          100,
-				LastDigits: 5,
-				Timeout:    1 * time.Minute,
-				Quiet:      true,
-			},
-			Factory:   factory,
-			ErrWriter: &bytes.Buffer{},
-		}
-
-		exitCode := app.runLastDigits(context.Background(), &outBuf)
-
-		if exitCode != apperrors.ExitSuccess {
-			t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
-		}
-		output := strings.TrimSpace(outBuf.String())
-		if output != "15075" {
-			t.Errorf("Expected quiet output '15075', got '%s'", output)
-		}
-	})
-
-	t.Run("Last digits with timeout", func(t *testing.T) {
-		t.Parallel()
-		var outBuf bytes.Buffer
-		factory := createMockFactory(big.NewInt(55), nil)
-
-		app := &Application{
-			Config: config.AppConfig{
-				N:          10,
-				LastDigits: 3,
-				Timeout:    1 * time.Minute,
-			},
-			Factory:   factory,
-			ErrWriter: &bytes.Buffer{},
-		}
-
-		exitCode := app.runLastDigits(context.Background(), &outBuf)
-
-		if exitCode != apperrors.ExitSuccess {
-			t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
-		}
-		// F(10) = 55, last 3 digits = "055" (zero-padded)
-		output := outBuf.String()
-		if !strings.Contains(output, "055") {
-			t.Errorf("Expected output to contain '055'. Output:\n%s", output)
-		}
-	})
-}
-
-// TestRunLastDigitsViaRun tests the last-digits mode dispatched through Run.
-func TestRunLastDigitsViaRun(t *testing.T) {
-	t.Parallel()
-	var outBuf bytes.Buffer
-	factory := createMockFactory(big.NewInt(55), nil)
-
-	app := &Application{
-		Config: config.AppConfig{
-			N:          100,
-			Algo:       "fast",
-			LastDigits: 5,
-			Timeout:    1 * time.Minute,
-		},
-		Factory:   factory,
-		ErrWriter: &bytes.Buffer{},
-	}
-
-	exitCode := app.Run(context.Background(), &outBuf)
-
-	if exitCode != apperrors.ExitSuccess {
-		t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
-	}
-	output := outBuf.String()
-	if !strings.Contains(output, "15075") {
-		t.Errorf("Expected output to contain '15075'. Output:\n%s", output)
-	}
-}
-
-// TestRunLastDigitsWritesOutputFile reproduces the audit 2026-11-07 finding:
-// with --last-digits, --output was accepted and then never written. The file
-// must now hold the digits, and an unwritable path must fail the run.
-func TestRunLastDigitsWritesOutputFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-
-	run := func(path string) (int, string, string) {
 		var outBuf, errBuf bytes.Buffer
 		app := &Application{
 			Config: config.AppConfig{
-				N:          100,
-				Algo:       "fast",
-				LastDigits: 5,
-				OutputFile: path,
-				Timeout:    1 * time.Minute,
+				Range:     "0..5",
+				Format:    config.FormatSci,
+				Precision: 7,
+				Algo:      "fast",
+				Timeout:   1 * time.Minute,
 			},
-			Factory:   createMockFactory(big.NewInt(55), nil),
+			Factory:   fibonacci.NewDefaultFactory(),
 			ErrWriter: &errBuf,
 		}
-		return app.Run(context.Background(), &outBuf), outBuf.String(), errBuf.String()
-	}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		lines := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
+		if len(lines) != 6 || lines[0] != "0" || lines[5] != "5.000000e+00" {
+			t.Errorf("unexpected sci range output: %q", lines)
+		}
+	})
 
-	path := filepath.Join(dir, "last.txt")
-	code, stdout, stderr := run(path)
-	if code != apperrors.ExitSuccess {
-		t.Fatalf("exit code %d, want %d; stderr:\n%s", code, apperrors.ExitSuccess, stderr)
-	}
-	saved, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("--output not written in last-digits mode: %v", err)
-	}
-	if !strings.Contains(string(saved), "F(100) mod 10^5 =\n15075\n") {
-		t.Errorf("output file should hold the last 5 digits of F(100), got:\n%s", saved)
-	}
-	if !strings.Contains(stdout, "Result saved to") {
-		t.Errorf("stdout should confirm the save, got:\n%s", stdout)
-	}
+	t.Run("arbitrary list bin stdout", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				List:    "0,10,20",
+				Format:  config.FormatBin,
+				Algo:    "fast",
+				Timeout: 1 * time.Minute,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		if !strings.HasPrefix(outBuf.String(), "FIBC") {
+			t.Errorf("expected FIBC binary stream on stdout, got %q", outBuf.String())
+		}
+	})
 
-	// A directory where the file should be: the save fails, and so does the run.
-	code, _, stderr = run(dir)
-	if code != apperrors.ExitErrorGeneric || !strings.Contains(stderr, "Error saving result") {
-		t.Errorf("unwritable --output: exit %d, stderr %q; want %d and an error", code, stderr, apperrors.ExitErrorGeneric)
-	}
+	t.Run("list none summary", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				List:    "50",
+				Format:  config.FormatNone,
+				Algo:    "fast",
+				Timeout: 1 * time.Minute,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "51") || !strings.Contains(outBuf.String(), "0..50") {
+			t.Errorf("expected summary with 51 terms (0..50), got:\n%s", outBuf.String())
+		}
+	})
+
+	t.Run("list output file and unwritable path", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		outFile := filepath.Join(dir, "list.fibc")
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				List:       "10",
+				Format:     config.FormatNone,
+				OutputFile: outFile,
+				Algo:       "fast",
+				Timeout:    1 * time.Minute,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		code := app.Run(context.Background(), &outBuf)
+		if code != apperrors.ExitSuccess {
+			t.Fatalf("exit code = %d, stderr=%s", code, errBuf.String())
+		}
+		raw, err := os.ReadFile(outFile)
+		if err != nil || !strings.HasPrefix(string(raw), "FIBC") {
+			t.Fatalf("expected FIBC output file, err=%v len=%d", err, len(raw))
+		}
+		if !strings.Contains(outBuf.String(), "Result saved to") {
+			t.Errorf("expected saved notice, got:\n%s", outBuf.String())
+		}
+
+		// Unwritable directory target
+		errBuf.Reset()
+		app.Config.OutputFile = dir
+		if code := app.Run(context.Background(), &outBuf); code != apperrors.ExitErrorGeneric {
+			t.Errorf("unwritable path: got code %d, want %d", code, apperrors.ExitErrorGeneric)
+		}
+	})
+
+	t.Run("invalid list spec in programmatic config", func(t *testing.T) {
+		t.Parallel()
+		var outBuf, errBuf bytes.Buffer
+		app := &Application{
+			Config: config.AppConfig{
+				List:    "10..5",
+				Timeout: 1 * time.Minute,
+			},
+			Factory:   fibonacci.NewDefaultFactory(),
+			ErrWriter: &errBuf,
+		}
+		if code := app.runList(context.Background(), &outBuf); code != apperrors.ExitErrorConfig {
+			t.Errorf("invalid spec: got code %d, want %d", code, apperrors.ExitErrorConfig)
+		}
+	})
 }
 
 // TestRunCalculateMemoryLimit tests the memory limit validation paths
@@ -1166,10 +1131,6 @@ func TestRunCalculateMemoryLimit(t *testing.T) {
 		output := errBuf.String()
 		if !strings.Contains(output, "exceeds limit") {
 			t.Errorf("Expected stderr to mention exceeding limit. Stderr:\n%s", output)
-		}
-		// Should suggest --last-digits
-		if !strings.Contains(output, "last-digits") {
-			t.Errorf("Expected stderr to suggest --last-digits. Stderr:\n%s", output)
 		}
 	})
 
@@ -1265,8 +1226,8 @@ func TestAnalyzeResultsQuietModeWithOutputFile(t *testing.T) {
 	}
 
 	// Verify result was printed
-	if !strings.Contains(outBuf.String(), "55") {
-		t.Errorf("Expected quiet output to contain '55'. Got:\n%s", outBuf.String())
+	if strings.TrimSpace(outBuf.String()) != "5.500000e+01" {
+		t.Errorf("Expected quiet output to be '5.500000e+01'. Got:\n%s", outBuf.String())
 	}
 
 	// Verify file was created
@@ -1410,8 +1371,8 @@ func TestRunCalculateVerboseMode(t *testing.T) {
 		t.Errorf("Expected exit code %d, got %d", apperrors.ExitSuccess, exitCode)
 	}
 	output := testutil.StripAnsiCodes(outBuf.String())
-	if !strings.Contains(output, "55") {
-		t.Errorf("Verbose output should contain the result. Output:\n%s", output)
+	if !strings.Contains(output, "5.500000e+01") {
+		t.Errorf("Verbose output should contain the O(1) scientific result. Output:\n%s", output)
 	}
 }
 

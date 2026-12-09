@@ -55,20 +55,19 @@ func startSimulatedFlintWorker(
 		if err != nil {
 			return nil, err
 		}
-		top18, err := oracle.Top18Digits(n)
-		if err != nil {
-			return nil, err
-		}
-		mod18 := oracle.FormatMod10e18(n)
-
-		var exportBin, exportDec string
+		precision := oracle.DefaultSciPrecision
+		var exportBin string
 		for i := 0; i < len(args)-1; i++ {
 			switch args[i] {
 			case "--export-bin":
 				exportBin = args[i+1]
-			case "--export-dec":
-				exportDec = args[i+1]
+			case "--precision":
+				_, _ = fmt.Sscanf(args[i+1], "%d", &precision)
 			}
+		}
+		sci, err := oracle.ExpectedSci(n, precision)
+		if err != nil {
+			return nil, err
 		}
 
 		outR, outW := io.Pipe()
@@ -84,8 +83,8 @@ func startSimulatedFlintWorker(
 			defer func() { _ = outW.Close() }()
 
 			commit := fmt.Sprintf(
-				`{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
-				n, bitlen, numLimbs, sha, top18, mod18,
+				`{"type":"COMMIT","protocol_version":2,"engine":"cpu-flint","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"sci":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
+				n, bitlen, numLimbs, sha, sci,
 			)
 			if _, wErr := io.WriteString(outW, commit); wErr != nil {
 				return
@@ -118,7 +117,7 @@ func startSimulatedFlintWorker(
 
 			proofPayload := map[string]any{
 				"type":             "PROOF",
-				"protocol_version": 1,
+				"protocol_version": 2,
 				"fn_mod_p":         fnMods,
 				"fnm1_mod_p":       fnm1Mods,
 				"cassini_ok":       !cassiniFalse,
@@ -138,9 +137,6 @@ func startSimulatedFlintWorker(
 						_ = os.WriteFile(exportBin, buf.Bytes(), 0o600)
 					}
 				}
-				if exportDec != "" {
-					_ = os.WriteFile(exportDec, []byte(val.String()+"\n"), 0o600)
-				}
 			}
 		}()
 
@@ -148,18 +144,25 @@ func startSimulatedFlintWorker(
 	}
 }
 
+func testFIBCSHA(n uint64) string {
+	sha, _, _, err := fibc.SHA256FromBigInt(n, fibBigForVerifyTest(int(n)))
+	if err != nil {
+		panic(err)
+	}
+	return sha
+}
+
 func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 	t.Parallel()
 
 	tmpDir := t.TempDir()
 	outBin := filepath.Join(tmpDir, "fib10.fibc")
-	outDec := filepath.Join(tmpDir, "fib10.dec")
 
 	deps := runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibCPU:    func(string) (string, error) { return "/mock/fibcalc", nil },
-		crossCheckFn: func(context.Context, uint64) (string, error) {
-			return "000000000000000055", nil
+		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
+			return testFIBCSHA(n), nil
 		},
 		startWorker: startSimulatedFlintWorker(10, false, false, false, true),
 	}
@@ -174,8 +177,8 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 			Quiet:           true,
 		},
 		N:         10,
+		Precision: 7,
 		ExportBin: outBin,
-		ExportDec: outDec,
 	}
 
 	var out, errBuf bytes.Buffer
@@ -188,17 +191,13 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("invalid run JSON %q: %v", out.String(), err)
 	}
-	if decoded["schema_version"] != float64(1) || decoded["verified"] != true ||
+	if decoded["schema_version"] != float64(2) || decoded["verified"] != true ||
 		decoded["accelerator"] != "local" || decoded["max_roe"] != nil ||
 		decoded["fibcpu_cross_check"] != true || decoded["cu_delta"] != float64(0) ||
-		decoded["mod10e18"] != "000000000000000055" {
+		decoded["sci"] != "5.500000e+01" {
 		t.Errorf("unexpected run JSON payload: %v", decoded)
 	}
 
-	decBytes, err := os.ReadFile(outDec)
-	if err != nil || string(decBytes) != "55\n" {
-		t.Errorf("export-dec got %q err=%v, want \"55\\n\"", string(decBytes), err)
-	}
 	binFile, err := os.Open(outBin)
 	if err != nil {
 		t.Fatalf("open export-bin: %v", err)
@@ -211,8 +210,8 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 
 	// Confirm no leftover temp files remain in tmpDir.
 	entries, _ := os.ReadDir(tmpDir)
-	if len(entries) != 2 {
-		t.Errorf("expected exactly 2 files after atomic rename, got %d", len(entries))
+	if len(entries) != 1 {
+		t.Errorf("expected exactly 1 file after atomic rename, got %d", len(entries))
 	}
 
 	// Verify human output, progress line, and --zstd arg construction.
@@ -227,12 +226,13 @@ func TestRunLocalCPUFlintHappyPathAndAtomicExports(t *testing.T) {
 			Quiet:           false,
 		},
 		N:         10,
+		Precision: 10,
 		ExportBin: filepath.Join(tmpDir, "fib10.fibc.zst"),
 		Zstd:      true,
 	}
 	code = runWithDeps(t.Context(), humanCfg, IO{Out: &out, Err: &errBuf}, deps)
 	if code != ExitOK || !strings.Contains(errBuf.String(), "[fibgpu] computing F(10)") ||
-		!strings.Contains(out.String(), "verified=true\n") {
+		!strings.Contains(out.String(), "verified=true\n") || !strings.Contains(out.String(), "sci=5.500000000e+01\n") {
 		t.Errorf("human run got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 }
@@ -254,14 +254,13 @@ func TestRunPostProofAtomicityRejectsExportsOnVerificationFailure(t *testing.T) 
 			t.Parallel()
 			tmpDir := t.TempDir()
 			outBin := filepath.Join(tmpDir, "fail.fibc")
-			outDec := filepath.Join(tmpDir, "fail.dec")
 
 			var spawned *fakeWorker
 			innerStart := startSimulatedFlintWorker(10, tc.corruptRes, tc.cassiniFalse, tc.doublingFalse, true)
 			deps := runDeps{
 				resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
-				crossCheckFn: func(context.Context, uint64) (string, error) {
-					return "000000000000000055", nil
+				crossCheckFn: func(_ context.Context, n uint64) (string, error) {
+					return testFIBCSHA(n), nil
 				},
 				startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
 					p, err := innerStart(ctx, bin, args)
@@ -283,7 +282,6 @@ func TestRunPostProofAtomicityRejectsExportsOnVerificationFailure(t *testing.T) 
 				},
 				N:         10,
 				ExportBin: outBin,
-				ExportDec: outDec,
 			}
 
 			var out, errBuf bytes.Buffer
@@ -296,9 +294,6 @@ func TestRunPostProofAtomicityRejectsExportsOnVerificationFailure(t *testing.T) 
 			}
 			if _, err := os.Stat(outBin); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("%s: export-bin %s must not exist", tc.name, outBin)
-			}
-			if _, err := os.Stat(outDec); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%s: export-dec %s must not exist", tc.name, outDec)
 			}
 			entries, _ := os.ReadDir(tmpDir)
 			if len(entries) != 0 {
@@ -383,7 +378,7 @@ func TestRunErrorMappingsAndPreconditions(t *testing.T) {
 	code = runWithDeps(t.Context(), RunConfig{
 		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint, NoFibCPU: true, Quiet: true},
 		N:            10,
-		ExportDec:    filepath.Join(t.TempDir(), "no-such-dir", "out.dec"),
+		ExportBin:    filepath.Join(t.TempDir(), "no-such-dir", "out.fibc"),
 	}, IO{Out: &out, Err: &errBuf}, runDeps{
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 	})
@@ -459,11 +454,11 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 		},
 		{
-			name: "export-dec-is-dir",
+			name: "export-bin-is-dir",
 			cfg: RunConfig{
 				TargetConfig: TargetConfig{Target: TargetColab, Accelerator: AccelCPU, EffectiveEngine: EngineCPUFlint, NoFibCPU: true},
 				N:            10,
-				ExportDec:    tmpDir,
+				ExportBin:    tmpDir,
 			},
 		},
 	} {
@@ -652,7 +647,6 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			N:         10,
 			ExportBin: dest,
-			ExportDec: filepath.Join(t.TempDir(), "never.dec"),
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
 			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
@@ -670,8 +664,8 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("local export file must not exist after PROOF failure (stat=%v)", err)
 		}
-		if rmCount.Load() != 2 || stopCount.Load() != 1 {
-			t.Fatalf("expected rmCount=2 stopCount=1, got rm=%d stop=%d", rmCount.Load(), stopCount.Load())
+		if rmCount.Load() != 1 || stopCount.Load() != 1 {
+			t.Fatalf("expected rmCount=1 stopCount=1, got rm=%d stop=%d", rmCount.Load(), stopCount.Load())
 		}
 	})
 
@@ -718,7 +712,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 		}
 
 		destDir := t.TempDir()
-		dest := filepath.Join(destDir, "aborted.dec")
+		dest := filepath.Join(destDir, "aborted.fibc")
 		var out, errBuf bytes.Buffer
 		code := runWithDeps(t.Context(), RunConfig{
 			TargetConfig: TargetConfig{
@@ -730,7 +724,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 				Quiet:           true,
 			},
 			N:         10,
-			ExportDec: dest,
+			ExportBin: dest,
 		}, IO{Out: &out, Err: &errBuf}, runDeps{
 			resolveWorkerBin: func(string, string) (string, error) { return binPath, nil },
 			newColabClient:   func(cfgPath string) *colab.Client { return colab.NewClient(runner, cfgPath) },
@@ -804,7 +798,7 @@ func TestRunColabCPUFlintAndExportGuards(t *testing.T) {
 			},
 			crossCheckFn: func(_ context.Context, n uint64) (string, error) {
 				fibCPUChecked = true
-				return oracle.FormatMod10e18(n), nil
+				return testFIBCSHA(n), nil
 			},
 		}
 
@@ -1010,11 +1004,8 @@ func TestRunHelpersAndOSWorkerProcess(t *testing.T) {
 		t.Error("expected unsupported engine error from resolveLocalWorkerBin")
 	}
 
-	if err := finalizeExportRenames(filepath.Join(t.TempDir(), "missing.tmp"), filepath.Join(t.TempDir(), "dst.fibc"), "", ""); err == nil {
+	if err := finalizeExportRename(filepath.Join(t.TempDir(), "missing.tmp"), filepath.Join(t.TempDir(), "dst.fibc")); err == nil {
 		t.Error("expected error renaming missing tmpBin")
-	}
-	if err := finalizeExportRenames("", "", filepath.Join(t.TempDir(), "missing.tmp"), filepath.Join(t.TempDir(), "dst.dec")); err == nil {
-		t.Error("expected error renaming missing tmpDec")
 	}
 
 	if got := formatWorkerFailure(protocol.ErrVerifyMismatch, nil, "detail line\nsecond"); !strings.Contains(got.Error(), "detail line") {
@@ -1055,11 +1046,10 @@ func startSimulatedCuFFTWorker(n uint64, maxROE float64) func(ctx context.Contex
 		if err != nil {
 			return nil, err
 		}
-		top18, err := oracle.Top18Digits(n)
+		sci, err := oracle.ExpectedSci(n, oracle.DefaultSciPrecision)
 		if err != nil {
 			return nil, err
 		}
-		mod18 := oracle.FormatMod10e18(n)
 
 		var exportBin string
 		for i := 0; i < len(args)-1; i++ {
@@ -1081,8 +1071,8 @@ func startSimulatedCuFFTWorker(n uint64, maxROE float64) func(ctx context.Contex
 			defer func() { _ = outW.Close() }()
 
 			commit := fmt.Sprintf(
-				`{"type":"COMMIT","protocol_version":1,"engine":"cuda-cufft","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.42,"max_roe":%.6f}`+"\n",
-				n, bitlen, numLimbs, sha, top18, mod18, maxROE,
+				`{"type":"COMMIT","protocol_version":2,"engine":"cuda-cufft","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"sci":%q,"compute_ms":0.42,"max_roe":%.6f}`+"\n",
+				n, bitlen, numLimbs, sha, sci, maxROE,
 			)
 			if _, wErr := io.WriteString(outW, commit); wErr != nil {
 				return
@@ -1112,7 +1102,7 @@ func startSimulatedCuFFTWorker(n uint64, maxROE float64) func(ctx context.Contex
 
 			proofPayload := map[string]any{
 				"type":             "PROOF",
-				"protocol_version": 1,
+				"protocol_version": 2,
 				"fn_mod_p":         fnMods,
 				"fnm1_mod_p":       fnm1Mods,
 				"cassini_ok":       true,
@@ -1156,7 +1146,7 @@ func TestRunCUDACuFFTLocalAndColab(t *testing.T) {
 			return cudaBin, nil
 		},
 		resolveFibCPU: func(string) (string, error) { return "/mock/fibcalc", nil },
-		crossCheckFn:  func(context.Context, uint64) (string, error) { return "000000000000000055", nil },
+		crossCheckFn:  func(_ context.Context, n uint64) (string, error) { return testFIBCSHA(n), nil },
 		startWorker: func(ctx context.Context, bin string, args []string) (workerProcess, error) {
 			localArgs = append([]string(nil), args...)
 			return startSimulatedCuFFTWorker(10, 0.125)(ctx, bin, args)
@@ -1604,24 +1594,26 @@ func TestRunColabRemoteBuildAndPreflightGuards(t *testing.T) {
 	nttArgs := buildRemoteWorkerArgs(RunConfig{
 		TargetConfig: TargetConfig{EffectiveEngine: EngineCUDANTT},
 		N:            42,
-	}, "", "")
+	}, "")
 	if !slices.Equal(nttArgs, []string{"--mode", "ntt", "--n", "42"}) {
 		t.Errorf("buildRemoteWorkerArgs(cuda-ntt) = %v", nttArgs)
 	}
 	cufftExp := buildRemoteWorkerArgs(RunConfig{
 		TargetConfig: TargetConfig{EffectiveEngine: EngineCUDACuFFT, AllowSlowFP64: true},
 		N:            42,
+		Precision:    12,
 		Zstd:         true,
-	}, "/tmp/fibgpu/a.fibc.zst", "")
-	if !slices.Equal(cufftExp, []string{"--mode", "cufft", "--n", "42", "--allow-slow-fp64", "--export-bin", "/tmp/fibgpu/a.fibc.zst", "--zstd"}) {
+	}, "/tmp/fibgpu/a.fibc.zst")
+	if !slices.Equal(cufftExp, []string{"--mode", "cufft", "--n", "42", "--allow-slow-fp64", "--precision", "12", "--export-bin", "/tmp/fibgpu/a.fibc.zst", "--zstd"}) {
 		t.Errorf("buildRemoteWorkerArgs(cuda-cufft export) = %v", cufftExp)
 	}
 	flintExp := buildRemoteWorkerArgs(RunConfig{
 		TargetConfig: TargetConfig{EffectiveEngine: EngineCPUFlint, Threads: 4},
 		N:            42,
+		Precision:    12,
 		Zstd:         true,
-	}, "/tmp/fibgpu/b.fibc.zst", "/tmp/fibgpu/b.dec")
-	if !slices.Equal(flintExp, []string{"--n", "42", "--threads", "4", "--export-bin", "/tmp/fibgpu/b.fibc.zst", "--zstd", "--export-dec", "/tmp/fibgpu/b.dec"}) {
+	}, "/tmp/fibgpu/b.fibc.zst")
+	if !slices.Equal(flintExp, []string{"--n", "42", "--threads", "4", "--precision", "12", "--export-bin", "/tmp/fibgpu/b.fibc.zst", "--zstd"}) {
 		t.Errorf("buildRemoteWorkerArgs(cpu-flint export) = %v", flintExp)
 	}
 }
@@ -1633,11 +1625,10 @@ func startSimulatedNTTWorker(n uint64) func(ctx context.Context, bin string, arg
 		if err != nil {
 			return nil, err
 		}
-		top18, err := oracle.Top18Digits(n)
+		sci, err := oracle.ExpectedSci(n, oracle.DefaultSciPrecision)
 		if err != nil {
 			return nil, err
 		}
-		mod18 := oracle.FormatMod10e18(n)
 
 		var exportBin string
 		for i := 0; i < len(args)-1; i++ {
@@ -1659,8 +1650,8 @@ func startSimulatedNTTWorker(n uint64) func(ctx context.Context, bin string, arg
 			defer func() { _ = outW.Close() }()
 
 			commit := fmt.Sprintf(
-				`{"type":"COMMIT","protocol_version":1,"engine":"cuda-ntt","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
-				n, bitlen, numLimbs, sha, top18, mod18,
+				`{"type":"COMMIT","protocol_version":2,"engine":"cuda-ntt","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"sci":%q,"compute_ms":0.25,"max_roe":null}`+"\n",
+				n, bitlen, numLimbs, sha, sci,
 			)
 			if _, wErr := io.WriteString(outW, commit); wErr != nil {
 				return
@@ -1690,7 +1681,7 @@ func startSimulatedNTTWorker(n uint64) func(ctx context.Context, bin string, arg
 
 			proofPayload := map[string]any{
 				"type":             "PROOF",
-				"protocol_version": 1,
+				"protocol_version": 2,
 				"fn_mod_p":         fnMods,
 				"fnm1_mod_p":       fnm1Mods,
 				"cassini_ok":       true,

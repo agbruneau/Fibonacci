@@ -101,7 +101,7 @@ func TestColabStopAllTTYRefusalAndEOF(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
 				t.Fatalf("%s invalid JSON %q: %v", tc.name, out.String(), err)
 			}
-			if decoded.SchemaVersion != 1 || decoded.Action != ColabActionStopAll || len(decoded.Stopped) != 0 || len(decoded.Remaining) != 0 {
+			if decoded.SchemaVersion != 2 || decoded.Action != ColabActionStopAll || len(decoded.Stopped) != 0 || len(decoded.Remaining) != 0 {
 				t.Fatalf("%s unexpected JSON payload: %+v", tc.name, decoded)
 			}
 		})
@@ -232,7 +232,7 @@ func TestColabStatusAndUsageHumanJSONAndErrors(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &statusRes); err != nil {
 		t.Fatalf("status invalid JSON: %v", err)
 	}
-	if statusRes.SchemaVersion != 1 || len(statusRes.Sessions) != 2 || !statusRes.Sessions[1].Orphan || statusRes.Sessions[1].Name != "m-s-2" {
+	if statusRes.SchemaVersion != 2 || len(statusRes.Sessions) != 2 || !statusRes.Sessions[1].Orphan || statusRes.Sessions[1].Name != "m-s-2" {
 		t.Fatalf("unexpected status JSON: %+v", statusRes)
 	}
 
@@ -335,7 +335,7 @@ func TestColabDoctorOutputFailureAndNoSecretLeak(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &docRes); err != nil {
 		t.Fatalf("doctor JSON invalid: %v", err)
 	}
-	if docRes.SchemaVersion != 1 || len(docRes.Checks) != 7 || docRes.Checks[6].ID != "colab-mcp" || !docRes.Checks[6].OK {
+	if docRes.SchemaVersion != 2 || len(docRes.Checks) != 7 || docRes.Checks[6].ID != "colab-mcp" || !docRes.Checks[6].OK {
 		t.Fatalf("unexpected doctor JSON: %+v", docRes)
 	}
 	if strings.Contains(out.String(), secret) || strings.Contains(errBuf.String(), secret) || strings.Contains(out.String(), "API_KEY") {
@@ -464,8 +464,8 @@ func TestColabErrorWriterAndProgressBranches(t *testing.T) {
 	if confirmStopAllTTY(strings.NewReader(strings.Repeat("x", 4096)), &errBuf) {
 		t.Error("expected confirmStopAllTTY to reject oversized non-yes input")
 	}
-	tmpA, _ := buildRemoteExportTemps(RunConfig{ExportBin: "a.fibc"})
-	tmpB, _ := buildRemoteExportTemps(RunConfig{ExportBin: "a.fibc"})
+	tmpA := buildRemoteExportTemp(RunConfig{ExportBin: "a.fibc"})
+	tmpB := buildRemoteExportTemp(RunConfig{ExportBin: "a.fibc"})
 	if tmpA == tmpB {
 		t.Errorf("expected randomized distinct remote export temp names, got identical %q", tmpA)
 	}

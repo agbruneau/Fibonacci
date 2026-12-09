@@ -47,8 +47,7 @@ func TestRenderRunHumanAndJSON(t *testing.T) {
 		Bitlen:               694241,
 		NumLimbs:             10848,
 		SHA256:               strings.Repeat("a", 64),
-		Top18Digits:          "195328212870775773",
-		Mod10e18:             "012345678901234567",
+		Sci:                  "1.953282e+208987",
 		MaxROE:               nil,
 		Verified:             true,
 		ChallengePrimesCount: 8,
@@ -66,7 +65,7 @@ func TestRenderRunHumanAndJSON(t *testing.T) {
 		t.Fatalf("RenderRun human error: %v", err)
 	}
 	assertPureASCIIAndLF(t, human.String())
-	for _, want := range []string{"max_roe=null\n", "fibcpu_cross_check=null\n", "cu_delta=0\n", "accelerator=local\n"} {
+	for _, want := range []string{"sci=1.953282e+208987\n", "max_roe=null\n", "fibcpu_cross_check=null\n", "cu_delta=0\n", "accelerator=local\n"} {
 		if !strings.Contains(human.String(), want) {
 			t.Errorf("human output missing %q:\n%s", want, human.String())
 		}
@@ -83,8 +82,8 @@ func TestRenderRunHumanAndJSON(t *testing.T) {
 	if err := json.Unmarshal(jsonBuf.Bytes(), &decoded); err != nil {
 		t.Fatalf("invalid JSON: %v", err)
 	}
-	if decoded["schema_version"] != float64(1) {
-		t.Errorf("schema_version = %v, want 1", decoded["schema_version"])
+	if decoded["schema_version"] != float64(2) {
+		t.Errorf("schema_version = %v, want 2", decoded["schema_version"])
 	}
 	if decoded["cu_delta"] != float64(0) {
 		t.Errorf("clamped cu_delta = %v, want 0", decoded["cu_delta"])
@@ -104,8 +103,7 @@ func TestRenderVerifyBenchAndColab(t *testing.T) {
 		Bitlen:               6,
 		NumLimbs:             1,
 		SHA256:               strings.Repeat("b", 64),
-		Top18Digits:          "55",
-		Mod10e18:             "000000000000000055",
+		Sci:                  "5.500000e+01",
 		Verified:             true,
 		ChallengePrimesCount: 8,
 		FibCPUCrossCheck:     &parity,
@@ -225,6 +223,39 @@ func TestRenderVerifyBenchAndColab(t *testing.T) {
 	assertPureASCIIAndLF(t, out.String())
 	if out.String() != "check=wsl ok=true detail=Ubuntu 24.04\n" {
 		t.Errorf("unexpected doctor human output: %q", out.String())
+	}
+
+	out.Reset()
+	if err := cli.RenderList(&out, cli.ListResult{
+		Engine:     cli.EngineCPUFlint,
+		Target:     cli.TargetLocal,
+		Mode:       cli.ListModeRange,
+		Format:     cli.ListFormatBin,
+		Precision:  7,
+		Count:      11,
+		FirstN:     0,
+		LastN:      10,
+		LastBitlen: 6,
+		LastSci:    "5.500000e+01",
+		TotalBits:  35,
+		ExportBin:  "out.fibc",
+		ComputeMS:  0.12,
+		WallMS:     0.45,
+	}, false); err != nil {
+		t.Fatalf("RenderList human error: %v", err)
+	}
+	assertPureASCIIAndLF(t, out.String())
+	if !strings.Contains(out.String(), "count=11\n") || !strings.Contains(out.String(), "last_sci=5.500000e+01\n") {
+		t.Errorf("unexpected RenderList human output:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := cli.RenderList(&out, cli.ListResult{Engine: cli.EngineCPUFlint, Target: cli.TargetLocal, Mode: cli.ListModeRange, Format: cli.ListFormatNone, Count: 11}, true); err != nil {
+		t.Fatalf("RenderList json error: %v", err)
+	}
+	assertPureASCIIAndLF(t, out.String())
+	if !strings.Contains(out.String(), `"schema_version":2`) {
+		t.Errorf("expected schema_version 2 in RenderList JSON: %s", out.String())
 	}
 
 	out.Reset()

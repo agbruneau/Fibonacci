@@ -432,6 +432,7 @@ struct CufftComputeResult {
 CufftComputeResult run_takahashi_cufft(uint64_t n, bool allow_slow_fp64);
 int run_takahashi_cufft_streaming(uint64_t n,
                                   bool allow_slow_fp64,
+                                  int precision,
                                   const char* export_bin,
                                   bool use_zstd,
                                   const struct timespec& t_start);
@@ -452,6 +453,7 @@ int cufft_run_gpu_takahashi_streaming(uint64_t n,
                                       int s_init,
                                       const std::vector<uint64_t>& a_init,
                                       const std::vector<uint64_t>& c_init,
+                                      int precision,
                                       const char* export_bin,
                                       bool use_zstd,
                                       const struct timespec& t_start);
@@ -494,10 +496,23 @@ NttComputeResult run_takahashi_ntt(uint64_t n);
 NttComputeResult run_takahashi_ntt_ex(uint64_t n, bool inject_fault);
 NttComputeResult run_takahashi_host_only_for_test(uint64_t n, bool inject_fault);
 int run_takahashi_ntt_streaming(uint64_t n,
+                                int precision,
                                 const char* export_bin,
                                 bool use_zstd,
                                 bool inject_fault,
                                 const struct timespec& t_start);
+int run_cuda_list_range(const char* mode,
+                        uint64_t start_n,
+                        uint64_t end_n,
+                        int list_fmt,
+                        int precision,
+                        const char* export_bin,
+                        bool allow_slow_fp64);
+int run_cuda_list_stdin(const char* mode,
+                        int list_fmt,
+                        int precision,
+                        const char* export_bin,
+                        bool allow_slow_fp64);
 int check_ntt_device_preflight();
 uint64_t ntt_max_supported_n_for_vram(uint64_t free_bytes, size_t cub_temp_bytes);
 
@@ -515,6 +530,7 @@ int ntt_run_gpu_takahashi_streaming(uint64_t n,
                                     const std::vector<uint64_t>& a_init,
                                     const std::vector<uint64_t>& c_init,
                                     bool inject_fault,
+                                    int precision,
                                     const char* export_bin,
                                     bool use_zstd,
                                     const struct timespec& t_start);

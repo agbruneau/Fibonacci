@@ -17,7 +17,6 @@ import (
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/metrics"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
 )
 
@@ -213,15 +212,6 @@ func sampleSysStatsCmd(gen uint64) tea.Cmd {
 			msg.MemPercent = vmem.UsedPercent
 		}
 		return msg
-	}
-}
-
-// computeIndicatorsCmd returns a tea.Cmd that computes post-calculation
-// indicators asynchronously, ensuring no impact on the UI thread.
-func computeIndicatorsCmd(msg FinalResultMsg) tea.Cmd {
-	return func() tea.Msg {
-		ind := metrics.Compute(msg.Result.Result, msg.N, msg.Result.Duration)
-		return IndicatorsMsg{Indicators: ind, Generation: msg.Generation}
 	}
 }
 

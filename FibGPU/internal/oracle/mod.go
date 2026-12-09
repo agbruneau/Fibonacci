@@ -1,12 +1,8 @@
 package oracle
 
 import (
-	"fmt"
 	"math/bits"
 )
-
-// Mod10e18 is 10^18, used for trailing decimal digit cross-checks.
-const Mod10e18 uint64 = 1_000_000_000_000_000_000
 
 // FastDoublingModUint64 returns F(n) mod m using zero heap allocations.
 func FastDoublingModUint64(n, m uint64) uint64 {
@@ -54,11 +50,6 @@ func FastDoublingModPairUint64(n, m uint64) (fn, fnm1 uint64) {
 		return c, subMod64(d, c, m)
 	}
 	return d, c
-}
-
-// FormatMod10e18 formats F(n) mod 10^18 as an 18-character zero-padded decimal string.
-func FormatMod10e18(n uint64) string {
-	return fmt.Sprintf("%018d", FastDoublingModUint64(n, Mod10e18))
 }
 
 func addMod64(a, b, m uint64) uint64 {

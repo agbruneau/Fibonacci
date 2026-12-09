@@ -185,10 +185,10 @@ func (a *Application) runAutoCalibrationIfEnabled(ctx context.Context, out io.Wr
 // runTUI launches the interactive TUI dashboard.
 //
 // --memory-limit is validated here (audit.md APP-07): Validate() already
-// rejects --tui combined with --last-digits or --output, but the TUI always
-// computes the full N, so its memory budget must still be checked before
-// launch — runCalculate's validateMemoryBudget call is on a path this mode
-// never reaches.
+// rejects --tui combined with --list/--range, --format bin, or --output, but
+// the TUI always computes the full N, so its memory budget must still be
+// checked before launch — runCalculate's validateMemoryBudget call is on a
+// path this mode never reaches.
 //
 // The timeout budget is applied per generation inside the TUI itself (in
 // NewModel/handleReset, APP-05) rather than once here: a restart must get a

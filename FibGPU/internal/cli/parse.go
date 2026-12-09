@@ -4,11 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/agbruneau/Fibonacci/FibGPU/internal/oracle"
 )
 
 // Target constants.
@@ -43,12 +43,23 @@ const (
 	ColabActionDoctor  = "doctor"
 )
 
+// List format and mode constants.
+const (
+	ListFormatNone = "none"
+	ListFormatBin  = "bin"
+	ListFormatSci  = "sci"
+
+	ListModeRange  = "range"
+	ListModeValues = "values"
+)
+
 // DefaultTimeout is the default global orchestrator wall timeout.
 const DefaultTimeout = 15 * time.Minute
 
-// RootUsage matches PRD 5.1 byte-for-byte.
+// RootUsage defines the top-level CLI usage message.
 const RootUsage = "" +
 	"usage: fibgpu run [OPTIONS] N\n" +
+	"       fibgpu list [OPTIONS] <N|A..B|n1,n2,...>\n" +
 	"       fibgpu verify [OPTIONS] <file.fibc>\n" +
 	"       fibgpu bench [OPTIONS] N [N...]\n" +
 	"       fibgpu colab <status|usage|stop-all|doctor> [OPTIONS]\n" +
@@ -73,11 +84,34 @@ const RunUsage = "" +
 	"  --remote-build                         Build CUDA binary on Colab VM\n" +
 	"  --export-bin PATH                      Export canonical FIBC v1 file\n" +
 	"  --zstd                                 Wrap --export-bin output in zstd frame\n" +
-	"  --export-dec PATH                      Export decimal output (cpu-flint only)\n" +
+	"  --precision P                          Significant digits for O(1) sci (1..34, default: 7)\n" +
 	"  --fibcpu-bin PATH                      Path to local fibcalc binary\n" +
 	"  --no-fibcpu                            Disable external fibcalc cross-check\n" +
 	"  --colab-config PATH                    Path to colab CLI config directory\n" +
-	"  --json                                 Emit canonical JSON (schema_version 1)\n" +
+	"  --json                                 Emit canonical JSON (schema_version 2)\n" +
+	"  --quiet, -q                            Suppress progress lines on stderr\n" +
+	"  --help, -h                             Show this help message\n"
+
+// ListUsage describes the list subcommand.
+const ListUsage = "" +
+	"usage: fibgpu list [OPTIONS] <N|A..B|n1,n2,...>\n" +
+	"\n" +
+	"Operands:\n" +
+	"  N                  Contiguous range 0..N\n" +
+	"  A..B               Contiguous range A..B (inclusive, A <= B)\n" +
+	"  n1,n2,...          Arbitrary comma-separated Fibonacci indices\n" +
+	"\n" +
+	"Options:\n" +
+	"  --target <local|colab>                 Execution target (default: local)\n" +
+	"  --engine <auto|cpu-flint|cuda-cufft|cuda-ntt>\n" +
+	"                                         Compute engine (default: auto)\n" +
+	"  --threads N                            Worker thread count >= 0 (cpu-flint only)\n" +
+	"  --timeout DURATION                     Global wall timeout > 0 (default: 15m)\n" +
+	"  --format <none|bin|sci>                Output format (default: none)\n" +
+	"  --sci                                  Shorthand for --format sci\n" +
+	"  --precision P                          Significant digits for O(1) sci (1..34, default: 7)\n" +
+	"  --export-bin PATH                      Write multi-frame FIBC v1 stream to PATH\n" +
+	"  --json                                 Emit canonical JSON summary (schema_version 2)\n" +
 	"  --quiet, -q                            Suppress progress lines on stderr\n" +
 	"  --help, -h                             Show this help message\n"
 
@@ -87,9 +121,10 @@ const VerifyUsage = "" +
 	"\n" +
 	"Options:\n" +
 	"  --parity             Verify full SHA-256 parity against FibCPU (N <= 10^8)\n" +
+	"  --precision P        Significant digits for O(1) sci (1..34, default: 7)\n" +
 	"  --fibcpu-bin PATH    Path to local fibcalc binary\n" +
 	"  --no-fibcpu          Disable external fibcalc cross-check\n" +
-	"  --json               Emit canonical JSON (schema_version 1)\n" +
+	"  --json               Emit canonical JSON (schema_version 2)\n" +
 	"  --quiet, -q          Suppress progress lines on stderr\n" +
 	"  --help, -h           Show this help message\n"
 
@@ -115,7 +150,7 @@ const BenchUsage = "" +
 	"  --fibcpu-bin PATH                      Path to local fibcalc binary\n" +
 	"  --no-fibcpu                            Disable external fibcalc cross-check\n" +
 	"  --colab-config PATH                    Path to colab CLI config directory\n" +
-	"  --json                                 Emit canonical JSON (schema_version 1)\n" +
+	"  --json                                 Emit canonical JSON (schema_version 2)\n" +
 	"  --quiet, -q                            Suppress progress lines on stderr\n" +
 	"  --help, -h                             Show this help message\n"
 
@@ -133,7 +168,7 @@ const ColabUsage = "" +
 	"  --yes                Confirm stop-all without interactive prompt (required non-TTY)\n" +
 	"  --check-mcp          Include Windows colab-mcp verification (doctor only)\n" +
 	"  --colab-config PATH  Path to colab CLI config directory\n" +
-	"  --json               Emit canonical JSON (schema_version 1)\n" +
+	"  --json               Emit canonical JSON (schema_version 2)\n" +
 	"  --quiet, -q          Suppress progress lines on stderr\n" +
 	"  --help, -h           Show this help message\n"
 
@@ -147,6 +182,8 @@ const (
 	ActionVersion
 	// ActionRun dispatches the run subcommand.
 	ActionRun
+	// ActionList dispatches the list subcommand.
+	ActionList
 	// ActionVerify dispatches the verify subcommand.
 	ActionVerify
 	// ActionBench dispatches the bench subcommand.
@@ -182,15 +219,31 @@ type TargetConfig struct {
 type RunConfig struct {
 	TargetConfig
 	N         uint64
+	Precision int
 	ExportBin string
-	ExportDec string
 	Zstd      bool
+}
+
+// ListConfig holds validated options and range/values specification for fibgpu list.
+type ListConfig struct {
+	TargetConfig
+	Mode      string
+	Start     uint64
+	End       uint64
+	Values    []uint64
+	Format    string
+	Precision int
+	ExportBin string
+
+	formatSet bool
+	sciFlag   bool
 }
 
 // VerifyConfig holds validated options and file path for fibgpu verify.
 type VerifyConfig struct {
 	File      string
 	FibCPUBin string
+	Precision int
 	Parity    bool
 	NoFibCPU  bool
 	JSON      bool
@@ -224,6 +277,7 @@ type Command struct {
 	JSON     bool
 	Warnings []string
 	Run      RunConfig
+	List     ListConfig
 	Verify   VerifyConfig
 	Bench    BenchConfig
 	Colab    ColabConfig
@@ -260,6 +314,8 @@ func Parse(args []string) (Command, error) {
 	switch first {
 	case "run":
 		return parseRun(args[1:])
+	case "list":
+		return parseList(args[1:])
 	case "verify":
 		return parseVerify(args[1:])
 	case "bench":
@@ -273,7 +329,7 @@ func Parse(args []string) (Command, error) {
 
 func isSubcommand(name string) bool {
 	switch name {
-	case "run", "verify", "bench", "colab":
+	case "run", "list", "verify", "bench", "colab":
 		return true
 	default:
 		return false
@@ -284,6 +340,8 @@ func subcommandUsage(name string) string {
 	switch name {
 	case "run":
 		return RunUsage
+	case "list":
+		return ListUsage
 	case "verify":
 		return VerifyUsage
 	case "bench":
@@ -383,7 +441,10 @@ func defaultTargetConfig() TargetConfig {
 }
 
 func parseRun(args []string) (Command, error) {
-	cfg := RunConfig{TargetConfig: defaultTargetConfig()}
+	cfg := RunConfig{
+		TargetConfig: defaultTargetConfig(),
+		Precision:    oracle.DefaultSciPrecision,
+	}
 	var positionals []string
 
 	afterTerminator := false
@@ -435,16 +496,19 @@ func parseRun(args []string) (Command, error) {
 
 func applyRunFlag(cfg *RunConfig, name, val string, hasEq bool, args []string, idx int) (bool, error) {
 	switch name {
-	case "--export-bin", "--export-dec":
+	case "--export-bin":
 		v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
 		if err != nil {
 			return false, err
 		}
-		if name == "--export-bin" {
-			cfg.ExportBin = v
-		} else {
-			cfg.ExportDec = v
+		cfg.ExportBin = v
+		return consumed, nil
+	case "--precision":
+		p, consumed, err := parsePrecisionFlag(name, val, hasEq, args, idx)
+		if err != nil {
+			return false, err
 		}
+		cfg.Precision = p
 		return consumed, nil
 	case "--zstd":
 		if hasEq {
@@ -455,6 +519,181 @@ func applyRunFlag(cfg *RunConfig, name, val string, hasEq bool, args []string, i
 	default:
 		return applyTargetFlag(&cfg.TargetConfig, name, val, hasEq, args, idx)
 	}
+}
+
+func parsePrecisionFlag(name, val string, hasEq bool, args []string, idx int) (precision int, consumed bool, err error) {
+	v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
+	if err != nil {
+		return 0, false, err
+	}
+	parsed, pErr := ParseIntNonNegativeStrict(name, v)
+	if pErr != nil {
+		return 0, false, pErr
+	}
+	if parsed < oracle.MinSciPrecision || parsed > oracle.MaxSciPrecision {
+		return 0, false, fmt.Errorf("%s must be in [%d, %d], got %d", name, oracle.MinSciPrecision, oracle.MaxSciPrecision, parsed)
+	}
+	return parsed, consumed, nil
+}
+
+func parseList(args []string) (Command, error) {
+	cfg := ListConfig{
+		TargetConfig: defaultTargetConfig(),
+		Format:       ListFormatNone,
+		Precision:    oracle.DefaultSciPrecision,
+	}
+	var positionals []string
+
+	afterTerminator := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !afterTerminator && arg == "--" {
+			afterTerminator = true
+			continue
+		}
+		if afterTerminator || !strings.HasPrefix(arg, "-") {
+			positionals = append(positionals, arg)
+			continue
+		}
+		name, val, hasEq := splitFlag(arg)
+		consumed, err := applyListFlag(&cfg, name, val, hasEq, args, i)
+		if err != nil {
+			return Command{}, err
+		}
+		if consumed {
+			i++
+		}
+	}
+
+	if len(positionals) != 1 {
+		return Command{}, fmt.Errorf("list expects exactly 1 operand (<N|A..B|n1,n2,...>), got %d", len(positionals))
+	}
+	if err := parseListSpec(&cfg, positionals[0]); err != nil {
+		return Command{}, err
+	}
+	warnings, err := validateTargetConfig(&cfg.TargetConfig)
+	if err != nil {
+		return Command{}, err
+	}
+	if err := validateListOptions(&cfg); err != nil {
+		return Command{}, err
+	}
+	return Command{
+		Action:   ActionList,
+		Quiet:    cfg.Quiet,
+		JSON:     cfg.JSON,
+		Warnings: warnings,
+		List:     cfg,
+	}, nil
+}
+
+func applyListFlag(cfg *ListConfig, name, val string, hasEq bool, args []string, idx int) (bool, error) {
+	switch name {
+	case "--format":
+		v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
+		if err != nil {
+			return false, err
+		}
+		if v != ListFormatNone && v != ListFormatBin && v != ListFormatSci {
+			return false, fmt.Errorf("invalid --format %q: expected none, bin, or sci", v)
+		}
+		cfg.Format = v
+		cfg.formatSet = true
+		return consumed, nil
+	case "--sci":
+		if hasEq {
+			return false, fmt.Errorf("%s does not accept a value", name)
+		}
+		cfg.sciFlag = true
+		return false, nil
+	case "--precision":
+		p, consumed, err := parsePrecisionFlag(name, val, hasEq, args, idx)
+		if err != nil {
+			return false, err
+		}
+		cfg.Precision = p
+		return consumed, nil
+	case "--export-bin":
+		v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
+		if err != nil {
+			return false, err
+		}
+		cfg.ExportBin = v
+		return consumed, nil
+	default:
+		return applyTargetFlag(&cfg.TargetConfig, name, val, hasEq, args, idx)
+	}
+}
+
+func parseListSpec(cfg *ListConfig, raw string) error {
+	if raw == "" {
+		return errors.New("list operand must not be empty")
+	}
+	if strings.Contains(raw, "..") {
+		if strings.Contains(raw, ",") {
+			return fmt.Errorf("invalid list operand %q: cannot mix range '..' and comma list", raw)
+		}
+		parts := strings.Split(raw, "..")
+		if len(parts) != 2 {
+			return fmt.Errorf("invalid range %q: expected A..B", raw)
+		}
+		start, err := ParseUint64Strict(parts[0])
+		if err != nil {
+			return fmt.Errorf("invalid range start in %q: %w", raw, err)
+		}
+		end, err := ParseUint64Strict(parts[1])
+		if err != nil {
+			return fmt.Errorf("invalid range end in %q: %w", raw, err)
+		}
+		if start > end {
+			return fmt.Errorf("invalid range %q: start %d > end %d", raw, start, end)
+		}
+		cfg.Mode = ListModeRange
+		cfg.Start = start
+		cfg.End = end
+		return nil
+	}
+	if strings.Contains(raw, ",") {
+		parts := strings.Split(raw, ",")
+		vals := make([]uint64, 0, len(parts))
+		for _, part := range parts {
+			v, err := ParseUint64Strict(part)
+			if err != nil {
+				return fmt.Errorf("invalid list element in %q: %w", raw, err)
+			}
+			vals = append(vals, v)
+		}
+		cfg.Mode = ListModeValues
+		cfg.Values = vals
+		return nil
+	}
+	nVal, err := ParseUint64Strict(raw)
+	if err != nil {
+		return err
+	}
+	cfg.Mode = ListModeRange
+	cfg.Start = 0
+	cfg.End = nVal
+	return nil
+}
+
+func validateListOptions(cfg *ListConfig) error {
+	if cfg.sciFlag {
+		if cfg.formatSet && cfg.Format != ListFormatSci {
+			return errors.New("--sci cannot be combined with --format " + cfg.Format)
+		}
+		cfg.Format = ListFormatSci
+	}
+	if cfg.ExportBin != "" {
+		if cfg.sciFlag || (cfg.formatSet && cfg.Format != ListFormatBin) {
+			return errors.New("--export-bin requires --format bin")
+		}
+		cfg.Format = ListFormatBin
+	}
+	if cfg.JSON && (cfg.Format == ListFormatSci || (cfg.Format == ListFormatBin && cfg.ExportBin == "")) {
+		return errors.New("--json cannot be combined with raw stdout streaming")
+	}
+	return nil
 }
 
 func parseBench(args []string) (Command, error) {
@@ -765,32 +1004,11 @@ func validateRunExports(cfg *RunConfig) error {
 	if cfg.Zstd && cfg.ExportBin == "" {
 		return errors.New("--zstd requires --export-bin")
 	}
-	if cfg.ExportDec != "" && cfg.EffectiveEngine != EngineCPUFlint {
-		return errors.New("--export-dec is only valid when effective engine is cpu-flint")
-	}
-	if cfg.ExportBin != "" && cfg.ExportDec != "" && sameNormalizedPath(cfg.ExportBin, cfg.ExportDec) {
-		return errors.New("--export-bin and --export-dec must resolve to distinct paths")
-	}
 	return nil
 }
 
-func sameNormalizedPath(a, b string) bool {
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	cleanA := filepath.Clean(a)
-	cleanB := filepath.Clean(b)
-	if errA == nil && errB == nil {
-		cleanA = filepath.Clean(absA)
-		cleanB = filepath.Clean(absB)
-	}
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(cleanA, cleanB)
-	}
-	return cleanA == cleanB
-}
-
 func parseVerify(args []string) (Command, error) {
-	var cfg VerifyConfig
+	cfg := VerifyConfig{Precision: oracle.DefaultSciPrecision}
 	var positionals []string
 
 	afterTerminator := false
@@ -842,6 +1060,13 @@ func applyVerifyFlag(cfg *VerifyConfig, name, val string, hasEq bool, args []str
 			return false, err
 		}
 		cfg.FibCPUBin = v
+		return consumed, nil
+	case "--precision":
+		p, consumed, err := parsePrecisionFlag(name, val, hasEq, args, idx)
+		if err != nil {
+			return false, err
+		}
+		cfg.Precision = p
 		return consumed, nil
 	case "--parity":
 		if hasEq {

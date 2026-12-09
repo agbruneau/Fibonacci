@@ -69,13 +69,16 @@ var envOverrides = []envOverride{
 	override("THRESHOLD", flagsOf("threshold"), func(c *AppConfig) *int { return &c.Threshold }, strconv.Atoi),
 	override("FFT_THRESHOLD", flagsOf("fft-threshold"), func(c *AppConfig) *int { return &c.FFTThreshold }, strconv.Atoi),
 	override("STRASSEN_THRESHOLD", flagsOf("strassen-threshold"), func(c *AppConfig) *int { return &c.StrassenThreshold }, strconv.Atoi),
-	override("LAST_DIGITS", flagsOf("last-digits"), func(c *AppConfig) *int { return &c.LastDigits }, strconv.Atoi),
+	override("PRECISION", flagsOf("precision"), func(c *AppConfig) *int { return &c.Precision }, strconv.Atoi),
 
 	// Duration overrides
 	override("TIMEOUT", flagsOf("timeout"), func(c *AppConfig) *time.Duration { return &c.Timeout }, time.ParseDuration),
 
 	// String overrides
 	override("ALGO", flagsOf("algo"), func(c *AppConfig) *string { return &c.Algo }, parseString),
+	override("FORMAT", flagsOf("format"), func(c *AppConfig) *string { return &c.Format }, parseString),
+	override("LIST", flagsOf("list"), func(c *AppConfig) *string { return &c.List }, parseString),
+	override("RANGE", flagsOf("range"), func(c *AppConfig) *string { return &c.Range }, parseString),
 	override("OUTPUT", flagsOf("output", "o"), func(c *AppConfig) *string { return &c.OutputFile }, parseString),
 	override("CALIBRATION_PROFILE", flagsOf("calibration-profile"), func(c *AppConfig) *string { return &c.CalibrationProfile }, parseString),
 	override("MEMORY_LIMIT", flagsOf("memory-limit"), func(c *AppConfig) *string { return &c.MemoryLimit }, parseString),
@@ -134,6 +137,8 @@ func markExplicitThresholds(config *AppConfig, fs *flag.FlagSet) {
 	config.ThresholdExplicit = isFlagSet(fs, "threshold") || envProvided("THRESHOLD")
 	config.FFTThresholdExplicit = isFlagSet(fs, "fft-threshold") || envProvided("FFT_THRESHOLD")
 	config.StrassenThresholdExplicit = isFlagSet(fs, "strassen-threshold") || envProvided("STRASSEN_THRESHOLD")
+	config.FormatExplicit = isFlagSet(fs, "format") || envProvided("FORMAT")
+	config.PrecisionExplicit = isFlagSet(fs, "precision") || envProvided("PRECISION")
 }
 
 // applyEnvOverrides applies environment variable values to the configuration
@@ -141,9 +146,10 @@ func markExplicitThresholds(config *AppConfig, fs *flag.FlagSet) {
 // This implements the priority: CLI flags > Environment variables > Defaults.
 //
 // Supported environment variables (all prefixed with FIBCALC_):
-//   - N, ALGO, TIMEOUT, THRESHOLD, FFT_THRESHOLD, STRASSEN_THRESHOLD, LAST_DIGITS,
-//     VERBOSE, DETAILS, QUIET, MACHINE_OUTPUT, CALIBRATE, AUTO_CALIBRATE, CALCULATE,
-//     OUTPUT, CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,
+//   - N, ALGO, FORMAT, PRECISION, LIST, RANGE, TIMEOUT, THRESHOLD,
+//     FFT_THRESHOLD, STRASSEN_THRESHOLD, VERBOSE, DETAILS, QUIET,
+//     MACHINE_OUTPUT, CALIBRATE, AUTO_CALIBRATE, CALCULATE, OUTPUT,
+//     CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,
 //     PROFILE_MAX_AGE, TUI
 //   - FIBCALC_TUI_THEME: TUI palette, e.g. high-contrast
 //

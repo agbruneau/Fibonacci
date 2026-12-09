@@ -1483,7 +1483,7 @@ int gpu_reduce_mod_u64_dev(const uint64_t* d_limbs, uint64_t len, uint64_t mod,
     }
 
     // Factor out powers of 2: mod = 2^s * odd_m.
-    // Handles odd primes AND even moduli like MOD18 = 2^18 * 5^18 with zero GPU divisions!
+    // Handles odd primes and even moduli with zero GPU divisions!
     if (mod < (1ULL << 63)) {
         unsigned int s = static_cast<unsigned int>(__builtin_ctzll(mod));
         uint64_t odd_m = mod >> s;
@@ -2136,6 +2136,7 @@ int ntt_run_gpu_takahashi_streaming(uint64_t n,
                                     const std::vector<uint64_t>& a_init,
                                     const std::vector<uint64_t>& c_init,
                                     bool inject_fault,
+                                    int precision,
                                     const char* export_bin,
                                     bool use_zstd,
                                     const struct timespec& t_start) {
@@ -2163,7 +2164,7 @@ int ntt_run_gpu_takahashi_streaming(uint64_t n,
     clock_gettime(CLOCK_MONOTONIC, &t_compute_end);
     double compute_ms = crt_elapsed_ms(t_start, t_compute_end);
 
-    char top18[19];
+    char sci[SCI_BUF_CAP];
     size_t win_count = static_cast<size_t>(std::min(fn_len, uint64_t{10}));
     std::vector<uint64_t> top_win(win_count, 0ULL);
     if (win_count > 0u &&
@@ -2172,19 +2173,11 @@ int ntt_run_gpu_takahashi_streaming(uint64_t n,
         std::fprintf(stderr, "fib_cuda: failed to copy top window from VRAM\n");
         return 4;
     }
-    if (!compute_top18_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len), bitlen, top18)) {
-        std::fprintf(stderr, "fib_cuda: failed to compute top18_digits from VRAM window\n");
+    if (!format_sci_from_top_window(top_win.data(), win_count, static_cast<size_t>(fn_len),
+                                    bitlen, precision, sci, sizeof(sci))) {
+        std::fprintf(stderr, "fib_cuda: failed to compute sci from VRAM window\n");
         return 4;
     }
-
-    // Compute mod 10^18 directly on GPU (eliminates 2nd full PCIe D2H transfer).
-    uint64_t mod18_val = 0ULL;
-    if (gpu_reduce_mod_u64_dev(ws.d_ntt1, fn_len, MOD18, ws.d_halo, 2ULL * ws.cap_tiles, mod18_val) != 0) {
-        std::fprintf(stderr, "fib_cuda: failed to compute GPU mod10e18\n");
-        return 4;
-    }
-    char mod18[19];
-    std::snprintf(mod18, sizeof(mod18), "%018" PRIu64, mod18_val);
 
     // Compute FIBC v1 SHA-256 via double-buffered pinned async D2H + SHA-NI.
     char sha_hex[65];
@@ -2194,7 +2187,7 @@ int ntt_run_gpu_takahashi_streaming(uint64_t n,
     }
 
     if (!emit_commit(stdout, "cuda-ntt", n, bitlen, fn_len,
-                     sha_hex, top18, mod18, compute_ms, 0.0, false)) {
+                     sha_hex, sci, compute_ms, 0.0, false)) {
         std::fprintf(stderr, "fib_cuda: failed to write COMMIT\n");
         return 4;
     }

@@ -1,15 +1,15 @@
-// Seam 1 : la bibliothèque. Les attendus viennent de l'oracle (contracts/b000045.txt) ou de faits mathématiques.
+// Seam 1 : la bibliothèque binaire pure. Les attendus viennent de l'oracle canonique (contracts/oracle.fibc) ou de faits mathématiques.
 package fib_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 
@@ -17,73 +17,70 @@ import (
 )
 
 var (
-	oracleTextOnce  sync.Once
-	cachedText      []string
-	cachedTextErr   error
-	oracleTermsOnce sync.Once
-	cachedTerms     []*big.Int
-	cachedTermsErr  error
+	oracleOnce   sync.Once
+	cachedFrames []fib.FIBCFrame
+	cachedTerms  []*big.Int
+	cachedErr    error
 )
 
 var algos = []string{"iterative", "matrix", "fast"}
 
-// oracleText rend F(0) … F(2000) tels qu'écrits dans contracts/b000045.txt. Les attendus ne sont jamais recalculés ici.
-// Un oracle absent, mal formé ou sans exactement 2 001 termes fait échouer le test qui l'utilise.
-func oracleText(t *testing.T) []string {
+// loadOracle lit contracts/oracle.fibc (2 001 trames « FIBC » v1 : F(0) … F(2000)) sans recalculer aucun terme.
+func loadOracle(t *testing.T) ([]fib.FIBCFrame, []*big.Int) {
 	t.Helper()
-	oracleTextOnce.Do(func() {
-		data, err := os.ReadFile(filepath.Join("..", "contracts", "b000045.txt"))
+	oracleOnce.Do(func() {
+		f, err := os.Open(filepath.Join("..", "contracts", "oracle.fibc"))
 		if err != nil {
-			cachedTextErr = fmt.Errorf("oracle illisible : %v", err)
+			cachedErr = fmt.Errorf("oracle.fibc illisible : %v", err)
 			return
 		}
-		var texts []string
-		for line := range strings.SplitSeq(string(data), "\n") {
-			if line == "" {
-				continue
-			}
-			index, digits, found := strings.Cut(line, " ")
-			if !found || index != strconv.Itoa(len(texts)) {
-				cachedTextErr = fmt.Errorf("oracle mal formé à la ligne %q", line)
-				return
-			}
-			texts = append(texts, digits)
-		}
-		if len(texts) != 2001 {
-			cachedTextErr = fmt.Errorf("oracle : %d termes, attendu 2001", len(texts))
+		defer f.Close()
+		frames, err := fib.DecodeFIBCStream(f)
+		if err != nil {
+			cachedErr = fmt.Errorf("oracle.fibc invalide : %v", err)
 			return
 		}
-		cachedText = texts
-	})
-	if cachedTextErr != nil {
-		t.Fatal(cachedTextErr)
-	}
-	return cachedText
-}
-
-// oracle rend les termes de oracleText en entiers.
-func oracle(t *testing.T) []*big.Int {
-	t.Helper()
-	texts := oracleText(t)
-	oracleTermsOnce.Do(func() {
-		terms := make([]*big.Int, len(texts))
-		for i, digits := range texts {
-			term, ok := new(big.Int).SetString(digits, 10)
-			if !ok {
-				cachedTermsErr = fmt.Errorf("oracle mal formé : le terme %d n'est pas décimal : %q", i, digits)
+		if len(frames) != 2001 {
+			cachedErr = fmt.Errorf("oracle.fibc : %d trames, attendu 2001", len(frames))
+			return
+		}
+		terms := make([]*big.Int, len(frames))
+		for i, fr := range frames {
+			if fr.N != uint64(i) {
+				cachedErr = fmt.Errorf("oracle.fibc : indice %d à la position %d", fr.N, i)
 				return
 			}
-			terms[i] = term
+			if (fr.BitLen == 0) != (i == 0) {
+				cachedErr = fmt.Errorf("oracle.fibc : invariant bitlen==0 ssi n==0 violé à n=%d", i)
+				return
+			}
+			terms[i] = fr.BigInt()
 		}
+		if frames[2000].BitLen != 1388 {
+			cachedErr = fmt.Errorf("oracle.fibc : F(2000) a %d bits, attendu 1388", frames[2000].BitLen)
+			return
+		}
+		cachedFrames = frames
 		cachedTerms = terms
 	})
-	if cachedTermsErr != nil {
-		t.Fatal(cachedTermsErr)
+	if cachedErr != nil {
+		t.Fatal(cachedErr)
 	}
-	return cachedTerms
+	return cachedFrames, cachedTerms
 }
 
-// mustFib rend Fib(n, algo), ou arrête le test.
+func oracle(t *testing.T) []*big.Int {
+	t.Helper()
+	_, terms := loadOracle(t)
+	return terms
+}
+
+func oracleFrames(t *testing.T) []fib.FIBCFrame {
+	t.Helper()
+	frames, _ := loadOracle(t)
+	return frames
+}
+
 func mustFib(t *testing.T, n int, algo string) *big.Int {
 	t.Helper()
 	got, err := fib.Fib(n, algo)
@@ -93,8 +90,7 @@ func mustFib(t *testing.T, n int, algo string) *big.Int {
 	return got
 }
 
-// mustFibList rend FibList(n), qui doit compter n + 1 termes, ou arrête le test.
-func mustFibList(t *testing.T, n int) []string {
+func mustFibList(t *testing.T, n int) [][]uint64 {
 	t.Helper()
 	list, err := fib.FibList(n)
 	if err != nil {
@@ -106,13 +102,12 @@ func mustFibList(t *testing.T, n int) []string {
 	return list
 }
 
-// check compare Fib(n, algo) au terme n de l'oracle.
 func check(t *testing.T, n int, algo string) {
 	t.Helper()
 	want := oracle(t)[n]
 	got := mustFib(t, n, algo)
 	if got.Cmp(want) != 0 {
-		t.Errorf("Fib(%d, %s) = %v, attendu %v", n, algo, got, want)
+		t.Errorf("Fib(%d, %s) diffère de l'oracle (bitLen=%d vs %d)", n, algo, got.BitLen(), want.BitLen())
 	}
 }
 
@@ -128,9 +123,9 @@ func TestBIB01a04_IterativePremiersTermes(t *testing.T) {
 	}
 }
 
-// BIB-05 à BIB-07 : chaque algorithme égale l'oracle de 0 à 2000. Le balayage franchit int64 et uint64 (92 à 94).
+// BIB-05 à BIB-07 : chaque algorithme égale l'oracle de 0 à 2000 (franchit int64 et uint64 aux indices 92..94).
 func TestBIB05a07_BalayageContreOracle(t *testing.T) {
-	oracle(t) // un oracle absent arrête le balayage ici, au lieu de produire 6 000 échecs identiques
+	oracle(t)
 	for _, c := range []struct{ id, algo string }{{"BIB-05", "iterative"}, {"BIB-06", "fast"}, {"BIB-07", "matrix"}} {
 		for n := 0; n <= 2000; n++ {
 			t.Run(fmt.Sprintf("%s : Fib(%d, %s) vaut le terme de l'oracle", c.id, n, c.algo), func(t *testing.T) {
@@ -140,12 +135,12 @@ func TestBIB05a07_BalayageContreOracle(t *testing.T) {
 	}
 }
 
-// BIB-08 : les trois algorithmes rendent le même terme pour n = 100 000, qui compte 20 899 chiffres.
+// BIB-08 : les trois algorithmes rendent le même terme pour n = 100 000, qui compte 69 424 bits.
 func TestBIB08_LesAlgorithmesConcordentA100000(t *testing.T) {
 	reference := mustFib(t, 100000, "iterative")
-	t.Run("BIB-08 : Fib(100000, iterative) compte 20899 chiffres", func(t *testing.T) {
-		if got := len(reference.String()); got != 20899 {
-			t.Errorf("Fib(100000, iterative) compte %d chiffres, attendu 20899", got)
+	t.Run("BIB-08 : Fib(100000, iterative) compte 69424 bits", func(t *testing.T) {
+		if got := reference.BitLen(); got != 69424 {
+			t.Errorf("Fib(100000, iterative) compte %d bits, attendu 69424", got)
 		}
 	})
 	for _, algo := range []string{"matrix", "fast"} {
@@ -165,62 +160,95 @@ func TestBIB09_CassiniAutourDe100000(t *testing.T) {
 			cassini := new(big.Int).Mul(before, after)
 			cassini.Sub(cassini, new(big.Int).Mul(at, at))
 			if cassini.Cmp(big.NewInt(1)) != 0 {
-				t.Errorf("F(99999)·F(100001) - F(100000)² = %v, attendu 1", cassini)
+				t.Errorf("F(99999)·F(100001) - F(100000)² = %d, attendu 1", cassini.Int64())
 			}
 		})
 	}
 }
 
-// BIB-10 à BIB-12 : FibList(n) égale, en chaînes décimales, les n + 1 premiers termes de l'oracle, dans l'ordre.
+// BIB-10 à BIB-12 : FibList(n) et StreamFibRange(0, n) égalent les trames binaires de l'oracle.
 func TestBIB10a12_FibListEgaleLOracle(t *testing.T) {
+	frames := oracleFrames(t)
 	for _, c := range []struct {
 		id string
 		n  int
 	}{{"BIB-10", 0}, {"BIB-11", 1}, {"BIB-12", 2000}} {
 		t.Run(fmt.Sprintf("%s : FibList(%d) vaut les %d premiers termes de l'oracle", c.id, c.n, c.n+1), func(t *testing.T) {
-			want, got := oracleText(t)[:c.n+1], mustFibList(t, c.n)
-			for i := range want {
-				if got[i] != want[i] {
-					t.Fatalf("FibList(%d)[%d] = %s, attendu %s", c.n, i, got[i], want[i])
+			got := mustFibList(t, c.n)
+			for i := 0; i <= c.n; i++ {
+				if !slices.Equal(got[i], frames[i].Limbs) {
+					t.Fatalf("FibList(%d)[%d] diffère de l'oracle", c.n, i)
 				}
 			}
 		})
 	}
 }
 
-// PERF-GO-1, hors catalogue : garde de l'optimisation de FibList (base 10^18) au-delà de l'oracle, contre Fib(k, fast).
-func TestPERFGO1_FibListAuDelaDeLOracle(t *testing.T) {
-	t.Run("PERF-GO-1 : FibList(10000) égale Fib(k, fast) en décimal pour chaque k", func(t *testing.T) {
-		for k, got := range mustFibList(t, 10000) {
-			if want := mustFib(t, k, "fast").String(); got != want {
-				t.Fatalf("FibList(10000)[%d] = %s, attendu %s", k, got, want)
+// PERF-GO-1 : garde de FibList / StreamFibRange binaire au-delà de l'oracle, et de FibPair sur plages décalées A..B.
+func TestPERFGO1_FibListEtPlageAuDelaDeLOracle(t *testing.T) {
+	t.Run("PERF-GO-1 : FibList(10000) égale Fib(k, fast) en binaire pour chaque k", func(t *testing.T) {
+		list := mustFibList(t, 10000)
+		for k, limbs := range list {
+			want := mustFib(t, k, "fast")
+			got := fib.FIBCFrame{N: uint64(k), BitLen: fib.BitLenWords(limbs), Limbs: limbs}.BigInt()
+			if got.Cmp(want) != 0 {
+				t.Fatalf("FibList(10000)[%d] diffère de Fib(%d, fast)", k, k)
 			}
+		}
+	})
+
+	t.Run("PERF-GO-1 : FibPair et StreamFibRange(start, end) concordent avec Fib(k, fast)", func(t *testing.T) {
+		for _, start := range []int{0, 1, 2, 10, 93, 94, 500, 1023, 1024, 10000} {
+			a, b, err := fib.FibPair(start)
+			if err != nil {
+				t.Fatalf("FibPair(%d) : %v", start, err)
+			}
+			if a.Cmp(mustFib(t, start, "fast")) != 0 || b.Cmp(mustFib(t, start+1, "fast")) != 0 {
+				t.Fatalf("FibPair(%d) diffère de (Fib(%d), Fib(%d))", start, start, start+1)
+			}
+		}
+		var seen []uint64
+		err := fib.StreamFibRange(500, 600, func(n uint64, limbs []uint64, bitLen uint64) error {
+			seen = append(seen, n)
+			want := mustFib(t, int(n), "fast")
+			if bitLen != uint64(want.BitLen()) {
+				return fmt.Errorf("n=%d : bitLen=%d, attendu %d", n, bitLen, want.BitLen())
+			}
+			got := fib.FIBCFrame{N: n, BitLen: bitLen, Limbs: limbs}.BigInt()
+			if got.Cmp(want) != 0 {
+				return fmt.Errorf("n=%d : valeur divergente", n)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) != 101 || seen[0] != 500 || seen[100] != 600 {
+			t.Fatalf("StreamFibRange(500, 600) : %d termes (%d..%d)", len(seen), seen[0], seen[len(seen)-1])
 		}
 	})
 }
 
-// PERF-GO-2, hors catalogue : garde de l'optimisation de FibList (réserve de limbes d'avance), pour n de 0 à 300.
+// PERF-GO-2 : garde de la réserve de limbes binaires de FibList pour n de 0 à 300.
 func TestPERFGO2_FibListReserveDeLimbes(t *testing.T) {
-	texts := oracleText(t) // un oracle absent arrête le test ici, au lieu de produire 301 échecs identiques
+	frames := oracleFrames(t)
 	for n := 0; n <= 300; n++ {
 		t.Run(fmt.Sprintf("PERF-GO-2 : le dernier terme de FibList(%d) vaut celui de l'oracle", n), func(t *testing.T) {
-			if got := mustFibList(t, n)[n]; got != texts[n] {
-				t.Errorf("FibList(%d)[%d] = %s, attendu %s", n, n, got, texts[n])
+			if got := mustFibList(t, n)[n]; !slices.Equal(got, frames[n].Limbs) {
+				t.Errorf("FibList(%d)[%d] diffère de l'oracle", n, n)
 			}
 		})
 	}
 }
 
-// Bornes d'allocations de PERF-GO-3 et PERF-GO-4 : un chronomètre serait instable, ce compte est exact.
-// Observé : 4 pour iterative, 6 pour FibList, sans marge; le mutant d'une réserve trop courte en lit 10.
-// Sur 3 passes, FibList a lu 8 une fois sur 30 : une allocation parasite, divisée par 3. Sur 20, elle est absorbée.
 const (
 	maxAllocsIterative = 4
-	maxAllocsFibList   = 6
+	maxAllocsStream    = 2
+	maxAllocsFibList   = 4
 	allocsRuns         = 20
 )
 
-// PERF-GO-3, hors catalogue : garde de l'optimisation d'iterative (addition sur place) : pas d'allocation par pas.
+// PERF-GO-3 : garde de l'optimisation d'iterative (addition sur place) : pas d'allocation par pas.
 func TestPERFGO3_IterativeNAllouePasParPas(t *testing.T) {
 	t.Run(fmt.Sprintf("PERF-GO-3 : Fib(20000, iterative) alloue au plus %d fois", maxAllocsIterative), func(t *testing.T) {
 		if got := testing.AllocsPerRun(allocsRuns, func() { mustFib(t, 20000, "iterative") }); got > maxAllocsIterative {
@@ -229,8 +257,18 @@ func TestPERFGO3_IterativeNAllouePasParPas(t *testing.T) {
 	})
 }
 
-// PERF-GO-4, hors catalogue : garde de l'optimisation de FibList (addition sur place) : pas d'allocation par pas.
-func TestPERFGO4_FibListNAllouePasParPas(t *testing.T) {
+// PERF-GO-4 : garde de StreamFibRange (2 tampons roulants, 0 alloc par terme) et FibList binaire (slab contigu).
+func TestPERFGO4_StreamEtFibListNAllouentPasParPas(t *testing.T) {
+	t.Run(fmt.Sprintf("PERF-GO-4 : StreamFibRange(0, 5000) alloue au plus %d fois", maxAllocsStream), func(t *testing.T) {
+		noop := func(uint64, []uint64, uint64) error { return nil }
+		if got := testing.AllocsPerRun(allocsRuns, func() {
+			if err := fib.StreamFibRange(0, 5000, noop); err != nil {
+				t.Fatal(err)
+			}
+		}); got > maxAllocsStream {
+			t.Errorf("StreamFibRange(0, 5000) alloue %v fois, attendu %d au plus", got, maxAllocsStream)
+		}
+	})
 	t.Run(fmt.Sprintf("PERF-GO-4 : FibList(5000) alloue au plus %d fois", maxAllocsFibList), func(t *testing.T) {
 		if got := testing.AllocsPerRun(allocsRuns, func() { mustFibList(t, 5000) }); got > maxAllocsFibList {
 			t.Errorf("FibList(5000) alloue %v fois, attendu %d au plus", got, maxAllocsFibList)
@@ -239,7 +277,6 @@ func TestPERFGO4_FibListNAllouePasParPas(t *testing.T) {
 }
 
 // BIB-13 : Fib refuse tout nom qui n'est pas exactement iterative, matrix ou fast.
-// `all` est la comparaison de la CLI, pas un algorithme.
 func TestBIB13_AlgorithmeInconnuEstRefuse(t *testing.T) {
 	for _, algo := range []string{"all", "bogus", "", "FAST"} {
 		t.Run(fmt.Sprintf("BIB-13 : Fib(5, %q) est refusé", algo), func(t *testing.T) {
@@ -250,7 +287,7 @@ func TestBIB13_AlgorithmeInconnuEstRefuse(t *testing.T) {
 	}
 }
 
-// BIB-14 : un indice négatif est refusé (l'indice est un int signé, donc 1.5 et NaN ne peuvent pas être passés).
+// BIB-14 : les indices négatifs et plages inversées sont refusés.
 func TestBIB14_IndiceNegatifEstRefuse(t *testing.T) {
 	for _, algo := range algos {
 		t.Run(fmt.Sprintf("BIB-14 : Fib(-1, %s) est refusé", algo), func(t *testing.T) {
@@ -259,9 +296,18 @@ func TestBIB14_IndiceNegatifEstRefuse(t *testing.T) {
 			}
 		})
 	}
-	t.Run("BIB-14 : FibList(-1) est refusé", func(t *testing.T) {
-		if got, err := fib.FibList(-1); err == nil {
-			t.Errorf("FibList(-1) = %v, attendu une erreur", got)
+	t.Run("BIB-14 : FibPair(-1), FibList(-1) et StreamFibRange invalides sont refusés", func(t *testing.T) {
+		if _, _, err := fib.FibPair(-1); err == nil {
+			t.Error("FibPair(-1) réussi, attendu une erreur")
+		}
+		if _, err := fib.FibList(-1); err == nil {
+			t.Error("FibList(-1) réussi, attendu une erreur")
+		}
+		if err := fib.StreamFibRange(-1, 5, func(uint64, []uint64, uint64) error { return nil }); err == nil {
+			t.Error("StreamFibRange(-1, 5) réussi, attendu une erreur")
+		}
+		if err := fib.StreamFibRange(10, 5, func(uint64, []uint64, uint64) error { return nil }); err == nil {
+			t.Error("StreamFibRange(10, 5) réussi, attendu une erreur")
 		}
 	})
 }
@@ -292,128 +338,189 @@ func (c *chunkCounter) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// PERF-GO-14, hors catalogue : garde de l'API FibDecimal et du streaming DecimalTerm.WriteTo (base 10^18, NTT).
-func TestPERFGO14_FibDecimalEtStreamingWriteTo(t *testing.T) {
-	texts := oracleText(t)
+// PERF-GO-14 : garde du format binaire canonique « FIBC » v1 (encodage/décodage, streaming 64 Kio, rejets).
+func TestPERFGO14_FormatFIBCEtStreamingBinaire(t *testing.T) {
+	frames := oracleFrames(t)
 
-	t.Run("PERF-GO-14 : FibDecimal refuse un indice négatif et tout algorithme inconnu", func(t *testing.T) {
-		for _, algo := range algos {
-			if _, err := fib.FibDecimal(-1, algo); err == nil {
-				t.Errorf("FibDecimal(-1, %s) réussi, attendu une erreur", algo)
-			}
-		}
-		for _, algo := range []string{"all", "bogus", "", "FAST"} {
-			if _, err := fib.FibDecimal(5, algo); err == nil {
-				t.Errorf("FibDecimal(5, %q) réussi, attendu une erreur", algo)
-			}
-		}
-	})
-
-	t.Run("PERF-GO-14 : valeur zéro de DecimalTerm représente 0 proprement", func(t *testing.T) {
-		var zero fib.DecimalTerm
-		f0, err := fib.FibDecimal(0, "fast")
+	t.Run("PERF-GO-14 : WriteFIBCBig et WriteFIBCWords reproduisent exactement oracle.fibc octet pour octet", func(t *testing.T) {
+		wantRaw, err := os.ReadFile(filepath.Join("..", "contracts", "oracle.fibc"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !zero.Equal(f0) || zero.String() != "0" || zero.Digits() != 1 {
-			t.Errorf("DecimalTerm{} = (%q, digits=%d, equal=%v), attendu (\"0\", 1, true)", zero.String(), zero.Digits(), zero.Equal(f0))
-		}
-		var b bytes.Buffer
-		n, err := zero.WriteTo(&b)
-		if err != nil || n != 1 || b.String() != "0" {
-			t.Errorf("DecimalTerm{}.WriteTo = (%d, %v, %q), attendu (1, nil, \"0\")", n, err, b.String())
-		}
-	})
-
-	t.Run("PERF-GO-14 : FibDecimal concorde avec l'oracle sur 0..200 et les indices clés jusqu'à 2000", func(t *testing.T) {
-		indices := make([]int, 0, 206)
-		for n := 0; n <= 200; n++ {
-			indices = append(indices, n)
-		}
-		indices = append(indices, 500, 1023, 1024, 1999, 2000)
-		for _, algo := range algos {
-			for _, n := range indices {
-				got, err := fib.FibDecimal(n, algo)
-				if err != nil {
-					t.Fatalf("FibDecimal(%d, %s) : %v", n, algo, err)
-				}
-				if s := got.String(); s != texts[n] {
-					t.Fatalf("FibDecimal(%d, %s) = %s, attendu %s", n, algo, s, texts[n])
-				}
-				if got.Digits() != len(texts[n]) {
-					t.Errorf("FibDecimal(%d, %s).Digits() = %d, attendu %d", n, algo, got.Digits(), len(texts[n]))
-				}
-			}
-		}
-	})
-
-	t.Run("PERF-GO-14 : FibDecimal(100000) concorde avec Fib(100000) pour les trois algorithmes", func(t *testing.T) {
-		want := mustFib(t, 100_000, "fast").String()
-		var first fib.DecimalTerm
-		for i, algo := range algos {
-			got, err := fib.FibDecimal(100_000, algo)
-			if err != nil {
-				t.Fatalf("FibDecimal(100000, %s) : %v", algo, err)
-			}
-			if i == 0 {
-				first = got
-			} else if !got.Equal(first) {
-				t.Errorf("FibDecimal(100000, %s) diffère de fast", algo)
-			}
-			if got.String() != want {
-				t.Errorf("FibDecimal(100000, %s) diffère de Fib(100000, fast)", algo)
-			}
-		}
-	})
-
-	t.Run("PERF-GO-14 : FibDecimal à 1 000 000 (pair) et 999 999 (impair), fast et matrix, streaming par blocs et propagation d'erreur", func(t *testing.T) {
-		f1m, err := fib.FibDecimal(1_000_000, "fast")
+		var gotWords, gotBig bytes.Buffer
+		err = fib.StreamFibRange(0, 2000, func(n uint64, limbs []uint64, bitLen uint64) error {
+			return fib.WriteFIBCWords(&gotWords, n, limbs, bitLen)
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		m1m, err := fib.FibDecimal(1_000_000, "matrix")
-		if err != nil {
-			t.Fatal(err)
+		if !bytes.Equal(gotWords.Bytes(), wantRaw) {
+			t.Fatal("flux StreamFibRange + WriteFIBCWords diffère de contracts/oracle.fibc")
 		}
-		if !f1m.Equal(m1m) {
-			t.Fatal("FibDecimal(1000000, fast) != FibDecimal(1000000, matrix)")
+		for n := 0; n <= 2000; n++ {
+			if err := fib.WriteFIBCBig(&gotBig, uint64(n), frames[n].BigInt()); err != nil {
+				t.Fatal(err)
+			}
 		}
+		if !bytes.Equal(gotBig.Bytes(), wantRaw) {
+			t.Fatal("flux WriteFIBCBig diffère de contracts/oracle.fibc")
+		}
+	})
+
+	t.Run("PERF-GO-14 : streaming F(1000000) par blocs 64 Kio et propagation d'erreur", func(t *testing.T) {
+		f1m := mustFib(t, 1_000_000, "fast")
 		var cc chunkCounter
-		written, err := f1m.WriteTo(&cc)
-		if err != nil {
-			t.Fatalf("WriteTo : %v", err)
+		if err := fib.WriteFIBCBig(&cc, 1_000_000, f1m); err != nil {
+			t.Fatal(err)
 		}
-		s := cc.buf.String()
-		if written != 208_988 || len(s) != 208_988 || f1m.Digits() != 208_988 {
-			t.Fatalf("F(1000000) : written=%d len=%d digits=%d, attendu 208988", written, len(s), f1m.Digits())
+		// F(1_000_000) compte 694 242 bits -> 10 848 limbes -> 24 + 86 784 = 86 808 octets -> 2 blocs de <= 64 Kio.
+		if cc.buf.Len() != 24+((f1m.BitLen()-1)/64+1)*8 {
+			t.Fatalf("taille FIBC inattendue : %d", cc.buf.Len())
 		}
-		if cc.chunks < 3 || cc.chunks > 6 {
-			t.Errorf("WriteTo(F(1000000)) fait %d appels à Write, attendu entre 3 et 6 blocs de ~64 Kio", cc.chunks)
+		if cc.chunks != 2 {
+			t.Errorf("WriteFIBCBig(F(1000000)) fait %d appels à Write, attendu 2", cc.chunks)
 		}
-		if s[:20] != "19532821287077577316" || s[len(s)-20:] != "68996526838242546875" {
-			t.Errorf("F(1000000) : top20=%s last20=%s inattendus", s[:20], s[len(s)-20:])
+		decoded, err := fib.DecodeFIBCStream(bytes.NewReader(cc.buf.Bytes()))
+		if err != nil || len(decoded) != 1 || decoded[0].N != 1_000_000 || decoded[0].BigInt().Cmp(f1m) != 0 {
+			t.Fatalf("aller-retour FIBC F(1000000) échoué : err=%v", err)
 		}
-		// Propagation d'erreur d'écriture en cours de streaming.
+
 		wantErr := errors.New("disque plein")
 		fw := &errAfterWriter{limit: 70_000, err: wantErr}
-		if _, err := f1m.WriteTo(fw); !errors.Is(err, wantErr) {
-			t.Errorf("WriteTo sur puits en erreur rend %v, attendu %v", err, wantErr)
+		if err := fib.WriteFIBCBig(fw, 1_000_000, f1m); !errors.Is(err, wantErr) {
+			t.Errorf("WriteFIBCBig sur puits en erreur rend %v, attendu %v", err, wantErr)
 		}
+	})
 
-		// Parité impaire : 999 999 (fast et matrix en un seul produit au dernier bit).
-		fOdd, err := fib.FibDecimal(999_999, "fast")
-		if err != nil {
+	t.Run("PERF-GO-14 : DecodeFIBCStream rejette les trames corrompues", func(t *testing.T) {
+		var valid bytes.Buffer
+		if err := fib.WriteFIBCBig(&valid, 10, big.NewInt(55)); err != nil {
 			t.Fatal(err)
 		}
-		mOdd, err := fib.FibDecimal(999_999, "matrix")
-		if err != nil {
-			t.Fatal(err)
+		good := valid.Bytes()
+
+		cases := []struct {
+			name string
+			data []byte
+		}{
+			{"en-tete tronque", good[:12]},
+			{"payload tronque", good[:28]},
+			{"magic invalide", append([]byte("NOPE"), good[4:]...)},
+			{"version invalide", func() []byte {
+				b := slices.Clone(good)
+				binary.LittleEndian.PutUint32(b[4:8], 2)
+				return b
+			}()},
+			{"bitLen non normalise", func() []byte {
+				b := slices.Clone(good)
+				binary.LittleEndian.PutUint64(b[16:24], 64) // 55 n'a que 6 bits, pas 64
+				return b
+			}()},
 		}
-		if !fOdd.Equal(mOdd) {
-			t.Fatal("FibDecimal(999999, fast) != FibDecimal(999999, matrix)")
+		for _, tc := range cases {
+			if _, err := fib.DecodeFIBCStream(bytes.NewReader(tc.data)); err == nil {
+				t.Errorf("DecodeFIBCStream(%s) a réussi, attendu une erreur", tc.name)
+			}
 		}
-		if wantOdd := mustFib(t, 999_999, "fast").String(); fOdd.String() != wantOdd {
-			t.Fatal("FibDecimal(999999, fast) diffère de Fib(999999, fast)")
+	})
+}
+
+// PERF-GO-21 : garde du format exponentiel exact O(1) (half-to-even, reports 9.999..., P=1..34, 0 allocation).
+func TestPERFGO21_FormatExponentielExactO1(t *testing.T) {
+	frames := oracleFrames(t)
+
+	t.Run("PERF-GO-21 : valeurs exactes connues (0, petits, report 9.999..., half-to-even, P=1..34)", func(t *testing.T) {
+		pow10 := func(k int) *big.Int {
+			return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(k)), nil)
+		}
+		sub1 := func(x *big.Int) *big.Int { return new(big.Int).Sub(x, big.NewInt(1)) }
+		add1 := func(x *big.Int) *big.Int { return new(big.Int).Add(x, big.NewInt(1)) }
+		mulInt := func(a int64, b *big.Int) *big.Int { return new(big.Int).Mul(big.NewInt(a), b) }
+
+		cases := []struct {
+			name string
+			val  *big.Int
+			p    int
+			want string
+		}{
+			{"zero P=7", big.NewInt(0), 7, "0"},
+			{"zero P=1", big.NewInt(0), 1, "0"},
+			{"zero P=34", big.NewInt(0), 34, "0"},
+			{"1 P=7", big.NewInt(1), 7, "1.000000e+00"},
+			{"1 P=1", big.NewInt(1), 1, "1e+00"},
+			{"55 P=7", big.NewInt(55), 7, "5.500000e+01"},
+			{"55 P=1 half-to-even up", big.NewInt(55), 1, "6e+01"},
+			{"45 P=1 half-to-even down", big.NewInt(45), 1, "4e+01"},
+			{"95 P=1 carry", big.NewInt(95), 1, "1e+02"},
+			{"99999995 P=7 carry (u128)", big.NewInt(99_999_995), 7, "1.000000e+08"},
+			{"99999994 P=7 no carry (u128)", big.NewInt(99_999_994), 7, "9.999999e+07"},
+			{"10^38 exact (u128)", pow10(38), 7, "1.000000e+38"},
+			{"10^38 - 1 carry (u128)", sub1(pow10(38)), 7, "1.000000e+38"},
+			{"10^38 - 1 P=34 carry (u128)", sub1(pow10(38)), 34, "1.000000000000000000000000000000000e+38"},
+			{"10^50 exact (>128 bits)", pow10(50), 7, "1.000000e+50"},
+			{"10^50 - 1 carry (>128 bits)", sub1(pow10(50)), 7, "1.000000e+50"},
+			{"10^50 + 1 (>128 bits)", add1(pow10(50)), 7, "1.000000e+50"},
+			{"25*10^48 P=1 tie even down", mulInt(25, pow10(48)), 1, "2e+49"},
+			{"35*10^48 P=1 tie odd up", mulInt(35, pow10(48)), 1, "4e+49"},
+			{"25*10^48 + 1 P=1 > half", add1(mulInt(25, pow10(48))), 1, "3e+49"},
+			{"35*10^48 - 1 P=1 < half", sub1(mulInt(35, pow10(48))), 1, "3e+49"},
+			{"99999995*10^45 P=7 carry (>128 bits)", mulInt(99_999_995, pow10(45)), 7, "1.000000e+53"},
+			{"99999995*10^45 - 1 P=7 no carry", sub1(mulInt(99_999_995, pow10(45))), 7, "9.999999e+52"},
+			{"10^100 - 1 P=34 carry", sub1(pow10(100)), 34, "1.000000000000000000000000000000000e+100"},
+			{"F(2000) P=7", frames[2000].BigInt(), 7, "4.224696e+417"},
+			{"F(2000) P=10", frames[2000].BigInt(), 10, "4.224696333e+417"},
+			{"F(1000000) P=7", mustFib(t, 1_000_000, "fast"), 7, "1.953282e+208987"},
+			{"F(1000000) P=17", mustFib(t, 1_000_000, "fast"), 17, "1.9532821287077577e+208987"},
+			{"F(1000000) P=1", mustFib(t, 1_000_000, "fast"), 1, "2e+208987"},
+		}
+		for _, tc := range cases {
+			gotBig := fib.FormatExpBig(tc.val, tc.p)
+			if gotBig != tc.want {
+				t.Errorf("%s : FormatExpBig = %q, attendu %q", tc.name, gotBig, tc.want)
+			}
+			// Parité FormatExpWords vs FormatExpBig.
+			var buf bytes.Buffer
+			if err := fib.WriteFIBCBig(&buf, 1, tc.val); err != nil {
+				t.Fatal(err)
+			}
+			dec, err := fib.DecodeFIBCStream(&buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotWords := fib.FormatExpWords(dec[0].Limbs, dec[0].BitLen, tc.p)
+			if gotWords != tc.want {
+				t.Errorf("%s : FormatExpWords = %q, attendu %q", tc.name, gotWords, tc.want)
+			}
+		}
+	})
+
+	t.Run("PERF-GO-21 : parité FormatExpWords == FormatExpBig sur F(0)..F(2000) pour P = 1, 7, 17, 24, 25, 34", func(t *testing.T) {
+		for _, p := range []int{1, 7, 17, 24, 25, 34} {
+			for n := 0; n <= 2000; n++ {
+				fr := frames[n]
+				a := fib.FormatExpWords(fr.Limbs, fr.BitLen, p)
+				b := fib.FormatExpBig(fr.BigInt(), p)
+				if a != b {
+					t.Fatalf("F(%d) P=%d : Words=%q != Big=%q", n, p, a, b)
+				}
+			}
+		}
+	})
+
+	t.Run("PERF-GO-21 : AppendExpWords sur le chemin rapide (<=128 bits et >128 bits, P=7) fait 0 allocation", func(t *testing.T) {
+		// Chauffer pow5Table une fois avant la mesure.
+		var dst [64]byte
+		_ = fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7)
+
+		if got := testing.AllocsPerRun(allocsRuns, func() {
+			_ = fib.AppendExpWords(dst[:0], frames[90].Limbs, frames[90].BitLen, 7)
+		}); got != 0 {
+			t.Errorf("AppendExpWords(F(90), P=7) alloue %v fois, attendu 0", got)
+		}
+		if got := testing.AllocsPerRun(allocsRuns, func() {
+			_ = fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7)
+		}); got != 0 {
+			t.Errorf("AppendExpWords(F(2000), P=7) alloue %v fois, attendu 0", got)
 		}
 	})
 }

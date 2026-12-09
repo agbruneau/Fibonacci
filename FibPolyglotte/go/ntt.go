@@ -1,4 +1,4 @@
-// Moteur NTT Montgomery 64 bits à trois premiers exacts et CRT de Garner incrémental 192 bits.
+// Moteur NTT Montgomery 64 bits à deux premiers exacts (base binaire 2^32) et CRT de Garner 128 bits sans division.
 // Pur Go (math/bits + sync), sans dépendance externe ni init() au chargement (PERF-GO-7).
 package fib
 
@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 )
 
-// Trois premiers NTT < 2^62 (donc 4*P < 2^64 pour des papillons Harvey paresseux sans branchement dans montMulLazy)
-// dont le produit P1*P2*P3 ≈ 1,027e55 > 2^182 dépasse largement 2^27 * (10^18)^2 ≈ 1,34e44 à F(10 000 000 000).
-// Comme 2^51 | (P_i - 1), on a -P_i^-1 mod 2^64 = P_i - 2 et les tailles NTT jusqu'à 2^51 sont exactes.
+// Deux premiers NTT < 2^62 (donc 4*P < 2^64 pour des papillons Harvey paresseux sans branchement dans montMulLazy)
+// dont le produit P1*P2 ≈ 8,131e36 > 2^122 dépasse largement 2^28 * (2^32)^2 ≈ 4,95e27 à F(10 000 000 000) (marge > 10^9).
+// Comme 2^56 | (P_i - 1), on a -P_i^-1 mod 2^64 = P_i - 2 et les tailles NTT jusqu'à 2^56 sont exactes.
 type nttPrime struct {
 	mod      uint64 // P
 	mod2     uint64 // 2*P
@@ -36,23 +36,14 @@ const (
 	nttP2One    = 936748722493063159
 	nttG2       = 5
 
-	nttP3       = 1263259695477424129 // 0x1188000000000001 = 561 * 2^51 + 1
-	nttP3NegInv = 1263259695477424127
-	nttP3R2     = 811450713608930224
-	nttP3One    = 761108337025613810
-	nttG3       = 29
+	// Constante CRT de Garner précalculée en forme de Montgomery pour éviter toute division dans le CRT.
+	crtInvP1ModP2Mont = 627598399685178806 // (P1^-1 mod P2) * 2^64 mod P2
 
-	// Constantes CRT de Garner précalculées en forme de Montgomery pour éviter toute division dans le CRT.
-	crtInvP1ModP2Mont   = 627598399685178806  // (P1^-1 mod P2) * 2^64 mod P2
-	crtInvP1P2ModP3Mont = 497171574482173500  // ((P1*P2)^-1 mod P3) * 2^64 mod P3
-	crtP1ModP3Mont      = 1102860101262315080 // (P1 mod P3) * 2^64 mod P3
-	crtP1P2Hi           = 440789813528887296  // partie haute 64 bits de P1 * P2
-	crtP1P2Lo           = 6124895493223874561 // partie basse 64 bits de P1 * P2
-
-	// Base binaire 2^32 pour accélérer Fib(n, algo) (*big.Int) en O(N log N) avant empaquetage SetBits.
+	// Base binaire 2^32 pour le moteur NTT O(N log N) avant empaquetage SetBits.
 	base32 = uint64(1) << 32
+	mask32 = base32 - 1
 
-	// Seuils : école sous 64 limbes, parallélisme NTT dès 16 384 éléments, collecte GC avant tampons >= 64 Mio (RAM < 6 Gio à 10B).
+	// Seuils : école sous 64 limbes, parallélisme NTT dès 16 384 éléments, collecte GC avant tampons >= 64 Mio.
 	schoolbookLimbs   = 64
 	nttParallelFrom   = 16384
 	nttGCBeforeLen    = 1 << 23
@@ -60,22 +51,21 @@ const (
 )
 
 // nttPrimes est un tableau statique constant en mémoire : zéro init() (PERF-GO-7).
-var nttPrimes = [3]nttPrime{
+var nttPrimes = [2]nttPrime{
 	{mod: nttP1, mod2: 2 * nttP1, negInv: nttP1NegInv, r2: nttP1R2, oneMont: nttP1One, primRoot: nttG1},
 	{mod: nttP2, mod2: 2 * nttP2, negInv: nttP2NegInv, r2: nttP2R2, oneMont: nttP2One, primRoot: nttG2},
-	{mod: nttP3, mod2: 2 * nttP3, negInv: nttP3NegInv, r2: nttP3R2, oneMont: nttP3One, primRoot: nttG3},
 }
 
 // Tables de racines par premier et par étage, remplies à la demande par sync.Once (zéro coût au démarrage et sûr en concurrence).
 var (
-	nttRootsOnce [3]sync.Once
-	nttFwdRoot   [3][52]uint64 // racine primitive 2^k-ième en forme de Montgomery
-	nttInvRoot   [3][52]uint64 // son inverse mod P en forme de Montgomery
+	nttRootsOnce [2]sync.Once
+	nttFwdRoot   [2][52]uint64 // racine primitive 2^k-ième en forme de Montgomery
+	nttInvRoot   [2][52]uint64 // son inverse mod P en forme de Montgomery
 
-	nttFwdStageOnce [3][nttSmallMaxStages]sync.Once
-	nttFwdStage     [3][nttSmallMaxStages][]uint64
-	nttInvStageOnce [3][nttSmallMaxStages]sync.Once
-	nttInvStage     [3][nttSmallMaxStages][]uint64
+	nttFwdStageOnce [2][nttSmallMaxStages]sync.Once
+	nttFwdStage     [2][nttSmallMaxStages][]uint64
+	nttInvStageOnce [2][nttSmallMaxStages]sync.Once
+	nttInvStage     [2][nttSmallMaxStages][]uint64
 )
 
 // montMulLazy calcule a*b*2^-64 mod P dans [0, 2P) sans branchement dès a < 4P, b < P (ou a, b < 2P) car 4P < 2^64.
@@ -289,7 +279,6 @@ func difStageParallel(a []uint64, half, pIdx, workers int) {
 			uSlice := a[baseOff : baseOff+half]
 			vSlice := a[baseOff+half : baseOff+step]
 			if j < limit {
-				// BCE : prouve au compilateur que j et j+1 restent dans les bornes jusqu'à limit-1.
 				_ = uSlice[limit-1]
 				_ = vSlice[limit-1]
 			}
@@ -388,7 +377,6 @@ func ditStageParallel(a []uint64, half, pIdx, workers int) {
 			uSlice := a[baseOff : baseOff+half]
 			vSlice := a[baseOff+half : baseOff+step]
 			if j < limit {
-				// BCE : prouve au compilateur que j et j+1 restent dans les bornes jusqu'à limit-1.
 				_ = uSlice[limit-1]
 				_ = vSlice[limit-1]
 			}
@@ -505,7 +493,6 @@ func nttForwardDIF(a []uint64, pIdx int) {
 		difStageParallel(a, half, pIdx, workers)
 	}
 
-	// Pré-charger les tables des étages bas avant le fan-out pour zéro contention sync.Once dans les travailleurs.
 	subStages := bits.TrailingZeros(uint(subLen))
 	var tws [nttSmallMaxStages][]uint64
 	for st := range subStages {
@@ -671,56 +658,10 @@ func nttPointwiseMul(a, b []uint64, pIdx int) {
 			}
 			as := a[s:e]
 			bs := b[s:e]
-			_ = bs[len(as)-1] // BCE sur bs[i]
+			_ = bs[len(as)-1]
 			for i := range as {
 				as[i] = montMulLazy(as[i], bs[i], mod, negInv)
 			}
-		}(start, end)
-	}
-	wg.Wait()
-}
-
-// crtStep2 calcule k1[i] = ((r2[i] - r1[i]) * P1^-1) mod P2 sans division (P1 < 3*P2), dès la sortie du 2e premier.
-func crtStep2(r1, r2, k1 []uint64) {
-	n := len(r1)
-	if n == 0 {
-		return
-	}
-	workers := nttWorkers(n)
-	runRange := func(s, e int) {
-		if s >= e {
-			return
-		}
-		r1s, r2s, k1s := r1[s:e], r2[s:e], k1[s:e]
-		_ = r2s[len(r1s)-1] // BCE sur r2s[i] et k1s[i]
-		_ = k1s[len(r1s)-1]
-		for i := range r1s {
-			v1 := r1s[i]
-			if v1 >= nttP2 {
-				v1 -= nttP2
-				if v1 >= nttP2 {
-					v1 -= nttP2
-				}
-			}
-			diff := r2s[i] + nttP2 - v1
-			if diff >= nttP2 {
-				diff -= nttP2
-			}
-			k1s[i] = montMulStrict(diff, crtInvP1ModP2Mont, nttP2, nttP2NegInv)
-		}
-	}
-	if workers == 1 {
-		runRange(0, n)
-		return
-	}
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for wid := range workers {
-		start := n * wid / workers
-		end := n * (wid + 1) / workers
-		go func(s, e int) {
-			defer wg.Done()
-			runRange(s, e)
 		}(start, end)
 	}
 	wg.Wait()
@@ -730,88 +671,55 @@ type carry128 struct {
 	hi, lo uint64
 }
 
-// crtGarnerChunk reconstruit r1[s:e] en 192 bits (r1 + k1*P1 + k2*P1*P2) et propage la retenue locale en base `base`.
-func crtGarnerChunk(r1, k1, r3 []uint64, base uint64) carry128 {
+// crt2Chunk reconstruit r1[s:e] en 128 bits par Garner à 2 premiers (r1 + k1*P1) et propage la retenue en base 2^32 sans division.
+// Précondition : r1[i] < P1, r2[i] < P2, P1 < 3*P2, P1*P2 < 2^123 donc w + carry < 2^124 < 2^128 (aucun débordement 128 bits).
+func crt2Chunk(r1, r2 []uint64) carry128 {
 	if len(r1) == 0 {
 		return carry128{}
 	}
-	_ = k1[len(r1)-1] // BCE sur k1[i] et r3[i] dans la boucle interne
-	_ = r3[len(r1)-1]
+	_ = r2[len(r1)-1] // BCE sur r2[i]
 	var cHi, cLo uint64
-	isBase32 := base == base32
 	for i := range r1 {
 		v1 := r1[i]
-		vk1 := k1[i]
-		v3 := r3[i]
+		v2 := r2[i]
 
-		// v1 mod P3 sans division : P1 < 4*P3.
-		r1m3 := v1
-		if r1m3 >= 2*nttP3 {
-			r1m3 -= 2 * nttP3
+		// v1 mod P2 sans division : P1 < 3*P2.
+		v1m2 := v1
+		if v1m2 >= nttP2 {
+			v1m2 -= nttP2
+			if v1m2 >= nttP2 {
+				v1m2 -= nttP2
+			}
 		}
-		if r1m3 >= nttP3 {
-			r1m3 -= nttP3
+		diff := v2 + nttP2 - v1m2
+		if diff >= nttP2 {
+			diff -= nttP2
 		}
-		// vk1 mod P3 sans division : P2 < 2*P3.
-		k1m3 := vk1
-		if k1m3 >= nttP3 {
-			k1m3 -= nttP3
-		}
-		k1p1m3 := montMulStrict(k1m3, crtP1ModP3Mont, nttP3, nttP3NegInv)
-		v12m3 := r1m3 + k1p1m3
-		if v12m3 >= nttP3 {
-			v12m3 -= nttP3
-		}
-		diff3 := v3 + nttP3 - v12m3
-		if diff3 >= nttP3 {
-			diff3 -= nttP3
-		}
-		k2 := montMulStrict(diff3, crtInvP1P2ModP3Mont, nttP3, nttP3NegInv)
+		k1 := montMulStrict(diff, crtInvP1ModP2Mont, nttP2, nttP2NegInv)
 
-		// Reconstruction 192 bits exacte : w = v1 + vk1*P1 + k2*(P1*P2) + (cHi, cLo) < 2^184.
-		t1, t0 := bits.Mul64(vk1, nttP1)
+		// Reconstruction 128 bits exacte : w = v1 + k1*P1 + (cHi, cLo) < 2^124 < 2^128.
+		t1, t0 := bits.Mul64(k1, nttP1)
 		w0, c0 := bits.Add64(t0, v1, 0)
-		w1 := t1 + c0 // v1 + vk1*P1 < P1*P2 < 2^123 : aucune retenue vers w2
-
-		a1, a0 := bits.Mul64(k2, crtP1P2Lo)
-		b2, b1 := bits.Mul64(k2, crtP1P2Hi)
-
-		w0, c0 = bits.Add64(w0, a0, 0)
-		var c1 uint64
-		w1, c1 = bits.Add64(w1, a1, c0)
-		w2 := b2 + c1
-		w1, c1 = bits.Add64(w1, b1, 0)
-		w2 += c1
+		w1 := t1 + c0
 
 		w0, c0 = bits.Add64(w0, cLo, 0)
-		w1, c1 = bits.Add64(w1, cHi, c0)
-		w2 += c1
+		w1 += cHi + c0
 
-		if isBase32 {
-			// Précondition base 2^32 : chaque produit de convolution vaut < 2^28 * 2^64 = 2^92 < 2^128, donc w2 == 0
-			// (et le décalage w2<<32 reste exact jusqu'à w2 < 2^32, sans troncature possible).
-			r1[i] = w0 & 0xFFFFFFFF
-			cLo = (w0 >> 32) | (w1 << 32)
-			cHi = (w1 >> 32) | (w2 << 32)
-		} else {
-			// w2 < 3,03e16 < 10^18 = base : les deux Div64 ne peuvent jamais déborder.
-			q1, rem1 := bits.Div64(w2, w1, base)
-			q0, rem0 := bits.Div64(rem1, w0, base)
-			r1[i] = rem0
-			cHi, cLo = q1, q0
-		}
+		r1[i] = w0 & mask32
+		cLo = (w0 >> 32) | (w1 << 32)
+		cHi = w1 >> 32
 	}
 	return carry128{hi: cHi, lo: cLo}
 }
 
-// crtStep3AndCarry termine le CRT de Garner 192 bits sur place dans r1 (zéro tableau de sortie supplémentaire) en parallèle.
-func crtStep3AndCarry(r1, k1, r3 []uint64, base uint64) []uint64 {
+// crt2AndCarry combine les deux résidus NTT (r1, r2) sur place dans r1 par CRT de Garner 128 bits sans division, en parallèle.
+func crt2AndCarry(r1, r2 []uint64) []uint64 {
 	n := len(r1)
 	workers := nttWorkers(n)
 	var finalCarry carry128
 
 	if workers == 1 {
-		finalCarry = crtGarnerChunk(r1, k1, r3, base)
+		finalCarry = crt2Chunk(r1, r2)
 	} else {
 		starts := make([]int, workers+1)
 		for w := range workers {
@@ -826,13 +734,12 @@ func crtStep3AndCarry(r1, k1, r3 []uint64, base uint64) []uint64 {
 			go func(w int) {
 				defer wg.Done()
 				s, e := starts[w], starts[w+1]
-				carries[w] = crtGarnerChunk(r1[s:e], k1[s:e], r3[s:e], base)
+				carries[w] = crt2Chunk(r1[s:e], r2[s:e])
 			}(wid)
 		}
 		wg.Wait()
 
 		// Propagation séquentielle exacte des retenues entre blocs (touche typiquement 1 à 3 limbes par bloc).
-		isBase32 := base == base32
 		var cHi, cLo uint64
 		for w := 0; w < workers-1; w++ {
 			var c uint64
@@ -841,16 +748,9 @@ func crtStep3AndCarry(r1, k1, r3 []uint64, base uint64) []uint64 {
 			for i := starts[w+1]; i < starts[w+2] && (cHi != 0 || cLo != 0); i++ {
 				sLo, cc := bits.Add64(cLo, r1[i], 0)
 				sHi := cHi + cc
-				if isBase32 {
-					r1[i] = sLo & 0xFFFFFFFF
-					cLo = (sLo >> 32) | (sHi << 32)
-					cHi = sHi >> 32
-				} else {
-					q1, rem1 := bits.Div64(0, sHi, base)
-					q0, rem0 := bits.Div64(rem1, sLo, base)
-					r1[i] = rem0
-					cHi, cLo = q1, q0
-				}
+				r1[i] = sLo & mask32
+				cLo = (sLo >> 32) | (sHi << 32)
+				cHi = sHi >> 32
 			}
 		}
 		var c uint64
@@ -859,20 +759,12 @@ func crtStep3AndCarry(r1, k1, r3 []uint64, base uint64) []uint64 {
 		finalCarry = carry128{hi: cHi, lo: cLo}
 	}
 
-	// Filet défensif : ajoute une éventuelle retenue résiduelle (toujours nulle pour un produit exact de taille len(x)+len(y)).
 	out := r1
 	cHi, cLo := finalCarry.hi, finalCarry.lo
 	for cHi != 0 || cLo != 0 {
-		if base == base32 {
-			out = append(out, cLo&0xFFFFFFFF)
-			cLo = (cLo >> 32) | (cHi << 32)
-			cHi >>= 32
-		} else {
-			q1, rem1 := bits.Div64(0, cHi, base)
-			q0, rem0 := bits.Div64(rem1, cLo, base)
-			out = append(out, rem0)
-			cHi, cLo = q1, q0
-		}
+		out = append(out, cLo&mask32)
+		cLo = (cLo >> 32) | (cHi << 32)
+		cHi >>= 32
 	}
 	return trimLimbs(out)
 }
@@ -891,53 +783,35 @@ func trimLimbs(s []uint64) []uint64 {
 	return s
 }
 
-// mulSchoolbook multiplie deux petits nombres (en base 2^32 ou 10^18) sans payer l'amorce NTT.
-func mulSchoolbook(x, y []uint64, base uint64) []uint64 {
+// mulSchoolbook multiplie deux petits nombres en base 2^32 sans payer l'amorce NTT.
+func mulSchoolbook(x, y []uint64) []uint64 {
 	if len(x) == 0 || len(y) == 0 {
 		return nil
 	}
 	out := make([]uint64, len(x)+len(y))
-	if base == base32 {
-		for i, xi := range x {
-			var carry uint64
-			for j, yj := range y {
-				prod := xi*yj + out[i+j] + carry
-				out[i+j] = prod & 0xFFFFFFFF
-				carry = prod >> 32
-			}
-			out[i+len(y)] += carry
-		}
-		return trimLimbs(out)
-	}
 	for i, xi := range x {
 		var carry uint64
 		for j, yj := range y {
-			// Max (10^18-1)^2 + 2*(10^18-1) = 10^36 - 1 : hi < 5,43e16 < base, un seul Div64 suffit.
-			hi, lo := bits.Mul64(xi, yj)
-			var c uint64
-			lo, c = bits.Add64(lo, out[i+j], 0)
-			hi += c
-			lo, c = bits.Add64(lo, carry, 0)
-			hi += c
-			carry, out[i+j] = bits.Div64(hi, lo, base)
+			prod := xi*yj + out[i+j] + carry
+			out[i+j] = prod & mask32
+			carry = prod >> 32
 		}
 		out[i+len(y)] += carry
 	}
 	return trimLimbs(out)
 }
 
-// squareNTT calcule x^2 en 2 transformées par premier (au lieu de 3) et un seul tampon NTT de taille nttLen.
-func squareNTT(x []uint64, base uint64) []uint64 {
+// squareNTT calcule x^2 en base 2^32 par NTT Montgomery à 2 premiers et CRT 128 bits sans division.
+func squareNTT(x []uint64) []uint64 {
 	if len(x) == 0 {
 		return nil
 	}
 	if len(x) < schoolbookLimbs {
-		return mulSchoolbook(x, x, base)
+		return mulSchoolbook(x, x)
 	}
 	outLen := 2 * len(x)
 	nttLen := nextPow2(outLen)
 	if nttLen >= nttGCBeforeLen {
-		// Libérer les tampons morts du bit précédent avant d'allouer >= 64 Mio (maintient la RAM pic < 6 Gio à 10B).
 		runtime.GC()
 	}
 
@@ -950,36 +824,26 @@ func squareNTT(x []uint64, base uint64) []uint64 {
 	r1 := make([]uint64, outLen)
 	copy(r1, bufA[:outLen])
 
-	// Premier 2 : combinaison CRT immédiate dans k1 sans conserver r2.
+	// Premier 2 : reconstruction Garner 128 bits immédiate sur place dans r1.
 	copy(bufA, x)
 	clear(bufA[len(x):])
 	nttForwardDIF(bufA, 1)
 	nttPointwiseSquare(bufA, 1)
 	nttInverseDITAndScale(bufA, outLen, 1)
-	k1 := make([]uint64, outLen)
-	crtStep2(r1, bufA[:outLen], k1)
-
-	// Premier 3 : reconstruction Garner 192 bits sur place dans r1.
-	copy(bufA, x)
-	clear(bufA[len(x):])
-	nttForwardDIF(bufA, 2)
-	nttPointwiseSquare(bufA, 2)
-	nttInverseDITAndScale(bufA, outLen, 2)
-	return crtStep3AndCarry(r1, k1, bufA[:outLen], base)
+	return crt2AndCarry(r1, bufA[:outLen])
 }
 
-// mulNTT calcule x * y par NTT Montgomery 3 premiers et CRT de Garner incrémental 192 bits.
-func mulNTT(x, y []uint64, base uint64) []uint64 {
+// mulNTT calcule x * y en base 2^32 par NTT Montgomery à 2 premiers et CRT 128 bits sans division.
+func mulNTT(x, y []uint64) []uint64 {
 	if len(x) == 0 || len(y) == 0 {
 		return nil
 	}
 	if len(x) < schoolbookLimbs || len(y) < schoolbookLimbs {
-		return mulSchoolbook(x, y, base)
+		return mulSchoolbook(x, y)
 	}
 	outLen := len(x) + len(y)
 	nttLen := nextPow2(outLen)
 	if nttLen >= nttGCBeforeLen {
-		// Libérer les tampons morts avant l'allocation de deux grands tampons NTT (RAM pic ~4,6 Gio à 10B).
 		runtime.GC()
 	}
 
@@ -996,7 +860,7 @@ func mulNTT(x, y []uint64, base uint64) []uint64 {
 	r1 := make([]uint64, outLen)
 	copy(r1, bufA[:outLen])
 
-	// Premier 2
+	// Premier 2 : libère bufB dès le produit point à point pour réduire le pic mémoire avant le CRT.
 	copy(bufA, x)
 	clear(bufA[len(x):])
 	copy(bufB, y)
@@ -1004,26 +868,14 @@ func mulNTT(x, y []uint64, base uint64) []uint64 {
 	nttForwardDIF(bufA, 1)
 	nttForwardDIF(bufB, 1)
 	nttPointwiseMul(bufA, bufB, 1)
-	nttInverseDITAndScale(bufA, outLen, 1)
-	k1 := make([]uint64, outLen)
-	crtStep2(r1, bufA[:outLen], k1)
-
-	// Premier 3 : libère bufB dès le produit point à point pour réduire la pression mémoire avant le CRT.
-	copy(bufA, x)
-	clear(bufA[len(x):])
-	copy(bufB, y)
-	clear(bufB[len(y):])
-	nttForwardDIF(bufA, 2)
-	nttForwardDIF(bufB, 2)
-	nttPointwiseMul(bufA, bufB, 2)
 	bufB = nil
-	nttInverseDITAndScale(bufA, outLen, 2)
-	return crtStep3AndCarry(r1, k1, bufA[:outLen], base)
+	nttInverseDITAndScale(bufA, outLen, 1)
+	return crt2AndCarry(r1, bufA[:outLen])
 }
 
-// Opérations linéaires sur limbes (base 2^32 ou 10^18) utilisées par fastLimbs et matrixLimbs.
+// Opérations linéaires sur limbes base 2^32 utilisées par fastLimbs, fastLimbsPair et matrixLimbs.
 
-func addLimbSlices(a, b []uint64, base uint64) []uint64 {
+func addLimbSlices(a, b []uint64) []uint64 {
 	if len(a) < len(b) {
 		a, b = b, a
 	}
@@ -1031,21 +883,13 @@ func addLimbSlices(a, b []uint64, base uint64) []uint64 {
 	var carry uint64
 	for i, y := range b {
 		s := a[i] + y + carry
-		carry = 0
-		if s >= base {
-			s -= base
-			carry = 1
-		}
-		out[i] = s
+		out[i] = s & mask32
+		carry = s >> 32
 	}
 	for i := len(b); i < len(a); i++ {
 		s := a[i] + carry
-		carry = 0
-		if s >= base {
-			s -= base
-			carry = 1
-		}
-		out[i] = s
+		out[i] = s & mask32
+		carry = s >> 32
 	}
 	if carry != 0 {
 		out = append(out, carry)
@@ -1053,28 +897,20 @@ func addLimbSlices(a, b []uint64, base uint64) []uint64 {
 	return out
 }
 
-func addLimbInPlace(a, b []uint64, base uint64) []uint64 {
+func addLimbInPlace(a, b []uint64) []uint64 {
 	if len(b) > len(a) {
 		a = append(a, make([]uint64, len(b)-len(a))...)
 	}
 	var carry uint64
 	for i, y := range b {
 		s := a[i] + y + carry
-		carry = 0
-		if s >= base {
-			s -= base
-			carry = 1
-		}
-		a[i] = s
+		a[i] = s & mask32
+		carry = s >> 32
 	}
 	for i := len(b); i < len(a) && carry != 0; i++ {
 		s := a[i] + carry
-		carry = 0
-		if s >= base {
-			s -= base
-			carry = 1
-		}
-		a[i] = s
+		a[i] = s & mask32
+		carry = s >> 32
 	}
 	if carry != 0 {
 		a = append(a, carry)
@@ -1082,33 +918,24 @@ func addLimbInPlace(a, b []uint64, base uint64) []uint64 {
 	return a
 }
 
-// subLimbInPlace calcule a = a - b sur place (précondition : a >= b).
-func subLimbInPlace(a, b []uint64, base uint64) []uint64 {
+// subLimbInPlace calcule a = a - b sur place en base 2^32 (précondition : a >= b).
+func subLimbInPlace(a, b []uint64) []uint64 {
 	var borrow uint64
 	for i, y := range b {
-		sub := y + borrow
-		if a[i] >= sub {
-			a[i] -= sub
-			borrow = 0
-		} else {
-			a[i] = a[i] + base - sub
-			borrow = 1
-		}
+		diff := a[i] - y - borrow
+		a[i] = diff & mask32
+		borrow = diff >> 63
 	}
 	for i := len(b); i < len(a) && borrow != 0; i++ {
-		if a[i] >= borrow {
-			a[i] -= borrow
-			borrow = 0
-		} else {
-			a[i] = a[i] + base - borrow
-			borrow = 1
-		}
+		diff := a[i] - borrow
+		a[i] = diff & mask32
+		borrow = diff >> 63
 	}
 	return trimLimbs(a)
 }
 
-// addSmallLimbInPlace ajoute delta (petit entier < base) à a sur place.
-func addSmallLimbInPlace(a []uint64, delta, base uint64) []uint64 {
+// addSmallLimbInPlace ajoute delta (< 2^32) à a sur place.
+func addSmallLimbInPlace(a []uint64, delta uint64) []uint64 {
 	if delta == 0 {
 		return a
 	}
@@ -1118,13 +945,8 @@ func addSmallLimbInPlace(a []uint64, delta, base uint64) []uint64 {
 	carry := delta
 	for i := 0; i < len(a) && carry != 0; i++ {
 		s := a[i] + carry
-		if s >= base {
-			a[i] = s - base
-			carry = 1
-		} else {
-			a[i] = s
-			carry = 0
-		}
+		a[i] = s & mask32
+		carry = s >> 32
 	}
 	if carry != 0 {
 		a = append(a, carry)
@@ -1132,47 +954,32 @@ func addSmallLimbInPlace(a []uint64, delta, base uint64) []uint64 {
 	return a
 }
 
-// subSmallLimbInPlace soustrait delta (petit entier < base) à a sur place (précondition : a >= delta).
-func subSmallLimbInPlace(a []uint64, delta, base uint64) []uint64 {
+// subSmallLimbInPlace soustrait delta (< 2^32) à a sur place (précondition : a >= delta).
+func subSmallLimbInPlace(a []uint64, delta uint64) []uint64 {
 	borrow := delta
 	for i := 0; i < len(a) && borrow != 0; i++ {
-		if a[i] >= borrow {
-			a[i] -= borrow
-			borrow = 0
-		} else {
-			a[i] = a[i] + base - borrow
-			borrow = 1
-		}
+		diff := a[i] - borrow
+		a[i] = diff & mask32
+		borrow = diff >> 63
 	}
 	return trimLimbs(a)
 }
 
-// fastMidInPlace fusionne sa = 4*sa - sc + delta (delta = ±2) en une seule passe sans division ni allocation supplémentaire.
-func fastMidInPlace(sa, sc []uint64, delta int64, base uint64) []uint64 {
+// fastMidInPlace fusionne sa = 4*sa - sc + delta (delta = ±2) en base 2^32 sans branchement ni division.
+func fastMidInPlace(sa, sc []uint64, delta int64) []uint64 {
 	n := max(len(sa), len(sc))
 	if len(sa) < n {
 		sa = append(sa, make([]uint64, n-len(sa))...)
 	}
-	ib := int64(base)
 	carry := delta
 	for i := range n {
 		var y int64
 		if i < len(sc) {
 			y = int64(sc[i])
 		}
-		// 4*10^18 < 2^63 : aucun débordement int64, et au plus 2 emprunts ou 3 retenues.
-		s := 4*int64(sa[i]) - y + carry
-		var next int64
-		for s < 0 {
-			s += ib
-			next--
-		}
-		for s >= ib {
-			s -= ib
-			next++
-		}
-		sa[i] = uint64(s)
-		carry = next
+		s := (int64(sa[i]) << 2) - y + carry
+		sa[i] = uint64(s) & mask32
+		carry = s >> 32 // décalage arithmétique signé = division plancher par 2^32
 	}
 	if carry > 0 {
 		sa = append(sa, uint64(carry))
@@ -1180,20 +987,16 @@ func fastMidInPlace(sa, sc []uint64, delta int64, base uint64) []uint64 {
 	return trimLimbs(sa)
 }
 
-// addTwiceIntoC calcule c = a + 2*c sur place en une seule passe (précondition : a >= c, donc len(a) >= len(c)).
-func addTwiceIntoC(a, c []uint64, base uint64) []uint64 {
+// addTwiceIntoC calcule c = a + 2*c sur place en base 2^32 (précondition : a >= c, donc len(a) >= len(c)).
+func addTwiceIntoC(a, c []uint64) []uint64 {
 	if len(c) < len(a) {
 		c = append(c, make([]uint64, len(a)-len(c))...)
 	}
 	var carry uint64
 	for i, ai := range a {
-		s := ai + 2*c[i] + carry
-		carry = 0
-		for s >= base {
-			s -= base
-			carry++
-		}
-		c[i] = s
+		s := ai + (c[i] << 1) + carry
+		c[i] = s & mask32
+		carry = s >> 32
 	}
 	if carry != 0 {
 		c = append(c, carry)
@@ -1201,34 +1004,22 @@ func addTwiceIntoC(a, c []uint64, base uint64) []uint64 {
 	return trimLimbs(c)
 }
 
-// fastOddFactorsInPlace transforme (a, c) en (2a + c, 2a - c) sur place en une seule passe (précondition : a >= c).
-func fastOddFactorsInPlace(a, c []uint64, base uint64) ([]uint64, []uint64) {
+// fastOddFactorsInPlace transforme (a, c) en (2a + c, 2a - c) sur place en base 2^32 (précondition : a >= c).
+func fastOddFactorsInPlace(a, c []uint64) ([]uint64, []uint64) {
 	if len(c) < len(a) {
 		c = append(c, make([]uint64, len(a)-len(c))...)
 	}
-	ib := int64(base)
 	var carryY uint64
 	var carryX int64
 	for i := range a {
 		ai, ci := a[i], c[i]
-		sy := 2*ai + ci + carryY
-		carryY = 0
-		for sy >= base {
-			sy -= base
-			carryY++
-		}
-		a[i] = sy
+		sy := (ai << 1) + ci + carryY
+		a[i] = sy & mask32
+		carryY = sy >> 32
 
-		sx := 2*int64(ai) - int64(ci) + carryX
-		carryX = 0
-		if sx < 0 {
-			sx += ib
-			carryX = -1
-		} else if sx >= ib {
-			sx -= ib
-			carryX = 1
-		}
-		c[i] = uint64(sx)
+		sx := int64(ai<<1) - int64(ci) + carryX
+		c[i] = uint64(sx) & mask32
+		carryX = sx >> 32
 	}
 	if carryY != 0 {
 		a = append(a, carryY)
@@ -1239,9 +1030,9 @@ func fastOddFactorsInPlace(a, c []uint64, base uint64) ([]uint64, []uint64) {
 	return trimLimbs(a), trimLimbs(c)
 }
 
-// fastLimbs calcule F(n) par doublement rapide (formules de GMP) en base `base` (2^32 ou 10^18) via NTT.
+// fastLimbs calcule F(n) par doublement rapide (formules de GMP) en base 2^32 via NTT à 2 premiers.
 // Dernier bit en un seul produit : F(2k) = F(k)(F(k)+2F(k-1)), F(2k+1) = (2F(k)-F(k-1))(2F(k)+F(k-1)) + 2(-1)^k.
-func fastLimbs(n int, base uint64) []uint64 {
+func fastLimbs(n int) []uint64 {
 	if n == 0 {
 		return nil
 	}
@@ -1251,41 +1042,74 @@ func fastLimbs(n int, base uint64) []uint64 {
 	a := []uint64{1} // F(1)
 	var c []uint64   // F(0) = 0
 	for i := bits.Len(uint(n)) - 2; i >= 1; i-- {
-		sa := squareNTT(a, base)
+		sa := squareNTT(a)
 		a = nil // libère F(k) avant le deuxième carré pour plafonner le pic mémoire
-		sc := squareNTT(c, base)
+		sc := squareNTT(c)
 		c = nil
-		odd := addLimbSlices(sa, sc, base) // F(2k-1)
+		odd := addLimbSlices(sa, sc) // F(2k-1)
 		delta := int64(-2)
 		if n>>(i+1)&1 == 0 { // k est pair
 			delta = 2
 		}
-		mid := fastMidInPlace(sa, sc, delta, base) // F(2k+1) = 4F(k)^2 - F(k-1)^2 + 2(-1)^k
-		// even = mid - odd, écrit dans un tampon propre sans écraser mid si le bit vaut 1.
+		mid := fastMidInPlace(sa, sc, delta) // F(2k+1) = 4F(k)^2 - F(k-1)^2 + 2(-1)^k
 		var even []uint64
 		if n>>i&1 == 1 {
-			even = subLimbInPlace(append(sc[:0], mid...), odd, base)
+			even = subLimbInPlace(append(sc[:0], mid...), odd)
 			a, c = mid, even
 		} else {
-			even = subLimbInPlace(mid, odd, base)
+			even = subLimbInPlace(mid, odd)
 			a, c = even, odd
 		}
 	}
 	// Dernier bit en un seul produit (même économie que PERF-GO-13 sur le chemin NTT).
 	if n&1 == 0 {
-		c = addTwiceIntoC(a, c, base) // F(k) + 2F(k-1), sur place dans c
-		return mulNTT(a, c, base)
+		c = addTwiceIntoC(a, c) // F(k) + 2F(k-1), sur place dans c
+		return mulNTT(a, c)
 	}
-	a, c = fastOddFactorsInPlace(a, c, base) // a = 2F(k)+F(k-1), c = 2F(k)-F(k-1)
-	odd := mulNTT(c, a, base)
+	a, c = fastOddFactorsInPlace(a, c) // a = 2F(k)+F(k-1), c = 2F(k)-F(k-1)
+	odd := mulNTT(c, a)
 	if n>>1&1 == 0 {
-		return addSmallLimbInPlace(odd, 2, base)
+		return addSmallLimbInPlace(odd, 2)
 	}
-	return subSmallLimbInPlace(odd, 2, base)
+	return subSmallLimbInPlace(odd, 2)
 }
 
-// matrixLimbs calcule F(n) par exponentiation de la matrice symétrique [[a,b],[b,c]] en base `base` (2^32 ou 10^18) via NTT.
-func matrixLimbs(n int, base uint64) []uint64 {
+// fastLimbsPair calcule (F(n), F(n+1)) en base 2^32 via NTT à 2 premiers (pour FibPair aux grands indices).
+func fastLimbsPair(n int) ([]uint64, []uint64) {
+	if n == 0 {
+		return nil, []uint64{1}
+	}
+	if n == 1 {
+		return []uint64{1}, []uint64{1}
+	}
+	a := []uint64{1} // F(1)
+	var c []uint64   // F(0) = 0
+	for i := bits.Len(uint(n)) - 2; i >= 0; i-- {
+		sa := squareNTT(a)
+		a = nil
+		sc := squareNTT(c)
+		c = nil
+		odd := addLimbSlices(sa, sc) // F(2k-1)
+		delta := int64(-2)
+		if n>>(i+1)&1 == 0 {
+			delta = 2
+		}
+		mid := fastMidInPlace(sa, sc, delta) // F(2k+1)
+		var even []uint64
+		if n>>i&1 == 1 {
+			even = subLimbInPlace(append(sc[:0], mid...), odd)
+			a, c = mid, even
+		} else {
+			even = subLimbInPlace(mid, odd)
+			a, c = even, odd
+		}
+	}
+	// À la sortie : a = F(n), c = F(n-1), donc F(n+1) = a + c.
+	return a, addLimbSlices(a, c)
+}
+
+// matrixLimbs calcule F(n) par exponentiation de la matrice symétrique [[a,b],[b,c]] en base 2^32 via NTT à 2 premiers.
+func matrixLimbs(n int) []uint64 {
 	if n == 0 {
 		return nil
 	}
@@ -1295,35 +1119,33 @@ func matrixLimbs(n int, base uint64) []uint64 {
 	a, b := []uint64{1}, []uint64{1} // Q^1 = [[1,1],[1,0]]
 	var c []uint64
 	for i := bits.Len(uint(n)) - 2; i >= 1; i-- {
-		aa := squareNTT(a, base)
-		a = nil // libère chaque opérande dès qu'il a servi pour plafonner le pic mémoire
-		bb := squareNTT(b, base)
+		aa := squareNTT(a)
+		a = nil
+		bb := squareNTT(b)
 		b = nil
-		cc := squareNTT(c, base)
+		cc := squareNTT(c)
 		c = nil
-		a = addLimbInPlace(aa, bb, base) // a' = a^2 + b^2
-		c = addLimbInPlace(cc, bb, base) // c' = c^2 + b^2
-		// b' = a' - c', écrit dans bb dont le contenu a déjà servi.
-		b = subLimbInPlace(append(bb[:0], a...), c, base)
+		a = addLimbInPlace(aa, bb) // a' = a^2 + b^2
+		c = addLimbInPlace(cc, bb) // c' = c^2 + b^2
+		b = subLimbInPlace(append(bb[:0], a...), c)
 		if n>>i&1 == 1 {
-			// fois Q : (a', b', c') = (a+b, a, b), calculé sur place dans c.
-			c = addLimbInPlace(append(c[:0], a...), b, base)
+			c = addLimbInPlace(append(c[:0], a...), b)
 			a, b, c = c, a, b
 		}
 	}
 	// Dernier bit : seul F(n) est calculé en un seul produit (b(a+c) pour pair; Cassini a(a+c) - (-1)^k pour impair).
 	if n&1 == 0 {
-		a = addLimbInPlace(a, c, base)
+		a = addLimbInPlace(a, c)
 		c = nil
-		return mulNTT(a, b, base) // b(a+c)
+		return mulNTT(a, b) // b(a+c)
 	}
 	b = nil
-	c = addLimbInPlace(c, a, base) // a + c, sur place dans c
-	odd := mulNTT(a, c, base)
+	c = addLimbInPlace(c, a) // a + c, sur place dans c
+	odd := mulNTT(a, c)
 	if n>>1&1 == 0 { // k = n >> 1 est pair : a(a+c) - 1
-		return subSmallLimbInPlace(odd, 1, base)
+		return subSmallLimbInPlace(odd, 1)
 	}
-	return addSmallLimbInPlace(odd, 1, base) // k impair : a(a+c) + 1
+	return addSmallLimbInPlace(odd, 1) // k impair : a(a+c) + 1
 }
 
 // limbs32ToBigInt empaquette des limbes base 2^32 en []big.Word en O(N) via SetBits (portable 32 et 64 bits).
@@ -1349,11 +1171,16 @@ func limbs32ToBigInt(limbs []uint64) *big.Int {
 	return new(big.Int).SetBits(words)
 }
 
-// fastNTT et matrixNTT accélèrent la seam 1 Fib(n, algo) (*big.Int) en O(N log N) aux grands indices.
+// fastNTT, fastPairNTT et matrixNTT accélèrent Fib et FibPair (*big.Int) en O(N log N) aux grands indices.
 func fastNTT(n int) *big.Int {
-	return limbs32ToBigInt(fastLimbs(n, base32))
+	return limbs32ToBigInt(fastLimbs(n))
+}
+
+func fastPairNTT(n int) (*big.Int, *big.Int) {
+	a, b := fastLimbsPair(n)
+	return limbs32ToBigInt(a), limbs32ToBigInt(b)
 }
 
 func matrixNTT(n int) *big.Int {
-	return limbs32ToBigInt(matrixLimbs(n, base32))
+	return limbs32ToBigInt(matrixLimbs(n))
 }

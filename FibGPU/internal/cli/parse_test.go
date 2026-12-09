@@ -23,6 +23,7 @@ func TestParseRootHelpAndVersionPriority(t *testing.T) {
 		{"root --help ignores trailing", []string{"--help", "--bogus", "foo"}, cli.RootUsage},
 		{"run --help", []string{"run", "--help"}, cli.RunUsage},
 		{"run -h after bogus", []string{"run", "--bogus", "-h"}, cli.RunUsage},
+		{"list --help", []string{"list", "--help"}, cli.ListUsage},
 		{"verify -h", []string{"verify", "-h"}, cli.VerifyUsage},
 		{"bench --help", []string{"bench", "--help"}, cli.BenchUsage},
 		{"colab badaction --help", []string{"colab", "badaction", "--help"}, cli.ColabUsage},
@@ -122,7 +123,6 @@ func TestParseRunD2Constraints(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	binA := filepath.Join(tmpDir, "out.fibc")
-	binB := filepath.Join(tmpDir, "sub", "..", "out.fibc")
 
 	validCases := []struct {
 		name        string
@@ -200,7 +200,7 @@ func TestParseRunD2Constraints(t *testing.T) {
 		},
 		{
 			name:       "flags and positionals interleaved plus -- separator",
-			args:       []string{"run", "-q", "--json", "--export-bin", binA, "--zstd", "--export-dec", binA + ".dec", "--", "42"},
+			args:       []string{"run", "-q", "--json", "--export-bin", binA, "--zstd", "--precision", "15", "--", "42"},
 			wantEngine: cli.EngineCPUFlint,
 		},
 	}
@@ -263,8 +263,10 @@ func TestParseRunD2Constraints(t *testing.T) {
 		{"timeout negative", []string{"run", "--timeout", "-5s", "10"}},
 		{"timeout invalid", []string{"run", "--timeout", "bad", "10"}},
 		{"zstd without export-bin", []string{"run", "--zstd", "10"}},
-		{"export-dec on cuda-ntt", []string{"run", "--target", "local", "--engine", "cuda-ntt", "--export-dec", "out.txt", "10"}},
-		{"export-bin and export-dec normalized identical", []string{"run", "--export-bin", binA, "--export-dec", binB, "10"}},
+		{"unknown export flag rejected", []string{"run", "--export-unknown", "out.txt", "10"}},
+		{"precision zero rejected", []string{"run", "--precision", "0", "10"}},
+		{"precision 35 rejected", []string{"run", "--precision", "35", "10"}},
+		{"precision non-numeric rejected", []string{"run", "--precision", "abc", "10"}},
 		{"repeated option invalid first", []string{"run", "--engine", "bogus", "--engine", "cpu-flint", "10"}},
 		{"missing option value", []string{"run", "10", "--engine"}},
 		{"empty option value", []string{"run", "--engine=", "10"}},
@@ -300,7 +302,7 @@ func TestParseBenchVerifyColab(t *testing.T) {
 		{"bench"},
 		{"bench", "--export-bin", "x", "10"},
 		{"bench", "--zstd", "10"},
-		{"bench", "--export-dec", "x", "10"},
+		{"bench", "--export-unknown", "x", "10"},
 		{"bench", "--warmup", "-1", "10"},
 		{"bench", "--runs", "0", "10"},
 		{"bench", "--out", "", "10"},
@@ -325,12 +327,62 @@ func TestParseBenchVerifyColab(t *testing.T) {
 		{"verify", "a.fibc", "b.fibc"},
 		{"verify", "--parity", "--no-fibcpu", "a.fibc"},
 		{"verify", "--fibcpu-bin", "/tmp/f", "--no-fibcpu", "a.fibc"},
+		{"verify", "--precision", "0", "a.fibc"},
+		{"verify", "--precision", "35", "a.fibc"},
 		{"verify", "--parity=true", "a.fibc"},
 		{"verify", "--bogus", "a.fibc"},
 		{"verify", "--", ""},
 	} {
 		if _, pErr := cli.Parse(bad); pErr == nil {
 			t.Errorf("verify Parse(%v) expected error", bad)
+		}
+	}
+
+	listCases := []struct {
+		name     string
+		args     []string
+		wantMode string
+		wantFmt  string
+		wantPrec int
+	}{
+		{"single N defaults to 0..N none", []string{"list", "100"}, cli.ListModeRange, cli.ListFormatNone, 7},
+		{"explicit range bin export", []string{"list", "--format", "bin", "--export-bin", "out.fibc", "--json", "10..20"}, cli.ListModeRange, cli.ListFormatBin, 7},
+		{"explicit values with --sci and precision", []string{"list", "--sci", "--precision", "12", "10,100,1000"}, cli.ListModeValues, cli.ListFormatSci, 12},
+		{"export-bin implies bin", []string{"list", "--export-bin", "seq.fibc", "0..5"}, cli.ListModeRange, cli.ListFormatBin, 7},
+		{"raw bin stdout", []string{"list", "--format=bin", "5"}, cli.ListModeRange, cli.ListFormatBin, 7},
+	}
+	for _, tc := range listCases {
+		lCmd, lErr := cli.Parse(tc.args)
+		if lErr != nil {
+			t.Errorf("list Parse(%v) unexpected error: %v", tc.args, lErr)
+			continue
+		}
+		if lCmd.Action != cli.ActionList || lCmd.List.Mode != tc.wantMode || lCmd.List.Format != tc.wantFmt || lCmd.List.Precision != tc.wantPrec {
+			t.Errorf("list Parse(%v) = %+v", tc.args, lCmd.List)
+		}
+	}
+	for _, bad := range [][]string{
+		{"list"},
+		{"list", "10", "20"},
+		{"list", ""},
+		{"list", "20..10"},
+		{"list", "1..2..3"},
+		{"list", "1..2,3"},
+		{"list", "1,,2"},
+		{"list", "a..b"},
+		{"list", "1..b"},
+		{"list", "--format", "dec", "10"},
+		{"list", "--sci=true", "10"},
+		{"list", "--sci", "--format", "bin", "10"},
+		{"list", "--export-bin", "out.fibc", "--sci", "10"},
+		{"list", "--export-bin", "out.fibc", "--format", "none", "10"},
+		{"list", "--json", "--sci", "10"},
+		{"list", "--json", "--format", "bin", "10"},
+		{"list", "--precision", "0", "10"},
+		{"list", "--bogus", "10"},
+	} {
+		if _, pErr := cli.Parse(bad); pErr == nil {
+			t.Errorf("list Parse(%v) expected error", bad)
 		}
 	}
 

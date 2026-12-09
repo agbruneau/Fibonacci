@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
 )
 
@@ -45,17 +46,17 @@ func TestDisplayResult(t *testing.T) {
 			verbose:   false,
 			details:   false,
 			showValue: true,
-			contains:  []string{"Calculated value", "F(", ") =", "12,345"},
+			contains:  []string{"Calculated value", "F(", "1.234500e+04", "14 bits"},
 		},
 		{
-			name:      "Truncated Output",
-			result:    new(big.Int).Exp(big.NewInt(10), big.NewInt(200), nil), // Very large number
+			name:      "Large Value O(1) Scientific Output",
+			result:    new(big.Int).Exp(big.NewInt(10), big.NewInt(200), nil),
 			n:         100,
 			duration:  time.Millisecond,
 			verbose:   false,
 			details:   false,
 			showValue: true,
-			contains:  []string{"(truncated)", "Tip: use"},
+			contains:  []string{"Calculated value", "1.000000e+200", "665 bits"},
 		},
 		{
 			name:      "Verbose Output",
@@ -65,7 +66,7 @@ func TestDisplayResult(t *testing.T) {
 			verbose:   true,
 			details:   false,
 			showValue: true,
-			contains:  []string{"F(", ") ="}, // Should not contain truncated
+			contains:  []string{"F(", "1.000000e+200"},
 		},
 	}
 
@@ -73,7 +74,7 @@ func TestDisplayResult(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			DisplayResult(tt.result, tt.n, tt.duration, tt.verbose, tt.details, tt.showValue, &buf)
-			output := buf.String()
+			output := testutil.StripAnsiCodes(buf.String())
 			for _, s := range tt.contains {
 				if !strings.Contains(output, s) {
 					t.Errorf("Expected output to contain %q, but got:\n%s", s, output)

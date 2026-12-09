@@ -95,7 +95,10 @@ func TestRun_ConfigErrors(t *testing.T) {
 		{"zero timeout", []string{"fibcalc", "-timeout", "0s"}, "timeout value must be strictly positive"},
 		{"unknown algorithm", []string{"fibcalc", "--algo", "bogus"}, "unrecognized algorithm"},
 		{"unknown gc-control mode", []string{"fibcalc", "--gc-control", "bogus"}, "unrecognized gc-control mode"},
-		{"negative last-digits", []string{"fibcalc", "--last-digits=-1"}, "last-digits cannot be negative"},
+		{"invalid format", []string{"fibcalc", "--format", "bogus"}, "unrecognized format"},
+		{"invalid precision zero", []string{"fibcalc", "--precision", "0"}, "precision must be between"},
+		{"invalid precision too high", []string{"fibcalc", "--precision", "35"}, "precision must be between"},
+		{"mutually exclusive list and range", []string{"fibcalc", "--list", "10", "--range", "0..10"}, "mutually exclusive"},
 	}
 
 	for _, tt := range tests {
@@ -152,8 +155,8 @@ func TestRun_Calculation(t *testing.T) {
 		if code != 0 {
 			t.Errorf("Expected exit code 0, got %d. Output:\n%s", code, stdout.String())
 		}
-		if !strings.Contains(stdout.String(), "55") {
-			t.Errorf("Output should contain F(10)=55, got:\n%s", stdout.String())
+		if !strings.Contains(stdout.String(), "5.500000e+01") {
+			t.Errorf("Output should contain O(1) scientific 5.500000e+01, got:\n%s", stdout.String())
 		}
 	})
 
@@ -164,8 +167,8 @@ func TestRun_Calculation(t *testing.T) {
 		if code != 0 {
 			t.Errorf("Expected exit code 0, got %d. Output:\n%s", code, stdout.String())
 		}
-		if !strings.Contains(stdout.String(), "55") {
-			t.Errorf("Quiet output should contain '55', got:\n%s", stdout.String())
+		if strings.TrimSpace(stdout.String()) != "5.500000e+01" {
+			t.Errorf("Quiet output should be '5.500000e+01', got:\n%s", stdout.String())
 		}
 	})
 
@@ -178,8 +181,8 @@ func TestRun_Calculation(t *testing.T) {
 				if code != 0 {
 					t.Errorf("Expected exit code 0 for algo %s, got %d", algo, code)
 				}
-				if !strings.Contains(stdout.String(), "55") {
-					t.Errorf("Output for algo %s should contain '55', got:\n%s", algo, stdout.String())
+				if strings.TrimSpace(stdout.String()) != "5.500000e+01" {
+					t.Errorf("Output for algo %s should be '5.500000e+01', got:\n%s", algo, stdout.String())
 				}
 			})
 		}

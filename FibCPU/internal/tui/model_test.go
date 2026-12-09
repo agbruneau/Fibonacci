@@ -319,17 +319,18 @@ func TestModel_Update_FinalResultMsg(t *testing.T) {
 	updated, cmd := m.Update(msg)
 	result := updated.(Model)
 
-	if cmd == nil {
-		t.Error("expected a command to compute indicators from final result")
+	if cmd != nil {
+		t.Errorf("expected nil cmd (O(1) indicators computed synchronously), got %T", cmd)
+	}
+	if result.metrics.indicators == nil {
+		t.Error("expected O(1) indicators to be populated immediately on FinalResultMsg")
 	}
 	if len(result.logs.entries) == 0 {
 		t.Error("expected logs to have entries after final result")
 	}
-
-	// Execute the command and verify it returns an IndicatorsMsg
-	indicatorsMsg := cmd()
-	if _, ok := indicatorsMsg.(IndicatorsMsg); !ok {
-		t.Errorf("expected IndicatorsMsg, got %T", indicatorsMsg)
+	joined := strings.Join(result.logs.entries, "\n")
+	if !strings.Contains(joined, "5.500000e+01") {
+		t.Errorf("expected O(1) scientific notation in logs, got:\n%s", joined)
 	}
 }
 

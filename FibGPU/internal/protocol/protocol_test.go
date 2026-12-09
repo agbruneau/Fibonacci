@@ -68,7 +68,7 @@ func buildProofJSON(t *testing.T, n uint64, challengeLine []byte, cassini, doubl
 	}
 	payload := map[string]any{
 		"type":             "PROOF",
-		"protocol_version": 1,
+		"protocol_version": 2,
 		"fn_mod_p":         fnMod,
 		"fnm1_mod_p":       fnm1Mod,
 		"cassini_ok":       cassini,
@@ -88,7 +88,7 @@ func validCommit10(engine string, maxROE any) string {
 		roePart = fmt.Sprintf("%v", maxROE)
 	}
 	return fmt.Sprintf(
-		`{"type":"COMMIT","protocol_version":1,"engine":%q,"n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25,"max_roe":%s}`+"\n",
+		`{"type":"COMMIT","protocol_version":2,"engine":%q,"n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"sci":"5.500000e+01","compute_ms":0.25,"max_roe":%s}`+"\n",
 		engine, strings.Repeat("a", 64), roePart,
 	)
 }
@@ -134,14 +134,58 @@ func TestSessionNominalAndMaxROEVariants(t *testing.T) {
 		t.Fatalf("nominal cpu-flint got res=%+v sent=%t err=%v", res, sent, err)
 	}
 
-	// Nominal cuda-cufft with numeric max_roe < 0.40 and FibCPU cross-check enabled.
+	// Nominal cuda-cufft with numeric max_roe < 0.40 and FibCPU SHA-256 cross-check enabled.
 	res2, sent2, err2 := runPipeSession(t, protocol.Config{
 		N:              10,
 		ExpectedEngine: "cuda-cufft",
-		CrossCheckFn:   func(_ context.Context, _ uint64) (string, error) { return "000000000000000055", nil },
+		CrossCheckFn:   func(_ context.Context, _ uint64) (string, error) { return strings.Repeat("a", 64), nil },
 	}, validCommit10("cuda-cufft", 0.19), -1, true, true, "")
-	if err2 != nil || !sent2 || res2.MaxROE == nil || *res2.MaxROE != 0.19 || res2.FibCPUCrossCheck == nil || !*res2.FibCPUCrossCheck {
+	if err2 != nil || !sent2 || res2.MaxROE == nil || *res2.MaxROE != 0.19 || res2.FibCPUCrossCheck == nil || !*res2.FibCPUCrossCheck || res2.Sci != "5.500000e+01" {
 		t.Fatalf("nominal cuda-cufft got res=%+v sent=%t err=%v", res2, sent2, err2)
+	}
+
+	// Custom precision=1 with sci="6e+01" for F(10)=55 (half-to-even).
+	commitP1 := strings.Replace(validCommit10("cpu-flint", nil), `"5.500000e+01"`, `"6e+01"`, 1)
+	res3, sent3, err3 := runPipeSession(t, protocol.Config{
+		N:         10,
+		Precision: 1,
+		NoFibCPU:  true,
+	}, commitP1, -1, true, true, "")
+	if err3 != nil || !sent3 || res3.Sci != "6e+01" {
+		t.Fatalf("precision=1 got res=%+v sent=%t err=%v", res3, sent3, err3)
+	}
+}
+
+func TestDecodeListResultAndSciValidation(t *testing.T) {
+	t.Parallel()
+
+	good := `{"type":"LIST_RESULT","protocol_version":2,"engine":"cpu-flint","count":11,"total_bits":25,"last_n":10,"last_bitlen":6,"last_sci":"5.500000e+01","compute_ms":0.125}` + "\n"
+	msg, err := protocol.DecodeListResult([]byte(good))
+	if err != nil || msg.Count != 11 || msg.LastSci != "5.500000e+01" {
+		t.Fatalf("DecodeListResult good got (%+v, %v)", msg, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(good, `"LIST_RESULT"`, `"COMMIT"`, 1),
+		strings.Replace(good, `"protocol_version":2`, `"protocol_version":1`, 1),
+		strings.Replace(good, `"cpu-flint"`, `"unknown"`, 1),
+		strings.Replace(good, `"5.500000e+01"`, `"bad"`, 1),
+		strings.Replace(good, `0.125`, `-1`, 1),
+		strings.Replace(good, `"count":11`, `"count":11.5`, 1),
+	} {
+		if _, bErr := protocol.DecodeListResult([]byte(bad)); !errors.Is(bErr, protocol.ErrProtocolViolation) {
+			t.Errorf("DecodeListResult bad=%q got %v, want ErrProtocolViolation", bad, bErr)
+		}
+	}
+
+	for _, s := range []string{"0", "1e+00", "5.500000e+01", "1.953282e+208987"} {
+		if !protocol.IsValidSciString(s) {
+			t.Errorf("IsValidSciString(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "0e+00", "55", "1.e+00", "1.0e+1", "1.0e-01", "0.5e+01", "1.000000e+0a"} {
+		if protocol.IsValidSciString(s) {
+			t.Errorf("IsValidSciString(%q) = true, want false", s)
+		}
 	}
 }
 
@@ -150,14 +194,14 @@ func TestProtocolFaultInjections(t *testing.T) {
 
 	// 1. Missing required field (omitted "max_roe" or omitted "sha256") -> ErrProtocolViolation.
 	omittedMaxROE := fmt.Sprintf(
-		`{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25}`+"\n",
+		`{"type":"COMMIT","protocol_version":2,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"sha256":%q,"sci":"5.500000e+01","compute_ms":0.25}`+"\n",
 		strings.Repeat("a", 64),
 	)
 	if _, err := protocol.DecodeCommit([]byte(omittedMaxROE)); !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("omitted max_roe got %v, want ErrProtocolViolation", err)
 	}
 
-	omittedSHA := `{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"top18_digits":"55","mod10e18":"000000000000000055","compute_ms":0.25,"max_roe":null}` + "\n"
+	omittedSHA := `{"type":"COMMIT","protocol_version":2,"engine":"cpu-flint","n":10,"bitlen":6,"num_limbs":1,"sci":"5.500000e+01","compute_ms":0.25,"max_roe":null}` + "\n"
 	if _, err := protocol.DecodeCommit([]byte(omittedSHA)); !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("omitted sha256 got %v, want ErrProtocolViolation", err)
 	}
@@ -194,7 +238,7 @@ func TestProtocolFaultInjections(t *testing.T) {
 		t.Errorf("trailing bytes after PROOF got %v, want ErrProtocolViolation", errTrailing)
 	}
 
-	// 6. Bad COMMIT blocks CHALLENGE (wrong bitlen, wrong mod10e18, max_roe >= 0.40, FibCPU mismatch).
+	// 6. Bad COMMIT blocks CHALLENGE (wrong bitlen, wrong sci, max_roe >= 0.40, FibCPU mismatch).
 	badBitlen := strings.Replace(validCommit10("cpu-flint", nil), `"bitlen":6`, `"bitlen":7`, 1)
 	_, sentBit, errBit := runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badBitlen, -1, true, true, "")
 	if sentBit || !errors.Is(errBit, protocol.ErrVerifyMismatch) {
@@ -209,7 +253,7 @@ func TestProtocolFaultInjections(t *testing.T) {
 
 	_, sentFib, errFib := runPipeSession(t, protocol.Config{
 		N:            10,
-		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) { return "000000000000000099", nil },
+		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) { return strings.Repeat("b", 64), nil },
 	}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sentFib || !errors.Is(errFib, protocol.ErrVerifyMismatch) {
 		t.Errorf("FibCPU mismatch got sent=%t err=%v, want sent=false ErrVerifyMismatch", sentFib, errFib)
@@ -303,12 +347,12 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 		strings.Replace(validCommit10("cpu-flint", nil), `"sha256":`, `"sha256":null,"x":`, 1),
 		strings.Replace(validCommit10("cpu-flint", nil), `"cpu-flint"`, `"gpu-magic"`, 1),
 		strings.Replace(validCommit10("cpu-flint", nil), strings.Repeat("a", 64), strings.Repeat("A", 64), 1),
-		strings.Replace(validCommit10("cpu-flint", nil), `"55"`, `""`, 1),
-		strings.Replace(validCommit10("cpu-flint", nil), `"000000000000000055"`, `"55"`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"5.500000e+01"`, `""`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"5.500000e+01"`, `"55"`, 1),
 		strings.Replace(validCommit10("cpu-flint", nil), `0.25`, `-1`, 1),
 		validCommit10("cpu-flint", 0.1),
 		validCommit10("cuda-cufft", nil),
-		strings.Replace(validCommit10("cpu-flint", nil), `"protocol_version":1`, `"protocol_version":2`, 1),
+		strings.Replace(validCommit10("cpu-flint", nil), `"protocol_version":2`, `"protocol_version":1`, 1),
 	}
 	for i, raw := range badCommits {
 		if _, err := protocol.DecodeCommit([]byte(raw)); err == nil {
@@ -317,9 +361,9 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 	}
 
 	// Invalid PROOF lines.
-	validProof := `{"type":"PROOF","protocol_version":1,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n"
+	validProof := `{"type":"PROOF","protocol_version":2,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n"
 	badProofs := []string{
-		`{"type":"COMMIT","protocol_version":1,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n",
+		`{"type":"COMMIT","protocol_version":2,"fn_mod_p":["1","1","1","1","1","1","1","1"],"fnm1_mod_p":["1","1","1","1","1","1","1","1"],"cassini_ok":true,"doubling_ok":true,"verify_ms":0.1}` + "\n",
 		strings.Replace(validProof, `"1","1","1","1","1","1","1","1"`, `"1","1"`, 1),
 		strings.Replace(validProof, `"1"`, `"abc"`, 1),
 		strings.Replace(validProof, `"fnm1_mod_p":["1"`, `"fnm1_mod_p":["bad"`, 1),
@@ -332,7 +376,7 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 		}
 	}
 
-	// Prevalidation mismatches (ExpectedEngine, N, NumLimbs, Top18Digits, Mod10e18, FibCPU infra err).
+	// Prevalidation mismatches (ExpectedEngine, N, NumLimbs, Sci, FibCPU infra err).
 	_, sent, err := runPipeSession(t, protocol.Config{N: 10, ExpectedEngine: "cuda-ntt", NoFibCPU: true}, validCommit10("cpu-flint", nil), -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrProtocolViolation) {
 		t.Errorf("ExpectedEngine mismatch got sent=%t err=%v", sent, err)
@@ -346,15 +390,10 @@ func TestProtocolDecodeAndPrevalidationCoverage(t *testing.T) {
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
 		t.Errorf("NumLimbs mismatch got sent=%t err=%v", sent, err)
 	}
-	badTop18 := strings.Replace(validCommit10("cpu-flint", nil), `"top18_digits":"55"`, `"top18_digits":"56"`, 1)
-	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badTop18, -1, true, true, "")
+	badSci := strings.Replace(validCommit10("cpu-flint", nil), `"sci":"5.500000e+01"`, `"sci":"5.600000e+01"`, 1)
+	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badSci, -1, true, true, "")
 	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
-		t.Errorf("Top18 mismatch got sent=%t err=%v", sent, err)
-	}
-	badMod := strings.Replace(validCommit10("cpu-flint", nil), `"mod10e18":"000000000000000055"`, `"mod10e18":"000000000000000056"`, 1)
-	_, sent, err = runPipeSession(t, protocol.Config{N: 10, NoFibCPU: true}, badMod, -1, true, true, "")
-	if sent || !errors.Is(err, protocol.ErrVerifyMismatch) {
-		t.Errorf("Mod10e18 mismatch got sent=%t err=%v", sent, err)
+		t.Errorf("Sci mismatch got sent=%t err=%v", sent, err)
 	}
 	_, sent, err = runPipeSession(t, protocol.Config{
 		N:            10,
@@ -466,7 +505,7 @@ func TestSessionOverlapCancellationAndFramingHardening(t *testing.T) {
 		ExpectedEngine: "cpu-flint",
 		CrossCheckFn: func(_ context.Context, _ uint64) (string, error) {
 			close(crossStarted)
-			return "000000000000000055", nil
+			return strings.Repeat("a", 64), nil
 		},
 	}, workerOutR, workerInW)
 	_ = workerInW.Close()
@@ -555,6 +594,36 @@ func TestSessionOverlapCancellationAndFramingHardening(t *testing.T) {
 		},
 	}, strings.NewReader(line), &ccIn); !errors.Is(ccErr, context.Canceled) {
 		t.Fatalf("canceled CrossCheckFn got %v, want context.Canceled", ccErr)
+	}
+
+	// 8. DecodeListResult valid and error branches + IsValidSciString edge cases.
+	validLR := `{"type":"LIST_RESULT","protocol_version":2,"engine":"cpu-flint","count":11,"total_bits":22,"last_n":10,"last_bitlen":6,"last_sci":"5.500000e+01","compute_ms":0.12}` + "\n"
+	lr, lrErr := protocol.DecodeListResult([]byte(validLR))
+	if lrErr != nil || lr.Count != 11 || lr.LastSci != "5.500000e+01" {
+		t.Fatalf("DecodeListResult valid got (%+v, %v)", lr, lrErr)
+	}
+	for i, badLR := range []string{
+		strings.Replace(validLR, `"LIST_RESULT"`, `"COMMIT"`, 1),
+		strings.Replace(validLR, `"protocol_version":2`, `"protocol_version":1`, 1),
+		strings.Replace(validLR, `"cpu-flint"`, `"bogus"`, 1),
+		strings.Replace(validLR, `"count":11`, `"count":0`, 1),
+		strings.Replace(validLR, `"5.500000e+01"`, `"not-sci"`, 1),
+		strings.Replace(validLR, `0.12`, `-1`, 1),
+		strings.Replace(validLR, "\n", "", 1),
+	} {
+		if _, err := protocol.DecodeListResult([]byte(badLR)); err == nil {
+			t.Errorf("badLR[%d] expected error", i)
+		}
+	}
+	for _, s := range []string{"0", "1e+00", "9.999999e+999999", "1.23e+12"} {
+		if !protocol.IsValidSciString(s) {
+			t.Errorf("IsValidSciString(%q) = false, want true", s)
+		}
+	}
+	for _, s := range []string{"", "0.000000e+00", "1.e+00", "1.23e+1", "1.23e-01", "a.00e+00", "1.2a3e+00", "1.23e+0a"} {
+		if protocol.IsValidSciString(s) {
+			t.Errorf("IsValidSciString(%q) = true, want false", s)
+		}
 	}
 }
 

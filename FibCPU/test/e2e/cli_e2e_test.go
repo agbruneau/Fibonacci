@@ -99,8 +99,8 @@ func TestCLI_E2E(t *testing.T) {
 	}{
 		{
 			name:     "Basic Calculation",
-			args:     []string{"-n", "10", "-c"}, // -c to show result
-			wantOut:  "F(10) = 55",
+			args:     []string{"-n", "10", "-c"}, // -c to show O(1) scientific result
+			wantOut:  "5.500000e+01",
 			wantCode: 0,
 		},
 		{
@@ -118,7 +118,7 @@ func TestCLI_E2E(t *testing.T) {
 		{
 			name:     "Quiet Mode",
 			args:     []string{"-n", "10", "--quiet", "-c"},
-			wantOut:  "55",
+			wantOut:  "5.500000e+01",
 			wantCode: 0,
 		},
 		{
@@ -266,9 +266,9 @@ func TestCLI_OutputFile(t *testing.T) {
 	}
 	contentStr := string(content)
 
-	// F(50) is 12586269025
-	if !strings.Contains(contentStr, "12586269025") {
-		t.Errorf("Output file does not contain expected result.\nGot:\n%s", contentStr)
+	// F(50) is 1.258627e+10
+	if !strings.Contains(contentStr, "1.258627e+10") {
+		t.Errorf("Output file does not contain expected O(1) scientific result.\nGot:\n%s", contentStr)
 	}
 	if !strings.Contains(contentStr, "F(50)") {
 		t.Errorf("Output file does not contain F(50) header.\nGot:\n%s", contentStr)
@@ -365,86 +365,84 @@ func TestCLI_Completion(t *testing.T) {
 	}
 }
 
-// TestCLI_LastDigits verifies the --last-digits flag computes partial results.
-func TestCLI_LastDigits(t *testing.T) {
+// TestCLI_FormatsAndLists verifies canonical FIBC v1 binary output, O(1)
+// scientific notation with configurable precision, and list/range streaming.
+func TestCLI_FormatsAndLists(t *testing.T) {
 	t.Parallel()
 	skipShortE2E(t)
 	binPath := buildBinary(t)
 
-	tests := []struct {
-		name     string
-		args     []string
-		wantOut  string
-		wantCode int
-	}{
-		{
-			name:     "Last 5 Digits of F(100)",
-			args:     []string{"-n", "100", "--last-digits", "5", "--quiet"},
-			wantOut:  "15075", // F(100) ends in ...15075
-			wantCode: 0,
-		},
-		{
-			name:     "Last 3 Digits of F(10)",
-			args:     []string{"-n", "10", "--last-digits", "3", "--quiet"},
-			wantOut:  "055", // F(10) = 55, padded to 3 digits = 055
-			wantCode: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			cmd := exec.Command(binPath, tt.args...)
-			cmd.Env = append(os.Environ(), "NO_COLOR=1")
-			output, err := cmd.CombinedOutput()
-			outStr := strings.TrimSpace(string(output))
-
-			if tt.wantCode == 0 {
-				if err != nil {
-					t.Errorf("Command failed unexpectedly: %v\nOutput: %s", err, outStr)
-					return
-				}
-			}
-
-			if tt.wantOut != "" {
-				if !strings.Contains(outStr, tt.wantOut) {
-					t.Errorf("Output missing expected string.\nExpected: %q\nGot: %q", tt.wantOut, outStr)
-				}
-			}
-		})
-	}
-}
-
-// TestCLI_LastDigitsBoundaries covers the --last-digits edges that the
-// nominal cases above do not: K larger than the digit count (zero-padded),
-// and negative K (rejected by config validation with a non-zero exit).
-func TestCLI_LastDigitsBoundaries(t *testing.T) {
-	t.Parallel()
-	skipShortE2E(t)
-	binPath := buildBinary(t)
-
-	t.Run("K Exceeds Digit Count Is Zero Padded", func(t *testing.T) {
+	t.Run("Single FIBC v1 binary frame", func(t *testing.T) {
 		t.Parallel()
-		// F(10) = 55; asking for the last 10 digits must zero-pad to 0000000055.
-		cmd := exec.Command(binPath, "-n", "10", "--last-digits", "10", "--quiet")
+		cmd := exec.Command(binPath, "-n", "100", "-algo", "fast", "-format", "bin", "-q")
 		cmd.Env = append(os.Environ(), "NO_COLOR=1")
-		output, err := cmd.CombinedOutput()
-		outStr := strings.TrimSpace(string(output))
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("Command failed unexpectedly: %v\nOutput: %s", err, outStr)
+			t.Fatalf("command failed: %v", err)
 		}
-		if !strings.Contains(outStr, "0000000055") {
-			t.Errorf("Expected zero-padded result 0000000055, got: %q", outStr)
+		if len(out) != 40 || string(out[:4]) != "FIBC" {
+			t.Fatalf("unexpected FIBC v1 frame for F(100): len=%d magic=%q", len(out), string(out[:min(4, len(out))]))
 		}
 	})
 
-	t.Run("Negative K Is Rejected", func(t *testing.T) {
+	t.Run("List contiguous 0..5 sci", func(t *testing.T) {
 		t.Parallel()
-		cmd := exec.Command(binPath, "-n", "10", "--last-digits", "-5")
+		cmd := exec.Command(binPath, "-list", "5", "-format", "sci", "-q")
 		cmd.Env = append(os.Environ(), "NO_COLOR=1")
-		output, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Errorf("Expected non-zero exit code for negative --last-digits.\nOutput: %s", string(output))
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("command failed: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		want := []string{"0", "1.000000e+00", "1.000000e+00", "2.000000e+00", "3.000000e+00", "5.000000e+00"}
+		if len(lines) != len(want) {
+			t.Fatalf("got %d lines, want %d: %q", len(lines), len(want), lines)
+		}
+		for i := range want {
+			if strings.TrimSpace(lines[i]) != want[i] {
+				t.Errorf("line %d = %q, want %q", i, lines[i], want[i])
+			}
+		}
+	})
+
+	t.Run("Range A..B and arbitrary list", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(binPath, "-range", "10..12", "-format", "sci", "-precision", "3", "-q")
+		cmd.Env = append(os.Environ(), "NO_COLOR=1")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("range failed: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != 3 || strings.TrimSpace(lines[0]) != "5.50e+01" || strings.TrimSpace(lines[2]) != "1.44e+02" {
+			t.Errorf("unexpected range output: %q", lines)
+		}
+
+		cmd2 := exec.Command(binPath, "-list", "0,10,93", "-format", "bin", "-q")
+		cmd2.Env = append(os.Environ(), "NO_COLOR=1")
+		binOut, err := cmd2.Output()
+		if err != nil {
+			t.Fatalf("arbitrary list bin failed: %v", err)
+		}
+		// F(0): 24B, F(10): 32B, F(93): 32B => 88 bytes total
+		if len(binOut) != 88 || string(binOut[:4]) != "FIBC" {
+			t.Errorf("unexpected concatenated FIBC stream len=%d, want 88", len(binOut))
+		}
+	})
+
+	t.Run("Invalid precision and list rejected", func(t *testing.T) {
+		t.Parallel()
+		for _, args := range [][]string{
+			{"-n", "10", "-precision", "0"},
+			{"-n", "10", "-precision", "35"},
+			{"-list", "10..5"},
+			{"-list", "10", "-range", "0..10"},
+		} {
+			cmd := exec.Command(binPath, args...)
+			cmd.Env = append(os.Environ(), "NO_COLOR=1")
+			if err := cmd.Run(); err == nil {
+				t.Errorf("expected config error for %v", args)
+			}
 		}
 	})
 }
@@ -467,8 +465,8 @@ func TestCLI_EnvOverrides(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Command failed unexpectedly: %v\nOutput: %s", err, outStr)
 		}
-		if !strings.Contains(outStr, "144") { // F(12) = 144
-			t.Errorf("Expected F(12)=144 from FIBCALC_N override, got: %q", outStr)
+		if outStr != "1.440000e+02" { // F(12) = 144
+			t.Errorf("Expected F(12)=1.440000e+02 from FIBCALC_N override, got: %q", outStr)
 		}
 	})
 
@@ -481,10 +479,10 @@ func TestCLI_EnvOverrides(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Command failed unexpectedly: %v\nOutput: %s", err, outStr)
 		}
-		if !strings.Contains(outStr, "55") { // F(10) = 55: CLI takes priority
-			t.Errorf("Expected F(10)=55 (CLI > env), got: %q", outStr)
+		if outStr != "5.500000e+01" { // F(10) = 55: CLI takes priority
+			t.Errorf("Expected F(10)=5.500000e+01 (CLI > env), got: %q", outStr)
 		}
-		if strings.Contains(outStr, "144") {
+		if strings.Contains(outStr, "1.44") {
 			t.Errorf("Env override leaked through despite explicit -n flag, got: %q", outStr)
 		}
 	})
@@ -515,19 +513,19 @@ func TestCLI_CompareMode(t *testing.T) {
 		{
 			name:     "Fast Doubling Only",
 			args:     []string{"-n", "50", "--algo", "fast", "-c"},
-			wantOut:  "12,586,269,025",
+			wantOut:  "1.258627e+10",
 			wantCode: 0,
 		},
 		{
 			name:     "Matrix Only",
 			args:     []string{"-n", "50", "--algo", "matrix", "-c"},
-			wantOut:  "12,586,269,025",
+			wantOut:  "1.258627e+10",
 			wantCode: 0,
 		},
 		{
 			name:     "FFT Only",
 			args:     []string{"-n", "50", "--algo", "fft", "-c"},
-			wantOut:  "12,586,269,025",
+			wantOut:  "1.258627e+10",
 			wantCode: 0,
 		},
 	}
@@ -598,9 +596,9 @@ func TestMemoryLimitValidatedOnEveryMode(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"LastDigitsWithBadLimit", []string{"-n", "100", "--last-digits", "5", "--memory-limit", "4GB"}},
+		{"ListWithBadLimit", []string{"-list", "100", "--memory-limit", "4GB"}},
 		{"FullCalculationWithBadLimit", []string{"-n", "100", "--memory-limit", "4GB"}},
-		{"OversizedLastDigits", []string{"-n", "100", "--last-digits", "10000001"}},
+		{"InvalidFormat", []string{"-n", "100", "--format", "decimal"}},
 	}
 
 	for _, tt := range tests {
@@ -622,14 +620,14 @@ func TestMemoryLimitValidatedOnEveryMode(t *testing.T) {
 
 	t.Run("WellFormedLimitIsAccepted", func(t *testing.T) {
 		t.Parallel()
-		cmd := exec.Command(binPath, "-n", "100", "--last-digits", "5", "--memory-limit", "4G", "--quiet")
+		cmd := exec.Command(binPath, "-n", "100", "--memory-limit", "4G", "-format", "sci", "--quiet")
 		cmd.Env = append(os.Environ(), "NO_COLOR=1")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("a well-formed limit must not fail: %v\nOutput: %s", err, string(output))
 		}
-		if got := strings.TrimSpace(string(output)); got != "15075" {
-			t.Errorf("got %q, want the last 5 digits of F(100)", got)
+		if got := strings.TrimSpace(string(output)); got != "3.542248e+20" {
+			t.Errorf("got %q, want 3.542248e+20", got)
 		}
 	})
 }

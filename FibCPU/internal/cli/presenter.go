@@ -18,6 +18,10 @@ import (
 type CLIResultPresenter struct {
 	// MachineOutput disables ANSI in error messages (use with [github.com/agbruneau/Fibonacci/FibCPU/internal/ui.InitTheme]).
 	MachineOutput bool
+	// Precision sets significant digits for O(1) scientific output (0 uses default 7).
+	Precision int
+	// WriteErr, when non-nil, captures the first write error from PresentResult.
+	WriteErr *error
 }
 
 // Verify interface compliance.
@@ -72,9 +76,12 @@ func (CLIResultPresenter) PresentComparisonTable(results []orchestration.Calcula
 }
 
 // PresentResult displays the final calculation result using the CLI's
-// DisplayResult function.
-func (CLIResultPresenter) PresentResult(result orchestration.CalculationResult, n uint64, verbose, details, showValue bool, out io.Writer) {
-	DisplayResult(result.Result, n, result.Duration, verbose, details, showValue, out)
+// WriteDisplayResult function with the configured scientific precision.
+func (p CLIResultPresenter) PresentResult(result orchestration.CalculationResult, n uint64, verbose, details, showValue bool, out io.Writer) {
+	err := WriteDisplayResult(result.Result, n, result.Duration, verbose, details, showValue, p.Precision, out)
+	if p.WriteErr != nil {
+		*p.WriteErr = err
+	}
 }
 
 // HandleError handles calculation errors and returns an appropriate exit code.

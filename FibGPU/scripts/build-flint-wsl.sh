@@ -167,8 +167,7 @@ deps_ready() {
     [ -f "${PREFIX}/lib/libmpfr.a" ] &&
     [ -f "${PREFIX}/lib/libflint.a" ] &&
     [ -f "${PREFIX}/include/flint/flint.h" ] &&
-    [ -f "${PREFIX}/include/flint/mpn_extras.h" ] &&
-    [ -f "${PREFIX}/include/flint/radix.h" ]
+    [ -f "${PREFIX}/include/flint/mpn_extras.h" ]
 }
 
 if deps_ready; then

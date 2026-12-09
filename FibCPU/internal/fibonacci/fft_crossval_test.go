@@ -45,15 +45,12 @@ func TestCalculators_AboveDefaultFFTThreshold(t *testing.T) {
 		}
 	}
 
-	// Independent modular oracle: the last 50 decimal digits must match.
-	mod := new(big.Int).Exp(big.NewInt(10), big.NewInt(50), nil)
-	want := new(big.Int).Mod(gotFD, mod)
-	gotMod, err := FastDoublingMod(context.Background(), n, mod)
-	if err != nil {
-		t.Fatalf("FastDoublingMod(%d) failed: %v", n, err)
-	}
+	// Independent binary modular oracle: the low 256 bits must match.
+	mask := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+	want := new(big.Int).And(gotFD, mask)
+	gotMod := fibModPow2Test(n, mask)
 	if gotMod.Cmp(want) != 0 {
-		t.Errorf("modular oracle mismatch at F(%d) mod 10^50:\n  FastDoublingMod = %s\n  F(n) mod        = %s",
+		t.Errorf("binary modular oracle mismatch at F(%d) mod 2^256:\n  oracle = %x\n  F(n)   = %x",
 			n, gotMod, want)
 	}
 }

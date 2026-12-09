@@ -1,15 +1,33 @@
 package oracle
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math/big"
+	"math/bits"
 	"strconv"
 	"sync"
 )
 
-// ErrPrecisionExhausted indicates Binet interval bounds remained ambiguous at 4096 bits.
-var ErrPrecisionExhausted = errors.New("binet interval precision exhausted at 4096 bits")
+const (
+	// DefaultSciPrecision is the default significant-digit precision for O(1) exponential output.
+	DefaultSciPrecision = 7
+	// MinSciPrecision is the minimum valid precision for O(1) exponential output.
+	MinSciPrecision = 1
+	// MaxSciPrecision is the maximum valid precision for O(1) exponential output.
+	MaxSciPrecision = 34
+
+	// binetLog10TwoFrac64 is floor(log10(2) * 2^64).
+	binetLog10TwoFrac64 uint64 = 0x4d104d427de7fbcc
+)
+
+var (
+	// ErrPrecisionExhausted indicates Binet interval bounds remained ambiguous at 4096 bits.
+	ErrPrecisionExhausted = errors.New("binet interval precision exhausted at 4096 bits")
+	// ErrInvalidPrecision indicates a precision outside [1, 34].
+	ErrInvalidPrecision = errors.New("precision must be in [1, 34]")
+)
 
 var precisionLadder = [...]uint{320, 640, 1280, 2560, 4096}
 
@@ -77,34 +95,43 @@ func ExpectedBitLen(n uint64) (uint64, error) {
 	return 0, fmt.Errorf("%w: bitlen for n=%d", ErrPrecisionExhausted, n)
 }
 
-// Top18Digits returns the leading up to 18 significant decimal digits of F(n) by truncation.
-func Top18Digits(n uint64) (string, error) {
+// ExpectedSci returns the canonical O(1) exponential notation of F(n) at precision P in [1, 34].
+func ExpectedSci(n uint64, precision int) (string, error) {
+	if precision < MinSciPrecision || precision > MaxSciPrecision {
+		return "", fmt.Errorf("%w (got %d)", ErrInvalidPrecision, precision)
+	}
+	if n == 0 {
+		return "0", nil
+	}
 	if n < binetExactCutoff {
-		return formatSmallTop18(exactSmallFib(n)), nil
+		return formatSmallFibSci(exactSmallFib(n), precision), nil
 	}
 
 	for idx := range precisionLadder {
 		c := getLadderConstants(idx)
 		lnFn := binetLnFibonacciWithConsts(n, c)
-		if digits, ok := top18FromLnIntervalWithConsts(lnFn, c); ok {
-			return digits, nil
+		if sci, ok := sciFromLnIntervalWithConsts(lnFn, c, precision); ok {
+			return sci, nil
 		}
 	}
-	return "", fmt.Errorf("%w: top18_digits for n=%d", ErrPrecisionExhausted, n)
+	return "", fmt.Errorf("%w: sci for n=%d precision=%d", ErrPrecisionExhausted, n, precision)
 }
 
-// ExpectedBitLenAndTop18 returns both exact bit length and top 18 decimal digits
-// of F(n), reusing a single Binet interval evaluation per precision step.
-func ExpectedBitLenAndTop18(n uint64) (bitlen uint64, top18 string, err error) {
+// ExpectedBitLenAndSci returns both exact bit length and canonical O(1) exponential
+// notation of F(n), reusing a single Binet interval evaluation per precision step.
+func ExpectedBitLenAndSci(n uint64, precision int) (bitlen uint64, sci string, err error) {
+	if precision < MinSciPrecision || precision > MaxSciPrecision {
+		return 0, "", fmt.Errorf("%w (got %d)", ErrInvalidPrecision, precision)
+	}
 	if n == 0 {
 		return 0, "0", nil
 	}
 	if n < binetExactCutoff {
 		f := exactSmallFib(n)
-		return uint64(f.BitLen()), formatSmallTop18(f), nil
+		return uint64(f.BitLen()), formatSmallFibSci(f, precision), nil
 	}
 
-	var gotBL, gotTop bool
+	var gotBL, gotSci bool
 	for idx := range precisionLadder {
 		c := getLadderConstants(idx)
 		lnFn := binetLnFibonacciWithConsts(n, c)
@@ -117,98 +144,280 @@ func ExpectedBitLenAndTop18(n uint64) (bitlen uint64, top18 string, err error) {
 				gotBL = true
 			}
 		}
-		if !gotTop {
-			if digits, ok := top18FromLnIntervalWithConsts(lnFn, c); ok {
-				top18 = digits
-				gotTop = true
+		if !gotSci {
+			if s, ok := sciFromLnIntervalWithConsts(lnFn, c, precision); ok {
+				sci = s
+				gotSci = true
 			}
 		}
-		if gotBL && gotTop {
-			return bitlen, top18, nil
+		if gotBL && gotSci {
+			return bitlen, sci, nil
 		}
 	}
 	if !gotBL {
 		return 0, "", fmt.Errorf("%w: bitlen for n=%d", ErrPrecisionExhausted, n)
 	}
-	return 0, "", fmt.Errorf("%w: top18_digits for n=%d", ErrPrecisionExhausted, n)
+	return 0, "", fmt.Errorf("%w: sci for n=%d precision=%d", ErrPrecisionExhausted, n, precision)
 }
 
-func formatSmallTop18(f *big.Int) string {
-	s := f.String()
-	if len(s) > 18 {
-		return s[:18]
-	}
-	return s
+type u128 struct {
+	hi uint64
+	lo uint64
 }
 
-// Top18DigitsFromWindow computes the leading up to 18 decimal digits directly from
-// the top limbs window [limbs[L-k], ..., limbs[L-1]] and total bitlen.
-func Top18DigitsFromWindow(bitlen uint64, topLimbs []uint64) (string, error) {
-	if bitlen == 0 {
-		return "0", nil
+func (a u128) cmp(b u128) int {
+	if a.hi != b.hi {
+		if a.hi < b.hi {
+			return -1
+		}
+		return 1
 	}
-	if len(topLimbs) == 0 {
-		return "", fmt.Errorf("empty top limbs window for non-zero bitlen %d", bitlen)
+	if a.lo != b.lo {
+		if a.lo < b.lo {
+			return -1
+		}
+		return 1
 	}
+	return 0
+}
 
-	totalLimbs := (bitlen-1)/64 + 1
-	winLen := uint64(len(topLimbs))
-	if winLen > totalLimbs {
-		return "", fmt.Errorf("top limbs window length %d exceeds total limbs %d for bitlen %d", winLen, totalLimbs, bitlen)
-	}
-	if topLimbs[len(topLimbs)-1] == 0 {
-		return "", fmt.Errorf("most significant limb is zero for non-zero bitlen %d", bitlen)
-	}
-	// winLen >= 1 guarantees skippedLimbs <= (MaxUint64-1)/64, so skippedLimbs*64 cannot overflow uint64.
-	skippedLimbs := totalLimbs - winLen
-	topBig := bigIntFromUint64Window(topLimbs)
-	if skippedLimbs == 0 {
-		return formatSmallTop18(topBig), nil
-	}
+func (a u128) add(b u128) u128 {
+	lo, carry := bits.Add64(a.lo, b.lo, 0)
+	hi, _ := bits.Add64(a.hi, b.hi, carry)
+	return u128{hi: hi, lo: lo}
+}
 
-	// Safe because F(n) >= 2^64 when skippedLimbs >= 1, so F(n) always has >= 19 digits.
-	topPlusOne := new(big.Int).Add(topBig, big.NewInt(1))
-	shiftBits := skippedLimbs * 64
+func (a u128) sub(b u128) u128 {
+	lo, borrow := bits.Sub64(a.lo, b.lo, 0)
+	hi, _ := bits.Sub64(a.hi, b.hi, borrow)
+	return u128{hi: hi, lo: lo}
+}
 
-	for idx := range precisionLadder {
-		c := getLadderConstants(idx)
-		shiftLn2 := ivMulScalarUint64(c.ln2, shiftBits, c.workPrec)
-		lnLow := ivAdd(ivLnBigIntWithConsts(topBig, c.workPrec, c.ln2, c.halfSqrt2), shiftLn2, c.workPrec)
-		lnHigh := ivAdd(ivLnBigIntWithConsts(topPlusOne, c.workPrec, c.ln2, c.halfSqrt2), shiftLn2, c.workPrec)
-		lnVal := bfInterval{lo: lnLow.lo, hi: lnHigh.hi}
-		if digits, ok := top18FromLnIntervalWithConsts(lnVal, c); ok {
-			return digits, nil
+func (a u128) mul(b u128) u128 {
+	hi, lo := bits.Mul64(a.lo, b.lo)
+	hi += a.hi*b.lo + a.lo*b.hi
+	return u128{hi: hi, lo: lo}
+}
+
+func (a u128) lsh1() u128 {
+	return u128{hi: (a.hi << 1) | (a.lo >> 63), lo: a.lo << 1}
+}
+
+func (a u128) divMod10() (quot u128, rem uint64) {
+	qHi, rHi := bits.Div64(0, a.hi, 10)
+	qLo, rLo := bits.Div64(rHi, a.lo, 10)
+	return u128{hi: qHi, lo: qLo}, rLo
+}
+
+func (a u128) divMod(d u128) (q, r u128) {
+	if a.cmp(d) < 0 {
+		return u128{}, a
+	}
+	if d.hi == 0 {
+		qHi, rHi := bits.Div64(0, a.hi, d.lo)
+		qLo, rLo := bits.Div64(rHi, a.lo, d.lo)
+		return u128{hi: qHi, lo: qLo}, u128{lo: rLo}
+	}
+	nBits := 64 + bits.Len64(a.hi)
+	for bit := nBits - 1; bit >= 0; bit-- {
+		r = r.lsh1()
+		if bit >= 64 {
+			r.lo |= (a.hi >> uint(bit-64)) & 1
+		} else {
+			r.lo |= (a.lo >> uint(bit)) & 1
+		}
+		if r.cmp(d) >= 0 {
+			r = r.sub(d)
+			if bit >= 64 {
+				q.hi |= uint64(1) << uint(bit-64)
+			} else {
+				q.lo |= uint64(1) << uint(bit)
+			}
 		}
 	}
-	return "", fmt.Errorf("%w: top18_digits from bitlen=%d", ErrPrecisionExhausted, bitlen)
+	return q, r
 }
 
-func top18FromLnIntervalWithConsts(lnVal bfInterval, c *precConstants) (string, bool) {
+var oraclePow10U128 = initOraclePow10U128()
+
+func initOraclePow10U128() [39]u128 {
+	var t [39]u128
+	t[0] = u128{lo: 1}
+	ten := u128{lo: 10}
+	for i := 1; i < len(t); i++ {
+		t[i] = t[i-1].mul(ten)
+	}
+	return t
+}
+
+func bigIntToU128(v *big.Int) (u128, bool) {
+	if v == nil || v.Sign() < 0 || v.BitLen() > 128 {
+		return u128{}, false
+	}
+	var buf [16]byte
+	v.FillBytes(buf[:])
+	return u128{
+		hi: binary.BigEndian.Uint64(buf[0:8]),
+		lo: binary.BigEndian.Uint64(buf[8:16]),
+	}, true
+}
+
+func formatSciMantissaU128(mant u128, exp uint64, precision int) string {
+	var digits [MaxSciPrecision]byte
+	cur := mant
+	for i := precision - 1; i >= 0; i-- {
+		var rem uint64
+		cur, rem = cur.divMod10()
+		digits[i] = byte('0' + rem)
+	}
+	var buf [MaxSciPrecision + 32]byte
+	pos := 0
+	buf[pos] = digits[0]
+	pos++
+	if precision > 1 {
+		buf[pos] = '.'
+		pos++
+		copy(buf[pos:], digits[1:precision])
+		pos += precision - 1
+	}
+	buf[pos] = 'e'
+	buf[pos+1] = '+'
+	pos += 2
+	if exp < 10 {
+		buf[pos] = '0'
+		buf[pos+1] = byte('0' + exp)
+		pos += 2
+		return string(buf[:pos])
+	}
+	return string(strconv.AppendUint(buf[:pos], exp, 10))
+}
+
+func formatSmallFibSci(f *big.Int, precision int) string {
+	if f == nil || f.Sign() == 0 {
+		return "0"
+	}
+	x, _ := bigIntToU128(f)
+	bl := uint64(f.BitLen())
+	e, _ := bits.Mul64(bl-1, binetLog10TwoFrac64)
+	for e+1 < uint64(len(oraclePow10U128)) && x.cmp(oraclePow10U128[e+1]) >= 0 {
+		e++
+	}
+	for e > 0 && x.cmp(oraclePow10U128[e]) < 0 {
+		e--
+	}
+
+	pMinus1 := uint64(precision - 1)
+	var mant u128
+	switch {
+	case e < pMinus1:
+		mant = x.mul(oraclePow10U128[pMinus1-e])
+	case e == pMinus1:
+		mant = x
+	default:
+		d := oraclePow10U128[e-pMinus1]
+		q, r := x.divMod(d)
+		twoR := r.lsh1()
+		cmp := twoR.cmp(d)
+		if cmp > 0 || (cmp == 0 && (q.lo&1) == 1) {
+			q = q.add(u128{lo: 1})
+		}
+		if q.cmp(oraclePow10U128[precision]) == 0 {
+			q = oraclePow10U128[precision-1]
+			e++
+		}
+		mant = q
+	}
+	return formatSciMantissaU128(mant, e, precision)
+}
+
+func floorBigIntWithFrac(x *big.Float) (val u128, hasFrac, ok bool) {
+	if x == nil || x.Sign() < 0 || x.IsInf() {
+		return u128{}, false, false
+	}
+	iv, acc := x.Int(nil)
+	u, fits := bigIntToU128(iv)
+	if !fits {
+		return u128{}, false, false
+	}
+	return u, acc == big.Below, true
+}
+
+func sciFromLnIntervalWithConsts(lnVal bfInterval, c *precConstants, precision int) (string, bool) {
 	prec := c.workPrec
 	log10Val := ivQuoPos(lnVal, c.ln10, prec)
 	eLo, okLo := floorUint64WithBound(log10Val.lo, c.two64)
 	eHi, okHi := floorUint64WithBound(log10Val.hi, c.two64)
-	if !okLo || !okHi || eLo != eHi {
+	if !okLo || !okHi {
 		return "", false
 	}
+	if eLo == eHi {
+		return resolveBinetNormalSci(log10Val, eLo, c, precision)
+	}
+	if eHi == eLo+1 {
+		return resolveBinetRolloverSci(log10Val, eHi, c, precision)
+	}
+	return "", false
+}
 
-	eIntv := ivExactUint64(eLo, prec)
-	frac := ivSub(log10Val, eIntv, prec)
+func resolveBinetNormalSci(log10Val bfInterval, e uint64, c *precConstants, precision int) (string, bool) {
+	prec := c.workPrec
+	frac := ivSub(log10Val, ivExactUint64(e, prec), prec)
 	if frac.lo.Sign() < 0 {
 		return "", false
 	}
-	expArg := ivMulPos(ivAdd(frac, ivExactUint64(17, prec), prec), c.ln10, prec)
+	expArg := ivMulPos(ivAdd(frac, ivExactUint64(uint64(precision-1), prec), prec), c.ln10, prec)
 	mant := ivExpWithLn2(expArg, prec, c.ln2)
 
-	mLo, okMLo := floorUint64WithBound(mant.lo, c.two64)
-	mHi, okMHi := floorUint64WithBound(mant.hi, c.two64)
-	if !okMLo || !okMHi || mLo != mHi {
+	twoLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).SetMantExp(mant.lo, 1)
+	twoHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetMantExp(mant.hi, 1)
+	fLo, fracLo, okLo := floorBigIntWithFrac(twoLo)
+	fHi, _, okHi := floorBigIntWithFrac(twoHi)
+	if !okLo || !okHi {
 		return "", false
 	}
-	if mLo < 100_000_000_000_000_000 || mLo >= 1_000_000_000_000_000_000 {
+
+	cand := fLo.add(u128{lo: 1})
+	cand = u128{hi: cand.hi >> 1, lo: (cand.lo >> 1) | (cand.hi << 63)}
+	twoCand := cand.lsh1()
+	twoCandMinus1 := twoCand.sub(u128{lo: 1})
+
+	gtLower := fLo.cmp(twoCandMinus1) > 0 || (fLo.cmp(twoCandMinus1) == 0 && fracLo)
+	ltUpper := fHi.cmp(twoCand) <= 0
+	if !gtLower || !ltUpper {
 		return "", false
 	}
-	return strconv.FormatUint(mLo, 10), true
+	if cand.cmp(oraclePow10U128[precision]) == 0 {
+		cand = oraclePow10U128[precision-1]
+		e++
+	}
+	if cand.cmp(oraclePow10U128[precision-1]) < 0 || cand.cmp(oraclePow10U128[precision]) >= 0 {
+		return "", false
+	}
+	return formatSciMantissaU128(cand, e, precision), true
+}
+
+func resolveBinetRolloverSci(log10Val bfInterval, eNext uint64, c *precConstants, precision int) (string, bool) {
+	prec := c.workPrec
+	frac := ivSub(log10Val, ivExactUint64(eNext, prec), prec)
+	shift := ivAdd(frac, ivExactUint64(uint64(precision-1), prec), prec)
+	expArg := ivMulPos(shift, c.ln10, prec)
+	mant := ivExpWithLn2(expArg, prec, c.ln2)
+
+	twentyLo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).Mul(mant.lo, new(big.Float).SetPrec(prec).SetUint64(20))
+	twoHi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetMantExp(mant.hi, 1)
+	fLo20, fracLo20, okLo := floorBigIntWithFrac(twentyLo)
+	fHi2, _, okHi := floorBigIntWithFrac(twoHi)
+	if !okLo || !okHi {
+		return "", false
+	}
+
+	base := oraclePow10U128[precision-1]
+	lowerBound := base.mul(u128{lo: 20}).sub(u128{lo: 1})
+	upperBound := base.lsh1()
+	if (fLo20.cmp(lowerBound) > 0 || (fLo20.cmp(lowerBound) == 0 && fracLo20)) && fHi2.cmp(upperBound) <= 0 {
+		return formatSciMantissaU128(base, eNext, precision), true
+	}
+	return "", false
 }
 
 func binetLnFibonacciWithConsts(n uint64, c *precConstants) bfInterval {
@@ -245,17 +454,6 @@ func exactSmallFib(n uint64) *big.Int {
 	return a
 }
 
-func bigIntFromUint64Window(limbs []uint64) *big.Int {
-	val := new(big.Int)
-	word := new(big.Int)
-	for i := len(limbs) - 1; i >= 0; i-- {
-		val.Lsh(val, 64)
-		word.SetUint64(limbs[i])
-		val.Add(val, word)
-	}
-	return val
-}
-
 func floorUint64WithBound(x, two64 *big.Float) (uint64, bool) {
 	if x.Sign() < 0 || x.IsInf() {
 		return 0, false
@@ -273,12 +471,6 @@ func floorUint64WithBound(x, two64 *big.Float) (uint64, bool) {
 func ivExactUint64(v uint64, prec uint) bfInterval {
 	lo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).SetUint64(v)
 	hi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetUint64(v)
-	return bfInterval{lo: lo, hi: hi}
-}
-
-func ivExactBigInt(v *big.Int, prec uint) bfInterval {
-	lo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).SetInt(v)
-	hi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).SetInt(v)
 	return bfInterval{lo: lo, hi: hi}
 }
 
@@ -321,10 +513,6 @@ func ivSqrtPos(a bfInterval, prec uint) bfInterval {
 	lo := new(big.Float).SetPrec(prec).SetMode(big.ToNegativeInf).Sqrt(a.lo)
 	hi := new(big.Float).SetPrec(prec).SetMode(big.ToPositiveInf).Sqrt(a.hi)
 	return bfInterval{lo: lo, hi: hi}
-}
-
-func ivLnBigIntWithConsts(v *big.Int, prec uint, ln2, halfSqrt2 bfInterval) bfInterval {
-	return ivLnIntervalWithConsts(ivExactBigInt(v, prec), prec, ln2, halfSqrt2)
 }
 
 func ivLnIntervalWithConsts(x bfInterval, prec uint, ln2, halfSqrt2 bfInterval) bfInterval {

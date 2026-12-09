@@ -214,6 +214,22 @@ func TestRepoInvariants(t *testing.T) {
 			t.Fatal("expected C source files in engines/cpu-flint/src")
 		}
 	})
+
+	t.Run("NoBase10Residuals", func(t *testing.T) {
+		t.Parallel()
+		for _, rel := range walkFibGPUFiles(t, root) {
+			if !isBase10ScannedFile(rel) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(root, rel))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if vErr := checkNoBase10Residuals(rel, data); vErr != nil {
+				t.Error(vErr)
+			}
+		}
+	})
 }
 
 func TestInvariantCheckersRejectViolations(t *testing.T) {
@@ -291,6 +307,20 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	}
 	if err := checkNoLegacyFlintTypes("bad.c", []byte("fmpz_t a;\n")); err == nil {
 		t.Error("expected fmpz_t rejection")
+	}
+
+	for _, bad := range []string{
+		"#include <flint/ra" + "dix.h>\n",
+		"flag := \"--export-" + "dec\"\n",
+		"field := \"mod10" + "e18\"\n",
+		"field := \"top18_" + "digits\"\n",
+		"fn := CrossCheck" + "LastDigits18\n",
+		"fn := parseDecimal" + "BigIntContext\n",
+		"fn := fib_export_" + "decimal_file\n",
+	} {
+		if err := checkNoBase10Residuals("bad.go", []byte(bad)); err == nil {
+			t.Errorf("expected base-10 residual rejection for %q", bad)
+		}
 	}
 }
 
@@ -697,6 +727,38 @@ var legacyFlintTypeRe = regexp.MustCompile(`\b(fmpz_fib_ui|mpz_t|fmpz_t)\b`)
 func checkNoLegacyFlintTypes(rel string, data []byte) error {
 	if m := legacyFlintTypeRe.Find(data); m != nil {
 		return fmt.Errorf("%s uses forbidden legacy FLINT/GMP symbol %q (must use flint_mpn_* and mp_ptr)", rel, string(m))
+	}
+	return nil
+}
+
+var base10ResidualRe = regexp.MustCompile(strings.Join([]string{
+	`flint/ra` + `dix\.h`,
+	`--export-` + `dec`,
+	`fib_export_` + `decimal_file`,
+	`mod10` + `e18`,
+	`top18_` + `digits`,
+	`CrossCheck` + `LastDigits18`,
+	`parseDecimal` + `BigInt`,
+	`formatSmall` + `Top18`,
+	`top18_exact_` + `division_fallback`,
+	`mpz_get_` + `str`,
+}, "|"))
+
+func isBase10ScannedFile(rel string) bool {
+	if rel == "internal/invariants_test.go" {
+		return false
+	}
+	for _, ext := range []string{".go", ".c", ".h", ".cu", ".cuh", ".hpp", ".cpp", ".sh", ".ps1", ".json"} {
+		if strings.HasSuffix(rel, ext) {
+			return true
+		}
+	}
+	return strings.HasSuffix(rel, "Makefile")
+}
+
+func checkNoBase10Residuals(rel string, data []byte) error {
+	if m := base10ResidualRe.Find(data); m != nil {
+		return fmt.Errorf("%s contains forbidden base-10 residual %q", rel, string(m))
 	}
 	return nil
 }

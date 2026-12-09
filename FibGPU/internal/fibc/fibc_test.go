@@ -57,16 +57,16 @@ func TestGoldenSHA256AndRoundTrip(t *testing.T) {
 		bitlen  uint64
 		limbs   uint64
 		sha256  string
-		mod18   string
+		sci7    string
 		exactF  *big.Int
 		topLimb uint64
 	}{
-		{0, 0, 0, "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a", "000000000000000000", big.NewInt(0), 0},
-		{1, 1, 1, "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9", "000000000000000001", big.NewInt(1), 1},
-		{2, 1, 1, "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e", "000000000000000001", big.NewInt(1), 1},
-		{10, 6, 1, "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b", "000000000000000055", big.NewInt(55), 55},
-		{93, 64, 1, "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c", "200160415121876738", fibBig(93), 12200160415121876738},
-		{94, 65, 2, "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc", "740274219868223167", fibBig(94), 1},
+		{0, 0, 0, "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a", "0", big.NewInt(0), 0},
+		{1, 1, 1, "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9", "1.000000e+00", big.NewInt(1), 1},
+		{2, 1, 1, "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e", "1.000000e+00", big.NewInt(1), 1},
+		{10, 6, 1, "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b", "5.500000e+01", big.NewInt(55), 55},
+		{93, 64, 1, "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c", "1.220016e+19", fibBig(93), 12200160415121876738},
+		{94, 65, 2, "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc", "1.974027e+19", fibBig(94), 1},
 	}
 
 	primes := []uint64{5764607523034235009, 9123456789012345697}
@@ -91,8 +91,16 @@ func TestGoldenSHA256AndRoundTrip(t *testing.T) {
 		if aErr != nil || isZstd {
 			t.Fatalf("AnalyzeAuto(%d): err=%v isZstd=%t", tc.n, aErr, isZstd)
 		}
-		if sum.SHA256 != tc.sha256 || sum.Mod10e18 != tc.mod18 {
-			t.Errorf("n=%d summary=(%s,%s) want=(%s,%s)", tc.n, sum.SHA256, sum.Mod10e18, tc.sha256, tc.mod18)
+		if sum.SHA256 != tc.sha256 {
+			t.Errorf("n=%d summary=%s want=%s", tc.n, sum.SHA256, tc.sha256)
+		}
+		gotSci, sErr := fibc.FormatSciFromWindow(sum.Bitlen, sum.TopLimbs, fibc.DefaultSciPrecision)
+		if sErr != nil || gotSci != tc.sci7 {
+			t.Errorf("n=%d FormatSciFromWindow=(%q, %v), want %q", tc.n, gotSci, sErr, tc.sci7)
+		}
+		_, seekSci, skErr := fibc.FormatSciFromSeeker(bytes.NewReader(buf.Bytes()), fibc.DefaultSciPrecision)
+		if skErr != nil || seekSci != tc.sci7 {
+			t.Errorf("n=%d FormatSciFromSeeker=(%q, %v), want %q", tc.n, seekSci, skErr, tc.sci7)
 		}
 		for i, p := range primes {
 			wantRes := new(big.Int).Mod(tc.exactF, new(big.Int).SetUint64(p)).Uint64()
@@ -283,7 +291,7 @@ func TestZstdSeamAndFallback(t *testing.T) {
 			t.Fatalf("compress with zstd: %v", cErr)
 		}
 		liveSum, liveZstd, lErr := fibc.AnalyzeAuto(t.Context(), bytes.NewReader(compressed), nil, nil)
-		if lErr != nil || !liveZstd || liveSum.Mod10e18 != "000000000000000055" {
+		if lErr != nil || !liveZstd || liveSum.N != 10 || liveSum.Bitlen != 6 {
 			t.Fatalf("live zstd AnalyzeAuto got sum=%+v isZstd=%t err=%v", liveSum, liveZstd, lErr)
 		}
 		// Truncated real zstd frame must fail with ErrInvalidFormat (exit 3).
@@ -576,10 +584,6 @@ func TestParallelReducersMollerGranlundAndLargeStream(t *testing.T) {
 	if sErr != nil || sum.SHA256 != wantSHA {
 		t.Fatalf("SHA256 mismatch: got %s (err=%v), want %s", sum.SHA256, sErr, wantSHA)
 	}
-	wantMod18 := new(big.Int).Mod(exactVal, new(big.Int).SetUint64(1_000_000_000_000_000_000)).Uint64()
-	if gotMod18 := sum.Mod10e18; gotMod18 != pad18(wantMod18) {
-		t.Fatalf("Mod10e18 = %s, want %018d", gotMod18, wantMod18)
-	}
 	for i, p := range primes {
 		var want uint64
 		if p > 1 {
@@ -606,12 +610,147 @@ func TestParallelReducersMollerGranlundAndLargeStream(t *testing.T) {
 	}
 }
 
-func pad18(v uint64) string {
-	s := new(big.Int).SetUint64(v).String()
-	if len(s) < 18 {
-		return strings.Repeat("0", 18-len(s)) + s
+func TestMultiFrameStreamAndO1SeekReader(t *testing.T) {
+	t.Parallel()
+
+	var stream bytes.Buffer
+	wantVals := make([]*big.Int, 0, 12)
+	for _, n := range []uint64{0, 1, 2, 10, 93, 94, 200, 1000} {
+		v := fibBig(int(n))
+		wantVals = append(wantVals, v)
+		if err := fibc.WriteBigInt(&stream, n, v); err != nil {
+			t.Fatalf("WriteBigInt(%d): %v", n, err)
+		}
 	}
-	return s
+
+	// AnalyzeStream decodes every frame accurately.
+	primes := []uint64{5764607523034235009}
+	summaries, err := fibc.AnalyzeStream(t.Context(), bytes.NewReader(stream.Bytes()), primes)
+	if err != nil {
+		t.Fatalf("AnalyzeStream: %v", err)
+	}
+	if len(summaries) != len(wantVals) {
+		t.Fatalf("AnalyzeStream count = %d, want %d", len(summaries), len(wantVals))
+	}
+	for i, sum := range summaries {
+		wantSHA, _, _, sErr := fibc.SHA256FromBigInt(sum.N, wantVals[i])
+		if sErr != nil || sum.SHA256 != wantSHA {
+			t.Errorf("frame %d (n=%d) sha=%s, want %s", i, sum.N, sum.SHA256, wantSHA)
+		}
+	}
+
+	// ReadFrameBigInt loops cleanly until io.EOF.
+	r := bytes.NewReader(stream.Bytes())
+	for i, want := range wantVals {
+		_, gotVal, fErr := fibc.ReadFrameBigInt(r)
+		if fErr != nil || gotVal.Cmp(want) != 0 {
+			t.Fatalf("ReadFrameBigInt[%d] err=%v eq=%t", i, fErr, gotVal != nil && gotVal.Cmp(want) == 0)
+		}
+	}
+	if _, _, eofErr := fibc.ReadFrameBigInt(r); !errors.Is(eofErr, io.EOF) {
+		t.Errorf("ReadFrameBigInt after last frame got %v, want io.EOF", eofErr)
+	}
+
+	// Empty stream must fail ErrInvalidFormat.
+	if _, eErr := fibc.AnalyzeStream(t.Context(), bytes.NewReader(nil), nil); !errors.Is(eErr, fibc.ErrInvalidFormat) {
+		t.Errorf("empty AnalyzeStream got %v, want ErrInvalidFormat", eErr)
+	}
+
+	// Truncated second frame fails ErrInvalidFormat.
+	trunc := stream.Bytes()[:len(stream.Bytes())-5]
+	if _, tErr := fibc.AnalyzeStream(t.Context(), bytes.NewReader(trunc), nil); !errors.Is(tErr, fibc.ErrInvalidFormat) {
+		t.Errorf("truncated multi-frame got %v, want ErrInvalidFormat", tErr)
+	}
+
+	// ReadTopWindow O(1) I/O check on large F(10000).
+	f10k := fibBig(10000)
+	var single bytes.Buffer
+	if err := fibc.WriteBigInt(&single, 10000, f10k); err != nil {
+		t.Fatalf("WriteBigInt(10000): %v", err)
+	}
+	hdr, topWin, twErr := fibc.ReadTopWindow(bytes.NewReader(single.Bytes()))
+	if twErr != nil || hdr.N != 10000 || len(topWin) != 8 {
+		t.Fatalf("ReadTopWindow(10000) got hdr=%+v len=%d err=%v", hdr, len(topWin), twErr)
+	}
+	sci1, sErr1 := fibc.FormatSciFromWindow(hdr.Bitlen, topWin, 7)
+	sci2, sErr2 := fibc.FormatSciFromBigInt(f10k, 7)
+	if sErr1 != nil || sErr2 != nil || sci1 != sci2 || sci1 != "3.364476e+2089" {
+		t.Fatalf("F(10000) sci got (%q,%v) / (%q,%v), want 3.364476e+2089", sci1, sErr1, sci2, sErr2)
+	}
+	// Corrupt size must fail ReadTopWindow.
+	if _, _, szErr := fibc.ReadTopWindow(bytes.NewReader(append(single.Bytes(), 0))); !errors.Is(szErr, fibc.ErrInvalidFormat) {
+		t.Errorf("ReadTopWindow trailing byte got %v, want ErrInvalidFormat", szErr)
+	}
+	if _, _, nilErr := fibc.ReadTopWindow(nil); !errors.Is(nilErr, fibc.ErrInvalidFormat) {
+		t.Errorf("ReadTopWindow(nil) got %v, want ErrInvalidFormat", nilErr)
+	}
+}
+
+func TestFormatSciEdgeCasesHalfToEvenAndRollover(t *testing.T) {
+	t.Parallel()
+
+	pow10 := func(exp int) *big.Int {
+		return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(exp)), nil)
+	}
+	mulPow10 := func(coeff int64, exp int) *big.Int {
+		return new(big.Int).Mul(big.NewInt(coeff), pow10(exp))
+	}
+
+	cases := []struct {
+		name string
+		val  *big.Int
+		prec int
+		want string
+	}{
+		{"zero_p7", big.NewInt(0), 7, "0"},
+		{"zero_p1", big.NewInt(0), 1, "0"},
+		{"one_p1", big.NewInt(1), 1, "1e+00"},
+		{"one_p7", big.NewInt(1), 7, "1.000000e+00"},
+		{"45_p1_even_down", big.NewInt(45), 1, "4e+01"},
+		{"55_p1_even_up", big.NewInt(55), 1, "6e+01"},
+		{"95_p1_rollover", big.NewInt(95), 1, "1e+02"},
+		{"99999994_p7", big.NewInt(99999994), 7, "9.999999e+07"},
+		{"99999995_p7_rollover", big.NewInt(99999995), 7, "1.000000e+08"},
+		{"exact_tie_u128_even", mulPow10(125, 25), 2, "1.2e+27"},
+		{"exact_tie_u128_odd", mulPow10(135, 25), 2, "1.4e+27"},
+		{"exact_tie_512bit_even", mulPow10(125, 60), 2, "1.2e+62"},
+		{"exact_tie_512bit_odd", mulPow10(135, 60), 2, "1.4e+62"},
+		{"rollover_10_40_m1", new(big.Int).Sub(pow10(40), big.NewInt(1)), 7, "1.000000e+40"},
+		{"exact_10_40", pow10(40), 7, "1.000000e+40"},
+		{"exact_10_40_p1", new(big.Int).Add(pow10(40), big.NewInt(1)), 7, "1.000000e+40"},
+		{"rollover_10_200_m1", new(big.Int).Sub(pow10(200), big.NewInt(1)), 7, "1.000000e+200"},
+		{"exact_10_200", pow10(200), 7, "1.000000e+200"},
+		{"exact_10_200_p1", new(big.Int).Add(pow10(200), big.NewInt(1)), 7, "1.000000e+200"},
+		{"fib_93_p17", fibBig(93), 17, "1.2200160415121877e+19"},
+		{"fib_94_p17", fibBig(94), 17, "1.9740274219868223e+19"},
+		{"fib_1000_p7", fibBig(1000), 7, "4.346656e+208"},
+		{"fib_1000_p17", fibBig(1000), 17, "4.3466557686937456e+208"},
+		{"fib_1000_p34", fibBig(1000), 34, "4.346655768693745643568852767504063e+208"},
+	}
+
+	for _, tc := range cases {
+		got, err := fibc.FormatSciFromBigInt(tc.val, tc.prec)
+		if err != nil || got != tc.want {
+			t.Errorf("%s (p=%d): got (%q, %v), want %q", tc.name, tc.prec, got, err, tc.want)
+		}
+	}
+
+	// Precision bounds & invalid input rejections.
+	if _, err := fibc.FormatSciFromBigInt(big.NewInt(1), 0); !errors.Is(err, fibc.ErrInvalidPrecision) {
+		t.Errorf("precision=0 got %v, want ErrInvalidPrecision", err)
+	}
+	if _, err := fibc.FormatSciFromBigInt(big.NewInt(1), 35); !errors.Is(err, fibc.ErrInvalidPrecision) {
+		t.Errorf("precision=35 got %v, want ErrInvalidPrecision", err)
+	}
+	if _, err := fibc.FormatSciFromBigInt(big.NewInt(-1), 7); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("negative big.Int got %v, want ErrInvalidFormat", err)
+	}
+	if _, err := fibc.FormatSciFromWindow(10, nil, 7); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("empty window got %v, want ErrInvalidFormat", err)
+	}
+	if _, err := fibc.FormatSciFromWindow(10, []uint64{1, 2}, 7); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("oversized window got %v, want ErrInvalidFormat", err)
+	}
 }
 
 func TestHeaderCheckEarlyAbortAndErrorPrecedence(t *testing.T) {
@@ -683,5 +822,123 @@ func TestHeaderCheckEarlyAbortAndErrorPrecedence(t *testing.T) {
 	cancel()
 	if _, err := fibc.AnalyzeWithHeaderCheck(canceledCtx, bytes.NewReader(rawFIBC.Bytes()), nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled AnalyzeWithHeaderCheck got %v, want context.Canceled", err)
+	}
+}
+
+func TestSciAndTopWindowEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Exact half-to-even tie-breaker inside <= 512-bit window:
+	// 15 * 10^40 (137 bits, > 128 bits -> exercises formatSciExactSmallWindow for P=1 -> 2e+41, and 25 * 10^40 -> 2e+41).
+	p10_40 := new(big.Int).Exp(big.NewInt(10), big.NewInt(40), nil)
+	v15 := new(big.Int).Mul(big.NewInt(15), p10_40)
+	if s, err := fibc.FormatSciFromBigInt(v15, 1); err != nil || s != "2e+41" {
+		t.Errorf("15*10^40 P=1 = (%q, %v), want 2e+41", s, err)
+	}
+	v25 := new(big.Int).Mul(big.NewInt(25), p10_40)
+	if s, err := fibc.FormatSciFromBigInt(v25, 1); err != nil || s != "2e+41" {
+		t.Errorf("25*10^40 P=1 = (%q, %v), want 2e+41", s, err)
+	}
+	v95 := new(big.Int).Mul(big.NewInt(95), p10_40)
+	if s, err := fibc.FormatSciFromBigInt(v95, 1); err != nil || s != "1e+42" {
+		t.Errorf("95*10^40 P=1 rollover = (%q, %v), want 1e+42", s, err)
+	}
+	// Rollover on 10^40 - 1 (exact 9.999999... -> 1.000000e+40) and 10^40 + 1.
+	vRoll := new(big.Int).Sub(p10_40, big.NewInt(1))
+	if s, err := fibc.FormatSciFromBigInt(vRoll, 7); err != nil || s != "1.000000e+40" {
+		t.Errorf("10^40-1 P=7 = (%q, %v), want 1.000000e+40", s, err)
+	}
+	// Validation errors on FormatSciFromWindow and FormatSciFromBigInt.
+	if _, err := fibc.FormatSciFromBigInt(nil, 7); err == nil {
+		t.Error("expected error for nil big.Int")
+	}
+	if _, err := fibc.FormatSciFromBigInt(big.NewInt(-1), 7); err == nil {
+		t.Error("expected error for negative big.Int")
+	}
+	if _, err := fibc.FormatSciFromWindow(0, nil, 0); !errors.Is(err, fibc.ErrInvalidPrecision) {
+		t.Errorf("invalid precision got %v", err)
+	}
+	if _, err := fibc.FormatSciFromWindow(64, nil, 7); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("empty topLimbs for bitlen=64 got %v", err)
+	}
+	if _, err := fibc.FormatSciFromWindow(64, []uint64{1, 2}, 7); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("topLimbs > totalLimbs got %v", err)
+	}
+	if _, err := fibc.FormatSciFromWindow(1, []uint64{1}, 7); err != nil {
+		t.Errorf("FormatSciFromWindow(1) unexpected err: %v", err)
+	}
+
+	// FormatSciFromSeeker on zero, large frame, and corrupted frames.
+	var f0 bytes.Buffer
+	_ = fibc.WriteBigInt(&f0, 0, big.NewInt(0))
+	if hdr, s, err := fibc.FormatSciFromSeeker(bytes.NewReader(f0.Bytes()), 7); err != nil || hdr.N != 0 || s != "0" {
+		t.Fatalf("FormatSciFromSeeker(F0) = (%+v, %q, %v)", hdr, s, err)
+	}
+	if _, _, err := fibc.FormatSciFromSeeker(bytes.NewReader([]byte("short")), 7); err == nil {
+		t.Error("expected error on short seeker")
+	}
+	if _, _, err := fibc.ReadTopWindow(bytes.NewReader([]byte("FIBC\x01\x00\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("ReadTopWindow non-canonical top limb got %v", err)
+	}
+	if _, _, err := fibc.ReadHeaderOrEOF(bytes.NewReader([]byte("FIB"))); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("ReadHeaderOrEOF truncated got %v", err)
+	}
+	if _, _, err := fibc.ReadHeaderOrEOF(bytes.NewReader(nil)); !errors.Is(err, io.EOF) {
+		t.Errorf("ReadHeaderOrEOF empty got err=%v, want io.EOF", err)
+	}
+
+	// ForEachFrame callback error propagation.
+	var twoFrames bytes.Buffer
+	_ = fibc.WriteBigInt(&twoFrames, 0, big.NewInt(0))
+	_ = fibc.WriteBigInt(&twoFrames, 1, big.NewInt(1))
+	stopErr := errors.New("stop early")
+	if err := fibc.ForEachFrame(t.Context(), bytes.NewReader(twoFrames.Bytes()), nil, func(fibc.Summary) error {
+		return stopErr
+	}); !errors.Is(err, stopErr) {
+		t.Errorf("ForEachFrame callback err = %v, want stopErr", err)
+	}
+
+	// Large > 512-bit value through FormatSciFromBigInt + FormatSciFromSeeker (F(2000), ~1389 bits).
+	f2000 := fibBig(2000)
+	var f2000Buf bytes.Buffer
+	if err := fibc.WriteBigInt(&f2000Buf, 2000, f2000); err != nil {
+		t.Fatalf("WriteBigInt(F2000): %v", err)
+	}
+	sBig, err := fibc.FormatSciFromBigInt(f2000, 7)
+	if err != nil || sBig != "4.224696e+417" {
+		t.Errorf("FormatSciFromBigInt(F2000, 7) = (%q, %v), want 4.224696e+417", sBig, err)
+	}
+	hdr2k, sSeek, err := fibc.FormatSciFromSeeker(bytes.NewReader(f2000Buf.Bytes()), 7)
+	if err != nil || hdr2k.N != 2000 || sSeek != sBig {
+		t.Errorf("FormatSciFromSeeker(F2000, 7) = (%+v, %q, %v)", hdr2k, sSeek, err)
+	}
+	// Multi-frame ReadFrameBigInt roundtrip + clean EOF.
+	rFrames := bytes.NewReader(twoFrames.Bytes())
+	nA, vA, errA := fibc.ReadFrameBigInt(rFrames)
+	nB, vB, errB := fibc.ReadFrameBigInt(rFrames)
+	_, _, errEOF := fibc.ReadFrameBigInt(rFrames)
+	if errA != nil || nA != 0 || vA.Sign() != 0 || errB != nil || nB != 1 || vB.Cmp(big.NewInt(1)) != 0 || !errors.Is(errEOF, io.EOF) {
+		t.Errorf("ReadFrameBigInt twoFrames failed: (%d,%v,%v) (%d,%v,%v) eof=%v", nA, vA, errA, nB, vB, errB, errEOF)
+	}
+
+	// Rollover boundary in > 512-bit window: 2^600 - 1 (all 1-bits exercises addWindowUpperBound carry overflow!)
+	allOnes := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 600), big.NewInt(1))
+	if s, err := fibc.FormatSciFromBigInt(allOnes, 7); err != nil || s != "4.149516e+180" {
+		t.Errorf("FormatSciFromBigInt(2^600-1, 7) = (%q, %v), want 4.149516e+180", s, err)
+	}
+	// Rollover near 10^200 - 1 (> 512-bit window -> exercises resolveRolloverSciInterval!).
+	p10_200m1 := new(big.Int).Sub(new(big.Int).Exp(big.NewInt(10), big.NewInt(200), nil), big.NewInt(1))
+	if s, err := fibc.FormatSciFromBigInt(p10_200m1, 7); err != nil || s != "1.000000e+200" {
+		t.Errorf("FormatSciFromBigInt(10^200-1, 7) = (%q, %v), want 1.000000e+200", s, err)
+	}
+	// EncodeHeader / ExpectedByteLen / WriteBigInt edge cases.
+	if _, err := fibc.EncodeHeader(0, 1); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("EncodeHeader(0, 1) got %v", err)
+	}
+	if gotLen, err := fibc.ExpectedByteLen(65); err != nil || gotLen != 40 {
+		t.Errorf("ExpectedByteLen(65) = (%d, %v), want (40, nil)", gotLen, err)
+	}
+	if err := fibc.WriteBigInt(io.Discard, 1, big.NewInt(-5)); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("WriteBigInt(-5) got %v", err)
 	}
 }

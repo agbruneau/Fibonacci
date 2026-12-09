@@ -37,7 +37,7 @@ func TestBenchLocalHumanJSONAndOut(t *testing.T) {
 		resolveWorkerBin: func(string, string) (string, error) { return "/mock/fib_flint", nil },
 		resolveFibCPU:    func(string) (string, error) { return "/mock/fibcalc", nil },
 		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
-			return oracle.FormatMod10e18(n), nil
+			return testFIBCSHA(n), nil
 		},
 		startLocalWorker: func(ctx context.Context, bin string, args []string) (bench.WorkerProcess, error) {
 			var n uint64
@@ -75,7 +75,7 @@ func TestBenchLocalHumanJSONAndOut(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil {
 		t.Fatalf("invalid bench JSON %q: %v", out.String(), err)
 	}
-	if decoded.SchemaVersion != 1 || decoded.Engine != EngineCPUFlint || decoded.Target != TargetLocal ||
+	if decoded.SchemaVersion != 2 || decoded.Engine != EngineCPUFlint || decoded.Target != TargetLocal ||
 		decoded.Accelerator != TargetLocal || decoded.Warmup != 1 || decoded.Runs != 3 ||
 		decoded.CUBefore != nil || decoded.CUAfter != nil || decoded.CUDelta != 0 || len(decoded.Results) != 2 {
 		t.Fatalf("unexpected bench JSON payload: %+v", decoded)
@@ -88,7 +88,7 @@ func TestBenchLocalHumanJSONAndOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read --out file: %v", err)
 	}
-	if !strings.Contains(string(outBytes), `"schema_version":1`) {
+	if !strings.Contains(string(outBytes), `"schema_version":2`) {
 		t.Errorf("expected JSON in --out file when --json set, got %q", string(outBytes))
 	}
 
@@ -184,7 +184,7 @@ func TestBenchColabAndErrorMappings(t *testing.T) {
 		},
 		crossCheckFn: func(_ context.Context, n uint64) (string, error) {
 			fibCPUChecked = true
-			return oracle.FormatMod10e18(n), nil
+			return testFIBCSHA(n), nil
 		},
 	}
 
@@ -485,12 +485,13 @@ func TestBenchMemoizedCrossCheckPerN(t *testing.T) {
 			failOnce = false
 			return "", errors.New("transient error")
 		}
-		return oracle.FormatMod10e18(n), nil
+		return testFIBCSHA(n), nil
 	})
 
+	want10 := testFIBCSHA(10)
 	for i := 0; i < 4; i++ {
 		got, err := memo(t.Context(), 10)
-		if err != nil || got != "000000000000000055" {
+		if err != nil || got != want10 {
 			t.Fatalf("memo(10) call %d = (%q, %v)", i, got, err)
 		}
 	}
@@ -503,7 +504,7 @@ func TestBenchMemoizedCrossCheckPerN(t *testing.T) {
 		t.Fatal("expected first n=20 call to fail")
 	}
 	got20, err := memo(t.Context(), 20)
-	if err != nil || got20 != oracle.FormatMod10e18(20) {
+	if err != nil || got20 != testFIBCSHA(20) {
 		t.Fatalf("retry n=20 = (%q, %v)", got20, err)
 	}
 	if _, err := memo(t.Context(), 20); err != nil {
@@ -513,9 +514,10 @@ func TestBenchMemoizedCrossCheckPerN(t *testing.T) {
 		t.Fatalf("expected 3 total underlying calls (1 for 10, 2 for 20), got %d", calls.Load())
 	}
 
-	// buildBenchDeps attaches memoized cross-check automatically when !NoFibCPU && crossCheckFn == nil.
+	// buildBenchDeps attaches memoized cross-check automatically when !NoFibCPU && crossCheckFn == nil && Ns <= MaxFibCPUParityN.
 	bDeps := buildBenchDeps(BenchConfig{
 		TargetConfig: TargetConfig{Target: TargetLocal, EffectiveEngine: EngineCPUFlint},
+		Ns:           []uint64{10, 20},
 	}, benchDeps{}, "/mock/fibcalc")
 	if bDeps.CrossCheckFn == nil {
 		t.Fatal("expected buildBenchDeps to wire memoized CrossCheckFn when fibcpuBin is set")

@@ -1,7 +1,8 @@
-// Tests de garde de la CLI (ADR-0004) : hors seams, hors catalogue. Ils visent run et ce que le binaire embarque.
+// Tests de garde de la CLI binaire « FIBC » v1 et format exponentiel O(1).
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -17,13 +18,10 @@ import (
 	"fib"
 )
 
-// writeCounter, le puits d'écriture de PERF-GO-6, 9, 10 et 12, n'implémente que Write : il garde le texte de chaque appel,
-// dans l'ordre. len(chunks) est le nombre d'appels, ce qu'un appel système coûterait; size, le total des octets reçus.
-type writeCounter struct{ chunks []string }
+type writeCounter struct{ chunks [][]byte }
 
 func (w *writeCounter) Write(p []byte) (int, error) {
-	// string(p) copie : l'appelant, bufio.Writer en tête, réutilise p dès le retour.
-	w.chunks = append(w.chunks, string(p))
+	w.chunks = append(w.chunks, slices.Clone(p))
 	return len(p), nil
 }
 
@@ -35,35 +33,56 @@ func (w *writeCounter) size() int {
 	return n
 }
 
-// minBlock : la moitié du tampon de 64 Kio de run, soit un facteur 2 de marge sur ses appels à Write.
-const minBlock = 32 << 10
-
-// PERF-GO-6, hors catalogue : garde de l'optimisation de run (écriture tamponnée) : aucun appel à Write par terme.
-func TestPERFGO6_ListeEcriteParBlocs(t *testing.T) {
-	var w writeCounter
-	if code := run([]string{"--list", "10000"}, &w, io.Discard, fib.Fib); code != 0 {
-		t.Fatalf("run --list 10000 rend le code %d, attendu 0", code)
+func (w *writeCounter) bytes() []byte {
+	out := make([]byte, 0, w.size())
+	for _, chunk := range w.chunks {
+		out = append(out, chunk...)
 	}
-	size := w.size()
-	if size == 0 {
-		t.Fatal("run --list 10000 n'écrit aucun octet sur stdout")
-	}
-	maxCalls := (size + minBlock - 1) / minBlock
-	t.Run(fmt.Sprintf("PERF-GO-6 : --list 10000 écrit sur stdout par blocs d'au moins %d octets", minBlock), func(t *testing.T) {
-		if calls := len(w.chunks); calls > maxCalls {
-			t.Errorf("--list 10000 fait %d appels à Write pour %d octets, attendu %d au plus", calls, size, maxCalls)
-		}
-	})
+	return out
 }
 
-// PERF-GO-7, hors catalogue : garde de l'optimisation de démarrage : aucune initialisation dans fib ni dans la commande
-// (le sync.Once de quads, aucune regexp compilée au chargement). Le binaire de test se relance sans test, sous
-// GODEBUG=inittrace=1 : le runtime écrit sur stderr une ligne « init <paquet> » pour chaque paquet qui initialise
-// quelque chose. La ligne « init main », celle du paquet de test généré, n'est pas la commande.
+func (w *writeCounter) text() string {
+	return string(w.bytes())
+}
+
+const minBlock = 32 << 10
+
+// PERF-GO-6 : garde de l'écriture tamponnée (64 Kio) sur --list 10000 en binaire FIBC et en --exp.
+func TestPERFGO6_ListeEcriteParBlocs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"bin", []string{"--list", "10000"}},
+		{"exp", []string{"--list", "--exp", "10000"}},
+	} {
+		t.Run(fmt.Sprintf("PERF-GO-6 : %s écrit sur stdout par blocs d'au moins %d octets", tc.name, minBlock), func(t *testing.T) {
+			var w writeCounter
+			if code := run(tc.args, &w, io.Discard, fib.Fib); code != 0 {
+				t.Fatalf("run %v rend %d, attendu 0", tc.args, code)
+			}
+			size := w.size()
+			if size == 0 {
+				t.Fatalf("run %v n'écrit aucun octet sur stdout", tc.args)
+			}
+			maxCalls := (size + minBlock - 1) / minBlock
+			if calls := len(w.chunks); calls > maxCalls {
+				t.Errorf("%v fait %d appels à Write pour %d octets, attendu %d au plus", tc.args, calls, size, maxCalls)
+			}
+			if tc.name == "bin" {
+				frames, err := fib.DecodeFIBCStream(bytes.NewReader(w.bytes()))
+				if err != nil || len(frames) != 10001 {
+					t.Fatalf("décodage FIBC --list 10000 : len=%d err=%v", len(frames), err)
+				}
+			}
+		})
+	}
+}
+
+// PERF-GO-7 : aucune initialisation au chargement dans fib ni dans fib/cmd/fib.
 func TestPERFGO7_LeDemarrageNInitialiseRien(t *testing.T) {
-	// L'instrumentation de couverture ajoute un init à fib/cmd/fib (et à fib sous -coverpkg) : la garde les prendrait pour les nôtres.
 	if testing.CoverMode() != "" {
-		t.Skip("PERF-GO-7 saute sous couverture : l'instrumentation ajoute un init à fib/cmd/fib (et à fib sous -coverpkg)")
+		t.Skip("PERF-GO-7 saute sous couverture")
 	}
 	t.Run("PERF-GO-7 : le chargement de fib et de la commande n'exécute aucune initialisation", func(t *testing.T) {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
@@ -85,9 +104,7 @@ func TestPERFGO7_LeDemarrageNInitialiseRien(t *testing.T) {
 	})
 }
 
-// PERF-GO-8, hors catalogue : garde de l'optimisation de démarrage : aucune regexp, pendant de PERF-PY-8. Un paquet
-// importé est dans les dépendances de la commande, qu'il serve à l'initialisation (PERF-GO-7 le voit) ou à chaque
-// appel de isDigits (PERF-GO-7 ne le voit pas).
+// PERF-GO-8 : aucune dépendance regexp dans la commande.
 func TestPERFGO8_LaCommandeNImporteAucuneRegexp(t *testing.T) {
 	t.Run("PERF-GO-8 : go list -deps ne contient aucun paquet regexp", func(t *testing.T) {
 		out, err := exec.Command("go", "list", "-deps", ".").Output()
@@ -110,18 +127,10 @@ func TestPERFGO8_LaCommandeNImporteAucuneRegexp(t *testing.T) {
 	})
 }
 
-// PERF-GO-9, hors catalogue : garde de F3 (catalogue § 6). Aucun cas du contrat ne peut provoquer une discordance : seul un
-// calcul substitué, le vrai terme plus 1 pour un algorithme, tour à tour à chacune des trois places, la provoque. run rend
-// alors 3, stdout ne reçoit aucun appel à Write, et stderr un seul : une ligne « fib: », sans durée, même avec --time. Le
-// test ne recalcule aucun terme. Rouge sous : un prédicat aveugle (t.Cmp(t)) ou partiel (terms[1:2]), `return 2` pour le 3,
-// des durées ajoutées au message (une par ligne, ou sur sa ligne), le terme écrit sur le stdout de run avant l'erreur, ou
-// fib.Fib en dur dans compute.
-// Survivants connus, laissés à la revue de code : une écriture directe sur os.Stderr ou os.Stdout depuis compute (G9 et
-// G10, que le Writer d'essai ne voit pas); main qui borne le code à 2 (GM); main qui passe un calcul qui fait tout par
-// fast (GW).
+// PERF-GO-9 : une discordance sous --algo all rend 3, sans stdout ni durée.
 func TestPERFGO9_UneDiscordanceRend3SansStdoutNiDuree(t *testing.T) {
 	for _, bad := range comparison {
-		t.Run(fmt.Sprintf("PERF-GO-9 : si %s diffère des deux autres, --time --algo all 10 rend 3, sans stdout et sans durée", bad), func(t *testing.T) {
+		t.Run(fmt.Sprintf("PERF-GO-9 : si %s diffère des deux autres, --time --algo all 10 rend 3, sans stdout ni durée", bad), func(t *testing.T) {
 			term := func(n int, algo string) (*big.Int, error) {
 				v, err := fib.Fib(n, algo)
 				if err != nil || algo != bad {
@@ -131,38 +140,23 @@ func TestPERFGO9_UneDiscordanceRend3SansStdoutNiDuree(t *testing.T) {
 			}
 			var stdout, stderr writeCounter
 			if code := run([]string{"--time", "--algo", "all", "10"}, &stdout, &stderr, term); code != 3 {
-				t.Errorf("run --time --algo all 10 rend le code %d, attendu 3", code)
+				t.Errorf("code = %d, attendu 3", code)
 			}
 			if len(stdout.chunks) != 0 {
-				t.Errorf("stdout reçoit %d appels à Write, attendu aucun : %q", len(stdout.chunks), stdout.chunks)
+				t.Errorf("stdout reçoit %d appels à Write, attendu 0", len(stdout.chunks))
 			}
 			if len(stderr.chunks) != 1 {
-				t.Fatalf("stderr reçoit %d appels à Write, attendu un seul : %q", len(stderr.chunks), stderr.chunks)
+				t.Fatalf("stderr reçoit %d appels à Write, attendu 1 : %q", len(stderr.chunks), stderr.text())
 			}
-			line := stderr.chunks[0]
-			if !strings.HasPrefix(line, "fib: ") {
-				t.Errorf("stderr ne commence pas par « fib: » : %q", line)
-			}
-			if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
-				t.Errorf("stderr n'est pas une seule ligne, terminée par son seul \\n : %q", line)
-			}
-			if strings.Contains(line, " ms") {
-				t.Errorf("stderr contient une durée : %q", line)
+			line := stderr.text()
+			if !strings.HasPrefix(line, "fib: ") || strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") || strings.Contains(line, " ms") || !isStrictASCII(line) {
+				t.Errorf("stderr invalide : %q", line)
 			}
 		})
 	}
 }
 
-// PERF-GO-10, hors catalogue : garde de F2 et de F6 (catalogue § 6), pendant de PERF-TS-8 et de PERF-TS-12 : l'algorithme que
-// nomme une ligne de durée est celui qui a calculé. Le calcul espion note l'algorithme qu'on lui demande et rend
-// big.NewInt(0), sans calculer : les algorithmes appelés doivent être ceux que nomment les lignes de durée, dans l'ordre, un
-// appel chacun. Chaque cas est joué à n = 10 et à n = maxTerm (10 000 000 000, la borne F8) : sans calcul, la borne ne coûte rien, et
-// un nom passé au calcul qui dépend de n se voit aux deux bouts de la plage. stdout reçoit le seul `0\n`, le terme que
-// l'espion a rendu. Rouge sous : un algorithme calculé par un autre (fast pour iterative, par exemple) que la ligne nomme
-// quand même, et, dans compute, `name := algo; if o.n > 10 && name == "matrix" { name = "fast" }` puis `term(o.n, name)`, la
-// ligne de durée gardant algo (vert avant que la garde joue n = maxTerm).
-// Survivant connu, laissé à la revue de code : un aiguillage qui dépend de n hors de ces deux indices, tel que
-// `o.n == 12345` ou `o.n > 10 && o.n < maxTerm`.
+// PERF-GO-10 : l'algorithme nommé par --time est celui qui a calculé, de 10 à maxTerm.
 func TestPERFGO10_LAlgorithmeNommeEstCeluiQuiCalcule(t *testing.T) {
 	for _, n := range []int{10, maxTerm} {
 		for _, c := range []struct {
@@ -183,62 +177,36 @@ func TestPERFGO10_LAlgorithmeNommeEstCeluiQuiCalcule(t *testing.T) {
 				}
 				var stdout, stderr writeCounter
 				if code := run(args, &stdout, &stderr, term); code != 0 {
-					t.Fatalf("run %s rend le code %d, attendu 0", strings.Join(args, " "), code)
+					t.Fatalf("run %v rend %d, attendu 0", args, code)
 				}
-				if got := strings.Join(stdout.chunks, ""); got != "0\n" {
-					t.Errorf("stdout reçoit %q, attendu le terme de l'espion, %q", got, "0\n")
+				frames, err := fib.DecodeFIBCStream(bytes.NewReader(stdout.bytes()))
+				if err != nil || len(frames) != 1 || frames[0].N != uint64(n) || frames[0].BitLen != 0 {
+					t.Fatalf("stdout FIBC inattendu : frames=%+v err=%v", frames, err)
 				}
 				var named []string
-				for _, chunk := range stderr.chunks {
-					for line := range strings.Lines(chunk) {
-						algo, _, _ := strings.Cut(line, " ")
-						named = append(named, algo)
-					}
+				for line := range strings.Lines(stderr.text()) {
+					algo, _, _ := strings.Cut(line, " ")
+					named = append(named, algo)
 				}
-				if !slices.Equal(named, c.algos) {
-					t.Errorf("les lignes de durée nomment %q, attendu %q", named, c.algos)
-				}
-				if !slices.Equal(called, named) {
-					t.Errorf("les algorithmes appelés sont %q, les lignes de durée nomment %q", called, named)
+				if !slices.Equal(named, c.algos) || !slices.Equal(called, named) {
+					t.Errorf("called=%q named=%q, attendu %q", called, named, c.algos)
 				}
 			})
 		}
 	}
 }
 
-// sleepSpan : la durée que dort le calcul lent de PERF-GO-12. roundHalf : la demi-unité de %.3f, en ms, l'erreur d'arrondi
-// d'une ligne de durée. floatSlack : la marge de l'arithmétique flottante, en ms, pour une égalité exacte à l'arrondi près.
 const (
 	sleepSpan  = 20 * time.Millisecond
 	roundHalf  = 0.0005
 	floatSlack = 1e-9
 )
 
-// PERF-GO-12, hors catalogue : garde de F6 (catalogue § 6, lacune « la durée est mesurée »), pendant de PERF-RS-14 et de
-// PERF-PY-31. Le contrat ne lit que le format des lignes de durée : `0.000 ms` y passe. La garde joue trois fois
-// `--time --algo all 10`; à chaque tour, un seul algorithme est lent, tour à tour fast, iterative et matrix. Un calcul
-// espion, injecté comme celui de PERF-GO-10 (le termFunc que reçoit run), dort alors 20 ms pour lui seul, puis délègue à
-// fib.Fib, et chronomètre son propre sommeil par l'horloge même de la production (time.Now et time.Since lisent, comme
-// time.Sleep, la même horloge monotone).
-//
-// Trois assertions. (1) Le témoin : le sommeil chronométré vaut au moins 10 ms, sans quoi la garde serait à vide.
-// (2) La ligne de l'algorithme lent, plus 0,0005 ms (l'arrondi de %.3f), vaut au moins le sommeil chronométré : les quatre
-// lectures d'horloge (début de la fenêtre de production, début et fin du sommeil de l'espion, fin de la fenêtre) sont
-// emboîtées sur un même fil et une même horloge monotone, donc l'inégalité est exacte, sans dépendre de la précision du
-// sommeil ni de la charge, y compris sous Windows. (3) La somme des trois lignes vaut au plus le temps mural de l'appel de
-// run, lu par la même horloge, plus 3 × 0,0005 ms : les trois fenêtres sont disjointes et comprises dans l'appel.
-//
-// Rouge sous : une durée constante (0.000, ou une constante réaliste comme 1.234); le chronomètre lancé après le calcul;
-// des secondes ou des microsecondes au lieu de millisecondes; un départ commun à tous les algorithmes (durées cumulées);
-// des durées permutées entre algorithmes, les noms justes et les valeurs décalées d'un cran.
-// Survivants connus, laissés à la revue de code : l'étendue exacte de la fenêtre (une fenêtre qui engloberait aussi la mise
-// en forme du terme passerait); la fenêtre de --list, que FibList, appelé sans calcul en paramètre, ne laisse pas ralentir
-// (une borne du vingtième du temps mural y serait instable sous Windows, où nanotime avance par ticks, jusqu'à 15,6 ms,
-// alors que FibList(10000) prend environ 4 ms).
+// PERF-GO-12 : --time mesure réellement la durée de calcul.
 func TestPERFGO12_LaDureeEstMesuree(t *testing.T) {
 	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 	for _, slow := range comparison {
-		t.Run(fmt.Sprintf("PERF-GO-12 : si %s dort %d ms, sa ligne de durée le couvre et les trois lignes tiennent dans l'appel", slow, sleepSpan.Milliseconds()), func(t *testing.T) {
+		t.Run(fmt.Sprintf("PERF-GO-12 : si %s dort %d ms, sa ligne de durée le couvre", slow, sleepSpan.Milliseconds()), func(t *testing.T) {
 			var slept time.Duration
 			term := func(n int, algo string) (*big.Int, error) {
 				if algo == slow {
@@ -253,38 +221,36 @@ func TestPERFGO12_LaDureeEstMesuree(t *testing.T) {
 			code := run([]string{"--time", "--algo", "all", "10"}, io.Discard, &stderr, term)
 			wall := time.Since(begin)
 			if code != 0 {
-				t.Fatalf("run --time --algo all 10 rend le code %d, attendu 0", code)
+				t.Fatalf("code = %d, attendu 0", code)
 			}
 			if slept < sleepSpan/2 {
-				t.Fatalf("le calcul lent de %s n'a dormi que %v pour %v demandés : la garde serait à vide", slow, slept, sleepSpan)
+				t.Fatalf("sommeil insuffisant : %v", slept)
 			}
 			var names []string
 			var slowMs, total float64
-			for _, chunk := range stderr.chunks {
-				for line := range strings.Lines(chunk) {
-					fields := strings.Fields(line)
-					if len(fields) != 3 || fields[2] != "ms" {
-						t.Fatalf("ligne de durée illisible : %q", line)
-					}
-					d, err := strconv.ParseFloat(fields[1], 64)
-					if err != nil {
-						t.Fatalf("ligne de durée illisible : %q (%v)", line, err)
-					}
-					names = append(names, fields[0])
-					total += d
-					if fields[0] == slow {
-						slowMs = d
-					}
+			for line := range strings.Lines(stderr.text()) {
+				fields := strings.Fields(line)
+				if len(fields) != 3 || fields[2] != "ms" {
+					t.Fatalf("ligne de durée illisible : %q", line)
+				}
+				d, err := strconv.ParseFloat(fields[1], 64)
+				if err != nil {
+					t.Fatalf("durée illisible : %q (%v)", line, err)
+				}
+				names = append(names, fields[0])
+				total += d
+				if fields[0] == slow {
+					slowMs = d
 				}
 			}
 			if !slices.Equal(names, comparison) {
-				t.Fatalf("les lignes de durée nomment %q, attendu %q", names, comparison)
+				t.Fatalf("noms = %q, attendu %q", names, comparison)
 			}
 			if slowMs+roundHalf+floatSlack < ms(slept) {
-				t.Errorf("la ligne de %s donne %.3f ms, moins que les %.3f ms que le calcul a dormi dans sa fenêtre", slow, slowMs, ms(slept))
+				t.Errorf("ligne de %s = %.3f ms < sommeil %.3f ms", slow, slowMs, ms(slept))
 			}
 			if limit := ms(wall) + 3*roundHalf + floatSlack; total > limit {
-				t.Errorf("les trois lignes totalisent %.3f ms, plus que les %.3f ms de l'appel de run : les fenêtres se recouvrent ou l'unité est fausse", total, ms(wall))
+				t.Errorf("somme %.3f ms > mur %.3f ms", total, ms(wall))
 			}
 		})
 	}
@@ -300,41 +266,98 @@ func isStrictASCII(s string) bool {
 	return true
 }
 
-// PERF-GO-17, hors catalogue : garde de la borne F8 relevée à 10 000 000 000 (liste maintenue à 10 000).
-func TestPERFGO17_BorneDixMilliardsEtRejets(t *testing.T) {
-	if maxTerm != 10_000_000_000 || maxList != 10_000 {
+// PERF-GO-17 : bornes maxTerm=10B, maxList=100K, usage exact, --precision, plages A..B et listes n1,n2,...
+func TestPERFGO17_BornesGrammaireEtRejets(t *testing.T) {
+	if maxTerm != 10_000_000_000 || maxList != 100_000 {
 		t.Fatalf("bornes inattendues : maxTerm=%d maxList=%d", maxTerm, maxList)
 	}
-	t.Run("PERF-GO-17 : parse accepte 10000000000 et refuse 10000000001 (avec ou sans zéros de tête) et --list 10001", func(t *testing.T) {
-		o, err := parse([]string{"10000000000"})
-		if err != nil || o.n != 10_000_000_000 {
-			t.Fatalf("parse(10000000000) = (%+v, %v), attendu n=10000000000", o, err)
+
+	t.Run("PERF-GO-17 : --help et -h partout écrivent USAGE exact et sortent en 0", func(t *testing.T) {
+		wantUsage := "usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [--precision P] [--time] N\n" +
+			"       fib --list [--format bin|exp|none] [--exp] [--precision P] [--time] N|A..B|n1,n2,...\n" +
+			"       fib --help\n"
+		for _, args := range [][]string{{"--help"}, {"-h"}, {"--algo", "--help"}, {"--precision", "-h"}, {"--bogus", "--help"}} {
+			var stdout, stderr writeCounter
+			if code := run(args, &stdout, &stderr, fib.Fib); code != 0 {
+				t.Errorf("run(%v) = %d, attendu 0", args, code)
+			}
+			if stdout.text() != wantUsage || stderr.size() != 0 {
+				t.Errorf("run(%v) : stdout=%q stderr=%q", args, stdout.text(), stderr.text())
+			}
 		}
-		oZero, err := parse([]string{strings.Repeat("0", 5000) + "5"})
-		if err != nil || oZero.n != 5 {
-			t.Fatalf("parse(0*5000+5) = (%+v, %v), attendu n=5", oZero, err)
+	})
+
+	t.Run("PERF-GO-17 : parse accepte les bornes et la précédence --exp / --format", func(t *testing.T) {
+		if o, err := parse([]string{"10000000000"}); err != nil || o.n != maxTerm || o.format != formatBin || o.precision != 7 {
+			t.Fatalf("parse(10B) = (%+v, %v)", o, err)
 		}
-		oAllZeros, err := parse([]string{strings.Repeat("0", 5000)})
-		if err != nil || oAllZeros.n != 0 {
-			t.Fatalf("parse(0*5000) = (%+v, %v), attendu n=0", oAllZeros, err)
+		if o, err := parse([]string{strings.Repeat("0", 5000) + "5"}); err != nil || o.n != 5 {
+			t.Fatalf("parse(0*5000+5) = (%+v, %v)", o, err)
 		}
-		for _, args := range [][]string{
+		if o, err := parse([]string{"--list", "100000"}); err != nil || o.start != 0 || o.end != 100_000 {
+			t.Fatalf("parse(--list 100000) = (%+v, %v)", o, err)
+		}
+		if o, err := parse([]string{"--list", "9999900000..10000000000"}); err != nil || o.start != 9_999_900_000 || o.end != 10_000_000_000 {
+			t.Fatalf("parse(--list A..B) = (%+v, %v)", o, err)
+		}
+		if o, err := parse([]string{"--list", "0,10,10000000000"}); err != nil || !slices.Equal(o.indices, []int{0, 10, maxTerm}) {
+			t.Fatalf("parse(--list n1,n2,n3) = (%+v, %v)", o, err)
+		}
+		if o, err := parse([]string{"--exp", "--format", "bin", "5"}); err != nil || o.format != formatBin {
+			t.Fatalf("--exp puis --format bin : format=%v err=%v", o.format, err)
+		}
+		if o, err := parse([]string{"--format=none", "--exp", "--precision=34", "5"}); err != nil || o.format != formatExp || o.precision != 34 {
+			t.Fatalf("--format=none --exp --precision=34 : %+v err=%v", o, err)
+		}
+		if o, err := parse([]string{"--exp", "--format=none", "--precision", "01", "5"}); err != nil || o.format != formatNone || o.precision != 1 {
+			t.Fatalf("--exp --format=none --precision 01 : %+v err=%v", o, err)
+		}
+	})
+
+	t.Run("PERF-GO-17 : rejets sortent en 2, stdout vide, une ligne stderr strict ASCII", func(t *testing.T) {
+		badArgs := [][]string{
 			{"10000000001"},
 			{strings.Repeat("0", 5000) + "10000000001"},
 			{"99999999999999999999"},
-			{"--list", "10001"},
-		} {
+			{"--list", "100001"},
+			{"--list", "10..5"},
+			{"--list", "0..100001"},
+			{"--list", "1..2..3"},
+			{"--list", "1...2"},
+			{"--list", "..5"},
+			{"--list", "5.."},
+			{"--list", "1,"},
+			{"--list", ",1"},
+			{"--list", "1,,2"},
+			{"--list", "1,10000000001"},
+			{"--list", "--algo", "fast", "5"},
+			{"--precision", "0", "5"},
+			{"--precision", "35", "5"},
+			{"--precision", "abc", "5"},
+			{"--precision", "+7", "5"},
+			{"--precision"},
+			{"--format", "dec", "5"},
+			{"--format"},
+			{"--exp=1", "5"},
+			{"--list=1", "5"},
+			{"--time=1", "5"},
+			{"--algo=bogus", "5"},
+			{"--option-inconnue", "5"},
+			{},
+			{"1", "2"},
+		}
+		for _, args := range badArgs {
 			var stdout, stderr writeCounter
-			code := runWith(args, &stdout, &stderr, fib.Fib, fib.FibDecimal)
+			code := run(args, &stdout, &stderr, fib.Fib)
 			if code != 2 {
-				t.Errorf("runWith(%v) = %d, attendu 2", args, code)
+				t.Errorf("run(%v) = %d, attendu 2", args, code)
 			}
-			if len(stdout.chunks) != 0 {
-				t.Errorf("runWith(%v) écrit sur stdout : %q", args, stdout.chunks)
+			if stdout.size() != 0 {
+				t.Errorf("run(%v) écrit sur stdout : %q", args, stdout.bytes())
 			}
-			errText := strings.Join(stderr.chunks, "")
+			errText := stderr.text()
 			if !strings.HasPrefix(errText, "fib: ") || strings.Count(errText, "\n") != 1 || !strings.HasSuffix(errText, "\n") || !isStrictASCII(errText) {
-				t.Errorf("runWith(%v) stderr invalide : %q", args, errText)
+				t.Errorf("run(%v) stderr invalide : %q", args, errText)
 			}
 		}
 	})
@@ -344,124 +367,80 @@ type failingWriter struct{ err error }
 
 func (w failingWriter) Write(_ []byte) (int, error) { return 0, w.err }
 
-// PERF-GO-18, hors catalogue : garde de l'aiguillage décimal (runWith), du streaming par blocs 64 Kio et des erreurs I/O ASCII.
-func TestPERFGO18_CheminDecimalStreamingEtErreurIO(t *testing.T) {
-	t.Run("PERF-GO-18 : aiguillage runWith vers decTerm dès decimalFrom pour fast/matrix et decimalAllFrom pour all", func(t *testing.T) {
-		for _, c := range []struct {
-			args    []string
-			wantDec []string
-			wantBig []string
-		}{
-			{[]string{strconv.Itoa(decimalFrom - 1)}, nil, []string{"fast"}},
-			{[]string{strconv.Itoa(decimalFrom)}, []string{"fast"}, nil},
-			{[]string{"--algo", "matrix", strconv.Itoa(decimalFrom - 1)}, nil, []string{"matrix"}},
-			{[]string{"--algo", "matrix", strconv.Itoa(maxTerm)}, []string{"matrix"}, nil},
-			{[]string{"--algo", "iterative", "100000"}, nil, []string{"iterative"}},
-			{[]string{"--algo", "all", strconv.Itoa(decimalAllFrom - 1)}, nil, []string{"fast", "iterative", "matrix"}},
-			{[]string{"--algo", "all", strconv.Itoa(decimalAllFrom)}, []string{"fast", "iterative", "matrix"}, nil},
-			{[]string{"--algo", "all", strconv.Itoa(maxTerm)}, []string{"fast", "iterative", "matrix"}, nil},
-		} {
-			var calledDec, calledBig []string
-			bigSpy := func(_ int, algo string) (*big.Int, error) {
-				calledBig = append(calledBig, algo)
-				return big.NewInt(0), nil
-			}
-			decSpy := func(_ int, algo string) (fib.DecimalTerm, error) {
-				calledDec = append(calledDec, algo)
-				return fib.DecimalTerm{}, nil
-			}
-			var stdout, stderr writeCounter
-			if code := runWith(c.args, &stdout, &stderr, bigSpy, decSpy); code != 0 {
-				t.Fatalf("runWith(%v) = %d (stderr=%q), attendu 0", c.args, code, stderr.chunks)
-			}
-			if !slices.Equal(calledDec, c.wantDec) || !slices.Equal(calledBig, c.wantBig) {
-				t.Errorf("runWith(%v) : dec=%q big=%q, attendu dec=%q big=%q", c.args, calledDec, calledBig, c.wantDec, c.wantBig)
-			}
-		}
-	})
-
-	t.Run("PERF-GO-18 : runWith 1000000 streame 208 989 octets par blocs d'au moins 32 Kio, exacts et ASCII LF", func(t *testing.T) {
+// PERF-GO-18 : garde des formats bin/exp/none, plages A..B, listes n1,n2,... et erreurs I/O ASCII.
+func TestPERFGO18_FormatsListesEtErreurIO(t *testing.T) {
+	t.Run("PERF-GO-18 : --exp, --precision et --format none sur terme unique", func(t *testing.T) {
 		var stdout, stderr writeCounter
-		if code := runWith([]string{"1000000"}, &stdout, &stderr, fib.Fib, fib.FibDecimal); code != 0 {
-			t.Fatalf("runWith 1000000 = %d (stderr=%q), attendu 0", code, stderr.chunks)
+		if code := run([]string{"--exp", "--precision", "7", "1000000"}, &stdout, &stderr, fib.Fib); code != 0 {
+			t.Fatalf("code = %d stderr=%q", code, stderr.text())
 		}
-		out := strings.Join(stdout.chunks, "")
-		if len(out) != 208_989 || !strings.HasSuffix(out, "\n") || !isStrictASCII(out) {
-			t.Fatalf("runWith 1000000 : len=%d ascii=%v", len(out), isStrictASCII(out))
+		if stdout.text() != "1.953282e+208987\n" {
+			t.Errorf("stdout = %q, attendu 1.953282e+208987\\n", stdout.text())
 		}
-		digits := out[:len(out)-1]
-		if digits[:20] != "19532821287077577316" || digits[len(digits)-20:] != "68996526838242546875" {
-			t.Errorf("runWith 1000000 : top20=%s last20=%s inattendus", digits[:20], digits[len(digits)-20:])
+
+		var outNone, errNone writeCounter
+		if code := run([]string{"--format", "none", "--time", "100"}, &outNone, &errNone, fib.Fib); code != 0 {
+			t.Fatalf("code = %d stderr=%q", code, errNone.text())
 		}
-		maxCalls := (len(out) + minBlock - 1) / minBlock
-		if len(stdout.chunks) > maxCalls {
-			t.Errorf("runWith 1000000 fait %d appels à Write pour %d octets, attendu <= %d", len(stdout.chunks), len(out), maxCalls)
+		if outNone.size() != 0 || !strings.HasPrefix(errNone.text(), "fast ") {
+			t.Errorf("--format none --time : stdout=%d stderr=%q", outNone.size(), errNone.text())
 		}
 	})
 
-	t.Run("PERF-GO-18 : runWith 1000 exerce writeBigTerm (> 180 bits) en un seul appel Write exact", func(t *testing.T) {
-		var stdout, stderr writeCounter
-		if code := runWith([]string{"1000"}, &stdout, &stderr, fib.Fib, fib.FibDecimal); code != 0 {
-			t.Fatalf("runWith 1000 = %d (stderr=%q), attendu 0", code, stderr.chunks)
+	t.Run("PERF-GO-18 : --list A..B (--time iterative) et --list n1,n2,... (--time fast) en bin, exp et none", func(t *testing.T) {
+		var outRange, errRange writeCounter
+		if code := run([]string{"--list", "--exp", "--precision", "1", "--time", "8..11"}, &outRange, &errRange, fib.Fib); code != 0 {
+			t.Fatalf("code = %d stderr=%q", code, errRange.text())
 		}
-		wantVal, err := fib.Fib(1000, "fast")
-		if err != nil {
-			t.Fatal(err)
+		// F(8)=21 -> 2e+01, F(9)=34 -> 3e+01, F(10)=55 -> 6e+01 (half-to-even), F(11)=89 -> 9e+01
+		wantRange := "2e+01\n3e+01\n6e+01\n9e+01\n"
+		if outRange.text() != wantRange {
+			t.Errorf("--list --exp --precision 1 8..11 = %q, attendu %q", outRange.text(), wantRange)
 		}
-		want := wantVal.String() + "\n"
-		if got := strings.Join(stdout.chunks, ""); got != want || len(stdout.chunks) != 1 || !isStrictASCII(got) {
-			t.Errorf("runWith 1000 : chunks=%d len=%d (attendu 1 chunk de %d octets)", len(stdout.chunks), len(got), len(want))
+		if !strings.HasPrefix(errRange.text(), "iterative ") {
+			t.Errorf("--list 8..11 --time stderr = %q, attendu iterative ...", errRange.text())
+		}
+
+		var outArb, errArb writeCounter
+		if code := run([]string{"--list", "--time", "0,10,5"}, &outArb, &errArb, fib.Fib); code != 0 {
+			t.Fatalf("code = %d stderr=%q", code, errArb.text())
+		}
+		frames, err := fib.DecodeFIBCStream(bytes.NewReader(outArb.bytes()))
+		if err != nil || len(frames) != 3 {
+			t.Fatalf("FIBC --list 0,10,5 : len=%d err=%v", len(frames), err)
+		}
+		wantPairs := [][2]uint64{{0, 0}, {10, 55}, {5, 5}}
+		for i, wp := range wantPairs {
+			if frames[i].N != wp[0] || frames[i].BigInt().Uint64() != wp[1] {
+				t.Errorf("frame[%d] = (n=%d, val=%v), attendu %v", i, frames[i].N, frames[i].BigInt(), wp)
+			}
+		}
+		if !strings.HasPrefix(errArb.text(), "fast ") {
+			t.Errorf("--list 0,10,5 --time stderr = %q, attendu fast ...", errArb.text())
+		}
+
+		var outListNone, errListNone writeCounter
+		if code := run([]string{"--list", "--format", "none", "--time", "0..50"}, &outListNone, &errListNone, fib.Fib); code != 0 {
+			t.Fatalf("code = %d", code)
+		}
+		if outListNone.size() != 0 || !strings.HasPrefix(errListNone.text(), "iterative ") {
+			t.Errorf("--list --format none : stdout=%d stderr=%q", outListNone.size(), errListNone.text())
 		}
 	})
 
-	t.Run("PERF-GO-18 : une erreur d'écriture stdout accentuée (terme ou --help) rend un code non nul et une ligne stderr ASCII", func(t *testing.T) {
-		decSpy := func(_ int, _ string) (fib.DecimalTerm, error) { return fib.DecimalTerm{}, nil }
-		for _, args := range [][]string{{strconv.Itoa(decimalFrom)}, {"--help"}} {
+	t.Run("PERF-GO-18 : erreur d'écriture stdout accentuée rend code 1 et ligne stderr strict ASCII", func(t *testing.T) {
+		for _, args := range [][]string{{"10"}, {"--exp", "10"}, {"--list", "10"}, {"--list", "0,10"}, {"--help"}} {
 			var stderr writeCounter
-			code := runWith(args, failingWriter{err: errors.New("accès refusé")}, &stderr, fib.Fib, decSpy)
-			if code == 0 {
-				t.Errorf("runWith(%v) sur stdout défaillant rend 0, attendu non nul", args)
+			code := run(args, failingWriter{err: errors.New("accès refusé")}, &stderr, fib.Fib)
+			if code != 1 {
+				t.Errorf("run(%v) sur stdout défaillant = %d, attendu 1", args, code)
 			}
-			errText := strings.Join(stderr.chunks, "")
+			errText := stderr.text()
 			if !strings.HasPrefix(errText, "fib: ") || !isStrictASCII(errText) {
-				t.Errorf("runWith(%v) stderr après erreur I/O invalide : %q", args, errText)
+				t.Errorf("run(%v) stderr après erreur I/O invalide : %q", args, errText)
 			}
 		}
 	})
-}
-
-// PERF-GO-19, hors catalogue : garde de F3 (discordance) sur le chemin DecimalTerm : code 3, stdout vide, aucune durée.
-func TestPERFGO19_DiscordanceCheminDecimal(t *testing.T) {
-	f0, err := fib.FibDecimal(0, "fast")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f1, err := fib.FibDecimal(1, "fast")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range comparison {
-		t.Run(fmt.Sprintf("PERF-GO-19 : discordance sur %s en chemin décimal rend 3 sans stdout ni durée", bad), func(t *testing.T) {
-			decSpy := func(_ int, algo string) (fib.DecimalTerm, error) {
-				if algo == bad {
-					return f1, nil
-				}
-				return f0, nil
-			}
-			var stdout, stderr writeCounter
-			code := runWith([]string{"--time", "--algo", "all", strconv.Itoa(decimalAllFrom)}, &stdout, &stderr, fib.Fib, decSpy)
-			if code != 3 {
-				t.Errorf("code = %d, attendu 3", code)
-			}
-			if len(stdout.chunks) != 0 {
-				t.Errorf("stdout reçoit %d appels, attendu 0", len(stdout.chunks))
-			}
-			errText := strings.Join(stderr.chunks, "")
-			if !strings.HasPrefix(errText, "fib: ") || strings.Count(errText, "\n") != 1 || strings.Contains(errText, " ms") || !isStrictASCII(errText) {
-				t.Errorf("stderr invalide : %q", errText)
-			}
-		})
-	}
 }
 
 type slowStreamWriter struct {
@@ -482,43 +461,47 @@ func (w *slowStreamWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// PERF-GO-20, hors catalogue : garde F6 sur le chemin DecimalTerm : --time mesure decTerm mais exclut le streaming WriteTo.
-func TestPERFGO20_FenetreTimeExclutStreamingDecimal(t *testing.T) {
+// PERF-GO-20 : --time sur terme unique couvre le calcul mais exclut l'écriture FIBC ou --exp.
+func TestPERFGO20_FenetreTimeExclutSortieTermeUnique(t *testing.T) {
 	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
-	t.Run("PERF-GO-20 : la durée --time couvre decTerm et exclut le temps d'écriture WriteTo", func(t *testing.T) {
-		var calcSlept time.Duration
-		decSpy := func(_ int, _ string) (fib.DecimalTerm, error) {
-			begin := time.Now()
-			time.Sleep(sleepSpan)
-			calcSlept = time.Since(begin)
-			return fib.FibDecimal(10, "fast")
-		}
-		t0 := time.Now()
-		sw := &slowStreamWriter{start: t0}
-		var stderr writeCounter
-		code := runWith([]string{"--time", strconv.Itoa(decimalFrom)}, sw, &stderr, fib.Fib, decSpy)
-		wall := time.Since(t0)
-		if code != 0 {
-			t.Fatalf("runWith rend %d, attendu 0", code)
-		}
-		if calcSlept < sleepSpan/2 || sw.writeSlept < sleepSpan/2 {
-			t.Fatalf("sommeils insuffisants : calc=%v write=%v", calcSlept, sw.writeSlept)
-		}
-		line := strings.Join(stderr.chunks, "")
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] != "fast" || fields[2] != "ms" {
-			t.Fatalf("ligne de durée illisible : %q", line)
-		}
-		reported, err := strconv.ParseFloat(fields[1], 64)
-		if err != nil {
-			t.Fatalf("durée illisible : %q (%v)", line, err)
-		}
-		if reported+roundHalf+floatSlack < ms(calcSlept) {
-			t.Errorf("durée rapportée %.3f ms < sommeil calcul %.3f ms", reported, ms(calcSlept))
-		}
-		if reported > ms(sw.firstWrite)+roundHalf+floatSlack {
-			t.Errorf("durée rapportée %.3f ms dépasse l'instant du premier Write (%.3f ms; wall=%.3f ms) : WriteTo est inclus dans --time (F6)",
-				reported, ms(sw.firstWrite), ms(wall))
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"bin", []string{"--time", "100"}},
+		{"exp", []string{"--time", "--exp", "100"}},
+	} {
+		t.Run(fmt.Sprintf("PERF-GO-20 : --time (%s) exclut le temps d'écriture stdout", tc.name), func(t *testing.T) {
+			var calcSlept time.Duration
+			spy := func(n int, algo string) (*big.Int, error) {
+				begin := time.Now()
+				time.Sleep(sleepSpan)
+				calcSlept = time.Since(begin)
+				return fib.Fib(n, algo)
+			}
+			t0 := time.Now()
+			sw := &slowStreamWriter{start: t0}
+			var stderr writeCounter
+			if code := run(tc.args, sw, &stderr, spy); code != 0 {
+				t.Fatalf("code = %d", code)
+			}
+			if calcSlept < sleepSpan/2 || sw.writeSlept < sleepSpan/2 {
+				t.Fatalf("sommeils insuffisants : calc=%v write=%v", calcSlept, sw.writeSlept)
+			}
+			fields := strings.Fields(stderr.text())
+			if len(fields) != 3 || fields[0] != "fast" || fields[2] != "ms" {
+				t.Fatalf("ligne de durée illisible : %q", stderr.text())
+			}
+			reported, err := strconv.ParseFloat(fields[1], 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reported+roundHalf+floatSlack < ms(calcSlept) {
+				t.Errorf("durée rapportée %.3f ms < calcul %.3f ms", reported, ms(calcSlept))
+			}
+			if reported > ms(sw.firstWrite)+roundHalf+floatSlack {
+				t.Errorf("durée rapportée %.3f ms > premier Write %.3f ms : l'écriture est incluse dans --time", reported, ms(sw.firstWrite))
+			}
+		})
+	}
 }

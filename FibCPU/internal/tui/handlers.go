@@ -35,19 +35,19 @@ func (m *Model) handleProgress(msg ProgressMsg) {
 	}
 }
 
-// handleFinalResult writes the final result to the logs and, when a numeric
-// result is available, returns a follow-up command that computes the
-// post-calculation indicators off the UI thread.
-func (m *Model) handleFinalResult(msg FinalResultMsg) tea.Cmd {
+// handleFinalResult writes the final result (including O(1) scientific notation)
+// to the logs and updates post-calculation O(1) indicators immediately without
+// scanning result limbs.
+func (m *Model) handleFinalResult(msg FinalResultMsg) {
 	if msg.Generation != m.generation {
-		return nil
+		return
 	}
 	m.logs.AddFinalResult(msg)
 	m.logs.flushContent()
 	if msg.Result.Result != nil {
-		return computeIndicatorsCmd(msg)
+		m.metrics.UpdateIndicators(metrics.Compute(msg.Result.Result, msg.N, msg.Result.Duration))
+		m.syncLogsViewportHeight()
 	}
-	return nil
 }
 
 // handleError records an error in the logs, cancels the active run context to

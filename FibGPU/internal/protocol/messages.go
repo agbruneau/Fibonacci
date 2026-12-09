@@ -15,8 +15,8 @@ import (
 const (
 	// MaxLineBytes is the hard per-line JSONL size cap including trailing '\n' (PRD 4.2).
 	MaxLineBytes = 2048
-	// ProtocolVersion is the active JSONL protocol version.
-	ProtocolVersion = 1
+	// ProtocolVersion is the active JSONL protocol version (v2: binary-only + O(1) sci).
+	ProtocolVersion = 2
 	// MaxAcceptedROE is the strict upper bound on max_roe for cuda-cufft.
 	MaxAcceptedROE = 0.40
 )
@@ -41,10 +41,23 @@ type CommitMessage struct {
 	Bitlen          uint64   `json:"bitlen"`
 	NumLimbs        uint64   `json:"num_limbs"`
 	SHA256          string   `json:"sha256"`
-	Top18Digits     string   `json:"top18_digits"`
-	Mod10e18        string   `json:"mod10e18"`
+	Sci             string   `json:"sci"`
 	ComputeMS       float64  `json:"compute_ms"`
 	MaxROE          *float64 `json:"max_roe"`
+}
+
+// ListResultMessage represents the bounded JSONL summary emitted by a native worker
+// in list/batch mode when stdout is not carrying raw binary frames or sci lines.
+type ListResultMessage struct {
+	Type            string  `json:"type"`
+	ProtocolVersion int     `json:"protocol_version"`
+	Engine          string  `json:"engine"`
+	Count           uint64  `json:"count"`
+	TotalBits       uint64  `json:"total_bits"`
+	LastN           uint64  `json:"last_n"`
+	LastBitlen      uint64  `json:"last_bitlen"`
+	LastSci         string  `json:"last_sci"`
+	ComputeMS       float64 `json:"compute_ms"`
 }
 
 // ChallengeMessage represents Message 2 sent from the Go orchestrator to the worker.
@@ -73,10 +86,21 @@ var commitRequiredKeys = []string{
 	"bitlen",
 	"num_limbs",
 	"sha256",
-	"top18_digits",
-	"mod10e18",
+	"sci",
 	"compute_ms",
 	"max_roe",
+}
+
+var listResultRequiredKeys = []string{
+	"type",
+	"protocol_version",
+	"engine",
+	"count",
+	"total_bits",
+	"last_n",
+	"last_bitlen",
+	"last_sci",
+	"compute_ms",
 }
 
 var proofRequiredKeys = []string{
@@ -154,6 +178,39 @@ func DecodeProof(line []byte) (ProofMessage, error) {
 	}
 	if err := validateProofFields(msg); err != nil {
 		return ProofMessage{}, err
+	}
+	return msg, nil
+}
+
+// DecodeListResult strictly parses and validates a LIST_RESULT JSONL line.
+func DecodeListResult(line []byte) (ListResultMessage, error) {
+	rawMap, err := decodeStrictObjectMap(line, listResultRequiredKeys, nil)
+	if err != nil {
+		return ListResultMessage{}, err
+	}
+	for _, key := range []string{"count", "total_bits", "last_n", "last_bitlen"} {
+		if !isStrictNonNegIntRaw(rawMap[key]) {
+			return ListResultMessage{}, fmt.Errorf("%w: field %q must be an unsigned integer", ErrProtocolViolation, key)
+		}
+	}
+	var msg ListResultMessage
+	if dErr := decodeStrictStruct(line, &msg); dErr != nil {
+		return ListResultMessage{}, dErr
+	}
+	if msg.Type != "LIST_RESULT" || msg.ProtocolVersion != ProtocolVersion {
+		return ListResultMessage{}, fmt.Errorf("%w: unexpected LIST_RESULT type/version (%q, %d)", ErrProtocolViolation, msg.Type, msg.ProtocolVersion)
+	}
+	if !isValidWorkerEngine(msg.Engine) {
+		return ListResultMessage{}, fmt.Errorf("%w: invalid LIST_RESULT engine %q", ErrProtocolViolation, msg.Engine)
+	}
+	if msg.Count == 0 {
+		return ListResultMessage{}, fmt.Errorf("%w: LIST_RESULT count must be > 0", ErrProtocolViolation)
+	}
+	if !IsValidSciString(msg.LastSci) {
+		return ListResultMessage{}, fmt.Errorf("%w: invalid last_sci %q", ErrProtocolViolation, msg.LastSci)
+	}
+	if math.IsNaN(msg.ComputeMS) || math.IsInf(msg.ComputeMS, 0) || msg.ComputeMS < 0 {
+		return ListResultMessage{}, fmt.Errorf("%w: invalid compute_ms", ErrProtocolViolation)
 	}
 	return msg, nil
 }
@@ -267,16 +324,39 @@ func validateCommitFields(msg CommitMessage, rawMaxROE json.RawMessage) error {
 	if !isLowerHex64(msg.SHA256) {
 		return fmt.Errorf("%w: sha256 must be 64 lowercase hex characters", ErrProtocolViolation)
 	}
-	if msg.Top18Digits == "" || len(msg.Top18Digits) > 18 || !isDigitsOnly(msg.Top18Digits) {
-		return fmt.Errorf("%w: invalid top18_digits %q", ErrProtocolViolation, msg.Top18Digits)
-	}
-	if len(msg.Mod10e18) != 18 || !isDigitsOnly(msg.Mod10e18) {
-		return fmt.Errorf("%w: invalid mod10e18 %q", ErrProtocolViolation, msg.Mod10e18)
+	if !IsValidSciString(msg.Sci) {
+		return fmt.Errorf("%w: invalid sci %q", ErrProtocolViolation, msg.Sci)
 	}
 	if math.IsNaN(msg.ComputeMS) || math.IsInf(msg.ComputeMS, 0) || msg.ComputeMS < 0 {
 		return fmt.Errorf("%w: invalid compute_ms", ErrProtocolViolation)
 	}
 	return validateCommitMaxROE(msg.Engine, msg.MaxROE, rawMaxROE)
+}
+
+// IsValidSciString checks canonical O(1) exponential syntax: "0" or <1-9>[.<1..33 digits>]e+<>=2 digits>.
+func IsValidSciString(s string) bool {
+	if s == "0" {
+		return true
+	}
+	eIdx := strings.Index(s, "e+")
+	if eIdx < 1 {
+		return false
+	}
+	mant := s[:eIdx]
+	exp := s[eIdx+2:]
+	if len(exp) < 2 || !isDigitsOnly(exp) {
+		return false
+	}
+	if mant[0] < '1' || mant[0] > '9' {
+		return false
+	}
+	if len(mant) == 1 {
+		return true
+	}
+	if mant[1] != '.' || len(mant) < 3 || len(mant) > 35 {
+		return false
+	}
+	return isDigitsOnly(mant[2:])
 }
 
 func validateCommitMaxROE(engine string, maxROE *float64, raw json.RawMessage) error {

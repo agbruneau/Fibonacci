@@ -1,31 +1,35 @@
-// Moteur NTT Montgomery 32 bits mixte {1, 3, 9} * 2^k à trois premiers exacts en base 10^8.
+// Moteur NTT Montgomery 32 bits mixte {1, 3, 9} * 2^k à trois premiers exacts en base binaire 2^26.
 // Aucun import Node en tête de fichier : worker_threads et os sont chargés paresseusement (0 ms au démarrage).
 
-/** Récepteur décimal en base 10^8 (limbes little-endian de 8 chiffres) rempli par fast/matrix au-delà du seuil NTT. */
-export type DecimalSink = {
+/** Récepteur binaire en base 2^26 (limbes little-endian de 26 bits) rempli par fast/matrix au-delà du seuil NTT. */
+export type BinarySink = {
   limbs?: Uint32Array;
   len?: number;
+  limbBits?: number;
 };
 
-export const LIMB_BASE = 100_000_000; // 10^8 : 8 chiffres décimaux par limbe Uint32Array
+export const LIMB_BITS = 26;
+export const LIMB_BASE = 67_108_864; // 2^26 : 26 bits par limbe Uint32Array
+export const LIMB_MASK = 0x3ffffff; // 2^26 - 1
+const INV2_26 = 2 ** -26; // facteur exact 2^-26 en virgule flottante IEEE-754 (zéro division)
 const MAX_POW2 = 1 << 25; // 2^25 : puissance de 2 commune maximale de P1-1, P2-1 et P3-1
 const INV2_32 = 2 ** -32; // facteur exact 2^-32 en virgule flottante IEEE-754
-const SCHOOLBOOK_LIMIT = 64; // sous 64 limbes (512 chiffres), le produit scolaire bat l'amorçage NTT
+const SCHOOLBOOK_LIMIT = 64; // sous 64 limbes (1 664 bits), le produit scolaire bat l'amorçage NTT
 const PARALLEL_MIN_N = 131_072; // sous 131 072 éléments, le mono-cœur évite le coût de démarrage des workers
 const SMALL_EVEN = 16_384; // 64 Kio en cache L2 pour les exposants pairs de 2
 const SMALL_ODD = 32_768; // 128 Kio en cache L2 pour les exposants impairs de 2
-const ZERO_COPY_MIN_OUT = 50_000_000; // zéro-copie dans rem1 seulement >= 400M chiffres (1B/10B) pour économiser ~1 Gio RAM sans aliasser les appels courts
+const ZERO_COPY_MIN_OUT = 50_000_000; // zéro-copie dans rem1 seulement >= 1,3 Gbits (10B) pour économiser ~1 Gio RAM sans aliasser les appels courts
 const EMPTY = new Uint32Array(0);
 
-// Trois premiers NTT c*2^25 + 1 divisibles par 9*2^25 = 301 989 888 (>= 261 234 552 limbes à F(10^10)).
-// Produit P1*P2*P3 ≈ 1,041e28 >> 2,612e24 (marge > 3 985x même pour une somme de deux carrés à 10 milliards).
+// Trois premiers NTT c*2^25 + 1 divisibles par 9*2^25 = 301 989 888 (>= 267 016 121 limbes base 2^26 à F(10^10)).
+// Produit P1*P2*P3 ≈ 1,041e28 >> 1,203e24 (marge > 8 650x même pour une somme de deux carrés à 10 milliards).
 export const NTT_PRIMES = [
   { p: 1811939329, g: 13, ninv: 1811939327, r2: 959408210 },
   { p: 2113929217, g: 5, ninv: 2113929215, r2: 2111798781 },
   { p: 2717908993, g: 5, ninv: 2717908991, r2: 2541023286 },
 ] as const;
 
-// Constantes du CRT de Garner en forme Montgomery et décomposition en base 10^8 (exactes sous 2^53).
+// Constantes du CRT de Garner en forme Montgomery et décomposition en base 2^26 (exactes sous 2^53).
 const P1 = 1811939329;
 const P2 = 2113929217;
 const P3 = 2717908993;
@@ -34,11 +38,11 @@ const NINV3 = 2717908991;
 const INV_P1_MOD_P2_R = 469762034; // (P1^-1 mod P2) * 2^32 mod P2
 const P1_MOD_P3_R = 525686101; // (P1 mod P3) * 2^32 mod P3
 const INV_P1P2_MOD_P3_R = 905969643; // ((P1*P2)^-1 mod P3) * 2^32 mod P3
-const P1_HI = 18; // floor(P1 / 10^8)
-const P1_LO = 11939329; // P1 mod 10^8
-const P12_2 = 383; // floor(P1*P2 / 10^16)
-const P12_1 = 3114870; // floor(P1*P2 / 10^8) mod 10^8
-const P12_0 = 4475393; // (P1*P2) mod 10^8
+const P1_HI = 27; // P1 >>> 26
+const P1_LO = 1; // P1 & 0x3ffffff
+const P12_2 = 850; // floor(P1*P2 / 2^52)
+const P12_1 = 33_554_490; // floor(P1*P2 / 2^26) & 0x3ffffff
+const P12_0 = 33_554_433; // (P1*P2) & 0x3ffffff
 
 // Multiplication de Montgomery 32 bits exacte sans BigInt : a*b + m*P est un multiple exact de 2^32 < 2^65,
 // donc l'erreur flottante avant arrondi vaut au plus 2^-19 << 0,5 pour tout a, b < P < 2^32.
@@ -499,7 +503,7 @@ function smallBlocksInv(
   }
 }
 
-// CRT de Garner exact 96 bits en base 10^8 sur la tranche [from, to) (écrit dans rem1 en place, rend la retenue [c0, c1, c2]).
+// CRT de Garner exact 96 bits en base 2^26 sur la tranche [from, to) (écrit dans rem1 en place, rend la retenue [c0, c1, c2]).
 function crtChunk(
   rem1: Uint32Array,
   rem2: Uint32Array,
@@ -521,24 +525,24 @@ function crtChunk(
     const d3 = r3 >= v12 ? r3 - v12 : r3 - v12 + P3;
     const u3 = montMul(d3, INV_P1P2_MOD_P3_R, P3, NINV3);
 
-    const u1h = Math.floor(u1 / LIMB_BASE);
-    const u1l = u1 - u1h * LIMB_BASE;
-    const u2h = Math.floor(u2 / LIMB_BASE);
-    const u2l = u2 - u2h * LIMB_BASE;
-    const u3h = Math.floor(u3 / LIMB_BASE);
-    const u3l = u3 - u3h * LIMB_BASE;
+    const u1h = u1 >>> 26;
+    const u1l = u1 & LIMB_MASK;
+    const u2h = u2 >>> 26;
+    const u2l = u2 & LIMB_MASK;
+    const u3h = u3 >>> 26;
+    const u3l = u3 & LIMB_MASK;
 
-    // Colonnes exactes en IEEE-754 (< 0,19 * 2^53) : aucun BigInt dans la boucle chaude.
+    // Colonnes exactes en IEEE-754 (< 0,13 * 2^53) : aucun BigInt ni division dans la boucle chaude.
     const t0 = c0 + u1l + u2l * P1_LO + u3l * P12_0;
-    const q0 = Math.floor(t0 / LIMB_BASE);
+    const q0 = Math.floor(t0 * INV2_26);
     rem1[i] = t0 - q0 * LIMB_BASE;
 
     const t1 = c1 + q0 + u1h + u2h * P1_LO + u2l * P1_HI + u3h * P12_0 + u3l * P12_1;
-    const q1 = Math.floor(t1 / LIMB_BASE);
+    const q1 = Math.floor(t1 * INV2_26);
     c0 = t1 - q1 * LIMB_BASE;
 
     const t2 = c2 + q1 + u2h * P1_HI + u3h * P12_1 + u3l * P12_2;
-    const q2 = Math.floor(t2 / LIMB_BASE);
+    const q2 = Math.floor(t2 * INV2_26);
     c1 = t2 - q2 * LIMB_BASE;
     c2 = q2 + u3h * P12_2;
   }
@@ -572,7 +576,9 @@ const rem1 = new Uint32Array(rem1Sab);
 const rem2 = new Uint32Array(rem2Sab);
 
 const INV2_32 = 2 ** -32;
-const LIMB_BASE = 100000000;
+const INV2_26 = 2 ** -26;
+const LIMB_BASE = ${LIMB_BASE};
+const LIMB_MASK = ${LIMB_MASK};
 const SMALL_TW_ENTRIES = ${SMALL_TW_ENTRIES};
 const SMALL_TW_PER_PRIME = ${SMALL_TW_PER_PRIME};
 const P1 = ${P1}, P2 = ${P2}, P3 = ${P3};
@@ -902,17 +908,17 @@ function wCrt(stageLen, tid, nThreads) {
     const v12 = v12p >= P3 ? v12p - P3 : v12p;
     const d3 = r3 >= v12 ? r3 - v12 : r3 - v12 + P3;
     const u3 = montMul(d3, INV_P1P2_MOD_P3_R, P3, NINV3);
-    const u1h = Math.floor(u1 / LIMB_BASE), u1l = u1 - u1h * LIMB_BASE;
-    const u2h = Math.floor(u2 / LIMB_BASE), u2l = u2 - u2h * LIMB_BASE;
-    const u3h = Math.floor(u3 / LIMB_BASE), u3l = u3 - u3h * LIMB_BASE;
+    const u1h = u1 >>> 26, u1l = u1 & LIMB_MASK;
+    const u2h = u2 >>> 26, u2l = u2 & LIMB_MASK;
+    const u3h = u3 >>> 26, u3l = u3 & LIMB_MASK;
     const t0 = c0 + u1l + u2l * P1_LO + u3l * P12_0;
-    const q0 = Math.floor(t0 / LIMB_BASE);
+    const q0 = Math.floor(t0 * INV2_26);
     rem1[i] = t0 - q0 * LIMB_BASE;
     const t1 = c1 + q0 + u1h + u2h * P1_LO + u2l * P1_HI + u3h * P12_0 + u3l * P12_1;
-    const q1 = Math.floor(t1 / LIMB_BASE);
+    const q1 = Math.floor(t1 * INV2_26);
     c0 = t1 - q1 * LIMB_BASE;
     const t2 = c2 + q1 + u2h * P1_HI + u3h * P12_1 + u3l * P12_2;
-    const q2 = Math.floor(t2 / LIMB_BASE);
+    const q2 = Math.floor(t2 * INV2_26);
     c1 = t2 - q2 * LIMB_BASE;
     c2 = q2 + u3h * P12_2;
   }
@@ -1228,7 +1234,7 @@ function loadAndZero(w: Workspace, targetBuf: 0 | 1, src: Uint32Array, n: number
   }
 }
 
-// Reconstruit la sortie base 10^8 par CRT de Garner (parallélisé par tranches + propagation des retenues de frontière).
+// Reconstruit la sortie base 2^26 par CRT de Garner (parallélisé par tranches + propagation des retenues de frontière).
 function finishCrt(w: Workspace, outLen: number, threads: number, zeroCopy: boolean): Uint32Array {
   const actualThreads = threads > 1 && w.ctrl !== undefined && w.numWorkers > 0 ? Math.min(threads, w.numWorkers + 1) : 1;
   if (actualThreads === 1) {
@@ -1319,7 +1325,7 @@ function finishCrt(w: Workspace, outLen: number, threads: number, zeroCopy: bool
   return w.rem1.slice(0, len);
 }
 
-// --- Produits scolaires et NTT en base 10^8 ---
+// --- Produits scolaires et NTT en base 2^26 ---
 
 function trim(a: Uint32Array): Uint32Array {
   let len = a.length;
@@ -1337,26 +1343,18 @@ function schoolbookMul(a: Uint32Array, b: Uint32Array): Uint32Array {
     if (ai === 0) continue;
     let carry = 0;
     for (let j = 0; j < lb; j++) {
-      // ai * bj + out[i+j] + carry peut atteindre 10^16 - 1 > 2^53 : scinde en moitiés de 4 chiffres (<= 10^12 << 2^53) pour rester exact en float64.
-      const bj = b[j];
-      const ah = Math.floor(ai / 10000);
-      const al = ai - ah * 10000;
-      const bh = Math.floor(bj / 10000);
-      const bl = bj - bh * 10000;
-      const mid = ah * bl + al * bh;
-      const midHi = Math.floor(mid / 10000);
-      const midLo = mid - midHi * 10000;
-      const lo = al * bl + midLo * 10000 + out[i + j] + carry;
-      const q = Math.floor(lo / LIMB_BASE);
-      out[i + j] = lo - q * LIMB_BASE;
-      carry = ah * bh + midHi + q;
+      // ai * bj + out[i+j] + carry <= (2^26 - 1)^2 + 2*(2^26 - 1) = 2^52 - 1 < 2^53 : exact en float64 sans découpage ni division.
+      const v = ai * b[j] + out[i + j] + carry;
+      const q = Math.floor(v * INV2_26);
+      out[i + j] = v - q * LIMB_BASE;
+      carry = q;
     }
     out[i + lb] = carry;
   }
   return trim(out);
 }
 
-/** Carré exact a^2 en base 10^8 via NTT Montgomery 3 premiers (ou scolaire pour petits opérandes). */
+/** Carré exact a^2 en base 2^26 via NTT Montgomery 3 premiers (ou scolaire pour petits opérandes). */
 export function nttSqr(a: Uint32Array, maxNHint = 0, maxOutHint = 0, zeroCopy = false): Uint32Array {
   if (a.length === 0) return new Uint32Array(0);
   if (a.length <= SCHOOLBOOK_LIMIT) return schoolbookMul(a, a);
@@ -1377,7 +1375,7 @@ export function nttSqr(a: Uint32Array, maxNHint = 0, maxOutHint = 0, zeroCopy = 
   return finishCrt(w, outLen, threads, zeroCopy);
 }
 
-/** Produit exact a*b en base 10^8 via NTT Montgomery 3 premiers (ou scolaire pour petits opérandes). */
+/** Produit exact a*b en base 2^26 via NTT Montgomery 3 premiers (ou scolaire pour petits opérandes). */
 export function nttMul(a: Uint32Array, b: Uint32Array, maxNHint = 0, maxOutHint = 0, zeroCopy = false): Uint32Array {
   if (a.length === 0 || b.length === 0) return new Uint32Array(0);
   if (Math.min(a.length, b.length) <= SCHOOLBOOK_LIMIT) return schoolbookMul(a, b);
@@ -1399,7 +1397,7 @@ export function nttMul(a: Uint32Array, b: Uint32Array, maxNHint = 0, maxOutHint 
   return finishCrt(w, outLen, threads, zeroCopy);
 }
 
-/** Somme de carrés exacte a^2 + b^2 en base 10^8 en une seule INTT par premier (3 NTT au lieu de 4). */
+/** Somme de carrés exacte a^2 + b^2 en base 2^26 en une seule INTT par premier (3 NTT au lieu de 4). */
 export function nttSumSq(a: Uint32Array, b: Uint32Array, maxNHint = 0, maxOutHint = 0, zeroCopy = false): Uint32Array {
   if (a.length === 0) return nttSqr(b, maxNHint, maxOutHint, zeroCopy);
   if (b.length === 0) return nttSqr(a, maxNHint, maxOutHint, zeroCopy);
@@ -1424,7 +1422,7 @@ export function nttSumSq(a: Uint32Array, b: Uint32Array, maxNHint = 0, maxOutHin
   return finishCrt(w, outLen, threads, zeroCopy);
 }
 
-// --- Opérations linéaires en base 10^8 ---
+// --- Opérations linéaires en base 2^26 ---
 
 function addLimbs(a: Uint32Array, b: Uint32Array): Uint32Array {
   const la = a.length;
@@ -1476,7 +1474,7 @@ function gmpLinear(a: Uint32Array, b: Uint32Array, coefB: number, coefA: number,
   let carry = -2 * sign;
   for (let i = 0; i < len; i++) {
     const v = coefB * (i < lb ? b[i] : 0) - coefA * (i < la ? a[i] : 0) + carry;
-    const q = Math.floor(v / LIMB_BASE);
+    const q = Math.floor(v * INV2_26);
     out[i] = v - q * LIMB_BASE;
     carry = q;
   }
@@ -1495,7 +1493,7 @@ function twoF1MinusF(f1: Uint32Array, f: Uint32Array): Uint32Array {
   let carry = 0;
   for (let i = 0; i < l1; i++) {
     const v = 2 * f1[i] - (i < lf ? f[i] : 0) + carry;
-    const q = Math.floor(v / LIMB_BASE);
+    const q = Math.floor(v * INV2_26);
     out[i] = v - q * LIMB_BASE;
     carry = q;
   }
@@ -1508,18 +1506,20 @@ function twoF1MinusF(f1: Uint32Array, f: Uint32Array): Uint32Array {
 
 // Dimensionne d'avance le tampon maximal NTT pour n (évite toute réallocation de SharedArrayBuffer en cours de boucle).
 function estimateMaxDims(n: number): { maxN: number; maxOut: number } {
-  const estLimbs = Math.ceil((n * 0.209) / 8) + 4;
+  // log2(phi) < 0,694242 : ceil(n * 0,694242 / 26) + 4 limbes (267 016 158 <= 9*2^25 à F(10^10)).
+  const estLimbs = Math.ceil((n * 0.694242) / LIMB_BITS) + 4;
   // Le dernier bit multiplie deux opérandes d'environ estLimbs/2, produisant au plus estLimbs + 2 limbes.
   const maxOut = estLimbs + 2;
   const { n: maxN } = chooseNttLen(maxOut);
   return { maxN, maxOut };
 }
 
-/** Doublement rapide GMP (2 carrés par bit, 1 produit ou 1 somme de carrés au dernier bit) en base 10^8. */
-export function computeDoublingDecimal(n: number, out: DecimalSink): void {
+/** Doublement rapide GMP (2 carrés par bit, 1 produit ou 1 somme de carrés au dernier bit) en base binaire 2^26. */
+export function computeDoublingBinary(n: number, out: BinarySink): void {
   if (n === 0) {
     out.limbs = EMPTY;
     out.len = 0;
+    out.limbBits = LIMB_BITS;
     return;
   }
   const bits = n.toString(2);
@@ -1547,7 +1547,7 @@ export function computeDoublingDecimal(n: number, out: DecimalSink): void {
     }
   }
 
-  // Dernier bit : 3 NTT (2 avant + 1 arrière), libération de f1 avant le produit final, zéro-copie >= 400M chiffres.
+  // Dernier bit : 3 NTT (2 avant + 1 arrière), libération de f1 avant le produit final, zéro-copie >= 1,3 Gbits.
   let res: Uint32Array;
   if (bits.charCodeAt(bits.length - 1) === 48) {
     const lucas = twoF1MinusF(f1, f);
@@ -1558,13 +1558,42 @@ export function computeDoublingDecimal(n: number, out: DecimalSink): void {
   }
   out.limbs = res;
   out.len = res.length;
+  out.limbBits = LIMB_BITS;
 }
 
-/** Exponentiation matricielle symétrique (3 carrés par bit, 1 produit ou 1 somme de carrés au dernier bit) en base 10^8. */
-export function computeMatrixDecimal(n: number, out: DecimalSink): void {
+/** Paire [F(n), F(n+1)] en base binaire 2^26 par doublement rapide (amorce de streamFibRange pour start >= NTT_FROM). */
+export function computeDoublingPairBinary(n: number): [Uint32Array, Uint32Array] {
+  if (n === 0) return [EMPTY, new Uint32Array([1])];
+  const bits = n.toString(2);
+  const { maxN, maxOut } = estimateMaxDims(n + 1);
+  let f: Uint32Array = EMPTY;
+  let f1: Uint32Array = new Uint32Array([1]);
+  let sign = 1;
+
+  for (let i = 0; i < bits.length; i++) {
+    const a2 = nttSqr(f, maxN, maxOut);
+    f = EMPTY;
+    const b2 = nttSqr(f1, maxN, maxOut);
+    f1 = EMPTY;
+    if (bits.charCodeAt(i) === 48) {
+      f = gmpLinear(a2, b2, 2, 3, sign);
+      f1 = addLimbs(b2, a2);
+      sign = 1;
+    } else {
+      f = addLimbs(b2, a2);
+      f1 = gmpLinear(a2, b2, 3, 2, sign);
+      sign = -1;
+    }
+  }
+  return [f, f1];
+}
+
+/** Exponentiation matricielle symétrique (3 carrés par bit, 1 produit ou 1 somme de carrés au dernier bit) en base binaire 2^26. */
+export function computeMatrixBinary(n: number, out: BinarySink): void {
   if (n === 0) {
     out.limbs = EMPTY;
     out.len = 0;
+    out.limbBits = LIMB_BITS;
     return;
   }
   const bits = n.toString(2);
@@ -1608,4 +1637,5 @@ export function computeMatrixDecimal(n: number, out: DecimalSink): void {
   }
   out.limbs = res;
   out.len = res.length;
+  out.limbBits = LIMB_BITS;
 }

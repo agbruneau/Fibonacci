@@ -24,6 +24,7 @@ import (
 
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibGPU/internal/colab"
+	"github.com/agbruneau/Fibonacci/FibGPU/internal/fibc"
 )
 
 func TestComputeStats(t *testing.T) {
@@ -96,7 +97,8 @@ func TestLocalBenchSerialWarmupRunsAndOutReports(t *testing.T) {
 			return time.Unix(1700000000, 0).Add(time.Duration(tick) * 5 * time.Millisecond)
 		},
 		CrossCheckFn: func(_ context.Context, n uint64) (string, error) {
-			return fibMod10e18Test(n), nil
+			v := fibBigTest(n)
+			return fibcSHA256Test(n, uint64(v.BitLen()), v), nil
 		},
 		StartLocalWorker: func(ctx context.Context, _ string, args []string) (bench.WorkerProcess, error) {
 			cur := activeWorkers.Add(1)
@@ -183,7 +185,7 @@ func TestLocalBenchSerialWarmupRunsAndOutReports(t *testing.T) {
 	if jErr := json.Unmarshal(rawJSON, &decoded); jErr != nil {
 		t.Fatalf("invalid --out JSON: %v", jErr)
 	}
-	if decoded.SchemaVersion != 1 || decoded.CUDelta != 0 || len(decoded.Results) != 2 {
+	if decoded.SchemaVersion != 2 || decoded.CUDelta != 0 || len(decoded.Results) != 2 {
 		t.Fatalf("unexpected --out JSON payload: %+v", decoded)
 	}
 }
@@ -295,7 +297,8 @@ func TestColabBenchSingleWarmSessionAndCUDelta(t *testing.T) {
 		Client:    client,
 		Preflight: func(context.Context) error { return nil },
 		CrossCheckFn: func(_ context.Context, n uint64) (string, error) {
-			return fibMod10e18Test(n), nil
+			v := fibBigTest(n)
+			return fibcSHA256Test(n, uint64(v.BitLen()), v), nil
 		},
 	}
 	cfg := bench.Config{
@@ -396,7 +399,8 @@ func TestColabBenchSessionGuardCleanupOnErrorAndCancel(t *testing.T) {
 				return colab.DeployResult{RemotePath: "/tmp/fibgpu/fib_flint", Uploaded: true}, nil
 			},
 			CrossCheckFn: func(context.Context, uint64) (string, error) {
-				return fibMod10e18Test(100), nil
+				v := fibBigTest(100)
+				return fibcSHA256Test(100, uint64(v.BitLen()), v), nil
 			},
 		}
 		_, err := bench.Run(t.Context(), bench.Config{
@@ -558,6 +562,31 @@ func TestBenchConfigAndOutValidationErrors(t *testing.T) {
 	})
 	if !strings.Contains(txt, "# cu_before: 100.5\n") || !strings.Contains(txt, "# cu_after: 100.25\n") || !strings.Contains(txt, "# cu_delta: 0\n") {
 		t.Errorf("unexpected FormatAuditText output:\n%s", txt)
+	}
+
+	// WriteAuditReport atomic JSON and text write paths.
+	reportDir := t.TempDir()
+	jsonPath := filepath.Join(reportDir, "audit.json")
+	txtPath := filepath.Join(reportDir, "audit.txt")
+	sampleRes := bench.Result{
+		Engine:      "cpu-flint",
+		Target:      "local",
+		Accelerator: "local",
+		Warmup:      1,
+		Runs:        2,
+		CUDelta:     -0.1,
+	}
+	if err := bench.WriteAuditReport(jsonPath, sampleRes, true); err != nil {
+		t.Fatalf("WriteAuditReport JSON: %v", err)
+	}
+	if raw, err := os.ReadFile(jsonPath); err != nil || !strings.Contains(string(raw), `"schema_version":2`) {
+		t.Errorf("audit.json content mismatch: err=%v raw=%q", err, string(raw))
+	}
+	if err := bench.WriteAuditReport(txtPath, sampleRes, false); err != nil {
+		t.Fatalf("WriteAuditReport text: %v", err)
+	}
+	if raw, err := os.ReadFile(txtPath); err != nil || !strings.Contains(string(raw), "# FibGPU benchmark audit report\n") {
+		t.Errorf("audit.txt content mismatch: err=%v raw=%q", err, string(raw))
 	}
 }
 
@@ -849,16 +878,11 @@ func simulateWorkerProtocol(ctx context.Context, n uint64, computeMS float64, co
 		numLimbs = (bitlen-1)/64 + 1
 	}
 	sha := fibcSHA256Test(n, bitlen, val)
-	dec := val.String()
-	top18 := dec
-	if len(top18) > 18 {
-		top18 = top18[:18]
-	}
-	mod18 := fibMod10e18Test(n)
+	sci, _ := fibc.FormatSciFromBigInt(val, fibc.DefaultSciPrecision)
 
 	commit := fmt.Sprintf(
-		`{"type":"COMMIT","protocol_version":1,"engine":"cpu-flint","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":%.2f,"max_roe":null}`+"\n",
-		n, bitlen, numLimbs, sha, top18, mod18, computeMS,
+		`{"type":"COMMIT","protocol_version":2,"engine":"cpu-flint","n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"sci":%q,"compute_ms":%.2f,"max_roe":null}`+"\n",
+		n, bitlen, numLimbs, sha, sci, computeMS,
 	)
 	if _, err := io.WriteString(outW, commit); err != nil {
 		return 4
@@ -895,7 +919,7 @@ func simulateWorkerProtocol(ctx context.Context, n uint64, computeMS float64, co
 
 	proofPayload := map[string]any{
 		"type":             "PROOF",
-		"protocol_version": 1,
+		"protocol_version": 2,
 		"fn_mod_p":         fnMods,
 		"fnm1_mod_p":       fnm1Mods,
 		"cassini_ok":       true,
@@ -921,13 +945,6 @@ func fibBigTest(n uint64) *big.Int {
 		a, b = b, a
 	}
 	return b
-}
-
-func fibMod10e18Test(n uint64) string {
-	val := fibBigTest(n)
-	mod := new(big.Int).SetUint64(1_000_000_000_000_000_000)
-	rem := new(big.Int).Mod(val, mod).Uint64()
-	return fmt.Sprintf("%018d", rem)
 }
 
 func fibcSHA256Test(n, bitlen uint64, val *big.Int) string {
@@ -965,20 +982,15 @@ func simulateWorkerProtocolWithEngine(ctx context.Context, engine string, n uint
 		numLimbs = (bitlen-1)/64 + 1
 	}
 	sha := fibcSHA256Test(n, bitlen, val)
-	dec := val.String()
-	top18 := dec
-	if len(top18) > 18 {
-		top18 = top18[:18]
-	}
-	mod18 := fibMod10e18Test(n)
+	sci, _ := fibc.FormatSciFromBigInt(val, fibc.DefaultSciPrecision)
 	maxROEJSON := "null"
 	if engine == "cuda-cufft" {
 		maxROEJSON = "0.0625"
 	}
 
 	commit := fmt.Sprintf(
-		`{"type":"COMMIT","protocol_version":1,"engine":%q,"n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"top18_digits":%q,"mod10e18":%q,"compute_ms":%.2f,"max_roe":%s}`+"\n",
-		engine, n, bitlen, numLimbs, sha, top18, mod18, computeMS, maxROEJSON,
+		`{"type":"COMMIT","protocol_version":2,"engine":%q,"n":%d,"bitlen":%d,"num_limbs":%d,"sha256":%q,"sci":%q,"compute_ms":%.2f,"max_roe":%s}`+"\n",
+		engine, n, bitlen, numLimbs, sha, sci, computeMS, maxROEJSON,
 	)
 	if _, err := io.WriteString(outW, commit); err != nil {
 		return 4
@@ -1012,7 +1024,7 @@ func simulateWorkerProtocolWithEngine(ctx context.Context, engine string, n uint
 
 	proofPayload := map[string]any{
 		"type":             "PROOF",
-		"protocol_version": 1,
+		"protocol_version": 2,
 		"fn_mod_p":         fnMods,
 		"fnm1_mod_p":       fnm1Mods,
 		"cassini_ok":       true,

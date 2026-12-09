@@ -10,8 +10,8 @@ import (
 	"unicode/utf16"
 )
 
-// SchemaVersion is the JSON output schema version defined in PRD 5.3.
-const SchemaVersion = 1
+// SchemaVersion is the JSON output schema version (v2: binary-only FIBC + O(1) sci).
+const SchemaVersion = 2
 
 // RunResult represents the output payload for fibgpu run.
 type RunResult struct {
@@ -23,8 +23,7 @@ type RunResult struct {
 	Bitlen               uint64   `json:"bitlen"`
 	NumLimbs             uint64   `json:"num_limbs"`
 	SHA256               string   `json:"sha256"`
-	Top18Digits          string   `json:"top18_digits"`
-	Mod10e18             string   `json:"mod10e18"`
+	Sci                  string   `json:"sci"`
 	MaxROE               *float64 `json:"max_roe"`
 	Verified             bool     `json:"verified"`
 	ChallengePrimesCount int      `json:"challenge_primes_count"`
@@ -37,6 +36,25 @@ type RunResult struct {
 	CUDelta              float64  `json:"cu_delta"`
 }
 
+// ListResult represents the summary output payload for fibgpu list.
+type ListResult struct {
+	SchemaVersion int     `json:"schema_version"`
+	Engine        string  `json:"engine"`
+	Target        string  `json:"target"`
+	Mode          string  `json:"mode"`
+	Format        string  `json:"format"`
+	Precision     int     `json:"precision,omitempty"`
+	Count         uint64  `json:"count"`
+	FirstN        uint64  `json:"first_n"`
+	LastN         uint64  `json:"last_n"`
+	LastBitlen    uint64  `json:"last_bitlen"`
+	LastSci       string  `json:"last_sci,omitempty"`
+	TotalBits     uint64  `json:"total_bits"`
+	ExportBin     string  `json:"export_bin,omitempty"`
+	ComputeMS     float64 `json:"compute_ms"`
+	WallMS        float64 `json:"wall_ms"`
+}
+
 // VerifyResult represents the output payload for fibgpu verify.
 type VerifyResult struct {
 	SchemaVersion        int     `json:"schema_version"`
@@ -45,8 +63,7 @@ type VerifyResult struct {
 	Bitlen               uint64  `json:"bitlen"`
 	NumLimbs             uint64  `json:"num_limbs"`
 	SHA256               string  `json:"sha256"`
-	Top18Digits          string  `json:"top18_digits"`
-	Mod10e18             string  `json:"mod10e18"`
+	Sci                  string  `json:"sci"`
 	Verified             bool    `json:"verified"`
 	ChallengePrimesCount int     `json:"challenge_primes_count"`
 	FibCPUCrossCheck     *bool   `json:"fibcpu_cross_check"`
@@ -171,8 +188,7 @@ func RenderRun(out io.Writer, res RunResult, asJSON bool) error {
 	fmt.Fprintf(&buf, "bitlen=%d\n", res.Bitlen)
 	fmt.Fprintf(&buf, "num_limbs=%d\n", res.NumLimbs)
 	fmt.Fprintf(&buf, "sha256=%s\n", sanitizeSingleLineASCII(res.SHA256))
-	fmt.Fprintf(&buf, "top18_digits=%s\n", sanitizeSingleLineASCII(res.Top18Digits))
-	fmt.Fprintf(&buf, "mod10e18=%s\n", sanitizeSingleLineASCII(res.Mod10e18))
+	fmt.Fprintf(&buf, "sci=%s\n", sanitizeSingleLineASCII(res.Sci))
 	fmt.Fprintf(&buf, "max_roe=%s\n", formatFloatPtr(res.MaxROE))
 	fmt.Fprintf(&buf, "cassini_ok=%t\n", res.CassiniOK)
 	fmt.Fprintf(&buf, "doubling_ok=%t\n", res.DoublingOK)
@@ -181,6 +197,36 @@ func RenderRun(out io.Writer, res RunResult, asJSON bool) error {
 	fmt.Fprintf(&buf, "verify_ms=%s\n", formatFloat(res.VerifyMS))
 	fmt.Fprintf(&buf, "wall_ms=%s\n", formatFloat(res.WallMS))
 	fmt.Fprintf(&buf, "cu_delta=%s\n", formatFloat(res.CUDelta))
+	return writeASCII(out, buf.String())
+}
+
+// RenderList writes a ListResult in JSON or deterministic LF key=value format.
+func RenderList(out io.Writer, res ListResult, asJSON bool) error {
+	res.SchemaVersion = SchemaVersion
+	if asJSON {
+		return writeJSONLine(out, res)
+	}
+	var buf strings.Builder
+	fmt.Fprintf(&buf, "engine=%s\n", sanitizeSingleLineASCII(res.Engine))
+	fmt.Fprintf(&buf, "target=%s\n", sanitizeSingleLineASCII(res.Target))
+	fmt.Fprintf(&buf, "mode=%s\n", sanitizeSingleLineASCII(res.Mode))
+	fmt.Fprintf(&buf, "format=%s\n", sanitizeSingleLineASCII(res.Format))
+	if res.Precision > 0 {
+		fmt.Fprintf(&buf, "precision=%d\n", res.Precision)
+	}
+	fmt.Fprintf(&buf, "count=%d\n", res.Count)
+	fmt.Fprintf(&buf, "first_n=%d\n", res.FirstN)
+	fmt.Fprintf(&buf, "last_n=%d\n", res.LastN)
+	fmt.Fprintf(&buf, "last_bitlen=%d\n", res.LastBitlen)
+	if res.LastSci != "" {
+		fmt.Fprintf(&buf, "last_sci=%s\n", sanitizeSingleLineASCII(res.LastSci))
+	}
+	fmt.Fprintf(&buf, "total_bits=%d\n", res.TotalBits)
+	if res.ExportBin != "" {
+		fmt.Fprintf(&buf, "export_bin=%s\n", sanitizeSingleLineASCII(res.ExportBin))
+	}
+	fmt.Fprintf(&buf, "compute_ms=%s\n", formatFloat(res.ComputeMS))
+	fmt.Fprintf(&buf, "wall_ms=%s\n", formatFloat(res.WallMS))
 	return writeASCII(out, buf.String())
 }
 
@@ -196,8 +242,7 @@ func RenderVerify(out io.Writer, res VerifyResult, asJSON bool) error {
 	fmt.Fprintf(&buf, "bitlen=%d\n", res.Bitlen)
 	fmt.Fprintf(&buf, "num_limbs=%d\n", res.NumLimbs)
 	fmt.Fprintf(&buf, "sha256=%s\n", sanitizeSingleLineASCII(res.SHA256))
-	fmt.Fprintf(&buf, "top18_digits=%s\n", sanitizeSingleLineASCII(res.Top18Digits))
-	fmt.Fprintf(&buf, "mod10e18=%s\n", sanitizeSingleLineASCII(res.Mod10e18))
+	fmt.Fprintf(&buf, "sci=%s\n", sanitizeSingleLineASCII(res.Sci))
 	fmt.Fprintf(&buf, "verified=%t\n", res.Verified)
 	fmt.Fprintf(&buf, "challenge_primes_count=%d\n", res.ChallengePrimesCount)
 	fmt.Fprintf(&buf, "fibcpu_cross_check=%s\n", formatBoolPtr(res.FibCPUCrossCheck))

@@ -155,7 +155,7 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourc
 	}
 
 	fibcpuBin = cfg.FibCPUBin
-	if !cfg.NoFibCPU && deps.crossCheckFn == nil {
+	if !cfg.NoFibCPU && deps.crossCheckFn == nil && hasBenchNWithinFibCPULimit(cfg.Ns) {
 		resolveFG := deps.resolveFibCPU
 		if resolveFG == nil {
 			resolveFG = oracle.ResolveFibCPUBin
@@ -168,12 +168,33 @@ func resolveBenchBinaries(cfg BenchConfig, deps benchDeps) (workerBin, cudaSourc
 	return workerBin, cudaSourceDir, fibcpuBin, nil
 }
 
+func hasBenchNWithinFibCPULimit(ns []uint64) bool {
+	for _, n := range ns {
+		if n <= oracle.MaxFibCPUParityN {
+			return true
+		}
+	}
+	return false
+}
+
+func allBenchNsWithinFibCPULimit(ns []uint64) bool {
+	if len(ns) == 0 {
+		return false
+	}
+	for _, n := range ns {
+		if n > oracle.MaxFibCPUParityN {
+			return false
+		}
+	}
+	return true
+}
+
 func buildBenchDeps(cfg BenchConfig, deps benchDeps, fibcpuBin string) bench.Deps {
 	crossCheckFn := deps.crossCheckFn
-	if !cfg.NoFibCPU && crossCheckFn == nil && fibcpuBin != "" {
+	if !cfg.NoFibCPU && crossCheckFn == nil && fibcpuBin != "" && allBenchNsWithinFibCPULimit(cfg.Ns) {
 		adapter := oracle.FibCPUAdapter{}
 		crossCheckFn = newMemoizedCrossCheck(func(ctx context.Context, n uint64) (string, error) {
-			return adapter.CrossCheckLastDigits18(ctx, fibcpuBin, n)
+			return adapter.ComputeFIBCSHA256(ctx, fibcpuBin, n)
 		})
 	}
 	bDeps := bench.Deps{

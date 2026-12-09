@@ -566,319 +566,11 @@ int fib_check_ram_guard(uint64_t n, int requested_threads, long nproc,
     return 0;
 }
 
-void fib_compute_mod10e18(mp_srcptr limbs, mp_size_t num_limbs, char out[19]) {
-    if (out == NULL) {
-        return;
-    }
-    uint64_t acc = fib_reduce_mod_u64(limbs, num_limbs, FIB_MOD18);
-    snprintf(out, 19, "%018" PRIu64, acc);
-}
-
-static void u128_to_decimal(fib_u128_t val, char *buf, size_t cap) {
-    char rev[48];
-    size_t n = 0;
-    if (val == 0) {
-        buf[0] = '0';
-        buf[1] = '\0';
-        return;
-    }
-    while (val > 0 && n < sizeof(rev)) {
-        rev[n++] = (char)('0' + (int)(val % 10));
-        val /= 10;
-    }
-    size_t out_len = 0;
-    while (n > 0 && out_len + 1 < cap) {
-        buf[out_len++] = rev[--n];
-    }
-    buf[out_len] = '\0';
-}
-
-int fib_try_top18_window(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen,
-                         unsigned int window_bits, mpfr_prec_t prec, char out[19]) {
-    if (limbs == NULL || num_limbs <= 0 || bitlen == 0ULL || out == NULL) {
-        return 0;
-    }
-    if (window_bits < 64u || (window_bits % 64u) != 0u) {
-        return 0;
-    }
-    if (prec < MPFR_PREC_MIN || prec > MPFR_PREC_MAX || prec < (mpfr_prec_t)window_bits + 64) {
-        return 0;
-    }
-    uint64_t shift = (bitlen > window_bits) ? (bitlen - window_bits) : 0ULL;
-    if (shift > (uint64_t)ULONG_MAX) {
-        return 0;
-    }
-    mp_size_t skip_limbs = (mp_size_t)(shift / 64ULL);
-    unsigned int rem_bits = (unsigned int)(shift % 64ULL);
-    unsigned int nw = window_bits / 64u;
-
-    mpfr_t top_lo, top_hi, ln2_lo, ln2_hi, ln10_lo, ln10_hi;
-    mpfr_t ln_x_lo, ln_x_hi, log10_lo, log10_hi, e_lo_f, e_hi_f;
-    mpfr_t p17_lo, p17_hi, arg_lo, arg_hi, m_lo, m_hi, ten;
-
-    mpfr_inits2(prec, top_lo, top_hi, ln2_lo, ln2_hi, ln10_lo, ln10_hi,
-                ln_x_lo, ln_x_hi, log10_lo, log10_hi, e_lo_f, e_hi_f,
-                p17_lo, p17_hi, arg_lo, arg_hi, m_lo, m_hi, ten, (mpfr_ptr)0);
-
-    mpfr_set_ui(top_lo, 0UL, MPFR_RNDD);
-    for (int j = (int)nw - 1; j >= 0; j--) {
-        mp_size_t idx = skip_limbs + j;
-        uint64_t word = 0ULL;
-        if (idx < num_limbs) {
-            if (rem_bits == 0u) {
-                word = (uint64_t)limbs[idx];
-            } else {
-                uint64_t lo_part = (uint64_t)limbs[idx] >> rem_bits;
-                uint64_t hi_part = (idx + 1 < num_limbs) ? ((uint64_t)limbs[idx + 1] << (64u - rem_bits)) : 0ULL;
-                word = lo_part | hi_part;
-            }
-        }
-        mpfr_mul_2ui(top_lo, top_lo, 64UL, MPFR_RNDD);
-        mpfr_add_ui(top_lo, top_lo, (unsigned long)word, MPFR_RNDD);
-    }
-    mpfr_add_ui(top_hi, top_lo, 1UL, MPFR_RNDU);
-
-    mpfr_const_log2(ln2_lo, MPFR_RNDD);
-    mpfr_const_log2(ln2_hi, MPFR_RNDU);
-    mpfr_set_ui(ten, 10UL, MPFR_RNDN);
-    mpfr_log(ln10_lo, ten, MPFR_RNDD);
-    mpfr_log(ln10_hi, ten, MPFR_RNDU);
-
-    mpfr_log(ln_x_lo, top_lo, MPFR_RNDD);
-    mpfr_log(ln_x_hi, top_hi, MPFR_RNDU);
-    if (shift > 0ULL) {
-        mpfr_t s_lo, s_hi;
-        mpfr_inits2(prec, s_lo, s_hi, (mpfr_ptr)0);
-        mpfr_mul_ui(s_lo, ln2_lo, (unsigned long)shift, MPFR_RNDD);
-        mpfr_mul_ui(s_hi, ln2_hi, (unsigned long)shift, MPFR_RNDU);
-        mpfr_add(ln_x_lo, ln_x_lo, s_lo, MPFR_RNDD);
-        mpfr_add(ln_x_hi, ln_x_hi, s_hi, MPFR_RNDU);
-        mpfr_clears(s_lo, s_hi, (mpfr_ptr)0);
-    }
-
-    mpfr_div(log10_lo, ln_x_lo, ln10_hi, MPFR_RNDD);
-    mpfr_div(log10_hi, ln_x_hi, ln10_lo, MPFR_RNDU);
-    mpfr_floor(e_lo_f, log10_lo);
-    mpfr_floor(e_hi_f, log10_hi);
-
-    int ok = 0;
-    if (mpfr_equal_p(e_lo_f, e_hi_f) && mpfr_fits_ulong_p(e_lo_f, MPFR_RNDN)) {
-        uint64_t e = (uint64_t)mpfr_get_ui(e_lo_f, MPFR_RNDN);
-        if (e >= 17ULL && (e - 17ULL) <= (uint64_t)ULONG_MAX) {
-            uint64_t exp17 = e - 17ULL;
-            mpfr_mul_ui(p17_lo, ln10_hi, (unsigned long)exp17, MPFR_RNDU);
-            mpfr_mul_ui(p17_hi, ln10_lo, (unsigned long)exp17, MPFR_RNDD);
-            mpfr_sub(arg_lo, ln_x_lo, p17_lo, MPFR_RNDD);
-            mpfr_sub(arg_hi, ln_x_hi, p17_hi, MPFR_RNDU);
-            mpfr_exp(m_lo, arg_lo, MPFR_RNDD);
-            mpfr_exp(m_hi, arg_hi, MPFR_RNDU);
-
-            mpfr_t cand_lo_f, cand_hi_f;
-            mpfr_inits2(prec, cand_lo_f, cand_hi_f, (mpfr_ptr)0);
-            mpfr_floor(cand_lo_f, m_lo);
-            mpfr_ceil(cand_hi_f, m_hi);
-            mpfr_sub_ui(cand_hi_f, cand_hi_f, 1UL, MPFR_RNDU);
-
-            if (mpfr_equal_p(cand_lo_f, cand_hi_f) && mpfr_fits_ulong_p(cand_lo_f, MPFR_RNDN)) {
-                uint64_t cand = (uint64_t)mpfr_get_ui(cand_lo_f, MPFR_RNDN);
-                if (cand >= UINT64_C(100000000000000000) && cand < FIB_MOD18) {
-                    snprintf(out, 19, "%018" PRIu64, cand);
-                    ok = 1;
-                }
-            }
-            mpfr_clears(cand_lo_f, cand_hi_f, (mpfr_ptr)0);
-        }
-    }
-
-    mpfr_clears(top_lo, top_hi, ln2_lo, ln2_hi, ln10_lo, ln10_hi,
-                ln_x_lo, ln_x_hi, log10_lo, log10_hi, e_lo_f, e_hi_f,
-                p17_lo, p17_hi, arg_lo, arg_hi, m_lo, m_hi, ten, (mpfr_ptr)0);
-    return ok;
-}
-
-static int compute_pow10_mpn(uint64_t exp10, mp_ptr *out_limbs, mp_size_t *out_len) {
-    if (exp10 == 0ULL) {
-        mp_ptr r = (mp_ptr)malloc(sizeof(mp_limb_t));
-        if (r == NULL) {
-            return -1;
-        }
-        r[0] = 1;
-        *out_limbs = r;
-        *out_len = 1;
-        return 0;
-    }
-
-    mp_ptr res = (mp_ptr)malloc(sizeof(mp_limb_t));
-    mp_ptr base = (mp_ptr)malloc(sizeof(mp_limb_t));
-    if (res == NULL || base == NULL) {
-        free(res);
-        free(base);
-        return -1;
-    }
-    res[0] = 1;
-    mp_size_t res_len = 1;
-    base[0] = 10;
-    mp_size_t base_len = 1;
-
-    uint64_t e = exp10;
-    while (e > 0ULL) {
-        if (e & 1ULL) {
-            mp_size_t prod_len = res_len + base_len;
-            mp_ptr prod = (mp_ptr)malloc((size_t)prod_len * sizeof(mp_limb_t));
-            if (prod == NULL) {
-                free(res);
-                free(base);
-                return -1;
-            }
-            if (res_len >= base_len) {
-                flint_mpn_mul(prod, res, res_len, base, base_len);
-            } else {
-                flint_mpn_mul(prod, base, base_len, res, res_len);
-            }
-            MPN_NORM(prod, prod_len);
-            free(res);
-            res = prod;
-            res_len = prod_len;
-        }
-        e >>= 1;
-        if (e > 0ULL) {
-            mp_size_t sq_len = 2 * base_len;
-            mp_ptr sq = (mp_ptr)malloc((size_t)sq_len * sizeof(mp_limb_t));
-            if (sq == NULL) {
-                free(res);
-                free(base);
-                return -1;
-            }
-            flint_mpn_sqr(sq, base, base_len);
-            MPN_NORM(sq, sq_len);
-            free(base);
-            base = sq;
-            base_len = sq_len;
-        }
-    }
-    free(base);
-    *out_limbs = res;
-    *out_len = res_len;
-    return 0;
-}
-
-static int top18_exact_division_fallback(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen, char out[19]) {
-    if (limbs == NULL || num_limbs <= 0 || bitlen == 0ULL || out == NULL || (bitlen - 1ULL) > (uint64_t)ULONG_MAX) {
-        return -1;
-    }
-    fprintf(stderr, "fib_flint: top18_digits exact division fallback (bitlen=%" PRIu64 ")\n", bitlen);
-
-    /* Estimate e = floor(log10(2) * (bitlen - 1)) as safe lower bound; adjust via exact comparison. */
-    uint64_t e_est = 0ULL;
-    mpfr_t ln2, ln10, t;
-    mpfr_inits2(512, ln2, ln10, t, (mpfr_ptr)0);
-    mpfr_const_log2(ln2, MPFR_RNDD);
-    mpfr_set_ui(t, 10UL, MPFR_RNDN);
-    mpfr_log(ln10, t, MPFR_RNDU);
-    mpfr_div(t, ln2, ln10, MPFR_RNDD);
-    mpfr_mul_ui(t, t, (unsigned long)(bitlen - 1ULL), MPFR_RNDD);
-    mpfr_floor(t, t);
-    int fits = mpfr_fits_ulong_p(t, MPFR_RNDN);
-    if (fits) {
-        e_est = (uint64_t)mpfr_get_ui(t, MPFR_RNDN);
-    }
-    mpfr_clears(ln2, ln10, t, (mpfr_ptr)0);
-    if (!fits) {
-        return -1;
-    }
-
-    uint64_t exp17 = (e_est >= 17ULL) ? (e_est - 17ULL) : 0ULL;
-    mp_ptr div10 = NULL;
-    mp_size_t div_len = 0;
-    if (compute_pow10_mpn(exp17, &div10, &div_len) != 0) {
-        return -1;
-    }
-
-    if (div_len <= 0 || num_limbs < div_len || (num_limbs == div_len && mpn_cmp(limbs, div10, div_len) < 0)) {
-        free(div10);
-        return -1;
-    }
-
-    mp_size_t q_alloc = num_limbs - div_len + 1;
-    mp_ptr qp = (mp_ptr)malloc((size_t)q_alloc * sizeof(mp_limb_t));
-    mp_ptr rp = (mp_ptr)malloc((size_t)div_len * sizeof(mp_limb_t));
-    if (qp == NULL || rp == NULL) {
-        free(div10);
-        free(qp);
-        free(rp);
-        return -1;
-    }
-
-    mpn_tdiv_qr(qp, rp, 0, limbs, num_limbs, div10, div_len);
-    mp_size_t qn = q_alloc;
-    MPN_NORM(qp, qn);
-
-    char dec_buf[64];
-    if (qn == 0) {
-        strcpy(dec_buf, "0");
-    } else if (qn == 1) {
-        u128_to_decimal((fib_u128_t)qp[0], dec_buf, sizeof(dec_buf));
-    } else if (qn == 2) {
-        fib_u128_t v = ((fib_u128_t)qp[1] << 64) | (fib_u128_t)qp[0];
-        u128_to_decimal(v, dec_buf, sizeof(dec_buf));
-    } else {
-        free(div10);
-        free(qp);
-        free(rp);
-        return -1;
-    }
-
-    free(div10);
-    free(qp);
-    free(rp);
-
-    if (strlen(dec_buf) < 18) {
-        return -1;
-    }
-    memcpy(out, dec_buf, 18);
-    out[18] = '\0';
-    return 0;
-}
-
-int fib_compute_top18(mp_srcptr limbs, mp_size_t num_limbs, uint64_t bitlen, char out[19], int force_exact_fallback) {
-    if (out == NULL) {
-        return -1;
-    }
-    if (bitlen == 0ULL || num_limbs == 0) {
-        out[0] = '0';
-        out[1] = '\0';
-        return 0;
-    }
-    if (limbs == NULL || num_limbs < 0) {
-        return -1;
-    }
-    if (bitlen <= 128ULL) {
-        fib_u128_t val = (num_limbs >= 2)
-                             ? (((fib_u128_t)limbs[1] << 64) | (fib_u128_t)limbs[0])
-                             : (fib_u128_t)limbs[0];
-        char tmp[48];
-        u128_to_decimal(val, tmp, sizeof(tmp));
-        size_t len = strlen(tmp);
-        if (len > 18u) {
-            len = 18u;
-        }
-        memcpy(out, tmp, len);
-        out[len] = '\0';
-        return 0;
-    }
-
-    if (!force_exact_fallback) {
-        if (fib_try_top18_window(limbs, num_limbs, bitlen, 128u, 320, out)) {
-            return 0;
-        }
-        if (fib_try_top18_window(limbs, num_limbs, bitlen, 256u, 576, out)) {
-            return 0;
-        }
-        if (fib_try_top18_window(limbs, num_limbs, bitlen, 512u, 768, out)) {
-            return 0;
-        }
-    }
-    return top18_exact_division_fallback(limbs, num_limbs, bitlen, out);
+static double elapsed_ms(struct timespec t0, struct timespec t1) {
+    double sec = (double)(t1.tv_sec - t0.tv_sec) * 1000.0;
+    double nsec = (double)(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
+    double d = sec + nsec;
+    return (d < 0.0) ? 0.0 : d;
 }
 
 typedef struct {
@@ -961,125 +653,283 @@ void fib_reduce_proof_residues(mp_srcptr fn, mp_size_t fn_len,
     }
 }
 
-typedef struct {
-    mp_srcptr fn;
-    mp_size_t fn_len;
-    uint64_t bitlen;
-    char *top18;
-    char *mod18;
-    int top18_rc;
-} commit_aux_job_t;
-
-static void *commit_aux_worker(void *varg) {
-    commit_aux_job_t *job = (commit_aux_job_t *)varg;
-    fib_compute_mod10e18(job->fn, job->fn_len, job->mod18);
-    job->top18_rc = fib_compute_top18(job->fn, job->fn_len, job->bitlen, job->top18, 0);
-    mpfr_free_cache();
-    flint_cleanup();
-    return NULL;
-}
-
-int fib_compute_commit_fields(uint64_t n, const fib_pair_t *pair, int eff_threads,
-                              char sha_hex[65], char top18[19], char mod18[19]) {
-    if (pair == NULL || sha_hex == NULL || top18 == NULL || mod18 == NULL) {
+int fib_compute_commit_fields(uint64_t n, const fib_pair_t *pair, int precision, int eff_threads,
+                              char sha_hex[65], char sci_out[FIB_SCI_BUF_CAP]) {
+    (void)eff_threads;
+    if (pair == NULL || sha_hex == NULL || sci_out == NULL) {
         return -1;
     }
-
-    if (pair->fn_len >= 65536 && eff_threads >= 2) {
-        commit_aux_job_t job = { pair->fn, pair->fn_len, pair->bitlen, top18, mod18, -1 };
-        pthread_t th;
-        if (pthread_create(&th, NULL, commit_aux_worker, &job) == 0) {
-            int sha_rc = fib_fibc_compute_sha256(n, pair->bitlen, pair->fn, pair->fn_len, sha_hex);
-            (void)pthread_join(th, NULL);
-            if (sha_rc != 0 || job.top18_rc != 0) {
-                return -1;
-            }
-            return 0;
-        }
-    }
-
     if (fib_fibc_compute_sha256(n, pair->bitlen, pair->fn, pair->fn_len, sha_hex) != 0) {
         return -1;
     }
-    if (fib_compute_top18(pair->fn, pair->fn_len, pair->bitlen, top18, 0) != 0) {
+    if (fib_format_sci(pair->fn, pair->fn_len, pair->bitlen, precision, sci_out, FIB_SCI_BUF_CAP) != 0) {
         return -1;
     }
-    fib_compute_mod10e18(pair->fn, pair->fn_len, mod18);
     return 0;
 }
 
-int fib_export_decimal_file(const char *path, mp_srcptr limbs, mp_size_t num_limbs) {
-    if (path == NULL || path[0] == '\0' || num_limbs < 0 || (num_limbs > 0 && limbs == NULL)) {
+static int write_fibc_frame_stream(FILE *out, uint64_t n, uint64_t bitlen, mp_srcptr limbs, mp_size_t num_limbs) {
+    uint8_t hdr[24];
+    fib_fibc_encode_header(hdr, n, bitlen);
+    if (fwrite(hdr, 1, sizeof(hdr), out) != sizeof(hdr)) {
         return -1;
     }
-    FILE *fp = fopen(path, "wb");
-    if (fp == NULL) {
-        return -1;
-    }
-
-    const size_t io_buf_sz = 262144u;
-    char *io_buf = (char *)malloc(io_buf_sz);
-    if (io_buf != NULL) {
-        (void)setvbuf(fp, io_buf, _IOFBF, io_buf_sz);
-    }
-
-    int rc = 0;
-    if (num_limbs == 0) {
-        if (fwrite("0\n", 1, 2, fp) != 2) {
-            rc = -1;
+    if (num_limbs > 0) {
+        if (fwrite(limbs, sizeof(mp_limb_t), (size_t)num_limbs, out) != (size_t)num_limbs) {
+            return -1;
         }
+    }
+    return 0;
+}
+
+int fib_list_range(uint64_t start_n, uint64_t end_n, fib_list_format_t fmt, int precision,
+                   FILE *bin_out, FILE *sci_out, fib_list_summary_t *out_summary) {
+    if (start_n > end_n || precision < FIB_SCI_MIN_PRECISION || precision > FIB_SCI_MAX_PRECISION) {
+        return -1;
+    }
+    if (fmt == FIB_LIST_FMT_BIN && bin_out == NULL) {
+        return -1;
+    }
+    if (fmt == FIB_LIST_FMT_SCI && sci_out == NULL) {
+        return -1;
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    uint64_t est_bits = fib_estimate_bitlen(end_n);
+    uint64_t est_limbs = (est_bits == 0ULL) ? 1ULL : ((est_bits - 1ULL) / 64ULL + 1ULL);
+    if (est_limbs > (UINT64_MAX / sizeof(mp_limb_t)) - 16ULL ||
+        est_limbs > (uint64_t)PTRDIFF_MAX - 16ULL) {
+        return -1;
+    }
+    mp_size_t cap = (mp_size_t)est_limbs + 4;
+    mp_ptr buf_a = (mp_ptr)malloc((size_t)cap * sizeof(mp_limb_t));
+    mp_ptr buf_b = (mp_ptr)malloc((size_t)cap * sizeof(mp_limb_t));
+    if (buf_a == NULL || buf_b == NULL) {
+        free(buf_a);
+        free(buf_b);
+        return -1;
+    }
+
+    mp_size_t an = 0;
+    mp_size_t bn = 0;
+    if (start_n == 0ULL) {
+        an = 0;
+        buf_b[0] = 1;
+        bn = 1;
     } else {
-        radix_t rad;
-        radix_init(rad, 10UL, 19u);
-        slong alloc = radix_set_mpn_need_alloc(num_limbs, rad);
-        if (alloc <= 0) {
-            rc = -1;
+        fib_pair_t seed;
+        if (fib_compute_pair(start_n, &seed) != 0) {
+            free(buf_a);
+            free(buf_b);
+            return -1;
+        }
+        if (seed.fn_len > cap || seed.fnm1_len > cap) {
+            fib_pair_free(&seed);
+            free(buf_a);
+            free(buf_b);
+            return -1;
+        }
+        if (seed.fn_len > 0) {
+            memcpy(buf_a, seed.fn, (size_t)seed.fn_len * sizeof(mp_limb_t));
+            an = seed.fn_len;
+        }
+        /* buf_b = F(start_n + 1) = F(start_n) + F(start_n - 1). */
+        if (seed.fn_len == 0) {
+            if (seed.fnm1_len > 0) {
+                memcpy(buf_b, seed.fnm1, (size_t)seed.fnm1_len * sizeof(mp_limb_t));
+                bn = seed.fnm1_len;
+            }
+        } else if (seed.fnm1_len == 0) {
+            memcpy(buf_b, seed.fn, (size_t)seed.fn_len * sizeof(mp_limb_t));
+            bn = seed.fn_len;
+        } else if (seed.fn_len >= seed.fnm1_len) {
+            mp_limb_t cy = mpn_add(buf_b, seed.fn, seed.fn_len, seed.fnm1, seed.fnm1_len);
+            bn = seed.fn_len;
+            if (cy != 0) {
+                buf_b[bn++] = cy;
+            }
         } else {
-            mp_ptr rlimbs = (mp_ptr)flint_malloc((size_t)alloc * sizeof(mp_limb_t));
-            if (rlimbs == NULL) {
-                rc = -1;
-            } else {
-                slong rlen = radix_set_mpn(rlimbs, limbs, num_limbs, rad);
-                char *dec_str = radix_get_str_decimal(NULL, rlimbs, rlen, 0, rad);
-                if (dec_str == NULL) {
-                    rc = -1;
-                } else {
-                    size_t len = strlen(dec_str);
-                    if (fwrite(dec_str, 1, len, fp) != len || fputc('\n', fp) == EOF) {
-                        rc = -1;
-                    }
-                    flint_free(dec_str);
-                }
-                flint_free(rlimbs);
+            mp_limb_t cy = mpn_add(buf_b, seed.fnm1, seed.fnm1_len, seed.fn, seed.fn_len);
+            bn = seed.fnm1_len;
+            if (cy != 0) {
+                buf_b[bn++] = cy;
             }
         }
-        radix_clear(rad);
+        fib_pair_free(&seed);
     }
 
-    if (ferror(fp)) {
-        rc = -1;
+    uint64_t count = 0ULL;
+    uint64_t total_bits = 0ULL;
+    uint64_t last_bitlen = 0ULL;
+    char sci_line[FIB_SCI_BUF_CAP + 2];
+
+    for (uint64_t k = start_n;; k++) {
+        uint64_t bitlen = (an > 0) ? ((uint64_t)(an - 1) * 64ULL + u64_bitlen(buf_a[an - 1])) : 0ULL;
+        count++;
+        total_bits += bitlen;
+        last_bitlen = bitlen;
+
+        if (fmt == FIB_LIST_FMT_BIN) {
+            if (write_fibc_frame_stream(bin_out, k, bitlen, buf_a, an) != 0) {
+                free(buf_a);
+                free(buf_b);
+                return -1;
+            }
+        } else if (fmt == FIB_LIST_FMT_SCI) {
+            if (fib_format_sci(buf_a, an, bitlen, precision, sci_line, FIB_SCI_BUF_CAP) != 0) {
+                free(buf_a);
+                free(buf_b);
+                return -1;
+            }
+            size_t slen = strlen(sci_line);
+            sci_line[slen++] = '\n';
+            if (fwrite(sci_line, 1, slen, sci_out) != slen) {
+                free(buf_a);
+                free(buf_b);
+                return -1;
+            }
+        }
+
+        if (k == end_n) {
+            break;
+        }
+
+        /* Advance in-place: (a, b) -> (b, a + b), with bn >= an for all k >= 0. */
+        if (an == 0) {
+            memcpy(buf_a, buf_b, (size_t)bn * sizeof(mp_limb_t));
+            an = bn;
+        } else {
+            mp_limb_t cy = mpn_add(buf_a, buf_b, bn, buf_a, an);
+            an = bn;
+            if (cy != 0) {
+                buf_a[an++] = cy;
+            }
+        }
+        mp_ptr tmp_p = buf_a;
+        buf_a = buf_b;
+        buf_b = tmp_p;
+        mp_size_t tmp_n = an;
+        an = bn;
+        bn = tmp_n;
     }
-    if (fflush(fp) != 0) {
-        rc = -1;
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+
+    if (out_summary != NULL) {
+        memset(out_summary, 0, sizeof(*out_summary));
+        out_summary->count = count;
+        out_summary->total_bits = total_bits;
+        out_summary->last_n = end_n;
+        out_summary->last_bitlen = last_bitlen;
+        out_summary->compute_ms = elapsed_ms(t0, t1);
+        if (fib_format_sci(buf_a, an, last_bitlen, precision, out_summary->last_sci, FIB_SCI_BUF_CAP) != 0) {
+            free(buf_a);
+            free(buf_b);
+            return -1;
+        }
     }
-    if (fclose(fp) != 0) {
-        rc = -1;
+
+    free(buf_a);
+    free(buf_b);
+    return 0;
+}
+
+int fib_list_stdin(FILE *in, fib_list_format_t fmt, int precision,
+                   FILE *bin_out, FILE *sci_out, fib_list_summary_t *out_summary) {
+    if (in == NULL || precision < FIB_SCI_MIN_PRECISION || precision > FIB_SCI_MAX_PRECISION) {
+        return -1;
     }
-    free(io_buf);
-    if (rc != 0) {
-        unlink(path);
+    if (fmt == FIB_LIST_FMT_BIN && bin_out == NULL) {
+        return -1;
     }
-    return rc;
+    if (fmt == FIB_LIST_FMT_SCI && sci_out == NULL) {
+        return -1;
+    }
+
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+
+    uint64_t count = 0ULL;
+    uint64_t total_bits = 0ULL;
+    uint64_t last_n = 0ULL;
+    uint64_t last_bitlen = 0ULL;
+    char last_sci[FIB_SCI_BUF_CAP];
+    strcpy(last_sci, "0");
+
+    char line[128];
+    char sci_line[FIB_SCI_BUF_CAP + 2];
+
+    while (fgets(line, sizeof(line), in) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) {
+            continue;
+        }
+        uint64_t n = 0ULL;
+        if (fib_parse_strict_uint64(line, len, &n) != 0) {
+            return -1;
+        }
+
+        fib_pair_t pair;
+        if (fib_compute_pair(n, &pair) != 0) {
+            return -1;
+        }
+
+        count++;
+        total_bits += pair.bitlen;
+        last_n = n;
+        last_bitlen = pair.bitlen;
+
+        if (fmt == FIB_LIST_FMT_BIN) {
+            if (write_fibc_frame_stream(bin_out, n, pair.bitlen, pair.fn, pair.fn_len) != 0) {
+                fib_pair_free(&pair);
+                return -1;
+            }
+        } else if (fmt == FIB_LIST_FMT_SCI) {
+            if (fib_format_sci(pair.fn, pair.fn_len, pair.bitlen, precision, sci_line, FIB_SCI_BUF_CAP) != 0) {
+                fib_pair_free(&pair);
+                return -1;
+            }
+            size_t slen = strlen(sci_line);
+            memcpy(last_sci, sci_line, slen + 1);
+            sci_line[slen++] = '\n';
+            if (fwrite(sci_line, 1, slen, sci_out) != slen) {
+                fib_pair_free(&pair);
+                return -1;
+            }
+        }
+
+        if (out_summary != NULL && fmt != FIB_LIST_FMT_SCI) {
+            if (fib_format_sci(pair.fn, pair.fn_len, pair.bitlen, precision, last_sci, FIB_SCI_BUF_CAP) != 0) {
+                fib_pair_free(&pair);
+                return -1;
+            }
+        }
+        fib_pair_free(&pair);
+    }
+
+    if (ferror(in) || count == 0ULL) {
+        return -1;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    if (out_summary != NULL) {
+        memset(out_summary, 0, sizeof(*out_summary));
+        out_summary->count = count;
+        out_summary->total_bits = total_bits;
+        out_summary->last_n = last_n;
+        out_summary->last_bitlen = last_bitlen;
+        memcpy(out_summary->last_sci, last_sci, sizeof(out_summary->last_sci));
+        out_summary->compute_ms = elapsed_ms(t0, t1);
+    }
+    return 0;
 }
 
 #ifndef FIB_FLINT_NO_MAIN
-
-static double elapsed_ms(struct timespec t0, struct timespec t1) {
-    double sec = (double)(t1.tv_sec - t0.tv_sec) * 1000.0;
-    double nsec = (double)(t1.tv_nsec - t0.tv_nsec) / 1000000.0;
-    double d = sec + nsec;
-    return (d < 0.0) ? 0.0 : d;
-}
 
 static int parse_flag_value(const char *arg, const char *flag, int argc, char **argv, int *idx, const char **out_val) {
     size_t flen = strlen(flag);
@@ -1098,14 +948,123 @@ static int parse_flag_value(const char *arg, const char *flag, int argc, char **
     return 0;
 }
 
+static int parse_range_spec(const char *raw, uint64_t *out_start, uint64_t *out_end) {
+    const char *dots = strstr(raw, "..");
+    if (dots == NULL || strstr(dots + 2, "..") != NULL) {
+        return -1;
+    }
+    size_t s_len = (size_t)(dots - raw);
+    const char *e_str = dots + 2;
+    size_t e_len = strlen(e_str);
+    uint64_t s = 0ULL, e = 0ULL;
+    if (fib_parse_strict_uint64(raw, s_len, &s) != 0 ||
+        fib_parse_strict_uint64(e_str, e_len, &e) != 0 ||
+        s > e) {
+        return -1;
+    }
+    *out_start = s;
+    *out_end = e;
+    return 0;
+}
+
+static int run_list_mode(int is_range, uint64_t start_n, uint64_t end_n,
+                         fib_list_format_t fmt, int precision,
+                         const char *export_bin, int threads, long nproc) {
+    if (threads > 1) {
+        flint_set_num_threads(threads);
+    } else if (threads == 0 && nproc > 1 && is_range && end_n >= 1000000ULL) {
+        flint_set_num_threads(nproc > 8 ? 8 : (int)nproc);
+    }
+
+    const size_t io_buf_sz = 262144u;
+    char *io_buf = (char *)malloc(io_buf_sz);
+    FILE *bin_fp = NULL;
+    FILE *sci_fp = NULL;
+    int emit_summary = (fmt == FIB_LIST_FMT_NONE || export_bin != NULL);
+
+    if (fmt == FIB_LIST_FMT_BIN) {
+        if (export_bin != NULL) {
+            bin_fp = fopen(export_bin, "wb");
+            if (bin_fp == NULL) {
+                free(io_buf);
+                fprintf(stderr, "fib_flint: failed to open %s\n", export_bin);
+                flint_cleanup_master();
+                return 4;
+            }
+            if (io_buf != NULL) {
+                (void)setvbuf(bin_fp, io_buf, _IOFBF, io_buf_sz);
+            }
+        } else {
+            bin_fp = stdout;
+            if (io_buf != NULL) {
+                (void)setvbuf(stdout, io_buf, _IOFBF, io_buf_sz);
+            }
+        }
+    } else if (fmt == FIB_LIST_FMT_SCI) {
+        sci_fp = stdout;
+        if (io_buf != NULL) {
+            (void)setvbuf(stdout, io_buf, _IOFBF, io_buf_sz);
+        }
+    }
+
+    fib_list_summary_t summary;
+    int rc;
+    if (is_range) {
+        rc = fib_list_range(start_n, end_n, fmt, precision, bin_fp, sci_fp, emit_summary ? &summary : NULL);
+    } else {
+        rc = fib_list_stdin(stdin, fmt, precision, bin_fp, sci_fp, emit_summary ? &summary : NULL);
+    }
+
+    if (export_bin != NULL && bin_fp != NULL) {
+        if (fflush(bin_fp) != 0 || fclose(bin_fp) != 0) {
+            rc = -1;
+        }
+        if (rc != 0) {
+            unlink(export_bin);
+        }
+    } else {
+        if (fflush(stdout) != 0) {
+            rc = -1;
+        }
+        if (fmt == FIB_LIST_FMT_BIN || fmt == FIB_LIST_FMT_SCI) {
+            (void)setvbuf(stdout, NULL, _IOLBF, 0);
+        }
+    }
+
+    if (rc != 0) {
+        free(io_buf);
+        fprintf(stderr, "fib_flint: list computation failed\n");
+        flint_cleanup_master();
+        return 4;
+    }
+
+    if (emit_summary) {
+        if (fib_emit_list_result(stdout, &summary) != 0) {
+            free(io_buf);
+            fprintf(stderr, "fib_flint: failed to emit LIST_RESULT\n");
+            flint_cleanup_master();
+            return 4;
+        }
+    }
+
+    free(io_buf);
+    flint_cleanup_master();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     int has_n = 0;
     uint64_t n = 0ULL;
+    int has_list_range = 0;
+    uint64_t range_start = 0ULL;
+    uint64_t range_end = 0ULL;
+    int list_stdin = 0;
+    fib_list_format_t list_fmt = FIB_LIST_FMT_NONE;
+    int precision = FIB_SCI_DEFAULT_PRECISION;
     int has_threads = 0;
     int threads = 0;
     const char *export_bin = NULL;
     int use_zstd = 0;
-    const char *export_dec = NULL;
     int decompress_zstd = 0;
 
     for (int i = 1; i < argc; i++) {
@@ -1121,6 +1080,10 @@ int main(int argc, char **argv) {
             use_zstd = 1;
             continue;
         }
+        if (strcmp(arg, "--list-stdin") == 0) {
+            list_stdin = 1;
+            continue;
+        }
 
         matched = parse_flag_value(arg, "--n", argc, argv, &i, &val);
         if (matched < 0) {
@@ -1133,6 +1096,55 @@ int main(int argc, char **argv) {
                 return 2;
             }
             has_n = 1;
+            continue;
+        }
+
+        matched = parse_flag_value(arg, "--list-range", argc, argv, &i, &val);
+        if (matched < 0) {
+            fprintf(stderr, "fib_flint: --list-range requires a value\n");
+            return 2;
+        }
+        if (matched > 0) {
+            if (parse_range_spec(val, &range_start, &range_end) != 0) {
+                fprintf(stderr, "fib_flint: invalid --list-range '%s'\n", val);
+                return 2;
+            }
+            has_list_range = 1;
+            continue;
+        }
+
+        matched = parse_flag_value(arg, "--format", argc, argv, &i, &val);
+        if (matched < 0) {
+            fprintf(stderr, "fib_flint: --format requires a value\n");
+            return 2;
+        }
+        if (matched > 0) {
+            if (strcmp(val, "none") == 0) {
+                list_fmt = FIB_LIST_FMT_NONE;
+            } else if (strcmp(val, "bin") == 0) {
+                list_fmt = FIB_LIST_FMT_BIN;
+            } else if (strcmp(val, "sci") == 0) {
+                list_fmt = FIB_LIST_FMT_SCI;
+            } else {
+                fprintf(stderr, "fib_flint: invalid --format '%s'\n", val);
+                return 2;
+            }
+            continue;
+        }
+
+        matched = parse_flag_value(arg, "--precision", argc, argv, &i, &val);
+        if (matched < 0) {
+            fprintf(stderr, "fib_flint: --precision requires a value\n");
+            return 2;
+        }
+        if (matched > 0) {
+            uint64_t pval = 0ULL;
+            if (fib_parse_strict_uint64(val, strlen(val), &pval) != 0 ||
+                pval < (uint64_t)FIB_SCI_MIN_PRECISION || pval > (uint64_t)FIB_SCI_MAX_PRECISION) {
+                fprintf(stderr, "fib_flint: invalid --precision '%s'\n", val);
+                return 2;
+            }
+            precision = (int)pval;
             continue;
         }
 
@@ -1166,30 +1178,32 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        matched = parse_flag_value(arg, "--export-dec", argc, argv, &i, &val);
-        if (matched < 0) {
-            fprintf(stderr, "fib_flint: --export-dec requires a value\n");
-            return 2;
-        }
-        if (matched > 0) {
-            if (val[0] == '\0') {
-                fprintf(stderr, "fib_flint: --export-dec must not be empty\n");
-                return 2;
-            }
-            export_dec = val;
-            continue;
-        }
-
         fprintf(stderr, "fib_flint: unknown or unexpected argument %s\n", arg);
         return 2;
     }
 
     if (decompress_zstd) {
-        if (has_n || has_threads || export_bin != NULL || use_zstd || export_dec != NULL) {
+        if (has_n || has_list_range || list_stdin || has_threads || export_bin != NULL || use_zstd) {
             fprintf(stderr, "fib_flint: --decompress-zstd is mutually exclusive with compute flags\n");
             return 2;
         }
         return fib_zstd_decompress_stream(stdin, stdout);
+    }
+
+    long nproc = sysconf(_SC_NPROCESSORS_ONLN);
+    if (nproc < 1) {
+        nproc = 1;
+    }
+
+    if (has_list_range || list_stdin) {
+        if (has_n || (has_list_range && list_stdin) || use_zstd) {
+            fprintf(stderr, "fib_flint: invalid flag combination for list mode\n");
+            return 2;
+        }
+        if (export_bin != NULL) {
+            list_fmt = FIB_LIST_FMT_BIN;
+        }
+        return run_list_mode(has_list_range, range_start, range_end, list_fmt, precision, export_bin, threads, nproc);
     }
 
     if (!has_n) {
@@ -1200,15 +1214,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "fib_flint: --zstd requires --export-bin\n");
         return 2;
     }
-    if (export_bin != NULL && export_dec != NULL && strcmp(export_bin, export_dec) == 0) {
-        fprintf(stderr, "fib_flint: --export-bin and --export-dec must differ\n");
-        return 2;
-    }
 
-    long nproc = sysconf(_SC_NPROCESSORS_ONLN);
-    if (nproc < 1) {
-        nproc = 1;
-    }
     int eff_threads = 1;
     uint64_t est_ram = 0ULL;
     uint64_t avail_ram = 0ULL;
@@ -1236,7 +1242,6 @@ int main(int argc, char **argv) {
     fib_pair_t pair;
     if (fib_compute_pair(n, &pair) != 0) {
         fprintf(stderr, "fib_flint: allocation failure computing F(%" PRIu64 ")\n", n);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -1244,20 +1249,17 @@ int main(int argc, char **argv) {
     double compute_ms = elapsed_ms(t_start, t_compute_end);
 
     char sha_hex[65];
-    char top18[19];
-    char mod18[19];
-    if (fib_compute_commit_fields(n, &pair, eff_threads, sha_hex, top18, mod18) != 0) {
+    char sci_out[FIB_SCI_BUF_CAP];
+    if (fib_compute_commit_fields(n, &pair, precision, eff_threads, sha_hex, sci_out) != 0) {
         fprintf(stderr, "fib_flint: failed to compute COMMIT fields\n");
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
 
-    if (fib_emit_commit(stdout, n, pair.bitlen, (uint64_t)pair.fn_len, sha_hex, top18, mod18, compute_ms) != 0) {
+    if (fib_emit_commit(stdout, n, pair.bitlen, (uint64_t)pair.fn_len, sha_hex, sci_out, compute_ms) != 0) {
         fprintf(stderr, "fib_flint: failed to write COMMIT\n");
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -1267,7 +1269,6 @@ int main(int argc, char **argv) {
     if (fib_read_bounded_line(stdin, challenge_line, sizeof(challenge_line), &challenge_len) != 0) {
         fprintf(stderr, "fib_flint: missing or oversized CHALLENGE line\n");
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 2;
     }
@@ -1276,7 +1277,6 @@ int main(int argc, char **argv) {
     if (fib_parse_challenge_line(challenge_line, challenge_len, primes) != 0) {
         fprintf(stderr, "fib_flint: invalid or composite CHALLENGE primes\n");
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 2;
     }
@@ -1293,7 +1293,6 @@ int main(int argc, char **argv) {
     if (fib_emit_proof(stdout, fn_mod_p, fnm1_mod_p, cassini_ok, pair.doubling_ok, verify_ms) != 0) {
         fprintf(stderr, "fib_flint: failed to write PROOF\n");
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 4;
     }
@@ -1302,7 +1301,6 @@ int main(int argc, char **argv) {
         fprintf(stderr, "fib_flint: self-check failed (cassini_ok=%d doubling_ok=%d)\n",
                 cassini_ok, pair.doubling_ok);
         fib_pair_free(&pair);
-        mpfr_free_cache();
         flint_cleanup_master();
         return 3;
     }
@@ -1317,23 +1315,12 @@ int main(int argc, char **argv) {
         if (fib_fibc_write_file_ex(export_bin, n, pair.bitlen, pair.fn, pair.fn_len, use_zstd, eff_threads) != 0) {
             fprintf(stderr, "fib_flint: failed to write FIBC export %s\n", export_bin);
             fib_pair_free(&pair);
-            mpfr_free_cache();
-            flint_cleanup_master();
-            return 4;
-        }
-    }
-    if (export_dec != NULL) {
-        if (fib_export_decimal_file(export_dec, pair.fn, pair.fn_len) != 0) {
-            fprintf(stderr, "fib_flint: failed to write decimal export %s\n", export_dec);
-            fib_pair_free(&pair);
-            mpfr_free_cache();
             flint_cleanup_master();
             return 4;
         }
     }
 
     fib_pair_free(&pair);
-    mpfr_free_cache();
     flint_cleanup_master();
     return 0;
 }

@@ -1,32 +1,28 @@
-"""Fibonacci académique : bibliothèque (fib, fib_list), puis CLI."""
+"""Fibonacci académique : bibliothèque binaire pure (fib, fib_pair, iter_fib_range, fib_list, format_exp), puis CLI."""
+import struct
 import sys
 import time
-
-# Sans cela, str() d'un terme de plus de 4 300 chiffres lève ValueError (parse() rejette déjà par longueur avant int()).
-sys.set_int_max_str_digits(0)
 
 
 def _iterative(n):
     """Applique la définition indice par indice, avec deux termes consécutifs en mémoire."""
     a, b = 0, 1
-    # Une addition par tour : deux (a += b; b += a) ne gagnent rien (mesuré : 50 ms dans les deux cas à n = 100 000).
     for _ in range(n):
         a, b = b, a + b
     return a
 
 
-def _matrix(n, kind=int):
+def _matrix(n):
     """[[1,1],[1,0]]^n = [[F(n+1), F(n)], [F(n), F(n-1)]], par carrés successifs, du poids fort au poids faible de n.
     La puissance est symétrique, donc trois coefficients (a, b, c) suffisent : [[a, b], [b, c]]."""
-    # kind : le même algorithme tourne sur int ou sur Decimal (voir _fib_decimal)
     if n < 2:
-        return kind(n)
+        return n
     # Le bit de tête (1) est déjà absorbé : Q^1 = [[1, 1], [1, 0]].
-    a, b, c = kind(1), kind(1), kind(0)
+    a, b, c = 1, 1, 0
     bits = format(n, "b")
     for bit in bits[1:-1]:
         # Trois carrés, aucun produit (un carré coûte moins) : le nouveau b = a² − c² = (a − c)(a + c) = b(a + c).
-        # Libérer chaque grand temporaire mort au fil du tour coupe le pic mémoire à 10 milliards.
+        # Libérer chaque grand temporaire mort au fil du tour coupe le pic mémoire aux très grands indices.
         square_b = b * b
         b = None
         square_a = a * a
@@ -41,8 +37,7 @@ def _matrix(n, kind=int):
             c = b
             b = a
             a = b + c
-    # Dernier bit : un seul produit (3 NTT au lieu de 4 sur bit 1 via Cassini a·c − b² = (−1)^k, k = n >> 1).
-    # Sur bit 1, libérer b avant s = a + c évite de le retenir (440 Mo à 10B) pendant l'addition.
+    # Dernier bit : un seul produit via Cassini a·c − b² = (−1)^k, k = n >> 1.
     if bits[-1] == "1":
         del b
         s = a + c
@@ -55,23 +50,22 @@ def _matrix(n, kind=int):
     return b * s
 
 
-def _fast(n, kind=int):
+def _fast(n):
     """Doublement rapide : (F(k), F(k−1)) devient celui de 2k, ou de 2k+1 si le bit vaut 1, en suivant les bits de n.
     Formules de GMP, deux carrés par bit; le dernier bit ne calcule que F(n), en un seul produit."""
     if n < 2:
-        return kind(n)
-    f, g = kind(1), kind(0)
+        return n
+    f, g = 1, 0
     # le bit de tête est déjà lu : k = 1
     *middle, last = format(n, "b")[1:]
     sign = -2  # 2·(−1)^k
     for bit in middle:
-        # Libérer les grands temporaires morts avant l'étape suivante coupe le pic mémoire à 10 milliards.
+        # Libérer les grands temporaires morts avant l'étape suivante coupe le pic mémoire aux très grands indices.
         square_f = f * f
         f = None
         square_g = g * g
         g = None
         before = square_f + square_g  # F(2k−1)
-        # Décomposer F(2k+1) = 4·square_f − square_g + sign libère square_f puis square_g (~880 Mo à 10B).
         odd = 4 * square_f
         del square_f
         odd = odd - square_g
@@ -81,7 +75,6 @@ def _fast(n, kind=int):
         del before, odd
         sign = -2 if bit == "1" else 2
     # La différence de deux carrés vaut un produit : F(2k+1) = (2f − g)(2f + g) + sign, et F(2k) = f(f + 2g).
-    # f + f calculé une seule fois évite une duplication (440 Mo à 10B) et libère f et g avant le produit final.
     if last == "1":
         f2 = f + f
         del f
@@ -98,8 +91,8 @@ def _fast(n, kind=int):
     return f * s
 
 
-# Seul aiguillage des algorithmes, en int comme en Decimal : PERF-PY-26, 27 et 28 y substituent un algorithme qui
-# discorde ou qui espionne, et PERF-PY-30 en vérifie les couples nom-fonction par identité.
+# Seul aiguillage des algorithmes : PERF-PY-26, 27 et 31 y substituent un algorithme qui discorde ou qui espionne,
+# et PERF-PY-30 en vérifie les couples nom-fonction par identité.
 _ALGOS = {"iterative": _iterative, "matrix": _matrix, "fast": _fast}
 
 
@@ -113,7 +106,7 @@ def _check_index(n):
 
 
 def fib(n, algo):
-    """Rend F(n) par l'algorithme algo.
+    """Rend F(n) en int binaire pur par l'algorithme algo.
     Lève ValueError pour un algorithme inconnu ou un indice négatif, TypeError pour un indice qui n'est pas un int."""
     if algo not in _ALGOS:
         raise ValueError(f"algorithme inconnu : {algo!r}")
@@ -121,53 +114,288 @@ def fib(n, algo):
     return _ALGOS[algo](n)
 
 
-def _exact_decimal():
-    """Rend (Decimal, contexte) : le contexte exact et local que les chemins en Decimal ouvrent par with."""
-    # Importé ici : environ 5 ms que le calcul d'un terme en int n'a pas à payer. Contexte exact : la précision par
-    # défaut arrondirait. Local : celui de l'appelant reste intact.
-    from decimal import MAX_EMAX, MAX_PREC, Context, Decimal, localcontext
-
-    return Decimal, localcontext(Context(prec=MAX_PREC, Emax=MAX_EMAX))
-
-
-def _fib_decimal(n, algo):
-    """F(n) en Decimal par fast ou matrix, les seuls algorithmes qui acceptent kind; mêmes refus que fib() pour n."""
-    # Decimal : son str() est linéaire, et évite la conversion décimale, quadratique, d'un grand int (0,5 ms contre 54).
-    if algo not in ("fast", "matrix"):
-        raise ValueError(f"pas de chemin Decimal pour l'algorithme {algo!r}")
+def fib_pair(n):
+    """Rend le couple (F(n), F(n+1)) en O(log n) par doublement rapide (formules de GMP en int binaire pur)."""
     _check_index(n)
-    Decimal, exact = _exact_decimal()
-    with exact:
-        return _ALGOS[algo](n, Decimal)
+    if n == 0:
+        return 0, 1
+    f, g = 1, 0  # (F(1), F(0))
+    sign = -2  # 2·(−1)^k
+    for bit in format(n, "b")[1:]:
+        square_f = f * f
+        f = None
+        square_g = g * g
+        g = None
+        before = square_f + square_g  # F(2k−1)
+        odd = 4 * square_f
+        del square_f
+        odd = odd - square_g
+        del square_g
+        odd = odd + sign  # F(2k+1)
+        f, g = (odd, odd - before) if bit == "1" else (odd - before, before)
+        del before, odd
+        sign = -2 if bit == "1" else 2
+    return f, f + g
+
+
+def _iter_fib_range_gen(start, end):
+    a, b = (0, 1) if start == 0 else fib_pair(start)
+    for k in range(start, end):
+        yield k, a
+        a, b = b, a + b
+    yield end, a
+
+
+def iter_fib_range(start, end):
+    """Générateur (k, F(k)) pour k de start à end inclus en mémoire O(end), avec deux variables roulantes en int pur."""
+    _check_index(start)
+    _check_index(end)
+    if start > end:
+        raise ValueError(f"plage invalide : {start} > {end}")
+    return _iter_fib_range_gen(start, end)
 
 
 def fib_list(n):
-    """F(0) … F(n) en texte décimal, toujours par l'algorithme iterative."""
+    """F(0) … F(n) en entiers binaires purs (list[int]), toujours par l'algorithme iterative."""
     _check_index(n)
-    Decimal, exact = _exact_decimal()
-    # Calculé en décimal : le texte sort sans conversion binaire → décimal, bien plus lente (int : 180 ms, ici 24 ms
-    # pour n = 10 000). Liste préallouée et str lié localement pour éviter les réallocations et résolutions de globale.
-    with exact:
-        terms = [""] * (n + 1)
-        to_str = str
-        a, b = Decimal(0), Decimal(1)
-        for i in range(n):
-            terms[i] = to_str(a)
-            a, b = b, a + b
-        terms[n] = to_str(a)
+    terms = [0] * (n + 1)
+    a, b = 0, 1
+    for i in range(n):
+        terms[i] = a
+        a, b = b, a + b
+    terms[n] = a
     return terms
 
 
-# --- CLI : adaptateur mince (PRD § 4, ADR-0002) ---
+# --- Format binaire canonique « FIBC » v1 ---
 
-USAGE = """usage: fib [--algo iterative|matrix|fast|all] [--time] N
-       fib --list [--time] N
-       fib --help
-"""
+FIBC_MAGIC = b"FIBC"
+FIBC_VERSION = 1
+_FIBC_HEADER = struct.Struct("<4sIQQ")
 
-MAX_TERM, MAX_LIST = 10_000_000_000, 10_000
+
+def encode_fibc(n, value):
+    """Encode (n, value) en trame binaire canonique « FIBC » v1 little-endian."""
+    _check_index(n)
+    _check_index(value)
+    bitlen = value.bit_length()
+    limbs = 0 if bitlen == 0 else ((bitlen - 1) >> 6) + 1
+    header = _FIBC_HEADER.pack(FIBC_MAGIC, FIBC_VERSION, n, bitlen)
+    if limbs == 0:
+        return header
+    return header + value.to_bytes(limbs << 3, "little")
+
+
+# --- Format exponentiel O(1) (arithmétique entière binaire pure, zéro flottant, zéro conversion base 10) ---
+
+DEFAULT_PRECISION = 7
+MIN_PRECISION = 1
+MAX_PRECISION = 34
+# floor(log10(2) * 2^64) = 5553023288523357132 < log10(2) * 2^64
+_LOG10_2_Q64 = 0x4D104D427DE7FBCC
+# 10^0 .. 10^38 : couvre intégralement bit_length <= 128 (2^128 < 10^39) et P <= 34.
+_POW10 = tuple(10**i for i in range(39))
+# Table paresseuse de 5^(2^j) en intervalle dirigé à 264 bits (marge > 231 bits après 34 produits, couvre W <= 192).
+_POW5_TABLE_BITS = 264
+_POW5_TABLE_LEN = 34  # couvre k < 2^34 (~1,7e10, bien au-delà de F(10^10) où e ≈ 2,09e9)
+_POW5_TABLE = None
+# Cache 1 entrée pour --list --exp : ~5 termes consécutifs partagent le même k (log10(phi) ≈ 0,209).
+_POW5_LAST_K = -1
+_POW5_LAST_RES = None
+
+
+def _norm_interval(lo, hi, shift, bits):
+    bl = lo.bit_length()
+    if bl > bits:
+        sh = bl - bits
+        return lo >> sh, (hi + ((1 << sh) - 1)) >> sh, shift + sh
+    return lo, hi, shift
+
+
+def _mul_interval(a, b, bits):
+    return _norm_interval(a[0] * b[0], a[1] * b[1], a[2] + b[2], bits)
+
+
+def _get_pow5_table():
+    global _POW5_TABLE
+    if _POW5_TABLE is None:
+        table = [(5, 5, 0)]
+        cur = (5, 5, 0)
+        for _ in range(1, _POW5_TABLE_LEN):
+            cur = _mul_interval(cur, cur, _POW5_TABLE_BITS)
+            table.append(cur)
+        _POW5_TABLE = table
+    return _POW5_TABLE
+
+
+def _pow5_interval(k, bits):
+    """Encadrement dirigé (lo, hi, shift) tel que lo * 2^shift <= 5^k <= hi * 2^shift à au moins `bits` bits."""
+    global _POW5_LAST_K, _POW5_LAST_RES
+    if bits <= 224 and k < (1 << _POW5_TABLE_LEN):
+        if _POW5_LAST_K == k:
+            return _POW5_LAST_RES
+        table = _get_pow5_table()
+        lo = hi = 1
+        shift = 0
+        j = 0
+        rem = k
+        while rem:
+            if rem & 1:
+                t_lo, t_hi, t_sh = table[j]
+                lo *= t_lo
+                hi *= t_hi
+                shift += t_sh
+                bl = lo.bit_length()
+                if bl > _POW5_TABLE_BITS:
+                    sh = bl - _POW5_TABLE_BITS
+                    lo >>= sh
+                    hi = (hi + ((1 << sh) - 1)) >> sh
+                    shift += sh
+            rem >>= 1
+            j += 1
+        res = (lo, hi, shift)
+        _POW5_LAST_K = k
+        _POW5_LAST_RES = res
+        return res
+    work_bits = bits + k.bit_length() + 8
+    res = (1, 1, 0)
+    base = (5, 5, 0)
+    rem = k
+    while rem:
+        if rem & 1:
+            res = _mul_interval(res, base, work_bits)
+        rem >>= 1
+        if rem:
+            base = _mul_interval(base, base, work_bits)
+    return res
+
+
+def _rhe_pow2(s, f):
+    """Arrondi half-to-even de s / 2^f (f >= 1)."""
+    q = s >> f
+    half = 1 << (f - 1)
+    rem = s & ((1 << f) - 1)
+    if rem > half or (rem == half and (q & 1)):
+        return q + 1
+    return q
+
+
+def _format_mantissa_exp(q, precision, exp):
+    # q < 10^34 : au plus 34 chiffres décimaux (jamais un nombre de Fibonacci).
+    digits = f"{q}"
+    if precision == 1:
+        return f"{digits}e+{exp:02d}"
+    return f"{digits[0]}.{digits[1:]}e+{exp:02d}"
+
+
+def format_exp(x, precision=DEFAULT_PRECISION):
+    """Formate un entier binaire >= 0 en notation scientifique ASCII en O(1), arrondi half-to-even.
+    Arithmétique entière pure : zéro flottant, zéro conversion base 10 d'un grand entier."""
+    _check_index(x)
+    if type(precision) is not int:
+        raise TypeError(f"precision invalide : {precision!r}")
+    if precision < MIN_PRECISION or precision > MAX_PRECISION:
+        raise ValueError(f"precision hors borne : {precision}")
+    if x == 0:
+        return "0"
+
+    b = x.bit_length()
+    e0 = ((b - 1) * _LOG10_2_Q64) >> 64
+    ten_p = _POW10[precision]
+
+    # Chemin exact O(1) pour bit_length <= 128.
+    if b <= 128:
+        e = e0
+        if e + 1 < 39 and x >= _POW10[e + 1]:
+            e += 1
+        shift = e - (precision - 1)
+        if shift <= 0:
+            q = x * _POW10[-shift]
+        else:
+            d = _POW10[shift]
+            q, r = divmod(x, d)
+            twice_r = r << 1
+            if twice_r > d or (twice_r == d and (q & 1)):
+                q += 1
+                if q == ten_p:
+                    q = _POW10[precision - 1]
+                    e += 1
+        return _format_mantissa_exp(q, precision, e)
+
+    # Chemin général O(1) pour bit_length > 128 : extraction des W bits de tête + intervalle dirigé sur 5^k.
+    k = e0 - (precision - 1)  # toujours >= 38 - 33 = 5 > 0
+    w = 128 if precision <= 24 else 192
+    f = 16
+    while True:
+        if w >= b:
+            # Cas synthétique exact (p. ex. puissance de 10 exacte ou mi-chemin exact) : division entière exacte.
+            d = 10**k
+            e = e0
+            q, r = divmod(x, d)
+            while q >= ten_p:
+                d *= 10
+                e += 1
+                q, r = divmod(x, d)
+            twice_r = r << 1
+            if twice_r > d or (twice_r == d and (q & 1)):
+                q += 1
+                if q == ten_p:
+                    q = _POW10[precision - 1]
+                    e += 1
+            return _format_mantissa_exp(q, precision, e)
+
+        shift_x = b - w
+        hi = x >> shift_x
+        p5_lo, p5_hi, p5_shift = _pow5_interval(k, w + 32)
+        net_shift = shift_x + f - p5_shift - k
+        if net_shift >= 0:
+            s_lo = (hi << net_shift) // p5_hi
+            s_hi = (((hi + 1) << net_shift) + p5_lo - 1) // p5_lo
+        else:
+            neg = -net_shift
+            s_lo = hi // (p5_hi << neg)
+            den_lo = p5_lo << neg
+            s_hi = (hi + den_lo) // den_lo
+
+        e = e0
+        threshold = ten_p << f
+        while s_lo >= threshold:
+            s_lo //= 10
+            s_hi = (s_hi + 9) // 10
+            e += 1
+
+        if s_hi < threshold:
+            q_lo = _rhe_pow2(s_lo, f)
+            q_hi = _rhe_pow2(s_hi, f)
+            if q_lo == q_hi:
+                q = q_lo
+                if q == ten_p:
+                    q = _POW10[precision - 1]
+                    e += 1
+                return _format_mantissa_exp(q, precision, e)
+
+        w <<= 1
+        f <<= 1
+
+
+# --- CLI : adaptateur mince ---
+
+USAGE = (
+    "usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [--precision P] [--time] N\n"
+    "       fib --list [--format bin|exp|none] [--exp] [--precision P] [--time] N|A..B|n1,n2,...\n"
+    "       fib --help\n"
+)
+_USAGE_BYTES = USAGE.encode("ascii")
+
+MAX_TERM, MAX_LIST = 10_000_000_000, 100_000
 
 COMPARISON = ("fast", "iterative", "matrix")
+FORMATS = ("bin", "exp", "none")
+
+# Tampon de streaming 64 Kio pour les listes (--list) en O(N) RAM.
+STREAM_BUFFER = 65_536
+# Découpage 1 Mio pour un très grand terme binaire unique (évite une copie header + payload de 868 Mo à 10 milliards).
+WRITE_CHUNK = 1_048_576
 
 
 class CliError(Exception):
@@ -178,20 +406,47 @@ class CliError(Exception):
         self.code = code
 
 
+def _parse_uint(raw, bound, bound_len):
+    # avant int() : rejette +5, 1_000, ' 5 ' et les chiffres non ASCII sans importer re.
+    if not (raw.isascii() and raw.isdigit()):
+        raise CliError("indice invalide : chiffres ASCII seulement")
+    # Retirer les zéros de tête et rejeter par longueur évite int() (et _pylong) sur un indice démesuré.
+    digits = raw.lstrip("0")
+    if len(digits) > bound_len:
+        raise CliError(f"indice hors borne ({bound} au plus)")
+    val = int(digits) if digits else 0
+    if val > bound:
+        raise CliError(f"indice hors borne ({bound} au plus)")
+    return val
+
+
+_MAX_TERM_LEN = len(f"{MAX_TERM}")
+_MAX_LIST_LEN = len(f"{MAX_LIST}")
+
+
+def _parse_precision(raw):
+    if not (raw.isascii() and raw.isdigit()):
+        raise CliError(f"precision invalide : {ascii(raw)}")
+    digits = raw.lstrip("0")
+    if not digits or len(digits) > 2:
+        raise CliError(f"precision hors borne ({MIN_PRECISION} a {MAX_PRECISION})")
+    val = int(digits)
+    if val < MIN_PRECISION or val > MAX_PRECISION:
+        raise CliError(f"precision hors borne ({MIN_PRECISION} a {MAX_PRECISION})")
+    return val
+
+
 def parse(args):
-    """Applique la grammaire du PRD § 4."""
+    """Applique la grammaire CLI."""
     algos = None
+    fmt = "bin"
+    precision = DEFAULT_PRECISION
     as_list = show_time = False
     positional = []
-    # le for et next() avancent le même itérateur
     rest = iter(args)
     for a in rest:
-        # --algo X : X est l'argument suivant, quel qu'il soit; chaque occurrence doit être valide, la dernière gagne.
         if a == "--algo" or a.startswith("--algo="):
-            if a == "--algo":
-                value = next(rest, None)
-            else:
-                value = a.removeprefix("--algo=")
+            value = next(rest, None) if a == "--algo" else a.removeprefix("--algo=")
             if value is None:
                 raise CliError("--algo demande une valeur")
             if value == "all":
@@ -199,8 +454,22 @@ def parse(args):
             elif value in COMPARISON:
                 algos = [value]
             else:
-                # l'argument fautif est cité, en ASCII
                 raise CliError(f"algorithme inconnu : {ascii(value)}")
+        elif a == "--format" or a.startswith("--format="):
+            value = next(rest, None) if a == "--format" else a.removeprefix("--format=")
+            if value is None:
+                raise CliError("--format demande une valeur")
+            if value in FORMATS:
+                fmt = value
+            else:
+                raise CliError(f"format inconnu : {ascii(value)}")
+        elif a == "--exp":
+            fmt = "exp"
+        elif a == "--precision" or a.startswith("--precision="):
+            value = next(rest, None) if a == "--precision" else a.removeprefix("--precision=")
+            if value is None:
+                raise CliError("--precision demande une valeur")
+            precision = _parse_precision(value)
         elif a == "--list":
             as_list = True
         elif a == "--time":
@@ -209,177 +478,194 @@ def parse(args):
             raise CliError(f"option inconnue : {ascii(a)}")
         else:
             positional.append(a)
+
     if as_list and algos:
         raise CliError("--list et --algo s'excluent")
     if len(positional) != 1:
         raise CliError("exactement un indice attendu")
-    # avant int() : il accepte +5, 1_000, ' 5 ' et des chiffres non ASCII.
-    # isascii() et isdigit() valent [0-9]+, sans payer l'import de re (8 ms).
-    if not (positional[0].isascii() and positional[0].isdigit()):
-        raise CliError("indice invalide : chiffres ASCII seulement")
-    bound = MAX_LIST if as_list else MAX_TERM
-    # Retirer les zéros de tête et rejeter par longueur évite int() (et _pylong) sur un indice démesuré.
-    digits = positional[0].lstrip("0")
-    if len(digits) > len(str(bound)):
-        raise CliError(f"indice hors borne ({bound} au plus)")
-    n = int(digits) if digits else 0
-    if n > bound:
-        raise CliError(f"indice hors borne ({bound} au plus)")
-    return algos or ["fast"], as_list, show_time, n
+
+    spec = positional[0]
+    if not as_list:
+        n = _parse_uint(spec, MAX_TERM, _MAX_TERM_LEN)
+        return algos or ["fast"], None, fmt, precision, show_time, n
+
+    # Mode --list : n1,n2,... | A..B | N
+    if "," in spec:
+        parts = spec.split(",")
+        if len(parts) > MAX_LIST + 1:
+            raise CliError(f"liste hors borne ({MAX_LIST + 1} termes au plus)")
+        indices = [_parse_uint(p, MAX_TERM, _MAX_TERM_LEN) for p in parts]
+        return ["fast"], ("indices", indices), fmt, precision, show_time, 0
+    if ".." in spec:
+        parts = spec.split("..")
+        if len(parts) != 2:
+            raise CliError("plage invalide : format A..B attendu")
+        start = _parse_uint(parts[0], MAX_TERM, _MAX_TERM_LEN)
+        end = _parse_uint(parts[1], MAX_TERM, _MAX_TERM_LEN)
+        if start > end:
+            raise CliError("plage invalide : debut superieur a la fin")
+        if end - start > MAX_LIST:
+            raise CliError(f"plage hors borne ({MAX_LIST} au plus)")
+        return ["iterative"], ("range", start, end), fmt, precision, show_time, 0
+    end = _parse_uint(spec, MAX_LIST, _MAX_LIST_LEN)
+    return ["iterative"], ("range", 0, end), fmt, precision, show_time, 0
 
 
-# Chiffres par bloc externe de _text : 5**3200 compte 7 431 bits (248 limbes < 300, seuil de _pylong.int_divmod).
-CHUNK_DIGITS = 3200
-# Feuilles du découpage binaire dans _text : sous 100 chiffres, str() évite le coût quadratique (0,056 ms à 100 000).
-LEAF_DIGITS = 100
-# 10**1000 compte 3 322 bits; sous ce seuil (< 3 322 bits, soit jusqu'à ~1 000 chiffres), str() suffit sans divmod ni 5**k.
-SMALL_BITS = 3322
-_POWERS_5 = {}
-
-# Mesuré : au-delà (environ 60 000 chiffres), str() avec _pylong (import de 10 ms) bat les tranches, quadratiques.
-STR_FROM_BITS = 200_000
-
-
-def _powers_5():
-    """Construit par carrés les couples (5**w, (1 << w) - 1) à la demande : zéro coût au démarrage."""
-    if not _POWERS_5:
-        w = LEAF_DIGITS
-        p5 = 5**w
-        _POWERS_5[w] = (p5, (1 << w) - 1)
-        while w < CHUNK_DIGITS:
-            p5 *= p5
-            w <<= 1
-            _POWERS_5[w] = (p5, (1 << w) - 1)
-    return _POWERS_5
-
-
-def _text(x):
-    """Texte décimal d'un int ou d'un Decimal. Un Decimal, un int de plus de STR_FROM_BITS bits ou de moins de SMALL_BITS
-    bits (3 322, soit jusqu'à ~1 000 chiffres) passe par str(); entre les deux, découpage par 5**k << k (30 % moins de
-    limbes que 10**k) et arbre binaire par divmod jusqu'aux feuilles de LEAF_DIGITS chiffres, sans charger _pylong (10 ms)."""
-    if type(x) is not int:
-        return str(x)
-    bits = x.bit_length()
-    if bits > STR_FROM_BITS or bits < SMALL_BITS:
-        return str(x)
-    powers = _powers_5()
-    _divmod = divmod
-    _str = str
-
-    def leaf(v, w):
-        if not v:
-            return "0" * w
-        if w == LEAF_DIGITS:
-            return _str(v).zfill(LEAF_DIGITS)
-        h = w >> 1
-        p5, mask = powers[h]
-        hi, rem = _divmod(v >> h, p5)
-        return leaf(hi, h) + leaf((rem << h) | (v & mask), h)
-
-    def top(v, w):
-        if w == LEAF_DIGITS:
-            return _str(v)
-        h = w >> 1
-        p5, mask = powers[h]
-        vh = v >> h
-        if vh >= p5:
-            hi, rem = _divmod(vh, p5)
-            return top(hi, h) + leaf((rem << h) | (v & mask), h)
-        return top(v, h)
-
-    p5, mask = powers[CHUNK_DIGITS]
-    parts = []
-    append = parts.append
-    while (vh := x >> CHUNK_DIGITS) >= p5:
-        lo_bits = x & mask
-        x, rem = _divmod(vh, p5)
-        append(leaf((rem << CHUNK_DIGITS) | lo_bits, CHUNK_DIGITS))
-    append(top(x, CHUNK_DIGITS))
-    return "".join(reversed(parts))
-
-
-# Mesuré : à cet indice, l'import de decimal (5 ms) coûte autant que l'écriture par tranches, quadratique au-delà.
-# Couplage : F(169 999) compte environ 118 000 bits, donc STR_FROM_BITS ne joue qu'avec iterative et all, dès F(288 086)
-DECIMAL_FROM = 170_000
-
-
-def compute(algos, as_list, n):
-    """Rend les lignes à écrire et les lignes de durée; avec all, les trois algorithmes doivent concorder.
-    Rien n'est écrit ici : une discordance (F3) laisse stdout vide et sans durée."""
+def compute_single(algos, n):
+    """Calcule F(n) par chaque algorithme de algos et rend (terme, durées).
+    Rien n'est écrit ici : une discordance (code 3) laisse stdout vide et sans durée."""
     durations = []
-
-    def timed(name, calc):
-        """Une ligne « <algo> <durée> ms » par calcul : le chronomètre ne couvre que le calcul,
-        et le format ignore la locale."""
+    terms = []
+    for a in algos:
         start = time.perf_counter()
-        result = calc()
-        durations.append(f"{name} {(time.perf_counter() - start) * 1000:.3f} ms\n")
-        return result
-
-    # Dès DECIMAL_FROM, fast et matrix seuls calculent en Decimal, sans conversion à l'écriture. Avec iterative (int),
-    # == Decimal/int convertit l'int, quadratique (420 ms à 1 000 000), et le temps est déjà celui d'iterative.
-    use_decimal = n >= DECIMAL_FROM and "iterative" not in algos
-    if as_list or use_decimal:
-        # Import pour son effet : hors du chronomètre (5 ms qui ne sont pas du calcul), fib_list et _fib_decimal le
-        # trouvent déjà chargé.
-        import decimal
-    if as_list:
-        return timed("iterative", lambda: fib_list(n)), durations
-    terms = [timed(a, lambda: _fib_decimal(n, a) if use_decimal else fib(n, a)) for a in algos]
-    if any(t != terms[0] for t in terms[1:]):
+        result = fib(n, a)
+        durations.append(f"{a} {(time.perf_counter() - start) * 1000:.3f} ms\n")
+        terms.append(result)
+    first = terms[0]
+    if any(t != first for t in terms[1:]):
         raise CliError(f"discordance entre les algorithmes pour l'indice {n}", 3)
-    # Libérer les doublons d'un --algo all avant la mise en forme décimale.
-    term = terms.pop(0)
     terms.clear()
-    return [_text(term)], durations
+    return first, durations
 
 
-# Un seul bloc de 10 Mo (--list 10000) coûte des fautes de page et vide les caches : 7 ms de plus que par 50 lignes.
-LINES_PER_WRITE = 50
-# Au-delà de 1 Mio sur un terme unique, découper évite la copie line + "\n" (2,09 Go à 10B) et l'encodage en un bloc.
-WRITE_CHUNK = 1_048_576
+def _binary_stream(name):
+    """Rend le flux binaire brut de sys.<name> (.buffer si TextIOWrapper, sinon le flux lui-même).
+    Si le fd 1 ou 2 était fermé au lancement (stream is None), ouvre os.devnull en 'wb' paresseusement."""
+    stream = getattr(sys, name)
+    if stream is None:
+        import os  # ici seulement : 2,5 ms de démarrage sous -I -S que le chemin normal ne doit pas payer
+
+        stream = open(os.devnull, "wb")
+        setattr(sys, name, stream)
+        return stream
+    buf = getattr(stream, "buffer", None)
+    return buf if buf is not None else stream
+
+
+def _write_bytes_chunked(write, data):
+    if len(data) > WRITE_CHUNK:
+        view = memoryview(data)
+        for pos in range(0, len(data), WRITE_CHUNK):
+            write(view[pos : pos + WRITE_CHUNK])
+    else:
+        write(data)
+
+
+def _write_fibc_single(write, n, val):
+    bitlen = val.bit_length()
+    limbs = 0 if bitlen == 0 else ((bitlen - 1) >> 6) + 1
+    header = _FIBC_HEADER.pack(FIBC_MAGIC, FIBC_VERSION, n, bitlen)
+    if limbs == 0:
+        write(header)
+        return
+    nbytes = limbs << 3
+    payload = val.to_bytes(nbytes, "little")
+    if 24 + nbytes > WRITE_CHUNK:
+        write(header)
+        _write_bytes_chunked(write, payload)
+    else:
+        write(header + payload)
+
+
+def _stream_list(list_spec, fmt, precision, out_write):
+    mode = list_spec[0]
+    t0 = time.perf_counter()
+    if mode == "range":
+        _, start, end = list_spec
+        algo_name = "iterative"
+        terms_iter = iter_fib_range(start, end)
+    else:
+        _, indices = list_spec
+        algo_name = "fast"
+        terms_iter = ((k, fib(k, "fast")) for k in indices)
+
+    if fmt == "none":
+        for _ in terms_iter:
+            pass
+    elif fmt == "bin":
+        buf = bytearray()
+        pack = _FIBC_HEADER.pack
+        magic = FIBC_MAGIC
+        ver = FIBC_VERSION
+        for k, val in terms_iter:
+            bitlen = val.bit_length()
+            limbs = 0 if bitlen == 0 else ((bitlen - 1) >> 6) + 1
+            nbytes = limbs << 3
+            if 24 + nbytes >= STREAM_BUFFER:
+                if buf:
+                    out_write(bytes(buf))
+                    buf.clear()
+                out_write(pack(magic, ver, k, bitlen))
+                if nbytes:
+                    _write_bytes_chunked(out_write, val.to_bytes(nbytes, "little"))
+            else:
+                buf += pack(magic, ver, k, bitlen)
+                if nbytes:
+                    buf += val.to_bytes(nbytes, "little")
+                if len(buf) >= STREAM_BUFFER:
+                    out_write(bytes(buf))
+                    buf.clear()
+        if buf:
+            out_write(bytes(buf))
+            buf.clear()
+    else:  # fmt == "exp"
+        buf = bytearray()
+        for _, val in terms_iter:
+            buf += (format_exp(val, precision) + "\n").encode("ascii")
+            if len(buf) >= STREAM_BUFFER:
+                out_write(bytes(buf))
+                buf.clear()
+        if buf:
+            out_write(bytes(buf))
+            buf.clear()
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    return f"{algo_name} {elapsed_ms:.3f} ms\n"
 
 
 def main(args):
-    # L'aide l'emporte sur tout le reste, y compris à la place de la valeur de --algo.
+    # L'aide l'emporte sur tout le reste, y compris à la place de la valeur d'une option.
     if "--help" in args or "-h" in args:
-        sys.stdout.write(USAGE)
+        out = _binary_stream("stdout")
+        out.write(_USAGE_BYTES)
+        out.flush()
         return 0
     try:
-        algos, as_list, show_time, n = parse(args)
-        lines, durations = compute(algos, as_list, n)
-    except CliError as e:
-        sys.stderr.write(f"fib: {e}\n")
-        return e.code
-    write = sys.stdout.write
-    if len(lines) == 1:
-        line = lines[0]
-        if len(line) > WRITE_CHUNK:
-            for pos in range(0, len(line), WRITE_CHUNK):
-                write(line[pos : pos + WRITE_CHUNK])
-            write("\n")
+        algos, list_spec, fmt, precision, show_time, n = parse(args)
+        if list_spec is None:
+            term, durations = compute_single(algos, n)
         else:
-            write(line + "\n")
-    else:
-        for i in range(0, len(lines), LINES_PER_WRITE):
-            write("\n".join(lines[i : i + LINES_PER_WRITE]) + "\n")
-    # Les termes avant les durées, même sur un pipe qui fusionne stdout et stderr.
-    sys.stdout.flush()
+            term = durations = None
+    except CliError as e:
+        err = _binary_stream("stderr")
+        err.write(f"fib: {e}\n".encode("ascii"))
+        err.flush()
+        return e.code
+
+    if list_spec is None:
+        if fmt != "none":
+            out = _binary_stream("stdout")
+            if fmt == "bin":
+                _write_fibc_single(out.write, n, term)
+            else:
+                out.write((format_exp(term, precision) + "\n").encode("ascii"))
+            # Les termes avant les durées, même sur un pipe qui fusionne stdout et stderr.
+            out.flush()
+        if show_time:
+            err = _binary_stream("stderr")
+            err.write("".join(durations).encode("ascii"))
+            err.flush()
+        return 0
+
+    out = _binary_stream("stdout") if fmt != "none" else None
+    duration_line = _stream_list(list_spec, fmt, precision, None if out is None else out.write)
+    if out is not None:
+        out.flush()
     if show_time:
-        sys.stderr.write("".join(durations))
+        err = _binary_stream("stderr")
+        err.write(duration_line.encode("ascii"))
+        err.flush()
     return 0
 
 
 if __name__ == "__main__":
-    # F10 : ASCII et \n quel que soit l'environnement (PYTHONIOENCODING, Windows).
-    for name in ("stdout", "stderr"):
-        stream = getattr(sys, name)
-        if stream is None:
-            # Un fd 1 ou 2 fermé au lancement met le flux à None : /dev/null le remplace, et le code ne change pas, comme en Go, Rust et TS.
-            import os  # ici seulement : 2,5 ms de démarrage sous -S (mesuré), que le chemin normal ne doit pas payer
-
-            stream = open(os.devnull, "w", encoding="ascii", newline="\n")
-            setattr(sys, name, stream)
-        else:
-            stream.reconfigure(encoding="ascii", newline="\n")
     sys.exit(main(sys.argv[1:]))

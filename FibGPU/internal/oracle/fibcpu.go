@@ -3,37 +3,42 @@ package oracle
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
+	"io"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
-	maxFibCPUStderrBytes = 64 * 1024
-	fibCPUWaitDelay      = 5 * time.Second
+	// MaxFibCPUParityN is the maximum Fibonacci index supported for full FibCPU binary parity.
+	MaxFibCPUParityN     uint64 = 100_000_000
+	maxFibCPUStderrBytes        = 64 * 1024
+	fibCPUWaitDelay             = 5 * time.Second
+	fibcHeaderSize              = 24
+	fibcStreamChunkBytes        = 64 * 1024
 )
 
 var (
 	// ErrFibCPUNotFound indicates the local fibcalc binary could not be located.
 	ErrFibCPUNotFound = errors.New("fibcalc binary not found")
-	// ErrFibCPUFailed indicates fibcalc ran and returned an error or malformed output.
+	// ErrFibCPUFailed indicates fibcalc ran and returned an error or malformed FIBC v1 output.
 	ErrFibCPUFailed = errors.New("fibcalc execution failed")
 )
 
-// FibCPURunner executes a local fibcalc invocation for testability and production use.
+// FibCPURunner executes a local fibcalc invocation returning raw stdout bytes and bounded stderr.
 type FibCPURunner interface {
-	Run(ctx context.Context, bin string, args ...string) (stdout string, stderr string, err error)
+	Run(ctx context.Context, bin string, args ...string) (stdout []byte, stderr string, err error)
 }
-
-type execFibCPURunner struct{}
 
 type limitedBuffer struct {
 	buf bytes.Buffer
@@ -52,21 +57,7 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (execFibCPURunner) Run(ctx context.Context, bin string, args ...string) (stdout, stderr string, err error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.WaitDelay = fibCPUWaitDelay
-	var outBuf bytes.Buffer
-	errBuf := limitedBuffer{cap: maxFibCPUStderrBytes}
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err = cmd.Run()
-	return outBuf.String(), errBuf.buf.String(), err
-}
-
-// FibCPUAdapter invokes the local FibCPU fibcalc binary with named flags only.
+// FibCPUAdapter invokes the local FibCPU fibcalc binary in canonical FIBC v1 binary mode.
 type FibCPUAdapter struct {
 	Runner FibCPURunner
 }
@@ -114,329 +105,146 @@ func checkBinaryPath(path string) (string, error) {
 	return path, nil
 }
 
-// CrossCheckLastDigits18 runs `<fibcalc> -n <N> -last-digits 18 -q -machine` and validates
-// the 18 zero-padded ASCII decimal digits returned on stdout.
-func (a FibCPUAdapter) CrossCheckLastDigits18(ctx context.Context, bin string, n uint64) (string, error) {
+// ComputeFIBCSHA256 runs `<fibcalc> -n <N> -algo fast -format bin -q`, validates the canonical
+// FIBC v1 binary frame emitted on stdout in O(1) memory, and returns its lowercase SHA-256 hex digest.
+func (a FibCPUAdapter) ComputeFIBCSHA256(ctx context.Context, bin string, n uint64) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	if bin == "" {
 		return "", fmt.Errorf("%w: empty fibcalc path; pass --fibcpu-bin PATH or --no-fibcpu", ErrFibCPUNotFound)
 	}
-	runner := a.Runner
-	if runner == nil {
-		runner = execFibCPURunner{}
-	}
-	stdout, stderr, err := runner.Run(ctx, bin,
+	args := []string{
 		"-n", strconv.FormatUint(n, 10),
-		"-last-digits", "18",
+		"-algo", "fast",
+		"-format", "bin",
 		"-q",
-		"-machine",
-	)
+	}
+
+	if a.Runner != nil {
+		stdout, stderr, err := a.Runner.Run(ctx, bin, args...)
+		if err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", fmt.Errorf("%w: %w (%s)", ErrFibCPUFailed, err, strings.TrimSpace(stderr))
+		}
+		shaHex, hErr := hashValidatedFIBCStream(ctx, bytes.NewReader(stdout), n)
+		if hErr != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", fmt.Errorf("%w: %w", ErrFibCPUFailed, hErr)
+		}
+		return shaHex, nil
+	}
+
+	return streamFibCalcFIBC(ctx, bin, args, n)
+}
+
+func streamFibCalcFIBC(ctx context.Context, bin string, args []string, expectedN uint64) (string, error) {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = fibCPUWaitDelay
+	errBuf := limitedBuffer{cap: maxFibCPUStderrBytes}
+	cmd.Stderr = &errBuf
+	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
+		return "", fmt.Errorf("%w: stdout pipe: %w", ErrFibCPUFailed, err)
+	}
+	if startErr := cmd.Start(); startErr != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("%w: %w (%s)", ErrFibCPUFailed, err, strings.TrimSpace(stderr))
+		return "", fmt.Errorf("%w: %w", ErrFibCPUFailed, startErr)
 	}
-	digits := strings.TrimSpace(stdout)
-	if len(digits) != 18 || !isAllDigits(digits) {
-		return "", fmt.Errorf("%w: unexpected fibcalc -last-digits 18 output %q", ErrFibCPUFailed, digits)
+
+	shaHex, hashErr := hashValidatedFIBCStream(ctx, stdoutPipe, expectedN)
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
-	return digits, nil
+	if waitErr != nil {
+		return "", fmt.Errorf("%w: %w (%s)", ErrFibCPUFailed, waitErr, strings.TrimSpace(errBuf.buf.String()))
+	}
+	if hashErr != nil {
+		return "", fmt.Errorf("%w: %w", ErrFibCPUFailed, hashErr)
+	}
+	return shaHex, nil
 }
 
-// ComputeFullBigInt runs `<fibcalc> -n <N> -algo fast -q -machine` and parses F(n) into *big.Int.
-func (a FibCPUAdapter) ComputeFullBigInt(ctx context.Context, bin string, n uint64) (*big.Int, error) {
-	if ctx == nil {
-		ctx = context.Background()
+func hashValidatedFIBCStream(ctx context.Context, r io.Reader, expectedN uint64) (string, error) {
+	var rawHdr [fibcHeaderSize]byte
+	if _, err := io.ReadFull(r, rawHdr[:]); err != nil {
+		return "", fmt.Errorf("truncated FIBC header: %w", err)
 	}
-	if bin == "" {
-		return nil, fmt.Errorf("%w: empty fibcalc path; pass --fibcpu-bin PATH or --no-fibcpu", ErrFibCPUNotFound)
+	if string(rawHdr[0:4]) != "FIBC" {
+		return "", fmt.Errorf("bad FIBC magic %x", rawHdr[0:4])
 	}
-	runner := a.Runner
-	if runner == nil {
-		runner = execFibCPURunner{}
+	if ver := binary.LittleEndian.Uint32(rawHdr[4:8]); ver != 1 {
+		return "", fmt.Errorf("unsupported FIBC version %d", ver)
 	}
-	stdout, stderr, err := runner.Run(ctx, bin,
-		"-n", strconv.FormatUint(n, 10),
-		"-algo", "fast",
-		"-q",
-		"-machine",
-	)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	hdrN := binary.LittleEndian.Uint64(rawHdr[8:16])
+	if hdrN != expectedN {
+		return "", fmt.Errorf("FIBC header n=%d != requested %d", hdrN, expectedN)
+	}
+	bitlen := binary.LittleEndian.Uint64(rawHdr[16:24])
+	if (bitlen == 0) != (hdrN == 0) {
+		return "", fmt.Errorf("invalid FIBC header (n=%d bitlen=%d)", hdrN, bitlen)
+	}
+
+	hasher := sha256.New()
+	_, _ = hasher.Write(rawHdr[:])
+
+	var limbs uint64
+	if bitlen > 0 {
+		limbs = (bitlen-1)/64 + 1
+	}
+	if limbs > 0 {
+		if err := hashValidatedFIBCPayload(ctx, r, hasher, limbs, bitlen); err != nil {
+			return "", err
 		}
-		return nil, fmt.Errorf("%w: %w (%s)", ErrFibCPUFailed, err, strings.TrimSpace(stderr))
 	}
-	dec := strings.TrimSpace(stdout)
-	if dec == "" {
-		return nil, fmt.Errorf("%w: malformed fibcalc decimal output", ErrFibCPUFailed)
+
+	var extra [1]byte
+	if nExtra, eErr := r.Read(extra[:]); nExtra > 0 {
+		return "", errors.New("unexpected trailing bytes after FIBC payload")
+	} else if eErr != nil && !errors.Is(eErr, io.EOF) {
+		return "", eErr
 	}
-	val, pErr := parseDecimalBigIntContext(ctx, dec)
-	if pErr != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: %w", ErrFibCPUFailed, pErr)
-	}
-	return val, nil
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-const (
-	// decimalChunkDigits fits 19 base-10 digits exactly inside uint64 (10^19 < 2^64).
-	decimalChunkDigits = 19
-	// decimalLeafChunks groups 16 chunks of 19 digits (304 digits) per base leaf big.Int.
-	decimalLeafChunks = 16
-	decimalLeafDigits = decimalChunkDigits * decimalLeafChunks
-	ten19Uint64       = uint64(10_000_000_000_000_000_000)
-)
+func hashValidatedFIBCPayload(ctx context.Context, r io.Reader, hasher io.Writer, limbs, bitlen uint64) error {
+	buf := make([]byte, fibcStreamChunkBytes)
+	const chunkLimbs = uint64(fibcStreamChunkBytes / 8)
+	remaining := limbs
+	var topLimb uint64
 
-// parseDecimalBigIntContext validates ASCII digits and converts dec to *big.Int using
-// bottom-up power-of-2 pairing with a single squaring per level (zero big.Int.Exp calls),
-// parallelized across GOMAXPROCS workers and responsive to ctx cancellation.
-func parseDecimalBigIntContext(ctx context.Context, dec string) (*big.Int, error) {
-	if dec == "" {
-		return nil, errors.New("empty decimal string")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(dec) <= decimalChunkDigits {
-		v, ok := parseDigitsUint64(dec)
-		if !ok {
-			return nil, errors.New("malformed fibcalc decimal output")
-		}
-		return new(big.Int).SetUint64(v), nil
-	}
-	if len(dec) <= decimalLeafDigits {
-		v, ok := parseDecimalLeaf(dec)
-		if !ok {
-			return nil, errors.New("malformed fibcalc decimal output")
-		}
-		return v, nil
-	}
-
-	leaves, err := parseDecimalLeavesParallel(ctx, dec)
-	if err != nil {
-		return nil, err
-	}
-	return reduceDecimalLeaves(ctx, leaves)
-}
-
-func parseDigitsUint64(s string) (uint64, bool) {
-	if s == "" || len(s) > decimalChunkDigits {
-		return 0, false
-	}
-	var v uint64
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-		v = v*10 + uint64(c-'0')
-	}
-	return v, true
-}
-
-func parseDecimalLeaf(s string) (*big.Int, bool) {
-	rem := len(s) % decimalChunkDigits
-	acc := new(big.Int)
-	pos := 0
-	if rem > 0 {
-		v, ok := parseDigitsUint64(s[:rem])
-		if !ok {
-			return nil, false
-		}
-		acc.SetUint64(v)
-		pos = rem
-	}
-	var (
-		ten19 = new(big.Int).SetUint64(ten19Uint64)
-		chunk = new(big.Int)
-	)
-	for pos < len(s) {
-		v, ok := parseDigitsUint64(s[pos : pos+decimalChunkDigits])
-		if !ok {
-			return nil, false
-		}
-		if acc.Sign() != 0 {
-			acc.Mul(acc, ten19)
-		}
-		chunk.SetUint64(v)
-		acc.Add(acc, chunk)
-		pos += decimalChunkDigits
-	}
-	return acc, true
-}
-
-func parseDecimalLeavesParallel(ctx context.Context, dec string) ([]*big.Int, error) {
-	// Align full decimalLeafDigits blocks from the least-significant (right) end
-	// so every pair merge at level L multiplies by exact 10^(decimalLeafDigits * 2^L).
-	nLeaves := (len(dec) + decimalLeafDigits - 1) / decimalLeafDigits
-	firstLen := len(dec) - (nLeaves-1)*decimalLeafDigits
-	leaves := make([]*big.Int, nLeaves)
-
-	workers := min(runtime.GOMAXPROCS(0), nLeaves)
-	if workers <= 1 || nLeaves < 8 {
-		return parseDecimalLeavesRange(ctx, dec, firstLen, leaves)
-	}
-
-	var (
-		wg       sync.WaitGroup
-		errOnce  sync.Once
-		firstErr error
-	)
-	chunkSize := (nLeaves + workers - 1) / workers
-	for w := 0; w < workers; w++ {
-		lo := w * chunkSize
-		if lo >= nLeaves {
-			break
-		}
-		hi := min(lo+chunkSize, nLeaves)
-		wg.Add(1)
-		go func(start, end int) {
-			defer wg.Done()
-			for idx := start; idx < end; idx++ {
-				if cErr := ctx.Err(); cErr != nil {
-					errOnce.Do(func() { firstErr = cErr })
-					return
-				}
-				sub := leafSlice(dec, firstLen, idx)
-				v, ok := parseDecimalLeaf(sub)
-				if !ok {
-					errOnce.Do(func() { firstErr = errors.New("malformed fibcalc decimal output") })
-					return
-				}
-				leaves[idx] = v
-			}
-		}(lo, hi)
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	return leaves, nil
-}
-
-func parseDecimalLeavesRange(ctx context.Context, dec string, firstLen int, leaves []*big.Int) ([]*big.Int, error) {
-	for idx := range leaves {
-		if cErr := ctx.Err(); cErr != nil {
-			return nil, cErr
-		}
-		v, ok := parseDecimalLeaf(leafSlice(dec, firstLen, idx))
-		if !ok {
-			return nil, errors.New("malformed fibcalc decimal output")
-		}
-		leaves[idx] = v
-	}
-	return leaves, nil
-}
-
-func leafSlice(dec string, firstLen, idx int) string {
-	if idx == 0 {
-		return dec[:firstLen]
-	}
-	start := firstLen + (idx-1)*decimalLeafDigits
-	return dec[start : start+decimalLeafDigits]
-}
-
-var (
-	baseLeafPow10Once sync.Once
-	baseLeafPow10Val  *big.Int
-)
-
-func getBaseLeafPow10() *big.Int {
-	baseLeafPow10Once.Do(func() {
-		p := new(big.Int).SetUint64(ten19Uint64)
-		// decimalLeafChunks = 16 = 2^4 => 4 squarings produce exact 10^304.
-		for i := 0; i < 4; i++ {
-			p.Mul(p, p)
-		}
-		baseLeafPow10Val = p
-	})
-	return baseLeafPow10Val
-}
-
-func reduceDecimalLeaves(ctx context.Context, cur []*big.Int) (*big.Int, error) {
-	pow := getBaseLeafPow10()
-	for len(cur) > 1 {
+	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
-		// Pair from the right so every pair's right child has exact width decimalLeafDigits * 2^level.
-		// If len(cur) is odd, cur[0] (the leftmost partial/full block) carries forward unmodified.
-		offset := len(cur) & 1
-		pairs := len(cur) / 2
-		next := make([]*big.Int, offset+pairs)
-		if offset == 1 {
-			next[0] = cur[0]
+		batch := min(remaining, chunkLimbs)
+		nBytes := int(batch * 8)
+		if _, err := io.ReadFull(r, buf[:nBytes]); err != nil {
+			return fmt.Errorf("truncated FIBC payload: %w", err)
 		}
-		if err := mergeDecimalLevel(ctx, cur, next, offset, pairs, pow); err != nil {
-			return nil, err
+		_, _ = hasher.Write(buf[:nBytes])
+		remaining -= batch
+		if remaining == 0 {
+			topLimb = binary.LittleEndian.Uint64(buf[nBytes-8 : nBytes])
 		}
-		cur = next
-		if len(cur) > 1 {
-			pow = new(big.Int).Mul(pow, pow)
-		}
-	}
-	return cur[0], nil
-}
-
-func mergeDecimalLevel(ctx context.Context, cur, next []*big.Int, offset, pairs int, pow *big.Int) error {
-	workers := min(runtime.GOMAXPROCS(0), pairs)
-	if workers <= 1 || pairs < 2 {
-		for p := 0; p < pairs; p++ {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			hi := cur[offset+2*p]
-			lo := cur[offset+2*p+1]
-			hi.Mul(hi, pow)
-			hi.Add(hi, lo)
-			next[offset+p] = hi
-		}
-		return nil
 	}
 
-	var (
-		wg       sync.WaitGroup
-		errOnce  sync.Once
-		firstErr error
-	)
-	chunk := (pairs + workers - 1) / workers
-	for w := 0; w < workers; w++ {
-		loP := w * chunk
-		if loP >= pairs {
-			break
-		}
-		hiP := min(loP+chunk, pairs)
-		wg.Add(1)
-		go func(start, end int) {
-			defer wg.Done()
-			for p := start; p < end; p++ {
-				if err := ctx.Err(); err != nil {
-					errOnce.Do(func() { firstErr = err })
-					return
-				}
-				hi := cur[offset+2*p]
-				lo := cur[offset+2*p+1]
-				hi.Mul(hi, pow)
-				hi.Add(hi, lo)
-				next[offset+p] = hi
-			}
-		}(loP, hiP)
+	if topLimb == 0 {
+		return errors.New("FIBC leading zero limb")
 	}
-	wg.Wait()
-	return firstErr
-}
-
-func isAllDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
+	actualBits := 64*(limbs-1) + uint64(bits.Len64(topLimb))
+	if actualBits != bitlen {
+		return fmt.Errorf("FIBC bitlen mismatch (header=%d actual=%d)", bitlen, actualBits)
 	}
-	return s != ""
+	return nil
 }

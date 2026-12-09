@@ -52,11 +52,11 @@ import json, sys
 
 data = json.loads(sys.argv[1])
 checks = [
-    ("schema_version", data.get("schema_version") == 1),
+    ("schema_version", data.get("schema_version") == 2),
     ("verified", data.get("verified") is True),
     ("bitlen", data.get("bitlen") == 694241),
     ("num_limbs", data.get("num_limbs") == 10848),
-    ("top18_digits", data.get("top18_digits") == "195328212870775773"),
+    ("sci", data.get("sci") == "1.953282e+208987"),
     ("challenge_primes_count", data.get("challenge_primes_count") == 8),
     ("cassini_ok", data.get("cassini_ok") is True),
     ("doubling_ok", data.get("doubling_ok") is True),

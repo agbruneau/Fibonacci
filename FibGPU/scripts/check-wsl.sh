@@ -87,15 +87,20 @@ done
 echo "OK: SHA-256 parity verified on {0, 1, 2, 93, 94, 1000, 10^6, 10^7}"
 
 ./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" \
-    --export-bin "${TMP_DIR}/fib_1000.fibc.zst" --zstd \
-    --export-dec "${TMP_DIR}/fib_1000.dec" -q 1000 >/dev/null
+    --export-bin "${TMP_DIR}/fib_1000.fibc.zst" --zstd -q 1000 >/dev/null
 ./build/fibgpu verify --parity --fibcpu-bin "${FIBCPU_BIN}" -q "${TMP_DIR}/fib_1000.fibc.zst" >/dev/null
-"${FIBCPU_BIN}" -n 1000 -algo fast -q -machine > "${TMP_DIR}/fib_1000.fibcpu.dec"
-diff -u "${TMP_DIR}/fib_1000.fibcpu.dec" "${TMP_DIR}/fib_1000.dec"
-echo "OK: --export-bin --zstd + verify --parity + --export-dec verified on n=1000"
+"${FIBCPU_BIN}" -n 1000 -algo fast -format bin -q > "${TMP_DIR}/fib_1000.fibcpu.fibc"
+./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" \
+    --export-bin "${TMP_DIR}/fib_1000.fibgpu.fibc" -q 1000 >/dev/null
+cmp "${TMP_DIR}/fib_1000.fibcpu.fibc" "${TMP_DIR}/fib_1000.fibgpu.fibc"
+echo "OK: --export-bin --zstd + verify --parity + FIBC v1 byte parity verified on n=1000"
+
+./build/fibgpu list --engine cpu-flint --format bin --export-bin "${TMP_DIR}/list_0_1000.fibc" --json -q 0..1000 >/dev/null
+./build/fibgpu list --engine cpu-flint --sci --precision 7 -q 0,1,10,94,1000 >/dev/null
+echo "OK: fibgpu list range (bin) and arbitrary values (sci) verified"
 
 GOLDEN_JSON="../FibCPU/internal/fibonacci/testdata/fibonacci_golden.json"
-python3 - "${GOLDEN_JSON}" "${TMP_DIR}/golden.pairs" <<'PYEOF'
+python3 - "${GOLDEN_JSON}" "${TMP_DIR}/golden.triples" <<'PYEOF'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     cases = json.load(fh)
@@ -103,21 +108,22 @@ if len(cases) != 26:
     raise SystemExit(f"expected 26 golden cases, got {len(cases)}")
 with open(sys.argv[2], "w", encoding="utf-8") as out:
     for item in cases:
-        out.write(f"{item['n']} {item['result']}\n")
+        out.write(f"{item['n']} {item['bitlen']} {item['fibc_sha256']}\n")
 PYEOF
 
 golden_count=0
-while read -r gn gres; do
-    dec_file="${TMP_DIR}/golden_${gn}.dec"
-    ./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" --export-dec "${dec_file}" -q "${gn}" >/dev/null
-    got_dec="$(tr -d '\n' < "${dec_file}")"
-    if [ "${got_dec}" != "${gres}" ]; then
-        echo "FAIL: golden mismatch at n=${gn}" >&2
-        exit 1
-    fi
+while read -r gn gbits gsha; do
+    run_out="$(./build/fibgpu run --target local --engine cpu-flint --fibcpu-bin "${FIBCPU_BIN}" --json -q "${gn}")"
+    python3 - "${run_out}" "${gn}" "${gbits}" "${gsha}" <<'PYEOF'
+import json, sys
+d = json.loads(sys.argv[1])
+n, bits, sha = int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+if d.get("schema_version") != 2 or d.get("bitlen") != bits or d.get("sha256") != sha or not d.get("verified"):
+    raise SystemExit(f"FAIL: golden binary mismatch at n={n}: got {d}, want bitlen={bits} sha={sha}")
+PYEOF
     golden_count=$((golden_count + 1))
-done < "${TMP_DIR}/golden.pairs"
-echo "OK: all ${golden_count} cases from fibonacci_golden.json verified"
+done < "${TMP_DIR}/golden.triples"
+echo "OK: all ${golden_count} binary FIBC cases from fibonacci_golden.json verified"
 
 # Step 3: CUDA engine build and host unit tests (0 CU; GPU tests run only if nvidia-smi succeeds).
 step "3. cuda engine gate"

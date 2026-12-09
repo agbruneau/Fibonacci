@@ -110,6 +110,92 @@ func ReadHeader(r io.Reader) (Header, [HeaderSize]byte, error) {
 	return hdr, raw, nil
 }
 
+// ReadHeaderOrEOF reads a 24-byte header from r, returning io.EOF cleanly if zero bytes
+// remain before the next frame boundary, or ErrInvalidFormat on partial/invalid header.
+func ReadHeaderOrEOF(r io.Reader) (Header, [HeaderSize]byte, error) {
+	var raw [HeaderSize]byte
+	nRead, err := io.ReadFull(r, raw[:])
+	if err != nil {
+		if nRead == 0 && errors.Is(err, io.EOF) {
+			return Header{}, raw, io.EOF
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return Header{}, raw, fmt.Errorf("%w: truncated stream (%w)", ErrInvalidFormat, err)
+		}
+		return Header{}, raw, fmt.Errorf("%w: %w", ErrReadIO, err)
+	}
+	hdr, vErr := ValidateHeader(raw)
+	if vErr != nil {
+		return Header{}, raw, vErr
+	}
+	return hdr, raw, nil
+}
+
+// ReadFrameBigInt reads one FIBC v1 frame from a multi-frame stream without asserting EOF after it.
+// Returns io.EOF cleanly at a frame boundary when the stream is exhausted.
+func ReadFrameBigInt(r io.Reader) (uint64, *big.Int, error) {
+	hdr, _, err := ReadHeaderOrEOF(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	if hdr.Limbs == 0 {
+		return hdr.N, new(big.Int), nil
+	}
+	words, wErr := readWordsStreamed(r, hdr.Limbs, hdr.Bitlen)
+	if wErr != nil {
+		return 0, nil, wErr
+	}
+	return hdr.N, finalizeBigIntWords(words), nil
+}
+
+// ReadTopWindow reads the 24-byte header and up to the 8 most significant limbs of an
+// uncompressed single-frame FIBC v1 file in O(1) I/O using Seek.
+func ReadTopWindow(rs io.ReadSeeker) (Header, []uint64, error) {
+	if rs == nil {
+		return Header{}, nil, fmt.Errorf("%w: nil seeker", ErrInvalidFormat)
+	}
+	if _, err := rs.Seek(0, io.SeekStart); err != nil {
+		return Header{}, nil, fmt.Errorf("%w: %w", ErrReadIO, err)
+	}
+	hdr, _, err := ReadHeader(rs)
+	if err != nil {
+		return Header{}, nil, err
+	}
+	totalSize, err := rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return Header{}, nil, fmt.Errorf("%w: %w", ErrReadIO, err)
+	}
+	wantSize, err := ExpectedByteLen(hdr.Bitlen)
+	if err != nil {
+		return Header{}, nil, err
+	}
+	if totalSize < 0 || uint64(totalSize) != wantSize {
+		return Header{}, nil, fmt.Errorf("%w: file size %d != expected %d", ErrInvalidFormat, totalSize, wantSize)
+	}
+	if hdr.Limbs == 0 {
+		return hdr, nil, nil
+	}
+
+	const maxWindowLimbs uint64 = 8
+	keep := min(hdr.Limbs, maxWindowLimbs)
+	offset := int64(HeaderSize) + int64(hdr.Limbs-keep)*8
+	if _, err := rs.Seek(offset, io.SeekStart); err != nil {
+		return Header{}, nil, fmt.Errorf("%w: %w", ErrReadIO, err)
+	}
+	var raw [maxWindowLimbs * 8]byte
+	if err := readExact(rs, raw[:keep*8]); err != nil {
+		return Header{}, nil, err
+	}
+	topLimbs := make([]uint64, keep)
+	for i := uint64(0); i < keep; i++ {
+		topLimbs[i] = binary.LittleEndian.Uint64(raw[i*8 : (i+1)*8])
+	}
+	if err := validateTopLimb(hdr.Limbs, hdr.Bitlen, topLimbs[keep-1]); err != nil {
+		return Header{}, nil, err
+	}
+	return hdr, topLimbs, nil
+}
+
 // WriteBigInt encodes (n, val) as a canonical FIBC v1 stream to w.
 func WriteBigInt(w io.Writer, n uint64, val *big.Int) error {
 	if val == nil || val.Sign() < 0 {
