@@ -1,5 +1,12 @@
-// Calcule les termes de la suite de Fibonacci : BigInt pour un terme, addition décimale à la main pour la liste.
+// Calcule les termes de la suite de Fibonacci : BigInt jusqu'à NTT_FROM, NTT décimal base 10^8 au-delà, addition décimale pour la liste.
+import { computeDoublingDecimal, computeMatrixDecimal, type DecimalSink } from './ntt.ts';
+
 export type Algo = 'iterative' | 'matrix' | 'fast';
+export type { DecimalSink };
+
+// Seuil mesuré sous Node 26 (Windows x64) où le NTT base 10^8 bat BigInt + toString(10) (440 ms vs 444 ms à 10M, 1,76 s vs ~7,5 s à 100M)
+// tout en gardant BigInt à 1M (22-30 ms vs 77 ms) et en éliminant les limites V8 BigInt (2^30 bits) et String (536 870 888 car.) jusqu'à 10B.
+export const NTT_FROM = 8_000_000;
 
 // Applique la définition indice par indice, avec deux termes consécutifs en mémoire.
 function iterative(n: number): bigint {
@@ -11,46 +18,60 @@ function iterative(n: number): bigint {
 
 // [[1,1],[1,0]]^k = [[F(k+1), F(k)], [F(k), F(k-1)]] est symétrique : trois coefficients (a, b, c) suffisent.
 // Du poids fort au poids faible : un carré par bit, puis un bit à 1 multiplie par Q, ce qui ne coûte que des additions.
-function matrix(n: number): bigint {
+function matrix(n: number, out?: DecimalSink): bigint {
+  if (out !== undefined && n >= NTT_FROM) {
+    computeMatrixDecimal(n, out);
+    return 0n;
+  }
   let [a, b, c] = [1n, 0n, 1n]; // k = 0 : la matrice identité
   const bits = n.toString(2);
-  for (const bit of bits.slice(0, -1)) {
+  // Parcours par indice sur bits : évite slice() et l'itérateur de chaîne, sans aucun opérateur bitwise 32 bits sur n.
+  for (let i = 0; i < bits.length - 1; i++) {
     // Trois carrés, aucun produit : le nouveau b = a' − c' = a² − c² = b(a + c), avec les anciens a, b, c et a − c = b.
     const [aa, bb, cc] = [a * a, b * b, c * c];
     [a, c] = [aa + bb, bb + cc];
     b = a - c;
-    if (bit === '1') [a, b, c] = [a + b, a, b]; // fois [[1,1],[1,0]]
+    if (bits.charCodeAt(i) === 49) [a, b, c] = [a + b, a, b]; // fois [[1,1],[1,0]]
   }
-  // Dernier bit : seul F(n) est utile. À 0, c'est b du carré, b(a + c); à 1, c'est a du carré, a² + b².
-  return bits.endsWith('0') ? b * (a + c) : a * a + b * b;
+  // Dernier bit : seul F(n) est utile. À 0, b·(a + c); à 1, identité de Cassini a·(a + c) − (−1)^k (un seul produit au lieu de deux carrés).
+  return bits.charCodeAt(bits.length - 1) === 48
+    ? b * (a + c)
+    : a * (a + c) + (bits.length > 1 && bits.charCodeAt(bits.length - 2) === 49 ? 1n : -1n);
 }
 
 // Doublement rapide par la suite de Lucas L : F(2k) = F(k)·L(k) et L(2k) = L(k)² − 2(−1)^k, du poids fort au faible.
 // Un bit à 1 avance d'un cran : F(m+1) = (F(m) + L(m)) / 2 et L(m+1) = (5F(m) + L(m)) / 2, des divisions exactes.
-function fast(n: number): bigint {
+function fast(n: number, out?: DecimalSink): bigint {
+  if (out !== undefined && n >= NTT_FROM) {
+    computeDoublingDecimal(n, out);
+    return 0n;
+  }
   const bits = n.toString(2);
   let f = 0n; // F(k)
   let l = 2n; // L(k)
   let sign = 1n; // (-1)^k
-  for (const bit of bits.slice(0, -1)) {
+  // Parcours par indice sur bits : évite slice() et l'itérateur de chaîne, sans aucun opérateur bitwise 32 bits sur n.
+  for (let i = 0; i < bits.length - 1; i++) {
     const even = f * l; // F(2k)
     const lucas = l * l - 2n * sign; // L(2k)
-    if (bit === '0') [f, l, sign] = [even, lucas, 1n];
+    if (bits.charCodeAt(i) === 48) [f, l, sign] = [even, lucas, 1n];
     else [f, l, sign] = [(even + lucas) >> 1n, (5n * even + lucas) >> 1n, -1n];
   }
-  // Dernier bit : seul F(n) est utile, donc ni L(n) ni, pour un bit à 0, le carré.
-  const even = f * l;
-  return bits.endsWith('0') ? even : (even + l * l - 2n * sign) >> 1n;
+  // Dernier bit : à 0, F(2k) = F·L; à 1, F(2k+1) = (L·(F + L) − 2(−1)^k) / 2, un seul produit au lieu de deux.
+  return bits.charCodeAt(bits.length - 1) === 48 ? f * l : (l * (f + l) - 2n * sign) >> 1n;
 }
 
 function checkIndex(n: number): void {
-  if (!Number.isInteger(n) || n < 0) throw new RangeError(`indice invalide : ${n}`);
+  // Number.isSafeInteger rejette aussi les entiers >= 2^53 où i++ bouclerait à l'infini et toString(2) perdrait des bits.
+  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`indice invalide : ${n}`);
 }
 
 const BASE = 10_000; // limbes de 4 chiffres : une somme de deux limbes et d'une retenue tient dans un int32
+let asciiCache: Uint32Array | undefined;
 
-// Écriture ASCII de 0000 à 9999, 4 octets chacune : un limbe indexe la table, sans division ni padStart.
-function asciiTable(): Uint32Array {
+// Écriture ASCII de 0000 à 9999, 4 octets chacune, mise en cache paresseusement (zéro coût au démarrage, aucune reconstruction).
+export function asciiTable(): Uint32Array {
+  if (asciiCache !== undefined) return asciiCache;
   const table = new Uint32Array(BASE);
   const bytes = new Uint8Array(table.buffer);
   let p = 0;
@@ -63,6 +84,7 @@ function asciiTable(): Uint32Array {
           bytes[p++] = d1;
           bytes[p++] = d0;
         }
+  asciiCache = table;
   return table;
 }
 
@@ -102,13 +124,16 @@ export function fibList(n: number): string[] {
     while (bytes[start] === 0x30) start++;
     return bytes.toString('latin1', start, size * 4);
   };
-  const terms = ['0', '1'].slice(0, n + 1);
+  // Préalloue n + 1 entrées pour éviter les réallocations progressives du tableau de sortie.
+  const terms = new Array<string>(n + 1);
+  terms[0] = '0';
+  if (n >= 1) terms[1] = '1';
   for (let i = 2; i <= n; i += 2) {
     addInPlaceAndEncode(a, b); // F(i)
-    terms.push(lastTermText());
+    terms[i] = lastTermText();
     if (i < n) {
       addInPlaceAndEncode(b, a); // F(i+1)
-      terms.push(lastTermText());
+      terms[i + 1] = lastTermText();
     }
   }
   return terms;
@@ -118,12 +143,12 @@ export function fibList(n: number): string[] {
 // Lecture seule par le type seulement (aucun coût à l'exécution) : une affectation `algos.matrix = …` est une erreur de
 // `tsc`, et seuls ces espions la convertissent en `Record` pour écrire. Pas de `Object.freeze` : il ferait rougir les
 // espions à tort. La seam du PRD § 5 reste fib et fibList.
-export const algos: Readonly<Record<Algo, (n: number) => bigint>> = { iterative, matrix, fast };
+export const algos: Readonly<Record<Algo, (n: number, out?: DecimalSink) => bigint>> = { iterative, matrix, fast };
 
-/** Rend F(n) par l'algorithme algo.
- * Lève TypeError pour un algorithme inconnu, RangeError pour un indice qui n'est pas un entier >= 0. */
-export function fib(n: number, algo: Algo): bigint {
+/** Rend F(n) par l'algorithme algo (ou remplit out en base 10^8 au-delà de NTT_FROM).
+ * Lève TypeError pour un algorithme inconnu, RangeError pour un indice qui n'est pas un entier sûr >= 0. */
+export function fib(n: number, algo: Algo, out?: DecimalSink): bigint {
   if (!Object.hasOwn(algos, algo)) throw new TypeError(`algorithme inconnu : ${algo}`);
   checkIndex(n);
-  return algos[algo](n);
+  return algos[algo](n, out);
 }
