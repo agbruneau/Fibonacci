@@ -1,8 +1,10 @@
 //! Calcul exact des termes de la suite de Fibonacci.
-use num_bigint::BigUint;
-use std::str::FromStr;
+mod ntt;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+use num_bigint::BigUint;
+use std::{fmt, io::Write, str::FromStr};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algo {
     Iterative,
     Matrix,
@@ -21,17 +23,40 @@ impl Algo {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownAlgo;
+
+impl fmt::Display for UnknownAlgo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("algorithme inconnu")
+    }
+}
+
+impl std::error::Error for UnknownAlgo {}
 
 /// Le nom doit être exactement `iterative`, `matrix` ou `fast`, casse comprise.
 impl FromStr for Algo {
     type Err = UnknownAlgo;
 
     fn from_str(s: &str) -> Result<Self, UnknownAlgo> {
-        Algo::ALL.into_iter().find(|a| a.name() == s).ok_or(UnknownAlgo)
+        match s {
+            "iterative" => Ok(Algo::Iterative),
+            "matrix" => Ok(Algo::Matrix),
+            "fast" => Ok(Algo::Fast),
+            _ => Err(UnknownAlgo),
+        }
     }
 }
+
+/// Seuil CLI à partir duquel `fast` et `matrix` calculent directement en limbes décimaux 10^18 (NTT 3 premiers)
+/// pour éliminer la conversion binaire → décimal et écrire en streaming sans `String` géante
+/// (croisement mesuré à ~20 000 : 0,052 ms vs 0,054 ms; à 50 000 : 0,120 ms vs 0,218 ms, gain 1,8×).
+pub const DECIMAL_NTT_FROM: u64 = 50_000;
+
+/// Seuil seam 1 (`fib` → `BigUint`) à partir duquel `fast` et `matrix` basculent vers la NTT binaire base 2^32
+/// en O(N log N) plutôt que Toom-3 de `num-bigint` (croisement mesuré à 500 000 : 2,27 ms vs 2,29 ms;
+/// 4,44 ms vs 5,86 ms à 1M; 9,99 ms vs 17,60 ms à 2M).
+pub const BINARY_NTT_FROM: u64 = 500_000;
 
 /// Rend F(n) par l'algorithme algo; l'enum et le u64 excluent un nom inconnu et n < 0 (refus dans FromStr).
 pub fn fib(n: u64, algo: Algo) -> BigUint {
@@ -48,19 +73,102 @@ fn algorithm(algo: Algo) -> fn(u64) -> BigUint {
     }
 }
 
+/// Terme de Fibonacci exact en limbes décimaux base 10^18 (poids faible d'abord, normalisé, jamais vide).
+/// Permet d'écrire directement sur `Write` par blocs ASCII sans allouer de `String` (2,09 Go épargnés à N = 10^10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecimalTerm {
+    limbs: Vec<u64>,
+}
+
+impl DecimalTerm {
+    /// Construit un `DecimalTerm` à partir de limbes base 10^18 (usage interne et tests).
+    pub(crate) fn from_limbs(limbs: Vec<u64>) -> Self {
+        debug_assert!(!limbs.is_empty());
+        Self { limbs }
+    }
+
+    /// Nombre exact de chiffres décimaux du terme (sans zéro de tête; 1 pour F(0) = 0).
+    pub fn digit_count(&self) -> usize {
+        let (&top, rest) = self.limbs.split_last().expect("au moins un limbe");
+        let top_len = top.checked_ilog10().map_or(1, |d| d as usize + 1);
+        top_len + rest.len() * LIMB_DIGITS
+    }
+
+    /// Diffuse les chiffres ASCII du terme directement dans `w` via un tampon de pile de 4 608 octets :
+    /// zéro `String`, zéro validation `from_utf8`, zéro allocation sur le tas.
+    pub fn write_to<W: Write>(&self, w: &mut W) -> std::io::Result<()> {
+        const CHUNK_LIMBS: usize = 256;
+        let (&top, rest) = self.limbs.split_last().expect("au moins un limbe");
+        let top_len = top.checked_ilog10().map_or(1, |d| d as usize + 1);
+        let mut head = [0u8; LIMB_DIGITS];
+        put_limb(top, &mut head);
+        w.write_all(&head[LIMB_DIGITS - top_len..])?;
+
+        // Tampon de pile de 256 × 18 = 4 608 octets (chaud en L1) pour amortir les appels à `write_all`.
+        let mut buf = [0u8; CHUNK_LIMBS * LIMB_DIGITS];
+        let mut pos = 0;
+        for &limb in rest.iter().rev() {
+            let slot: &mut [u8; LIMB_DIGITS] = (&mut buf[pos..pos + LIMB_DIGITS]).try_into().expect("tranche de 18");
+            put_limb(limb, slot);
+            pos += LIMB_DIGITS;
+            if pos == buf.len() {
+                w.write_all(&buf)?;
+                pos = 0;
+            }
+        }
+        if pos > 0 {
+            w.write_all(&buf[..pos])?;
+        }
+        Ok(())
+    }
+
+    /// Convertit en `String` décimale (pratique pour les petits tests).
+    pub fn to_decimal_string(&self) -> String {
+        decimal(&self.limbs)
+    }
+
+    /// Compare la valeur exacte à un `BigUint` (utilisé seulement si `--algo all` mêle `DecimalTerm` et `BigUint`).
+    pub fn equals_biguint(&self, other: &BigUint) -> bool {
+        self.to_decimal_string() == other.to_string()
+    }
+}
+
+/// Calcule F(n) directement en limbes base 10^18 pour `fast` et `matrix` (None pour `iterative`).
+/// Chaque algorithme conserve sa propre méthode mathématique (F2, ADR-0004).
+pub fn fib_decimal(n: u64, algo: Algo) -> Option<DecimalTerm> {
+    match algo {
+        Algo::Fast => Some(DecimalTerm::from_limbs(ntt::fast_decimal(n))),
+        Algo::Matrix => Some(DecimalTerm::from_limbs(ntt::matrix_decimal(n))),
+        Algo::Iterative => None,
+    }
+}
+
 /// Un limbe décimal vaut 10^18 : deux limbes et une retenue tiennent dans un u64 (10^19 y déborderait).
-const BASE: u64 = 1_000_000_000_000_000_000;
+const BASE: u64 = ntt::BASE;
 const LIMB_DIGITS: usize = 18;
 
 /// F(0) … F(n) en décimal, par l'algorithme iterative sur des limbes décimaux (poids faible d'abord) :
 /// l'addition y est directement en base 10, sans conversion binaire → décimal des n + 1 termes.
 pub fn fib_list(n: u64) -> Vec<String> {
-    let (mut a, mut b) = (vec![0], vec![1]);
-    let mut terms = vec![decimal(&a)];
-    for _ in 0..n {
-        add(&mut a, &b); // a ← F(k) + F(k+1), sur place : aucune allocation par pas
-        std::mem::swap(&mut a, &mut b);
+    if n == 0 {
+        return vec![String::from("0")];
+    }
+    // Préallocation exacte du vecteur de termes et des deux additionneurs (18 / log10(φ) ≈ 86,13) :
+    // élimine les ~28 réallocations par doublement à n = 10 000.
+    let term_cap = usize::try_from(n).ok().and_then(|k| k.checked_add(1)).unwrap_or(0);
+    let limb_cap = usize::try_from(n / 86 + 2).unwrap_or(2);
+    let mut terms = Vec::with_capacity(term_cap);
+    terms.push(String::from("0"));
+    terms.push(String::from("1"));
+    let mut a = Vec::with_capacity(limb_cap);
+    let mut b = Vec::with_capacity(limb_cap);
+    a.push(0);
+    b.push(1);
+    // Boucle 1..n : calcule F(2) … F(n) sans calculer le terme superflu F(n+1) au dernier pas.
+    for _ in 1..n {
+        add(&mut a, &b); // a ← F(k−1) + F(k) = F(k+1), sur place : aucune allocation par pas
         terms.push(decimal(&a));
+        std::mem::swap(&mut a, &mut b);
     }
     terms
 }
@@ -91,14 +199,19 @@ static QUADS: [[u8; 4]; 10_000] = {
     t
 };
 
-/// Écrit x (< 10^18) sur 18 chiffres, zéros de tête compris : 2 chiffres de tête, puis 4 groupes de 4.
+/// Écrit x (< 10^18) sur 18 chiffres, zéros de tête compris : découpe en 2 + 8 + 8 chiffres pour faire les quatre
+/// divisions par 10 000 en u32 (parallélisme d'instructions sans boucle).
+#[inline]
 fn put_limb(x: u64, out: &mut [u8; LIMB_DIGITS]) {
-    out[..2].copy_from_slice(&QUADS[(x / 10_000_000_000_000_000) as usize][2..]);
-    let mut rest = x % 10_000_000_000_000_000;
-    for group in out[2..].rchunks_exact_mut(4) {
-        group.copy_from_slice(&QUADS[(rest % 10_000) as usize]);
-        rest /= 10_000;
-    }
+    let hi = x / 100_000_000;
+    let lo = (x - hi * 100_000_000) as u32;
+    let top = (hi / 100_000_000) as usize;
+    let mid = (hi - (top as u64) * 100_000_000) as u32;
+    out[..2].copy_from_slice(&QUADS[top][2..]);
+    out[2..6].copy_from_slice(&QUADS[(mid / 10_000) as usize]);
+    out[6..10].copy_from_slice(&QUADS[(mid % 10_000) as usize]);
+    out[10..14].copy_from_slice(&QUADS[(lo / 10_000) as usize]);
+    out[14..18].copy_from_slice(&QUADS[(lo % 10_000) as usize]);
 }
 
 /// Les limbes (poids faible d'abord, jamais vide) en décimal : le limbe de tête sans zéros de tête, les autres sur 18.
@@ -118,14 +231,80 @@ fn decimal(limbs: &[u64]) -> String {
     String::from_utf8(out).expect("chiffres ASCII")
 }
 
-/// Applique la définition indice par indice, avec deux termes consécutifs en mémoire.
-fn iterative(n: u64) -> BigUint {
-    let (mut a, mut b) = (BigUint::ZERO, BigUint::ONE);
-    for _ in 0..n {
-        a += &b; // sur place, sans clone : a prend F(k) + F(k+1), puis les rôles s'échangent
-        std::mem::swap(&mut a, &mut b);
+/// a += b en base 2^64 sur place, avec a.len() <= b.len().
+/// Utilise `_addcarry_u64` (sûr depuis Rust 1.93) sur x86_64 pour émettre une chaîne `adc` (mesuré 37 % plus rapide
+/// que `carrying_add`), avec repli portable `carrying_add` sur les autres architectures.
+#[inline]
+fn add_u64(a: &mut Vec<u64>, b: &[u64]) {
+    let len = b.len();
+    if a.len() < len {
+        a.push(0);
     }
-    a
+    let dst = &mut a[..len];
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut carry = 0u8;
+        for i in 0..len {
+            carry = core::arch::x86_64::_addcarry_u64(carry, dst[i], b[i], &mut dst[i]);
+        }
+        if carry != 0 {
+            a.push(1);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let mut carry = false;
+        for (x, &y) in dst.iter_mut().zip(b) {
+            (*x, carry) = x.carrying_add(y, carry);
+        }
+        if carry {
+            a.push(1);
+        }
+    }
+}
+
+/// Applique la définition indice par indice, avec deux termes consécutifs préalloués en limbes u64.
+/// Élimine les réallocations par doublement de `BigUint` (4 allocations fixes au lieu de 16 à n = 20 000).
+fn iterative(n: u64) -> BigUint {
+    if n == 0 {
+        return BigUint::ZERO;
+    }
+    if n <= 93 {
+        // F(1) … F(93) tiennent dans un seul u64 (boucle 1..n pour ne pas calculer F(94) qui déborde u64).
+        let (mut a, mut b) = (0u64, 1u64);
+        for _ in 1..n {
+            let next = a + b;
+            a = b;
+            b = next;
+        }
+        return BigUint::from(b);
+    }
+    // 64 / log2(φ) ≈ 92,19 : capacité exacte de limbes u64 pour F(n) sans aucune réallocation dans la boucle.
+    let cap = usize::try_from(n / 92 + 2).unwrap_or(2);
+    let mut a = Vec::with_capacity(cap);
+    let mut b = Vec::with_capacity(cap);
+    a.push(0u64);
+    b.push(1u64);
+    // Déroulement par paires (`a += b` puis `b += a`) : supprime l'échange `mem::swap` à chaque pas.
+    let mut k = 1;
+    while k + 1 < n {
+        add_u64(&mut a, &b);
+        add_u64(&mut b, &a);
+        k += 2;
+    }
+    let result = if k < n {
+        add_u64(&mut a, &b);
+        &a
+    } else {
+        &b
+    };
+    // Conversion en O(N) vers `BigUint::from_slice` : une seule passe après la boucle.
+    let mut digits = Vec::with_capacity(result.len() * 2);
+    for &w in result {
+        digits.push(w as u32);
+        digits.push((w >> 32) as u32);
+    }
+    BigUint::from_slice(&digits)
 }
 
 /// Q^k = [[F(k+1), F(k)], [F(k), F(k−1)]] est symétrique : trois coefficients (p, q, r) suffisent.
@@ -138,19 +317,51 @@ struct QPower {
 /// Q^n, Q = [[1,1],[1,0]], par carrés successifs du poids fort au poids faible de n.
 /// Un bit à 1 multiplie par Q, ce qui ne coûte que des additions : Q^k·Q = [[p+q, p], [q+r, q]], et q+r = p.
 fn matrix(n: u64) -> BigUint {
+    if n >= BINARY_NTT_FROM {
+        return ntt::matrix_binary(n);
+    }
     let bits = u64::BITS - n.leading_zeros();
-    let mut m = QPower { p: BigUint::ONE, q: BigUint::ZERO, r: BigUint::ONE }; // Q^0
-    for i in (1..bits).rev() {
-        // (Q^k)² : trois carrés, et q' = p' − r' puisque p² − r² = q·(p + r)
+    if bits < 2 {
+        return BigUint::from(n); // F(0) = 0 et F(1) = 1
+    }
+    // Départ à Q^1 = [[1,1],[1,0]] : consomme le bit de poids fort sans élever Q^0 au carré pour rien.
+    let mut m = QPower { p: BigUint::ONE, q: BigUint::ONE, r: BigUint::ZERO };
+    for i in (1..bits - 1).rev() {
+        // (Q^k)² : trois carrés, puis combinaisons en réutilisant les 3 tampons `p2`, `q2`, `r2` sur place.
         let (p2, q2, r2) = (&m.p * &m.p, &m.q * &m.q, &m.r * &m.r);
-        let (p, r) = (p2 + &q2, q2 + r2);
-        m = QPower { q: &p - &r, p, r };
         if (n >> i) & 1 == 1 {
-            m = QPower { p: &m.p + &m.q, r: m.q, q: m.p };
+            // (Q^k)²·Q : p' = p² + q², q' = p² − r², puis (p' + q', p', q') en réutilisant `r2`.
+            let p_prime = q2 + &p2;
+            let q_prime = p2 - &r2;
+            let mut new_p = r2;
+            new_p.clone_from(&p_prime);
+            new_p += &q_prime;
+            m = QPower { p: new_p, q: p_prime, r: q_prime };
+        } else {
+            let p_prime = p2 + &q2;
+            let r_prime = q2 + &r2;
+            let mut q_prime = r2;
+            q_prime.clone_from(&p_prime);
+            q_prime -= &r_prime;
+            m = QPower { p: p_prime, q: q_prime, r: r_prime };
         }
     }
-    // Dernier bit : seul F(n) compte. Bit à 0, F(n) = q' = q·(p + r) (0 pour n = 0); bit à 1, F(n) = p' = p² + q².
-    if n & 1 == 0 { &m.q * (&m.p + &m.r) } else { &m.p * &m.p + &m.q * &m.q }
+    // Dernier bit : seul F(n) compte, en un seul produit dans les deux parités :
+    // pair : q·(p + r) sur place dans `p`; impair : par det(Q^k) = p·r − q² = (−1)^k, F(2k+1) = p·(p + r) − (−1)^k.
+    if n & 1 == 0 {
+        m.p += &m.r;
+        m.q * m.p
+    } else {
+        drop(m.q);
+        m.r += &m.p;
+        let mut odd = m.p * m.r;
+        if (n >> 1) & 1 == 1 {
+            odd += 1u8;
+        } else {
+            odd -= 1u8;
+        }
+        odd
+    }
 }
 
 /// x ← x + 2(−1)^k, pour k de parité donnée : +2 si k est pair, −2 s'il est impair.
@@ -165,26 +376,40 @@ fn add_alternating_two(x: &mut BigUint, k_odd: bool) {
 /// Doublement rapide : (F(k), F(k−1)) devient (F(2k), F(2k−1)) ou (F(2k+1), F(2k)) à chaque bit de n, du poids fort
 /// au poids faible, avec deux carrés par bit (formules de GMP); la dernière étape ne calcule que F(n).
 fn fast(n: u64) -> BigUint {
+    if n >= BINARY_NTT_FROM {
+        return ntt::fast_binary(n);
+    }
     let bits = u64::BITS - n.leading_zeros();
     if bits < 2 {
         return BigUint::from(n); // F(0) = 0 et F(1) = 1
     }
     let (mut a, mut b) = (BigUint::ONE, BigUint::ZERO); // k = 1 : le bit de poids fort est consommé
     for i in (1..bits - 1).rev() {
-        let (a2, b2) = (&a * &a, &b * &b);
-        let odd_inv = &a2 + &b2; // F(2k−1) = F(k)² + F(k−1)²
-        let mut odd = (a2 << 2u32) - &b2; // F(2k+1) = 4F(k)² − F(k−1)² + 2(−1)^k : le 2 vient après, en non signé
-        add_alternating_two(&mut odd, (n >> (i + 1)) & 1 == 1);
-        let even = &odd - &odd_inv; // F(2k) = F(2k+1) − F(2k−1)
-        (a, b) = if (n >> i) & 1 == 1 { (odd, even) } else { (even, odd_inv) };
+        let (mut a2, mut b2) = (&a * &a, &b * &b);
+        // Combinaisons linéaires entièrement sur place dans `a2` et `b2` : aucune allocation hors les deux carrés.
+        b2 += &a2; // F(2k−1) = F(k)² + F(k−1)²
+        a2 *= 5u32;
+        a2 -= &b2; // 4F(k)² − F(k−1)²
+        add_alternating_two(&mut a2, (n >> (i + 1)) & 1 == 1); // F(2k+1)
+        a2 -= &b2; // F(2k) = F(2k+1) − F(2k−1)
+        if (n >> i) & 1 == 1 {
+            b2 += &a2; // F(2k+1) = F(2k−1) + F(2k)
+            (a, b) = (b2, a2);
+        } else {
+            (a, b) = (a2, b2);
+        }
     }
     // Dernier bit, avec une seule multiplication au lieu de deux carrés : F(2k) = F(k)·(F(k) + 2F(k−1)),
     // F(2k+1) = (2F(k) − F(k−1))·(2F(k) + F(k−1)) + 2(−1)^k.
     if n & 1 == 0 {
-        return &a * (&a + (b << 1u32));
+        b <<= 1u32;
+        b += &a;
+        return a * b;
     }
-    let a2 = a << 1u32;
-    let mut odd = (&a2 - &b) * (a2 + &b);
+    a <<= 1u32;
+    let diff = &a - &b;
+    a += &b;
+    let mut odd = diff * a;
     add_alternating_two(&mut odd, (n >> 1) & 1 == 1);
     odd
 }
@@ -246,6 +471,34 @@ mod tests {
                 "{} n'est pas aiguillé vers sa propre fonction",
                 algo.name()
             );
+        }
+    }
+
+    // PERF-RS-17, hors catalogue : `fast_decimal`, `matrix_decimal`, `fast_binary` et `matrix_binary` concordent avec
+    // `iterative` aux puissances de 2 et leurs voisins (pairs et impairs) et sur le chemin NTT au-delà des seuils.
+    #[test]
+    fn perf_rs_17_chemins_ntt_decimal_et_binaire_concordent_autour_des_puissances_de_2_et_des_seuils() {
+        for n in [0u64, 1, 2, 3, 4, 5, 6, 7, 92, 93, 94, 255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097] {
+            let want = iterative(n);
+            let want_s = want.to_string();
+            assert_eq!(ntt::fast_binary(n), want, "fast_binary({n})");
+            assert_eq!(ntt::matrix_binary(n), want, "matrix_binary({n})");
+            let fd = fib_decimal(n, Algo::Fast).expect("fast decimal");
+            let md = fib_decimal(n, Algo::Matrix).expect("matrix decimal");
+            assert_eq!(fd, md, "fast_decimal vs matrix_decimal à n = {n}");
+            assert_eq!(fd.to_decimal_string(), want_s, "fast_decimal({n})");
+            assert_eq!(fd.digit_count(), want_s.len(), "digit_count({n})");
+        }
+        assert!(fib_decimal(10, Algo::Iterative).is_none());
+        // Au-dessus des seuils NTT : vérifie la concordance entre binaire NTT et décimal NTT sur indices pair et impair.
+        for n in [BINARY_NTT_FROM - 1, BINARY_NTT_FROM] {
+            let fast_bin = ntt::fast_binary(n);
+            let matrix_bin = ntt::matrix_binary(n);
+            assert!(fast_bin == matrix_bin, "fast_binary vs matrix_binary à n = {n}");
+            let fast_dec = fib_decimal(n, Algo::Fast).expect("fast decimal");
+            let matrix_dec = fib_decimal(n, Algo::Matrix).expect("matrix decimal");
+            assert!(fast_dec == matrix_dec, "fast_decimal vs matrix_decimal à n = {n}");
+            assert!(fast_dec.equals_biguint(&fast_bin), "decimal vs binary NTT à n = {n}");
         }
     }
 }

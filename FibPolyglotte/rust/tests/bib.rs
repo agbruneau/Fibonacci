@@ -1,30 +1,36 @@
 //! Seam 1 : la bibliothèque. Les attendus des cas BIB viennent de l'oracle (contracts/b000045.txt) ou de faits
-//! mathématiques; les gardes PERF-RS-1 à 3, hors seams, comparent à un autre algorithme.
-use fib::{Algo, fib, fib_list};
+//! mathématiques; les gardes PERF-RS-1 à 3 et 22, hors seams, comparent à un autre algorithme ou à Cassini.
+use fib::{Algo, fib, fib_decimal, fib_list};
 use num_bigint::BigUint;
+use std::sync::OnceLock;
 
-/// F(0) … F(2000), lus à l'exécution. Un oracle absent ou invalide fait échouer le test;
-/// il ne sert jamais d'attendu par défaut.
-fn oracle_text() -> Vec<String> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/b000045.txt");
-    let text = std::fs::read_to_string(path).expect("oracle illisible : contracts/b000045.txt");
-    let terms: Vec<String> = text
-        .lines()
-        .filter(|l| !l.is_empty())
-        .enumerate()
-        .map(|(i, l)| {
-            let (n, term) = l.split_once(' ').expect("oracle invalide : ligne sans espace");
-            assert_eq!(n, i.to_string(), "oracle invalide : indice hors séquence");
-            term.to_string()
-        })
-        .collect();
-    assert_eq!(terms.len(), 2001, "oracle invalide : 2 001 termes attendus");
-    terms
+/// F(0) … F(2000), lus à l'exécution et mis en cache pour éviter de relire et réanalyser le fichier à chaque test.
+/// Un oracle absent ou invalide fait échouer le test; il ne sert jamais d'attendu par défaut.
+fn oracle_text() -> &'static [String] {
+    static TEXT: OnceLock<Vec<String>> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../contracts/b000045.txt");
+        let text = std::fs::read_to_string(path).expect("oracle illisible : contracts/b000045.txt");
+        let terms: Vec<String> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .enumerate()
+            .map(|(i, l)| {
+                let (n, term) = l.split_once(' ').expect("oracle invalide : ligne sans espace");
+                assert_eq!(n, i.to_string(), "oracle invalide : indice hors séquence");
+                term.to_string()
+            })
+            .collect();
+        assert_eq!(terms.len(), 2001, "oracle invalide : 2 001 termes attendus");
+        terms
+    })
 }
 
 /// Les mêmes termes en entiers : un terme non décimal fait échouer le test.
-fn oracle() -> Vec<BigUint> {
-    oracle_text().iter().map(|t| t.parse().expect("oracle invalide : terme non décimal")).collect()
+fn oracle() -> &'static [BigUint] {
+    static TERMS: OnceLock<Vec<BigUint>> = OnceLock::new();
+    TERMS
+        .get_or_init(|| oracle_text().iter().map(|t| t.parse().expect("oracle invalide : terme non décimal")).collect())
 }
 
 /// fib(n, algo) égale l'oracle pour n = 0..2000.
@@ -142,7 +148,7 @@ fn assert_agrees_around_powers_of_2(algo: Algo) {
     }
 }
 
-// PERF-RS-2, hors catalogue : garde de l'optimisation de matrix (dernière étape réduite à F(n)).
+// PERF-RS-2, hors catalogue : garde de l'optimisation de matrix (dernière étape réduite à F(n), Cassini impair).
 #[test]
 fn perf_rs_2_matrix_egale_iterative_autour_des_puissances_de_2_jusqu_a_2_puissance_14() {
     assert_agrees_around_powers_of_2(Algo::Matrix);
@@ -152,4 +158,24 @@ fn perf_rs_2_matrix_egale_iterative_autour_des_puissances_de_2_jusqu_a_2_puissan
 #[test]
 fn perf_rs_3_fast_egale_iterative_autour_des_puissances_de_2_jusqu_a_2_puissance_14() {
     assert_agrees_around_powers_of_2(Algo::Fast);
+}
+
+// PERF-RS-22, hors catalogue : garde de `fib_decimal` sur tout l'oracle 0..=2000 et de la parité seam 1 (`BigUint`
+// NTT base 2^32) + `DecimalTerm` + identité de Cassini à n = 1 000 000 (au-dessus des deux seuils NTT).
+#[test]
+fn perf_rs_22_fib_decimal_et_ntt_binaire_egaux_a_l_oracle_et_cassini_a_1_million() {
+    for (n, want) in oracle_text().iter().enumerate() {
+        for algo in [Algo::Fast, Algo::Matrix] {
+            let dec = fib_decimal(n as u64, algo).expect("decimal disponible");
+            assert_eq!(dec.to_decimal_string(), *want, "{algo:?} n = {n}");
+        }
+    }
+    for algo in [Algo::Fast, Algo::Matrix] {
+        // n = 1 000 000 dépasse BINARY_NTT_FROM (500 000) et DECIMAL_NTT_FROM (50 000).
+        let [before, at, after] = [999_999u64, 1_000_000, 1_000_001].map(|n| fib(n, algo));
+        assert!(before * after == &at * &at + 1u8, "Cassini 1M échoue pour {algo:?}");
+        let dec = fib_decimal(1_000_000, algo).expect("decimal 1M");
+        assert_eq!(dec.digit_count(), 208_988);
+        assert!(dec.equals_biguint(&at), "fib_decimal != fib à 1M pour {algo:?}");
+    }
 }
