@@ -204,7 +204,7 @@ Les quatre implémentations ne partagent aucun code ([ADR-0001](docs/adr/0001-im
 
 ## Documentation
 
-- [contracts/README.md](contracts/README.md) : contrat commun, oracle, harnais de tests, banc d'essai A/B et boucle différentielle.
+- [contracts/README.md](contracts/README.md) : contrat commun, oracle, harnais de tests, banc d'essai A/B, boucle différentielle et certification à l'échelle (`echelle.ts`).
 - [CONTEXT.md](CONTEXT.md) : glossaire du domaine (indice, terme, liste, comparaison, discordance, écart, oracle…).
 - [docs/cas-de-test.md](docs/cas-de-test.md) : les cas de test, leurs attendus, leurs sources et l'ordre des cycles TDD.
 - [docs/adr/](docs/adr/) : [implémentations indépendantes](docs/adr/0001-implementations-independantes.md), [analyse manuelle des arguments](docs/adr/0002-analyse-manuelle-des-arguments.md), [taille de l'implémentation Go](docs/adr/0003-taille-de-l-implementation-go.md) (caduque depuis l'ADR-0004), [performance du calcul](docs/adr/0004-performance-du-calcul.md) et [passage à l'échelle à 10 milliards et NTT décimale](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md).

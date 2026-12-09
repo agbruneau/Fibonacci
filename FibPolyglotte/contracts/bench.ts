@@ -33,9 +33,11 @@ export function measure(id: string, args: readonly string[], root?: string): { w
   // La commande de l'implémentation, puis --time et les arguments, sans enveloppeur ni stderrClosed (HAR-1).
   const r = launch(id, ['--time', ...args], { root });
   if (r.code !== 0) throw new Error(`${id} ${args.join(' ')} : code ${r.code}, ${r.err}`);
-  // Vérifie qu'au moins une ligne de durée --time valide est présente pour éviter un 0 ou NaN silencieux.
-  const timeLines = r.err.split('\n').filter(Boolean);
-  if (timeLines.length === 0) throw new Error(`${id} ${args.join(' ')} : aucune ligne de durée sur stderr`);
+  // Valide X-3 strictement : fin de ligne \n obligatoire, aucune ligne vide intermédiaire et au moins une durée valide.
+  const timeLines = r.err.split('\n');
+  if (timeLines.pop() !== '' || timeLines.length === 0) {
+    throw new Error(`${id} ${args.join(' ')} : stderr --time invalide (${JSON.stringify(r.err.slice(0, 120))})`);
+  }
   let calc = 0;
   for (const line of timeLines) {
     const m = /^(?:fast|iterative|matrix) ([0-9]+\.[0-9]{3}) ms$/.exec(line);

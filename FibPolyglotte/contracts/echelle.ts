@@ -105,6 +105,7 @@ export class StreamVerifier {
 
   constructor(f2000?: bigint) {
     if (f2000 !== undefined) {
+      if (f2000 <= 0n) throw new Error(`module F(2000) invalide : ${f2000}`);
       this.#f2000 = f2000;
       this.#powF2000 = 10n ** BigInt(BLOCK_DIGITS) % f2000;
     } else {
@@ -177,6 +178,8 @@ export class StreamVerifier {
     }
 
     this.#digitCount += digits.length;
+    // Court-circuit dès la première infraction X-4 : évite les copies staging et toString sur le reste d'un flux de 2,09 Go.
+    if (this.#formatError !== undefined) return;
 
     let pos = 0;
     if (this.#stageLen > 0) {

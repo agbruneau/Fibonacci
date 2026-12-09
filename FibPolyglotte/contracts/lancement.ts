@@ -145,6 +145,9 @@ export function launchStream(
 
     timer = setTimeout(() => {
       child.kill();
+      // Libère immédiatement les flux stdout/stderr après terminaison forcée.
+      child.stdout.destroy();
+      child.stderr.destroy();
       finish(() => reject(new Error(`${id} ${args.join(' ')} : délai dépassé (${timeout} ms)`)));
     }, timeout);
     timer.unref?.();
@@ -155,6 +158,9 @@ export function launchStream(
         onChunk(chunk);
       } catch (cause) {
         child.kill();
+        // Libère immédiatement les flux stdout/stderr après rejet synchrone de onChunk.
+        child.stdout.destroy();
+        child.stderr.destroy();
         finish(() => reject(cause instanceof Error ? cause : new Error(String(cause))));
       }
     });
@@ -168,6 +174,8 @@ export function launchStream(
     });
 
     child.on('close', (code: number | null) => {
+      // Évite la concaténation et le décodage de stderr si la promesse est déjà réglée (timeout, erreur ou exception onChunk).
+      if (settled) return;
       const ms = Number(process.hrtime.bigint() - start) / 1e6;
       const err = Buffer.concat(errChunks).toString('latin1');
       finish(() => resolvePromise({ code, err, ms }));

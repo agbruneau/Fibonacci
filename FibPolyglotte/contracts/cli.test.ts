@@ -282,7 +282,8 @@ describe('oracle', () => {
 });
 
 // Les contrôles du harnais, joués une fois pour les quatre CLI : ils éprouvent le test de contrat lui-même et rougissent
-// quand il ferait passer un cas à vide. La sonde du fd 2 lance un vrai processus; HAR-1 à HAR-3 et HAR-5 à HAR-7 n'en lancent aucun, et HAR-8 ne lance que git.
+// quand il ferait passer un cas à vide. La sonde du fd 2 lance un vrai processus; HAR-1 à HAR-3, HAR-5 à HAR-7, HAR-9 et HAR-11
+// n'en lancent aucun, HAR-4 et HAR-10 lancent seulement bench.ts/echelle.ts sur argument invalide (code 2 avant build), et HAR-8 ne lance que git.
 describe('harnais', () => {
   // Si `2>&-` cessait de fermer le fd 2, CLI-V04 passerait à vide. Une redirection vers un fd fermé échoue (code non nul).
   test('CLI-V04 : le harnais ferme le fd 2', { skip: noShell }, () => {
@@ -915,11 +916,19 @@ describe('harnais', () => {
   // (undefined retiré), collecte stderr en latin1, tue le fils sur exception onChunk ou délai dépassé, et rejette sur erreur spawn.
   test('HAR-9 : launchStream diffuse stdout en Buffer brut sans enveloppeur, transmet env et gère erreurs et timeout', async () => {
     type SpawnCall = { file: string; args: readonly string[]; options: { cwd?: string; env?: NodeJS.ProcessEnv; stdio?: unknown } };
-    type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; killed: boolean; kill: () => boolean };
+    type FakeStream = EventEmitter & { destroyed: boolean; destroy: () => void };
+    type FakeChild = EventEmitter & { stdout: FakeStream; stderr: FakeStream; killed: boolean; kill: () => boolean };
+    const makeStream = (): FakeStream =>
+      Object.assign(new EventEmitter(), {
+        destroyed: false,
+        destroy() {
+          this.destroyed = true;
+        },
+      });
     const makeChild = (): FakeChild => {
       const child = Object.assign(new EventEmitter(), {
-        stdout: new EventEmitter(),
-        stderr: new EventEmitter(),
+        stdout: makeStream(),
+        stderr: makeStream(),
         killed: false,
         kill() {
           this.killed = true;
@@ -1014,10 +1023,12 @@ describe('harnais', () => {
           /boom-chunk/,
         );
         assert.equal(childOnThrow?.killed, true, 'une exception dans onChunk doit tuer le processus fils');
+        assert.equal(childOnThrow?.stdout.destroyed, true, 'stdout doit être détruit après exception onChunk');
+        assert.equal(childOnThrow?.stderr.destroyed, true, 'stderr doit être détruit après exception onChunk');
       },
     );
 
-    // 4. Délai dépassé : tue le fils et rejette.
+    // 4. Délai dépassé : tue le fils, détruit les flux et rejette.
     let childOnTimeout: FakeChild | undefined;
     await withSpawn(
       (child) => {
@@ -1026,6 +1037,8 @@ describe('harnais', () => {
       async () => {
         await assert.rejects(() => launchStream('py', ['10'], () => {}, { timeout: 20 }), /délai dépassé \(20 ms\)/);
         assert.equal(childOnTimeout?.killed, true, 'un dépassement de délai doit tuer le processus fils');
+        assert.equal(childOnTimeout?.stdout.destroyed, true, 'stdout doit être détruit après dépassement de délai');
+        assert.equal(childOnTimeout?.stderr.destroyed, true, 'stderr doit être détruit après dépassement de délai');
       },
     );
 
@@ -1119,6 +1132,8 @@ describe('harnais', () => {
     assert.ok(midVerdict.errors.some((e) => e.includes(String(MOD_PRIMES[1]))), 'l’altération centrale doit rompre mod 998_244_353');
 
     const badStreams: [nom: string, chunks: Buffer[], motif: RegExp][] = [
+      ['flux vide', [], /stdout vide/],
+      ['fin de ligne seule', [Buffer.from('\n', 'latin1')], /stdout vide/],
       ['zéro de tête', [Buffer.from(`0${f2000Str.slice(1)}\n`, 'latin1')], /premier octet invalide/],
       ['retour chariot', [Buffer.from(`${f2000Str}\r\n`, 'latin1')], /hors chiffres ASCII/],
       ['octet non ASCII', [Buffer.from(`${f2000Str.slice(0, 50)}\xff${f2000Str.slice(51)}\n`, 'latin1')], /hors chiffres ASCII/],
@@ -1132,8 +1147,25 @@ describe('harnais', () => {
       const s = v.finish();
       assert.match(s.formatError ?? '', motif, `mutant « ${nom} » non détecté`);
     }
+    // Validation du constructeur et refus de réutilisation après finish().
+    for (const badMod of [0n, -1n]) assert.throws(() => new StreamVerifier(badMod), /module F\(2000\) invalide/);
+    const closed = new StreamVerifier();
+    closed.update(raw2000);
+    closed.finish();
+    assert.throws(() => closed.update(Buffer.from('1')), /StreamVerifier déjà finalisé/);
+    assert.throws(() => closed.finish(), /StreamVerifier déjà finalisé/);
+    // Échecs X-1, X-3, digits, top20 et last20 dans evaluateRun.
     assert.equal(evaluateRun('go', target2000, { code: 1, err: 'fast 0.100 ms\n', ms: 1 }, summary2000).ok, false, 'code != 0 doit échouer');
     assert.equal(evaluateRun('go', target2000, { code: 0, err: 'matrix 0.100 ms\n', ms: 1 }, summary2000).ok, false, 'stderr != fast doit échouer');
+    const badDigits = evaluateRun('go', { ...target2000, digits: target2000.digits + 1 }, { code: 0, err: 'fast 0.100 ms\n', ms: 1 }, summary2000);
+    assert.equal(badDigits.ok, false);
+    assert.ok(badDigits.errors.some((e) => e.includes('chiffres :')));
+    const badTop = evaluateRun('go', { ...target2000, top20: '9'.repeat(20) }, { code: 0, err: 'fast 0.100 ms\n', ms: 1 }, summary2000);
+    assert.equal(badTop.ok, false);
+    assert.ok(badTop.errors.some((e) => e.includes('top20 :')));
+    const badLast = evaluateRun('go', { ...target2000, last20: '9'.repeat(20) }, { code: 0, err: 'fast 0.100 ms\n', ms: 1 }, summary2000);
+    assert.equal(badLast.ok, false);
+    assert.ok(badLast.errors.some((e) => e.includes('last20 :')));
 
     // 5. Parité SHA-256 inter-langages.
     const hA = 'a'.repeat(64);
@@ -1203,29 +1235,42 @@ describe('harnais', () => {
     const t = terms();
     assert.ok(Object.isFrozen(t), 'oracle.terms() doit rendre un tableau gelé');
 
-    // ANOM-CON-7 : measure refuse un stderr vide ou malformé.
-    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: '' })), /aucune ligne de durée/);
+    // ANOM-CON-7 : measure applique X-3 strictement (fin de ligne \n obligatoire, pas de ligne vide en trop, durée valide).
+    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: '' })), /stderr --time invalide/);
+    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: 'fast 0.010 ms' })), /stderr --time invalide/);
+    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: 'fast 0.010 ms\n\n' })), /ligne de durée invalide/);
     assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: 'bogus\n' })), /ligne de durée invalide/);
 
     // ANOM-CON-8 : parseArgs du banc déduplique les identifiants répétés.
     assert.deepEqual(parseArgs(['py', 'go', 'py']), { runs: 11, ids: ['py', 'go'] });
 
-    // ANOM-CON-9 : versus n'écrit ni NaN ni Infinity quand la médiane de A vaut 0 ms.
+    // ANOM-CON-9 : versus n'écrit ni NaN (0/0) ni Infinity (b > 0 sur a = 0) quand la médiane de A vaut 0 ms.
     const base = mkdtempSync(join(tmpdir(), 'fib-har11-zero-'));
     const shaZero = 'd'.repeat(40);
     mkdirSync(join(base, shaZero));
-    const sortie: string[] = [];
     const realLog = console.log;
     const realHr = process.hrtime.bigint;
-    Object.assign(console, { log: (...a: unknown[]) => sortie.push(a.join(' ')) });
-    Object.assign(process.hrtime, { bigint: () => 0n });
     try {
-      const code = spy(
-        () => main(['go', '--runs', '2', '--contre', 'HEAD'], base),
-        (c) => (c.args[0] === 'rev-parse' ? { stdout: `${shaZero}\n` } : c.args[0] === 'ls-tree' ? { stdout: 'go\0' } : {}),
-      );
-      assert.ok(code.length > 0);
-      assert.doesNotMatch(sortie.join('\n'), /NaN|Infinity/, 'versus ne doit jamais écrire NaN ou Infinity si A vaut 0 ms');
+      for (const [cas, bStepNs] of [['a=0, b=0 (NaN)', 0n], ['a=0, b>0 (Infinity)', 1_000_000n]] as const) {
+        const sortie: string[] = [];
+        let now = 0n;
+        let exitCode: number | undefined;
+        Object.assign(console, { log: (...a: unknown[]) => sortie.push(a.join(' ')) });
+        Object.assign(process.hrtime, { bigint: () => now });
+        spy(
+          () => void (exitCode = main(['go', '--runs', '2', '--contre', 'HEAD'], base)),
+          (c) => {
+            if (c.args[0] === 'rev-parse') return { stdout: `${shaZero}\n` };
+            if (c.args[0] === 'ls-tree') return { stdout: 'go\0' };
+            if (c.file !== 'go' && c.options.cwd === ROOT) now += bStepNs;
+            return {};
+          },
+        );
+        assert.equal(exitCode, 0, `${cas} : main doit sortir en code 0`);
+        assert.ok(sortie.length >= 3, `${cas} : versus doit écrire l’en-tête, les colonnes et les scénarios`);
+        assert.doesNotMatch(sortie.join('\n'), /NaN|Infinity/, `${cas} : versus ne doit jamais écrire NaN ou Infinity`);
+        if (bStepNs > 0n) assert.match(sortie[2], /\b0\.0\s+1\.0\s+1\.0\s+0\.0\b/, `${cas} : la ligne attend a=0.0, b=1.0, d=1.0, pct=0.0`);
+      }
     } finally {
       Object.assign(console, { log: realLog });
       Object.assign(process.hrtime, { bigint: realHr });
