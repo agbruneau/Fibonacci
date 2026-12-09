@@ -121,7 +121,7 @@ Les durées affichées sont illustratives. Ici, `fib` désigne l'une des quatre 
 |---|---|---|
 | `iterative` | la définition, indice par indice : deux termes consécutifs, additionnés sur place en Go et en Rust | O(n) additions de grands entiers |
 | `matrix` | [[1,1],[1,0]]ⁿ par carrés successifs, du poids fort au poids faible de n, sur les trois coefficients d'une matrice symétrique; un bit à 1 multiplie par [[1,1],[1,0]] en additions | trois carrés par bit de n, soit O(log n) multiplications |
-| `fast` (par défaut) | doublement rapide : de F(k) à F(2k), puis F(2k+1) si le bit vaut 1, par les formules de GMP (nombres de Lucas en TypeScript) | deux carrés par bit (un produit et un carré en TypeScript), soit O(log n) multiplications |
+| `fast` (par défaut) | doublement rapide : de F(k) à F(2k), puis F(2k+1) si le bit vaut 1, par les formules de GMP (nombres de Lucas en TypeScript sous `NTT_FROM = 8 000 000`, puis GMP en NTT décimale au-delà) | deux carrés par bit (un produit et un carré en TypeScript sous `8M`, puis deux carrés en NTT décimale), soit O(log n) multiplications |
 
 `--algo all` compare les trois algorithmes et vérifie qu'ils concordent. `--list` additionne directement en décimal, sans conversion binaire → décimal. `--time` écrit la durée du calcul sur stderr.
 
