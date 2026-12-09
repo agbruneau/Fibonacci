@@ -1,0 +1,240 @@
+package api
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
+)
+
+const (
+	cockpitTokenHeader = "X-Cockpit-Token"
+	tokenPlaceholder   = "__COCKPIT_TOKEN__"
+	cspHeaderValue     = "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:"
+)
+
+func generateToken256() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("api: generate 256-bit token: %w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func writeDevTokenFile(dataDir, token string) error {
+	if strings.TrimSpace(dataDir) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("api: create data dir for .dev-token: %w", err)
+	}
+	target := filepath.Join(dataDir, ".dev-token")
+	tmp, err := os.CreateTemp(dataDir, ".dev-token-*.tmp")
+	if err != nil {
+		return fmt.Errorf("api: create temp .dev-token: %w", err)
+	}
+	tmpPath := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_ = tmp.Chmod(0o600)
+	if _, err := tmp.WriteString(token + "\n"); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Mandatory local security headers (SEC-NET-02). Never emit Access-Control-Allow-Origin.
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", cspHeaderValue)
+
+		// 1. Anti-DNS-rebinding Host validation: strictly 127.0.0.1[:port] or localhost[:port].
+		if !s.isAllowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, config.ErrForbidden,
+				fmt.Sprintf("en-tête Host refusé (%q) : accès strictement réservé à 127.0.0.1 / localhost", r.Host))
+			return
+		}
+
+		// 2. Origin & Sec-Fetch-Site validation on state-changing HTTP methods (POST/PUT/DELETE).
+		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				if !s.isAllowedOrigin(origin, r.Host) {
+					writeError(w, http.StatusForbidden, config.ErrForbidden,
+						fmt.Sprintf("en-tête Origin refusé (%q)", origin))
+					return
+				}
+			}
+			if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" {
+				if !s.isAllowedSecFetchSite(sfs, r.Header.Get("Origin")) {
+					writeError(w, http.StatusForbidden, config.ErrForbidden,
+						fmt.Sprintf("en-tête Sec-Fetch-Site refusé (%q)", sfs))
+					return
+				}
+			}
+		}
+
+		// 3. Authentication on all /api/v1/* endpoints.
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			// Master token MUST NEVER be passed in URL query string (SEC-NET-02, Q07).
+			if r.URL.Query().Has("token") {
+				writeError(w, http.StatusForbidden, config.ErrForbidden,
+					"le jeton maître ne doit jamais être transmis en paramètre d'URL")
+				return
+			}
+
+			headerTok := strings.TrimSpace(r.Header.Get(cockpitTokenHeader))
+			if headerTok != "" {
+				if !constantTimeEqual(headerTok, s.token) {
+					writeError(w, http.StatusForbidden, config.ErrForbidden,
+						"jeton X-Cockpit-Token invalide")
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			// Download routes marked [ticket] accept a single-use 30s opaque ticket bound to the route.
+			if r.Method == http.MethodGet && isTicketProtectedRoute(r.URL.Path) {
+				ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+				if ticket != "" && s.consumeDownloadTicket(ticket, r) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
+			writeError(w, http.StatusForbidden, config.ErrForbidden,
+				"en-tête X-Cockpit-Token requis")
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isAllowedHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	port := ""
+	if h, p, err := net.SplitHostPort(hostHeader); err == nil {
+		host = h
+		port = p
+	} else if strings.Contains(hostHeader, ":") {
+		// Malformed or IPv6 host rejected (IPv4 loopback / localhost only).
+		return false
+	}
+
+	lowHost := strings.ToLower(host)
+	if lowHost != "127.0.0.1" && lowHost != "localhost" {
+		return false
+	}
+
+	if s.boundPort > 0 && port != "" {
+		if port != fmt.Sprintf("%d", s.boundPort) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) isAllowedOrigin(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.Host == "" {
+		return false
+	}
+	if s.deps.Options.Dev && s.deps.Options.DevOrigin != "" && strings.EqualFold(origin, s.deps.Options.DevOrigin) {
+		return true
+	}
+	if !s.isAllowedHost(u.Host) {
+		return false
+	}
+	// If request host has an explicit port, Origin port must match it.
+	if _, reqPort, err := net.SplitHostPort(reqHost); err == nil && reqPort != "" {
+		_, origPort, origErr := net.SplitHostPort(u.Host)
+		if origErr != nil || origPort != reqPort {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) isAllowedSecFetchSite(sfs, origin string) bool {
+	switch strings.ToLower(sfs) {
+	case "same-origin", "none":
+		return true
+	case "same-site":
+		if s.deps.Options.Dev && s.deps.Options.DevOrigin != "" && strings.EqualFold(strings.TrimSpace(origin), s.deps.Options.DevOrigin) {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func (s *Server) consumeDownloadTicket(ticket string, r *http.Request) bool {
+	// Match full route with remaining query parameters (without ticket=...) first, then bare path.
+	canonical := canonicalRouteWithoutTicket(r.URL)
+	if s.tickets.Consume(ticket, canonical) {
+		return true
+	}
+	if canonical != r.URL.Path && s.tickets.Consume(ticket, r.URL.Path) {
+		return true
+	}
+	return false
+}
+
+func canonicalRouteWithoutTicket(u *url.URL) string {
+	q := u.Query()
+	q.Del("ticket")
+	encoded := q.Encode()
+	if encoded == "" {
+		return u.Path
+	}
+	return u.Path + "?" + encoded
+}
+
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) || len(a) == 0 {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, code config.ErrorCode, message string) {
+	writeJSON(w, status, config.NewErrorEnvelope(code, message))
+}
+
+func writeErrorEnvelope(w http.ResponseWriter, status int, env config.ErrorEnvelope) {
+	writeJSON(w, status, env)
+}

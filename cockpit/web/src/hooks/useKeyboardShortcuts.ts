@@ -1,0 +1,118 @@
+import { useEffect, useRef } from "react";
+
+export type ViewId =
+  | "dashboard"
+  | "studio"
+  | "experts"
+  | "benchmarks"
+  | "conformance"
+  | "history";
+
+export interface ShortcutHandlers {
+  onNavigate?: (view: ViewId) => void;
+  onToggleLogPause?: () => void;
+  onSubmitActiveForm?: () => void;
+  onEscape?: () => void;
+}
+
+const GO_SEQUENCE_MAP: Record<string, ViewId> = {
+  d: "dashboard",
+  "1": "dashboard",
+  s: "studio",
+  "2": "studio",
+  e: "experts",
+  "3": "experts",
+  b: "benchmarks",
+  "4": "benchmarks",
+  i: "conformance",
+  "5": "conformance",
+  h: "history",
+  "6": "history",
+};
+
+const INTERACTIVE_SELECTOR =
+  "input, textarea, select, button, [contenteditable='true'], [contenteditable='']";
+
+export function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  return Boolean(target.closest(INTERACTIVE_SELECTOR));
+}
+
+export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+
+  useEffect(() => {
+    let awaitingGoKey = false;
+    let goResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetGoSequence = () => {
+      awaitingGoKey = false;
+      if (goResetTimer !== null) {
+        clearTimeout(goResetTimer);
+        goResetTimer = null;
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        resetGoSequence();
+        handlersRef.current.onEscape?.();
+        return;
+      }
+
+      if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        resetGoSequence();
+        event.preventDefault();
+        handlersRef.current.onSubmitActiveForm?.();
+        return;
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      if (isInteractiveTarget(event.target)) {
+        resetGoSequence();
+        return;
+      }
+
+      if (event.key === " " || event.code === "Space") {
+        resetGoSequence();
+        event.preventDefault();
+        handlersRef.current.onToggleLogPause?.();
+        return;
+      }
+
+      const lower = event.key.toLowerCase();
+      if (awaitingGoKey) {
+        const targetView = GO_SEQUENCE_MAP[lower];
+        resetGoSequence();
+        if (targetView) {
+          event.preventDefault();
+          handlersRef.current.onNavigate?.(targetView);
+        }
+        return;
+      }
+
+      if (lower === "g") {
+        awaitingGoKey = true;
+        goResetTimer = setTimeout(() => {
+          awaitingGoKey = false;
+          goResetTimer = null;
+        }, 1000);
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      resetGoSequence();
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+}

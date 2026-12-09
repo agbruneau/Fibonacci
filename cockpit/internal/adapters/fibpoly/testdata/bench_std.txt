@@ -1,0 +1,12 @@
+médianes sur 11 exécutions (ms) : total du processus / calcul selon --time
+scénario                      go total   calcul      rust total   calcul
+petit (10)                 1.2      0.0        0.8      0.0   
+terme (100000, fast)       1.6      0.3        1.0      0.2   
+terme (1000000, fast)     13.4     11.8        9.2      8.1   
+terme (999999, fast)      13.1     11.5        9.0      7.9   
+matrix 100000              2.3      1.0        1.7      0.8   
+iterative 100000         122.4    120.9       94.0     92.8   
+all 100000               125.0    123.5       96.5     95.2   
+liste 10000 (bin)          7.9      6.5        6.0      4.9   
+liste 10000 (exp)          5.2      3.8        4.0      2.9   
+liste 10000 (none)         3.1      1.8        2.2      1.2   

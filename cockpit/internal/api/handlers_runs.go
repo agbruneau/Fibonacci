@@ -1,0 +1,421 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/preflight"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/scheduler"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
+	"github.com/agbruneau/Fibonacci/tests/runner"
+)
+
+func (s *Server) handlePostDownloadTicket(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Route string `json:"route"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "corps JSON invalide : "+err.Error())
+		return
+	}
+	if !IsAllowedDownloadRoute(req.Route) {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
+			fmt.Sprintf("route de téléchargement non autorisée %q", req.Route))
+		return
+	}
+	ticket, expiresInSec := s.tickets.Issue(req.Route)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticket":         ticket,
+		"expires_in_sec": expiresInSec,
+	})
+}
+
+func (s *Server) handlePostPreflight(w http.ResponseWriter, r *http.Request) {
+	var req config.RunRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête preflight JSON invalide : "+err.Error())
+		return
+	}
+	cfg := s.ConfigSnapshot()
+	var res preflight.PreflightResult
+	if s.deps.Discovery != nil {
+		res = preflight.EvaluateDynamic(req, s.deps.Discovery.Snapshot(), cfg, s.currentCumulatedCU(cfg))
+	} else {
+		res = preflight.EvaluateStatic(req, cfg)
+	}
+	if res.Warnings == nil {
+		res.Warnings = []preflight.PreflightWarning{}
+	}
+	if res.RequiredLocks == nil {
+		res.RequiredLocks = []string{}
+	}
+	status := http.StatusOK
+	if !res.OK && res.HTTPStatus != 0 {
+		status = res.HTTPStatus
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handlePostRuns(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "ordonnanceur non configuré")
+		return
+	}
+	var req config.RunRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête run JSON invalide : "+err.Error())
+		return
+	}
+
+	cfg := s.ConfigSnapshot()
+	staticRes := preflight.EvaluateStatic(req, cfg)
+	if !staticRes.OK {
+		status := staticRes.HTTPStatus
+		if status == 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		if staticRes.Error != nil {
+			writeErrorEnvelope(w, status, *staticRes.Error)
+			return
+		}
+		writeError(w, status, config.ErrUsage, "validation statique refusée")
+		return
+	}
+
+	if s.deps.Discovery != nil {
+		dynRes := preflight.EvaluateDynamic(req, s.deps.Discovery.Snapshot(), cfg, s.currentCumulatedCU(cfg))
+		if !dynRes.OK {
+			status := dynRes.HTTPStatus
+			if status == 0 {
+				status = http.StatusUnprocessableEntity
+			}
+			if dynRes.Error != nil {
+				writeErrorEnvelope(w, status, *dynRes.Error)
+				return
+			}
+			writeError(w, status, config.ErrUsage, "pré-vol dynamique refusé")
+			return
+		}
+	}
+
+	locks := lockSetFromNames(staticRes.RequiredLocks)
+	execFn := s.deps.TargetExecutor
+	if execFn == nil {
+		execFn = func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
+			return config.TargetExecutionResult{
+				TargetID:     target,
+				Status:       "failed",
+				ErrorCode:    config.ErrBinaryMissing,
+				ErrorMessage: "aucun exécuteur de cible configuré",
+				ExitCode:     1,
+			}
+		}
+	}
+
+	var gitCommit string
+	var gitDirty bool
+	if repoRoot := s.resolveRepoRoot(); repoRoot != "" {
+		gitCommit, gitDirty = discovery.CurrentGitHead(r.Context(), repoRoot)
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitRun(
+		config.JobRecord{
+			ID:        jobID,
+			Kind:      config.JobKindRun,
+			GitCommit: gitCommit,
+			GitDirty:  gitDirty,
+			Request:   req,
+		},
+		req,
+		locks,
+		execFn,
+	)
+	if err != nil {
+		if errors.Is(err, scheduler.ErrShuttingDown) {
+			writeError(w, http.StatusServiceUnavailable, config.ErrCanceled, "le serveur est en cours d'arrêt")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
+}
+
+func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	jobs := []config.JobRecord{}
+	if s.deps.Scheduler != nil {
+		jobs = s.deps.Scheduler.ActiveJobs()
+	} else if s.deps.Store != nil {
+		if recent, err := s.deps.Store.ListRecent(50); err == nil {
+			jobs = recent
+		}
+	}
+	if jobs == nil {
+		jobs = []config.JobRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
+func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := s.lookupJob(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("job %q introuvable", id))
+		return
+	}
+
+	// Include persisted bounded logs if available (FR-HIST-02).
+	var logs []store.LogEntry
+	if s.deps.Store != nil {
+		if l, err := s.deps.Store.ReadJobLogs(id); err == nil && len(l) > 0 {
+			logs = l
+		}
+	}
+	if len(logs) == 0 {
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+	type jobWithLogs struct {
+		config.JobRecord
+		Logs []store.LogEntry `json:"logs,omitempty"`
+	}
+	writeJSON(w, http.StatusOK, jobWithLogs{JobRecord: rec, Logs: logs})
+}
+
+func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.sse.StreamJob(w, r, id, func() (config.JobRecord, bool) {
+		return s.lookupJob(id)
+	})
+}
+
+func (s *Server) handleGetJobReport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !store.IsValidFileID(id) {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("identifiant de job invalide %q", id))
+		return
+	}
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "json"
+	}
+	var contentType string
+	switch format {
+	case "json":
+		contentType = "application/json; charset=utf-8"
+	case "md":
+		contentType = "text/markdown; charset=utf-8"
+	case "txt":
+		contentType = "text/plain; charset=utf-8"
+	default:
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
+			fmt.Sprintf("format de rapport invalide %q (attendu json, md ou txt)", format))
+		return
+	}
+
+	// 1. Prefer confined persisted report file in .cockpit-data/reports/{id}.{format} (O(1) streaming).
+	if s.deps.Files != nil {
+		fileID := id + "." + format
+		if f, err := s.deps.Files.OpenReport(fileID); err == nil {
+			defer func() { _ = f.Close() }()
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileID))
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, f)
+			return
+		}
+	}
+
+	// 2. Fallback: generate report on the fly from persisted/active JobRecord.
+	rec, ok := s.lookupJob(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("rapport du job %q introuvable", id))
+		return
+	}
+	exportFmt := format
+	if exportFmt == "txt" {
+		exportFmt = "md"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+"."+format))
+	w.WriteHeader(http.StatusOK)
+	_ = store.ExportHistory(w, []config.JobRecord{rec}, exportFmt)
+}
+
+func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if s.deps.Scheduler == nil {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("job %q introuvable", id))
+		return
+	}
+	err := s.deps.Scheduler.Cancel(id)
+	if err != nil {
+		if errors.Is(err, scheduler.ErrJobNotFound) {
+			writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("job %q introuvable", id))
+			return
+		}
+		if errors.Is(err, scheduler.ErrJobAlreadyTerminal) {
+			writeError(w, http.StatusConflict, config.ErrLockBusy, fmt.Sprintf("le job %q est déjà terminé", id))
+			return
+		}
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id": id,
+		"state":  config.JobStateCanceling,
+	})
+}
+
+func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "ordonnanceur non configuré")
+		return
+	}
+	var req scheduler.BenchmarkRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête benchmark JSON invalide : "+err.Error())
+		return
+	}
+	if len(req.Targets) == 0 || len(req.Scales) == 0 {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "targets et scales sont requis")
+		return
+	}
+	if req.Warmup < 0 || req.Runs < 1 {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "warmup >= 0 et runs >= 1 requis")
+		return
+	}
+
+	// Validate each scale as strict uint64 and check SEC-CU-01 double barrier for Colab (Q12, AC-02).
+	hasColab := req.FibGPU != nil && req.FibGPU.Colab != nil
+	for _, t := range req.Targets {
+		if !config.IsKnownTarget(t) {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("cible inconnue %q", t))
+			return
+		}
+		if config.IsColabTarget(t) {
+			hasColab = true
+		}
+	}
+	for _, sc := range req.Scales {
+		if _, err := preflight.ParseUint64Strict(sc); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+			return
+		}
+	}
+
+	cfg := s.ConfigSnapshot()
+	if hasColab {
+		if !cfg.ColabEnabled || req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
+			writeError(w, http.StatusForbidden, config.ErrColabDisabled,
+				"Google Colab est désactivé (garantie 0 CU) : activez colab_enabled et confirmed_cu_optin")
+			return
+		}
+		cumCU := s.currentCumulatedCU(cfg)
+		if cumCU >= cfg.SoftBlockCU && !req.FibGPU.Colab.BudgetOverrideConfirmed {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrColabBudget,
+				fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU)", cumCU, cfg.SoftBlockCU))
+			return
+		}
+	}
+
+	if req.GitCommit == "" {
+		if repoRoot := s.resolveRepoRoot(); repoRoot != "" {
+			req.GitCommit, req.GitDirty = discovery.CurrentGitHead(r.Context(), repoRoot)
+		}
+	}
+
+	execFn := s.deps.TargetExecutor
+	if execFn == nil {
+		execFn = func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
+			return config.TargetExecutionResult{
+				TargetID:     target,
+				Status:       "failed",
+				ErrorCode:    config.ErrBinaryMissing,
+				ErrorMessage: "aucun exécuteur de cible configuré",
+				ExitCode:     1,
+			}
+		}
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitBenchmark(
+		config.JobRecord{
+			ID:        jobID,
+			Kind:      config.JobKindBench,
+			GitCommit: req.GitCommit,
+			GitDirty:  req.GitDirty,
+			Request:   req,
+		},
+		req,
+		execFn,
+	)
+	if err != nil {
+		if errors.Is(err, scheduler.ErrShuttingDown) {
+			writeError(w, http.StatusServiceUnavailable, config.ErrCanceled, "le serveur est en cours d'arrêt")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
+}
+
+func (s *Server) lookupJob(id string) (config.JobRecord, bool) {
+	if s.deps.Scheduler != nil {
+		if rec, ok := s.deps.Scheduler.GetJob(id); ok {
+			return rec, true
+		}
+	}
+	if s.deps.Store != nil {
+		if rec, ok, err := s.deps.Store.GetJob(id); err == nil && ok {
+			return rec, true
+		}
+	}
+	return config.JobRecord{}, false
+}
+
+func (s *Server) resolveRepoRoot() string {
+	if s.deps.Options.RepoRoot != "" {
+		return s.deps.Options.RepoRoot
+	}
+	if s.deps.Discovery != nil {
+		return s.deps.Discovery.RepoRoot()
+	}
+	return ""
+}
+
+func lockSetFromNames(names []string) scheduler.LockSet {
+	var set scheduler.LockSet
+	for _, n := range names {
+		switch n {
+		case "buildMu":
+			set.Build = true
+		case "gpuColabMu":
+			set.GPUColab = true
+		case "heavyRamMu":
+			set.HeavyRAM = true
+		case "gpuLocalMu":
+			set.GPULocal = true
+		case "cpuPool":
+			set.CPUSlots = true
+		}
+	}
+	return set
+}

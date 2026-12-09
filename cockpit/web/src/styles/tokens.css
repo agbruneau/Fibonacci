@@ -1,0 +1,100 @@
+/* ==========================================================================
+   Black Dark Design System — Cockpit Web Fibonacci
+   Reprise exacte de architecture/presentation/styles.css + high-contrast AAA
+   Zéro dépendance externe · Zéro CDN · Contraste WCAG AA / AAA (>= 7:1)
+   ========================================================================== */
+
+:root {
+  /* Surfaces Black Dark */
+  --bg-void: #05070B;
+  --bg-canvas: #090C12;
+  --bg-surface: #111622;
+  --bg-elevated: #171E2E;
+
+  /* Bordures subtiles */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+
+  /* Typographie haute lisibilité sans éblouissement */
+  --text-primary: #F1F5F9;
+  --text-secondary: #A3B1C6;
+  --text-muted: #7D8EA8;
+
+  /* Accents sémantiques sobres */
+  --accent-cpu: #38BDF8;
+  --accent-poly: #F59E0B;
+  --accent-gpu: #A855F7;
+  --accent-emerald: #10B981;
+  --accent-rose: #F43F5E;
+  --accent-neutral: #94A3B8;
+
+  /* Surfaces douces d'accent */
+  --accent-cpu-soft: rgba(56, 189, 248, 0.12);
+  --accent-poly-soft: rgba(245, 158, 11, 0.12);
+  --accent-gpu-soft: rgba(168, 85, 247, 0.13);
+  --accent-emerald-soft: rgba(16, 185, 129, 0.12);
+  --accent-rose-soft: rgba(244, 63, 94, 0.14);
+  --accent-neutral-soft: rgba(148, 163, 184, 0.12);
+
+  /* Polices système sans CDN */
+  --font-sans: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Rayons, ombres & rythmes */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --shadow-stage: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-modal: 0 24px 70px rgba(0, 0, 0, 0.78);
+
+  --topbar-h: 48px;
+  --rail-w: 220px;
+  --rail-w-collapsed: 64px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Variante high-contrast conforme WCAG AAA (>= 7:1) */
+[data-theme="high-contrast"] {
+  --bg-void: #000000;
+  --bg-canvas: #000000;
+  --bg-surface: #0A0A0A;
+  --bg-elevated: #141414;
+
+  --border-subtle: rgba(255, 255, 255, 0.35);
+  --border-strong: rgba(255, 255, 255, 0.65);
+
+  --text-primary: #FFFFFF;
+  --text-secondary: #E2E8F0;
+  --text-muted: #CBD5E1;
+
+  --accent-cpu: #7DD3FC;
+  --accent-poly: #FCD34D;
+  --accent-gpu: #D8B4FE;
+  --accent-emerald: #34D399;
+  --accent-rose: #FB7185;
+  --accent-neutral: #CBD5E1;
+
+  --accent-cpu-soft: rgba(125, 211, 252, 0.16);
+  --accent-poly-soft: rgba(252, 211, 77, 0.16);
+  --accent-gpu-soft: rgba(216, 180, 254, 0.16);
+  --accent-emerald-soft: rgba(52, 211, 153, 0.16);
+  --accent-rose-soft: rgba(251, 113, 133, 0.18);
+  --accent-neutral-soft: rgba(203, 213, 225, 0.16);
+}
+
+.mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

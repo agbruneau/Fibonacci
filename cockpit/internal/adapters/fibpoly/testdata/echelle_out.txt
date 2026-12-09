@@ -1,0 +1,15 @@
+[    1000000] go   | calcul     12.3 ms | total     15.8 ms | PASS
+[    1000000] rust | calcul      9.4 ms | total     12.1 ms | PASS
+[    1000000] ts   | calcul     48.2 ms | total     82.6 ms | PASS
+[    1000000] py   | calcul     64.5 ms | total     95.0 ms | PASS
+[   10000000] go   | calcul    185.0 ms | total    198.4 ms | PASS
+[   10000000] rust | calcul    142.3 ms | total    153.7 ms | FAIL (low64 : attendu 0x8b7158eda9a60b3b, reçu 0x0; mod 1000000007 : attendu 953264207, reçu 0)
+[  100000000] go   | calcul           — | total   2410.5 ms | FAIL (X-3 : stderr invalide (""))
+
+Résumé de certification à l’échelle (« FIBC » v1 binaire) :
+          N |          bits | parité SHA-256       | empreinte SHA-256
+    1000000 |        694241 | OK (4/4)             | 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+   10000000 |       6942418 | DISCORDANCE SHA-256 (go: 111111111111… | rust: 222222222222…) | —
+  100000000 |      69424191 | échec sur go         | 3333333333333333333333333333333333333333333333333333333333333333
+
+Verdict global : FAIL

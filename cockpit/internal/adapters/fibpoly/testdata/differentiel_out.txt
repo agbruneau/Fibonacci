@@ -1,0 +1,16 @@
+témoin : passé
+recherche sur go, rust, ts, py, arbre de travail
+écart (grammaire) : fib "--algo" "FAST"
+  go, rust           code 2, stdout 0 o "", stderr "fib: algorithme inconnu : \"FAST\"\n"
+  ts, py             code 2, stdout 0 o "", stderr "fib: algorithme inconnu : 'FAST'\n"
+écart (valeurs) : fib "--exp" "--precision" "1" "10"
+  go, rust, py       code 0, stdout 6 o "6e+01\n", stderr ""
+  ts                 code 0, stdout 6 o "5e+01\n", stderr ""
+écart (environnement) : fib "10", env LC_ALL=C
+  go                 code 0, stdout 32 o hex:46494243010000000a0000000000000006000000000000003700000000000000, stderr ""
+  rust, ts, py       code 1, stdout 0 o "", stderr "fib: erreur ecriture\n"
+grammaire : 651 entrées, 1 écart
+valeurs : 120 entrées, 1 écart
+environnement : 64 entrées, 1 écart
+descripteurs : 0 entrée, 0 écart
+835 entrées, 3 écarts, sur go, rust, ts, py

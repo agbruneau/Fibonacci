@@ -1,0 +1,497 @@
+package preflight_test
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/preflight"
+	"github.com/agbruneau/Fibonacci/tests/runner"
+)
+
+func intPtr(v int) *int { return &v }
+
+func readyEnv(vramFreeMiB int, wslMemBytes string, includeFibCPU bool) discovery.EnvSnapshot {
+	targets := make([]discovery.TargetStatus, 0, 11)
+	for _, id := range runner.AllTargets() {
+		ti, _ := runner.DefaultTargetInfo(id)
+		state := discovery.StateReady
+		if !includeFibCPU && ti.Approach == runner.ApproachFibCPU {
+			state = discovery.StateMissing
+		} else {
+			ti.Available = true
+		}
+		targets = append(targets, discovery.TargetStatus{
+			Info:  ti,
+			State: state,
+		})
+	}
+	return discovery.EnvSnapshot{
+		HostOS:           "windows",
+		HostArch:         "amd64",
+		WSLReady:         true,
+		WSLMemAvailBytes: wslMemBytes,
+		GPU: &discovery.GPUStaticInfo{
+			Name:         "NVIDIA GeForce RTX 5080 Laptop GPU",
+			Driver:       "572.16",
+			VRAMTotalMiB: 16303,
+			VRAMFreeMiB:  vramFreeMiB,
+			FP64Ratio:    64,
+		},
+		Targets: targets,
+	}
+}
+
+func TestGrammarUint64AndListSpecCap100001(t *testing.T) {
+	for _, bad := range []string{"", "-1", "1e6", " 100", "100 ", "0x10", "18446744073709551616"} {
+		if _, err := preflight.ParseUint64Strict(bad); err == nil {
+			t.Errorf("ParseUint64Strict(%q) expected error, got nil", bad)
+		}
+	}
+	v, err := preflight.ParseUint64Strict("222790000000")
+	if err != nil || v != 222_790_000_000 {
+		t.Fatalf("ParseUint64Strict(222790000000) = (%d, %v)", v, err)
+	}
+
+	// List spec: 0..100000 has exactly 100,001 terms -> OK.
+	cnt, maxN, err := preflight.ValidateListSpec("0..100000")
+	if err != nil || cnt != 100_001 || maxN != 100_000 {
+		t.Fatalf("ValidateListSpec(0..100000) = (%d, %d, %v), want (100001, 100000, nil)", cnt, maxN, err)
+	}
+	// 0..100001 has 100,002 terms -> rejected.
+	if _, _, err := preflight.ValidateListSpec("0..100001"); err == nil {
+		t.Fatalf("ValidateListSpec(0..100001) expected error above 100,001 terms")
+	}
+	// Single N list spec "100000" -> 100,001 terms -> OK; "100001" -> rejected.
+	if cnt, _, err := preflight.ValidateListSpec("100000"); err != nil || cnt != 100_001 {
+		t.Fatalf("ValidateListSpec(100000) = (%d, %v), want (100001, nil)", cnt, err)
+	}
+	if _, _, err := preflight.ValidateListSpec("100001"); err == nil {
+		t.Fatalf("ValidateListSpec(100001) expected error")
+	}
+	// Comma list OK; reversed range rejected.
+	if cnt, maxN, err := preflight.ValidateListSpec("0,1,93,94,1000"); err != nil || cnt != 5 || maxN != 1000 {
+		t.Fatalf("ValidateListSpec(comma) = (%d, %d, %v)", cnt, maxN, err)
+	}
+	if _, _, err := preflight.ValidateListSpec("10..5"); err == nil {
+		t.Fatalf("ValidateListSpec(10..5) expected error for inverted range")
+	}
+
+	// Static evaluation rejects list spec > 100,001 with 422 ERR_USAGE.
+	res := preflight.EvaluateStatic(config.RunRequest{
+		Mode:     "list",
+		ListSpec: "0..100001",
+		Targets:  []runner.TargetID{runner.FibCPUFast},
+		Format:   "bin",
+	}, config.DefaultConfig())
+	if res.OK || res.HTTPStatus != http.StatusUnprocessableEntity || res.Error == nil || res.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("expected 422 ERR_USAGE for oversized list_spec, got %+v", res)
+	}
+}
+
+func TestFibCPURulesK05K06(t *testing.T) {
+	cfg := config.DefaultConfig()
+
+	// K05: StrassenThreshold == -1 -> 422 ERR_CONFIG.
+	resK05 := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibCPUMatrix},
+		Format:  "bin",
+		FibCPU:  &config.FibCPUOptions{StrassenThreshold: intPtr(-1)},
+	}, cfg)
+	if resK05.OK || resK05.HTTPStatus != http.StatusUnprocessableEntity || resK05.Error == nil || resK05.Error.Error.Code != config.ErrConfig {
+		t.Fatalf("K05 expected 422 ERR_CONFIG for strassen_threshold=-1, got %+v", resK05)
+	}
+
+	// K06: invalid memory_limit ("4GB", "1.5G", "512MB") -> 422 ERR_CONFIG.
+	for _, bad := range []string{"4GB", "1.5G", "512MB", "-1G", "abc"} {
+		if _, err := preflight.ValidateMemoryLimit(bad); err == nil {
+			t.Errorf("ValidateMemoryLimit(%q) expected error", bad)
+		}
+		resK06 := preflight.EvaluateStatic(config.RunRequest{
+			Mode:    "single",
+			N:       "1000000",
+			Targets: []runner.TargetID{runner.FibCPUFast},
+			Format:  "bin",
+			FibCPU:  &config.FibCPUOptions{MemoryLimit: bad},
+		}, cfg)
+		if resK06.OK || resK06.HTTPStatus != http.StatusUnprocessableEntity || resK06.Error == nil || resK06.Error.Error.Code != config.ErrConfig {
+			t.Errorf("K06 expected 422 ERR_CONFIG for memory_limit=%q, got %+v", bad, resK06)
+		}
+	}
+
+	// Valid memory limits ("8G", "1024m", "67108864") -> normalized and OK.
+	for _, tc := range []struct{ in, want string }{
+		{"8G", "8G"},
+		{"1024m", "1024M"},
+		{"67108864", "67108864"},
+	} {
+		got, err := preflight.ValidateMemoryLimit(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ValidateMemoryLimit(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	resOK := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibCPUFast},
+		Format:  "bin",
+		FibCPU:  &config.FibCPUOptions{Threshold: intPtr(-1), FFTThreshold: intPtr(-1), StrassenThreshold: intPtr(0), MemoryLimit: "8G"},
+	}, cfg)
+	if !resOK.OK {
+		t.Fatalf("expected valid FibCPU request to pass, got %+v", resOK)
+	}
+}
+
+func TestFibGPURulesD2AndK02(t *testing.T) {
+	cfg := config.DefaultConfig()
+
+	// K02: cuda-cufft forbidden in list mode.
+	resK02 := preflight.EvaluateStatic(config.RunRequest{
+		Mode:     "list",
+		ListSpec: "0..10",
+		Targets:  []runner.TargetID{runner.FibGPUCudaCuFFT},
+		Format:   "bin",
+	}, cfg)
+	if resK02.OK || resK02.Error == nil || resK02.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("K02 expected ERR_USAGE for cuda-cufft in list mode, got %+v", resK02)
+	}
+
+	// --threads outside cpu-flint -> ERR_USAGE.
+	resThreads := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibGPUCudaNTT},
+		Format:  "bin",
+		FibGPU:  &config.FibGPUOptions{Threads: intPtr(8)},
+	}, cfg)
+	if resThreads.OK || resThreads.Error == nil || resThreads.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("expected ERR_USAGE for threads on cuda-ntt, got %+v", resThreads)
+	}
+
+	// Colab rules (with opt-in enabled).
+	colabCfg := config.DefaultConfig()
+	colabCfg.ColabEnabled = true
+
+	// --allow-slow-fp64 statically required on Colab T4/L4/G4 with cuda-cufft -> ERR_SLOW_FP64.
+	for _, acc := range []string{"T4", "L4", "G4"} {
+		resFP64 := preflight.EvaluateStatic(config.RunRequest{
+			Mode:    "single",
+			N:       "1000000",
+			Targets: []runner.TargetID{config.TargetColabCudaCuFFT},
+			Format:  "bin",
+			FibGPU: &config.FibGPUOptions{
+				Colab: &config.ColabRunOptions{
+					Accelerator:      acc,
+					ConfirmedCUOptIn: true,
+				},
+			},
+		}, colabCfg)
+		if resFP64.OK || resFP64.Error == nil || resFP64.Error.Error.Code != config.ErrSlowFP64 {
+			t.Errorf("Colab %s cuda-cufft without allow_slow_fp64: expected ERR_SLOW_FP64, got %+v", acc, resFP64)
+		}
+	}
+
+	// --remote-build forbidden with cpu-flint -> ERR_USAGE.
+	resRemoteBuild := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{config.TargetColabFlint},
+		Format:  "bin",
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "cpu",
+				RemoteBuild:      true,
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, colabCfg)
+	if resRemoteBuild.OK || resRemoteBuild.Error == nil || resRemoteBuild.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("expected ERR_USAGE for remote_build with cpu-flint, got %+v", resRemoteBuild)
+	}
+
+	// --high-mem on L4 emits warning (K13).
+	resL4 := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{config.TargetColabCudaNTT},
+		Format:  "bin",
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "L4",
+				HighMem:          true,
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, colabCfg)
+	if !resL4.OK {
+		t.Fatalf("expected Colab L4 cuda-ntt to succeed with warning, got %+v", resL4)
+	}
+	foundL4Warn := false
+	for _, w := range resL4.Warnings {
+		if w.Code == "COLAB_HIGH_MEM_IGNORED_L4" {
+			foundL4Warn = true
+		}
+	}
+	if !foundL4Warn {
+		t.Fatalf("expected COLAB_HIGH_MEM_IGNORED_L4 warning, got %+v", resL4.Warnings)
+	}
+}
+
+func TestWarningsK08K11K14AndStalePolicyQ21(t *testing.T) {
+	cfg := config.DefaultConfig()
+
+	// K08: poly:py at N=1B without override_warnings -> 422 ERR_WARNING_CONFIRM_REQUIRED.
+	resK08 := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000000",
+		Targets: []runner.TargetID{runner.PolyPy},
+		Format:  "bin",
+	}, cfg)
+	if resK08.OK || resK08.HTTPStatus != http.StatusUnprocessableEntity || resK08.Error == nil || resK08.Error.Error.Code != config.ErrWarningConfirmRequired {
+		t.Fatalf("K08 expected 422 ERR_WARNING_CONFIRM_REQUIRED, got %+v", resK08)
+	}
+
+	// K11: iterative/all at N=300000 without override_warnings -> 422 ERR_WARNING_CONFIRM_REQUIRED.
+	resK11 := preflight.EvaluateStatic(config.RunRequest{
+		Mode:    "single",
+		N:       "300000",
+		Targets: []runner.TargetID{runner.PolyGo},
+		Format:  "bin",
+		FibPoly: &config.FibPolyOptions{Algo: "iterative"},
+	}, cfg)
+	if resK11.OK || resK11.Error == nil || resK11.Error.Error.Code != config.ErrWarningConfirmRequired {
+		t.Fatalf("K11 expected 422 ERR_WARNING_CONFIRM_REQUIRED, got %+v", resK11)
+	}
+
+	// Q21: stale target -> OK + warning TARGET_STALE ; missing target -> ERR_BINARY_MISSING.
+	env := readyEnv(15400, "44238162944", true)
+	for i := range env.Targets {
+		if env.Targets[i].Info.ID == runner.PolyRust {
+			env.Targets[i].State = discovery.StateStale
+		}
+		if env.Targets[i].Info.ID == runner.PolyTS {
+			env.Targets[i].State = discovery.StateMissing
+		}
+	}
+	resStale := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.PolyRust},
+		Format:  "bin",
+	}, env, cfg, 0)
+	if !resStale.OK {
+		t.Fatalf("Q21 expected stale target to remain executable, got %+v", resStale)
+	}
+	foundStale := false
+	for _, w := range resStale.Warnings {
+		if w.Code == "TARGET_STALE" && w.TargetID == runner.PolyRust {
+			foundStale = true
+		}
+	}
+	if !foundStale {
+		t.Fatalf("Q21 expected TARGET_STALE warning for poly:rust, got %+v", resStale.Warnings)
+	}
+
+	resMissing := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.PolyTS},
+		Format:  "bin",
+	}, env, cfg, 0)
+	if resMissing.OK || resMissing.Error == nil || resMissing.Error.Error.Code != config.ErrBinaryMissing {
+		t.Fatalf("Q21 expected ERR_BINARY_MISSING for missing poly:ts, got %+v", resMissing)
+	}
+
+	// K14: FibGPU at N<=10^8 without FibCPU and without no_fibcpu -> ERR_BINARY_MISSING suggesting build or --no-fibcpu.
+	envNoCPU := readyEnv(15400, "44238162944", false)
+	resK14 := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibGPUCudaNTT},
+		Format:  "bin",
+	}, envNoCPU, cfg, 0)
+	if resK14.OK || resK14.Error == nil || resK14.Error.Error.Code != config.ErrBinaryMissing {
+		t.Fatalf("K14 expected ERR_BINARY_MISSING when FibCPU absent at N<=10^8 without no_fibcpu, got %+v", resK14)
+	}
+	// Passing no_fibcpu=true resolves K14 cleanly.
+	resK14OK := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibGPUCudaNTT},
+		Format:  "bin",
+		FibGPU:  &config.FibGPUOptions{NoFibCPU: true},
+	}, envNoCPU, cfg, 0)
+	if !resK14OK.OK {
+		t.Fatalf("K14 expected OK when no_fibcpu=true, got %+v", resK14OK)
+	}
+}
+
+func TestColabDoubleBarrierAndBudget(t *testing.T) {
+	reqColab := config.RunRequest{
+		Mode:    "single",
+		N:       "10000000000",
+		Targets: []runner.TargetID{config.TargetColabCudaNTT},
+		Format:  "bin",
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "A100",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}
+
+	// Barrier 1: colab_enabled=false -> 403 ERR_COLAB_DISABLED.
+	cfgOff := config.DefaultConfig()
+	resOff := preflight.EvaluateStatic(reqColab, cfgOff)
+	if resOff.OK || resOff.HTTPStatus != http.StatusForbidden || resOff.Error == nil || resOff.Error.Error.Code != config.ErrColabDisabled {
+		t.Fatalf("expected 403 ERR_COLAB_DISABLED when colab_enabled=false, got %+v", resOff)
+	}
+
+	// Barrier 2: colab_enabled=true but confirmed_cu_optin=false -> 403 ERR_COLAB_DISABLED.
+	cfgOn := config.DefaultConfig()
+	cfgOn.ColabEnabled = true
+	reqNoConfirm := reqColab
+	reqNoConfirm.FibGPU = &config.FibGPUOptions{
+		Colab: &config.ColabRunOptions{Accelerator: "A100", ConfirmedCUOptIn: false},
+	}
+	resNoConfirm := preflight.EvaluateStatic(reqNoConfirm, cfgOn)
+	if resNoConfirm.OK || resNoConfirm.HTTPStatus != http.StatusForbidden || resNoConfirm.Error == nil || resNoConfirm.Error.Error.Code != config.ErrColabDisabled {
+		t.Fatalf("expected 403 ERR_COLAB_DISABLED when confirmed_cu_optin=false, got %+v", resNoConfirm)
+	}
+
+	// Budget warning at 26 CU (>= 25, < 30).
+	env := readyEnv(15400, "44238162944", true)
+	resWarn := preflight.EvaluateDynamic(reqColab, env, cfgOn, 26.0)
+	if !resWarn.OK {
+		t.Fatalf("expected OK with warning at 26 CU, got %+v", resWarn)
+	}
+	foundBudgetWarn := false
+	for _, w := range resWarn.Warnings {
+		if w.Code == "COLAB_BUDGET_WARNING" {
+			foundBudgetWarn = true
+		}
+	}
+	if !foundBudgetWarn {
+		t.Fatalf("expected COLAB_BUDGET_WARNING at 26 CU, got %+v", resWarn.Warnings)
+	}
+
+	// Budget soft block at 30.5 CU without budget_override_confirmed -> 422 ERR_COLAB_BUDGET.
+	resBlock := preflight.EvaluateDynamic(reqColab, env, cfgOn, 30.5)
+	if resBlock.OK || resBlock.HTTPStatus != http.StatusUnprocessableEntity || resBlock.Error == nil || resBlock.Error.Error.Code != config.ErrColabBudget {
+		t.Fatalf("expected 422 ERR_COLAB_BUDGET at 30.5 CU without override, got %+v", resBlock)
+	}
+
+	// With budget_override_confirmed=true -> allowed.
+	reqOverride := reqColab
+	reqOverride.FibGPU = &config.FibGPUOptions{
+		Colab: &config.ColabRunOptions{
+			Accelerator:             "A100",
+			ConfirmedCUOptIn:        true,
+			BudgetOverrideConfirmed: true,
+		},
+	}
+	resOverride := preflight.EvaluateDynamic(reqOverride, env, cfgOn, 30.5)
+	if !resOverride.OK {
+		t.Fatalf("expected OK with budget_override_confirmed=true, got %+v", resOverride)
+	}
+}
+
+func TestValidateTierRejectsUnknownValue(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want runner.Tier
+	}{
+		{"standard", runner.TierStandard},
+		{"high", runner.TierHigh},
+		{"extreme", runner.TierExtreme},
+	} {
+		got, err := preflight.ValidateTier(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("ValidateTier(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "fast", "STANDARD", "smoke", "ultra"} {
+		if _, err := preflight.ValidateTier(bad); err == nil {
+			t.Errorf("ValidateTier(%q) expected error (must not fall back to TierStandard)", bad)
+		}
+	}
+}
+
+func TestValidateGitRefAndRunFilterSecurity(t *testing.T) {
+	for _, good := range []string{"HEAD", "HEAD~1", "main", "feature/cockpit_v1", "v1.2.3", "abc1234^"} {
+		if err := preflight.ValidateGitRefSyntax(good); err != nil {
+			t.Errorf("ValidateGitRefSyntax(%q) unexpected error: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "-evil", "/leading", "a..b", "HEAD@{0}", "foo.lock", "bad ref", strings.Repeat("a", 129)} {
+		if err := preflight.ValidateGitRefSyntax(bad); err == nil {
+			t.Errorf("ValidateGitRefSyntax(%q) expected error", bad)
+		}
+	}
+
+	if err := preflight.ValidateSessionName("demo-a100_01.ok"); err != nil {
+		t.Errorf("ValidateSessionName valid failed: %v", err)
+	}
+	for _, bad := range []string{"", "-bad", "bad space", "a/b", strings.Repeat("a", 65)} {
+		if err := preflight.ValidateSessionName(bad); err == nil {
+			t.Errorf("ValidateSessionName(%q) expected error", bad)
+		}
+	}
+
+	if err := preflight.ValidateRunFilter("^TestParity|TestSci$"); err != nil {
+		t.Errorf("ValidateRunFilter valid failed: %v", err)
+	}
+	if err := preflight.ValidateRunFilter("[invalid"); err == nil {
+		t.Errorf("ValidateRunFilter expected error for invalid regex")
+	}
+	if err := preflight.ValidateRunFilter(strings.Repeat("a", 129)); err == nil {
+		t.Errorf("ValidateRunFilter expected error for len > 128")
+	}
+}
+
+func TestEstimatorRAMAndVRAMFormulas(t *testing.T) {
+	const tenB uint64 = 10_000_000_000
+
+	// FIBC at 10B: ~827.6 MiB (~867,802,416 bytes).
+	fibcBytes := preflight.EstimateFIBCBytes(tenB)
+	if fibcBytes < 860_000_000 || fibcBytes > 875_000_000 {
+		t.Fatalf("EstimateFIBCBytes(10B) = %d, want ~867,802,416", fibcBytes)
+	}
+
+	// cpu-flint RAM: 10.5*S default vs 9.1875*S at 7 threads.
+	flintDefault := preflight.EstimateFlintRAMBytes(tenB, 0)
+	flint7 := preflight.EstimateFlintRAMBytes(tenB, 7)
+	if flint7 >= flintDefault {
+		t.Fatalf("expected 7-thread flint RAM (%d) < default (%d)", flint7, flintDefault)
+	}
+	ratioDefault := float64(flintDefault) / float64(fibcBytes)
+	ratio7 := float64(flint7) / float64(fibcBytes)
+	if ratioDefault < 10.4 || ratioDefault > 10.6 {
+		t.Fatalf("flint default ratio = %.4f, want ~10.5", ratioDefault)
+	}
+	if ratio7 < 9.1 || ratio7 > 9.3 {
+		t.Fatalf("flint 7-thread ratio = %.4f, want ~9.1875", ratio7)
+	}
+
+	// cuda-cufft at 10B (~19.56 GiB) exceeds 15.78 GiB free VRAM -> ERR_PREFLIGHT_VRAM.
+	cufftVRAM := preflight.EstimateCudaCuFFTVRAMBytes(tenB)
+	const free1578GiB uint64 = 15780 * (1 << 20)
+	if cufftVRAM <= free1578GiB {
+		t.Fatalf("EstimateCudaCuFFTVRAMBytes(10B) = %d, want > 15.78 GiB (~19.56 GiB)", cufftVRAM)
+	}
+	env16G := readyEnv(15780, "44238162944", true)
+	resVRAM := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "10000000000",
+		Targets: []runner.TargetID{runner.FibGPUCudaCuFFT},
+		Format:  "bin",
+		FibGPU:  &config.FibGPUOptions{AllowSlowFP64: true},
+	}, env16G, config.DefaultConfig(), 0)
+	if resVRAM.OK || resVRAM.Error == nil || resVRAM.Error.Error.Code != config.ErrPreflightVRAM {
+		t.Fatalf("expected ERR_PREFLIGHT_VRAM for cuda-cufft at 10B on 15.78 GiB free, got %+v", resVRAM)
+	}
+}
