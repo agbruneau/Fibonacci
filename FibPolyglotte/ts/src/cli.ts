@@ -105,7 +105,9 @@ function topLimbDigits(v: number): number {
 
 // Convertit un terme base 10^8 en chaîne décimale (uniquement pour comparaison mixte --algo all avec un BigInt <= 323M chiffres).
 function decimalToString(limbs: Uint32Array, len: number): string {
-  if (len === 0 || (len === 1 && limbs[0] === 0)) return '0';
+  // Retire d'éventuels limbes de poids fort nuls afin de ne jamais produire de zéro de tête (X-4).
+  while (len > 0 && limbs[len - 1] === 0) len--;
+  if (len === 0) return '0';
   const table = asciiTable();
   const topDigits = topLimbDigits(limbs[len - 1]);
   const words = new Uint32Array(len * 2);
@@ -146,7 +148,9 @@ export function writeDecimalLimbs(
   singleWriteLimit = SINGLE_WRITE_LIMIT,
   chunkLimbs = STREAM_CHUNK_LIMBS,
 ): void {
-  if (len === 0 || (len === 1 && limbs[0] === 0)) {
+  // Retire d'éventuels limbes de poids fort nuls afin de ne jamais émettre de zéro de tête (X-4).
+  while (len > 0 && limbs[len - 1] === 0) len--;
+  if (len === 0) {
     stdout.write('0\n', 'latin1');
     return;
   }
@@ -205,7 +209,13 @@ function compute({ algos, list, n }: Options, io: Pick<Io, 'fib' | 'clock'>): { 
   const terms: ComputedTerm[] = algos.map((algo) => {
     const sink: DecimalSink = {};
     const big = timed(durations, io, algo, () => io.fib(n, algo, sink));
-    return sink.limbs !== undefined ? { limbs: sink.limbs, len: sink.len ?? sink.limbs.length } : big;
+    if (sink.limbs !== undefined) {
+      let len = sink.len ?? sink.limbs.length;
+      // Normalise la longueur utile dès la capture pour que termsEqual compare exactement deux DecimalTerm.
+      while (len > 0 && sink.limbs[len - 1] === 0) len--;
+      return { limbs: sink.limbs, len };
+    }
+    return big;
   });
   for (let i = 1; i < terms.length; i++) {
     if (!termsEqual(terms[0], terms[i])) {

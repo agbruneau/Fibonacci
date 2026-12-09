@@ -600,11 +600,7 @@ function modPow(base, exp, p, ninv, r2) {
   return montMul(r, 1, p, ninv);
 }
 
-const METAS = [
-  { p: 1811939329, g: 13, ninv: 1811939327, r2: 959408210 },
-  { p: 2113929217, g: 5,  ninv: 2113929215, r2: 2111798781 },
-  { p: 2717908993, g: 5,  ninv: 2717908991, r2: 2541023286 },
-].map(({ p, g, ninv, r2 }) => {
+const METAS = ${JSON.stringify(NTT_PRIMES)}.map(({ p, g, ninv, r2 }) => {
   const i4 = modPow(g, (p - 1) / 4, p, ninv, r2);
   const i4R = montMul(i4, r2, p, ninv);
   const i4InvR = p - i4R;
@@ -985,6 +981,7 @@ type Workspace = {
   numWorkers: number;
   gen: number;
   rem1Borrowed: boolean;
+  workerError: unknown;
 };
 
 let ws: Workspace | undefined;
@@ -1047,6 +1044,7 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
     numWorkers: 0,
     gen: 0,
     rem1Borrowed: false,
+    workerError: undefined,
   };
   if (wantWorkers > 0) {
     // Chargement paresseux de node:worker_threads uniquement au-delà de PARALLEL_MIN_N (PERF-TS-9/11 intacts).
@@ -1062,12 +1060,12 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
         eval: true,
         workerData: { tid, ctrlSab, carrySab, twSab, bufASab, bufBSab, rem1Sab, rem2Sab },
       });
-      // Signale immédiatement une erreur fatale au thread principal pour éviter toute attente infinie sur Atomics.wait.
+      // Mémorise toute erreur asynchrone et réveille le thread principal sans relancer dans le listener (évite uncaughtException).
       worker.on('error', (err) => {
+        if (next.workerError === undefined) next.workerError = err;
         Atomics.store(next.ctrl!, 9, 1);
         Atomics.add(next.ctrl!, 1, wantWorkers);
         Atomics.notify(next.ctrl!, 1);
-        throw err;
       });
       // unref() : dès que le thread principal termine, le processus sort sans délai ni terminate().
       worker.unref();
@@ -1171,7 +1169,12 @@ function dispatch(
       if (done >= w.numWorkers) break;
       Atomics.wait(ctrl, 1, done);
     }
-    if (Atomics.load(ctrl, 9) !== 0) throw new Error('erreur fatale dans un worker NTT');
+    if (Atomics.load(ctrl, 9) !== 0) {
+      // Invalide le pool dégradé avant de lever : tout appel ultérieur recréera un pool sain au lieu de bloquer sur done >= numWorkers.
+      releaseWorkers(w);
+      if (ws === w) ws = undefined;
+      throw new Error('erreur fatale dans un worker NTT', w.workerError !== undefined ? { cause: w.workerError } : undefined);
+    }
   }
 }
 
@@ -1571,15 +1574,18 @@ export function computeMatrixDecimal(n: number, out: DecimalSink): void {
   let c: Uint32Array = new Uint32Array([1]);
 
   for (let i = 0; i < bits.length - 1; i++) {
-    // Libère a, b, c dès leur carré obtenu pour abaisser la RAM pic sur les grands indices.
-    const aa = nttSqr(a, maxN, maxOut);
+    // Libère a, b, c dès leur carré obtenu, puis aa/bb/cc dès leur addition pour éviter 6 grands tableaux simultanés (~1,5 Go économisés à 10B).
+    let aa = nttSqr(a, maxN, maxOut);
     a = EMPTY;
-    const bb = nttSqr(b, maxN, maxOut);
+    let bb = nttSqr(b, maxN, maxOut);
     b = EMPTY;
-    const cc = nttSqr(c, maxN, maxOut);
+    let cc = nttSqr(c, maxN, maxOut);
     c = EMPTY;
     a = addLimbs(aa, bb);
+    aa = EMPTY;
     c = addLimbs(bb, cc);
+    bb = EMPTY;
+    cc = EMPTY;
     b = subLimbs(a, c);
     if (bits.charCodeAt(i) === 49) {
       // Écrase l'ancien c avant d'allouer le nouveau a = b + c pour éviter trois grands tableaux vivants ensemble.

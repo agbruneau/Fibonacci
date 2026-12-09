@@ -387,10 +387,12 @@ test('PERF-TS-19 : writeDecimalLimbs écrit en un seul appel sous 64 Mio et diff
     writeDecimalLimbs({ write: (t, enc) => chunks.push([t, enc]) }, limbs, len, limit, chunkLimbs);
     return chunks;
   };
-  // Cas zéro et petits nombres (un seul appel latin1, sans zéros de tête, remplissage exact sur 8 chiffres internes).
+  // Cas zéro, normalisation des limbes de poids fort nuls (X-4) et petits nombres (un seul appel latin1, sans zéro de tête).
   assert.deepEqual(runWrite(new Uint32Array(0), 0), [['0\n', 'latin1']]);
   assert.deepEqual(runWrite(new Uint32Array([0]), 1), [['0\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([0, 0]), 2), [['0\n', 'latin1']]);
   assert.deepEqual(runWrite(new Uint32Array([55]), 1), [['55\n', 'latin1']]);
+  assert.deepEqual(runWrite(new Uint32Array([55, 0]), 2), [['55\n', 'latin1']]);
   assert.deepEqual(runWrite(new Uint32Array([123, 45]), 2), [['4500000123\n', 'latin1']]);
   assert.deepEqual(runWrite(new Uint32Array([99_999_999, 1]), 2), [['199999999\n', 'latin1']]);
 
@@ -432,10 +434,26 @@ test('PERF-TS-19 : writeDecimalLimbs écrit en un seul appel sous 64 Mio et diff
   assert.ok(streamed[0][0].startsWith('1234567800000000'));
   assert.ok(streamed[streamed.length - 1][0].endsWith('0000000087654321\n'));
 
-  // Comparaison mixte --algo all (DecimalSink pour fast/matrix, BigInt pour iterative) : concordance et discordance F3.
+  // Comparaison mixte --algo all (DecimalSink avec limbe haut nul pour fast/matrix, BigInt pour iterative) : concordance et discordance F3.
   const okHarness = harness({
     fib: (_n, algo, out) => {
       if (algo === 'iterative') return 4500000123n;
+      if (out !== undefined) {
+        out.limbs = algo === 'fast' ? new Uint32Array([123, 45, 0]) : new Uint32Array([123, 45]);
+        out.len = out.limbs.length;
+      }
+      return 0n;
+    },
+  });
+  assert.equal(run(['--algo', 'all', '10'], okHarness.io), 0);
+  assert.deepEqual(okHarness.stdout, [['4500000123\n', 'latin1']]);
+
+  // Garde F6 sur le chemin DecimalSink : le formatage et l'écriture stdout (+16 ms) restent hors de la fenêtre --time.
+  let now = 100;
+  const timedDec = harness({
+    clock: () => now,
+    fib: (_n, algo, out) => {
+      now += COST[algo][0];
       if (out !== undefined) {
         out.limbs = new Uint32Array([123, 45]);
         out.len = 2;
@@ -443,8 +461,18 @@ test('PERF-TS-19 : writeDecimalLimbs écrit en un seul appel sous 64 Mio et diff
       return 0n;
     },
   });
-  assert.equal(run(['--algo', 'all', '10'], okHarness.io), 0);
-  assert.deepEqual(okHarness.stdout, [['4500000123\n', 'latin1']]);
+  const slowDecIo: Io = {
+    ...timedDec.io,
+    stdout: {
+      write: (text, encoding) => {
+        now += 16;
+        return timedDec.io.stdout.write(text, encoding);
+      },
+    },
+  };
+  assert.equal(run(['--time', '10'], slowDecIo), 0);
+  assert.deepEqual(timedDec.stdout, [['4500000123\n', 'latin1']]);
+  assert.deepEqual(timedDec.stderr, [COST.fast[1]]);
 
   const badHarness = harness({
     fib: (_n, algo, out) => {

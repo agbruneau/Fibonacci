@@ -33,8 +33,10 @@ function matrix(n: number, out?: DecimalSink): bigint {
     b = a - c;
     if (bits.charCodeAt(i) === 49) [a, b, c] = [a + b, a, b]; // fois [[1,1],[1,0]]
   }
-  // Dernier bit : seul F(n) est utile. À 0, c'est b du carré, b(a + c); à 1, c'est a du carré, a² + b².
-  return bits.charCodeAt(bits.length - 1) === 48 ? b * (a + c) : a * a + b * b;
+  // Dernier bit : seul F(n) est utile. À 0, b·(a + c); à 1, identité de Cassini a·(a + c) − (−1)^k (un seul produit au lieu de deux carrés).
+  return bits.charCodeAt(bits.length - 1) === 48
+    ? b * (a + c)
+    : a * (a + c) + (bits.length > 1 && bits.charCodeAt(bits.length - 2) === 49 ? 1n : -1n);
 }
 
 // Doublement rapide par la suite de Lucas L : F(2k) = F(k)·L(k) et L(2k) = L(k)² − 2(−1)^k, du poids fort au faible.

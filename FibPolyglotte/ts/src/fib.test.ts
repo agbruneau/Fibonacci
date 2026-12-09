@@ -396,17 +396,22 @@ test('PERF-TS-16 : moteurs décimaux fast/matrix concordent avec l’oracle, Cas
   assert.equal(f99 * f101 - f100 * f100, 1n, 'Cassini en NTT');
   assert.deepEqual(s100.limbs, bigIntToLimbs(f100));
 
-  // Frontière exacte NTT_FROM : NTT_FROM - 1 passe par BigInt (sink vide), NTT_FROM passe par NTT (sink rempli, valeur exacte).
+  // Frontière exacte NTT_FROM pour fast ET matrix : NTT_FROM - 1 passe par BigInt (sink vide), NTT_FROM passe par NTT (sink rempli et identique).
   assert.equal(NTT_FROM, 8_000_000);
-  const sBelow: DecimalSink = {};
-  const bigBelow = fib(NTT_FROM - 1, 'fast', sBelow);
-  assert.equal(sBelow.limbs, undefined, 'NTT_FROM - 1 ne doit pas passer par le NTT');
-  assert.ok(bigBelow > 0n);
-  const sAt: DecimalSink = {};
-  const retAt = fib(NTT_FROM, 'fast', sAt);
-  assert.equal(retAt, 0n);
-  assert.ok(sAt.limbs !== undefined && (sAt.len ?? 0) > 200_000, 'NTT_FROM doit remplir DecimalSink');
-  // Vérifie F(NTT_FROM) modulo 10^8 par cohérence avec bigBelow + fib(NTT_FROM - 2, 'fast') : tue toute erreur de calcul à la frontière.
   const bigBelow2 = fib(NTT_FROM - 2, 'fast');
-  assert.equal(sAt.limbs[0], Number((bigBelow + bigBelow2) % BigInt(LIMB_BASE)));
+  const expectedLowLimb = Number((fib(NTT_FROM - 1, 'fast') + bigBelow2) % BigInt(LIMB_BASE));
+  const atLimbs: Uint32Array[] = [];
+  for (const algo of ['fast', 'matrix'] as const) {
+    const sBelow: DecimalSink = {};
+    const bigBelow = fib(NTT_FROM - 1, algo, sBelow);
+    assert.equal(sBelow.limbs, undefined, `${algo} à NTT_FROM - 1 ne doit pas passer par le NTT`);
+    assert.ok(bigBelow > 0n);
+    const sAt: DecimalSink = {};
+    const retAt = fib(NTT_FROM, algo, sAt);
+    assert.equal(retAt, 0n);
+    assert.ok(sAt.limbs !== undefined && (sAt.len ?? 0) > 200_000, `${algo} à NTT_FROM doit remplir DecimalSink`);
+    assert.equal(sAt.limbs[0], expectedLowLimb, `${algo} à NTT_FROM : limbe bas exact`);
+    atLimbs.push(sAt.limbs);
+  }
+  assert.deepEqual(atLimbs[0], atLimbs[1], 'fast et matrix doivent produire exactement les mêmes limbes à NTT_FROM');
 });
