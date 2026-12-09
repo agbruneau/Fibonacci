@@ -127,9 +127,46 @@ impl DecimalTerm {
         decimal(&self.limbs)
     }
 
-    /// Compare la valeur exacte à un `BigUint` (utilisé seulement si `--algo all` mêle `DecimalTerm` et `BigUint`).
+    /// Compare la valeur exacte à un `BigUint` sans allouer de `String` pour `self` : court-circuit O(1) sur la
+    /// longueur en bits (`log2(10) ∈ [3,321928 ; 3,321929]`), puis comparaison streaming octet par octet via `write_to`.
     pub fn equals_biguint(&self, other: &BigUint) -> bool {
-        self.to_decimal_string() == other.to_string()
+        let bits = other.bits();
+        if bits == 0 {
+            return self.limbs == [0];
+        }
+        if self.limbs == [0] {
+            return false;
+        }
+        let d = self.digit_count() as u128;
+        let min_bits = ((d - 1) * 3_321_928 / 1_000_000 + 1) as u64;
+        let max_bits = (d * 3_321_929).div_ceil(1_000_000) as u64;
+        if bits < min_bits || bits > max_bits {
+            return false;
+        }
+        struct ByteMatcher<'a> {
+            expected: &'a [u8],
+            pos: usize,
+            ok: bool,
+        }
+        impl Write for ByteMatcher<'_> {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if self.ok {
+                    let end = self.pos.saturating_add(buf.len());
+                    if end <= self.expected.len() && &self.expected[self.pos..end] == buf {
+                        self.pos = end;
+                    } else {
+                        self.ok = false;
+                    }
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let other_str = other.to_string();
+        let mut matcher = ByteMatcher { expected: other_str.as_bytes(), pos: 0, ok: true };
+        self.write_to(&mut matcher).is_ok() && matcher.ok && matcher.pos == other_str.len()
     }
 }
 
@@ -237,6 +274,7 @@ fn decimal(limbs: &[u64]) -> String {
 #[inline]
 fn add_u64(a: &mut Vec<u64>, b: &[u64]) {
     let len = b.len();
+    debug_assert!(len <= a.len() + 1);
     if a.len() < len {
         a.push(0);
     }
@@ -298,13 +336,13 @@ fn iterative(n: u64) -> BigUint {
     } else {
         &b
     };
-    // Conversion en O(N) vers `BigUint::from_slice` : une seule passe après la boucle.
+    // Conversion en O(N) vers `BigUint::new` (sans copie sur 32 bits, équivalent à `from_slice` sur 64 bits).
     let mut digits = Vec::with_capacity(result.len() * 2);
     for &w in result {
         digits.push(w as u32);
         digits.push((w >> 32) as u32);
     }
-    BigUint::from_slice(&digits)
+    BigUint::new(digits)
 }
 
 /// Q^k = [[F(k+1), F(k)], [F(k), F(k−1)]] est symétrique : trois coefficients (p, q, r) suffisent.
@@ -488,6 +526,19 @@ mod tests {
             assert_eq!(fd, md, "fast_decimal vs matrix_decimal à n = {n}");
             assert_eq!(fd.to_decimal_string(), want_s, "fast_decimal({n})");
             assert_eq!(fd.digit_count(), want_s.len(), "digit_count({n})");
+            assert!(fd.equals_biguint(&want), "equals_biguint({n})");
+            assert!(!fd.equals_biguint(&(&want + 1u8)), "equals_biguint(+1) à n = {n}");
+            if n > 0 {
+                assert!(!fd.equals_biguint(&(&want - 1u8)), "equals_biguint(-1) à n = {n}");
+            }
+        }
+        // Cas limites d'ordres de grandeur (puissances de 10 et zéro) pour `equals_biguint`.
+        for val in [0u64, 1, 9, 10, 99, 100, 999, 1000, BASE - 1] {
+            let dec = DecimalTerm::from_limbs(vec![val]);
+            let big = BigUint::from(val);
+            assert!(dec.equals_biguint(&big), "equals_biguint({val})");
+            assert!(!dec.equals_biguint(&(&big + 1u8)));
+            assert!(!dec.equals_biguint(&(&big * 10u8 + 1u8)));
         }
         assert!(fib_decimal(10, Algo::Iterative).is_none());
         // Au-dessus des seuils NTT : vérifie la concordance entre binaire NTT et décimal NTT sur indices pair et impair.

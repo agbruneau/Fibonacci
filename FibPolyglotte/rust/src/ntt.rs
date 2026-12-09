@@ -154,6 +154,13 @@ fn num_threads() -> usize {
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
 }
 
+/// Tire le prochain élément d'un itérateur protégé par `Mutex` en libérant le `MutexGuard` avant de revenir :
+/// évite le piège Rust où `while let Some(x) = q.lock().unwrap().next()` garde le verrou pendant tout le corps.
+#[inline]
+fn next_locked<I: Iterator>(queue: &Mutex<I>) -> Option<I::Item> {
+    queue.lock().expect("verrou NTT").next()
+}
+
 /// Étage DIF unique sur un sous-bloc `(lo, hi)` avec racines avancées en registre par 4 voies indépendantes (ILP, zéro
 /// table géante en RAM pour les grands étages).
 #[inline]
@@ -455,7 +462,7 @@ fn intt_dit_seq(a: &mut [u64], prime: Prime, tw: &[u64]) {
     }
 }
 
-/// Un étage externe DIF ou DIT parallélisé sur `threads` fils (y compris quand `n / len < threads`).
+/// Un étage externe DIF ou DIT parallélisé sur `threads` fils (y compris le fil principal : `threads - 1` spawns).
 fn parallel_outer_stage(a: &mut [u64], len: usize, prime: Prime, inv: bool, threads: usize) {
     let half = len >> 1;
     let w_step = prime.stage_root(len, inv);
@@ -463,18 +470,24 @@ fn parallel_outer_stage(a: &mut [u64], len: usize, prime: Prime, inv: bool, thre
     if num_blocks >= threads {
         let blocks_per = num_blocks.div_ceil(threads);
         let chunk_elems = blocks_per * len;
+        let run_chunk = move |chunk: &mut [u64]| {
+            for block in chunk.chunks_exact_mut(len) {
+                let (lo, hi) = block.split_at_mut(half);
+                if inv {
+                    dit_slice_step(lo, hi, prime, w_step, 0);
+                } else {
+                    dif_slice_step(lo, hi, prime, w_step, 0);
+                }
+            }
+        };
         std::thread::scope(|s| {
-            for chunk in a.chunks_mut(chunk_elems) {
-                s.spawn(move || {
-                    for block in chunk.chunks_exact_mut(len) {
-                        let (lo, hi) = block.split_at_mut(half);
-                        if inv {
-                            dit_slice_step(lo, hi, prime, w_step, 0);
-                        } else {
-                            dif_slice_step(lo, hi, prime, w_step, 0);
-                        }
-                    }
-                });
+            let mut chunks = a.chunks_mut(chunk_elems);
+            let first = chunks.next();
+            for chunk in chunks {
+                s.spawn(move || run_chunk(chunk));
+            }
+            if let Some(chunk) = first {
+                run_chunk(chunk);
             }
         });
     } else {
@@ -493,18 +506,20 @@ fn parallel_outer_stage(a: &mut [u64], len: usize, prime: Prime, inv: bool, thre
         }
         let workers = threads.min(tasks.len());
         let queue = Mutex::new(tasks.into_iter());
-        std::thread::scope(|s| {
-            for _ in 0..workers {
-                s.spawn(|| {
-                    while let Some((lc, hc, j_start)) = queue.lock().expect("verrou NTT").next() {
-                        if inv {
-                            dit_slice_step(lc, hc, prime, w_step, j_start);
-                        } else {
-                            dif_slice_step(lc, hc, prime, w_step, j_start);
-                        }
-                    }
-                });
+        let worker = || {
+            while let Some((lc, hc, j_start)) = next_locked(&queue) {
+                if inv {
+                    dit_slice_step(lc, hc, prime, w_step, j_start);
+                } else {
+                    dif_slice_step(lc, hc, prime, w_step, j_start);
+                }
             }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..workers {
+                s.spawn(worker);
+            }
+            worker();
         });
     }
 }
@@ -530,14 +545,16 @@ fn parallel_outer_stage_pair(a: &mut [u64], b: &mut [u64], len: usize, prime: Pr
     }
     let workers = threads.min(tasks.len());
     let queue = Mutex::new(tasks.into_iter());
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| {
-                while let Some((lc, hc, j_start)) = queue.lock().expect("verrou NTT").next() {
-                    dif_slice_step(lc, hc, prime, w_step, j_start);
-                }
-            });
+    let worker = || {
+        while let Some((lc, hc, j_start)) = next_locked(&queue) {
+            dif_slice_step(lc, hc, prime, w_step, j_start);
         }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..workers {
+            s.spawn(worker);
+        }
+        worker();
     });
 }
 
@@ -589,9 +606,10 @@ fn convolve_mul_seq_scaled(
 }
 
 /// Choisit la taille de sous-bloc indépendant `sub` pour fusionner DIF interne + produit point-à-point + DIT interne
-/// dans un seul `std::thread::scope` (équilibrage dynamique sur tous les cœurs, zéro aller-retour DRAM supplémentaire).
+/// dans un seul `std::thread::scope` (`threads.next_power_of_two()` tranches : mesuré plus rapide à 100M/1B que
+/// `4×` ou un plafond à `CACHE_BLOCK` car limite les étages externes et les créations de fils).
 fn fused_sub_len(n: usize, threads: usize) -> usize {
-    let target_chunks = (threads * 4).next_power_of_two();
+    let target_chunks = threads.next_power_of_two();
     let max_chunks = (n / 2048).max(1);
     let chunks = target_chunks.min(max_chunks);
     n / chunks
@@ -621,21 +639,24 @@ fn convolve_square_prime(buf: &mut [u64], prime_idx: usize, prime: Prime) {
         parallel_outer_stage(buf, len, prime, false, threads);
         len >>= 1;
     }
-    // Noyau fusionné en un seul scope : DIF interne → carré point-à-point → DIT interne, chaud en cache.
+    // Noyau fusionné en un seul scope (fil principal compris) : DIF interne → carré point-à-point → DIT interne
+    // sur chaque sous-bloc indépendant `sub` (avec sous-blocage L2 à `CACHE_BLOCK` dans `ntt_dif_seq`/`intt_dit_seq`).
     let queue = Mutex::new(buf.chunks_exact_mut(sub));
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                while let Some(chunk) = queue.lock().expect("verrou NTT").next() {
-                    ntt_dif_seq(chunk, prime, &tables.fwd);
-                    for x in chunk.iter_mut() {
-                        let v = *x;
-                        *x = prime.mont_mul_lazy(v, v);
-                    }
-                    intt_dit_seq(chunk, prime, &tables.inv);
-                }
-            });
+    let worker = || {
+        while let Some(chunk) = next_locked(&queue) {
+            ntt_dif_seq(chunk, prime, &tables.fwd);
+            for x in chunk.iter_mut() {
+                let v = *x;
+                *x = prime.mont_mul_lazy(v, v);
+            }
+            intt_dit_seq(chunk, prime, &tables.inv);
         }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            s.spawn(worker);
+        }
+        worker();
     });
     // Étages externes DIT (`len > sub`).
     let mut len = sub << 1;
@@ -668,21 +689,24 @@ fn convolve_mul_prime(buf_a: &mut [u64], buf_b: &mut [u64], prime_idx: usize, pr
         parallel_outer_stage_pair(buf_a, buf_b, len, prime, threads);
         len >>= 1;
     }
-    // Noyau fusionné : DIF(a), DIF(b), produit point-à-point et DIT(a) dans le même scope sans recharger la DRAM.
+    // Noyau fusionné en un seul scope (fil principal compris) : DIF(a), DIF(b), produit point-à-point et DIT(a)
+    // sur chaque sous-bloc indépendant `sub` (sous-blocage L2 à `CACHE_BLOCK` dans `ntt_dif_seq`/`intt_dit_seq`).
     let queue = Mutex::new(buf_a.chunks_exact_mut(sub).zip(buf_b.chunks_exact_mut(sub)));
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                while let Some((ca, cb)) = queue.lock().expect("verrou NTT").next() {
-                    ntt_dif_seq(ca, prime, &tables.fwd);
-                    ntt_dif_seq(cb, prime, &tables.fwd);
-                    for (a, &b) in ca.iter_mut().zip(cb.iter()) {
-                        *a = prime.mont_mul_lazy(*a, b);
-                    }
-                    intt_dit_seq(ca, prime, &tables.inv);
-                }
-            });
+    let worker = || {
+        while let Some((ca, cb)) = next_locked(&queue) {
+            ntt_dif_seq(ca, prime, &tables.fwd);
+            ntt_dif_seq(cb, prime, &tables.fwd);
+            for (a, &b) in ca.iter_mut().zip(cb.iter()) {
+                *a = prime.mont_mul_lazy(*a, b);
+            }
+            intt_dit_seq(ca, prime, &tables.inv);
         }
+    };
+    std::thread::scope(|s| {
+        for _ in 1..threads {
+            s.spawn(worker);
+        }
+        worker();
     });
     let mut len = sub << 1;
     while len <= n {
@@ -704,12 +728,19 @@ fn extract_scaled(buf: &[u64], out_len: usize, prime: Prime, ntt_len: usize) -> 
     }
     let chunk = out_len.div_ceil(threads);
     std::thread::scope(|s| {
-        for (dst, src) in out.chunks_mut(chunk).zip(buf[..out_len].chunks(chunk)) {
+        let mut iter = out.chunks_mut(chunk).zip(buf[..out_len].chunks(chunk));
+        let first = iter.next();
+        for (dst, src) in iter {
             s.spawn(move || {
                 for (d, &x) in dst.iter_mut().zip(src) {
                     *d = prime.mont_mul(x, scale);
                 }
             });
+        }
+        if let Some((dst, src)) = first {
+            for (d, &x) in dst.iter_mut().zip(src) {
+                *d = prime.mont_mul(x, scale);
+            }
         }
     });
     out
@@ -777,17 +808,18 @@ fn crt3_decimal_in_place(r1: &mut Vec<u64>, r2: &[u64], buf3: &[u64], scale3: u6
         return;
     }
 
-    // Passe 1 parallèle par tranches : chaque fil propage sa retenue interne et ne renvoie qu'un seul u128 sortant.
+    // Passe 1 parallèle par tranches (fil principal compris) : chaque fil ne renvoie qu'un seul u128 sortant.
     let chunk_size = out_len.div_ceil(threads);
     let num_chunks = out_len.div_ceil(chunk_size);
     let mut carries = vec![0u128; num_chunks];
     std::thread::scope(|s| {
-        for (((c1, c2), c3), cout) in r1
+        let mut iter = r1
             .chunks_mut(chunk_size)
             .zip(r2.chunks(chunk_size))
             .zip(buf3[..out_len].chunks(chunk_size))
-            .zip(carries.iter_mut())
-        {
+            .zip(carries.iter_mut());
+        let first = iter.next();
+        for (((c1, c2), c3), cout) in iter {
             s.spawn(move || {
                 let mut carry = 0u128;
                 for i in 0..c1.len() {
@@ -797,6 +829,15 @@ fn crt3_decimal_in_place(r1: &mut Vec<u64>, r2: &[u64], buf3: &[u64], scale3: u6
                 }
                 *cout = carry;
             });
+        }
+        if let Some((((c1, c2), c3), cout)) = first {
+            let mut carry = 0u128;
+            for i in 0..c1.len() {
+                let (limb, next) = step(c1[i], c2[i], c3[i], carry);
+                c1[i] = limb;
+                carry = next;
+            }
+            *cout = carry;
         }
     });
 
@@ -865,12 +906,13 @@ fn crt2_binary(r1: &[u64], buf2: &[u64], scale2: u64) -> Vec<u32> {
     let num_chunks = out_len.div_ceil(chunk_size);
     let mut carries = vec![0u128; num_chunks];
     std::thread::scope(|s| {
-        for (((dst, c1), c2), cout) in out
+        let mut iter = out
             .chunks_mut(chunk_size)
             .zip(r1.chunks(chunk_size))
             .zip(buf2[..out_len].chunks(chunk_size))
-            .zip(carries.iter_mut())
-        {
+            .zip(carries.iter_mut());
+        let first = iter.next();
+        for (((dst, c1), c2), cout) in iter {
             s.spawn(move || {
                 let mut carry = 0u128;
                 for i in 0..dst.len() {
@@ -880,6 +922,15 @@ fn crt2_binary(r1: &[u64], buf2: &[u64], scale2: u64) -> Vec<u32> {
                 }
                 *cout = carry;
             });
+        }
+        if let Some((((dst, c1), c2), cout)) = first {
+            let mut carry = 0u128;
+            for i in 0..dst.len() {
+                let (limb, next) = step(c1[i], c2[i], carry);
+                dst[i] = limb;
+                carry = next;
+            }
+            *cout = carry;
         }
     });
 
@@ -1049,26 +1100,10 @@ fn mul_dec_schoolbook(a: &[u64], b: &[u64]) -> Vec<u64> {
     out
 }
 
-/// Carré en base 10^18 par NTT 3 premiers (parallélisme sur les 3 premiers à 16K..256K, CRT incrémental au-delà).
-pub(crate) fn square_dec_owned(a: Vec<u64>) -> Vec<u64> {
-    if a.len() <= SCHOOLBOOK_MAX_DEC {
-        return mul_dec_schoolbook(&a, &a);
-    }
+/// Chemin incrémental premier par premier (utilisé au-delà de `SMALL_PARALLEL_MAX` et testé directement en PERF-RS-16).
+fn square_dec_incremental(a: Vec<u64>) -> Vec<u64> {
     let out_len = a.len() * 2;
     let ntt_len = out_len.next_power_of_two();
-    if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 3 {
-        // 3 premiers en parallèle dans un seul scope (≤ 6 Mio) : 1 spawn au lieu de ~30.
-        let (mut r1, r2, r3) = std::thread::scope(|s| {
-            let h2 = s.spawn(|| convolve_square_seq_scaled(&a, out_len, ntt_len, 1, P2));
-            let h3 = s.spawn(|| convolve_square_seq_scaled(&a, out_len, ntt_len, 2, P3));
-            let r1 = convolve_square_seq_scaled(&a, out_len, ntt_len, 0, P1);
-            (r1, h2.join().expect("fil NTT P2"), h3.join().expect("fil NTT P3"))
-        });
-        drop(a);
-        crt3_decimal_in_place(&mut r1, &r2, &r3, 0);
-        return r1;
-    }
-
     let mut buf = vec![0u64; ntt_len];
 
     // Premier 1
@@ -1092,27 +1127,32 @@ pub(crate) fn square_dec_owned(a: Vec<u64>) -> Vec<u64> {
     r1
 }
 
-/// Produit en base 10^18 par NTT 3 premiers (parallélisme sur les 3 premiers à 16K..256K, CRT incrémental au-delà).
-pub(crate) fn mul_dec_owned(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
-    if a.len().min(b.len()) <= SCHOOLBOOK_MAX_DEC {
-        return mul_dec_schoolbook(&a, &b);
+/// Carré en base 10^18 par NTT 3 premiers (parallélisme sur les 3 premiers à 16K..256K, CRT incrémental au-delà).
+pub(crate) fn square_dec_owned(a: Vec<u64>) -> Vec<u64> {
+    if a.len() <= SCHOOLBOOK_MAX_DEC {
+        return mul_dec_schoolbook(&a, &a);
     }
-    let out_len = a.len() + b.len();
+    let out_len = a.len() * 2;
     let ntt_len = out_len.next_power_of_two();
     if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 3 {
-        // 3 premiers en parallèle dans un seul scope (≤ 12 Mio) : 1 spawn au lieu de ~30.
+        // 3 premiers en parallèle dans un seul scope (≤ 6 Mio) : 1 spawn au lieu de ~30.
         let (mut r1, r2, r3) = std::thread::scope(|s| {
-            let h2 = s.spawn(|| convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 1, P2));
-            let h3 = s.spawn(|| convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 2, P3));
-            let r1 = convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 0, P1);
+            let h2 = s.spawn(|| convolve_square_seq_scaled(&a, out_len, ntt_len, 1, P2));
+            let h3 = s.spawn(|| convolve_square_seq_scaled(&a, out_len, ntt_len, 2, P3));
+            let r1 = convolve_square_seq_scaled(&a, out_len, ntt_len, 0, P1);
             (r1, h2.join().expect("fil NTT P2"), h3.join().expect("fil NTT P3"))
         });
         drop(a);
-        drop(b);
         crt3_decimal_in_place(&mut r1, &r2, &r3, 0);
         return r1;
     }
+    square_dec_incremental(a)
+}
 
+/// Chemin incrémental premier par premier pour `mul_dec_owned` (plafonne la RAM pic < 6 Gio à N = 10^10).
+fn mul_dec_incremental(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let out_len = a.len() + b.len();
+    let ntt_len = out_len.next_power_of_two();
     let mut buf_a = vec![0u64; ntt_len];
     let mut buf_b = vec![0u64; ntt_len];
 
@@ -1142,6 +1182,29 @@ pub(crate) fn mul_dec_owned(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
 
     crt3_decimal_in_place(&mut r1, &r2, &buf_a, P3.inv_n_r2(ntt_len));
     r1
+}
+
+/// Produit en base 10^18 par NTT 3 premiers (parallélisme sur les 3 premiers à 16K..256K, CRT incrémental au-delà).
+pub(crate) fn mul_dec_owned(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    if a.len().min(b.len()) <= SCHOOLBOOK_MAX_DEC {
+        return mul_dec_schoolbook(&a, &b);
+    }
+    let out_len = a.len() + b.len();
+    let ntt_len = out_len.next_power_of_two();
+    if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 3 {
+        // 3 premiers en parallèle dans un seul scope (≤ 12 Mio) : 1 spawn au lieu de ~30.
+        let (mut r1, r2, r3) = std::thread::scope(|s| {
+            let h2 = s.spawn(|| convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 1, P2));
+            let h3 = s.spawn(|| convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 2, P3));
+            let r1 = convolve_mul_seq_scaled(&a, &b, out_len, ntt_len, 0, P1);
+            (r1, h2.join().expect("fil NTT P2"), h3.join().expect("fil NTT P3"))
+        });
+        drop(a);
+        drop(b);
+        crt3_decimal_in_place(&mut r1, &r2, &r3, 0);
+        return r1;
+    }
+    mul_dec_incremental(a, b)
 }
 
 /// Doublement rapide en base 10^18 (formules de GMP, 2 carrés par bit, 1 seul produit au dernier bit).
@@ -1383,23 +1446,9 @@ fn mul_bin_schoolbook(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
-fn square_bin_owned(a: Vec<u32>) -> Vec<u32> {
-    if a.len() <= SCHOOLBOOK_MAX_BIN {
-        return mul_bin_schoolbook(&a, &a);
-    }
+fn square_bin_incremental(a: Vec<u32>) -> Vec<u32> {
     let out_len = a.len() * 2;
     let ntt_len = out_len.next_power_of_two();
-    if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 2 {
-        // 2 premiers en parallèle dans un seul scope (≤ 4 Mio) : 1 spawn au lieu d'étages externes multiples.
-        let a64: Vec<u64> = a.iter().map(|&x| x as u64).collect();
-        drop(a);
-        let (r1, r2) = std::thread::scope(|s| {
-            let h2 = s.spawn(|| convolve_square_seq_scaled(&a64, out_len, ntt_len, 1, P2));
-            let r1 = convolve_square_seq_scaled(&a64, out_len, ntt_len, 0, P1);
-            (r1, h2.join().expect("fil NTT P2"))
-        });
-        return crt2_binary(&r1, &r2, 0);
-    }
     let mut buf = vec![0u64; ntt_len];
 
     // Base 2^32 : 2 premiers (P1·P2 ≈ 8,13·10^36) suffisent avec une marge > 4·10^9 à N = 10^10.
@@ -1419,25 +1468,29 @@ fn square_bin_owned(a: Vec<u32>) -> Vec<u32> {
     crt2_binary(&r1, &buf, P2.inv_n_r2(ntt_len))
 }
 
-fn mul_bin_owned(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
-    if a.len().min(b.len()) <= SCHOOLBOOK_MAX_BIN {
-        return mul_bin_schoolbook(&a, &b);
+fn square_bin_owned(a: Vec<u32>) -> Vec<u32> {
+    if a.len() <= SCHOOLBOOK_MAX_BIN {
+        return mul_bin_schoolbook(&a, &a);
     }
-    let out_len = a.len() + b.len();
+    let out_len = a.len() * 2;
     let ntt_len = out_len.next_power_of_two();
     if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 2 {
-        // 2 premiers en parallèle dans un seul scope (≤ 8 Mio) : 1 spawn au lieu d'étages externes multiples.
+        // 2 premiers en parallèle dans un seul scope (≤ 4 Mio) : 1 spawn au lieu d'étages externes multiples.
         let a64: Vec<u64> = a.iter().map(|&x| x as u64).collect();
-        let b64: Vec<u64> = b.iter().map(|&x| x as u64).collect();
         drop(a);
-        drop(b);
         let (r1, r2) = std::thread::scope(|s| {
-            let h2 = s.spawn(|| convolve_mul_seq_scaled(&a64, &b64, out_len, ntt_len, 1, P2));
-            let r1 = convolve_mul_seq_scaled(&a64, &b64, out_len, ntt_len, 0, P1);
+            let h2 = s.spawn(|| convolve_square_seq_scaled(&a64, out_len, ntt_len, 1, P2));
+            let r1 = convolve_square_seq_scaled(&a64, out_len, ntt_len, 0, P1);
             (r1, h2.join().expect("fil NTT P2"))
         });
         return crt2_binary(&r1, &r2, 0);
     }
+    square_bin_incremental(a)
+}
+
+fn mul_bin_incremental(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out_len = a.len() + b.len();
+    let ntt_len = out_len.next_power_of_two();
     let mut buf_a = vec![0u64; ntt_len];
     let mut buf_b = vec![0u64; ntt_len];
 
@@ -1466,7 +1519,29 @@ fn mul_bin_owned(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
     crt2_binary(&r1, &buf_a, P2.inv_n_r2(ntt_len))
 }
 
-/// Doublement rapide binaire en base 2^32 (NTT 2 premiers), converti en O(N) via `BigUint::from_slice`.
+fn mul_bin_owned(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    if a.len().min(b.len()) <= SCHOOLBOOK_MAX_BIN {
+        return mul_bin_schoolbook(&a, &b);
+    }
+    let out_len = a.len() + b.len();
+    let ntt_len = out_len.next_power_of_two();
+    if (PARALLEL_NTT_FROM..=SMALL_PARALLEL_MAX).contains(&ntt_len) && num_threads() >= 2 {
+        // 2 premiers en parallèle dans un seul scope (≤ 8 Mio) : 1 spawn au lieu d'étages externes multiples.
+        let a64: Vec<u64> = a.iter().map(|&x| x as u64).collect();
+        let b64: Vec<u64> = b.iter().map(|&x| x as u64).collect();
+        drop(a);
+        drop(b);
+        let (r1, r2) = std::thread::scope(|s| {
+            let h2 = s.spawn(|| convolve_mul_seq_scaled(&a64, &b64, out_len, ntt_len, 1, P2));
+            let r1 = convolve_mul_seq_scaled(&a64, &b64, out_len, ntt_len, 0, P1);
+            (r1, h2.join().expect("fil NTT P2"))
+        });
+        return crt2_binary(&r1, &r2, 0);
+    }
+    mul_bin_incremental(a, b)
+}
+
+/// Doublement rapide binaire en base 2^32 (NTT 2 premiers), converti en O(N) via `BigUint::new`.
 pub(crate) fn fast_binary(n: u64) -> BigUint {
     let bits = u64::BITS - n.leading_zeros();
     if bits < 2 {
@@ -1504,10 +1579,10 @@ pub(crate) fn fast_binary(n: u64) -> BigUint {
         bin_add_alt_two(&mut odd, (n >> 1) & 1 == 1);
         odd
     };
-    BigUint::from_slice(&limbs)
+    BigUint::new(limbs)
 }
 
-/// Exponentiation matricielle binaire en base 2^32 (NTT 2 premiers), convertie en O(N) via `BigUint::from_slice`.
+/// Exponentiation matricielle binaire en base 2^32 (NTT 2 premiers), convertie en O(N) via `BigUint::new`.
 pub(crate) fn matrix_binary(n: u64) -> BigUint {
     let bits = u64::BITS - n.leading_zeros();
     if bits < 2 {
@@ -1554,31 +1629,47 @@ pub(crate) fn matrix_binary(n: u64) -> BigUint {
         bin_add_alt_small(&mut odd, 1, (n >> 1) & 1 == 0);
         odd
     };
-    BigUint::from_slice(&limbs)
+    BigUint::new(limbs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // PERF-RS-15, hors catalogue : vérifie chaque constante Montgomery/CRT (P_i, -P_i^-1 mod 2^64, R^2 mod P_i,
-    // ordres de racines primitives, inverses de Garner et décomposition P1·P2 = Q12·10^18 + R12).
+    // PERF-RS-15, hors catalogue : vérifie chaque constante Montgomery/CRT (P_i, 2-adicité, préconditions Harvey/CRT,
+    // -P_i^-1 mod 2^64, R^2 mod P_i, racines primitives jusqu'à l'ordre 2^28 requis à N = 10^10, inverses de Garner et
+    // décomposition exacte P1·P2 = Q12·10^18 + R12).
     #[test]
     fn perf_rs_15_constantes_montgomery_et_crt_exactes() {
+        // Préconditions structurelles exploitées par `mont_mul_lazy`, `crt3_decimal_in_place` et `crt2_binary`.
+        const {
+            assert!((P1.p - 1).trailing_zeros() == 57);
+            assert!((P2.p - 1).trailing_zeros() == 56);
+            assert!((P3.p - 1).trailing_zeros() == 51);
+            assert!((P1.p as u128) * 4 < (1u128 << 64));
+            assert!(BASE < P3.p && P3.p < P2.p && P2.p < P1.p);
+            assert!(P1.p < 3 * P2.p);
+            assert!(P1.p < 4 * P3.p);
+            assert!(P2.p < 2 * P3.p);
+            assert!(R12 < BASE);
+        }
         for prime in [P1, P2, P3] {
             // P · ninv ≡ −1 (mod 2^64)
             assert_eq!(prime.p.wrapping_mul(prime.ninv), u64::MAX);
-            // R^2 mod P : R mod P = (2^64) mod P = (u64::MAX % P + 1) % P
+            // R^2 mod P : R mod P = (2^64) mod P
             let r_mod_p = ((1u128 << 64) % (prime.p as u128)) as u64;
             let expected_r2 = (((r_mod_p as u128) * (r_mod_p as u128)) % (prime.p as u128)) as u64;
             assert_eq!(prime.r2, expected_r2);
             assert_eq!(prime.to_mont(1), r_mod_p);
-            // Racine d'ordre 2^20 : ω^(2^19) ≡ −1 et ω^(2^20) ≡ 1
-            let w = prime.stage_root(1 << 20, false);
-            let w_inv = prime.stage_root(1 << 20, true);
-            assert_eq!(prime.mont_mul(w, w_inv), prime.to_mont(1));
-            assert_eq!(prime.pow_mont(w, 1 << 19), prime.to_mont(prime.p - 1));
-            assert_eq!(prime.pow_mont(w, 1 << 20), prime.to_mont(1));
+            // Racines d'ordre 2^20, 2^27 (10B décimal) et 2^28 (10B binaire) : ω^(N/2) ≡ −1 et ω^N ≡ 1.
+            for exp in [20u32, 27, 28] {
+                let order = 1usize << exp;
+                let w = prime.stage_root(order, false);
+                let w_inv = prime.stage_root(order, true);
+                assert_eq!(prime.mont_mul(w, w_inv), prime.to_mont(1));
+                assert_eq!(prime.pow_mont(w, (order >> 1) as u64), prime.to_mont(prime.p - 1));
+                assert_eq!(prime.pow_mont(w, order as u64), prime.to_mont(1));
+            }
         }
         // Inverses CRT de Garner : P1 · INV_P1_MOD_P2 ≡ 1 (mod P2), P1·P2 · INV_P1P2_MOD_P3 ≡ 1 (mod P3).
         let p1_m2 = P1.p % P2.p;
@@ -1589,12 +1680,12 @@ mod tests {
         // Décomposition exacte P1·P2 = Q12·10^18 + R12.
         let p1p2 = (P1.p as u128) * (P2.p as u128);
         assert_eq!((Q12 as u128) * BASE_128 + (R12 as u128), p1p2);
-        const { assert!(R12 < BASE) };
     }
 
     // PERF-RS-16, hors catalogue : exactitude du moteur NTT 3 premiers (base 10^18) et 2 premiers (base 2^32) face
-    // à la multiplication scolaire, incluant le franchissement du seuil parallèle (`ntt_len >= 16384`) et des retenues
-    // maximales (`BASE - 1`, `u32::MAX`) qui traversent toutes les frontières de tranches du CRT parallèle.
+    // à la multiplication scolaire, couvrant : le chemin `SMALL_PARALLEL_MAX`, le chemin incrémental multi-cœurs
+    // (`square_*_incremental`, `mul_*_incremental` avec `scale != 0`), les noyaux multi-cœurs directs (`convolve_*_prime`),
+    // et le CRT parallèle avec `scale != 0` sur retenues maximales et sur tous les intervalles de `v1 mod P2`/`P3` et `v2 mod P3`.
     #[test]
     fn perf_rs_16_ntt_egale_scolaire_en_decimal_et_binaire_y_compris_parallele_et_retenues_maximales() {
         // Base 10^18 : franchit SCHOOLBOOK_MAX_DEC (64) en séquentiel puis PARALLEL_NTT_FROM (16384) en parallèle.
@@ -1613,8 +1704,10 @@ mod tests {
                 assert!(sq[1..len].iter().all(|&x| x == 0));
                 assert_eq!(sq[len], BASE - 2);
                 assert!(sq[len + 1..].iter().all(|&x| x == BASE - 1));
-                // Vérifie aussi mul_dec_owned parallèle sur (all_nines * all_nines) == square_dec_owned(all_nines).
-                assert_eq!(mul_dec_owned(all_nines.clone(), all_nines), sq);
+                // Vérifie aussi mul_dec_owned + le chemin incrémental multi-cœurs complet (scale3 != 0, chemin 100M..10B).
+                assert_eq!(mul_dec_owned(all_nines.clone(), all_nines.clone()), sq);
+                assert_eq!(square_dec_incremental(all_nines.clone()), sq);
+                assert_eq!(mul_dec_incremental(all_nines.clone(), all_nines), sq);
             }
         }
         // Base 2^32 : séquentiel (97) et parallèle (8200, ntt_len = 32768) avec retenues maximales (2^(32·len) − 1)².
@@ -1630,7 +1723,78 @@ mod tests {
         assert!(sq32[1..8_200].iter().all(|&x| x == 0));
         assert_eq!(sq32[8_200], u32::MAX - 1);
         assert!(sq32[8_201..].iter().all(|&x| x == u32::MAX));
-        assert_eq!(mul_bin_owned(all_ones.clone(), all_ones), sq32);
+        assert_eq!(mul_bin_owned(all_ones.clone(), all_ones.clone()), sq32);
+        assert_eq!(square_bin_incremental(all_ones.clone()), sq32);
+        assert_eq!(mul_bin_incremental(all_ones.clone(), all_ones), sq32);
+
+        // Couverture directe du CRT parallèle avec `scale != 0` et résidus paresseux [P, 2P) sur les 4 intervalles
+        // de `v1 mod P3` (dont `P1 - 1`), les 3 de `v1 mod P2` et les 2 de `v2 mod P3`.
+        let ntt_len = 32_768usize;
+        let out_len = 20_000usize;
+        let special_v1 = [0u64, 1, P3.p - 1, P3.p, P2.p - 1, P2.p, P3.two_p, 3 * P3.p, 2 * P2.p, P1.p - 1];
+        let special_v2 = [0u64, 1, P3.p - 1, P3.p, P2.p - 1];
+        let mut r1 = vec![0u64; out_len];
+        let mut r2 = vec![0u64; out_len];
+        let mut raw3 = vec![0u64; out_len];
+        let mut want_dec = Vec::with_capacity(out_len + 4);
+        let mut carry_ref = 0u128;
+        for i in 0..out_len {
+            let v1 = special_v1[i % special_v1.len()];
+            let v2 = special_v2[i % special_v2.len()];
+            // Valeur cible c_i = v1 + v2·P1 + v3·P1·P2 avec v3 varié (0, 1, P3/2, P3 - 1) < P1·P2·P3.
+            let v3 = match i % 4 {
+                0 => 0u64,
+                1 => 1,
+                2 => P3.p / 2,
+                _ => P3.p - 1,
+            };
+            let lo = carry_ref + (v1 as u128) + (v2 as u128) * (P1.p as u128) + (v3 as u128) * (R12 as u128);
+            let q = lo / BASE_128;
+            want_dec.push((lo - q * BASE_128) as u64);
+            carry_ref = q + (v3 as u128) * (Q12 as u128);
+
+            let x1 = v1;
+            let x2 = (((v1 as u128) + (v2 as u128) * (P1.p as u128)) % (P2.p as u128)) as u64;
+            let p1p2_m3 = (((P1.p % P3.p) as u128 * (P2.p % P3.p) as u128) % (P3.p as u128)) as u64;
+            let x3 = (((v1 as u128) + (v2 as u128) * (P1.p as u128) + (v3 as u128) * (p1p2_m3 as u128))
+                % (P3.p as u128)) as u64;
+            r1[i] = x1;
+            r2[i] = x2;
+            // Encode `raw3 ≡ x3 · N · R⁻¹ (mod P3)` + un multiple paresseux de P3 sur les indices impairs.
+            let enc3 = P3.mont_mul(x3, ntt_len as u64);
+            raw3[i] = if i & 1 == 1 { enc3 + P3.p } else { enc3 };
+        }
+        while carry_ref > 0 {
+            let q = carry_ref / BASE_128;
+            want_dec.push((carry_ref - q * BASE_128) as u64);
+            carry_ref = q;
+        }
+        trim_dec(&mut want_dec);
+        crt3_decimal_in_place(&mut r1, &r2, &raw3, P3.inv_n_r2(ntt_len));
+        assert_eq!(r1, want_dec, "crt3_decimal_in_place parallèle (scale3 != 0)");
+
+        // Même couverture sur `crt2_binary` parallèle (`scale2 != 0`, résidus paresseux [P2, 2·P2)).
+        let mut r1b = vec![0u64; out_len];
+        let mut raw2b = vec![0u64; out_len];
+        let mut want_bin = Vec::with_capacity(out_len + 4);
+        let mut carry_bin = 0u128;
+        for i in 0..out_len {
+            let v1 = special_v1[i % special_v1.len()];
+            let v2 = special_v2[i % special_v2.len()];
+            let s = carry_bin + (v1 as u128) + (v2 as u128) * (P1.p as u128);
+            want_bin.push(s as u32);
+            carry_bin = s >> 32;
+            let x2 = (((v1 as u128) + (v2 as u128) * (P1.p as u128)) % (P2.p as u128)) as u64;
+            let enc2 = P2.mont_mul(x2, ntt_len as u64);
+            r1b[i] = v1;
+            raw2b[i] = if i & 1 == 1 { enc2 + P2.p } else { enc2 };
+        }
+        while carry_bin > 0 {
+            want_bin.push(carry_bin as u32);
+            carry_bin >>= 32;
+        }
+        trim_bin(&mut want_bin);
+        assert_eq!(crt2_binary(&r1b, &raw2b, P2.inv_n_r2(ntt_len)), want_bin, "crt2_binary parallèle (scale2 != 0)");
 
         // Exerce aussi directement les noyaux multi-cœurs par premier (`convolve_square_prime`, `convolve_mul_prime`,
         // `parallel_outer_stage`, `parallel_outer_stage_pair`, `extract_scaled`) à ntt_len = 16 384 et 65 536.

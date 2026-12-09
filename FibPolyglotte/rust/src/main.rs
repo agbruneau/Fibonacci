@@ -143,20 +143,23 @@ fn compute_output(o: &Options, term: impl Fn(u64, Algo) -> TermValue) -> Result<
         let (lines, durations) = timed(o.time, "iterative", || fib_list(o.n));
         return Ok((Output::Lines(lines), durations));
     }
-    let mut terms = Vec::with_capacity(o.algos.len());
+    // Ne conserve que le premier terme et compare chaque suivant immédiatement (pic RAM 2 termes au lieu de 3 sur `all`,
+    // sans auto-comparaison `first != first`, tout en exécutant les 3 algorithmes conformément à F3/F6).
+    let mut first: Option<TermValue> = None;
+    let mut mismatch = false;
     let mut durations = String::new();
     for &algo in o.algos {
         let (val, dur) = timed(o.time, algo.name(), || term(o.n, algo));
-        terms.push(val);
         durations.push_str(&dur);
+        match &first {
+            None => first = Some(val),
+            Some(expected) => mismatch |= val != *expected,
+        }
     }
-    // `skip(1)` évite l'auto-comparaison `terms[0] != terms[0]` sur un grand terme.
-    if terms.iter().skip(1).any(|t| *t != terms[0]) {
+    if mismatch {
         return Err(CliError(3, format!("discordance entre les algorithmes pour l'indice {}", o.n)));
     }
-    // Ne garde que le premier terme et libère les autres avant la mise en forme (réduit la RAM pic sur `--algo all`).
-    let first = terms.into_iter().next().expect("au moins un algorithme");
-    let output = match first {
+    let output = match first.expect("au moins un algorithme") {
         TermValue::Big(val) => Output::Lines(vec![val.to_string()]),
         TermValue::Decimal(dec) => Output::Decimal(dec),
     };
@@ -174,13 +177,25 @@ fn run_output(args: &[String], term: impl Fn(u64, Algo) -> TermValue) -> Result<
     compute_output(&options, term)
 }
 
+/// Point d'entrée testable de la CLI : calcule via `run_output`, diffuse sur `stdout` (strictement hors fenêtre
+/// `--time`), puis renvoie `(output, err)` afin que `main` puisse oublier `output` avant de sortir.
+fn execute<W: Write>(
+    args: &[String],
+    term: impl Fn(u64, Algo) -> TermValue,
+    stdout: W,
+) -> Result<(Output, String), CliError> {
+    let (output, err) = run_output(args, term)?;
+    write_output(stdout, &output);
+    Ok((output, err))
+}
+
 /// Rend les lignes de stdout et le texte de stderr; `term` calcule un terme `BigUint` (gardé pour PERF-RS-11, 12, 14).
 #[cfg(test)]
 fn run(args: &[String], term: impl Fn(u64, Algo) -> BigUint) -> Result<(Vec<String>, String), CliError> {
     let (output, err) = run_output(args, |n, algo| TermValue::Big(term(n, algo)))?;
     let lines = match output {
         Output::Lines(lines) => lines,
-        Output::Decimal(dec) => vec![dec.to_decimal_string()],
+        Output::Decimal(_) => unreachable!("run ne passe que TermValue::Big"),
     };
     Ok((lines, err))
 }
@@ -216,11 +231,10 @@ fn write_output<W: Write>(w: W, output: &Output) {
 fn main() -> ExitCode {
     // `args_os` plutôt que `args`, qui paniquerait sur un argument qui n'est pas de l'Unicode valide.
     let args: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    match run_output(&args, cli_term) {
+    match execute(&args, cli_term, std::io::stdout().lock()) {
         Ok((output, err)) => {
-            write_output(std::io::stdout().lock(), &output);
             let _ = std::io::stderr().write_all(err.as_bytes());
-            // Le processus se termine : libérer 10 001 chaînes ou 865 Mio de limbes coûterait du temps pour rien.
+            // Le processus se termine : libérer 10 001 chaînes ou ~886 Mio de limbes (F(10^10)) coûterait pour rien.
             std::mem::forget(output);
             ExitCode::SUCCESS
         }
@@ -401,19 +415,31 @@ mod tests {
     }
 
     // PERF-RS-18, hors catalogue : le chemin `DecimalTerm` en streaming écrit par blocs de 64 Kio (zéro `String`),
-    // produit exactement les mêmes octets ASCII que `fib().to_string()` + `\n`, et son écriture est hors fenêtre `--time`.
+    // produit exactement les mêmes octets ASCII que `fib().to_string()` + `\n` dès `DECIMAL_NTT_FROM` et conserve
+    // les repères exacts de F(1 000 000). L'exclusion de la diffusion hors `--time` est gardée par PERF-RS-20.
     #[test]
-    fn perf_rs_18_decimal_term_ecrit_en_streaming_par_blocs_de_64_kio_hors_chronometre() {
+    fn perf_rs_18_decimal_term_ecrit_en_streaming_par_blocs_de_64_kio_identique_a_fib() {
         const MIN_BLOCK: usize = 32 << 10;
+        // Parité octet à octet contre `fib(n, Fast).to_string() + "\n"` dès le seuil `DECIMAL_NTT_FROM`.
+        let mut spy_seuil = Spy::default();
+        let Ok((out_seuil, _)) = execute(&args(&[&DECIMAL_NTT_FROM.to_string()]), cli_term, &mut spy_seuil) else {
+            panic!("execute({DECIMAL_NTT_FROM}) devait réussir");
+        };
+        assert!(matches!(out_seuil, Output::Decimal(_)), "n = {DECIMAL_NTT_FROM} doit passer par DecimalTerm");
+        assert!(
+            spy_seuil.bytes == format!("{}\n", fib(DECIMAL_NTT_FROM, Algo::Fast)).as_bytes(),
+            "octets diffusés différents de fib({DECIMAL_NTT_FROM}).to_string()"
+        );
+
+        // Streaming par blocs de 64 Kio à n = 1 000 000 (208 988 chiffres + '\n').
         let n = 1_000_000u64;
-        let Ok((output, err)) = run_output(&args(&["--time", &n.to_string()]), cli_term) else {
-            panic!("run_output({n}) devait réussir");
+        let mut spy = Spy::default();
+        let Ok((output, err)) = execute(&args(&["--time", &n.to_string()]), cli_term, &mut spy) else {
+            panic!("execute({n}) devait réussir");
         };
         assert!(matches!(output, Output::Decimal(_)), "n = {n} doit passer par DecimalTerm");
         assert!(err.starts_with("fast ") && err.ends_with(" ms\n"), "ligne de durée invalide : {err:?}");
-        let mut spy = Spy::default();
-        write_output(&mut spy, &output);
-        let expected_len = 208_988 + 1; // 208 988 chiffres + '\n'
+        let expected_len = 208_988 + 1;
         assert_eq!(spy.bytes.len(), expected_len);
         assert!(spy.bytes[..208_988].iter().all(|b| b.is_ascii_digit()));
         assert_eq!(spy.bytes[0], b'1');
@@ -464,8 +490,9 @@ mod tests {
         assert_eq!(code, 2);
     }
 
-    // PERF-RS-20 (F6), hors catalogue : la fenêtre `--time` sur `DecimalTerm` s'arrête avant `write_output` :
-    // un flux `Write` lent (sommeil de 20 ms) ne gonfle pas la durée rapportée par `--time`.
+    // PERF-RS-20 (F6), hors catalogue : la fenêtre `--time` de `execute` s'arrête avant la diffusion sur `stdout` :
+    // un flux `Write` lent (sommeil de 25 ms) passé directement à `execute` gonfle le temps mural mais PAS la durée
+    // rapportée par `--time`. Rouge si `write_output` est déplacé dans `timed`.
     #[test]
     fn perf_rs_20_la_diffusion_streaming_est_hors_fenetre_time() {
         struct SlowWriter(Duration);
@@ -481,16 +508,17 @@ mod tests {
                 Ok(())
             }
         }
-        let Ok((output, err)) = run_output(&args(&["--time", "50"]), |n, algo| {
-            TermValue::Decimal(fib_decimal(n, algo).expect("fast decimal"))
-        }) else {
-            panic!("run_output devait réussir");
-        };
-        let calc_ms: f64 = err.split_whitespace().nth(1).and_then(|s| s.parse().ok()).expect("durée");
         let start = Instant::now();
-        write_output(SlowWriter(Duration::from_millis(25)), &output);
-        let write_ms = start.elapsed().as_secs_f64() * 1000.0;
-        assert!(write_ms >= 15.0, "le flux lent devait dormir ({write_ms} ms)");
-        assert!(calc_ms < write_ms / 2.0, "la durée {calc_ms} ms ne doit pas englober l'écriture ({write_ms} ms)");
+        let Ok((_, err)) = execute(
+            &args(&["--time", "50"]),
+            |n, algo| TermValue::Decimal(fib_decimal(n, algo).expect("fast decimal")),
+            SlowWriter(Duration::from_millis(25)),
+        ) else {
+            panic!("execute devait réussir");
+        };
+        let wall_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let calc_ms: f64 = err.split_whitespace().nth(1).and_then(|s| s.parse().ok()).expect("durée");
+        assert!(wall_ms >= 15.0, "le flux lent devait dormir dans execute ({wall_ms} ms)");
+        assert!(calc_ms < wall_ms / 2.0, "la durée {calc_ms} ms ne doit pas englober l'écriture ({wall_ms} ms)");
     }
 }
