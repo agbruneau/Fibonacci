@@ -2,20 +2,27 @@
 package fib_test
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"fib"
 )
 
 var (
-	cachedText  []string   // l'oracle, lu une fois (les tests ne sont pas parallèles)
-	cachedTerms []*big.Int // les mêmes termes en entiers
+	oracleTextOnce  sync.Once
+	cachedText      []string
+	cachedTextErr   error
+	oracleTermsOnce sync.Once
+	cachedTerms     []*big.Int
+	cachedTermsErr  error
 )
 
 var algos = []string{"iterative", "matrix", "fast"}
@@ -24,48 +31,56 @@ var algos = []string{"iterative", "matrix", "fast"}
 // Un oracle absent, mal formé ou sans exactement 2 001 termes fait échouer le test qui l'utilise.
 func oracleText(t *testing.T) []string {
 	t.Helper()
-	if cachedText != nil {
-		return cachedText
-	}
-	data, err := os.ReadFile(filepath.Join("..", "contracts", "b000045.txt"))
-	if err != nil {
-		t.Fatalf("oracle illisible : %v", err)
-	}
-	var texts []string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if line == "" {
-			continue
+	oracleTextOnce.Do(func() {
+		data, err := os.ReadFile(filepath.Join("..", "contracts", "b000045.txt"))
+		if err != nil {
+			cachedTextErr = fmt.Errorf("oracle illisible : %v", err)
+			return
 		}
-		index, digits, found := strings.Cut(line, " ")
-		if !found || index != strconv.Itoa(len(texts)) {
-			t.Fatalf("oracle mal formé à la ligne %q", line)
+		var texts []string
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if line == "" {
+				continue
+			}
+			index, digits, found := strings.Cut(line, " ")
+			if !found || index != strconv.Itoa(len(texts)) {
+				cachedTextErr = fmt.Errorf("oracle mal formé à la ligne %q", line)
+				return
+			}
+			texts = append(texts, digits)
 		}
-		texts = append(texts, digits)
+		if len(texts) != 2001 {
+			cachedTextErr = fmt.Errorf("oracle : %d termes, attendu 2001", len(texts))
+			return
+		}
+		cachedText = texts
+	})
+	if cachedTextErr != nil {
+		t.Fatal(cachedTextErr)
 	}
-	if len(texts) != 2001 {
-		t.Fatalf("oracle : %d termes, attendu 2001", len(texts))
-	}
-	cachedText = texts
-	return texts
+	return cachedText
 }
 
 // oracle rend les termes de oracleText en entiers.
 func oracle(t *testing.T) []*big.Int {
 	t.Helper()
-	if cachedTerms != nil {
-		return cachedTerms
-	}
 	texts := oracleText(t)
-	terms := make([]*big.Int, len(texts))
-	for i, digits := range texts {
-		term, ok := new(big.Int).SetString(digits, 10)
-		if !ok {
-			t.Fatalf("oracle mal formé : le terme %d n'est pas décimal : %q", i, digits)
+	oracleTermsOnce.Do(func() {
+		terms := make([]*big.Int, len(texts))
+		for i, digits := range texts {
+			term, ok := new(big.Int).SetString(digits, 10)
+			if !ok {
+				cachedTermsErr = fmt.Errorf("oracle mal formé : le terme %d n'est pas décimal : %q", i, digits)
+				return
+			}
+			terms[i] = term
 		}
-		terms[i] = term
+		cachedTerms = terms
+	})
+	if cachedTermsErr != nil {
+		t.Fatal(cachedTermsErr)
 	}
-	cachedTerms = terms
-	return terms
+	return cachedTerms
 }
 
 // mustFib rend Fib(n, algo), ou arrête le test.
@@ -247,6 +262,158 @@ func TestBIB14_IndiceNegatifEstRefuse(t *testing.T) {
 	t.Run("BIB-14 : FibList(-1) est refusé", func(t *testing.T) {
 		if got, err := fib.FibList(-1); err == nil {
 			t.Errorf("FibList(-1) = %v, attendu une erreur", got)
+		}
+	})
+}
+
+type errAfterWriter struct {
+	limit int
+	wrote int
+	err   error
+}
+
+func (w *errAfterWriter) Write(p []byte) (int, error) {
+	if w.wrote+len(p) > w.limit {
+		rem := max(w.limit-w.wrote, 0)
+		w.wrote += rem
+		return rem, w.err
+	}
+	w.wrote += len(p)
+	return len(p), nil
+}
+
+type chunkCounter struct {
+	buf    bytes.Buffer
+	chunks int
+}
+
+func (c *chunkCounter) Write(p []byte) (int, error) {
+	c.chunks++
+	return c.buf.Write(p)
+}
+
+// PERF-GO-14, hors catalogue : garde de l'API FibDecimal et du streaming DecimalTerm.WriteTo (base 10^18, NTT).
+func TestPERFGO14_FibDecimalEtStreamingWriteTo(t *testing.T) {
+	texts := oracleText(t)
+
+	t.Run("PERF-GO-14 : FibDecimal refuse un indice négatif et tout algorithme inconnu", func(t *testing.T) {
+		for _, algo := range algos {
+			if _, err := fib.FibDecimal(-1, algo); err == nil {
+				t.Errorf("FibDecimal(-1, %s) réussi, attendu une erreur", algo)
+			}
+		}
+		for _, algo := range []string{"all", "bogus", "", "FAST"} {
+			if _, err := fib.FibDecimal(5, algo); err == nil {
+				t.Errorf("FibDecimal(5, %q) réussi, attendu une erreur", algo)
+			}
+		}
+	})
+
+	t.Run("PERF-GO-14 : valeur zéro de DecimalTerm représente 0 proprement", func(t *testing.T) {
+		var zero fib.DecimalTerm
+		f0, err := fib.FibDecimal(0, "fast")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !zero.Equal(f0) || zero.String() != "0" || zero.Digits() != 1 {
+			t.Errorf("DecimalTerm{} = (%q, digits=%d, equal=%v), attendu (\"0\", 1, true)", zero.String(), zero.Digits(), zero.Equal(f0))
+		}
+		var b bytes.Buffer
+		n, err := zero.WriteTo(&b)
+		if err != nil || n != 1 || b.String() != "0" {
+			t.Errorf("DecimalTerm{}.WriteTo = (%d, %v, %q), attendu (1, nil, \"0\")", n, err, b.String())
+		}
+	})
+
+	t.Run("PERF-GO-14 : FibDecimal concorde avec l'oracle sur 0..200 et les indices clés jusqu'à 2000", func(t *testing.T) {
+		indices := make([]int, 0, 206)
+		for n := 0; n <= 200; n++ {
+			indices = append(indices, n)
+		}
+		indices = append(indices, 500, 1023, 1024, 1999, 2000)
+		for _, algo := range algos {
+			for _, n := range indices {
+				got, err := fib.FibDecimal(n, algo)
+				if err != nil {
+					t.Fatalf("FibDecimal(%d, %s) : %v", n, algo, err)
+				}
+				if s := got.String(); s != texts[n] {
+					t.Fatalf("FibDecimal(%d, %s) = %s, attendu %s", n, algo, s, texts[n])
+				}
+				if got.Digits() != len(texts[n]) {
+					t.Errorf("FibDecimal(%d, %s).Digits() = %d, attendu %d", n, algo, got.Digits(), len(texts[n]))
+				}
+			}
+		}
+	})
+
+	t.Run("PERF-GO-14 : FibDecimal(100000) concorde avec Fib(100000) pour les trois algorithmes", func(t *testing.T) {
+		want := mustFib(t, 100_000, "fast").String()
+		var first fib.DecimalTerm
+		for i, algo := range algos {
+			got, err := fib.FibDecimal(100_000, algo)
+			if err != nil {
+				t.Fatalf("FibDecimal(100000, %s) : %v", algo, err)
+			}
+			if i == 0 {
+				first = got
+			} else if !got.Equal(first) {
+				t.Errorf("FibDecimal(100000, %s) diffère de fast", algo)
+			}
+			if got.String() != want {
+				t.Errorf("FibDecimal(100000, %s) diffère de Fib(100000, fast)", algo)
+			}
+		}
+	})
+
+	t.Run("PERF-GO-14 : FibDecimal à 1 000 000 (pair) et 999 999 (impair), fast et matrix, streaming par blocs et propagation d'erreur", func(t *testing.T) {
+		f1m, err := fib.FibDecimal(1_000_000, "fast")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m1m, err := fib.FibDecimal(1_000_000, "matrix")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f1m.Equal(m1m) {
+			t.Fatal("FibDecimal(1000000, fast) != FibDecimal(1000000, matrix)")
+		}
+		var cc chunkCounter
+		written, err := f1m.WriteTo(&cc)
+		if err != nil {
+			t.Fatalf("WriteTo : %v", err)
+		}
+		s := cc.buf.String()
+		if written != 208_988 || len(s) != 208_988 || f1m.Digits() != 208_988 {
+			t.Fatalf("F(1000000) : written=%d len=%d digits=%d, attendu 208988", written, len(s), f1m.Digits())
+		}
+		if cc.chunks < 3 || cc.chunks > 6 {
+			t.Errorf("WriteTo(F(1000000)) fait %d appels à Write, attendu entre 3 et 6 blocs de ~64 Kio", cc.chunks)
+		}
+		if s[:20] != "19532821287077577316" || s[len(s)-20:] != "68996526838242546875" {
+			t.Errorf("F(1000000) : top20=%s last20=%s inattendus", s[:20], s[len(s)-20:])
+		}
+		// Propagation d'erreur d'écriture en cours de streaming.
+		wantErr := errors.New("disque plein")
+		fw := &errAfterWriter{limit: 70_000, err: wantErr}
+		if _, err := f1m.WriteTo(fw); !errors.Is(err, wantErr) {
+			t.Errorf("WriteTo sur puits en erreur rend %v, attendu %v", err, wantErr)
+		}
+
+		// Parité impaire : 999 999 (fast et matrix en un seul produit au dernier bit).
+		fOdd, err := fib.FibDecimal(999_999, "fast")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mOdd, err := fib.FibDecimal(999_999, "matrix")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fOdd.Equal(mOdd) {
+			t.Fatal("FibDecimal(999999, fast) != FibDecimal(999999, matrix)")
+		}
+		if wantOdd := mustFib(t, 999_999, "fast").String(); fOdd.String() != wantOdd {
+			t.Fatal("FibDecimal(999999, fast) diffère de Fib(999999, fast)")
 		}
 	})
 }
