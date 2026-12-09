@@ -1,0 +1,116 @@
+# Suite de tests consolidée (`tests/`)
+
+Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance externe) qui valide la conformité, la parité binaire exacte et les hautes valeurs des trois approches du monorepo : [`FibCPU/`](../FibCPU/), [`FibPolyglotte/`](../FibPolyglotte/) et [`FibGPU/`](../FibGPU/).
+
+> **Garantie stricte `0 CU` :** la suite s'exécute à 100 % en local (Windows natif et WSL2). Aucun test n'appelle `fibgpu colab` ni Google Colab.
+
+## Architecture des paquets
+
+| Paquet | Rôle |
+|---|---|
+| `./fibc` | Parseur et validateur FIBC v1 en streaming `O(1)` RAM, hachage SHA-256 à la volée et oracle modulaire à 8 nombres premiers (`FastDoublingModUint64`). |
+| `./runner` | Registre unifié des cibles, compilation optionnelle (`FIB_AUTO_BUILD`), pont WSL2 pour les moteurs natifs `FibGPU` et normalisation des invocations/codes de sortie. |
+| `./conformance` | Parité contre les vecteurs golden (`N = 0..200000`), parité FIBC v1 octet à octet, notation scientifique `O(1)` (précisions `1`, `7`, `15`, `34`), listes et plages FIBC v1 en streaming (`0..100`, `90..100`, indices arbitraires), identités algébriques (récurrence, Cassini, doublement, divisibilité), vérification croisée `fibgpu verify` sur les sorties de `FibCPU` et `FibPolyglotte`, et contrats d'erreur négatifs. |
+| `./highvalue` | Banc de validation hautes valeurs piloté par `FIB_TEST_TIER` (`1M`, `10M`, `100M`, `1B`, `10B`), avec parité SHA-256 en streaming `O(1)` RAM, preuve modulaire 8 premiers, parité scientifique `O(1)` et garde VRAM `cuda-cufft` à `10B`. |
+
+## Cibles et binaires
+
+| Cible | Approche | Binaire / commande | Environnement | Hautes valeurs supportées |
+|---|---|---|---|---|
+| `fibcpu:fast` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo fast`) | Windows / Linux | Jusqu'à `10B` |
+| `fibcpu:matrix` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo matrix`) | Windows / Linux | `standard` (`1M`, `10M`) |
+| `fibcpu:fft` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo fft`) | Windows / Linux | Runner `1B` ; `./highvalue` jusqu'à `100M` (`high`, ignoré à `1B`/`10B` car redondant avec `fibcpu:fast`) |
+| `fibcpu:all` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo all`) | Windows / Linux | `standard` (`1M`, `10M`, croisement interne) |
+| `poly:go` | FibPolyglotte | `FibPolyglotte/.build/fib(.exe)` | Windows / Linux | Jusqu'à `10B` (NTT 2×64 bits) |
+| `poly:rust` | FibPolyglotte | `FibPolyglotte/rust/target/release/fib(.exe)` | Windows / Linux | Jusqu'à `10B` (NTT 2×64 bits) |
+| `poly:ts` | FibPolyglotte | `node FibPolyglotte/.build/ts/cli.js` | Windows / Linux | Runner `1B` (NTT 3×32 bits, `worker_threads`) ; `./highvalue` jusqu'à `100M` (`1M`, `10M`, `100M` ; ignoré à `1B`, ~10 s sous V8) |
+| `poly:py` | FibPolyglotte | `python -I -S FibPolyglotte/python/fib.py` | Windows / Linux | `standard` (`1M`, `10M`) — `int` natif Karatsuba post-ADR-0006 |
+| `fibgpu:cpu-flint` | FibGPU | `FibGPU/build/fibgpu` + `build/fib_flint` | WSL2 / Linux | Jusqu'à `10B` (FLINT 3.6.0 AVX2) |
+| `fibgpu:cuda-ntt` | FibGPU | `FibGPU/build/fibgpu` + `build/fib_cuda` | WSL2 / Linux + GPU CUDA | Jusqu'à `10B` (NTT 2×64 bits + CRT, déterministe) |
+| `fibgpu:cuda-cufft` | FibGPU | `FibGPU/build/fibgpu` + `build/fib_cuda` (`--allow-slow-fp64`) | WSL2 / Linux + GPU CUDA | `1M..1B` ; garde VRAM `exit 4` vérifiée à `10B` sur GPU 16 Gio |
+| `fibgpu verify` | FibGPU | `FibGPU/build/fibgpu(.exe) verify --no-fibcpu` | Windows / WSL2 / Linux | Vérification hors ligne de trames FIBC v1 (0 CU) |
+
+Notes opérationnelles :
+- **Détection et exécution WSL2 / CUDA :** sous Windows, `./runner` sonde la disponibilité via `wsl -e bash -lc ...` puis exécute directement les moteurs natifs `FibGPU` via `wsl -e <chemin> ...` s'ils sont présents dans `FibGPU/build/` (`fibgpu`, `fib_flint`, `fib_cuda`). Si WSL2, un moteur natif ou CUDA est absent, les cibles concernées sont ignorées proprement (`t.Skip`) sans casser le reste de la suite.
+- **Python (`poly:py`) :** depuis ADR-0006 (zéro base 10), Python utilise `int` natif (Karatsuba `O(N^1.585)` sans `decimal.Decimal` ni `gmpy2`). Il est couvert jusqu'à `10M`, mais exclu des paliers `100M`–`10B`.
+- **Quirk `fibgpu list` :** `cuda-cufft` n'accepte pas `--allow-slow-fp64` sur `fibgpu list` sur GPU grand public (ratio FP32/FP64 > 8) ; les listes `FibGPU` utilisent `cpu-flint` et `cuda-ntt`.
+
+## Paliers d'exécution (`FIB_TEST_TIER`)
+
+| Palier | Cibles hautes valeurs (`TestHighValueParity`) | Timeout (`scripts/`) | Durée indicative |
+|---|---|---|---|
+| `standard` *(défaut)* | `1M` et `10M` sur les 11 cibles disponibles (`-short` restreint `1M` à 5 cibles rapides et saute `10M`) | `5m` | `< 30 s` |
+| `high` | `standard` + `100M` (8 cibles : `fibcpu:fast/fft`, `poly:go/rust/ts`, `fibgpu:cpu-flint/cuda-ntt/cuda-cufft`, plus `FibCPU -> fibgpu verify`) et `1B` (6 cibles : `fibcpu:fast`, `poly:go/rust`, `fibgpu:cpu-flint/cuda-ntt/cuda-cufft` ; `poly:ts` et `fibcpu:fft` ignorés au-delà de `100M`) | `15m` | Quelques minutes |
+| `extreme` | `high` + `10B` (`10_000_000_000`, flux FIBC v1 ~868 Mo en streaming `O(1)` RAM) sur `fibcpu:fast`, `poly:go`, `poly:rust`, `fibgpu:cpu-flint`, `fibgpu:cuda-ntt` | `30m` | Variable selon matériel (RAM ≥ 16 Gio recommandée) |
+
+Dans **tous les paliers** (`standard`, `high`, `extreme`), `./highvalue` exécute également `TestHighValueModularIdentities` (récurrence, Cassini et doublement mod 8 premiers à `1M` entre `FibCPU`, `FibPolyglotte` et `FibGPU`) ainsi que `TestHighValueVRAMGuard10B` (vérification que `fibgpu:cuda-cufft` à `10B` quitte proprement avec le code `4` sur GPU 16 Gio).
+
+## Exécution
+
+### Windows (PowerShell 5.1 ou PowerShell 7+)
+
+```powershell
+# Palier standard (défaut, < 30 s, 0 CU)
+.\scripts\test-consolidated.ps1
+
+# Palier high avec export de rapport et réutilisation des binaires
+.\scripts\test-consolidated.ps1 -Tier high -NoBuild -Report rapport-high.md
+
+# Palier extreme (10B en streaming)
+.\scripts\test-consolidated.ps1 -Tier extreme
+
+# Cibler un paquet ou un test précis
+.\scripts\test-consolidated.ps1 -Package ./conformance -Filter TestFIBC
+.\scripts\test-consolidated.ps1 -Short
+```
+
+Paramètres disponibles : `-Tier standard|high|extreme`, `-Package <pkg>`, `-Short`, `-NoBuild`, `-Report <path>`, `-Filter <regex>`.
+
+### Linux / WSL2 (Bash)
+
+```bash
+# Palier standard (sélectionne automatiquement Go 1.26+ dans le cache toolchain si /usr/bin/go est plus ancien)
+bash scripts/test-consolidated.sh
+
+# Palier high sans recompilation
+bash scripts/test-consolidated.sh --tier high --no-build --report rapport-high.md
+
+# Palier extreme (10B)
+bash scripts/test-consolidated.sh --tier extreme
+
+# Cibler un paquet ou un filtre
+bash scripts/test-consolidated.sh --package ./conformance --filter TestFIBC
+bash scripts/test-consolidated.sh --short
+```
+
+Options disponibles : `--tier standard|high|extreme`, `--package <pkg>`, `--short`, `--no-build`, `--report <path>`, `--filter <regex>`, `--help`.
+
+### Exécution directe via `go test`
+
+```bash
+cd tests
+FIB_TEST_TIER=standard go test -v -count=1 -timeout 5m ./...
+```
+
+## Variables d'environnement
+
+| Variable | Valeurs | Défaut | Effet |
+|---|---|---|---|
+| `FIB_TEST_TIER` | `standard`, `high`, `extreme` | `standard` | Sélectionne l'amplitude des tests `./highvalue`. |
+| `FIB_AUTO_BUILD` | `1`, `0` | `1` | Recompile automatiquement les binaires requis (`0` les réutilise tels quels). |
+| `FIB_REPORT_PATH` | Chemin / préfixe de fichier | *(vide)* | Écrit systématiquement les deux fichiers frères `.json` et `.md` (ex. `rapport.md` écrit `rapport.md` + `rapport.json` ; `rapport` sans extension écrit `rapport.json` + `rapport.md`). |
+| `FIB_MONOREPO_ROOT` | Chemin de répertoire | *(autodétecté)* | Remplace l'autodétection de la racine du monorepo contenant `FibCPU/`, `FibPolyglotte/` et `FibGPU/`. |
+
+## Contrat commun vérifié
+
+Les trois approches convergent sur un contrat binaire pur (zéro sortie décimale base 10) :
+
+- **Trame FIBC v1 (little-endian, sans checksum interne) :** en-tête fixe de 24 octets (`"FIBC"` sur 4 o, `version = 1` en `uint32`, `n` en `uint64`, `bitlen` en `uint64` avec `bitlen == 0` ssi `n == 0`), suivi de `L = 0` ou `floor((bitlen - 1)/64) + 1` limbes `uint64` LE normalisés (limbe de tête non nul). Les listes en streaming sont une concaténation directe de trames FIBC v1.
+- **Notation scientifique `O(1)` :** `"0"` pour `F(0)`, sinon `<d>.<P-1 chiffres>e+<exp>` (`<d>e+<exp>` si `P = 1`), `P ∈ [1, 34]` (défaut `7`), exposant d'au moins 2 chiffres, arrondi IEEE *half-to-even* sans `float64`.
+- **Codes de sortie :** seuls `0` (succès) et `3` (discordance / échec de vérification) sont identiques entre les trois projets ; `./runner` tient compte des divergences (`FibCPU` : `2` timeout, `4` config/RAM, `130` signal ; `FibPolyglotte` : `2` usage ; `FibGPU` : `2` usage, `4` infra/RAM/VRAM, `5` timeout/signal).
+
+## Prérequis
+
+- **Obligatoire :** Go 1.26+ (en WSL2, `scripts/test-consolidated.sh` détecte automatiquement le toolchain Go mis en cache dans `~/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.*`).
+- **Pour `FibPolyglotte` :** Rust stable (`cargo`), Node.js 24+ (`node`, `npm install` déjà effectué dans `FibPolyglotte/`), Python 3.12+.
+- **Pour `FibGPU` (optionnel) :** WSL2 Ubuntu 24.04 avec `build/fibgpu`, `build/fib_flint` (FLINT 3.6.0) et `build/fib_cuda` (CUDA 13.0 + GPU compatible).

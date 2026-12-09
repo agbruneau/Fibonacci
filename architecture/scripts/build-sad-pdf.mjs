@@ -3,9 +3,9 @@
  * build-sad-pdf.mjs
  *
  * Génère le PDF éditorial du Document d'architecture de solution (SAD) exhaustif
- * à partir de docs/architecture/SAD-architecture-detaillee.md :
+ * à partir de architecture/SAD-architecture-detaillee.md :
  *   1. Substitution des marqueurs <!-- SVG:<key> --> (+ bloc Mermaid associé)
- *      par les 6 diagrammes vectoriels de docs/architecture/presentation/diagrams.js.
+ *      par les 6 diagrammes vectoriels de architecture/presentation/diagrams.js.
  *   2. Conversion typographique de toute notation LaTeX ($...$, $$...$$) en HTML
  *      propre (zéro formule LaTeX brute dans le PDF).
  *   3. Conversion Markdown GFM -> HTML5 via Pandoc (ancres compatibles GitHub).
@@ -15,9 +15,9 @@
  *      isolé (os.tmpdir), nettoyé systématiquement en fin d'exécution.
  *
  * Usage :
- *   node docs/architecture/scripts/build-sad-pdf.mjs
- *   node docs/architecture/scripts/build-sad-pdf.mjs --dry-run --input docs/architecture/README.md
- *   node docs/architecture/scripts/build-sad-pdf.mjs --input <md> --output <pdf> [--keep-html <path>]
+ *   node architecture/scripts/build-sad-pdf.mjs
+ *   node architecture/scripts/build-sad-pdf.mjs --dry-run --input architecture/README.md
+ *   node architecture/scripts/build-sad-pdf.mjs --input <md> --output <pdf> [--keep-html <path>]
  */
 
 import { execFileSync } from "node:child_process";
@@ -30,7 +30,7 @@ import vm from "node:vm";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ARCH_DIR = path.resolve(__dirname, "..");
-const REPO_ROOT = path.resolve(ARCH_DIR, "..", "..");
+const REPO_ROOT = path.resolve(ARCH_DIR, "..");
 
 const DEFAULT_INPUT = path.join(ARCH_DIR, "SAD-architecture-detaillee.md");
 const DEFAULT_OUTPUT = path.join(ARCH_DIR, "SAD-architecture-detaillee.pdf");
@@ -39,17 +39,17 @@ const GITHUB_BLOB_BASE = "https://github.com/agbruneau/Fibonacci/blob/main";
 
 const FIGURE_CAPTIONS = {
   "monorepo-map":
-    "Carte d'architecture globale du monorepo agbruneau/Fibonacci et pont en lecture seule FibGPU → FibCPU",
+    "Carte d'architecture globale du monorepo agbruneau/Fibonacci, convergence FIBC v1 + sci O(1) et suite consolidée tests/ (0 CU)",
   "fibcpu-arch":
-    "FibCPU (FibCalc v5.1.0) — Clean Architecture (22 paquets, 47 arêtes) et garde mécanique arch_test.go",
+    "FibCPU (FibCalc) — Clean Architecture (23 paquets, 48 arêtes), format FIBC v1, ADR-0016 et garde mécanique arch_test.go",
   "fibpoly-contract":
-    "FibPolyglotte (Fib) — Hub contrat CLI à l'octet près, oracle b000045.txt et 4 îlots isolés",
+    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests), oracle oracle.fibc, NTT binaire 10B et 4 îlots isolés",
   "fibgpu-pipeline":
-    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes), protocole JSONL < 2 Ko et moteurs natifs",
+    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 5 commandes), protocole JSONL v2 < 2 Ko et moteurs natifs vérifiés jusqu'à 10B",
   "perf-overview":
-    "Synthèse des plages d'indices (mesuré vs capacité ciblée) et repères vérifiés séparés par hôte et protocole",
+    "Plages d'indices vérifiées jusqu'à 10B (vs capacité cible 2,227×10¹¹) et repères mesurés en parité SHA-256 consolidée (Core Ultra 9 275HX + RTX 5080, 0 CU)",
   "decision-flow":
-    "Arbre de décision architectural — orientation entre FibPolyglotte, FibCPU et FibGPU"
+    "Arbre de décision architectural — orientation entre FibPolyglotte, FibCPU, FibGPU et la suite consolidée tests/"
 };
 
 /* ============================================================================
@@ -82,7 +82,7 @@ function parseArgs(argv) {
       opts.allowUnmarkedMermaid = true;
     } else if (arg === "-h" || arg === "--help") {
       console.log(
-        "Usage: node docs/architecture/scripts/build-sad-pdf.mjs " +
+        "Usage: node architecture/scripts/build-sad-pdf.mjs " +
           "[--input <md>] [--output <pdf>] [--diagrams <js>] [--keep-html <html>] [--dry-run]"
       );
       process.exit(0);
@@ -229,7 +229,7 @@ function replaceSvgAndMermaid(markdown, diagramsMap, allowUnmarkedMermaid) {
           `Ajoutez le marqueur SVG ou utilisez --allow-unmarked-mermaid pour un dry-run.`
       );
     }
-    // En mode dry-run (ex. docs/architecture/README.md), mapper le schéma connu si possible
+    // En mode dry-run (ex. architecture/README.md), mapper le schéma connu si possible
     text = text.replace(leftoverMermaidRe, (_m, body) => {
       if (body.includes("Monorepo agbruneau/Fibonacci") && diagramsMap["monorepo-map"]) {
         figureIndex += 1;
@@ -1557,8 +1557,9 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
       </h1>
       <p class="cover-subtitle">
         Trois laboratoires indépendants autour d'un même problème canonique — le calcul exact de
-        <span class="math-inline math-nowrap"><i>F</i>(<i>n</i>)</span> — comparant Clean Architecture Go haute
-        performance, contrat CLI polyglotte vérifié à l'octet près et accélération hybride AVX2 / CUDA certifiée.
+        <span class="math-inline math-nowrap"><i>F</i>(<i>n</i>)</span> — convergés sur le format binaire canonique
+        <code>"FIBC"</code> v1 et la notation scientifique <code>O(1)</code>, vérifiés en parité SHA-256 de
+        10<sup>6</sup> à 10<sup>10</sup> par une suite consolidée commune (<code>tests/</code>, 11 cibles, 0 CU).
       </p>
 
       <div class="cover-meta-card">
@@ -1569,50 +1570,50 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           </tr>
           <tr>
             <td class="meta-label">Dépôt de référence</td>
-            <td class="meta-val"><code>github.com/agbruneau/Fibonacci</code> (<code>docs/architecture/</code>)</td>
+            <td class="meta-val"><code>github.com/agbruneau/Fibonacci</code> (<code>architecture/</code>)</td>
           </tr>
           <tr>
             <td class="meta-label">Date de génération</td>
-            <td class="meta-val">${dateStr} · Édition complète (${svgCount} diagrammes vectoriels, 20 ADR inventoriés)</td>
+            <td class="meta-val">${dateStr} · Édition complète (${svgCount} diagrammes vectoriels, 23 ADR inventoriés : 16 + 6 + 1)</td>
           </tr>
           <tr>
             <td class="meta-label">Licence et droits</td>
             <td class="meta-val">Apache 2.0 (© 2026 André-Guy Bruneau) · noyau <code>bigfft</code> sous BSD-3-Clause (<code>NOTICE</code>)</td>
           </tr>
           <tr>
-            <td class="meta-label">Discipline factuelle</td>
-            <td class="meta-val">Séparation stricte des hôtes et protocoles ; distinction explicite entre mesures vérifiées et capacité cible (<code>FibGPU</code> jalons <code>J0</code>–<code>J3</code>)</td>
+            <td class="meta-label">Parité &amp; discipline</td>
+            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; suite consolidée <code>tests/</code> (11 cibles, 0 CU) certifiée en SHA-256 de <code>1M</code> à <code>10B</code></td>
           </tr>
         </table>
       </div>
 
-      <p class="cover-kpi-title">Les trois approches architecturales couvertes</p>
+      <p class="cover-kpi-title">Les trois approches architecturales couvertes (+ validation consolidée <code>tests/</code>)</p>
       <div class="cover-kpi-grid">
         <div class="kpi-card cpu">
           <span class="kpi-badge">Approche 1</span>
           <div class="kpi-name">FibCPU/ (FibCalc)</div>
-          <div class="kpi-metric">v5.1.0 · N ≤ 10<sup>8</sup> · 93,3 %</div>
+          <div class="kpi-metric">10B · 8,80 s PGO · 16 ADR</div>
           <p class="kpi-desc">
-            Clean Architecture Go (22 paquets, 47 arêtes verrouillées). Fast Doubling Takahashi,
-            Strassen, <code>bigfft</code> récursif, PGO, TUI Bubble Tea et 15 ADR.
+            Clean Architecture Go (23 paquets, 48 arêtes verrouillées, <code>internal/fibc</code>). Takahashi,
+            Strassen, <code>bigfft</code> récursif, ADR-0016 (arène ~2,66×, <code>gc=0</code> à 10B), <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> et TUI Bubble Tea.
           </p>
         </div>
         <div class="kpi-card poly">
           <span class="kpi-badge">Approche 2</span>
           <div class="kpi-name">FibPolyglotte/ (Fib)</div>
-          <div class="kpi-metric">4 langages · N ≤ 10<sup>6</sup> · 414 tests</div>
+          <div class="kpi-metric">10B · 549 tests · 6 ADR</div>
           <p class="kpi-desc">
-            Quatre îlots sans code partagé (Go, Rust, TypeScript, Python) unifiés par contrat CLI
-            à l'octet près, oracle Binet, 575 cas différentiels, 70 gardes <code>PERF</code> et 4 ADR.
+            Quatre îlots isolés (Go, Rust, TS, Python) convergés 100 % <code>FIBC</code> v1 + <code>--exp</code> (ADR-0006),
+            NTT binaire multi-cœurs jusqu'à 10B (Python <code>int</code> natif ≤ 10M), oracle <code>oracle.fibc</code> et 89 gardes <code>PERF</code>.
           </p>
         </div>
         <div class="kpi-card gpu">
           <span class="kpi-badge">Approche 3</span>
           <div class="kpi-name">FibGPU/ (fibgpu)</div>
-          <div class="kpi-metric">0 CU · 90,2 %/91,4 % · &lt; 2 Ko</div>
+          <div class="kpi-metric">10B en 1,43 s · 0 CU · v2</div>
           <p class="kpi-desc">
-            Orchestrateur Go 0 dépendance (9 paquets / 9 arêtes, 9 invariants), format <code>FIBC</code> v1,
-            preuve JSONL et moteurs AVX2 / CUDA ciblant 10<sup>8</sup> → 2,227×10<sup>11</sup> (<code>J0</code>–<code>J3</code> à exécuter).
+            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes, 5 sous-commandes dont <code>list</code>), protocole JSONL v2 &lt; 2 Ko,
+            mesuré live RTX 5080 à 10B (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s) ; cible ≤ 2,227×10<sup>11</sup>.
           </p>
         </div>
       </div>
@@ -1620,8 +1621,8 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
 
     <div class="cover-footer">
       <div>
-        <strong>Production reproductible</strong> : généré depuis <code>docs/architecture/SAD-architecture-detaillee.md</code>
-        via <code>docs/architecture/scripts/build-sad-pdf.mjs</code> (Pandoc GFM + SVG vectoriels + Chrome headless).
+        <strong>Production reproductible</strong> : généré depuis <code>architecture/SAD-architecture-detaillee.md</code>
+        via <code>architecture/scripts/build-sad-pdf.mjs</code> (Pandoc GFM + SVG vectoriels + Chrome headless).
       </div>
       <div style="white-space:nowrap;"><strong>Format A4</strong> · UTF-8</div>
     </div>
