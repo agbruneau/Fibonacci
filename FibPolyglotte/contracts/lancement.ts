@@ -1,8 +1,8 @@
 // Lancement d'une implémentation : le seul lieu des commandes de build et de lancement (PRD § 5). Le test de contrat et
 // le banc d'essai l'appellent tous deux : le banc mesure ainsi ce que le contrat vérifie. La boucle différentielle, un outil
 // de recherche hors du contrat, s'en sert aussi, et le banc comme elle résolvent puis extraient une révision (`resolve`, `extract`).
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,7 +56,8 @@ export const command = (id: string, root = ROOT): string[] => impl(id).cmd(root)
 export function build(id: string, root = ROOT): void {
   const cmd = impl(id).build;
   if (!cmd) return;
-  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: root, encoding: 'utf8' });
+  // Tampon élargi à 16 Mio : évite ENOBUFS si un compilateur émet beaucoup de diagnostics.
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`${cmd.join(' ')} a échoué (code ${r.status}) : ${r.stdout}${r.stderr}${r.error ?? ''}`);
 }
 
@@ -83,8 +84,8 @@ export function launch(id: string, args: readonly string[], { env, stderrClosed 
     cwd: root,
     env: { ...process.env, ...env },
     encoding: 'latin1',
-    // `--list 10000` écrit environ 10,5 Mo, au-delà du défaut.
-    maxBuffer: 1 << 28,
+    // 512 Mio : couvre `--list 10000`, `CLI-T15` et les sorties synchrones étendues sans décalage 32 bits; au-delà, `launchStream` diffuse en flux continu.
+    maxBuffer: 512 * 1024 * 1024,
     // Filet contre une CLI qui boucle (PRD § 6).
     timeout: 300_000,
   } as const;
@@ -94,6 +95,84 @@ export function launch(id: string, args: readonly string[], { env, stderrClosed 
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   if (r.error) throw new Error(`${id} ${args.join(' ')} : ${r.error.message}`, { cause: r.error });
   return { code: r.status, out: r.stdout, err: r.stderr, ms };
+}
+
+export type LaunchStreamOptions = {
+  // S'ajoute à l'environnement du processus; une valeur undefined retire la variable.
+  env?: Record<string, string | undefined>;
+  // La racine d'où lancer (binaire et dossier courant). Par défaut, ce dépôt.
+  root?: string;
+  // Délai maximal en millisecondes avant terminaison forcée (30 min par défaut pour l'échelle 10B).
+  timeout?: number;
+};
+
+export type StreamResult = { code: number | null; err: string; ms: number };
+
+const DEFAULT_STREAM_TIMEOUT = 1_800_000;
+
+// Lance la CLI en flux continu : passe chaque paquet Buffer brut de stdout à onChunk sans conversion string V8 ni limite maxBuffer (ADR-0005).
+export function launchStream(
+  id: string,
+  args: readonly string[],
+  onChunk: (buf: Buffer) => void,
+  { env, root = ROOT, timeout = DEFAULT_STREAM_TIMEOUT }: LaunchStreamOptions = {},
+): Promise<StreamResult> {
+  return new Promise((resolvePromise, reject) => {
+    if (!Number.isFinite(timeout) || timeout <= 0) {
+      reject(new Error(`${id} ${args.join(' ')} : timeout invalide (${timeout})`));
+      return;
+    }
+    const argv = [...command(id, root), ...args];
+    const [file, rest] = [argv[0], argv.slice(1)];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      fn();
+    };
+
+    const start = process.hrtime.bigint();
+    // stdin ignoré pour éviter tout blocage; stdout et stderr restent en Buffer brut (latin1 collecté pour stderr seul).
+    const child = spawn(file, rest, {
+      cwd: root,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    timer = setTimeout(() => {
+      child.kill();
+      finish(() => reject(new Error(`${id} ${args.join(' ')} : délai dépassé (${timeout} ms)`)));
+    }, timeout);
+    timer.unref?.();
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      try {
+        onChunk(chunk);
+      } catch (cause) {
+        child.kill();
+        finish(() => reject(cause instanceof Error ? cause : new Error(String(cause))));
+      }
+    });
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (!settled) errChunks.push(chunk);
+    });
+
+    child.on('error', (error: Error) => {
+      finish(() => reject(new Error(`${id} ${args.join(' ')} : ${error.message}`, { cause: error })));
+    });
+
+    child.on('close', (code: number | null) => {
+      const ms = Number(process.hrtime.bigint() - start) / 1e6;
+      const err = Buffer.concat(errChunks).toString('latin1');
+      finish(() => resolvePromise({ code, err, ms }));
+    });
+  });
 }
 
 // Les seuls chemins du build (PRD § 5) : une révision extraite n'emporte ni CLAUDE.md ni .claude/, qu'une session lancée sous
@@ -120,6 +199,8 @@ export const shown = (value: string | undefined): string => (value === undefined
 export function resolve(ref: string, ids: readonly string[], root = ROOT): string {
   const git = (...args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   const resolved = git('rev-parse', '--verify', '--quiet', `${ref}^{commit}`);
+  // Distingue une erreur de lancement de git (p. ex. ENOENT) d'une révision introuvable.
+  if (resolved.error) throw new Error(`git rev-parse a échoué : ${resolved.error.message}`, { cause: resolved.error });
   if (resolved.status !== 0) throw new Error(`révision introuvable : ${ref}`);
   const sha = resolved.stdout.trim();
   const tree = git('ls-tree', '-d', '-z', '--name-only', sha);
@@ -148,6 +229,13 @@ export function extract(sha: string, revisions: string, root = ROOT): string {
   const top = git(['rev-parse', '--show-toplevel']).trim();
   const part = `${dest}.part`;
   const index = `${dest}.index`;
+  // Détache une éventuelle jonction node_modules laissée par une extraction interrompue avant de supprimer le dossier provisoire.
+  try {
+    const partLink = join(part, 'node_modules');
+    if (lstatSync(partLink).isSymbolicLink()) unlinkSync(partLink);
+  } catch (e) {
+    if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
+  }
   rmSync(part, { recursive: true, force: true });
   rmSync(index, { force: true });
   mkdirSync(part, { recursive: true });

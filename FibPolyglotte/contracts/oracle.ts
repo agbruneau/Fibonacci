@@ -28,10 +28,10 @@ export const CHECKS: [id: string, title: string, run: (l: string[]) => void][] =
   ['ORA-06', 'F(2000) compte 418 chiffres', (l) => assert.equal(digits(l[2000]).length, 418)],
 ];
 
-let cache: string[] | undefined;
+let cache: readonly string[] | undefined;
 
 /** F(0) … F(2000) en décimal. Un oracle absent ou corrompu lève : il ne sert jamais d'attendu. */
-export function terms(): string[] {
+export function terms(): readonly string[] {
   if (cache) return cache;
   const l = lines();
   for (const [id, , run] of CHECKS) {
@@ -41,5 +41,6 @@ export function terms(): string[] {
       throw new Error(`oracle invalide : ${id} échoue`, { cause });
     }
   }
-  return (cache = l.map(digits));
+  // Tableau gelé : empêche un appelant de corrompre silencieusement le cache partagé.
+  return (cache = Object.freeze(l.map(digits)));
 }

@@ -73,7 +73,7 @@ Un test propre à une implémentation, hors du catalogue de cas, qui protège ce
 _Avoid_ : test de performance
 
 **Contrôle du harnais** :
-Un test du harnais lui-même, qui ne lance aucune implémentation et rougit quand le harnais ferait passer un cas à vide ou fausserait une mesure. Le harnais est le code qui compile et lance les quatre CLI, pour le contrat, le banc d'essai et la boucle différentielle.
+Un test du harnais lui-même, qui ne lance aucune implémentation et rougit quand le harnais ferait passer un cas à vide ou fausserait une mesure. Le harnais est le code qui compile et lance les quatre CLI (y compris en flux continu par `launchStream`), pour le contrat, le banc d'essai, la boucle différentielle et la certification à l'échelle.
 _Avoid_ : test de garde, test du runner
 
 **Banc d'essai** :
@@ -91,3 +91,7 @@ _Avoid_ : cold start
 **Boucle différentielle** :
 L'outil de recherche (`npm run differentiel`) qui lance les implémentations d'une même révision sur les mêmes entrées et regroupe celles dont les sorties diffèrent. Elle n'a ni référence, ni majorité, ni attendu : elle trouve un écart, que le PRD § 4 puis un cas du catalogue tranchent. Elle reste hors de `check` et du contrat (ADR-0001).
 _Avoid_ : fuzzing, oracle par vote
+
+**Certification à l'échelle** :
+L'outil de vérification en flux continu à mémoire constante (`npm run echelle`, ADR-0005) qui valide les implémentations en série jusqu'à la borne `10 000 000 000` (de `1M` à `10B`) par faits mathématiques indépendants (`top20`, `last20`, nombre de chiffres, divisibilité par `F(2000)`, résidus modulaires `mod 1 000 000 007` et `mod 998 244 353`) et parité SHA-256 bit-à-bit entre langages. Elle reste séparée de `check`, de `contract` et de la boucle différentielle (`HAR-6`).
+_Avoid_ : benchmark massif, test de charge

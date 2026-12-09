@@ -121,10 +121,13 @@ function witness(): void {
   assert.deepEqual(parseArgs(['py', 'go', 'py', '--dimension', 'valeurs', '--dimension', 'valeurs']).ids, ['py', 'go'], 'un identifiant répété ne compte qu’une fois');
   refused(['--dimension', 'x'], /--dimension demande/, 'une dimension inconnue acceptée');
   refused(['perl'], /implémentation inconnue/, 'un identifiant inconnu accepté');
+  refused([''], /implémentation inconnue : ""/, 'un argument vide est cité clairement');
   refused(['--bogus'], /option inconnue/, 'une option inconnue acceptée');
   // Une seule implémentation demandée n'a rien à comparer : une erreur d'usage, avant la résolution de --revision, non un échec en code 3 après elle.
   for (const args of [['go'], ['go', 'go'], ['py', '--revision', 'HEAD'], ['--dimension', 'valeurs', 'ts']]) refused(args, /au moins deux implémentations/, `${args.join(' ')} : une seule implémentation acceptée`);
   assert.deepEqual(parseArgs(['go', 'py']).ids, ['go', 'py'], 'deux implémentations suffisent');
+  // Borne F8 (ADR-0005) : 10_000_000_001 teste le refus hors-borne en 0 ms, et 1_000_001 ne joue plus ce rôle.
+  assert.ok(TERMS.includes(10_000_000_001) && !TERMS.includes(1_000_001), 'TERMS doit tester la borne 10_000_000_001 (ADR-0005)');
 }
 
 // Les jetons de la grammaire (PRD § 4, règles 1 à 6) : des valides, des invalides, des ambigus. Toutes les suites de 0 à K jetons.
@@ -140,10 +143,10 @@ function* grammar(k: number, tokens: readonly string[] = TOKENS): Generator<Entr
   }
 }
 
-// Autour des bornes (F8) et des seuils d'optimisation de l'ADR-0004 : un uint64, mille chiffres, `Decimal` dès 170 000 et `str()`
-// au-delà de 200 000 bits de Python (environ 288 086), un million.
+// Autour des bornes (F8, ADR-0005 : 10 000 000 001 hors-borne sans lancer F(10B)) et des seuils d'optimisation de l'ADR-0004 :
+// un uint64, mille chiffres, `Decimal` dès 170 000 et `str()` au-delà de 200 000 bits de Python (environ 288 086), un million.
 const TERMS = [0, 1, 2, 3, 92, 93, 94, 1000, 2000, 4781, 4782, 10_000, 10_001, 169_999, 170_000, 170_001, 288_085, 288_086, 288_087,
-  999_999, 1_000_000, 1_000_001];
+  999_999, 1_000_000, 10_000_000_001];
 const LISTS = [0, 1, 2, 93, 94, 2000, 9999, 10_000, 10_001];
 
 function* values(): Generator<Entry> {
@@ -239,7 +242,7 @@ function parseArgs(args: readonly string[]): Options {
     } else if (IDS.includes(arg)) {
       if (!ids.includes(arg)) ids.push(arg);
     } else {
-      throw new Error(`${arg.startsWith('-') ? 'option' : 'implémentation'} inconnue : ${arg}`);
+      throw new Error(`${arg.startsWith('-') ? 'option' : 'implémentation'} inconnue : ${JSON.stringify(arg)}`);
     }
   }
   if (ids.length === 1) throw new Error(`il faut au moins deux implémentations à comparer (reçu : ${ids[0]})`);

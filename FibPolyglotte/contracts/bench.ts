@@ -33,7 +33,15 @@ export function measure(id: string, args: readonly string[], root?: string): { w
   // La commande de l'implémentation, puis --time et les arguments, sans enveloppeur ni stderrClosed (HAR-1).
   const r = launch(id, ['--time', ...args], { root });
   if (r.code !== 0) throw new Error(`${id} ${args.join(' ')} : code ${r.code}, ${r.err}`);
-  const calc = r.err.split('\n').filter(Boolean).reduce((sum, line) => sum + Number(line.split(' ')[1]), 0);
+  // Vérifie qu'au moins une ligne de durée --time valide est présente pour éviter un 0 ou NaN silencieux.
+  const timeLines = r.err.split('\n').filter(Boolean);
+  if (timeLines.length === 0) throw new Error(`${id} ${args.join(' ')} : aucune ligne de durée sur stderr`);
+  let calc = 0;
+  for (const line of timeLines) {
+    const m = /^(?:fast|iterative|matrix) ([0-9]+\.[0-9]{3}) ms$/.exec(line);
+    if (!m) throw new Error(`${id} ${args.join(' ')} : ligne de durée invalide (${JSON.stringify(line)})`);
+    calc += Number(m[1]);
+  }
   return { wall: r.ms, calc };
 }
 
@@ -150,7 +158,8 @@ export function parseArgs(args: readonly string[]): { runs: number; ids: string[
     }
     if (args[i] !== '--runs') {
       if (!IDS.includes(args[i])) throw new Error(`argument inconnu : ${JSON.stringify(args[i])} (identifiants : ${IDS.join(', ')})`);
-      ids.push(args[i]);
+      // Déduplique un identifiant répété pour ne pas compiler ni mesurer deux fois la même implémentation.
+      if (!ids.includes(args[i])) ids.push(args[i]);
       continue;
     }
     const value = args[++i];
@@ -191,7 +200,9 @@ function versus(ids: string[], runs: number, ref: string, rev: string): void {
     console.log(`${id.padEnd(22)}${'A'.padStart(8)} ${'B'.padStart(8)} ${'B − A'.padStart(8)} ${'%'.padStart(7)}   B < A`);
     pairs.forEach((p, s) => {
       const e = paired(p);
-      console.log(`${SCENARIOS[s][0].padEnd(22)}${cell(e.a)} ${cell(e.b)} ${cell(e.d)} ${((100 * e.d) / e.a).toFixed(1).padStart(7)}   ${e.faster}/${p.length}`);
+      // Garde contre la division par zéro si la médiane de A vaut 0 ms.
+      const pct = e.a === 0 ? 0 : (100 * e.d) / e.a;
+      console.log(`${SCENARIOS[s][0].padEnd(22)}${cell(e.a)} ${cell(e.b)} ${cell(e.d)} ${pct.toFixed(1).padStart(7)}   ${e.faster}/${p.length}`);
     });
   }
 }

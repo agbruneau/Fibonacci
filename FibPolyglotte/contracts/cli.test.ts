@@ -3,13 +3,16 @@
 import { before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import cp, { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs, { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { abPairs, abRound, main, measure, pair, paired, parseArgs, rounds } from './bench.ts';
-import { build, closeStderr, command, extract, IDS, launch, present, resolve, ROOT, type LaunchOptions } from './lancement.ts';
+import { checkParity, evaluateRun, fibMod, MOD_PRIMES, parseArgs as parseScaleArgs, StreamVerifier, TARGETS, type ScaleTarget } from './echelle.ts';
+import { build, closeStderr, command, extract, IDS, launch, launchStream, present, resolve, ROOT, type LaunchOptions } from './lancement.ts';
 import { CHECKS, lines, terms } from './oracle.ts';
 
 const USAGE = `usage: fib [--algo iterative|matrix|fast|all] [--time] N
@@ -27,8 +30,10 @@ const list = (n: number) => () => terms().slice(0, n + 1).map((t) => `${t}\n`).j
 
 type Run = ReturnType<typeof launch>;
 
+// Teste stdout et stderr séparément pour éviter la concaténation inutile sur les sorties de plusieurs mégaoctets.
+const ASCII = /^[\n\x20-\x7e]*$/;
 const assertAscii = (r: Run) =>
-  assert.ok(/^[\n\x20-\x7e]*$/.test(r.out + r.err), 'X-4 : sortie non ASCII, ou avec \\r ou ESC');
+  assert.ok(ASCII.test(r.out) && ASCII.test(r.err), 'X-4 : sortie non ASCII, ou avec \\r ou ESC');
 
 // Assertions communes X-1 à X-4.
 function verify(r: Run, want: Want): void {
@@ -50,17 +55,22 @@ function verify(r: Run, want: Want): void {
   want.check?.(r.out);
 }
 
-// Partagé par CLI-T12 et CLI-T13 : F(k) divise F(mk), donc F(2000) divise F(100 000) et F(1 000 000) (catalogue § 2).
-// F(2000) vient de l'oracle. Reste lu par tranches de 18 chiffres, sans la conversion quadratique décimal → BigInt.
+// Partagé par CLI-T12, CLI-T13 et CLI-T15 : F(k) divise F(mk), donc F(2000) divise F(100 000), F(1 000 000) et F(10 000 000) (catalogue § 2).
+// F(2000) vient de l'oracle (mis en cache paresseusement). Reste lu par tranches de 18 chiffres sans padStart ni copie complète.
+let cachedF2000: bigint | undefined;
 const checkDivisibleByF2000 = (out: string) => {
-  const f = BigInt(terms()[2000]);
-  const digits = out.slice(0, -1);
-  const padded = digits.padStart(Math.ceil(digits.length / 18) * 18, '0');
+  const f = (cachedF2000 ??= BigInt(terms()[2000]));
+  const end = out.length - 1;
+  const rem = end % 18;
   const tranche = 10n ** 18n;
-  let r = 0n;
-  for (let i = 0; i < padded.length; i += 18) r = (r * tranche + BigInt(padded.slice(i, i + 18))) % f;
+  let r = rem > 0 ? BigInt(out.slice(0, rem)) % f : 0n;
+  for (let i = rem; i < end; i += 18) r = (r * tranche + BigInt(out.slice(i, i + 18))) % f;
   assert.ok(r === 0n, 'la sortie n’est pas divisible par F(2000)');
 };
+
+// 2048 = 2^11 divise 10^11 et 1000 divise 10^3 : les congruences de Pisano se lisent en O(1) sur les 11 et 3 derniers chiffres (ADR-0005).
+const mod2048 = (out: string) => Number(out.slice(-12, -1)) % 2048;
+const mod1000 = (out: string) => Number(out.slice(-4, -1)) % 1000;
 
 const T: Case[] = [
   ['CLI-T01', '10 écrit F(10)', ['10'], { out: term(10) }],
@@ -78,9 +88,8 @@ const T: Case[] = [
     check: (out) => {
       assert.match(out, /^[1-9][0-9]*\n$/);
       assert.equal(out.length - 1, 20899);
-      const t = BigInt(out);
-      assert.equal(t % 2048n, BigInt(terms()[1696]) % 2048n);
-      assert.equal(t % 1000n, BigInt(terms()[1000]) % 1000n);
+      assert.equal(mod2048(out), Number(BigInt(terms()[1696]) % 2048n));
+      assert.equal(mod1000(out), Number(BigInt(terms()[1000]) % 1000n));
       checkDivisibleByF2000(out);
     },
   }],
@@ -88,14 +97,23 @@ const T: Case[] = [
     check: (out) => {
       assert.match(out, /^[1-9][0-9]*\n$/);
       assert.equal(out.length - 1, 208988);
-      // Restes lus chiffre à chiffre : évite la conversion décimal → BigInt, quadratique, de 208 988 chiffres.
-      const mod = (m: number) => [...out.slice(0, -1)].reduce((r, c) => (r * 10 + Number(c)) % m, 0);
-      assert.equal(mod(2048), Number(BigInt(terms()[1600]) % 2048n));
-      assert.equal(mod(1000), Number(BigInt(terms()[1000]) % 1000n));
+      assert.equal(mod2048(out), Number(BigInt(terms()[1600]) % 2048n));
+      assert.equal(mod1000(out), Number(BigInt(terms()[1000]) % 1000n));
       checkDivisibleByF2000(out);
     },
   }],
   ['CLI-T14', '5 000 zéros de tête, puis 5, valent 5', ['0'.repeat(5000) + '5'], { out: term(5) }],
+  ['CLI-T15', '10000000 écrit un terme de 2 089 877 chiffres, congru à F(640) mod 2048 et à F(1000) mod 1000, divisible par F(2000)', ['10000000'], {
+    check: (out) => {
+      assert.match(out, /^[1-9][0-9]*\n$/);
+      assert.equal(out.length - 1, 2_089_877);
+      assert.equal(out.slice(0, 20), '11298343782253997603', 'top20 de F(10 000 000)');
+      assert.equal(out.slice(-21, -1), '86998673686380546875', 'last20 de F(10 000 000)');
+      assert.equal(mod2048(out), Number(BigInt(terms()[640]) % 2048n));
+      assert.equal(mod1000(out), Number(BigInt(terms()[1000]) % 1000n));
+      checkDivisibleByF2000(out);
+    },
+  }],
 ];
 
 const I: Case[] = [
@@ -110,8 +128,8 @@ const I: Case[] = [
   ['CLI-I09', 'une espace de queue est refusée', ['5 '], 'erreur'],
   ['CLI-I10', 'un chiffre non ASCII est refusé', ['٣'], 'erreur'],
   ['CLI-I11', '-1 est une option inconnue', ['-1'], 'erreur'],
-  ['CLI-I12', '1000001 dépasse la borne d’un terme', ['1000001'], 'erreur'],
-  ['CLI-I13', 'la borne s’applique malgré les zéros de tête', ['000000000000000000000000001000001'], 'erreur'],
+  ['CLI-I12', '10000000001 dépasse la borne d’un terme', ['10000000001'], 'erreur'],
+  ['CLI-I13', 'la borne s’applique malgré les zéros de tête', ['0000000000000000000010000000001'], 'erreur'],
   ['CLI-I14', 'un indice trop grand pour un entier natif est une erreur, pas une panique', ['99999999999999999999'], 'erreur'],
   ['CLI-I15', 'deux indices sont refusés', ['5', '6'], 'erreur'],
   ['CLI-I16', 'un saut de ligne après l’indice est refusé', ['5\n'], 'erreur'],
@@ -148,10 +166,16 @@ const checkList10000 = (out: string) => {
   rows.pop();
   assert.equal(rows.length, 10001);
   assert.deepEqual(rows.slice(0, 2001), terms());
+  // Deux variables glissantes évitent de convertir chaque ligne trois fois en BigInt (10 001 conversions au lieu de 30 000).
+  let prev2 = BigInt(rows[0]);
+  let prev1 = BigInt(rows[1]);
   for (let i = 2; i < rows.length; i++) {
     // BigInt() accepte `007`, ` 12`, `12 `, `+5` et `0x10` : la forme décimale se vérifie avant la somme.
     assert.match(rows[i], /^(0|[1-9][0-9]*)$/, `ligne ${i}`);
-    assert.equal(BigInt(rows[i]), BigInt(rows[i - 1]) + BigInt(rows[i - 2]), `ligne ${i}`);
+    const cur = BigInt(rows[i]);
+    assert.equal(cur, prev1 + prev2, `ligne ${i}`);
+    prev2 = prev1;
+    prev1 = cur;
   }
   assert.equal(rows[10000].length, 2090);
 };
@@ -268,11 +292,11 @@ describe('harnais', () => {
     assert.match(probe.stdout, /^[1-9][0-9]*\n$/, 'le harnais ne ferme pas le fd 2');
   });
 
-  // HAR-1 à HAR-3 et HAR-5 remplacent spawnSync par un espion qui note l'appel et rend une exécution factice : rien n'est lancé ni
+  // HAR-1 à HAR-3, HAR-5 et HAR-11 remplacent spawnSync par un espion qui note l'appel et rend une exécution factice : rien n'est lancé ni
   // construit, et ils valent sous Windows.
-  type Call = { file: string; args: readonly string[]; options: { cwd?: string; env?: NodeJS.ProcessEnv } };
+  type Call = { file: string; args: readonly string[]; options: { cwd?: string; env?: NodeJS.ProcessEnv; maxBuffer?: number } };
   // `reply` change la réponse factice d'un appel (un code non nul, une sortie précise); par défaut, une exécution réussie.
-  type Reply = { stdout: string; stderr: string; status: number | null };
+  type Reply = { stdout: string; stderr: string; status: number | null; error?: Error };
   const spy = (f: () => unknown, reply?: (call: Call) => Partial<Reply>): Call[] => {
     const real = cp.spawnSync;
     const calls: Call[] = [];
@@ -884,6 +908,328 @@ describe('harnais', () => {
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // HAR-9 : launchStream (`contracts/lancement.ts`) diffuse stdout en paquets Buffer bruts via spawn sans enveloppeur, transmet env
+  // (undefined retiré), collecte stderr en latin1, tue le fils sur exception onChunk ou délai dépassé, et rejette sur erreur spawn.
+  test('HAR-9 : launchStream diffuse stdout en Buffer brut sans enveloppeur, transmet env et gère erreurs et timeout', async () => {
+    type SpawnCall = { file: string; args: readonly string[]; options: { cwd?: string; env?: NodeJS.ProcessEnv; stdio?: unknown } };
+    type FakeChild = EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; killed: boolean; kill: () => boolean };
+    const makeChild = (): FakeChild => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        killed: false,
+        kill() {
+          this.killed = true;
+          return true;
+        },
+      });
+      return child;
+    };
+    const withSpawn = async (
+      behavior: (child: FakeChild, call: SpawnCall) => void,
+      run: (calls: SpawnCall[]) => Promise<void>,
+    ) => {
+      const real = cp.spawn;
+      const calls: SpawnCall[] = [];
+      const fake = (file: string, args: readonly string[], options: SpawnCall['options']) => {
+        const call = { file, args, options };
+        calls.push(call);
+        const child = makeChild();
+        queueMicrotask(() => behavior(child, call));
+        return child;
+      };
+      Object.assign(cp, { spawn: fake });
+      syncBuiltinESMExports();
+      try {
+        await run(calls);
+      } finally {
+        Object.assign(cp, { spawn: real });
+        syncBuiltinESMExports();
+      }
+    };
+
+    // 1. Commande exacte, stdio sans stdin, paquets Buffer bruts, stderr latin1, env hérité et retrait par undefined.
+    const avant = process.env.FIB_RETIREE;
+    process.env.FIB_RETIREE = 'r';
+    try {
+      await withSpawn(
+        (child) => {
+          child.stdout.emit('data', Buffer.from('123'));
+          child.stdout.emit('data', Buffer.from('45\n'));
+          child.stderr.emit('data', Buffer.from([0x66, 0x61, 0x73, 0x74, 0x20, 0xe9, 0x0a])); // latin1 : 0xe9 != UTF-8
+          child.emit('close', 0);
+        },
+        async (calls) => {
+          const racine = join(tmpdir(), 'fib-har9-root');
+          for (const id of IDS) {
+            const chunks: Buffer[] = [];
+            const res = await launchStream(
+              id,
+              ['--time', '1000000'],
+              (buf) => {
+                assert.ok(Buffer.isBuffer(buf), 'onChunk doit recevoir un Buffer brut');
+                chunks.push(buf);
+              },
+              { root: racine, env: { FIB_SONDE: 'ok', FIB_RETIREE: undefined } },
+            );
+            const last = calls.at(-1)!;
+            assert.deepEqual([last.file, ...last.args], [...command(id, racine), '--time', '1000000'], `${id} : commande launchStream inexacte`);
+            assert.equal(last.options.cwd, racine, `${id} : cwd inexact`);
+            assert.deepEqual(last.options.stdio, ['ignore', 'pipe', 'pipe'], `${id} : stdio inexact`);
+            assert.equal(last.options.env?.FIB_SONDE, 'ok', `${id} : env non transmis`);
+            assert.equal(last.options.env?.FIB_RETIREE, undefined, `${id} : undefined ne retire pas la variable`);
+            assert.equal(Buffer.concat(chunks).toString('latin1'), '12345\n', `${id} : flux stdout corrompu`);
+            assert.equal(res.code, 0);
+            assert.equal(res.err, 'fast \xe9\n', `${id} : stderr n’est pas décodé en latin1`);
+            assert.ok(Number.isFinite(res.ms) && res.ms >= 0);
+          }
+        },
+      );
+    } finally {
+      if (avant === undefined) delete process.env.FIB_RETIREE;
+      else process.env.FIB_RETIREE = avant;
+    }
+
+    // 2. Erreur spawn (ENOENT).
+    await withSpawn(
+      (child) => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })),
+      async () => {
+        await assert.rejects(() => launchStream('go', ['10'], () => {}), /go 10 : spawn ENOENT/);
+      },
+    );
+
+    // 3. Exception synchrone dans onChunk : tue le fils et rejette proprement.
+    let childOnThrow: FakeChild | undefined;
+    await withSpawn(
+      (child) => {
+        childOnThrow = child;
+        child.stdout.emit('data', Buffer.from('55\n'));
+      },
+      async () => {
+        await assert.rejects(
+          () => launchStream('py', ['10'], () => { throw new Error('boom-chunk'); }),
+          /boom-chunk/,
+        );
+        assert.equal(childOnThrow?.killed, true, 'une exception dans onChunk doit tuer le processus fils');
+      },
+    );
+
+    // 4. Délai dépassé : tue le fils et rejette.
+    let childOnTimeout: FakeChild | undefined;
+    await withSpawn(
+      (child) => {
+        childOnTimeout = child;
+      },
+      async () => {
+        await assert.rejects(() => launchStream('py', ['10'], () => {}, { timeout: 20 }), /délai dépassé \(20 ms\)/);
+        assert.equal(childOnTimeout?.killed, true, 'un dépassement de délai doit tuer le processus fils');
+      },
+    );
+
+    // 5. Timeout invalide rejeté avant tout spawn.
+    await withSpawn(
+      () => {},
+      async (calls) => {
+        for (const bad of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+          await assert.rejects(() => launchStream('py', ['10'], () => {}, { timeout: bad }), /timeout invalide/);
+        }
+        assert.equal(calls.length, 0, 'un timeout invalide ne doit lancer aucun processus');
+      },
+    );
+  });
+
+  // HAR-10 : outil de certification streaming (`contracts/echelle.ts`) — arguments, exponentiation matricielle modulaire,
+  // vérificateur O(1) à travers coupes arbitraires (dont > 900 chiffres), détection d'altérations et parité SHA-256.
+  test('HAR-10 : echelle.ts valide le flux O(1), les résidus modulaires, la parité SHA-256 et les arguments', () => {
+    // 1. Arguments CLI et code 2 sur argument invalide avant tout build.
+    assert.deepEqual(parseScaleArgs([]), { ids: [], targets: [...TARGETS] });
+    assert.deepEqual(
+      parseScaleArgs(['rust', '1000000', 'go', 'rust', '10000000', '1000000']),
+      { ids: ['rust', 'go'], targets: [TARGETS[0], TARGETS[1]] },
+    );
+    for (const mauvais of ['perl', '500', '1000001', '10000000001', '--bogus', '']) {
+      assert.throws(() => parseScaleArgs([mauvais]), /indice non certifié|argument inconnu/, `${JSON.stringify(mauvais)} accepté`);
+    }
+    const echelleScript = fileURLToPath(new URL('./echelle.ts', import.meta.url));
+    const badCli = spawnSync(process.execPath, [echelleScript, '500'], { encoding: 'utf8' });
+    assert.ifError(badCli.error);
+    assert.equal(badCli.status, 2, `code ${badCli.status}, stderr ${badCli.stderr}`);
+    assert.equal(badCli.stdout, '', 'une erreur d’usage n’écrit rien sur stdout');
+    assert.match(badCli.stderr, /^echelle: indice non certifié : 500[^\n]*\nusage : /);
+
+    // 2. Exponentiation matricielle modulaire contre l'oracle et last20 à 10 milliards (pas de troncature 32 bits!).
+    for (const k of [0, 1, 2, 10, 92, 93, 94, 1000, 2000]) {
+      const exact = BigInt(terms()[k]);
+      for (const mod of MOD_PRIMES) assert.equal(fibMod(k, mod), exact % mod, `fibMod(${k}, ${mod})`);
+    }
+    for (const t of TARGETS) {
+      assert.equal(String(fibMod(t.n, 10n ** 20n)).padStart(20, '0'), t.last20, `last20 de F(${t.n})`);
+    }
+
+    // 3. Vérificateur streaming sur F(2000) découpé arbitrairement (frontières top20/last20/\n) et sur un multiple > 900 chiffres.
+    const f2000Str = terms()[2000];
+    const target2000: ScaleTarget = {
+      n: 2000,
+      digits: f2000Str.length,
+      top20: f2000Str.slice(0, 20),
+      last20: f2000Str.slice(-20),
+    };
+    const feedSplit = (raw: Buffer, cuts: readonly number[]) => {
+      const v = new StreamVerifier();
+      let pos = 0;
+      for (const len of cuts) {
+        if (pos >= raw.length) break;
+        v.update(raw.subarray(pos, Math.min(raw.length, pos + len)));
+        pos += len;
+      }
+      if (pos < raw.length) v.update(raw.subarray(pos));
+      return v.finish();
+    };
+    const raw2000 = Buffer.from(`${f2000Str}\n`, 'latin1');
+    const summary2000 = feedSplit(raw2000, [1, 3, 16, 1, 17, 19, 100, raw2000.length - 158, 1]);
+    const ok2000 = evaluateRun('go', target2000, { code: 0, err: 'fast 1.234 ms\n', ms: 5.5 }, summary2000);
+    assert.equal(ok2000.ok, true, `F(2000) devrait passer : ${ok2000.errors.join('; ')}`);
+    assert.equal(ok2000.calcMs, 1.234);
+    assert.equal(ok2000.sha256, createHash('sha256').update(raw2000).digest('hex'));
+
+    // Flux > 900 chiffres (couvre la voie rapide par blocs de 50×18 = 900 chiffres et le vidage final).
+    const bigNum = BigInt(f2000Str) * (10n ** 900n + 1n);
+    const bigStr = bigNum.toString();
+    assert.ok(bigStr.length > 900);
+    const bigRaw = Buffer.from(`${bigStr}\n`, 'latin1');
+    const bigSummary = feedSplit(bigRaw, [7, 895, 250, 170]);
+    assert.equal(bigSummary.formatError, undefined);
+    assert.equal(bigSummary.digits, bigStr.length);
+    assert.equal(bigSummary.top20, bigStr.slice(0, 20));
+    assert.equal(bigSummary.last20, bigStr.slice(-20));
+    assert.equal(bigSummary.rF2000, 0n, 'divisibilité F(2000) sur flux > 900 chiffres');
+    assert.equal(bigSummary.rMod1, bigNum % MOD_PRIMES[0], 'résidu mod 1_000_000_007 sur flux > 900 chiffres');
+    assert.equal(bigSummary.rMod2, bigNum % MOD_PRIMES[1], 'résidu mod 998_244_353 sur flux > 900 chiffres');
+
+    // 4. Mutants : chiffre altéré au milieu, format X-4, X-1, X-3.
+    const midFlipped = Buffer.from(raw2000);
+    midFlipped[200] = midFlipped[200] === 0x39 ? 0x38 : midFlipped[200] + 1;
+    const midVerdict = evaluateRun('go', target2000, { code: 0, err: 'fast 0.100 ms\n', ms: 1 }, feedSplit(midFlipped, [50, 200]));
+    assert.equal(midVerdict.ok, false, 'un chiffre altéré au milieu doit échouer');
+    assert.ok(midVerdict.errors.some((e) => e.includes('F(2000)')), 'l’altération centrale doit rompre F(2000)');
+    assert.ok(midVerdict.errors.some((e) => e.includes(String(MOD_PRIMES[0]))), 'l’altération centrale doit rompre mod 1_000_000_007');
+    assert.ok(midVerdict.errors.some((e) => e.includes(String(MOD_PRIMES[1]))), 'l’altération centrale doit rompre mod 998_244_353');
+
+    const badStreams: [nom: string, chunks: Buffer[], motif: RegExp][] = [
+      ['zéro de tête', [Buffer.from(`0${f2000Str.slice(1)}\n`, 'latin1')], /premier octet invalide/],
+      ['retour chariot', [Buffer.from(`${f2000Str}\r\n`, 'latin1')], /hors chiffres ASCII/],
+      ['octet non ASCII', [Buffer.from(`${f2000Str.slice(0, 50)}\xff${f2000Str.slice(51)}\n`, 'latin1')], /hors chiffres ASCII/],
+      ['sans fin de ligne', [Buffer.from(f2000Str, 'latin1')], /absence de \\n final/],
+      ['double fin de ligne dans le même paquet', [Buffer.from(`${f2000Str}\n\n`, 'latin1')], /octets présents après/],
+      ['octets après fin de ligne au paquet suivant', [raw2000, Buffer.from('\n', 'latin1')], /octets présents après/],
+    ];
+    for (const [nom, chunks, motif] of badStreams) {
+      const v = new StreamVerifier();
+      for (const c of chunks) v.update(c);
+      const s = v.finish();
+      assert.match(s.formatError ?? '', motif, `mutant « ${nom} » non détecté`);
+    }
+    assert.equal(evaluateRun('go', target2000, { code: 1, err: 'fast 0.100 ms\n', ms: 1 }, summary2000).ok, false, 'code != 0 doit échouer');
+    assert.equal(evaluateRun('go', target2000, { code: 0, err: 'matrix 0.100 ms\n', ms: 1 }, summary2000).ok, false, 'stderr != fast doit échouer');
+
+    // 5. Parité SHA-256 inter-langages.
+    const hA = 'a'.repeat(64);
+    const hB = 'b'.repeat(64);
+    assert.equal(checkParity([{ id: 'go', ok: true, sha256: hA }, { id: 'rust', ok: true, sha256: hA }]).ok, true);
+    const mismatch = checkParity([{ id: 'go', ok: true, sha256: hA }, { id: 'rust', ok: true, sha256: hB }]);
+    assert.equal(mismatch.ok, false);
+    assert.match(mismatch.detail, /DISCORDANCE SHA-256/);
+    assert.equal(checkParity([{ id: 'go', ok: true, sha256: hA }, { id: 'rust', ok: false, sha256: hA }]).ok, false);
+  });
+
+  // HAR-11 : garde-fous de lancement.ts, oracle.ts et bench.ts (tampons 512 Mio / 16 Mio, erreur spawn git dans resolve,
+  // détachement d'une jonction .part dans extract, cache oracle gelé, déduplication et validation --time / division par zéro du banc).
+  test('HAR-11 : garde-fous de lancement, oracle et bench (tampons, erreurs, immutabilité, déduplication)', () => {
+    // ANOM-CON-1 et ANOM-CON-2 : maxBuffer de launch (512 Mio) et de build (16 Mio).
+    const [launchCall] = spy(() => launch('py', ['10']));
+    assert.equal(launchCall.options.maxBuffer, 512 * 1024 * 1024, 'launch doit ouvrir un tampon de 512 Mio');
+    const [buildCall] = spy(() => build('go'));
+    assert.equal(buildCall.options.maxBuffer, 16 * 1024 * 1024, 'build doit ouvrir un tampon de 16 Mio');
+
+    // ANOM-CON-4 : erreur de lancement de git distincte d'une révision introuvable dans resolve.
+    assert.throws(
+      () => spy(() => resolve('HEAD', ['go']), () => ({ status: null, error: new Error('spawn ENOENT') })),
+      /git rev-parse a échoué : spawn ENOENT/,
+      'une erreur de lancement de git ne doit pas être masquée en révision introuvable',
+    );
+
+    // ANOM-CON-3 : extract détache une jonction node_modules laissée dans <sha>.part avant de supprimer le dossier provisoire.
+    const tmp = mkdtempSync(join(tmpdir(), 'fib-har11-part-'));
+    try {
+      const sha = 'c'.repeat(40);
+      const revisions = join(tmp, 'revisions');
+      const part = join(revisions, `${sha}.part`);
+      const cible = join(tmp, 'node_modules');
+      const lien = join(part, 'node_modules');
+      mkdirSync(part, { recursive: true });
+      mkdirSync(cible);
+      writeFileSync(join(cible, 'intact.txt'), 'ok');
+      symlinkSync(cible, lien, 'junction');
+      assert.ok(lstatSync(lien).isSymbolicLink());
+      let lienAuRm: boolean | undefined;
+      const realRm = fs.rmSync;
+      Object.assign(fs, {
+        rmSync: (...a: Parameters<typeof realRm>) => {
+          if (a[0] === part) lienAuRm ??= lstatSync(lien, { throwIfNoEntry: false }) !== undefined;
+          return realRm(...a);
+        },
+      });
+      syncBuiltinESMExports();
+      try {
+        // L'espion simule un échec de read-tree après le nettoyage initial de `part` pour vérifier le seul détachement préalable.
+        assert.throws(
+          () => spy(() => extract(sha, revisions, tmp), (c) => (c.args[0] === 'read-tree' ? { status: 1, stderr: 'stop' } : { stdout: '' })),
+          /git read-tree/,
+        );
+      } finally {
+        Object.assign(fs, { rmSync: realRm });
+        syncBuiltinESMExports();
+      }
+      assert.equal(lienAuRm, false, 'la jonction dans <sha>.part doit être détachée avant rmSync');
+      assert.ok(existsSync(join(cible, 'intact.txt')), 'la cible de la jonction ne doit pas être vidée');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+
+    // ANOM-CON-5 : terms() rend un tableau gelé.
+    const t = terms();
+    assert.ok(Object.isFrozen(t), 'oracle.terms() doit rendre un tableau gelé');
+
+    // ANOM-CON-7 : measure refuse un stderr vide ou malformé.
+    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: '' })), /aucune ligne de durée/);
+    assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: 'bogus\n' })), /ligne de durée invalide/);
+
+    // ANOM-CON-8 : parseArgs du banc déduplique les identifiants répétés.
+    assert.deepEqual(parseArgs(['py', 'go', 'py']), { runs: 11, ids: ['py', 'go'] });
+
+    // ANOM-CON-9 : versus n'écrit ni NaN ni Infinity quand la médiane de A vaut 0 ms.
+    const base = mkdtempSync(join(tmpdir(), 'fib-har11-zero-'));
+    const shaZero = 'd'.repeat(40);
+    mkdirSync(join(base, shaZero));
+    const sortie: string[] = [];
+    const realLog = console.log;
+    const realHr = process.hrtime.bigint;
+    Object.assign(console, { log: (...a: unknown[]) => sortie.push(a.join(' ')) });
+    Object.assign(process.hrtime, { bigint: () => 0n });
+    try {
+      const code = spy(
+        () => main(['go', '--runs', '2', '--contre', 'HEAD'], base),
+        (c) => (c.args[0] === 'rev-parse' ? { stdout: `${shaZero}\n` } : c.args[0] === 'ls-tree' ? { stdout: 'go\0' } : {}),
+      );
+      assert.ok(code.length > 0);
+      assert.doesNotMatch(sortie.join('\n'), /NaN|Infinity/, 'versus ne doit jamais écrire NaN ou Infinity si A vaut 0 ms');
+    } finally {
+      Object.assign(console, { log: realLog });
+      Object.assign(process.hrtime, { bigint: realHr });
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });
