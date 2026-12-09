@@ -16,11 +16,15 @@ from unittest import mock
 
 from fib import (
     _ALGOS,
+    CHUNK_DIGITS,
     COMPARISON,
     DECIMAL_FROM,
+    LEAF_DIGITS,
     MAX_LIST,
     MAX_TERM,
+    SMALL_BITS,
     STR_FROM_BITS,
+    WRITE_CHUNK,
     _fast,
     _fib_decimal,
     _iterative,
@@ -65,11 +69,14 @@ BOUNDS = (
     (["--algo", "matrix", str(MAX_TERM)], ["matrix"]),
     ([str(MAX_TERM)], ["fast"]),
 )
-# PERF-PY-30 : les huit indices où fib() et _fib_decimal doivent appeler l'entrée de _ALGOS que le nom désigne. Les
+# Borne haute des sous-processus à calcul réel (PERF-PY-25 et PERF-PY-28) : à MAX_TERM = 10 milliards, un calcul réel
+# dépasserait le délai des tests unitaires; MAX_TERM et MAX_TERM - 1 sont vérifiés sous espions silencieux.
+REAL_HIGH = 1_000_000
+# PERF-PY-30 : les neuf indices où fib() et _fib_decimal doivent appeler l'entrée de _ALGOS que le nom désigne. Les
 # espions ne calculent pas, donc MAX_TERM ne coûte rien. Aux deux bords de la plage (0 et 1, MAX_TERM - 1 et MAX_TERM,
 # d'une parité à l'autre), puis le premier indice au-dessus du 10 de PERF-PY-27, les deux côtés du seuil de DECIMAL_FROM
-# et le milieu de la plage.
-ROUTED = (0, 1, 11, DECIMAL_FROM - 1, DECIMAL_FROM, 500_000, MAX_TERM - 1, MAX_TERM)
+# et deux points intérieurs (500 000 et 5 000 000 000).
+ROUTED = (0, 1, 11, DECIMAL_FROM - 1, DECIMAL_FROM, 500_000, 5_000_000_000, MAX_TERM - 1, MAX_TERM)
 # PERF-PY-31 : le sommeil de l'espion (s), et l'écart que l'arrondi de %.3f ajoute ou retire au plus à une durée (ms).
 SLEEP = 0.020
 ROUND = 0.0005
@@ -113,8 +120,13 @@ def big_terms():
 
 
 def digit_count(n):
-    """⌊n·log₁₀φ − log₁₀√5⌋ + 1 : F(n) vaut φⁿ/√5 à moins de 1 près."""
-    return math.floor(n * math.log10((1 + math.sqrt(5)) / 2) - math.log10(math.sqrt(5))) + 1
+    """⌊n·log₁₀φ − log₁₀√5⌋ + 1 : F(n) vaut φⁿ/√5 à moins de 1 près (Decimal 50 chiffres, exact jusqu'à 10^40)."""
+    if n < 2:
+        return 1
+    with decimal.localcontext(decimal.Context(prec=50)):
+        sqrt5 = decimal.Decimal(5).sqrt()
+        phi = (1 + sqrt5) / 2
+        return int((n * phi.log10() - sqrt5.log10()).to_integral_value(rounding=decimal.ROUND_FLOOR)) + 1
 
 
 class WriteCounter:
@@ -280,6 +292,12 @@ SPY_PRELUDE = (
 )
 # La CLI sur les arguments de la sonde, puis son rapport.
 SPY_CLI = "code = fib.main(sys.argv[2:])\nreport()\nsys.exit(code)\n"
+# Même sonde avec des espions silencieux dans _ALGOS (sans importer decimal avant fib.main) pour tester MAX_TERM (10B).
+SPY_SILENT_CLI = (
+    "for _name in list(fib._ALGOS):\n"
+    "    fib._ALGOS[_name] = lambda n, kind=int: kind(0)\n"
+    + SPY_CLI
+)
 # Le témoin joue trois fenêtres, chacune prouvant une moitié du prédicat de report(). (A) decimal absent, rien ne se
 # charge : 0. Entre les fenêtres, _fib_decimal charge decimal, ce qu'un contrôle vérifie. (C) decimal chargé, mais
 # sys.modules grandit dans la fenêtre, comme sous un module paresseux ou un import en cours : 0. (D) decimal chargé,
@@ -628,17 +646,17 @@ class TestFib(unittest.TestCase):
         run, report = clock_reads_with_decimal(SPY_WITNESS)
         self.assertEqual((run.returncode, report), (0, "001/6"), run.stderr)
         cases = (
-            # les bornes de chaque chemin, avec --time, la ligne que le préchargement protège
+            # les bornes de chaque chemin à calcul réel (jusqu'à REAL_HIGH = 1 000 000), avec --time
             ["--time", "--list", "0"],
             ["--time", "--list", str(MAX_LIST)],
             ["--time", str(DECIMAL_FROM)],
-            ["--time", str(MAX_TERM)],
+            ["--time", str(REAL_HIGH)],
             ["--time", "--algo", "matrix", str(DECIMAL_FROM)],
-            ["--time", "--algo", "matrix", str(MAX_TERM)],
+            ["--time", "--algo", "matrix", str(REAL_HIGH)],
             # des points impairs et intérieurs : les bornes sont toutes paires et multiples de 10
             ["--time", "--list", "1"],
             ["--time", str(DECIMAL_FROM + 1)],
-            ["--time", "--algo", "matrix", str(MAX_TERM - 1)],
+            ["--time", "--algo", "matrix", str(REAL_HIGH - 1)],
             # sans --time : compute chronomètre aussi sans lui
             ["--list", "10"],
             [str(DECIMAL_FROM)],
@@ -647,6 +665,20 @@ class TestFib(unittest.TestCase):
         for args in cases:
             with self.subTest(args=args):
                 run, report = clock_reads_with_decimal(SPY_CLI, *args)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                marks, _, reads = report.partition("/")
+                self.assertRegex(marks, r"\A1+\Z", f"rapport brut {report!r} (marques/lectures), {reads} lectures")
+        # borne haute MAX_TERM (10 milliards) et MAX_TERM - 1 : même sonde, mais sous espions silencieux dans _ALGOS
+        for args in (
+            ["--time", str(MAX_TERM)],
+            ["--time", str(MAX_TERM - 1)],
+            ["--time", "--algo", "matrix", str(MAX_TERM)],
+            ["--time", "--algo", "matrix", str(MAX_TERM - 1)],
+            [str(MAX_TERM)],
+            ["--algo", "matrix", str(MAX_TERM)],
+        ):
+            with self.subTest(silencieux=args):
+                run, report = clock_reads_with_decimal(SPY_SILENT_CLI, *args)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 marks, _, reads = report.partition("/")
                 self.assertRegex(marks, r"\A1+\Z", f"rapport brut {report!r} (marques/lectures), {reads} lectures")
@@ -729,7 +761,7 @@ class TestFib(unittest.TestCase):
         0 < n < 10 et 10 < n < MAX_TERM (`a == "matrix" and 10 < n < 100_000`), à ceci près que DECIMAL_FROM - 1 est
         joué pour fast et matrix, non pour iterative (`a == "iterative" and n == 169_999`); au-delà de DECIMAL_FROM - 1,
         seuls all et iterative atteignent le chemin int. En Decimal, DECIMAL_FROM < n < MAX_TERM
-        (`a == "matrix" and 170_000 < n < 1_000_000`). PERF-PY-30 joue en plus fib() et _fib_decimal aux huit valeurs
+        (`a == "matrix" and 170_000 < n < MAX_TERM`). PERF-PY-30 joue en plus fib() et _fib_decimal aux neuf valeurs
         de ROUTED."""
         for args, algos in EXECUTED:
             noted = []
@@ -823,16 +855,30 @@ class TestFib(unittest.TestCase):
                 )
         # DECIMAL_FROM, l'intérieur de la sous-plage des tranches (F(250 001) compte 173 561 bits), juste au-delà de
         # F(288 086) (F(300 001) en compte 208 273), le milieu de celle de str() (F(600 000) en compte 416 544) et
-        # MAX_TERM : les mêmes pour fast et pour matrix, puisqu'une bande sans Decimal peut n'exclure que l'un des deux
+        # REAL_HIGH (1 000 000) : calcul réel pour fast et matrix; puis MAX_TERM - 1 et MAX_TERM (10 milliards) sous
+        # espions silencieux pour vérifier la borne haute sans dépasser le délai des tests unitaires.
         spies = kind_spy + convert_spy + spy
         for args in (
             argv
-            for n in (DECIMAL_FROM, 250001, 300001, 600000, MAX_TERM)
+            for n in (DECIMAL_FROM, 250001, 300001, 600000, REAL_HIGH)
             for argv in ([str(n)], ["--algo", "matrix", str(n)])
         ):
             with self.subTest(args=args):
                 run = run_fib(
                     spies + "assert fib.main(sys.argv[2:]) == 0\nassert '_pylong' not in sys.modules\n",
+                    *args,
+                )
+                self.assertEqual(run.returncode, 0, run.stderr)
+        silent_algos = "for _name in ('fast', 'matrix'):\n    fib._ALGOS[_name] = lambda n, kind=int: kind(0)\n"
+        silent_spies = silent_algos + kind_spy + convert_spy + spy
+        for args in (
+            argv
+            for n in (MAX_TERM - 1, MAX_TERM)
+            for argv in ([str(n)], ["--algo", "matrix", str(n)])
+        ):
+            with self.subTest(silencieux=args):
+                run = run_fib(
+                    silent_spies + "assert fib.main(sys.argv[2:]) == 0\nassert '_pylong' not in sys.modules\n",
                     *args,
                 )
                 self.assertEqual(run.returncode, 0, run.stderr)
@@ -880,20 +926,20 @@ class TestFib(unittest.TestCase):
         dans _matrix, `if n > 1000: return _fast(n)` dans _iterative, `return _matrix(n, kind)` en tête de _fast.
         Survivant, laissé à la revue de code : une délégation par un alias capturé (`_f = _fast`) ou par une fonction
         auxiliaire, dont le nom n'est pas dans la liste.
-        Enfin, fib() et _fib_decimal appellent l'entrée de _ALGOS que le nom désigne aux huit valeurs de n de ROUTED :
+        Enfin, fib() et _fib_decimal appellent l'entrée de _ALGOS que le nom désigne aux neuf valeurs de n de ROUTED :
         des espions qui ne calculent pas (silent : ils notent leur nom et rendent kind(0), soit 0 ou Decimal(0)) y
         notent leur nom. ROUTED compte les deux bords de la plage (0 et 1, MAX_TERM - 1 et MAX_TERM, d'une parité à
-        l'autre), les deux côtés du seuil du chemin Decimal (DECIMAL_FROM - 1 et DECIMAL_FROM) et deux points
-        intérieurs, 11 (le premier indice au-dessus du 10 de PERF-PY-27) et 500 000. Mutants rouges,
+        l'autre), les deux côtés du seuil du chemin Decimal (DECIMAL_FROM - 1 et DECIMAL_FROM) et trois points
+        intérieurs : 11 (le premier indice au-dessus du 10 de PERF-PY-27), 500 000 et 5 000 000 000. Mutants rouges,
         `_ALGOS["fast" if n > T and algo == "matrix" else algo]` avec T = 10 ou 500 000, `n < 5` et la bande
         `10 < n < 900_000`, dans fib() (verts sur la suite d'avant l'audit), puis avec T = 500 000 dans _fib_decimal
         (vert de même; avec T = 10, PERF-PY-27 le rougit déjà, par le matrix de DECIMAL_FROM). Depuis le volet des
         bornes de PERF-PY-27, PERF-PY-27 les rougit tous aussi (`n < 5` par son `--algo all 0`) : aucun ne rougit cette
         garde seule. Seule elle rougit, par exemple, `n == 11` dans fib(), `n == 500_000` dans fib() comme dans
         _fib_decimal, et `n == 169_999 and algo == "iterative"` dans fib().
-        Survivants, laissés à la revue de code : un aiguillage selon n dont la condition est fausse aux huit valeurs de
+        Survivants, laissés à la revue de code : un aiguillage selon n dont la condition est fausse aux neuf valeurs de
         ROUTED, soit sur une valeur précise (`n == 100`), soit sur une bande intérieure : 2 à 10, 12 à 169 998,
-        170 001 à 499 999 ou 500 001 à 999 998 (`100 < n < 100_000 and algo == "matrix"`). Seul 10, dans la première
+        170 001 à 499 999, 500 001 à 4 999 999 999 ou 5 000 000 001 à MAX_TERM - 2 (`100 < n < 100_000 and algo == "matrix"`). Seul 10, dans la première
         bande, est aussi joué sous un espion qui verrait l'aiguillage : PERF-PY-26, 27 et 31 l'atteignent par compute,
         en int seulement (PERF-PY-28 joue aussi 10, 250 001, 300 001 et 600 000 sous un espion de _ALGOS, mais qui ne
         regarde que kind : il ne voit pas un échange de fast et de matrix).
@@ -971,6 +1017,125 @@ class TestFib(unittest.TestCase):
 
         with self.subTest(slow="iterative", args="--list"), mock.patch("fib.fib_list", slow_list):
             self.assert_measured(["--list", "10"], slept, "iterative", ["iterative"])
+
+    def test_PERF_PY_32_un_grand_terme_unique_s_ecrit_par_tranches_sans_copier_line_plus_lf(self):
+        """PERF-PY-32 : hors catalogue, garde de l'écriture par tranches WRITE_CHUNK (1 Mio) dans main() pour éviter la
+        copie line + "\\n" (2,09 Go à 10 milliards) et l'encodage en un bloc. Exactement WRITE_CHUNK caractères restent
+        en un seul write; dès WRITE_CHUNK + 1, chaque tranche vaut au plus WRITE_CHUNK suivie d'un write("\\n") séparé."""
+        self.assertEqual(WRITE_CHUNK, 1_048_576)
+        with self.subTest(cas="frontiere_exacte"):
+            payload = "7" * WRITE_CHUNK
+            with mock.patch("fib.compute", return_value=([payload], [])):
+                code, out, err = main_captured(["10"])
+            self.assertEqual((code, err.calls), (0, 0))
+            self.assertEqual(out.calls, 1)
+            self.assertEqual(out.chunks, [payload + "\n"])
+        for size, expected_calls in ((WRITE_CHUNK + 1, 3), (2 * WRITE_CHUNK + 123, 4)):
+            with self.subTest(size=size):
+                payload = ("1234567890" * (size // 10 + 1))[:size]
+                with mock.patch("fib.compute", return_value=([payload], ["fast 1.000 ms\n"])):
+                    code, out, err = main_captured(["--time", "10"])
+                self.assertEqual(code, 0)
+                self.assertEqual(out.calls, expected_calls)
+                self.assertEqual(out.chunks[-1], "\n")
+                self.assertTrue(all(len(c) <= WRITE_CHUNK for c in out.chunks[:-1]))
+                self.assertEqual("".join(out.chunks), payload + "\n")
+                self.assertEqual("".join(err.chunks), "fast 1.000 ms\n")
+
+    def test_PERF_PY_33_digit_count_est_exact_jusqu_a_10_milliards_sans_fuir_le_contexte_decimal(self):
+        """PERF-PY-33 : hors catalogue, garde du correctif mathématique de digit_count(n) : en float64, math.log10
+        dérive de 7 chiffres à 10 milliards (2 089 876 396 au lieu de 2 089 876 403). Le calcul en Decimal local à 50
+        chiffres est exact sur toute la plage 0..10B et laisse le contexte decimal de l'appelant intact."""
+        expected = (
+            (1_000_000, 208_988),
+            (10_000_000, 2_089_877),
+            (100_000_000, 20_898_764),
+            (1_000_000_000, 208_987_640),
+            (10_000_000_000, 2_089_876_403),
+        )
+        with decimal.localcontext(decimal.Context(prec=28, Emax=999_999)):
+            before = repr(decimal.getcontext())
+            for n, want in expected:
+                with self.subTest(n=n):
+                    self.assertEqual(digit_count(n), want)
+            for n, term in enumerate(oracle_text()):
+                with self.subTest(oracle=n):
+                    self.assertEqual(digit_count(n), len(term))
+            self.assertEqual(repr(decimal.getcontext()), before)
+
+    def test_PERF_PY_34_borne_10_milliards_et_refus_sans_pylong_d_un_indice_demesure(self):
+        """PERF-PY-34 : hors catalogue, garde de la borne MAX_TERM = 10 000 000 000 et du rejet par longueur avant int()
+        dans parse() : un indice dépassant la borne (même précédé de 5 000 zéros ou long de 100 000 chiffres) sort en
+        code 2 ASCII sans charger _pylong."""
+        self.assertEqual((MAX_TERM, MAX_LIST), (10_000_000_000, 10_000))
+        for label, args in (
+            ("term_max+1", ["10000000001"]),
+            ("term_zeros_max+1", ["0" * 5000 + "10000000001"]),
+            ("list_max+1", ["--list", "10001"]),
+            ("list_zeros_max+1", ["--list", "0" * 5000 + "10001"]),
+        ):
+            with self.subTest(refuse=label):
+                code, out, err = main_captured(args)
+                self.assertEqual((code, out.calls), (2, 0))
+                self.assertRegex("".join(err.chunks), r"\Afib: [ -~]*\n\Z")
+        for label, arg, want in (("zeros_5", "0" * 5000 + "5", "5\n"), ("zeros_only", "0" * 5000, "0\n")):
+            with self.subTest(valide=label):
+                code, out, err = main_captured([arg])
+                self.assertEqual((code, "".join(out.chunks), err.calls), (0, want, 0))
+        run = run_fib(
+            "assert fib.main(['9' * 100_000]) == 2\n"
+            "assert fib.main(['0' * 5000]) == 0\n"
+            "assert '_pylong' not in sys.modules, sorted(sys.modules)\n"
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_PERF_PY_35_fast_et_matrix_concordent_sur_les_parites_puissances_de_2_et_cassini_1m(self):
+        """PERF-PY-35 : hors catalogue, garde de la formule de Cassini du dernier bit impair de _matrix (a*(a+c) ± 1)
+        et des libérations / f + f de _fast : concordance exacte en int aux parités et puissances de 2, puis en Decimal
+        autour de 1 000 000 avec vérification de Cassini F(n−1)·F(n+1) − F(n)² == (−1)^n."""
+        for n in (*range(33), 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 100_000, 100_001):
+            with self.subTest(int_n=n):
+                self.assertEqual(_matrix(n), _fast(n))
+        with decimal.localcontext(decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX)):
+            f_prev = _fib_decimal(999_999, "fast")
+            f_at = _fib_decimal(1_000_000, "fast")
+            f_next = _fib_decimal(1_000_001, "fast")
+            self.assertEqual(_fib_decimal(999_999, "matrix"), f_prev)
+            self.assertEqual(_fib_decimal(1_000_000, "matrix"), f_at)
+            self.assertEqual(_fib_decimal(1_000_001, "matrix"), f_next)
+            self.assertEqual(f_prev * f_next - f_at * f_at, 1)
+
+    def test_PERF_PY_36_text_5pow_frontieres_chemin_court_et_sans_pylong(self):
+        """PERF-PY-36 : hors catalogue, garde de l'optimisation de _text(x) (chemin court < SMALL_BITS = 3 322 bits
+        sans divmod, découpage 5**k << k par blocs de CHUNK_DIGITS = 3 200 et arbre binaire jusqu'aux feuilles de
+        LEAF_DIGITS = 100, sous le seuil de _pylong.int_divmod)."""
+        self.assertEqual((CHUNK_DIGITS, LEAF_DIGITS, SMALL_BITS), (3200, 100, 3322))
+        self.assertEqual(_text(0), "0")
+        for k in (1, 99, 100, 101, 999, 1000, 1001, 1600, 3199, 3200, 3201, 6400):
+            with self.subTest(k=k):
+                self.assertEqual(_text(10**k), "1" + "0" * k)
+                self.assertEqual(_text(10**k - 1), "9" * k)
+        self.assertEqual(_text(10**6400 + 1), "1" + "0" * 6399 + "1")
+        self.assertEqual(_text(10**6400 + 10**3200 + 1), "1" + "0" * 3199 + "1" + "0" * 3199 + "1")
+        for x, sliced in (
+            (0, False),
+            (55, False),
+            (10**999, False),
+            ((1 << (SMALL_BITS - 1)) - 1, False),
+            (1 << (SMALL_BITS - 1), True),
+        ):
+            with self.subTest(bits=x.bit_length()), mock.patch("fib.divmod", wraps=divmod, create=True) as spy:
+                self.assertEqual(_text(x), str(x))
+                self.assertEqual(spy.called, sliced)
+        below = int(STR_FROM_BITS * math.log10(2))
+        run = run_fib(
+            "below = int(sys.argv[2])\n"
+            "assert fib._text(10**below + 1) == '1' + '0' * (below - 1) + '1'\n"
+            "assert len(fib._text(1 << (fib.STR_FROM_BITS - 1))) > 60000\n"
+            "assert '_pylong' not in sys.modules, sorted(sys.modules)\n",
+            str(below),
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == "__main__":
