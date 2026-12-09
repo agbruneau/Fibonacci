@@ -22,6 +22,7 @@ from fib import (
     LEAF_DIGITS,
     MAX_LIST,
     MAX_TERM,
+    SMALL_BITS,
     STR_FROM_BITS,
     WRITE_CHUNK,
     _fast,
@@ -936,9 +937,9 @@ class TestFib(unittest.TestCase):
         bornes de PERF-PY-27, PERF-PY-27 les rougit tous aussi (`n < 5` par son `--algo all 0`) : aucun ne rougit cette
         garde seule. Seule elle rougit, par exemple, `n == 11` dans fib(), `n == 500_000` dans fib() comme dans
         _fib_decimal, et `n == 169_999 and algo == "iterative"` dans fib().
-        Survivants, laissés à la revue de code : un aiguillage selon n dont la condition est fausse aux huit valeurs de
+        Survivants, laissés à la revue de code : un aiguillage selon n dont la condition est fausse aux neuf valeurs de
         ROUTED, soit sur une valeur précise (`n == 100`), soit sur une bande intérieure : 2 à 10, 12 à 169 998,
-        170 001 à 499 999 ou 500 001 à 999 998 (`100 < n < 100_000 and algo == "matrix"`). Seul 10, dans la première
+        170 001 à 499 999, 500 001 à 4 999 999 999 ou 5 000 000 001 à MAX_TERM - 2 (`100 < n < 100_000 and algo == "matrix"`). Seul 10, dans la première
         bande, est aussi joué sous un espion qui verrait l'aiguillage : PERF-PY-26, 27 et 31 l'atteignent par compute,
         en int seulement (PERF-PY-28 joue aussi 10, 250 001, 300 001 et 600 000 sous un espion de _ALGOS, mais qui ne
         regarde que kind : il ne voit pas un échange de fast et de matrix).
@@ -1067,20 +1068,23 @@ class TestFib(unittest.TestCase):
         dans parse() : un indice dépassant la borne (même précédé de 5 000 zéros ou long de 100 000 chiffres) sort en
         code 2 ASCII sans charger _pylong."""
         self.assertEqual((MAX_TERM, MAX_LIST), (10_000_000_000, 10_000))
-        for args in (
-            ["10000000001"],
-            ["0" * 5000 + "10000000001"],
-            ["--list", "10001"],
-            ["--list", "0" * 5000 + "10001"],
+        for label, args in (
+            ("term_max+1", ["10000000001"]),
+            ("term_zeros_max+1", ["0" * 5000 + "10000000001"]),
+            ("list_max+1", ["--list", "10001"]),
+            ("list_zeros_max+1", ["--list", "0" * 5000 + "10001"]),
         ):
-            with self.subTest(refuse=args[0][:20]):
+            with self.subTest(refuse=label):
                 code, out, err = main_captured(args)
                 self.assertEqual((code, out.calls), (2, 0))
                 self.assertRegex("".join(err.chunks), r"\Afib: [ -~]*\n\Z")
-        code, out, err = main_captured(["0" * 5000 + "5"])
-        self.assertEqual((code, "".join(out.chunks), err.calls), (0, "5\n", 0))
+        for label, arg, want in (("zeros_5", "0" * 5000 + "5", "5\n"), ("zeros_only", "0" * 5000, "0\n")):
+            with self.subTest(valide=label):
+                code, out, err = main_captured([arg])
+                self.assertEqual((code, "".join(out.chunks), err.calls), (0, want, 0))
         run = run_fib(
             "assert fib.main(['9' * 100_000]) == 2\n"
+            "assert fib.main(['0' * 5000]) == 0\n"
             "assert '_pylong' not in sys.modules, sorted(sys.modules)\n"
         )
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -1102,10 +1106,10 @@ class TestFib(unittest.TestCase):
             self.assertEqual(f_prev * f_next - f_at * f_at, 1)
 
     def test_PERF_PY_36_text_5pow_frontieres_chemin_court_et_sans_pylong(self):
-        """PERF-PY-36 : hors catalogue, garde de l'optimisation de _text(x) (chemin court < 3 322 bits sans divmod,
-        découpage 5**k << k par blocs de CHUNK_DIGITS = 3 200 et arbre binaire jusqu'aux feuilles de LEAF_DIGITS = 100,
-        sous le seuil de _pylong.int_divmod)."""
-        self.assertEqual((CHUNK_DIGITS, LEAF_DIGITS), (3200, 100))
+        """PERF-PY-36 : hors catalogue, garde de l'optimisation de _text(x) (chemin court < SMALL_BITS = 3 322 bits
+        sans divmod, découpage 5**k << k par blocs de CHUNK_DIGITS = 3 200 et arbre binaire jusqu'aux feuilles de
+        LEAF_DIGITS = 100, sous le seuil de _pylong.int_divmod)."""
+        self.assertEqual((CHUNK_DIGITS, LEAF_DIGITS, SMALL_BITS), (3200, 100, 3322))
         self.assertEqual(_text(0), "0")
         for k in (1, 99, 100, 101, 999, 1000, 1001, 1600, 3199, 3200, 3201, 6400):
             with self.subTest(k=k):
@@ -1113,10 +1117,16 @@ class TestFib(unittest.TestCase):
                 self.assertEqual(_text(10**k - 1), "9" * k)
         self.assertEqual(_text(10**6400 + 1), "1" + "0" * 6399 + "1")
         self.assertEqual(_text(10**6400 + 10**3200 + 1), "1" + "0" * 3199 + "1" + "0" * 3199 + "1")
-        for small in (0, 55, 10**999):
-            with self.subTest(court=small.bit_length()), mock.patch("fib.divmod", wraps=divmod, create=True) as spy:
-                self.assertEqual(_text(small), str(small))
-                self.assertFalse(spy.called)
+        for x, sliced in (
+            (0, False),
+            (55, False),
+            (10**999, False),
+            ((1 << (SMALL_BITS - 1)) - 1, False),
+            (1 << (SMALL_BITS - 1), True),
+        ):
+            with self.subTest(bits=x.bit_length()), mock.patch("fib.divmod", wraps=divmod, create=True) as spy:
+                self.assertEqual(_text(x), str(x))
+                self.assertEqual(spy.called, sliced)
         below = int(STR_FROM_BITS * math.log10(2))
         run = run_fib(
             "below = int(sys.argv[2])\n"

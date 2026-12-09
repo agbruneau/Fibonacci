@@ -2,8 +2,7 @@
 import sys
 import time
 
-# Sans cela, int() d'un indice de plus de 4 300 chiffres (zéros de tête) et str() d'un terme de plus de 4 300 chiffres
-# lèvent ValueError.
+# Sans cela, str() d'un terme de plus de 4 300 chiffres lève ValueError (parse() rejette déjà par longueur avant int()).
 sys.set_int_max_str_digits(0)
 
 
@@ -38,17 +37,21 @@ def _matrix(n, kind=int):
         del square_b, square_c
         b = a - c
         if bit == "1":
-            # fois [[1,1],[1,0]] : que des additions
-            a, b, c = a + b, a, b
+            # fois [[1,1],[1,0]] : que des additions; libérer l'ancien c avant a + b coupe le pic mémoire
+            c = b
+            b = a
+            a = b + c
     # Dernier bit : un seul produit (3 NTT au lieu de 4 sur bit 1 via Cassini a·c − b² = (−1)^k, k = n >> 1).
-    s = a + c
-    del c
+    # Sur bit 1, libérer b avant s = a + c évite de le retenir (440 Mo à 10B) pendant l'addition.
     if bits[-1] == "1":
         del b
+        s = a + c
+        del c
         prod = a * s
         del a, s
         return prod + (1 if bits[-2] == "1" else -1)
-    del a
+    s = a + c
+    del a, c
     return b * s
 
 
@@ -68,8 +71,12 @@ def _fast(n, kind=int):
         square_g = g * g
         g = None
         before = square_f + square_g  # F(2k−1)
-        odd = 4 * square_f - square_g + sign  # F(2k+1)
-        del square_f, square_g
+        # Décomposer F(2k+1) = 4·square_f − square_g + sign libère square_f puis square_g (~880 Mo à 10B).
+        odd = 4 * square_f
+        del square_f
+        odd = odd - square_g
+        del square_g
+        odd = odd + sign  # F(2k+1)
         f, g = (odd, odd - before) if bit == "1" else (odd - before, before)  # F(2k) = F(2k+1) − F(2k−1)
         del before, odd
         sign = -2 if bit == "1" else 2
@@ -221,11 +228,11 @@ def parse(args):
     return algos or ["fast"], as_list, show_time, n
 
 
-# Chiffres par bloc externe de _text : 5**3200 compte 7 430 bits (248 limbes < 300, seuil de _pylong.int_divmod).
+# Chiffres par bloc externe de _text : 5**3200 compte 7 431 bits (248 limbes < 300, seuil de _pylong.int_divmod).
 CHUNK_DIGITS = 3200
 # Feuilles du découpage binaire dans _text : sous 100 chiffres, str() évite le coût quadratique (0,056 ms à 100 000).
 LEAF_DIGITS = 100
-# 10**1000 compte 3 322 bits; en deçà (< 1 000 chiffres), str() suffit sans divmod ni calcul de 5**k.
+# 10**1000 compte 3 322 bits; sous ce seuil (< 3 322 bits, soit jusqu'à ~1 000 chiffres), str() suffit sans divmod ni 5**k.
 SMALL_BITS = 3322
 _POWERS_5 = {}
 
@@ -247,9 +254,9 @@ def _powers_5():
 
 
 def _text(x):
-    """Texte décimal d'un int ou d'un Decimal. Un Decimal, un int de plus de STR_FROM_BITS bits ou de moins de 1 000
-    chiffres (< 3 322 bits) passe par str(); entre les deux, découpage par 5**k << k (30 % moins de limbes que 10**k)
-    et arbre binaire par divmod jusqu'aux feuilles de LEAF_DIGITS chiffres, sans charger _pylong (10 ms)."""
+    """Texte décimal d'un int ou d'un Decimal. Un Decimal, un int de plus de STR_FROM_BITS bits ou de moins de SMALL_BITS
+    bits (3 322, soit jusqu'à ~1 000 chiffres) passe par str(); entre les deux, découpage par 5**k << k (30 % moins de
+    limbes que 10**k) et arbre binaire par divmod jusqu'aux feuilles de LEAF_DIGITS chiffres, sans charger _pylong (10 ms)."""
     if type(x) is not int:
         return str(x)
     bits = x.bit_length()
