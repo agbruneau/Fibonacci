@@ -33,12 +33,13 @@ const (
 	decimalAllFrom = 500_000
 )
 
-// Tranches statiques pour éviter d'allouer un []string sur le tas à chaque lancement (zéro init() : PERF-GO-7).
+// Tranches statiques pour éviter d'allouer un []string ou []byte sur le tas à chaque lancement (zéro init() : PERF-GO-7).
 var (
 	comparison    = []string{"fast", "iterative", "matrix"}
 	onlyFast      = []string{"fast"}
 	onlyIterative = []string{"iterative"}
 	onlyMatrix    = []string{"matrix"}
+	newlineByte   = [1]byte{'\n'}
 )
 
 var errDiscordance = errors.New("discordance entre les algorithmes")
@@ -230,7 +231,10 @@ func run(args []string, stdout, stderr io.Writer, term termFunc) int {
 func runWith(args []string, stdout, stderr io.Writer, term termFunc, decTerm decimalFunc) int {
 	// L'aide l'emporte sur tout le reste, y compris à la place de la valeur de --algo.
 	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
-		io.WriteString(stdout, usage)
+		if _, err := io.WriteString(stdout, usage); err != nil {
+			fmt.Fprintf(stderr, "fib: erreur ecriture : %+q\n", err.Error())
+			return 1
+		}
 		return 0
 	}
 	o, err := parse(args)
@@ -278,17 +282,13 @@ func runWith(args []string, stdout, stderr io.Writer, term termFunc, decTerm dec
 			}
 			return 2
 		}
-		// Streaming hors fenêtre --time (F6) dans un bufio.Writer de 64 Kio : zéro string de 2,09 Go à 10B.
-		out := bufio.NewWriterSize(stdout, 64<<10)
-		if _, err := val.WriteTo(out); err != nil {
+		// Streaming direct hors fenêtre --time (F6) : WriteTo tamponne déjà par blocs de 64 Kio, donc aucun bufio.Writer
+		// autour de stdout afin d'éviter une double copie des 2,09 Go à 10B.
+		if _, err := val.WriteTo(stdout); err != nil {
 			fmt.Fprintf(stderr, "fib: erreur ecriture : %+q\n", err.Error())
 			return 1
 		}
-		if err := out.WriteByte('\n'); err != nil {
-			fmt.Fprintf(stderr, "fib: erreur ecriture : %+q\n", err.Error())
-			return 1
-		}
-		if err := out.Flush(); err != nil {
+		if _, err := stdout.Write(newlineByte[:]); err != nil {
 			fmt.Fprintf(stderr, "fib: erreur ecriture : %+q\n", err.Error())
 			return 1
 		}

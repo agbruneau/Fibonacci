@@ -788,6 +788,8 @@ func crtGarnerChunk(r1, k1, r3 []uint64, base uint64) carry128 {
 		w2 += c1
 
 		if isBase32 {
+			// Précondition base 2^32 : chaque produit de convolution vaut < 2^28 * 2^64 = 2^92 < 2^128, donc w2 == 0
+			// (et le décalage w2<<32 reste exact jusqu'à w2 < 2^32, sans troncature possible).
 			r1[i] = w0 & 0xFFFFFFFF
 			cLo = (w0 >> 32) | (w1 << 32)
 			cHi = (w1 >> 32) | (w2 << 32)

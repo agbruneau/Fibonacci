@@ -399,16 +399,33 @@ func TestPERFGO18_CheminDecimalStreamingEtErreurIO(t *testing.T) {
 		}
 	})
 
-	t.Run("PERF-GO-18 : une erreur d'écriture stdout accentuée rend un code non nul et une ligne stderr strictement ASCII", func(t *testing.T) {
-		var stderr writeCounter
-		decSpy := func(_ int, _ string) (fib.DecimalTerm, error) { return fib.DecimalTerm{}, nil }
-		code := runWith([]string{strconv.Itoa(decimalFrom)}, failingWriter{err: errors.New("accès refusé")}, &stderr, fib.Fib, decSpy)
-		if code == 0 {
-			t.Fatal("runWith sur stdout défaillant rend 0, attendu non nul")
+	t.Run("PERF-GO-18 : runWith 1000 exerce writeBigTerm (> 180 bits) en un seul appel Write exact", func(t *testing.T) {
+		var stdout, stderr writeCounter
+		if code := runWith([]string{"1000"}, &stdout, &stderr, fib.Fib, fib.FibDecimal); code != 0 {
+			t.Fatalf("runWith 1000 = %d (stderr=%q), attendu 0", code, stderr.chunks)
 		}
-		errText := strings.Join(stderr.chunks, "")
-		if !strings.HasPrefix(errText, "fib: ") || !isStrictASCII(errText) {
-			t.Errorf("stderr après erreur I/O invalide : %q", errText)
+		wantVal, err := fib.Fib(1000, "fast")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := wantVal.String() + "\n"
+		if got := strings.Join(stdout.chunks, ""); got != want || len(stdout.chunks) != 1 || !isStrictASCII(got) {
+			t.Errorf("runWith 1000 : chunks=%d len=%d (attendu 1 chunk de %d octets)", len(stdout.chunks), len(got), len(want))
+		}
+	})
+
+	t.Run("PERF-GO-18 : une erreur d'écriture stdout accentuée (terme ou --help) rend un code non nul et une ligne stderr ASCII", func(t *testing.T) {
+		decSpy := func(_ int, _ string) (fib.DecimalTerm, error) { return fib.DecimalTerm{}, nil }
+		for _, args := range [][]string{{strconv.Itoa(decimalFrom)}, {"--help"}} {
+			var stderr writeCounter
+			code := runWith(args, failingWriter{err: errors.New("accès refusé")}, &stderr, fib.Fib, decSpy)
+			if code == 0 {
+				t.Errorf("runWith(%v) sur stdout défaillant rend 0, attendu non nul", args)
+			}
+			errText := strings.Join(stderr.chunks, "")
+			if !strings.HasPrefix(errText, "fib: ") || !isStrictASCII(errText) {
+				t.Errorf("runWith(%v) stderr après erreur I/O invalide : %q", args, errText)
+			}
 		}
 	})
 }

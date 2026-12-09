@@ -58,10 +58,11 @@ func fibListTextCap(n int) int {
 		return math.MaxInt
 	}
 	q, _ := bits.Div64(top, pLo, 1000)
+	// Addition saturante : chaque retenue sortante (poids 2^64) force la saturation à math.MaxInt.
 	extra, c1 := bits.Add64(uint64(n), uint64(n), 0)
-	extra, c2 := bits.Add64(extra, 2, c1)
-	total, c3 := bits.Add64(q, extra, c2)
-	if c3 != 0 || total > uint64(math.MaxInt) {
+	extra, c2 := bits.Add64(extra, 2, 0)
+	total, c3 := bits.Add64(q, extra, 0)
+	if c1 != 0 || c2 != 0 || c3 != 0 || total > uint64(math.MaxInt) {
 		return math.MaxInt
 	}
 	return int(total)

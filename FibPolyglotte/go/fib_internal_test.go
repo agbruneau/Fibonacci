@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -498,6 +499,7 @@ func TestPERFGO16_MoteurNTTMontgomeryCRTParalleleEtDernierBit(t *testing.T) {
 	t.Run("PERF-GO-16 : constantes premières, Montgomery et CRT exactes", func(t *testing.T) {
 		r := new(big.Int).Lsh(big.NewInt(1), 64)
 		r2 := new(big.Int).Lsh(big.NewInt(1), 128)
+		wantTwoAdic := [3]int{57, 56, 51}
 		for i, pr := range nttPrimes {
 			p := new(big.Int).SetUint64(pr.mod)
 			if !p.ProbablyPrime(20) {
@@ -505,6 +507,9 @@ func TestPERFGO16_MoteurNTTMontgomeryCRTParalleleEtDernierBit(t *testing.T) {
 			}
 			if pr.mod >= 1<<62 {
 				t.Errorf("P%d >= 2^62 : 4*P déborderait uint64", i+1)
+			}
+			if tz := bits.TrailingZeros64(pr.mod - 1); tz != wantTwoAdic[i] {
+				t.Errorf("P%d : 2-adicité = %d, attendu %d", i+1, tz, wantTwoAdic[i])
 			}
 			if pr.mod2 != 2*pr.mod {
 				t.Errorf("P%d : mod2 incohérent", i+1)
@@ -526,6 +531,25 @@ func TestPERFGO16_MoteurNTTMontgomeryCRTParalleleEtDernierBit(t *testing.T) {
 			if halfStd != pr.mod-1 {
 				t.Errorf("P%d : g^((P-1)/2) = %d, attendu P-1 (%d)", i+1, halfStd, pr.mod-1)
 			}
+			// Ordre exact 2^28 de nttFwdRoot[i][28] (requis jusqu'à 10B en base 2^32 et 2^27 en base 10^18).
+			ensureRoots(i)
+			w28, w28Inv := nttFwdRoot[i][28], nttInvRoot[i][28]
+			if half28 := montMulStrict(pr.montPow(w28, 1<<27), 1, pr.mod, pr.negInv); half28 != pr.mod-1 {
+				t.Errorf("P%d : w28^(2^27) = %d, attendu P-1 (%d)", i+1, half28, pr.mod-1)
+			}
+			if full28 := pr.montPow(w28, 1<<28); full28 != pr.oneMont {
+				t.Errorf("P%d : w28^(2^28) = %d, attendu oneMont (%d)", i+1, full28, pr.oneMont)
+			}
+			if prodInv := montMulStrict(w28, w28Inv, pr.mod, pr.negInv); prodInv != pr.oneMont {
+				t.Errorf("P%d : w28*w28Inv = %d, attendu oneMont (%d)", i+1, prodInv, pr.oneMont)
+			}
+		}
+		// Préconditions de réduction sans division dans crtStep2 et crtGarnerChunk.
+		if !(base < nttP3 && nttP3 < nttP2 && nttP2 < nttP1) {
+			t.Errorf("ordre des modules violé : base=%d P3=%d P2=%d P1=%d", base, nttP3, nttP2, nttP1)
+		}
+		if !(nttP1 < 3*nttP2 && nttP1 < 4*nttP3 && nttP2 < 2*nttP3) {
+			t.Errorf("préconditions de réduction CRT violées : P1=%d P2=%d P3=%d", nttP1, nttP2, nttP3)
 		}
 		p1 := new(big.Int).SetUint64(nttP1)
 		p2 := new(big.Int).SetUint64(nttP2)
@@ -549,46 +573,47 @@ func TestPERFGO16_MoteurNTTMontgomeryCRTParalleleEtDernierBit(t *testing.T) {
 		}
 	})
 
-	t.Run("PERF-GO-16 : mulNTT et squareNTT parallèles (>= 16 384) et propagation de retenue inter-blocs (tout à base-1)", func(t *testing.T) {
-		// Nombre de 9 000 limbes tous égaux à base-1 (= 10^(18*9000) - 1) : force nttLen = 32 768 (>= 16 384, multi-goroutines)
-		// ET provoque la plus longue chaîne de retenues inter-blocs possible dans le CRT parallèle !
-		const L = 9000
-		allNines := make([]uint64, L)
-		for i := range allNines {
-			allNines[i] = base - 1
-		}
-		// (B^L - 1)^2 = B^(2L) - 2*B^L + 1 : limbe 0 vaut 1, limbes 1..L-1 valent 0, limbe L vaut B-2, limbes L+1..2L-1 valent B-1.
-		sq := squareNTT(allNines, base)
-		if len(sq) != 2*L || sq[0] != 1 || sq[L] != base-2 {
-			t.Fatalf("squareNTT(B^%d - 1) mal formé : len=%d sq[0]=%d sq[%d]=%d", L, len(sq), sq[0], L, sq[L])
-		}
-		for i := 1; i < L; i++ {
-			if sq[i] != 0 {
-				t.Fatalf("squareNTT(B^%d - 1)[%d] = %d, attendu 0", L, i, sq[i])
+	t.Run("PERF-GO-16 : mulNTT et squareNTT parallèles (32K et 64K, stage >= nttSmallMaxStages) et retenues inter-blocs tout à base-1", func(t *testing.T) {
+		// L = 9 000 (nttLen = 32 768, tables L2) et L = 17 000 (nttLen = 65 536, stage = 15 >= nttSmallMaxStages : calcul de w
+		// à la volée déroulé par 2 utilisé pour 10M..10B) sur des opérandes saturés B^L - 1 (chaîne de retenues inter-blocs maximale).
+		for _, L := range []int{9000, 17000} {
+			allNines := make([]uint64, L)
+			for i := range allNines {
+				allNines[i] = base - 1
 			}
-		}
-		for i := L + 1; i < 2*L; i++ {
-			if sq[i] != base-1 {
-				t.Fatalf("squareNTT(B^%d - 1)[%d] = %d, attendu %d", L, i, sq[i], base-1)
+			// (B^L - 1)^2 = B^(2L) - 2*B^L + 1 : limbe 0 vaut 1, limbes 1..L-1 valent 0, limbe L vaut B-2, limbes L+1..2L-1 valent B-1.
+			sq := squareNTT(allNines, base)
+			if len(sq) != 2*L || sq[0] != 1 || sq[L] != base-2 {
+				t.Fatalf("squareNTT(B^%d - 1) mal formé : len=%d sq[0]=%d sq[%d]=%d", L, len(sq), sq[0], L, sq[L])
 			}
-		}
-		// Même vérification pour mulNTT (a * b avec a = B^L - 1 et b = B^L - 1) en base 2^32.
-		allMax32 := make([]uint64, L)
-		for i := range allMax32 {
-			allMax32[i] = base32 - 1
-		}
-		prod32 := mulNTT(allMax32, allMax32, base32)
-		if len(prod32) != 2*L || prod32[0] != 1 || prod32[L] != base32-2 {
-			t.Fatalf("mulNTT32(B^%d - 1) mal formé : len=%d prod[0]=%d prod[%d]=%d", L, len(prod32), prod32[0], L, prod32[L])
-		}
-		for i := 1; i < L; i++ {
-			if prod32[i] != 0 {
-				t.Fatalf("mulNTT32[%d] = %d, attendu 0", i, prod32[i])
+			for i := 1; i < L; i++ {
+				if sq[i] != 0 {
+					t.Fatalf("squareNTT(B^%d - 1)[%d] = %d, attendu 0", L, i, sq[i])
+				}
 			}
-		}
-		for i := L + 1; i < 2*L; i++ {
-			if prod32[i] != base32-1 {
-				t.Fatalf("mulNTT32[%d] = %d, attendu %d", i, prod32[i], base32-1)
+			for i := L + 1; i < 2*L; i++ {
+				if sq[i] != base-1 {
+					t.Fatalf("squareNTT(B^%d - 1)[%d] = %d, attendu %d", L, i, sq[i], base-1)
+				}
+			}
+			// Même vérification pour mulNTT en base 2^32 (exerce aussi stage = 15 en 2 transformées directes + 1 inverse).
+			allMax32 := make([]uint64, L)
+			for i := range allMax32 {
+				allMax32[i] = base32 - 1
+			}
+			prod32 := mulNTT(allMax32, allMax32, base32)
+			if len(prod32) != 2*L || prod32[0] != 1 || prod32[L] != base32-2 {
+				t.Fatalf("mulNTT32(B^%d - 1) mal formé : len=%d prod[0]=%d prod[%d]=%d", L, len(prod32), prod32[0], L, prod32[L])
+			}
+			for i := 1; i < L; i++ {
+				if prod32[i] != 0 {
+					t.Fatalf("mulNTT32(L=%d)[%d] = %d, attendu 0", L, i, prod32[i])
+				}
+			}
+			for i := L + 1; i < 2*L; i++ {
+				if prod32[i] != base32-1 {
+					t.Fatalf("mulNTT32(L=%d)[%d] = %d, attendu %d", L, i, prod32[i], base32-1)
+				}
 			}
 		}
 	})
@@ -676,17 +701,34 @@ func TestPERFGO16_MoteurNTTMontgomeryCRTParalleleEtDernierBit(t *testing.T) {
 			if pos < 0 {
 				t.Fatalf("%s n'a pas de `if n&1 == 0` après sa boucle", fnName)
 			}
+			parity := last[pos].(*ast.IfStmt)
+			even := parity.Body
+			returns := false
+			if k := len(even.List); k > 0 {
+				_, returns = even.List[k-1].(*ast.ReturnStmt)
+			}
+			if !returns {
+				t.Fatalf("%s : la branche paire ne finit pas par un return", fnName)
+			}
 			for _, stmt := range last[:pos] {
 				if m, s := countCalls(stmt, "mulNTT"), countCalls(stmt, "squareNTT"); m != 0 || s != 0 {
 					t.Errorf("%s avant le test de parité : mulNTT=%d squareNTT=%d, attendu 0 et 0", fnName, m, s)
 				}
 			}
-			even := last[pos].(*ast.IfStmt).Body
+			if parity.Init != nil {
+				if m, s := countCalls(parity.Init, "mulNTT"), countCalls(parity.Init, "squareNTT"); m != 0 || s != 0 {
+					t.Errorf("%s dans l'Init du test de parité : mulNTT=%d squareNTT=%d, attendu 0 et 0", fnName, m, s)
+				}
+			}
 			evenMul, evenSq := countCalls(even, "mulNTT"), countCalls(even, "squareNTT")
 			if evenMul != 1 || evenSq != 0 {
 				t.Errorf("%s branche paire : mulNTT=%d squareNTT=%d, attendu 1 et 0", fnName, evenMul, evenSq)
 			}
 			oddMul, oddSq := 0, 0
+			if parity.Else != nil {
+				oddMul += countCalls(parity.Else, "mulNTT")
+				oddSq += countCalls(parity.Else, "squareNTT")
+			}
 			for _, stmt := range last[pos+1:] {
 				oddMul += countCalls(stmt, "mulNTT")
 				oddSq += countCalls(stmt, "squareNTT")
