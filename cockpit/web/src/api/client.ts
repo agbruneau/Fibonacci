@@ -1,4 +1,5 @@
 import type {
+  ArchitectureDocsResponse,
   BenchmarkRequest,
   BuildsRequest,
   CalibrateRequest,
@@ -421,4 +422,8 @@ export const cockpitApi = {
       method: "POST",
       body: JSON.stringify(req),
     }),
+
+  // Documentation & Atlas d'architecture
+  getArchitectureDocs: () =>
+    apiFetch<ArchitectureDocsResponse>("/api/v1/docs/architecture"),
 };

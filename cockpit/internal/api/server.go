@@ -14,6 +14,7 @@ import (
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/docsapi"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/fibcapi"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/scheduler"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
@@ -96,6 +97,7 @@ type Deps struct {
 	Scheduler         *scheduler.Scheduler
 	Telemetry         *telemetry.Service
 	Files             *fibcapi.FileStore
+	Docs              *docsapi.Store
 	Colab             *colab.Service
 	Suites            *suites.Adapter
 	TargetExecutor    scheduler.TargetExecutor
@@ -115,7 +117,7 @@ type Deps struct {
 // Dependencies is an alias for Deps matching DashboardPlan.md Task 10 naming.
 type Dependencies = Deps
 
-// Server serves the cockpit REST API (39 routes), SSE streams (2 routes), and embedded SPA (GET /).
+// Server serves the cockpit REST API (40 routes), SSE streams (2 routes), confined architecture docs (2 routes), and embedded SPA (GET /).
 type Server struct {
 	deps      Deps
 	cfgMu     sync.RWMutex
@@ -290,6 +292,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/suites/run", s.handlePostSuitesRun)
 	s.mux.HandleFunc("POST /api/v1/identities/check", s.handlePostIdentitiesCheck)
 	s.mux.HandleFunc("GET /api/v1/telemetry/stream", s.handleTelemetryStream)
+
+	// Integrated architecture documentation portal: REST metadata + confined read-only static docs (3 routes).
+	s.mux.HandleFunc("GET /api/v1/docs/architecture", s.handleGetArchitectureDocs)
+	s.mux.HandleFunc("GET /architecture-docs", s.handleArchitectureDocsRedirect)
+	s.mux.HandleFunc("GET /architecture-docs/{path...}", s.handleArchitectureDocsFile)
 
 	// Embedded SPA & static assets (GET /).
 	s.mux.HandleFunc("GET /", s.handleSPA)

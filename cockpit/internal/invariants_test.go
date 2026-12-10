@@ -248,6 +248,7 @@ func TestZeroCULocalPaths(t *testing.T) {
 		filepath.Join(root, "internal", "adapters"),
 		filepath.Join(root, "internal", "telemetry"),
 		filepath.Join(root, "internal", "fibcapi"),
+		filepath.Join(root, "internal", "docsapi"),
 		filepath.Join(root, "internal", "store"),
 		filepath.Join(root, "internal", "proc"),
 	}

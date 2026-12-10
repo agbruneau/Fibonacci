@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { ColabTopbarBanner } from "./components/ColabTopbarBanner";
 import { CockpitProvider, useCockpitState } from "./hooks/useCockpitState";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { ArchitectureView } from "./views/ArchitectureView";
 import { BenchmarksView } from "./views/BenchmarksView";
 import { ConformanceView } from "./views/ConformanceView";
 import { DashboardView } from "./views/DashboardView";
@@ -57,6 +58,7 @@ function CockpitWorkspace() {
       {activeView === "benchmarks" && <BenchmarksView />}
       {activeView === "conformance" && <ConformanceView />}
       {activeView === "history" && <HistoryView />}
+      {activeView === "architecture" && <ArchitectureView />}
     </AppShell>
   );
 }

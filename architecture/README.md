@@ -1,6 +1,6 @@
 # Document d'architecture de solution (SAD) — Monorepo `agbruneau/Fibonacci`
 
-> **Dossier d'architecture globale (SAD)** · **SAD global (ici)** · [SAD exhaustif (MD)](SAD-architecture-detaillee.md) · [SAD exhaustif (PDF)](SAD-architecture-detaillee.pdf) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
+> **Dossier d'architecture globale (SAD)** · **SAD global (ici)** · [SAD exhaustif (MD)](SAD-architecture-detaillee.md) · [SAD exhaustif (PDF)](SAD-architecture-detaillee.pdf) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html) · [Atlas interactif (Archify)](atlas/index.html)
 
 *Structuré selon le chapitre 17 (« Solution Architecture Document ») du **Solutions Architect's Handbook** (4e édition) et fondé sur les trois approches de calcul exact de $F(n)$ ainsi que la suite consolidée multi-approches du monorepo [`agbruneau/Fibonacci`](../README.md).*
 
@@ -109,7 +109,7 @@ Le monorepo est organisé en **trois silos autonomes** documentés sous `archite
 flowchart LR
     subgraph Root["Monorepo agbruneau/Fibonacci"]
         direction TB
-        DOC["architecture/ (SAD, 3 fiches, analyse, PDF, présentation HTML)"]
+        DOC["architecture/ (SAD, 3 fiches, analyse, PDF, présentation HTML, atlas/ Archify)"]
 
         subgraph A1["Approche 1 : FibCPU/ (FibCalc, ADR-0016)"]
             direction TB
@@ -210,6 +210,11 @@ Chaque approche — ainsi que la suite consolidée — adopte une topologie appl
     - `./conformance` : `26` goldens `N = 0..200000`, `oracle.fibc`, `352` vérifications `sci` (`P ∈ {1, 7, 15, 34}`), listes streaming sur 10 cibles, identités algébriques inter-approches, vérification croisée `fibgpu verify` sur les flux de `FibCPU` et `FibPolyglotte`, et contrats d'erreur négatifs.
     - `./highvalue` : validation par paliers (`standard` `1M`/`10M`, `high` `+ 100M`/`1B`, `extreme` `+ 10B` en streaming `O(1)` RAM sur `~868 Mo`), identités modulaires inter-approches à `1M` (`TestHighValueModularIdentities`) et garde VRAM `cuda-cufft` à `10B` (`exit 4`, `TestHighValueVRAMGuard10B`).
 
+- **Interface d'orchestration locale — Web Cockpit (`cockpit/` + `scripts/cockpit.{ps1,sh}`)**
+  - Module Go `github.com/agbruneau/Fibonacci/cockpit` (Go `1.26+`, **40 routes REST** `/api/v1/*`, **2 flux SSE**, routes statiques confinées `/architecture-docs/*`) + SPA React `19` embarquée (`-tags embed_ui`), servi sur `127.0.0.1:8765` en `0 CU` local par défaut (`jsonl`/`sqlite`).
+  - **7 vues** dont **`7 Architecture`** (raccourci `g a`), qui sert le portail [Atlas interactif (`architecture/atlas/index.html`)](atlas/index.html) en lecture seule via [`cockpit/internal/docsapi/store.go`](../cockpit/internal/docsapi/store.go) (`os.Root`, rejet symlinks `SEC-FS-01`) et expose ses métadonnées sur `GET /api/v1/docs/architecture`.
+  - **5 invariants statiques** verrouillés par AST dans [`cockpit/internal/invariants_test.go`](../cockpit/internal/invariants_test.go) (`SEC-EXEC-01`, `NFR-PORT-01`, `SEC-CU-01`, isolation `P1`, `SEC-FS-02`).
+
 #### 3.4.3 Architecture des données (*Data architecture*)
 
 Le monorepo est **sans base de données** : les données sont des flux binaires en mémoire ou en streaming, des fichiers plats canoniques, des profils JSON locaux et des oracles versionnés en lecture seule.
@@ -259,7 +264,7 @@ Cinq mécanismes d'intégration structurent les frontières internes et externes
 
 #### 3.4.6 Architecture de sécurité (*Security architecture*)
 
-Bien que le dépôt soit un ensemble d'outils CLI locaux sans serveur exposé ni données personnelles, plusieurs contrôles de sécurité, d'intégrité et de chaîne d'approvisionnement sont explicitement architecturés et vérifiés :
+Bien que le dépôt soit un ensemble d'outils CLI locaux (complété par un Web Cockpit confiné à `127.0.0.1`) sans serveur exposé sur le réseau ni données personnelles, plusieurs contrôles de sécurité, d'intégrité et de chaîne d'approvisionnement sont explicitement architecturés et vérifiés :
 
 - **Modèle de menace et intégrité cryptographique (`FibGPU` & `tests/`)** :
   - Le protocole *commit-then-challenge* v2 vise la détection des **fautes accidentelles** (calcul, arrondi FP64, retenue, mémoire, transport) avec $P_{\text{miss}} \le 1{,}60 \times 10^{-72}$ à $n = 10^{10}$ et `0` sur tout bit isolé. Il **ne protège pas contre un worker malveillant (byzantin)** : la vérification indépendante d'un fichier exporté requiert `fibgpu verify`.
@@ -275,6 +280,9 @@ Bien que le dépôt soit un ensemble d'outils CLI locaux sans serveur exposé ni
   - `tests/` : garde programmatique `ErrColabForbidden` interdisant toute invocation Colab (`0 CU` strict) et streaming `O(1)` RAM pour prévenir tout OOM lors de la vérification `10B`.
 - **Authentification cloud et protection contre les fuites (`FibGPU` Colab)** :
   - Authentification `--auth=adc` limitée aux **4 scopes exacts** (`openid`, `cloud-platform`, `userinfo.email`, `colaboratory`), clé SSH `ed25519` obligatoire, `fibgpu colab doctor --check-mcp` sans exposition de secrets, et `colab stop-all` exigeant `--yes` hors TTY.
+- **Durcissement local du Web Cockpit (`cockpit/`)** :
+  - `SEC-NET` : écoute IPv4 strictement `127.0.0.1` (`--addr`/`--allow-remote` refusés), validation `Host`/`Origin`/`Sec-Fetch-Site`, jeton 256 bits `X-Cockpit-Token` (jamais en query string), tickets de téléchargement à usage unique (30 s), `X-Frame-Options` (`DENY` par défaut, `SAMEORIGIN` restreint à `/architecture-docs/*`) et CSP `connect-src 'none'` sur `/architecture-docs/*` ([`cockpit/internal/api/security.go`](../cockpit/internal/api/security.go)).
+  - `SEC-EXEC` / `SEC-FS` / `SEC-CU` : zéro shell dynamique (`TestNoShellInjection`), confinement `os.Root` + `Lstat`/`os.SameFile` sur `architecture/atlas/` et les exports, et isolation AST `0 CU` des paquets locaux (`TestZeroCULocalPaths`).
 
 ---
 
@@ -288,6 +296,7 @@ Chaque sous-projet possède sa propre chaîne de build et ses portes qualité lo
 | **`FibPolyglotte/`** | Compilation transparente via `contracts/lancement.ts` (`.build/fib.exe`, `rust/target/release/fib.exe`, `.build/ts/cli.js`, `python -I -S`). | `npm run check` (`check:go`, `check:rust`, `check:ts`, `check:py`), `npm run contract`, `npm run differentiel`, `npm run bench`, `npm run echelle`. | **549 tests** de contrat (`4 × 132` CLI + `6` ORA + `15` HAR), **89 gardes `PERF`**, `10` scénarios `bench.ts`, `oracle.fibc` (2 001 trames), `57/64` mutants tués ; vert Windows 11. |
 | **`FibGPU/`** | `go build -trimpath -o build/fibgpu(.exe) ./cmd/fibgpu` ; moteurs natifs via `scripts/build-flint-wsl.sh` (statique FLINT 3.6.0) et `scripts/build-cuda-wsl.sh` (CUDA 13.0 fatbinary `sm_75..sm_120`). | [`scripts/check.ps1`](../FibGPU/scripts/check.ps1) (`0 CU`), [`scripts/check.sh`](../FibGPU/scripts/check.sh) (`0 CU`), [`scripts/check-wsl.sh`](../FibGPU/scripts/check-wsl.sh) (`0 CU`), [`scripts/check-colab-smoke.sh`](../FibGPU/scripts/check-colab-smoke.sh) (opt-in). | **90,4 %** Win / **90,9 %** WSL (plancher `90,0 %`), `9` paquets/`9` arêtes, `9` invariants, `28/28` `feature_map`, `87/87` constats d'audit résolus, `0` issue `golangci-lint`, `0` CVE `govulncheck`. |
 | **`tests/` (Consolidé)** | Compilation automatique optionnelle (`FIB_AUTO_BUILD=1`) des binaires requis ; exécution `go test` pure Go (`0` dép. tierce). | [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (Win PS 5.1/7+) et [`scripts/test-consolidated.sh`](../scripts/test-consolidated.sh) (Linux/WSL2), strict **`0 CU`**. | **4 paquets, 28 tests top-level**, **11/11 cibles** PASS (`standard` `28 s`), `high` (`1M..1B`, `22,3 s`), `extreme` (`10B`, 5/5 cibles, `90,2 s`), `go vet` / `gofmt` propres, export double `.json` + `.md`. |
+| **`cockpit/` (Web Cockpit)** | Build UI Vite (`cockpit/web/dist/`) puis binaire Go autonome `-tags embed_ui -trimpath` (`cockpit/build/cockpit(.exe)`). | [`scripts/cockpit.ps1`](../scripts/cockpit.ps1) (`-Build`), [`scripts/cockpit.sh`](../scripts/cockpit.sh) (`--build`), [`cockpit/Makefile`](../cockpit/Makefile) (`make check`), **`0 CU`** local par défaut. | `go vet`, `go test -race ./...` (incluant **5 invariants AST**), `tsc --noEmit`, `vitest`, 7 vues dont **Architecture** (`g a`). |
 
 **Écart de livraison restant** :
 - **Absence de CI GitHub Actions à la racine** : [`FibCPU/.github/workflows/ci.yml`](../FibCPU/.github/workflows/ci.yml) ne s'exécute pas dans `agbruneau/Fibonacci` (GitHub ne lit que `.github/` à la racine) ; les quatre portes (`FibCPU`, `FibPolyglotte`, `FibGPU`, `tests/`) s'exécutent localement.
@@ -326,6 +335,7 @@ Chaque sous-projet possède sa propre chaîne de build et ses portes qualité lo
 | **[Approche 3 — FibGPU (`FibGPU/`)](approche-3-fibgpu.md)** | Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 5 sous-commandes, protocole v2), moteurs natifs vérifiés (`cpu-flint`, `cuda-ntt`, `cuda-cufft`), format `"FIBC"` v1, mesures RTX 5080 et Colab (`A100`/`L4`/`T4`) et limites. |
 | **[Analyse comparative et guide de décision](analyse-comparative-et-decision.md)** | Comparaison transversale sur 6 axes, parité consolidée `1M..10B` (`tests/`), synergies existantes et potentielles, matrice et arbre de décision. |
 | **[Présentation interactive (HTML)](presentation.html)** | Deck autonome en 12 diapositives (thème Black Dark, 6 diagrammes SVG, notes d'orateur et sélecteur de décision), ouvrable localement sans dépendance externe. |
+| **[Atlas interactif (Archify)](atlas/index.html)** *(guide : [`atlas/README.md`](atlas/README.md))* | Portail Web **100 % hors ligne** regroupant **5 diagrammes Archify** (`188` citations vérifiées) et **5 diagnostics statiques Code Analysis** (`289` fichiers, `0` erreur, `0` cycle), consultable directement via `file:///` ou intégré dans la vue **Architecture** (`7` / `g a`) de Web Cockpit. |
 
 #### B. Conventions de lecture et glossaire concis
 
@@ -342,7 +352,8 @@ Chaque sous-projet possède sa propre chaîne de build et ses portes qualité lo
 
 #### C. Registre des sources internes de référence
 
-- **Racine du monorepo & suite consolidée** : [`README.md`](../README.md), [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), [`tests/README.md`](../tests/README.md), [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1), [`scripts/test-consolidated.sh`](../scripts/test-consolidated.sh)
+- **Racine du monorepo, Atlas & suite consolidée** : [`README.md`](../README.md), [`LICENSE`](../LICENSE), [`NOTICE`](../NOTICE), [`.gitignore`](../.gitignore), [`skills-lock.json`](../skills-lock.json), [`architecture/atlas/README.md`](atlas/README.md), [`architecture/atlas/index.html`](atlas/index.html), [`architecture/atlas/manifest.json`](atlas/manifest.json), [`tests/README.md`](../tests/README.md), [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1), [`scripts/test-consolidated.sh`](../scripts/test-consolidated.sh), [`scripts/cockpit.ps1`](../scripts/cockpit.ps1), [`scripts/cockpit.sh`](../scripts/cockpit.sh)
+- **`cockpit/` (Web Cockpit)** : [`cockpit/go.mod`](../cockpit/go.mod), [`cockpit/Makefile`](../cockpit/Makefile), [`cockpit/cmd/cockpit/main.go`](../cockpit/cmd/cockpit/main.go), [`cockpit/internal/api/server.go`](../cockpit/internal/api/server.go), [`cockpit/internal/api/security.go`](../cockpit/internal/api/security.go), [`cockpit/internal/docsapi/store.go`](../cockpit/internal/docsapi/store.go), [`cockpit/internal/invariants_test.go`](../cockpit/internal/invariants_test.go), [`cockpit/web/src/views/ArchitectureView.tsx`](../cockpit/web/src/views/ArchitectureView.tsx)
 - **`FibCPU/` (FibCalc)** : [`FibCPU/README.md`](../FibCPU/README.md), [`FibCPU/docs/ARCH.md`](../FibCPU/docs/ARCH.md), [`FibCPU/docs/architecture/README.md`](../FibCPU/docs/architecture/README.md), [`FibCPU/docs/architecture/system-context.md`](../FibCPU/docs/architecture/system-context.md), [`FibCPU/docs/architecture/dependency-graph.md`](../FibCPU/docs/architecture/dependency-graph.md), [`FibCPU/docs/PERFORMANCE.md`](../FibCPU/docs/PERFORMANCE.md), [`FibCPU/docs/TESTING.md`](../FibCPU/docs/TESTING.md), [`FibCPU/docs/CALIBRATION.md`](../FibCPU/docs/CALIBRATION.md), [`FibCPU/docs/PORTABILITY.md`](../FibCPU/docs/PORTABILITY.md), [`FibCPU/docs/audits/INDEX.md`](../FibCPU/docs/audits/INDEX.md), [`FibCPU/docs/audits/bench-baseline.txt`](../FibCPU/docs/audits/bench-baseline.txt), [`FibCPU/docs/adr/`](../FibCPU/docs/adr/), [`FibCPU/internal/arch_test.go`](../FibCPU/internal/arch_test.go), [`FibCPU/Dockerfile`](../FibCPU/Dockerfile), [`FibCPU/.devcontainer/devcontainer.json`](../FibCPU/.devcontainer/devcontainer.json)
 - **`FibPolyglotte/` (Fib)** : [`FibPolyglotte/README.md`](../FibPolyglotte/README.md), [`FibPolyglotte/CONTEXT.md`](../FibPolyglotte/CONTEXT.md), [`FibPolyglotte/package.json`](../FibPolyglotte/package.json), [`FibPolyglotte/contracts/README.md`](../FibPolyglotte/contracts/README.md), [`FibPolyglotte/contracts/oracle.fibc`](../FibPolyglotte/contracts/oracle.fibc), [`FibPolyglotte/contracts/cli.test.ts`](../FibPolyglotte/contracts/cli.test.ts), [`FibPolyglotte/contracts/differentiel.ts`](../FibPolyglotte/contracts/differentiel.ts), [`FibPolyglotte/contracts/bench.ts`](../FibPolyglotte/contracts/bench.ts), [`FibPolyglotte/contracts/echelle.ts`](../FibPolyglotte/contracts/echelle.ts), [`FibPolyglotte/docs/cas-de-test.md`](../FibPolyglotte/docs/cas-de-test.md), [`FibPolyglotte/docs/exploration.md`](../FibPolyglotte/docs/exploration.md), [`FibPolyglotte/docs/adr/`](../FibPolyglotte/docs/adr/)
 - **`FibGPU/`** : [`FibGPU/README.md`](../FibGPU/README.md), [`FibGPU/CONTEXT.md`](../FibGPU/CONTEXT.md), [`FibGPU/go.mod`](../FibGPU/go.mod), [`FibGPU/Makefile`](../FibGPU/Makefile), [`FibGPU/docs/adr/0001-architecture.md`](../FibGPU/docs/adr/0001-architecture.md), [`FibGPU/docs/colab-antigravity-setup.md`](../FibGPU/docs/colab-antigravity-setup.md), [`FibGPU/contracts/feature_map.md`](../FibGPU/contracts/feature_map.md), [`FibGPU/contracts/vectors.json`](../FibGPU/contracts/vectors.json), [`FibGPU/internal/arch_test.go`](../FibGPU/internal/arch_test.go), [`FibGPU/internal/invariants_test.go`](../FibGPU/internal/invariants_test.go)

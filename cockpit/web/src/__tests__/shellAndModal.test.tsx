@@ -171,9 +171,12 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
     expect(screen.getByText("GPU Libre")).toBeInTheDocument();
     expect(screen.getByText("RAM Libre")).toBeInTheDocument();
 
-    // Collapsible 6-view rail with aria-expanded
+    // Collapsible 7-view rail with aria-expanded
     const nav = screen.getByRole("navigation", { name: "Navigation principale" });
-    expect(nav.querySelectorAll(".rail-nav-btn")).toHaveLength(6);
+    expect(nav.querySelectorAll(".rail-nav-btn")).toHaveLength(7);
+    expect(
+      screen.getByRole("button", { name: /Architecture/i }),
+    ).toBeInTheDocument();
     const collapseBtn = screen.getByRole("button", {
       name: "Replier le panneau latéral",
     });

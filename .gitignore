@@ -1,0 +1,2 @@
+# Ignore les sorties de travail locales d'Archify (le portail publié réside dans architecture/atlas/)
+.archify/

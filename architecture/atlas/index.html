@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="fr-CA" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="Atlas d'architecture interactif et 100 % hors ligne du monorepo Fibonacci : 5 diagrammes Archify et 5 diagnostics statiques Code Analysis.">
+  <title>Atlas d'architecture — Fibonacci</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="manifest-data.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Aller au contenu principal</a>
+
+  <div id="app-shell" class="app-shell" data-sidebar="open" data-mode="overview">
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button
+          id="btn-toggle-sidebar"
+          class="icon-btn"
+          type="button"
+          aria-expanded="true"
+          aria-controls="sidebar"
+          aria-label="Afficher ou masquer le panneau de navigation"
+          title="Afficher ou masquer le panneau latéral ([)"
+        >
+          <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/>
+            <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+        </button>
+
+        <button id="btn-brand-home" class="brand-btn" type="button" title="Revenir à la vue d'ensemble">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="2" width="20" height="20" rx="5" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M9 17V7h6.5M9 12h4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="16.5" cy="16" r="1.75" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="brand-copy">
+            <span id="brand-title" class="brand-title">Atlas d'architecture</span>
+            <span class="brand-sub">Monorepo Fibonacci</span>
+          </span>
+        </button>
+
+        <div class="topbar-meta" aria-label="Métadonnées de version">
+          <span id="meta-revision" class="meta-chip mono-num" title="Révision Git vérifiée">ba8c7a0b</span>
+          <span id="meta-date" class="meta-chip mono-num">2026-12-10</span>
+          <span class="meta-chip meta-chip-ok">100 % hors ligne</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-top-overview" class="btn btn-ghost is-hidden" type="button">
+          <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="3" y="3" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="11" y="3" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="3" y="11" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5"/>
+            <rect x="11" y="11" width="6" height="6" rx="1.2" stroke="currentColor" stroke-width="1.5"/>
+          </svg>
+          <span>Vue d'ensemble</span>
+        </button>
+
+        <button
+          id="btn-theme-toggle"
+          class="btn btn-ghost"
+          type="button"
+          aria-pressed="false"
+          title="Basculer entre le thème sombre et le thème clair"
+        >
+          <svg id="icon-theme-sun" class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <svg id="icon-theme-moon" class="icon is-hidden" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.5 6.5 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          <span id="theme-toggle-label">Clair</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="shell-body">
+      <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+      <aside id="sidebar" class="sidebar" aria-label="Navigation de l'Atlas">
+        <div class="sidebar-search-wrap">
+          <label class="sr-only" for="search-input">Filtrer les diagrammes et diagnostics</label>
+          <div class="search-field">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="8.8" cy="8.8" r="5.3" stroke="currentColor" stroke-width="1.5"/>
+              <path d="m13 13 3.8 3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              placeholder="Filtrer diagrammes & diagnostics…"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button id="btn-search-clear" class="search-clear is-hidden" type="button" aria-label="Effacer le filtre">
+              ×
+            </button>
+            <kbd id="search-kbd" class="kbd-hint" aria-hidden="true">/</kbd>
+          </div>
+          <div id="search-status" class="search-status" role="status" aria-live="polite"></div>
+        </div>
+
+        <nav class="sidebar-nav" aria-label="Catalogue d'artefacts">
+          <div class="nav-group">
+            <button id="nav-overview" class="nav-item nav-item-overview" type="button" data-doc-id="overview" aria-current="page">
+              <span class="nav-dot dot-emerald" aria-hidden="true"></span>
+              <span class="nav-item-text">
+                <span class="nav-item-title">Vue d'ensemble</span>
+                <span class="nav-item-meta">Tableau de bord &amp; santé</span>
+              </span>
+            </button>
+          </div>
+
+          <div id="nav-group-diagrams" class="nav-group">
+            <div class="nav-group-header">
+              <span class="nav-group-title">Diagrammes Archify</span>
+              <span id="nav-count-diagrams" class="nav-group-count mono-num">5</span>
+            </div>
+            <ul id="nav-list-diagrams" class="nav-list"></ul>
+          </div>
+
+          <div id="nav-group-diagnostics" class="nav-group">
+            <div class="nav-group-header">
+              <span class="nav-group-title">Diagnostics Code Analysis</span>
+              <span id="nav-count-diagnostics" class="nav-group-count mono-num">5</span>
+            </div>
+            <ul id="nav-list-diagnostics" class="nav-list"></ul>
+          </div>
+
+          <p id="nav-empty" class="nav-empty is-hidden">
+            Aucun artefact ne correspond à ce filtre.
+          </p>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div id="sidebar-health-summary" class="sidebar-health mono-num">
+            0 erreur · 0 cycle · 188 citations
+          </div>
+          <div class="sidebar-shortcuts">
+            <span><kbd>/</kbd> filtrer</span>
+            <span><kbd>[</kbd> panneau</span>
+            <span><kbd>Esc</kbd> réinitialiser</span>
+          </div>
+        </div>
+      </aside>
+
+      <main id="main-content" class="workspace" tabindex="-1">
+        <div id="error-banner" class="error-banner is-hidden" role="alert">
+          Impossible de charger <code>manifest-data.js</code>. Vérifiez que les fichiers de <code>architecture/atlas/</code> sont intacts.
+        </div>
+
+        <section id="overview-view" class="overview-view" aria-labelledby="overview-heading">
+          <div class="overview-container">
+            <div class="hero-card">
+              <div class="hero-copy">
+                <div class="hero-eyebrow">
+                  <span class="pill pill-cpu">Archify Showcase</span>
+                  <span class="pill pill-emerald">0 CU · 100 % hors ligne</span>
+                  <span id="hero-revision" class="pill pill-neutral mono-num">rév. ba8c7a0b</span>
+                </div>
+                <h1 id="overview-heading" class="hero-title">Atlas d'architecture — Fibonacci</h1>
+                <p class="hero-desc">
+                  Portail unifié des <strong>5 diagrammes interactifs Archify</strong> et des <strong>5 diagnostics statiques Code Analysis</strong>
+                  (graphes de dépendances, cartes stellaires radiales et vues 3D) du monorepo <code>agbruneau/Fibonacci</code>.
+                  Tous les liens de navigation entre artefacts résolvent localement dans <code>artifacts/</code>.
+                </p>
+                <div class="hero-actions">
+                  <button id="btn-hero-arch" class="btn btn-primary" type="button" data-open-doc="architecture">
+                    Explorer l'architecture globale
+                  </button>
+                  <button id="btn-hero-tree" class="btn btn-secondary" type="button" data-open-doc="tree">
+                    Ouvrir la carte du dépôt
+                  </button>
+                  <button id="btn-hero-diag" class="btn btn-secondary" type="button" data-open-doc="cockpit-go">
+                    Diagnostic Web Cockpit
+                  </button>
+                </div>
+              </div>
+              <div id="kpi-grid" class="kpi-grid" aria-label="Indicateurs clés de l'Atlas"></div>
+            </div>
+
+            <section class="panel" aria-labelledby="pillars-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="pillars-heading" class="panel-title">Topologie du monorepo</h2>
+                  <p class="panel-subtitle">Cinq périmètres isolés unis par le format binaire <code>FIBC</code> v1, la notation <code>sci</code> O(1) et la garde <code>0 CU</code>.</p>
+                </div>
+              </div>
+              <div id="pillars-grid" class="pillars-grid"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="diagrams-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="diagrams-heading" class="panel-title">Diagrammes interactifs Archify</h2>
+                  <p class="panel-subtitle">Chaque diagramme est ancré sur le code source vérifié à la révision <code id="diagrams-rev">ba8c7a0b</code> et relié aux autres vues par drilldown.</p>
+                </div>
+                <span id="diagrams-section-badge" class="pill pill-cpu mono-num">5 diagrammes · 188 citations</span>
+              </div>
+              <div id="diagrams-grid" class="cards-grid"></div>
+            </section>
+
+            <section class="panel" aria-labelledby="diagnostics-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="diagnostics-heading" class="panel-title">Santé statique — Diagnostics Code Analysis</h2>
+                  <p class="panel-subtitle">Métriques extraites des analyses Archify (<code>overview.json</code>) : aucune erreur bloquante ni cycle d'import sur les 5 périmètres.</p>
+                </div>
+                <span id="diagnostics-section-badge" class="pill pill-emerald mono-num">289 fichiers · 0 erreur · 0 cycle</span>
+              </div>
+              <div class="table-wrap">
+                <table class="health-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Périmètre</th>
+                      <th scope="col">Langage</th>
+                      <th scope="col" class="num">Fichiers</th>
+                      <th scope="col" class="num">Modules</th>
+                      <th scope="col" class="num">Arêtes</th>
+                      <th scope="col" class="num">Erreurs</th>
+                      <th scope="col" class="num">Avert.</th>
+                      <th scope="col" class="num">Infos</th>
+                      <th scope="col">Piste prioritaire</th>
+                      <th scope="col" class="col-action">Rapport</th>
+                    </tr>
+                  </thead>
+                  <tbody id="diagnostics-tbody"></tbody>
+                  <tfoot id="diagnostics-tfoot"></tfoot>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel" aria-labelledby="sad-heading">
+              <div class="panel-header">
+                <div>
+                  <h2 id="sad-heading" class="panel-title">Documents d'architecture complémentaires (SAD)</h2>
+                  <p id="sad-subtitle" class="panel-subtitle">Documentation rédactionnelle, analyse comparative, présentation HTML et version PDF dans <code>architecture/</code>.</p>
+                </div>
+              </div>
+              <div id="sad-grid" class="sad-grid"></div>
+              <p id="sad-sandbox-note" class="sandbox-note is-hidden"></p>
+            </section>
+          </div>
+        </section>
+
+        <section id="viewer-view" class="viewer-view is-hidden" aria-label="Lecteur d'artefact interactif">
+          <div class="viewer-bar">
+            <div class="viewer-bar-left">
+              <button id="btn-viewer-back" class="btn btn-ghost btn-sm" type="button" title="Revenir à la vue d'ensemble">
+                <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M12.5 5.5 8 10l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>Vue d'ensemble</span>
+              </button>
+
+              <nav class="breadcrumb" aria-label="Fil d'Ariane">
+                <span id="viewer-category" class="breadcrumb-cat">Diagramme Archify</span>
+                <span class="breadcrumb-sep" aria-hidden="true">/</span>
+                <strong id="viewer-title" class="breadcrumb-title">—</strong>
+              </nav>
+
+              <div id="viewer-badges" class="viewer-badges"></div>
+            </div>
+
+            <div class="viewer-bar-right">
+              <div class="pager-group" role="group" aria-label="Artefact précédent ou suivant">
+                <button id="btn-prev-doc" class="icon-btn icon-btn-sm" type="button" title="Artefact précédent" aria-label="Artefact précédent">
+                  <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M12 5.5 7.5 10l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+                <button id="btn-next-doc" class="icon-btn icon-btn-sm" type="button" title="Artefact suivant" aria-label="Artefact suivant">
+                  <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="m8 5.5 4.5 4.5L8 14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+              </div>
+
+              <button
+                id="btn-toggle-details"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                aria-expanded="false"
+                aria-controls="viewer-details"
+                title="Afficher ou masquer la fiche de contexte"
+              >
+                <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.5"/>
+                  <path d="M10 9v4.5M10 6.7h.01" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                </svg>
+                <span>Détails</span>
+              </button>
+
+              <a
+                id="link-open-tab"
+                class="btn btn-ghost btn-sm"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Ouvrir l'artefact autonome dans un nouvel onglet"
+              >
+                <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M11 4h5v5M16 4l-6.5 6.5M14.5 11.5v3.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1h3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>Nouvel onglet</span>
+              </a>
+
+              <button
+                id="btn-fullscreen"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                aria-pressed="false"
+                title="Basculer en plein écran"
+              >
+                <svg id="icon-fs-enter" class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M3.5 7.5v-4h4M16.5 7.5v-4h-4M3.5 12.5v4h4M16.5 12.5v4h-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <svg id="icon-fs-exit" class="icon is-hidden" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M7.5 3.5v4h-4M12.5 3.5v4h4M7.5 16.5v-4h-4M12.5 16.5v-4h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span id="fullscreen-label">Plein écran</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="viewer-details" class="viewer-details is-hidden">
+            <p id="viewer-description" class="viewer-description"></p>
+            <div id="viewer-highlights" class="viewer-highlights"></div>
+          </div>
+
+          <div class="viewer-stage">
+            <div id="viewer-loading" class="viewer-loading is-hidden" aria-live="polite">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>Chargement de l'artefact…</span>
+            </div>
+            <iframe
+              id="viewer-frame"
+              class="viewer-frame"
+              title="Lecteur d'artefact Archify"
+              src="about:blank"
+            ></iframe>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

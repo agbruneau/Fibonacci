@@ -26,6 +26,7 @@ import (
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/docsapi"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/fibcapi"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/scheduler"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
@@ -134,6 +135,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "cockpit: avertissement purge tmp/ : %v\n", err)
 	}
 
+	docsStore, err := docsapi.NewStore(repoRoot)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "cockpit: avertissement initialisation DocsStore : %v\n", err)
+	} else {
+		defer func() { _ = docsStore.Close() }()
+	}
+
 	// 3. Open persistence store (jsonl or pure-Go sqlite with idempotent JSONL migration).
 	st, err := openPersistenceStore(absDataDir, opts.StoreKind, stderr)
 	if err != nil {
@@ -236,6 +244,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		Scheduler:         sched,
 		Telemetry:         tel,
 		Files:             fileStore,
+		Docs:              docsStore,
 		Colab:             colabSvc,
 		Suites:            suitesAdapter,
 		TargetExecutor:    targetExec,

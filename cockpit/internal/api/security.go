@@ -20,6 +20,9 @@ const (
 	cockpitTokenHeader = "X-Cockpit-Token"
 	tokenPlaceholder   = "__COCKPIT_TOKEN__"
 	cspHeaderValue     = "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:"
+	docsBasePath       = "/architecture-docs"
+	docsBaseURL        = "/architecture-docs/"
+	docsCSPHeaderValue = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
 )
 
 func generateToken256() (string, error) {
@@ -130,8 +133,45 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// 4. Scoped framing & CSP headers for static read-only docs (/architecture-docs/* ONLY).
+		if isArchitectureDocsPath(r.URL.Path) || isArchitectureDocsPath(r.URL.RawPath) {
+			if hasUnsafeDocsURLPath(r.URL) {
+				writeError(w, http.StatusBadRequest, config.ErrUsage, "chemin de documentation invalide")
+				return
+			}
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+				w.Header().Set("Content-Security-Policy", docsCSPHeaderValue)
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isArchitectureDocsPath(p string) bool {
+	return p == docsBasePath || strings.HasPrefix(p, docsBaseURL)
+}
+
+func hasUnsafeDocsURLPath(u *url.URL) bool {
+	if u == nil {
+		return true
+	}
+	if strings.Contains(u.Path, "..") || strings.ContainsAny(u.Path, "\\:\x00") ||
+		strings.Contains(u.Path, "//") || strings.Contains(u.Path, "/.") {
+		return true
+	}
+	if u.RawPath != "" {
+		low := strings.ToLower(u.RawPath)
+		if strings.Contains(low, "..") || strings.ContainsAny(low, "\\:\x00") ||
+			strings.Contains(low, "//") || strings.Contains(low, "/.") ||
+			strings.Contains(low, "%2e") || strings.Contains(low, "%2f") ||
+			strings.Contains(low, "%5c") || strings.Contains(low, "%00") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) isAllowedHost(hostHeader string) bool {

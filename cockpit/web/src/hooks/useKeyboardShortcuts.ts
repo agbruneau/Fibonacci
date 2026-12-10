@@ -1,12 +1,7 @@
 import { useEffect, useRef } from "react";
+import type { CockpitView } from "../types/api";
 
-export type ViewId =
-  | "dashboard"
-  | "studio"
-  | "experts"
-  | "benchmarks"
-  | "conformance"
-  | "history";
+export type ViewId = CockpitView;
 
 export interface ShortcutHandlers {
   onNavigate?: (view: ViewId) => void;
@@ -28,6 +23,8 @@ const GO_SEQUENCE_MAP: Record<string, ViewId> = {
   "5": "conformance",
   h: "history",
   "6": "history",
+  a: "architecture",
+  "7": "architecture",
 };
 
 const INTERACTIVE_SELECTOR =

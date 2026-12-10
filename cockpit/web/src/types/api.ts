@@ -576,6 +576,81 @@ export interface ColabUsageResponse {
   cu_rate_per_hour?: number;
 }
 
+export type CockpitView =
+  | "dashboard"
+  | "studio"
+  | "experts"
+  | "benchmarks"
+  | "conformance"
+  | "history"
+  | "architecture";
+
+export interface ArchitectureDiagramItem {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  file: string;
+  citations: number;
+  highlights?: string[];
+}
+
+export interface ArchitectureDiagnosticFindings {
+  total: number;
+  error: number;
+  warning: number;
+  info: number;
+}
+
+export interface ArchitectureDiagnosticItem {
+  id: string;
+  scope: string;
+  language: string;
+  title: string;
+  description: string;
+  file: string;
+  analyzedFiles: number;
+  modules: number;
+  edges: number;
+  findings: ArchitectureDiagnosticFindings;
+  topLead?: string;
+}
+
+export interface ArchitectureSadDocument {
+  id: string;
+  title: string;
+  path: string;
+  kind: string;
+}
+
+export interface ArchitectureManifestSummary {
+  diagramsCount: number;
+  diagnosticsCount: number;
+  verifiedCitations: number;
+  analyzedFiles: number;
+  errors: number;
+  cycles: number;
+}
+
+export interface ArchitectureManifest {
+  schemaVersion: number;
+  title: string;
+  revision: string;
+  generatedAt: string;
+  portalEntry: string;
+  summary: ArchitectureManifestSummary;
+  diagrams: ArchitectureDiagramItem[];
+  diagnostics: ArchitectureDiagnosticItem[];
+  sadDocuments?: ArchitectureSadDocument[];
+}
+
+export interface ArchitectureDocsResponse {
+  available: boolean;
+  base_url: string;
+  portal_url: string;
+  manifest: ArchitectureManifest | null;
+}
+
 export interface ColabStopAllResponse {
   stopped: string[];
   remaining: string[];

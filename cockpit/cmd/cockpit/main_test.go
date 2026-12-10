@@ -360,3 +360,56 @@ func TestEndToEndZeroCULocalRun1000AndInspectFib94(t *testing.T) {
 		t.Fatalf("live local duel must consume 0 CU, got %v", finalJob.TotalCUDelta)
 	}
 }
+
+func TestArchitectureDocsWiredInCLI(t *testing.T) {
+	// 1. Missing architecture/atlas -> clean startup, available: false.
+	dataDir1 := t.TempDir()
+	baseURL1, tok1, shutdown1 := startCockpitInProcess(t, "--data-dir", dataDir1, "--root", t.TempDir())
+	resp1, raw1 := doAuthRequest(t, http.MethodGet, baseURL1+"/api/v1/docs/architecture", tok1, "")
+	if resp1.StatusCode != http.StatusOK || !strings.Contains(string(raw1), `"available":false`) {
+		_ = shutdown1()
+		t.Fatalf("missing atlas CLI check status=%d body=%s", resp1.StatusCode, string(raw1))
+	}
+	if code := shutdown1(); code != 0 {
+		t.Fatalf("shutdown1 exit code = %d, want 0", code)
+	}
+
+	// 2. Populated architecture/atlas -> available: true and static doc served with SAMEORIGIN.
+	repoRoot := t.TempDir()
+	atlasDir := filepath.Join(repoRoot, "architecture", "atlas")
+	if err := os.MkdirAll(atlasDir, 0o700); err != nil {
+		t.Fatalf("mkdir atlas: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(atlasDir, "index.html"), []byte("<!doctype html><title>CLI Atlas</title>"), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	manifest := `{"schemaVersion":1,"title":"Atlas CLI","revision":"abc","generatedAt":"2026-12-10","portalEntry":"index.html","summary":{"diagramsCount":0,"diagnosticsCount":0,"verifiedCitations":0,"analyzedFiles":0,"errors":0,"cycles":0},"diagrams":[],"diagnostics":[]}`
+	if err := os.WriteFile(filepath.Join(atlasDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest.json: %v", err)
+	}
+
+	dataDir2 := t.TempDir()
+	baseURL2, tok2, shutdown2 := startCockpitInProcess(t, "--data-dir", dataDir2, "--root", repoRoot)
+	defer func() { _ = shutdown2() }()
+
+	resp2, raw2 := doAuthRequest(t, http.MethodGet, baseURL2+"/api/v1/docs/architecture", tok2, "")
+	if resp2.StatusCode != http.StatusOK || !strings.Contains(string(raw2), `"available":true`) {
+		t.Fatalf("populated atlas CLI check status=%d body=%s", resp2.StatusCode, string(raw2))
+	}
+	if got := resp2.Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("CLI /api/v1/docs/architecture X-Frame-Options=%q, want DENY", got)
+	}
+
+	docResp, err := http.Get(baseURL2 + "/architecture-docs/index.html")
+	if err != nil {
+		t.Fatalf("GET /architecture-docs/index.html failed: %v", err)
+	}
+	docBody, _ := io.ReadAll(docResp.Body)
+	_ = docResp.Body.Close()
+	if docResp.StatusCode != http.StatusOK || !strings.Contains(string(docBody), "CLI Atlas") {
+		t.Fatalf("CLI static doc status=%d body=%q", docResp.StatusCode, string(docBody))
+	}
+	if got := docResp.Header.Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("CLI /architecture-docs/index.html X-Frame-Options=%q, want SAMEORIGIN", got)
+	}
+}

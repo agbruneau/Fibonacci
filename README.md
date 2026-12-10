@@ -1,6 +1,6 @@
 # Fibonacci
 
-> **Monorepo `agbruneau/Fibonacci` (ici)** · [Architecture globale](architecture/README.md) · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md) · [`tests/` (Suite consolidée)](tests/README.md)
+> **Monorepo `agbruneau/Fibonacci` (ici)** · [Architecture globale](architecture/README.md) · [Atlas interactif (`architecture/atlas/`)](architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md) · [`cockpit/` (Web Cockpit)](cockpit/) · [`tests/` (Suite consolidée)](tests/README.md)
 
 Trois laboratoires d'expérimentation qui prennent un problème volontairement simple, calculer F(n), comme banc d'essai : la réponse est exactement vérifiable, plusieurs algorithmes se comparent entre eux, et le coût grandit avec n, si bien que tout écart de conception se mesure.
 
@@ -81,6 +81,22 @@ Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance ex
 - **Paliers** : `standard` (`1M`, `10M`, défaut), `high` (`+ 100M`, `1B`) et `extreme` (`+ 10B` en streaming `O(1)` RAM).
 - **Documentation** : [`tests/README.md`](tests/README.md) (cibles, variables `FIB_TEST_TIER` / `FIB_AUTO_BUILD` / `FIB_REPORT_PATH`, prérequis WSL2/CUDA).
 
+## Web Cockpit (`cockpit/`)
+
+Interface Web locale (`github.com/agbruneau/Fibonacci/cockpit`) pilotant les trois laboratoires, la suite consolidée et la documentation d'architecture depuis un binaire Go `1.26+` embarquant une SPA React `19` (`-tags embed_ui`), servie exclusivement sur la boucle locale `127.0.0.1:8765` en **`0 CU` local par défaut** (Google Colab opt-in).
+
+- **7 vues intégrées** : `1 Tableau de bord` (`g d`), `2 Studio` (`g s`), `3 Experts` (`g e`), `4 Benchmarks` (`g b`), `5 Conformité & .fibc` (`g i`), `6 Historique` (`g h`) et **`7 Architecture`** (`g a`, exposant l'[Atlas interactif](architecture/atlas/index.html) sur `/architecture-docs/index.html` et le manifeste via `GET /api/v1/docs/architecture`).
+- **Prérequis** : Go 1.26+ et Node.js / npm (compilation automatique de `cockpit/web/`).
+- **Démarrage (`127.0.0.1:8765`, `0 CU`, persistance `jsonl` par défaut ou `sqlite`)** :
+  - Windows : `.\scripts\cockpit.ps1` (`-Build` pour compiler sans lancer, `-NoOpen`, `-Port <N>`, `-Store jsonl|sqlite`)
+  - Linux / WSL2 / macOS : `bash scripts/cockpit.sh` (`--build`, `--no-open`, `--port <N>`, `--store jsonl|sqlite`)
+- **Sécurité (`SEC-NET` / `SEC-EXEC` / `SEC-FS` / `SEC-CU`)** :
+  - `SEC-NET` : écoute IPv4 strictement sur `127.0.0.1` (`--addr` / `--allow-remote` refusés), validation `Host`/`Origin`/`Sec-Fetch-Site`, jeton 256 bits `X-Cockpit-Token` + tickets de téléchargement à usage unique (30 s), CSP stricte (`connect-src 'none'` sur `/architecture-docs/*`).
+  - `SEC-EXEC` : zéro invocation shell dynamique (`cmd /c`, `powershell -Command`, `bash -lc`, `sh -c`), vérifié par AST ([`cockpit/internal/invariants_test.go`](cockpit/internal/invariants_test.go)).
+  - `SEC-FS` : confinement par `os.Root` + rejet des liens symboliques (`Lstat` / `os.SameFile`) sur `architecture/atlas/` et les exports, interdiction de suppression directe de `.build/revisions`.
+  - `SEC-CU` : isolation AST garantissant `0 CU` sur les paquets locaux (`TestZeroCULocalPaths`), Google Colab strictement opt-in avec garde budgétaire et `stop-all`.
+- **Vérification locale** : `make check` dans [`cockpit/`](cockpit/) (`go vet`, `go test -race ./...`, `tsc --noEmit`, `vitest`).
+
 ## Organisation
 
 ```text
@@ -88,22 +104,27 @@ Fibonacci/
 ├── README.md           vue d'ensemble et navigation du monorepo
 ├── LICENSE             Apache 2.0, pour tout le dépôt
 ├── NOTICE              droits d'auteur et code tiers
+├── .gitignore          ignore les sorties de travail locales `.archify/`
+├── .agents/            skills locaux du dépôt (`archify`, `archify-pr`)
+├── skills-lock.json    verrouillage d'intégrité (SHA-256) des skills locaux
 ├── architecture/       document d'architecture de solution (SAD condensé, exhaustif MD/PDF, fiches et présentation HTML)
+│   └── atlas/          portail Web interactif hors ligne (5 diagrammes Archify + 5 diagnostics Code Analysis)
+├── cockpit/            Web Cockpit local (backend Go 1.26, 40 routes REST + 2 SSE, SPA React 19 embarquée `-tags embed_ui`)
 ├── FibCPU/             FibCalc (README.md, docs/architecture/README.md) — issu de agbruneau/FiboGo
 ├── FibPolyglotte/      Fib (README.md, contracts/README.md) — issu de agbruneau/FiboPolyGlotte
 ├── FibGPU/             FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA
-├── scripts/            lanceurs consolidés multiplateformes (test-consolidated.ps1, test-consolidated.sh)
+├── scripts/            lanceurs multiplateformes (`cockpit.ps1`, `cockpit.sh`, `test-consolidated.ps1`, `test-consolidated.sh`)
 └── tests/              suite de tests consolidée multi-approches (README.md, 0 CU)
 ```
 
-Le [document d'architecture de solution (SAD)](architecture/README.md) — structuré selon le chapitre 17 du *Solutions Architect's Handbook* (4e éd.) — présente l'architecture globale du monorepo, chacune des trois approches, la [suite de tests consolidée](tests/README.md) et leur [analyse comparative](architecture/analyse-comparative-et-decision.md). Il est complété par une [version détaillée exhaustive en Markdown](architecture/SAD-architecture-detaillee.md), sa [version PDF imprimable](architecture/SAD-architecture-detaillee.pdf) et une [présentation HTML interactive](architecture/presentation.html) autonome hors ligne. Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
+Le [document d'architecture de solution (SAD)](architecture/README.md) — structuré selon le chapitre 17 du *Solutions Architect's Handbook* (4e éd.) — présente l'architecture globale du monorepo, chacune des trois approches, la [suite de tests consolidée](tests/README.md) et leur [analyse comparative](architecture/analyse-comparative-et-decision.md). Il est complété par une [version détaillée exhaustive en Markdown](architecture/SAD-architecture-detaillee.md), sa [version PDF imprimable](architecture/SAD-architecture-detaillee.pdf), une [présentation HTML interactive](architecture/presentation.html) autonome hors ligne et le [portail Web interactif Atlas (`architecture/atlas/`)](architecture/atlas/index.html) (**5 diagrammes Archify** + **5 diagnostics Code Analysis**, guide dans [`architecture/atlas/README.md`](architecture/atlas/README.md), également consultable dans la vue **Architecture** du Web Cockpit). Chaque projet garde ses propres fichiers de configuration (`.gitignore`, `.gitattributes`, `go.mod`, `package.json`…) dans son dossier ; les commandes se lancent depuis ce dossier.
 
 ## Limites de l'intégration
 
 - **Historique.** Les commits et étiquettes d'origine (FibCalc `v3.0.0` à `v5.0.0`, intégration de `FiboGo@6b51364` et `FiboPolyGlotte@18877d5`) restent dans `agbruneau/FiboGo` et `agbruneau/FiboPolyGlotte` ; les hashes antérieurs cités dans leurs documents (comme `0590ab8`) ne se résolvent que là. Les évolutions ultérieures (dont FibCalc `v5.1.0`) et FibGPU vivent directement dans l'historique de `agbruneau/Fibonacci`.
 - **Issues.** Les issues citées par Fib (`agbruneau/Fib#…`) sont celles de `agbruneau/FiboPolyGlotte` ; l'ancien nom redirige.
 - **CI.** Le workflow `FibCPU/.github/workflows/ci.yml` ne s'exécute pas ici : GitHub ne lit que le `.github/` de la racine. Il tourne dans `agbruneau/FiboGo`.
-- **Chemins de module Go.** `FibCPU/` (`github.com/agbruneau/Fibonacci/FibCPU`) et `FibGPU/` (`github.com/agbruneau/Fibonacci/FibGPU`) utilisent tous deux un chemin de module du monorepo sous `github.com/agbruneau/Fibonacci/`.
+- **Chemins de module Go.** `FibCPU/` (`github.com/agbruneau/Fibonacci/FibCPU`), `FibGPU/` (`github.com/agbruneau/Fibonacci/FibGPU`), `cockpit/` (`github.com/agbruneau/Fibonacci/cockpit`) et `tests/` (`github.com/agbruneau/Fibonacci/tests`) utilisent tous un chemin de module du monorepo sous `github.com/agbruneau/Fibonacci/`.
 
 ## Licence
 

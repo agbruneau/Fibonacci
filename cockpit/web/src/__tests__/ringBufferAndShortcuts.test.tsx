@@ -103,6 +103,14 @@ describe("Task 14: LogRingBuffer(10_000) & safe keyboard shortcuts", () => {
     fireEvent.keyDown(document.body, { key: "e" });
     expect(onNavigate).toHaveBeenCalledWith("experts");
 
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(onNavigate).toHaveBeenLastCalledWith("architecture");
+
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key: "7" });
+    expect(onNavigate).toHaveBeenLastCalledWith("architecture");
+
     fireEvent.keyDown(getByTestId("text-input"), {
       key: "Enter",
       ctrlKey: true,

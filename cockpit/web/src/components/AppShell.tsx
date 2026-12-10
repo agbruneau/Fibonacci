@@ -18,6 +18,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: "benchmarks", num: "4", label: "Benchmarks", shortcut: "g b" },
   { id: "conformance", num: "5", label: "Conformité & .fibc", shortcut: "g i" },
   { id: "history", num: "6", label: "Historique", shortcut: "g h" },
+  { id: "architecture", num: "7", label: "Architecture", shortcut: "g a" },
 ];
 
 export interface AppShellProps {
