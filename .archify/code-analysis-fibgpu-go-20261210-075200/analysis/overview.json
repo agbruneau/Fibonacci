@@ -1,0 +1,545 @@
+{
+  "verdict": "attention",
+  "counts": {
+    "findings": 12,
+    "error": 0,
+    "warning": 1,
+    "info": 11,
+    "accepted": 0,
+    "acceptedErrors": 0,
+    "offDiagram": null
+  },
+  "review": null,
+  "groups": [
+    {
+      "code": "coupling/concentration",
+      "severity": "warning",
+      "count": 3,
+      "ids": [
+        "COUP-bd0097b5e67c",
+        "COUP-d9ee9a605159",
+        "COUP-f3d86913991d"
+      ]
+    },
+    {
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "count": 6,
+      "ids": [
+        "COUP-ba098544e48b",
+        "COUP-f2dbf7757790",
+        "COUP-df919c0ce8ac",
+        "COUP-3b7eac76410c",
+        "COUP-8d6a6e34ef68",
+        "COUP-03af41dc350e"
+      ]
+    },
+    {
+      "code": "complexity/function",
+      "severity": "info",
+      "count": 3,
+      "ids": [
+        "COMP-bd9bb925bc76",
+        "COMP-37372cf9a567",
+        "COMP-8705a3e8a7a1"
+      ]
+    }
+  ],
+  "priorities": [
+    "COUP-bd0097b5e67c",
+    "COMP-bd9bb925bc76",
+    "COMP-37372cf9a567"
+  ],
+  "investigation": {
+    "leads": [
+      {
+        "id": "COUP-bd0097b5e67c",
+        "code": "coupling/concentration",
+        "severity": "warning",
+        "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/protocol: 3 of the other 6 modules depend on it directly or through other modules (50%). This is a static fact about where the project is concentrated, not proof that the module should be split.",
+        "where": "module github-com-agbruneau-fibonacci-fibgpu-internal-protocol",
+        "symbol": null,
+        "impact": {
+          "modules": 1,
+          "size": 0,
+          "fanIn": 2,
+          "files": 3
+        }
+      },
+      {
+        "id": "COMP-bd9bb925bc76",
+        "code": "complexity/function",
+        "severity": "info",
+        "message": "ExpectedBitLenAndSci in internal/oracle/binet.go has cyclomatic complexity 15 (40 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+        "where": "internal/oracle/binet.go:122",
+        "symbol": "ExpectedBitLenAndSci",
+        "impact": {
+          "modules": 1,
+          "size": 15,
+          "fanIn": 2,
+          "files": 5
+        }
+      },
+      {
+        "id": "COMP-37372cf9a567",
+        "code": "complexity/function",
+        "severity": "info",
+        "message": "verifyWithDeps in internal/cli/cmd_verify.go has cyclomatic complexity 15 (85 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+        "where": "internal/cli/cmd_verify.go:92",
+        "symbol": "verifyWithDeps",
+        "impact": {
+          "modules": 1,
+          "size": 15,
+          "fanIn": 1,
+          "files": 11
+        }
+      }
+    ],
+    "architecture": {
+      "modules": 7,
+      "edges": 9,
+      "hotspots": [
+        {
+          "id": "github-com-agbruneau-fibonacci-fibgpu-internal-cli",
+          "path": "github.com/agbruneau/Fibonacci/FibGPU/internal/cli",
+          "files": 11,
+          "loc": 3902,
+          "fanIn": 1,
+          "fanOut": 5,
+          "instability": 0.833,
+          "entry": [
+            "internal/cli/cli.go",
+            "internal/cli/cmd_bench.go",
+            "internal/cli/cmd_colab.go"
+          ],
+          "readingWeight": 7804
+        },
+        {
+          "id": "github-com-agbruneau-fibonacci-fibgpu-internal-colab",
+          "path": "github.com/agbruneau/Fibonacci/FibGPU/internal/colab",
+          "files": 8,
+          "loc": 2695,
+          "fanIn": 2,
+          "fanOut": 0,
+          "instability": 0,
+          "entry": [
+            "internal/colab/deploy.go",
+            "internal/colab/doc.go",
+            "internal/colab/doctor.go"
+          ],
+          "readingWeight": 6966.474
+        },
+        {
+          "id": "github-com-agbruneau-fibonacci-fibgpu-internal-fibc",
+          "path": "github.com/agbruneau/Fibonacci/FibGPU/internal/fibc",
+          "files": 6,
+          "loc": 2011,
+          "fanIn": 1,
+          "fanOut": 0,
+          "instability": 0,
+          "entry": [
+            "internal/fibc/doc.go",
+            "internal/fibc/format.go",
+            "internal/fibc/hash.go"
+          ],
+          "readingWeight": 4022
+        },
+        {
+          "id": "github-com-agbruneau-fibonacci-fibgpu-internal-oracle",
+          "path": "github.com/agbruneau/Fibonacci/FibGPU/internal/oracle",
+          "files": 5,
+          "loc": 1194,
+          "fanIn": 2,
+          "fanOut": 0,
+          "instability": 0,
+          "entry": [
+            "internal/oracle/binet.go",
+            "internal/oracle/doc.go",
+            "internal/oracle/fibcpu.go"
+          ],
+          "readingWeight": 3086.445
+        },
+        {
+          "id": "github-com-agbruneau-fibonacci-fibgpu-internal-protocol",
+          "path": "github.com/agbruneau/Fibonacci/FibGPU/internal/protocol",
+          "files": 3,
+          "loc": 846,
+          "fanIn": 2,
+          "fanOut": 1,
+          "instability": 0.333,
+          "entry": [
+            "internal/protocol/doc.go",
+            "internal/protocol/messages.go",
+            "internal/protocol/session.go"
+          ],
+          "readingWeight": 2186.878
+        }
+      ],
+      "hotspotRanking": "Connected modules ordered by loc * (1 + log2(1 + fanIn)), then fanIn, fanOut and id. A bounded reading order, not inferred business importance, defect severity or refactoring advice.",
+      "strongestEdges": [
+        {
+          "from": "github-com-agbruneau-fibonacci-fibgpu-internal-cli",
+          "to": "github-com-agbruneau-fibonacci-fibgpu-internal-oracle",
+          "weight": 25,
+          "sample": "internal/cli/cmd_bench.go:12"
+        },
+        {
+          "from": "github-com-agbruneau-fibonacci-fibgpu-internal-cli",
+          "to": "github-com-agbruneau-fibonacci-fibgpu-internal-colab",
+          "weight": 24,
+          "sample": "internal/cli/cmd_bench.go:11"
+        },
+        {
+          "from": "github-com-agbruneau-fibonacci-fibgpu-cmd-fibgpu",
+          "to": "github-com-agbruneau-fibonacci-fibgpu-internal-cli",
+          "weight": 11,
+          "sample": "cmd/fibgpu/main.go:10"
+        },
+        {
+          "from": "github-com-agbruneau-fibonacci-fibgpu-internal-cli",
+          "to": "github-com-agbruneau-fibonacci-fibgpu-internal-protocol",
+          "weight": 9,
+          "sample": "internal/cli/cmd_bench.go:13"
+        },
+        {
+          "from": "github-com-agbruneau-fibonacci-fibgpu-internal-bench",
+          "to": "github-com-agbruneau-fibonacci-fibgpu-internal-colab",
+          "weight": 8,
+          "sample": "internal/bench/runner.go:18"
+        }
+      ],
+      "structuralSignals": [
+        {
+          "id": "COUP-ba098544e48b",
+          "code": "coupling/internal-leak",
+          "severity": "info",
+          "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/colab has no entry file: 2 modules import 8 of its 8 files directly (32 imports).",
+          "where": "internal/bench/runner.go:18",
+          "impact": {
+            "modules": 1,
+            "size": 0,
+            "fanIn": 2,
+            "files": 8
+          }
+        },
+        {
+          "id": "COUP-d9ee9a605159",
+          "code": "coupling/concentration",
+          "severity": "info",
+          "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/colab: 3 of the other 6 modules depend on it directly or through other modules (50%). It depends on no other module, the usual shape of a shared kernel: keep it small and stable.",
+          "where": "module github-com-agbruneau-fibonacci-fibgpu-internal-colab",
+          "impact": {
+            "modules": 1,
+            "size": 0,
+            "fanIn": 2,
+            "files": 8
+          }
+        },
+        {
+          "id": "COUP-f2dbf7757790",
+          "code": "coupling/internal-leak",
+          "severity": "info",
+          "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/oracle has no entry file: 2 modules import 5 of its 5 files directly (30 imports).",
+          "where": "internal/cli/cmd_bench.go:12",
+          "impact": {
+            "modules": 1,
+            "size": 0,
+            "fanIn": 2,
+            "files": 5
+          }
+        },
+        {
+          "id": "COUP-f3d86913991d",
+          "code": "coupling/concentration",
+          "severity": "info",
+          "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/oracle: 4 of the other 6 modules depend on it directly or through other modules (67%). It depends on no other module, the usual shape of a shared kernel: keep it small and stable.",
+          "where": "module github-com-agbruneau-fibonacci-fibgpu-internal-oracle",
+          "impact": {
+            "modules": 1,
+            "size": 0,
+            "fanIn": 2,
+            "files": 5
+          }
+        },
+        {
+          "id": "COUP-df919c0ce8ac",
+          "code": "coupling/internal-leak",
+          "severity": "info",
+          "message": "github.com/agbruneau/Fibonacci/FibGPU/internal/protocol has no entry file: 2 modules import 3 of its 3 files directly (12 imports).",
+          "where": "internal/bench/runner.go:19",
+          "impact": {
+            "modules": 1,
+            "size": 0,
+            "fanIn": 2,
+            "files": 3
+          }
+        }
+      ]
+    }
+  },
+  "findings": [
+    {
+      "id": "COUP-bd0097b5e67c",
+      "code": "coupling/concentration",
+      "severity": "warning",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-protocol"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 3
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COMP-bd9bb925bc76",
+      "code": "complexity/function",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-oracle"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 15,
+        "fanIn": 2,
+        "files": 5
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COMP-37372cf9a567",
+      "code": "complexity/function",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-cli"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 15,
+        "fanIn": 1,
+        "files": 11
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COMP-8705a3e8a7a1",
+      "code": "complexity/function",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-cli"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 15,
+        "fanIn": 1,
+        "files": 11
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-ba098544e48b",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-colab"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 8
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-d9ee9a605159",
+      "code": "coupling/concentration",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-colab"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 8
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-f2dbf7757790",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-oracle"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 5
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-f3d86913991d",
+      "code": "coupling/concentration",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-oracle"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 5
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-df919c0ce8ac",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-protocol"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 2,
+        "files": 3
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-3b7eac76410c",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-cli"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 1,
+        "files": 11
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-8d6a6e34ef68",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-fibc"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 1,
+        "files": 6
+      },
+      "relatedIds": [],
+      "status": "open"
+    },
+    {
+      "id": "COUP-03af41dc350e",
+      "code": "coupling/internal-leak",
+      "severity": "info",
+      "componentIds": [],
+      "moduleIds": [
+        "github-com-agbruneau-fibonacci-fibgpu-internal-bench"
+      ],
+      "impact": {
+        "modules": 1,
+        "size": 0,
+        "fanIn": 1,
+        "files": 3
+      },
+      "relatedIds": [],
+      "status": "open"
+    }
+  ],
+  "coverage": {
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "files": {
+      "analyzed": 37,
+      "excludedByRole": 24,
+      "excludedRoles": [
+        "generated",
+        "test"
+      ],
+      "excludePatterns": [
+        "**/node_modules/**",
+        "**/dist/**",
+        "**/build/**",
+        "**/target/**/*.java",
+        "**/coverage/**",
+        "**/*.d.ts",
+        "**/venv/**",
+        "**/venv-*/**",
+        "**/.venv/**",
+        "**/site-packages/**",
+        "**/__pycache__/**",
+        "**/.pytest_cache/**",
+        "**/.git/**",
+        "**/_archive/**"
+      ],
+      "parseErrors": []
+    },
+    "otherLanguages": [
+      {
+        "adapter": "c",
+        "files": 6
+      },
+      {
+        "adapter": "cpp",
+        "files": 1
+      }
+    ],
+    "unresolved": {
+      "external": 477,
+      "outside": 0,
+      "unknown": 0,
+      "opaque": 0
+    },
+    "rules": {
+      "run": [
+        "coupling/import-cycle",
+        "coupling/cycle",
+        "coupling/hub",
+        "coupling/concentration",
+        "coupling/internal-leak",
+        "complexity/function"
+      ],
+      "suppressed": []
+    },
+    "unmappedModules": [],
+    "boundaries": null,
+    "duplicates": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "mode": "standalone",
+  "ir": null,
+  "map": null,
+  "inputs": {
+    "graphSha256": "578fa95a44df5ef726b48a6eaa7e18322f64b0c1bd75df6355e605a358ca784d",
+    "findingsSha256": "baed3c420b1cc821b6ed9f81fd18c3c529305717e53ed3a74086eb12364c8ec3"
+  },
+  "run": {
+    "locale": "en",
+    "openAnalysis": true,
+    "resume": {
+      "command": "node C:\\Users\\agbru\\.gemini\\config\\skills\\archify\\bin\\archify.mjs start c:\\Github\\Fibonacci\\tests --out c:\\Github\\Fibonacci\\.archify\\code-analysis-tests-go-20261210-075200 --locale en --language go --baseline c:\\Github\\Fibonacci\\.archify\\code-analysis-tests-go-20261210-075200\\baseline.json --quality standard",
+      "shell": "cmd.exe"
+    },
+    "suppressed": [],
+    "exclude": [
+      "**/node_modules/**",
+      "**/dist/**",
+      "**/build/**",
+      "**/target/**/*.java",
+      "**/coverage/**",
+      "**/*.d.ts",
+      "**/venv/**",
+      "**/venv-*/**",
+      "**/.venv/**",
+      "**/site-packages/**",
+      "**/__pycache__/**",
+      "**/.pytest_cache/**",
+      "**/.git/**",
+      "**/_archive/**"
+    ],
+    "otherLanguages": [],
+    "boundaries": null
+  }
+}

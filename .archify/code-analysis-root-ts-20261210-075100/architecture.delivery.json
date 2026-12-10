@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "c17e280b-4b1f-48b8-9f14-51e26338013f",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "c:\\Github\\Fibonacci\\.archify\\code-analysis-root-ts-20261210-075100\\.analysis-input-60d9d7fa523e0e12cfb6ddf1.json",
+  "output": "C:\\Github\\Fibonacci\\.archify\\code-analysis-root-ts-20261210-075100\\architecture.html",
+  "specification": {
+    "sha256": "e8742ea933c74485c14a7b0023441154adaacd25ddf260caae6adb6fca22c27b",
+    "bytes": 51511
+  },
+  "artifact": {
+    "sha256": "4242e18a1963acf1088df2b9e760ec1e5008bf5a02467c1cef8de27c9d547d6c",
+    "bytes": 978820
+  }
+}

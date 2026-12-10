@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "revision": null,
+    "baseRevision": "2ee63b857b180bfe0e388a35f5324adc87c9f4a3",
+    "sourceKind": "working-tree",
+    "root": "tests",
+    "url": "https://github.com/agbruneau/Fibonacci.git",
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "snapshotId": "31f0fc73998e4552a781e4546d822112fac9098238662d5bed094cf3fb188f7a"
+  },
+  "grouping": {
+    "depth": 2,
+    "packageBoundaries": true,
+    "groups": []
+  },
+  "excluded": {
+    "roles": [
+      "generated",
+      "test"
+    ],
+    "files": 9
+  },
+  "modules": [
+    {
+      "id": "github-com-agbruneau-fibonacci-tests-fibc",
+      "label": "github.com/agbruneau/Fibonacci/tests/fibc",
+      "path": "github.com/agbruneau/Fibonacci/tests/fibc",
+      "files": 2,
+      "loc": 686,
+      "fanIn": 1,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "fibc/fibc.go",
+        "fibc/oracle.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-tests-runner",
+      "label": "github.com/agbruneau/Fibonacci/tests/runner",
+      "path": "github.com/agbruneau/Fibonacci/tests/runner",
+      "files": 5,
+      "loc": 1870,
+      "fanIn": 0,
+      "fanOut": 1,
+      "instability": 1,
+      "entry": [
+        "runner/discover.go",
+        "runner/exec.go",
+        "runner/targets.go"
+      ]
+    }
+  ],
+  "fileModules": {
+    "fibc/fibc.go": "github-com-agbruneau-fibonacci-tests-fibc",
+    "fibc/oracle.go": "github-com-agbruneau-fibonacci-tests-fibc",
+    "runner/discover.go": "github-com-agbruneau-fibonacci-tests-runner",
+    "runner/exec.go": "github-com-agbruneau-fibonacci-tests-runner",
+    "runner/targets.go": "github-com-agbruneau-fibonacci-tests-runner",
+    "runner/tier.go": "github-com-agbruneau-fibonacci-tests-runner",
+    "runner/wsl.go": "github-com-agbruneau-fibonacci-tests-runner"
+  },
+  "edges": [
+    {
+      "from": "github-com-agbruneau-fibonacci-tests-runner",
+      "to": "github-com-agbruneau-fibonacci-tests-fibc",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "runner/exec.go",
+          "line": 18,
+          "to": "fibc/fibc.go"
+        },
+        {
+          "file": "runner/exec.go",
+          "line": 18,
+          "to": "fibc/oracle.go"
+        }
+      ]
+    }
+  ],
+  "unresolved": {
+    "external": 115,
+    "outside": 0,
+    "unknown": 0,
+    "opaque": 0
+  }
+}

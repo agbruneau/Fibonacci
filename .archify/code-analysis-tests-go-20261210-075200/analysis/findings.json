@@ -1,0 +1,352 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "revision": null,
+    "baseRevision": "2ee63b857b180bfe0e388a35f5324adc87c9f4a3",
+    "sourceKind": "working-tree",
+    "root": "tests",
+    "url": "https://github.com/agbruneau/Fibonacci.git",
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "snapshotId": "31f0fc73998e4552a781e4546d822112fac9098238662d5bed094cf3fb188f7a"
+  },
+  "rules": [
+    "coupling/import-cycle",
+    "coupling/cycle",
+    "coupling/hub",
+    "coupling/concentration",
+    "coupling/internal-leak",
+    "complexity/function"
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 1,
+    "info": 4,
+    "suppressed": 0
+  },
+  "analysis": {
+    "analyzer": {
+      "name": "@archify/code-analysis",
+      "version": "0.1.0-dev.1"
+    },
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "configDigest": "6352ac7c60ad60d648d6bc7c05bf1960a6db7ad20370d972b422f9e8c9d446a2",
+    "ruleVersions": {
+      "complexity/function": 1,
+      "coupling/concentration": 1,
+      "coupling/cycle": 2,
+      "coupling/hub": 1,
+      "coupling/import-cycle": 3,
+      "coupling/internal-leak": 1
+    },
+    "goBuildScope": {
+      "goos": "windows",
+      "goarch": "amd64",
+      "cgo": false,
+      "tests": true,
+      "tags": [],
+      "releaseTags": [
+        "go1.1",
+        "go1.10",
+        "go1.11",
+        "go1.12",
+        "go1.13",
+        "go1.14",
+        "go1.15",
+        "go1.16",
+        "go1.17",
+        "go1.18",
+        "go1.19",
+        "go1.2",
+        "go1.20",
+        "go1.21",
+        "go1.22",
+        "go1.23",
+        "go1.24",
+        "go1.25",
+        "go1.26",
+        "go1.27",
+        "go1.3",
+        "go1.4",
+        "go1.5",
+        "go1.6",
+        "go1.7",
+        "go1.8",
+        "go1.9"
+      ],
+      "toolTags": [
+        "amd64.v1",
+        "goexperiment.dwarf5",
+        "goexperiment.greenteagc",
+        "goexperiment.jsonv2",
+        "goexperiment.randomizedheapbase64",
+        "goexperiment.regabiargs",
+        "goexperiment.regabiwrappers",
+        "goexperiment.sizespecializedmalloc"
+      ]
+    },
+    "coverage": {
+      "files": 7,
+      "excludedRoles": [
+        "generated",
+        "test"
+      ],
+      "parseErrors": []
+    }
+  },
+  "diagnostics": [
+    {
+      "id": "COMP-3d5b69e11245",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "ReadBigInt in fibc/fibc.go has cyclomatic complexity 23 (125 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "fibc/fibc.go",
+        "function": "ReadBigInt",
+        "line": 344,
+        "endLine": 468
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 23,
+        "nesting": 4,
+        "deepestLine": 396,
+        "length": 125
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "fibc/fibc.go"
+        ],
+        "lines": [
+          344,
+          468
+        ],
+        "sha256": "6a5ad60431a95cfe53f588caf708dc7831c5b848f5f7969d1319c18dd0d51303"
+      }
+    },
+    {
+      "id": "COMP-c62bfe24bd96",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "validateSingleFrame in fibc/fibc.go has cyclomatic complexity 23 (126 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "fibc/fibc.go",
+        "function": "validateSingleFrame",
+        "line": 128,
+        "endLine": 253
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 23,
+        "nesting": 4,
+        "deepestLine": 213,
+        "length": 126
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "fibc/fibc.go"
+        ],
+        "lines": [
+          128,
+          253
+        ],
+        "sha256": "33c0629dc58fc3421388c7048427ac1e7baeae3bbc2c94661479a6f1227e56fc"
+      }
+    },
+    {
+      "id": "COMP-03d8c9a09206",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "discoverFibPolyglotte in runner/discover.go has cyclomatic complexity 34 (92 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "runner/discover.go",
+        "function": "discoverFibPolyglotte",
+        "line": 224,
+        "endLine": 315
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 34,
+        "nesting": 4,
+        "deepestLine": 290,
+        "length": 92
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "runner/discover.go"
+        ],
+        "lines": [
+          224,
+          315
+        ],
+        "sha256": "194dd1f323c77f79687b0b03893fde203130664863bbe4529d0f3eed6cea2350"
+      }
+    },
+    {
+      "id": "COMP-13816db05a3b",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "*Environment.ComputeFIBCFile in runner/exec.go has cyclomatic complexity 22 (96 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "runner/exec.go",
+        "function": "*Environment.ComputeFIBCFile",
+        "line": 300,
+        "endLine": 395
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 22,
+        "nesting": 2,
+        "deepestLine": 325,
+        "length": 96
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "runner/exec.go"
+        ],
+        "lines": [
+          300,
+          395
+        ],
+        "sha256": "7fbb8a5e4fa7414b27dd0aed09a93892d7611def0fedb28f2246d38a12eb5365"
+      }
+    },
+    {
+      "id": "COMP-acce662e1a8f",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "*Environment.computeFIBCGPU in runner/exec.go has cyclomatic complexity 21 (100 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "runner/exec.go",
+        "function": "*Environment.computeFIBCGPU",
+        "line": 197,
+        "endLine": 296
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 21,
+        "nesting": 3,
+        "deepestLine": 284,
+        "length": 100
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "runner/exec.go"
+        ],
+        "lines": [
+          197,
+          296
+        ],
+        "sha256": "eac50850779206e9ac4ee199aaace52bccb5e79592af229c8bae8e32f956b2ee"
+      }
+    }
+  ]
+}

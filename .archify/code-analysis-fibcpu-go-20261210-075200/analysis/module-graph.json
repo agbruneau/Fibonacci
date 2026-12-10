@@ -1,0 +1,2051 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "revision": null,
+    "baseRevision": "2ee63b857b180bfe0e388a35f5324adc87c9f4a3",
+    "sourceKind": "working-tree",
+    "root": "FibCPU",
+    "url": "https://github.com/agbruneau/Fibonacci.git",
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "snapshotId": "cdcd2ef096e20d6d2fa868b868acaac1cba2058e3ba97a9ebe94d9c454f161ab"
+  },
+  "grouping": {
+    "depth": 2,
+    "packageBoundaries": true,
+    "groups": []
+  },
+  "excluded": {
+    "roles": [
+      "generated",
+      "test"
+    ],
+    "files": 138
+  },
+  "modules": [
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/cmd/fibcalc",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/cmd/fibcalc",
+      "files": 1,
+      "loc": 38,
+      "fanIn": 0,
+      "fanOut": 2,
+      "instability": 1,
+      "entry": [
+        "cmd/fibcalc/main.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-cmd-generate-golden",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/cmd/generate-golden",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/cmd/generate-golden",
+      "files": 2,
+      "loc": 198,
+      "fanIn": 0,
+      "fanOut": 0,
+      "instability": null,
+      "entry": [
+        "cmd/generate-golden/main.go",
+        "cmd/generate-golden/doc.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/app",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/app",
+      "files": 6,
+      "loc": 805,
+      "fanIn": 1,
+      "fanOut": 10,
+      "instability": 0.909,
+      "entry": [
+        "internal/app/app.go",
+        "internal/app/calculate.go",
+        "internal/app/doc.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors",
+      "files": 3,
+      "loc": 231,
+      "fanIn": 8,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/apperrors/doc.go",
+        "internal/apperrors/errors.go",
+        "internal/apperrors/handler.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft",
+      "files": 15,
+      "loc": 6753,
+      "fanIn": 2,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/bigfft/allocator.go",
+        "internal/bigfft/arith.go",
+        "internal/bigfft/arith_decl.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/calibration",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/calibration",
+      "files": 11,
+      "loc": 2121,
+      "fanIn": 2,
+      "fanOut": 6,
+      "instability": 0.75,
+      "entry": [
+        "internal/calibration/adaptive.go",
+        "internal/calibration/calibration.go",
+        "internal/calibration/doc.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli",
+      "files": 8,
+      "loc": 857,
+      "fanIn": 1,
+      "fanOut": 9,
+      "instability": 0.9,
+      "entry": [
+        "internal/cli/calculate.go",
+        "internal/cli/calibration_reporter.go",
+        "internal/cli/display.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli/completion",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli/completion",
+      "files": 8,
+      "loc": 699,
+      "fanIn": 1,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/cli/completion/bash.go",
+        "internal/cli/completion/completion.go",
+        "internal/cli/completion/doc.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-clock",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/clock",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/clock",
+      "files": 2,
+      "loc": 65,
+      "fanIn": 2,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/clock/clock.go",
+        "internal/clock/clock_windows.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/config",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/config",
+      "files": 8,
+      "loc": 1190,
+      "fanIn": 4,
+      "fanOut": 3,
+      "instability": 0.429,
+      "entry": [
+        "internal/config/config.go",
+        "internal/config/doc.go",
+        "internal/config/env.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibc",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibc",
+      "files": 3,
+      "loc": 398,
+      "fanIn": 1,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/fibc/doc.go",
+        "internal/fibc/format.go",
+        "internal/fibc/limbs_64.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci",
+      "files": 18,
+      "loc": 5405,
+      "fanIn": 3,
+      "fanOut": 5,
+      "instability": 0.625,
+      "entry": [
+        "internal/fibonacci/calculator.go",
+        "internal/fibonacci/common.go",
+        "internal/fibonacci/constants.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-fibmath",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath",
+      "files": 1,
+      "loc": 54,
+      "fanIn": 2,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/fibonacci/fibmath/fibmath.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory",
+      "files": 4,
+      "loc": 738,
+      "fanIn": 4,
+      "fanOut": 1,
+      "instability": 0.2,
+      "entry": [
+        "internal/fibonacci/memory/arena.go",
+        "internal/fibonacci/memory/budget.go",
+        "internal/fibonacci/memory/doc.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/format",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/format",
+      "files": 4,
+      "loc": 189,
+      "fanIn": 2,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/format/doc.go",
+        "internal/format/duration.go",
+        "internal/format/eta.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-metrics",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/metrics",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/metrics",
+      "files": 2,
+      "loc": 139,
+      "fanIn": 2,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/metrics/doc.go",
+        "internal/metrics/indicators.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration",
+      "files": 7,
+      "loc": 722,
+      "fanIn": 3,
+      "fanOut": 5,
+      "instability": 0.625,
+      "entry": [
+        "internal/orchestration/calculator_selection.go",
+        "internal/orchestration/doc.go",
+        "internal/orchestration/interfaces.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/progress",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/progress",
+      "files": 4,
+      "loc": 472,
+      "fanIn": 5,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/progress/doc.go",
+        "internal/progress/observer.go",
+        "internal/progress/observers.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-testutil",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/testutil",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/testutil",
+      "files": 3,
+      "loc": 51,
+      "fanIn": 0,
+      "fanOut": 0,
+      "instability": null,
+      "entry": [
+        "internal/testutil/ansi.go",
+        "internal/testutil/doc.go",
+        "internal/testutil/env.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/tui",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/tui",
+      "files": 16,
+      "loc": 2149,
+      "fanIn": 1,
+      "fanOut": 7,
+      "instability": 0.875,
+      "entry": [
+        "internal/tui/bridge.go",
+        "internal/tui/chart.go",
+        "internal/tui/commands.go"
+      ]
+    },
+    {
+      "id": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+      "label": "github.com/agbruneau/Fibonacci/FibCPU/internal/ui",
+      "path": "github.com/agbruneau/Fibonacci/FibCPU/internal/ui",
+      "files": 2,
+      "loc": 277,
+      "fanIn": 4,
+      "fanOut": 0,
+      "instability": 0,
+      "entry": [
+        "internal/ui/doc.go",
+        "internal/ui/themes.go"
+      ]
+    }
+  ],
+  "fileModules": {
+    "cmd/fibcalc/main.go": "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc",
+    "cmd/generate-golden/doc.go": "github-com-agbruneau-fibonacci-fibcpu-cmd-generate-golden",
+    "cmd/generate-golden/main.go": "github-com-agbruneau-fibonacci-fibcpu-cmd-generate-golden",
+    "internal/app/app.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/app/calculate.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/app/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/app/logging.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/app/profiling.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/app/version.go": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+    "internal/apperrors/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+    "internal/apperrors/errors.go": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+    "internal/apperrors/handler.go": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+    "internal/bigfft/allocator.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/arith.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/arith_decl.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/bump.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fermat.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fft.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fft_cache.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fft_core.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fft_poly.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/fft_recursion.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/memory_est.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/pool.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/pool_warming.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/bigfft/scientific.go": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+    "internal/calibration/adaptive.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/calibration.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/io.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/microbench.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/profile.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/reporter.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/runner.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/strategy.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/strategy_complete.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/calibration/strategy_fast.go": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+    "internal/cli/calculate.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/calibration_reporter.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/completion/bash.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/completion.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/escape.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/fish.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/powershell.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/registry.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/completion/zsh.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+    "internal/cli/display.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/list.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/presenter.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/status.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/cli/ui.go": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+    "internal/clock/clock.go": "github-com-agbruneau-fibonacci-fibcpu-internal-clock",
+    "internal/clock/clock_windows.go": "github-com-agbruneau-fibonacci-fibcpu-internal-clock",
+    "internal/config/config.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/env.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/hardware.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/list.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/thresholds.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/usage.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/config/validator.go": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+    "internal/fibc/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc",
+    "internal/fibc/format.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc",
+    "internal/fibc/limbs_64.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc",
+    "internal/fibonacci/calculator.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/common.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/constants.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/doubling_framework.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/fastdoubling.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/fft.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/fft_based.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/fibmath/fibmath.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-fibmath",
+    "internal/fibonacci/list.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/matrix.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/matrix_framework.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/matrix_ops.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/matrix_types.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/memory/arena.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+    "internal/fibonacci/memory/budget.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+    "internal/fibonacci/memory/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+    "internal/fibonacci/memory/gc_control.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+    "internal/fibonacci/options.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/registry.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/scientific.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/strategy.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/fibonacci/testing.go": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+    "internal/format/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+    "internal/format/duration.go": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+    "internal/format/eta.go": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+    "internal/format/numbers.go": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+    "internal/metrics/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-metrics",
+    "internal/metrics/indicators.go": "github-com-agbruneau-fibonacci-fibcpu-internal-metrics",
+    "internal/orchestration/calculator_selection.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/interfaces.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/list.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/orchestrator.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/progress.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/orchestration/scientific.go": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+    "internal/progress/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+    "internal/progress/observer.go": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+    "internal/progress/observers.go": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+    "internal/progress/progress.go": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+    "internal/testutil/ansi.go": "github-com-agbruneau-fibonacci-fibcpu-internal-testutil",
+    "internal/testutil/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-testutil",
+    "internal/testutil/env.go": "github-com-agbruneau-fibonacci-fibcpu-internal-testutil",
+    "internal/tui/bridge.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/chart.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/commands.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/footer.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/handlers.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/header.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/keymap.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/layout.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/logs.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/messages.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/metrics.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/model.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/ringbuffer.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/sparkline.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/tui/styles.go": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+    "internal/ui/doc.go": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+    "internal/ui/themes.go": "github-com-agbruneau-fibonacci-fibcpu-internal-ui"
+  },
+  "edges": [
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "weight": 6,
+      "kinds": {
+        "eager": 6,
+        "static": 6
+      },
+      "evidence": [
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 10,
+          "to": "internal/app/app.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 10,
+          "to": "internal/app/calculate.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 10,
+          "to": "internal/app/doc.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 10,
+          "to": "internal/app/logging.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 10,
+          "to": "internal/app/profiling.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 3,
+      "kinds": {
+        "eager": 3,
+        "static": 3
+      },
+      "evidence": [
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 11,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 11,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "cmd/fibcalc/main.go",
+          "line": 11,
+          "to": "internal/apperrors/handler.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 6,
+      "kinds": {
+        "eager": 6,
+        "static": 6
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 13,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 13,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 13,
+          "to": "internal/apperrors/handler.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 10,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 10,
+          "to": "internal/apperrors/errors.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "weight": 11,
+      "kinds": {
+        "eager": 11,
+        "static": 11
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 14,
+          "to": "internal/calibration/adaptive.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 14,
+          "to": "internal/calibration/calibration.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 14,
+          "to": "internal/calibration/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 14,
+          "to": "internal/calibration/io.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 14,
+          "to": "internal/calibration/microbench.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "weight": 16,
+      "kinds": {
+        "eager": 16,
+        "static": 16
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 15,
+          "to": "internal/cli/calculate.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 15,
+          "to": "internal/cli/calibration_reporter.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 15,
+          "to": "internal/cli/display.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 15,
+          "to": "internal/cli/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 15,
+          "to": "internal/cli/list.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion",
+      "weight": 8,
+      "kinds": {
+        "eager": 8,
+        "static": 8
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 16,
+          "to": "internal/cli/completion/bash.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 16,
+          "to": "internal/cli/completion/completion.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 16,
+          "to": "internal/cli/completion/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 16,
+          "to": "internal/cli/completion/escape.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 16,
+          "to": "internal/cli/completion/fish.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "weight": 16,
+      "kinds": {
+        "eager": 16,
+        "static": 16
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 17,
+          "to": "internal/config/config.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 17,
+          "to": "internal/config/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 17,
+          "to": "internal/config/env.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 17,
+          "to": "internal/config/hardware.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 17,
+          "to": "internal/config/list.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "weight": 36,
+      "kinds": {
+        "eager": 36,
+        "static": 36
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 18,
+          "to": "internal/fibonacci/calculator.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 18,
+          "to": "internal/fibonacci/common.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 18,
+          "to": "internal/fibonacci/constants.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 18,
+          "to": "internal/fibonacci/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 18,
+          "to": "internal/fibonacci/doubling_framework.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/app/calculate.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/arena.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/budget.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/doc.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/gc_control.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "weight": 14,
+      "kinds": {
+        "eager": 14,
+        "static": 14
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 19,
+          "to": "internal/orchestration/calculator_selection.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 19,
+          "to": "internal/orchestration/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 19,
+          "to": "internal/orchestration/interfaces.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 19,
+          "to": "internal/orchestration/list.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 19,
+          "to": "internal/orchestration/orchestrator.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "weight": 16,
+      "kinds": {
+        "eager": 16,
+        "static": 16
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 20,
+          "to": "internal/tui/bridge.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 20,
+          "to": "internal/tui/chart.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 20,
+          "to": "internal/tui/commands.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 20,
+          "to": "internal/tui/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 20,
+          "to": "internal/tui/footer.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/app/app.go",
+          "line": 21,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/app/app.go",
+          "line": 21,
+          "to": "internal/ui/themes.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 16,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/app/calculate.go",
+          "line": 16,
+          "to": "internal/ui/themes.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 3,
+      "kinds": {
+        "eager": 3,
+        "static": 3
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 12,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 12,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 12,
+          "to": "internal/apperrors/handler.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+      "weight": 15,
+      "kinds": {
+        "eager": 15,
+        "static": 15
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 12,
+          "to": "internal/bigfft/allocator.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 12,
+          "to": "internal/bigfft/arith.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 12,
+          "to": "internal/bigfft/arith_decl.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 12,
+          "to": "internal/bigfft/bump.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 12,
+          "to": "internal/bigfft/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-clock",
+      "weight": 8,
+      "kinds": {
+        "eager": 8,
+        "static": 8
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 13,
+          "to": "internal/clock/clock.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 13,
+          "to": "internal/clock/clock_windows.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 13,
+          "to": "internal/clock/clock.go"
+        },
+        {
+          "file": "internal/calibration/microbench.go",
+          "line": 13,
+          "to": "internal/clock/clock_windows.go"
+        },
+        {
+          "file": "internal/calibration/runner.go",
+          "line": 8,
+          "to": "internal/clock/clock.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "weight": 48,
+      "kinds": {
+        "eager": 48,
+        "static": 48
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/adaptive.go",
+          "line": 8,
+          "to": "internal/config/config.go"
+        },
+        {
+          "file": "internal/calibration/adaptive.go",
+          "line": 8,
+          "to": "internal/config/doc.go"
+        },
+        {
+          "file": "internal/calibration/adaptive.go",
+          "line": 8,
+          "to": "internal/config/env.go"
+        },
+        {
+          "file": "internal/calibration/adaptive.go",
+          "line": 8,
+          "to": "internal/config/hardware.go"
+        },
+        {
+          "file": "internal/calibration/adaptive.go",
+          "line": 8,
+          "to": "internal/config/list.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "weight": 72,
+      "kinds": {
+        "eager": 72,
+        "static": 72
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 15,
+          "to": "internal/fibonacci/calculator.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 15,
+          "to": "internal/fibonacci/common.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 15,
+          "to": "internal/fibonacci/constants.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 15,
+          "to": "internal/fibonacci/doc.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 15,
+          "to": "internal/fibonacci/doubling_framework.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 16,
+          "to": "internal/progress/doc.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 16,
+          "to": "internal/progress/observer.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 16,
+          "to": "internal/progress/observers.go"
+        },
+        {
+          "file": "internal/calibration/calibration.go",
+          "line": 16,
+          "to": "internal/progress/progress.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 3,
+      "kinds": {
+        "eager": 3,
+        "static": 3
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/status.go",
+          "line": 12,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/cli/status.go",
+          "line": 12,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/cli/status.go",
+          "line": 12,
+          "to": "internal/apperrors/handler.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+      "weight": 11,
+      "kinds": {
+        "eager": 11,
+        "static": 11
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 11,
+          "to": "internal/calibration/adaptive.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 11,
+          "to": "internal/calibration/calibration.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 11,
+          "to": "internal/calibration/doc.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 11,
+          "to": "internal/calibration/io.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 11,
+          "to": "internal/calibration/microbench.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "weight": 24,
+      "kinds": {
+        "eager": 24,
+        "static": 24
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 9,
+          "to": "internal/config/config.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 9,
+          "to": "internal/config/doc.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 9,
+          "to": "internal/config/env.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 9,
+          "to": "internal/config/hardware.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 9,
+          "to": "internal/config/list.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc",
+      "weight": 6,
+      "kinds": {
+        "eager": 6,
+        "static": 6
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/display.go",
+          "line": 35,
+          "to": "internal/fibc/doc.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 35,
+          "to": "internal/fibc/format.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 35,
+          "to": "internal/fibc/limbs_64.go"
+        },
+        {
+          "file": "internal/cli/list.go",
+          "line": 11,
+          "to": "internal/fibc/doc.go"
+        },
+        {
+          "file": "internal/cli/list.go",
+          "line": 11,
+          "to": "internal/fibc/format.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+      "weight": 20,
+      "kinds": {
+        "eager": 20,
+        "static": 20
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 10,
+          "to": "internal/format/doc.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 10,
+          "to": "internal/format/duration.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 10,
+          "to": "internal/format/eta.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 10,
+          "to": "internal/format/numbers.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 12,
+          "to": "internal/format/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-metrics",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/display.go",
+          "line": 37,
+          "to": "internal/metrics/doc.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 37,
+          "to": "internal/metrics/indicators.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "weight": 21,
+      "kinds": {
+        "eager": 21,
+        "static": 21
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/display.go",
+          "line": 38,
+          "to": "internal/orchestration/calculator_selection.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 38,
+          "to": "internal/orchestration/doc.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 38,
+          "to": "internal/orchestration/interfaces.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 38,
+          "to": "internal/orchestration/list.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 38,
+          "to": "internal/orchestration/orchestrator.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/display.go",
+          "line": 39,
+          "to": "internal/progress/doc.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 39,
+          "to": "internal/progress/observer.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 39,
+          "to": "internal/progress/observers.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 39,
+          "to": "internal/progress/progress.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+      "weight": 12,
+      "kinds": {
+        "eager": 12,
+        "static": 12
+      },
+      "evidence": [
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 11,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/cli/calculate.go",
+          "line": 11,
+          "to": "internal/ui/themes.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 13,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/cli/calibration_reporter.go",
+          "line": 13,
+          "to": "internal/ui/themes.go"
+        },
+        {
+          "file": "internal/cli/display.go",
+          "line": 40,
+          "to": "internal/ui/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 9,
+      "kinds": {
+        "eager": 9,
+        "static": 9
+      },
+      "evidence": [
+        {
+          "file": "internal/config/config.go",
+          "line": 13,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/config/config.go",
+          "line": 13,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/config/config.go",
+          "line": 13,
+          "to": "internal/apperrors/handler.go"
+        },
+        {
+          "file": "internal/config/env.go",
+          "line": 14,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/config/env.go",
+          "line": 14,
+          "to": "internal/apperrors/errors.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "weight": 8,
+      "kinds": {
+        "eager": 8,
+        "static": 8
+      },
+      "evidence": [
+        {
+          "file": "internal/config/config.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/arena.go"
+        },
+        {
+          "file": "internal/config/config.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/budget.go"
+        },
+        {
+          "file": "internal/config/config.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/doc.go"
+        },
+        {
+          "file": "internal/config/config.go",
+          "line": 14,
+          "to": "internal/fibonacci/memory/gc_control.go"
+        },
+        {
+          "file": "internal/config/validator.go",
+          "line": 7,
+          "to": "internal/fibonacci/memory/arena.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "internal/config/usage.go",
+          "line": 7,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/config/usage.go",
+          "line": 7,
+          "to": "internal/ui/themes.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 6,
+      "kinds": {
+        "eager": 6,
+        "static": 6
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 10,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 10,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 10,
+          "to": "internal/apperrors/handler.go"
+        },
+        {
+          "file": "internal/fibonacci/list.go",
+          "line": 11,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/fibonacci/list.go",
+          "line": 11,
+          "to": "internal/apperrors/errors.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+      "weight": 105,
+      "kinds": {
+        "eager": 105,
+        "static": 105
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 12,
+          "to": "internal/bigfft/allocator.go"
+        },
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 12,
+          "to": "internal/bigfft/arith.go"
+        },
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 12,
+          "to": "internal/bigfft/arith_decl.go"
+        },
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 12,
+          "to": "internal/bigfft/bump.go"
+        },
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 12,
+          "to": "internal/bigfft/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-fibmath",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 11,
+          "to": "internal/fibonacci/fibmath/fibmath.go"
+        },
+        {
+          "file": "internal/fibonacci/constants.go",
+          "line": 3,
+          "to": "internal/fibonacci/fibmath/fibmath.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "weight": 12,
+      "kinds": {
+        "eager": 12,
+        "static": 12
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 12,
+          "to": "internal/fibonacci/memory/arena.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 12,
+          "to": "internal/fibonacci/memory/budget.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 12,
+          "to": "internal/fibonacci/memory/doc.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 12,
+          "to": "internal/fibonacci/memory/gc_control.go"
+        },
+        {
+          "file": "internal/fibonacci/fastdoubling.go",
+          "line": 13,
+          "to": "internal/fibonacci/memory/arena.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "weight": 28,
+      "kinds": {
+        "eager": 28,
+        "static": 28
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 13,
+          "to": "internal/progress/doc.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 13,
+          "to": "internal/progress/observer.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 13,
+          "to": "internal/progress/observers.go"
+        },
+        {
+          "file": "internal/fibonacci/calculator.go",
+          "line": 13,
+          "to": "internal/progress/progress.go"
+        },
+        {
+          "file": "internal/fibonacci/doubling_framework.go",
+          "line": 13,
+          "to": "internal/progress/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-fibmath",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "internal/fibonacci/memory/arena.go",
+          "line": 7,
+          "to": "internal/fibonacci/fibmath/fibmath.go"
+        },
+        {
+          "file": "internal/fibonacci/memory/budget.go",
+          "line": 11,
+          "to": "internal/fibonacci/fibmath/fibmath.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 3,
+      "kinds": {
+        "eager": 3,
+        "static": 3
+      },
+      "evidence": [
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 15,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 15,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 15,
+          "to": "internal/apperrors/handler.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-clock",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/orchestration/list.go",
+          "line": 8,
+          "to": "internal/clock/clock.go"
+        },
+        {
+          "file": "internal/orchestration/list.go",
+          "line": 8,
+          "to": "internal/clock/clock_windows.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 16,
+          "to": "internal/clock/clock.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 16,
+          "to": "internal/clock/clock_windows.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+      "weight": 90,
+      "kinds": {
+        "eager": 90,
+        "static": 90
+      },
+      "evidence": [
+        {
+          "file": "internal/orchestration/calculator_selection.go",
+          "line": 4,
+          "to": "internal/fibonacci/calculator.go"
+        },
+        {
+          "file": "internal/orchestration/calculator_selection.go",
+          "line": 4,
+          "to": "internal/fibonacci/common.go"
+        },
+        {
+          "file": "internal/orchestration/calculator_selection.go",
+          "line": 4,
+          "to": "internal/fibonacci/constants.go"
+        },
+        {
+          "file": "internal/orchestration/calculator_selection.go",
+          "line": 4,
+          "to": "internal/fibonacci/doc.go"
+        },
+        {
+          "file": "internal/orchestration/calculator_selection.go",
+          "line": 4,
+          "to": "internal/fibonacci/doubling_framework.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 18,
+          "to": "internal/fibonacci/memory/arena.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 18,
+          "to": "internal/fibonacci/memory/budget.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 18,
+          "to": "internal/fibonacci/memory/doc.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 18,
+          "to": "internal/fibonacci/memory/gc_control.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "weight": 12,
+      "kinds": {
+        "eager": 12,
+        "static": 12
+      },
+      "evidence": [
+        {
+          "file": "internal/orchestration/interfaces.go",
+          "line": 10,
+          "to": "internal/progress/doc.go"
+        },
+        {
+          "file": "internal/orchestration/interfaces.go",
+          "line": 10,
+          "to": "internal/progress/observer.go"
+        },
+        {
+          "file": "internal/orchestration/interfaces.go",
+          "line": 10,
+          "to": "internal/progress/observers.go"
+        },
+        {
+          "file": "internal/orchestration/interfaces.go",
+          "line": 10,
+          "to": "internal/progress/progress.go"
+        },
+        {
+          "file": "internal/orchestration/orchestrator.go",
+          "line": 19,
+          "to": "internal/progress/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors",
+      "weight": 12,
+      "kinds": {
+        "eager": 12,
+        "static": 12
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 12,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 12,
+          "to": "internal/apperrors/errors.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 12,
+          "to": "internal/apperrors/handler.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 18,
+          "to": "internal/apperrors/doc.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 18,
+          "to": "internal/apperrors/errors.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+      "weight": 24,
+      "kinds": {
+        "eager": 24,
+        "static": 24
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/commands.go",
+          "line": 19,
+          "to": "internal/config/config.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 19,
+          "to": "internal/config/doc.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 19,
+          "to": "internal/config/env.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 19,
+          "to": "internal/config/hardware.go"
+        },
+        {
+          "file": "internal/tui/commands.go",
+          "line": 19,
+          "to": "internal/config/list.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-format",
+      "weight": 16,
+      "kinds": {
+        "eager": 16,
+        "static": 16
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/chart.go",
+          "line": 10,
+          "to": "internal/format/doc.go"
+        },
+        {
+          "file": "internal/tui/chart.go",
+          "line": 10,
+          "to": "internal/format/duration.go"
+        },
+        {
+          "file": "internal/tui/chart.go",
+          "line": 10,
+          "to": "internal/format/eta.go"
+        },
+        {
+          "file": "internal/tui/chart.go",
+          "line": 10,
+          "to": "internal/format/numbers.go"
+        },
+        {
+          "file": "internal/tui/header.go",
+          "line": 10,
+          "to": "internal/format/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-metrics",
+      "weight": 6,
+      "kinds": {
+        "eager": 6,
+        "static": 6
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/handlers.go",
+          "line": 12,
+          "to": "internal/metrics/doc.go"
+        },
+        {
+          "file": "internal/tui/handlers.go",
+          "line": 12,
+          "to": "internal/metrics/indicators.go"
+        },
+        {
+          "file": "internal/tui/messages.go",
+          "line": 6,
+          "to": "internal/metrics/doc.go"
+        },
+        {
+          "file": "internal/tui/messages.go",
+          "line": 6,
+          "to": "internal/metrics/indicators.go"
+        },
+        {
+          "file": "internal/tui/metrics.go",
+          "line": 11,
+          "to": "internal/metrics/doc.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+      "weight": 42,
+      "kinds": {
+        "eager": 42,
+        "static": 42
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 13,
+          "to": "internal/orchestration/calculator_selection.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 13,
+          "to": "internal/orchestration/doc.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 13,
+          "to": "internal/orchestration/interfaces.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 13,
+          "to": "internal/orchestration/list.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 13,
+          "to": "internal/orchestration/orchestrator.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-progress",
+      "weight": 4,
+      "kinds": {
+        "eager": 4,
+        "static": 4
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 14,
+          "to": "internal/progress/doc.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 14,
+          "to": "internal/progress/observer.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 14,
+          "to": "internal/progress/observers.go"
+        },
+        {
+          "file": "internal/tui/bridge.go",
+          "line": 14,
+          "to": "internal/progress/progress.go"
+        }
+      ]
+    },
+    {
+      "from": "github-com-agbruneau-fibonacci-fibcpu-internal-tui",
+      "to": "github-com-agbruneau-fibonacci-fibcpu-internal-ui",
+      "weight": 2,
+      "kinds": {
+        "eager": 2,
+        "static": 2
+      },
+      "evidence": [
+        {
+          "file": "internal/tui/styles.go",
+          "line": 8,
+          "to": "internal/ui/doc.go"
+        },
+        {
+          "file": "internal/tui/styles.go",
+          "line": 8,
+          "to": "internal/ui/themes.go"
+        }
+      ]
+    }
+  ],
+  "unresolved": {
+    "external": 1000,
+    "outside": 0,
+    "unknown": 0,
+    "opaque": 0
+  }
+}

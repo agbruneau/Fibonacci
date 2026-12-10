@@ -1,0 +1,3525 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "revision": null,
+    "baseRevision": "2ee63b857b180bfe0e388a35f5324adc87c9f4a3",
+    "sourceKind": "working-tree",
+    "root": ".",
+    "url": "https://github.com/agbruneau/Fibonacci.git",
+    "language": "ts",
+    "adapter": "typescript@5.9.3",
+    "adapterRevision": 30,
+    "snapshotId": "f84d03dd96db104e1650f2ea19704b02b2c0a520afd7fcf537b37179801c0320"
+  },
+  "rules": [
+    "coupling/import-cycle",
+    "coupling/cycle",
+    "coupling/hub",
+    "coupling/concentration",
+    "coupling/internal-leak",
+    "complexity/function"
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 26,
+    "info": 31,
+    "suppressed": 0
+  },
+  "analysis": {
+    "analyzer": {
+      "name": "@archify/code-analysis",
+      "version": "0.1.0-dev.1"
+    },
+    "language": "ts",
+    "adapter": "typescript@5.9.3",
+    "adapterRevision": 30,
+    "configDigest": "d397e2218ca2e4e99d58638cbd078e3ff3f853b160fd02e61013868859f6e58d",
+    "ruleVersions": {
+      "complexity/function": 1,
+      "coupling/concentration": 1,
+      "coupling/cycle": 2,
+      "coupling/hub": 1,
+      "coupling/import-cycle": 3,
+      "coupling/internal-leak": 1
+    },
+    "tsProjects": [
+      {
+        "config": null,
+        "optionsDigest": "9167281fd736d5b33fbf5d47ebaf96e43bc05c1e45b269faf80a3020c23a13fd",
+        "files": [
+          "FibPolyglotte/.build/ts/cli.js",
+          "FibPolyglotte/.build/ts/exp.js",
+          "FibPolyglotte/.build/ts/fib.js",
+          "FibPolyglotte/.build/ts/fibc.js",
+          "FibPolyglotte/.build/ts/ntt.js",
+          "architecture/presentation/deck.js",
+          "architecture/presentation/diagrams.js",
+          "architecture/presentation/slides-content.js",
+          "architecture/scripts/build-sad-pdf.mjs",
+          "cockpit/tools/fibpoly_bridge.ts",
+          "cockpit/web/e2e/cockpitHarness.ts",
+          "cockpit/web/e2e/smoke-mvp.spec.ts",
+          "cockpit/web/e2e/v1-workflows.spec.ts",
+          "cockpit/web/e2e/v2-colab-mock.spec.ts",
+          "cockpit/web/playwright.config.ts"
+        ],
+        "members": [
+          "FibPolyglotte/.build/ts/cli.js",
+          "FibPolyglotte/.build/ts/exp.js",
+          "FibPolyglotte/.build/ts/fib.js",
+          "FibPolyglotte/.build/ts/fibc.js",
+          "FibPolyglotte/.build/ts/ntt.js",
+          "FibPolyglotte/contracts/bench.ts",
+          "FibPolyglotte/contracts/echelle.ts",
+          "FibPolyglotte/contracts/lancement.ts",
+          "FibPolyglotte/contracts/oracle.ts",
+          "architecture/presentation/deck.js",
+          "architecture/presentation/diagrams.js",
+          "architecture/presentation/slides-content.js",
+          "architecture/scripts/build-sad-pdf.mjs",
+          "cockpit/tools/fibpoly_bridge.ts",
+          "cockpit/web/e2e/cockpitHarness.ts",
+          "cockpit/web/e2e/smoke-mvp.spec.ts",
+          "cockpit/web/e2e/v1-workflows.spec.ts",
+          "cockpit/web/e2e/v2-colab-mock.spec.ts",
+          "cockpit/web/playwright.config.ts"
+        ],
+        "sdkIndex": 0,
+        "sdkVersion": "5.9.3"
+      },
+      {
+        "config": "FibPolyglotte/tsconfig.json",
+        "optionsDigest": "618ee25592064f730c87af5f7c9a7d9f75bcebc649c9d5222a0cf277f310d337",
+        "selectionDigest": "a292051a378a3b46aea04e79db052d0fd3d690748b289b0de047a6cf8f8d57c6",
+        "files": [
+          "FibPolyglotte/contracts/bench.ts",
+          "FibPolyglotte/contracts/cli.test.ts",
+          "FibPolyglotte/contracts/differentiel.ts",
+          "FibPolyglotte/contracts/echelle.ts",
+          "FibPolyglotte/contracts/lancement.ts",
+          "FibPolyglotte/contracts/oracle.ts",
+          "FibPolyglotte/ts/src/cli.test.ts",
+          "FibPolyglotte/ts/src/cli.ts",
+          "FibPolyglotte/ts/src/exp.ts",
+          "FibPolyglotte/ts/src/fib.test.ts",
+          "FibPolyglotte/ts/src/fib.ts",
+          "FibPolyglotte/ts/src/fibc.ts",
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "members": [
+          "FibPolyglotte/contracts/bench.ts",
+          "FibPolyglotte/contracts/cli.test.ts",
+          "FibPolyglotte/contracts/differentiel.ts",
+          "FibPolyglotte/contracts/echelle.ts",
+          "FibPolyglotte/contracts/lancement.ts",
+          "FibPolyglotte/contracts/oracle.ts",
+          "FibPolyglotte/ts/src/cli.test.ts",
+          "FibPolyglotte/ts/src/cli.ts",
+          "FibPolyglotte/ts/src/exp.ts",
+          "FibPolyglotte/ts/src/fib.test.ts",
+          "FibPolyglotte/ts/src/fib.ts",
+          "FibPolyglotte/ts/src/fibc.ts",
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "sdkIndex": 0,
+        "sdkVersion": "5.9.3"
+      },
+      {
+        "config": "cockpit/web/tsconfig.json",
+        "optionsDigest": "ba9179b65b06c41a094856a7fce3b91a6d91d13a3466d55ee770b14e1a10b157",
+        "selectionDigest": "401c4e70608cb3f0b3a69a7328c240841942059d8a8675b0d649c0fc7e67fead",
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/__tests__/apiAndSse.test.ts",
+          "cockpit/web/src/__tests__/benchmarksAndConformance.test.tsx",
+          "cockpit/web/src/__tests__/colabView.test.tsx",
+          "cockpit/web/src/__tests__/dashboardAndStudio.test.tsx",
+          "cockpit/web/src/__tests__/fibCpuExpert.test.tsx",
+          "cockpit/web/src/__tests__/fibGpuLocal.test.tsx",
+          "cockpit/web/src/__tests__/fibPolyExpert.test.tsx",
+          "cockpit/web/src/__tests__/fibcInspector.test.tsx",
+          "cockpit/web/src/__tests__/historyView.test.tsx",
+          "cockpit/web/src/__tests__/ringBufferAndShortcuts.test.tsx",
+          "cockpit/web/src/__tests__/setup.ts",
+          "cockpit/web/src/__tests__/shellAndModal.test.tsx",
+          "cockpit/web/src/__tests__/tokensAndConfig.test.ts",
+          "cockpit/web/src/__tests__/validatorsAndFormat.test.ts",
+          "cockpit/web/src/api/client.ts",
+          "cockpit/web/src/api/sse.ts",
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/components/ColabTopbarBanner.tsx",
+          "cockpit/web/src/components/ErrorActionBanner.tsx",
+          "cockpit/web/src/components/JobsDrawer.tsx",
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/ModalDialog.tsx",
+          "cockpit/web/src/components/StatusBadge.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/components/charts/GpuSparkline.tsx",
+          "cockpit/web/src/components/charts/LogLogChart.tsx",
+          "cockpit/web/src/components/charts/MaxRoeGauge.tsx",
+          "cockpit/web/src/hooks/useCockpitState.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/hooks/useKeyboardShortcuts.ts",
+          "cockpit/web/src/hooks/useTelemetryStream.ts",
+          "cockpit/web/src/lib/format.ts",
+          "cockpit/web/src/lib/ringBuffer.ts",
+          "cockpit/web/src/lib/validators.ts",
+          "cockpit/web/src/main.tsx",
+          "cockpit/web/src/types/api.ts",
+          "cockpit/web/src/types/sse.ts",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/ExpertsView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx",
+          "cockpit/web/vite.config.ts"
+        ],
+        "members": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/__tests__/apiAndSse.test.ts",
+          "cockpit/web/src/__tests__/benchmarksAndConformance.test.tsx",
+          "cockpit/web/src/__tests__/colabView.test.tsx",
+          "cockpit/web/src/__tests__/dashboardAndStudio.test.tsx",
+          "cockpit/web/src/__tests__/fibCpuExpert.test.tsx",
+          "cockpit/web/src/__tests__/fibGpuLocal.test.tsx",
+          "cockpit/web/src/__tests__/fibPolyExpert.test.tsx",
+          "cockpit/web/src/__tests__/fibcInspector.test.tsx",
+          "cockpit/web/src/__tests__/historyView.test.tsx",
+          "cockpit/web/src/__tests__/ringBufferAndShortcuts.test.tsx",
+          "cockpit/web/src/__tests__/setup.ts",
+          "cockpit/web/src/__tests__/shellAndModal.test.tsx",
+          "cockpit/web/src/__tests__/tokensAndConfig.test.ts",
+          "cockpit/web/src/__tests__/validatorsAndFormat.test.ts",
+          "cockpit/web/src/api/client.ts",
+          "cockpit/web/src/api/sse.ts",
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/components/ColabTopbarBanner.tsx",
+          "cockpit/web/src/components/ErrorActionBanner.tsx",
+          "cockpit/web/src/components/JobsDrawer.tsx",
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/ModalDialog.tsx",
+          "cockpit/web/src/components/StatusBadge.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/components/charts/GpuSparkline.tsx",
+          "cockpit/web/src/components/charts/LogLogChart.tsx",
+          "cockpit/web/src/components/charts/MaxRoeGauge.tsx",
+          "cockpit/web/src/hooks/useCockpitState.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/hooks/useKeyboardShortcuts.ts",
+          "cockpit/web/src/hooks/useTelemetryStream.ts",
+          "cockpit/web/src/lib/format.ts",
+          "cockpit/web/src/lib/ringBuffer.ts",
+          "cockpit/web/src/lib/validators.ts",
+          "cockpit/web/src/main.tsx",
+          "cockpit/web/src/types/api.ts",
+          "cockpit/web/src/types/sse.ts",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/ExpertsView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx",
+          "cockpit/web/vite.config.ts"
+        ],
+        "sdkIndex": 0,
+        "sdkVersion": "5.9.3"
+      }
+    ],
+    "tsSdks": [
+      {
+        "version": "5.9.3",
+        "source": "bundled",
+        "status": "fallback",
+        "packagePath": null
+      }
+    ],
+    "coverage": {
+      "files": 58,
+      "excludedRoles": [
+        "generated",
+        "test"
+      ],
+      "parseErrors": []
+    }
+  },
+  "diagnostics": [
+    {
+      "id": "COMP-b067c319dba3",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "parse in FibPolyglotte/.build/ts/cli.js has cyclomatic complexity 40 (107 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/cli.js",
+        "function": "parse",
+        "line": 30,
+        "endLine": 136
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 40,
+        "nesting": 4,
+        "deepestLine": 48,
+        "length": 107
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/cli.js"
+        ],
+        "lines": [
+          30,
+          136
+        ],
+        "sha256": "6d8b83a7e986331b916fc9eb3c9f8f5de1ad7a2ba7c1c0448039c4e87385d83a"
+      }
+    },
+    {
+      "id": "COMP-7fd560e309b7",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "run in FibPolyglotte/.build/ts/cli.js has cyclomatic complexity 24 and nesting depth 5 (110 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/cli.js",
+        "function": "run",
+        "line": 209,
+        "endLine": 318
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 24,
+        "nesting": 5,
+        "deepestLine": 282,
+        "length": 110
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/cli.js"
+        ],
+        "lines": [
+          209,
+          318
+        ],
+        "sha256": "8943a56aa7f292f179b2ee3b0fa9ccb4e029ab84cc00c39b86715c07c5fb69e0"
+      }
+    },
+    {
+      "id": "COMP-d81dd2201094",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "decodeFibcStream in FibPolyglotte/.build/ts/fibc.js has cyclomatic complexity 18 (62 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/fibc.js",
+        "function": "decodeFibcStream",
+        "line": 376,
+        "endLine": 437
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 18,
+        "nesting": 4,
+        "deepestLine": 417,
+        "length": 62
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/fibc.js"
+        ],
+        "lines": [
+          376,
+          437
+        ],
+        "sha256": "104c035711337616dd7178ee4dbfdec1f6956008d10dd0a71e7024c2e1a406b3"
+      }
+    },
+    {
+      "id": "COMP-0834eb309995",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "dispatch in FibPolyglotte/.build/ts/ntt.js has cyclomatic complexity 36 (104 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js",
+        "function": "dispatch",
+        "line": 1061,
+        "endLine": 1164
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 36,
+        "nesting": 3,
+        "deepestLine": 1152,
+        "length": 104
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "lines": [
+          1061,
+          1164
+        ],
+        "sha256": "5c1d40775d839599347c2930701ce61698638e6cda03106b973102c535e7db03"
+      }
+    },
+    {
+      "id": "COMP-414e7e1e3e10",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "ensureWorkspace in FibPolyglotte/.build/ts/ntt.js has cyclomatic complexity 19 (69 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js",
+        "function": "ensureWorkspace",
+        "line": 988,
+        "endLine": 1056
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 19,
+        "nesting": 3,
+        "deepestLine": 1044,
+        "length": 69
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "lines": [
+          988,
+          1056
+        ],
+        "sha256": "aa86238abddc3a500dfd9c2ed693a9aecfaf87b792837260ad97d5bb53cd8d0b"
+      }
+    },
+    {
+      "id": "COMP-dd1c000ef43a",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "finishCrt in FibPolyglotte/.build/ts/ntt.js has cyclomatic complexity 42 (102 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js",
+        "function": "finishCrt",
+        "line": 1217,
+        "endLine": 1318
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 42,
+        "nesting": 4,
+        "deepestLine": 1261,
+        "length": 102
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "lines": [
+          1217,
+          1318
+        ],
+        "sha256": "f590bc2280b1c26332061c3a9bbde337da65cf4bc5f43b54bea43a346a0cf20d"
+      }
+    },
+    {
+      "id": "COMP-106c845cdcc3",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "smallBlocksFwd in FibPolyglotte/.build/ts/ntt.js has cyclomatic complexity 17 and nesting depth 5 (65 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js",
+        "function": "smallBlocksFwd",
+        "line": 375,
+        "endLine": 439
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 17,
+        "nesting": 5,
+        "deepestLine": 397,
+        "length": 65
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "lines": [
+          375,
+          439
+        ],
+        "sha256": "641824c2d68f2f50d6f13de05cec459e0f985c61f515b027f1ba27ebd33c06c8"
+      }
+    },
+    {
+      "id": "COMP-90cc7e72247c",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "smallBlocksInv in FibPolyglotte/.build/ts/ntt.js has cyclomatic complexity 19 and nesting depth 5 (74 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js",
+        "function": "smallBlocksInv",
+        "line": 441,
+        "endLine": 514
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 19,
+        "nesting": 5,
+        "deepestLine": 476,
+        "length": 74
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "lines": [
+          441,
+          514
+        ],
+        "sha256": "497272aa791c7daece852f7f79b1a3e225928e13c1c35cdedbfa25a5784bc84d"
+      }
+    },
+    {
+      "id": "COMP-d9e7e6d4efe4",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "search in FibPolyglotte/contracts/differentiel.ts has cyclomatic complexity 16 (33 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/contracts/differentiel.ts",
+        "function": "search",
+        "line": 245,
+        "endLine": 277
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 16,
+        "nesting": 3,
+        "deepestLine": 264,
+        "length": 33
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/contracts/differentiel.ts"
+        ],
+        "lines": [
+          245,
+          277
+        ],
+        "sha256": "ab5d7703d2d8716157447a7f82543fd794ffd876f18f6190d1b09058644f175a"
+      }
+    },
+    {
+      "id": "COMP-3b50dcebc14c",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "StreamVerifier.finish in FibPolyglotte/contracts/echelle.ts has nesting depth 5 (42 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/contracts/echelle.ts",
+        "function": "StreamVerifier.finish",
+        "line": 246,
+        "endLine": 287
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 13,
+        "nesting": 5,
+        "deepestLine": 268,
+        "length": 42
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/contracts/echelle.ts"
+        ],
+        "lines": [
+          246,
+          287
+        ],
+        "sha256": "cd7bfb812c26cf9ece2857e46843625c94976f94934889043898af868b28a293"
+      }
+    },
+    {
+      "id": "COMP-199361c85617",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "StreamVerifier.update in FibPolyglotte/contracts/echelle.ts has cyclomatic complexity 15 (47 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/contracts/echelle.ts",
+        "function": "StreamVerifier.update",
+        "line": 198,
+        "endLine": 244
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 15,
+        "nesting": 3,
+        "deepestLine": 229,
+        "length": 47
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/contracts/echelle.ts"
+        ],
+        "lines": [
+          198,
+          244
+        ],
+        "sha256": "1f0c6a3f0c9b0d65f442a7ffed81b933d47a02dbcd49671ef71888e9393d24b0"
+      }
+    },
+    {
+      "id": "COMP-42dc1f0390e5",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "main in FibPolyglotte/contracts/echelle.ts has cyclomatic complexity 24 (88 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/contracts/echelle.ts",
+        "function": "main",
+        "line": 379,
+        "endLine": 466
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 24,
+        "nesting": 4,
+        "deepestLine": 440,
+        "length": 88
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/contracts/echelle.ts"
+        ],
+        "lines": [
+          379,
+          466
+        ],
+        "sha256": "a28bbb96b120a0a6151f897d2fb62cca1389e9fcadf9e00f8d6755c58e4668c0"
+      }
+    },
+    {
+      "id": "COMP-ea664047223d",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "parse in FibPolyglotte/ts/src/cli.ts has cyclomatic complexity 40 (84 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/cli.ts",
+        "function": "parse",
+        "line": 71,
+        "endLine": 154
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 40,
+        "nesting": 4,
+        "deepestLine": 88,
+        "length": 84
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/cli.ts"
+        ],
+        "lines": [
+          71,
+          154
+        ],
+        "sha256": "ab5ae83a7c7333291860eb0ac9853dc7ec7deaeace46918b68e605a049386e91"
+      }
+    },
+    {
+      "id": "COMP-651d115fdc27",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "run in FibPolyglotte/ts/src/cli.ts has cyclomatic complexity 24 and nesting depth 5 (100 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/cli.ts",
+        "function": "run",
+        "line": 230,
+        "endLine": 329
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 24,
+        "nesting": 5,
+        "deepestLine": 297,
+        "length": 100
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/cli.ts"
+        ],
+        "lines": [
+          230,
+          329
+        ],
+        "sha256": "b56cfd4e5c3cebeb66b9fb27e047a31ca43f79eb9f9fe2411aa18e282a29e08e"
+      }
+    },
+    {
+      "id": "COMP-661c832eda5d",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "decodeFibcStream in FibPolyglotte/ts/src/fibc.ts has cyclomatic complexity 18 (63 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/fibc.ts",
+        "function": "decodeFibcStream",
+        "line": 377,
+        "endLine": 439
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 18,
+        "nesting": 4,
+        "deepestLine": 420,
+        "length": 63
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/fibc.ts"
+        ],
+        "lines": [
+          377,
+          439
+        ],
+        "sha256": "98d97337178e5ba3c4b297ff22fb7e18830b95b78364d6de676a216b5eed5d5c"
+      }
+    },
+    {
+      "id": "COMP-b2da00f60099",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "dispatch in FibPolyglotte/ts/src/ntt.ts has cyclomatic complexity 36 (97 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts",
+        "function": "dispatch",
+        "line": 1089,
+        "endLine": 1185
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 36,
+        "nesting": 3,
+        "deepestLine": 1175,
+        "length": 97
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "lines": [
+          1089,
+          1185
+        ],
+        "sha256": "50dc87be36099b0732f35852ed7f0fd4cbc794cb23cd0ef5c1086daa89ffeaf7"
+      }
+    },
+    {
+      "id": "COMP-59ed21ab1773",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "ensureWorkspace in FibPolyglotte/ts/src/ntt.ts has cyclomatic complexity 19 (69 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts",
+        "function": "ensureWorkspace",
+        "line": 1014,
+        "endLine": 1082
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 19,
+        "nesting": 3,
+        "deepestLine": 1071,
+        "length": 69
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "lines": [
+          1014,
+          1082
+        ],
+        "sha256": "7e3c8d5944a1d6c5b0c8f94fdf1a734e263093c001ff8e3eb7c47fc5dbc1947e"
+      }
+    },
+    {
+      "id": "COMP-77aa00ffdba3",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "finishCrt in FibPolyglotte/ts/src/ntt.ts has cyclomatic complexity 42 (89 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts",
+        "function": "finishCrt",
+        "line": 1238,
+        "endLine": 1326
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 42,
+        "nesting": 4,
+        "deepestLine": 1279,
+        "length": 89
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "lines": [
+          1238,
+          1326
+        ],
+        "sha256": "092ab5c4b40e82efe91c732ec4a86a118443449e6425b4f57a15d5b08646ab09"
+      }
+    },
+    {
+      "id": "COMP-2c4e309e5e72",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "smallBlocksFwd in FibPolyglotte/ts/src/ntt.ts has cyclomatic complexity 17 and nesting depth 5 (57 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts",
+        "function": "smallBlocksFwd",
+        "line": 381,
+        "endLine": 437
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 17,
+        "nesting": 5,
+        "deepestLine": 410,
+        "length": 57
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "lines": [
+          381,
+          437
+        ],
+        "sha256": "65ea2318d3afdb1b7400409b93887d1d0326a21531da9516b4936faf14369c5d"
+      }
+    },
+    {
+      "id": "COMP-a7c404b652bf",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "smallBlocksInv in FibPolyglotte/ts/src/ntt.ts has cyclomatic complexity 19 and nesting depth 5 (65 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts",
+        "function": "smallBlocksInv",
+        "line": 440,
+        "endLine": 504
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 19,
+        "nesting": 5,
+        "deepestLine": 482,
+        "length": 65
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "lines": [
+          440,
+          504
+        ],
+        "sha256": "f7c11edebc04e2b654f87123f2d4b41619a7e2d891d44190e39b3061895ab636"
+      }
+    },
+    {
+      "id": "COMP-8338b02b4265",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "<anonymous>.<locals>.bindEvents in architecture/presentation/deck.js has cyclomatic complexity 15 (102 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/presentation/deck.js",
+        "function": "<anonymous>.<locals>.bindEvents",
+        "line": 729,
+        "endLine": 830
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 15,
+        "nesting": 2,
+        "deepestLine": 792,
+        "length": 102
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/presentation/deck.js"
+        ],
+        "lines": [
+          729,
+          830
+        ],
+        "sha256": "a3697c277efa6b268bc3ae2f101bd1fefd563e2946ef429ce8658b5f56245eee"
+      }
+    },
+    {
+      "id": "COMP-b15ad322a6b7",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "<anonymous>.<locals>.buildSlideElement in architecture/presentation/deck.js has cyclomatic complexity 19 (65 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/presentation/deck.js",
+        "function": "<anonymous>.<locals>.buildSlideElement",
+        "line": 141,
+        "endLine": 205
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 19,
+        "nesting": 2,
+        "deepestLine": 195,
+        "length": 65
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/presentation/deck.js"
+        ],
+        "lines": [
+          141,
+          205
+        ],
+        "sha256": "01eba3c1e77806af4acdebcdec7df11e3f66f337f2bdfe3a726fd013a08e8caf"
+      }
+    },
+    {
+      "id": "COMP-f402cc851b75",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "<anonymous>.<locals>.handleKeyDown in architecture/presentation/deck.js has cyclomatic complexity 26 (85 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/presentation/deck.js",
+        "function": "<anonymous>.<locals>.handleKeyDown",
+        "line": 643,
+        "endLine": 727
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 26,
+        "nesting": 2,
+        "deepestLine": 650,
+        "length": 85
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/presentation/deck.js"
+        ],
+        "lines": [
+          643,
+          727
+        ],
+        "sha256": "8d76962c7c58272860ebfc3431d978667817ef3cf3c9af9598f3ef4102916dc9"
+      }
+    },
+    {
+      "id": "COMP-3b3e15190ac1",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "postProcessHtml in architecture/scripts/build-sad-pdf.mjs has cyclomatic complexity 16 (102 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/scripts/build-sad-pdf.mjs",
+        "function": "postProcessHtml",
+        "line": 716,
+        "endLine": 817
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 16,
+        "nesting": 2,
+        "deepestLine": 778,
+        "length": 102
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/scripts/build-sad-pdf.mjs"
+        ],
+        "lines": [
+          716,
+          817
+        ],
+        "sha256": "64da5e1663047bff60cabccfc4ebf3148bc00416f889e688b925c5eb86396472"
+      }
+    },
+    {
+      "id": "COMP-0355c9b775fa",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "texToHtml in architecture/scripts/build-sad-pdf.mjs has cyclomatic complexity 35 (267 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/scripts/build-sad-pdf.mjs",
+        "function": "texToHtml",
+        "line": 391,
+        "endLine": 657
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 35,
+        "nesting": 3,
+        "deepestLine": 578,
+        "length": 267
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/scripts/build-sad-pdf.mjs"
+        ],
+        "lines": [
+          391,
+          657
+        ],
+        "sha256": "2804624def6406fbc014423123c90924ef5cc34b575096be96e240c81d40b0a3"
+      }
+    },
+    {
+      "id": "COMP-ea0343cc5bff",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "texToHtml.<locals>.readCommand in architecture/scripts/build-sad-pdf.mjs has cyclomatic complexity 66 (122 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "architecture/scripts/build-sad-pdf.mjs",
+        "function": "texToHtml.<locals>.readCommand",
+        "line": 435,
+        "endLine": 556
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 66,
+        "nesting": 3,
+        "deepestLine": 532,
+        "length": 122
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/scripts/build-sad-pdf.mjs"
+        ],
+        "lines": [
+          435,
+          556
+        ],
+        "sha256": "6998c29fdd9ec4af349a648489628fa0780a5f3d98a295f752b53d539c334022"
+      }
+    },
+    {
+      "id": "COMP-18eeb0bdee7f",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "runEchelleBridge in cockpit/tools/fibpoly_bridge.ts has cyclomatic complexity 33 (134 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/tools/fibpoly_bridge.ts",
+        "function": "runEchelleBridge",
+        "line": 92,
+        "endLine": 225
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 33,
+        "nesting": 4,
+        "deepestLine": 159,
+        "length": 134
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/tools/fibpoly_bridge.ts"
+        ],
+        "lines": [
+          92,
+          225
+        ],
+        "sha256": "f0d0d7df1108e2aeed934810faa5e0de447a22392bfca8a65e16e876a9448daa"
+      }
+    },
+    {
+      "id": "COMP-478d513a7ab3",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "connectSseStream.<locals>.runLoop in cockpit/web/src/api/sse.ts has cyclomatic complexity 28 (105 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/api/sse.ts",
+        "function": "connectSseStream.<locals>.runLoop",
+        "line": 183,
+        "endLine": 287
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 28,
+        "nesting": 5,
+        "deepestLine": 248,
+        "length": 105
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/api/sse.ts"
+        ],
+        "lines": [
+          183,
+          287
+        ],
+        "sha256": "8b7ec09acfdff73a9958cfb748a8a0e2bef56f97415f09e862ba8b5063ca0641"
+      }
+    },
+    {
+      "id": "COMP-f1cef99a612e",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "AppShell in cockpit/web/src/components/AppShell.tsx has cyclomatic complexity 18 (143 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/components/AppShell.tsx",
+        "function": "AppShell",
+        "line": 29,
+        "endLine": 171
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 18,
+        "nesting": 0,
+        "deepestLine": 29,
+        "length": 143
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/components/AppShell.tsx"
+        ],
+        "lines": [
+          29,
+          171
+        ],
+        "sha256": "680f2cd7f1f3464141870c0010d9acd5d293dff2577e08c9006ce231a6ee4df9"
+      }
+    },
+    {
+      "id": "COMP-658fe7afbf85",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "ColabTopbarBanner in cockpit/web/src/components/ColabTopbarBanner.tsx has cyclomatic complexity 15 (134 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/components/ColabTopbarBanner.tsx",
+        "function": "ColabTopbarBanner",
+        "line": 45,
+        "endLine": 178
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 15,
+        "nesting": 0,
+        "deepestLine": 45,
+        "length": 134
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/components/ColabTopbarBanner.tsx"
+        ],
+        "lines": [
+          45,
+          178
+        ],
+        "sha256": "72b986ec57eead7e1b21673268b25a914c389f80cf28c5b11f7b7401e96ba7dd"
+      }
+    },
+    {
+      "id": "COMP-809643797b99",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "resolveActions in cockpit/web/src/components/ErrorActionBanner.tsx has cyclomatic complexity 15 (105 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/components/ErrorActionBanner.tsx",
+        "function": "resolveActions",
+        "line": 30,
+        "endLine": 134
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 15,
+        "nesting": 2,
+        "deepestLine": 40,
+        "length": 105
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/components/ErrorActionBanner.tsx"
+        ],
+        "lines": [
+          30,
+          134
+        ],
+        "sha256": "b848da436a3bdba3072a3f03aa501be4828c44dc07c728e363787be037e8b393"
+      }
+    },
+    {
+      "id": "COMP-35483f2cdcf9",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "LogLogChart in cockpit/web/src/components/charts/LogLogChart.tsx has cyclomatic complexity 31 (250 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/components/charts/LogLogChart.tsx",
+        "function": "LogLogChart",
+        "line": 34,
+        "endLine": 283
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 31,
+        "nesting": 3,
+        "deepestLine": 59,
+        "length": 250
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/components/charts/LogLogChart.tsx"
+        ],
+        "lines": [
+          34,
+          283
+        ],
+        "sha256": "01dfcd99d05f2066ee3269810d436519987d2c093cce00bd80f8ca956e03d89e"
+      }
+    },
+    {
+      "id": "COMP-cbb515fb0d34",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "useJobStream.<locals>.onEvent in cockpit/web/src/hooks/useJobStream.ts has cyclomatic complexity 21 (147 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/hooks/useJobStream.ts",
+        "function": "useJobStream.<locals>.onEvent",
+        "line": 157,
+        "endLine": 303
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 21,
+        "nesting": 2,
+        "deepestLine": 233,
+        "length": 147
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/hooks/useJobStream.ts"
+        ],
+        "lines": [
+          157,
+          303
+        ],
+        "sha256": "8b30031bc89a8a3d933b08d73d13f8ce07433c5c71bc4ed46d4132aaa0daf7aa"
+      }
+    },
+    {
+      "id": "COMP-d97f24e9d541",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "evaluateClientRunWarnings in cockpit/web/src/lib/validators.ts has cyclomatic complexity 16 (51 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/lib/validators.ts",
+        "function": "evaluateClientRunWarnings",
+        "line": 450,
+        "endLine": 500
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 16,
+        "nesting": 2,
+        "deepestLine": 458,
+        "length": 51
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/lib/validators.ts"
+        ],
+        "lines": [
+          450,
+          500
+        ],
+        "sha256": "98a70becd8b74fbc6cc2e6d8b9eb1438f6184263559e49723a83fd0f16f1c827"
+      }
+    },
+    {
+      "id": "COMP-1b815119800e",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "parseListSpecCount in cockpit/web/src/lib/validators.ts has cyclomatic complexity 17 (116 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/lib/validators.ts",
+        "function": "parseListSpecCount",
+        "line": 55,
+        "endLine": 170
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 17,
+        "nesting": 3,
+        "deepestLine": 127,
+        "length": 116
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/lib/validators.ts"
+        ],
+        "lines": [
+          55,
+          170
+        ],
+        "sha256": "d6e7220fc4c133ef444ae3b157113d47ce4a71d7242fa71ee06831bdf7b96d18"
+      }
+    },
+    {
+      "id": "COMP-6882178f4b4e",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "validateFibGpuD2 in cockpit/web/src/lib/validators.ts has cyclomatic complexity 52 (187 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/lib/validators.ts",
+        "function": "validateFibGpuD2",
+        "line": 262,
+        "endLine": 448
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 52,
+        "nesting": 3,
+        "deepestLine": 331,
+        "length": 187
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/lib/validators.ts"
+        ],
+        "lines": [
+          262,
+          448
+        ],
+        "sha256": "605becf54cf138dea9c5eb176e7ed2d068d9cdd9fa65114fe3d87087c2be2a41"
+      }
+    },
+    {
+      "id": "COMP-6a05ac1af4c4",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "BenchmarksView in cockpit/web/src/views/BenchmarksView.tsx has cyclomatic complexity 36 (394 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/BenchmarksView.tsx",
+        "function": "BenchmarksView",
+        "line": 34,
+        "endLine": 427
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 36,
+        "nesting": 3,
+        "deepestLine": 79,
+        "length": 394
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/BenchmarksView.tsx"
+        ],
+        "lines": [
+          34,
+          427
+        ],
+        "sha256": "64b17ff741d4d5144a22d3ea0933996d9d876a264a83e4a22d4e5fb5b1c634c3"
+      }
+    },
+    {
+      "id": "COMP-b65e4e15c3db",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "ConformanceView in cockpit/web/src/views/ConformanceView.tsx has cyclomatic complexity 29 (502 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/ConformanceView.tsx",
+        "function": "ConformanceView",
+        "line": 49,
+        "endLine": 550
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 29,
+        "nesting": 0,
+        "deepestLine": 49,
+        "length": 502
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/ConformanceView.tsx"
+        ],
+        "lines": [
+          49,
+          550
+        ],
+        "sha256": "1a5d335512e6387a973aa2c7d1958e9632e3e245bf9df5ea08f3aeeaef495d73"
+      }
+    },
+    {
+      "id": "COMP-595b46fce50d",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "DashboardView in cockpit/web/src/views/DashboardView.tsx has cyclomatic complexity 44 (523 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/DashboardView.tsx",
+        "function": "DashboardView",
+        "line": 37,
+        "endLine": 559
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 44,
+        "nesting": 1,
+        "deepestLine": 61,
+        "length": 523
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/DashboardView.tsx"
+        ],
+        "lines": [
+          37,
+          559
+        ],
+        "sha256": "52be9957958e9b60c6fdaee2843e669f2a0f2245e15fb3da881376e12a995847"
+      }
+    },
+    {
+      "id": "COMP-4c913aac2492",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibCpuExpertView in cockpit/web/src/views/FibCpuExpertView.tsx has cyclomatic complexity 37 (638 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+        "function": "FibCpuExpertView",
+        "line": 65,
+        "endLine": 702
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 37,
+        "nesting": 2,
+        "deepestLine": 120,
+        "length": 638
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibCpuExpertView.tsx"
+        ],
+        "lines": [
+          65,
+          702
+        ],
+        "sha256": "0538a399ce26b79e4bd22bb41bbaf0c2ebbb11a724460c45299cc921dd5a32f6"
+      }
+    },
+    {
+      "id": "COMP-3df9485fb5ea",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibGpuColabView in cockpit/web/src/views/FibGpuColabView.tsx has cyclomatic complexity 39 (680 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+        "function": "FibGpuColabView",
+        "line": 45,
+        "endLine": 724
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 39,
+        "nesting": 2,
+        "deepestLine": 112,
+        "length": 680
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibGpuColabView.tsx"
+        ],
+        "lines": [
+          45,
+          724
+        ],
+        "sha256": "313154305249b24732cd2d19a1d72c952982e1b760d0459b0798f9b275083e51"
+      }
+    },
+    {
+      "id": "COMP-3c212cdb0e8c",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "FibGpuLocalView in cockpit/web/src/views/FibGpuLocalView.tsx has cyclomatic complexity 22 (521 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+        "function": "FibGpuLocalView",
+        "line": 32,
+        "endLine": 552
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 22,
+        "nesting": 0,
+        "deepestLine": 32,
+        "length": 521
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibGpuLocalView.tsx"
+        ],
+        "lines": [
+          32,
+          552
+        ],
+        "sha256": "f014f08231c7a64ca1f7b34fe31590c4d183229ca8767670df16488b7de87655"
+      }
+    },
+    {
+      "id": "COMP-e43d363297b8",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "FibGpuLocalView.<locals>.handleRunLocal in cockpit/web/src/views/FibGpuLocalView.tsx has cyclomatic complexity 17 (62 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+        "function": "FibGpuLocalView.<locals>.handleRunLocal",
+        "line": 95,
+        "endLine": 156
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 17,
+        "nesting": 3,
+        "deepestLine": 139,
+        "length": 62
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibGpuLocalView.tsx"
+        ],
+        "lines": [
+          95,
+          156
+        ],
+        "sha256": "9663ef26ad60aa3efaa5073dc55767c34e4d559a9c6e80600fadca121b77da7e"
+      }
+    },
+    {
+      "id": "COMP-50463e933fb6",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibPolyExpertView in cockpit/web/src/views/FibPolyExpertView.tsx has cyclomatic complexity 35 (576 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibPolyExpertView.tsx",
+        "function": "FibPolyExpertView",
+        "line": 36,
+        "endLine": 611
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 35,
+        "nesting": 0,
+        "deepestLine": 36,
+        "length": 576
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibPolyExpertView.tsx"
+        ],
+        "lines": [
+          36,
+          611
+        ],
+        "sha256": "192facd3ae829943c2a8c6151c7775a11b5fb251d67518b5363878e70021130d"
+      }
+    },
+    {
+      "id": "COMP-662e8c1af141",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibcInspectorView in cockpit/web/src/views/FibcInspectorView.tsx has cyclomatic complexity 40 (591 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+        "function": "FibcInspectorView",
+        "line": 19,
+        "endLine": 609
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 40,
+        "nesting": 2,
+        "deepestLine": 89,
+        "length": 591
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/FibcInspectorView.tsx"
+        ],
+        "lines": [
+          19,
+          609
+        ],
+        "sha256": "b50ca739719a34fd8a0ffae32cd988944d7a7ef4a63a9437bd341322d3a5a5a3"
+      }
+    },
+    {
+      "id": "COMP-fab53390cf63",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "HistoryView in cockpit/web/src/views/HistoryView.tsx has cyclomatic complexity 30 (578 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/HistoryView.tsx",
+        "function": "HistoryView",
+        "line": 20,
+        "endLine": 597
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 30,
+        "nesting": 2,
+        "deepestLine": 87,
+        "length": 578
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/HistoryView.tsx"
+        ],
+        "lines": [
+          20,
+          597
+        ],
+        "sha256": "66add026ce3ad05c165dabf3ff63e3c77a88223d0d17dd42e1ed3b7e0ae342d1"
+      }
+    },
+    {
+      "id": "COMP-3f2cf215260b",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "StudioResultsPanel in cockpit/web/src/views/StudioResultsPanel.tsx has cyclomatic complexity 46 (285 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/StudioResultsPanel.tsx",
+        "function": "StudioResultsPanel",
+        "line": 53,
+        "endLine": 337
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 46,
+        "nesting": 2,
+        "deepestLine": 66,
+        "length": 285
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/StudioResultsPanel.tsx"
+        ],
+        "lines": [
+          53,
+          337
+        ],
+        "sha256": "3909f320866896b935975ddc8e2e7308c2c6a8ab9ef16f65aa6fb089ef05d592"
+      }
+    },
+    {
+      "id": "COMP-be933d1a8f07",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "StudioView in cockpit/web/src/views/StudioView.tsx has cyclomatic complexity 66 (626 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "cockpit/web/src/views/StudioView.tsx",
+        "function": "StudioView",
+        "line": 62,
+        "endLine": 687
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 66,
+        "nesting": 1,
+        "deepestLine": 121,
+        "length": 626
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "lines": [
+          62,
+          687
+        ],
+        "sha256": "70e511eea41bfd4862828170c507f97ab5d29b8dccce70a5cdedf6562d18ad29"
+      }
+    },
+    {
+      "id": "COUP-495e1b675a23",
+      "code": "coupling/concentration",
+      "dimension": "coupling",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibPolyglotte/.build/ts/ntt.js is 1633 lines long (threshold 1500). A file this size is hard to review and to find things in; whether to split it depends on what it is responsible for.",
+      "subject": {
+        "file": "FibPolyglotte/.build/ts/ntt.js"
+      },
+      "evidence": {
+        "reasons": [
+          "file"
+        ],
+        "loc": 1633,
+        "module": "fibpolyglotte",
+        "threshold": {
+          "fileLines": 1500
+        }
+      },
+      "supportedFixes": [
+        "look for groups of functions that are used together and by the same callers; each group can become its own file",
+        "if the file is one cohesive unit (a generated-like table, one long algorithm), accept the finding with that reason"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/.build/ts/ntt.js"
+        ],
+        "sha256": "6639e1df43645c845169e3be03df6c663831cf60d4586e4eef17ff0c18f49ae4"
+      }
+    },
+    {
+      "id": "COUP-8d2df08ea651",
+      "code": "coupling/concentration",
+      "dimension": "coupling",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "FibPolyglotte/ts/src/ntt.ts is 1641 lines long (threshold 1500). A file this size is hard to review and to find things in; whether to split it depends on what it is responsible for.",
+      "subject": {
+        "file": "FibPolyglotte/ts/src/ntt.ts"
+      },
+      "evidence": {
+        "reasons": [
+          "file"
+        ],
+        "loc": 1641,
+        "module": "fibpolyglotte-ts-src",
+        "threshold": {
+          "fileLines": 1500
+        }
+      },
+      "supportedFixes": [
+        "look for groups of functions that are used together and by the same callers; each group can become its own file",
+        "if the file is one cohesive unit (a generated-like table, one long algorithm), accept the finding with that reason"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/ts/src/ntt.ts"
+        ],
+        "sha256": "b185395dcf583fbd79c5feb2b990c3ee4bc537ad103923c8f488c2570abe327e"
+      }
+    },
+    {
+      "id": "COUP-666a0925bbc0",
+      "code": "coupling/concentration",
+      "dimension": "coupling",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "architecture/scripts/build-sad-pdf.mjs is 1765 lines long (threshold 1500). A file this size is hard to review and to find things in; whether to split it depends on what it is responsible for.",
+      "subject": {
+        "file": "architecture/scripts/build-sad-pdf.mjs"
+      },
+      "evidence": {
+        "reasons": [
+          "file"
+        ],
+        "loc": 1765,
+        "module": "architecture-scripts",
+        "threshold": {
+          "fileLines": 1500
+        }
+      },
+      "supportedFixes": [
+        "look for groups of functions that are used together and by the same callers; each group can become its own file",
+        "if the file is one cohesive unit (a generated-like table, one long algorithm), accept the finding with that reason"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "architecture/scripts/build-sad-pdf.mjs"
+        ],
+        "sha256": "72c69740822bc668b28d21f64fe8f01ca7ef6fecf7290b73807f690f5d9f536d"
+      }
+    },
+    {
+      "id": "COUP-f132688e6f4b",
+      "code": "coupling/concentration",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "cockpit/web/src/types: 6 of the other 12 modules depend on it directly or through other modules (50%). It depends on no other module, the usual shape of a shared kernel: keep it small and stable.",
+      "subject": {
+        "module": "cockpit-web-src-types"
+      },
+      "evidence": {
+        "reasons": [
+          "reach"
+        ],
+        "reach": {
+          "dependents": 6,
+          "direct": 5,
+          "dependencies": 0,
+          "modules": 12,
+          "share": 0.5,
+          "sample": [
+            "cockpit-web-src",
+            "cockpit-web-src-api",
+            "cockpit-web-src-components",
+            "cockpit-web-src-hooks",
+            "cockpit-web-src-lib",
+            "cockpit-web-src-views"
+          ]
+        },
+        "threshold": {
+          "reachShare": 0.5,
+          "sizeShare": 0.4,
+          "minModules": 6
+        }
+      },
+      "supportedFixes": [
+        "keep what dependents use small and stable: every change to it has to be checked against all of them",
+        "check whether most dependents need everything in it; a part only one or two modules use can live next to them",
+        "if this concentration is intended (a shared kernel, one cohesive responsibility), accept the finding with that reason"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/types/api.ts",
+          "cockpit/web/src/types/sse.ts"
+        ],
+        "sha256": "4b679025ce20c0861174974203ca15418162dcc9be26497cd825b7564628ae05"
+      }
+    },
+    {
+      "id": "COUP-fe39b13fe4d5",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "cockpit/web/src/components has no entry file: 2 modules import 10 of its 11 files directly (34 imports).",
+      "subject": {
+        "module": "cockpit-web-src-components"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/components/ColabTopbarBanner.tsx",
+          "cockpit/web/src/components/ErrorActionBanner.tsx",
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/ModalDialog.tsx",
+          "cockpit/web/src/components/StatusBadge.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/components/charts/GpuSparkline.tsx",
+          "cockpit/web/src/components/charts/LogLogChart.tsx",
+          "cockpit/web/src/components/charts/MaxRoeGauge.tsx"
+        ],
+        "moduleFiles": 11,
+        "consumers": [
+          "cockpit-web-src",
+          "cockpit-web-src-views"
+        ],
+        "viaEntry": 0,
+        "totalImports": 34,
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "imports": [
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/AppShell.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/ColabTopbarBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/components/charts/BoxBarChart.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 10,
+            "to": "cockpit/web/src/components/charts/LogLogChart.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/ConformanceView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/ConformanceView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/components/charts/GpuSparkline.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ColabTopbarBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/components/ModalDialog.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 9,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/components/charts/MaxRoeGauge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibPolyExpertView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibPolyExpertView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/ModalDialog.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/HistoryView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/HistoryView.tsx",
+            "line": 4,
+            "to": "cockpit/web/src/components/ModalDialog.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/HistoryView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioResultsPanel.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioResultsPanel.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/components/ErrorActionBanner.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/components/LogViewer.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/components/StatusBadge.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 9,
+            "to": "cockpit/web/src/components/charts/GpuSparkline.tsx"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to cockpit/web/src/components that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/components/ColabTopbarBanner.tsx",
+          "cockpit/web/src/components/ErrorActionBanner.tsx",
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/ModalDialog.tsx",
+          "cockpit/web/src/components/StatusBadge.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/components/charts/GpuSparkline.tsx",
+          "cockpit/web/src/components/charts/LogLogChart.tsx",
+          "cockpit/web/src/components/charts/MaxRoeGauge.tsx",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "sha256": "ec009361b3c69f7aa78cb1b0f41f5870f913cfa5b0ab6594c29f72359e3ac67f"
+      }
+    },
+    {
+      "id": "COUP-9ad73a555b4b",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "cockpit/web/src/hooks has no entry file: 3 modules import 4 of its 4 files directly (17 imports).",
+      "subject": {
+        "module": "cockpit-web-src-hooks"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "cockpit/web/src/hooks/useCockpitState.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/hooks/useKeyboardShortcuts.ts",
+          "cockpit/web/src/hooks/useTelemetryStream.ts"
+        ],
+        "moduleFiles": 4,
+        "consumers": [
+          "cockpit-web-src",
+          "cockpit-web-src-components",
+          "cockpit-web-src-views"
+        ],
+        "viaEntry": 0,
+        "totalImports": 17,
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "imports": [
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/hooks/useKeyboardShortcuts.ts"
+          },
+          {
+            "file": "cockpit/web/src/components/AppShell.tsx",
+            "line": 2,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/components/AppShell.tsx",
+            "line": 3,
+            "to": "cockpit/web/src/hooks/useKeyboardShortcuts.ts",
+            "typeOnly": true
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 14,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/ConformanceView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/ConformanceView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/hooks/useJobStream.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/hooks/useTelemetryStream.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 10,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 9,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibPolyExpertView.tsx",
+            "line": 5,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/HistoryView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 10,
+            "to": "cockpit/web/src/hooks/useCockpitState.tsx"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 11,
+            "to": "cockpit/web/src/hooks/useJobStream.ts"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to cockpit/web/src/hooks that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/components/AppShell.tsx",
+          "cockpit/web/src/hooks/useCockpitState.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/hooks/useKeyboardShortcuts.ts",
+          "cockpit/web/src/hooks/useTelemetryStream.ts",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "sha256": "7bbd6ab0a8ee4ce9bc4753ef914c882c0669ec3f490ad2159a169b7117ddb174"
+      }
+    },
+    {
+      "id": "COUP-30752981f389",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "cockpit/web/src/lib has no entry file: 3 modules import 3 of its 3 files directly (18 imports).",
+      "subject": {
+        "module": "cockpit-web-src-lib"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "cockpit/web/src/lib/format.ts",
+          "cockpit/web/src/lib/ringBuffer.ts",
+          "cockpit/web/src/lib/validators.ts"
+        ],
+        "moduleFiles": 3,
+        "consumers": [
+          "cockpit-web-src-components",
+          "cockpit-web-src-hooks",
+          "cockpit-web-src-views"
+        ],
+        "viaEntry": 0,
+        "totalImports": 18,
+        "files": [
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "imports": [
+          {
+            "file": "cockpit/web/src/components/LogViewer.tsx",
+            "line": 1,
+            "to": "cockpit/web/src/lib/ringBuffer.ts",
+            "typeOnly": true
+          },
+          {
+            "file": "cockpit/web/src/components/charts/BoxBarChart.tsx",
+            "line": 1,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/hooks/useJobStream.ts",
+            "line": 3,
+            "to": "cockpit/web/src/lib/ringBuffer.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/BenchmarksView.tsx",
+            "line": 15,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/ConformanceView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/lib/validators.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/DashboardView.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibCpuExpertView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/lib/validators.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuColabView.tsx",
+            "line": 11,
+            "to": "cockpit/web/src/lib/validators.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 10,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibGpuLocalView.tsx",
+            "line": 11,
+            "to": "cockpit/web/src/lib/validators.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibPolyExpertView.tsx",
+            "line": 6,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/FibcInspectorView.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/lib/validators.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/HistoryView.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioResultsPanel.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 12,
+            "to": "cockpit/web/src/lib/format.ts"
+          },
+          {
+            "file": "cockpit/web/src/views/StudioView.tsx",
+            "line": 17,
+            "to": "cockpit/web/src/lib/validators.ts"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to cockpit/web/src/lib that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/components/LogViewer.tsx",
+          "cockpit/web/src/components/charts/BoxBarChart.tsx",
+          "cockpit/web/src/hooks/useJobStream.ts",
+          "cockpit/web/src/lib/format.ts",
+          "cockpit/web/src/lib/ringBuffer.ts",
+          "cockpit/web/src/lib/validators.ts",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/FibCpuExpertView.tsx",
+          "cockpit/web/src/views/FibGpuColabView.tsx",
+          "cockpit/web/src/views/FibGpuLocalView.tsx",
+          "cockpit/web/src/views/FibPolyExpertView.tsx",
+          "cockpit/web/src/views/FibcInspectorView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioResultsPanel.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "sha256": "8363c287594d60976ce4b2e97b2cb143e4434b7cfd27a0e3688faa679691e6fe"
+      }
+    },
+    {
+      "id": "COUP-6d98a4f619fe",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "cockpit/web/src/views has no entry file: 1 module imports 6 of its 12 files directly (6 imports).",
+      "subject": {
+        "module": "cockpit-web-src-views"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/ExpertsView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "moduleFiles": 12,
+        "consumers": [
+          "cockpit-web-src"
+        ],
+        "viaEntry": 0,
+        "totalImports": 6,
+        "files": [
+          "cockpit/web/src/App.tsx"
+        ],
+        "imports": [
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 7,
+            "to": "cockpit/web/src/views/BenchmarksView.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 8,
+            "to": "cockpit/web/src/views/ConformanceView.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 9,
+            "to": "cockpit/web/src/views/DashboardView.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 10,
+            "to": "cockpit/web/src/views/ExpertsView.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 11,
+            "to": "cockpit/web/src/views/HistoryView.tsx"
+          },
+          {
+            "file": "cockpit/web/src/App.tsx",
+            "line": 12,
+            "to": "cockpit/web/src/views/StudioView.tsx"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to cockpit/web/src/views that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cockpit/web/src/App.tsx",
+          "cockpit/web/src/views/BenchmarksView.tsx",
+          "cockpit/web/src/views/ConformanceView.tsx",
+          "cockpit/web/src/views/DashboardView.tsx",
+          "cockpit/web/src/views/ExpertsView.tsx",
+          "cockpit/web/src/views/HistoryView.tsx",
+          "cockpit/web/src/views/StudioView.tsx"
+        ],
+        "sha256": "a005c5e51958f156a6889dab58b9abd94b0bf03b4121ee34a81418e168141295"
+      }
+    },
+    {
+      "id": "COUP-8040786d5212",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "FibPolyglotte has no entry file: 1 module imports 3 of its 10 files directly (3 imports).",
+      "subject": {
+        "module": "fibpolyglotte"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "FibPolyglotte/contracts/bench.ts",
+          "FibPolyglotte/contracts/echelle.ts",
+          "FibPolyglotte/contracts/lancement.ts"
+        ],
+        "moduleFiles": 10,
+        "consumers": [
+          "cockpit-tools"
+        ],
+        "viaEntry": 0,
+        "totalImports": 3,
+        "files": [
+          "cockpit/tools/fibpoly_bridge.ts"
+        ],
+        "imports": [
+          {
+            "file": "cockpit/tools/fibpoly_bridge.ts",
+            "line": 7,
+            "to": "FibPolyglotte/contracts/bench.ts"
+          },
+          {
+            "file": "cockpit/tools/fibpoly_bridge.ts",
+            "line": 14,
+            "to": "FibPolyglotte/contracts/echelle.ts"
+          },
+          {
+            "file": "cockpit/tools/fibpoly_bridge.ts",
+            "line": 24,
+            "to": "FibPolyglotte/contracts/lancement.ts"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to FibPolyglotte that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "FibPolyglotte/contracts/bench.ts",
+          "FibPolyglotte/contracts/echelle.ts",
+          "FibPolyglotte/contracts/lancement.ts",
+          "cockpit/tools/fibpoly_bridge.ts"
+        ],
+        "sha256": "86554d80edfbb946fcf2e12163f48409ffb2256ec071d1c06e1a37c0bb5a255d"
+      }
+    }
+  ]
+}

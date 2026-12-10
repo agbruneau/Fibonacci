@@ -1,0 +1,5037 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "revision": null,
+    "baseRevision": "2ee63b857b180bfe0e388a35f5324adc87c9f4a3",
+    "sourceKind": "working-tree",
+    "root": "FibCPU",
+    "url": "https://github.com/agbruneau/Fibonacci.git",
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "snapshotId": "cdcd2ef096e20d6d2fa868b868acaac1cba2058e3ba97a9ebe94d9c454f161ab"
+  },
+  "rules": [
+    "coupling/import-cycle",
+    "coupling/cycle",
+    "coupling/hub",
+    "coupling/concentration",
+    "coupling/internal-leak",
+    "complexity/function"
+  ],
+  "summary": {
+    "errors": 0,
+    "warnings": 2,
+    "info": 17,
+    "suppressed": 0
+  },
+  "analysis": {
+    "analyzer": {
+      "name": "@archify/code-analysis",
+      "version": "0.1.0-dev.1"
+    },
+    "language": "go",
+    "adapter": "go-parser@1.27.4",
+    "adapterRevision": 7,
+    "configDigest": "6352ac7c60ad60d648d6bc7c05bf1960a6db7ad20370d972b422f9e8c9d446a2",
+    "ruleVersions": {
+      "complexity/function": 1,
+      "coupling/concentration": 1,
+      "coupling/cycle": 2,
+      "coupling/hub": 1,
+      "coupling/import-cycle": 3,
+      "coupling/internal-leak": 1
+    },
+    "goBuildScope": {
+      "goos": "windows",
+      "goarch": "amd64",
+      "cgo": false,
+      "tests": true,
+      "tags": [],
+      "releaseTags": [
+        "go1.1",
+        "go1.10",
+        "go1.11",
+        "go1.12",
+        "go1.13",
+        "go1.14",
+        "go1.15",
+        "go1.16",
+        "go1.17",
+        "go1.18",
+        "go1.19",
+        "go1.2",
+        "go1.20",
+        "go1.21",
+        "go1.22",
+        "go1.23",
+        "go1.24",
+        "go1.25",
+        "go1.26",
+        "go1.27",
+        "go1.3",
+        "go1.4",
+        "go1.5",
+        "go1.6",
+        "go1.7",
+        "go1.8",
+        "go1.9"
+      ],
+      "toolTags": [
+        "amd64.v1",
+        "goexperiment.dwarf5",
+        "goexperiment.greenteagc",
+        "goexperiment.jsonv2",
+        "goexperiment.randomizedheapbase64",
+        "goexperiment.regabiargs",
+        "goexperiment.regabiwrappers",
+        "goexperiment.sizespecializedmalloc"
+      ]
+    },
+    "coverage": {
+      "files": 128,
+      "excludedRoles": [
+        "generated",
+        "test"
+      ],
+      "parseErrors": []
+    }
+  },
+  "diagnostics": [
+    {
+      "id": "COMP-fbb7be6ff95f",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "fourierRecursiveUnified in internal/bigfft/fft_recursion.go has cyclomatic complexity 16 (50 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "internal/bigfft/fft_recursion.go",
+        "function": "fourierRecursiveUnified",
+        "line": 382,
+        "endLine": 431
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 16,
+        "nesting": 2,
+        "deepestLine": 402,
+        "length": 50
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/bigfft/fft_recursion.go"
+        ],
+        "lines": [
+          382,
+          431
+        ],
+        "sha256": "9433a3051eb776b300809c678beb4609220a1187fc15defdfb3f261a2b728075"
+      }
+    },
+    {
+      "id": "COMP-2e478d2fefa7",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "AppConfig.Validate in internal/config/config.go has cyclomatic complexity 27 (112 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "internal/config/config.go",
+        "function": "AppConfig.Validate",
+        "line": 239,
+        "endLine": 350
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 25,
+          "nesting": 6
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 27,
+        "nesting": 2,
+        "deepestLine": 289,
+        "length": 112
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/config/config.go"
+        ],
+        "lines": [
+          239,
+          350
+        ],
+        "sha256": "109e2fb7b14211fe30b551acc2746cab638c3e25c14a045afd19d15d136de8cf"
+      }
+    },
+    {
+      "id": "COMP-7d5bf88f2cd5",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "CalculatePair in internal/fibonacci/list.go has cyclomatic complexity 15 (77 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "internal/fibonacci/list.go",
+        "function": "CalculatePair",
+        "line": 29,
+        "endLine": 105
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 15,
+        "nesting": 2,
+        "deepestLine": 52,
+        "length": 77
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/fibonacci/list.go"
+        ],
+        "lines": [
+          29,
+          105
+        ],
+        "sha256": "96081c73d24f8838db3b80c127fac35ef0298cc0b124dc0f6cfdacffd31833e0"
+      }
+    },
+    {
+      "id": "COMP-2899a50ae64f",
+      "code": "complexity/function",
+      "dimension": "complexity",
+      "severity": "info",
+      "confidence": 1,
+      "message": "Model.Update in internal/tui/model.go has cyclomatic complexity 21 (66 lines). More independent paths make it harder to read and to test fully; this is a maintenance signal, not a defect.",
+      "subject": {
+        "file": "internal/tui/model.go",
+        "function": "Model.Update",
+        "line": 103,
+        "endLine": 168
+      },
+      "evidence": {
+        "threshold": {
+          "complexity": 15,
+          "nesting": 5
+        },
+        "thresholds": {
+          "info": {
+            "complexity": 15,
+            "nesting": 5
+          },
+          "warning": {
+            "complexity": 25,
+            "nesting": 6
+          }
+        },
+        "complexity": 21,
+        "nesting": 2,
+        "deepestLine": 121,
+        "length": 66
+      },
+      "supportedFixes": [
+        "start at the deepest nested block: extract it into a named helper with its own tests",
+        "replace long if/elif chains on one value with a lookup table or dispatch",
+        "return early for edge cases so the main path is not nested",
+        "if the branching is inherent, raise the threshold in the analysis config rather than splitting artificially"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/tui/model.go"
+        ],
+        "lines": [
+          103,
+          168
+        ],
+        "sha256": "28f5559e4ad0eb882f12c906268256238c6e71ee551a425881a3f2e5ac2e7524"
+      }
+    },
+    {
+      "id": "COUP-d5f44583d727",
+      "code": "coupling/concentration",
+      "dimension": "coupling",
+      "severity": "warning",
+      "confidence": 1,
+      "message": "internal/bigfft/fft_poly.go is 1564 lines long (threshold 1500). A file this size is hard to review and to find things in; whether to split it depends on what it is responsible for.",
+      "subject": {
+        "file": "internal/bigfft/fft_poly.go"
+      },
+      "evidence": {
+        "reasons": [
+          "file"
+        ],
+        "loc": 1564,
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft",
+        "threshold": {
+          "fileLines": 1500
+        }
+      },
+      "supportedFixes": [
+        "look for groups of functions that are used together and by the same callers; each group can become its own file",
+        "if the file is one cohesive unit (a generated-like table, one long algorithm), accept the finding with that reason"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/bigfft/fft_poly.go"
+        ],
+        "sha256": "d4a103b11c45b3cb38a1730551a59d2a77d9873c3a8efc70291dea9d8df77e88"
+      }
+    },
+    {
+      "id": "COUP-ea3413129730",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/app has no entry file: 1 module imports 6 of its 6 files directly (6 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-app"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/app/doc.go",
+          "internal/app/logging.go",
+          "internal/app/profiling.go",
+          "internal/app/version.go"
+        ],
+        "moduleFiles": 6,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc"
+        ],
+        "viaEntry": 0,
+        "totalImports": 6,
+        "files": [
+          "cmd/fibcalc/main.go"
+        ],
+        "imports": [
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/app.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/calculate.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/doc.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/logging.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/profiling.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 10,
+            "to": "internal/app/version.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/app that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cmd/fibcalc/main.go",
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/app/doc.go",
+          "internal/app/logging.go",
+          "internal/app/profiling.go",
+          "internal/app/version.go"
+        ],
+        "sha256": "6b478e7665b0637fbf778655a35ead1db0e53308ed7407e2bf0d397c692a6360"
+      }
+    },
+    {
+      "id": "COUP-656533ba42d4",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors has no entry file: 8 modules import 3 of its 3 files directly (45 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-apperrors"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/apperrors/doc.go",
+          "internal/apperrors/errors.go",
+          "internal/apperrors/handler.go"
+        ],
+        "moduleFiles": 3,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-cmd-fibcalc",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+        ],
+        "viaEntry": 0,
+        "totalImports": 45,
+        "files": [
+          "cmd/fibcalc/main.go",
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/calibration/calibration.go",
+          "internal/cli/status.go",
+          "internal/config/config.go",
+          "internal/config/env.go",
+          "internal/config/validator.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/tui/bridge.go",
+          "internal/tui/commands.go",
+          "internal/tui/handlers.go",
+          "internal/tui/model.go"
+        ],
+        "imports": [
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 11,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 11,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "cmd/fibcalc/main.go",
+            "line": 11,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 13,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 13,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 13,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 10,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 10,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 10,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 12,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 12,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 12,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/cli/status.go",
+            "line": 12,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/cli/status.go",
+            "line": 12,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/cli/status.go",
+            "line": 12,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 13,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 13,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 13,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/config/env.go",
+            "line": 14,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/config/env.go",
+            "line": 14,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/config/env.go",
+            "line": 14,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 6,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 6,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 6,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 10,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 10,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 10,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 11,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 11,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 11,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 15,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 15,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 15,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 12,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 12,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 12,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 18,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 18,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 18,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 11,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 11,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 11,
+            "to": "internal/apperrors/handler.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 10,
+            "to": "internal/apperrors/doc.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 10,
+            "to": "internal/apperrors/errors.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 10,
+            "to": "internal/apperrors/handler.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "cmd/fibcalc/main.go",
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/apperrors/doc.go",
+          "internal/apperrors/errors.go",
+          "internal/apperrors/handler.go",
+          "internal/calibration/calibration.go",
+          "internal/cli/status.go",
+          "internal/config/config.go",
+          "internal/config/env.go",
+          "internal/config/validator.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/tui/bridge.go",
+          "internal/tui/commands.go",
+          "internal/tui/handlers.go",
+          "internal/tui/model.go"
+        ],
+        "sha256": "2ec53e40ccc2b710e51eaef1ecb590b2a2e7e90901901eb6316d6855bd8a7790"
+      }
+    },
+    {
+      "id": "COUP-07b2c1fbb455",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft has no entry file: 2 modules import 15 of its 15 files directly (120 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-bigfft"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/bigfft/allocator.go",
+          "internal/bigfft/arith.go",
+          "internal/bigfft/arith_decl.go",
+          "internal/bigfft/bump.go",
+          "internal/bigfft/doc.go",
+          "internal/bigfft/fermat.go",
+          "internal/bigfft/fft.go",
+          "internal/bigfft/fft_cache.go",
+          "internal/bigfft/fft_core.go",
+          "internal/bigfft/fft_poly.go",
+          "internal/bigfft/fft_recursion.go",
+          "internal/bigfft/memory_est.go",
+          "internal/bigfft/pool.go",
+          "internal/bigfft/pool_warming.go",
+          "internal/bigfft/scientific.go"
+        ],
+        "moduleFiles": 15,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci"
+        ],
+        "viaEntry": 0,
+        "totalImports": 120,
+        "files": [
+          "internal/calibration/microbench.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft.go",
+          "internal/fibonacci/matrix_ops.go",
+          "internal/fibonacci/matrix_types.go",
+          "internal/fibonacci/options.go",
+          "internal/fibonacci/scientific.go",
+          "internal/fibonacci/strategy.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 12,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 12,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/fft.go",
+            "line": 8,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_ops.go",
+            "line": 10,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_types.go",
+            "line": 8,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/options.go",
+            "line": 10,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/scientific.go",
+            "line": 6,
+            "to": "internal/bigfft/scientific.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/allocator.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/arith.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/arith_decl.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/bump.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fermat.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fft.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fft_cache.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fft_core.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fft_poly.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/fft_recursion.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/memory_est.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/pool.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/pool_warming.go"
+          },
+          {
+            "file": "internal/fibonacci/strategy.go",
+            "line": 11,
+            "to": "internal/bigfft/scientific.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/bigfft/allocator.go",
+          "internal/bigfft/arith.go",
+          "internal/bigfft/arith_decl.go",
+          "internal/bigfft/bump.go",
+          "internal/bigfft/doc.go",
+          "internal/bigfft/fermat.go",
+          "internal/bigfft/fft.go",
+          "internal/bigfft/fft_cache.go",
+          "internal/bigfft/fft_core.go",
+          "internal/bigfft/fft_poly.go",
+          "internal/bigfft/fft_recursion.go",
+          "internal/bigfft/memory_est.go",
+          "internal/bigfft/pool.go",
+          "internal/bigfft/pool_warming.go",
+          "internal/bigfft/scientific.go",
+          "internal/calibration/microbench.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft.go",
+          "internal/fibonacci/matrix_ops.go",
+          "internal/fibonacci/matrix_types.go",
+          "internal/fibonacci/options.go",
+          "internal/fibonacci/scientific.go",
+          "internal/fibonacci/strategy.go"
+        ],
+        "sha256": "f02fb321846fd46a68354b42a0d9f26660749d89b5300cbd9c7bb49a3bee4cc0"
+      }
+    },
+    {
+      "id": "COUP-a7be879c95c4",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/calibration has no entry file: 2 modules import 11 of its 11 files directly (22 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-calibration"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/calibration/adaptive.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/doc.go",
+          "internal/calibration/io.go",
+          "internal/calibration/microbench.go",
+          "internal/calibration/profile.go",
+          "internal/calibration/reporter.go",
+          "internal/calibration/runner.go",
+          "internal/calibration/strategy.go",
+          "internal/calibration/strategy_complete.go",
+          "internal/calibration/strategy_fast.go"
+        ],
+        "moduleFiles": 11,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli"
+        ],
+        "viaEntry": 0,
+        "totalImports": 22,
+        "files": [
+          "internal/app/app.go",
+          "internal/cli/calibration_reporter.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/adaptive.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/calibration.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/io.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/microbench.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/profile.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/reporter.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/runner.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/strategy.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/strategy_complete.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 14,
+            "to": "internal/calibration/strategy_fast.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/adaptive.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/calibration.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/doc.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/io.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/microbench.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/profile.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/reporter.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/runner.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/strategy.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/strategy_complete.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 11,
+            "to": "internal/calibration/strategy_fast.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/calibration that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/calibration/adaptive.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/doc.go",
+          "internal/calibration/io.go",
+          "internal/calibration/microbench.go",
+          "internal/calibration/profile.go",
+          "internal/calibration/reporter.go",
+          "internal/calibration/runner.go",
+          "internal/calibration/strategy.go",
+          "internal/calibration/strategy_complete.go",
+          "internal/calibration/strategy_fast.go",
+          "internal/cli/calibration_reporter.go"
+        ],
+        "sha256": "385a01ca0aaeb61712340284f820c516f4c18f0959069c4b9486744bb34e8ffc"
+      }
+    },
+    {
+      "id": "COUP-49c22a8ae150",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli has no entry file: 1 module imports 8 of its 8 files directly (16 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-cli"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/cli/calculate.go",
+          "internal/cli/calibration_reporter.go",
+          "internal/cli/display.go",
+          "internal/cli/doc.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/cli/status.go",
+          "internal/cli/ui.go"
+        ],
+        "moduleFiles": 8,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app"
+        ],
+        "viaEntry": 0,
+        "totalImports": 16,
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/calculate.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/calibration_reporter.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/display.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/list.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/presenter.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/status.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 15,
+            "to": "internal/cli/ui.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/calculate.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/calibration_reporter.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/display.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/list.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/presenter.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/status.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 11,
+            "to": "internal/cli/ui.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/cli that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/cli/calculate.go",
+          "internal/cli/calibration_reporter.go",
+          "internal/cli/display.go",
+          "internal/cli/doc.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/cli/status.go",
+          "internal/cli/ui.go"
+        ],
+        "sha256": "64a3c055cc384015490a6c4f76a493e01eceed3a51a73c900e319d80985cdb9a"
+      }
+    },
+    {
+      "id": "COUP-94babd5f51de",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/cli/completion has no entry file: 1 module imports 8 of its 8 files directly (8 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-cli-completion"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/cli/completion/bash.go",
+          "internal/cli/completion/completion.go",
+          "internal/cli/completion/doc.go",
+          "internal/cli/completion/escape.go",
+          "internal/cli/completion/fish.go",
+          "internal/cli/completion/powershell.go",
+          "internal/cli/completion/registry.go",
+          "internal/cli/completion/zsh.go"
+        ],
+        "moduleFiles": 8,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app"
+        ],
+        "viaEntry": 0,
+        "totalImports": 8,
+        "files": [
+          "internal/app/app.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/bash.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/completion.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/escape.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/fish.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/powershell.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/registry.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 16,
+            "to": "internal/cli/completion/zsh.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/cli/completion that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/cli/completion/bash.go",
+          "internal/cli/completion/completion.go",
+          "internal/cli/completion/doc.go",
+          "internal/cli/completion/escape.go",
+          "internal/cli/completion/fish.go",
+          "internal/cli/completion/powershell.go",
+          "internal/cli/completion/registry.go",
+          "internal/cli/completion/zsh.go"
+        ],
+        "sha256": "436e781ace2f216ae941a60cc2745757a37dc499d7c41a3188ab0aaf83c4ca8a"
+      }
+    },
+    {
+      "id": "COUP-c4ca56ce5a71",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/config has no entry file: 4 modules import 8 of its 8 files directly (112 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-config"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/config/config.go",
+          "internal/config/doc.go",
+          "internal/config/env.go",
+          "internal/config/hardware.go",
+          "internal/config/list.go",
+          "internal/config/thresholds.go",
+          "internal/config/usage.go",
+          "internal/config/validator.go"
+        ],
+        "moduleFiles": 8,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+        ],
+        "viaEntry": 0,
+        "totalImports": 112,
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/calibration/adaptive.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/io.go",
+          "internal/calibration/microbench.go",
+          "internal/calibration/profile.go",
+          "internal/calibration/strategy.go",
+          "internal/cli/calculate.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/tui/commands.go",
+          "internal/tui/logs.go",
+          "internal/tui/model.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 17,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 12,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/adaptive.go",
+            "line": 8,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 14,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/io.go",
+            "line": 12,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/microbench.go",
+            "line": 14,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/profile.go",
+            "line": 13,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 16,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 9,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 34,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 10,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 19,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 13,
+            "to": "internal/config/validator.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/config.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/doc.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/env.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/hardware.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/list.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/thresholds.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/usage.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 11,
+            "to": "internal/config/validator.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/config that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/calibration/adaptive.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/io.go",
+          "internal/calibration/microbench.go",
+          "internal/calibration/profile.go",
+          "internal/calibration/strategy.go",
+          "internal/cli/calculate.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/config/config.go",
+          "internal/config/doc.go",
+          "internal/config/env.go",
+          "internal/config/hardware.go",
+          "internal/config/list.go",
+          "internal/config/thresholds.go",
+          "internal/config/usage.go",
+          "internal/config/validator.go",
+          "internal/tui/commands.go",
+          "internal/tui/logs.go",
+          "internal/tui/model.go"
+        ],
+        "sha256": "96f6f47e96bf74dd009131f0f59062a47942b4ecea7b3c60f135cfe8b9a2d04d"
+      }
+    },
+    {
+      "id": "COUP-d684ae8411f2",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibc has no entry file: 1 module imports 3 of its 3 files directly (6 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-fibc"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/fibc/doc.go",
+          "internal/fibc/format.go",
+          "internal/fibc/limbs_64.go"
+        ],
+        "moduleFiles": 3,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli"
+        ],
+        "viaEntry": 0,
+        "totalImports": 6,
+        "files": [
+          "internal/cli/display.go",
+          "internal/cli/list.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/cli/display.go",
+            "line": 35,
+            "to": "internal/fibc/doc.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 35,
+            "to": "internal/fibc/format.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 35,
+            "to": "internal/fibc/limbs_64.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 11,
+            "to": "internal/fibc/doc.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 11,
+            "to": "internal/fibc/format.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 11,
+            "to": "internal/fibc/limbs_64.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/fibc that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/fibc/doc.go",
+          "internal/fibc/format.go",
+          "internal/fibc/limbs_64.go"
+        ],
+        "sha256": "e456ede9463a9b411a711277b640597e7f0d424bd28f61b421538a9ea50a8b4d"
+      }
+    },
+    {
+      "id": "COUP-14b19fc4260f",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci has no entry file: 3 modules import 18 of its 18 files directly (198 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/common.go",
+          "internal/fibonacci/constants.go",
+          "internal/fibonacci/doc.go",
+          "internal/fibonacci/doubling_framework.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft.go",
+          "internal/fibonacci/fft_based.go",
+          "internal/fibonacci/list.go",
+          "internal/fibonacci/matrix.go",
+          "internal/fibonacci/matrix_framework.go",
+          "internal/fibonacci/matrix_ops.go",
+          "internal/fibonacci/matrix_types.go",
+          "internal/fibonacci/options.go",
+          "internal/fibonacci/registry.go",
+          "internal/fibonacci/scientific.go",
+          "internal/fibonacci/strategy.go",
+          "internal/fibonacci/testing.go"
+        ],
+        "moduleFiles": 18,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration"
+        ],
+        "viaEntry": 0,
+        "totalImports": 198,
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/runner.go",
+          "internal/calibration/strategy.go",
+          "internal/calibration/strategy_complete.go",
+          "internal/orchestration/calculator_selection.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/scientific.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 18,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 13,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 15,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/calibration/runner.go",
+            "line": 9,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/calibration/strategy.go",
+            "line": 17,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/calibration/strategy_complete.go",
+            "line": 13,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/orchestration/calculator_selection.go",
+            "line": 4,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 9,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/orchestration/list.go",
+            "line": 9,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 17,
+            "to": "internal/fibonacci/testing.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/calculator.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/common.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/constants.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/doc.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/doubling_framework.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/fastdoubling.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/fft.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/fft_based.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/list.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/matrix.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/matrix_framework.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/matrix_ops.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/matrix_types.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/options.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/registry.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/scientific.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/strategy.go"
+          },
+          {
+            "file": "internal/orchestration/scientific.go",
+            "line": 6,
+            "to": "internal/fibonacci/testing.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/calibration/calibration.go",
+          "internal/calibration/runner.go",
+          "internal/calibration/strategy.go",
+          "internal/calibration/strategy_complete.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/common.go",
+          "internal/fibonacci/constants.go",
+          "internal/fibonacci/doc.go",
+          "internal/fibonacci/doubling_framework.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft.go",
+          "internal/fibonacci/fft_based.go",
+          "internal/fibonacci/list.go",
+          "internal/fibonacci/matrix.go",
+          "internal/fibonacci/matrix_framework.go",
+          "internal/fibonacci/matrix_ops.go",
+          "internal/fibonacci/matrix_types.go",
+          "internal/fibonacci/options.go",
+          "internal/fibonacci/registry.go",
+          "internal/fibonacci/scientific.go",
+          "internal/fibonacci/strategy.go",
+          "internal/fibonacci/testing.go",
+          "internal/orchestration/calculator_selection.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/scientific.go"
+        ],
+        "sha256": "a364321b933ff30b5a40f74f8357e9ba7714e0b4db4b90f13eda4594aa708bba"
+      }
+    },
+    {
+      "id": "COUP-cc64bf1dee76",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory has no entry file: 4 modules import 4 of its 4 files directly (28 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci-memory"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/fibonacci/memory/arena.go",
+          "internal/fibonacci/memory/budget.go",
+          "internal/fibonacci/memory/doc.go",
+          "internal/fibonacci/memory/gc_control.go"
+        ],
+        "moduleFiles": 4,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-config",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration"
+        ],
+        "viaEntry": 0,
+        "totalImports": 28,
+        "files": [
+          "internal/app/calculate.go",
+          "internal/config/config.go",
+          "internal/config/validator.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/list.go",
+          "internal/orchestration/orchestrator.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/calculate.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/config/config.go",
+            "line": 14,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 7,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 7,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 7,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/config/validator.go",
+            "line": 7,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 13,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 13,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 13,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 13,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/list.go",
+            "line": 12,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 18,
+            "to": "internal/fibonacci/memory/arena.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 18,
+            "to": "internal/fibonacci/memory/budget.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 18,
+            "to": "internal/fibonacci/memory/doc.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 18,
+            "to": "internal/fibonacci/memory/gc_control.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/calculate.go",
+          "internal/config/config.go",
+          "internal/config/validator.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/list.go",
+          "internal/fibonacci/memory/arena.go",
+          "internal/fibonacci/memory/budget.go",
+          "internal/fibonacci/memory/doc.go",
+          "internal/fibonacci/memory/gc_control.go",
+          "internal/orchestration/orchestrator.go"
+        ],
+        "sha256": "5248920873eefd44e900922d9cbaf6c8310f12567c4e614b543670ddd4c5d912"
+      }
+    },
+    {
+      "id": "COUP-fa55ababce85",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/format has no entry file: 2 modules import 4 of its 4 files directly (36 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-format"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/format/doc.go",
+          "internal/format/duration.go",
+          "internal/format/eta.go",
+          "internal/format/numbers.go"
+        ],
+        "moduleFiles": 4,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+        ],
+        "viaEntry": 0,
+        "totalImports": 36,
+        "files": [
+          "internal/cli/calculate.go",
+          "internal/cli/calibration_reporter.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/tui/chart.go",
+          "internal/tui/header.go",
+          "internal/tui/logs.go",
+          "internal/tui/metrics.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 10,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 10,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 10,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/cli/calculate.go",
+            "line": 10,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 12,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 12,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 12,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/cli/calibration_reporter.go",
+            "line": 12,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 36,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 36,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 36,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 36,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 12,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 12,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 12,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 12,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 10,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 10,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 10,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 10,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/tui/chart.go",
+            "line": 10,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/tui/chart.go",
+            "line": 10,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/tui/chart.go",
+            "line": 10,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/tui/chart.go",
+            "line": 10,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/tui/header.go",
+            "line": 10,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/tui/header.go",
+            "line": 10,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/tui/header.go",
+            "line": 10,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/tui/header.go",
+            "line": 10,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 14,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 14,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 14,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 14,
+            "to": "internal/format/numbers.go"
+          },
+          {
+            "file": "internal/tui/metrics.go",
+            "line": 10,
+            "to": "internal/format/doc.go"
+          },
+          {
+            "file": "internal/tui/metrics.go",
+            "line": 10,
+            "to": "internal/format/duration.go"
+          },
+          {
+            "file": "internal/tui/metrics.go",
+            "line": 10,
+            "to": "internal/format/eta.go"
+          },
+          {
+            "file": "internal/tui/metrics.go",
+            "line": 10,
+            "to": "internal/format/numbers.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/format that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/cli/calculate.go",
+          "internal/cli/calibration_reporter.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/format/doc.go",
+          "internal/format/duration.go",
+          "internal/format/eta.go",
+          "internal/format/numbers.go",
+          "internal/tui/chart.go",
+          "internal/tui/header.go",
+          "internal/tui/logs.go",
+          "internal/tui/metrics.go"
+        ],
+        "sha256": "674de2a39222dadd1b1e32dad227fa5c2d9f0be735404a90f4dd8af009b748ff"
+      }
+    },
+    {
+      "id": "COUP-f0f6bc8afb05",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration has no entry file: 3 modules import 7 of its 7 files directly (77 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/orchestration/calculator_selection.go",
+          "internal/orchestration/doc.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/progress.go",
+          "internal/orchestration/scientific.go"
+        ],
+        "moduleFiles": 7,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+        ],
+        "viaEntry": 0,
+        "totalImports": 77,
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/tui/bridge.go",
+          "internal/tui/commands.go",
+          "internal/tui/handlers.go",
+          "internal/tui/logs.go",
+          "internal/tui/messages.go",
+          "internal/tui/model.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 19,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/app/calculate.go",
+            "line": 15,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 38,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/cli/list.go",
+            "line": 13,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/cli/presenter.go",
+            "line": 11,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 13,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/commands.go",
+            "line": 20,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/handlers.go",
+            "line": 13,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/logs.go",
+            "line": 15,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/messages.go",
+            "line": 7,
+            "to": "internal/orchestration/scientific.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/calculator_selection.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/doc.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/interfaces.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/list.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/orchestrator.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/progress.go"
+          },
+          {
+            "file": "internal/tui/model.go",
+            "line": 12,
+            "to": "internal/orchestration/scientific.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/app/calculate.go",
+          "internal/cli/display.go",
+          "internal/cli/list.go",
+          "internal/cli/presenter.go",
+          "internal/orchestration/calculator_selection.go",
+          "internal/orchestration/doc.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/list.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/progress.go",
+          "internal/orchestration/scientific.go",
+          "internal/tui/bridge.go",
+          "internal/tui/commands.go",
+          "internal/tui/handlers.go",
+          "internal/tui/logs.go",
+          "internal/tui/messages.go",
+          "internal/tui/model.go"
+        ],
+        "sha256": "745d1a20accac1bf6355262c8bef4d0761dd55ed85e645f5ace065ae6d9e460f"
+      }
+    },
+    {
+      "id": "COUP-8b013f21b565",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/progress has no entry file: 5 modules import 4 of its 4 files directly (52 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-progress"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/progress/doc.go",
+          "internal/progress/observer.go",
+          "internal/progress/observers.go",
+          "internal/progress/progress.go"
+        ],
+        "moduleFiles": 4,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-calibration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-cli",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-fibonacci",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-orchestration",
+          "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+        ],
+        "viaEntry": 0,
+        "totalImports": 52,
+        "files": [
+          "internal/calibration/calibration.go",
+          "internal/cli/display.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/doubling_framework.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft_based.go",
+          "internal/fibonacci/matrix.go",
+          "internal/fibonacci/matrix_framework.go",
+          "internal/fibonacci/testing.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/progress.go",
+          "internal/tui/bridge.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 16,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 16,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 16,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/calibration/calibration.go",
+            "line": 16,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 39,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 39,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 39,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/cli/display.go",
+            "line": 39,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 13,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 13,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 13,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/calculator.go",
+            "line": 13,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/doubling_framework.go",
+            "line": 13,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/doubling_framework.go",
+            "line": 13,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/doubling_framework.go",
+            "line": 13,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/doubling_framework.go",
+            "line": 13,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 14,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 14,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 14,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/fastdoubling.go",
+            "line": 14,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/fft_based.go",
+            "line": 8,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/fft_based.go",
+            "line": 8,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/fft_based.go",
+            "line": 8,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/fft_based.go",
+            "line": 8,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix.go",
+            "line": 7,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix.go",
+            "line": 7,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix.go",
+            "line": 7,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix.go",
+            "line": 7,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_framework.go",
+            "line": 13,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_framework.go",
+            "line": 13,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_framework.go",
+            "line": 13,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/matrix_framework.go",
+            "line": 13,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/fibonacci/testing.go",
+            "line": 8,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/fibonacci/testing.go",
+            "line": 8,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/fibonacci/testing.go",
+            "line": 8,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/fibonacci/testing.go",
+            "line": 8,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 10,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 10,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 10,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/orchestration/interfaces.go",
+            "line": 10,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 19,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 19,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 19,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/orchestration/orchestrator.go",
+            "line": 19,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/orchestration/progress.go",
+            "line": 7,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/orchestration/progress.go",
+            "line": 7,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/orchestration/progress.go",
+            "line": 7,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/orchestration/progress.go",
+            "line": 7,
+            "to": "internal/progress/progress.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 14,
+            "to": "internal/progress/doc.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 14,
+            "to": "internal/progress/observer.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 14,
+            "to": "internal/progress/observers.go"
+          },
+          {
+            "file": "internal/tui/bridge.go",
+            "line": 14,
+            "to": "internal/progress/progress.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/progress that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/calibration/calibration.go",
+          "internal/cli/display.go",
+          "internal/fibonacci/calculator.go",
+          "internal/fibonacci/doubling_framework.go",
+          "internal/fibonacci/fastdoubling.go",
+          "internal/fibonacci/fft_based.go",
+          "internal/fibonacci/matrix.go",
+          "internal/fibonacci/matrix_framework.go",
+          "internal/fibonacci/testing.go",
+          "internal/orchestration/interfaces.go",
+          "internal/orchestration/orchestrator.go",
+          "internal/orchestration/progress.go",
+          "internal/progress/doc.go",
+          "internal/progress/observer.go",
+          "internal/progress/observers.go",
+          "internal/progress/progress.go",
+          "internal/tui/bridge.go"
+        ],
+        "sha256": "ef69a8696dddb247d7b9ae7cf6e4278bb578b548fb7b6c531b5266fea9fe58ee"
+      }
+    },
+    {
+      "id": "COUP-500ca9ddaa35",
+      "code": "coupling/internal-leak",
+      "dimension": "coupling",
+      "severity": "info",
+      "confidence": 1,
+      "message": "github.com/agbruneau/Fibonacci/FibCPU/internal/tui has no entry file: 1 module imports 16 of its 16 files directly (16 imports).",
+      "subject": {
+        "module": "github-com-agbruneau-fibonacci-fibcpu-internal-tui"
+      },
+      "evidence": {
+        "entries": [],
+        "entrySource": "none",
+        "internalFiles": [
+          "internal/tui/bridge.go",
+          "internal/tui/chart.go",
+          "internal/tui/commands.go",
+          "internal/tui/doc.go",
+          "internal/tui/footer.go",
+          "internal/tui/handlers.go",
+          "internal/tui/header.go",
+          "internal/tui/keymap.go",
+          "internal/tui/layout.go",
+          "internal/tui/logs.go",
+          "internal/tui/messages.go",
+          "internal/tui/metrics.go",
+          "internal/tui/model.go",
+          "internal/tui/ringbuffer.go",
+          "internal/tui/sparkline.go",
+          "internal/tui/styles.go"
+        ],
+        "moduleFiles": 16,
+        "consumers": [
+          "github-com-agbruneau-fibonacci-fibcpu-internal-app"
+        ],
+        "viaEntry": 0,
+        "totalImports": 16,
+        "files": [
+          "internal/app/app.go"
+        ],
+        "imports": [
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/bridge.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/chart.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/commands.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/doc.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/footer.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/handlers.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/header.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/keymap.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/layout.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/logs.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/messages.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/metrics.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/model.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/ringbuffer.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/sparkline.go"
+          },
+          {
+            "file": "internal/app/app.go",
+            "line": 20,
+            "to": "internal/tui/styles.go"
+          }
+        ],
+        "threshold": {
+          "minFiles": 3
+        }
+      },
+      "supportedFixes": [
+        "add an entry file to github.com/agbruneau/Fibonacci/FibCPU/internal/tui that re-exports what other modules use, and import from it",
+        "if deep imports are the project convention, set rules.coupling.internalLeak.entries or ignore the rule in the analysis config"
+      ],
+      "evidenceDigest": {
+        "files": [
+          "internal/app/app.go",
+          "internal/tui/bridge.go",
+          "internal/tui/chart.go",
+          "internal/tui/commands.go",
+          "internal/tui/doc.go",
+          "internal/tui/footer.go",
+          "internal/tui/handlers.go",
+          "internal/tui/header.go",
+          "internal/tui/keymap.go",
+          "internal/tui/layout.go",
+          "internal/tui/logs.go",
+          "internal/tui/messages.go",
+          "internal/tui/metrics.go",
+          "internal/tui/model.go",
+          "internal/tui/ringbuffer.go",
+          "internal/tui/sparkline.go",
+          "internal/tui/styles.go"
+        ],
+        "sha256": "4cf755c1f8da3ba1560462dd8c19a558aeff4d90e6c53eed14265a1426d0406f"
+      }
+    }
+  ]
+}
