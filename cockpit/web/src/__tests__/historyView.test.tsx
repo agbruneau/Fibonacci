@@ -271,4 +271,92 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       );
     });
   });
+
+  it("colab_run_in_history_opens_colab_expert_instead_of_broken_studio_replay", async () => {
+    const colabJob: JobRecord = {
+      id: "0194-colab-job-3",
+      kind: "run",
+      state: "succeeded",
+      created_at: "2026-12-09T10:15:00Z",
+      request: {
+        mode: "single",
+        n: "10000000000",
+        targets: ["fibgpu:colab:cuda-ntt"],
+        format: "bin",
+        fibgpu: {
+          colab: {
+            accelerator: "L4",
+            high_mem: true,
+            session: "exp-l4",
+            keep: true,
+            confirmed_cu_optin: true,
+          },
+        },
+      },
+      results: [
+        {
+          target_id: "fibgpu:colab:cuda-ntt",
+          status: "succeeded",
+          exit_code: 0,
+          command_preview: "fibgpu.exe run --target colab --engine cuda-ntt --accelerator L4 10000000000",
+          compute_ms: 420.5,
+          verify_ms: 45.2,
+          wall_ms: 2100.0,
+          cu_delta: 0.42,
+        },
+      ],
+      total_cu_delta: 0.42,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/history")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [colabJob, SAMPLE_JOBS[0]!], total: 2 }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(STORAGE), { status: 200 }),
+      );
+    });
+
+    function ReplayProbe() {
+      const { activeView, expertTab, studioPreset, colabPreset } =
+        useCockpitState();
+      return (
+        <div data-testid="replay-probe">
+          {activeView}|{expertTab}|{studioPreset?.n ?? "none"}|
+          {colabPreset?.n ?? "none"}|
+          {colabPreset?.fibgpu?.colab?.accelerator ?? "none"}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="history">
+        <ReplayProbe />
+        <HistoryView />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("0194-colab-job-3")).toBeInTheDocument();
+    });
+
+    // Le run local garde "Rejouer dans le Studio", mais le run Colab ouvre "FibGPU Colab"
+    expect(
+      screen.getAllByRole("button", { name: "Rejouer dans le Studio" }),
+    ).toHaveLength(1);
+    const colabBtn = screen.getByRole("button", {
+      name: "Ouvrir dans FibGPU Colab",
+    });
+    fireEvent.click(colabBtn);
+
+    expect(screen.getByTestId("replay-probe").textContent).toBe(
+      "experts|fibgpu-colab|none|10000000000|L4",
+    );
+  });
 });

@@ -344,7 +344,7 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleTelemetryStream(w http.ResponseWriter, r *http.Request) {
-	s.sse.StreamTelemetry(w, r, s.deps.Telemetry)
+	s.sse.StreamTelemetryWithColab(w, r, s.deps.Telemetry, s.colabStream)
 }
 
 func writeSubmitError(w http.ResponseWriter, err error) {

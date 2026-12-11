@@ -185,10 +185,44 @@ func (m *SessionMonitor) CheckProxyWarnings() []ColabSession {
 	return warnings
 }
 
+// ActiveSessions returns a deterministic snapshot of all currently tracked sessions with live AgeSec and ProxyWarning.
+func (m *SessionMonitor) ActiveSessions() []ColabSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now().UTC()
+	out := make([]ColabSession, 0, len(m.sessions))
+	for _, ts := range m.sessions {
+		ageSec := int64(now.Sub(ts.firstSeen).Seconds())
+		if ageSec < 0 {
+			ageSec = 0
+		}
+		out = append(out, ColabSession{
+			Name:         ts.name,
+			Accelerator:  ts.accelerator,
+			Orphan:       ts.orphan,
+			AgeSec:       ageSec,
+			ProxyWarning: ageSec >= ProxyExpiryWarningSec,
+		})
+	}
+	slices.SortFunc(out, func(a, b ColabSession) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
 // ShouldPoll reports whether at least MinStatusPollInterval (60 s) has elapsed since lastPoll.
 func (m *SessionMonitor) ShouldPoll(lastPoll time.Time) bool {
+	return m.ShouldPollInterval(lastPoll, MinStatusPollInterval)
+}
+
+// ShouldPollInterval reports whether at least interval (defaulting to MinStatusPollInterval) has elapsed since lastPoll.
+func (m *SessionMonitor) ShouldPollInterval(lastPoll time.Time, interval time.Duration) bool {
 	if lastPoll.IsZero() {
 		return true
 	}
-	return m.now().Sub(lastPoll) >= MinStatusPollInterval
+	if interval <= 0 {
+		interval = MinStatusPollInterval
+	}
+	return m.now().Sub(lastPoll) >= interval
 }

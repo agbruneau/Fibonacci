@@ -83,6 +83,9 @@ func (s *Server) handlePutColabConfig(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Discovery != nil {
 		s.deps.Discovery.SetColabEnabled(next.ColabEnabled)
 	}
+	if s.colabStream != nil {
+		s.colabStream.NotifyEnabledChanged(next.ColabEnabled)
+	}
 	writeJSON(w, http.StatusOK, s.formatColabConfigView(next))
 }
 
@@ -150,6 +153,9 @@ func (s *Server) handleGetColabStatus(w http.ResponseWriter, r *http.Request) {
 		writeColabError(w, err)
 		return
 	}
+	if s.colabStream != nil {
+		s.colabStream.RecordStatus(resp)
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -161,6 +167,9 @@ func (s *Server) handleGetColabUsage(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeColabError(w, err)
 		return
+	}
+	if s.colabStream != nil {
+		s.colabStream.RecordUsage(resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -176,10 +185,16 @@ func (s *Server) handlePostColabStopAll(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		var ce *colab.ColabError
 		if errors.As(err, &ce) && ce.HTTPStatus == http.StatusConflict && ce.StopAll != nil {
+			if s.colabStream != nil {
+				s.colabStream.RecordStopAll(*ce.StopAll)
+			}
 			writeJSON(w, http.StatusConflict, ce.StopAll)
 			return
 		}
 		if errors.Is(err, colab.ErrStopAllRemaining) {
+			if s.colabStream != nil {
+				s.colabStream.RecordStopAll(resp)
+			}
 			writeJSON(w, http.StatusConflict, resp)
 			return
 		}
@@ -191,6 +206,9 @@ func (s *Server) handlePostColabStopAll(w http.ResponseWriter, r *http.Request) 
 	}
 	if resp.Remaining == nil {
 		resp.Remaining = []string{}
+	}
+	if s.colabStream != nil {
+		s.colabStream.RecordStopAll(resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

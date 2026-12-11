@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/preflight"
@@ -115,6 +116,16 @@ func (s *Server) handlePostRuns(w http.ResponseWriter, r *http.Request) {
 				ErrorMessage: "aucun exécuteur de cible configuré",
 				ExitCode:     1,
 			}
+		}
+	}
+	if s.colabStream != nil {
+		baseExec := execFn
+		execFn = func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
+			res := baseExec(ctx, jobID, r, target, sink)
+			if config.IsColabTarget(target) {
+				s.colabStream.RefreshAfterJob()
+			}
+			return res
 		}
 	}
 
@@ -317,18 +328,22 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.ConfigSnapshot()
-	if hasColab {
-		if !cfg.ColabEnabled || req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
-			writeError(w, http.StatusForbidden, config.ErrColabDisabled,
-				"Google Colab est désactivé (garantie 0 CU) : activez colab_enabled et confirmed_cu_optin")
+	benchCheck := preflight.ValidateBenchmarkFibGPU(req.Targets, req.FibGPU, cfg, s.currentCumulatedCU(cfg))
+	if !benchCheck.OK {
+		status := benchCheck.HTTPStatus
+		if status == 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		if benchCheck.Error != nil {
+			writeErrorEnvelope(w, status, *benchCheck.Error)
 			return
 		}
-		cumCU := s.currentCumulatedCU(cfg)
-		if cumCU >= cfg.SoftBlockCU && !req.FibGPU.Colab.BudgetOverrideConfirmed {
-			writeError(w, http.StatusUnprocessableEntity, config.ErrColabBudget,
-				fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU)", cumCU, cfg.SoftBlockCU))
-			return
-		}
+		writeError(w, status, config.ErrUsage, "validation benchmark FibGPU/Colab refusée")
+		return
+	}
+	if hasColab && s.deps.Colab == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "service Colab non configuré")
+		return
 	}
 
 	if req.GitCommit == "" {
@@ -350,8 +365,40 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var colabBenchFn scheduler.ColabBenchExecutor
+	if hasColab && s.deps.Colab != nil {
+		colabBenchFn = func(
+			runCtx context.Context,
+			jobID string,
+			benchReq scheduler.BenchmarkRequest,
+			target runner.TargetID,
+			sink scheduler.EventSink,
+		) (config.BenchmarkCampaignResult, float64, error) {
+			defer func() {
+				if s.colabStream != nil {
+					s.colabStream.RefreshAfterJob()
+				}
+			}()
+			curCfg := s.ConfigSnapshot()
+			if !curCfg.ColabEnabled || benchReq.FibGPU == nil || benchReq.FibGPU.Colab == nil || !benchReq.FibGPU.Colab.ConfirmedCUOptIn {
+				return config.BenchmarkCampaignResult{}, 0, colab.ErrColabDisabled
+			}
+			out, bErr := s.deps.Colab.Bench(runCtx, jobID, colab.BenchRequest{
+				TargetID:   target,
+				Scales:     benchReq.Scales,
+				Warmup:     benchReq.Warmup,
+				Runs:       benchReq.Runs,
+				FibGPU:     benchReq.FibGPU,
+				TimeoutSec: benchReq.TimeoutSec,
+				GitCommit:  benchReq.GitCommit,
+				GitDirty:   benchReq.GitDirty,
+			}, sink)
+			return out.Campaign, out.CUDelta, bErr
+		}
+	}
+
 	jobID := store.NewUUIDv7()
-	id, err := s.deps.Scheduler.SubmitBenchmark(
+	id, err := s.deps.Scheduler.SubmitBenchmarkWithColab(
 		config.JobRecord{
 			ID:        jobID,
 			Kind:      config.JobKindBench,
@@ -361,6 +408,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		},
 		req,
 		execFn,
+		colabBenchFn,
 	)
 	if err != nil {
 		if errors.Is(err, scheduler.ErrShuttingDown) {

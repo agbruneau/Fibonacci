@@ -384,9 +384,11 @@ export type CockpitTheme = "dark" | "high-contrast";
 
 export interface ColabConfig {
   enabled: boolean;
+  colab_enabled?: boolean;
   warn_cu: number;
   soft_block_cu: number;
   cumulated_cu: number;
+  budget_reset_at?: string;
   reset_cumulated_cu?: boolean;
 }
 
@@ -565,6 +567,7 @@ export interface ColabSession {
   accelerator: string;
   orphan: boolean;
   age_sec: number;
+  proxy_warning?: boolean;
 }
 
 export interface ColabStatusResponse {
@@ -574,6 +577,7 @@ export interface ColabStatusResponse {
 export interface ColabUsageResponse {
   cu_balance: number;
   cu_rate_per_hour?: number;
+  active_assignments?: number;
 }
 
 export type CockpitView =

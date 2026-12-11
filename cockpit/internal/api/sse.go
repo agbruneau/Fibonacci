@@ -316,6 +316,17 @@ func (h *SSEHub) StreamJob(
 
 // StreamTelemetry streams host/GPU telemetry SSE events, subscribing lazily to tel ONLY while connected.
 func (h *SSEHub) StreamTelemetry(w http.ResponseWriter, r *http.Request, tel *telemetry.Service) {
+	h.StreamTelemetryWithColab(w, r, tel, nil)
+}
+
+// StreamTelemetryWithColab multiplexes host/GPU telemetry and opt-in Colab session/balance
+// SSE events ("colab.sessions") on GET /api/v1/telemetry/stream with zero polling when idle.
+func (h *SSEHub) StreamTelemetryWithColab(
+	w http.ResponseWriter,
+	r *http.Request,
+	tel *telemetry.Service,
+	colabHub *colabTelemetryHub,
+) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, "streaming SSE non supporté")
@@ -329,22 +340,19 @@ func (h *SSEHub) StreamTelemetry(w http.ResponseWriter, r *http.Request, tel *te
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
-	if tel == nil {
-		ticker := time.NewTicker(h.heartbeatInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case <-ticker.C:
-				_, _ = w.Write([]byte(": ping\n\n"))
-				flusher.Flush()
-			}
-		}
+	var telCh <-chan telemetry.Event
+	if tel != nil {
+		var unsubTel func()
+		telCh, unsubTel = tel.Subscribe()
+		defer unsubTel()
 	}
 
-	ch, unsub := tel.Subscribe()
-	defer unsub()
+	var colabCh <-chan ColabSessionsEvent
+	if colabHub != nil {
+		var unsubColab func()
+		colabCh, unsubColab = colabHub.Subscribe()
+		defer unsubColab()
+	}
 
 	ticker := time.NewTicker(h.heartbeatInterval)
 	defer ticker.Stop()
@@ -356,9 +364,13 @@ func (h *SSEHub) StreamTelemetry(w http.ResponseWriter, r *http.Request, tel *te
 		case <-ticker.C:
 			_, _ = w.Write([]byte(": ping\n\n"))
 			flusher.Flush()
-		case ev, open := <-ch:
+		case ev, open := <-telCh:
 			if !open {
-				return
+				telCh = nil
+				if colabCh == nil {
+					return
+				}
+				continue
 			}
 			raw, err := json.Marshal(ev.Payload)
 			if err != nil {
@@ -366,6 +378,21 @@ func (h *SSEHub) StreamTelemetry(w http.ResponseWriter, r *http.Request, tel *te
 			}
 			seq := h.telSeq.Add(1)
 			writeSSEFrame(w, seq, ev.Type, raw)
+			flusher.Flush()
+		case colabEv, open := <-colabCh:
+			if !open {
+				colabCh = nil
+				if telCh == nil {
+					return
+				}
+				continue
+			}
+			raw, err := json.Marshal(colabEv)
+			if err != nil {
+				continue
+			}
+			seq := h.telSeq.Add(1)
+			writeSSEFrame(w, seq, "colab.sessions", raw)
 			flusher.Flush()
 		}
 	}

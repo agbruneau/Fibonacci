@@ -29,6 +29,11 @@ export function useTelemetryStream(
   const [connectionState, setConnectionState] =
     useState<SseConnectionState>("closed");
 
+  const baseBackoffMs = sseOpts?.baseBackoffMs;
+  const maxBackoffMs = sseOpts?.maxBackoffMs;
+  const initialLastEventId = sseOpts?.initialLastEventId;
+  const fetchImpl = sseOpts?.fetchImpl;
+
   useEffect(() => {
     if (!enabled) {
       setConnectionState("closed");
@@ -55,12 +60,32 @@ export function useTelemetryStream(
             data &&
             typeof data === "object"
           ) {
-            setColabSessions(data as ColabSessionsEventPayload);
+            const raw = data as Partial<ColabSessionsEventPayload>;
+            const normalized: ColabSessionsEventPayload = {
+              cu_balance:
+                typeof raw.cu_balance === "number" &&
+                Number.isFinite(raw.cu_balance)
+                  ? raw.cu_balance
+                  : -1,
+              cu_rate_per_hour:
+                typeof raw.cu_rate_per_hour === "number" &&
+                Number.isFinite(raw.cu_rate_per_hour)
+                  ? raw.cu_rate_per_hour
+                  : undefined,
+              sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
+              proxy_warnings: Array.isArray(raw.proxy_warnings)
+                ? raw.proxy_warnings
+                : undefined,
+            };
+            setColabSessions(normalized);
           }
         },
       },
       {
-        ...sseOpts,
+        baseBackoffMs,
+        maxBackoffMs,
+        initialLastEventId,
+        fetchImpl,
         closeOnJobCompleted: false,
       },
     );
@@ -68,7 +93,7 @@ export function useTelemetryStream(
     return () => {
       conn.close();
     };
-  }, [enabled, sseOpts]);
+  }, [enabled, baseBackoffMs, maxBackoffMs, initialLastEventId, fetchImpl]);
 
   return {
     host,

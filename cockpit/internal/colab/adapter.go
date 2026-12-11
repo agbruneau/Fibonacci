@@ -201,13 +201,35 @@ func (s *Service) Budget() *BudgetGuard {
 	return s.budget
 }
 
-// DetectEXT024 reports whether stderr matches the EXT-02.4 authentication trap (K13, RF-BE-10)
-// where google-colab-cli may exit 0 while printing missing ADC credentials on stderr.
+// DetectEXT024 reports whether stderr matches Google Colab ADC/OAuth authentication traps
+// (K13, RF-BE-10), covering both raw google-colab-cli messages emitted on exit 0 and
+// normalized ADC/token errors emitted by fibgpu.
 func DetectEXT024(stderr string) bool {
 	low := strings.ToLower(stderr)
 	return strings.Contains(low, "no valid default credentials found") ||
 		strings.Contains(low, "could not find default credentials") ||
-		strings.Contains(low, "application default credentials") && strings.Contains(low, "not found")
+		(strings.Contains(low, "application default credentials") && strings.Contains(low, "not found")) ||
+		strings.Contains(low, "missing valid adc credentials") ||
+		strings.Contains(low, "failed to refresh credentials") ||
+		strings.Contains(low, "invalid_grant") ||
+		strings.Contains(low, "invalid_token") ||
+		strings.Contains(low, "runtime-proxy token is invalid")
+}
+
+// isAuthFailureStderr reports whether stderr from a failed fibgpu colab invocation
+// indicates an authentication/authorization or ADC scope failure (ERR_COLAB_AUTH / HTTP 401).
+func isAuthFailureStderr(stderr string) bool {
+	if DetectEXT024(stderr) {
+		return true
+	}
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "auth failure") ||
+		strings.Contains(low, "http 401") ||
+		strings.Contains(low, "status 401") ||
+		strings.Contains(low, "http 403") ||
+		strings.Contains(low, "status 403") ||
+		(strings.Contains(low, "colab doctor preflight failed:") && strings.Contains(low, "adc_scopes")) ||
+		(strings.Contains(low, "auth") && strings.Contains(low, "credential"))
 }
 
 // Doctor executes `fibgpu colab doctor [--check-mcp] --json` and returns structured check results
@@ -703,6 +725,26 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: vErr.Error(), Err: vErr}
 		}
 	}
+	if req.FibGPU.Threads != nil {
+		if engine != "cpu-flint" {
+			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--threads est réservé au moteur cpu-flint"}
+		}
+		if *req.FibGPU.Threads < 1 {
+			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "fibgpu.threads doit être >= 1"}
+		}
+	}
+	if req.FibGPU.AllowSlowFP64 && engine != "cuda-cufft" {
+		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--allow-slow-fp64 est réservé au moteur cuda-cufft"}
+	}
+	if colabOpts.Accelerator == "cpu" && (engine == "cuda-ntt" || engine == "cuda-cufft") {
+		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "les moteurs CUDA (cuda-ntt/cuda-cufft) sont incompatibles avec --accelerator cpu"}
+	}
+	if colabOpts.RemoteBuild && engine == "cpu-flint" {
+		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--remote-build est interdit avec le moteur cpu-flint (CUDA uniquement)"}
+	}
+	if engine == "cuda-cufft" && (colabOpts.Accelerator == "T4" || colabOpts.Accelerator == "L4" || colabOpts.Accelerator == "G4") && !req.FibGPU.AllowSlowFP64 {
+		return BenchOutput{}, &ColabError{Code: config.ErrSlowFP64, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("cuda-cufft sur Colab %s exige --allow-slow-fp64 (ratio FP64 > 8)", colabOpts.Accelerator)}
+	}
 	if len(req.Scales) == 0 {
 		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "au moins une échelle N est requise"}
 	}
@@ -829,6 +871,15 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 		}
 	}
 
+	totalCU := raw.CUDelta
+	if totalCU <= 0 && raw.CUBefore != nil && raw.CUAfter != nil && *raw.CUBefore > *raw.CUAfter {
+		totalCU = *raw.CUBefore - *raw.CUAfter
+	}
+	perScaleCU := 0.0
+	if len(raw.Results) > 0 && totalCU > 0 {
+		perScaleCU = totalCU / float64(len(raw.Results))
+	}
+
 	scales := make([]config.BenchmarkScaleResult, 0, len(raw.Results))
 	for _, entry := range raw.Results {
 		comp := entry.ComputeMS
@@ -839,7 +890,7 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 					TargetID:  req.TargetID,
 					ComputeMS: &comp,
 					WallMS:    entry.WallMS,
-					CUDelta:   raw.CUDelta,
+					CUDelta:   perScaleCU,
 				},
 			},
 		})
@@ -856,7 +907,7 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 		},
 		CUBefore:       raw.CUBefore,
 		CUAfter:        raw.CUAfter,
-		CUDelta:        raw.CUDelta,
+		CUDelta:        totalCU,
 		CommandPreview: preview,
 	}, nil
 }
@@ -891,17 +942,21 @@ func (s *Service) workDir() string {
 }
 
 func authColabError(stderr string) *ColabError {
+	msg := "authentification Google Colab invalide ou expirée (ADC / EXT-02.4)"
+	if detail := firstErrorLine(stderr, ""); detail != "" {
+		msg = msg + " : " + detail
+	}
 	return &ColabError{
 		Code:       config.ErrColabAuth,
 		HTTPStatus: http.StatusUnauthorized,
-		Message:    "authentification Google Colab invalide ou expirée (ADC / EXT-02.4)",
+		Message:    msg,
 		StderrTail: stderr,
 		Err:        ErrColabAuth,
 	}
 }
 
 func mapCommandError(ctx context.Context, res proc.ExecResult, err error) *ColabError {
-	if DetectEXT024(res.StderrTail) {
+	if isAuthFailureStderr(res.StderrTail) {
 		return authColabError(res.StderrTail)
 	}
 	low := strings.ToLower(res.StderrTail)
@@ -936,7 +991,7 @@ func mapCommandError(ctx context.Context, res proc.ExecResult, err error) *Colab
 		return &ColabError{
 			Code:       config.ErrUsage,
 			HTTPStatus: http.StatusUnprocessableEntity,
-			Message:    firstNonEmptyLine(res.StderrTail, "erreur d'usage fibgpu colab"),
+			Message:    firstErrorLine(res.StderrTail, "erreur d'usage fibgpu colab"),
 			StderrTail: res.StderrTail,
 			Err:        err,
 		}
@@ -944,7 +999,7 @@ func mapCommandError(ctx context.Context, res proc.ExecResult, err error) *Colab
 	return &ColabError{
 		Code:       config.ErrRuntimeIO,
 		HTTPStatus: http.StatusInternalServerError,
-		Message:    firstNonEmptyLine(res.StderrTail, "échec d'exécution fibgpu colab"),
+		Message:    firstErrorLine(res.StderrTail, "échec d'exécution fibgpu colab"),
 		StderrTail: res.StderrTail,
 		Err:        err,
 	}
@@ -958,39 +1013,39 @@ func classifyColabRunFailure(ctx context.Context, engine string, res proc.ExecRe
 		return config.ErrTimeout, config.JobStateTimedOut, "", "délai dépassé sur Colab"
 	}
 	if res.ExitCode == 3 {
-		return config.ErrVerifyFailed, config.JobStateVerifyFailed, "", firstNonEmptyLine(res.StderrTail, "échec de vérification Colab")
+		return config.ErrVerifyFailed, config.JobStateVerifyFailed, "", firstErrorLine(res.StderrTail, "échec de vérification Colab")
 	}
 
 	low := strings.ToLower(res.StderrTail)
-	if DetectEXT024(res.StderrTail) || strings.Contains(low, "auth") && strings.Contains(low, "credential") {
-		return config.ErrColabAuth, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "erreur d'authentification Google Colab")
+	if isAuthFailureStderr(res.StderrTail) {
+		return config.ErrColabAuth, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'authentification Google Colab")
 	}
 	if isRateLimitStderr(low) {
-		return config.ErrColabRateLimit, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "limite de sessions GPU Colab atteinte (412/429/503)")
+		return config.ErrColabRateLimit, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "limite de sessions GPU Colab atteinte (412/429/503)")
 	}
 	if strings.Contains(low, "allow-slow-fp64") {
-		return config.ErrSlowFP64, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "FP64 lent : --allow-slow-fp64 requis")
+		return config.ErrSlowFP64, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "FP64 lent : --allow-slow-fp64 requis")
 	}
 	// K15 differentiated OOM handling: only cuda-ntt emits max_supported_n=.
 	if engine == "cuda-ntt" {
 		if m := reMaxSupportedN.FindStringSubmatch(res.StderrTail); len(m) == 2 {
-			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstNonEmptyLine(res.StderrTail, "VRAM GPU insuffisante (cuda-ntt)")
+			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstErrorLine(res.StderrTail, "VRAM GPU insuffisante (cuda-ntt)")
 		}
 	}
 	if reRequestedVRAM.MatchString(res.StderrTail) || strings.Contains(low, "vram") || strings.Contains(low, "out of memory") {
-		return config.ErrPreflightVRAM, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "VRAM GPU insuffisante")
+		return config.ErrPreflightVRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "VRAM GPU insuffisante")
 	}
 	if strings.Contains(low, "memavail") || strings.Contains(low, "ram") {
-		return config.ErrPreflightRAM, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "RAM VM insuffisante")
+		return config.ErrPreflightRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "RAM VM insuffisante")
 	}
 	if res.ExitCode == 2 {
-		return config.ErrUsage, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, "erreur d'usage fibgpu")
+		return config.ErrUsage, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'usage fibgpu")
 	}
 	fallback := "échec d'exécution fibgpu colab"
 	if err != nil {
 		fallback = err.Error()
 	}
-	return config.ErrRuntimeIO, config.JobStateFailed, "", firstNonEmptyLine(res.StderrTail, fallback)
+	return config.ErrRuntimeIO, config.JobStateFailed, "", firstErrorLine(res.StderrTail, fallback)
 }
 
 func isRateLimitStderr(low string) bool {
@@ -1025,12 +1080,25 @@ func isValidColabAccelerator(acc string) bool {
 	}
 }
 
-func firstNonEmptyLine(text, fallback string) string {
+// firstErrorLine selects the first meaningful diagnostic line from fibgpu stderr,
+// skipping `[fibgpu] ...` progress lines when a fatal `fibgpu: ...` or error line follows.
+func firstErrorLine(text, fallback string) string {
+	var firstProgress string
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			return trimmed
+		if trimmed == "" {
+			continue
 		}
+		if strings.HasPrefix(trimmed, "[fibgpu] ") {
+			if firstProgress == "" {
+				firstProgress = trimmed
+			}
+			continue
+		}
+		return trimmed
+	}
+	if firstProgress != "" {
+		return firstProgress
 	}
 	return fallback
 }

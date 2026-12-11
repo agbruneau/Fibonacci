@@ -1,4 +1,5 @@
 import type {
+  ColabSession,
   JobRecord,
   JobState,
   ParityGroup,
@@ -97,12 +98,9 @@ export interface JobCompletedEventPayload {
 
 export interface ColabSessionsEventPayload {
   cu_balance: number;
-  sessions: Array<{
-    name: string;
-    accelerator: string;
-    orphan: boolean;
-    age_sec: number;
-  }>;
+  cu_rate_per_hour?: number;
+  sessions: ColabSession[];
+  proxy_warnings?: ColabSession[];
 }
 
 export type CockpitSseEvent =

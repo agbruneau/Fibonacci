@@ -109,6 +109,7 @@ type Deps struct {
 	WebFS             fs.FS
 	SSEHub            *SSEHub
 	HeartbeatInterval time.Duration
+	ColabPollInterval time.Duration
 	TicketTTL         time.Duration
 	TicketClock       func() time.Time
 	Token             string // optional override for tests; 256-bit crypto/rand hex when empty
@@ -119,15 +120,16 @@ type Dependencies = Deps
 
 // Server serves the cockpit REST API (40 routes), SSE streams (2 routes), confined architecture docs (2 routes), and embedded SPA (GET /).
 type Server struct {
-	deps      Deps
-	cfgMu     sync.RWMutex
-	cfg       config.Config
-	mux       *http.ServeMux
-	sse       *SSEHub
-	tickets   *TicketManager
-	token     string
-	boundPort int
-	webFS     fs.FS
+	deps        Deps
+	cfgMu       sync.RWMutex
+	cfg         config.Config
+	mux         *http.ServeMux
+	sse         *SSEHub
+	colabStream *colabTelemetryHub
+	tickets     *TicketManager
+	token       string
+	boundPort   int
+	webFS       fs.FS
 }
 
 // NewServer builds a configured local-secure cockpit HTTP server.
@@ -178,6 +180,9 @@ func NewServer(deps Deps) (*Server, error) {
 		boundPort: deps.Options.Port,
 		webFS:     webFS,
 	}
+	s.colabStream = newColabTelemetryHub(deps.Colab, func() bool {
+		return s.ConfigSnapshot().ColabEnabled
+	}, deps.ColabPollInterval)
 
 	s.registerRoutes()
 	return s, nil
@@ -234,6 +239,9 @@ func (s *Server) HTTPServer(addr string) *http.Server {
 
 // Close releases server-owned resources cleanly.
 func (s *Server) Close() error {
+	if s.colabStream != nil {
+		s.colabStream.Close()
+	}
 	return nil
 }
 

@@ -17,8 +17,35 @@ import type {
   TargetID,
 } from "../types/api";
 
+function isColabRunRecord(job: JobRecord): boolean {
+  if (job.total_cu_delta > 0) {
+    return true;
+  }
+  if (
+    job.results.some(
+      (r) => r.target_id.startsWith("fibgpu:colab:") || r.cu_delta > 0,
+    )
+  ) {
+    return true;
+  }
+  if (job.request !== null && typeof job.request === "object") {
+    const req = job.request as Partial<RunRequest>;
+    if (req.fibgpu?.colab !== undefined) {
+      return true;
+    }
+    if (
+      Array.isArray(req.targets) &&
+      req.targets.some((t) => String(t).startsWith("fibgpu:colab:"))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function HistoryView() {
-  const { replayInStudio, setActiveView, announcePolite } = useCockpitState();
+  const { replayInStudio, openColabReplayPreset, setActiveView, announcePolite } =
+    useCockpitState();
 
   const [kind, setKind] = useState<JobKind | "">("");
   const [target, setTarget] = useState<TargetID | "">("");
@@ -269,6 +296,9 @@ export function HistoryView() {
             <option value="poly:go">poly:go</option>
             <option value="fibgpu:cpu-flint">fibgpu:cpu-flint</option>
             <option value="fibgpu:cuda-ntt">fibgpu:cuda-ntt</option>
+            <option value="fibgpu:colab:cpu-flint">fibgpu:colab:cpu-flint</option>
+            <option value="fibgpu:colab:cuda-ntt">fibgpu:colab:cuda-ntt</option>
+            <option value="fibgpu:colab:cuda-cufft">fibgpu:colab:cuda-cufft</option>
           </select>
 
           <select
@@ -419,7 +449,20 @@ export function HistoryView() {
                       </button>
                       {job.kind === "run" &&
                         job.request !== null &&
-                        typeof job.request === "object" && (
+                        typeof job.request === "object" &&
+                        (isColabRunRecord(job) ? (
+                          <button
+                            type="button"
+                            className="btn btn--primary btn--sm"
+                            onClick={() =>
+                              openColabReplayPreset(
+                                job.request as Partial<RunRequest>,
+                              )
+                            }
+                          >
+                            Ouvrir dans FibGPU Colab
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             className="btn btn--primary btn--sm"
@@ -429,7 +472,7 @@ export function HistoryView() {
                           >
                             Rejouer dans le Studio
                           </button>
-                        )}
+                        ))}
                     </div>
                   </td>
                 </tr>

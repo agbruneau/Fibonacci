@@ -4,7 +4,10 @@ import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
 import { GpuSparkline } from "../components/charts/GpuSparkline";
 import { useCockpitState } from "../hooks/useCockpitState";
-import { useTelemetryStream } from "../hooks/useTelemetryStream";
+import {
+  useTelemetryStream,
+  type TelemetryStreamState,
+} from "../hooks/useTelemetryStream";
 import { formatBytesIEC, formatDurationMs, formatUint64Grouped } from "../lib/format";
 import type {
   EnvSnapshot,
@@ -16,6 +19,7 @@ import type {
 
 export interface DashboardViewProps {
   enableTelemetry?: boolean;
+  telemetry?: TelemetryStreamState;
 }
 
 const MODULE_GROUPS: Array<{
@@ -34,7 +38,10 @@ const MODULE_GROUPS: Array<{
   { key: "fibgpu", title: "FibGPU", cardClass: "card--gpu", prefix: "fibgpu:" },
 ];
 
-export function DashboardView({ enableTelemetry = true }: DashboardViewProps) {
+export function DashboardView({
+  enableTelemetry = true,
+  telemetry: externalTelemetry,
+}: DashboardViewProps) {
   const {
     env,
     setEnv,
@@ -53,7 +60,10 @@ export function DashboardView({ enableTelemetry = true }: DashboardViewProps) {
   const [records, setRecords] = useState<RecordEntry[]>([]);
   const [error, setError] = useState<{ code: "ERR_LOCK_BUSY" | "ERR_RUNTIME_IO"; message: string } | null>(null);
 
-  const telemetry = useTelemetryStream(enableTelemetry);
+  const ownTelemetry = useTelemetryStream(
+    enableTelemetry && externalTelemetry === undefined,
+  );
+  const telemetry = externalTelemetry ?? ownTelemetry;
 
   const loadInitial = useCallback(async () => {
     setLoading(true);

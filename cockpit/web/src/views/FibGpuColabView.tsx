@@ -1,14 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, cockpitApi } from "../api/client";
+import { extractStopAllConflict } from "../components/ColabTopbarBanner";
 import {
-  ColabTopbarBanner,
-  extractStopAllConflict,
-} from "../components/ColabTopbarBanner";
-import { ErrorActionBanner } from "../components/ErrorActionBanner";
+  ErrorActionBanner,
+  type ErrorActionId,
+} from "../components/ErrorActionBanner";
 import { ModalDialog } from "../components/ModalDialog";
 import { StatusBadge } from "../components/StatusBadge";
 import { useCockpitState } from "../hooks/useCockpitState";
-import { validateFibGpuD2, validateUint64 } from "../lib/validators";
+import {
+  validateFibGpuD2,
+  validateUint64,
+  type ValidationResult,
+} from "../lib/validators";
 import type {
   ColabAccelerator,
   ColabConfig,
@@ -27,14 +31,117 @@ interface AcceleratorMeta {
   slowFp64: boolean;
 }
 
+interface ViewErrorState {
+  code: ErrorCode;
+  message: string;
+  maxSupportedN?: string;
+  suggestedActions?: string[];
+}
+
+const TELEMETRY_REFRESH_INTERVAL_MS = 60_000;
+const TELEMETRY_FRESH_WINDOW_MS = 55_000;
+const PROXY_WARN_SEC = 3000;
+
 export const COLAB_ACCELERATORS: readonly AcceleratorMeta[] = [
   { id: "cpu", vramLabel: "CPU (0 Gio VRAM)", cuRatePerHour: 0.14, slowFp64: false },
-  { id: "T4", vramLabel: "16 Gio VRAM", cuRatePerHour: 1.96, slowFp64: true },
-  { id: "L4", vramLabel: "24 Gio VRAM", cuRatePerHour: 4.82, slowFp64: true },
+  { id: "T4", vramLabel: "16 Gio VRAM", cuRatePerHour: 1.07, slowFp64: true },
+  { id: "L4", vramLabel: "24 Gio VRAM", cuRatePerHour: 1.71, slowFp64: true },
   { id: "A100", vramLabel: "80 Gio VRAM", cuRatePerHour: 7.52, slowFp64: false },
-  { id: "G4", vramLabel: "96 Gio VRAM", cuRatePerHour: 11.4, slowFp64: true },
+  { id: "G4", vramLabel: "96 Gio VRAM", cuRatePerHour: 8.9, slowFp64: true },
   { id: "H100", vramLabel: "80 Gio VRAM", cuRatePerHour: 18.05, slowFp64: false },
 ];
+
+function normalizeColabConfig(raw: Partial<ColabConfig>, fallbackEnabled: boolean): ColabConfig {
+  const enabled =
+    typeof raw.enabled === "boolean"
+      ? raw.enabled
+      : typeof raw.colab_enabled === "boolean"
+        ? raw.colab_enabled
+        : fallbackEnabled;
+  return {
+    enabled,
+    colab_enabled: enabled,
+    warn_cu:
+      typeof raw.warn_cu === "number" && Number.isFinite(raw.warn_cu)
+        ? raw.warn_cu
+        : 25,
+    soft_block_cu:
+      typeof raw.soft_block_cu === "number" && Number.isFinite(raw.soft_block_cu)
+        ? raw.soft_block_cu
+        : 30,
+    cumulated_cu:
+      typeof raw.cumulated_cu === "number" && Number.isFinite(raw.cumulated_cu)
+        ? raw.cumulated_cu
+        : 0,
+    budget_reset_at: raw.budget_reset_at,
+  };
+}
+
+function toViewError(err: unknown, fallbackMessage: string): ViewErrorState {
+  if (err instanceof ApiError) {
+    return {
+      code: err.code,
+      message: err.message,
+      maxSupportedN: err.maxSupportedN,
+      suggestedActions: err.suggestedActions,
+    };
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return {
+      code: "ERR_RUNTIME_IO",
+      message: `${fallbackMessage} : ${err.message}`,
+    };
+  }
+  return {
+    code: "ERR_RUNTIME_IO",
+    message: fallbackMessage,
+  };
+}
+
+function parseAndValidateBenchScales(raw: string): ValidationResult<string[]> {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      code: "ERR_USAGE",
+      message:
+        "Au moins une échelle N (uint64) est requise pour le benchmark Colab.",
+      field: "scales",
+    };
+  }
+  const tokens = trimmed.split(",").map((s) => s.trim());
+  const validated: string[] = [];
+  for (const tok of tokens) {
+    if (!tok) {
+      return {
+        ok: false,
+        code: "ERR_USAGE",
+        message: "La liste d'échelles contient une entrée vide.",
+        field: "scales",
+      };
+    }
+    const check = validateUint64(tok);
+    if (!check.ok) {
+      return {
+        ok: false,
+        code: check.code,
+        message: `Échelle invalide "${tok}" : ${check.message}`,
+        field: "scales",
+      };
+    }
+    validated.push(tok);
+  }
+  return { ok: true, value: validated, warnings: [] };
+}
+
+function targetIdToColabEngine(
+  targetId: TargetID,
+): "cpu-flint" | "cuda-ntt" | "cuda-cufft" | null {
+  if (targetId === "fibgpu:colab:cpu-flint") return "cpu-flint";
+  if (targetId === "fibgpu:colab:cuda-ntt") return "cuda-ntt";
+  if (targetId === "fibgpu:colab:cuda-cufft") return "cuda-cufft";
+  return null;
+}
 
 export interface FibGpuColabViewProps {
   initialConfig?: ColabConfig;
@@ -50,18 +157,24 @@ export function FibGpuColabView({
   const {
     colabEnabled,
     setColabEnabled,
+    colabSessions,
+    setColabSessions,
+    colabPreset,
+    clearColabPreset,
     setActiveJobId,
     announcePolite,
     announceAssertive,
   } = useCockpitState();
 
   const [config, setConfig] = useState<ColabConfig>(
-    initialConfig ?? {
-      enabled: colabEnabled,
-      warn_cu: 25,
-      soft_block_cu: 30,
-      cumulated_cu: 0,
-    },
+    initialConfig
+      ? normalizeColabConfig(initialConfig, initialConfig.enabled)
+      : {
+          enabled: colabEnabled,
+          warn_cu: 25,
+          soft_block_cu: 30,
+          cumulated_cu: 0,
+        },
   );
   const [usage, setUsage] = useState<ColabUsageResponse | null>(initialUsage);
   const [status, setStatus] = useState<ColabStatusResponse | null>(
@@ -92,13 +205,86 @@ export function FibGpuColabView({
   const [confirmModalOpen, setConfirmModalOpen] = useState(false);
   const [budgetOverrideConfirmed, setBudgetOverrideConfirmed] = useState(false);
 
+  const [toggling, setToggling] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [stopAllResult, setStopAllResult] =
     useState<ColabStopAllResponse | null>(null);
-  const [error, setError] = useState<{
-    code: ErrorCode;
-    message: string;
-  } | null>(null);
+  const [error, setError] = useState<ViewErrorState | null>(null);
+
+  const lastConfirmedConfigEnabledRef = useRef<boolean | null>(null);
+  const lastTelemetrySyncRef = useRef<number>(0);
+
+  const fetchAndSyncConfig = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      try {
+        const raw = await cockpitApi.getColabConfig();
+        if (signal?.cancelled) {
+          return;
+        }
+        const normalized = normalizeColabConfig(raw, colabEnabled);
+        lastConfirmedConfigEnabledRef.current = normalized.enabled;
+        setConfig(normalized);
+        setColabEnabled(normalized.enabled);
+      } catch (err) {
+        if (signal?.cancelled) {
+          return;
+        }
+        const mapped = toViewError(
+          err,
+          "Impossible de charger la configuration Google Colab",
+        );
+        setError(mapped);
+        announceAssertive(mapped.message);
+      }
+    },
+    [announceAssertive, colabEnabled, setColabEnabled],
+  );
+
+  // FAIL-3 : charger GET /api/v1/colab/config (0 CU) au montage et lors d'un changement externe de colabEnabled
+  useEffect(() => {
+    if (initialConfig !== undefined) {
+      return;
+    }
+    if (lastConfirmedConfigEnabledRef.current === colabEnabled) {
+      return;
+    }
+    const signal = { cancelled: false };
+    void fetchAndSyncConfig(signal);
+    return () => {
+      signal.cancelled = true;
+    };
+  }, [initialConfig, colabEnabled, fetchAndSyncConfig]);
+
+  // Appliquer un preset issu de l'historique Colab (sans auto-lancement ni confirmed_cu_optin)
+  useEffect(() => {
+    if (!colabPreset) {
+      return;
+    }
+    setBenchMode(false);
+    if (colabPreset.n) {
+      setNValue(colabPreset.n);
+    }
+    const firstColabTarget = colabPreset.targets?.find((t) =>
+      t.startsWith("fibgpu:colab:"),
+    );
+    if (firstColabTarget) {
+      const mappedEngine = targetIdToColabEngine(firstColabTarget);
+      if (mappedEngine) {
+        setEngine(mappedEngine);
+      }
+    }
+    if (colabPreset.fibgpu) {
+      setAllowSlowFp64(Boolean(colabPreset.fibgpu.allow_slow_fp64));
+      if (colabPreset.fibgpu.colab) {
+        setAccelerator(colabPreset.fibgpu.colab.accelerator);
+        setHighMem(Boolean(colabPreset.fibgpu.colab.high_mem));
+        setSessionName(colabPreset.fibgpu.colab.session ?? "");
+        setKeepSession(Boolean(colabPreset.fibgpu.colab.keep));
+        setRemoteBuild(Boolean(colabPreset.fibgpu.colab.remote_build));
+      }
+    }
+    clearColabPreset();
+  }, [colabPreset, clearColabPreset]);
 
   const loadColabTelemetry = useCallback(async () => {
     try {
@@ -106,34 +292,94 @@ export function FibGpuColabView({
         cockpitApi.getColabStatus(),
         cockpitApi.getColabUsage(),
       ]);
+      lastTelemetrySyncRef.current = Date.now();
       setStatus(statusRes);
       setUsage(usageRes);
+      setColabSessions({
+        cu_balance: usageRes.cu_balance,
+        cu_rate_per_hour: usageRes.cu_rate_per_hour,
+        sessions: statusRes.sessions,
+      });
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "Échec de lecture du statut et du solde Google Colab",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     }
-  }, []);
+  }, [announceAssertive, setColabSessions]);
 
-  // RF-FE-07: Zéro appel GET /api/v1/colab/* tant que config.enabled === false
+  // FAIL-4 : synchroniser l'état local depuis les événements SSE `colab.sessions`
   useEffect(() => {
-    if (!config.enabled) {
+    if (!config.enabled || !colabSessions) {
       return;
     }
-    if (!initialUsage && !initialStatus) {
-      void loadColabTelemetry();
+    lastTelemetrySyncRef.current = Date.now();
+    setStatus({ sessions: colabSessions.sessions });
+    if (
+      typeof colabSessions.cu_balance === "number" &&
+      Number.isFinite(colabSessions.cu_balance) &&
+      colabSessions.cu_balance >= 0
+    ) {
+      setUsage((prev) => ({
+        cu_balance: colabSessions.cu_balance,
+        cu_rate_per_hour:
+          colabSessions.cu_rate_per_hour ?? prev?.cu_rate_per_hour,
+        active_assignments:
+          prev?.active_assignments ?? colabSessions.sessions.length,
+      }));
     }
-  }, [config.enabled, initialStatus, initialUsage, loadColabTelemetry]);
+  }, [config.enabled, colabSessions]);
+
+  // RF-FE-07 & FAIL-4 : zéro appel /api/v1/colab/{doctor,status,usage} tant que config.enabled === false ;
+  // chargement initial + rafraîchissement 60 s uniquement lorsque config.enabled === true et hors transition PUT.
+  useEffect(() => {
+    if (!config.enabled) {
+      if (!initialStatus) {
+        setStatus(null);
+      }
+      if (!initialUsage) {
+        setUsage(null);
+      }
+      return;
+    }
+    if (toggling || initialUsage || initialStatus) {
+      return;
+    }
+    void loadColabTelemetry();
+
+    const intervalId = setInterval(() => {
+      if (Date.now() - lastTelemetrySyncRef.current >= TELEMETRY_FRESH_WINDOW_MS) {
+        void loadColabTelemetry();
+      }
+    }, TELEMETRY_REFRESH_INTERVAL_MS);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [config.enabled, toggling, initialStatus, initialUsage, loadColabTelemetry]);
 
   const handleToggleOptIn = async (nextEnabled: boolean) => {
+    if (toggling) {
+      return;
+    }
     setError(null);
+    setToggling(true);
     const prevConfig = config;
-    setConfig((prev) => ({ ...prev, enabled: nextEnabled }));
-    setColabEnabled(nextEnabled);
+    setConfig((prev) => ({
+      ...prev,
+      enabled: nextEnabled,
+      colab_enabled: nextEnabled,
+    }));
     try {
-      const updated = await cockpitApi.updateColabConfig({
-        enabled: nextEnabled,
-      });
+      const updated = normalizeColabConfig(
+        await cockpitApi.updateColabConfig({
+          enabled: nextEnabled,
+        }),
+        nextEnabled,
+      );
+      lastConfirmedConfigEnabledRef.current = updated.enabled;
       setConfig(updated);
       setColabEnabled(updated.enabled);
       announcePolite(
@@ -142,25 +388,40 @@ export function FibGpuColabView({
           : "Google Colab désactivé (0 CU).",
       );
     } catch (err) {
+      lastConfirmedConfigEnabledRef.current = prevConfig.enabled;
       setConfig(prevConfig);
       setColabEnabled(prevConfig.enabled);
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "Impossible de mettre à jour l'interrupteur Google Colab",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
+    } finally {
+      setToggling(false);
     }
   };
 
   const handleResetCumulatedCu = async () => {
+    setError(null);
     try {
-      const updated = await cockpitApi.updateColabConfig({
-        reset_cumulated_cu: true,
-      });
+      const updated = normalizeColabConfig(
+        await cockpitApi.updateColabConfig({
+          reset_cumulated_cu: true,
+        }),
+        config.enabled,
+      );
+      lastConfirmedConfigEnabledRef.current = updated.enabled;
       setConfig(updated);
+      setBudgetOverrideConfirmed(false);
       announcePolite("Cumul cu_delta réinitialisé.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "Impossible de réinitialiser le cumul CU local",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     }
   };
 
@@ -169,12 +430,46 @@ export function FibGpuColabView({
     try {
       const res = await cockpitApi.getColabDoctor(checkMcp);
       setDoctor(res);
+      announcePolite(
+        res.ok
+          ? "Diagnostic colab doctor terminé : tous les contrôles sont OK."
+          : "Diagnostic colab doctor terminé avec au moins un contrôle en échec.",
+      );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "Échec de l'exécution du diagnostic colab doctor",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     }
   };
+
+  const applyStopAllSessionUpdate = useCallback(
+    (res: ColabStopAllResponse) => {
+      const remainingSet = new Set(res.remaining);
+      setStatus((prev) =>
+        prev
+          ? {
+              sessions: prev.sessions.filter((s) => remainingSet.has(s.name)),
+            }
+          : prev,
+      );
+      setColabSessions((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        return {
+          ...prev,
+          sessions: prev.sessions.filter((s) => remainingSet.has(s.name)),
+          proxy_warnings: prev.proxy_warnings?.filter((s) =>
+            remainingSet.has(s.name),
+          ),
+        };
+      });
+    },
+    [setColabSessions],
+  );
 
   const handleEmergencyStopAll = async () => {
     setError(null);
@@ -182,17 +477,45 @@ export function FibGpuColabView({
     try {
       const res = await cockpitApi.stopAllColab();
       setStopAllResult(res);
+      applyStopAllSessionUpdate(res);
       announcePolite("Arrêt d'urgence Colab exécuté.");
     } catch (err) {
       const conflict = extractStopAllConflict(err);
       if (conflict) {
         setStopAllResult(conflict);
+        applyStopAllSessionUpdate(conflict);
         announceAssertive(
           `Sessions Colab restantes : ${conflict.remaining.join(", ")}`,
         );
-      } else if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
+      } else {
+        const mapped = toViewError(
+          err,
+          "Échec de l'arrêt d'urgence Google Colab (stop-all)",
+        );
+        setError(mapped);
+        announceAssertive(mapped.message);
       }
+    }
+  };
+
+  const handleErrorAction = (
+    action: ErrorActionId,
+    payload?: { maxSupportedN?: string },
+  ) => {
+    if (action === "open_colab_doctor") {
+      void handleRunDoctor();
+    } else if (action === "colab_stop_all") {
+      void handleEmergencyStopAll();
+    } else if (action === "enable_allow_slow_fp64") {
+      setAllowSlowFp64(true);
+      setError(null);
+    } else if (action === "switch_cuda_ntt") {
+      setEngine("cuda-ntt");
+      setError(null);
+    } else if (action === "apply_max_supported_n" && payload?.maxSupportedN) {
+      setBenchMode(false);
+      setNValue(payload.maxSupportedN);
+      setError(null);
     }
   };
 
@@ -235,7 +558,27 @@ export function FibGpuColabView({
       setError({ code: d2Validation.code, message: d2Validation.message });
       return;
     }
-    if (!benchMode) {
+    if (benchMode) {
+      const scalesCheck = parseAndValidateBenchScales(benchScales);
+      if (!scalesCheck.ok) {
+        setError({ code: scalesCheck.code, message: scalesCheck.message });
+        return;
+      }
+      if (!Number.isInteger(benchWarmup) || benchWarmup < 0) {
+        setError({
+          code: "ERR_USAGE",
+          message: "warmup doit être un entier >= 0.",
+        });
+        return;
+      }
+      if (!Number.isInteger(benchRuns) || benchRuns < 1) {
+        setError({
+          code: "ERR_USAGE",
+          message: "runs doit être un entier >= 1.",
+        });
+        return;
+      }
+    } else {
       const nCheck = validateUint64(nValue);
       if (!nCheck.ok) {
         setError({ code: nCheck.code, message: nCheck.message });
@@ -253,6 +596,16 @@ export function FibGpuColabView({
         message: `Seuil budgétaire (${config.soft_block_cu} CU) atteint : confirmation budget_override_confirmed requise.`,
       });
       return;
+    }
+
+    let validatedScales: string[] = [];
+    if (benchMode) {
+      const scalesCheck = parseAndValidateBenchScales(benchScales);
+      if (!scalesCheck.ok) {
+        setError({ code: scalesCheck.code, message: scalesCheck.message });
+        return;
+      }
+      validatedScales = scalesCheck.value;
     }
 
     setSubmitting(true);
@@ -281,10 +634,7 @@ export function FibGpuColabView({
       const accepted = benchMode
         ? await cockpitApi.startBenchmark({
             targets: [targetId],
-            scales: benchScales
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
+            scales: validatedScales,
             warmup: benchWarmup,
             runs: benchRuns,
             fibgpu: fibgpuOpts,
@@ -298,12 +648,18 @@ export function FibGpuColabView({
           });
 
       setConfirmModalOpen(false);
+      setBudgetOverrideConfirmed(false);
       setActiveJobId(accepted.job_id);
       announcePolite(`Job Colab (${accelerator} / ${engine}) lancé.`);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-        announceAssertive(err.message);
+      const mapped = toViewError(
+        err,
+        "Échec du lancement du job Google Colab",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
+      if (mapped.code === "ERR_COLAB_BUDGET" && initialConfig === undefined) {
+        void fetchAndSyncConfig();
       }
     } finally {
       setSubmitting(false);
@@ -320,6 +676,7 @@ export function FibGpuColabView({
               <input
                 type="checkbox"
                 checked={config.enabled}
+                disabled={toggling}
                 onChange={(e) => void handleToggleOptIn(e.target.checked)}
               />
               <span>Activer Google Colab (consomme des CU)</span>
@@ -359,13 +716,21 @@ export function FibGpuColabView({
         )}
       </section>
 
-      {error && <ErrorActionBanner code={error.code} message={error.message} />}
+      {error && (
+        <ErrorActionBanner
+          code={error.code}
+          message={error.message}
+          maxSupportedN={error.maxSupportedN}
+          suggestedActions={error.suggestedActions}
+          onAction={handleErrorAction}
+        />
+      )}
 
       {!config.enabled ? (
         <section className="card">
           <p style={{ color: "var(--text-secondary)", margin: 0 }}>
             Google Colab est désactivé par défaut (garantie <strong>0 CU</strong>).
-            Aucun appel <code>/api/v1/colab/*</code> n&apos;est émis tant que l&apos;interrupteur opt-in reste désactivé.
+            Aucun appel <code>/api/v1/colab/&#123;doctor,status,usage&#125;</code> n&apos;est émis tant que l&apos;interrupteur opt-in reste désactivé.
             Le bouton d&apos;arrêt d&apos;urgence <code>stop-all</code> demeure accessible en permanence.
           </p>
         </section>
@@ -432,13 +797,39 @@ export function FibGpuColabView({
             )}
 
             {status && (
-              <ColabTopbarBanner
-                colabEnabled={config.enabled}
-                sessionData={{
-                  cu_balance: usage?.cu_balance ?? 0,
-                  sessions: status.sessions,
-                }}
-              />
+              <div className="stack" style={{ gap: "6px" }} data-testid="colab-sessions-list">
+                {status.sessions.length === 0 ? (
+                  <span style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
+                    Aucune session Colab active.
+                  </span>
+                ) : (
+                  status.sessions.map((sess) => {
+                    const proxyWarning =
+                      Boolean(sess.proxy_warning) ||
+                      sess.age_sec >= PROXY_WARN_SEC;
+                    return (
+                      <div
+                        key={sess.name}
+                        className="row"
+                        style={{ justifyContent: "space-between" }}
+                      >
+                        <span className="mono-num" style={{ fontSize: "0.8rem" }}>
+                          <strong>{sess.name}</strong> ({sess.accelerator || "cpu"}) ·{" "}
+                          {Math.floor(sess.age_sec / 60)} min
+                        </span>
+                        <div className="row">
+                          {sess.orphan && (
+                            <StatusBadge variant="failed" label="Session [?]" />
+                          )}
+                          {proxyWarning && (
+                            <StatusBadge variant="stale" label="Proxy >= 50 min" />
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             )}
           </section>
 
@@ -510,6 +901,7 @@ export function FibGpuColabView({
                     <input
                       type="text"
                       className="input mono-num"
+                      aria-label="Échelles benchmark Colab"
                       value={benchScales}
                       onChange={(e) => setBenchScales(e.target.value)}
                     />
@@ -648,14 +1040,24 @@ export function FibGpuColabView({
                     <div
                       key={chk.name}
                       className="row"
-                      style={{ justifyContent: "space-between" }}
+                      style={{ justifyContent: "space-between", alignItems: "flex-start" }}
                     >
-                      <span className="mono-num" style={{ fontSize: "0.8rem" }}>
-                        {chk.name}
-                      </span>
+                      <div className="stack" style={{ gap: "2px" }}>
+                        <span className="mono-num" style={{ fontSize: "0.8rem" }}>
+                          {chk.name}
+                        </span>
+                        {chk.detail && (
+                          <span
+                            className="mono-num"
+                            style={{ fontSize: "0.74rem", color: "var(--text-secondary)" }}
+                          >
+                            {chk.detail}
+                          </span>
+                        )}
+                      </div>
                       <StatusBadge
                         variant={chk.ok ? "ready" : "failed"}
-                        label={chk.ok ? "OK" : chk.detail || "Échec"}
+                        label={chk.ok ? "OK" : "Échec"}
                       />
                     </div>
                   ))}
@@ -670,13 +1072,19 @@ export function FibGpuColabView({
       <ModalDialog
         open={confirmModalOpen}
         title="Confirmer la consommation de CU Google Colab"
-        onClose={() => setConfirmModalOpen(false)}
+        onClose={() => {
+          setConfirmModalOpen(false);
+          setBudgetOverrideConfirmed(false);
+        }}
         footer={
           <>
             <button
               type="button"
               className="btn btn--ghost"
-              onClick={() => setConfirmModalOpen(false)}
+              onClick={() => {
+                setConfirmModalOpen(false);
+                setBudgetOverrideConfirmed(false);
+              }}
             >
               Annuler
             </button>

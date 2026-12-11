@@ -134,16 +134,73 @@ func buildWSLScript(spec CommandSpec) string {
 		}
 	}
 
+	cfgIdx, cfgWinPath, cfgInline := findWindowsConfigArg(spec)
+	if cfgIdx >= 0 {
+		b.WriteString(`_fibgpu_cfg="$(wslpath -u `)
+		b.WriteString(shellQuote(cfgWinPath))
+		b.WriteString(` </dev/null)" || exit $?; `)
+	}
+
 	b.WriteString("exec ")
 	b.WriteString(shellQuote(spec.Program))
-	for _, a := range spec.Args {
+	for i, a := range spec.Args {
 		b.WriteByte(' ')
-		b.WriteString(shellQuote(a))
+		switch {
+		case i == cfgIdx && cfgInline:
+			b.WriteString(`'--config='"$_fibgpu_cfg"`)
+		case i == cfgIdx:
+			b.WriteString(`"$_fibgpu_cfg"`)
+		default:
+			b.WriteString(shellQuote(a))
+		}
 	}
 	if spec.NullStdin {
 		b.WriteString(" </dev/null")
 	}
 	return b.String()
+}
+
+func findWindowsConfigArg(spec CommandSpec) (argIdx int, rawPath string, inlineFlag bool) {
+	if spec.Program != "colab" {
+		return -1, "", false
+	}
+	for i := 0; i < len(spec.Args); i++ {
+		arg := spec.Args[i]
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if arg == "--config" {
+			if i+1 < len(spec.Args) && isWindowsPath(spec.Args[i+1]) {
+				return i + 1, spec.Args[i+1], false
+			}
+			i++
+			continue
+		}
+		if val, ok := strings.CutPrefix(arg, "--config="); ok {
+			if isWindowsPath(val) {
+				return i, val, true
+			}
+			continue
+		}
+		if arg == "--auth" {
+			i++
+		}
+	}
+	return -1, "", false
+}
+
+func isWindowsPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") {
+		return false
+	}
+	if len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		return true
+	}
+	return strings.ContainsRune(p, '\\')
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
 func isValidEnvKey(k string) bool {

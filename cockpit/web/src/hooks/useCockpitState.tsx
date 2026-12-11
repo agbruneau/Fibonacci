@@ -14,11 +14,16 @@ import type {
   JobRecord,
   RunRequest,
 } from "../types/api";
+import type { ColabSessionsEventPayload } from "../types/sse";
 import type { ViewId } from "./useKeyboardShortcuts";
+
+export type ExpertTabId = "fibcpu" | "fibgpu-local" | "fibgpu-colab" | "fibpoly";
 
 export interface CockpitStateValue {
   activeView: ViewId;
   setActiveView: (view: ViewId) => void;
+  expertTab: ExpertTabId;
+  setExpertTab: (tab: ExpertTabId) => void;
   theme: CockpitTheme;
   setTheme: (theme: CockpitTheme) => Promise<void>;
   toggleTheme: () => Promise<void>;
@@ -41,8 +46,20 @@ export interface CockpitStateValue {
   launchStudioPreset: (preset: Partial<RunRequest>) => void;
   replayInStudio: (preset: Partial<RunRequest>) => void;
   clearStudioPreset: () => void;
+  colabPreset: Partial<RunRequest> | null;
+  openColabReplayPreset: (preset: Partial<RunRequest>) => void;
+  clearColabPreset: () => void;
   colabEnabled: boolean;
   setColabEnabled: (enabled: boolean) => void;
+  colabSessions: ColabSessionsEventPayload | null;
+  setColabSessions: (
+    next:
+      | ColabSessionsEventPayload
+      | null
+      | ((
+          prev: ColabSessionsEventPayload | null,
+        ) => ColabSessionsEventPayload | null),
+  ) => void;
   politeMessage: string;
   assertiveMessage: string;
   announcePolite: (msg: string) => void;
@@ -54,19 +71,44 @@ const CockpitContext = createContext<CockpitStateValue | null>(null);
 export interface CockpitProviderProps {
   children: ReactNode;
   initialView?: ViewId;
+  initialExpertTab?: ExpertTabId;
   initialTheme?: CockpitTheme;
   initialEnv?: EnvSnapshot | null;
   initialJobs?: JobRecord[];
+  initialColabSessions?: ColabSessionsEventPayload | null;
+}
+
+function stripColabFromLocalPreset(
+  preset: Partial<RunRequest>,
+): Partial<RunRequest> {
+  const localTargets = preset.targets?.filter(
+    (t) => !t.startsWith("fibgpu:colab:"),
+  );
+  const fibgpu = preset.fibgpu
+    ? {
+        threads: preset.fibgpu.threads,
+        allow_slow_fp64: preset.fibgpu.allow_slow_fp64,
+        no_fibcpu: preset.fibgpu.no_fibcpu,
+      }
+    : undefined;
+  return {
+    ...preset,
+    targets: localTargets && localTargets.length > 0 ? localTargets : undefined,
+    fibgpu,
+  };
 }
 
 export function CockpitProvider({
   children,
   initialView = "dashboard",
+  initialExpertTab = "fibcpu",
   initialTheme = "dark",
   initialEnv = null,
   initialJobs = [],
+  initialColabSessions = null,
 }: CockpitProviderProps) {
   const [activeView, setActiveView] = useState<ViewId>(initialView);
+  const [expertTab, setExpertTab] = useState<ExpertTabId>(initialExpertTab);
   const [theme, setThemeState] = useState<CockpitTheme>(initialTheme);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [jobsDrawerOpen, setJobsDrawerOpen] = useState(false);
@@ -77,17 +119,29 @@ export function CockpitProvider({
   const [studioPreset, setStudioPreset] = useState<Partial<RunRequest> | null>(
     null,
   );
-  const [colabEnabled, setColabEnabled] = useState<boolean>(
+  const [colabPreset, setColabPreset] = useState<Partial<RunRequest> | null>(
+    null,
+  );
+  const [colabEnabled, setColabEnabledState] = useState<boolean>(
     initialEnv?.colab_enabled ?? false,
   );
+  const [colabSessions, setColabSessions] =
+    useState<ColabSessionsEventPayload | null>(initialColabSessions);
   const [politeMessage, setPoliteMessage] = useState("");
   const [assertiveMessage, setAssertiveMessage] = useState("");
+
+  const setColabEnabled = useCallback((enabled: boolean) => {
+    setColabEnabledState(enabled);
+    if (!enabled) {
+      setColabSessions(null);
+    }
+  }, []);
 
   useEffect(() => {
     if (env) {
       setColabEnabled(env.colab_enabled);
     }
-  }, [env]);
+  }, [env, setColabEnabled]);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -132,12 +186,22 @@ export function CockpitProvider({
   }, []);
 
   const launchStudioPreset = useCallback((preset: Partial<RunRequest>) => {
-    setStudioPreset(preset);
+    setStudioPreset(stripColabFromLocalPreset(preset));
     setActiveView("studio");
   }, []);
 
   const clearStudioPreset = useCallback(() => {
     setStudioPreset(null);
+  }, []);
+
+  const openColabReplayPreset = useCallback((preset: Partial<RunRequest>) => {
+    setColabPreset(preset);
+    setExpertTab("fibgpu-colab");
+    setActiveView("experts");
+  }, []);
+
+  const clearColabPreset = useCallback(() => {
+    setColabPreset(null);
   }, []);
 
   const announcePolite = useCallback((msg: string) => {
@@ -152,6 +216,8 @@ export function CockpitProvider({
     () => ({
       activeView,
       setActiveView,
+      expertTab,
+      setExpertTab,
       theme,
       setTheme,
       toggleTheme,
@@ -174,8 +240,13 @@ export function CockpitProvider({
       launchStudioPreset,
       replayInStudio: launchStudioPreset,
       clearStudioPreset,
+      colabPreset,
+      openColabReplayPreset,
+      clearColabPreset,
       colabEnabled,
       setColabEnabled,
+      colabSessions,
+      setColabSessions,
       politeMessage,
       assertiveMessage,
       announcePolite,
@@ -183,6 +254,7 @@ export function CockpitProvider({
     }),
     [
       activeView,
+      expertTab,
       theme,
       setTheme,
       toggleTheme,
@@ -199,7 +271,12 @@ export function CockpitProvider({
       studioPreset,
       launchStudioPreset,
       clearStudioPreset,
+      colabPreset,
+      openColabReplayPreset,
+      clearColabPreset,
       colabEnabled,
+      setColabEnabled,
+      colabSessions,
       politeMessage,
       assertiveMessage,
       announcePolite,

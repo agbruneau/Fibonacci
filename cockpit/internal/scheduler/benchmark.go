@@ -70,6 +70,16 @@ func ComputeDurationStats(samples []float64) config.DurationStats {
 	}
 }
 
+// ColabBenchExecutor runs a single native `fibgpu bench --target colab` invocation for one
+// Colab target across all requested scales, warmup iterations, and measured runs on one VM.
+type ColabBenchExecutor func(
+	ctx context.Context,
+	jobID string,
+	req BenchmarkRequest,
+	target runner.TargetID,
+	sink EventSink,
+) (campaign config.BenchmarkCampaignResult, cuDelta float64, err error)
+
 // RunBenchmarkCampaign executes a strictly serial multi-scale benchmark campaign,
 // emitting SSE "bench.iteration" events and aggregating min/median/p95/max stats.
 func RunBenchmarkCampaign(
@@ -79,20 +89,35 @@ func RunBenchmarkCampaign(
 	exec TargetExecutor,
 	sink EventSink,
 ) (config.BenchmarkCampaignResult, error) {
+	campaign, _, err := RunBenchmarkCampaignWithColab(ctx, jobID, req, exec, nil, sink)
+	return campaign, err
+}
+
+// RunBenchmarkCampaignWithColab executes a serial multi-scale benchmark campaign, routing Colab
+// targets through a single colabBench invocation per target (1 VM for all scales/warmup/runs)
+// while accumulating every CU delta (including warmup iterations) into totalCU.
+func RunBenchmarkCampaignWithColab(
+	ctx context.Context,
+	jobID string,
+	req BenchmarkRequest,
+	exec TargetExecutor,
+	colabBench ColabBenchExecutor,
+	sink EventSink,
+) (config.BenchmarkCampaignResult, float64, error) {
 	if sink == nil {
 		sink = NoopEventSink{}
 	}
 	if len(req.Scales) == 0 {
-		return config.BenchmarkCampaignResult{}, fmt.Errorf("benchmark: at least one scale is required")
+		return config.BenchmarkCampaignResult{}, 0, fmt.Errorf("benchmark: at least one scale is required")
 	}
 	if len(req.Targets) == 0 {
-		return config.BenchmarkCampaignResult{}, fmt.Errorf("benchmark: at least one target is required")
+		return config.BenchmarkCampaignResult{}, 0, fmt.Errorf("benchmark: at least one target is required")
 	}
 	if req.Warmup < 0 {
-		return config.BenchmarkCampaignResult{}, fmt.Errorf("benchmark: warmup must be >= 0, got %d", req.Warmup)
+		return config.BenchmarkCampaignResult{}, 0, fmt.Errorf("benchmark: warmup must be >= 0, got %d", req.Warmup)
 	}
 	if req.Runs < 1 {
-		return config.BenchmarkCampaignResult{}, fmt.Errorf("benchmark: runs must be >= 1, got %d", req.Runs)
+		return config.BenchmarkCampaignResult{}, 0, fmt.Errorf("benchmark: runs must be >= 1, got %d", req.Runs)
 	}
 
 	format := req.Format
@@ -106,16 +131,34 @@ func RunBenchmarkCampaign(
 		GitDirty:  req.GitDirty,
 		Warmup:    req.Warmup,
 		Runs:      req.Runs,
-		Scales:    make([]config.BenchmarkScaleResult, 0, len(req.Scales)),
+		Scales:    make([]config.BenchmarkScaleResult, len(req.Scales)),
 	}
-
-	for _, scaleN := range req.Scales {
-		scaleRes := config.BenchmarkScaleResult{
+	scaleIdx := make(map[string]int, len(req.Scales))
+	for i, scaleN := range req.Scales {
+		campaign.Scales[i] = config.BenchmarkScaleResult{
 			N:       scaleN,
 			Entries: make([]config.BenchmarkEntryResult, 0, len(req.Targets)),
 		}
+		scaleIdx[scaleN] = i
+	}
 
-		for _, target := range req.Targets {
+	var (
+		localTargets []runner.TargetID
+		colabTargets []runner.TargetID
+		totalCU      float64
+	)
+	for _, target := range req.Targets {
+		if config.IsColabTarget(target) && colabBench != nil {
+			colabTargets = append(colabTargets, target)
+		} else {
+			localTargets = append(localTargets, target)
+		}
+	}
+
+	// 1. Run per-iteration local targets (or fallback targets when colabBench is nil),
+	// accumulating CUDelta across BOTH warmup and measured runs.
+	for i, scaleN := range req.Scales {
+		for _, target := range localTargets {
 			runReq := config.RunRequest{
 				Mode:       "single",
 				N:          scaleN,
@@ -128,12 +171,18 @@ func RunBenchmarkCampaign(
 				FibGPU:     req.FibGPU,
 			}
 
-			// Warmup iterations (excluded from stats).
+			var targetCU float64
+
+			// Warmup iterations (excluded from timing stats, included in CU accounting).
 			for w := 1; w <= req.Warmup; w++ {
 				if err := ctx.Err(); err != nil {
-					return campaign, err
+					return campaign, totalCU, err
 				}
 				res := exec(ctx, jobID, runReq, target, sink)
+				if res.CUDelta > 0 {
+					targetCU += res.CUDelta
+					totalCU += res.CUDelta
+				}
 				sink.Publish(jobID, "bench.iteration", BenchIterationEvent{
 					JobID:     jobID,
 					TargetID:  target,
@@ -145,7 +194,7 @@ func RunBenchmarkCampaign(
 					WallMS:    res.WallMS,
 				})
 				if res.Status != "succeeded" {
-					return campaign, fmt.Errorf("benchmark warmup failed on %s N=%s: %s (%s)", target, scaleN, res.Status, res.ErrorMessage)
+					return campaign, totalCU, fmt.Errorf("benchmark warmup failed on %s N=%s: %s (%s)", target, scaleN, res.Status, res.ErrorMessage)
 				}
 			}
 
@@ -154,13 +203,16 @@ func RunBenchmarkCampaign(
 			wallSamples := make([]float64, 0, req.Runs)
 			var binaryStale bool
 			var includesIO bool
-			var totalCU float64
 
 			for r := 1; r <= req.Runs; r++ {
 				if err := ctx.Err(); err != nil {
-					return campaign, err
+					return campaign, totalCU, err
 				}
 				res := exec(ctx, jobID, runReq, target, sink)
+				if res.CUDelta > 0 {
+					targetCU += res.CUDelta
+					totalCU += res.CUDelta
+				}
 				sink.Publish(jobID, "bench.iteration", BenchIterationEvent{
 					JobID:     jobID,
 					TargetID:  target,
@@ -172,7 +224,7 @@ func RunBenchmarkCampaign(
 					WallMS:    res.WallMS,
 				})
 				if res.Status != "succeeded" {
-					return campaign, fmt.Errorf("benchmark run %d/%d failed on %s N=%s: %s (%s)", r, req.Runs, target, scaleN, res.Status, res.ErrorMessage)
+					return campaign, totalCU, fmt.Errorf("benchmark run %d/%d failed on %s N=%s: %s (%s)", r, req.Runs, target, scaleN, res.Status, res.ErrorMessage)
 				}
 				if res.ComputeMS != nil {
 					computeSamples = append(computeSamples, *res.ComputeMS)
@@ -184,7 +236,6 @@ func RunBenchmarkCampaign(
 				if res.ComputeMSIncludesIO {
 					includesIO = true
 				}
-				totalCU += res.CUDelta
 			}
 
 			entry := config.BenchmarkEntryResult{
@@ -192,19 +243,60 @@ func RunBenchmarkCampaign(
 				BinaryStale:         binaryStale,
 				ComputeMSIncludesIO: includesIO,
 				WallMS:              ComputeDurationStats(wallSamples),
-				CUDelta:             totalCU,
+				CUDelta:             targetCU,
 			}
 			if len(computeSamples) > 0 {
 				stats := ComputeDurationStats(computeSamples)
 				entry.ComputeMS = &stats
 			}
-			scaleRes.Entries = append(scaleRes.Entries, entry)
+			campaign.Scales[i].Entries = append(campaign.Scales[i].Entries, entry)
 		}
-
-		campaign.Scales = append(campaign.Scales, scaleRes)
 	}
 
-	return campaign, nil
+	// 2. Run each Colab target through a single native `fibgpu bench --target colab` invocation.
+	for _, target := range colabTargets {
+		if err := ctx.Err(); err != nil {
+			return campaign, totalCU, err
+		}
+		colabCamp, colabCU, err := colabBench(ctx, jobID, req, target, sink)
+		if colabCU > 0 {
+			totalCU += colabCU
+		}
+		if err != nil {
+			return campaign, totalCU, fmt.Errorf("benchmark colab failed on %s: %w", target, err)
+		}
+		for _, sc := range colabCamp.Scales {
+			idx, ok := scaleIdx[sc.N]
+			if !ok {
+				idx = len(campaign.Scales)
+				scaleIdx[sc.N] = idx
+				campaign.Scales = append(campaign.Scales, config.BenchmarkScaleResult{
+					N:       sc.N,
+					Entries: make([]config.BenchmarkEntryResult, 0, len(sc.Entries)),
+				})
+			}
+			for _, entry := range sc.Entries {
+				campaign.Scales[idx].Entries = append(campaign.Scales[idx].Entries, entry)
+				var computeMed *float64
+				if entry.ComputeMS != nil {
+					med := entry.ComputeMS.Median
+					computeMed = &med
+				}
+				sink.Publish(jobID, "bench.iteration", BenchIterationEvent{
+					JobID:     jobID,
+					TargetID:  entry.TargetID,
+					N:         sc.N,
+					Phase:     "run",
+					Iteration: req.Runs,
+					Total:     req.Runs,
+					ComputeMS: computeMed,
+					WallMS:    entry.WallMS.Median,
+				})
+			}
+		}
+	}
+
+	return campaign, totalCU, nil
 }
 
 // SubmitBenchmark queues a serial benchmark campaign under heavyRamMu + gpuLocalMu
@@ -213,6 +305,17 @@ func (s *Scheduler) SubmitBenchmark(
 	job config.JobRecord,
 	req BenchmarkRequest,
 	exec TargetExecutor,
+) (string, error) {
+	return s.SubmitBenchmarkWithColab(job, req, exec, nil)
+}
+
+// SubmitBenchmarkWithColab queues a serial benchmark campaign, routing Colab targets through
+// colabBench (single `fibgpu bench --target colab` VM per target) when provided.
+func (s *Scheduler) SubmitBenchmarkWithColab(
+	job config.JobRecord,
+	req BenchmarkRequest,
+	exec TargetExecutor,
+	colabBench ColabBenchExecutor,
 ) (string, error) {
 	hasColab := false
 	hasLocal := false
@@ -240,15 +343,12 @@ func (s *Scheduler) SubmitBenchmark(
 	}
 
 	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, func(ctx context.Context, h *JobHandle) error {
-		campaign, err := RunBenchmarkCampaign(ctx, h.ID, req, exec, h.Sink)
+		campaign, totalCU, err := RunBenchmarkCampaignWithColab(ctx, h.ID, req, exec, colabBench, h.Sink)
 		if err != nil {
-			return err
-		}
-		var totalCU float64
-		for _, sc := range campaign.Scales {
-			for _, e := range sc.Entries {
-				totalCU += e.CUDelta
+			if totalCU > 0 {
+				h.SetResults(nil, nil, totalCU)
 			}
+			return err
 		}
 		h.SetResults(nil, nil, totalCU)
 		if s.store != nil {

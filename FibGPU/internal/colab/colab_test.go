@@ -788,3 +788,269 @@ func TestExecRunnerAllowedBinariesAndStartFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyCommandErrorExitZeroAuthAndBenignStderr(t *testing.T) {
+	t.Parallel()
+
+	authCases := []struct {
+		name     string
+		stderr   string
+		wantHTTP int
+	}{
+		{
+			name:   "invalid_grant_exit_zero",
+			stderr: "google.auth.exceptions.RefreshError: ('invalid_grant: Token has been expired or revoked.')\n",
+		},
+		{
+			name:   "failed_to_refresh_credentials_exit_zero",
+			stderr: "Failed to refresh credentials. Run gcloud auth application-default login.\n",
+		},
+		{
+			name:   "invalid_token_exit_zero",
+			stderr: "OAuth2 error: invalid_token\n",
+		},
+		{
+			name:     "http_401_exit_zero",
+			stderr:   "[colab] Authentication failed (HTTP 401): unauthorized\n",
+			wantHTTP: 401,
+		},
+		{
+			name:     "http_403_exit_zero",
+			stderr:   "HTTP 403 Forbidden: insufficient scopes\n",
+			wantHTTP: 403,
+		},
+		{
+			name:     "proxy_token_invalid_exit_zero",
+			stderr:   "[colab] the runtime-proxy token is invalid.\n",
+			wantHTTP: 401,
+		},
+	}
+
+	for _, tc := range authCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := colab.ClassifyCommandError("sessions", colab.RunResult{
+				ExitCode: 0,
+				Stdout:   fixtureSessionsEmpty,
+				Stderr:   tc.stderr,
+			}, nil)
+			if err == nil {
+				t.Fatalf("expected ErrAuth on exit 0 stderr %q, got nil", tc.stderr)
+			}
+			if !errors.Is(err, colab.ErrAuth) || !errors.Is(err, colab.ErrInfra) {
+				t.Fatalf("err = %v, want ErrAuth + ErrInfra", err)
+			}
+			var ce *colab.CommandError
+			if !errors.As(err, &ce) {
+				t.Fatalf("expected *CommandError, got %T", err)
+			}
+			if ce.HTTPStatus != tc.wantHTTP {
+				t.Fatalf("HTTPStatus = %d, want %d", ce.HTTPStatus, tc.wantHTTP)
+			}
+		})
+	}
+
+	benignCases := []struct {
+		name   string
+		stdout string
+		stderr string
+	}{
+		{
+			name:   "empty_stderr",
+			stdout: fixtureSessionsEmpty,
+		},
+		{
+			name:   "pruned_chatter_on_stderr",
+			stdout: fixtureSessionsEmpty,
+			stderr: "[colab] Pruned 1 stale local session(s).\n",
+		},
+		{
+			name:   "benign_warning_on_stderr",
+			stdout: fixtureSessionsEmpty,
+			stderr: "warning: transient retry succeeded\n",
+		},
+		{
+			name:   "non_auth_http_404_on_stderr",
+			stdout: fixtureSessionsEmpty,
+			stderr: "note: cache miss HTTP 404 ignored\n",
+		},
+		{
+			name:   "auth_text_only_in_stdout_not_stderr",
+			stdout: "log line: HTTP 401 invalid_grant\n",
+			stderr: "",
+		},
+	}
+
+	for _, tc := range benignCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := colab.ClassifyCommandError("sessions", colab.RunResult{
+				ExitCode: 0,
+				Stdout:   tc.stdout,
+				Stderr:   tc.stderr,
+			}, nil)
+			if err != nil {
+				t.Fatalf("expected nil on benign exit 0, got %v", err)
+			}
+		})
+	}
+}
+
+func TestBuildInvocationWindowsColabConfigTranslation(t *testing.T) {
+	t.Parallel()
+
+	winCases := []struct {
+		name       string
+		args       []string
+		wantWSL    bool
+		wantSubstr []string
+		forbidSub  []string
+	}{
+		{
+			name:    "windows_drive_backslash",
+			args:    []string{"--auth=adc", "--config", `C:\secure\colab.json`, "status"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u 'C:\secure\colab.json' </dev/null)" || exit $?;`,
+				`exec 'colab' '--auth=adc' '--config' "$_fibgpu_cfg" 'status'`,
+			},
+		},
+		{
+			name:    "windows_drive_forward_slash",
+			args:    []string{"--auth=adc", "--config", "D:/work/colab.json", "usage"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u 'D:/work/colab.json' </dev/null)" || exit $?;`,
+				`'--config' "$_fibgpu_cfg" 'usage'`,
+			},
+		},
+		{
+			name:    "windows_unc_path",
+			args:    []string{"--auth=adc", "--config", `\\wsl$\Ubuntu\tmp\c.json`, "sessions"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u '\\wsl$\Ubuntu\tmp\c.json' </dev/null)" || exit $?;`,
+				`'--config' "$_fibgpu_cfg" 'sessions'`,
+			},
+		},
+		{
+			name:    "windows_relative_backslash",
+			args:    []string{"--auth=adc", "--config", `.\cfg\colab.json`, "sessions"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u '.\cfg\colab.json' </dev/null)" || exit $?;`,
+			},
+		},
+		{
+			name:    "windows_special_chars_quoted",
+			args:    []string{"--auth=adc", "--config", `C:\Users\o'connor\$(id)\c.json`, "status"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u 'C:\Users\o'"'"'connor\$(id)\c.json' </dev/null)" || exit $?;`,
+				`'--config' "$_fibgpu_cfg"`,
+			},
+		},
+		{
+			name:    "windows_inline_config_equals",
+			args:    []string{"--auth=adc", `--config=C:\secure\colab.json`, "status"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u 'C:\secure\colab.json' </dev/null)" || exit $?;`,
+				`exec 'colab' '--auth=adc' '--config='"$_fibgpu_cfg" 'status'`,
+			},
+		},
+		{
+			name:    "windows_separate_auth_before_config",
+			args:    []string{"--auth", "adc", "--config", `C:\secure\colab.json`, "status"},
+			wantWSL: true,
+			wantSubstr: []string{
+				`_fibgpu_cfg="$(wslpath -u 'C:\secure\colab.json' </dev/null)" || exit $?;`,
+				`exec 'colab' '--auth' 'adc' '--config' "$_fibgpu_cfg" 'status'`,
+			},
+		},
+		{
+			name:       "posix_absolute_untouched",
+			args:       []string{"--auth=adc", "--config", "/tmp/agent-1.json", "status"},
+			wantWSL:    false,
+			wantSubstr: []string{`exec 'colab' '--auth=adc' '--config' '/tmp/agent-1.json' 'status'`},
+			forbidSub:  []string{"wslpath"},
+		},
+		{
+			name:       "posix_relative_untouched",
+			args:       []string{"--auth=adc", "--config", "configs/colab.json", "status"},
+			wantWSL:    false,
+			wantSubstr: []string{`'--config' 'configs/colab.json'`},
+			forbidSub:  []string{"wslpath"},
+		},
+		{
+			name:       "config_after_subcommand_untouched",
+			args:       []string{"--auth=adc", "ssh", "-s", "s1", "--", "worker", "--config", `C:\remote\arg`},
+			wantWSL:    false,
+			wantSubstr: []string{`'--config' 'C:\remote\arg'`},
+			forbidSub:  []string{"wslpath"},
+		},
+	}
+
+	for _, tc := range winCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bin, args := colab.BuildInvocation("windows", colab.CommandSpec{
+				Program:   "colab",
+				Args:      tc.args,
+				NullStdin: true,
+			})
+			if bin != "wsl" || len(args) != 4 {
+				t.Fatalf("BuildInvocation = (%q, %v)", bin, args)
+			}
+			script := args[3]
+			if tc.wantWSL && !strings.Contains(script, "wslpath -u") {
+				t.Fatalf("expected wslpath -u in script: %q", script)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !strings.Contains(script, sub) {
+					t.Errorf("script %q missing %q", script, sub)
+				}
+			}
+			for _, forbid := range tc.forbidSub {
+				if strings.Contains(script, forbid) {
+					t.Errorf("script %q must not contain %q", script, forbid)
+				}
+			}
+		})
+	}
+
+	// Non-colab commands must never rewrite --config.
+	_, bashArgs := colab.BuildInvocation("windows", colab.CommandSpec{
+		Program: "bash",
+		Args:    []string{"-lc", "echo --config C:\\foo"},
+	})
+	if strings.Contains(bashArgs[3], "wslpath") {
+		t.Fatalf("non-colab script should not invoke wslpath: %q", bashArgs[3])
+	}
+
+	// Linux invocation leaves arguments untouched.
+	linBin, linArgs := colab.BuildInvocation("linux", colab.CommandSpec{
+		Program: "colab",
+		Args:    []string{"--auth=adc", "--config", `C:\secure\colab.json`, "status"},
+	})
+	if linBin != "colab" || !slices.Equal(linArgs, []string{"--auth=adc", "--config", `C:\secure\colab.json`, "status"}) {
+		t.Fatalf("linux BuildInvocation = (%q, %v)", linBin, linArgs)
+	}
+
+	// End-to-end wslpath -u execution test when running on Windows with WSL available.
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("wsl"); err == nil {
+			r := colab.NewDefaultRunner()
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			res, err := r.Run(ctx, colab.CommandSpec{
+				Program:   "bash",
+				Args:      []string{"-c", `_fibgpu_cfg="$(wslpath -u 'C:\Users\o'"'"'connor\my dir\colab.json' </dev/null)" || exit $?; printf '%s' "$_fibgpu_cfg"`},
+				NullStdin: true,
+			})
+			if err != nil || res.Stdout != "/mnt/c/Users/o'connor/my dir/colab.json" {
+				t.Fatalf("WSL wslpath -u probe = (%+v, %v)", res, err)
+			}
+		}
+	}
+}

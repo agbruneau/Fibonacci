@@ -245,6 +245,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Discovery != nil {
 		s.deps.Discovery.SetColabEnabled(next.ColabEnabled)
 	}
+	if s.colabStream != nil {
+		s.colabStream.NotifyEnabledChanged(next.ColabEnabled)
+	}
 	writeJSON(w, http.StatusOK, s.formatConfigView(next))
 }
 

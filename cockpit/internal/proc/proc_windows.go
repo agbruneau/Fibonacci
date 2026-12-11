@@ -3,6 +3,8 @@
 package proc
 
 import (
+	"errors"
+	"log/slog"
 	"os/exec"
 	"syscall"
 	"time"
@@ -120,12 +122,40 @@ func attachProcessControl(cmd *exec.Cmd) *processControl {
 	return pc
 }
 
+// sendCtrlBreak is a package-internal seam for deterministic Windows CTRL_BREAK_EVENT error tests.
+var sendCtrlBreak = generateConsoleCtrlBreak
+
+func generateConsoleCtrlBreak(pid uint32) error {
+	r1, _, callErr := procGenerateConsoleCtrlEvent.Call(uintptr(ctrlBreakEvent), uintptr(pid))
+	if r1 != 0 {
+		return nil
+	}
+	if callErr != nil && callErr != syscall.Errno(0) {
+		return callErr
+	}
+	return errors.New("GenerateConsoleCtrlEvent failed")
+}
+
 func (pc *processControl) terminate(grace time.Duration, doneCh <-chan struct{}) {
 	if pc == nil {
 		return
 	}
 	if pc.pid > 0 {
-		_, _, _ = procGenerateConsoleCtrlEvent.Call(uintptr(ctrlBreakEvent), uintptr(pc.pid))
+		if err := sendCtrlBreak(pc.pid); err != nil {
+			select {
+			case <-doneCh:
+				return
+			default:
+			}
+			if isProcessAlive(int(pc.pid)) {
+				slog.Warn("proc: GenerateConsoleCtrlEvent failed; falling back to immediate process tree termination",
+					"pid", pc.pid,
+					"err", err,
+				)
+				pc.forceKill()
+			}
+			return
+		}
 	}
 	timer := time.NewTimer(grace)
 	select {

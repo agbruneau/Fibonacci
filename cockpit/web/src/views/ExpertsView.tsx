@@ -1,10 +1,14 @@
-import { useState } from "react";
+import { useEffect } from "react";
+import {
+  useCockpitState,
+  type ExpertTabId,
+} from "../hooks/useCockpitState";
 import { FibCpuExpertView } from "./FibCpuExpertView";
 import { FibGpuColabView } from "./FibGpuColabView";
 import { FibGpuLocalView } from "./FibGpuLocalView";
 import { FibPolyExpertView } from "./FibPolyExpertView";
 
-export type ExpertTabId = "fibcpu" | "fibgpu-local" | "fibgpu-colab" | "fibpoly";
+export type { ExpertTabId };
 
 export interface ExpertsViewProps {
   initialTab?: ExpertTabId;
@@ -17,8 +21,14 @@ const TABS: Array<{ id: ExpertTabId; label: string }> = [
   { id: "fibpoly", label: "FibPolyglotte" },
 ];
 
-export function ExpertsView({ initialTab = "fibcpu" }: ExpertsViewProps) {
-  const [activeTab, setActiveTab] = useState<ExpertTabId>(initialTab);
+export function ExpertsView({ initialTab }: ExpertsViewProps) {
+  const { expertTab, setExpertTab } = useCockpitState();
+
+  useEffect(() => {
+    if (initialTab !== undefined) {
+      setExpertTab(initialTab);
+    }
+  }, [initialTab, setExpertTab]);
 
   return (
     <div className="stack">
@@ -37,9 +47,9 @@ export function ExpertsView({ initialTab = "fibcpu" }: ExpertsViewProps) {
             key={tab.id}
             type="button"
             role="tab"
-            aria-selected={activeTab === tab.id}
-            className={`btn${activeTab === tab.id ? " btn--primary" : ""}`}
-            onClick={() => setActiveTab(tab.id)}
+            aria-selected={expertTab === tab.id}
+            className={`btn${expertTab === tab.id ? " btn--primary" : ""}`}
+            onClick={() => setExpertTab(tab.id)}
           >
             {tab.label}
           </button>
@@ -47,10 +57,10 @@ export function ExpertsView({ initialTab = "fibcpu" }: ExpertsViewProps) {
       </div>
 
       <div role="tabpanel">
-        {activeTab === "fibcpu" && <FibCpuExpertView />}
-        {activeTab === "fibgpu-local" && <FibGpuLocalView />}
-        {activeTab === "fibgpu-colab" && <FibGpuColabView />}
-        {activeTab === "fibpoly" && <FibPolyExpertView />}
+        {expertTab === "fibcpu" && <FibCpuExpertView />}
+        {expertTab === "fibgpu-local" && <FibGpuLocalView />}
+        {expertTab === "fibgpu-colab" && <FibGpuColabView />}
+        {expertTab === "fibpoly" && <FibPolyExpertView />}
       </div>
     </div>
   );

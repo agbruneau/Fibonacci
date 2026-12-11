@@ -377,3 +377,209 @@ func TestColabRunAndBenchGrace30sAndSecurity(t *testing.T) {
 		t.Fatalf("rate limit error code = %q, want ERR_COLAB_RATE_LIMIT", rateRes.ErrorCode)
 	}
 }
+
+func TestColabClassifiesRealFibGPUAuthErrorsAs401ErrColabAuth(t *testing.T) {
+	t.Parallel()
+
+	realAuthCases := []struct {
+		name     string
+		exitCode int
+		stderr   string
+	}{
+		{
+			name:     "fibgpu_missing_valid_adc_credentials_exit4",
+			exitCode: 4,
+			stderr:   "[fibgpu] querying Colab sessions and status\nfibgpu: colab status: missing valid ADC credentials\n",
+		},
+		{
+			name:     "fibgpu_auth_failure_invalid_grant_exit4",
+			exitCode: 4,
+			stderr:   "[fibgpu] querying Colab Compute Units usage\nfibgpu: colab usage auth failure: failed to refresh credentials (invalid_grant)\n",
+		},
+		{
+			name:     "fibgpu_http_401_runtime_proxy_exit4",
+			exitCode: 4,
+			stderr:   "[fibgpu] querying Colab sessions and status\nfibgpu: colab status failed (HTTP 401): runtime-proxy token is invalid\n",
+		},
+		{
+			name:     "fibgpu_http_403_exit4",
+			exitCode: 4,
+			stderr:   "[fibgpu] querying Colab sessions and status\nfibgpu: colab status failed (HTTP 403): access denied\n",
+		},
+		{
+			name:     "fibgpu_doctor_preflight_adc_scopes_exit4",
+			exitCode: 4,
+			stderr:   "[fibgpu] running 0-CU Colab preflight checks\nfibgpu: colab doctor preflight failed: adc_scopes\n",
+		},
+		{
+			name:     "raw_cli_invalid_token_exit0",
+			exitCode: 0,
+			stderr:   "ERROR: invalid_token: token expired\n",
+		},
+	}
+
+	runReq := config.RunRequest{
+		Mode:    "single",
+		N:       "1000",
+		Targets: []runner.TargetID{config.TargetColabCudaNTT},
+		Format:  "bin",
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "A100",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}
+
+	for _, tc := range realAuthCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var cmdErr error
+			if tc.exitCode != 0 {
+				cmdErr = errors.New("exit status 4")
+			}
+
+			// Status must return 401 ERR_COLAB_AUTH (never 500 ERR_RUNTIME_IO).
+			svcStatus := colab.NewServiceWithOptions(colab.ServiceOptions{
+				FibGPUBin: "FibGPU/build/fibgpu.exe",
+				Runner:    stubRunner("", tc.stderr, tc.exitCode, cmdErr, nil),
+			})
+			_, err := svcStatus.Status(context.Background())
+			if !errors.Is(err, colab.ErrColabAuth) {
+				t.Fatalf("Status(%s) err = %v, want ErrColabAuth", tc.name, err)
+			}
+			var ce *colab.ColabError
+			if !errors.As(err, &ce) || ce.Code != config.ErrColabAuth || ce.HTTPStatus != 401 {
+				t.Fatalf("Status(%s) ColabError = %+v, want Code=ERR_COLAB_AUTH HTTPStatus=401", tc.name, ce)
+			}
+
+			// Usage must also map to 401 ERR_COLAB_AUTH.
+			svcUsage := colab.NewServiceWithOptions(colab.ServiceOptions{
+				FibGPUBin: "FibGPU/build/fibgpu.exe",
+				Runner:    stubRunner("", tc.stderr, tc.exitCode, cmdErr, nil),
+			})
+			_, errUsage := svcUsage.Usage(context.Background())
+			if !errors.Is(errUsage, colab.ErrColabAuth) {
+				t.Fatalf("Usage(%s) err = %v, want ErrColabAuth", tc.name, errUsage)
+			}
+
+			// Run must classify as ERR_COLAB_AUTH.
+			svcRun := colab.NewServiceWithOptions(colab.ServiceOptions{
+				FibGPUBin: "FibGPU/build/fibgpu.exe",
+				Runner:    stubRunner("", tc.stderr, tc.exitCode, cmdErr, nil),
+			})
+			runRes, _ := svcRun.Run(context.Background(), "job-auth", runReq, config.TargetColabCudaNTT, "", nil)
+			if runRes.ErrorCode != config.ErrColabAuth {
+				t.Fatalf("Run(%s) ErrorCode = %q, want ERR_COLAB_AUTH (msg=%q)", tc.name, runRes.ErrorCode, runRes.ErrorMessage)
+			}
+
+			// Bench must also return 401 ERR_COLAB_AUTH.
+			svcBench := colab.NewServiceWithOptions(colab.ServiceOptions{
+				FibGPUBin: "FibGPU/build/fibgpu.exe",
+				Runner:    stubRunner("", tc.stderr, tc.exitCode, cmdErr, nil),
+			})
+			_, errBench := svcBench.Bench(context.Background(), "bench-auth", colab.BenchRequest{
+				TargetID: config.TargetColabCudaNTT,
+				Scales:   []string{"1000"},
+				Warmup:   0,
+				Runs:     1,
+				FibGPU:   runReq.FibGPU,
+			}, nil)
+			if !errors.Is(errBench, colab.ErrColabAuth) {
+				t.Fatalf("Bench(%s) err = %v, want ErrColabAuth", tc.name, errBench)
+			}
+		})
+	}
+
+	// Benign progress stderr at exit 0 must NOT trigger auth error.
+	svcBenign := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "FibGPU/build/fibgpu.exe",
+		Runner: stubRunner(
+			`{"schema_version":2,"action":"status","sessions":[]}`,
+			"[fibgpu] querying Colab sessions and status\n",
+			0,
+			nil,
+			nil,
+		),
+	})
+	stRes, err := svcBenign.Status(context.Background())
+	if err != nil || len(stRes.Sessions) != 0 {
+		t.Fatalf("benign Status = (%+v, %v), want empty sessions and nil err", stRes, err)
+	}
+}
+
+func TestColabBenchDistributesCUDeltaAcrossScalesAndEnforcesD2(t *testing.T) {
+	t.Parallel()
+
+	// Multi-scale bench must not duplicate CUDelta across scales (sum == raw cu_delta).
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "FibGPU/build/fibgpu.exe",
+		Runner: stubRunner(
+			`{"schema_version":2,"engine":"cuda-ntt","target":"colab","accelerator":"A100","warmup":1,"runs":3,"cu_before":100.0,"cu_after":98.5,"cu_delta":1.5,"results":[{"n":1000000,"verified":true,"compute_ms":{"min":10,"median":11,"p95":12,"max":13},"wall_ms":{"min":20,"median":21,"p95":22,"max":23}},{"n":10000000,"verified":true,"compute_ms":{"min":30,"median":31,"p95":32,"max":33},"wall_ms":{"min":40,"median":41,"p95":42,"max":43}}]}`,
+			"",
+			0,
+			nil,
+			nil,
+		),
+	})
+	out, err := svc.Bench(context.Background(), "bench-multi", colab.BenchRequest{
+		TargetID: config.TargetColabCudaNTT,
+		Scales:   []string{"1000000", "10000000"},
+		Warmup:   1,
+		Runs:     3,
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "A100",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Bench multi-scale err = %v", err)
+	}
+	if out.CUDelta != 1.5 {
+		t.Fatalf("Bench CUDelta = %v, want 1.5", out.CUDelta)
+	}
+	var sumEntryCU float64
+	for _, sc := range out.Campaign.Scales {
+		for _, e := range sc.Entries {
+			sumEntryCU += e.CUDelta
+		}
+	}
+	if sumEntryCU != 1.5 {
+		t.Fatalf("sum of per-scale entry CUDelta = %v, want 1.5 (no double-counting)", sumEntryCU)
+	}
+
+	// D2 rules enforced in Service.Bench as well.
+	_, errSlow := svc.Bench(context.Background(), "bench-slow", colab.BenchRequest{
+		TargetID: config.TargetColabCudaCuFFT,
+		Scales:   []string{"1000000"},
+		Warmup:   1,
+		Runs:     1,
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "T4",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, nil)
+	var ce *colab.ColabError
+	if !errors.As(errSlow, &ce) || ce.Code != config.ErrSlowFP64 {
+		t.Fatalf("T4 cuda-cufft without AllowSlowFP64 err = %v, want ERR_SLOW_FP64", errSlow)
+	}
+
+	_, errCPU := svc.Bench(context.Background(), "bench-cpu", colab.BenchRequest{
+		TargetID: config.TargetColabCudaNTT,
+		Scales:   []string{"1000000"},
+		Warmup:   1,
+		Runs:     1,
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "cpu",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, nil)
+	if !errors.As(errCPU, &ce) || ce.Code != config.ErrUsage {
+		t.Fatalf("cpu + cuda-ntt err = %v, want ERR_USAGE", errCPU)
+	}
+}

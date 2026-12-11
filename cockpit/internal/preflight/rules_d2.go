@@ -149,15 +149,65 @@ func validateFibPolyRules(req config.RunRequest, maxN uint64, hasPoly, hasPolyPy
 	return nil, warnings
 }
 
+// ValidateBenchmarkFibGPU enforces FibGPU D2 rules, SEC-CU-01 double barrier, and Colab CU budget
+// governance (soft_block_cu + budget_override_confirmed) for POST /api/v1/benchmarks.
+func ValidateBenchmarkFibGPU(
+	targets []runner.TargetID,
+	fibgpu *config.FibGPUOptions,
+	cfg config.Config,
+	cumulatedCU float64,
+) PreflightResult {
+	req := config.RunRequest{
+		Mode:    "single",
+		Targets: targets,
+		FibGPU:  fibgpu,
+	}
+	if errRes, warns := validateFibGPURulesD2(req, cfg); errRes != nil {
+		errRes.Warnings = warns
+		return *errRes
+	} else {
+		hasColab := fibgpu != nil && fibgpu.Colab != nil
+		for _, id := range targets {
+			if config.IsColabTarget(id) {
+				hasColab = true
+				break
+			}
+		}
+		if hasColab {
+			override := fibgpu != nil && fibgpu.Colab != nil && fibgpu.Colab.BudgetOverrideConfirmed
+			if cumulatedCU >= cfg.SoftBlockCU && !override {
+				r := reject(http.StatusUnprocessableEntity, config.ErrColabBudget, "fibgpu.colab.budget_override_confirmed",
+					fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU) : confirmation budget_override_confirmed requise", cumulatedCU, cfg.SoftBlockCU),
+					"confirm_budget_override")
+				r.Warnings = warns
+				return r
+			}
+			if cumulatedCU >= cfg.WarnCU {
+				warns = append(warns, PreflightWarning{
+					Code:    "COLAB_BUDGET_WARNING",
+					Message: fmt.Sprintf("cumul Colab %.2f CU >= seuil d'alerte %.2f CU", cumulatedCU, cfg.WarnCU),
+				})
+			}
+		}
+		return PreflightResult{
+			OK:         true,
+			HTTPStatus: http.StatusOK,
+			Warnings:   warns,
+		}
+	}
+}
+
 func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*PreflightResult, []PreflightWarning) {
 	var (
-		hasAnyFibGPU    bool
-		hasFlint        bool
-		hasCudaNTT      bool
-		hasCudaCuFFT    bool
-		hasColabTarget  bool
-		hasColabOptions = req.FibGPU != nil && req.FibGPU.Colab != nil
-		warnings        []PreflightWarning
+		hasAnyFibGPU      bool
+		hasFlint          bool
+		hasCudaCuFFT      bool
+		hasColabTarget    bool
+		hasColabFlint     bool
+		hasColabCudaNTT   bool
+		hasColabCudaCuFFT bool
+		hasColabOptions   = req.FibGPU != nil && req.FibGPU.Colab != nil
+		warnings          []PreflightWarning
 	)
 
 	for _, id := range req.Targets {
@@ -165,15 +215,15 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 		case runner.FibGPUFlint:
 			hasAnyFibGPU, hasFlint = true, true
 		case runner.FibGPUCudaNTT:
-			hasAnyFibGPU, hasCudaNTT = true, true
+			hasAnyFibGPU = true
 		case runner.FibGPUCudaCuFFT:
 			hasAnyFibGPU, hasCudaCuFFT = true, true
 		case config.TargetColabFlint:
-			hasAnyFibGPU, hasColabTarget, hasFlint = true, true, true
+			hasAnyFibGPU, hasColabTarget, hasFlint, hasColabFlint = true, true, true, true
 		case config.TargetColabCudaNTT:
-			hasAnyFibGPU, hasColabTarget, hasCudaNTT = true, true, true
+			hasAnyFibGPU, hasColabTarget, hasColabCudaNTT = true, true, true
 		case config.TargetColabCudaCuFFT:
-			hasAnyFibGPU, hasColabTarget, hasCudaCuFFT = true, true, true
+			hasAnyFibGPU, hasColabTarget, hasCudaCuFFT, hasColabCudaCuFFT = true, true, true, true
 		}
 	}
 
@@ -256,19 +306,19 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 				}
 			}
 			// CUDA engines forbidden on Colab accelerator=cpu.
-			if col.Accelerator == "cpu" && (hasCudaNTT || hasCudaCuFFT) {
+			if col.Accelerator == "cpu" && (hasColabCudaNTT || hasColabCudaCuFFT) {
 				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibgpu.colab.accelerator",
 					"les moteurs CUDA (cuda-ntt/cuda-cufft) sont incompatibles avec --accelerator cpu")
 				return &r, nil
 			}
 			// --remote-build forbidden with effective engine cpu-flint only.
-			if col.RemoteBuild && hasFlint && !hasCudaNTT && !hasCudaCuFFT {
+			if col.RemoteBuild && hasColabFlint && !hasColabCudaNTT && !hasColabCudaCuFFT {
 				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibgpu.colab.remote_build",
 					"--remote-build est interdit avec le moteur cpu-flint (CUDA uniquement)")
 				return &r, nil
 			}
 			// FR-GPU-01: --allow-slow-fp64 is statically required on Colab T4, L4, G4 for cuda-cufft.
-			if hasCudaCuFFT && (col.Accelerator == "T4" || col.Accelerator == "L4" || col.Accelerator == "G4") && !req.FibGPU.AllowSlowFP64 {
+			if hasColabCudaCuFFT && (col.Accelerator == "T4" || col.Accelerator == "L4" || col.Accelerator == "G4") && !req.FibGPU.AllowSlowFP64 {
 				r := reject(http.StatusUnprocessableEntity, config.ErrSlowFP64, "fibgpu.allow_slow_fp64",
 					fmt.Sprintf("cuda-cufft sur Colab %s exige --allow-slow-fp64 (ratio FP64 > 8)", col.Accelerator),
 					"enable_allow_slow_fp64", "switch_cuda_ntt")

@@ -1,9 +1,19 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { cockpitApi } from "./api/client";
+import type { SseOptions } from "./api/sse";
 import { AppShell } from "./components/AppShell";
 import { ColabTopbarBanner } from "./components/ColabTopbarBanner";
-import { CockpitProvider, useCockpitState } from "./hooks/useCockpitState";
-import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import {
+  CockpitProvider,
+  useCockpitState,
+  type ExpertTabId,
+} from "./hooks/useCockpitState";
+import {
+  useKeyboardShortcuts,
+  type ViewId,
+} from "./hooks/useKeyboardShortcuts";
+import { useTelemetryStream } from "./hooks/useTelemetryStream";
+import type { ColabStopAllResponse, EnvSnapshot } from "./types/api";
 import { ArchitectureView } from "./views/ArchitectureView";
 import { BenchmarksView } from "./views/BenchmarksView";
 import { ConformanceView } from "./views/ConformanceView";
@@ -12,7 +22,18 @@ import { ExpertsView } from "./views/ExpertsView";
 import { HistoryView } from "./views/HistoryView";
 import { StudioView } from "./views/StudioView";
 
-function CockpitWorkspace() {
+export interface AppProps {
+  enableTelemetry?: boolean;
+  telemetrySseOptions?: SseOptions;
+  initialView?: ViewId;
+  initialExpertTab?: ExpertTabId;
+  initialEnv?: EnvSnapshot | null;
+}
+
+function CockpitWorkspace({
+  enableTelemetry = true,
+  telemetrySseOptions,
+}: Pick<AppProps, "enableTelemetry" | "telemetrySseOptions">) {
   const {
     activeView,
     setActiveView,
@@ -21,8 +42,18 @@ function CockpitWorkspace() {
     setJobsDrawerOpen,
     refreshJobs,
     colabEnabled,
+    colabSessions,
+    setColabSessions,
     announcePolite,
   } = useCockpitState();
+
+  const telemetry = useTelemetryStream(enableTelemetry, telemetrySseOptions);
+
+  useEffect(() => {
+    if (telemetry.colabSessions !== null) {
+      setColabSessions(telemetry.colabSessions);
+    }
+  }, [telemetry.colabSessions, setColabSessions]);
 
   useKeyboardShortcuts({
     onNavigate: setActiveView,
@@ -47,12 +78,42 @@ function CockpitWorkspace() {
     [announcePolite, refreshJobs],
   );
 
+  const handleTopbarStopAllComplete = useCallback(
+    (res: ColabStopAllResponse) => {
+      setColabSessions((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const remainingSet = new Set(res.remaining);
+        return {
+          ...prev,
+          sessions: prev.sessions.filter((s) => remainingSet.has(s.name)),
+          proxy_warnings: prev.proxy_warnings?.filter((s) =>
+            remainingSet.has(s.name),
+          ),
+        };
+      });
+    },
+    [setColabSessions],
+  );
+
   return (
     <AppShell
-      colabBanner={<ColabTopbarBanner colabEnabled={colabEnabled} />}
+      colabBanner={
+        <ColabTopbarBanner
+          colabEnabled={colabEnabled}
+          sessionData={colabEnabled ? colabSessions : null}
+          onStopAllComplete={handleTopbarStopAllComplete}
+        />
+      }
       onCancelJob={(id) => void handleCancelJob(id)}
     >
-      {activeView === "dashboard" && <DashboardView />}
+      {activeView === "dashboard" && (
+        <DashboardView
+          enableTelemetry={enableTelemetry}
+          telemetry={telemetry}
+        />
+      )}
       {activeView === "studio" && <StudioView />}
       {activeView === "experts" && <ExpertsView />}
       {activeView === "benchmarks" && <BenchmarksView />}
@@ -63,10 +124,23 @@ function CockpitWorkspace() {
   );
 }
 
-export function App() {
+export function App({
+  enableTelemetry = true,
+  telemetrySseOptions,
+  initialView,
+  initialExpertTab,
+  initialEnv,
+}: AppProps = {}) {
   return (
-    <CockpitProvider>
-      <CockpitWorkspace />
+    <CockpitProvider
+      initialView={initialView}
+      initialExpertTab={initialExpertTab}
+      initialEnv={initialEnv}
+    >
+      <CockpitWorkspace
+        enableTelemetry={enableTelemetry}
+        telemetrySseOptions={telemetrySseOptions}
+      />
     </CockpitProvider>
   );
 }

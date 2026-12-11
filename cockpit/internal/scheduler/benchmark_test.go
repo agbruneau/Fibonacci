@@ -143,3 +143,116 @@ func TestBenchmarkCampaignSerialAcquiresHeavyRamAndGPUMu(t *testing.T) {
 		t.Fatalf("unexpected wall_ms stats: %+v", e0.WallMS)
 	}
 }
+
+func TestBenchmarkCampaignCountsWarmupCUDelta(t *testing.T) {
+	st := openTestStore(t)
+	sink := &recordingSink{}
+	sched := scheduler.New(st, sink, 2)
+
+	req := scheduler.BenchmarkRequest{
+		Scales:  []string{"1000000"},
+		Targets: []runner.TargetID{config.TargetColabCudaNTT},
+		Warmup:  2,
+		Runs:    3,
+	}
+
+	execFn := func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, s scheduler.EventSink) config.TargetExecutionResult {
+		c := 10.0
+		return config.TargetExecutionResult{
+			TargetID:  target,
+			Status:    "succeeded",
+			ComputeMS: &c,
+			WallMS:    15.0,
+			CUDelta:   0.25, // 2 warmup + 3 runs = 5 * 0.25 = 1.25 CU total
+		}
+	}
+
+	jobID, err := sched.SubmitBenchmark(
+		config.JobRecord{ID: store.NewUUIDv7(), Kind: config.JobKindBench, Request: req},
+		req,
+		execFn,
+	)
+	if err != nil {
+		t.Fatalf("SubmitBenchmark failed: %v", err)
+	}
+	rec := waitJobTerminal(t, sched, jobID, 5*time.Second)
+	if rec.State != config.JobStateSucceeded {
+		t.Fatalf("state = %q, want succeeded", rec.State)
+	}
+	if math.Abs(rec.TotalCUDelta-1.25) > 1e-9 {
+		t.Fatalf("TotalCUDelta = %v, want 1.25 (including warmup CU)", rec.TotalCUDelta)
+	}
+	cum, err := st.CumulatedCUDelta(time.Time{})
+	if err != nil || math.Abs(cum-1.25) > 1e-9 {
+		t.Fatalf("store CumulatedCUDelta = (%v, %v), want 1.25", cum, err)
+	}
+}
+
+func TestBenchmarkWithColabCallsSingleNativeBench(t *testing.T) {
+	st := openTestStore(t)
+	sink := &recordingSink{}
+	sched := scheduler.New(st, sink, 2)
+
+	req := scheduler.BenchmarkRequest{
+		Scales:  []string{"1000000", "10000000"},
+		Targets: []runner.TargetID{config.TargetColabCudaNTT},
+		Warmup:  1,
+		Runs:    3,
+	}
+
+	var runCalls atomic.Int32
+	var benchCalls atomic.Int32
+
+	execFn := func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, s scheduler.EventSink) config.TargetExecutionResult {
+		runCalls.Add(1)
+		return config.TargetExecutionResult{TargetID: target, Status: "succeeded"}
+	}
+
+	colabBenchFn := func(ctx context.Context, jobID string, breq scheduler.BenchmarkRequest, target runner.TargetID, s scheduler.EventSink) (config.BenchmarkCampaignResult, float64, error) {
+		benchCalls.Add(1)
+		c1 := config.DurationStats{Min: 10, Median: 11, P95: 12, Max: 13}
+		c2 := config.DurationStats{Min: 30, Median: 31, P95: 32, Max: 33}
+		return config.BenchmarkCampaignResult{
+			JobID:  jobID,
+			Warmup: breq.Warmup,
+			Runs:   breq.Runs,
+			Scales: []config.BenchmarkScaleResult{
+				{
+					N: "1000000",
+					Entries: []config.BenchmarkEntryResult{
+						{TargetID: target, ComputeMS: &c1, WallMS: c1, CUDelta: 0.4},
+					},
+				},
+				{
+					N: "10000000",
+					Entries: []config.BenchmarkEntryResult{
+						{TargetID: target, ComputeMS: &c2, WallMS: c2, CUDelta: 0.4},
+					},
+				},
+			},
+		}, 0.8, nil
+	}
+
+	jobID, err := sched.SubmitBenchmarkWithColab(
+		config.JobRecord{ID: store.NewUUIDv7(), Kind: config.JobKindBench, Request: req},
+		req,
+		execFn,
+		colabBenchFn,
+	)
+	if err != nil {
+		t.Fatalf("SubmitBenchmarkWithColab failed: %v", err)
+	}
+	rec := waitJobTerminal(t, sched, jobID, 5*time.Second)
+	if rec.State != config.JobStateSucceeded {
+		t.Fatalf("state = %q, want succeeded", rec.State)
+	}
+	if benchCalls.Load() != 1 {
+		t.Fatalf("colabBench calls = %d, want exactly 1 (single VM)", benchCalls.Load())
+	}
+	if runCalls.Load() != 0 {
+		t.Fatalf("per-iteration TargetExecutor calls = %d, want 0 for Colab target", runCalls.Load())
+	}
+	if math.Abs(rec.TotalCUDelta-0.8) > 1e-9 {
+		t.Fatalf("TotalCUDelta = %v, want 0.8", rec.TotalCUDelta)
+	}
+}

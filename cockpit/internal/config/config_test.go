@@ -500,12 +500,12 @@ func TestErrorCodesAndTargetsAndWebStub(t *testing.T) {
 		t.Errorf("unknown colab target must be rejected by IsColabTarget")
 	}
 
-	// Verify cockpit/web DistFS serves index.html with token placeholder under default !embed_ui build tag.
+	// Verify cockpit/web DistFS serves index.html with token placeholder under both stub and embed_ui tags.
 	indexBytes, err := fs.ReadFile(web.DistFS, "index.html")
 	if err != nil {
 		t.Fatalf("web.DistFS failed to read index.html: %v", err)
 	}
-	if !strings.Contains(string(indexBytes), `<meta name="cockpit-token" content="__COCKPIT_TOKEN__">`) {
+	if !strings.Contains(string(indexBytes), `<meta name="cockpit-token" content="__COCKPIT_TOKEN__"`) {
 		t.Fatalf("web.DistFS index.html missing cockpit-token meta tag: %s", string(indexBytes))
 	}
 }

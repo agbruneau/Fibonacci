@@ -49,6 +49,7 @@ export function ColabTopbarBanner({
 }: ColabTopbarBannerProps) {
   const [stopping, setStopping] = useState(false);
   const [stopNotice, setStopNotice] = useState<string | null>(null);
+  const [stopError, setStopError] = useState<string | null>(null);
   const [stopConflict, setStopConflict] = useState<ColabStopAllResponse | null>(
     null,
   );
@@ -56,6 +57,7 @@ export function ColabTopbarBanner({
   const handleStopAll = async () => {
     setStopping(true);
     setStopNotice(null);
+    setStopError(null);
     setStopConflict(null);
     try {
       const res = await cockpitApi.stopAllColab();
@@ -71,8 +73,10 @@ export function ColabTopbarBanner({
         setStopConflict(conflict);
         onStopAllComplete?.(conflict);
       } else {
-        setStopNotice(
-          err instanceof Error ? err.message : "Erreur stop-all Colab",
+        setStopError(
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : "Erreur réseau lors de l'arrêt d'urgence Colab",
         );
       }
     } finally {
@@ -80,11 +84,23 @@ export function ColabTopbarBanner({
     }
   };
 
-  const sessions = sessionData?.sessions ?? [];
+  const sessions = Array.isArray(sessionData?.sessions)
+    ? sessionData.sessions
+    : [];
   const orphanSessions = sessions.filter((s) => s.orphan);
-  const expiringSessions = sessions.filter((s) => s.age_sec >= PROXY_WARN_SEC);
-  const lowBalance =
-    sessionData !== null && sessionData.cu_balance < LOW_BALANCE_CU;
+  const expiringFromSessions = sessions.filter(
+    (s) => Boolean(s.proxy_warning) || s.age_sec >= PROXY_WARN_SEC,
+  );
+  const expiringSessions =
+    expiringFromSessions.length > 0
+      ? expiringFromSessions
+      : (sessionData?.proxy_warnings ?? []);
+  const hasBalance =
+    sessionData !== null &&
+    typeof sessionData.cu_balance === "number" &&
+    Number.isFinite(sessionData.cu_balance) &&
+    sessionData.cu_balance >= 0;
+  const lowBalance = hasBalance && sessionData.cu_balance < LOW_BALANCE_CU;
 
   return (
     <div className="row" data-testid="colab-topbar-banner">
@@ -106,7 +122,7 @@ export function ColabTopbarBanner({
           <StatusBadge
             variant={lowBalance ? "stale" : "gpu"}
             label={
-              sessionData
+              hasBalance
                 ? `Colab Opt-in · ${sessionData.cu_balance.toFixed(2)} CU`
                 : "Colab Opt-in actif"
             }
@@ -159,6 +175,17 @@ export function ColabTopbarBanner({
       {stopNotice && (
         <span role="status" className="mono-num" style={{ fontSize: "0.78rem" }}>
           {stopNotice}
+        </span>
+      )}
+
+      {stopError && (
+        <span
+          role="alert"
+          aria-live="assertive"
+          className="mono-num"
+          style={{ fontSize: "0.78rem", color: "var(--accent-rose)" }}
+        >
+          {stopError}
         </span>
       )}
 

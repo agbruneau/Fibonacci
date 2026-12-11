@@ -61,7 +61,8 @@ func TestSecurityMiddlewareRejectsBadHostOriginAndMissingToken(t *testing.T) {
 	if recIndex.Code != http.StatusOK {
 		t.Fatalf("GET / status = %d, want 200", recIndex.Code)
 	}
-	if !strings.Contains(recIndex.Body.String(), `<meta name="cockpit-token" content="`+tok+`">`) {
+	indexBody := recIndex.Body.String()
+	if !strings.Contains(indexBody, `<meta name="cockpit-token" content="`+tok+`"`) {
 		t.Fatalf("GET / did not inject master token into meta tag")
 	}
 	if got := recIndex.Header().Get("Cache-Control"); got != "no-store" {

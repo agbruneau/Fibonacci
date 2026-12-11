@@ -126,7 +126,7 @@ func ClassifyCommandError(action string, res RunResult, execErr error) error {
 	}
 
 	if execErr == nil && res.ExitCode == 0 {
-		return nil
+		return classifyExitZeroStderrAuth(action, res)
 	}
 
 	if isSessionNotFoundText(lower) {
@@ -185,6 +185,33 @@ func ClassifyCommandError(action string, res RunResult, execErr error) error {
 		Message:  fmt.Sprintf("colab %s failed: %s", action, detail),
 		Err:      execErr,
 	}
+}
+
+// classifyExitZeroStderrAuth detects auth and HTTP 401/403 failures printed to stderr when
+// google-colab-cli sync_sessions() swallows SystemExit on an empty local store and exits 0.
+func classifyExitZeroStderrAuth(action string, res RunResult) error {
+	lowerStderr := strings.ToLower(strings.TrimSpace(res.Stderr))
+	if lowerStderr == "" {
+		return nil
+	}
+	if status, ok, kind := classifyHTTPStatus(lowerStderr); ok && kind == ErrAuth {
+		return &CommandError{
+			Action:     action,
+			ExitCode:   res.ExitCode,
+			HTTPStatus: status,
+			Kind:       ErrAuth,
+			Message:    fmt.Sprintf("colab %s failed (HTTP %d): %s", action, status, firstNonEmptyLine(res.Stderr, ErrAuth.Error())),
+		}
+	}
+	if isAuthFailureText(lowerStderr) {
+		return &CommandError{
+			Action:   action,
+			ExitCode: res.ExitCode,
+			Kind:     ErrAuth,
+			Message:  fmt.Sprintf("colab %s auth failure: %s", action, firstNonEmptyLine(res.Stderr, ErrAuth.Error())),
+		}
+	}
+	return nil
 }
 
 func combineStreams(stderr, stdout string) string {

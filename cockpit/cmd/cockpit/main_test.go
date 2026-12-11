@@ -21,7 +21,7 @@ import (
 
 var (
 	reReadyURL  = regexp.MustCompile(`COCKPIT_READY url=(http://127\.0\.0\.1:[0-9]+)`)
-	reMetaToken = regexp.MustCompile(`<meta name="cockpit-token" content="([0-9a-f]{64})">`)
+	reMetaToken = regexp.MustCompile(`<meta name="cockpit-token" content="([0-9a-f]{64})"\s*/?>`)
 )
 
 func startCockpitInProcess(t *testing.T, extraArgs ...string) (baseURL, token string, shutdown func() int) {
