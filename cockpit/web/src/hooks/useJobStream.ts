@@ -8,6 +8,7 @@ import type {
 } from "../types/api";
 import type {
   BenchIterationEventPayload,
+  ExpertCompletedEventPayload,
   JobCompletedEventPayload,
   JobStateEventPayload,
   ParityEvaluatedEventPayload,
@@ -37,6 +38,7 @@ export interface TargetLiveProgress {
 
 export interface JobStreamState {
   job: JobRecord | null;
+  expertResult: ExpertCompletedEventPayload | null;
   connectionState: SseConnectionState;
   isDegraded: boolean;
   locksHeld: string[];
@@ -71,6 +73,20 @@ function upsertTargetResult(
   return copy;
 }
 
+function extractExpertResultFromSnapshot(
+  snapshot: JobRecord,
+): ExpertCompletedEventPayload | null {
+  if (!snapshot.extra_kind || snapshot.extra_result === undefined) {
+    return null;
+  }
+  return {
+    job_id: snapshot.id,
+    kind: snapshot.extra_kind,
+    status: snapshot.state,
+    payload: snapshot.extra_result,
+  } as ExpertCompletedEventPayload;
+}
+
 export function useJobStream(
   jobId: string | null,
   opts: UseJobStreamOptions = {},
@@ -80,8 +96,11 @@ export function useJobStream(
     new LogRingBuffer<LogEntry>(MAX_LOG_LINES),
   );
   const logSeqRef = useRef(0);
+  const rafIdRef = useRef<number | null>(null);
 
   const [job, setJob] = useState<JobRecord | null>(null);
+  const [expertResult, setExpertResult] =
+    useState<ExpertCompletedEventPayload | null>(null);
   const [connectionState, setConnectionState] =
     useState<SseConnectionState>("closed");
   const [locksHeld, setLocksHeld] = useState<string[]>([]);
@@ -99,6 +118,14 @@ export function useJobStream(
   >([]);
 
   const paused = opts.paused ?? internalPaused;
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+
+  const baseBackoffMs = opts.sseOpts?.baseBackoffMs;
+  const maxBackoffMs = opts.sseOpts?.maxBackoffMs;
+  const initialLastEventId = opts.sseOpts?.initialLastEventId;
+  const closeOnJobCompleted = opts.sseOpts?.closeOnJobCompleted;
+  const fetchImpl = opts.sseOpts?.fetchImpl;
 
   useEffect(() => {
     ringRef.current.setPaused(paused);
@@ -118,8 +145,41 @@ export function useJobStream(
   }, []);
 
   useEffect(() => {
+    const cancelScheduledFlush = () => {
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      rafIdRef.current = null;
+    };
+
+    const flushLogsNow = () => {
+      cancelScheduledFlush();
+      setDroppedLogCount(ringRef.current.droppedCount);
+      if (!ringRef.current.isPaused()) {
+        setLogs(ringRef.current.getVisible());
+      }
+    };
+
+    const scheduleLogFlush = () => {
+      if (rafIdRef.current !== null) {
+        return;
+      }
+      if (typeof requestAnimationFrame === "function") {
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          setDroppedLogCount(ringRef.current.droppedCount);
+          if (!ringRef.current.isPaused()) {
+            setLogs(ringRef.current.getVisible());
+          }
+        });
+      } else {
+        flushLogsNow();
+      }
+    };
+
+    cancelScheduledFlush();
     ringRef.current = new LogRingBuffer<LogEntry>(MAX_LOG_LINES);
-    ringRef.current.setPaused(paused);
+    ringRef.current.setPaused(pausedRef.current);
     logSeqRef.current = 0;
     setLogs([]);
     setDroppedLogCount(0);
@@ -129,6 +189,7 @@ export function useJobStream(
     setBenchIterations([]);
     setLocksHeld([]);
     setQueuePosition(0);
+    setExpertResult(null);
 
     if (!jobId) {
       setJob(null);
@@ -146,13 +207,49 @@ export function useJobStream(
       total_cu_delta: 0,
     });
 
+    const sseOpts: SseOptions | undefined =
+      baseBackoffMs !== undefined ||
+      maxBackoffMs !== undefined ||
+      initialLastEventId !== undefined ||
+      closeOnJobCompleted !== undefined ||
+      fetchImpl !== undefined
+        ? {
+            baseBackoffMs,
+            maxBackoffMs,
+            initialLastEventId,
+            closeOnJobCompleted,
+            fetchImpl,
+          }
+        : undefined;
+
     const conn = connectFn(
       `/api/v1/jobs/${encodeURIComponent(jobId)}/events`,
       {
         onStateChange: setConnectionState,
         onSnapshot(snapshot) {
-          // Remplacement atomique sans duplication des résultats déjà reçus
           setJob(snapshot);
+          const fromSnapshot = extractExpertResultFromSnapshot(snapshot);
+          if (fromSnapshot) {
+            setExpertResult(fromSnapshot);
+          }
+          if (
+            ringRef.current.size === 0 &&
+            Array.isArray(snapshot.logs) &&
+            snapshot.logs.length > 0
+          ) {
+            for (const entry of snapshot.logs) {
+              logSeqRef.current += 1;
+              ringRef.current.push({
+                id: logSeqRef.current,
+                target_id: entry.target_id,
+                stream: entry.stream === "stdout" ? "stdout" : "stderr",
+                line: entry.line,
+                level: entry.level,
+                timestamp: entry.timestamp,
+              });
+            }
+            flushLogsNow();
+          }
         },
         onEvent(event, data) {
           if (!data || typeof data !== "object") {
@@ -229,10 +326,7 @@ export function useJobStream(
                 line: payload.line,
                 level: payload.level,
               });
-              setDroppedLogCount(ringRef.current.droppedCount);
-              if (!ringRef.current.isPaused()) {
-                setLogs(ringRef.current.getVisible());
-              }
+              scheduleLogFlush();
               break;
             }
             case "telemetry.gpu": {
@@ -265,6 +359,20 @@ export function useJobStream(
               );
               break;
             }
+            case "expert.completed": {
+              const payload = data as ExpertCompletedEventPayload;
+              setExpertResult(payload);
+              setJob((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      extra_kind: payload.kind,
+                      extra_result: payload.payload,
+                    }
+                  : prev,
+              );
+              break;
+            }
             case "parity.evaluated": {
               const payload = data as ParityEvaluatedEventPayload;
               setJob((prev) =>
@@ -285,6 +393,7 @@ export function useJobStream(
             }
             case "job.completed": {
               const payload = data as JobCompletedEventPayload;
+              flushLogsNow();
               setJob((prev) =>
                 prev
                   ? {
@@ -302,20 +411,29 @@ export function useJobStream(
           }
         },
       },
-      opts.sseOpts,
+      sseOpts,
     );
 
     return () => {
+      cancelScheduledFlush();
       conn.close();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [jobId, connectFn]);
+  }, [
+    jobId,
+    connectFn,
+    baseBackoffMs,
+    maxBackoffMs,
+    initialLastEventId,
+    closeOnJobCompleted,
+    fetchImpl,
+  ]);
 
   const isDegraded =
     connectionState === "reconnecting" || connectionState === "degraded";
 
   return {
     job,
+    expertResult,
     connectionState,
     isDegraded,
     locksHeld,

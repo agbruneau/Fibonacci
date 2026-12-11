@@ -2,12 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   apiFetch,
+  cockpitApi,
   downloadWithTicket,
   getCockpitToken,
 } from "../api/client";
 import { connectSseStream } from "../api/sse";
-import type { FibcInspectResponse, JobRecord } from "../types/api";
-import type { SseConnectionState } from "../types/sse";
+import { toViewError } from "../lib/errors";
+import type {
+  BenchmarkCampaignResult,
+  BenchmarksListResponse,
+  FibcInspectResponse,
+  JobRecord,
+} from "../types/api";
+import { ALL_SSE_EVENT_NAMES, type SseConnectionState } from "../types/sse";
 
 function setMetaToken(token: string | null) {
   document.head.innerHTML = "";
@@ -328,6 +335,136 @@ describe("Task 13: REST client, uint64 string integrity & ReadableStream SSE cli
     conn.close();
 
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("cockpit_api_get_benchmarks_and_by_id_work_and_sse_names_include_locks_and_expert", async () => {
+    const sampleCampaign: BenchmarkCampaignResult = {
+      job_id: "bench_01",
+      created_at: "2026-12-11T12:00:00Z",
+      git_commit: "3941b4e",
+      git_dirty: false,
+      warmup: 1,
+      runs: 3,
+      scales: [],
+    };
+    const listPayload: BenchmarksListResponse = {
+      campaigns: [sampleCampaign],
+      total: 1,
+    };
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(listPayload), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(sampleCampaign), { status: 200 }),
+      );
+
+    const list = await cockpitApi.getBenchmarks(25);
+    expect(list.total).toBe(1);
+    expect(list.campaigns[0]?.job_id).toBe("bench_01");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "/api/v1/benchmarks?limit=25",
+    );
+
+    const one = await cockpitApi.getBenchmark("bench_01");
+    expect(one.job_id).toBe("bench_01");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+      "/api/v1/benchmarks/bench_01",
+    );
+
+    expect(ALL_SSE_EVENT_NAMES).toContain("locks.updated");
+    expect(ALL_SSE_EVENT_NAMES).toContain("expert.completed");
+  });
+
+  it("api_error_preserves_cause_and_api_fetch_supports_timeout_signal_and_to_view_error", async () => {
+    const rootCause = new TypeError("socket hang up");
+    const errWithCause = new ApiError(
+      502,
+      "ERR_RUNTIME_IO",
+      "Passerelle échouée",
+      undefined,
+      { cause: rootCause },
+    );
+    expect(errWithCause.cause).toBe(rootCause);
+
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true }), { status: 200 }),
+      );
+
+    await apiFetch<{ ok: boolean }>("/api/v1/env", { timeoutMs: 2500 });
+    expect(timeoutSpy).toHaveBeenCalledWith(2500);
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+
+    const mappedApi = toViewError(
+      new ApiError(422, "ERR_PREFLIGHT_VRAM", "VRAM insuffisante", {
+        error: {
+          code: "ERR_PREFLIGHT_VRAM",
+          message: "VRAM insuffisante",
+          max_supported_n: "55000000000",
+          suggested_actions: ["apply_max_supported_n", "use_colab_gpu"],
+        },
+      }),
+    );
+    expect(mappedApi).toEqual({
+      code: "ERR_PREFLIGHT_VRAM",
+      message: "VRAM insuffisante",
+      maxSupportedN: "55000000000",
+      suggestedActions: ["apply_max_supported_n", "use_colab_gpu"],
+    });
+
+    const mappedGeneric = toViewError(new Error("Échec réseau"), "ERR_TIMEOUT");
+    expect(mappedGeneric).toEqual({
+      code: "ERR_TIMEOUT",
+      message: "Échec réseau",
+    });
+  });
+
+  it("sse_closes_cleanly_on_terminal_job_snapshot_without_reconnecting", async () => {
+    vi.useFakeTimers();
+
+    const terminalSnapshot: JobRecord = {
+      id: "j_done",
+      kind: "run",
+      state: "succeeded",
+      created_at: "2026-12-11T12:00:00Z",
+      finished_at: "2026-12-11T12:00:02Z",
+      request: null,
+      results: [],
+      total_cu_delta: 0,
+    };
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        makeChunkedStream([
+          `id: 99\nevent: job.snapshot\ndata: ${JSON.stringify(terminalSnapshot)}\n\n`,
+        ]),
+        { status: 200 },
+      ),
+    );
+
+    const states: SseConnectionState[] = [];
+    const snapshots: JobRecord[] = [];
+
+    connectSseStream(
+      "/api/v1/jobs/j_done/events",
+      {
+        onStateChange: (s) => states.push(s),
+        onSnapshot: (rec) => snapshots.push(rec),
+      },
+      { fetchImpl: fetchMock, baseBackoffMs: 200 },
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshots).toHaveLength(1);
+    expect(states[states.length - 1]).toBe("closed");
+
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

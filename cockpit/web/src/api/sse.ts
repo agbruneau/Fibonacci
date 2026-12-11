@@ -39,6 +39,14 @@ export function computeReconnectDelayMs(
   return Math.min(baseMs * 2 ** attempt, maxMs);
 }
 
+const TERMINAL_JOB_STATES: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "verify_failed",
+  "timed_out",
+  "canceled",
+]);
+
 export function parseSseChunk(
   buffer: string,
 ): { frames: SseFrame[]; remainder: string } {
@@ -169,7 +177,18 @@ export function connectSseStream(
     }
 
     if (frame.event === "job.snapshot" && typeof parsed === "object" && parsed !== null) {
-      handlers.onSnapshot?.(parsed as JobRecord, frame.id);
+      const record = parsed as JobRecord;
+      handlers.onSnapshot?.(record, frame.id);
+      handlers.onEvent?.(frame.event, parsed, frame.id);
+      if (
+        closeOnJobCompleted &&
+        typeof record.state === "string" &&
+        TERMINAL_JOB_STATES.has(record.state)
+      ) {
+        close();
+        return true;
+      }
+      return false;
     }
     handlers.onEvent?.(frame.event, parsed, frame.id);
 

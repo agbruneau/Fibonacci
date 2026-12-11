@@ -1,25 +1,185 @@
-import type { ReactNode } from "react";
-import { useCockpitState } from "../hooks/useCockpitState";
+import type { ReactElement, ReactNode } from "react";
+import { useEnv } from "../hooks/useEnv";
+import { useJobs } from "../hooks/useJobs";
 import type { ViewId } from "../hooks/useKeyboardShortcuts";
-import { JobsDrawer } from "./JobsDrawer";
+import { useNavUi } from "../hooks/useNavUi";
+import { useLocksColabTelemetry } from "../hooks/useTelemetry";
+import type { JobRecord } from "../types/api";
+import { JobsDrawer, resolveRouteForJob } from "./JobsDrawer";
+import { KeyboardHelpModal } from "./KeyboardHelpModal";
+import { useNativeDialog } from "./ModalDialog";
 import { StatusBadge } from "./StatusBadge";
 
 interface NavItem {
   id: ViewId;
-  num: string;
   label: string;
   shortcut: string;
+  icon: ReactElement;
 }
 
 const NAV_ITEMS: readonly NavItem[] = [
-  { id: "dashboard", num: "1", label: "Tableau de bord", shortcut: "g d" },
-  { id: "studio", num: "2", label: "Studio", shortcut: "g s" },
-  { id: "experts", num: "3", label: "Experts", shortcut: "g e" },
-  { id: "benchmarks", num: "4", label: "Benchmarks", shortcut: "g b" },
-  { id: "conformance", num: "5", label: "Conformité & .fibc", shortcut: "g i" },
-  { id: "history", num: "6", label: "Historique", shortcut: "g h" },
-  { id: "architecture", num: "7", label: "Architecture", shortcut: "g a" },
+  {
+    id: "dashboard",
+    label: "Tableau de bord",
+    shortcut: "g d",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+        <rect x="9" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      </svg>
+    ),
+  },
+  {
+    id: "studio",
+    label: "Studio",
+    shortcut: "g s",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M5 3.5L13 8L5 12.5V3.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
+    id: "experts",
+    label: "Experts",
+    shortcut: "g e",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="4" y="4" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M6 1.5V4M10 1.5V4M6 12V14.5M10 12V14.5M1.5 6H4M1.5 10H4M12 6H14.5M12 10H14.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: "benchmarks",
+    label: "Benchmarks",
+    shortcut: "g b",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M2.5 13.5H13.5M4 13.5V8.5M8 13.5V4.5M12 13.5V6.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: "conformance",
+    label: "Conformité & .fibc",
+    shortcut: "g i",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M8 1.5L13.5 4V8.2C13.5 11.2 11.2 13.6 8 14.5C4.8 13.6 2.5 11.2 2.5 8.2V4L8 1.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+        <path d="M5.5 8.2L7.2 10L10.8 6.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
+    id: "history",
+    label: "Historique",
+    shortcut: "g h",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="5.8" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M8 4.8V8.2L10.6 9.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
+    id: "architecture",
+    label: "Architecture",
+    shortcut: "g a",
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="6" y="1.8" width="4" height="3.2" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="1.8" y="11" width="4" height="3.2" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+        <rect x="10.2" y="11" width="4" height="3.2" rx="0.8" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M8 5V8M3.8 11V8H12.2V11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    ),
+  },
 ];
+
+function TopbarLockBadges() {
+  const { env } = useEnv();
+  const { locks } = useLocksColabTelemetry();
+  const effectiveLocks = locks ?? env?.locks ?? null;
+  const gpuBusy = Boolean(effectiveLocks?.gpu_local_held);
+  const ramBusy = Boolean(effectiveLocks?.heavy_ram_held);
+
+  return (
+    <div className="topbar-locks">
+      <StatusBadge
+        variant={gpuBusy ? "running" : "ready"}
+        label={gpuBusy ? "GPU Occupé" : "GPU Libre"}
+      />
+      <StatusBadge
+        variant={ramBusy ? "running" : "ready"}
+        label={ramBusy ? "RAM Occupée" : "RAM Libre"}
+      />
+    </div>
+  );
+}
+
+interface MobileNavDrawerProps {
+  open: boolean;
+  activeView: ViewId;
+  onClose: () => void;
+  onSelectView: (view: ViewId) => void;
+}
+
+function MobileNavDrawer({
+  open,
+  activeView,
+  onClose,
+  onSelectView,
+}: MobileNavDrawerProps) {
+  const dialogRef = useNativeDialog(open, onClose);
+  if (!open) {
+    return null;
+  }
+
+  return (
+    <dialog
+      id="mobile-nav-drawer"
+      ref={dialogRef}
+      className="mobile-nav-dialog"
+      aria-label="Menu de navigation"
+    >
+      <div className="mobile-nav-inner">
+        <div className="row justify-between mb-2">
+          <strong className="text-sm">Navigation</strong>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            aria-label="Fermer le menu de navigation"
+            onClick={onClose}
+          >
+            Fermer
+          </button>
+        </div>
+
+        <nav aria-label="Menu mobile" className="stack gap-1">
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="rail-nav-btn"
+              aria-label={item.label}
+              aria-current={activeView === item.id ? "page" : undefined}
+              onClick={() => {
+                onSelectView(item.id);
+                onClose();
+              }}
+            >
+              <span className="rail-nav-icon">{item.icon}</span>
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+    </dialog>
+  );
+}
 
 export interface AppShellProps {
   children: ReactNode;
@@ -35,19 +195,23 @@ export function AppShell({
   const {
     activeView,
     setActiveView,
+    setExpertTab,
+    setConformanceTab,
     theme,
     toggleTheme,
     railCollapsed,
     toggleRail,
+    mobileNavOpen,
+    setMobileNavOpen,
     jobsDrawerOpen,
     setJobsDrawerOpen,
-    activeJobId,
-    setActiveJobId,
-    env,
-    jobs,
+    helpModalOpen,
+    setHelpModalOpen,
     politeMessage,
     assertiveMessage,
-  } = useCockpitState();
+  } = useNavUi();
+
+  const { jobs, activeJobId, setActiveJobId } = useJobs();
 
   const activeCount = jobs.filter(
     (j) =>
@@ -59,57 +223,95 @@ export function AppShell({
       j.state === "canceling",
   ).length;
 
-  const gpuBusy = Boolean(env?.locks?.gpu_local_held);
-  const ramBusy = Boolean(env?.locks?.heavy_ram_held);
+  const handleSelectJob = (jobId: string, selectedJob?: JobRecord) => {
+    setActiveJobId(jobId);
+    const job = selectedJob ?? jobs.find((j) => j.id === jobId);
+    if (job) {
+      const route = resolveRouteForJob(job);
+      if (route.expertTab) {
+        setExpertTab(route.expertTab);
+      }
+      if (route.conformanceTab) {
+        setConformanceTab(route.conformanceTab);
+      }
+      setActiveView(route.view);
+    } else {
+      setActiveView("studio");
+    }
+    setJobsDrawerOpen(false);
+  };
 
   return (
     <div className="cockpit-shell">
-      <header className="cockpit-topbar" style={{ height: "48px" }}>
-        <div className="topbar-group">
-          <div className="topbar-brand">
-            <span className="topbar-brand-mark">FIB</span>
-            <span>Fibonacci Cockpit</span>
+      <a className="skip-link" href="#main-content">
+        Aller au contenu principal
+      </a>
+
+      <div className="cockpit-header-wrap">
+        <header className="cockpit-topbar">
+          <div className="topbar-group">
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm topbar-mobile-menu-btn"
+              aria-label="Ouvrir le menu de navigation"
+              aria-controls="mobile-nav-drawer"
+              aria-expanded={mobileNavOpen}
+              onClick={() => setMobileNavOpen(true)}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+
+            <div className="topbar-brand">
+              <span className="topbar-brand-mark">FIB</span>
+              <span className="topbar-brand-name">Fibonacci Cockpit</span>
+            </div>
+
+            <TopbarLockBadges />
           </div>
 
-          <StatusBadge
-            variant={gpuBusy ? "running" : "ready"}
-            label={gpuBusy ? "GPU Occupé" : "GPU Libre"}
-          />
-          <StatusBadge
-            variant={ramBusy ? "running" : "ready"}
-            label={ramBusy ? "RAM Occupée" : "RAM Libre"}
-          />
-        </div>
+          <div className="topbar-group">
+            {colabBanner ?? <StatusBadge variant="0cu" />}
 
-        <div className="topbar-group">
-          {colabBanner ?? <StatusBadge variant="0cu" />}
+            <button
+              type="button"
+              className="btn btn--sm"
+              aria-pressed={theme === "high-contrast"}
+              onClick={() => {
+                void toggleTheme();
+              }}
+            >
+              Haut contraste
+            </button>
 
-          <button
-            type="button"
-            className="btn btn--sm"
-            aria-pressed={theme === "high-contrast"}
-            onClick={() => {
-              void toggleTheme();
-            }}
-          >
-            {theme === "high-contrast" ? "Thème sombre" : "Haut contraste"}
-          </button>
+            <button
+              type="button"
+              className="btn btn--sm mono-num"
+              aria-controls="jobs-drawer"
+              aria-expanded={jobsDrawerOpen}
+              onClick={() => setJobsDrawerOpen(!jobsDrawerOpen)}
+            >
+              Jobs ({activeCount})
+            </button>
 
-          <button
-            type="button"
-            className="btn btn--sm mono-num"
-            aria-expanded={jobsDrawerOpen}
-            onClick={() => setJobsDrawerOpen(!jobsDrawerOpen)}
-          >
-            Jobs: {activeCount}
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm mono-num"
+              aria-label="Aide raccourcis clavier"
+              aria-expanded={helpModalOpen}
+              onClick={() => setHelpModalOpen(true)}
+            >
+              ?
+            </button>
+          </div>
+        </header>
+      </div>
 
       <div
         className={`cockpit-body${railCollapsed ? " cockpit-body--collapsed" : ""}`}
       >
-        <nav className="cockpit-rail" aria-label="Navigation principale">
+        <nav className="cockpit-rail" aria-label="Principale">
           <button
             type="button"
             className="rail-toggle"
@@ -130,17 +332,18 @@ export function AppShell({
               key={item.id}
               type="button"
               className="rail-nav-btn"
+              aria-label={item.label}
               aria-current={activeView === item.id ? "page" : undefined}
               title={`${item.label} (${item.shortcut})`}
               onClick={() => setActiveView(item.id)}
             >
-              <span className="rail-nav-num">{item.num}</span>
+              <span className="rail-nav-icon">{item.icon}</span>
               {!railCollapsed && <span>{item.label}</span>}
             </button>
           ))}
         </nav>
 
-        <main className="cockpit-main" tabIndex={-1}>
+        <main id="main-content" className="cockpit-main" tabIndex={-1}>
           {children}
         </main>
       </div>
@@ -153,19 +356,27 @@ export function AppShell({
         {assertiveMessage}
       </div>
 
+      <MobileNavDrawer
+        open={mobileNavOpen}
+        activeView={activeView}
+        onClose={() => setMobileNavOpen(false)}
+        onSelectView={setActiveView}
+      />
+
       <JobsDrawer
         open={jobsDrawerOpen}
         jobs={jobs}
         activeJobId={activeJobId}
         onClose={() => setJobsDrawerOpen(false)}
-        onSelectJob={(id) => {
-          setActiveJobId(id);
-          setActiveView("studio");
-          setJobsDrawerOpen(false);
-        }}
+        onSelectJob={handleSelectJob}
         onCancelJob={(id) => {
           onCancelJob?.(id);
         }}
+      />
+
+      <KeyboardHelpModal
+        open={helpModalOpen}
+        onClose={() => setHelpModalOpen(false)}
       />
     </div>
   );

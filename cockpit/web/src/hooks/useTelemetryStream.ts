@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { connectSseStream, type SseOptions } from "../api/sse";
+import type { LockSnapshot } from "../types/api";
 import type {
   ColabSessionsEventPayload,
+  LocksUpdatedEventPayload,
   SseConnectionState,
   TelemetryGpuEventPayload,
   TelemetryHostEventPayload,
@@ -13,6 +15,7 @@ export interface TelemetryStreamState {
   host: TelemetryHostEventPayload | null;
   gpu: TelemetryGpuEventPayload | null;
   gpuHistory: readonly TelemetryGpuEventPayload[];
+  locks: LockSnapshot | null;
   colabSessions: ColabSessionsEventPayload | null;
   connectionState: SseConnectionState;
 }
@@ -24,6 +27,7 @@ export function useTelemetryStream(
   const [host, setHost] = useState<TelemetryHostEventPayload | null>(null);
   const [gpu, setGpu] = useState<TelemetryGpuEventPayload | null>(null);
   const [gpuHistory, setGpuHistory] = useState<TelemetryGpuEventPayload[]>([]);
+  const [locks, setLocks] = useState<LockSnapshot | null>(null);
   const [colabSessions, setColabSessions] =
     useState<ColabSessionsEventPayload | null>(null);
   const [connectionState, setConnectionState] =
@@ -54,7 +58,16 @@ export function useTelemetryStream(
           ) {
             const sample = data as TelemetryGpuEventPayload;
             setGpu(sample);
-            setGpuHistory((prev) => [...prev.slice(-(MAX_GPU_HISTORY - 1)), sample]);
+            setGpuHistory((prev) => [
+              ...prev.slice(-(MAX_GPU_HISTORY - 1)),
+              sample,
+            ]);
+          } else if (
+            event === "locks.updated" &&
+            data &&
+            typeof data === "object"
+          ) {
+            setLocks(data as LocksUpdatedEventPayload);
           } else if (
             event === "colab.sessions" &&
             data &&
@@ -66,7 +79,7 @@ export function useTelemetryStream(
                 typeof raw.cu_balance === "number" &&
                 Number.isFinite(raw.cu_balance)
                   ? raw.cu_balance
-                  : -1,
+                  : null,
               cu_rate_per_hour:
                 typeof raw.cu_rate_per_hour === "number" &&
                 Number.isFinite(raw.cu_rate_per_hour)
@@ -99,6 +112,7 @@ export function useTelemetryStream(
     host,
     gpu,
     gpuHistory,
+    locks,
     colabSessions,
     connectionState,
   };

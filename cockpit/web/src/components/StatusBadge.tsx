@@ -18,6 +18,7 @@ export type BadgeVariant =
   | "canceled"
   | "skipped"
   | "0cu"
+  | "colab"
   | "binary_stale"
   | "compute_ms_includes_io"
   | "compute_ms_null"
@@ -28,9 +29,18 @@ export type BadgeVariant =
   | "gpu";
 
 interface BadgeSpec {
-  tone: "emerald" | "poly" | "rose" | "cpu" | "gpu" | "neutral";
+  tone: "emerald" | "poly" | "rose" | "cpu" | "gpu" | "colab" | "neutral";
   defaultLabel: string;
-  icon: "check" | "warn" | "cross" | "ban" | "pulse" | "shield" | "clock" | "info";
+  icon:
+    | "check"
+    | "warn"
+    | "cross"
+    | "ban"
+    | "pulse"
+    | "shield"
+    | "clock"
+    | "cloud"
+    | "info";
 }
 
 const BADGE_SPECS: Record<BadgeVariant, BadgeSpec> = {
@@ -58,6 +68,11 @@ const BADGE_SPECS: Record<BadgeVariant, BadgeSpec> = {
     tone: "emerald",
     defaultLabel: "0 CU — Mode local strict",
     icon: "shield",
+  },
+  colab: {
+    tone: "colab",
+    defaultLabel: "Colab Opt-in",
+    icon: "cloud",
   },
   binary_stale: {
     tone: "poly",
@@ -158,7 +173,13 @@ function renderBadgeIcon(icon: BadgeSpec["icon"]): ReactElement {
           fill="none"
           aria-hidden="true"
         >
-          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+          <circle
+            cx="8"
+            cy="8"
+            r="5.5"
+            stroke="currentColor"
+            strokeWidth="1.6"
+          />
           <path
             d="M4.2 11.8L11.8 4.2"
             stroke="currentColor"
@@ -210,12 +231,35 @@ function renderBadgeIcon(icon: BadgeSpec["icon"]): ReactElement {
           fill="none"
           aria-hidden="true"
         >
-          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+          <circle
+            cx="8"
+            cy="8"
+            r="5.5"
+            stroke="currentColor"
+            strokeWidth="1.6"
+          />
           <path
             d="M8 5V8.5L10.5 10"
             stroke="currentColor"
             strokeWidth="1.6"
             strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "cloud":
+      return (
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M4.5 12.5H12a2.5 2.5 0 0 0 .3-4.98A4 4 0 0 0 4.6 6.2 2.8 2.8 0 0 0 4.5 12.5Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
           />
         </svg>
       );
@@ -229,7 +273,13 @@ function renderBadgeIcon(icon: BadgeSpec["icon"]): ReactElement {
           fill="none"
           aria-hidden="true"
         >
-          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.6" />
+          <circle
+            cx="8"
+            cy="8"
+            r="5.5"
+            stroke="currentColor"
+            strokeWidth="1.6"
+          />
           <path
             d="M8 7V11M8 5V5.4"
             stroke="currentColor"

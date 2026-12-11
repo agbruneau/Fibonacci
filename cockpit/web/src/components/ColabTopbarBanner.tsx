@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { ApiError, cockpitApi } from "../api/client";
-import { StatusBadge } from "./StatusBadge";
 import type { ColabStopAllResponse } from "../types/api";
 import type { ColabSessionsEventPayload } from "../types/sse";
+import { StatusBadge } from "./StatusBadge";
 
 const PROXY_WARN_SEC = 3000; // 50 minutes (expiration proxy SSH < 60 min, K13)
 const LOW_BALANCE_CU = 5;
@@ -19,16 +19,7 @@ export function extractStopAllConflict(
   if (!(err instanceof ApiError) || err.status !== 409) {
     return null;
   }
-  const candidate =
-    (err.details as Partial<ColabStopAllResponse> | undefined) ??
-    (() => {
-      try {
-        return JSON.parse(err.message) as Partial<ColabStopAllResponse>;
-      } catch {
-        return undefined;
-      }
-    })();
-
+  const candidate = err.details as Partial<ColabStopAllResponse> | undefined;
   if (
     candidate &&
     Array.isArray(candidate.stopped) &&
@@ -95,60 +86,80 @@ export function ColabTopbarBanner({
     expiringFromSessions.length > 0
       ? expiringFromSessions
       : (sessionData?.proxy_warnings ?? []);
-  const hasBalance =
+
+  const balance =
     sessionData !== null &&
     typeof sessionData.cu_balance === "number" &&
     Number.isFinite(sessionData.cu_balance) &&
-    sessionData.cu_balance >= 0;
-  const lowBalance = hasBalance && sessionData.cu_balance < LOW_BALANCE_CU;
+    sessionData.cu_balance >= 0
+      ? sessionData.cu_balance
+      : null;
+
+  const lowBalance =
+    colabEnabled && balance !== null && balance < LOW_BALANCE_CU;
+
+  const hasSecondaryAlerts =
+    (colabEnabled &&
+      (lowBalance ||
+        sessions.length > 0 ||
+        orphanSessions.length > 0 ||
+        expiringSessions.length > 0)) ||
+    stopNotice !== null ||
+    stopError !== null ||
+    stopConflict !== null;
 
   return (
-    <div className="row" data-testid="colab-topbar-banner">
-      {!colabEnabled ? (
-        <>
+    <div className="colab-banner-wrap" data-testid="colab-topbar-banner">
+      {/* Étage 1 : rangée compacte dans la topbar 48px */}
+      <div className="colab-banner-compact">
+        {!colabEnabled ? (
           <StatusBadge variant="0cu" />
-          <button
-            type="button"
-            className="btn btn--danger btn--sm"
-            disabled={stopping}
-            aria-label="Arrêter toutes les sessions Colab"
-            onClick={() => void handleStopAll()}
-          >
-            {stopping ? "Arrêt..." : "Stop Colab"}
-          </button>
-        </>
-      ) : (
-        <>
+        ) : (
           <StatusBadge
-            variant={lowBalance ? "stale" : "gpu"}
+            variant={lowBalance ? "stale" : "colab"}
             label={
-              hasBalance
-                ? `Colab Opt-in · ${sessionData.cu_balance.toFixed(2)} CU`
-                : "Colab Opt-in actif"
+              balance !== null
+                ? `Colab Opt-in · ${balance.toFixed(2)} CU`
+                : "Colab Opt-in · —"
             }
           />
+        )}
 
-          {lowBalance && (
-            <StatusBadge
-              variant="stale"
-              label="Solde CU bas (< 5 CU)"
-            />
+        <button
+          type="button"
+          className="btn btn--danger btn--sm"
+          disabled={stopping}
+          aria-label="Arrêter toutes les sessions Colab"
+          onClick={() => void handleStopAll()}
+        >
+          {stopping ? "Arrêt..." : "Stop Colab"}
+        </button>
+      </div>
+
+      {/* Étage 2 : bandeau d'alertes secondaire conditionnel */}
+      {hasSecondaryAlerts && (
+        <div
+          className="colab-banner-alerts"
+          data-testid="colab-secondary-alerts"
+        >
+          {colabEnabled && lowBalance && (
+            <StatusBadge variant="stale" label="Solde CU bas (< 5 CU)" />
           )}
 
-          {sessions.length > 0 && (
-            <span className="mono-num" style={{ fontSize: "0.78rem" }}>
+          {colabEnabled && sessions.length > 0 && (
+            <span className="mono-num text-xs">
               Sessions : {sessions.length}
             </span>
           )}
 
-          {orphanSessions.length > 0 && (
+          {colabEnabled && orphanSessions.length > 0 && (
             <StatusBadge
               variant="failed"
               label={`Orphelin [?] (${orphanSessions.length})`}
             />
           )}
 
-          {expiringSessions.length > 0 && (
+          {colabEnabled && expiringSessions.length > 0 && (
             <div
               role="alert"
               aria-live="assertive"
@@ -161,44 +172,33 @@ export function ColabTopbarBanner({
             </div>
           )}
 
-          <button
-            type="button"
-            className="btn btn--danger btn--sm"
-            disabled={stopping}
-            onClick={() => void handleStopAll()}
-          >
-            {stopping ? "Arrêt..." : "Arrêter toutes les sessions Colab"}
-          </button>
-        </>
-      )}
+          {stopNotice && (
+            <span role="status" className="mono-num text-xs">
+              {stopNotice}
+            </span>
+          )}
 
-      {stopNotice && (
-        <span role="status" className="mono-num" style={{ fontSize: "0.78rem" }}>
-          {stopNotice}
-        </span>
-      )}
+          {stopError && (
+            <span
+              role="alert"
+              aria-live="assertive"
+              className="mono-num text-xs text-rose"
+            >
+              {stopError}
+            </span>
+          )}
 
-      {stopError && (
-        <span
-          role="alert"
-          aria-live="assertive"
-          className="mono-num"
-          style={{ fontSize: "0.78rem", color: "var(--accent-rose)" }}
-        >
-          {stopError}
-        </span>
-      )}
-
-      {stopConflict && (
-        <span
-          role="alert"
-          aria-live="assertive"
-          className="mono-num"
-          style={{ fontSize: "0.78rem", color: "var(--accent-rose)" }}
-        >
-          Sessions restantes : {stopConflict.remaining.join(", ")} (arrêtées :{" "}
-          {stopConflict.stopped.join(", ") || "aucune"})
-        </span>
+          {stopConflict && (
+            <span
+              role="alert"
+              aria-live="assertive"
+              className="mono-num text-xs text-rose"
+            >
+              Sessions restantes : {stopConflict.remaining.join(", ")} (arrêtées
+              : {stopConflict.stopped.join(", ") || "aucune"})
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

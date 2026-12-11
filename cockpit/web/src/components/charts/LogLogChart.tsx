@@ -1,6 +1,7 @@
 import { useMemo } from "react";
-import { StatusBadge } from "../StatusBadge";
+import { formatDurationMs } from "../../lib/format";
 import type { TargetID } from "../../types/api";
+import { StatusBadge } from "../StatusBadge";
 
 export interface LogLogPoint {
   n: string;
@@ -24,11 +25,142 @@ export interface LogLogChartProps {
   height?: number;
 }
 
-function accentColorForTarget(targetId: TargetID): string {
-  if (targetId.startsWith("fibcpu:")) return "var(--accent-cpu)";
-  if (targetId.startsWith("poly:")) return "var(--accent-poly)";
-  if (targetId.startsWith("fibgpu:colab:")) return "var(--accent-emerald)";
-  return "var(--accent-gpu)";
+const FAMILY_DASHES: ReadonlyArray<string | undefined> = [
+  undefined,
+  "6 3",
+  "2 3",
+  "8 3 2 3",
+];
+
+type MarkerShape = "circle" | "square" | "triangle" | "diamond";
+const FAMILY_MARKERS: readonly MarkerShape[] = [
+  "circle",
+  "square",
+  "triangle",
+  "diamond",
+];
+
+function targetFamily(targetId: TargetID): "cpu" | "poly" | "colab" | "gpu" {
+  if (targetId.startsWith("fibcpu:")) return "cpu";
+  if (targetId.startsWith("poly:")) return "poly";
+  if (targetId.startsWith("fibgpu:colab:")) return "colab";
+  return "gpu";
+}
+
+export function accentColorForTarget(targetId: TargetID): string {
+  const family = targetFamily(targetId);
+  if (family === "cpu") return "var(--accent-cpu)";
+  if (family === "poly") return "var(--accent-poly)";
+  if (family === "colab") return "var(--accent-colab)";
+  return "var(--accent-gpu-text)";
+}
+
+function formatPowerOfTenN(exp: number): string {
+  if (exp === 6) return "1M";
+  if (exp === 7) return "10M";
+  if (exp === 8) return "100M";
+  if (exp === 9) return "1B";
+  if (exp === 10) return "10B";
+  if (exp === 11) return "100B";
+  return `10^${exp}`;
+}
+
+function formatPowerOfTenMs(exp: number): string {
+  const ms = 10 ** exp;
+  if (ms >= 1000) {
+    return `${(ms / 1000).toFixed(ms >= 10_000 ? 0 : 1)}s`;
+  }
+  if (ms >= 1) {
+    return `${ms.toFixed(0)}ms`;
+  }
+  return `${ms.toFixed(2)}ms`;
+}
+
+function renderPointMarker(
+  shape: MarkerShape,
+  x: number,
+  y: number,
+  color: string,
+  tooltip: string,
+  key: number,
+  isIo: boolean,
+) {
+  if (isIo) {
+    return (
+      <polygon
+        key={key}
+        points={`${x},${y - 5} ${x + 5},${y} ${x},${y + 5} ${x - 5},${y}`}
+        fill="var(--accent-poly)"
+        stroke="var(--bg-void)"
+        strokeWidth="1"
+        tabIndex={0}
+        data-io-marker="true"
+      >
+        <title>{tooltip}</title>
+      </polygon>
+    );
+  }
+
+  switch (shape) {
+    case "square":
+      return (
+        <rect
+          key={key}
+          x={x - 3.5}
+          y={y - 3.5}
+          width="7"
+          height="7"
+          fill={color}
+          stroke="var(--bg-void)"
+          strokeWidth="1"
+          tabIndex={0}
+        >
+          <title>{tooltip}</title>
+        </rect>
+      );
+    case "triangle":
+      return (
+        <polygon
+          key={key}
+          points={`${x},${y - 4.5} ${x + 4.5},${y + 3.5} ${x - 4.5},${y + 3.5}`}
+          fill={color}
+          stroke="var(--bg-void)"
+          strokeWidth="1"
+          tabIndex={0}
+        >
+          <title>{tooltip}</title>
+        </polygon>
+      );
+    case "diamond":
+      return (
+        <polygon
+          key={key}
+          points={`${x},${y - 4.5} ${x + 4.5},${y} ${x},${y + 4.5} ${x - 4.5},${y}`}
+          fill={color}
+          stroke="var(--bg-void)"
+          strokeWidth="1"
+          tabIndex={0}
+        >
+          <title>{tooltip}</title>
+        </polygon>
+      );
+    case "circle":
+    default:
+      return (
+        <circle
+          key={key}
+          cx={x}
+          cy={y}
+          r="3.5"
+          fill={color}
+          stroke="var(--bg-void)"
+          strokeWidth="1"
+          tabIndex={0}
+        >
+          <title>{tooltip}</title>
+        </circle>
+      );
+  }
 }
 
 export function LogLogChart({
@@ -38,10 +170,10 @@ export function LogLogChart({
   width = 640,
   height = 280,
 }: LogLogChartProps) {
-  const padL = 56;
+  const padL = 60;
   const padR = 24;
   const padT = 22;
-  const padB = 38;
+  const padB = 42;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
@@ -97,26 +229,46 @@ export function LogLogChart({
       };
     }, [series, metric]);
 
-  const mapX = (nStr: string) => {
-    const lx = Math.log10(Math.max(1, Number(nStr)));
-    return padL + ((lx - minLogX) / (maxLogX - minLogX)) * plotW;
-  };
+  const seriesStyles = useMemo(() => {
+    const familyCounts: Record<string, number> = {};
+    return series.map((s) => {
+      const fam = targetFamily(s.target_id);
+      const indexInFamily = familyCounts[fam] ?? 0;
+      familyCounts[fam] = indexInFamily + 1;
+      return {
+        color: accentColorForTarget(s.target_id),
+        dash: FAMILY_DASHES[indexInFamily % FAMILY_DASHES.length],
+        marker: FAMILY_MARKERS[indexInFamily % FAMILY_MARKERS.length] ?? "circle",
+      };
+    });
+  }, [series]);
 
-  const mapY = (ms: number) => {
-    const ly = Math.log10(Math.max(0.01, ms));
-    return padT + plotH - ((ly - minLogY) / (maxLogY - minLogY)) * plotH;
-  };
+  const mapLogX = (lx: number) =>
+    padL + ((lx - minLogX) / (maxLogX - minLogX)) * plotW;
+  const mapLogY = (ly: number) =>
+    padT + plotH - ((ly - minLogY) / (maxLogY - minLogY)) * plotH;
 
-  const cross1BX =
-    9 >= minLogX && 9 <= maxLogX
-      ? padL + ((9 - minLogX) / (maxLogX - minLogX)) * plotW
-      : null;
+  const mapX = (nStr: string) => mapLogX(Math.log10(Math.max(1, Number(nStr))));
+  const mapY = (ms: number) => mapLogY(Math.log10(Math.max(0.01, ms)));
+
+  const xTicks: number[] = [];
+  for (let e = Math.ceil(minLogX); e <= Math.floor(maxLogX); e += 1) {
+    xTicks.push(e);
+  }
+  const yTicks: number[] = [];
+  for (let e = Math.ceil(minLogY); e <= Math.floor(maxLogY); e += 1) {
+    yTicks.push(e);
+  }
+
+  const cross1BX = 9 >= minLogX && 9 <= maxLogX ? mapLogX(9) : null;
+  const crossLabelAlignEnd =
+    cross1BX !== null && cross1BX > padL + plotW - 150;
 
   return (
-    <div className="stack" style={{ gap: "8px" }}>
-      <div className="row" style={{ justifyContent: "space-between" }}>
+    <div className="stack gap-2">
+      <div className="row justify-between">
         <div className="row">
-          <strong style={{ fontSize: "0.9rem" }}>
+          <strong className="text-base">
             Courbe log-log N vs {metric}
           </strong>
           {hasIoWarning && <StatusBadge variant="compute_ms_includes_io" />}
@@ -152,17 +304,64 @@ export function LogLogChart({
         viewBox={`0 0 ${width} ${height}`}
         role="img"
         aria-label={`Graphique log-log comparatif (${metric})`}
-        style={{
-          width: "100%",
-          height: "auto",
-          background: "var(--bg-void)",
-          borderRadius: "var(--radius-sm)",
-          border: "1px solid var(--border-subtle)",
-        }}
+        className="chart-svg"
       >
         <title>Courbe log-log N vs {metric}</title>
 
-        {/* Axes */}
+        {/* Grille blueprint graduée X / Y */}
+        {xTicks.map((exp) => {
+          const x = mapLogX(exp);
+          return (
+            <g key={`x-${exp}`}>
+              <line
+                x1={x}
+                y1={padT}
+                x2={x}
+                y2={padT + plotH}
+                stroke="var(--bp-grid-major)"
+                strokeWidth="1"
+              />
+              <text
+                x={x}
+                y={padT + plotH + 14}
+                textAnchor="middle"
+                fill="var(--text-muted)"
+                fontSize="10"
+                fontFamily="var(--font-mono)"
+              >
+                {formatPowerOfTenN(exp)}
+              </text>
+            </g>
+          );
+        })}
+
+        {yTicks.map((exp) => {
+          const y = mapLogY(exp);
+          return (
+            <g key={`y-${exp}`}>
+              <line
+                x1={padL}
+                y1={y}
+                x2={padL + plotW}
+                y2={y}
+                stroke="var(--bp-grid-major)"
+                strokeWidth="1"
+              />
+              <text
+                x={padL - 6}
+                y={y + 3}
+                textAnchor="end"
+                fill="var(--text-muted)"
+                fontSize="10"
+                fontFamily="var(--font-mono)"
+              >
+                {formatPowerOfTenMs(exp)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Axes principaux */}
         <line
           x1={padL}
           y1={padT}
@@ -186,13 +385,14 @@ export function LogLogChart({
               y1={padT}
               x2={cross1BX}
               y2={padT + plotH}
-              stroke="var(--accent-gpu)"
+              stroke="var(--accent-gpu-text)"
               strokeDasharray="4 4"
-              opacity="0.7"
+              opacity="0.75"
             />
             <text
-              x={cross1BX + 4}
+              x={crossLabelAlignEnd ? cross1BX - 6 : cross1BX + 6}
               y={padT + 12}
+              textAnchor={crossLabelAlignEnd ? "end" : "start"}
               fill="var(--text-secondary)"
               fontSize="10"
             >
@@ -202,8 +402,12 @@ export function LogLogChart({
         )}
 
         {/* Séries */}
-        {series.map((s) => {
-          const color = accentColorForTarget(s.target_id);
+        {series.map((s, seriesIdx) => {
+          const style = seriesStyles[seriesIdx] ?? {
+            color: accentColorForTarget(s.target_id),
+            dash: undefined,
+            marker: "circle" as MarkerShape,
+          };
           const validCoords = s.points
             .map((pt) => {
               const yVal =
@@ -212,11 +416,13 @@ export function LogLogChart({
               return {
                 x: mapX(pt.n),
                 y: mapY(yVal),
+                yVal,
                 pt,
               };
             })
             .filter(
-              (c): c is { x: number; y: number; pt: LogLogPoint } => c !== null,
+              (c): c is { x: number; y: number; yVal: number; pt: LogLogPoint } =>
+                c !== null,
             );
 
           const polylinePoints = validCoords
@@ -228,31 +434,21 @@ export function LogLogChart({
               {validCoords.length >= 2 && (
                 <polyline
                   fill="none"
-                  stroke={color}
+                  stroke={style.color}
                   strokeWidth="2"
+                  strokeDasharray={style.dash}
                   points={polylinePoints}
                 />
               )}
               {validCoords.map((c, idx) =>
-                c.pt.compute_ms_includes_io ? (
-                  <polygon
-                    key={idx}
-                    points={`${c.x},${c.y - 5} ${c.x + 5},${c.y} ${c.x},${c.y + 5} ${c.x - 5},${c.y}`}
-                    fill="var(--accent-poly)"
-                    stroke="var(--bg-void)"
-                    strokeWidth="1"
-                    data-io-marker="true"
-                  />
-                ) : (
-                  <circle
-                    key={idx}
-                    cx={c.x}
-                    cy={c.y}
-                    r="3.5"
-                    fill={color}
-                    stroke="var(--bg-void)"
-                    strokeWidth="1"
-                  />
+                renderPointMarker(
+                  style.marker,
+                  c.x,
+                  c.y,
+                  style.color,
+                  `${s.label ?? s.target_id} · N=${c.pt.n} · ${metric}=${formatDurationMs(c.yVal)}`,
+                  idx,
+                  Boolean(c.pt.compute_ms_includes_io),
                 ),
               )}
             </g>
@@ -261,7 +457,7 @@ export function LogLogChart({
 
         <text
           x={padL + plotW / 2}
-          y={height - 8}
+          y={height - 6}
           textAnchor="middle"
           fill="var(--text-secondary)"
           fontSize="11"
@@ -270,13 +466,41 @@ export function LogLogChart({
         </text>
       </svg>
 
-      {/* Légende textuelle accessible */}
-      <div className="row" style={{ fontSize: "0.78rem" }}>
-        {series.map((s) => (
-          <span key={s.target_id} className="mono-num">
-            ■ {s.label ?? s.target_id}
-          </span>
-        ))}
+      {/* Légende colorée accessible via attributs SVG natifs */}
+      <div className="chart-legend">
+        {series.map((s, idx) => {
+          const style = seriesStyles[idx] ?? {
+            color: accentColorForTarget(s.target_id),
+            dash: undefined,
+            marker: "circle" as MarkerShape,
+          };
+          return (
+            <span
+              key={s.target_id}
+              className="chart-legend-item mono-num"
+              data-legend-target={s.target_id}
+            >
+              <svg
+                width="18"
+                height="10"
+                viewBox="0 0 18 10"
+                aria-hidden="true"
+              >
+                <line
+                  x1="0"
+                  y1="5"
+                  x2="18"
+                  y2="5"
+                  stroke={style.color}
+                  strokeWidth="2.2"
+                  strokeDasharray={style.dash}
+                />
+                <rect x="6" y="2" width="6" height="6" rx="1" fill={style.color} />
+              </svg>
+              <span>{s.label ?? s.target_id}</span>
+            </span>
+          );
+        })}
       </div>
     </div>
   );

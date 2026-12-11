@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseHandlers } from "../api/sse";
 import { AppShell } from "../components/AppShell";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { LogViewer } from "../components/LogViewer";
@@ -8,15 +9,16 @@ import { ModalDialog } from "../components/ModalDialog";
 import { StatusBadge, type BadgeVariant } from "../components/StatusBadge";
 import { CockpitProvider } from "../hooks/useCockpitState";
 import { useJobStream } from "../hooks/useJobStream";
-import type { SseHandlers } from "../api/sse";
+import { useNavUi } from "../hooks/useNavUi";
+import type { JobRecord } from "../types/api";
 
-describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream & ErrorActionBanner", () => {
+describe("Task 8 & 15: AppShell, native <dialog>, JobsDrawer routing, StatusBadge, useJobStream & ErrorActionBanner", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     document.documentElement.removeAttribute("data-theme");
   });
 
-  it("status_badge_always_renders_icon_and_text_label", () => {
+  it("status_badge_always_renders_icon_and_text_label_including_colab", () => {
     const variants: BadgeVariant[] = [
       "ready",
       "stale",
@@ -26,6 +28,7 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
       "0cu",
       "binary_stale",
       "compute_ms_includes_io",
+      "colab",
     ];
 
     const { container } = render(
@@ -44,9 +47,12 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
       expect(svg).not.toBeNull();
       expect((badge.textContent ?? "").trim().length).toBeGreaterThan(0);
     }
+
+    const colabBadge = container.querySelector('[data-badge-variant="colab"]');
+    expect(colabBadge).toHaveClass("status-badge--colab");
   });
 
-  it("modal_dialog_enforces_keyboard_focus_trap_and_restores_focus", () => {
+  it("modal_dialog_uses_native_dialog_show_modal_and_restores_focus", () => {
     function ModalHarness() {
       const [open, setOpen] = useState(false);
       return (
@@ -86,23 +92,17 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
     fireEvent.click(trigger);
 
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog).toHaveAttribute("open");
+    // Native <dialog>.showModal() exposes role & modality without redundant attributes
+    expect(dialog).not.toHaveAttribute("role");
+    expect(dialog).not.toHaveAttribute("aria-modal");
+    expect(dialog).toHaveAttribute("closedby", "any");
 
     const closeBtn = screen.getByRole("button", { name: "Fermer la fenêtre" });
-    const confirmBtn = screen.getByTestId("confirm-btn");
-
-    // First focusable in modal received focus
     expect(document.activeElement).toBe(closeBtn);
 
-    // Shift+Tab from first wraps to last
-    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(confirmBtn);
-
-    // Tab from last wraps back to first
-    fireEvent.keyDown(document, { key: "Tab" });
-    expect(document.activeElement).toBe(closeBtn);
-
-    // Escape closes modal and restores focus to trigger
+    // Escape closes native <dialog> and restores focus to trigger
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
@@ -134,49 +134,81 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
     const { rerender, unmount } = render(<JobStreamHarness jobId="j1" />);
     expect(mockConnect).toHaveBeenCalledTimes(1);
 
-    // Trigger degraded state on j1 -> displays amber SSE banner
     const h1 = handlersByUrl.get("/api/v1/jobs/j1/events")!;
     act(() => {
       h1.onStateChange?.("degraded");
     });
     expect(screen.getByText("Reconnexion SSE...")).toBeInTheDocument();
 
-    // Switch jobId -> closes j1 exactly once and opens j2
     rerender(<JobStreamHarness jobId="j2" />);
     expect(closeSpies[0]).toHaveBeenCalledTimes(1);
     expect(mockConnect).toHaveBeenCalledTimes(2);
 
-    // Unmount -> closes j2 exactly once
     unmount();
     expect(closeSpies[1]).toHaveBeenCalledTimes(1);
   });
 
-  it("app_shell_renders_3_zones_locks_0cu_and_theme_toggle", async () => {
+  it("app_shell_renders_skip_link_rail_svg_aria_labels_fixed_hc_button_and_jobs_drawer_routing", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ theme: "high-contrast" }), { status: 200 }),
     );
 
+    const initialJobs: JobRecord[] = [
+      {
+        id: "job_fibpoly_bench_01",
+        kind: "bench",
+        extra_kind: "fibpoly_bench",
+        state: "succeeded",
+        created_at: "2026-12-11T12:00:00Z",
+        request: {},
+        results: [],
+        total_cu_delta: 0,
+      },
+    ];
+
+    function RouteSpy() {
+      const { activeView, expertTab } = useNavUi();
+      return (
+        <span data-testid="active-route">
+          {activeView}:{expertTab}
+        </span>
+      );
+    }
+
     const { container } = render(
-      <CockpitProvider>
+      <CockpitProvider initialJobs={initialJobs}>
         <AppShell>
-          <div>Contenu principal</div>
+          <RouteSpy />
         </AppShell>
       </CockpitProvider>,
     );
 
-    // 48px topbar + 0 CU badge + locks
+    // Skip link & main landmark
+    const skipLink = screen.getByRole("link", {
+      name: "Aller au contenu principal",
+    });
+    expect(skipLink).toHaveAttribute("href", "#main-content");
+    const main = container.querySelector("main#main-content");
+    expect(main).not.toBeNull();
+    expect(main).toHaveAttribute("tabindex", "-1");
+
+    // Topbar class (hauteur gérée par CSS --topbar-h: 48px, sans style inline) + badges
     const topbar = container.querySelector(".cockpit-topbar");
-    expect(topbar).toHaveStyle({ height: "48px" });
+    expect(topbar).not.toBeNull();
+    expect(topbar?.getAttribute("style")).toBeNull();
     expect(screen.getByText("0 CU — Mode local strict")).toBeInTheDocument();
     expect(screen.getByText("GPU Libre")).toBeInTheDocument();
     expect(screen.getByText("RAM Libre")).toBeInTheDocument();
 
-    // Collapsible 7-view rail with aria-expanded
-    const nav = screen.getByRole("navigation", { name: "Navigation principale" });
-    expect(nav.querySelectorAll(".rail-nav-btn")).toHaveLength(7);
-    expect(
-      screen.getByRole("button", { name: /Architecture/i }),
-    ).toBeInTheDocument();
+    // Rail <nav aria-label="Principale"> with SVG icons + aria-label preserved when collapsed
+    const nav = screen.getByRole("navigation", { name: "Principale" });
+    const navButtons = Array.from(nav.querySelectorAll(".rail-nav-btn"));
+    expect(navButtons).toHaveLength(7);
+    for (const btn of navButtons) {
+      expect(btn.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(btn.getAttribute("aria-label")?.trim().length).toBeGreaterThan(0);
+    }
+
     const collapseBtn = screen.getByRole("button", {
       name: "Replier le panneau latéral",
     });
@@ -185,17 +217,26 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
     expect(
       screen.getByRole("button", { name: "Déplier le panneau latéral" }),
     ).toHaveAttribute("aria-expanded", "false");
+    // Accessible button names remain intact when rail is collapsed
+    expect(
+      within(nav).getByRole("button", { name: "Architecture" }),
+    ).toBeInTheDocument();
 
     // aria-live regions
     expect(container.querySelector('[aria-live="polite"]')).not.toBeNull();
     expect(container.querySelector('[aria-live="assertive"]')).not.toBeNull();
 
-    // High-contrast toggle sets data-theme and calls PUT /api/v1/config
-    fireEvent.click(screen.getByRole("button", { name: "Haut contraste" }));
+    // Fixed label "Haut contraste" + aria-pressed toggle
+    const hcBtn = screen.getByRole("button", { name: "Haut contraste" });
+    expect(hcBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(hcBtn);
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-theme")).toBe(
         "high-contrast",
       );
+      expect(
+        screen.getByRole("button", { name: "Haut contraste" }),
+      ).toHaveAttribute("aria-pressed", "true");
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/v1/config",
         expect.objectContaining({
@@ -204,12 +245,26 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
         }),
       );
     });
+
+    // JobsDrawer (<dialog id="jobs-drawer">) routes extra_kind === "fibpoly_bench" -> experts/fibpoly
+    const jobsBtn = screen.getByRole("button", { name: /Jobs/i });
+    expect(jobsBtn).toHaveAttribute("aria-controls", "jobs-drawer");
+    fireEvent.click(jobsBtn);
+
+    const drawer = screen.getByRole("dialog");
+    expect(drawer.tagName).toBe("DIALOG");
+    expect(drawer.id).toBe("jobs-drawer");
+    expect(drawer).toHaveAttribute("open");
+
+    fireEvent.click(within(drawer).getByRole("button", { name: /Suivre/i }));
+    expect(screen.getByTestId("active-route")).toHaveTextContent(
+      "experts:fibpoly",
+    );
   });
 
   it("error_action_banner_maps_k14_k15_codes_to_contextual_buttons", () => {
     const onAction = vi.fn();
 
-    // K15 cuda-ntt OOM -> apply_max_supported_n
     const { rerender } = render(
       <ErrorActionBanner
         code="ERR_PREFLIGHT_VRAM"
@@ -225,7 +280,6 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
       maxSupportedN: "55000000000",
     });
 
-    // K15 cuda-cufft OOM (no max_supported_n) -> switch_cuda_ntt
     rerender(
       <ErrorActionBanner
         code="ERR_PREFLIGHT_VRAM"
@@ -240,7 +294,6 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
       maxSupportedN: undefined,
     });
 
-    // ERR_SLOW_FP64 -> enable_allow_slow_fp64
     rerender(
       <ErrorActionBanner
         code="ERR_SLOW_FP64"
@@ -255,7 +308,6 @@ describe("Task 15: AppShell, StatusBadge, ModalDialog focus trap, useJobStream &
       maxSupportedN: undefined,
     });
 
-    // K14 ERR_BINARY_MISSING -> build_missing_target + enable_no_fibcpu
     rerender(
       <ErrorActionBanner
         code="ERR_BINARY_MISSING"

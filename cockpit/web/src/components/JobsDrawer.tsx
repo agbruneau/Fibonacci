@@ -1,12 +1,78 @@
+import type { ViewId } from "../hooks/useKeyboardShortcuts";
+import type { ConformanceTabId, ExpertTabId } from "../lib/hashRouter";
 import type { JobRecord } from "../types/api";
+import { useNativeDialog } from "./ModalDialog";
 import { StatusBadge } from "./StatusBadge";
+
+export interface JobTargetRoute {
+  view: ViewId;
+  expertTab?: ExpertTabId;
+  conformanceTab?: ConformanceTabId;
+}
+
+function jobUsesColabTarget(job: JobRecord): boolean {
+  if (job.results.some((r) => r.target_id.startsWith("fibgpu:colab:"))) {
+    return true;
+  }
+  if (job.request && typeof job.request === "object") {
+    const req = job.request as { targets?: unknown };
+    if (
+      Array.isArray(req.targets) &&
+      req.targets.some(
+        (t) => typeof t === "string" && t.startsWith("fibgpu:colab:"),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveRouteForJob(job: JobRecord): JobTargetRoute {
+  if (job.extra_kind) {
+    switch (job.extra_kind) {
+      case "fibpoly_bench":
+      case "differentiel":
+      case "echelle":
+        return { view: "experts", expertTab: "fibpoly" };
+      case "identities":
+        return { view: "conformance", conformanceTab: "identities" };
+      case "fibc_verify":
+        return { view: "conformance", conformanceTab: "fibc" };
+    }
+  }
+
+  switch (job.kind) {
+    case "bench":
+      return { view: "benchmarks" };
+    case "run":
+      return jobUsesColabTarget(job)
+        ? { view: "experts", expertTab: "fibgpu-colab" }
+        : { view: "studio" };
+    case "build":
+      return { view: "dashboard" };
+    case "calibrate":
+      return { view: "experts", expertTab: "fibcpu" };
+    case "differentiel":
+    case "echelle":
+      return { view: "experts", expertTab: "fibpoly" };
+    case "suite":
+      return { view: "conformance", conformanceTab: "suites" };
+    case "identities":
+      return { view: "conformance", conformanceTab: "identities" };
+    case "verify":
+      return { view: "conformance", conformanceTab: "fibc" };
+    default:
+      return { view: "studio" };
+  }
+}
 
 export interface JobsDrawerProps {
   open: boolean;
   jobs: readonly JobRecord[];
   activeJobId: string | null;
   onClose: () => void;
-  onSelectJob: (jobId: string) => void;
+  onSelectJob: (jobId: string, job?: JobRecord) => void;
   onCancelJob: (jobId: string) => void;
 }
 
@@ -26,32 +92,28 @@ export function JobsDrawer({
   onSelectJob,
   onCancelJob,
 }: JobsDrawerProps) {
+  const dialogRef = useNativeDialog(open, onClose);
+
   if (!open) {
     return null;
   }
 
   return (
-    <div
-      className="drawer-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
+    <dialog
+      id="jobs-drawer"
+      ref={dialogRef}
+      className="drawer-dialog"
+      aria-labelledby="jobs-drawer-title"
     >
-      <aside
-        className="drawer-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-label="File des jobs"
-      >
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <h2 className="view-title" style={{ fontSize: "1rem" }}>
+      <div className="drawer-panel-inner">
+        <div className="row justify-between">
+          <h2 id="jobs-drawer-title" className="view-title text-md">
             Jobs actifs et récents ({jobs.length})
           </h2>
           <button
             type="button"
             className="btn btn--ghost btn--sm"
+            aria-label="Fermer la file des jobs"
             onClick={onClose}
           >
             Fermer
@@ -59,7 +121,7 @@ export function JobsDrawer({
         </div>
 
         {jobs.length === 0 ? (
-          <p style={{ color: "var(--text-secondary)", margin: 0 }}>
+          <p className="text-secondary m-0">
             Aucun job exécuté durant cette session.
           </p>
         ) : (
@@ -67,31 +129,31 @@ export function JobsDrawer({
             {jobs.map((job) => {
               const isTerminal = TERMINAL_STATES.has(job.state);
               const isSelected = job.id === activeJobId;
+              const shortId = job.id.slice(0, 12);
+              const kindLabel = job.extra_kind ?? job.kind;
+
               return (
                 <div
                   key={job.id}
-                  className="card"
-                  style={{
-                    borderColor: isSelected
-                      ? "var(--accent-cpu)"
-                      : "var(--border-subtle)",
-                  }}
+                  className={`card${isSelected ? " card--selected" : ""}`}
                 >
-                  <div className="row" style={{ justifyContent: "space-between" }}>
-                    <span className="mono-num" style={{ fontSize: "0.78rem" }}>
-                      {job.id.slice(0, 12)} · {job.kind}
+                  <div className="row justify-between">
+                    <span className="mono-num text-xs">
+                      {shortId} · {kindLabel}
                     </span>
                     <StatusBadge variant={job.state} />
                   </div>
-                  <div className="row" style={{ justifyContent: "space-between" }}>
-                    <span style={{ fontSize: "0.76rem", color: "var(--text-secondary)" }}>
-                      {job.results.length} cible(s) · {job.total_cu_delta.toFixed(2)} CU
+                  <div className="row justify-between">
+                    <span className="text-xs text-secondary">
+                      {job.results.length} cible(s) ·{" "}
+                      {job.total_cu_delta.toFixed(2)} CU
                     </span>
                     <div className="row">
                       <button
                         type="button"
                         className="btn btn--sm"
-                        onClick={() => onSelectJob(job.id)}
+                        aria-label={`Suivre le job ${shortId}`}
+                        onClick={() => onSelectJob(job.id, job)}
                       >
                         Suivre
                       </button>
@@ -99,6 +161,7 @@ export function JobsDrawer({
                         <button
                           type="button"
                           className="btn btn--danger btn--sm"
+                          aria-label={`Annuler le job ${shortId}`}
                           onClick={() => onCancelJob(job.id)}
                         >
                           Annuler
@@ -111,7 +174,7 @@ export function JobsDrawer({
             })}
           </div>
         )}
-      </aside>
-    </div>
+      </div>
+    </dialog>
   );
 }

@@ -1,0 +1,176 @@
+/* ==========================================================================
+   Utilitaires atomiques — Remplacement des styles inline JSX (0 style={{}})
+   ========================================================================== */
+
+@layer utilities {
+  .flex {
+    display: flex;
+  }
+
+  .flex-col {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .flex-wrap {
+    flex-wrap: wrap;
+  }
+
+  .flex-1 {
+    flex: 1 1 0%;
+  }
+
+  .items-center {
+    align-items: center;
+  }
+
+  .items-start {
+    align-items: flex-start;
+  }
+
+  .justify-between {
+    justify-content: space-between;
+  }
+
+  .justify-end {
+    justify-content: flex-end;
+  }
+
+  .gap-1 {
+    gap: var(--space-1);
+  }
+
+  .gap-2 {
+    gap: var(--space-2);
+  }
+
+  .gap-3 {
+    gap: var(--space-3);
+  }
+
+  .gap-4 {
+    gap: var(--space-4);
+  }
+
+  .m-0 {
+    margin: 0;
+  }
+
+  .mt-1 {
+    margin-top: var(--space-1);
+  }
+
+  .mt-2 {
+    margin-top: var(--space-2);
+  }
+
+  .mt-3 {
+    margin-top: var(--space-3);
+  }
+
+  .mb-1 {
+    margin-bottom: var(--space-1);
+  }
+
+  .mb-2 {
+    margin-bottom: var(--space-2);
+  }
+
+  .mb-3 {
+    margin-bottom: var(--space-3);
+  }
+
+  .w-full {
+    width: 100%;
+  }
+
+  .min-w-0 {
+    min-width: 0;
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .break-all {
+    word-break: break-all;
+  }
+
+  .pre-wrap {
+    white-space: pre-wrap;
+  }
+
+  .text-xs {
+    font-size: var(--text-xs);
+  }
+
+  .text-sm {
+    font-size: var(--text-sm);
+  }
+
+  .text-base {
+    font-size: var(--text-base);
+  }
+
+  .text-md {
+    font-size: var(--text-md);
+  }
+
+  .text-lg {
+    font-size: var(--text-lg);
+  }
+
+  .font-semibold {
+    font-weight: 600;
+  }
+
+  .font-bold {
+    font-weight: 700;
+  }
+
+  .text-primary {
+    color: var(--text-primary);
+  }
+
+  .text-secondary {
+    color: var(--text-secondary);
+  }
+
+  .text-muted {
+    color: var(--text-muted);
+  }
+
+  .text-cpu {
+    color: var(--accent-cpu);
+  }
+
+  .text-poly {
+    color: var(--accent-poly);
+  }
+
+  .text-gpu {
+    color: var(--accent-gpu-text);
+  }
+
+  .text-emerald {
+    color: var(--accent-emerald);
+  }
+
+  .text-rose {
+    color: var(--accent-rose-text);
+  }
+
+  .text-colab {
+    color: var(--accent-colab);
+  }
+
+  .hidden-panel {
+    display: none;
+  }
+
+  .border-cpu {
+    border-color: var(--accent-cpu);
+  }
+}

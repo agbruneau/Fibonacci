@@ -42,13 +42,40 @@ export const ALL_ERROR_CODES = [
 
 export type ErrorCode = (typeof ALL_ERROR_CODES)[number];
 
+export const ALL_ERROR_ACTION_IDS = [
+  "apply_max_supported_n",
+  "switch_cuda_ntt",
+  "enable_allow_slow_fp64",
+  "build_missing_target",
+  "enable_no_fibcpu",
+  "confirm_override_warnings",
+  "open_colab_optin",
+  "open_colab_doctor",
+  "colab_stop_all",
+  "confirm_budget_override",
+  "reduce_n",
+  "increase_timeout",
+  "adjust_threads",
+  "adjust_memory_limit",
+  "use_colab_gpu",
+  "use_larger_colab_gpu",
+] as const;
+
+export type ErrorActionId = (typeof ALL_ERROR_ACTION_IDS)[number];
+
+const ERROR_ACTION_ID_SET: ReadonlySet<string> = new Set(ALL_ERROR_ACTION_IDS);
+
+export function isErrorActionId(value: string): value is ErrorActionId {
+  return ERROR_ACTION_ID_SET.has(value);
+}
+
 export interface ErrorDetail {
   code: ErrorCode;
   message: string;
   field?: string;
   details?: unknown;
   max_supported_n?: string;
-  suggested_actions?: string[];
+  suggested_actions?: ErrorActionId[];
 }
 
 export interface ErrorEnvelope {
@@ -157,6 +184,8 @@ export interface TargetExecutionResult {
   proof?: ProofSummary;
   cu_delta: number;
   max_supported_n?: string;
+  suggested_actions?: ErrorActionId[];
+  stderr_excerpt?: string;
   export_file_id?: string;
   profile_files?: { cpu?: string; mem?: string };
 }
@@ -198,6 +227,221 @@ export type JobState =
   | "timed_out"
   | "canceled";
 
+export interface JobLogEntry {
+  target_id: TargetID | string;
+  stream: "stderr" | "stdout" | string;
+  line: string;
+  level: string;
+  timestamp: string;
+}
+
+export type ExpertJobKind =
+  | "fibpoly_bench"
+  | "differentiel"
+  | "echelle"
+  | "identities"
+  | "fibc_verify";
+
+export interface FibPolyBenchStdEntry {
+  target: string;
+  wall_ms: number;
+  compute_ms: number | null;
+}
+
+export interface FibPolyBenchStdRow {
+  scenario: string;
+  entries: FibPolyBenchStdEntry[];
+}
+
+export interface FibPolyBenchABRow {
+  scenario: string;
+  median_a_ms: number;
+  median_b_ms: number;
+  median_diff_ms: number;
+  percent_diff: number;
+  faster_count: number;
+  total_pairs: number;
+  compute_ms: number | null;
+}
+
+export interface FibPolyBenchABTarget {
+  target: string;
+  rows: FibPolyBenchABRow[];
+}
+
+export interface FibPolyBenchReport {
+  mode: "standard" | "ab" | string;
+  wall_only: boolean;
+  requested_runs?: number;
+  effective_runs: number;
+  rounded_even?: boolean;
+  rounding_note?: string;
+  targets: string[];
+  ref?: string;
+  ref_sha7?: string;
+  standard_rows?: FibPolyBenchStdRow[];
+  ab_targets?: FibPolyBenchABTarget[];
+  source?: string;
+}
+
+export interface FibPolyBenchResult {
+  exit_code: number;
+  status: string;
+  error_code?: ErrorCode;
+  error_message?: string;
+  command_preview: string;
+  wall_ms: number;
+  stderr_tail?: string;
+  report: FibPolyBenchReport;
+}
+
+export interface DifferentielGroup {
+  targets: string[];
+  exit_code: number | null;
+  stdout_bytes: number;
+  stdout_kind: "hex" | "text" | string;
+  stdout_head: string;
+  stderr_head: string;
+  raw_preview: string;
+}
+
+export interface DifferentielGap {
+  dimension: string;
+  entry: string;
+  groups: DifferentielGroup[];
+}
+
+export interface DifferentielDimensionSummary {
+  name: string;
+  entries: number;
+  gaps: number;
+}
+
+export interface DifferentielReport {
+  witness_passed: boolean;
+  targets: string[];
+  source: string;
+  revision?: string;
+  revision_sha7?: string;
+  gaps: DifferentielGap[];
+  dimensions: DifferentielDimensionSummary[];
+  total_entries: number;
+  total_gaps: number;
+}
+
+export interface DifferentielResult {
+  exit_code: number;
+  status: string;
+  error_code?: ErrorCode;
+  error_message?: string;
+  command_preview: string;
+  wall_ms: number;
+  stderr_tail?: string;
+  report: DifferentielReport;
+}
+
+export interface EchelleBadges {
+  f2000_ok: boolean;
+  mod_1e9p7_ok: boolean;
+  mod_998244353_ok: boolean;
+  low64_ok: boolean;
+  bitlen_ok: boolean;
+  exp_ok?: boolean | null;
+}
+
+export interface EchelleCell {
+  n: string;
+  scale_label?: string;
+  target: string;
+  ok: boolean;
+  status: "PASS" | "FAIL" | string;
+  errors?: string[];
+  calc_ms: number | null;
+  wall_ms: number | null;
+  badges: EchelleBadges;
+  bitlen?: string;
+  low64?: string;
+  sha256?: string;
+  r_f2000?: string;
+  r_mod1?: string;
+  r_mod2?: string;
+}
+
+export interface EchelleScaleSummary {
+  n: string;
+  scale_label?: string;
+  bitlen: string;
+  parity_ok: boolean;
+  parity_detail: string;
+  sha256?: string;
+}
+
+export interface EchelleReport {
+  cells: EchelleCell[];
+  summaries: EchelleScaleSummary[];
+  scale_summaries?: EchelleScaleSummary[];
+  global_pass: boolean;
+  global_verdict: string;
+  source?: string;
+}
+
+export interface EchelleResult {
+  exit_code: number;
+  status: string;
+  error_code?: ErrorCode;
+  error_message?: string;
+  command_preview: string;
+  wall_ms: number;
+  stderr_tail?: string;
+  report: EchelleReport;
+}
+
+export interface TermVerification {
+  n: string;
+  target_id: TargetID;
+  bitlen: string;
+  sha256: string;
+  used_temp_export?: boolean;
+}
+
+export interface IdentityResult {
+  identity: string;
+  n: string;
+  mode: "exact_bigint" | "modular_o1" | string;
+  ok: boolean;
+  detail: string;
+  terms: TermVerification[];
+  wall_ms: number;
+}
+
+export interface IdentitiesCheckResultPayload {
+  results: IdentityResult[];
+}
+
+export interface FibcVerifyOutput {
+  schema_version: number;
+  file: string;
+  n: string;
+  bitlen: string;
+  num_limbs: string;
+  sha256: string;
+  sci: string;
+  verified: boolean;
+  challenge_primes_count: number;
+  fibcpu_cross_check?: boolean | null;
+  parity_ok?: boolean | null;
+  verify_ms: number;
+  used_pure_go_zstd?: boolean;
+  command_preview?: string;
+}
+
+export type ExpertJobPayload =
+  | { kind: "fibpoly_bench"; payload: FibPolyBenchResult }
+  | { kind: "differentiel"; payload: DifferentielResult }
+  | { kind: "echelle"; payload: EchelleResult }
+  | { kind: "identities"; payload: IdentitiesCheckResultPayload }
+  | { kind: "fibc_verify"; payload: FibcVerifyOutput };
+
 export interface JobRecord {
   id: string;
   kind: JobKind;
@@ -211,6 +455,9 @@ export interface JobRecord {
   results: TargetExecutionResult[];
   parity?: ParityResult;
   total_cu_delta: number;
+  logs?: JobLogEntry[];
+  extra_kind?: ExpertJobKind;
+  extra_result?: unknown;
 }
 
 export interface FibcResidue {
@@ -284,6 +531,7 @@ export interface BenchmarkMetricStats {
 
 export interface BenchmarkCampaignResult {
   job_id: string;
+  created_at?: string;
   git_commit: string;
   git_dirty: boolean;
   warmup: number;
@@ -297,10 +545,15 @@ export interface BenchmarkCampaignResult {
       compute_ms: BenchmarkMetricStats | null;
       wall_ms: BenchmarkMetricStats;
       peak_ram_bytes?: string;
-      peak_vram_mib?: number;
+      peak_vram_mib?: number | null;
       cu_delta: number;
     }>;
   }>;
+}
+
+export interface BenchmarksListResponse {
+  campaigns: BenchmarkCampaignResult[];
+  total: number;
 }
 
 export type TargetState = "ready" | "stale" | "missing" | "unavailable";
@@ -478,6 +731,8 @@ export interface StorageBucket {
 export interface StorageSummary {
   total_bytes: string;
   quota_bytes: string;
+  rotation_warning?: boolean;
+  categories?: Record<string, string>;
   buckets: StorageBucket[];
 }
 
@@ -516,6 +771,7 @@ export interface BenchmarkRequest {
   scales: string[];
   warmup: number;
   runs: number;
+  override_warnings?: boolean;
   fibgpu?: FibGPUOptions;
   fibcpu?: FibCPUOptions;
 }

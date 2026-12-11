@@ -1,7 +1,13 @@
 import type {
   ColabSession,
+  DifferentielResult,
+  EchelleResult,
+  FibcVerifyOutput,
+  FibPolyBenchResult,
+  IdentitiesCheckResultPayload,
   JobRecord,
   JobState,
+  LockSnapshot,
   ParityGroup,
   TargetExecutionResult,
   TargetID,
@@ -81,6 +87,8 @@ export interface TelemetryGpuEventPayload {
   power_w: number;
 }
 
+export type LocksUpdatedEventPayload = LockSnapshot;
+
 export interface ParityEvaluatedEventPayload {
   job_id: string;
   mode: "sha256" | "sci";
@@ -97,11 +105,43 @@ export interface JobCompletedEventPayload {
 }
 
 export interface ColabSessionsEventPayload {
-  cu_balance: number;
+  cu_balance: number | null;
   cu_rate_per_hour?: number;
   sessions: ColabSession[];
   proxy_warnings?: ColabSession[];
 }
+
+export type ExpertCompletedEventPayload =
+  | {
+      job_id: string;
+      kind: "fibpoly_bench";
+      status: string;
+      payload: FibPolyBenchResult;
+    }
+  | {
+      job_id: string;
+      kind: "differentiel";
+      status: string;
+      payload: DifferentielResult;
+    }
+  | {
+      job_id: string;
+      kind: "echelle";
+      status: string;
+      payload: EchelleResult;
+    }
+  | {
+      job_id: string;
+      kind: "identities";
+      status: string;
+      payload: IdentitiesCheckResultPayload;
+    }
+  | {
+      job_id: string;
+      kind: "fibc_verify";
+      status: string;
+      payload: FibcVerifyOutput;
+    };
 
 export type CockpitSseEvent =
   | { id?: string; event: "job.snapshot"; data: JobRecord }
@@ -114,7 +154,9 @@ export type CockpitSseEvent =
   | { id?: string; event: "bench.iteration"; data: BenchIterationEventPayload }
   | { id?: string; event: "telemetry.host"; data: TelemetryHostEventPayload }
   | { id?: string; event: "telemetry.gpu"; data: TelemetryGpuEventPayload }
+  | { id?: string; event: "locks.updated"; data: LocksUpdatedEventPayload }
   | { id?: string; event: "target.completed"; data: TargetExecutionResult }
+  | { id?: string; event: "expert.completed"; data: ExpertCompletedEventPayload }
   | { id?: string; event: "parity.evaluated"; data: ParityEvaluatedEventPayload }
   | { id?: string; event: "job.completed"; data: JobCompletedEventPayload }
   | { id?: string; event: "colab.sessions"; data: ColabSessionsEventPayload };
@@ -132,7 +174,9 @@ export const ALL_SSE_EVENT_NAMES: readonly CockpitSseEventName[] = [
   "bench.iteration",
   "telemetry.host",
   "telemetry.gpu",
+  "locks.updated",
   "target.completed",
+  "expert.completed",
   "parity.evaluated",
   "job.completed",
   "colab.sessions",

@@ -39,18 +39,41 @@ export function classifyMaxRoe(value: number): RoeZone {
   };
 }
 
+const BAR_X0 = 12;
+const BAR_WIDTH = 276;
+
 export function MaxRoeGauge({ value }: MaxRoeGaugeProps) {
   const zone = classifyMaxRoe(value);
   const clamped = Number.isFinite(value)
     ? Math.max(0, Math.min(0.4, value))
     : 0.4;
   const pct = (clamped / 0.4) * 100;
-  const markerX = 8 + (pct / 100) * 284;
+  const markerX = BAR_X0 + (pct / 100) * BAR_WIDTH;
+
+  const wSafe = BAR_WIDTH * 0.375; // 0..0.15 -> 37.5%
+  const wWarn = BAR_WIDTH * 0.375; // 0.15..0.30 -> 37.5%
+  const wDanger = BAR_WIDTH * 0.25; // 0.30..0.40 -> 25%
+
+  const ticks: ReadonlyArray<{
+    pct: string;
+    x: number;
+    label: string;
+    anchor: "start" | "middle" | "end";
+  }> = [
+    { pct: "0", x: BAR_X0, label: "0.00", anchor: "start" },
+    { pct: "37.5", x: BAR_X0 + wSafe, label: "0.15", anchor: "middle" },
+    { pct: "75", x: BAR_X0 + wSafe + wWarn, label: "0.30", anchor: "middle" },
+    {
+      pct: "100",
+      x: BAR_X0 + BAR_WIDTH,
+      label: "0.40 (limite)",
+      anchor: "end",
+    },
+  ];
 
   return (
     <div
-      className="stack"
-      style={{ gap: "6px" }}
+      className="stack gap-1"
       role="meter"
       aria-label="Jauge max_roe cuda-cufft"
       aria-valuemin={0}
@@ -58,8 +81,8 @@ export function MaxRoeGauge({ value }: MaxRoeGaugeProps) {
       aria-valuenow={Number.isFinite(value) ? value : 0.4}
       aria-valuetext={`${Number.isFinite(value) ? value.toFixed(4) : "NaN"} (${zone.label})`}
     >
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <span className="mono-num" style={{ fontSize: "0.84rem" }}>
+      <div className="row justify-between">
+        <span className="mono-num text-sm">
           max_roe :{" "}
           <strong>{Number.isFinite(value) ? value.toFixed(4) : "NaN"}</strong>
         </span>
@@ -68,41 +91,66 @@ export function MaxRoeGauge({ value }: MaxRoeGaugeProps) {
 
       <svg
         width="300"
-        height="26"
-        viewBox="0 0 300 26"
+        height="44"
+        viewBox="0 0 300 44"
         aria-hidden="true"
-        style={{ width: "100%", height: "26px" }}
+        className="max-roe-svg"
       >
         <title>Jauge max_roe [0, 0.40]</title>
-        {/* Zone 0..0.15 (37.5%) */}
+        {/* Zone 0..0.15 (0% -> 37.5%) */}
         <rect
-          x="8"
+          x={BAR_X0}
           y="8"
-          width="106.5"
+          width={wSafe}
           height="10"
-          rx="3"
+          rx="2"
           fill="var(--accent-emerald)"
-          opacity="0.55"
-        />
-        {/* Zone 0.15..0.30 (37.5%) */}
-        <rect
-          x="114.5"
-          y="8"
-          width="106.5"
-          height="10"
-          fill="var(--accent-poly)"
           opacity="0.6"
         />
-        {/* Zone 0.30..0.40 (25%) */}
+        {/* Zone 0.15..0.30 (37.5% -> 75%) */}
         <rect
-          x="221"
+          x={BAR_X0 + wSafe}
           y="8"
-          width="71"
+          width={wWarn}
           height="10"
-          rx="3"
-          fill="var(--accent-rose)"
-          opacity="0.7"
+          fill="var(--accent-poly)"
+          opacity="0.65"
         />
+        {/* Zone 0.30..0.40 (75% -> 100%) */}
+        <rect
+          x={BAR_X0 + wSafe + wWarn}
+          y="8"
+          width={wDanger}
+          height="10"
+          rx="2"
+          fill="var(--accent-rose)"
+          opacity="0.72"
+        />
+
+        {/* Graduations alignées dans le même repère SVG exact */}
+        {ticks.map((tick) => (
+          <g key={tick.pct} data-tick-pct={tick.pct}>
+            <line
+              x1={tick.x}
+              y1="19"
+              x2={tick.x}
+              y2="24"
+              stroke="var(--border-control)"
+              strokeWidth="1"
+            />
+            <text
+              x={tick.x}
+              y="36"
+              textAnchor={tick.anchor}
+              fill="var(--text-muted)"
+              fontSize="9.5"
+              fontFamily="var(--font-mono)"
+            >
+              {tick.label}
+            </text>
+          </g>
+        ))}
+
         {/* Curseur */}
         <line
           x1={markerX}
@@ -113,20 +161,6 @@ export function MaxRoeGauge({ value }: MaxRoeGaugeProps) {
           strokeWidth="2.5"
         />
       </svg>
-
-      <div
-        className="row mono-num"
-        style={{
-          justifyContent: "space-between",
-          fontSize: "0.7rem",
-          color: "var(--text-muted)",
-        }}
-      >
-        <span>0.00</span>
-        <span>0.15</span>
-        <span>0.30</span>
-        <span>0.40 (limite)</span>
-      </div>
     </div>
   );
 }

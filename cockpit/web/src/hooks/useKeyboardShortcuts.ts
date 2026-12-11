@@ -6,8 +6,10 @@ export type ViewId = CockpitView;
 export interface ShortcutHandlers {
   onNavigate?: (view: ViewId) => void;
   onToggleLogPause?: () => void;
+  hasActiveLogViewer?: boolean;
   onSubmitActiveForm?: () => void;
   onEscape?: () => void;
+  onOpenHelp?: () => void;
 }
 
 const GO_SEQUENCE_MAP: Record<string, ViewId> = {
@@ -57,6 +59,10 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) {
+        return;
+      }
+
       if (event.key === "Escape") {
         resetGoSequence();
         handlersRef.current.onEscape?.();
@@ -65,8 +71,10 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
 
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
         resetGoSequence();
-        event.preventDefault();
-        handlersRef.current.onSubmitActiveForm?.();
+        if (handlersRef.current.onSubmitActiveForm) {
+          event.preventDefault();
+          handlersRef.current.onSubmitActiveForm();
+        }
         return;
       }
 
@@ -79,10 +87,24 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
         return;
       }
 
+      if (event.key === "?") {
+        resetGoSequence();
+        if (handlersRef.current.onOpenHelp) {
+          event.preventDefault();
+          handlersRef.current.onOpenHelp();
+        }
+        return;
+      }
+
       if (event.key === " " || event.code === "Space") {
         resetGoSequence();
-        event.preventDefault();
-        handlersRef.current.onToggleLogPause?.();
+        if (
+          handlersRef.current.hasActiveLogViewer &&
+          handlersRef.current.onToggleLogPause
+        ) {
+          event.preventDefault();
+          handlersRef.current.onToggleLogPause();
+        }
         return;
       }
 

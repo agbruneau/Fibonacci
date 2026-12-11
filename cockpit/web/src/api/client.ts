@@ -1,6 +1,8 @@
 import type {
   ArchitectureDocsResponse,
+  BenchmarkCampaignResult,
   BenchmarkRequest,
+  BenchmarksListResponse,
   BuildsRequest,
   CalibrateRequest,
   CalibrationProfile,
@@ -12,6 +14,7 @@ import type {
   ColabUsageResponse,
   DownloadTicketResponse,
   EnvSnapshot,
+  ErrorActionId,
   ErrorCode,
   ErrorEnvelope,
   FibcFilesResponse,
@@ -59,7 +62,7 @@ export class ApiError extends Error {
   readonly field?: string;
   readonly details?: unknown;
   readonly maxSupportedN?: string;
-  readonly suggestedActions?: string[];
+  readonly suggestedActions?: ErrorActionId[];
   readonly envelope?: ErrorEnvelope;
 
   constructor(
@@ -67,8 +70,9 @@ export class ApiError extends Error {
     code: ErrorCode,
     message: string,
     envelope?: ErrorEnvelope,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
@@ -78,6 +82,28 @@ export class ApiError extends Error {
     this.suggestedActions = envelope?.error.suggested_actions;
     this.envelope = envelope;
   }
+}
+
+export interface ApiFetchOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+function buildComposedSignal(
+  userSignal: AbortSignal | null | undefined,
+  timeoutMs: number | undefined,
+): AbortSignal | undefined {
+  const timeoutSignal =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+
+  if (userSignal && timeoutSignal) {
+    if (typeof AbortSignal.any === "function") {
+      return AbortSignal.any([userSignal, timeoutSignal]);
+    }
+    return userSignal;
+  }
+  return timeoutSignal ?? userSignal ?? undefined;
 }
 
 function defaultErrorCodeForStatus(status: number): ErrorCode {
@@ -104,26 +130,43 @@ function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
 
 export async function apiFetch<T>(
   path: string,
-  init: RequestInit = {},
+  init: ApiFetchOptions = {},
 ): Promise<T> {
-  const headers = new Headers(init.headers);
+  const { timeoutMs, signal: userSignal, ...restInit } = init;
+  const headers = new Headers(restInit.headers);
   const token = getCockpitToken();
   if (token && !headers.has("X-Cockpit-Token")) {
     headers.set("X-Cockpit-Token", token);
   }
   if (
-    init.body !== undefined &&
-    typeof init.body === "string" &&
+    restInit.body !== undefined &&
+    typeof restInit.body === "string" &&
     !headers.has("Content-Type")
   ) {
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "same-origin",
-  });
+  const composedSignal = buildComposedSignal(userSignal, timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...restInit,
+      headers,
+      credentials: "same-origin",
+      ...(composedSignal ? { signal: composedSignal } : {}),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "TimeoutError") {
+      throw new ApiError(
+        408,
+        "ERR_TIMEOUT",
+        "Délai d'attente dépassé lors de la requête API",
+        undefined,
+        { cause: err },
+      );
+    }
+    throw err;
+  }
 
   if (response.status === 204) {
     return undefined as T;
@@ -212,7 +255,8 @@ export const cockpitApi = {
   refreshEnv: () =>
     apiFetch<EnvSnapshot>("/api/v1/env/refresh", { method: "POST" }),
   getRecords: () => apiFetch<RecordsResponse>("/api/v1/records"),
-  getConfig: () => apiFetch<CockpitConfig>("/api/v1/config"),
+  getConfig: (opts?: Pick<ApiFetchOptions, "signal" | "timeoutMs">) =>
+    apiFetch<CockpitConfig>("/api/v1/config", opts),
   updateConfig: (cfg: Partial<CockpitConfig>) =>
     apiFetch<CockpitConfig>("/api/v1/config", {
       method: "PUT",
@@ -257,6 +301,22 @@ export const cockpitApi = {
     ),
 
   // Benchmarks, suites & identités
+  getBenchmarks: (
+    limit?: number,
+    opts?: Pick<ApiFetchOptions, "signal" | "timeoutMs">,
+  ) =>
+    apiFetch<BenchmarksListResponse>(
+      `/api/v1/benchmarks${buildQuery({ limit })}`,
+      opts,
+    ),
+  getBenchmark: (
+    jobId: string,
+    opts?: Pick<ApiFetchOptions, "signal" | "timeoutMs">,
+  ) =>
+    apiFetch<BenchmarkCampaignResult>(
+      `/api/v1/benchmarks/${encodeURIComponent(jobId)}`,
+      opts,
+    ),
   startBenchmark: (req: BenchmarkRequest) =>
     apiFetch<JobAcceptedResponse>("/api/v1/benchmarks", {
       method: "POST",

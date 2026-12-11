@@ -1,43 +1,14 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
-const FOCUSABLE_SELECTOR = [
-  "a[href]",
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
-].join(", ");
-
-export interface ModalDialogProps {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  children: ReactNode;
-  footer?: ReactNode;
-}
-
-function getFocusableElements(container: HTMLElement): HTMLElement[] {
-  return Array.from(
-    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter((el) => !el.hasAttribute("disabled") && el.tabIndex !== -1);
-}
-
-export function ModalDialog({
-  open,
-  title,
-  onClose,
-  children,
-  footer,
-}: ModalDialogProps) {
-  const titleId = useId();
-  const panelRef = useRef<HTMLDivElement | null>(null);
+export function useNativeDialog(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) {
       return;
     }
 
@@ -46,80 +17,105 @@ export function ModalDialog({
         ? document.activeElement
         : null;
 
-    const panel = panelRef.current;
-    if (panel) {
-      const focusables = getFocusableElements(panel);
-      if (focusables[0]) {
-        focusables[0].focus();
-      } else {
-        panel.focus();
-      }
+    dialog.setAttribute("closedby", "any");
+    if (!dialog.hasAttribute("open")) {
+      dialog.showModal();
     }
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-
-      if (event.key === "Tab" && panelRef.current) {
-        const focusables = getFocusableElements(panelRef.current);
-        if (focusables.length === 0) {
-          event.preventDefault();
-          return;
-        }
-        const first = focusables[0]!;
-        const last = focusables[focusables.length - 1]!;
-        const current = document.activeElement;
-
-        if (event.shiftKey) {
-          if (current === first || !panelRef.current.contains(current)) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (current === last || !panelRef.current.contains(current)) {
-            event.preventDefault();
-            first.focus();
-          }
-        }
+    const restoreTrigger = () => {
+      const trigger = triggerRef.current;
+      triggerRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
       }
     };
 
-    document.addEventListener("keydown", handleKeyDown, true);
+    const handleClose = () => {
+      restoreTrigger();
+      onCloseRef.current();
+    };
+
+    dialog.addEventListener("close", handleClose);
+
+    // Fallback <= 15 lignes quand closedBy natif est absent (ex. WebKit/jsdom)
+    let pointerDownOutside = false;
+    const isOutside = (e: PointerEvent): boolean => {
+      if (e.target !== dialog) return false;
+      const r = dialog.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return true;
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      pointerDownOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (pointerDownOutside && isOutside(e)) dialog.close();
+      pointerDownOutside = false;
+    };
+
+    const needsFallback =
+      typeof HTMLDialogElement === "undefined" ||
+      !("closedBy" in HTMLDialogElement.prototype);
+    if (needsFallback) {
+      dialog.addEventListener("pointerdown", onPointerDown);
+      dialog.addEventListener("pointerup", onPointerUp);
+    }
+
     return () => {
-      document.removeEventListener("keydown", handleKeyDown, true);
-      if (triggerRef.current && triggerRef.current.isConnected) {
-        triggerRef.current.focus();
+      dialog.removeEventListener("close", handleClose);
+      if (needsFallback) {
+        dialog.removeEventListener("pointerdown", onPointerDown);
+        dialog.removeEventListener("pointerup", onPointerUp);
       }
+      if (dialog.hasAttribute("open")) {
+        dialog.close();
+      }
+      restoreTrigger();
     };
   }, [open]);
+
+  return dialogRef;
+}
+
+export interface ModalDialogProps {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+  id?: string;
+}
+
+export function ModalDialog({
+  open,
+  title,
+  onClose,
+  children,
+  footer,
+  id,
+}: ModalDialogProps) {
+  const titleId = useId();
+  const dialogRef = useNativeDialog(open, onClose);
 
   if (!open) {
     return null;
   }
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
+    <dialog
+      id={id}
+      ref={dialogRef}
+      className="modal-dialog"
+      aria-labelledby={titleId}
     >
-      <div
-        ref={panelRef}
-        className="modal-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-      >
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <h2 id={titleId} className="view-title" style={{ fontSize: "1.05rem" }}>
+      <div className="modal-panel-inner">
+        <div className="modal-header">
+          <h2 id={titleId} className="modal-title">
             {title}
           </h2>
           <button
@@ -132,14 +128,10 @@ export function ModalDialog({
           </button>
         </div>
 
-        <div>{children}</div>
+        <div className="stack">{children}</div>
 
-        {footer && (
-          <div className="row" style={{ justifyContent: "flex-end" }}>
-            {footer}
-          </div>
-        )}
+        {footer && <div className="modal-footer">{footer}</div>}
       </div>
-    </div>
+    </dialog>
   );
 }
