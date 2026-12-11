@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseHandlers } from "../api/sse";
 import { MaxRoeGauge } from "../components/charts/MaxRoeGauge";
 import { CockpitProvider } from "../hooks/useCockpitState";
 import type { BenchmarkCampaignResult } from "../types/api";
@@ -160,6 +161,205 @@ describe("Task 24: MaxRoeGauge & FibGpuLocalView (0 CU, D2, K15 OOM, bench local
       expect(clickedHrefs).toEqual([
         "/api/v1/jobs/bench_local_1/report?format=txt&ticket=tkt_report_1",
       ]);
+    });
+  });
+
+  it("live_sse_updates_max_roe_and_bench_result_validates_scales_and_handles_build_missing_target", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    const benchCampaign: BenchmarkCampaignResult = {
+      job_id: "gpu_bench_live_1",
+      git_commit: "1234abcd",
+      git_dirty: false,
+      warmup: 1,
+      runs: 5,
+      scales: [
+        {
+          n: "100000000",
+          entries: [
+            {
+              target_id: "fibgpu:cuda-ntt",
+              compute_ms: { min: 19.2, median: 20.4, p95: 21.1, max: 22.0 },
+              wall_ms: { min: 40.0, median: 42.3, p95: 44.0, max: 45.0 },
+              cu_delta: 0,
+            },
+          ],
+        },
+      ],
+    };
+
+    let runCalls = 0;
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/runs") {
+          runCalls += 1;
+          if (runCalls === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  job_id: "gpu_cufft_live_1",
+                  stream_url: "/api/v1/jobs/gpu_cufft_live_1/events",
+                }),
+                { status: 202 },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: "ERR_BINARY_MISSING",
+                  message: "Binaire fibgpu manquant",
+                  suggested_actions: ["build_missing_target"],
+                },
+              }),
+              { status: 422 },
+            ),
+          );
+        }
+        if (url === "/api/v1/benchmarks") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "gpu_bench_live_1",
+                stream_url: "/api/v1/jobs/gpu_bench_live_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/benchmarks/gpu_bench_live_1") {
+          return Promise.resolve(
+            new Response(JSON.stringify(benchCampaign), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/builds") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "build_gpu_1",
+                stream_url: "/api/v1/jobs/build_gpu_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <CockpitProvider>
+        <FibGpuLocalView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    // 1. Live SSE max_roe via target.completed + job.completed
+    fireEvent.change(screen.getByLabelText("Moteur FibGPU"), {
+      target: { value: "cuda-cufft" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Lancer FibGPU Local (0 CU)" }),
+    );
+
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/gpu_cufft_live_1/events")).toBe(
+        true,
+      );
+    });
+
+    const runH = handlersByUrl.get("/api/v1/jobs/gpu_cufft_live_1/events")!;
+    act(() => {
+      runH.onEvent?.("target.completed", {
+        target_id: "fibgpu:cuda-cufft",
+        status: "succeeded",
+        exit_code: 0,
+        command_preview: "fibgpu run 1000000000 --engine cuda-cufft",
+        compute_ms: 95.0,
+        verify_ms: 4.0,
+        wall_ms: 130.0,
+        max_roe: 0.24,
+        cu_delta: 0,
+      });
+      runH.onEvent?.("job.completed", {
+        job_id: "gpu_cufft_live_1",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:00:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("0.2400")).toBeInTheDocument();
+      expect(screen.getByText("Modéré 0.15–0.30")).toBeInTheDocument();
+    });
+
+    // 2. Client validation on benchScales blocks invalid values
+    const scalesInput = screen.getByLabelText(
+      /Échelles N \(séparées par virgules\)/i,
+    );
+    fireEvent.change(scalesInput, { target: { value: "1000,bad_scale" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lancer bench local" }));
+    expect(screen.getByText(/Échelle invalide "bad_scale"/i)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/v1/benchmarks",
+      expect.anything(),
+    );
+
+    // 3. Valid local bench -> SSE completion fetches GET /api/v1/benchmarks/{jobId}
+    fireEvent.change(screen.getByLabelText("Moteur FibGPU"), {
+      target: { value: "cuda-ntt" },
+    });
+    fireEvent.change(scalesInput, { target: { value: "100000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lancer bench local" }));
+
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/gpu_bench_live_1/events")).toBe(
+        true,
+      );
+    });
+
+    const benchH = handlersByUrl.get("/api/v1/jobs/gpu_bench_live_1/events")!;
+    act(() => {
+      benchH.onEvent?.("job.completed", {
+        job_id: "gpu_bench_live_1",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:01:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("20.4 ms")).toBeInTheDocument();
+      expect(screen.getByText("42.3 ms")).toBeInTheDocument();
+    });
+
+    // 4. ERR_BINARY_MISSING -> build_missing_target calls POST /api/v1/builds
+    fireEvent.click(
+      screen.getByRole("button", { name: "Lancer FibGPU Local (0 CU)" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Compiler la cible manquante" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Compiler la cible manquante" }),
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/builds",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ targets: ["fibgpu:cuda-ntt"] }),
+        }),
+      );
     });
   });
 });

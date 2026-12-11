@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, cockpitApi, downloadWithTicket } from "../api/client";
+import { ApiError, cockpitApi } from "../api/client";
+import type { connectSseStream } from "../api/sse";
+import { ActiveJobBar } from "../components/ActiveJobBar";
+import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
-import { useCockpitState } from "../hooks/useCockpitState";
+import { useEnv } from "../hooks/useEnv";
+import { useJobs } from "../hooks/useJobs";
+import { useNavUi } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatDurationMs, formatUint64Grouped } from "../lib/format";
 import {
   validateMemoryLimit,
@@ -11,7 +17,7 @@ import {
 } from "../lib/validators";
 import type {
   CalibrationProfile,
-  ErrorCode,
+  JobRecord,
   TargetExecutionResult,
   TargetID,
 } from "../types/api";
@@ -57,16 +63,48 @@ export function computeFibCpuIndicatorsO1(
   };
 }
 
+interface IndicatorRow {
+  key: string;
+  label: string;
+  value: string;
+  note: string;
+}
+
+const INDICATOR_COLUMNS: readonly DataTableColumn<IndicatorRow>[] = [
+  {
+    key: "label",
+    header: "Indicateur",
+    isRowHeader: true,
+    render: (row) => row.label,
+  },
+  {
+    key: "value",
+    header: "Valeur",
+    cellClassName: "mono-num font-semibold",
+    render: (row) => row.value,
+  },
+  {
+    key: "note",
+    header: "Interprétation",
+    cellClassName: "text-xs text-secondary",
+    render: (row) => row.note,
+  },
+];
+
 export interface FibCpuExpertViewProps {
   initialResult?: TargetExecutionResult | null;
   initialN?: string;
+  connectFn?: typeof connectSseStream;
 }
 
 export function FibCpuExpertView({
   initialResult = null,
   initialN = "10000000",
+  connectFn,
 }: FibCpuExpertViewProps) {
-  const { env, setActiveJobId, announcePolite } = useCockpitState();
+  const { env } = useEnv();
+  const { setActiveJobId } = useJobs();
+  const { announcePolite, announceAssertive } = useNavUi();
 
   const hasGmp = useMemo(() => {
     if (env?.fibcpu_gmp_available) return true;
@@ -102,12 +140,15 @@ export function FibCpuExpertView({
   const [calMissing, setCalMissing] = useState(false);
   const [calRunning, setCalRunning] = useState(false);
 
+  const [localJobId, setLocalJobId] = useState<string | null>(null);
+  const [localJobKind, setLocalJobKind] = useState<"run" | "calibrate" | null>(
+    null,
+  );
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<{
-    code: ErrorCode;
-    message: string;
-  } | null>(null);
-  const [lastResult] = useState<TargetExecutionResult | null>(initialResult);
+  const [error, setError] = useState<ViewErrorState | null>(null);
+  const [lastResult, setLastResult] = useState<TargetExecutionResult | null>(
+    initialResult,
+  );
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const loadCalibration = useCallback(async () => {
@@ -161,6 +202,7 @@ export function FibCpuExpertView({
 
     setSubmitting(true);
     setError(null);
+    setCopiedCmd(false);
     try {
       const accepted = await cockpitApi.createRun({
         mode: "single",
@@ -181,17 +223,14 @@ export function FibCpuExpertView({
           log_level: logLevel,
         },
       });
+      setLocalJobKind("run");
+      setLocalJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite(`Run FibCPU (${target}) lancé.`);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      } else {
-        setError({
-          code: "ERR_RUNTIME_IO",
-          message: err instanceof Error ? err.message : "Erreur FibCPU",
-        });
-      }
+      const mapped = toViewError(err, "ERR_RUNTIME_IO", "Erreur FibCPU");
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setSubmitting(false);
     }
@@ -209,6 +248,8 @@ export function FibCpuExpertView({
             }
           : { mode: "calibrate" as const };
       const accepted = await cockpitApi.startFibCpuCalibrate(payload);
+      setLocalJobKind("calibrate");
+      setLocalJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite(
         mode === "auto"
@@ -216,11 +257,53 @@ export function FibCpuExpertView({
           : "Calibration FibCPU lancée.",
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(err, "ERR_RUNTIME_IO", "Erreur calibration FibCPU");
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setCalRunning(false);
+    }
+  };
+
+  const handleJobCompleted = useCallback(
+    (completedJob: JobRecord) => {
+      const cpuResult =
+        completedJob.results.find((r) => r.target_id.startsWith("fibcpu:")) ??
+        completedJob.results[0] ??
+        null;
+      if (cpuResult) {
+        setLastResult(cpuResult);
+        if (cpuResult.status !== "succeeded" && cpuResult.error_code) {
+          setError({
+            code: cpuResult.error_code,
+            message: cpuResult.error_message ?? "Échec d'exécution FibCPU",
+            maxSupportedN: cpuResult.max_supported_n,
+            suggestedActions: cpuResult.suggested_actions,
+          });
+        }
+      }
+      if (
+        (localJobKind === "calibrate" || completedJob.kind === "calibrate") &&
+        completedJob.state === "succeeded"
+      ) {
+        void loadCalibration();
+        announcePolite("Profil de calibration FibCPU actualisé.");
+      }
+    },
+    [localJobKind, loadCalibration, announcePolite],
+  );
+
+  const handleDownloadProfile = async (fileId: string) => {
+    try {
+      await cockpitApi.downloadFibCpuProfile(fileId, fileId);
+    } catch (err) {
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Impossible de télécharger le profil pprof",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     }
   };
 
@@ -233,6 +316,50 @@ export function FibCpuExpertView({
     );
   }, [lastResult, nValue]);
 
+  const indicatorRows = useMemo<IndicatorRow[]>(() => {
+    if (!indicators) {
+      return [];
+    }
+    return [
+      {
+        key: "golden",
+        label: "GoldenRatioDeviation",
+        value: indicators.goldenRatioDeviation.toExponential(3),
+        note: "Écart relatif bitlen vs log2(φ)·N",
+      },
+      {
+        key: "steps",
+        label: "DoublingSteps",
+        value: String(indicators.doublingSteps),
+        note: "Nombre d'itérations Fast Doubling",
+      },
+      {
+        key: "bits",
+        label: "Bits/s",
+        value: formatUint64Grouped(String(Math.round(indicators.bitsPerSec))),
+        note: "Débit binaire net de calcul",
+      },
+      {
+        key: "digits",
+        label: "Digits/s",
+        value: formatUint64Grouped(String(Math.round(indicators.digitsPerSec))),
+        note: "Débit décimal équivalent",
+      },
+      {
+        key: "stepsPerSec",
+        label: "Steps/s",
+        value: indicators.stepsPerSec.toFixed(1),
+        note: "Itérations par seconde",
+      },
+      {
+        key: "computeMs",
+        label: "compute_ms",
+        value: formatDurationMs(lastResult?.compute_ms),
+        note: indicators.evenThird ? "F(N) pair (N multiple de 3)" : "F(N) impair",
+      },
+    ];
+  }, [indicators, lastResult?.compute_ms]);
+
   const pprofFile =
     lastResult?.profile_files?.cpu ?? lastResult?.profile_files?.mem ?? null;
   const pprofCmd = pprofFile
@@ -244,6 +371,7 @@ export function FibCpuExpertView({
     try {
       await navigator.clipboard?.writeText(pprofCmd);
       setCopiedCmd(true);
+      announcePolite("Commande pprof copiée dans le presse-papiers.");
     } catch {
       setCopiedCmd(true);
     }
@@ -253,7 +381,27 @@ export function FibCpuExpertView({
 
   return (
     <div className="stack">
-      {error && <ErrorActionBanner code={error.code} message={error.message} />}
+      {error && (
+        <ErrorActionBanner
+          code={error.code}
+          message={error.message}
+          maxSupportedN={error.maxSupportedN}
+          suggestedActions={error.suggestedActions}
+        />
+      )}
+
+      {localJobId && (
+        <ActiveJobBar
+          jobId={localJobId}
+          title={
+            localJobKind === "calibrate"
+              ? "Suivi calibration FibCPU"
+              : "Suivi exécution FibCPU"
+          }
+          onJobCompleted={handleJobCompleted}
+          connectFn={connectFn}
+        />
+      )}
 
       <div className="grid-60-40">
         {/* Formulaire Tuning FibCPU */}
@@ -290,6 +438,10 @@ export function FibCpuExpertView({
                 type="text"
                 className="input mono-num"
                 aria-label="Indice N FibCPU"
+                aria-invalid={!nValidation.ok}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={nValue}
                 onChange={(e) => setNValue(e.target.value)}
               />
@@ -297,8 +449,10 @@ export function FibCpuExpertView({
           </div>
 
           <div className="grid-2">
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>ParallelThreshold (0=Auto, -1=Off, &gt;0 bits)</span>
+            <label className="form-field">
+              <span className="form-label">
+                ParallelThreshold (0=Auto, -1=Off, &gt;0 bits)
+              </span>
               <input
                 type="number"
                 className="input mono-num"
@@ -307,8 +461,10 @@ export function FibCpuExpertView({
               />
             </label>
 
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>FFTThreshold (0=Auto, -1=Off, &gt;0 bits)</span>
+            <label className="form-field">
+              <span className="form-label">
+                FFTThreshold (0=Auto, -1=Off, &gt;0 bits)
+              </span>
               <input
                 type="number"
                 className="input mono-num"
@@ -342,14 +498,14 @@ export function FibCpuExpertView({
                 step={1}
                 className="input mono-num"
                 aria-label="Valeur StrassenThreshold"
+                aria-invalid={!strassenValidation.ok}
                 value={strassenCustom}
                 onChange={(e) => setStrassenCustom(e.target.value)}
-                style={{ width: "120px" }}
               />
             )}
           </div>
           {!strassenValidation.ok && (
-            <span role="alert" style={{ color: "var(--accent-rose)", fontSize: "0.8rem" }}>
+            <span role="alert" className="form-error">
               {strassenValidation.message}
             </span>
           )}
@@ -362,10 +518,13 @@ export function FibCpuExpertView({
                 type="text"
                 className="input mono-num"
                 aria-label="Valeur memory-limit"
+                aria-invalid={!memoryValidation.ok}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 placeholder="ex. 8"
                 value={memValue}
                 onChange={(e) => setMemValue(e.target.value)}
-                style={{ width: "110px" }}
               />
             </label>
             <select
@@ -383,20 +542,20 @@ export function FibCpuExpertView({
               <option value="T">T</option>
             </select>
             {memoryValidation.ok && memoryValidation.value && (
-              <span className="mono-num" style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
+              <span className="mono-num text-xs text-secondary">
                 Normalisé : {memoryValidation.value}
               </span>
             )}
           </div>
           {!memoryValidation.ok && (
-            <span role="alert" style={{ color: "var(--accent-rose)", fontSize: "0.8rem" }}>
+            <span role="alert" className="form-error">
               {memoryValidation.message}
             </span>
           )}
 
           <div className="grid-3">
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>GCControl</span>
+            <label className="form-field">
+              <span className="form-label">GCControl</span>
               <select
                 className="select"
                 value={gcControl}
@@ -412,8 +571,8 @@ export function FibCpuExpertView({
               </select>
             </label>
 
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>GOMAXPROCS</span>
+            <label className="form-field">
+              <span className="form-label">GOMAXPROCS</span>
               <input
                 type="number"
                 min={1}
@@ -424,8 +583,8 @@ export function FibCpuExpertView({
               />
             </label>
 
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>--log-level</span>
+            <label className="form-field">
+              <span className="form-label">--log-level</span>
               <select
                 className="select"
                 value={logLevel}
@@ -457,7 +616,9 @@ export function FibCpuExpertView({
               <input
                 type="text"
                 className="input mono-num"
-                style={{ width: "90px" }}
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={profileMaxAge}
                 onChange={(e) => setProfileMaxAge(e.target.value)}
               />
@@ -474,14 +635,18 @@ export function FibCpuExpertView({
                   )
                 }
               >
-                <option value="default">default (~/.fibcalc_calibration.json)</option>
-                <option value="isolated">isolated (.cockpit-data/profiles/)</option>
+                <option value="default">
+                  default (~/.fibcalc_calibration.json)
+                </option>
+                <option value="isolated">
+                  isolated (.cockpit-data/profiles/)
+                </option>
               </select>
             </label>
           </div>
 
           <div className="row">
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 checked={cpuProfile}
@@ -489,7 +654,7 @@ export function FibCpuExpertView({
               />
               <span>--cpuprofile</span>
             </label>
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 checked={memProfile}
@@ -520,8 +685,10 @@ export function FibCpuExpertView({
           className="card"
           aria-label="Gestionnaire de calibration FibCPU"
         >
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <h2 className="card-title">Calibration (~/.fibcalc_calibration.json)</h2>
+          <div className="row justify-between">
+            <h2 className="card-title">
+              Calibration (~/.fibcalc_calibration.json)
+            </h2>
             <button
               type="button"
               className="btn btn--sm btn--ghost"
@@ -534,14 +701,16 @@ export function FibCpuExpertView({
           {calLoading ? (
             <div className="skeleton" />
           ) : calMissing || !calibration ? (
-            <p style={{ color: "var(--text-secondary)", margin: 0 }}>
+            <p className="text-secondary m-0">
               Aucun profil <code>~/.fibcalc_calibration.json</code> détecté.
             </p>
           ) : (
-            <div className="stack mono-num" style={{ gap: "6px", fontSize: "0.82rem" }}>
+            <div className="stack gap-2 mono-num text-sm">
               <div className="row">
                 <StatusBadge
-                  variant={calibration.valid && calibration.fresh ? "ready" : "stale"}
+                  variant={
+                    calibration.valid && calibration.fresh ? "ready" : "stale"
+                  }
                   label={
                     calibration.fresh
                       ? `Frais (${ageHours}h / 168h)`
@@ -551,38 +720,27 @@ export function FibCpuExpertView({
                 <span>v{calibration.profile_version}</span>
               </div>
               <div>
-                CPU : <strong>{calibration.cpu_model}</strong> ({calibration.num_cpu} threads)
+                CPU : <strong>{calibration.cpu_model}</strong> (
+                {calibration.num_cpu} threads)
               </div>
               <div>
                 Clé heuristique : <code>{calibration.cpu_heuristic_key}</code>
               </div>
-              <div>
-                Confiance :{" "}
-                <strong>{(calibration.confidence * 100).toFixed(0)} %</strong> (
-                {calibration.confidence.toFixed(2)})
-                <div
-                  role="progressbar"
+              <div className="stack gap-1">
+                <span>
+                  Confiance :{" "}
+                  <strong>{(calibration.confidence * 100).toFixed(0)} %</strong>{" "}
+                  ({calibration.confidence.toFixed(2)})
+                </span>
+                <progress
+                  className="w-full"
                   aria-label="Score de confiance calibration"
                   aria-valuemin={0}
                   aria-valuemax={1}
                   aria-valuenow={calibration.confidence}
-                  style={{
-                    height: "8px",
-                    borderRadius: "4px",
-                    background: "var(--bg-canvas)",
-                    border: "1px solid var(--border-subtle)",
-                    marginTop: "4px",
-                    overflow: "hidden",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: `${Math.min(100, Math.max(0, calibration.confidence * 100))}%`,
-                      height: "100%",
-                      background: "var(--accent-cpu)",
-                    }}
-                  />
-                </div>
+                  max={1}
+                  value={Math.min(1, Math.max(0, calibration.confidence))}
+                />
               </div>
               <div>
                 Seuils : Parallel={calibration.parallel_threshold} · FFT=
@@ -592,7 +750,7 @@ export function FibCpuExpertView({
             </div>
           )}
 
-          <div className="row" style={{ marginTop: "auto" }}>
+          <div className="row mt-2">
             <button
               type="button"
               className="btn btn--sm"
@@ -617,49 +775,24 @@ export function FibCpuExpertView({
       {(indicators || lastResult?.profile_files) && (
         <section className="card" aria-label="Indicateurs O(1) et profils pprof">
           <h2 className="card-title">Indicateurs O(1) &amp; Profils pprof</h2>
-          {indicators && (
-            <div className="grid-3 mono-num" style={{ fontSize: "0.82rem" }}>
-              <div>
-                GoldenRatioDeviation :{" "}
-                <strong>{indicators.goldenRatioDeviation.toExponential(3)}</strong>
-              </div>
-              <div>
-                DoublingSteps : <strong>{indicators.doublingSteps}</strong>
-              </div>
-              <div>
-                Bits/s :{" "}
-                <strong>
-                  {formatUint64Grouped(String(Math.round(indicators.bitsPerSec)))}
-                </strong>
-              </div>
-              <div>
-                Digits/s :{" "}
-                <strong>
-                  {formatUint64Grouped(String(Math.round(indicators.digitsPerSec)))}
-                </strong>
-              </div>
-              <div>
-                Steps/s : <strong>{indicators.stepsPerSec.toFixed(1)}</strong>
-              </div>
-              <div>
-                compute_ms :{" "}
-                <strong>{formatDurationMs(lastResult?.compute_ms)}</strong>
-              </div>
-            </div>
+          {indicatorRows.length > 0 && (
+            <DataTable
+              caption="Indicateurs O(1) dérivés du résultat FibCPU"
+              columns={INDICATOR_COLUMNS}
+              rows={indicatorRows}
+              rowKey={(row) => row.key}
+            />
           )}
 
           {lastResult?.profile_files && (
-            <div className="stack" style={{ gap: "8px" }}>
+            <div className="stack gap-2">
               <div className="row">
                 {lastResult.profile_files.cpu && (
                   <button
                     type="button"
                     className="btn btn--sm btn--primary"
                     onClick={() =>
-                      void downloadWithTicket(
-                        `/api/v1/fibcpu/profiles/${encodeURIComponent(lastResult.profile_files!.cpu!)}`,
-                        lastResult.profile_files!.cpu!,
-                      )
+                      void handleDownloadProfile(lastResult.profile_files!.cpu!)
                     }
                   >
                     Télécharger cpuprofile
@@ -670,10 +803,7 @@ export function FibCpuExpertView({
                     type="button"
                     className="btn btn--sm"
                     onClick={() =>
-                      void downloadWithTicket(
-                        `/api/v1/fibcpu/profiles/${encodeURIComponent(lastResult.profile_files!.mem!)}`,
-                        lastResult.profile_files!.mem!,
-                      )
+                      void handleDownloadProfile(lastResult.profile_files!.mem!)
                     }
                   >
                     Télécharger memprofile
@@ -682,7 +812,7 @@ export function FibCpuExpertView({
               </div>
 
               {pprofCmd && (
-                <div className="row mono-num" style={{ fontSize: "0.8rem" }}>
+                <div className="row mono-num text-xs">
                   <code>{pprofCmd}</code>
                   <button
                     type="button"

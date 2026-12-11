@@ -1,7 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseHandlers } from "../api/sse";
 import { CockpitProvider } from "../hooks/useCockpitState";
-import type { FibcInspectResponse, StorageSummary } from "../types/api";
+import type {
+  FibcInspectResponse,
+  FibcVerifyOutput,
+  StorageSummary,
+} from "../types/api";
 import { FibcInspectorView } from "../views/FibcInspectorView";
 
 const EIGHT_LARGE_PRIMES = [
@@ -174,9 +179,11 @@ describe("Task 16: FibcInspectorView (multi-frame, uint64 primes, sci slider, pa
     });
     expect(verifyParityBtn).toBeDisabled();
 
-    // Purge exports/ opens focus-trapped ModalDialog, confirms POST /api/v1/storage/purge
+    // Purge exports/ opens native <dialog>, confirms POST /api/v1/storage/purge
     fireEvent.click(screen.getByRole("button", { name: "Purger exports/" }));
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog).toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "Confirmer la purge" }));
 
     await waitFor(() => {
@@ -187,6 +194,205 @@ describe("Task 16: FibcInspectorView (multi-frame, uint64 primes, sci slider, pa
           body: JSON.stringify({ scope: "exports" }),
         }),
       );
+    });
+  });
+
+  it("fibc_inspector_uses_single_h2_selects_frames_activates_dropzone_copies_and_streams_verify", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    const multiPageResp: FibcInspectResponse = {
+      compressed_zst: false,
+      multi_frame: true,
+      total_frames: 2,
+      stream_sha256: "e".repeat(64),
+      page: 1,
+      page_size: 200,
+      frames: [
+        {
+          n: "10",
+          bitlen: "6",
+          num_limbs: "1",
+          byte_count: "32",
+          sha256: "1".repeat(64),
+          low64: "0x0000000000000037",
+          top_limbs: ["0x0000000000000037"],
+          sci: "5.500000e+1",
+          binet_ok: true,
+          binet_bounds: { min_bitlen: "5", max_bitlen: "7" },
+          residues: EIGHT_LARGE_PRIMES.map((p) => ({
+            prime: p,
+            actual: "55",
+            expected: "55",
+            ok: true,
+          })),
+        },
+        {
+          n: "94",
+          bitlen: "65",
+          num_limbs: "2",
+          byte_count: "40",
+          sha256: "2".repeat(64),
+          low64: "0x1111111111111111",
+          top_limbs: ["0x0000000000000001", "0x1111111111111111"],
+          sci: "1.974027e+19",
+          binet_ok: true,
+          binet_bounds: { min_bitlen: "64", max_bitlen: "66" },
+          residues: EIGHT_LARGE_PRIMES.map((p) => ({
+            prime: p,
+            actual: "94",
+            expected: "94",
+            ok: true,
+          })),
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/fibc/files") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              files: [
+                {
+                  id: "oracle.fibc",
+                  name: "oracle.fibc",
+                  source: "fibpoly_contracts",
+                  size_bytes: "229464",
+                  compressed_zst: false,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/v1/storage") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ total_bytes: "0", quota_bytes: "100", buckets: [] }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/v1/fibc/inspect") {
+        return Promise.resolve(
+          new Response(JSON.stringify(multiPageResp), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/fibc/verify") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: "verify_live_1",
+              stream_url: "/api/v1/jobs/verify_live_1/events",
+            }),
+            { status: 202 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const { container } = render(
+      <CockpitProvider>
+        <FibcInspectorView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    // Single <h2> heading, zero <h1> inside FibcInspectorView
+    expect(container.querySelectorAll("h1")).toHaveLength(0);
+    expect(container.querySelectorAll("h2")).toHaveLength(1);
+
+    // Dropzone click & keyboard (Enter / Space) trigger file input click
+    const fileInput = screen.getByLabelText("Téléverser un fichier FIBC");
+    const clickSpy = vi.spyOn(fileInput, "click");
+    const dropzone = container.querySelector(".dropzone") as HTMLElement;
+    expect(dropzone).not.toBeNull();
+    fireEvent.click(dropzone);
+    fireEvent.keyDown(dropzone, { key: "Enter" });
+    fireEvent.keyDown(dropzone, { key: " " });
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+
+    // Inspect oracle.fibc -> navigate to frame index 1 (N=94) via frame selector
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Inspecter oracle.fibc" }),
+    );
+    const frameSelect = await screen.findByLabelText(
+      /Sélectionner une trame de la page/i,
+    );
+    fireEvent.change(frameSelect, { target: { value: "1" } });
+
+    await waitFor(() => {
+      expect(screen.getByText("65 bits / 2 limbs")).toBeInTheDocument();
+      expect(screen.getByText("1.974027e+19")).toBeInTheDocument();
+    });
+
+    // Copy buttons for SHA-256 and limbs
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copier le SHA-256 de la trame" }),
+    );
+    expect(writeTextMock).toHaveBeenCalledWith("2".repeat(64));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copier les limbs de tête" }),
+    );
+    expect(writeTextMock).toHaveBeenCalledWith(
+      "0x0000000000000001\n0x1111111111111111",
+    );
+
+    // Live verifyFibc via expert.completed (fibc_verify)
+    fireEvent.click(
+      screen.getByRole("button", { name: "Lancer fibgpu verify --json" }),
+    );
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/verify_live_1/events")).toBe(true);
+    });
+
+    const verifyPayload: FibcVerifyOutput = {
+      schema_version: 1,
+      file: "oracle.fibc",
+      n: "94",
+      bitlen: "65",
+      num_limbs: "2",
+      sha256: "2".repeat(64),
+      sci: "1.974027e+19",
+      verified: true,
+      challenge_primes_count: 8,
+      fibcpu_cross_check: true,
+      parity_ok: true,
+      verify_ms: 4.7,
+    };
+    act(() => {
+      const h = handlersByUrl.get("/api/v1/jobs/verify_live_1/events")!;
+      h.onEvent?.("expert.completed", {
+        job_id: "verify_live_1",
+        kind: "fibc_verify",
+        status: "succeeded",
+        payload: verifyPayload,
+      });
+      h.onEvent?.("job.completed", {
+        job_id: "verify_live_1",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:10:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Vérification CLI réussie/i)).toBeInTheDocument();
+      expect(screen.getByText(/8 nombre\(s\) premier\(s\)/i)).toBeInTheDocument();
+      expect(screen.getByText("4.7 ms")).toBeInTheDocument();
     });
   });
 });

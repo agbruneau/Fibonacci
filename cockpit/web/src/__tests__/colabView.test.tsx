@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseHandlers } from "../api/sse";
 import { App } from "../App";
 import { ColabTopbarBanner } from "../components/ColabTopbarBanner";
 import { CockpitProvider, useCockpitState } from "../hooks/useCockpitState";
@@ -74,20 +75,27 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
     // Zero --colab-config input (SEC-FS-01)
     expect(screen.queryByLabelText(/colab-config/i)).toBeNull();
 
-    // L4 + cuda-cufft requires --allow-slow-fp64, then --high-mem emits warning
+    // Contextual disabling: default A100 + cuda-ntt -> --allow-slow-fp64 disabled, --remote-build & --high-mem enabled
     const engineSelect = screen.getByLabelText("Moteur Colab");
+    const allowSlowBox = screen.getByRole("checkbox", { name: "--allow-slow-fp64" });
+    const highMemBox = screen.getByRole("checkbox", { name: "--high-mem" });
+    const remoteBuildBox = screen.getByRole("checkbox", { name: "--remote-build" });
+    expect(allowSlowBox).toBeDisabled();
+    expect(highMemBox).not.toBeDisabled();
+    expect(remoteBuildBox).not.toBeDisabled();
+
+    // L4 + cuda-cufft -> --high-mem disabled (K13), --allow-slow-fp64 enabled & required
     fireEvent.change(accelSelect, { target: { value: "L4" } });
+    expect(highMemBox).toBeDisabled();
     fireEvent.change(engineSelect, { target: { value: "cuda-cufft" } });
+    expect(allowSlowBox).not.toBeDisabled();
     expect(screen.getByText(/exige --allow-slow-fp64/i)).toBeInTheDocument();
+    fireEvent.click(allowSlowBox);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "--allow-slow-fp64" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "--high-mem" }));
-    expect(screen.getByText(/--high-mem est ignoré sur l'accélérateur Colab L4/i)).toBeInTheDocument();
-
-    // cpu-flint + --remote-build blocked
+    // cpu-flint -> --remote-build and --allow-slow-fp64 disabled contextually
     fireEvent.change(engineSelect, { target: { value: "cpu-flint" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "--remote-build" }));
-    expect(screen.getByText(/--remote-build est interdit avec le moteur cpu-flint/i)).toBeInTheDocument();
+    expect(remoteBuildBox).toBeDisabled();
+    expect(allowSlowBox).toBeDisabled();
   });
 
   it("colab_run_requires_focus_trapped_tariff_modal_setting_confirmed_cu_optin", async () => {
@@ -122,7 +130,8 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
     expect(fetchMock).toHaveBeenCalledTimes(0);
 
     const dialog = screen.getByRole("dialog");
-    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog).toHaveAttribute("open");
     expect(within(dialog).getByText(/~7\.52 CU\/h/)).toBeInTheDocument();
 
     fireEvent.click(
@@ -223,9 +232,19 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ stopped: ["s1"], remaining: ["s2"] }), {
-          status: 409,
-        }),
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "ERR_LOCK_BUSY",
+              message: "Arrêt Colab partiel : 1 session restante non arrêtée.",
+              details: { stopped: ["s1"], remaining: ["s2"] },
+              suggested_actions: ["colab_stop_all", "open_colab_doctor"],
+            },
+          }),
+          {
+            status: 409,
+          },
+        ),
       );
 
     render(
@@ -939,6 +958,142 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
       expect(optInBox.checked).toBe(true);
       expect(screen.getByText("1.25 CU")).toBeInTheDocument();
       expect(screen.getByText("88.50 CU")).toBeInTheDocument();
+    });
+  });
+
+  it("colab_live_monitor_reloads_cumulated_cu_on_completion_and_adds_optimistic_orphan_on_409", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    let configCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/colab/config" && method === "GET") {
+        configCalls += 1;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              enabled: true,
+              colab_enabled: true,
+              warn_cu: 25,
+              soft_block_cu: 30,
+              cumulated_cu: 5.55,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/v1/colab/status") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ sessions: [] }), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/colab/usage") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ cu_balance: 40 }), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/runs" && method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: "colab_live_job_42",
+              stream_url: "/api/v1/jobs/colab_live_job_42/events",
+            }),
+            { status: 202 },
+          ),
+        );
+      }
+      if (url === "/api/v1/colab/stop-all" && method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                code: "ERR_LOCK_BUSY",
+                message: "Arrêt Colab partiel : 1 session restante non arrêtée.",
+                details: { stopped: [], remaining: ["orphan-ghost-99"] },
+                suggested_actions: ["colab_stop_all", "open_colab_doctor"],
+              },
+            }),
+            { status: 409 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    render(
+      <CockpitProvider
+        initialColabSessions={{
+          cu_balance: null,
+          sessions: [],
+        }}
+      >
+        <FibGpuColabView
+          initialConfig={{
+            enabled: true,
+            warn_cu: 25,
+            soft_block_cu: 30,
+            cumulated_cu: 5.0,
+          }}
+          initialStatus={{ sessions: [] }}
+          connectFn={mockConnect}
+        />
+      </CockpitProvider>,
+    );
+
+    // cu_balance: null must NEVER flash Solde CU bas (< 5 CU)
+    expect(screen.queryByText(/Solde CU bas/i)).toBeNull();
+
+    // Confirm launch -> modal closes -> ColabLiveMonitor (ActiveJobBar) mounts
+    fireEvent.click(screen.getByRole("button", { name: "Lancer sur Colab" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Confirmer et lancer \(confirmed_cu_optin\)/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(handlersByUrl.has("/api/v1/jobs/colab_live_job_42/events")).toBe(
+        true,
+      );
+      expect(screen.getByText(/Suivi live Google Colab/i)).toBeInTheDocument();
+    });
+
+    // SSE job.completed -> reloads GET /api/v1/colab/config (cumulated_cu)
+    act(() => {
+      const h = handlersByUrl.get("/api/v1/jobs/colab_live_job_42/events")!;
+      h.onEvent?.("job.completed", {
+        job_id: "colab_live_job_42",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:15:00Z",
+        total_cu_delta: 0.55,
+      });
+    });
+
+    await waitFor(() => {
+      expect(configCalls).toBe(1);
+      expect(screen.getByText("5.55 CU")).toBeInTheDocument();
+    });
+
+    // 409 with unknown remaining session -> optimistically added as orphan in sessions list
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Arrêter toutes les sessions Colab \(stop-all\)/i,
+      }),
+    );
+
+    await waitFor(() => {
+      const sessionsList = screen.getByTestId("colab-sessions-list");
+      expect(
+        within(sessionsList).getByText("orphan-ghost-99"),
+      ).toBeInTheDocument();
+      expect(within(sessionsList).getByText("Session [?]")).toBeInTheDocument();
     });
   });
 });

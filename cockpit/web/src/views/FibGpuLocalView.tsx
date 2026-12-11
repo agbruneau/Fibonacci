@@ -1,17 +1,28 @@
-import { useMemo, useState } from "react";
-import { ApiError, cockpitApi, downloadWithTicket } from "../api/client";
+import { useCallback, useMemo, useState } from "react";
+import { ApiError, cockpitApi } from "../api/client";
+import type { connectSseStream } from "../api/sse";
+import { ActiveJobBar } from "../components/ActiveJobBar";
+import { DataTable, type DataTableColumn } from "../components/DataTable";
 import {
   ErrorActionBanner,
   type ErrorActionId,
 } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
 import { MaxRoeGauge } from "../components/charts/MaxRoeGauge";
-import { useCockpitState } from "../hooks/useCockpitState";
+import { useEnv } from "../hooks/useEnv";
+import { useJobs } from "../hooks/useJobs";
+import { useNavUi } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatDurationMs, formatUint64Grouped } from "../lib/format";
-import { validateFibGpuD2, validateUint64 } from "../lib/validators";
+import {
+  parseListSpecCount,
+  validateFibGpuD2,
+  validateUint64,
+  type ValidationResult,
+} from "../lib/validators";
 import type {
   BenchmarkCampaignResult,
-  ErrorCode,
+  JobRecord,
   TargetID,
 } from "../types/api";
 
@@ -23,18 +34,132 @@ export interface FibGpuLocalOomState {
   freeBytes?: string;
 }
 
+interface LocalBenchRow {
+  n: string;
+  target_id: TargetID;
+  minMs: number | null;
+  medianMs: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+  wallMedianMs: number;
+  cuDelta: number;
+}
+
+const LOCAL_BENCH_COLUMNS: readonly DataTableColumn<LocalBenchRow>[] = [
+  {
+    key: "n",
+    header: "N",
+    isRowHeader: true,
+    cellClassName: "mono-num",
+    render: (row) => formatUint64Grouped(row.n),
+  },
+  {
+    key: "target",
+    header: "Cible",
+    cellClassName: "mono-num",
+    render: (row) => row.target_id,
+  },
+  {
+    key: "min",
+    header: "min",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.minMs),
+  },
+  {
+    key: "median",
+    header: "médiane",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.medianMs),
+  },
+  {
+    key: "p95",
+    header: "p95",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.p95Ms),
+  },
+  {
+    key: "max",
+    header: "max",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.maxMs),
+  },
+  {
+    key: "wall",
+    header: "wall médiane",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.wallMedianMs),
+  },
+  {
+    key: "cu",
+    header: "CU",
+    cellClassName: "mono-num",
+    render: (row) => `${row.cuDelta.toFixed(2)} CU`,
+  },
+];
+
+function parseAndValidateLocalBenchScales(
+  raw: string,
+): ValidationResult<string[]> {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      code: "ERR_USAGE",
+      message:
+        "Au moins une échelle N (uint64) est requise pour le benchmark FibGPU local.",
+      field: "scales",
+    };
+  }
+  const tokens = trimmed.split(",").map((s) => s.trim());
+  const validated: string[] = [];
+  for (const tok of tokens) {
+    if (!tok) {
+      return {
+        ok: false,
+        code: "ERR_USAGE",
+        message: "La liste d'échelles contient une entrée vide.",
+        field: "scales",
+      };
+    }
+    const check = validateUint64(tok);
+    if (!check.ok) {
+      return {
+        ok: false,
+        code: check.code,
+        message: `Échelle invalide "${tok}" : ${check.message}`,
+        field: "scales",
+      };
+    }
+    validated.push(tok);
+  }
+  return { ok: true, value: validated, warnings: [] };
+}
+
+function engineToLocalTargetId(
+  engine: "cpu-flint" | "cuda-ntt" | "cuda-cufft",
+): TargetID {
+  if (engine === "cpu-flint") return "fibgpu:cpu-flint";
+  if (engine === "cuda-ntt") return "fibgpu:cuda-ntt";
+  return "fibgpu:cuda-cufft";
+}
+
 export interface FibGpuLocalViewProps {
   initialMaxRoe?: number | null;
   initialOom?: FibGpuLocalOomState | null;
   initialBenchResult?: BenchmarkCampaignResult | null;
+  connectFn?: typeof connectSseStream;
 }
 
 export function FibGpuLocalView({
   initialMaxRoe = null,
   initialOom = null,
   initialBenchResult = null,
+  connectFn,
 }: FibGpuLocalViewProps) {
-  const { setActiveJobId, announcePolite } = useCockpitState();
+  const { refreshEnv } = useEnv();
+  const { setActiveJobId } = useJobs();
+  const { announcePolite, announceAssertive, setActiveView, setExpertTab } =
+    useNavUi();
 
   const [subcmd, setSubcmd] = useState<"run" | "list">("run");
   const [engine, setEngine] = useState<"cpu-flint" | "cuda-ntt" | "cuda-cufft">(
@@ -52,19 +177,20 @@ export function FibGpuLocalView({
   const [benchScales, setBenchScales] = useState("100000000,1000000000");
   const [warmup, setWarmup] = useState(1);
   const [runs, setRuns] = useState(5);
-  const [benchResult] = useState<BenchmarkCampaignResult | null>(
-    initialBenchResult,
-  );
+  const [benchResult, setBenchResult] =
+    useState<BenchmarkCampaignResult | null>(initialBenchResult);
+  const [maxRoe, setMaxRoe] = useState<number | null>(initialMaxRoe);
+
+  const [localJobId, setLocalJobId] = useState<string | null>(null);
+  const [localJobKind, setLocalJobKind] = useState<
+    "run" | "bench" | "build" | null
+  >(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [oomState, setOomState] = useState<FibGpuLocalOomState | null>(
     initialOom,
   );
-  const [error, setError] = useState<{
-    code: ErrorCode;
-    message: string;
-    maxSupportedN?: string;
-  } | null>(null);
+  const [error, setError] = useState<ViewErrorState | null>(null);
 
   const d2Validation = useMemo(
     () =>
@@ -104,19 +230,19 @@ export function FibGpuLocalView({
         setError({ code: nCheck.code, message: nCheck.message });
         return;
       }
+    } else {
+      const listCheck = parseListSpecCount(listSpec);
+      if (!listCheck.ok) {
+        setError({ code: listCheck.code, message: listCheck.message });
+        return;
+      }
     }
 
     setSubmitting(true);
     setError(null);
     setOomState(null);
     try {
-      const targetId: TargetID =
-        engine === "cpu-flint"
-          ? "fibgpu:cpu-flint"
-          : engine === "cuda-ntt"
-            ? "fibgpu:cuda-ntt"
-            : "fibgpu:cuda-cufft";
-
+      const targetId = engineToLocalTargetId(engine);
       const accepted = await cockpitApi.createRun({
         mode: subcmd === "run" ? "single" : "list",
         n: subcmd === "run" ? nValue.trim() : undefined,
@@ -132,23 +258,21 @@ export function FibGpuLocalView({
           no_fibcpu: noFibCpu,
         },
       });
+      setLocalJobKind("run");
+      setLocalJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite(`Job FibGPU local (${targetId}) lancé (0 CU).`);
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.code === "ERR_PREFLIGHT_VRAM") {
-          setOomState({
-            engine: engine === "cuda-cufft" ? "cuda-cufft" : "cuda-ntt",
-            message: err.message,
-            maxSupportedN: err.maxSupportedN,
-          });
-        } else {
-          setError({
-            code: err.code,
-            message: err.message,
-            maxSupportedN: err.maxSupportedN,
-          });
-        }
+      if (err instanceof ApiError && err.code === "ERR_PREFLIGHT_VRAM") {
+        setOomState({
+          engine: engine === "cuda-cufft" ? "cuda-cufft" : "cuda-ntt",
+          message: err.message,
+          maxSupportedN: err.maxSupportedN,
+        });
+      } else {
+        const mapped = toViewError(err, "ERR_RUNTIME_IO", "Erreur FibGPU local");
+        setError(mapped);
+        announceAssertive(mapped.message);
       }
     } finally {
       setSubmitting(false);
@@ -157,24 +281,27 @@ export function FibGpuLocalView({
 
   const handleRunBenchLocal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const scales = benchScales
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (scales.length === 0) return;
+    const scalesCheck = parseAndValidateLocalBenchScales(benchScales);
+    if (!scalesCheck.ok) {
+      setError({ code: scalesCheck.code, message: scalesCheck.message });
+      return;
+    }
+    if (!Number.isInteger(warmup) || warmup < 0) {
+      setError({ code: "ERR_USAGE", message: "warmup doit être un entier >= 0." });
+      return;
+    }
+    if (!Number.isInteger(runs) || runs < 1) {
+      setError({ code: "ERR_USAGE", message: "runs doit être un entier >= 1." });
+      return;
+    }
 
     setSubmitting(true);
     setError(null);
     try {
-      const targetId: TargetID =
-        engine === "cpu-flint"
-          ? "fibgpu:cpu-flint"
-          : engine === "cuda-ntt"
-            ? "fibgpu:cuda-ntt"
-            : "fibgpu:cuda-cufft";
+      const targetId = engineToLocalTargetId(engine);
       const accepted = await cockpitApi.startBenchmark({
         targets: [targetId],
-        scales,
+        scales: scalesCheck.value,
         warmup,
         runs,
         fibgpu: {
@@ -184,16 +311,110 @@ export function FibGpuLocalView({
           no_fibcpu: noFibCpu,
         },
       });
+      setLocalJobKind("bench");
+      setLocalJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
-      announcePolite(`Benchmark fibgpu local lancé (${scales.length} palier(s), 0 CU).`);
+      announcePolite(
+        `Benchmark fibgpu local lancé (${scalesCheck.value.length} palier(s), 0 CU).`,
+      );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Erreur benchmark FibGPU local",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleBuildMissingTarget = useCallback(async () => {
+    const targetId = engineToLocalTargetId(engine);
+    setSubmitting(true);
+    setError(null);
+    try {
+      const accepted = await cockpitApi.startBuilds({ targets: [targetId] });
+      setLocalJobKind("build");
+      setLocalJobId(accepted.job_id);
+      setActiveJobId(accepted.job_id);
+      announcePolite(`Compilation de ${targetId} lancée.`);
+    } catch (err) {
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        `Impossible de compiler ${targetId}`,
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [engine, setActiveJobId, announcePolite, announceAssertive]);
+
+  const handleJobCompleted = useCallback(
+    (completedJob: JobRecord) => {
+      const gpuResult =
+        completedJob.results.find((r) => typeof r.max_roe === "number") ??
+        completedJob.results[0];
+      if (gpuResult && typeof gpuResult.max_roe === "number") {
+        setMaxRoe(gpuResult.max_roe);
+      }
+      if (gpuResult && gpuResult.status !== "succeeded" && gpuResult.error_code) {
+        if (gpuResult.error_code === "ERR_PREFLIGHT_VRAM") {
+          setOomState({
+            engine:
+              gpuResult.target_id === "fibgpu:cuda-cufft"
+                ? "cuda-cufft"
+                : "cuda-ntt",
+            message: gpuResult.error_message ?? "VRAM insuffisante",
+            maxSupportedN: gpuResult.max_supported_n,
+          });
+        } else {
+          setError({
+            code: gpuResult.error_code,
+            message: gpuResult.error_message ?? "Échec FibGPU local",
+            maxSupportedN: gpuResult.max_supported_n,
+            suggestedActions: gpuResult.suggested_actions,
+          });
+        }
+      }
+
+      if (
+        (localJobKind === "bench" || completedJob.kind === "bench") &&
+        completedJob.state === "succeeded"
+      ) {
+        void (async () => {
+          try {
+            const campaign = await cockpitApi.getBenchmark(completedJob.id);
+            setBenchResult(campaign);
+          } catch {
+            try {
+              const list = await cockpitApi.getBenchmarks(5);
+              const match = list.campaigns.find(
+                (c) => c.job_id === completedJob.id,
+              );
+              if (match) {
+                setBenchResult(match);
+              }
+            } catch {
+              // ignore fallback failure
+            }
+          }
+        })();
+      }
+
+      if (
+        (localJobKind === "build" || completedJob.kind === "build") &&
+        completedJob.state === "succeeded"
+      ) {
+        void refreshEnv().catch(() => undefined);
+        announcePolite("Compilation FibGPU terminée et environnement actualisé.");
+      }
+    },
+    [localJobKind, refreshEnv, announcePolite],
+  );
 
   const handleErrorAction = (
     action: ErrorActionId,
@@ -213,8 +434,29 @@ export function FibGpuLocalView({
     } else if (action === "enable_no_fibcpu") {
       setNoFibCpu(true);
       setError(null);
+    } else if (action === "build_missing_target") {
+      void handleBuildMissingTarget();
+    } else if (action === "use_colab_gpu") {
+      setExpertTab("fibgpu-colab");
+      setActiveView("experts");
     }
   };
+
+  const benchRows = useMemo<LocalBenchRow[]>(() => {
+    if (!benchResult) return [];
+    return benchResult.scales.flatMap((scale) =>
+      scale.entries.map((entry) => ({
+        n: scale.n,
+        target_id: entry.target_id,
+        minMs: entry.compute_ms?.min ?? null,
+        medianMs: entry.compute_ms?.median ?? null,
+        p95Ms: entry.compute_ms?.p95 ?? null,
+        maxMs: entry.compute_ms?.max ?? null,
+        wallMedianMs: entry.wall_ms.median,
+        cuDelta: entry.cu_delta,
+      })),
+    );
+  }, [benchResult]);
 
   return (
     <div className="stack">
@@ -223,6 +465,7 @@ export function FibGpuLocalView({
           code={error.code}
           message={error.message}
           maxSupportedN={error.maxSupportedN}
+          suggestedActions={error.suggestedActions}
           onAction={handleErrorAction}
         />
       )}
@@ -264,6 +507,21 @@ export function FibGpuLocalView({
         </div>
       )}
 
+      {localJobId && (
+        <ActiveJobBar
+          jobId={localJobId}
+          title={
+            localJobKind === "bench"
+              ? "Suivi benchmark FibGPU local"
+              : localJobKind === "build"
+                ? "Suivi compilation FibGPU"
+                : "Suivi FibGPU local (0 CU)"
+          }
+          onJobCompleted={handleJobCompleted}
+          connectFn={connectFn}
+        />
+      )}
+
       <div className="grid-60-40">
         {/* Formulaire D2 Local (0 CU) */}
         <form
@@ -271,7 +529,7 @@ export function FibGpuLocalView({
           onSubmit={(e) => void handleRunLocal(e)}
           aria-label="FibGPU Local 0 CU"
         >
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row justify-between">
             <h2 className="card-title">FibGPU Local (WSL2 / Linux · 0 CU)</h2>
             <StatusBadge variant="0cu" />
           </div>
@@ -320,6 +578,9 @@ export function FibGpuLocalView({
                 type="text"
                 className="input mono-num"
                 aria-label="Indice N FibGPU"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={nValue}
                 onChange={(e) => setNValue(e.target.value)}
               />
@@ -331,6 +592,9 @@ export function FibGpuLocalView({
                 type="text"
                 className="input mono-num"
                 aria-label="Spécification list FibGPU"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={listSpec}
                 onChange={(e) => setListSpec(e.target.value)}
               />
@@ -348,11 +612,10 @@ export function FibGpuLocalView({
                 disabled={engine !== "cpu-flint"}
                 value={threads}
                 onChange={(e) => setThreads(e.target.value)}
-                style={{ width: "80px" }}
               />
             </label>
 
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 aria-label="--allow-slow-fp64"
@@ -363,7 +626,7 @@ export function FibGpuLocalView({
               <span>--allow-slow-fp64</span>
             </label>
 
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 checked={noFibCpu}
@@ -374,7 +637,7 @@ export function FibGpuLocalView({
           </div>
 
           <div className="row">
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 checked={exportBin}
@@ -383,7 +646,7 @@ export function FibGpuLocalView({
               <span>--export-bin</span>
             </label>
 
-            <label className="row" style={{ cursor: "pointer" }}>
+            <label className="check-pill">
               <input
                 type="checkbox"
                 disabled={!exportBin || subcmd === "list"}
@@ -413,10 +676,10 @@ export function FibGpuLocalView({
 
         {/* Jauge max_roe + fibgpu bench --target local */}
         <div className="stack">
-          {initialMaxRoe !== null && (
+          {maxRoe !== null && (
             <section className="card" aria-label="Précision FP64 max_roe">
               <h2 className="card-title">Jauge max_roe (cuda-cufft)</h2>
-              <MaxRoeGauge value={initialMaxRoe} />
+              <MaxRoeGauge value={maxRoe} />
             </section>
           )}
 
@@ -426,11 +689,16 @@ export function FibGpuLocalView({
             aria-label="fibgpu bench local"
           >
             <h2 className="card-title">fibgpu bench --target local (0 CU)</h2>
-            <label className="stack" style={{ gap: "4px" }}>
-              <span>Échelles N (séparées par virgules)</span>
+            <label className="form-field">
+              <span className="form-label">
+                Échelles N (séparées par virgules)
+              </span>
               <input
                 type="text"
                 className="input mono-num"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={benchScales}
                 onChange={(e) => setBenchScales(e.target.value)}
               />
@@ -442,7 +710,6 @@ export function FibGpuLocalView({
                   type="number"
                   min={0}
                   className="input mono-num"
-                  style={{ width: "70px" }}
                   value={warmup}
                   onChange={(e) => setWarmup(Number(e.target.value))}
                 />
@@ -453,7 +720,6 @@ export function FibGpuLocalView({
                   type="number"
                   min={1}
                   className="input mono-num"
-                  style={{ width: "70px" }}
                   value={runs}
                   onChange={(e) => setRuns(Number(e.target.value))}
                 />
@@ -473,17 +739,19 @@ export function FibGpuLocalView({
       {/* Tableau résultats bench local */}
       {benchResult && (
         <section className="card" aria-label="Résultats fibgpu bench local">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row justify-between">
             <h2 className="card-title">
-              Résultats fibgpu bench (warmup={benchResult.warmup}, runs={benchResult.runs})
+              Résultats fibgpu bench (warmup={benchResult.warmup}, runs=
+              {benchResult.runs})
             </h2>
             <div className="row">
               <button
                 type="button"
                 className="btn btn--sm"
                 onClick={() =>
-                  void downloadWithTicket(
-                    `/api/v1/jobs/${encodeURIComponent(benchResult.job_id)}/report?format=txt`,
+                  void cockpitApi.downloadJobReport(
+                    benchResult.job_id,
+                    "txt",
                     `fibgpu_bench_${benchResult.job_id}.txt`,
                   )
                 }
@@ -494,8 +762,9 @@ export function FibGpuLocalView({
                 type="button"
                 className="btn btn--sm"
                 onClick={() =>
-                  void downloadWithTicket(
-                    `/api/v1/jobs/${encodeURIComponent(benchResult.job_id)}/report?format=json`,
+                  void cockpitApi.downloadJobReport(
+                    benchResult.job_id,
+                    "json",
                     `fibgpu_bench_${benchResult.job_id}.json`,
                   )
                 }
@@ -505,46 +774,12 @@ export function FibGpuLocalView({
             </div>
           </div>
 
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>N</th>
-                <th>Cible</th>
-                <th>min</th>
-                <th>médiane</th>
-                <th>p95</th>
-                <th>max</th>
-                <th>wall médiane</th>
-                <th>CU</th>
-              </tr>
-            </thead>
-            <tbody>
-              {benchResult.scales.flatMap((scale) =>
-                scale.entries.map((entry) => (
-                  <tr key={`${scale.n}-${entry.target_id}`}>
-                    <td className="mono-num">{formatUint64Grouped(scale.n)}</td>
-                    <td className="mono-num">{entry.target_id}</td>
-                    <td className="mono-num">
-                      {formatDurationMs(entry.compute_ms?.min ?? null)}
-                    </td>
-                    <td className="mono-num">
-                      {formatDurationMs(entry.compute_ms?.median ?? null)}
-                    </td>
-                    <td className="mono-num">
-                      {formatDurationMs(entry.compute_ms?.p95 ?? null)}
-                    </td>
-                    <td className="mono-num">
-                      {formatDurationMs(entry.compute_ms?.max ?? null)}
-                    </td>
-                    <td className="mono-num">
-                      {formatDurationMs(entry.wall_ms.median)}
-                    </td>
-                    <td className="mono-num">{entry.cu_delta.toFixed(2)} CU</td>
-                  </tr>
-                )),
-              )}
-            </tbody>
-          </table>
+          <DataTable
+            caption="Percentiles compute_ms et wall_ms — fibgpu bench local"
+            columns={LOCAL_BENCH_COLUMNS}
+            rows={benchRows}
+            rowKey={(row) => `${row.n}-${row.target_id}`}
+          />
         </section>
       )}
     </div>

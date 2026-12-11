@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SseHandlers } from "../api/sse";
 import { CockpitProvider } from "../hooks/useCockpitState";
-import type { EnvSnapshot } from "../types/api";
+import type { DifferentielResult, EchelleResult, EnvSnapshot, FibPolyBenchResult } from "../types/api";
 import { FibPolyExpertView } from "../views/FibPolyExpertView";
 
 const WIN_ENV: EnvSnapshot = {
@@ -156,6 +157,329 @@ describe("Task 25: FibPolyExpertView (K09 Windows, echelle, A/B bench --contre &
         "/api/v1/fibpoly/revisions/clean",
         expect.objectContaining({ method: "POST" }),
       );
+    });
+  });
+
+  it("fibpoly_expert_renders_partial_differentiel_groups_on_exit_3", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/git/refs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ refs: [] }), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/fibpoly/differentiel") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: "diff_exit3_job",
+              stream_url: "/api/v1/jobs/diff_exit3_job/events",
+            }),
+            { status: 202 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    render(
+      <CockpitProvider initialEnv={WIN_ENV}>
+        <FibPolyExpertView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Lancer différentiel" }),
+    );
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/diff_exit3_job/events")).toBe(
+        true,
+      );
+    });
+
+    const partialPayload: DifferentielResult = {
+      exit_code: 3,
+      status: "failed",
+      error_code: "ERR_SUITE_FAILED",
+      error_message: "witness rouge sur valeurs",
+      command_preview: "node contracts/differentiel.ts",
+      wall_ms: 112.4,
+      report: {
+        witness_passed: false,
+        targets: ["go", "rust", "ts", "py"],
+        source: "worktree",
+        gaps: [
+          {
+            dimension: "valeurs",
+            entry: "n=93",
+            groups: [
+              {
+                targets: ["go", "rust"],
+                exit_code: 0,
+                stdout_bytes: 32,
+                stdout_kind: "hex",
+                stdout_head: "deadbeef",
+                stderr_head: "",
+                raw_preview: "deadbeef",
+              },
+              {
+                targets: ["ts", "py"],
+                exit_code: 2,
+                stdout_bytes: 0,
+                stdout_kind: "text",
+                stdout_head: "",
+                stderr_head: "usage error",
+                raw_preview: "usage error",
+              },
+            ],
+          },
+        ],
+        dimensions: [{ name: "valeurs", entries: 10, gaps: 1 }],
+        total_entries: 10,
+        total_gaps: 1,
+      },
+    };
+
+    const h = handlersByUrl.get("/api/v1/jobs/diff_exit3_job/events")!;
+    act(() => {
+      h.onEvent?.("expert.completed", {
+        job_id: "diff_exit3_job",
+        kind: "differentiel",
+        status: "failed",
+        payload: partialPayload,
+      });
+      h.onEvent?.("job.completed", {
+        job_id: "diff_exit3_job",
+        state: "failed",
+        finished_at: "2026-12-11T12:05:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("ERR_SUITE_FAILED")).toBeInTheDocument();
+      expect(screen.getByText(/\[go, rust\]/)).toBeInTheDocument();
+      expect(screen.getByText(/\[ts, py\]/)).toBeInTheDocument();
+      expect(screen.getAllByText(/n=93/).length).toBe(2);
+    });
+  });
+
+  it("wires_echelle_fibpoly_bench_matrix_override_warnings_validation_and_format_label", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/git/refs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ refs: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/runs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "poly_matrix_1",
+                stream_url: "/api/v1/jobs/poly_matrix_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/fibpoly/echelle") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "poly_ech_live",
+                stream_url: "/api/v1/jobs/poly_ech_live/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/fibpoly/bench") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "poly_bench_live",
+                stream_url: "/api/v1/jobs/poly_bench_live/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <CockpitProvider initialEnv={WIN_ENV}>
+        <FibPolyExpertView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    // Format <select> has accessible label
+    const formatSelect = screen.getByLabelText(/Format sortie matrice/i);
+    expect(formatSelect).toBeInTheDocument();
+
+    // Client validation on matrixN
+    const nInput = screen.getByLabelText("Valeur N matrice FibPolyglotte");
+    fireEvent.change(nInput, { target: { value: "not-a-number" } });
+    fireEvent.click(screen.getByRole("button", { name: "Exécuter matrice" }));
+    expect(
+      screen.getByText(/Entier non signé strict attendu/i),
+    ).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/runs", expect.anything());
+
+    // Client validation on list_spec when mode is list
+    const modeSelect = screen.getByLabelText("Mode matrice FibPolyglotte");
+    fireEvent.change(modeSelect, { target: { value: "list" } });
+    fireEvent.change(nInput, { target: { value: "0..200000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Exécuter matrice" }));
+    expect(screen.getByText(/dépasse le plafond/i)).toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/runs", expect.anything());
+    fireEvent.change(modeSelect, { target: { value: "single" } });
+
+    // warnQuadratic + override_warnings checkbox
+    fireEvent.change(nInput, { target: { value: "300000" } });
+    fireEvent.change(screen.getByLabelText("Algorithme FibPolyglotte"), {
+      target: { value: "iterative" },
+    });
+    const overrideBox = screen.getByRole("checkbox", {
+      name: /override_warnings/i,
+    });
+    fireEvent.click(overrideBox);
+    fireEvent.click(screen.getByRole("button", { name: "Exécuter matrice" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/runs",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"override_warnings":true'),
+        }),
+      );
+    });
+
+    // Live echelle via expert.completed
+    fireEvent.click(screen.getByRole("button", { name: "Lancer echelle.ts" }));
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/poly_ech_live/events")).toBe(true);
+    });
+    const echPayload: EchelleResult = {
+      exit_code: 0,
+      status: "succeeded",
+      command_preview: "node contracts/echelle.ts",
+      wall_ms: 88,
+      report: {
+        cells: [
+          {
+            n: "1000000",
+            scale_label: "1M",
+            target: "poly:go",
+            ok: true,
+            status: "PASS",
+            calc_ms: 7.4,
+            wall_ms: 11.2,
+            badges: {
+              f2000_ok: true,
+              mod_1e9p7_ok: true,
+              mod_998244353_ok: true,
+              low64_ok: true,
+              bitlen_ok: true,
+            },
+          },
+        ],
+        summaries: [],
+        global_pass: true,
+        global_verdict: "PASS",
+      },
+    };
+    act(() => {
+      const h = handlersByUrl.get("/api/v1/jobs/poly_ech_live/events")!;
+      h.onEvent?.("expert.completed", {
+        job_id: "poly_ech_live",
+        kind: "echelle",
+        status: "succeeded",
+        payload: echPayload,
+      });
+      h.onEvent?.("job.completed", {
+        job_id: "poly_ech_live",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:06:00Z",
+        total_cu_delta: 0,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("7.4 ms")).toBeInTheDocument();
+      expect(screen.getByText("PASS")).toBeInTheDocument();
+    });
+
+    // Live fibpoly_bench via expert.completed
+    fireEvent.click(screen.getByRole("button", { name: "Lancer bench.ts" }));
+    await waitFor(() => {
+      expect(handlersByUrl.has("/api/v1/jobs/poly_bench_live/events")).toBe(
+        true,
+      );
+    });
+    const benchPayload: FibPolyBenchResult = {
+      exit_code: 0,
+      status: "succeeded",
+      command_preview: "node contracts/bench.ts --contre HEAD~1",
+      wall_ms: 420,
+      report: {
+        mode: "ab",
+        wall_only: true,
+        effective_runs: 100,
+        targets: ["rust"],
+        ref: "HEAD~1",
+        ab_targets: [
+          {
+            target: "rust",
+            rows: [
+              {
+                scenario: "fib_1m",
+                median_a_ms: 12.0,
+                median_b_ms: 10.0,
+                median_diff_ms: -2.0,
+                percent_diff: -16.7,
+                faster_count: 42,
+                total_pairs: 50,
+                compute_ms: null,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    act(() => {
+      const h = handlersByUrl.get("/api/v1/jobs/poly_bench_live/events")!;
+      h.onEvent?.("expert.completed", {
+        job_id: "poly_bench_live",
+        kind: "fibpoly_bench",
+        status: "succeeded",
+        payload: benchPayload,
+      });
+      h.onEvent?.("job.completed", {
+        job_id: "poly_bench_live",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:07:00Z",
+        total_cu_delta: 0,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("fib_1m")).toBeInTheDocument();
+      expect(screen.getByText(/-16\.7\s*%/)).toBeInTheDocument();
     });
   });
 });

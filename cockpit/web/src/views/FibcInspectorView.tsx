@@ -1,24 +1,73 @@
-import { useCallback, useEffect, useState } from "react";
-import { ApiError, cockpitApi } from "../api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { cockpitApi } from "../api/client";
+import type { connectSseStream } from "../api/sse";
+import { ActiveJobBar } from "../components/ActiveJobBar";
+import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { ModalDialog } from "../components/ModalDialog";
 import { StatusBadge } from "../components/StatusBadge";
-import { useCockpitState } from "../hooks/useCockpitState";
-import { formatBytesIEC, formatUint64Grouped } from "../lib/format";
+import { useJobs } from "../hooks/useJobs";
+import { useNavUi } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
+import {
+  formatBytesIEC,
+  formatDurationMs,
+  formatUint64Grouped,
+} from "../lib/format";
 import { FIBGPU_PARITY_MAX_N, validateUint64 } from "../lib/validators";
 import type {
-  ErrorCode,
   FibcFileEntry,
   FibcFrameSummary,
   FibcInspectResponse,
+  FibcResidue,
+  FibcVerifyOutput,
+  JobRecord,
   StorageSummary,
 } from "../types/api";
 
 const DEFAULT_PAGE_SIZE = 200;
 
-export function FibcInspectorView() {
-  const { setActiveJobId, announcePolite, announceAssertive } =
-    useCockpitState();
+const RESIDUE_COLUMNS: readonly DataTableColumn<FibcResidue>[] = [
+  {
+    key: "prime",
+    header: "Nombre premier (uint64)",
+    isRowHeader: true,
+    cellClassName: "mono-num",
+    render: (res) => res.prime,
+  },
+  {
+    key: "actual",
+    header: "Résidu calculé",
+    cellClassName: "mono-num",
+    render: (res) => res.actual,
+  },
+  {
+    key: "expected",
+    header: "Attendu",
+    cellClassName: "mono-num",
+    render: (res) => res.expected,
+  },
+  {
+    key: "verdict",
+    header: "Verdict",
+    render: (res) => (
+      <StatusBadge
+        variant={res.ok ? "ready" : "verify_failed"}
+        label={res.ok ? "OK" : "Écart"}
+      />
+    ),
+  },
+];
+
+export interface FibcInspectorViewProps {
+  connectFn?: typeof connectSseStream;
+}
+
+export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
+  const { setActiveJobId } = useJobs();
+  const { announcePolite, announceAssertive } = useNavUi();
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [files, setFiles] = useState<FibcFileEntry[]>([]);
   const [selectedFileKey, setSelectedFileKey] = useState("");
@@ -36,10 +85,11 @@ export function FibcInspectorView() {
   const [loading, setLoading] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifyJobId, setVerifyJobId] = useState<string | null>(null);
-  const [error, setError] = useState<{
-    code: ErrorCode;
-    message: string;
-  } | null>(null);
+  const [verifyOutput, setVerifyOutput] = useState<FibcVerifyOutput | null>(
+    null,
+  );
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  const [error, setError] = useState<ViewErrorState | null>(null);
 
   // Stockage exports/ & modale de purge (FR-HIST-04 MVP)
   const [storage, setStorage] = useState<StorageSummary | null>(null);
@@ -73,6 +123,7 @@ export function FibcInspectorView() {
       setLoading(true);
       setError(null);
       setLiveSci(null);
+      setCopyNotice(null);
       try {
         const res = await cockpitApi.inspectFibcRef({
           file_id: entry.id,
@@ -86,20 +137,18 @@ export function FibcInspectorView() {
         setPage(res.page);
         setSelectedFrameIdx(0);
       } catch (err) {
-        if (err instanceof ApiError) {
-          setError({ code: err.code, message: err.message });
-        } else {
-          setError({
-            code: "ERR_VERIFY_FAILED",
-            message:
-              err instanceof Error ? err.message : "Erreur d'inspection FIBC",
-          });
-        }
+        const mapped = toViewError(
+          err,
+          "ERR_VERIFY_FAILED",
+          "Erreur d'inspection FIBC",
+        );
+        setError(mapped);
+        announceAssertive(mapped.message);
       } finally {
         setLoading(false);
       }
     },
-    [filterN, sciPrecision],
+    [filterN, sciPrecision, announceAssertive],
   );
 
   const inspectUploaded = useCallback(
@@ -112,6 +161,7 @@ export function FibcInspectorView() {
       setLoading(true);
       setError(null);
       setLiveSci(null);
+      setCopyNotice(null);
       try {
         const res = await cockpitApi.inspectFibcUpload(file, {
           filename: file.name,
@@ -124,20 +174,18 @@ export function FibcInspectorView() {
         setPage(res.page);
         setSelectedFrameIdx(0);
       } catch (err) {
-        if (err instanceof ApiError) {
-          setError({ code: err.code, message: err.message });
-        } else {
-          setError({
-            code: "ERR_VERIFY_FAILED",
-            message:
-              err instanceof Error ? err.message : "Erreur d'upload FIBC",
-          });
-        }
+        const mapped = toViewError(
+          err,
+          "ERR_VERIFY_FAILED",
+          "Erreur d'upload FIBC",
+        );
+        setError(mapped);
+        announceAssertive(mapped.message);
       } finally {
         setLoading(false);
       }
     },
-    [filterN, sciPrecision],
+    [filterN, sciPrecision, announceAssertive],
   );
 
   const selectedEntry =
@@ -146,6 +194,7 @@ export function FibcInspectorView() {
   const handleSelectChange = (key: string) => {
     setSelectedFileKey(key);
     setUploadedFile(null);
+    setVerifyOutput(null);
     const entry = files.find((f) => `${f.source}:${f.id}` === key);
     if (entry) {
       void inspectFileEntry(entry, 1);
@@ -156,6 +205,7 @@ export function FibcInspectorView() {
     if (!file) return;
     setUploadedFile(file);
     setSelectedFileKey("");
+    setVerifyOutput(null);
     void inspectUploaded(file, 1);
   };
 
@@ -182,8 +232,18 @@ export function FibcInspectorView() {
       : inspectResult.frames
     : [];
 
+  const clampedFrameIdx =
+    visibleFrames.length > 0
+      ? Math.min(Math.max(0, selectedFrameIdx), visibleFrames.length - 1)
+      : 0;
   const activeFrame: FibcFrameSummary | null =
-    visibleFrames[selectedFrameIdx] ?? visibleFrames[0] ?? null;
+    visibleFrames[clampedFrameIdx] ?? null;
+
+  const handleSelectFrameIndex = (idx: number) => {
+    setSelectedFrameIdx(idx);
+    setLiveSci(null);
+    setCopyNotice(null);
+  };
 
   const handlePrecisionChange = async (nextPrecision: number) => {
     setSciPrecision(nextPrecision);
@@ -200,6 +260,16 @@ export function FibcInspectorView() {
     }
   };
 
+  const handleCopyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopyNotice(`${label} copié.`);
+      announcePolite(`${label} copié dans le presse-papiers.`);
+    } catch {
+      setCopyNotice(`Copie indisponible pour ${label}.`);
+    }
+  };
+
   const parityAllowed = (() => {
     if (!activeFrame) return false;
     const parsed = validateUint64(activeFrame.n);
@@ -211,6 +281,7 @@ export function FibcInspectorView() {
     if (!selectedEntry) return;
     setVerifying(true);
     setError(null);
+    setVerifyOutput(null);
     try {
       const accepted = await cockpitApi.verifyFibc({
         file_id: selectedEntry.id,
@@ -225,13 +296,35 @@ export function FibcInspectorView() {
           : "Vérification fibgpu verify lancée.",
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "ERR_VERIFY_FAILED",
+        "Erreur lors du lancement de fibgpu verify",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setVerifying(false);
     }
   };
+
+  const handleVerifyCompleted = useCallback(
+    (completedJob: JobRecord) => {
+      if (
+        completedJob.extra_kind === "fibc_verify" &&
+        completedJob.extra_result
+      ) {
+        const out = completedJob.extra_result as FibcVerifyOutput;
+        setVerifyOutput(out);
+        announcePolite(
+          out.verified
+            ? "Vérification fibgpu verify réussie."
+            : "Échec de vérification fibgpu verify.",
+        );
+      }
+    },
+    [announcePolite],
+  );
 
   const handleConfirmPurgeExports = async () => {
     setPurging(true);
@@ -244,29 +337,37 @@ export function FibcInspectorView() {
       );
       await loadFilesAndStorage();
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Échec de la purge exports/";
-      setError({ code: "ERR_RUNTIME_IO", message: msg });
-      announceAssertive(msg);
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Échec de la purge exports/",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setPurging(false);
     }
   };
 
   const totalPages = inspectResult
-    ? Math.max(1, Math.ceil(inspectResult.total_frames / inspectResult.page_size))
+    ? Math.max(
+        1,
+        Math.ceil(inspectResult.total_frames / inspectResult.page_size),
+      )
     : 1;
 
-  const exportsBucket = storage?.buckets.find((b) => b.name === "exports");
+  const exportsBucket = Array.isArray(storage?.buckets)
+    ? storage.buckets.find((b) => b.name === "exports")
+    : undefined;
   const oracleEntry = files.find((f) => f.name.includes("oracle.fibc"));
 
   return (
     <div className="stack">
       <div className="view-header">
         <div>
-          <h1 className="view-title">
+          <h2 className="view-title">
             Inspecteur .fibc / .fibc.zst (Streaming O(1) RAM)
-          </h1>
+          </h2>
           <p className="view-subtitle">
             Validation en-tête 24 o, oracle 8 nombres premiers, bornes Binet Q64.64 et notation sci O(1)
           </p>
@@ -274,8 +375,9 @@ export function FibcInspectorView() {
 
         <div className="row">
           {exportsBucket && (
-            <span className="mono-num" style={{ fontSize: "0.8rem", color: "var(--text-secondary)" }}>
-              exports/ : {formatBytesIEC(exportsBucket.bytes)} ({exportsBucket.file_count} fichier(s))
+            <span className="mono-num text-xs text-secondary">
+              exports/ : {formatBytesIEC(exportsBucket.bytes)} (
+              {exportsBucket.file_count} fichier(s))
             </span>
           )}
           <button
@@ -288,13 +390,34 @@ export function FibcInspectorView() {
         </div>
       </div>
 
-      {error && <ErrorActionBanner code={error.code} message={error.message} />}
+      {error && (
+        <ErrorActionBanner
+          code={error.code}
+          message={error.message}
+          maxSupportedN={error.maxSupportedN}
+          suggestedActions={error.suggestedActions}
+        />
+      )}
 
       {/* Zone de sélection et dépôt */}
       <section className="card">
         <div className="grid-2">
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Déposer ou choisir un fichier .fibc ou .fibc.zst"
             className={`dropzone${dragActive ? " dropzone--active" : ""}`}
+            onClick={(e) => {
+              if (e.target !== fileInputRef.current) {
+                fileInputRef.current?.click();
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
             onDragOver={(e) => {
               e.preventDefault();
               setDragActive(true);
@@ -306,11 +429,12 @@ export function FibcInspectorView() {
               handleFileDrop(e.dataTransfer.files[0]);
             }}
           >
-            <p style={{ margin: "0 0 8px" }}>
-              Glisser-déposer un fichier <code>.fibc</code> ou{" "}
-              <code>.fibc.zst</code> (&le; 1 Gio)
+            <p className="m-0 mb-2">
+              Glisser-déposer ou cliquer pour choisir un fichier{" "}
+              <code>.fibc</code> ou <code>.fibc.zst</code> (&le; 1 Gio)
             </p>
             <input
+              ref={fileInputRef}
               type="file"
               aria-label="Téléverser un fichier FIBC"
               accept=".fibc,.zst"
@@ -318,8 +442,8 @@ export function FibcInspectorView() {
             />
           </div>
 
-          <div className="stack" style={{ justifyContent: "center" }}>
-            <label htmlFor="fibc-file-select" style={{ fontWeight: 600 }}>
+          <div className="stack">
+            <label htmlFor="fibc-file-select" className="form-label">
               Ou choisir un fichier confiné (exports/ &amp; contrats) :
             </label>
             <select
@@ -365,10 +489,10 @@ export function FibcInspectorView() {
 
       {inspectResult && (
         <div className="stack">
-          {/* Barre multi-trames + pagination + filtre N */}
-          {inspectResult.multi_frame && (
+          {/* Barre multi-trames + pagination + sélecteur de trames par page + filtre N */}
+          {(inspectResult.multi_frame || visibleFrames.length > 1) && (
             <section className="card" aria-label="Pagination multi-trames">
-              <div className="row" style={{ justifyContent: "space-between" }}>
+              <div className="row justify-between">
                 <div className="row mono-num">
                   <StatusBadge
                     variant="gpu"
@@ -380,14 +504,16 @@ export function FibcInspectorView() {
                 </div>
 
                 <form className="row" onSubmit={handleApplyFilter}>
-                  <label htmlFor="fibc-filter-n" style={{ fontSize: "0.82rem" }}>
+                  <label htmlFor="fibc-filter-n" className="text-xs">
                     Filtrer par N :
                   </label>
                   <input
                     id="fibc-filter-n"
                     type="text"
                     className="input mono-num"
-                    style={{ width: "140px" }}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     value={filterN}
                     onChange={(e) => setFilterN(e.target.value)}
                   />
@@ -412,24 +538,84 @@ export function FibcInspectorView() {
                   </button>
                 </form>
               </div>
+
+              {visibleFrames.length > 0 && (
+                <div className="row">
+                  <label htmlFor="fibc-frame-select" className="text-xs">
+                    Trame dans la page ({clampedFrameIdx + 1}/
+                    {visibleFrames.length}) :
+                  </label>
+                  <select
+                    id="fibc-frame-select"
+                    aria-label="Sélectionner une trame de la page"
+                    className="select mono-num"
+                    value={clampedFrameIdx}
+                    onChange={(e) =>
+                      handleSelectFrameIndex(Number(e.target.value))
+                    }
+                  >
+                    {visibleFrames.map((frame, idx) => (
+                      <option key={`${frame.n}-${idx}`} value={idx}>
+                        #{idx + 1} · N = {formatUint64Grouped(frame.n)} (
+                        {formatUint64Grouped(frame.bitlen)} bits)
+                      </option>
+                    ))}
+                  </select>
+                  {visibleFrames.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        disabled={clampedFrameIdx <= 0}
+                        onClick={() =>
+                          handleSelectFrameIndex(clampedFrameIdx - 1)
+                        }
+                      >
+                        Trame précédente
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        disabled={clampedFrameIdx >= visibleFrames.length - 1}
+                        onClick={() =>
+                          handleSelectFrameIndex(clampedFrameIdx + 1)
+                        }
+                      >
+                        Trame suivante
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </section>
+          )}
+
+          {copyNotice && (
+            <div className="text-xs text-emerald" role="status">
+              {copyNotice}
+            </div>
           )}
 
           {activeFrame && (
             <div className="grid-60-40">
               {/* En-tête 24 o & Preuves */}
               <section className="card" aria-label="En-tête et preuves FIBC">
-                <h2 className="card-title">
+                <h3 className="card-title">
                   <span>En-tête &amp; Preuves</span>
                   <StatusBadge
                     variant={activeFrame.binet_ok ? "ready" : "verify_failed"}
-                    label={activeFrame.binet_ok ? "FIBC v1 valide" : "Binet invalide"}
+                    label={
+                      activeFrame.binet_ok
+                        ? "FIBC v1 valide"
+                        : "Binet invalide"
+                    }
                   />
-                </h2>
+                </h3>
 
-                <div className="stack mono-num" style={{ gap: "5px", fontSize: "0.82rem" }}>
+                <div className="stack gap-1 mono-num text-sm">
                   <div>
-                    Indice N : <strong>{formatUint64Grouped(activeFrame.n)}</strong>
+                    Indice N :{" "}
+                    <strong>{formatUint64Grouped(activeFrame.n)}</strong>
                   </div>
                   <div>
                     Bitlen / Limbs :{" "}
@@ -445,14 +631,45 @@ export function FibcInspectorView() {
                       {formatBytesIEC(activeFrame.byte_count)})
                     </strong>
                   </div>
-                  <div>
-                    SHA-256 trame : <code>{activeFrame.sha256}</code>
+                  <div className="row justify-between">
+                    <span className="break-all">
+                      SHA-256 trame : <code>{activeFrame.sha256}</code>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      aria-label="Copier le SHA-256 de la trame"
+                      onClick={() =>
+                        void handleCopyText(
+                          activeFrame.sha256,
+                          "SHA-256 de la trame",
+                        )
+                      }
+                    >
+                      Copier SHA-256
+                    </button>
+                  </div>
+                  <div className="row justify-between">
+                    <span className="break-all">
+                      SHA-256 flux : <code>{inspectResult.stream_sha256}</code>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      aria-label="Copier le SHA-256 du flux"
+                      onClick={() =>
+                        void handleCopyText(
+                          inspectResult.stream_sha256,
+                          "SHA-256 du flux",
+                        )
+                      }
+                    >
+                      Copier flux
+                    </button>
                   </div>
                   <div>
-                    SHA-256 flux : <code>{inspectResult.stream_sha256}</code>
-                  </div>
-                  <div>
-                    Bornes Binet Q64.64 : [{activeFrame.binet_bounds.min_bitlen},{" "}
+                    Bornes Binet Q64.64 : [
+                    {activeFrame.binet_bounds.min_bitlen},{" "}
                     {activeFrame.binet_bounds.max_bitlen}]
                   </div>
                   <div>
@@ -461,42 +678,20 @@ export function FibcInspectorView() {
                 </div>
 
                 {/* Tableau des 8 résidus modulaires (chaînes uint64 strictes) */}
-                <h3 className="card-title" style={{ marginTop: "8px" }}>
-                  Oracle 8 nombres premiers (produit &gt; 2^501)
-                </h3>
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Nombre premier (uint64)</th>
-                      <th>Résidu calculé</th>
-                      <th>Attendu</th>
-                      <th>Verdict</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeFrame.residues.map((res) => (
-                      <tr key={res.prime}>
-                        <td className="mono-num">{res.prime}</td>
-                        <td className="mono-num">{res.actual}</td>
-                        <td className="mono-num">{res.expected}</td>
-                        <td>
-                          <StatusBadge
-                            variant={res.ok ? "ready" : "verify_failed"}
-                            label={res.ok ? "OK" : "Écart"}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <DataTable
+                  caption="Oracle 8 nombres premiers (produit > 2^501)"
+                  columns={RESIDUE_COLUMNS}
+                  rows={activeFrame.residues}
+                  rowKey={(res) => res.prime}
+                />
               </section>
 
               {/* Notation sci O(1) + Limbs de tête + Verify */}
               <section className="stack">
                 <div className="card">
-                  <div className="row" style={{ justifyContent: "space-between" }}>
-                    <h2 className="card-title">Notation scientifique O(1)</h2>
-                    <label className="row mono-num" style={{ fontSize: "0.8rem" }}>
+                  <div className="row justify-between">
+                    <h3 className="card-title">Notation scientifique O(1)</h3>
+                    <label className="row mono-num text-xs">
                       <span>P = {sciPrecision}</span>
                       <input
                         type="range"
@@ -510,14 +705,30 @@ export function FibcInspectorView() {
                       />
                     </label>
                   </div>
-                  <div className="mono-num" style={{ fontSize: "0.98rem", fontWeight: 600 }}>
+                  <div className="mono-num text-md font-semibold">
                     {liveSci ?? activeFrame.sci}
                   </div>
                 </div>
 
                 <div className="card">
-                  <h2 className="card-title">8 limbs de tête (hex)</h2>
-                  <div className="stack mono-num" style={{ gap: "4px", fontSize: "0.8rem" }}>
+                  <div className="row justify-between">
+                    <h3 className="card-title">8 limbs de tête (hex)</h3>
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      aria-label="Copier les limbs de tête"
+                      disabled={activeFrame.top_limbs.length === 0}
+                      onClick={() =>
+                        void handleCopyText(
+                          activeFrame.top_limbs.join("\n"),
+                          "Limbs de tête",
+                        )
+                      }
+                    >
+                      Copier limbs
+                    </button>
+                  </div>
+                  <div className="stack gap-1 mono-num text-xs">
                     {activeFrame.top_limbs.map((limb, idx) => (
                       <div key={idx}>
                         [{idx}] <code>{limb}</code>
@@ -527,7 +738,7 @@ export function FibcInspectorView() {
                 </div>
 
                 <div className="card">
-                  <h2 className="card-title">Vérification CLI fibgpu verify</h2>
+                  <h3 className="card-title">Vérification CLI fibgpu verify</h3>
                   <div className="row">
                     <button
                       type="button"
@@ -556,14 +767,68 @@ export function FibcInspectorView() {
                     </button>
                   </div>
                   {!parityAllowed && (
-                    <span style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
+                    <span className="text-xs text-muted">
                       verify --parity est désactivé pour N &gt; 10^8.
                     </span>
                   )}
                   {verifyJobId && (
-                    <span className="mono-num" style={{ fontSize: "0.78rem", color: "var(--accent-emerald)" }}>
-                      Job verify lancé : {verifyJobId}
-                    </span>
+                    <div className="stack gap-2">
+                      <span className="mono-num text-xs text-emerald">
+                        Job verify lancé : {verifyJobId}
+                      </span>
+                      <ActiveJobBar
+                        jobId={verifyJobId}
+                        title="Suivi fibgpu verify"
+                        onJobCompleted={handleVerifyCompleted}
+                        connectFn={connectFn}
+                      />
+                    </div>
+                  )}
+                  {verifyOutput && (
+                    <div
+                      className={`banner ${verifyOutput.verified ? "banner--ok" : "banner--error"}`}
+                      role={verifyOutput.verified ? "status" : "alert"}
+                    >
+                      <div className="row justify-between">
+                        <StatusBadge
+                          variant={
+                            verifyOutput.verified ? "ready" : "verify_failed"
+                          }
+                          label={
+                            verifyOutput.verified
+                              ? "Vérification CLI réussie"
+                              : "Échec vérification CLI"
+                          }
+                        />
+                        <span className="mono-num text-xs">
+                          {formatDurationMs(verifyOutput.verify_ms)}
+                        </span>
+                      </div>
+                      <div className="kpi-grid mono-num text-xs">
+                        <div className="kpi-tile">
+                          <span className="kpi-label">Oracle premiers</span>
+                          <span className="kpi-value">
+                            {verifyOutput.challenge_primes_count} nombre(s)
+                            premier(s)
+                          </span>
+                        </div>
+                        <div className="kpi-tile">
+                          <span className="kpi-label">Parité FibCPU</span>
+                          <span className="kpi-value">
+                            {verifyOutput.parity_ok === true
+                              ? "OK"
+                              : verifyOutput.parity_ok === false
+                                ? "Écart"
+                                : "N/A"}
+                          </span>
+                        </div>
+                      </div>
+                      {verifyOutput.command_preview && (
+                        <code className="mono-num text-xs break-all">
+                          {verifyOutput.command_preview}
+                        </code>
+                      )}
+                    </div>
                   )}
                 </div>
               </section>
@@ -572,7 +837,7 @@ export function FibcInspectorView() {
         </div>
       )}
 
-      {/* Modale de confirmation de purge exports/ (focus trap RF-FE-05) */}
+      {/* Modale de confirmation de purge exports/ (<dialog> natif) */}
       <ModalDialog
         open={purgeModalOpen}
         title="Confirmer la purge de exports/"
@@ -599,9 +864,10 @@ export function FibcInspectorView() {
           </>
         }
       >
-        <p style={{ margin: 0 }}>
+        <p className="m-0">
           Cette action supprime définitivement les fichiers exportés dans{" "}
-          <code>.cockpit-data/exports/</code>. Les vecteurs versionnés en lecture seule du dépôt ne sont pas touchés.
+          <code>.cockpit-data/exports/</code>. Les vecteurs versionnés en
+          lecture seule du dépôt ne sont pas touchés.
         </p>
       </ModalDialog>
     </div>

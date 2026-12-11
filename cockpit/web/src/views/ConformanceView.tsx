@@ -1,18 +1,62 @@
-import { useState } from "react";
-import { ApiError, cockpitApi, downloadWithTicket } from "../api/client";
+import { useCallback, useEffect, useState } from "react";
+import { cockpitApi } from "../api/client";
+import type { connectSseStream } from "../api/sse";
+import { ActiveJobBar } from "../components/ActiveJobBar";
+import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
+import { LogViewer } from "../components/LogViewer";
 import { StatusBadge } from "../components/StatusBadge";
-import { useCockpitState } from "../hooks/useCockpitState";
+import { TabList, type TabItem } from "../components/TabList";
+import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
+import { useNavUi, type ConformanceTabId } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
+import { formatDurationMs, formatUint64Grouped } from "../lib/format";
 import { validateUint64 } from "../lib/validators";
-import type { ErrorCode, TargetID } from "../types/api";
+import type {
+  IdentitiesCheckResultPayload,
+  IdentityResult,
+  JobRecord,
+  ParityResult,
+  TargetExecutionResult,
+  TargetID,
+} from "../types/api";
 import type { SuiteTestEventPayload } from "../types/sse";
 import { FibcInspectorView } from "./FibcInspectorView";
 
-type ConformanceTab = "suites" | "identities" | "sci" | "fibc";
-
 const FIBGPU_IDENTITY_DEFAULT_CAP = 100_000_000n;
 const FIBGPU_IDENTITY_OPTIN_CAP = 1_000_000_000n;
+
+const TERMINAL_STATES = new Set([
+  "succeeded",
+  "failed",
+  "verify_failed",
+  "timed_out",
+  "canceled",
+]);
+
+const CONFORMANCE_TABS: readonly TabItem<ConformanceTabId>[] = [
+  {
+    id: "suites",
+    label: "Suites tests/ (0 CU)",
+    controlsId: "conformance-panel-suites",
+  },
+  {
+    id: "identities",
+    label: "Identités croisées",
+    controlsId: "conformance-panel-identities",
+  },
+  {
+    id: "sci",
+    label: "Labo sci O(1)",
+    controlsId: "conformance-panel-sci",
+  },
+  {
+    id: "fibc",
+    label: "Inspecteur .fibc/.fibc.zst",
+    controlsId: "conformance-panel-fibc",
+  },
+];
 
 const SCI_ROUNDING_PRESETS: Array<{
   label: string;
@@ -40,20 +84,182 @@ const SCI_ROUNDING_PRESETS: Array<{
   },
 ];
 
+const SUITE_COLUMNS: readonly DataTableColumn<SuiteTestEventPayload>[] = [
+  {
+    key: "package",
+    header: "Paquet",
+    isRowHeader: true,
+    cellClassName: "mono-num",
+    render: (ev) => ev.package,
+  },
+  {
+    key: "test",
+    header: "Test",
+    cellClassName: "mono-num",
+    render: (ev) => ev.test,
+  },
+  {
+    key: "status",
+    header: "Statut",
+    render: (ev) => (
+      <StatusBadge
+        variant={
+          ev.action === "pass"
+            ? "ready"
+            : ev.action === "fail"
+              ? "failed"
+              : ev.action === "skip"
+                ? "skipped"
+                : "running"
+        }
+        label={ev.action}
+      />
+    ),
+  },
+  {
+    key: "elapsed",
+    header: "Durée",
+    cellClassName: "mono-num",
+    render: (ev) =>
+      ev.elapsed_sec !== undefined ? `${ev.elapsed_sec.toFixed(2)} s` : "—",
+  },
+];
+
+const IDENTITY_COLUMNS: readonly DataTableColumn<IdentityResult>[] = [
+  {
+    key: "identity",
+    header: "Identité",
+    isRowHeader: true,
+    cellClassName: "mono-num font-semibold",
+    render: (row) => row.identity,
+  },
+  {
+    key: "n",
+    header: "N",
+    cellClassName: "mono-num",
+    render: (row) => formatUint64Grouped(row.n),
+  },
+  {
+    key: "mode",
+    header: "Mode",
+    cellClassName: "mono-num text-xs",
+    render: (row) => row.mode,
+  },
+  {
+    key: "ok",
+    header: "Verdict",
+    render: (row) => (
+      <StatusBadge
+        variant={row.ok ? "ready" : "verify_failed"}
+        label={row.ok ? "OK" : "Échec"}
+      />
+    ),
+  },
+  {
+    key: "detail",
+    header: "Détail",
+    cellClassName: "text-xs text-secondary",
+    render: (row) => row.detail,
+  },
+  {
+    key: "terms",
+    header: "Termes",
+    cellClassName: "mono-num text-xs",
+    render: (row) =>
+      row.terms.length > 0
+        ? row.terms.map((t) => `${t.target_id} (F(${t.n}))`).join(", ")
+        : "—",
+  },
+  {
+    key: "wall",
+    header: "Durée",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.wall_ms),
+  },
+];
+
+const SCI_RESULT_COLUMNS: readonly DataTableColumn<TargetExecutionResult>[] = [
+  {
+    key: "target",
+    header: "Cible",
+    isRowHeader: true,
+    cellClassName: "mono-num",
+    render: (row) => row.target_id,
+  },
+  {
+    key: "status",
+    header: "Statut",
+    render: (row) => <StatusBadge variant={row.status} />,
+  },
+  {
+    key: "sci",
+    header: "Notation sci",
+    cellClassName: "mono-num font-semibold",
+    render: (row) => row.sci ?? "—",
+  },
+  {
+    key: "bitlen",
+    header: "Bitlen",
+    cellClassName: "mono-num",
+    render: (row) => (row.bitlen ? formatUint64Grouped(row.bitlen) : "—"),
+  },
+  {
+    key: "compute",
+    header: "compute_ms",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.compute_ms),
+  },
+  {
+    key: "wall",
+    header: "wall_ms",
+    cellClassName: "mono-num",
+    render: (row) => formatDurationMs(row.wall_ms),
+  },
+];
+
 export interface ConformanceViewProps {
-  initialTab?: ConformanceTab;
+  initialTab?: ConformanceTabId;
   initialSuiteJobId?: string | null;
   initialSuiteEvents?: SuiteTestEventPayload[];
+  connectFn?: typeof connectSseStream;
 }
 
 export function ConformanceView({
-  initialTab = "suites",
+  initialTab,
   initialSuiteJobId = null,
   initialSuiteEvents = [],
+  connectFn,
 }: ConformanceViewProps) {
-  const { setActiveJobId, announcePolite } = useCockpitState();
+  const {
+    conformanceTab,
+    setConformanceTab,
+    announcePolite,
+    announceAssertive,
+  } = useNavUi();
+  const { setActiveJobId } = useJobs();
 
-  const [activeTab, setActiveTab] = useState<ConformanceTab>(initialTab);
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<ConformanceTabId>>(
+    () => new Set([initialTab ?? conformanceTab]),
+  );
+
+  useEffect(() => {
+    if (initialTab !== undefined) {
+      setConformanceTab(initialTab);
+    }
+  }, [initialTab, setConformanceTab]);
+
+  useEffect(() => {
+    setMountedTabs((prev) => {
+      if (prev.has(conformanceTab)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(conformanceTab);
+      return next;
+    });
+  }, [conformanceTab]);
+
+  const activeTab = conformanceTab;
 
   // Onglet 1 : Suites tests/
   const [tier, setTier] = useState<"standard" | "high" | "extreme">("standard");
@@ -62,8 +268,11 @@ export function ConformanceView({
     Array<"conformance" | "highvalue" | "fibc" | "runner">
   >(["conformance", "fibc", "runner"]);
   const [runFilter, setRunFilter] = useState("");
-  const [suiteJobId, setSuiteJobId] = useState<string | null>(initialSuiteJobId);
-  const suiteStream = useJobStream(suiteJobId);
+  const [suiteJobId, setSuiteJobId] = useState<string | null>(
+    initialSuiteJobId,
+  );
+  const [cancelingSuite, setCancelingSuite] = useState(false);
+  const suiteStream = useJobStream(suiteJobId, { connectFn });
 
   // Onglet 2 : Identités croisées (FR-CONF-02, Q17)
   const [idN, setIdN] = useState("10000000");
@@ -76,21 +285,33 @@ export function ConformanceView({
   const [identities, setIdentities] = useState<
     Array<"recurrence" | "cassini" | "doubling" | "divisibility">
   >(["recurrence", "cassini", "doubling"]);
+  const [identitiesJobId, setIdentitiesJobId] = useState<string | null>(null);
+  const [identityResults, setIdentityResults] = useState<IdentityResult[]>([]);
 
   // Onglet 3 : Labo sci O(1)
   const [sciN, setSciN] = useState("93");
   const [sciPrecision, setSciPrecision] = useState(7);
+  const [sciJobId, setSciJobId] = useState<string | null>(null);
+  const [sciResults, setSciResults] = useState<TargetExecutionResult[]>([]);
+  const [sciParity, setSciParity] = useState<ParityResult | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<{
-    code: ErrorCode;
-    message: string;
-  } | null>(null);
+  const [error, setError] = useState<ViewErrorState | null>(null);
+
+  const noSuitePackagesSelected = packages.length === 0;
 
   const handleRunSuite = async (override?: {
     tier: "standard" | "high" | "extreme";
     short: boolean;
   }) => {
+    if (!override && packages.length === 0) {
+      setError({
+        code: "ERR_USAGE",
+        message: "Sélectionnez au moins un paquet tests/ à exécuter.",
+      });
+      return;
+    }
+
     setSubmitting(true);
     setError(null);
     try {
@@ -104,11 +325,30 @@ export function ConformanceView({
       setActiveJobId(accepted.job_id);
       announcePolite("Suite de conformité tests/ lancée (0 CU).");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(err, "ERR_RUNTIME_IO", "Erreur suite tests/");
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCancelSuite = async () => {
+    if (!suiteJobId) return;
+    setCancelingSuite(true);
+    try {
+      await cockpitApi.cancelJob(suiteJobId);
+      announcePolite("Annulation de la suite tests/ demandée.");
+    } catch (err) {
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Impossible d'annuler la suite",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
+    } finally {
+      setCancelingSuite(false);
     }
   };
 
@@ -127,6 +367,7 @@ export function ConformanceView({
   const identityBlocked =
     !idNParsed.ok ||
     idTargets.length === 0 ||
+    identities.length === 0 ||
     exceedsHardGpuCap ||
     (exceedsDefaultGpuCap && !allowLargeTmpExport);
 
@@ -142,19 +383,47 @@ export function ConformanceView({
         targets: idTargets,
         allow_large_tmp_export: allowLargeTmpExport || undefined,
       });
+      setIdentitiesJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite("Vérification d'identités croisées lancée.");
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Erreur vérification d'identités",
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleIdentitiesCompleted = useCallback((completedJob: JobRecord) => {
+    if (completedJob.extra_kind !== "identities" || !completedJob.extra_result) {
+      return;
+    }
+    const payload = completedJob.extra_result as Partial<IdentitiesCheckResultPayload>;
+    if (Array.isArray(payload.results)) {
+      setIdentityResults(payload.results);
+    }
+  }, []);
+
+  const sciNValidation = validateUint64(sciN);
+
   const handleRunSciLab = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!sciNValidation.ok) {
+      setError({ code: sciNValidation.code, message: sciNValidation.message });
+      return;
+    }
+    if (!Number.isInteger(sciPrecision) || sciPrecision < 1 || sciPrecision > 34) {
+      setError({
+        code: "ERR_USAGE",
+        message: "La précision P doit être comprise entre 1 et 34.",
+      });
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -165,26 +434,37 @@ export function ConformanceView({
         format: "sci",
         precision: sciPrecision,
       });
+      setSciJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite(`Labo sci lancé (N=${sciN}, P=${sciPrecision}).`);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ code: err.code, message: err.message });
-      }
+      const mapped = toViewError(err, "ERR_RUNTIME_IO", "Erreur labo sci O(1)");
+      setError(mapped);
+      announceAssertive(mapped.message);
     } finally {
       setSubmitting(false);
     }
   };
+
+  // Onglet sci : consomme strictement target.completed (job.results) + parity.evaluated (job.parity)
+  const handleSciCompleted = useCallback((completedJob: JobRecord) => {
+    setSciResults(completedJob.results);
+    setSciParity(completedJob.parity ?? null);
+  }, []);
 
   const displayedSuiteEvents =
     suiteStream.suiteTests.length > 0
       ? suiteStream.suiteTests
       : initialSuiteEvents;
 
+  const suiteState = suiteStream.job?.state ?? "queued";
+  const suiteIsTerminal = TERMINAL_STATES.has(suiteState);
+
   return (
     <div className="stack">
       <div className="view-header">
         <div>
+          <span className="bp-section-tag">SEC-05 // CONFORMITÉ</span>
           <h1 className="view-title">
             Conformité, Identités, Labo sci &amp; Inspecteur .fibc
           </h1>
@@ -195,356 +475,501 @@ export function ConformanceView({
         <StatusBadge variant="0cu" />
       </div>
 
-      <div className="row" role="tablist" aria-label="Onglets conformité">
-        {(
-          [
-            ["suites", "Suites tests/ (0 CU)"],
-            ["identities", "Identités croisées"],
-            ["sci", "Labo sci O(1)"],
-            ["fibc", "Inspecteur .fibc/.fibc.zst"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === id}
-            className={`btn${activeTab === id ? " btn--primary" : ""}`}
-            onClick={() => setActiveTab(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <TabList
+        idPrefix="conformance"
+        ariaLabel="Onglets conformité"
+        tabs={CONFORMANCE_TABS}
+        activeId={activeTab}
+        onChange={setConformanceTab}
+      />
 
-      {error && <ErrorActionBanner code={error.code} message={error.message} />}
+      {error && (
+        <ErrorActionBanner
+          code={error.code}
+          message={error.message}
+          maxSupportedN={error.maxSupportedN}
+          suggestedActions={error.suggestedActions}
+        />
+      )}
 
       {/* Onglet 1 : Suites tests/ */}
-      {activeTab === "suites" && (
-        <section className="card" aria-label="Lanceur suites tests/">
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <h2 className="card-title">Lanceur de suites tests/ (go test -json · 0 CU)</h2>
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              disabled={submitting}
-              onClick={() =>
-                void handleRunSuite({ tier: "standard", short: true })
-              }
-            >
-              Smoke rapide
-            </button>
-          </div>
-
-          <div className="row">
-            <label className="row">
-              <span>Palier :</span>
-              <select
-                className="select"
-                value={tier}
-                onChange={(e) =>
-                  setTier(e.target.value as "standard" | "high" | "extreme")
-                }
-              >
-                <option value="standard">standard (&lt;= 10M)</option>
-                <option value="high">high (100M..1B)</option>
-                <option value="extreme">extreme (10B)</option>
-              </select>
-            </label>
-
-            <label className="row" style={{ cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={shortMode}
-                onChange={(e) => setShortMode(e.target.checked)}
-              />
-              <span>-short</span>
-            </label>
-
-            <label className="row">
-              <span>Filtre -run :</span>
-              <input
-                type="text"
-                className="input mono-num"
-                placeholder="ex. TestParity"
-                value={runFilter}
-                onChange={(e) => setRunFilter(e.target.value)}
-              />
-            </label>
-
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={submitting}
-              onClick={() => void handleRunSuite()}
-            >
-              Lancer la suite
-            </button>
-          </div>
-
-          <div className="row">
-            {(["conformance", "highvalue", "fibc", "runner"] as const).map(
-              (pkg) => (
-                <label key={pkg} className="row" style={{ cursor: "pointer" }}>
-                  <input
-                    type="checkbox"
-                    checked={packages.includes(pkg)}
-                    onChange={() =>
-                      setPackages((prev) =>
-                        prev.includes(pkg)
-                          ? prev.filter((p) => p !== pkg)
-                          : [...prev, pkg],
-                      )
-                    }
-                  />
-                  <span className="mono-num">tests/{pkg}</span>
-                </label>
-              ),
-            )}
-          </div>
-
-          {suiteJobId && (
-            <div className="row">
+      <div
+        id="conformance-panel-suites"
+        role="tabpanel"
+        aria-labelledby="conformance-tab-suites"
+        className="tabpanel"
+        hidden={activeTab !== "suites"}
+      >
+        {activeTab === "suites" && (
+          <section className="card" aria-label="Lanceur suites tests/">
+            <div className="row justify-between">
+              <h2 className="card-title">
+                Lanceur de suites tests/ (go test -json · 0 CU)
+              </h2>
               <button
                 type="button"
-                className="btn btn--sm"
+                className="btn btn--primary btn--sm"
+                disabled={submitting}
                 onClick={() =>
-                  void downloadWithTicket(
-                    `/api/v1/jobs/${encodeURIComponent(suiteJobId)}/report?format=json`,
-                    `suite_${suiteJobId}.json`,
-                  )
+                  void handleRunSuite({ tier: "standard", short: true })
                 }
               >
-                Télécharger rapport (.json)
-              </button>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() =>
-                  void downloadWithTicket(
-                    `/api/v1/jobs/${encodeURIComponent(suiteJobId)}/report?format=md`,
-                    `suite_${suiteJobId}.md`,
-                  )
-                }
-              >
-                Télécharger rapport (.md)
+                Smoke rapide
               </button>
             </div>
-          )}
 
-          {displayedSuiteEvents.length > 0 && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Paquet</th>
-                  <th>Test</th>
-                  <th>Statut</th>
-                  <th>Durée</th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedSuiteEvents.map((ev, idx) => (
-                  <tr key={`${ev.package}-${ev.test}-${idx}`}>
-                    <td className="mono-num">{ev.package}</td>
-                    <td className="mono-num">{ev.test}</td>
-                    <td>
-                      <StatusBadge
-                        variant={
-                          ev.action === "pass"
-                            ? "ready"
-                            : ev.action === "fail"
-                              ? "failed"
-                              : ev.action === "skip"
-                                ? "skipped"
-                                : "running"
-                        }
-                        label={ev.action}
-                      />
-                    </td>
-                    <td className="mono-num">
-                      {ev.elapsed_sec !== undefined
-                        ? `${ev.elapsed_sec.toFixed(2)} s`
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-      )}
+            <div className="row">
+              <label className="row">
+                <span>Palier :</span>
+                <select
+                  className="select"
+                  value={tier}
+                  onChange={(e) =>
+                    setTier(e.target.value as "standard" | "high" | "extreme")
+                  }
+                >
+                  <option value="standard">standard (&lt;= 10M)</option>
+                  <option value="high">high (100M..1B)</option>
+                  <option value="extreme">extreme (10B)</option>
+                </select>
+              </label>
+
+              <label className="check-pill">
+                <input
+                  type="checkbox"
+                  checked={shortMode}
+                  onChange={(e) => setShortMode(e.target.checked)}
+                />
+                <span>-short</span>
+              </label>
+
+              <label className="row">
+                <span>Filtre -run :</span>
+                <input
+                  type="text"
+                  className="input mono-num"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="ex. TestParity"
+                  value={runFilter}
+                  onChange={(e) => setRunFilter(e.target.value)}
+                />
+              </label>
+
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={submitting || noSuitePackagesSelected}
+                onClick={() => void handleRunSuite()}
+              >
+                Lancer la suite
+              </button>
+            </div>
+
+            <div className="row">
+              {(["conformance", "highvalue", "fibc", "runner"] as const).map(
+                (pkg) => (
+                  <label key={pkg} className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={packages.includes(pkg)}
+                      onChange={() =>
+                        setPackages((prev) =>
+                          prev.includes(pkg)
+                            ? prev.filter((p) => p !== pkg)
+                            : [...prev, pkg],
+                        )
+                      }
+                    />
+                    <span className="mono-num">tests/{pkg}</span>
+                  </label>
+                ),
+              )}
+            </div>
+
+            {noSuitePackagesSelected && (
+              <p className="form-error" role="status">
+                Sélectionnez au moins un paquet tests/ à exécuter.
+              </p>
+            )}
+
+            {suiteJobId && (
+              <div className="stack gap-2">
+                <div className="row justify-between">
+                  <div className="row">
+                    <StatusBadge variant={suiteState} />
+                    <span className="mono-num text-xs text-secondary">
+                      {suiteJobId.slice(0, 12)}
+                    </span>
+                    {suiteStream.queuePosition > 0 && (
+                      <span className="mono-num text-xs text-muted">
+                        File #{suiteStream.queuePosition}
+                      </span>
+                    )}
+                    {suiteStream.locksHeld.length > 0 && (
+                      <span className="mono-num text-xs text-cpu">
+                        Verrous : {suiteStream.locksHeld.join(", ")}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="row">
+                    {!suiteIsTerminal && (
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        disabled={cancelingSuite}
+                        onClick={() => void handleCancelSuite()}
+                      >
+                        {cancelingSuite ? "Annulation..." : "Annuler"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void cockpitApi.downloadJobReport(
+                          suiteJobId,
+                          "json",
+                          `suite_${suiteJobId}.json`,
+                        )
+                      }
+                    >
+                      Télécharger rapport (.json)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void cockpitApi.downloadJobReport(
+                          suiteJobId,
+                          "md",
+                          `suite_${suiteJobId}.md`,
+                        )
+                      }
+                    >
+                      Télécharger rapport (.md)
+                    </button>
+                  </div>
+                </div>
+
+                <LogViewer
+                  logs={suiteStream.logs}
+                  paused={suiteStream.paused}
+                  droppedCount={suiteStream.droppedLogCount}
+                  isDegraded={suiteStream.isDegraded}
+                  onTogglePause={() =>
+                    suiteStream.setPaused(!suiteStream.paused)
+                  }
+                  onClear={suiteStream.clearLogs}
+                  title={`Journaux suite — ${suiteJobId.slice(0, 12)}`}
+                />
+              </div>
+            )}
+
+            {displayedSuiteEvents.length > 0 && (
+              <DataTable
+                caption="Résultats temps réel des tests de conformité"
+                columns={SUITE_COLUMNS}
+                rows={displayedSuiteEvents}
+                rowKey={(ev, idx) => `${ev.package}-${ev.test}-${idx}`}
+              />
+            )}
+          </section>
+        )}
+      </div>
 
       {/* Onglet 2 : Identités algébriques croisées */}
-      {activeTab === "identities" && (
-        <form
-          className="card"
-          onSubmit={(e) => void handleRunIdentities(e)}
-          aria-label="Identités algébriques croisées"
-        >
-          <h2 className="card-title">
-            Vérificateur d&apos;identités algébriques croisées (FR-CONF-02)
-          </h2>
+      <div
+        id="conformance-panel-identities"
+        role="tabpanel"
+        aria-labelledby="conformance-tab-identities"
+        className="tabpanel"
+        hidden={activeTab !== "identities"}
+      >
+        {activeTab === "identities" && (
+          <div className="stack">
+            <form
+              className="card"
+              onSubmit={(e) => void handleRunIdentities(e)}
+              aria-label="Identités algébriques croisées"
+            >
+              <h2 className="card-title">
+                Vérificateur d&apos;identités algébriques croisées (FR-CONF-02)
+              </h2>
 
-          <div className="row">
-            <label className="row">
-              <span>N :</span>
-              <input
-                type="text"
-                className="input mono-num"
-                aria-label="Indice N identités"
-                value={idN}
-                onChange={(e) => setIdN(e.target.value)}
-              />
-            </label>
-          </div>
-
-          <div className="row">
-            {(
-              [
-                "fibcpu:fast",
-                "poly:rust",
-                "fibgpu:cpu-flint",
-                "fibgpu:cuda-ntt",
-              ] as TargetID[]
-            ).map((tid) => (
-              <label key={`id-${tid}`} className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={idTargets.includes(tid)}
-                  onChange={() =>
-                    setIdTargets((prev) =>
-                      prev.includes(tid)
-                        ? prev.filter((x) => x !== tid)
-                        : [...prev, tid],
-                    )
-                  }
-                />
-                <span className="mono-num">{tid}</span>
-              </label>
-            ))}
-          </div>
-
-          <div className="row">
-            {(
-              ["recurrence", "cassini", "doubling", "divisibility"] as const
-            ).map((idType) => (
-              <label key={idType} className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={identities.includes(idType)}
-                  onChange={() =>
-                    setIdentities((prev) =>
-                      prev.includes(idType)
-                        ? prev.filter((x) => x !== idType)
-                        : [...prev, idType],
-                    )
-                  }
-                />
-                <span>{idType}</span>
-              </label>
-            ))}
-          </div>
-
-          {exceedsHardGpuCap && (
-            <div className="banner banner--error" role="alert">
-              Plafond absolu 1B dépassé pour les identités croisées avec FibGPU (Q17).
-            </div>
-          )}
-
-          {exceedsDefaultGpuCap && !exceedsHardGpuCap && (
-            <div className="banner banner--warn" role="status">
-              <div className="stack">
-                <span>
-                  Plafond par défaut 100M dépassé avec FibGPU (Q17 : export temporaire .cockpit-data/tmp/ jusqu&apos;à 1B).
-                </span>
-                <label className="row" style={{ cursor: "pointer" }}>
+              <div className="row">
+                <label className="row">
+                  <span>N :</span>
                   <input
-                    type="checkbox"
-                    checked={allowLargeTmpExport}
-                    onChange={(e) => setAllowLargeTmpExport(e.target.checked)}
+                    type="text"
+                    className="input mono-num"
+                    aria-label="Indice N identités"
+                    aria-invalid={!idNParsed.ok}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={idN}
+                    onChange={(e) => setIdN(e.target.value)}
                   />
-                  <span>
-                    Autoriser l&apos;export temporaire FibGPU jusqu&apos;à 1B (opt-in)
-                  </span>
                 </label>
               </div>
-            </div>
-          )}
 
-          <div>
-            <button
-              type="submit"
-              className="btn btn--primary btn--sm"
-              disabled={submitting || identityBlocked}
-            >
-              Vérifier les identités
-            </button>
+              <div className="row">
+                {(
+                  [
+                    "fibcpu:fast",
+                    "poly:rust",
+                    "fibgpu:cpu-flint",
+                    "fibgpu:cuda-ntt",
+                  ] as TargetID[]
+                ).map((tid) => (
+                  <label key={`id-${tid}`} className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={idTargets.includes(tid)}
+                      onChange={() =>
+                        setIdTargets((prev) =>
+                          prev.includes(tid)
+                            ? prev.filter((x) => x !== tid)
+                            : [...prev, tid],
+                        )
+                      }
+                    />
+                    <span className="mono-num">{tid}</span>
+                  </label>
+                ))}
+              </div>
+
+              <div className="row">
+                {(
+                  ["recurrence", "cassini", "doubling", "divisibility"] as const
+                ).map((idType) => (
+                  <label key={idType} className="check-pill">
+                    <input
+                      type="checkbox"
+                      checked={identities.includes(idType)}
+                      onChange={() =>
+                        setIdentities((prev) =>
+                          prev.includes(idType)
+                            ? prev.filter((x) => x !== idType)
+                            : [...prev, idType],
+                        )
+                      }
+                    />
+                    <span>{idType}</span>
+                  </label>
+                ))}
+              </div>
+
+              {exceedsHardGpuCap && (
+                <div className="banner banner--error" role="alert">
+                  Plafond absolu 1B dépassé pour les identités croisées avec
+                  FibGPU (Q17).
+                </div>
+              )}
+
+              {exceedsDefaultGpuCap && !exceedsHardGpuCap && (
+                <div className="banner banner--warn" role="status">
+                  <div className="stack">
+                    <span>
+                      Plafond par défaut 100M dépassé avec FibGPU (Q17 : export
+                      temporaire .cockpit-data/tmp/ jusqu&apos;à 1B).
+                    </span>
+                    <label className="check-pill">
+                      <input
+                        type="checkbox"
+                        checked={allowLargeTmpExport}
+                        onChange={(e) =>
+                          setAllowLargeTmpExport(e.target.checked)
+                        }
+                      />
+                      <span>
+                        Autoriser l&apos;export temporaire FibGPU jusqu&apos;à
+                        1B (opt-in)
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <button
+                  type="submit"
+                  className="btn btn--primary btn--sm"
+                  disabled={submitting || identityBlocked}
+                >
+                  Vérifier les identités
+                </button>
+              </div>
+            </form>
+
+            {identitiesJobId && (
+              <ActiveJobBar
+                jobId={identitiesJobId}
+                title="Suivi vérification identités"
+                defaultLogsExpanded={true}
+                onJobCompleted={handleIdentitiesCompleted}
+                connectFn={connectFn}
+              />
+            )}
+
+            {identityResults.length > 0 && (
+              <section className="card" aria-label="Résultats identités croisées">
+                <h3 className="card-title">Résultats structurés des identités</h3>
+                <DataTable
+                  caption="Vérification des identités algébriques croisées"
+                  columns={IDENTITY_COLUMNS}
+                  rows={identityResults}
+                  rowKey={(row, idx) => `${row.identity}-${row.n}-${idx}`}
+                />
+              </section>
+            )}
           </div>
-        </form>
-      )}
+        )}
+      </div>
 
       {/* Onglet 3 : Labo sci O(1) */}
-      {activeTab === "sci" && (
-        <form
-          className="card"
-          onSubmit={(e) => void handleRunSciLab(e)}
-          aria-label="Laboratoire sci O(1)"
-        >
-          <h2 className="card-title">Laboratoire sci O(1) (FR-CONF-03)</h2>
-          <div className="row">
-            {SCI_ROUNDING_PRESETS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                className="btn btn--sm"
-                title={preset.note}
-                onClick={() => {
-                  setSciN(preset.n);
-                  setSciPrecision(preset.precision);
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="row">
-            <label className="row">
-              <span>N :</span>
-              <input
-                type="text"
-                className="input mono-num"
-                aria-label="Indice N labo sci"
-                value={sciN}
-                onChange={(e) => setSciN(e.target.value)}
-              />
-            </label>
-            <label className="row">
-              <span>Précision P (1..34) :</span>
-              <input
-                type="number"
-                min={1}
-                max={34}
-                className="input mono-num"
-                aria-label="Précision P labo sci"
-                style={{ width: "74px" }}
-                value={sciPrecision}
-                onChange={(e) => setSciPrecision(Number(e.target.value))}
-              />
-            </label>
-            <button
-              type="submit"
-              className="btn btn--primary btn--sm"
-              disabled={submitting}
+      <div
+        id="conformance-panel-sci"
+        role="tabpanel"
+        aria-labelledby="conformance-tab-sci"
+        className="tabpanel"
+        hidden={activeTab !== "sci"}
+      >
+        {activeTab === "sci" && (
+          <div className="stack">
+            <form
+              className="card"
+              onSubmit={(e) => void handleRunSciLab(e)}
+              aria-label="Laboratoire sci O(1)"
             >
-              Comparer sci inter-modules
-            </button>
+              <h2 className="card-title">Laboratoire sci O(1) (FR-CONF-03)</h2>
+              <div className="row">
+                {SCI_ROUNDING_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="btn btn--sm"
+                    title={preset.note}
+                    onClick={() => {
+                      setSciN(preset.n);
+                      setSciPrecision(preset.precision);
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="row">
+                <label className="row">
+                  <span>N :</span>
+                  <input
+                    type="text"
+                    className="input mono-num"
+                    aria-label="Indice N labo sci"
+                    aria-invalid={!sciNValidation.ok}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={sciN}
+                    onChange={(e) => setSciN(e.target.value)}
+                  />
+                </label>
+                <label className="row">
+                  <span>Précision P (1..34) :</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={34}
+                    className="input mono-num"
+                    aria-label="Précision P labo sci"
+                    value={sciPrecision}
+                    onChange={(e) => setSciPrecision(Number(e.target.value))}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="btn btn--primary btn--sm"
+                  disabled={submitting || !sciNValidation.ok}
+                >
+                  Comparer sci inter-modules
+                </button>
+              </div>
+            </form>
+
+            {sciJobId && (
+              <ActiveJobBar
+                jobId={sciJobId}
+                title="Suivi laboratoire sci O(1)"
+                defaultLogsExpanded={true}
+                onJobCompleted={handleSciCompleted}
+                connectFn={connectFn}
+              />
+            )}
+
+            {(sciParity?.evaluated || sciResults.length > 0) && (
+              <section
+                className="card bp-frame"
+                aria-label="Résultats parité sci O(1)"
+              >
+                {sciParity?.evaluated && (
+                  <div
+                    className={`banner ${sciParity.unanimous ? "banner--ok" : "banner--error"}`}
+                    role={sciParity.unanimous ? "status" : "alert"}
+                  >
+                    <div className="row">
+                      <StatusBadge
+                        variant={
+                          sciParity.unanimous ? "parity_ok" : "parity_fail"
+                        }
+                      />
+                      {sciParity.value && (
+                        <strong className="mono-num">{sciParity.value}</strong>
+                      )}
+                    </div>
+                    {!sciParity.unanimous &&
+                      sciParity.divergent_groups &&
+                      sciParity.divergent_groups.length > 0 && (
+                        <div className="stack gap-1 mono-num text-xs">
+                          {sciParity.divergent_groups.map((grp, idx) => (
+                            <div key={idx}>
+                              [{grp.targets.join(", ")}] → {grp.value}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {sciResults.length > 0 && (
+                  <DataTable
+                    caption="Comparaison notation scientifique sci inter-modules"
+                    columns={SCI_RESULT_COLUMNS}
+                    rows={sciResults}
+                    rowKey={(row) => row.target_id}
+                  />
+                )}
+              </section>
+            )}
           </div>
-        </form>
-      )}
+        )}
+      </div>
 
       {/* Onglet 4 : Inspecteur .fibc/.fibc.zst */}
-      {activeTab === "fibc" && <FibcInspectorView />}
+      <div
+        id="conformance-panel-fibc"
+        role="tabpanel"
+        aria-labelledby="conformance-tab-fibc"
+        className="tabpanel"
+        hidden={activeTab !== "fibc"}
+      >
+        {(mountedTabs.has("fibc") || activeTab === "fibc") && (
+          <FibcInspectorView connectFn={connectFn} />
+        )}
+      </div>
     </div>
   );
 }

@@ -1,8 +1,6 @@
-import { useEffect } from "react";
-import {
-  useCockpitState,
-  type ExpertTabId,
-} from "../hooks/useCockpitState";
+import { useEffect, useState } from "react";
+import { TabList, type TabItem } from "../components/TabList";
+import { useNavUi, type ExpertTabId } from "../hooks/useNavUi";
 import { FibCpuExpertView } from "./FibCpuExpertView";
 import { FibGpuColabView } from "./FibGpuColabView";
 import { FibGpuLocalView } from "./FibGpuLocalView";
@@ -14,15 +12,30 @@ export interface ExpertsViewProps {
   initialTab?: ExpertTabId;
 }
 
-const TABS: Array<{ id: ExpertTabId; label: string }> = [
-  { id: "fibcpu", label: "FibCPU" },
-  { id: "fibgpu-local", label: "FibGPU Local (0 CU)" },
-  { id: "fibgpu-colab", label: "FibGPU Colab (Opt-in)" },
-  { id: "fibpoly", label: "FibPolyglotte" },
+const TABS: readonly TabItem<ExpertTabId>[] = [
+  { id: "fibcpu", label: "FibCPU", controlsId: "experts-panel-fibcpu" },
+  {
+    id: "fibgpu-local",
+    label: "FibGPU Local (0 CU)",
+    controlsId: "experts-panel-fibgpu-local",
+  },
+  {
+    id: "fibgpu-colab",
+    label: "FibGPU Colab (Opt-in)",
+    controlsId: "experts-panel-fibgpu-colab",
+  },
+  {
+    id: "fibpoly",
+    label: "FibPolyglotte",
+    controlsId: "experts-panel-fibpoly",
+  },
 ];
 
 export function ExpertsView({ initialTab }: ExpertsViewProps) {
-  const { expertTab, setExpertTab } = useCockpitState();
+  const { expertTab, setExpertTab } = useNavUi();
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<ExpertTabId>>(
+    () => new Set([initialTab ?? expertTab]),
+  );
 
   useEffect(() => {
     if (initialTab !== undefined) {
@@ -30,10 +43,34 @@ export function ExpertsView({ initialTab }: ExpertsViewProps) {
     }
   }, [initialTab, setExpertTab]);
 
+  useEffect(() => {
+    setMountedTabs((prev) => {
+      if (prev.has(expertTab)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(expertTab);
+      return next;
+    });
+  }, [expertTab]);
+
+  const handleTabChange = (nextTab: ExpertTabId) => {
+    setMountedTabs((prev) => {
+      if (prev.has(nextTab)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(nextTab);
+      return next;
+    });
+    setExpertTab(nextTab);
+  };
+
   return (
     <div className="stack">
       <div className="view-header">
         <div>
+          <span className="bp-section-tag">SEC-03 // EXPERTS</span>
           <h1 className="view-title">Panneaux Experts par module</h1>
           <p className="view-subtitle">
             Accès complet aux options CLI vérifiées de FibCPU, FibGPU (local 0 CU &amp; Colab opt-in) et FibPolyglotte
@@ -41,27 +78,33 @@ export function ExpertsView({ initialTab }: ExpertsViewProps) {
         </div>
       </div>
 
-      <div className="row" role="tablist" aria-label="Onglets experts">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={expertTab === tab.id}
-            className={`btn${expertTab === tab.id ? " btn--primary" : ""}`}
-            onClick={() => setExpertTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+      <TabList
+        idPrefix="experts"
+        ariaLabel="Onglets experts"
+        tabs={TABS}
+        activeId={expertTab}
+        onChange={handleTabChange}
+      />
 
-      <div role="tabpanel">
-        {expertTab === "fibcpu" && <FibCpuExpertView />}
-        {expertTab === "fibgpu-local" && <FibGpuLocalView />}
-        {expertTab === "fibgpu-colab" && <FibGpuColabView />}
-        {expertTab === "fibpoly" && <FibPolyExpertView />}
-      </div>
+      {TABS.map((tab) => {
+        const isActive = expertTab === tab.id;
+        const isMounted = mountedTabs.has(tab.id) || isActive;
+        return (
+          <div
+            key={tab.id}
+            id={tab.controlsId}
+            role="tabpanel"
+            aria-labelledby={`experts-tab-${tab.id}`}
+            className="tabpanel"
+            hidden={!isActive}
+          >
+            {isMounted && tab.id === "fibcpu" && <FibCpuExpertView />}
+            {isMounted && tab.id === "fibgpu-local" && <FibGpuLocalView />}
+            {isMounted && tab.id === "fibgpu-colab" && <FibGpuColabView />}
+            {isMounted && tab.id === "fibpoly" && <FibPolyExpertView />}
+          </div>
+        );
+      })}
     </div>
   );
 }
