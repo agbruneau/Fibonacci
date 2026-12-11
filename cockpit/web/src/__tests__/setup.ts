@@ -103,6 +103,31 @@ if (
   });
 }
 
+if (
+  typeof document !== "undefined" &&
+  typeof Document !== "undefined" &&
+  typeof HTMLElement !== "undefined" &&
+  Object.prototype.toString.call(document.createElement("search")) ===
+    "[object HTMLUnknownElement]"
+) {
+  const nativeCreateElement = Document.prototype.createElement;
+  Document.prototype.createElement = function createElementWithSearchShim(
+    this: Document,
+    tagName: string,
+    options?: ElementCreationOptions,
+  ) {
+    const el = nativeCreateElement.call(this, tagName, options);
+    if (
+      typeof tagName === "string" &&
+      tagName.toLowerCase() === "search" &&
+      Object.prototype.toString.call(el) === "[object HTMLUnknownElement]"
+    ) {
+      Object.setPrototypeOf(el, HTMLElement.prototype);
+    }
+    return el;
+  } as typeof Document.prototype.createElement;
+}
+
 afterEach(() => {
   openModalDialogs.length = 0;
   cleanup();

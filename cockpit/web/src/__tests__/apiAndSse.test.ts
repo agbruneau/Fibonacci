@@ -168,7 +168,13 @@ describe("Task 13: REST client, uint64 string integrity & ReadableStream SSE cli
       ),
     );
 
-    const clickedAnchors: Array<{ href: string; download: string }> = [];
+    const clickedAnchors: Array<{
+      href: string;
+      download: string;
+      hidden: boolean;
+      rel: string;
+      styleAttr: string | null;
+    }> = [];
     const origCreateElement = document.createElement.bind(document);
     vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
       const el = origCreateElement(tagName);
@@ -177,6 +183,9 @@ describe("Task 13: REST client, uint64 string integrity & ReadableStream SSE cli
           clickedAnchors.push({
             href: (el as HTMLAnchorElement).getAttribute("href") ?? "",
             download: (el as HTMLAnchorElement).download,
+            hidden: (el as HTMLAnchorElement).hidden,
+            rel: (el as HTMLAnchorElement).rel,
+            styleAttr: (el as HTMLAnchorElement).getAttribute("style"),
           });
         });
       }
@@ -192,6 +201,15 @@ describe("Task 13: REST client, uint64 string integrity & ReadableStream SSE cli
     expect(clickedAnchors[0]!.href).not.toContain("secret_master_token_256bit");
     expect(clickedAnchors[0]!.href).not.toContain("token=");
     expect(clickedAnchors[0]!.download).toBe("fib_10B.fibc");
+    expect(clickedAnchors[0]!.hidden).toBe(true);
+    expect(clickedAnchors[0]!.rel).toBe("noopener");
+    expect(clickedAnchors[0]!.styleAttr).toBeNull();
+  });
+
+  it("jsdom_recognizes_native_search_landmark_as_html_element", () => {
+    const searchEl = document.createElement("search");
+    expect(Object.prototype.toString.call(searchEl)).toBe("[object HTMLElement]");
+    expect(searchEl.tagName).toBe("SEARCH");
   });
 
   it("sse_uses_fetch_readable_stream_and_parses_chunked_frames", async () => {
