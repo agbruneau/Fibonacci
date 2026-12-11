@@ -2,7 +2,9 @@ package telemetry_test
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,12 +14,14 @@ import (
 
 type fakeActivityState struct {
 	heavy atomic.Bool
+	bench atomic.Bool
 	cuda  atomic.Bool
 	flint atomic.Bool
 	any   atomic.Bool
 }
 
 func (f *fakeActivityState) IsHeavyRAMHeld() bool    { return f.heavy.Load() }
+func (f *fakeActivityState) IsBenchmarkActive() bool { return f.bench.Load() }
 func (f *fakeActivityState) HasActiveCUDAJob() bool  { return f.cuda.Load() }
 func (f *fakeActivityState) HasActiveFlintJob() bool { return f.flint.Load() }
 func (f *fakeActivityState) HasActiveAnyJob() bool   { return f.any.Load() }
@@ -129,20 +133,26 @@ func TestTelemetryCadenceAndWSLThrottle(t *testing.T) {
 	}
 }
 
-func TestTelemetryThrottlesDuringHeavyRamMu(t *testing.T) {
+func TestTelemetryThrottlesDuringBenchmark(t *testing.T) {
 	state := &fakeActivityState{}
 	state.any.Store(true)
 	state.cuda.Store(true)
-	state.heavy.Store(true) // heavyRamMu active (benchmark/calibration)
+	state.flint.Store(true)
+	state.heavy.Store(true)
+	state.bench.Store(true) // benchmark/calibration active (P6)
 
-	var hostCalls, gpuCalls atomic.Int32
+	var hostCalls, gpuCalls, wslCalls atomic.Int32
 	svc := telemetry.NewServiceWithOptions(state, telemetry.Options{
 		IdleInterval:   200 * time.Millisecond,
 		ActiveInterval: 25 * time.Millisecond,
-		WSLInterval:    500 * time.Millisecond,
+		WSLInterval:    50 * time.Millisecond,
 		HostProbe: func(ctx context.Context) (telemetry.HostSample, error) {
 			hostCalls.Add(1)
 			return telemetry.HostSample{CPUPct: 95, RAMUsedBytes: "100", RAMTotalBytes: "200"}, nil
+		},
+		WSLProbe: func(ctx context.Context) (string, error) {
+			wslCalls.Add(1)
+			return "4096", nil
 		},
 		GPUProbe: func(ctx context.Context) (telemetry.GPUSample, error) {
 			gpuCalls.Add(1)
@@ -159,12 +169,153 @@ func TestTelemetryThrottlesDuringHeavyRamMu(t *testing.T) {
 	time.Sleep(260 * time.Millisecond)
 	unsub()
 
-	// Under heavyRamMu, cadence drops to IdleInterval (200 ms -> <= 3 polls in 260 ms) and nvidia-smi is suspended (0 calls).
+	// Under benchmark, cadence drops to IdleInterval (200 ms -> <= 3 polls in 260 ms) and nvidia-smi/WSL are suspended (0 calls).
 	if hostCalls.Load() > 3 {
-		t.Fatalf("expected host polling throttled to idle cadence under heavyRamMu, got %d calls in 260ms", hostCalls.Load())
+		t.Fatalf("expected host polling throttled to idle cadence under benchmark, got %d calls in 260ms", hostCalls.Load())
 	}
 	if gpuCalls.Load() != 0 {
-		t.Fatalf("expected nvidia-smi suspended under heavyRamMu (RF-BE-09, P6), got %d calls", gpuCalls.Load())
+		t.Fatalf("expected nvidia-smi suspended under benchmark (RF-BE-09, P6), got %d calls", gpuCalls.Load())
+	}
+	if wslCalls.Load() != 0 {
+		t.Fatalf("expected WSL probe suspended under benchmark (P6), got %d calls", wslCalls.Load())
+	}
+}
+
+func TestTelemetryKeepsGPUActiveAtIdleIntervalDuringNonBenchmarkHeavyRAM(t *testing.T) {
+	state := &fakeActivityState{}
+	state.any.Store(true)
+	state.cuda.Store(true)
+	state.heavy.Store(true)
+	state.bench.Store(false) // interactive CUDA N>=1B run (non-benchmark)
+
+	var hostCalls, gpuCalls atomic.Int32
+	svc := telemetry.NewServiceWithOptions(state, telemetry.Options{
+		IdleInterval:   150 * time.Millisecond,
+		ActiveInterval: 25 * time.Millisecond,
+		HostProbe: func(ctx context.Context) (telemetry.HostSample, error) {
+			hostCalls.Add(1)
+			return telemetry.HostSample{CPUPct: 50, RAMUsedBytes: "100", RAMTotalBytes: "200"}, nil
+		},
+		GPUProbe: func(ctx context.Context) (telemetry.GPUSample, error) {
+			gpuCalls.Add(1)
+			return telemetry.GPUSample{Name: "RTX 5080", UtilPct: 92}, nil
+		},
+	})
+	defer svc.Close()
+
+	ch, unsub := svc.Subscribe()
+	go func() {
+		for range ch {
+		}
+	}()
+	time.Sleep(240 * time.Millisecond)
+	unsub()
+
+	if hostCalls.Load() > 3 {
+		t.Fatalf("expected idle cadence under HeavyRAM non-benchmark, got %d host calls", hostCalls.Load())
+	}
+	if gpuCalls.Load() == 0 {
+		t.Fatalf("expected telemetry.gpu to remain active at IdleInterval during non-benchmark HeavyRAM CUDA run, got 0 calls")
+	}
+}
+
+func TestTelemetryDeliversInitialSnapshotToSecondSubscriber(t *testing.T) {
+	state := &fakeActivityState{}
+	state.any.Store(true)
+	state.cuda.Store(true)
+
+	svc := telemetry.NewServiceWithOptions(state, telemetry.Options{
+		IdleInterval:   2 * time.Second,
+		ActiveInterval: 2 * time.Second,
+		HostProbe: func(ctx context.Context) (telemetry.HostSample, error) {
+			return telemetry.HostSample{CPUPct: 15, RAMUsedBytes: "100", RAMTotalBytes: "200"}, nil
+		},
+		GPUProbe: func(ctx context.Context) (telemetry.GPUSample, error) {
+			return telemetry.GPUSample{Name: "RTX 5080", UtilPct: 40}, nil
+		},
+	})
+	defer svc.Close()
+
+	svc.EmitLocks(map[string]any{"gpu_local_held": true, "cpu_used": 1})
+
+	ch1, unsub1 := svc.Subscribe()
+	defer unsub1()
+
+	// Drain initial events on subscriber 1 so caches are populated.
+	seenHost1 := false
+	seenGPU1 := false
+	deadline := time.After(2 * time.Second)
+	for !(seenHost1 && seenGPU1) {
+		select {
+		case ev := <-ch1:
+			if ev.Type == "telemetry.host" {
+				raw, err := json.Marshal(ev.Payload)
+				if err != nil {
+					t.Fatalf("marshal HostSample: %v", err)
+				}
+				if !strings.Contains(string(raw), `"wsl_mem_avail_bytes":"0"`) {
+					t.Fatalf("HostSample JSON missing wsl_mem_avail_bytes:\"0\": %s", string(raw))
+				}
+				seenHost1 = true
+			}
+			if ev.Type == "telemetry.gpu" {
+				seenGPU1 = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for initial host/gpu snapshots on sub1")
+		}
+	}
+
+	// Second subscriber joins while IdleInterval=2s; must immediately receive cached host, gpu, locks.
+	ch2, unsub2 := svc.Subscribe()
+	defer unsub2()
+
+	got := map[string]bool{}
+	fastDeadline := time.After(300 * time.Millisecond)
+	for len(got) < 3 {
+		select {
+		case ev := <-ch2:
+			got[ev.Type] = true
+		case <-fastDeadline:
+			t.Fatalf("second subscriber did not immediately receive initial snapshots, got=%v", got)
+		}
+	}
+	for _, want := range []string{"telemetry.host", "telemetry.gpu", "locks.updated"} {
+		if !got[want] {
+			t.Errorf("second subscriber missing cached %q event", want)
+		}
+	}
+}
+
+func TestTelemetryEmitsLocksUpdatedEvent(t *testing.T) {
+	svc := telemetry.NewServiceWithOptions(nil, telemetry.Options{
+		IdleInterval:   2 * time.Second,
+		ActiveInterval: 2 * time.Second,
+		HostProbe: func(ctx context.Context) (telemetry.HostSample, error) {
+			return telemetry.HostSample{CPUPct: 1, RAMUsedBytes: "10", RAMTotalBytes: "20"}, nil
+		},
+	})
+	defer svc.Close()
+
+	ch, unsub := svc.Subscribe()
+	defer unsub()
+
+	svc.EmitLocks(map[string]any{"heavy_ram_held": true, "cpu_capacity": 4})
+
+	timeout := time.After(1 * time.Second)
+	for {
+		select {
+		case ev := <-ch:
+			if ev.Type == "locks.updated" {
+				m, ok := ev.Payload.(map[string]any)
+				if !ok || m["heavy_ram_held"] != true {
+					t.Fatalf("unexpected locks.updated payload: %#v", ev.Payload)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatalf("timed out waiting for locks.updated event")
+		}
 	}
 }
 

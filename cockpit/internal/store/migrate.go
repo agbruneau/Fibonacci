@@ -146,6 +146,9 @@ func MigrateJSONLToSQLite(dataDir string, dst *SQLiteStore) (MigrateStats, error
 	if dst.closed {
 		return stats, ErrStoreClosed
 	}
+	if err := dst.flushPendingLogsLocked(); err != nil {
+		return stats, err
+	}
 
 	tx, err := dst.db.Begin()
 	if err != nil {
@@ -266,6 +269,7 @@ func MigrateJSONLToSQLite(dataDir string, dst *SQLiteStore) (MigrateStats, error
 		return stats, fmt.Errorf("store: commit migration tx: %w", err)
 	}
 	committed = true
+	clear(dst.logBudgets)
 	return stats, nil
 }
 

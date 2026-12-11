@@ -49,12 +49,12 @@ type rawVerifyJSON struct {
 	VerifyMS             float64 `json:"verify_ms"`
 }
 
-// VerifyFile invokes native `fibgpu(.exe) verify [--parity] --json <path>`.
+// VerifyFile invokes native `fibgpu(.exe) verify [--parity] [--no-fibcpu] --json <path>`.
 // Under Windows (K01/Q05), if <path> is a .fibc.zst stream and `zstd` is not
 // available on PATH, it transparently decompresses in O(1) RAM via pure-Go
 // fibcapi.DecompressZstdToFile into `.cockpit-data/tmp/`, verifies the
 // decompressed file, and deletes the temporary file in defer.
-func (a *Adapter) VerifyFile(ctx context.Context, path string, parity bool) (VerifyOutput, error) {
+func (a *Adapter) VerifyFile(ctx context.Context, path string, parity, noFibCPU bool) (VerifyOutput, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -104,6 +104,9 @@ func (a *Adapter) VerifyFile(ctx context.Context, path string, parity bool) (Ver
 	args := []string{"verify", "--json"}
 	if parity {
 		args = append(args, "--parity")
+	}
+	if noFibCPU {
+		args = append(args, "--no-fibcpu")
 	}
 	args = append(args, verifyPath)
 

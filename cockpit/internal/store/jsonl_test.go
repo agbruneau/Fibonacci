@@ -798,6 +798,121 @@ func TestJSONLStoreRecordsByScaleAndHistoryCursorPagination(t *testing.T) {
 	}
 }
 
+func TestJSONLStoreReloadsRotatedBakArchivesBeforeActiveRuns(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	st, err := store.OpenJSONLWithOptions(dir, store.JSONLOptions{
+		RotationMaxBytes:   50 << 20,
+		RotationMaxEntries: 2,
+	})
+	if err != nil {
+		t.Fatalf("OpenJSONLWithOptions: %v", err)
+	}
+
+	baseTime := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+
+	// Job 1 (archived in 1st .bak): sets 1M record and 1.25 CU, then later updated in active runs.jsonl.
+	j1 := config.JobRecord{
+		ID:           store.NewUUIDv7(),
+		Kind:         config.JobKindRun,
+		State:        config.JobStateRunning,
+		CreatedAt:    baseTime.Format(time.RFC3339Nano),
+		Request:      config.RunRequest{Mode: "single", N: "1000000", Targets: []runner.TargetID{"fibcpu:fast"}, Format: "bin"},
+		Results:      []config.TargetExecutionResult{{TargetID: "fibcpu:fast", Status: config.JobStateSucceeded, ComputeMS: floatPtr(2.5), WallMS: 5.0}},
+		TotalCUDelta: 0.50,
+	}
+	// Job 2 (archived in 1st .bak): Colab CU delta 1.25.
+	j2 := config.JobRecord{
+		ID:           store.NewUUIDv7(),
+		Kind:         config.JobKindRun,
+		State:        config.JobStateSucceeded,
+		CreatedAt:    baseTime.Add(1 * time.Minute).Format(time.RFC3339Nano),
+		FinishedAt:   baseTime.Add(2 * time.Minute).Format(time.RFC3339Nano),
+		Request:      config.RunRequest{Mode: "single", N: "10000000", Targets: []runner.TargetID{config.TargetColabCudaNTT}, Format: "bin"},
+		Results:      []config.TargetExecutionResult{{TargetID: config.TargetColabCudaNTT, Status: config.JobStateSucceeded, ComputeMS: floatPtr(10.0), WallMS: 20.0, CUDelta: 1.25}},
+		TotalCUDelta: 1.25,
+	}
+	// Job 3 triggers rotation (> 2 entries): goes into 1st .bak right before rotation!
+	j3 := config.JobRecord{
+		ID:         store.NewUUIDv7(),
+		Kind:       config.JobKindRun,
+		State:      config.JobStateSucceeded,
+		CreatedAt:  baseTime.Add(3 * time.Minute).Format(time.RFC3339Nano),
+		FinishedAt: baseTime.Add(4 * time.Minute).Format(time.RFC3339Nano),
+		Request:    config.RunRequest{Mode: "single", N: "1000000", Targets: []runner.TargetID{"fibgpu:cpu-flint"}, Format: "bin"},
+		Results:    []config.TargetExecutionResult{{TargetID: "fibgpu:cpu-flint", Status: config.JobStateSucceeded, ComputeMS: floatPtr(1.2), WallMS: 4.0}},
+	}
+	// Job 4 written to active runs.jsonl after rotation, plus update to j1 state -> succeeded.
+	j1Updated := j1
+	j1Updated.State = config.JobStateSucceeded
+	j1Updated.FinishedAt = baseTime.Add(5 * time.Minute).Format(time.RFC3339Nano)
+	j4 := config.JobRecord{
+		ID:           store.NewUUIDv7(),
+		Kind:         config.JobKindRun,
+		State:        config.JobStateSucceeded,
+		CreatedAt:    baseTime.Add(6 * time.Minute).Format(time.RFC3339Nano),
+		FinishedAt:   baseTime.Add(7 * time.Minute).Format(time.RFC3339Nano),
+		Request:      config.RunRequest{Mode: "single", N: "10000000", Targets: []runner.TargetID{"fibcpu:fast"}, Format: "bin"},
+		Results:      []config.TargetExecutionResult{{TargetID: "fibcpu:fast", Status: config.JobStateSucceeded, ComputeMS: floatPtr(11.0), WallMS: 14.0}},
+		TotalCUDelta: 0.75,
+	}
+
+	for _, j := range []config.JobRecord{j1, j2, j3, j1Updated, j4} {
+		if err := st.SaveJob(j); err != nil {
+			t.Fatalf("SaveJob(%s): %v", j.ID, err)
+		}
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	baks, err := filepath.Glob(filepath.Join(dir, "runs-*.jsonl.bak"))
+	if err != nil || len(baks) < 1 {
+		t.Fatalf("expected rotated .bak file(s), got %v (err=%v)", baks, err)
+	}
+
+	// Reopen and verify all 4 unique jobs, updated j1 state, Records(), and CumulatedCUDelta survived.
+	st2, err := store.OpenJSONL(dir)
+	if err != nil {
+		t.Fatalf("reopen JSONLStore: %v", err)
+	}
+	defer st2.Close()
+
+	page, err := st2.QueryHistory(store.HistoryFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("QueryHistory after reopen: %v", err)
+	}
+	if page.Total != 4 {
+		t.Fatalf("QueryHistory total after reopen = %d, want 4", page.Total)
+	}
+
+	got1, ok, err := st2.GetJob(j1.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetJob(j1) after reopen: ok=%v err=%v", ok, err)
+	}
+	if got1.State != config.JobStateSucceeded {
+		t.Fatalf("j1 state after reopen = %q, want succeeded (active runs.jsonl must override .bak)", got1.State)
+	}
+
+	recs, err := st2.Records()
+	if err != nil {
+		t.Fatalf("Records after reopen: %v", err)
+	}
+	if len(recs) != 2 || recs[0].Scale != "1M" || recs[0].BestTarget != "fibgpu:cpu-flint" || recs[1].Scale != "10M" {
+		t.Fatalf("Records after reopen = %+v, want [1M fibgpu:cpu-flint, 10M fibcpu:fast]", recs)
+	}
+
+	cu, err := st2.CumulatedCUDelta(time.Time{})
+	if err != nil {
+		t.Fatalf("CumulatedCUDelta after reopen: %v", err)
+	}
+	// 0.50 (j1) + 1.25 (j2) + 0.75 (j4) = 2.50
+	if cu < 2.49 || cu > 2.51 {
+		t.Fatalf("CumulatedCUDelta after reopen = %v, want 2.50", cu)
+	}
+}
+
 func TestJSONLStoreLogCapPerTarget(t *testing.T) {
 	t.Parallel()
 

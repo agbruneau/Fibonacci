@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/preflight"
@@ -454,11 +457,12 @@ func (s *Service) Run(
 ) (config.TargetExecutionResult, error) {
 	if s.fibgpuBin == "" {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       config.JobStateFailed,
-			ErrorCode:    config.ErrBinaryMissing,
-			ErrorMessage: "binaire fibgpu introuvable",
-			ExitCode:     -1,
+			TargetID:         target,
+			Status:           config.JobStateFailed,
+			ErrorCode:        config.ErrBinaryMissing,
+			ErrorMessage:     "binaire fibgpu introuvable",
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}, ErrBinaryMissing
 	}
 
@@ -475,11 +479,12 @@ func (s *Service) Run(
 
 	if req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       config.JobStateFailed,
-			ErrorCode:    config.ErrColabDisabled,
-			ErrorMessage: "opt-in Colab explicite (confirmed_cu_optin) requis",
-			ExitCode:     2,
+			TargetID:         target,
+			Status:           config.JobStateFailed,
+			ErrorCode:        config.ErrColabDisabled,
+			ErrorMessage:     "opt-in Colab explicite (confirmed_cu_optin) requis",
+			ExitCode:         2,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionOpenColabOptIn},
 		}, ErrColabDisabled
 	}
 
@@ -603,27 +608,31 @@ func (s *Service) Run(
 
 	if DetectEXT024(execRes.StderrTail) {
 		return config.TargetExecutionResult{
-			TargetID:       target,
-			Status:         config.JobStateFailed,
-			ErrorCode:      config.ErrColabAuth,
-			ErrorMessage:   "identifiants ADC Google Colab absents ou expirés (EXT-02.4)",
-			ExitCode:       execRes.ExitCode,
-			CommandPreview: preview,
-			WallMS:         float64(execRes.Duration.Milliseconds()),
+			TargetID:         target,
+			Status:           config.JobStateFailed,
+			ErrorCode:        config.ErrColabAuth,
+			ErrorMessage:     "identifiants ADC Google Colab absents ou expirés (EXT-02.4)",
+			ExitCode:         execRes.ExitCode,
+			CommandPreview:   preview,
+			WallMS:           float64(execRes.Duration.Milliseconds()),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionOpenColabDoctor},
+			StderrExcerpt:    buildColabStderrExcerpt(execRes.StderrTail),
 		}, authColabError(execRes.StderrTail)
 	}
 
 	if runErr != nil || execRes.ExitCode != 0 {
-		code, status, maxSuppN, msg := classifyColabRunFailure(ctx, engine, execRes, runErr)
+		code, status, maxSuppN, msg, actions := classifyColabRunFailure(ctx, engine, execRes, runErr)
 		return config.TargetExecutionResult{
-			TargetID:       target,
-			Status:         status,
-			ErrorCode:      code,
-			ErrorMessage:   msg,
-			ExitCode:       execRes.ExitCode,
-			CommandPreview: preview,
-			WallMS:         float64(execRes.Duration.Milliseconds()),
-			MaxSupportedN:  maxSuppN,
+			TargetID:         target,
+			Status:           status,
+			ErrorCode:        code,
+			ErrorMessage:     msg,
+			ExitCode:         execRes.ExitCode,
+			CommandPreview:   preview,
+			WallMS:           float64(execRes.Duration.Milliseconds()),
+			MaxSupportedN:    maxSuppN,
+			SuggestedActions: actions,
+			StderrExcerpt:    buildColabStderrExcerpt(execRes.StderrTail),
 		}, nil
 	}
 
@@ -672,6 +681,13 @@ func (s *Service) Run(
 		errCode = config.ErrVerifyFailed
 	}
 
+	var exportFileID string
+	if exportPath != "" {
+		if info, statErr := os.Stat(exportPath); statErr == nil && !info.IsDir() {
+			exportFileID = filepath.Base(exportPath)
+		}
+	}
+
 	return config.TargetExecutionResult{
 		TargetID:       target,
 		Status:         status,
@@ -694,7 +710,8 @@ func (s *Service) Run(
 			DoublingOK:           &doubling,
 			FibCPUCrossCheck:     parsed.FibCPUCrossCheck,
 		},
-		CUDelta: parsed.CUDelta,
+		CUDelta:      parsed.CUDelta,
+		ExportFileID: exportFileID,
 	}, nil
 }
 
@@ -899,6 +916,7 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 	return BenchOutput{
 		Campaign: config.BenchmarkCampaignResult{
 			JobID:     jobID,
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			GitCommit: req.GitCommit,
 			GitDirty:  req.GitDirty,
 			Warmup:    raw.Warmup,
@@ -1005,47 +1023,60 @@ func mapCommandError(ctx context.Context, res proc.ExecResult, err error) *Colab
 	}
 }
 
-func classifyColabRunFailure(ctx context.Context, engine string, res proc.ExecResult, err error) (code config.ErrorCode, status string, maxSupportedN string, msg string) {
+func buildColabStderrExcerpt(stderr string) string {
+	cleaned := proc.RedactSecrets(strings.TrimSpace(stderr))
+	const maxBytes = 1024
+	if len(cleaned) <= maxBytes {
+		return cleaned
+	}
+	trimmed := cleaned[len(cleaned)-maxBytes:]
+	for len(trimmed) > 0 && !utf8.ValidString(trimmed) {
+		trimmed = trimmed[1:]
+	}
+	return trimmed
+}
+
+func classifyColabRunFailure(ctx context.Context, engine string, res proc.ExecResult, err error) (code config.ErrorCode, status string, maxSupportedN string, msg string, actions []config.ErrorActionID) {
 	if res.Canceled || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) || res.ExitCode == 130 {
-		return config.ErrCanceled, config.JobStateCanceled, "", "exécution Colab annulée"
+		return config.ErrCanceled, config.JobStateCanceled, "", "exécution Colab annulée", nil
 	}
 	if res.TimedOut || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || res.ExitCode == 5 {
-		return config.ErrTimeout, config.JobStateTimedOut, "", "délai dépassé sur Colab"
+		return config.ErrTimeout, config.JobStateTimedOut, "", "délai dépassé sur Colab", []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN}
 	}
 	if res.ExitCode == 3 {
-		return config.ErrVerifyFailed, config.JobStateVerifyFailed, "", firstErrorLine(res.StderrTail, "échec de vérification Colab")
+		return config.ErrVerifyFailed, config.JobStateVerifyFailed, "", firstErrorLine(res.StderrTail, "échec de vérification Colab"), nil
 	}
 
 	low := strings.ToLower(res.StderrTail)
 	if isAuthFailureStderr(res.StderrTail) {
-		return config.ErrColabAuth, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'authentification Google Colab")
+		return config.ErrColabAuth, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'authentification Google Colab"), []config.ErrorActionID{config.ErrorActionOpenColabDoctor}
 	}
 	if isRateLimitStderr(low) {
-		return config.ErrColabRateLimit, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "limite de sessions GPU Colab atteinte (412/429/503)")
+		return config.ErrColabRateLimit, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "limite de sessions GPU Colab atteinte (412/429/503)"), []config.ErrorActionID{config.ErrorActionColabStopAll}
 	}
 	if strings.Contains(low, "allow-slow-fp64") {
-		return config.ErrSlowFP64, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "FP64 lent : --allow-slow-fp64 requis")
+		return config.ErrSlowFP64, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "FP64 lent : --allow-slow-fp64 requis"), []config.ErrorActionID{config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT}
 	}
 	// K15 differentiated OOM handling: only cuda-ntt emits max_supported_n=.
 	if engine == "cuda-ntt" {
 		if m := reMaxSupportedN.FindStringSubmatch(res.StderrTail); len(m) == 2 {
-			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstErrorLine(res.StderrTail, "VRAM GPU insuffisante (cuda-ntt)")
+			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstErrorLine(res.StderrTail, "VRAM GPU insuffisante (cuda-ntt)"), []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN, config.ErrorActionUseLargerColabGPU}
 		}
 	}
 	if reRequestedVRAM.MatchString(res.StderrTail) || strings.Contains(low, "vram") || strings.Contains(low, "out of memory") {
-		return config.ErrPreflightVRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "VRAM GPU insuffisante")
+		return config.ErrPreflightVRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "VRAM GPU insuffisante"), []config.ErrorActionID{config.ErrorActionSwitchCudaNTT, config.ErrorActionUseLargerColabGPU}
 	}
 	if strings.Contains(low, "memavail") || strings.Contains(low, "ram") {
-		return config.ErrPreflightRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "RAM VM insuffisante")
+		return config.ErrPreflightRAM, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "RAM VM insuffisante"), []config.ErrorActionID{config.ErrorActionReduceN, config.ErrorActionAdjustThreads}
 	}
 	if res.ExitCode == 2 {
-		return config.ErrUsage, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'usage fibgpu")
+		return config.ErrUsage, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "erreur d'usage fibgpu"), nil
 	}
 	fallback := "échec d'exécution fibgpu colab"
 	if err != nil {
 		fallback = err.Error()
 	}
-	return config.ErrRuntimeIO, config.JobStateFailed, "", firstErrorLine(res.StderrTail, fallback)
+	return config.ErrRuntimeIO, config.JobStateFailed, "", firstErrorLine(res.StderrTail, fallback), nil
 }
 
 func isRateLimitStderr(low string) bool {

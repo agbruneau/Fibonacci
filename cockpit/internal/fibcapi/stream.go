@@ -248,6 +248,14 @@ func InspectStream(ctx context.Context, r io.Reader, opts InspectOptions) (confi
 	endIdx := startIdx + pageSize
 	pageFrames := make([]config.FibcFrameDTO, 0, min(pageSize, 16))
 
+	var (
+		lastSummary      fibc.FrameSummary
+		lastHdr          [fibc.HeaderSize]byte
+		lastOffPageF0    bool
+		lastInPageFrame  *config.FibcFrameDTO
+		hasLastFrameInfo bool
+	)
+
 	var hdr [fibc.HeaderSize]byte
 	for {
 		nh, err := io.ReadFull(streamReader, hdr[:])
@@ -279,8 +287,10 @@ func InspectStream(ctx context.Context, r io.Reader, opts InspectOptions) (confi
 		}
 
 		var summary fibc.FrameSummary
+		offPageF0 := false
 		if numLimbs == 0 && !inPage {
 			// Fast path for off-page F(0) frames (24-byte header already validated and hashed into streamHash).
+			offPageF0 = true
 			summary = fibc.FrameSummary{
 				N:         n,
 				Bitlen:    bitlen,
@@ -305,12 +315,21 @@ func InspectStream(ctx context.Context, r io.Reader, opts InspectOptions) (confi
 		totalFrames++
 		totalBytes += byteCount
 
+		lastSummary = summary
+		lastHdr = hdr
+		lastOffPageF0 = offPageF0
+		hasLastFrameInfo = true
+
 		if inPage {
 			dto, err := buildFrameDTO(summary, precision)
 			if err != nil {
 				return config.FibcInspectResponse{}, fmt.Errorf("frame %d (n=%d): %w", frameIndex, n, err)
 			}
 			pageFrames = append(pageFrames, dto)
+			dtoCopy := dto
+			lastInPageFrame = &dtoCopy
+		} else {
+			lastInPageFrame = nil
 		}
 
 		pr.maybeEmit(false)
@@ -323,6 +342,20 @@ func InspectStream(ctx context.Context, r io.Reader, opts InspectOptions) (confi
 	// Emit final progress update so fast streams still trigger the callback once with exact totals.
 	pr.maybeEmit(true)
 
+	var lastFrameDTO *config.FibcFrameDTO
+	if lastInPageFrame != nil {
+		lastFrameDTO = lastInPageFrame
+	} else if hasLastFrameInfo {
+		if lastOffPageF0 {
+			lastSummary.SHA256 = sha256.Sum256(lastHdr[:])
+		}
+		dto, err := buildFrameDTO(lastSummary, precision)
+		if err != nil {
+			return config.FibcInspectResponse{}, fmt.Errorf("last frame (n=%d): %w", lastSummary.N, err)
+		}
+		lastFrameDTO = &dto
+	}
+
 	var sum [32]byte
 	streamHash.Sum(sum[:0])
 
@@ -334,6 +367,7 @@ func InspectStream(ctx context.Context, r io.Reader, opts InspectOptions) (confi
 		Page:          page,
 		PageSize:      pageSize,
 		Frames:        pageFrames,
+		LastFrame:     lastFrameDTO,
 	}, nil
 }
 
@@ -366,18 +400,19 @@ func buildFrameDTO(summary fibc.FrameSummary, precision int) (config.FibcFrameDT
 		topLimbs[i] = config.FormatUint64Hex(limb)
 	}
 
-	// VerifyResidues validates all 8 default primes; per-prime expected values are
-	// populated individually so the UI can display green/red status per challenge prime.
-	_ = fibc.VerifyResidues(summary.N, fibc.DefaultPrimes[:], summary.Residues)
-	residues := make([]config.ResidueCheckDTO, len(fibc.DefaultPrimes))
-	for i, p := range fibc.DefaultPrimes {
-		expected, _ := fibc.FastDoublingModPairUint64(summary.N, p)
-		actual := summary.Residues[i]
-		residues[i] = config.ResidueCheckDTO{
-			Prime:    config.FormatUint64Decimal(p),
-			Actual:   config.FormatUint64Decimal(actual),
-			Expected: config.FormatUint64Decimal(expected),
-			OK:       actual == expected,
+	// Compute per-prime expected modular residues once so the UI can display green/red status per challenge prime.
+	var residues []config.ResidueCheckDTO
+	if len(summary.Residues) == len(fibc.DefaultPrimes) {
+		residues = make([]config.ResidueCheckDTO, len(fibc.DefaultPrimes))
+		for i, p := range fibc.DefaultPrimes {
+			expected, _ := fibc.FastDoublingModPairUint64(summary.N, p)
+			actual := summary.Residues[i]
+			residues[i] = config.ResidueCheckDTO{
+				Prime:    config.FormatUint64Decimal(p),
+				Actual:   config.FormatUint64Decimal(actual),
+				Expected: config.FormatUint64Decimal(expected),
+				OK:       actual == expected,
+			}
 		}
 	}
 

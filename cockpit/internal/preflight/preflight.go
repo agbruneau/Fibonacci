@@ -30,6 +30,60 @@ type PreflightResult struct {
 	RequiredLocks  []string              `json:"required_locks"`
 }
 
+// BenchmarkPreflightInput carries the benchmark parameters validated by EvaluateBenchmark
+// without introducing an import dependency on internal/scheduler.
+type BenchmarkPreflightInput struct {
+	Targets          []runner.TargetID      `json:"targets"`
+	Scales           []string               `json:"scales"`
+	Format           string                 `json:"format,omitempty"`
+	Precision        int                    `json:"precision,omitempty"`
+	TimeoutSec       int                    `json:"timeout_sec,omitempty"`
+	OverrideWarnings bool                   `json:"override_warnings,omitempty"`
+	FibGPU           *config.FibGPUOptions  `json:"fibgpu,omitempty"`
+	FibCPU           *config.FibCPUOptions  `json:"fibcpu,omitempty"`
+	FibPoly          *config.FibPolyOptions `json:"fibpoly,omitempty"`
+}
+
+// EvaluateBenchmark performs full static + dynamic preflight validation for a multi-scale
+// benchmark campaign (max(scales), binary availability, K14, WSL RAM, GPU VRAM/FP64,
+// MaxPolyTermN, K08/K11 override_warnings, SEC-CU-01, CU budget, and fail-fast mixed Colab options).
+func EvaluateBenchmark(
+	in BenchmarkPreflightInput,
+	env discovery.EnvSnapshot,
+	cfg config.Config,
+	cumulatedCU float64,
+) PreflightResult {
+	if len(in.Scales) == 0 {
+		return reject(http.StatusUnprocessableEntity, config.ErrUsage, "scales",
+			"au moins une échelle N doit être fournie")
+	}
+	var maxN uint64
+	for _, raw := range in.Scales {
+		n, err := ParseUint64Strict(raw)
+		if err != nil {
+			return reject(http.StatusUnprocessableEntity, config.ErrUsage, "scales",
+				fmt.Sprintf("échelle N invalide %q : %v", raw, err))
+		}
+		if n > maxN {
+			maxN = n
+		}
+	}
+
+	req := config.RunRequest{
+		Mode:             "single",
+		N:                config.FormatUint64Decimal(maxN),
+		Targets:          in.Targets,
+		Format:           in.Format,
+		Precision:        in.Precision,
+		TimeoutSec:       in.TimeoutSec,
+		OverrideWarnings: in.OverrideWarnings,
+		FibCPU:           in.FibCPU,
+		FibPoly:          in.FibPoly,
+		FibGPU:           in.FibGPU,
+	}
+	return EvaluateDynamic(req, env, cfg, cumulatedCU)
+}
+
 // EvaluateStatic performs synchronous static validation (grammars, D2 rules, K02/K05/K06/K08/K11/K13,
 // and SEC-CU-01 double barrier) without querying live host telemetry.
 func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
@@ -39,15 +93,15 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 	}
 
 	var (
-		hasFibCPU    bool
-		hasPoly      bool
-		hasPolyPy    bool
-		hasLocalGPU  bool
-		hasColab     bool
-		hasFlint     bool
-		hasCudaNTT   bool
-		hasCudaCuFFT bool
-		hasLocal     bool
+		hasFibCPU     bool
+		hasPoly       bool
+		hasPolyPy     bool
+		hasLocalGPU   bool
+		hasLocalFlint bool
+		hasColab      bool
+		hasCudaNTT    bool
+		hasCudaCuFFT  bool
+		hasLocal      bool
 	)
 
 	seenTargets := make(map[runner.TargetID]bool, len(req.Targets))
@@ -69,13 +123,13 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 		case runner.PolyPy:
 			hasPoly, hasPolyPy, hasLocal = true, true, true
 		case runner.FibGPUFlint:
-			hasFlint, hasLocal = true, true
+			hasLocalFlint, hasLocal = true, true
 		case runner.FibGPUCudaNTT:
 			hasCudaNTT, hasLocalGPU, hasLocal = true, true, true
 		case runner.FibGPUCudaCuFFT:
 			hasCudaCuFFT, hasLocalGPU, hasLocal = true, true, true
 		case config.TargetColabFlint:
-			hasFlint, hasColab = true, true
+			hasColab = true
 		case config.TargetColabCudaNTT:
 			hasCudaNTT, hasColab = true, true
 		case config.TargetColabCudaCuFFT:
@@ -151,7 +205,7 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 		if hasPoly {
 			estMaxRAM = max(estMaxRAM, EstimatePolyRAMBytes(maxN))
 		}
-		if hasFlint && !hasColab {
+		if hasLocalFlint {
 			threads := 0
 			if req.FibGPU != nil && req.FibGPU.Threads != nil {
 				threads = *req.FibGPU.Threads
@@ -243,7 +297,7 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 		if !ok {
 			r := reject(http.StatusUnprocessableEntity, config.ErrBinaryMissing, "targets",
 				fmt.Sprintf("cible locale %q absente de l'environnement découvert", id),
-				"build_target")
+				config.ErrorActionBuildMissingTarget)
 			r.Warnings = res.Warnings
 			return r
 		}
@@ -253,7 +307,7 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 			if ts.SkipReason != "" {
 				msg += " : " + ts.SkipReason
 			}
-			r := reject(http.StatusUnprocessableEntity, config.ErrBinaryMissing, "targets", msg, "build_target")
+			r := reject(http.StatusUnprocessableEntity, config.ErrBinaryMissing, "targets", msg, config.ErrorActionBuildMissingTarget)
 			r.Warnings = res.Warnings
 			return r
 		case discovery.StateStale:
@@ -270,7 +324,7 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 	if hasLocalFibGPU && maxN <= 100_000_000 && !(req.FibGPU != nil && req.FibGPU.NoFibCPU) && !fibCPUReadyOrStale {
 		r := reject(http.StatusUnprocessableEntity, config.ErrBinaryMissing, "fibgpu.no_fibcpu",
 			"K14: FibGPU vérifie contre FibCPU/fibcalc pour N <= 10^8, mais FibCPU est absent (compilez FibCPU ou activez --no-fibcpu)",
-			"build_fibcpu", "enable_no_fibcpu")
+			config.ErrorActionBuildMissingTarget, config.ErrorActionEnableNoFibCPU)
 		r.Warnings = res.Warnings
 		return r
 	}
@@ -287,39 +341,42 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 			if flintNeed > limit {
 				r := reject(http.StatusUnprocessableEntity, config.ErrPreflightRAM, "n",
 					fmt.Sprintf("RAM WSL insuffisante pour cpu-flint : estimé %d o > 90%% de MemAvailable (%d o)", flintNeed, limit),
-					"reduce_n", "adjust_threads")
+					config.ErrorActionReduceN, config.ErrorActionAdjustThreads)
 				r.Warnings = res.Warnings
 				return r
 			}
 		}
 	}
 
-	// Dynamic local GPU VRAM check for cuda-cufft / cuda-ntt (K15).
-	if env.GPU != nil && env.GPU.VRAMFreeMiB > 0 {
-		freeBytes := uint64(env.GPU.VRAMFreeMiB) << 20
+	// Dynamic local GPU VRAM & FP64 ratio check for cuda-cufft / cuda-ntt (K15).
+	if env.GPU != nil {
 		if hasLocalCudaCuFFT {
-			need := EstimateCudaCuFFTVRAMBytes(maxN)
-			if need > freeBytes {
-				r := reject(http.StatusUnprocessableEntity, config.ErrPreflightVRAM, "n",
-					fmt.Sprintf("VRAM insuffisante pour cuda-cufft : estimé %d Mio > %d Mio libres", need>>20, env.GPU.VRAMFreeMiB),
-					"switch_cuda_ntt", "use_colab_gpu")
-				r.Warnings = res.Warnings
-				return r
+			if env.GPU.VRAMFreeMiB > 0 {
+				freeBytes := uint64(env.GPU.VRAMFreeMiB) << 20
+				need := EstimateCudaCuFFTVRAMBytes(maxN)
+				if need > freeBytes {
+					r := reject(http.StatusUnprocessableEntity, config.ErrPreflightVRAM, "n",
+						fmt.Sprintf("VRAM insuffisante pour cuda-cufft : estimé %d Mio > %d Mio libres", need>>20, env.GPU.VRAMFreeMiB),
+						config.ErrorActionSwitchCudaNTT, config.ErrorActionUseColabGPU)
+					r.Warnings = res.Warnings
+					return r
+				}
 			}
 			if env.GPU.FP64Ratio > 8 && !(req.FibGPU != nil && req.FibGPU.AllowSlowFP64) {
 				r := reject(http.StatusUnprocessableEntity, config.ErrSlowFP64, "fibgpu.allow_slow_fp64",
 					fmt.Sprintf("GPU %s a un ratio FP64 de 1:%d (> 8) : activez --allow-slow-fp64 ou basculez vers cuda-ntt", env.GPU.Name, env.GPU.FP64Ratio),
-					"enable_allow_slow_fp64", "switch_cuda_ntt")
+					config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT)
 				r.Warnings = res.Warnings
 				return r
 			}
 		}
-		if hasLocalCudaNTT {
+		if hasLocalCudaNTT && env.GPU.VRAMFreeMiB > 0 {
+			freeBytes := uint64(env.GPU.VRAMFreeMiB) << 20
 			need := EstimateCudaNTTVRAMBytes(maxN)
 			if need > freeBytes {
 				r := reject(http.StatusUnprocessableEntity, config.ErrPreflightVRAM, "n",
 					fmt.Sprintf("VRAM insuffisante pour cuda-ntt : estimé %d Mio > %d Mio libres", need>>20, env.GPU.VRAMFreeMiB),
-					"reduce_n", "use_colab_gpu")
+					config.ErrorActionReduceN, config.ErrorActionUseColabGPU)
 				r.Warnings = res.Warnings
 				return r
 			}
@@ -332,7 +389,7 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 		if cumulatedCU >= cfg.SoftBlockCU && !override {
 			r := reject(http.StatusUnprocessableEntity, config.ErrColabBudget, "fibgpu.colab.budget_override_confirmed",
 				fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU) : confirmation budget_override_confirmed requise", cumulatedCU, cfg.SoftBlockCU),
-				"confirm_budget_override")
+				config.ErrorActionConfirmBudgetOverride)
 			r.Warnings = res.Warnings
 			return r
 		}

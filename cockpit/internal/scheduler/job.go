@@ -31,10 +31,11 @@ type TargetExecutor func(
 
 // JobHandle exposes state transition and result hooks to a running job function.
 type JobHandle struct {
-	ID         string
-	Sink       EventSink
-	SetState   func(state string)
-	SetResults func(results []config.TargetExecutionResult, parity *config.ParityResult, totalCU float64)
+	ID             string
+	Sink           EventSink
+	SetState       func(state string)
+	SetResults     func(results []config.TargetExecutionResult, parity *config.ParityResult, totalCU float64)
+	SetExtraResult func(extraKind string, payload any)
 }
 
 // EvaluateParity evaluates cross-target parity across all succeeded targets in results.

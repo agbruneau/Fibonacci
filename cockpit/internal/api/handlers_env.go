@@ -88,13 +88,17 @@ func (s *Server) formatEnvSnapshot(snap discovery.EnvSnapshot) apiEnvSnapshot {
 	if !snap.ProbedAt.IsZero() {
 		probedAt = snap.ProbedAt.UTC().Format(time.RFC3339)
 	}
+	wslMem := snap.WSLMemAvailBytes
+	if wslMem == "" {
+		wslMem = "0"
+	}
 	cfg := s.ConfigSnapshot()
 	return apiEnvSnapshot{
 		Probing:            snap.Probing,
 		HostOS:             snap.HostOS,
 		HostArch:           snap.HostArch,
 		WSLReady:           snap.WSLReady,
-		WSLMemAvailBytes:   snap.WSLMemAvailBytes,
+		WSLMemAvailBytes:   wslMem,
 		GPU:                snap.GPU,
 		Toolchains:         toolchains,
 		Targets:            targets,

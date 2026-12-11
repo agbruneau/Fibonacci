@@ -495,3 +495,175 @@ func TestEstimatorRAMAndVRAMFormulas(t *testing.T) {
 		t.Fatalf("expected ERR_PREFLIGHT_VRAM for cuda-cufft at 10B on 15.78 GiB free, got %+v", resVRAM)
 	}
 }
+
+func TestPreflightBenchmarkRejectsMixedColabIncompatibleOptionsFailFast(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ColabEnabled = true
+	env := readyEnv(15400, "44238162944", true)
+
+	mixedTargets := []runner.TargetID{config.TargetColabFlint, config.TargetColabCudaNTT}
+
+	cases := []struct {
+		name    string
+		targets []runner.TargetID
+		fibgpu  *config.FibGPUOptions
+	}{
+		{
+			name:    "mixed_flint_and_ntt_with_remote_build",
+			targets: mixedTargets,
+			fibgpu: &config.FibGPUOptions{
+				Colab: &config.ColabRunOptions{
+					Accelerator:      "A100",
+					RemoteBuild:      true,
+					ConfirmedCUOptIn: true,
+				},
+			},
+		},
+		{
+			name:    "mixed_flint_and_ntt_with_threads",
+			targets: mixedTargets,
+			fibgpu: &config.FibGPUOptions{
+				Threads: intPtr(4),
+				Colab: &config.ColabRunOptions{
+					Accelerator:      "A100",
+					ConfirmedCUOptIn: true,
+				},
+			},
+		},
+		{
+			name:    "mixed_flint_and_ntt_with_allow_slow_fp64",
+			targets: mixedTargets,
+			fibgpu: &config.FibGPUOptions{
+				AllowSlowFP64: true,
+				Colab: &config.ColabRunOptions{
+					Accelerator:      "A100",
+					ConfirmedCUOptIn: true,
+				},
+			},
+		},
+		{
+			name:    "mixed_cufft_and_ntt_with_allow_slow_fp64",
+			targets: []runner.TargetID{config.TargetColabCudaCuFFT, config.TargetColabCudaNTT},
+			fibgpu: &config.FibGPUOptions{
+				AllowSlowFP64: true,
+				Colab: &config.ColabRunOptions{
+					Accelerator:      "A100",
+					ConfirmedCUOptIn: true,
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := preflight.EvaluateBenchmark(preflight.BenchmarkPreflightInput{
+				Targets: tc.targets,
+				Scales:  []string{"1000000", "10000000"},
+				FibGPU:  tc.fibgpu,
+			}, env, cfg, 0)
+			if res.OK || res.HTTPStatus != http.StatusUnprocessableEntity || res.Error == nil || res.Error.Error.Code != config.ErrUsage {
+				t.Fatalf("%s: expected 422 ERR_USAGE fail-fast, got %+v", tc.name, res)
+			}
+		})
+	}
+
+	// Verify OverrideWarnings works on EvaluateBenchmark (K08 poly:py above 10M).
+	resNoOverride := preflight.EvaluateBenchmark(preflight.BenchmarkPreflightInput{
+		Targets: []runner.TargetID{runner.PolyPy},
+		Scales:  []string{"1000000", "100000000"},
+	}, env, config.DefaultConfig(), 0)
+	if resNoOverride.OK || resNoOverride.HTTPStatus != http.StatusUnprocessableEntity || resNoOverride.Error == nil || resNoOverride.Error.Error.Code != config.ErrWarningConfirmRequired {
+		t.Fatalf("expected 422 ERR_WARNING_CONFIRM_REQUIRED for poly:py at 100M without override, got %+v", resNoOverride)
+	}
+
+	resOverride := preflight.EvaluateBenchmark(preflight.BenchmarkPreflightInput{
+		Targets:          []runner.TargetID{runner.PolyPy},
+		Scales:           []string{"1000000", "100000000"},
+		OverrideWarnings: true,
+	}, env, config.DefaultConfig(), 0)
+	if !resOverride.OK {
+		t.Fatalf("expected OK for poly:py at 100M with OverrideWarnings=true, got %+v", resOverride)
+	}
+}
+
+func TestPreflightLocalFlintWithColabStillEnforcesLocalRAMAndHeavyRAMLock(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.ColabEnabled = true
+	// Small WSL MemAvailable (1 GiB) so local cpu-flint at N=2.5B (~2.28 GiB RAM) must fail ERR_PREFLIGHT_RAM
+	// AND static preflight must still report EstMaxRAMBytes >= 2 GiB and heavyRamMu lock.
+	envSmallWSL := readyEnv(15400, "1073741824", true)
+	req := config.RunRequest{
+		Mode:    "single",
+		N:       "2500000000",
+		Targets: []runner.TargetID{runner.FibGPUFlint, config.TargetColabCudaNTT},
+		Format:  "bin",
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "A100",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}
+
+	staticRes := preflight.EvaluateStatic(req, cfg)
+	if !staticRes.OK {
+		t.Fatalf("expected static preflight OK, got %+v", staticRes)
+	}
+	if staticRes.EstMaxRAMBytes == "" || staticRes.EstMaxRAMBytes == "0" {
+		t.Fatalf("expected non-zero EstMaxRAMBytes for mixed local cpu-flint + Colab, got %q", staticRes.EstMaxRAMBytes)
+	}
+	hasHeavyLock := false
+	for _, l := range staticRes.RequiredLocks {
+		if l == "heavyRamMu" {
+			hasHeavyLock = true
+		}
+	}
+	if !hasHeavyLock {
+		t.Fatalf("expected heavyRamMu in RequiredLocks for local cpu-flint (~2.28 GiB) mixed with Colab, got %v", staticRes.RequiredLocks)
+	}
+
+	dynRes := preflight.EvaluateDynamic(req, envSmallWSL, cfg, 0)
+	if dynRes.OK || dynRes.Error == nil || dynRes.Error.Error.Code != config.ErrPreflightRAM {
+		t.Fatalf("expected ERR_PREFLIGHT_RAM for local cpu-flint mixed with Colab on 1 GiB WSL RAM, got %+v", dynRes)
+	}
+}
+
+func TestPreflightSlowFP64CheckedWhenVRAMFreeZero(t *testing.T) {
+	envZeroVRAM := readyEnv(0, "44238162944", true)
+	res := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "1000000",
+		Targets: []runner.TargetID{runner.FibGPUCudaCuFFT},
+		Format:  "bin",
+	}, envZeroVRAM, config.DefaultConfig(), 0)
+	if res.OK || res.HTTPStatus != http.StatusUnprocessableEntity || res.Error == nil || res.Error.Error.Code != config.ErrSlowFP64 {
+		t.Fatalf("expected 422 ERR_SLOW_FP64 when VRAMFreeMiB==0 and FP64Ratio>8, got %+v", res)
+	}
+}
+
+func TestEstimatorSaturatesLargeNWithoutUint64Overflow(t *testing.T) {
+	const tenE19 uint64 = 10_000_000_000_000_000_000
+	fibcBytes := preflight.EstimateFIBCBytes(tenE19)
+	if fibcBytes == 0 {
+		t.Fatalf("EstimateFIBCBytes(10^19) overflowed to 0")
+	}
+	cufft := preflight.EstimateCudaCuFFTVRAMBytes(tenE19)
+	if cufft != ^uint64(0) {
+		t.Fatalf("EstimateCudaCuFFTVRAMBytes(10^19) = %d, want math.MaxUint64 (%d)", cufft, ^uint64(0))
+	}
+	if flint := preflight.EstimateFlintRAMBytes(tenE19, 0); flint < fibcBytes {
+		t.Fatalf("EstimateFlintRAMBytes(10^19) = %d < fibcBytes (%d)", flint, fibcBytes)
+	}
+	if fibcpu := preflight.EstimateFibCPURAMBytes(tenE19); fibcpu < fibcBytes {
+		t.Fatalf("EstimateFibCPURAMBytes(10^19) = %d < fibcBytes (%d)", fibcpu, fibcBytes)
+	}
+	if poly := preflight.EstimatePolyRAMBytes(tenE19); poly < fibcBytes {
+		t.Fatalf("EstimatePolyRAMBytes(10^19) = %d < fibcBytes (%d)", poly, fibcBytes)
+	}
+	if ntt := preflight.EstimateCudaNTTVRAMBytes(tenE19); ntt < fibcBytes {
+		t.Fatalf("EstimateCudaNTTVRAMBytes(10^19) = %d < fibcBytes (%d)", ntt, fibcBytes)
+	}
+	if maxVal := preflight.EstimateFibCPURAMBytes(^uint64(0)); maxVal != ^uint64(0) {
+		t.Fatalf("EstimateFibCPURAMBytes(MaxUint64) = %d, want MaxUint64", maxVal)
+	}
+}

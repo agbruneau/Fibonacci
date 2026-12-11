@@ -308,11 +308,8 @@ func (s *Server) handlePostFibcVerify(w http.ResponseWriter, r *http.Request) {
 		scheduler.LockSet{CPUSlots: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, vErr := s.deps.FibGPUVerifier.VerifyFile(ctx, resolvedPath, req.Parity, req.NoFibCPU)
-			if vErr != nil {
-				return vErr
-			}
-			h.Sink.Publish(h.ID, "target.completed", out)
-			return nil
+			publishExpertResult(h, config.ExtraKindFibcVerify, out, vErr)
+			return vErr
 		},
 	)
 	if err != nil {
@@ -342,10 +339,16 @@ func (s *Server) handleGetFibcExport(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = f.Close() }()
 
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileID))
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, fileID, info.ModTime(), f)
 }
 
 func writeFileStoreError(w http.ResponseWriter, err error) {

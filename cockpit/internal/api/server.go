@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"mime"
+	"net"
 	"net/http"
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/suites"
@@ -118,7 +123,7 @@ type Deps struct {
 // Dependencies is an alias for Deps matching DashboardPlan.md Task 10 naming.
 type Dependencies = Deps
 
-// Server serves the cockpit REST API (40 routes), SSE streams (2 routes), confined architecture docs (2 routes), and embedded SPA (GET /).
+// Server serves the cockpit REST API, SSE streams, confined architecture docs, and embedded SPA (GET /).
 type Server struct {
 	deps        Deps
 	cfgMu       sync.RWMutex
@@ -128,8 +133,9 @@ type Server struct {
 	colabStream *colabTelemetryHub
 	tickets     *TicketManager
 	token       string
-	boundPort   int
+	boundPort   atomic.Int32
 	webFS       fs.FS
+	assetETags  map[string]string
 }
 
 // NewServer builds a configured local-secure cockpit HTTP server.
@@ -171,15 +177,16 @@ func NewServer(deps Deps) (*Server, error) {
 	}
 
 	s := &Server{
-		deps:      deps,
-		cfg:       cfg,
-		mux:       http.NewServeMux(),
-		sse:       hub,
-		tickets:   NewTicketManager(deps.TicketTTL, deps.TicketClock),
-		token:     tok,
-		boundPort: deps.Options.Port,
-		webFS:     webFS,
+		deps:       deps,
+		cfg:        cfg,
+		mux:        http.NewServeMux(),
+		sse:        hub,
+		tickets:    NewTicketManager(deps.TicketTTL, deps.TicketClock),
+		token:      tok,
+		webFS:      webFS,
+		assetETags: precomputeAssetETags(webFS),
 	}
+	s.boundPort.Store(int32(deps.Options.Port))
 	s.colabStream = newColabTelemetryHub(deps.Colab, func() bool {
 		return s.ConfigSnapshot().ColabEnabled
 	}, deps.ColabPollInterval)
@@ -190,7 +197,7 @@ func NewServer(deps Deps) (*Server, error) {
 
 // SetBoundPort updates the active listening port (useful when binding --port 0).
 func (s *Server) SetBoundPort(port int) {
-	s.boundPort = port
+	s.boundPort.Store(int32(port))
 }
 
 // Token returns the active 256-bit X-Cockpit-Token.
@@ -226,19 +233,27 @@ func (s *Server) Handler() http.Handler {
 }
 
 // HTTPServer constructs a *http.Server with PRD SEC-NET-01 timeouts
-// (ReadHeaderTimeout: 10s, IdleTimeout: 60s, WriteTimeout: 0 for long-lived SSE streams).
-func (s *Server) HTTPServer(addr string) *http.Server {
+// (ReadHeaderTimeout: 10s, IdleTimeout: 60s, WriteTimeout: 0 for long-lived SSE streams)
+// and wires baseCtx into BaseContext so shutdown immediately cancels active SSE requests.
+func (s *Server) HTTPServer(addr string, baseCtx context.Context) *http.Server {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
 	return &http.Server{
 		Addr:              addr,
 		Handler:           s.Handler(),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		WriteTimeout:      0,
 	}
 }
 
-// Close releases server-owned resources cleanly.
+// Close releases server-owned resources cleanly and unblocks active SSE streams.
 func (s *Server) Close() error {
+	if s.sse != nil {
+		s.sse.Close()
+	}
 	if s.colabStream != nil {
 		s.colabStream.Close()
 	}
@@ -264,6 +279,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/events", s.handleJobEvents)
 	s.mux.HandleFunc("GET /api/v1/jobs/{id}/report", s.handleGetJobReport)
 	s.mux.HandleFunc("DELETE /api/v1/jobs/{id}", s.handleDeleteJob)
+	s.mux.HandleFunc("GET /api/v1/benchmarks", s.handleListBenchmarks)
+	s.mux.HandleFunc("GET /api/v1/benchmarks/{jobId}", s.handleGetBenchmark)
 	s.mux.HandleFunc("POST /api/v1/benchmarks", s.handlePostBenchmarks)
 
 	// FIBC streaming inspector, sci, verify & exports (5 routes).
@@ -326,13 +343,67 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		if ct := mime.TypeByExtension(path.Ext(cleaned)); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
+		if strings.HasPrefix(cleaned, "assets/") {
+			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+			etag := s.assetETags[cleaned]
+			if etag == "" {
+				etag = computeStrongETag(data)
+			}
+			w.Header().Set("ETag", etag)
+			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 		return
 	}
 
+	// Missing static assets or paths with an explicit file extension MUST return 404 JSON
+	// instead of falling back to index.html (prevents leaking __COCKPIT_TOKEN__ / master token).
+	if strings.HasPrefix(cleaned, "assets/") || path.Ext(cleaned) != "" {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("ressource statique %q introuvable", cleaned))
+		return
+	}
+
 	// SPA client-side route fallback -> index.html with injected token.
 	s.serveIndexHTML(w)
+}
+
+func precomputeAssetETags(webFS fs.FS) map[string]string {
+	etags := make(map[string]string)
+	if webFS == nil {
+		return etags
+	}
+	_ = fs.WalkDir(webFS, "assets", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if data, readErr := fs.ReadFile(webFS, p); readErr == nil {
+			etags[p] = computeStrongETag(data)
+		}
+		return nil
+	})
+	return etags
+}
+
+func computeStrongETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+func ifNoneMatchMatches(header, etag string) bool {
+	if strings.TrimSpace(header) == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(header, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" || cand == etag || strings.TrimPrefix(cand, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) serveIndexHTML(w http.ResponseWriter) {

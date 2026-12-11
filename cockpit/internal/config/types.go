@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"strconv"
 
 	"github.com/agbruneau/Fibonacci/tests/runner"
@@ -101,14 +102,58 @@ func AllErrorCodes() []ErrorCode {
 	}
 }
 
+// ErrorActionID identifies a canonical UI recovery action shared between Go and TypeScript.
+type ErrorActionID string
+
+const (
+	ErrorActionApplyMaxSupportedN      ErrorActionID = "apply_max_supported_n"
+	ErrorActionSwitchCudaNTT           ErrorActionID = "switch_cuda_ntt"
+	ErrorActionEnableAllowSlowFP64     ErrorActionID = "enable_allow_slow_fp64"
+	ErrorActionBuildMissingTarget      ErrorActionID = "build_missing_target"
+	ErrorActionEnableNoFibCPU          ErrorActionID = "enable_no_fibcpu"
+	ErrorActionConfirmOverrideWarnings ErrorActionID = "confirm_override_warnings"
+	ErrorActionOpenColabOptIn          ErrorActionID = "open_colab_optin"
+	ErrorActionOpenColabDoctor         ErrorActionID = "open_colab_doctor"
+	ErrorActionColabStopAll            ErrorActionID = "colab_stop_all"
+	ErrorActionConfirmBudgetOverride   ErrorActionID = "confirm_budget_override"
+	ErrorActionReduceN                 ErrorActionID = "reduce_n"
+	ErrorActionIncreaseTimeout         ErrorActionID = "increase_timeout"
+	ErrorActionAdjustThreads           ErrorActionID = "adjust_threads"
+	ErrorActionAdjustMemoryLimit       ErrorActionID = "adjust_memory_limit"
+	ErrorActionUseColabGPU             ErrorActionID = "use_colab_gpu"
+	ErrorActionUseLargerColabGPU       ErrorActionID = "use_larger_colab_gpu"
+)
+
+// AllErrorActionIDs returns all 16 canonical ErrorActionID values.
+func AllErrorActionIDs() []ErrorActionID {
+	return []ErrorActionID{
+		ErrorActionApplyMaxSupportedN,
+		ErrorActionSwitchCudaNTT,
+		ErrorActionEnableAllowSlowFP64,
+		ErrorActionBuildMissingTarget,
+		ErrorActionEnableNoFibCPU,
+		ErrorActionConfirmOverrideWarnings,
+		ErrorActionOpenColabOptIn,
+		ErrorActionOpenColabDoctor,
+		ErrorActionColabStopAll,
+		ErrorActionConfirmBudgetOverride,
+		ErrorActionReduceN,
+		ErrorActionIncreaseTimeout,
+		ErrorActionAdjustThreads,
+		ErrorActionAdjustMemoryLimit,
+		ErrorActionUseColabGPU,
+		ErrorActionUseLargerColabGPU,
+	}
+}
+
 // ErrorDetail holds the structured error payload inside ErrorEnvelope (PRD §7.2).
 type ErrorDetail struct {
-	Code             ErrorCode `json:"code"`
-	Message          string    `json:"message"`
-	Field            string    `json:"field,omitempty"`
-	Details          any       `json:"details,omitempty"`
-	MaxSupportedN    string    `json:"max_supported_n,omitempty"` // uint64 decimal ASCII (cuda-ntt OOM only)
-	SuggestedActions []string  `json:"suggested_actions,omitempty"`
+	Code             ErrorCode       `json:"code"`
+	Message          string          `json:"message"`
+	Field            string          `json:"field,omitempty"`
+	Details          any             `json:"details,omitempty"`
+	MaxSupportedN    string          `json:"max_supported_n,omitempty"` // uint64 decimal ASCII (cuda-ntt OOM only)
+	SuggestedActions []ErrorActionID `json:"suggested_actions,omitempty"`
 }
 
 // ErrorEnvelope is the canonical REST error wrapper (PRD §7.2).
@@ -137,6 +182,16 @@ const (
 	JobKindDifferentiel = "differentiel"
 	JobKindEchelle      = "echelle"
 	JobKindVerify       = "verify"
+)
+
+// ExtraKind constants discriminate structured payloads stored on JobRecord.ExtraResult
+// and emitted via SSE event "expert.completed".
+const (
+	ExtraKindFibPolyBench = "fibpoly_bench"
+	ExtraKindDifferentiel = "differentiel"
+	ExtraKindEchelle      = "echelle"
+	ExtraKindIdentities   = "identities"
+	ExtraKindFibcVerify   = "fibc_verify"
 )
 
 // Job state constants matching the 11-state job machine (PRD §4.6B, §7.2).
@@ -272,6 +327,8 @@ type TargetExecutionResult struct {
 	MaxSupportedN       string          `json:"max_supported_n,omitempty"` // uint64 decimal ASCII (cuda-ntt OOM only)
 	ExportFileID        string          `json:"export_file_id,omitempty"`
 	ProfileFiles        *ProfileFiles   `json:"profile_files,omitempty"`
+	SuggestedActions    []ErrorActionID `json:"suggested_actions,omitempty"`
+	StderrExcerpt       string          `json:"stderr_excerpt,omitempty"` // <= 1024 bytes, redacted via proc.RedactSecrets
 }
 
 // DivergentGroup groups targets that agreed on the same divergent value during parity checking.
@@ -303,6 +360,8 @@ type JobRecord struct {
 	Results      []TargetExecutionResult `json:"results"`
 	Parity       *ParityResult           `json:"parity,omitempty"`
 	TotalCUDelta float64                 `json:"total_cu_delta"`
+	ExtraKind    string                  `json:"extra_kind,omitempty"`
+	ExtraResult  json.RawMessage         `json:"extra_result,omitempty"`
 }
 
 // BinetBoundsDTO holds uint64 bit-length bounds as decimal ASCII strings (PRD §7.2).
@@ -344,6 +403,7 @@ type FibcInspectResponse struct {
 	Page          int            `json:"page"`
 	PageSize      int            `json:"page_size"`
 	Frames        []FibcFrameDTO `json:"frames"`
+	LastFrame     *FibcFrameDTO  `json:"last_frame,omitempty"`
 }
 
 // DurationStats aggregates millisecond measurements across benchmark iterations (PRD §7.2).
@@ -375,6 +435,7 @@ type BenchmarkScaleResult struct {
 // BenchmarkCampaignResult is the persisted and REST summary of a multi-scale benchmark campaign (PRD §7.2).
 type BenchmarkCampaignResult struct {
 	JobID     string                 `json:"job_id"`
+	CreatedAt string                 `json:"created_at,omitempty"`
 	GitCommit string                 `json:"git_commit"`
 	GitDirty  bool                   `json:"git_dirty"`
 	Warmup    int                    `json:"warmup"`

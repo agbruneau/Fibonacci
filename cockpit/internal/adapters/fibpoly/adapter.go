@@ -25,6 +25,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/fibcapi"
@@ -49,10 +50,11 @@ type StreamRunner func(
 
 // NormalizedError represents a normalized cockpit domain error derived from a process exit code.
 type NormalizedError struct {
-	Code             config.ErrorCode `json:"code"`
-	Message          string           `json:"message"`
-	MaxSupportedN    string           `json:"max_supported_n,omitempty"`
-	SuggestedActions []string         `json:"suggested_actions,omitempty"`
+	Code             config.ErrorCode       `json:"code"`
+	Message          string                 `json:"message"`
+	MaxSupportedN    string                 `json:"max_supported_n,omitempty"`
+	SuggestedActions []config.ErrorActionID `json:"suggested_actions,omitempty"`
+	StderrExcerpt    string                 `json:"stderr_excerpt,omitempty"`
 }
 
 // CodedError is a structured Go error carrying a normalized cockpit config.ErrorCode.
@@ -60,7 +62,7 @@ type CodedError struct {
 	Code             config.ErrorCode
 	Message          string
 	Field            string
-	SuggestedActions []string
+	SuggestedActions []config.ErrorActionID
 	Cause            error
 }
 
@@ -92,7 +94,7 @@ func (e *CodedError) ErrorCode() config.ErrorCode {
 //   - 1   -> ERR_SUITE_FAILED for harnesses (differentiel, echelle, bench); ERR_RUNTIME_IO for CLI fib
 //   - 2   -> ERR_USAGE
 //   - 3   -> ERR_SUITE_FAILED for differentiel.ts (witness red / empty selection / build-extract failure);
-//            ERR_MISMATCH for CLI fib (--algo all discordance)
+//     ERR_MISMATCH for CLI fib (--algo all discordance)
 //   - 130 -> ERR_CANCELED
 func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedError {
 	if exitCode == 0 {
@@ -100,7 +102,9 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 	}
 	sub := strings.ToLower(strings.TrimSpace(subcmd))
 	isHarness := sub == "differentiel" || sub == "echelle" || sub == "bench"
-	msg := firstNonEmptyLine(proc.RedactSecrets(stderr))
+	redacted := proc.RedactSecrets(stderr)
+	msg := firstNonEmptyLine(redacted)
+	excerpt := adapters.BuildStderrExcerpt(redacted)
 
 	switch exitCode {
 	case 130:
@@ -108,17 +112,18 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 			msg = "exécution annulée par signal (code 130)"
 		}
 		return NormalizedError{
-			Code:    config.ErrCanceled,
-			Message: msg,
+			Code:          config.ErrCanceled,
+			Message:       msg,
+			StderrExcerpt: excerpt,
 		}
 	case 2:
 		if msg == "" {
 			msg = "erreur d'usage FibPolyglotte (code 2)"
 		}
 		return NormalizedError{
-			Code:             config.ErrUsage,
-			Message:          msg,
-			SuggestedActions: []string{"check_arguments"},
+			Code:          config.ErrUsage,
+			Message:       msg,
+			StderrExcerpt: excerpt,
 		}
 	case 3:
 		if sub == "differentiel" {
@@ -126,9 +131,9 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 				msg = "échec interne de differentiel.ts (témoin, sélection vide ou build/extraction)"
 			}
 			return NormalizedError{
-				Code:             config.ErrSuiteFailed,
-				Message:          msg,
-				SuggestedActions: []string{"inspect_differential_error"},
+				Code:          config.ErrSuiteFailed,
+				Message:       msg,
+				StderrExcerpt: excerpt,
 			}
 		}
 		if sub == "" || sub == "fib" {
@@ -136,17 +141,18 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 				msg = "discordance entre les algorithmes (--algo all)"
 			}
 			return NormalizedError{
-				Code:             config.ErrMismatch,
-				Message:          msg,
-				SuggestedActions: []string{"compare_algorithms"},
+				Code:          config.ErrMismatch,
+				Message:       msg,
+				StderrExcerpt: excerpt,
 			}
 		}
 		if msg == "" {
 			msg = fmt.Sprintf("échec du banc FibPolyglotte %s (code 3)", sub)
 		}
 		return NormalizedError{
-			Code:    config.ErrSuiteFailed,
-			Message: msg,
+			Code:          config.ErrSuiteFailed,
+			Message:       msg,
+			StderrExcerpt: excerpt,
 		}
 	case 1:
 		if isHarness {
@@ -154,17 +160,18 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 				msg = fmt.Sprintf("échec du banc FibPolyglotte %s (code 1)", sub)
 			}
 			return NormalizedError{
-				Code:             config.ErrSuiteFailed,
-				Message:          msg,
-				SuggestedActions: []string{"inspect_suite_details"},
+				Code:          config.ErrSuiteFailed,
+				Message:       msg,
+				StderrExcerpt: excerpt,
 			}
 		}
 		if msg == "" {
 			msg = "erreur d'exécution ou d'écriture FibPolyglotte (code 1)"
 		}
 		return NormalizedError{
-			Code:    config.ErrRuntimeIO,
-			Message: msg,
+			Code:          config.ErrRuntimeIO,
+			Message:       msg,
+			StderrExcerpt: excerpt,
 		}
 	default:
 		code := config.ErrRuntimeIO
@@ -175,8 +182,9 @@ func NormalizePolyExit(exitCode int, stderr string, subcmd string) NormalizedErr
 			msg = fmt.Sprintf("code de sortie inattendu FibPolyglotte (%d)", exitCode)
 		}
 		return NormalizedError{
-			Code:    code,
-			Message: msg,
+			Code:          code,
+			Message:       msg,
+			StderrExcerpt: excerpt,
 		}
 	}
 }
@@ -478,7 +486,7 @@ func (a *Adapter) resolveCommand(target runner.TargetID, cliArgs []string) (proc
 		return proc.CommandSpec{}, false, &CodedError{
 			Code:             config.ErrBinaryMissing,
 			Message:          missingMsg,
-			SuggestedActions: []string{"build_target"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}
 	}
 
@@ -574,7 +582,6 @@ func (a *Adapter) Execute(
 	cliArgs, polyFormat, computeMSIncludesIO, err := BuildFibArgs(req)
 	if err != nil {
 		applyCodedError(&res, err)
-		emitEvent(sink, jobID, "target.completed", res)
 		return res
 	}
 	res.ComputeMSIncludesIO = computeMSIncludesIO
@@ -582,7 +589,6 @@ func (a *Adapter) Execute(
 	spec, stale, err := a.resolveCommand(target, cliArgs)
 	if err != nil {
 		applyCodedError(&res, err)
-		emitEvent(sink, jobID, "target.completed", res)
 		return res
 	}
 	res.BinaryStale = stale
@@ -622,7 +628,6 @@ func (a *Adapter) Execute(
 		if exportErr != nil {
 			res.ErrorCode = fibcapi.ErrorCodeOf(exportErr)
 			res.ErrorMessage = exportErr.Error()
-			emitEvent(sink, jobID, "target.completed", res)
 			return res
 		}
 	}
@@ -666,7 +671,7 @@ func (a *Adapter) Execute(
 						"job_id":             jobID,
 						"target_id":          target,
 						"elapsed_ms":         float64(time.Since(startedAt).Microseconds()) / 1000.0,
-						"bytes_streamed":     info.BytesStreamed,
+						"bytes_streamed":     config.FormatUint64Decimal(info.BytesStreamed),
 						"frames_validated":   info.FramesValidated,
 						"progress_supported": true,
 					})
@@ -757,7 +762,6 @@ func (a *Adapter) Execute(
 		res.Status = config.JobStateCanceled
 		res.ErrorCode = config.ErrCanceled
 		res.ErrorMessage = "exécution annulée"
-		emitEvent(sink, jobID, "target.completed", res)
 		return res
 	}
 	if execRes.TimedOut || errors.Is(execErr, context.DeadlineExceeded) {
@@ -765,7 +769,7 @@ func (a *Adapter) Execute(
 		res.Status = config.JobStateTimedOut
 		res.ErrorCode = config.ErrTimeout
 		res.ErrorMessage = "délai d'exécution dépassé"
-		emitEvent(sink, jobID, "target.completed", res)
+		res.SuggestedActions = []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN}
 		return res
 	}
 
@@ -776,16 +780,19 @@ func (a *Adapter) Execute(
 			res.Status = config.JobStateFailed
 			if errors.Is(execErr, os.ErrNotExist) {
 				res.ErrorCode = config.ErrBinaryMissing
+				res.SuggestedActions = []config.ErrorActionID{config.ErrorActionBuildMissingTarget}
 			} else {
 				res.ErrorCode = config.ErrRuntimeIO
 			}
 			res.ErrorMessage = proc.RedactSecrets(execErr.Error())
-			emitEvent(sink, jobID, "target.completed", res)
+			res.StderrExcerpt = adapters.BuildStderrExcerpt(execRes.StderrTail)
 			return res
 		}
 		norm := NormalizePolyExit(execRes.ExitCode, execRes.StderrTail, "fib")
 		res.ErrorCode = norm.Code
 		res.ErrorMessage = norm.Message
+		res.SuggestedActions = norm.SuggestedActions
+		res.StderrExcerpt = norm.StderrExcerpt
 		switch norm.Code {
 		case config.ErrCanceled:
 			res.Status = config.JobStateCanceled
@@ -794,7 +801,6 @@ func (a *Adapter) Execute(
 		default:
 			res.Status = config.JobStateFailed
 		}
-		emitEvent(sink, jobID, "target.completed", res)
 		return res
 	}
 
@@ -826,7 +832,6 @@ func (a *Adapter) Execute(
 			default:
 				res.Status = config.JobStateVerifyFailed
 			}
-			emitEvent(sink, jobID, "target.completed", res)
 			return res
 		}
 
@@ -881,6 +886,9 @@ func (a *Adapter) Execute(
 					SHA256: first.SHA256,
 				}
 				last := inspectResp.Frames[len(inspectResp.Frames)-1]
+				if inspectResp.LastFrame != nil {
+					last = *inspectResp.LastFrame
+				}
 				res.LastFramePreview = &config.FramePreview{
 					N:      last.N,
 					Bitlen: last.Bitlen,
@@ -894,7 +902,6 @@ func (a *Adapter) Execute(
 			res.Status = config.JobStateVerifyFailed
 			res.ErrorCode = config.ErrVerifyFailed
 			res.ErrorMessage = "échec de vérification FIBC (bornes de Binet ou résidus modulaires)"
-			emitEvent(sink, jobID, "target.completed", res)
 			return res
 		}
 
@@ -915,7 +922,6 @@ func (a *Adapter) Execute(
 		res.Status = config.JobStateSucceeded
 	}
 
-	emitEvent(sink, jobID, "target.completed", res)
 	return res
 }
 
@@ -932,6 +938,7 @@ func applyCodedError(res *config.TargetExecutionResult, err error) {
 	if errors.As(err, &ce) {
 		res.ErrorCode = ce.Code
 		res.ErrorMessage = ce.Message
+		res.SuggestedActions = ce.SuggestedActions
 		return
 	}
 	res.ErrorCode = config.ErrRuntimeIO

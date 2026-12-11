@@ -153,11 +153,12 @@ func (a *Adapter) Execute(
 	// K02: fibgpu list omits --allow-slow-fp64 for cuda-cufft; disallow cleanly.
 	if mode == "list" && engine == "cuda-cufft" {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       "failed",
-			ErrorCode:    config.ErrUsage,
-			ErrorMessage: "fibgpu list does not support cuda-cufft (K02); use cuda-ntt or cpu-flint",
-			ExitCode:     -1,
+			TargetID:         target,
+			Status:           "failed",
+			ErrorCode:        config.ErrUsage,
+			ErrorMessage:     "fibgpu list does not support cuda-cufft (K02); use cuda-ntt or cpu-flint",
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionSwitchCudaNTT},
 		}
 	}
 
@@ -232,11 +233,12 @@ func (a *Adapter) executeSingle(
 	spec, err := a.buildLocalCommandSpec(target, subArgs)
 	if err != nil {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       "failed",
-			ErrorCode:    config.ErrBinaryMissing,
-			ErrorMessage: err.Error(),
-			ExitCode:     -1,
+			TargetID:         target,
+			Status:           "failed",
+			ErrorCode:        config.ErrBinaryMissing,
+			ErrorMessage:     err.Error(),
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}
 	}
 
@@ -398,11 +400,12 @@ func (a *Adapter) executeList(
 	spec, err := a.buildLocalCommandSpec(target, subArgs)
 	if err != nil {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       "failed",
-			ErrorCode:    config.ErrBinaryMissing,
-			ErrorMessage: err.Error(),
-			ExitCode:     -1,
+			TargetID:         target,
+			Status:           "failed",
+			ErrorCode:        config.ErrBinaryMissing,
+			ErrorMessage:     err.Error(),
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}
 	}
 
@@ -433,7 +436,7 @@ func (a *Adapter) executeList(
 						"job_id":             jobID,
 						"target_id":          target,
 						"elapsed_ms":         time.Since(startTime).Milliseconds(),
-						"bytes_streamed":     p.BytesStreamed,
+						"bytes_streamed":     config.FormatUint64Decimal(p.BytesStreamed),
 						"frames_validated":   p.FramesValidated,
 						"progress_supported": true,
 					})
@@ -491,6 +494,9 @@ func (a *Adapter) executeList(
 		if len(inspectResp.Frames) > 0 {
 			first := inspectResp.Frames[0]
 			last := inspectResp.Frames[len(inspectResp.Frames)-1]
+			if inspectResp.LastFrame != nil {
+				last = *inspectResp.LastFrame
+			}
 			res.FirstFramePreview = &config.FramePreview{N: first.N, Bitlen: first.Bitlen, SHA256: first.SHA256}
 			res.LastFramePreview = &config.FramePreview{N: last.N, Bitlen: last.Bitlen, SHA256: last.SHA256}
 		}
@@ -538,6 +544,8 @@ func (a *Adapter) baseExecResult(target runner.TargetID, cmdPreview string, exec
 		res.ErrorCode = norm.Code
 		res.ErrorMessage = norm.Message
 		res.MaxSupportedN = norm.MaxSupportedN
+		res.SuggestedActions = norm.SuggestedActions
+		res.StderrExcerpt = norm.StderrExcerpt
 		return res
 	}
 	return res

@@ -201,6 +201,34 @@ func TestRedactSecretsMasksTokensAndKeys(t *testing.T) {
 	}
 }
 
+func TestRedactSecretsMasksTicketAndRefreshToken(t *testing.T) {
+	input := strings.Join([]string{
+		"GET /api/v1/exports/out.fibc?ticket=abc123_XYZ-9.0",
+		"refresh_token=1//0gREFRESH_TOKEN-secret_value.99",
+		"keep=normal_value",
+	}, "\n")
+
+	out := RedactSecrets(input)
+
+	for _, leaked := range []string{
+		"abc123_XYZ-9.0",
+		"1//0gREFRESH_TOKEN-secret_value.99",
+	} {
+		if strings.Contains(out, leaked) {
+			t.Errorf("secret %q leaked in redacted output:\n%s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "ticket="+RedactedPlaceholder) {
+		t.Errorf("expected ticket=%s in output:\n%s", RedactedPlaceholder, out)
+	}
+	if !strings.Contains(out, "refresh_token="+RedactedPlaceholder) {
+		t.Errorf("expected refresh_token=%s in output:\n%s", RedactedPlaceholder, out)
+	}
+	if !strings.Contains(out, "keep=normal_value") {
+		t.Errorf("non-secret text altered:\n%s", out)
+	}
+}
+
 func TestRunStreamedConcurrentPipesNoDeadlock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

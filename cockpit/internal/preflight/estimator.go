@@ -4,6 +4,19 @@ import "math"
 
 const log2Phi = 0.6942419136306173
 
+// ceilToUint64 converts a non-negative float64 to uint64 with ceiling rounding,
+// saturating at math.MaxUint64 instead of overflowing on very large N (> 10^18).
+func ceilToUint64(v float64) uint64 {
+	if math.IsNaN(v) || v <= 0 {
+		return 0
+	}
+	c := math.Ceil(v)
+	if math.IsInf(c, 1) || c >= float64(math.MaxUint64) {
+		return math.MaxUint64
+	}
+	return uint64(c)
+}
+
 // EstimateFIBCBytes returns the estimated byte size of a single FIBC v1 frame for F(n).
 // Matches S ≈ 0.08678 * N (e.g. ~867,802,416 bytes / 827.6 MiB at N = 10B).
 func EstimateFIBCBytes(n uint64) uint64 {
@@ -13,8 +26,14 @@ func EstimateFIBCBytes(n uint64) uint64 {
 	if n <= 2 {
 		return 32
 	}
-	bitlen := uint64(math.Ceil(float64(n) * log2Phi))
-	numLimbs := (bitlen + 63) / 64
+	bitlen := ceilToUint64(float64(n) * log2Phi)
+	numLimbs := bitlen / 64
+	if bitlen%64 != 0 {
+		numLimbs++
+	}
+	if numLimbs > (math.MaxUint64-24)/8 {
+		return math.MaxUint64
+	}
 	return 24 + 8*numLimbs
 }
 
@@ -26,20 +45,20 @@ func EstimateFlintRAMBytes(n uint64, threads int) uint64 {
 	if threads == 7 {
 		factor = 10.5 * 7.0 / 8.0 // 9.1875
 	}
-	return uint64(math.Ceil(s * factor))
+	return ceilToUint64(s * factor)
 }
 
 // EstimateFibCPURAMBytes estimates conservative peak RAM for FibCPU (PRD §3.2, FR-PLAY-03).
 func EstimateFibCPURAMBytes(n uint64) uint64 {
 	s := float64(EstimateFIBCBytes(n))
 	// Verified: ~1.54 GiB at 1B (S=82.8 MiB) and ~11.2 GiB at 10B (S=827.6 MiB) ≈ 14 * S.
-	return uint64(math.Ceil(s * 14.0))
+	return ceilToUint64(s * 14.0)
 }
 
 // EstimatePolyRAMBytes estimates peak RAM for FibPolyglotte (Go/Rust/TS) NTT engines.
 func EstimatePolyRAMBytes(n uint64) uint64 {
 	s := float64(EstimateFIBCBytes(n))
-	return uint64(math.Ceil(s * 12.0))
+	return ceilToUint64(s * 12.0)
 }
 
 // EstimateCudaNTTVRAMBytes estimates GPU VRAM required by fibgpu:cuda-ntt (PRD §3.2):
@@ -48,11 +67,17 @@ func EstimateCudaNTTVRAMBytes(n uint64) uint64 {
 	if n == 0 {
 		return 64 << 20
 	}
-	bitlen := uint64(math.Ceil(float64(n) * log2Phi))
-	limbs64 := (bitlen + 63) / 64
+	bitlen := ceilToUint64(float64(n) * log2Phi)
+	limbs64 := bitlen / 64
+	if bitlen%64 != 0 {
+		limbs64++
+	}
+	if limbs64 > math.MaxUint64/2 {
+		return math.MaxUint64
+	}
 	needed := limbs64 * 2
 	nttLen := nextSmoothNTTLen(needed)
-	est := uint64(math.Ceil(float64(nttLen) * 22.5))
+	est := ceilToUint64(float64(nttLen) * 22.5)
 	if est < 64<<20 {
 		return 64 << 20
 	}
@@ -66,7 +91,7 @@ func EstimateCudaCuFFTVRAMBytes(n uint64) uint64 {
 		return 64 << 20
 	}
 	s := float64(EstimateFIBCBytes(n))
-	est := uint64(math.Ceil(s * 24.2))
+	est := ceilToUint64(s * 24.2)
 	if est < 64<<20 {
 		return 64 << 20
 	}
@@ -77,8 +102,11 @@ func nextSmoothNTTLen(minLen uint64) uint64 {
 	if minLen <= 1024 {
 		return 1024
 	}
+	if minLen > (uint64(1) << 63) {
+		return math.MaxUint64
+	}
 	p2 := uint64(1)
-	for p2 < minLen && p2 < (uint64(1)<<62) {
+	for p2 < minLen && p2 < (uint64(1)<<63) {
 		p2 <<= 1
 	}
 	// Check 3 * (p2 / 4) for 3*2^k mixed-radix sizes (e.g. 55B, 190B, 222.7B).

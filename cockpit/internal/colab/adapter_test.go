@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -581,5 +583,69 @@ func TestColabBenchDistributesCUDeltaAcrossScalesAndEnforcesD2(t *testing.T) {
 	}, nil)
 	if !errors.As(errCPU, &ce) || ce.Code != config.ErrUsage {
 		t.Fatalf("cpu + cuda-ntt err = %v, want ERR_USAGE", errCPU)
+	}
+}
+
+func TestSessionSyncBackdatesFirstSeenForPreexistingSessions(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	mon := colab.NewSessionMonitorWithClock(func() time.Time { return now })
+
+	synced := mon.SyncFromStatus([]colab.ColabSession{
+		{Name: "preexisting-a100", Accelerator: "A100", AgeSec: 3100},
+	})
+	if len(synced) != 1 || !synced[0].ProxyWarning || synced[0].AgeSec != 3100 {
+		t.Fatalf("SyncFromStatus = %+v, want AgeSec=3100 ProxyWarning=true", synced)
+	}
+
+	// Subsequent CheckProxyWarnings() MUST preserve backdated age (>= 3100s) instead of resetting to 0.
+	warnings := mon.CheckProxyWarnings()
+	if len(warnings) != 1 || warnings[0].Name != "preexisting-a100" || warnings[0].AgeSec < 3100 {
+		t.Fatalf("CheckProxyWarnings() = %+v, want preexisting-a100 with AgeSec >= 3100", warnings)
+	}
+}
+
+func TestColabRunSetsExportFileIDWhenExportBinEnabled(t *testing.T) {
+	t.Parallel()
+
+	exportDir := t.TempDir()
+	exportPath := filepath.Join(exportDir, "colab_cuda_ntt_job1.fibc")
+
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "FibGPU/build/fibgpu.exe",
+		Runner: func(
+			ctx context.Context,
+			spec proc.CommandSpec,
+			stdoutHandler func(io.Reader) error,
+			stderrHandler func(io.Reader) error,
+		) (proc.ExecResult, error) {
+			if err := os.WriteFile(exportPath, []byte("FIBC-STUB"), 0o600); err != nil {
+				return proc.ExecResult{ExitCode: 1}, err
+			}
+			if stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader(`{"schema_version":2,"n":94,"bitlen":65,"num_limbs":2,"sha256":"4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc","sci":"1.974027e+19","verified":true,"challenge_primes_count":8,"cassini_ok":true,"doubling_ok":true,"compute_ms":1.0,"verify_ms":0.2,"wall_ms":10.0,"cu_delta":0.01}`))
+			}
+			return proc.ExecResult{ExitCode: 0, Duration: 10 * time.Millisecond}, nil
+		},
+	})
+
+	res, err := svc.Run(context.Background(), "job1", config.RunRequest{
+		Mode:      "single",
+		N:         "94",
+		Format:    "bin",
+		ExportBin: true,
+		FibGPU: &config.FibGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "A100",
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, config.TargetColabCudaNTT, exportPath, nil)
+	if err != nil {
+		t.Fatalf("Run returned err: %v", err)
+	}
+	if res.ExportFileID != "colab_cuda_ntt_job1.fibc" {
+		t.Fatalf("ExportFileID = %q, want %q", res.ExportFileID, "colab_cuda_ntt_job1.fibc")
 	}
 }

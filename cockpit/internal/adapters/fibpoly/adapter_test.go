@@ -252,9 +252,19 @@ func TestFibPolyAdapterStreamingAndTimeParsing(t *testing.T) {
 		if !bytes.Equal(exportedBytes, frame10) {
 			t.Fatalf("exported FIBC bytes mismatch")
 		}
-		if sink.countType("target.started") != 1 || sink.countType("target.completed") != 1 || sink.countType("target.progress") < 1 {
-			t.Fatalf("expected started/progress/completed SSE events, got %+v", sink.events)
+		if sink.countType("target.started") != 1 || sink.countType("target.completed") != 0 || sink.countType("target.progress") < 1 {
+			t.Fatalf("expected 1 target.started, 0 target.completed (emitted by scheduler.SubmitRun), >=1 target.progress, got %+v", sink.events)
 		}
+		sink.mu.Lock()
+		for _, ev := range sink.events {
+			if ev.eventType == "target.progress" {
+				m, _ := ev.payload.(map[string]any)
+				if bs, ok := m["bytes_streamed"].(string); !ok || bs == "" {
+					t.Errorf("fibpoly target.progress.bytes_streamed expected decimal ASCII string, got %T (%v)", m["bytes_streamed"], m["bytes_streamed"])
+				}
+			}
+		}
+		sink.mu.Unlock()
 	})
 
 	t.Run("list bin sets compute_ms_includes_io=true and validates multi-frame stream", func(t *testing.T) {

@@ -413,3 +413,46 @@ func TestArchitectureDocsWiredInCLI(t *testing.T) {
 		t.Fatalf("CLI /architecture-docs/index.html X-Frame-Options=%q, want SAMEORIGIN", got)
 	}
 }
+
+func TestGracefulShutdownUnder1sWithActiveSSEStreams(t *testing.T) {
+	dataDir := t.TempDir()
+	baseURL, tok, shutdown := startCockpitInProcess(t, "--data-dir", dataDir, "--root", t.TempDir())
+
+	openStream := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/telemetry/stream", nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("X-Cockpit-Token", tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("open SSE stream: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			t.Fatalf("SSE stream status=%d, want 200", resp.StatusCode)
+		}
+		return resp
+	}
+
+	s1 := openStream()
+	defer func() { _ = s1.Body.Close() }()
+	s2 := openStream()
+	defer func() { _ = s2.Body.Close() }()
+
+	// Drain streams in background while open.
+	go func() { _, _ = io.Copy(io.Discard, s1.Body) }()
+	go func() { _, _ = io.Copy(io.Discard, s2.Body) }()
+	time.Sleep(50 * time.Millisecond)
+
+	start := time.Now()
+	code := shutdown()
+	elapsed := time.Since(start)
+	if code != 0 {
+		t.Fatalf("graceful shutdown exit code = %d, want 0", code)
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("graceful shutdown with 2 open SSE streams took %v, want < 1s", elapsed)
+	}
+}

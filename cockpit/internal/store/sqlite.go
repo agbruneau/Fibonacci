@@ -17,7 +17,20 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const sqliteDBFilename = "cockpit.db"
+const (
+	sqliteDBFilename   = "cockpit.db"
+	sqliteLogBatchSize = 64
+)
+
+type pendingSQLiteLog struct {
+	jobID    string
+	targetID string
+	stream   string
+	line     string
+	level    string
+	ts       string
+	byteLen  int64
+}
 
 // Compile-time check that *SQLiteStore implements Store.
 var _ Store = (*SQLiteStore)(nil)
@@ -25,11 +38,13 @@ var _ Store = (*SQLiteStore)(nil)
 // SQLiteStore is a pure-Go (CGO-free, modernc.org/sqlite) WAL-mode persistence backend
 // implementing 100% of store.Store (DashboardPRD.md §4.7, ADR-C05, Q09).
 type SQLiteStore struct {
-	mu      sync.RWMutex
-	dataDir string
-	dbPath  string
-	db      *sql.DB
-	closed  bool
+	mu          sync.RWMutex
+	dataDir     string
+	dbPath      string
+	db          *sql.DB
+	closed      bool
+	logBudgets  map[string]logBudget
+	pendingLogs []pendingSQLiteLog
 }
 
 // OpenSQLite opens (or initializes) a WAL-mode SQLiteStore.
@@ -73,9 +88,10 @@ func OpenSQLite(pathOrDir string) (*SQLiteStore, error) {
 	}
 
 	return &SQLiteStore{
-		dataDir: dataDir,
-		dbPath:  dbPath,
-		db:      db,
+		dataDir:    dataDir,
+		dbPath:     dbPath,
+		db:         db,
+		logBudgets: make(map[string]logBudget),
 	}, nil
 }
 
@@ -193,6 +209,11 @@ func (s *SQLiteStore) SaveJob(job config.JobRecord) error {
 
 	if s.closed {
 		return ErrStoreClosed
+	}
+	if config.IsTerminalJobState(clean.State) {
+		if flushErr := s.flushPendingLogsLocked(); flushErr != nil {
+			return flushErr
+		}
 	}
 
 	_, err = s.db.Exec(
@@ -377,7 +398,52 @@ func (s *SQLiteStore) QueryHistory(filter HistoryFilter) (HistoryPage, error) {
 	}, nil
 }
 
-// AppendJobLog appends a bounded log entry to job_logs (<= 4096 lines and <= 2 MiB per target).
+func sqliteLogBudgetKey(jobID string, targetID runner.TargetID) string {
+	return jobID + "\x00" + string(targetID)
+}
+
+func (s *SQLiteStore) flushPendingLogsLocked() error {
+	if len(s.pendingLogs) == 0 || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("store: sqlite begin log batch: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	stmt, err := tx.Prepare(
+		`INSERT INTO job_logs (job_id, target_id, stream, line, level, timestamp, byte_len)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	)
+	if err != nil {
+		return fmt.Errorf("store: sqlite prepare log batch: %w", err)
+	}
+	for _, row := range s.pendingLogs {
+		if _, err := stmt.Exec(row.jobID, row.targetID, row.stream, row.line, row.level, row.ts, row.byteLen); err != nil {
+			_ = stmt.Close()
+			return fmt.Errorf("store: sqlite append log: %w", err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		return fmt.Errorf("store: sqlite close log batch stmt: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: sqlite commit log batch: %w", err)
+	}
+	committed = true
+	clear(s.pendingLogs)
+	s.pendingLogs = s.pendingLogs[:0]
+	return nil
+}
+
+// AppendJobLog appends a bounded log entry to job_logs (<= 4096 lines and <= 2 MiB per target),
+// tracking per-(job,target) budgets in memory and batching SQLite commits.
 func (s *SQLiteStore) AppendJobLog(jobID string, entry LogEntry) error {
 	if !IsValidFileID(jobID) {
 		return fmt.Errorf("%w: %q", ErrInvalidJobID, jobID)
@@ -399,25 +465,35 @@ func (s *SQLiteStore) AppendJobLog(jobID string, entry LogEntry) error {
 		return ErrStoreClosed
 	}
 
-	var curLines int
-	var curBytes int64
-	if err := s.db.QueryRow(
-		`SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM job_logs WHERE job_id = ? AND target_id = ?`,
-		jobID, string(entry.TargetID),
-	).Scan(&curLines, &curBytes); err != nil {
-		return fmt.Errorf("store: sqlite check log budget: %w", err)
+	key := sqliteLogBudgetKey(jobID, entry.TargetID)
+	budget, ok := s.logBudgets[key]
+	if !ok {
+		if err := s.db.QueryRow(
+			`SELECT COUNT(*), COALESCE(SUM(byte_len), 0) FROM job_logs WHERE job_id = ? AND target_id = ?`,
+			jobID, string(entry.TargetID),
+		).Scan(&budget.lines, &budget.bytes); err != nil {
+			return fmt.Errorf("store: sqlite check log budget: %w", err)
+		}
+		s.logBudgets[key] = budget
 	}
-	if curLines >= MaxJobLogLinesPerTarget || curBytes+byteLen > MaxJobLogBytesPerTarget {
+	if budget.lines >= MaxJobLogLinesPerTarget || budget.bytes+byteLen > MaxJobLogBytesPerTarget {
 		return nil
 	}
 
-	_, err = s.db.Exec(
-		`INSERT INTO job_logs (job_id, target_id, stream, line, level, timestamp, byte_len)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		jobID, string(entry.TargetID), entry.Stream, entry.Line, entry.Level, entry.Timestamp, byteLen,
-	)
-	if err != nil {
-		return fmt.Errorf("store: sqlite append log: %w", err)
+	budget.lines++
+	budget.bytes += byteLen
+	s.logBudgets[key] = budget
+	s.pendingLogs = append(s.pendingLogs, pendingSQLiteLog{
+		jobID:    jobID,
+		targetID: string(entry.TargetID),
+		stream:   entry.Stream,
+		line:     entry.Line,
+		level:    entry.Level,
+		ts:       entry.Timestamp,
+		byteLen:  byteLen,
+	})
+	if len(s.pendingLogs) >= sqliteLogBatchSize {
+		return s.flushPendingLogsLocked()
 	}
 	return nil
 }
@@ -428,11 +504,14 @@ func (s *SQLiteStore) ReadJobLogs(jobID string) ([]LogEntry, error) {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidJobID, jobID)
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if s.closed {
 		return nil, ErrStoreClosed
+	}
+	if err := s.flushPendingLogsLocked(); err != nil {
+		return nil, err
 	}
 
 	rows, err := s.db.Query(
@@ -870,12 +949,13 @@ func (s *SQLiteStore) StorageUsage(quotaBytes int64) (StorageUsage, error) {
 		quotaBytes = config.DefaultDiskQuotaBytes
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if s.closed {
 		return StorageUsage{}, ErrStoreClosed
 	}
+	_ = s.flushPendingLogsLocked()
 
 	categories := make(map[string]string, 6)
 	buckets := make([]StorageBucket, 0, 6)
@@ -969,6 +1049,9 @@ func (s *SQLiteStore) Purge(req PurgeRequest) (deletedFiles int, freedBytes int6
 }
 
 func (s *SQLiteStore) purgeSQLiteLogsLocked(olderThanDays int, fileIDs []string) error {
+	if err := s.flushPendingLogsLocked(); err != nil {
+		return err
+	}
 	if len(fileIDs) > 0 {
 		for _, id := range fileIDs {
 			jobID := strings.TrimSuffix(id, ".jsonl")
@@ -976,6 +1059,12 @@ func (s *SQLiteStore) purgeSQLiteLogsLocked(olderThanDays int, fileIDs []string)
 				return fmt.Errorf("store: sqlite purge job_logs %q: %w", jobID, err)
 			}
 			_, _ = s.db.Exec(`DELETE FROM meta WHERE key = ?`, "migrated_log:"+jobID)
+			prefix := jobID + "\x00"
+			for k := range s.logBudgets {
+				if strings.HasPrefix(k, prefix) {
+					delete(s.logBudgets, k)
+				}
+			}
 		}
 		return nil
 	}
@@ -984,12 +1073,14 @@ func (s *SQLiteStore) purgeSQLiteLogsLocked(olderThanDays int, fileIDs []string)
 		if _, err := s.db.Exec(`DELETE FROM job_logs WHERE timestamp < ?`, cutoff); err != nil {
 			return fmt.Errorf("store: sqlite purge aged job_logs: %w", err)
 		}
+		clear(s.logBudgets)
 		return nil
 	}
 	if _, err := s.db.Exec(`DELETE FROM job_logs`); err != nil {
 		return fmt.Errorf("store: sqlite purge all job_logs: %w", err)
 	}
 	_, _ = s.db.Exec(`DELETE FROM meta WHERE key LIKE 'migrated_log:%'`)
+	clear(s.logBudgets)
 	return nil
 }
 
@@ -1013,13 +1104,14 @@ func (s *SQLiteStore) Close() error {
 	if s.closed {
 		return nil
 	}
+	flushErr := s.flushPendingLogsLocked()
 	s.closed = true
 
 	if s.db != nil {
 		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
 		err := s.db.Close()
 		s.db = nil
-		return err
+		return errors.Join(flushErr, err)
 	}
-	return nil
+	return flushErr
 }

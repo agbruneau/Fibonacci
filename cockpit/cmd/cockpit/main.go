@@ -163,12 +163,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	// 4. Construct core services (strictly 0 CU at startup).
 	sseHub := api.NewSSEHub(api.DefaultSSERingSize, api.DefaultSSERetention, api.DefaultHeartbeatInterval)
+	eventSink := api.NewPersistingEventSink(sseHub, st)
 	disc := discovery.NewService(repoRoot)
 	disc.SetColabEnabled(cfg.ColabEnabled)
 
-	sched := scheduler.New(st, sseHub, cfg.CPUPool)
+	sched := scheduler.New(st, eventSink, cfg.CPUPool)
 	tel := telemetry.NewService(sched)
 	defer tel.Close()
+	sched.SetOnLockChange(func(snap scheduler.LockSnapshot) {
+		tel.EmitLocks(snap)
+	})
+	tel.EmitLocks(sched.Locks())
 
 	// 5. Construct local adapters (0 CU) and isolated opt-in Colab service (ADR-C04).
 	cpuAdapter := fibcpu.NewAdapter(disc, fileStore)
@@ -179,6 +184,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	colabSvc := colab.NewService(repoRoot, cfg.ConfigPath)
 
 	var srv *api.Server
+	sched.SetDefaultTimeoutProvider(func() int {
+		if srv != nil {
+			return srv.ConfigSnapshot().DefaultTimeoutSec
+		}
+		return cfg.DefaultTimeoutSec
+	})
 
 	targetExec := func(runCtx context.Context, jobID string, req config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
 		if config.IsColabTarget(target) {
@@ -280,7 +291,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Start non-blocking 0-CU environment discovery after binding.
 	disc.RefreshAsync(ctx)
 
-	httpSrv := srv.HTTPServer(ln.Addr().String())
+	serverCtx, cancelServerCtx := context.WithCancel(context.Background())
+	defer cancelServerCtx()
+
+	httpSrv := srv.HTTPServer(ln.Addr().String(), serverCtx)
 	serveErrCh := make(chan error, 1)
 	go func() {
 		if sErr := httpSrv.Serve(ln); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
@@ -307,19 +321,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case <-ctx.Done():
 	}
 
-	// 9. Graceful shutdown: 7s local budget or 35s if a Colab job is active (Q25).
-	budget := 7 * time.Second
-	if sched.LockStatus().GPUColabHeld {
-		budget = 35 * time.Second
-	}
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), budget)
-	defer shutCancel()
+	// 9. Ordered graceful shutdown (Spec §8.1 #2, Q25):
+	//    1) Cancel BaseContext + close SSEHub/colabStream/telemetry -> unblocks active SSE streams (< 50 ms).
+	//    2) Drain short REST requests via httpSrv.Shutdown (5 s).
+	//    3) Allow running jobs to finish and persist cleanly (5 s local / 30 s if Colab active).
+	//    4) Deferred store, docsStore, and fileStore closes execute on return.
+	cancelServerCtx()
+	_ = srv.Close()
+	tel.Close()
 
-	if err := sched.Shutdown(shutCtx); err != nil {
-		_, _ = fmt.Fprintf(stderr, "cockpit: avertissement arrêt ordonnanceur : %v\n", err)
-	}
-	if err := httpSrv.Shutdown(shutCtx); err != nil {
+	httpShutCtx, httpShutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer httpShutCancel()
+	if err := httpSrv.Shutdown(httpShutCtx); err != nil {
 		_, _ = fmt.Fprintf(stderr, "cockpit: avertissement arrêt HTTP : %v\n", err)
+	}
+
+	schedBudget := 5 * time.Second
+	if sched.LockStatus().GPUColabHeld {
+		schedBudget = 30 * time.Second
+	}
+	schedShutCtx, schedShutCancel := context.WithTimeout(context.Background(), schedBudget)
+	defer schedShutCancel()
+	if err := sched.Shutdown(schedShutCtx); err != nil {
+		_, _ = fmt.Fprintf(stderr, "cockpit: avertissement arrêt ordonnanceur : %v\n", err)
 	}
 	return 0
 }
@@ -472,15 +496,19 @@ func (b *fibCPUCalibratorBridge) RunCalibration(ctx context.Context, jobID strin
 		mode = "auto"
 	}
 	isolated := req.Isolated || strings.EqualFold(req.CalibrationProfile, "isolated")
-	return b.adapter.RunCalibration(ctx, mode, isolated, jobID, sink)
+	return b.adapter.Calibrate(ctx, jobID, fibcpu.CalibrateOptions{
+		Mode:          mode,
+		Isolated:      isolated,
+		ProfileMaxAge: req.ProfileMaxAge,
+	}, sink)
 }
 
 type fibGPUVerifierBridge struct {
 	adapter *fibgpu.Adapter
 }
 
-func (b *fibGPUVerifierBridge) VerifyFile(ctx context.Context, filePath string, parity, _ bool) (any, error) {
-	return b.adapter.VerifyFile(ctx, filePath, parity)
+func (b *fibGPUVerifierBridge) VerifyFile(ctx context.Context, filePath string, parity, noFibCPU bool) (any, error) {
+	return b.adapter.VerifyFile(ctx, filePath, parity, noFibCPU)
 }
 
 type fibGPUBenchBridge struct {

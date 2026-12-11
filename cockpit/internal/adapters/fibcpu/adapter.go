@@ -84,11 +84,12 @@ func (a *Adapter) Execute(
 	binPath, ok := a.resolveBinary(target)
 	if !ok {
 		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       "failed",
-			ErrorCode:    config.ErrBinaryMissing,
-			ErrorMessage: fmt.Sprintf("FibCPU binary missing for target %s", target),
-			ExitCode:     -1,
+			TargetID:         target,
+			Status:           "failed",
+			ErrorCode:        config.ErrBinaryMissing,
+			ErrorMessage:     fmt.Sprintf("FibCPU binary missing for target %s", target),
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}
 	}
 
@@ -127,7 +128,7 @@ func (a *Adapter) Execute(
 		"job_id":             jobID,
 		"target_id":          target,
 		"elapsed_ms":         0,
-		"bytes_streamed":     0,
+		"bytes_streamed":     config.FormatUint64Decimal(0),
 		"frames_validated":   0,
 		"progress_supported": false,
 	})
@@ -212,7 +213,7 @@ func (a *Adapter) Execute(
 						"job_id":             jobID,
 						"target_id":          target,
 						"elapsed_ms":         time.Since(startTime).Milliseconds(),
-						"bytes_streamed":     p.BytesStreamed,
+						"bytes_streamed":     config.FormatUint64Decimal(p.BytesStreamed),
 						"frames_validated":   p.FramesValidated,
 						"progress_supported": false,
 					})
@@ -308,6 +309,8 @@ func (a *Adapter) Execute(
 		}
 		res.ErrorCode = norm.Code
 		res.ErrorMessage = norm.Message
+		res.SuggestedActions = norm.SuggestedActions
+		res.StderrExcerpt = norm.StderrExcerpt
 		return res
 	}
 	if inspectErr != nil {
@@ -335,6 +338,9 @@ func (a *Adapter) Execute(
 			if len(inspectResp.Frames) > 0 {
 				first := inspectResp.Frames[0]
 				last := inspectResp.Frames[len(inspectResp.Frames)-1]
+				if inspectResp.LastFrame != nil {
+					last = *inspectResp.LastFrame
+				}
 				res.FirstFramePreview = &config.FramePreview{N: first.N, Bitlen: first.Bitlen, SHA256: first.SHA256}
 				res.LastFramePreview = &config.FramePreview{N: last.N, Bitlen: last.Bitlen, SHA256: last.SHA256}
 			}

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
@@ -19,7 +20,7 @@ import (
 const (
 	cockpitTokenHeader = "X-Cockpit-Token"
 	tokenPlaceholder   = "__COCKPIT_TOKEN__"
-	cspHeaderValue     = "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:"
+	cspHeaderValue     = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 	docsBasePath       = "/architecture-docs"
 	docsBaseURL        = "/architecture-docs/"
 	docsCSPHeaderValue = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
@@ -73,6 +74,11 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", cspHeaderValue)
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
 
 		// 1. Anti-DNS-rebinding Host validation: strictly 127.0.0.1[:port] or localhost[:port].
 		if !s.isAllowedHost(r.Host) {
@@ -115,7 +121,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 						"jeton X-Cockpit-Token invalide")
 					return
 				}
-				next.ServeHTTP(w, r)
+				next.ServeHTTP(wrapAPI405Writer(w), r)
 				return
 			}
 
@@ -123,7 +129,7 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 			if r.Method == http.MethodGet && isTicketProtectedRoute(r.URL.Path) {
 				ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
 				if ticket != "" && s.consumeDownloadTicket(ticket, r) {
-					next.ServeHTTP(w, r)
+					next.ServeHTTP(wrapAPI405Writer(w), r)
 					return
 				}
 			}
@@ -193,8 +199,12 @@ func (s *Server) isAllowedHost(hostHeader string) bool {
 		return false
 	}
 
-	if s.boundPort > 0 && port != "" {
-		if port != fmt.Sprintf("%d", s.boundPort) {
+	if bp := s.boundPort.Load(); bp > 0 {
+		if bp == 80 {
+			if port != "" && port != "80" {
+				return false
+			}
+		} else if port != strconv.Itoa(int(bp)) {
 			return false
 		}
 	}
@@ -265,8 +275,62 @@ func constantTimeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+type api405Writer struct {
+	http.ResponseWriter
+	wroteHdr   bool
+	suppressed bool
+}
+
+func (w *api405Writer) WriteHeader(code int) {
+	if w.wroteHdr {
+		return
+	}
+	w.wroteHdr = true
+	if code == http.StatusMethodNotAllowed && !strings.Contains(w.Header().Get("Content-Type"), "application/json") {
+		w.suppressed = true
+		w.Header().Del("Content-Length")
+		writeError(w.ResponseWriter, http.StatusMethodNotAllowed, config.ErrUsage, "méthode HTTP non autorisée pour cette route API")
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *api405Writer) Write(p []byte) (int, error) {
+	if w.suppressed {
+		return len(p), nil
+	}
+	if !w.wroteHdr {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *api405Writer) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+type api405FlushWriter struct {
+	*api405Writer
+	flusher http.Flusher
+}
+
+func (w *api405FlushWriter) Flush() {
+	if !w.suppressed {
+		w.flusher.Flush()
+	}
+}
+
+func wrapAPI405Writer(w http.ResponseWriter) http.ResponseWriter {
+	base := &api405Writer{ResponseWriter: w}
+	if f, ok := w.(http.Flusher); ok {
+		return &api405FlushWriter{api405Writer: base, flusher: f}
+	}
+	return base
+}
+
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }

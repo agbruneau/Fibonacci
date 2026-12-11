@@ -357,7 +357,7 @@ func TestDTOUint64SerializedAsStrings(t *testing.T) {
 			Code:             config.ErrPreflightVRAM,
 			Message:          "VRAM insuffisante",
 			MaxSupportedN:    "55000000000",
-			SuggestedActions: []string{"apply_max_supported_n"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN},
 		},
 	}
 
@@ -507,5 +507,111 @@ func TestErrorCodesAndTargetsAndWebStub(t *testing.T) {
 	}
 	if !strings.Contains(string(indexBytes), `<meta name="cockpit-token" content="__COCKPIT_TOKEN__"`) {
 		t.Fatalf("web.DistFS index.html missing cockpit-token meta tag: %s", string(indexBytes))
+	}
+}
+
+func TestErrorActionIDConstantsExact16(t *testing.T) {
+	if got := len(config.AllErrorCodes()); got != 22 {
+		t.Fatalf("len(AllErrorCodes()) = %d, want 22", got)
+	}
+
+	wantActions := []config.ErrorActionID{
+		config.ErrorActionApplyMaxSupportedN,
+		config.ErrorActionSwitchCudaNTT,
+		config.ErrorActionEnableAllowSlowFP64,
+		config.ErrorActionBuildMissingTarget,
+		config.ErrorActionEnableNoFibCPU,
+		config.ErrorActionConfirmOverrideWarnings,
+		config.ErrorActionOpenColabOptIn,
+		config.ErrorActionOpenColabDoctor,
+		config.ErrorActionColabStopAll,
+		config.ErrorActionConfirmBudgetOverride,
+		config.ErrorActionReduceN,
+		config.ErrorActionIncreaseTimeout,
+		config.ErrorActionAdjustThreads,
+		config.ErrorActionAdjustMemoryLimit,
+		config.ErrorActionUseColabGPU,
+		config.ErrorActionUseLargerColabGPU,
+	}
+	if len(wantActions) != 16 {
+		t.Fatalf("expected 16 canonical ErrorActionID constants, got %d", len(wantActions))
+	}
+	seen := make(map[config.ErrorActionID]bool, len(wantActions))
+	for _, a := range wantActions {
+		if a == "" {
+			t.Fatalf("empty ErrorActionID constant")
+		}
+		if seen[a] {
+			t.Fatalf("duplicate ErrorActionID %q", a)
+		}
+		seen[a] = true
+	}
+	all := config.AllErrorActionIDs()
+	if len(all) != 16 {
+		t.Fatalf("len(AllErrorActionIDs()) = %d, want 16", len(all))
+	}
+	for _, a := range all {
+		if !seen[a] {
+			t.Errorf("unexpected ErrorActionID in AllErrorActionIDs(): %q", a)
+		}
+	}
+
+	// Verify ExtraKind constants and new DTO fields round-trip in JSON.
+	extraKinds := []string{
+		config.ExtraKindFibPolyBench,
+		config.ExtraKindDifferentiel,
+		config.ExtraKindEchelle,
+		config.ExtraKindIdentities,
+		config.ExtraKindFibcVerify,
+	}
+	for _, k := range extraKinds {
+		if k == "" {
+			t.Fatalf("empty ExtraKind constant")
+		}
+	}
+
+	job := config.JobRecord{
+		ID:          "019b0000-0000-7000-8000-000000000010",
+		Kind:        config.JobKindDifferentiel,
+		State:       config.JobStateFailed,
+		CreatedAt:   "2026-12-11T12:00:00Z",
+		ExtraKind:   config.ExtraKindDifferentiel,
+		ExtraResult: json.RawMessage(`{"exit_code":3,"gaps":[]}`),
+		Results: []config.TargetExecutionResult{
+			{
+				TargetID:         runner.FibGPUCudaNTT,
+				Status:           "failed",
+				SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget, config.ErrorActionUseColabGPU},
+				StderrExcerpt:    "missing binary",
+			},
+		},
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		t.Fatalf("marshal JobRecord with ExtraKind/ExtraResult: %v", err)
+	}
+	var decoded config.JobRecord
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal JobRecord: %v", err)
+	}
+	if decoded.ExtraKind != config.ExtraKindDifferentiel || string(decoded.ExtraResult) != `{"exit_code":3,"gaps":[]}` {
+		t.Fatalf("ExtraKind/ExtraResult round-trip mismatch: %+v", decoded)
+	}
+	if len(decoded.Results) != 1 || len(decoded.Results[0].SuggestedActions) != 2 || decoded.Results[0].StderrExcerpt != "missing binary" {
+		t.Fatalf("TargetExecutionResult round-trip mismatch: %+v", decoded.Results)
+	}
+
+	camp := config.BenchmarkCampaignResult{
+		JobID:     job.ID,
+		CreatedAt: "2026-12-11T12:00:00Z",
+		Warmup:    1,
+		Runs:      3,
+	}
+	campRaw, err := json.Marshal(camp)
+	if err != nil {
+		t.Fatalf("marshal BenchmarkCampaignResult: %v", err)
+	}
+	if !strings.Contains(string(campRaw), `"created_at":"2026-12-11T12:00:00Z"`) {
+		t.Fatalf("BenchmarkCampaignResult missing created_at in JSON: %s", campRaw)
 	}
 }

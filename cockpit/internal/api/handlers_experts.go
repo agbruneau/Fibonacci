@@ -4,17 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibpoly"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/suites"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/preflight"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/scheduler"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
+	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
 func (s *Server) handleGetFibCPUCalibration(w http.ResponseWriter, r *http.Request) {
@@ -53,13 +55,14 @@ func (s *Server) handlePostFibCPUCalibrate(w http.ResponseWriter, r *http.Reques
 	}
 
 	jobID := store.NewUUIDv7()
-	id, err := s.deps.Scheduler.SubmitGenericJob(
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
 		config.JobRecord{
 			ID:      jobID,
 			Kind:    config.JobKindCalibrate,
 			Request: req,
 		},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
+		scheduler.GenericJobOptions{IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			res, calErr := s.deps.FibCPUCalibrator.RunCalibration(ctx, h.ID, req, h.Sink)
 			h.SetResults([]config.TargetExecutionResult{res}, nil, 0)
@@ -90,10 +93,16 @@ func (s *Server) handleGetFibCPUProfile(w http.ResponseWriter, r *http.Request) 
 	}
 	defer func() { _ = f.Close() }()
 
+	info, err := f.Stat()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileID))
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, fileID, info.ModTime(), f)
 }
 
 func (s *Server) handlePostFibPolyBench(w http.ResponseWriter, r *http.Request) {
@@ -124,14 +133,13 @@ func (s *Server) handlePostFibPolyBench(w http.ResponseWriter, r *http.Request) 
 	}
 
 	jobID := store.NewUUIDv7()
-	id, err := s.deps.Scheduler.SubmitGenericJob(
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
 		config.JobRecord{ID: jobID, Kind: config.JobKindBench, Request: req},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
+		scheduler.GenericJobOptions{IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.FibPolyRunner.RunBench(ctx, h.ID, req, h.Sink)
-			if out != nil {
-				h.Sink.Publish(h.ID, "target.completed", out)
-			}
+			publishExpertResult(h, config.ExtraKindFibPolyBench, out, runErr)
 			return runErr
 		},
 	)
@@ -155,12 +163,17 @@ func (s *Server) handlePostFibPolyDifferentiel(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête fibpoly/differentiel JSON invalide : "+err.Error())
 		return
 	}
-	if len(req.Langs) < 2 {
+	langs, err := fibpoly.NormalizePolyLangs(req.Langs)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+	if len(langs) < 2 {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "au moins 2 langages requis pour differentiel.ts")
 		return
 	}
 	for _, dim := range req.Dimensions {
-		if dim == "descripteurs" && runtime.GOOS == "windows" {
+		if strings.EqualFold(strings.TrimSpace(dim), "descripteurs") && runtime.GOOS == "windows" {
 			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
 				"K09: la dimension 'descripteurs' est indisponible sous Windows")
 			return
@@ -171,6 +184,12 @@ func (s *Server) handlePostFibPolyDifferentiel(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
 			return
 		}
+		if repoRoot := s.resolveRepoRoot(); repoRoot != "" {
+			if _, err := discovery.VerifyGitCommit(r.Context(), repoRoot, req.Revision); err != nil {
+				writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+				return
+			}
+		}
 	}
 
 	jobID := store.NewUUIDv7()
@@ -179,9 +198,7 @@ func (s *Server) handlePostFibPolyDifferentiel(w http.ResponseWriter, r *http.Re
 		scheduler.LockSet{CPUSlots: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.FibPolyRunner.RunDifferentiel(ctx, h.ID, req, h.Sink)
-			if out != nil {
-				h.Sink.Publish(h.ID, "target.completed", out)
-			}
+			publishExpertResult(h, config.ExtraKindDifferentiel, out, runErr)
 			return runErr
 		},
 	)
@@ -209,16 +226,23 @@ func (s *Server) handlePostFibPolyEchelle(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "langs et scales sont requis")
 		return
 	}
+	if _, err := fibpoly.NormalizePolyLangs(req.Langs); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+	if _, err := fibpoly.ConvertScaleLabels(req.Scales); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
 
 	jobID := store.NewUUIDv7()
-	id, err := s.deps.Scheduler.SubmitGenericJob(
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
 		config.JobRecord{ID: jobID, Kind: config.JobKindEchelle, Request: req},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
+		scheduler.GenericJobOptions{IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.FibPolyRunner.RunEchelle(ctx, h.ID, req, h.Sink)
-			if out != nil {
-				h.Sink.Publish(h.ID, "target.completed", out)
-			}
+			publishExpertResult(h, config.ExtraKindEchelle, out, runErr)
 			return runErr
 		},
 	)
@@ -309,6 +333,17 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "identities et targets sont requis")
 		return
 	}
+	for _, rawTarget := range req.Targets {
+		tid := runner.TargetID(strings.TrimSpace(rawTarget))
+		if !config.IsKnownTarget(tid) {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("cible inconnue %q pour identities/check", rawTarget))
+			return
+		}
+		if config.IsColabTarget(tid) {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("les cibles Colab (%q) ne sont pas supportées par identities/check (0 CU local uniquement)", rawTarget))
+			return
+		}
+	}
 	if n > 100_000_000 && !req.AllowLargeTmpExport {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrWarningConfirmRequired,
 			"Q17: les identités au-delà de N=100M requièrent allow_large_tmp_export=true")
@@ -327,9 +362,7 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 		locks,
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.IdentitiesRunner.RunCheck(ctx, h.ID, req, h.Sink)
-			if out != nil {
-				h.Sink.Publish(h.ID, "target.completed", out)
-			}
+			publishExpertResult(h, config.ExtraKindIdentities, wrapIdentitiesPayload(out), runErr)
 			return runErr
 		},
 	)
@@ -345,6 +378,42 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleTelemetryStream(w http.ResponseWriter, r *http.Request) {
 	s.sse.StreamTelemetryWithColab(w, r, s.deps.Telemetry, s.colabStream)
+}
+
+func publishExpertResult(h *scheduler.JobHandle, kind string, payload any, runErr error) {
+	if payload == nil {
+		return
+	}
+	status := config.JobStateSucceeded
+	if runErr != nil {
+		switch {
+		case errors.Is(runErr, context.Canceled):
+			status = config.JobStateCanceled
+		case errors.Is(runErr, context.DeadlineExceeded):
+			status = config.JobStateTimedOut
+		default:
+			status = config.JobStateFailed
+		}
+	}
+	h.SetExtraResult(kind, payload)
+	h.Sink.Publish(h.ID, "expert.completed", map[string]any{
+		"job_id":  h.ID,
+		"kind":    kind,
+		"status":  status,
+		"payload": payload,
+	})
+}
+
+func wrapIdentitiesPayload(out any) any {
+	if out == nil {
+		return nil
+	}
+	if m, ok := out.(map[string]any); ok {
+		if _, hasResults := m["results"]; hasResults {
+			return m
+		}
+	}
+	return map[string]any{"results": out}
 }
 
 func writeSubmitError(w http.ResponseWriter, err error) {

@@ -2,7 +2,9 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,12 +14,25 @@ import (
 	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
+const (
+	maxLocalTimeoutSec = 3600
+	maxColabTimeoutSec = 7200
+)
+
+// GenericJobOptions controls timeout and telemetry classification for SubmitGenericJobWithOptions.
+type GenericJobOptions struct {
+	TimeoutSec  int
+	IsBenchmark bool
+	IsColab     bool
+}
+
 type activeJob struct {
 	record   config.JobRecord
 	locks    LockSet
 	cancel   context.CancelFunc
 	hasCUDA  bool
 	hasFlint bool
+	isBench  bool
 }
 
 // Scheduler orchestrates job queueing, canonical 5-lock concurrency, the 11-state job machine,
@@ -27,14 +42,16 @@ type Scheduler struct {
 	sink  EventSink
 	locks *LockManager
 
-	mu           sync.RWMutex
-	shuttingDown bool
-	jobs         map[string]*activeJob
-	recentOrder  []string
+	mu               sync.RWMutex
+	shuttingDown     bool
+	jobs             map[string]*activeJob
+	recentOrder      []string
+	defaultTimeoutFn func() int
 
 	activeAny   atomic.Int32
 	activeCUDA  atomic.Int32
 	activeFlint atomic.Int32
+	activeBench atomic.Int32
 
 	wg sync.WaitGroup
 }
@@ -58,6 +75,65 @@ func New(st store.Store, sink EventSink, cpuPool int) *Scheduler {
 // SetCPUPool updates the cpuPool concurrency cap.
 func (s *Scheduler) SetCPUPool(n int) {
 	s.locks.SetCPUCapacity(n)
+}
+
+// SetDefaultTimeoutProvider registers a dynamic callback returning cfg.DefaultTimeoutSec.
+func (s *Scheduler) SetDefaultTimeoutProvider(fn func() int) {
+	s.mu.Lock()
+	s.defaultTimeoutFn = fn
+	s.mu.Unlock()
+}
+
+// SetOnLockChange registers a callback invoked whenever lock occupancy changes.
+func (s *Scheduler) SetOnLockChange(fn func(LockSnapshot)) {
+	s.locks.SetOnChange(fn)
+}
+
+// IsBenchmarkActive reports whether a jitter-sensitive benchmark/calibration/echelle job is running.
+func (s *Scheduler) IsBenchmarkActive() bool {
+	return s.activeBench.Load() > 0
+}
+
+// ResolveTimeout computes the bounded execution timeout according to Spec §8.1 #3.
+func (s *Scheduler) ResolveTimeout(kind string, reqTimeoutSec int, isBench, isColab bool) time.Duration {
+	maxCap := maxLocalTimeoutSec
+	if isColab {
+		maxCap = maxColabTimeoutSec
+	}
+	if reqTimeoutSec > 0 {
+		return time.Duration(clampTimeoutSec(reqTimeoutSec, maxCap)) * time.Second
+	}
+
+	cfgSec := config.DefaultTimeoutSec
+	s.mu.RLock()
+	fn := s.defaultTimeoutFn
+	s.mu.RUnlock()
+	if fn != nil {
+		cfgSec = fn()
+	}
+
+	if cfgSec > 0 && cfgSec != config.DefaultTimeoutSec {
+		return time.Duration(clampTimeoutSec(cfgSec, maxCap)) * time.Second
+	}
+
+	floorSec := config.DefaultTimeoutSec
+	switch {
+	case isColab:
+		floorSec = 900
+	case isBench || kind == config.JobKindBuild || kind == config.JobKindSuite || kind == config.JobKindBench:
+		floorSec = 600
+	}
+	return time.Duration(clampTimeoutSec(floorSec, maxCap)) * time.Second
+}
+
+func clampTimeoutSec(sec, maxCap int) int {
+	if sec < 1 {
+		return 1
+	}
+	if sec > maxCap {
+		return maxCap
+	}
+	return sec
 }
 
 // Locks returns the current lock occupancy snapshot.
@@ -130,7 +206,7 @@ func (s *Scheduler) Submit(
 	locks LockSet,
 	runFn func(context.Context, *JobHandle) error,
 ) (string, error) {
-	return s.submitInternal(job, locks, false, false, false, runFn)
+	return s.SubmitGenericJobWithOptions(job, locks, GenericJobOptions{IsColab: locks.GPUColab}, runFn)
 }
 
 // SubmitGenericJob is an explicit alias for Submit used by calibrate/differentiel/echelle/suites/identities/verify.
@@ -139,7 +215,17 @@ func (s *Scheduler) SubmitGenericJob(
 	locks LockSet,
 	runFn func(context.Context, *JobHandle) error,
 ) (string, error) {
-	return s.submitInternal(job, locks, false, false, false, runFn)
+	return s.SubmitGenericJobWithOptions(job, locks, GenericJobOptions{IsColab: locks.GPUColab}, runFn)
+}
+
+// SubmitGenericJobWithOptions queues a generic job with explicit timeout, benchmark, and Colab hints.
+func (s *Scheduler) SubmitGenericJobWithOptions(
+	job config.JobRecord,
+	locks LockSet,
+	opts GenericJobOptions,
+	runFn func(context.Context, *JobHandle) error,
+) (string, error) {
+	return s.submitInternal(job, locks, false, false, false, opts, runFn)
 }
 
 // SubmitBuild attempts a non-blocking TryLock on buildMu (returning ErrLockBusy if busy)
@@ -157,7 +243,7 @@ func (s *Scheduler) SubmitBuild(
 	if err := s.locks.TryAcquireBuild(); err != nil {
 		return "", err
 	}
-	id, err := s.submitInternal(job, LockSet{Build: true}, true, false, false, runFn)
+	id, err := s.submitInternal(job, LockSet{Build: true}, true, false, false, GenericJobOptions{}, runFn)
 	if err != nil {
 		s.locks.Release(LockSet{Build: true})
 		return "", err
@@ -173,7 +259,7 @@ func (s *Scheduler) SubmitRun(
 	locks LockSet,
 	exec TargetExecutor,
 ) (string, error) {
-	var hasCUDA, hasFlint bool
+	var hasCUDA, hasFlint, hasColab bool
 	for _, t := range req.Targets {
 		if t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT {
 			hasCUDA = true
@@ -181,9 +267,17 @@ func (s *Scheduler) SubmitRun(
 		if t == runner.FibGPUFlint {
 			hasFlint = true
 		}
+		if config.IsColabTarget(t) {
+			hasColab = true
+		}
 	}
 
-	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, func(ctx context.Context, h *JobHandle) error {
+	opts := GenericJobOptions{
+		TimeoutSec: req.TimeoutSec,
+		IsColab:    hasColab || locks.GPUColab,
+	}
+
+	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, opts, func(ctx context.Context, h *JobHandle) error {
 		results := make([]config.TargetExecutionResult, len(req.Targets))
 		serial := ShouldRunTargetsSerially(req)
 
@@ -270,6 +364,7 @@ func (s *Scheduler) submitInternal(
 	buildPreAcquired bool,
 	hasCUDA bool,
 	hasFlint bool,
+	opts GenericJobOptions,
 	runFn func(context.Context, *JobHandle) error,
 ) (string, error) {
 	if job.ID == "" {
@@ -283,7 +378,15 @@ func (s *Scheduler) submitInternal(
 	}
 	job.State = config.JobStateQueued
 
-	ctx, cancel := context.WithCancel(context.Background())
+	isBench := opts.IsBenchmark ||
+		job.Kind == config.JobKindBench ||
+		job.Kind == config.JobKindCalibrate ||
+		job.Kind == config.JobKindEchelle ||
+		job.ExtraKind == config.ExtraKindFibPolyBench
+	isColab := opts.IsColab || locks.GPUColab
+
+	effectiveTimeout := s.ResolveTimeout(job.Kind, opts.TimeoutSec, isBench, isColab)
+	ctx, cancel := context.WithTimeout(context.Background(), effectiveTimeout)
 
 	s.mu.Lock()
 	if s.shuttingDown {
@@ -297,6 +400,7 @@ func (s *Scheduler) submitInternal(
 		cancel:   cancel,
 		hasCUDA:  hasCUDA,
 		hasFlint: hasFlint,
+		isBench:  isBench,
 	}
 	s.jobs[job.ID] = aj
 	s.recentOrder = append(s.recentOrder, job.ID)
@@ -322,34 +426,36 @@ func (s *Scheduler) runJob(
 	defer aj.cancel()
 
 	jobID := aj.record.ID
+	earlyTerminalState := func(err error) string {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return config.JobStateTimedOut
+		}
+		return config.JobStateCanceled
+	}
 
 	// Transition: queued -> preflight.
-	if ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
 		if buildPreAcquired {
 			s.locks.Release(locks)
 		}
-		s.finishJob(aj, config.JobStateCanceled)
+		s.finishJob(aj, earlyTerminalState(err))
 		return
 	}
 	s.setJobState(aj, config.JobStatePreflight, nil)
 
 	// Transition: preflight -> waiting_lock.
-	if ctx.Err() != nil {
+	if err := ctx.Err(); err != nil {
 		if buildPreAcquired {
 			s.locks.Release(locks)
 		}
-		s.finishJob(aj, config.JobStateCanceled)
+		s.finishJob(aj, earlyTerminalState(err))
 		return
 	}
 	s.setJobState(aj, config.JobStateWaitingLock, nil)
 
 	if !buildPreAcquired {
 		if err := s.locks.Acquire(ctx, locks); err != nil {
-			state := config.JobStateCanceled
-			if errors.Is(err, context.DeadlineExceeded) {
-				state = config.JobStateTimedOut
-			}
-			s.finishJob(aj, state)
+			s.finishJob(aj, earlyTerminalState(err))
 			return
 		}
 	}
@@ -365,6 +471,10 @@ func (s *Scheduler) runJob(
 	if aj.hasFlint {
 		s.activeFlint.Add(1)
 		defer s.activeFlint.Add(-1)
+	}
+	if aj.isBench {
+		s.activeBench.Add(1)
+		defer s.activeBench.Add(-1)
 	}
 
 	s.mu.Lock()
@@ -388,6 +498,22 @@ func (s *Scheduler) runJob(
 				aj.record.Parity = &pCopy
 			}
 			aj.record.TotalCUDelta = totalCU
+			s.mu.Unlock()
+		},
+		SetExtraResult: func(extraKind string, payload any) {
+			var raw json.RawMessage
+			switch v := payload.(type) {
+			case nil:
+			case json.RawMessage:
+				raw = slices.Clone(v)
+			default:
+				if encoded, err := json.Marshal(v); err == nil {
+					raw = json.RawMessage(encoded)
+				}
+			}
+			s.mu.Lock()
+			aj.record.ExtraKind = extraKind
+			aj.record.ExtraResult = raw
 			s.mu.Unlock()
 		},
 	}
@@ -531,20 +657,37 @@ func (s *Scheduler) persistJob(rec config.JobRecord) {
 }
 
 func (s *Scheduler) trimRecentLocked(maxKeep int) {
-	for len(s.recentOrder) > maxKeep {
-		oldest := s.recentOrder[0]
-		if aj, ok := s.jobs[oldest]; ok && !config.IsTerminalJobState(aj.record.State) {
-			break
-		}
-		delete(s.jobs, oldest)
-		s.recentOrder = s.recentOrder[1:]
+	if len(s.recentOrder) <= maxKeep {
+		return
 	}
+	excess := len(s.recentOrder) - maxKeep
+	kept := s.recentOrder[:0]
+	for _, id := range s.recentOrder {
+		if excess > 0 {
+			aj, ok := s.jobs[id]
+			if !ok || config.IsTerminalJobState(aj.record.State) {
+				delete(s.jobs, id)
+				excess--
+				continue
+			}
+		}
+		kept = append(kept, id)
+	}
+	clear(s.recentOrder[len(kept):])
+	s.recentOrder = kept
 }
 
 func cloneJobRecord(r config.JobRecord) config.JobRecord {
 	cp := r
 	if r.Results != nil {
-		cp.Results = append([]config.TargetExecutionResult(nil), r.Results...)
+		cp.Results = make([]config.TargetExecutionResult, len(r.Results))
+		for i, res := range r.Results {
+			rc := res
+			if res.SuggestedActions != nil {
+				rc.SuggestedActions = slices.Clone(res.SuggestedActions)
+			}
+			cp.Results[i] = rc
+		}
 	}
 	if r.Parity != nil {
 		p := *r.Parity
@@ -552,6 +695,9 @@ func cloneJobRecord(r config.JobRecord) config.JobRecord {
 			p.DivergentGroups = append([]config.DivergentGroup(nil), r.Parity.DivergentGroups...)
 		}
 		cp.Parity = &p
+	}
+	if r.ExtraResult != nil {
+		cp.ExtraResult = slices.Clone(r.ExtraResult)
 	}
 	return cp
 }

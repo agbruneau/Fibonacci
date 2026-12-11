@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/api"
@@ -254,5 +255,138 @@ func TestDownloadTicketSingleUseAndExpiry(t *testing.T) {
 	h.ServeHTTP(recExp, reqExp)
 	if recExp.Code != http.StatusForbidden {
 		t.Fatalf("expired ticket status = %d, want 403", recExp.Code)
+	}
+}
+
+func TestHandleSPAReturns404WithoutTokenLeakOnMissingAssets(t *testing.T) {
+	dataDir := t.TempDir()
+	files, err := fibcapi.NewFileStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	defer func() { _ = files.Close() }()
+	if err := os.WriteFile(filepath.Join(files.ExportsDir(), "sample.fibc"), []byte("0123456789ABCDEF"), 0o600); err != nil {
+		t.Fatalf("write export: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(files.ProfilesDir(), "cpu.pprof"), []byte("PPROF_PAYLOAD_DATA"), 0o600); err != nil {
+		t.Fatalf("write profile: %v", err)
+	}
+
+	memFS := fstest.MapFS{
+		"index.html":          {Data: []byte(`<!doctype html><meta name="cockpit-token" content="__COCKPIT_TOKEN__"><body>SPA</body>`)},
+		"assets/app-abc12.js": {Data: []byte(`console.log("cockpit");`)},
+	}
+
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.WebFS = memFS
+		d.Files = files
+		d.Options.Port = 8765
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	// 1. Missing static assets (/assets/missing.js and /favicon.ico) MUST return 404 JSON without leaking token or index.html.
+	for _, p := range []string{"/assets/missing.js", "/favicon.ico"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodGet, p, "", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status=%d, want 404 (body=%s)", p, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "__COCKPIT_TOKEN__") || strings.Contains(body, tok) || strings.Contains(body, "<!doctype") {
+			t.Fatalf("GET %s leaked SPA HTML or token: %s", p, body)
+		}
+		if !strings.Contains(body, string(config.ErrNotFound)) {
+			t.Fatalf("GET %s expected ERR_NOT_FOUND JSON, got %s", p, body)
+		}
+	}
+
+	// 2. Existing /assets/* returns immutable Cache-Control + strong ETag + 304 Not Modified on If-None-Match.
+	recAsset := httptest.NewRecorder()
+	h.ServeHTTP(recAsset, apiReq(http.MethodGet, "/assets/app-abc12.js", "", nil))
+	if recAsset.Code != http.StatusOK {
+		t.Fatalf("GET /assets/app-abc12.js status=%d, want 200", recAsset.Code)
+	}
+	if cc := recAsset.Header().Get("Cache-Control"); cc != "private, max-age=31536000, immutable" {
+		t.Fatalf("asset Cache-Control = %q, want private, max-age=31536000, immutable", cc)
+	}
+	etag := recAsset.Header().Get("ETag")
+	if len(etag) != 34 || !strings.HasPrefix(etag, `"`) || !strings.HasSuffix(etag, `"`) {
+		t.Fatalf("expected quoted 16-byte SHA-256 hex ETag, got %q", etag)
+	}
+
+	req304 := apiReq(http.MethodGet, "/assets/app-abc12.js", "", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("conditional GET asset status=%d len=%d, want 304 empty body", rec304.Code, rec304.Body.Len())
+	}
+
+	// 3. /api/v1/* returns Cache-Control: no-store + hardened CSP + 5 companion headers.
+	recEnv := httptest.NewRecorder()
+	h.ServeHTTP(recEnv, apiReq(http.MethodGet, "/api/v1/env", tok, nil))
+	if recEnv.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/env status=%d", recEnv.Code)
+	}
+	if cc := recEnv.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("/api/v1/env Cache-Control = %q, want no-store", cc)
+	}
+	wantHeaders := map[string]string{
+		"Content-Security-Policy":      "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+		"Referrer-Policy":              "no-referrer",
+		"Permissions-Policy":           "camera=(), geolocation=(), microphone=()",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Vary":                         "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site",
+	}
+	for k, want := range wantHeaders {
+		if got := recEnv.Header().Get(k); got != want {
+			t.Errorf("header %s = %q, want %q", k, got, want)
+		}
+	}
+
+	// 4. 405 Method Not Allowed on /api/v1/* returns canonical JSON ErrorEnvelope (ERR_USAGE).
+	rec405 := httptest.NewRecorder()
+	h.ServeHTTP(rec405, apiReq(http.MethodPost, "/api/v1/env", tok, nil))
+	if rec405.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/v1/env status=%d, want 405", rec405.Code)
+	}
+	var env405 config.ErrorEnvelope
+	if err := json.Unmarshal(rec405.Body.Bytes(), &env405); err != nil {
+		t.Fatalf("405 on /api/v1/env must return JSON ErrorEnvelope, got %q (%v)", rec405.Body.String(), err)
+	}
+	if env405.Error.Code != config.ErrUsage {
+		t.Fatalf("405 ErrorEnvelope code = %q, want %q", env405.Error.Code, config.ErrUsage)
+	}
+
+	// 5. Missing port on Host when boundPort != 80 MUST be rejected with 403 ERR_FORBIDDEN.
+	reqNoPort := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/v1/env", nil)
+	reqNoPort.Host = "127.0.0.1"
+	reqNoPort.Header.Set("X-Cockpit-Token", tok)
+	recNoPort := httptest.NewRecorder()
+	h.ServeHTTP(recNoPort, reqNoPort)
+	if recNoPort.Code != http.StatusForbidden {
+		t.Fatalf("Host without explicit port when boundPort=8765 status=%d, want 403", recNoPort.Code)
+	}
+
+	// 6. Export and profile downloads use http.ServeContent (Content-Length + Range 206).
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/api/v1/fibc/exports/sample.fibc", "0123"},
+		{"/api/v1/fibcpu/profiles/cpu.pprof", "PPRO"},
+	} {
+		reqRange := apiReq(http.MethodGet, tc.path, tok, nil)
+		reqRange.Header.Set("Range", "bytes=0-3")
+		recRange := httptest.NewRecorder()
+		h.ServeHTTP(recRange, reqRange)
+		if recRange.Code != http.StatusPartialContent || recRange.Body.String() != tc.want {
+			t.Fatalf("Range GET %s status=%d body=%q, want 206 %q", tc.path, recRange.Code, recRange.Body.String(), tc.want)
+		}
+		if recRange.Header().Get("Content-Length") != "4" {
+			t.Fatalf("Range GET %s Content-Length=%q, want 4", tc.path, recRange.Header().Get("Content-Length"))
+		}
 	}
 }

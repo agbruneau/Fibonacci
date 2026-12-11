@@ -425,3 +425,223 @@ func TestTelemetryStreamColabSessionsZeroCUWhenOffAndLiveWhenEnabled(t *testing.
 	cancel()
 	<-sseDone
 }
+
+func TestColabStreamEmitsNullBalanceBeforeFirstUsage(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var allowUsage atomic.Bool
+	colabSvc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "fibgpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			joined := strings.Join(spec.Args, " ")
+			if strings.Contains(joined, "colab status") {
+				if stdoutHandler != nil {
+					_ = stdoutHandler(strings.NewReader(`{"schema_version":2,"action":"status","sessions":[]}`))
+				}
+				return proc.ExecResult{ExitCode: 0}, nil
+			}
+			if strings.Contains(joined, "colab usage") {
+				if !allowUsage.Load() {
+					return proc.ExecResult{ExitCode: 4, StderrTail: "usage unavailable"}, errors.New("exit status 4")
+				}
+				if stdoutHandler != nil {
+					_ = stdoutHandler(strings.NewReader(`{"schema_version":2,"action":"usage","cu_balance":42.5,"cu_rate_per_hour":1.96}`))
+				}
+				return proc.ExecResult{ExitCode: 0}, nil
+			}
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	cfg := config.DefaultConfig()
+	cfg.ColabEnabled = true
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Config = &cfg
+		d.Store = st
+		d.Colab = colabSvc
+		d.HeartbeatInterval = 5 * time.Second
+		d.ColabPollInterval = time.Hour
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sseBuf := newSyncSSEBuffer()
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		req := apiReq(http.MethodGet, "/api/v1/telemetry/stream", tok, nil).WithContext(ctx)
+		h.ServeHTTP(sseBuf, req)
+	}()
+
+	// First status succeeds while usage fails -> MUST emit "cu_balance":null (never 0 or 0.0).
+	out1 := sseBuf.waitForSubstring(t, "event: colab.sessions\n", 2*time.Second)
+	if !strings.Contains(out1, `"cu_balance":null`) {
+		cancel()
+		<-sseDone
+		t.Fatalf("expected \"cu_balance\":null before first successful Usage, got:\n%s", out1)
+	}
+	if strings.Contains(out1, `"cu_balance":0`) {
+		cancel()
+		<-sseDone
+		t.Fatalf("must NOT flash \"cu_balance\":0 before first Usage:\n%s", out1)
+	}
+
+	// Once Usage succeeds via GET /api/v1/colab/usage, stream emits numeric balance 42.5.
+	allowUsage.Store(true)
+	recUsage := httptest.NewRecorder()
+	h.ServeHTTP(recUsage, apiReq(http.MethodGet, "/api/v1/colab/usage", tok, nil))
+	if recUsage.Code != http.StatusOK {
+		cancel()
+		<-sseDone
+		t.Fatalf("GET /api/v1/colab/usage status=%d body=%s", recUsage.Code, recUsage.Body.String())
+	}
+	_ = sseBuf.waitForSubstring(t, `"cu_balance":42.5`, 2*time.Second)
+
+	cancel()
+	<-sseDone
+}
+
+func TestColabStreamPollsStatusAndUsageConcurrentlyAndMaintains60sCadence(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var statusStarts []time.Time
+	var startsMu sync.Mutex
+	secondPollCh := make(chan struct{}, 1)
+
+	colabSvc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "fibgpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+
+			joined := strings.Join(spec.Args, " ")
+			if strings.Contains(joined, "colab status") {
+				startsMu.Lock()
+				statusStarts = append(statusStarts, time.Now())
+				if len(statusStarts) == 2 {
+					select {
+					case secondPollCh <- struct{}{}:
+					default:
+					}
+				}
+				startsMu.Unlock()
+			}
+			time.Sleep(80 * time.Millisecond)
+
+			if strings.Contains(joined, "colab status") && stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader(`{"schema_version":2,"action":"status","sessions":[]}`))
+			}
+			if strings.Contains(joined, "colab usage") && stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader(`{"schema_version":2,"action":"usage","cu_balance":25.0}`))
+			}
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	cfg := config.DefaultConfig()
+	cfg.ColabEnabled = true
+	const pollInterval = 180 * time.Millisecond
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Config = &cfg
+		d.Store = st
+		d.Colab = colabSvc
+		d.HeartbeatInterval = 5 * time.Second
+		d.ColabPollInterval = pollInterval
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sseBuf := newSyncSSEBuffer()
+	sseDone := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		req := apiReq(http.MethodGet, "/api/v1/telemetry/stream", tok, nil).WithContext(ctx)
+		h.ServeHTTP(sseBuf, req)
+	}()
+
+	select {
+	case <-secondPollCh:
+	case <-time.After(1 * time.Second):
+		cancel()
+		<-sseDone
+		t.Fatalf("timed out waiting for second poll (likely drifted to 2x interval because lastPoll was stamped after CLI calls)")
+	}
+
+	cancel()
+	<-sseDone
+
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected Status and Usage to execute concurrently (maxInFlight >= 2), got %d", maxInFlight.Load())
+	}
+	startsMu.Lock()
+	gap := statusStarts[1].Sub(statusStarts[0])
+	startsMu.Unlock()
+	// With lastPoll stamped BEFORE the 80ms CLI call, the second poll fires on the very next 180ms tick (~180ms),
+	// NOT skipped until the 2nd tick (360ms).
+	if gap >= 320*time.Millisecond {
+		t.Fatalf("poll cadence drifted to %v (want ~%v without double-tick skip)", gap, pollInterval)
+	}
+}
+
+func TestStopAll409ReturnsCanonicalErrorEnvelope(t *testing.T) {
+	colabSvc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibGPUBin: "fibgpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			if stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader(`{"stopped":["sess-a"],"remaining":["orphan-1"]}`))
+			}
+			return proc.ExecResult{ExitCode: 4}, errors.New("exit status 4")
+		},
+	})
+
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Colab = colabSvc
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, apiReq(http.MethodPost, "/api/v1/colab/stop-all", srv.Token(), nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("partial stop-all status=%d, want 409 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	var env config.ErrorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode 409 ErrorEnvelope: %v (body=%s)", err, rec.Body.String())
+	}
+	if env.Error.Code != config.ErrLockBusy {
+		t.Fatalf("409 error.code = %q, want %q", env.Error.Code, config.ErrLockBusy)
+	}
+	if len(env.Error.SuggestedActions) != 2 ||
+		env.Error.SuggestedActions[0] != config.ErrorActionColabStopAll ||
+		env.Error.SuggestedActions[1] != config.ErrorActionOpenColabDoctor {
+		t.Fatalf("409 suggested_actions = %v, want [colab_stop_all, open_colab_doctor]", env.Error.SuggestedActions)
+	}
+	rawDetails, err := json.Marshal(env.Error.Details)
+	if err != nil {
+		t.Fatalf("marshal details: %v", err)
+	}
+	var details colab.StopAllResponse
+	if err := json.Unmarshal(rawDetails, &details); err != nil {
+		t.Fatalf("decode details: %v (raw=%s)", err, string(rawDetails))
+	}
+	if len(details.Stopped) != 1 || details.Stopped[0] != "sess-a" || len(details.Remaining) != 1 || details.Remaining[0] != "orphan-1" {
+		t.Fatalf("unexpected 409 details: %+v", details)
+	}
+}

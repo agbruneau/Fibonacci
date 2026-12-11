@@ -124,11 +124,6 @@ func OpenJSONLWithOptions(dataDir string, opts JSONLOptions) (*JSONLStore, error
 		return nil, err
 	}
 
-	baks, _ := filepath.Glob(filepath.Join(absDir, "runs-*.jsonl.bak"))
-	if len(baks) > 0 {
-		s.hasRotatedArchive = true
-	}
-
 	runsPath := filepath.Join(absDir, runsFilename)
 	rf, err := os.OpenFile(runsPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -170,8 +165,7 @@ func (s *JSONLStore) TruncatedLinesSkipped() int {
 }
 
 func (s *JSONLStore) loadRunsLocked() error {
-	path := filepath.Join(s.dataDir, runsFilename)
-	entries, fileBytes, err := s.readJSONLFile(path, runsFilename, func(line []byte) error {
+	handleRecord := func(line []byte) error {
 		var rec config.JobRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return err
@@ -182,12 +176,122 @@ func (s *JSONLStore) loadRunsLocked() error {
 		stripDecimalPreview(&rec)
 		s.jobs[rec.ID] = rec
 		return nil
-	})
+	}
+
+	// Replay rotated archives (runs-*.jsonl.bak) oldest-first via os.Root before active runs.jsonl.
+	dataRoot, err := os.OpenRoot(s.dataDir)
+	if err != nil {
+		return fmt.Errorf("store: open dataDir root: %w", err)
+	}
+	defer dataRoot.Close()
+
+	dirF, err := dataRoot.Open(".")
+	if err != nil {
+		return fmt.Errorf("store: list dataDir root: %w", err)
+	}
+	dirEntries, readDirErr := dirF.ReadDir(-1)
+	_ = dirF.Close()
+	if readDirErr != nil {
+		return fmt.Errorf("store: read dataDir entries: %w", readDirErr)
+	}
+
+	var bakNames []string
+	for _, ent := range dirEntries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "runs-") || !strings.HasSuffix(name, ".jsonl.bak") {
+			continue
+		}
+		info, lerr := dataRoot.Lstat(name)
+		if lerr != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		bakNames = append(bakNames, name)
+	}
+	slices.SortFunc(bakNames, compareRunsBakNames)
+
+	for _, bakName := range bakNames {
+		s.hasRotatedArchive = true
+		if err := s.readJSONLFromRoot(dataRoot, bakName, handleRecord); err != nil {
+			return err
+		}
+	}
+
+	path := filepath.Join(s.dataDir, runsFilename)
+	entries, fileBytes, err := s.readJSONLFile(path, runsFilename, handleRecord)
 	if err != nil {
 		return err
 	}
 	s.runsEntryCount = entries
 	s.runsFileBytes = fileBytes
+	return nil
+}
+
+func compareRunsBakNames(a, b string) int {
+	aBase, aSeq := splitRunsBakStem(a)
+	bBase, bSeq := splitRunsBakStem(b)
+	if c := strings.Compare(aBase, bBase); c != 0 {
+		return c
+	}
+	if aSeq < bSeq {
+		return -1
+	}
+	if aSeq > bSeq {
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func splitRunsBakStem(name string) (base string, seq int) {
+	stem := strings.TrimSuffix(strings.TrimPrefix(name, "runs-"), ".jsonl.bak")
+	if idx := strings.LastIndexByte(stem, '-'); idx > 0 {
+		if n, err := strconv.Atoi(stem[idx+1:]); err == nil && n > 0 {
+			return stem[:idx], n
+		}
+	}
+	return stem, 0
+}
+
+func (s *JSONLStore) readJSONLFromRoot(root *os.Root, name string, handle func(line []byte) error) error {
+	f, err := root.Open(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("store: open %s: %w", name, err)
+	}
+	defer f.Close()
+
+	reader := bufio.NewReaderSize(f, 64<<10)
+	lineNum := 0
+	for {
+		rawLine, readErr := reader.ReadBytes('\n')
+		if len(rawLine) > 0 {
+			lineNum++
+			trimmed := bytes.TrimSpace(rawLine)
+			if len(trimmed) > 0 {
+				if handleErr := handle(trimmed); handleErr != nil {
+					hasMore, remErr := readerHasNonWhitespace(reader)
+					if remErr != nil {
+						return fmt.Errorf("store: inspect trailing bytes of %s: %w", name, remErr)
+					}
+					if !hasMore {
+						msg := fmt.Sprintf("%s: skipped crash-truncated last line %d: %v", name, lineNum, handleErr)
+						s.warnings = append(s.warnings, msg)
+						s.truncatedSkipped++
+						s.opts.Logger.Warn(msg)
+						break
+					}
+					return fmt.Errorf("store: %s line %d: %w", name, lineNum, handleErr)
+				}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return fmt.Errorf("store: read %s: %w", name, readErr)
+		}
+	}
 	return nil
 }
 
@@ -1474,8 +1578,14 @@ func cloneJobRecord(job config.JobRecord) config.JobRecord {
 				pf := *r.ProfileFiles
 				rc.ProfileFiles = &pf
 			}
+			if r.SuggestedActions != nil {
+				rc.SuggestedActions = slices.Clone(r.SuggestedActions)
+			}
 			cp.Results[i] = rc
 		}
+	}
+	if job.ExtraResult != nil {
+		cp.ExtraResult = slices.Clone(job.ExtraResult)
 	}
 	if job.Parity != nil {
 		p := *job.Parity

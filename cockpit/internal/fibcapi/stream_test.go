@@ -567,3 +567,49 @@ func TestInspectStreamRespectsCanceledContext(t *testing.T) {
 		t.Fatalf("canceled InspectStream got (%v, code=%s), want context.Canceled / ERR_CANCELED", err, ErrorCodeOf(err))
 	}
 }
+
+func TestInspectStreamTracksTrueLastFrameBeyond200FramesAndComputesResiduesOnce(t *testing.T) {
+	t.Parallel()
+
+	// Build a 250-frame synthetic FIBC stream: F(0)..F(249).
+	var stream bytes.Buffer
+	a, b := big.NewInt(0), big.NewInt(1)
+	var lastFrameRaw []byte
+	for n := uint64(0); n < 250; n++ {
+		var frameBuf bytes.Buffer
+		if err := fibc.EncodeFrame(&frameBuf, n, a); err != nil {
+			t.Fatalf("EncodeFrame(%d): %v", n, err)
+		}
+		stream.Write(frameBuf.Bytes())
+		if n == 249 {
+			lastFrameRaw = append([]byte(nil), frameBuf.Bytes()...)
+		}
+		next := new(big.Int).Add(a, b)
+		a, b = b, next
+	}
+	wantLastSum := sha256.Sum256(lastFrameRaw)
+	wantLastSHA := hex.EncodeToString(wantLastSum[:])
+
+	resp, err := InspectStream(t.Context(), bytes.NewReader(stream.Bytes()), InspectOptions{
+		Page:     1,
+		PageSize: 200,
+	})
+	if err != nil {
+		t.Fatalf("InspectStream(250 frames): %v", err)
+	}
+	if resp.TotalFrames != 250 || len(resp.Frames) != 200 {
+		t.Fatalf("got total=%d pageFrames=%d, want 250/200", resp.TotalFrames, len(resp.Frames))
+	}
+	if resp.LastFrame == nil {
+		t.Fatalf("expected LastFrame != nil for 250-frame stream")
+	}
+	if resp.LastFrame.N != "249" {
+		t.Fatalf("LastFrame.N = %q, want \"249\"", resp.LastFrame.N)
+	}
+	if resp.LastFrame.SHA256 != wantLastSHA {
+		t.Fatalf("LastFrame.SHA256 = %q, want %q", resp.LastFrame.SHA256, wantLastSHA)
+	}
+	if !resp.LastFrame.BinetOK {
+		t.Fatalf("expected LastFrame.BinetOK == true")
+	}
+}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -175,7 +176,7 @@ func (s *Server) handleGetColabUsage(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePostColabStopAll is ALWAYS permitted even when colab_enabled == false (SEC-CU-01, AC-12).
-// Returns 200 {stopped, remaining:[]} or 409 {stopped, remaining:[...]} on partial exit 4.
+// Returns 200 {stopped, remaining:[]} or 409 ErrorEnvelope (ERR_LOCK_BUSY, details:{stopped, remaining:[...]}) on partial exit 4.
 func (s *Server) handlePostColabStopAll(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Colab == nil {
 		writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "service Colab non configuré")
@@ -188,14 +189,14 @@ func (s *Server) handlePostColabStopAll(w http.ResponseWriter, r *http.Request) 
 			if s.colabStream != nil {
 				s.colabStream.RecordStopAll(*ce.StopAll)
 			}
-			writeJSON(w, http.StatusConflict, ce.StopAll)
+			writeStopAllConflict(w, *ce.StopAll)
 			return
 		}
 		if errors.Is(err, colab.ErrStopAllRemaining) {
 			if s.colabStream != nil {
 				s.colabStream.RecordStopAll(resp)
 			}
-			writeJSON(w, http.StatusConflict, resp)
+			writeStopAllConflict(w, resp)
 			return
 		}
 		writeColabError(w, err)
@@ -211,4 +212,25 @@ func (s *Server) handlePostColabStopAll(w http.ResponseWriter, r *http.Request) 
 		s.colabStream.RecordStopAll(resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func writeStopAllConflict(w http.ResponseWriter, resp colab.StopAllResponse) {
+	if resp.Stopped == nil {
+		resp.Stopped = []string{}
+	}
+	if resp.Remaining == nil {
+		resp.Remaining = []string{}
+	}
+	msg := fmt.Sprintf("Arrêt Colab partiel : %d session(s) restante(s) non arrêtée(s).", len(resp.Remaining))
+	writeErrorEnvelope(w, http.StatusConflict, config.ErrorEnvelope{
+		Error: config.ErrorDetail{
+			Code:    config.ErrLockBusy,
+			Message: msg,
+			Details: resp,
+			SuggestedActions: []config.ErrorActionID{
+				config.ErrorActionColabStopAll,
+				config.ErrorActionOpenColabDoctor,
+			},
+		},
+	})
 }

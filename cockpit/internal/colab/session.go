@@ -116,17 +116,25 @@ func (m *SessionMonitor) SyncFromStatus(raw []ColabSession) []ColabSession {
 		present[s.Name] = struct{}{}
 		ts, ok := m.sessions[s.Name]
 		if !ok {
+			firstSeen := now
+			if s.AgeSec > 0 {
+				firstSeen = now.Add(-time.Duration(s.AgeSec) * time.Second)
+			}
 			ts = trackedSession{
 				name:        s.Name,
 				accelerator: s.Accelerator,
 				orphan:      s.Orphan,
-				firstSeen:   now,
+				firstSeen:   firstSeen,
 			}
 		} else {
 			if s.Accelerator != "" {
 				ts.accelerator = s.Accelerator
 			}
 			ts.orphan = s.Orphan
+			localAge := int64(now.Sub(ts.firstSeen).Seconds())
+			if s.AgeSec > localAge {
+				ts.firstSeen = now.Add(-time.Duration(s.AgeSec) * time.Second)
+			}
 		}
 		m.sessions[s.Name] = ts
 

@@ -416,3 +416,79 @@ func TestSQLiteStoreConcurrentAccess(t *testing.T) {
 		t.Fatalf("final Total = %d, want %d", page.Total, workers*ops)
 	}
 }
+
+func TestSQLiteStoreLogBudgetCacheAndExtraResultRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	st, err := store.OpenSQLite(dir)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+	defer st.Close()
+
+	// 1. ExtraKind + ExtraResult round-trip persistence.
+	jobID := store.NewUUIDv7()
+	extraPayload := json.RawMessage(`{"exit_code":3,"status":"failed","report":{"total_gaps":1}}`)
+	rec := config.JobRecord{
+		ID:          jobID,
+		Kind:        config.JobKindDifferentiel,
+		State:       config.JobStateFailed,
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+		ExtraKind:   config.ExtraKindDifferentiel,
+		ExtraResult: extraPayload,
+	}
+	if err := st.SaveJob(rec); err != nil {
+		t.Fatalf("SaveJob with ExtraResult: %v", err)
+	}
+	loaded, ok, err := st.GetJob(jobID)
+	if err != nil || !ok {
+		t.Fatalf("GetJob: ok=%v err=%v", ok, err)
+	}
+	if loaded.ExtraKind != config.ExtraKindDifferentiel || string(loaded.ExtraResult) != string(extraPayload) {
+		t.Fatalf("ExtraKind/ExtraResult mismatch: got (%q, %s), want (%q, %s)",
+			loaded.ExtraKind, string(loaded.ExtraResult), config.ExtraKindDifferentiel, string(extraPayload))
+	}
+
+	// 2. AppendJobLog respects MaxJobLogLinesPerTarget via in-memory budget cache.
+	totalToWrite := store.MaxJobLogLinesPerTarget + 120
+	for i := range totalToWrite {
+		if err := st.AppendJobLog(jobID, store.LogEntry{
+			TargetID:  runner.FibCPUFast,
+			Stream:    "stderr",
+			Line:      fmt.Sprintf("log-line-%d", i),
+			Level:     "info",
+			Timestamp: "2026-12-11T12:00:00Z",
+		}); err != nil {
+			t.Fatalf("AppendJobLog #%d: %v", i, err)
+		}
+	}
+	logs, err := st.ReadJobLogs(jobID)
+	if err != nil {
+		t.Fatalf("ReadJobLogs: %v", err)
+	}
+	if len(logs) != store.MaxJobLogLinesPerTarget {
+		t.Fatalf("ReadJobLogs len = %d, want %d (MaxJobLogLinesPerTarget)", len(logs), store.MaxJobLogLinesPerTarget)
+	}
+
+	// Purge logs must also clear the in-memory budget cache so new logs can be written cleanly.
+	if _, _, err := st.Purge(store.PurgeRequest{Scope: "logs", FileIDs: []string{jobID + ".jsonl"}}); err != nil {
+		t.Fatalf("Purge logs: %v", err)
+	}
+	if err := st.AppendJobLog(jobID, store.LogEntry{
+		TargetID:  runner.FibCPUFast,
+		Stream:    "stderr",
+		Line:      "after-purge",
+		Level:     "info",
+		Timestamp: "2026-12-11T12:01:00Z",
+	}); err != nil {
+		t.Fatalf("AppendJobLog after purge: %v", err)
+	}
+	logsAfter, err := st.ReadJobLogs(jobID)
+	if err != nil {
+		t.Fatalf("ReadJobLogs after purge: %v", err)
+	}
+	if len(logsAfter) != 1 || logsAfter[0].Line != "after-purge" {
+		t.Fatalf("ReadJobLogs after purge = %+v, want [after-purge]", logsAfter)
+	}
+}

@@ -198,7 +198,7 @@ func TestFibGPUAdapterOSRoutingAndZstdVerifyFallback(t *testing.T) {
 		return "", os.ErrNotExist // simulate zstd.exe absent on Windows PATH (K01/Q05)
 	})
 
-	rawOut, err := verifyAdp.VerifyFile(t.Context(), rawPath, true)
+	rawOut, err := verifyAdp.VerifyFile(t.Context(), rawPath, true, false)
 	if err != nil {
 		t.Fatalf("VerifyFile(raw): %v", err)
 	}
@@ -207,6 +207,17 @@ func TestFibGPUAdapterOSRoutingAndZstdVerifyFallback(t *testing.T) {
 	}
 	if verifySpecs[0].IsWSL || !strings.HasSuffix(verifySpecs[0].Bin, "fibgpu.exe") {
 		t.Errorf("expected native fibgpu.exe for raw verify, got IsWSL=%v Bin=%q", verifySpecs[0].IsWSL, verifySpecs[0].Bin)
+	}
+	if slices.Contains(verifySpecs[0].Args, "--no-fibcpu") {
+		t.Errorf("did not expect --no-fibcpu when noFibCPU=false: %v", verifySpecs[0].Args)
+	}
+
+	// VerifyFile with noFibCPU=true must forward --no-fibcpu to fibgpu verify.
+	if _, err := verifyAdp.VerifyFile(t.Context(), rawPath, false, true); err != nil {
+		t.Fatalf("VerifyFile(noFibCPU=true): %v", err)
+	}
+	if !slices.Contains(verifySpecs[1].Args, "--no-fibcpu") {
+		t.Errorf("expected --no-fibcpu in args when noFibCPU=true, got %v", verifySpecs[1].Args)
 	}
 
 	// 3. Under Windows without zstd.exe: VerifyFile on .fibc.zst decompresses via fibcapi into tmp/, verifies, and removes temp in defer!
@@ -220,7 +231,7 @@ func TestFibGPUAdapterOSRoutingAndZstdVerifyFallback(t *testing.T) {
 		t.Fatalf("write zst fibc: %v", err)
 	}
 
-	zstOut, err := verifyAdp.VerifyFile(t.Context(), zstPath, true)
+	zstOut, err := verifyAdp.VerifyFile(t.Context(), zstPath, true, false)
 	if err != nil {
 		t.Fatalf("VerifyFile(zst fallback): %v", err)
 	}
@@ -232,5 +243,44 @@ func TestFibGPUAdapterOSRoutingAndZstdVerifyFallback(t *testing.T) {
 	}
 	if _, statErr := os.Stat(stagedTmpPath); !os.IsNotExist(statErr) {
 		t.Errorf("expected staged temp file %q to be removed in defer, statErr=%v", stagedTmpPath, statErr)
+	}
+
+	// 4. Verify executeList emits target.progress.bytes_streamed as decimal ASCII string (Q24).
+	listSink := &recordingSink{}
+	listAdp := NewAdapterWithDeps(disc, fs, "windows", func(
+		ctx context.Context,
+		spec proc.CommandSpec,
+		stdoutHandler func(io.Reader) error,
+		stderrHandler func(io.Reader) error,
+	) (proc.ExecResult, error) {
+		if stdoutHandler != nil {
+			if err := stdoutHandler(bytes.NewReader(rawFIBC.Bytes())); err != nil {
+				return proc.ExecResult{ExitCode: 1}, err
+			}
+		}
+		return proc.ExecResult{ExitCode: 0, Duration: 2 * time.Millisecond}, nil
+	}, nil)
+	listBinRes := listAdp.Execute(t.Context(), "job-list-bytes", config.RunRequest{
+		Mode:     "list",
+		ListSpec: "10",
+		Format:   "bin",
+	}, runner.FibGPUCudaNTT, listSink)
+	if listBinRes.Status != "succeeded" {
+		t.Fatalf("executeList failed: %+v", listBinRes)
+	}
+	sawListProgress := false
+	listSink.mu.Lock()
+	for _, ev := range listSink.events {
+		if ev.eventType == "target.progress" {
+			sawListProgress = true
+			m, _ := ev.payload.(map[string]any)
+			if bs, ok := m["bytes_streamed"].(string); !ok || bs == "" {
+				t.Errorf("fibgpu target.progress.bytes_streamed expected decimal ASCII string, got %T (%v)", m["bytes_streamed"], m["bytes_streamed"])
+			}
+		}
+	}
+	listSink.mu.Unlock()
+	if !sawListProgress {
+		t.Errorf("expected target.progress event during fibgpu list bin")
 	}
 }

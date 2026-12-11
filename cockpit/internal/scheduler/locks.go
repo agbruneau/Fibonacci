@@ -67,6 +67,7 @@ type LockManager struct {
 	gpuLocalHeld bool
 	cpuUsed      int
 	cpuCap       int
+	onChange     func(LockSnapshot)
 }
 
 // NewLockManager constructs a LockManager with the given cpuPool capacity (minimum 1).
@@ -80,9 +81,36 @@ func NewLockManager(cpuCap int) *LockManager {
 	}
 }
 
+// SetOnChange registers a non-blocking callback invoked outside m.mu whenever lock occupancy changes.
+func (m *LockManager) SetOnChange(fn func(LockSnapshot)) {
+	m.mu.Lock()
+	m.onChange = fn
+	m.mu.Unlock()
+}
+
 func (m *LockManager) notifyLocked() {
 	close(m.changed)
 	m.changed = make(chan struct{})
+}
+
+func (m *LockManager) snapshotLocked() LockSnapshot {
+	return LockSnapshot{
+		BuildHeld:    m.buildHeld,
+		GPUColabHeld: m.gpuColabHeld,
+		HeavyRAMHeld: m.heavyRamHeld,
+		GPULocalHeld: m.gpuLocalHeld,
+		CPUUsed:      m.cpuUsed,
+		CPUCapacity:  m.cpuCap,
+	}
+}
+
+func (m *LockManager) emitChange(snap LockSnapshot) {
+	m.mu.Lock()
+	fn := m.onChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn(snap)
+	}
 }
 
 // SetCPUCapacity dynamically updates the cpuPool capacity (>= 1).
@@ -91,9 +119,14 @@ func (m *LockManager) SetCPUCapacity(n int) {
 		n = 1
 	}
 	m.mu.Lock()
+	changed := m.cpuCap != n
 	m.cpuCap = n
 	m.notifyLocked()
+	snap := m.snapshotLocked()
 	m.mu.Unlock()
+	if changed {
+		m.emitChange(snap)
+	}
 }
 
 // CPUCapacity returns the current cpuPool capacity.
@@ -107,70 +140,110 @@ func (m *LockManager) CPUCapacity() int {
 func (m *LockManager) Snapshot() LockSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return LockSnapshot{
-		BuildHeld:    m.buildHeld,
-		GPUColabHeld: m.gpuColabHeld,
-		HeavyRAMHeld: m.heavyRamHeld,
-		GPULocalHeld: m.gpuLocalHeld,
-		CPUUsed:      m.cpuUsed,
-		CPUCapacity:  m.cpuCap,
-	}
+	return m.snapshotLocked()
 }
 
 // TryAcquireBuild performs a non-blocking exclusive TryLock on buildMu (RF-BE-03).
 // Returns ErrLockBusy if another build or local run currently holds buildMu.
 func (m *LockManager) TryAcquireBuild() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.buildHeld || m.buildReaders > 0 {
+		m.mu.Unlock()
 		return ErrLockBusy
 	}
 	m.buildHeld = true
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.emitChange(snap)
 	return nil
 }
 
 // waitUntil waits until cond() returns true under m.mu or ctx is canceled.
-func (m *LockManager) waitUntil(ctx context.Context, cond func() bool) error {
+// Returns the snapshot captured right after cond() succeeded.
+func (m *LockManager) waitUntil(ctx context.Context, cond func() bool) (LockSnapshot, error) {
 	for {
 		m.mu.Lock()
 		if cond() {
+			snap := m.snapshotLocked()
 			m.mu.Unlock()
-			return nil
+			return snap, nil
 		}
 		ch := m.changed
 		m.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return LockSnapshot{}, ctx.Err()
 		case <-ch:
 		}
 	}
 }
 
+// releaseLocked releases the locks represented by held and optionally decrements buildReaders once.
+// Caller must hold m.mu.
+func (m *LockManager) releaseLocked(held LockSet, heldBuildReader bool) (bool, LockSnapshot) {
+	changed := false
+	if held.Build && m.buildHeld {
+		m.buildHeld = false
+		changed = true
+	} else if heldBuildReader && m.buildReaders > 0 {
+		m.buildReaders--
+		changed = true
+	}
+	if held.GPUColab && m.gpuColabHeld {
+		m.gpuColabHeld = false
+		changed = true
+	}
+	if held.HeavyRAM && m.heavyRamHeld {
+		m.heavyRamHeld = false
+		changed = true
+	}
+	if held.GPULocal && m.gpuLocalHeld {
+		m.gpuLocalHeld = false
+		changed = true
+	}
+	if held.CPUSlots && m.cpuUsed > 0 {
+		m.cpuUsed--
+		changed = true
+	}
+	if changed {
+		m.notifyLocked()
+	}
+	return changed, m.snapshotLocked()
+}
+
 // Acquire acquires all locks requested in set in strict canonical order.
-// On context cancellation, any partially acquired locks are rolled back cleanly.
+// On context cancellation, any partially acquired locks (and at most one buildReader) are rolled back cleanly.
 func (m *LockManager) Acquire(ctx context.Context, set LockSet) error {
 	var held LockSet
+	heldBuildReader := false
+
 	rollback := func() {
-		m.Release(held)
+		m.mu.Lock()
+		changed, snap := m.releaseLocked(held, heldBuildReader)
+		m.mu.Unlock()
+		if changed {
+			m.emitChange(snap)
+		}
 	}
 
 	// 1. buildMu (exclusive for builds, shared reader for local execution).
 	if set.Build {
-		if err := m.waitUntil(ctx, func() bool {
+		snap, err := m.waitUntil(ctx, func() bool {
 			if m.buildHeld || m.buildReaders > 0 {
 				return false
 			}
 			m.buildHeld = true
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			rollback()
 			return err
 		}
 		held.Build = true
+		m.emitChange(snap)
 	} else if needsBuildReader(set) {
-		if err := m.waitUntil(ctx, func() bool {
+		if _, err := m.waitUntil(ctx, func() bool {
 			if m.buildHeld {
 				return false
 			}
@@ -180,82 +253,75 @@ func (m *LockManager) Acquire(ctx context.Context, set LockSet) error {
 			rollback()
 			return err
 		}
-	}
-
-	needReader := !set.Build && needsBuildReader(set)
-	releaseReaderOnErr := func() {
-		if needReader {
-			m.mu.Lock()
-			if m.buildReaders > 0 {
-				m.buildReaders--
-			}
-			m.notifyLocked()
-			m.mu.Unlock()
-		}
+		heldBuildReader = true
 	}
 
 	// 2. gpuColabMu (decoupled from local heavyRamMu/gpuLocalMu/cpuPool).
 	if set.GPUColab {
-		if err := m.waitUntil(ctx, func() bool {
+		snap, err := m.waitUntil(ctx, func() bool {
 			if m.gpuColabHeld {
 				return false
 			}
 			m.gpuColabHeld = true
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			rollback()
-			releaseReaderOnErr()
 			return err
 		}
 		held.GPUColab = true
+		m.emitChange(snap)
 	}
 
 	// 3. heavyRamMu
 	if set.HeavyRAM {
-		if err := m.waitUntil(ctx, func() bool {
+		snap, err := m.waitUntil(ctx, func() bool {
 			if m.heavyRamHeld {
 				return false
 			}
 			m.heavyRamHeld = true
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			rollback()
-			releaseReaderOnErr()
 			return err
 		}
 		held.HeavyRAM = true
+		m.emitChange(snap)
 	}
 
 	// 4. gpuLocalMu
 	if set.GPULocal {
-		if err := m.waitUntil(ctx, func() bool {
+		snap, err := m.waitUntil(ctx, func() bool {
 			if m.gpuLocalHeld {
 				return false
 			}
 			m.gpuLocalHeld = true
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			rollback()
-			releaseReaderOnErr()
 			return err
 		}
 		held.GPULocal = true
+		m.emitChange(snap)
 	}
 
 	// 5. cpuPool
 	if set.CPUSlots {
-		if err := m.waitUntil(ctx, func() bool {
+		snap, err := m.waitUntil(ctx, func() bool {
 			if m.cpuUsed >= m.cpuCap {
 				return false
 			}
 			m.cpuUsed++
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			rollback()
-			releaseReaderOnErr()
 			return err
 		}
 		held.CPUSlots = true
+		m.emitChange(snap)
 	}
 
 	return nil
@@ -264,34 +330,11 @@ func (m *LockManager) Acquire(ctx context.Context, set LockSet) error {
 // Release frees all locks represented by set and wakes waiting callers.
 func (m *LockManager) Release(set LockSet) {
 	m.mu.Lock()
-	changed := false
-	if set.Build && m.buildHeld {
-		m.buildHeld = false
-		changed = true
-	} else if !set.Build && needsBuildReader(set) && m.buildReaders > 0 {
-		m.buildReaders--
-		changed = true
-	}
-	if set.GPUColab && m.gpuColabHeld {
-		m.gpuColabHeld = false
-		changed = true
-	}
-	if set.HeavyRAM && m.heavyRamHeld {
-		m.heavyRamHeld = false
-		changed = true
-	}
-	if set.GPULocal && m.gpuLocalHeld {
-		m.gpuLocalHeld = false
-		changed = true
-	}
-	if set.CPUSlots && m.cpuUsed > 0 {
-		m.cpuUsed--
-		changed = true
-	}
-	if changed {
-		m.notifyLocked()
-	}
+	changed, snap := m.releaseLocked(set, !set.Build && needsBuildReader(set))
 	m.mu.Unlock()
+	if changed {
+		m.emitChange(snap)
+	}
 }
 
 func needsBuildReader(set LockSet) bool {

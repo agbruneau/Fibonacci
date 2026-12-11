@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/tests/runner"
@@ -12,18 +13,19 @@ import (
 
 // BenchmarkRequest configures a serial multi-scale benchmark campaign (FR-BENCH-01, FR-BENCH-02).
 type BenchmarkRequest struct {
-	Scales     []string               `json:"scales"`
-	Targets    []runner.TargetID      `json:"targets"`
-	Warmup     int                    `json:"warmup"`
-	Runs       int                    `json:"runs"`
-	Format     string                 `json:"format,omitempty"`
-	Precision  int                    `json:"precision,omitempty"`
-	TimeoutSec int                    `json:"timeout_sec,omitempty"`
-	GitCommit  string                 `json:"git_commit,omitempty"`
-	GitDirty   bool                   `json:"git_dirty,omitempty"`
-	FibCPU     *config.FibCPUOptions  `json:"fibcpu,omitempty"`
-	FibPoly    *config.FibPolyOptions `json:"fibpoly,omitempty"`
-	FibGPU     *config.FibGPUOptions  `json:"fibgpu,omitempty"`
+	Scales           []string               `json:"scales"`
+	Targets          []runner.TargetID      `json:"targets"`
+	Warmup           int                    `json:"warmup"`
+	Runs             int                    `json:"runs"`
+	Format           string                 `json:"format,omitempty"`
+	Precision        int                    `json:"precision,omitempty"`
+	TimeoutSec       int                    `json:"timeout_sec,omitempty"`
+	OverrideWarnings bool                   `json:"override_warnings,omitempty"`
+	GitCommit        string                 `json:"git_commit,omitempty"`
+	GitDirty         bool                   `json:"git_dirty,omitempty"`
+	FibCPU           *config.FibCPUOptions  `json:"fibcpu,omitempty"`
+	FibPoly          *config.FibPolyOptions `json:"fibpoly,omitempty"`
+	FibGPU           *config.FibGPUOptions  `json:"fibgpu,omitempty"`
 }
 
 // BenchIterationEvent is the payload emitted on SSE event "bench.iteration" (PRD §7.3).
@@ -127,6 +129,7 @@ func RunBenchmarkCampaignWithColab(
 
 	campaign := config.BenchmarkCampaignResult{
 		JobID:     jobID,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		GitCommit: req.GitCommit,
 		GitDirty:  req.GitDirty,
 		Warmup:    req.Warmup,
@@ -160,15 +163,16 @@ func RunBenchmarkCampaignWithColab(
 	for i, scaleN := range req.Scales {
 		for _, target := range localTargets {
 			runReq := config.RunRequest{
-				Mode:       "single",
-				N:          scaleN,
-				Targets:    []runner.TargetID{target},
-				Format:     format,
-				Precision:  req.Precision,
-				TimeoutSec: req.TimeoutSec,
-				FibCPU:     req.FibCPU,
-				FibPoly:    req.FibPoly,
-				FibGPU:     req.FibGPU,
+				Mode:             "single",
+				N:                scaleN,
+				Targets:          []runner.TargetID{target},
+				Format:           format,
+				Precision:        req.Precision,
+				TimeoutSec:       req.TimeoutSec,
+				OverrideWarnings: req.OverrideWarnings,
+				FibCPU:           req.FibCPU,
+				FibPoly:          req.FibPoly,
+				FibGPU:           req.FibGPU,
 			}
 
 			var targetCU float64
@@ -342,7 +346,13 @@ func (s *Scheduler) SubmitBenchmarkWithColab(
 		CPUSlots: hasLocal,
 	}
 
-	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, func(ctx context.Context, h *JobHandle) error {
+	opts := GenericJobOptions{
+		TimeoutSec:  req.TimeoutSec,
+		IsBenchmark: true,
+		IsColab:     hasColab,
+	}
+
+	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, opts, func(ctx context.Context, h *JobHandle) error {
 		campaign, totalCU, err := RunBenchmarkCampaignWithColab(ctx, h.ID, req, exec, colabBench, h.Sink)
 		if err != nil {
 			if totalCU > 0 {

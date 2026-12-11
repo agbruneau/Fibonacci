@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
@@ -290,6 +291,60 @@ func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListBenchmarks(w http.ResponseWriter, r *http.Request) {
+	limit := store.DefaultHistoryLimit
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed < 1 {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("limit invalide %q", rawLimit))
+			return
+		}
+		if parsed > store.MaxHistoryLimit {
+			parsed = store.MaxHistoryLimit
+		}
+		limit = parsed
+	}
+	if s.deps.Store == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"campaigns": []config.BenchmarkCampaignResult{},
+			"total":     0,
+		})
+		return
+	}
+	campaigns, err := s.deps.Store.ListCampaigns(limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+	if campaigns == nil {
+		campaigns = []config.BenchmarkCampaignResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"campaigns": campaigns,
+		"total":     len(campaigns),
+	})
+}
+
+func (s *Server) handleGetBenchmark(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(r.PathValue("jobId"))
+	if jobID == "" || s.deps.Store == nil {
+		writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("campagne benchmark %q introuvable", jobID))
+		return
+	}
+	campaigns, err := s.deps.Store.ListCampaigns(store.MaxHistoryLimit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+		return
+	}
+	for _, c := range campaigns {
+		if c.JobID == jobID {
+			writeJSON(w, http.StatusOK, c)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, config.ErrNotFound, fmt.Sprintf("campagne benchmark %q introuvable", jobID))
+}
+
 func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Scheduler == nil {
 		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "ordonnanceur non configuré")
@@ -309,26 +364,58 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate each scale as strict uint64 and check SEC-CU-01 double barrier for Colab (Q12, AC-02).
 	hasColab := req.FibGPU != nil && req.FibGPU.Colab != nil
 	for _, t := range req.Targets {
-		if !config.IsKnownTarget(t) {
-			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("cible inconnue %q", t))
-			return
-		}
 		if config.IsColabTarget(t) {
 			hasColab = true
 		}
 	}
-	for _, sc := range req.Scales {
-		if _, err := preflight.ParseUint64Strict(sc); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
-			return
-		}
-	}
 
 	cfg := s.ConfigSnapshot()
-	benchCheck := preflight.ValidateBenchmarkFibGPU(req.Targets, req.FibGPU, cfg, s.currentCumulatedCU(cfg))
+	cumCU := s.currentCumulatedCU(cfg)
+	benchIn := preflight.BenchmarkPreflightInput{
+		Targets:          req.Targets,
+		Scales:           req.Scales,
+		Format:           req.Format,
+		Precision:        req.Precision,
+		TimeoutSec:       req.TimeoutSec,
+		OverrideWarnings: req.OverrideWarnings,
+		FibGPU:           req.FibGPU,
+		FibCPU:           req.FibCPU,
+		FibPoly:          req.FibPoly,
+	}
+
+	var benchCheck preflight.PreflightResult
+	if s.deps.Discovery != nil {
+		benchCheck = preflight.EvaluateBenchmark(benchIn, s.deps.Discovery.Snapshot(), cfg, cumCU)
+	} else {
+		var maxN uint64
+		for _, sc := range req.Scales {
+			n, err := preflight.ParseUint64Strict(sc)
+			if err != nil {
+				writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+				return
+			}
+			if n > maxN {
+				maxN = n
+			}
+		}
+		benchCheck = preflight.EvaluateStatic(config.RunRequest{
+			Mode:             "single",
+			N:                config.FormatUint64Decimal(maxN),
+			Targets:          req.Targets,
+			Format:           req.Format,
+			Precision:        req.Precision,
+			TimeoutSec:       req.TimeoutSec,
+			OverrideWarnings: req.OverrideWarnings,
+			FibCPU:           req.FibCPU,
+			FibPoly:          req.FibPoly,
+			FibGPU:           req.FibGPU,
+		}, cfg)
+		if benchCheck.OK && hasColab {
+			benchCheck = preflight.ValidateBenchmarkFibGPU(req.Targets, req.FibGPU, cfg, cumCU)
+		}
+	}
 	if !benchCheck.OK {
 		status := benchCheck.HTTPStatus
 		if status == 0 {
@@ -338,7 +425,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 			writeErrorEnvelope(w, status, *benchCheck.Error)
 			return
 		}
-		writeError(w, status, config.ErrUsage, "validation benchmark FibGPU/Colab refusée")
+		writeError(w, status, config.ErrUsage, "pré-vol benchmark refusé")
 		return
 	}
 	if hasColab && s.deps.Colab == nil {

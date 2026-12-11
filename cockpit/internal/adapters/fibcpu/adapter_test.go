@@ -164,7 +164,7 @@ func TestFibCPUAdapterSlogComputeMSAndArgs(t *testing.T) {
 		t.Errorf("expected GOMAXPROCS=8 in env")
 	}
 
-	// Verify progress_supported: false event was emitted (K03).
+	// Verify progress_supported: false event was emitted (K03) and bytes_streamed is a decimal ASCII string (Q24).
 	sawProgressFalse := false
 	sink.mu.Lock()
 	for _, ev := range sink.events {
@@ -172,6 +172,9 @@ func TestFibCPUAdapterSlogComputeMSAndArgs(t *testing.T) {
 			if m, ok := ev.payload.(map[string]any); ok {
 				if ps, ok := m["progress_supported"].(bool); ok && !ps {
 					sawProgressFalse = true
+				}
+				if bs, ok := m["bytes_streamed"].(string); !ok || bs == "" {
+					t.Errorf("target.progress.bytes_streamed expected decimal ASCII string, got %T (%v)", m["bytes_streamed"], m["bytes_streamed"])
 				}
 			}
 		}
@@ -217,5 +220,35 @@ func TestFibCPUAdapterRejectsNegativeStrassenK05(t *testing.T) {
 	}, runner.FibCPUMatrix, nil)
 	if res.Status != "failed" || res.ErrorCode != config.ErrConfig {
 		t.Fatalf("negative strassen got status=%q code=%q, want failed/ERR_CONFIG", res.Status, res.ErrorCode)
+	}
+}
+
+func TestFibCPUCalibratePassesProfileMaxAge(t *testing.T) {
+	t.Parallel()
+
+	disc, fs := setupTestFibCPUDiscovery(t)
+	var capturedArgs []string
+	fakeRun := func(
+		ctx context.Context,
+		spec proc.CommandSpec,
+		stdoutHandler func(io.Reader) error,
+		stderrHandler func(io.Reader) error,
+	) (proc.ExecResult, error) {
+		capturedArgs = append([]string(nil), spec.Args...)
+		return proc.ExecResult{ExitCode: 0, Duration: 5 * time.Millisecond}, nil
+	}
+
+	adp := NewAdapterWithRunner(disc, fs, fakeRun)
+	res, err := adp.Calibrate(t.Context(), "job-cal-age", CalibrateOptions{
+		Mode:          "calibrate",
+		Isolated:      true,
+		ProfileMaxAge: "24h",
+	}, nil)
+	if err != nil || res.Status != "succeeded" {
+		t.Fatalf("Calibrate failed: res=%+v err=%v", res, err)
+	}
+	idx := slices.Index(capturedArgs, "-profile-max-age")
+	if idx < 0 || idx+1 >= len(capturedArgs) || capturedArgs[idx+1] != "24h" {
+		t.Fatalf("Calibrate missing -profile-max-age 24h in args %v", capturedArgs)
 	}
 }

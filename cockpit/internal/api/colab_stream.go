@@ -12,8 +12,8 @@ import (
 // ColabSessionsEvent is the SSE payload published under event "colab.sessions"
 // on GET /api/v1/telemetry/stream (matching web/src/types/sse.ts ColabSessionsEventPayload).
 type ColabSessionsEvent struct {
-	CUBalance     float64              `json:"cu_balance"`
-	CURatePerHour float64              `json:"cu_rate_per_hour,omitempty"`
+	CUBalance     *float64             `json:"cu_balance"`
+	CURatePerHour *float64             `json:"cu_rate_per_hour,omitempty"`
 	Sessions      []colab.ColabSession `json:"sessions"`
 	ProxyWarnings []colab.ColabSession `json:"proxy_warnings,omitempty"`
 }
@@ -179,8 +179,10 @@ func (h *colabTelemetryHub) RecordUsage(resp colab.UsageResponse) {
 	}
 
 	h.mu.Lock()
-	h.lastEvent.CUBalance = resp.CUBalance
-	h.lastEvent.CURatePerHour = resp.CURatePerHour
+	bal := resp.CUBalance
+	rate := resp.CURatePerHour
+	h.lastEvent.CUBalance = &bal
+	h.lastEvent.CURatePerHour = &rate
 	if h.lastEvent.Sessions == nil {
 		h.lastEvent.Sessions = []colab.ColabSession{}
 	}
@@ -279,9 +281,13 @@ func (h *colabTelemetryHub) maybePoll(ctx context.Context, force bool) {
 	lastPoll := h.lastPoll
 	hasSnap := h.hasSnapshot
 	prevWarnCount := len(h.lastEvent.ProxyWarnings)
+	due := force || h.svc.Sessions().ShouldPollInterval(lastPoll, h.pollInterval)
+	if due {
+		// Stamp lastPoll BEFORE starting CLI calls so polling maintains exact cadence without drifting to 2x interval.
+		h.lastPoll = time.Now()
+	}
 	h.mu.Unlock()
 
-	due := force || h.svc.Sessions().ShouldPollInterval(lastPoll, h.pollInterval)
 	if !due {
 		// Between 60 s polls, still emit updated proxy warnings locally (0 CU) if a tracked session crosses 50 min.
 		warns := h.svc.Sessions().CheckProxyWarnings()
@@ -296,14 +302,31 @@ func (h *colabTelemetryHub) maybePoll(ctx context.Context, force bool) {
 		return
 	}
 
-	pollCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	var (
+		statusResp colab.StatusResponse
+		statusErr  error
+		usageResp  colab.UsageResponse
+		usageErr   error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sCtx, sCancel := context.WithTimeout(ctx, 12*time.Second)
+		defer sCancel()
+		statusResp, statusErr = h.svc.Status(sCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		uCtx, uCancel := context.WithTimeout(ctx, 12*time.Second)
+		defer uCancel()
+		usageResp, usageErr = h.svc.Usage(uCtx)
+	}()
+	wg.Wait()
 
-	statusResp, statusErr := h.svc.Status(pollCtx)
 	if ctx.Err() != nil || !h.isEnabled() {
 		return
 	}
-	usageResp, usageErr := h.svc.Usage(pollCtx)
 	if statusErr != nil && usageErr != nil {
 		return
 	}
@@ -311,15 +334,16 @@ func (h *colabTelemetryHub) maybePoll(ctx context.Context, force bool) {
 	warns := h.svc.Sessions().CheckProxyWarnings()
 
 	h.mu.Lock()
-	h.lastPoll = time.Now()
 	if statusErr == nil {
 		h.lastEvent.Sessions = nonNilSessions(statusResp.Sessions)
 	} else if h.lastEvent.Sessions == nil {
 		h.lastEvent.Sessions = []colab.ColabSession{}
 	}
 	if usageErr == nil {
-		h.lastEvent.CUBalance = usageResp.CUBalance
-		h.lastEvent.CURatePerHour = usageResp.CURatePerHour
+		bal := usageResp.CUBalance
+		rate := usageResp.CURatePerHour
+		h.lastEvent.CUBalance = &bal
+		h.lastEvent.CURatePerHour = &rate
 	}
 	h.lastEvent.ProxyWarnings = warns
 	h.hasSnapshot = true
@@ -365,6 +389,14 @@ func nonNilSessions(in []colab.ColabSession) []colab.ColabSession {
 
 func cloneColabEvent(ev ColabSessionsEvent) ColabSessionsEvent {
 	cp := ev
+	if ev.CUBalance != nil {
+		b := *ev.CUBalance
+		cp.CUBalance = &b
+	}
+	if ev.CURatePerHour != nil {
+		r := *ev.CURatePerHour
+		cp.CURatePerHour = &r
+	}
 	cp.Sessions = nonNilSessions(ev.Sessions)
 	if len(ev.ProxyWarnings) > 0 {
 		cp.ProxyWarnings = make([]colab.ColabSession, len(ev.ProxyWarnings))

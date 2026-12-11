@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/proc"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/telemetry"
+	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
 // SSEHub defaults (DashboardPRD.md §7.3, Q20).
@@ -99,9 +102,11 @@ type SSEHub struct {
 	heartbeatInterval time.Duration
 	now               func() time.Time
 
-	mu      sync.Mutex
-	streams map[string]*jobStream
-	telSeq  atomic.Uint64
+	mu        sync.Mutex
+	streams   map[string]*jobStream
+	telSeq    atomic.Uint64
+	stopCh    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewSSEHub constructs an SSEHub with PRD defaults unless overridden.
@@ -121,6 +126,97 @@ func NewSSEHub(ringSize int, retention, heartbeat time.Duration) *SSEHub {
 		heartbeatInterval: heartbeat,
 		now:               time.Now,
 		streams:           make(map[string]*jobStream),
+		stopCh:            make(chan struct{}),
+	}
+}
+
+// Close unblocks all active SSE stream loops immediately for deterministic graceful shutdown.
+func (h *SSEHub) Close() {
+	if h == nil {
+		return
+	}
+	h.closeOnce.Do(func() {
+		close(h.stopCh)
+	})
+}
+
+// PersistingEventSink wraps SSEHub to forward live events immediately while persisting
+// redacted target.log entries to store.Store so GET /api/v1/jobs/{id} returns bounded logs.
+type PersistingEventSink struct {
+	hub   *SSEHub
+	store store.Store
+}
+
+// NewPersistingEventSink constructs a PersistingEventSink implementing scheduler.EventSink.
+func NewPersistingEventSink(hub *SSEHub, st store.Store) *PersistingEventSink {
+	return &PersistingEventSink{
+		hub:   hub,
+		store: st,
+	}
+}
+
+// Publish broadcasts immediately to SSEHub and persists redacted target.log entries to store.
+func (s *PersistingEventSink) Publish(jobID, eventType string, payload any) {
+	if s.hub != nil {
+		s.hub.Publish(jobID, eventType, payload)
+	}
+	if s.store == nil || jobID == "" || eventType != "target.log" {
+		return
+	}
+	entry, ok := extractLogEntry(payload)
+	if !ok {
+		return
+	}
+	entry.Line = proc.RedactSecrets(entry.Line)
+	if entry.Timestamp == "" {
+		entry.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if entry.Stream == "" {
+		entry.Stream = "stdout"
+	}
+	if entry.Level == "" {
+		entry.Level = "info"
+	}
+	_ = s.store.AppendJobLog(jobID, entry)
+}
+
+func extractLogEntry(payload any) (store.LogEntry, bool) {
+	switch p := payload.(type) {
+	case store.LogEntry:
+		return p, true
+	case *store.LogEntry:
+		if p == nil {
+			return store.LogEntry{}, false
+		}
+		return *p, true
+	case map[string]any:
+		var entry store.LogEntry
+		if v, ok := p["target_id"]; ok && v != nil {
+			entry.TargetID = runner.TargetID(fmt.Sprint(v))
+		}
+		if v, ok := p["stream"]; ok && v != nil {
+			entry.Stream = fmt.Sprint(v)
+		}
+		if v, ok := p["line"]; ok && v != nil {
+			entry.Line = fmt.Sprint(v)
+		}
+		if v, ok := p["level"]; ok && v != nil {
+			entry.Level = fmt.Sprint(v)
+		}
+		if v, ok := p["timestamp"]; ok && v != nil {
+			entry.Timestamp = fmt.Sprint(v)
+		}
+		return entry, true
+	default:
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return store.LogEntry{}, false
+		}
+		var entry store.LogEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return store.LogEntry{}, false
+		}
+		return entry, true
 	}
 }
 
@@ -206,6 +302,12 @@ func (h *SSEHub) StreamJob(
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	select {
+	case <-h.stopCh:
+		return
+	default:
+	}
+
 	h.mu.Lock()
 	js, hasStream := h.streams[jobID]
 	if !hasStream && !config.IsTerminalJobState(snap.State) {
@@ -215,7 +317,7 @@ func (h *SSEHub) StreamJob(
 	}
 
 	// If job is already terminal and either no live stream remains or client has no replayable events,
-	// emit an immediate job.snapshot and close cleanly (PRD §7.3, AC-09).
+	// emit an immediate job.snapshot + synthetic job.completed and close cleanly (PRD §7.3, AC-09).
 	if config.IsTerminalJobState(snap.State) {
 		var replay []sseEvent
 		var evicted bool
@@ -229,16 +331,27 @@ func (h *SSEHub) StreamJob(
 		h.mu.Unlock()
 
 		if hasLastID && !evicted && len(replay) > 0 {
+			sawCompleted := false
 			for _, ev := range replay {
-				writeSSEFrame(w, ev.seq, ev.eventType, ev.data)
+				if err := writeSSEFrame(w, ev.seq, ev.eventType, ev.data); err != nil {
+					return
+				}
+				if ev.eventType == "job.completed" {
+					sawCompleted = true
+				}
+			}
+			if !sawCompleted {
+				_ = writeSyntheticCompleted(w, snapSeq, snap)
 			}
 			flusher.Flush()
 			return
 		}
 
-		// Emit job.snapshot immediately for already-terminal jobs or evicted Last-Event-ID.
+		// Emit job.snapshot + synthetic job.completed immediately for already-terminal jobs or evicted Last-Event-ID.
 		if rawSnap, err := json.Marshal(snap); err == nil {
-			writeSSEFrame(w, snapSeq, "job.snapshot", rawSnap)
+			if err := writeSSEFrame(w, snapSeq, "job.snapshot", rawSnap); err == nil {
+				_ = writeSyntheticCompleted(w, snapSeq+1, snap)
+			}
 			flusher.Flush()
 		}
 		return
@@ -253,6 +366,7 @@ func (h *SSEHub) StreamJob(
 	var replay []sseEvent
 	var evicted bool
 	snapSeq := js.maxSeq()
+	wasTerminal := js.terminal
 	if hasLastID {
 		replay, evicted = js.replayAfter(lastID)
 	} else {
@@ -273,16 +387,32 @@ func (h *SSEHub) StreamJob(
 		latestSnap, found := snapshotFn()
 		if found {
 			if rawSnap, err := json.Marshal(latestSnap); err == nil {
-				writeSSEFrame(w, snapSeq, "job.snapshot", rawSnap)
-				flusher.Flush()
+				if err := writeSSEFrame(w, snapSeq, "job.snapshot", rawSnap); err != nil {
+					return
+				}
 				lastSent = snapSeq
+				if config.IsTerminalJobState(latestSnap.State) {
+					_ = writeSyntheticCompleted(w, snapSeq+1, latestSnap)
+					flusher.Flush()
+					return
+				}
+				flusher.Flush()
 			}
 		}
 	} else {
 		for _, ev := range replay {
-			writeSSEFrame(w, ev.seq, ev.eventType, ev.data)
+			if err := writeSSEFrame(w, ev.seq, ev.eventType, ev.data); err != nil {
+				return
+			}
 			lastSent = ev.seq
 			if ev.eventType == "job.completed" {
+				flusher.Flush()
+				return
+			}
+		}
+		if wasTerminal {
+			if latestSnap, found := snapshotFn(); found && config.IsTerminalJobState(latestSnap.State) {
+				_ = writeSyntheticCompleted(w, snapSeq+1, latestSnap)
 				flusher.Flush()
 				return
 			}
@@ -297,14 +427,20 @@ func (h *SSEHub) StreamJob(
 		select {
 		case <-r.Context().Done():
 			return
+		case <-h.stopCh:
+			return
 		case <-ticker.C:
-			_, _ = w.Write([]byte(": ping\n\n"))
+			if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+				return
+			}
 			flusher.Flush()
 		case ev := <-subCh:
 			if ev.seq <= lastSent {
 				continue
 			}
-			writeSSEFrame(w, ev.seq, ev.eventType, ev.data)
+			if err := writeSSEFrame(w, ev.seq, ev.eventType, ev.data); err != nil {
+				return
+			}
 			flusher.Flush()
 			lastSent = ev.seq
 			if ev.eventType == "job.completed" {
@@ -340,6 +476,12 @@ func (h *SSEHub) StreamTelemetryWithColab(
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 
+	select {
+	case <-h.stopCh:
+		return
+	default:
+	}
+
 	var telCh <-chan telemetry.Event
 	if tel != nil {
 		var unsubTel func()
@@ -361,8 +503,12 @@ func (h *SSEHub) StreamTelemetryWithColab(
 		select {
 		case <-r.Context().Done():
 			return
+		case <-h.stopCh:
+			return
 		case <-ticker.C:
-			_, _ = w.Write([]byte(": ping\n\n"))
+			if _, err := w.Write([]byte(": ping\n\n")); err != nil {
+				return
+			}
 			flusher.Flush()
 		case ev, open := <-telCh:
 			if !open {
@@ -377,7 +523,9 @@ func (h *SSEHub) StreamTelemetryWithColab(
 				continue
 			}
 			seq := h.telSeq.Add(1)
-			writeSSEFrame(w, seq, ev.Type, raw)
+			if err := writeSSEFrame(w, seq, ev.Type, raw); err != nil {
+				return
+			}
 			flusher.Flush()
 		case colabEv, open := <-colabCh:
 			if !open {
@@ -392,12 +540,28 @@ func (h *SSEHub) StreamTelemetryWithColab(
 				continue
 			}
 			seq := h.telSeq.Add(1)
-			writeSSEFrame(w, seq, "colab.sessions", raw)
+			if err := writeSSEFrame(w, seq, "colab.sessions", raw); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}
 }
 
-func writeSSEFrame(w http.ResponseWriter, seq uint64, eventType string, data []byte) {
-	_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", seq, eventType, data)
+func writeSyntheticCompleted(w http.ResponseWriter, seq uint64, snap config.JobRecord) error {
+	raw, err := json.Marshal(map[string]any{
+		"job_id":         snap.ID,
+		"state":          snap.State,
+		"finished_at":    snap.FinishedAt,
+		"total_cu_delta": snap.TotalCUDelta,
+	})
+	if err != nil {
+		return err
+	}
+	return writeSSEFrame(w, seq, "job.completed", raw)
+}
+
+func writeSSEFrame(w http.ResponseWriter, seq uint64, eventType string, data []byte) error {
+	_, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", seq, eventType, data)
+	return err
 }

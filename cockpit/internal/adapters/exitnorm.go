@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/proc"
@@ -18,6 +19,9 @@ const (
 	ModuleFibGPU        = "fibgpu"
 )
 
+// MaxStderrExcerptBytes caps NormalizedError.StderrExcerpt and TargetExecutionResult.StderrExcerpt.
+const MaxStderrExcerptBytes = 1024
+
 // EventSink publishes real-time SSE job/target events.
 // It is satisfied by scheduler.EventSink and api.SSEHub without importing them.
 type EventSink interface {
@@ -27,10 +31,24 @@ type EventSink interface {
 // NormalizedError is the structured domain error mapped from a module's raw
 // exit code and stderr (DashboardPRD.md §3.5, §7.4, K13-K15, RF-BE-07).
 type NormalizedError struct {
-	Code             config.ErrorCode `json:"code"`
-	Message          string           `json:"message"`
-	MaxSupportedN    string           `json:"max_supported_n,omitempty"`
-	SuggestedActions []string         `json:"suggested_actions,omitempty"`
+	Code             config.ErrorCode       `json:"code"`
+	Message          string                 `json:"message"`
+	MaxSupportedN    string                 `json:"max_supported_n,omitempty"`
+	SuggestedActions []config.ErrorActionID `json:"suggested_actions,omitempty"`
+	StderrExcerpt    string                 `json:"stderr_excerpt,omitempty"`
+}
+
+// BuildStderrExcerpt redacts secrets and caps stderr to MaxStderrExcerptBytes (<= 1024 bytes, UTF-8 safe).
+func BuildStderrExcerpt(stderr string) string {
+	cleaned := proc.RedactSecrets(strings.TrimSpace(stderr))
+	if len(cleaned) <= MaxStderrExcerptBytes {
+		return cleaned
+	}
+	trimmed := cleaned[len(cleaned)-MaxStderrExcerptBytes:]
+	for len(trimmed) > 0 && !utf8.ValidString(trimmed) {
+		trimmed = trimmed[1:]
+	}
+	return trimmed
 }
 
 var (
@@ -43,6 +61,7 @@ var (
 // Any sensitive tokens/keys present in stderr are redacted via proc.RedactSecrets.
 func NormalizeExit(module string, exitCode int, stderr string, subcmd string) NormalizedError {
 	cleanStderr := proc.RedactSecrets(strings.TrimSpace(stderr))
+	excerpt := BuildStderrExcerpt(cleanStderr)
 	lower := strings.ToLower(cleanStderr)
 	mod := strings.ToLower(strings.TrimSpace(module))
 	sub := strings.ToLower(strings.TrimSpace(subcmd))
@@ -53,7 +72,8 @@ func NormalizeExit(module string, exitCode int, stderr string, subcmd string) No
 			return NormalizedError{
 				Code:             config.ErrColabAuth,
 				Message:          firstUsefulLine(cleanStderr, "Colab ADC credentials missing (EXT-02.4)"),
-				SuggestedActions: []string{"open_colab_doctor"},
+				SuggestedActions: []config.ErrorActionID{config.ErrorActionOpenColabDoctor},
+				StderrExcerpt:    excerpt,
 			}
 		}
 		return NormalizedError{}
@@ -61,24 +81,28 @@ func NormalizeExit(module string, exitCode int, stderr string, subcmd string) No
 
 	if exitCode == 130 {
 		return NormalizedError{
-			Code:    config.ErrCanceled,
-			Message: firstUsefulLine(cleanStderr, "execution canceled by signal (exit 130)"),
+			Code:          config.ErrCanceled,
+			Message:       firstUsefulLine(cleanStderr, "execution canceled by signal (exit 130)"),
+			StderrExcerpt: excerpt,
 		}
 	}
 
+	var out NormalizedError
 	switch mod {
 	case ModuleFibCPU:
-		return normalizeFibCPUExit(exitCode, cleanStderr, lower)
+		out = normalizeFibCPUExit(exitCode, cleanStderr, lower)
 	case ModuleFibPolyglotte, "fibpolyglotte":
-		return normalizeFibPolyExit(exitCode, cleanStderr, sub)
+		out = normalizeFibPolyExit(exitCode, cleanStderr, sub)
 	case ModuleFibGPU:
-		return normalizeFibGPUExit(exitCode, cleanStderr, lower)
+		out = normalizeFibGPUExit(exitCode, cleanStderr, lower)
 	default:
-		return NormalizedError{
+		out = NormalizedError{
 			Code:    config.ErrRuntimeIO,
 			Message: firstUsefulLine(cleanStderr, fmt.Sprintf("module %q failed with exit code %d", module, exitCode)),
 		}
 	}
+	out.StderrExcerpt = excerpt
+	return out
 }
 
 func normalizeFibCPUExit(exitCode int, cleanStderr, lower string) NormalizedError {
@@ -92,7 +116,7 @@ func normalizeFibCPUExit(exitCode int, cleanStderr, lower string) NormalizedErro
 		return NormalizedError{
 			Code:             config.ErrTimeout,
 			Message:          firstUsefulLine(cleanStderr, "FibCPU calculation timed out (exit 2)"),
-			SuggestedActions: []string{"increase_timeout", "reduce_n"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN},
 		}
 	case 3:
 		return NormalizedError{
@@ -105,7 +129,7 @@ func normalizeFibCPUExit(exitCode int, cleanStderr, lower string) NormalizedErro
 			return NormalizedError{
 				Code:             config.ErrPreflightRAM,
 				Message:          firstUsefulLine(cleanStderr, "FibCPU estimated memory exceeds configured limit (exit 4)"),
-				SuggestedActions: []string{"reduce_n", "adjust_memory_limit"},
+				SuggestedActions: []config.ErrorActionID{config.ErrorActionReduceN, config.ErrorActionAdjustMemoryLimit},
 			}
 		}
 		return NormalizedError{
@@ -170,7 +194,7 @@ func normalizeFibGPUExit(exitCode int, cleanStderr, lower string) NormalizedErro
 			return NormalizedError{
 				Code:             config.ErrSlowFP64,
 				Message:          firstUsefulLine(cleanStderr, "cuda-cufft requires --allow-slow-fp64 on this GPU"),
-				SuggestedActions: []string{"enable_allow_slow_fp64", "switch_cuda_ntt"},
+				SuggestedActions: []config.ErrorActionID{config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT},
 			}
 		}
 		return NormalizedError{
@@ -194,7 +218,7 @@ func normalizeFibGPUExit(exitCode int, cleanStderr, lower string) NormalizedErro
 		return NormalizedError{
 			Code:             config.ErrTimeout,
 			Message:          firstUsefulLine(cleanStderr, "FibGPU execution timed out (exit 5)"),
-			SuggestedActions: []string{"increase_timeout", "reduce_n"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN},
 		}
 	default:
 		return NormalizedError{
@@ -210,7 +234,7 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 		return NormalizedError{
 			Code:             config.ErrColabAuth,
 			Message:          firstUsefulLine(cleanStderr, "Colab authentication error (exit 4)"),
-			SuggestedActions: []string{"open_colab_doctor"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionOpenColabDoctor},
 		}
 	}
 
@@ -219,7 +243,7 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 		return NormalizedError{
 			Code:             config.ErrColabRateLimit,
 			Message:          firstUsefulLine(cleanStderr, "Colab rate limit or GPU quota conflict (exit 4)"),
-			SuggestedActions: []string{"colab_stop_all"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionColabStopAll},
 		}
 	}
 
@@ -228,7 +252,7 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 		return NormalizedError{
 			Code:             config.ErrSlowFP64,
 			Message:          firstUsefulLine(cleanStderr, "cuda-cufft blocked by slow FP64 guard (exit 4)"),
-			SuggestedActions: []string{"enable_allow_slow_fp64", "switch_cuda_ntt"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT},
 		}
 	}
 
@@ -238,7 +262,7 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 			Code:             config.ErrPreflightVRAM,
 			Message:          firstUsefulLine(cleanStderr, fmt.Sprintf("cuda-ntt VRAM limit exceeded (max_supported_n=%s)", m[1])),
 			MaxSupportedN:    m[1],
-			SuggestedActions: []string{"apply_max_supported_n", "use_larger_colab_gpu"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN, config.ErrorActionUseLargerColabGPU},
 		}
 	}
 	if reReqFreeBytes.MatchString(cleanStderr) ||
@@ -247,7 +271,7 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 			Code:             config.ErrPreflightVRAM,
 			Message:          firstUsefulLine(cleanStderr, "cuda-cufft VRAM limit exceeded (exit 4)"),
 			MaxSupportedN:    "",
-			SuggestedActions: []string{"switch_cuda_ntt", "use_larger_colab_gpu"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionSwitchCudaNTT, config.ErrorActionUseLargerColabGPU},
 		}
 	}
 
@@ -256,15 +280,15 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 		return NormalizedError{
 			Code:             config.ErrPreflightRAM,
 			Message:          firstUsefulLine(cleanStderr, "FibGPU host RAM guard exceeded (exit 4)"),
-			SuggestedActions: []string{"reduce_n", "adjust_threads"},
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionReduceN, config.ErrorActionAdjustThreads},
 		}
 	}
 
 	// 6. Missing binary / FibCPU oracle (K14)
 	if containsAny(lower, "fibcalc", "fib_flint", "fib_cuda", "not found", "no such file", "executable file not found", "missing binary") {
-		actions := []string{"build_target"}
+		actions := []config.ErrorActionID{config.ErrorActionBuildMissingTarget}
 		if containsAny(lower, "fibcalc", "fibcpu") {
-			actions = []string{"build_fibcpu", "enable_no_fibcpu"}
+			actions = []config.ErrorActionID{config.ErrorActionBuildMissingTarget, config.ErrorActionEnableNoFibCPU}
 		}
 		return NormalizedError{
 			Code:             config.ErrBinaryMissing,

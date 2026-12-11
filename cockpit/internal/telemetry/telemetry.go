@@ -24,9 +24,9 @@ const (
 // HostSample represents one host CPU/RAM/WSL telemetry snapshot (PRD §7.3 telemetry.host).
 type HostSample struct {
 	CPUPct           float64 `json:"cpu_pct"`
-	RAMUsedBytes     string  `json:"ram_used_bytes"`                // uint64 ASCII
-	RAMTotalBytes    string  `json:"ram_total_bytes"`               // uint64 ASCII
-	WSLMemAvailBytes string  `json:"wsl_mem_avail_bytes,omitempty"` // uint64 ASCII
+	RAMUsedBytes     string  `json:"ram_used_bytes"`      // uint64 ASCII
+	RAMTotalBytes    string  `json:"ram_total_bytes"`     // uint64 ASCII
+	WSLMemAvailBytes string  `json:"wsl_mem_avail_bytes"` // uint64 ASCII ("0" when unavailable)
 }
 
 // GPUSample represents one local NVIDIA GPU telemetry sample (PRD §7.3 telemetry.gpu).
@@ -43,12 +43,13 @@ type GPUSample struct {
 // contaminating benchmarks (FR-ENV-05, Q11, RF-BE-09).
 type ActivityState interface {
 	IsHeavyRAMHeld() bool
+	IsBenchmarkActive() bool
 	HasActiveCUDAJob() bool
 	HasActiveFlintJob() bool
 	HasActiveAnyJob() bool
 }
 
-// Event wraps a typed telemetry SSE event ("telemetry.host" or "telemetry.gpu").
+// Event wraps a typed telemetry SSE event ("telemetry.host", "telemetry.gpu", or "locks.updated").
 type Event struct {
 	Type    string `json:"type"`
 	Payload any    `json:"payload"`
@@ -76,6 +77,13 @@ type Service struct {
 	subs     map[int]chan Event
 	loopStop context.CancelFunc
 	loopDone chan struct{}
+
+	hasLastHost  bool
+	lastHost     Event
+	hasLastGPU   bool
+	lastGPU      Event
+	hasLastLocks bool
+	lastLocks    Event
 
 	lastWSLMem   string
 	lastWSLProbe time.Time
@@ -129,6 +137,26 @@ func (s *Service) Subscribe() (<-chan Event, func()) {
 	s.nextID++
 	s.subs[id] = ch
 
+	// Deliver latest cached snapshots immediately to every subscriber (including 2nd+ subscribers).
+	if s.hasLastHost {
+		select {
+		case ch <- s.lastHost:
+		default:
+		}
+	}
+	if s.hasLastGPU {
+		select {
+		case ch <- s.lastGPU:
+		default:
+		}
+	}
+	if s.hasLastLocks {
+		select {
+		case ch <- s.lastLocks:
+		default:
+		}
+	}
+
 	if len(s.subs) == 1 && s.loopStop == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -153,6 +181,8 @@ func (s *Service) Subscribe() (<-chan Event, func()) {
 				done = s.loopDone
 				s.loopStop = nil
 				s.loopDone = nil
+				s.hasLastHost = false
+				s.hasLastGPU = false
 			}
 			s.mu.Unlock()
 
@@ -163,6 +193,24 @@ func (s *Service) Subscribe() (<-chan Event, func()) {
 		})
 	}
 	return ch, unsub
+}
+
+// EmitLocks caches and broadcasts a "locks.updated" event to all active telemetry subscribers
+// without starting host/GPU polling when zero subscribers are connected.
+func (s *Service) EmitLocks(snap any) {
+	ev := Event{Type: "locks.updated", Payload: snap}
+	s.mu.Lock()
+	s.hasLastLocks = true
+	s.lastLocks = ev
+	if !s.closed {
+		for _, ch := range s.subs {
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
+	}
+	s.mu.Unlock()
 }
 
 // Close shuts down the telemetry service, stops polling, and closes all subscriber channels.
@@ -212,8 +260,8 @@ func (s *Service) currentInterval() time.Duration {
 	if s.state == nil {
 		return s.opts.IdleInterval
 	}
-	// Under heavyRamMu (benchmarks / calibration / >=1B), slow back to idle cadence (RF-BE-09, P6).
-	if s.state.IsHeavyRAMHeld() {
+	// Under benchmark or heavyRamMu (>=1B), slow back to idle cadence (RF-BE-09, P6).
+	if s.state.IsBenchmarkActive() || s.state.IsHeavyRAMHeld() {
 		return s.opts.IdleInterval
 	}
 	if s.state.HasActiveAnyJob() {
@@ -230,11 +278,13 @@ func (s *Service) pollOnce(ctx context.Context) {
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
+	benchActive := s.state != nil && s.state.IsBenchmarkActive()
+
 	hostSample, err := s.opts.HostProbe(probeCtx)
 	if err == nil {
-		// WSL MemAvailable: probed only during active cpu-flint jobs, throttled to >= WSLInterval (5s),
-		// and suppressed under heavyRamMu to avoid contaminating benchmarks (Q11).
-		if s.state != nil && s.state.HasActiveFlintJob() && !s.state.IsHeavyRAMHeld() {
+		// WSL MemAvailable: probed during active cpu-flint jobs, throttled to >= WSLInterval (5s),
+		// and suspended only during jitter-sensitive benchmark jobs (Q11, P6).
+		if s.state != nil && s.state.HasActiveFlintJob() && !benchActive {
 			now := time.Now()
 			if s.lastWSLProbe.IsZero() || now.Sub(s.lastWSLProbe) >= s.opts.WSLInterval {
 				s.lastWSLProbe = now
@@ -244,11 +294,15 @@ func (s *Service) pollOnce(ctx context.Context) {
 			}
 			hostSample.WSLMemAvailBytes = s.lastWSLMem
 		}
+		if hostSample.WSLMemAvailBytes == "" {
+			hostSample.WSLMemAvailBytes = "0"
+		}
 		s.broadcast(Event{Type: "telemetry.host", Payload: hostSample})
 	}
 
-	// nvidia-smi: polled ONLY during active local CUDA jobs AND suspended under heavyRamMu (RF-BE-09, Q11).
-	if s.state != nil && s.state.HasActiveCUDAJob() && !s.state.IsHeavyRAMHeld() {
+	// nvidia-smi: polled during active local CUDA jobs (at IdleInterval if HeavyRAM without benchmark),
+	// and suspended only during jitter-sensitive benchmark jobs (RF-BE-09, Q11, P6).
+	if s.state != nil && s.state.HasActiveCUDAJob() && !benchActive {
 		if gpuSample, gErr := s.opts.GPUProbe(probeCtx); gErr == nil {
 			s.broadcast(Event{Type: "telemetry.gpu", Payload: gpuSample})
 		}
@@ -257,6 +311,17 @@ func (s *Service) pollOnce(ctx context.Context) {
 
 func (s *Service) broadcast(ev Event) {
 	s.mu.Lock()
+	switch ev.Type {
+	case "telemetry.host":
+		s.hasLastHost = true
+		s.lastHost = ev
+	case "telemetry.gpu":
+		s.hasLastGPU = true
+		s.lastGPU = ev
+	case "locks.updated":
+		s.hasLastLocks = true
+		s.lastLocks = ev
+	}
 	for _, ch := range s.subs {
 		select {
 		case ch <- ev:

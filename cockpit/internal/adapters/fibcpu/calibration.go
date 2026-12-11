@@ -109,6 +109,13 @@ func ReadHomeCalibration(maxAge time.Duration) (CalibrationProfile, error) {
 	}, nil
 }
 
+// CalibrateOptions configures FibCPU calibration execution.
+type CalibrateOptions struct {
+	Mode          string
+	Isolated      bool
+	ProfileMaxAge string
+}
+
 // RunCalibration executes FibCPU calibration in either "calibrate" (--calibrate)
 // or "auto" (--auto-calibrate) mode. In "auto" mode it always passes
 // `-n 0 -algo fast -q -profile-max-age 1ns` (K07) and when isolated is true it
@@ -121,10 +128,24 @@ func (a *Adapter) RunCalibration(
 	jobID string,
 	sink adapters.EventSink,
 ) (config.TargetExecutionResult, error) {
+	return a.Calibrate(ctx, jobID, CalibrateOptions{
+		Mode:     mode,
+		Isolated: isolated,
+	}, sink)
+}
+
+// Calibrate executes FibCPU calibration with explicit CalibrateOptions, forwarding
+// -profile-max-age whenever opts.ProfileMaxAge is non-empty.
+func (a *Adapter) Calibrate(
+	ctx context.Context,
+	jobID string,
+	opts CalibrateOptions,
+	sink adapters.EventSink,
+) (config.TargetExecutionResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
 	if mode != "calibrate" && mode != "auto" {
 		return config.TargetExecutionResult{
 			TargetID:     runner.FibCPUFast,
@@ -138,24 +159,33 @@ func (a *Adapter) RunCalibration(
 	binPath, ok := a.resolveBinary(runner.FibCPUFast)
 	if !ok {
 		return config.TargetExecutionResult{
-			TargetID:     runner.FibCPUFast,
-			Status:       "failed",
-			ErrorCode:    config.ErrBinaryMissing,
-			ErrorMessage: "FibCPU binary fibcalc not found",
-			ExitCode:     -1,
+			TargetID:         runner.FibCPUFast,
+			Status:           "failed",
+			ErrorCode:        config.ErrBinaryMissing,
+			ErrorMessage:     "FibCPU binary fibcalc not found",
+			ExitCode:         -1,
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}, errors.New("fibcpu: fibcalc binary missing")
 	}
 
-	args := make([]string, 0, 12)
+	maxAge := strings.TrimSpace(opts.ProfileMaxAge)
+	args := make([]string, 0, 14)
 	if mode == "auto" {
-		// K07: -auto-calibrate chains into runCalculate; always force -n 0 -algo fast -q -profile-max-age 1ns.
-		args = append(args, "-auto-calibrate", "-n", "0", "-algo", "fast", "-q", "-profile-max-age", "1ns")
+		// K07: -auto-calibrate chains into runCalculate; always force -n 0 -algo fast -q -profile-max-age <age|1ns>.
+		effectiveMaxAge := "1ns"
+		if maxAge != "" {
+			effectiveMaxAge = maxAge
+		}
+		args = append(args, "-auto-calibrate", "-n", "0", "-algo", "fast", "-q", "-profile-max-age", effectiveMaxAge)
 	} else {
 		args = append(args, "-calibrate", "-machine")
+		if maxAge != "" {
+			args = append(args, "-profile-max-age", maxAge)
+		}
 	}
 
 	var profileFileID string
-	if isolated {
+	if opts.Isolated {
 		if a.fs == nil {
 			return config.TargetExecutionResult{
 				TargetID:     runner.FibCPUFast,
@@ -243,6 +273,8 @@ func (a *Adapter) RunCalibration(
 		res.Status = "failed"
 		res.ErrorCode = norm.Code
 		res.ErrorMessage = norm.Message
+		res.SuggestedActions = norm.SuggestedActions
+		res.StderrExcerpt = norm.StderrExcerpt
 		return res, runErr
 	}
 

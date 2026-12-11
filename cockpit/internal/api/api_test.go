@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibpoly"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/api"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
@@ -393,5 +397,475 @@ func TestEndToEndLocalDuelRunAndReport(t *testing.T) {
 	h.ServeHTTP(recRep, apiReq(http.MethodGet, "/api/v1/jobs/"+accepted.JobID+"/report?format=md", tok, nil))
 	if recRep.Code != http.StatusOK || !strings.Contains(recRep.Header().Get("Content-Type"), "text/markdown") {
 		t.Fatalf("GET job report md: status=%d ct=%q", recRep.Code, recRep.Header().Get("Content-Type"))
+	}
+}
+
+func TestGetBenchmarksAndByJobID(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.OpenJSONL(dataDir)
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	id1 := store.NewUUIDv7()
+	time.Sleep(2 * time.Millisecond)
+	id2 := store.NewUUIDv7()
+
+	c1 := config.BenchmarkCampaignResult{
+		JobID:     id1,
+		CreatedAt: "2026-12-11T10:00:00Z",
+		GitCommit: "1111111",
+		Warmup:    1,
+		Runs:      3,
+	}
+	c2 := config.BenchmarkCampaignResult{
+		JobID:     id2,
+		CreatedAt: "2026-12-11T11:00:00Z",
+		GitCommit: "2222222",
+		Warmup:    1,
+		Runs:      5,
+	}
+	if err := st.SaveCampaign(c1); err != nil {
+		t.Fatalf("SaveCampaign 1: %v", err)
+	}
+	if err := st.SaveCampaign(c2); err != nil {
+		t.Fatalf("SaveCampaign 2: %v", err)
+	}
+
+	srv := newTestServer(t, func(d *api.Deps) { d.Store = st })
+	h := srv.Handler()
+	tok := srv.Token()
+
+	recList := httptest.NewRecorder()
+	h.ServeHTTP(recList, apiReq(http.MethodGet, "/api/v1/benchmarks?limit=50", tok, nil))
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/benchmarks status=%d body=%s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		Campaigns []config.BenchmarkCampaignResult `json:"campaigns"`
+		Total     int                              `json:"total"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode campaigns list: %v", err)
+	}
+	if listResp.Total != 2 || len(listResp.Campaigns) != 2 {
+		t.Fatalf("expected 2 campaigns, got total=%d len=%d", listResp.Total, len(listResp.Campaigns))
+	}
+	if listResp.Campaigns[0].JobID != id2 || listResp.Campaigns[1].JobID != id1 {
+		t.Fatalf("expected newest-first order [%s, %s], got [%s, %s]", id2, id1, listResp.Campaigns[0].JobID, listResp.Campaigns[1].JobID)
+	}
+
+	recOne := httptest.NewRecorder()
+	h.ServeHTTP(recOne, apiReq(http.MethodGet, "/api/v1/benchmarks/"+id1, tok, nil))
+	if recOne.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/benchmarks/%s status=%d body=%s", id1, recOne.Code, recOne.Body.String())
+	}
+	var got config.BenchmarkCampaignResult
+	if err := json.Unmarshal(recOne.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode campaign: %v", err)
+	}
+	if got.JobID != id1 || got.GitCommit != "1111111" || got.CreatedAt != "2026-12-11T10:00:00Z" {
+		t.Fatalf("unexpected campaign payload: %+v", got)
+	}
+
+	rec404 := httptest.NewRecorder()
+	h.ServeHTTP(rec404, apiReq(http.MethodGet, "/api/v1/benchmarks/missing-job-id", tok, nil))
+	if rec404.Code != http.StatusNotFound || !strings.Contains(rec404.Body.String(), string(config.ErrNotFound)) {
+		t.Fatalf("GET missing benchmark status=%d body=%s, want 404 ERR_NOT_FOUND", rec404.Code, rec404.Body.String())
+	}
+}
+
+type stubFibPolyRunner struct {
+	benchCalls   atomic.Int32
+	diffCalls    atomic.Int32
+	echelleCalls atomic.Int32
+	benchOut     any
+	benchErr     error
+	diffOut      any
+	diffErr      error
+	echelleOut   any
+	echelleErr   error
+}
+
+func (s *stubFibPolyRunner) RunBench(ctx context.Context, jobID string, req api.FibPolyBenchRequest, sink scheduler.EventSink) (any, error) {
+	s.benchCalls.Add(1)
+	return s.benchOut, s.benchErr
+}
+func (s *stubFibPolyRunner) RunDifferentiel(ctx context.Context, jobID string, req api.FibPolyDifferentielRequest, sink scheduler.EventSink) (any, error) {
+	s.diffCalls.Add(1)
+	return s.diffOut, s.diffErr
+}
+func (s *stubFibPolyRunner) RunEchelle(ctx context.Context, jobID string, req api.FibPolyEchelleRequest, sink scheduler.EventSink) (any, error) {
+	s.echelleCalls.Add(1)
+	return s.echelleOut, s.echelleErr
+}
+func (s *stubFibPolyRunner) CleanRevisions(ctx context.Context) (string, error) {
+	return "cleaned", nil
+}
+
+type stubIdentitiesRunner struct {
+	calls atomic.Int32
+	out   any
+	err   error
+}
+
+func (s *stubIdentitiesRunner) RunCheck(ctx context.Context, jobID string, req api.IdentitiesCheckRequest, sink scheduler.EventSink) (any, error) {
+	s.calls.Add(1)
+	return s.out, s.err
+}
+
+type stubFibGPUVerifier struct {
+	out any
+	err error
+}
+
+func (s *stubFibGPUVerifier) VerifyFile(ctx context.Context, filePath string, parity, noFibCPU bool) (any, error) {
+	return s.out, s.err
+}
+
+func TestExpertCompletedEmittedAndPersistedOnDifferentielExit3(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.OpenJSONL(dataDir)
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	files, err := fibcapi.NewFileStore(dataDir, "")
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	defer func() { _ = files.Close() }()
+	if err := os.WriteFile(filepath.Join(files.ExportsDir(), "v.fibc"), []byte("FIBC"), 0o600); err != nil {
+		t.Fatalf("write export: %v", err)
+	}
+
+	hub := api.NewSSEHub(64, time.Minute, 50*time.Millisecond)
+	sched := scheduler.New(st, hub, 2)
+
+	polyStub := &stubFibPolyRunner{
+		diffOut: fibpoly.DifferentielResult{
+			ExitCode: 3,
+			Status:   config.JobStateFailed,
+			Report: fibpoly.DifferentielReport{
+				TotalEntries: 12,
+				TotalGaps:    1,
+				Gaps: []fibpoly.DifferentielGap{{
+					Dimension: "grammaire",
+					Entry:     "--bad",
+					Groups: []fibpoly.DifferentielGroup{
+						{Targets: []string{"go"}},
+						{Targets: []string{"rust"}},
+					},
+				}},
+			},
+		},
+		diffErr: errors.New("exit status 3"),
+		benchOut: fibpoly.BenchResult{
+			ExitCode: 0,
+			Status:   config.JobStateSucceeded,
+			Report:   fibpoly.BenchReport{Mode: "standard", EffectiveRuns: 11},
+		},
+		echelleOut: fibpoly.EchelleResult{
+			ExitCode: 0,
+			Status:   config.JobStateSucceeded,
+			Report:   fibpoly.EchelleReport{GlobalPass: true},
+		},
+	}
+	idStub := &stubIdentitiesRunner{
+		out: []map[string]any{{"identity": "cassini", "n": "10", "ok": true}},
+	}
+	verStub := &stubFibGPUVerifier{
+		out: map[string]any{"verified": true, "n": "10"},
+	}
+
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Files = files
+		d.Scheduler = sched
+		d.SSEHub = hub
+		d.FibPolyRunner = polyStub
+		d.IdentitiesRunner = idStub
+		d.FibGPUVerifier = verStub
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	waitJob := func(jobID string) config.JobRecord {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, apiReq(http.MethodGet, "/api/v1/jobs/"+jobID, tok, nil))
+			if rec.Code == http.StatusOK {
+				var jr config.JobRecord
+				if err := json.Unmarshal(rec.Body.Bytes(), &jr); err == nil && config.IsTerminalJobState(jr.State) {
+					return jr
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for job %s", jobID)
+		return config.JobRecord{}
+	}
+
+	submitAndGetID := func(path, body string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodPost, path, tok, strings.NewReader(body)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST %s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.JobID == "" {
+			t.Fatalf("decode accepted %s: %v (%s)", path, err, rec.Body.String())
+		}
+		return out.JobID
+	}
+
+	// 1. differentiel exit 3 -> failed job STILL persists extra_kind="differentiel", extra_result, and emits expert.completed (NOT target.completed).
+	diffID := submitAndGetID("/api/v1/fibpoly/differentiel", `{"langs":["go","rust"],"dimensions":["grammaire"]}`)
+	diffJob := waitJob(diffID)
+	if diffJob.State != config.JobStateFailed {
+		t.Fatalf("differentiel exit 3 state = %q, want failed", diffJob.State)
+	}
+	if diffJob.ExtraKind != config.ExtraKindDifferentiel {
+		t.Fatalf("differentiel ExtraKind = %q, want %q", diffJob.ExtraKind, config.ExtraKindDifferentiel)
+	}
+	if !strings.Contains(string(diffJob.ExtraResult), `"exit_code":3`) || !strings.Contains(string(diffJob.ExtraResult), `"total_gaps":1`) {
+		t.Fatalf("differentiel ExtraResult missing exit 3 partial report: %s", string(diffJob.ExtraResult))
+	}
+
+	// Replay SSE events from seq 0 via Last-Event-ID: 0 (Wait: use Last-Event-ID: 1 to replay from ring buffer after seq 1).
+	recSSE := httptest.NewRecorder()
+	reqSSE := apiReq(http.MethodGet, "/api/v1/jobs/"+diffID+"/events", tok, nil)
+	reqSSE.Header.Set("Last-Event-ID", "1")
+	h.ServeHTTP(recSSE, reqSSE)
+	sseBody := recSSE.Body.String()
+	if !strings.Contains(sseBody, "event: expert.completed\n") {
+		t.Fatalf("expected expert.completed SSE event on differentiel exit 3:\n%s", sseBody)
+	}
+	if strings.Contains(sseBody, "event: target.completed\n") {
+		t.Fatalf("differentiel must NOT emit target.completed:\n%s", sseBody)
+	}
+	if !strings.Contains(sseBody, `"kind":"differentiel"`) || !strings.Contains(sseBody, `"status":"failed"`) {
+		t.Fatalf("expert.completed payload missing kind/status:\n%s", sseBody)
+	}
+
+	// 2. fibpoly/bench -> extra_kind="fibpoly_bench".
+	benchID := submitAndGetID("/api/v1/fibpoly/bench", `{"runs":5}`)
+	benchJob := waitJob(benchID)
+	if benchJob.ExtraKind != config.ExtraKindFibPolyBench || !strings.Contains(string(benchJob.ExtraResult), `"effective_runs":11`) {
+		t.Fatalf("fibpoly/bench unexpected extra fields: kind=%q result=%s", benchJob.ExtraKind, string(benchJob.ExtraResult))
+	}
+
+	// 3. fibpoly/echelle -> extra_kind="echelle".
+	echelleID := submitAndGetID("/api/v1/fibpoly/echelle", `{"langs":["go"],"scales":["1M"]}`)
+	echelleJob := waitJob(echelleID)
+	if echelleJob.ExtraKind != config.ExtraKindEchelle || !strings.Contains(string(echelleJob.ExtraResult), `"global_pass":true`) {
+		t.Fatalf("fibpoly/echelle unexpected extra fields: kind=%q result=%s", echelleJob.ExtraKind, string(echelleJob.ExtraResult))
+	}
+
+	// 4. identities/check -> extra_kind="identities" wrapped in {"results": [...]}.
+	idJobID := submitAndGetID("/api/v1/identities/check", `{"n":"10","identities":["cassini"],"targets":["fibcpu:fast"]}`)
+	idJob := waitJob(idJobID)
+	if idJob.ExtraKind != config.ExtraKindIdentities {
+		t.Fatalf("identities ExtraKind = %q, want %q", idJob.ExtraKind, config.ExtraKindIdentities)
+	}
+	var idEnv struct {
+		Results []map[string]any `json:"results"`
+	}
+	if err := json.Unmarshal(idJob.ExtraResult, &idEnv); err != nil || len(idEnv.Results) != 1 {
+		t.Fatalf("identities ExtraResult must be {results:[...]} object, got %s (%v)", string(idJob.ExtraResult), err)
+	}
+
+	// 5. fibc/verify -> extra_kind="fibc_verify".
+	verJobID := submitAndGetID("/api/v1/fibc/verify", `{"file_id":"v.fibc","source":"exports"}`)
+	verJob := waitJob(verJobID)
+	if verJob.ExtraKind != config.ExtraKindFibcVerify || !strings.Contains(string(verJob.ExtraResult), `"verified":true`) {
+		t.Fatalf("fibc/verify unexpected extra fields: kind=%q result=%s", verJob.ExtraKind, string(verJob.ExtraResult))
+	}
+}
+
+func TestPostBenchmarksAppliesEvaluateBenchmarkPreflight(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := store.OpenJSONL(dataDir)
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	cfg := config.DefaultConfig()
+	cfg.ColabEnabled = true
+	colabSvc := colab.NewServiceWithOptions(colab.ServiceOptions{FibGPUBin: "fibgpu.exe"})
+
+	// 1. Static / mixed Colab fail-fast + K08 override_warnings (Discovery == nil).
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Config = &cfg
+		d.Store = st
+		d.Scheduler = sched
+		d.Colab = colabSvc
+		d.TargetExecutor = func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
+			return config.TargetExecutionResult{TargetID: target, Status: "succeeded"}
+		}
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	// Mixed Colab with remote_build + cpu-flint -> 422 ERR_USAGE fail-fast.
+	mixedBody := `{"targets":["fibgpu:colab:cpu-flint","fibgpu:colab:cuda-ntt"],"scales":["1000000"],"warmup":0,"runs":1,"fibgpu":{"colab":{"accelerator":"A100","remote_build":true,"confirmed_cu_optin":true}}}`
+	recMixed := httptest.NewRecorder()
+	h.ServeHTTP(recMixed, apiReq(http.MethodPost, "/api/v1/benchmarks", tok, strings.NewReader(mixedBody)))
+	if recMixed.Code != http.StatusUnprocessableEntity || !strings.Contains(recMixed.Body.String(), string(config.ErrUsage)) {
+		t.Fatalf("mixed Colab incompatible option expected 422 ERR_USAGE, got status=%d body=%s", recMixed.Code, recMixed.Body.String())
+	}
+
+	// K08 poly:py at 100M without override_warnings -> 422 ERR_WARNING_CONFIRM_REQUIRED.
+	k08Body := `{"targets":["poly:py"],"scales":["100000000"],"warmup":0,"runs":1}`
+	recK08 := httptest.NewRecorder()
+	h.ServeHTTP(recK08, apiReq(http.MethodPost, "/api/v1/benchmarks", tok, strings.NewReader(k08Body)))
+	if recK08.Code != http.StatusUnprocessableEntity || !strings.Contains(recK08.Body.String(), string(config.ErrWarningConfirmRequired)) {
+		t.Fatalf("K08 poly:py 100M without override expected 422 ERR_WARNING_CONFIRM_REQUIRED, got status=%d body=%s", recK08.Code, recK08.Body.String())
+	}
+
+	// K08 poly:py at 100M WITH override_warnings=true -> 202 Accepted.
+	k08Override := `{"targets":["poly:py"],"scales":["100000000"],"warmup":0,"runs":1,"override_warnings":true}`
+	recK08OK := httptest.NewRecorder()
+	h.ServeHTTP(recK08OK, apiReq(http.MethodPost, "/api/v1/benchmarks", tok, strings.NewReader(k08Override)))
+	if recK08OK.Code != http.StatusAccepted {
+		t.Fatalf("K08 poly:py 100M with override expected 202, got status=%d body=%s", recK08OK.Code, recK08OK.Body.String())
+	}
+
+	// 2. With Discovery wired on empty repo -> missing local binary rejected with 422 ERR_BINARY_MISSING.
+	disc := discovery.NewService(t.TempDir())
+	disc.Refresh(context.Background())
+	srvDisc := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Scheduler = sched
+		d.Discovery = disc
+	})
+	recMiss := httptest.NewRecorder()
+	srvDisc.Handler().ServeHTTP(recMiss, apiReq(http.MethodPost, "/api/v1/benchmarks", srvDisc.Token(),
+		strings.NewReader(`{"targets":["fibcpu:fast"],"scales":["1000000"],"warmup":0,"runs":1}`)))
+	if recMiss.Code != http.StatusUnprocessableEntity || !strings.Contains(recMiss.Body.String(), string(config.ErrBinaryMissing)) {
+		t.Fatalf("missing local binary in benchmark expected 422 ERR_BINARY_MISSING, got status=%d body=%s", recMiss.Code, recMiss.Body.String())
+	}
+}
+
+func TestIdentitiesCheckRejectsColabTargetsBefore202(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	idStub := &stubIdentitiesRunner{}
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Scheduler = sched
+		d.IdentitiesRunner = idStub
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	for _, body := range []string{
+		`{"n":"100","identities":["cassini"],"targets":["fibgpu:colab:cuda-ntt"]}`,
+		`{"n":"100","identities":["cassini"],"targets":["not:a:target"]}`,
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodPost, "/api/v1/identities/check", tok, strings.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), string(config.ErrUsage)) {
+			t.Fatalf("identities %s expected 422 ERR_USAGE, got status=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if idStub.calls.Load() != 0 {
+		t.Fatalf("invalid identities targets must be rejected before 202 (0 calls), got %d", idStub.calls.Load())
+	}
+}
+
+func TestFibPolyEchelleValidatesBefore202(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	polyStub := &stubFibPolyRunner{}
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Scheduler = sched
+		d.FibPolyRunner = polyStub
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	for _, body := range []string{
+		`{"langs":["cobol"],"scales":["1M"]}`,
+		`{"langs":["go"],"scales":["999Z"]}`,
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodPost, "/api/v1/fibpoly/echelle", tok, strings.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), string(config.ErrUsage)) {
+			t.Fatalf("echelle %s expected 422 ERR_USAGE, got status=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if polyStub.echelleCalls.Load() != 0 {
+		t.Fatalf("invalid echelle request must be rejected before 202 (0 calls), got %d", polyStub.echelleCalls.Load())
+	}
+}
+
+func TestFibPolyDifferentielVerifiesGitCommit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available in PATH")
+	}
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.local")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o600); err != nil {
+		t.Fatalf("write README: %v", err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "init")
+
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	polyStub := &stubFibPolyRunner{}
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Scheduler = sched
+		d.FibPolyRunner = polyStub
+		d.Options.RepoRoot = repoDir
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, apiReq(http.MethodPost, "/api/v1/fibpoly/differentiel", tok,
+		strings.NewReader(`{"langs":["go","rust"],"dimensions":["grammaire"],"revision":"nonexistent-ref-xyz-999"}`)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), string(config.ErrUsage)) {
+		t.Fatalf("nonexistent git revision expected 422 ERR_USAGE, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if polyStub.diffCalls.Load() != 0 {
+		t.Fatalf("invalid git revision must be rejected before 202 (0 calls), got %d", polyStub.diffCalls.Load())
 	}
 }

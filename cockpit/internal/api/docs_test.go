@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	wantDefaultCSP = "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:"
+	wantDefaultCSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 	wantDocsCSP    = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
 )
 
