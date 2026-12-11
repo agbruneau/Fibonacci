@@ -321,7 +321,7 @@ func TestDoctorCheckMCPNonWindowsBehavior(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(winCfgDir, "mcp_config.json"), []byte(`{
   "mcpServers": {
     "secret": {"env": {"API_KEY": "`+secretSentinel+`"}},
-    "colab-mcp": {"command": "C:\\Users\\agbru\\.local\\bin\\uvx.exe", "args": ["git+https://github.com/googlecolab/colab-mcp"]}
+    "colab-mcp": {"command": "C:\\Users\\testuser\\.local\\bin\\uvx.exe", "args": ["git+https://github.com/googlecolab/colab-mcp"]}
   }
 }`), 0o600); err != nil {
 			t.Fatalf("write win mcp_config.json: %v", err)
@@ -331,7 +331,7 @@ func TestDoctorCheckMCPNonWindowsBehavior(t *testing.T) {
 			handler: func(_ context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
 				switch spec.Program {
 				case "cmd.exe":
-					return colab.RunResult{Stdout: "C:\\Users\\agbru\r\n"}, nil
+					return colab.RunResult{Stdout: "C:\\Users\\testuser\r\n"}, nil
 				case "wslpath":
 					return colab.RunResult{Stdout: winMountedHome + "\n"}, nil
 				case "gcc":
@@ -516,7 +516,7 @@ func TestDoctorAdditionalPathsAndMCPErrors(t *testing.T) {
 						if slices.Contains(spec.Args, "where") {
 							return colab.RunResult{Stdout: "C:\\uvx.exe\r\n"}, nil
 						}
-						return colab.RunResult{Stdout: "C:\\Users\\agbru\r\n"}, nil
+						return colab.RunResult{Stdout: "C:\\Users\\testuser\r\n"}, nil
 					case "wslpath":
 						return colab.RunResult{ExitCode: 1}, errors.New("wslpath fail")
 					}

@@ -5,7 +5,7 @@
  * Génère le PDF éditorial du Document d'architecture de solution (SAD) exhaustif
  * à partir de architecture/SAD-architecture-detaillee.md :
  *   1. Substitution des marqueurs <!-- SVG:<key> --> (+ bloc Mermaid associé)
- *      par les 6 diagrammes vectoriels de architecture/presentation/diagrams.js.
+ *      par les 7 diagrammes vectoriels de architecture/presentation/diagrams.js.
  *   2. Conversion typographique de toute notation LaTeX ($...$, $$...$$) en HTML
  *      propre (zéro formule LaTeX brute dans le PDF).
  *   3. Conversion Markdown GFM -> HTML5 via Pandoc (ancres compatibles GitHub).
@@ -39,17 +39,19 @@ const GITHUB_BLOB_BASE = "https://github.com/agbruneau/Fibonacci/blob/main";
 
 const FIGURE_CAPTIONS = {
   "monorepo-map":
-    "Carte d'architecture globale du monorepo agbruneau/Fibonacci, convergence FIBC v1 + sci O(1) et suite consolidée tests/ (0 CU)",
+    "Carte d'architecture globale du monorepo agbruneau/Fibonacci, convergence FIBC v1 + sci O(1), suite consolidée tests/, Web Cockpit et Atlas interactif (0 CU)",
   "fibcpu-arch":
     "FibCPU (FibCalc) — Clean Architecture (23 paquets, 48 arêtes), format FIBC v1, ADR-0016 et garde mécanique arch_test.go",
   "fibpoly-contract":
-    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests), oracle oracle.fibc, NTT binaire 10B et 4 îlots isolés",
+    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests, 77 gardes PERF-*), oracle oracle.fibc, NTT binaire 10B et 4 îlots isolés",
   "fibgpu-pipeline":
-    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 5 commandes), protocole JSONL v2 < 2 Ko et moteurs natifs vérifiés jusqu'à 10B",
+    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 10 invariants, 5 commandes), protocole JSONL v2 < 2 Ko et moteurs natifs vérifiés jusqu'à 10B",
+  "cockpit-arch":
+    "Web Cockpit (cockpit/) & Atlas interactif — Backend Go 1.26 (20 paquets, 42 REST + 2 SSE, 5 invariants AST), SPA React 19 Black Dark Blueprint et confinement os.Root (0 CU)",
   "perf-overview":
     "Plages d'indices vérifiées jusqu'à 10B (vs capacité cible 2,227×10¹¹) et repères mesurés en parité SHA-256 consolidée (Core Ultra 9 275HX + RTX 5080, 0 CU)",
   "decision-flow":
-    "Arbre de décision architectural — orientation entre FibPolyglotte, FibCPU, FibGPU et la suite consolidée tests/"
+    "Arbre de décision architectural — orientation entre FibPolyglotte, FibCPU, FibGPU, la suite consolidée tests/ et le Web Cockpit + Atlas"
 };
 
 /* ============================================================================
@@ -1106,6 +1108,22 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
     margin: 0;
   }
 
+  .kpi-banner {
+    margin-top: 3.5mm;
+    background: #F0FDF4;
+    border: 0.75pt solid #86EFAC;
+    border-left: 3pt solid #059669;
+    border-radius: 6pt;
+    padding: 6.5pt 9pt;
+    font-size: 7.8pt;
+    line-height: 1.4;
+    color: #1E293B;
+  }
+
+  .kpi-banner strong {
+    color: #065F46;
+  }
+
   .cover-footer {
     border-top: 0.75pt solid #CBD5E1;
     padding-top: 5mm;
@@ -1559,7 +1577,8 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
         Trois laboratoires indépendants autour d'un même problème canonique — le calcul exact de
         <span class="math-inline math-nowrap"><i>F</i>(<i>n</i>)</span> — convergés sur le format binaire canonique
         <code>"FIBC"</code> v1 et la notation scientifique <code>O(1)</code>, vérifiés en parité SHA-256 de
-        10<sup>6</sup> à 10<sup>10</sup> par une suite consolidée commune (<code>tests/</code>, 11 cibles, 0 CU).
+        10<sup>6</sup> à 10<sup>10</sup> (<code>tests/</code>, 11 cibles, 0 CU) et pilotés par le Web Cockpit
+        (<code>cockpit/</code>, Black Dark Blueprint) et l'Atlas interactif hors ligne.
       </p>
 
       <div class="cover-meta-card">
@@ -1570,7 +1589,7 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           </tr>
           <tr>
             <td class="meta-label">Dépôt de référence</td>
-            <td class="meta-val"><code>github.com/agbruneau/Fibonacci</code> (<code>architecture/</code>)</td>
+            <td class="meta-val"><code>github.com/agbruneau/Fibonacci</code> (<code>architecture/</code>, <code>AGENTS.md</code>)</td>
           </tr>
           <tr>
             <td class="meta-label">Date de génération</td>
@@ -1581,20 +1600,20 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
             <td class="meta-val">Apache 2.0 (© 2026 André-Guy Bruneau) · noyau <code>bigfft</code> sous BSD-3-Clause (<code>NOTICE</code>)</td>
           </tr>
           <tr>
-            <td class="meta-label">Parité &amp; discipline</td>
-            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; suite consolidée <code>tests/</code> (11 cibles, 0 CU) certifiée en SHA-256 de <code>1M</code> à <code>10B</code></td>
+            <td class="meta-label">Parité &amp; gouvernance</td>
+            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; <code>tests/</code> certifié <code>1M..10B</code> (0 CU) ; Web Cockpit &amp; Atlas conformes <code>AGENTS.md</code></td>
           </tr>
         </table>
       </div>
 
-      <p class="cover-kpi-title">Les trois approches architecturales couvertes (+ validation consolidée <code>tests/</code>)</p>
+      <p class="cover-kpi-title">Les trois approches architecturales (+ suite <code>tests/</code>, Web Cockpit &amp; Atlas)</p>
       <div class="cover-kpi-grid">
         <div class="kpi-card cpu">
           <span class="kpi-badge">Approche 1</span>
           <div class="kpi-name">FibCPU/ (FibCalc)</div>
           <div class="kpi-metric">10B · 8,80 s PGO · 16 ADR</div>
           <p class="kpi-desc">
-            Clean Architecture Go (23 paquets, 48 arêtes verrouillées, <code>internal/fibc</code>). Takahashi,
+            Clean Architecture Go (23 paquets, 48 arêtes verrouillées, <code>internal/fibc</code>, 6 fuzzers). Takahashi,
             Strassen, <code>bigfft</code> récursif, ADR-0016 (arène ~2,66×, <code>gc=0</code> à 10B), <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> et TUI Bubble Tea.
           </p>
         </div>
@@ -1604,7 +1623,7 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           <div class="kpi-metric">10B · 549 tests · 6 ADR</div>
           <p class="kpi-desc">
             Quatre îlots isolés (Go, Rust, TS, Python) convergés 100 % <code>FIBC</code> v1 + <code>--exp</code> (ADR-0006),
-            NTT binaire multi-cœurs jusqu'à 10B (Python <code>int</code> natif ≤ 10M), oracle <code>oracle.fibc</code> et 89 gardes <code>PERF</code>.
+            NTT binaire multi-cœurs jusqu'à 10B (Python <code>int</code> natif ≤ 10M), oracle <code>oracle.fibc</code> et 77 gardes <code>PERF-*</code>.
           </p>
         </div>
         <div class="kpi-card gpu">
@@ -1612,10 +1631,15 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           <div class="kpi-name">FibGPU/ (fibgpu)</div>
           <div class="kpi-metric">10B en 1,43 s · 0 CU · v2</div>
           <p class="kpi-desc">
-            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes, 5 sous-commandes dont <code>list</code>), protocole JSONL v2 &lt; 2 Ko,
-            mesuré live RTX 5080 à 10B (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s) ; cible ≤ 2,227×10<sup>11</sup>.
+            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes, 10 invariants, 5 sous-commandes), protocole JSONL v2 &lt; 2 Ko,
+            Colab durci (<code>3941b4e</code>), mesuré live RTX 5080 à 10B (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s).
           </p>
         </div>
+      </div>
+      <div class="kpi-banner">
+        <strong>Couches transverses (0 CU) — Web Cockpit (<code>cockpit/</code>) &amp; Atlas interactif (<code>architecture/atlas/</code>) :</strong>
+        Backend Go 1.26 sur <code>127.0.0.1:8765</code> (20 paquets, 42 REST + 2 SSE, 16 événements SSE, 16 <code>ErrorActionID</code>, 5 invariants AST, <code>JSONL .bak</code> / <code>SQLite</code> WAL, 158 tests Go),
+        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/12 vues, 102 Vitest + 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify · 192 citations + 5 diagnostics Code Analysis · 311 fichiers analysés, 0 erreur, 0 cycle runtime, confinés par <code>os.Root</code>).
       </div>
     </div>
 

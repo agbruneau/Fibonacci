@@ -108,4 +108,4 @@ repository uses.
 Production-Grade Go Systems*, Apress, 2026. ISBN 979-8-8688-2369-5 (print),
 979-8-8688-2370-1 (e-book). DOI [10.1007/979-8-8688-2370-1](https://doi.org/10.1007/979-8-8688-2370-1)
 (→ link.springer.com). The yardstick of the 2026-09 audit
-([`audits/audit-2026-09-livre.md`](audits/audit-2026-09-livre.md)); not an algorithmic source.
+(`docs/audits/audit-2026-09-livre.md`, archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)); not an algorithmic source.

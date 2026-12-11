@@ -26,7 +26,7 @@ Medians of 8 samples × `-benchtime=3x` after 1 discarded warm-up pass, computed
 by `benchstat` from [`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt)
 (`go1.27.4 linux/amd64`, Intel Core Ultra 9 275HX, `GOMAXPROCS=24`, commit `5b93e9a` +
 regenerated `cmd/fibcalc/default.pgo`), alongside the controlled pre/post delta vs
-`a3e9b13` on the same idle host ([`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md)):
+`a3e9b13` on the same idle host (`docs/audits/audit-et-bench-2026-12-08.md`, archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)):
 
 | N | Fast Doubling | Matrix Exp. | FFT-Based |
 |---|---|---|---|
@@ -44,8 +44,8 @@ offset by −12.6 % to −17.4 % lower latency at `10M` and **−66.4 % `B/op`**
 
 Measured serially on an idle 24-thread host (`Intel Core Ultra 9 275HX`, 8P+16E, 63.38 GiB RAM,
 RTX 5080 Laptop 16 GiB VRAM, `go1.27.4`, PGO release binaries built from `5b93e9a`, **no manual
-`GOMEMLIMIT`**, `FibGPU` strictly `--target local` / `0 CU`; full tables in
-[`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md) §3–§5):
+`GOMEMLIMIT`**, `FibGPU` strictly `--target local` / `0 CU`; full tables archived in
+`docs/audits/audit-et-bench-2026-12-08.md` §3–§5 in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)):
 
 - **`BenchmarkFibonacci` at `100M`** (`-count=5 -benchtime=1x`, 1x warm-up): `FastDoubling/100M-24`
   median **91.00 ms/op** (237.9 MB/op, 7,140 allocs/op); `FFTBased/100M-24` median **88.60 ms/op**
@@ -102,7 +102,7 @@ tight enough for the 5 % regression gate.)*
 
 ### Scale curve (2026-12, `v5.1.0`)
 
-[`docs/audits/bench-scale-2026-12.txt`](audits/bench-scale-2026-12.txt) (`PERF-15`)
+`docs/audits/bench-scale-2026-12.txt` *(archived in Git history, see [`docs/audits/INDEX.md`](audits/INDEX.md))* (`PERF-15`)
 records `BenchmarkFibonacci` at `100K`, `1M`, `10M` (`-count=8 -benchtime=3x` after
 1x warm-up) and `100M` (`-count=5 -benchtime=1x` after 1x warm-up) on the 2-vCPU
 Linux host (`go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, commit `d861483`):
@@ -122,21 +122,23 @@ now sharing `stateCache`, Takahashi 2-squaring, and parallelism parity (`PERF-07
 
 ### CLI Wall-Clock, Peak RSS & PGO Verification (`mem-baseline-2026-12.txt`)
 
+*(Historical `v5.1.0` pre-`"FIBC"` v1 reading: the `FormatDecimalFast` rows below document the superseded base-10 engine before its removal in favor of `internal/fibc` + `scientific.go`.)*
+
 Measured on fresh OS subprocesses (`go1.26.1 linux/amd64`, 2 vCPUs, PGO binary
 built with regenerated `cmd/fibcalc/default.pgo`, `Parallelism=16384 bits`,
-`FFT=220000 bits`; verbatim source [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt)):
+`FFT=220000 bits`; verbatim source `docs/audits/mem-baseline-2026-12.txt` archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)):
 
-| N | Command (`fibcalc -n <N> ...`) | Wall Time | Peak RSS | Verified Notes |
+| N | Command (`fibcalc -n <N> ...`) | Wall Time | Peak RSS | Verified Notes (`v5.1.0` historical) |
 |---|---|---|---|---|
 | 10,000,000 | `-algo fast` (bare) | **0.081 s** | 24.1 MiB | Summary only (6,942,418 bits) |
-| 10,000,000 | `-algo fast -d` (no `-c`) | **0.088 s** | 24.7 MiB | O(1) `FormatScientific128` (+7 ms vs bare) |
-| 10,000,000 | `-algo fast -d -o out10m.txt` | **0.759 s** | 129.7 MiB | Single `FormatDecimalFast` + 256 KiB `bufio`; SHA-256 matches `-q` |
-| 10,000,000 | `-algo fast -q > q10m.txt` | **0.774 s** | 124.4 MiB | `FormatDecimalFast` stdout (2,089,878 B) |
+| 10,000,000 | `-algo fast -d` (no `-c`) | **0.088 s** | 24.7 MiB | O(1) scientific metadata (+7 ms vs bare) |
+| 10,000,000 | `-algo fast -d -o out10m.txt` | **0.759 s** | 129.7 MiB | Historical `v5.1.0` base-10 export (removed in `"FIBC"` v1 migration) |
+| 10,000,000 | `-algo fast -q > q10m.txt` | **0.774 s** | 124.4 MiB | Historical `v5.1.0` base-10 stdout (now `-format bin -q` emits `"FIBC"` v1) |
 | 10,000,000 | `--algo all -log-level debug` | **0.321 s** | 91.0 MiB | **`gc_cycles=0`** on all 3 calculators |
 | 100,000,000 | `-algo fast` (bare) | **0.882 s** | 203.4 MiB | Summary only (69,424,191 bits) |
-| 100,000,000 | `-algo fast -d` (no `-c`) | **0.892 s** | 203.7 MiB | O(1) `FormatScientific128` (+10 ms vs bare) |
-| 100,000,000 | `-algo fast -d -o out100m.txt` | **18.881 s** | 1,530.2 MiB | Single `FormatDecimalFast` + 256 KiB `bufio`; SHA-256 matches `-q` |
-| 100,000,000 | `-algo fast -q > q100m.txt` | **16.541 s** | 1,525.2 MiB | `FormatDecimalFast` stdout (20,898,765 B) |
+| 100,000,000 | `-algo fast -d` (no `-c`) | **0.892 s** | 203.7 MiB | O(1) scientific metadata (+10 ms vs bare) |
+| 100,000,000 | `-algo fast -d -o out100m.txt` | **18.881 s** | 1,530.2 MiB | Historical `v5.1.0` base-10 export (removed in `"FIBC"` v1 migration) |
+| 100,000,000 | `-algo fast -q > q100m.txt` | **16.541 s** | 1,525.2 MiB | Historical `v5.1.0` base-10 stdout (now `-format bin -q` emits `"FIBC"` v1) |
 | 100,000,000 | `--algo all -log-level debug` | **4.811 s** | 883.1 MiB | **`gc_cycles=0`** on all 3 calculators |
 
 ABBA PGO check (`-pgo=off` vs `-pgo=auto`, `cmd/fibcalc/default.pgo` with 411.16 s CPU
@@ -147,7 +149,7 @@ samples): `CLI/10M-fast` `91.72 ms → 87.88 ms` (`−4.19 %` median, `~ p=0.105
 ### Scale curve: four sizes, one host
 
 *(Historical `v5.0.0` reference, `2026-09-23`, 24 threads.)*
-[`docs/audits/bench-scale-2026-09.txt`](audits/bench-scale-2026-09.txt) (EVAL-09)
+`docs/audits/bench-scale-2026-09.txt` *(archived in Git history, see [`docs/audits/INDEX.md`](audits/INDEX.md))* (EVAL-09)
 times `BenchmarkFibonacci` at N = 100K, 1M, 10M and 100M for the three
 calculators on a 24-thread Windows 11 host (`go1.27.0 windows/amd64`, Intel Core
 Ultra 9 275HX, commit `751c1cc`, `-count=10 -benchtime=1x`, pre-Takahashi / pre-`v5.1.0`).
@@ -206,7 +208,7 @@ git add docs/audits/bench-baseline.txt && git commit -m 'perf(bench): refresh ba
 The dynamic threshold manager was removed on 2026-09-23 (ADR-0013 D1,
 EVAL-10): measured neutral at `-count=8`, with +17.9 % allocs/op at F(1M).
 The measurement that decided it stays archived in
-[`docs/audits/bench-dtm-2026-09.txt`](audits/bench-dtm-2026-09.txt).
+`docs/audits/bench-dtm-2026-09.txt` *(Git history, see [`docs/audits/INDEX.md`](audits/INDEX.md))*.
 
 ### Versioned benchmark snapshots (regression tracking)
 
@@ -230,7 +232,7 @@ To compare performance across Git revisions on the **same machine**, use a fixed
 When CLI thresholds are left at **0** (auto) and no valid v5 calibration profile is loaded, FibCalc applies `internal/config.ApplyAdaptiveThresholds`, which calls `EstimateOptimalParallelThreshold`, `EstimateOptimalFFTThreshold`, and `EstimateOptimalStrassenThreshold` (realigned to empirical crossovers in `PERF-05` and `PERF-14`):
 
 - **Parallel (`parallelThresholdFromCPUCount`)**: `0` (single-core sequential), **`16,384` bits** (`2–16` CPUs), **`32,768` bits** (`> 16` CPUs). SIMD no longer subtracts from the parallel threshold (`ANOM-07`).
-- **FFT (`estimateFFTThresholdForHeuristic`)**: **`220,000` bits** on 64-bit targets (`DefaultFFTThreshold`, calibrated by [`docs/audits/bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt)), **`110,000` bits** on 32-bit targets.
+- **FFT (`estimateFFTThresholdForHeuristic`)**: **`220,000` bits** on 64-bit targets (`DefaultFFTThreshold`, calibrated by `docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)), **`110,000` bits** on 32-bit targets.
 - **Strassen (`estimateStrassenThresholdForHeuristic`)**: **`1,024` bits** (`>= 4` CPUs), **`2,048` bits** (`< 4` CPUs).
 
 Cached calibration profiles store `cpu_heuristic_key` and use **profile format v5** (`CurrentProfileVersion = 5`, `ADR-0015 D6`) so stale or biased pre-`v5.1.0` JSON profiles are automatically invalidated — see [CALIBRATION.md](CALIBRATION.md).
@@ -325,7 +327,7 @@ For large calculations (`N >= 1M`), `GCController` (`internal/fibonacci/memory/g
 - **Monotonic OOM floor & instance safety**: `safeLimit = max(saturatingScaleSysBytes(sysBytes), saturatingDouble(EstimateMemoryUsage(gc.n).TotalBytes))` is installed when no explicit user `GOMEMLIMIT` is set, raised monotonically (`gcAppliedLimit`) when a larger concurrent `Begin()` overlaps a smaller one, guarded by per-instance `begun atomic.Bool`, and preserves deferred `runtime.GC()` (`gcAggressivePending`) across mixed `aggressive`+`auto` runs.
 - **Pool-preserving exit**: synchronous `runtime.GC()` in `End()` runs **only** under `GCModeAggressive` (`last && (gc.mode == GCModeAggressive || gcAggressivePending)`), keeping `bigfft` pools warm in `auto` mode.
 
-Verified in [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md) with `GODEBUG=gctrace=1`: **`gc_cycles = 0`** during calculation on `100M`, `1B`, and **`10B`** without any manual `GOMEMLIMIT` (and across `--algo all` at `10M`/`100M` in `mem-baseline-2026-12.txt`).
+Verified in `docs/audits/audit-et-bench-2026-12-08.md` *(Git history, see [`docs/audits/INDEX.md`](audits/INDEX.md))* with `GODEBUG=gctrace=1`: **`gc_cycles = 0`** during calculation on `100M`, `1B`, and **`10B`** without any manual `GOMEMLIMIT` (and across `--algo all` at `10M`/`100M` in `mem-baseline-2026-12.txt`).
 
 | Mode | Activation | Behavior |
 |------|-----------|----------|
@@ -363,30 +365,30 @@ message, e.g. at N=10B `State: 4.8 GB, FFT: 8.1 GB, Cache: 512.0 MB, Overhead: 2
 
 > **Safety bound (`ADR-0016 D2`).** The estimate stays deliberately conservative (above actual peak
 > RSS across `100K..10B`) so `--memory-limit` rejects workloads that will not fit while allowing
-> `F(10B)` under realistic limits (`--memory-limit 24G`/`32G`). Raw measurements:
-> [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md),
-> [`docs/audits/mem-baseline-2026-12.txt`](audits/mem-baseline-2026-12.txt) and
-> [`docs/audits/mem-baseline-2026-09.txt`](audits/mem-baseline-2026-09.txt).
+> `F(10B)` under realistic limits (`--memory-limit 24G`/`32G`). Raw measurements archived in Git history (see [`docs/audits/INDEX.md`](audits/INDEX.md)):
+> `docs/audits/audit-et-bench-2026-12-08.md`,
+> `docs/audits/mem-baseline-2026-12.txt` and
+> `docs/audits/mem-baseline-2026-09.txt`.
 
-If the estimate exceeds the limit, the tool exits with an error and suggests `--last-digits K` as an alternative.
+If the estimate exceeds the limit, the tool exits immediately with exit code 4 (`MemoryError`) before allocating the arena.
 
-### 8. Partial Computation (Last Digits)
+### 8. Streaming Lists, Ranges & Binary `"FIBC"` v1
 
-The `--last-digits K` mode computes `F(N) mod 10^K` in $O(\log N)$ Takahashi 2-squaring steps and $O(K)$ memory via a **3-tier** `FastDoublingMod` (`internal/fibonacci/modular.go`, `PERF-11`, `ADR-0016`):
+Since the 100% binary `"FIBC"` v1 convergence, `fibcalc` eliminates all base-10 conversion and the legacy `--last-digits` / `modular.go` path in favor of:
 
-1. **`K <= 19` (`m <= math.MaxUint64`)**: 0-alloc pure `uint64` Takahashi doubling using carry-safe `addMod64`/`subMod64` + `bits.Mul64`/`bits.Div64` (covers `10^19` at 0 inner allocs).
-2. **`20 <= K <= 50,000`**: `big.Int` Takahashi doubling with $O(\log m)$ linear reductions and pointer swaps (zero `.Set()` copies).
-3. **`K > 50,000`**: precomputed **Barrett reducer** backed by `bigfft.MulTo`/`SqrTo`, with `FormatDecimal` subquadratic output and context-aware `pow10WithContext` (`O(M(K) log N)`).
+- **Canonical binary output (`-format bin`, `internal/fibc`)**: streams a 24-byte little-endian header plus normalized `uint64_le` limbs over a 64 KiB `StreamWriter`, matching `FibPolyglotte` and `FibGPU` byte for byte.
+- **Streaming lists and ranges (`-list`, `-range`)**: computes `0..N`, contiguous ranges `A..B` (initialized by one Fast Doubling call followed by in-place binary additions on 2 rolling buffers in $O(B)$ RAM), or arbitrary index lists `n1,n2,...` in `none`, `bin`, or `sci` formats.
 
 ```bash
-fibcalc -n 10000000000 --last-digits 100
+fibcalc -n 1000000 -algo fast -format bin -q > f1m.fibc
+fibcalc -list 0..10000 -format sci -precision 7 -q
 ```
 
-### 9. CLI Formatting, Indicators & Output (`ADR-0016 D4`)
+### 9. CLI Formatting, Indicators & Output (`scientific.go`, `internal/fibc`)
 
-- **$O(1)$ `--details` through `F(10B)` (`ANOM-BIGFFT-01`)**: `bigfft.FormatScientific128` uses `sciFloat{mant big.Float, exp int64}` normalized to `[0.5, 1)` with a 61-bit directed-rounding `pow10Pow2Lo/Hi` table (`bitLen` up to `7.66 × 10^18`), lifting the `big.MaxExp` limit that previously caused a 31.2 GiB OOM on `fibcalc -n 10000000000 -d`.
-- **$O(1)$ truncated `-c` preview & streaming `-c -v`**: `orchestration.TruncatedDecimalPreview` computes the first 25 and last 25 digits (`[:25]...[-25:]`) via directed `big.Float` interval framing and parallel CRT mod $2^{25}\cdot 5^{25}$ without materializing the full decimal string (`F(10B) -c` completes in 9.75 s). Full verbose output (`-c -v`) streams via `format.WriteNumberString` (4 KiB stack buffer) into a 256 KiB `bufio.Writer`; `-o` writes atomically via temp file + `os.Rename`, and `FormatDecimalFast` routes internal multiplies uncached (`mulToUncached`/`sqrToUncached`) to avoid polluting `TransformCache`.
-- **Parallel L1-tiled indicators (`internal/metrics`)**: pure stdlib (`0` internal imports), fusing `digitalRoot` and `modPow5` into a single DRAM pass over L1 tiles (4,095 chunks aligned to multiples of 3 on 32/64-bit) above 32,768 chunks, while staying sequential at 0 allocs below the threshold.
+- **$O(1)$ scientific formatting through `F(10B)+` (`internal/bigfft/scientific.go`)**: `bigfft.FormatScientific` / `AppendScientificWords` (relayed through `fibonacci` → `orchestration` → `cli`) format any non-negative integer in $O(1)$ using exact `uint128` (`bitLen <= 128`) or directed-rounding 384-bit interval arithmetic with decoupled `int64` binary exponents (`1..34` significant digits, IEEE half-to-even rounding, zero `float64`, zero base-10 conversion). Used by `-format sci`, `-c`, `-v`, and `-d`.
+- **Atomic file export (`-o`)**: writes `"FIBC"` v1 binary frames (`-format bin`) or $O(1)$ scientific output via a temporary file + `os.Rename`.
+- **Parallel L1-tiled indicators (`internal/metrics`)**: pure stdlib (`0` internal imports), processing L1 tiles in parallel above 32,768 chunks while staying sequential at 0 allocs below the threshold.
 - **Non-STW TUI telemetry (`internal/tui`)**: samples heap/GC metrics every 500 ms via `runtime/metrics`, tags `TickMsg`/`MemStatsMsg`/`SysStatsMsg` with `Generation`, stores styles in `atomic.Pointer[tuiStyles]`, and commits log viewport flushes in `Update`.
 
 ### 10. Profile-Guided Optimization (`cmd/fibcalc/default.pgo`)
@@ -557,6 +559,6 @@ make build-pgo
 ## Known Limitations
 
 1. **Memory**: `EstimateMemoryUsage` puts F(1B) at ~2.7 GB and F(10B) at ~15.8 GB (safety bound, recalibrated in `ADR-0016 D2`; measured F(10B) peak RSS is `10.63 GiB` in WSL2 / `10.90 GiB` PeakWS on Windows with `gc_cycles = 0` and no manual `GOMEMLIMIT`). Use `--memory-limit` to validate before starting.
-2. **Time**: largest timed and cross-verified `N` in the repo is **`10,000,000,000`** (`8.80 s` Windows PGO / `10.66 s` WSL2 PGO on 24 threads in [`docs/audits/audit-et-bench-2026-12-08.md`](audits/audit-et-bench-2026-12-08.md)).
+2. **Time**: largest timed and cross-verified `N` in the repo is **`10,000,000,000`** (`8.80 s` Windows PGO / `10.66 s` WSL2 PGO on 24 threads; raw report `docs/audits/audit-et-bench-2026-12-08.md` archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)).
 3. **FFT Contention**: Internal FFT parallelism saturates 24 threads above `4M` bits, so outer FFT parallelism is bounded to `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits (`ADR-0016 D3`).
-4. **Workaround**: Use `--last-digits K` for $O(K)$ memory usage with arbitrarily large `N` (2–4 ms at `K=20` up to `N = 10B`).
+4. **Output format**: All base-10 conversion is removed; use `-format bin -q` for exact binary `"FIBC"` v1 interchange or `-format sci -precision P` for $O(1)$ human-readable output, and `--memory-limit` (`K`/`M`/`G`/`T`) to guard peak memory before allocation.

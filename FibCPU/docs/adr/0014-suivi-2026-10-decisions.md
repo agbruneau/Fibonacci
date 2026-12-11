@@ -4,7 +4,7 @@
 - **Date**: 2026-10-10
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: constats laissés ouverts par l'évaluation du 2026-09-15
-  ([§ 7](../audits/evaluation-academique-2026-09-15.md)) et analyse du dépôt du
+  (`docs/audits/evaluation-academique-2026-09-15.md` § 7, archivé dans l'historique Git — voir [`INDEX.md`](../audits/INDEX.md)) et analyse du dépôt du
   2026-10-10. Base : `main` à `5c4d765`.
 
 ## Context
@@ -37,10 +37,10 @@ repris en cours de route (l'horloge, la porte d'architecture) :
 | # | Question | Décision |
 |---|---|---|
 | D1 | Horloge des mesures courtes | Nouveau paquet feuille `internal/clock` : `QueryPerformanceCounter` sous Windows, comme le paquet `testing` de Go (`src/testing/testing_windows.go`), et l'horloge du runtime ailleurs. Il sert aux durées de calcul affichées (`orchestration`, y compris `-last-digits`), à la boucle du micro-benchmark et aux balayages de calibration. Les échéances, délais et horodatages restent sur `time`. `CurrentProfileVersion` ne change pas : les profils existants expirent d'eux-mêmes après `-profile-max-age` (168 h par défaut). |
-| D2 | `go:linkname` ou `purego` par défaut | **Garder `go:linkname`.** `math/big` (go1.27.0) maintient exprès les six symboles accessibles et nomme `remyoudompheng/bigfft` parmi leurs dépendants. [`bench-purego-2026-10.txt`](../audits/bench-purego-2026-10.txt) ne montre pas `purego` gratuit : pas d'écart sur `FFTBased/10M` (p = 0,937), +27,55 % sur `FastDoubling/10M` (p = 0,041, base dispersée à ± 39 %). Le repli reste testé en CI. |
-| D3 | Défauts `-n 100000000 -algo all` | **Garder**, documenter le coût : 2,1 s et 675 Mo de mémoire résidente sur l'hôte de référence ([`mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt), addendum). L'image Docker démarre sur `--help`. Changer un défaut documenté aurait changé le comportement des appels existants sans mesure qui l'exige. |
-| D4 | Porte d'architecture | **Liste blanche exhaustive** (`allowedImports`) à la place des six règles d'interdiction : chaque paquet du module est classé, chacune de ses importations internes est nommée, et une arête listée qui disparaît fait échouer le test. La liste est le graphe exact de [`dependency-graph.md`](../architecture/dependency-graph.md) (47 arêtes). |
-| D5 | Étiquettes `rewrite/*`, branches et *worktree* périmés | **Exécution d'ADR-0013 D5**, avec l'accord explicite du mainteneur le 2026-10-10 : les 18 étiquettes sont supprimées en local et sur `origin`. Leur correspondance avec les commits et les messages des deux étiquettes annotées sont archivés dans [`tags-rewrite-2026-10.txt`](../audits/tags-rewrite-2026-10.txt). Chaque commit étiqueté est un ancêtre de `main`, donc aucun n'est devenu inatteignable. Trois branches locales déjà fusionnées sont supprimées. Le *worktree* `.claude/worktrees/lucid-nightingale-3e810f` n'est plus listé par `git worktree list`, mais `git worktree remove` a échoué à mi-course (« Permission denied », dossiers en lecture seule sous OneDrive) : ses fichiers et le dossier d'administration `.git/worktrees/lucid-nightingale-3e810f` (vide) restent sur le disque, hors versionnement, **à supprimer à la main** par le mainteneur. |
+| D2 | `go:linkname` ou `purego` par défaut | **Garder `go:linkname`.** `math/big` (go1.27.0) maintient exprès les six symboles accessibles et nomme `remyoudompheng/bigfft` parmi leurs dépendants. `docs/audits/bench-purego-2026-10.txt` *(historique Git, [`INDEX.md`](../audits/INDEX.md))* ne montre pas `purego` gratuit : pas d'écart sur `FFTBased/10M` (p = 0,937), +27,55 % sur `FastDoubling/10M` (p = 0,041, base dispersée à ± 39 %). Le repli reste testé en CI. |
+| D3 | Défauts `-n 100000000 -algo all` | **Garder**, documenter le coût : 2,1 s et 675 Mo de mémoire résidente sur l'hôte de référence (`docs/audits/mem-baseline-2026-09.txt`, addendum — historique Git, [`INDEX.md`](../audits/INDEX.md)). L'image Docker démarre sur `--help`. Changer un défaut documenté aurait changé le comportement des appels existants sans mesure qui l'exige. |
+| D4 | Porte d'architecture | **Liste blanche exhaustive** (`allowedImports`) à la place des six règles d'interdiction : chaque paquet du module est classé, chacune de ses importations internes est nommée, et une arête listée qui disparaît fait échouer le test. La liste est le graphe exact de [`dependency-graph.md`](../architecture/dependency-graph.md) (47 arêtes à l'adoption ; porté à 48 arêtes avec `internal/fibc`). |
+| D5 | Étiquettes `rewrite/*`, branches et *worktree* périmés | **Exécution d'ADR-0013 D5**, avec l'accord explicite du mainteneur le 2026-10-10 : les 18 étiquettes sont supprimées en local et sur `origin`. Leur correspondance avec les commits et les messages des deux étiquettes annotées sont archivés dans `docs/audits/tags-rewrite-2026-10.txt` *(historique Git, [`INDEX.md`](../audits/INDEX.md))*. Chaque commit étiqueté est un ancêtre de `main`, donc aucun n'est devenu inatteignable. Trois branches locales déjà fusionnées sont supprimées. Le *worktree* `.claude/worktrees/lucid-nightingale-3e810f` n'est plus listé par `git worktree list`, mais `git worktree remove` a échoué à mi-course (« Permission denied », dossiers en lecture seule sous OneDrive) : ses fichiers et le dossier d'administration `.git/worktrees/lucid-nightingale-3e810f` (vide) restent sur le disque, hors versionnement, **à supprimer à la main** par le mainteneur. |
 | D6 | Surface du code et poids de la documentation (critère C10) | **Dette acceptée**, sans refonte. Le dépôt est un laboratoire : chaque paquet porte une technique mesurée, et l'historique des audits est le matériau de la méthode. Le constat reste ouvert à une campagne future qui le chiffrerait (code supprimable, README allégé). |
 
 ## Consequences
@@ -52,8 +52,8 @@ repris en cours de route (l'horloge, la porte d'architecture) :
   réel.
 - La calibration rapide mesure enfin ses deux plus petites tailles : dix passes
   consécutives donnent 115 200 bits dix fois, contre sept sur dix avant
-  ([`microbench-stability-2026-09.txt`](../audits/microbench-stability-2026-09.txt),
-  addendum). La confiance reste sous le seuil, donc la passe escalade toujours,
+  (`docs/audits/microbench-stability-2026-09.txt`,
+  addendum — historique Git, [`INDEX.md`](../audits/INDEX.md)). La confiance reste sous le seuil, donc la passe escalade toujours,
   mais elle le fait maintenant sur une mesure.
 - Toute nouvelle flèche d'importation passe par une modification visible de
   `internal/arch_test.go`.

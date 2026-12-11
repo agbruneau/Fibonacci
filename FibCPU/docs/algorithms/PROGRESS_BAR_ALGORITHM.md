@@ -151,10 +151,7 @@ two match that shape directly, and the matrix loop inverts the index at the call
 | `GMPCalculator.CalculateCore` (`calculator_gmp.go:127,144`, `//go:build gmp`) | idem | idem |
 | `MatrixFramework.ExecuteMatrixLoop` (`matrix_framework.go:63,92`) | `for i := 0; i < numBits; i++` — LSB to MSB | `ReportStepProgress(reporter, &last, numBits-1-i, numBits)` |
 
-A fourth path reports nothing: `FastDoublingMod` (`modular.go`, the
-`--last-digits` mode) runs the same MSB→LSB loop but takes no reporter at all.
-Its operands are bounded by the modulus rather than growing, so the 4^i work
-model would be wrong there anyway — every iteration costs about the same.
+Streaming list/range modes (`-list`, `-range`, `internal/fibonacci/list.go`) advance linearly over rolling buffers and do not use `ReportStepProgress` (whose 4^i geometric model applies only to single-term binary doubling/matrix exponentiation). *(The former `--last-digits` / `modular.go` path was removed during the 100% binary `"FIBC"` v1 convergence.)*
 
 The matrix loop walks the exponent from its least significant bit upward, so
 its *work* still grows with `i` — the operands double every squaring. Passing

@@ -1,6 +1,6 @@
 # FibCalc — Calculateur Fibonacci haute performance
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibCPU/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibCPU/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
 
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=for-the-badge&logo=go)](https://go.dev/)
 [![Release](https://img.shields.io/github/v/tag/agbruneau/FiboGo?style=for-the-badge&label=Release&color=2ea44f)](CHANGELOG.md)
@@ -20,12 +20,12 @@ commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
 [`docs/adr/`](docs/adr/) (`0001`–`0016`), et l'index des identifiants dans
 [`docs/audits/INDEX.md`](docs/audits/INDEX.md).
 
-**État vérifié le 2026-12-08 (`5b93e9a`, [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
+**État vérifié (convergence 100 % binaire `"FIBC"` v1, post-[ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
 (Intel Core Ultra 9 275HX 24 threads, `go1.27.4`, WSL2 Ubuntu 24.04 + Windows 11 natif, `golangci-lint v2.15.0`, `govulncheck v1.7.0`) :
 `bash scripts/check.sh` vert de bout en bout **sans `PATH` manuel** (`go1.27.4` auto-détecté) — `go build`, `go vet`, `go test -race -shuffle=on -count=1`
-sur les **22 paquets** (`make stats` : **24 804 LOC** de production, **38 682 LOC** de tests),
-`-tags gmp` vert (4 calculateurs), `golangci-lint` à **0 finding** (défaut, `gmp` et `purego`), couverture **93,1 %** WSL2 / **93,3 %** Windows (plancher 90 %),
-`govulncheck` sans vulnérabilité en WSL2 ; `-tags purego`, cross-compilations `386`/`arm`/`arm64` et `7/7` cibles fuzz (`> 12,5M` exécutions) verts ; **47 arêtes d'import exactes** (`internal/arch_test.go`) ; certification croisée directe `FibGPU` (`--target local`, `0 CU`) **`5/5` PASS sur `1M..10B`**.
+sur les **23 paquets** (`21` de production ; **132 fichiers `.go` prod / 24 047 LOC**, **140 fichiers test / 37 228 LOC**, **943 tests**, **54 benchmarks**),
+`-tags gmp` vert (4 calculateurs), `golangci-lint` à **0 finding** (défaut, `gmp` et `purego`), couverture **93,1 %** WSL2 / **93,3 %** Windows (plancher 90 %, mesurée au relevé `5b93e9a`),
+`govulncheck` sans vulnérabilité en WSL2 ; `-tags purego`, cross-compilations `386`/`arm`/`arm64` et **6 cibles fuzz** verts ; **48 arêtes d'import exactes** (`internal/arch_test.go`, incluant la feuille `internal/fibc`) ; certification croisée directe `FibGPU` (`--target local`, `0 CU`) **`5/5` PASS sur `1M..10B`**.
 Relevés antérieurs : 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
 vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
 [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibCPU/`, ce workflow
@@ -72,13 +72,11 @@ git clone https://github.com/agbruneau/Fibonacci.git
 cd Fibonacci/FibCPU
 go build -o fibcalc ./cmd/fibcalc
 ./fibcalc -n 1000000 -algo fast        # 694 241 bits (la durée dépend de l'hôte, cf. Performance)
-./fibcalc -n 100 -c                    # → 354224848179261915075
+./fibcalc -n 100 -c                    # → F(100) ≈ 3.542248e+20 (69 bits)
 ./fibcalc -tui -n 5000000 -algo all    # dashboard TUI interactif (terminal requis)
 ```
 
-Les deux premières lignes ont été réexécutées telles quelles le 2026-09-04 (Windows 11 natif,
-`go1.27.0`) et rendent les sorties annotées ci-dessus. La troisième ne l'est pas : `-tui` exige un
-terminal interactif.
+Depuis la convergence 100 % binaire `"FIBC"` v1, `-c` affiche la notation scientifique exacte $O(1)$ (`scientific.go`, sans conversion base 10) ; utilisez `-format bin -q` pour émettre la trame binaire canonique `"FIBC"` v1. `-tui` exige un terminal interactif.
 
 Avec GNU make (Linux/macOS/WSL — absent par défaut sous Windows, voir les équivalents `go` plus bas) :
 
@@ -169,6 +167,7 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 | `internal/calibration` | Calibration adaptative au matériel, micro-benchmarks, profils |
 | `internal/cli` / `internal/tui` | Couches de présentation (`ProgressReporter` / `ResultPresenter` partagés) ; sous-package `cli/completion` (génération complétion shell) |
 | `internal/config` | Parsing flags + variables d'environnement, estimation des seuils |
+| `internal/fibc` | Codec binaire canonique `"FIBC"` v1 (feuille pure : en-tête 24 o, streaming 64 Kio, flux multi-trames) |
 | `internal/progress` | Pattern observer (chemin de production : `Freeze`) |
 | `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration à la résolution de `QueryPerformanceCounter` sous Windows |
 | `test/e2e` | Tests bout-en-bout du binaire CLI (hors `internal/`) |
@@ -231,8 +230,8 @@ ABBA `-pgo=off` vs `-pgo=auto` : **−3,02 %** geomean CLI, 0 régression), heur
 |---|---|---|---|
 | `-algo fast` (nu) | **0,081 s** / 24,1 Mio RSS | **0,882 s** / 203,4 Mio RSS | Calcul + résumé binaire seul |
 | `-algo fast -d` (sans `-c`) | **0,088 s** / 24,7 Mio RSS | **0,892 s** / 203,7 Mio RSS | Métadonnées en $O(1)$ (`FormatScientific128`, `+7–10 ms` vs nu) |
-| `-algo fast -d -o out.txt` | **0,759 s** / 129,7 Mio RSS | **18,881 s** / 1 530,2 Mio RSS | `FormatDecimalFast` unique + `bufio` 256 Kio, parité SHA-256 avec `-q` |
-| `-algo fast -q > q.txt` | **0,774 s** / 124,4 Mio RSS | **16,541 s** / 1 525,2 Mio RSS | Écriture des 2,09 M / 20,90 M chiffres sur stdout |
+| `-algo fast -d -o out.txt` | **0,759 s** / 129,7 Mio RSS | **18,881 s** / 1 530,2 Mio RSS | Relevé historique `v5.1.0` (pré-convergence `"FIBC"` v1 ; ancien moteur décimal retiré depuis) |
+| `-algo fast -q > q.txt` | **0,774 s** / 124,4 Mio RSS | **16,541 s** / 1 525,2 Mio RSS | Relevé historique `v5.1.0` (pré-convergence `"FIBC"` v1 ; `-format bin -q` émet aujourd'hui du `"FIBC"` v1) |
 | `--algo all -log-level debug` | **0,321 s** / 91,0 Mio RSS | **4,811 s** / 883,1 Mio RSS | **`gc_cycles=0`** sur les 3 algorithmes (zéro GC d'urgence) |
 
 ### Relevés historiques (`v5.0.0`, 2026-09, autre hôte — Windows 11, 24 fils)
@@ -366,15 +365,13 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
 - **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
-  dernière mesure **93,1 %** des instructions en WSL2 et **93,3 %** sous Windows natif (2026-12-08, `go1.27.4`, 22 paquets ;
-  93,3 % le 2026-12-04 sous `go1.26.1`). Le chiffre est daté, pas figé ; le plancher,
+  dernière mesure **93,1 %** des instructions en WSL2 et **93,3 %** sous Windows natif (relevé `5b93e9a`, `go1.27.4` ; module aujourd'hui à **23 paquets** après ajout d'`internal/fibc`). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
   angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
   non-régression (étendu à F(50k/100k/200k) sous ADR-0004 §B5) — aucune mise à jour sans ADR.
 - **Race detector** : exige CGO et un compilateur C. `scripts/check.sh` et `scripts/check.ps1` activent
-  `-race -shuffle=on -count=1` sur les **22 paquets** — verts le 2026-12-04 (Linux) et le 2026-11-07
-  (Windows). Les scripts shell sont épinglés en LF (`.gitattributes`) pour rester exécutables côté WSL.
+  `-race -shuffle=on -count=1` sur les **23 paquets** — verts sous Linux et Windows. Les scripts shell sont épinglés en LF (`.gitattributes`) pour rester exécutables côté WSL.
 - **Lint bloquant** : depuis l'audit 2026-09 (GATE-01), `golangci-lint` **v2** (`v2.15.0`) fait échouer
   `check.sh`/`check.ps1`, y compris quand le binaire est absent.
 - **Backend GMP sous gate** : depuis 2026-07, `scripts/check.sh` compile et teste `-tags gmp -race`
@@ -403,7 +400,7 @@ make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benc
 make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC (22 paquets, 24 804 LOC prod, 38 682 LOC test)
+make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 24 047 LOC prod, 37 228 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :

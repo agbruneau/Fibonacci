@@ -3,9 +3,9 @@
 - **Status**: Accepted (2026-09-23 ; créé *Proposed* le même jour, EVAL-00)
 - **Date**: 2026-09-23
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: [`evaluation-academique-2026-09-15.md`](../audits/evaluation-academique-2026-09-15.md)
+- **Context source**: `docs/audits/evaluation-academique-2026-09-15.md`
   (note 82,2/100, A-, recevable sous réserve de R3) et son plan
-  [`plan-evaluation-2026-09-15.md`](../audits/plan-evaluation-2026-09-15.md),
+  `docs/audits/plan-evaluation-2026-09-15.md` *(archivés dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))*,
   tâches `EVAL-00` à `EVAL-25`. Base : `main` à `93af525`.
 
 ## Context
@@ -69,7 +69,7 @@ EVAL-21, EVAL-22) ; suivi détaillé au § 8 du plan. Écarts à la décision :
   corpus.
 
 Mesures : suppression du DTM neutre en sec/op, `FastDoubling/1M` −21,9 %
-d'allocations ([`bench-dtm-removal-2026-09.txt`](../audits/bench-dtm-removal-2026-09.txt)) ;
+d'allocations (`docs/audits/bench-dtm-removal-2026-09.txt`, historique Git — voir [`INDEX.md`](../audits/INDEX.md)) ;
 courbe d'échelle et référence GMP dans `docs/audits/bench-{scale,gmp}-2026-09.txt`.
 
 ## Consequences
@@ -97,6 +97,6 @@ courbe d'échelle et référence GMP dans `docs/audits/bench-{scale,gmp}-2026-09
 
 ## References
 
-- Évaluation : [`evaluation-academique-2026-09-15.md`](../audits/evaluation-academique-2026-09-15.md)
-- Plan : [`plan-evaluation-2026-09-15.md`](../audits/plan-evaluation-2026-09-15.md)
+- Évaluation : `docs/audits/evaluation-academique-2026-09-15.md` *(historique Git, [`docs/audits/INDEX.md`](../audits/INDEX.md))*
+- Plan : `docs/audits/plan-evaluation-2026-09-15.md` *(historique Git, [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 - Related ADR(s) : [ADR-0001](0001-dtm-decision.md) (remplacé), [ADR-0012](0012-audit-2026-09-livre-decisions.md) (D4 amendée)

@@ -1,8 +1,12 @@
 .cockpit-data/
 web/node_modules/
 web/dist/
+web/.vite/
 web/test-results/
 web/playwright-report/
 build/
+*.exe
+*.test
+*.prof
 coverage.out
 coverage.html

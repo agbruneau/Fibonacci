@@ -1,6 +1,6 @@
 # FibGPU
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · **`FibGPU/` (ici)**
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · **`FibGPU/` (ici)** · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
 
 Calculateur exact de grands nombres de Fibonacci *F*(*n*) combinant un moteur CPU AVX2 multithreadé (`cpu-flint` sur FLINT 3.6.0 / `flint_mpn_*`) et deux moteurs GPU CUDA (`cuda-cufft` FP64 R2C, puis `cuda-ntt` déterministe à 2 premiers 64 bits + CRT + CUB), pilotés par une CLI Go autonome (`fibgpu`) en exécution locale (`0 CU` par défaut) ou sur Google Colab (opt-in via WSL).
 
@@ -17,7 +17,7 @@ La conception repose sur quatre principes :
 
 ## Architecture et moteurs
 
-L'orchestrateur Go suit une architecture en couches verrouillée par [`internal/arch_test.go`](internal/arch_test.go) (**9 paquets, 9 arêtes d'import internes, 3 feuilles pures, zéro cycle**) et des invariants mécanisés dans [`internal/invariants_test.go`](internal/invariants_test.go).
+L'orchestrateur Go suit une architecture en couches verrouillée par [`internal/arch_test.go`](internal/arch_test.go) (**9 paquets, 9 arêtes d'import internes, 3 feuilles pures, zéro cycle**) et **10 invariants** mécanisés dans [`internal/invariants_test.go`](internal/invariants_test.go) (`TestRepoInvariants`, incluant `NoBase10Residuals`).
 
 | Composant | Rôle | Détails clés |
 |---|---|---|
@@ -157,13 +157,13 @@ Toutes les portes locales et WSL consomment strictement **`0 CU`** et ne créent
 Conformément à la discipline factuelle du projet (`IA-R1`–`IA-R3`, [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) `D12`), seules les mesures réellement exécutées (en local `0 CU` et lors de la campagne opt-in Google Colab `2,53 CU`) sont rapportées ci-dessous ; aucune latence d'accélérateur non alloué (`G4`, `H100`) n'est extrapolée.
 
 - **Portes qualité et conformité (`0 CU`)** :
-  - **Windows (`scripts/check.ps1`)** : **PASS** (`go1.27.4`, `-race` actif, couverture **`90,4 %`** ≥ `90,0 %`, `golangci-lint v2.15.0` **`0 issues`**, `govulncheck v1.7.0` **`0`** vulnérabilité, 9 paquets / 9 arêtes `internal/arch_test.go`, `internal/invariants_test.go`, 6 vecteurs dorés `contracts/fib_*.fibc`).
+  - **Windows (`scripts/check.ps1`)** : **PASS** (`go1.27.4`, `-race` actif, couverture **`90,4 %`** ≥ `90,0 %`, `golangci-lint v2.15.0` **`0 issues`**, `govulncheck v1.7.0` **`0`** vulnérabilité, 9 paquets / 9 arêtes `internal/arch_test.go`, **10 invariants** `internal/invariants_test.go` dont `NoBase10Residuals`, 6 vecteurs dorés `contracts/fib_*.fibc`).
   - **WSL2 Ubuntu 24.04 (`bash scripts/check-wsl.sh`)** : **PASS** (Go `-race`, couverture **`90,9 %`**, `golangci-lint` **`0`**, `govulncheck` **`0`**, `cpu-flint` statique PIC AVX2 FLINT 3.6.0 + `test_fib_flint` + `test_mpn_64bit` + parité `FibCPU` `0..10⁷` + `26/26` cas `fibonacci_golden.json`, `cuda` fatbinary `sm_75..sm_120` `--cudart static` + `4/4` suites hôte + `4/4` suites GPU RTX 5080, `colab doctor` `6/6 OK`, isolation `../FibCPU` et `../FibPolyglotte` vierge).
   - **Carte de fonctionnalités (`contracts/feature_map.md`)** : **28/28 scénarios vérifiés** (`27/27` locaux `0 CU` PASS sur binaire compilé + `FM-15` `7/7 OK` Windows, `FM-22` `scripts/check-colab-smoke.sh` PASS sur Colab CPU, et export streamé `FM-28` `.fibc.zst` `100M` → `verify --parity` validé sur Colab `T4`/`L4`/`A100` ; le jalon `100B` sur `G4` reste bloqué par l'indisponibilité backend `G4`).
 - **Audit et optimisation (`87/87` constats résolus et contre-vérifiés `Builder ≠ Grader`)** :
   - `cpu-flint` (`16` constats), `cuda` (`42` constats) et orchestrateur Go (`29` constats) optimisés et validés (SHA-NI runtime confiné, NTT 4-step DIF/carré/DIT fusionné, réductions batchées Montgomery GPU, streaming pinné `<= 64 MiB`, Möller-Granlund Go `0 DIVQ`/limb).
 - **Certification bit-à-bit et banc local `FibGPU` vs `FibCPU` (`1M..10B`, WSL2, Core Ultra 9 275HX 24 threads + RTX 5080 Laptop 16 Gio)** :
-  - Parité SHA-256 bit-à-bit exacte entre `cuda-ntt`, `cpu-flint`, `cuda-cufft` (`1M..1B`), `cuda-ntt` == `cpu-flint` (`10B`), recoupement `FibCPU` (`-last-digits 18`) et `verify --parity` sur exports `.fibc.zst` (`1M..100M`, plus `verify` sur `1B` en `168,5 ms`).
+  - Parité SHA-256 bit-à-bit exacte entre `cuda-ntt`, `cpu-flint`, `cuda-cufft` (`1M..1B`), `cuda-ntt` == `cpu-flint` (`10B`), recoupement binaire `FibCPU` (`-format bin -q` ; anciennement `-last-digits 18` lors du relevé pré-convergence `"FIBC"` v1) et `verify --parity` sur exports `.fibc.zst` (`1M..100M`, plus `verify` sur `1B` en `168,5 ms`).
   - Sur `1M..100M`, `cpu-flint` est le plus rapide (`1,41 ms`, `6,93 ms`, `56,70 ms` médianes `compute_ms`, soit **`1,98×`–`2,62×`** plus rapide que `FibCPU fast`).
   - Sur `1B` et `10B`, `cuda-ntt` domine largement : **`236,11 ms`** à `1B` (**`5,56×`** vs `FibCPU fast`, **`6,92×`** vs `FibCPU fft`) et **`962,82 ms`** à `10B` (`1 241,27 ms` wall-to-wall avec certification complète, **`15,19×`** vs `FibCPU fast` `14 625,24 ms`, **`16,52×`** vs `FibCPU fft` `15 906,32 ms`, **`6,96×`** vs `cpu-flint` `6 702,05 ms`), avec seulement **`141,1 MiB`** de RAM hôte (**`104,3×`** moins que `FibCPU` `14 714,3 MiB`).
   - `cuda-cufft --allow-slow-fp64` (ratio matériel RTX 5080 `FP32/FP64 = 64`) certifie `1M..1B` (`484,45 ms` à `1B`, `max_roe = 0,0117 < 0,40`, **`2,71×`** vs `FibCPU fast`) et déclenche proprement la garde VRAM (`exit 4`, `19,56 Go > 15,78 Go` libres) à `10B`.

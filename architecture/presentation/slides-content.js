@@ -9,7 +9,7 @@
       accent: "neutral",
       title: "Trois architectures pour calculer exactement F(n)",
       subtitle:
-        "Trois laboratoires indépendants convergés sur FIBC v1 + sci O(1) et vérifiés en parité SHA-256 jusqu'à F(10B) à 0 CU.",
+        "Trois laboratoires indépendants convergés sur FIBC v1 + sci O(1), vérifiés en parité SHA-256 jusqu'à F(10B) à 0 CU et pilotés par Web Cockpit + Atlas.",
       layout: "hero",
       diagramId: null,
       html: `
@@ -47,8 +47,8 @@
             </div>
             <div class="card">
               <div class="card__meta"><span class="badge badge--gpu">Propriété 4</span></div>
-              <h3 class="card__title">Suite consolidée 0 CU</h3>
-              <p><span class="code-pill">tests/</span> (module Go 0 dép.) certifie 11 cibles + <span class="code-pill">fibgpu verify</span> en streaming O(1) RAM de 1M à 10B sur 23 ADR cumulés.</p>
+              <h3 class="card__title">Suite tests/ &amp; Web Cockpit</h3>
+              <p><span class="code-pill">tests/</span> certifie 11 cibles à 0 CU&nbsp;; <span class="code-pill">cockpit/</span> (Black Dark Blueprint) et l'<span class="code-pill">Atlas</span> unifient pilotage et documentation hors ligne.</p>
             </div>
           </div>
         </div>
@@ -58,10 +58,10 @@
         "Le dépôt rassemble trois laboratoires d'ingénierie volontairement séparés autour d'un même problème canonique — le calcul exact de F(n) — mais désormais tous convergés sur un contrat binaire commun : le format canonique FIBC v1 (en-tête 24 octets little-endian + limbs uint64_le) et la notation scientifique O(1) déterministe sans float64. " +
         "Toute conversion décimale base 10 complète a été supprimée dans les trois sous-projets. " +
         "Les trois repères d'ouverture reflètent les mesures vérifiées jusqu'à F(10^10) (10B) sur le même poste local (Core Ultra 9 275HX + RTX 5080 Laptop 16 GiB, strictement 0 CU) : FibCPU atteint 8,80 s PGO avec zéro cycle GC (16 ADR), FibPolyglotte valide 4 langages isolés sous 549 tests de contrat et des NTT binaires jusqu'à 10B (6 ADR), et FibGPU exécute cuda-ntt à 10B en 1,43 s wall avec preuve JSONL v2 inférieure à 2 Ko. " +
-        "Une nouvelle suite consolidée multi-approches (tests/, 11 cibles + fibgpu verify, 0 CU) certifie la parité SHA-256 exacte de 1M à 10B.",
+        "Deux couches transversales complètent l'ensemble : la suite consolidée multi-approches (tests/, 11 cibles + fibgpu verify, 0 CU) et le Web Cockpit local (cockpit/, Go 1.26 + React 19 Black Dark Blueprint) couplé à l'Atlas interactif hors ligne.",
       sources: [
         { label: "Vue d'ensemble (README.md)", href: "README.md" },
-        { label: "Analyse comparative", href: "analyse-comparative-et-decision.md" }
+        { label: "Atlas interactif", href: "atlas/index.html" }
       ]
     },
 
@@ -72,7 +72,7 @@
       accent: "neutral",
       title: "Carte globale du monorepo, isolation et validation consolidée",
       subtitle:
-        "Trois sous-projets séparés, un pont lecture seule vérifié et une couche transverse tests/ certifiant 11 cibles à 0 CU.",
+        "Trois sous-projets séparés, un pont lecture seule vérifié, une suite transverse tests/ et le poste local Web Cockpit + Atlas à 0 CU.",
       layout: "diagram-focus",
       diagramId: "monorepo-map",
       html: `
@@ -84,23 +84,24 @@
             </div>
             <div class="card card--poly">
               <div class="card__meta"><span class="badge badge--poly">FibPolyglotte/ · 6 ADR</span></div>
-              <p>4 îlots isolés sans code partagé (Go, Rust, TS, Python). Post-<span class="code-pill">ADR-0006</span> : 100 % <span class="code-pill">FIBC</span> v1 + <span class="code-pill">--exp</span>, NTT multi-cœurs 10B, 549 tests.</p>
+              <p>4 îlots isolés sans code partagé (Go, Rust, TS, Python). Post-<span class="code-pill">ADR-0006</span> : 100 % <span class="code-pill">FIBC</span> v1 + <span class="code-pill">--exp</span>, NTT 10B, 549 tests, 77 <span class="code-pill">PERF-*</span>.</p>
             </div>
             <div class="card card--gpu">
               <div class="card__meta"><span class="badge badge--gpu">FibGPU/ · 0 dép. Go · v2</span></div>
-              <p>Orchestrateur Go (9 paq. / 9 arêtes, 5 commandes dont <span class="code-pill">list</span>) et moteurs AVX2 / CUDA vérifiés live à <strong>10B en 1,43 s</strong> (RTX 5080).</p>
+              <p>Orchestrateur Go (9 paq. / 9 arêtes, 10 inv., 5 commandes) et moteurs AVX2 / CUDA vérifiés live à <strong>10B en 1,43 s</strong> (RTX 5080).</p>
             </div>
           </div>
           <div class="callout callout--info">
-            <strong>Isolation &amp; validation transverse :</strong>
-            <span class="code-pill">MonorepoIsolation</span> interdit toute modification croisée&nbsp;; seul <span class="code-pill">FibGPU/</span> lit <span class="code-pill">../FibCPU/fibcalc -format bin -q</span> (SHA-256 ≤ 10⁸) et 26 goldens. La suite consolidée <span class="code-pill">tests/</span> + <span class="code-pill">scripts/test-consolidated.{ps1,sh}</span> vérifie <strong>11 cibles + <span class="code-pill">verify</span></strong> à <strong>0 CU</strong> de 1M à 10B.
+            <strong>Isolation, tests/ &amp; Web Cockpit :</strong>
+            <span class="code-pill">MonorepoIsolation</span> interdit toute modification croisée&nbsp;; <span class="code-pill">tests/</span> certifie <strong>11 cibles + <span class="code-pill">verify</span></strong> à <strong>0 CU</strong>&nbsp;; <span class="code-pill">cockpit/</span> (20 paq. Go, 42 REST + 2 SSE, SPA Black Dark Blueprint) et l'<span class="code-pill">Atlas</span> (10 artefacts) pilotent le tout en boîte noire (<span class="code-pill">NoNeighborInternalImports</span>).
           </div>
         </div>
       `,
       notes:
-        "Le monorepo conserve la séparation stricte entre les trois laboratoires afin de préserver la pureté de chaque expérience architecturale, tout en ajoutant deux liens maîtrisés en bas de schéma. " +
-        "Premièrement, le pont en lecture seule de FibGPU vers FibCPU a évolué : au lieu de -last-digits 18 (supprimé), FibGPU invoque désormais fibcalc -n <N> -algo fast -format bin -q pour vérifier la parité SHA-256 directe sur le flux FIBC v1 jusqu'à N <= 10^8, en complément des 26 vecteurs de fibonacci_golden.json. " +
-        "Deuxièmement, la couche racine tests/ et les lanceurs scripts/test-consolidated.ps1 et .sh réunissent les 11 cibles exécutables des trois sous-projets plus fibgpu verify dans un module Go autonome sans dépendance tierce, strictement à 0 CU, garantissant une parité octet-pour-octet de 1M à 10B.",
+        "Le monorepo conserve la séparation stricte entre les trois laboratoires afin de préserver la pureté de chaque expérience architecturale, tout en articulant trois liens transverses maîtrisés en bas de schéma. " +
+        "Premièrement, le pont en lecture seule de FibGPU vers FibCPU invoque fibcalc -n <N> -algo fast -format bin -q pour vérifier la parité SHA-256 directe sur le flux FIBC v1 jusqu'à N <= 10^8, en complément des 26 vecteurs de fibonacci_golden.json. " +
+        "Deuxièmement, la couche racine tests/ et les lanceurs scripts/test-consolidated.ps1/.sh réunissent les 11 cibles exécutables plus fibgpu verify dans un module Go autonome sans dépendance tierce à 0 CU. " +
+        "Troisièmement, le Web Cockpit (cockpit/, 20 paquets Go, 42 REST + 2 SSE, SPA React 19 Black Dark Blueprint) et l'Atlas interactif (architecture/atlas/, 10 artefacts hors ligne confinés par os.Root) pilotent et documentent les 3 laboratoires sans jamais importer aucun paquet internal/ voisin.",
       sources: [
         { label: "Vue d'ensemble (README.md)", href: "README.md" },
         { label: "Approche 3 — FibGPU", href: "approche-3-fibgpu.md" }
@@ -156,9 +157,9 @@
                 </tr>
                 <tr>
                   <th scope="row">Vérification</th>
-                  <td>26 goldens (≤ 200k), 4 <span class="code-pill">gopter</span>, 7 fuzzers, <span class="code-pill">arch_test.go</span> (48 arêtes)</td>
-                  <td><strong>549 tests</strong> contrat, <span class="code-pill">oracle.fibc</span> (2 001), <strong>89 PERF</strong>, diff + <span class="code-pill">echelle.ts</span> 10B</td>
-                  <td><em>Commit-then-challenge</em> v2 (8p), Binet, 6 <span class="code-pill">.fibc</span>, pont <span class="code-pill">FibCPU</span> bin, 9 invariants</td>
+                  <td>26 goldens (≤ 200k), 4 <span class="code-pill">gopter</span>, <strong>6 fuzzers</strong>, <span class="code-pill">arch_test.go</span> (48 arêtes)</td>
+                  <td><strong>549 tests</strong> contrat, <span class="code-pill">oracle.fibc</span> (2 001), <strong>77 PERF</strong>, diff + <span class="code-pill">echelle.ts</span> 10B</td>
+                  <td><em>Commit-then-challenge</em> v2 (8p), Binet, 6 <span class="code-pill">.fibc</span>, pont <span class="code-pill">FibCPU</span> bin, <strong>10 invariants</strong></td>
                 </tr>
                 <tr>
                   <th scope="row">État vérifié</th>
@@ -170,7 +171,7 @@
             </table>
           </div>
           <div class="callout callout--info">
-            <strong>Gouvernance &amp; validation commune :</strong> Apache 2.0 (<span class="code-pill">bigfft</span> BSD-3-Clause) · <strong>23 ADR</strong> cumulés (16 + 6 + 1) · Suite consolidée <span class="code-pill">tests/</span> (11 cibles + <span class="code-pill">verify</span>, 0 CU, paliers <span class="code-pill">standard</span>/<span class="code-pill">high</span>/<span class="code-pill">extreme</span>).
+            <strong>Gouvernance &amp; couches transverses :</strong> Apache 2.0 (<span class="code-pill">bigfft</span> BSD-3-Clause) · <strong>23 ADR</strong> (16 + 6 + 1) + <span class="code-pill">AGENTS.md</span> · Suite <span class="code-pill">tests/</span> (11 cibles, 0 CU) · Web Cockpit (<span class="code-pill">cockpit/</span>, 42 REST + 2 SSE, 102 Vitest + 11 E2E) &amp; Atlas (10 artefacts).
           </div>
         </div>
       `,
@@ -298,7 +299,7 @@
                 <li><strong>Win 24t Core Ultra 9 (PGO) :</strong> 1M <strong>2,60 ms</strong> · 10M <strong>13,31 ms</strong> · 100M <strong>72,39 ms</strong> · 1B <strong>790 ms</strong> · 10B <strong>8,80 s</strong>.</li>
                 <li><strong>Parité consolidée (wall) :</strong> 10B en <strong>13,56 s</strong> (calcul + ~868 Mo FIBC v1 + SHA-256 <span class="code-pill">725499faec5b</span>).</li>
                 <li><strong>Repère v5.1.0 (Linux 2 vCPU) :</strong> 1,13× <span class="code-pill">libgmp</span> à 10M&nbsp;; couverture <strong>93,3 %</strong> (plancher 90 %).</li>
-                <li><strong>Vérification :</strong> 26 goldens, 4 <span class="code-pill">gopter</span>, 7 fuzzers, 0 finding <span class="code-pill">golangci-lint</span>, 0 CVE.</li>
+                <li><strong>Vérification :</strong> 943 tests, 54 benchs, 26 goldens, 4 <span class="code-pill">gopter</span>, <strong>6 fuzzers</strong>, 0 finding <span class="code-pill">golangci-lint</span>, 0 CVE.</li>
               </ul>
             </div>
           </div>
@@ -336,7 +337,7 @@
             </div>
             <div class="kpi kpi--poly">
               <div class="kpi__value">6 ADR</div>
-              <div class="kpi__label">0001–0006 · 89 PERF</div>
+              <div class="kpi__label">0001–0006 · 77 PERF</div>
             </div>
           </div>
 
@@ -374,7 +375,7 @@
       section: "Approche 2 · FibPolyglotte",
       kicker: "NTT binaires, compromis Python & métrologie",
       accent: "poly",
-      title: "Quatre moteurs binaires, 89 gardes PERF et mesures jusqu'à 10B",
+      title: "Quatre moteurs binaires, 77 gardes PERF et mesures jusqu'à 10B",
       subtitle:
         "NTT binaire multi-cœurs en Go, Rust et TypeScript jusqu'à 10B ; compromis 100 % int pur assumé en Python (≤ 10M).",
       layout: "cards",
@@ -424,7 +425,7 @@
           </div>
 
           <div class="callout callout--info">
-            <strong>Verrouillage &amp; métrologie :</strong> <strong>89 gardes <span class="code-pill">PERF</span></strong>, <strong>549 tests contrat</strong>, <strong>10 scénarios</strong> <span class="code-pill">bench.ts</span> (+ A/B <span class="code-pill">--contre REF</span>) et <span class="code-pill">echelle.ts</span> (1M..10B). Les 4 cibles concordent octet-à-octet avec <span class="code-pill">FibCPU</span> et <span class="code-pill">FibGPU</span> jusqu'à 10M, et Go/Rust jusqu'à 10B.
+            <strong>Verrouillage &amp; métrologie :</strong> <strong>77 gardes <span class="code-pill">PERF-*</span></strong> uniques (21 Go, 22 Rust, 20 TS, 14 Py), <strong>549 tests contrat</strong>, <strong>10 scénarios</strong> <span class="code-pill">bench.ts</span> (+ A/B <span class="code-pill">--contre REF</span>) et <span class="code-pill">echelle.ts</span> (1M..10B). Les 4 cibles concordent octet-à-octet avec <span class="code-pill">FibCPU</span> et <span class="code-pill">FibGPU</span> jusqu'à 10M, et Go/Rust jusqu'à 10B.
           </div>
         </div>
       `,
@@ -445,7 +446,7 @@
       accent: "gpu",
       title: "Orchestrateur Go 0 dépendance et 3 moteurs natifs vérifiés live",
       subtitle:
-        "5 sous-commandes (dont list streaming), 9 invariants et moteurs AVX2 / CUDA mesurés sur RTX 5080 jusqu'à 10B.",
+        "5 sous-commandes (dont list streaming), 10 invariants (+ NoBase10Residuals) et moteurs AVX2 / CUDA mesurés sur RTX 5080 jusqu'à 10B.",
       layout: "split-diagram",
       diagramId: "fibgpu-pipeline",
       html: `
@@ -453,7 +454,7 @@
           <div class="kpi-row">
             <div class="kpi kpi--gpu">
               <div class="kpi__value">0 dép.</div>
-              <div class="kpi__label">Go · 9 paq. / 9 arêtes · 9 inv.</div>
+              <div class="kpi__label">Go · 9 paq. / 9 arêtes · 10 inv.</div>
             </div>
             <div class="kpi kpi--gpu">
               <div class="kpi__value">5 cmd</div>
@@ -470,7 +471,7 @@
             <ul class="bullet-list">
               <li><strong>Bijection &amp; feuilles pures :</strong> 9 paquets / 9 arêtes (<span class="code-pill">arch_test.go</span>)&nbsp;; feuilles <span class="code-pill">fibc</span>, <span class="code-pill">oracle</span>, <span class="code-pill">colab</span>.</li>
               <li><strong>Nouvelle commande <span class="code-pill">list</span> :</strong> streaming local <span class="code-pill">N|A..B|n1,n2</span> en <span class="code-pill">none|bin|sci</span> + <span class="code-pill">--export-bin</span> multi-trames.</li>
-              <li><strong>9 invariants &amp; discipline :</strong> <span class="code-pill">ZeroThirdPartyDeps</span>, <span class="code-pill">MonorepoIsolation</span>, <span class="code-pill">NoLegacyFlintTypes</span>&nbsp;; TPU exclus (<span class="code-pill">D12</span>).</li>
+              <li><strong>10 invariants &amp; discipline :</strong> <span class="code-pill">ZeroThirdPartyDeps</span>, <span class="code-pill">MonorepoIsolation</span>, <span class="code-pill">NoLegacyFlintTypes</span>, <span class="code-pill">NoBase10Residuals</span>&nbsp;; TPU exclus (<span class="code-pill">D12</span>).</li>
             </ul>
           </div>
 
@@ -485,7 +486,7 @@
         </div>
       `,
       notes:
-        "FibGPU combine un orchestrateur Go strictement zéro dépendance (9 paquets / 9 arêtes, 9 invariants exécutables) avec trois moteurs natifs compilés et désormais vérifiés en exécution réelle sous WSL2 Ubuntu 24.04 (Core Ultra 9 275HX + RTX 5080 Laptop 16 GiB, CUDA 13.0, FLINT 3.6.0 statique). " +
+        "FibGPU combine un orchestrateur Go strictement zéro dépendance (9 paquets / 9 arêtes, 10 invariants exécutables dont NoBase10Residuals) avec trois moteurs natifs compilés et vérifiés en exécution réelle sous WSL2 Ubuntu 24.04 (Core Ultra 9 275HX + RTX 5080 Laptop 16 GiB, CUDA 13.0, FLINT 3.6.0 statique). " +
         "La CLI s'est enrichie d'une 5e sous-commande list (streaming local FIBC v1 ou sci) et a supprimé --export-dec. " +
         "Sur RTX 5080 à 0 CU, cuda-ntt calcule F(10B) en ~963 ms compute / 1,43 s wall complet avec seulement 141 MiB de RAM hôte; cpu-flint boucle 10B en ~6,7 s compute / 9,38 s wall; cuda-cufft valide 1B en 625,5 ms (maxROE = 0,0117) et déclenche proprement son garde-fou VRAM (exit 4 en 288 ms) à 10B (19,56 Go requis > 16 Go disponibles). " +
         "La capacité théorique de cuda-ntt en VRAM unique atteint 2,227×10^11 (~80,8 Go sur GPU 96 Go).",
@@ -529,8 +530,8 @@
               <h3 class="card__title">Local (0 CU) vs Colab opt-in</h3>
               <ul class="bullet-list">
                 <li><strong>Par défaut local :</strong> <span class="code-pill">--target local</span> à <strong>0 CU</strong> (WSL2 natif <span class="code-pill">build/fibgpu</span> + <span class="code-pill">fib_flint</span> + <span class="code-pill">fib_cuda</span>).</li>
-                <li><strong>Colab opt-in :</strong> <span class="code-pill">A100/L4/T4</span> via WSL (<span class="code-pill">--auth=adc</span>, <span class="code-pill">ed25519</span>), <span class="code-pill">SessionGuard</span> (&lt; 30 s), arrêt dur 30 CU.</li>
-                <li><strong>Portes &amp; codes :</strong> <span class="code-pill">check.ps1</span> + <span class="code-pill">check-wsl.sh</span> (27/27 <span class="code-pill">FM-01..28</span> locaux), codes <span class="code-pill">0/2/3/4/5</span>.</li>
+                <li><strong>Colab opt-in (durci <span class="code-pill">3941b4e</span>) :</strong> <span class="code-pill">A100/L4/T4</span> via WSL (<span class="code-pill">--auth=adc</span>, <span class="code-pill">wslpath -u</span>, <span class="code-pill">classifyExitZeroStderrAuth</span>), <span class="code-pill">colab-mcp</span> validé, <span class="code-pill">SessionGuard</span> (&lt; 30 s), arrêt dur 30 CU.</li>
+                <li><strong>Portes &amp; codes :</strong> <span class="code-pill">check.ps1</span> + <span class="code-pill">check-wsl.sh</span> (<strong>28/28</strong> <span class="code-pill">FM-01..28</span> vérifiés), 118 tests Go, codes <span class="code-pill">0/2/3/4/5</span>.</li>
               </ul>
             </div>
           </div>
@@ -544,9 +545,66 @@
       notes:
         "Le protocole JSONL v2 (protocol_version = 2, schema_version = 2) remplace les anciens champs décimaux top18_digits et mod10e18 par sci O(1) déterministe, en conservant le plafond de 2 048 octets par ligne. " +
         "Le worker s'engage d'abord dans COMMIT avant de lire stdin; l'orchestrateur valide bitlen et sci contre l'oracle Binet par intervalles (320..4096 bits) et optionnellement le SHA-256 de FibCPU pour N <= 10^8, tire 8 nombres premiers distincts hors 36 FORBIDDEN_PRIMES, et exige les 16 résidus plus Cassini et doubling dans PROOF avant tout renommage atomique de --export-bin. " +
-        "Contrairement à l'état initial pré-campagne, les trois moteurs natifs sont compilés et vérifiés en live sous WSL2 à 0 CU sur RTX 5080 jusqu'à 10B, tandis que la plage > 10B jusqu'à 2,227×10^11 reste clairement distinguée comme capacité cible nécessitant davantage de VRAM.",
+        "Côté Colab opt-in, le durcissement 3941b4e a fiabilisé la passerelle WSL (wslpath -u --config), la détection classifyExitZeroStderrAuth des erreurs d'authentification masquées sous exit 0, check-colab-smoke.sh et colab-mcp, pour un total de 28/28 scénarios FM-01..28 vérifiés. " +
+        "La plage > 10B jusqu'à 2,227×10^11 reste clairement distinguée comme capacité cible nécessitant davantage de VRAM.",
       sources: [
         { label: "Approche 3 — FibGPU", href: "approche-3-fibgpu.md" }
+      ]
+    },
+
+    {
+      id: "cockpit-atlas",
+      section: "Web Cockpit & Atlas",
+      kicker: "Poste de pilotage local & documentation interactive",
+      accent: "emerald",
+      title: "Web Cockpit (Black Dark Blueprint) et Atlas interactif hors ligne",
+      subtitle:
+        "Serveur local Go 1.26 + SPA React 19 sur 127.0.0.1:8765 (0 CU) pilotant les 3 laboratoires et servant 10 artefacts Atlas.",
+      layout: "split-diagram",
+      diagramId: "cockpit-arch",
+      html: `
+        <div class="stack">
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="kpi__value">42 + 2</div>
+              <div class="kpi__label">Routes REST + SSE · 20 paq. Go</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi__value">7 / 12</div>
+              <div class="kpi__label">Vues SPA · 7 @layer · 0 style={{</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi__value">102 + 11</div>
+              <div class="kpi__label">Tests Vitest + Playwright E2E</div>
+            </div>
+          </div>
+
+          <div class="card card--emerald">
+            <h3 class="card__title"><span>Backend Go durci</span> <span class="code-pill">cockpit/</span></h3>
+            <ul class="bullet-list">
+              <li><strong>API &amp; SSE :</strong> 42 REST + 2 SSE (16 événements dont <span class="code-pill">locks.updated</span>, <span class="code-pill">colab.sessions</span>), 22 <span class="code-pill">ErrorCode</span> / 16 <span class="code-pill">ErrorActionID</span>, <span class="code-pill">PersistingEventSink</span>.</li>
+              <li><strong>Sécurité &amp; 5 invariants AST :</strong> <span class="code-pill">127.0.0.1</span>, <span class="code-pill">X-Cockpit-Token</span>, CSP <span class="code-pill">style-src 'self'</span>, <span class="code-pill">os.Root</span> (hors <span class="code-pill">presentation.html</span>), 0 shell, <strong>0 CU défaut</strong>.</li>
+              <li><strong>Stockage &amp; boîte noire :</strong> <span class="code-pill">JSONLStore .bak</span> + <span class="code-pill">SQLite</span> WAL, 158 tests Go, <span class="code-pill">NoNeighborInternalImports</span>.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <h3 class="card__title"><span>Frontend MWG &amp; Atlas</span> <span class="code-pill">AGENTS.md</span></h3>
+            <ul class="bullet-list">
+              <li><strong>Design system :</strong> 7 <span class="code-pill">@layer</span> CSS, WCAG AA/AAA/1.4.11 + <span class="code-pill">high-contrast</span>, <span class="code-pill">&lt;dialog&gt;</span>, <span class="code-pill">TabList</span> APG, <span class="code-pill">LogViewer</span> virtualisé (<span class="code-pill">LogRingBuffer</span>), 4 charts SVG.</li>
+              <li><strong>Vues &amp; Atlas hors ligne :</strong> 20 fichiers <span class="code-pill">views/</span> (split <span class="code-pill">Studio</span> &amp; <span class="code-pill">Colab</span>, <span class="code-pill">FibcInspectorView</span> multi-trames), <strong>5 Archify</strong> (192 citations) + <strong>5 Code Analysis</strong> (311 fichiers, 0 erreur / 0 cycle runtime, <span class="code-pill">fibonacci:theme-sync</span>).</li>
+            </ul>
+          </div>
+        </div>
+      `,
+      notes:
+        "Le Web Cockpit (cockpit/) constitue le cinquième module Go du dépôt : il embarque la SPA React 19 + Vite 6 (-tags embed_ui) dans un binaire autonome qui écoute exclusivement sur 127.0.0.1:8765 à 0 CU par défaut. " +
+        "Côté backend Go (20 paquets, 158 tests, 5 invariants AST dont NoShellInjection, ZeroCULocalPaths et NoNeighborInternalImports), l'API expose 47 routes HTTP (42 REST + 2 SSE sous /api/v1/*, 2 routes /architecture-docs* confinées par os.Root et excluant presentation.html, plus la SPA), 16 événements SSE, 22 ErrorCode mappés vers 16 ErrorActionID, 5 verrous scheduler, PersistingEventSink et une double persistance JSONL (.bak) ou SQLite WAL. " +
+        "Côté frontend, la politique AGENTS.md (Black Dark Blueprint & Modern Web Guidance) impose 7 @layer CSS, le contraste WCAG AA/AAA/1.4.11, zéro prop style inline JSX (compatible CSP style-src 'self'), zéro suppression de lint, 19 suites / 102 tests Vitest et 4 specs / 11 tests E2E Playwright. " +
+        "L'Atlas interactif (architecture/atlas/, mis à jour le 2026-12-11 sur e9e53d8) rassemble 5 diagrammes Archify (192 citations vérifiées, 0 diagnostic) et 5 diagnostics Code Analysis (311 fichiers analysés, 63 modules, 149 arêtes, 0 erreur, 0 cycle d'import runtime) 100 % hors ligne, synchronisés avec ArchitectureView via postMessage fibonacci:theme-sync.",
+      sources: [
+        { label: "Web Cockpit (../cockpit/README.md)", href: "../cockpit/README.md" },
+        { label: "Atlas interactif", href: "atlas/index.html" }
       ]
     },
 
@@ -661,11 +719,11 @@
 
           <div class="card card--gpu">
             <div class="card__meta"><span class="badge badge--gpu">Synergies actives</span></div>
-            <h3 class="card__title">Pont binaire &amp; suite consolidée</h3>
+            <h3 class="card__title">Pont binaire, suite &amp; Web Cockpit</h3>
             <ul class="bullet-list">
               <li><strong>Pont lecture seule :</strong> <span class="code-pill">FibGPU → FibCPU</span> (<span class="code-pill">-format bin -q</span> SHA-256 ≤ 10⁸ + 26 goldens <span class="code-pill">fibonacci_golden.json</span>).</li>
-              <li><strong>Validation racine :</strong> <span class="code-pill">scripts/test-consolidated.{ps1,sh}</span> génère rapports <span class="code-pill">.json</span> + <span class="code-pill">.md</span> sur 11 cibles à 0 CU.</li>
-              <li><strong>Prochaine étape :</strong> workflow CI racine <span class="code-pill">.github/workflows/</span> exécutant les 3 portes + <span class="code-pill">tests/</span> (palier <span class="code-pill">standard</span> 0 CU).</li>
+              <li><strong>Validation &amp; pilotage 0 CU :</strong> <span class="code-pill">scripts/test-consolidated.{ps1,sh}</span> (11 cibles) + <strong>Web Cockpit</strong> (<span class="code-pill">scripts/cockpit.{ps1,sh}</span>) &amp; <strong>Atlas</strong> (10 artefacts).</li>
+              <li><strong>Prochaine étape :</strong> workflow CI racine <span class="code-pill">.github/workflows/</span> exécutant les 3 portes + <span class="code-pill">tests/</span> + <span class="code-pill">make -C cockpit check</span>.</li>
             </ul>
           </div>
 
@@ -674,7 +732,7 @@
             <h3 class="card__title">Compromis &amp; freins identifiés</h3>
             <ul class="bullet-list">
               <li><strong>CI &amp; Python 10B :</strong> pas de CI racine active&nbsp;; Python <span class="code-pill">FibPolyglotte</span> en Karatsuba O(N<sup>1,585</sup>) reste cantonné à ≤ 10M.</li>
-              <li><strong>Coûts structurels :</strong> duplication ×4 + 89 gardes <span class="code-pill">PERF</span> (<span class="code-pill">FibPolyglotte</span>)&nbsp;; <span class="code-pill">go:linkname</span> (<span class="code-pill">FibCPU</span>, repli <span class="code-pill">-tags purego</span>).</li>
+              <li><strong>Coûts structurels :</strong> duplication ×4 + <strong>77 gardes <span class="code-pill">PERF-*</span></strong> (<span class="code-pill">FibPolyglotte</span>)&nbsp;; <span class="code-pill">go:linkname</span> (<span class="code-pill">FibCPU</span>, repli <span class="code-pill">-tags purego</span>).</li>
               <li><strong>Détails natifs :</strong> <span class="code-pill">fibgpu list --engine cuda-cufft</span> omet <span class="code-pill">--allow-slow-fp64</span>&nbsp;; <span class="code-pill">zstd</span> externe et build statique FLINT/CUDA requis.</li>
             </ul>
           </div>
@@ -724,7 +782,7 @@ go build -trimpath -pgo=cmd/fibcalc/default.pgo -o fibcalc ./cmd/fibcalc
             <h3 class="card__title">Portabilité polyglotte, contrat FIBC v1 exact et banc A/B</h3>
             <ul class="bullet-list">
               <li><strong>Cas d'usage :</strong> comparer Go, Rust, TypeScript et Python sans code partagé, étudier le TDD par contrat (549 tests, <span class="code-pill">oracle.fibc</span>, différentiel, <span class="code-pill">echelle.ts</span> 10B) et mesurer la latence CLI (A/B <span class="code-pill">--contre REF</span>).</li>
-              <li><strong>Compromis :</strong> duplication ×4 et 89 gardes <span class="code-pill">PERF</span>&nbsp;; Python 100 % <span class="code-pill">int</span> natif lent au-delà de <span class="code-pill">10M</span> (compromis ADR-0006)&nbsp;; <span class="code-pill">--list</span> borné à 100&nbsp;000 termes.</li>
+              <li><strong>Compromis :</strong> duplication ×4 et <strong>77 gardes <span class="code-pill">PERF-*</span></strong>&nbsp;; Python 100 % <span class="code-pill">int</span> natif lent au-delà de <span class="code-pill">10M</span> (compromis ADR-0006)&nbsp;; <span class="code-pill">--list</span> borné à 100&nbsp;000 termes.</li>
             </ul>
             <pre><code>cd FibPolyglotte
 npm install &amp;&amp; npm run contract
@@ -743,16 +801,20 @@ npm install &amp;&amp; npm run contract
 # Suite consolidée 10B : .\\scripts\\test-consolidated.ps1 -Tier extreme -Package ./highvalue</code></pre>
           </div>
         </div>
+        <div class="callout callout--info">
+          <strong>Pilotage visuel unifié (0 CU) :</strong> lancez <span class="code-pill">.\\scripts\\cockpit.ps1</span> (ou <span class="code-pill">bash scripts/cockpit.sh</span>) pour ouvrir le <strong>Web Cockpit</strong> (<span class="code-pill">127.0.0.1:8765</span>, 7/12 vues, inspecteur <span class="code-pill">.fibc</span>, gouvernance Colab) et l'<strong>Atlas interactif</strong> (<span class="code-pill">architecture/atlas/index.html</span>).
+        </div>
       `,
       notes:
         "Pour conclure, cette diapositive interactive résume l'arbre de décision actualisé du monorepo. " +
         "Choisissez FibCPU si vous voulez un binaire Go autonome sans GPU déjà vérifié jusqu'à 10B en 8,80 s PGO, une TUI Bubble Tea et un modèle de Clean Architecture verrouillée à 23 paquets et 48 arêtes. " +
-        "Choisissez FibPolyglotte pour étudier la portabilité comportementale de quatre écosystèmes sous 549 tests de contrat FIBC v1 + --exp, avec NTT binaires multi-cœurs en Go, Rust et TS (et Python int pur jusqu'à 10M). " +
-        "Choisissez FibGPU dès que vous disposez d'un GPU NVIDIA local (cuda-ntt à 10B en 1,43 s sur RTX 5080 à 0 CU), de FLINT AVX2 ou de Colab opt-in pour viser au-delà de 10B avec preuve JSONL v2 inférieure à 2 Ko. " +
-        "Et dans tous les cas, appuyez-vous sur scripts/test-consolidated.ps1 ou .sh pour vérifier la parité SHA-256 inter-approches à 0 CU.",
+        "Choisissez FibPolyglotte pour étudier la portabilité comportementale de quatre écosystèmes sous 549 tests de contrat FIBC v1 + --exp et 77 gardes PERF-*, avec NTT binaires multi-cœurs en Go, Rust et TS (et Python int pur jusqu'à 10M). " +
+        "Choisissez FibGPU dès que vous disposez d'un GPU NVIDIA local (cuda-ntt à 10B en 1,43 s sur RTX 5080 à 0 CU), de FLINT AVX2 ou de Colab opt-in durci pour viser au-delà de 10B avec preuve JSONL v2 inférieure à 2 Ko. " +
+        "Et pour piloter l'ensemble visuellement, inspecter des flux .fibc ou explorer l'Atlas hors ligne, lancez simplement scripts/cockpit.ps1 ou scripts/cockpit.sh (strictement 0 CU par défaut).",
       sources: [
         { label: "Analyse comparative et décision", href: "analyse-comparative-et-decision.md" },
-        { label: "Vue d'ensemble (README.md)", href: "README.md" }
+        { label: "Web Cockpit", href: "../cockpit/README.md" },
+        { label: "Atlas interactif", href: "atlas/index.html" }
       ]
     }
   ];

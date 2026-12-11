@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Présentation architecturale interactive du monorepo agbruneau/Fibonacci — FibCPU, FibPolyglotte, FibGPU (FIBC v1 + sci O(1)) et suite consolidée tests/.">
+  <meta name="description" content="Présentation architecturale interactive du monorepo agbruneau/Fibonacci — FibCPU, FibPolyglotte, FibGPU (FIBC v1 + sci O(1)), suite consolidée tests/, Web Cockpit (Black Dark Blueprint) et Atlas interactif.">
   <title>Architecture — Monorepo agbruneau/Fibonacci</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23090C12' stroke='%2338BDF8' stroke-width='2'/%3E%3Ctext x='16' y='21.5' text-anchor='middle' font-family='system-ui,sans-serif' font-size='13' font-weight='700' fill='%23F1F5F9'%3EF%28n%29%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="presentation/styles.css">
@@ -34,7 +34,7 @@
               <path d="M12.5 4.5L7 10l5.5 5.5"/>
             </svg>
           </button>
-          <span class="slide-counter" id="slide-counter" aria-live="polite" aria-atomic="true">1 / 12</span>
+          <span class="slide-counter" id="slide-counter" aria-live="polite" aria-atomic="true">1 / 13</span>
           <button type="button" class="icon-btn" id="btn-next" aria-label="Diapositive suivante" title="Diapositive suivante (→)">
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M7.5 4.5L13 10l-5.5 5.5"/>
@@ -70,6 +70,15 @@
             </svg>
             <span class="tool-btn__label">Notes</span>
             <kbd class="tool-btn__kbd">N</kbd>
+          </button>
+
+          <button type="button" class="tool-btn" id="btn-contrast" aria-pressed="false" title="Contraste élevé AAA (C)">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.5"/>
+              <path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor" stroke="none"/>
+            </svg>
+            <span class="tool-btn__label">Contraste</span>
+            <kbd class="tool-btn__kbd">C</kbd>
           </button>
 
           <button type="button" class="tool-btn" id="btn-fullscreen" aria-pressed="false" title="Plein écran (F)">
@@ -116,7 +125,7 @@
     </aside>
 
     <!-- Barre de progression fine en bas -->
-    <div class="progress-track" role="progressbar" id="progress-track" aria-label="Progression de la présentation" aria-valuemin="1" aria-valuemax="12" aria-valuenow="1">
+    <div class="progress-track" role="progressbar" id="progress-track" aria-label="Progression de la présentation" aria-valuemin="1" aria-valuemax="13" aria-valuenow="1">
       <div class="progress-fill" id="progress-fill"></div>
     </div>
 
@@ -136,11 +145,13 @@
       </div>
       <nav class="toc-list" id="toc-list" aria-label="Plan des diapositives"></nav>
       <div class="drawer__footer">
-        <a class="drawer__doc-link" href="README.md">Ouvrir le dossier Markdown →</a>
+        <a class="drawer__doc-link" href="README.md">Dossier Markdown →</a>
+        <span aria-hidden="true"> · </span>
+        <a class="drawer__doc-link" href="atlas/index.html">Atlas interactif →</a>
       </div>
     </aside>
 
-    <!-- Vue grille des 12 diapositives (G) -->
+    <!-- Vue grille des 13 diapositives (G) -->
     <div class="modal-overlay" id="grid-modal" role="dialog" aria-modal="true" aria-labelledby="grid-heading" hidden>
       <div class="grid-shell">
         <div class="grid-shell__header">
@@ -191,11 +202,15 @@
           </div>
           <div class="shortcut-row">
             <dt><kbd>G</kbd></dt>
-            <dd>Afficher la vue grille des 12 diapositives</dd>
+            <dd>Afficher la vue grille des 13 diapositives</dd>
           </div>
           <div class="shortcut-row">
             <dt><kbd>N</kbd></dt>
             <dd>Afficher ou masquer les notes d'orateur</dd>
+          </div>
+          <div class="shortcut-row">
+            <dt><kbd>C</kbd></dt>
+            <dd>Basculer le thème contraste élevé AAA</dd>
           </div>
           <div class="shortcut-row">
             <dt><kbd>F</kbd></dt>
@@ -210,7 +225,7 @@
             <dd>Fermer la fenêtre, la grille, le sommaire ou les notes</dd>
           </div>
         </dl>
-        <p class="help-card__foot">Astuce : balayez horizontalement sur écran tactile, ou utilisez les ancres d'URL <code>#slide-1</code>..<code>#slide-12</code> et <code>#&lt;id&gt;</code>.</p>
+        <p class="help-card__foot">Astuce : balayez horizontalement sur écran tactile, ou utilisez les ancres d'URL <code>#slide-1</code>..<code>#slide-13</code> et <code>#&lt;id&gt;</code>.</p>
       </div>
     </div>
   </div>

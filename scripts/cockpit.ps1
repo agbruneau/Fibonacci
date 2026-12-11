@@ -137,6 +137,15 @@ if (-not $Dev) {
         $srcDir = Join-Path $WebDir 'src'
         if (Test-NewerFileExists -RootDir $srcDir -RefTime $distMtime -Extensions @('.ts', '.tsx', '.css', '.html')) {
             $needUiBuild = $true
+        } else {
+            $rootUiFiles = @('index.html', 'package.json', 'vite.config.ts')
+            foreach ($rf in $rootUiFiles) {
+                $rfPath = Join-Path $WebDir $rf
+                if ((Test-Path $rfPath) -and ((Get-Item $rfPath).LastWriteTimeUtc -gt $distMtime)) {
+                    $needUiBuild = $true
+                    break
+                }
+            }
         }
     }
 }
@@ -197,6 +206,29 @@ if ($needGoBuild) {
     $buildTags = if ($Dev -and (-not (Test-Path $DistIndex))) { '' } else { 'embed_ui' }
     Write-Host "[cockpit] Building $BinPath ($goVersion, tags='$buildTags') ..." -ForegroundColor Cyan
 
+    $gitVersion = 'dev'
+    $gitCommit = 'unknown'
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd) {
+        $prevGitEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $global:LASTEXITCODE = 0
+            $desc = (& git -C $RepoRoot describe --tags --always --dirty 2>$null)
+            if (($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($desc))) {
+                $gitVersion = ([string]$desc).Trim()
+            }
+            $global:LASTEXITCODE = 0
+            $rev = (& git -C $RepoRoot rev-parse --short HEAD 2>$null)
+            if (($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($rev))) {
+                $gitCommit = ([string]$rev).Trim()
+            }
+        } finally {
+            $ErrorActionPreference = $prevGitEap
+        }
+    }
+    $ldFlags = "-s -w -X main.Version=$gitVersion -X main.Commit=$gitCommit"
+
     $goBuildArgs = New-Object System.Collections.ArrayList
     [void]$goBuildArgs.Add('build')
     if (-not [string]::IsNullOrWhiteSpace($buildTags)) {
@@ -204,6 +236,8 @@ if ($needGoBuild) {
         [void]$goBuildArgs.Add($buildTags)
     }
     [void]$goBuildArgs.Add('-trimpath')
+    [void]$goBuildArgs.Add('-ldflags')
+    [void]$goBuildArgs.Add($ldFlags)
     [void]$goBuildArgs.Add('-o')
     [void]$goBuildArgs.Add($BinPath)
     [void]$goBuildArgs.Add('./cmd/cockpit')

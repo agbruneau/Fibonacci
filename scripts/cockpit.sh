@@ -187,6 +187,13 @@ if [ "${DEV_MODE}" -eq 0 ]; then
         NEED_UI_BUILD=1
     elif [ -d "${WEB_DIR}/src" ] && [ -n "$(find "${WEB_DIR}/src" -type f -newer "${DIST_INDEX}" 2>/dev/null | head -n1)" ]; then
         NEED_UI_BUILD=1
+    else
+        for ui_cfg in "${WEB_DIR}/index.html" "${WEB_DIR}/package.json" "${WEB_DIR}/vite.config.ts"; do
+            if [ -f "${ui_cfg}" ] && [ "${ui_cfg}" -nt "${DIST_INDEX}" ]; then
+                NEED_UI_BUILD=1
+                break
+            fi
+        done
     fi
 fi
 
@@ -217,7 +224,9 @@ fi
 
 if [ "${NEED_GO_BUILD}" -eq 1 ]; then
     mkdir -p "${BUILD_DIR}"
-    BUILD_ARGS=(build -trimpath -o "${BIN_PATH}")
+    COCKPIT_VERSION="$(git -C "${REPO_ROOT}" describe --tags --always --dirty 2>/dev/null || echo "dev")"
+    COCKPIT_COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+    BUILD_ARGS=(build -trimpath -ldflags "-s -w -X main.Version=${COCKPIT_VERSION} -X main.Commit=${COCKPIT_COMMIT}" -o "${BIN_PATH}")
     if [ "${DEV_MODE}" -eq 0 ] || [ -f "${DIST_INDEX}" ]; then
         BUILD_ARGS+=(-tags embed_ui)
     fi

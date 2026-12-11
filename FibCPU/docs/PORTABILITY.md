@@ -117,7 +117,7 @@ not formally profiled to date).
 - `clock_other.go` (`//go:build !windows`) is a thin wrapper over the
   runtime's monotonic clock, already fine-grained there.
 - Scope ([ADR-0014 D1](adr/0014-suivi-2026-10-decisions.md)): displayed
-  calculation durations (including `-last-digits`), the micro-benchmark loop
+  calculation durations, the micro-benchmark loop
   and the calibration sweeps. Deadlines, timeouts and timestamps stay on
   `time`.
 - `TestResolution` (`clock_test.go`) fails if the smallest observable step
@@ -138,9 +138,7 @@ The Go race detector requires CGO. The canonical `make test` target runs
 - **`scripts/check.ps1` is no longer a fallback without `-race`** (2026-09-03,
   [ADR-0010 D4](adr/0010-audit-2026-09-decisions.md)): it probes `CGO_ENABLED`
   and the presence of a C compiler, and enables `-race` when both are
-  present — as checked on this Windows host: **22 packages green**, re-run on
-  2026-10-11 (`go1.27.0 windows/amd64`, `CGO_ENABLED=1`, gcc MinGW-W64 16.2.0;
-  `go test -race -count=1 ./...` exits 0, no *data race*). Without a C toolchain,
+  present — verified green on Windows (`go test -race -count=1 ./...` exits 0 with no *data race*; the module now spans **23 packages** including `internal/fibc`, up from 22 at the 2026-10-11 reading). Without a C toolchain,
   it falls back to the same suite without `-race`. The former wording described
   an installation, not a platform limit.
 

@@ -2,7 +2,7 @@
 # date: 2026-12-08T22:22:39Z
 # go_version: go version go1.27.4 linux/amd64
 # commit: 5b93e9af1e2db1edf14ca214b73a6b7a719dbe13
-# command: /home/agbruneau/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.linux-amd64/bin/go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/
+# command: go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/
 goos: linux
 goarch: amd64
 pkg: github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci

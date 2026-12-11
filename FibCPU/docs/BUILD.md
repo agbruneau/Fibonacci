@@ -372,8 +372,7 @@ The race detector is **no longer** one of the differences (audit D4, 2026-09-03)
 are present — verified green on the 21 packages of the time (2026-09-03) on a Windows host. Without a C
 toolchain it runs the same suite without `-race`. Re-run 2026-09-07 on this
 host (`go1.27.0 windows/amd64`, `CGO_ENABLED=1`, MinGW-W64 gcc 16.1.0):
-`go test -race -count=1 ./...` exits 0 with `ok` on all 22 packages (the 22nd,
-`internal/fibonacci/fibmath`, dates from the 2026-09-07 audit).
+`go test -race -count=1 ./...` exits 0 with `ok` on all packages (22 packages at that reading; now **23 packages** / `21` production after adding `internal/fibc` for `"FIBC"` v1).
 
 ```bash
 # CGO / Linux / macOS hosts (tests run WITH the race detector)
@@ -476,16 +475,19 @@ for a measurement, so the measurement is what gets stored and applied.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `FIBCALC_VERBOSE` | Print the full result value (backs `-v`/`-verbose`; not a log-verbosity switch) | `false` |
-| `FIBCALC_DETAILS` | Show performance details | `false` |
+| `FIBCALC_VERBOSE` | Display detailed value output in $O(1)$ scientific notation (backs `-v`/`-verbose`; not a log-verbosity switch) | `false` |
+| `FIBCALC_DETAILS` | Show performance details and $O(1)$ metadata | `false` |
 | `FIBCALC_QUIET` | Suppress all non-essential output | `false` |
-| `FIBCALC_CALCULATE` | Display the computed Fibonacci value | `false` |
-| `FIBCALC_OUTPUT` | Write result to file path | (none) |
-| `FIBCALC_LAST_DIGITS` | Compute only the last K decimal digits (O(K) memory); `0` computes the full value | `0` |
+| `FIBCALC_CALCULATE` | Display the computed Fibonacci value in $O(1)$ scientific notation | `false` |
+| `FIBCALC_OUTPUT` | Write result atomically to file path | (none) |
+| `FIBCALC_FORMAT` | Output format: `none`, `bin` (`"FIBC"` v1), or `sci` ($O(1)$ scientific) | `none` |
+| `FIBCALC_PRECISION` | Significant digits for scientific notation (`1..34`, half-to-even) | `7` |
+| `FIBCALC_LIST` | Streaming Fibonacci list (`N`, `A..B`, or `n1,n2,...`) | (none) |
+| `FIBCALC_RANGE` | Streaming contiguous inclusive Fibonacci range (`A..B`) | (none) |
 | `FIBCALC_TUI` | Launch interactive TUI dashboard | `false` |
 | `FIBCALC_TUI_THEME` | TUI palette; `high-contrast` for the accessible variant, empty for the dark default | (dark) |
 | `FIBCALC_MACHINE_OUTPUT` | Emit machine-readable output (same as `--machine`) | `false` |
-| `FIBCALC_MEMORY_LIMIT` | Memory budget ceiling; pre-flight estimator aborts if exceeded. Suffix is a **single letter** `K`/`M`/`G` (case-insensitive), e.g. `4G`, `512M` — `4GB` is rejected | (unbounded) |
+| `FIBCALC_MEMORY_LIMIT` | Memory budget ceiling; pre-flight estimator aborts if exceeded. Suffix is a **single letter** `K`/`M`/`G`/`T` (case-insensitive), e.g. `4G`, `512M`, `1T` — `4GB` is rejected | (unbounded) |
 | `FIBCALC_GC_CONTROL` | GC control during calculation: `auto`, `aggressive`, `disabled` | `auto` |
 | `FIBCALC_LOG_LEVEL` | Diagnostic log verbosity on stderr: `off`, `error`, `warn`, `info`, `debug` (flag `--log-level`) | `off` |
 | `NO_COLOR` | Disable ANSI color output (standard; no `FIBCALC_` prefix) | (unset) |

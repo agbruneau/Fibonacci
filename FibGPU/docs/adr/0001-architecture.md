@@ -1,9 +1,16 @@
 # ADR-0001: Architecture initiale de FibGPU — décisions pré-arbitrées D1 à D13
 
-- **Status**: Proposed
-- **Date**: 2026-12-05
+- **Status**: Accepted (amendé — convergence 100 % binaire `"FIBC"` v1)
+- **Date**: 2026-12-05 (amendé 2026-12-10)
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: `PRD.md` v1.3 (historique Git, § 1–§ 12) et `PLAN.md` v1.2 (historique Git, § 1–§ 7, décisions pré-arbitrées `D1`–`D13`) ; référence de discipline : [`../../../FibCPU/`](../../../FibCPU/). Créé en statut *Proposed* à `T01`, mis à jour avec les verdicts `EXT-01`–`EXT-04` en `T05`, puis soumis à revue factuelle vierge (`IA-R3`) et approbation humaine (*one-way door*, `IA-R4`) pour passage en statut *Accepted* à `GATE-J0`.
+- **Context source**: `PRD.md` v1.3 (historique Git, § 1–§ 12) et `PLAN.md` v1.2 (historique Git, § 1–§ 7, décisions pré-arbitrées `D1`–`D13`) ; référence de discipline : [`../../../FibCPU/`](../../../FibCPU/).
+
+> **Amendement post-livraison (convergence 100 % binaire `"FIBC"` v1, `protocol_version = 2`, `schema_version = 2`)** :
+> Ce document conserve le texte historique des décisions initiales `D1`–`D13`. Depuis leur adoption, l'architecture livrée a convergé vers une chaîne **100 % binaire `"FIBC"` v1** verrouillée par **10 invariants** (`internal/invariants_test.go`, incluant `NoBase10Residuals`) :
+> - **Retrait complet de la base 10** : les fonctionnalités initialement décrites en `D2`/`D4`/`D6`/`D9` (`--export-dec`, `<flint/radix.h>`, `mod10e18`, `top18_digits`, `-last-digits 18`) ont été retirées au profit du seul format `"FIBC"` v1, de la notation exponentielle `O(1)` `sci` (`--precision 1..34`, défaut `7`, sans `float64`) et du recoupement binaire `../FibCPU/fibcalc -format bin -q`.
+> - **5 sous-commandes CLI** : ajout de `list` (`N`, `A..B`, `n1,n2,...` en streaming `O(B)` RAM) aux 4 sous-commandes initiales (`run`, `verify`, `bench`, `colab`).
+> - **Durcissements Colab validés** : `classifyExitZeroStderrAuth`, conversion `wslpath -u` pour `--colab-config`, `scripts/check-colab-smoke.sh`, et validation `colab-mcp` Windows (`7/7 OK`).
+> - **Alignement `FibCPU/`** : depuis l'ajout de `FibCPU/internal/fibc`, le graphe de `FibCPU/` compte **23 paquets et 48 arêtes** (au lieu des 47 arêtes historiques citées ci-dessous). Voir [`../../README.md`](../../README.md) pour l'état courant exact.
 
 ## Context
 
@@ -11,7 +18,7 @@ Le sous-projet [`FibCPU/`](../../../FibCPU/) (`FibCalc` v5.1.0, Go 1.26.1+) plaf
 
 Cette architecture répond à six contraintes structurelles documentées dans `PRD.md` v1.3 (historique Git) et `PLAN.md` v1.2 (historique Git) :
 
-1. **Isolation stricte du monorepo (`PRD.md` § 2, § 8.1)** : `FibCPU/` (47 arêtes dans `FibCPU/internal/arch_test.go`, aucune dépendance réseau/CUDA/WSL) et `FibPolyglotte/` demeurent en lecture seule absolue.
+1. **Isolation stricte du monorepo (`PRD.md` § 2, § 8.1)** : `FibCPU/` (**48 arêtes** dans `FibCPU/internal/arch_test.go` après convergence `"FIBC"` v1, 47 à l'origine ; aucune dépendance réseau/CUDA/WSL) et `FibPolyglotte/` demeurent en lecture seule absolue.
 2. **Séparation des complexités (`PRD.md` § 1)** : isoler le calcul binaire exact (*O*(*M*(*B*))), exclure la conversion décimale (*O*(*M*(*B*) log *B*), 15×–35× plus coûteuse) du chemin par défaut, et certifier chaque résultat par un échange `"FIBC"` v1 / *commit-then-challenge* de `< 2 Ko` (`PRD.md` § 4).
 3. **Chaîne Go autonome sans dépendance tierce (`PLAN.md` § 1.4)** : maintenir `FibGPU/go.mod` en bibliothèque standard seule sous un graphe dirigé acyclique de **9 paquets et 9 arêtes**, avec exécution contractuelle sur le binaire compilé réel `build/fibgpu(.exe)` (jamais `go run`).
 4. **Hygiène multiplateforme et sécurité Colab (`PRD.md` § 5.5, § 7)** : garantir la compatibilité stricte Windows PowerShell 5.1 + WSL Ubuntu 24.04, prévenir toute fuite de Compute Units (`SessionGuard`, défaut `--target local` `0 CU`, plafonds `25/30 CU`) et interdire toute fuite de secrets dans `mcp_config.json`.
@@ -58,7 +65,7 @@ Total : **9 paquets, 9 arêtes d'import internes, 3 feuilles pures, 2 paquets `*
 
 ### Positive
 
-- **Autonomie et isolation monorepo (`D1`, `D4`)** : zéro dépendance tierce dans `go.mod`, 0 CVE transitif externe dans l'orchestrateur Go et isolation mécanique de `FibCPU/` (47 arêtes intactes) et `FibPolyglotte/`.
+- **Autonomie et isolation monorepo (`D1`, `D4`)** : zéro dépendance tierce dans `go.mod`, 0 CVE transitif externe dans l'orchestrateur Go et isolation mécanique de `FibCPU/` (**48 arêtes** après convergence `"FIBC"` v1, 47 à l'origine) et `FibPolyglotte/`.
 - **Pré-vol CLI déterministe (`D2`, `D6`)** : validation statique complète sur le moteur effectif, séparation nette des codes de sortie (`0, 2, 3, 4, 5`) et non-tautologie garantie par réduction directe des mêmes limbs que `sha256`/`mod10e18`.
 - **Maîtrise des coûts et des secrets (`D8`, `D11`, `D12`)** : défaut `0 CU`, protection `SessionGuard` armée avant `colab new` sous `WithoutCancel`, arrêt dur `30,00 CU` et inspection isolée de `mcpServers.colab-mcp`.
 - **Portabilité binaire et intégrité des exports (`D7`, `D9`, `D10`)** : absence de `SIGILL` et d'échec PIE sur `build/fib_flint` statique, contournement du mur 32 bits `mpz_t`, et atomicité stricte post-`PROOF` des fichiers exportés.
@@ -98,4 +105,4 @@ Total : **9 paquets, 9 arêtes d'import internes, 3 feuilles pures, 2 paquets `*
 - Spécification et plan : `PRD.md` v1.3 (historique Git), `PLAN.md` v1.2 (historique Git), [`CONTEXT.md`](../../CONTEXT.md)
 - Implementation file(s) : `go.mod`, `.golangci.yml`, `.gitattributes`, `.gitignore`, `Makefile`, `scripts/tools.env`, `scripts/check.sh`, `scripts/check.ps1`, `cmd/fibgpu/main.go`, `internal/cli/`, `contracts/feature_map.md`, `.agents/skills/fibgpu-verify/SKILL.md` *(initialisés en `T01`)* ; `internal/{fibc,oracle,protocol,colab,bench}/`, `engines/{cpu-flint,cuda}/`, `scripts/{build-flint-wsl,build-cuda-wsl,check-wsl,check-colab-smoke}.sh` *(livrés en `T02`–`T11`)*
 - Test(s) : `internal/arch_test.go`, `internal/invariants_test.go`, `internal/cli/{parse,render,cli}_test.go`, `contracts/cli_contract_test.go` *(créés en `T01`)* ; suites `T02`–`T11`
-- Related ADR(s) : [`../../../FibCPU/docs/adr/0000-template.md`](../../../FibCPU/docs/adr/0000-template.md) *(gabarit)* ; `docs/adr/0002-h100-specialization.md` *(prévu `T10`)* ; `docs/adr/0003-integration-fibcpu.md` *(prévu `T12`)*
+- Related ADR(s) : [`../../../FibCPU/docs/adr/0000-template.md`](../../../FibCPU/docs/adr/0000-template.md) *(gabarit)* ; les sujets initialement envisagés pour `ADR-0002` / `ADR-0003` ont été consolidés directement dans [`../../README.md`](../../README.md) et [`../../../architecture/README.md`](../../../architecture/README.md).

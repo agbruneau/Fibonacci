@@ -1,6 +1,6 @@
 # Approche 2 — Fib (`FibPolyglotte/`)
 
-> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · **Approche 2 — FibPolyglotte (ici)** · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · **Approche 2 — FibPolyglotte (ici)** · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html) · [Atlas interactif](atlas/index.html)
 >
 > **Sources internes** · [Racine du monorepo](../README.md) · [`FibPolyglotte/README.md`](../FibPolyglotte/README.md) · [`contracts/README.md`](../FibPolyglotte/contracts/README.md) · [`CONTEXT.md`](../FibPolyglotte/CONTEXT.md) · [`ADR-0006`](../FibPolyglotte/docs/adr/0006-elimination-base-10-et-listes-binaires.md)
 
@@ -54,7 +54,7 @@ usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [-
 ### 2.3 Harnais unifié, boucle différentielle, banc d'essai et certification
 
 - **Point de lancement unique ([`contracts/lancement.ts`](../FibPolyglotte/contracts/lancement.ts))** : centralise `IDS`, `present`, `build`, `command`, `launch`, `launchStream` (flux continu asynchrone `spawn` sans limite `maxBuffer`, `O(1)` RAM), `closeStderr`, `resolve` et `extract` (extraction git depuis un sous-dossier du monorepo).
-- **Suite de contrat ([`contracts/cli.test.ts`](../FibPolyglotte/contracts/cli.test.ts))** : exécute **549 tests au total** (`npm run contract`) : **6 `ORA-01..06`**, **15 tests de harnais** (`HAR-1` à `HAR-11` + sonde fd 2 `CLI-V04`), et **132 cas CLI par langage** (`T01..T15` jusqu'à `10M`, `I01..I19`, `A01..A20`, `L01..L24`, `E01..E21`, `D01..D12`, `H01..H11`, `U01..U06`, `V01..V04`). *(Note : [`docs/cas-de-test.md`](../FibPolyglotte/docs/cas-de-test.md) conserve encore certaines anciennes descriptions pré-`ADR-0006` ; `contracts/cli.test.ts` fait foi.)*
+- **Suite de contrat ([`contracts/cli.test.ts`](../FibPolyglotte/contracts/cli.test.ts))** : exécute **549 tests au total** (`npm run contract`) : **6 `ORA-01..06`**, **15 tests de harnais** (`HAR-1` à `HAR-11` + sonde fd 2 `CLI-V04`), et **132 cas CLI par langage** (`T01..T15` jusqu'à `10M`, `I01..I19`, `A01..A20`, `L01..L24`, `E01..E21`, `D01..D12`, `H01..H11`, `U01..U06`, `V01..V04`). *(Note : [`docs/cas-de-test.md`](../FibPolyglotte/docs/cas-de-test.md) archive la spécification ADR-0005 complétée d'une annexe ADR-0006 ; `contracts/cli.test.ts` fait foi.)*
 - **Boucle différentielle ([`contracts/differentiel.ts`](../FibPolyglotte/contracts/differentiel.ts))** : hors contrat (frontière gardée par `HAR-6`), compare `(code, stdout octet-à-octet, stderr normalisé)` sur 4 dimensions (`grammaire`, `valeurs` jusqu'à `1M` + `10B+1`, `environnement`, `descripteurs` POSIX).
 - **Banc d'essai ([`contracts/bench.ts`](../FibPolyglotte/contracts/bench.ts))** : **10 scénarios** (`10`, `100k`, `1M`, `999999`, `matrix/iterative/all 100k`, `list 10000` en `bin`/`exp`/`none`) + mode A/B apparié alterné en nombre pair (`--contre REF`).
 - **Certification à l'échelle ([`contracts/echelle.ts`](../FibPolyglotte/contracts/echelle.ts), `npm run echelle`)** : streaming `O(1)` RAM sur `1M`, `10M`, `100M`, `1B`, `10B` (`bitlen`, `low64`, `exp7`, `F(2000)`, `mod 10^9+7`, `mod 998244353`, SHA-256 `"FIBC"` v1 inter-langages).
@@ -103,7 +103,8 @@ Les quatre implémentations partagent la même forme structurelle (`parse`, `com
 
 | Dimension | Go ([`go/fib.go`](../FibPolyglotte/go/fib.go)) | Rust ([`rust/src/lib.rs`](../FibPolyglotte/rust/src/lib.rs)) | TypeScript ([`ts/src/fib.ts`](../FibPolyglotte/ts/src/fib.ts)) | Python ([`python/fib.py`](../FibPolyglotte/python/fib.py)) |
 |---|---|---|---|---|
-| **Dépendances prod** | 0 (stdlib `go 1.26+`) | 1 directe (`num-bigint 0.5.1`) + 3 transitives | 0 runtime (`devDependencies`: `@types/node`, `typescript`) | 0 (stdlib pure, `decimal` supprimé) |
+| **Volume mesuré (LOC prod)** | `3 181` LOC (`5` `.go` prod, `29` tests Go) | `3 455` LOC (`src/*.rs` tests inclus, `38` `#[test]`) | `2 973` LOC (`56` tests unitaires TS) | `671` LOC (`35` `def test_`, 100 % `int` pur) |
+| **Dépendances prod** | 0 (stdlib `go 1.26+`) | 1 directe (`num-bigint 0.5.1`) + 3 transitives | 0 runtime (`devDependencies`: `@types/node`, `typescript`) | 0 (stdlib pure, `decimal` / `libmpdec` supprimé) |
 | **Grand entier & échelle `10B`** | `math/big` + **NTT binaire base `2^32`** (2 premiers 64b `P1`/`P2`, CRT 128b sans division, `sync.WaitGroup`, seuil `nttFrom = 1 500 000`) | `num-bigint` + `BinaryTerm(Vec<u64>)` + **NTT binaire base `2^32`** (2 premiers 64b, CRT 128b, `std::thread::scope`, seuil `BINARY_NTT_FROM = 500 000`) | `bigint` + **NTT binaire base `2^26`** (3 premiers 32b radix mixte `{1,3,9}·2^k`, `worker_threads` + `SharedArrayBuffer` paresseux, seuil `NTT_FROM = 8 000 000`) | **100 % `int` natif pur** (Karatsuba `O(N^{1,585})`, sans `decimal.Decimal` ni `gmpy2`, compromis explicite [`ADR-0006`](../FibPolyglotte/docs/adr/0006-elimination-base-10-et-listes-binaires.md)) |
 | **`fast` & `matrix`** | GMP 2 carrés/bit + 1 produit final ; `matrix` symétrique 3 coeffs ; NTT binaire au-delà du seuil | GMP non signé 2 carrés/bit sur place ; `matrix` `QPower { p, q, r }` ; NTT binaire au-delà du seuil | **Lucas** sous `8M` puis **GMP** 2 carrés/bit en NTT binaire base `2^26` (contourne plafond V8 `BigInt` `2^30` bits) | GMP 2 carrés/bit + 1 produit final ; `matrix` symétrique 3 coeffs, 100 % `int` |
 | **Listes `--list` (`<= 100 000`)** | 2 tampons roulants `[]uint64` (`bits.Add64`), zéro alloc/terme, flux `"FIBC"` v1 ou `--exp` tampon 64 Kio | 2 tampons roulants `Vec<u64>` (`add_u64` / `_addcarry_u64`), `BufWriter` 64 Kio | 2 tampons roulants `Uint32Array` base `2^32`, tampon écriture 64 Kio | 2 `int` roulants + `int.to_bytes(L * 8, "little")` natif C sur `sys.stdout.buffer` |
@@ -134,8 +135,8 @@ L'élimination totale de `decimal.Decimal` (`libmpdec` NTT base `10^19`) au prof
 ### Prérequis, discipline et traçabilité
 
 - **Chaînes d'outils vérifiées (Windows 11)** : `go1.27.4`, `rustc 1.99.1` (GNU), `node v26.14.0`, `Python 3.14.10`.
-- **Traçabilité ADR** : **6 ADR** dans [`docs/adr/`](../FibPolyglotte/docs/adr/) (`0001` à `0006`), glossaire [`CONTEXT.md`](../FibPolyglotte/CONTEXT.md), journal [`docs/exploration.md`](../FibPolyglotte/docs/exploration.md) et **89 gardes `PERF-*`** vivantes (les anciens `*/audit.md` ont été purgés en `e3d4869`).
-- **Validation transversale (`tests/`)** : les 4 cibles `poly:{go,rust,ts,py}` sont validées en parité `"FIBC"` v1 et `--exp` `O(1)` contre `FibCPU` et `FibGPU` par [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`).
+- **Traçabilité ADR** : **6 ADR** dans [`docs/adr/`](../FibPolyglotte/docs/adr/) (`0001` à `0006`), glossaire [`CONTEXT.md`](../FibPolyglotte/CONTEXT.md), journal [`docs/exploration.md`](../FibPolyglotte/docs/exploration.md) et **77 gardes `PERF-*` uniques** (`21` Go, `22` Rust, `20` TS, `14` Python ; les anciens `*/audit.md` ont été purgés en `e3d4869`).
+- **Validation transversale (`tests/`) & pilotage Cockpit** : les 4 cibles `poly:{go,rust,ts,py}` sont validées en parité `"FIBC"` v1 et `--exp` `O(1)` contre `FibCPU` et `FibGPU` par [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`), et pilotables via [Web Cockpit](../cockpit/README.md) (`FibPolyExpertView`, pont lecture seule `cockpit/tools/fibpoly_bridge.ts`).
 
 ---
 
@@ -181,5 +182,5 @@ Temps wall-to-wall mesurés en direct sur la même station (Core Ultra 9 275HX, 
 
 - **Coût de duplication ×4** : toute évolution du contrat, d'une borne ou d'une option doit être répliquée et testée quatre fois.
 - **Compromis Python `int` pur (`ADR-0006`)** : sans `decimal.Decimal` ni `gmpy2`, CPython reste en Karatsuba `O(N^{1,585})`, rapide jusqu'à `10M` mais impraticable en suite rapide à `100M`–`10B` (exclu des paliers `high`/`extreme` de `tests/`).
-- **Coût de maintenance des gardes blanches (`89` `PERF-*`)** : couplage aux détails internes (AST `go/parser`, `Function.prototype.toString()`, allocateur global Rust).
-- **Couverture Windows et outillage** : `CLI-V04` et la dimension `descripteurs` sont sautés sous Windows ; aucun analyseur statique (`ruff`/`mypy`) n'est configuré dans `check:py` ; `docs/cas-de-test.md` mérite un alignement final sur `ADR-0006` ; aucune CI GitHub Actions active à la racine du monorepo.
+- **Coût de maintenance des gardes blanches (`77` `PERF-*`)** : couplage aux détails internes (AST `go/parser`, `Function.prototype.toString()`, allocateur global Rust).
+- **Couverture Windows et outillage** : `CLI-V04` et la dimension `descripteurs` sont sautés sous Windows ; aucun analyseur statique (`ruff`/`mypy`) n'est configuré dans `check:py` ; aucune CI GitHub Actions active à la racine du monorepo.

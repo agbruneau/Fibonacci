@@ -7,9 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Convergence 100 % binaire `"FIBC"` v1, notation scientifique $O(1)$ et listes en streaming (2026-12-09)
+
+Alignement complet de `FibCPU` sur le format binaire canonique `"FIBC"` v1 partagé avec `FibPolyglotte` et `FibGPU`, avec retrait intégral des chemins de conversion base 10 et du mode modulaire `--last-digits`.
+
+#### Ajouté
+
+- **Paquet feuille [`internal/fibc`](internal/fibc/)** : codec binaire canonique `"FIBC"` v1 (en-tête 24 octets little-endian, normalisation du limbe de tête, `StreamWriter` tamponné 64 Kio, flux multi-trames). Porte l'architecture vérifiée par `internal/arch_test.go` à **23 paquets (`21` de production) et 48 arêtes d'import exactes** (`132` fichiers `.go` prod / `24 047` LOC, `140` fichiers test / `37 228` LOC, `943` tests, `54` benchmarks, `6` fuzzers).
+- **Notation scientifique $O(1)$ (`scientific.go`)** : formatage exact à arrondi half-to-even (`-precision 1..34`, défaut `7`, zéro `float64`) utilisé par `-format sci`, `-c`, `-v` et `-d` jusqu'à `10B+` sans conversion base 10.
+- **Modes listes et plages en streaming (`-list`, `-range`, `-format none|bin|sci`)** : calcul de `0..N`, de plages contiguës `A..B` (1 seul Fast Doubling initial + additions en place sur 2 tampons roulants, $O(B)$ RAM) et d'indices arbitraires `n1,n2,...`.
+
+#### Supprimé (rupture)
+
+- **Conversion décimale et mode modulaire base 10** : suppression de `internal/bigfft/decimal.go` (`FormatDecimalFast`), des relais `internal/fibonacci/decimal.go` et `internal/orchestration/decimal.go`, de `internal/fibonacci/modular.go` (`FastDoublingMod`), du drapeau `--last-digits` (`-last-digits`) et de sa cible de fuzzing `FuzzFastDoublingMod` (ramenant le module de 7 à **6 fuzzers**).
+
 ### Audit exhaustif, mise à l'échelle `F(10B)` et banc `FibCPU` vs `FibGPU` (2026-12-08)
 
-Campagne de **112 constats** (`30` `bigfft` + `25` `fib-engine` + `43` `app-cli-runtime` + `14` revue/certification `REV-01..14`), documentée dans [`docs/audits/audit-et-bench-2026-12-08.md`](docs/audits/audit-et-bench-2026-12-08.md) et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`a3e9b13` → `5b93e9a`). Les 47 arêtes d'`internal/arch_test.go` et l'isolation monorepo (`0` fichier hors `FibCPU/`) sont strictement conservées.
+Campagne de **112 constats** (`30` `bigfft` + `25` `fib-engine` + `43` `app-cli-runtime` + `14` revue/certification `REV-01..14`), documentée dans `docs/audits/audit-et-bench-2026-12-08.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`a3e9b13` → `5b93e9a`). Les 47 arêtes d'`internal/arch_test.go` (portées à 48 lors de la migration `"FIBC"` v1 ci-dessus) et l'isolation monorepo (`0` fichier hors `FibCPU/`) étaient strictement conservées.
 
 #### Performance
 
@@ -29,7 +43,7 @@ Campagne de **112 constats** (`30` `bigfft` + `25` `fib-engine` + `43` `app-cli-
 #### Modifié
 
 - **Baseline `docs/audits/bench-baseline.txt`** rafraîchie via `make bench-baseline` sur `5b93e9a` (`go1.27.4 linux/amd64`, Intel Core Ultra 9 275HX 24 threads).
-- **Documentation** : création de [`docs/audits/audit-et-bench-2026-12-08.md`](docs/audits/audit-et-bench-2026-12-08.md) et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) ; mise à jour de `INDEX.md`, `HISTORY.md`, `PERFORMANCE.md` et `README.md`.
+- **Documentation** : création de `docs/audits/audit-et-bench-2026-12-08.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* et [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) ; mise à jour de `INDEX.md`, `HISTORY.md`, `PERFORMANCE.md` et `README.md`.
 
 #### Vérification
 
@@ -41,8 +55,8 @@ Campagne de **112 constats** (`30` `bigfft` + `25` `fib-engine` + `43` `app-cli-
 
 ### Audit de performance et de profilage 2026-12 (`PERF-00` à `PERF-15`)
 
-Audit [`audit.md`](audit.md) (`ANOM-01` à `ANOM-14`, `REQ-PERF-01` à `REQ-PERF-12`),
-plan [`plan.md`](plan.md) (`PERF-00` à `PERF-15`), décisions `D1`–`D8` dans
+Audit `audit.md` (`ANOM-01` à `ANOM-14`, `REQ-PERF-01` à `REQ-PERF-12`),
+plan `plan.md` (`PERF-00` à `PERF-15`) *(archivés dans l'historique Git, voir [`docs/audits/INDEX.md`](docs/audits/INDEX.md))*, décisions `D1`–`D8` dans
 [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md). Aucune rupture d'option
 CLI, de variable d'environnement ni de code de sortie POSIX ; les 47 arêtes
 d'`internal/arch_test.go` sont strictement conservées (`D3`).
@@ -64,7 +78,7 @@ d'`internal/arch_test.go` sont strictement conservées (`D3`).
   remplace la boucle à 3 produits par 2 carrés par bit intérieur (`executeParallel2`
   au-dessus de `ParallelThreshold`, 4 transformées FFT au lieu de 5) et 1 seul produit
   au bit final `i == 0` quelle que soit la parité de $n$ (3 transformées FFT). Duel
-  ABBA archivé dans [`docs/audits/bench-takahashi-2026-12.txt`](docs/audits/bench-takahashi-2026-12.txt) :
+  ABBA archivé dans `docs/audits/bench-takahashi-2026-12.txt` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* :
   `FFTBased/10M-2` `−24,03 %` ($p=0{,}000$), `FastDoubling/10M-2` `−15,93 %` ($p=0{,}002$),
   `FastDoubling/100M-2` `−23,76 %` ($p=0{,}000$), `FFTBased/100M-2` `−21,06 %` ($p=0{,}000$),
   `FastDoubling/1M-2` `−7,61 %` ($p=0{,}001$), mono-cœur `−21,23 %` geomean, zéro
@@ -82,7 +96,7 @@ d'`internal/arch_test.go` sont strictement conservées (`D3`).
   de $\Theta(n^{\log_2 3})$ à **$O(n \log n \log \log n)$** (`BenchmarkFermatRecursiveVsKaratsuba` :
   `1,81×` à `n=2048`, `2,84×` à `n=3328`, `3,83×` à `n=8192`, `5,80×` / `6,10×` à `n=16384`).
 - **`DefaultFFTThreshold` abaissé de `500_000` à `220_000` bits (`PERF-14`, `ANOM-07`)** :
-  balayage ABBA [`docs/audits/bench-fft-threshold-2026-12.txt`](docs/audits/bench-fft-threshold-2026-12.txt) —
+  balayage ABBA `docs/audits/bench-fft-threshold-2026-12.txt` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* —
   `FastDoubling/1M` **`−40,81 %`** multi-cœur ($p=0{,}000$) et **`−25,92 %`** mono-cœur,
   `FastDoubling/700K` `−30,79 %`, `MatrixExp/1M` `−14,93 %`, `MatrixExp/10M` `−18,42 %`,
   zéro régression de latence ; `estimateFFTThresholdForHeuristic` aligné à `220_000` bits
@@ -114,7 +128,7 @@ d'`internal/arch_test.go` sont strictement conservées (`D3`).
   parallèle sur `bigfft.MulTo`/`SqrTo`), relayés sans nouvelle arête d'import par
   `fibonacci/decimal.go` → `orchestration/decimal.go` → `cli/display.go` ; `scientificNotation`
   sur `[7]byte` pile ; déduplication de `-o` dans `app/calculate.go` et tampon `bufio` 256 Kio.
-  Mesuré dans [`docs/audits/mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt) :
+  Mesuré dans `docs/audits/mem-baseline-2026-12.txt` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* :
   `-algo fast -d` (sans `-c`) prend **`0,088 s`** à F(10M) (`+7 ms` vs `0,081 s` nu) et
   **`0,892 s`** à F(100M) (`+10 ms` vs `0,882 s` nu), et `-d -o` à F(10M) **`0,759 s`**
   (parité SHA-256 exacte avec `-q`).
@@ -125,7 +139,7 @@ d'`internal/arch_test.go` sont strictement conservées (`D3`).
   pour $K \le 18$, réductions linéaires + échanges de pointeurs `big.Int`, réduction de
   Barrett sur `bigfft` pour $K > 50\,000$) ; `GMPCalculator` passé à Takahashi 2 carrés +
   échanges de pointeurs + `Clear()` (`3,730 ms` @ 1M / `53,43 ms` @ 10M, `−45 %`,
-  [`docs/audits/bench-gmp-2026-12.txt`](docs/audits/bench-gmp-2026-12.txt)).
+  `docs/audits/bench-gmp-2026-12.txt` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))*).
 - **Profil PGO régénéré (`PERF-15`, `ANOM-14`, `ADR-0015 D7`)** : `cmd/fibcalc/default.pgo`
   reconstruit sur l'arbre finalisé (`411,16 s` d'échantillons CPU ; vérification ABBA CLI
   `-pgo=off` vs `-pgo=auto` : geomean **`−3,02 %`**, `100M` `−1,83 %` $p=0{,}004$, 0 régression).
@@ -137,7 +151,7 @@ d'`internal/arch_test.go` sont strictement conservées (`D3`).
   `max(3×Sys, 2×EstimateMemoryUsage(n).TotalBytes)` protégé contre le débordement ;
   respect strict d'un `GOMEMLIMIT` utilisateur explicite ; `runtime.GC()` synchrone en
   sortie limité au seul mode `GCModeAggressive`. Vérifié à **`gc_cycles=0`** sous
-  `--algo all -log-level debug` à F(10M) et F(100M) ([`mem-baseline-2026-12.txt`](docs/audits/mem-baseline-2026-12.txt)).
+  `--algo all -log-level debug` à F(10M) et F(100M) (`mem-baseline-2026-12.txt`, historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md)).
 - **TUI sans pauses STW périodiques (`PERF-06`, `ANOM-12`)** : `internal/tui/commands.go`
   lit désormais `runtime/metrics` au lieu de `runtime.ReadMemStats` toutes les 500 ms.
 - **Estimateurs et barrière de pré-chauffage `bigfft` (`PERF-02`, `ANOM-01`, `02`, `05`)** :
@@ -290,7 +304,7 @@ Audit du 2026-11-07 (dépôt `agbruneau/Fibonacci`, go1.27.3 windows/amd64) :
 
 ### Exécution du plan de l'évaluation académique du 2026-09-15
 
-Plan [`plan-evaluation-2026-09-15.md`](docs/audits/plan-evaluation-2026-09-15.md),
+Plan `docs/audits/plan-evaluation-2026-09-15.md` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))*,
 décisions D1–D8 dans [ADR-0013](docs/adr/0013-evaluation-2026-09-decisions.md).
 Majeure : le drapeau `-dynamic-thresholds` et la variable
 `FIBCALC_DYNAMIC_THRESHOLDS` disparaissent (D7).
@@ -306,7 +320,7 @@ Majeure : le drapeau `-dynamic-thresholds` et la variable
   une branche par itération. `arch_test.go` passe à six règles, le graphe
   d'imports de 48 à 45 arêtes. ADR-0001 est remplacé par ADR-0013. Mesure de la
   suppression contre `main@93af525` :
-  [`bench-dtm-removal-2026-09.txt`](docs/audits/bench-dtm-removal-2026-09.txt) —
+  `docs/audits/bench-dtm-removal-2026-09.txt` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))* —
   sec/op neutre une fois l'ordre équilibré, allocations de `FastDoubling/1M`
   −21,9 % (le `Options` réduit ne s'échappe plus sur le tas à chaque pas).
 
@@ -321,9 +335,9 @@ Majeure : le drapeau `-dynamic-thresholds` et la variable
 - **Bibliographie vérifiée** [`docs/REFERENCES.md`](docs/REFERENCES.md) (EVAL-06) :
   15 entrées, chaque DOI résolu et contrôlé sur Crossref le 2026-09-23.
 - **Mesures archivées** : courbe d'échelle 100K → 100M
-  ([`bench-scale-2026-09.txt`](docs/audits/bench-scale-2026-09.txt), EVAL-09) et
-  référence GMP ([`bench-gmp-2026-09.txt`](docs/audits/bench-gmp-2026-09.txt),
-  EVAL-07). À F(1M), `fast` et la boucle GMP ne se distinguent pas ; à F(10M),
+  (`docs/audits/bench-scale-2026-09.txt`, EVAL-09) et
+  référence GMP (`docs/audits/bench-gmp-2026-09.txt`,
+  EVAL-07) *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))*. À F(1M), `fast` et la boucle GMP ne se distinguent pas ; à F(10M),
   `fast` est 23 % plus rapide en temps écoulé, mais parallèle contre séquentiel.
 - **Test au-dessus du seuil FFT par défaut (EVAL-13)** : n = 1 500 000 ; le test à
   n = 1 000 000 qui prétendait couvrir la branche FFT ne l'atteignait pas
@@ -426,7 +440,7 @@ Majeure : le drapeau `-dynamic-thresholds` et la variable
 Audit du dépôt à l'aune de Saeed Shahsavan, *Building Enterprise Projects with
 Go* (Apress 2026, 20 chapitres lus intégralement), puis exécution des 33 tâches
 de son plan, les deux optionnelles comprises. Rapport et suivi :
-[`docs/audits/audit-2026-09-livre.md`](docs/audits/audit-2026-09-livre.md).
+`docs/audits/audit-2026-09-livre.md` *(historique Git, [`docs/audits/INDEX.md`](docs/audits/INDEX.md))*.
 Décisions : [ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md).
 
 Verdict de l'audit : le projet dépasse le livre sur le modèle d'erreurs, la

@@ -546,7 +546,7 @@
         name: "cockpit/",
         badge: "Go · React",
         pill: "pill-cpu",
-        role: "Interface locale 127.0.0.1 sécurisée (X-Cockpit-Token, os.Root, ordonnanceur 5 verrous, flux SSE).",
+        role: "Interface locale Black Dark Blueprint (127.0.0.1, 7/12 vues, 42 REST + 2 SSE, os.Root, 102 Vitest + 11 E2E).",
         stats: cockpit ? cockpit.analyzedFiles + " fichiers Go · " + cockpit.modules + " modules · " + cockpit.edges + " arêtes" : "",
         docId: "lifecycle",
         action: "Cycle de vie job"

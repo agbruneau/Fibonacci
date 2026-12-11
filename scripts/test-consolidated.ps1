@@ -1,22 +1,22 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Lance la suite de tests consolidée du monorepo Fibonacci (FibCPU, FibPolyglotte, FibGPU).
+    Runs the consolidated test suite for the Fibonacci monorepo (FibCPU, FibPolyglotte, FibGPU).
 .DESCRIPTION
-    Exécute le module Go tests/ en local uniquement (garantie stricte 0 CU, aucun appel Google Colab).
-    Compatible Windows PowerShell 5.1 et PowerShell 7+.
+    Executes the local Go tests/ module only (strict 0 CU guarantee, no Google Colab calls).
+    Compatible with Windows PowerShell 5.1 and PowerShell 7+. Pure 7-bit ASCII.
 .PARAMETER Tier
-    Palier de tests hautes valeurs : standard (défaut), high ou extreme.
+    High-value test tier: standard (default), high, or extreme.
 .PARAMETER Package
-    Paquet Go à exécuter dans tests/ (défaut : ./...).
+    Go package pattern to execute inside tests/ (default: ./...).
 .PARAMETER Short
-    Transmet -short à go test pour un passage rapide.
+    Passes -short to go test for a fast smoke run.
 .PARAMETER NoBuild
-    Définit FIB_AUTO_BUILD=0 afin d'éviter la recompilation automatique des binaires.
+    Sets FIB_AUTO_BUILD=0 to reuse existing compiled binaries.
 .PARAMETER Report
-    Chemin optionnel du rapport (JSON/Markdown) transmis via FIB_REPORT_PATH.
+    Optional report file path (JSON/Markdown) passed via FIB_REPORT_PATH.
 .PARAMETER Filter
-    Expression régulière optionnelle transmise à go test -run.
+    Optional regular expression passed to go test -run.
 #>
 [CmdletBinding()]
 param(
@@ -37,7 +37,7 @@ param(
 try {
     [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 } catch {
-    # Hôte non interactif sans handle console : ignorer.
+    # Non-interactive host without console handle: ignore.
 }
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'Stop'
@@ -47,13 +47,13 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $TestsDir = Join-Path $RepoRoot 'tests'
 
 if (-not (Test-Path (Join-Path $TestsDir 'go.mod'))) {
-    Write-Host "ERREUR : module Go introuvable dans $TestsDir (go.mod absent)." -ForegroundColor Red
+    Write-Host "ERROR: Go module not found in $TestsDir (go.mod missing)." -ForegroundColor Red
     exit 1
 }
 
 $goCmd = Get-Command go -ErrorAction SilentlyContinue
 if ($null -eq $goCmd) {
-    Write-Host "ERREUR : outil 'go' introuvable dans PATH (Go 1.26+ requis)." -ForegroundColor Red
+    Write-Host "ERROR: 'go' tool not found in PATH (Go 1.26+ required)." -ForegroundColor Red
     exit 1
 }
 
@@ -64,7 +64,7 @@ switch ($Tier) {
     default    { $Timeout = '5m' }
 }
 
-# Résoudre un chemin de rapport relatif par rapport au répertoire courant de l'appelant.
+# Resolve a relative report path against the caller working directory.
 $ResolvedReport = ''
 if (-not [string]::IsNullOrWhiteSpace($Report)) {
     if ([System.IO.Path]::IsPathRooted($Report)) {
@@ -74,7 +74,7 @@ if (-not [string]::IsNullOrWhiteSpace($Report)) {
     }
 }
 
-# Sauvegarder l'état des variables d'environnement pour les restaurer en sortie.
+# Save environment variables to restore them on exit.
 $hadTier = Test-Path Env:FIB_TEST_TIER
 $prevTier = if ($hadTier) { $env:FIB_TEST_TIER } else { $null }
 $hadAutoBuild = Test-Path Env:FIB_AUTO_BUILD
@@ -98,20 +98,20 @@ try {
 
     $goVersion = (& go env GOVERSION 2>$null)
     if ([string]::IsNullOrWhiteSpace($goVersion)) {
-        $goVersion = 'inconnu'
+        $goVersion = 'unknown'
     }
 
-    $reportDisplay = if (Test-Path Env:FIB_REPORT_PATH) { $env:FIB_REPORT_PATH } else { '(désactivé)' }
-    $filterDisplay = if (-not [string]::IsNullOrWhiteSpace($Filter)) { $Filter } else { '(aucun)' }
-    $shortDisplay = if ($Short) { 'oui (-short)' } else { 'non' }
+    $reportDisplay = if (Test-Path Env:FIB_REPORT_PATH) { $env:FIB_REPORT_PATH } else { '(disabled)' }
+    $filterDisplay = if (-not [string]::IsNullOrWhiteSpace($Filter)) { $Filter } else { '(none)' }
+    $shortDisplay = if ($Short) { 'yes (-short)' } else { 'no' }
 
     Write-Host "========================================================================" -ForegroundColor Cyan
-    Write-Host " Suite de tests consolidée Fibonacci (FibCPU / FibPolyglotte / FibGPU)" -ForegroundColor Cyan
+    Write-Host " Fibonacci Consolidated Test Suite (FibCPU / FibPolyglotte / FibGPU)" -ForegroundColor Cyan
     Write-Host "------------------------------------------------------------------------" -ForegroundColor Cyan
-    Write-Host " Garantie 0 CU   : exécution 100 % locale (aucun appel Google Colab)" -ForegroundColor Green
-    Write-Host " Palier (tier)   : $Tier (timeout $Timeout)"
+    Write-Host " 0 CU Guarantee  : 100% local execution (no Google Colab calls)" -ForegroundColor Green
+    Write-Host " Tier            : $Tier (timeout $Timeout)"
     Write-Host " Go              : $goVersion"
-    Write-Host " Paquet          : $Package | Short : $shortDisplay | Filtre : $filterDisplay"
+    Write-Host " Package         : $Package | Short : $shortDisplay | Filter : $filterDisplay"
     Write-Host " FIB_TEST_TIER   : $($env:FIB_TEST_TIER)"
     Write-Host " FIB_AUTO_BUILD  : $($env:FIB_AUTO_BUILD)"
     Write-Host " FIB_REPORT_PATH : $reportDisplay"

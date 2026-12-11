@@ -6,7 +6,7 @@
 #   - there is no step 3b: the `-tags gmp` build/vet/test that check.sh runs
 #     when the libgmp headers are present has no counterpart here.
 # The race detector is no longer a difference: step 3 probes for CGO and a C
-# compiler and enables -race when both are present (verified 2026-09-03: all 22
+# compiler and enables -race when both are present (verified: all 23
 # packages pass -race on a Windows host with a toolchain installed). The header
 # used to assert flatly that Windows could not run it, which was a statement
 # about one machine's setup dressed up as a platform limitation.
@@ -16,16 +16,16 @@
 #   2. go vet ./...
 #   3. go test -shuffle=on -count=1 -coverprofile ./...  (with -race when the
 #      host has CGO and a C compiler; coverage floor derived from this run)
-#   4. golangci-lint run ./...  (HARD — see below)
+#   4. golangci-lint run ./...  (HARD -- see below)
 #   5. coverage floor (>= 90% on the module total)
-#   6. govulncheck ./...  (HARD — audit DEP-01 / SEC-01)
+#   6. govulncheck ./...  (HARD -- audit DEP-01 / SEC-01)
 #
 # -shuffle=on randomizes test order within each package (audit TST-03). A
 # failure that appears only under shuffling is a real finding: the test depends
 # on hidden shared state. -count=1 disables the result cache.
 #
 # Lint behaviour (changed by audit GATE-01, 2026-09-03): golangci-lint is now
-# part of the HARD gate. It previously ran "soft" — findings and even outright
+# part of the HARD gate. It previously ran "soft" -- findings and even outright
 # execution failures were printed, then the script wrote "Overall: PASS" and
 # exited 0. That masked a total loss of static analysis: the pinned v1.64.8
 # binary could not analyze the module under a go1.27 toolchain (export data
@@ -35,7 +35,7 @@
 #
 # Tool versions are NOT installed by hand any more (audit PRO-02): they live in
 # scripts/tools.env and are invoked with `go run <pkg>@<version>`, which rebuilds
-# them with the current Go toolchain. That closes the GATE-01 failure class — an
+# them with the current Go toolchain. That closes the GATE-01 failure class -- an
 # installed binary compiled against an older Go silently stops working, which is
 # what happened to golangci-lint in 2026-09 and to govulncheck, gosec and
 # staticcheck all at once on 2026-09-07.
@@ -44,11 +44,11 @@
 #   1. .golangci.yml, in two distinct sections:
 #      - linters.exclusions.rules (revive stutter, staticcheck SA1019, SA6002 in
 #        bigfft pools, three named gocyclo overages, and the _test.go
-#        relaxations — which since the v2 migration also cover noctx, whose
+#        relaxations -- which since the v2 migration also cover noctx, whose
 #        os/exec check the e2e suites trip deliberately);
-#      - linters.settings.gosec.excludes, which is where G104 and G115 live —
+#      - linters.settings.gosec.excludes, which is where G104 and G115 live --
 #        NOT in exclusions.rules;
-#   2. in-source annotations, which .golangci.yml does not list at all —
+#   2. in-source annotations, which .golangci.yml does not list at all --
 #      inline //nolint directives (gocognit in bigfft/fft_recursion.go,
 #      gocritic in cli/completion/bash.go, fibonacci/common.go and
 #      fibonacci/fibonacci_property_test.go, unparam in fibonacci/fft.go) plus
@@ -146,7 +146,7 @@ Set-Location $RepoRoot
 
 $CoverageFloor = 90.0
 
-# Pinned tool versions — same file check.sh, the Makefile and the CI read.
+# Pinned tool versions -- same file check.sh, the Makefile and the CI read.
 # Format is KEY=value, one per line, '#' comments; parse it rather than
 # duplicating the versions here.
 $ToolsEnv = @{}
@@ -225,7 +225,7 @@ Invoke-HardStep -Name "go build ./..." -Action { go build ./... }
 # 2. Vet
 Invoke-HardStep -Name "go vet ./..." -Action { go vet ./... }
 
-# 3. Tests + coverage — single run, one profile
+# 3. Tests + coverage -- single run, one profile
 # Note: pass the flag value as a separate argument. PowerShell 7 mis-parses the
 # "-coverprofile=coverage.out" form (it splits on '=' and treats ".out" as a
 # package), so the equals form is intentionally avoided here.
@@ -251,7 +251,7 @@ $testLabel = if ($raceArgs.Count -gt 0) {
 }
 Invoke-HardStep -Name $testLabel -Action { go test @raceArgs -shuffle=on -count=1 -coverprofile coverage.out ./... }
 
-# 4. Lint (HARD — GATE-01). Built from source at the pinned version, so there is
+# 4. Lint (HARD -- GATE-01). Built from source at the pinned version, so there is
 # no PATH binary that can go stale against the toolchain.
 Write-Step "golangci-lint run ./... ($($ToolsEnv['GOLANGCI_LINT']))"
 go run $ToolsEnv['GOLANGCI_LINT'] run ./...
@@ -268,10 +268,10 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host "OK: golangci-lint" -ForegroundColor Green
 
-# 5. Coverage floor (>= 90% on the module total) — derived from the profile above
+# 5. Coverage floor (>= 90% on the module total) -- derived from the profile above
 Test-CoverageFloor
 
-# 6. Vulnerability scan (HARD — audit DEP-01 / SEC-01). govulncheck reports only
+# 6. Vulnerability scan (HARD -- audit DEP-01 / SEC-01). govulncheck reports only
 # vulnerabilities the code can actually reach, so a finding here is actionable.
 Write-Step "govulncheck ./... ($($ToolsEnv['GOVULNCHECK']))"
 go run $ToolsEnv['GOVULNCHECK'] ./...

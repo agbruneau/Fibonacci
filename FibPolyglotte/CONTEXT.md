@@ -1,6 +1,8 @@
 # Fib
 
-Calcul exact des termes de la suite de Fibonacci, réalisé quatre fois (Go, Rust, TypeScript, Python) derrière un même contrat, pour explorer des pratiques d'ingénierie assistée par agents.
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](README.md) › **`CONTEXT.md` (ici)** · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
+
+Calcul exact des termes de la suite de Fibonacci, réalisé quatre fois (Go, Rust, TypeScript, Python) derrière un même contrat 100 % binaire (`"FIBC"` v1, [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)), pour explorer des pratiques d'ingénierie assistée par agents.
 
 ## Suite et termes
 
@@ -17,8 +19,16 @@ Le nombre F(n) à un indice donné, toujours un entier exact.
 _Avoid_ : valeur, résultat, nombre
 
 **Liste** :
-Les termes F(0) à F(N), dans l'ordre des indices.
+Une suite finie de termes demandée par `--list` en streaming `O(N)` RAM : préfixe `0..N` (`--list N`), plage contiguë `A..B` (`--list A..B`, initialisée en `O(log A)`), ou liste d'indices arbitraires (`--list n1,n2,...`), émise en trames `"FIBC"` v1 concaténées (`--format bin`), en notation exponentielle (`--exp`) ou sans sortie (`--format none`), avec borne `MAX_LIST = 100 000` (ADR-0006).
 _Avoid_ : suite (réservé à la suite infinie), séquence, préfixe
+
+**`"FIBC"` v1** :
+Le format binaire canonique little-endian par défaut sur `stdout` (partagé avec `FibCPU` et `FibGPU`) : en-tête fixe de 24 octets (`"FIBC"`, `version = 1`, `n`, `bitlen`) suivi de `⌈bitlen / 64⌉` limbs `uint64_le` normalisés sans zéro de tête (ADR-0006).
+_Avoid_ : sortie décimale brute, format texte par défaut
+
+**Format exponentiel (`--exp` / `--format exp`)** :
+La représentation humaine ASCII `O(1)` sur demande (`--precision P` de `1` à `34`, défaut `7`), arrondie half-to-even en arithmétique entière pure sans `float64` ni conversion base 10 complète (ADR-0006).
+_Avoid_ : float64, notation approximative
 
 **Borne** :
 Le plus grand indice accepté, plus bas pour une liste que pour un terme seul.
@@ -57,8 +67,8 @@ _Avoid_ : divergence, bug
 ## Vérification
 
 **Oracle** :
-La table de référence des termes F(0) à F(2000), produite hors de toute implémentation et vérifiée par la définition de la suite. Elle coïncide avec la suite A000045 de l'OEIS.
-_Avoid_ : golden, fixture, valeurs attendues
+La table binaire canonique `contracts/oracle.fibc` (2 001 trames `"FIBC"` v1 pour F(0) à F(2000), générée en virgule fixe binaire par `contracts/generer_oracle.py` sans `decimal` et vérifiée par la définition de la suite). Elle coïncide avec la suite A000045 de l'OEIS.
+_Avoid_ : golden, fixture, valeurs attendues, `b000045.txt`
 
 **Contrat** :
 Le comportement observable que les quatre implémentations doivent partager à l'octet près : sorties, erreurs et codes de sortie.

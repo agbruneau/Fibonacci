@@ -1,9 +1,6 @@
 # Internal Dependency Graph
 
-The module's 47 direct internal imports, one per edge — no more, no fewer. The `go list`
-pipeline that establishes this set equality is in the
-[validation record](./validation/validation-report.md#layer-tightness--dependency-direction)
-(run on 2026-10-10, empty `diff`).
+The module's **48 direct internal imports** across **23 packages** (`21` production, including the `internal/fibc` leaf), one per edge — no more, no fewer. Enforced mechanically by `internal/arch_test.go` (`TestArchitectureLayering`) and reproducible via the `go list` pipeline in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction).
 
 ```mermaid
 flowchart LR
@@ -46,6 +43,7 @@ flowchart LR
         ui["internal/ui"]
         testutil["internal/testutil"]
         clock["internal/clock<br/>High-resolution timing"]
+        fibc["internal/fibc<br/>FIBC v1 binary codec"]
     end
 
     main --> app
@@ -91,6 +89,7 @@ flowchart LR
     cli --> config
     cli --> progress
     cli --> calib
+    cli --> fibc
 
     tui --> format
     tui --> metrics

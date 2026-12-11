@@ -1,6 +1,6 @@
 # Fibonacci
 
-> **Monorepo `agbruneau/Fibonacci` (ici)** · [Architecture globale](architecture/README.md) · [Atlas interactif (`architecture/atlas/`)](architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md) · [`cockpit/` (Web Cockpit)](cockpit/) · [`tests/` (Suite consolidée)](tests/README.md)
+> **Monorepo `agbruneau/Fibonacci` (ici)** · [Architecture globale](architecture/README.md) · [Atlas interactif (`architecture/atlas/`)](architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](FibCPU/README.md) · [`FibPolyglotte/` (Fib)](FibPolyglotte/README.md) · [`FibGPU/`](FibGPU/README.md) · [`cockpit/` (Web Cockpit)](cockpit/README.md) · [`tests/` (Suite consolidée)](tests/README.md)
 
 Trois laboratoires d'expérimentation qui prennent un problème volontairement simple, calculer F(n), comme banc d'essai : la réponse est exactement vérifiable, plusieurs algorithmes se comparent entre eux, et le coût grandit avec n, si bien que tout écart de conception se mesure.
 
@@ -83,33 +83,34 @@ Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance ex
 
 ## Web Cockpit (`cockpit/`)
 
-Interface Web locale (`github.com/agbruneau/Fibonacci/cockpit`) pilotant les trois laboratoires, la suite consolidée et la documentation d'architecture depuis un binaire Go `1.26+` embarquant une SPA React `19` (`-tags embed_ui`), servie exclusivement sur la boucle locale `127.0.0.1:8765` en **`0 CU` local par défaut** (Google Colab opt-in).
+Interface Web locale (`github.com/agbruneau/Fibonacci/cockpit`, **20 paquets Go**, **42 routes REST + 2 SSE** + `/architecture-docs/*` + SPA) pilotant les trois laboratoires, la suite consolidée et la documentation d'architecture depuis un binaire Go `1.26+` embarquant une SPA React `19` (`-tags embed_ui`), servie exclusivement sur la boucle locale `127.0.0.1:8765` en **`0 CU` local par défaut** (Google Colab opt-in).
 
-- **7 vues intégrées** : `1 Tableau de bord` (`g d`), `2 Studio` (`g s`), `3 Experts` (`g e`), `4 Benchmarks` (`g b`), `5 Conformité & .fibc` (`g i`), `6 Historique` (`g h`) et **`7 Architecture`** (`g a`, exposant l'[Atlas interactif](architecture/atlas/index.html) sur `/architecture-docs/index.html` et le manifeste via `GET /api/v1/docs/architecture`).
+- **Design system « Black Dark Blueprint » & Modern Web Guidance** : **7 feuilles CSS en 7 `@layer`**, accessibilité **WCAG AA** (`>= 4.5:1`), **WCAG 1.4.11** (`>= 3.0:1`) et thème haut contraste **WCAG AAA** (`>= 7.0:1`, `high-contrast` synchronisé avec l'Atlas), hors ligne strict, **`0` style inline JSX** (`style={{...}}`) et **`0` suppression de lint** — politique complète dans [`AGENTS.md`](AGENTS.md).
+- **7 vues intégrées (`12` vues fonctionnelles)** : `1 Tableau de bord` (`g d`), `2 Studio` (`g s`), `3 Experts` (`g e` : onglets `FibCPU`, `FibGPU Local`, `FibGPU Colab`, `FibPolyglotte`), `4 Benchmarks` (`g b`), `5 Conformité & .fibc` (`g i` : `Suites tests/`, `Identités`, `Labo sci`, `Inspecteur .fibc` multi-trames), `6 Historique` (`g h`) et **`7 Architecture`** (`g a`, exposant l'[Atlas interactif](architecture/atlas/index.html) sur `/architecture-docs/index.html` et le manifeste via `GET /api/v1/docs/architecture`).
 - **Prérequis** : Go 1.26+ et Node.js / npm (compilation automatique de `cockpit/web/`).
-- **Démarrage (`127.0.0.1:8765`, `0 CU`, persistance `jsonl` par défaut ou `sqlite`)** :
-  - Windows : `.\scripts\cockpit.ps1` (`-Build` pour compiler sans lancer, `-NoOpen`, `-Port <N>`, `-Store jsonl|sqlite`)
-  - Linux / WSL2 / macOS : `bash scripts/cockpit.sh` (`--build`, `--no-open`, `--port <N>`, `--store jsonl|sqlite`)
+- **Démarrage (`127.0.0.1:8765`, `0 CU`, persistance `jsonl` `.bak` par défaut ou `sqlite` WAL)** :
+  - Windows : `.\scripts\cockpit.ps1` (`-Build`, `-Rebuild`, `-NoOpen`, `-Port <N>`, `-Store jsonl|sqlite`, `-DataDir <path>`, `-Dev`, `-DevOrigin <url>`)
+  - Linux / WSL2 / macOS : `bash scripts/cockpit.sh` (`--build`, `--rebuild`, `--no-open`, `--port <N>`, `--store jsonl|sqlite`, `--data-dir <path>`, `--dev`, `--dev-origin <url>`)
 - **Sécurité (`SEC-NET` / `SEC-EXEC` / `SEC-FS` / `SEC-CU`)** :
-  - `SEC-NET` : écoute IPv4 strictement sur `127.0.0.1` (`--addr` / `--allow-remote` refusés), validation `Host`/`Origin`/`Sec-Fetch-Site`, jeton 256 bits `X-Cockpit-Token` + tickets de téléchargement à usage unique (30 s), CSP stricte (`connect-src 'none'` sur `/architecture-docs/*`).
+  - `SEC-NET` : écoute IPv4 strictement sur `127.0.0.1` (`--addr` / `--allow-remote` refusés), validation `Host`/`Origin`/`Sec-Fetch-Site`, jeton 256 bits `X-Cockpit-Token` + tickets de téléchargement à usage unique (30 s), CSP stricte (`style-src 'self'` sur `/`, `connect-src 'none'` sur `/architecture-docs/*`).
   - `SEC-EXEC` : zéro invocation shell dynamique (`cmd /c`, `powershell -Command`, `bash -lc`, `sh -c`), vérifié par AST ([`cockpit/internal/invariants_test.go`](cockpit/internal/invariants_test.go)).
-  - `SEC-FS` : confinement par `os.Root` + rejet des liens symboliques (`Lstat` / `os.SameFile`) sur `architecture/atlas/` et les exports, interdiction de suppression directe de `.build/revisions`.
-  - `SEC-CU` : isolation AST garantissant `0 CU` sur les paquets locaux (`TestZeroCULocalPaths`), Google Colab strictement opt-in avec garde budgétaire et `stop-all`.
-- **Vérification locale** : `make check` dans [`cockpit/`](cockpit/) (`go vet`, `go test -race ./...`, `tsc --noEmit`, `vitest`).
+  - `SEC-FS` : confinement par `os.Root` + rejet des liens symboliques (`Lstat` / `os.SameFile`) sur `architecture/atlas/` et les exports (`architecture/presentation.html` strictement hors `os.Root`), interdiction de suppression directe de `.build/revisions`.
+  - `SEC-CU` : isolation AST garantissant `0 CU` sur les paquets locaux (`TestZeroCULocalPaths`), Google Colab strictement opt-in avec double barrière, garde budgétaire et `stop-all`.
+- **Vérification locale (`0 CU`)** : `make check` dans [`cockpit/`](cockpit/) (`go vet -tags embed_ui`, `go test -race -tags embed_ui ./...` sur 19 paquets de tests, `tsc --noEmit`, **19 suites / 102 tests Vitest**) et `make test-e2e` (**4 specs / 11 tests Playwright E2E**).
+- **Documentation** : [`cockpit/README.md`](cockpit/README.md) et [`AGENTS.md`](AGENTS.md).
 
 ## Organisation
 
 ```text
 Fibonacci/
 ├── README.md           vue d'ensemble et navigation du monorepo
+├── AGENTS.md           politique Browser Support, Black Dark Blueprint & garde-fous frontend
 ├── LICENSE             Apache 2.0, pour tout le dépôt
 ├── NOTICE              droits d'auteur et code tiers
-├── .gitignore          ignore les sorties de travail locales `.archify/`
-├── .agents/            skills locaux du dépôt (`archify`, `archify-pr`)
-├── skills-lock.json    verrouillage d'intégrité (SHA-256) des skills locaux
-├── architecture/       document d'architecture de solution (SAD condensé, exhaustif MD/PDF, fiches et présentation HTML)
+├── .gitignore          règles d'exclusion locales (`.archify/`, artefacts temporaires, tests)
+├── architecture/       document d'architecture de solution (SAD condensé, SAD exhaustif MD & PDF, fiches et présentation HTML)
 │   └── atlas/          portail Web interactif hors ligne (5 diagrammes Archify + 5 diagnostics Code Analysis)
-├── cockpit/            Web Cockpit local (backend Go 1.26, 40 routes REST + 2 SSE, SPA React 19 embarquée `-tags embed_ui`)
+├── cockpit/            Web Cockpit local (README.md, 20 paquets Go, 42 routes REST + 2 SSE, SPA React 19 Black Dark Blueprint `-tags embed_ui`)
 ├── FibCPU/             FibCalc (README.md, docs/architecture/README.md) — issu de agbruneau/FiboGo
 ├── FibPolyglotte/      Fib (README.md, contracts/README.md) — issu de agbruneau/FiboPolyGlotte
 ├── FibGPU/             FibGPU (README.md) — accélération CPU AVX2 (FLINT 3.6.0) et GPU CUDA

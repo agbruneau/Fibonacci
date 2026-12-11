@@ -1,5 +1,7 @@
 # Suite de tests consolidée (`tests/`)
 
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/` (Web Cockpit)](../cockpit/README.md) · **`tests/` (ici)**
+
 Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance externe) qui valide la conformité, la parité binaire exacte et les hautes valeurs des trois approches du monorepo : [`FibCPU/`](../FibCPU/), [`FibPolyglotte/`](../FibPolyglotte/) et [`FibGPU/`](../FibGPU/).
 
 > **Garantie stricte `0 CU` :** la suite s'exécute à 100 % en local (Windows natif et WSL2). Aucun test n'appelle `fibgpu colab` ni Google Colab.

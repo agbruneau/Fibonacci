@@ -7,12 +7,10 @@ combines unit tests, golden file validation, fuzz targets replayed as seed
 regression tests on every gate plus scheduled/manual mutation fuzzing (see
 [Fuzz Testing](#fuzz-testing)), property-based
 testing, panic-contract testing, an architecture-layering gate, benchmark
-testing, and end-to-end testing. The test suite spans 134 test files across the
-22 packages (2026-11-07; recount with `git ls-files '*_test.go' | wc -l` rather
-than trusting the figure — `git ls-files` is used deliberately, so untracked
-scratch checkouts are not counted twice) and covered **94.3 % of statements**
-when last measured (2026-11-07, `go1.27.3 windows/amd64`; 96.0 % on 2026-10-11
-under `go1.27.0`). Only the **90 %**
+testing, and end-to-end testing. The test suite spans **140 test files** across the
+**23 packages** (`21` production; `37,228` test LOC, `943` tests, `54` benchmarks, `6` fuzz targets — recount with `git ls-files '*_test.go' | wc -l` rather
+than trusting a dated figure) and covered **93.1 % (WSL2) / 93.3 % (Windows) of statements**
+at the `5b93e9a` reading (prior readings: 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
 floor is enforced — by `make coverage-check`, `scripts/check.ps1` and the CI
 `gate` job; `make coverage` renders `coverage.html` and asserts nothing. The
 6-point margin between the reading and the floor is unenforced slack, not a
@@ -136,7 +134,7 @@ The CLI package has separate golden tests (`goldens_test.go`) that validate exac
 
 ## Fuzz Testing
 
-Seven fuzz targets use Go's built-in fuzzing framework (`testing.F`). Read the
+Six fuzz targets use Go's built-in fuzzing framework (`testing.F`) — reduced from seven when `FuzzFastDoublingMod` was removed alongside `modular.go` / `--last-digits` during the 100% binary `"FIBC"` v1 convergence. Read the
 next paragraph before reading the table: what these targets buy the project
 today is **not** what "fuzz testing" usually means.
 
@@ -147,7 +145,7 @@ today is **not** what "fuzz testing" usually means.
 >    subtests. That has always been true, and it is the bulk of what these
 >    targets buy day to day.
 > 2. **Mutation fuzzing now runs on a schedule.** `make fuzz-smoke` fuzzes all
->    seven targets for 30 s each locally, and `.github/workflows/ci.yml` runs
+>    six targets for 30 s each locally, and `.github/workflows/ci.yml` runs
 >    them for 120 s each every Monday and on demand, uploading any crasher as an
 >    artifact. Before that date nothing ever mutated an input: `grep -rn "fuzz"
 >    scripts/ Makefile` returned nothing, and the cumulative fuzzing time this
@@ -160,10 +158,9 @@ today is **not** what "fuzz testing" usually means.
 > `defaultFFTThresholdWords`, and a replay covers `fftmul` and `fftsqr` at
 > 100 % of statements (`go test -run 'Fuzz(Mul|Sqr)' -coverprofile`).
 >
-> **No crasher has ever been committed.** The 3 files under
-> `internal/fibonacci/testdata/fuzz/` are hand-written seeds from one commit
-> (`8810795`, 2026-04-18); none is a minimized failure
-> (`git log --diff-filter=A -- internal/fibonacci/testdata/fuzz`). The first
+> **No crasher has ever been committed.** Persistent seed files under
+> `internal/fibonacci/testdata/fuzz/` are hand-written seeds from commit
+> `8810795` (2026-04-18); none is a minimized failure. The first
 > scheduled run at 120 s per target found nothing either.
 
 The "Seeds" column below counts inputs replayed by `go test` and, after the
@@ -176,7 +173,6 @@ slash, the inputs the fuzzing engine keeps after deduplication (see
 | `FuzzFFTBasedConsistency` | `internal/fibonacci` | Cross-validates FFT vs Fast Doubling | n up to **200 000** (raised from 20 000) | 6 / 6 |
 | `FuzzFibonacciIdentities` | `internal/fibonacci` | Verifies mathematical identities | n up to 10,000 | 11 / 11 |
 | `FuzzProgressMonotonicity` | `internal/fibonacci` | Ensures progress is monotonically increasing | n 10 to 20,000 | 4 / 4 |
-| `FuzzFastDoublingMod` | `internal/fibonacci` | Validates modular Fast Doubling output range | n up to 100,000, mod up to 1B | 6 / 6 |
 | `FuzzMul` | `internal/bigfft` | Cross-validates `bigfft.Mul` against `math/big.Int.Mul`. Seeds straddle the crossover: one pair just below it, one pair one word above (`Mul` dispatches to `mulFFT` only when **both** operands exceed `defaultFFTThresholdWords`), one well inside the FFT regime, and one asymmetric pair that must still agree through the non-FFT branch. | operand size up to 32 000 bytes (= 4 000 words) | 8 |
 | `FuzzSqr` | `internal/bigfft` | Cross-validates `bigfft.Sqr` against `math/big` squaring, with seeds on both sides of the FFT threshold | operand size up to 32 000 bytes | 7 |
 
@@ -188,14 +184,10 @@ Fibonacci targets live in `internal/fibonacci/fibonacci_fuzz_test.go`;
 Seeds come from two places: the `f.Add(...)` calls inside each target, and the
 persistent files under `<pkg>/testdata/fuzz/<TargetName>/`. `go test` replays
 both. Until 2026-09-23, 12 of the 15 persistent files repeated a value already
-passed to `f.Add` in the same target, so 63 replayed subtests carried 51 unique
-inputs. Those 12 files were removed (EVAL-14); the 3 that remain each add an
-input the target does not carry in code — `FuzzFastDoublingMod/seed-small`,
-`FuzzFastDoublingMod/seed-large-mod` and `FuzzFibonacciIdentities/seed-doubling`
-— and a replay now runs 51 subtests, 51 distinct inputs
-(`go test -run '^Fuzz' -v ./internal/fibonacci/`, counted per target).
-`internal/bigfft` has no `testdata/fuzz/` directory at all — `FuzzMul` and
-`FuzzSqr` run their five in-code seeds and nothing else.
+passed to `f.Add` in the same target; those duplicates were removed (EVAL-14),
+and the former `FuzzFastDoublingMod` seeds were retired alongside `modular.go`.
+`internal/bigfft` has no `testdata/fuzz/` directory — `FuzzMul` and
+`FuzzSqr` run their in-code seeds.
 
 ### Running Fuzz Tests
 
@@ -412,7 +404,7 @@ Two numbers live here and they are not interchangeable.
 | | Value | Status |
 |---|---|---|
 | **Enforced floor** | 90.0 % of statements, module total | Asserted by `make coverage-check`, which delegates to `scripts/check.sh --coverage-only` (`COVERAGE_FLOOR=90.0`), by `scripts/check.ps1` and by the CI `gate` job on Ubuntu. Raised from 80 % on 2026-09-23 (EVAL-12): the Ubuntu CI run of 2026-09-21 measured 94.0 %, and 90 % keeps a 4-point margin under the lowest platform. Below it, the gate fails. |
-| **Last measured** | **94.3 %** of statements, module total | A dated reading: 2026-11-07, the audit tree on top of `642e7ae` in `agbruneau/Fibonacci`, `go1.27.3 windows/amd64`, `scripts/check.ps1` (`go test -race -shuffle=on -count=1 -coverprofile … ./...`) exit 0, 22 packages. The previous reading, 96.0 % on 2026-10-11 (`0590ab8` of `agbruneau/FiboGo`, `go1.27.0`), was not re-measured on that commit, so the 1.7-point gap is not attributed. Nothing enforces it — coverage can fall 4.3 points (4 on Ubuntu CI, 94.0 % on 2026-09-21) before the gate reacts. |
+| **Last measured** | **93.1 % (WSL2) / 93.3 % (Windows)** of statements, module total | Dated reading at `5b93e9a` (`2026-12-08`, `go1.27.4`; the module now spans **23 packages** after adding `internal/fibc`). Prior readings: 94.3 % on 2026-11-07 (`642e7ae`, `go1.27.3 windows/amd64`), 96.0 % on 2026-10-11 (`0590ab8`, `go1.27.0`). Nothing enforces the slack above 90 % before the gate reacts. |
 
 Read the 94.3 % against [Coverage blind spots](#coverage-blind-spots-a5-08)
 below: it counts no e2e subprocess path and no GMP backend, so it is 94.3 % of
@@ -522,10 +514,9 @@ fast path and are still expected to be green before pushing:
 
 Run the appropriate `scripts/check.*` (or the underlying `make` targets) locally before committing so issues are caught before the remote CI gate runs.
 
-**Pre-commit guardrails replay fuzz seeds without `-fuzz`.** The seven fuzz
-targets enter the standard `go test` runs as the 61 replayed seed inputs
-described in [Fuzz Testing](#fuzz-testing) (51 in `internal/fibonacci` + 10 in
-`internal/bigfft`, ~0.5 s of the total); bounded mutation fuzzing runs via
+**Pre-commit guardrails replay fuzz seeds without `-fuzz`.** The six fuzz
+targets enter the standard `go test` runs as replayed seed inputs
+described in [Fuzz Testing](#fuzz-testing); bounded mutation fuzzing runs via
 `make fuzz-smoke` locally and in the weekly CI `fuzz` job.
 
 On Windows hosts without gcc, the `-race` run is executable via WSL (`wsl go test -race ./...`); with MinGW installed it runs natively (and `scripts/check.ps1` enables `-race` automatically when `gcc` is on `PATH`).
@@ -538,7 +529,8 @@ The table lists key test files per package; it is **not exhaustive** (`internal/
 
 | Package | Key Test Files | Testing Approach |
 |---------|---------------|-----------------|
-| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `modular_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Strassen correctness, modular arithmetic, Fast Doubling state pooling, state/arena/bump cache guardians (8 tests, commits fa13bfd + 7999c39), calculator registry, strategy selection. The `TestMain` that pinned the zerolog level was removed with zerolog itself (audit OBS-01): logging is injected through `fibonacci.Options.Logger` and defaults to a discarding handler, so `-bench` output stays benchstat-parseable without a package-wide hook |
+| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `list_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Strassen correctness, streaming lists/ranges, Fast Doubling state pooling, state/arena/bump cache guardians (8 tests, commits fa13bfd + 7999c39), calculator registry, strategy selection. The `TestMain` that pinned the zerolog level was removed with zerolog itself (audit OBS-01): logging is injected through `fibonacci.Options.Logger` and defaults to a discarding handler, so `-bench` output stays benchstat-parseable without a package-wide hook |
+| `internal/fibc` | `format_test.go` | Canonical `"FIBC"` v1 binary codec, header validation, streaming 64 KiB writer, multi-frame round-trip |
 | `internal/fibonacci/memory` | `arena_test.go`, `arena_fallback_test.go`, `budget_test.go`, `gc_control_test.go` | Bump arena allocation, heap-fallback pre-sizing, memory-budget pre-flight estimation, GC controller |
 | `internal/bigfft` | `fft_precision_test.go`, `fft_parallel_test.go`, `pool_test.go`, `fermat_test.go`, `bump_test.go`, `fft_cache_test.go` | Unit, precision, parallel correctness, pool recycling, Fermat arithmetic, bump allocator, FFT cache |
 | `internal/cli` | `output_test.go`, `ui_test.go`, `goldens_test.go`, `presenter_test.go` | Unit, golden output, result presentation |

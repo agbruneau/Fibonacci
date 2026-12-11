@@ -1,6 +1,6 @@
 # FibCPU Architecture — Detailed Reference
 
-> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`FibCPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`FibPolyglotte/` (Fib)](../../../FibPolyglotte/README.md) · [`FibGPU/`](../../../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`FibCPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`FibPolyglotte/` (Fib)](../../../FibPolyglotte/README.md) · [`FibGPU/`](../../../FibGPU/README.md) · [`cockpit/`](../../../cockpit/README.md) · [`tests/`](../../../tests/README.md) · [`architecture/`](../../../architecture/README.md)
 
 This directory holds the detailed architecture documentation of the FibCalc project: technical diagrams, data flows, and the invariant validation record (§5). The ADRs (Architectural Decision Records) do not live here but in [`docs/adr/`](../adr/); §4 below gives only their index.
 
@@ -37,7 +37,7 @@ We use the C4 model to document the architecture at different levels of abstract
 
 The project strictly follows the principles of **Clean Architecture**. The following graph shows the relations between packages:
 
-- **[Dependency Graph](dependency-graph.md)** — the module's 47 direct internal imports, one per edge. Reproducible with the `go list` command given in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction). — *legend: [`ARCH.md` §2](../ARCH.md#2-high-level-architecture-clean-architecture) (the layering rule) and [§3](../ARCH.md#3-directory-structure) (the directories behind the nodes)*
+- **[Dependency Graph](dependency-graph.md)** — the module's **48 direct internal imports** across **23 packages** (`21` production, including leaf `internal/fibc`), one per edge. Reproducible with the `go list` command given in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction). — *legend: [`ARCH.md` §2](../ARCH.md#2-high-level-architecture-clean-architecture) (the layering rule) and [§3](../ARCH.md#3-directory-structure) (the directories behind the nodes)*
 
 ## 3) Data Flows and Execution Paths
 
@@ -80,7 +80,8 @@ The Architectural Decision Records live in [`docs/adr/`](../adr/):
 | [0012](../adr/0012-audit-2026-09-livre-decisions.md) | 2026-09-07 audit against *Building Enterprise Projects with Go* — CI, pinned tools, language rule (amended by 0013) | Accepted |
 | [0013](../adr/0013-evaluation-2026-09-decisions.md) | 2026-09-15 academic evaluation — DTM removed, language rule amended, coverage floor, GMP reachable | Accepted |
 | [0014](../adr/0014-suivi-2026-10-decisions.md) | 2026-10-10 follow-up on academic evaluation — QPC clock on Windows, purego benchmarked, calibration profile path | Accepted |
-| [0015](../adr/0015-perf-audit-2026-12-decisions.md) | 2026-12-04 performance and profiling audit (`v5.1.0`) — decisions D1 to D8 | Accepted |
+| [0015](../adr/0015-perf-audit-2026-12-decisions.md) | 2026-12-04 performance and profiling audit (`v5.1.0`) — decisions D1 to D8 | Accepted *(historical pre-FIBC v1 notes)* |
+| [0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) | 2026-12-08 `F(10B)` scaling, hybrid parallelism & `TransformCache` integrity — decisions D1 to D6 | Accepted *(historical pre-FIBC v1 notes)* |
 
 ⚠ **ADR-0006 carries "Accepted" and its subject is no longer in the tree.** The opt-in `FFTContext` API
 (`NewFFTContext`, `*WithContext`, `fourierRecursiveCtx`) was **removed** — zero occurrences in

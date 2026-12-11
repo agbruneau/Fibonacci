@@ -11,11 +11,10 @@ This document compares the three Fibonacci calculation algorithms implemented in
 | Fast Doubling | `"fast"` | "Fast Doubling" |
 | Matrix Exponentiation | `"matrix"` | "Matrix Exponentiation" |
 | FFT-Based | `"fft"` | "FFT-Based Doubling" |
-| Modular Fast Doubling | `--last-digits` mode | n/a — free function, not a registered calculator |
 
 An optional GMP-based calculator (`"gmp"`) is compiled in with `-tags=gmp`, and every factory `NewDefaultFactory()` builds then offers it: `fibcalc -algo gmp` works and `-algo all` compares four calculators (since 2026-09-23, EVAL-23; before that the tag registered it into a private factory nothing read) — see [`GMP.md`](GMP.md).
 
-> **Note on Modular Fast Doubling**: unlike the three rows above, this is **not** a registered `CoreCalculator` and has no `Name()` method. It is the free function `FastDoublingMod(ctx context.Context, n uint64, m *big.Int) (*big.Int, error)` in `internal/fibonacci/modular.go`, reached only through the `--last-digits` CLI mode (which computes F(n) mod 10^K).
+> **Note**: The former base-10 modular path (`--last-digits` / `FastDoublingMod` in `modular.go`) was removed during the 100% binary `"FIBC"` v1 convergence; streaming list and range modes (`-list`, `-range`) now handle multi-term workloads in $O(B)$ RAM without base-10 conversion.
 
 ## Theoretical Comparison
 
@@ -113,7 +112,7 @@ algorithm, and it is what the comparison below turns on.
 
 #### Resident memory, measured
 
-[`docs/audits/mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt)
+`docs/audits/mem-baseline-2026-09.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 records the `runtime.MemStats.Sys` delta across one calculation, **one process
 per data point** — `Sys` never shrinks, so several points in one process would
 all report the same high-water mark. `all` runs the three calculators
@@ -150,21 +149,19 @@ size classes.
 
 ### What this repo has actually measured
 
-Nine measurement artifacts live in [`docs/audits/`](../audits/). One is the
-regression reference, two extend it — a scale curve and an external reference —
-and the rest exist to justify a specific change:
+Historical measurement artifacts referenced below are archived in Git history (see [`docs/audits/INDEX.md`](../audits/INDEX.md)); [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) remains the live regression reference tracked in the tree:
 
 | Artifact | Kind | What it measures | Host |
 |---|---|---|---|
-| [`bench-baseline.txt`](../audits/bench-baseline.txt) | reference | `BenchmarkFibonacci`, the three calculators at N = 1M / 10M — **the table below** | linux/amd64, 24 threads, 2026-07-07 |
-| [`bench-scale-2026-09.txt`](../audits/bench-scale-2026-09.txt) | scale curve, 10 samples | `BenchmarkFibonacci`, the three calculators at N = 100K / 1M / 10M / 100M (EVAL-09) — read in [PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| [`bench-gmp-2026-09.txt`](../audits/bench-gmp-2026-09.txt) | external reference, 5 samples | `FastDoubling` against `GMPCalculator` at N = 1M / 10M (EVAL-07) — read in [GMP.md § Performance](GMP.md#performance) | Core Ultra 9 275HX, WSL2 linux/amd64, go1.26.1 |
-| [`bench-dtm-removal-2026-09.txt`](../audits/bench-dtm-removal-2026-09.txt) | benchstat A/B | `main` against the branch without the dynamic threshold manager (EVAL-10) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| [`bench-fftcache-2026-09.txt`](../audits/bench-fftcache-2026-09.txt) | benchstat A/B | the same six cases, for the FFT-cache byte bound (M-08) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| [`bench-poolclear-2026-09.txt`](../audits/bench-poolclear-2026-09.txt) | benchstat A/B, **both orders** | the same six cases, for the pool memclr narrowing (M-05) | idem |
-| [`bench-dtm-2026-09.txt`](../audits/bench-dtm-2026-09.txt) | benchstat A/B | dynamic thresholds off vs on, N = 1M / 10M (M-04) | idem |
-| [`mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt) | one-shot probe | resident memory (`MemStats.Sys` delta), N = 1,000 … 100M (H-03 / M-08) | idem |
-| [`microbench-stability-2026-09.txt`](../audits/microbench-stability-2026-09.txt) | repeatability | ten `QuickCalibrate()` runs, before/after M-01 | idem |
+| [`bench-baseline.txt`](../audits/bench-baseline.txt) | reference | `BenchmarkFibonacci`, the three calculators (refreshed `2026-12-08`, `5b93e9a`; historical `2026-07-07` table below) | linux/amd64, 24 threads |
+| `bench-scale-2026-09.txt` *(Git history)* | scale curve, 10 samples | `BenchmarkFibonacci`, the three calculators at N = 100K / 1M / 10M / 100M (EVAL-09) — read in [PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
+| `bench-gmp-2026-09.txt` *(Git history)* | external reference, 5 samples | `FastDoubling` against `GMPCalculator` at N = 1M / 10M (EVAL-07) — read in [GMP.md § Performance](GMP.md#performance) | Core Ultra 9 275HX, WSL2 linux/amd64, go1.26.1 |
+| `bench-dtm-removal-2026-09.txt` *(Git history)* | benchstat A/B | `main` against the branch without the dynamic threshold manager (EVAL-10) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
+| `bench-fftcache-2026-09.txt` *(Git history)* | benchstat A/B | the same six cases, for the FFT-cache byte bound (M-08) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
+| `bench-poolclear-2026-09.txt` *(Git history)* | benchstat A/B, **both orders** | the same six cases, for the pool memclr narrowing (M-05) | idem |
+| `bench-dtm-2026-09.txt` *(Git history)* | benchstat A/B | dynamic thresholds off vs on, N = 1M / 10M (M-04) | idem |
+| `mem-baseline-2026-09.txt` *(Git history)* | one-shot probe | resident memory (`MemStats.Sys` delta), N = 1,000 … 100M (H-03 / M-08) | idem |
+| `microbench-stability-2026-09.txt` *(Git history)* | repeatability | ten `QuickCalibrate()` runs, before/after M-01 | idem |
 
 The four benchstat A/B files are **not** a cross-algorithm ranking: their two
 columns differ by one code change, not by algorithm, and they were taken on a
@@ -241,7 +238,7 @@ would be, and how far the one archived measurement is from it.
   (−1)^k term of Cassini's identity, against this repo's three products. The cost
   model in [FAST_DOUBLING.md § Against the two-squaring formulations](FAST_DOUBLING.md#against-the-two-squaring-formulations)
   puts this repo's loop at about twice its multiplication work; that is a model,
-  not a timing. What [`bench-gmp-2026-09.txt`](../audits/bench-gmp-2026-09.txt)
+  not a timing. What `docs/audits/bench-gmp-2026-09.txt` *(Git history, [`INDEX.md`](../audits/INDEX.md))*
   measures instead is `GMPCalculator`, this repo's three-product loop on GMP
   `mpz` arithmetic ([GMP.md § Performance](GMP.md#performance)): GMP's
   multiplication under our algorithm, not GMP's algorithm. The binding the repo
@@ -293,13 +290,9 @@ result, _ := calc.Calculate(ctx, progressChan, 0, 100_000_000, fibonacci.Options
 })
 ```
 
-### Modular Fast Doubling (`--last-digits`)
+### Streaming Lists & Ranges (`-list`, `-range`)
 
-**Recommended for**: Computing the last K digits of F(N) for arbitrarily large N without storing the full result.
-
-- **Complexity**: `bits.Len64(N)` = ⌊log2 N⌋ + 1 iterations, each doing 3 multiplications and 3 `Mod` reductions (4 when the exponent bit is set) on operands bounded by the modulus — so O(log N · M(K)) time, not O(log N). Memory is O(K): `FastDoublingMod` holds four `big.Int` (`fk`, `fk1`, `t1`, `t2`), each ≤ 2·log2(10^K) bits, and never materializes F(N).
-- **Use case**: N > 1 billion where full computation exceeds available RAM
-- **Bound**: `--last-digits K` is rejected above `config.MaxLastDigits = 10_000_000`, at parse time in `config.Validate` and again as defense in depth in `internal/app/calculate.go` (audit M-02)
+**Recommended for**: Generating prefixes (`0..N`), contiguous ranges (`A..B`), or arbitrary index lists (`n1,n2,...`) in $O(B)$ RAM using rolling binary buffers (`internal/fibonacci/list.go`), emitting `"FIBC"` v1 binary frames (`-format bin`) or $O(1)$ scientific notation (`-format sci`). *(Replaces the former `--last-digits` base-10 modular path removed during the `"FIBC"` v1 convergence.)*
 
 ## Running a Complete Comparison
 

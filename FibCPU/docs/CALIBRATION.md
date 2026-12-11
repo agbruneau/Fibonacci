@@ -168,7 +168,7 @@ reach library callers.
 >    below; `FFT`: `220,000` bits on 64-bit, `110,000` on 32-bit).
 > 2. `internal/fibonacci/constants.go` lowered `DefaultFFTThreshold` from `500,000`
 >    to **`220,000` bits** following an idle ABBA sweep
->    ([`docs/audits/bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt):
+>    (`docs/audits/bench-fft-threshold-2026-12.txt`, archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md):
 >    `FastDoubling/1M` **−40.81 %** multi-core / **−25.92 %** single-core,
 >    `MatrixExp/1M` **−14.93 %**, `MatrixExp/10M` **−18.42 %**, 0 regressions).
 > 3. `CurrentProfileVersion` was bumped from `4` to **`5`** (`ADR-0015 D6`),
@@ -571,7 +571,7 @@ When no valid calibration profile is loaded (`internal/config/thresholds.go`, re
 > reducing goroutine wakeup latency, so SIMD no longer subtracts from the
 > parallel threshold (`PERF-05`, `ANOM-07`).
 
-**`EstimateOptimalFFTThreshold()`**: **`220,000` bits** on 64-bit systems (`DefaultFFTThreshold`, aligned to [`docs/audits/bench-fft-threshold-2026-12.txt`](audits/bench-fft-threshold-2026-12.txt), `PERF-14`); **`110,000` bits** on 32-bit systems (proportional to `bigfft`'s half-sized 32-bit word floor).
+**`EstimateOptimalFFTThreshold()`**: **`220,000` bits** on 64-bit systems (`DefaultFFTThreshold`, aligned to `docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md), `PERF-14`); **`110,000` bits** on 32-bit systems (proportional to `bigfft`'s half-sized 32-bit word floor).
 
 **`EstimateOptimalStrassenThreshold()`**: **`1,024` bits** on systems with `>= 4` cores; **`2,048` bits** below 4 cores (`PERF-05`, aligned with the measured 1,024-bit classic-vs-Winograd crossover).
 

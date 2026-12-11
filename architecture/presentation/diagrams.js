@@ -43,10 +43,10 @@
   }
 
   /* =========================================================================
-   * 1. MONOREPO MAP (0 0 1000 500)
+   * 1. MONOREPO MAP (0 0 1000 554)
    * ========================================================================= */
   var monorepoMap = [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Carte globale du monorepo Fibonacci, convergence FIBC v1, pont lecture seule FibGPU vers FibCPU et suite consolidée tests/" font-family="' + FONT_SANS + '">',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 554" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Carte globale du monorepo Fibonacci, convergence FIBC v1, pont lecture seule FibGPU vers FibCPU, suite consolidée tests/, Web Cockpit et Atlas interactif" font-family="' + FONT_SANS + '">',
     "<title>Carte d'architecture globale du monorepo agbruneau/Fibonacci</title>",
     "<defs>",
     marker("monorepo-map-arrow-cpu", C.cpu),
@@ -59,12 +59,12 @@
     "</defs>",
 
     // Canvas
-    '<rect x="0" y="0" width="1000" height="500" rx="14" fill="' + C.bg + '"/>',
+    '<rect x="0" y="0" width="1000" height="554" rx="14" fill="' + C.bg + '"/>',
 
     // Header
     '<rect x="16" y="12" width="968" height="44" rx="10" fill="' + C.surface + '" stroke="' + C.border + '"/>',
     '<text x="32" y="39" fill="' + C.text + '" font-size="14" font-weight="700">Monorepo agbruneau/Fibonacci</text>',
-    '<text x="272" y="38" fill="' + C.sec + '" font-size="11.5">architecture/ · 3 laboratoires · FIBC v1 + sci O(1) · 23 ADR</text>',
+    '<text x="266" y="38" fill="' + C.sec + '" font-size="11.5">3 laboratoires · tests/ · cockpit/ · Atlas · FIBC v1 · 23 ADR</text>',
     '<rect x="752" y="21" width="218" height="26" rx="13" fill="' + C.okBg + '" stroke="' + C.okBorder + '"/>',
     '<text x="861" y="38" text-anchor="middle" fill="' + C.ok + '" font-size="11" font-weight="600" font-family="' + FONT_MONO + '">MonorepoIsolation · 0 CU</text>',
 
@@ -121,7 +121,7 @@
     // P2 Harness
     '<rect x="360" y="186" width="280" height="48" rx="8" fill="' + C.elevated + '" stroke="' + C.polyBorder + '"/>',
     '<text x="500" y="205" text-anchor="middle" fill="' + C.poly + '" font-size="11.5" font-weight="600" font-family="' + FONT_MONO + '">contracts/ (cli · diff · echelle · bench)</text>',
-    '<text x="500" y="222" text-anchor="middle" fill="' + C.sec + '" font-size="11">549 tests contrat · 89 PERF · 10 scén.</text>',
+    '<text x="500" y="222" text-anchor="middle" fill="' + C.sec + '" font-size="11">549 tests contrat · 77 PERF · 10 scén.</text>',
 
     '<line x1="500" y1="234" x2="500" y2="250" stroke="' + C.poly + '" stroke-width="1.5" marker-end="url(#monorepo-map-arrow-poly)"/>',
 
@@ -156,7 +156,7 @@
     // G1
     '<rect x="690" y="122" width="280" height="46" rx="8" fill="' + C.elevated + '" stroke="' + C.border + '"/>',
     '<text x="830" y="141" text-anchor="middle" fill="' + C.text + '" font-size="11.5" font-weight="600" font-family="' + FONT_MONO + '">cmd/fibgpu → cli · bench</text>',
-    '<text x="830" y="158" text-anchor="middle" fill="' + C.sec + '" font-size="11">5 cmd (run/list/verify/bench/colab) · 9 inv.</text>',
+    '<text x="830" y="158" text-anchor="middle" fill="' + C.sec + '" font-size="11">5 cmd (run/list/verify/bench/colab) · 10 inv.</text>',
 
     '<line x1="830" y1="168" x2="830" y2="184" stroke="' + C.gpu + '" stroke-width="1.5" marker-end="url(#monorepo-map-arrow-gpu)"/>',
 
@@ -180,8 +180,8 @@
     '<text x="830" y="350" text-anchor="middle" fill="' + C.sec + '" font-size="11" font-family="' + FONT_MONO + '">cuda-ntt 1,43 s · cpu-flint 9,38 s (10B)</text>',
     '<text x="830" y="366" text-anchor="middle" fill="' + C.muted + '" font-size="11">cuda-cufft 0,63 s (1B) · cible ≤ 2,227×10¹¹</text>',
 
-    // ---------------- BOTTOM BUS: Read-only link + Consolidated Suite tests/ ----------------
-    '<rect x="16" y="398" width="968" height="90" rx="10" fill="#0D121C" stroke="rgba(16,185,129,0.28)"/>',
+    // ---------------- BOTTOM BUS: Read-only link + Consolidated Suite tests/ + Cockpit & Atlas ----------------
+    '<rect x="16" y="398" width="968" height="144" rx="10" fill="#0D121C" stroke="rgba(16,185,129,0.28)"/>',
 
     // Top rail: Read-only FibGPU -> FibCPU bridge
     '<path d="M 760 388 L 760 420 L 235 420 L 235 393" fill="none" stroke="' + C.cpu + '" stroke-width="1.7" stroke-dasharray="6 4" marker-end="url(#monorepo-map-arrow-cpu)"/>',
@@ -189,12 +189,21 @@
     '<rect x="258" y="408" width="484" height="23" rx="11.5" fill="' + C.surface + '" stroke="' + C.cpuBorder + '"/>',
     '<text x="500" y="423" text-anchor="middle" fill="' + C.text + '" font-size="10.5" font-family="' + FONT_MONO + '">Lecture seule → FibCPU : -format bin -q (SHA-256 ≤ 10⁸) + 26 goldens</text>',
 
-    // Bottom rail: Consolidated cross-approach test suite tests/
+    // Middle rail: Consolidated cross-approach test suite tests/
     '<line x1="170" y1="388" x2="170" y2="443" stroke="' + C.ok + '" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#monorepo-map-arrow-ok)"/>',
     '<line x1="500" y1="388" x2="500" y2="443" stroke="' + C.ok + '" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#monorepo-map-arrow-ok)"/>',
     '<line x1="830" y1="388" x2="830" y2="443" stroke="' + C.ok + '" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#monorepo-map-arrow-ok)"/>',
     '<rect x="28" y="446" width="944" height="34" rx="8" fill="' + C.okBg + '" stroke="' + C.okBorder + '" stroke-width="1.2"/>',
     '<text x="500" y="467" text-anchor="middle" fill="' + C.ok + '" font-size="11.5" font-weight="700" font-family="' + FONT_MONO + '">tests/ + scripts/test-consolidated.{ps1,sh} · 11 cibles + verify · 0 CU · parité SHA-256 1M..10B</text>',
+
+    // Bottom rail: Web Cockpit + Interactive Atlas
+    '<rect x="28" y="490" width="606" height="40" rx="8" fill="' + C.cpuBg + '" stroke="' + C.cpuBorder + '" stroke-width="1.2"/>',
+    '<text x="331" y="507" text-anchor="middle" fill="' + C.cpu + '" font-size="11.5" font-weight="700" font-family="' + FONT_MONO + '">Web Cockpit (cockpit/) · 127.0.0.1:8765 · 20 paq. Go · 42 REST + 2 SSE</text>',
+    '<text x="331" y="523" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">SPA React 19 Black Dark Blueprint · 7/12 vues · 5 invariants AST · 102 Vitest · 11 E2E · 0 CU</text>',
+
+    '<rect x="646" y="490" width="326" height="40" rx="8" fill="' + C.surface + '" stroke="' + C.okBorder + '" stroke-width="1.2"/>',
+    '<text x="809" y="507" text-anchor="middle" fill="' + C.ok + '" font-size="11.5" font-weight="700" font-family="' + FONT_MONO + '">Atlas interactif (architecture/atlas/)</text>',
+    '<text x="809" y="523" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">5 Archify + 5 Code Analysis · 100 % hors ligne · os.Root</text>',
 
     "</svg>"
   ].join("");
@@ -464,7 +473,7 @@
 
     // Footer
     '<rect x="16" y="484" width="588" height="26" rx="7" fill="' + C.surface + '" stroke="' + C.borderSoft + '"/>',
-    '<text x="310" y="501" text-anchor="middle" fill="' + C.sec + '" font-size="11">89 gardes PERF · 549 tests contrat · 6 ADR (0001–0006) · 0 base 10</text>',
+    '<text x="310" y="501" text-anchor="middle" fill="' + C.sec + '" font-size="11">77 gardes PERF · 549 tests contrat · 6 ADR (0001–0006) · 0 base 10</text>',
 
     "</svg>"
   ].join("");
@@ -519,7 +528,7 @@
 
     // Leaves label row
     '<text x="28" y="124" fill="' + C.ok + '" font-size="11" font-weight="700" letter-spacing="0.5">3 FEUILLES PURES (0 IMPORT INTERNE)</text>',
-    '<text x="594" y="124" text-anchor="end" fill="' + C.sec + '" font-size="11">9 invariants · schema v2 · 0 base 10</text>',
+    '<text x="594" y="124" text-anchor="end" fill="' + C.sec + '" font-size="11">10 invariants · schema v2 · 0 base 10</text>',
 
     // 3 Pure Leaves (y=132..188, h=56)
     '<rect x="26" y="132" width="182" height="56" rx="7" fill="' + C.surface + '" stroke="' + C.okBorder + '"/>',
@@ -789,11 +798,11 @@
   ].join("");
 
   /* =========================================================================
-   * 6. DECISION FLOW (0 0 620 460)
+   * 6. DECISION FLOW (0 0 620 508)
    * ========================================================================= */
   var decisionFlow = [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 460" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Arbre de décision architectural permettant de choisir entre FibPolyglotte, FibCPU et FibGPU selon l objectif, la plage N et l accélération matérielle, tous validés par tests/" font-family="' + FONT_SANS + '">',
-    "<title>Arbre de décision architectural — FibPolyglotte, FibCPU ou FibGPU</title>",
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 508" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Arbre de décision architectural permettant de choisir entre FibPolyglotte, FibCPU, FibGPU, la suite tests/ et le Web Cockpit avec Atlas interactif" font-family="' + FONT_SANS + '">',
+    "<title>Arbre de décision architectural — FibPolyglotte, FibCPU, FibGPU, tests/ et Web Cockpit</title>",
     "<defs>",
     marker("decision-flow-arrow-poly", C.poly),
     marker("decision-flow-arrow-cpu", C.cpu),
@@ -802,7 +811,7 @@
     "</defs>",
 
     // Canvas
-    '<rect x="0" y="0" width="620" height="460" rx="14" fill="' + C.bg + '"/>',
+    '<rect x="0" y="0" width="620" height="508" rx="14" fill="' + C.bg + '"/>',
 
     // Header
     '<rect x="14" y="10" width="592" height="32" rx="8" fill="' + C.surface + '" stroke="' + C.border + '"/>',
@@ -840,7 +849,7 @@
     '<text x="104" y="195" text-anchor="middle" fill="' + C.poly + '" font-size="11" font-weight="700" letter-spacing="0.5">APPROCHE 2</text>',
     '<text x="104" y="214" text-anchor="middle" fill="' + C.text + '" font-size="13.5" font-weight="700">FibPolyglotte/</text>',
     '<text x="104" y="233" text-anchor="middle" fill="' + C.sec + '" font-size="11">549 tests · FIBC v1 + --exp</text>',
-    '<text x="104" y="249" text-anchor="middle" fill="' + C.sec + '" font-size="11">NTT 10B · 89 PERF · 6 ADR</text>',
+    '<text x="104" y="249" text-anchor="middle" fill="' + C.sec + '" font-size="11">NTT 10B · 77 PERF · 6 ADR</text>',
     '<rect x="38" y="257" width="132" height="19" rx="9.5" fill="' + C.surface + '" stroke="' + C.polyBorder + '"/>',
     '<text x="104" y="270" text-anchor="middle" fill="' + C.poly + '" font-size="11" font-family="' + FONT_MONO + '">npm run check</text>',
 
@@ -890,6 +899,121 @@
     '<rect x="372" y="418" width="208" height="20" rx="10" fill="' + C.surface + '" stroke="' + C.gpuBorder + '"/>',
     '<text x="476" y="432" text-anchor="middle" fill="' + C.gpuLight + '" font-size="11" font-family="' + FONT_MONO + '">n ≤ 2,227×10¹¹ · preuve &lt; 2 Ko</text>',
 
+    // Bottom bar: Web Cockpit & Interactive Atlas
+    '<rect x="18" y="458" width="586" height="38" rx="9" fill="' + C.okBg + '" stroke="' + C.okBorder + '" stroke-width="1.2"/>',
+    '<text x="311" y="475" text-anchor="middle" fill="' + C.ok + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">Pilotage visuel unifié : Web Cockpit (scripts/cockpit.{ps1,sh}) &amp; Atlas (atlas/index.html)</text>',
+    '<text x="311" y="490" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">127.0.0.1:8765 · 0 CU · 7/12 vues Black Dark Blueprint · 42 REST + 2 SSE · 10 artefacts hors ligne</text>',
+
+    "</svg>"
+  ].join("");
+
+  /* =========================================================================
+   * 7. WEB COCKPIT & ATLAS ARCHITECTURE (0 0 620 520)
+   * ========================================================================= */
+  var cockpitArch = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 520" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Architecture du Web Cockpit Go 1.26 et SPA React 19 Black Dark Blueprint reliés aux binaires compilés et à l Atlas interactif hors ligne" font-family="' + FONT_SANS + '">',
+    "<title>Web Cockpit (cockpit/) &amp; Atlas interactif — Architecture locale 0 CU</title>",
+    "<defs>",
+    marker("cockpit-arch-arrow-cpu", C.cpu),
+    marker("cockpit-arch-arrow-ok", C.ok),
+    marker("cockpit-arch-arrow-gpu", C.gpuLight),
+    '<linearGradient id="cockpit-arch-grad-ui" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="rgba(56,189,248,0.12)"/><stop offset="100%" stop-color="rgba(16,185,129,0.10)"/></linearGradient>',
+    "</defs>",
+
+    // Canvas
+    '<rect x="0" y="0" width="620" height="520" rx="14" fill="' + C.bg + '"/>',
+
+    // Header
+    '<rect x="14" y="10" width="592" height="34" rx="9" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="28" y="32" fill="' + C.ok + '" font-size="13.5" font-weight="700">Web Cockpit (cockpit/) &amp; Atlas interactif</text>',
+    '<rect x="410" y="16" width="186" height="22" rx="11" fill="' + C.okBg + '" stroke="' + C.okBorder + '"/>',
+    '<text x="503" y="31" text-anchor="middle" fill="' + C.ok + '" font-size="11" font-weight="600" font-family="' + FONT_MONO + '">127.0.0.1 · 0 CU · MWG</text>',
+
+    // ---------------- ZONE 1: FRONTEND SPA (y=52..164, h=112) ----------------
+    '<rect x="14" y="52" width="592" height="112" rx="11" fill="url(#cockpit-arch-grad-ui)" stroke="' + C.cpuBorder + '" stroke-width="1.2"/>',
+    '<text x="26" y="71" fill="' + C.cpu + '" font-size="11.5" font-weight="700">SPA React 19 + Vite 6 · Black Dark Blueprint (AGENTS.md)</text>',
+    '<rect x="438" y="58" width="156" height="20" rx="10" fill="' + C.surface + '" stroke="' + C.cpuBorder + '"/>',
+    '<text x="516" y="72" text-anchor="middle" fill="' + C.cpu + '" font-size="10.5" font-weight="600" font-family="' + FONT_MONO + '">102 Vitest · 11 E2E</text>',
+
+    '<rect x="26" y="84" width="182" height="70" rx="7" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="117" y="102" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700">7 / 12 vues · 20 fichiers</text>',
+    '<text x="117" y="119" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">AppShell · g d/s/e/b/i/h/a</text>',
+    '<text x="117" y="136" text-anchor="middle" fill="' + C.muted + '" font-size="10.5">Studio · Experts · Fibc · Atlas</text>',
+
+    '<rect x="219" y="84" width="182" height="70" rx="7" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="310" y="102" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700">7 @layer CSS · WCAG</text>',
+    '<text x="310" y="119" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">AA / AAA HC · forced-colors</text>',
+    '<text x="310" y="136" text-anchor="middle" fill="' + C.ok + '" font-size="10.5" font-family="' + FONT_MONO + '">0 style={{ · 0 lint ignore</text>',
+
+    '<rect x="412" y="84" width="182" height="70" rx="7" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="503" y="102" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700">17 comp. · 8 hooks / 4 prov.</text>',
+    '<text x="503" y="119" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">&lt;dialog&gt; · TabList · LogViewer</text>',
+    '<text x="503" y="136" text-anchor="middle" fill="' + C.muted + '" font-size="10.5">LogRingBuffer · 4 SVG charts</text>',
+
+    // Connectors Zone 1 <-> Zone 2 (y=164..198)
+    '<line x1="150" y1="164" x2="150" y2="195" stroke="' + C.cpu + '" stroke-width="1.6" marker-end="url(#cockpit-arch-arrow-cpu)"/>',
+    '<line x1="164" y1="198" x2="164" y2="167" stroke="' + C.ok + '" stroke-width="1.6" marker-end="url(#cockpit-arch-arrow-ok)"/>',
+    '<text x="174" y="185" fill="' + C.text + '" font-size="10.5" font-family="' + FONT_MONO + '">REST/SSE · X-Cockpit-Token</text>',
+    '<line x1="468" y1="164" x2="468" y2="195" stroke="' + C.ok + '" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#cockpit-arch-arrow-ok)"/>',
+    '<text x="478" y="185" fill="' + C.ok + '" font-size="10.5" font-family="' + FONT_MONO + '">iframe · theme-sync</text>',
+
+    // ---------------- ZONE 2: GO BACKEND (y=198..378, h=180) ----------------
+    '<rect x="14" y="198" width="592" height="180" rx="11" fill="' + C.panel + '" stroke="' + C.okBorder + '" stroke-width="1.2"/>',
+    '<text x="26" y="217" fill="' + C.ok + '" font-size="11.5" font-weight="700">Backend Go 1.26 (cockpit/) · 20 paquets · 158 tests</text>',
+    '<rect x="418" y="204" width="176" height="20" rx="10" fill="' + C.okBg + '" stroke="' + C.okBorder + '"/>',
+    '<text x="506" y="218" text-anchor="middle" fill="' + C.ok + '" font-size="10.5" font-weight="600" font-family="' + FONT_MONO + '">5 invariants AST · 0 shell</text>',
+
+    // Row 1 inside Zone 2 (y=230..294)
+    '<rect x="26" y="230" width="182" height="64" rx="7" fill="' + C.elevated + '" stroke="' + C.cpuBorder + '"/>',
+    '<text x="117" y="248" text-anchor="middle" fill="' + C.cpu + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">internal/api</text>',
+    '<text x="117" y="265" text-anchor="middle" fill="' + C.text + '" font-size="10.5">42 REST + 2 SSE · 16 SSE</text>',
+    '<text x="117" y="282" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">22 Err · 16 Action · CSP</text>',
+
+    '<rect x="219" y="230" width="182" height="64" rx="7" fill="' + C.elevated + '" stroke="' + C.border + '"/>',
+    '<text x="310" y="248" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">scheduler + preflight</text>',
+    '<text x="310" y="265" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">5 verrous · EventSink</text>',
+    '<text x="310" y="282" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">discovery · telemetry</text>',
+
+    '<rect x="412" y="230" width="182" height="64" rx="7" fill="' + C.elevated + '" stroke="' + C.okBorder + '"/>',
+    '<text x="503" y="248" text-anchor="middle" fill="' + C.ok + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">store + docsapi</text>',
+    '<text x="503" y="265" text-anchor="middle" fill="' + C.text + '" font-size="10.5">JSONL .bak · SQLite WAL</text>',
+    '<text x="503" y="282" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">os.Root (hors pres.html)</text>',
+
+    // Row 2 inside Zone 2 (y=304..368)
+    '<rect x="26" y="304" width="182" height="64" rx="7" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="117" y="322" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">adapters/* + proc</text>',
+    '<text x="117" y="339" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">fibcpu · poly · gpu · suites</text>',
+    '<text x="117" y="356" text-anchor="middle" fill="' + C.muted + '" font-size="10.5">exec direct · redact</text>',
+
+    '<rect x="219" y="304" width="182" height="64" rx="7" fill="' + C.surface + '" stroke="' + C.border + '"/>',
+    '<text x="310" y="322" text-anchor="middle" fill="' + C.text + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">internal/fibcapi</text>',
+    '<text x="310" y="339" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">FIBC v1 multi-trames</text>',
+    '<text x="310" y="356" text-anchor="middle" fill="' + C.muted + '" font-size="10.5">sci O(1) · zstd RFC 8878</text>',
+
+    '<rect x="412" y="304" width="182" height="64" rx="7" fill="' + C.surface + '" stroke="' + C.gpuBorder + '"/>',
+    '<text x="503" y="322" text-anchor="middle" fill="' + C.gpuLight + '" font-size="11" font-weight="700" font-family="' + FONT_MONO + '">internal/colab</text>',
+    '<text x="503" y="339" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">0 CU défaut (SEC-CU-01)</text>',
+    '<text x="503" y="356" text-anchor="middle" fill="' + C.muted + '" font-size="10.5">double opt-in · budget</text>',
+
+    // Connectors Zone 2 -> Zone 3
+    '<line x1="166" y1="378" x2="166" y2="397" stroke="' + C.cpu + '" stroke-width="1.6" marker-end="url(#cockpit-arch-arrow-cpu)"/>',
+    '<line x1="468" y1="378" x2="468" y2="397" stroke="' + C.ok + '" stroke-width="1.6" marker-end="url(#cockpit-arch-arrow-ok)"/>',
+
+    // ---------------- ZONE 3: BINARIES & ATLAS (y=400..508, h=108) ----------------
+    '<rect x="14" y="400" width="304" height="108" rx="10" fill="' + C.elevated + '" stroke="' + C.cpuBorder + '" stroke-width="1.3"/>',
+    '<text x="166" y="421" text-anchor="middle" fill="' + C.cpu + '" font-size="12" font-weight="700">Binaires compilés (boîte noire)</text>',
+    '<text x="166" y="441" text-anchor="middle" fill="' + C.text + '" font-size="11">FibCPU · FibPolyglotte (4) · FibGPU · tests/</text>',
+    '<text x="166" y="459" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">NoNeighborInternalImports · 0 import interne</text>',
+    '<rect x="28" y="472" width="276" height="24" rx="7" fill="' + C.surface + '" stroke="' + C.cpuBorder + '"/>',
+    '<text x="166" y="488" text-anchor="middle" fill="' + C.cpu + '" font-size="10.5" font-family="' + FONT_MONO + '">exec.CommandContext · exitnorm · 0 CU</text>',
+
+    '<rect x="330" y="400" width="276" height="108" rx="10" fill="' + C.okBg + '" stroke="' + C.okBorder + '" stroke-width="1.3"/>',
+    '<text x="468" y="421" text-anchor="middle" fill="' + C.ok + '" font-size="12" font-weight="700">Atlas interactif (architecture/atlas/)</text>',
+    '<text x="468" y="441" text-anchor="middle" fill="' + C.text + '" font-size="11">5 diagrammes Archify + 5 Code Analysis</text>',
+    '<text x="468" y="459" text-anchor="middle" fill="' + C.sec + '" font-size="10.5">100 % hors ligne · Black Dark Blueprint AAA</text>',
+    '<rect x="344" y="472" width="248" height="24" rx="7" fill="' + C.surface + '" stroke="' + C.okBorder + '"/>',
+    '<text x="468" y="488" text-anchor="middle" fill="' + C.ok + '" font-size="10.5" font-family="' + FONT_MONO + '">manifest.json · verify-atlas-portal</text>',
+
     "</svg>"
   ].join("");
 
@@ -899,6 +1023,7 @@
     "fibpoly-contract": fibpolyContract,
     "fibgpu-pipeline": fibgpuPipeline,
     "perf-overview": perfOverview,
-    "decision-flow": decisionFlow
+    "decision-flow": decisionFlow,
+    "cockpit-arch": cockpitArch
   };
 })();

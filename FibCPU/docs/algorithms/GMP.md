@@ -8,7 +8,6 @@ This implementation uses **Takahashi's 2-squaring Fast Doubling** recurrence (ad
 
 - It does **not** use `DoublingFramework`, `AdaptiveStrategy`, `CalculationState`, the arena, or any parallelism. `CalculateCore` (`internal/fibonacci/calculator_gmp.go:CalculateCore`) consumes the leading MSB bits in pure `uint64` registers via `advanceUint64Prefix` (skipping the first 6–7 CGO iterations), then runs a self-contained MSB→LSB loop over the remaining bits of `n`.
 - Each interior bit executes `gmpTakahashiStep` (2 squarings per bit on `(a, c) = (F(k), F(k-1))` with `*gmp.Int` pointer rotation — zero `.Set()` limb copies), and the final bit `i == 0` executes `gmpTakahashiFinalStep` (1 multiplication for both even and odd `n`), matching `mpz_fib_ui`'s asymptotic operation count while retaining per-bit `ctx.Done()` cancellation and progress reporting.
-- The `--last-digits` path (`FastDoublingMod`, `modular.go`) remains a separate 3-tier modular loop (`uint64`, linear-reduced `big.Int`, and FFT-Barrett).
 
 ## Requirements
 
@@ -95,7 +94,7 @@ same work (aligned on 2026-09-23, EVAL-07; before that the two shared no N).
 
 ### 2026-12-04 Reference (`v5.1.0`, Takahashi on both arms)
 
-Current artifact: [`docs/audits/bench-gmp-2026-12.txt`](../audits/bench-gmp-2026-12.txt)
+Current artifact: `docs/audits/bench-gmp-2026-12.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 (`PERF-15`, `go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, `nproc` 2, libgmp
 `2:6.3.0+dfsg-2ubuntu6.1`, commit `d861483`, 8 samples × `-benchtime=3x` after
 one discarded warm-up pass):
@@ -147,7 +146,7 @@ same `linux/amd64` 2-vCPU host against `github.com/ncw/gmp v1.0.5`:
 
 ### Historical Reference (2026-09-23, `v5.0.0`)
 
-Earlier artifact: [`docs/audits/bench-gmp-2026-09.txt`](../audits/bench-gmp-2026-09.txt)
+Earlier artifact: `docs/audits/bench-gmp-2026-09.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 (EVAL-07). From its header (lines 2–6): `go1.26.1 linux/amd64` under WSL2 Ubuntu on
 an Intel Core Ultra 9 275HX, `nproc` 24, libgmp `2:6.3.0+dfsg-2ubuntu6.1`, commit
 `751c1cc`, 2026-09-23, five samples per row (`-benchtime=1x`, pre-Takahashi 3-product loops on both sides):

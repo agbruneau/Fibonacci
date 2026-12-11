@@ -8,27 +8,26 @@
 ## Overview
 
 The `internal/bigfft` package implements **recursive Schönhage-Strassen FFT multiplication** over
-Fermat rings for arbitrarily large integers, plus fast divide-and-conquer decimal and
-$O(1)$ scientific formatting (`decimal.go`, `PERF-04`). All three registered pure-Go
+Fermat rings for arbitrarily large integers, plus canonical $O(1)$ scientific formatting
+(`scientific.go`, zero `float64`, zero base-10 conversion). All three registered pure-Go
 calculators reach it, under different rules: `"fft"` unconditionally via
 `executeTakahashi*StepFFT`, `"fast"` via the same functions once `state.FK` passes
 `FFTThreshold` (`n >= 633,790` at the calibrated `220,000`-bit default, `PERF-14`),
 `"matrix"` via `localFFTCache` + `TransformCachedWithBump` / `smartMultiply` once the
-entries of `Q^(2^i)` and `res` pass it (`n >= 841,183` at `220,000` bits). The
-`--last-digits` modular path (`FastDoublingMod`, `PERF-11`) also uses `bigfft.MulTo` /
-`SqrTo` for Barrett reduction above `50,000` digits, and the CLI uses `FormatDecimalFast`
-/ `FormatScientific128` via the zero-edge relay (`ADR-0015 D3`). Only the optional
-`-tags gmp` calculator never calls `internal/bigfft`.
+entries of `Q^(2^i)` and `res` pass it (`n >= 841,183` at `220,000` bits). The CLI reaches
+`FormatScientific` / `AppendScientificWords` via the zero-edge relay (`fibonacci/scientific.go`
+→ `orchestration/scientific.go`). Only the optional `-tags gmp` calculator never calls
+`internal/bigfft`.
 
 The subsystem has **16** non-test source files, enumerated in
 [Package Structure](#package-structure) below. They are organized around five
 concerns:
 
-1. **Public API** -- panic-safe entry points for multiplication, squaring, and decimal/scientific formatting
+1. **Public API** -- panic-safe entry points for multiplication, squaring, and $O(1)$ scientific formatting
 2. **FFT core** -- polynomial decomposition, cyclic and negacyclic forward/inverse transforms, parallel pointwise and normalization passes
-3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with recursive negacyclic FFT (`PERF-13`)
-4. **Memory management** -- four pool hierarchies + SA6002-clean `*[]fermat` bump pool, exact bump allocator, monotone pool warming barrier, and capacity estimation (`PERF-02`)
-5. **Transform caching & decimal engine** -- `hash/maphash`-keyed LRU transform cache and Newton-Barrett `FormatDecimalFast` / `FormatScientific128` (`PERF-04`)
+3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with recursive negacyclic FFT (`PERF-13`, `ADR-0016 D3`)
+4. **Memory management** -- four pool hierarchies + 64-bit `largeWordPools` + SA6002-clean pointer pools, exact bump allocator, monotone pool warming barrier, and capacity estimation (`PERF-02`, `ADR-0016 D1`)
+5. **Transform caching & $O(1)$ scientific formatter** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`) and `FormatScientific` / `AppendScientificWords` (`scientific.go`)
 
 ---
 
@@ -56,8 +55,8 @@ lists what it took and what changed; the table summarizes those headers.
 | `fft_poly.go` | `fft.go`: `poly`/`polValues` (exported as `Poly`/`PolValues`), `polyFromNat`, `Int`, `trim`, `Mul`, `Transform`, `InvTransform`, `NTransform`, `InvNTransform`, pointwise `Mul` | pooled backing arrays and `Release`, `*WithBump` + `AllocUnsafe` variants, `IntTo`, pointwise `Sqr`, `Clone`, parallel pointwise, parallel in-place `normalizeInvTransform`, bump-backed `ntransformWithBump`/`invNTransformWithBump` (`PERF-02`, `PERF-04`, `PERF-13`) |
 | `fft_recursion.go` | `fft.go`: the radix-2 recursion that upstream's `fourier` runs as a closure | named recursion with error returns, bounded parallel recursion and panic re-propagation, tunable thresholds, zero-escape package-level `reconstructRange` (`PERF-02`, `PERF-04`) |
 
-Every other file — `allocator.go`, `arith.go`, `arith_purego.go`, `bump.go`, `decimal.go`, `doc.go`, `fft_cache.go`,
-`memory_est.go`, `pool.go`, `pool_warming.go` and all `*_test.go` files — is original to this
+Every other file — `allocator.go`, `arith.go`, `arith_purego.go`, `bump.go`, `doc.go`, `fft_cache.go`,
+`memory_est.go`, `pool.go`, `pool_warming.go`, `scientific.go` and all `*_test.go` files — is original to this
 repository. Upstream's `scan.go` (`FromDecimalString`) was carried at one point and removed
 ([ADR-0009 R1](../adr/0009-audit-2026-07-cleanup-and-rejected-fib05.md)); none of upstream's
 test files are present.
@@ -415,12 +414,11 @@ Consulted only by `TransformCached*` / `MulCachedWithBump` / `SqrCachedWithBump`
 
 ---
 
-## Fast Decimal & $O(1)$ Scientific Formatting (`decimal.go`)
+## Canonical $O(1)$ Scientific Formatting (`scientific.go`)
 
-**File**: `internal/bigfft/decimal.go` (`PERF-04`, wired to CLI in `PERF-12` via `ADR-0015 D3`)
+**File**: `internal/bigfft/scientific.go` (relayed to CLI via `internal/fibonacci/scientific.go` → `internal/orchestration/scientific.go`)
 
-- **`FormatDecimalFast(x *big.Int) string`**: delegates sub-50K-word integers to `x.Text(10)` and formats larger integers via parallel divide-and-conquer using `bigfft.SqrTo` powers `10^(19 * 2^j)` and half-width Newton-Barrett reciprocals (`bigfft.MulTo`) into a single pre-sized byte buffer (~2.74× faster than `big.Int.String()` at F(10M)).
-- **`FormatScientific128(x *big.Int) (numDigits int, sci string, ok bool)`**: exact fast path for `BitLen <= 128`, and $O(1)$ 256-bit directed-rounding interval arithmetic over precomputed `10^(2^j)` enclosures (~6.2 µs at F(10M)), returning `ok = false` on decade/half-even tie boundaries so callers fall back to exact decimal formatting with zero rounding divergence.
+- **`FormatScientific(x *big.Int, precision int) (numDigits int64, sci string)`** and **`AppendScientificWords(dst []byte, words []big.Word, precision int) (out []byte, numDigits int64)`**: canonical $O(1)$ exponential formatting (`"0"` or `"<d>.<P-1 digits>e+<exp>"` with `1 <= P <= 34`, default `7`, IEEE half-to-even rounding, carry `9.999... → 1.000...e+(e+1)`, zero `float64`, zero base-10 conversion). Uses exact stack-allocated `uint128` for `bitLen <= 128` (0 allocs) and 384-bit directed-rounding interval arithmetic over a precomputed `10^(2^j)` table with decoupled `int64` exponents for arbitrarily large integers (`bitLen` up to `10B+`). *(Replaces the former `decimal.go` / `FormatDecimalFast` removed during the 100% binary `"FIBC"` v1 convergence.)*
 
 ---
 
@@ -449,7 +447,7 @@ Sixteen non-test source files:
 | `fft_recursion.go` | Recursive FFT decomposition, `FFTParallelismConfig`, zero-escape `reconstructRange` (`PERF-02`) |
 | `fft_poly.go` | `Poly` and `PolValues` types; cyclic & negacyclic bump transforms, parallel `normalizeInvTransform` (`PERF-04`, `PERF-13`) |
 | `fft_cache.go` | `TransformCache`: thread-safe LRU bounded in entries and bytes, `hash/maphash` keyed (`PERF-04`) |
-| `decimal.go` | `FormatDecimalFast` (parallel Newton-Barrett) and `FormatScientific128` ($O(1)$ interval arithmetic) (`PERF-04`) |
+| `scientific.go` | `FormatScientific` and `AppendScientificWords` ($O(1)$ interval arithmetic, 1..34 digits, half-to-even, zero `float64`) |
 | `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and recursive negacyclic FFT (`PERF-04`, `PERF-13`) |
 | `pool.go` | `sync.Pool` hierarchies (4 types, 33 size classes); prefix-only zeroing (M-05) |
 | `pool_warming.go` | `PreWarmPools`, monotone mutex-barrier `EnsurePoolsWarmed` (`PERF-02`) |
@@ -467,16 +465,14 @@ Sixteen non-test source files:
 
 ### Called From
 
-Nine production files outside `internal/bigfft` import it (verified `2026-12-04` with
-`grep -rln '"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"' internal/ cmd/ --include="*.go" | grep -v _test.go`):
+Production files outside `internal/bigfft` importing it:
 
 - `internal/fibonacci/fft.go` -- `smartMultiply`/`smartSquare`, `executeTakahashi*StepFFT`, `executeDoublingStepFFT`, lazy `warmFFTPoolsForOperandBits`
 - `internal/fibonacci/fastdoubling.go` -- holds `*bigfft.BumpAllocator` on `CalculationState`; `EstimateBumpCapacity`, `ReleaseBumpAllocator`
 - `internal/fibonacci/strategy.go` -- `FFTOnlyStrategy.Multiply`/`Square` → `bigfft.MulTo`/`SqrTo`
 - `internal/fibonacci/options.go` -- `configureFFTCache` → `DefaultTransformCacheConfig` / `SetTransformCacheConfig`
 - `internal/fibonacci/matrix_ops.go` & `internal/fibonacci/matrix_types.go` -- `localFFTCache` (`TransformCachedWithBump`, `PolyFromInt`, `GetFFTParams`, `ValueSize`) and pooled `*bigfft.BumpAllocator` (`PERF-10`)
-- `internal/fibonacci/modular.go` -- Barrett reduction above 50,000 digits via `bigfft.MulTo`/`SqrTo` (`PERF-11`)
-- `internal/fibonacci/decimal.go` -- `FormatDecimal` / `DecimalMetadata` relay to `bigfft.FormatDecimalFast` / `FormatScientific128` (`PERF-12`, `ADR-0015 D3`)
+- `internal/fibonacci/scientific.go` -- `FormatScientific` / `AppendScientificWords` relay to `internal/bigfft/scientific.go`
 - `internal/calibration/microbench.go` -- `bigfft.Mul` in the micro-benchmark
 
 ### Configuration

@@ -270,7 +270,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/builds", s.handlePostBuilds)
 	s.mux.HandleFunc("GET /api/v1/git/refs", s.handleGetGitRefs)
 
-	// Tickets, preflight, runs, jobs, reports, benchmarks (9 routes).
+	// Tickets, preflight, runs, jobs, reports, benchmarks (11 routes).
 	s.mux.HandleFunc("POST /api/v1/downloads/ticket", s.handlePostDownloadTicket)
 	s.mux.HandleFunc("POST /api/v1/preflight", s.handlePostPreflight)
 	s.mux.HandleFunc("POST /api/v1/runs", s.handlePostRuns)

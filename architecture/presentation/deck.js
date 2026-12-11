@@ -7,6 +7,7 @@
   'use strict';
 
   const THUMB_BASE_WIDTH = 1280;
+  const THEME_STORAGE_KEY = 'fibonacci-presentation-theme';
 
   const state = {
     slides: [],
@@ -16,6 +17,7 @@
     gridOpen: false,
     notesOpen: false,
     helpOpen: false,
+    highContrast: false,
     lastFocusedBeforeModal: null,
     gridResizeObserver: null,
     touchStartX: 0,
@@ -620,6 +622,47 @@
     dom.btnFullscreen.setAttribute('aria-pressed', isFs ? 'true' : 'false');
   }
 
+  function applyHighContrast(enabled, persist) {
+    state.highContrast = Boolean(enabled);
+    if (state.highContrast) {
+      document.documentElement.setAttribute('data-theme', 'high-contrast');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    if (dom.btnContrast) {
+      dom.btnContrast.setAttribute('aria-pressed', state.highContrast ? 'true' : 'false');
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(THEME_STORAGE_KEY, state.highContrast ? 'high-contrast' : 'blueprint');
+      } catch (_) {
+        // Stockage indisponible (navigation privée ou restriction file://)
+      }
+    }
+  }
+
+  function toggleHighContrast() {
+    applyHighContrast(!state.highContrast, true);
+  }
+
+  function loadInitialTheme() {
+    let preferred = '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      preferred = params.get('theme') || '';
+    } catch (_) {
+      preferred = '';
+    }
+    if (!preferred) {
+      try {
+        preferred = window.localStorage.getItem(THEME_STORAGE_KEY) || '';
+      } catch (_) {
+        preferred = '';
+      }
+    }
+    applyHighContrast(preferred === 'high-contrast', false);
+  }
+
   function hasBlockingOverlay() {
     return state.tocOpen || state.gridOpen || state.helpOpen;
   }
@@ -641,6 +684,7 @@
   }
 
   function handleKeyDown(event) {
+    if (event.isComposing) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (isEditableTarget(event.target)) return;
 
@@ -683,6 +727,11 @@
     if (lower === 'n') {
       event.preventDefault();
       toggleNotes();
+      return;
+    }
+    if (lower === 'c') {
+      event.preventDefault();
+      toggleHighContrast();
       return;
     }
     if (lower === 'f') {
@@ -760,6 +809,10 @@
     dom.btnNotesClose.addEventListener('click', function () {
       closeNotes(true);
     });
+
+    if (dom.btnContrast) {
+      dom.btnContrast.addEventListener('click', toggleHighContrast);
+    }
 
     dom.btnFullscreen.addEventListener('click', toggleFullscreen);
     document.addEventListener('fullscreenchange', syncFullscreenButton);
@@ -862,6 +915,7 @@
     dom.notesPanel = qs('notes-panel');
     dom.notesSlideTitle = qs('notes-slide-title');
     dom.notesBody = qs('notes-body');
+    dom.btnContrast = qs('btn-contrast');
     dom.btnFullscreen = qs('btn-fullscreen');
     dom.btnHelp = qs('btn-help');
     dom.btnHelpClose = qs('btn-help-close');
@@ -881,6 +935,7 @@
       return;
     }
 
+    loadInitialTheme();
     renderStage();
     renderToc();
     bindEvents();

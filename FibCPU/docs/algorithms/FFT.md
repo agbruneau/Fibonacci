@@ -5,7 +5,7 @@
 
 ## Introduction
 
-FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). Prior to `v5.1.0`, `internal/bigfft` ran a single FFT level over Karatsuba (`Θ(n^log2 3)`); since `PERF-13`, `fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,800 words, restoring true O(n log n log log n) scaling ([Complexity Analysis](#complexity-analysis)). In `v5.1.0`, `DefaultFFTThreshold` was tuned from `500_000` to **`220_000` bits** via an idle ABBA sweep ([`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt), `PERF-14`), and `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) is aligned to `220_000` bits on 64-bit targets (`110_000` bits on 32-bit).
+FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). Prior to `v5.1.0`, `internal/bigfft` ran a single FFT level over Karatsuba (`Θ(n^log2 3)`); since `PERF-13`, `fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,152 words (`ADR-0016 D3`, 1,800 words in `v5.1.0`), restoring true O(n log n log log n) scaling ([Complexity Analysis](#complexity-analysis)). In `v5.1.0`, `DefaultFFTThreshold` was tuned from `500_000` to **`220_000` bits** via an idle ABBA sweep (`docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md), `PERF-14`), and `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) is aligned to `220_000` bits on 64-bit targets (`110_000` bits on 32-bit).
 
 Even at 220,000 bits, that figure is compared against an intermediate operand, not against `F(n)`, and each calculator compares it at a different site — the full mechanism is laid out in [FFT Routing](#fft-routing) below.
 
@@ -199,7 +199,7 @@ And, at the current **`220,000`-bit** default, how many of the loop's steps take
 | 10 000 000 | 24 | 4 |
 | 100 000 000 | 27 | 8 |
 
-Thus at `v5.1.0` (`DefaultFFTThreshold = 220_000`), **`-n 1000000` now takes 1 FFT step** (at `F(500,000)` = `347,121` bits), which drove the **−40.81 %** speedup on `FastDoubling/1M` in [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt). `-n 400000` and `-n 600000` still remain purely in `math/big`. To re-derive these counts, iterate `k = n >> (i+1)` for `i` from `bits.Len64(n)-1` down to `0` and count how often `bitlen(F(k)) > t`.
+Thus at `v5.1.0` (`DefaultFFTThreshold = 220_000`), **`-n 1000000` now takes 1 FFT step** (at `F(500,000)` = `347,121` bits), which drove the **−40.81 %** speedup on `FastDoubling/1M` in `docs/audits/bench-fft-threshold-2026-12.txt` *(Git history, [`INDEX.md`](../audits/INDEX.md))*. `-n 400000` and `-n 600000` still remain purely in `math/big`. To re-derive these counts, iterate `k = n >> (i+1)` for `i` from `bits.Len64(n)-1` down to `0` and count how often `bitlen(F(k)) > t`.
 
 #### The `"matrix"` path
 
@@ -277,7 +277,7 @@ changes how many products fire, not whether any does.
 | **220 000** (64-bit default & heuristic, `PERF-14`) | 316 895 | 19 | **841 183** | `P2`, iteration 19 | 1 048 577 |
 | 500 000 (historical pre-`v5.1.0` default) | 720 212 | 20 | 1 768 788 | `P2`, iteration 20 | 2 097 153 |
 
-Note: since `PERF-10`, `multiplyMatrixStrassen` skips `P1 = S2 * S6` whenever `S2 == 0` (all Fibonacci `Q^r`), `squareSymmetricMatrix` uses 3 squarings (`b*(a+d) = a^2 - d^2`) when `a - d == b`, and bulk FFT operations share forward transforms locally via `localFFTCache` + `TransformCachedWithBump`. At `220,000` bits, `MatrixExp/1M` drops **−14.93 %** and `MatrixExp/10M` drops **−18.42 %** compared to `500,000` bits ([`bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)).
+Note: since `PERF-10`, `multiplyMatrixStrassen` skips `P1 = S2 * S6` whenever `S2 == 0` (all Fibonacci `Q^r`), `squareSymmetricMatrix` uses 3 squarings (`b*(a+d) = a^2 - d^2`) when `a - d == b`, and bulk FFT operations share forward transforms locally via `localFFTCache` + `TransformCachedWithBump`. At `220,000` bits, `MatrixExp/1M` drops **−14.93 %** and `MatrixExp/10M` drops **−18.42 %** compared to `500,000` bits (`docs/audits/bench-fft-threshold-2026-12.txt`, Git history — see [`INDEX.md`](../audits/INDEX.md)).
 
 #### Reading these numbers under `-algo all`
 
@@ -317,7 +317,7 @@ Two mechanisms produce a value for `FFTThreshold`:
 **1. Calibrated hardware heuristic** — `EstimateOptimalFFTThreshold`
 (`internal/config/thresholds.go`) is applied by `ApplyAdaptiveThresholds` to a
 CLI threshold left at 0. Since `v5.1.0` (`PERF-14`,
-[`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)),
+`docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`INDEX.md`](../audits/INDEX.md)),
 it aligns directly with `DefaultFFTThreshold` and scales by machine word size:
 
 | Condition | Threshold returned |
@@ -386,7 +386,7 @@ func (c *FFTBasedCalculator) CalculateCore(ctx context.Context, reporter progres
 }
 ```
 
-This calculator is used to isolate the FFT path for benchmarking, regression testing, and algorithm comparison; on the 2-vCPU 2026-12 host it slightly edges out `FastDoubling` at F(100M) (`825.7 ms` vs `881.2 ms`, [`bench-scale-2026-12.txt`](../audits/bench-scale-2026-12.txt)).
+This calculator is used to isolate the FFT path for benchmarking, regression testing, and algorithm comparison; on the 2-vCPU 2026-12 host it slightly edges out `FastDoubling` at F(100M) (`825.7 ms` vs `881.2 ms`, `docs/audits/bench-scale-2026-12.txt` in Git history — see [`INDEX.md`](../audits/INDEX.md)).
 
 ## Complexity Analysis
 
@@ -430,7 +430,7 @@ Measured scaling of recursive negacyclic `fermat.Mul` / `fermat.Sqr` against Kar
                          220k bits      Operand size (bits)
 ```
 
-The 220k-bit mark is the measured ABBA optimum `DefaultFFTThreshold = 220_000` (`internal/fibonacci/constants.go`, [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)). Because it applies to an *operand*, it activates at **`n = 633,790`** on `"fast"` (`F(k)`) and **`n = 841,183`** on `"matrix"` (`res.a × p.a`).
+The 220k-bit mark is the measured ABBA optimum `DefaultFFTThreshold = 220_000` (`internal/fibonacci/constants.go`, `docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`INDEX.md`](../audits/INDEX.md)). Because it applies to an *operand*, it activates at **`n = 633,790`** on `"fast"` (`F(k)`) and **`n = 841,183`** on `"matrix"` (`res.a × p.a`).
 
 ### FFT Overhead
 

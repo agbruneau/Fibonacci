@@ -941,7 +941,7 @@ function atlas_rejects_cross_origin_and_null_theme_sync() {
 
   // Contexte B : ouverture hors ligne file:// + high-contrast en localStorage
   const fileEnv = bootAtlasSandbox({
-    href: "file:///C:/Github/Fibonacci/architecture/atlas/index.html",
+    href: "file:///workspace/Fibonacci/architecture/atlas/index.html",
     protocol: "file:",
     origin: "null",
     search: "",

@@ -1,2 +1,23 @@
-# Ignore les sorties de travail locales d'Archify (le portail publié réside dans architecture/atlas/)
+# Sorties de travail locales d'Archify (le portail publié réside dans architecture/atlas/)
 .archify/
+
+# Sorties intermédiaires de génération PDF SAD
+architecture/SAD-*.html
+
+# Artefacts de tests et couverture du module consolidé tests/
+tests/coverage.*
+tests/*.test
+tests/*.out
+tests/*.prof
+
+# Fichiers OS, éditeurs, environnement local et temporaires
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+*.swp
+*.log
+.vscode/
+.idea/
+.env
+.env.local

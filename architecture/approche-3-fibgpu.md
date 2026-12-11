@@ -1,6 +1,6 @@
 # Approche 3 — FibGPU (`FibGPU/`)
 
-> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · **Approche 3 — FibGPU (ici)** · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · [Approche 1 — FibCPU](approche-1-fibcpu.md) · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · **Approche 3 — FibGPU (ici)** · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html) · [Atlas interactif](atlas/index.html)
 
 ## 1. Rôle et philosophie architecturale
 
@@ -65,12 +65,12 @@ flowchart TD
 | `internal/fibc` | Feuille pure : encodage/décodage `"FIBC"` v1 mono- et multi-trames en streaming, SHA-256, formateur exponentiel `O(1)` sans `float64` (avec `Seek` sur fichier non compressé), détection RFC 8878 (`28 B5 2F FD`) et `ZstdDecompressor`. | [`internal/fibc/format.go`](../FibGPU/internal/fibc/format.go), [`zstd.go`](../FibGPU/internal/fibc/zstd.go) |
 | `internal/oracle` | Feuille pure : `FastDoublingModPairUint64` (0 alloc, Möller-Granlund Go `0 DIVQ`/limb), Binet par intervalles `big.Float` (`ExpectedSci`, `320 → 4 096` bits), 36 `FORBIDDEN_PRIMES`, adaptateur binaire `FibCPUAdapter`. | [`internal/oracle/mod.go`](../FibGPU/internal/oracle/mod.go), [`binet.go`](../FibGPU/internal/oracle/binet.go), [`primes.go`](../FibGPU/internal/oracle/primes.go), [`fibcpu.go`](../FibGPU/internal/oracle/fibcpu.go) |
 | `internal/colab` | Feuille pure : passerelle WSL `google-colab-cli --auth=adc`, `SessionGuard`, `doctor` (6 contrôles + `--check-mcp`), déploiement atomique SHA-256, `--remote-build` et export streamé non-PTY. N'importe jamais `internal/protocol`. | [`internal/colab/guard.go`](../FibGPU/internal/colab/guard.go), [`deploy.go`](../FibGPU/internal/colab/deploy.go), [`export.go`](../FibGPU/internal/colab/export.go), [`doctor.go`](../FibGPU/internal/colab/doctor.go) |
-| `internal` *(tests seuls)* | Bijection du DAG d'imports (`TestArchitectureLayering`) et 9 sous-suites d'invariants du dépôt (`TestRepoInvariants`). | [`internal/arch_test.go`](../FibGPU/internal/arch_test.go), [`invariants_test.go`](../FibGPU/internal/invariants_test.go) |
+| `internal` *(tests seuls)* | Bijection du DAG d'imports (`TestArchitectureLayering`) et **10 sous-suites d'invariants** du dépôt (`TestRepoInvariants`). | [`internal/arch_test.go`](../FibGPU/internal/arch_test.go), [`invariants_test.go`](../FibGPU/internal/invariants_test.go) |
 | `contracts` *(tests seuls)* | Harnais CLI sur binaire compilé (`FIBGPU_BIN`, jamais `go run`), 6 vecteurs dorés `.fibc` + `vectors.json` et carte `FM-01`–`FM-28`. | [`contracts/feature_map.md`](../FibGPU/contracts/feature_map.md), [`vectors.json`](../FibGPU/contracts/vectors.json) |
 
 ### Invariants mécanisés (`internal/invariants_test.go`)
 
-`TestRepoInvariants` vérifie 9 règles exécutables (avec tests négatifs) : `EncodingAndLF`, `PowerShell51Rules`, `ZeroThirdPartyDeps`, `NoGoRunInContracts`, `NoUnjustifiedNolint`, `SkillsHygiene`, `MonorepoIsolation` (`git status --porcelain -- ../FibCPU ../FibPolyglotte` vide), `GoldenVectorsAligned` (6 `.fibc` alignés sur `vectors.json`) et `NoLegacyFlintTypes` (rejet mécanique de `fmpz_fib_ui`, `mpz_t`, `fmpz_t`).
+`TestRepoInvariants` vérifie **10 règles exécutables** (avec tests négatifs) : `EncodingAndLF`, `PowerShell51Rules`, `ZeroThirdPartyDeps`, `NoGoRunInContracts`, `NoUnjustifiedNolint`, `SkillsHygiene`, `MonorepoIsolation` (`git status --porcelain -- ../FibCPU ../FibPolyglotte` vide), `GoldenVectorsAligned` (6 `.fibc` alignés sur `vectors.json`), `NoLegacyFlintTypes` (rejet mécanique de `fmpz_fib_ui`, `mpz_t`, `fmpz_t`) et **`NoBase10Residuals`** (garantie d'absence de tout résidu de sérialisation base 10).
 
 ---
 
@@ -112,16 +112,19 @@ Les trois moteurs implémentent le *Fast Doubling* de Takahashi à **2 carrés p
 
 ## 5. Topologie d'exécution et portes qualité
 
-- **Local (`--target local`, `0 CU`)** : `FibGPU\build\fibgpu.exe` sous Windows 11 (`verify`, `--version`, `colab doctor --check-mcp`) ; `/mnt/c/Github/Fibonacci/FibGPU/build/fibgpu` + `build/fib_flint` + `build/fib_cuda` en WSL2 Ubuntu 24.04 (invoqué aussi directement par `tests/runner` via `wsl -e`).
-- **Google Colab (`--target colab`, opt-in)** : WSL Ubuntu 24.04 + `google-colab-cli 0.8.1` (`--auth=adc` 4 scopes exacts, clé SSH `ed25519`), `SessionGuard` anti-orphelins (`sync.Once` + `context.WithoutCancel` 30 s), `colab stop-all --yes`, plafonds CU par jalon (`0,50 / 5,00 / 12,00 / 7,50 CU`, alerte `25,00`, arrêt dur `30,00`), et intégration interactive `colab-mcp v1.0.1` ([`docs/colab-antigravity-setup.md`](../FibGPU/docs/colab-antigravity-setup.md)).
+- **Local (`--target local`, `0 CU`)** : `FibGPU\build\fibgpu.exe` sous Windows 11 (`verify`, `--version`, `colab doctor --check-mcp`) ; `./build/fibgpu` + `./build/fib_flint` + `./build/fib_cuda` depuis `FibGPU/` en WSL2 Ubuntu 24.04 (invoqué aussi directement par `tests/runner` via `wsl -e` et par [Web Cockpit](../cockpit/README.md) via `FibGpuLocalView`).
+- **Google Colab (`--target colab`, opt-in et durci en `3941b4e`)** : WSL Ubuntu 24.04 + `google-colab-cli 0.8.1` (`--auth=adc` 4 scopes exacts, clé SSH `ed25519`), `SessionGuard` anti-orphelins (`sync.Once` + `context.WithoutCancel` 30 s), `colab stop-all --yes`, plafonds CU par jalon (`0,50 / 5,00 / 12,00 / 7,50 CU`, alerte `25,00`, arrêt dur `30,00`), et intégration `colab-mcp v1.0.1` validée ([`docs/colab-antigravity-setup.md`](../FibGPU/docs/colab-antigravity-setup.md)). Durcissements clés :
+  - **`classifyExitZeroStderrAuth`** ([`internal/colab/errors.go`](../FibGPU/internal/colab/errors.go)) : détecte les échecs d'authentification et HTTP `401`/`403` imprimés sur `stderr` lorsque `google-colab-cli sync_sessions()` avale `SystemExit` sur un store local vide et quitte en code `0`.
+  - **Conversion `wslpath -u` pour `--config` Windows** ([`internal/colab/runner.go`](../FibGPU/internal/colab/runner.go), `findWindowsConfigArg`) : traduit automatiquement les chemins de configuration Windows passés au binaire `colab` en WSL2.
+  - **Pilotage Web Cockpit** : vue dédiée `FibGpuColabView` (+ 4 sous-panneaux `views/colab/*`), garde double opt-in `SEC-CU-01` et diffusion SSE temps réel `colab.sessions` (`cockpit/internal/api/colab_stream.go`).
 - **Codes de sortie** : `0` succès, `2` usage / combinaison invalide (`0 CU`), `3` échec de vérification / format / `maxROE`, `4` infra / binaire manquant / RAM-VRAM / FP64 lent, `5` timeout ou signal.
 
 | Porte qualité | Environnement | Coût CU | Résultat vérifié |
 |---|---|---|---|
-| [`scripts/check.ps1`](../FibGPU/scripts/check.ps1) | Windows PS 5.1 | `0 CU` | **PASS** (`go1.27.4`, `-race`, couv. **`90,4 %`**, `golangci-lint v2.15.0` `0`, `govulncheck v1.7.0` `0`, 9 paquets / 9 arêtes, 9 invariants, 6 vecteurs `.fibc`). |
+| [`scripts/check.ps1`](../FibGPU/scripts/check.ps1) | Windows PS 5.1 | `0 CU` | **PASS** (`go1.27.4`, `-race`, couv. **`90,4 %`**, `golangci-lint v2.15.0` `0`, `govulncheck v1.7.0` `0`, 9 paquets / 9 arêtes, **10 invariants**, `118` tests Go, 6 vecteurs `.fibc`). |
 | [`scripts/check.sh`](../FibGPU/scripts/check.sh) (`make check`) | Linux / WSL2 | `0 CU` | **PASS** (même chaîne Go avec `-race` obligatoire + sonde `stderr` fermé `2>&-`). |
-| [`scripts/check-wsl.sh`](../FibGPU/scripts/check-wsl.sh) (`make check-wsl`) | WSL2 Ubuntu 24.04 | `0 CU` | **PASS** (couv. **`90,9 %`**, `cpu-flint` statique + tests + parité `FibCPU` `0..10^7` + `26/26` goldens, `cuda` fatbinary + `4/4` suites hôte + `4/4` suites GPU RTX 5080, `colab doctor` `6/6`, isolation vierge). |
-| [`scripts/check-colab-smoke.sh`](../FibGPU/scripts/check-colab-smoke.sh) | WSL2 (opt-in) | `~0,003 CU` | **PASS** (`FM-22`, `F(10^6)` en `4,41 ms` compute, `0` session orpheline). |
+| [`scripts/check-wsl.sh`](../FibGPU/scripts/check-wsl.sh) (`make check-wsl`) | WSL2 Ubuntu 24.04 | `0 CU` | **PASS** (couv. **`90,9 %`**, `cpu-flint` statique + 2 suites C + parité `FibCPU` `0..10^7` + `26/26` goldens, `cuda` fatbinary + 5 suites C++/CUDA hôte & GPU RTX 5080, `colab doctor` `6/6`, isolation vierge). |
+| [`scripts/check-colab-smoke.sh`](../FibGPU/scripts/check-colab-smoke.sh) | WSL2 (opt-in) | `~0,003 CU` | **PASS** (durci `3941b4e`, `FM-22`, `F(10^6)` en `4,41 ms` compute, `0` session orpheline). |
 
 ---
 

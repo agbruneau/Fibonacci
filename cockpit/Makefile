@@ -15,7 +15,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 # Never name this GOFLAGS: Make re-exports environment variables of the same name.
-BUILD_FLAGS := -ldflags="-s -w"
+BUILD_FLAGS := -ldflags="-s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT)"
 
 # Auto-detect race detector availability on Windows vs POSIX hosts.
 ifeq ($(OS),Windows_NT)
@@ -29,7 +29,7 @@ else
 RACE_FLAG := -race
 endif
 
-.PHONY: dev build build-ui build-go test test-win check clean help
+.PHONY: dev build build-ui build-go test test-win test-e2e check clean help
 
 dev:
 	$(GO) run $(BUILD_FLAGS) $(CMD_DIR) --dev --no-open
@@ -44,14 +44,17 @@ build-go:
 build: build-ui build-go
 
 test:
-	$(GO) test $(RACE_FLAG) -shuffle=on -count=1 ./...
+	$(GO) test $(RACE_FLAG) -tags embed_ui -shuffle=on -count=1 ./...
 
 test-win:
-	$(GO) test -shuffle=on -count=1 ./...
+	$(GO) test -tags embed_ui -shuffle=on -count=1 ./...
+
+test-e2e:
+	npm --prefix web run test:e2e
 
 check:
-	$(GO) vet ./...
-	$(GO) test $(RACE_FLAG) -shuffle=on -count=1 ./...
+	$(GO) vet -tags embed_ui ./...
+	$(GO) test $(RACE_FLAG) -tags embed_ui -shuffle=on -count=1 ./...
 	@if [ -f web/package.json ]; then npm --prefix web run typecheck && npm --prefix web run test; fi
 
 clean:
@@ -59,6 +62,6 @@ clean:
 	@$(GO) clean
 
 help:
-	@echo "Available targets: dev, build, build-ui, build-go, test, test-win, check, clean"
+	@echo "Available targets: dev, build, build-ui, build-go, test, test-win, test-e2e, check, clean"
 
 .DEFAULT_GOAL := help

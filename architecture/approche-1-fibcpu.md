@@ -1,6 +1,6 @@
 # Approche 1 — FibCalc (`FibCPU/`)
 
-> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · **Approche 1 — FibCPU (ici)** · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html)
+> **Dossier d'architecture globale (SAD)** · [SAD global](README.md) · **Approche 1 — FibCPU (ici)** · [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md) · [Approche 3 — FibGPU](approche-3-fibgpu.md) · [Analyse comparative et décision](analyse-comparative-et-decision.md) · [Présentation HTML](presentation.html) · [Atlas interactif](atlas/index.html)
 >
 > **Monorepo `agbruneau/Fibonacci`** · Module Go `github.com/agbruneau/Fibonacci/FibCPU` · État vérifié : **`ADR-0016` + convergence `"FIBC"` v1 (`100 %` binaire)** · Licence Apache 2.0 (cœur `bigfft` sous BSD-3-Clause, voir [`FibCPU/NOTICE`](../FibCPU/NOTICE)).
 
@@ -22,7 +22,7 @@ Le module cible **Go 1.26.1+** ([`go.mod`](../FibCPU/go.mod), sans directive `to
 
 ### 2.1 Découpage en couches et invariants vérifiés
 
-Le module compte **23 paquets Go** (`24 804` LOC de production et `38 682` LOC de tests au relevé `ADR-0016` dans [`FibCPU/README.md`](../FibCPU/README.md), complétés par `internal/fibc`) reliés par **48 arêtes d'import internes directes** exactes ([`internal/arch_test.go`](../FibCPU/internal/arch_test.go), [`docs/architecture/dependency-graph.md`](../FibCPU/docs/architecture/dependency-graph.md)).
+Le module compte **23 paquets Go** (`21` de production, `132` fichiers `.go` de production pour **`24 047` LOC** et `140` fichiers de test pour **`37 228` LOC**, incluant `internal/fibc`) reliés par **48 arêtes d'import internes directes** exactes ([`internal/arch_test.go`](../FibCPU/internal/arch_test.go), [`docs/architecture/dependency-graph.md`](../FibCPU/docs/architecture/dependency-graph.md)).
 
 La chaîne principale suit l'ordre strict :
 
@@ -176,10 +176,10 @@ Dérivé de `remyoudompheng/bigfft`, le paquet [`internal/bigfft/`](../FibCPU/do
 La stratégie de vérification ([`docs/TESTING.md`](../FibCPU/docs/TESTING.md)) couvre les **23 paquets** :
 
 - **Oracle golden immuable** : [`internal/fibonacci/testdata/fibonacci_golden.json`](../FibCPU/internal/fibonacci/testdata/fibonacci_golden.json) contient **26 paires** jusqu'à $N = 200\,000$, générées par [`cmd/generate-golden`](../FibCPU/cmd/generate-golden/main.go) (`math/big` itératif, 0 import interne).
-- **Tests *property-based* (`gopter`), fuzzing et E2E** : 4 identités mathématiques (`Cassini`, récurrence, doublement, PGCD), **7 cibles `testing.F`** (`> 12,5M` exécutions vérifiées en `ADR-0016`), tests `internal/fibc/fibc_test.go`, tests E2E boîte noire (`test/e2e/cli_e2e_test.go` et `extended_e2e_test.go` sur `bin`, `sci`, `list`, `range`, erreurs et codes de sortie), garde AST anti-`ReadMemStats` et liste blanche des **48 arêtes** ([`internal/arch_test.go`](../FibCPU/internal/arch_test.go)).
+- **Tests *property-based* (`gopter`), fuzzing et E2E** : `943` tests unitaires/d'intégration, `54` benchmarks, 4 identités mathématiques (`Cassini`, récurrence, doublement, PGCD), **6 cibles `testing.F`** (`FuzzMul`, `FuzzSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity` — la 7e cible décimale ayant été retirée avec la base 10), tests `internal/fibc/fibc_test.go`, tests E2E boîte noire (`test/e2e/cli_e2e_test.go` et `extended_e2e_test.go` sur `bin`, `sci`, `list`, `range`, erreurs et codes de sortie), garde AST anti-`ReadMemStats` et liste blanche des **48 arêtes** ([`internal/arch_test.go`](../FibCPU/internal/arch_test.go)).
 - **Couverture et portes qualité** : plancher bloquant à **90,0 %**. Dernières mesures vérifiées (`ADR-0016`) : **93,1 %** WSL2 / **93,3 %** Windows, `0` finding `golangci-lint v2.15.0` (défaut, `gmp` et `purego`), `0` vulnérabilité `govulncheck v1.7.0` en WSL2, cross-builds `386`/`arm`/`arm64` et `-tags purego` verts. [`scripts/check.sh`](../FibCPU/scripts/check.sh) et [`scripts/check.ps1`](../FibCPU/scripts/check.ps1) détectent automatiquement Go `>= 1.26`.
 - **Gouvernance ADR** : **16 ADR** dans [`docs/adr/`](../FibCPU/docs/adr/) (`0001` à `0016`), culminant avec [`ADR-0015`](../FibCPU/docs/adr/0015-perf-audit-2026-12-decisions.md) (`v5.1.0`) et [`ADR-0016`](../FibCPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`10B`, parallélisme hybride et `REV-14`).
-- **Validation transversale (`tests/`)** : les 4 cibles `fibcpu:{fast,matrix,fft,all}` sont certifiées en parité SHA-256 `"FIBC"` v1 et `sci` `O(1)` contre `FibPolyglotte` et `FibGPU` jusqu'à `10B` via [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`).
+- **Validation transversale (`tests/`) & pilotage Cockpit** : les 4 cibles `fibcpu:{fast,matrix,fft,all}` sont certifiées en parité SHA-256 `"FIBC"` v1 et `sci` `O(1)` contre `FibPolyglotte` et `FibGPU` jusqu'à `10B` via [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`), et pilotables visuellement dans [Web Cockpit](../cockpit/README.md) (`StudioView`, `FibCpuExpertView`, calibration v5 et profils PGO).
 
 ---
 

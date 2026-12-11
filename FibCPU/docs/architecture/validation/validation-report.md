@@ -22,12 +22,13 @@ fibonacci or bigfft. internal/arch_test.go allows config exactly the two
 documented lateral imports config → fibonacci/memory and config → ui, and
 nothing else (its allowlist names every edge of the graph, since 2026-10-10).
 
-leaves (zero internal imports): bigfft, apperrors, clock, format, metrics,
-                                progress, ui, testutil, fibonacci/fibmath,
-                                cli/completion (fibonacci/threshold was one
-                                until its removal on 2026-09-23)
-                                (fibonacci/memory stopped being one on
-                                2026-09-07: it imports fibonacci/fibmath)
+leaves (zero internal imports): bigfft, apperrors, clock, fibc, format,
+                                metrics, progress, ui, testutil,
+                                fibonacci/fibmath, cli/completion
+                                (fibonacci/threshold was one until its
+                                removal on 2026-09-23; fibonacci/memory
+                                stopped being one on 2026-09-07: it imports
+                                fibonacci/fibmath)
 ```
 
 The `internal_test` package doc comment in `internal/arch_test.go` states the same chain.
@@ -53,9 +54,10 @@ grep -oE '^ +[a-z]+ --> [a-z]+$' docs/architecture/dependency-graph.md \
 diff /tmp/real.txt /tmp/drawn.txt
 ```
 
-Re-run on **2026-10-10**, after the addition of `internal/clock` (imported by
+Updated for the **100% binary `"FIBC"` v1 convergence** (`internal/fibc` leaf added, imported solely by `internal/cli`): **23 packages** (`21` production) and **48 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`).
+
+Earlier readings: re-run on **2026-10-10**, after the addition of `internal/clock` (imported by
 `orchestration` and `calibration`): `47` lines on each side, empty `diff`.
-`internal/arch_test.go` now asserts the same set at every `go test`.
 
 Run on **2026-09-23**, after the removal of `fibonacci/threshold`
 (EVAL-10): `45` lines on each side, empty `diff` — the diagram is
@@ -80,12 +82,11 @@ Verified properties (against Go `import` declarations in source):
 Only two of the diagrams carry package-import edges, and both were
 re-verified arrow-by-arrow against the `go list` command above:
 
-- `dependency-graph.md` — exact and complete. Its 47 arrows match, one for
-  one, the 47 direct internal imports `go list` reports across the module
-  (`cmd/fibcalc` 2, `app` 10, `calibration` 6, `cli` 8, `config` 3,
+- `dependency-graph.md` — exact and complete. Its **48 arrows** match, one for
+  one, the **48 direct internal imports** `go list` reports across the **23 packages**
+  (`cmd/fibcalc` 2, `app` 10, `calibration` 6, `cli` 9 [including `cli → fibc`], `config` 3,
   `fibonacci` 5, `fibonacci/memory` 1, `orchestration` 5, `tui` 7; every
-  other package is a leaf — counts of 2026-10-10, after `internal/clock` was
-  added alongside EVAL-10). **Re-verified 2026-09-07** after the "livre"
+  other package is a leaf — verified mechanically by `internal/arch_test.go`). Previous counts: `47` on 2026-10-10 before `internal/fibc` was added. **Re-verified 2026-09-07** after the "livre"
   audit: `calibration → format` and `calibration → ui` are gone (T16);
   `cli → calibration`, `orchestration → fibonacci/threshold` and the two arrows
   into the new `fibonacci/fibmath` leaf (from `fibonacci` and

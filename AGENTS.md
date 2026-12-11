@@ -1,4 +1,4 @@
-# Politique Browser Support & Modern Web Guidance (Fibonacci Cockpit)
+# Politique Browser Support & Modern Web Guidance (Fibonacci Cockpit & Atlas)
 
 ## Support navigateur & Baseline
 

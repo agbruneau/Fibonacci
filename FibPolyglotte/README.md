@@ -1,6 +1,6 @@
 # Fib
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · **`FibPolyglotte/` (Fib, ici)** · [`FibGPU/`](../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · **`FibPolyglotte/` (Fib, ici)** · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
 
 Une même CLI de calcul de la suite de Fibonacci, écrite quatre fois, en Go, Rust, TypeScript et Python, sous un contrat commun vérifié à l'octet près.
 
@@ -57,9 +57,19 @@ Temps total du processus, en millisecondes, médianes de 15 exécutions (`npm ru
 | `--algo all 100000` | 73,5 → 23,8 → **40,6** | 45,4 → 32,5 → **38,2** | 110,1 → 83,1 → **97,7** | 95,3 → 77,0 → **86,9** |
 | `--list 10000` | 78,6 → 23,2 → **21,5** | 107,2 → 25,2 → **23,5** | 206,3 → 71,8 → **67,4** | 229,2 → 65,3 → **70,4** |
 
-Certification à l'échelle (`npm run echelle`, 2026-12-09, en série sur machine au repos, **20/20 PASS**, parité SHA-256 **4/4** à chaque échelle) — durée `--time` / total processus :
+Parité binaire `"FIBC"` v1 et temps wall-to-wall mesurés après [`ADR-0006`](docs/adr/0006-elimination-base-10-et-listes-binaires.md) (suite consolidée `tests/`, Windows 11, Core Ultra 9 275HX 24 threads, `0 CU`) :
 
-| Indice `N` | Chiffres | Go | Rust | TypeScript | Python | Empreinte SHA-256 (parité 4/4) |
+| Échelle | Indice `N` | `bitlen` | `SHA-256[:12]` (`"FIBC"` v1) | `--exp` (`P = 7`) | Go | Rust | TypeScript | Python (`int` natif) |
+|---|---:|---:|---|---|---:|---:|---:|---:|
+| **`1M`** | `1 000 000` | `694 241` | `465629b3b1ae` | `1.953282e+208987` | 10,5 ms | 11,0 ms | 43,5 ms | 40,8 ms |
+| **`10M`** | `10 000 000` | `6 942 418` | `eecaad085086` | `1.129834e+2089876` | 37,5 ms | 41,4 ms | 610,4 ms | 732,8 ms |
+| **`100M`** | `100 000 000` | `69 424 191` | `db66424f296e` | `4.737103e+20898763` | 266,6 ms | 293,0 ms | 1,79 s | *(Karatsuba `O(N^{1,585})`)* |
+| **`1B`** | `1 000 000 000` | `694 241 913` | `c084099bdc04` | `7.952318e+208987639` | 2,23 s | 1,94 s | *(~10 s V8)* | *(Karatsuba)* |
+| **`10B`** | `10 000 000 000` | `6 942 419 136` | `725499faec5b` | `1.413521e+2089876402` | 21,93 s | 19,23 s | *(hors palier)* | *(Karatsuba)* |
+
+*Relevé historique décimal (`ADR-0005`, pré-`ADR-0006`, 2026-12-09)* — conservé à titre d'archive avant la suppression de la base 10 et de `libmpdec` en Python (`npm run echelle`, **20/20 PASS**, parité SHA-256 décimale **4/4**, durée `--time` / total processus) :
+
+| Indice `N` | Chiffres *(historique décimal)* | Go | Rust | TypeScript | Python *(historique `libmpdec`)* | Empreinte SHA-256 *(flux décimal ADR-0005)* |
 |---:|---:|---:|---:|---:|---:|---|
 | `1 000 000` | `208 988` | 5,8 ms / 18,7 ms | 4,6 ms / 13,2 ms | 3,9 ms / 68,5 ms | 16,1 ms / 51,3 ms | `4910cacc5301426acb02007430c3fc38d210674f0bea972e8d354a831a4af73d` |
 | `10 000 000` | `2 089 877` | 24,4 ms / 49,3 ms | 21,8 ms / 44,0 ms | 447,0 ms / 511,5 ms | 154,1 ms / 202,3 ms | `1937a6d705d3577845d2d62f033e3dd8bfb4b867b9d9bacb7920f9379ff5acc5` |
@@ -77,19 +87,19 @@ Certification à l'échelle (`npm run echelle`, 2026-12-09, en série sur machin
 **Qualité.**
 
 - L'audit, en 8 dimensions (les quatre langages, contrat, cohérence, test différentiel, documentation), a rendu 233 constats, dont 36 réfutés par un vérificateur sceptique. Il n'a trouvé aucune erreur de calcul et un seul écart au contrat : Python laissait `PYTHONIOENCODING` changer l'encodage de sa sortie. L'écart est corrigé et gardé par PERF-PY-20 : CLI-V03 ne peut pas le voir, car `python -I` ignore la variable. Un test différentiel de 121 vecteurs hors catalogue n'a trouvé aucun écart entre les quatre implémentations. Le 2026-10-12, une boucle différentielle d'environ 170 000 entrées en a trouvé un : avec stderr fermé, Python sortait en code 1, stdout vide. Il est corrigé et gardé par CLI-V04 et PERF-PY-23. Elle a aussi relevé des comportements que le contrat ne tranchait pas, comme un stdout qui refuse l'écriture : ils sont désormais hors contrat (PRD § 4, [agbruneau/Fib#18](https://github.com/agbruneau/Fib/issues/18)).
-- Chaque langage passe les 100 cas CLI du contrat (`CLI-T15` à `10 000 000` inclus, `CLI-I12`/`I13` sur la borne `10 000 000 000`, `CLI-V04` sauté sous Windows), ORA-01 à ORA-06 sur l'oracle et les 14 contrôles du harnais HAR-1 à HAR-11 (HAR-7 en un test par commande de lancement) plus la sonde du fd 2 de CLI-V04 (15 tests dans `harnais`, 121 tests par langage, 421 en tout), BIB-01 à BIB-14 sur sa bibliothèque (BIB-14 est sans objet en Rust), et **97 gardes `PERF-*`** propres à chaque implémentation (**20** en Go, `PERF-GO-1..20`; **22** en Rust, `PERF-RS-1..22`; **19** en TypeScript, `PERF-TS-1..19`; **36** en Python, `PERF-PY-1..36`, dont PERF-PY-20, PERF-PY-23 et PERF-PY-29 qui gardent des correctifs F10 et CLI-V04). D'autres gardes tiennent des exigences que le contrat ne sait pas provoquer. La discordance (F3) est gardée dans les quatre langages (PERF-TS-7, PERF-GO-9, PERF-RS-11, PERF-PY-26), ainsi que l'algorithme réellement exécuté (F2, F6 : PERF-TS-8 et 12, PERF-GO-10, PERF-RS-12, PERF-PY-27) et l'aiguillage de chaque nom vers sa propre fonction (PERF-TS-10, PERF-GO-11, PERF-RS-13, PERF-PY-30), dont, sauf en Rust, un corps d'algorithme qui n'en appelle aucun autre. La durée réellement mesurée l'est aussi : par une horloge factice en TypeScript (PERF-TS-8, PERF-TS-19 sur `DecimalSink`, et PERF-TS-9 pour l'unité réelle), par un calcul espion qui dort en Go, Rust et Python (PERF-GO-12, PERF-RS-14, PERF-PY-31), et l'exclusion du streaming hors `--time` en Go et Rust (PERF-GO-20, PERF-RS-20).
+- Chaque langage passe les **132 cas CLI** du contrat (`CLI-T15` à `10 000 000` inclus, `CLI-I12`/`I13` sur la borne `10 000 000 000`, `CLI-V04` sauté sous Windows, formats `"FIBC"` v1 / `--exp` / `--precision` / `--format none`, listes `N` / `A..B` / `n1,n2,...` jusqu'à `MAX_LIST = 100 000`), **ORA-01 à ORA-06** sur `contracts/oracle.fibc` et les **15 tests** du groupe harnais (`HAR-1` à `HAR-11`, `HAR-7` en un test par commande de lancement, plus la sonde du fd 2 de `CLI-V04`) — soit **549 tests de contrat au total** (`132 × 4 + 6 + 15`), complétés par BIB-01 à BIB-14 sur chaque bibliothèque (BIB-14 sans objet en Rust) et **77 gardes `PERF-*` uniques** propres aux quatre implémentations (**21** en Go, **22** en Rust, **20** en TypeScript, **14** en Python, suite à l'élimination de la pile base 10 en [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). Ces gardes verrouillent aussi les exigences que le contrat ne sait pas provoquer : la discordance (F3), l'algorithme réellement exécuté (F2, F6), l'aiguillage de chaque nom vers sa propre fonction et la fenêtre de mesure réelle de `--time`.
 - Une revue `/code-review` a suivi chaque chantier du tableau d'état depuis le 2026-10-11, sauf l'étape 11; les tickets #2 à #5 du 2026-10-10 ont été fermés sans elle. Ces revues ont trouvé, entre autres, une violation du PRD § 7 en Rust (lignes vides de l'oracle) et un `matrix` TypeScript qui refaisait l'ancien `fast`. Les constats sont corrigés.
 
 **Coût.**
 
-| Lignes de code (`wc -l`, hors fichiers de test) | Go | Rust | TypeScript | Python |
+| Lignes de code (sources de production ; `src/*.rs` en Rust) | Go | Rust | TypeScript | Python |
 |---|---|---|---|---|
-| avant → ADR-0004 → ADR-0005 | 255 → 394 → **2 119** | 205 → 569 → **2 912** | 151 → 270 → **2 045** | 158 → 270 → **385** |
+| avant → ADR-0004 → ADR-0005 → **ADR-0006** | 255 → 394 → 2 119 → **3 181** | 205 → 569 → 2 912 → **3 455** | 151 → 270 → 2 045 → **2 973** | 158 → 270 → 385 → **671** |
 
-- Rust compte aussi ses tests unitaires `#[cfg(test)]` : `101` lignes dans `lib.rs`, `199` dans `ntt.rs` et `287` dans `main.rs` (`587` lignes au total). Sans eux, Rust compte **`2 325` lignes** de production. L'augmentation en Go, Rust et TypeScript vient des moteurs NTT Montgomery multi-cœurs écrits en bibliothèque standard pure ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)); Python s'appuie sur `libmpdec` (`_decimal`). La cible initiale d'environ 200 lignes (PRD, A3) est remplacée par l'ADR-0004 puis l'ADR-0005.
+- En Rust, le total `src/*.rs` (`3 455` lignes) inclut les tests unitaires `#[cfg(test)]` intégrés dans les fichiers sources. Les moteurs NTT binaires multi-cœurs en Go (`2×64 bits`), Rust (`2×64 bits`) et TypeScript (`3×32 bits` base `2^26`), ainsi que l'encodage `"FIBC"` v1 et le formateur exponentiel `O(1)` (`--exp`) sans `float64`, sont écrits en bibliothèque standard pure ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md), [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). Python fonctionne à **100 % sur `int` natif** (zéro `libmpdec` / `decimal`). La cible initiale d'environ 200 lignes (PRD, A3) a été remplacée par les ADR-0004 à ADR-0006.
 - `iterative` reste en O(n²) opérations sur les mots : à 1 000 000, il prend environ 1,6 s en Go et 5 s en Python, ce que F8 accepte.
 
-Le détail des décisions et des mesures est dans l'[ADR-0004](docs/adr/0004-performance-du-calcul.md) et l'[ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md).
+Le détail des décisions et des mesures est dans l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), l'[ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) et l'[ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md).
 
 ## Utilisation
 
@@ -137,12 +147,14 @@ Le contrat complet (grammaire, formats, erreurs) est vérifié par le harnais d�
 
 Depuis le dossier `FibPolyglotte/` :
 
-| Langage | Commande |
+| Langage | Commande (affichage terminal lisible via `--exp`) |
 |---|---|
-| TypeScript | `npx tsc -p tsconfig.build.json`, puis `node .build/ts/cli.js 10` |
-| Go | `go -C go build -o ../.build/fib.exe ./cmd/fib`, puis `.build/fib.exe 10` (sans `.exe` hors de Windows) |
-| Rust | `cargo build -q --release --manifest-path rust/Cargo.toml`, puis `rust/target/release/fib.exe 10` (sans `.exe` hors de Windows) |
-| Python | `python -I -S python/fib.py 10` |
+| TypeScript | `npx tsc -p tsconfig.build.json`, puis `node .build/ts/cli.js --exp 10` |
+| Go | `go -C go build -o ../.build/fib.exe ./cmd/fib`, puis `.build/fib.exe --exp 10` (sans `.exe` hors de Windows) |
+| Rust | `cargo build -q --release --manifest-path rust/Cargo.toml`, puis `rust/target/release/fib.exe --exp 10` (sans `.exe` hors de Windows) |
+| Python | `python -I -S python/fib.py --exp 10` |
+
+*(Sans `--exp`, `stdout` émet une trame binaire canonique `"FIBC"` v1 — à rediriger vers un fichier ou un consommateur binaire plutôt que directement dans un terminal.)*
 
 Go, Rust et TypeScript se lancent compilés : la compilation ne se paie qu'une fois, et `go run` remplace en plus le code de sortie du programme. Python prend `-I -S` pour sauter l'import de `site` et les variables `PYTHON*`.
 
@@ -172,7 +184,7 @@ npm run echelle
 ```
 
 - `check:<id>` vérifie un langage (`go`, `rust`, `ts` ou `py`) : analyse statique (aucune en Python), tests du langage, puis contrat.
-- `contract` compile Go, Rust et TypeScript, puis joue le contrat (421 tests) sur les implémentations présentes.
+- `contract` compile Go, Rust et TypeScript, puis joue le contrat (**549 tests** : `132` cas CLI × 4 langages + `6` ORA + `15` HAR) sur les implémentations présentes.
 - `check` vérifie les quatre langages.
 - `bench` compile, puis mesure le temps total et le temps de calcul de chaque langage sur dix scénarios, dont un terme à 1 000 000, un terme impair (999 999, la branche impaire du dernier bit de `fast`) et `liste 10000` en `bin`, `exp` et `none`. Il prend aussi des identifiants de langage; sans `--runs`, il fait 11 exécutions.
 - `differentiel` lance la boucle différentielle, un outil de recherche hors de `check` et de `contract` (ADR-0001) : elle joue les quatre CLI sur les mêmes entrées et rend les écarts, sans attendu ni référence, en code 1 s'il y en a.
@@ -200,13 +212,12 @@ Le fichier `.gitattributes` force les fins de ligne LF, dont le contrat a besoin
 
 ```
 FibPolyglotte/
-├── README.md, CLAUDE.md, CONTEXT.md
+├── README.md, CONTEXT.md
 ├── docs/
 │   ├── adr/             décisions durables
-│   ├── agents/          configuration des skills de Matt Pocock
-│   ├── cas-de-test.md   catalogue des cas de test (TDD)
+│   ├── cas-de-test.md   catalogue des cas de test (TDD + annexe ADR-0006)
 │   └── exploration.md   journal des skills utilisées
-├── contracts/           oracle, lancement commun et streaming (lancement.ts), contrat (cli.test.ts), banc (bench.ts), boucle différentielle (differentiel.ts) et certification à l'échelle (echelle.ts)
+├── contracts/           oracle (`oracle.fibc`), lancement commun et streaming (`lancement.ts`), contrat (`cli.test.ts`), banc (`bench.ts`), boucle différentielle (`differentiel.ts`) et certification à l'échelle (`echelle.ts`)
 ├── go/  rust/  ts/  python/
 ├── .build/              Go et TypeScript compilés, et révisions extraites par `bench --contre` et `differentiel --revision` (ignoré par git)
 ├── package.json         point d'entrée des vérifications
@@ -233,7 +244,7 @@ Le travail suit le flux des skills de Matt Pocock :
 - **Orchestration** : une session Claude Code (Opus 5.5, en mode `ultracode`) découpe le travail, intègre et vérifie.
 - **Implémentation** : chaque ticket part chez un sous-agent `fib-dev` (Sonnet 5.5), dans son propre worktree, test d'abord.
 
-La répartition des rôles est décrite dans [CLAUDE.md](CLAUDE.md).
+Le journal complet de la démarche est conservé dans [`docs/exploration.md`](docs/exploration.md).
 
 ## Licence et attributions
 

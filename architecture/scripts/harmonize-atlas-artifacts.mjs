@@ -51,14 +51,14 @@ const ANALYSIS_RESUME_SCOPE = {
   "analysis-root-ts.html": "code-analysis-root-ts",
 };
 
-const ROOT_TS_EXPECTED_TITLE = "Diagnostic Code Analysis — TypeScript / Web Cockpit";
+const ROOT_TS_EXPECTED_TITLE = "Fibonacci — TypeScript / JavaScript";
 
 // Empreintes SHA-256 immuables de TOUS les blocs <script> existants (hors #bauify-analysis JSON et notre bridge).
 // Garantit bit-à-bit que pas un octet du runtime JS Archify 3.3.5 / bauify / Three.js n'est altéré.
 const EXPECTED_VENDORED_SCRIPT_HASHES = {
   "analysis-cockpit-go.html": [
     { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 120543, sha256: "e090bb4adc4898fb5ae5d236b479f6f02c13fc70eedd12df807fdfbfad90f867" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 134961, sha256: "6feaa80173bbaeb2608663740db42479224e06c06d971bc8dfbb78c2d5b1c24c" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
   ],
@@ -70,20 +70,20 @@ const EXPECTED_VENDORED_SCRIPT_HASHES = {
   ],
   "analysis-fibgpu-go.html": [
     { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 82364, sha256: "f7e81c1124a8438cd07809b2bb739ff15492953b496203930b6a86734f1817db" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 82975, sha256: "11dddbf89c209a0b9d1a69884ffebd00db594806382cd51f8dbe93b22bff1a38" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
   ],
   "analysis-root-ts.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 2701, sha256: "5e15f9b7b55289df8601c8adbab3a04a3bcc1c80f759c56507d6ab28f47d45b9" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 5746, sha256: "a8e587586285f5e8e1015edb2f634ba53d2027b6a40d79de5b2bd09cfab35868" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27104, sha256: "e1947eac3801e3b0bb24ad0a5877ee2fd1775d9e670ef886717ecf8b58e6ea62" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3190, sha256: "e5170555dd4bd656f0c776c6ffc9c024e22a63d8ad2d593635039c3243bb1a59" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 6248, sha256: "c06510d62d6130836abd191162ce0e1a53b14d1ee73e5b07c553c51691140e96" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 99620, sha256: "44350c1aad23f1f32eb365761936707ad626863817b29ee42b44b1975fb72792" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 150673, sha256: "7fbaa9a2d8724c378c2481282432edad8dc2c604bc8d5483f30e2afd6edcdc11" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
-    { attrs: 'type="application/json" id="bauify-atlas3d-data"', len: 18811, sha256: "158a88d14d952cbec079652c902a7d26bc9f6f08d00279a1da5e3d2cf3941e75" },
+    { attrs: 'type="application/json" id="bauify-atlas3d-data"', len: 22173, sha256: "2483a522ca251bfd9c109f1449a00b2c4bb94da4a28444aeab19d11b981fbcd9" },
     { attrs: 'type="text/plain" id="bauify-three"', len: 603445, sha256: "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
     { attrs: 'id="bauify-atlas3d-script"', len: 57218, sha256: "c49c0cb00cbffd56b3076732218c593f1098eb8a0f4d8bf03bb4d8016e82cf9d" },
@@ -97,16 +97,16 @@ const EXPECTED_VENDORED_SCRIPT_HASHES = {
   "cockpit-job-lifecycle.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3536, sha256: "ed69ad7b0c9800d9642ed264bb9217c33e71fec20ceca220ac4f91ed3784bc6d" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 8557, sha256: "78b32bc4fafe743effb67cb7ecb4b21d46032c3bb962d18de8fb85bfc10b9298" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27108, sha256: "16a3e5453014c2a61515dd7b004eacdb700c8f4d8064884021bdc1491ae10de3" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 4106, sha256: "12b16d391a954519870b19f0e6f599748e3d81c54ee4fd3a9059ae0a4d010bd7" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 8627, sha256: "501dfd0104de5896f38390aa03f1bdf55f8b7fd65e67b12b006791c466baadc9" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibc-parity-dataflow.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 2937, sha256: "8f673fb4f366a1e8c48e8ad04ceb4e16ccbee4fcad7c7d50a16dea0ce8edd04b" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 9269, sha256: "a816cb78db0ad00dbfc97351c083fff0d26ca5f6b33b8a576b687546cf94be90" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 2960, sha256: "7335009199751de06e286d60d4aabfcdc3284d19a93b43c8410b822eaf88f5bd" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 9269, sha256: "2dcc993ba4eb3a034de04bc81e2b46762ab151e96e291e7f9c06026dde581ea1" },
     { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
@@ -114,23 +114,23 @@ const EXPECTED_VENDORED_SCRIPT_HASHES = {
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
     { attrs: 'id="archify-payloads-data" type="application/json"', len: 1289, sha256: "85809ff382b277b54816788d4f80120487ea26bd43ae939dd3adf3da002ce09a" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 4746, sha256: "d663d92beb9d369ae863b068284b248ef47f00628f4da64c892f2b5648fede32" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27130, sha256: "c21a635d769b6aaf811ad5646e4011d4e13dd6f713765c57b8c111fc84d72e8f" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 4726, sha256: "459356e54522d2d9303f76637ba6b1df55740fd2e0ce650a8fae15af7d16bd03" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibonacci-architecture.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 2701, sha256: "5e15f9b7b55289df8601c8adbab3a04a3bcc1c80f759c56507d6ab28f47d45b9" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 5746, sha256: "1ae67f78ef036b1ce3a40b180461a1ed2a0a686eab71c8dd0046a71486729255" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27135, sha256: "e577ea212b5e43fad6893d8b489b5ca798fd4d7dfdfc225b277720252d14d46a" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3190, sha256: "e5170555dd4bd656f0c776c6ffc9c024e22a63d8ad2d593635039c3243bb1a59" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 6248, sha256: "c06510d62d6130836abd191162ce0e1a53b14d1ee73e5b07c553c51691140e96" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibonacci-repo-tree.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
     { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 19143, sha256: "4b11e01857d586fe27c112f2c1a4d0aecdc29542a8bfcfee088da7bdbaa6e90e" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27135, sha256: "e577ea212b5e43fad6893d8b489b5ca798fd4d7dfdfc225b277720252d14d46a" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 19763, sha256: "1471ab9c4bc1ce074d958028da0e6dfd68a8c3b96831f00e8b4ca78d7bfeea20" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
 };
@@ -467,7 +467,9 @@ function upsertBridgeScript(html, scriptBlock) {
 function scrubLocalPathsDeep(value) {
   if (typeof value === "string") {
     return value
-      .replace(/[A-Za-z]:[\\/]Users[\\/]agbru[\\/][^\s"'`<>]*/gi, "archify")
+      .replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"'`<>]+[\\/][^\s"'`<>]*/gi, "archify")
+      .replace(/\/home\/(?!(?:\\u003c|<|user\/))[a-z0-9._-]+\/[^\s"'`<>]*/gi, "archify")
+      .replace(/[^\s"'`<>]*scratch[\\/]archify-regen[^\s"'`<>]*/gi, ".archify/analysis")
       .replace(/[A-Za-z]:[\\/]Github[\\/]Fibonacci([\\/])foo\b/gi, "C:$1workspace$1project$1foo")
       .replace(/[A-Za-z]:[\\/]Github[\\/]Fibonacci[\\/]([^\s"'`<>]*)/gi, (_, rest) => rest.replace(/\\/g, "/"))
       .replace(/[A-Za-z]:[\\/]Github[\\/]Fibonacci\b/gi, ".");
@@ -967,10 +969,10 @@ function checkAllArtifacts() {
       }
     }
 
-    // 6. Zéro chemin local machine (C:\Users\agbru, c:\Github\Fibonacci)
-    const localPathRe = /[A-Za-z]:(?:\\\\|\\|\/)(?:Users(?:\\\\|\\|\/)agbru|Github(?:\\\\|\\|\/)Fibonacci)/i;
+    // 6. Zéro chemin local machine (répertoire utilisateur Windows/POSIX, scratch ou clone local)
+    const localPathRe = /(?:[A-Za-z]:(?:\\\\|\\|\/)(?:Users(?:\\\\|\\|\/)[^\\\\/\s"'`<>]+|Github(?:\\\\|\\|\/)Fibonacci)|\/home\/(?!(?:\\u003c|<|user\/))[a-z0-9._-]+\/|scratch(?:\\\\|\\|\/)archify-regen)/i;
     if (localPathRe.test(html)) {
-      errors.push(`${filename}: chemin local Windows encore présent`);
+      errors.push(`${filename}: chemin local machine encore présent`);
     }
     if (ANALYSIS_RESUME_SCOPE[filename]) {
       const m = html.match(/<script\s+type="application\/json"\s+id="bauify-analysis">([\s\S]*?)<\/script>/i);

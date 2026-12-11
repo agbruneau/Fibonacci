@@ -1,13 +1,13 @@
 # Contrat commun
 
-> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [`FibCPU/` (FibCalc)](../../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [`FibCPU/` (FibCalc)](../../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md) · [`cockpit/`](../../cockpit/README.md) · [`tests/`](../../tests/README.md) · [`architecture/`](../../architecture/README.md)
 
 - `oracle.fibc` : l'oracle binaire canonique (F(0) à F(2000)), concaténation de 2 001 trames `"FIBC"` v1 little-endian (229 464 octets, zéro base 10).
 - `generer_oracle.py` : génère l'oracle binaire par la formule de Binet en virgule fixe binaire (`math.isqrt`, zéro `decimal` : `python contracts/generer_oracle.py`).
 - `oracle.ts` : lecture, décodage `"FIBC"` v1 et vérification de l'oracle (`ORA-01` à `ORA-06`), partagée par `cli.test.ts` et `echelle.ts`. `terms()` (`readonly bigint[]`) et `rawFrames()` (`readonly Buffer[]`) mettent en cache et gèlent (`Object.freeze`) leurs tableaux.
 - `lancement.ts` : le seul lieu des commandes de build et de lancement des quatre CLI (PRD § 5), utilisé par `cli.test.ts`, `bench.ts`, `differentiel.ts` et `echelle.ts`.
   - `IDS`, `dirOf`, `present`, `ROOT`, `command`, `build`, `launch` (`maxBuffer` 512 Mio), `launchStream` (flux `Buffer` brut asynchrone sans limite `maxBuffer`), `resolve`, `extract`, `decimalInt`, `revisionArg`, `shown`.
-- `cli.test.ts` : le test de contrat. `node contracts/cli.test.ts [go|rust|ts|py …]` vérifie `oracle.fibc`, les 14 contrôles du harnais (`HAR-1` à `HAR-11` + sonde `CLI-V04`), et joue tous les cas CLI sur chaque implémentation :
+- `cli.test.ts` : le test de contrat (**549 tests** : `132` cas CLI × 4 langages + `6` ORA + `15` HAR). `node contracts/cli.test.ts [go|rust|ts|py …]` vérifie `oracle.fibc`, les 15 tests du groupe harnais (`HAR-1` à `HAR-11` + sonde `CLI-V04`), et joue tous les cas CLI sur chaque implémentation :
   - sortie binaire canonique `"FIBC"` v1 par défaut (termes `0..10M`, listes `--list N`, `--list A..B`, `--list n1,n2,...`, borne `MAX_LIST = 100 000`);
   - sortie exponentielle `O(1)` canonique (`--exp` / `--format exp`, `--precision P` avec `1 <= P <= 34`, half-to-even, report `9.999... → 1.000...`, listes `--list --exp`);
   - mode `--format none` (calcul pur sans écriture sur `stdout`);

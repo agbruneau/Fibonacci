@@ -2,8 +2,8 @@
 
 Portail de documentation **100 % hors ligne** regroupant les **5 diagrammes interactifs Archify** (*showcase*) et les **5 diagnostics statiques Code Analysis** du monorepo `agbruneau/Fibonacci` (vue 3D interactive Three.js sur le diagnostic hybride TypeScript `analysis-root-ts.html` ; Atlas 2D et lecteur statique sur les 4 diagnostics Go autonomes).
 
-- **Révision vérifiée** : `ba8c7a0b1c71d39eae53f7899c804af9fe623cb7` (`2026-12-10`)
-- **Synthèse vérifiée** : `5` diagrammes · `5` diagnostics · `188` citations vérifiées · `289` fichiers analysés · `0` erreur · `0` cycle d'import
+- **Révision vérifiée** : `e9e53d8160e36908c70a5b9bb5116de6150f3383` (`2026-12-11`)
+- **Synthèse vérifiée** : `5` diagrammes · `5` diagnostics · `192` citations vérifiées · `311` fichiers analysés · `0` erreur · `0` cycle d'import runtime (1 avertissement `coupling/cycle` `type-only` entre `cockpit/web/src/hooks` et `cockpit/web/src/lib`)
 - **Autonomie & sécurité** : zéro CDN externe, zéro police distante, zéro script ou gestionnaire en ligne (conforme à `script-src 'self'; connect-src 'none'`).
 
 ## Ouverture du portail
@@ -36,15 +36,15 @@ architecture/atlas/
 ├── app.js              # Navigation, filtre instantané, liens ?doc=, sync fibonacci:theme-sync et drilldown
 ├── manifest.json       # Contrat JSON partagé avec le backend Web Cockpit
 ├── manifest-data.js    # Miroir JS (window.FIBONACCI_ATLAS_MANIFEST) pour file:/// et CSP connect-src 'none'
-└── artifacts/          # 10 artefacts HTML autonomes Archify copiés à l'identique
+└── artifacts/          # 10 artefacts HTML autonomes Archify harmonisés Black Dark Blueprint
 ```
 
 ### Diagrammes Archify (`5`)
 
 | ID | Type | Artefact | Citations |
 |---|---|---|---:|
-| `architecture` | Architecture | [`artifacts/fibonacci-architecture.html`](artifacts/fibonacci-architecture.html) | 21 |
-| `tree` | Arborescence | [`artifacts/fibonacci-repo-tree.html`](artifacts/fibonacci-repo-tree.html) | 80 |
+| `architecture` | Architecture | [`artifacts/fibonacci-architecture.html`](artifacts/fibonacci-architecture.html) | 23 |
+| `tree` | Arborescence | [`artifacts/fibonacci-repo-tree.html`](artifacts/fibonacci-repo-tree.html) | 82 |
 | `sequence` | Séquence | [`artifacts/fibgpu-protocol-sequence.html`](artifacts/fibgpu-protocol-sequence.html) | 18 |
 | `lifecycle` | Cycle de vie | [`artifacts/cockpit-job-lifecycle.html`](artifacts/cockpit-job-lifecycle.html) | 33 |
 | `dataflow` | Flux de données | [`artifacts/fibc-parity-dataflow.html`](artifacts/fibc-parity-dataflow.html) | 36 |
@@ -53,33 +53,42 @@ architecture/atlas/
 
 | ID | Périmètre | Langage | Fichiers | Modules | Arêtes | Constats (err / avert. / info) | Artefact |
 |---|---|---|---:|---:|---:|---|---|
-| `root-ts` | Monorepo (TS/JS) | TypeScript | 58 | 13 | 19 | 57 (`0` / `26` / `31`) | [`artifacts/analysis-root-ts.html`](artifacts/analysis-root-ts.html) |
+| `root-ts` | Monorepo (TS/JS) | TypeScript | 77 | 14 | 22 | 66 (`0` / `30` / `36`) | [`artifacts/analysis-root-ts.html`](artifacts/analysis-root-ts.html) |
 | `fibcpu-go` | `FibCPU/` | Go | 128 | 21 | 48 | 19 (`0` / `2` / `17`) | [`artifacts/analysis-fibcpu-go.html`](artifacts/analysis-fibcpu-go.html) |
-| `cockpit-go` | `cockpit/` | Go | 59 | 18 | 65 | 81 (`0` / `23` / `58`) | [`artifacts/analysis-cockpit-go.html`](artifacts/analysis-cockpit-go.html) |
+| `cockpit-go` | `cockpit/` | Go | 62 | 19 | 69 | 89 (`0` / `24` / `65`) | [`artifacts/analysis-cockpit-go.html`](artifacts/analysis-cockpit-go.html) |
 | `fibgpu-go` | `FibGPU/` | Go | 37 | 7 | 9 | 12 (`0` / `1` / `11`) | [`artifacts/analysis-fibgpu-go.html`](artifacts/analysis-fibgpu-go.html) |
 | `tests-go` | `tests/` | Go | 7 | 2 | 1 | 5 (`0` / `1` / `4`) | [`artifacts/analysis-tests-go.html`](artifacts/analysis-tests-go.html) |
 
-## Régénération via le skill local Archify
+> Note sur `root-ts` : `0` erreur bloquante et `0` cycle d'import à l'exécution (`coupling/import-cycle`), avec `1` avertissement `coupling/cycle` causé uniquement par un import `type-only` (`cockpit/web/src/lib/hashRouter.ts` -> `hooks/useKeyboardShortcuts.ts`).
 
-Les diagrammes et diagnostics sont régénérés à l'aide du skill local installé dans [`.agents/skills/archify/`](../../.agents/skills/archify/SKILL.md) (accompagné de [`.agents/skills/archify-pr/`](../../.agents/skills/archify-pr/SKILL.md), empreintes vérifiées dans [`skills-lock.json`](../../skills-lock.json)). Les sorties de travail temporaires produites dans `.archify/` sont ignorées par [`.gitignore`](../../.gitignore) et ne font pas partie du portail publié.
+## Régénération via Archify CLI et harmonisation
+
+Les diagrammes et diagnostics sont régénérés à l'aide de la CLI externe **Archify** dans un dossier de travail hors dépôt (ou dans un répertoire temporaire supprimé avant livraison afin qu'aucun dossier `.archify/` ne subsiste dans le dépôt), puis harmonisés en **Black Dark Blueprint** et vérifiés par les scripts Node sans dépendance de [`../scripts/`](../scripts/).
 
 Depuis la racine du dépôt :
 
 ```bash
-# Vérifier l'installation du skill local Archify
-node .agents/skills/archify/bin/archify.mjs doctor
+# 1. Finaliser un diagramme natif Archify (quality showcase, sortie hors dépôt)
+archify finalize <type> <candidate.json> <dossier-temporaire>/<output.html> --repo-root . --quality showcase --json
 
-# Finaliser un diagramme natif (sortie temporaire dans .archify/)
-node .agents/skills/archify/bin/archify.mjs finalize <type> <candidate.json> <output.html> --repo-root . --quality showcase --json
+# 2. Préparer un diagnostic Code Analysis Go autonome
+archify code-analysis prepare <chemin> --out <dossier-temporaire> --language go
 
-# Préparer un diagnostic Code Analysis (Go ou TypeScript/JS)
-node .agents/skills/archify/bin/archify.mjs code-analysis prepare <chemin> --out <dossier-temporaire> --language <go|ts>
+# 3. Préparer le diagnostic hybride TypeScript / JS (avec --ir pour la vue 3D Three.js)
+archify code-analysis prepare . --out <dossier-temporaire> --language ts --ir <dossier-temporaire>/fibonacci-architecture.json --config <ts-analysis.config.json>
+
+# 4. Harmoniser les 10 artefacts (Black Dark Blueprint, HC AAA, pont theme-sync) et vérifier leur intégrité
+node architecture/scripts/harmonize-atlas-artifacts.mjs --apply
+node architecture/scripts/harmonize-atlas-artifacts.mjs --check
+
+# 5. Valider le portail Atlas (0 CDN, MWG, contrastes AA/AAA, theme-sync même origine, file://)
+node architecture/scripts/verify-atlas-portal.mjs
 ```
 
 Pour publier une mise à jour dans le portail :
-1. Copiez les artefacts HTML finalisés dans [`artifacts/`](artifacts/) (les liens `drilldown` et `parentHref` doivent pointer uniquement dans `artifacts/`).
-2. Mettez à jour [`manifest.json`](manifest.json) et son miroir [`manifest-data.js`](manifest-data.js) (`revision`, `generatedAt`, métriques et listes d'artefacts).
-3. Supprimez les dossiers temporaires sous `.archify/` si vous n'en avez plus besoin : `architecture/atlas/` demeure 100 % autonome.
+1. Copiez les 10 artefacts HTML finalisés dans [`artifacts/`](artifacts/) (les liens `drilldown` et `parentHref` doivent pointer uniquement dans `artifacts/`).
+2. Mettez à jour `EXPECTED_VENDORED_SCRIPT_HASHES` dans [`../scripts/harmonize-atlas-artifacts.mjs`](../scripts/harmonize-atlas-artifacts.mjs) si les blocs `<script>` générés changent, puis exécutez `--apply` et `--check` (**10/10 PASS**).
+3. Synchronisez [`manifest.json`](manifest.json), son miroir 1:1 [`manifest-data.js`](manifest-data.js) et les valeurs de repli de [`index.html`](index.html), puis exécutez [`../scripts/verify-atlas-portal.mjs`](../scripts/verify-atlas-portal.mjs) (**3/3 PASS**).
 
 ## Documents SAD liés
 

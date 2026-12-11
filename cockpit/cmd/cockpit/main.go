@@ -245,7 +245,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// 6. Wire API server with all 41 REST+SSE routes and embedded SPA.
+	// 6. Wire API server with all 44 /api/v1/* (42 REST + 2 SSE), 2 /architecture-docs*, and embedded SPA routes.
 	srv, err = api.NewServer(api.Deps{
 		Config:            &cfg,
 		ConfigPath:        cfgPath,

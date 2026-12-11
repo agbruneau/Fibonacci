@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-09-07
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: [`audit-2026-09-livre.md`](../audits/audit-2026-09-livre.md) — audit du dépôt à l'aune de
+- **Context source**: `docs/audits/audit-2026-09-livre.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))* — audit du dépôt à l'aune de
   Saeed Shahsavan, *Building Enterprise Projects with Go*, Apress 2026 (20
   chapitres). Gate rejoué le 2026-09-07 sur `c6ce7fb` : build / vet /
   `golangci-lint` / `gofmt` / `go mod tidy -diff` à zéro, 21 paquets verts,
@@ -36,7 +36,7 @@ trois outils, et de nouveau silencieux : aucun gate ne les appelle, donc rien ne
 le signale.
 
 Cinq décisions conditionnaient le plan d'exécution de l'audit
-([`audit-2026-09-livre.md` § 7.2](../audits/audit-2026-09-livre.md)). Elles
+(`docs/audits/audit-2026-09-livre.md` § 7.2, archivé dans l'historique Git — voir [`INDEX.md`](../audits/INDEX.md)). Elles
 sont tranchées ici.
 
 ## Decision
@@ -237,7 +237,7 @@ graphe de modules 201 → 198.
 
 ## References
 
-- Audit : [`audit-2026-09-livre.md`](../audits/audit-2026-09-livre.md) § 7.2 (décisions), § 7.3 (plan) et § 7.8 (suivi)
+- Audit : `docs/audits/audit-2026-09-livre.md` § 7.2 (décisions), § 7.3 (plan) et § 7.8 (suivi) *(historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 - ADR renversés : [ADR-0004](0004-backlog-decisions.md) §B3 (volet CI),
   [ADR-0010](0010-audit-2026-09-decisions.md) D4
 - ADR liés : [ADR-0009](0009-audit-2026-07-cleanup-and-rejected-fib05.md) R4

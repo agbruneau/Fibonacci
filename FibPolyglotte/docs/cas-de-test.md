@@ -1,5 +1,7 @@
 # Cas de test de Fib
 
+> **Archive historique (`ADR-0001`–`ADR-0005`, période décimale)** : les sections 1 à 8 ci-dessous conservent le catalogue TDD rédigé lors de la construction initiale et du passage à `10B` décimal (`oracle b000045.txt`, sorties décimales `55\n`, `MAX_LIST = 10 000`, `97` gardes `PERF-*`). Depuis l'[**ADR-0006**](adr/0006-elimination-base-10-et-listes-binaires.md) (convergence 100 % binaire `"FIBC"` v1), la spécification exécutable active est [`contracts/cli.test.ts`](../contracts/cli.test.ts) et résumée en [**Annexe A**](#annexe-a--état-exécutable-post-adr-0006-100--binaire-fibc-v1) ci-dessous.
+
 Ce catalogue est la source unique des cas qui valident les quatre implémentations. Il découle du contrat (PRD § 4) et des deux seams convenues (PRD § 7). Pour chaque cas, il donne un identifiant, l'entrée, l'attendu et la source de l'attendu. Le PRD, la spec (#1) et les tickets (#2 à #5) y renvoient.
 
 ## 1. Mode d'emploi TDD
@@ -362,3 +364,21 @@ Le § 7 fait foi : les titres du § 5 ne nomment que les exigences principales d
   1. les cycles BIB dans le langage;
   2. les cas CLI, qui existent déjà : `node contracts/cli.test.ts <id>`, groupe par groupe, dans l'ordre du catalogue.
 - **Fin d'un ticket** : les cas ORA, les cas BIB du langage et tous les cas CLI de son identifiant passent, ce qui revient à `npm run check:<id>` vert.
+
+---
+
+## Annexe A — État exécutable post-ADR-0006 (100 % binaire `"FIBC"` v1)
+
+Depuis l'[ADR-0006](adr/0006-elimination-base-10-et-listes-binaires.md), l'ensemble du contrat, de l'oracle et des gardes `PERF-*` opère sans aucune conversion base 10 :
+
+- **Oracle binaire (`contracts/oracle.fibc`, `ORA-01`–`ORA-06`)** : remplace `b000045.txt`. Contient exactement `2 001` trames `"FIBC"` v1 concaténées (`229 464` octets, `F(0)..F(2000)`), générées en virgule fixe binaire par `contracts/generer_oracle.py` (`math.isqrt`, zéro `decimal`) et vérifiées par `contracts/oracle.ts`.
+- **Suite de contrat (`contracts/cli.test.ts`) — 549 tests au total** :
+  - **132 cas CLI × 4 implémentations (`528` tests)** :
+    - sortie par défaut `--format bin` en trames `"FIBC"` v1 canoniques (en-tête 24 octets, normalisation du limbe de tête, parité bit-à-bit sur `0..10M`) ;
+    - sortie exponentielle `O(1)` (`--exp` / `--format exp`, `--precision P` avec `1 <= P <= 34`, défaut `7`, arrondi half-to-even, report `9.999... → 1.000...`, zéro `float64`) ;
+    - mode calcul pur `--format none` (`stdout` vide) ;
+    - listes en streaming `O(N)` RAM jusqu'à `MAX_LIST = 100 000` : préfixe `--list N`, plage contiguë `--list A..B` (initialisation `O(log A)`), et indices arbitraires `--list n1,n2,...`, compatibles avec `--format bin|exp|none` et `--exp` ;
+    - erreurs d'usage (`exit 2`, `stdout` vide, ligne unique ASCII `fib: ...\n` sur `stderr`), durées `--time` et sonde `CLI-V04` (fd 2 fermé).
+  - **6 tests oracle (`ORA-01`–`ORA-06`)** et **15 tests harnais (`HAR-1`–`HAR-11` + sonde `CLI-V04`)**.
+- **77 gardes `PERF-*` uniques** réparties dans les quatre suites unitaires (**21** Go, **22** Rust, **20** TypeScript, **14** Python) : toutes les anciennes gardes liées à la pile décimale (`DecimalTerm`, `DecimalSink`, `decimal.go`, `libmpdec` en Python) ont été retirées au profit des moteurs NTT binaires et de `int` natif pur en Python.
+- **Certification à l'échelle (`npm run echelle`, `contracts/echelle.ts`)** : flux continu `"FIBC"` v1 à mémoire constante `O(1)` sur `1M..10B` (`bitlen`, `low64`, divisibilité par `F(2000)`, résidus `mod 1 000 000 007` et `mod 998 244 353`, empreintes SHA-256 `"FIBC"` v1 `465629b3b1ae`..`725499faec5b` et parité `--exp`).

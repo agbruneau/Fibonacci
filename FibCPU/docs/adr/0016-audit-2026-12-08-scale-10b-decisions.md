@@ -3,7 +3,9 @@
 - **Status**: Accepted
 - **Date**: 2026-12-08
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: [`docs/audits/audit-et-bench-2026-12-08.md`](../audits/audit-et-bench-2026-12-08.md) (`112` constats : `PERF-BIGFFT-01..14`, `ANOM-BIGFFT-01..16`, `PERF-FIB-01..11`, `ANOM-FIB-01..14`, `PERF-APP-01..09`, `ANOM-APP-01..34`, `REV-01..14`). Base : `main` à `a3e9b13` ; arbre certifié à `5b93e9a`.
+- **Context source**: `docs/audits/audit-et-bench-2026-12-08.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))* (`112` constats : `PERF-BIGFFT-01..14`, `ANOM-BIGFFT-01..16`, `PERF-FIB-01..11`, `ANOM-FIB-01..14`, `PERF-APP-01..09`, `ANOM-APP-01..34`, `REV-01..14`). Base : `main` à `a3e9b13` ; arbre certifié à `5b93e9a`.
+
+> **Note historique post-convergence `"FIBC"` v1 (2026-12-09)** : cet ADR conserve l'enregistrement exact des décisions du `2026-12-08` (`47 arêtes`, `7` cibles fuzz). Depuis la migration 100 % binaire `"FIBC"` v1, les chemins décimaux/modulaires (`decimal.go`, `modular.go`, `--last-digits`, `TruncatedDecimalPreview` et `FuzzFastDoublingMod`) ont été remplacés par `internal/fibc` et `scientific.go` (**23 paquets / 48 arêtes**, **6 fuzzers**). Les décisions `D1`, `D2`, `D3`, `D5` et le cœur de `D6` restent pleinement en vigueur.
 
 ## Context
 
@@ -64,8 +66,8 @@ L'audit précédent (`ADR-0015`, `v5.1.0`) avait doublé la vitesse de `FibCPU` 
 
 ## References
 
-- Rapport complet et tableaux bruts : [`docs/audits/audit-et-bench-2026-12-08.md`](../audits/audit-et-bench-2026-12-08.md)
+- Rapport complet et tableaux bruts : `docs/audits/audit-et-bench-2026-12-08.md` *(archivé dans l'historique Git, voir [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 - Baseline rafraîchie : [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt)
-- Index et historique des audits : [`docs/audits/INDEX.md`](../audits/INDEX.md), [`docs/audits/HISTORY.md`](../audits/HISTORY.md)
+- Index des audits : [`docs/audits/INDEX.md`](../audits/INDEX.md) *(l'ancien `docs/audits/HISTORY.md` est archivé dans l'historique Git)*
 - Guide de performance : [`docs/PERFORMANCE.md`](../PERFORMANCE.md)
 - Related ADR(s) : [ADR-0002](0002-recover-strategy.md), [ADR-0005](0005-gc-control-concurrent.md), [ADR-0007](0007-pool-pointer-vs-value.md), [ADR-0009](0009-audit-2026-07-cleanup-and-rejected-fib05.md), [ADR-0010](0010-audit-2026-09-decisions.md), [ADR-0014](0014-suivi-2026-10-decisions.md), [ADR-0015](0015-perf-audit-2026-12-decisions.md)

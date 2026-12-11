@@ -2,18 +2,14 @@
 
 Index de contexte minimal (`IA-R5`) pointant vers [`README.md`](README.md) et [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (la spécification `PRD.md` v1.3 et le plan `PLAN.md` v1.2 restent consultables dans l'historique Git).
 
-## Pointeur de jalon et de vague
+## État livré et invariants
 
-- **Jalon actif** : `J0` — Socle Go/WSL, intégration Colab/Antigravity, étalon `cpu-flint` et vérificateur (`T01`–`T05`, clôture `GATE-J0`).
-- **Vague active** : `V0` (`T01` — Socle `FibGPU/`, portes qualité, gardes IA et contrat CLI noyau ; `0,00 CU`).
-- **ADR actif** : [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (*Proposed* en `T01`, mise à jour `EXT-01`–`EXT-04` en `T05`, passage *Accepted* à `GATE-J0`).
-- **Trajectoire des jalons** :
-  - `J0` (`V0`–`V3` : `T01`–`T05` → `GATE-J0`) : socle CLI/portes, `"FIBC"` v1 / oracle / JSONL, adaptateur Colab + Antigravity, moteur `cpu-flint`, banc CPU High-RAM (`docs/audits/j0-cpu-flint.md`).
-  - `J1` (`V4`–`V5` : `T06`–`T07` → `GATE-J1`) : prototype GPU `cuda-cufft` FP64 R2C, validation `A100` 80 Go / `H100` (`docs/audits/j1-cuda-cufft.md`).
-  - `J2` (`V6`–`V8` : `T08`–`T10` → `GATE-J2`) : moteur déterministe `cuda-ntt` 2×64 bits + CRT + CUB, banc comparatif multi-GPU (`docs/audits/j2-cuda-ntt-compare.md`) et `docs/adr/0002-h100-specialization.md`.
-  - `J3` (`V9`–`V10` : `T11`–`T12` → `GATE-J3`) : échelle *n* ≥ 10¹¹ (`3 · 2³⁰` + `flint_mpn_*`), export streamé, `docs/audits/j3-scale-record.md`, `README.md` et `docs/adr/0003-integration-fibcpu.md`.
+- **État courant** : **Livré et vérifié** — socle Go stdlib (`9 paquets / 9 arêtes`, `0` dépendance tierce), **10 invariants** mécanisés (`TestRepoInvariants` incluant `NoBase10Residuals`), 5 sous-commandes (`run`, `list`, `verify`, `bench`, `colab`), protocole `protocol_version = 2` et sorties JSON `schema_version = 2`.
+- **Moteurs & campagnes validés** : `cpu-flint` (FLINT 3.6.0 AVX2 statique), `cuda-cufft` (FP64 R2C) et `cuda-ntt` (2×64 bits + CRT + CUB, extension `3·2^30`), certifiés bit-à-bit en local (`0 CU`, RTX 5080 + Core Ultra 9 275HX) et sur Google Colab opt-in (`T4`/`L4`/`A100`, `FM-22` `scripts/check-colab-smoke.sh` PASS, `0` session orpheline). Durcissements Colab actifs : `classifyExitZeroStderrAuth`, conversion `wslpath -u` pour `--colab-config`, contrôle Windows `colab-mcp` (`FM-15`, `7/7 OK`).
+- **ADR de référence** : [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (*Accepted (amendé)* — convergence 100 % binaire `"FIBC"` v1 et ajout de `list`).
+- **Parcours vérifiés** : [`contracts/feature_map.md`](contracts/feature_map.md) (`28/28` scénarios `FM-01`–`FM-28`, voir relevés consolidés dans [`README.md`](README.md)).
 
-## Glossaire de vague
+## Glossaire du domaine
 
 - **`"FIBC"` v1** : Format binaire canonique petit-boutiste de *F*(*n*) composé d'un en-tête de 24 octets (`magic` `"FIBC"`, `version = 1`, `n`, `bitlen`) suivi de `L = ⌈bitlen / 64⌉` limbs `uint64_le` sans limb nul en tête (`L = 0` ssi `n = 0`), haché en SHA-256 à l'état décompressé et optionnellement encapsulé en cadre `libzstd` avec somme xxHash64 (RFC 8878 `28 B5 2F FD`).
 - ***Commit-then-challenge* v2** : Protocole JSONL (`protocol_version = 2`, `< 2 Ko` total, borne de `2 048` octets/ligne `\n` compris) entre l'orchestrateur Go et un worker natif : le worker émet `COMMIT` (`sha256`, `sci`, `max_roe`) avant toute lecture de `stdin`, reçoit `CHALLENGE` (8 premiers distincts tirés par échantillonnage par rejet dans `[2⁶², 2⁶³)` hors des 36 `FORBIDDEN_PRIMES`), puis renvoie `PROOF` (16 résidus mod `p_i`, `cassini_ok`, `doubling_ok`) avant tout export.

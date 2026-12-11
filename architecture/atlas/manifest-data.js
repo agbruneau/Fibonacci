@@ -1,14 +1,14 @@
 window.FIBONACCI_ATLAS_MANIFEST = {
   "schemaVersion": 1,
   "title": "Atlas d'architecture — Fibonacci",
-  "revision": "ba8c7a0b1c71d39eae53f7899c804af9fe623cb7",
-  "generatedAt": "2026-12-10",
+  "revision": "e9e53d8160e36908c70a5b9bb5116de6150f3383",
+  "generatedAt": "2026-12-11",
   "portalEntry": "index.html",
   "summary": {
     "diagramsCount": 5,
     "diagnosticsCount": 5,
-    "verifiedCitations": 188,
-    "analyzedFiles": 289,
+    "verifiedCitations": 192,
+    "analyzedFiles": 311,
     "errors": 0,
     "cycles": 0
   },
@@ -17,64 +17,64 @@ window.FIBONACCI_ATLAS_MANIFEST = {
       "id": "architecture",
       "type": "architecture",
       "title": "Architecture du monorepo Fibonacci",
-      "description": "Vue d'ensemble interactive des modules FibCPU, FibPolyglotte, FibGPU, Web Cockpit et tests/, de leurs trois zones de confiance (0 CU local, 127.0.0.1, WSL2 C/CUDA) et des liens de navigation vers les 4 diagrammes détaillés et 5 diagnostics.",
+      "description": "Vue d'ensemble interactive des modules FibCPU (23 paquets), FibPolyglotte (549 tests contrat), FibGPU (Colab durci 3941b4e), Web Cockpit Black Dark Blueprint (20 paquets Go, 42 REST + 2 SSE, os.Root), Atlas et tests/ (28 tests, 0 CU), avec liens de drilldown vers les 9 autres artefacts.",
       "file": "artifacts/fibonacci-architecture.html",
-      "citations": 21,
+      "citations": 23,
       "highlights": [
-        "10 composants et 3 frontières de confiance",
-        "Liens de drilldown intégrés vers les 9 autres artefacts",
-        "Convergence binaire FIBC v1 et garde 0 CU"
+        "10 composants et 3 frontières de confiance (0 CU, 127.0.0.1, WSL2)",
+        "Web Cockpit Black Dark Blueprint (7/12 vues, 102 Vitest + 11 E2E)",
+        "Liens de drilldown intégrés vers les 9 autres artefacts"
       ]
     },
     {
       "id": "tree",
       "type": "tree",
       "title": "Carte de navigation du monorepo Fibonacci",
-      "description": "Arborescence interactive de 42 nœuds couvrant les répertoires, points d'entrée CLI et Web, portes qualité locales, invariants mécanisés et registres des 23 ADR.",
+      "description": "Arborescence interactive de 40 nœuds couvrant le dépôt post-assainissement : AGENTS.md, cockpit/README.md, 18 paquets internes Cockpit (20 Go), 7/12 vues Web (7 @layer), architecture/atlas/, scripts d'harmonisation et registres ADR.",
       "file": "artifacts/fibonacci-repo-tree.html",
-      "citations": 80,
+      "citations": 82,
       "highlights": [
-        "42 nœuds cartographiés sur 80 références vérifiées",
-        "Points d'entrée, portes qualité et registres ADR",
-        "Isolation des sous-projets Go, Rust, TS, Python, C et CUDA"
+        "40 nœuds cartographiés sur 82 références vérifiées",
+        "Cockpit (20 paquets Go, 19 suites Vitest, 4 specs E2E) et Atlas hors ligne",
+        "Scripts SAD/Atlas (PDF, harmonisation, vérification) et registres ADR"
       ]
     },
     {
       "id": "sequence",
       "type": "sequence",
       "title": "Protocole Commit-then-Challenge FibGPU",
-      "description": "Séquence d'échange JSONL v2 (<= 2 Kio par trame) entre Cockpit API, FibGPU CLI, workers natifs C/CUDA, oracles indépendants et barrière 0 CU / Google Colab opt-in.",
+      "description": "Séquence d'échange JSONL v2 (<= 2 Kio par trame) entre Cockpit API, FibGPU CLI, workers natifs C/CUDA, oracles indépendants et barrière 0 CU / Google Colab opt-in (classifyExitZeroStderrAuth, wslpath -u --config, SSE colab.sessions).",
       "file": "artifacts/fibgpu-protocol-sequence.html",
       "citations": 18,
       "highlights": [
         "Échange COMMIT -> CHALLENGE (8 premiers) -> PROOF",
-        "Double opt-in Google Colab et SessionGuard 30 s",
-        "Parité SHA-256 FibCPU et export FIBC atomique"
+        "Colab durci : classifyExitZeroStderrAuth, wslpath -u et SSE colab.sessions",
+        "Parité SHA-256 FibCPU, export FIBC atomique et garde 0 CU par défaut"
       ]
     },
     {
       "id": "lifecycle",
       "type": "lifecycle",
       "title": "Cycle de vie d'un job Web Cockpit",
-      "description": "Machine à 11 états d'un job Web Cockpit : pré-vol, ordonnanceur à 5 verrous ordonnés, diffusion SSE, BudgetGuard Colab, reprise après crash et FileStore confiné par os.Root.",
+      "description": "Machine à 11 états d'un job Web Cockpit : pré-vol, ordonnanceur à 5 verrous ordonnés (locks.updated), PersistingEventSink, diffusion SSE (colab.sessions), JSONLStore .bak, GET /api/v1/benchmarks, 16 ErrorActionID et stop-all 409.",
       "file": "artifacts/cockpit-job-lifecycle.html",
       "citations": 33,
       "highlights": [
-        "11 états du pré-vol jusqu'à l'archivage atomique",
-        "Ordonnanceur à ordre total (5 verrous) et flux SSE",
-        "Annulation propre, reprise après crash et stop-all"
+        "11 états : pré-vol, 5 verrous ordonnés, PersistingEventSink et SSE",
+        "Persistance JSONLStore .bak, GET /api/v1/benchmarks et 16 ErrorActionID",
+        "Annulation propre, reprise après crash et garde stop-all 409"
       ]
     },
     {
       "id": "dataflow",
       "type": "dataflow",
       "title": "Flux de données FIBC v1, sci O(1) et parité (tests/)",
-      "description": "Pipeline binaire FIBC v1 en streaming O(1) RAM, notation scientifique O(1) sans float64, vérification boîte noire sur 11 cibles locales et paliers FIB_TEST_TIER jusqu'à 10B.",
+      "description": "Pipeline binaire FIBC v1 en streaming O(1) RAM, notation scientifique O(1) sans float64, vérification boîte noire sur 11 cibles locales (28 tests consolidés, 0 CU) et paliers FIB_TEST_TIER jusqu'à 10B.",
       "file": "artifacts/fibc-parity-dataflow.html",
       "citations": 36,
       "highlights": [
         "En-tête 24 octets LE + limbes uint64 LSW-first",
-        "Streaming O(1) RAM (~868 Mo à 10B) et garde 0 CU",
+        "Streaming O(1) RAM (~868 Mo à 10B), 28 tests et garde 0 CU",
         "Parité SHA-256 et oracle modulaire à 8 premiers"
       ]
     }
@@ -85,18 +85,18 @@ window.FIBONACCI_ATLAS_MANIFEST = {
       "scope": "Monorepo (TS/JS)",
       "language": "TypeScript",
       "title": "Diagnostic TypeScript / JS — Monorepo",
-      "description": "Graphe de dépendances, carte stellaire radiale et vue 3D des modules TypeScript et JavaScript (cockpit/web, FibPolyglotte/ts, architecture/scripts), adossés au diagramme d'architecture.",
+      "description": "Graphe de dépendances, carte stellaire radiale et vue 3D Three.js des modules TypeScript et JavaScript (cockpit/web, FibPolyglotte/ts, architecture/atlas, architecture/scripts), adossés au diagramme d'architecture (0 erreur, 0 cycle runtime ; 1 avert. type-only hooks ↔ lib).",
       "file": "artifacts/analysis-root-ts.html",
-      "analyzedFiles": 58,
-      "modules": 13,
-      "edges": 19,
+      "analyzedFiles": 77,
+      "modules": 14,
+      "edges": 22,
       "findings": {
-        "total": 57,
+        "total": 66,
         "error": 0,
-        "warning": 26,
-        "info": 31
+        "warning": 30,
+        "info": 36
       },
-      "topLead": "StudioView dans cockpit/web/src/views/StudioView.tsx : complexité cyclomatique 66 (626 lignes)"
+      "topLead": "Cycle type-only hooks ↔ lib (avert., 0 cycle runtime) ; ArchitectureView dans cockpit/web/src/views/ArchitectureView.tsx : complexité 100 (777 lignes)"
     },
     {
       "id": "fibcpu-go",
@@ -121,25 +121,25 @@ window.FIBONACCI_ATLAS_MANIFEST = {
       "scope": "cockpit/",
       "language": "Go",
       "title": "Diagnostic Go — Web Cockpit",
-      "description": "Analyse statique du serveur Go Web Cockpit (API, ordonnanceur, pré-vol, adaptateurs, persistance JSONL et FileStore) : 18 modules, 65 arêtes, 0 erreur et 0 cycle.",
+      "description": "Analyse statique du serveur Go Web Cockpit (API, docsapi os.Root, ordonnanceur, pré-vol, adaptateurs, Colab, persistance JSONL et FileStore) : 19 modules, 69 arêtes, 0 erreur et 0 cycle.",
       "file": "artifacts/analysis-cockpit-go.html",
-      "analyzedFiles": 59,
-      "modules": 18,
-      "edges": 65,
+      "analyzedFiles": 62,
+      "modules": 19,
+      "edges": 69,
       "findings": {
-        "total": 81,
+        "total": 89,
         "error": 0,
-        "warning": 23,
-        "info": 58
+        "warning": 24,
+        "info": 65
       },
-      "topLead": "*Adapter.Execute dans internal/adapters/fibpoly/adapter.go : complexité cyclomatique 48 (364 lignes)"
+      "topLead": "*Service.Bench dans internal/colab/adapter.go : complexité cyclomatique 54 (213 lignes)"
     },
     {
       "id": "fibgpu-go",
       "scope": "FibGPU/",
       "language": "Go",
       "title": "Diagnostic Go — FibGPU",
-      "description": "Analyse statique de l'orchestrateur Go zéro dépendance FibGPU (CLI, protocole JSONL v2, oracles, FIBC et Colab) : 7 modules, 9 arêtes, 0 erreur et 0 cycle.",
+      "description": "Analyse statique de l'orchestrateur Go zéro dépendance FibGPU (CLI, protocole JSONL v2, oracles, FIBC et Colab durci) : 7 modules, 9 arêtes, 0 erreur et 0 cycle.",
       "file": "artifacts/analysis-fibgpu-go.html",
       "analyzedFiles": 37,
       "modules": 7,

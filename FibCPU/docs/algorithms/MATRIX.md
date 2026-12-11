@@ -438,14 +438,14 @@ remains ~2.4× faster and allocates ~16× fewer bytes per op at F(10M) because o
 `-benchmem` B/op figure counts every byte the allocator ever handed out during
 an op; it says nothing about how much is live at once. Historical resident
 measurements (`runtime.MemStats.Sys` delta, one process per data point, Windows
-24 threads) live in [`docs/audits/mem-baseline-2026-09.txt`](../audits/mem-baseline-2026-09.txt):
+24 threads) live in `docs/audits/mem-baseline-2026-09.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*:
 
 | n | `fast` | `fft` | `matrix` |
 |---|---|---|---|
 | 1,000,000 | 9 MB | 18 MB | **13 MB** |
 | 10,000,000 | 62 MB | 67 MB | **141 MB** |
 
-In the 2026-12 PGO CLI baseline ([`docs/audits/mem-baseline-2026-12.txt`](../audits/mem-baseline-2026-12.txt),
+In the 2026-12 PGO CLI baseline (`docs/audits/mem-baseline-2026-12.txt`, archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md),
 linux/amd64, 2 vCPUs), `--algo all -log-level debug` logs `gc_cycles=0` across all
 three calculators (`heap_alloc_bytes` after Matrix completion: 109.7 MiB at F(10M),
 1,240.7 MiB at F(100M); full process peak RSS for all three concurrently: 91.0 MiB

@@ -282,7 +282,7 @@ return executeTakahashiStepMultiplications(ctx, s, state, opts, inParallel)
 
 Because `c = F(k-1) <= F(k) = a`, reaching `executeTakahashiStepMultiplications` guarantees `c.BitLen() <= a.BitLen() <= FFTThreshold`, so Tier 1 of `smartSquare` is unreachable on interior `"fast"` steps (only the matrix path genuinely uses both tiers of `smartMultiply`/`smartSquare` and consults the global FFT transform cache).
 
-With the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`, [`docs/audits/bench-fft-threshold-2026-12.txt`](../audits/bench-fft-threshold-2026-12.txt)), the FFT branch activates on `"fast"` starting at **`n = 633,790`** (`F(1,000,000)` now takes 1 FFT step on its final bit at `347,121` bits). See [FFT.md § Which values of n reach the FFT](FFT.md#which-values-of-n-reach-the-fft).
+With the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`, `docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md)), the FFT branch activates on `"fast"` starting at **`n = 633,790`** (`F(1,000,000)` now takes 1 FFT step on its final bit at `347,121` bits). See [FFT.md § Which values of n reach the FFT](FFT.md#which-values-of-n-reach-the-fft).
 
 ## Complexity Analysis
 
@@ -321,7 +321,7 @@ So **T(n) = Θ(M(n))** — asymptotically **$O(n \log n \log \log n)$** with `in
 
 ### Against the two-squaring formulations
 
-Prior to `v5.1.0`, `DoublingFramework` evaluated the classical 3-product `(F(k), F(k+1))` pair [[14]](../REFERENCES.md#ref-14) on every bit including the last. During `PERF-09` (`ADR-0015 D2`), an idle ABBA `benchstat` duel ([`docs/audits/bench-takahashi-2026-12.txt`](../audits/bench-takahashi-2026-12.txt), `n=10+10` across `100K/1M/10M/100M` on both `GOMAXPROCS=2` and `GOMAXPROCS=1`) compared Takahashi's 2-squaring recurrence against `PERF-08` (3-product + specialized final bit):
+Prior to `v5.1.0`, `DoublingFramework` evaluated the classical 3-product `(F(k), F(k+1))` pair [[14]](../REFERENCES.md#ref-14) on every bit including the last. During `PERF-09` (`ADR-0015 D2`), an idle ABBA `benchstat` duel (`docs/audits/bench-takahashi-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md), `n=10+10` across `100K/1M/10M/100M` on both `GOMAXPROCS=2` and `GOMAXPROCS=1`) compared Takahashi's 2-squaring recurrence against `PERF-08` (3-product + specialized final bit):
 
 | Loop | Per interior bit | Last step (`i == 0`) | FFT-model total | Measured ABBA delta vs `PERF-08` (`bench-takahashi-2026-12.txt`) |
 |---|---|---|---|---|
