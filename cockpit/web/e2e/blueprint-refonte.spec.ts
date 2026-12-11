@@ -517,6 +517,48 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     expect(pillarOverflows.count).toBe(5);
     expect(pillarOverflows.overflows).toEqual([]);
 
+    // Non-régression CSS Atlas (#78/#84) : 0 intersection DOMRect entre #btn-embed-sidebar-toggle
+    // et tous les .pillar-link, .hero-actions button et .pillar-card en ?embed=1
+    const embedToggleCollisions = await portalFrame
+      .locator("html")
+      .evaluate(() => {
+        const toggle = document.getElementById("btn-embed-sidebar-toggle");
+        if (!toggle) {
+          return { found: false, checked: 0, collisions: ["missing toggle"] };
+        }
+        const tRect = toggle.getBoundingClientRect();
+        const targets = Array.from(
+          document.querySelectorAll(
+            ".pillar-link, .hero-actions button, .pillar-card",
+          ),
+        );
+        const collisions: string[] = [];
+        for (const el of targets) {
+          const r = el.getBoundingClientRect();
+          const intersects =
+            tRect.left < r.right &&
+            tRect.right > r.left &&
+            tRect.top < r.bottom &&
+            tRect.bottom > r.top;
+          if (intersects) {
+            collisions.push(
+              `${el.className} (${el.textContent?.trim().slice(0, 32) ?? ""})`,
+            );
+          }
+        }
+        return {
+          found: true,
+          togglePos: window.getComputedStyle(toggle).position,
+          checked: targets.length,
+          collisions,
+        };
+      });
+    expect(embedToggleCollisions.found).toBe(true);
+    expect(embedToggleCollisions.togglePos).not.toBe("absolute");
+    expect(embedToggleCollisions.togglePos).not.toBe("fixed");
+    expect(embedToggleCollisions.checked).toBeGreaterThanOrEqual(13);
+    expect(embedToggleCollisions.collisions).toEqual([]);
+
     // Bascule Haut contraste sur le portail : thème synchronisé via postMessage sans rechargement
     await ensureTheme(page, "high-contrast");
     await expect
