@@ -305,4 +305,33 @@ describe("Task 6 & 12: Black Dark Blueprint tokens, CSS @layer, MWG config & WCA
     const hcBorder = compositeRgbaOverHex("#FFFFFF", 0.35, "#141414");
     expect(contrastRatio(hcBorder, "#141414")).toBeGreaterThanOrEqual(3.0);
   });
+
+  it("css_layer_precedence_keeps_mobile_menu_btn_hidden_on_desktop_and_forced_colors_in_final_layer", () => {
+    const stylesDir = path.join(WEB_ROOT, "src/styles");
+    const layoutCss = fs.readFileSync(path.join(stylesDir, "layout.css"), "utf8");
+    const componentsCss = fs.readFileSync(
+      path.join(stylesDir, "components.css"),
+      "utf8",
+    );
+    const utilitiesCss = fs.readFileSync(
+      path.join(stylesDir, "utilities.css"),
+      "utf8",
+    );
+
+    // .topbar-mobile-menu-btn must NOT be in @layer layout (where .btn in @layer components would override display: none)
+    expect(layoutCss).not.toContain(".topbar-mobile-menu-btn");
+    const btnPos = componentsCss.indexOf(".btn {");
+    const mobileBtnPos = componentsCss.indexOf(".topbar-mobile-menu-btn {");
+    expect(btnPos).toBeGreaterThan(-1);
+    expect(mobileBtnPos).toBeGreaterThan(btnPos);
+    expect(componentsCss).toMatch(
+      /\.topbar-mobile-menu-btn\s*\{\s*display:\s*none;/,
+    );
+    expect(componentsCss).toMatch(
+      /@media\s*\(max-width:\s*768px\)\s*\{\s*\.topbar-mobile-menu-btn\s*\{\s*display:\s*inline-flex;/,
+    );
+
+    // forced-colors: active must reside in @layer utilities so it overrides layout/components/views
+    expect(utilitiesCss).toContain("@media (forced-colors: active)");
+  });
 });

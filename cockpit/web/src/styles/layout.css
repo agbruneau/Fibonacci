@@ -68,10 +68,6 @@
     color: var(--accent-cpu);
   }
 
-  .topbar-mobile-menu-btn {
-    display: none;
-  }
-
   .topbar-locks {
     display: inline-flex;
     align-items: center;
@@ -324,10 +320,6 @@
   }
 
   @media (max-width: 768px) {
-    .topbar-mobile-menu-btn {
-      display: inline-flex;
-    }
-
     .topbar-locks {
       display: none;
     }

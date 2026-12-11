@@ -238,6 +238,18 @@ function atlas_has_zero_cdn_and_valid_mwg_markup() {
     /\[data-theme="high-contrast"\]\s+\.overview-view[\s\S]*?background-image\s*:\s*none\s*;/,
     "atlas/styles.css doit désactiver la grille blueprint sous [data-theme=\"high-contrast\"]",
   );
+  const pillarCardBlock = extractCssBlock(atlasCss, /\.pillar-card\s*\{/);
+  assert.match(
+    pillarCardBlock,
+    /min-width\s*:\s*0\s*;/,
+    ".pillar-card doit déclarer min-width: 0 pour éviter tout débordement dans la grille 5 colonnes",
+  );
+  const pillarHeadBlock = extractCssBlock(atlasCss, /\.pillar-head\s*\{/);
+  assert.match(
+    pillarHeadBlock,
+    /flex-wrap\s*:\s*wrap\s*;/,
+    ".pillar-head doit déclarer flex-wrap: wrap pour éviter le rognage des pilules longues (ex. FibPolyglotte/)",
+  );
 
   // atlas/app.js : MWG JS & accessibilité
   assert.match(atlasJs, /\.replaceChildren\(/, "app.js doit utiliser replaceChildren()");

@@ -173,4 +173,35 @@
   .border-cpu {
     border-color: var(--accent-cpu);
   }
+
+  /* Support Windows High Contrast (forced-colors) en couche finale pour dominer layout/components/views */
+  @media (forced-colors: active) {
+    .cockpit-main,
+    .bp-frame,
+    .card {
+      background-image: none;
+    }
+
+    .card,
+    .status-badge,
+    .btn,
+    .input,
+    .select,
+    .textarea,
+    .banner,
+    .modal-dialog,
+    .drawer-dialog {
+      border: 1px solid CanvasText;
+    }
+
+    .bp-frame::before,
+    .bp-frame::after {
+      display: none;
+    }
+
+    :focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
 }

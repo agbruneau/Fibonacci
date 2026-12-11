@@ -160,6 +160,17 @@
     color: var(--text-primary);
   }
 
+  /* Bouton hamburger mobile : défini après .btn dans @layer components pour ne jamais être écrasé par .btn { display: inline-flex } */
+  .topbar-mobile-menu-btn {
+    display: none;
+  }
+
+  @media (max-width: 768px) {
+    .topbar-mobile-menu-btn {
+      display: inline-flex;
+    }
+  }
+
   /* Champs & formulaires accessibles */
   .input,
   .select,
