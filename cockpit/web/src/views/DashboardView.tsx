@@ -367,7 +367,7 @@ export function DashboardView({
 
       {/* Prérequis / Toolchains */}
       <section className="card" aria-label="Prérequis et chaînes d'outils">
-        <div className="card-title">
+        <h2 className="card-title">
           <span>Chaînes d&apos;outils &amp; prérequis</span>
           {env && (
             <span className="mono-num text-xs text-secondary">
@@ -377,7 +377,7 @@ export function DashboardView({
               {env.oracle_fibc_ok ? "OK" : "Absent"}
             </span>
           )}
-        </div>
+        </h2>
 
         {isProbing ? (
           <div className="grid-3" data-testid="probing-skeleton">
@@ -521,15 +521,15 @@ export function DashboardView({
         </section>
 
         <section className="card" aria-label="Scénarios rapides">
-          <div className="card-title">
-            <h2>Lancements rapides (0 CU)</h2>
+          <h2 className="card-title">
+            <span>Lancements rapides (0 CU)</span>
             {!cudaNttAvailable && (
               <StatusBadge
                 variant="unavailable"
                 label="fibgpu:cuda-ntt indisponible (repli CPU)"
               />
             )}
-          </div>
+          </h2>
           <div className="stack gap-2">
             <button
               type="button"

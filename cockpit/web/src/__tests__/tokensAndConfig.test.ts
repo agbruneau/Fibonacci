@@ -333,5 +333,11 @@ describe("Task 6 & 12: Black Dark Blueprint tokens, CSS @layer, MWG config & WCA
 
     // forced-colors: active must reside in @layer utilities so it overrides layout/components/views
     expect(utilitiesCss).toContain("@media (forced-colors: active)");
+
+    // High-contrast aria-pressed emphasis, Studio preflight align-self: start, and arch-pills scroll cue
+    expect(componentsCss).toContain('[data-theme="high-contrast"] .btn[aria-pressed="true"]');
+    const viewsCss = fs.readFileSync(path.join(stylesDir, "views.css"), "utf8");
+    expect(viewsCss).toContain("align-self: start;");
+    expect(viewsCss).toContain("background-attachment: local, local, scroll, scroll;");
   });
 });

@@ -50,7 +50,28 @@
     overflow-x: auto;
     gap: 6px;
     padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+    padding-inline-end: var(--space-4);
+    scroll-padding-inline: var(--space-4);
     border-top: 1px solid var(--border-subtle);
+    /* Indice visuel pur CSS de défilement horizontal (uniquement si débordement) */
+    background-image:
+      linear-gradient(to right, var(--bg-surface) 30%, transparent),
+      linear-gradient(to left, var(--bg-surface) 30%, transparent),
+      radial-gradient(farthest-side at 0 50%, var(--bp-corner), transparent),
+      radial-gradient(farthest-side at 100% 50%, var(--bp-corner), transparent);
+    background-position: left center, right center, left center, right center;
+    background-repeat: no-repeat;
+    background-size: 32px 100%, 32px 100%, 16px 100%, 16px 100%;
+    background-attachment: local, local, scroll, scroll;
+  }
+
+  [data-theme="high-contrast"] .arch-pills {
+    background-image: none;
+  }
+
+  .arch-pills .tablist-tab {
+    padding: 0 10px;
   }
 
   .arch-pill-meta {
@@ -119,6 +140,15 @@
     border: 0;
     display: block;
     background: var(--bg-void);
+  }
+
+  /* Alignement en haut de la colonne Pré-vol & Estimations dans Studio (évite l'étirement vide) */
+  form .grid-60-40 {
+    align-items: start;
+  }
+
+  .grid-60-40 > .bp-frame {
+    align-self: start;
   }
 
   /* Éléments réutilisables des vues (Dashboard, Studio, Experts, History, FIBC) */

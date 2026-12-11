@@ -250,6 +250,18 @@ function atlas_has_zero_cdn_and_valid_mwg_markup() {
     /flex-wrap\s*:\s*wrap\s*;/,
     ".pillar-head doit déclarer flex-wrap: wrap pour éviter le rognage des pilules longues (ex. FibPolyglotte/)",
   );
+  const embedToggleBlock = extractCssBlock(atlasCss, /\.embed-sidebar-toggle\s*\{/);
+  assert.doesNotMatch(
+    embedToggleBlock,
+    /position\s*:\s*(?:absolute|fixed)/,
+    "#btn-embed-sidebar-toggle ne doit pas être en position absolute/fixed superposé au contenu",
+  );
+  const embedDockBlock = extractCssBlock(atlasCss, /\[data-embed="true"\]\s+\.embed-dock\s*\{/);
+  assert.match(
+    embedDockBlock,
+    /display\s*:\s*flex\s*;/,
+    ".embed-dock doit placer #btn-embed-sidebar-toggle dans le flux sous [data-embed=\"true\"]",
+  );
 
   // atlas/app.js : MWG JS & accessibilité
   assert.match(atlasJs, /\.replaceChildren\(/, "app.js doit utiliser replaceChildren()");

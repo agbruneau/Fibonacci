@@ -1293,6 +1293,14 @@
     } else {
       showOverview({ replace: true });
     }
+
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(function () {
+        dom.shell.dataset.ready = "true";
+      });
+    } else {
+      dom.shell.dataset.ready = "true";
+    }
   }
 
   init();

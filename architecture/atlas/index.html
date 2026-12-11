@@ -155,22 +155,26 @@
         </div>
       </aside>
 
-      <button
-        id="btn-embed-sidebar-toggle"
-        class="embed-sidebar-toggle btn btn-secondary btn-sm"
-        type="button"
-        aria-expanded="false"
-        aria-controls="sidebar"
-        title="Afficher ou masquer l'index de l'Atlas ([)"
-      >
-        <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-          <rect x="2.5" y="3.5" width="15" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/>
-          <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" stroke-width="1.5"/>
-        </svg>
-        <span>Index Atlas</span>
-      </button>
+      <div class="workspace-frame">
+        <div class="embed-dock">
+          <button
+            id="btn-embed-sidebar-toggle"
+            class="embed-sidebar-toggle btn btn-secondary btn-sm"
+            type="button"
+            aria-expanded="false"
+            aria-controls="sidebar"
+            title="Afficher ou masquer l'index de l'Atlas ([)"
+          >
+            <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/>
+              <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" stroke-width="1.5"/>
+            </svg>
+            <span>Index Atlas</span>
+          </button>
+          <span class="embed-dock-hint"><kbd>/</kbd> filtrer · <kbd>[</kbd> index</span>
+        </div>
 
-      <main id="main-content" class="workspace" tabindex="-1">
+        <main id="main-content" class="workspace" tabindex="-1">
         <div id="error-banner" class="error-banner is-hidden" role="alert">
           Impossible de charger <code>manifest-data.js</code>. Vérifiez que les fichiers de <code>architecture/atlas/</code> sont intacts.
         </div>
@@ -372,6 +376,7 @@
           </div>
         </section>
       </main>
+      </div>
     </div>
   </div>
 </body>

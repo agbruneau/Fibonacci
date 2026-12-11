@@ -178,7 +178,8 @@
   @media (forced-colors: active) {
     .cockpit-main,
     .bp-frame,
-    .card {
+    .card,
+    .arch-pills {
       background-image: none;
     }
 

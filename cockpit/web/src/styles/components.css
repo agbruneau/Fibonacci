@@ -160,6 +160,13 @@
     color: var(--text-primary);
   }
 
+  [data-theme="high-contrast"] .btn[aria-pressed="true"] {
+    border: 2px solid var(--accent-cpu);
+    background: var(--accent-cpu-soft);
+    color: var(--accent-cpu);
+    font-weight: 700;
+  }
+
   /* Bouton hamburger mobile : défini après .btn dans @layer components pour ne jamais être écrasé par .btn { display: inline-flex } */
   .topbar-mobile-menu-btn {
     display: none;
