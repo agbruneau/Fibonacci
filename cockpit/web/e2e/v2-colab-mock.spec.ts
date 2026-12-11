@@ -20,6 +20,7 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
     let colabEnabled = false;
     let cumulatedCu = 30.5;
     let stopAllAttempt = 0;
+    let usageCallCount = 0;
     const colabGetUrlsBeforeOptIn: string[] = [];
 
     await page.route("**/api/v1/colab/config", async (route) => {
@@ -71,10 +72,17 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
       if (!colabEnabled) {
         colabGetUrlsBeforeOptIn.push(route.request().url());
       }
+      usageCallCount += 1;
+      // 1er appel : cu_balance: null (ne doit PAS déclencher de faux flash "Solde CU bas")
+      // 2e appel+ : solde réel bas (3.80 CU)
+      const body =
+        usageCallCount === 1
+          ? { cu_balance: null, cu_rate_per_hour: 7.52 }
+          : { cu_balance: 3.8, cu_rate_per_hour: 7.52 };
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ cu_balance: 3.8, cu_rate_per_hour: 7.52 }),
+        body: JSON.stringify(body),
       });
     });
 
@@ -98,7 +106,14 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
         await route.fulfill({
           status: 409,
           contentType: "application/json",
-          body: JSON.stringify({ stopped: ["s1"], remaining: ["s2"] }),
+          body: JSON.stringify({
+            error: {
+              code: "ERR_LOCK_BUSY",
+              message: "Arrêt Colab partiel : 1 session restante non arrêtée.",
+              details: { stopped: ["s1"], remaining: ["s2"] },
+              suggested_actions: ["colab_stop_all", "open_colab_doctor"],
+            },
+          }),
         });
       } else {
         await route.fulfill({
@@ -164,25 +179,33 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
       })
       .check();
 
-    // Alerte proxy 50 min + orphelin [?] + solde bas + blocage 30 CU
+    // Alerte proxy 50 min + orphelin [?] + blocage 30 CU ; cu_balance: null -> "—" sans faux flash solde bas
+    const topbarBanner = page.getByTestId("colab-topbar-banner");
+    await expect(topbarBanner.getByText("Colab Opt-in · —")).toBeVisible();
+    await expect(page.getByText(/Solde CU bas/i)).toHaveCount(0);
     await expect(page.getByText(/Alerte proxy SSH < 60 min/i)).toBeVisible();
     await expect(page.getByText(/Orphelin \[\?\]/i)).toBeVisible();
     await expect(page.getByText(/Blocage souple budgétaire/i)).toBeVisible();
+
+    // Rafraîchir statut -> solde réel 3.80 CU -> bannière "Solde CU bas" visible
+    await page.getByRole("button", { name: "Rafraîchir statut" }).click();
+    await expect(topbarBanner.getByText("Colab Opt-in · 3.80 CU")).toBeVisible();
+    await expect(page.getByText(/Solde CU bas/i).first()).toBeVisible();
 
     // colab doctor
     await page.getByRole("button", { name: "Exécuter colab doctor" }).click();
     await expect(page.getByText("ssh_key")).toBeVisible();
 
-    // Modale focus-trapped tarifaire + budget_override_confirmed
+    // Modale native <dialog open> tarifaire + budget_override_confirmed
     await page.getByRole("button", { name: "Lancer sur Colab" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveAttribute("aria-modal", "true");
+    await expect(page.locator("dialog[open]")).toHaveCount(1);
 
-    // Focus trap : Tab reste à l'intérieur de la modale
+    // Focus trap natif : Tab reste à l'intérieur du <dialog open>
     await page.keyboard.press("Tab");
     const insideModal = await page.evaluate(() => {
-      const dlg = document.querySelector('[role="dialog"]');
+      const dlg = document.querySelector("dialog[open]");
       return Boolean(dlg && dlg.contains(document.activeElement));
     });
     expect(insideModal).toBe(true);
@@ -199,13 +222,16 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
     await confirmBtn.click();
     await expect(dialog).toBeHidden();
 
-    // stop-all : 1er appel 409 remaining ["s2"], 2e appel 200 "0 session restante"
+    // stop-all : 1er appel 409 ErrorEnvelope (remaining ["s2"] + ajout optimiste orphelin), 2e appel 200 "0 session restante"
     const stopAllBtn = page.getByRole("button", {
       name: /Arrêter toutes les sessions Colab \(stop-all\)/i,
     });
     await stopAllBtn.click();
     await expect(
       page.getByText(/Arrêt partiel \(409\).*restantes :\s*s2/i),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("colab-sessions-list").getByText("s2"),
     ).toBeVisible();
 
     await stopAllBtn.click();

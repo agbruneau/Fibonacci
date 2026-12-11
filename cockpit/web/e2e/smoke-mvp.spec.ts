@@ -83,15 +83,19 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
     await expect(page.getByText("fibgpu:cpu-flint")).toBeVisible();
     await expect(page.getByText("fibgpu:cuda-ntt")).toBeVisible();
 
-    // Bascule thème high-contrast
-    await page.getByRole("button", { name: "Haut contraste" }).click();
+    // Bascule thème high-contrast (libellé fixe "Haut contraste" + aria-pressed)
+    const themeBtn = page.getByRole("button", { name: "Haut contraste" });
+    await expect(themeBtn).toHaveAttribute("aria-pressed", "false");
+    await themeBtn.click();
+    await expect(themeBtn).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("html")).toHaveAttribute(
       "data-theme",
       "high-contrast",
     );
 
-    // Retour thème sombre
-    await page.getByRole("button", { name: "Thème sombre" }).click();
+    // Retour thème sombre (Black Dark Blueprint)
+    await themeBtn.click();
+    await expect(themeBtn).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator("html")).not.toHaveAttribute(
       "data-theme",
       "high-contrast",
@@ -133,7 +137,7 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
     });
 
     // RF-FE-02 : Space dans le champ N ne met PAS les logs en pause
-    const pauseBtn = page.getByRole("button", { name: "Pause affichage" });
+    const pauseBtn = page.getByRole("button", { name: "Pause logs" });
     await expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
     await nInput.focus();
     await page.keyboard.press("Space");
