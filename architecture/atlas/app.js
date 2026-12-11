@@ -3,6 +3,9 @@
 
   var THEME_STORAGE_KEY = "fibonacci-atlas-theme";
   var SIDEBAR_STORAGE_KEY = "fibonacci-atlas-sidebar";
+  var THEME_SYNC_TYPE = "fibonacci:theme-sync";
+  var THEME_SYNC_VERSION = 1;
+  var SEARCH_STATUS_DEBOUNCE_MS = 250;
 
   var manifest = window.FIBONACCI_ATLAS_MANIFEST || null;
 
@@ -11,6 +14,7 @@
     sidebar: document.getElementById("sidebar"),
     sidebarBackdrop: document.getElementById("sidebar-backdrop"),
     btnToggleSidebar: document.getElementById("btn-toggle-sidebar"),
+    btnEmbedSidebarToggle: document.getElementById("btn-embed-sidebar-toggle"),
     btnBrandHome: document.getElementById("btn-brand-home"),
     btnTopOverview: document.getElementById("btn-top-overview"),
     btnThemeToggle: document.getElementById("btn-theme-toggle"),
@@ -70,6 +74,7 @@
 
   var state = {
     activeDocId: "overview",
+    loadedFrameDocId: "",
     embed: false,
     theme: "dark",
     sidebarOpen: true,
@@ -80,6 +85,8 @@
     byId: new Map(),
     byFileName: new Map()
   };
+
+  var searchStatusTimer = null;
 
   var TYPE_META = {
     architecture: { short: "ARCH", label: "Architecture", dot: "dot-cpu", pill: "pill-cpu" },
@@ -135,7 +142,41 @@
   }
 
   function isNarrowViewport() {
-    return window.matchMedia && window.matchMedia("(max-width: 860px)").matches;
+    return Boolean(window.matchMedia && window.matchMedia("(max-width: 860px)").matches);
+  }
+
+  function isSameOrigin(origin) {
+    var currentOrigin = window.location.origin;
+    if (
+      typeof origin !== "string" ||
+      !origin ||
+      origin === "null" ||
+      origin.indexOf("file:") === 0 ||
+      typeof currentOrigin !== "string" ||
+      !currentOrigin ||
+      currentOrigin === "null" ||
+      currentOrigin.indexOf("file:") === 0 ||
+      window.location.protocol === "file:"
+    ) {
+      return false;
+    }
+    if (typeof Origin !== "undefined" && typeof Origin.from === "function") {
+      try {
+        return Origin.from(origin).isSameOrigin(Origin.from(currentOrigin));
+      } catch (_err) {
+        return false;
+      }
+    }
+    try {
+      var parsedIncoming = new URL(origin);
+      var parsedCurrent = new URL(currentOrigin);
+      if (parsedIncoming.origin === "null" || parsedCurrent.origin === "null") {
+        return false;
+      }
+      return parsedIncoming.origin === parsedCurrent.origin;
+    } catch (_err) {
+      return false;
+    }
   }
 
   function readUrlParams() {
@@ -152,7 +193,7 @@
       return urlTheme;
     }
     var stored = safeStorageGet(THEME_STORAGE_KEY);
-    if (stored === "light" || stored === "dark") {
+    if (stored === "light" || stored === "dark" || stored === "high-contrast") {
       return stored;
     }
     if (isEmbed) {
@@ -164,24 +205,159 @@
     return "dark";
   }
 
+  function resolveSyncedTheme(theme, contrast) {
+    if (theme === "high-contrast" || contrast === "high") {
+      return "high-contrast";
+    }
+    if (theme === "light") {
+      return "light";
+    }
+    if (theme === "dark") {
+      return "dark";
+    }
+    return null;
+  }
+
+  function isPresentableEntry(entry) {
+    return Boolean(entry && (entry.kind === "diagram" || entry.id === "root-ts"));
+  }
+
+  function buildArtifactUrl(entry, theme, forViewer) {
+    var baseFile = entry && entry.item ? String(entry.item.file || "") : "";
+    if (!baseFile) {
+      return "about:blank";
+    }
+    var cleanBase = baseFile.split("?")[0];
+    var artifactTheme = theme === "light" ? "light" : "dark";
+    var contrast = theme === "high-contrast" ? "high" : "normal";
+    var query = "theme=" + artifactTheme + "&contrast=" + contrast;
+    if (forViewer && isPresentableEntry(entry)) {
+      query += "&present=1";
+    }
+    return cleanBase + "?" + query;
+  }
+
+  function buildThemeSyncPayload(theme, entry) {
+    var isHighContrast = theme === "high-contrast";
+    var payload = {
+      type: THEME_SYNC_TYPE,
+      version: THEME_SYNC_VERSION,
+      theme: isHighContrast ? "high-contrast" : (theme === "light" ? "light" : "dark"),
+      contrast: isHighContrast ? "high" : "normal"
+    };
+    if (entry && isPresentableEntry(entry)) {
+      payload.present = true;
+    }
+    return payload;
+  }
+
+  function relayThemeToViewerFrame() {
+    if (
+      !dom.viewerFrame ||
+      !dom.viewerFrame.contentWindow ||
+      dom.shell.dataset.mode !== "viewer" ||
+      window.location.protocol === "file:" ||
+      !window.location.origin ||
+      window.location.origin === "null"
+    ) {
+      return;
+    }
+    var currentEntry = state.byId.get(state.activeDocId) || null;
+    var payload = buildThemeSyncPayload(state.theme, currentEntry);
+    try {
+      dom.viewerFrame.contentWindow.postMessage(payload, window.location.origin);
+    } catch (_err) {
+      // Fenêtre enfant indisponible ou contexte restreint.
+    }
+  }
+
+  function syncColorSchemeMeta(theme) {
+    var metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+    if (metaColorScheme) {
+      metaColorScheme.setAttribute("content", theme === "light" ? "light" : "dark");
+    }
+  }
+
   function applyTheme(theme, persist) {
     state.theme = theme;
     document.documentElement.dataset.theme = theme;
+    syncColorSchemeMeta(theme);
+
     var isLight = theme === "light";
-    dom.btnThemeToggle.setAttribute("aria-pressed", String(isLight));
-    dom.iconThemeSun.classList.toggle("is-hidden", isLight);
-    dom.iconThemeMoon.classList.toggle("is-hidden", !isLight);
-    dom.themeToggleLabel.textContent = isLight ? "Sombre" : "Clair";
+    if (dom.btnThemeToggle) {
+      dom.btnThemeToggle.setAttribute("aria-pressed", String(isLight));
+    }
+    if (dom.iconThemeSun) {
+      dom.iconThemeSun.classList.toggle("is-hidden", isLight);
+    }
+    if (dom.iconThemeMoon) {
+      dom.iconThemeMoon.classList.toggle("is-hidden", !isLight);
+    }
     if (persist) {
       safeStorageSet(THEME_STORAGE_KEY, theme);
+    }
+
+    var currentEntry = state.byId.get(state.activeDocId);
+    if (currentEntry && dom.linkOpenTab) {
+      dom.linkOpenTab.href = buildArtifactUrl(currentEntry, theme, false);
+    }
+    relayThemeToViewerFrame();
+  }
+
+  function handleThemeSyncMessage(event) {
+    if (!event || !isSameOrigin(event.origin)) {
+      return;
+    }
+    var data = event.data;
+    if (
+      !data ||
+      typeof data !== "object" ||
+      data.type !== THEME_SYNC_TYPE ||
+      data.version !== THEME_SYNC_VERSION
+    ) {
+      return;
+    }
+    var nextTheme = resolveSyncedTheme(data.theme, data.contrast);
+    if (!nextTheme) {
+      return;
+    }
+    applyTheme(nextTheme, false);
+  }
+
+  function syncMobileDrawerState() {
+    var isMobileDrawerOpen = isNarrowViewport() && state.sidebarOpen;
+    if (dom.mainContent) {
+      dom.mainContent.inert = isMobileDrawerOpen;
+    }
+    if (dom.sidebar) {
+      if (isMobileDrawerOpen) {
+        dom.sidebar.setAttribute("role", "dialog");
+        dom.sidebar.setAttribute("aria-modal", "true");
+      } else {
+        dom.sidebar.removeAttribute("role");
+        dom.sidebar.removeAttribute("aria-modal");
+      }
+    }
+  }
+
+  function focusSidebarToggleButton() {
+    var targetBtn = state.embed ? dom.btnEmbedSidebarToggle : dom.btnToggleSidebar;
+    if (targetBtn && typeof targetBtn.focus === "function") {
+      targetBtn.focus();
     }
   }
 
   function applySidebar(open, persist) {
     state.sidebarOpen = open;
     dom.shell.dataset.sidebar = open ? "open" : "collapsed";
-    dom.btnToggleSidebar.setAttribute("aria-expanded", String(open));
-    if (persist && !isNarrowViewport()) {
+    if (dom.btnToggleSidebar) {
+      dom.btnToggleSidebar.setAttribute("aria-expanded", String(open));
+    }
+    if (dom.btnEmbedSidebarToggle) {
+      dom.btnEmbedSidebarToggle.setAttribute("aria-expanded", String(open));
+    }
+    syncMobileDrawerState();
+    if (persist && !state.embed && !isNarrowViewport()) {
       safeStorageSet(SIDEBAR_STORAGE_KEY, open ? "open" : "collapsed");
     }
   }
@@ -190,6 +366,18 @@
     state.detailsOpen = open;
     dom.viewerDetails.classList.toggle("is-hidden", !open);
     dom.btnToggleDetails.setAttribute("aria-expanded", String(open));
+  }
+
+  function scheduleSearchStatusUpdate(message) {
+    if (searchStatusTimer !== null) {
+      window.clearTimeout(searchStatusTimer);
+    }
+    searchStatusTimer = window.setTimeout(function () {
+      searchStatusTimer = null;
+      if (dom.searchStatus) {
+        dom.searchStatus.textContent = message;
+      }
+    }, SEARCH_STATUS_DEBOUNCE_MS);
   }
 
   function buildCatalog(data) {
@@ -273,7 +461,7 @@
       {
         value: summary.diagnosticsCount || 0,
         label: "Diagnostics statiques",
-        hint: "Graphe · étoile · 3D",
+        hint: "1 TS (3D Three.js) · 4 Go (Atlas 2D)",
         tone: "kpi-value-gpu"
       },
       {
@@ -302,14 +490,16 @@
       }
     ];
 
-    dom.kpiGrid.textContent = "";
-    kpis.forEach(function (kpi) {
+    var cards = kpis.map(function (kpi) {
       var card = createEl("div", "kpi-card");
-      card.appendChild(createEl("span", "kpi-value " + kpi.tone, kpi.value));
-      card.appendChild(createEl("span", "kpi-label", kpi.label));
-      card.appendChild(createEl("span", "kpi-hint", kpi.hint));
-      dom.kpiGrid.appendChild(card);
+      card.append(
+        createEl("span", "kpi-value " + kpi.tone, kpi.value),
+        createEl("span", "kpi-label", kpi.label),
+        createEl("span", "kpi-hint", kpi.hint)
+      );
+      return card;
     });
+    dom.kpiGrid.replaceChildren(...cards);
   }
 
   function renderPillars(data) {
@@ -372,75 +562,82 @@
       }
     ];
 
-    dom.pillarsGrid.textContent = "";
-    pillars.forEach(function (p) {
+    var cards = pillars.map(function (p) {
       var card = createEl("article", "pillar-card");
       var head = createEl("div", "pillar-head");
-      head.appendChild(createEl("span", "pillar-name", p.name));
-      head.appendChild(createEl("span", "pill " + p.pill, p.badge));
-      card.appendChild(head);
-      card.appendChild(createEl("p", "pillar-role", p.role));
-      if (p.stats) {
-        card.appendChild(createEl("div", "pillar-stats mono-num", p.stats));
-      }
+      head.append(
+        createEl("span", "pillar-name", p.name),
+        createEl("span", "pill " + p.pill, p.badge)
+      );
       var btn = createEl("button", "btn btn-ghost pillar-link", p.action);
       btn.type = "button";
       btn.dataset.openDoc = p.docId;
-      card.appendChild(btn);
-      dom.pillarsGrid.appendChild(card);
+      btn.setAttribute("aria-label", p.action + " — " + p.name);
+
+      var children = [head, createEl("p", "pillar-role", p.role)];
+      if (p.stats) {
+        children.push(createEl("div", "pillar-stats mono-num", p.stats));
+      }
+      children.push(btn);
+      card.append(...children);
+      return card;
     });
+    dom.pillarsGrid.replaceChildren(...cards);
   }
 
   function renderDiagramCards(data) {
     var diagrams = Array.isArray(data.diagrams) ? data.diagrams : [];
-    dom.diagramsGrid.textContent = "";
-
-    diagrams.forEach(function (d) {
+    var cards = diagrams.map(function (d) {
       var meta = TYPE_META[d.type] || { short: "DIAG", label: d.type, pill: "pill-cpu" };
       var card = createEl("article", "artifact-card");
 
       var top = createEl("div", "artifact-card-top");
-      top.appendChild(createEl("span", "pill " + meta.pill, meta.label));
-      top.appendChild(createEl("span", "pill pill-neutral mono-num", (d.citations || 0) + " citations"));
-      card.appendChild(top);
+      top.append(
+        createEl("span", "pill " + meta.pill, meta.label),
+        createEl("span", "pill pill-neutral mono-num", (d.citations || 0) + " citations")
+      );
 
-      card.appendChild(createEl("h3", "artifact-card-title", d.title));
-      card.appendChild(createEl("p", "artifact-card-desc", d.description));
+      var children = [
+        top,
+        createEl("h3", "artifact-card-title", d.title),
+        createEl("p", "artifact-card-desc", d.description)
+      ];
 
       if (Array.isArray(d.highlights) && d.highlights.length > 0) {
         var ul = createEl("ul", "highlights-list");
-        d.highlights.forEach(function (h) {
-          ul.appendChild(createEl("li", "", h));
+        var items = d.highlights.map(function (h) {
+          return createEl("li", "", h);
         });
-        card.appendChild(ul);
+        ul.replaceChildren(...items);
+        children.push(ul);
       }
 
       var actions = createEl("div", "artifact-card-actions");
       var openBtn = createEl("button", "btn btn-secondary btn-sm", "Ouvrir dans le lecteur");
       openBtn.type = "button";
       openBtn.dataset.openDoc = d.id;
-      actions.appendChild(openBtn);
+      openBtn.setAttribute("aria-label", "Ouvrir " + d.title + " dans le lecteur");
 
       var extLink = createEl("a", "btn btn-ghost btn-sm", "Onglet");
-      extLink.href = d.file;
+      extLink.href = buildArtifactUrl({ id: d.id, kind: "diagram", item: d }, state.theme, false);
       extLink.target = "_blank";
       extLink.rel = "noopener noreferrer";
       extLink.title = "Ouvrir " + d.file + " dans un nouvel onglet";
-      actions.appendChild(extLink);
+      extLink.setAttribute("aria-label", "Ouvrir " + d.title + " dans un nouvel onglet");
 
-      card.appendChild(actions);
-      dom.diagramsGrid.appendChild(card);
+      actions.append(openBtn, extLink);
+      children.push(actions);
+      card.append(...children);
+      return card;
     });
+    dom.diagramsGrid.replaceChildren(...cards);
   }
 
   function renderDiagnosticsTable(data) {
     var diagnostics = Array.isArray(data.diagnostics) ? data.diagnostics : [];
-    dom.diagnosticsTbody.textContent = "";
-    dom.diagnosticsTfoot.textContent = "";
-
     var totals = { files: 0, modules: 0, edges: 0, error: 0, warning: 0, info: 0, total: 0 };
 
-    diagnostics.forEach(function (diag) {
+    var rows = diagnostics.map(function (diag) {
       var f = diag.findings || { total: 0, error: 0, warning: 0, info: 0 };
       totals.files += diag.analyzedFiles || 0;
       totals.modules += diag.modules || 0;
@@ -453,55 +650,63 @@
       var langMeta = LANG_META[diag.language] || { pill: "pill-neutral" };
       var tr = document.createElement("tr");
 
-      tr.appendChild(createEl("td", "scope-cell", diag.scope));
+      var scopeTh = createEl("th", "scope-cell", diag.scope);
+      scopeTh.scope = "row";
 
       var langTd = document.createElement("td");
-      langTd.appendChild(createEl("span", "pill " + langMeta.pill, diag.language));
-      tr.appendChild(langTd);
-
-      tr.appendChild(createEl("td", "num", diag.analyzedFiles));
-      tr.appendChild(createEl("td", "num", diag.modules));
-      tr.appendChild(createEl("td", "num", diag.edges));
+      langTd.append(createEl("span", "pill " + langMeta.pill, diag.language));
 
       var errTd = createEl("td", "num");
-      errTd.appendChild(createEl("span", "pill " + (f.error > 0 ? "pill-rose" : "pill-emerald"), f.error));
-      tr.appendChild(errTd);
+      errTd.append(createEl("span", "pill " + (f.error > 0 ? "pill-rose" : "pill-emerald"), f.error));
 
       var warnTd = createEl("td", "num");
-      warnTd.appendChild(createEl("span", "pill " + (f.warning > 0 ? "pill-poly" : "pill-neutral"), f.warning));
-      tr.appendChild(warnTd);
-
-      tr.appendChild(createEl("td", "num", f.info));
-      tr.appendChild(createEl("td", "lead-cell", diag.topLead || "—"));
+      warnTd.append(createEl("span", "pill " + (f.warning > 0 ? "pill-poly" : "pill-neutral"), f.warning));
 
       var actionTd = createEl("td", "col-action");
       var btn = createEl("button", "btn btn-secondary btn-sm", "Explorer");
       btn.type = "button";
       btn.dataset.openDoc = diag.id;
-      actionTd.appendChild(btn);
-      tr.appendChild(actionTd);
+      btn.setAttribute("aria-label", "Explorer le diagnostic " + diag.scope);
+      actionTd.append(btn);
 
-      dom.diagnosticsTbody.appendChild(tr);
+      tr.append(
+        scopeTh,
+        langTd,
+        createEl("td", "num", diag.analyzedFiles),
+        createEl("td", "num", diag.modules),
+        createEl("td", "num", diag.edges),
+        errTd,
+        warnTd,
+        createEl("td", "num", f.info),
+        createEl("td", "lead-cell", diag.topLead || "—"),
+        actionTd
+      );
+      return tr;
     });
 
     var footTr = document.createElement("tr");
-    footTr.appendChild(createEl("td", "", "Total (" + diagnostics.length + " périmètres)"));
-    footTr.appendChild(createEl("td", "", "—"));
-    footTr.appendChild(createEl("td", "num", totals.files));
-    footTr.appendChild(createEl("td", "num", totals.modules));
-    footTr.appendChild(createEl("td", "num", totals.edges));
-    footTr.appendChild(createEl("td", "num", totals.error));
-    footTr.appendChild(createEl("td", "num", totals.warning));
-    footTr.appendChild(createEl("td", "num", totals.info));
-    footTr.appendChild(createEl("td", "", totals.total + " constats au total · 0 erreur · 0 cycle"));
-    footTr.appendChild(createEl("td", "col-action", ""));
-    dom.diagnosticsTfoot.appendChild(footTr);
+    var totalTh = createEl("th", "", "Total (" + diagnostics.length + " périmètres)");
+    totalTh.scope = "row";
+    footTr.append(
+      totalTh,
+      createEl("td", "", "—"),
+      createEl("td", "num", totals.files),
+      createEl("td", "num", totals.modules),
+      createEl("td", "num", totals.edges),
+      createEl("td", "num", totals.error),
+      createEl("td", "num", totals.warning),
+      createEl("td", "num", totals.info),
+      createEl("td", "", totals.total + " constats au total · 0 erreur · 0 cycle"),
+      createEl("td", "col-action", "")
+    );
+
+    dom.diagnosticsTbody.replaceChildren(...rows);
+    dom.diagnosticsTfoot.replaceChildren(footTr);
   }
 
   function renderSadDocuments(data) {
     var docs = Array.isArray(data.sadDocuments) ? data.sadDocuments : [];
     var isFileProtocol = window.location.protocol === "file:";
-    dom.sadGrid.textContent = "";
 
     var kindLabel = {
       markdown: { text: "MD", pill: "pill-neutral" },
@@ -509,7 +714,7 @@
       html: { text: "HTML", pill: "pill-gpu" }
     };
 
-    docs.forEach(function (doc) {
+    var nodes = docs.map(function (doc) {
       var badge = kindLabel[doc.kind] || { text: String(doc.kind || "DOC").toUpperCase(), pill: "pill-neutral" };
       var repoDisplayPath = "architecture/" + String(doc.path || "").replace(/^\.\.\//, "");
 
@@ -518,28 +723,34 @@
         link.href = doc.path;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
+        link.setAttribute("aria-label", "Ouvrir " + doc.title + " (" + repoDisplayPath + ")");
 
         var top = createEl("div", "sad-item-top");
-        top.appendChild(createEl("span", "sad-item-title", doc.title));
-        top.appendChild(createEl("span", "pill " + badge.pill + " mono-num", badge.text));
-        link.appendChild(top);
-        link.appendChild(createEl("span", "sad-item-path mono-num", repoDisplayPath));
-        dom.sadGrid.appendChild(link);
-      } else {
-        var box = createEl("div", "sad-item");
-        var boxTop = createEl("div", "sad-item-top");
-        boxTop.appendChild(createEl("span", "sad-item-title", doc.title));
-        boxTop.appendChild(createEl("span", "pill " + badge.pill + " mono-num", badge.text));
-        box.appendChild(boxTop);
-        box.appendChild(createEl("span", "sad-item-path mono-num", repoDisplayPath));
-
-        var copyBtn = createEl("button", "btn btn-ghost btn-sm sad-copy-btn", "Copier le chemin");
-        copyBtn.type = "button";
-        copyBtn.dataset.copyPath = repoDisplayPath;
-        box.appendChild(copyBtn);
-        dom.sadGrid.appendChild(box);
+        top.append(
+          createEl("span", "sad-item-title", doc.title),
+          createEl("span", "pill " + badge.pill + " mono-num", badge.text)
+        );
+        link.append(top, createEl("span", "sad-item-path mono-num", repoDisplayPath));
+        return link;
       }
+
+      var box = createEl("div", "sad-item");
+      var boxTop = createEl("div", "sad-item-top");
+      boxTop.append(
+        createEl("span", "sad-item-title", doc.title),
+        createEl("span", "pill " + badge.pill + " mono-num", badge.text)
+      );
+
+      var copyBtn = createEl("button", "btn btn-ghost btn-sm sad-copy-btn", "Copier le chemin");
+      copyBtn.type = "button";
+      copyBtn.dataset.copyPath = repoDisplayPath;
+      copyBtn.setAttribute("aria-label", "Copier le chemin de " + doc.title);
+
+      box.append(boxTop, createEl("span", "sad-item-path mono-num", repoDisplayPath), copyBtn);
+      return box;
     });
+
+    dom.sadGrid.replaceChildren(...nodes);
 
     if (!isFileProtocol) {
       dom.sadSandboxNote.textContent =
@@ -552,11 +763,8 @@
 
   function renderSidebarNav() {
     var query = normalizeText(state.filterQuery.trim());
-    dom.navListDiagrams.textContent = "";
-    dom.navListDiagnostics.textContent = "";
-
-    var matchedDiagrams = 0;
-    var matchedDiagnostics = 0;
+    var diagramNodes = [];
+    var diagnosticNodes = [];
 
     state.catalog.forEach(function (entry) {
       if (query && entry.searchBlob.indexOf(query) === -1) {
@@ -572,38 +780,48 @@
       }
 
       if (entry.kind === "diagram") {
-        matchedDiagrams += 1;
         var d = entry.item;
         var meta = TYPE_META[d.type] || { short: "DIAG", dot: "dot-cpu" };
-        btn.appendChild(createEl("span", "nav-dot " + meta.dot));
         var textWrap = createEl("span", "nav-item-text");
-        textWrap.appendChild(createEl("span", "nav-item-title", d.title));
-        textWrap.appendChild(createEl("span", "nav-item-meta mono-num", meta.label + " · " + d.citations + " cit."));
-        btn.appendChild(textWrap);
-        btn.appendChild(createEl("span", "nav-badge", meta.short));
-        li.appendChild(btn);
-        dom.navListDiagrams.appendChild(li);
+        textWrap.append(
+          createEl("span", "nav-item-title", d.title),
+          createEl("span", "nav-item-meta mono-num", meta.label + " · " + d.citations + " cit.")
+        );
+        btn.append(
+          createEl("span", "nav-dot " + meta.dot),
+          textWrap,
+          createEl("span", "nav-badge", meta.short)
+        );
+        li.append(btn);
+        diagramNodes.push(li);
       } else {
-        matchedDiagnostics += 1;
         var diag = entry.item;
         var findings = diag.findings || { error: 0, warning: 0, info: 0 };
         var lMeta = LANG_META[diag.language] || { short: "CODE", dot: "dot-neutral" };
-        btn.appendChild(createEl("span", "nav-dot " + lMeta.dot));
         var dWrap = createEl("span", "nav-item-text");
-        dWrap.appendChild(createEl("span", "nav-item-title", diag.scope));
-        dWrap.appendChild(
+        dWrap.append(
+          createEl("span", "nav-item-title", diag.scope),
           createEl(
             "span",
             "nav-item-meta mono-num",
             diag.analyzedFiles + " fich. · " + findings.error + " err · " + findings.warning + " avert."
           )
         );
-        btn.appendChild(dWrap);
-        btn.appendChild(createEl("span", "nav-badge", lMeta.short));
-        li.appendChild(btn);
-        dom.navListDiagnostics.appendChild(li);
+        btn.append(
+          createEl("span", "nav-dot " + lMeta.dot),
+          dWrap,
+          createEl("span", "nav-badge", lMeta.short)
+        );
+        li.append(btn);
+        diagnosticNodes.push(li);
       }
     });
+
+    dom.navListDiagrams.replaceChildren(...diagramNodes);
+    dom.navListDiagnostics.replaceChildren(...diagnosticNodes);
+
+    var matchedDiagrams = diagramNodes.length;
+    var matchedDiagnostics = diagnosticNodes.length;
 
     dom.navCountDiagrams.textContent = String(matchedDiagrams);
     dom.navCountDiagnostics.textContent = String(matchedDiagnostics);
@@ -615,15 +833,14 @@
     dom.btnSearchClear.classList.toggle("is-hidden", !query);
     dom.searchKbd.classList.toggle("is-hidden", Boolean(query));
 
+    var statusMsg = "";
     if (query) {
-      dom.searchStatus.textContent =
+      statusMsg =
         totalMatched === 0
           ? "0 artefact trouvé"
           : totalMatched + " artefact" + (totalMatched > 1 ? "s" : "") + " trouvé" + (totalMatched > 1 ? "s" : "");
-    } else {
-      dom.searchStatus.textContent = "";
     }
-
+    scheduleSearchStatusUpdate(statusMsg);
     updateActiveNavHighlight();
   }
 
@@ -663,34 +880,36 @@
     dom.viewerCategory.textContent = isDiagram ? "Diagrammes Archify" : "Diagnostics Code Analysis";
     dom.viewerTitle.textContent = item.title;
     dom.viewerDescription.textContent = item.description || "";
-    dom.linkOpenTab.href = item.file;
+    dom.linkOpenTab.href = buildArtifactUrl(entry, state.theme, false);
+    dom.linkOpenTab.setAttribute("aria-label", "Ouvrir " + item.title + " dans un nouvel onglet");
 
-    dom.viewerBadges.textContent = "";
-    dom.viewerHighlights.textContent = "";
+    var badgeNodes = [];
+    var highlightNodes = [];
 
     if (isDiagram) {
       var tMeta = TYPE_META[item.type] || { label: item.type, pill: "pill-cpu" };
-      dom.viewerBadges.appendChild(createEl("span", "pill " + tMeta.pill, tMeta.label));
-      dom.viewerBadges.appendChild(createEl("span", "pill pill-neutral mono-num", (item.citations || 0) + " citations"));
-
+      badgeNodes.push(
+        createEl("span", "pill " + tMeta.pill, tMeta.label),
+        createEl("span", "pill pill-neutral mono-num", (item.citations || 0) + " citations")
+      );
       (item.highlights || []).forEach(function (h) {
-        dom.viewerHighlights.appendChild(createEl("span", "pill pill-neutral", h));
+        highlightNodes.push(createEl("span", "pill pill-neutral", h));
       });
     } else {
       var lMeta = LANG_META[item.language] || { pill: "pill-neutral" };
       var f = item.findings || { error: 0, warning: 0, info: 0 };
-      dom.viewerBadges.appendChild(createEl("span", "pill " + lMeta.pill, item.language));
-      dom.viewerBadges.appendChild(
-        createEl("span", "pill pill-neutral mono-num", item.analyzedFiles + " fich. · " + item.modules + " mod. · " + item.edges + " arêtes")
-      );
-      dom.viewerBadges.appendChild(
+      badgeNodes.push(
+        createEl("span", "pill " + lMeta.pill, item.language),
+        createEl("span", "pill pill-neutral mono-num", item.analyzedFiles + " fich. · " + item.modules + " mod. · " + item.edges + " arêtes"),
         createEl("span", "pill " + (f.error > 0 ? "pill-rose" : "pill-emerald") + " mono-num", f.error + " err · " + f.warning + " avert.")
       );
-
       if (item.topLead) {
-        dom.viewerHighlights.appendChild(createEl("span", "pill pill-poly", "Piste prioritaire : " + item.topLead));
+        highlightNodes.push(createEl("span", "pill pill-poly", "Piste prioritaire : " + item.topLead));
       }
     }
+
+    dom.viewerBadges.replaceChildren(...badgeNodes);
+    dom.viewerHighlights.replaceChildren(...highlightNodes);
 
     var idx = state.catalog.indexOf(entry);
     dom.btnPrevDoc.disabled = idx <= 0;
@@ -742,9 +961,15 @@
       document.title = entry.item.title + " — " + manifest.title;
     }
 
-    if (!opts.keepIframeSrc && (!sameDoc || dom.viewerFrame.getAttribute("src") !== entry.item.file)) {
+    var currentBase = extractBaseName(dom.viewerFrame.getAttribute("src"));
+    var targetBase = extractBaseName(entry.item.file);
+    if (!opts.keepIframeSrc && (!sameDoc || state.loadedFrameDocId !== docId || currentBase !== targetBase)) {
       dom.viewerLoading.classList.remove("is-hidden");
-      dom.viewerFrame.src = entry.item.file;
+      state.loadedFrameDocId = docId;
+      dom.viewerFrame.src = buildArtifactUrl(entry, state.theme, true);
+    } else {
+      state.loadedFrameDocId = docId;
+      relayThemeToViewerFrame();
     }
 
     if (!opts.skipHistory) {
@@ -771,7 +996,6 @@
     dom.btnFullscreen.setAttribute("aria-pressed", String(active));
     dom.iconFsEnter.classList.toggle("is-hidden", active);
     dom.iconFsExit.classList.toggle("is-hidden", !active);
-    dom.fullscreenLabel.textContent = active ? "Quitter" : "Plein écran";
   }
 
   function exitFullscreenIfActive() {
@@ -822,36 +1046,57 @@
       var synced = state.byFileName.get(baseName);
       if (synced && synced.id !== state.activeDocId) {
         openDocument(synced.id, { keepIframeSrc: true, replace: true });
+        return;
       }
     } catch (_err) {
       // Sur file://, la lecture cross-file de contentWindow.location est bloquée par le navigateur.
     }
+    relayThemeToViewerFrame();
   }
 
   function copyText(text, buttonEl) {
     var original = buttonEl.textContent;
-    function flashDone() {
-      buttonEl.textContent = "Copié";
+    function flashLabel(msg, delayMs) {
+      buttonEl.textContent = msg;
       window.setTimeout(function () {
         buttonEl.textContent = original;
-      }, 1400);
+      }, delayMs);
     }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      navigator.clipboard.writeText(text).then(flashDone).catch(function () {
-        buttonEl.textContent = text;
+      navigator.clipboard.writeText(text).then(function () {
+        flashLabel("Copié", 1400);
+      }).catch(function () {
+        flashLabel(text, 2600);
       });
     } else {
-      buttonEl.textContent = text;
+      flashLabel(text, 2600);
     }
   }
 
   function bindEvents() {
-    dom.btnToggleSidebar.addEventListener("click", function () {
-      applySidebar(!state.sidebarOpen, true);
-    });
+    if (dom.btnToggleSidebar) {
+      dom.btnToggleSidebar.addEventListener("click", function () {
+        var nextOpen = !state.sidebarOpen;
+        applySidebar(nextOpen, true);
+        if (nextOpen && isNarrowViewport() && dom.searchInput) {
+          dom.searchInput.focus();
+        }
+      });
+    }
+
+    if (dom.btnEmbedSidebarToggle) {
+      dom.btnEmbedSidebarToggle.addEventListener("click", function () {
+        var nextOpen = !state.sidebarOpen;
+        applySidebar(nextOpen, false);
+        if (nextOpen && dom.searchInput) {
+          dom.searchInput.focus();
+        }
+      });
+    }
 
     dom.sidebarBackdrop.addEventListener("click", function () {
       applySidebar(false, false);
+      focusSidebarToggleButton();
     });
 
     dom.btnBrandHome.addEventListener("click", function () {
@@ -932,6 +1177,18 @@
       }
     });
 
+    window.addEventListener("message", handleThemeSyncMessage);
+
+    window.addEventListener("storage", function (event) {
+      if (event.key !== THEME_STORAGE_KEY) {
+        return;
+      }
+      var next = event.newValue;
+      if (next === "dark" || next === "light" || next === "high-contrast") {
+        applyTheme(next, false);
+      }
+    });
+
     window.addEventListener("popstate", function () {
       var params = readUrlParams();
       if (params.doc && state.byId.has(params.doc)) {
@@ -942,6 +1199,9 @@
     });
 
     document.addEventListener("keydown", function (event) {
+      if (event.isComposing) {
+        return;
+      }
       var tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : "";
       var isEditable = tag === "input" || tag === "textarea" || (event.target && event.target.isContentEditable);
 
@@ -974,6 +1234,7 @@
         }
         if (isNarrowViewport() && state.sidebarOpen) {
           applySidebar(false, false);
+          focusSidebarToggleButton();
         }
       }
     });
@@ -990,6 +1251,11 @@
       if (typeof colorSchemeQuery.addEventListener === "function") {
         colorSchemeQuery.addEventListener("change", onSchemeChange);
       }
+
+      var narrowQuery = window.matchMedia("(max-width: 860px)");
+      if (typeof narrowQuery.addEventListener === "function") {
+        narrowQuery.addEventListener("change", syncMobileDrawerState);
+      }
     }
   }
 
@@ -1001,10 +1267,9 @@
     applyTheme(resolveInitialTheme(params.theme, params.embed), false);
 
     var savedSidebar = safeStorageGet(SIDEBAR_STORAGE_KEY);
-    var defaultSidebarOpen = isNarrowViewport() ? false : savedSidebar !== "collapsed";
-    if (params.embed && params.doc && !savedSidebar) {
-      defaultSidebarOpen = false;
-    }
+    var defaultSidebarOpen = params.embed
+      ? false
+      : (isNarrowViewport() ? false : savedSidebar !== "collapsed");
     applySidebar(defaultSidebarOpen, false);
 
     if (!manifest) {

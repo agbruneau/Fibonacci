@@ -4,32 +4,59 @@
    ========================================================================== */
 
 :root {
-  /* Surfaces Black Dark */
+  color-scheme: dark;
+  accent-color: var(--accent-cpu);
+  scrollbar-color: var(--border-control) var(--bg-void);
+
+  /* Surfaces Black Dark Blueprint */
   --bg-void: #05070B;
   --bg-canvas: #090C12;
   --bg-surface: #111622;
   --bg-elevated: #171E2E;
 
-  /* Bordures subtiles */
+  /* Bordures & repères blueprint */
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
+  --border-control: #64748B;
+  --focus-ring: #38BDF8;
+  --bp-grid-minor: rgba(56, 189, 248, 0.035);
+  --bp-grid-major: rgba(56, 189, 248, 0.075);
+  --bp-hairline: rgba(56, 189, 248, 0.24);
+  --bp-corner: rgba(56, 189, 248, 0.55);
 
   /* Typographie haute lisibilité sans éblouissement */
   --text-primary: #F1F5F9;
   --text-secondary: #A3B1C6;
   --text-muted: #7D8EA8;
 
-  /* Accents sémantiques sobres */
+  /* Accents sémantiques sobres (AA/AAA vérifié) */
   --accent-cpu: #38BDF8;
   --accent-poly: #F59E0B;
   --accent-gpu: #A855F7;
+  --accent-gpu-text: #C084FC;
   --accent-emerald: #10B981;
   --accent-rose: #F43F5E;
+  --accent-rose-text: #FB7185;
+  --accent-colab: #2DD4BF;
   --accent-neutral: #94A3B8;
+
+  --accent-cpu-soft: rgba(56, 189, 248, 0.12);
+  --accent-poly-soft: rgba(245, 158, 11, 0.12);
+  --accent-gpu-soft: rgba(168, 85, 247, 0.13);
+  --accent-emerald-soft: rgba(16, 185, 129, 0.12);
+  --accent-rose-soft: rgba(244, 63, 94, 0.14);
+  --accent-colab-soft: rgba(45, 212, 191, 0.12);
+  --accent-neutral-soft: rgba(148, 163, 184, 0.12);
+
+  --hero-gradient:
+    radial-gradient(ellipse 55% 50% at 15% 15%, rgba(56, 189, 248, 0.08), transparent 70%),
+    radial-gradient(ellipse 45% 45% at 85% 20%, rgba(168, 85, 247, 0.07), transparent 70%),
+    radial-gradient(ellipse 45% 40% at 55% 95%, rgba(245, 158, 11, 0.05), transparent 70%),
+    var(--bg-canvas);
 
   /* Accent courant (surchargé par [data-accent]) */
   --slide-accent: var(--accent-cpu);
-  --slide-accent-soft: rgba(56, 189, 248, 0.12);
+  --slide-accent-soft: var(--accent-cpu-soft);
   --slide-accent-border: rgba(56, 189, 248, 0.34);
 
   /* Polices système sans CDN */
@@ -37,16 +64,89 @@
   --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Rayons, ombres & rythmes */
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
-  --shadow-stage: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --shadow-stage: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px var(--bp-hairline);
   --shadow-modal: 0 24px 70px rgba(0, 0, 0, 0.78);
 
   --topbar-h: 48px;
   --progress-h: 3px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="high-contrast"] {
+  color-scheme: dark;
+  accent-color: var(--accent-cpu);
+  scrollbar-color: #FFFFFF #000000;
+
+  --bg-void: #000000;
+  --bg-canvas: #000000;
+  --bg-surface: #0A0A0A;
+  --bg-elevated: #141414;
+
+  --border-subtle: rgba(255, 255, 255, 0.35);
+  --border-strong: rgba(255, 255, 255, 0.65);
+  --border-control: #FFFFFF;
+  --focus-ring: #7DD3FC;
+  --bp-grid-minor: transparent;
+  --bp-grid-major: transparent;
+  --bp-hairline: rgba(255, 255, 255, 0.65);
+  --bp-corner: transparent;
+
+  --text-primary: #FFFFFF;
+  --text-secondary: #E2E8F0;
+  --text-muted: #CBD5E1;
+
+  --accent-cpu: #7DD3FC;
+  --accent-poly: #FCD34D;
+  --accent-gpu: #D8B4FE;
+  --accent-gpu-text: #E9D5FF;
+  --accent-emerald: #34D399;
+  --accent-rose: #FB7185;
+  --accent-rose-text: #FDA4AF;
+  --accent-colab: #5EEAD4;
+  --accent-neutral: #CBD5E1;
+
+  --accent-cpu-soft: rgba(125, 211, 252, 0.16);
+  --accent-poly-soft: rgba(252, 211, 77, 0.16);
+  --accent-gpu-soft: rgba(216, 180, 254, 0.16);
+  --accent-emerald-soft: rgba(52, 211, 153, 0.16);
+  --accent-rose-soft: rgba(251, 113, 133, 0.16);
+  --accent-colab-soft: rgba(94, 234, 212, 0.16);
+  --accent-neutral-soft: rgba(203, 213, 225, 0.16);
+
+  --hero-gradient: none;
+  --shadow-stage: 0 0 0 1.5px rgba(255, 255, 255, 0.65);
+  --shadow-modal: 0 0 0 2px #FFFFFF;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    scrollbar-color: #FFFFFF #000000;
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--bg-void);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-control);
+    border: 2px solid var(--bg-void);
+    border-radius: 6px;
+  }
 }
 
 /* Accents dynamiques par diapositive ou conteneur */
@@ -58,25 +158,31 @@
 
 [data-accent="cpu"] {
   --slide-accent: var(--accent-cpu);
-  --slide-accent-soft: rgba(56, 189, 248, 0.12);
+  --slide-accent-soft: var(--accent-cpu-soft);
   --slide-accent-border: rgba(56, 189, 248, 0.36);
 }
 
 [data-accent="poly"] {
   --slide-accent: var(--accent-poly);
-  --slide-accent-soft: rgba(245, 158, 11, 0.12);
+  --slide-accent-soft: var(--accent-poly-soft);
   --slide-accent-border: rgba(245, 158, 11, 0.36);
 }
 
 [data-accent="gpu"] {
-  --slide-accent: var(--accent-gpu);
-  --slide-accent-soft: rgba(168, 85, 247, 0.13);
+  --slide-accent: var(--accent-gpu-text);
+  --slide-accent-soft: var(--accent-gpu-soft);
   --slide-accent-border: rgba(168, 85, 247, 0.38);
+}
+
+[data-accent="colab"] {
+  --slide-accent: var(--accent-colab);
+  --slide-accent-soft: var(--accent-colab-soft);
+  --slide-accent-border: rgba(45, 212, 191, 0.40);
 }
 
 [data-accent="emerald"] {
   --slide-accent: var(--accent-emerald);
-  --slide-accent-soft: rgba(16, 185, 129, 0.12);
+  --slide-accent-soft: var(--accent-emerald-soft);
   --slide-accent-border: rgba(16, 185, 129, 0.36);
 }
 
@@ -123,7 +229,7 @@ button {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent-cpu);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -151,12 +257,14 @@ button {
 .deck-app {
   display: flex;
   flex-direction: column;
-  height: 100vh;
   height: 100dvh;
   width: 100%;
-  background:
-    radial-gradient(ellipse 70% 45% at 50% 0%, rgba(56, 189, 248, 0.045), transparent 70%),
-    var(--bg-void);
+  background-color: var(--bg-void);
+  background-image:
+    linear-gradient(to right, var(--bp-grid-minor) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--bp-grid-minor) 1px, transparent 1px),
+    radial-gradient(ellipse 70% 45% at 50% 0%, rgba(56, 189, 248, 0.045), transparent 70%);
+  background-size: 24px 24px, 24px 24px, auto;
   overflow: hidden;
 }
 
@@ -414,27 +522,11 @@ button {
 
 .slide.is-active {
   display: flex;
-  animation: slideEnter 220ms var(--ease-out);
-}
-
-@keyframes slideEnter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 /* Ambiance subtile en arrière-plan pour la diapositive Hero */
 .slide--hero {
-  background:
-    radial-gradient(ellipse 55% 50% at 15% 15%, rgba(56, 189, 248, 0.08), transparent 70%),
-    radial-gradient(ellipse 45% 45% at 85% 20%, rgba(168, 85, 247, 0.07), transparent 70%),
-    radial-gradient(ellipse 45% 40% at 55% 95%, rgba(245, 158, 11, 0.05), transparent 70%),
-    var(--bg-canvas);
+  background: var(--hero-gradient);
 }
 
 /* En-tête de diapositive */
@@ -503,19 +595,9 @@ button {
   flex-direction: column;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--border-control) transparent;
   position: relative;
   z-index: 1;
-}
-
-.slide__body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.slide__body::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
 }
 
 /* Pied de diapositive : sources & repère discret */
@@ -814,7 +896,7 @@ button {
 }
 
 .kpi--gpu .kpi__value {
-  color: #D8B4FE;
+  color: var(--accent-gpu-text);
 }
 
 /* Badges & pilules de code */
@@ -828,39 +910,45 @@ button {
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1.35;
-  background: rgba(148, 163, 184, 0.14);
-  color: #E2E8F0;
+  background: var(--accent-neutral-soft);
+  color: var(--text-secondary);
   border: 1px solid rgba(148, 163, 184, 0.28);
   white-space: nowrap;
 }
 
 .badge--cpu {
-  background: rgba(56, 189, 248, 0.14);
-  color: #7DD3FC;
+  background: var(--accent-cpu-soft);
+  color: var(--accent-cpu);
   border-color: rgba(56, 189, 248, 0.34);
 }
 
 .badge--poly {
-  background: rgba(245, 158, 11, 0.14);
-  color: #FCD34D;
+  background: var(--accent-poly-soft);
+  color: var(--accent-poly);
   border-color: rgba(245, 158, 11, 0.34);
 }
 
 .badge--gpu {
-  background: rgba(168, 85, 247, 0.16);
-  color: #D8B4FE;
+  background: var(--accent-gpu-soft);
+  color: var(--accent-gpu-text);
   border-color: rgba(168, 85, 247, 0.38);
 }
 
+.badge--colab {
+  background: var(--accent-colab-soft);
+  color: var(--accent-colab);
+  border: 1px dashed var(--accent-colab);
+}
+
 .badge--ok {
-  background: rgba(16, 185, 129, 0.14);
-  color: #6EE7B7;
+  background: var(--accent-emerald-soft);
+  color: var(--accent-emerald);
   border-color: rgba(16, 185, 129, 0.34);
 }
 
 .badge--warn {
-  background: rgba(244, 63, 94, 0.14);
-  color: #FDA4AF;
+  background: var(--accent-rose-soft);
+  color: var(--accent-rose-text);
   border-color: rgba(244, 63, 94, 0.36);
 }
 
@@ -1118,7 +1206,6 @@ button {
 
 .decision-panel.is-active {
   display: flex;
-  animation: panelReveal 180ms var(--ease-out);
 }
 
 .decision-panel[data-panel="cpu"] {
@@ -1156,7 +1243,7 @@ button {
    -------------------------------------------------------------------------- */
 .notes-panel {
   flex: 0 0 auto;
-  max-height: 25vh;
+  max-height: 25dvh;
   background: var(--bg-surface);
   border-top: 1px solid var(--border-strong);
   display: flex;
@@ -1214,8 +1301,7 @@ button {
   font-size: 0.86rem;
   line-height: 1.55;
   color: var(--text-secondary);
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--border-control) transparent;
 }
 
 .notes-panel__body p {
@@ -1271,7 +1357,6 @@ button {
   display: flex;
   flex-direction: column;
   z-index: 50;
-  animation: drawerSlideIn 200ms var(--ease-out);
 }
 
 .toc-drawer[hidden] {
@@ -1320,8 +1405,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--border-control) transparent;
 }
 
 .toc-group__label {
@@ -1406,7 +1490,6 @@ button {
   flex-direction: column;
   padding: 20px 26px;
   overflow: hidden;
-  animation: modalFadeIn 170ms ease-out;
 }
 
 .modal-overlay--centered {
@@ -1456,8 +1539,7 @@ button {
   gap: 16px;
   padding: 2px 4px 16px;
   align-content: start;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-color: var(--border-control) transparent;
 }
 
 .grid-tile {
@@ -1699,16 +1781,88 @@ button {
 }
 
 /* --------------------------------------------------------------------------
-   Préférence mouvement réduit
+   Surcharges High-Contrast AAA & Forced Colors
    -------------------------------------------------------------------------- */
+[data-theme="high-contrast"] .deck-app,
+[data-theme="high-contrast"] .slide--hero,
+[data-theme="high-contrast"] .card--cpu,
+[data-theme="high-contrast"] .card--poly,
+[data-theme="high-contrast"] .card--gpu,
+[data-theme="high-contrast"] .card--emerald {
+  background-image: none;
+}
+
+[data-theme="high-contrast"] .badge {
+  background: #000000;
+  border: 1.5px solid currentColor;
+}
+
+[data-theme="high-contrast"] .topbar {
+  background: #000000;
+  border-bottom-color: var(--border-strong);
+}
+
+@media (forced-colors: active) {
+  .deck-app,
+  .slide--hero,
+  .card--cpu,
+  .card--poly,
+  .card--gpu,
+  .card--emerald {
+    background-image: none;
+  }
+
+  .card,
+  .kpi,
+  .badge,
+  .callout,
+  .table-wrap,
+  .decision-btn,
+  .decision-panel,
+  .stage-frame {
+    border: 1px solid CanvasText;
+  }
+
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Animations opt-in & préférence mouvement réduit (MWG)
+   -------------------------------------------------------------------------- */
+@keyframes slideEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .slide.is-active {
+    animation: slideEnter 220ms var(--ease-out);
+  }
+
+  .decision-panel.is-active {
+    animation: panelReveal 180ms var(--ease-out);
+  }
+
+  .toc-drawer {
+    animation: drawerSlideIn 200ms var(--ease-out);
+  }
+
+  .modal-overlay {
+    animation: modalFadeIn 170ms ease-out;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html {
+    scroll-behavior: auto;
   }
 }
 

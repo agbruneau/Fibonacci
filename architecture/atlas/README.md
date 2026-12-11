@@ -1,6 +1,6 @@
 # Atlas d'architecture interactif — Fibonacci
 
-Portail de documentation **100 % hors ligne** regroupant les **5 diagrammes interactifs Archify** (*showcase*) et les **5 diagnostics statiques Code Analysis** (graphes de dépendances, cartes stellaires radiales et vues 3D) du monorepo `agbruneau/Fibonacci`.
+Portail de documentation **100 % hors ligne** regroupant les **5 diagrammes interactifs Archify** (*showcase*) et les **5 diagnostics statiques Code Analysis** du monorepo `agbruneau/Fibonacci` (vue 3D interactive Three.js sur le diagnostic hybride TypeScript `analysis-root-ts.html` ; Atlas 2D et lecteur statique sur les 4 diagnostics Go autonomes).
 
 - **Révision vérifiée** : `ba8c7a0b1c71d39eae53f7899c804af9fe623cb7` (`2026-12-10`)
 - **Synthèse vérifiée** : `5` diagrammes · `5` diagnostics · `188` citations vérifiées · `289` fichiers analysés · `0` erreur · `0` cycle d'import
@@ -14,8 +14,10 @@ Ouvrez directement [`index.html`](index.html) dans votre navigateur. Aucun serve
 
 Paramètres d'URL pris en charge :
 - `?doc=<id>` : ouvre directement un diagramme (`architecture`, `tree`, `sequence`, `lifecycle`, `dataflow`) ou un diagnostic (`root-ts`, `fibcpu-go`, `cockpit-go`, `fibgpu-go`, `tests-go`).
-- `?theme=dark|light` : force le thème sombre ou clair (respecte `prefers-color-scheme` par défaut).
-- `?embed=1` : active l'en-tête compact pour l'intégration dans un `<iframe>`.
+- `?theme=dark|light|high-contrast` : force le thème sombre Black Dark Blueprint, clair ou haut contraste AAA (respecte `prefers-color-scheme` par défaut).
+- `?embed=1` : masque la barre supérieure `.topbar`, replie le panneau latéral `.sidebar` par défaut (accessible via le bouton flottant **Index Atlas** ou `[`) et élimine le double chrome dans un `<iframe>`.
+
+Synchronisation temps réel (HTTP même origine) : le portail écoute `window.postMessage` sur `{ type: "fibonacci:theme-sync", version: 1, theme, contrast, present? }` (validation stricte même origine via `Origin.from()` + repli `new URL`, rejet de `"null"` et `file://`) et relaie l'état vers `#viewer-frame` sans rechargement.
 
 ### 2. Dans Web Cockpit
 
@@ -30,8 +32,8 @@ Ouvrez ensuite la vue **`7 Architecture`** dans le panneau latéral (raccourci c
 ```text
 architecture/atlas/
 ├── index.html          # Portail web autonome (Vue d'ensemble + Lecteur iframe)
-├── styles.css          # Thèmes Sombre (Black Dark), Clair et High-Contrast sans CDN
-├── app.js              # Navigation, filtre instantané, liens ?doc=, synchronisation drilldown
+├── styles.css          # Thèmes Black Dark Blueprint (AA), Clair et High-Contrast AAA sans CDN
+├── app.js              # Navigation, filtre instantané, liens ?doc=, sync fibonacci:theme-sync et drilldown
 ├── manifest.json       # Contrat JSON partagé avec le backend Web Cockpit
 ├── manifest-data.js    # Miroir JS (window.FIBONACCI_ATLAS_MANIFEST) pour file:/// et CSP connect-src 'none'
 └── artifacts/          # 10 artefacts HTML autonomes Archify copiés à l'identique

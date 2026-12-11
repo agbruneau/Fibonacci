@@ -77,7 +77,7 @@
           <svg id="icon-theme-moon" class="icon is-hidden" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <path d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.5 6.5 0 1 0 8.4 8.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
           </svg>
-          <span id="theme-toggle-label">Clair</span>
+          <span id="theme-toggle-label">Thème clair</span>
         </button>
       </div>
     </header>
@@ -86,7 +86,7 @@
       <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
       <aside id="sidebar" class="sidebar" aria-label="Navigation de l'Atlas">
-        <div class="sidebar-search-wrap">
+        <search class="sidebar-search-wrap" aria-label="Filtrer le catalogue de l'Atlas">
           <label class="sr-only" for="search-input">Filtrer les diagrammes et diagnostics</label>
           <div class="search-field">
             <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -99,6 +99,8 @@
               type="search"
               placeholder="Filtrer diagrammes & diagnostics…"
               autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
               spellcheck="false"
             >
             <button id="btn-search-clear" class="search-clear is-hidden" type="button" aria-label="Effacer le filtre">
@@ -107,7 +109,7 @@
             <kbd id="search-kbd" class="kbd-hint" aria-hidden="true">/</kbd>
           </div>
           <div id="search-status" class="search-status" role="status" aria-live="polite"></div>
-        </div>
+        </search>
 
         <nav class="sidebar-nav" aria-label="Catalogue d'artefacts">
           <div class="nav-group">
@@ -153,6 +155,21 @@
         </div>
       </aside>
 
+      <button
+        id="btn-embed-sidebar-toggle"
+        class="embed-sidebar-toggle btn btn-secondary btn-sm"
+        type="button"
+        aria-expanded="false"
+        aria-controls="sidebar"
+        title="Afficher ou masquer l'index de l'Atlas ([)"
+      >
+        <svg class="icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="2.5" y="3.5" width="15" height="13" rx="2" stroke="currentColor" stroke-width="1.5"/>
+          <line x1="7.5" y1="3.5" x2="7.5" y2="16.5" stroke="currentColor" stroke-width="1.5"/>
+        </svg>
+        <span>Index Atlas</span>
+      </button>
+
       <main id="main-content" class="workspace" tabindex="-1">
         <div id="error-banner" class="error-banner is-hidden" role="alert">
           Impossible de charger <code>manifest-data.js</code>. Vérifiez que les fichiers de <code>architecture/atlas/</code> sont intacts.
@@ -170,7 +187,8 @@
                 <h1 id="overview-heading" class="hero-title">Atlas d'architecture — Fibonacci</h1>
                 <p class="hero-desc">
                   Portail unifié des <strong>5 diagrammes interactifs Archify</strong> et des <strong>5 diagnostics statiques Code Analysis</strong>
-                  (graphes de dépendances, cartes stellaires radiales et vues 3D) du monorepo <code>agbruneau/Fibonacci</code>.
+                  du monorepo <code>agbruneau/Fibonacci</code> : vue 3D interactive Three.js sur le diagnostic hybride TypeScript
+                  (<code>analysis-root-ts.html</code>), et Atlas 2D avec lecteur statique sur les 4 diagnostics Go autonomes.
                   Tous les liens de navigation entre artefacts résolvent localement dans <code>artifacts/</code>.
                 </p>
                 <div class="hero-actions">
@@ -217,8 +235,9 @@
                 </div>
                 <span id="diagnostics-section-badge" class="pill pill-emerald mono-num">289 fichiers · 0 erreur · 0 cycle</span>
               </div>
-              <div class="table-wrap">
+              <div class="table-wrap" tabindex="0" role="region" aria-labelledby="diagnostics-heading">
                 <table class="health-table">
+                  <caption class="sr-only">Métriques d'analyse statique des 5 périmètres du monorepo Fibonacci</caption>
                   <thead>
                     <tr>
                       <th scope="col">Périmètre</th>
@@ -338,15 +357,17 @@
           </div>
 
           <div class="viewer-stage">
-            <div id="viewer-loading" class="viewer-loading is-hidden" aria-live="polite">
-              <span class="spinner" aria-hidden="true"></span>
-              <span>Chargement de l'artefact…</span>
+            <div id="viewer-loading" class="viewer-loading is-hidden" role="status">
+              <progress class="viewer-progress" aria-label="Chargement de l'artefact"></progress>
+              <span aria-hidden="true">Chargement de l'artefact…</span>
             </div>
             <iframe
               id="viewer-frame"
               class="viewer-frame"
               title="Lecteur d'artefact Archify"
               src="about:blank"
+              allow="fullscreen; clipboard-write"
+              allowfullscreen
             ></iframe>
           </div>
         </section>
