@@ -1,17 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, cockpitApi } from "../api/client";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { cockpitApi } from "../api/client";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
-import { useCockpitState } from "../hooks/useCockpitState";
+import { TabList, type TabItem } from "../components/TabList";
+import { useNavUi } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatUint64Grouped } from "../lib/format";
+import type { ArchitectureMode } from "../lib/hashRouter";
 import type {
   ArchitectureDiagramItem,
   ArchitectureDiagnosticItem,
   ArchitectureDocsResponse,
-  ErrorCode,
+  CockpitTheme,
 } from "../types/api";
 
-type ArchitectureMode = "portal" | "diagrams" | "diagnostics";
+const THEME_SYNC_TYPE = "fibonacci:theme-sync";
+const THEME_SYNC_VERSION = 1;
 
 const DIAGRAM_TYPE_LABELS: Record<string, string> = {
   architecture: "Architecture",
@@ -21,7 +32,19 @@ const DIAGRAM_TYPE_LABELS: Record<string, string> = {
   dataflow: "Flux de données",
 };
 
-function formatCountFr(count: number, singular: string, plural: string): string {
+interface ThemeSyncMessage {
+  type: typeof THEME_SYNC_TYPE;
+  version: typeof THEME_SYNC_VERSION;
+  theme: CockpitTheme;
+  contrast: "normal" | "high";
+  present?: boolean;
+}
+
+function formatCountFr(
+  count: number,
+  singular: string,
+  plural: string,
+): string {
   const formatted = formatUint64Grouped(String(Math.max(0, Math.trunc(count))));
   return `${formatted} ${count > 1 ? plural : singular}`;
 }
@@ -48,13 +71,14 @@ function normalizePortalUrl(
 function buildPortalEmbedUrl(
   portalUrl: string | undefined,
   baseUrl: string | undefined,
+  theme: CockpitTheme,
 ): string {
   const standalone = normalizePortalUrl(portalUrl, baseUrl);
   const sep = standalone.includes("?") ? "&" : "?";
-  return `${standalone}${sep}embed=1&theme=dark`;
+  return `${standalone}${sep}embed=1&theme=${theme === "high-contrast" ? "high-contrast" : "dark"}`;
 }
 
-function buildArtifactUrl(
+function buildArtifactBaseUrl(
   baseUrl: string | undefined,
   relativeFile: string,
 ): string {
@@ -71,23 +95,113 @@ function buildArtifactUrl(
   return `${base}${clean}`;
 }
 
+function isPresentableDiagnostic(diag: ArchitectureDiagnosticItem | null): boolean {
+  if (!diag) return false;
+  return (
+    diag.id === "root-ts" ||
+    diag.file.toLowerCase().includes("analysis-root-ts")
+  );
+}
+
+function buildArtifactEmbedUrl(
+  baseUrl: string | undefined,
+  relativeFile: string,
+  theme: CockpitTheme,
+  present: boolean,
+): string {
+  const standalone = buildArtifactBaseUrl(baseUrl, relativeFile);
+  const sep = standalone.includes("?") ? "&" : "?";
+  const contrast = theme === "high-contrast" ? "high" : "normal";
+  return `${standalone}${sep}theme=dark&contrast=${contrast}${present ? "&present=1" : ""}`;
+}
+
+function extractBaseName(pathname: string): string {
+  const clean = pathname.split("?")[0]?.split("#")[0] ?? "";
+  const parts = clean.split("/");
+  return parts[parts.length - 1] ?? "";
+}
+
+function buildThemeSyncPayload(
+  theme: CockpitTheme,
+  present: boolean,
+): ThemeSyncMessage {
+  const isHighContrast = theme === "high-contrast";
+  return {
+    type: THEME_SYNC_TYPE,
+    version: THEME_SYNC_VERSION,
+    theme: isHighContrast ? "high-contrast" : "dark",
+    contrast: isHighContrast ? "high" : "normal",
+    ...(present ? { present: true } : {}),
+  };
+}
+
+function getSafeTargetOrigin(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const origin = window.location.origin;
+  if (!origin || origin === "null" || window.location.protocol === "file:") {
+    return null;
+  }
+  return origin;
+}
+
 export function ArchitectureView() {
-  const { announcePolite, announceAssertive } = useCockpitState();
+  const {
+    theme,
+    architectureRoute,
+    setArchitectureRoute,
+    helpModalOpen,
+    jobsDrawerOpen,
+    mobileNavOpen,
+    announcePolite,
+    announceAssertive,
+  } = useNavUi();
+
+  const panelId = useId();
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const requestIdRef = useRef(0);
 
   const [docs, setDocs] = useState<ArchitectureDocsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<{ code: ErrorCode; message: string } | null>(
-    null,
+  const [error, setError] = useState<ViewErrorState | null>(null);
+  const [mode, setMode] = useState<ArchitectureMode>(architectureRoute.mode);
+  const [selectedDiagramId, setSelectedDiagramId] = useState<string>(
+    architectureRoute.mode === "diagrams" ? (architectureRoute.itemId ?? "") : "",
   );
-  const [mode, setMode] = useState<ArchitectureMode>("portal");
-  const [selectedDiagramId, setSelectedDiagramId] = useState<string>("");
-  const [selectedDiagnosticId, setSelectedDiagnosticId] = useState<string>("");
+  const [selectedDiagnosticId, setSelectedDiagnosticId] = useState<string>(
+    architectureRoute.mode === "diagnostics"
+      ? (architectureRoute.itemId ?? "")
+      : "",
+  );
   const [fullscreen, setFullscreen] = useState(false);
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const requestIdRef = useRef(0);
+  // Ref de mémorisation pour ne jamais recharger l'iframe sur bascule de thème ou drilldown interne
+  const iframeStateRef = useRef<{
+    docKey: string;
+    src: string;
+    syncedDrilldownKey: string | null;
+  }>({
+    docKey: "",
+    src: "",
+    syncedDrilldownKey: null,
+  });
+
+  // Synchronisation sur navigation hash externe (Précédent/Suivant navigateur)
+  useEffect(() => {
+    setMode(architectureRoute.mode);
+    if (architectureRoute.mode === "diagrams" && architectureRoute.itemId) {
+      setSelectedDiagramId(architectureRoute.itemId);
+    } else if (
+      architectureRoute.mode === "diagnostics" &&
+      architectureRoute.itemId
+    ) {
+      setSelectedDiagnosticId(architectureRoute.itemId);
+    }
+  }, [architectureRoute]);
 
   const loadDocs = useCallback(
     async (isRefresh = false) => {
@@ -106,22 +220,21 @@ export function ArchitectureView() {
         }
         setDocs(res);
         if (res.available && res.manifest) {
-          const diagrams = res.manifest.diagrams ?? [];
-          const diagnostics = res.manifest.diagnostics ?? [];
+          const diags = res.manifest.diagrams ?? [];
+          const analyses = res.manifest.diagnostics ?? [];
           setSelectedDiagramId((prev) =>
-            diagrams.some((item) => item.id === prev)
-              ? prev
-              : (diagrams[0]?.id ?? ""),
+            diags.some((item) => item.id === prev) ? prev : (diags[0]?.id ?? ""),
           );
           setSelectedDiagnosticId((prev) =>
-            diagnostics.some((item) => item.id === prev)
+            analyses.some((item) => item.id === prev)
               ? prev
-              : (diagnostics[0]?.id ?? ""),
+              : (analyses[0]?.id ?? ""),
           );
         } else {
           setFullscreen(false);
         }
         if (isRefresh) {
+          iframeStateRef.current.syncedDrilldownKey = null;
           setReloadNonce((prev) => prev + 1);
           announcePolite("Documentation d'architecture actualisée.");
         }
@@ -129,14 +242,13 @@ export function ArchitectureView() {
         if (reqId !== requestIdRef.current) {
           return;
         }
-        const code: ErrorCode =
-          err instanceof ApiError ? err.code : "ERR_RUNTIME_IO";
-        const message =
-          err instanceof Error
-            ? err.message
-            : "Impossible de charger le portail d'architecture.";
-        setError({ code, message });
-        announceAssertive(message);
+        const viewErr = toViewError(
+          err,
+          "ERR_RUNTIME_IO",
+          "Impossible de charger le portail d'architecture",
+        );
+        setError(viewErr);
+        announceAssertive(viewErr.message);
       } finally {
         if (reqId === requestIdRef.current) {
           setLoading(false);
@@ -154,20 +266,31 @@ export function ArchitectureView() {
     };
   }, [loadDocs]);
 
+  // Arbitrage Escape : ne ferme fullscreen que si aucune modale/tiroir n'est au-dessus
   useEffect(() => {
     if (!fullscreen) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setFullscreen(false);
+      if (event.key !== "Escape") {
+        return;
       }
+      if (
+        helpModalOpen ||
+        jobsDrawerOpen ||
+        mobileNavOpen ||
+        document.querySelector("dialog[open]") !== null
+      ) {
+        return;
+      }
+      event.stopPropagation();
+      setFullscreen(false);
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [fullscreen]);
+  }, [fullscreen, helpModalOpen, jobsDrawerOpen, mobileNavOpen]);
 
   const manifest = docs?.available ? docs.manifest : null;
   const diagrams = useMemo<ArchitectureDiagramItem[]>(
@@ -197,50 +320,251 @@ export function ArchitectureView() {
     );
   }, [diagnostics, selectedDiagnosticId]);
 
+  const isPresentableActive =
+    mode === "diagrams" ||
+    (mode === "diagnostics" && isPresentableDiagnostic(activeDiagnostic));
+
   const portalStandaloneUrl = normalizePortalUrl(
     docs?.portal_url,
     docs?.base_url,
   );
-  const portalEmbedUrl = buildPortalEmbedUrl(docs?.portal_url, docs?.base_url);
+
+  const currentDocKey =
+    mode === "diagrams"
+      ? `diagrams:${activeDiagram?.id ?? ""}:${reloadNonce}`
+      : mode === "diagnostics"
+        ? `diagnostics:${activeDiagnostic?.id ?? ""}:${reloadNonce}`
+        : `portal:portal:${reloadNonce}`;
 
   const { activeIframeUrl, openInNewTabUrl, iframeTitle } = useMemo(() => {
-    if (mode === "diagrams" && activeDiagram) {
-      const artifactUrl = buildArtifactUrl(docs?.base_url, activeDiagram.file);
-      return {
-        activeIframeUrl: artifactUrl,
-        openInNewTabUrl: artifactUrl,
-        iframeTitle: `Diagramme Archify — ${activeDiagram.title}`,
-      };
+    const computeSrc = (initialTheme: CockpitTheme): string => {
+      if (mode === "diagrams" && activeDiagram) {
+        return buildArtifactEmbedUrl(
+          docs?.base_url,
+          activeDiagram.file,
+          initialTheme,
+          true,
+        );
+      }
+      if (mode === "diagnostics" && activeDiagnostic) {
+        return buildArtifactEmbedUrl(
+          docs?.base_url,
+          activeDiagnostic.file,
+          initialTheme,
+          isPresentableDiagnostic(activeDiagnostic),
+        );
+      }
+      return buildPortalEmbedUrl(docs?.portal_url, docs?.base_url, initialTheme);
+    };
+
+    const meta =
+      mode === "diagrams" && activeDiagram
+        ? {
+            openInNewTabUrl: buildArtifactBaseUrl(
+              docs?.base_url,
+              activeDiagram.file,
+            ),
+            iframeTitle: `Diagramme Archify — ${activeDiagram.title}`,
+          }
+        : mode === "diagnostics" && activeDiagnostic
+          ? {
+              openInNewTabUrl: buildArtifactBaseUrl(
+                docs?.base_url,
+                activeDiagnostic.file,
+              ),
+              iframeTitle: `Diagnostic Code Analysis — ${activeDiagnostic.title}`,
+            }
+          : {
+              openInNewTabUrl: portalStandaloneUrl,
+              iframeTitle: manifest?.title ?? "Portail d'architecture Fibonacci",
+            };
+
+    if (iframeStateRef.current.docKey !== currentDocKey) {
+      if (iframeStateRef.current.syncedDrilldownKey === currentDocKey) {
+        // Drilldown interne déjà chargé dans l'iframe : conserver src intact (0 double-reload)
+        iframeStateRef.current = {
+          docKey: currentDocKey,
+          src: iframeStateRef.current.src || computeSrc(theme),
+          syncedDrilldownKey: null,
+        };
+      } else {
+        iframeStateRef.current = {
+          docKey: currentDocKey,
+          src: computeSrc(theme),
+          syncedDrilldownKey: null,
+        };
+      }
     }
-    if (mode === "diagnostics" && activeDiagnostic) {
-      const artifactUrl = buildArtifactUrl(
-        docs?.base_url,
-        activeDiagnostic.file,
-      );
-      return {
-        activeIframeUrl: artifactUrl,
-        openInNewTabUrl: artifactUrl,
-        iframeTitle: `Diagnostic Code Analysis — ${activeDiagnostic.title}`,
-      };
-    }
+
     return {
-      activeIframeUrl: portalEmbedUrl,
-      openInNewTabUrl: portalStandaloneUrl,
-      iframeTitle: manifest?.title ?? "Portail d'architecture Fibonacci",
+      activeIframeUrl: iframeStateRef.current.src,
+      ...meta,
     };
   }, [
     activeDiagram,
     activeDiagnostic,
+    currentDocKey,
     docs?.base_url,
+    docs?.portal_url,
     manifest?.title,
     mode,
-    portalEmbedUrl,
     portalStandaloneUrl,
+    theme,
   ]);
+
+  const sendThemeSync = useCallback(
+    (present: boolean) => {
+      const win = iframeRef.current?.contentWindow;
+      const targetOrigin = getSafeTargetOrigin();
+      if (!win || !targetOrigin) {
+        return;
+      }
+      try {
+        win.postMessage(buildThemeSyncPayload(theme, present), targetOrigin);
+      } catch {
+        // Ignore transient iframe detachment
+      }
+    },
+    [theme],
+  );
+
+  // Diffusion live postMessage même origine sur chaque changement de thème (sans recharger l'iframe)
+  useEffect(() => {
+    if (!manifest) {
+      return;
+    }
+    sendThemeSync(isPresentableActive);
+  }, [isPresentableActive, manifest, sendThemeSync]);
 
   useEffect(() => {
     setIframeLoaded(false);
   }, [activeIframeUrl, reloadNonce]);
+
+  const handleModeChange = (nextMode: ArchitectureMode) => {
+    iframeStateRef.current.syncedDrilldownKey = null;
+    setMode(nextMode);
+    if (nextMode === "diagrams") {
+      setArchitectureRoute({
+        mode: "diagrams",
+        itemId: activeDiagram?.id ?? diagrams[0]?.id,
+      });
+    } else if (nextMode === "diagnostics") {
+      setArchitectureRoute({
+        mode: "diagnostics",
+        itemId: activeDiagnostic?.id ?? diagnostics[0]?.id,
+      });
+    } else {
+      setArchitectureRoute({ mode: "portal" });
+    }
+  };
+
+  const handleSelectDiagram = (diagramId: string) => {
+    iframeStateRef.current.syncedDrilldownKey = null;
+    setSelectedDiagramId(diagramId);
+    setArchitectureRoute({ mode: "diagrams", itemId: diagramId });
+  };
+
+  const handleSelectDiagnostic = (diagId: string) => {
+    iframeStateRef.current.syncedDrilldownKey = null;
+    setSelectedDiagnosticId(diagId);
+    setArchitectureRoute({ mode: "diagnostics", itemId: diagId });
+  };
+
+  const handleIframeLoad = () => {
+    setIframeLoaded(true);
+    let effectivePresent = isPresentableActive;
+
+    // Resynchronisation des drilldowns internes sans réinitialiser iframe.src
+    try {
+      const pathname = iframeRef.current?.contentWindow?.location?.pathname;
+      if (pathname && manifest) {
+        const baseName = extractBaseName(pathname);
+        const matchedDiagram = diagrams.find(
+          (d) =>
+            pathname.endsWith(`/${d.file}`) ||
+            extractBaseName(d.file) === baseName,
+        );
+        if (matchedDiagram) {
+          effectivePresent = true;
+          if (mode !== "diagrams" || activeDiagram?.id !== matchedDiagram.id) {
+            iframeStateRef.current.syncedDrilldownKey = `diagrams:${matchedDiagram.id}:${reloadNonce}`;
+            setMode("diagrams");
+            setSelectedDiagramId(matchedDiagram.id);
+            setArchitectureRoute({
+              mode: "diagrams",
+              itemId: matchedDiagram.id,
+            });
+          }
+        } else {
+          const matchedDiag = diagnostics.find(
+            (d) =>
+              pathname.endsWith(`/${d.file}`) ||
+              extractBaseName(d.file) === baseName,
+          );
+          if (matchedDiag) {
+            effectivePresent = isPresentableDiagnostic(matchedDiag);
+            if (
+              mode !== "diagnostics" ||
+              activeDiagnostic?.id !== matchedDiag.id
+            ) {
+              iframeStateRef.current.syncedDrilldownKey = `diagnostics:${matchedDiag.id}:${reloadNonce}`;
+              setMode("diagnostics");
+              setSelectedDiagnosticId(matchedDiag.id);
+              setArchitectureRoute({
+                mode: "diagnostics",
+                itemId: matchedDiag.id,
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore cross-origin / restricted location reads safely
+    }
+
+    sendThemeSync(effectivePresent);
+  };
+
+  const modeTabs = useMemo<readonly TabItem<ArchitectureMode>[]>(
+    () => [
+      { id: "portal", label: "Portail complet", controlsId: panelId },
+      {
+        id: "diagrams",
+        label: `Diagrammes Archify (${diagrams.length})`,
+        disabled: diagrams.length === 0,
+        controlsId: panelId,
+      },
+      {
+        id: "diagnostics",
+        label: `Diagnostics Code Analysis (${diagnostics.length})`,
+        disabled: diagnostics.length === 0,
+        controlsId: panelId,
+      },
+    ],
+    [diagrams.length, diagnostics.length, panelId],
+  );
+
+  const diagramTabs = useMemo<readonly TabItem<string>[]>(
+    () =>
+      diagrams.map((diagram) => ({
+        id: diagram.id,
+        label: diagram.title,
+        badge: <span className="arch-pill-meta">{diagram.citations} réf.</span>,
+        controlsId: panelId,
+      })),
+    [diagrams, panelId],
+  );
+
+  const diagnosticTabs = useMemo<readonly TabItem<string>[]>(
+    () =>
+      diagnostics.map((diag) => ({
+        id: diag.id,
+        label: diag.scope || diag.title,
+        badge: <span className="arch-pill-meta">{diag.language}</span>,
+        controlsId: panelId,
+      })),
+    [diagnostics, panelId],
+  );
 
   const summary = manifest?.summary;
   const shortRevision = manifest?.revision
@@ -254,12 +578,16 @@ export function ArchitectureView() {
     >
       <div className="view-header arch-header">
         <div>
+          {!fullscreen && (
+            <span className="bp-section-tag">SEC-07 // ARCHITECTURE</span>
+          )}
           <h1 className="view-title">
             {manifest?.title ?? "Atlas d'architecture — Fibonacci"}
           </h1>
           {!fullscreen && (
             <p className="view-subtitle">
-              Portail Archify hors ligne intégré · Diagrammes interactifs et diagnostics Code Analysis
+              Portail Archify hors ligne intégré · Diagrammes interactifs et
+              diagnostics Code Analysis
               {shortRevision ? ` · Révision ${shortRevision}` : ""}
               {manifest?.generatedAt ? ` (${manifest.generatedAt})` : ""}
             </p>
@@ -286,7 +614,7 @@ export function ArchitectureView() {
                 aria-pressed={fullscreen}
                 onClick={() => setFullscreen((prev) => !prev)}
               >
-                {fullscreen ? "Quitter le plein écran" : "Plein écran"}
+                Plein écran
               </button>
 
               <a
@@ -304,7 +632,12 @@ export function ArchitectureView() {
 
       {error && (
         <div className="stack">
-          <ErrorActionBanner code={error.code} message={error.message} />
+          <ErrorActionBanner
+            code={error.code}
+            message={error.message}
+            maxSupportedN={error.maxSupportedN}
+            suggestedActions={error.suggestedActions}
+          />
           <div className="row">
             <button
               type="button"
@@ -344,7 +677,8 @@ export function ArchitectureView() {
             <div className="row">
               <StatusBadge variant="unavailable" label="Portail absent" />
               <strong>
-                Le portail d&apos;architecture hors ligne n&apos;est pas disponible.
+                Le portail d&apos;architecture hors ligne n&apos;est pas
+                disponible.
               </strong>
             </div>
             <button
@@ -359,8 +693,10 @@ export function ArchitectureView() {
             </button>
           </div>
           <p className="arch-meta-desc">
-            Vérifiez la présence du dossier <code className="mono-num">architecture/atlas/</code>{" "}
-            et de son fichier <code className="mono-num">manifest.json</code> dans le dépôt.
+            Vérifiez la présence du dossier{" "}
+            <code className="mono-num">architecture/atlas/</code> et de son
+            fichier <code className="mono-num">manifest.json</code> dans le
+            dépôt.
           </p>
         </section>
       )}
@@ -372,41 +708,12 @@ export function ArchitectureView() {
             aria-label="Navigation et indicateurs d'architecture"
           >
             <div className="arch-controls-bar">
-              <div
-                className="row"
-                role="tablist"
-                aria-label="Mode de consultation"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "portal"}
-                  className={`btn btn--sm${mode === "portal" ? " btn--primary" : ""}`}
-                  onClick={() => setMode("portal")}
-                >
-                  Portail complet
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "diagrams"}
-                  disabled={diagrams.length === 0}
-                  className={`btn btn--sm${mode === "diagrams" ? " btn--primary" : ""}`}
-                  onClick={() => setMode("diagrams")}
-                >
-                  Diagrammes Archify ({diagrams.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === "diagnostics"}
-                  disabled={diagnostics.length === 0}
-                  className={`btn btn--sm${mode === "diagnostics" ? " btn--primary" : ""}`}
-                  onClick={() => setMode("diagnostics")}
-                >
-                  Diagnostics Code Analysis ({diagnostics.length})
-                </button>
-              </div>
+              <TabList
+                ariaLabel="Mode de consultation"
+                tabs={modeTabs}
+                activeId={mode}
+                onChange={handleModeChange}
+              />
 
               {summary && !fullscreen && (
                 <div className="row" aria-label="Indicateurs clés de l'atlas">
@@ -447,55 +754,23 @@ export function ArchitectureView() {
             </div>
 
             {mode === "diagrams" && diagrams.length > 0 && (
-              <div
+              <TabList
+                ariaLabel="Diagrammes Archify"
                 className="arch-pills"
-                role="tablist"
-                aria-label="Diagrammes Archify"
-              >
-                {diagrams.map((diagram) => {
-                  const selected = diagram.id === activeDiagram?.id;
-                  return (
-                    <button
-                      key={diagram.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      className={`btn btn--sm${selected ? " btn--primary" : " btn--ghost"}`}
-                      onClick={() => setSelectedDiagramId(diagram.id)}
-                    >
-                      <span>{diagram.title}</span>
-                      <span className="arch-pill-meta">
-                        {diagram.citations} réf.
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                tabs={diagramTabs}
+                activeId={activeDiagram?.id ?? ""}
+                onChange={handleSelectDiagram}
+              />
             )}
 
             {mode === "diagnostics" && diagnostics.length > 0 && (
-              <div
+              <TabList
+                ariaLabel="Diagnostics Code Analysis"
                 className="arch-pills"
-                role="tablist"
-                aria-label="Diagnostics Code Analysis"
-              >
-                {diagnostics.map((diag) => {
-                  const selected = diag.id === activeDiagnostic?.id;
-                  return (
-                    <button
-                      key={diag.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      className={`btn btn--sm${selected ? " btn--primary" : " btn--ghost"}`}
-                      onClick={() => setSelectedDiagnosticId(diag.id)}
-                    >
-                      <span>{diag.scope || diag.title}</span>
-                      <span className="arch-pill-meta">{diag.language}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                tabs={diagnosticTabs}
+                activeId={activeDiagnostic?.id ?? ""}
+                onChange={handleSelectDiagnostic}
+              />
             )}
           </section>
 
@@ -508,7 +783,9 @@ export function ArchitectureView() {
               {mode === "portal" && summary && (
                 <div className="arch-controls-bar">
                   <p className="arch-meta-desc">
-                    Vue unifiée du portail hors ligne : navigation interactive, recherche instantanée, tableau de santé statique et accès aux documents SAD.
+                    Vue unifiée du portail hors ligne : navigation interactive,
+                    recherche instantanée, tableau de santé statique et accès
+                    aux documents SAD.
                   </p>
                   <div className="row">
                     <span className="arch-highlight-chip mono-num">
@@ -518,15 +795,16 @@ export function ArchitectureView() {
                         "fichiers analysés",
                       )}
                     </span>
-                    {manifest.sadDocuments && manifest.sadDocuments.length > 0 && (
-                      <span className="arch-highlight-chip mono-num">
-                        {formatCountFr(
-                          manifest.sadDocuments.length,
-                          "document SAD",
-                          "documents SAD",
-                        )}
-                      </span>
-                    )}
+                    {manifest.sadDocuments &&
+                      manifest.sadDocuments.length > 0 && (
+                        <span className="arch-highlight-chip mono-num">
+                          {formatCountFr(
+                            manifest.sadDocuments.length,
+                            "document SAD",
+                            "documents SAD",
+                          )}
+                        </span>
+                      )}
                     {shortRevision && (
                       <span className="arch-highlight-chip mono-num">
                         HEAD {shortRevision}
@@ -618,18 +896,26 @@ export function ArchitectureView() {
             </section>
           )}
 
-          <div className="arch-viewer-shell" role="tabpanel">
+          <div
+            id={panelId}
+            className="arch-viewer-shell bp-frame"
+            role="tabpanel"
+            aria-label={iframeTitle}
+          >
             {!iframeLoaded && (
               <div className="arch-viewer-loading">
                 <StatusBadge variant="running" label="Chargement..." />
               </div>
             )}
             <iframe
+              ref={iframeRef}
               key={reloadNonce}
               className="arch-iframe"
               title={iframeTitle}
               src={activeIframeUrl}
-              onLoad={() => setIframeLoaded(true)}
+              allowFullScreen
+              allow="fullscreen; clipboard-write"
+              onLoad={handleIframeLoad}
             />
           </div>
         </>

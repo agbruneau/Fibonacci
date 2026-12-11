@@ -1,7 +1,14 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CockpitProvider } from "../hooks/useCockpitState";
-import type { EnvSnapshot, JobRecord, TargetID, TargetStatus } from "../types/api";
+import { App } from "../App";
+import type { SseHandlers } from "../api/sse";
+import { CockpitProvider, useCockpitState } from "../hooks/useCockpitState";
+import type {
+  EnvSnapshot,
+  JobRecord,
+  TargetID,
+  TargetStatus,
+} from "../types/api";
 import { DashboardView } from "../views/DashboardView";
 import { StudioResultsPanel } from "../views/StudioResultsPanel";
 import { StudioView } from "../views/StudioView";
@@ -20,23 +27,31 @@ const ELEVEN_LOCAL_TARGETS: TargetID[] = [
   "fibgpu:cuda-cufft",
 ];
 
-function makeEnvSnapshot(staleIds: TargetID[] = []): EnvSnapshot {
-  const targets: TargetStatus[] = ELEVEN_LOCAL_TARGETS.map((id) => ({
-    info: {
-      id,
-      approach: id.startsWith("fibcpu:")
-        ? "FibCPU"
-        : id.startsWith("poly:")
-          ? "FibPolyglotte"
-          : "FibGPU",
-      available: true,
-      max_single_n: id === "poly:py" ? "10000000" : "10000000000",
-      supports_list: id !== "fibgpu:cuda-cufft",
-      supports_sci: true,
-      supports_raw_fibc_stdout: !id.startsWith("fibgpu:"),
-    },
-    state: staleIds.includes(id) ? "stale" : "ready",
-  }));
+function makeEnvSnapshot(
+  staleIds: TargetID[] = [],
+  unavailableIds: TargetID[] = [],
+): EnvSnapshot {
+  const targets: TargetStatus[] = ELEVEN_LOCAL_TARGETS.map((id) => {
+    const unavailable = unavailableIds.includes(id);
+    const stale = staleIds.includes(id);
+    return {
+      info: {
+        id,
+        approach: id.startsWith("fibcpu:")
+          ? "FibCPU"
+          : id.startsWith("poly:")
+            ? "FibPolyglotte"
+            : "FibGPU",
+        available: !unavailable,
+        max_single_n: id === "poly:py" ? "10000000" : "10000000000",
+        supports_list: id !== "fibgpu:cuda-cufft",
+        supports_sci: true,
+        supports_raw_fibc_stdout: !id.startsWith("fibgpu:"),
+      },
+      state: unavailable ? "unavailable" : stale ? "stale" : "ready",
+      ...(unavailable ? { skip_reason: "GPU CUDA absent" } : {}),
+    };
+  });
 
   return {
     probing: false,
@@ -63,9 +78,10 @@ function makeEnvSnapshot(staleIds: TargetID[] = []): EnvSnapshot {
   };
 }
 
-describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
+describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    document.documentElement.removeAttribute("data-theme");
   });
 
   it("dashboard_shows_probing_skeleton_then_11_targets_stale_rebuild_and_zero_colab", async () => {
@@ -74,34 +90,36 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
       resolveEnv = resolve;
     });
 
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      const url = String(input);
-      if (url === "/api/v1/env") {
-        return envPromise;
-      }
-      if (url === "/api/v1/records") {
-        return Promise.resolve(
-          new Response(JSON.stringify({ records: [] }), { status: 200 }),
-        );
-      }
-      if (url === "/api/v1/jobs") {
-        return Promise.resolve(
-          new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
-        );
-      }
-      if (url === "/api/v1/builds") {
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              job_id: "build_job_1",
-              stream_url: "/api/v1/jobs/build_job_1/events",
-            }),
-            { status: 202 },
-          ),
-        );
-      }
-      return Promise.resolve(new Response("{}", { status: 200 }));
-    });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/env") {
+          return envPromise;
+        }
+        if (url === "/api/v1/records") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ records: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/builds") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "build_job_1",
+                stream_url: "/api/v1/jobs/build_job_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
 
     render(
       <CockpitProvider>
@@ -151,6 +169,145 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
     expect(calledUrls.some((u) => u.includes("/api/v1/colab"))).toBe(false);
   });
 
+  it("dashboard_skips_skeleton_flash_when_env_present_shows_active_job_bar_and_refreshes_env_on_build_done", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    const pendingEnv = new Promise<Response>(() => {
+      // stays pending to ensure no skeleton flash while env already present
+    });
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/env") {
+          return pendingEnv;
+        }
+        if (url === "/api/v1/env/refresh") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeEnvSnapshot([])), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/records") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ records: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/builds") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "build_live_1",
+                stream_url: "/api/v1/jobs/build_live_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <CockpitProvider initialEnv={makeEnvSnapshot(["poly:rust"])}>
+        <DashboardView enableTelemetry={false} buildConnectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    // No skeleton flash when env is already hydrated
+    expect(screen.queryByTestId("probing-skeleton")).toBeNull();
+    expect(screen.getByText("poly:rust")).toBeInTheDocument();
+
+    // Launch build -> ActiveJobBar appears
+    fireEvent.click(
+      screen.getByRole("button", { name: /Reconstruire les cibles périmées/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: /Compilation.*build_live_1/i }),
+      ).toBeInTheDocument();
+    });
+
+    const sseHandlers = handlersByUrl.get("/api/v1/jobs/build_live_1/events");
+    expect(sseHandlers).toBeDefined();
+
+    // Complete build -> triggers POST /api/v1/env/refresh automatically
+    act(() => {
+      sseHandlers?.onEvent?.("job.completed", {
+        job_id: "build_live_1",
+        state: "succeeded",
+        finished_at: "2026-12-11T12:00:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/env/refresh",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+  });
+
+  it("dashboard_shortcuts_check_cuda_ntt_availability_and_fallback_cleanly", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/env") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(makeEnvSnapshot([], ["fibgpu:cuda-ntt"])),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/v1/records") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ records: [] }), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/jobs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    function PresetProbe() {
+      const { activeView, studioPreset } = useCockpitState();
+      return (
+        <div data-testid="shortcut-probe">
+          {activeView}|{(studioPreset?.targets ?? []).join(",")}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialEnv={makeEnvSnapshot([], ["fibgpu:cuda-ntt"])}>
+        <PresetProbe />
+        <DashboardView enableTelemetry={false} />
+      </CockpitProvider>,
+    );
+
+    expect(
+      screen.getByText(/fibgpu:cuda-ntt indisponible/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Duel 1B CPU vs GPU/i }));
+    expect(screen.getByTestId("shortcut-probe").textContent).toBe(
+      "studio|fibcpu:fast,poly:rust,fibgpu:cpu-flint",
+    );
+  });
+
   it("studio_preflight_blocks_cufft_in_list_and_requires_override_for_poly_py_1b", () => {
     render(
       <CockpitProvider initialEnv={makeEnvSnapshot()}>
@@ -186,6 +343,214 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
     expect(cufftCheckbox).toBeDisabled();
   });
 
+  it("studio_validates_on_blur_invalidates_preflight_disables_gpu_flags_refreshes_jobs_and_wires_actions", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/preflight") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ok: true,
+                warnings: [],
+                est_fibc_bytes: "1024",
+                est_max_ram_bytes: "67108864",
+                est_vram_bytes: "134217728",
+                required_locks: ["cpuSlots"],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/runs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "run_studio_1",
+                stream_url: "/api/v1/jobs/run_studio_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                jobs: [
+                  {
+                    id: "run_studio_1",
+                    kind: "run",
+                    state: "running",
+                    created_at: "2026-12-11T12:00:00Z",
+                    request: { mode: "single", n: "1000" },
+                    results: [],
+                    total_cu_delta: 0,
+                  },
+                ],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/builds") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "build_missing_1",
+                stream_url: "/api/v1/jobs/build_missing_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    function RouteProbe() {
+      const { activeView, expertTab, colabEnabled } = useCockpitState();
+      return (
+        <div data-testid="studio-route-probe">
+          {activeView}|{expertTab}|{String(colabEnabled)}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="studio" initialEnv={makeEnvSnapshot()}>
+        <RouteProbe />
+        <StudioView
+          initialRequest={{
+            mode: "single",
+            n: "1000",
+            targets: ["fibcpu:fast", "poly:rust"],
+            format: "bin",
+          }}
+        />
+      </CockpitProvider>,
+    );
+
+    // Without fibgpu:* target selected, --allow-slow-fp64 & --no-fibcpu are disabled
+    const slowFp64Cb = screen.getByRole("checkbox", {
+      name: /--allow-slow-fp64/i,
+    });
+    const noFibCpuCb = screen.getByRole("checkbox", { name: /--no-fibcpu/i });
+    expect(slowFp64Cb).toBeDisabled();
+    expect(noFibCpuCb).toBeDisabled();
+
+    // Selecting a fibgpu target enables them
+    fireEvent.click(screen.getByRole("checkbox", { name: "fibgpu:cuda-ntt" }));
+    expect(slowFp64Cb).not.toBeDisabled();
+    expect(noFibCpuCb).not.toBeDisabled();
+
+    // Validation on blur (never role="alert" on keystroke)
+    const nInput = screen.getByLabelText(/Indice N/i);
+    fireEvent.change(nInput, { target: { value: "abc" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(nInput).not.toHaveAttribute("aria-invalid", "true");
+
+    fireEvent.blur(nInput);
+    expect(nInput).toHaveAttribute("aria-invalid", "true");
+    const errId = nInput.getAttribute("aria-describedby");
+    expect(errId).toBeTruthy();
+    expect(document.getElementById(errId!)).toHaveTextContent(/Entier non signé/i);
+
+    // Restore valid N -> error cleared immediately on input
+    fireEvent.change(nInput, { target: { value: "10000" } });
+    expect(nInput).not.toHaveAttribute("aria-invalid", "true");
+
+    // Preflight evaluation -> displays RAM/VRAM, then invalidated when N changes
+    fireEvent.click(screen.getByRole("button", { name: "Évaluer pré-vol" }));
+    await waitFor(() => {
+      expect(screen.getByText("64.0 Mio")).toBeInTheDocument();
+      expect(screen.getByText("128.0 Mio")).toBeInTheDocument();
+    });
+
+    fireEvent.change(nInput, { target: { value: "20000" } });
+    expect(screen.queryByText("64.0 Mio")).toBeNull();
+
+    // Submit calls POST /api/v1/runs AND refreshes GET /api/v1/jobs
+    fireEvent.click(screen.getByRole("button", { name: /Lancer \(/i }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/runs",
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/jobs",
+        expect.anything(),
+      );
+    });
+
+    // Test use_colab_gpu and build_missing_target error actions via rejected preflight
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "ERR_BINARY_MISSING",
+              message: "Binaire cible manquant",
+              suggested_actions: ["build_missing_target", "use_colab_gpu"],
+            },
+          }),
+          { status: 422 },
+        ),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Évaluer pré-vol" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Compiler la cible manquante" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Ouvrir FibGPU Colab (0 CU)" }),
+      ).toBeInTheDocument();
+    });
+
+    // Clicking build_missing_target invokes POST /api/v1/builds
+    fireEvent.click(
+      screen.getByRole("button", { name: "Compiler la cible manquante" }),
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/builds",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    // Re-trigger error and click use_colab_gpu -> navigates to experts/fibgpu-colab at 0 CU
+    fetchMock.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "ERR_PREFLIGHT_VRAM",
+              message: "VRAM locale insuffisante",
+              suggested_actions: ["use_colab_gpu"],
+            },
+          }),
+          { status: 422 },
+        ),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Évaluer pré-vol" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Ouvrir FibGPU Colab (0 CU)" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ouvrir FibGPU Colab (0 CU)" }),
+    );
+    expect(screen.getByTestId("studio-route-probe").textContent).toBe(
+      "experts|fibgpu-colab|false",
+    );
+    expect(
+      fetchMock.mock.calls.some((c) => String(c[0]).includes("/api/v1/colab")),
+    ).toBe(false);
+  });
+
   it("studio_results_renders_parity_badges_sci_slider_and_truncated_decimal_preview", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -219,7 +584,9 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
       const el = origCreateElement(tag);
       if (tag.toLowerCase() === "a") {
         vi.spyOn(el as HTMLAnchorElement, "click").mockImplementation(() => {
-          clickedHrefs.push((el as HTMLAnchorElement).getAttribute("href") ?? "");
+          clickedHrefs.push(
+            (el as HTMLAnchorElement).getAttribute("href") ?? "",
+          );
         });
       }
       return el;
@@ -281,7 +648,7 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
       ],
     };
 
-    render(<StudioResultsPanel job={job} />);
+    const { rerender } = render(<StudioResultsPanel job={job} />);
 
     // Unanimous parity banner & honesty badges
     expect(screen.getByText("PARITÉ UNANIME")).toBeInTheDocument();
@@ -322,5 +689,259 @@ describe("Task 16: DashboardView, StudioView & StudioResultsPanel", () => {
         "/api/v1/fibc/exports/fib_1000.fibc?ticket=tkt_export_1",
       ]);
     });
+
+    // Changing job.id resets liveSci and decimalExpanded cleanly
+    const job2: JobRecord = {
+      ...job,
+      id: "job_duel_2",
+      results: [
+        {
+          ...job.results[0]!,
+          sci: "1.220016e+19",
+          decimal_preview: "7".repeat(650),
+        },
+      ],
+    };
+    rerender(<StudioResultsPanel job={job2} />);
+
+    expect(screen.getByText("1.220016e+19")).toBeInTheDocument();
+    expect(
+      screen.queryByText("7.9523180123456789012e+208987639"),
+    ).toBeNull();
+    expect(screen.getByTestId("decimal-preview-text").textContent).toBe(
+      `${"7".repeat(500)}…`,
+    );
+  });
+
+  it("app_hydrates_config_opens_keyboard_help_and_arbitrates_escape_overlay_stack", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/config") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              theme: "high-contrast",
+              default_timeout_sec: 300,
+              cpu_pool: 4,
+              disk_quota_bytes: "5368709120",
+              colab_enabled: false,
+              warn_cu: 25,
+              soft_block_cu: 30,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url === "/api/v1/docs/architecture") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              available: true,
+              base_url: "/architecture-docs/",
+              portal_url: "/architecture-docs/index.html",
+              manifest: {
+                schemaVersion: 1,
+                title: "Atlas d'architecture — Fibonacci",
+                revision: "abc12345",
+                generatedAt: "2026-12-11",
+                portalEntry: "index.html",
+                summary: {
+                  diagramsCount: 1,
+                  diagnosticsCount: 0,
+                  verifiedCitations: 10,
+                  analyzedFiles: 20,
+                  errors: 0,
+                  cycles: 0,
+                },
+                diagrams: [
+                  {
+                    id: "architecture",
+                    type: "architecture",
+                    title: "Vue globale",
+                    description: "Desc",
+                    file: "artifacts/fibonacci-architecture.html",
+                    citations: 10,
+                  },
+                ],
+                diagnostics: [],
+              },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    render(<App enableTelemetry={false} initialView="architecture" />);
+
+    // Hydrates high-contrast theme from GET /api/v1/config
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-theme")).toBe(
+        "high-contrast",
+      );
+      expect(screen.getByTestId("architecture-view")).toBeInTheDocument();
+    });
+
+    // Stack 3 overlays: ArchitectureView fullscreen -> JobsDrawer -> KeyboardHelpModal
+    const fsBtn = await screen.findByRole("button", { name: "Plein écran" });
+    fireEvent.click(fsBtn);
+    expect(screen.getByTestId("architecture-view")).toHaveClass(
+      "arch-view--fullscreen",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Jobs \(/i }));
+    expect(document.getElementById("jobs-drawer")).toHaveAttribute("open");
+
+    fireEvent.keyDown(document, { key: "?" });
+    expect(
+      screen.getByRole("heading", { name: "Raccourcis clavier" }),
+    ).toBeInTheDocument();
+
+    // 1st Escape: closes KeyboardHelpModal only; JobsDrawer & fullscreen stay open
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByRole("heading", { name: "Raccourcis clavier" }),
+    ).toBeNull();
+    expect(document.getElementById("jobs-drawer")).toHaveAttribute("open");
+    expect(screen.getByTestId("architecture-view")).toHaveClass(
+      "arch-view--fullscreen",
+    );
+
+    // 2nd Escape: closes JobsDrawer only; fullscreen stays open
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.getElementById("jobs-drawer")).toBeNull();
+    expect(screen.getByTestId("architecture-view")).toHaveClass(
+      "arch-view--fullscreen",
+    );
+
+    // 3rd Escape: exits ArchitectureView fullscreen
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByTestId("architecture-view")).not.toHaveClass(
+      "arch-view--fullscreen",
+    );
+  });
+
+  it("studio_replays_complete_preset_fields_and_renders_live_progress_locks_and_queue", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/runs") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              job_id: "studio_prog_1",
+              stream_url: "/api/v1/jobs/studio_prog_1/events",
+            }),
+            { status: 202 },
+          ),
+        );
+      }
+      if (url === "/api/v1/jobs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    function PresetInjector() {
+      const { launchStudioPreset } = useCockpitState();
+      return (
+        <button
+          type="button"
+          onClick={() =>
+            launchStudioPreset({
+              mode: "single",
+              n: "100000000",
+              targets: ["fibcpu:fast", "fibgpu:cuda-cufft"],
+              format: "sci",
+              precision: 18,
+              timeout_sec: 900,
+              export_bin: true,
+              export_zstd: true,
+              override_warnings: true,
+              fibgpu: { allow_slow_fp64: true, no_fibcpu: true },
+            })
+          }
+        >
+          InjectFullPreset
+        </button>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="studio" initialEnv={makeEnvSnapshot()}>
+        <PresetInjector />
+        <StudioView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "InjectFullPreset" }));
+
+    expect((screen.getByLabelText(/Indice N/i) as HTMLInputElement).value).toBe(
+      "100000000",
+    );
+    expect(
+      (screen.getByLabelText("Précision") as HTMLInputElement).value,
+    ).toBe("18");
+    expect(
+      (screen.getByLabelText("Timeout (s)") as HTMLInputElement).value,
+    ).toBe("900");
+    expect(
+      screen.getByRole("checkbox", { name: "Exporter .fibc" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: /Compresser \.zst/i }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "--allow-slow-fp64" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "--no-fibcpu" }),
+    ).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: /Lancer \(/i }));
+
+    await waitFor(() => {
+      expect(
+        handlersByUrl.get("/api/v1/jobs/studio_prog_1/events"),
+      ).toBeDefined();
+    });
+
+    const handlers = handlersByUrl.get("/api/v1/jobs/studio_prog_1/events")!;
+    act(() => {
+      handlers.onEvent?.("job.state", {
+        job_id: "studio_prog_1",
+        state: "waiting_lock",
+        locks_held: ["gpuLocalMu", "heavyRamMu"],
+        queue_position: 2,
+      });
+      handlers.onEvent?.("target.phase", {
+        job_id: "studio_prog_1",
+        target_id: "fibgpu:cuda-cufft",
+        phase: "compute",
+      });
+      handlers.onEvent?.("target.progress", {
+        job_id: "studio_prog_1",
+        target_id: "fibgpu:cuda-cufft",
+        elapsed_ms: 420,
+        bytes_streamed: "1048576",
+        frames_validated: 3,
+        progress_supported: true,
+      });
+    });
+
+    expect(screen.getByText("File #2")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Verrous : gpuLocalMu, heavyRamMu/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("1.0 Mio")).toBeInTheDocument();
+    expect(screen.getByText("3 trame(s)")).toBeInTheDocument();
   });
 });

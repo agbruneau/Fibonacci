@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cockpitApi, downloadWithTicket } from "../api/client";
+import { DataTable, type DataTableColumn } from "../components/DataTable";
 import {
   ErrorActionBanner,
   type ErrorActionId,
@@ -21,13 +22,16 @@ export interface StudioResultsPanelProps {
   job: JobRecord;
   onComputeSci?: (req: FibcSciRequest) => Promise<FibcSciResponse>;
   onDownloadExport?: (fileId: string) => Promise<void>;
-  onErrorAction?: (action: ErrorActionId, payload?: { maxSupportedN?: string }) => void;
+  onErrorAction?: (
+    action: ErrorActionId,
+    payload?: { maxSupportedN?: string },
+  ) => void;
 }
 
 function sortResultsByComputeMs(
   results: readonly TargetExecutionResult[],
 ): TargetExecutionResult[] {
-  return [...results].sort((a, b) => {
+  return results.toSorted((a, b) => {
     const aMs = a.compute_ms ?? Number.POSITIVE_INFINITY;
     const bMs = b.compute_ms ?? Number.POSITIVE_INFINITY;
     return aMs - bMs;
@@ -63,7 +67,11 @@ export function StudioResultsPanel({
 
   const leaderMs = useMemo(() => {
     for (const r of sortedResults) {
-      if (r.status === "succeeded" && r.compute_ms !== null && r.compute_ms > 0) {
+      if (
+        r.status === "succeeded" &&
+        r.compute_ms !== null &&
+        r.compute_ms > 0
+      ) {
         return r.compute_ms;
       }
     }
@@ -81,7 +89,8 @@ export function StudioResultsPanel({
   );
 
   const decimalSource = useMemo(
-    () => sortedResults.find((r) => typeof r.decimal_preview === "string") ?? null,
+    () =>
+      sortedResults.find((r) => typeof r.decimal_preview === "string") ?? null,
     [sortedResults],
   );
 
@@ -90,11 +99,23 @@ export function StudioResultsPanel({
   const [sciLoading, setSciLoading] = useState(false);
   const [decimalExpanded, setDecimalExpanded] = useState(false);
 
+  const sciReqSeqRef = useRef(0);
+
+  // Réinitialisation complète de l'état local sur changement de job.id
+  useEffect(() => {
+    sciReqSeqRef.current += 1;
+    setLiveSci(null);
+    setDecimalExpanded(false);
+    setSciPrecision(7);
+    setSciLoading(false);
+  }, [job.id]);
+
   const handlePrecisionChange = async (nextPrecision: number) => {
     setSciPrecision(nextPrecision);
     if (!sciSource?.bitlen) {
       return;
     }
+    const seq = ++sciReqSeqRef.current;
     const computeFn = onComputeSci ?? cockpitApi.computeFibcSci;
     setSciLoading(true);
     try {
@@ -103,24 +124,31 @@ export function StudioResultsPanel({
         top_limbs: sciSource.top_limbs ?? [],
         precision: nextPrecision,
       });
-      setLiveSci(resp.sci);
+      if (seq === sciReqSeqRef.current) {
+        setLiveSci(resp.sci);
+      }
     } catch {
       // keep previous sci
     } finally {
-      setSciLoading(false);
+      if (seq === sciReqSeqRef.current) {
+        setSciLoading(false);
+      }
     }
   };
 
-  const handleDownload = async (fileId: string) => {
-    if (onDownloadExport) {
-      await onDownloadExport(fileId);
-      return;
-    }
-    await downloadWithTicket(
-      `/api/v1/fibc/exports/${encodeURIComponent(fileId)}`,
-      fileId,
-    );
-  };
+  const handleDownload = useCallback(
+    async (fileId: string) => {
+      if (onDownloadExport) {
+        await onDownloadExport(fileId);
+        return;
+      }
+      await downloadWithTicket(
+        `/api/v1/fibc/exports/${encodeURIComponent(fileId)}`,
+        fileId,
+      );
+    },
+    [onDownloadExport],
+  );
 
   const failedResults = sortedResults.filter(
     (r) =>
@@ -133,15 +161,112 @@ export function StudioResultsPanel({
     ? truncateDecimalPreview(decimalSource.decimal_preview, 500)
     : null;
 
+  const resultColumns = useMemo<
+    readonly DataTableColumn<TargetExecutionResult>[]
+  >(
+    () => [
+      {
+        key: "target",
+        header: "Cible",
+        isRowHeader: true,
+        cellClassName: "mono-num",
+        render: (res) => (
+          <div className="row">
+            <strong>{res.target_id}</strong>
+            {res.binary_stale && <StatusBadge variant="binary_stale" />}
+          </div>
+        ),
+      },
+      {
+        key: "status",
+        header: "Statut",
+        render: (res) => <StatusBadge variant={res.status} />,
+      },
+      {
+        key: "compute",
+        header: "compute_ms",
+        cellClassName: "mono-num",
+        render: (res) => (
+          <div className="row">
+            <span>{formatDurationMs(res.compute_ms)}</span>
+            {res.compute_ms === null && (
+              <StatusBadge variant="compute_ms_null" />
+            )}
+            {res.compute_ms_includes_io && (
+              <StatusBadge variant="compute_ms_includes_io" />
+            )}
+          </div>
+        ),
+      },
+      {
+        key: "delta",
+        header: "Delta",
+        cellClassName: "mono-num",
+        render: (res) =>
+          leaderMs !== null && res.compute_ms !== null && res.compute_ms > 0
+            ? `${(res.compute_ms / leaderMs).toFixed(2)}x`
+            : "—",
+      },
+      {
+        key: "verify",
+        header: "verify_ms",
+        cellClassName: "mono-num",
+        render: (res) => formatDurationMs(res.verify_ms),
+      },
+      {
+        key: "wall",
+        header: "wall_ms",
+        cellClassName: "mono-num",
+        render: (res) => formatDurationMs(res.wall_ms),
+      },
+      {
+        key: "digest",
+        header: "bitlen / SHA-256",
+        cellClassName: "mono-num text-xs",
+        render: (res) => (
+          <>
+            {res.bitlen ? `${formatUint64Grouped(res.bitlen)} bits` : "—"}
+            {res.sha256 ? ` · ${res.sha256.slice(0, 16)}` : ""}
+          </>
+        ),
+      },
+      {
+        key: "proof",
+        header: "Preuves",
+        cellClassName: "mono-num text-xs",
+        render: (res) => formatProofBadges(res),
+      },
+      {
+        key: "actions",
+        header: "Actions",
+        render: (res) =>
+          res.export_file_id ? (
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => {
+                void handleDownload(res.export_file_id!);
+              }}
+            >
+              Télécharger .fibc
+            </button>
+          ) : (
+            "—"
+          ),
+      },
+    ],
+    [handleDownload, leaderMs],
+  );
+
   return (
     <section className="stack" aria-label="Résultats et preuve de parité">
       {/* Bannière de parité inter-cibles */}
       {job.parity?.evaluated && (
         <div
-          className={`banner ${job.parity.unanimous ? "banner--ok" : "banner--error"}`}
+          className={`banner bp-frame ${job.parity.unanimous ? "banner--ok" : "banner--error"}`}
           role={job.parity.unanimous ? "status" : "alert"}
         >
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row justify-between">
             <div className="row">
               <StatusBadge
                 variant={job.parity.unanimous ? "parity_ok" : "parity_fail"}
@@ -151,7 +276,7 @@ export function StudioResultsPanel({
                     : "DISCORDANCE — ERR_MISMATCH"
                 }
               />
-              <span className="mono-num" style={{ fontSize: "0.82rem" }}>
+              <span className="mono-num text-xs">
                 Mode : {job.parity.mode}
                 {job.parity.value ? ` · ${job.parity.value.slice(0, 24)}` : ""}
               </span>
@@ -161,9 +286,9 @@ export function StudioResultsPanel({
           {!job.parity.unanimous &&
             job.parity.divergent_groups &&
             job.parity.divergent_groups.length > 0 && (
-              <div className="stack" style={{ gap: "4px" }}>
+              <div className="stack gap-1">
                 {job.parity.divergent_groups.map((grp, idx) => (
-                  <div key={idx} className="mono-num" style={{ fontSize: "0.78rem" }}>
+                  <div key={idx} className="mono-num text-xs">
                     Groupe {idx + 1} ({grp.targets.join(", ")}) : {grp.value}
                   </div>
                 ))}
@@ -182,12 +307,14 @@ export function StudioResultsPanel({
             `Échec sur ${res.target_id} (exit ${res.exit_code})`
           }
           commandPreview={res.command_preview}
+          stderrExcerpt={res.stderr_excerpt}
           maxSupportedN={res.max_supported_n}
+          suggestedActions={res.suggested_actions}
           onAction={onErrorAction}
         />
       ))}
 
-      {/* Tableau comparatif trié par compute_ms */}
+      {/* Tableau comparatif scrollable trié par compute_ms */}
       <div className="card">
         <h3 className="card-title">
           <span>Comparatif par cible (trié par compute_ms)</span>
@@ -195,95 +322,23 @@ export function StudioResultsPanel({
         </h3>
 
         {sortedResults.length === 0 ? (
-          <p style={{ color: "var(--text-secondary)", margin: 0 }}>
-            En attente de résultats...
-          </p>
+          <p className="text-secondary m-0">En attente de résultats...</p>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Cible</th>
-                <th>Statut</th>
-                <th>compute_ms</th>
-                <th>Delta</th>
-                <th>verify_ms</th>
-                <th>wall_ms</th>
-                <th>bitlen / SHA-256</th>
-                <th>Preuves</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sortedResults.map((res) => {
-                const ratio =
-                  leaderMs !== null &&
-                  res.compute_ms !== null &&
-                  res.compute_ms > 0
-                    ? `${(res.compute_ms / leaderMs).toFixed(2)}x`
-                    : "—";
-                return (
-                  <tr key={res.target_id}>
-                    <td className="mono-num">
-                      <div className="row">
-                        <strong>{res.target_id}</strong>
-                        {res.binary_stale && (
-                          <StatusBadge variant="binary_stale" />
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <StatusBadge variant={res.status} />
-                    </td>
-                    <td className="mono-num">
-                      <div className="row">
-                        <span>{formatDurationMs(res.compute_ms)}</span>
-                        {res.compute_ms === null && (
-                          <StatusBadge variant="compute_ms_null" />
-                        )}
-                        {res.compute_ms_includes_io && (
-                          <StatusBadge variant="compute_ms_includes_io" />
-                        )}
-                      </div>
-                    </td>
-                    <td className="mono-num">{ratio}</td>
-                    <td className="mono-num">{formatDurationMs(res.verify_ms)}</td>
-                    <td className="mono-num">{formatDurationMs(res.wall_ms)}</td>
-                    <td className="mono-num" style={{ fontSize: "0.78rem" }}>
-                      {res.bitlen ? `${formatUint64Grouped(res.bitlen)} bits` : "—"}
-                      {res.sha256 ? ` · ${res.sha256.slice(0, 16)}` : ""}
-                    </td>
-                    <td className="mono-num" style={{ fontSize: "0.76rem" }}>
-                      {formatProofBadges(res)}
-                    </td>
-                    <td>
-                      {res.export_file_id ? (
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          onClick={() => {
-                            void handleDownload(res.export_file_id!);
-                          }}
-                        >
-                          Télécharger .fibc
-                        </button>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <DataTable
+            caption="Comparatif d'exécution par cible trié par compute_ms"
+            columns={resultColumns}
+            rows={sortedResults}
+            rowKey={(res) => res.target_id}
+          />
         )}
       </div>
 
       {/* Notation scientifique O(1) interactive P=1..34 */}
       {sciSource && (
         <div className="card">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row justify-between">
             <h3 className="card-title">Notation scientifique O(1)</h3>
-            <label className="row mono-num" style={{ fontSize: "0.8rem" }}>
+            <label className="row mono-num text-xs">
               <span>Précision sci (P = {sciPrecision})</span>
               <input
                 type="range"
@@ -297,7 +352,7 @@ export function StudioResultsPanel({
               />
             </label>
           </div>
-          <div className="mono-num" style={{ fontSize: "1rem", fontWeight: 600 }}>
+          <div className="mono-num text-md font-semibold">
             {sciLoading ? "Recalcul O(1)..." : (liveSci ?? sciSource.sci ?? "—")}
           </div>
         </div>
@@ -306,7 +361,7 @@ export function StudioResultsPanel({
       {/* Aperçu décimal borné (<= 65 536 bits, tronqué à 500 chiffres) */}
       {decimalInfo && decimalSource?.decimal_preview && (
         <div className="card">
-          <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row justify-between">
             <h3 className="card-title">
               Aperçu décimal ({decimalInfo.totalDigits} chiffres · non persisté)
             </h3>
@@ -321,9 +376,8 @@ export function StudioResultsPanel({
             )}
           </div>
           <div
-            className="mono-num"
+            className="decimal-preview-box"
             data-testid="decimal-preview-text"
-            style={{ wordBreak: "break-all", fontSize: "0.8rem" }}
           >
             {decimalExpanded
               ? decimalSource.decimal_preview

@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CockpitProvider, useCockpitState } from "../hooks/useCockpitState";
 import type { HistoryResponse, JobRecord, StorageSummary } from "../types/api";
@@ -26,6 +32,15 @@ const SAMPLE_JOBS: JobRecord[] = [
         verify_ms: 2.1,
         wall_ms: 135.5,
         cu_delta: 0,
+      },
+    ],
+    logs: [
+      {
+        target_id: "fibcpu:fast",
+        stream: "stderr",
+        line: "fibcalc archived log line #1",
+        level: "info",
+        timestamp: "2026-12-09T10:00:01Z",
       },
     ],
     total_cu_delta: 0,
@@ -66,8 +81,9 @@ const STORAGE: StorageSummary = {
   ],
 };
 
-describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket exports & modal purge)", () => {
+describe("Task 9 & 27: HistoryView (<search> debounce, from/to export, archived logs, DataTable & modal purge)", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -104,7 +120,7 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
         return Promise.resolve(new Response("{}", { status: 200 }));
       });
 
-    render(
+    const { container } = render(
       <CockpitProvider>
         <HistoryView />
       </CockpitProvider>,
@@ -114,10 +130,26 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       expect(screen.getByText("0194-job-1")).toBeInTheDocument();
     });
 
-    // Apply min_n filter
+    // <search> landmark present + created_at column visible
+    expect(container.querySelector("search")).not.toBeNull();
+    expect(screen.getByText(/2026-12-09/)).toBeInTheDocument();
+
+    // Typing min_n does not fetch synchronously on every character
+    const historyCallsBeforeTyping = fetchMock.mock.calls.filter((c) =>
+      String(c[0]).startsWith("/api/v1/history"),
+    ).length;
+    fireEvent.change(screen.getByLabelText("Filtre min_n"), {
+      target: { value: "100" },
+    });
     fireEvent.change(screen.getByLabelText("Filtre min_n"), {
       target: { value: "1000000" },
     });
+    const historyCallsAfterTyping = fetchMock.mock.calls.filter((c) =>
+      String(c[0]).startsWith("/api/v1/history"),
+    ).length;
+    expect(historyCallsAfterTyping).toBe(historyCallsBeforeTyping);
+
+    // Submit applies immediately
     fireEvent.click(screen.getByRole("button", { name: "Filtrer" }));
     await waitFor(() => {
       expect(
@@ -132,6 +164,105 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
     await waitFor(() => {
       expect(screen.getByText("0194-job-2")).toBeInTheDocument();
     });
+  });
+
+  it("history_debounces_filter_changes_by_300ms_and_exposes_complete_filter_options", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url.startsWith("/api/v1/history")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ items: SAMPLE_JOBS, total: 2 }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(STORAGE), { status: 200 }),
+        );
+      });
+
+    render(
+      <CockpitProvider>
+        <HistoryView />
+      </CockpitProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Complete options in kind (incl. fibpoly_bench), target (incl. 3 Colab), status (11)
+    const kindSelect = screen.getByLabelText("Filtre kind") as HTMLSelectElement;
+    const kindValues = Array.from(kindSelect.options).map((o) => o.value);
+    expect(kindValues).toEqual(
+      expect.arrayContaining([
+        "run",
+        "build",
+        "bench",
+        "fibpoly_bench",
+        "suite",
+        "identities",
+        "calibrate",
+        "differentiel",
+        "echelle",
+        "verify",
+      ]),
+    );
+
+    const targetSelect = screen.getByLabelText(
+      "Filtre target",
+    ) as HTMLSelectElement;
+    expect(targetSelect.options.length).toBeGreaterThanOrEqual(16); // "" + 15 targets
+    const targetValues = Array.from(targetSelect.options).map((o) => o.value);
+    expect(targetValues).toEqual(
+      expect.arrayContaining([
+        "fibcpu:gmp",
+        "fibgpu:colab:cpu-flint",
+        "fibgpu:colab:cuda-ntt",
+        "fibgpu:colab:cuda-cufft",
+      ]),
+    );
+
+    const statusSelect = screen.getByLabelText(
+      "Filtre status",
+    ) as HTMLSelectElement;
+    expect(statusSelect.options.length).toBeGreaterThanOrEqual(12); // "" + 11 states
+
+    const before = fetchMock.mock.calls.filter((c) =>
+      String(c[0]).startsWith("/api/v1/history"),
+    ).length;
+
+    fireEvent.change(screen.getByLabelText("Filtre min_n"), {
+      target: { value: "5" },
+    });
+    fireEvent.change(screen.getByLabelText("Filtre min_n"), {
+      target: { value: "50" },
+    });
+    fireEvent.change(screen.getByLabelText("Filtre min_n"), {
+      target: { value: "500" },
+    });
+
+    // Still 0 fetch before 300ms
+    expect(
+      fetchMock.mock.calls.filter((c) =>
+        String(c[0]).startsWith("/api/v1/history"),
+      ).length,
+    ).toBe(before);
+
+    await act(async () => {
+      vi.advanceTimersByTime(310);
+      await Promise.resolve();
+    });
+
+    const historyUrls = fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/v1/history"));
+    expect(historyUrls.length).toBe(before + 1);
+    expect(historyUrls[historyUrls.length - 1]).toContain("min_n=500");
   });
 
   it("replay_in_studio_prefills_exact_run_request_and_compare_shows_2_records", async () => {
@@ -178,15 +309,23 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       screen.getByText("fibcalc -n 100000000 -algo fast -format bin"),
     ).toBeInTheDocument();
 
-    // Replay in Studio
+    // Unique accessible names on row buttons
     const replayButtons = screen.getAllByRole("button", {
-      name: "Rejouer dans le Studio",
+      name: /Rejouer dans le Studio/i,
     });
+    expect(replayButtons).toHaveLength(2);
+    expect(replayButtons[0]!.getAttribute("aria-label")).toContain(
+      "0194-job-1",
+    );
+    expect(replayButtons[1]!.getAttribute("aria-label")).toContain(
+      "0194-job-2",
+    );
+
     fireEvent.click(replayButtons[0]!);
     expect(screen.getByTestId("probe").textContent).toBe("studio:100000000");
   });
 
-  it("history_exports_via_ticket_and_purges_storage_via_focus_trapped_modal", async () => {
+  it("history_exports_with_from_to_via_ticket_opens_archived_logs_and_purges_via_native_dialog", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation((input) => {
@@ -197,6 +336,11 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
               JSON.stringify({ items: SAMPLE_JOBS, total: 2 }),
               { status: 200 },
             ),
+          );
+        }
+        if (url === "/api/v1/jobs/0194-job-1") {
+          return Promise.resolve(
+            new Response(JSON.stringify(SAMPLE_JOBS[0]), { status: 200 }),
           );
         }
         if (url === "/api/v1/storage") {
@@ -233,7 +377,9 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       const el = origCreate(tag);
       if (tag.toLowerCase() === "a") {
         vi.spyOn(el as HTMLAnchorElement, "click").mockImplementation(() => {
-          clickedHrefs.push((el as HTMLAnchorElement).getAttribute("href") ?? "");
+          clickedHrefs.push(
+            (el as HTMLAnchorElement).getAttribute("href") ?? "",
+          );
         });
       }
       return el;
@@ -249,16 +395,46 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       expect(screen.getByText("Purger logs")).toBeInTheDocument();
     });
 
-    // Export CSV via downloadWithTicket
+    // Set from/to dates and Export CSV -> must forward from and to via cockpitApi.exportHistory
+    fireEvent.change(screen.getByLabelText("Date début"), {
+      target: { value: "2026-12-01" },
+    });
+    fireEvent.change(screen.getByLabelText("Date fin"), {
+      target: { value: "2026-12-11" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
     await waitFor(() => {
-      expect(clickedHrefs[0]).toContain("/api/v1/history/export?format=csv");
+      expect(clickedHrefs[0]).toContain("/api/v1/history/export");
+      expect(clickedHrefs[0]).toContain("format=csv");
+      expect(clickedHrefs[0]).toContain("from=2026-12-01");
+      expect(clickedHrefs[0]).toContain("to=2026-12-11");
       expect(clickedHrefs[0]).toContain("ticket=tkt_hist_1");
     });
 
-    // Purge logs via focus-trapped ModalDialog
+    // Open Détails & logs -> renders archived job.logs & downloads report
+    fireEvent.click(
+      screen.getByRole("button", { name: /Détails et logs du job 0194-job-1/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText(/fibcalc archived log line #1/i),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Rapport JSON/i }));
+    await waitFor(() => {
+      expect(
+        clickedHrefs.some((h) =>
+          h.includes("/api/v1/jobs/0194-job-1/report?format=json&ticket="),
+        ),
+      ).toBe(true);
+    });
+
+    // Purge logs via native <dialog> ModalDialog
     fireEvent.click(screen.getByRole("button", { name: "Purger logs" }));
-    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog).toHaveAttribute("open");
     fireEvent.click(screen.getByRole("button", { name: "Confirmer la purge" }));
 
     await waitFor(() => {
@@ -270,6 +446,51 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
         }),
       );
     });
+  });
+
+  it("history_empty_state_button_injects_100m_studio_preset", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/history")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [], total: 0 }), {
+            status: 200,
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(STORAGE), { status: 200 }),
+      );
+    });
+
+    function PresetProbe() {
+      const { activeView, studioPreset } = useCockpitState();
+      return (
+        <div data-testid="empty-preset-probe">
+          {activeView}|{studioPreset?.n ?? "none"}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="history">
+        <PresetProbe />
+        <HistoryView />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Lancer un duel 100M" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Lancer un duel 100M" }),
+    );
+    expect(screen.getByTestId("empty-preset-probe").textContent).toBe(
+      "studio|100000000",
+    );
   });
 
   it("colab_run_in_history_opens_colab_expert_instead_of_broken_studio_replay", async () => {
@@ -298,7 +519,8 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
           target_id: "fibgpu:colab:cuda-ntt",
           status: "succeeded",
           exit_code: 0,
-          command_preview: "fibgpu.exe run --target colab --engine cuda-ntt --accelerator L4 10000000000",
+          command_preview:
+            "fibgpu.exe run --target colab --engine cuda-ntt --accelerator L4 10000000000",
           compute_ms: 420.5,
           verify_ms: 45.2,
           wall_ms: 2100.0,
@@ -346,12 +568,11 @@ describe("Task 27: HistoryView (cursor pagination, replay/compare, ticket export
       expect(screen.getByText("0194-colab-job-3")).toBeInTheDocument();
     });
 
-    // Le run local garde "Rejouer dans le Studio", mais le run Colab ouvre "FibGPU Colab"
     expect(
-      screen.getAllByRole("button", { name: "Rejouer dans le Studio" }),
+      screen.getAllByRole("button", { name: /Rejouer dans le Studio/i }),
     ).toHaveLength(1);
     const colabBtn = screen.getByRole("button", {
-      name: "Ouvrir dans FibGPU Colab",
+      name: /Ouvrir dans FibGPU Colab/i,
     });
     fireEvent.click(colabBtn);
 

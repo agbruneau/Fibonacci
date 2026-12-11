@@ -1,76 +1,51 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, cockpitApi } from "../api/client";
+import { cockpitApi } from "../api/client";
+import type { connectSseStream } from "../api/sse";
+import { ActiveJobBar } from "../components/ActiveJobBar";
 import {
   ErrorActionBanner,
   type ErrorActionId,
 } from "../components/ErrorActionBanner";
-import { LogViewer } from "../components/LogViewer";
 import { StatusBadge } from "../components/StatusBadge";
-import { GpuSparkline } from "../components/charts/GpuSparkline";
-import { useCockpitState } from "../hooks/useCockpitState";
+import { useEnv } from "../hooks/useEnv";
+import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
-import {
-  estimateFibcBytes,
-  formatBytesIEC,
-  formatUint64Grouped,
-} from "../lib/format";
+import { useNavUi } from "../hooks/useNavUi";
+import { toViewError, type ViewErrorState } from "../lib/errors";
+import { estimateFibcBytes, formatBytesIEC } from "../lib/format";
 import {
   evaluateClientRunWarnings,
   parseListSpecCount,
   validateUint64,
 } from "../lib/validators";
-import type {
-  ErrorCode,
-  PreflightResult,
-  RunRequest,
-  TargetID,
-} from "../types/api";
+import type { PreflightResult, RunRequest, TargetID } from "../types/api";
+import { StudioConfigForm } from "./StudioConfigForm";
+import { StudioLiveExecution } from "./StudioLiveExecution";
+import { StudioPreflightCard } from "./StudioPreflightCard";
 import { StudioResultsPanel } from "./StudioResultsPanel";
-
-const PRESETS: Array<{ label: string; value: string }> = [
-  { label: "93", value: "93" },
-  { label: "1000", value: "1000" },
-  { label: "1M", value: "1000000" },
-  { label: "10M", value: "10000000" },
-  { label: "100M", value: "100000000" },
-  { label: "1B", value: "1000000000" },
-  { label: "10B", value: "10000000000" },
-];
-
-const LOCAL_TARGET_GROUPS: Array<{
-  title: string;
-  targets: TargetID[];
-}> = [
-  {
-    title: "FibCPU",
-    targets: ["fibcpu:fast", "fibcpu:matrix", "fibcpu:fft", "fibcpu:all"],
-  },
-  {
-    title: "FibPolyglotte",
-    targets: ["poly:go", "poly:rust", "poly:ts", "poly:py"],
-  },
-  {
-    title: "FibGPU (WSL2 / Linux)",
-    targets: ["fibgpu:cpu-flint", "fibgpu:cuda-ntt", "fibgpu:cuda-cufft"],
-  },
-];
 
 export interface StudioViewProps {
   initialRequest?: Partial<RunRequest>;
+  connectFn?: typeof connectSseStream;
 }
 
-export function StudioView({ initialRequest }: StudioViewProps) {
+export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
   const {
-    env,
-    activeJobId,
-    setActiveJobId,
     logPaused,
     setLogPaused,
-    studioPreset,
-    clearStudioPreset,
+    setActiveView,
+    setExpertTab,
     announcePolite,
     announceAssertive,
-  } = useCockpitState();
+  } = useNavUi();
+  const {
+    env,
+    refreshEnv,
+    studioPreset,
+    clearStudioPreset,
+    openColabReplayPreset,
+  } = useEnv();
+  const { activeJobId, setActiveJobId, refreshJobs } = useJobs();
 
   const [mode, setMode] = useState<"single" | "list">(
     initialRequest?.mode ?? "single",
@@ -101,29 +76,57 @@ export function StudioView({ initialRequest }: StudioViewProps) {
   const [noFibCpu, setNoFibCpu] = useState(
     initialRequest?.fibgpu?.no_fibcpu ?? false,
   );
+  const [fibgpuThreads, setFibgpuThreads] = useState<number | undefined>(
+    initialRequest?.fibgpu?.threads,
+  );
   const [overrideWarnings, setOverrideWarnings] = useState(
     initialRequest?.override_warnings ?? false,
   );
 
+  const [inputTouched, setInputTouched] = useState(false);
+  const [formSubmitted, setFormSubmitted] = useState(false);
+
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<{
-    code: ErrorCode;
-    message: string;
-    maxSupportedN?: string;
-    suggestedActions?: string[];
-  } | null>(null);
+  const [submitError, setSubmitError] = useState<ViewErrorState | null>(null);
+  const [buildJobId, setBuildJobId] = useState<string | null>(null);
 
-  const jobStream = useJobStream(activeJobId, { paused: logPaused });
+  const jobStream = useJobStream(activeJobId, { paused: logPaused, connectFn });
 
-  // Appliquer un preset lancé depuis DashboardView ou Historique
+  // Appliquer intégralement un preset lancé depuis DashboardView ou Historique
   useEffect(() => {
     if (!studioPreset) return;
-    if (studioPreset.mode) setMode(studioPreset.mode);
-    if (studioPreset.n) setNValue(studioPreset.n);
-    if (studioPreset.list_spec) setListSpec(studioPreset.list_spec);
-    if (studioPreset.targets) setSelectedTargets(studioPreset.targets);
-    if (studioPreset.format) setFormat(studioPreset.format);
+    if (studioPreset.mode !== undefined) setMode(studioPreset.mode);
+    if (studioPreset.n !== undefined) setNValue(studioPreset.n);
+    if (studioPreset.list_spec !== undefined) {
+      setListSpec(studioPreset.list_spec);
+    }
+    if (studioPreset.targets !== undefined) {
+      setSelectedTargets(studioPreset.targets);
+    }
+    if (studioPreset.format !== undefined) setFormat(studioPreset.format);
+    if (studioPreset.precision !== undefined) {
+      setPrecision(studioPreset.precision);
+    }
+    if (studioPreset.timeout_sec !== undefined) {
+      setTimeoutSec(studioPreset.timeout_sec);
+    }
+    if (studioPreset.export_bin !== undefined) {
+      setExportBin(studioPreset.export_bin);
+    }
+    if (studioPreset.export_zstd !== undefined) {
+      setExportZstd(studioPreset.export_zstd);
+    }
+    if (studioPreset.override_warnings !== undefined) {
+      setOverrideWarnings(studioPreset.override_warnings);
+    }
+    if (studioPreset.fibgpu !== undefined) {
+      setAllowSlowFp64(Boolean(studioPreset.fibgpu.allow_slow_fp64));
+      setNoFibCpu(Boolean(studioPreset.fibgpu.no_fibcpu));
+      setFibgpuThreads(studioPreset.fibgpu.threads);
+    }
+    setInputTouched(false);
+    setFormSubmitted(false);
     clearStudioPreset();
   }, [studioPreset, clearStudioPreset]);
 
@@ -136,12 +139,35 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     }
   }, [mode, selectedTargets]);
 
+  // Invalider immédiatement le pré-vol dès modification des paramètres structurants
+  useEffect(() => {
+    setPreflight(null);
+  }, [
+    mode,
+    nValue,
+    listSpec,
+    selectedTargets,
+    format,
+    allowSlowFp64,
+    noFibCpu,
+    fibgpuThreads,
+    exportBin,
+    exportZstd,
+  ]);
+
+  const hasFibGpuTarget = useMemo(
+    () => selectedTargets.some((t) => t.startsWith("fibgpu:")),
+    [selectedTargets],
+  );
+
   const inputValidation = useMemo(() => {
     if (mode === "single") {
       return validateUint64(nValue);
     }
     return parseListSpecCount(listSpec);
   }, [mode, nValue, listSpec]);
+
+  const showInputError = !inputValidation.ok && (inputTouched || formSubmitted);
 
   const buildRequest = useCallback((): RunRequest => {
     const req: RunRequest = {
@@ -159,10 +185,14 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     } else {
       req.list_spec = listSpec.trim();
     }
-    if (allowSlowFp64 || noFibCpu) {
+    if (
+      hasFibGpuTarget &&
+      (allowSlowFp64 || noFibCpu || fibgpuThreads !== undefined)
+    ) {
       req.fibgpu = {
-        allow_slow_fp64: allowSlowFp64 || undefined,
-        no_fibcpu: noFibCpu || undefined,
+        ...(allowSlowFp64 ? { allow_slow_fp64: true } : {}),
+        ...(noFibCpu ? { no_fibcpu: true } : {}),
+        ...(fibgpuThreads !== undefined ? { threads: fibgpuThreads } : {}),
       };
     }
     return req;
@@ -177,8 +207,10 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     overrideWarnings,
     nValue,
     listSpec,
+    hasFibGpuTarget,
     allowSlowFp64,
     noFibCpu,
+    fibgpuThreads,
   ]);
 
   const clientWarnings = useMemo(
@@ -199,32 +231,48 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     );
   };
 
+  const handleModeChange = (next: "single" | "list") => {
+    setMode(next);
+    setInputTouched(false);
+    setFormSubmitted(false);
+  };
+
+  const handleNChange = (next: string) => {
+    setNValue(next);
+    setInputTouched(false);
+    setFormSubmitted(false);
+  };
+
+  const handleListSpecChange = (next: string) => {
+    setListSpec(next);
+    setInputTouched(false);
+    setFormSubmitted(false);
+  };
+
   const handlePreflightCheck = async () => {
+    setFormSubmitted(true);
     if (!inputValidation.ok || selectedTargets.length === 0) return;
     setSubmitError(null);
     try {
       const res = await cockpitApi.preflight(buildRequest());
       setPreflight(res);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setSubmitError({
-          code: err.code,
-          message: err.message,
-          maxSupportedN: err.maxSupportedN,
-          suggestedActions: err.suggestedActions,
-        });
-      }
+      const viewErr = toViewError(err, "ERR_RUNTIME_IO", "Échec du pré-vol");
+      setSubmitError(viewErr);
+      announceAssertive(viewErr.message);
     }
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    setFormSubmitted(true);
     if (!inputValidation.ok || selectedTargets.length === 0) return;
     if (hasBlockingWarning && !overrideWarnings) {
       setSubmitError({
         code: "ERR_WARNING_CONFIRM_REQUIRED",
         message:
           "Un avertissement bloquant nécessite la confirmation explicite override_warnings (K08/K11).",
+        suggestedActions: ["confirm_override_warnings"],
       });
       return;
     }
@@ -234,23 +282,14 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     try {
       const accepted = await cockpitApi.createRun(buildRequest());
       setActiveJobId(accepted.job_id);
+      void refreshJobs().catch(() => undefined);
       announcePolite(
         `Exécution lancée sur ${selectedTargets.length} cible(s).`,
       );
     } catch (err) {
-      if (err instanceof ApiError) {
-        setSubmitError({
-          code: err.code,
-          message: err.message,
-          maxSupportedN: err.maxSupportedN,
-          suggestedActions: err.suggestedActions,
-        });
-        announceAssertive(err.message);
-      } else {
-        const msg = err instanceof Error ? err.message : "Erreur au lancement";
-        setSubmitError({ code: "ERR_RUNTIME_IO", message: msg });
-        announceAssertive(msg);
-      }
+      const viewErr = toViewError(err, "ERR_RUNTIME_IO", "Erreur au lancement");
+      setSubmitError(viewErr);
+      announceAssertive(viewErr.message);
     } finally {
       setSubmitting(false);
     }
@@ -266,29 +305,98 @@ export function StudioView({ initialRequest }: StudioViewProps) {
     }
   };
 
+  const handleBuildMissingTarget = useCallback(async () => {
+    const missingFromSelection = selectedTargets.filter((tid) => {
+      const st = env?.targets.find((t) => t.info.id === tid);
+      return st?.state === "missing" || st?.state === "stale";
+    });
+    const toBuild =
+      missingFromSelection.length > 0
+        ? missingFromSelection
+        : selectedTargets.length > 0
+          ? selectedTargets
+          : (["fibcpu:fast"] as TargetID[]);
+    try {
+      const accepted = await cockpitApi.startBuilds({ targets: toBuild });
+      setBuildJobId(accepted.job_id);
+      setSubmitError(null);
+      void refreshJobs().catch(() => undefined);
+      announcePolite(`Compilation lancée (${toBuild.join(", ")}).`);
+    } catch (err) {
+      const viewErr = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        "Impossible de compiler la cible manquante",
+      );
+      setSubmitError(viewErr);
+      announceAssertive(viewErr.message);
+    }
+  }, [announceAssertive, announcePolite, env?.targets, refreshJobs, selectedTargets]);
+
   const handleErrorAction = (
     action: ErrorActionId,
     payload?: { maxSupportedN?: string },
   ) => {
-    if (action === "apply_max_supported_n" && payload?.maxSupportedN) {
-      setMode("single");
-      setNValue(payload.maxSupportedN);
-      setSubmitError(null);
-    } else if (action === "switch_cuda_ntt") {
-      setSelectedTargets((prev) => [
-        ...prev.filter((id) => id !== "fibgpu:cuda-cufft"),
-        ...(prev.includes("fibgpu:cuda-ntt") ? [] : (["fibgpu:cuda-ntt"] as TargetID[])),
-      ]);
-      setSubmitError(null);
-    } else if (action === "enable_allow_slow_fp64") {
-      setAllowSlowFp64(true);
-      setSubmitError(null);
-    } else if (action === "enable_no_fibcpu") {
-      setNoFibCpu(true);
-      setSubmitError(null);
-    } else if (action === "confirm_override_warnings") {
-      setOverrideWarnings(true);
-      setSubmitError(null);
+    switch (action) {
+      case "apply_max_supported_n":
+        if (payload?.maxSupportedN) {
+          setMode("single");
+          setNValue(payload.maxSupportedN);
+          setSubmitError(null);
+        }
+        break;
+      case "switch_cuda_ntt":
+        setSelectedTargets((prev) => [
+          ...prev.filter((id) => id !== "fibgpu:cuda-cufft"),
+          ...(prev.includes("fibgpu:cuda-ntt")
+            ? []
+            : (["fibgpu:cuda-ntt"] as TargetID[])),
+        ]);
+        setSubmitError(null);
+        break;
+      case "enable_allow_slow_fp64":
+        setAllowSlowFp64(true);
+        setSubmitError(null);
+        break;
+      case "enable_no_fibcpu":
+        setNoFibCpu(true);
+        setSubmitError(null);
+        break;
+      case "confirm_override_warnings":
+        setOverrideWarnings(true);
+        setSubmitError(null);
+        break;
+      case "build_missing_target":
+        void handleBuildMissingTarget();
+        break;
+      case "use_colab_gpu":
+      case "open_colab_optin":
+      case "open_colab_doctor":
+      case "use_larger_colab_gpu":
+        // Redirection vers Experts -> FibGPU Colab sans jamais activer Colab (0 CU strict)
+        openColabReplayPreset({
+          mode: "single",
+          n: mode === "single" ? nValue.trim() : undefined,
+          format,
+        });
+        setSubmitError(null);
+        break;
+      case "reduce_n":
+        document.getElementById("studio-n-input")?.focus();
+        setSubmitError(null);
+        break;
+      case "increase_timeout":
+        setTimeoutSec((prev) => Math.min(3600, Math.max(prev * 2, 600)));
+        setSubmitError(null);
+        break;
+      case "adjust_threads":
+      case "adjust_memory_limit":
+        setExpertTab("fibcpu");
+        setActiveView("experts");
+        setSubmitError(null);
+        break;
+      default:
+        break;
     }
   };
 
@@ -305,347 +413,78 @@ export function StudioView({ initialRequest }: StudioViewProps) {
 
   const isRunning =
     jobStream.job !== null &&
-    ["queued", "preflight", "waiting_lock", "running", "verifying", "canceling"].includes(
-      jobStream.job.state,
-    );
+    [
+      "queued",
+      "preflight",
+      "waiting_lock",
+      "running",
+      "verifying",
+      "canceling",
+    ].includes(jobStream.job.state);
 
   return (
     <div className="stack">
       <div className="view-header">
         <div>
-          <h1 className="view-title">Studio d&apos;exécution — Duel &amp; Parité</h1>
+          <span className="bp-section-tag">SEC-02 // STUDIO</span>
+          <h1 className="view-title">
+            Studio d&apos;exécution — Duel &amp; Parité
+          </h1>
           <p className="view-subtitle">
-            Exécutez et confrontez jusqu&apos;à 11 cibles locales avec preuve SHA-256 et streaming SSE
+            Exécutez et confrontez jusqu&apos;à 11 cibles locales avec preuve
+            SHA-256 et streaming SSE
           </p>
         </div>
         <StatusBadge variant="0cu" />
       </div>
 
       <form className="stack" onSubmit={(e) => void handleSubmit(e)}>
-        {/* Mode + Entrée N / Liste */}
-        <section className="card">
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <div className="row" role="radiogroup" aria-label="Mode d'entrée">
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="radio"
-                  name="studio-mode"
-                  checked={mode === "single"}
-                  onChange={() => setMode("single")}
-                />
-                <span>Terme unique (N)</span>
-              </label>
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="radio"
-                  name="studio-mode"
-                  checked={mode === "list"}
-                  onChange={() => setMode("list")}
-                />
-                <span>Liste / Plage</span>
-              </label>
-            </div>
-
-            {mode === "single" && (
-              <div className="row" aria-label="Préréglages N">
-                {PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    className={`btn btn--sm mono-num${nValue === p.value ? " btn--primary" : ""}`}
-                    onClick={() => setNValue(p.value)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {mode === "single" ? (
-            <div className="row">
-              <label htmlFor="studio-n-input" style={{ fontWeight: 600 }}>
-                Indice N (uint64) :
-              </label>
-              <input
-                id="studio-n-input"
-                type="text"
-                inputMode="numeric"
-                className="input mono-num"
-                value={nValue}
-                onChange={(e) => setNValue(e.target.value)}
-                style={{ minWidth: "240px" }}
-              />
-              {inputValidation.ok && (
-                <span className="mono-num" style={{ color: "var(--text-secondary)", fontSize: "0.8rem" }}>
-                  F({formatUint64Grouped(nValue)}) · .fibc estimé : {estFibcLocal}
-                </span>
-              )}
-            </div>
-          ) : (
-            <div className="row">
-              <label htmlFor="studio-list-input" style={{ fontWeight: 600 }}>
-                Spécification (N, A..B ou n1,n2,...) :
-              </label>
-              <input
-                id="studio-list-input"
-                type="text"
-                className="input mono-num"
-                value={listSpec}
-                onChange={(e) => setListSpec(e.target.value)}
-                style={{ minWidth: "260px" }}
-              />
-              {inputValidation.ok && (
-                <span className="mono-num" style={{ color: "var(--text-secondary)", fontSize: "0.8rem" }}>
-                  {(inputValidation.value as { count: number }).count} terme(s) (plafond 100 001)
-                </span>
-              )}
-            </div>
-          )}
-
-          {!inputValidation.ok && (
-            <div className="banner banner--error" role="alert">
-              <span>{inputValidation.message}</span>
-            </div>
-          )}
-        </section>
-
-        {/* Sélection des cibles + Pré-vol */}
         <div className="grid-60-40">
-          <section className="card" aria-label="Sélection des cibles">
-            <h2 className="card-title">Sélection des cibles ({selectedTargets.length})</h2>
-            <div className="stack">
-              {LOCAL_TARGET_GROUPS.map((grp) => (
-                <div key={grp.title} className="stack" style={{ gap: "6px" }}>
-                  <strong style={{ fontSize: "0.82rem", color: "var(--text-secondary)" }}>
-                    {grp.title}
-                  </strong>
-                  <div className="row">
-                    {grp.targets.map((targetId) => {
-                      const isCufftListBlocked =
-                        mode === "list" && targetId === "fibgpu:cuda-cufft";
-                      const statusItem = env?.targets.find(
-                        (t) => t.info.id === targetId,
-                      );
-                      const isUnavailable =
-                        statusItem?.state === "unavailable" ||
-                        statusItem?.state === "missing";
-                      const disabled = isCufftListBlocked || isUnavailable;
-                      const checked = selectedTargets.includes(targetId);
+          <StudioConfigForm
+            env={env}
+            mode={mode}
+            onModeChange={handleModeChange}
+            nValue={nValue}
+            onNChange={handleNChange}
+            listSpec={listSpec}
+            onListSpecChange={handleListSpecChange}
+            inputValidation={inputValidation}
+            showInputError={showInputError}
+            onInputBlur={() => setInputTouched(true)}
+            estFibcLocal={estFibcLocal}
+            selectedTargets={selectedTargets}
+            onToggleTarget={toggleTarget}
+            format={format}
+            onFormatChange={setFormat}
+            precision={precision}
+            onPrecisionChange={setPrecision}
+            timeoutSec={timeoutSec}
+            onTimeoutChange={setTimeoutSec}
+            exportBin={exportBin}
+            onExportBinChange={setExportBin}
+            exportZstd={exportZstd}
+            onExportZstdChange={setExportZstd}
+            allowSlowFp64={allowSlowFp64}
+            onAllowSlowFp64Change={setAllowSlowFp64}
+            noFibCpu={noFibCpu}
+            onNoFibCpuChange={setNoFibCpu}
+            hasFibGpuTarget={hasFibGpuTarget}
+          />
 
-                      return (
-                        <label
-                          key={targetId}
-                          className="row"
-                          title={
-                            isCufftListBlocked
-                              ? "Bloqué en mode list (K02 : utilisez cuda-ntt ou cpu-flint)"
-                              : statusItem?.skip_reason
-                          }
-                          style={{
-                            padding: "5px 9px",
-                            borderRadius: "var(--radius-sm)",
-                            border: `1px solid ${checked ? "var(--accent-cpu)" : "var(--border-subtle)"}`,
-                            background: checked
-                              ? "var(--accent-cpu-soft)"
-                              : "var(--bg-canvas)",
-                            opacity: disabled ? 0.5 : 1,
-                            cursor: disabled ? "not-allowed" : "pointer",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={disabled}
-                            aria-label={targetId}
-                            onChange={() => toggleTarget(targetId)}
-                          />
-                          <span className="mono-num" style={{ fontSize: "0.82rem" }}>
-                            {targetId}
-                          </span>
-                          {isCufftListBlocked && (
-                            <span style={{ fontSize: "0.7rem", color: "var(--accent-poly)" }}>
-                              (K02)
-                            </span>
-                          )}
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="row" style={{ marginTop: "6px" }}>
-              <label className="row">
-                <span>Format :</span>
-                <select
-                  className="select"
-                  value={format}
-                  onChange={(e) =>
-                    setFormat(e.target.value as "bin" | "sci" | "none")
-                  }
-                >
-                  <option value="bin">FIBC vérifié (bin)</option>
-                  <option value="sci">Scientifique O(1) (sci)</option>
-                  <option value="none">Aucun (none)</option>
-                </select>
-              </label>
-
-              <label className="row">
-                <span>Précision :</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={34}
-                  className="input mono-num"
-                  style={{ width: "68px" }}
-                  value={precision}
-                  onChange={(e) => setPrecision(Number(e.target.value))}
-                />
-              </label>
-
-              <label className="row">
-                <span>Timeout (s) :</span>
-                <input
-                  type="number"
-                  min={5}
-                  max={3600}
-                  className="input mono-num"
-                  style={{ width: "80px" }}
-                  value={timeoutSec}
-                  onChange={(e) => setTimeoutSec(Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            <div className="row">
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={exportBin}
-                  onChange={(e) => setExportBin(e.target.checked)}
-                />
-                <span>Exporter .fibc</span>
-              </label>
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={exportZstd}
-                  disabled={!exportBin}
-                  onChange={(e) => setExportZstd(e.target.checked)}
-                />
-                <span>Compresser .zst (FibGPU)</span>
-              </label>
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={allowSlowFp64}
-                  onChange={(e) => setAllowSlowFp64(e.target.checked)}
-                />
-                <span>--allow-slow-fp64</span>
-              </label>
-              <label className="row" style={{ cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={noFibCpu}
-                  onChange={(e) => setNoFibCpu(e.target.checked)}
-                />
-                <span>--no-fibcpu</span>
-              </label>
-            </div>
-          </section>
-
-          <section className="card" aria-label="Pré-vol et estimations">
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <h2 className="card-title">Pré-vol &amp; Estimations</h2>
-              <button
-                type="button"
-                className="btn btn--sm"
-                onClick={() => {
-                  void handlePreflightCheck();
-                }}
-              >
-                Évaluer pré-vol
-              </button>
-            </div>
-
-            <div className="stack mono-num" style={{ gap: "4px", fontSize: "0.82rem" }}>
-              <div>
-                Taille .fibc :{" "}
-                <strong>
-                  {preflight
-                    ? formatBytesIEC(preflight.est_fibc_bytes)
-                    : (estFibcLocal ?? "—")}
-                </strong>
-              </div>
-              <div>
-                RAM max estimée :{" "}
-                <strong>
-                  {preflight ? formatBytesIEC(preflight.est_max_ram_bytes) : "—"}
-                </strong>
-              </div>
-              <div>
-                VRAM estimée :{" "}
-                <strong>
-                  {preflight ? formatBytesIEC(preflight.est_vram_bytes) : "—"}
-                </strong>
-              </div>
-              <div>
-                Coût estimé : <strong>0.00 CU (Local)</strong>
-              </div>
-            </div>
-
-            {(clientWarnings.length > 0 || (preflight?.warnings.length ?? 0) > 0) && (
-              <div className="banner banner--warn" role="status">
-                {clientWarnings.map((w) => (
-                  <div key={w.code} style={{ fontSize: "0.82rem" }}>
-                    <strong>{w.code}</strong> : {w.message}
-                  </div>
-                ))}
-                {preflight?.warnings.map((w, idx) => (
-                  <div key={`srv-${idx}`} style={{ fontSize: "0.82rem" }}>
-                    <strong>{w.code}</strong> : {w.message}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {hasBlockingWarning && (
-              <label className="row" style={{ cursor: "pointer", fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={overrideWarnings}
-                  onChange={(e) => setOverrideWarnings(e.target.checked)}
-                />
-                <span>Confirmer malgré l&apos;avertissement (override_warnings)</span>
-              </label>
-            )}
-
-            <div className="row" style={{ marginTop: "auto" }}>
-              <button
-                type="submit"
-                className="btn btn--primary"
-                disabled={!canSubmit}
-              >
-                {submitting
-                  ? "Lancement..."
-                  : `Lancer (${selectedTargets.length} cible(s))`}
-              </button>
-
-              {isRunning && (
-                <button
-                  type="button"
-                  className="btn btn--danger"
-                  onClick={() => {
-                    void handleCancel();
-                  }}
-                >
-                  Annuler
-                </button>
-              )}
-            </div>
-          </section>
+          <StudioPreflightCard
+            preflight={preflight}
+            estFibcLocal={estFibcLocal}
+            clientWarnings={clientWarnings}
+            hasBlockingWarning={hasBlockingWarning}
+            overrideWarnings={overrideWarnings}
+            onOverrideWarningsChange={setOverrideWarnings}
+            onCheckPreflight={() => void handlePreflightCheck()}
+            canSubmit={canSubmit}
+            submitting={submitting}
+            selectedTargetCount={selectedTargets.length}
+            isRunning={isRunning}
+            onCancel={() => void handleCancel()}
+          />
         </div>
       </form>
 
@@ -659,10 +498,16 @@ export function StudioView({ initialRequest }: StudioViewProps) {
         />
       )}
 
-      {jobStream.gpuSamples.length > 0 && (
-        <div className="card">
-          <GpuSparkline samples={jobStream.gpuSamples} />
-        </div>
+      {buildJobId && (
+        <ActiveJobBar
+          jobId={buildJobId}
+          title="Compilation de la cible manquante"
+          onJobCompleted={() => {
+            void refreshEnv().catch(() => undefined);
+            void refreshJobs().catch(() => undefined);
+            announcePolite("Compilation terminée — cibles actualisées.");
+          }}
+        />
       )}
 
       {jobStream.job && (
@@ -672,16 +517,14 @@ export function StudioView({ initialRequest }: StudioViewProps) {
         />
       )}
 
-      {activeJobId && (
-        <LogViewer
-          logs={jobStream.logs}
-          paused={logPaused}
-          droppedCount={jobStream.droppedLogCount}
-          isDegraded={jobStream.isDegraded}
-          onTogglePause={() => setLogPaused(!logPaused)}
-          onClear={jobStream.clearLogs}
-        />
-      )}
+      <StudioLiveExecution
+        activeJobId={activeJobId}
+        jobStream={jobStream}
+        isRunning={isRunning}
+        logPaused={logPaused}
+        onToggleLogPause={() => setLogPaused(!logPaused)}
+        onCancel={() => void handleCancel()}
+      />
     </div>
   );
 }
