@@ -10,9 +10,14 @@ import { TabList, type TabItem } from "../components/TabList";
 import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
 import { useNavUi, type ConformanceTabId } from "../hooks/useNavUi";
+import {
+  TARGET_SHORT_LABELS,
+  estimateFibonacciBitlen,
+} from "../lib/academicExport";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatDurationMs, formatUint64Grouped } from "../lib/format";
 import { validateUint64 } from "../lib/validators";
+import "../styles/academic.css";
 import type {
   IdentitiesCheckResultPayload,
   IdentityResult,
@@ -26,6 +31,18 @@ import { FibcInspectorView } from "./FibcInspectorView";
 
 const FIBGPU_IDENTITY_DEFAULT_CAP = 100_000_000n;
 const FIBGPU_IDENTITY_OPTIN_CAP = 1_000_000_000n;
+const EXACT_BIGINT_BITLEN_THRESHOLD = 65_536;
+const MIN_DIVISIBILITY_MULTIPLIER = 2;
+const MAX_DIVISIBILITY_MULTIPLIER = 100;
+
+type IdentityKind = "recurrence" | "cassini" | "doubling" | "divisibility";
+
+const IDENTITY_OPTION_LABELS: Record<IdentityKind, string> = {
+  recurrence: "Récurrence",
+  cassini: "Cassini",
+  doubling: "Doublement (2n & 2n+1)",
+  divisibility: "Divisibilité F(n) ∣ F(m·n)",
+};
 
 const TERMINAL_STATES = new Set([
   "succeeded",
@@ -274,17 +291,20 @@ export function ConformanceView({
   const [cancelingSuite, setCancelingSuite] = useState(false);
   const suiteStream = useJobStream(suiteJobId, { connectFn });
 
-  // Onglet 2 : Identités croisées (FR-CONF-02, Q17)
+  // Onglet 2 : Identités algébriques croisées
   const [idN, setIdN] = useState("10000000");
+  const [idMultiplier, setIdMultiplier] = useState(2);
   const [idTargets, setIdTargets] = useState<TargetID[]>([
     "fibcpu:fast",
     "poly:rust",
     "fibgpu:cpu-flint",
   ]);
   const [allowLargeTmpExport, setAllowLargeTmpExport] = useState(false);
-  const [identities, setIdentities] = useState<
-    Array<"recurrence" | "cassini" | "doubling" | "divisibility">
-  >(["recurrence", "cassini", "doubling"]);
+  const [identities, setIdentities] = useState<IdentityKind[]>([
+    "recurrence",
+    "cassini",
+    "doubling",
+  ]);
   const [identitiesJobId, setIdentitiesJobId] = useState<string | null>(null);
   const [identityResults, setIdentityResults] = useState<IdentityResult[]>([]);
 
@@ -356,6 +376,16 @@ export function ConformanceView({
     t.startsWith("fibgpu:"),
   );
   const idNParsed = validateUint64(idN);
+  const idEstimatedBitlen = idNParsed.ok
+    ? estimateFibonacciBitlen(idN)
+    : null;
+  const idUsesModularProof =
+    idEstimatedBitlen !== null &&
+    idEstimatedBitlen > EXACT_BIGINT_BITLEN_THRESHOLD;
+  const idMultiplierValid =
+    Number.isInteger(idMultiplier) &&
+    idMultiplier >= MIN_DIVISIBILITY_MULTIPLIER &&
+    idMultiplier <= MAX_DIVISIBILITY_MULTIPLIER;
   const exceedsDefaultGpuCap =
     hasFibGpuIdentityTarget &&
     idNParsed.ok &&
@@ -366,6 +396,7 @@ export function ConformanceView({
     idNParsed.value > FIBGPU_IDENTITY_OPTIN_CAP;
   const identityBlocked =
     !idNParsed.ok ||
+    !idMultiplierValid ||
     idTargets.length === 0 ||
     identities.length === 0 ||
     exceedsHardGpuCap ||
@@ -382,6 +413,7 @@ export function ConformanceView({
         identities,
         targets: idTargets,
         allow_large_tmp_export: allowLargeTmpExport || undefined,
+        multiplier: idMultiplier,
       });
       setIdentitiesJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
@@ -464,7 +496,7 @@ export function ConformanceView({
     <div className="stack">
       <div className="view-header">
         <div>
-          <span className="bp-section-tag">SEC-05 // CONFORMITÉ</span>
+          <span className="bp-section-tag">CONFORMITÉ &amp; PREUVES</span>
           <h1 className="view-title">
             Conformité, Identités, Labo sci &amp; Inspecteur .fibc
           </h1>
@@ -696,8 +728,81 @@ export function ConformanceView({
               aria-label="Identités algébriques croisées"
             >
               <h2 className="card-title">
-                Vérificateur d&apos;identités algébriques croisées (FR-CONF-02)
+                Vérificateur d&apos;identités algébriques croisées
               </h2>
+
+              <div
+                className="identity-formula-grid"
+                aria-label="Formules mathématiques vérifiées"
+              >
+                <div
+                  className={`identity-formula-card${identities.includes("recurrence") ? " identity-formula-card--active" : ""}`}
+                >
+                  <span className="identity-formula-name">1. Récurrence</span>
+                  <span className="identity-formula-math">
+                    F(n) = F(n − 1) + F(n − 2)
+                  </span>
+                </div>
+                <div
+                  className={`identity-formula-card${identities.includes("cassini") ? " identity-formula-card--active" : ""}`}
+                >
+                  <span className="identity-formula-name">
+                    2. Identité de Cassini
+                  </span>
+                  <span className="identity-formula-math">
+                    F(n + 1)·F(n − 1) − F(n)<sup>2</sup> = (−1)<sup>n</sup>
+                  </span>
+                </div>
+                <div
+                  className={`identity-formula-card${identities.includes("doubling") ? " identity-formula-card--active" : ""}`}
+                >
+                  <span className="identity-formula-name">
+                    3. Doublement pair
+                  </span>
+                  <span className="identity-formula-math">
+                    F(2n) = F(n)·(2F(n + 1) − F(n))
+                  </span>
+                </div>
+                <div
+                  className={`identity-formula-card${identities.includes("doubling") ? " identity-formula-card--active" : ""}`}
+                >
+                  <span className="identity-formula-name">
+                    4. Doublement impair
+                  </span>
+                  <span className="identity-formula-math">
+                    F(2n + 1) = F(n + 1)<sup>2</sup> + F(n)<sup>2</sup>
+                  </span>
+                </div>
+                <div
+                  className={`identity-formula-card${identities.includes("divisibility") ? " identity-formula-card--active" : ""}`}
+                >
+                  <span className="identity-formula-name">
+                    5. Divisibilité (m = {idMultiplierValid ? idMultiplier : "m"})
+                  </span>
+                  <span className="identity-formula-math">
+                    F(n) ∣ F({idMultiplierValid ? `${idMultiplier}·n` : "m·n"})
+                  </span>
+                </div>
+              </div>
+
+              <div className="identity-threshold-callout" role="note">
+                <span>
+                  <strong>Seuil de bascule : 65 536 bits</strong> — Preuve
+                  exacte <code>big.Int</code> (≤ 65 536 bits) → Preuve modulaire{" "}
+                  <code>O(1)</code> sur 8 nombres premiers +{" "}
+                  <code>Low64</code> (&gt; 65 536 bits).
+                </span>
+                {idEstimatedBitlen !== null && (
+                  <StatusBadge
+                    variant={idUsesModularProof ? "gpu" : "ready"}
+                    label={
+                      idUsesModularProof
+                        ? `~${formatUint64Grouped(String(idEstimatedBitlen))} bits · Modulaire O(1)`
+                        : `~${formatUint64Grouped(String(idEstimatedBitlen))} bits · Exact big.Int`
+                    }
+                  />
+                )}
+              </div>
 
               <div className="row">
                 <label className="row">
@@ -714,7 +819,30 @@ export function ConformanceView({
                     onChange={(e) => setIdN(e.target.value)}
                   />
                 </label>
+
+                <label className="row" htmlFor="identities-multiplier-input">
+                  <span>Multiplicateur m (2..100) :</span>
+                  <input
+                    id="identities-multiplier-input"
+                    type="number"
+                    min={MIN_DIVISIBILITY_MULTIPLIER}
+                    max={MAX_DIVISIBILITY_MULTIPLIER}
+                    step={1}
+                    className="input mono-num identity-multiplier-input"
+                    aria-label="Multiplicateur m divisibilité"
+                    aria-invalid={!idMultiplierValid}
+                    value={idMultiplier}
+                    onChange={(e) => setIdMultiplier(Number(e.target.value))}
+                  />
+                </label>
               </div>
+
+              {!idMultiplierValid && (
+                <p className="form-error" role="status">
+                  Le multiplicateur m doit être un entier compris entre{" "}
+                  {MIN_DIVISIBILITY_MULTIPLIER} et {MAX_DIVISIBILITY_MULTIPLIER}.
+                </p>
+              )}
 
               <div className="row">
                 {(
@@ -738,6 +866,11 @@ export function ConformanceView({
                       }
                     />
                     <span className="mono-num">{tid}</span>
+                    {TARGET_SHORT_LABELS[tid] && (
+                      <span className="target-sublabel">
+                        {TARGET_SHORT_LABELS[tid]}
+                      </span>
+                    )}
                   </label>
                 ))}
               </div>
@@ -758,7 +891,7 @@ export function ConformanceView({
                         )
                       }
                     />
-                    <span>{idType}</span>
+                    <span>{IDENTITY_OPTION_LABELS[idType]}</span>
                   </label>
                 ))}
               </div>
@@ -766,7 +899,7 @@ export function ConformanceView({
               {exceedsHardGpuCap && (
                 <div className="banner banner--error" role="alert">
                   Plafond absolu 1B dépassé pour les identités croisées avec
-                  FibGPU (Q17).
+                  FibGPU.
                 </div>
               )}
 
@@ -774,8 +907,8 @@ export function ConformanceView({
                 <div className="banner banner--warn" role="status">
                   <div className="stack">
                     <span>
-                      Plafond par défaut 100M dépassé avec FibGPU (Q17 : export
-                      temporaire .cockpit-data/tmp/ jusqu&apos;à 1B).
+                      Plafond par défaut 100M dépassé avec FibGPU (export
+                      temporaire sur disque jusqu&apos;à 1B).
                     </span>
                     <label className="check-pill">
                       <input
@@ -845,7 +978,9 @@ export function ConformanceView({
               onSubmit={(e) => void handleRunSciLab(e)}
               aria-label="Laboratoire sci O(1)"
             >
-              <h2 className="card-title">Laboratoire sci O(1) (FR-CONF-03)</h2>
+              <h2 className="card-title">
+                Laboratoire de notation scientifique O(1)
+              </h2>
               <div className="row">
                 {SCI_ROUNDING_PRESETS.map((preset) => (
                   <button

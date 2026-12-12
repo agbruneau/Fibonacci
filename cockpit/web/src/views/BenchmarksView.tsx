@@ -22,12 +22,21 @@ import { useEnv } from "../hooks/useEnv";
 import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
 import { useNavUi } from "../hooks/useNavUi";
+import {
+  TARGET_SHORT_LABELS,
+  copyTextToClipboard,
+  downloadSvgElement,
+  formatCampaignLabels,
+  formatCampaignLatexTable,
+  formatCampaignMarkdownTable,
+} from "../lib/academicExport";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import {
   formatBytesIEC,
   formatDurationMs,
   formatUint64Grouped,
 } from "../lib/format";
+import "../styles/academic.css";
 import type {
   BenchmarkCampaignResult,
   BenchmarkRequest,
@@ -38,20 +47,49 @@ import type { BenchIterationEventPayload } from "../types/sse";
 
 type HardwareFilter = "all" | "local" | "colab";
 
-const PRESET_SCALES: Record<"standard" | "high" | "extreme", string[]> = {
-  standard: ["1000000", "10000000"],
-  high: ["100000000", "1000000000"],
-  extreme: ["1000000000", "10000000000"],
+const PRESET_SCALES: Record<
+  "choc" | "standard" | "high" | "extreme",
+  { label: string; scales: string[]; targets?: TargetID[] }
+> = {
+  choc: {
+    label: "Choc des complexités (100K, 1M, 10M)",
+    scales: ["100000", "1000000", "10000000"],
+    targets: [
+      "fibcpu:fast",
+      "fibcpu:matrix",
+      "poly:rust",
+      "poly:ts",
+      "poly:py",
+    ],
+  },
+  standard: {
+    label: "Standard (1M, 10M)",
+    scales: ["1000000", "10000000"],
+  },
+  high: {
+    label: "Haute échelle (100M, 1B)",
+    scales: ["100000000", "1000000000"],
+  },
+  extreme: {
+    label: "Extrême (1B, 10B)",
+    scales: ["1000000000", "10000000000"],
+  },
 };
 
 const LOCAL_BENCH_TARGETS: readonly TargetID[] = [
   "fibcpu:fast",
+  "fibcpu:matrix",
+  "fibcpu:fft",
   "poly:go",
   "poly:rust",
+  "poly:ts",
+  "poly:py",
   "fibgpu:cpu-flint",
   "fibgpu:cuda-ntt",
   "fibgpu:cuda-cufft",
 ];
+
+const POLY_PY_BENCH_WARN_THRESHOLD = 10_000_000n;
 
 const COLAB_BENCH_TARGETS: readonly TargetID[] = [
   "fibgpu:colab:cpu-flint",
@@ -132,6 +170,17 @@ export function BenchmarksView({
   );
   const [metric, setMetric] = useState<"compute_ms" | "wall_ms">("compute_ms");
   const [hwFilter, setHwFilter] = useState<HardwareFilter>("all");
+  const [selectedBoxScaleN, setSelectedBoxScaleN] = useState<string | null>(
+    null,
+  );
+  const [exportFeedback, setExportFeedback] = useState<{
+    text: string;
+    state: "ok" | "error";
+  } | null>(null);
+
+  const logLogSvgRef = useRef<SVGSVGElement | null>(null);
+  const boxBarSvgRef = useRef<SVGSVGElement | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Formulaire de nouvelle campagne
   const [scalesInput, setScalesInput] = useState("1000000,10000000,100000000");
@@ -179,6 +228,29 @@ export function BenchmarksView({
   });
 
   const completedJobRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showExportFeedback = useCallback(
+    (text: string, state: "ok" | "error") => {
+      if (feedbackTimerRef.current !== null) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+      setExportFeedback({ text, state });
+      announcePolite(text);
+      feedbackTimerRef.current = setTimeout(() => {
+        setExportFeedback(null);
+        feedbackTimerRef.current = null;
+      }, 2500);
+    },
+    [announcePolite],
+  );
 
   const loadCampaigns = useCallback(
     async (signal?: AbortSignal) => {
@@ -268,6 +340,11 @@ export function BenchmarksView({
       ? (campaigns[compareIdx] ?? null)
       : null;
 
+  const campaignLabels = useMemo(
+    () => formatCampaignLabels(campaigns),
+    [campaigns],
+  );
+
   const logLogSeries: LogLogSeries[] = useMemo(() => {
     if (!activeCampaign) return [];
     const byTarget = new Map<TargetID, LogLogSeries>();
@@ -293,13 +370,23 @@ export function BenchmarksView({
     return Array.from(byTarget.values());
   }, [activeCampaign, hwFilter]);
 
-  const latestScale = activeCampaign
-    ? activeCampaign.scales[activeCampaign.scales.length - 1]
-    : null;
+  const availableScales = useMemo(
+    () => (activeCampaign ? activeCampaign.scales.map((s) => s.n) : []),
+    [activeCampaign],
+  );
+
+  const selectedBoxScale = useMemo(() => {
+    if (!activeCampaign || activeCampaign.scales.length === 0) return null;
+    if (selectedBoxScaleN) {
+      const match = activeCampaign.scales.find((s) => s.n === selectedBoxScaleN);
+      if (match) return match;
+    }
+    return activeCampaign.scales[activeCampaign.scales.length - 1] ?? null;
+  }, [activeCampaign, selectedBoxScaleN]);
 
   const boxEntries: BoxBarEntry[] = useMemo(() => {
-    if (!latestScale) return [];
-    return latestScale.entries
+    if (!selectedBoxScale) return [];
+    return selectedBoxScale.entries
       .filter((e) => matchesHardwareFilter(e.target_id, e.cu_delta, hwFilter))
       .map((e) => ({
         target_id: e.target_id,
@@ -311,17 +398,17 @@ export function BenchmarksView({
         peak_vram_mib: e.peak_vram_mib,
         cu_delta: e.cu_delta,
       }));
-  }, [latestScale, metric, hwFilter]);
+  }, [selectedBoxScale, metric, hwFilter]);
 
   const abComparison: BoxBarComparePair[] = useMemo(() => {
-    if (!activeCampaign || !compareCampaign || !latestScale) return [];
+    if (!activeCampaign || !compareCampaign || !selectedBoxScale) return [];
     const otherScale = compareCampaign.scales.find(
-      (s) => s.n === latestScale.n,
+      (s) => s.n === selectedBoxScale.n,
     );
     if (!otherScale) return [];
 
     const pairs: BoxBarComparePair[] = [];
-    for (const baseEntry of latestScale.entries) {
+    for (const baseEntry of selectedBoxScale.entries) {
       const candEntry = otherScale.entries.find(
         (e) => e.target_id === baseEntry.target_id,
       );
@@ -341,7 +428,7 @@ export function BenchmarksView({
       });
     }
     return pairs;
-  }, [activeCampaign, compareCampaign, latestScale, metric]);
+  }, [activeCampaign, compareCampaign, selectedBoxScale, metric]);
 
   const costRows = useMemo<CostAnalyticRow[]>(() => {
     if (!activeCampaign) return [];
@@ -570,7 +657,65 @@ export function BenchmarksView({
     );
   };
 
-  const parsedScalesCount = Math.max(1, parseScales().length);
+  const parsedScales = parseScales();
+  const parsedScalesCount = Math.max(1, parsedScales.length);
+  const hasPolyPyBeyond10M = useMemo(() => {
+    if (!targets.includes("poly:py")) return false;
+    return parsedScales.some((sc) => {
+      if (!/^[0-9]+$/.test(sc)) return false;
+      return BigInt(sc) > POLY_PY_BENCH_WARN_THRESHOLD;
+    });
+  }, [targets, parsedScales]);
+
+  const handleDownloadLogLogSvg = () => {
+    if (!logLogSvgRef.current || !activeCampaign) return;
+    const ok = downloadSvgElement(
+      logLogSvgRef.current,
+      `fibonacci-loglog-${activeCampaign.job_id.slice(0, 8)}.svg`,
+    );
+    showExportFeedback(
+      ok ? "Figure .svg téléchargée" : "Échec de l'export .svg",
+      ok ? "ok" : "error",
+    );
+  };
+
+  const handleDownloadBoxBarSvg = () => {
+    if (!boxBarSvgRef.current || !selectedBoxScale) return;
+    const ok = downloadSvgElement(
+      boxBarSvgRef.current,
+      `fibonacci-distribution-${selectedBoxScale.n}.svg`,
+    );
+    showExportFeedback(
+      ok ? "Figure .svg téléchargée" : "Échec de l'export .svg",
+      ok ? "ok" : "error",
+    );
+  };
+
+  const handleCopyMarkdownTable = async () => {
+    if (!activeCampaign) return;
+    const md = formatCampaignMarkdownTable(activeCampaign, {
+      metric,
+      hwFilter,
+    });
+    const ok = await copyTextToClipboard(md);
+    showExportFeedback(
+      ok ? "Copié (Markdown)" : "Échec de copie Markdown",
+      ok ? "ok" : "error",
+    );
+  };
+
+  const handleCopyLatexTable = async () => {
+    if (!activeCampaign) return;
+    const latex = formatCampaignLatexTable(activeCampaign, {
+      metric,
+      hwFilter,
+    });
+    const ok = await copyTextToClipboard(latex);
+    showExportFeedback(
+      ok ? "Copié (LaTeX)" : "Échec de copie LaTeX",
+      ok ? "ok" : "error",
+    );
+  };
   const estColabHours = Math.max(
     0.02,
     (parsedScalesCount * Math.max(1, warmup + runs) * 15) / 3600,
@@ -590,13 +735,13 @@ export function BenchmarksView({
     <div className="stack">
       <div className="view-header">
         <div>
-          <span className="bp-section-tag">SEC-04 // BENCHMARKS</span>
+          <span className="bp-section-tag">BENCHMARKS &amp; ANALYTIQUE</span>
           <h1 className="view-title">
             Laboratoire Benchmarks &amp; Analytique Local vs Colab
           </h1>
           <p className="view-subtitle">
-            Exécution sérielle isolée (heavyRamMu + gpuLocalMu) · Courbes
-            log-log SVG hors ligne (0 CDN)
+            Exécution sérielle isolée (mémoire et GPU exclusifs) · Courbes
+            log-log SVG hors ligne
           </p>
         </div>
         <div className="row" role="group" aria-label="Filtre matériel">
@@ -639,14 +784,20 @@ export function BenchmarksView({
         <div className="row justify-between">
           <h2 className="card-title">Nouvelle campagne multi-paliers</h2>
           <div className="row">
-            {(["standard", "high", "extreme"] as const).map((tier) => (
+            {(["choc", "standard", "high", "extreme"] as const).map((tier) => (
               <button
                 key={tier}
                 type="button"
                 className="btn btn--sm"
-                onClick={() => setScalesInput(PRESET_SCALES[tier].join(","))}
+                onClick={() => {
+                  const preset = PRESET_SCALES[tier];
+                  setScalesInput(preset.scales.join(","));
+                  if (preset.targets) {
+                    setTargets(preset.targets);
+                  }
+                }}
               >
-                Palier {tier}
+                {PRESET_SCALES[tier].label}
               </button>
             ))}
           </div>
@@ -664,6 +815,11 @@ export function BenchmarksView({
                   onChange={() => toggleTarget(tid)}
                 />
                 <span className="mono-num">{tid}</span>
+                {TARGET_SHORT_LABELS[tid] && (
+                  <span className="target-sublabel">
+                    {TARGET_SHORT_LABELS[tid]}
+                  </span>
+                )}
               </label>
             ))}
           </div>
@@ -797,7 +953,7 @@ export function BenchmarksView({
           </div>
           <div className="form-field">
             <label htmlFor="bench-warmup-input" className="form-label">
-              warmup
+              Chauffe (warmup)
             </label>
             <input
               id="bench-warmup-input"
@@ -811,7 +967,7 @@ export function BenchmarksView({
           </div>
           <div className="form-field">
             <label htmlFor="bench-runs-input" className="form-label">
-              runs
+              Mesures (runs)
             </label>
             <input
               id="bench-runs-input"
@@ -830,7 +986,7 @@ export function BenchmarksView({
               checked={overrideWarnings}
               onChange={(e) => setOverrideWarnings(e.target.checked)}
             />
-            <span>override_warnings (K08/K11)</span>
+            <span>Autoriser les paliers longs (&gt; 10M, cibles lentes)</span>
           </label>
 
           <button
@@ -841,6 +997,13 @@ export function BenchmarksView({
             Lancer la campagne
           </button>
         </div>
+
+        {hasPolyPyBeyond10M && !overrideWarnings && (
+          <p className="form-hint" role="status">
+            Garde-fou actif : <code>poly:py</code> (Karatsuba monothread) au-delà
+            de 10M exige de cocher « Autoriser les paliers longs ».
+          </p>
+        )}
       </form>
 
       {/* Suivi en direct de la campagne active & itérations bench.iteration */}
@@ -954,50 +1117,109 @@ export function BenchmarksView({
                   {activeCampaign.git_dirty ? " dirty" : ""})
                 </span>
               </div>
-              {campaigns.length > 1 && (
-                <div className="row">
-                  <select
-                    className="select mono-num"
-                    aria-label="Campagne principale"
-                    value={selectedIdx}
-                    onChange={(e) => setSelectedIdx(Number(e.target.value))}
+              <div className="academic-export-bar">
+                {campaigns.length > 1 && (
+                  <div className="row">
+                    <select
+                      className="select mono-num"
+                      aria-label="Campagne principale"
+                      value={selectedIdx}
+                      onChange={(e) => {
+                        setSelectedIdx(Number(e.target.value));
+                        setSelectedBoxScaleN(null);
+                      }}
+                    >
+                      {campaigns.map((c, idx) => (
+                        <option key={c.job_id} value={idx}>
+                          A : {campaignLabels[idx]}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="select mono-num"
+                      aria-label="Campagne de comparaison"
+                      value={compareIdx}
+                      onChange={(e) => setCompareIdx(Number(e.target.value))}
+                    >
+                      <option value={-1}>Sans comparaison B</option>
+                      {campaigns.map((c, idx) => (
+                        <option key={`cmp-${c.job_id}`} value={idx}>
+                          B : {campaignLabels[idx]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div
+                  className="row"
+                  role="group"
+                  aria-label="Exports scientifiques de la campagne"
+                >
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => void handleCopyMarkdownTable()}
                   >
-                    {campaigns.map((c, idx) => (
-                      <option key={c.job_id} value={idx}>
-                        A: {c.job_id}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    className="select mono-num"
-                    aria-label="Campagne de comparaison"
-                    value={compareIdx}
-                    onChange={(e) => setCompareIdx(Number(e.target.value))}
+                    Copier tableau Markdown
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => void handleCopyLatexTable()}
                   >
-                    <option value={-1}>Sans comparaison B</option>
-                    {campaigns.map((c, idx) => (
-                      <option key={`cmp-${c.job_id}`} value={idx}>
-                        B: {c.job_id}
-                      </option>
-                    ))}
-                  </select>
+                    Copier tableau LaTeX
+                  </button>
                 </div>
-              )}
+                <span
+                  className="academic-feedback-status"
+                  role="status"
+                  data-visible={exportFeedback ? "true" : "false"}
+                  data-state={exportFeedback?.state ?? "ok"}
+                >
+                  {exportFeedback?.text ?? ""}
+                </span>
+              </div>
             </div>
 
             <LogLogChart
               series={logLogSeries}
               metric={metric}
               onMetricChange={setMetric}
+              svgRef={logLogSvgRef}
+              headerActions={
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  aria-label="Télécharger .svg (courbe log-log)"
+                  onClick={handleDownloadLogLogSvg}
+                >
+                  Télécharger .svg
+                </button>
+              }
             />
           </section>
 
-          {latestScale && (
+          {selectedBoxScale && (
             <section className="card">
               <BoxBarChart
-                title={`Distribution & Coût à N = ${formatUint64Grouped(latestScale.n)}`}
+                title={`Distribution & Coût à N = ${formatUint64Grouped(selectedBoxScale.n)}`}
                 entries={boxEntries}
                 comparison={abComparison}
+                availableScales={availableScales}
+                selectedScale={selectedBoxScale.n}
+                onScaleChange={setSelectedBoxScaleN}
+                svgRef={boxBarSvgRef}
+                headerActions={
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    aria-label="Télécharger .svg (distribution)"
+                    onClick={handleDownloadBoxBarSvg}
+                  >
+                    Télécharger .svg
+                  </button>
+                }
               />
             </section>
           )}

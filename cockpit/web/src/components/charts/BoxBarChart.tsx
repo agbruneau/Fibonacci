@@ -1,5 +1,11 @@
-import { useId } from "react";
-import { formatBytesIEC, formatDurationMs } from "../../lib/format";
+import { type ReactNode, type RefObject, useId } from "react";
+import { formatCompactScale } from "../../lib/academicExport";
+import {
+  formatBytesIEC,
+  formatDurationMs,
+  formatUint64Grouped,
+} from "../../lib/format";
+import "../../styles/academic.css";
 import type { BenchmarkMetricStats, TargetID } from "../../types/api";
 import { accentColorForTarget } from "./LogLogChart";
 
@@ -22,6 +28,11 @@ export interface BoxBarChartProps {
   entries: readonly BoxBarEntry[];
   comparison?: readonly BoxBarComparePair[];
   width?: number;
+  availableScales?: readonly string[];
+  selectedScale?: string;
+  onScaleChange?: (n: string) => void;
+  svgRef?: RefObject<SVGSVGElement | null>;
+  headerActions?: ReactNode;
 }
 
 export function computeAbDelta(
@@ -41,15 +52,21 @@ export function BoxBarChart({
   entries,
   comparison = [],
   width = 640,
+  availableScales,
+  selectedScale,
+  onScaleChange,
+  svgRef,
+  headerActions,
 }: BoxBarChartProps) {
   const statsCaptionId = useId();
   const abCaptionId = useId();
+  const scaleSelectId = useId();
 
-  const rowH = 34;
-  const padTop = 14;
-  const padBottom = 30;
-  const height = Math.max(96, entries.length * rowH + padTop + padBottom);
-  const labelW = 196;
+  const rowH = 36;
+  const padTop = 16;
+  const padBottom = 36;
+  const height = Math.max(104, entries.length * rowH + padTop + padBottom);
+  const labelW = 212;
   const plotW = Math.max(120, width - labelW - 24);
   const maxVal = Math.max(
     1,
@@ -60,11 +77,46 @@ export function BoxBarChart({
   const xTickFractions = [0, 0.25, 0.5, 0.75, 1];
   const axisY = height - padBottom + 4;
 
+  const showScaleSelector =
+    availableScales !== undefined &&
+    availableScales.length > 0 &&
+    onScaleChange !== undefined;
+
   return (
     <div className="stack gap-2">
-      <strong className="text-base">{title}</strong>
+      <div className="row justify-between">
+        <strong className="text-base">{title}</strong>
+        {(showScaleSelector || headerActions) && (
+          <div className="row">
+            {showScaleSelector && (
+              <label className="row text-xs" htmlFor={scaleSelectId}>
+                <span>Palier N :</span>
+                <select
+                  id={scaleSelectId}
+                  className="select mono-num"
+                  aria-label="Palier N affiché"
+                  value={
+                    selectedScale ??
+                    availableScales[availableScales.length - 1] ??
+                    ""
+                  }
+                  onChange={(e) => onScaleChange(e.target.value)}
+                >
+                  {availableScales.map((sc) => (
+                    <option key={sc} value={sc}>
+                      {formatUint64Grouped(sc)} ({formatCompactScale(sc)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {headerActions}
+          </div>
+        )}
+      </div>
 
       <svg
+        ref={svgRef}
         width={width}
         height={height}
         viewBox={`0 0 ${width} ${height}`}
@@ -90,11 +142,9 @@ export function BoxBarChart({
               />
               <text
                 x={x}
-                y={axisY + 14}
+                y={axisY + 18}
                 textAnchor={frac === 0 ? "start" : frac === 1 ? "end" : "middle"}
-                fill="var(--text-muted)"
-                fontSize="10"
-                fontFamily="var(--font-mono)"
+                className="chart-tick-label"
               >
                 {formatDurationMs(val)}
               </text>
@@ -111,7 +161,7 @@ export function BoxBarChart({
         />
 
         {entries.map((entry, idx) => {
-          const y = padTop + 4 + idx * rowH;
+          const y = padTop + 5 + idx * rowH;
           const xMin = scaleX(entry.stats.min);
           const xMed = scaleX(entry.stats.median);
           const xP95 = scaleX(entry.stats.p95);
@@ -120,13 +170,7 @@ export function BoxBarChart({
 
           return (
             <g key={entry.target_id}>
-              <text
-                x="8"
-                y={y + 12}
-                fill="var(--text-primary)"
-                fontSize="11"
-                fontFamily="var(--font-mono)"
-              >
+              <text x="8" y={y + 13} className="chart-row-label">
                 <title>{entry.target_id}</title>
                 {entry.target_id}
               </text>

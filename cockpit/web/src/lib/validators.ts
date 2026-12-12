@@ -175,7 +175,7 @@ export function validateStrassenThreshold(v: number): ValidationResult<number> {
       ok: false,
       code: "ERR_CONFIG",
       message:
-        "StrassenThreshold rejette les valeurs négatives (K05) : utilisez 0 (Auto) ou un entier >= 1.",
+        "StrassenThreshold rejette les valeurs négatives : utilisez 0 (Auto) ou un entier ≥ 1.",
       field: "fibcpu.strassen_threshold",
     };
   }
@@ -199,7 +199,7 @@ export function validateMemoryLimit(
       ok: false,
       code: "ERR_CONFIG",
       message:
-        "memory-limit exige un entier non signé sans décimale ni unité collée (K06).",
+        "memory-limit exige un entier non signé sans décimale ni unité collée.",
       field: "fibcpu.memory_limit",
     };
   }
@@ -208,7 +208,7 @@ export function validateMemoryLimit(
       ok: false,
       code: "ERR_CONFIG",
       message:
-        'Suffixe memory-limit invalide (K06) : seuls "", "K", "M", "G" ou "T" sont acceptés (ex. "4G", pas "4GB").',
+        'Suffixe de limite mémoire invalide : seuls "", "K", "M", "G" ou "T" sont acceptés (ex. "4G", pas "4GB").',
       field: "fibcpu.memory_limit",
     };
   }
@@ -286,7 +286,7 @@ export function validateFibGpuD2(
         ok: false,
         code: "ERR_USAGE",
         message:
-          "cuda-cufft est bloqué en mode list (K02 : utilisez cuda-ntt ou cpu-flint).",
+          "Le moteur cuda-cufft n'est pas pris en charge en mode liste : utilisez cuda-ntt ou cpu-flint.",
         field: "engine",
       };
     }
@@ -439,7 +439,7 @@ export function validateFibGpuD2(
     if (opts.accelerator === "L4" && opts.high_mem) {
       warnings.push({
         code: "HIGH_MEM_IGNORED_L4",
-        message: "--high-mem est ignoré sur l'accélérateur Colab L4 (K13).",
+        message: "L'option --high-mem est ignorée sur l'accélérateur Colab L4.",
       });
     }
   }
@@ -469,7 +469,7 @@ export function evaluateClientRunWarnings(
     warnings.push({
       code: "POLY_PY_SLOW_KARATSUBA",
       message:
-        "poly:py (Karatsuba monothread, K08) dépasse 10M : confirmation override_warnings requise.",
+        "poly:py (Karatsuba monothread) dépasse 10M : confirmation des paliers longs requise.",
       blockingWithoutOverride: true,
     });
   }
@@ -483,7 +483,7 @@ export function evaluateClientRunWarnings(
   ) {
     warnings.push({
       code: "POLY_QUADRATIC_ALGO",
-      message: `L'algorithme ${polyAlgo} (O(n^2), K11) dépasse 200 000 : confirmation override_warnings requise.`,
+      message: `L'algorithme ${polyAlgo} (complexité O(n²)) dépasse 200 000 : confirmation des paliers longs requise.`,
       blockingWithoutOverride: true,
     });
   }
@@ -492,7 +492,7 @@ export function evaluateClientRunWarnings(
     warnings.push({
       code: "POLY_LIST_TIME_INCLUDES_IO",
       message:
-        "En mode liste bin/sci, le temps --time de FibPolyglotte inclut encodage et I/O (K11).",
+        "En mode liste bin/sci, le temps mesuré par FibPolyglotte inclut l'encodage et les entrées/sorties.",
     });
   }
 

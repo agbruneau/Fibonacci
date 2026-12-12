@@ -296,4 +296,74 @@ describe("Task 10: ConformanceView (TabList APG, Suites LogViewer, Identities ex
     });
     expect(screen.queryByText("should_not_render_in_sci")).toBeNull();
   });
+
+  it("conformance_identities_renders_5_formulas_65536_bit_threshold_and_sends_multiplier", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          job_id: "id_mult_7",
+          stream_url: "/api/v1/jobs/id_mult_7/events",
+        }),
+        { status: 202 },
+      ),
+    );
+    const mockConnect = vi.fn(() => ({ close: vi.fn() }));
+
+    render(
+      <CockpitProvider>
+        <ConformanceView initialTab="identities" connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    // 5 readable mathematical formulas present and zero internal spec codes
+    expect(screen.getByText(/F\(n\) = F\(n − 1\) \+ F\(n − 2\)/)).toBeInTheDocument();
+    expect(screen.getByText(/F\(n \+ 1\)·F\(n − 1\) − F\(n\)/)).toBeInTheDocument();
+    expect(screen.getByText(/F\(2n\) = F\(n\)·\(2F\(n \+ 1\) − F\(n\)\)/)).toBeInTheDocument();
+    expect(screen.getByText(/F\(2n \+ 1\) = F\(n \+ 1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/F\(n\) ∣ F\(2·n\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/FR-CONF-02/)).toBeNull();
+    expect(screen.queryByText(/Q17/)).toBeNull();
+
+    // 65 536 bits threshold callout & dynamic regime switch
+    expect(
+      screen.getByText("Seuil de bascule : 65 536 bits"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Modulaire O\(1\)/)).toBeInTheDocument();
+
+    const nInput = screen.getByLabelText("Indice N identités");
+    fireEvent.change(nInput, { target: { value: "1000" } });
+    expect(screen.getByText(/Exact big\.Int/)).toBeInTheDocument();
+
+    // Multiplier m validation (2..100) and API submission
+    const multInput = screen.getByLabelText(
+      "Multiplicateur m divisibilité",
+    ) as HTMLInputElement;
+    expect(multInput.value).toBe("2");
+
+    fireEvent.change(multInput, { target: { value: "101" } });
+    const submitBtn = screen.getByRole("button", {
+      name: "Vérifier les identités",
+    });
+    expect(submitBtn).toBeDisabled();
+
+    fireEvent.change(multInput, { target: { value: "7" } });
+    expect(screen.getByText(/F\(n\) ∣ F\(7·n\)/)).toBeInTheDocument();
+    expect(submitBtn).not.toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Divisibilité/i }),
+    );
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === "/api/v1/identities/check",
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(String(postCall![1]?.body));
+      expect(body.n).toBe("1000");
+      expect(body.multiplier).toBe(7);
+      expect(body.identities).toContain("divisibility");
+    });
+  });
 });

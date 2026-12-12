@@ -136,9 +136,9 @@ describe("Task 9: BenchmarksView live loading, override_warnings, benchIteration
     expect(screen.queryByText("fibgpu:colab:cpu-flint")).toBeNull();
     expect(screen.queryByText("fibgpu:colab:cuda-cufft")).toBeNull();
 
-    // Check override_warnings and submit campaign
+    // Check long-scale override and submit campaign
     const overrideCb = screen.getByRole("checkbox", {
-      name: /override_warnings/i,
+      name: /Autoriser les paliers longs/i,
     });
     fireEvent.click(overrideCb);
     fireEvent.click(screen.getByRole("button", { name: "Lancer la campagne" }));
@@ -275,5 +275,179 @@ describe("Task 9: BenchmarksView live loading, override_warnings, benchIteration
       expect(body.fibgpu.colab.accelerator).toBe("L4");
       expect(body.fibgpu.colab.confirmed_cu_optin).toBe(true);
     });
+  });
+
+  it("supports_choc_preset_reference_slopes_scale_selector_ab_labels_and_exports", async () => {
+    const campaignA: BenchmarkCampaignResult = {
+      job_id: "aaaa11110000",
+      created_at: "2026-12-11T10:00:00Z",
+      git_commit: "abcdef123456",
+      git_dirty: false,
+      warmup: 1,
+      runs: 5,
+      scales: [
+        {
+          n: "1000000",
+          entries: [
+            {
+              target_id: "fibcpu:fast",
+              compute_ms: { min: 1.0, median: 1.1, p95: 1.2, max: 1.3 },
+              wall_ms: { min: 2.0, median: 2.2, p95: 2.5, max: 2.8 },
+              cu_delta: 0,
+            },
+            {
+              target_id: "poly:py",
+              compute_ms: { min: 10.0, median: 11.0, p95: 12.0, max: 13.0 },
+              wall_ms: { min: 15.0, median: 16.0, p95: 17.0, max: 18.0 },
+              cu_delta: 0,
+            },
+          ],
+        },
+        {
+          n: "10000000",
+          entries: [
+            {
+              target_id: "fibcpu:fast",
+              compute_ms: { min: 11.0, median: 12.0, p95: 13.0, max: 14.0 },
+              wall_ms: { min: 14.0, median: 15.0, p95: 16.0, max: 17.0 },
+              cu_delta: 0,
+            },
+            {
+              target_id: "poly:py",
+              compute_ms: { min: 400.0, median: 420.0, p95: 440.0, max: 450.0 },
+              wall_ms: { min: 430.0, median: 450.0, p95: 470.0, max: 480.0 },
+              cu_delta: 0,
+            },
+          ],
+        },
+      ],
+    };
+
+    const campaignB: BenchmarkCampaignResult = {
+      ...campaignA,
+      job_id: "bbbb22220000",
+      created_at: "2026-12-12T11:30:00Z",
+    };
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const createObjectURL = vi.fn(() => "blob:mock-svg");
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL,
+      revokeObjectURL,
+    });
+
+    const origCreate = document.createElement.bind(document);
+    const downloads: string[] = [];
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      const el = origCreate(tag);
+      if (tag.toLowerCase() === "a") {
+        vi.spyOn(el as HTMLAnchorElement, "click").mockImplementation(() => {
+          downloads.push((el as HTMLAnchorElement).download);
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    const { container } = render(
+      <CockpitProvider initialEnv={makeEnv(false)}>
+        <BenchmarksView initialCampaigns={[campaignA, campaignB]} />
+      </CockpitProvider>,
+    );
+
+    // Preset "Choc des complexités" populates 100K, 1M, 10M & pedagogical targets
+    fireEvent.click(
+      screen.getByRole("button", { name: /Choc des complexités/i }),
+    );
+    expect(
+      (screen.getByLabelText("Paliers N") as HTMLInputElement).value,
+    ).toBe("100000,1000000,10000000");
+    expect(screen.getByRole("checkbox", { name: "poly:py" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "poly:ts" })).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibcpu:matrix" }),
+    ).toBeChecked();
+
+    // Readable A/B campaign labels (no raw UUID-only option)
+    const selectA = screen.getByLabelText(
+      "Campagne principale",
+    ) as HTMLSelectElement;
+    expect(selectA.options[0]?.text).toBe(
+      "A : 2026-12-11 10:00 · 1M..10M · 2 cibles",
+    );
+    expect(selectA.options[1]?.text).toBe(
+      "A : 2026-12-12 11:30 · 1M..10M · 2 cibles",
+    );
+
+    // Empirical exponents displayed for >= 2 scales
+    expect(
+      container.querySelector('[data-slope-target="fibcpu:fast"]'),
+    ).toHaveTextContent(/α̂ = 1\.04/);
+    expect(
+      container.querySelector('[data-slope-target="poly:py"]'),
+    ).toHaveTextContent(/α̂ = 1\.58/);
+
+    // Reference slopes hidden by default, shown when checked
+    expect(screen.queryByTestId("reference-slopes-layer")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Pentes asymptotiques de référence/i,
+      }),
+    );
+    expect(screen.getByTestId("reference-slopes-layer")).toBeInTheDocument();
+    expect(container.querySelector('[data-ref-slope="nlogn"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-ref-slope="karatsuba"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-ref-slope="quadratic"]'),
+    ).not.toBeNull();
+
+    // BoxBarChart scale selector defaults to largest (10M) and can switch to 1M
+    const scaleSelect = screen.getByLabelText(
+      "Palier N affiché",
+    ) as HTMLSelectElement;
+    expect(scaleSelect.value).toBe("10000000");
+    fireEvent.change(scaleSelect, { target: { value: "1000000" } });
+    expect(
+      screen.getByRole("img", {
+        name: "Distribution & Coût à N = 1 000 000",
+      }),
+    ).toBeInTheDocument();
+
+    // Export .svg downloads standalone SVG
+    fireEvent.click(
+      screen.getByRole("button", { name: "Télécharger .svg (courbe log-log)" }),
+    );
+    expect(downloads).toContain("fibonacci-loglog-aaaa1111.svg");
+
+    // Copy Markdown & LaTeX tables with "Copié" confirmation
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copier tableau Markdown" }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("| Palier N | Cible |"),
+      );
+      expect(screen.getByText("Copié (Markdown)")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copier tableau LaTeX" }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining("\\toprule"),
+      );
+      expect(screen.getByText("Copié (LaTeX)")).toBeInTheDocument();
+    });
+
+    vi.unstubAllGlobals();
   });
 });

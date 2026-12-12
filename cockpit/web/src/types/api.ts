@@ -815,6 +815,7 @@ export interface IdentitiesCheckRequest {
   identities: Array<"recurrence" | "cassini" | "doubling" | "divisibility">;
   targets: TargetID[];
   allow_large_tmp_export?: boolean;
+  multiplier?: number;
 }
 
 export interface FibPolyBenchRequest {

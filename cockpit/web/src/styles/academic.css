@@ -1,0 +1,209 @@
+/* ==========================================================================
+   Vague 1 — Styles académiques (Benchmarks, LogLog/BoxBar, Conformité)
+   Encapsulé dans @layer views · Compatible [data-theme="high-contrast"]
+   et [data-present="1"] (mode projecteur) · 0 CDN · WCAG AA/AAA
+   ========================================================================== */
+
+@layer views {
+  /* Typographie SVG lisible à l'écran et en mode projecteur */
+  .chart-tick-label {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    fill: var(--text-secondary);
+  }
+
+  .chart-axis-label {
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    fill: var(--text-secondary);
+  }
+
+  .chart-annotation-label {
+    font-family: var(--font-sans);
+    font-size: 12px;
+    font-weight: 600;
+    fill: var(--text-primary);
+  }
+
+  .chart-ref-label {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    fill: var(--text-secondary);
+  }
+
+  .chart-row-label {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    fill: var(--text-primary);
+  }
+
+  /* Mode projecteur : agrandissement typographique SVG et formules */
+  [data-present="1"] .chart-tick-label {
+    font-size: 13.5px;
+  }
+
+  [data-present="1"] .chart-axis-label,
+  [data-present="1"] .chart-annotation-label,
+  [data-present="1"] .chart-row-label {
+    font-size: 14px;
+  }
+
+  [data-present="1"] .chart-ref-label {
+    font-size: 13px;
+  }
+
+  /* Haut contraste WCAG AAA */
+  [data-theme="high-contrast"] .chart-tick-label,
+  [data-theme="high-contrast"] .chart-axis-label,
+  [data-theme="high-contrast"] .chart-annotation-label,
+  [data-theme="high-contrast"] .chart-ref-label,
+  [data-theme="high-contrast"] .chart-row-label {
+    fill: var(--text-primary);
+  }
+
+  /* Exposant empirique α̂ dans la légende LogLog */
+  .chart-slope-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-theme="high-contrast"] .chart-slope-badge {
+    border-color: var(--border-control);
+    color: var(--text-primary);
+    background: #000000;
+  }
+
+  /* Barre d'outils d'export et retour d'état accessible */
+  .academic-export-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .academic-feedback-status {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 1px 8px;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--accent-emerald);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .academic-feedback-status[data-visible="true"] {
+    opacity: 1;
+    border: 1px solid var(--accent-emerald);
+    background: var(--accent-emerald-soft);
+  }
+
+  .academic-feedback-status[data-state="error"][data-visible="true"] {
+    color: var(--accent-rose-text);
+    border-color: var(--accent-rose);
+    background: var(--accent-rose-soft);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .academic-feedback-status {
+      transition: opacity 0.16s var(--ease-out);
+    }
+  }
+
+  /* Sous-libellé algorithmique discret des cibles */
+  .target-sublabel {
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.7rem;
+  }
+
+  .check-pill:has(:checked) .target-sublabel {
+    color: var(--text-secondary);
+  }
+
+  /* Médiation mathématique — Onglet Identités croisées */
+  .identity-formula-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: var(--space-2);
+  }
+
+  .identity-formula-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+  }
+
+  .identity-formula-card--active {
+    border-color: var(--accent-cpu);
+    background: var(--accent-cpu-soft);
+  }
+
+  .identity-formula-name {
+    font-size: var(--text-xs);
+    font-weight: 650;
+    color: var(--text-secondary);
+  }
+
+  .identity-formula-math {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: 0.01em;
+  }
+
+  [data-present="1"] .identity-formula-math {
+    font-size: var(--text-md);
+  }
+
+  .identity-threshold-callout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--bp-hairline);
+    background: var(--bg-canvas);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+
+  .identity-multiplier-input {
+    width: 5.5rem;
+  }
+
+  [data-theme="high-contrast"] .identity-formula-card,
+  [data-theme="high-contrast"] .identity-threshold-callout {
+    background: #000000;
+    border-color: var(--border-control);
+  }
+
+  @media (forced-colors: active) {
+    .chart-slope-badge,
+    .academic-feedback-status[data-visible="true"],
+    .identity-formula-card,
+    .identity-threshold-callout {
+      border: 1px solid CanvasText;
+    }
+  }
+}
