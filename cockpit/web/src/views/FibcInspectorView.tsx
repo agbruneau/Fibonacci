@@ -65,11 +65,17 @@ export interface FibcInspectorViewProps {
 
 export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
   const { setActiveJobId } = useJobs();
-  const { announcePolite, announceAssertive } = useNavUi();
+  const {
+    requestedFibcFile,
+    setRequestedFibcFile,
+    announcePolite,
+    announceAssertive,
+  } = useNavUi();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [files, setFiles] = useState<FibcFileEntry[]>([]);
+  const [filesLoaded, setFilesLoaded] = useState(false);
   const [selectedFileKey, setSelectedFileKey] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -106,6 +112,8 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
       setStorage(storageRes);
     } catch {
       // keep empty state
+    } finally {
+      setFilesLoaded(true);
     }
   }, []);
 
@@ -190,6 +198,33 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
 
   const selectedEntry =
     files.find((f) => `${f.source}:${f.id}` === selectedFileKey) ?? null;
+
+  useEffect(() => {
+    if (!filesLoaded || !requestedFibcFile) {
+      return;
+    }
+    const target = requestedFibcFile.trim();
+    setRequestedFibcFile(null);
+    if (!target) {
+      return;
+    }
+    const match =
+      files.find((f) => f.name === target || f.id === target) ??
+      files.find((f) => f.name.includes(target));
+    if (!match) {
+      return;
+    }
+    setSelectedFileKey(`${match.source}:${match.id}`);
+    setUploadedFile(null);
+    setVerifyOutput(null);
+    void inspectFileEntry(match, 1);
+  }, [
+    filesLoaded,
+    files,
+    requestedFibcFile,
+    setRequestedFibcFile,
+    inspectFileEntry,
+  ]);
 
   const handleSelectChange = (key: string) => {
     setSelectedFileKey(key);

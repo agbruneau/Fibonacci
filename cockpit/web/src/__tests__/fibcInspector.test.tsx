@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
 import { CockpitProvider } from "../hooks/useCockpitState";
+import { useNavUi } from "../hooks/useNavUi";
 import type {
   FibcInspectResponse,
   FibcVerifyOutput,
@@ -394,5 +396,82 @@ describe("Task 16: FibcInspectorView (multi-frame, uint64 primes, sci slider, pa
       expect(screen.getByText(/8 nombre\(s\) premier\(s\)/i)).toBeInTheDocument();
       expect(screen.getByText("4.7 ms")).toBeInTheDocument();
     });
+  });
+
+  it("fibc_inspector_auto_inspects_requestedFibcFile_and_resets_it_to_null", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/fibc/files") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                files: [
+                  {
+                    id: "oracle.fibc",
+                    name: "oracle.fibc",
+                    source: "fibpoly_contracts",
+                    size_bytes: "229464",
+                    compressed_zst: false,
+                  },
+                ],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/storage") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ total_bytes: "0", quota_bytes: "100", buckets: [] }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/fibc/inspect") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeMultiFrameInspectResponse()), {
+              status: 200,
+            }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    function RequestOracleSeed() {
+      const { requestedFibcFile, setRequestedFibcFile } = useNavUi();
+      useEffect(() => {
+        setRequestedFibcFile("oracle.fibc");
+      }, [setRequestedFibcFile]);
+      return (
+        <output data-testid="requested-fibc-state">
+          {requestedFibcFile ?? "null"}
+        </output>
+      );
+    }
+
+    render(
+      <CockpitProvider>
+        <RequestOracleSeed />
+        <FibcInspectorView />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Page 1\/11/i)).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId("requested-fibc-state")).toHaveTextContent("null");
+    expect(
+      screen.getByLabelText(/Ou choisir un fichier confiné/i),
+    ).toHaveValue("fibpoly_contracts:oracle.fibc");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/fibc/inspect",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"file_id":"oracle.fibc"'),
+      }),
+    );
   });
 });

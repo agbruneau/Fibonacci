@@ -265,7 +265,8 @@ export type ExpertJobKind =
   | "differentiel"
   | "echelle"
   | "identities"
-  | "fibc_verify";
+  | "fibc_verify"
+  | "benchmark_campaign";
 
 export interface FibPolyBenchStdEntry {
   target: string;
@@ -565,6 +566,7 @@ export interface BenchmarkCampaignResult {
   runs: number;
   scales: Array<{
     n: string;
+    parity?: ParityResult;
     entries: Array<{
       target_id: TargetID;
       binary_stale?: boolean;
@@ -794,6 +796,7 @@ export interface BuildsRequest {
 }
 
 export interface BenchmarkRequest {
+  preset?: "choc" | "standard" | "high" | "extreme";
   targets: TargetID[];
   scales: string[];
   warmup: number;
