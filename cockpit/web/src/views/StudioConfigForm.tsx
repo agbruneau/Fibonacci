@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { formatUint64Grouped } from "../lib/format";
+import { getTargetSublabel } from "../lib/indicatorsO1";
 import type { ValidationResult } from "../lib/validators";
 import type { EnvSnapshot, TargetID } from "../types/api";
 
@@ -102,6 +103,12 @@ export function StudioConfigForm({
     "count" in inputValidation.value
       ? (inputValidation.value as { count: number }).count
       : null;
+
+  const advancedActiveCount =
+    (timeoutSec !== 300 ? 1 : 0) +
+    (exportZstd ? 1 : 0) +
+    (allowSlowFp64 ? 1 : 0) +
+    (noFibCpu ? 1 : 0);
 
   return (
     <div className="stack">
@@ -249,11 +256,11 @@ export function StudioConfigForm({
                   return (
                     <label
                       key={targetId}
-                      className="check-pill"
+                      className="check-pill check-pill--target"
                       title={
                         isCufftListBlocked
-                          ? "Bloqué en mode list (K02 : utilisez cuda-ntt ou cpu-flint)"
-                          : statusItem?.skip_reason
+                          ? "Mode terme unique uniquement (utilisez cuda-ntt ou cpu-flint pour une liste)"
+                          : statusItem?.skip_reason || getTargetSublabel(targetId)
                       }
                     >
                       <input
@@ -263,9 +270,16 @@ export function StudioConfigForm({
                         aria-label={targetId}
                         onChange={() => onToggleTarget(targetId)}
                       />
-                      <span className="mono-num">{targetId}</span>
+                      <span className="target-pill-text">
+                        <span className="mono-num">{targetId}</span>
+                        <span className="target-sublabel">
+                          {getTargetSublabel(targetId)}
+                        </span>
+                      </span>
                       {isCufftListBlocked && (
-                        <span className="text-xs text-poly">(K02)</span>
+                        <span className="text-xs text-poly">
+                          (terme unique)
+                        </span>
                       )}
                     </label>
                   );
@@ -310,24 +324,6 @@ export function StudioConfigForm({
             />
           </div>
 
-          <div className="form-field">
-            <label htmlFor="studio-timeout-input" className="form-label">
-              Timeout (s)
-            </label>
-            <input
-              id="studio-timeout-input"
-              type="number"
-              min={5}
-              max={3600}
-              size={8}
-              className="input mono-num"
-              value={timeoutSec}
-              onChange={(e) => onTimeoutChange(Number(e.target.value))}
-            />
-          </div>
-        </div>
-
-        <div className="row">
           <label className="check-pill">
             <input
               type="checkbox"
@@ -336,48 +332,82 @@ export function StudioConfigForm({
             />
             <span>Exporter .fibc</span>
           </label>
-          <label className="check-pill">
-            <input
-              type="checkbox"
-              checked={exportZstd}
-              disabled={!exportBin}
-              onChange={(e) => onExportZstdChange(e.target.checked)}
-            />
-            <span>Compresser .zst (FibGPU)</span>
-          </label>
-          <label
-            className="check-pill"
-            title={
-              hasFibGpuTarget
-                ? "Autoriser FP64 lent sur cuda-cufft"
-                : "Sélectionnez une cible fibgpu:* pour activer cette option"
-            }
-          >
-            <input
-              type="checkbox"
-              checked={allowSlowFp64}
-              disabled={!hasFibGpuTarget}
-              onChange={(e) => onAllowSlowFp64Change(e.target.checked)}
-            />
-            <span>--allow-slow-fp64</span>
-          </label>
-          <label
-            className="check-pill"
-            title={
-              hasFibGpuTarget
-                ? "Désactiver la vérification croisée FibCPU sur FibGPU"
-                : "Sélectionnez une cible fibgpu:* pour activer cette option"
-            }
-          >
-            <input
-              type="checkbox"
-              checked={noFibCpu}
-              disabled={!hasFibGpuTarget}
-              onChange={(e) => onNoFibCpuChange(e.target.checked)}
-            />
-            <span>--no-fibcpu</span>
-          </label>
         </div>
+
+        <details
+          className="studio-advanced-details"
+          data-testid="studio-advanced-options"
+        >
+          <summary className="studio-advanced-summary">
+            Options avancées CLI
+            {advancedActiveCount > 0
+              ? ` (${advancedActiveCount} active${advancedActiveCount > 1 ? "s" : ""})`
+              : ""}
+          </summary>
+          <div className="studio-advanced-body stack gap-2">
+            <div className="row">
+              <div className="form-field">
+                <label htmlFor="studio-timeout-input" className="form-label">
+                  Timeout (s)
+                </label>
+                <input
+                  id="studio-timeout-input"
+                  type="number"
+                  min={5}
+                  max={3600}
+                  size={8}
+                  className="input mono-num"
+                  value={timeoutSec}
+                  onChange={(e) => onTimeoutChange(Number(e.target.value))}
+                />
+              </div>
+
+              <label className="check-pill">
+                <input
+                  type="checkbox"
+                  checked={exportZstd}
+                  disabled={!exportBin}
+                  onChange={(e) => onExportZstdChange(e.target.checked)}
+                />
+                <span>Compresser .zst (FibGPU)</span>
+              </label>
+
+              <label
+                className="check-pill"
+                title={
+                  hasFibGpuTarget
+                    ? "Autoriser le calcul FP64 lent sur cuda-cufft"
+                    : "Sélectionnez une cible fibgpu:* pour activer cette option"
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={allowSlowFp64}
+                  disabled={!hasFibGpuTarget}
+                  onChange={(e) => onAllowSlowFp64Change(e.target.checked)}
+                />
+                <span>Autoriser FP64 lent (--allow-slow-fp64)</span>
+              </label>
+
+              <label
+                className="check-pill"
+                title={
+                  hasFibGpuTarget
+                    ? "Désactiver la contre-vérification FibCPU sur FibGPU"
+                    : "Sélectionnez une cible fibgpu:* pour activer cette option"
+                }
+              >
+                <input
+                  type="checkbox"
+                  checked={noFibCpu}
+                  disabled={!hasFibGpuTarget}
+                  onChange={(e) => onNoFibCpuChange(e.target.checked)}
+                />
+                <span>Sans contre-vérification FibCPU (--no-fibcpu)</span>
+              </label>
+            </div>
+          </div>
+        </details>
       </section>
     </div>
   );

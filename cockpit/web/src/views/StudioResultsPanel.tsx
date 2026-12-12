@@ -6,11 +6,17 @@ import {
   type ErrorActionId,
 } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
+import { StudioSpeedupChart } from "../components/StudioSpeedupChart";
 import {
   formatDurationMs,
   formatUint64Grouped,
   truncateDecimalPreview,
 } from "../lib/format";
+import {
+  extractJobSingleN,
+  getTargetSublabel,
+  resolveIndicatorsO1,
+} from "../lib/indicatorsO1";
 import type {
   FibcSciRequest,
   FibcSciResponse,
@@ -65,18 +71,47 @@ export function StudioResultsPanel({
     [job.results],
   );
 
-  const leaderMs = useMemo(() => {
+  const leaderResult = useMemo(() => {
     for (const r of sortedResults) {
       if (
         r.status === "succeeded" &&
         r.compute_ms !== null &&
         r.compute_ms > 0
       ) {
-        return r.compute_ms;
+        return r;
       }
     }
-    return null;
+    return sortedResults.find((r) => r.status === "succeeded") ?? null;
   }, [sortedResults]);
+
+  const leaderMs =
+    leaderResult?.compute_ms !== undefined &&
+    leaderResult?.compute_ms !== null &&
+    leaderResult.compute_ms > 0
+      ? leaderResult.compute_ms
+      : null;
+
+  const maxSpeedup = useMemo(() => {
+    if (leaderMs === null) return null;
+    const validCompute = sortedResults
+      .filter(
+        (r) =>
+          r.status === "succeeded" &&
+          r.compute_ms !== null &&
+          r.compute_ms > 0,
+      )
+      .map((r) => r.compute_ms as number);
+    if (validCompute.length < 2) return null;
+    const slowest = Math.max(...validCompute);
+    return slowest / leaderMs;
+  }, [leaderMs, sortedResults]);
+
+  const jobN = useMemo(() => extractJobSingleN(job), [job]);
+
+  const unifiedIndicators = useMemo(
+    () => resolveIndicatorsO1(leaderResult, jobN),
+    [leaderResult, jobN],
+  );
 
   const sciSource = useMemo(
     () =>
@@ -172,7 +207,12 @@ export function StudioResultsPanel({
         cellClassName: "mono-num",
         render: (res) => (
           <div className="row">
-            <strong>{res.target_id}</strong>
+            <span className="target-pill-text">
+              <strong>{res.target_id}</strong>
+              <span className="target-sublabel">
+                {getTargetSublabel(res.target_id)}
+              </span>
+            </span>
             {res.binary_stale && <StatusBadge variant="binary_stale" />}
           </div>
         ),
@@ -258,8 +298,83 @@ export function StudioResultsPanel({
     [handleDownload, leaderMs],
   );
 
+  const verdictSciText = liveSci ?? sciSource?.sci ?? null;
+
   return (
     <section className="stack" aria-label="Résultats et preuve de parité">
+      {/* Bandeau Verdict compact (gagnant/speedup, parité, sci O(1) et indicateurs O(1)) */}
+      {leaderResult && (
+        <div
+          className="card bp-frame verdict-banner"
+          data-testid="studio-verdict-banner"
+          aria-label="Verdict synthétique de l'exécution"
+        >
+          <div className="kpi-grid">
+            <div className="kpi-tile">
+              <span className="kpi-label">Gagnant &amp; accélération</span>
+              <span className="kpi-value">{leaderResult.target_id}</span>
+              <span className="text-xs text-secondary">
+                {getTargetSublabel(leaderResult.target_id)} ·{" "}
+                <span className="mono-num">
+                  {formatDurationMs(
+                    leaderResult.compute_ms ?? leaderResult.wall_ms,
+                  )}
+                </span>
+                {maxSpeedup !== null && maxSpeedup > 1.005
+                  ? ` · ×${maxSpeedup.toFixed(2)} max`
+                  : ""}
+              </span>
+            </div>
+
+            <div className="kpi-tile">
+              <span className="kpi-label">Parité SHA-256</span>
+              <span className="kpi-value">
+                {job.parity?.evaluated
+                  ? job.parity.unanimous
+                    ? "Unanime"
+                    : "Discordance"
+                  : "Cible unique"}
+              </span>
+              <span className="mono-num text-xs text-secondary">
+                {job.parity?.value
+                  ? job.parity.value.slice(0, 16)
+                  : leaderResult.sha256
+                    ? leaderResult.sha256.slice(0, 16)
+                    : "—"}
+              </span>
+            </div>
+
+            <div className="kpi-tile">
+              <span className="kpi-label">F(N) en sci O(1)</span>
+              <span className="kpi-value">{verdictSciText ?? "—"}</span>
+              <span className="mono-num text-xs text-secondary">
+                {unifiedIndicators
+                  ? `~${formatUint64Grouped(String(unifiedIndicators.estimated_digits))} chiffres`
+                  : leaderResult.bitlen
+                    ? `${formatUint64Grouped(leaderResult.bitlen)} bits`
+                    : "—"}
+              </span>
+            </div>
+
+            {unifiedIndicators && (
+              <div className="kpi-tile">
+                <span className="kpi-label">Indicateurs O(1) unifiés</span>
+                <span className="kpi-value">
+                  {unifiedIndicators.bits_per_sec > 0
+                    ? `${formatUint64Grouped(String(Math.round(unifiedIndicators.bits_per_sec)))} bits/s`
+                    : `${unifiedIndicators.doubling_steps} étapes`}
+                </span>
+                <span className="mono-num text-xs text-secondary">
+                  {unifiedIndicators.doubling_steps} étapes ·{" "}
+                  {unifiedIndicators.n_mod_3_even ? "F(N) pair" : "F(N) impair"}{" "}
+                  · écart φ {unifiedIndicators.golden_ratio_deviation.toExponential(2)}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Bannière de parité inter-cibles */}
       {job.parity?.evaluated && (
         <div
@@ -313,6 +428,9 @@ export function StudioResultsPanel({
           onAction={onErrorAction}
         />
       ))}
+
+      {/* Graphique comparatif horizontal compute_ms vs wall_ms */}
+      <StudioSpeedupChart results={sortedResults} />
 
       {/* Tableau comparatif scrollable trié par compute_ms */}
       <div className="card">

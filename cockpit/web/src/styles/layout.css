@@ -260,6 +260,10 @@
     margin-bottom: 2px;
   }
 
+  [data-present="1"] .bp-section-tag {
+    font-size: var(--text-xs);
+  }
+
   .view-title {
     margin: 0;
     font-size: var(--text-lg);

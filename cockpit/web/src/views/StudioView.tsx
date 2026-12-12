@@ -35,6 +35,8 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     setLogPaused,
     setActiveView,
     setExpertTab,
+    studioAutoSubmitPending,
+    setStudioAutoSubmitPending,
     announcePolite,
     announceAssertive,
   } = useNavUi();
@@ -127,8 +129,77 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     }
     setInputTouched(false);
     setFormSubmitted(false);
+
+    // Auto-lancement strictement limité aux presets courts 0 CU (<= 100M) sans avertissement bloquant
+    const shouldAutoRun = studioAutoSubmitPending;
+    if (shouldAutoRun) {
+      setStudioAutoSubmitPending(false);
+      const presetMode = studioPreset.mode ?? "single";
+      const presetN = (studioPreset.n ?? "").trim();
+      const presetTargets = (studioPreset.targets ?? []).filter(
+        (id) => !id.startsWith("fibgpu:colab:"),
+      );
+      const nCheck = presetMode === "single" ? validateUint64(presetN) : null;
+      if (
+        presetMode === "single" &&
+        nCheck?.ok &&
+        nCheck.value <= 100_000_000n &&
+        presetTargets.length > 0
+      ) {
+        const autoReq: RunRequest = {
+          mode: "single",
+          n: presetN,
+          targets: presetTargets,
+          format: studioPreset.format ?? "bin",
+          precision: studioPreset.precision ?? 7,
+          timeout_sec: studioPreset.timeout_sec ?? 300,
+          export_bin: Boolean(studioPreset.export_bin),
+          export_zstd:
+            Boolean(studioPreset.export_bin) &&
+            Boolean(studioPreset.export_zstd),
+          override_warnings: false,
+        };
+        const warnings = evaluateClientRunWarnings(autoReq);
+        const hasBlock = warnings.some((w) => w.blockingWithoutOverride);
+        if (!hasBlock) {
+          setSubmitting(true);
+          setSubmitError(null);
+          void cockpitApi
+            .createRun(autoReq)
+            .then((accepted) => {
+              setActiveJobId(accepted.job_id);
+              void refreshJobs().catch(() => undefined);
+              announcePolite(
+                `Scénario lancé sur ${presetTargets.length} cible(s).`,
+              );
+            })
+            .catch((err) => {
+              const viewErr = toViewError(
+                err,
+                "ERR_RUNTIME_IO",
+                "Erreur au lancement du scénario",
+              );
+              setSubmitError(viewErr);
+              announceAssertive(viewErr.message);
+            })
+            .finally(() => {
+              setSubmitting(false);
+            });
+        }
+      }
+    }
+
     clearStudioPreset();
-  }, [studioPreset, clearStudioPreset]);
+  }, [
+    studioPreset,
+    studioAutoSubmitPending,
+    setStudioAutoSubmitPending,
+    clearStudioPreset,
+    setActiveJobId,
+    refreshJobs,
+    announcePolite,
+    announceAssertive,
+  ]);
 
   // K02 : en mode liste, retirer automatiquement fibgpu:cuda-cufft
   useEffect(() => {
@@ -271,7 +342,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
       setSubmitError({
         code: "ERR_WARNING_CONFIRM_REQUIRED",
         message:
-          "Un avertissement bloquant nécessite la confirmation explicite override_warnings (K08/K11).",
+          "Un avertissement de temps de calcul élevé nécessite votre confirmation explicite avant le lancement.",
         suggestedActions: ["confirm_override_warnings"],
       });
       return;
@@ -426,7 +497,9 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     <div className="stack">
       <div className="view-header">
         <div>
-          <span className="bp-section-tag">SEC-02 // STUDIO</span>
+          <span className="bp-section-tag">
+            STUDIO D&apos;EXÉCUTION · COMPARATIF LOCAL
+          </span>
           <h1 className="view-title">
             Studio d&apos;exécution — Duel &amp; Parité
           </h1>
@@ -438,7 +511,11 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
         <StatusBadge variant="0cu" />
       </div>
 
-      <form className="stack" onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        className="stack"
+        data-primary-form=""
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="grid-60-40">
           <StudioConfigForm
             env={env}

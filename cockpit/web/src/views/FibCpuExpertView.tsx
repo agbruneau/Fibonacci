@@ -11,6 +11,10 @@ import { useNavUi } from "../hooks/useNavUi";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatDurationMs, formatUint64Grouped } from "../lib/format";
 import {
+  getTargetSublabel,
+  resolveIndicatorsO1,
+} from "../lib/indicatorsO1";
+import {
   validateMemoryLimit,
   validateStrassenThreshold,
   validateUint64,
@@ -21,47 +25,6 @@ import type {
   TargetExecutionResult,
   TargetID,
 } from "../types/api";
-
-const LOG2_10 = Math.log2(10);
-const LOG2_PHI = Math.log2((1 + Math.sqrt(5)) / 2);
-
-export interface FibCpuO1Indicators {
-  goldenRatioDeviation: number;
-  doublingSteps: number;
-  bitsPerSec: number;
-  digitsPerSec: number;
-  stepsPerSec: number;
-  evenThird: boolean;
-}
-
-export function computeFibCpuIndicatorsO1(
-  nStr: string,
-  bitlenStr: string,
-  computeMs: number | null,
-): FibCpuO1Indicators | null {
-  const nRes = validateUint64(nStr);
-  const bitRes = validateUint64(bitlenStr);
-  if (!nRes.ok || !bitRes.ok || computeMs === null || computeMs <= 0) {
-    return null;
-  }
-  const nNum = Number(nRes.value);
-  const bitsNum = Number(bitRes.value);
-  const seconds = computeMs / 1000;
-  const expectedBits = nNum > 0 ? nNum * LOG2_PHI - 0.5 * Math.log2(5) : 0;
-  const deviation =
-    expectedBits > 0 ? Math.abs(bitsNum - expectedBits) / expectedBits : 0;
-  const doublingSteps = nRes.value > 0n ? nRes.value.toString(2).length : 0;
-  const digits = bitsNum / LOG2_10;
-
-  return {
-    goldenRatioDeviation: deviation,
-    doublingSteps,
-    bitsPerSec: bitsNum / seconds,
-    digitsPerSec: digits / seconds,
-    stepsPerSec: doublingSteps / seconds,
-    evenThird: nRes.value % 3n === 0n,
-  };
-}
 
 interface IndicatorRow {
   key: string;
@@ -253,7 +216,7 @@ export function FibCpuExpertView({
       setActiveJobId(accepted.job_id);
       announcePolite(
         mode === "auto"
-          ? "Auto-calibration lancée en profil isolé (K07)."
+          ? "Auto-calibration lancée en profil isolé."
           : "Calibration FibCPU lancée.",
       );
     } catch (err) {
@@ -307,14 +270,10 @@ export function FibCpuExpertView({
     }
   };
 
-  const indicators = useMemo(() => {
-    if (!lastResult?.bitlen) return null;
-    return computeFibCpuIndicatorsO1(
-      nValue,
-      lastResult.bitlen,
-      lastResult.compute_ms,
-    );
-  }, [lastResult, nValue]);
+  const indicators = useMemo(
+    () => resolveIndicatorsO1(lastResult, nValue),
+    [lastResult, nValue],
+  );
 
   const indicatorRows = useMemo<IndicatorRow[]>(() => {
     if (!indicators) {
@@ -322,40 +281,50 @@ export function FibCpuExpertView({
     }
     return [
       {
+        key: "digitsEst",
+        label: "Chiffres décimaux estimés",
+        value: formatUint64Grouped(String(indicators.estimated_digits)),
+        note: "Estimation Q64 exacte depuis bitlen",
+      },
+      {
         key: "golden",
         label: "GoldenRatioDeviation",
-        value: indicators.goldenRatioDeviation.toExponential(3),
-        note: "Écart relatif bitlen vs log2(φ)·N",
+        value: indicators.golden_ratio_deviation.toExponential(3),
+        note: "Écart relatif bitlen vs log₂(φ)·N − ½·log₂(5) + 1",
       },
       {
         key: "steps",
         label: "DoublingSteps",
-        value: String(indicators.doublingSteps),
+        value: String(indicators.doubling_steps),
         note: "Nombre d'itérations Fast Doubling",
       },
       {
         key: "bits",
         label: "Bits/s",
-        value: formatUint64Grouped(String(Math.round(indicators.bitsPerSec))),
+        value: formatUint64Grouped(String(Math.round(indicators.bits_per_sec))),
         note: "Débit binaire net de calcul",
       },
       {
         key: "digits",
         label: "Digits/s",
-        value: formatUint64Grouped(String(Math.round(indicators.digitsPerSec))),
+        value: formatUint64Grouped(
+          String(Math.round(indicators.digits_per_sec)),
+        ),
         note: "Débit décimal équivalent",
       },
       {
         key: "stepsPerSec",
         label: "Steps/s",
-        value: indicators.stepsPerSec.toFixed(1),
+        value: indicators.steps_per_sec.toFixed(1),
         note: "Itérations par seconde",
       },
       {
         key: "computeMs",
         label: "compute_ms",
         value: formatDurationMs(lastResult?.compute_ms),
-        note: indicators.evenThird ? "F(N) pair (N multiple de 3)" : "F(N) impair",
+        note: indicators.n_mod_3_even
+          ? "F(N) pair (N multiple de 3)"
+          : "F(N) impair",
       },
     ];
   }, [indicators, lastResult?.compute_ms]);
@@ -407,6 +376,7 @@ export function FibCpuExpertView({
         {/* Formulaire Tuning FibCPU */}
         <form
           className="card card--cpu"
+          data-primary-form=""
           onSubmit={(e) => void handleRunFibCpu(e)}
           aria-label="Tuning FibCPU"
         >
@@ -424,11 +394,23 @@ export function FibCpuExpertView({
                 value={target}
                 onChange={(e) => setTarget(e.target.value as TargetID)}
               >
-                <option value="fibcpu:fast">fibcpu:fast</option>
-                <option value="fibcpu:matrix">fibcpu:matrix</option>
-                <option value="fibcpu:fft">fibcpu:fft</option>
-                <option value="fibcpu:all">fibcpu:all</option>
-                {hasGmp && <option value="fibcpu:gmp">fibcpu:gmp</option>}
+                <option value="fibcpu:fast">
+                  fibcpu:fast — {getTargetSublabel("fibcpu:fast")}
+                </option>
+                <option value="fibcpu:matrix">
+                  fibcpu:matrix — {getTargetSublabel("fibcpu:matrix")}
+                </option>
+                <option value="fibcpu:fft">
+                  fibcpu:fft — {getTargetSublabel("fibcpu:fft")}
+                </option>
+                <option value="fibcpu:all">
+                  fibcpu:all — {getTargetSublabel("fibcpu:all")}
+                </option>
+                {hasGmp && (
+                  <option value="fibcpu:gmp">
+                    fibcpu:gmp — {getTargetSublabel("fibcpu:gmp")}
+                  </option>
+                )}
               </select>
             </label>
 
@@ -474,10 +456,10 @@ export function FibCpuExpertView({
             </label>
           </div>
 
-          {/* K05: StrassenThreshold offre uniquement Auto (0) ou entier >= 1 (jamais -1) */}
+          {/* Seuil de Strassen : Auto (0) ou entier >= 1 (jamais négatif) */}
           <div className="row">
             <label className="row">
-              <span>StrassenThreshold (K05) :</span>
+              <span>Seuil de Strassen (bits) :</span>
               <select
                 className="select"
                 aria-label="Mode StrassenThreshold"
@@ -510,10 +492,10 @@ export function FibCpuExpertView({
             </span>
           )}
 
-          {/* K06: --memory-limit entier non signé + K/M/G/T */}
+          {/* Limite mémoire : entier non signé + K/M/G/T */}
           <div className="row">
             <label className="row">
-              <span>--memory-limit (K06) :</span>
+              <span>Limite mémoire (--memory-limit) :</span>
               <input
                 type="text"
                 className="input mono-num"

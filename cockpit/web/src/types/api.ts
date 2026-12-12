@@ -158,6 +158,30 @@ export interface ProofSummary {
   fibcpu_cross_check?: boolean | null;
 }
 
+export interface IndicatorsO1 {
+  estimated_digits: number;
+  golden_ratio_deviation: number;
+  n_mod_3_even: boolean;
+  doubling_steps: number;
+  bits_per_sec: number;
+  digits_per_sec: number;
+  steps_per_sec: number;
+}
+
+export interface EnvProvenance {
+  host_os?: string;
+  host_arch?: string;
+  cpu_model?: string;
+  cpu_cores?: number;
+  ram_gib?: number;
+  gpu_name?: string;
+  gpu_vram_mib?: number;
+  git_commit?: string;
+  git_dirty?: boolean;
+  stale_targets?: TargetID[];
+  toolchains?: Record<string, string>;
+}
+
 export interface TargetExecutionResult {
   target_id: TargetID;
   status: TargetExecutionStatus;
@@ -182,6 +206,7 @@ export interface TargetExecutionResult {
   last_frame_preview?: FramePreview;
   max_roe?: number | null;
   proof?: ProofSummary;
+  indicators_o1?: IndicatorsO1;
   cu_delta: number;
   max_supported_n?: string;
   suggested_actions?: ErrorActionId[];
@@ -451,6 +476,7 @@ export interface JobRecord {
   finished_at?: string;
   git_commit?: string;
   git_dirty?: boolean;
+  env_provenance?: EnvProvenance;
   request: unknown;
   results: TargetExecutionResult[];
   parity?: ParityResult;
@@ -534,6 +560,7 @@ export interface BenchmarkCampaignResult {
   created_at?: string;
   git_commit: string;
   git_dirty: boolean;
+  env_provenance?: EnvProvenance;
   warmup: number;
   runs: number;
   scales: Array<{

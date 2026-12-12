@@ -137,6 +137,18 @@
     --accent-neutral-soft: rgba(203, 213, 225, 0.16);
   }
 
+  /* Mode Projecteur / Amphithéâtre : typographie et lisibilité à distance
+     (compatible avec [data-theme="high-contrast"] WCAG AAA) */
+  [data-present="1"] {
+    --text-xs: 0.875rem;
+    --text-sm: 0.94rem;
+    --text-base: 1.05rem;
+    --text-md: 1.1875rem;
+    --text-lg: 1.375rem;
+    --text-xl: 1.65rem;
+    --topbar-h: 54px;
+  }
+
   .mono-num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;

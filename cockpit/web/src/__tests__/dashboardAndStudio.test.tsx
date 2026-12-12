@@ -82,6 +82,12 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
   afterEach(() => {
     vi.restoreAllMocks();
     document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-present");
+    try {
+      window.localStorage.removeItem("fibonacci-cockpit:projector-mode");
+    } catch {
+      // ignore
+    }
   });
 
   it("dashboard_shows_probing_skeleton_then_11_targets_stale_rebuild_and_zero_colab", async () => {
@@ -140,7 +146,7 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
 
     await waitFor(() => {
       expect(screen.queryByTestId("probing-skeleton")).toBeNull();
-      expect(screen.getByText("TARGET_STALE")).toBeInTheDocument();
+      expect(screen.getByText("Binaire périmé")).toBeInTheDocument();
     });
 
     // All 11 local targets rendered
@@ -328,7 +334,7 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
     expect(screen.getByText(/POLY_PY_SLOW_KARATSUBA/i)).toBeInTheDocument();
 
     const overrideCheckbox = screen.getByRole("checkbox", {
-      name: /override_warnings/i,
+      name: /Confirmer l'exécution malgré l'avertissement/i,
     });
     fireEvent.click(overrideCheckbox);
     expect(submitBtn).not.toBeDisabled();
@@ -678,9 +684,18 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
         }),
       );
       expect(
-        screen.getByText("7.9523180123456789012e+208987639"),
-      ).toBeInTheDocument();
+        screen.getAllByText("7.9523180123456789012e+208987639").length,
+      ).toBeGreaterThanOrEqual(1);
     });
+
+    // Verdict banner & StudioSpeedupChart are rendered
+    const verdict = screen.getByTestId("studio-verdict-banner");
+    expect(verdict).toHaveTextContent("fibcpu:fast");
+    expect(verdict).toHaveTextContent("×1.44 max");
+    expect(verdict).toHaveTextContent("Unanime");
+    const chart = screen.getByTestId("studio-speedup-chart");
+    expect(chart.querySelectorAll('[data-bar-kind="compute"]').length).toBe(2);
+    expect(chart.querySelectorAll('[data-bar-kind="wall"]').length).toBe(3);
 
     // Download export uses downloadWithTicket
     fireEvent.click(screen.getByRole("button", { name: "Télécharger .fibc" }));
@@ -704,7 +719,7 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
     };
     rerender(<StudioResultsPanel job={job2} />);
 
-    expect(screen.getByText("1.220016e+19")).toBeInTheDocument();
+    expect(screen.getAllByText("1.220016e+19").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.queryByText("7.9523180123456789012e+208987639"),
     ).toBeNull();
@@ -900,11 +915,14 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
       screen.getByRole("checkbox", { name: /Compresser \.zst/i }),
     ).toBeChecked();
     expect(
-      screen.getByRole("checkbox", { name: "--allow-slow-fp64" }),
+      screen.getByRole("checkbox", { name: /--allow-slow-fp64/i }),
     ).toBeChecked();
     expect(
-      screen.getByRole("checkbox", { name: "--no-fibcpu" }),
+      screen.getByRole("checkbox", { name: /--no-fibcpu/i }),
     ).toBeChecked();
+    expect(screen.getByTestId("studio-advanced-options")).not.toHaveAttribute(
+      "open",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /Lancer \(/i }));
 
@@ -943,5 +961,238 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
     ).toBeInTheDocument();
     expect(screen.getByText("1.0 Mio")).toBeInTheDocument();
     expect(screen.getByText("3 trame(s)")).toBeInTheDocument();
+  });
+
+  it("dashboard_routes_oracle_fibc_and_recent_runs_via_resolve_route_for_job", async () => {
+    const recentJobs: JobRecord[] = [
+      {
+        id: "bench_job_abcdef",
+        kind: "bench",
+        state: "succeeded",
+        created_at: "2026-12-12T09:00:00Z",
+        request: {},
+        results: [],
+        total_cu_delta: 0,
+      },
+      {
+        id: "ident_job_123456",
+        kind: "identities",
+        extra_kind: "identities",
+        state: "succeeded",
+        created_at: "2026-12-12T08:55:00Z",
+        request: {},
+        results: [],
+        total_cu_delta: 0,
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/env") {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeEnvSnapshot()), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/records") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ records: [] }), { status: 200 }),
+        );
+      }
+      if (url === "/api/v1/jobs") {
+        return Promise.resolve(
+          new Response(JSON.stringify({ jobs: recentJobs }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    function RouteSpy() {
+      const { activeView, conformanceTab, requestedFibcFile } = useCockpitState();
+      return (
+        <div data-testid="dash-route-spy">
+          {activeView}|{conformanceTab}|{requestedFibcFile ?? ""}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialEnv={makeEnvSnapshot()} initialJobs={recentJobs}>
+        <RouteSpy />
+        <DashboardView enableTelemetry={false} />
+      </CockpitProvider>,
+    );
+
+    // 1. Inspecter oracle.fibc -> conformance/fibc + requestedFibcFile="oracle.fibc"
+    fireEvent.click(
+      screen.getByRole("button", { name: /Inspecter oracle\.fibc/i }),
+    );
+    expect(screen.getByTestId("dash-route-spy").textContent).toBe(
+      "conformance|fibc|oracle.fibc",
+    );
+
+    // 2. Ouvrir bench job -> benchmarks (not hardcoded studio)
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Ouvrir le job bench_job_/i }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Ouvrir le job bench_job_/i }),
+    );
+    expect(screen.getByTestId("dash-route-spy").textContent).toMatch(
+      /^benchmarks\|/,
+    );
+
+    // 3. Ouvrir identities job -> conformance/identities
+    fireEvent.click(
+      screen.getByRole("button", { name: /Ouvrir le job ident_job_/i }),
+    );
+    expect(screen.getByTestId("dash-route-spy").textContent).toMatch(
+      /^conformance\|identities\|/,
+    );
+  });
+
+  it("dashboard_short_scenario_auto_submits_while_1b_scenario_only_preconfigures_studio", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/env") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeEnvSnapshot()), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/records") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ records: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/runs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "auto_run_93",
+                stream_url: "/api/v1/jobs/auto_run_93/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    function Switcher() {
+      const { activeView, setActiveView } = useCockpitState();
+      return (
+        <div>
+          <button type="button" onClick={() => setActiveView("dashboard")}>
+            Retour Dashboard
+          </button>
+          {activeView === "dashboard" && (
+            <DashboardView enableTelemetry={false} />
+          )}
+          {activeView === "studio" && <StudioView />}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialEnv={makeEnvSnapshot()}>
+        <Switcher />
+      </CockpitProvider>,
+    );
+
+    // 1. Short scenario (N=93) auto-submits POST /api/v1/runs
+    fireEvent.click(
+      screen.getByRole("button", { name: /Parité & arrondi sci O\(1\)/i }),
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/runs",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"n":"93"'),
+        }),
+      );
+    });
+
+    const runsCallsAfterShort = fetchMock.mock.calls.filter(
+      (c) => String(c[0]) === "/api/v1/runs",
+    ).length;
+    expect(runsCallsAfterShort).toBe(1);
+
+    // 2. 1B scenario pre-configures Studio WITHOUT auto-submitting
+    fireEvent.click(screen.getByRole("button", { name: "Retour Dashboard" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Duel 1B CPU vs GPU/i }),
+    );
+
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Indice N/i) as HTMLInputElement).value).toBe(
+        "1000000000",
+      );
+    });
+    const runsCallsAfter1B = fetchMock.mock.calls.filter(
+      (c) => String(c[0]) === "/api/v1/runs",
+    ).length;
+    expect(runsCallsAfter1B).toBe(1);
+  });
+
+  it("app_wires_ctrl_enter_to_submit_active_studio_form_and_p_shortcut_toggles_projector_mode", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/runs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "ctrl_enter_run_1",
+                stream_url: "/api/v1/jobs/ctrl_enter_run_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <App
+        enableTelemetry={false}
+        initialView="studio"
+        initialEnv={makeEnvSnapshot()}
+        hydrateConfig={false}
+      />,
+    );
+
+    const nInput = await screen.findByLabelText(/Indice N/i);
+    nInput.focus();
+
+    // Ctrl+Enter submits the active Studio form -> POST /api/v1/runs
+    fireEvent.keyDown(nInput, { key: "Enter", ctrlKey: true });
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/runs",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    // Pressing 'p' on document.body toggles projector mode (data-present="1")
+    expect(document.documentElement.getAttribute("data-present")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "p" });
+    expect(document.documentElement.getAttribute("data-present")).toBe("1");
+    fireEvent.keyDown(document.body, { key: "p" });
+    expect(document.documentElement.getAttribute("data-present")).toBeNull();
   });
 });

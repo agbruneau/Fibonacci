@@ -107,6 +107,7 @@ function CockpitWorkspace({
     setActiveView,
     toggleLogPause,
     hasActiveLogViewer,
+    toggleProjectorMode,
     helpModalOpen,
     setHelpModalOpen,
     mobileNavOpen,
@@ -141,10 +142,53 @@ function CockpitWorkspace({
     setJobsDrawerOpen,
   ]);
 
+  const handleSubmitActiveForm = useCallback(() => {
+    if (typeof document === "undefined") {
+      return;
+    }
+    const triggerFormSubmit = (form: HTMLFormElement) => {
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+      } else {
+        form.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        );
+      }
+    };
+
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) {
+      const closestForm = active.closest("form");
+      if (
+        closestForm instanceof HTMLFormElement &&
+        !closestForm.closest("[hidden]")
+      ) {
+        triggerFormSubmit(closestForm);
+        return;
+      }
+    }
+
+    const mainEl = document.getElementById("main-content");
+    if (!mainEl) {
+      return;
+    }
+    const visibleForms = Array.from(mainEl.querySelectorAll("form")).filter(
+      (f) => !f.closest("[hidden]"),
+    );
+    const targetForm =
+      visibleForms.find((f) => f.hasAttribute("data-primary-form")) ??
+      visibleForms[0];
+    if (targetForm) {
+      triggerFormSubmit(targetForm);
+    }
+  }, []);
+
   useKeyboardShortcuts({
     onNavigate: setActiveView,
     onToggleLogPause: toggleLogPause,
     hasActiveLogViewer,
+    onSubmitActiveForm: handleSubmitActiveForm,
+    onToggleProjectorMode: toggleProjectorMode,
     onOpenHelp: () => setHelpModalOpen(true),
     onEscape: handleEscape,
   });

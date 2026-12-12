@@ -199,6 +199,8 @@ export function AppShell({
     setConformanceTab,
     theme,
     toggleTheme,
+    projectorMode,
+    toggleProjectorMode,
     railCollapsed,
     toggleRail,
     mobileNavOpen,
@@ -273,6 +275,17 @@ export function AppShell({
 
           <div className="topbar-group">
             {colabBanner ?? <StatusBadge variant="0cu" />}
+
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              aria-pressed={projectorMode}
+              aria-label="Mode projecteur"
+              title="Mode projecteur : agrandit la typographie et les graphiques (p)"
+              onClick={toggleProjectorMode}
+            >
+              Projecteur
+            </button>
 
             <button
               type="button"

@@ -8,6 +8,7 @@ export interface ShortcutHandlers {
   onToggleLogPause?: () => void;
   hasActiveLogViewer?: boolean;
   onSubmitActiveForm?: () => void;
+  onToggleProjectorMode?: () => void;
   onEscape?: () => void;
   onOpenHelp?: () => void;
 }
@@ -116,6 +117,12 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers): void {
           event.preventDefault();
           handlersRef.current.onNavigate?.(targetView);
         }
+        return;
+      }
+
+      if (lower === "p" && handlersRef.current.onToggleProjectorMode) {
+        event.preventDefault();
+        handlersRef.current.onToggleProjectorMode();
         return;
       }
 

@@ -16,6 +16,12 @@ describe("Task 8 & 15: AppShell, native <dialog>, JobsDrawer routing, StatusBadg
   afterEach(() => {
     vi.restoreAllMocks();
     document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-present");
+    try {
+      window.localStorage.removeItem("fibonacci-cockpit:projector-mode");
+    } catch {
+      // ignore
+    }
   });
 
   it("status_badge_always_renders_icon_and_text_label_including_colab", () => {
@@ -324,5 +330,44 @@ describe("Task 8 & 15: AppShell, native <dialog>, JobsDrawer routing, StatusBadg
     expect(
       screen.getByRole("button", { name: "Activer --no-fibcpu" }),
     ).toBeInTheDocument();
+  });
+
+  it("projector_mode_toggle_sets_data_present_collapses_rail_and_colab_stop_is_discrete_at_0cu", () => {
+    render(
+      <CockpitProvider>
+        <AppShell
+          colabBanner={
+            <div data-testid="banner-slot">
+              <span className="status-badge">0 CU</span>
+            </div>
+          }
+        >
+          <div>Contenu</div>
+        </AppShell>
+      </CockpitProvider>,
+    );
+
+    const projBtn = screen.getByRole("button", { name: "Mode projecteur" });
+    expect(projBtn).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.getAttribute("data-present")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Replier le panneau latéral" }),
+    ).toHaveAttribute("aria-expanded", "true");
+
+    // Toggle projector mode ON -> sets data-present="1" and auto-collapses rail
+    fireEvent.click(projBtn);
+    expect(projBtn).toHaveAttribute("aria-pressed", "true");
+    expect(document.documentElement.getAttribute("data-present")).toBe("1");
+    expect(
+      screen.getByRole("button", { name: "Déplier le panneau latéral" }),
+    ).toHaveAttribute("aria-expanded", "false");
+
+    // Toggle projector mode OFF -> removes data-present and restores rail
+    fireEvent.click(projBtn);
+    expect(projBtn).toHaveAttribute("aria-pressed", "false");
+    expect(document.documentElement.getAttribute("data-present")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Replier le panneau latéral" }),
+    ).toHaveAttribute("aria-expanded", "true");
   });
 });

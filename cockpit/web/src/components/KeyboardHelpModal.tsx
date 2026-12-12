@@ -19,7 +19,12 @@ const SHORTCUT_ITEMS: ReadonlyArray<{ keys: string; description: string }> = [
   },
   {
     keys: "Ctrl + Entrée",
-    description: "Soumettre le formulaire actif (si pris en charge)",
+    description: "Soumettre le formulaire actif de la vue courante",
+  },
+  {
+    keys: "p",
+    description:
+      "Activer / désactiver le mode Projecteur (typographie et graphiques agrandis)",
   },
   { keys: "?", description: "Ouvrir cette aide des raccourcis clavier" },
   { keys: "Échap", description: "Fermer le tiroir, la modale ou le plein écran actif" },

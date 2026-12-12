@@ -44,7 +44,7 @@ describe("Task 25: FibPolyExpertView (K09 Windows, echelle, A/B bench --contre &
 
     const descBox = screen.getByRole("checkbox", { name: "descripteurs" });
     expect(descBox).toBeDisabled();
-    expect(screen.getByText(/indisponible Windows — K09/i)).toBeInTheDocument();
+    expect(screen.getByText(/indisponible sous Windows/i)).toBeInTheDocument();
     expect(screen.getByText("ERR_SUITE_FAILED")).toBeInTheDocument();
     expect(screen.getByText(/\[go, rust\]/)).toBeInTheDocument();
     expect(screen.getByText(/\[ts, py\]/)).toBeInTheDocument();
@@ -356,7 +356,7 @@ describe("Task 25: FibPolyExpertView (K09 Windows, echelle, A/B bench --contre &
       target: { value: "iterative" },
     });
     const overrideBox = screen.getByRole("checkbox", {
-      name: /override_warnings/i,
+      name: /Confirmer l'exécution malgré l'avertissement/i,
     });
     fireEvent.click(overrideBox);
     fireEvent.click(screen.getByRole("button", { name: "Exécuter matrice" }));

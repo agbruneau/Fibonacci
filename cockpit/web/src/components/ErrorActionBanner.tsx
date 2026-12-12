@@ -64,7 +64,7 @@ function descriptorForAction(
     case "confirm_override_warnings":
       return {
         id,
-        label: "Confirmer override_warnings",
+        label: "Confirmer malgré l'avertissement",
         variant: preferredVariant ?? "primary",
       };
     case "open_colab_optin":

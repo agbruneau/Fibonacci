@@ -46,6 +46,11 @@
     scrollbar-width: auto;
   }
 
+  html[data-present="1"] {
+    font-size: 17px;
+    line-height: 1.55;
+  }
+
   body,
   #root {
     background: var(--bg-void);

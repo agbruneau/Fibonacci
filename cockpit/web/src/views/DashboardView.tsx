@@ -4,6 +4,7 @@ import type { connectSseStream } from "../api/sse";
 import { ActiveJobBar } from "../components/ActiveJobBar";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
+import { resolveRouteForJob } from "../components/JobsDrawer";
 import { StatusBadge } from "../components/StatusBadge";
 import { GpuSparkline } from "../components/charts/GpuSparkline";
 import { useEnv } from "../hooks/useEnv";
@@ -17,6 +18,7 @@ import {
   formatDurationMs,
   formatUint64Grouped,
 } from "../lib/format";
+import { getTargetSublabel } from "../lib/indicatorsO1";
 import type {
   EnvSnapshot,
   JobRecord,
@@ -51,10 +53,39 @@ export function DashboardView({
   telemetry: externalTelemetry,
   buildConnectFn,
 }: DashboardViewProps) {
-  const { setActiveView, announcePolite, announceAssertive } = useNavUi();
+  const {
+    setActiveView,
+    setExpertTab,
+    setConformanceTab,
+    setRequestedFibcFile,
+    setStudioAutoSubmitPending,
+    announcePolite,
+    announceAssertive,
+  } = useNavUi();
   const { env, setEnv, refreshEnv, launchStudioPreset } = useEnv();
   const { jobs, setJobs, refreshJobs, setActiveJobId } = useJobs();
   const providerTelemetry = useHostGpuTelemetry();
+
+  const openOracleFibc = useCallback(() => {
+    setRequestedFibcFile("oracle.fibc");
+    setConformanceTab("fibc");
+    setActiveView("conformance");
+  }, [setActiveView, setConformanceTab, setRequestedFibcFile]);
+
+  const openJobFromDashboard = useCallback(
+    (job: JobRecord) => {
+      setActiveJobId(job.id);
+      const route = resolveRouteForJob(job);
+      if (route.expertTab) {
+        setExpertTab(route.expertTab);
+      }
+      if (route.conformanceTab) {
+        setConformanceTab(route.conformanceTab);
+      }
+      setActiveView(route.view);
+    },
+    [setActiveJobId, setActiveView, setConformanceTab, setExpertTab],
+  );
 
   const telemetry = externalTelemetry ?? providerTelemetry;
 
@@ -196,6 +227,13 @@ export function DashboardView({
     ? ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint", "fibgpu:cuda-ntt"]
     : ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint"];
 
+  const expressLocalTargets: TargetID[] =
+    readyLocalIds.filter((id) => id !== "poly:py").length > 0
+      ? readyLocalIds.filter((id) => id !== "poly:py")
+      : ["fibcpu:fast", "poly:rust", "poly:go"];
+
+  const parityQuickTargets: TargetID[] = expressLocalTargets.slice(0, 4);
+
   const recentRuns: JobRecord[] = jobs.slice(0, 5);
 
   const recordColumns = useMemo<readonly DataTableColumn<RecordEntry>[]>(
@@ -263,30 +301,27 @@ export function DashboardView({
             type="button"
             className="btn btn--sm"
             aria-label={`Ouvrir le job ${job.id.slice(0, 10)}`}
-            onClick={() => {
-              setActiveJobId(job.id);
-              setActiveView("studio");
-            }}
+            onClick={() => openJobFromDashboard(job)}
           >
             Ouvrir
           </button>
         ),
       },
     ],
-    [setActiveJobId, setActiveView],
+    [openJobFromDashboard],
   );
 
   return (
     <div className="stack">
       <div className="view-header">
         <div>
-          <span className="bp-section-tag">SEC-01 // DASHBOARD</span>
+          <span className="bp-section-tag">TABLEAU DE BORD · SYSTÈME LOCAL</span>
           <h1 className="view-title">
             Tableau de bord &amp; Santé de l&apos;environnement
           </h1>
           <p className="view-subtitle">
-            Sonde locale asynchrone 0 CU (FIB_AUTO_BUILD=0) · Aucun appel Google
-            Colab au démarrage
+            Sonde locale asynchrone 0 CU (compilation manuelle) · Aucun appel
+            Google Colab au démarrage
           </p>
         </div>
 
@@ -345,7 +380,7 @@ export function DashboardView({
         <div className="banner banner--warn" role="status">
           <div className="row justify-between">
             <div className="row">
-              <StatusBadge variant="stale" label="TARGET_STALE" />
+              <StatusBadge variant="stale" label="Binaire périmé" />
               <span>
                 {staleTargets.length} cible(s) ont des sources plus récentes que
                 leur binaire.
@@ -438,6 +473,9 @@ export function DashboardView({
                           <span className="mono-num font-semibold">
                             {item.info.id}
                           </span>
+                          <span className="target-sublabel">
+                            {getTargetSublabel(item.info.id)}
+                          </span>
                           <span className="text-xs text-muted">
                             Max N : {formatUint64Grouped(item.info.max_single_n)}
                             {item.skip_reason ? ` · ${item.skip_reason}` : ""}
@@ -520,9 +558,9 @@ export function DashboardView({
           </div>
         </section>
 
-        <section className="card" aria-label="Scénarios rapides">
+        <section className="card" aria-label="Scénarios pédagogiques guidés">
           <h2 className="card-title">
-            <span>Lancements rapides (0 CU)</span>
+            <span>Scénarios pédagogiques guidés (0 CU)</span>
             {!cudaNttAvailable && (
               <StatusBadge
                 variant="unavailable"
@@ -533,55 +571,103 @@ export function DashboardView({
           <div className="stack gap-2">
             <button
               type="button"
-              className="btn btn--primary"
-              onClick={() =>
+              className="scenario-btn scenario-btn--primary"
+              onClick={() => {
+                setStudioAutoSubmitPending(true);
+                launchStudioPreset({
+                  mode: "single",
+                  n: "93",
+                  targets: parityQuickTargets,
+                  format: "sci",
+                  precision: 7,
+                });
+              }}
+            >
+              <span className="scenario-btn-head">
+                <strong className="scenario-btn-title">
+                  Parité &amp; arrondi sci O(1) (N = 93)
+                </strong>
+                <span className="scenario-btn-meta mono-num">
+                  ~0,1 s · 0 CU · Auto
+                </span>
+              </span>
+              <span className="scenario-btn-desc">
+                Vérifier la parité SHA-256 et l&apos;arrondi exact à la frontière
+                64 bits.
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="scenario-btn"
+              onClick={() => {
+                setStudioAutoSubmitPending(true);
                 launchStudioPreset({
                   mode: "single",
                   n: "100000000",
-                  targets:
-                    readyLocalIds.length > 0
-                      ? readyLocalIds.filter((id) => id !== "poly:py")
-                      : ["fibcpu:fast", "poly:rust", "poly:go"],
+                  targets: expressLocalTargets,
                   format: "bin",
-                })
-              }
+                });
+              }}
             >
-              Duel 100M Express
+              <span className="scenario-btn-head">
+                <strong className="scenario-btn-title">
+                  Polyglotte express (N = 100M)
+                </strong>
+                <span className="scenario-btn-meta mono-num">
+                  ~1–3 s · 0 CU · Auto
+                </span>
+              </span>
+              <span className="scenario-btn-desc">
+                Confronter les moteurs locaux multi-langages sur 20,9 millions de
+                chiffres.
+              </span>
             </button>
+
             <button
               type="button"
-              className="btn"
-              onClick={() =>
+              className="scenario-btn"
+              onClick={() => {
+                setStudioAutoSubmitPending(false);
                 launchStudioPreset({
                   mode: "single",
                   n: "1000000000",
                   targets: highScaleTargets,
                   format: "bin",
-                })
-              }
+                });
+              }}
             >
-              Duel 1B CPU vs GPU
+              <span className="scenario-btn-head">
+                <strong className="scenario-btn-title">
+                  Duel 1B CPU vs GPU (croisement)
+                </strong>
+                <span className="scenario-btn-meta mono-num">
+                  ~5–15 s · 0 CU · Pré-configuré
+                </span>
+              </span>
+              <span className="scenario-btn-desc">
+                Observer le point de croisement CUDA NTT vs CPU sur 209 millions
+                de chiffres (repli CPU auto).
+              </span>
             </button>
+
             <button
               type="button"
-              className="btn"
-              onClick={() =>
-                launchStudioPreset({
-                  mode: "single",
-                  n: "10000000000",
-                  targets: highScaleTargets,
-                  format: "bin",
-                })
-              }
+              className="scenario-btn"
+              onClick={openOracleFibc}
             >
-              Extrême 10B
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost"
-              onClick={() => setActiveView("conformance")}
-            >
-              Inspecter oracle.fibc
+              <span className="scenario-btn-head">
+                <strong className="scenario-btn-title">
+                  Inspecter oracle.fibc (preuve &lt; 2 Ko)
+                </strong>
+                <span className="scenario-btn-meta mono-num">
+                  Instantané · 0 CU · Conformité
+                </span>
+              </span>
+              <span className="scenario-btn-desc">
+                Auditer l&apos;en-tête binaire FIBC, les 8 résidus premiers et les
+                bornes de Binet.
+              </span>
             </button>
           </div>
         </section>
@@ -632,7 +718,7 @@ export function DashboardView({
                 <button
                   type="button"
                   className="btn btn--sm"
-                  onClick={() => setActiveView("conformance")}
+                  onClick={openOracleFibc}
                 >
                   Inspecter oracle.fibc
                 </button>

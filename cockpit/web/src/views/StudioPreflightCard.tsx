@@ -101,7 +101,7 @@ export function StudioPreflightCard({
             onChange={(e) => onOverrideWarningsChange(e.target.checked)}
           />
           <span>
-            Confirmer malgré l&apos;avertissement (override_warnings)
+            Confirmer l&apos;exécution malgré l&apos;avertissement de durée
           </span>
         </label>
       )}

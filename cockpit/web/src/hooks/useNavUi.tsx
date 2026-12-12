@@ -31,11 +31,18 @@ export interface NavUiStateValue {
   setExpertTab: (tab: ExpertTabId) => void;
   conformanceTab: ConformanceTabId;
   setConformanceTab: (tab: ConformanceTabId) => void;
+  requestedFibcFile: string | null;
+  setRequestedFibcFile: (filename: string | null) => void;
+  studioAutoSubmitPending: boolean;
+  setStudioAutoSubmitPending: (pending: boolean) => void;
   architectureRoute: ArchitectureRoute;
   setArchitectureRoute: (route: ArchitectureRoute) => void;
   theme: CockpitTheme;
   setTheme: (theme: CockpitTheme) => Promise<void>;
   toggleTheme: () => Promise<void>;
+  projectorMode: boolean;
+  setProjectorMode: (enabled: boolean) => void;
+  toggleProjectorMode: () => void;
   railCollapsed: boolean;
   toggleRail: () => void;
   mobileNavOpen: boolean;
@@ -90,6 +97,45 @@ function focusMainContent(): void {
   const mainEl = document.getElementById("main-content");
   if (mainEl instanceof HTMLElement) {
     mainEl.focus();
+  }
+}
+
+const PROJECTOR_STORAGE_KEY = "fibonacci-cockpit:projector-mode";
+
+function readPersistedProjectorMode(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  try {
+    return window.localStorage.getItem(PROJECTOR_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writePersistedProjectorMode(enabled: boolean): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    if (enabled) {
+      window.localStorage.setItem(PROJECTOR_STORAGE_KEY, "1");
+    } else {
+      window.localStorage.removeItem(PROJECTOR_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
+
+function applyProjectorModeToDocument(enabled: boolean): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  if (enabled) {
+    document.documentElement.setAttribute("data-present", "1");
+  } else {
+    document.documentElement.removeAttribute("data-present");
   }
 }
 
@@ -163,10 +209,20 @@ export function NavUiProvider(props: NavUiProviderProps) {
   const [conformanceTab, setConformanceTabState] = useState<ConformanceTabId>(
     initial.conformanceTab,
   );
+  const [requestedFibcFile, setRequestedFibcFile] = useState<string | null>(
+    null,
+  );
+  const [studioAutoSubmitPending, setStudioAutoSubmitPending] = useState(false);
   const [architectureRoute, setArchitectureRouteState] =
     useState<ArchitectureRoute>(initial.architectureRoute);
   const [theme, setThemeState] = useState<CockpitTheme>(initialTheme);
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [projectorMode, setProjectorModeState] = useState<boolean>(() =>
+    readPersistedProjectorMode(),
+  );
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() =>
+    readPersistedProjectorMode(),
+  );
+  const railBeforeProjectorRef = useRef<boolean>(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [jobsDrawerOpen, setJobsDrawerOpen] = useState(false);
   const [helpModalOpen, setHelpModalOpen] = useState(false);
@@ -311,6 +367,11 @@ export function NavUiProvider(props: NavUiProviderProps) {
     applyThemeToDocument(theme);
   }, [theme]);
 
+  // Application du mode Projecteur sur <html> (data-present="1")
+  useEffect(() => {
+    applyProjectorModeToDocument(projectorMode);
+  }, [projectorMode]);
+
   // Hydratation optionnelle GET /api/v1/config au montage (true dans App.tsx, false par défaut en tests)
   useEffect(() => {
     if (!hydrateConfig) {
@@ -354,6 +415,44 @@ export function NavUiProvider(props: NavUiProviderProps) {
     setRailCollapsed((prev) => !prev);
   }, []);
 
+  const setProjectorMode = useCallback((enabled: boolean) => {
+    setProjectorModeState((prev) => {
+      if (prev === enabled) {
+        return prev;
+      }
+      writePersistedProjectorMode(enabled);
+      if (enabled) {
+        setRailCollapsed((wasCollapsed) => {
+          railBeforeProjectorRef.current = wasCollapsed;
+          return true;
+        });
+        setPoliteMessage("Mode projecteur activé.");
+      } else {
+        setRailCollapsed(railBeforeProjectorRef.current);
+        setPoliteMessage("Mode projecteur désactivé.");
+      }
+      return enabled;
+    });
+  }, []);
+
+  const toggleProjectorMode = useCallback(() => {
+    setProjectorModeState((prev) => {
+      const next = !prev;
+      writePersistedProjectorMode(next);
+      if (next) {
+        setRailCollapsed((wasCollapsed) => {
+          railBeforeProjectorRef.current = wasCollapsed;
+          return true;
+        });
+        setPoliteMessage("Mode projecteur activé.");
+      } else {
+        setRailCollapsed(railBeforeProjectorRef.current);
+        setPoliteMessage("Mode projecteur désactivé.");
+      }
+      return next;
+    });
+  }, []);
+
   const toggleLogPause = useCallback(() => {
     setLogPaused((prev) => !prev);
   }, []);
@@ -384,11 +483,18 @@ export function NavUiProvider(props: NavUiProviderProps) {
       setExpertTab,
       conformanceTab,
       setConformanceTab,
+      requestedFibcFile,
+      setRequestedFibcFile,
+      studioAutoSubmitPending,
+      setStudioAutoSubmitPending,
       architectureRoute,
       setArchitectureRoute,
       theme,
       setTheme,
       toggleTheme,
+      projectorMode,
+      setProjectorMode,
+      toggleProjectorMode,
       railCollapsed,
       toggleRail,
       mobileNavOpen,
@@ -414,11 +520,16 @@ export function NavUiProvider(props: NavUiProviderProps) {
       setExpertTab,
       conformanceTab,
       setConformanceTab,
+      requestedFibcFile,
+      studioAutoSubmitPending,
       architectureRoute,
       setArchitectureRoute,
       theme,
       setTheme,
       toggleTheme,
+      projectorMode,
+      setProjectorMode,
+      toggleProjectorMode,
       railCollapsed,
       toggleRail,
       mobileNavOpen,

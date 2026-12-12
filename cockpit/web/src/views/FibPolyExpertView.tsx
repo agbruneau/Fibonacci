@@ -13,6 +13,7 @@ import { useJobs } from "../hooks/useJobs";
 import { useNavUi } from "../hooks/useNavUi";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import { formatDurationMs } from "../lib/format";
+import { getTargetSublabel } from "../lib/indicatorsO1";
 import { parseListSpecCount, validateUint64 } from "../lib/validators";
 import type {
   DifferentielResult,
@@ -530,7 +531,7 @@ export function FibPolyExpertView({
     try {
       await cockpitApi.cleanFibPolyRevisions();
       setCleanNotice(
-        "Nettoyage effectué via node contracts/bench.ts --nettoyer (K10, jonction node_modules préservée).",
+        "Nettoyage effectué via node contracts/bench.ts --nettoyer (jonction node_modules préservée).",
       );
       announcePolite("Nettoyage .build/revisions terminé.");
     } catch (err) {
@@ -629,29 +630,38 @@ export function FibPolyExpertView({
       {/* 1. Matrice 4 langages */}
       <form
         className="card card--poly"
+        data-primary-form=""
         onSubmit={(e) => void handleRunMatrix(e)}
         aria-label="Matrice 4 langages FibPolyglotte"
       >
         <div className="row justify-between">
           <h2 className="card-title">
-            Matrice 4 langages (post-ADR-0006 · 549 tests)
+            Matrice 4 langages (contrat unifié · 549 tests)
           </h2>
           <StatusBadge variant="poly" />
         </div>
 
         <div className="row">
-          {ALL_LANGS.map((lang) => (
-            <label key={lang} className="check-pill">
-              <input
-                type="checkbox"
-                checked={matrixLangs.includes(lang)}
-                onChange={() =>
-                  toggleInList(matrixLangs, lang, setMatrixLangs)
-                }
-              />
-              <span className="mono-num">poly:{lang}</span>
-            </label>
-          ))}
+          {ALL_LANGS.map((lang) => {
+            const targetId = `poly:${lang}` as TargetID;
+            return (
+              <label key={lang} className="check-pill check-pill--target">
+                <input
+                  type="checkbox"
+                  checked={matrixLangs.includes(lang)}
+                  onChange={() =>
+                    toggleInList(matrixLangs, lang, setMatrixLangs)
+                  }
+                />
+                <span className="target-pill-text">
+                  <span className="mono-num">{targetId}</span>
+                  <span className="target-sublabel">
+                    {getTargetSublabel(targetId)}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
         </div>
 
         <div className="row">
@@ -732,13 +742,14 @@ export function FibPolyExpertView({
         )}
         {warnPySlow && (
           <div className="banner banner--warn" role="status">
-            K08 : poly:py (Karatsuba monothread) est lent au-delà de 10M.
+            Avertissement : poly:py (Karatsuba monothread) est lent au-delà de
+            10M.
           </div>
         )}
         {warnQuadratic && (
           <div className="banner banner--warn" role="status">
-            K11 : {matrixAlgo} (O(n^2)) nécessite une confirmation au-delà de
-            200 000.
+            Avertissement : l&apos;algorithme {matrixAlgo} en O(n²) nécessite
+            une confirmation au-delà de 200 000.
           </div>
         )}
         {hasBlockingWarning && (
@@ -749,7 +760,7 @@ export function FibPolyExpertView({
               onChange={(e) => setOverrideWarnings(e.target.checked)}
             />
             <span>
-              Confirmer <code>override_warnings</code> (K08 / K11)
+              Confirmer l&apos;exécution malgré l&apos;avertissement de durée
             </span>
           </label>
         )}
@@ -810,7 +821,7 @@ export function FibPolyExpertView({
                   className={`check-pill${disabledOnWin ? " text-muted" : ""}`}
                   title={
                     disabledOnWin
-                      ? "Dimension descripteurs indisponible sous Windows (K09)"
+                      ? "Dimension descripteurs réservée à POSIX (indisponible sous Windows)"
                       : undefined
                   }
                 >
@@ -825,7 +836,7 @@ export function FibPolyExpertView({
                   />
                   <span>
                     {dim}
-                    {disabledOnWin ? " (indisponible Windows — K09)" : ""}
+                    {disabledOnWin ? " (indisponible sous Windows)" : ""}
                   </span>
                 </label>
               );
