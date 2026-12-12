@@ -256,3 +256,70 @@ func TestBenchmarkWithColabCallsSingleNativeBench(t *testing.T) {
 		t.Fatalf("TotalCUDelta = %v, want 0.8", rec.TotalCUDelta)
 	}
 }
+
+func TestBenchmarkPersistsProvenanceParityAndExtraResult(t *testing.T) {
+	st := openTestStore(t)
+	sink := &recordingSink{}
+	sched := scheduler.New(st, sink, 2)
+
+	prov := &config.EnvProvenance{
+		HostOS:    "windows",
+		HostArch:  "amd64",
+		CPUModel:  "Test CPU",
+		CPUCores:  16,
+		RAMGiB:    32.0,
+		GitCommit: "feedface",
+	}
+	req := scheduler.BenchmarkRequest{
+		Scales:        []string{"100000", "1000000"},
+		Targets:       []runner.TargetID{runner.FibCPUFast, runner.PolyRust},
+		Warmup:        0,
+		Runs:          2,
+		GitCommit:     "feedface",
+		EnvProvenance: prov,
+	}
+
+	execFn := func(_ context.Context, _ string, _ config.RunRequest, target runner.TargetID, _ scheduler.EventSink) config.TargetExecutionResult {
+		cms := 1.25
+		return config.TargetExecutionResult{
+			TargetID:  target,
+			Status:    config.JobStateSucceeded,
+			ComputeMS: &cms,
+			WallMS:    2.5,
+			SHA256:    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}
+	}
+
+	jobID, err := sched.SubmitBenchmark(
+		config.JobRecord{ID: store.NewUUIDv7(), Kind: config.JobKindBench, Request: req, GitCommit: req.GitCommit, EnvProvenance: prov},
+		req,
+		execFn,
+	)
+	if err != nil {
+		t.Fatalf("SubmitBenchmark: %v", err)
+	}
+	rec := waitJobTerminal(t, sched, jobID, 5*time.Second)
+	if rec.State != config.JobStateSucceeded {
+		t.Fatalf("state = %q, want succeeded", rec.State)
+	}
+	if rec.EnvProvenance == nil || rec.EnvProvenance.CPUModel != "Test CPU" {
+		t.Fatalf("job missing EnvProvenance: %+v", rec.EnvProvenance)
+	}
+	if rec.ExtraKind != config.ExtraKindBenchmarkCampaign || len(rec.ExtraResult) == 0 {
+		t.Fatalf("job missing benchmark_campaign ExtraResult: kind=%q len=%d", rec.ExtraKind, len(rec.ExtraResult))
+	}
+	if rec.Parity == nil || !rec.Parity.Evaluated || !rec.Parity.Unanimous {
+		t.Fatalf("expected unanimous campaign parity on JobRecord, got %+v", rec.Parity)
+	}
+
+	campaigns, err := st.ListCampaigns(10)
+	if err != nil || len(campaigns) != 1 {
+		t.Fatalf("ListCampaigns = (%d, %v), want 1", len(campaigns), err)
+	}
+	if campaigns[0].EnvProvenance == nil || campaigns[0].EnvProvenance.CPUModel != "Test CPU" {
+		t.Fatalf("campaign missing EnvProvenance: %+v", campaigns[0].EnvProvenance)
+	}
+	if campaigns[0].Scales[0].Parity == nil || !campaigns[0].Scales[0].Parity.Unanimous {
+		t.Fatalf("scale 0 missing unanimous parity: %+v", campaigns[0].Scales[0].Parity)
+	}
+}

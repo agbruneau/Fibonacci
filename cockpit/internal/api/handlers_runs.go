@@ -139,11 +139,12 @@ func (s *Server) handlePostRuns(w http.ResponseWriter, r *http.Request) {
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitRun(
 		config.JobRecord{
-			ID:        jobID,
-			Kind:      config.JobKindRun,
-			GitCommit: gitCommit,
-			GitDirty:  gitDirty,
-			Request:   req,
+			ID:            jobID,
+			Kind:          config.JobKindRun,
+			GitCommit:     gitCommit,
+			GitDirty:      gitDirty,
+			EnvProvenance: s.buildEnvProvenance(gitCommit, gitDirty),
+			Request:       req,
 		},
 		req,
 		locks,
@@ -227,13 +228,15 @@ func (s *Server) handleGetJobReport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "json":
 		contentType = "application/json; charset=utf-8"
+	case "csv":
+		contentType = "text/csv; charset=utf-8"
 	case "md":
 		contentType = "text/markdown; charset=utf-8"
 	case "txt":
 		contentType = "text/plain; charset=utf-8"
 	default:
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
-			fmt.Sprintf("format de rapport invalide %q (attendu json, md ou txt)", format))
+			fmt.Sprintf("format de rapport invalide %q (attendu json, csv, md ou txt)", format))
 		return
 	}
 
@@ -263,7 +266,7 @@ func (s *Server) handleGetJobReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+"."+format))
 	w.WriteHeader(http.StatusOK)
-	_ = store.ExportHistory(w, []config.JobRecord{rec}, exportFmt)
+	_ = store.ExportHistoryWithCampaigns(w, []config.JobRecord{rec}, s.loadCampaignMap(), exportFmt)
 }
 
 func (s *Server) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
@@ -355,6 +358,14 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête benchmark JSON invalide : "+err.Error())
 		return
 	}
+	if len(req.Scales) == 0 && strings.TrimSpace(req.Preset) != "" {
+		expanded, pErr := preflight.ExpandBenchmarkPreset(req.Preset)
+		if pErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, pErr.Error())
+			return
+		}
+		req.Scales = expanded
+	}
 	if len(req.Targets) == 0 || len(req.Scales) == 0 {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "targets et scales sont requis")
 		return
@@ -363,6 +374,22 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "warmup >= 0 et runs >= 1 requis")
 		return
 	}
+
+	// Normalize scale labels (e.g. "100K", "1M", "10M") into canonical decimal uint64 strings.
+	normalizedScales := make([]string, len(req.Scales))
+	var maxScaleN uint64
+	for i, rawScale := range req.Scales {
+		n, canonical, sErr := preflight.ParseBenchmarkScale(rawScale)
+		if sErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, sErr.Error())
+			return
+		}
+		normalizedScales[i] = canonical
+		if n > maxScaleN {
+			maxScaleN = n
+		}
+	}
+	req.Scales = normalizedScales
 
 	hasColab := req.FibGPU != nil && req.FibGPU.Colab != nil
 	for _, t := range req.Targets {
@@ -389,20 +416,9 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Discovery != nil {
 		benchCheck = preflight.EvaluateBenchmark(benchIn, s.deps.Discovery.Snapshot(), cfg, cumCU)
 	} else {
-		var maxN uint64
-		for _, sc := range req.Scales {
-			n, err := preflight.ParseUint64Strict(sc)
-			if err != nil {
-				writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
-				return
-			}
-			if n > maxN {
-				maxN = n
-			}
-		}
 		benchCheck = preflight.EvaluateStatic(config.RunRequest{
 			Mode:             "single",
-			N:                config.FormatUint64Decimal(maxN),
+			N:                config.FormatUint64Decimal(maxScaleN),
 			Targets:          req.Targets,
 			Format:           req.Format,
 			Precision:        req.Precision,
@@ -484,14 +500,18 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	envProv := s.buildEnvProvenance(req.GitCommit, req.GitDirty)
+	req.EnvProvenance = config.CloneEnvProvenance(envProv)
+
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitBenchmarkWithColab(
 		config.JobRecord{
-			ID:        jobID,
-			Kind:      config.JobKindBench,
-			GitCommit: req.GitCommit,
-			GitDirty:  req.GitDirty,
-			Request:   req,
+			ID:            jobID,
+			Kind:          config.JobKindBench,
+			GitCommit:     req.GitCommit,
+			GitDirty:      req.GitDirty,
+			EnvProvenance: envProv,
+			Request:       req,
 		},
 		req,
 		execFn,
@@ -524,6 +544,31 @@ func (s *Server) lookupJob(id string) (config.JobRecord, bool) {
 		}
 	}
 	return config.JobRecord{}, false
+}
+
+func (s *Server) buildEnvProvenance(gitCommit string, gitDirty bool) *config.EnvProvenance {
+	var snap discovery.EnvSnapshot
+	if s.deps.Discovery != nil {
+		snap = s.deps.Discovery.Snapshot()
+	}
+	return discovery.BuildEnvProvenance(snap, gitCommit, gitDirty)
+}
+
+func (s *Server) loadCampaignMap() map[string]config.BenchmarkCampaignResult {
+	if s.deps.Store == nil {
+		return nil
+	}
+	campaigns, err := s.deps.Store.ListCampaigns(store.MaxHistoryLimit)
+	if err != nil || len(campaigns) == 0 {
+		return nil
+	}
+	out := make(map[string]config.BenchmarkCampaignResult, len(campaigns))
+	for _, c := range campaigns {
+		if c.JobID != "" {
+			out[c.JobID] = c
+		}
+	}
+	return out
 }
 
 func (s *Server) resolveRepoRoot() string {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,9 @@ type EnvSnapshot struct {
 	Probing            bool              `json:"probing"`
 	HostOS             string            `json:"host_os"`
 	HostArch           string            `json:"host_arch"`
+	CPUModel           string            `json:"cpu_model,omitempty"`
+	CPUCores           int               `json:"cpu_cores,omitempty"`
+	RAMGiB             float64           `json:"ram_gib,omitempty"`
 	WSLReady           bool              `json:"wsl_ready"`
 	WSLMemAvailBytes   string            `json:"wsl_mem_avail_bytes,omitempty"` // uint64 ASCII
 	GPU                *GPUStaticInfo    `json:"gpu,omitempty"`
@@ -106,6 +110,14 @@ func NewServiceWithDeps(repoRoot, goos, goarch string, runCmd CommandRunner, loo
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	var cpuModel string
+	var cpuCores int
+	var ramGiB float64
+	if goos == runtime.GOOS {
+		cpuModel, cpuCores, ramGiB = probeHostHardware()
+	} else {
+		cpuCores = runtime.NumCPU()
+	}
 	return &Service{
 		repoRoot: repoRoot,
 		goos:     goos,
@@ -116,6 +128,9 @@ func NewServiceWithDeps(repoRoot, goos, goarch string, runCmd CommandRunner, loo
 			Probing:  true,
 			HostOS:   goos,
 			HostArch: goarch,
+			CPUModel: cpuModel,
+			CPUCores: cpuCores,
+			RAMGiB:   ramGiB,
 		},
 		binaries: make(map[runner.TargetID]string),
 	}
@@ -160,6 +175,61 @@ func (s *Service) Snapshot() EnvSnapshot {
 		snap.GPU = &g
 	}
 	return snap
+}
+
+// BuildEnvProvenance derives a reproducible 0-CU EnvProvenance record purely from a
+// cached EnvSnapshot and Git HEAD metadata, performing zero blocking or remote probes.
+func BuildEnvProvenance(snap EnvSnapshot, gitCommit string, gitDirty bool) *config.EnvProvenance {
+	hostOS := snap.HostOS
+	if hostOS == "" {
+		hostOS = runtime.GOOS
+	}
+	hostArch := snap.HostArch
+	if hostArch == "" {
+		hostArch = runtime.GOARCH
+	}
+	cpuCores := snap.CPUCores
+	if cpuCores <= 0 {
+		cpuCores = runtime.NumCPU()
+	}
+
+	prov := &config.EnvProvenance{
+		HostOS:    hostOS,
+		HostArch:  hostArch,
+		CPUModel:  snap.CPUModel,
+		CPUCores:  cpuCores,
+		RAMGiB:    snap.RAMGiB,
+		GitCommit: gitCommit,
+		GitDirty:  gitDirty,
+	}
+
+	if snap.GPU != nil {
+		prov.GPUName = snap.GPU.Name
+		prov.GPUVRAMMiB = snap.GPU.VRAMTotalMiB
+	}
+
+	var stale []string
+	for _, ts := range snap.Targets {
+		if ts.State == StateStale && ts.Info.ID != "" {
+			stale = append(stale, string(ts.Info.ID))
+		}
+	}
+	if len(stale) > 0 {
+		slices.Sort(stale)
+		prov.StaleTargets = stale
+	}
+
+	toolchains := make(map[string]string)
+	for _, tc := range snap.Toolchains {
+		if tc.Available && tc.Name != "" && tc.Version != "" {
+			toolchains[tc.Name] = tc.Version
+		}
+	}
+	if len(toolchains) > 0 {
+		prov.Toolchains = toolchains
+	}
+
+	return prov
 }
 
 // SetColabEnabled updates the displayed opt-in flag in the cached snapshot (0 CU).
@@ -208,10 +278,22 @@ func (s *Service) Refresh(ctx context.Context) EnvSnapshot {
 	colabEnabled := s.snapshot.ColabEnabled
 	s.mu.RUnlock()
 
+	var cpuModel string
+	var cpuCores int
+	var ramGiB float64
+	if s.goos == runtime.GOOS {
+		cpuModel, cpuCores, ramGiB = probeHostHardware()
+	} else {
+		cpuCores = runtime.NumCPU()
+	}
+
 	snap := EnvSnapshot{
 		Probing:      false,
 		HostOS:       s.goos,
 		HostArch:     s.goarch,
+		CPUModel:     cpuModel,
+		CPUCores:     cpuCores,
+		RAMGiB:       ramGiB,
 		ColabEnabled: colabEnabled,
 		ProbedAt:     time.Now().UTC(),
 	}

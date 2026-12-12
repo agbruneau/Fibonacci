@@ -131,6 +131,9 @@ func TestFibCPUAdapterSlogComputeMSAndArgs(t *testing.T) {
 	if res.Proof == nil || !res.Proof.Verified || !res.Proof.BinetOK || res.Proof.ChallengePrimesCount != 8 {
 		t.Errorf("unexpected proof: %+v", res.Proof)
 	}
+	if res.IndicatorsO1 == nil || res.IndicatorsO1.EstimatedDigits != 2 || res.IndicatorsO1.DoublingSteps != 4 || res.IndicatorsO1.NMod3Even {
+		t.Errorf("unexpected IndicatorsO1 on FibCPU Execute(10): %+v", res.IndicatorsO1)
+	}
 	if res.ExportFileID == "" {
 		t.Error("expected ExportFileID to be set")
 	}

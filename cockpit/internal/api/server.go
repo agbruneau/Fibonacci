@@ -60,6 +60,7 @@ type IdentitiesCheckRequest struct {
 	N                   string   `json:"n"`
 	Identities          []string `json:"identities"`
 	Targets             []string `json:"targets"`
+	Multiplier          uint64   `json:"multiplier,omitempty"`
 	AllowLargeTmpExport bool     `json:"allow_large_tmp_export,omitempty"`
 }
 

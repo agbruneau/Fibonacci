@@ -57,9 +57,10 @@ func (s *Server) handlePostFibCPUCalibrate(w http.ResponseWriter, r *http.Reques
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
 		config.JobRecord{
-			ID:      jobID,
-			Kind:    config.JobKindCalibrate,
-			Request: req,
+			ID:            jobID,
+			Kind:          config.JobKindCalibrate,
+			EnvProvenance: s.buildEnvProvenance("", false),
+			Request:       req,
 		},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
 		scheduler.GenericJobOptions{IsBenchmark: true},
@@ -134,7 +135,7 @@ func (s *Server) handlePostFibPolyBench(w http.ResponseWriter, r *http.Request) 
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindBench, Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindBench, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
 		scheduler.GenericJobOptions{IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
@@ -194,7 +195,7 @@ func (s *Server) handlePostFibPolyDifferentiel(w http.ResponseWriter, r *http.Re
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJob(
-		config.JobRecord{ID: jobID, Kind: config.JobKindDifferentiel, Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindDifferentiel, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		scheduler.LockSet{CPUSlots: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.FibPolyRunner.RunDifferentiel(ctx, h.ID, req, h.Sink)
@@ -237,7 +238,7 @@ func (s *Server) handlePostFibPolyEchelle(w http.ResponseWriter, r *http.Request
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindEchelle, Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindEchelle, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		scheduler.LockSet{HeavyRAM: true, CPUSlots: true},
 		scheduler.GenericJobOptions{IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
@@ -296,7 +297,7 @@ func (s *Server) handlePostSuitesRun(w http.ResponseWriter, r *http.Request) {
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJob(
-		config.JobRecord{ID: jobID, Kind: config.JobKindSuite, Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindSuite, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			rec, runErr := s.deps.Suites.RunSuite(ctx, h.ID, req, h.Sink)
@@ -333,6 +334,11 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "identities et targets sont requis")
 		return
 	}
+	if req.Multiplier != 0 && (req.Multiplier < 2 || req.Multiplier > 100) {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
+			fmt.Sprintf("multiplier invalide %d (attendu 0 pour défaut 2, ou entier dans [2, 100])", req.Multiplier))
+		return
+	}
 	for _, rawTarget := range req.Targets {
 		tid := runner.TargetID(strings.TrimSpace(rawTarget))
 		if !config.IsKnownTarget(tid) {
@@ -358,7 +364,7 @@ func (s *Server) handlePostIdentitiesCheck(w http.ResponseWriter, r *http.Reques
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJob(
-		config.JobRecord{ID: jobID, Kind: config.JobKindIdentities, Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindIdentities, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			out, runErr := s.deps.IdentitiesRunner.RunCheck(ctx, h.ID, req, h.Sink)

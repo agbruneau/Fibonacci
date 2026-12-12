@@ -332,6 +332,7 @@ func (a *Adapter) executeSingle(
 		}
 	}
 
+	config.AttachIndicatorsO1(&res, req.N)
 	return res
 }
 

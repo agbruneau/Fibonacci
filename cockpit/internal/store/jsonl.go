@@ -1578,12 +1578,14 @@ func cloneJobRecord(job config.JobRecord) config.JobRecord {
 				pf := *r.ProfileFiles
 				rc.ProfileFiles = &pf
 			}
+			rc.IndicatorsO1 = config.CloneIndicatorsO1(r.IndicatorsO1)
 			if r.SuggestedActions != nil {
 				rc.SuggestedActions = slices.Clone(r.SuggestedActions)
 			}
 			cp.Results[i] = rc
 		}
 	}
+	cp.EnvProvenance = config.CloneEnvProvenance(job.EnvProvenance)
 	if job.ExtraResult != nil {
 		cp.ExtraResult = slices.Clone(job.ExtraResult)
 	}
@@ -1605,10 +1607,24 @@ func cloneJobRecord(job config.JobRecord) config.JobRecord {
 
 func cloneCampaign(c config.BenchmarkCampaignResult) config.BenchmarkCampaignResult {
 	cp := c
+	cp.EnvProvenance = config.CloneEnvProvenance(c.EnvProvenance)
 	if c.Scales != nil {
 		cp.Scales = make([]config.BenchmarkScaleResult, len(c.Scales))
 		for i, sc := range c.Scales {
 			scCopy := sc
+			if sc.Parity != nil {
+				p := *sc.Parity
+				if sc.Parity.DivergentGroups != nil {
+					p.DivergentGroups = make([]config.DivergentGroup, len(sc.Parity.DivergentGroups))
+					for k, g := range sc.Parity.DivergentGroups {
+						p.DivergentGroups[k] = config.DivergentGroup{
+							Value:   g.Value,
+							Targets: slices.Clone(g.Targets),
+						}
+					}
+				}
+				scCopy.Parity = &p
+			}
 			if sc.Entries != nil {
 				scCopy.Entries = make([]config.BenchmarkEntryResult, len(sc.Entries))
 				for j, e := range sc.Entries {

@@ -922,6 +922,7 @@ func (a *Adapter) Execute(
 		res.Status = config.JobStateSucceeded
 	}
 
+	config.AttachIndicatorsO1(&res, req.N)
 	return res
 }
 

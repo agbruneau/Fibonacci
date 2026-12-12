@@ -13,6 +13,7 @@ import (
 
 // BenchmarkRequest configures a serial multi-scale benchmark campaign (FR-BENCH-01, FR-BENCH-02).
 type BenchmarkRequest struct {
+	Preset           string                 `json:"preset,omitempty"`
 	Scales           []string               `json:"scales"`
 	Targets          []runner.TargetID      `json:"targets"`
 	Warmup           int                    `json:"warmup"`
@@ -23,6 +24,7 @@ type BenchmarkRequest struct {
 	OverrideWarnings bool                   `json:"override_warnings,omitempty"`
 	GitCommit        string                 `json:"git_commit,omitempty"`
 	GitDirty         bool                   `json:"git_dirty,omitempty"`
+	EnvProvenance    *config.EnvProvenance  `json:"env_provenance,omitempty"`
 	FibCPU           *config.FibCPUOptions  `json:"fibcpu,omitempty"`
 	FibPoly          *config.FibPolyOptions `json:"fibpoly,omitempty"`
 	FibGPU           *config.FibGPUOptions  `json:"fibgpu,omitempty"`
@@ -128,13 +130,14 @@ func RunBenchmarkCampaignWithColab(
 	}
 
 	campaign := config.BenchmarkCampaignResult{
-		JobID:     jobID,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		GitCommit: req.GitCommit,
-		GitDirty:  req.GitDirty,
-		Warmup:    req.Warmup,
-		Runs:      req.Runs,
-		Scales:    make([]config.BenchmarkScaleResult, len(req.Scales)),
+		JobID:         jobID,
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
+		GitCommit:     req.GitCommit,
+		GitDirty:      req.GitDirty,
+		EnvProvenance: config.CloneEnvProvenance(req.EnvProvenance),
+		Warmup:        req.Warmup,
+		Runs:          req.Runs,
+		Scales:        make([]config.BenchmarkScaleResult, len(req.Scales)),
 	}
 	scaleIdx := make(map[string]int, len(req.Scales))
 	for i, scaleN := range req.Scales {
@@ -160,7 +163,12 @@ func RunBenchmarkCampaignWithColab(
 
 	// 1. Run per-iteration local targets (or fallback targets when colabBench is nil),
 	// accumulating CUDelta across BOTH warmup and measured runs.
+	parityMode := "sha256"
+	if format == "sci" {
+		parityMode = "sci"
+	}
 	for i, scaleN := range req.Scales {
+		scaleReps := make([]config.TargetExecutionResult, 0, len(localTargets))
 		for _, target := range localTargets {
 			runReq := config.RunRequest{
 				Mode:             "single",
@@ -207,6 +215,7 @@ func RunBenchmarkCampaignWithColab(
 			wallSamples := make([]float64, 0, req.Runs)
 			var binaryStale bool
 			var includesIO bool
+			var lastMeasured config.TargetExecutionResult
 
 			for r := 1; r <= req.Runs; r++ {
 				if err := ctx.Err(); err != nil {
@@ -230,6 +239,7 @@ func RunBenchmarkCampaignWithColab(
 				if res.Status != "succeeded" {
 					return campaign, totalCU, fmt.Errorf("benchmark run %d/%d failed on %s N=%s: %s (%s)", r, req.Runs, target, scaleN, res.Status, res.ErrorMessage)
 				}
+				lastMeasured = res
 				if res.ComputeMS != nil {
 					computeSamples = append(computeSamples, *res.ComputeMS)
 				}
@@ -240,6 +250,10 @@ func RunBenchmarkCampaignWithColab(
 				if res.ComputeMSIncludesIO {
 					includesIO = true
 				}
+			}
+
+			if lastMeasured.Status == "succeeded" {
+				scaleReps = append(scaleReps, lastMeasured)
 			}
 
 			entry := config.BenchmarkEntryResult{
@@ -254,6 +268,11 @@ func RunBenchmarkCampaignWithColab(
 				entry.ComputeMS = &stats
 			}
 			campaign.Scales[i].Entries = append(campaign.Scales[i].Entries, entry)
+		}
+		if len(scaleReps) >= 2 {
+			if p := EvaluateParity(scaleReps, parityMode); p != nil && p.Evaluated {
+				campaign.Scales[i].Parity = p
+			}
 		}
 	}
 
@@ -352,6 +371,12 @@ func (s *Scheduler) SubmitBenchmarkWithColab(
 		IsColab:     hasColab,
 	}
 
+	if req.EnvProvenance == nil && job.EnvProvenance != nil {
+		req.EnvProvenance = config.CloneEnvProvenance(job.EnvProvenance)
+	} else if job.EnvProvenance == nil && req.EnvProvenance != nil {
+		job.EnvProvenance = config.CloneEnvProvenance(req.EnvProvenance)
+	}
+
 	return s.submitInternal(job, locks, false, hasCUDA, hasFlint, opts, func(ctx context.Context, h *JobHandle) error {
 		campaign, totalCU, err := RunBenchmarkCampaignWithColab(ctx, h.ID, req, exec, colabBench, h.Sink)
 		if err != nil {
@@ -360,7 +385,9 @@ func (s *Scheduler) SubmitBenchmarkWithColab(
 			}
 			return err
 		}
-		h.SetResults(nil, nil, totalCU)
+		campaignParity := aggregateCampaignParity(campaign)
+		h.SetExtraResult(config.ExtraKindBenchmarkCampaign, campaign)
+		h.SetResults(nil, campaignParity, totalCU)
 		if s.store != nil {
 			if saveErr := s.store.SaveCampaign(campaign); saveErr != nil {
 				return saveErr
@@ -368,4 +395,43 @@ func (s *Scheduler) SubmitBenchmarkWithColab(
 		}
 		return nil
 	})
+}
+
+func aggregateCampaignParity(campaign config.BenchmarkCampaignResult) *config.ParityResult {
+	var (
+		evaluated bool
+		unanimous = true
+		mode      string
+		lastVal   string
+		divergent []config.DivergentGroup
+	)
+	for _, sc := range campaign.Scales {
+		if sc.Parity == nil || !sc.Parity.Evaluated {
+			continue
+		}
+		evaluated = true
+		if mode == "" {
+			mode = sc.Parity.Mode
+		}
+		if sc.Parity.Unanimous {
+			if sc.Parity.Value != "" {
+				lastVal = sc.Parity.Value
+			}
+		} else {
+			unanimous = false
+			if len(divergent) == 0 && len(sc.Parity.DivergentGroups) > 0 {
+				divergent = append([]config.DivergentGroup(nil), sc.Parity.DivergentGroups...)
+			}
+		}
+	}
+	if !evaluated {
+		return nil
+	}
+	return &config.ParityResult{
+		Evaluated:       true,
+		Mode:            mode,
+		Unanimous:       unanimous,
+		Value:           lastVal,
+		DivergentGroups: divergent,
+	}
 }

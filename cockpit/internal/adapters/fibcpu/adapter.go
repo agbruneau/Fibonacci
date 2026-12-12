@@ -376,6 +376,7 @@ func (a *Adapter) Execute(
 		res.Sci = sciOut
 	}
 
+	config.AttachIndicatorsO1(&res, req.N)
 	return res
 }
 

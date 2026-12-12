@@ -577,6 +577,7 @@ func (b *identitiesBridge) RunCheck(ctx context.Context, jobID string, req api.I
 			res, err := b.adapter.Check(ctx, jobID, identities.IdentityRequest{
 				Identity:         name,
 				N:                req.N,
+				Multiplier:       req.Multiplier,
 				Targets:          targets,
 				AllowLargeFibGPU: req.AllowLargeTmpExport,
 			}, sink)

@@ -113,5 +113,5 @@ func (s *Server) handleExportHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "history."+format))
 	w.WriteHeader(http.StatusOK)
-	_ = store.ExportHistory(w, jobs, format)
+	_ = store.ExportHistoryWithCampaigns(w, jobs, s.loadCampaignMap(), format)
 }

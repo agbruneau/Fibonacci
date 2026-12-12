@@ -2,10 +2,12 @@ package preflight
 
 import (
 	"fmt"
+	"math/bits"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
@@ -17,10 +19,65 @@ const MaxPolyTermN uint64 = 10_000_000_000
 
 var (
 	reStrictUint64 = regexp.MustCompile(`^[0-9]+$`)
+	reBenchScale   = regexp.MustCompile(`^(?i)([0-9]+)([KMB])$`)
 	reMemoryLimit  = regexp.MustCompile(`^(?i)([0-9]+)([KMGT])?$`)
 	reSessionName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	reGitRefChars  = regexp.MustCompile(`^[A-Za-z0-9._/@~^-]{1,128}$`)
 )
+
+// ParseBenchmarkScale parses a benchmark scale accepting either a strict decimal uint64
+// ("100000", "1000000") or a short decimal suffix K/M/B ("100K", "1M", "10M", "1B", "10B"),
+// returning both the uint64 value and its canonical decimal ASCII string.
+func ParseBenchmarkScale(raw string) (uint64, string, error) {
+	if reStrictUint64.MatchString(raw) {
+		v, err := ParseUint64Strict(raw)
+		if err != nil {
+			return 0, "", err
+		}
+		return v, config.FormatUint64Decimal(v), nil
+	}
+	m := reBenchScale.FindStringSubmatch(raw)
+	if len(m) != 3 {
+		return 0, "", fmt.Errorf("échelle benchmark invalide %q (attendu entier positif ou suffixe K/M/B, ex. 100K, 1M, 10M)", raw)
+	}
+	base, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		return 0, "", fmt.Errorf("dépassement uint64 pour %q: %w", raw, err)
+	}
+	var mult uint64
+	switch strings.ToUpper(m[2]) {
+	case "K":
+		mult = 1_000
+	case "M":
+		mult = 1_000_000
+	case "B":
+		mult = 1_000_000_000
+	default:
+		return 0, "", fmt.Errorf("suffixe d'échelle invalide %q", m[2])
+	}
+	hi, val := bits.Mul64(base, mult)
+	if hi != 0 {
+		return 0, "", fmt.Errorf("dépassement uint64 pour l'échelle %q", raw)
+	}
+	return val, config.FormatUint64Decimal(val), nil
+}
+
+// ExpandBenchmarkPreset resolves a named benchmark scale preset ("choc", "standard", "high", "extreme")
+// into its canonical decimal ASCII scale list.
+func ExpandBenchmarkPreset(preset string) ([]string, error) {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "choc":
+		return []string{"100000", "1000000", "10000000"}, nil
+	case "standard":
+		return []string{"1000000", "10000000"}, nil
+	case "high":
+		return []string{"100000000", "1000000000"}, nil
+	case "extreme":
+		return []string{"1000000000", "10000000000"}, nil
+	default:
+		return nil, fmt.Errorf("préréglage benchmark inconnu %q (attendu choc, standard, high ou extreme)", preset)
+	}
+}
 
 // ParseUint64Strict parses an unsigned base-10 integer matching ^[0-9]+$ (SEC-VAL-01).
 func ParseUint64Strict(raw string) (uint64, error) {

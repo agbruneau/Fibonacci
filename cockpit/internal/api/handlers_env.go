@@ -307,9 +307,10 @@ func (s *Server) handlePostBuilds(w http.ResponseWriter, r *http.Request) {
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitBuild(
 		config.JobRecord{
-			ID:      jobID,
-			Kind:    config.JobKindBuild,
-			Request: req,
+			ID:            jobID,
+			Kind:          config.JobKindBuild,
+			EnvProvenance: s.buildEnvProvenance("", false),
+			Request:       req,
 		},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
 			results := make([]config.TargetExecutionResult, 0, len(specs))

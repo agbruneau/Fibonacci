@@ -288,6 +288,7 @@ func (s *Scheduler) SubmitRun(
 					continue
 				}
 				res := exec(ctx, h.ID, req, target, h.Sink)
+				config.AttachIndicatorsO1(&res, req.N)
 				results[i] = res
 				h.Sink.Publish(h.ID, "target.completed", res)
 			}
@@ -310,6 +311,7 @@ func (s *Scheduler) SubmitRun(
 						return
 					}
 					res := exec(ctx, h.ID, req, tgt, h.Sink)
+					config.AttachIndicatorsO1(&res, req.N)
 					results[idx] = res
 					h.Sink.Publish(h.ID, "target.completed", res)
 				}(i, target)
@@ -679,10 +681,12 @@ func (s *Scheduler) trimRecentLocked(maxKeep int) {
 
 func cloneJobRecord(r config.JobRecord) config.JobRecord {
 	cp := r
+	cp.EnvProvenance = config.CloneEnvProvenance(r.EnvProvenance)
 	if r.Results != nil {
 		cp.Results = make([]config.TargetExecutionResult, len(r.Results))
 		for i, res := range r.Results {
 			rc := res
+			rc.IndicatorsO1 = config.CloneIndicatorsO1(res.IndicatorsO1)
 			if res.SuggestedActions != nil {
 				rc.SuggestedActions = slices.Clone(res.SuggestedActions)
 			}

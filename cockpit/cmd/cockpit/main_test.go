@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/identities"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/api"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
+	"github.com/agbruneau/Fibonacci/tests/fibc"
 	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
@@ -454,5 +458,55 @@ func TestGracefulShutdownUnder1sWithActiveSSEStreams(t *testing.T) {
 	}
 	if elapsed >= time.Second {
 		t.Fatalf("graceful shutdown with 2 open SSE streams took %v, want < 1s", elapsed)
+	}
+}
+
+func TestIdentitiesBridgeForwardsMultiplier(t *testing.T) {
+	t.Parallel()
+
+	var requestedNs []uint64
+	fetcher := func(_ context.Context, target runner.TargetID, n uint64, _ bool) (identities.TermData, error) {
+		requestedNs = append(requestedNs, n)
+		// Compute F(n) iteratively for small n.
+		a, b := big.NewInt(0), big.NewInt(1)
+		for range n {
+			next := new(big.Int).Add(a, b)
+			a, b = b, next
+		}
+		var buf bytes.Buffer
+		if err := fibc.EncodeFrame(&buf, n, a); err != nil {
+			return identities.TermData{}, err
+		}
+		_, val, sum, err := fibc.ReadBigInt(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			return identities.TermData{}, err
+		}
+		return identities.TermData{
+			N:        n,
+			TargetID: target,
+			Summary:  sum,
+			Exact:    val,
+		}, nil
+	}
+
+	bridge := &identitiesBridge{adapter: identities.NewAdapterWithFetcher(nil, nil, fetcher)}
+	out, err := bridge.RunCheck(context.Background(), "job-mult", api.IdentitiesCheckRequest{
+		N:          "7",
+		Identities: []string{identities.IdentityDivisibility},
+		Targets:    []string{string(runner.FibCPUFast), string(runner.PolyGo)},
+		Multiplier: 5,
+	}, nil)
+	if err != nil {
+		t.Fatalf("RunCheck(multiplier=5): %v", err)
+	}
+	resList, ok := out.([]identities.IdentityResult)
+	if !ok || len(resList) != 1 || !resList[0].OK {
+		t.Fatalf("unexpected RunCheck result: %#v", out)
+	}
+	if len(requestedNs) != 2 || requestedNs[0] != 7 || requestedNs[1] != 35 {
+		t.Fatalf("expected terms [7, 35] for n=7 m=5, got %v", requestedNs)
+	}
+	if !strings.Contains(resList[0].Detail, "m=5") {
+		t.Fatalf("expected detail mentioning m=5, got %q", resList[0].Detail)
 	}
 }

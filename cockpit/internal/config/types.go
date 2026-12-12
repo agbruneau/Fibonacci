@@ -187,11 +187,12 @@ const (
 // ExtraKind constants discriminate structured payloads stored on JobRecord.ExtraResult
 // and emitted via SSE event "expert.completed".
 const (
-	ExtraKindFibPolyBench = "fibpoly_bench"
-	ExtraKindDifferentiel = "differentiel"
-	ExtraKindEchelle      = "echelle"
-	ExtraKindIdentities   = "identities"
-	ExtraKindFibcVerify   = "fibc_verify"
+	ExtraKindFibPolyBench      = "fibpoly_bench"
+	ExtraKindDifferentiel      = "differentiel"
+	ExtraKindEchelle           = "echelle"
+	ExtraKindIdentities        = "identities"
+	ExtraKindFibcVerify        = "fibc_verify"
+	ExtraKindBenchmarkCampaign = "benchmark_campaign"
 )
 
 // Job state constants matching the 11-state job machine (PRD §4.6B, §7.2).
@@ -298,6 +299,61 @@ type ProfileFiles struct {
 	Mem string `json:"mem,omitempty"`
 }
 
+// EnvProvenance captures the cached host hardware, toolchain, git, and binary freshness
+// snapshot attached to jobs and benchmark campaigns for reproducible exports (0 CU).
+type EnvProvenance struct {
+	HostOS       string            `json:"host_os,omitempty"`
+	HostArch     string            `json:"host_arch,omitempty"`
+	CPUModel     string            `json:"cpu_model,omitempty"`
+	CPUCores     int               `json:"cpu_cores,omitempty"`
+	RAMGiB       float64           `json:"ram_gib,omitempty"`
+	GPUName      string            `json:"gpu_name,omitempty"`
+	GPUVRAMMiB   int               `json:"gpu_vram_mib,omitempty"`
+	GitCommit    string            `json:"git_commit,omitempty"`
+	GitDirty     bool              `json:"git_dirty,omitempty"`
+	StaleTargets []string          `json:"stale_targets,omitempty"`
+	Toolchains   map[string]string `json:"toolchains,omitempty"`
+}
+
+// CloneEnvProvenance returns a deep copy of p (or nil when p is nil).
+func CloneEnvProvenance(p *EnvProvenance) *EnvProvenance {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.StaleTargets != nil {
+		cp.StaleTargets = append([]string(nil), p.StaleTargets...)
+	}
+	if p.Toolchains != nil {
+		cp.Toolchains = make(map[string]string, len(p.Toolchains))
+		for k, v := range p.Toolchains {
+			cp.Toolchains[k] = v
+		}
+	}
+	return &cp
+}
+
+// IndicatorsO1 holds O(1) mathematical and throughput metrics derived from
+// (n, bitlen, compute_ms) using exact Q64 arithmetic without base-10 conversion.
+type IndicatorsO1 struct {
+	EstimatedDigits      uint64  `json:"estimated_digits"`
+	GoldenRatioDeviation float64 `json:"golden_ratio_deviation"`
+	NMod3Even            bool    `json:"n_mod_3_even"`
+	DoublingSteps        int     `json:"doubling_steps"`
+	BitsPerSec           float64 `json:"bits_per_sec"`
+	DigitsPerSec         float64 `json:"digits_per_sec"`
+	StepsPerSec          float64 `json:"steps_per_sec"`
+}
+
+// CloneIndicatorsO1 returns a shallow copy of ind (or nil when ind is nil).
+func CloneIndicatorsO1(ind *IndicatorsO1) *IndicatorsO1 {
+	if ind == nil {
+		return nil
+	}
+	cp := *ind
+	return &cp
+}
+
 // TargetExecutionResult captures the outcome of executing one target inside a job (PRD §7.2).
 // All uint64 values are encoded as decimal ASCII strings to preserve precision beyond 2^53-1.
 type TargetExecutionResult struct {
@@ -323,6 +379,7 @@ type TargetExecutionResult struct {
 	LastFramePreview    *FramePreview   `json:"last_frame_preview,omitempty"`
 	MaxROE              *float64        `json:"max_roe,omitempty"`
 	Proof               *ProofSummary   `json:"proof,omitempty"`
+	IndicatorsO1        *IndicatorsO1   `json:"indicators_o1,omitempty"`
 	CUDelta             float64         `json:"cu_delta"`
 	MaxSupportedN       string          `json:"max_supported_n,omitempty"` // uint64 decimal ASCII (cuda-ntt OOM only)
 	ExportFileID        string          `json:"export_file_id,omitempty"`
@@ -348,20 +405,21 @@ type ParityResult struct {
 
 // JobRecord is the persisted and API representation of a cockpit job (PRD §7.2).
 type JobRecord struct {
-	ID           string                  `json:"id"` // UUIDv7
-	Kind         string                  `json:"kind"`
-	State        string                  `json:"state"`
-	CreatedAt    string                  `json:"created_at"` // RFC3339 UTC
-	StartedAt    string                  `json:"started_at,omitempty"`
-	FinishedAt   string                  `json:"finished_at,omitempty"`
-	GitCommit    string                  `json:"git_commit,omitempty"`
-	GitDirty     bool                    `json:"git_dirty,omitempty"`
-	Request      any                     `json:"request"`
-	Results      []TargetExecutionResult `json:"results"`
-	Parity       *ParityResult           `json:"parity,omitempty"`
-	TotalCUDelta float64                 `json:"total_cu_delta"`
-	ExtraKind    string                  `json:"extra_kind,omitempty"`
-	ExtraResult  json.RawMessage         `json:"extra_result,omitempty"`
+	ID            string                  `json:"id"` // UUIDv7
+	Kind          string                  `json:"kind"`
+	State         string                  `json:"state"`
+	CreatedAt     string                  `json:"created_at"` // RFC3339 UTC
+	StartedAt     string                  `json:"started_at,omitempty"`
+	FinishedAt    string                  `json:"finished_at,omitempty"`
+	GitCommit     string                  `json:"git_commit,omitempty"`
+	GitDirty      bool                    `json:"git_dirty,omitempty"`
+	EnvProvenance *EnvProvenance          `json:"env_provenance,omitempty"`
+	Request       any                     `json:"request"`
+	Results       []TargetExecutionResult `json:"results"`
+	Parity        *ParityResult           `json:"parity,omitempty"`
+	TotalCUDelta  float64                 `json:"total_cu_delta"`
+	ExtraKind     string                  `json:"extra_kind,omitempty"`
+	ExtraResult   json.RawMessage         `json:"extra_result,omitempty"`
 }
 
 // BinetBoundsDTO holds uint64 bit-length bounds as decimal ASCII strings (PRD §7.2).
@@ -430,17 +488,19 @@ type BenchmarkEntryResult struct {
 type BenchmarkScaleResult struct {
 	N       string                 `json:"n"` // uint64 decimal ASCII
 	Entries []BenchmarkEntryResult `json:"entries"`
+	Parity  *ParityResult          `json:"parity,omitempty"`
 }
 
 // BenchmarkCampaignResult is the persisted and REST summary of a multi-scale benchmark campaign (PRD §7.2).
 type BenchmarkCampaignResult struct {
-	JobID     string                 `json:"job_id"`
-	CreatedAt string                 `json:"created_at,omitempty"`
-	GitCommit string                 `json:"git_commit"`
-	GitDirty  bool                   `json:"git_dirty"`
-	Warmup    int                    `json:"warmup"`
-	Runs      int                    `json:"runs"`
-	Scales    []BenchmarkScaleResult `json:"scales"`
+	JobID         string                 `json:"job_id"`
+	CreatedAt     string                 `json:"created_at,omitempty"`
+	GitCommit     string                 `json:"git_commit"`
+	GitDirty      bool                   `json:"git_dirty"`
+	EnvProvenance *EnvProvenance         `json:"env_provenance,omitempty"`
+	Warmup        int                    `json:"warmup"`
+	Runs          int                    `json:"runs"`
+	Scales        []BenchmarkScaleResult `json:"scales"`
 }
 
 // FormatUint64Decimal encodes a uint64 as a base-10 ASCII string for JSON DTOs (Q24).

@@ -59,7 +59,7 @@ func EvaluateBenchmark(
 	}
 	var maxN uint64
 	for _, raw := range in.Scales {
-		n, err := ParseUint64Strict(raw)
+		n, _, err := ParseBenchmarkScale(raw)
 		if err != nil {
 			return reject(http.StatusUnprocessableEntity, config.ErrUsage, "scales",
 				fmt.Sprintf("échelle N invalide %q : %v", raw, err))

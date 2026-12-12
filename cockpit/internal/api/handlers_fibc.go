@@ -301,9 +301,10 @@ func (s *Server) handlePostFibcVerify(w http.ResponseWriter, r *http.Request) {
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJob(
 		config.JobRecord{
-			ID:      jobID,
-			Kind:    config.JobKindVerify,
-			Request: req,
+			ID:            jobID,
+			Kind:          config.JobKindVerify,
+			EnvProvenance: s.buildEnvProvenance("", false),
+			Request:       req,
 		},
 		scheduler.LockSet{CPUSlots: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
