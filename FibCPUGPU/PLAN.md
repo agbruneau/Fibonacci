@@ -704,11 +704,11 @@ Tout retour arrière s'opère sans `git reset --hard` ni `force push` sur l'hist
 | **`T02`** Formats `"FIBC"`/`"FIBS"`/`"FIBM"`, `39` premiers, `verify` | `J0` | `0 CU` | `DONE` | `oracle_test`, `fibc_test`, `FM-05` | `0104b20` |
 | **`T03`** `sysinfo`, gardes $\Theta(N^2)$/`FAT32`, IPC v3 (`--ipc-out`), `doctor` | `J0` | `0 CU` | `DONE` | `sysinfo_test`, `protocol_test`, `FM-04`, `FM-06` | `4e01440` |
 | **`GATE-J0`** Clôture socle Go & contrats | `J0` | `0 CU` | `DONE` | `FM-01`–`FM-06` + revue `IA-R3` (`90,9 %` Win / `90,3 %` WSL2) | `93925c7` |
-| **`T04`** `engines/common` (`10` hpp), `build-cpu.ps1`, `SB→KA→T3`, `L1-Tiled` | `J1` | `0 CU` | `PENDING` | `check-wsl.sh`, banc `1B >= 3 500 t/s`, `FM-07`, `FM-08` | — |
-| **`T05`** `stride` 4 régimes, `REV-14`, `ntt_cpu_3p64`, `FM-09` CLI | `J1` | `0 CU` | `PENDING` | `test_stride_cache`, `FM-09` (`step_ms`), `FM-10` | — |
-| **`T06`** `sci-stream` `P=1..34`, 3-hash, `"FIBS"`/`"FIBM"`, `stream` CPU | `J1` | `0 CU` | `PENDING` | `0/214 244` écarts, `FM-11`, `FM-14`, `FM-15` | — |
-| **`T07`** `stream` GPU CUDA (`BlockAdd`/`Leapfrog Q^32`) + audit `J1` | `J1` | `0 CU` | `PENDING` | `docs/audits/j1-stream.md`, `FM-12`, `FM-13` | — |
-| **`GATE-J1`** Clôture socle C++20 & moteur `C5` | `J1` | `0 CU` | `PENDING` | `FM-01`–`FM-15` + `j1-stream.md` + revue `IA-R3` | — |
+| **`T04`** `engines/common` (`10` hpp), `build-cpu.ps1`, `SB→KA→T3`, `L1-Tiled` | `J1` | `0 CU` | `DONE` | `check-wsl.sh`, banc `1B >= 3 500 t/s` (`4 567,1 t/s`), `FM-07`, `FM-08` | `4bc2f21` |
+| **`T05`** `stride` 4 régimes, `REV-14`, `ntt_cpu_3p64`, `FM-09` CLI | `J1` | `0 CU` | `DONE` | `test_stride_cache`, `FM-09` (`step_ms`), `FM-10` | `e0f81ec` |
+| **`T06`** `sci-stream` `P=1..34`, 3-hash, `"FIBS"`/`"FIBM"`, `stream` CPU | `J1` | `0 CU` | `DONE` | `0/214 244` écarts, `FM-11`, `FM-14`, `FM-15` | `9d8a7d0` |
+| **`T07`** `stream` GPU CUDA (`BlockAdd`/`Leapfrog Q^32`) + audit `J1` | `J1` | `0 CU` | `DONE` | `docs/audits/j1-stream.md`, `FM-12`, `FM-13` | `2d654c5` (`30942a9`) |
+| **`GATE-J1`** Clôture socle C++20 & moteur `C5` | `J1` | `0 CU` | `DONE` | `FM-01`–`FM-15` + `j1-stream.md` + revue `IA-R3` (`90,8 %` Win / `90,1 %` WSL2) | `30942a9` |
 | **`T08`** Noyaux CUDA NTT 3×64b Winograd-5/radix-3, sentinelle, `req_tier_guard(maxN)` | `J2` | `0 CU` | `PENDING` | `0` spill, `0` GMP diff, `>= 150 G-papillons/s`, `FM-16` *(noyaux)* | — |
 | **`T09`** Pipeline 3 étages, `"spill-odirect"` `<= 21,0 Gio`, `C2` CPU, `auto=100M` | `J2` | `0 CU` | `PENDING` | `F(50B)`/`F(100B)` local, `FM-16`–`FM-20` | — |
 | **`T10`** Audit certifié `1B..100B` local (`j2-cuda-100b.md`) | `J2` | `0 CU` | `PENDING` | `docs/audits/j2-cuda-100b.md`, `FM-01`–`FM-20` | — |

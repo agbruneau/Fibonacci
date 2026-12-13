@@ -9,7 +9,7 @@ Validation factuelle (`IA-R1`) de clôture `GATE-J1` en régime `0 CU` (exécuti
 | `T04` | `engines/common/*.hpp`, `build-cpu.ps1`, `SB->KA->T3`, `L1-Tiled` CPU | `DONE` | `4bc2f21` |
 | `T05` | `stride` 4 régimes, `TransformCache` `REV-14`, NTT `3x64` CPU, `FM-09`/`10` | `DONE` | `e0f81ec` |
 | `T06` | `sci-stream` `Q64.64`/`Q116.76` + `BF512`, 3-hash, `"FIBS"`/`"FIBM"` v1, `FM-11`/`14`/`15` | `DONE` | `9d8a7d0` |
-| `T07` | Noyaux CUDA `stream` (`BlockAdd`, `Leapfrog Q^32`, `smem 32x33`), routage `--engine auto`, `FM-12`/`13` | Vérifié (`+ correctifs IA-R3`) | `2d654c5` |
+| `T07` | Noyaux CUDA `stream` (`BlockAdd`, `Leapfrog Q^32`, `smem 32x33`), routage `--engine auto`, `FM-12`/`13` | `DONE` | `2d654c5` (`30942a9`) |
 
 ## 2. Profilage `ptxas` et liaison statique (`ldd`)
 
