@@ -197,44 +197,114 @@ int run_range_worker(const RangeJob& job, std::ostream& out, std::ostream& err) 
     };
     std::vector<SeedPair> seeds(n_shards);
 
-    // Seed each shard concurrently if multiple shards exist; pre-reserve rolling slack during seed_ms
-    // so the L1-Tiled step loop never triggers page faults or multi-GiB heap reallocations.
-    auto seed_one = [&](size_t s) {
-        size_t inner_threads = (n_shards == 1ULL) ? eff_threads : 1ULL;
-        uint64_t sk = shards[s].start_k;
-        auto fk_res = common::compute_fibonacci_takahashi(sk, inner_threads, hook, job.ntt_ctx);
-        std::vector<uint64_t> fkp1;
-        if (sk == 0ULL) {
-            fkp1 = {1ULL};
-        } else {
-            fkp1.resize(std::max(fk_res.fn.size(), fk_res.fnm1.size()) + 1ULL, 0ULL);
-            size_t len = common::add_limbs(fk_res.fn.data(), fk_res.fn.size(), fk_res.fnm1.data(),
-                                           fk_res.fnm1.size(), fkp1.data());
-            fkp1.resize(len);
-        }
-        size_t na = fk_res.fn.size();
-        size_t nb = fkp1.size();
-        size_t K = std::max<size_t>(2ULL, job.tile_k);
-        uint64_t sterms = shards[s].terms;
-        size_t grow = (sterms > K) ? (static_cast<size_t>(sterms / 85ULL) + 32ULL)
-                                   : (static_cast<size_t>(sterms / 85ULL) + 16ULL);
-        size_t cap = std::max(na, nb) + grow;
-        fk_res.fn.resize(cap, 0ULL);
-        fkp1.resize(cap, 0ULL);
-        seeds[s].fk = std::move(fk_res.fn);
-        seeds[s].fkp1 = std::move(fkp1);
-        seeds[s].na = na;
-        seeds[s].nb = nb;
-    };
+    // Seed each shard concurrently if multiple shards exist; for large ranges (start >= 200k
+    // and small span <= 200k like FM-09 1B..1B+4096), compute F(start) ONCE using all threads
+    // (3x64b NTT) and advance shards in parallel by small Q^offset to avoid 24x NTT RAM blowup.
+    if (n_shards > 1ULL && job.start >= 200000ULL && (job.end - job.start) <= 200000ULL) {
+        auto f_base = common::compute_fibonacci_takahashi(job.start, eff_threads, hook, job.ntt_ctx);
+        std::vector<uint64_t> f_base_p1(std::max(f_base.fn.size(), f_base.fnm1.size()) + 1ULL, 0ULL);
+        size_t len_p1 = common::add_limbs(f_base.fn.data(), f_base.fn.size(), f_base.fnm1.data(),
+                                          f_base.fnm1.size(), f_base_p1.data());
+        f_base_p1.resize(len_p1);
 
-    if (n_shards == 1ULL) {
-        seed_one(0ULL);
-    } else {
-        common::parallel_steal(n_shards, 1ULL, eff_threads, [&](size_t lo, size_t hi) {
-            for (size_t s = lo; s < hi; ++s) {
-                seed_one(s);
+        auto finalize_shard_buf = [&](size_t s, std::vector<uint64_t>&& a,
+                                      std::vector<uint64_t>&& b) {
+            size_t na = a.size();
+            size_t nb = b.size();
+            size_t K = std::max<size_t>(2ULL, job.tile_k);
+            uint64_t sterms = shards[s].terms;
+            size_t grow = (sterms > K) ? (static_cast<size_t>(sterms / 85ULL) + 32ULL)
+                                       : (static_cast<size_t>(sterms / 85ULL) + 16ULL);
+            size_t cap = std::max(na, nb) + grow;
+            a.resize(cap, 0ULL);
+            b.resize(cap, 0ULL);
+            seeds[s].fk = std::move(a);
+            seeds[s].fkp1 = std::move(b);
+            seeds[s].na = na;
+            seeds[s].nb = nb;
+        };
+
+        common::parallel_steal(n_shards - 1ULL, 1ULL, eff_threads, [&](size_t s_lo, size_t s_hi) {
+            for (size_t idx = s_lo; idx < s_hi; ++idx) {
+                size_t s = idx + 1ULL;
+                uint64_t d = shards[s].start_k - job.start;
+                auto fd_res = common::compute_fibonacci_takahashi(d, 1ULL);
+                std::vector<uint64_t> fdp1(std::max(fd_res.fn.size(), fd_res.fnm1.size()) + 1ULL,
+                                           0ULL);
+                size_t len_fdp1 = common::add_limbs(fd_res.fn.data(), fd_res.fn.size(),
+                                                    fd_res.fnm1.data(), fd_res.fnm1.size(),
+                                                    fdp1.data());
+                fdp1.resize(len_fdp1);
+
+                size_t max_l = std::max(f_base.fn.size(), f_base_p1.size()) +
+                               std::max({fd_res.fnm1.size(), fd_res.fn.size(), fdp1.size()}) + 4ULL;
+                common::BumpArena local_arena(common::recommended_arena_words(
+                    std::max(fdp1.size(), std::max(fd_res.fn.size(), size_t{64}))));
+
+                // F(start + d)     = F(d)   * F(start+1) + F(d-1) * F(start)
+                // F(start + d + 1) = F(d+1) * F(start+1) + F(d)   * F(start)
+                std::vector<uint64_t> p1(max_l, 0ULL), p2(max_l, 0ULL), a_out(max_l, 0ULL),
+                    b_out(max_l, 0ULL);
+                size_t np1 = common::mul_dispatch(f_base_p1.data(), f_base_p1.size(),
+                                                  fd_res.fn.data(), fd_res.fn.size(), p1.data(),
+                                                  local_arena);
+                size_t np2 = common::mul_dispatch(f_base.fn.data(), f_base.fn.size(),
+                                                  fd_res.fnm1.data(), fd_res.fnm1.size(), p2.data(),
+                                                  local_arena);
+                size_t na = common::add_limbs(p1.data(), np1, p2.data(), np2, a_out.data());
+                a_out.resize(na);
+
+                np1 = common::mul_dispatch(f_base_p1.data(), f_base_p1.size(), fdp1.data(),
+                                           fdp1.size(), p1.data(), local_arena);
+                np2 = common::mul_dispatch(f_base.fn.data(), f_base.fn.size(), fd_res.fn.data(),
+                                           fd_res.fn.size(), p2.data(), local_arena);
+                size_t nb = common::add_limbs(p1.data(), np1, p2.data(), np2, b_out.data());
+                b_out.resize(nb);
+
+                finalize_shard_buf(s, std::move(a_out), std::move(b_out));
             }
         });
+
+        finalize_shard_buf(0ULL, std::move(f_base.fn), std::move(f_base_p1));
+    } else {
+        auto seed_one = [&](size_t s) {
+            size_t inner_threads = (n_shards == 1ULL) ? eff_threads : 1ULL;
+            uint64_t sk = shards[s].start_k;
+            auto fk_res =
+                common::compute_fibonacci_takahashi(sk, inner_threads, hook, job.ntt_ctx);
+            std::vector<uint64_t> fkp1;
+            if (sk == 0ULL) {
+                fkp1 = {1ULL};
+            } else {
+                fkp1.resize(std::max(fk_res.fn.size(), fk_res.fnm1.size()) + 1ULL, 0ULL);
+                size_t len = common::add_limbs(fk_res.fn.data(), fk_res.fn.size(),
+                                               fk_res.fnm1.data(), fk_res.fnm1.size(), fkp1.data());
+                fkp1.resize(len);
+            }
+            size_t na = fk_res.fn.size();
+            size_t nb = fkp1.size();
+            size_t K = std::max<size_t>(2ULL, job.tile_k);
+            uint64_t sterms = shards[s].terms;
+            size_t grow = (sterms > K) ? (static_cast<size_t>(sterms / 85ULL) + 32ULL)
+                                       : (static_cast<size_t>(sterms / 85ULL) + 16ULL);
+            size_t cap = std::max(na, nb) + grow;
+            fk_res.fn.resize(cap, 0ULL);
+            fkp1.resize(cap, 0ULL);
+            seeds[s].fk = std::move(fk_res.fn);
+            seeds[s].fkp1 = std::move(fkp1);
+            seeds[s].na = na;
+            seeds[s].nb = nb;
+        };
+
+        if (n_shards == 1ULL) {
+            seed_one(0ULL);
+        } else {
+            common::parallel_steal(n_shards, 1ULL, eff_threads, [&](size_t lo, size_t hi) {
+                for (size_t s = lo; s < hi; ++s) {
+                    seed_one(s);
+                }
+            });
+        }
     }
     auto t_seed1 = Clock::now();
     double seed_ms = elapsed_ms(t_seed0, t_seed1);

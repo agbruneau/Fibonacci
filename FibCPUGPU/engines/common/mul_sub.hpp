@@ -581,8 +581,17 @@ inline size_t mul_unbalanced(const u64* a, size_t na, const u64* b, size_t nb, u
         size_t chunk = std::min(nb, na - off);
         size_t np = mul_dispatch(b, nb, a + off, chunk, prod, arena, num_threads, ntt_hook,
                                  hook_ctx);
-        if (np > 0ULL) {
-            add_inplace(out + off, total_cap - off, prod, np);
+        u128 carry = 0U;
+        size_t i = 0ULL;
+        for (; i < np; ++i) {
+            u128 s = static_cast<u128>(out[off + i]) + static_cast<u128>(prod[i]) + carry;
+            out[off + i] = static_cast<u64>(s);
+            carry = s >> 64;
+        }
+        for (size_t idx = off + i; carry != 0U && idx < total_cap; ++idx) {
+            u128 s = static_cast<u128>(out[idx]) + carry;
+            out[idx] = static_cast<u64>(s);
+            carry = s >> 64;
         }
     }
     return trim_limbs(out, total_cap);

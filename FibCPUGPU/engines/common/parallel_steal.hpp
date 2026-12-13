@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace fib::common {
@@ -120,7 +121,7 @@ public:
 private:
     template <typename Fn>
     struct JobState {
-        Fn* fn;
+        std::remove_reference_t<Fn>* fn;
         std::atomic<size_t>* next_block;
         size_t total;
         size_t block_size;
@@ -233,7 +234,7 @@ inline void parallel_steal_indexed(size_t total, size_t min_block, size_t num_th
         return;
     }
     size_t blk = compute_steal_block(total, num_threads, min_block);
-    StealPool::instance().parallel_for_blocks(total, blk, num_threads, fn);
+    StealPool::instance().parallel_for_blocks(total, blk, num_threads, std::forward<Fn>(fn));
 }
 
 // Invoke `fn_a()` and `fn_b()` concurrently across 2 threads when parallel execution is enabled.

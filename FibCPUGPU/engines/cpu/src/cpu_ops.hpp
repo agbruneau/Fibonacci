@@ -2,6 +2,7 @@
 
 #include "l1_tiled.hpp"
 #include "mul_sub.hpp"
+#include "transform_cache.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -39,5 +40,19 @@ struct RangeJob {
                                   std::ostream& err);
 
 [[nodiscard]] int run_range_worker(const RangeJob& job, std::ostream& out, std::ostream& err);
+
+[[nodiscard]] int run_stride_worker(const RangeJob& job, std::ostream& out, std::ostream& err);
+
+// Direct Regime-3 Q^Delta 5-NTT chain driver (for T05 unit & cache benchmarks).
+struct StrideRegime3Result {
+    std::vector<uint64_t> last_fn;
+    common::Digest3Hash digest{};
+    uint64_t count = 0ULL;
+    uint64_t total_bits = 0ULL;
+};
+
+[[nodiscard]] StrideRegime3Result run_stride_regime3_ntt_chain(
+    uint64_t start_k, uint64_t step_delta, uint64_t count, size_t n_ntt,
+    common::TransformCache& cache, bool use_cache, size_t ntt_threads);
 
 } // namespace fib::cpu

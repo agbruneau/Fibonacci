@@ -573,3 +573,100 @@ func TestRangeCPUContractFM08(t *testing.T) {
 		t.Fatalf("FM-08 1T vs 8T digest mismatch: %v vs %v", d1, d8)
 	}
 }
+
+func TestRange1BThroughputContractFM09(t *testing.T) {
+	// FM-09: real CLI execution at 1B..1B+4096 must compute exact bitlen=694244757 and >= 3500 t/s on step_ms.
+	code, out, errOut := runBinary(t, "range", "1000000000..1000004096", "--format", "none", "--json", "-q")
+	if code != 0 || errOut != "" {
+		t.Fatalf("FM-09 CLI range 1B failed: code=%d out=%q err=%q", code, out, errOut)
+	}
+	var payload struct {
+		Count      uint64  `json:"count"`
+		LastBitlen uint64  `json:"last_bitlen"`
+		StepMS     float64 `json:"step_ms"`
+		SeedMS     float64 `json:"seed_ms"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		t.Fatalf("FM-09 invalid JSON %q: %v", out, err)
+	}
+	if payload.Count != 4097 || payload.LastBitlen != 694244757 {
+		t.Fatalf("FM-09 unexpected result: %+v", payload)
+	}
+	if payload.StepMS <= 0 {
+		t.Fatalf("FM-09 invalid step_ms: %+v", payload)
+	}
+	tps := float64(payload.Count) / (payload.StepMS / 1000.0)
+	t.Logf("FM-09 1B range: seed_ms=%.2f step_ms=%.2f throughput=%.1f t/s", payload.SeedMS, payload.StepMS, tps)
+	if tps < 3500.0 {
+		t.Fatalf("FM-09 step throughput %.1f t/s < 3500 t/s minimum (step_ms=%.2f)", tps, payload.StepMS)
+	}
+}
+
+func TestStrideCPUContractFM10(t *testing.T) {
+	t.Parallel()
+
+	fibcalcBin := resolveOrBuildFibCPUForTest(t)
+	tmpDir := t.TempDir()
+
+	// Golden PRD §3.5 stride 0..100 --step 7 digest
+	cGold, outGold, errGold := runBinary(t, "stride", "0..100", "--step", "7", "--format", "digest", "--json", "-q")
+	if cGold != 0 || errGold != "" ||
+		!strings.Contains(outGold, `"xor64":"1f4fd5945b70f992"`) ||
+		!strings.Contains(outGold, `"sum64":"a8c6583a35e87936"`) ||
+		!strings.Contains(outGold, `"indexed_mix_xor64":"faebb807e0da4a4c"`) {
+		t.Fatalf("FM-10 golden stride 0..100 --step 7 failed: code=%d out=%q err=%q", cGold, outGold, errGold)
+	}
+
+	// Edge cases: Delta=0 -> exit 2; Delta > end -> single term (F(10)=55, 6 bits)
+	cZero, _, _ := runBinary(t, "stride", "0..100", "--step", "0")
+	if cZero != 2 {
+		t.Fatalf("FM-10 --step 0 expected exit 2, got %d", cZero)
+	}
+	cOver, outOver, errOver := runBinary(t, "stride", "10..20", "--step", "100", "--format", "none", "--json", "-q")
+	if cOver != 0 || errOver != "" || !strings.Contains(outOver, `"count":1`) || !strings.Contains(outOver, `"last_bitlen":6`) {
+		t.Fatalf("FM-10 delta>span failed: code=%d out=%q err=%q", cOver, outOver, errOver)
+	}
+
+	// 4 regimes over 0..100K (digest 1T==8T + bin frame count & SHA-256 verification)
+	deltas100k := []string{"1", "12", "13", "92", "93", "1000", "2000", "20000"}
+	for _, d := range deltas100k {
+		c1, o1, e1 := runBinary(t, "stride", "0..100000", "--step", d, "--format", "digest", "--threads", "1", "--json", "-q")
+		c8, o8, e8 := runBinary(t, "stride", "0..100000", "--step", d, "--format", "digest", "--threads", "8", "--json", "-q")
+		if c1 != 0 || c8 != 0 || e1 != "" || e8 != "" || o1 == "" || o8 == "" {
+			t.Fatalf("FM-10 stride 0..100K delta=%s digest failed: (%d,%q) (%d,%q)", d, c1, e1, c8, e8)
+		}
+		var m1, m8 map[string]any
+		if err := json.Unmarshal([]byte(o1), &m1); err != nil {
+			t.Fatalf("FM-10 invalid JSON 1T delta=%s: %v", d, err)
+		}
+		if err := json.Unmarshal([]byte(o8), &m8); err != nil {
+			t.Fatalf("FM-10 invalid JSON 8T delta=%s: %v", d, err)
+		}
+		d1, d8 := m1["digest"].(map[string]any), m8["digest"].(map[string]any)
+		if d1["xor64"] != d8["xor64"] || d1["sum64"] != d8["sum64"] || d1["indexed_mix_xor64"] != d8["indexed_mix_xor64"] {
+			t.Fatalf("FM-10 1T vs 8T digest mismatch delta=%s: %v vs %v", d, d1, d8)
+		}
+	}
+
+	// Parity checks vs FibCPU/fibcalc across all 4 regimes
+	parityCases := []struct {
+		span string
+		step string
+	}{
+		{"0..240", "12"},
+		{"0..500", "13"},
+		{"0..2000", "92"},
+		{"0..2500", "93"},
+		{"0..100000", "20000"},
+	}
+	for _, pc := range parityCases {
+		outF := filepath.Join(tmpDir, "stride_p_"+pc.step+".fibc")
+		if cS, _, eS := runBinary(t, "stride", pc.span, "--step", pc.step, "--format", "bin", "-q", "-o", outF); cS != 0 {
+			t.Fatalf("FM-10 stride %s --step %s bin failed: code=%d err=%q", pc.span, pc.step, cS, eS)
+		}
+		vpC, vpO, vpE := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", outF)
+		if vpC != 0 || vpE != "" || !strings.Contains(vpO, `"parity_ok":true`) {
+			t.Fatalf("FM-10 verify --parity %s step=%s failed: code=%d out=%q err=%q", pc.span, pc.step, vpC, vpO, vpE)
+		}
+	}
+}

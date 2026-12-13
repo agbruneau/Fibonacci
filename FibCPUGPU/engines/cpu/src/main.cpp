@@ -69,10 +69,12 @@ int dispatch_calc(int argc, char** argv) {
     return fib::cpu::run_calc_worker(job, std::cin, std::cout, std::cerr);
 }
 
-int dispatch_range(int argc, char** argv) {
+int dispatch_range_or_stride(int argc, char** argv, bool is_stride) {
     fib::cpu::RangeJob job;
+    job.is_stride = is_stride;
     bool has_start = false;
     bool has_end = false;
+    bool has_step = false;
     for (int i = 2; i < argc; ++i) {
         std::string flag = argv[i];
         std::string val;
@@ -88,6 +90,12 @@ int dispatch_range(int argc, char** argv) {
                 return 2;
             }
             has_end = true;
+        } else if (flag == "--step" && is_stride) {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.step)) {
+                std::cerr << "fibcpugpu-cpu: invalid --step\n";
+                return 2;
+            }
+            has_step = true;
         } else if (flag == "--threads") {
             uint64_t t = 0ULL;
             if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
@@ -144,13 +152,20 @@ int dispatch_range(int argc, char** argv) {
                 return 2;
             }
         } else {
-            std::cerr << "fibcpugpu-cpu: unknown range flag " << flag << "\n";
+            std::cerr << "fibcpugpu-cpu: unknown range/stride flag " << flag << "\n";
             return 2;
         }
     }
     if (!has_start || !has_end) {
-        std::cerr << "fibcpugpu-cpu: range requires --start and --end\n";
+        std::cerr << "fibcpugpu-cpu: missing --start or --end\n";
         return 2;
+    }
+    if (is_stride) {
+        if (!has_step || job.step == 0ULL) {
+            std::cerr << "fibcpugpu-cpu: stride requires --step >= 1\n";
+            return 2;
+        }
+        return fib::cpu::run_stride_worker(job, std::cout, std::cerr);
     }
     return fib::cpu::run_range_worker(job, std::cout, std::cerr);
 }
@@ -174,8 +189,11 @@ int main(int argc, char** argv) {
         return dispatch_calc(argc, argv);
     }
     if (mode == "range") {
-        return dispatch_range(argc, argv);
+        return dispatch_range_or_stride(argc, argv, false);
     }
-    std::cerr << "fibcpugpu-cpu: mode not yet wired in T04 (" << mode << ")\n";
+    if (mode == "stride") {
+        return dispatch_range_or_stride(argc, argv, true);
+    }
+    std::cerr << "fibcpugpu-cpu: mode not yet wired (" << mode << ")\n";
     return 4;
 }

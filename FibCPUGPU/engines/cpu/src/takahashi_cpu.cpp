@@ -1,6 +1,7 @@
 #include "cpu_ops.hpp"
 #include "fibc_io.hpp"
 #include "mul_sub.hpp"
+#include "ntt_cpu_3p64.hpp"
 #include "parallel_steal.hpp"
 #include "protocol_jsonl.hpp"
 
@@ -144,10 +145,8 @@ int run_calc_worker(const CalcJob& job, std::istream& in, std::ostream& out, std
 
 } // namespace fib::cpu
 
-#ifndef FIBCPUGPU_HAS_CPU_NTT
 namespace fib::cpu {
 common::LargeMulHook default_cpu_ntt_hook() noexcept {
-    return nullptr;
+    return &common::cpu_ntt_mul_hook;
 }
 } // namespace fib::cpu
-#endif

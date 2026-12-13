@@ -256,10 +256,9 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		t.Fatalf("expected IsEPIPE(true), got %v", jErr)
 	}
 
-	// Run on subcommands not yet wired in T04 returns ExitInfra cleanly.
+	// Run on subcommands not yet wired in T05 returns ExitInfra cleanly.
 	for _, sub := range [][]string{
 		{"list", "10,20"},
-		{"stride", "--step", "2", "0..10"},
 		{"stream", "0..10"},
 		{"bench", "10"},
 	} {
@@ -1075,5 +1074,31 @@ func TestCalcAndRangeExecutionPaths(t *testing.T) {
 		if code := cli.Run(context.Background(), tc, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); code != cli.ExitInfra {
 			t.Fatalf("range %v EPIPE got code=%d, want 4", tc, code)
 		}
+	}
+
+	// stride validation & execution across regimes and formats.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"stride", "--step", "0", "0..10"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitUsage {
+		t.Fatalf("stride --step 0 got code=%d, want ExitUsage (2)", code)
+	}
+	for _, args := range [][]string{
+		{"stride", "0..100", "--step", "7", "--format", "digest", "--json", "-q"},
+		{"stride", "0..300", "--step", "13", "--format", "digest", "--json", "-q"},
+		{"stride", "0..1000", "--step", "93", "--format", "none", "--json", "-q"},
+		{"stride", "10..20", "--step", "100", "--format", "none", "--json", "-q"},
+		{"stride", "0..200", "--step", "25", "--format", "sci", "--precision", "7"},
+		{"stride", "0..200", "--step", "25", "--format", "bin", "-o", filepath.Join(tmpDir, "s.fibc"), "--json", "-q"},
+		{"stride", "0..200", "--step", "25", "--format", "bin", "--zstd", "-o", filepath.Join(tmpDir, "s.fibc.zst"), "--json", "-q"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), args, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK {
+			t.Fatalf("stride %v failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"stride", "0..20", "--step", "5", "--json", "-q"}, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); code != cli.ExitInfra {
+		t.Fatalf("stride EPIPE got code=%d, want 4", code)
 	}
 }
