@@ -14,12 +14,14 @@ const modulePath = "github.com/agbruneau/Fibonacci/FibCPUGPU/"
 // allowedImports defines the progressive exact module DAG (PLAN.md T01 -> T13 -> T16).
 // Both forward allowlist and reverse bijection checks are enforced strictly.
 var allowedImports = map[string][]string{
-	"cmd/fibcpugpu":   {"internal/cli"},
-	"contracts":       nil,
-	"internal":        nil,
-	"internal/cli":    {"internal/fibc", "internal/oracle"},
-	"internal/fibc":   nil,
-	"internal/oracle": nil,
+	"cmd/fibcpugpu":     {"internal/cli"},
+	"contracts":         nil,
+	"internal":          nil,
+	"internal/cli":      {"internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/fibc":     nil,
+	"internal/oracle":   nil,
+	"internal/protocol": {"internal/oracle"},
+	"internal/sysinfo":  nil,
 }
 
 func TestArchitectureLayering(t *testing.T) {

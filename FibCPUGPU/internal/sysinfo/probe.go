@@ -1,0 +1,533 @@
+package sysinfo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"math/bits"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Canonical IEC/SI storage and policy thresholds (PRD 3.3, 4.4, 5.2, 5.3).
+const (
+	KiB uint64 = 1024
+	MiB uint64 = 1024 * KiB
+	GiB uint64 = 1024 * MiB
+	GB  uint64 = 1_000_000_000
+
+	MinRAMRamModeBytes    uint64 = 33 * GiB
+	MinRAMSpillModeBytes  uint64 = 23 * GiB
+	SpillMinFreeBytes     uint64 = 16 * GiB
+	MaxLocalBinBytes      uint64 = 10 * GB
+	FAT32MaxFileBytes     uint64 = 4 * GiB
+	MinSafetyReserveBytes uint64 = 4 * GiB
+
+	cudaOverheadBytes uint64 = 60 * GiB / 100
+
+	MemoryModeRAM          = "ram"
+	MemoryModeSpillODirect = "spill-odirect"
+	MemoryModeInsufficient = "insufficient"
+
+	subprocProbeTimeout = 2 * time.Second
+)
+
+// VRAMTier identifies the selected CUDA execution memory tier.
+type VRAMTier string
+
+// All 7 parametric VRAM tiers (GM-EXACT-05 in J2-J4, GM-COLAB-09 in J5).
+const (
+	VRAMTierC0Direct VRAMTier = "C(0-direct)"
+	VRAMTierC0Kara   VRAMTier = "C(0-kara)"
+	VRAMTierCi2Buf   VRAMTier = "C(i)-2buf"
+	VRAMTierCiPlus   VRAMTier = "C(i)+"
+	VRAMTierCiiB     VRAMTier = "C(ii-b)"
+	VRAMTierCi       VRAMTier = "C(i)"
+	VRAMTierCiii     VRAMTier = "C(iii)"
+)
+
+// Sentinel errors returned by preflight probes and resource guards (map to exit 4).
+var (
+	ErrHostRAMInsufficient = errors.New("insufficient host RAM")
+	ErrVRAMInsufficient    = errors.New("insufficient GPU VRAM")
+	ErrDiskBudgetExceeded  = errors.New("disk budget exceeded")
+	ErrFAT32Rejected       = errors.New("FAT32 or G: drive rejected")
+	ErrSpillDirInvalid     = errors.New("invalid spill directory")
+	ErrWorkerUnavailable   = errors.New("worker binary unavailable")
+)
+
+// HostInfo captures the probed host hardware and storage capabilities for doctor and preflight checks.
+type HostInfo struct {
+	OS                   string `json:"os"`
+	CPUCores             int    `json:"cpu_cores"`
+	MemTotalBytes        uint64 `json:"mem_total_bytes"`
+	MemAvailableBytes    uint64 `json:"mem_available_bytes"`
+	GPUName              string `json:"gpu_name"`
+	VRAMFreeBytes        uint64 `json:"vram_free_bytes"`
+	NVMeFreeBytes        uint64 `json:"nvme_free_bytes"`
+	MemoryMode100B       string `json:"memory_mode_100b"`
+	WSLConfigRecommended bool   `json:"wslconfig_recommended"`
+
+	SpillDir      string `json:"-"`
+	SpillFSType   string `json:"-"`
+	SpillFree     uint64 `json:"-"`
+	SpillIsFAT32  bool   `json:"-"`
+	WSL2Available bool   `json:"-"`
+}
+
+type memStats struct {
+	totalBytes     uint64
+	availableBytes uint64
+	isWSL2         bool
+}
+
+// AllVRAMTiers returns all 7 normative VRAM tier identifiers in descending footprint order.
+func AllVRAMTiers() []VRAMTier {
+	return []VRAMTier{
+		VRAMTierC0Direct,
+		VRAMTierC0Kara,
+		VRAMTierCi2Buf,
+		VRAMTierCiPlus,
+		VRAMTierCiiB,
+		VRAMTierCi,
+		VRAMTierCiii,
+	}
+}
+
+// Probe gathers live host memory, GPU, spill directory, and NVMe free space metrics.
+func Probe(ctx context.Context) HostInfo {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wd, err := os.Getwd()
+	if err != nil || wd == "" {
+		wd = "."
+	}
+	return ProbeForPaths(ctx, wd, defaultSpillDir())
+}
+
+// ProbeForPaths gathers live host diagnostics using explicit target and spill directories.
+func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if targetPath == "" {
+		targetPath = "."
+	}
+	if spillDir == "" {
+		spillDir = defaultSpillDir()
+	}
+
+	mem := probeHostMemory()
+	targetVol, _ := volumeProbeFunc(targetPath)
+	spillVol, _ := volumeProbeFunc(spillDir)
+	gpuName, vramFree := probeGPU(ctx)
+	wslAvail, wslAvailMem := probeWSLRuntime(ctx, mem.isWSL2)
+
+	mode, polErr := SelectRAMPolicy(mem.availableBytes, "auto", 0)
+	if polErr != nil {
+		mode = MemoryModeInsufficient
+	}
+
+	wslRecommended := false
+	if mem.isWSL2 {
+		wslRecommended = mem.availableBytes < MinRAMRamModeBytes
+	} else if runtime.GOOS == "windows" && wslAvail && wslAvailMem > 0 && wslAvailMem < MinRAMRamModeBytes {
+		wslRecommended = true
+	}
+
+	return HostInfo{
+		OS:                   runtime.GOOS,
+		CPUCores:             runtime.NumCPU(),
+		MemTotalBytes:        mem.totalBytes,
+		MemAvailableBytes:    mem.availableBytes,
+		GPUName:              gpuName,
+		VRAMFreeBytes:        vramFree,
+		NVMeFreeBytes:        targetVol.FreeBytes,
+		MemoryMode100B:       mode,
+		WSLConfigRecommended: wslRecommended,
+		SpillDir:             spillDir,
+		SpillFSType:          spillVol.FSType,
+		SpillFree:            spillVol.FreeBytes,
+		SpillIsFAT32:         spillVol.IsFAT32,
+		WSL2Available:        wslAvail,
+	}
+}
+
+// SelectRAMPolicy selects "ram" or "spill-odirect" according to the 33 GiB / 23 GiB policy.
+func SelectRAMPolicy(memAvail uint64, spillFlag string, peakNeeded uint64) (string, error) {
+	if spillFlag == "" {
+		spillFlag = "auto"
+	}
+	if spillFlag != "auto" && spillFlag != "off" && spillFlag != "on" {
+		return "", fmt.Errorf("invalid spill mode %q: expected auto|off|on", spillFlag)
+	}
+
+	maxN := EstimateMaxSupportedNFromRAM(memAvail, spillFlag == "on")
+	if peakNeeded == 0 || peakNeeded >= MinRAMSpillModeBytes {
+		return selectRAMPolicy100B(memAvail, spillFlag, maxN)
+	}
+
+	req := mulAddSafety15Pct(peakNeeded)
+	if memAvail < req {
+		return "", fmt.Errorf(
+			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
+			ErrHostRAMInsufficient, memAvail, req, maxN,
+			`set memory=52GB in %USERPROFILE%\.wslconfig`,
+		)
+	}
+	if spillFlag == "on" {
+		return MemoryModeSpillODirect, nil
+	}
+	return MemoryModeRAM, nil
+}
+
+func selectRAMPolicy100B(memAvail uint64, spillFlag string, maxN uint64) (string, error) {
+	const hint = `set memory=52GB in %USERPROFILE%\.wslconfig`
+	switch spillFlag {
+	case "off":
+		if memAvail < MinRAMRamModeBytes {
+			return "", fmt.Errorf(
+				"%w for --spill off (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
+				ErrHostRAMInsufficient, memAvail, MinRAMRamModeBytes, maxN, hint,
+			)
+		}
+		return MemoryModeRAM, nil
+	case "on":
+		if memAvail < MinRAMSpillModeBytes {
+			return "", fmt.Errorf(
+				"%w for --spill on (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
+				ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, hint,
+			)
+		}
+		return MemoryModeSpillODirect, nil
+	default:
+		if memAvail >= MinRAMRamModeBytes {
+			return MemoryModeRAM, nil
+		}
+		if memAvail >= MinRAMSpillModeBytes {
+			return MemoryModeSpillODirect, nil
+		}
+		return "", fmt.Errorf(
+			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
+			ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, hint,
+		)
+	}
+}
+
+// EstimateMaxSupportedNFromRAM estimates the largest N executable within memAvail bytes.
+func EstimateMaxSupportedNFromRAM(memAvail uint64, spillOn bool) uint64 {
+	// At 100B, ram peak is 28.80 GiB (guard 33 GiB) and spill peak is 20.72 GiB (guard 23 GiB).
+	bytesPer100BN := float64(MinRAMRamModeBytes)
+	if spillOn {
+		bytesPer100BN = float64(MinRAMSpillModeBytes)
+	}
+	if memAvail == 0 {
+		return 0
+	}
+	ratio := float64(memAvail) / bytesPer100BN
+	est := uint64(ratio * 100_000_000_000.0)
+	if est < 93 {
+		return 93
+	}
+	return est
+}
+
+func mulAddSafety15Pct(v uint64) uint64 {
+	hi, prod := bits.Mul64(v, 115)
+	if hi != 0 {
+		return math.MaxUint64
+	}
+	q := prod / 100
+	if prod%100 != 0 && q < math.MaxUint64 {
+		q++
+	}
+	return q
+}
+
+// VBudgetBytes returns V_budget = min(0.92 * free, free - 1 GiB) with underflow saturation at 0.
+func VBudgetBytes(vramFree uint64) uint64 {
+	if vramFree <= GiB {
+		return 0
+	}
+	minus1G := vramFree - GiB
+	pct92 := (vramFree/100)*92 + ((vramFree%100)*92)/100
+	if pct92 < minus1G {
+		return pct92
+	}
+	return minus1G
+}
+
+// ReqTierGuardBytes computes the parametric VRAM requirement guard (including ~3% safety margin and 0.60 GiB overhead).
+func ReqTierGuardBytes(tier VRAMTier, maxN uint64) uint64 {
+	limbsHalf := limbsForFib(maxN/2 + maxN%2)
+	minFFT := limbsHalf * 2
+	if minFFT < 1024 {
+		minFFT = 1024
+	}
+	nfft := next5Smooth(minFFT)
+	bDirect := satMul64(nfft, 8)
+	bKara := bDirect / 2
+	bOp := satMul64(limbsHalf, 8)
+	bHalf := bOp / 2
+
+	var raw uint64
+	switch tier {
+	case VRAMTierC0Direct:
+		raw = satAdd64(satAdd64(satMul64(bDirect, 3), bOp), cudaOverheadBytes*3/2)
+	case VRAMTierC0Kara:
+		raw = satAdd64(satAdd64(satMul64(bKara, 5), bHalf), cudaOverheadBytes*3/2)
+	case VRAMTierCi2Buf:
+		raw = satAdd64(satAdd64(satMul64(bDirect, 2), bOp), cudaOverheadBytes)
+	case VRAMTierCiPlus:
+		raw = satAdd64(satAdd64(bDirect, bOp), cudaOverheadBytes)
+	case VRAMTierCiiB:
+		raw = satAdd64(satAdd64(satMul64(bKara, 2), bHalf), cudaOverheadBytes)
+	case VRAMTierCi:
+		raw = satAdd64(bDirect, cudaOverheadBytes)
+	default:
+		return 220 * GiB / 100
+	}
+	return applyVRAMGuardMargin(raw)
+}
+
+func applyVRAMGuardMargin(raw uint64) uint64 {
+	if raw == math.MaxUint64 {
+		return math.MaxUint64
+	}
+	step := GiB / 20 // 0.05 GiB quantum
+	if raw < 3*GiB {
+		guarded := satAdd64(raw, GiB/10)
+		return roundNearestStep(guarded, GiB/10)
+	}
+	if raw < 12*GiB {
+		guarded := mulPermille(raw, 1035)
+		return ceilToStep(guarded, step)
+	}
+	guarded := mulPermille(raw, 1030)
+	return roundNearestStep(guarded, step)
+}
+
+func mulPermille(v, permille uint64) uint64 {
+	hi, lo := bits.Mul64(v, permille)
+	if hi != 0 {
+		q, _ := bits.Div64(hi, lo, 1000)
+		return q
+	}
+	return lo / 1000
+}
+
+func ceilToStep(v, step uint64) uint64 {
+	if step == 0 || v == 0 {
+		return v
+	}
+	rem := v % step
+	if rem == 0 {
+		return v
+	}
+	return satAdd64(v, step-rem)
+}
+
+func roundNearestStep(v, step uint64) uint64 {
+	if step == 0 || v == 0 {
+		return v
+	}
+	rem := v % step
+	if rem*2 >= step {
+		return satAdd64(v, step-rem)
+	}
+	return v - rem
+}
+
+// SelectVRAMTier selects the best local VRAM tier (C(ii-b), C(i), or C(iii) Bailey) using req_tier_guard(maxN).
+func SelectVRAMTier(vramFree, maxN uint64) (VRAMTier, error) {
+	if vramFree == 0 {
+		req := ReqTierGuardBytes(VRAMTierCiii, maxN)
+		return "", fmt.Errorf(
+			"%w: no CUDA VRAM available (max_supported_n=0, requested_bytes=%d, free_bytes=0)",
+			ErrVRAMInsufficient, req,
+		)
+	}
+	budget := VBudgetBytes(vramFree)
+	if budget >= ReqTierGuardBytes(VRAMTierCiiB, maxN) {
+		return VRAMTierCiiB, nil
+	}
+	if budget >= ReqTierGuardBytes(VRAMTierCi, maxN) {
+		return VRAMTierCi, nil
+	}
+	return VRAMTierCiii, nil
+}
+
+func limbsForFib(n uint64) uint64 {
+	if n == 0 {
+		return 0
+	}
+	if n <= 2 {
+		return 1
+	}
+	// bitlen(F(n)) ~= n*log2(phi) - 0.5*log2(5) + 1; upper-bounded 128-bit arithmetic avoids float drift and uint64 overflow.
+	const scale = 10_000_000_000_000_000
+	hi, lo := bits.Mul64(n, 6942419136306173)
+	bitlen, _ := bits.Div64(hi, lo, scale)
+	if bitlen == 0 {
+		bitlen = 1
+	}
+	return (bitlen-1)/64 + 1
+}
+
+func next5Smooth(target uint64) uint64 {
+	if target <= 1024 {
+		return 1024
+	}
+	best := uint64(math.MaxUint64)
+	for _, mult := range []uint64{1, 3, 5} {
+		cand := mult
+		for cand < target {
+			if cand > math.MaxUint64/2 {
+				cand = math.MaxUint64
+				break
+			}
+			cand *= 2
+		}
+		if cand >= target && cand < best {
+			best = cand
+		}
+	}
+	return best
+}
+
+func satMul64(a, b uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	if hi != 0 {
+		return math.MaxUint64
+	}
+	return lo
+}
+
+func satAdd64(a, b uint64) uint64 {
+	sum, c := bits.Add64(a, b, 0)
+	if c != 0 {
+		return math.MaxUint64
+	}
+	return sum
+}
+
+func defaultSpillDir() string {
+	dir := os.TempDir()
+	if dir == "" {
+		return "."
+	}
+	return filepath.Clean(dir)
+}
+
+func probeGPU(ctx context.Context) (gpuName string, vramFree uint64) {
+	bin, err := findNvidiaSMI()
+	if err != nil {
+		return "", 0
+	}
+	pCtx, cancel := context.WithTimeout(ctx, subprocProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(pCtx, "./nvidia-smi", "--query-gpu=name,memory.free", "--format=csv,noheader,nounits")
+	cmd.Path = bin
+	out, oErr := cmd.Output()
+	if oErr != nil {
+		return "", 0
+	}
+	return parseNvidiaSMIOutput(out)
+}
+
+func parseNvidiaSMIOutput(out []byte) (gpuName string, vramFree uint64) {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.Split(line, ",")
+		if len(parts) < 2 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		mibStr := strings.TrimSpace(parts[1])
+		mib, pErr := strconv.ParseUint(mibStr, 10, 64)
+		if pErr != nil {
+			continue
+		}
+		return name, satMul64(mib, MiB)
+	}
+	return "", 0
+}
+
+func findNvidiaSMI() (string, error) {
+	if p, err := exec.LookPath("nvidia-smi"); err == nil {
+		return p, nil
+	}
+	if runtime.GOOS != "windows" {
+		const wslNvidiaSMI = "/usr/lib/wsl/lib/nvidia-smi"
+		if info, err := os.Stat(wslNvidiaSMI); err == nil && !info.IsDir() {
+			return wslNvidiaSMI, nil
+		}
+	}
+	return "", exec.ErrNotFound
+}
+
+func probeWSLRuntime(ctx context.Context, alreadyWSL bool) (available bool, availBytes uint64) {
+	if alreadyWSL {
+		return true, 0
+	}
+	if runtime.GOOS != "windows" {
+		return false, 0
+	}
+	wslBin, err := exec.LookPath("wsl.exe")
+	if err != nil {
+		return false, 0
+	}
+	pCtx, cancel := context.WithTimeout(ctx, subprocProbeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(pCtx, "./wsl.exe", "-e", "cat", "/proc/meminfo")
+	cmd.Path = wslBin
+	out, oErr := cmd.Output()
+	if oErr != nil {
+		return false, 0
+	}
+	_, avail := parseProcMeminfo(out)
+	return true, avail
+}
+
+func parseProcMeminfo(data []byte) (totalBytes, availBytes uint64) {
+	var memFree, buffers, cached uint64
+	for line := range strings.SplitSeq(string(data), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(v)
+		if len(fields) == 0 {
+			continue
+		}
+		kib, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			continue
+		}
+		bytesVal := satMul64(kib, KiB)
+		switch strings.TrimSpace(k) {
+		case "MemTotal":
+			totalBytes = bytesVal
+		case "MemAvailable":
+			availBytes = bytesVal
+		case "MemFree":
+			memFree = bytesVal
+		case "Buffers":
+			buffers = bytesVal
+		case "Cached":
+			cached = bytesVal
+		}
+	}
+	if availBytes == 0 {
+		availBytes = satAdd64(memFree, satAdd64(buffers, cached))
+	}
+	return totalBytes, availBytes
+}

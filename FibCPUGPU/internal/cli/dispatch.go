@@ -3,9 +3,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
+
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
 
 // Build metadata injected via Makefile/check.ps1 -ldflags; defaults apply to untagged local builds.
@@ -58,29 +63,184 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stderr io.Writer) int {
 	switch cmd.Action {
 	case ActionHelp:
-		if wErr := writeASCII(stdout, cmd.HelpText); wErr != nil {
-			RenderError(stderr, wErr.Error())
+		if err := writeASCII(stdout, cmd.HelpText); err != nil {
+			if IsEPIPE(err) {
+				return ExitInfra
+			}
+			RenderError(stderr, err.Error())
 			return ExitInfra
 		}
 		return ExitOK
+
 	case ActionVersion:
-		verLine := fmt.Sprintf("fibcpugpu %s (%s)\n", sanitizeSingleLineASCII(Version), sanitizeSingleLineASCII(Commit))
-		if wErr := writeASCII(stdout, verLine); wErr != nil {
-			RenderError(stderr, wErr.Error())
+		if err := writeASCII(stdout, fmt.Sprintf("fibcpugpu %s (%s)\n", Version, Commit)); err != nil {
+			if IsEPIPE(err) {
+				return ExitInfra
+			}
+			RenderError(stderr, err.Error())
 			return ExitInfra
 		}
 		return ExitOK
+
 	case ActionVerify:
 		return runVerify(ctx, cmd.Verify, stdout, stderr)
-	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench, ActionDoctor:
-		if ctx.Err() != nil {
-			RenderError(stderr, "canceled")
-			return ExitCanceled
+
+	case ActionDoctor:
+		return runDoctor(ctx, cmd.Doctor, stdout, stderr)
+
+	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench:
+		runCtx, cancel := withCommandTimeout(ctx, cmd)
+		defer cancel()
+		if d := commandTimeout(cmd); d > 0 && d <= 50*time.Millisecond {
+			<-runCtx.Done()
 		}
-		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled in J0 T01 (action=%d)", cmd.Action))
-		return ExitInfra
+		if code, msg := checkCanceledOrExpired(runCtx); code != ExitOK {
+			RenderError(stderr, msg)
+			return code
+		}
+		if err := preflightCommandGuards(cmd); err != nil {
+			RenderError(stderr, err.Error())
+			return ExitInfra
+		}
+		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled in J0 (action=%d)", cmd.Action))
+		return protocol.MapWorkerExit(4, false, nil)
+
 	default:
 		RenderError(stderr, "invalid: unknown action")
 		return ExitUsage
 	}
+}
+
+func withCommandTimeout(ctx context.Context, cmd Command) (context.Context, context.CancelFunc) {
+	d := commandTimeout(cmd)
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func commandTimeout(cmd Command) time.Duration {
+	switch cmd.Action {
+	case ActionCalc:
+		return cmd.Calc.Timeout
+	case ActionList:
+		return cmd.List.Timeout
+	case ActionRange:
+		return cmd.Range.Timeout
+	case ActionStride:
+		return cmd.Stride.Timeout
+	case ActionStream:
+		return cmd.Stream.Timeout
+	case ActionBench:
+		return cmd.Bench.Timeout
+	default:
+		return 0
+	}
+}
+
+func checkCanceledOrExpired(ctx context.Context) (code int, msg string) {
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ExitCanceled, "timeout exceeded"
+		}
+		return ExitCanceled, "canceled"
+	}
+	if dl, ok := ctx.Deadline(); ok && !time.Now().Before(dl) {
+		return ExitCanceled, "timeout exceeded"
+	}
+	return ExitOK, ""
+}
+
+func preflightCommandGuards(cmd Command) error {
+	if spillDir := commandSpillDir(cmd); spillDir != "" {
+		if err := sysinfo.CheckSpillDir(spillDir); err != nil {
+			return err
+		}
+	}
+	switch cmd.Action {
+	case ActionRange:
+		return checkRangeStrideDiskGuard(cmd.Range)
+	case ActionStride:
+		return checkRangeStrideDiskGuard(cmd.Stride)
+	case ActionStream:
+		return checkStreamDiskGuard(cmd.Stream)
+	default:
+		return nil
+	}
+}
+
+func commandSpillDir(cmd Command) string {
+	switch cmd.Action {
+	case ActionCalc:
+		return cmd.Calc.SpillDir
+	case ActionList:
+		return cmd.List.SpillDir
+	case ActionRange:
+		return cmd.Range.SpillDir
+	case ActionStride:
+		return cmd.Stride.SpillDir
+	case ActionStream:
+		return cmd.Stream.SpillDir
+	case ActionBench:
+		return cmd.Bench.SpillDir
+	default:
+		return ""
+	}
+}
+
+func checkRangeStrideDiskGuard(cfg RangeConfig) error {
+	step := uint64(1)
+	if cfg.StepSet && cfg.Step > 0 {
+		step = cfg.Step
+	}
+	if cfg.Format == FormatBin {
+		req, err := sysinfo.EstimateRangeBinBytes(cfg.Start, cfg.End, step)
+		if err != nil {
+			return err
+		}
+		return sysinfo.CheckDiskBudget(cfg.Output, req, true, cfg.ForceLarge)
+	}
+	if cfg.Format == FormatSci && cfg.Output != "" {
+		count := (cfg.End-cfg.Start)/step + 1
+		req, err := sysinfo.EstimateStreamSciTextBytes(cfg.End, count, cfg.Precision, cfg.Zstd)
+		if err != nil {
+			return err
+		}
+		return sysinfo.CheckDiskBudget(cfg.Output, req, false, cfg.ForceLarge)
+	}
+	return nil
+}
+
+func checkStreamDiskGuard(cfg StreamConfig) error {
+	if cfg.Output == "" {
+		return nil
+	}
+	count := cfg.End - cfg.Start + 1
+	var req uint64
+	var err error
+	switch cfg.Format {
+	case FormatMod:
+		req, err = sysinfo.EstimateStreamModBytes(count, streamWordBytes(cfg.Modulus))
+	case FormatSciBin:
+		mb := uint8(8)
+		if cfg.Precision >= 19 {
+			mb = 16
+		}
+		req, err = sysinfo.EstimateStreamSciBinBytes(count, mb)
+	case FormatSci:
+		req, err = sysinfo.EstimateStreamSciTextBytes(cfg.End, count, cfg.Precision, cfg.Zstd)
+	default:
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return sysinfo.CheckDiskBudget(cfg.Output, req, false, false)
+}
+
+func streamWordBytes(m ModulusSpec) uint8 {
+	if m.ID == ModulusID1e9p7 || (m.ID == ModulusIDCustom && m.Value <= (1<<32)) {
+		return 4
+	}
+	return 8
 }

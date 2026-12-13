@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 var compiledBinary string
@@ -381,5 +382,95 @@ func TestGoldenVectorsAndVerifyCLI(t *testing.T) {
 	cP, outP, errP := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", "fib_94.fibc")
 	if cP != 0 || errP != "" || !strings.Contains(outP, `"parity_ok":true`) {
 		t.Fatalf("verify --parity fib_94.fibc failed: code=%d out=%q err=%q", cP, outP, errP)
+	}
+}
+
+func runBinaryWithEnv(t *testing.T, extraEnv []string, args ...string) (exitCode int, stdout, stderr string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), compiledBinary, args...)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		} else {
+			t.Fatalf("exec %v failed unexpectedly: %v", args, err)
+		}
+	}
+	return exitCode, outBuf.String(), errBuf.String()
+}
+
+func TestDoctorAndThetaN2GuardsCLI(t *testing.T) {
+	t.Parallel()
+
+	// FM-04: doctor --json healthy -> schema_version=1, ok=true, memory_mode_100b, zero_cu, exit 0.
+	code, stdout, stderr := runBinary(t, "doctor", "--json", "-q")
+	if code != 0 || stderr != "" {
+		t.Fatalf("doctor --json failed: code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("doctor --json invalid JSON %q: %v", stdout, err)
+	}
+	if doc["schema_version"] != float64(1) || doc["command"] != "doctor" || doc["ok"] != true {
+		t.Fatalf("doctor --json unexpected envelope: %v", doc)
+	}
+	hostMap, ok := doc["host"].(map[string]any)
+	if !ok || hostMap["memory_mode_100b"] == "" || hostMap["memory_mode_100b"] == nil {
+		t.Fatalf("doctor --json missing host.memory_mode_100b: %v", doc["host"])
+	}
+	if !strings.Contains(stdout, `"zero_cu"`) {
+		t.Fatalf("doctor --json missing zero_cu check: %s", stdout)
+	}
+
+	// FM-04 degraded: TMPDIR/TEMP on FAT32/G: -> ok:false + valid JSON on stdout + exit 4.
+	fatEnv := []string{`TMPDIR=/mnt/g/fibcpugpu_test_fat32`, `TEMP=G:\fibcpugpu_test_fat32`, `TMP=G:\fibcpugpu_test_fat32`}
+	dCode, dOut, _ := runBinaryWithEnv(t, fatEnv, "doctor", "--json", "-q")
+	if dCode != 4 {
+		t.Errorf("degraded doctor got code=%d, want 4 (stdout=%q)", dCode, dOut)
+	}
+	var dDoc map[string]any
+	if err := json.Unmarshal([]byte(dOut), &dDoc); err != nil {
+		t.Fatalf("degraded doctor invalid JSON %q: %v", dOut, err)
+	}
+	if dDoc["ok"] != false || dDoc["schema_version"] != float64(1) {
+		t.Errorf("degraded doctor expected ok:false, got %v", dDoc)
+	}
+
+	// FM-06: range 0..1B --format bin -o tmp.fibc rejects immediately with exit 4, disk_required_bytes=, 0 files.
+	tmpDir := t.TempDir()
+	outFIBC := filepath.Join(tmpDir, "tmp.fibc")
+	startT := time.Now()
+	rCode, rOut, rErr := runBinary(t, "range", "0..1B", "--format", "bin", "-o", outFIBC)
+	elapsed := time.Since(startT)
+	if rCode != 4 || rOut != "" || !strings.Contains(rErr, "disk_required_bytes=") {
+		t.Fatalf("FM-06 range 0..1B got code=%d out=%q err=%q, want code=4 with disk_required_bytes=", rCode, rOut, rErr)
+	}
+	t.Logf("FM-06 preflight guard elapsed=%v", elapsed)
+	if _, sErr := os.Stat(outFIBC); !errors.Is(sErr, os.ErrNotExist) {
+		t.Fatalf("FM-06 created forbidden file %s", outFIBC)
+	}
+
+	// FM-06: target G:\x.fibc (or /mnt/g/x.fibc on Linux) -> exit 4, 0 files created.
+	gTarget := `G:\fibcpugpu_never_created_x.fibc`
+	if runtime.GOOS != "windows" {
+		gTarget = `/mnt/g/fibcpugpu_never_created_x.fibc`
+	}
+	gCode, gOut, gErr := runBinary(t, "range", "0..10", "--format", "bin", "-o", gTarget)
+	if gCode != 4 || gOut != "" || !strings.Contains(gErr, "disk_required_bytes=") {
+		t.Fatalf("FM-06 %s got code=%d out=%q err=%q, want code=4", gTarget, gCode, gOut, gErr)
+	}
+}
+
+func TestTimeoutAndSIGINTCleanupExit5(t *testing.T) {
+	t.Parallel()
+
+	tCode, tOut, tErr := runBinary(t, "calc", "10", "--timeout", "1ns")
+	if tCode != 5 || tOut != "" || !strings.Contains(tErr, "timeout") {
+		t.Fatalf("calc --timeout 1ns got code=%d out=%q err=%q, want exit 5", tCode, tOut, tErr)
 	}
 }

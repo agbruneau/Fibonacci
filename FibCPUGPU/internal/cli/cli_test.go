@@ -18,6 +18,7 @@ import (
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
 
 type errWriter struct {
@@ -263,7 +264,6 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		{"stride", "--step", "2", "0..10"},
 		{"stream", "0..10"},
 		{"bench", "10"},
-		{"doctor"},
 	} {
 		out.Reset()
 		errBuf.Reset()
@@ -895,4 +895,87 @@ func buildUnitFIBM() []byte {
 	sum := sha256.Sum256(buf.Bytes())
 	buf.Write(sum[:])
 	return buf.Bytes()
+}
+
+func TestDoctorTimeoutAndPreflightGuards(t *testing.T) {
+	var out, errBuf bytes.Buffer
+
+	// Doctor JSON + text + quiet + canceled context + EPIPE.
+	c := cli.Run(context.Background(), []string{"doctor", "--json", "-q"}, strings.NewReader(""), &out, &errBuf)
+	if c != cli.ExitOK || errBuf.Len() != 0 {
+		t.Fatalf("doctor --json -q got code=%d stderr=%q", c, errBuf.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("doctor invalid JSON: %v", err)
+	}
+	if doc["schema_version"] != float64(cli.SchemaVersion) || doc["ok"] != true {
+		t.Fatalf("doctor JSON unexpected: %v", doc)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if c = cli.Run(context.Background(), []string{"doctor"}, strings.NewReader(""), &out, &errBuf); c != cli.ExitOK || !strings.Contains(out.String(), "fibcpugpu doctor: OK") {
+		t.Fatalf("doctor text got code=%d out=%q", c, out.String())
+	}
+
+	if c = cli.Run(context.Background(), []string{"doctor", "--json"}, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); c != cli.ExitInfra {
+		t.Errorf("doctor --json EPIPE got code=%d, want ExitInfra (4)", c)
+	}
+	if c = cli.Run(context.Background(), []string{"doctor"}, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); c != cli.ExitInfra {
+		t.Errorf("doctor text EPIPE got code=%d, want ExitInfra (4)", c)
+	}
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	out.Reset()
+	errBuf.Reset()
+	if c = cli.Run(canceled, []string{"doctor"}, strings.NewReader(""), &out, &errBuf); c != cli.ExitCanceled {
+		t.Errorf("canceled doctor got code=%d, want ExitCanceled (5)", c)
+	}
+
+	// Timeout -> ExitCanceled (5).
+	for _, sub := range [][]string{
+		{"calc", "10", "--timeout", "1ns"},
+		{"list", "10,20", "--timeout", "1ns"},
+		{"range", "0..10", "--timeout", "1ns"},
+		{"stride", "--step", "2", "0..10", "--timeout", "1ns"},
+		{"stream", "0..10", "--timeout", "1ns"},
+		{"bench", "10", "--timeout", "1ns"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if got := cli.Run(context.Background(), sub, strings.NewReader(""), &out, &errBuf); got != cli.ExitCanceled {
+			t.Errorf("%v got code=%d err=%q, want ExitCanceled (5)", sub, got, errBuf.String())
+		}
+	}
+
+	// Preflight spill-dir G: and Theta(N^2) / stream disk guards -> ExitInfra (4).
+	gSpill := `G:\fibcpugpu_spill`
+	if runtime.GOOS != "windows" {
+		gSpill = `/mnt/g/fibcpugpu_spill`
+	}
+	out.Reset()
+	errBuf.Reset()
+	if got := cli.Run(context.Background(), []string{"calc", "10", "--spill-dir", gSpill}, strings.NewReader(""), &out, &errBuf); got != cli.ExitInfra {
+		t.Errorf("--spill-dir %s got code=%d, want 4", gSpill, got)
+	}
+
+	badDiskCases := [][]string{
+		{"range", "0..1B", "--format", "bin", "-o", filepath.Join(t.TempDir(), "x.fibc")},
+		{"stride", "0..1B", "--step", "1", "--format", "bin", "-o", filepath.Join(t.TempDir(), "x.fibc")},
+		{"range", "0..100B", "--format", "sci", "-o", filepath.Join(t.TempDir(), "big.sci")},
+		{"stream", "0..200B", "--format", "mod", "-o", filepath.Join(t.TempDir(), "big.fibm")},
+		{"stream", "0..100B", "--format", "sci-bin", "--precision", "34", "-o", filepath.Join(t.TempDir(), "big.fibs")},
+		{"stream", "0..100B", "--format", "sci", "-o", filepath.Join(t.TempDir(), "big.sci")},
+		{"stream", "0..100B", "--format", "sci", "--zstd", "-o", filepath.Join(t.TempDir(), "big.sci.zst")},
+	}
+	for _, tc := range badDiskCases {
+		out.Reset()
+		errBuf.Reset()
+		if got := cli.Run(context.Background(), tc, strings.NewReader(""), &out, &errBuf); got != cli.ExitInfra || !strings.Contains(errBuf.String(), "disk_required_bytes=") {
+			t.Errorf("%v got code=%d err=%q, want code=4 with disk_required_bytes=", tc, got, errBuf.String())
+		}
+	}
+	_ = sysinfo.GiB
 }
