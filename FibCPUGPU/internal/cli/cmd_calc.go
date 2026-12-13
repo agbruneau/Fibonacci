@@ -25,6 +25,7 @@ type CalcJSON struct {
 	N                    uint64  `json:"n"`
 	Engine               string  `json:"engine"`
 	MemoryMode           string  `json:"memory_mode"`
+	VRAMTier             string  `json:"vram_tier,omitempty"`
 	Bitlen               uint64  `json:"bitlen"`
 	NumLimbs             uint64  `json:"num_limbs"`
 	SHA256               string  `json:"sha256"`
@@ -40,9 +41,15 @@ type CalcJSON struct {
 	WallMS               float64 `json:"wall_ms"`
 }
 
+type calcExecPlan struct {
+	spec     cpuWorkerSpec
+	memMode  string
+	vramTier string
+}
+
 func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int {
 	wallStart := time.Now()
-	spec, memMode, ok := prepareCalcExecution(ctx, cfg, stderr)
+	plan, ok := prepareCalcExecution(ctx, cfg, stderr)
 	if !ok {
 		return ExitInfra
 	}
@@ -53,7 +60,7 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 	}
 	defer protocol.CleanupTempFiles(rawTmp, zstTmp)
 
-	args, argErr := buildCalcWorkerArgs(ctx, spec, cfg, memMode, rawTmp)
+	args, argErr := buildCalcWorkerArgs(ctx, plan.spec, cfg, plan.memMode, rawTmp)
 	if argErr != nil {
 		RenderError(stderr, argErr.Error())
 		return ExitInfra
@@ -64,7 +71,7 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 		Targets:   []uint64{cfg.N},
 		Precision: cfg.Precision,
 	}
-	res, code, runErr := runWorkerModeA(ctx, spec, args, protoCfg, true)
+	res, code, runErr := runWorkerModeA(ctx, plan.spec, args, protoCfg, true)
 	if code != ExitOK || len(res.Items) != 1 {
 		RenderError(stderr, runErr.Error())
 		return code
@@ -73,10 +80,10 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 	if dCode := commitCalcOutputs(ctx, cfg, res.Items[0].Sci, rawTmp, zstTmp, stdout, stderr); dCode != ExitOK {
 		return dCode
 	}
-	return emitCalcSummary(cfg, memMode, res, wallStart, stdout, stderr)
+	return emitCalcSummary(cfg, plan.memMode, plan.vramTier, res, wallStart, stdout, stderr)
 }
 
-func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer) (cpuWorkerSpec, string, bool) {
+func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer) (calcExecPlan, bool) {
 	deps := defaultWorkerDeps(ctx)
 	engine := resolveEngine(ctx, ActionCalc, cfg.Engine, cfg.N, 0, 0, deps)
 
@@ -93,23 +100,27 @@ func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer)
 	memMode, ramErr := sysinfo.SelectRAMPolicy(availRAM, cfg.Spill, peakBytes)
 	if ramErr != nil {
 		RenderError(stderr, ramErr.Error())
-		return cpuWorkerSpec{}, "", false
+		return calcExecPlan{}, false
 	}
 
 	var spec cpuWorkerSpec
 	var specErr error
+	var vramTier string
 	if engine == EngineCUDA {
 		vramFree := applyVRAMEnvOverride(host.VRAMFreeBytes)
 		tier, vErr := sysinfo.SelectVRAMTier(vramFree, cfg.N)
 		if vErr != nil {
 			RenderError(stderr, vErr.Error())
-			return cpuWorkerSpec{}, "", false
+			return calcExecPlan{}, false
 		}
 		if tier == sysinfo.VRAMTierCiii {
-			ciReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCi, cfg.N)
-			RenderError(stderr, fmt.Sprintf("CUDA VRAM insufficient without C(iii) Bailey fallback in J2 (max_supported_n=0, requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d, required_bytes=%d)", ciReq, vramFree, availRAM, ciReq))
-			return cpuWorkerSpec{}, "", false
+			ciiiReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCiii, cfg.N)
+			if vramFree < ciiiReq {
+				RenderError(stderr, fmt.Sprintf("CUDA VRAM insufficient even for C(iii) Bailey fallback (max_supported_n=0, requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d, required_bytes=%d)", ciiiReq, vramFree, availRAM, ciiiReq))
+				return calcExecPlan{}, false
+			}
 		}
+		vramTier = string(tier)
 		spec, specErr = selectCUDAWorkerSpec(ctx, deps)
 	} else {
 		needWSL := runtime.GOOS == "windows" && (cfg.Spill == SpillOn || memMode == sysinfo.MemoryModeSpillODirect)
@@ -117,9 +128,9 @@ func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer)
 	}
 	if specErr != nil {
 		RenderError(stderr, specErr.Error())
-		return cpuWorkerSpec{}, "", false
+		return calcExecPlan{}, false
 	}
-	return spec, memMode, true
+	return calcExecPlan{spec: spec, memMode: memMode, vramTier: vramTier}, true
 }
 
 func buildCalcWorkerArgs(ctx context.Context, spec cpuWorkerSpec, cfg CalcConfig, memMode, rawTmp string) ([]string, error) {
@@ -324,7 +335,7 @@ func commitCalcBin(ctx context.Context, outPath string, useZstd bool, rawTmp, zs
 	return ExitOK
 }
 
-func emitCalcSummary(cfg CalcConfig, memMode string, res protocol.Result, wallStart time.Time, stdout, stderr io.Writer) int {
+func emitCalcSummary(cfg CalcConfig, memMode, vramTier string, res protocol.Result, wallStart time.Time, stdout, stderr io.Writer) int {
 	item := res.Items[0]
 	wallMS := float64(time.Since(wallStart).Microseconds()) / 1000.0
 	if cfg.JSON {
@@ -334,6 +345,7 @@ func emitCalcSummary(cfg CalcConfig, memMode string, res protocol.Result, wallSt
 			N:                    item.N,
 			Engine:               res.Engine,
 			MemoryMode:           memMode,
+			VRAMTier:             vramTier,
 			Bitlen:               item.Bitlen,
 			NumLimbs:             item.NumLimbs,
 			SHA256:               item.SHA256,

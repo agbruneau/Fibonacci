@@ -213,12 +213,14 @@ func resolveListExecution(
 			return cpuWorkerSpec{}, "", "", false
 		}
 		if tier == sysinfo.VRAMTierCiii {
-			ciReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCi, maxN)
-			RenderError(stderr, fmt.Sprintf(
-				"CUDA VRAM insufficient without C(iii) Bailey fallback in T11 (requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d)",
-				ciReq, vramFree, availRAM,
-			))
-			return cpuWorkerSpec{}, "", "", false
+			ciiiReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCiii, maxN)
+			if vramFree < ciiiReq {
+				RenderError(stderr, fmt.Sprintf(
+					"CUDA VRAM insufficient even for C(iii) Bailey fallback (requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d)",
+					ciiiReq, vramFree, availRAM,
+				))
+				return cpuWorkerSpec{}, "", "", false
+			}
 		}
 		spec, specErr = selectCUDAWorkerSpec(ctx, deps)
 	} else {

@@ -373,6 +373,7 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
                 return 4;
             }
         }
+        pipeline.set_spill_dir(spill_dir);
         pipeline.init(job.n, eff_threads, err);
     } catch (const PipelineAbortError& ex) {
         err << "fibcpugpu-cuda: " << ex.what() << "\n";

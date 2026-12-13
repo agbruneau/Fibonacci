@@ -1183,4 +1183,21 @@ func TestCalcVRAMTierCiiiAndErrorBranches(t *testing.T) {
 	if cZstErr := cli.Run(context.Background(), []string{"calc", "10", "--format", "bin", "--zstd", "-o", missingDirOut}, strings.NewReader(""), &out, &errBuf); cZstErr != cli.ExitInfra {
 		t.Fatalf("calc bin --zstd to missing parent dir got %d, want ExitInfra", cZstErr)
 	}
+
+	host := sysinfo.Probe(context.Background())
+	workers := sysinfo.ResolveWorkers(context.Background())
+	cudaBuilt := workers.CUDAOK
+	if !cudaBuilt {
+		if _, statErr := os.Stat(filepath.Join("..", "..", "build", "fibcpugpu-cuda")); statErr == nil {
+			cudaBuilt = true
+		}
+	}
+	if host.GPUName != "" && host.VRAMFreeBytes >= 2560*sysinfo.MiB && cudaBuilt {
+		t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "2560")
+		out.Reset()
+		errBuf.Reset()
+		if cCiii := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10B", "--json", "-q"}, strings.NewReader(""), &out, &errBuf); cCiii != cli.ExitOK || !strings.Contains(out.String(), `"vram_tier":"C(iii)"`) {
+			t.Fatalf("calc 10B under 2560 MiB C(iii) got (%d, %q, %q), want ExitOK + vram_tier=C(iii)", cCiii, out.String(), errBuf.String())
+		}
+	}
 }

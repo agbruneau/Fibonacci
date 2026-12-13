@@ -86,6 +86,25 @@ public:
                   uint64_t lb, uint64_t* d_buf_a, uint64_t* d_buf_b,
                   cudaStream_t stream = nullptr);
 
+    void col_forward_tile(int prime_idx, uint64_t* d_tile, uint64_t tile_cols,
+                          cudaStream_t stream = nullptr);
+    void col_inverse_tile(int prime_idx, uint64_t* d_tile, uint64_t tile_cols,
+                          cudaStream_t stream = nullptr);
+    void row_forward_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                          uint64_t tile_rows, bool skip_contig_1024 = false,
+                          cudaStream_t stream = nullptr);
+    void row_inverse_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                          uint64_t tile_rows, bool skip_contig_1024 = false,
+                          cudaStream_t stream = nullptr);
+    void row_square_roundtrip_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                                   uint64_t tile_rows, cudaStream_t stream = nullptr);
+    void row_mul_roundtrip_tile(int prime_idx, uint64_t* d_tile_a, uint64_t* d_tile_b,
+                                uint64_t row_offset, uint64_t tile_rows,
+                                cudaStream_t stream = nullptr);
+
+    [[nodiscard]] uint32_t* sentinel_flag_device() const noexcept { return d_flag_; }
+    [[nodiscard]] uint64_t device_twiddle_bytes() const noexcept;
+
     void launch_check_tail_zero(const uint64_t* d_buf, uint64_t start_idx, uint64_t n,
                                 uint32_t* d_flag_dev, cudaStream_t stream = nullptr) const;
     bool check_tail_zero(const uint64_t* d_buf, uint64_t start_idx, uint64_t n,

@@ -430,6 +430,10 @@ void Pipeline3Stage::destroy() noexcept {
         d_buf_a_ = nullptr;
     }
     ctx_.destroy();
+    if (bailey_) {
+        bailey_->destroy();
+        bailey_.reset();
+    }
     slot_words_ = 0ULL;
     max_buf_words_ = 0ULL;
     max_half_words_ = 0ULL;
@@ -472,13 +476,28 @@ void Pipeline3Stage::init(uint64_t max_n, size_t num_threads, std::ostream& /*er
     uint64_t req_bytes = 0ULL;
     tier_ = fib::cuda3p::select_vram_tier(vram_free_bytes_, max_n, &vram_budget_bytes_, &req_bytes);
     if (tier_ == fib::cuda3p::VRAMTier::Ciii) {
-        const uint64_t ci_req =
-            fib::cuda3p::req_tier_guard_bytes(fib::cuda3p::VRAMTier::Ci, max_n);
-        const uint64_t max_sup = estimate_max_n_from_vram(vram_free_bytes_);
-        throw PipelineAbortError(
-            4, "CUDA VRAM insufficient without C(iii) Bailey fallback in J2 (max_supported_n=" +
-                   std::to_string(max_sup) + ", requested_bytes=" + std::to_string(ci_req) +
-                   ", free_bytes=" + std::to_string(vram_free_bytes_) + ")");
+        const uint64_t ciii_req =
+            fib::cuda3p::req_tier_guard_bytes(fib::cuda3p::VRAMTier::Ciii, max_n);
+        if (vram_free_bytes_ < ciii_req) {
+            const uint64_t max_sup = estimate_max_n_from_vram(vram_free_bytes_);
+            throw PipelineAbortError(
+                4, "CUDA VRAM insufficient even for C(iii) Bailey fallback (max_supported_n=" +
+                       std::to_string(max_sup) + ", requested_bytes=" + std::to_string(ciii_req) +
+                       ", free_bytes=" + std::to_string(vram_free_bytes_) + ")");
+        }
+        const uint64_t max_a_limbs =
+            std::max<uint64_t>(1024ULL, fib::cuda3p::limbs_for_fib(max_n / 2ULL + (max_n & 1ULL)));
+        const uint64_t max_bailey_nfft = fib::cuda3p::next_5smooth(2ULL * max_a_limbs);
+        max_buf_words_ = 0ULL;
+        max_half_words_ = 0ULL;
+        bailey_ = std::make_unique<fib::cuda3p::Bailey4StepExecutor>();
+        try {
+            bailey_->init(max_bailey_nfft, spill_dir_);
+        } catch (const fib::cuda3p::BaileyAbortError& ex) {
+            throw PipelineAbortError(ex.exit_code(), ex.what());
+        }
+        initialized_ = true;
+        return;
     }
 
     const uint64_t max_a_limbs =
@@ -589,6 +608,14 @@ size_t Pipeline3Stage::square_bigint(const uint64_t* a, uint64_t l_limbs,
     if (l_limbs == 0ULL) {
         out_buf.reset();
         return 0ULL;
+    }
+    if (tier_ == fib::cuda3p::VRAMTier::Ciii) {
+        try {
+            return bailey_->square_bigint(a, l_limbs, out_buf, num_threads_, on_input_consumed,
+                                          inject_tail_fault);
+        } catch (const fib::cuda3p::BaileyAbortError& ex) {
+            throw PipelineAbortError(ex.exit_code(), ex.what());
+        }
     }
     const uint64_t n_direct = fib::cuda3p::next_5smooth(2ULL * l_limbs);
     if (tier_ == fib::cuda3p::VRAMTier::CiiB && l_limbs >= 8192ULL && n_direct > max_buf_words_) {
@@ -1189,6 +1216,14 @@ size_t Pipeline3Stage::mul_bigint(const uint64_t* a, uint64_t na, const uint64_t
     if (na == nb && std::memcmp(a, b, static_cast<size_t>(na) * sizeof(uint64_t)) == 0) {
         return square_bigint(a, na, out_buf, on_input_consumed, inject_tail_fault);
     }
+    if (tier_ == fib::cuda3p::VRAMTier::Ciii) {
+        try {
+            return bailey_->mul_bigint(a, na, b, nb, out_buf, num_threads_, on_input_consumed,
+                                       inject_tail_fault);
+        } catch (const fib::cuda3p::BaileyAbortError& ex) {
+            throw PipelineAbortError(ex.exit_code(), ex.what());
+        }
+    }
     const uint64_t n_direct = fib::cuda3p::next_5smooth(na + nb);
     enable_dag_cache_buffers();
     const uint64_t two_cap = max_two_buffer_words();
@@ -1755,6 +1790,7 @@ int run_cuda_dag_list_worker(const CudaDagListJob& job, std::istream& in, std::o
         const size_t eff_threads =
             (job.threads == 0ULL) ? fib::common::StealPool::default_hw_threads() : job.threads;
         Pipeline3Stage pipe;
+        pipe.set_spill_dir(job.spill_dir);
         pipe.init(std::max<uint64_t>(max_n, 1024ULL), eff_threads, err);
         pipe.enable_dag_cache_buffers();
         auto backend = make_cuda_dag_backend(pipe);

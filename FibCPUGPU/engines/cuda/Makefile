@@ -21,14 +21,16 @@ NVCC_FLAGS := -std=c++20 -O3 --cudart static --threads 0 \
 COMMON_HDRS  := $(wildcard ../common/*.hpp) $(wildcard include/*.cuh) src/stream_cuda_ops.hpp src/pipeline_cuda_ops.hpp
 CUDA_OBJS    := $(OBJ_DIR)/stream_mod.o $(OBJ_DIR)/stream_sci.o \
                 $(OBJ_DIR)/stream_cuda_driver.o $(OBJ_DIR)/ntt_3p64.o \
+                $(OBJ_DIR)/bailey_4step.o \
                 $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/takahashi_cuda.o $(OBJ_DIR)/main.o
 BIN          := $(BUILD_DIR)/fibcpugpu-cuda
 TEST_BIN     := $(BUILD_DIR)/test_stream_cuda
 TEST_NTT_BIN := $(BUILD_DIR)/test_ntt_3p64
 TEST_PIPE_BIN := $(BUILD_DIR)/test_pipeline_spill
 TEST_DAG_BIN := $(BUILD_DIR)/test_dag_ops_cuda
+TEST_BAILEY_BIN := $(BUILD_DIR)/test_bailey_4step
 
-.PHONY: all check-ptxas-spill test-stream test-ntt test-pipeline-spill test-dag clean
+.PHONY: all check-ptxas-spill test-stream test-ntt test-pipeline-spill test-dag test-bailey clean
 
 all: $(BIN)
 
@@ -50,7 +52,7 @@ check-ptxas-spill: | $(OBJ_DIR)
 	@echo "==> Checking ptxas registers/stack/spills across all GPU targets..."
 	@log="$(OBJ_DIR)/ptxas.log"; \
 	rm -f "$$log"; \
-	for src in src/stream_mod.cu src/stream_sci.cu src/ntt_3p64.cu src/pipeline_3stage.cu; do \
+	for src in src/stream_mod.cu src/stream_sci.cu src/ntt_3p64.cu src/bailey_4step.cu src/pipeline_3stage.cu; do \
 		$(NVCC) $(NVCC_FLAGS) --ptxas-options=-v -c "$$src" -o "$(OBJ_DIR)/check_$$(basename $$src .cu).o" 2>&1 | tee -a "$$log"; \
 	done; \
 	python3 -c 'import re, sys; txt = open(sys.argv[1], encoding="utf-8").read(); cur = None; hot = ("kernel_mod_blockadd_digest", "kernel_mod_leapfrog32_vram", "kernel_mod_leapfrog32_digest", "kernel_sci_dec_u128", "kernel_sci_dec_u192", "kernel_sci_blockadd_smem_transpose", "tiebreak_bf512", "k_reduce_and_zero", "k_reduce_and_zero_inplace", "k_ntt_col_sub", "k_row_radix5_head", "k_row_radix3_head", "k_row_col", "k_row_contig_1024", "k_row_sqr_roundtrip_1024", "k_row_mul_pointwise", "k_check_tail_zero"); seen = {h: 0 for h in hot}; bad = []; exec("for line in txt.splitlines():\n m = re.search(r\"Function properties for (\\S+)\", line)\n if m: cur = m.group(1)\n for h in hot:\n  if cur and h in cur: seen[h] += 1\n if cur and any(h in cur for h in hot):\n  if re.search(r\"[1-9]\\d*\\s+bytes\\s+(stack frame|spill stores|spill loads)\", line): bad.append(f\"{cur}: {line.strip()}\")"); missing = [h for h, c in seen.items() if c == 0]; print("PTXAS:", seen); print("PTXAS_BAD:", bad) if bad else None; sys.exit(1 if (missing or bad) else 0)' "$$log"
@@ -76,10 +78,16 @@ $(OBJ_DIR)/test_pipeline_spill.o: tests/test_pipeline_spill.cu $(COMMON_HDRS) | 
 $(OBJ_DIR)/test_dag_ops.o: tests/test_dag_ops.cu $(COMMON_HDRS) src/pipeline_cuda_ops.hpp | $(OBJ_DIR)
 	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
 
-$(TEST_DAG_BIN): $(OBJ_DIR)/test_dag_ops.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/takahashi_cuda.o
+$(OBJ_DIR)/test_bailey_4step.o: tests/test_bailey_4step.cu $(COMMON_HDRS) src/pipeline_cuda_ops.hpp | $(OBJ_DIR)
+	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+
+$(TEST_DAG_BIN): $(OBJ_DIR)/test_dag_ops.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/bailey_4step.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/takahashi_cuda.o
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
 
-$(TEST_PIPE_BIN): $(OBJ_DIR)/test_pipeline_spill.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/takahashi_cuda.o
+$(TEST_PIPE_BIN): $(OBJ_DIR)/test_pipeline_spill.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/bailey_4step.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/takahashi_cuda.o
+	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
+
+$(TEST_BAILEY_BIN): $(OBJ_DIR)/test_bailey_4step.o $(OBJ_DIR)/bailey_4step.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/takahashi_cuda.o
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
 
 test-stream: $(TEST_BIN)
@@ -94,5 +102,8 @@ test-pipeline-spill: $(TEST_PIPE_BIN)
 test-dag: $(TEST_DAG_BIN)
 	$(TEST_DAG_BIN)
 
+test-bailey: $(TEST_BAILEY_BIN)
+	$(TEST_BAILEY_BIN)
+
 clean:
-	rm -rf $(OBJ_DIR) $(BIN) $(TEST_BIN) $(TEST_NTT_BIN) $(TEST_PIPE_BIN) $(TEST_DAG_BIN)
+	rm -rf $(OBJ_DIR) $(BIN) $(TEST_BIN) $(TEST_NTT_BIN) $(TEST_PIPE_BIN) $(TEST_DAG_BIN) $(TEST_BAILEY_BIN)

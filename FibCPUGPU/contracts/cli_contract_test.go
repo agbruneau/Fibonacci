@@ -1653,3 +1653,37 @@ func TestListOrderingAndMilestones100B(t *testing.T) {
 		t.Fatalf("FM-22 wall gain %.2f%% < 25.0%% (list=%.1fms bin=%.1fms ind=%.1fms)", wallGainPct, benchListWallMS, listWallMS, indWallMS)
 	}
 }
+
+func TestCudaBaileyFallback50BFM23(t *testing.T) {
+	requireCudaStreamRuntime(t)
+
+	// 1. Guard below 2.20 GiB (1024 MiB) must fail cleanly with ExitInfra (4).
+	cLow, _, eLow := runBinaryWithEnv(t, []string{"FIBCPUGPU_MAX_VRAM_MIB=1024"}, "calc", "50B", "--engine", "cuda", "--json", "-q")
+	if cLow != 4 || eLow == "" {
+		t.Fatalf("FM-23 1024 MiB cap got code=%d err=%q, want exit 4", cLow, eLow)
+	}
+
+	// 2. Reference active in-VRAM tier at 50B.
+	cRef, outRef, errRef := runBinary(t, "calc", "50B", "--engine", "cuda", "--json", "-q")
+	if cRef != 0 || errRef != "" {
+		t.Fatalf("FM-23 reference 50B failed: code=%d err=%q", cRef, errRef)
+	}
+	jRef := parseContractCalcJSON(t, outRef)
+	if jRef.Engine != "cuda-3p64" || !jRef.Verified || jRef.VRAMTier == "" || jRef.VRAMTier == "C(iii)" {
+		t.Fatalf("FM-23 expected active in-VRAM tier for 50B reference, got %+v", jRef)
+	}
+
+	// 3. Forced out-of-VRAM C(iii) Bailey 4-step fallback under FIBCPUGPU_MAX_VRAM_MIB=2560.
+	cBai, outBai, errBai := runBinaryWithEnv(t, []string{"FIBCPUGPU_MAX_VRAM_MIB=2560"}, "calc", "50B", "--engine", "cuda", "--json", "-q")
+	if cBai != 0 || errBai != "" {
+		t.Fatalf("FM-23 Bailey C(iii) 50B failed: code=%d err=%q", cBai, errBai)
+	}
+	jBai := parseContractCalcJSON(t, outBai)
+	if jBai.Engine != "cuda-3p64" || jBai.VRAMTier != "C(iii)" ||
+		!jBai.Verified || !jBai.CassiniOK || !jBai.StepCheckOK || !jBai.TailZeroOK ||
+		jBai.ChallengePrimesCount != 8 ||
+		jBai.Bitlen != jRef.Bitlen || jBai.NumLimbs != jRef.NumLimbs ||
+		jBai.SHA256 != jRef.SHA256 || jBai.Sci != jRef.Sci {
+		t.Fatalf("FM-23 Bailey C(iii) mismatch vs active in-VRAM tier:\n  bailey=%+v\n  ref   =%+v", jBai, jRef)
+	}
+}

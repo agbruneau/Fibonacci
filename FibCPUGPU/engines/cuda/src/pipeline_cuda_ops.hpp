@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bailey_4step.cuh"
 #include "ntt_3p64.cuh"
 #include "odirect_spill.hpp"
 
@@ -62,10 +63,11 @@ public:
 
     // Initializes device context, enforces parametric req_tier_guard(max_n) under
     // 0.60 GiB overhead (honoring FIBCPUGPU_MAX_VRAM_MIB if present), allocates
-    // VRAM working buffers and pinned 256 MiB ring.
-    // Throws PipelineAbortError(4, ...) if VRAM < req_Ci_guard(max_n).
+    // VRAM working buffers (or C(iii) Bailey 4-step tiled executor when V_budget < req_Ci_guard).
+    // Throws PipelineAbortError(4, ...) if VRAM < req_Ciii_guard(max_n).
     void init(uint64_t max_n, size_t num_threads, std::ostream& err_out);
     void destroy() noexcept;
+    void set_spill_dir(std::string spill_dir) { spill_dir_ = std::move(spill_dir); }
 
     [[nodiscard]] fib::cuda3p::VRAMTier tier() const noexcept { return tier_; }
     [[nodiscard]] size_t num_threads() const noexcept { return num_threads_; }
@@ -143,6 +145,8 @@ private:
                               cudaStream_t stream);
 
     fib::cuda3p::NttContext ctx_{};
+    std::unique_ptr<fib::cuda3p::Bailey4StepExecutor> bailey_;
+    std::string spill_dir_;
     fib::cuda3p::VRAMTier tier_ = fib::cuda3p::VRAMTier::Ciii;
     size_t num_threads_ = 1ULL;
     uint64_t vram_free_bytes_ = 0ULL;
@@ -178,6 +182,7 @@ struct CudaDagListJob {
     std::string format = "json";
     int precision = 7;
     size_t threads = 0ULL;
+    std::string spill_dir;
 };
 
 [[nodiscard]] int run_cuda_dag_list_worker(const CudaDagListJob& job, std::istream& in,

@@ -295,7 +295,7 @@ func TestFinalizeModeAOutcomeAndWSLPath(t *testing.T) {
 			Digest: &protocol.DigestSummary{Xor64: "0000000000000001", Sum64: "0000000000000002", IndexedMixXor64: "0000000000000003"},
 		},
 	}
-	if code := emitCalcSummary(CalcConfig{Format: FormatNone}, "ram", dummyRes, time.Now(), failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
+	if code := emitCalcSummary(CalcConfig{Format: FormatNone}, "ram", "", dummyRes, time.Now(), failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
 		t.Fatalf("emitCalcSummary text epipe got %d, want ExitInfra", code)
 	}
 	if code := emitRangeSummary(RangeConfig{Format: FormatDigest}, false, 1, "ram", dummyRes, time.Now(), failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {

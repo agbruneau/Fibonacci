@@ -200,6 +200,12 @@ int dispatch_dag_list(int argc, char** argv, int start_idx) {
                 return 2;
             }
             job.ipc_out_path = val;
+        } else if (flag == "--spill-dir") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cuda: missing --spill-dir\n";
+                return 2;
+            }
+            job.spill_dir = val;
         } else if (flag == "--quiet" || flag == "--verbose") {
             // Optional compatibility flags consumed cleanly.
         } else {

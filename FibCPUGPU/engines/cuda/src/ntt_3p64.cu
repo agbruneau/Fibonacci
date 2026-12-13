@@ -710,7 +710,8 @@ __global__ void k_row_radix5_head(uint64_t* d_buf, const uint64_t* __restrict__ 
                                   const uint64_t* __restrict__ d_omega_pow, uint64_t n1,
                                   uint64_t n2, uint64_t m_row, uint32_t r1, uint32_t log2_r1,
                                   uint64_t r2, uint64_t c2, uint32_t log2_c1, uint32_t log2_c2,
-                                  uint64_t m_tiles, uint64_t w4_fwd, uint64_t unity) {
+                                  uint64_t m_tiles, uint64_t w4_fwd, uint64_t unity,
+                                  uint64_t row_offset) {
     if constexpr (!FusedR1) {
         (void)d_tw_m;
         (void)n1;
@@ -728,7 +729,7 @@ __global__ void k_row_radix5_head(uint64_t* d_buf, const uint64_t* __restrict__ 
         }
 
         uint64_t* row_ptr = d_buf + row_idx * n2;
-        const uint64_t k1 = d_perm_row_to_k1(row_idx, c2, log2_c1, log2_c2);
+        const uint64_t k1 = d_perm_row_to_k1(row_offset + row_idx, c2, log2_c1, log2_c2);
         uint64_t x0, x1, x2, x3, x4;
 
         if constexpr (Fwd) {
@@ -800,7 +801,7 @@ __global__ void k_row_radix5_head(uint64_t* d_buf, const uint64_t* __restrict__ 
     const uint64_t row_idx = static_cast<uint64_t>(blockIdx.y);
     const uint64_t j2 = static_cast<uint64_t>(blockIdx.x) * 32ULL + static_cast<uint64_t>(tx);
     uint64_t* row_ptr = d_buf + row_idx * n2;
-    const uint64_t k1 = d_perm_row_to_k1(row_idx, c2, log2_c1, log2_c2);
+    const uint64_t k1 = d_perm_row_to_k1(row_offset + row_idx, c2, log2_c1, log2_c2);
     const uint64_t half_m = m_row >> 1U;
 
     if constexpr (Fwd) {
@@ -1012,7 +1013,7 @@ __global__ void k_row_radix3_head(uint64_t* d_buf, const uint64_t* __restrict__ 
                                   const uint64_t* __restrict__ d_omega_pow, uint64_t n1,
                                   uint64_t n2, uint64_t m_row, uint32_t r1, uint32_t log2_r1,
                                   uint64_t r2, uint64_t c2, uint32_t log2_c1, uint32_t log2_c2,
-                                  uint64_t m_tiles, uint64_t unity) {
+                                  uint64_t m_tiles, uint64_t unity, uint64_t row_offset) {
     if constexpr (!FusedR1) {
         (void)d_tw_m;
         (void)n1;
@@ -1029,7 +1030,7 @@ __global__ void k_row_radix3_head(uint64_t* d_buf, const uint64_t* __restrict__ 
         }
 
         uint64_t* row_ptr = d_buf + row_idx * n2;
-        const uint64_t k1 = d_perm_row_to_k1(row_idx, c2, log2_c1, log2_c2);
+        const uint64_t k1 = d_perm_row_to_k1(row_offset + row_idx, c2, log2_c1, log2_c2);
         uint64_t x0, x1, x2;
 
         if constexpr (Fwd) {
@@ -1076,7 +1077,7 @@ __global__ void k_row_radix3_head(uint64_t* d_buf, const uint64_t* __restrict__ 
     const uint64_t row_idx = static_cast<uint64_t>(blockIdx.x);
     const uint64_t j2 = static_cast<uint64_t>(blockIdx.y) * 16ULL + static_cast<uint64_t>(tx);
     uint64_t* row_ptr = d_buf + row_idx * n2;
-    const uint64_t k1 = d_perm_row_to_k1(row_idx, c2, log2_c1, log2_c2);
+    const uint64_t k1 = d_perm_row_to_k1(row_offset + row_idx, c2, log2_c1, log2_c2);
     const uint64_t half_m = m_row >> 1U;
 
     if constexpr (Fwd) {
@@ -1190,7 +1191,7 @@ template <int PrimeIdx, bool Fwd, bool ApplyStep2>
 __global__ void k_row_col(uint64_t* d_buf, const uint64_t* __restrict__ d_tw_m,
                           const uint64_t* __restrict__ d_omega_pow, uint64_t r0, uint64_t m_row,
                           uint32_t r1, uint32_t log2_r1, uint64_t r2, uint64_t c2,
-                          uint32_t log2_c1, uint32_t log2_c2, uint64_t unity) {
+                          uint32_t log2_c1, uint32_t log2_c2, uint64_t unity, uint64_t row_offset) {
     constexpr uint64_t P = cuda::PrimeTraits<PrimeIdx>::P;
     extern __shared__ uint64_t smem[];
 
@@ -1205,7 +1206,7 @@ __global__ void k_row_col(uint64_t* d_buf, const uint64_t* __restrict__ d_tw_m,
 
     uint64_t* seg_ptr = d_buf + seg_idx * m_row;
     const uint64_t k1 = ApplyStep2
-                            ? d_perm_row_to_k1(seg_idx / r0, c2, log2_c1, log2_c2)
+                            ? d_perm_row_to_k1(row_offset + (seg_idx / r0), c2, log2_c1, log2_c2)
                             : 0ULL;
 
     if constexpr (Fwd) {
@@ -1281,7 +1282,8 @@ __global__ void k_row_sqr_roundtrip_1024(uint64_t* d_buf, const uint64_t* __rest
                                          const uint64_t* __restrict__ d_tw_r2_inv,
                                          const uint64_t* __restrict__ d_tw_r2_inv_scaled,
                                          const uint64_t* __restrict__ d_omega_pow, uint64_t w4_fwd,
-                                         uint64_t c2, uint32_t log2_c1, uint32_t log2_c2) {
+                                         uint64_t c2, uint32_t log2_c1, uint32_t log2_c2,
+                                         uint64_t row_offset) {
     // 1024 + 32 = 1056 uint64_t = 8448 B = 8.25 KiB static shared memory.
     __shared__ uint64_t smem[1056];
 
@@ -1290,7 +1292,7 @@ __global__ void k_row_sqr_roundtrip_1024(uint64_t* d_buf, const uint64_t* __rest
     const uint64_t subrow_idx = static_cast<uint64_t>(blockIdx.x);
     uint64_t* ptr = d_buf + subrow_idx * 1024ULL;
     const uint64_t k1 = ApplyStep2
-                            ? d_perm_row_to_k1(subrow_idx, c2, log2_c1, log2_c2)
+                            ? d_perm_row_to_k1(row_offset + subrow_idx, c2, log2_c1, log2_c2)
                             : 0ULL;
 
     // 1. Load + len=1024 DIF in registers -> write smem (#1).
@@ -1479,14 +1481,14 @@ __global__ void k_row_sqr_roundtrip_small(uint64_t* d_buf, const uint64_t* __res
                                           const uint64_t* __restrict__ d_omega_pow, uint32_t r2,
                                           uint32_t log2_r2, uint64_t m_row, uint64_t w4_fwd,
                                           uint64_t inv_n_domain, uint64_t c2, uint32_t log2_c1,
-                                          uint32_t log2_c2) {
+                                          uint32_t log2_c2, uint64_t row_offset) {
     __shared__ uint64_t smem[1056];
 
     const uint32_t tid = threadIdx.x;
     const uint64_t subrow_idx = static_cast<uint64_t>(blockIdx.x);
     uint64_t* ptr = d_buf + subrow_idx * static_cast<uint64_t>(r2);
     const uint64_t k1 = ApplyStep2
-                            ? d_perm_row_to_k1(subrow_idx, c2, log2_c1, log2_c2)
+                            ? d_perm_row_to_k1(row_offset + subrow_idx, c2, log2_c1, log2_c2)
                             : 0ULL;
 
     for (uint32_t idx = tid; idx < r2; idx += 256U) {
@@ -1523,14 +1525,15 @@ template <int PrimeIdx, bool Fwd, bool ApplyStep2>
 __global__ void k_row_contig_1024(uint64_t* d_buf, const uint64_t* __restrict__ d_tw_m,
                                   const uint64_t* __restrict__ d_omega_pow, uint32_t r2,
                                   uint32_t log2_r2, uint64_t m_row, uint64_t w4_fwd,
-                                  uint64_t c2, uint32_t log2_c1, uint32_t log2_c2) {
+                                  uint64_t c2, uint32_t log2_c1, uint32_t log2_c2,
+                                  uint64_t row_offset) {
     __shared__ uint64_t smem[1056];
 
     const uint32_t tid = threadIdx.x;
     const uint64_t subrow_idx = static_cast<uint64_t>(blockIdx.x);
     uint64_t* ptr = d_buf + subrow_idx * static_cast<uint64_t>(r2);
     const uint64_t k1 = ApplyStep2
-                            ? d_perm_row_to_k1(subrow_idx, c2, log2_c1, log2_c2)
+                            ? d_perm_row_to_k1(row_offset + subrow_idx, c2, log2_c1, log2_c2)
                             : 0ULL;
 
     for (uint32_t idx = tid; idx < r2; idx += 256U) {
@@ -1623,21 +1626,23 @@ void dispatch_reduce_sum_and_zero(const uint64_t* d_a0, uint64_t l0, const uint6
 
 template <int PrimeIdx>
 void dispatch_col_sub(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_tw_m,
-                      uint64_t w4_fwd, uint64_t unity, bool fwd, cudaStream_t stream) {
+                      uint64_t w4_fwd, uint64_t unity, bool fwd, cudaStream_t stream,
+                      uint64_t override_n2 = 0ULL) {
+    const uint64_t stride_n2 = (override_n2 != 0ULL) ? override_n2 : g.n2;
     const uint64_t ratio_n1 = g.m_row / g.n1;
     auto run_pass = [&](auto pass_tag, uint32_t l_sub, uint32_t log2_l, uint64_t other_dim) {
         constexpr int PassKind = decltype(pass_tag)::value;
         const uint32_t w_tile = 16U;
-        const uint64_t n2_tiles = (g.n2 + static_cast<uint64_t>(w_tile) - 1ULL) / static_cast<uint64_t>(w_tile);
+        const uint64_t n2_tiles = (stride_n2 + static_cast<uint64_t>(w_tile) - 1ULL) / static_cast<uint64_t>(w_tile);
         const size_t smem_bytes = static_cast<size_t>(l_sub) * static_cast<size_t>(w_tile) * sizeof(uint64_t);
         dim3 grid(static_cast<uint32_t>(n2_tiles), static_cast<uint32_t>(other_dim));
         dim3 block(8U, 32U);
         if (fwd) {
             k_ntt_col_sub<PrimeIdx, true, PassKind><<<grid, block, smem_bytes, stream>>>(
-                d_buf, d_tw_m, g.n2, g.m_row, l_sub, log2_l, other_dim, w4_fwd, ratio_n1, unity);
+                d_buf, d_tw_m, stride_n2, g.m_row, l_sub, log2_l, other_dim, w4_fwd, ratio_n1, unity);
         } else {
             k_ntt_col_sub<PrimeIdx, false, PassKind><<<grid, block, smem_bytes, stream>>>(
-                d_buf, d_tw_m, g.n2, g.m_row, l_sub, log2_l, other_dim, w4_fwd, ratio_n1, unity);
+                d_buf, d_tw_m, stride_n2, g.m_row, l_sub, log2_l, other_dim, w4_fwd, ratio_n1, unity);
         }
         check_cuda(cudaGetLastError(), "k_ntt_col_sub");
     };
@@ -1660,43 +1665,45 @@ inline bool row_fused_r1(const NttGeometry& g) noexcept {
 template <int PrimeIdx>
 void dispatch_row_radix_head(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_tw_m,
                              const uint64_t* d_tw_n1, const uint64_t* d_omega_pow, uint64_t w4_fwd,
-                             uint64_t unity, bool fwd, cudaStream_t stream) {
+                             uint64_t unity, bool fwd, cudaStream_t stream,
+                             uint64_t row_offset = 0ULL, uint64_t tile_rows = 0ULL) {
     if (g.r0 == 1ULL) {
         return;
     }
+    const uint64_t rows = (tile_rows != 0ULL) ? tile_rows : g.n1;
     const bool fused = row_fused_r1(g);
     if (fused) {
         if (g.r0 == 5ULL) {
             const uint64_t j2_tiles = g.r2 >> 5U;
             const uint32_t threads_y = (g.r1 <= 4ULL) ? 4U : 8U;
-            dim3 grid(static_cast<uint32_t>(j2_tiles), static_cast<uint32_t>(g.n1));
+            dim3 grid(static_cast<uint32_t>(j2_tiles), static_cast<uint32_t>(rows));
             dim3 block(32U, threads_y);
             if (fwd) {
                 k_row_radix5_head<PrimeIdx, true, true><<<grid, block, 0, stream>>>(
-                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                     static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                    0ULL, w4_fwd, unity);
+                    0ULL, w4_fwd, unity, row_offset);
             } else {
                 k_row_radix5_head<PrimeIdx, false, true><<<grid, block, 0, stream>>>(
-                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                     static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                    0ULL, w4_fwd, unity);
+                    0ULL, w4_fwd, unity, row_offset);
             }
             check_cuda(cudaGetLastError(), "k_row_radix5_head fused");
         } else {
             const uint64_t j2_tiles = g.r2 >> 4U;
-            dim3 grid(static_cast<uint32_t>(g.n1), static_cast<uint32_t>(j2_tiles));
+            dim3 grid(static_cast<uint32_t>(rows), static_cast<uint32_t>(j2_tiles));
             dim3 block(16U, 16U);
             if (fwd) {
                 k_row_radix3_head<PrimeIdx, true, true><<<grid, block, 0, stream>>>(
-                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                     static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                    0ULL, unity);
+                    0ULL, unity, row_offset);
             } else {
                 k_row_radix3_head<PrimeIdx, false, true><<<grid, block, 0, stream>>>(
-                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                    d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                     static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                    0ULL, unity);
+                    0ULL, unity, row_offset);
             }
             check_cuda(cudaGetLastError(), "k_row_radix3_head fused");
         }
@@ -1704,31 +1711,31 @@ void dispatch_row_radix_head(const NttGeometry& g, uint64_t* d_buf, const uint64
     }
 
     const uint64_t m_tiles = (g.m_row + 255ULL) / 256ULL;
-    const uint32_t blocks = static_cast<uint32_t>(g.n1 * m_tiles);
+    const uint32_t blocks = static_cast<uint32_t>(rows * m_tiles);
     if (g.r0 == 5ULL) {
         if (fwd) {
             k_row_radix5_head<PrimeIdx, true, false><<<blocks, 256, 0, stream>>>(
-                d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                 static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                m_tiles, w4_fwd, unity);
+                m_tiles, w4_fwd, unity, row_offset);
         } else {
             k_row_radix5_head<PrimeIdx, false, false><<<blocks, 256, 0, stream>>>(
-                d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                 static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                m_tiles, w4_fwd, unity);
+                m_tiles, w4_fwd, unity, row_offset);
         }
         check_cuda(cudaGetLastError(), "k_row_radix5_head");
     } else if (g.r0 == 3ULL) {
         if (fwd) {
             k_row_radix3_head<PrimeIdx, true, false><<<blocks, 256, 0, stream>>>(
-                d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                 static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                m_tiles, unity);
+                m_tiles, unity, row_offset);
         } else {
             k_row_radix3_head<PrimeIdx, false, false><<<blocks, 256, 0, stream>>>(
-                d_buf, d_tw_m, d_tw_n1, d_omega_pow, g.n1, g.n2, g.m_row,
+                d_buf, d_tw_m, d_tw_n1, d_omega_pow, rows, g.n2, g.m_row,
                 static_cast<uint32_t>(g.r1), g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2,
-                m_tiles, unity);
+                m_tiles, unity, row_offset);
         }
         check_cuda(cudaGetLastError(), "k_row_radix3_head");
     }
@@ -1736,12 +1743,14 @@ void dispatch_row_radix_head(const NttGeometry& g, uint64_t* d_buf, const uint64
 
 template <int PrimeIdx>
 void dispatch_row_col(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_tw_m,
-                      const uint64_t* d_omega_pow, uint64_t unity, bool fwd, cudaStream_t stream) {
+                      const uint64_t* d_omega_pow, uint64_t unity, bool fwd, cudaStream_t stream,
+                      uint64_t row_offset = 0ULL, uint64_t tile_rows = 0ULL) {
     if (g.r1 <= 1ULL || row_fused_r1(g)) {
         return;
     }
+    const uint64_t rows = (tile_rows != 0ULL) ? tile_rows : g.n1;
     const uint64_t j2_tiles = g.r2 >> 5U;
-    const uint64_t total_segs = g.n1 * g.r0;
+    const uint64_t total_segs = rows * g.r0;
     const uint32_t threads_y = (g.r1 <= 2ULL) ? 1U : (g.r1 <= 8ULL) ? 4U : 8U;
     const size_t smem_bytes = static_cast<size_t>(g.r1) * 32ULL * sizeof(uint64_t);
     dim3 grid(static_cast<uint32_t>(total_segs), static_cast<uint32_t>(j2_tiles));
@@ -1752,21 +1761,21 @@ void dispatch_row_col(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_t
         if (apply_step2) {
             k_row_col<PrimeIdx, true, true><<<grid, block, smem_bytes, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, g.r0, g.m_row, static_cast<uint32_t>(g.r1),
-                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity);
+                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity, row_offset);
         } else {
             k_row_col<PrimeIdx, true, false><<<grid, block, smem_bytes, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, g.r0, g.m_row, static_cast<uint32_t>(g.r1),
-                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity);
+                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity, row_offset);
         }
     } else {
         if (apply_step2) {
             k_row_col<PrimeIdx, false, true><<<grid, block, smem_bytes, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, g.r0, g.m_row, static_cast<uint32_t>(g.r1),
-                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity);
+                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity, row_offset);
         } else {
             k_row_col<PrimeIdx, false, false><<<grid, block, smem_bytes, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, g.r0, g.m_row, static_cast<uint32_t>(g.r1),
-                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity);
+                g.log2_r1, g.r2, g.c2, g.log2_c1, g.log2_c2, unity, row_offset);
         }
     }
     check_cuda(cudaGetLastError(), "k_row_col");
@@ -1775,29 +1784,31 @@ void dispatch_row_col(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_t
 template <int PrimeIdx>
 void dispatch_row_contig_1024(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_tw_m,
                               const uint64_t* d_omega_pow, uint64_t w4_fwd, bool fwd,
-                              cudaStream_t stream) {
-    const uint64_t total_subrows = g.n / g.r2;
+                              cudaStream_t stream, uint64_t row_offset = 0ULL,
+                              uint64_t tile_rows = 0ULL) {
+    const uint64_t rows = (tile_rows != 0ULL) ? tile_rows : g.n1;
+    const uint64_t total_subrows = rows * (g.n2 / g.r2);
     const uint32_t blocks = static_cast<uint32_t>(total_subrows);
     const bool apply_step2 = (g.r0 == 1ULL && g.r1 == 1ULL);
     if (fwd) {
         if (apply_step2) {
             k_row_contig_1024<PrimeIdx, true, true><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row,
-                w4_fwd, g.c2, g.log2_c1, g.log2_c2);
+                w4_fwd, g.c2, g.log2_c1, g.log2_c2, row_offset);
         } else {
             k_row_contig_1024<PrimeIdx, true, false><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row,
-                w4_fwd, g.c2, g.log2_c1, g.log2_c2);
+                w4_fwd, g.c2, g.log2_c1, g.log2_c2, row_offset);
         }
     } else {
         if (apply_step2) {
             k_row_contig_1024<PrimeIdx, false, true><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row,
-                w4_fwd, g.c2, g.log2_c1, g.log2_c2);
+                w4_fwd, g.c2, g.log2_c1, g.log2_c2, row_offset);
         } else {
             k_row_contig_1024<PrimeIdx, false, false><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row,
-                w4_fwd, g.c2, g.log2_c1, g.log2_c2);
+                w4_fwd, g.c2, g.log2_c1, g.log2_c2, row_offset);
         }
     }
     check_cuda(cudaGetLastError(), "k_row_contig_1024");
@@ -1807,19 +1818,21 @@ template <int PrimeIdx>
 void dispatch_row_sqr_roundtrip_1024(const NttGeometry& g, uint64_t* d_buf, const uint64_t* d_tw_m,
                                      const uint64_t* d_tw_r2_fwd, const uint64_t* d_tw_r2_inv,
                                      const uint64_t* d_tw_r2_inv_scaled, const uint64_t* d_omega_pow,
-                                     uint64_t w4_fwd, uint64_t inv_n_domain, cudaStream_t stream) {
-    const uint64_t total_subrows = g.n / g.r2;
+                                     uint64_t w4_fwd, uint64_t inv_n_domain, cudaStream_t stream,
+                                     uint64_t row_offset = 0ULL, uint64_t tile_rows = 0ULL) {
+    const uint64_t rows = (tile_rows != 0ULL) ? tile_rows : g.n1;
+    const uint64_t total_subrows = rows * (g.n2 / g.r2);
     const uint32_t blocks = static_cast<uint32_t>(total_subrows);
     const bool apply_step2 = (g.r0 == 1ULL && g.r1 == 1ULL);
     if (g.r2 == 1024ULL) {
         if (apply_step2) {
             k_row_sqr_roundtrip_1024<PrimeIdx, true><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_r2_fwd, d_tw_r2_inv, d_tw_r2_inv_scaled, d_omega_pow, w4_fwd, g.c2,
-                g.log2_c1, g.log2_c2);
+                g.log2_c1, g.log2_c2, row_offset);
         } else {
             k_row_sqr_roundtrip_1024<PrimeIdx, false><<<blocks, 256, 0, stream>>>(
                 d_buf, d_tw_r2_fwd, d_tw_r2_inv, d_tw_r2_inv_scaled, d_omega_pow, w4_fwd, g.c2,
-                g.log2_c1, g.log2_c2);
+                g.log2_c1, g.log2_c2, row_offset);
         }
         check_cuda(cudaGetLastError(), "k_row_sqr_roundtrip_1024");
         return;
@@ -1827,11 +1840,11 @@ void dispatch_row_sqr_roundtrip_1024(const NttGeometry& g, uint64_t* d_buf, cons
     if (apply_step2) {
         k_row_sqr_roundtrip_small<PrimeIdx, true><<<blocks, 256, 0, stream>>>(
             d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row, w4_fwd,
-            inv_n_domain, g.c2, g.log2_c1, g.log2_c2);
+            inv_n_domain, g.c2, g.log2_c1, g.log2_c2, row_offset);
     } else {
         k_row_sqr_roundtrip_small<PrimeIdx, false><<<blocks, 256, 0, stream>>>(
             d_buf, d_tw_m, d_omega_pow, static_cast<uint32_t>(g.r2), g.log2_r2, g.m_row, w4_fwd,
-            inv_n_domain, g.c2, g.log2_c1, g.log2_c2);
+            inv_n_domain, g.c2, g.log2_c1, g.log2_c2, row_offset);
     }
     check_cuda(cudaGetLastError(), "k_row_sqr_roundtrip_small");
 }
@@ -2124,22 +2137,58 @@ void NttContext::reduce_sum_and_zero(int prime_idx, const uint64_t* d_a0, uint64
     }
 }
 
-void NttContext::forward(int prime_idx, uint64_t* d_buf, bool skip_contig_1024,
-                         cudaStream_t stream) {
+void NttContext::col_forward_tile(int prime_idx, uint64_t* d_tile, uint64_t tile_cols,
+                                  cudaStream_t stream) {
+    ensure_prime_constants(prime_idx, stream);
+    const uint64_t* tw = d_tw_m_[prime_idx];
+    const uint64_t unity = h_one_[prime_idx];
+    const uint64_t w4 = h_w4_fwd_[prime_idx];
+    auto run = [&](auto tag) {
+        dispatch_col_sub<decltype(tag)::value>(geom_, d_tile, tw, w4, unity, true, stream, tile_cols);
+    };
+    if (prime_idx == 0) {
+        run(std::integral_constant<int, 0>{});
+    } else if (prime_idx == 1) {
+        run(std::integral_constant<int, 1>{});
+    } else {
+        run(std::integral_constant<int, 2>{});
+    }
+}
+
+void NttContext::col_inverse_tile(int prime_idx, uint64_t* d_tile, uint64_t tile_cols,
+                                  cudaStream_t stream) {
+    ensure_prime_constants(prime_idx, stream);
+    const uint64_t* tw = d_tw_m_[prime_idx];
+    const uint64_t unity = h_one_[prime_idx];
+    const uint64_t w4 = h_w4_fwd_[prime_idx];
+    auto run = [&](auto tag) {
+        dispatch_col_sub<decltype(tag)::value>(geom_, d_tile, tw, w4, unity, false, stream, tile_cols);
+    };
+    if (prime_idx == 0) {
+        run(std::integral_constant<int, 0>{});
+    } else if (prime_idx == 1) {
+        run(std::integral_constant<int, 1>{});
+    } else {
+        run(std::integral_constant<int, 2>{});
+    }
+}
+
+void NttContext::row_forward_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                                  uint64_t tile_rows, bool skip_contig_1024, cudaStream_t stream) {
     ensure_prime_constants(prime_idx, stream);
     const uint64_t* tw = d_tw_m_[prime_idx];
     const uint64_t* tw_n1 = d_tw_n1_[prime_idx];
     const uint64_t* d_op = d_omega_pow_[prime_idx];
     const uint64_t unity = h_one_[prime_idx];
     const uint64_t w4 = h_w4_fwd_[prime_idx];
-
     auto run = [&](auto tag) {
         constexpr int PIdx = decltype(tag)::value;
-        dispatch_col_sub<PIdx>(geom_, d_buf, tw, w4, unity, true, stream);
-        dispatch_row_radix_head<PIdx>(geom_, d_buf, tw, tw_n1, d_op, w4, unity, true, stream);
-        dispatch_row_col<PIdx>(geom_, d_buf, tw, d_op, unity, true, stream);
+        dispatch_row_radix_head<PIdx>(geom_, d_tile, tw, tw_n1, d_op, w4, unity, true, stream,
+                                      row_offset, tile_rows);
+        dispatch_row_col<PIdx>(geom_, d_tile, tw, d_op, unity, true, stream, row_offset, tile_rows);
         if (!skip_contig_1024) {
-            dispatch_row_contig_1024<PIdx>(geom_, d_buf, tw, d_op, w4, true, stream);
+            dispatch_row_contig_1024<PIdx>(geom_, d_tile, tw, d_op, w4, true, stream, row_offset,
+                                           tile_rows);
         }
     };
     if (prime_idx == 0) {
@@ -2151,7 +2200,35 @@ void NttContext::forward(int prime_idx, uint64_t* d_buf, bool skip_contig_1024,
     }
 }
 
-void NttContext::square_in_place(int prime_idx, uint64_t* d_buf, cudaStream_t stream) {
+void NttContext::row_inverse_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                                  uint64_t tile_rows, bool skip_contig_1024, cudaStream_t stream) {
+    ensure_prime_constants(prime_idx, stream);
+    const uint64_t* tw = d_tw_m_[prime_idx];
+    const uint64_t* tw_n1 = d_tw_n1_[prime_idx];
+    const uint64_t* d_op = d_omega_pow_[prime_idx];
+    const uint64_t unity = h_one_[prime_idx];
+    const uint64_t w4 = h_w4_fwd_[prime_idx];
+    auto run = [&](auto tag) {
+        constexpr int PIdx = decltype(tag)::value;
+        if (!skip_contig_1024) {
+            dispatch_row_contig_1024<PIdx>(geom_, d_tile, tw, d_op, w4, false, stream, row_offset,
+                                           tile_rows);
+        }
+        dispatch_row_col<PIdx>(geom_, d_tile, tw, d_op, unity, false, stream, row_offset, tile_rows);
+        dispatch_row_radix_head<PIdx>(geom_, d_tile, tw, tw_n1, d_op, w4, unity, false, stream,
+                                      row_offset, tile_rows);
+    };
+    if (prime_idx == 0) {
+        run(std::integral_constant<int, 0>{});
+    } else if (prime_idx == 1) {
+        run(std::integral_constant<int, 1>{});
+    } else {
+        run(std::integral_constant<int, 2>{});
+    }
+}
+
+void NttContext::row_square_roundtrip_tile(int prime_idx, uint64_t* d_tile, uint64_t row_offset,
+                                           uint64_t tile_rows, cudaStream_t stream) {
     ensure_prime_constants(prime_idx, stream);
     const uint64_t* tw = d_tw_m_[prime_idx];
     const uint64_t* tw_n1 = d_tw_n1_[prime_idx];
@@ -2162,16 +2239,16 @@ void NttContext::square_in_place(int prime_idx, uint64_t* d_buf, cudaStream_t st
     const uint64_t unity = h_one_[prime_idx];
     const uint64_t w4 = h_w4_fwd_[prime_idx];
     const uint64_t inv_n = h_inv_n_domain_[prime_idx];
-
     auto run = [&](auto tag) {
         constexpr int PIdx = decltype(tag)::value;
-        dispatch_col_sub<PIdx>(geom_, d_buf, tw, w4, unity, true, stream);
-        dispatch_row_radix_head<PIdx>(geom_, d_buf, tw, tw_n1, d_op, w4, unity, true, stream);
-        dispatch_row_col<PIdx>(geom_, d_buf, tw, d_op, unity, true, stream);
-        dispatch_row_sqr_roundtrip_1024<PIdx>(geom_, d_buf, tw, tw_r2_f, tw_r2_i, tw_r2_is, d_op, w4, inv_n, stream);
-        dispatch_row_col<PIdx>(geom_, d_buf, tw, d_op, unity, false, stream);
-        dispatch_row_radix_head<PIdx>(geom_, d_buf, tw, tw_n1, d_op, w4, unity, false, stream);
-        dispatch_col_sub<PIdx>(geom_, d_buf, tw, w4, unity, false, stream);
+        dispatch_row_radix_head<PIdx>(geom_, d_tile, tw, tw_n1, d_op, w4, unity, true, stream,
+                                      row_offset, tile_rows);
+        dispatch_row_col<PIdx>(geom_, d_tile, tw, d_op, unity, true, stream, row_offset, tile_rows);
+        dispatch_row_sqr_roundtrip_1024<PIdx>(geom_, d_tile, tw, tw_r2_f, tw_r2_i, tw_r2_is, d_op,
+                                              w4, inv_n, stream, row_offset, tile_rows);
+        dispatch_row_col<PIdx>(geom_, d_tile, tw, d_op, unity, false, stream, row_offset, tile_rows);
+        dispatch_row_radix_head<PIdx>(geom_, d_tile, tw, tw_n1, d_op, w4, unity, false, stream,
+                                      row_offset, tile_rows);
     };
     if (prime_idx == 0) {
         run(std::integral_constant<int, 0>{});
@@ -2180,6 +2257,45 @@ void NttContext::square_in_place(int prime_idx, uint64_t* d_buf, cudaStream_t st
     } else {
         run(std::integral_constant<int, 2>{});
     }
+}
+
+void NttContext::row_mul_roundtrip_tile(int prime_idx, uint64_t* d_tile_a, uint64_t* d_tile_b,
+                                        uint64_t row_offset, uint64_t tile_rows,
+                                        cudaStream_t stream) {
+    row_forward_tile(prime_idx, d_tile_a, row_offset, tile_rows, false, stream);
+    row_forward_tile(prime_idx, d_tile_b, row_offset, tile_rows, false, stream);
+    const uint64_t elem_count = tile_rows * geom_.n2;
+    const uint64_t inv_n = h_inv_n_domain_[prime_idx];
+    if (prime_idx == 0) {
+        dispatch_mul_pointwise<0>(d_tile_a, d_tile_b, elem_count, inv_n, stream);
+    } else if (prime_idx == 1) {
+        dispatch_mul_pointwise<1>(d_tile_a, d_tile_b, elem_count, inv_n, stream);
+    } else {
+        dispatch_mul_pointwise<2>(d_tile_a, d_tile_b, elem_count, inv_n, stream);
+    }
+    row_inverse_tile(prime_idx, d_tile_a, row_offset, tile_rows, false, stream);
+}
+
+uint64_t NttContext::device_twiddle_bytes() const noexcept {
+    if (geom_.n == 0ULL) {
+        return 0ULL;
+    }
+    const uint64_t per_prime =
+        static_cast<uint64_t>((geom_.m_row / 2ULL + geom_.m_row + 3ULL * 768ULL + 2ULL * 4ULL * 256ULL) *
+                              sizeof(uint64_t));
+    return 3ULL * per_prime + sizeof(uint32_t);
+}
+
+void NttContext::forward(int prime_idx, uint64_t* d_buf, bool skip_contig_1024,
+                         cudaStream_t stream) {
+    col_forward_tile(prime_idx, d_buf, geom_.n2, stream);
+    row_forward_tile(prime_idx, d_buf, 0ULL, geom_.n1, skip_contig_1024, stream);
+}
+
+void NttContext::square_in_place(int prime_idx, uint64_t* d_buf, cudaStream_t stream) {
+    col_forward_tile(prime_idx, d_buf, geom_.n2, stream);
+    row_square_roundtrip_tile(prime_idx, d_buf, 0ULL, geom_.n1, stream);
+    col_inverse_tile(prime_idx, d_buf, geom_.n2, stream);
 }
 
 void NttContext::mul_pointwise(int prime_idx, uint64_t* d_dst, const uint64_t* d_src,
@@ -2197,29 +2313,8 @@ void NttContext::mul_pointwise(int prime_idx, uint64_t* d_dst, const uint64_t* d
 
 void NttContext::inverse(int prime_idx, uint64_t* d_buf, bool skip_contig_1024,
                          cudaStream_t stream) {
-    ensure_prime_constants(prime_idx, stream);
-    const uint64_t* tw = d_tw_m_[prime_idx];
-    const uint64_t* tw_n1 = d_tw_n1_[prime_idx];
-    const uint64_t* d_op = d_omega_pow_[prime_idx];
-    const uint64_t unity = h_one_[prime_idx];
-    const uint64_t w4 = h_w4_fwd_[prime_idx];
-
-    auto run = [&](auto tag) {
-        constexpr int PIdx = decltype(tag)::value;
-        if (!skip_contig_1024) {
-            dispatch_row_contig_1024<PIdx>(geom_, d_buf, tw, d_op, w4, false, stream);
-        }
-        dispatch_row_col<PIdx>(geom_, d_buf, tw, d_op, unity, false, stream);
-        dispatch_row_radix_head<PIdx>(geom_, d_buf, tw, tw_n1, d_op, w4, unity, false, stream);
-        dispatch_col_sub<PIdx>(geom_, d_buf, tw, w4, unity, false, stream);
-    };
-    if (prime_idx == 0) {
-        run(std::integral_constant<int, 0>{});
-    } else if (prime_idx == 1) {
-        run(std::integral_constant<int, 1>{});
-    } else {
-        run(std::integral_constant<int, 2>{});
-    }
+    row_inverse_tile(prime_idx, d_buf, 0ULL, geom_.n1, skip_contig_1024, stream);
+    col_inverse_tile(prime_idx, d_buf, geom_.n2, stream);
 }
 
 void NttContext::full_square(int prime_idx, const uint64_t* d_in, uint64_t l_limbs,
