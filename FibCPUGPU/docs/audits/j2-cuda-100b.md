@@ -8,7 +8,7 @@ Validation factuelle (`IA-R1`, 100 % `[MESURÉ]`) de clôture `GATE-J2` en régi
 |---|---|---|---|
 | `T08` | Noyaux CUDA NTT 3×64b (`p1` Goldilocks PTX, `p2`/`p3` Mont `c128`-safe, Winograd-5, radix-3, sentinelle `k_check_tail_zero`, `req_tier_guard`) | `DONE` | `6486f02` |
 | `T09` | Pipeline asynchrone 3 étages (`256 Mio` ring + Garner 192b in-place), `ODirectSpillFile`, `C2` CPU NTT (`calc_c2_ntt.cpp`), `--engine auto = 100M`, `FM-16`–`FM-20` | `DONE` | `bd9d295` |
-| `T10` | Audit certifié `1B..100B` local, parité `FibCPU`/`FibGPU`, mise à jour `CONTEXT.md` (`J2→J3`) | `DONE` | *(commit courant `T10`)* |
+| `T10` | Audit certifié `1B..100B` local, parité `FibCPU`/`FibGPU`, mise à jour `CONTEXT.md` (`J2→J3`) | `DONE` | `5ba4ccf` (`IA-R3 [approved]`) |
 
 ## 2. Profilage `ptxas`, liaison et tests natifs C++/CUDA `[MESURÉ]`
 

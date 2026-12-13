@@ -709,10 +709,10 @@ Tout retour arrière s'opère sans `git reset --hard` ni `force push` sur l'hist
 | **`T06`** `sci-stream` `P=1..34`, 3-hash, `"FIBS"`/`"FIBM"`, `stream` CPU | `J1` | `0 CU` | `DONE` | `0/214 244` écarts, `FM-11`, `FM-14`, `FM-15` | `9d8a7d0` |
 | **`T07`** `stream` GPU CUDA (`BlockAdd`/`Leapfrog Q^32`) + audit `J1` | `J1` | `0 CU` | `DONE` | `docs/audits/j1-stream.md`, `FM-12`, `FM-13` | `2d654c5` (`30942a9`) |
 | **`GATE-J1`** Clôture socle C++20 & moteur `C5` | `J1` | `0 CU` | `DONE` | `FM-01`–`FM-15` + `j1-stream.md` + revue `IA-R3` (`90,8 %` Win / `90,1 %` WSL2) | `30942a9` |
-| **`T08`** Noyaux CUDA NTT 3×64b Winograd-5/radix-3, sentinelle, `req_tier_guard(maxN)` | `J2` | `0 CU` | `PENDING` | `0` spill, `0` GMP diff, `>= 150 G-papillons/s`, `FM-16` *(noyaux)* | — |
-| **`T09`** Pipeline 3 étages, `"spill-odirect"` `<= 21,0 Gio`, `C2` CPU, `auto=100M` | `J2` | `0 CU` | `PENDING` | `F(50B)`/`F(100B)` local, `FM-16`–`FM-20` | — |
-| **`T10`** Audit certifié `1B..100B` local (`j2-cuda-100b.md`) | `J2` | `0 CU` | `PENDING` | `docs/audits/j2-cuda-100b.md`, `FM-01`–`FM-20` | — |
-| **`GATE-J2`** Clôture moteur exact `C3` `100B` local | `J2` | `0 CU` | `PENDING` | `j2-cuda-100b.md` + revue `IA-R3` | — |
+| **`T08`** Noyaux CUDA NTT 3×64b Winograd-5/radix-3, sentinelle, `req_tier_guard(maxN)` | `J2` | `0 CU` | `DONE` | `0` spill `sm_75..sm_120`, `0` GMP diff saturé `~0ULL`, sentinelle 1-bit `flag=0->1`, `154,30 G-papillons/s` (`5*2^28`), `FM-16` *(noyaux)* | `6486f02` |
+| **`T09`** Pipeline 3 étages, `"spill-odirect"` `<= 21,0 Gio`, `C2` CPU, `auto=100M` | `J2` | `0 CU` | `DONE` | `VmHWM=20,62 Gio`, `Δ Cached=0,05 Mio`, `C(ii-b)`+direct `0` GMP, `C2` `+29,59%`, `F(50B)`/`F(100B)` local, `FM-16`–`FM-20` | `bd9d295` |
+| **`T10`** Audit certifié `1B..100B` local (`j2-cuda-100b.md`) | `J2` | `0 CU` | `DONE` | [`docs/audits/j2-cuda-100b.md`](docs/audits/j2-cuda-100b.md), [`CONTEXT.md`](CONTEXT.md) (`J2->J3`), parité `1M..10B` (`FibCPU`/`FibGPU`), `IPC <= 514 o`, `P_miss <= 1.60e-64` | `5ba4ccf` |
+| **`GATE-J2`** Clôture moteur exact `C3` `100B` local | `J2` | `0 CU` | `DONE` | `check.ps1` (`90,8%`, `0` lint/CVE) & `check-wsl.sh` (`90,0%`, `PASS`), revue indépendante `@grader` `IA-R3` `[approved]` (`5ba4ccf`) | Clôturé `J2` |
 | **`T11`** `Milestone DAG`, `TRIPLE`/`QUINTUPLE`, `fibcpugpu list` | `J3` | `0 CU` | `PENDING` | `13 971 618 624 o`, `dag_nodes=29`, `FM-21`, `FM-22` | — |
 | **`T12`** Repli hors-VRAM `C(iii)` Bailey `<= 2,20 Gio` | `J3` | `0 CU` | `PENDING` | `FIBCPUGPU_MAX_VRAM_MIB=2560`, `FM-23` | — |
 | **`T13`** `fibcpugpu bench` ABBA/`--calibrate` + audit `J3` | `J3` | `0 CU` | `PENDING` | `10/11` `arch_test`, `docs/audits/j3-dag.md`, `FM-24` | — |
