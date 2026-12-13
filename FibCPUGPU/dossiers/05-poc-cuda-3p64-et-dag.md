@@ -22,14 +22,14 @@ Pour les 3 premiers vérifiés de [`02-algorithmes-exacts-100b.md`](02-algorithm
 | `p3` Solinas 3-passes `mul.hi` | PASS | `16` | `193,11` | `194,36` | `1,00×` (baseline) | Écarté |
 | **`p3` Montgomery 64b (`c_128`-safe)** | **PASS** | `22` | **`291,61`** | **`251,36`** | **`+51,0 %`** | **RETENU pour $p_3$** |
 
-**Constantes Montgomery exactes (`-p^{-1} \bmod 2^{64}`)** **[VÉRIFIÉ]** :
+**Constantes Montgomery exactes ($-p^{-1} \bmod 2^{64}$)** **[VÉRIFIÉ]** :
 - $p_2' = \texttt{0xfffffeffffffffff}$ (`P2_NINV`) ; $p_3' = \texttt{0xffffff0effffffff}$ (`P3_NINV`).
 - Comme $p_j > 2^{63}$, $T + m\cdot p_j$ peut dépasser $2^{128}$ d'un bit (`c128 ∈ {0, 1}`) ; la réduction capture `c128` via `addc.u64` puis applique `c128 ? (res_hi + eps_j) : (res_hi >= p_j ? res_hi - p_j : res_hi)`, exact sur tout $[0, p_j-1]^2$.
-- **Zéro conversion de domaine en NTT** : toutes les tables de twiddles (`c_omega_pow`, `d_tw_m`, constantes Winograd-5) sont pré-converties par $R = 2^{64} \bmod p_j$, tandis que les données `d_buf` demeurent en **domaine standard** ; chaque papillon `mul_mont(x, w·R)` reste en domaine standard, et le carré fusionné `mul_mont(mul_mont(v, v), N^{-1} R^2 \bmod p_j)` ramène exactement $v^2 N^{-1} \bmod p_j$ en domaine standard sans aucune passe `to_mont`/`from_mont`.
+- **Zéro conversion de domaine en NTT** : toutes les tables de twiddles (`c_omega_pow`, `d_tw_m`, constantes Winograd-5 et radix-3) sont pré-converties par $R = 2^{64} \bmod p_j$, tandis que les données `d_buf` demeurent en **domaine standard** ; chaque papillon `mul_mont(x, w·R)` reste en domaine standard, et le carré fusionné `mul_mont(mul_mont(v, v), invN_R2)` (avec $\text{invN\_R2} = N^{-1} R^2 \bmod p_j$) ramène exactement $v^2 N^{-1} \bmod p_j$ en domaine standard sans aucune passe `to_mont`/`from_mont`.
 
 ### 1.2 Papillon Winograd radix-5 et architecture 4-step `N = 5 · 2^k` sans transposition (`GM-EXACT-02`)
 
-Pour $N = 5\cdot 2^k = N_1 \cdot N_2$ avec $k_1 = \lfloor k/2 \rfloor$, $k_2 = k - k_1$, $N_1 = 2^{k_1} = c_1 c_2$ ($c_1, c_2 \le 128$), $m_{\text{row}} = 2^{k_2} = r_1 \cdot 1024$ et $N_2 = 5\cdot m_{\text{row}}$ :
+Pour $N = m\cdot 2^k = N_1 \cdot N_2$ ($m \in \{1, 3, 5\}$) avec $k_1 = \lfloor k/2 \rfloor$, $k_2 = k - k_1$, $N_1 = 2^{k_1} = c_1 c_2$ ($c_1, c_2 \le 128$ jusqu'à $5\cdot 2^{28}$ ; jusqu'à $c_1, c_2 \le 256$ ou 3 passes $32\times 32\times 32$ pour $k_1 = 15$ aux extensions $3\cdot 2^{30}$ / $3\cdot 2^{31}$), $m_{\text{row}} = 2^{k_2} = r_1 \cdot 1024$ et $N_2 = m\cdot m_{\text{row}}$ (avec `k_row_radix3_head` et `c_r3` `16 o` pour $\omega_3, \omega_3^2$ en Montgomery lorsque $m = 3$) :
 - **Winograd 5-points** (`5` multiplications modulaires au lieu de `16` naïves, mêmes 4 constantes pour direct et inverse) **[VÉRIFIÉ]** :
   - Constantes : $c_0 = -1/4 \bmod p$, $c_1 = (\omega_5 + \omega_5^4 - \omega_5^2 - \omega_5^3)/4 \bmod p$, $d_1 = (\omega_5 - \omega_5^4)/2 \bmod p$, $d_2 = (\omega_5^2 - \omega_5^3)/2 \bmod p$.
   - Calcul : $t_1 = x_1+x_4$, $t_2 = x_2+x_3$, $t_3 = x_1-x_4$, $t_4 = x_2-x_3$, $t_5 = t_1+t_2$, $y_0 = x_0+t_5$, $u_{1,2} = x_0 + c_0 t_5 \pm c_1(t_1-t_2)$, $v_1 = d_1 t_3 + d_2 t_4$, $v_2 = d_2 t_3 - d_1 t_4$ ; direct : $y_{1,4} = u_1 \pm v_1$, $y_{2,3} = u_2 \pm v_2$ ; inverse : inversion du signe sur $v_1, v_2$.
@@ -76,16 +76,16 @@ Mesures directes en millisecondes et `G-papillons/s` ($2 N \log_2 N / t$) sur un
 
 En injectant les temps GPU **directement mesurés** à `5·2^26`, `5·2^27` et `5·2^28` dans le modèle PCIe mesuré du Dossier 01 (`28,65 Go/s`, `asyncEngineCount = 1`, recouvrement `85,5 %`, garde VRAM `13,51 Gio` sur `14,69 Gio` libres) **[PROJETÉ sur mesures PoC-3 + Dossier 01]** :
 
-| Variante au pas final `50B → 100B` | VRAM totale (garde `13,51 Gio`) | $T_{\text{GPU}}$ **[MESURÉ PoC]** | Sentinelle **[MESURÉ PoC]** | $T_{\text{PCIe}}$ (`28,65 Go/s`) | Temps mur `50B→100B` **[PROJETÉ]** |
+| Variante au pas final `50B → 100B` | VRAM totale (overhead `0,60 Gio` `[VÉRIFIÉ]`, garde `13,51 Gio`) | $T_{\text{GPU}}$ **[MESURÉ PoC]** | Sentinelle **[MESURÉ PoC]** | $T_{\text{PCIe}}$ (`28,65 Go/s`) | Temps mur `50B→100B` **[PROJETÉ]** |
 |---|---:|---:|---:|---:|---:|
-| **`C(ii-b)` Karatsuba $5\cdot 2^{27}$ (2-buf + `d_in`)** | **`12,0 Gio`** (OK, +`1,5 Gio`) | `4,367 s` (`6 × 727,82 ms`) | `0,031 s` | `3,180 s` (recouvert `85,5 %`) | **`5,09 s` (`4,40+0,46+0,23`)** |
-| **`C(i)` Direct $5\cdot 2^{28}$ (1-buf, `d_in` hôte)** | **`10,4 Gio`** (OK, +`3,1 Gio`) | `3,036 s` (`2 × 1 517,88 ms`) | `0,020 s` | `2,726 s` (sérialisé) | **`5,78 s` (`3,036+0,020+2,726`)** |
-| **`C(iii)` Bailey hors-VRAM (tuiles)** | **`<= 2,2 Gio`** (OK, +`11,3 Gio`) | `3,036 s` | `0,020 s` | `11,721 s` (recouvert `85,5 %`) | **`13,00 s` (`11,72+0,44+0,04+0,80`)** |
+| **`C(ii-b)` Karatsuba $5\cdot 2^{27}$ (2-buf + `d_in` demi-opérande)** | **`12,62 Gio`** (`10,00+2,02+0,60`, OK, +`0,89 Gio`) | `4,367 s` (`6 × 727,82 ms`) | `0,031 s` | `3,180 s` (recouvert `85,5 %`) | **`5,09 s` (`4,40+0,46+0,23`)** |
+| **`C(i)` Direct $5\cdot 2^{28}$ (1-buf, `d_in` hôte)** | **`10,60 Gio`** (`10,00+0,60`, OK, +`2,91 Gio`) | `3,036 s` (`2 × 1 517,88 ms`) | `0,020 s` | `2,726 s` (sérialisé) | **`5,78 s` (`3,036+0,020+2,726`)** |
+| **`C(iii)` Bailey hors-VRAM (tuiles)** | **`<= 2,20 Gio`** (OK, +`11,31 Gio`) | `3,036 s` | `0,020 s` | `11,721 s` (recouvert `85,5 %`) | **`13,00 s` (`11,72+0,44+0,04+0,80`)** |
 
-**Découverte majeure de PoC-3 (`GM-EXACT-05`)** : la vitesse réelle `sm_120` (`160,9 G-papillons/s`) ramène le calcul GPU de `C(i)` à `3,04 s` face à `2,73 s` de PCIe sérialisé, portant le seuil de bascule PCIe entre `C(ii-b)` et `C(i)` à **`B* = 43,5 Go/s`** (contre `23,6 Go/s` avant PoC-3). Comme notre hôte mesure `28,65 Go/s < 43,5 Go/s`, **`C(ii-b)` double-tamponné repasse en tête (`5,09 s` vs `5,78 s`, `-12,0 %`)** ! La politique normative `GM-EXACT-05` est donc fixée à 3 paliers automatiques selon `V_budget = min(0,92·free, free - 1 Gio)` :
-- `V_budget >= 12,5 Gio` (cas nominal de cet hôte : `13,51 Gio`) → **`C(ii-b)`** (`5,09 s`) ;
-- `10,8 <= V_budget < 12,5 Gio` → **`C(i)`** (`5,78 s`) ;
-- `V_budget < 10,8 Gio` ou $n > 100\text{B}$ → **`C(iii)` Bailey** (`13,00 s` à `100B`, extensible `250B+`).
+**Découverte majeure de PoC-3 (`GM-EXACT-05`)** : la vitesse réelle `sm_120` (`160,9 G-papillons/s`) ramène le calcul GPU de `C(i)` à `3,04 s` face à `2,73 s` de PCIe sérialisé, portant le seuil de bascule PCIe entre `C(ii-b)` et `C(i)` à **`B* = 43,5 Go/s`** (contre `23,6 Go/s` avant PoC-3). Comme notre hôte mesure `28,65 Go/s < 43,5 Go/s`, **`C(ii-b)` double-tamponné repasse en tête (`5,09 s` vs `5,78 s`, `-12,0 %`)** ! Avec l'overhead CUDA unifié à `0,60 Gio` (`[VÉRIFIÉ]` : `C(ii-b) = 12,62 Gio`, `C(i) = 10,60 Gio`), la politique normative `GM-EXACT-05` (paliers locaux `J2`–`J4`, étendue aux 6 sous-paliers `C(0)`/`C(i)+` en `J5` par `GM-COLAB-09`) fixe les seuils automatiques selon `V_budget = min(0,92·free, free - 1 Gio)` :
+- `V_budget >= 13,0 Gio` (`[13,0, 15,5) Gio` en `J5` ; cas nominal de cet hôte : `13,51 Gio`) → **`C(ii-b)`** (`12,62 Gio`, `5,09 s`) ;
+- `11,0 <= V_budget < 13,0 Gio` → **`C(i)`** (`10,60 Gio`, `5,78 s`) ;
+- `V_budget < required_in_vram(N)` (`< 11,0 Gio` à `100B`) → **`C(iii)` Bailey** (`<= 2,20 Gio`, `13,00 s` à `100B`, extensible `250B+` sur GPU `16 Gio` sans bloquer `250B`/`500B` in-VRAM sur GPU `80 Gio`).
 
 **Tableau consolidé `Milestone DAG` recalibré sur PoC-3 (`fibcpugpu list 1B,10B,50B,100B`)** **[PROJETÉ]** :
 
@@ -95,8 +95,8 @@ En injectant les temps GPU **directement mesurés** à `5·2^26`, `5·2^27` et `
 | `1B → 5B` (Quintupling $P_{\text{hi}}$) | 100 % in-VRAM (`< 1,5 Gio`) | `0,21 s` | `0,25 s` | `0,21 s` |
 | `5B → 10B` (Doubling) | 100 % in-VRAM (`< 3,0 Gio`) | `0,27 s` | **`0,52 s`** | `0,27 s` |
 | `10B → 50B` (Quintupling $P_{\text{hi}}$, `2,48 s` GPU + `2,00 s` PCIe recouvert) | 2-buf (`7,5–10,0 Gio`) | `2,92 s` | **`3,44 s`** | `2,92 s` |
-| `50B → 100B` (Doubling) | `12,0 Gio` (`C(ii-b)`) / `10,4 Gio` (`C(i)`) | **`5,09 s`** | **`8,53 s`** | `5,78 s` |
-| **Total DAG calcul + PCIe** | **Pic `12,0 Gio` (`C(ii-b)`) / `10,4 Gio` (`C(i)`)** | **`8,53 s`** | — | **`9,22 s`** |
+| `50B → 100B` (Doubling) | `12,62 Gio` (`C(ii-b)`) / `10,60 Gio` (`C(i)`) `[VÉRIFIÉ]` | **`5,09 s`** | **`8,53 s`** | `5,78 s` |
+| **Total DAG calcul + PCIe** | **Pic `12,62 Gio` (`C(ii-b)`) / `10,60 Gio` (`C(i)`)** | **`8,53 s`** | — | **`9,22 s`** |
 | *Comparaison : 4 Takahashi indépendants (`1B=0,04`, `10B=0,52`, `50B=3,29`)* | *Même moteur sans DAG* | *`12,23 s` (`-30,3 %`)* | — | *`12,92 s` (`-28,6 %`)* |
 | **Total wall-to-wall estimé (+ `SHA-NI` / `PROOF` / NVMe `13,97 Go`)** | **Page cache (`6,06 Go/s`) / `O_DIRECT+fsync` (`1,68 Go/s`)** | **`~11–13 s` (cache) / `~12–15 s` (`fsync`)** | — | **`~12–14 s` / `~13–16 s`** |
 
@@ -146,17 +146,17 @@ Toutes les décisions suivantes sont **définitives** (aucune alternative laiss�
 | ID | Décision tranchée | Justification chiffrée / normative |
 |---|---|---|
 | **`GM-EXACT-01`** | **Réduction modulaire `sm_120`** : Goldilocks PTX pour $p_1$ ; **Montgomery 64b `c_128`-safe** avec twiddles pré-convertis ($w\cdot R \bmod p$) et données en domaine standard pour $p_2, p_3$. | `[MESURÉ PoC]` : `p1` `345,25` (`+18,6 %`), `p2` `289,49` (`+39,3 %` micro, `+6,5–20,5 %` NTT), `p3` `291,61` (`+51,0 %` micro, `+7,4 %` NTT), zéro passe de conversion. |
-| **`GM-EXACT-02`** | **Papillon radix-5 & 4-step** : Winograd 5-points (`5` mulmods, $c_0=-1/4, c_1, d_1, d_2$), $N_1 = 2^{\lfloor k/2 \rfloor} = c_1 c_2$ (`<= 128`), $N_2 = 5\cdot 2^{\lceil k/2 \rceil} = 5\cdot r_1\cdot 1024$, roundtrip fusionné `1024` en `8,25 Kio` smem. | `[MESURÉ PoC]` : `0` écart vs GMP `mpn_sqr` sur `10,49M` limbes saturés `0xffffffffffffffff` et `160,9 G-papillons/s` soutenus à `10,00 Gio`. |
-| **`GM-EXACT-03`** | **Twiddles hybrides (zéro recalcul global)** : table `__constant__` base-256 `c_omega_pow[2][4][256]` (**`16 384 o`**) + `c_r5` (**`40 o`**) pour les axes inter-étages et radix-5, + table 1D VRAM `d_tw_m[m_row/2]` (**`65 536 o`** max à `m_row = 16 384` pour $N = 5\cdot 2^{28}$). | Total exact : **`81 960` octets (`80,04 Kio`)** pour le premier actif (100 % résidente en cache L2 / mémoire constante, zéro pression VRAM). |
+| **`GM-EXACT-02`** | **Papillons radix-5/radix-3 & 4-step** : Winograd 5-points (`5` mulmods, $c_0=-1/4, c_1, d_1, d_2$) + noyau radix-3 (`k_row_radix3_head`, `c_r3` `16 o`), $N_1 = 2^{\lfloor k/2 \rfloor} = c_1 c_2$ ($c_1, c_2 \le 128$ jusqu'à $5\cdot 2^{28}$ ; $\le 256$ ou $32\times 32\times 32$ à $3\cdot 2^{30}$/$3\cdot 2^{31}$), $N_2 = m\cdot 2^{\lceil k/2 \rceil} = m\cdot r_1\cdot 1024$, roundtrip fusionné `1024` en `8,25 Kio` smem. | `[MESURÉ PoC]` : `0` écart vs GMP `mpn_sqr` sur `10,49M` limbes saturés `0xffffffffffffffff` et `160,9 G-papillons/s` soutenus à `10,00 Gio`. |
+| **`GM-EXACT-03`** | **Twiddles hybrides dynamiques (zéro recalcul global)** : table `__constant__` base-256 `c_omega_pow[2][4][256]` (**`16 384 o`**) + `c_r5` (**`40 o`**) + `c_r3` (**`16 o`**) + table 1D VRAM allouée dynamiquement `d_tw_m[m_row/2]` (**`65 536 o`** jusqu'à $5\cdot 2^{28}$, **`131 072 o`** à $3\cdot 2^{30}$, **`262 144 o`** à $3\cdot 2^{31}$). | Total exact `[VÉRIFIÉ]` : **`81 960` octets (`80,04 Kio`)** en mode radix-5 jusqu'à `100B` (`+16 o` `c_r3` ; `147 496 o` à `250B`, `278 568 o` à `500B`), 100 % résidente L2/constante. |
 | **`GM-EXACT-04`** | **Sentinelle GPU de nullité de queue** : noyau obligatoire `k_check_tail_zero` sur `[2L..N-1]` après chaque NTT inverse, avant D2H des `2L` limbes utiles. Tout drapeau non nul avorte immédiatement en **code `3`**. | `[MESURÉ PoC]` : `0,78 ms` (`5·2^26`), `1,70 ms` (`5·2^27`), `3,40 ms` (`5·2^28`) ; détection déterministe d'une faute 1 bit vérifiée. |
-| **`GM-EXACT-05`** | **Sélection automatique `50B → 100B`** sur `V_budget = min(0,92·free, free - 1 Gio)` : `>= 12,5 Gio` → **`C(ii-b)`** (`5,09 s`) ; `[10,8, 12,5)` → **`C(i)`** (`5,78 s`) ; `< 10,8 Gio` ou $n > 100\text{B}$ → **`C(iii)` Bailey** (`13,00 s` à `100B`, extensible `250B+`). | `[MESURÉ PoC]` : seuil PCIe réel $B^* = 43,5\text{ Go/s} > 28,65\text{ Go/s}$ hôte ; `C(ii-b)` gagne `-12,0 %` sur cet hôte. |
+| **`GM-EXACT-05`** | **Sélection automatique VRAM (`J2`–`J4`, étendue aux 6 sous-paliers par `GM-COLAB-09` en `J5`)** sur `V_budget = min(0,92·free, free - 1 Gio)` (overhead `0,60 Gio` `[VÉRIFIÉ]`) : `>= 13,0 Gio` (`[13,0, 15,5)` en `J5`) → **`C(ii-b)`** (`12,62 Gio`, `5,09 s`) ; `[11,0, 13,0)` → **`C(i)`** (`10,60 Gio`, `5,78 s`) ; `V_budget < required_in_vram(N)` (`< 11,0 Gio` à `100B`) → **`C(iii)` Bailey** (`<= 2,20 Gio`, `13,00 s` à `100B`, extensible `250B+`). | `[MESURÉ PoC]` / `[VÉRIFIÉ]` : seuil PCIe réel $B^* = 43,5\text{ Go/s} > 28,65\text{ Go/s}$ hôte ; `C(ii-b)` gagne `-12,0 %` sur cet hôte (`12,62 < 13,51 Gio`). |
 | **`GM-EXACT-06`** | **Politique RAM hôte adaptative (alignée `GM-SYS-02` PoC-2)** : `MemAvailable >= 33 Gio` (`.wslconfig memory=52GB` ou Windows natif) → `"ram"` (`28,80 Gio`, `+0,00 s`) ; `23 Gio <= MemAvailable < 33 Gio` (WSL2 `31,03 Gio` par défaut) → `"spill-odirect"` avec **pré-allocation `posix_fallocate`** (éviction `c` + streaming `S_a`, pic **`20,72 Gio`**, surcoût recalibré sous `C(ii-b)` : **`+2,41 s`** pré-alloué / **`+3,74 s`** fichier neuf, vs `+2,31 s` sur `C(i)` pré-PoC-3) ; `< 23 Gio` → pré-vol `exit 4`. | Permet à `F(100B)` de fonctionner **sans `.wslconfig` obligatoire** (`10,94 s` DAG avec `posix_fallocate`, `12,27 s` fichier neuf) tout en conservant le plein débit (`8,53 s`) dès `>= 33 Gio` libres. |
 | **`GM-EXACT-07`** | **Contrat du planificateur `Milestone DAG`** : `MaxSmallN = 93` (sans calculer `F(94)` en `uint64`), `MaxAddDelta = 64`, `MinMultBase = 32`, relais `5`-lisses + trie binaire + DP papillons `{2^a, 3·2^a, 5·2^a}` + comptage de références *liveness*. | `[MESURÉ PoC]` : `5/5` suites `PASS` contre `math/big` et Cassini ; `29` nœuds / `MaxLiveNodes = 2` sur `{1B, 10B, 50B, 100B}`. |
 | **`GM-EXACT-08`** | **Restitution d'ordre & doublons en `list`** : voir § 3.1 ci-dessous (`--format none`/`sci` toujours en ordre exact ; `--format bin` `-o` seekable via offsets Binet + `pwrite` ; `stdout` non seekable limité à monotone ou spool `<= 256 Mio`, sinon `exit 2`). | Zéro réordonnancement silencieux, zéro OOM sur pipe non seekable, zéro recalcul sur doublons. |
 | **`GM-EXACT-09`** | **Protocole IPC JSONL `protocol_version = 3` multi-jalons** : machine à états stricte `INIT` → (`COMMIT_ITEM` → `CHALLENGE_ITEM` → `PROOF_ITEM`)* → `DONE` (`< 2 048 o`/ligne, mesuré `1 063 o`/jalon). Voir § 3.2. | Étend proprement `FibGPU` v2 (monojalon) aux DAG multi-jalons sans rompre la borne `< 2 Ko` ni la non-tautologie. |
 | **`GM-EXACT-10`** | **Table exacte des `39` `FORBIDDEN_PRIMES`** : `36` `FibGPU` (incluant déjà $p_1$ en `[0]`) + $p_2$ `[36]` + $p_3$ `[37]` + $10^9+7$ `[38]` (`mod-stream` `C5`). Voir § 3.3. | `[VÉRIFIÉ]` : 39/39 premiers exacts et deux à deux distincts (évite le doublon silencieux de $p_1$ dans `36 + 3`). |
 | **`GM-EXACT-11`** | **Garde limbe de tête pré-`COMMIT` & atomicité post-`PROOF`** : vérification du limbe de tête normalisé contre `bitlen` Binet avant `COMMIT_ITEM` (`exit 3` sur divergence) ; écriture dans `<dir>/.fibcpugpu-<pid>-<rand>.tmp` puis `rename()` + `fsync(parent_dir)` **uniquement après** `PROOF_ITEM` validé pour tous les jalons. | Empêche l'exposition de tout fichier `.fibc` corrompu ou tronqué (jusqu'à `13,97 Go`), y compris sous `SIGINT`/timeout. |
-| **`GM-EXACT-12`** | **Budget consolidé `PRD.md`** : `1B..100B` exacts (`13,9716 Go`) en **`8,53 s` calcul+PCIe** (`10,94 s` en `"spill-odirect"` `posix_fallocate` / `12,27 s` fichier neuf, `~11–15 s` wall en mode RAM), `0 CU`, `12,0 Gio` VRAM (`< 13,51 Gio`), `28,80 Gio` RAM (`20,72 Gio` en `"spill-odirect"`), probabilité d'erreur non détectée $P_{\text{miss}} \le 1{,}60 \times 10^{-72}$ par jalon. | 100 % ancré sur PoC-2/PoC-3/PoC-4 et mesures matérielles réelles. |
+| **`GM-EXACT-12`** | **Budget consolidé `PRD.md`** : `1B..100B` exacts (`13,9716 Go`) en **`8,53 s` calcul+PCIe** (`10,94 s` en `"spill-odirect"` `posix_fallocate` / `12,27 s` fichier neuf, `~11–15 s` wall en mode RAM), `0 CU`, `12,62 Gio` VRAM (`< 13,51 Gio` `[VÉRIFIÉ]`), `28,80 Gio` RAM (`20,72 Gio` en `"spill-odirect"`), probabilité d'erreur non détectée $P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B` ($\le 1{,}60 \times 10^{-72}$ jusqu'à `10B` `[VÉRIFIÉ]`). | 100 % ancré sur PoC-2/PoC-3/PoC-4 et mesures matérielles réelles. |
 
 ---
 
@@ -189,8 +189,8 @@ stateDiagram-v2
 ```
 
 **Schémas JSON normatifs et tailles mesurées PoC-4** (`protocol_version = 3`) :
-1. **`INIT`** (worker → orchestrateur, **`151 o`** mesurés) :
-   `{"type":"INIT","protocol_version":3,"engine":"cuda-3p64","mode":"dag-list","item_count":4,"targets":[1000000000,10000000000,50000000000,100000000000]}`
+1. **`INIT`** (worker → orchestrateur, `<= 2 048 o` quelle que soit la taille de `list --stdin` grâce au plan DAG déporté sur disque `--plan <tmp.json>` `0600 O_EXCL`) :
+   `{"type":"INIT","protocol_version":3,"engine":"cuda-3p64","mode":"dag-list","item_count":4,"plan_sha256":"<64 hex>"}` *(sur un jalon unique ou une courte liste sans `--plan`, `"targets"` `omitempty` de `<= 16` éléments reste optionnel et `<= 2 048 o`)* ;
 2. **`COMMIT_ITEM`** (worker → orchestrateur, **`298 o`** mesurés à `P = 34`, émis **avant** lecture de `CHALLENGE_ITEM`) :
    `{"type":"COMMIT_ITEM","protocol_version":3,"item_index":3,"n":100000000000,"bitlen":69424191362,"num_limbs":1084752991,"step_op":"DOUBLE(2k)","sha256":"<64 hex>","sci":"<O(1)>","compute_ms":5086.120}`
    - Pour `calc` (jalon unique), `item_count = 1`, `item_index = 0` — même protocole unifié sans code dupliqué.
@@ -201,7 +201,7 @@ stateDiagram-v2
    `{"type":"PROOF_ITEM","protocol_version":3,"item_index":3,"fn_mod_p":[...],"fnm1_mod_p":[...],"cassini_ok":true,"step_check_ok":true,"tail_zero_ok":true,"verify_ms":142.350}`
    - `step_check_ok` vérifie l'identité du dernier pas (`DOUBLE`, `DOUBLE_ADD1`, `TRIPLE`, `QUINTUPLE`, ou `ADD_DELTA`) modulo $p_{\text{int}} = 2^{61}-1$ ; `tail_zero_ok` certifie `0` bit non nul sur toutes les sentinelles GPU `[2L..N-1]` du jalon.
    - **Total par jalon** (`COMMIT_ITEM + CHALLENGE_ITEM + PROOF_ITEM`) : **`1 063` octets** (`< 2 048 o` garantis).
-5. **`DONE`** (worker → orchestrateur, **`111 o`** mesurés) :
+5. **`DONE`** (worker → orchestrateur, **`110 o`** exacts `\n` inclus) :
    `{"type":"DONE","protocol_version":3,"items_verified":4,"total_compute_ms":8530.120,"total_verify_ms":221.456}`
 6. **Règles d'échec** : toute ligne `> 2 048 o`, champ inconnu/manquant, désynchronisation `item_index`, `cassini_ok == false`, `step_check_ok == false`, `tail_zero_ok == false`, ou discordance `FastDoublingModPairUint64` côté orchestrateur entraîne la suppression immédiate du fichier temporaire `.tmp` et la sortie en **code `3`**.
 

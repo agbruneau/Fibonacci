@@ -1,6 +1,6 @@
 # Dossier 07 — PoC-7 Google Colab CPU (`standard` vs `--high-mem`), co-exécution hybride et décisions `/grill-me` (`GM-COLAB-01`–`GM-COLAB-08`)
 
-> **Projet `FibCPUGPU`** · Auteur : `colab-cpu` · **Portée** : évaluation empirique en conditions réelles des runtimes **CPU uniquement** sur Google Colab (**zéro GPU**, **zéro TPU**), comparaison objective contre l'hôte local (`Core Ultra 9 275HX` 24T + `RTX 5080 Laptop 15,92 Gio`, `0 CU`) et arbitrage normatif complet `GM-COLAB-01` à `GM-COLAB-08` pour `FibCPUGPU/PRD.md`.
+> **Projet `FibCPUGPU`** · Auteur : `colab-cpu` · **Portée** : évaluation empirique en conditions réelles des runtimes **CPU uniquement** sur Google Colab (**zéro GPU**, **zéro TPU**), comparaison objective contre l'hôte local (`Core Ultra 9 275HX` 24T + `RTX 5080 Laptop 15,92 Gio`, `0 CU`) et arbitrage normatif initial `GM-COLAB-01` à `GM-COLAB-08` pour `FibCPUGPU/PRD.md` *(rapport historique `PoC-7` CPU seul v1.0 ; pour les amendements GPU Colab, 4 piliers et tickets `J5` `T16`–`T19` de [`PRD.md`](../PRD.md) v1.3, [Dossier 09](09-colab-gpu-et-orchestration-4-piliers.md) § 5 prime sur le § 6 ci-dessous)*.
 >
 > **Ancrages & références auditées (lecture seule)** : [Analyse des solutions candidates](../ANALYSE_SOLUTIONS_CANDIDATES.md) · [Dossier 01 — Infrastructure](01-infrastructure-et-baselines.md) · [Dossier 02 — Exact `100B`](02-algorithmes-exacts-100b.md) · [Dossier 03 — Listes & streaming](03-listes-contigues-et-streaming.md) · [Dossier 04 — PoC socle & contrats](04-poc-architecture-et-contrats.md) · [Dossier 05 — PoC CUDA & DAG](05-poc-cuda-3p64-et-dag.md) · [Dossier 06 — PoC streaming & formats](06-poc-streaming-sci-et-formats.md) · [Guide Colab `FibGPU`](../../FibGPU/docs/colab-antigravity-setup.md) · [Smoke Colab `FibGPU`](../../FibGPU/scripts/check-colab-smoke.sh) · [`SessionGuard`](../../FibGPU/internal/colab/guard.go) · [`TestZeroCULocalPaths`](../../cockpit/internal/invariants_test.go#L242-L367).
 >
@@ -189,7 +189,9 @@ Sur `stride --format digest|sci` en Régime 3 (`Δ >= Δ*_2`), le même principe
 
 ---
 
-## 6. Spécification normative à inscrire dans `FibCPUGPU/PRD.md` (`GM-COLAB-01`, `GM-COLAB-07`, `GM-COLAB-08`)
+## 6. Spécification normative initiale `PoC-7` (`GM-COLAB-01`, `GM-COLAB-07`, `GM-COLAB-08`)
+
+> **Statut historique (v1.0 → v1.3)** : cette section consigne le cadrage initial **CPU seul** issu de `PoC-7` (`T16`–`T18`, rejet GPU/TPU). La spécification normative en vigueur pour `J5` (CPU + GPU `t4|l4|a100|h100|g4`, `--target hybrid` 4 piliers, `T16`–`T19`, `11 → 12` invariants incluant `NoColabTPU`, `export.go`, table `--max-cu` recalibrée) est portée par [Dossier 09](09-colab-gpu-et-orchestration-4-piliers.md) § 5 et [`PRD.md`](../PRD.md) v1.3, qui priment sur le § 6 ci-dessous. Toutes les mesures `[MESURÉ PoC]` des § 1–4 demeurent inchangées et font référence.
 
 ### 6.1 Invariant inviolable `0 CU` par défaut et contrat d'isolation (`SEC-CU-01`)
 
