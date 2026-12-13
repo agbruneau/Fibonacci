@@ -1,0 +1,129 @@
+version: "2"
+
+run:
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - unused
+    - ineffassign
+    - revive
+    - gocyclo
+    - gocognit
+    - funlen
+    - whitespace
+    - misspell
+    - bodyclose
+    - noctx
+    - prealloc
+    - gocritic
+    - unparam
+    - unconvert
+    - nakedret
+    - copyloopvar
+    - gosec
+    - nolintlint
+
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+
+    gocyclo:
+      min-complexity: 15
+
+    gocognit:
+      min-complexity: 30
+
+    funlen:
+      lines: 100
+      statements: 50
+
+    revive:
+      severity: warning
+      rules:
+        - name: exported
+          arguments:
+            - checkPrivateReceivers
+            - sayRepetitiveInsteadOfStutters
+        - name: package-comments
+        - name: error-naming
+        - name: error-strings
+        - name: error-return
+        - name: var-naming
+        - name: if-return
+        - name: receiver-naming
+        - name: context-keys-type
+        - name: time-naming
+        - name: unexported-return
+        - name: indent-error-flow
+        - name: blank-imports
+        - name: context-as-argument
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - experimental
+        - opinionated
+        - performance
+        - style
+      disabled-checks:
+        - whyNoLint
+        - wrapperFunc
+        - hugeParam
+
+    gosec:
+      excludes:
+        - G104
+        - G115
+
+    prealloc:
+      simple: true
+      range-loops: true
+      for-loops: true
+
+    misspell:
+      locale: US
+
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+
+    rules:
+      - path: _test\.go
+        linters:
+          - gocyclo
+          - gocognit
+          - funlen
+          - gosec
+          - unparam
+          - noctx
+
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  new: false
+
+formatters:
+  enable:
+    - gofmt
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# check-wsl.sh - WSL Ubuntu 24.04 quality gate for FibCPUGPU (0 CU).
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${REPO_ROOT}"
+
+export PATH="${HOME}/.local/bin:${PATH}"
+
+ensure_go_toolchain() {
+    go_minor_ge_26() {
+        local v="$1"
+        case "$v" in
+            go1.*)
+                local rest="${v#go1.}"
+                local min="${rest%%.*}"
+                [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    if command -v go >/dev/null 2>&1; then
+        local cur_ver
+        cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cur_ver}"; then
+            return 0
+        fi
+    fi
+    local gopath_val best_bin="" best_ver="" candidate cand_ver
+    gopath_val="$(GOTOOLCHAIN=local go env GOPATH 2>/dev/null || echo "${HOME}/go")"
+    shopt -s nullglob
+    for candidate in \
+        "/usr/local/go/bin/go" \
+        "${HOME}/sdk"/go1.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go1.*.linux-*/bin/go; do
+        [ -x "${candidate}" ] || continue
+        cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cand_ver}"; then
+            if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
+                best_ver="${cand_ver}"
+                best_bin="${candidate}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+    if [ -n "${best_bin}" ]; then
+        export PATH="$(dirname "${best_bin}"):${PATH}"
+    fi
+}
+
+ensure_go_toolchain
+
+step() {
+    printf '\n==> [check-wsl] %s\n' "$1"
+}
+
+# Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).
+step "1. scripts/check.sh (Go race, arch, invariants, lint, coverage, govulncheck)"
+bash "${SCRIPT_DIR}/check.sh"
+
+# Step 2: Monorepo isolation check (IA-R4).
+step "2. monorepo isolation check"
+NEIGHBOR_STATUS="$(git -c core.autocrlf=true -c core.filemode=false status --short -- ../FibCPU ../FibGPU ../FibPolyglotte ../architecture)"
+if [ -n "${NEIGHBOR_STATUS}" ]; then
+    echo "FAIL: monorepo isolation violation in neighbor directories:" >&2
+    printf '%s\n' "${NEIGHBOR_STATUS}" >&2
+    exit 1
+fi
+if [ ! -f "${REPO_ROOT}/docs/audits/j3-dag.md" ]; then
+    J03_STATUS="$(git -c core.autocrlf=true -c core.filemode=false status --short -- ../tests ../cockpit ../scripts)"
+    if [ -n "${J03_STATUS}" ]; then
+        echo "FAIL: monorepo isolation violation (J0-J3) in tests/cockpit/scripts:" >&2
+        printf '%s\n' "${J03_STATUS}" >&2
+        exit 1
+    fi
+fi
+echo "OK: neighbor directories are clean"
+
+echo ""
+echo "================ check-wsl summary ================"
+echo "scripts/check.sh:        PASS"
+echo "monorepo isolation:      PASS"
+echo "==================================================="
+exit 0

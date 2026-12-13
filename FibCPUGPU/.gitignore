@@ -1,0 +1,11 @@
+build/
+/coverage.*
+*.exe
+*.test
+*.tmp
+*.spill
+*.prof
+*.out
+*.o
+*.a
+*.so
