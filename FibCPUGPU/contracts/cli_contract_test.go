@@ -1490,3 +1490,166 @@ func TestCalcC2CPU10BFM20(t *testing.T) {
 		t.Fatalf("FM-20 calc 10B --engine cpu unexpected JSON: %+v", doc)
 	}
 }
+
+type listContractJSON struct {
+	SchemaVersion int     `json:"schema_version"`
+	Command       string  `json:"command"`
+	Engine        string  `json:"engine"`
+	MemoryMode    string  `json:"memory_mode"`
+	Format        string  `json:"format"`
+	Count         int     `json:"count"`
+	DAGNodes      int     `json:"dag_nodes"`
+	MaxLiveNodes  int     `json:"max_live_nodes"`
+	DAGSavingsPct float64 `json:"dag_savings_pct"`
+	TotalBytes    uint64  `json:"total_bytes"`
+	OutputPath    string  `json:"output_path"`
+	ComputeMS     float64 `json:"compute_ms"`
+	VerifyMS      float64 `json:"verify_ms"`
+	WallMS        float64 `json:"wall_ms"`
+	Items         []struct {
+		N        uint64 `json:"n"`
+		Bitlen   uint64 `json:"bitlen"`
+		NumLimbs uint64 `json:"num_limbs"`
+		SHA256   string `json:"sha256"`
+		Sci      string `json:"sci"`
+		Verified bool   `json:"verified"`
+	} `json:"items"`
+}
+
+func parseContractListJSON(t *testing.T, raw string) listContractJSON {
+	t.Helper()
+	var doc listContractJSON
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode list JSON failed: %v (raw=%q)", err, raw)
+	}
+	return doc
+}
+
+func TestListOrderingAndMilestones100B(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. FM-21: out-of-order list restored faithfully via pwrite and verified.
+	uPath := filepath.Join(tmpDir, "u.fibc")
+	cU, outU, errU := runBinary(t, "list", "100K,1K,10K", "--engine", "cpu", "--format", "bin", "-o", uPath, "--json", "-q")
+	if cU != 0 || errU != "" {
+		t.Fatalf("FM-21 list 100K,1K,10K failed: code=%d err=%q", cU, errU)
+	}
+	docU := parseContractListJSON(t, outU)
+	if docU.Count != 3 || len(docU.Items) != 3 ||
+		docU.Items[0].N != 100_000 || docU.Items[1].N != 1_000 || docU.Items[2].N != 10_000 {
+		t.Fatalf("FM-21 order not preserved: %+v", docU)
+	}
+	if cVU, _, errVU := runBinary(t, "verify", "--no-fibcpu", "-q", uPath); cVU != 0 {
+		t.Fatalf("FM-21 verify u.fibc failed: code=%d err=%q", cVU, errVU)
+	}
+
+	// 2. FM-21: duplicate items emitted without recomputation and verified.
+	dupPath := filepath.Join(tmpDir, "dup.fibc")
+	cDup, outDup, errDup := runBinary(t, "list", "1K,1K,5K", "--engine", "cpu", "--format", "bin", "-o", dupPath, "--json", "-q")
+	if cDup != 0 || errDup != "" {
+		t.Fatalf("FM-21 list 1K,1K,5K failed: code=%d err=%q", cDup, errDup)
+	}
+	docDup := parseContractListJSON(t, outDup)
+	if docDup.Count != 3 || len(docDup.Items) != 3 ||
+		docDup.Items[0].SHA256 != docDup.Items[1].SHA256 || !docDup.Items[0].Verified {
+		t.Fatalf("FM-21 duplicate result invalid: %+v", docDup)
+	}
+	if cVDup, _, errVDup := runBinary(t, "verify", "--no-fibcpu", "-q", dupPath); cVDup != 0 {
+		t.Fatalf("FM-21 verify dup.fibc failed: code=%d err=%q", cVDup, errVDup)
+	}
+
+	// 3. FM-21: non-monotonic stdout binary pipe > 256 MiB MUST exit 2 statically before temp files.
+	cPipe, outPipe, errPipe := runBinary(t, "list", "10B,5B", "--format", "bin")
+	if cPipe != 2 || outPipe != "" || !strings.Contains(errPipe, "reorder buffer") {
+		t.Fatalf("FM-21 expected exit 2 on >256 MiB non-monotonic bin pipe, got code=%d out=%q err=%q", cPipe, outPipe, errPipe)
+	}
+
+	// 4. FM-22: 1B,10B,50B,100B full CUDA DAG milestone run + verify + >= 25% speedup vs 4 independent calc.
+	requireCudaStreamRuntime(t)
+
+	milestonesPath := filepath.Join(tmpDir, "milestones.fibc")
+	defer func() {
+		_ = os.Remove(milestonesPath)
+	}()
+
+	tListStart := time.Now()
+	cM, outM, errM := runBinary(t, "list", "1B,10B,50B,100B", "--engine", "cuda", "--format", "bin", "-o", milestonesPath, "--json", "-q")
+	listWallMS := float64(time.Since(tListStart).Microseconds()) / 1000.0
+	if cM != 0 || errM != "" {
+		t.Fatalf("FM-22 list 1B,10B,50B,100B failed: code=%d err=%q", cM, errM)
+	}
+	docM := parseContractListJSON(t, outM)
+	if docM.Engine != "cuda-3p64" || docM.DAGNodes != 29 || docM.MaxLiveNodes != 2 ||
+		docM.DAGSavingsPct < 35.0 || docM.Count != 4 || docM.TotalBytes != 13_971_618_624 {
+		t.Fatalf("FM-22 unexpected DAG metadata: %+v", docM)
+	}
+	for i, it := range docM.Items {
+		if !it.Verified || len(it.SHA256) != 64 {
+			t.Fatalf("FM-22 item[%d] not verified: %+v", i, it)
+		}
+	}
+
+	st, sErr := os.Stat(milestonesPath)
+	if sErr != nil || st.Size() != 13_971_618_624 {
+		t.Fatalf("FM-22 milestones.fibc size=%v err=%v, want 13971618624", st, sErr)
+	}
+
+	cVM, outVM, errVM := runBinary(t, "verify", "--no-fibcpu", "--json", "-q", milestonesPath)
+	// Immediately delete the 13.97 GB temporary artifact after verify completes.
+	_ = os.Remove(milestonesPath)
+	if cVM != 0 || errVM != "" {
+		t.Fatalf("FM-22 verify milestones.fibc failed: code=%d out=%q err=%q", cVM, outVM, errVM)
+	}
+	var vDoc struct {
+		Format     string `json:"format"`
+		FrameCount int    `json:"frame_count"`
+		Verified   bool   `json:"verified"`
+	}
+	if jErr := json.Unmarshal([]byte(outVM), &vDoc); jErr != nil || vDoc.Format != "FIBC-v1" || vDoc.FrameCount != 4 || !vDoc.Verified {
+		t.Fatalf("FM-22 verify unexpected JSON: err=%v doc=%+v raw=%q", jErr, vDoc, outVM)
+	}
+
+	// Compare wall time against 4 independent calc invocations on the same targets.
+	// On Linux, both list (-o milestones.fibc) and 4 calc (-o calc_<target>.fibc) write the exact
+	// same 13.97 GB FIBC output on local tmpfs/ext4 (apples-to-apples).
+	// On Windows, -o milestones.fibc writes 13.97 GB over WSL2 9P (/mnt/c/...), so compare
+	// symmetric --format none on Windows after the 13.97 GB verify gate above already passed.
+	benchListWallMS := listWallMS
+	calcUseBin := runtime.GOOS != "windows"
+	if !calcUseBin {
+		tNoneStart := time.Now()
+		cN, outN, errN := runBinary(t, "list", "1B,10B,50B,100B", "--engine", "cuda", "--format", "none", "--json", "-q")
+		benchListWallMS = float64(time.Since(tNoneStart).Microseconds()) / 1000.0
+		if cN != 0 || errN != "" {
+			t.Fatalf("FM-22 symmetric list --format none failed: code=%d err=%q", cN, errN)
+		}
+		docN := parseContractListJSON(t, outN)
+		if docN.DAGNodes != 29 || len(docN.Items) != 4 || !docN.Items[3].Verified {
+			t.Fatalf("FM-22 symmetric list invalid: %+v", docN)
+		}
+	}
+
+	var indWallMS float64
+	for _, target := range []string{"1B", "10B", "50B", "100B"} {
+		calcArgs := []string{"calc", target, "--engine", "cuda", "--json", "-q"}
+		var calcOut string
+		if calcUseBin {
+			calcOut = filepath.Join(tmpDir, "calc_"+target+".fibc")
+			calcArgs = []string{"calc", target, "--engine", "cuda", "--format", "bin", "-o", calcOut, "--json", "-q"}
+		}
+		t0 := time.Now()
+		cc, _, ec := runBinary(t, calcArgs...)
+		indWallMS += float64(time.Since(t0).Microseconds()) / 1000.0
+		if calcOut != "" {
+			_ = os.Remove(calcOut)
+		}
+		if cc != 0 || ec != "" {
+			t.Fatalf("FM-22 baseline calc %s failed: code=%d err=%q", target, cc, ec)
+		}
+	}
+	wallGainPct := (1.0 - benchListWallMS/indWallMS) * 100.0
+	t.Logf("FM-22 wall benchmark: dag_list=%.1fms (bin=%.1fms) vs 4_calc=%.1fms (gain=%.2f%%)", benchListWallMS, listWallMS, indWallMS, wallGainPct)
+	if wallGainPct < 25.0 {
+		t.Fatalf("FM-22 wall gain %.2f%% < 25.0%% (list=%.1fms bin=%.1fms ind=%.1fms)", wallGainPct, benchListWallMS, listWallMS, indWallMS)
+	}
+}

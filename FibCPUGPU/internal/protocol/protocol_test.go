@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/dag"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/oracle"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
 )
@@ -193,14 +194,22 @@ func startFakeDAGWorker(
 			}
 		}
 
+		itemsVerified := len(targets)
+		if fault == "bad_done_items_verified" {
+			itemsVerified++
+		}
 		doneMsg := protocol.DoneMsg{
 			Type:            "DONE",
 			ProtocolVersion: protocol.ProtocolVersion,
-			ItemsVerified:   len(targets),
+			ItemsVerified:   itemsVerified,
 			TotalComputeMS:  5.0,
 			TotalVerifyMS:   1.6,
 		}
-		doneErr <- writeJSONL(wOutW, doneMsg)
+		err := writeJSONL(wOutW, doneMsg)
+		if err == nil && fault == "bad_dag_trailing" {
+			_, err = io.WriteString(wOutW, "unexpected\n")
+		}
+		doneErr <- err
 	}()
 
 	return wOutR, wInW, doneErr
@@ -952,6 +961,243 @@ func TestProtocolV3ValidationEdgesAndExitMapping(t *testing.T) {
 		Mode: protocol.ModeStride, Start: 0, End: 10, Step: 5,
 	}, strings.NewReader(badStepStrideInit+badStepStrideDone), ioDiscardCloser{}); !errors.Is(bstepErr, protocol.ErrProtocolViolation) {
 		t.Errorf("mismatched stride INIT step=2 vs cfg.Step=5 got err=%v, want ErrProtocolViolation", bstepErr)
+	}
+
+	// Stream/Range DONE payload error edges, default step resolution, and trailing output check.
+	zeroCountDone := `{"type":"DONE","protocol_version":3,"count":0,"total_compute_ms":0.1}` + "\n"
+	if _, zErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeStream, Start: 0, End: 9,
+	}, strings.NewReader(streamInit+zeroCountDone), ioDiscardCloser{}); !errors.Is(zErr, protocol.ErrProtocolViolation) {
+		t.Errorf("zero stream count err=%v, want ErrProtocolViolation", zErr)
+	}
+	wrongCountDone := `{"type":"DONE","protocol_version":3,"count":5,"total_compute_ms":0.1}` + "\n"
+	if _, wcErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeStream, Start: 0, End: 9,
+	}, strings.NewReader(streamInit+wrongCountDone), ioDiscardCloser{}); !errors.Is(wcErr, protocol.ErrVerifyMismatch) {
+		t.Errorf("wrong stream count err=%v, want ErrVerifyMismatch", wcErr)
+	}
+	rangeZeroStepInit := `{"type":"INIT","protocol_version":3,"engine":"cpu-l1tiled","mode":"range","start":0,"end":10}` + "\n"
+	rangeGoodDone := fmt.Sprintf(`{"type":"DONE","protocol_version":3,"count":11,"total_compute_ms":0.1,"last_bitlen":%d,"last_sci":"5.500000e+01"}`+"\n", bl10)
+	if resR, rErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeRange, Start: 0, End: 10,
+	}, strings.NewReader(rangeZeroStepInit+rangeGoodDone), ioDiscardCloser{}); rErr != nil || resR.Done.Count == nil || *resR.Done.Count != 11 {
+		t.Errorf("default step ModeRange failed: res=%+v err=%v", resR, rErr)
+	}
+	rangeBadBLDone := fmt.Sprintf(`{"type":"DONE","protocol_version":3,"count":11,"total_compute_ms":0.1,"last_bitlen":%d,"last_sci":"5.500000e+01"}`+"\n", bl10+1)
+	if _, blErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeRange, Start: 0, End: 10,
+	}, strings.NewReader(rangeZeroStepInit+rangeBadBLDone), ioDiscardCloser{}); !errors.Is(blErr, protocol.ErrVerifyMismatch) {
+		t.Errorf("range bad last_bitlen err=%v, want ErrVerifyMismatch", blErr)
+	}
+	if _, trErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeRange, Start: 0, End: 10,
+	}, strings.NewReader(rangeZeroStepInit+rangeGoodDone+"trailing\n"), ioDiscardCloser{}); !errors.Is(trErr, protocol.ErrProtocolViolation) {
+		t.Errorf("trailing output after DONE err=%v, want ErrProtocolViolation", trErr)
+	}
+}
+
+func TestDAGPlanIntegrationAndBitlenAgreement(t *testing.T) {
+	t.Parallel()
+
+	// Cross-check dag.PredictedBitlen against oracle.ExpectedBitLenAndSci across small & giant indices.
+	for n := uint64(0); n <= 300; n++ {
+		blDag, dErr := dag.PredictedBitlen(n)
+		blOracle, _, oErr := oracle.ExpectedBitLenAndSci(n, 7)
+		if dErr != nil || oErr != nil || blDag != blOracle {
+			t.Fatalf("bitlen disagreement at n=%d: dag=%d(%v) oracle=%d(%v)", n, blDag, dErr, blOracle, oErr)
+		}
+	}
+	for _, n := range []uint64{1_000_000, 1_000_000_000, 10_000_000_000, 50_000_000_000, 100_000_000_000, 250_000_000_000, 500_000_000_000} {
+		blDag, dErr := dag.PredictedBitlen(n)
+		blOracle, _, oErr := oracle.ExpectedBitLenAndSci(n, 7)
+		if dErr != nil || oErr != nil || blDag != blOracle {
+			t.Fatalf("giant bitlen disagreement at n=%d: dag=%d(%v) oracle=%d(%v)", n, blDag, dErr, blOracle, oErr)
+		}
+	}
+
+	plan, err := dag.BuildPlan([]uint64{10, 20})
+	if err != nil {
+		t.Fatalf("BuildPlan failed: %v", err)
+	}
+	tmpDir := t.TempDir()
+	planPath, planSHA, err := protocol.WriteDAGPlanFile(tmpDir, plan)
+	if err != nil {
+		t.Fatalf("WriteDAGPlanFile failed: %v", err)
+	}
+	defer protocol.CleanupTempFiles(planPath)
+
+	wOut, wIn, _ := startFakeDAGWorker(t, []uint64{10, 20}, planSHA, "")
+	res, rErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode:               protocol.ModeDagList,
+		Targets:            []uint64{10, 20},
+		DAGPlan:            &plan,
+		HasPlanFile:        true,
+		ExpectedPlanSHA256: planSHA,
+		ExpectedEngine:     "cuda-3p64",
+		Precision:          7,
+		PlanPath:           planPath,
+	}, wOut, wIn)
+	if rErr != nil || len(res.Items) != 2 {
+		t.Fatalf("RunSession with DAGPlan failed: res=%+v err=%v", res, rErr)
+	}
+
+	// Tampered plan ExpectedBitlen must reject before CHALLENGE_ITEM with ErrVerifyMismatch (exit 3).
+	tampered := plan
+	tampered.Nodes = append([]dag.Node(nil), plan.Nodes...)
+	for i := range tampered.Nodes {
+		if tampered.Nodes[i].IsTarget {
+			tampered.Nodes[i].ExpectedBitlen++
+			break
+		}
+	}
+	tOut, tIn, _ := startFakeDAGWorker(t, []uint64{10, 20}, planSHA, "")
+	_, tErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode:               protocol.ModeDagList,
+		Targets:            []uint64{10, 20},
+		DAGPlan:            &tampered,
+		HasPlanFile:        true,
+		ExpectedPlanSHA256: planSHA,
+		Precision:          7,
+	}, tOut, tIn)
+	if !errors.Is(tErr, protocol.ErrVerifyMismatch) || protocol.MapWorkerExit(0, false, tErr) != 3 {
+		t.Fatalf("expected ErrVerifyMismatch (exit 3) on predicted_bitlen tampering, got %v", tErr)
+	}
+
+	// Missing target in DAGPlan must also reject cleanly.
+	noTarget := plan
+	noTarget.Nodes = nil
+	ntOut, ntIn, _ := startFakeDAGWorker(t, []uint64{10, 20}, planSHA, "")
+	_, ntErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode:               protocol.ModeDagList,
+		Targets:            []uint64{10, 20},
+		DAGPlan:            &noTarget,
+		HasPlanFile:        true,
+		ExpectedPlanSHA256: planSHA,
+		Precision:          7,
+	}, ntOut, ntIn)
+	if !errors.Is(ntErr, protocol.ErrVerifyMismatch) {
+		t.Fatalf("expected ErrVerifyMismatch when target missing in plan, got %v", ntErr)
+	}
+
+	// WriteDAGPlanFile error on missing directory + WritePlanFile + AtomicFileCommit error branches.
+	if _, _, wdErr := protocol.WriteDAGPlanFile(filepath.Join(tmpDir, "missing-dir"), plan); wdErr == nil {
+		t.Fatal("expected WriteDAGPlanFile error on nonexistent directory")
+	}
+	pPath, pSha, wpErr := protocol.WritePlanFile(tmpDir, []byte(`{"test":true}`))
+	if wpErr != nil || len(pSha) != 64 {
+		t.Fatalf("WritePlanFile failed: sha=%q err=%v", pSha, wpErr)
+	}
+	if _, rErr := os.Stat(pPath); rErr != nil {
+		t.Fatalf("WritePlanFile missing file %s: %v", pPath, rErr)
+	}
+	protocol.CleanupTempFiles(pPath)
+	pDef, pDefSha, wpDefErr := protocol.WritePlanFile("", []byte(`{}`))
+	if wpDefErr != nil || len(pDefSha) != 64 {
+		t.Fatalf("WritePlanFile default dir failed: %v", wpDefErr)
+	}
+	protocol.CleanupTempFiles(pDef)
+	if _, _, wpMissing := protocol.WritePlanFile(filepath.Join(tmpDir, "missing-dir"), []byte("{}")); wpMissing == nil {
+		t.Fatal("expected WritePlanFile error on missing dir")
+	}
+	if _, _, err := protocol.WriteDAGPlanFile(tmpDir, dag.Plan{}); err != nil {
+		t.Fatalf("WriteDAGPlanFile empty plan failed: %v", err)
+	}
+	if acErr := protocol.AtomicFileCommit(filepath.Join(tmpDir, "missing.tmp"), filepath.Join(tmpDir, "dst.fibc")); acErr == nil {
+		t.Fatal("expected AtomicFileCommit error on missing src")
+	}
+
+	// Scripted COMMIT_ITEM / PROOF_ITEM / DONE verification edge cases.
+	bl10, sci10, oErr := oracle.ExpectedBitLenAndSci(10, 7)
+	if oErr != nil {
+		t.Fatalf("ExpectedBitLenAndSci(10): %v", oErr)
+	}
+	zeroModArr := "[" + strings.Repeat(`"0",`, oracle.ChallengePrimeCount-1) + `"0"]`
+	shaA := strings.Repeat("a", 64)
+	calcInit10 := `{"type":"INIT","protocol_version":3,"engine":"cuda-3p64","mode":"calc","item_count":1,"targets":[10]}` + "\n"
+	commitIdx1 := fmt.Sprintf(`{"type":"COMMIT_ITEM","protocol_version":3,"item_index":1,"n":10,"bitlen":%d,"num_limbs":1,"step_op":"SMALL","sha256":%q,"sci":%q,"compute_ms":0.1}`+"\n", bl10, shaA, sci10)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+commitIdx1), ioDiscardCloser{}); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("COMMIT_ITEM wrong item_index err=%v, want ErrProtocolViolation", err)
+	}
+	bl11, sci11, _ := oracle.ExpectedBitLenAndSci(11, 7)
+	commitWrongN := fmt.Sprintf(`{"type":"COMMIT_ITEM","protocol_version":3,"item_index":0,"n":11,"bitlen":%d,"num_limbs":1,"step_op":"SMALL","sha256":%q,"sci":%q,"compute_ms":0.1}`+"\n", bl11, shaA, sci11)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+commitWrongN), ioDiscardCloser{}); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("COMMIT_ITEM wrong n err=%v, want ErrVerifyMismatch", err)
+	}
+	goodCommit10 := fmt.Sprintf(`{"type":"COMMIT_ITEM","protocol_version":3,"item_index":0,"n":10,"bitlen":%d,"num_limbs":1,"step_op":"SMALL","sha256":%q,"sci":%q,"compute_ms":0.1}`+"\n", bl10, shaA, sci10)
+	badSciCommit10 := fmt.Sprintf(`{"type":"COMMIT_ITEM","protocol_version":3,"item_index":0,"n":10,"bitlen":%d,"num_limbs":1,"step_op":"SMALL","sha256":%q,"sci":"9.999999e+99","compute_ms":0.1}`+"\n", bl10, shaA)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+badSciCommit10), ioDiscardCloser{}); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("COMMIT_ITEM bad sci err=%v, want ErrVerifyMismatch", err)
+	}
+	badLimbsCommit10 := fmt.Sprintf(`{"type":"COMMIT_ITEM","protocol_version":3,"item_index":0,"n":10,"bitlen":%d,"num_limbs":2,"step_op":"SMALL","sha256":%q,"sci":%q,"compute_ms":0.1}`+"\n", bl10, shaA, sci10)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+badLimbsCommit10), ioDiscardCloser{}); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("COMMIT_ITEM bad num_limbs err=%v, want ErrVerifyMismatch", err)
+	}
+	if _, err := protocol.DecodeDone([]byte(`{"type":"DONE","protocol_version":3,"total_compute_ms":0.1,"total_compute_ms":0.2}` + "\n")); err == nil {
+		t.Error("DecodeDone duplicate key should fail")
+	}
+	proofIdx1 := fmt.Sprintf(`{"type":"PROOF_ITEM","protocol_version":3,"item_index":1,"fn_mod_p":%s,"fnm1_mod_p":%s,"cassini_ok":true,"step_check_ok":true,"tail_zero_ok":true,"verify_ms":0.1}`+"\n", zeroModArr, zeroModArr)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+goodCommit10+proofIdx1), ioDiscardCloser{}); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("PROOF_ITEM wrong item_index err=%v, want ErrProtocolViolation", err)
+	}
+	proofBadCassini := fmt.Sprintf(`{"type":"PROOF_ITEM","protocol_version":3,"item_index":0,"fn_mod_p":%s,"fnm1_mod_p":%s,"cassini_ok":false,"step_check_ok":true,"tail_zero_ok":true,"verify_ms":0.1}`+"\n", zeroModArr, zeroModArr)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+goodCommit10+proofBadCassini), ioDiscardCloser{}); !errors.Is(err, protocol.ErrVerifyMismatch) {
+		t.Errorf("PROOF_ITEM cassini_ok=false err=%v, want ErrVerifyMismatch", err)
+	}
+	badFnArr := `["abc",` + strings.Repeat(`"0",`, oracle.ChallengePrimeCount-2) + `"0"]`
+	proofBadFnStr := fmt.Sprintf(`{"type":"PROOF_ITEM","protocol_version":3,"item_index":0,"fn_mod_p":%s,"fnm1_mod_p":%s,"cassini_ok":true,"step_check_ok":true,"tail_zero_ok":true,"verify_ms":0.1}`+"\n", badFnArr, zeroModArr)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+goodCommit10+proofBadFnStr), ioDiscardCloser{}); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("PROOF_ITEM non-uint fn_mod_p err=%v, want ErrProtocolViolation", err)
+	}
+	proofBadFnm1Str := fmt.Sprintf(`{"type":"PROOF_ITEM","protocol_version":3,"item_index":0,"fn_mod_p":%s,"fnm1_mod_p":%s,"cassini_ok":true,"step_check_ok":true,"tail_zero_ok":true,"verify_ms":0.1}`+"\n", zeroModArr, badFnArr)
+	if _, err := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeCalc, Targets: []uint64{10}, Precision: 7,
+	}, strings.NewReader(calcInit10+goodCommit10+proofBadFnm1Str), ioDiscardCloser{}); !errors.Is(err, protocol.ErrProtocolViolation) {
+		t.Errorf("PROOF_ITEM non-uint fnm1_mod_p err=%v, want ErrProtocolViolation", err)
+	}
+
+	// Tamper DONE items_verified on a 1-target session using startFakeDAGWorker.
+	badPlan, bpErr := dag.BuildPlan([]uint64{10})
+	if bpErr != nil {
+		t.Fatalf("BuildPlan([10]): %v", bpErr)
+	}
+	_, bpSHA, bpwErr := protocol.WriteDAGPlanFile(tmpDir, badPlan)
+	if bpwErr != nil {
+		t.Fatalf("WriteDAGPlanFile([10]): %v", bpwErr)
+	}
+	// Fake 1-item session where DONE reports items_verified=2 instead of 1, plus trailing output after DONE.
+	badDoneOut, badDoneIn, badDoneDone := startFakeDAGWorker(t, []uint64{10}, bpSHA, "bad_done_items_verified")
+	_, bdErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeDagList, Targets: []uint64{10}, DAGPlan: &badPlan, HasPlanFile: true, ExpectedPlanSHA256: bpSHA, Precision: 7,
+	}, badDoneOut, badDoneIn)
+	if wErr := <-badDoneDone; wErr != nil {
+		t.Errorf("fake DAG worker bad_done_items_verified err=%v", wErr)
+	}
+	if !errors.Is(bdErr, protocol.ErrVerifyMismatch) {
+		t.Errorf("DONE items_verified mismatch err=%v, want ErrVerifyMismatch", bdErr)
+	}
+	trDagOut, trDagIn, trDagDone := startFakeDAGWorker(t, []uint64{10}, bpSHA, "bad_dag_trailing")
+	_, trDagErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeDagList, Targets: []uint64{10}, DAGPlan: &badPlan, HasPlanFile: true, ExpectedPlanSHA256: bpSHA, Precision: 7,
+	}, trDagOut, trDagIn)
+	if wErr := <-trDagDone; wErr != nil {
+		t.Errorf("fake DAG worker bad_dag_trailing err=%v", wErr)
+	}
+	if !errors.Is(trDagErr, protocol.ErrProtocolViolation) {
+		t.Errorf("DAG trailing output after DONE err=%v, want ErrProtocolViolation", trDagErr)
 	}
 }
 

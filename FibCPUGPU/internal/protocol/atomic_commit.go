@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/dag"
 )
 
 func randomHex8() (string, error) {
@@ -68,6 +70,24 @@ func WritePlanFile(dir string, planBytes []byte) (planPath, planSHA256 string, e
 	}
 	sum := sha256.Sum256(planBytes)
 	return planPath, hex.EncodeToString(sum[:]), nil
+}
+
+// WriteDAGPlanFile serializes a compiled DAG plan to canonical JSON and writes
+// it atomically using 0600 O_EXCL permissions, returning path and SHA-256 hex.
+func WriteDAGPlanFile(dir string, plan dag.Plan) (planPath, planSHA256 string, err error) {
+	raw, expectedSHA, err := plan.MarshalWire()
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrWorkerInfra, err)
+	}
+	planPath, planSHA256, err = WritePlanFile(dir, raw)
+	if err != nil {
+		return "", "", err
+	}
+	if planSHA256 != expectedSHA {
+		_ = os.Remove(planPath)
+		return "", "", fmt.Errorf("%w: plan digest mismatch", ErrWorkerInfra)
+	}
+	return planPath, planSHA256, nil
 }
 
 // AtomicFileCommit syncs tmpPath, renames it to destPath, and fsyncs the destination parent directory.

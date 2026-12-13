@@ -22,8 +22,9 @@ TEST_STRIDE_TSAN := $(TEST_BIN_DIR)/test_stride_cache_tsan$(EXE_EXT)
 TEST_SCI_STREAM := $(TEST_BIN_DIR)/test_sci_stream$(EXE_EXT)
 TEST_STREAM_FORMATS := $(TEST_BIN_DIR)/test_stream_formats$(EXE_EXT)
 TEST_C2 := $(TEST_BIN_DIR)/test_ntt_cpu_c2$(EXE_EXT)
+TEST_DAG := $(TEST_BIN_DIR)/test_dag_ops$(EXE_EXT)
 
-.PHONY: all clean test test-no-gmp test-stride test-stream test-c2
+.PHONY: all clean test test-no-gmp test-stride test-stream test-c2 test-dag
 
 all: $(TARGET)
 
@@ -78,6 +79,13 @@ $(TEST_C2): tests/test_ntt_cpu_c2.cpp src/calc_c2_ntt.cpp src/takahashi_cpu.cpp 
 test-c2: $(TEST_C2)
 	$(TEST_C2)
 
+$(TEST_DAG): tests/test_dag_ops.cpp $(COMMON_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/test_dag_ops.cpp -o $@ -lgmp $(LDFLAGS)
+
+test-dag: $(TEST_DAG)
+	$(TEST_DAG)
+
 test-stride: $(TEST_STRIDE) $(TEST_STRIDE_TSAN)
 	$(TEST_STRIDE)
 	TSAN_OPTIONS="halt_on_error=1" setarch x86_64 -R $(TEST_STRIDE_TSAN)
@@ -87,11 +95,12 @@ test-no-gmp: $(TESTS_NO_GMP)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)
 
-test: $(TESTS_NO_GMP) $(TEST_GMP) test-stride test-stream test-c2
+test: $(TESTS_NO_GMP) $(TEST_GMP) test-stride test-stream test-c2 test-dag
 	$(TEST_BIN_DIR)/test_common_arith$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)
+	$(TEST_DAG)
 
 clean:
 	rm -f $(BUILD_DIR)/cpu_obj_wsl/*.o $(BUILD_DIR)/cpu_obj_wsl/*.d $(TEST_BIN_DIR)/* $(TARGET)

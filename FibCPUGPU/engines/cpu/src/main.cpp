@@ -261,6 +261,81 @@ int dispatch_stream(int argc, char** argv) {
 
 } // namespace
 
+int dispatch_dag_list(int argc, char** argv, int start_idx) {
+    fib::cpu::DagListJob job;
+    for (int i = start_idx; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--plan") {
+            if (!next_arg(i, argc, argv, val) || val.empty()) {
+                std::cerr << "fibcpugpu-cpu: missing --plan\n";
+                return 2;
+            }
+            job.plan_path = val;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cpu: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--toom3-limbs") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 64ULL) {
+                std::cerr << "fibcpugpu-cpu: invalid --toom3-limbs\n";
+                return 2;
+            }
+            job.toom3_limbs = static_cast<size_t>(t);
+        } else if (flag == "--ntt-limbs") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 16ULL) {
+                std::cerr << "fibcpugpu-cpu: invalid --ntt-limbs\n";
+                return 2;
+            }
+            job.ntt_limbs = static_cast<size_t>(t);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p) || p < 1ULL || p > 34ULL) {
+                std::cerr << "fibcpugpu-cpu: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cpu: missing --format\n";
+                return 2;
+            }
+            if (val != "json" && val != "txt" && val != "bin") {
+                std::cerr << "fibcpugpu-cpu: invalid dag-list --format " << val << "\n";
+                return 2;
+            }
+            job.format = val;
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cpu: missing --out\n";
+                return 2;
+            }
+            job.out_path = val;
+        } else if (flag == "--ipc-out") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cpu: missing --ipc-out\n";
+                return 2;
+            }
+            job.ipc_out_path = val;
+        } else if (flag == "--quiet" || flag == "--verbose") {
+            // Optional compatibility flags consumed cleanly.
+        } else {
+            std::cerr << "fibcpugpu-cpu: unknown dag-list flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (job.plan_path.empty()) {
+        std::cerr << "fibcpugpu-cpu: --mode dag-list requires --plan <path>\n";
+        return 2;
+    }
+    return fib::cpu::run_cpu_dag_list_worker(job, std::cin, std::cout, std::cerr);
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
@@ -270,12 +345,27 @@ int main(int argc, char** argv) {
     std::cin.tie(nullptr);
 
     if (argc < 2) {
-        std::cerr << "fibcpugpu-cpu: missing mode (calc|range|stride|stream)\n";
+        std::cerr << "fibcpugpu-cpu: missing mode (calc|dag-list|range|stride|stream)\n";
         return 2;
     }
     std::string mode = argv[1];
+    if (mode == "--mode") {
+        if (argc < 3) {
+            std::cerr << "fibcpugpu-cpu: missing argument after --mode\n";
+            return 2;
+        }
+        std::string m = argv[2];
+        if (m == "dag-list") {
+            return dispatch_dag_list(argc, argv, 3);
+        }
+        std::cerr << "fibcpugpu-cpu: unsupported --mode " << m << "\n";
+        return 2;
+    }
     if (mode == "calc") {
         return dispatch_calc(argc, argv);
+    }
+    if (mode == "dag-list") {
+        return dispatch_dag_list(argc, argv, 2);
     }
     if (mode == "range") {
         return dispatch_range_or_stride(argc, argv, false);

@@ -1,6 +1,7 @@
 #include "cpu_ops.hpp"
 
 #include "carry_2pass.hpp"
+#include "dag_executor.hpp"
 #include "fibc_io.hpp"
 #include "mul_sub.hpp"
 #include "ntt_cpu_3p64.hpp"
@@ -574,6 +575,18 @@ int run_calc_c2_worker(const CalcJob& job, std::istream& in, std::ostream& out, 
         return 4;
     }
     return 0;
+}
+
+int run_cpu_dag_list_worker(const DagListJob& job, std::istream& in, std::ostream& out, std::ostream& err) {
+    common::CpuDagBackend backend(job.threads, job.toom3_limbs, job.ntt_limbs);
+    common::DagListRunOptions opts;
+    opts.plan_path = job.plan_path;
+    opts.out_path = job.out_path;
+    opts.ipc_out_path = job.ipc_out_path;
+    opts.format = job.format;
+    opts.precision = job.precision;
+    opts.num_threads = job.threads;
+    return common::run_dag_list_worker(backend, opts, in, out, err);
 }
 
 } // namespace fib::cpu

@@ -84,4 +84,18 @@ struct StreamJob {
 
 [[nodiscard]] int run_stream_worker(const StreamJob& job, std::ostream& out, std::ostream& err);
 
+struct DagListJob {
+    std::string plan_path;
+    std::string out_path;
+    std::string ipc_out_path;
+    std::string format = "json";
+    int precision = 7;
+    size_t threads = 0ULL;
+    size_t toom3_limbs = 384ULL;
+    size_t ntt_limbs = 4096ULL;
+};
+
+[[nodiscard]] int run_cpu_dag_list_worker(const DagListJob& job, std::istream& in, std::ostream& out,
+                                          std::ostream& err);
+
 } // namespace fib::cpu

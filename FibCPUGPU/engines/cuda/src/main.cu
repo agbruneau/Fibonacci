@@ -152,6 +152,68 @@ int dispatch_calc(int argc, char** argv) {
     return fib::cuda::run_cuda_calc_worker(job, std::cin, std::cout, std::cerr);
 }
 
+int dispatch_dag_list(int argc, char** argv, int start_idx) {
+    fib::cuda::CudaDagListJob job;
+    for (int i = start_idx; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--plan") {
+            if (!next_arg(i, argc, argv, val) || val.empty()) {
+                std::cerr << "fibcpugpu-cuda: missing --plan\n";
+                return 2;
+            }
+            job.plan_path = val;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cuda: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p) || p < 1ULL ||
+                p > 34ULL) {
+                std::cerr << "fibcpugpu-cuda: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cuda: missing --format\n";
+                return 2;
+            }
+            if (val != "json" && val != "txt" && val != "bin") {
+                std::cerr << "fibcpugpu-cuda: invalid dag-list --format " << val << "\n";
+                return 2;
+            }
+            job.format = val;
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cuda: missing --out\n";
+                return 2;
+            }
+            job.out_path = val;
+        } else if (flag == "--ipc-out") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cuda: missing --ipc-out\n";
+                return 2;
+            }
+            job.ipc_out_path = val;
+        } else if (flag == "--quiet" || flag == "--verbose") {
+            // Optional compatibility flags consumed cleanly.
+        } else {
+            std::cerr << "fibcpugpu-cuda: unknown dag-list flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (job.plan_path.empty()) {
+        std::cerr << "fibcpugpu-cuda: --mode dag-list requires --plan <path>\n";
+        return 2;
+    }
+    return fib::cuda::run_cuda_dag_list_worker(job, std::cin, std::cout, std::cerr);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -159,16 +221,31 @@ int main(int argc, char** argv) {
     std::cin.tie(nullptr);
 
     if (argc < 2) {
-        std::cerr << "fibcpugpu-cuda: missing mode (calc|stream)\n";
+        std::cerr << "fibcpugpu-cuda: missing mode (calc|dag-list|stream)\n";
         return 2;
     }
     std::string mode = argv[1];
+    if (mode == "--mode") {
+        if (argc < 3) {
+            std::cerr << "fibcpugpu-cuda: missing argument after --mode\n";
+            return 2;
+        }
+        std::string m = argv[2];
+        if (m == "dag-list") {
+            return dispatch_dag_list(argc, argv, 3);
+        }
+        std::cerr << "fibcpugpu-cuda: unsupported --mode " << m << "\n";
+        return 2;
+    }
     if (mode == "calc") {
         return dispatch_calc(argc, argv);
+    }
+    if (mode == "dag-list") {
+        return dispatch_dag_list(argc, argv, 2);
     }
     if (mode == "stream") {
         return dispatch_stream(argc, argv);
     }
-    std::cerr << "fibcpugpu-cuda: mode not implemented in J2 (" << mode << ")\n";
+    std::cerr << "fibcpugpu-cuda: mode not implemented (" << mode << ")\n";
     return 4;
 }

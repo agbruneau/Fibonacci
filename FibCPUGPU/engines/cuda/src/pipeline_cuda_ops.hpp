@@ -8,8 +8,15 @@
 #include <cuda_runtime.h>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+namespace fib::common {
+class IDagBackend;
+struct LocalFFTCacheStats;
+} // namespace fib::common
 
 namespace fib::cuda {
 
@@ -61,6 +68,7 @@ public:
     void destroy() noexcept;
 
     [[nodiscard]] fib::cuda3p::VRAMTier tier() const noexcept { return tier_; }
+    [[nodiscard]] size_t num_threads() const noexcept { return num_threads_; }
     [[nodiscard]] uint64_t vram_free_bytes() const noexcept { return vram_free_bytes_; }
     [[nodiscard]] uint64_t vram_budget_bytes() const noexcept { return vram_budget_bytes_; }
     [[nodiscard]] size_t ring_bytes() const noexcept { return ring_slots_ * slot_words_ * sizeof(uint64_t); }
@@ -74,7 +82,52 @@ public:
                                        const std::function<void()>& on_input_consumed = nullptr,
                                        bool inject_tail_fault = false);
 
+    [[nodiscard]] size_t mul_bigint(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                                    fib::common::Aligned4KBuffer<uint64_t>& out_buf,
+                                    const std::function<void()>& on_input_consumed = nullptr,
+                                    bool inject_tail_fault = false);
+
+    void mul_bigint_to_vec(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                           std::vector<uint64_t>& out);
+
+    void enable_dag_cache_buffers();
+
+    void sqr_and_mul_cached(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                            std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                            fib::common::LocalFFTCacheStats* stats = nullptr);
+
+    void mul_pair_const_shift_cached(const uint64_t* a1, uint64_t na1, const uint64_t* a2,
+                                     uint64_t na2, const uint64_t* base_b, uint64_t nbase,
+                                     uint64_t shift_c, bool second_gets_shift,
+                                     std::vector<uint64_t>& out1, std::vector<uint64_t>& out2,
+                                     fib::common::LocalFFTCacheStats* stats = nullptr);
+
+    void quintuple_batch_4muls_cached(const uint64_t* f, size_t nf, const uint64_t* l, size_t nl,
+                                      const uint64_t* p_lo_f, size_t np_lo_f, const uint64_t* p_hi_f,
+                                      size_t np_hi_f, const uint64_t* p_lo_l, size_t np_lo_l,
+                                      std::vector<uint64_t>& out_f_plo,
+                                      std::vector<uint64_t>& out_f_phi,
+                                      std::vector<uint64_t>& out_l_plo,
+                                      std::vector<uint64_t>& out_l_phi,
+                                      fib::common::LocalFFTCacheStats* stats = nullptr);
+
 private:
+    [[nodiscard]] uint64_t max_two_buffer_words() const noexcept;
+    [[nodiscard]] bool acquire_two_buffers(uint64_t nfft, uint64_t*& out_b0,
+                                           uint64_t*& out_b1) const noexcept;
+    size_t mul_direct(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                      fib::common::Aligned4KBuffer<uint64_t>& out_buf,
+                      const std::function<void()>& on_input_consumed, bool inject_tail_fault);
+    void mul_karatsuba_to_vec(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                              std::vector<uint64_t>& out);
+    size_t mul_karatsuba_ciib(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                              fib::common::Aligned4KBuffer<uint64_t>& out_buf,
+                              const std::function<void()>& on_input_consumed, bool inject_tail_fault);
+    void mul_direct_to_vec(const uint64_t* a, uint64_t na, const uint64_t* b, uint64_t nb,
+                           std::vector<uint64_t>& out);
+    void d2h_p3_garner_ripple(const uint64_t* d_p3, uint64_t out_words,
+                              fib::common::Aligned4KBuffer<uint64_t>& r1,
+                              fib::common::Aligned4KBuffer<uint64_t>& r2);
     size_t square_direct(const uint64_t* a, uint64_t l_limbs,
                          fib::common::Aligned4KBuffer<uint64_t>& out_buf,
                          const std::function<void()>& on_input_consumed,
@@ -117,5 +170,19 @@ private:
 
 [[nodiscard]] int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream& out,
                                        std::ostream& err);
+
+struct CudaDagListJob {
+    std::string plan_path;
+    std::string out_path;
+    std::string ipc_out_path;
+    std::string format = "json";
+    int precision = 7;
+    size_t threads = 0ULL;
+};
+
+[[nodiscard]] int run_cuda_dag_list_worker(const CudaDagListJob& job, std::istream& in,
+                                           std::ostream& out, std::ostream& err);
+
+[[nodiscard]] std::unique_ptr<fib::common::IDagBackend> make_cuda_dag_backend(Pipeline3Stage& pipe);
 
 } // namespace fib::cuda

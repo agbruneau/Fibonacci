@@ -87,7 +87,7 @@ if [ "${1:-}" = "--coverage-only" ]; then
     mkdir -p build
     go build "${BUILD_ARGS[@]}" -trimpath -o build/fibcpugpu ./cmd/fibcpugpu
     export FIBCPUGPU_BIN="${REPO_ROOT}/build/fibcpugpu"
-    go test -shuffle=on -count=1 -coverprofile=coverage.out ./... >/dev/null
+    go test -p=1 -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out ./... >/dev/null
     check_coverage_floor
     exit 0
 fi
@@ -118,7 +118,7 @@ echo "OK: go vet"
 
 # 3. Full test suite with race detector, shuffle, no cache, and coverage
 step "3. go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./..."
-go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
+go test -p=1 -race -shuffle=on -count=1 -timeout 30m -coverprofile=coverage.out ./...
 echo "OK: go test -race -shuffle=on"
 
 # 4. Architecture layering, repository invariants, golden vectors, and closed-stderr binary smoke

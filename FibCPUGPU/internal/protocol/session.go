@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/dag"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/oracle"
 )
 
@@ -24,6 +25,7 @@ const (
 type Config struct {
 	Mode               string
 	Targets            []uint64
+	DAGPlan            *dag.Plan
 	HasPlanFile        bool
 	ExpectedPlanSHA256 string
 	Start              uint64
@@ -245,7 +247,7 @@ func runMilestoneLoop(
 
 	items := make([]VerifiedItem, 0, itemCount)
 	for idx := 0; idx < itemCount; idx++ {
-		item, err := exchangeMilestone(ctx, br, workerIn, rng, prec, cfg.Targets, idx)
+		item, err := exchangeMilestone(ctx, br, workerIn, rng, prec, cfg.Targets, cfg.DAGPlan, idx)
 		if err != nil {
 			return nil, DoneMsg{}, err
 		}
@@ -273,6 +275,37 @@ func runMilestoneLoop(
 	return items, doneMsg, nil
 }
 
+func readAndVerifyCommitItem(
+	ctx context.Context,
+	br *bufio.Reader,
+	prec int,
+	targets []uint64,
+	dagPlan *dag.Plan,
+	idx int,
+) (CommitItemMsg, error) {
+	commitLine, err := ReadBoundedJSONLine(br)
+	if err != nil {
+		return CommitItemMsg{}, wrapCtxOrErr(ctx, err)
+	}
+	commitMsg, err := DecodeCommitItem(commitLine)
+	if err != nil {
+		return CommitItemMsg{}, err
+	}
+	if commitMsg.ItemIndex != idx {
+		return CommitItemMsg{}, fmt.Errorf("%w: COMMIT_ITEM item_index=%d, want %d", ErrProtocolViolation, commitMsg.ItemIndex, idx)
+	}
+	if idx < len(targets) && commitMsg.N != targets[idx] {
+		return CommitItemMsg{}, fmt.Errorf("%w: COMMIT_ITEM n=%d, want %d", ErrVerifyMismatch, commitMsg.N, targets[idx])
+	}
+	if dErr := verifyCommitAgainstDAGPlan(commitMsg, dagPlan); dErr != nil {
+		return CommitItemMsg{}, dErr
+	}
+	if vErr := verifyCommitAgainstOracle(commitMsg, prec); vErr != nil {
+		return CommitItemMsg{}, vErr
+	}
+	return commitMsg, nil
+}
+
 func exchangeMilestone(
 	ctx context.Context,
 	br *bufio.Reader,
@@ -280,24 +313,12 @@ func exchangeMilestone(
 	rng io.Reader,
 	prec int,
 	targets []uint64,
+	dagPlan *dag.Plan,
 	idx int,
 ) (VerifiedItem, error) {
-	commitLine, err := ReadBoundedJSONLine(br)
-	if err != nil {
-		return VerifiedItem{}, wrapCtxOrErr(ctx, err)
-	}
-	commitMsg, err := DecodeCommitItem(commitLine)
-	if err != nil {
-		return VerifiedItem{}, err
-	}
-	if commitMsg.ItemIndex != idx {
-		return VerifiedItem{}, fmt.Errorf("%w: COMMIT_ITEM item_index=%d, want %d", ErrProtocolViolation, commitMsg.ItemIndex, idx)
-	}
-	if idx < len(targets) && commitMsg.N != targets[idx] {
-		return VerifiedItem{}, fmt.Errorf("%w: COMMIT_ITEM n=%d, want %d", ErrVerifyMismatch, commitMsg.N, targets[idx])
-	}
-	if vErr := verifyCommitAgainstOracle(commitMsg, prec); vErr != nil {
-		return VerifiedItem{}, vErr
+	commitMsg, cErr := readAndVerifyCommitItem(ctx, br, prec, targets, dagPlan, idx)
+	if cErr != nil {
+		return VerifiedItem{}, cErr
 	}
 
 	primes, pErr := oracle.SampleChallengePrimesFrom(rng, oracle.ChallengePrimeCount)
@@ -340,6 +361,29 @@ func exchangeMilestone(
 		ComputeMS: commitMsg.ComputeMS,
 		VerifyMS:  proofMsg.VerifyMS,
 	}, nil
+}
+
+func verifyCommitAgainstDAGPlan(commit CommitItemMsg, dagPlan *dag.Plan) error {
+	dagBL, err := dag.PredictedBitlen(commit.N)
+	if err != nil {
+		return fmt.Errorf("%w: dag bitlen: %w", ErrWorkerInfra, err)
+	}
+	if commit.Bitlen != dagBL {
+		return fmt.Errorf("%w: COMMIT_ITEM bitlen=%d != dag predicted_bitlen %d", ErrVerifyMismatch, commit.Bitlen, dagBL)
+	}
+	if dagPlan == nil {
+		return nil
+	}
+	for i := range dagPlan.Nodes {
+		node := &dagPlan.Nodes[i]
+		if node.IsTarget && node.N == commit.N {
+			if commit.Bitlen != node.ExpectedBitlen {
+				return fmt.Errorf("%w: COMMIT_ITEM bitlen=%d != plan predicted_bitlen %d", ErrVerifyMismatch, commit.Bitlen, node.ExpectedBitlen)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: COMMIT_ITEM n=%d not marked target in DAG plan", ErrVerifyMismatch, commit.N)
 }
 
 func verifyCommitAgainstOracle(commit CommitItemMsg, prec int) error {

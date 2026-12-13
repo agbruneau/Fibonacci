@@ -119,8 +119,8 @@ if ($cgoEnabled -and $null -ne $cc) {
 } else {
     Write-Host "race detector: SKIPPED (requires CGO_ENABLED=1 and gcc or clang on PATH)" -ForegroundColor Yellow
 }
-Invoke-HardStep -Name "3. go test $raceArgs -shuffle=on -count=1 -coverprofile coverage.out ./..." -Action {
-    go test @raceArgs '-shuffle=on' '-count=1' -coverprofile coverage.out ./...
+Invoke-HardStep -Name "3. go test $raceArgs -shuffle=on -count=1 -timeout 30m -coverprofile coverage.out ./..." -Action {
+    go test @raceArgs '-p=1' '-shuffle=on' '-count=1' '-timeout' '30m' -coverprofile coverage.out ./...
 }
 
 # Step 4: Architecture layering, repository invariants, golden vectors, and binary smoke check.

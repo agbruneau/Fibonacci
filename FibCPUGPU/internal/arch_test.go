@@ -17,10 +17,11 @@ var allowedImports = map[string][]string{
 	"cmd/fibcpugpu":     {"internal/cli"},
 	"contracts":         nil,
 	"internal":          nil,
-	"internal/cli":      {"internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/cli":      {"internal/dag", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/dag":      nil,
 	"internal/fibc":     nil,
 	"internal/oracle":   nil,
-	"internal/protocol": {"internal/oracle"},
+	"internal/protocol": {"internal/dag", "internal/oracle"},
 	"internal/sysinfo":  nil,
 }
 

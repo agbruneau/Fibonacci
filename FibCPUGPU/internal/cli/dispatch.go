@@ -62,7 +62,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return dispatchAction(ctx, cmd, stdin, stdout, stderr)
 }
 
-func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stderr io.Writer) int {
+func dispatchAction(ctx context.Context, cmd Command, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch cmd.Action {
 	case ActionHelp:
 		if err := writeASCII(stdout, cmd.HelpText); err != nil {
@@ -91,7 +91,7 @@ func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stder
 		return runDoctor(ctx, cmd.Doctor, stdout, stderr)
 
 	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench:
-		return dispatchComputeAction(ctx, cmd, stdout, stderr)
+		return dispatchComputeAction(ctx, cmd, stdin, stdout, stderr)
 
 	default:
 		RenderError(stderr, "invalid: unknown action")
@@ -99,7 +99,7 @@ func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stder
 	}
 }
 
-func dispatchComputeAction(ctx context.Context, cmd Command, stdout, stderr io.Writer) int {
+func dispatchComputeAction(ctx context.Context, cmd Command, stdin io.Reader, stdout, stderr io.Writer) int {
 	runCtx, cancel := withCommandTimeout(ctx, cmd)
 	defer cancel()
 	if d := commandTimeout(cmd); d > 0 && d <= 50*time.Millisecond {
@@ -116,6 +116,8 @@ func dispatchComputeAction(ctx context.Context, cmd Command, stdout, stderr io.W
 	switch cmd.Action {
 	case ActionCalc:
 		return runCalc(runCtx, cmd.Calc, stdout, stderr)
+	case ActionList:
+		return runList(runCtx, cmd.List, stdin, stdout, stderr)
 	case ActionRange:
 		return runRange(runCtx, cmd.Range, false, stdout, stderr)
 	case ActionStride:

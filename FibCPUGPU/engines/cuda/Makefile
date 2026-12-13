@@ -26,8 +26,9 @@ BIN          := $(BUILD_DIR)/fibcpugpu-cuda
 TEST_BIN     := $(BUILD_DIR)/test_stream_cuda
 TEST_NTT_BIN := $(BUILD_DIR)/test_ntt_3p64
 TEST_PIPE_BIN := $(BUILD_DIR)/test_pipeline_spill
+TEST_DAG_BIN := $(BUILD_DIR)/test_dag_ops_cuda
 
-.PHONY: all check-ptxas-spill test-stream test-ntt test-pipeline-spill clean
+.PHONY: all check-ptxas-spill test-stream test-ntt test-pipeline-spill test-dag clean
 
 all: $(BIN)
 
@@ -72,6 +73,12 @@ $(TEST_NTT_BIN): $(OBJ_DIR)/test_ntt_3p64.o $(OBJ_DIR)/ntt_3p64.o
 $(OBJ_DIR)/test_pipeline_spill.o: tests/test_pipeline_spill.cu $(COMMON_HDRS) | $(OBJ_DIR)
 	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
 
+$(OBJ_DIR)/test_dag_ops.o: tests/test_dag_ops.cu $(COMMON_HDRS) src/pipeline_cuda_ops.hpp | $(OBJ_DIR)
+	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+
+$(TEST_DAG_BIN): $(OBJ_DIR)/test_dag_ops.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/takahashi_cuda.o
+	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
+
 $(TEST_PIPE_BIN): $(OBJ_DIR)/test_pipeline_spill.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/pipeline_3stage.o $(OBJ_DIR)/takahashi_cuda.o
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
 
@@ -84,5 +91,8 @@ test-ntt: $(TEST_NTT_BIN)
 test-pipeline-spill: $(TEST_PIPE_BIN)
 	$(TEST_PIPE_BIN)
 
+test-dag: $(TEST_DAG_BIN)
+	$(TEST_DAG_BIN)
+
 clean:
-	rm -rf $(OBJ_DIR) $(BIN) $(TEST_BIN) $(TEST_NTT_BIN) $(TEST_PIPE_BIN)
+	rm -rf $(OBJ_DIR) $(BIN) $(TEST_BIN) $(TEST_NTT_BIN) $(TEST_PIPE_BIN) $(TEST_DAG_BIN)

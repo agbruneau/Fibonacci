@@ -256,9 +256,8 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		t.Fatalf("expected IsEPIPE(true), got %v", jErr)
 	}
 
-	// Run on subcommands not yet wired in T06 returns ExitInfra cleanly.
+	// Run on subcommands not yet wired in T11 returns ExitInfra cleanly.
 	for _, sub := range [][]string{
-		{"list", "10,20"},
 		{"bench", "10"},
 	} {
 		out.Reset()
@@ -982,7 +981,7 @@ func TestDoctorTimeoutAndPreflightGuards(t *testing.T) {
 }
 
 func TestCalcAndRangeExecutionPaths(t *testing.T) {
-	t.Parallel()
+	// Exercises real CUDA execution when available; keep serialized relative to other GPU tests.
 
 	tmpDir := t.TempDir()
 	var out, errBuf bytes.Buffer
