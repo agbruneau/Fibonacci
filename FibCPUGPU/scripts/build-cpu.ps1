@@ -70,6 +70,10 @@ $StreamSrc = Join-Path $CpuDir "src\stream_cpu.cpp"
 if (Test-Path $StreamSrc) {
     $SrcNames += "stream_cpu.cpp"
 }
+$C2Src = Join-Path $CpuDir "src\calc_c2_ntt.cpp"
+if (Test-Path $C2Src) {
+    $SrcNames += "calc_c2_ntt.cpp"
+}
 
 $ObjFiles = @()
 foreach ($s in $SrcNames) {

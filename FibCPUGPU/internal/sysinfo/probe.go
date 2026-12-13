@@ -74,11 +74,12 @@ type HostInfo struct {
 	MemoryMode100B       string `json:"memory_mode_100b"`
 	WSLConfigRecommended bool   `json:"wslconfig_recommended"`
 
-	SpillDir      string `json:"-"`
-	SpillFSType   string `json:"-"`
-	SpillFree     uint64 `json:"-"`
-	SpillIsFAT32  bool   `json:"-"`
-	WSL2Available bool   `json:"-"`
+	SpillDir          string `json:"-"`
+	SpillFSType       string `json:"-"`
+	SpillFree         uint64 `json:"-"`
+	SpillIsFAT32      bool   `json:"-"`
+	WSL2Available     bool   `json:"-"`
+	WSL2MemAvailBytes uint64 `json:"-"`
 }
 
 type memStats struct {
@@ -157,6 +158,7 @@ func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
 		SpillFree:            spillVol.FreeBytes,
 		SpillIsFAT32:         spillVol.IsFAT32,
 		WSL2Available:        wslAvail,
+		WSL2MemAvailBytes:    wslAvailMem,
 	}
 }
 
@@ -177,8 +179,8 @@ func SelectRAMPolicy(memAvail uint64, spillFlag string, peakNeeded uint64) (stri
 	req := mulAddSafety15Pct(peakNeeded)
 	if memAvail < req {
 		return "", fmt.Errorf(
-			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
-			ErrHostRAMInsufficient, memAvail, req, maxN,
+			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
+			ErrHostRAMInsufficient, memAvail, req, maxN, req, memAvail,
 			`set memory=52GB in %USERPROFILE%\.wslconfig`,
 		)
 	}
@@ -194,16 +196,16 @@ func selectRAMPolicy100B(memAvail uint64, spillFlag string, maxN uint64) (string
 	case "off":
 		if memAvail < MinRAMRamModeBytes {
 			return "", fmt.Errorf(
-				"%w for --spill off (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
-				ErrHostRAMInsufficient, memAvail, MinRAMRamModeBytes, maxN, hint,
+				"%w for --spill off (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
+				ErrHostRAMInsufficient, memAvail, MinRAMRamModeBytes, maxN, MinRAMRamModeBytes, memAvail, hint,
 			)
 		}
 		return MemoryModeRAM, nil
 	case "on":
 		if memAvail < MinRAMSpillModeBytes {
 			return "", fmt.Errorf(
-				"%w for --spill on (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
-				ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, hint,
+				"%w for --spill on (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
+				ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, MinRAMSpillModeBytes, memAvail, hint,
 			)
 		}
 		return MemoryModeSpillODirect, nil
@@ -215,8 +217,8 @@ func selectRAMPolicy100B(memAvail uint64, spillFlag string, maxN uint64) (string
 			return MemoryModeSpillODirect, nil
 		}
 		return "", fmt.Errorf(
-			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, hint=%q)",
-			ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, hint,
+			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
+			ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, MinRAMSpillModeBytes, memAvail, hint,
 		)
 	}
 }

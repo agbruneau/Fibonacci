@@ -16,6 +16,8 @@ struct CalcJob {
     int precision = 7;
     std::string format = "none"; // "none", "bin", "sci"
     std::string out_path;
+    std::string spill_mode = "auto"; // "auto", "off", "on"
+    std::string spill_dir;
     common::LargeMulHook ntt_hook = nullptr;
     void* ntt_ctx = nullptr;
 };
@@ -38,6 +40,11 @@ struct RangeJob {
 
 [[nodiscard]] int run_calc_worker(const CalcJob& job, std::istream& in, std::ostream& out,
                                   std::ostream& err);
+
+[[nodiscard]] common::FibCalcResult compute_fibonacci_c2_ntt(uint64_t n, size_t num_threads);
+
+[[nodiscard]] int run_calc_c2_worker(const CalcJob& job, std::istream& in, std::ostream& out,
+                                     std::ostream& err);
 
 [[nodiscard]] int run_range_worker(const RangeJob& job, std::ostream& out, std::ostream& err);
 

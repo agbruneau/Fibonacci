@@ -1558,7 +1558,7 @@ __global__ void k_row_contig_1024(uint64_t* d_buf, const uint64_t* __restrict__ 
 }
 
 template <int PrimeIdx>
-__global__ void k_row_mul_pointwise(uint64_t* d_dst, const uint64_t* __restrict__ d_src,
+__global__ void k_row_mul_pointwise(uint64_t* d_dst, const uint64_t* d_src,
                                     uint64_t n, uint64_t inv_n_domain) {
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
     for (uint64_t idx = static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +

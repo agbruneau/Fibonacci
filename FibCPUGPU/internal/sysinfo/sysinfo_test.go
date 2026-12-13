@@ -39,7 +39,7 @@ func TestRAMPolicyAndDiskGuard(t *testing.T) {
 		t.Fatalf("29.4 GiB --spill off err = %v, want ErrHostRAMInsufficient", err)
 	}
 	msg := err.Error()
-	for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n="} {
+	for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n=", "requested_bytes=", "free_bytes="} {
 		if !strings.Contains(msg, tok) {
 			t.Errorf("--spill off error %q missing token %q", msg, tok)
 		}
@@ -51,7 +51,7 @@ func TestRAMPolicyAndDiskGuard(t *testing.T) {
 		if !errors.Is(err, ErrHostRAMInsufficient) {
 			t.Fatalf("22.9 GiB flag=%s err = %v, want ErrHostRAMInsufficient", flag, err)
 		}
-		for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n="} {
+		for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n=", "requested_bytes=", "free_bytes="} {
 			if !strings.Contains(err.Error(), tok) {
 				t.Errorf("22.9 GiB flag=%s missing token %q in %q", flag, tok, err.Error())
 			}
@@ -581,5 +581,19 @@ func TestSysinfoEdgeCasesAndAllGuards(t *testing.T) {
 	_, _ = findNvidiaSMI()
 	_, _ = findWorkerBinary("definitely_missing_worker_xyz")
 	_, _ = probeGPU(context.Background())
+	_, _ = ProbeGPU(nilCtx)
+	_, _ = ProbeGPU(context.Background())
+	if okW, availW := probeWSLRuntime(context.Background(), true); !okW || availW != 0 {
+		t.Errorf("probeWSLRuntime(alreadyWSL=true) got (%v, %d), want (true, 0)", okW, availW)
+	}
 	_, _ = probeWSLRuntime(context.Background(), false)
+	if _, eErr := ToWSLPath(context.Background(), ""); eErr == nil {
+		t.Error("ToWSLPath empty path expected error")
+	}
+	if pSlash, sErr := ToWSLPath(nilCtx, "/tmp/test.fibc"); sErr != nil || pSlash != "/tmp/test.fibc" {
+		t.Errorf("ToWSLPath slash = (%q, %v)", pSlash, sErr)
+	}
+	if pDrv, dErr := ToWSLPath(context.Background(), `C:\tmp\test.fibc`); dErr != nil || !strings.HasPrefix(pDrv, "/mnt/c/") {
+		t.Errorf("ToWSLPath drive = (%q, %v)", pDrv, dErr)
+	}
 }

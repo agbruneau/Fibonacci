@@ -60,22 +60,9 @@ func prepareStreamExecution(ctx context.Context, cfg StreamConfig) (spec cpuWork
 	return prepareStreamWithDeps(ctx, cfg, defaultWorkerDeps(ctx))
 }
 
-func isAutoCUDACount(start, end uint64) bool {
-	return end >= start && (end-start) >= (cudaStreamAutoThreshold-1)
-}
-
 func selectStreamWorkerSpec(ctx context.Context, deps workerResolverDeps, cfg StreamConfig) (cpuWorkerSpec, error) {
-	if cfg.Engine == EngineCUDA {
+	if resolveEngine(ctx, ActionStream, cfg.Engine, 0, cfg.Start, cfg.End, deps) == EngineCUDA {
 		return selectCUDAWorkerSpec(ctx, deps)
-	}
-	if cfg.Engine == EngineAuto && isAutoCUDACount(cfg.Start, cfg.End) {
-		if deps.workers.CUDAOK || deps.findBin("fibcpugpu-cuda") != "" {
-			if gpuName, vramFree := deps.probeGPU(ctx); gpuName != "" && vramFree > 0 {
-				if spec, err := selectCUDAWorkerSpec(ctx, deps); err == nil {
-					return spec, nil
-				}
-			}
-		}
 	}
 	needWSL := deps.goos == "windows" && cfg.Spill == SpillOn
 	return selectCPUWorkerSpec(ctx, deps, needWSL)

@@ -3,6 +3,7 @@
 #include "garner_192.hpp"
 #include "parallel_steal.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -250,6 +251,313 @@ inline u64 add_limbs_parallel(u64* dst, const u64* a, const u64* b, size_t n, si
     });
 
     return static_cast<u64>(c_run);
+}
+
+// -----------------------------------------------------------------------------
+// Base-2^64 parallel 2-pass Garner CRT + carry propagation (64-bit limbs in,
+// 64-bit canonical limbs out). Used by CUDA 3x64b NTT and chunked spill pipeline.
+// Since P1*P2*P3 < 2^192 - 2^168, any intermediate carry within a chunk stays
+// strictly < 2^128. Pass 2 allows a 192-bit Carry128Plus for cross-chunk ripple.
+// -----------------------------------------------------------------------------
+
+struct Carry128Plus {
+    u64 c0 = 0ULL;
+    u64 c1 = 0ULL;
+    u64 c2 = 0ULL;
+};
+
+struct ChunkCarrySpan {
+    size_t lo = 0ULL;
+    size_t hi = 0ULL;
+    Carry128Plus carry{};
+};
+
+// Pass 1 on an arbitrary subrange [base_lo, base_lo + len), reading r3[0..len)
+// and updating r1[base_lo..base_lo+len) in-place. Appends exact subchunk spans to `spans_out`.
+inline void garner_64to64_pass1_span(u64* __restrict r1_full, const u64* __restrict r2_full,
+                                     const u64* __restrict r3_slice, size_t base_lo, size_t len,
+                                     size_t sub_sz, std::vector<ChunkCarrySpan>& spans_out,
+                                     size_t num_threads = 1ULL) {
+    if (len == 0ULL) {
+        return;
+    }
+    if (sub_sz == 0ULL) {
+        sub_sz = 65536ULL;
+    }
+    const size_t num_subs = (len + sub_sz - 1ULL) / sub_sz;
+    const size_t out_offset = spans_out.size();
+    spans_out.resize(out_offset + num_subs);
+
+    auto run_range = [&](size_t s_lo, size_t s_hi) {
+        for (size_t s = s_lo; s < s_hi; ++s) {
+            const size_t rel_lo = s * sub_sz;
+            const size_t rel_hi = std::min(len, rel_lo + sub_sz);
+            const size_t abs_lo = base_lo + rel_lo;
+            const size_t abs_hi = base_lo + rel_hi;
+            u128 carry = 0U;
+            for (size_t idx = rel_lo; idx < rel_hi; ++idx) {
+                const size_t abs_i = base_lo + idx;
+                const U192 x = garner_192_fast(r1_full[abs_i], r2_full[abs_i], r3_slice[idx]);
+                const u128 s0 = static_cast<u128>(x.w0) + static_cast<u64>(carry);
+                r1_full[abs_i] = static_cast<u64>(s0);
+                const u128 s1 =
+                    static_cast<u128>(x.w1) + (s0 >> 64U) + static_cast<u64>(carry >> 64U);
+                const u128 s2 = static_cast<u128>(x.w2) + (s1 >> 64U);
+                carry = (s2 << 64U) | static_cast<u64>(s1);
+            }
+            spans_out[out_offset + s] = ChunkCarrySpan{
+                abs_lo, abs_hi, Carry128Plus{static_cast<u64>(carry), static_cast<u64>(carry >> 64U), 0ULL}};
+        }
+    };
+    if (num_threads <= 1ULL || num_subs <= 1ULL) {
+        run_range(0ULL, num_subs);
+    } else {
+        parallel_steal(num_subs, 1ULL, num_threads, run_range);
+    }
+}
+
+// Pass 2 over sorted contiguous ChunkCarrySpan entries covering [0, min(out_len, total_len)).
+inline void ripple_spans_carries_64(u64* out_limbs, size_t out_len,
+                                    const std::vector<ChunkCarrySpan>& spans) noexcept {
+    if (out_len == 0ULL || spans.empty()) {
+        return;
+    }
+    u64 carry0 = 0ULL;
+    u64 carry1 = 0ULL;
+    u64 carry2 = 0ULL;
+    size_t max_hi = 0ULL;
+    for (const auto& sp : spans) {
+        const size_t hi = std::min(out_len, sp.hi);
+        if (hi > max_hi) {
+            max_hi = hi;
+        }
+        size_t j = sp.lo;
+        while (j < hi && (carry0 != 0ULL || carry1 != 0ULL || carry2 != 0ULL)) {
+            const u128 sum0 = static_cast<u128>(out_limbs[j]) + carry0;
+            out_limbs[j] = static_cast<u64>(sum0);
+            const u128 sum1 = static_cast<u128>(carry1) + static_cast<u64>(sum0 >> 64U);
+            carry0 = static_cast<u64>(sum1);
+            carry1 = carry2 + static_cast<u64>(sum1 >> 64U);
+            carry2 = 0ULL;
+            ++j;
+        }
+        const u128 t0 = static_cast<u128>(carry0) + sp.carry.c0;
+        carry0 = static_cast<u64>(t0);
+        const u128 t1 = static_cast<u128>(carry1) + sp.carry.c1 + static_cast<u64>(t0 >> 64U);
+        carry1 = static_cast<u64>(t1);
+        carry2 = carry2 + sp.carry.c2 + static_cast<u64>(t1 >> 64U);
+    }
+    size_t tail = max_hi;
+    while (tail < out_len && (carry0 != 0ULL || carry1 != 0ULL || carry2 != 0ULL)) {
+        const u128 sum0 = static_cast<u128>(out_limbs[tail]) + carry0;
+        out_limbs[tail] = static_cast<u64>(sum0);
+        const u128 sum1 = static_cast<u128>(carry1) + static_cast<u64>(sum0 >> 64U);
+        carry0 = static_cast<u64>(sum1);
+        carry1 = carry2 + static_cast<u64>(sum1 >> 64U);
+        carry2 = 0ULL;
+        ++tail;
+    }
+}
+
+// Pass 1 on one contiguous span [0, len): writes base-2^64 chunk-local sums into
+// out_limbs (may alias r1 for zero-extra-RAM in-place Garner) and outputs per-subchunk carries.
+// Each subchunk `s` spans [s*sub_sz, min(len, (s+1)*sub_sz)).
+inline void garner_64to64_pass1_inplace(u64* __restrict r1_or_out, const u64* __restrict r2,
+                                        const u64* __restrict r3, size_t len, size_t sub_sz,
+                                        Carry128Plus* __restrict sub_carries,
+                                        size_t num_threads = 1ULL) {
+    if (len == 0ULL) {
+        return;
+    }
+    if (sub_sz == 0ULL) {
+        sub_sz = 65536ULL;
+    }
+    const size_t num_subs = (len + sub_sz - 1ULL) / sub_sz;
+    auto run_range = [&](size_t s_lo, size_t s_hi) {
+        for (size_t s = s_lo; s < s_hi; ++s) {
+            const size_t lo = s * sub_sz;
+            const size_t hi = std::min(len, lo + sub_sz);
+            u128 carry = 0U;
+            for (size_t i = lo; i < hi; ++i) {
+                const U192 x = garner_192_fast(r1_or_out[i], r2[i], r3[i]);
+                const u128 s0 = static_cast<u128>(x.w0) + static_cast<u64>(carry);
+                r1_or_out[i] = static_cast<u64>(s0);
+                const u128 s1 =
+                    static_cast<u128>(x.w1) + (s0 >> 64U) + static_cast<u64>(carry >> 64U);
+                const u128 s2 = static_cast<u128>(x.w2) + (s1 >> 64U);
+                carry = (s2 << 64U) | static_cast<u64>(s1);
+            }
+            sub_carries[s] = Carry128Plus{static_cast<u64>(carry), static_cast<u64>(carry >> 64U),
+                                          0ULL};
+        }
+    };
+    if (num_threads <= 1ULL || num_subs <= 1ULL) {
+        run_range(0ULL, num_subs);
+    } else {
+        parallel_steal(num_subs, 1ULL, num_threads, run_range);
+    }
+}
+
+// Pass 2: sequentially ripples subchunk carries across out_limbs[0..out_len) in-place.
+inline void ripple_subchunk_carries_64(u64* out_limbs, size_t out_len, size_t len, size_t sub_sz,
+                                       const Carry128Plus* sub_carries) noexcept {
+    if (out_len == 0ULL || len == 0ULL) {
+        return;
+    }
+    if (sub_sz == 0ULL) {
+        sub_sz = 65536ULL;
+    }
+    const size_t num_subs = (len + sub_sz - 1ULL) / sub_sz;
+    u64 carry0 = 0ULL;
+    u64 carry1 = 0ULL;
+    u64 carry2 = 0ULL;
+    for (size_t s = 0ULL; s < num_subs; ++s) {
+        const size_t lo = s * sub_sz;
+        const size_t hi = std::min(out_len, std::min(len, lo + sub_sz));
+        size_t j = lo;
+        while (j < hi && (carry0 != 0ULL || carry1 != 0ULL || carry2 != 0ULL)) {
+            const u128 sum0 = static_cast<u128>(out_limbs[j]) + carry0;
+            out_limbs[j] = static_cast<u64>(sum0);
+            const u128 sum1 = static_cast<u128>(carry1) + static_cast<u64>(sum0 >> 64U);
+            carry0 = static_cast<u64>(sum1);
+            carry1 = carry2 + static_cast<u64>(sum1 >> 64U);
+            carry2 = 0ULL;
+            ++j;
+        }
+        const Carry128Plus out_c = sub_carries[s];
+        const u128 t0 = static_cast<u128>(carry0) + out_c.c0;
+        carry0 = static_cast<u64>(t0);
+        const u128 t1 = static_cast<u128>(carry1) + out_c.c1 + static_cast<u64>(t0 >> 64U);
+        carry1 = static_cast<u64>(t1);
+        carry2 = carry2 + out_c.c2 + static_cast<u64>(t1 >> 64U);
+    }
+    size_t tail = std::min(out_len, len);
+    while (tail < out_len && (carry0 != 0ULL || carry1 != 0ULL || carry2 != 0ULL)) {
+        const u128 sum0 = static_cast<u128>(out_limbs[tail]) + carry0;
+        out_limbs[tail] = static_cast<u64>(sum0);
+        const u128 sum1 = static_cast<u128>(carry1) + static_cast<u64>(sum0 >> 64U);
+        carry0 = static_cast<u64>(sum1);
+        carry1 = carry2 + static_cast<u64>(sum1 >> 64U);
+        carry2 = 0ULL;
+        ++tail;
+    }
+}
+
+// Reconstruct base-2^64 Garner CRT + 2-pass parallel carry from (r1, r2, r3) of length
+// `coeff_len` into `out_limbs[0..out_len)`. `out_limbs` may alias `r1` for in-place mode.
+inline void garner_carry_2pass_64to64(const u64* r1, const u64* r2, const u64* r3,
+                                      size_t coeff_len, u64* out_limbs, size_t out_len,
+                                      size_t num_threads = 1ULL) {
+    if (out_len == 0ULL) {
+        return;
+    }
+    if (coeff_len == 0ULL) {
+        std::fill_n(out_limbs, out_len, 0ULL);
+        return;
+    }
+    const size_t active_len = std::min(out_len, coeff_len);
+    if (out_limbs != r1) {
+        std::copy_n(r1, active_len, out_limbs);
+    }
+    if (active_len < out_len) {
+        std::fill_n(out_limbs + active_len, out_len - active_len, 0ULL);
+    }
+
+    constexpr size_t kSubChunk = 65536ULL;
+    if (num_threads <= 1ULL || active_len < kSubChunk * 2ULL) {
+        Carry128Plus c{};
+        garner_64to64_pass1_inplace(out_limbs, r2, r3, active_len, active_len, &c, 1ULL);
+        size_t tail = active_len;
+        while (tail < out_len && (c.c0 != 0ULL || c.c1 != 0ULL)) {
+            out_limbs[tail++] = c.c0;
+            c.c0 = c.c1;
+            c.c1 = 0ULL;
+        }
+        return;
+    }
+
+    const size_t num_subs = (active_len + kSubChunk - 1ULL) / kSubChunk;
+    std::vector<Carry128Plus> carries(num_subs);
+    garner_64to64_pass1_inplace(out_limbs, r2, r3, active_len, kSubChunk, carries.data(),
+                                num_threads);
+    ripple_subchunk_carries_64(out_limbs, out_len, active_len, kSubChunk, carries.data());
+}
+
+// Parallel multi-modulus reduction of canonical limbs[0..n) mod mods[0..k_mods).
+// Identical mathematically to Horner `reduce_limbs_mod64`.
+template <size_t KMods>
+inline void reduce_limbs_mod_parallel(const u64* limbs, size_t n,
+                                      const std::array<u64, KMods>& mods,
+                                      std::array<u64, KMods>& out_rems,
+                                      size_t num_threads = 1ULL) {
+    out_rems.fill(0ULL);
+    if (n == 0ULL) {
+        return;
+    }
+    constexpr size_t kChunkWords = 32768ULL;
+    if (num_threads <= 1ULL || n < kChunkWords * 2ULL) {
+        for (size_t m = 0ULL; m < KMods; ++m) {
+            const u64 mod = mods[m];
+            if (mod <= 1ULL) {
+                continue;
+            }
+            u128 rem = 0U;
+            for (size_t i = n; i > 0ULL; --i) {
+                rem = ((rem << 64U) | static_cast<u128>(limbs[i - 1ULL])) % mod;
+            }
+            out_rems[m] = static_cast<u64>(rem);
+        }
+        return;
+    }
+
+    const size_t num_chunks = (n + kChunkWords - 1ULL) / kChunkWords;
+    std::vector<u64> chunk_rems(num_chunks * KMods, 0ULL);
+    parallel_steal(num_chunks, 1ULL, num_threads, [&](size_t c_lo, size_t c_hi) {
+        for (size_t c = c_lo; c < c_hi; ++c) {
+            const size_t lo = c * kChunkWords;
+            const size_t hi = std::min(n, lo + kChunkWords);
+            for (size_t m = 0ULL; m < KMods; ++m) {
+                const u64 mod = mods[m];
+                if (mod <= 1ULL) {
+                    continue;
+                }
+                u128 rem = 0U;
+                for (size_t i = hi; i > lo; --i) {
+                    rem = ((rem << 64U) | static_cast<u128>(limbs[i - 1ULL])) % mod;
+                }
+                chunk_rems[c * KMods + m] = static_cast<u64>(rem);
+            }
+        }
+    });
+
+    auto powmod64_fn = [](u64 base, size_t exp, u64 mod) -> u64 {
+        u64 res = 1ULL;
+        base %= mod;
+        while (exp > 0ULL) {
+            if ((exp & 1ULL) != 0ULL) {
+                res = static_cast<u64>((static_cast<u128>(res) * base) % mod);
+            }
+            base = static_cast<u64>((static_cast<u128>(base) * base) % mod);
+            exp >>= 1U;
+        }
+        return res;
+    };
+
+    for (size_t m = 0ULL; m < KMods; ++m) {
+        const u64 mod = mods[m];
+        if (mod <= 1ULL) {
+            continue;
+        }
+        const u64 word_base = static_cast<u64>((static_cast<u128>(1ULL) << 64U) % mod);
+        const u64 pow_full = powmod64_fn(word_base, kChunkWords, mod);
+        u64 acc = chunk_rems[(num_chunks - 1ULL) * KMods + m];
+        for (size_t c = num_chunks - 1ULL; c > 0ULL; --c) {
+            const size_t idx = c - 1ULL;
+            acc = static_cast<u64>(
+                (static_cast<u128>(acc) * pow_full + chunk_rems[idx * KMods + m]) % mod);
+        }
+        out_rems[m] = acc;
+    }
 }
 
 } // namespace fib::common

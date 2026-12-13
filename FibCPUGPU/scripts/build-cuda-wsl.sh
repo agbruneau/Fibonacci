@@ -13,6 +13,7 @@ nvcc --version | head -n 4
 
 make -C "${CUDA_DIR}" all
 make -C "${CUDA_DIR}" ../../build/test_ntt_3p64
+make -C "${CUDA_DIR}" ../../build/test_pipeline_spill
 make -C "${CUDA_DIR}" check-ptxas-spill
 
 echo "[build-cuda] ldd check on ${BIN}:"

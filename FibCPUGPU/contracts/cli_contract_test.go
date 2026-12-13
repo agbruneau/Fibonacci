@@ -1216,3 +1216,277 @@ func TestCudaStream100BPerfGateFM13(t *testing.T) {
 		t.Fatalf("FM-13 0..100B P=34 failed gate (<3500 ms) or mix: %+v", jP34)
 	}
 }
+
+type contractCalcJSON struct {
+	SchemaVersion        int     `json:"schema_version"`
+	Command              string  `json:"command"`
+	N                    uint64  `json:"n"`
+	Engine               string  `json:"engine"`
+	MemoryMode           string  `json:"memory_mode"`
+	VRAMTier             string  `json:"vram_tier"`
+	Bitlen               uint64  `json:"bitlen"`
+	NumLimbs             uint64  `json:"num_limbs"`
+	SHA256               string  `json:"sha256"`
+	Sci                  string  `json:"sci"`
+	Verified             bool    `json:"verified"`
+	ChallengePrimesCount int     `json:"challenge_primes_count"`
+	CassiniOK            bool    `json:"cassini_ok"`
+	StepCheckOK          bool    `json:"step_check_ok"`
+	TailZeroOK           bool    `json:"tail_zero_ok"`
+	OutputPath           string  `json:"output_path"`
+	ComputeMS            float64 `json:"compute_ms"`
+	VerifyMS             float64 `json:"verify_ms"`
+	WallMS               float64 `json:"wall_ms"`
+}
+
+func parseContractCalcJSON(t *testing.T, raw string) contractCalcJSON {
+	t.Helper()
+	var doc contractCalcJSON
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("invalid calc JSON %q: %v", raw, err)
+	}
+	if doc.SchemaVersion != 1 || doc.Command != "calc" {
+		t.Fatalf("unexpected calc envelope: %+v", doc)
+	}
+	return doc
+}
+
+func assertNoResidueFiles(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".spill") || strings.HasPrefix(name, ".fibcpugpu-") {
+			t.Fatalf("unexpected residue file %q in %s", name, dir)
+		}
+	}
+}
+
+func TestCudaCalcContractFM16(t *testing.T) {
+	requireCudaStreamRuntime(t)
+	tmpDir := t.TempDir()
+
+	// 1. Cross-check F(1M) CPU vs CUDA SHA-256 bit-for-bit parity.
+	cCPU1M, oCPU1M, eCPU1M := runBinary(t, "calc", "1M", "--engine", "cpu", "--json", "-q")
+	if cCPU1M != 0 || eCPU1M != "" {
+		t.Fatalf("FM-16 calc 1M cpu failed: code=%d err=%q", cCPU1M, eCPU1M)
+	}
+	cCUDA1M, oCUDA1M, eCUDA1M := runBinary(t, "calc", "1M", "--engine", "cuda", "--json", "-q")
+	if cCUDA1M != 0 || eCUDA1M != "" {
+		t.Fatalf("FM-16 calc 1M cuda failed: code=%d err=%q", cCUDA1M, eCUDA1M)
+	}
+	jCPU1M := parseContractCalcJSON(t, oCPU1M)
+	jCUDA1M := parseContractCalcJSON(t, oCUDA1M)
+	if jCPU1M.SHA256 != jCUDA1M.SHA256 || !jCUDA1M.Verified || !jCUDA1M.TailZeroOK {
+		t.Fatalf("FM-16 1M CPU vs CUDA mismatch: cpu=%+v cuda=%+v", jCPU1M, jCUDA1M)
+	}
+
+	// 2. calc 100M --engine cuda --format bin + verify --parity vs FibCPU, then immediately remove temp .fibc.
+	fibcalcBin := resolveOrBuildFibCPUForTest(t)
+	f100mPath := filepath.Join(tmpDir, "f100m.fibc")
+	c100m, o100m, e100m := runBinary(t, "calc", "100M", "--engine", "cuda", "--format", "bin", "-o", f100mPath, "--json", "-q")
+	if c100m != 0 || e100m != "" {
+		t.Fatalf("FM-16 calc 100M cuda bin failed: code=%d err=%q", c100m, e100m)
+	}
+	j100m := parseContractCalcJSON(t, o100m)
+	if j100m.Engine != "cuda-3p64" || !j100m.Verified || !j100m.CassiniOK || !j100m.StepCheckOK || !j100m.TailZeroOK {
+		t.Fatalf("FM-16 100M metadata invalid: %+v", j100m)
+	}
+	v100mC, v100mO, v100mE := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", f100mPath)
+	if rmErr := os.Remove(f100mPath); rmErr != nil {
+		t.Fatalf("FM-16 remove %s: %v", f100mPath, rmErr)
+	}
+	if v100mC != 0 || v100mE != "" || !strings.Contains(v100mO, `"parity_ok":true`) {
+		t.Fatalf("FM-16 verify --parity 100M failed: code=%d out=%q err=%q", v100mC, v100mO, v100mE)
+	}
+
+	// 3. calc 10B --engine cuda --format bin + verify --no-fibcpu + golden prefix 725499faec5b, then immediately remove.
+	f10bPath := filepath.Join(tmpDir, "f10b.fibc")
+	c10b, o10b, e10b := runBinary(t, "calc", "10B", "--engine", "cuda", "--format", "bin", "-o", f10bPath, "--json", "-q")
+	if c10b != 0 || e10b != "" {
+		t.Fatalf("FM-16 calc 10B cuda bin failed: code=%d err=%q", c10b, e10b)
+	}
+	j10b := parseContractCalcJSON(t, o10b)
+	if j10b.Engine != "cuda-3p64" || !j10b.Verified || !j10b.CassiniOK || !j10b.StepCheckOK || !j10b.TailZeroOK ||
+		j10b.ChallengePrimesCount != 8 || !strings.HasPrefix(j10b.SHA256, "725499faec5b") {
+		_ = os.Remove(f10bPath)
+		t.Fatalf("FM-16 10B unexpected result: %+v", j10b)
+	}
+	v10bC, v10bO, v10bE := runBinary(t, "verify", "--no-fibcpu", "--json", "-q", f10bPath)
+	if rmErr := os.Remove(f10bPath); rmErr != nil {
+		t.Fatalf("FM-16 remove %s: %v", f10bPath, rmErr)
+	}
+	if v10bC != 0 || v10bE != "" || !strings.Contains(v10bO, `"verified":true`) {
+		t.Fatalf("FM-16 verify 10B failed: code=%d out=%q err=%q", v10bC, v10bO, v10bE)
+	}
+	assertNoResidueFiles(t, tmpDir)
+}
+
+func TestCudaCalc50B100BSpillFM17AndFM18(t *testing.T) {
+	requireCudaStreamRuntime(t)
+
+	// 1. FM-18: calc 100B --engine cuda --spill off under < 33 GiB must exit 4 with the 5 exact tokens.
+	cOff, _, eOff := runBinary(t, "calc", "100B", "--engine", "cuda", "--spill", "off", "-q")
+	if runtime.GOOS == "windows" || cOff != 0 {
+		if cOff != 4 {
+			t.Fatalf("FM-18 calc 100B --spill off under <33 GiB got code=%d stderr=%q, want exit 4", cOff, eOff)
+		}
+		for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n=", "requested_bytes=", "free_bytes="} {
+			if !strings.Contains(eOff, tok) {
+				t.Fatalf("FM-18 calc 100B --spill off stderr missing token %q: %q", tok, eOff)
+			}
+		}
+	}
+
+	// 2. FM-17: F(50B) certified locally in-VRAM.
+	c50, o50, e50 := runBinary(t, "calc", "50B", "--engine", "cuda", "--json", "-q")
+	if c50 != 0 || e50 != "" {
+		t.Fatalf("FM-17 calc 50B cuda failed: code=%d err=%q", c50, e50)
+	}
+	j50 := parseContractCalcJSON(t, o50)
+	if j50.Engine != "cuda-3p64" || !j50.Verified || !j50.CassiniOK || !j50.StepCheckOK || !j50.TailZeroOK ||
+		j50.Bitlen != 34712095681 || j50.NumLimbs != 542376496 || j50.ChallengePrimesCount != 8 {
+		t.Fatalf("FM-17 calc 50B metadata invalid: %+v", j50)
+	}
+
+	// 3. FM-17 + FM-18: F(100B) --spill on (--spill-dir checked on Linux; default /tmp on WSL2).
+	args100On := []string{"calc", "100B", "--engine", "cuda", "--spill", "on", "--json", "-q"}
+	var spillDir string
+	if runtime.GOOS != "windows" {
+		spillDir = t.TempDir()
+		args100On = []string{"calc", "100B", "--engine", "cuda", "--spill", "on", "--spill-dir", spillDir, "--json", "-q"}
+	}
+	c100On, o100On, e100On := runBinary(t, args100On...)
+	if c100On != 0 || e100On != "" {
+		t.Fatalf("FM-17/18 calc 100B --spill on failed: code=%d err=%q", c100On, e100On)
+	}
+	j100On := parseContractCalcJSON(t, o100On)
+	if j100On.Engine != "cuda-3p64" || j100On.MemoryMode != "spill-odirect" || !j100On.Verified ||
+		!j100On.CassiniOK || !j100On.StepCheckOK || !j100On.TailZeroOK ||
+		j100On.Bitlen != 69424191362 || j100On.NumLimbs != 1084752991 || j100On.ChallengePrimesCount != 8 {
+		t.Fatalf("FM-17/18 calc 100B --spill on invalid: %+v", j100On)
+	}
+	if spillDir != "" {
+		assertNoResidueFiles(t, spillDir)
+	}
+
+	// 4. FM-18: --spill auto succeeds under active host policy ("ram" or "spill-odirect").
+	c100Auto, o100Auto, e100Auto := runBinary(t, "calc", "100B", "--engine", "cuda", "--spill", "auto", "--json", "-q")
+	if c100Auto != 0 || e100Auto != "" {
+		t.Fatalf("FM-18 calc 100B --spill auto failed: code=%d err=%q", c100Auto, e100Auto)
+	}
+	j100Auto := parseContractCalcJSON(t, o100Auto)
+	if !j100Auto.Verified || (j100Auto.MemoryMode != "ram" && j100Auto.MemoryMode != "spill-odirect") {
+		t.Fatalf("FM-18 calc 100B --spill auto unexpected: %+v", j100Auto)
+	}
+
+	// 5. FM-18: FAT32 /mnt/g --spill-dir must be rejected with exit 4.
+	cFat, _, eFat := runBinary(t, "calc", "100", "--engine", "cuda", "--spill", "on", "--spill-dir", "/mnt/g", "-q")
+	if cFat != 4 || eFat == "" {
+		t.Fatalf("FM-18 FAT32 --spill-dir /mnt/g got code=%d stderr=%q, want exit 4", cFat, eFat)
+	}
+
+	// On Windows, let vmmemWSL reclaim the ~20.5 GiB peak allocation before parallel doctor checks start.
+	if runtime.GOOS == "windows" {
+		deadline := time.Now().Add(45 * time.Second)
+		for time.Now().Before(deadline) {
+			if dc, _, _ := runBinary(t, "doctor", "--json", "-q"); dc == 0 {
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+	}
+}
+
+func isContractVerifyErrorPrefix(errStr string) bool {
+	return strings.HasPrefix(errStr, "fibcpugpu: verification failed:") ||
+		strings.HasPrefix(errStr, "fibcpugpu: verification mismatch:")
+}
+
+func TestFaultInjectionAndCleanupFM19(t *testing.T) {
+	// 1. CPU IPC/sentinel fault injection -> exit 3, zero .fibc or .tmp/.spill residue.
+	cpuTmp := t.TempDir()
+	for _, fault := range []string{"commit_bitlen", "proof_residue", "top_limb", "tail_zero_flag"} {
+		badPath := filepath.Join(cpuTmp, "bad_"+fault+".fibc")
+		c, _, errStr := runBinaryWithEnv(t, []string{"FIBCPUGPU_TEST_FAULT=" + fault},
+			"calc", "1M", "--engine", "cpu", "--format", "bin", "-o", badPath, "-q")
+		if c != 3 || !isContractVerifyErrorPrefix(errStr) {
+			t.Fatalf("FM-19 cpu fault %s got code=%d err=%q, want exit 3", fault, c, errStr)
+		}
+		if _, sErr := os.Stat(badPath); !os.IsNotExist(sErr) {
+			t.Fatalf("FM-19 cpu fault %s left output file %s", fault, badPath)
+		}
+		assertNoResidueFiles(t, cpuTmp)
+	}
+
+	// 2. CUDA sentinel (1-bit in k_check_tail_zero at n=2M) & IPC faults -> exit 3, zero .fibc or .tmp/.spill residue.
+	if _, hasCUDA := os.LookupEnv("FIBCPUGPU_REQUIRE_CUDA"); hasCUDA || func() bool {
+		c, _, _ := runBinary(t, "calc", "10", "--engine", "cuda", "-q")
+		return c == 0
+	}() {
+		requireCudaStreamRuntime(t)
+		cudaTmp := t.TempDir()
+		for _, fault := range []string{"tail_zero_bit", "tail_zero_flag", "commit_bitlen", "proof_residue", "top_limb"} {
+			badPath := filepath.Join(cudaTmp, "bad_cuda_"+fault+".fibc")
+			c, _, errStr := runBinaryWithEnv(t, []string{"FIBCPUGPU_TEST_FAULT=" + fault},
+				"calc", "2M", "--engine", "cuda", "--format", "bin", "-o", badPath, "-q")
+			if c != 3 || !isContractVerifyErrorPrefix(errStr) {
+				t.Fatalf("FM-19 cuda fault %s got code=%d err=%q, want exit 3", fault, c, errStr)
+			}
+			if _, sErr := os.Stat(badPath); !os.IsNotExist(sErr) {
+				t.Fatalf("FM-19 cuda fault %s left output file %s", fault, badPath)
+			}
+			assertNoResidueFiles(t, cudaTmp)
+		}
+	}
+
+	// 3. Local cancellation (--timeout -> exit 5, plus real SIGINT -> exit 5 on Unix) with zero residue.
+	timeoutDir := t.TempDir()
+	abortPath := filepath.Join(timeoutDir, "timeout_abort.fibc")
+	cTo, _, _ := runBinary(t, "calc", "10B", "--engine", "cpu", "--format", "bin", "-o", abortPath, "--timeout", "5ms", "-q")
+	if cTo != 5 {
+		t.Fatalf("FM-19 --timeout 5ms expected exit 5, got %d", cTo)
+	}
+	if _, sErr := os.Stat(abortPath); !os.IsNotExist(sErr) {
+		t.Fatalf("FM-19 --timeout left output file %s", abortPath)
+	}
+	assertNoResidueFiles(t, timeoutDir)
+
+	if runtime.GOOS != "windows" {
+		sigDir := t.TempDir()
+		sigPath := filepath.Join(sigDir, "sigint_abort.fibc")
+		cmd := exec.CommandContext(t.Context(), compiledBinary, "calc", "10B", "--engine", "cpu", "--format", "bin", "-o", sigPath, "-q")
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("FM-19 start SIGINT child: %v", err)
+		}
+		time.Sleep(250 * time.Millisecond)
+		if sErr := cmd.Process.Signal(os.Interrupt); sErr != nil {
+			t.Fatalf("FM-19 signal SIGINT: %v", sErr)
+		}
+		wErr := cmd.Wait()
+		var exitErr *exec.ExitError
+		if !errors.As(wErr, &exitErr) || exitErr.ExitCode() != 5 {
+			t.Fatalf("FM-19 SIGINT got err=%v, want exit 5", wErr)
+		}
+		if _, stErr := os.Stat(sigPath); !os.IsNotExist(stErr) {
+			t.Fatalf("FM-19 SIGINT left output file %s", sigPath)
+		}
+		assertNoResidueFiles(t, sigDir)
+	}
+}
+
+func TestCalcC2CPU10BFM20(t *testing.T) {
+	c, out, errStr := runBinary(t, "calc", "10B", "--engine", "cpu", "--json", "-q")
+	if c != 0 || errStr != "" {
+		t.Fatalf("FM-20 calc 10B --engine cpu failed: code=%d err=%q", c, errStr)
+	}
+	doc := parseContractCalcJSON(t, out)
+	if doc.Engine != "cpu-c2" || !doc.Verified || !doc.CassiniOK || !doc.StepCheckOK || !doc.TailZeroOK ||
+		doc.ChallengePrimesCount != 8 || doc.Bitlen != 6942419136 || doc.NumLimbs != 108475299 ||
+		!strings.HasPrefix(doc.SHA256, "725499faec5b") {
+		t.Fatalf("FM-20 calc 10B --engine cpu unexpected JSON: %+v", doc)
+	}
+}

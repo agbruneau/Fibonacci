@@ -987,9 +987,21 @@ func TestCalcAndRangeExecutionPaths(t *testing.T) {
 	tmpDir := t.TempDir()
 	var out, errBuf bytes.Buffer
 
-	// Explicit --engine cuda in J1 fails cleanly with ExitInfra (4).
-	if code := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitInfra {
-		t.Fatalf("calc --engine cuda got code=%d err=%q, want 4", code, errBuf.String())
+	// --engine cuda in J2 succeeds when CUDA + GPU exist, or returns ExitInfra (4) if unavailable.
+	host := sysinfo.Probe(context.Background())
+	workers := sysinfo.ResolveWorkers(context.Background())
+	cudaBuilt := workers.CUDAOK
+	if !cudaBuilt {
+		if _, statErr := os.Stat(filepath.Join("..", "..", "build", "fibcpugpu-cuda")); statErr == nil {
+			cudaBuilt = true
+		}
+	}
+	if host.GPUName != "" && host.VRAMFreeBytes > 0 && cudaBuilt {
+		if code := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10", "--json", "-q"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK {
+			t.Fatalf("calc --engine cuda 10 got code=%d err=%q, want 0", code, errBuf.String())
+		}
+	} else if code := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitInfra {
+		t.Fatalf("calc --engine cuda without GPU got code=%d err=%q, want 4", code, errBuf.String())
 	}
 
 	// calc --format none (text & json) + --format sci (text & file) + --format bin (file, --zstd, stdout).
@@ -1099,5 +1111,77 @@ func TestCalcAndRangeExecutionPaths(t *testing.T) {
 	errBuf.Reset()
 	if code := cli.Run(context.Background(), []string{"stride", "0..20", "--step", "5", "--json", "-q"}, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); code != cli.ExitInfra {
 		t.Fatalf("stride EPIPE got code=%d, want 4", code)
+	}
+}
+
+func maxUint64Slice(vals []uint64) uint64 {
+	var m uint64
+	for _, v := range vals {
+		if v > m {
+			m = v
+		}
+	}
+	return m
+}
+
+func TestResolveEngineAutoThreshold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		action cli.Action
+		req    string
+		maxN   uint64
+		s0, s1 uint64
+		hasGPU bool
+		want   string
+	}{
+		{"calc 10M -> cpu", cli.ActionCalc, cli.EngineAuto, 10_000_000, 0, 0, true, cli.EngineCPU},
+		{"calc 99M -> cpu", cli.ActionCalc, cli.EngineAuto, 99_000_000, 0, 0, true, cli.EngineCPU},
+		{"calc 100M -> cuda", cli.ActionCalc, cli.EngineAuto, 100_000_000, 0, 0, true, cli.EngineCUDA},
+		{"list 1M,50M -> cpu", cli.ActionList, cli.EngineAuto, maxUint64Slice([]uint64{1_000_000, 50_000_000}), 0, 0, true, cli.EngineCPU},
+		{"list 1M,100M -> cuda", cli.ActionList, cli.EngineAuto, maxUint64Slice([]uint64{1_000_000, 100_000_000}), 0, 0, true, cli.EngineCUDA},
+		{"stream 0..10M -> cuda", cli.ActionStream, cli.EngineAuto, 0, 0, 10_000_000, true, cli.EngineCUDA},
+		{"stream 0..9999998 -> cpu", cli.ActionStream, cli.EngineAuto, 0, 0, 9_999_998, true, cli.EngineCPU},
+		{"calc 100M no GPU -> cpu fallback", cli.ActionCalc, cli.EngineAuto, 100_000_000, 0, 0, false, cli.EngineCPU},
+		{"explicit cpu stays cpu", cli.ActionCalc, cli.EngineCPU, 100_000_000, 0, 0, true, cli.EngineCPU},
+		{"explicit cuda stays cuda", cli.ActionCalc, cli.EngineCUDA, 10, 0, 0, false, cli.EngineCUDA},
+	}
+
+	for _, tc := range cases {
+		got := cli.ResolveEngine(ctx, tc.action, tc.req, tc.maxN, tc.s0, tc.s1, tc.hasGPU)
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCalcVRAMTierCiiiAndErrorBranches(t *testing.T) {
+	// Uses t.Setenv, so cannot run in parallel.
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "1024")
+	var out, errBuf bytes.Buffer
+	code := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "100B"}, strings.NewReader(""), &out, &errBuf)
+	if code != cli.ExitInfra || (!strings.Contains(errBuf.String(), "Bailey") && !strings.Contains(errBuf.String(), "VRAM") && !strings.Contains(errBuf.String(), "mem_available_bytes=")) {
+		t.Fatalf("calc 100B under 1024 MiB cap got (%d, %q), want ExitInfra with guard message", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	tmpDir := t.TempDir()
+	// Exercise calc --format sci -o error (output path is an existing directory).
+	if cSciErr := cli.Run(context.Background(), []string{"calc", "10", "--format", "sci", "-o", tmpDir}, strings.NewReader(""), &out, &errBuf); cSciErr != cli.ExitInfra {
+		t.Fatalf("calc sci to directory got %d, want ExitInfra", cSciErr)
+	}
+	// Exercise calc --format sci --json -o <file> -q happy path + zstd temp failure branch.
+	sciOut := filepath.Join(tmpDir, "f10.sci")
+	out.Reset()
+	errBuf.Reset()
+	if cSciOK := cli.Run(context.Background(), []string{"calc", "10", "--format", "sci", "-o", sciOut, "--json", "-q"}, strings.NewReader(""), &out, &errBuf); cSciOK != cli.ExitOK || !strings.Contains(out.String(), `"output_path"`) {
+		t.Fatalf("calc sci json -o got (%d, %q, %q), want ExitOK", cSciOK, out.String(), errBuf.String())
+	}
+	missingDirOut := filepath.Join(tmpDir, "no_such_parent_dir", "f10.fibc.zst")
+	if cZstErr := cli.Run(context.Background(), []string{"calc", "10", "--format", "bin", "--zstd", "-o", missingDirOut}, strings.NewReader(""), &out, &errBuf); cZstErr != cli.ExitInfra {
+		t.Fatalf("calc bin --zstd to missing parent dir got %d, want ExitInfra", cZstErr)
 	}
 }

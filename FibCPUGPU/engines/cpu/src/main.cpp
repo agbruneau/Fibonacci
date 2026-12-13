@@ -57,6 +57,16 @@ int dispatch_calc(int argc, char** argv) {
                 std::cerr << "fibcpugpu-cpu: missing --out\n";
                 return 2;
             }
+        } else if (flag == "--spill") {
+            if (!next_arg(i, argc, argv, job.spill_mode)) {
+                std::cerr << "fibcpugpu-cpu: missing --spill\n";
+                return 2;
+            }
+        } else if (flag == "--spill-dir") {
+            if (!next_arg(i, argc, argv, job.spill_dir)) {
+                std::cerr << "fibcpugpu-cpu: missing --spill-dir\n";
+                return 2;
+            }
         } else {
             std::cerr << "fibcpugpu-cpu: unknown calc flag " << flag << "\n";
             return 2;
@@ -66,7 +76,7 @@ int dispatch_calc(int argc, char** argv) {
         std::cerr << "fibcpugpu-cpu: calc requires --n\n";
         return 2;
     }
-    return fib::cpu::run_calc_worker(job, std::cin, std::cout, std::cerr);
+    return fib::cpu::run_calc_c2_worker(job, std::cin, std::cout, std::cerr);
 }
 
 int dispatch_range_or_stride(int argc, char** argv, bool is_stride) {

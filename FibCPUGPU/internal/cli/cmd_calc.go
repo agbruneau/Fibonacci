@@ -42,24 +42,8 @@ type CalcJSON struct {
 
 func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int {
 	wallStart := time.Now()
-	if cfg.Engine == EngineCUDA {
-		RenderError(stderr, "worker_cuda unavailable: calc CUDA C3 engine not built in current milestone")
-		return ExitInfra
-	}
-
-	targetForProbe := cfg.Output
-	host := sysinfo.ProbeForPaths(ctx, targetForProbe, cfg.SpillDir)
-	peakBytes := estimateCalcPeakRAM(cfg.N)
-	memMode, ramErr := sysinfo.SelectRAMPolicy(host.MemAvailableBytes, cfg.Spill, peakBytes)
-	if ramErr != nil {
-		RenderError(stderr, ramErr.Error())
-		return ExitInfra
-	}
-
-	needWSL := runtime.GOOS == "windows" && (cfg.Spill == SpillOn || memMode == sysinfo.MemoryModeSpillODirect)
-	spec, specErr := resolveCPUWorkerSpec(ctx, needWSL)
-	if specErr != nil {
-		RenderError(stderr, specErr.Error())
+	spec, memMode, ok := prepareCalcExecution(ctx, cfg, stderr)
+	if !ok {
 		return ExitInfra
 	}
 
@@ -69,25 +53,10 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 	}
 	defer protocol.CleanupTempFiles(rawTmp, zstTmp)
 
-	workerRawArg, tErr := translateWorkerPathArg(ctx, spec, rawTmp)
-	if tErr != nil {
-		RenderError(stderr, tErr.Error())
+	args, argErr := buildCalcWorkerArgs(ctx, spec, cfg, memMode, rawTmp)
+	if argErr != nil {
+		RenderError(stderr, argErr.Error())
 		return ExitInfra
-	}
-
-	workerFormat := FormatNone
-	if cfg.Format == FormatBin {
-		workerFormat = FormatBin
-	}
-	args := []string{
-		"calc",
-		"--n", strconv.FormatUint(cfg.N, 10),
-		"--threads", strconv.Itoa(cfg.Threads),
-		"--precision", strconv.Itoa(cfg.Precision),
-		"--format", workerFormat,
-	}
-	if workerRawArg != "" {
-		args = append(args, "--out", workerRawArg)
 	}
 
 	protoCfg := protocol.Config{
@@ -105,6 +74,109 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 		return dCode
 	}
 	return emitCalcSummary(cfg, memMode, res, wallStart, stdout, stderr)
+}
+
+func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer) (cpuWorkerSpec, string, bool) {
+	deps := defaultWorkerDeps(ctx)
+	engine := resolveEngine(ctx, ActionCalc, cfg.Engine, cfg.N, 0, 0, deps)
+
+	host := sysinfo.ProbeForPaths(ctx, cfg.Output, cfg.SpillDir)
+	peakBytes := estimateCalcPeakRAM(cfg.N)
+
+	// On Windows, CUDA workers and --spill-on CPU jobs run inside WSL2 (check WSL2 MemAvailable when probed).
+	availRAM := host.MemAvailableBytes
+	runsInWSL := runtime.GOOS == "windows" && (engine == EngineCUDA || cfg.Spill == SpillOn)
+	if runsInWSL && host.WSL2MemAvailBytes > 0 {
+		availRAM = host.WSL2MemAvailBytes
+	}
+
+	memMode, ramErr := sysinfo.SelectRAMPolicy(availRAM, cfg.Spill, peakBytes)
+	if ramErr != nil {
+		RenderError(stderr, ramErr.Error())
+		return cpuWorkerSpec{}, "", false
+	}
+
+	var spec cpuWorkerSpec
+	var specErr error
+	if engine == EngineCUDA {
+		vramFree := applyVRAMEnvOverride(host.VRAMFreeBytes)
+		tier, vErr := sysinfo.SelectVRAMTier(vramFree, cfg.N)
+		if vErr != nil {
+			RenderError(stderr, vErr.Error())
+			return cpuWorkerSpec{}, "", false
+		}
+		if tier == sysinfo.VRAMTierCiii {
+			ciReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCi, cfg.N)
+			RenderError(stderr, fmt.Sprintf("CUDA VRAM insufficient without C(iii) Bailey fallback in J2 (max_supported_n=0, requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d, required_bytes=%d)", ciReq, vramFree, availRAM, ciReq))
+			return cpuWorkerSpec{}, "", false
+		}
+		spec, specErr = selectCUDAWorkerSpec(ctx, deps)
+	} else {
+		needWSL := runtime.GOOS == "windows" && (cfg.Spill == SpillOn || memMode == sysinfo.MemoryModeSpillODirect)
+		spec, specErr = selectCPUWorkerSpec(ctx, deps, needWSL)
+	}
+	if specErr != nil {
+		RenderError(stderr, specErr.Error())
+		return cpuWorkerSpec{}, "", false
+	}
+	return spec, memMode, true
+}
+
+func buildCalcWorkerArgs(ctx context.Context, spec cpuWorkerSpec, cfg CalcConfig, memMode, rawTmp string) ([]string, error) {
+	workerRawArg, err := translateWorkerPathArg(ctx, spec, rawTmp)
+	if err != nil {
+		return nil, err
+	}
+
+	workerSpillDir := cfg.SpillDir
+	if spec.useWSL {
+		if workerSpillDir == "" {
+			workerSpillDir = "/tmp"
+		} else if workerSpillDir, err = translateWorkerPathArg(ctx, spec, workerSpillDir); err != nil {
+			return nil, err
+		}
+	}
+
+	workerSpillArg := SpillOff
+	if memMode == sysinfo.MemoryModeSpillODirect {
+		workerSpillArg = SpillOn
+	}
+
+	workerFormat := FormatNone
+	if cfg.Format == FormatBin {
+		workerFormat = FormatBin
+	}
+	args := []string{
+		"calc",
+		"--n", strconv.FormatUint(cfg.N, 10),
+		"--threads", strconv.Itoa(cfg.Threads),
+		"--precision", strconv.Itoa(cfg.Precision),
+		"--format", workerFormat,
+		"--spill", workerSpillArg,
+	}
+	if workerSpillDir != "" {
+		args = append(args, "--spill-dir", workerSpillDir)
+	}
+	if workerRawArg != "" {
+		args = append(args, "--out", workerRawArg)
+	}
+	return args, nil
+}
+
+func applyVRAMEnvOverride(freeBytes uint64) uint64 {
+	raw := os.Getenv("FIBCPUGPU_MAX_VRAM_MIB")
+	if raw == "" {
+		return freeBytes
+	}
+	mib, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || mib == 0 {
+		return freeBytes
+	}
+	capped := mib * sysinfo.MiB
+	if capped < freeBytes {
+		return capped
+	}
+	return freeBytes
 }
 
 func reserveCheckedTemp(createTarget, budgetTarget string, reqBytes uint64, checkBudget bool, stderr io.Writer) (string, error) {

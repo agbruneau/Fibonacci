@@ -346,16 +346,21 @@ void test_rtx5080_throughput() {
         ck(cudaMalloc(&d_buf, bytes), "cudaMalloc bench d_buf");
         ck(cudaMemset(d_buf, 0x11, bytes), "cudaMemset bench");
 
-        // Warmup & preload constant symbols before timed steady-state loop.
-        ctx.square_in_place(0, d_buf);
+        // Warmup GPU clocks to steady P0 (14001 MHz mem, ~1.8s ramp) & preload constant symbols before timing.
+        const int warmups = (n >= (5ULL * (1ULL << 28U))) ? 8
+                            : (n >= (5ULL * (1ULL << 26U))) ? 6
+                                                            : 5;
+        for (int w = 0; w < warmups; ++w) {
+            ctx.square_in_place(0, d_buf);
+        }
         ck(cudaDeviceSynchronize(), "warmup");
 
         cudaEvent_t ev_start, ev_stop;
         ck(cudaEventCreate(&ev_start), "ev_start");
         ck(cudaEventCreate(&ev_stop), "ev_stop");
 
-        const int iters = (n >= (5ULL * (1ULL << 28U))) ? 2
-                          : (n >= (5ULL * (1ULL << 26U))) ? 3
+        const int iters = (n >= (5ULL * (1ULL << 28U))) ? 3
+                          : (n >= (5ULL * (1ULL << 26U))) ? 4
                                                           : 10;
         ck(cudaEventRecord(ev_start), "record start");
         for (int it = 0; it < iters; ++it) {

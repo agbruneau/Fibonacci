@@ -1,3 +1,4 @@
+#include "pipeline_cuda_ops.hpp"
 #include "protocol_jsonl.hpp"
 #include "stream_cuda_ops.hpp"
 
@@ -93,6 +94,64 @@ int dispatch_stream(int argc, char** argv) {
     return fib::cuda::run_stream_cuda_worker(job, std::cout, std::cerr);
 }
 
+int dispatch_calc(int argc, char** argv) {
+    fib::cuda::CudaCalcJob job;
+    bool has_n = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--n") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.n)) {
+                std::cerr << "fibcpugpu-cuda: invalid --n\n";
+                return 2;
+            }
+            has_n = true;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cuda: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p)) {
+                std::cerr << "fibcpugpu-cuda: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, job.format)) {
+                std::cerr << "fibcpugpu-cuda: missing --format\n";
+                return 2;
+            }
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, job.out_path)) {
+                std::cerr << "fibcpugpu-cuda: missing --out\n";
+                return 2;
+            }
+        } else if (flag == "--spill") {
+            if (!next_arg(i, argc, argv, job.spill_mode)) {
+                std::cerr << "fibcpugpu-cuda: missing --spill\n";
+                return 2;
+            }
+        } else if (flag == "--spill-dir") {
+            if (!next_arg(i, argc, argv, job.spill_dir)) {
+                std::cerr << "fibcpugpu-cuda: missing --spill-dir\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "fibcpugpu-cuda: unknown calc flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (!has_n) {
+        std::cerr << "fibcpugpu-cuda: calc requires --n\n";
+        return 2;
+    }
+    return fib::cuda::run_cuda_calc_worker(job, std::cin, std::cout, std::cerr);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -100,13 +159,16 @@ int main(int argc, char** argv) {
     std::cin.tie(nullptr);
 
     if (argc < 2) {
-        std::cerr << "fibcpugpu-cuda: missing mode (stream)\n";
+        std::cerr << "fibcpugpu-cuda: missing mode (calc|stream)\n";
         return 2;
     }
     std::string mode = argv[1];
+    if (mode == "calc") {
+        return dispatch_calc(argc, argv);
+    }
     if (mode == "stream") {
         return dispatch_stream(argc, argv);
     }
-    std::cerr << "fibcpugpu-cuda: mode not implemented in J1 (" << mode << ")\n";
+    std::cerr << "fibcpugpu-cuda: mode not implemented in J2 (" << mode << ")\n";
     return 4;
 }

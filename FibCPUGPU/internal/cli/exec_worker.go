@@ -13,38 +13,65 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
 
-const maxWorkerStderrBytes = 8192
+const (
+	maxWorkerStderrBytes       = 8192
+	cudaCalcAutoThreshold      = 100_000_000
+	cudaStreamAutoThreshShared = 10_000_000
+)
 
 type cpuWorkerSpec struct {
 	binPath string
 	useWSL  bool
 	wslExe  string
+	wslHome string
 }
 
 type workerResolverDeps struct {
-	goos     string
-	workers  sysinfo.WorkersInfo
-	findBin  func(string) string
-	lookExe  func(string) (string, error)
-	toWSL    func(context.Context, string) (string, error)
-	probeGPU func(context.Context) (string, uint64)
+	goos         string
+	workers      sysinfo.WorkersInfo
+	findBin      func(string) string
+	lookExe      func(string) (string, error)
+	toWSL        func(context.Context, string) (string, error)
+	probeWSLHome func(context.Context, string) (string, error)
+	probeGPU     func(context.Context) (string, uint64)
 }
 
 func defaultWorkerDeps(ctx context.Context) workerResolverDeps {
 	return workerResolverDeps{
-		goos:     runtime.GOOS,
-		workers:  sysinfo.ResolveWorkers(ctx),
-		findBin:  findWorkerFallback,
-		lookExe:  exec.LookPath,
-		toWSL:    sysinfo.ToWSLPath,
-		probeGPU: sysinfo.ProbeGPU,
+		goos:         runtime.GOOS,
+		workers:      sysinfo.ResolveWorkers(ctx),
+		findBin:      findWorkerFallback,
+		lookExe:      exec.LookPath,
+		toWSL:        sysinfo.ToWSLPath,
+		probeWSLHome: defaultProbeWSLHome,
+		probeGPU:     sysinfo.ProbeGPU,
 	}
+}
+
+func defaultProbeWSLHome(ctx context.Context, wslExe string) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(pCtx, "./wsl.exe", "-e", "printenv", "HOME")
+	cmd.Path = wslExe
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	home := strings.TrimSpace(string(out))
+	if home == "" || strings.ContainsAny(home, "\r\n") {
+		return "", fmt.Errorf("invalid WSL HOME %q", home)
+	}
+	return home, nil
 }
 
 func resolveCPUWorkerSpec(ctx context.Context, needWSL bool) (cpuWorkerSpec, error) {
@@ -67,7 +94,69 @@ func selectWSLWorkerSpec(ctx context.Context, deps workerResolverDeps, bin, binL
 	if pErr != nil {
 		return cpuWorkerSpec{}, fmt.Errorf("%w: convert worker path for WSL2: %w", protocol.ErrWorkerInfra, pErr)
 	}
-	return cpuWorkerSpec{binPath: wslBinPath, useWSL: true, wslExe: wslExe}, nil
+	wslHome := ""
+	if deps.probeWSLHome != nil {
+		home, hErr := deps.probeWSLHome(ctx, wslExe)
+		if hErr != nil {
+			return cpuWorkerSpec{}, fmt.Errorf("%w: WSL2 HOME unavailable for %s: %w", protocol.ErrWorkerInfra, reason, hErr)
+		}
+		wslHome = home
+	}
+	return cpuWorkerSpec{binPath: wslBinPath, useWSL: true, wslExe: wslExe, wslHome: wslHome}, nil
+}
+
+func cudaRuntimeReady(ctx context.Context, deps workerResolverDeps) bool {
+	if !deps.workers.CUDAOK && deps.findBin("fibcpugpu-cuda") == "" {
+		return false
+	}
+	if deps.probeGPU == nil {
+		return false
+	}
+	gpuName, vramFree := deps.probeGPU(ctx)
+	if gpuName == "" || vramFree == 0 {
+		return false
+	}
+	if deps.goos == "windows" && deps.lookExe != nil {
+		if _, err := deps.lookExe("wsl.exe"); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveEngine(ctx context.Context, action Action, requested string, maxN, streamStart, streamEnd uint64, deps workerResolverDeps) string {
+	switch requested {
+	case EngineCUDA:
+		return EngineCUDA
+	case EngineCPU:
+		return EngineCPU
+	default:
+		thresholdMet := false
+		switch action {
+		case ActionCalc, ActionList:
+			thresholdMet = maxN >= cudaCalcAutoThreshold
+		case ActionStream:
+			thresholdMet = streamEnd >= streamStart && (streamEnd-streamStart) >= (cudaStreamAutoThreshShared-1)
+		}
+		if thresholdMet && cudaRuntimeReady(ctx, deps) {
+			return EngineCUDA
+		}
+		return EngineCPU
+	}
+}
+
+// ResolveEngine exposes engine auto-routing policy across calc, list, and stream thresholds.
+func ResolveEngine(ctx context.Context, action Action, requested string, maxN, streamStart, streamEnd uint64, cudaAvailable bool) string {
+	deps := workerResolverDeps{goos: "linux"}
+	if cudaAvailable {
+		deps.workers = sysinfo.WorkersInfo{CUDAOK: true, CUDABin: "fibcpugpu-cuda"}
+		deps.findBin = func(string) string { return "fibcpugpu-cuda" }
+		deps.probeGPU = func(context.Context) (string, uint64) { return "NVIDIA GPU", 16 * sysinfo.GiB }
+	} else {
+		deps.findBin = func(string) string { return "" }
+		deps.probeGPU = func(context.Context) (string, uint64) { return "", 0 }
+	}
+	return resolveEngine(ctx, action, requested, maxN, streamStart, streamEnd, deps)
 }
 
 func selectCPUWorkerSpec(ctx context.Context, deps workerResolverDeps, needWSL bool) (cpuWorkerSpec, error) {
@@ -139,6 +228,9 @@ func translateWorkerPathArg(ctx context.Context, spec cpuWorkerSpec, hostPath st
 	if hostPath == "" || !spec.useWSL {
 		return hostPath, nil
 	}
+	if strings.HasPrefix(hostPath, "/") {
+		return filepath.ToSlash(hostPath), nil
+	}
 	absPath, err := filepath.Abs(hostPath)
 	if err == nil {
 		hostPath = absPath
@@ -152,8 +244,21 @@ func translateWorkerPathArg(ctx context.Context, spec cpuWorkerSpec, hostPath st
 
 func buildWorkerCmd(ctx context.Context, spec cpuWorkerSpec, workerArgs []string) *exec.Cmd {
 	if spec.useWSL {
-		allArgs := make([]string, 0, 2+len(workerArgs))
-		allArgs = append(allArgs, "-e", spec.binPath)
+		allArgs := make([]string, 0, 8+len(workerArgs))
+		pathEnv := "PATH=/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin"
+		if spec.wslHome != "" {
+			pathEnv = fmt.Sprintf("PATH=%s/.local/bin:/usr/local/cuda/bin:/usr/local/bin:/usr/bin:/bin", spec.wslHome)
+		}
+		allArgs = append(allArgs, "-e", "/usr/bin/env", pathEnv)
+		if spec.wslHome != "" {
+			allArgs = append(allArgs, "HOME="+spec.wslHome)
+		}
+		for _, envKey := range []string{"FIBCPUGPU_MAX_VRAM_MIB", "FIBCPUGPU_TEST_FAULT"} {
+			if val, ok := os.LookupEnv(envKey); ok && isSafeEnvToken(val) {
+				allArgs = append(allArgs, envKey+"="+val)
+			}
+		}
+		allArgs = append(allArgs, spec.binPath)
 		allArgs = append(allArgs, workerArgs...)
 		cmd := exec.CommandContext(ctx, "./wsl.exe", allArgs...)
 		cmd.Path = spec.wslExe
@@ -166,6 +271,22 @@ func buildWorkerCmd(ctx context.Context, spec cpuWorkerSpec, workerArgs []string
 	cmd := exec.CommandContext(ctx, argv0, workerArgs...)
 	cmd.Path = spec.binPath
 	return cmd
+}
+
+func isSafeEnvToken(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isUpper := c >= 'A' && c <= 'Z'
+		isLower := c >= 'a' && c <= 'z'
+		if !isDigit && !isUpper && !isLower && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 type boundedStderr struct {
@@ -229,8 +350,16 @@ func runWorkerModeA(ctx context.Context, spec cpuWorkerSpec, workerArgs []string
 func finalizeModeAOutcome(ctx context.Context, res protocol.Result, waitErr, protoErr error, stderrText string) (protocol.Result, int, error) {
 	workerCode := extractProcessExitCode(waitErr)
 	canceledOrExpired := ctx.Err() != nil
-	if protoErr != nil && stderrText != "" && errors.Is(protoErr, protocol.ErrWorkerInfra) {
-		protoErr = fmt.Errorf("%w (%s)", protoErr, stderrText)
+	if protoErr != nil && stderrText != "" {
+		if workerCode == ExitVerify && errors.Is(protoErr, protocol.ErrUnexpectedWorkerEOF) {
+			if idx := strings.Index(stderrText, "verification failed:"); idx >= 0 {
+				protoErr = errors.New(strings.TrimSpace(stderrText[idx:]))
+			} else {
+				protoErr = fmt.Errorf("%w (%s)", protoErr, stderrText)
+			}
+		} else if errors.Is(protoErr, protocol.ErrWorkerInfra) || errors.Is(protoErr, protocol.ErrUnexpectedWorkerEOF) {
+			protoErr = fmt.Errorf("%w (%s)", protoErr, stderrText)
+		}
 	} else if protoErr == nil && waitErr != nil && !canceledOrExpired {
 		protoErr = fmt.Errorf("%w: worker exited %d (%s)", protocol.ErrWorkerInfra, workerCode, stderrText)
 	}

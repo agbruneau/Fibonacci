@@ -272,6 +272,9 @@ func TestFinalizeModeAOutcomeAndWSLPath(t *testing.T) {
 	if _, c, _ := finalizeModeAOutcome(context.Background(), protocol.Result{}, nil, protocol.ErrWorkerInfra, "stderr_msg"); c != ExitInfra {
 		t.Fatalf("finalizeModeAOutcome infra err got %d, want ExitInfra", c)
 	}
+	if _, c, err := finalizeModeAOutcome(context.Background(), protocol.Result{}, nil, protocol.ErrUnexpectedWorkerEOF, "eof_stderr"); c != ExitVerify || !strings.Contains(err.Error(), "eof_stderr") {
+		t.Fatalf("finalizeModeAOutcome unexpected EOF stderr got (%d, %v), want ExitVerify with stderr", c, err)
+	}
 	if _, c, _ := finalizeModeAOutcome(context.Background(), protocol.Result{}, errors.New("wait fail"), nil, ""); c != ExitInfra {
 		t.Fatalf("finalizeModeAOutcome wait fail got %d, want ExitInfra", c)
 	}
@@ -386,6 +389,70 @@ func TestFinalizeModeAOutcomeAndWSLPath(t *testing.T) {
 	noCUDADeps.findBin = emptyFind
 	if _, _, code, msg := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineCUDA}, Start: 0, End: 10, Format: FormatDigest}, noCUDADeps); code != ExitInfra || msg == "" {
 		t.Fatalf("cuda missing got code=%d msg=%q, want ExitInfra", code, msg)
+	}
+}
+
+func TestWSLHomeEnvAllowlistAndVRAMOverride(t *testing.T) {
+	// Uses t.Setenv, so cannot run in parallel.
+	okLook := func(string) (string, error) { return "wsl.exe", nil }
+	errLook := func(string) (string, error) { return "", errors.New("missing") }
+	okFind := func(string) string { return `C:\repo\build\fibcpugpu-cuda` }
+	emptyFind := func(string) string { return "" }
+	okWSL := func(_ context.Context, p string) (string, error) { return "/mnt/c" + p, nil }
+	gpuPresent := func(context.Context) (string, uint64) { return "NVIDIA RTX 5080", 16 * sysinfo.GiB }
+	noCUDADeps := workerResolverDeps{goos: "linux", findBin: emptyFind}
+
+	// Cover WSL HOME resolution, /usr/bin/env building, safe env whitelist, and VRAM env override.
+	wslHomeOK := func(context.Context, string) (string, error) { return "/home/tester", nil }
+	wslHomeFail := func(context.Context, string) (string, error) { return "", errors.New("wsl stopped") }
+	if _, err := selectWSLWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: okFind, toWSL: okWSL, probeWSLHome: wslHomeFail}, "", "fibcpugpu-cpu", "test"); err == nil {
+		t.Fatal("expected error when probeWSLHome fails")
+	}
+	wslSpecHome, hErr := selectWSLWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: okFind, toWSL: okWSL, probeWSLHome: wslHomeOK}, "", "fibcpugpu-cuda", "test")
+	if hErr != nil || wslSpecHome.wslHome != "/home/tester" {
+		t.Fatalf("selectWSLWorkerSpec home got (%+v, %v)", wslSpecHome, hErr)
+	}
+	t.Setenv("FIBCPUGPU_TEST_FAULT", "tail_zero_bit")
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "bad;value")
+	cmdEnv := buildWorkerCmd(context.Background(), wslSpecHome, []string{"calc", "--n", "10"})
+	joined := strings.Join(cmdEnv.Args, " ")
+	if !strings.Contains(joined, "/usr/bin/env") || !strings.Contains(joined, "HOME=/home/tester") || !strings.Contains(joined, "FIBCPUGPU_TEST_FAULT=tail_zero_bit") || strings.Contains(joined, "bad;value") {
+		t.Fatalf("buildWorkerCmd WSL /usr/bin/env args unexpected: %v", cmdEnv.Args)
+	}
+	if !isSafeEnvToken("abc_123") || isSafeEnvToken("") || isSafeEnvToken("a;b") {
+		t.Fatal("isSafeEnvToken validation failure")
+	}
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "2048")
+	if got := applyVRAMEnvOverride(16 * sysinfo.GiB); got != 2048*sysinfo.MiB {
+		t.Fatalf("applyVRAMEnvOverride got %d, want %d", got, 2048*sysinfo.MiB)
+	}
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "not_a_number")
+	if got := applyVRAMEnvOverride(8 * sysinfo.GiB); got != 8*sysinfo.GiB {
+		t.Fatalf("applyVRAMEnvOverride invalid got %d, want 8GiB", got)
+	}
+	if cudaRuntimeReady(context.Background(), noCUDADeps) {
+		t.Fatal("cudaRuntimeReady expected false without binary")
+	}
+	if cudaRuntimeReady(context.Background(), workerResolverDeps{goos: "windows", workers: sysinfo.WorkersInfo{CUDAOK: true}, probeGPU: gpuPresent, lookExe: errLook}) {
+		t.Fatal("cudaRuntimeReady expected false on Windows without wsl.exe")
+	}
+	if _, err := defaultProbeWSLHome(context.Background(), filepath.Join(t.TempDir(), "missing_wsl.exe")); err == nil {
+		t.Fatal("defaultProbeWSLHome expected error for missing exe")
+	}
+	if gotEmpty, tErr := translateWorkerPathArg(context.Background(), cpuWorkerSpec{useWSL: true}, ""); tErr != nil || gotEmpty != "" {
+		t.Fatalf("translateWorkerPathArg empty = (%q, %v)", gotEmpty, tErr)
+	}
+	if gotNative, tErr := translateWorkerPathArg(context.Background(), cpuWorkerSpec{useWSL: false}, "/tmp/a.fibc"); tErr != nil || gotNative != "/tmp/a.fibc" {
+		t.Fatalf("translateWorkerPathArg native = (%q, %v)", gotNative, tErr)
+	}
+	if gotWSLSlash, tErr := translateWorkerPathArg(context.Background(), cpuWorkerSpec{useWSL: true}, "/tmp/a.fibc"); tErr != nil || gotWSLSlash != "/tmp/a.fibc" {
+		t.Fatalf("translateWorkerPathArg WSL slash = (%q, %v)", gotWSLSlash, tErr)
+	}
+	argsWSL, aErr := buildCalcWorkerArgs(context.Background(), cpuWorkerSpec{useWSL: true}, CalcConfig{
+		N: 100, Precision: 7, Format: FormatBin,
+	}, sysinfo.MemoryModeSpillODirect, "/tmp/out.fibc")
+	if aErr != nil || !strings.Contains(strings.Join(argsWSL, " "), "--spill on --spill-dir /tmp --out /tmp/out.fibc") {
+		t.Fatalf("buildCalcWorkerArgs WSL got (%v, %v)", argsWSL, aErr)
 	}
 	_ = sysinfo.WorkersInfo{}
 }
