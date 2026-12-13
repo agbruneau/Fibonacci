@@ -264,8 +264,10 @@ func VBudgetBytes(vramFree uint64) uint64 {
 	return minus1G
 }
 
-// ReqTierGuardBytes computes the parametric VRAM requirement guard (including ~3% safety margin and 0.60 GiB overhead).
+// ReqTierGuardBytes computes the parametric VRAM requirement guard (~3% margin + 0.60 GiB overhead).
 func ReqTierGuardBytes(tier VRAMTier, maxN uint64) uint64 {
+	limbsN := limbsForFib(maxN)
+	sOut := satMul64(limbsN, 8)
 	limbsHalf := limbsForFib(maxN/2 + maxN%2)
 	minFFT := limbsHalf * 2
 	if minFFT < 1024 {
@@ -280,9 +282,9 @@ func ReqTierGuardBytes(tier VRAMTier, maxN uint64) uint64 {
 	var raw uint64
 	switch tier {
 	case VRAMTierC0Direct:
-		raw = satAdd64(satAdd64(satMul64(bDirect, 3), bOp), cudaOverheadBytes*3/2)
+		raw = satAdd64(satAdd64(satAdd64(satMul64(sOut, 3), bOp), bDirect), cudaOverheadBytes)
 	case VRAMTierC0Kara:
-		raw = satAdd64(satAdd64(satMul64(bKara, 5), bHalf), cudaOverheadBytes*3/2)
+		raw = satAdd64(satAdd64(satAdd64(satMul64(sOut, 2), satMul64(bOp, 3)), bKara), cudaOverheadBytes)
 	case VRAMTierCi2Buf:
 		raw = satAdd64(satAdd64(satMul64(bDirect, 2), bOp), cudaOverheadBytes)
 	case VRAMTierCiPlus:
@@ -301,17 +303,16 @@ func applyVRAMGuardMargin(raw uint64) uint64 {
 	if raw == math.MaxUint64 {
 		return math.MaxUint64
 	}
-	step := GiB / 20 // 0.05 GiB quantum
 	if raw < 3*GiB {
 		guarded := satAdd64(raw, GiB/10)
 		return roundNearestStep(guarded, GiB/10)
 	}
 	if raw < 12*GiB {
 		guarded := mulPermille(raw, 1035)
-		return ceilToStep(guarded, step)
+		return ceilToStep(guarded, GiB/20)
 	}
-	guarded := mulPermille(raw, 1030)
-	return roundNearestStep(guarded, step)
+	guarded := mulPermille(raw, 1028)
+	return ceilToStep(guarded, GiB/2)
 }
 
 func mulPermille(v, permille uint64) uint64 {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"math/bits"
 	"strings"
 	"time"
 
@@ -201,7 +203,10 @@ func checkRangeStrideDiskGuard(cfg RangeConfig) error {
 		return sysinfo.CheckDiskBudget(cfg.Output, req, true, cfg.ForceLarge)
 	}
 	if cfg.Format == FormatSci && cfg.Output != "" {
-		count := (cfg.End-cfg.Start)/step + 1
+		count, overflow := countRangeTerms(cfg.Start, cfg.End, step)
+		if overflow {
+			return sysinfo.CheckDiskBudget(cfg.Output, math.MaxUint64, false, cfg.ForceLarge)
+		}
 		req, err := sysinfo.EstimateStreamSciTextBytes(cfg.End, count, cfg.Precision, cfg.Zstd)
 		if err != nil {
 			return err
@@ -215,7 +220,10 @@ func checkStreamDiskGuard(cfg StreamConfig) error {
 	if cfg.Output == "" {
 		return nil
 	}
-	count := cfg.End - cfg.Start + 1
+	count, overflow := countRangeTerms(cfg.Start, cfg.End, 1)
+	if overflow {
+		return sysinfo.CheckDiskBudget(cfg.Output, math.MaxUint64, false, false)
+	}
 	var req uint64
 	var err error
 	switch cfg.Format {
@@ -236,6 +244,14 @@ func checkStreamDiskGuard(cfg StreamConfig) error {
 		return err
 	}
 	return sysinfo.CheckDiskBudget(cfg.Output, req, false, false)
+}
+
+func countRangeTerms(start, end, step uint64) (count uint64, overflow bool) {
+	if step == 0 || start > end {
+		return 0, false
+	}
+	sum, carry := bits.Add64((end-start)/step, 1, 0)
+	return sum, carry != 0
 }
 
 func streamWordBytes(m ModulusSpec) uint8 {

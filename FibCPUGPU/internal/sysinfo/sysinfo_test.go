@@ -91,16 +91,25 @@ func TestSelectVRAMTierAndAll7Enums(t *testing.T) {
 		n10B  uint64 = 10_000_000_000
 		n50B  uint64 = 50_000_000_000
 		n100B uint64 = 100_000_000_000
+		n250B uint64 = 250_000_000_000
+		n500B uint64 = 500_000_000_000
 	)
 
-	// Verify exact parametric guard thresholds across 10B, 50B, 100B.
+	// Verify exact parametric guard thresholds across 10B, 50B, 100B, 250B, 500B and all 7 tiers.
 	checks := []struct {
 		maxN   uint64
 		tier   VRAMTier
 		wantGB float64
 	}{
+		{n100B, VRAMTierC0Direct, 40.00},
+		{n50B, VRAMTierC0Direct, 20.50},
+		{n100B, VRAMTierC0Kara, 35.00},
+		{n50B, VRAMTierC0Kara, 18.00},
+		{n250B, VRAMTierCi2Buf, 60.50},
+		{n100B, VRAMTierCiPlus, 15.50},
 		{n100B, VRAMTierCiiB, 13.00},
 		{n100B, VRAMTierCi, 11.00},
+		{n500B, VRAMTierCi, 50.00},
 		{n50B, VRAMTierCiiB, 6.85},
 		{n50B, VRAMTierCi, 5.80},
 		{n10B, VRAMTierCiiB, 1.90},

@@ -969,6 +969,11 @@ func TestDoctorTimeoutAndPreflightGuards(t *testing.T) {
 		{"stream", "0..100B", "--format", "sci-bin", "--precision", "34", "-o", filepath.Join(t.TempDir(), "big.fibs")},
 		{"stream", "0..100B", "--format", "sci", "-o", filepath.Join(t.TempDir(), "big.sci")},
 		{"stream", "0..100B", "--format", "sci", "--zstd", "-o", filepath.Join(t.TempDir(), "big.sci.zst")},
+		{"stream", "0..18446744073709551615", "--format", "mod", "-o", filepath.Join(t.TempDir(), "max.fibm")},
+		{"stream", "0..18446744073709551615", "--format", "sci-bin", "-o", filepath.Join(t.TempDir(), "max.fibs")},
+		{"stream", "0..18446744073709551615", "--format", "sci", "-o", filepath.Join(t.TempDir(), "max.sci")},
+		{"range", "0..18446744073709551615", "--format", "sci", "-o", filepath.Join(t.TempDir(), "max_range.sci")},
+		{"stride", "0..18446744073709551615", "--step", "1", "--format", "sci", "-o", filepath.Join(t.TempDir(), "max_stride.sci")},
 	}
 	for _, tc := range badDiskCases {
 		out.Reset()

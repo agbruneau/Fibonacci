@@ -930,6 +930,29 @@ func TestProtocolV3ValidationEdgesAndExitMapping(t *testing.T) {
 	}, strings.NewReader(streamInit+goodStreamDone), nil); rsErr != nil || resStream.Mode != protocol.ModeStream {
 		t.Errorf("RunSession ModeStream nil workerIn failed: %+v, %v", resStream, rsErr)
 	}
+
+	// Truncated/mismatched INIT start/end/step vs Config must fail with ErrProtocolViolation.
+	truncRangeInit := `{"type":"INIT","protocol_version":3,"engine":"cpu-l1tiled","mode":"range","start":0,"end":1,"step":1}` + "\n"
+	truncRangeDone := `{"type":"DONE","protocol_version":3,"count":2,"total_compute_ms":0.1,"last_bitlen":1,"last_sci":"1.000000e+00"}` + "\n"
+	if _, trErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeRange, Start: 0, End: 1000, Step: 1,
+	}, strings.NewReader(truncRangeInit+truncRangeDone), ioDiscardCloser{}); !errors.Is(trErr, protocol.ErrProtocolViolation) {
+		t.Errorf("truncated range INIT end=1 vs cfg.End=1000 got err=%v, want ErrProtocolViolation", trErr)
+	}
+	badStartStreamInit := `{"type":"INIT","protocol_version":3,"engine":"cpu-stream","mode":"stream","start":1,"end":9}` + "\n"
+	if _, bsErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeStream, Start: 0, End: 9,
+	}, strings.NewReader(badStartStreamInit+goodStreamDone), ioDiscardCloser{}); !errors.Is(bsErr, protocol.ErrProtocolViolation) {
+		t.Errorf("mismatched stream INIT start=1 vs cfg.Start=0 got err=%v, want ErrProtocolViolation", bsErr)
+	}
+	bl10, _, _ := oracle.ExpectedBitLenAndSci(10, 7)
+	badStepStrideInit := `{"type":"INIT","protocol_version":3,"engine":"cpu-stride","mode":"stride","start":0,"end":10,"step":2}` + "\n"
+	badStepStrideDone := fmt.Sprintf(`{"type":"DONE","protocol_version":3,"count":6,"total_compute_ms":0.1,"last_bitlen":%d,"last_sci":"5.500000e+01"}`+"\n", bl10)
+	if _, bstepErr := protocol.RunSession(context.Background(), protocol.Config{
+		Mode: protocol.ModeStride, Start: 0, End: 10, Step: 5,
+	}, strings.NewReader(badStepStrideInit+badStepStrideDone), ioDiscardCloser{}); !errors.Is(bstepErr, protocol.ErrProtocolViolation) {
+		t.Errorf("mismatched stride INIT step=2 vs cfg.Step=5 got err=%v, want ErrProtocolViolation", bstepErr)
+	}
 }
 
 type failingWriteCloser struct{}

@@ -58,8 +58,8 @@ ensure_go_toolchain
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
 
-VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "dev")"
-COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+VERSION="$(git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "dev")"
+COMMIT="$(git -c core.autocrlf=true -c core.filemode=false rev-parse --short HEAD 2>/dev/null || echo "unknown")"
 BUILD_ARGS=(-ldflags="-s -w -X github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli.Commit=${COMMIT}")
 
 step() {

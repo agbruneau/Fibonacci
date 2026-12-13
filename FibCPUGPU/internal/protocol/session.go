@@ -208,6 +208,21 @@ func validateInitAgainstConfig(cfg Config, initMsg InitMsg) error {
 		if len(cfg.Targets) > 0 && initMsg.ItemCount != len(cfg.Targets) {
 			return fmt.Errorf("%w: INIT item_count=%d != expected %d", ErrProtocolViolation, initMsg.ItemCount, len(cfg.Targets))
 		}
+		return nil
+	}
+	if initMsg.Mode == ModeRange || initMsg.Mode == ModeStride || initMsg.Mode == ModeStream {
+		return validateInitRangeBounds(cfg, initMsg)
+	}
+	return nil
+}
+
+func validateInitRangeBounds(cfg Config, initMsg InitMsg) error {
+	if initMsg.Start == nil || *initMsg.Start != cfg.Start || initMsg.End == nil || *initMsg.End != cfg.End {
+		return fmt.Errorf("%w: INIT bounds mismatch (got start=%v end=%v, want %d..%d)",
+			ErrProtocolViolation, initMsg.Start, initMsg.End, cfg.Start, cfg.End)
+	}
+	if (initMsg.Mode == ModeStride || cfg.Step > 0) && (initMsg.Step == nil || *initMsg.Step != cfg.Step) {
+		return fmt.Errorf("%w: INIT step mismatch (got %v, want %d)", ErrProtocolViolation, initMsg.Step, cfg.Step)
 	}
 	return nil
 }
