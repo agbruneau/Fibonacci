@@ -1,5 +1,6 @@
 #pragma once
 
+#include "digest_3hash.hpp"
 #include "fibc_io.hpp"
 #include "mul_sub.hpp"
 #include "parallel_steal.hpp"
@@ -17,55 +18,6 @@
 #include <vector>
 
 namespace fib::common {
-
-// -----------------------------------------------------------------------------
-// Topological 3-hash accumulator matching internal/oracle/digest.go bit-for-bit.
-// -----------------------------------------------------------------------------
-[[nodiscard]] constexpr u64 splitmix64(u64 x) noexcept {
-    u64 z = x + 0x9e3779b97f4a7c15ULL;
-    z = (z ^ (z >> 30U)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31U);
-}
-
-struct Digest3Hash {
-    u64 xor64 = 0ULL;
-    u64 sum64 = 0ULL;
-    u64 indexed_mix_xor64 = 0ULL;
-
-    void add_term(u64 k, u64 val) noexcept {
-        xor64 ^= val;
-        sum64 += val;
-        indexed_mix_xor64 ^= splitmix64(k ^ splitmix64(val));
-    }
-
-    void merge(const Digest3Hash& other) noexcept {
-        xor64 ^= other.xor64;
-        sum64 += other.sum64;
-        indexed_mix_xor64 ^= other.indexed_mix_xor64;
-    }
-
-    [[nodiscard]] static std::string hex16(u64 v) {
-        static constexpr char HEX[] = "0123456789abcdef";
-        char buf[17]{};
-        for (int i = 15; i >= 0; --i) {
-            buf[i] = HEX[v & 0x0fULL];
-            v >>= 4U;
-        }
-        return std::string(buf, 16ULL);
-    }
-};
-
-[[nodiscard]] inline u64 digest_val_from_limbs(u64 bitlen, const u64* limbs, size_t len) noexcept {
-    if (bitlen == 0ULL) {
-        return 0ULL;
-    }
-    u64 acc = splitmix64(bitlen);
-    for (size_t i = 0ULL; i < len; ++i) {
-        acc ^= splitmix64(static_cast<u64>(i) ^ splitmix64(limbs[i]));
-    }
-    return acc;
-}
 
 // -----------------------------------------------------------------------------
 // L1-Tiled Streamer for consecutive / strided Fibonacci additions in L1d cache

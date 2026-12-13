@@ -170,6 +170,85 @@ int dispatch_range_or_stride(int argc, char** argv, bool is_stride) {
     return fib::cpu::run_range_worker(job, std::cout, std::cerr);
 }
 
+int dispatch_stream(int argc, char** argv) {
+    fib::cpu::StreamJob job;
+    bool has_start = false;
+    bool has_end = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--start") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.start)) {
+                std::cerr << "fibcpugpu-cpu: invalid --start\n";
+                return 2;
+            }
+            has_start = true;
+        } else if (flag == "--end") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.end)) {
+                std::cerr << "fibcpugpu-cpu: invalid --end\n";
+                return 2;
+            }
+            has_end = true;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cpu: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p)) {
+                std::cerr << "fibcpugpu-cpu: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+            job.precision_set = true;
+        } else if (flag == "--modulus") {
+            if (!next_arg(i, argc, argv, job.modulus)) {
+                std::cerr << "fibcpugpu-cpu: missing --modulus\n";
+                return 2;
+            }
+            job.modulus_set = true;
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cpu: missing --format\n";
+                return 2;
+            }
+            if (val == "digest") {
+                job.format = fib::cpu::StreamOutFormat::Digest;
+            } else if (val == "sci") {
+                job.format = fib::cpu::StreamOutFormat::Sci;
+            } else if (val == "sci-bin") {
+                job.format = fib::cpu::StreamOutFormat::SciBin;
+            } else if (val == "mod") {
+                job.format = fib::cpu::StreamOutFormat::Mod;
+            } else {
+                std::cerr << "fibcpugpu-cpu: invalid stream --format " << val << "\n";
+                return 2;
+            }
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, job.out_path)) {
+                std::cerr << "fibcpugpu-cpu: missing --out\n";
+                return 2;
+            }
+        } else if (flag == "--ipc-out") {
+            if (!next_arg(i, argc, argv, job.ipc_out_path)) {
+                std::cerr << "fibcpugpu-cpu: missing --ipc-out\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "fibcpugpu-cpu: unknown stream flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (!has_start || !has_end) {
+        std::cerr << "fibcpugpu-cpu: stream requires --start and --end\n";
+        return 2;
+    }
+    return fib::cpu::run_stream_worker(job, std::cout, std::cerr);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -193,6 +272,9 @@ int main(int argc, char** argv) {
     }
     if (mode == "stride") {
         return dispatch_range_or_stride(argc, argv, true);
+    }
+    if (mode == "stream") {
+        return dispatch_stream(argc, argv);
     }
     std::cerr << "fibcpugpu-cpu: mode not yet wired (" << mode << ")\n";
     return 4;

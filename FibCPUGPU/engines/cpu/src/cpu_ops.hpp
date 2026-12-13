@@ -55,4 +55,26 @@ struct StrideRegime3Result {
     uint64_t start_k, uint64_t step_delta, uint64_t count, size_t n_ntt,
     common::TransformCache& cache, bool use_cache, size_t ntt_threads);
 
+enum class StreamOutFormat : uint8_t {
+    Digest = 0,
+    Sci = 1,
+    SciBin = 2,
+    Mod = 3,
+};
+
+struct StreamJob {
+    uint64_t start = 0ULL;
+    uint64_t end = 0ULL;
+    size_t threads = 0ULL;
+    int precision = 7;
+    bool precision_set = false;
+    std::string modulus = "2^64";
+    bool modulus_set = false;
+    StreamOutFormat format = StreamOutFormat::Digest;
+    std::string out_path;
+    std::string ipc_out_path;
+};
+
+[[nodiscard]] int run_stream_worker(const StreamJob& job, std::ostream& out, std::ostream& err);
+
 } // namespace fib::cpu

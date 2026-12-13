@@ -399,29 +399,47 @@ func readAndValidateStreamDone(ctx context.Context, br *bufio.Reader, cfg Config
 	if err != nil {
 		return DoneMsg{}, err
 	}
-	if doneMsg.Count == nil || *doneMsg.Count == 0 {
-		return DoneMsg{}, fmt.Errorf("%w: DONE count must be > 0 for %s", ErrProtocolViolation, initMsg.Mode)
-	}
-	if initMsg.Mode == ModeRange || initMsg.Mode == ModeStride {
-		step := uint64(1)
-		if initMsg.Step != nil && *initMsg.Step >= 1 {
-			step = *initMsg.Step
-		} else if cfg.Step >= 1 {
-			step = cfg.Step
-		}
-		lastN := *initMsg.Start + ((*initMsg.End-*initMsg.Start)/step)*step
-		wantBL, err := oracle.PredictedBitlenBinet(lastN)
-		if err != nil {
-			return DoneMsg{}, fmt.Errorf("%w: binet last_bitlen: %w", ErrWorkerInfra, err)
-		}
-		if doneMsg.LastBitlen == nil || *doneMsg.LastBitlen != wantBL {
-			return DoneMsg{}, fmt.Errorf("%w: DONE last_bitlen mismatch (want %d)", ErrVerifyMismatch, wantBL)
-		}
+	if err := validateStreamDonePayload(cfg, initMsg, doneMsg); err != nil {
+		return DoneMsg{}, err
 	}
 	if err := assertNoTrailingOutput(ctx, br); err != nil {
 		return DoneMsg{}, err
 	}
 	return doneMsg, nil
+}
+
+func validateStreamDonePayload(cfg Config, initMsg InitMsg, doneMsg DoneMsg) error {
+	if doneMsg.Count == nil || *doneMsg.Count == 0 {
+		return fmt.Errorf("%w: DONE count must be > 0 for %s", ErrProtocolViolation, initMsg.Mode)
+	}
+	switch initMsg.Mode {
+	case ModeRange, ModeStride:
+		step := resolveStreamStep(cfg, initMsg)
+		lastN := *initMsg.Start + ((*initMsg.End-*initMsg.Start)/step)*step
+		wantBL, err := oracle.PredictedBitlenBinet(lastN)
+		if err != nil {
+			return fmt.Errorf("%w: binet last_bitlen: %w", ErrWorkerInfra, err)
+		}
+		if doneMsg.LastBitlen == nil || *doneMsg.LastBitlen != wantBL {
+			return fmt.Errorf("%w: DONE last_bitlen mismatch (want %d)", ErrVerifyMismatch, wantBL)
+		}
+	case ModeStream:
+		wantCount := (*initMsg.End - *initMsg.Start) + 1
+		if *doneMsg.Count != wantCount {
+			return fmt.Errorf("%w: DONE stream count=%d, want %d", ErrVerifyMismatch, *doneMsg.Count, wantCount)
+		}
+	}
+	return nil
+}
+
+func resolveStreamStep(cfg Config, initMsg InitMsg) uint64 {
+	if initMsg.Step != nil && *initMsg.Step >= 1 {
+		return *initMsg.Step
+	}
+	if cfg.Step >= 1 {
+		return cfg.Step
+	}
+	return 1
 }
 
 func assertNoTrailingOutput(ctx context.Context, br *bufio.Reader) error {

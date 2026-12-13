@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -175,14 +176,24 @@ func TestClosedStderrAndEPIPE(t *testing.T) {
 
 func compressZstdForContract(t *testing.T, data []byte) []byte {
 	t.Helper()
+	return runZstdForContract(t, data, "-1", "-c")
+}
+
+func decompressZstdForContract(t *testing.T, data []byte) []byte {
+	t.Helper()
+	return runZstdForContract(t, data, "-d", "-c")
+}
+
+func runZstdForContract(t *testing.T, data []byte, flags ...string) []byte {
+	t.Helper()
 	if p, err := exec.LookPath("zstd"); err == nil {
-		return runZstdCompress(t, p, nil, data)
+		return execZstdContractCmd(t, p, nil, flags, data)
 	}
 	if runtime.GOOS != "windows" {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			cand := filepath.Join(home, ".local", "bin", "zstd")
 			if info, sErr := os.Stat(cand); sErr == nil && !info.IsDir() {
-				return runZstdCompress(t, cand, nil, data)
+				return execZstdContractCmd(t, cand, nil, flags, data)
 			}
 		}
 	}
@@ -197,17 +208,17 @@ func compressZstdForContract(t *testing.T, data []byte) []byte {
 		}
 		home := strings.TrimSpace(string(homeOut))
 		envPath := fmt.Sprintf("PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin", home)
-		return runZstdCompress(t, wslBin, []string{"-e", "/usr/bin/env", envPath, "zstd"}, data)
+		return execZstdContractCmd(t, wslBin, []string{"-e", "/usr/bin/env", envPath, "zstd"}, flags, data)
 	}
-	t.Fatal("zstd binary unavailable for FM-05 test")
+	t.Fatal("zstd binary unavailable for contract test")
 	return nil
 }
 
-func runZstdCompress(t *testing.T, bin string, prefix []string, data []byte) []byte {
+func execZstdContractCmd(t *testing.T, bin string, prefix, flags []string, data []byte) []byte {
 	t.Helper()
-	args := make([]string, 0, len(prefix)+2)
+	args := make([]string, 0, len(prefix)+len(flags))
 	args = append(args, prefix...)
-	args = append(args, "-1", "-c")
+	args = append(args, flags...)
 	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.Output()
@@ -668,5 +679,307 @@ func TestStrideCPUContractFM10(t *testing.T) {
 		if vpC != 0 || vpE != "" || !strings.Contains(vpO, `"parity_ok":true`) {
 			t.Fatalf("FM-10 verify --parity %s step=%s failed: code=%d out=%q err=%q", pc.span, pc.step, vpC, vpO, vpE)
 		}
+	}
+}
+
+func formatBigIntSciExact(x *big.Int, prec int, pow10 []*big.Int, curExp *int) string {
+	if x.Sign() == 0 {
+		return "0"
+	}
+	ten := big.NewInt(10)
+	e := *curExp
+	for e+1 < len(pow10) && x.Cmp(pow10[e+1]) >= 0 {
+		e++
+	}
+	for e > 0 && x.Cmp(pow10[e]) < 0 {
+		e--
+	}
+	*curExp = e
+
+	var mant *big.Int
+	pMinus1 := prec - 1
+	if e <= pMinus1 {
+		mant = new(big.Int).Mul(x, pow10[pMinus1-e])
+	} else {
+		d := pow10[e-pMinus1]
+		var q, r big.Int
+		q.QuoRem(x, d, &r)
+		twoR := new(big.Int).Lsh(&r, 1)
+		cmp := twoR.Cmp(d)
+		if cmp > 0 || (cmp == 0 && q.Bit(0) == 1) {
+			q.Add(&q, big.NewInt(1))
+		}
+		if q.Cmp(pow10[prec]) == 0 {
+			q.Set(pow10[prec-1])
+			e++
+		}
+		mant = &q
+	}
+
+	digits := make([]byte, prec)
+	cur := new(big.Int).Set(mant)
+	var rem big.Int
+	for i := prec - 1; i >= 0; i-- {
+		cur.QuoRem(cur, ten, &rem)
+		digits[i] = byte('0' + rem.Int64())
+	}
+	var sb strings.Builder
+	sb.Grow(prec + 12)
+	sb.WriteByte(digits[0])
+	if prec > 1 {
+		sb.WriteByte('.')
+		sb.Write(digits[1:])
+	}
+	fmt.Fprintf(&sb, "e+%02d", e)
+	return sb.String()
+}
+
+func TestSciStreamParityContractFM11(t *testing.T) {
+	t.Parallel()
+
+	// FM-11a: 4 * 50,001 = 200,004 scientific strings across P in {1, 7, 15, 34} with 0/200004 divergence,
+	// plus FibCPU/fibcalc milestone anchoring across small/prefix/post-250 boundaries.
+	const maxN = 50000
+	fibs := make([]*big.Int, maxN+1)
+	fibs[0] = big.NewInt(0)
+	fibs[1] = big.NewInt(1)
+	for i := 2; i <= maxN; i++ {
+		fibs[i] = new(big.Int).Add(fibs[i-1], fibs[i-2])
+	}
+
+	maxExp := 11000
+	pow10 := make([]*big.Int, maxExp+1)
+	pow10[0] = big.NewInt(1)
+	ten := big.NewInt(10)
+	for i := 1; i <= maxExp; i++ {
+		pow10[i] = new(big.Int).Mul(pow10[i-1], ten)
+	}
+
+	precs := []int{1, 7, 15, 34}
+	totalChecked := 0
+	for _, p := range precs {
+		code, stdout, stderr := runBinary(t, "stream", "0..50000", "--format", "sci", "--precision", fmt.Sprintf("%d", p))
+		if code != 0 || stderr != "" {
+			t.Fatalf("FM-11 stream P=%d failed: code=%d stderr=%q", p, code, stderr)
+		}
+		lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+		if len(lines) != maxN+1 {
+			t.Fatalf("FM-11 P=%d expected %d lines, got %d", p, maxN+1, len(lines))
+		}
+		curExp := 0
+		for k := 0; k <= maxN; k++ {
+			want := formatBigIntSciExact(fibs[k], p, pow10, &curExp)
+			if lines[k] != want {
+				t.Fatalf("FM-11 mismatch at P=%d k=%d: got=%q want=%q", p, k, lines[k], want)
+			}
+			totalChecked++
+		}
+	}
+	if totalChecked != 200004 {
+		t.Fatalf("FM-11 expected 200004 checked terms, got %d", totalChecked)
+	}
+
+	// Anchor exact FibCPU parity on boundary targets using calc + verify --parity
+	fibcalcBin := resolveOrBuildFibCPUForTest(t)
+	tmpDir := t.TempDir()
+	for _, nStr := range []string{"0", "1", "2", "93", "94", "250", "251", "50000"} {
+		outFIBC := filepath.Join(tmpDir, "anchor_"+nStr+".fibc")
+		if cC, _, eC := runBinary(t, "calc", nStr, "--engine", "cpu", "--format", "bin", "-q", "-o", outFIBC); cC != 0 {
+			t.Fatalf("FM-11 calc anchor %s failed: code=%d err=%q", nStr, cC, eC)
+		}
+		if cV, outV, eV := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", outFIBC); cV != 0 || !strings.Contains(outV, `"parity_ok":true`) {
+			t.Fatalf("FM-11 FibCPU parity anchor %s failed: code=%d out=%q err=%q", nStr, cV, outV, eV)
+		}
+	}
+
+	// FM-11b: 3-hash digest 1T == 4T == 12T == 24T golden on 0..100000 (mod 2^64 & custom P > 2^63)
+	for _, modFlag := range []string{"2^64", "18446744073709551557"} {
+		var ref string
+		for _, th := range []string{"1", "4", "12", "24"} {
+			cD, outD, eD := runBinary(t, "stream", "0..100000", "--format", "digest", "--modulus", modFlag, "--threads", th, "--json", "-q")
+			if cD != 0 || eD != "" {
+				t.Fatalf("FM-11 digest mod=%s th=%s failed: code=%d err=%q", modFlag, th, cD, eD)
+			}
+			var doc struct {
+				Digest map[string]string `json:"digest"`
+			}
+			if err := json.Unmarshal([]byte(outD), &doc); err != nil {
+				t.Fatalf("FM-11 invalid digest JSON %q: %v", outD, err)
+			}
+			sig := doc.Digest["xor64"] + "|" + doc.Digest["sum64"] + "|" + doc.Digest["indexed_mix_xor64"]
+			if ref == "" {
+				ref = sig
+			} else if sig != ref {
+				t.Fatalf("FM-11 thread digest mismatch mod=%s th=%s: got=%s want=%s", modFlag, th, sig, ref)
+			}
+		}
+	}
+}
+
+func TestStreamFormatsRoundTripCorruptionAndZstdFM14(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+
+	// 1. FIBS v1 round-trip & verify (P=7 and P=34) + 1-bit corruption -> exit 3
+	for _, p := range []string{"7", "34"} {
+		fibsPath := filepath.Join(tmpDir, "s_p"+p+".fibs")
+		cS, outS, eS := runBinary(t, "stream", "0..500", "--format", "sci-bin", "--precision", p, "--json", "-q", "-o", fibsPath)
+		if cS != 0 || eS != "" || !strings.Contains(outS, `"count":501`) {
+			t.Fatalf("FM-14 stream sci-bin P=%s failed: code=%d out=%q err=%q", p, cS, outS, eS)
+		}
+		vC, vO, vE := runBinary(t, "verify", "--json", "-q", fibsPath)
+		if vC != 0 || vE != "" || !strings.Contains(vO, `"format":"FIBS-v1"`) || !strings.Contains(vO, `"sha256_footer_ok":true`) {
+			t.Fatalf("FM-14 verify FIBS P=%s failed: code=%d out=%q err=%q", p, vC, vO, vE)
+		}
+		raw, rErr := os.ReadFile(fibsPath)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", fibsPath, rErr)
+		}
+		bad := append([]byte(nil), raw...)
+		bad[len(bad)/2] ^= 0x01
+		badPath := fibsPath + ".bad"
+		_ = os.WriteFile(badPath, bad, 0o600)
+		bC, bO, bE := runBinary(t, "verify", "-q", badPath)
+		if bC != 3 || bO != "" || !strings.HasPrefix(bE, "fibcpugpu: verification failed:") {
+			t.Fatalf("FM-14 corrupt FIBS expected exit 3, got code=%d out=%q err=%q", bC, bO, bE)
+		}
+	}
+
+	// 2. FIBM v1 round-trip & verify across all modulus modes (including custom P <= 2^32) + 1-bit corruption -> exit 3
+	for _, mod := range []string{"2^64", "10^9+7", "2^61-1", "crt2x32", "65537", "18446744073709551557"} {
+		safeName := strings.NewReplacer("^", "_", "+", "p", "-", "m").Replace(mod)
+		fibmPath := filepath.Join(tmpDir, "m_"+safeName+".fibm")
+		cM, outM, eM := runBinary(t, "stream", "0..500", "--format", "mod", "--modulus", mod, "--json", "-q", "-o", fibmPath)
+		if cM != 0 || eM != "" || !strings.Contains(outM, `"count":501`) {
+			t.Fatalf("FM-14 stream mod=%s failed: code=%d out=%q err=%q", mod, cM, outM, eM)
+		}
+		vC, vO, vE := runBinary(t, "verify", "--json", "-q", fibmPath)
+		if vC != 0 || vE != "" || !strings.Contains(vO, `"format":"FIBM-v1"`) || !strings.Contains(vO, `"sha256_footer_ok":true`) {
+			t.Fatalf("FM-14 verify FIBM mod=%s failed: code=%d out=%q err=%q", mod, vC, vO, vE)
+		}
+		raw, rErr := os.ReadFile(fibmPath)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", fibmPath, rErr)
+		}
+		bad := append([]byte(nil), raw...)
+		bad[len(bad)-1] ^= 0x01
+		badPath := fibmPath + ".bad"
+		_ = os.WriteFile(badPath, bad, 0o600)
+		bC, bO, bE := runBinary(t, "verify", "-q", badPath)
+		if bC != 3 || bO != "" || !strings.HasPrefix(bE, "fibcpugpu: verification failed:") {
+			t.Fatalf("FM-14 corrupt FIBM mod=%s expected exit 3, got code=%d out=%q err=%q", mod, bC, bO, bE)
+		}
+	}
+
+	// 3. --zstd rejection on mod, sci-bin, digest -> exit 2
+	for _, fmtName := range []string{"mod", "sci-bin", "digest"} {
+		zC, _, _ := runBinary(t, "stream", "0..10", "--format", fmtName, "--zstd")
+		if zC != 2 {
+			t.Fatalf("FM-14 --zstd with --format %s expected exit 2, got %d", fmtName, zC)
+		}
+	}
+
+	// 4. Mode B --zstd on --format sci: zero uncompressed .tmp files left behind & zstd -dc parity
+	zDir := filepath.Join(tmpDir, "zstd_modeb")
+	if err := os.MkdirAll(zDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	zOut := filepath.Join(zDir, "out.sci.zst")
+	zc, _, ze := runBinary(t, "stream", "0..500", "--format", "sci", "--precision", "7", "--zstd", "--json", "-q", "-o", zOut)
+	if zc != 0 || ze != "" {
+		t.Fatalf("FM-14 stream sci --zstd failed: code=%d err=%q", zc, ze)
+	}
+	if _, sErr := os.Stat(zOut); sErr != nil {
+		t.Fatalf("FM-14 missing compressed output %s: %v", zOut, sErr)
+	}
+	ents, _ := os.ReadDir(zDir)
+	if len(ents) != 1 || ents[0].Name() != "out.sci.zst" {
+		t.Fatalf("FM-14 Mode B left unexpected files in %s: %v", zDir, ents)
+	}
+	cPlain, plainSci, ePlain := runBinary(t, "stream", "0..500", "--format", "sci", "--precision", "7")
+	if cPlain != 0 || ePlain != "" {
+		t.Fatalf("FM-14 plain sci failed: code=%d stderr=%q", cPlain, ePlain)
+	}
+	zBytes, rzErr := os.ReadFile(zOut)
+	if rzErr != nil {
+		t.Fatalf("read %s: %v", zOut, rzErr)
+	}
+	decomp := decompressZstdForContract(t, zBytes)
+	if string(decomp) != plainSci {
+		t.Fatalf("FM-14 zstd -dc output diverges from plain sci (got %d bytes, want %d)", len(decomp), len(plainSci))
+	}
+
+	// 5. FIBS v1 rollover n=86974243384 P=7 & start>0 partial block round-trip through Go verify
+	for _, tc := range []struct {
+		span      string
+		wantExp10 uint64
+		wantMask  uint64
+	}{
+		{"86974243383..86974243385", 18176541886, 0x2},
+		{"86974243384..86974243385", 18176541887, 0x0},
+	} {
+		rPath := filepath.Join(tmpDir, "roll_"+tc.span+".fibs")
+		rc, _, re := runBinary(t, "stream", tc.span, "--format", "sci-bin", "--precision", "7", "-q", "-o", rPath)
+		if rc != 0 || re != "" {
+			t.Fatalf("FM-14 rollover %s failed: code=%d err=%q", tc.span, rc, re)
+		}
+		vc, vo, ve := runBinary(t, "verify", "--json", "-q", rPath)
+		if vc != 0 || ve != "" || !strings.Contains(vo, `"verified":true`) {
+			t.Fatalf("FM-14 verify rollover %s failed: code=%d out=%q err=%q", tc.span, vc, vo, ve)
+		}
+		rawRoll, _ := os.ReadFile(rPath)
+		var exp10 uint64
+		for i := 0; i < 6; i++ {
+			exp10 |= uint64(rawRoll[26+i]) << (8 * i)
+		}
+		gotMask := binary.LittleEndian.Uint64(rawRoll[32:40])
+		if exp10 != tc.wantExp10 || gotMask != tc.wantMask {
+			t.Fatalf("FM-14 rollover %s header/mask = (%d, 0x%x), want (%d, 0x%x)", tc.span, exp10, gotMask, tc.wantExp10, tc.wantMask)
+		}
+	}
+	subPath := filepath.Join(tmpDir, "sub_100_200.fibs")
+	if sc, _, se := runBinary(t, "stream", "100..200", "--format", "sci-bin", "--precision", "7", "-q", "-o", subPath); sc != 0 {
+		t.Fatalf("FM-14 partial block start>0 failed: code=%d err=%q", sc, se)
+	}
+	if vc, vo, ve := runBinary(t, "verify", "--json", "-q", subPath); vc != 0 || ve != "" || !strings.Contains(vo, `"count":101`) {
+		t.Fatalf("FM-14 verify partial block failed: code=%d out=%q err=%q", vc, vo, ve)
+	}
+}
+
+func TestStreamDiskGuardAndBoundsFM15(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+
+	// 1. 0..100B --format sci-bin on C: (~812.5 GB > C: usable) + P=34 (~1.61 TB > WSL2 /tmp usable)
+	//    -> immediate exit 4 with disk_required_bytes=, 0 files created.
+	bigFIBS := filepath.Join(tmpDir, "big34.fibs")
+	cBig, outBig, errBig := runBinary(t, "stream", "0..100B", "--format", "sci-bin", "--precision", "34", "-o", bigFIBS)
+	if cBig != 4 || outBig != "" || !strings.Contains(errBig, "disk_required_bytes=") {
+		t.Fatalf("FM-15 stream 0..100B P=34 expected exit 4 with disk_required_bytes=, got code=%d out=%q err=%q", cBig, outBig, errBig)
+	}
+	if _, sErr := os.Stat(bigFIBS); !errors.Is(sErr, os.ErrNotExist) {
+		t.Fatalf("FM-15 created forbidden file %s", bigFIBS)
+	}
+
+	cTarget := filepath.Join(tmpDir, "big_c.fibs")
+	if runtime.GOOS != "windows" {
+		if _, err := os.Stat("/mnt/c"); err == nil {
+			cTarget = "/mnt/c/fibcpugpu_fm15_never_created/big.fibs"
+		} else {
+			cTarget = "/mnt/g/fibcpugpu_fm15_never_created/big.fibs"
+		}
+	}
+	cP7, outP7, errP7 := runBinary(t, "stream", "0..100B", "--format", "sci-bin", "-o", cTarget)
+	if cP7 != 4 || outP7 != "" || !strings.Contains(errP7, "disk_required_bytes=") {
+		t.Fatalf("FM-15 stream 0..100B P=7 (%s) expected exit 4 with disk_required_bytes=, got code=%d out=%q err=%q", cTarget, cP7, outP7, errP7)
+	}
+	if _, sErr := os.Stat(cTarget); !errors.Is(sErr, os.ErrNotExist) {
+		t.Fatalf("FM-15 created forbidden file %s", cTarget)
+	}
+
+	// 2. N > 5.26T preflight guard on sci-stream -> exit 4
+	cOver, outOver, errOver := runBinary(t, "stream", "5260000000001..5260000000010", "--format", "sci")
+	if cOver != 4 || outOver != "" || errOver == "" {
+		t.Fatalf("FM-15 >5.26T guard expected exit 4, got code=%d out=%q err=%q", cOver, outOver, errOver)
 	}
 }

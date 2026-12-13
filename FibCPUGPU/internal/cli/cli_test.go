@@ -256,10 +256,9 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		t.Fatalf("expected IsEPIPE(true), got %v", jErr)
 	}
 
-	// Run on subcommands not yet wired in T05 returns ExitInfra cleanly.
+	// Run on subcommands not yet wired in T06 returns ExitInfra cleanly.
 	for _, sub := range [][]string{
 		{"list", "10,20"},
-		{"stream", "0..10"},
 		{"bench", "10"},
 	} {
 		out.Reset()

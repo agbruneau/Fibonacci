@@ -262,4 +262,30 @@ inline constexpr size_t kChallengePrimeCount = 8ULL;
     return os.str();
 }
 
+[[nodiscard]] inline std::string format_done_stream_line(
+    uint64_t count, double total_compute_ms, const std::string& last_sci, bool include_digest,
+    const std::array<std::string, 3>& digest_hex, bool include_bf512, uint64_t bf512_count,
+    const std::string& sha256_file) {
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(3);
+    os << "{\"type\":\"DONE\",\"protocol_version\":" << kProtocolVersion << ",\"count\":" << count
+       << ",\"total_compute_ms\":" << total_compute_ms;
+    if (!last_sci.empty()) {
+        os << ",\"last_sci\":\"" << last_sci << "\"";
+    }
+    if (include_digest) {
+        os << ",\"digest\":{\"xor64\":\"" << digest_hex[0] << "\",\"sum64\":\"" << digest_hex[1]
+           << "\",\"indexed_mix_xor64\":\"" << digest_hex[2] << "\"}";
+    }
+    if (include_bf512) {
+        os << ",\"fallback_bf512_count\":" << bf512_count;
+    }
+    if (!sha256_file.empty()) {
+        os << ",\"sha256_file\":\"" << sha256_file << "\"";
+    }
+    os << "}";
+    return os.str();
+}
+
 } // namespace fib::common

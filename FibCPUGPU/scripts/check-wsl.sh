@@ -63,6 +63,23 @@ if [[ ! -f /usr/include/x86_64-linux-gnu/gmp.h && ! -f /usr/include/gmp.h ]]; th
     echo "FAIL: libgmp-dev header gmp.h missing in WSL2 (sudo apt install libgmp-dev)" >&2
     exit 1
 fi
+
+if [ "${1:-}" = "--stream-cpu" ]; then
+    step "stream-cpu gate: test-stream C++, 1T/4T/12T/24T 100M digest parity, and FM-11/14/15 CLI contracts"
+    make -C "${REPO_ROOT}/engines/cpu" test-stream
+    go build -o "${REPO_ROOT}/build/fibcpugpu" ./cmd/fibcpugpu
+    export FIBCPUGPU_BIN="${REPO_ROOT}/build/fibcpugpu"
+    for th in 1 4 12 24; do
+        out_json="$("${FIBCPUGPU_BIN}" stream 0..100000000 --format digest --threads "${th}" --json -q)"
+        printf '%s' "${out_json}" | grep -q '"xor64":"5e63c8710f048701"'
+        printf '%s' "${out_json}" | grep -q '"sum64":"ac5626fcced45757"'
+        printf '%s' "${out_json}" | grep -q '"indexed_mix_xor64":"bcd2c465d15cc36b"'
+    done
+    go test -count=1 -v ./contracts -run '^(TestSciStreamParityContractFM11|TestStreamFormatsRoundTripCorruptionAndZstdFM14|TestStreamDiskGuardAndBoundsFM15)$'
+    echo "OK: --stream-cpu gate PASS"
+    exit 0
+fi
+
 make -C "${REPO_ROOT}/engines/cpu" test
 
 # Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).

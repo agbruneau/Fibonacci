@@ -120,6 +120,8 @@ func dispatchComputeAction(ctx context.Context, cmd Command, stdout, stderr io.W
 		return runRange(runCtx, cmd.Range, false, stdout, stderr)
 	case ActionStride:
 		return runStride(runCtx, cmd.Stride, stdout, stderr)
+	case ActionStream:
+		return runStream(runCtx, cmd.Stream, stdout, stderr)
 	default:
 		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled (action=%d)", cmd.Action))
 		return protocol.MapWorkerExit(4, false, nil)

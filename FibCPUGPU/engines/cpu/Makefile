@@ -6,9 +6,10 @@ BUILD_DIR ?= ../../build
 EXE_EXT ?=
 TARGET := $(BUILD_DIR)/fibcpugpu-cpu$(EXE_EXT)
 
-SRCS := src/main.cpp src/takahashi_cpu.cpp src/range_l1tiled.cpp src/stride_qdelta.cpp
+SRCS := src/main.cpp src/takahashi_cpu.cpp src/range_l1tiled.cpp src/stride_qdelta.cpp src/stream_cpu.cpp
 OBJS := $(patsubst src/%.cpp,$(BUILD_DIR)/cpu_obj_wsl/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
+COMMON_HDRS := $(wildcard ../common/*.hpp) src/cpu_ops.hpp
 
 TEST_BIN_DIR := $(BUILD_DIR)/cpu_tests_wsl
 TESTS_NO_GMP := \
@@ -18,8 +19,10 @@ TESTS_NO_GMP := \
 TEST_GMP := $(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT)
 TEST_STRIDE := $(TEST_BIN_DIR)/test_stride_cache$(EXE_EXT)
 TEST_STRIDE_TSAN := $(TEST_BIN_DIR)/test_stride_cache_tsan$(EXE_EXT)
+TEST_SCI_STREAM := $(TEST_BIN_DIR)/test_sci_stream$(EXE_EXT)
+TEST_STREAM_FORMATS := $(TEST_BIN_DIR)/test_stream_formats$(EXE_EXT)
 
-.PHONY: all clean test test-no-gmp test-stride
+.PHONY: all clean test test-no-gmp test-stride test-stream
 
 all: $(TARGET)
 
@@ -47,6 +50,18 @@ $(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT): tests/test_protocol_cpu.cpp src/tak
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
+$(TEST_SCI_STREAM): tests/test_sci_stream.cpp src/stream_cpu.cpp $(COMMON_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/test_sci_stream.cpp src/stream_cpu.cpp -o $@ -lgmp $(LDFLAGS)
+
+$(TEST_STREAM_FORMATS): tests/test_stream_formats.cpp src/stream_cpu.cpp $(COMMON_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) tests/test_stream_formats.cpp src/stream_cpu.cpp -o $@ -lgmp $(LDFLAGS)
+
+test-stream: $(TEST_SCI_STREAM) $(TEST_STREAM_FORMATS)
+	$(TEST_SCI_STREAM)
+	$(TEST_STREAM_FORMATS)
+
 $(TEST_STRIDE): tests/test_stride_cache.cpp src/stride_qdelta.cpp src/range_l1tiled.cpp src/takahashi_cpu.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -o $@ -lgmp $(LDFLAGS)
@@ -64,7 +79,7 @@ test-no-gmp: $(TESTS_NO_GMP)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)
 
-test: $(TESTS_NO_GMP) $(TEST_GMP) test-stride
+test: $(TESTS_NO_GMP) $(TEST_GMP) test-stride test-stream
 	$(TEST_BIN_DIR)/test_common_arith$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
