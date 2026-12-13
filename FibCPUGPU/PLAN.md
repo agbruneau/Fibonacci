@@ -700,10 +700,10 @@ Tout retour arrière s'opère sans `git reset --hard` ni `force push` sur l'hist
 
 | Élément | Jalon | Coût CU | Statut | Preuve (`IA-R1` / `IA-R3`) | Commit SHA |
 |---|---|---:|---|---|---|
-| **`T01`** Socle Go `0-dep`, DAG progressif, portes qualité, CLI | `J0` | `0 CU` | `PENDING` | `check.ps1`, `check.sh`, `11/11` inv., `FM-01`–`FM-03` | — |
-| **`T02`** Formats `"FIBC"`/`"FIBS"`/`"FIBM"`, `39` premiers, `verify` | `J0` | `0 CU` | `PENDING` | `oracle_test`, `fibc_test`, `FM-05` | — |
-| **`T03`** `sysinfo`, gardes $\Theta(N^2)$/`FAT32`, IPC v3 (`--ipc-out`), `doctor` | `J0` | `0 CU` | `PENDING` | `sysinfo_test`, `protocol_test`, `FM-04`, `FM-06` | — |
-| **`GATE-J0`** Clôture socle Go & contrats | `J0` | `0 CU` | `PENDING` | `FM-01`–`FM-06` + revue `IA-R3` | — |
+| **`T01`** Socle Go `0-dep`, DAG progressif, portes qualité, CLI | `J0` | `0 CU` | `DONE` | `check.ps1`, `check.sh`, `11/11` inv., `FM-01`–`FM-03` | `3fc1dad` |
+| **`T02`** Formats `"FIBC"`/`"FIBS"`/`"FIBM"`, `39` premiers, `verify` | `J0` | `0 CU` | `DONE` | `oracle_test`, `fibc_test`, `FM-05` | `0104b20` |
+| **`T03`** `sysinfo`, gardes $\Theta(N^2)$/`FAT32`, IPC v3 (`--ipc-out`), `doctor` | `J0` | `0 CU` | `DONE` | `sysinfo_test`, `protocol_test`, `FM-04`, `FM-06` | `4e01440` |
+| **`GATE-J0`** Clôture socle Go & contrats | `J0` | `0 CU` | `DONE` | `FM-01`–`FM-06` + revue `IA-R3` (`90,9 %` Win / `90,3 %` WSL2) | `93925c7` |
 | **`T04`** `engines/common` (`10` hpp), `build-cpu.ps1`, `SB→KA→T3`, `L1-Tiled` | `J1` | `0 CU` | `PENDING` | `check-wsl.sh`, banc `1B >= 3 500 t/s`, `FM-07`, `FM-08` | — |
 | **`T05`** `stride` 4 régimes, `REV-14`, `ntt_cpu_3p64`, `FM-09` CLI | `J1` | `0 CU` | `PENDING` | `test_stride_cache`, `FM-09` (`step_ms`), `FM-10` | — |
 | **`T06`** `sci-stream` `P=1..34`, 3-hash, `"FIBS"`/`"FIBM"`, `stream` CPU | `J1` | `0 CU` | `PENDING` | `0/214 244` écarts, `FM-11`, `FM-14`, `FM-15` | — |

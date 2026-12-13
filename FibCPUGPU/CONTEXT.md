@@ -4,7 +4,7 @@ Index de contexte minimal (`IA-R5`) pointant vers [`PRD.md`](PRD.md), [`PLAN.md`
 
 ## État courant et jalons
 
-- **Jalon actif** : **`J0` (`T01`–`T03`)** — socle Go `1.26` stdlib `0-dep` progressif (`T01` → `10/11` en `T13`), `11` invariants mécanisés (`TestRepoInvariants`), CLI manuelle (`8` sous-commandes), codecs `"FIBC"`/`"FIBS"`/`"FIBM"` v1, oracle `39` `FORBIDDEN_PRIMES`, `sysinfo` & IPC `protocol_version = 3`.
+- **Jalon actif** : **`J1` (`T04`–`T07`, `GATE-J0` `DONE` à `93925c7`)** — socle Go `1.26` stdlib `0-dep` progressif (`T03` → `8/6` en `J0`, jusqu'à `10/11` en `T13`), `11` invariants mécanisés (`TestRepoInvariants`), CLI manuelle (`8` sous-commandes), codecs `"FIBC"`/`"FIBS"`/`"FIBM"` v1, oracle `39` `FORBIDDEN_PRIMES`, `sysinfo` & IPC `protocol_version = 3` ; prochain jalon : socle C++20 `engines/common/*.hpp` & `C5`.
 - **Défaut immuable** : `--target local` (`0 CU`, zéro code Colab sur `J0`–`J4`, `ZeroColabAndZeroCU`).
 - **ADR de référence** : [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (*Proposed* en `T01` → *Accepted* en `T15`, verrouillant `52` décisions `GM-*`).
 - **Parcours vérifiés** : [`contracts/feature_map.md`](contracts/feature_map.md) (`FM-01`–`FM-32` sur `build/fibcpugpu(.exe)`, zéro `go run`).
