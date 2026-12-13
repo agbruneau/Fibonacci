@@ -82,9 +82,9 @@ fi
 
 make -C "${REPO_ROOT}/engines/cpu" test
 
-step "0b. build-cuda-wsl.sh & engines/cuda test-stream (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
+step "0b. build-cuda-wsl.sh & engines/cuda test-stream + test-ntt (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
 bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
-make -C "${REPO_ROOT}/engines/cuda" test-stream
+make -C "${REPO_ROOT}/engines/cuda" test-stream test-ntt
 export FIBCPUGPU_REQUIRE_CUDA=1
 
 # Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).
