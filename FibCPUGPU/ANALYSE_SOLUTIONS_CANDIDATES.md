@@ -1,8 +1,8 @@
-# `FibAlgo` — Analyse des solutions candidates et architecture cible (`1B` à `100B`, `0 CU`)
+# `FibCPUGPU` — Analyse des solutions candidates et architecture cible (`1B` à `100B`, `0 CU`)
 
-> **Projet `FibAlgo`** · Synthèse d'architecture (`architect`) · Régime : **100 % local (`0 CU`, zéro Google Colab)** · Aligné sur les conventions du monorepo (`"FIBC"` v1, `sci` `O(1)` sans base 10, preuve *commit-then-challenge* `< 2 Ko`, orchestrateur Go `0` dépendance tierce, [`AGENTS.md`](../AGENTS.md)).
+> **Projet `FibCPUGPU`** · Synthèse d'architecture (`architect`) · Régime : **100 % local (`0 CU`, zéro Google Colab)** · Aligné sur les conventions du monorepo (`"FIBC"` v1, `sci` `O(1)` sans base 10, preuve *commit-then-challenge* `< 2 Ko`, orchestrateur Go `0` dépendance tierce, [`AGENTS.md`](../AGENTS.md)).
 >
-> **Dossiers techniques sources** : [Index `FibAlgo`](README.md) · [Dossier 01 — Infrastructure & baselines](dossiers/01-infrastructure-et-baselines.md) · [Dossier 02 — Algorithmes exacts `100B`](dossiers/02-algorithmes-exacts-100b.md) · [Dossier 03 — Listes contiguës & streaming](dossiers/03-listes-contigues-et-streaming.md) · [Analyse comparative du monorepo](../architecture/analyse-comparative-et-decision.md).
+> **Dossiers techniques sources** : [Index `FibCPUGPU`](README.md) · [Dossier 01 — Infrastructure & baselines](dossiers/01-infrastructure-et-baselines.md) · [Dossier 02 — Algorithmes exacts `100B`](dossiers/02-algorithmes-exacts-100b.md) · [Dossier 03 — Listes contiguës & streaming](dossiers/03-listes-contigues-et-streaming.md) · [Analyse comparative du monorepo](../architecture/analyse-comparative-et-decision.md).
 >
 > **Discipline épistémique** : toute grandeur **[MESURÉ]** provient d'une exécution directe sur cet hôte (`Core Ultra 9 275HX`, `63,38 Gio` DDR5, `RTX 5080 Laptop 15,92 Gio` GDDR7, Windows 11 + WSL2 Ubuntu 24.04) ou d'un relevé certifié du monorepo ; toute grandeur **[VÉRIFIÉ]** résulte d'une preuve par script arithmétique exact ou d'un audit du code source ; toute grandeur **[PROJETÉ]** est une estimation analytique ancrée sur ces mesures physiques.
 
@@ -10,7 +10,7 @@
 
 ## 1. Résumé exécutif et recommandation retenue
 
-**Verdict** : aucune des approches actuelles du monorepo (`FibCPU`, `FibGPU`, `FibPolyglotte`) ne franchit `100B` en local (`exit 4` systématique sur `FibCPU` à `146,7 Gio`, `cpu-flint` à `74,3–84,9 Gio` et `cuda-ntt` à `36,2 Gio` VRAM **[MESURÉ]**), et toutes exécutent les listes contiguës sur **1 seul cœur CPU**. L'architecture recommandée pour **`FibAlgo/`** combine trois briques complémentaires — **`C3 + C4 + C5`** — pilotées par un **orchestrateur Go `1.26+` stdlib sans dépendance tierce**, avec comme prérequis d'hôte `.wslconfig` (`memory=52GB`) sous WSL2 (ou une exécution hybride sur la RAM Windows native de `63,38 Gio`) :
+**Verdict** : aucune des approches actuelles du monorepo (`FibCPU`, `FibGPU`, `FibPolyglotte`) ne franchit `100B` en local (`exit 4` systématique sur `FibCPU` à `146,7 Gio`, `cpu-flint` à `74,3–84,9 Gio` et `cuda-ntt` à `36,2 Gio` VRAM **[MESURÉ]**), et toutes exécutent les listes contiguës sur **1 seul cœur CPU**. L'architecture recommandée pour **`FibCPUGPU/`** combine trois briques complémentaires — **`C3 + C4 + C5`** — pilotées par un **orchestrateur Go `1.26+` stdlib sans dépendance tierce**, avec comme prérequis d'hôte `.wslconfig` (`memory=52GB`) sous WSL2 (ou une exécution hybride sur la RAM Windows native de `63,38 Gio`) :
 
 1. **Calcul exact `50B` et `100B` en local (`C3`, `0 CU`)** : moteur hybride **CPU `64 Gio` DDR5 + GPU `RTX 5080 16 Gio` GDDR7** par **CRT séquentiel à 3 nombres premiers 64 bits** sur limbes naturels base $2^{64}$ (`0` dépaquetage 48 bits, **`>= 33,68` bits de marge CRT** **[VÉRIFIÉ]**). Sur le lien PCIe Gen 5 ×8 mesuré (`28,65 Go/s`, `asyncEngineCount = 1`, `14,69 Gio` VRAM libres → garde `13,51 Gio`), le mode **`C(i)` direct $N = 5\cdot 2^{28}$ (`10,4 Gio` VRAM, `28,8 Gio` RAM hôte)** exécute le pas final `50B → 100B` en **`8,22 s` [PROJETÉ]**, complété par **`C(ii-b)` (Karatsuba + $N = 5\cdot 2^{27}$, `12,0 Gio` VRAM double-tamponné, `8,65 s`)** pour les bus PCIe `< 23,6 Go/s` et **`C(iii)` (Bailey 4-step hors-VRAM, `<= 2,2 Gio` VRAM, `13,35 s`)** pour dépasser `250B+`.
 2. **Ordonnanceur algébrique de jalons (`C4`, `Milestone DAG`)** : sur `-list 1B,10B,50B,100B` (`13,9716 Go` exacts en 4 trames `"FIBC"` v1 **[VÉRIFIÉ]**), la chaîne **`1B → 5B → 10B → 50B → 100B`** combinant Doubling $2k$ et **Quintupling $P_{\text{hi}}$-partagé** économise **`-35,83 %` d'éléments NTT** (`-35,10 %` de papillons **[VÉRIFIÉ]**) face à 4 calculs indépendants, ramenant les 4 jalons exacts à **`14,05 s` calcul+PCIe** et **`~16–18 s` wall-to-wall** en page cache (**`~18–21 s`** en écriture durable `O_DIRECT+fsync`) **[PROJETÉ]**, tout en livrant $F(n-1)$ pour la preuve `< 2 Ko` à chaque jalon.
@@ -58,7 +58,7 @@ et le trafic mémoire naïf $3\times$ (`a += b` : 2 lectures + 1 écriture) vaut
 | **`50B`** | **`108,48 Eo`** (`94,09 Eio`) | `325,43 Eo` | `136,4 ans` | `12,45 ans` | `9,81 ans` | `1 605–2 046 ans` |
 | **`100B`** | **`433,90 Eo`** (`376,35 Eio`) | **`1,30 Zo`** (`1 301,7 Eo`) | `545,6 ans` *(ou `461,3 ans` @`89,4 Go/s`)* | `49,80 ans` | **`39,25 ans`** | **`6 422–8 184 ans`** |
 
-Même sans aucune écriture disque ni aucun accès DRAM ($5{,}424 \times 10^{19}$ additions 64 bits exécutées en cache L1d pur à $4{,}38 \times 10^{10}$ limbes/s **[MESURÉ]**), `0..100B` exact prendrait **`39,25 ans`**. `FibAlgo` doit donc verrouiller dès le CLI un **garde-fou $\Theta(N^2)$ (`exit 4`)** sur les listes exactes dépassant le budget disque/temps, et aiguiller vers `(P1)`, `(P2a)` ou `(P2b)` en $O(1)$.
+Même sans aucune écriture disque ni aucun accès DRAM ($5{,}424 \times 10^{19}$ additions 64 bits exécutées en cache L1d pur à $4{,}38 \times 10^{10}$ limbes/s **[MESURÉ]**), `0..100B` exact prendrait **`39,25 ans`**. `FibCPUGPU` doit donc verrouiller dès le CLI un **garde-fou $\Theta(N^2)$ (`exit 4`)** sur les listes exactes dépassant le budget disque/temps, et aiguiller vers `(P1)`, `(P2a)` ou `(P2b)` en $O(1)$.
 
 ---
 
@@ -246,39 +246,39 @@ Développé et micro-benchmarké réellement sur cet hôte ([Dossier 03](dossier
 
 ---
 
-## 6. Architecture cible recommandée pour `FibAlgo/` (`C3 + C4 + C5`)
+## 6. Architecture cible recommandée pour `FibCPUGPU/` (`C3 + C4 + C5`)
 
 ### 6.1 Topologie logicielle et répartition des langages
 
 ```mermaid
 flowchart TD
-    CLI["Orchestrateur CLI Go 1.26+ (0-dep stdlib)\nfibalgo calc | list | range | stride | stream | verify"]
+    CLI["Orchestrateur CLI Go 1.26+ (0-dep stdlib)\nfibcpugpu calc | list | range | stride | stream | verify"]
     CLI --> GUARD["Garde-fous pré-vol (exit 4)\nMur Θ(N²) + VRAM 13,51 Gio + RAM + NVMe C: + 0 CU"]
     GUARD --> PLAN["Planificateur C4 (Milestone DAG)\nTrie binaire + Doubling + Tripling + Quintupling P_hi + liveness"]
-    PLAN -->|"JSONL v2 + shm/pipe pinné"| WGPU["Worker natif fibalgo-cuda (C++20 + CUDA 13.0 sm_120)\nC3 : NTT 3×64b C(i)/C(ii-b)/C(iii) + Garner 192b BMI2/ADX\nC5 Mode 3 GPU : BlockAdd + Warp-Coalesced Leapfrog Q^32 + BF256"]
-    PLAN -->|"JSONL v2 (CPU <= 200M, branches DAG, secours)"| WCPU["Worker natif fibalgo-cpu (Rust 1.99 ou C17 AVX2/BMI2)\nC2 : NTT 4-step 3×64b DDR5\nC5 Mode 1/2/3 CPU : L1-Tiled S=1024 K=256 + Q^Δ + AVX2 stream"]
+    PLAN -->|"JSONL v2 + shm/pipe pinné"| WGPU["Worker natif fibcpugpu-cuda (C++20 + CUDA 13.0 sm_120)\nC3 : NTT 3×64b C(i)/C(ii-b)/C(iii) + Garner 192b BMI2/ADX\nC5 Mode 3 GPU : BlockAdd + Warp-Coalesced Leapfrog Q^32 + BF256"]
+    PLAN -->|"JSONL v2 (CPU <= 200M, branches DAG, secours)"| WCPU["Worker natif fibcpugpu-cpu (Rust 1.99 ou C17 AVX2/BMI2)\nC2 : NTT 4-step 3×64b DDR5\nC5 Mode 1/2/3 CPU : L1-Tiled S=1024 K=256 + Q^Δ + AVX2 stream"]
     WGPU --> VER["Oracle Go commit-then-challenge (< 2 Ko)\n8 premiers [2^62, 2^63) hors ForbiddenPrimes + SHA-256 + sci O(1)"]
     WCPU --> VER
     VER --> OUT["Sorties canoniques\nFIBC v1 | sci O(1) | sci-bin | mod-stream | digest JSON"]
 ```
 
-| Composant `FibAlgo/` | Langage retenu | Justification technique (coût de frontière maîtrisé) |
+| Composant `FibCPUGPU/` | Langage retenu | Justification technique (coût de frontière maîtrisé) |
 |---|---|---|
 | **Orchestrateur CLI, `Milestone DAG`, garde-fous, protocole `"FIBC"` v1, oracle `< 2 Ko`** | **Go `1.26+` stdlib (`0` dép.)** *(hôte vérifié : `1.27.4` Win / `1.27.0` WSL2)* | Alignement intégral avec `FibCPU`, `FibGPU`, `tests/` et `cockpit/` ; binaire statique instantané Win + Linux ; `ZeroThirdPartyDeps` mécanique. |
-| **Worker GPU hybride `fibalgo-cuda` (`C3` + `C5` Mode 3 GPU)** | **C++20 / CUDA `13.0` (`sm_120`)** *(incluant l'étage CPU Garner 192b / Takahashi BMI2-ADX dans le même binaire)* | Seule chaîne native Blackwell `sm_120` + PTX `mul.hi.u64`/`add.cc`. Intégrer l'étage hôte Garner/Takahashi directement en C++20/AVX2-BMI2 dans `fibalgo-cuda` **supprime une 3e frontière FFI** (Rust↔CUDA) sur l'anneau pinné `256 Mio`. |
-| **Worker CPU pur `fibalgo-cpu` (`C2` secours + `C5` Mode 1 `L1-Tiled` / Mode 2 / Mode 3 AVX2)** | **Rust `1.99.1` (`rayon`, `std::arch::x86_64`) ou C17 + OpenMP** | Zéro GC, contrôle strict du layout `<= 28,8 Gio`, tuilage L1d `S = 1 024`, work-stealing 8P+16E. Rust offre la sûreté mémoire sur les tranches parallèles ; C17 offre une compilation directe avec `gcc 13.3.0` et partage d'en-têtes avec `fibalgo-cuda` (arbitrage figé en `J0`). |
+| **Worker GPU hybride `fibcpugpu-cuda` (`C3` + `C5` Mode 3 GPU)** | **C++20 / CUDA `13.0` (`sm_120`)** *(incluant l'étage CPU Garner 192b / Takahashi BMI2-ADX dans le même binaire)* | Seule chaîne native Blackwell `sm_120` + PTX `mul.hi.u64`/`add.cc`. Intégrer l'étage hôte Garner/Takahashi directement en C++20/AVX2-BMI2 dans `fibcpugpu-cuda` **supprime une 3e frontière FFI** (Rust↔CUDA) sur l'anneau pinné `256 Mio`. |
+| **Worker CPU pur `fibcpugpu-cpu` (`C2` secours + `C5` Mode 1 `L1-Tiled` / Mode 2 / Mode 3 AVX2)** | **Rust `1.99.1` (`rayon`, `std::arch::x86_64`) ou C17 + OpenMP** | Zéro GC, contrôle strict du layout `<= 28,8 Gio`, tuilage L1d `S = 1 024`, work-stealing 8P+16E. Rust offre la sûreté mémoire sur les tranches parallèles ; C17 offre une compilation directe avec `gcc 13.3.0` et partage d'en-têtes avec `fibcpugpu-cuda` (arbitrage figé en `J0`). |
 | **FLINT `3.6.0` / Mojo `1.1.0`** | **Hors chemin critique** | FLINT reste oracle croisé `<= 50B` via `FibGPU` existant ; Mojo (`1.1.0` WSL) n'apporte ni PTX Blackwell ni gain sur BMI2/ADX et n'est pas retenu. |
 
 ### 6.2 Prérequis hôte WSL2 / Windows et contrat CLI unifié
 
 - **Prérequis mémoire hôte (`J0`)** : sous WSL2, créer `%USERPROFILE%\.wslconfig` avec `[wsl2] memory=52GB` et `swap=8GB` (libère `~52 Gio` en WSL2 face au pic de `28,8 Gio`, en préservant `~11 Gio` pour Windows). Alternative sans WSL2 : orchestrateur et tampons RAM en Windows natif (`63,38 Gio`) + worker CUDA compilé Windows (`nvcc` MSVC). **Interdiction stricte** d'écrire des trames ou scratchs sur `G:` (montage virtuel Google Drive FAT32).
-- **Contrat CLI `fibalgo` (strictement `0 CU`, zéro base 10)** :
-  - `fibalgo calc -n 100B [--format bin|sci|none] [--precision 1..34] [--engine auto|cuda-3p64|cuda-bailey|cpu-3p64] [-o out.fibc]`
-  - `fibalgo list --indices 1B,10B,50B,100B [--dag] [--format bin|sci|none] [-o dir_or_file]`
-  - `fibalgo range --from A --to B [--format bin|sci|none] [--tile-k 256] [--allow-disk-gb N]`
-  - `fibalgo stride --to N --step Δ [--format bin|sci|none]`
-  - `fibalgo stream --to 100B --mode mod|sci [--mod 2^64|1e9+7|2^61-1|crt2x32] [--precision 1..34] [--format none|digest|sci-bin|sci|mod] [--zstd] [--allow-disk-gb N]`
-  - `fibalgo verify <file.fibc>` (vérification streaming `O(1)` RAM : en-tête `"FIBC"` v1, `SHA-256`, `sci` `O(1)`, 8 premiers indépendants).
+- **Contrat CLI `fibcpugpu` (strictement `0 CU`, zéro base 10)** :
+  - `fibcpugpu calc -n 100B [--format bin|sci|none] [--precision 1..34] [--engine auto|cuda-3p64|cuda-bailey|cpu-3p64] [-o out.fibc]`
+  - `fibcpugpu list --indices 1B,10B,50B,100B [--dag] [--format bin|sci|none] [-o dir_or_file]`
+  - `fibcpugpu range --from A --to B [--format bin|sci|none] [--tile-k 256] [--allow-disk-gb N]`
+  - `fibcpugpu stride --to N --step Δ [--format bin|sci|none]`
+  - `fibcpugpu stream --to 100B --mode mod|sci [--mod 2^64|1e9+7|2^61-1|crt2x32] [--precision 1..34] [--format none|digest|sci-bin|sci|mod] [--zstd] [--allow-disk-gb N]`
+  - `fibcpugpu verify <file.fibc>` (vérification streaming `O(1)` RAM : en-tête `"FIBC"` v1, `SHA-256`, `sci` `O(1)`, 8 premiers indépendants).
 - **Garde-fous et codes de sortie harmonisés** (`0` ok, `2` usage / drapeau Colab inexistant, `3` échec preuve/format, `4` garde RAM/VRAM/disque/$\Theta(N^2)$, `5` timeout/signal) :
   - Garde $\Theta(N^2)$ : tout `range`/`stride`/`stream` écrivant sur disque vérifie `volume_estime <= min(--allow-disk-gb, 0.85 * disk_free)` avant toute allocation ;
   - `--zstd` activé uniquement sur `sci-ASCII` (`3,40×`), refusé avec avertissement sur `bin`/`mod`/`sci-bin` (`1,0000×`) sauf `--force-zstd` ;
@@ -286,8 +286,8 @@ flowchart TD
 
 ### 6.3 Intégration future dans `tests/` et `cockpit/`
 
-- **Suite consolidée [`tests/`](../tests/README.md)** : déclarer `fibalgo` comme nouvelle cible boîte noire dans `./runner` (0 dépendance tierce, `0 CU` strict) validant (1) la parité SHA-256 `"FIBC"` v1 bit-à-bit contre `FibCPU`/`FibGPU` sur `1M..10B` (`standard`, `high`, `extreme`), (2) un nouveau palier opt-in `--tier ultra` (`50B` et `100B` vérifiés par preuve `< 2 Ko` + `fibalgo verify`), et (3) les tests négatifs de garde $\Theta(N^2)$ (`exit 4`) et de parité XOR `0..1B` CPU $\equiv$ GPU.
-- **Web Cockpit [`cockpit/`](../cockpit/README.md)** : exposer `FibAlgo` comme 4e moteur local derrière la boucle `127.0.0.1` authentifiée par `X-Cockpit-Token` (`SEC-CU-01` `0 CU` par défaut, `os.Root` strict, zéro accès `G:`), en affichant le plan `Milestone DAG` et la télémétrie des 3 étages dans les vues existantes sans enfreindre [`AGENTS.md`](../AGENTS.md) (**Black Dark Blueprint** WCAG AA/AAA, `@layer` CSS, zéro style inline JSX, zéro CDN hors ligne).
+- **Suite consolidée [`tests/`](../tests/README.md)** : déclarer `fibcpugpu` comme nouvelle cible boîte noire dans `./runner` (0 dépendance tierce, `0 CU` strict) validant (1) la parité SHA-256 `"FIBC"` v1 bit-à-bit contre `FibCPU`/`FibGPU` sur `1M..10B` (`standard`, `high`, `extreme`), (2) un nouveau palier opt-in `--tier ultra` (`50B` et `100B` vérifiés par preuve `< 2 Ko` + `fibcpugpu verify`), et (3) les tests négatifs de garde $\Theta(N^2)$ (`exit 4`) et de parité XOR `0..1B` CPU $\equiv$ GPU.
+- **Web Cockpit [`cockpit/`](../cockpit/README.md)** : exposer `FibCPUGPU` comme 4e moteur local derrière la boucle `127.0.0.1` authentifiée par `X-Cockpit-Token` (`SEC-CU-01` `0 CU` par défaut, `os.Root` strict, zéro accès `G:`), en affichant le plan `Milestone DAG` et la télémétrie des 3 étages dans les vues existantes sans enfreindre [`AGENTS.md`](../AGENTS.md) (**Black Dark Blueprint** WCAG AA/AAA, `@layer` CSS, zéro style inline JSX, zéro CDN hors ligne).
 
 ---
 
@@ -297,11 +297,11 @@ flowchart TD
 
 | Jalon | Contenu livrable | Critère d'acceptation vérifiable (preuve réelle) |
 |---|---|---|
-| **`J0` — Socle & prérequis hôte** | Config `.wslconfig` (`memory=52GB`), squelette Go `1.26+` `0-dep` (`FibAlgo/cmd`, `internal/{fibc,dag,oracle,guard}`), liste blanche d'imports `arch_test.go`, garde $\Theta(N^2)$ et espace disque `C:`, décision finale Rust vs C17 pour `fibalgo-cpu`. | `go test -race ./...`, `go vet`, couverture Go `>= 90 %`, `0` dép. tierce, `exit 4` prouvé sur `range 0..1B -format bin` sans opt-in, `FreeRAM WSL2 >= 50 Gio`. |
-| **`J1` — Moteur `C5` (Listes `[A..B]` & `0..100B` $O(1)$)** | `L1-Tiled Limb-Stripe` (`S = 1 024, K = 256`, anneau ordonné `2P`), `BlockAdd` + `Warp-Coalesced Matrix Leapfrog Q^32` CUDA, `sci-stream` (`u128` `P<=18`, `u192` + `BigFloat<4>` + garde d'intervalle + `BigFloat<8>` `P<=34`), repli CPU 24T AVX2. | Parité bit-à-bit `fibalgo range 1M..1M+2000` vs `FibCPU`, `>= 3 500 t/s` à `1B` (`L1-Tiled` 24T), concordance XOR CPU $\equiv$ GPU sur `0..100B` en `< 50 ms` (`mod 2^64`) et `< 600 ms` (`sci u192`), `0` écart `sci P=34` sur `100k` cas aléatoires et cas limites TMD. |
+| **`J0` — Socle & prérequis hôte** | Config `.wslconfig` (`memory=52GB`), squelette Go `1.26+` `0-dep` (`FibCPUGPU/cmd`, `internal/{fibc,dag,oracle,guard}`), liste blanche d'imports `arch_test.go`, garde $\Theta(N^2)$ et espace disque `C:`, décision finale Rust vs C17 pour `fibcpugpu-cpu`. | `go test -race ./...`, `go vet`, couverture Go `>= 90 %`, `0` dép. tierce, `exit 4` prouvé sur `range 0..1B -format bin` sans opt-in, `FreeRAM WSL2 >= 50 Gio`. |
+| **`J1` — Moteur `C5` (Listes `[A..B]` & `0..100B` $O(1)$)** | `L1-Tiled Limb-Stripe` (`S = 1 024, K = 256`, anneau ordonné `2P`), `BlockAdd` + `Warp-Coalesced Matrix Leapfrog Q^32` CUDA, `sci-stream` (`u128` `P<=18`, `u192` + `BigFloat<4>` + garde d'intervalle + `BigFloat<8>` `P<=34`), repli CPU 24T AVX2. | Parité bit-à-bit `fibcpugpu range 1M..1M+2000` vs `FibCPU`, `>= 3 500 t/s` à `1B` (`L1-Tiled` 24T), concordance XOR CPU $\equiv$ GPU sur `0..100B` en `< 50 ms` (`mod 2^64`) et `< 600 ms` (`sci u192`), `0` écart `sci P=34` sur `100k` cas aléatoires et cas limites TMD. |
 | **`J2` — Moteur `C3` (Exact `1B..100B` local)** | Noyaux CUDA 13.0 3×64b ($p_1, p_2, p_3$, radices `{2,3,5}`), modes `C(i)` ($5\cdot 2^{28}$, `10,4 Gio`) et `C(ii-b)` (Karatsuba $5\cdot 2^{27}$, `12,0 Gio`), pipeline asynchrone 3 étages + Garner 192b BMI2/ADX *in-place* + fusion Takahashi + `SHA-NI`, plus repli CPU `C2` (`<= 31 Gio`). | Parité SHA-256 `"FIBC"` v1 bit-à-bit contre `FibCPU`/`FibGPU` sur `1M..10B` ; exécution réussie de **`F(50B)`** et **`F(100B)`** en local (`0 CU`), pic VRAM `< 13,51 Gio`, pic RAM `< 32 Gio`, preuve `PROOF < 2 Ko` (`8` premiers + Cassini + Doubling) `PASS`. |
 | **`J3` — Ordonnanceur `C4`, Mode 2 et `C(iii)` Bailey** | `Milestone DAG` complet (Doubling, Tripling $3k$, Quintupling $P_{\text{hi}}$-partagé, trie binaire, *liveness*, work-stealing `<= 200M`), Mode 2 checkpoints stridés $Q^\Delta$, repli `C(iii)` Bailey 4-step hors-VRAM (`<= 2,2 Gio` VRAM). | Exécution complète `-list 1B,10B,50B,100B` (`13 971 618 624 o`, `4/4` preuves `< 2 Ko` `PASS`) avec gain mur mesuré `>= 25 %` vs 4 calculs indépendants ; validation `C(iii)` sur `50B`/`100B` sous budget VRAM forcé `<= 2,5 Gio`. |
-| **`J4` — Intégration monorepo `tests/` + `cockpit/`** | Branchement cible `fibalgo` dans `tests/` (`standard`, `high`, `extreme`, `--tier ultra` opt-in), exposition dans `cockpit/` (conforme `AGENTS.md`), campagne `benchstat` ABBA et audit sécurité/qualité. | Suite consolidée `tests/` verte (`0 CU`), tests Vitest + Playwright `cockpit/` verts, `0` suppression de lint (`nolint`, `@ts-ignore`), `0` fuite mémoire/VRAM. |
+| **`J4` — Intégration monorepo `tests/` + `cockpit/`** | Branchement cible `fibcpugpu` dans `tests/` (`standard`, `high`, `extreme`, `--tier ultra` opt-in), exposition dans `cockpit/` (conforme `AGENTS.md`), campagne `benchstat` ABBA et audit sécurité/qualité. | Suite consolidée `tests/` verte (`0 CU`), tests Vitest + Playwright `cockpit/` verts, `0` suppression de lint (`nolint`, `@ts-ignore`), `0` fuite mémoire/VRAM. |
 
 ### 7.2 Risques techniques et mitigations
 
@@ -312,10 +312,10 @@ flowchart TD
 | **Saturation NVMe `C:` (`553,6 Go` / `515,6 Gio` libres) ou écriture sur `G:`** | Échec disque ou effondrement I/O (Google Drive FAT32) | Moyenne | Garde-fou pré-vol `0,85 × free`, mode `-format none`/digest par défaut pour `0..100B`, rejet explicite des systèmes de fichiers réseau/FAT32 (`G:`). |
 | **Dérive d'arrondi TMD en `sci-stream` (`precision = 34`)** | Écart de 1 ULP sur 1 terme parmi `100B` | Faible avec `u192` | Promotion automatique `u192` + `BigFloat<4>` dès `P > 18`, borne d'intervalle systématique et départage exact `BigFloat<8>` (512 bits). |
 | **Erreur de prédiction `bitlen` en streaming `SHA-256` (`100B`)** | En-tête `"FIBC"` v1 invalide | Quasi nulle (`0,900766`) | Recalcul/contrôle exact du limbe de tête avant `COMMIT` ; en cas d'écart, invalidation du fichier temporaire et `exit 3` (zéro artefact corrompu). |
-| **Contagion du monorepo ou régression `0 CU`** | Rupture des invariants existants | Faible | Isolation stricte dans `FibAlgo/`, tests `MonorepoIsolation`, `ZeroThirdPartyDeps` et `ErrColabForbidden` calqués sur `FibGPU/` et `tests/`. |
+| **Contagion du monorepo ou régression `0 CU`** | Rupture des invariants existants | Faible | Isolation stricte dans `FibCPUGPU/`, tests `MonorepoIsolation`, `ZeroThirdPartyDeps` et `ErrColabForbidden` calqués sur `FibGPU/` et `tests/`. |
 
 ### 7.3 Portes de qualité mécaniques (non négociables)
 
 1. **Exactitude non tautologique** : parité SHA-256 `"FIBC"` v1 bit-à-bit avec `FibCPU` et `FibGPU` sur `1M..10B` ; à `50B` et `100B`, preuve *commit-then-challenge* `< 2 Ko` (`8` premiers aléatoires dans $[2^{62}, 2^{63})$ hors `ForbiddenPrimes`, identité de Cassini + auto-vérification Doubling/Quintupling) ; en Mode 3 `0..100B`, concordance bit-à-bit des digests XOR entre CPU AVX2 et GPU CUDA.
 2. **Hygiène d'ingénierie** : `0` dépendance Go tierce dans l'orchestrateur, couverture Go `>= 90 %`, `go vet` / `golangci-lint` / `clippy` / `-Wall -Wextra -Werror` à zéro avertissement, **zéro** commentaire-alibi ni suppression de lint (`nolint`, `nosec`, `@ts-ignore`, `eslint-disable`), **zéro** conversion base 10 résiduelle.
-3. **Invariant `0 CU` absolu** : aucun chemin de code vers Google Colab dans `FibAlgo/` ; toute la validation `1B..100B` s'exécute 100 % sur l'hôte local.
+3. **Invariant `0 CU` absolu** : aucun chemin de code vers Google Colab dans `FibCPUGPU/` ; toute la validation `1B..100B` s'exécute 100 % sur l'hôte local.

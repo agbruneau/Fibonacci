@@ -1,6 +1,6 @@
 # Dossier 05 — PoC-3 (CUDA `sm_120` NTT 3×64 bits radix-5), PoC-4 (`Milestone DAG` Go) et décisions `GM-EXACT-01..12`
 
-> **Auteur** : `algo-exact` · **Portée** : preuves de concept compilées et exécutées en local (`0 CU`) sur `NVIDIA GeForce RTX 5080 Laptop GPU` (`sm_120`, CUDA `13.0.88`, `14,69 Gio` VRAM libres / `15,92 Gio` totaux) et `Go 1.27.4` stdlib `0-dep`, tranchant définitivement les branches `GM-EXACT-01` à `GM-EXACT-12` pour [`FibAlgo/PRD.md`](../PRD.md).
+> **Auteur** : `algo-exact` · **Portée** : preuves de concept compilées et exécutées en local (`0 CU`) sur `NVIDIA GeForce RTX 5080 Laptop GPU` (`sm_120`, CUDA `13.0.88`, `14,69 Gio` VRAM libres / `15,92 Gio` totaux) et `Go 1.27.4` stdlib `0-dep`, tranchant définitivement les branches `GM-EXACT-01` à `GM-EXACT-12` pour [`FibCPUGPU/PRD.md`](../PRD.md).
 >
 > **Étiquetage épistémique strict** : `[MESURÉ]` (mesures infrastructure de [`01-infrastructure-et-baselines.md`](01-infrastructure-et-baselines.md)), `[MESURÉ PoC]` (exécutions réelles PoC-3/PoC-4 sur cet hôte), `[VÉRIFIÉ]` (prouvé par oracle mathématique `GMP mpn_sqr` / `math/big` / `ProbablyPrime(0)` ou lu dans le code source), `[PROJETÉ]` (extrapolation analytique ancrée sur les débits `[MESURÉ PoC]` et `[MESURÉ]`).
 
@@ -87,7 +87,7 @@ En injectant les temps GPU **directement mesurés** à `5·2^26`, `5·2^27` et `
 - `10,8 <= V_budget < 12,5 Gio` → **`C(i)`** (`5,78 s`) ;
 - `V_budget < 10,8 Gio` ou $n > 100\text{B}$ → **`C(iii)` Bailey** (`13,00 s` à `100B`, extensible `250B+`).
 
-**Tableau consolidé `Milestone DAG` recalibré sur PoC-3 (`fibalgo list 1B,10B,50B,100B`)** **[PROJETÉ]** :
+**Tableau consolidé `Milestone DAG` recalibré sur PoC-3 (`fibcpugpu list 1B,10B,50B,100B`)** **[PROJETÉ]** :
 
 | Étape du DAG | Mode VRAM | $T_{\text{étape}}$ (`C(ii-b)`) | Cumul `0 → jalon` | $T_{\text{étape}}$ (`C(i)`) |
 |---|---|---:|---:|---:|
@@ -155,7 +155,7 @@ Toutes les décisions suivantes sont **définitives** (aucune alternative laiss�
 | **`GM-EXACT-08`** | **Restitution d'ordre & doublons en `list`** : voir § 3.1 ci-dessous (`--format none`/`sci` toujours en ordre exact ; `--format bin` `-o` seekable via offsets Binet + `pwrite` ; `stdout` non seekable limité à monotone ou spool `<= 256 Mio`, sinon `exit 2`). | Zéro réordonnancement silencieux, zéro OOM sur pipe non seekable, zéro recalcul sur doublons. |
 | **`GM-EXACT-09`** | **Protocole IPC JSONL `protocol_version = 3` multi-jalons** : machine à états stricte `INIT` → (`COMMIT_ITEM` → `CHALLENGE_ITEM` → `PROOF_ITEM`)* → `DONE` (`< 2 048 o`/ligne, mesuré `1 063 o`/jalon). Voir § 3.2. | Étend proprement `FibGPU` v2 (monojalon) aux DAG multi-jalons sans rompre la borne `< 2 Ko` ni la non-tautologie. |
 | **`GM-EXACT-10`** | **Table exacte des `39` `FORBIDDEN_PRIMES`** : `36` `FibGPU` (incluant déjà $p_1$ en `[0]`) + $p_2$ `[36]` + $p_3$ `[37]` + $10^9+7$ `[38]` (`mod-stream` `C5`). Voir § 3.3. | `[VÉRIFIÉ]` : 39/39 premiers exacts et deux à deux distincts (évite le doublon silencieux de $p_1$ dans `36 + 3`). |
-| **`GM-EXACT-11`** | **Garde limbe de tête pré-`COMMIT` & atomicité post-`PROOF`** : vérification du limbe de tête normalisé contre `bitlen` Binet avant `COMMIT_ITEM` (`exit 3` sur divergence) ; écriture dans `<dir>/.fibalgo-<pid>-<rand>.tmp` puis `rename()` + `fsync(parent_dir)` **uniquement après** `PROOF_ITEM` validé pour tous les jalons. | Empêche l'exposition de tout fichier `.fibc` corrompu ou tronqué (jusqu'à `13,97 Go`), y compris sous `SIGINT`/timeout. |
+| **`GM-EXACT-11`** | **Garde limbe de tête pré-`COMMIT` & atomicité post-`PROOF`** : vérification du limbe de tête normalisé contre `bitlen` Binet avant `COMMIT_ITEM` (`exit 3` sur divergence) ; écriture dans `<dir>/.fibcpugpu-<pid>-<rand>.tmp` puis `rename()` + `fsync(parent_dir)` **uniquement après** `PROOF_ITEM` validé pour tous les jalons. | Empêche l'exposition de tout fichier `.fibc` corrompu ou tronqué (jusqu'à `13,97 Go`), y compris sous `SIGINT`/timeout. |
 | **`GM-EXACT-12`** | **Budget consolidé `PRD.md`** : `1B..100B` exacts (`13,9716 Go`) en **`8,53 s` calcul+PCIe** (`10,94 s` en `"spill-odirect"` `posix_fallocate` / `12,27 s` fichier neuf, `~11–15 s` wall en mode RAM), `0 CU`, `12,0 Gio` VRAM (`< 13,51 Gio`), `28,80 Gio` RAM (`20,72 Gio` en `"spill-odirect"`), probabilité d'erreur non détectée $P_{\text{miss}} \le 1{,}60 \times 10^{-72}$ par jalon. | 100 % ancré sur PoC-2/PoC-3/PoC-4 et mesures matérielles réelles. |
 
 ---
@@ -164,7 +164,7 @@ Toutes les décisions suivantes sont **définitives** (aucune alternative laiss�
 
 1. **`--format none` et `--format sci`** : les sorties sont de taille $O(1)$ par jalon (`< 128 o`). Le moteur exécute le DAG en ordre topologique optimal, conserve les métadonnées/chaînes `sci` des jalons uniques en mémoire (`O(|UniqueSorted|)`), puis restitue la sortie strictement dans l'ordre `Requested[0..m-1]` (chaque doublon est ré-émis à partir du résultat en cache sans recalcul).
 2. **`--format bin` (`"FIBC"` v1 multi-trames) vers fichier seekable (`-o <chemin>`)** :
-   - Avant le calcul, l'orchestrateur pré-calcule par Binet `120` décimales (exact pour tout $n \le 10^{12}$, vérifié contre le limbe de tête avant `COMMIT_ITEM`) la taille exacte `24 + 8·L(n_j)` de chaque slot demandé `j = 0..m-1`, puis l'offset cumulé `off[j]` dans le fichier temporaire `<dir>/.fibalgo-<pid>-<rand>.tmp` (`ftruncate` ou `fallocate` pré-alloué).
+   - Avant le calcul, l'orchestrateur pré-calcule par Binet `120` décimales (exact pour tout $n \le 10^{12}$, vérifié contre le limbe de tête avant `COMMIT_ITEM`) la taille exacte `24 + 8·L(n_j)` de chaque slot demandé `j = 0..m-1`, puis l'offset cumulé `off[j]` dans le fichier temporaire `<dir>/.fibcpugpu-<pid>-<rand>.tmp` (`ftruncate` ou `fallocate` pré-alloué).
    - Dès qu'un jalon unique `u` est produit, sa trame est écrite via `pwrite` à tous les offsets `off[j]` tels que `OrderMap[j] == u` (si un indice apparaît plusieurs fois, la première occurrence est écrite en flux pendant $p_3$ puis copiée via `copy_file_range` / lecture-écriture séquentielle vers les slots dupliqués). Pic RAM additionnel : **`O(1)`**.
 3. **`--format bin` vers `stdout` non seekable (pipe)** :
    - Si `Requested` est **monotone non décroissant** (ex. `1B,10B,50B,100B`, éventuellement avec doublons consécutifs `1000,1000,5000`), le DAG émet en streaming direct dans l'ordre croissant (doublons consécutifs ré-émis avant libération du tampon).
@@ -209,23 +209,23 @@ stateDiagram-v2
 
 ### 3.3 Table normative et vérifiée des `39` `FORBIDDEN_PRIMES` (`GM-EXACT-10`) **[VÉRIFIÉ]**
 
-**Découverte de déduplication** : $p_1 = 2^{64}-2^{32}+1$ (`18446744069414584321`) figure déjà à l'indice `[0]` des `36` `FORBIDDEN_PRIMES` de `FibGPU` ([`FibGPU/engines/cuda/include/protocol.hpp`](../../FibGPU/engines/cuda/include/protocol.hpp#L16-L53)). L'union stricte `FORBIDDEN_FIBGPU ∪ {p1, p2, p3}` ne compte donc que `38` premiers distincts. Pour obtenir **`39` premiers strictement distincts** couvrant l'intégralité des moteurs de `FibAlgo` par défense en profondeur, la table inclut en `[38]` le premier canonique `1000000007` ($10^9+7$) du moteur `C5` `mod-stream`. Tous les `39` éléments sont vérifiés premiers exacts (`big.Int.ProbablyPrime(0)`) et deux à deux distincts par PoC-4 :
+**Découverte de déduplication** : $p_1 = 2^{64}-2^{32}+1$ (`18446744069414584321`) figure déjà à l'indice `[0]` des `36` `FORBIDDEN_PRIMES` de `FibGPU` ([`FibGPU/engines/cuda/include/protocol.hpp`](../../FibGPU/engines/cuda/include/protocol.hpp#L16-L53)). L'union stricte `FORBIDDEN_FIBGPU ∪ {p1, p2, p3}` ne compte donc que `38` premiers distincts. Pour obtenir **`39` premiers strictement distincts** couvrant l'intégralité des moteurs de `FibCPUGPU` par défense en profondeur, la table inclut en `[38]` le premier canonique `1000000007` ($10^9+7$) du moteur `C5` `mod-stream`. Tous les `39` éléments sont vérifiés premiers exacts (`big.Int.ProbablyPrime(0)`) et deux à deux distincts par PoC-4 :
 
 | Indice | Valeur décimale exacte | Origine / rôle interne |
 |---:|---:|---|
-| `[0]` | `18446744069414584321` | $p_1 = 2^{64} - 2^{32} + 1$ — Goldilocks (`FibGPU` + `FibAlgo` `cuda-3p64`) |
+| `[0]` | `18446744069414584321` | $p_1 = 2^{64} - 2^{32} + 1$ — Goldilocks (`FibGPU` + `FibCPUGPU` `cuda-3p64`) |
 | `[1]` | `18446744056529682433` | $P_2^{\text{old}} = 2^{64} - 2^{34} + 1$ (`FibGPU` `cuda-ntt`) |
 | `[2]` | `2305843009213693951` | $p_{\text{int}} = 2^{61} - 1$ (auto-contrôle `step_check_ok` + `C5` `mod-stream`) |
 | `[3..13]` | `6597069766657`, `39582418599937`, `46179488366593`, `50577534877697`, `79164837199873`, `96757023244289`, `171523813933057`, `215504279044097`, `217703302299649`, `255086697644033`, `263882790666241` | FLINT `fft_small` (1–11 sur 33) |
 | `[14..24]` | `310062279032833`, `321057395310593`, `340848604610561`, `409018325532673`, `420013441810433`, `435406604599297`, `448600744132609`, `474989023199233`, `505775348776961`, `560750930165761`, `600333348765697` | FLINT `fft_small` (12–22 sur 33) |
 | `[25..35]` | `659706976665601`, `699289395265537`, `815837627809793`, `837827860365313`, `864216139431937`, `868614185943041`, `910395627798529`, `1013749720809473`, `1022545813831681`, `1086317488242689`, `1108307720798209` | FLINT `fft_small` (23–33 sur 33) |
-| `[36]` | `18446742974197923841` | $p_2 = 2^{64} - 2^{40} + 1$ — Solinas pur (`FibAlgo` `cuda-3p64`) |
-| `[37]` | `18446743038622433281` | $p_3 = 2^{64} - 241\cdot 2^{32} + 1$ — pseudo-Solinas (`FibAlgo` `cuda-3p64`) |
-| `[38]` | `1000000007` | $p_{\text{stream}} = 10^9 + 7$ (`FibAlgo` `C5` `mod-stream`) |
+| `[36]` | `18446742974197923841` | $p_2 = 2^{64} - 2^{40} + 1$ — Solinas pur (`FibCPUGPU` `cuda-3p64`) |
+| `[37]` | `18446743038622433281` | $p_3 = 2^{64} - 241\cdot 2^{32} + 1$ — pseudo-Solinas (`FibCPUGPU` `cuda-3p64`) |
+| `[38]` | `1000000007` | $p_{\text{stream}} = 10^9 + 7$ (`FibCPUGPU` `C5` `mod-stream`) |
 
 ---
 
 ### 3.4 Garde pré-`COMMIT` et atomicité des exports `"FIBC"` v1 (`GM-EXACT-11`)
 
-1. **Streaming LSW-first + contrôle de tête pré-`COMMIT`** : durant la passe $p_3$ de $c^2$, Garner+Takahashi émet les limbes de $F(n)$ dans l'ordre LSW-first (`i = 0 .. L-1`) directement dans le fichier temporaire `<dir>/.fibalgo-<pid>-<rand>.tmp` et le hasher `SHA-NI` initialisé avec l'en-tête 24 octets prédit par Binet `120` décimales. À l'émission du dernier limbe normalisé `top_limb = F(n)[L-1]`, le worker vérifie `top_limb != 0` et `64*(L-1) + bitlen(top_limb) == predicted_bitlen` (ainsi que la nullité de tout limbe `>= L`). Toute discordance avorte avant `COMMIT_ITEM` (`exit 3`, suppression de `.tmp`).
-2. **Renommage atomique post-`PROOF`** : le fichier `.tmp` est synchronisé (`fsync` si mode durable, ou `close` propre), mais **jamais** exposé au chemin final avant réception et validation complète de `PROOF_ITEM` pour **tous** les jalons (`DONE`). L'orchestrateur exécute alors `os.Rename(tmpPath, destPath)` suivi d'un `fsync` sur le répertoire parent. En cas d'erreur, de timeout, de `SIGINT`/`SIGTERM` ou d'échec de preuve, le `defer` supprime `<dir>/.fibalgo-<pid>-<rand>.tmp` : **0 octet partiel ou non prouvé n'est jamais visible sur le chemin cible**.
+1. **Streaming LSW-first + contrôle de tête pré-`COMMIT`** : durant la passe $p_3$ de $c^2$, Garner+Takahashi émet les limbes de $F(n)$ dans l'ordre LSW-first (`i = 0 .. L-1`) directement dans le fichier temporaire `<dir>/.fibcpugpu-<pid>-<rand>.tmp` et le hasher `SHA-NI` initialisé avec l'en-tête 24 octets prédit par Binet `120` décimales. À l'émission du dernier limbe normalisé `top_limb = F(n)[L-1]`, le worker vérifie `top_limb != 0` et `64*(L-1) + bitlen(top_limb) == predicted_bitlen` (ainsi que la nullité de tout limbe `>= L`). Toute discordance avorte avant `COMMIT_ITEM` (`exit 3`, suppression de `.tmp`).
+2. **Renommage atomique post-`PROOF`** : le fichier `.tmp` est synchronisé (`fsync` si mode durable, ou `close` propre), mais **jamais** exposé au chemin final avant réception et validation complète de `PROOF_ITEM` pour **tous** les jalons (`DONE`). L'orchestrateur exécute alors `os.Rename(tmpPath, destPath)` suivi d'un `fsync` sur le répertoire parent. En cas d'erreur, de timeout, de `SIGINT`/`SIGTERM` ou d'échec de preuve, le `defer` supprime `<dir>/.fibcpugpu-<pid>-<rand>.tmp` : **0 octet partiel ou non prouvé n'est jamais visible sur le chemin cible**.

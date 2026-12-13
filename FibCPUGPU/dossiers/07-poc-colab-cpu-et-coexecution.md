@@ -1,6 +1,6 @@
 # Dossier 07 — PoC-7 Google Colab CPU (`standard` vs `--high-mem`), co-exécution hybride et décisions `/grill-me` (`GM-COLAB-01`–`GM-COLAB-08`)
 
-> **Projet `FibAlgo`** · Auteur : `colab-cpu` · **Portée** : évaluation empirique en conditions réelles des runtimes **CPU uniquement** sur Google Colab (**zéro GPU**, **zéro TPU**), comparaison objective contre l'hôte local (`Core Ultra 9 275HX` 24T + `RTX 5080 Laptop 15,92 Gio`, `0 CU`) et arbitrage normatif complet `GM-COLAB-01` à `GM-COLAB-08` pour `FibAlgo/PRD.md`.
+> **Projet `FibCPUGPU`** · Auteur : `colab-cpu` · **Portée** : évaluation empirique en conditions réelles des runtimes **CPU uniquement** sur Google Colab (**zéro GPU**, **zéro TPU**), comparaison objective contre l'hôte local (`Core Ultra 9 275HX` 24T + `RTX 5080 Laptop 15,92 Gio`, `0 CU`) et arbitrage normatif complet `GM-COLAB-01` à `GM-COLAB-08` pour `FibCPUGPU/PRD.md`.
 >
 > **Ancrages & références auditées (lecture seule)** : [Analyse des solutions candidates](../ANALYSE_SOLUTIONS_CANDIDATES.md) · [Dossier 01 — Infrastructure](01-infrastructure-et-baselines.md) · [Dossier 02 — Exact `100B`](02-algorithmes-exacts-100b.md) · [Dossier 03 — Listes & streaming](03-listes-contigues-et-streaming.md) · [Dossier 04 — PoC socle & contrats](04-poc-architecture-et-contrats.md) · [Dossier 05 — PoC CUDA & DAG](05-poc-cuda-3p64-et-dag.md) · [Dossier 06 — PoC streaming & formats](06-poc-streaming-sci-et-formats.md) · [Guide Colab `FibGPU`](../../FibGPU/docs/colab-antigravity-setup.md) · [Smoke Colab `FibGPU`](../../FibGPU/scripts/check-colab-smoke.sh) · [`SessionGuard`](../../FibGPU/internal/colab/guard.go) · [`TestZeroCULocalPaths`](../../cockpit/internal/invariants_test.go#L242-L367).
 >
@@ -12,7 +12,7 @@
 
 ### 1.1 Bilan comptable Google Colab et preuve `0` orphelin `[MESURÉ PoC]` `[VÉRIFIÉ]`
 
-Toutes les sondes ont utilisé **`google-colab-cli 0.8.1`** via `--auth=adc` (`4/4` scopes ADC vérifiés par `fibgpu colab doctor --json`), un fichier d'état isolé `--config /tmp/fibalgo_poc_colab_cfg_*.json` et un gestionnaire `trap 'colab --auth=adc --config "$CFG" stop -s <name> >/dev/null 2>&1 || true' EXIT INT TERM` sur **6 allocations CPU exclusivement** (`1` `standard` + `5` `--high-mem`, **0 GPU**, **0 TPU**) :
+Toutes les sondes ont utilisé **`google-colab-cli 0.8.1`** via `--auth=adc` (`4/4` scopes ADC vérifiés par `fibgpu colab doctor --json`), un fichier d'état isolé `--config /tmp/fibcpugpu_poc_colab_cfg_*.json` et un gestionnaire `trap 'colab --auth=adc --config "$CFG" stop -s <name> >/dev/null 2>&1 || true' EXIT INT TERM` sur **6 allocations CPU exclusivement** (`1` `standard` + `5` `--high-mem`, **0 GPU**, **0 TPU**) :
 
 | Indicateur d'audit | Valeur mesurée | Commande de preuve |
 |---|---:|---|
@@ -20,7 +20,7 @@ Toutes les sondes ont utilisé **`google-colab-cli 0.8.1`** via `--auth=adc` (`4
 | **`cu_after`** (solde final) | **`3 790,33 CU`** | `fibgpu colab usage --json` (après Sonde B) |
 | **`cu_delta` (grand livre Colab)** | **`0,01 CU`** | `max(0, 3 790,34 - 3 790,33)` (intégrale théorique `~0,018 CU` sur `6` VMs ; budget visé `< 0,03 CU`, plafond `< 0,15 CU`) |
 | **Sessions actives / orphelines `[?]`** | **`sessions: []` (`0`)** | `fibgpu colab status --json` (`active_assignments: 0`, `cu_rate_per_hour: 0`) |
-| **Résidus temporaires** | **`0` fichier** | `/tmp/fibalgo_poc_colab_*` et `$env:TEMP\fibalgo_poc_colab_*` supprimés |
+| **Résidus temporaires** | **`0` fichier** | `/tmp/fibcpugpu_poc_colab_*` et `$env:TEMP\fibcpugpu_poc_colab_*` supprimés |
 
 ### 1.2 Découvertes empiriques majeures (`PoC-7`) `[MESURÉ PoC]`
 
@@ -32,15 +32,15 @@ Toutes les sondes ont utilisé **`google-colab-cli 0.8.1`** via `--auth=adc` (`4
 
 ### 1.3 Registre des 8 décisions `/grill-me` tranchées (`GM-COLAB-01`–`GM-COLAB-08`)
 
-| ID | Sujet | Décision normative définitive pour `FibAlgo/PRD.md` | Fondement |
+| ID | Sujet | Décision normative définitive pour `FibCPUGPU/PRD.md` | Fondement |
 |---|---|---|---|
 | **`GM-COLAB-01`** | Défaut `0 CU` & isolation AST | **`--target local` (`0 CU`) est l'unique défaut immuable.** Tout code Colab (jalon `J5`) est isolé dans la feuille pure `internal/colab` (`allowedImports = nil`), verrouillée par `TestZeroCULocalPaths` (`SEC-CU-01`) et `ErrColabForbidden` dans `tests/`. | § 5.1, § 6.1 |
-| **`GM-COLAB-02`** | ISA cible & formes CPU Colab | Binaire `fibalgo-cpu` compilé en **`-march=haswell -mavx2 -mbmi2 -madx`** (identique à `GM-SYS-01`), **sans `-msha` statique ni `-mavx512*`** ; dispatch CPUID dynamique pour `SHA-NI` (absent sur Xeon Broadwell-EP). `standard` (`12,67 Gio`) borné à `N <= 10B` ; `--high-mem` (`50,99 Gio`) obligatoire pour `N > 10B`. | Sonde A (§ 2) |
+| **`GM-COLAB-02`** | ISA cible & formes CPU Colab | Binaire `fibcpugpu-cpu` compilé en **`-march=haswell -mavx2 -mbmi2 -madx`** (identique à `GM-SYS-01`), **sans `-msha` statique ni `-mavx512*`** ; dispatch CPUID dynamique pour `SHA-NI` (absent sur Xeon Broadwell-EP). `standard` (`12,67 Gio`) borné à `N <= 10B` ; `--high-mem` (`50,99 Gio`) obligatoire pour `N > 10B`. | Sonde A (§ 2) |
 | **`GM-COLAB-03`** | `P1` exact `1B..100B` sur Colab | **Retenu en opt-in ciblé** uniquement pour (1) **repli autonome sans GPU 16 Go / 32+ Gio RAM** (`F(100B)` en `~4,0 min` / `~0,018 CU` projeté `C2` dans `49,7 Gio`) et (2) **oracle indépendant distant à preuve `< 2 Ko`** (`--format none\|sci`, zéro téléchargement des `8,68 Go`). Jamais recommandé face à une RTX 5080 locale. | Sonde C (§ 4.2, § 5.1) |
 | **`GM-COLAB-04`** | `P1` `Milestone DAG` (`C4`) | **Zéro délestage DAG depuis un hôte RTX 5080** : le DAG `{1B,10B,50B,100B}` local (`8,53 s` calcul+PCIe / `10,94 s` spill `posix_fallocate`) termine **avant** `T_setup = 12,7 s` d'une seule VM Colab. Sur hôte CPU-seul, délestage rentable uniquement sur branches indépendantes sans transfert d'état (`T_local > 40 s`, ex. lots $\ge 2$ jalons $\ge 50\text{B}$). | Sonde C (§ 5.2) |
 | **`GM-COLAB-05`** | `P2a` `range`/`stride` & mur WAN | **Rejet statique (`exit 2`) de `--target colab` avec `--format bin` (`"FIBC"` v1)** sur `range`/`stride` (plafonné à `0,048 t/s` à `1B` par les `4,16 Mo/s` WAN). Sharding distribué `Local + K <= 3` CPU High-RAM autorisé **uniquement en `--format sci\|digest`** au-delà de $W_{\min}$ (`>= 175k` termes à `1B`, `>= 20,5k–41,5k` à `10B`, `>= 2 450` à `100B`, graines calculées sur place sans upload WAN). | Sondes B/C (§ 3, § 4.1, § 5.3) |
 | **`GM-COLAB-06`** | `P2b` `stream 0..100B` en $O(1)$ | **Rejet statique (`exit 2`) des exports fichiers** (`sci`, `sci-bin`, `mod`) sous `--target colab`. Sur `0..100B`, la RTX 5080 (`36,4 ms` `mod` / `480 ms` `sci u192` / `3,10 s` `P=34`) bat `K = 3` VM Colab de **`30×` à `360×`**. Seul `--format digest` reste toléré en mode audit/hôte ultra-léger. | Sonde C (§ 4.2, § 5.1, § 6.3) |
-| **`GM-COLAB-07`** | Contrat CLI `--target colab` & `SessionGuard` | Opt-in strict `--target colab --accelerator cpu [--high-mem] [--workers 1..3] [--max-cu F] [--colab-config P] [--allow-wan-export] [--keep]`. **Zéro GPU/TPU Colab dans `FibAlgo` (`exit 2`).** `SessionGuard`/`ClusterGuard` armé **avant** `colab new`, `Close()` sous `context.WithoutCancel` (`30 s`), `--keep` autorisé uniquement pour `K = 1` (interdit si `K > 1` → `exit 2`), pré-vol `cu_balance >= max_cu` (`exit 4`). | § 6.1–6.4 |
+| **`GM-COLAB-07`** | Contrat CLI `--target colab` & `SessionGuard` | Opt-in strict `--target colab --accelerator cpu [--high-mem] [--workers 1..3] [--max-cu F] [--colab-config P] [--allow-wan-export] [--keep]`. **Zéro GPU/TPU Colab dans `FibCPUGPU` (`exit 2`).** `SessionGuard`/`ClusterGuard` armé **avant** `colab new`, `Close()` sous `context.WithoutCancel` (`30 s`), `--keep` autorisé uniquement pour `K = 1` (interdit si `K > 1` → `exit 2`), pré-vol `cu_balance >= max_cu` (`exit 4`). | § 6.1–6.4 |
 | **`GM-COLAB-08`** | Feuille de route (`J5` opt-in) | **`J0`–`J4` demeurent 100 % locaux (`0 CU`, `10` paquets / `11` arêtes `GM-SYS-09`).** L'option `--target colab` constitue un **jalon autonome `J5` (`T16`–`T18`)** ajoutant la feuille unique `internal/colab` (`11` paquets / `12` arêtes), hors suite `tests/` (`0 CU`), et derrière confirmation explicite `one-way door` (`SEC-CU-01`) dans `cockpit/`. | § 6.5 |
 
 ---
@@ -70,7 +70,7 @@ Les sondes A1 (`poc-cpu-std`), A2 (`poc-cpu-hm`), C (`poc-cpu-hm2`) et le recens
 ### 2.2 Enseignements d'ingénierie de la Sonde A (`GM-COLAB-02`)
 
 1. **Incompatibilité ABI évitée (`SIGILL`)** : la présence avérée de `Intel Xeon Broadwell-EP` (`sha_ni = 0`) à côté d'`AMD EPYC 7B12` (`sha_ni = 1`) dans le même pool `--high-mem` interdit toute compilation statique avec `-msha` ou `-march=native` depuis l'hôte Arrow Lake. Le socle `GM-SYS-01` (`-march=haswell -mavx2 -mbmi2 -madx`, Ubuntu `24.04.5` + `glibc 2.39` identiques à Colab !) est **binaire-compatible à 100 %** sans recompilation distante, à condition de garder `SHA-NI` derrière un test CPUID dynamique (`__builtin_cpu_supports("sha")`).
-2. **Absence vérifiée d'AVX-512 (`0/6` VMs)** : l'hypothèse d'une accélération `AVX-512` `8×u64` sur Colab CPU est écartée ; le chemin vectoriel `AVX2` (`4×u64`) de `fibalgo-cpu` constitue le plafond ISA réel sur les deux plateformes.
+2. **Absence vérifiée d'AVX-512 (`0/6` VMs)** : l'hypothèse d'une accélération `AVX-512` `8×u64` sur Colab CPU est écartée ; le chemin vectoriel `AVX2` (`4×u64`) de `fibcpugpu-cpu` constitue le plafond ISA réel sur les deux plateformes.
 3. **Capacité mémoire `100B` en tout-RAM** : avec `49,66–49,68 Gio` de `MemAvailable` contre un pic exact de `28,80 Gio` pour `C2` à `F(100B)`, `--high-mem` passe `50B` (`14,4 Gio`) et `100B` (`28,8 Gio`) sans éviction disque. À l'inverse, `standard` (`11,79 Gio` libres) échoue au-delà de `10B` (`~2,9 Gio` pic `C2`, `50B` requiert `14,4 Gio`).
 
 ---
@@ -87,7 +87,7 @@ La Sonde B a alloué séquentiellement `K = 1`, `K = 2` puis `K = 3` sessions CP
 
 **Constatations opérationnelles `[MESURÉ PoC]`** :
 - Le quota CPU `--high-mem` de ce compte Colab autorise **au moins `K = 3` VMs simultanées** (`24` vCPUs / `12` cœurs physiques / `153,0 Gio` RAM agrégés à `0,78 CU/h`), sans erreur HTTP `400`/`429`.
-- **Dispersion géographique automatique** : Google Colab a réparti les `3` VMs sur `3` régions distinctes (`usc1c0` US-Central, `use1d0` US-East, `ass1b0` Asia-South), expliquant la variance de latence SSH mesurée en Sonde C et imposant un ordonnancement tolérant la gigue réseau (`K_max = 3` comme plafond normatif pour `FibAlgo`, sans chercher à pousser au-delà afin de contenir le risque CU et la dispersion régionale).
+- **Dispersion géographique automatique** : Google Colab a réparti les `3` VMs sur `3` régions distinctes (`usc1c0` US-Central, `use1d0` US-East, `ass1b0` Asia-South), expliquant la variance de latence SSH mesurée en Sonde C et imposant un ordonnancement tolérant la gigue réseau (`K_max = 3` comme plafond normatif pour `FibCPUGPU`, sans chercher à pousser au-delà afin de contenir le risque CU et la dispersion régionale).
 
 ---
 
@@ -189,7 +189,7 @@ Sur `stride --format digest|sci` en Régime 3 (`Δ >= Δ*_2`), le même principe
 
 ---
 
-## 6. Spécification normative à inscrire dans `FibAlgo/PRD.md` (`GM-COLAB-01`, `GM-COLAB-07`, `GM-COLAB-08`)
+## 6. Spécification normative à inscrire dans `FibCPUGPU/PRD.md` (`GM-COLAB-01`, `GM-COLAB-07`, `GM-COLAB-08`)
 
 ### 6.1 Invariant inviolable `0 CU` par défaut et contrat d'isolation (`SEC-CU-01`)
 
@@ -204,7 +204,7 @@ Sur `stride --format digest|sci` en Régime 3 (`Δ >= Δ*_2`), le même principe
 ```text
 Options opt-in Colab (rejetées en exit 2 si --target != colab) :
   --target <local|colab>     Cible d'exécution (défaut : local, 0 CU strict)
-  --accelerator <cpu>        Accélérateur Colab autorisé dans FibAlgo (uniquement cpu ; GPU/TPU -> exit 2)
+  --accelerator <cpu>        Accélérateur Colab autorisé dans FibCPUGPU (uniquement cpu ; GPU/TPU -> exit 2)
   --high-mem                 Demande une VM CPU High-RAM (50,99 Gio, 0,26 CU/h ; obligatoire si N > 10B)
   --workers <1..3>           Nombre de VMs CPU simultanées (défaut : 1 ; plafond dur K_max = 3 -> >3 exit 2)
   --max-cu <float>           Plafond budget CU dur par invocation (défaut : 0.05 si K=1, 0.15 si K>1 ; <=0 exit 2)
@@ -214,7 +214,7 @@ Options opt-in Colab (rejetées en exit 2 si --target != colab) :
 ```
 
 Sous-commandes d'administration `0 CU` en `J5` (identiques à `FibGPU`, sans création de VM) :
-`fibalgo colab doctor|status|usage [--colab-config PATH] [--json] [-q]` et `fibalgo colab stop-all --yes [--colab-config PATH] [--json]`.
+`fibcpugpu colab doctor|status|usage [--colab-config PATH] [--json] [-q]` et `fibcpugpu colab stop-all --yes [--colab-config PATH] [--json]`.
 
 ### 6.3 Matrice normative des combinaisons autorisées vs rejetées (`exit 2` / `exit 4`)
 
@@ -225,7 +225,7 @@ Sous-commandes d'administration `0 CU` en `J5` (identiques à `FibGPU`, sans cr�
 | **`range`** (`K = 1..3`, sharding `Local + K`) | **Autorisé** (`digest` 3-hash `< 256 o`/shard) | **Autorisé** (`<= 100 Ko/s` WAN) | **REJET STATIQUE `exit 2`** (mur WAN `4,16 Mo/s`, `0,048 t/s` à `1B`) | N/A | Avertissement `stderr` si `W < W_min(K)` ; garde `--high-mem` (`10B`/`100B`) et `--max-cu` |
 | **`stride`** (`K = 1..3`) | **Autorisé** | **Autorisé** | **REJET STATIQUE `exit 2`** (mur WAN) | N/A | Même garde `--high-mem` et `--max-cu` |
 | **`stream`** (`K = 1..3`) | **Autorisé** (`digest` seul, audit/hôte léger) | **REJET STATIQUE `exit 2`** (`> 41 h` WAN) | N/A | **REJET STATIQUE `exit 2`** (`41–53 h` WAN) | Garde `--max-cu` avant `colab new` |
-| **`verify` / `doctor` / `bench`** | `verify`/`doctor` : **rejet `exit 2`** (`--target colab` interdit) ; `bench` : autorisé (`K = 1`, `none`) | N/A | N/A | N/A | `fibalgo colab doctor` est la voie dédiée `0 CU` |
+| **`verify` / `doctor` / `bench`** | `verify`/`doctor` : **rejet `exit 2`** (`--target colab` interdit) ; `bench` : autorisé (`K = 1`, `none`) | N/A | N/A | N/A | `fibcpugpu colab doctor` est la voie dédiée `0 CU` |
 
 **Règles transversales rejetées en `exit 2` avant tout appel réseau** :
 - Tout drapeau `--accelerator`, `--high-mem`, `--workers`, `--max-cu`, `--colab-config`, `--allow-wan-export`, `--keep` passé avec `--target local` (ou sans `--target`) → **`exit 2`** ;
@@ -236,9 +236,9 @@ Sous-commandes d'administration `0 CU` en `J5` (identiques à `FibGPU`, sans cr�
 ### 6.4 Cycle de vie `SessionGuard` / `ClusterGuard` et garanties zéro orphelin (`GM-COLAB-07`)
 
 1. **Pré-vol `0 CU` obligatoire** : `Client.Whoami` (`4/4` scopes ADC) + `Client.Usage` vérifiant `cu_balance >= --max-cu` et estimation `est_cu(N, K, high_mem) <= --max-cu` (`exit 4` si insuffisant, `0` VM créée).
-2. **Armement AVANT allocation (`SessionGuard` / `ClusterGuard`)** : pour chaque worker `i ∈ 1..K`, `NewSessionGuard(ctx, client, "fibalgo-"+hex6, armed=!opts.Keep, errOut)` est armé **avant** `colab --auth=adc new` (`--keep` n'est autorisé que pour `K = 1` ; calqué sur [`FibGPU/internal/colab/guard.go:152-165`](../../FibGPU/internal/colab/guard.go#L152-L165)).
+2. **Armement AVANT allocation (`SessionGuard` / `ClusterGuard`)** : pour chaque worker `i ∈ 1..K`, `NewSessionGuard(ctx, client, "fibcpugpu-"+hex6, armed=!opts.Keep, errOut)` est armé **avant** `colab --auth=adc new` (`--keep` n'est autorisé que pour `K = 1` ; calqué sur [`FibGPU/internal/colab/guard.go:152-165`](../../FibGPU/internal/colab/guard.go#L152-L165)).
 3. **Arrêt détaché garanti (`context.WithoutCancel`)** : `ClusterGuard.Close()` exécute les `K` appels `StopSession` en parallèle sous `context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)` (`sync.Once` idempotent), survivant à `SIGINT`/`SIGTERM`, `--timeout`, erreur SSH ou dépassement temps-réel du compteur CU (`elapsed * rate > max_cu`).
-4. **Déploiement binaire idempotent sans recompilation** : `EnsureBinaryDeployed` vérifie le SHA-256 de `/tmp/fibalgo/fibalgo-cpu` et téléverse le binaire C++20 portable (`-march=haswell -mavx2 -mbmi2 -madx`, `~40 Ko`) atomiquement par flux SSH non-PTY (`~4,5 s` vs `8,74 s` de compilation).
+4. **Déploiement binaire idempotent sans recompilation** : `EnsureBinaryDeployed` vérifie le SHA-256 de `/tmp/fibcpugpu/fibcpugpu-cpu` et téléverse le binaire C++20 portable (`-march=haswell -mavx2 -mbmi2 -madx`, `~40 Ko`) atomiquement par flux SSH non-PTY (`~4,5 s` vs `8,74 s` de compilation).
 5. **Relevé post-vol et bloc JSON opt-in** : après `ClusterGuard.Close()`, l'orchestrateur interroge `Sessions()` + `Usage()` et remplit le bloc optionnel `"colab"` (`omitempty` sous `--target local`) :
 
 ```json

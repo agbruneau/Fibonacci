@@ -1,6 +1,6 @@
 # Dossier 01 — Infrastructure hôte, bandes passantes mesurées et baselines `FibCPU` / `FibGPU`
 
-> **Projet `FibAlgo`** · Auteur : `bench-infra` · Régime : **100 % local (`0 CU`, zéro Google Colab)** · Dépôt audité en lecture seule (`c:\Github\Fibonacci`).
+> **Projet `FibCPUGPU`** · Auteur : `bench-infra` · Régime : **100 % local (`0 CU`, zéro Google Colab)** · Dépôt audité en lecture seule (`c:\Github\Fibonacci`).
 >
 > **Discipline épistémique** : toute valeur marquée **MESURÉ** provient d'une exécution directe sur cet hôte ou d'un relevé certifié du monorepo ; toute borne théorique, dérivation de formule ou extrapolation est explicitement marquée **THÉORIQUE** ou **ESTIMÉ**.
 
@@ -10,7 +10,7 @@
 
 ### 1.1 Matériel hôte Windows 11 et environnement WSL2 Ubuntu 24.04
 
-| Sous-système | Caractéristique vérifiée (MESURÉ) | Incidence directe sur `FibAlgo` (`50B` / `100B`) |
+| Sous-système | Caractéristique vérifiée (MESURÉ) | Incidence directe sur `FibCPUGPU` (`50B` / `100B`) |
 |---|---|---|
 | **CPU** | `Intel Core Ultra 9 275HX` (Arrow Lake-HX, Family 6 Model 198 Stepping 2), **24 cœurs / 24 threads** (`8 P-cores + 16 E-cores`, 1 thread/cœur, base `2,70 GHz`) | 24 travailleurs physiques exploitables pour le tuilage L1d, le CRT Garner et le parallélisme de listes ; sans Hyper-Threading (pas de contention SMT en L1d) |
 | **Caches physiques** (`Win32_CacheMemory`) | **P-cores (8×)** : `L1d = 48 Kio` (`384 Kio`), `L1i = 64 Kio` (`512 Kio`), `L2 = 3 Mio` (`24 Mio`). **E-cores (16×, 4 grappes)** : `L1d = 32 Kio` (`512 Kio`), `L1i = 64 Kio` (`1 024 Kio`), `L2 = 4 Mio`/grappe (`16 Mio`). **Total physique** : `L1d = 896 Kio`, `L1i = 1,5 Mio`, **`L2 = 40 Mio`**, **`L3 = 36 Mio`** (12 voies). *(Note : `lscpu -C` sous WSL2 virtualise en topologie uniforme `L1d 48K×24`, `L2 3M×24 = 72 Mio`, `L3 36 Mio`.)* | Taille de tuile L1d sûre sur P-cores et E-cores simultanément : **`<= 16 Kio`/opérande** (`32 Kio` de jeu de travail pour 2 opérandes) |
@@ -38,7 +38,7 @@
 
 ## 2. Micro-sondes matérielles mesurées sur l'hôte réel (MESURÉ)
 
-Les deux micro-sondes natives (`nvcc -O3 -arch=sm_120` et `g++ -O3 -march=native -pthread`) ont été compilées et exécutées dans `/tmp/fibalgo_bench_hw` (WSL2), puis supprimées intégralement après relevé.
+Les deux micro-sondes natives (`nvcc -O3 -arch=sm_120` et `g++ -O3 -march=native -pthread`) ont été compilées et exécutées dans `/tmp/fibcpugpu_bench_hw` (WSL2), puis supprimées intégralement après relevé.
 
 ### 2.1 Bande passante CUDA RTX 5080 Laptop (`sm_120`, médiane de 7 passes après warmup)
 
@@ -84,7 +84,7 @@ L'opération mesurée est l'addition en place `a[i] += b[i] + carry` avec dépen
 
 **Écriture séquentielle NVMe (`512 Mio`, blocs `4 Mio`, WSL2 `ext4` sur `SK hynix HFS001TEJ9X101N`, médiane de 3 passes, MESURÉ)** :
 
-| Mode d'écriture (`/tmp/fibalgo_bench_hw`) | Temps médian (`512 Mio`) | Débit (Go/s) | Débit (Gio/s) | Portée |
+| Mode d'écriture (`/tmp/fibcpugpu_bench_hw`) | Temps médian (`512 Mio`) | Débit (Go/s) | Débit (Gio/s) | Portée |
 |---|---:|---:|---:|---|
 | **`O_DIRECT` + `fsync`** | `0,319 s` | **`1,68 Go/s`** | `1,57 Gio/s` | Plancher réaliste d'écriture soutenue WSL2 `ext4.vhdx` |
 | **Bufferisé (page cache RAM)** | `0,089 s` | `6,06 Go/s` | `5,64 Gio/s` | Rafale absorbée par la RAM avant vidage disque |
@@ -196,7 +196,7 @@ Les tailles `bitlen` sont exactes (calculées par `floor(n·log2(φ) − 0,5·lo
 
 ---
 
-## 5. Synthèse des contraintes physiques pour la conception `FibAlgo/`
+## 5. Synthèse des contraintes physiques pour la conception `FibCPUGPU/`
 
 | Contrainte mesurée sur cet hôte | Valeur mesurée | Exigence directe pour l'architecture cible (`C3 + C4 + C5`) |
 |---|---|---|

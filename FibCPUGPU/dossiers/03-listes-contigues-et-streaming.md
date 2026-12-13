@@ -1,6 +1,6 @@
 # Dossier 03 — Listes contiguës parallèles, mur quadratique $\Theta(N^2)$ et streaming `0..100B`
 
-> **Projet `FibAlgo`** · Dossier technique 03 (`algo-stream`) · Cible locale `0 CU` (`Intel Core Ultra 9 275HX` 24 cœurs 8P+16E, `63,4 Gio` DDR5, `NVIDIA GeForce RTX 5080 Laptop GPU` `60 SMs` / `16 303 Mio` GDDR7 `sm_120`, WSL2 Ubuntu 24.04, GCC `13.3.0`, CUDA `13.0`, `zstd 1.5.6`).
+> **Projet `FibCPUGPU`** · Dossier technique 03 (`algo-stream`) · Cible locale `0 CU` (`Intel Core Ultra 9 275HX` 24 cœurs 8P+16E, `63,4 Gio` DDR5, `NVIDIA GeForce RTX 5080 Laptop GPU` `60 SMs` / `16 303 Mio` GDDR7 `sm_120`, WSL2 Ubuntu 24.04, GCC `13.3.0`, CUDA `13.0`, `zstd 1.5.6`).
 > **Convention épistémique** : toute valeur qualifiée **[MESURÉ]** provient d'une exécution directe sur cet hôte (validée bit-à-bit par digest ou égalité de tampons) ; toute valeur qualifiée **[PROJETÉ]** est une dérivation analytique explicitement ancrée sur ces mesures.
 
 ---
@@ -56,7 +56,7 @@ Les durées ci-dessous **[PROJETÉ]** ancrent les sommes analytiques sur les 4 d
 | **`50B`** | **`108,48 Eo`** (`94,09 Eio`) | **`325,43 Eo`** | `136,4 ans` | `12,45 ans` | `9,81 ans` | `1 605 ans` |
 | **`100B`** | **`433,90 Eo`** (`376,35 Eio`) | **`1 301,70 Eo`** (`1,30 Zo`) | `545,6 ans` | `49,80 ans` | **`39,25 ans`** | **`6 422 ans`** |
 
-**Conclusion physique irréfutable** : l'impossibilité de `0..N` exact n'est pas seulement un mur de stockage (`433,9 Eo` >> parc mondial d'exaoctets) ni un mur DRAM (`1,30 Zo`), c'est **aussi un mur silicium $\Theta(N^2)$** (`5,424 × 10^{19}` instructions `adc` à `100B`, soit `39,25 ans` même dans un cache L1d infini sur 24 cœurs). Toute conception sérieuse de `FibAlgo` doit donc exposer **trois modes distincts** aux complexités incompatibles :
+**Conclusion physique irréfutable** : l'impossibilité de `0..N` exact n'est pas seulement un mur de stockage (`433,9 Eo` >> parc mondial d'exaoctets) ni un mur DRAM (`1,30 Zo`), c'est **aussi un mur silicium $\Theta(N^2)$** (`5,424 × 10^{19}` instructions `adc` à `100B`, soit `39,25 ans` même dans un cache L1d infini sur 24 cœurs). Toute conception sérieuse de `FibCPUGPU` doit donc exposer **trois modes distincts** aux complexités incompatibles :
 
 | Mode | Contrat d'entrée | Représentation par terme | Complexité totale | Usage cible |
 |---|---|---|---|---|
@@ -340,7 +340,7 @@ Tous les noyaux ci-dessous produisent des digests XOR **rigoureusement identique
 
 ---
 
-## 5. Synthèse des recommandations pour `FibAlgo` (`C5`)
+## 5. Synthèse des recommandations pour `FibCPUGPU` (`C5`)
 
 1. **Verrouiller le garde-fou $\Theta(N^2)$ dès le CLI** : refuser immédiatement (code de sortie `4`, avant toute allocation) toute demande de liste exacte `-format bin` dont le volume $\sum_{k=A}^B 8 L(k)$ dépasse le budget disque/RAM explicite, et orienter automatiquement l'utilisateur vers le Mode 1 (sous-plage `[A..B]`), le Mode 2 (`--stride Δ`) ou le Mode 3 (`--stream sci|mod`).
 2. **Mode 1 (`[A..B]` exact)** : implanter `L1-Tiled Limb-Stripe Addition` en C17 ou Rust AVX2 (`S = 1 024` limbes = `16 Kio`/paire, `K = 256` termes, `uint8_t carries[256]`) sous orchestrateur Go, avec émission `sci` `O(1)` directement sur la dernière tranche (`4 024 termes/s` à `1B` sur 24 cœurs) et anneau de double tamponnage ordonné pour `"FIBC"` v1.

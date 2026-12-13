@@ -309,7 +309,7 @@ Même en délestant seulement `1` sous-tâche sur `6` (un des 6 passages premier
 
 ### 3.6 Répartition optimale des langages par rôle
 
-| Langage / Toolchain (hôte) | Rôle dans `FibAlgo` | Forces décisives | Limites / pourquoi pas ailleurs |
+| Langage / Toolchain (hôte) | Rôle dans `FibCPUGPU` | Forces décisives | Limites / pourquoi pas ailleurs |
 |---|---|---|---|
 | **Go `1.27.4` (stdlib, `0-dep`)** | Orchestrateur CLI, planificateur `Milestone DAG`, protocole JSONL v2 (`< 2 Ko`), oracle Binet/`FastDoublingMod`, contrat `"FIBC"` v1 | Cohérence totale avec `FibCPU`/`FibGPU`/`tests`/`cockpit`, `0` dépendance tierce, compilation instantanée Win + Linux | Pas d'intrinsèques BMI2/AVX2 portables ni de pilotage CUDA direct ; GC pénalisant sur tampons multi-Gio |
 | **C++20 / CUDA `13.0` (`sm_120`)** | Noyaux GPU NTT 4-step 3×64 bits (radices `{2,3,5}`), repliement 3-passes PTX, gestion streams/events/DMA pinné, repli Bailey hors-VRAM | Seule chaîne native Blackwell `sm_120` + PTX `mul.hi.u64`/`add.cc`/`sub.cc` ; réutilisation directe des motifs prouvés de `ntt_2p64.cu` | Couplage hôte/CUDA exigeant une frontière nette (JSONL v2 + mémoire partagée ou pipe pinné) |

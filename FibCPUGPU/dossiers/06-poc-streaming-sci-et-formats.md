@@ -1,13 +1,13 @@
 # Dossier 06 — Preuves de Concept `sci-stream` (`P = 1..34`), `stride` ($Q^\Delta$) et spécification normative des formats & digests (`GM-STREAM-01`..`10`)
 
-> **Projet `FibAlgo`** · Dossier PoC & `/grill-me` 06 (`algo-stream`) · Cible locale `0 CU` (`Intel Core Ultra 9 275HX` 24 cœurs 8P+16E, `63,4 Gio` DDR5, `NVIDIA GeForce RTX 5080 Laptop GPU` `60 SMs` / `16 303 Mio` GDDR7 `sm_120`, WSL2 Ubuntu 24.04, GCC `13.3.0`, CUDA `13.0`, `zstd 1.5.6`).
+> **Projet `FibCPUGPU`** · Dossier PoC & `/grill-me` 06 (`algo-stream`) · Cible locale `0 CU` (`Intel Core Ultra 9 275HX` 24 cœurs 8P+16E, `63,4 Gio` DDR5, `NVIDIA GeForce RTX 5080 Laptop GPU` `60 SMs` / `16 303 Mio` GDDR7 `sm_120`, WSL2 Ubuntu 24.04, GCC `13.3.0`, CUDA `13.0`, `zstd 1.5.6`).
 > **Convention épistémique** : **`[MESURÉ PoC]`** = exécuté et chronométré dans PoC-5/PoC-6 sur cet hôte ; **`[MESURÉ]`** = repris de [`01-infrastructure-et-baselines.md`](01-infrastructure-et-baselines.md) ou [`03-listes-contigues-et-streaming.md`](03-listes-contigues-et-streaming.md) ; **`[VÉRIFIÉ]`** = prouvé bit-à-bit / caractère-pour-caractère par oracle indépendant ; **`[PROJETÉ]`** = extrapolation analytique ancrée.
 
 ---
 
 ## Résumé des décisions `/grill-me` tranchées (`GM-STREAM-01` à `GM-STREAM-10`)
 
-Aucune option n'est laissée ouverte pour `FibAlgo/PRD.md` :
+Aucune option n'est laissée ouverte pour `FibCPUGPU/PRD.md` :
 
 | ID | Décision normative tranchée | Preuve / justification |
 |---|---|---|
@@ -19,7 +19,7 @@ Aucune option n'est laissée ouverte pour `FibAlgo/PRD.md` :
 | **`GM-STREAM-06`** | Format binaire **`"FIBM"` v1** (`--format mod`) : en-tête **32 octets LE** (`magic="FIBM"`, `version=1`, `word_bytes ∈ {4,8}`, `modulus_id ∈ {0..4}`, `start`, `end`, `modulus_value`) + résidus LE contigus + pied **`SHA-256` 32 octets**. | **`[VÉRIFIÉ]` PoC-6D** : `8 064 o` pour `1 000` termes `mod 2^64`, `SHA-256 = PASS`, `decode = PASS`. |
 | **`GM-STREAM-07`** | **Digest parallèle canonique** (`--format digest`) : triplet commutatif/associatif et sensible à l'ordre **`{xor64, sum64, indexed_mix_xor64}`** via `splitmix64(k ^ splitmix64(val_k))`, schéma JSON `schema_version = 1` aligné sur [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md). | **`[VÉRIFIÉ]` PoC-6C + GPU** : invariance 7-voies CPU `1..24T` ≡ GPU `BlockAdd`/`Leapfrog` (`0..100M`) ; permutation `swap(F(1000), F(1001))` détectée à **`37/64` bits** (`xor64`/`sum64` aveugles) ; `100B` en **`411,83 ms`** (`242,8 Gterms/s`) sur RTX 5080. |
 | **`GM-STREAM-08`** | Garde pré-vol $\Theta(N^2)$ et espace disque **`C:`** (`exit 4`) : calcul exact du volume avant toute allocation, marge `>= max(10 %, 4 Gio)` sur `statvfs`/`GetDiskFreeSpaceEx`, rejet absolu de `G:` / `FAT32` dès `> 4 Gio` (et toujours pour `--spill-dir`), plafonnement `range --format bin` `> 10 Go` sauf `--force-large`. | Aligné sur `GM-SYS-06`/`GM-SYS-08` ([`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md)) et espace mesuré `C:` `553,6 Go` (`515,6 Gio`). |
-| **`GM-STREAM-09`** | Écriture séquentielle `O_DIRECT` alignée **`4 Kio`** (tampons `4 Mio`, `Ordered Ring Buffer` de `2P` slots), troncature finale exacte par **`ftruncate(fd, exact_bytes)`** avant `fsync` + `os.Rename` atomique (`<dir>/.fibalgo-<pid>-<rand>.tmp`). | Élimine le surcoût page-cache (`2,14 Go/s` vs `1,18 Go/s` **[MESURÉ]**) tout en garantissant la taille exacte au dernier octet pour `"FIBC"`/`"FIBS"`/`"FIBM"`. |
+| **`GM-STREAM-09`** | Écriture séquentielle `O_DIRECT` alignée **`4 Kio`** (tampons `4 Mio`, `Ordered Ring Buffer` de `2P` slots), troncature finale exacte par **`ftruncate(fd, exact_bytes)`** avant `fsync` + `os.Rename` atomique (`<dir>/.fibcpugpu-<pid>-<rand>.tmp`). | Élimine le surcoût page-cache (`2,14 Go/s` vs `1,18 Go/s` **[MESURÉ]**) tout en garantissant la taille exacte au dernier octet pour `"FIBC"`/`"FIBS"`/`"FIBM"`. |
 | **`GM-STREAM-10`** | Compression `zstd -1 -T0` autorisée uniquement sur `--format sci` (ratio `2,68×–3,40×` **[MESURÉ]**) et `--format bin` (`"FIBC"` v1 pour parité `FibGPU --zstd`), **interdite (`exit 2`)** sur `--format digest`, `--format sci-bin` et `--format mod` (incompressibles `1,0000×`) ; `SIGPIPE` ignoré, `EPIPE` → nettoyage `.tmp` + **`exit 4`** ; `stderr` fermé (`2>&-`) toléré silencieusement. | Cohérent avec [`03-listes-contigues-et-streaming.md`](03-listes-contigues-et-streaming.md) §4.4 et [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.2/§4.5. |
 
 ---
@@ -90,7 +90,7 @@ Fenêtres de `500` termes consécutifs sur `{1M, 10M, 100M, 1B, 10B, 50B, 100B}`
 
 ### 2.1 Formules d'initialisation, cas limites et 4 régimes exacts
 
-Pour la commande `fibalgo stride A..B --step Δ` ($M = \lfloor (B - A)/\Delta \rfloor + 1$ points $k_m = A + m\Delta$) :
+Pour la commande `fibcpugpu stride A..B --step Δ` ($M = \lfloor (B - A)/\Delta \rfloor + 1$ points $k_m = A + m\Delta$) :
 - **Validation pré-vol (`exit 2`)** : rejeter `A > B` ou `Δ == 0`.
 - **Cas limites normatifs** :
   - `A == 0, B == 0` (quel que soit `Δ >= 1`) : émet 1 seul point `F(0) = 0` (`bitlen = 0`, `0` limbe) ;
@@ -233,7 +233,7 @@ $$\begin{aligned}
   - `xor64 diff = 0000000000000000` (aveugle), `sum64 diff = 0000000000000000` (aveugle), **`indexed_mix_xor64 diff = 765fceae674bec81`** (**`37/64` bits basculés = `57,8 %` → permutation détectée**).
 - **Débit réel sur RTX 5080 (`mod 2^64` + triplet digest complet)** **[MESURÉ PoC]** :
   - `1B` : `3,79 ms` (`263,98 Gterms/s`) ; `10B` : `39,11 ms` (`255,67 Gterms/s`) ; `50B` : `204,40 ms` (`244,62 Gterms/s`) ; **`100B` : `411,83 ms` (`242,82 Gterms/s`)**.
-- **Schéma JSON normatif `fibalgo stream --json` (`schema_version = 1`)** — strictement aligné sur [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.3 :
+- **Schéma JSON normatif `fibcpugpu stream --json` (`schema_version = 1`)** — strictement aligné sur [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.3 :
 
 ```json
 {
@@ -270,7 +270,7 @@ Avant toute allocation RAM/VRAM ou ouverture de fichier `-o`, `internal/sysinfo`
    - Sur `[A..B]` de pas $\Delta$ ($M = \lfloor (B-A)/\Delta \rfloor + 1$ termes, $B' = A + (M-1)\Delta$), le volume `"FIBC"` v1 exact à `<= 0,1 %` près vaut :
      $$D_{\text{req}} = M \cdot 24 + 8 \cdot \left\lceil \frac{M}{2}\cdot\left(\frac{(A + B')\log_2\varphi}{64} + 1\right) \right\rceil$$
    - **Portes de blocage pré-vol (ordre strict)** :
-     - Si `D_req > 10 * 10^9` (`10 Go`) et `--force-large` absent (en `range` / `stride`) : rejet **`exit 4`** avec message `fibalgo: quadratic range guard: disk_required_bytes=<D_req> exceeds 10 GB safety cap (use --force-large or switch to 'fibalgo stream')`.
+     - Si `D_req > 10 * 10^9` (`10 Go`) et `--force-large` absent (en `range` / `stride`) : rejet **`exit 4`** avec message `fibcpugpu: quadratic range guard: disk_required_bytes=<D_req> exceeds 10 GB safety cap (use --force-large or switch to 'fibcpugpu stream')`.
      - Si `-o` pointe vers un système de fichiers `FAT32` (`G:` / `/mnt/g` / `vfat` / `msdos`) et `D_req > 4 * 2^{30}` (`4 Gio`) : rejet immédiat **`exit 4`** (`SEC-FS`, [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.6). Tout `--spill-dir` sur `FAT32` est rejeté quelle que soit la taille.
      - Si `-o` cible un fichier disque : requête `statvfs` (Linux/WSL2) ou `GetDiskFreeSpaceExW` (Windows) → calcul de la réserve $R_{\text{safe}} = \max(\lfloor 0{,}10 \cdot F_{\text{free}} \rfloor,\, 4\text{ Gio})$. Si $D_{\text{req}} > F_{\text{free}} - R_{\text{safe}}$ (sur `C:` `553,6 Go` / `515,6 Gio` libres → plafond utilisable `~498 Go`), rejet immédiat **`exit 4`** avec jeton structuré `disk_required_bytes=<D_req> disk_free_bytes=<F_free>`.
 2. **Mode streaming (`stream -o PATH`)** :
@@ -283,7 +283,7 @@ Avant toute allocation RAM/VRAM ou ouverture de fichier `-o`, `internal/sysinfo`
 
 1. **Anneau ordonné `Ordered Ring Buffer`** : `2P` slots préalloués et alignés `4 096` octets (`posix_memalign`), taille de tampon `4 Mio` par slot (pour `stream` et `range -format sci`) ou `2` tampons roulants par producteur actif (pour `range -format bin` à `>= 100M`, où 2 producteurs saturent déjà les `2,14 Go/s` NVMe). Un unique thread écrivain dépile strictement `seq_id = 0, 1, 2, ...` sans verrou dans les boucles de calcul.
 2. **Ouverture `O_DIRECT` + troncature finale exacte** :
-   - Le fichier temporaire `<dir>/.fibalgo-<pid>-<rand>.tmp` (`0600`, `O_CREAT | O_EXCL | O_WRONLY | O_DIRECT`) reçoit uniquement des écritures `write(2)` multiples de `4 096` octets (`4 Mio` en régime permanent).
+   - Le fichier temporaire `<dir>/.fibcpugpu-<pid>-<rand>.tmp` (`0600`, `O_CREAT | O_EXCL | O_WRONLY | O_DIRECT`) reçoit uniquement des écritures `write(2)` multiples de `4 096` octets (`4 Mio` en régime permanent).
    - Sur le dernier bloc incomplet de longueur `rem` (`0 < rem < 4096`, incluant le pied `SHA-256` 32 octets de `"FIBS"`/`"FIBM"`), le tampon est complété par des zéros jusqu'au multiple de `4 096` supérieur (`aligned = (rem + 4095) & ~4095`), écrit en `O_DIRECT`, puis ramené à la taille exacte au dernier octet par **`ftruncate(fd, exact_total_bytes)`** avant **`fsync(fd)`**, `close(fd)` et **`os.Rename`** atomique vers la cible `-o` (repli automatique sans `O_DIRECT` si le système de fichiers refuse `EINVAL`, p. ex. `tmpfs` ou 9p/drvfs).
 
 ### 5.3 Politique `zstd`, `EPIPE`/`SIGPIPE` et `stderr` fermé (`GM-STREAM-10`)
@@ -292,4 +292,4 @@ Avant toute allocation RAM/VRAM ou ouverture de fichier `-o`, `internal/sysinfo`
   - Autorisé en `stream --format sci -o PATH --zstd` (`zstd -1 -T0` : `2 446 Mo/s` en entrée, ratio **`3,40×`** à `P=7` et **`2,68×`** à `P=34` **[MESURÉ]**) et en `calc`/`list`/`range`/`stride` `--format bin --zstd` (compatibilité `.fibc.zst` avec `FibGPU verify`).
   - **Rejeté statiquement (`exit 2`)** sur `stream --format digest` (cf. [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.2) ainsi que sur `stream --format sci-bin` et `stream --format mod` : les résidus modulaires (`1,0000×` **[MESURÉ]**) et mantisses compactées ont une entropie quasi maximale, rendant `zstd` strictement contre-productif.
 - **`EPIPE` / `SIGPIPE` en streaming `stdout`** : aligné sur [`04-poc-architecture-et-contrats.md`](04-poc-architecture-et-contrats.md) §4.5 — `signal.Ignore(syscall.SIGPIPE)` au démarrage ; toute erreur `EPIPE` annule immédiatement le `context.Context` du worker natif (arrêt propre CPU/GPU), purge les fichiers temporaires et retourne **`exit 4`** (jamais `exit 0` sur un flux tronqué).
-- **`stderr` fermé (`2>&-`)** : les écritures de progression ou d'avertissement sur `stderr` ignorent l'erreur d'écriture (`_, _ = fmt.Fprintf(errOut, ...)`) afin de ne jamais perturber un pipeline `stdout` ni la sonde `fibalgo --version 2>&-`.
+- **`stderr` fermé (`2>&-`)** : les écritures de progression ou d'avertissement sur `stderr` ignorent l'erreur d'écriture (`_, _ = fmt.Fprintf(errOut, ...)`) afin de ne jamais perturber un pipeline `stdout` ni la sonde `fibcpugpu --version 2>&-`.
