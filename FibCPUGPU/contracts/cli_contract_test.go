@@ -1065,21 +1065,26 @@ func TestCudaStreamContractFM12(t *testing.T) {
 	requireCudaStreamRuntime(t)
 	tmpDir := t.TempDir()
 
-	// 1. 0..10^8 modular digest parity across 7 moduli (CPU vs --engine cuda)
+	// 1. 0..10^8 modular digest parity across 7 moduli (CPU 1T == CPU 24T == --engine cuda)
 	moduli := []string{"2^64", "10^9+7", "2^61-1", "crt2x32", "65537", "4294967296", "18446744073709551557"}
 	for _, m := range moduli {
-		cCPU, outCPU, errCPU := runBinary(t, "stream", "0..100000000", "--engine", "cpu", "--format", "digest", "--modulus", m, "--json", "-q")
-		if cCPU != 0 || errCPU != "" {
-			t.Fatalf("FM-12 CPU stream mod=%s failed: code=%d err=%q", m, cCPU, errCPU)
+		cCPU1, outCPU1, errCPU1 := runBinary(t, "stream", "0..100000000", "--engine", "cpu", "--threads", "1", "--format", "digest", "--modulus", m, "--json", "-q")
+		if cCPU1 != 0 || errCPU1 != "" {
+			t.Fatalf("FM-12 CPU 1T stream mod=%s failed: code=%d err=%q", m, cCPU1, errCPU1)
+		}
+		cCPU24, outCPU24, errCPU24 := runBinary(t, "stream", "0..100000000", "--engine", "cpu", "--threads", "24", "--format", "digest", "--modulus", m, "--json", "-q")
+		if cCPU24 != 0 || errCPU24 != "" {
+			t.Fatalf("FM-12 CPU 24T stream mod=%s failed: code=%d err=%q", m, cCPU24, errCPU24)
 		}
 		cGPU, outGPU, errGPU := runBinary(t, "stream", "0..100000000", "--engine", "cuda", "--format", "digest", "--modulus", m, "--json", "-q")
 		if cGPU != 0 || errGPU != "" {
 			t.Fatalf("FM-12 CUDA stream mod=%s failed: code=%d err=%q", m, cGPU, errGPU)
 		}
-		jCPU := decodeStreamJSONContract(t, outCPU)
+		jCPU1 := decodeStreamJSONContract(t, outCPU1)
+		jCPU24 := decodeStreamJSONContract(t, outCPU24)
 		jGPU := decodeStreamJSONContract(t, outGPU)
-		if jGPU.Engine != "cuda-stream" || jGPU.Count != 100000001 || jCPU.Digest == nil || jGPU.Digest == nil || *jCPU.Digest != *jGPU.Digest {
-			t.Fatalf("FM-12 mod=%s CPU/CUDA digest mismatch: cpu=%+v gpu=%+v", m, jCPU, jGPU)
+		if jGPU.Engine != "cuda-stream" || jGPU.Count != 100000001 || jCPU1.Digest == nil || jCPU24.Digest == nil || jGPU.Digest == nil || *jCPU1.Digest != *jCPU24.Digest || *jCPU1.Digest != *jGPU.Digest {
+			t.Fatalf("FM-12 mod=%s CPU 1T/24T/CUDA digest mismatch: cpu1=%+v cpu24=%+v gpu=%+v", m, jCPU1, jCPU24, jGPU)
 		}
 		if m == "2^64" && (jGPU.Digest.Xor64 != "5e63c8710f048701" || jGPU.Digest.Sum64 != "ac5626fcced45757" || jGPU.Digest.IndexedMixXor64 != "bcd2c465d15cc36b") {
 			t.Fatalf("FM-12 2^64 golden digest mismatch: %+v", jGPU.Digest)

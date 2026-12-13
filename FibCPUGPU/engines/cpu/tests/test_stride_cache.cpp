@@ -43,31 +43,38 @@ void test_ntt_cpu_3p64_vs_gmp() {
     mpz_inits(ga, gb, gwant, ggot, nullptr);
     std::mt19937_64 rng(0xabcdef0123456789ULL);
 
-    // Test small (direct DIF/DIT) and large (4-step Bailey > 16384 coeffs = >8192 limbs!)
-    for (size_t nlimbs : {size_t{64}, size_t{500}, size_t{8192}, size_t{20000}}) {
-        std::vector<u64> a(nlimbs), b(nlimbs);
-        for (size_t i = 0ULL; i < nlimbs; ++i) {
-            a[i] = rng();
-            b[i] = rng();
+    // Test both pseudorandom limbs and maximal saturated all-ones (0xffffffffffffffffULL) carry chains.
+    for (int pat = 0; pat < 2; ++pat) {
+        for (size_t nlimbs : {size_t{64}, size_t{500}, size_t{8192}, size_t{20000}}) {
+            std::vector<u64> a(nlimbs), b(nlimbs);
+            if (pat == 0) {
+                for (size_t i = 0ULL; i < nlimbs; ++i) {
+                    a[i] = rng();
+                    b[i] = rng();
+                }
+                a.back() |= 1ULL;
+                b.back() |= 1ULL;
+            } else {
+                std::fill(a.begin(), a.end(), ~0ULL);
+                std::fill(b.begin(), b.end(), ~0ULL);
+            }
+
+            std::vector<u64> prod(2ULL * nlimbs + 4ULL, 0ULL);
+            size_t np = ntt_mul_3p64(a.data(), a.size(), b.data(), b.size(), prod.data(), 8ULL);
+
+            mpz_import(ga, a.size(), -1, sizeof(u64), 0, 0, a.data());
+            mpz_import(gb, b.size(), -1, sizeof(u64), 0, 0, b.data());
+            mpz_mul(gwant, ga, gb);
+            mpz_import(ggot, np, -1, sizeof(u64), 0, 0, prod.data());
+            assert(mpz_cmp(gwant, ggot) == 0);
+
+            // Squaring path parity
+            std::vector<u64> sq(2ULL * nlimbs + 4ULL, 0ULL);
+            size_t nsq = ntt_mul_3p64(a.data(), a.size(), a.data(), a.size(), sq.data(), 8ULL);
+            mpz_mul(gwant, ga, ga);
+            mpz_import(ggot, nsq, -1, sizeof(u64), 0, 0, sq.data());
+            assert(mpz_cmp(gwant, ggot) == 0);
         }
-        a.back() |= 1ULL;
-        b.back() |= 1ULL;
-
-        std::vector<u64> prod(2ULL * nlimbs + 4ULL, 0ULL);
-        size_t np = ntt_mul_3p64(a.data(), a.size(), b.data(), b.size(), prod.data(), 8ULL);
-
-        mpz_import(ga, a.size(), -1, sizeof(u64), 0, 0, a.data());
-        mpz_import(gb, b.size(), -1, sizeof(u64), 0, 0, b.data());
-        mpz_mul(gwant, ga, gb);
-        mpz_import(ggot, np, -1, sizeof(u64), 0, 0, prod.data());
-        assert(mpz_cmp(gwant, ggot) == 0);
-
-        // Squaring path parity
-        std::vector<u64> sq(2ULL * nlimbs + 4ULL, 0ULL);
-        size_t nsq = ntt_mul_3p64(a.data(), a.size(), a.data(), a.size(), sq.data(), 8ULL);
-        mpz_mul(gwant, ga, ga);
-        mpz_import(ggot, nsq, -1, sizeof(u64), 0, 0, sq.data());
-        assert(mpz_cmp(gwant, ggot) == 0);
     }
 
     // Verify F(1000000) via Takahashi + 3x64b NTT hook matches GMP!

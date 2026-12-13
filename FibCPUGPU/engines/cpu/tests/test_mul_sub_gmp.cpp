@@ -49,30 +49,38 @@ void test_mul_ladder_vs_gmp() {
         {95, 64},   {200, 120},  {383, 383},  {384, 384},   {511, 511},  {512, 512},
         {600, 400}, {1200, 384}, {1500, 1500}};
 
-    for (auto [na, nb] : shapes) {
-        std::vector<u64> a(na), b(nb);
-        for (u64& v : a) {
-            v = rng();
-        }
-        for (u64& v : b) {
-            v = rng();
-        }
-        a.back() |= 1ULL;
-        b.back() |= 1ULL;
+    // Test both pseudorandom limbs and maximal saturated all-ones (0xffffffffffffffffULL) carry chains.
+    for (int pat = 0; pat < 2; ++pat) {
+        for (auto [na, nb] : shapes) {
+            std::vector<u64> a(na), b(nb);
+            if (pat == 0) {
+                for (u64& v : a) {
+                    v = rng();
+                }
+                for (u64& v : b) {
+                    v = rng();
+                }
+                a.back() |= 1ULL;
+                b.back() |= 1ULL;
+            } else {
+                std::fill(a.begin(), a.end(), ~0ULL);
+                std::fill(b.begin(), b.end(), ~0ULL);
+            }
 
-        std::vector<u64> prod(na + nb + 2ULL, 0ULL);
-        size_t np = mul_dispatch(a.data(), na, b.data(), nb, prod.data(), arena);
-        limbs_to_mpz(a.data(), na, ga);
-        limbs_to_mpz(b.data(), nb, gb);
-        mpz_mul(gwant, ga, gb);
-        limbs_to_mpz(prod.data(), np, ggot);
-        assert(mpz_cmp(gwant, ggot) == 0);
+            std::vector<u64> prod(na + nb + 2ULL, 0ULL);
+            size_t np = mul_dispatch(a.data(), na, b.data(), nb, prod.data(), arena);
+            limbs_to_mpz(a.data(), na, ga);
+            limbs_to_mpz(b.data(), nb, gb);
+            mpz_mul(gwant, ga, gb);
+            limbs_to_mpz(prod.data(), np, ggot);
+            assert(mpz_cmp(gwant, ggot) == 0);
 
-        std::vector<u64> sq(2ULL * na + 2ULL, 0ULL);
-        size_t nsq = sqr_dispatch(a.data(), na, sq.data(), arena);
-        mpz_mul(gwant, ga, ga);
-        limbs_to_mpz(sq.data(), nsq, ggot);
-        assert(mpz_cmp(gwant, ggot) == 0);
+            std::vector<u64> sq(2ULL * na + 2ULL, 0ULL);
+            size_t nsq = sqr_dispatch(a.data(), na, sq.data(), arena);
+            mpz_mul(gwant, ga, ga);
+            limbs_to_mpz(sq.data(), nsq, ggot);
+            assert(mpz_cmp(gwant, ggot) == 0);
+        }
     }
     mpz_clears(ga, gb, gwant, ggot, nullptr);
 }

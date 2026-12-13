@@ -66,12 +66,7 @@ fi
 
 if [ "${1:-}" = "--stream-cpu" ]; then
     step "stream-cpu gate: test-stream C++, 1T/4T/12T/24T 100M digest parity, and FM-11/14/15 CLI contracts"
-    make -C "${REPO_ROOT}/engines/cpu" test
-
-step "0b. build-cuda-wsl.sh & engines/cuda test-stream (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
-bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
-make -C "${REPO_ROOT}/engines/cuda" test-stream
-export FIBCPUGPU_REQUIRE_CUDA=1-stream
+    make -C "${REPO_ROOT}/engines/cpu" test-stream
     go build -o "${REPO_ROOT}/build/fibcpugpu" ./cmd/fibcpugpu
     export FIBCPUGPU_BIN="${REPO_ROOT}/build/fibcpugpu"
     for th in 1 4 12 24; do
