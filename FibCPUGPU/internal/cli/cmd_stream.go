@@ -4,15 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"runtime"
 	"strconv"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
-	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
 
-const maxCPUStreamN uint64 = 5_260_000_000_000
+const (
+	maxCPUStreamN           uint64 = 5_260_000_000_000
+	cudaStreamAutoThreshold uint64 = 10_000_000
+)
 
 // StreamJSON captures the canonical schema_version=1 output for fibcpugpu stream --json.
 type StreamJSON struct {
@@ -56,20 +57,37 @@ func runStream(ctx context.Context, cfg StreamConfig, stdout, stderr io.Writer) 
 }
 
 func prepareStreamExecution(ctx context.Context, cfg StreamConfig) (spec cpuWorkerSpec, isSci bool, code int, errMsg string) {
+	return prepareStreamWithDeps(ctx, cfg, defaultWorkerDeps(ctx))
+}
+
+func isAutoCUDACount(start, end uint64) bool {
+	return end >= start && (end-start) >= (cudaStreamAutoThreshold-1)
+}
+
+func selectStreamWorkerSpec(ctx context.Context, deps workerResolverDeps, cfg StreamConfig) (cpuWorkerSpec, error) {
 	if cfg.Engine == EngineCUDA {
-		workers := sysinfo.ResolveWorkers(ctx)
-		if !workers.CUDAOK {
-			return cpuWorkerSpec{}, false, ExitInfra, "worker_cuda unavailable: CUDA engine not built in current milestone"
+		return selectCUDAWorkerSpec(ctx, deps)
+	}
+	if cfg.Engine == EngineAuto && isAutoCUDACount(cfg.Start, cfg.End) {
+		if deps.workers.CUDAOK || deps.findBin("fibcpugpu-cuda") != "" {
+			if gpuName, vramFree := deps.probeGPU(ctx); gpuName != "" && vramFree > 0 {
+				if spec, err := selectCUDAWorkerSpec(ctx, deps); err == nil {
+					return spec, nil
+				}
+			}
 		}
 	}
+	needWSL := deps.goos == "windows" && cfg.Spill == SpillOn
+	return selectCPUWorkerSpec(ctx, deps, needWSL)
+}
 
+func prepareStreamWithDeps(ctx context.Context, cfg StreamConfig, deps workerResolverDeps) (spec cpuWorkerSpec, isSci bool, code int, errMsg string) {
 	isSci = isStreamSciMode(cfg)
 	if isSci && cfg.End > maxCPUStreamN {
 		return cpuWorkerSpec{}, true, ExitInfra, fmt.Sprintf("sci-stream end=%d exceeds 5.26T preflight bound (%d)", cfg.End, maxCPUStreamN)
 	}
 
-	needWSL := runtime.GOOS == "windows" && cfg.Spill == SpillOn
-	spec, specErr := resolveCPUWorkerSpec(ctx, needWSL)
+	spec, specErr := selectStreamWorkerSpec(ctx, deps, cfg)
 	if specErr != nil {
 		return cpuWorkerSpec{}, isSci, ExitInfra, specErr.Error()
 	}

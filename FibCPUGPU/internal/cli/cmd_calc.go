@@ -43,11 +43,8 @@ type CalcJSON struct {
 func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int {
 	wallStart := time.Now()
 	if cfg.Engine == EngineCUDA {
-		workers := sysinfo.ResolveWorkers(ctx)
-		if !workers.CUDAOK {
-			RenderError(stderr, "worker_cuda unavailable: CUDA engine not built in current milestone")
-			return ExitInfra
-		}
+		RenderError(stderr, "worker_cuda unavailable: calc CUDA C3 engine not built in current milestone")
+		return ExitInfra
 	}
 
 	targetForProbe := cfg.Output

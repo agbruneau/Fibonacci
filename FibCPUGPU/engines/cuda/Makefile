@@ -1,0 +1,67 @@
+export PATH := /usr/local/cuda-13.0/bin:/usr/local/cuda/bin:$(PATH)
+
+NVCC      ?= nvcc
+CXX       ?= g++
+BUILD_DIR := ../../build
+OBJ_DIR   := $(BUILD_DIR)/cuda-obj
+
+CUDA_ARCH_FLAGS := \
+	-gencode arch=compute_75,code=sm_75 \
+	-gencode arch=compute_80,code=sm_80 \
+	-gencode arch=compute_89,code=sm_89 \
+	-gencode arch=compute_90,code=sm_90 \
+	-gencode arch=compute_120,code=sm_120 \
+	-gencode arch=compute_90,code=compute_90
+
+NVCC_FLAGS := -std=c++20 -O3 --cudart static --threads 0 \
+	-I../common -Isrc \
+	-Xcompiler -Wall,-Wextra,-Werror \
+	$(CUDA_ARCH_FLAGS)
+
+COMMON_HDRS := $(wildcard ../common/*.hpp) src/stream_cuda_ops.hpp
+CUDA_OBJS   := $(OBJ_DIR)/stream_mod.o $(OBJ_DIR)/stream_sci.o \
+               $(OBJ_DIR)/stream_cuda_driver.o $(OBJ_DIR)/main.o
+BIN         := $(BUILD_DIR)/fibcpugpu-cuda
+TEST_BIN    := $(BUILD_DIR)/test_stream_cuda
+
+.PHONY: all check-ptxas-spill test-stream clean
+
+all: $(BIN)
+
+$(OBJ_DIR):
+	@mkdir -p $(OBJ_DIR)
+
+$(OBJ_DIR)/%.o: src/%.cu $(COMMON_HDRS) | $(OBJ_DIR)
+	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+
+$(BIN): $(CUDA_OBJS)
+	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -o $@
+	@if ldd $@ | grep -qE 'libcudart\.so|libcufft\.so|libgmp\.so|libzstd\.so'; then \
+		echo "ERROR: forbidden dynamic library dependency in $@"; \
+		ldd $@; \
+		exit 1; \
+	fi
+
+check-ptxas-spill: | $(OBJ_DIR)
+	@echo "==> Checking ptxas registers/stack/spills across all GPU targets..."
+	@log="$(OBJ_DIR)/ptxas.log"; \
+	rm -f "$$log"; \
+	for src in src/stream_mod.cu src/stream_sci.cu; do \
+		$(NVCC) $(NVCC_FLAGS) --ptxas-options=-v -c "$$src" -o "$(OBJ_DIR)/check_$$(basename $$src .cu).o" 2>&1 | tee -a "$$log"; \
+	done; \
+	python3 -c 'import re, sys; txt = open(sys.argv[1], encoding="utf-8").read(); cur = None; hot = ("kernel_mod_blockadd_digest", "kernel_mod_leapfrog32_vram", "kernel_mod_leapfrog32_digest", "kernel_sci_dec_u128", "kernel_sci_dec_u192", "kernel_sci_blockadd_smem_transpose"); seen = {h: 0 for h in hot}; bad = []; exec("for line in txt.splitlines():\n m = re.search(r\"Function properties for (\\S+)\", line)\n if m: cur = m.group(1)\n for h in hot:\n  if cur and h in cur: seen[h] += 1\n if cur and any(h in cur for h in hot):\n  if re.search(r\"[1-9]\\d*\\s+bytes\\s+(stack frame|spill stores|spill loads)\", line): bad.append(f\"{cur}: {line.strip()}\")"); missing = [h for h, c in seen.items() if c == 0]; print("PTXAS:", seen); sys.exit(1 if (missing or bad) else 0)' "$$log"
+
+$(OBJ_DIR)/test_stream_cpu.o: ../cpu/src/stream_cpu.cpp $(COMMON_HDRS) ../cpu/src/cpu_ops.hpp | $(OBJ_DIR)
+	$(CXX) -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I../common -I../cpu/src -c $< -o $@
+
+$(OBJ_DIR)/test_stream_cuda.o: tests/test_stream_cuda.cu $(COMMON_HDRS) ../cpu/src/cpu_ops.hpp | $(OBJ_DIR)
+	$(NVCC) $(NVCC_FLAGS) -I../cpu/src -c $< -o $@
+
+$(TEST_BIN): $(OBJ_DIR)/stream_mod.o $(OBJ_DIR)/stream_sci.o $(OBJ_DIR)/stream_cuda_driver.o $(OBJ_DIR)/test_stream_cpu.o $(OBJ_DIR)/test_stream_cuda.o
+	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
+
+test-stream: $(TEST_BIN)
+	$(TEST_BIN)
+
+clean:
+	rm -rf $(OBJ_DIR) $(BIN) $(TEST_BIN)

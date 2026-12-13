@@ -983,3 +983,231 @@ func TestStreamDiskGuardAndBoundsFM15(t *testing.T) {
 		t.Fatalf("FM-15 >5.26T guard expected exit 4, got code=%d out=%q err=%q", cOver, outOver, errOver)
 	}
 }
+
+type streamContractDigest struct {
+	Xor64           string `json:"xor64"`
+	Sum64           string `json:"sum64"`
+	IndexedMixXor64 string `json:"indexed_mix_xor64"`
+}
+
+type streamContractJSON struct {
+	SchemaVersion      int                   `json:"schema_version"`
+	Command            string                `json:"command"`
+	Engine             string                `json:"engine"`
+	Count              uint64                `json:"count"`
+	Digest             *streamContractDigest `json:"digest"`
+	FallbackBF512Count uint64                `json:"fallback_bf512_count"`
+	SHA256File         string                `json:"sha256_file"`
+	ComputeMS          float64               `json:"compute_ms"`
+}
+
+func requireCudaStreamRuntime(t *testing.T) {
+	t.Helper()
+	mustRequire := os.Getenv("FIBCPUGPU_REQUIRE_CUDA") == "1"
+
+	candidates := []string{
+		filepath.Join("..", "build", "fibcpugpu-cuda"),
+		filepath.Join(filepath.Dir(compiledBinary), "fibcpugpu-cuda"),
+	}
+	foundBin := false
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			foundBin = true
+			break
+		}
+	}
+	if !foundBin {
+		if mustRequire {
+			t.Fatalf("fibcpugpu-cuda missing under FIBCPUGPU_REQUIRE_CUDA=1 (checked %v)", candidates)
+		}
+		t.Skip("fibcpugpu-cuda binary not built")
+	}
+
+	cDoc, outDoc, errDoc := runBinary(t, "doctor", "--json", "-q")
+	if cDoc != 0 && cDoc != 4 {
+		t.Fatalf("doctor --json unexpected code=%d err=%q", cDoc, errDoc)
+	}
+	var doc struct {
+		Host struct {
+			GPUName       string `json:"gpu_name"`
+			VRAMFreeBytes uint64 `json:"vram_free_bytes"`
+		} `json:"host"`
+	}
+	if jErr := json.Unmarshal([]byte(outDoc), &doc); jErr != nil || doc.Host.GPUName == "" || doc.Host.VRAMFreeBytes == 0 {
+		if mustRequire {
+			t.Fatalf("NVIDIA GPU unavailable under FIBCPUGPU_REQUIRE_CUDA=1: out=%q err=%v", outDoc, jErr)
+		}
+		t.Skipf("NVIDIA GPU unavailable for CUDA contract tests (%q)", doc.Host.GPUName)
+	}
+}
+
+func decodeStreamJSONContract(t *testing.T, raw string) streamContractJSON {
+	t.Helper()
+	var doc streamContractJSON
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		t.Fatalf("decode stream JSON failed: %v (raw=%q)", err, raw)
+	}
+	return doc
+}
+
+func sha256FileContract(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%x", sum)
+}
+
+func TestCudaStreamContractFM12(t *testing.T) {
+	// Sequential: never run two CUDA processes concurrently on the host GPU.
+	requireCudaStreamRuntime(t)
+	tmpDir := t.TempDir()
+
+	// 1. 0..10^8 modular digest parity across 7 moduli (CPU vs --engine cuda)
+	moduli := []string{"2^64", "10^9+7", "2^61-1", "crt2x32", "65537", "4294967296", "18446744073709551557"}
+	for _, m := range moduli {
+		cCPU, outCPU, errCPU := runBinary(t, "stream", "0..100000000", "--engine", "cpu", "--format", "digest", "--modulus", m, "--json", "-q")
+		if cCPU != 0 || errCPU != "" {
+			t.Fatalf("FM-12 CPU stream mod=%s failed: code=%d err=%q", m, cCPU, errCPU)
+		}
+		cGPU, outGPU, errGPU := runBinary(t, "stream", "0..100000000", "--engine", "cuda", "--format", "digest", "--modulus", m, "--json", "-q")
+		if cGPU != 0 || errGPU != "" {
+			t.Fatalf("FM-12 CUDA stream mod=%s failed: code=%d err=%q", m, cGPU, errGPU)
+		}
+		jCPU := decodeStreamJSONContract(t, outCPU)
+		jGPU := decodeStreamJSONContract(t, outGPU)
+		if jGPU.Engine != "cuda-stream" || jGPU.Count != 100000001 || jCPU.Digest == nil || jGPU.Digest == nil || *jCPU.Digest != *jGPU.Digest {
+			t.Fatalf("FM-12 mod=%s CPU/CUDA digest mismatch: cpu=%+v gpu=%+v", m, jCPU, jGPU)
+		}
+		if m == "2^64" && (jGPU.Digest.Xor64 != "5e63c8710f048701" || jGPU.Digest.Sum64 != "ac5626fcced45757" || jGPU.Digest.IndexedMixXor64 != "bcd2c465d15cc36b") {
+			t.Fatalf("FM-12 2^64 golden digest mismatch: %+v", jGPU.Digest)
+		}
+	}
+
+	// 2. 10^8 terms at 1B (P=7 & P=34) CPU == CUDA digest parity + fallback_bf512_count == 0
+	for _, tc := range []struct {
+		prec    string
+		wantMix string
+	}{
+		{"7", "50190513c57b2f3f"},
+		{"34", "6cafd36409d07196"},
+	} {
+		cCPU, outCPU, errCPU := runBinary(t, "stream", "1000000000..1099999999", "--engine", "cpu", "--format", "digest", "--precision", tc.prec, "--json", "-q")
+		if cCPU != 0 || errCPU != "" {
+			t.Fatalf("FM-12 CPU 1B sci P=%s failed: code=%d err=%q", tc.prec, cCPU, errCPU)
+		}
+		cGPU, outGPU, errGPU := runBinary(t, "stream", "1000000000..1099999999", "--engine", "cuda", "--format", "digest", "--precision", tc.prec, "--json", "-q")
+		if cGPU != 0 || errGPU != "" {
+			t.Fatalf("FM-12 CUDA 1B sci P=%s failed: code=%d err=%q", tc.prec, cGPU, errGPU)
+		}
+		jCPU := decodeStreamJSONContract(t, outCPU)
+		jGPU := decodeStreamJSONContract(t, outGPU)
+		if jGPU.Engine != "cuda-stream" || jGPU.FallbackBF512Count != 0 || jCPU.Digest == nil || jGPU.Digest == nil || *jCPU.Digest != *jGPU.Digest || jGPU.Digest.IndexedMixXor64 != tc.wantMix {
+			t.Fatalf("FM-12 1B sci P=%s mismatch: cpu=%+v gpu=%+v", tc.prec, jCPU, jGPU)
+		}
+	}
+
+	// 3. Canonical decimal rollover n=86974243384 (P=7 & P=34) CPU == CUDA parity
+	cRollC, outRollC, errRollC := runBinary(t, "stream", "86974243384..86974243384", "--engine", "cpu", "--format", "digest", "--precision", "7", "--json", "-q")
+	cRollG, outRollG, errRollG := runBinary(t, "stream", "86974243384..86974243384", "--engine", "cuda", "--format", "digest", "--precision", "7", "--json", "-q")
+	if cRollC != 0 || errRollC != "" || cRollG != 0 || errRollG != "" {
+		t.Fatalf("FM-12 rollover digest failed: cpu=(%d,%q) gpu=(%d,%q)", cRollC, errRollC, cRollG, errRollG)
+	}
+	jRC := decodeStreamJSONContract(t, outRollC)
+	jRG := decodeStreamJSONContract(t, outRollG)
+	if jRC.Digest == nil || jRG.Digest == nil || *jRC.Digest != *jRG.Digest || jRG.FallbackBF512Count != 0 {
+		t.Fatalf("FM-12 rollover digest parity mismatch: cpu=%+v gpu=%+v", jRC, jRG)
+	}
+	if cs, os7, es := runBinary(t, "stream", "86974243384..86974243384", "--engine", "cuda", "--format", "sci", "--precision", "7"); cs != 0 || es != "" || os7 != "1.000000e+18176541887\n" {
+		t.Fatalf("FM-12 rollover P=7 text mismatch: code=%d out=%q err=%q", cs, os7, es)
+	}
+	if cs, os34, es := runBinary(t, "stream", "86974243384..86974243384", "--engine", "cuda", "--format", "sci", "--precision", "34"); cs != 0 || es != "" || os34 != "9.999999758339114977475375138857117e+18176541886\n" {
+		t.Fatalf("FM-12 rollover P=34 text mismatch: code=%d out=%q err=%q", cs, os34, es)
+	}
+
+	// 4. 0..10K file SHA-256 parity (sci-bin P=7/P=34 and mod) + fibcpugpu verify
+	for _, tc := range []struct {
+		tag  string
+		args []string
+	}{
+		{"p7.fibs", []string{"--format", "sci-bin", "--precision", "7"}},
+		{"p34.fibs", []string{"--format", "sci-bin", "--precision", "34"}},
+		{"mod.fibm", []string{"--format", "mod", "--modulus", "18446744073709551557"}},
+	} {
+		cpuPath := filepath.Join(tmpDir, "cpu_"+tc.tag)
+		gpuPath := filepath.Join(tmpDir, "gpu_"+tc.tag)
+		cpuArgs := append([]string{"stream", "0..10000", "--engine", "cpu", "-q", "-o", cpuPath}, tc.args...)
+		gpuArgs := append([]string{"stream", "0..10000", "--engine", "cuda", "-q", "-o", gpuPath}, tc.args...)
+		if c, _, e := runBinary(t, cpuArgs...); c != 0 || e != "" {
+			t.Fatalf("FM-12 CPU file %s failed: code=%d err=%q", tc.tag, c, e)
+		}
+		if c, _, e := runBinary(t, gpuArgs...); c != 0 || e != "" {
+			t.Fatalf("FM-12 CUDA file %s failed: code=%d err=%q", tc.tag, c, e)
+		}
+		if sCPU, sGPU := sha256FileContract(t, cpuPath), sha256FileContract(t, gpuPath); sCPU != sGPU {
+			t.Fatalf("FM-12 %s SHA-256 mismatch: cpu=%s gpu=%s", tc.tag, sCPU, sGPU)
+		}
+		if cv, vo, ve := runBinary(t, "verify", "--json", "-q", gpuPath); cv != 0 || ve != "" || !strings.Contains(vo, `"verified":true`) {
+			t.Fatalf("FM-12 verify GPU %s failed: code=%d out=%q err=%q", tc.tag, cv, vo, ve)
+		}
+	}
+
+	// 5. --engine auto routing: count >= 10^7 + GPU -> cuda-stream; < 10^7 -> cpu-stream
+	cAutoBig, outAutoBig, errAutoBig := runBinary(t, "stream", "0..9999999", "--engine", "auto", "--format", "digest", "--json", "-q")
+	cCPUBig, outCPUBig, errCPUBig := runBinary(t, "stream", "0..9999999", "--engine", "cpu", "--format", "digest", "--json", "-q")
+	if cAutoBig != 0 || errAutoBig != "" || cCPUBig != 0 || errCPUBig != "" {
+		t.Fatalf("FM-12 auto >=10M failed: auto=(%d,%q) cpu=(%d,%q)", cAutoBig, errAutoBig, cCPUBig, errCPUBig)
+	}
+	jAutoBig := decodeStreamJSONContract(t, outAutoBig)
+	jCPUBig := decodeStreamJSONContract(t, outCPUBig)
+	if jAutoBig.Engine != "cuda-stream" || jAutoBig.Digest == nil || jCPUBig.Digest == nil || *jAutoBig.Digest != *jCPUBig.Digest {
+		t.Fatalf("FM-12 --engine auto >=10M got %+v, want cuda-stream matching %+v", jAutoBig, jCPUBig)
+	}
+	cAutoSmall, outAutoSmall, errAutoSmall := runBinary(t, "stream", "0..1000", "--engine", "auto", "--format", "digest", "--json", "-q")
+	if cAutoSmall != 0 || errAutoSmall != "" {
+		t.Fatalf("FM-12 auto <10M failed: code=%d err=%q", cAutoSmall, errAutoSmall)
+	}
+	if jSmall := decodeStreamJSONContract(t, outAutoSmall); jSmall.Engine != "cpu-stream" {
+		t.Fatalf("FM-12 --engine auto <10M got engine=%q, want cpu-stream", jSmall.Engine)
+	}
+}
+
+func TestCudaStream100BPerfGateFM13(t *testing.T) {
+	// Sequential: exclusive GPU access for 100B latency gate (FM-13).
+	requireCudaStreamRuntime(t)
+
+	// 1. 0..100B mod 2^64 3-hash < 450 ms
+	cMod, outMod, errMod := runBinary(t, "stream", "0..100000000000", "--engine", "cuda", "--format", "digest", "--modulus", "2^64", "--json", "-q")
+	if cMod != 0 || errMod != "" {
+		t.Fatalf("FM-13 0..100B mod failed: code=%d err=%q", cMod, errMod)
+	}
+	jMod := decodeStreamJSONContract(t, outMod)
+	if jMod.Engine != "cuda-stream" || jMod.Count != 100000000001 || jMod.ComputeMS >= 450.0 ||
+		jMod.Digest == nil || jMod.Digest.Xor64 != "65effde187000d01" || jMod.Digest.Sum64 != "355977cf93cccb57" || jMod.Digest.IndexedMixXor64 != "4fcbb2d04a280d8d" {
+		t.Fatalf("FM-13 0..100B mod failed gate (<450 ms) or digest: %+v", jMod)
+	}
+
+	// 2. 0..100B sci P=7 < 2000 ms (fallback_bf512_count == 0)
+	cP7, outP7, errP7 := runBinary(t, "stream", "0..100000000000", "--engine", "cuda", "--format", "digest", "--precision", "7", "--json", "-q")
+	if cP7 != 0 || errP7 != "" {
+		t.Fatalf("FM-13 0..100B P=7 failed: code=%d err=%q", cP7, errP7)
+	}
+	jP7 := decodeStreamJSONContract(t, outP7)
+	if jP7.Engine != "cuda-stream" || jP7.Count != 100000000001 || jP7.FallbackBF512Count != 0 || jP7.ComputeMS >= 2000.0 ||
+		jP7.Digest == nil || jP7.Digest.IndexedMixXor64 != "237f099571bdc11f" {
+		t.Fatalf("FM-13 0..100B P=7 failed gate (<2000 ms) or mix: %+v", jP7)
+	}
+
+	// 3. 0..100B sci P=34 < 3500 ms (fallback_bf512_count == 0)
+	cP34, outP34, errP34 := runBinary(t, "stream", "0..100000000000", "--engine", "cuda", "--format", "digest", "--precision", "34", "--json", "-q")
+	if cP34 != 0 || errP34 != "" {
+		t.Fatalf("FM-13 0..100B P=34 failed: code=%d err=%q", cP34, errP34)
+	}
+	jP34 := decodeStreamJSONContract(t, outP34)
+	if jP34.Engine != "cuda-stream" || jP34.Count != 100000000001 || jP34.FallbackBF512Count != 0 || jP34.ComputeMS >= 3500.0 ||
+		jP34.Digest == nil || jP34.Digest.IndexedMixXor64 != "29e1e1e25da49d9c" {
+		t.Fatalf("FM-13 0..100B P=34 failed gate (<3500 ms) or mix: %+v", jP34)
+	}
+}

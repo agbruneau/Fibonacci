@@ -427,6 +427,14 @@ func defaultSpillDir() string {
 	return filepath.Clean(dir)
 }
 
+// ProbeGPU probes local NVIDIA GPU name and free VRAM bytes via nvidia-smi (0 when absent).
+func ProbeGPU(ctx context.Context) (gpuName string, vramFree uint64) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return probeGPU(ctx)
+}
+
 func probeGPU(ctx context.Context) (gpuName string, vramFree uint64) {
 	bin, err := findNvidiaSMI()
 	if err != nil {

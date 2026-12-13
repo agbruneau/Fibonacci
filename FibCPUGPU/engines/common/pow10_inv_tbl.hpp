@@ -8,6 +8,20 @@
 
 namespace fib::common {
 
+#ifndef FIB_HD
+#if defined(__CUDACC__)
+#define FIB_HD __host__ __device__
+#define FIB_NOINLINE __noinline__
+#else
+#define FIB_HD
+#if defined(__GNUC__) || defined(__clang__)
+#define FIB_NOINLINE __attribute__((noinline))
+#else
+#define FIB_NOINLINE
+#endif
+#endif
+#endif
+
 // -----------------------------------------------------------------------------
 // Precomputed 40x512-bit power-of-10 and inverse-power-of-10 binary-exponent
 // tables (`2^j` for j in 0..39) plus multi-precision SciFloat (`BigFloat<W>`)
@@ -26,7 +40,15 @@ struct SciU128 {
     uint64_t lo = 0ULL;
 };
 
-[[nodiscard]] constexpr int sci_u128_cmp(SciU128 a, SciU128 b) noexcept {
+[[nodiscard]] FIB_HD inline int clz64_hd(uint64_t x) noexcept {
+#ifdef __CUDA_ARCH__
+    return static_cast<int>(__clzll(static_cast<long long>(x)));
+#else
+    return __builtin_clzll(x);
+#endif
+}
+
+[[nodiscard]] FIB_HD constexpr int sci_u128_cmp(SciU128 a, SciU128 b) noexcept {
     if (a.hi != b.hi) {
         return (a.hi < b.hi) ? -1 : 1;
     }
@@ -36,31 +58,31 @@ struct SciU128 {
     return 0;
 }
 
-[[nodiscard]] constexpr SciU128 sci_u128_add(SciU128 a, SciU128 b) noexcept {
+[[nodiscard]] FIB_HD constexpr SciU128 sci_u128_add(SciU128 a, SciU128 b) noexcept {
     __uint128_t v = (static_cast<__uint128_t>(a.hi) << 64) | a.lo;
     v += (static_cast<__uint128_t>(b.hi) << 64) | b.lo;
     return {static_cast<uint64_t>(v >> 64), static_cast<uint64_t>(v)};
 }
 
-[[nodiscard]] constexpr SciU128 sci_u128_sub(SciU128 a, SciU128 b) noexcept {
+[[nodiscard]] FIB_HD constexpr SciU128 sci_u128_sub(SciU128 a, SciU128 b) noexcept {
     __uint128_t va = (static_cast<__uint128_t>(a.hi) << 64) | a.lo;
     __uint128_t vb = (static_cast<__uint128_t>(b.hi) << 64) | b.lo;
     __uint128_t d = va - vb;
     return {static_cast<uint64_t>(d >> 64), static_cast<uint64_t>(d)};
 }
 
-[[nodiscard]] constexpr SciU128 sci_u128_mul(SciU128 a, SciU128 b) noexcept {
+[[nodiscard]] FIB_HD constexpr SciU128 sci_u128_mul(SciU128 a, SciU128 b) noexcept {
     __uint128_t va = (static_cast<__uint128_t>(a.hi) << 64) | a.lo;
     __uint128_t vb = (static_cast<__uint128_t>(b.hi) << 64) | b.lo;
     __uint128_t p = va * vb;
     return {static_cast<uint64_t>(p >> 64), static_cast<uint64_t>(p)};
 }
 
-[[nodiscard]] constexpr SciU128 sci_u128_lsh1(SciU128 a) noexcept {
+[[nodiscard]] FIB_HD constexpr SciU128 sci_u128_lsh1(SciU128 a) noexcept {
     return {(a.hi << 1) | (a.lo >> 63), a.lo << 1};
 }
 
-[[nodiscard]] constexpr SciU128 sci_u128_rsh1(SciU128 a) noexcept {
+[[nodiscard]] FIB_HD constexpr SciU128 sci_u128_rsh1(SciU128 a) noexcept {
     return {a.hi >> 1, (a.hi << 63) | (a.lo >> 1)};
 }
 
@@ -80,20 +102,38 @@ struct SciU128 {
             {static_cast<uint64_t>(r >> 64), static_cast<uint64_t>(r)}};
 }
 
+struct SciU128Table39 {
+    SciU128 entries[39]{};
+};
+
+[[nodiscard]] consteval SciU128Table39 make_pow10_u128_raw() noexcept {
+    SciU128Table39 t{};
+    t.entries[0] = {0ULL, 1ULL};
+    for (size_t i = 1ULL; i < 39ULL; ++i) {
+        t.entries[i] = sci_u128_mul(t.entries[i - 1ULL], {0ULL, 10ULL});
+    }
+    return t;
+}
+
+inline constexpr SciU128Table39 kPow10U128Raw = make_pow10_u128_raw();
+
 [[nodiscard]] inline std::array<SciU128, 39> make_pow10_u128() noexcept {
     std::array<SciU128, 39> t{};
-    t[0] = {0ULL, 1ULL};
-    for (size_t i = 1ULL; i < t.size(); ++i) {
-        t[i] = sci_u128_mul(t[i - 1ULL], {0ULL, 10ULL});
+    for (size_t i = 0ULL; i < t.size(); ++i) {
+        t[i] = kPow10U128Raw.entries[i];
     }
     return t;
 }
 
 inline const std::array<SciU128, 39> kPow10U128 = make_pow10_u128();
 
-[[nodiscard]] inline uint64_t mulhi64(uint64_t a, uint64_t b) noexcept {
+[[nodiscard]] FIB_HD inline uint64_t mulhi64(uint64_t a, uint64_t b) noexcept {
+#ifdef __CUDA_ARCH__
+    return __umul64hi(a, b);
+#else
     return static_cast<uint64_t>((static_cast<__uint128_t>(a) * static_cast<__uint128_t>(b)) >>
                                  64);
+#endif
 }
 
 [[nodiscard]] inline std::string format_sci_mantissa(SciU128 mant, uint64_t exp, int precision) {
@@ -249,14 +289,61 @@ inline constexpr Pow10Entry kInvPow10Table2J[40] = {
     {{0x24e893a982cb380cULL, 0x3d28649f72f0fa10ULL, 0xaf72f8155c3b9514ULL, 0xbbb15131f7622bf6ULL, 0xb687848a4e92beb0ULL, 0x32e31c57996e2762ULL, 0x209089c6a5008244ULL, 0xc1bf460b004c347cULL, 0xd7cf99963fe7c2d1ULL, 0xdc87465550d392b1ULL}, -1826249283482LL, false},
 };
 
+struct Pow10Table40 {
+    Pow10Entry entries[40]{};
+};
+
+[[nodiscard]] consteval Pow10Table40 copy_pow10_table(const Pow10Entry (&src)[40]) noexcept {
+    Pow10Table40 dst{};
+    for (size_t i = 0ULL; i < 40ULL; ++i) {
+        dst.entries[i] = src[i];
+    }
+    return dst;
+}
+
+inline constexpr Pow10Table40 kPow10Table2JHolder = copy_pow10_table(kPow10Table2J);
+inline constexpr Pow10Table40 kInvPow10Table2JHolder = copy_pow10_table(kInvPow10Table2J);
+
+#ifdef __CUDACC__
+namespace {
+[[maybe_unused]] __constant__ SciU128Table39 kDevPow10U128 = kPow10U128Raw;
+[[maybe_unused]] __constant__ Pow10Table40 kDevPow10Table2J = kPow10Table2JHolder;
+[[maybe_unused]] __constant__ Pow10Table40 kDevInvPow10Table2J = kInvPow10Table2JHolder;
+} // namespace
+#endif
+
+[[nodiscard]] FIB_HD inline const SciU128* pow10_u128_table() noexcept {
+#ifdef __CUDA_ARCH__
+    return kDevPow10U128.entries;
+#else
+    return kPow10U128Raw.entries;
+#endif
+}
+
+[[nodiscard]] FIB_HD inline const Pow10Entry* pow10_table_2j() noexcept {
+#ifdef __CUDA_ARCH__
+    return kDevPow10Table2J.entries;
+#else
+    return kPow10Table2J;
+#endif
+}
+
+[[nodiscard]] FIB_HD inline const Pow10Entry* inv_pow10_table_2j() noexcept {
+#ifdef __CUDA_ARCH__
+    return kDevInvPow10Table2J.entries;
+#else
+    return kInvPow10Table2J;
+#endif
+}
+
 struct SciFloat {
     uint64_t mant[10]{};
     int64_t exp2 = 0;
     int w = 0;
 
-    [[nodiscard]] bool is_zero() const noexcept { return w <= 0 || mant[w - 1] == 0ULL; }
+    [[nodiscard]] FIB_HD bool is_zero() const noexcept { return w <= 0 || mant[w - 1] == 0ULL; }
 
-    void inc_ulp() noexcept {
+    FIB_HD void inc_ulp() noexcept {
         uint64_t carry = 1ULL;
         for (int i = 0; i < w && carry != 0ULL; ++i) {
             __uint128_t s = static_cast<__uint128_t>(mant[i]) + carry;
@@ -273,13 +360,13 @@ struct SciFloat {
     }
 };
 
-[[nodiscard]] inline SciFloat sci_float_zero(int w) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_zero(int w) noexcept {
     SciFloat r{};
     r.w = w;
     return r;
 }
 
-[[nodiscard]] inline SciFloat sci_float_one(int w) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_one(int w) noexcept {
     SciFloat r{};
     r.w = w;
     r.mant[w - 1] = 1ULL << 63U;
@@ -287,20 +374,20 @@ struct SciFloat {
     return r;
 }
 
-[[nodiscard]] inline SciFloat sci_float_from_u64(uint64_t v, int w) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_from_u64(uint64_t v, int w) noexcept {
     SciFloat r{};
     r.w = w;
     if (v == 0ULL) {
         return r;
     }
-    int bl = 64 - __builtin_clzll(v);
+    int bl = 64 - clz64_hd(v);
     r.mant[w - 1] = v << static_cast<unsigned int>(64 - bl);
     r.exp2 = static_cast<int64_t>(bl);
     return r;
 }
 
-[[nodiscard]] inline SciFloat sci_float_from_table(const Pow10Entry* tbl, size_t j, int w,
-                                                   bool round_up) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_from_table(const Pow10Entry* tbl, size_t j, int w,
+                                                          bool round_up) noexcept {
     const Pow10Entry& e = tbl[j];
     SciFloat r{};
     r.w = w;
@@ -323,7 +410,7 @@ struct SciFloat {
     return r;
 }
 
-[[nodiscard]] inline int sci_float_cmp(const SciFloat& a, const SciFloat& b) noexcept {
+[[nodiscard]] FIB_HD inline int sci_float_cmp(const SciFloat& a, const SciFloat& b) noexcept {
     bool az = a.is_zero();
     bool bz = b.is_zero();
     if (az && bz) {
@@ -346,8 +433,8 @@ struct SciFloat {
     return 0;
 }
 
-[[nodiscard]] inline SciFloat sci_float_mul(const SciFloat& a, const SciFloat& b,
-                                            bool round_up) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_mul(const SciFloat& a, const SciFloat& b,
+                                                   bool round_up) noexcept {
     if (a.is_zero() || b.is_zero()) {
         return sci_float_zero(a.w);
     }
@@ -395,8 +482,8 @@ struct SciFloat {
     return res;
 }
 
-[[nodiscard]] inline SciFloat sci_float_add(const SciFloat& a_in, const SciFloat& b_in,
-                                            bool round_up = false) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_add(const SciFloat& a_in, const SciFloat& b_in,
+                                                   bool round_up = false) noexcept {
     if (a_in.is_zero()) {
         return b_in;
     }
@@ -406,7 +493,9 @@ struct SciFloat {
     const SciFloat* a = &a_in;
     const SciFloat* b = &b_in;
     if (sci_float_cmp(*a, *b) < 0) {
-        std::swap(a, b);
+        const SciFloat* tmp = a;
+        a = b;
+        b = tmp;
     }
     int w = a->w;
     int64_t shift = a->exp2 - b->exp2;
@@ -473,7 +562,7 @@ struct SciFloat {
 }
 
 // Compute a - b assuming a >= b >= 0 (used in BigFloat<W> Fast Doubling).
-[[nodiscard]] inline SciFloat sci_float_sub(const SciFloat& a, const SciFloat& b) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_sub(const SciFloat& a, const SciFloat& b) noexcept {
     if (b.is_zero()) {
         return a;
     }
@@ -534,7 +623,7 @@ struct SciFloat {
         return sci_float_zero(w);
     }
     int word_shift_up = w - top_idx;
-    int top_lz = __builtin_clzll(diff[top_idx]);
+    int top_lz = clz64_hd(diff[top_idx]);
     int64_t total_sh = static_cast<int64_t>(word_shift_up) * 64 + static_cast<int64_t>(top_lz);
 
     uint64_t shifted[11]{};
@@ -565,8 +654,8 @@ struct SciFloat {
     return res;
 }
 
-[[nodiscard]] inline SciFloat sci_float_mul_small(const SciFloat& f, uint64_t m,
-                                                  bool round_up) noexcept {
+[[nodiscard]] FIB_HD inline SciFloat sci_float_mul_small(const SciFloat& f, uint64_t m,
+                                                         bool round_up) noexcept {
     if (f.is_zero() || m == 0ULL) {
         return sci_float_zero(f.w);
     }
@@ -574,31 +663,41 @@ struct SciFloat {
     return sci_float_mul(f, mf, round_up);
 }
 
-[[nodiscard]] inline std::pair<SciFloat, SciFloat> pow10_interval(const Pow10Entry* tbl,
-                                                                  uint64_t exp10, int w) noexcept {
-    SciFloat lo = sci_float_one(w);
-    SciFloat hi = sci_float_one(w);
+FIB_HD inline void pow10_interval_out(const Pow10Entry* tbl, uint64_t exp10, int w, SciFloat& lo,
+                                      SciFloat& hi) noexcept {
+    lo = sci_float_one(w);
+    hi = sci_float_one(w);
     for (size_t j = 0ULL; j < 40ULL && exp10 > 0ULL; ++j) {
         if (((exp10 >> j) & 1ULL) != 0ULL) {
             lo = sci_float_mul(lo, sci_float_from_table(tbl, j, w, false), false);
             hi = sci_float_mul(hi, sci_float_from_table(tbl, j, w, true), true);
         }
     }
+}
+
+[[nodiscard]] inline std::pair<SciFloat, SciFloat> pow10_interval(const Pow10Entry* tbl,
+                                                                  uint64_t exp10, int w) noexcept {
+    SciFloat lo{}, hi{};
+    pow10_interval_out(tbl, exp10, w, lo, hi);
     return {lo, hi};
 }
 
 // Fast Doubling returning (F(n), F(n+1)) in BigFloat<W> normalized floating point (`w` in [4..10]).
-[[nodiscard]] inline std::pair<SciFloat, SciFloat> sci_bigfloat_fib_pair(uint64_t n,
-                                                                         int w) noexcept {
+FIB_HD inline void sci_bigfloat_fib_pair_out(uint64_t n, int w, SciFloat& fk,
+                                             SciFloat& fk1) noexcept {
     if (n == 0ULL) {
-        return {sci_float_zero(w), sci_float_one(w)};
+        fk = sci_float_zero(w);
+        fk1 = sci_float_one(w);
+        return;
     }
     if (n == 1ULL) {
-        return {sci_float_one(w), sci_float_one(w)};
+        fk = sci_float_one(w);
+        fk1 = sci_float_one(w);
+        return;
     }
-    SciFloat fk = sci_float_zero(w);
-    SciFloat fk1 = sci_float_one(w);
-    int top_bit = 63 - __builtin_clzll(n);
+    fk = sci_float_zero(w);
+    fk1 = sci_float_one(w);
+    int top_bit = 63 - clz64_hd(n);
     for (int bit = top_bit; bit >= 0; --bit) {
         SciFloat two_fk1 = fk1;
         ++two_fk1.exp2;
@@ -611,6 +710,406 @@ struct SciFloat {
         } else {
             fk = c;
             fk1 = d;
+        }
+    }
+}
+
+[[nodiscard]] inline std::pair<SciFloat, SciFloat> sci_bigfloat_fib_pair(uint64_t n,
+                                                                         int w) noexcept {
+    SciFloat fk{}, fk1{};
+    sci_bigfloat_fib_pair_out(n, w, fk, fk1);
+    return {fk, fk1};
+}
+
+// Compile-time unrolled register-resident BigFloat<W> (`W` in {4, 8}) with zero `.local` stack.
+template <int W>
+struct SciFloatW {
+    uint64_t mant[W]{};
+    int64_t exp2 = 0;
+
+    [[nodiscard]] FIB_HD constexpr bool is_zero() const noexcept { return mant[W - 1] == 0ULL; }
+
+    FIB_HD constexpr void inc_ulp() noexcept {
+        uint64_t carry = 1ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int i = 0; i < W; ++i) {
+            if (carry != 0ULL) {
+                __uint128_t s = static_cast<__uint128_t>(mant[i]) + carry;
+                mant[i] = static_cast<uint64_t>(s);
+                carry = static_cast<uint64_t>(s >> 64);
+            }
+        }
+        if (carry != 0ULL) {
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+            for (int i = 0; i + 1 < W; ++i) {
+                mant[i] = (mant[i] >> 1U) | (mant[i + 1] << 63U);
+            }
+            mant[W - 1] = (mant[W - 1] >> 1U) | (1ULL << 63U);
+            ++exp2;
+        }
+    }
+};
+
+template <int W>
+[[nodiscard]] FIB_HD inline uint64_t sfw_get_word(const SciFloatW<W>& f, int idx) noexcept {
+    uint64_t res = 0ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < W; ++i) {
+        if (i == idx) {
+            res = f.mant[i];
+        }
+    }
+    return res;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_one() noexcept {
+    SciFloatW<W> r{};
+    r.mant[W - 1] = 1ULL << 63U;
+    r.exp2 = 1;
+    return r;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_from_table(const Pow10Entry* tbl, size_t j,
+                                                        bool round_up) noexcept {
+    const Pow10Entry& e = tbl[j];
+    SciFloatW<W> r{};
+    r.exp2 = e.exp2;
+    constexpr int kOffset = 10 - W;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < W; ++i) {
+        r.mant[i] = e.mant[kOffset + i];
+    }
+    if (round_up) {
+        bool truncated = !e.exact;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int i = 0; i < kOffset; ++i) {
+            if (e.mant[i] != 0ULL) {
+                truncated = true;
+            }
+        }
+        if (truncated) {
+            r.inc_ulp();
+        }
+    }
+    return r;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline int sfw_cmp(const SciFloatW<W>& a, const SciFloatW<W>& b) noexcept {
+    bool az = a.is_zero();
+    bool bz = b.is_zero();
+    if (az && bz) {
+        return 0;
+    }
+    if (az) {
+        return -1;
+    }
+    if (bz) {
+        return 1;
+    }
+    if (a.exp2 != b.exp2) {
+        return (a.exp2 < b.exp2) ? -1 : 1;
+    }
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = W - 1; i >= 0; --i) {
+        if (a.mant[i] != b.mant[i]) {
+            return (a.mant[i] < b.mant[i]) ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_mul(const SciFloatW<W>& a, const SciFloatW<W>& b,
+                                                 bool round_up) noexcept {
+    if (a.is_zero() || b.is_zero()) {
+        return {};
+    }
+    uint64_t acc[W + 1]{};
+    uint64_t last_low = 0ULL;
+    bool low_nz = false;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < W; ++i) {
+        uint64_t carry = 0ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int j = 0; j < W; ++j) {
+            __uint128_t p = static_cast<__uint128_t>(a.mant[i]) * static_cast<__uint128_t>(b.mant[j]) +
+                            static_cast<__uint128_t>(acc[j]) + static_cast<__uint128_t>(carry);
+            acc[j] = static_cast<uint64_t>(p);
+            carry = static_cast<uint64_t>(p >> 64);
+        }
+        acc[W] += carry;
+        if (i + 1 < W) {
+            if (acc[0] != 0ULL) {
+                low_nz = true;
+            }
+        } else {
+            last_low = acc[0];
+        }
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int k = 0; k < W; ++k) {
+            acc[k] = acc[k + 1];
+        }
+        acc[W] = 0ULL;
+    }
+    bool top_bit = (acc[W - 1] >> 63U) != 0ULL;
+    SciFloatW<W> res{};
+    bool discarded = false;
+    if (top_bit) {
+        res.exp2 = a.exp2 + b.exp2;
+        discarded = low_nz || (last_low != 0ULL);
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int i = 0; i < W; ++i) {
+            res.mant[i] = acc[i];
+        }
+    } else {
+        res.exp2 = a.exp2 + b.exp2 - 1;
+        discarded = low_nz || ((last_low & ((1ULL << 63U) - 1ULL)) != 0ULL);
+        res.mant[0] = (acc[0] << 1U) | (last_low >> 63U);
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int i = 1; i < W; ++i) {
+            res.mant[i] = (acc[i] << 1U) | (acc[i - 1] >> 63U);
+        }
+    }
+    if (round_up && discarded) {
+        res.inc_ulp();
+    }
+    return res;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_add(SciFloatW<W> a, SciFloatW<W> b,
+                                                 bool round_up = false) noexcept {
+    if (a.is_zero()) {
+        return b;
+    }
+    if (b.is_zero()) {
+        return a;
+    }
+    if (sfw_cmp(a, b) < 0) {
+        SciFloatW<W> tmp = a;
+        a = b;
+        b = tmp;
+    }
+    int64_t shift = a.exp2 - b.exp2;
+    if (shift >= static_cast<int64_t>(64 * W)) {
+        if (round_up) {
+            a.inc_ulp();
+        }
+        return a;
+    }
+
+    int word_sh = static_cast<int>(shift / 64);
+    unsigned int bit_sh = static_cast<unsigned int>(shift % 64);
+    bool sticky = false;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < W; ++i) {
+        if (i < word_sh) {
+            if (b.mant[i] != 0ULL) {
+                sticky = true;
+            }
+        } else if (i == word_sh && bit_sh != 0U) {
+            if ((b.mant[i] << (64U - bit_sh)) != 0ULL) {
+                sticky = true;
+            }
+        }
+    }
+
+    SciFloatW<W> res{};
+    res.exp2 = a.exp2;
+    uint64_t carry = 0ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int dst = 0; dst < W; ++dst) {
+        uint64_t lo_w = sfw_get_word(b, dst + word_sh);
+        uint64_t ba =
+            (bit_sh == 0U)
+                ? lo_w
+                : ((lo_w >> bit_sh) | (sfw_get_word(b, dst + word_sh + 1) << (64U - bit_sh)));
+        __uint128_t s = static_cast<__uint128_t>(a.mant[dst]) + ba + carry;
+        res.mant[dst] = static_cast<uint64_t>(s);
+        carry = static_cast<uint64_t>(s >> 64);
+    }
+    if (carry != 0ULL) {
+        if ((res.mant[0] & 1ULL) != 0ULL) {
+            sticky = true;
+        }
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int i = 0; i + 1 < W; ++i) {
+            res.mant[i] = (res.mant[i] >> 1U) | (res.mant[i + 1] << 63U);
+        }
+        res.mant[W - 1] = (res.mant[W - 1] >> 1U) | (carry << 63U);
+        ++res.exp2;
+    }
+    if (round_up && sticky) {
+        res.inc_ulp();
+    }
+    return res;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_sub(const SciFloatW<W>& a,
+                                                 const SciFloatW<W>& b) noexcept {
+    if (b.is_zero()) {
+        return a;
+    }
+    if (sfw_cmp(a, b) <= 0) {
+        return {};
+    }
+    int64_t shift = a.exp2 - b.exp2;
+    if (shift >= static_cast<int64_t>(64 * (W + 1))) {
+        return a;
+    }
+
+    int word_sh = static_cast<int>(shift / 64);
+    unsigned int bit_sh = static_cast<unsigned int>(shift % 64);
+    uint64_t diff[W + 1]{};
+    uint64_t borrow = 0ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int k = 0; k <= W; ++k) {
+        uint64_t ak = (k == 0) ? 0ULL : a.mant[k - 1];
+        uint64_t v_hi = sfw_get_word(b, k + word_sh - 1);
+        uint64_t bk =
+            (bit_sh == 0U)
+                ? v_hi
+                : ((v_hi >> bit_sh) | (sfw_get_word(b, k + word_sh) << (64U - bit_sh)));
+        __uint128_t sub_amt = static_cast<__uint128_t>(bk) + borrow;
+        if (static_cast<__uint128_t>(ak) >= sub_amt) {
+            diff[k] = static_cast<uint64_t>(static_cast<__uint128_t>(ak) - sub_amt);
+            borrow = 0ULL;
+        } else {
+            diff[k] =
+                static_cast<uint64_t>((static_cast<__uint128_t>(1ULL) << 64) + ak - sub_amt);
+            borrow = 1ULL;
+        }
+    }
+
+    uint64_t any_nz = 0ULL;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int k = 0; k <= W; ++k) {
+        any_nz |= diff[k];
+    }
+    if (any_nz == 0ULL) {
+        return {};
+    }
+
+    int word_shift_up = 0;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int step = 0; step < W; ++step) {
+        if (diff[W] == 0ULL) {
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+            for (int k = W; k >= 1; --k) {
+                diff[k] = diff[k - 1];
+            }
+            diff[0] = 0ULL;
+            ++word_shift_up;
+        }
+    }
+
+    int top_lz = clz64_hd(diff[W]);
+    int64_t total_sh = static_cast<int64_t>(word_shift_up) * 64 + static_cast<int64_t>(top_lz);
+    if (top_lz > 0) {
+        unsigned int lsh = static_cast<unsigned int>(top_lz);
+        unsigned int rsh = 64U - lsh;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+        for (int k = W; k >= 1; --k) {
+            diff[k] = (diff[k] << lsh) | (diff[k - 1] >> rsh);
+        }
+    }
+
+    SciFloatW<W> res{};
+    res.exp2 = a.exp2 - total_sh;
+#ifdef __CUDA_ARCH__
+#pragma unroll
+#endif
+    for (int i = 0; i < W; ++i) {
+        res.mant[i] = diff[i + 1];
+    }
+    return res;
+}
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatW<W> sfw_pow10_bound(const Pow10Entry* tbl, uint64_t exp10,
+                                                         bool round_up) noexcept {
+    SciFloatW<W> r = sfw_one<W>();
+    for (size_t j = 0ULL; j < 40ULL && exp10 > 0ULL; ++j) {
+        if (((exp10 >> j) & 1ULL) != 0ULL) {
+            r = sfw_mul<W>(r, sfw_from_table<W>(tbl, j, round_up), round_up);
+        }
+    }
+    return r;
+}
+
+template <int W>
+struct SciFloatPairW {
+    SciFloatW<W> fk{};
+    SciFloatW<W> fk1{};
+};
+
+template <int W>
+[[nodiscard]] FIB_HD inline SciFloatPairW<W> sfw_fib_pair(uint64_t n) noexcept {
+    if (n == 0ULL) {
+        return {{}, sfw_one<W>()};
+    }
+    if (n == 1ULL) {
+        return {sfw_one<W>(), sfw_one<W>()};
+    }
+    SciFloatW<W> fk{};
+    SciFloatW<W> fk1 = sfw_one<W>();
+    int top_bit = 63 - clz64_hd(n);
+    for (int bit = top_bit; bit >= 0; --bit) {
+        SciFloatW<W> diff = fk1;
+        ++diff.exp2;
+        diff = sfw_sub<W>(diff, fk);
+        SciFloatW<W> c = sfw_mul<W>(fk, diff, false);
+        fk = sfw_mul<W>(fk, fk, false);
+        diff = sfw_mul<W>(fk1, fk1, false);
+        diff = sfw_add<W>(fk, diff);
+        if (((n >> bit) & 1ULL) != 0ULL) {
+            fk = diff;
+            fk1 = sfw_add<W>(c, diff);
+        } else {
+            fk = c;
+            fk1 = diff;
         }
     }
     return {fk, fk1};

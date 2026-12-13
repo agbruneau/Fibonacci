@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${REPO_ROOT}"
 
-export PATH="${HOME}/.local/bin:${PATH}"
+export PATH="/usr/local/cuda-13.0/bin:/usr/local/cuda/bin:${HOME}/.local/bin:${PATH}"
 
 ensure_go_toolchain() {
     go_minor_ge_26() {
@@ -66,11 +66,16 @@ fi
 
 if [ "${1:-}" = "--stream-cpu" ]; then
     step "stream-cpu gate: test-stream C++, 1T/4T/12T/24T 100M digest parity, and FM-11/14/15 CLI contracts"
-    make -C "${REPO_ROOT}/engines/cpu" test-stream
+    make -C "${REPO_ROOT}/engines/cpu" test
+
+step "0b. build-cuda-wsl.sh & engines/cuda test-stream (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
+bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
+make -C "${REPO_ROOT}/engines/cuda" test-stream
+export FIBCPUGPU_REQUIRE_CUDA=1-stream
     go build -o "${REPO_ROOT}/build/fibcpugpu" ./cmd/fibcpugpu
     export FIBCPUGPU_BIN="${REPO_ROOT}/build/fibcpugpu"
     for th in 1 4 12 24; do
-        out_json="$("${FIBCPUGPU_BIN}" stream 0..100000000 --format digest --threads "${th}" --json -q)"
+        out_json="$("${FIBCPUGPU_BIN}" stream 0..100000000 --engine cpu --format digest --threads "${th}" --json -q)"
         printf '%s' "${out_json}" | grep -q '"xor64":"5e63c8710f048701"'
         printf '%s' "${out_json}" | grep -q '"sum64":"ac5626fcced45757"'
         printf '%s' "${out_json}" | grep -q '"indexed_mix_xor64":"bcd2c465d15cc36b"'
@@ -81,6 +86,11 @@ if [ "${1:-}" = "--stream-cpu" ]; then
 fi
 
 make -C "${REPO_ROOT}/engines/cpu" test
+
+step "0b. build-cuda-wsl.sh & engines/cuda test-stream (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
+bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
+make -C "${REPO_ROOT}/engines/cuda" test-stream
+export FIBCPUGPU_REQUIRE_CUDA=1
 
 # Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).
 step "1. scripts/check.sh (Go race, arch, invariants, lint, coverage, govulncheck)"

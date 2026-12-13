@@ -109,7 +109,6 @@ func TestStreamSubcommandAllFormatsAndGuards(t *testing.T) {
 	// 6. Infra & preflight guards -> ExitInfra (4), Cancel -> ExitCanceled (5), EPIPE -> ExitInfra (4)
 	missingDir := filepath.Join(tmpDir, "missing_dir_t06", "x.fibs")
 	for _, tc := range [][]string{
-		{"stream", "0..10", "--engine", "cuda"},
 		{"stream", "5260000000001..5260000000010", "--format", "sci"},
 		{"stream", "0..10", "--format", "sci-bin", "-o", missingDir},
 		{"stream", "0..10", "--format", "sci", "--zstd", "-o", missingDir},

@@ -336,6 +336,57 @@ func TestFinalizeModeAOutcomeAndWSLPath(t *testing.T) {
 	if spec, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: okFind, toWSL: okWSL}, true); err != nil || !spec.useWSL {
 		t.Fatalf("windows wsl delegate got (%+v, %v)", spec, err)
 	}
+
+	// Cover CUDA and stream auto-routing selection paths deterministically without launching real GPU work.
+	gpuPresent := func(context.Context) (string, uint64) { return "NVIDIA RTX 5080", 16 * sysinfo.GiB }
+	gpuAbsent := func(context.Context) (string, uint64) { return "", 0 }
+
+	if _, err := selectCUDAWorkerSpec(context.Background(), workerResolverDeps{goos: "linux", findBin: emptyFind}); err == nil {
+		t.Fatal("expected error for missing fibcpugpu-cuda")
+	}
+	if spec, err := selectCUDAWorkerSpec(context.Background(), workerResolverDeps{goos: "linux", workers: sysinfo.WorkersInfo{CUDABin: "/opt/fibcpugpu-cuda", CUDAOK: true}, findBin: emptyFind}); err != nil || spec.useWSL || spec.binPath != "/opt/fibcpugpu-cuda" {
+		t.Fatalf("linux cuda spec got (%+v, %v)", spec, err)
+	}
+	if spec, err := selectCUDAWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", findBin: okFind, lookExe: okLook, toWSL: okWSL}); err != nil || !spec.useWSL || !strings.HasSuffix(spec.binPath, "fibcpugpu-cuda") {
+		t.Fatalf("windows cuda spec got (%+v, %v)", spec, err)
+	}
+	cmdCUDA := buildWorkerCmd(context.Background(), cpuWorkerSpec{binPath: "/opt/fibcpugpu-cuda"}, []string{"stream"})
+	if cmdCUDA.Path != "/opt/fibcpugpu-cuda" || cmdCUDA.Args[0] != "./fibcpugpu-cuda" {
+		t.Fatalf("buildWorkerCmd cuda unexpected: path=%q args=%v", cmdCUDA.Path, cmdCUDA.Args)
+	}
+
+	baseDeps := workerResolverDeps{
+		goos:     "linux",
+		workers:  sysinfo.WorkersInfo{CPUBin: "/bin/fibcpugpu-cpu", CPUOK: true, CUDABin: "/bin/fibcpugpu-cuda", CUDAOK: true},
+		findBin:  okFind,
+		probeGPU: gpuPresent,
+	}
+	// auto < 10^7 -> CPU
+	if spec, _, code, _ := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineAuto}, Start: 0, End: 9_999_998, Format: FormatDigest}, baseDeps); code != ExitOK || spec.binPath != "/bin/fibcpugpu-cpu" {
+		t.Fatalf("auto <10M got (%+v, code=%d), want CPU", spec, code)
+	}
+	// auto >= 10^7 + GPU + CUDAOK -> CUDA
+	if spec, _, code, _ := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineAuto}, Start: 0, End: 9_999_999, Format: FormatDigest}, baseDeps); code != ExitOK || spec.binPath != "/bin/fibcpugpu-cuda" {
+		t.Fatalf("auto >=10M + GPU got (%+v, code=%d), want CUDA", spec, code)
+	}
+	// cpu >= 10^7 -> CPU
+	if spec, _, code, _ := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineCPU}, Start: 0, End: 9_999_999, Format: FormatDigest}, baseDeps); code != ExitOK || spec.binPath != "/bin/fibcpugpu-cpu" {
+		t.Fatalf("explicit cpu >=10M got (%+v, code=%d), want CPU", spec, code)
+	}
+	// auto >= 10^7 without GPU -> fallback CPU
+	noGPUDeps := baseDeps
+	noGPUDeps.probeGPU = gpuAbsent
+	if spec, _, code, _ := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineAuto}, Start: 0, End: 9_999_999, Format: FormatDigest}, noGPUDeps); code != ExitOK || spec.binPath != "/bin/fibcpugpu-cpu" {
+		t.Fatalf("auto >=10M no GPU got (%+v, code=%d), want CPU fallback", spec, code)
+	}
+	// explicit --engine cuda when missing -> ExitInfra
+	noCUDADeps := baseDeps
+	noCUDADeps.workers.CUDAOK = false
+	noCUDADeps.workers.CUDABin = ""
+	noCUDADeps.findBin = emptyFind
+	if _, _, code, msg := prepareStreamWithDeps(context.Background(), StreamConfig{CommonConfig: CommonConfig{Engine: EngineCUDA}, Start: 0, End: 10, Format: FormatDigest}, noCUDADeps); code != ExitInfra || msg == "" {
+		t.Fatalf("cuda missing got code=%d msg=%q, want ExitInfra", code, msg)
+	}
 	_ = sysinfo.WorkersInfo{}
 }
 

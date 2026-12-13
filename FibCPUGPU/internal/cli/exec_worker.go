@@ -28,22 +28,46 @@ type cpuWorkerSpec struct {
 }
 
 type workerResolverDeps struct {
-	goos    string
-	workers sysinfo.WorkersInfo
-	findBin func(string) string
-	lookExe func(string) (string, error)
-	toWSL   func(context.Context, string) (string, error)
+	goos     string
+	workers  sysinfo.WorkersInfo
+	findBin  func(string) string
+	lookExe  func(string) (string, error)
+	toWSL    func(context.Context, string) (string, error)
+	probeGPU func(context.Context) (string, uint64)
+}
+
+func defaultWorkerDeps(ctx context.Context) workerResolverDeps {
+	return workerResolverDeps{
+		goos:     runtime.GOOS,
+		workers:  sysinfo.ResolveWorkers(ctx),
+		findBin:  findWorkerFallback,
+		lookExe:  exec.LookPath,
+		toWSL:    sysinfo.ToWSLPath,
+		probeGPU: sysinfo.ProbeGPU,
+	}
 }
 
 func resolveCPUWorkerSpec(ctx context.Context, needWSL bool) (cpuWorkerSpec, error) {
-	deps := workerResolverDeps{
-		goos:    runtime.GOOS,
-		workers: sysinfo.ResolveWorkers(ctx),
-		findBin: findWorkerFallback,
-		lookExe: exec.LookPath,
-		toWSL:   sysinfo.ToWSLPath,
+	return selectCPUWorkerSpec(ctx, defaultWorkerDeps(ctx), needWSL)
+}
+
+func selectWSLWorkerSpec(ctx context.Context, deps workerResolverDeps, bin, binLabel, reason string) (cpuWorkerSpec, error) {
+	wslExe, err := deps.lookExe("wsl.exe")
+	if err != nil {
+		return cpuWorkerSpec{}, fmt.Errorf("%w: wsl.exe unavailable for %s: %w", protocol.ErrWorkerInfra, reason, err)
 	}
-	return selectCPUWorkerSpec(ctx, deps, needWSL)
+	linuxBin := bin
+	if linuxBin == "" {
+		linuxBin = deps.findBin(binLabel)
+	}
+	if linuxBin == "" {
+		return cpuWorkerSpec{}, fmt.Errorf("%w: build/%s unavailable for %s", protocol.ErrWorkerInfra, binLabel, reason)
+	}
+	wslBinPath, pErr := deps.toWSL(ctx, linuxBin)
+	if pErr != nil {
+		return cpuWorkerSpec{}, fmt.Errorf("%w: convert worker path for WSL2: %w", protocol.ErrWorkerInfra, pErr)
+	}
+	return cpuWorkerSpec{binPath: wslBinPath, useWSL: true, wslExe: wslExe}, nil
 }
 
 func selectCPUWorkerSpec(ctx context.Context, deps workerResolverDeps, needWSL bool) (cpuWorkerSpec, error) {
@@ -69,19 +93,21 @@ func selectCPUWorkerSpec(ctx context.Context, deps workerResolverDeps, needWSL b
 		return cpuWorkerSpec{binPath: bin}, nil
 	}
 
-	wslExe, err := deps.lookExe("wsl.exe")
-	if err != nil {
-		return cpuWorkerSpec{}, fmt.Errorf("%w: wsl.exe unavailable for spill fallback: %w", protocol.ErrWorkerInfra, err)
+	return selectWSLWorkerSpec(ctx, deps, "", "fibcpugpu-cpu", "WSL2 fallback")
+}
+
+func selectCUDAWorkerSpec(ctx context.Context, deps workerResolverDeps) (cpuWorkerSpec, error) {
+	bin := deps.workers.CUDABin
+	if !deps.workers.CUDAOK {
+		bin = deps.findBin("fibcpugpu-cuda")
 	}
-	linuxBin := deps.findBin("fibcpugpu-cpu")
-	if linuxBin == "" {
-		return cpuWorkerSpec{}, fmt.Errorf("%w: build/fibcpugpu-cpu unavailable for WSL2 fallback", protocol.ErrWorkerInfra)
+	if bin == "" {
+		return cpuWorkerSpec{}, fmt.Errorf("%w: worker_cuda unavailable: build/fibcpugpu-cuda not found", protocol.ErrWorkerInfra)
 	}
-	wslBinPath, pErr := deps.toWSL(ctx, linuxBin)
-	if pErr != nil {
-		return cpuWorkerSpec{}, fmt.Errorf("%w: convert worker path for WSL2: %w", protocol.ErrWorkerInfra, pErr)
+	if deps.goos != "windows" {
+		return cpuWorkerSpec{binPath: bin}, nil
 	}
-	return cpuWorkerSpec{binPath: wslBinPath, useWSL: true, wslExe: wslExe}, nil
+	return selectWSLWorkerSpec(ctx, deps, bin, "fibcpugpu-cuda", "CUDA WSL2 execution")
 }
 
 func findWorkerFallback(name string) string {
@@ -133,7 +159,11 @@ func buildWorkerCmd(ctx context.Context, spec cpuWorkerSpec, workerArgs []string
 		cmd.Path = spec.wslExe
 		return cmd
 	}
-	cmd := exec.CommandContext(ctx, "./fibcpugpu-cpu", workerArgs...)
+	argv0 := "./" + filepath.Base(spec.binPath)
+	if argv0 == "./." || argv0 == "./" {
+		argv0 = "./fibcpugpu-cpu"
+	}
+	cmd := exec.CommandContext(ctx, argv0, workerArgs...)
 	cmd.Path = spec.binPath
 	return cmd
 }
