@@ -15,7 +15,7 @@ BUILD_FLAGS := -ldflags="-s -w -X github.com/agbruneau/Fibonacci/FibCPUGPU/inter
 
 include scripts/tools.env
 
-.PHONY: build build-win check check-wsl test lint vuln vulncheck clean help
+.PHONY: build build-win build-cpu test-cpu check check-wsl test lint vuln vulncheck clean help
 
 build:
 	@mkdir -p $(BUILD_DIR)
@@ -24,6 +24,12 @@ build:
 build-win:
 	@mkdir -p $(BUILD_DIR)
 	GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
+
+build-cpu:
+	@bash scripts/build-cpu-wsl.sh
+
+test-cpu: build-cpu
+	@$(MAKE) -C engines/cpu test
 
 check:
 	@bash scripts/check.sh
@@ -47,6 +53,6 @@ clean:
 	@$(GO) clean
 
 help:
-	@echo "Available targets: build, build-win, check, check-wsl, test, lint, vuln, vulncheck, clean"
+	@echo "Available targets: build, build-win, build-cpu, test-cpu, check, check-wsl, test, lint, vuln, vulncheck, clean"
 
 .DEFAULT_GOAL := help

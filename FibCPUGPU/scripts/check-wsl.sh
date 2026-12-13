@@ -56,6 +56,15 @@ step() {
     printf '\n==> [check-wsl] %s\n' "$1"
 }
 
+# Step 0: Build C++20 CPU worker and run native + GMP C++ unit tests.
+step "0. build-cpu-wsl.sh & engines/cpu C++ tests (0 zmm, 0 libgmp/libzstd dynamic)"
+bash "${SCRIPT_DIR}/build-cpu-wsl.sh"
+if [[ ! -f /usr/include/x86_64-linux-gnu/gmp.h && ! -f /usr/include/gmp.h ]]; then
+    echo "FAIL: libgmp-dev header gmp.h missing in WSL2 (sudo apt install libgmp-dev)" >&2
+    exit 1
+fi
+make -C "${REPO_ROOT}/engines/cpu" test
+
 # Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).
 step "1. scripts/check.sh (Go race, arch, invariants, lint, coverage, govulncheck)"
 bash "${SCRIPT_DIR}/check.sh"

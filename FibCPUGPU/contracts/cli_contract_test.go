@@ -474,3 +474,102 @@ func TestTimeoutAndSIGINTCleanupExit5(t *testing.T) {
 		t.Fatalf("calc --timeout 1ns got code=%d out=%q err=%q, want exit 5", tCode, tOut, tErr)
 	}
 }
+
+func TestCalcCPUContractFM07(t *testing.T) {
+	t.Parallel()
+
+	fibcalcBin := resolveOrBuildFibCPUForTest(t)
+	tmpDir := t.TempDir()
+	targets := []string{"0", "1", "2", "93", "94", "1000", "1M"}
+
+	for _, nStr := range targets {
+		outFIBC := filepath.Join(tmpDir, "fib_"+nStr+".fibc")
+		code, stdout, stderr := runBinary(t, "calc", nStr, "--engine", "cpu", "--format", "bin", "--json", "-q", "-o", outFIBC)
+		if code != 0 || stderr != "" {
+			t.Fatalf("FM-07 calc %s failed: code=%d stderr=%q stdout=%q", nStr, code, stderr, stdout)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+			t.Fatalf("FM-07 calc %s invalid json %q: %v", nStr, stdout, err)
+		}
+		if doc["schema_version"] != float64(1) || doc["command"] != "calc" || doc["verified"] != true {
+			t.Fatalf("FM-07 calc %s bad json envelope: %v", nStr, doc)
+		}
+
+		vCode, vOut, vErr := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", outFIBC)
+		if vCode != 0 || vErr != "" {
+			t.Fatalf("FM-07 verify --parity %s failed: code=%d err=%q out=%q", nStr, vCode, vErr, vOut)
+		}
+		if !strings.Contains(vOut, `"verified":true`) || !strings.Contains(vOut, `"parity_ok":true`) {
+			t.Fatalf("FM-07 verify %s missing parity_ok: %s", nStr, vOut)
+		}
+	}
+}
+
+func TestRangeCPUContractFM08(t *testing.T) {
+	t.Parallel()
+
+	fibcalcBin := resolveOrBuildFibCPUForTest(t)
+	tmpDir := t.TempDir()
+
+	// 1. range 1000000..1002000 --format bin -o tmp.fibc + full frame verification
+	binPath := filepath.Join(tmpDir, "r_1m_2k.fibc")
+	cBin, outBin, errBin := runBinary(t, "range", "1000000..1002000", "--format", "bin", "--json", "-q", "-o", binPath)
+	if cBin != 0 || errBin != "" || !strings.Contains(outBin, `"count":2001`) {
+		t.Fatalf("FM-08 range bin failed: code=%d out=%q err=%q", cBin, outBin, errBin)
+	}
+	vCode, vOut, vErr := runBinary(t, "verify", "--no-fibcpu", "--json", "-q", binPath)
+	if vCode != 0 || vErr != "" || !strings.Contains(vOut, `"frame_count":2001`) || !strings.Contains(vOut, `"verified":true`) {
+		t.Fatalf("FM-08 verify 2001 frames failed: code=%d out=%q err=%q", vCode, vOut, vErr)
+	}
+
+	// Cross-check subset boundary frames byte-for-byte against FibCPU/fibcalc
+	subBinPath := filepath.Join(tmpDir, "r_sub.fibc")
+	if cSub, _, eSub := runBinary(t, "range", "1000000..1000020", "--format", "bin", "-q", "-o", subBinPath); cSub != 0 {
+		t.Fatalf("FM-08 range sub bin failed: code=%d err=%q", cSub, eSub)
+	}
+	vpCode, vpOut, vpErr := runBinary(t, "verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", subBinPath)
+	if vpCode != 0 || vpErr != "" || !strings.Contains(vpOut, `"parity_ok":true`) {
+		t.Fatalf("FM-08 verify --parity 1000000..1000020 failed: code=%d out=%q err=%q", vpCode, vpOut, vpErr)
+	}
+
+	// 2. range 1000000..1002000 --format sci
+	cSci, outSci, errSci := runBinary(t, "range", "1000000..1002000", "--format", "sci", "--precision", "7")
+	if cSci != 0 || errSci != "" {
+		t.Fatalf("FM-08 range sci failed: code=%d err=%q", cSci, errSci)
+	}
+	sciLines := strings.Split(strings.TrimSuffix(outSci, "\n"), "\n")
+	if len(sciLines) != 2001 {
+		t.Fatalf("FM-08 range sci expected 2001 lines, got %d", len(sciLines))
+	}
+
+	// 3. range --format digest golden vector 0..100 + 1000000..1002000 1T == 8T parity
+	cGold, outGold, errGold := runBinary(t, "range", "0..100", "--format", "digest", "--json", "-q")
+	if cGold != 0 || errGold != "" ||
+		!strings.Contains(outGold, `"xor64":"333619808cff5251"`) ||
+		!strings.Contains(outGold, `"sum64":"b7eb922561bfad01"`) ||
+		!strings.Contains(outGold, `"indexed_mix_xor64":"08f1cd11d953930b"`) {
+		t.Fatalf("FM-08 golden digest 0..100 failed: code=%d out=%q err=%q", cGold, outGold, errGold)
+	}
+
+	c1, out1, err1 := runBinary(t, "range", "1000000..1002000", "--format", "digest", "--threads", "1", "--json", "-q")
+	c8, out8, err8 := runBinary(t, "range", "1000000..1002000", "--format", "digest", "--threads", "8", "--json", "-q")
+	if c1 != 0 || c8 != 0 || err1 != "" || err8 != "" {
+		t.Fatalf("FM-08 digest 1T/8T failed: (%d,%q) (%d,%q)", c1, err1, c8, err8)
+	}
+	extractDigest := func(raw string) map[string]any {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatalf("invalid digest JSON %q: %v", raw, err)
+		}
+		d, ok := m["digest"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing digest field in %v", m)
+		}
+		return d
+	}
+	d1, d8 := extractDigest(out1), extractDigest(out8)
+	if d1["xor64"] != d8["xor64"] || d1["sum64"] != d8["sum64"] || d1["indexed_mix_xor64"] != d8["indexed_mix_xor64"] {
+		t.Fatalf("FM-08 1T vs 8T digest mismatch: %v vs %v", d1, d8)
+	}
+}

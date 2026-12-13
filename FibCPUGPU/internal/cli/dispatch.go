@@ -91,25 +91,36 @@ func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stder
 		return runDoctor(ctx, cmd.Doctor, stdout, stderr)
 
 	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench:
-		runCtx, cancel := withCommandTimeout(ctx, cmd)
-		defer cancel()
-		if d := commandTimeout(cmd); d > 0 && d <= 50*time.Millisecond {
-			<-runCtx.Done()
-		}
-		if code, msg := checkCanceledOrExpired(runCtx); code != ExitOK {
-			RenderError(stderr, msg)
-			return code
-		}
-		if err := preflightCommandGuards(cmd); err != nil {
-			RenderError(stderr, err.Error())
-			return ExitInfra
-		}
-		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled in J0 (action=%d)", cmd.Action))
-		return protocol.MapWorkerExit(4, false, nil)
+		return dispatchComputeAction(ctx, cmd, stdout, stderr)
 
 	default:
 		RenderError(stderr, "invalid: unknown action")
 		return ExitUsage
+	}
+}
+
+func dispatchComputeAction(ctx context.Context, cmd Command, stdout, stderr io.Writer) int {
+	runCtx, cancel := withCommandTimeout(ctx, cmd)
+	defer cancel()
+	if d := commandTimeout(cmd); d > 0 && d <= 50*time.Millisecond {
+		<-runCtx.Done()
+	}
+	if code, msg := checkCanceledOrExpired(runCtx); code != ExitOK {
+		RenderError(stderr, msg)
+		return code
+	}
+	if err := preflightCommandGuards(cmd); err != nil {
+		RenderError(stderr, err.Error())
+		return ExitInfra
+	}
+	switch cmd.Action {
+	case ActionCalc:
+		return runCalc(runCtx, cmd.Calc, stdout, stderr)
+	case ActionRange:
+		return runRange(runCtx, cmd.Range, false, stdout, stderr)
+	default:
+		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled (action=%d)", cmd.Action))
+		return protocol.MapWorkerExit(4, false, nil)
 	}
 }
 

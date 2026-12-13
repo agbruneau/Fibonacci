@@ -1,0 +1,181 @@
+#include "cpu_ops.hpp"
+#include "protocol_jsonl.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+namespace {
+
+bool next_arg(int& i, int argc, char** argv, std::string& val) {
+    if (i + 1 >= argc) {
+        return false;
+    }
+    val = argv[++i];
+    return true;
+}
+
+int dispatch_calc(int argc, char** argv) {
+    fib::cpu::CalcJob job;
+    bool has_n = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--n") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.n)) {
+                std::cerr << "fibcpugpu-cpu: invalid --n\n";
+                return 2;
+            }
+            has_n = true;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cpu: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p)) {
+                std::cerr << "fibcpugpu-cpu: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, job.format)) {
+                std::cerr << "fibcpugpu-cpu: missing --format\n";
+                return 2;
+            }
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, job.out_path)) {
+                std::cerr << "fibcpugpu-cpu: missing --out\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "fibcpugpu-cpu: unknown calc flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (!has_n) {
+        std::cerr << "fibcpugpu-cpu: calc requires --n\n";
+        return 2;
+    }
+    return fib::cpu::run_calc_worker(job, std::cin, std::cout, std::cerr);
+}
+
+int dispatch_range(int argc, char** argv) {
+    fib::cpu::RangeJob job;
+    bool has_start = false;
+    bool has_end = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string flag = argv[i];
+        std::string val;
+        if (flag == "--start") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.start)) {
+                std::cerr << "fibcpugpu-cpu: invalid --start\n";
+                return 2;
+            }
+            has_start = true;
+        } else if (flag == "--end") {
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, job.end)) {
+                std::cerr << "fibcpugpu-cpu: invalid --end\n";
+                return 2;
+            }
+            has_end = true;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cpu: invalid --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--tile-s") {
+            uint64_t s = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, s)) {
+                std::cerr << "fibcpugpu-cpu: invalid --tile-s\n";
+                return 2;
+            }
+            job.tile_s = static_cast<size_t>(s);
+        } else if (flag == "--tile-k") {
+            uint64_t k = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, k)) {
+                std::cerr << "fibcpugpu-cpu: invalid --tile-k\n";
+                return 2;
+            }
+            job.tile_k = static_cast<size_t>(k);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p)) {
+                std::cerr << "fibcpugpu-cpu: invalid --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!next_arg(i, argc, argv, val)) {
+                std::cerr << "fibcpugpu-cpu: missing --format\n";
+                return 2;
+            }
+            if (val == "none") {
+                job.format = fib::common::RangeOutFormat::None;
+            } else if (val == "digest") {
+                job.format = fib::common::RangeOutFormat::Digest;
+            } else if (val == "bin") {
+                job.format = fib::common::RangeOutFormat::Bin;
+            } else if (val == "sci") {
+                job.format = fib::common::RangeOutFormat::Sci;
+            } else {
+                std::cerr << "fibcpugpu-cpu: invalid --format " << val << "\n";
+                return 2;
+            }
+        } else if (flag == "--out") {
+            if (!next_arg(i, argc, argv, job.out_path)) {
+                std::cerr << "fibcpugpu-cpu: missing --out\n";
+                return 2;
+            }
+        } else if (flag == "--ipc-out") {
+            if (!next_arg(i, argc, argv, job.ipc_out_path)) {
+                std::cerr << "fibcpugpu-cpu: missing --ipc-out\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "fibcpugpu-cpu: unknown range flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (!has_start || !has_end) {
+        std::cerr << "fibcpugpu-cpu: range requires --start and --end\n";
+        return 2;
+    }
+    return fib::cpu::run_range_worker(job, std::cout, std::cerr);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+
+    if (argc < 2) {
+        std::cerr << "fibcpugpu-cpu: missing mode (calc|range|stride|stream)\n";
+        return 2;
+    }
+    std::string mode = argv[1];
+    if (mode == "calc") {
+        return dispatch_calc(argc, argv);
+    }
+    if (mode == "range") {
+        return dispatch_range(argc, argv);
+    }
+    std::cerr << "fibcpugpu-cpu: mode not yet wired in T04 (" << mode << ")\n";
+    return 4;
+}

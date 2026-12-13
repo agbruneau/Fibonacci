@@ -1,0 +1,348 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
+)
+
+func TestWorkerHelpersAndEstimation(t *testing.T) {
+	t.Parallel()
+
+	if got := estimateSingleFIBCBytes(0); got != 24 {
+		t.Fatalf("estimateSingleFIBCBytes(0) = %d, want 24", got)
+	}
+	if got := estimateSingleFIBCBytes(1000); got <= 24 {
+		t.Fatalf("estimateSingleFIBCBytes(1000) = %d, want > 24", got)
+	}
+	if got := estimateSingleFIBCBytes(^uint64(0)); got < 1_000_000_000_000 {
+		t.Fatalf("estimateSingleFIBCBytes(max) = %d, want > 1e12", got)
+	}
+	if got := estimateCalcPeakRAM(0); got != 4096 {
+		t.Fatalf("estimateCalcPeakRAM(0) = %d, want 4096", got)
+	}
+	if got := estimateCalcPeakRAM(^uint64(0)); got < 1_000_000_000_000 {
+		t.Fatalf("estimateCalcPeakRAM(max) = %d, want > 1e12", got)
+	}
+	if got := estimatedLimbs(0); got != 0 {
+		t.Fatalf("estimatedLimbs(0) = %d, want 0", got)
+	}
+	if got := estimatedLimbs(1); got != 1 {
+		t.Fatalf("estimatedLimbs(1) = %d, want 1", got)
+	}
+	if got := estimatedLimbs(2); got != 1 {
+		t.Fatalf("estimatedLimbs(2) = %d, want 1", got)
+	}
+	if got := estimateRangePeakRAM(0, 1); got != 4096 {
+		t.Fatalf("estimateRangePeakRAM(0) = %d, want 4096", got)
+	}
+	if got := estimateSingleFIBCBytes(1); got != 32 {
+		t.Fatalf("estimateSingleFIBCBytes(1) = %d, want 32", got)
+	}
+	if got := findWorkerFallback("definitely_nonexistent_worker_binary_xyz"); got != "" {
+		t.Fatalf("findWorkerFallback nonexistent = %q, want empty", got)
+	}
+	lookName := "sh"
+	if runtime.GOOS == "windows" {
+		lookName = "cmd.exe"
+	}
+	if got := findWorkerFallback(lookName); got == "" {
+		t.Fatalf("findWorkerFallback(%q) = empty, want resolved PATH binary", lookName)
+	}
+
+	sCfg := buildRangeProtoConfig(RangeConfig{Start: 5, End: 25, Precision: 7}, true, 7)
+	if sCfg.Mode != protocol.ModeStride || sCfg.Step != 7 {
+		t.Fatalf("buildRangeProtoConfig unexpected: %+v", sCfg)
+	}
+	sArgs := buildRangeWorkerArgs(RangeConfig{Start: 5, End: 25, Format: FormatNone, Precision: 7, TileS: 1024, TileK: 256}, true, 7)
+	if len(sArgs) == 0 || sArgs[0] != "stride" {
+		t.Fatalf("buildRangeWorkerArgs unexpected: %v", sArgs)
+	}
+
+	var b boundedStderr
+	long := strings.Repeat("x", maxWorkerStderrBytes+200)
+	_, _ = b.Write([]byte("  hello  "))
+	_, _ = b.Write([]byte(long))
+	if got := b.String(); len(got) > maxWorkerStderrBytes {
+		t.Fatalf("boundedStderr len=%d > %d", len(got), maxWorkerStderrBytes)
+	}
+
+	if code := extractProcessExitCode(nil); code != 0 {
+		t.Fatalf("extractProcessExitCode(nil) = %d, want 0", code)
+	}
+	if code := extractProcessExitCode(errors.New("boom")); code != 4 {
+		t.Fatalf("extractProcessExitCode(err) = %d, want 4", code)
+	}
+
+	specNative := cpuWorkerSpec{binPath: "fibcpugpu-cpu", useWSL: false}
+	if got, err := translateWorkerPathArg(context.Background(), specNative, "foo.fibc"); err != nil || got != "foo.fibc" {
+		t.Fatalf("translateWorkerPathArg native got (%q, %v)", got, err)
+	}
+	if got, err := translateWorkerPathArg(context.Background(), cpuWorkerSpec{useWSL: true}, ""); err != nil || got != "" {
+		t.Fatalf("translateWorkerPathArg empty got (%q, %v)", got, err)
+	}
+
+	cmdNative := buildWorkerCmd(context.Background(), specNative, []string{"calc", "--n", "10"})
+	if cmdNative.Path != "fibcpugpu-cpu" || len(cmdNative.Args) != 4 {
+		t.Fatalf("buildWorkerCmd native unexpected: %+v", cmdNative.Args)
+	}
+	specWSL := cpuWorkerSpec{binPath: "/tmp/w", useWSL: true, wslExe: "wsl.exe"}
+	cmdWSL := buildWorkerCmd(context.Background(), specWSL, []string{"calc", "--n", "10"})
+	if cmdWSL.Path != "wsl.exe" || cmdWSL.Args[1] != "-e" {
+		t.Fatalf("buildWorkerCmd wsl unexpected: %+v", cmdWSL.Args)
+	}
+}
+
+func TestFinalizeModeAOutcomeAndWSLPath(t *testing.T) {
+	t.Parallel()
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, cCode, _ := finalizeModeAOutcome(canceledCtx, protocol.Result{}, errors.New("killed"), nil, "")
+	if cCode != ExitCanceled {
+		t.Fatalf("canceled finalizeModeAOutcome got %d, want ExitCanceled", cCode)
+	}
+
+	_, iCode, err := finalizeModeAOutcome(context.Background(), protocol.Result{}, errors.New("exit"), nil, "worker stderr")
+	if iCode != ExitInfra || !strings.Contains(err.Error(), "worker stderr") {
+		t.Fatalf("error finalizeModeAOutcome got (%d, %v)", iCode, err)
+	}
+
+	if runtime.GOOS == "windows" {
+		if _, err := exec.LookPath("wsl.exe"); err == nil {
+			spec, sErr := resolveCPUWorkerSpec(context.Background(), true)
+			if sErr == nil && spec.useWSL {
+				tmp := filepath.Join(t.TempDir(), "test.fibc")
+				if wslP, tErr := translateWorkerPathArg(context.Background(), spec, tmp); tErr != nil || !strings.HasPrefix(wslP, "/") {
+					t.Fatalf("translateWorkerPathArg WSL got (%q, %v)", wslP, tErr)
+				}
+				var out, errBuf bytes.Buffer
+				if code := Run(context.Background(), []string{"calc", "10", "--spill", "on", "--json", "-q"}, strings.NewReader(""), &out, &errBuf); code != ExitOK {
+					t.Fatalf("calc 10 --spill on (WSL2 delegate) failed: code=%d err=%q", code, errBuf.String())
+				}
+			}
+		}
+	}
+
+	// Missing worker binary paths in runWorkerModeA / runWorkerModeB.
+	badSpec := cpuWorkerSpec{binPath: filepath.Join(t.TempDir(), "missing_worker")}
+	if _, cA, _ := runWorkerModeA(context.Background(), badSpec, []string{"calc", "--n", "1"}, protocol.Config{}, false); cA != ExitInfra {
+		t.Fatalf("runWorkerModeA missing bin got %d, want ExitInfra", cA)
+	}
+	if _, cB, _ := runWorkerModeB(context.Background(), badSpec, []string{"range"}, protocol.Config{}, &bytes.Buffer{}, false); cB != ExitInfra {
+		t.Fatalf("runWorkerModeB missing bin got %d, want ExitInfra", cB)
+	}
+
+	// runWorkerModeB canceled, EPIPE writer, and non-zero worker exit.
+	if spec, err := resolveCPUWorkerSpec(context.Background(), false); err == nil {
+		var outBuf bytes.Buffer
+		ipcTmp, iErr := createReservedTempPath(filepath.Join(t.TempDir(), "ipc.jsonl"))
+		if iErr != nil {
+			t.Fatalf("createReservedTempPath failed: %v", iErr)
+		}
+		defer protocol.CleanupTempFiles(ipcTmp)
+
+		// Bad worker flag -> worker exits non-zero (code 2 -> mapped ExitVerify=3).
+		if _, code, _ := runWorkerModeB(context.Background(), spec, []string{"range", "--start", "10", "--end", "5", "--ipc-out", ipcTmp}, protocol.Config{}, &outBuf, false); code != ExitVerify {
+			t.Fatalf("runWorkerModeB bad bounds got %d, want ExitVerify(3)", code)
+		}
+
+		// Canceled context before launch -> ExitCanceled(5).
+		cCtx, cCancel := context.WithCancel(context.Background())
+		cCancel()
+		if _, code, _ := runWorkerModeB(cCtx, spec, []string{"range", "--start", "0", "--end", "10", "--format", "sci", "--ipc-out", ipcTmp}, protocol.Config{}, &outBuf, false); code != ExitCanceled {
+			t.Fatalf("runWorkerModeB canceled got %d, want ExitCanceled(5)", code)
+		}
+		if _, code, _ := runWorkerModeA(cCtx, spec, []string{"calc", "--n", "10"}, protocol.Config{}, true); code != ExitCanceled {
+			t.Fatalf("runWorkerModeA canceled got %d, want ExitCanceled(5)", code)
+		}
+
+		// Failing writer (EPIPE) -> ExitInfra(4).
+		if _, code, _ := runWorkerModeB(context.Background(), spec, []string{"range", "--start", "0", "--end", "200", "--format", "sci", "--ipc-out", ipcTmp}, protocol.Config{}, failingWriter{err: errors.New("broken pipe")}, false); code != ExitInfra {
+			t.Fatalf("runWorkerModeB EPIPE writer got %d, want ExitInfra(4)", code)
+		}
+		// Failing writer with zstd -> ExitInfra(4).
+		if _, code, _ := runWorkerModeB(context.Background(), spec, []string{"range", "--start", "0", "--end", "200", "--format", "bin", "--ipc-out", ipcTmp}, protocol.Config{}, failingWriter{err: errors.New("broken pipe")}, true); code != ExitInfra {
+			t.Fatalf("runWorkerModeB zstd EPIPE writer got %d, want ExitInfra(4)", code)
+		}
+	}
+
+	// Internal runRange stride=true step==0 guard, valid stride=true, and commitCalc errors.
+	var out, errBuf bytes.Buffer
+	badStride := RangeConfig{CommonConfig: CommonConfig{Spill: SpillAuto}, Start: 0, End: 10, Step: 0, StepSet: true, Format: FormatNone, Precision: 7}
+	if code := runRange(context.Background(), badStride, true, &out, &errBuf); code != ExitUsage {
+		t.Fatalf("runRange stride step=0 got %d, want ExitUsage", code)
+	}
+	goodRange := RangeConfig{CommonConfig: CommonConfig{Spill: SpillAuto, JSON: true, Quiet: true}, Start: 0, End: 20, Step: 1, Format: FormatNone, Precision: 7, TileS: 1024, TileK: 256}
+	if code := runRange(context.Background(), goodRange, false, &out, &errBuf); code != ExitOK {
+		t.Fatalf("runRange 0..20 got %d err=%q, want ExitOK", code, errBuf.String())
+	}
+	missingDirFile := filepath.Join(t.TempDir(), "no_such_subdir", "out.sci")
+	if code := commitCalcSci(missingDirFile, "5.5e+01", &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcSci missing dir got %d, want ExitInfra", code)
+	}
+	if code := commitCalcSci("", "5.5e+01", failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcSci stdout fail got %d, want ExitInfra", code)
+	}
+	if code := commitCalcBin(context.Background(), missingDirFile, false, filepath.Join(t.TempDir(), "missing.raw"), "", &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin missing file got %d, want ExitInfra", code)
+	}
+	if code := commitCalcBin(context.Background(), "", false, filepath.Join(t.TempDir(), "missing.raw"), "", &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin stdout missing raw got %d, want ExitInfra", code)
+	}
+	if code := commitCalcBin(context.Background(), missingDirFile, true, filepath.Join(t.TempDir(), "missing.raw"), missingDirFile, &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin zstd missing file got %d, want ExitInfra", code)
+	}
+
+	// Valid raw file -> commitCalcBin error paths (bad zstd dst / stdout broken pipe / bad commit dst).
+	rawSrc := filepath.Join(t.TempDir(), "ok.raw")
+	if wErr := os.WriteFile(rawSrc, []byte("FIBC_RAW_DATA"), 0o600); wErr != nil {
+		t.Fatalf("write rawSrc: %v", wErr)
+	}
+	if code := commitCalcBin(context.Background(), "", false, rawSrc, "", failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin stdout epipe got %d, want ExitInfra", code)
+	}
+	if code := commitCalcBin(context.Background(), filepath.Join(t.TempDir(), "out.zst"), true, rawSrc, missingDirFile, &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin zst open err got %d, want ExitInfra", code)
+	}
+	if code := commitCalcBin(context.Background(), missingDirFile, false, rawSrc, "", &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin commit err got %d, want ExitInfra", code)
+	}
+	zstTmpOk, zErr := createReservedTempPath(filepath.Join(t.TempDir(), "ok.zst"))
+	if zErr != nil {
+		t.Fatalf("createReservedTempPath: %v", zErr)
+	}
+	defer protocol.CleanupTempFiles(zstTmpOk)
+	if code := commitCalcBin(context.Background(), missingDirFile, true, rawSrc, zstTmpOk, &out, &errBuf); code != ExitInfra {
+		t.Fatalf("commitCalcBin zst commit err got %d, want ExitInfra", code)
+	}
+	if sErr := streamWorkerStdout(context.Background(), strings.NewReader("payload"), failingWriter{err: errors.New("epipe")}, true); sErr == nil {
+		t.Fatal("streamWorkerStdout zstd failing writer expected error")
+	}
+
+	// Test runWorkerModeA non-zero worker exit & emitCalcSummary/emitRangeSummary EPIPE.
+	if spec, err := resolveCPUWorkerSpec(context.Background(), false); err == nil {
+		if _, code, _ := runWorkerModeA(context.Background(), spec, []string{"calc", "--unknown-flag"}, protocol.Config{}, false); code == ExitOK {
+			t.Fatal("runWorkerModeA unknown flag unexpectedly returned ExitOK")
+		}
+		var ipcDummy, dataDummy string
+		if _, code, _ := executeRangeModeB(context.Background(), spec, RangeConfig{Start: 0, End: 5, Format: FormatBin, Output: missingDirFile}, []string{"range"}, &protocol.Config{}, &ipcDummy, &dataDummy, &out); code != ExitInfra {
+			t.Fatalf("executeRangeModeB bad output dir got %d, want ExitInfra", code)
+		}
+		protocol.CleanupTempFiles(ipcDummy, dataDummy)
+		if _, code, _ := executeRangeModeA(context.Background(), spec, RangeConfig{Start: 0, End: 5, Format: FormatBin, Output: missingDirFile}, true, []string{"range"}, protocol.Config{}, &dataDummy); code != ExitInfra {
+			t.Fatalf("executeRangeModeA bad output dir got %d, want ExitInfra", code)
+		}
+		protocol.CleanupTempFiles(dataDummy)
+	}
+
+	// Excess disk budget rejections for calc --format bin (stdout, -o, and -o --zstd).
+	for _, args := range [][]string{
+		{"calc", "10000000000000000", "--format", "bin"},
+		{"calc", "10000000000000000", "--format", "bin", "-o", filepath.Join(t.TempDir(), "huge.fibc")},
+		{"calc", "10000000000000000", "--format", "bin", "--zstd", "-o", filepath.Join(t.TempDir(), "huge.fibc.zst")},
+		{"calc", "100", "--format", "bin", "-o", filepath.Join(t.TempDir(), "ok.fibc")},
+		{"calc", "100", "--format", "sci", "-o", filepath.Join(t.TempDir(), "ok.sci"), "--json"},
+		{"range", "0..20", "--format", "sci", "-o", filepath.Join(t.TempDir(), "r.sci")},
+		{"range", "0..20", "--format", "bin", "-o", filepath.Join(t.TempDir(), "r.fibc")},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		got := Run(context.Background(), args, strings.NewReader(""), &out, &errBuf)
+		if args[1] == "10000000000000000" {
+			if got != ExitInfra {
+				t.Fatalf("huge calc %v got %d, want ExitInfra", args, got)
+			}
+		} else if got != ExitOK {
+			t.Fatalf("happy path %v got %d err=%q, want ExitOK", args, got, errBuf.String())
+		}
+	}
+
+	// Non-canceled finalizeModeAOutcome permutations.
+	if _, c, _ := finalizeModeAOutcome(context.Background(), protocol.Result{}, nil, protocol.ErrWorkerInfra, "stderr_msg"); c != ExitInfra {
+		t.Fatalf("finalizeModeAOutcome infra err got %d, want ExitInfra", c)
+	}
+	if _, c, _ := finalizeModeAOutcome(context.Background(), protocol.Result{}, errors.New("wait fail"), nil, ""); c != ExitInfra {
+		t.Fatalf("finalizeModeAOutcome wait fail got %d, want ExitInfra", c)
+	}
+
+	// Excess RAM policy rejections on both Windows & WSL2 -> ExitInfra (4).
+	if code := runCalc(context.Background(), CalcConfig{CommonConfig: CommonConfig{Spill: SpillOff}, N: 500_000_000_000, Precision: 7, Format: FormatNone}, &out, &errBuf); code != ExitInfra {
+		t.Fatalf("runCalc 500B --spill off got %d, want ExitInfra", code)
+	}
+	if code := runRange(context.Background(), RangeConfig{CommonConfig: CommonConfig{Spill: SpillOff}, Start: 0, End: 500_000_000_000, Precision: 7, Format: FormatNone}, false, &out, &errBuf); code != ExitInfra {
+		t.Fatalf("runRange 500B --spill off got %d, want ExitInfra", code)
+	}
+
+	// Summary EPIPE checks.
+	dummyRes := protocol.Result{
+		Engine: "cpu-c2",
+		Items:  []protocol.VerifiedItem{{N: 10, Bitlen: 6, Sci: "5.500000e+01", SHA256: strings.Repeat("a", 64)}},
+		Done: protocol.DoneMsg{
+			Digest: &protocol.DigestSummary{Xor64: "0000000000000001", Sum64: "0000000000000002", IndexedMixXor64: "0000000000000003"},
+		},
+	}
+	if code := emitCalcSummary(CalcConfig{Format: FormatNone}, "ram", dummyRes, time.Now(), failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
+		t.Fatalf("emitCalcSummary text epipe got %d, want ExitInfra", code)
+	}
+	if code := emitRangeSummary(RangeConfig{Format: FormatDigest}, false, 1, "ram", dummyRes, time.Now(), failingWriter{err: errors.New("epipe")}, &errBuf); code != ExitInfra {
+		t.Fatalf("emitRangeSummary digest text epipe got %d, want ExitInfra", code)
+	}
+
+	if _, err := resolveCPUWorkerSpec(context.Background(), false); err != nil {
+		t.Fatalf("resolveCPUWorkerSpec(false) failed: %v", err)
+	}
+	_, _ = resolveCPUWorkerSpec(context.Background(), true)
+
+	// Cover all platform/WSL branches of selectCPUWorkerSpec deterministically.
+	emptyFind := func(string) string { return "" }
+	okFind := func(name string) string { return "/bin/" + name }
+	okLook := func(string) (string, error) { return `C:\Windows\System32\wsl.exe`, nil }
+	errLook := func(string) (string, error) { return "", errors.New("missing wsl") }
+	okWSL := func(_ context.Context, p string) (string, error) { return "/mnt/c" + p, nil }
+	errWSL := func(context.Context, string) (string, error) { return "", errors.New("wslpath fail") }
+
+	if _, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "linux", findBin: emptyFind}, false); err == nil {
+		t.Fatal("expected error for missing linux worker")
+	}
+	if spec, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "linux", findBin: okFind}, false); err != nil || spec.binPath != "/bin/fibcpugpu-cpu" {
+		t.Fatalf("linux fallback got (%+v, %v)", spec, err)
+	}
+	if _, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", findBin: emptyFind}, false); err == nil {
+		t.Fatal("expected error for missing windows worker")
+	}
+	if spec, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", findBin: okFind}, false); err != nil || spec.useWSL {
+		t.Fatalf("windows native fallback got (%+v, %v)", spec, err)
+	}
+	if _, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: errLook, findBin: okFind}, true); err == nil {
+		t.Fatal("expected error for missing wsl.exe")
+	}
+	if _, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: emptyFind}, true); err == nil {
+		t.Fatal("expected error for missing wsl fibcpugpu-cpu")
+	}
+	if _, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: okFind, toWSL: errWSL}, true); err == nil {
+		t.Fatal("expected error for wslpath fail")
+	}
+	if spec, err := selectCPUWorkerSpec(context.Background(), workerResolverDeps{goos: "windows", lookExe: okLook, findBin: okFind, toWSL: okWSL}, true); err != nil || !spec.useWSL {
+		t.Fatalf("windows wsl delegate got (%+v, %v)", spec, err)
+	}
+	_ = sysinfo.WorkersInfo{}
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (f failingWriter) Write(_ []byte) (int, error) {
+	return 0, f.err
+}

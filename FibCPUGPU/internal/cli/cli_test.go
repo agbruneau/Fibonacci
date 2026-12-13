@@ -256,11 +256,9 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		t.Fatalf("expected IsEPIPE(true), got %v", jErr)
 	}
 
-	// Run on subcommands not yet wired in T01 returns ExitInfra cleanly.
+	// Run on subcommands not yet wired in T04 returns ExitInfra cleanly.
 	for _, sub := range [][]string{
-		{"calc", "10"},
 		{"list", "10,20"},
-		{"range", "0..10"},
 		{"stride", "--step", "2", "0..10"},
 		{"stream", "0..10"},
 		{"bench", "10"},
@@ -983,4 +981,99 @@ func TestDoctorTimeoutAndPreflightGuards(t *testing.T) {
 		}
 	}
 	_ = sysinfo.GiB
+}
+
+func TestCalcAndRangeExecutionPaths(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	var out, errBuf bytes.Buffer
+
+	// Explicit --engine cuda in J1 fails cleanly with ExitInfra (4).
+	if code := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitInfra {
+		t.Fatalf("calc --engine cuda got code=%d err=%q, want 4", code, errBuf.String())
+	}
+
+	// calc --format none (text & json) + --format sci (text & file) + --format bin (file, --zstd, stdout).
+	for _, args := range [][]string{
+		{"calc", "10"},
+		{"calc", "94", "--json", "-q"},
+		{"calc", "20", "--format", "sci", "--precision", "5"},
+		{"calc", "20", "--format", "sci", "--precision", "5", "-o", filepath.Join(tmpDir, "f20.sci")},
+		{"calc", "10", "--format", "bin", "-q"},
+		{"calc", "94", "--format", "bin", "-o", filepath.Join(tmpDir, "f94.fibc"), "--json", "-q"},
+		{"calc", "94", "--format", "bin", "--zstd", "-o", filepath.Join(tmpDir, "f94.fibc.zst"), "--json", "-q"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), args, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK {
+			t.Fatalf("calc %v failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+
+	// EPIPE detection on calc outputs and disk/RAM error branches -> ExitInfra (4).
+	for _, tc := range [][]string{
+		{"calc", "10", "--json", "-q"},
+		{"calc", "10"},
+		{"calc", "10", "--format", "sci"},
+		{"calc", "10", "--format", "bin"},
+		{"calc", "10", "--format", "bin", "--zstd"},
+	} {
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), tc, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); code != cli.ExitInfra {
+			t.Fatalf("calc %v EPIPE got code=%d, want 4", tc, code)
+		}
+	}
+	// Disk/missing-dir and RAM limit rejections -> ExitInfra (4).
+	missingOut := filepath.Join(tmpDir, "no_such_dir_xyz", "out.fibc")
+	for _, tc := range [][]string{
+		{"calc", "10", "--format", "bin", "-o", missingOut},
+		{"calc", "10", "--format", "bin", "--zstd", "-o", missingOut},
+		{"calc", "10", "--format", "sci", "-o", missingOut},
+		{"calc", "1000000000000000", "--spill", "off"},
+		{"range", "0..10", "--format", "bin", "-o", missingOut},
+		{"range", "0..10", "--format", "bin", "--zstd", "-o", missingOut},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), tc, strings.NewReader(""), &out, &errBuf); code != cli.ExitInfra {
+			t.Fatalf("%v got code=%d, want 4", tc, code)
+		}
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"calc", "2", "--format", "bin", "--zstd"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK || out.Len() == 0 {
+		t.Fatalf("calc 2 --format bin --zstd stdout failed: code=%d len=%d err=%q", code, out.Len(), errBuf.String())
+	}
+
+	// range across all formats (none, digest, sci stdout, sci -o, bin -o, bin --zstd -o, bin stdout).
+	for _, args := range [][]string{
+		{"range", "0..10", "--format", "none"},
+		{"range", "0..100", "--format", "digest", "--json", "-q"},
+		{"range", "90..100", "--format", "digest"},
+		{"range", "0..10", "--format", "sci", "--precision", "7"},
+		{"range", "0..10", "--format", "sci", "-o", filepath.Join(tmpDir, "r.sci"), "--json", "-q"},
+		{"range", "0..10", "--format", "bin", "-q"},
+		{"range", "0..10", "--format", "bin", "--zstd", "-q"},
+		{"range", "0..10", "--format", "bin", "-o", filepath.Join(tmpDir, "r.fibc"), "--json", "-q"},
+		{"range", "0..10", "--format", "bin", "--zstd", "-o", filepath.Join(tmpDir, "r.fibc.zst"), "--json", "-q"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), args, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK {
+			t.Fatalf("range %v failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
+		}
+	}
+
+	// range EPIPE returns ExitInfra (4).
+	for _, tc := range [][]string{
+		{"range", "0..10", "--json", "-q"},
+		{"range", "0..10", "--format", "digest"},
+		{"range", "0..10", "--format", "sci"},
+	} {
+		errBuf.Reset()
+		if code := cli.Run(context.Background(), tc, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); code != cli.ExitInfra {
+			t.Fatalf("range %v EPIPE got code=%d, want 4", tc, code)
+		}
+	}
 }
