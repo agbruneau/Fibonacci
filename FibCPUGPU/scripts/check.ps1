@@ -128,13 +128,21 @@ Invoke-HardStep -Name "4. go test -count=1 ./internal (arch and invariants)" -Ac
     go test '-count=1' ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)$'
 }
 
-Write-Step "4. verify 6 golden FIBC v1 vectors (GoldenVectorsAligned)"
+Write-Step "4. verify 6 golden FIBC v1 vectors (cli verify --no-fibcpu)"
 $vecs = @(Get-ChildItem (Join-Path 'contracts' 'fib_*.fibc'))
 if ($vecs.Count -ne 6) {
     Write-Host "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found $($vecs.Count)" -ForegroundColor Red
     exit 1
 }
-Write-Host "OK: 6 golden FIBC v1 vectors verified via GoldenVectorsAligned" -ForegroundColor Green
+foreach ($v in $vecs) {
+    $global:LASTEXITCODE = 0
+    & $env:FIBCPUGPU_BIN verify --no-fibcpu -q $v.FullName
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: verify failed on golden vector $($v.Name) (exit $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+}
+Write-Host "OK: 6 golden FIBC v1 vectors verified via compiled binary" -ForegroundColor Green
 
 Write-Step "4. compiled binary --version smoke check"
 $global:LASTEXITCODE = 0

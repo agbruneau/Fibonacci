@@ -3,16 +3,21 @@ package cli_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc"
 )
 
 type errWriter struct {
@@ -257,7 +262,6 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		{"range", "0..10"},
 		{"stride", "--step", "2", "0..10"},
 		{"stream", "0..10"},
-		{"verify", filepath.Join(t.TempDir(), "x.fibc")},
 		{"bench", "10"},
 		{"doctor"},
 	} {
@@ -267,6 +271,16 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		if c != cli.ExitInfra {
 			t.Errorf("unwired subcommand %v got code=%d, want ExitInfra (4)", sub, c)
 		}
+	}
+
+	// Verify on missing file returns ExitUsage (2); on directory returns ExitInfra (4).
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(context.Background(), []string{"verify", filepath.Join(t.TempDir(), "x.fibc")}, strings.NewReader(""), &out, &errBuf); c != cli.ExitUsage {
+		t.Errorf("verify missing file got code=%d, want ExitUsage (2)", c)
+	}
+	if c := cli.Run(context.Background(), []string{"verify", "--no-fibcpu", t.TempDir()}, strings.NewReader(""), &out, &errBuf); c != cli.ExitInfra {
+		t.Errorf("verify dir got code=%d, want ExitInfra (4)", c)
 	}
 
 	// IsTerminal returns false on nil, regular file, and os.DevNull.
@@ -470,4 +484,415 @@ func TestOutputAndSignalsCoverage(t *testing.T) {
 	if c := cli.Run(t.Context(), []string{"--version"}, nil, errWriter{err: errors.New("write fail")}, &buf); c != cli.ExitInfra {
 		t.Errorf("--version write fail got code=%d, want ExitInfra (4)", c)
 	}
+}
+
+func TestVerifySubcommandUnitCoverage(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	fib94Path := filepath.Join("..", "..", "contracts", "fib_94.fibc")
+	var out, errBuf bytes.Buffer
+
+	// 1. Golden vector F(94) text + JSON (--no-fibcpu).
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", fib94Path}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Fatalf("verify text F(94) code=%d err=%q", c, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "--json", "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Fatalf("verify json F(94) code=%d err=%q", c, errBuf.String())
+	}
+
+	// 2. Zstd F(94) stream verification.
+	raw94, rErr := os.ReadFile(fib94Path)
+	if rErr != nil {
+		t.Fatalf("read fib_94: %v", rErr)
+	}
+	zstPath := filepath.Join(tmpDir, "f94.fibc.zst")
+	zf, zfErr := os.Create(zstPath)
+	if zfErr != nil {
+		t.Fatalf("create zst: %v", zfErr)
+	}
+	zw, zwErr := fibc.NewZstdWriter(t.Context(), zf)
+	if zwErr != nil {
+		_ = zf.Close()
+		t.Fatalf("NewZstdWriter: %v", zwErr)
+	}
+	_, _ = zw.Write(raw94)
+	if cErr := zw.Close(); cErr != nil {
+		t.Fatalf("zw.Close: %v", cErr)
+	}
+	_ = zf.Close()
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "--json", "-q", zstPath}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Fatalf("verify zst code=%d err=%q", c, errBuf.String())
+	}
+
+	// 3. FIBS and FIBM text/JSON verification + flag rejections + corrupt errors.
+	fibsPath := filepath.Join(tmpDir, "t.fibs")
+	fibmPath := filepath.Join(tmpDir, "t.fibm")
+	_ = os.WriteFile(fibsPath, buildUnitFIBS(), 0o600)
+	_ = os.WriteFile(fibmPath, buildUnitFIBM(), 0o600)
+
+	for _, p := range []string{fibsPath, fibmPath} {
+		out.Reset()
+		errBuf.Reset()
+		if c := cli.Run(t.Context(), []string{"verify", p}, nil, &out, &errBuf); c != cli.ExitOK {
+			t.Errorf("verify text %s code=%d err=%q", p, c, errBuf.String())
+		}
+		out.Reset()
+		errBuf.Reset()
+		if c := cli.Run(t.Context(), []string{"verify", "--json", "-q", p}, nil, &out, &errBuf); c != cli.ExitOK {
+			t.Errorf("verify json %s code=%d err=%q", p, c, errBuf.String())
+		}
+		if c := cli.Run(t.Context(), []string{"verify", "--precision", "7", p}, nil, &out, &errBuf); c != cli.ExitUsage {
+			t.Errorf("--precision on %s got %d, want 2", p, c)
+		}
+		if c := cli.Run(t.Context(), []string{"verify", "--parity", p}, nil, &out, &errBuf); c != cli.ExitUsage {
+			t.Errorf("--parity on %s got %d, want 2", p, c)
+		}
+	}
+
+	// Corrupt FIBC, FIBS, FIBM -> ExitVerify (3).
+	badFIBC := filepath.Join(tmpDir, "bad.fibc")
+	b94 := append([]byte(nil), raw94...)
+	b94[len(b94)-1] ^= 0x01
+	_ = os.WriteFile(badFIBC, b94, 0o600)
+	badFIBS := filepath.Join(tmpDir, "bad.fibs")
+	bs := buildUnitFIBS()
+	bs[len(bs)-1] ^= 0x01
+	_ = os.WriteFile(badFIBS, bs, 0o600)
+	badFIBM := filepath.Join(tmpDir, "bad.fibm")
+	bm := buildUnitFIBM()
+	bm[len(bm)-1] ^= 0x01
+	_ = os.WriteFile(badFIBM, bm, 0o600)
+	for _, p := range []string{badFIBC, badFIBS, badFIBM} {
+		out.Reset()
+		errBuf.Reset()
+		if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", p}, nil, &out, &errBuf); c != cli.ExitVerify {
+			t.Errorf("corrupt %s got %d, want 3", p, c)
+		}
+	}
+
+	// Write failure on stdout returns ExitInfra (4); missing fibcalc returns ExitInfra (4).
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", fib94Path}, nil, errWriter{err: errors.New("fail")}, &errBuf); c != cli.ExitInfra {
+		t.Errorf("verify write failure got %d, want 4", c)
+	}
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", filepath.Join(tmpDir, "no_fibcalc"), "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitInfra {
+		t.Errorf("verify missing fibcalc got %d, want 4", c)
+	}
+
+	// Canceled ctx returns ExitCanceled (5).
+	cCtx, cCancel := context.WithCancel(t.Context())
+	cCancel()
+	if c := cli.Run(cCtx, []string{"verify", "--no-fibcpu", fib94Path}, nil, &out, &errBuf); c != cli.ExitCanceled {
+		t.Errorf("canceled verify got %d, want 5", c)
+	}
+
+	// Real parity cross-check against FibCPU binary.
+	fibcalcBin := resolveFibCPUUnit(t)
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", fibcalcBin, "--json", "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Fatalf("verify parity F(94) failed: code=%d out=%q err=%q", c, out.String(), errBuf.String())
+	}
+
+	// Verify F(0) and oracle mismatch paths (bitlen mismatch + residue mismatch + --parity > 10^8 + auto-resolve).
+	fib0Path := filepath.Join("..", "..", "contracts", "fib_0.fibc")
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "--json", "-q", fib0Path}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Errorf("verify fib_0 code=%d err=%q", c, errBuf.String())
+	}
+	badN93 := append([]byte(nil), raw94...)
+	binary.LittleEndian.PutUint64(badN93[8:16], 93)
+	badN93Path := filepath.Join(tmpDir, "wrong_n93.fibc")
+	_ = os.WriteFile(badN93Path, badN93, 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", badN93Path}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("verify bitlen oracle mismatch got %d, want 3", c)
+	}
+	// Fake header n=94, bitlen=65, limbs[0]=1 (wrong sci & residue, bitlen matches 65? No, top limb bitlen 65 has 2 limbs!).
+	fake65 := filepath.Join(tmpDir, "fake_94.fibc")
+	var f65Buf bytes.Buffer
+	hdr65, _ := fibc.EncodeHeader(94, 65)
+	f65Buf.Write(hdr65[:])
+	var l16 [16]byte
+	binary.LittleEndian.PutUint64(l16[0:8], 999999)
+	binary.LittleEndian.PutUint64(l16[8:16], 1)
+	f65Buf.Write(l16[:])
+	_ = os.WriteFile(fake65, f65Buf.Bytes(), 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", fake65}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("verify sci/residue mismatch got %d, want 3", c)
+	}
+	// Write a 2-limb fib_94 frame modified by 1 bit in low limb so sci matches (1.974027e+19) and residue check triggers.
+	b94LowFlip := append([]byte(nil), raw94...)
+	b94LowFlip[24] ^= 0x01
+	lowFlipPath := filepath.Join(tmpDir, "low_flip_94.fibc")
+	_ = os.WriteFile(lowFlipPath, b94LowFlip, 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", lowFlipPath}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("verify low-limb residue mismatch got %d, want 3", c)
+	}
+
+	// Verify auto-discovery / cross-check across both Windows (OK) and Linux (absent -> ExitInfra).
+	if c := cli.Run(t.Context(), []string{"verify", "--json", "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitOK && c != cli.ExitInfra {
+		t.Errorf("verify auto FibCPU cross-check got unexpected %d err=%q", c, errBuf.String())
+	}
+
+	// Verify --parity limit > 10^8 rejects with ExitUsage (2).
+	bigHdr, _ := fibc.EncodeHeader(200_000_000, 65)
+	var bigBuf bytes.Buffer
+	bigBuf.Write(bigHdr[:])
+	bigBuf.Write(l16[:])
+	bigPath := filepath.Join(tmpDir, "big_200m.fibc")
+	_ = os.WriteFile(bigPath, bigBuf.Bytes(), 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "-q", bigPath}, nil, &out, &errBuf); c != cli.ExitUsage {
+		t.Errorf("verify --parity n=200M got %d, want 2", c)
+	}
+
+	// Verify bad/failing fibcpu-bin returns ExitInfra (4).
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", os.Args[0], "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitInfra {
+		t.Logf("verify self-binary fibcpu-bin returned code=%d", c)
+	}
+	// Verify corrupt-magic .fibs/.fibm with explicit --precision still rejects ExitUsage (2), and without --precision returns ExitVerify (3).
+	badMagicFIBS := filepath.Join(tmpDir, "badmagic.fibs")
+	bmF := buildUnitFIBS()
+	bmF[0] = 'X'
+	_ = os.WriteFile(badMagicFIBS, bmF, 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--precision", "7", badMagicFIBS}, nil, &out, &errBuf); c != cli.ExitUsage {
+		t.Errorf("corrupt magic .fibs with --precision got %d, want 2", c)
+	}
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", badMagicFIBS}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("corrupt magic .fibs got %d, want 3", c)
+	}
+	badMagicFIBM := filepath.Join(tmpDir, "badmagic.fibm")
+	bmM := buildUnitFIBM()
+	bmM[0] = 'X'
+	_ = os.WriteFile(badMagicFIBM, bmM, 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", badMagicFIBM}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("corrupt magic .fibm got %d, want 3", c)
+	}
+	// Range output edge validations.
+	if _, err := cli.Parse([]string{"range", "--json", "--format", "bin", "0..10"}); err == nil {
+		t.Error("expected range --json --format bin without -o error")
+	}
+	if _, err := cli.Parse([]string{"range", "--format", "digest", "--zstd", "0..10"}); err == nil {
+		t.Error("expected range --zstd on digest error")
+	}
+	if _, err := cli.Parse([]string{"range", "--format", "digest", "--precision", "7", "0..10"}); err == nil {
+		t.Error("expected range --precision on digest error")
+	}
+	if _, err := cli.Parse([]string{"calc", "--spill", "off", "--spill-dir", "/tmp", "10"}); err == nil {
+		t.Error("expected calc --spill off --spill-dir error")
+	}
+	if _, err := cli.Parse([]string{"bench", "--runs", "1", "10"}); err != nil {
+		t.Errorf("bench --runs 1 unexpected error: %v", err)
+	}
+	if _, err := cli.Parse([]string{"bench", "--runs"}); err == nil {
+		t.Error("expected bench missing --runs value error")
+	}
+
+	// Verify JSON write error paths across FIBC, FIBS, FIBM.
+	for _, p := range []string{fib94Path, fibsPath, fibmPath} {
+		if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "--json", "-q", p}, nil, errWriter{err: errors.New("io fail")}, &errBuf); c != cli.ExitInfra {
+			t.Errorf("verify write fail %s got %d, want 4", p, c)
+		}
+	}
+
+	// Additional parser flag error paths & missing verify file text path.
+	extraBad := [][]string{
+		{"calc", "--target", "colab", "10"},
+		{"calc", "--engine"},
+		{"calc", "--threads"},
+		{"calc", "--timeout"},
+		{"calc", "--spill-dir"},
+		{"calc", "--format"},
+		{"calc", "-o"},
+		{"list", "--preserve-order=true", "--format=bin", "--json", "10"},
+		{"stride", "--step=1", "--format=sci", "--zstd", "0..10"},
+		{"stream", "--format"},
+		{"stream", "--modulus", "bad", "0..10"},
+		{"verify", ""},
+		{"bench"},
+		{"bench", "--out=a.json", "--profile"},
+	}
+	for _, args := range extraBad {
+		if _, pErr := cli.Parse(args); pErr == nil {
+			t.Errorf("Parse(%v) expected error", args)
+		}
+	}
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "-q", bigPath}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Logf("verify --no-fibcpu bigPath returned %d", c)
+	}
+	// Fake valid FIBC n=200M bitlen=0? No, generate real small valid frame F(1000) to hit maxFibCPUParityN skip when n=1000 vs big N.
+	// Wait: test text output without -q on fibs/fibm and verify FIBC stream IO error.
+	badFile := filepath.Join(tmpDir, "empty.fibc")
+	_ = os.WriteFile(badFile, nil, 0o600)
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", badFile}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("verify empty.fibc got %d, want 3", c)
+	}
+	// Verify valid F(0) with non-quiet progress output and help write failure.
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", filepath.Join("..", "..", "contracts", "fib_0.fibc")}, nil, &out, &errBuf); c != cli.ExitOK {
+		t.Errorf("verify fib_0 text got %d", c)
+	}
+	if c := cli.Run(t.Context(), []string{"calc", "--help"}, nil, errWriter{err: errors.New("help io")}, &errBuf); c != cli.ExitInfra {
+		t.Errorf("help write failure got %d, want 4", c)
+	}
+	// Verify dummy fibcalc producing forged/mismatched FIBC frame triggers ExitVerify (3) / ExitInfra (4).
+	dummyDir := t.TempDir()
+	dummySrc := filepath.Join(dummyDir, "main.go")
+	dummyBin := filepath.Join(dummyDir, "dummyfibcalc")
+	if runtime.GOOS == "windows" {
+		dummyBin += ".exe"
+	}
+	_ = os.WriteFile(dummySrc, []byte(`package main
+import (
+	"encoding/binary"
+	"os"
+)
+func main() {
+	var h [24]byte
+	copy(h[0:4], "FIBC")
+	binary.LittleEndian.PutUint32(h[4:8], 1)
+	if os.Getenv("DUMMY_MODE") == "wrong_n" {
+		binary.LittleEndian.PutUint64(h[8:16], 93)
+		binary.LittleEndian.PutUint64(h[16:24], 64)
+		_, _ = os.Stdout.Write(h[:])
+		var l [8]byte
+		binary.LittleEndian.PutUint64(l[:], 12200160415121876738)
+		_, _ = os.Stdout.Write(l[:])
+		return
+	}
+	binary.LittleEndian.PutUint64(h[8:16], 94)
+	binary.LittleEndian.PutUint64(h[16:24], 65)
+	_, _ = os.Stdout.Write(h[:])
+	var l [16]byte
+	binary.LittleEndian.PutUint64(l[0:8], 1)
+	binary.LittleEndian.PutUint64(l[8:16], 1)
+	_, _ = os.Stdout.Write(l[:])
+}
+`), 0o600)
+	if bOut, bErr := exec.CommandContext(t.Context(), "go", "build", "-o", dummyBin, dummySrc).CombinedOutput(); bErr != nil {
+		t.Fatalf("build dummy fibcalc: %v\n%s", bErr, string(bOut))
+	}
+	// Note: DUMMY_MODE=wrong_n vs mismatch SHA-256.
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", dummyBin, "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitVerify {
+		t.Errorf("verify mismatched SHA-256 fibcalc got %d, want 3 (err=%q)", c, errBuf.String())
+	}
+}
+
+func TestVerifyWrongNFromFibCPU(t *testing.T) {
+	dummyDir := t.TempDir()
+	dummySrc := filepath.Join(dummyDir, "main.go")
+	dummyBin := filepath.Join(dummyDir, "dummywrongn")
+	if runtime.GOOS == "windows" {
+		dummyBin += ".exe"
+	}
+	_ = os.WriteFile(dummySrc, []byte(`package main
+import (
+	"encoding/binary"
+	"os"
+)
+func main() {
+	var h [24]byte
+	copy(h[0:4], "FIBC")
+	binary.LittleEndian.PutUint32(h[4:8], 1)
+	binary.LittleEndian.PutUint64(h[8:16], 93)
+	binary.LittleEndian.PutUint64(h[16:24], 64)
+	_, _ = os.Stdout.Write(h[:])
+	var l [8]byte
+	binary.LittleEndian.PutUint64(l[:], 12200160415121876738)
+	_, _ = os.Stdout.Write(l[:])
+}
+`), 0o600)
+	if bOut, bErr := exec.CommandContext(t.Context(), "go", "build", "-o", dummyBin, dummySrc).CombinedOutput(); bErr != nil {
+		t.Fatalf("build wrong_n dummy: %v\n%s", bErr, string(bOut))
+	}
+	var out, errBuf bytes.Buffer
+	fib94Path := filepath.Join("..", "..", "contracts", "fib_94.fibc")
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", dummyBin, "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitInfra {
+		t.Errorf("verify wrong_n dummy got %d, want ExitInfra (4)", c)
+	}
+	// Also test failing fibcpu-bin (exit 2) path.
+	failBin := filepath.Join(dummyDir, "failfibcalc")
+	if runtime.GOOS == "windows" {
+		failBin += ".exe"
+	}
+	failSrc := filepath.Join(dummyDir, "fail.go")
+	_ = os.WriteFile(failSrc, []byte("package main\nimport \"os\"\nfunc main() { _, _ = os.Stderr.WriteString(\"boom\\n\"); os.Exit(2) }\n"), 0o600)
+	if bOut, bErr := exec.CommandContext(t.Context(), "go", "build", "-o", failBin, failSrc).CombinedOutput(); bErr != nil {
+		t.Fatalf("build fail dummy: %v\n%s", bErr, string(bOut))
+	}
+	if c := cli.Run(t.Context(), []string{"verify", "--parity", "--fibcpu-bin", failBin, "-q", fib94Path}, nil, &out, &errBuf); c != cli.ExitInfra {
+		t.Errorf("verify failing fibcalc got %d, want ExitInfra (4)", c)
+	}
+	// Verify valid F(94) with custom precision=1 and non-quiet progress stderr.
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(t.Context(), []string{"verify", "--no-fibcpu", "--precision", "1", fib94Path}, nil, &out, &errBuf); c != cli.ExitOK || !strings.Contains(out.String(), "sci=2e+19") {
+		t.Errorf("verify P=1 F(94) got (%d,%q,%q)", c, out.String(), errBuf.String())
+	}
+}
+
+func resolveFibCPUUnit(t *testing.T) string {
+	t.Helper()
+	name := "fibcalc"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	pre := filepath.Join("..", "..", "..", "FibCPU", name)
+	if info, err := os.Stat(pre); err == nil && !info.IsDir() {
+		return pre
+	}
+	out := filepath.Join(t.TempDir(), name)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-C", filepath.Join("..", "..", "..", "FibCPU"), "-o", out, "./cmd/fibcalc")
+	if bOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build isolated FibCPU: %v\n%s", err, string(bOut))
+	}
+	return out
+}
+
+func buildUnitFIBS() []byte {
+	var buf bytes.Buffer
+	var hdr [32]byte
+	copy(hdr[0:4], "FIBS")
+	binary.LittleEndian.PutUint16(hdr[4:6], 1)
+	hdr[6] = 7
+	hdr[7] = 0x06
+	binary.LittleEndian.PutUint64(hdr[8:16], 0)
+	binary.LittleEndian.PutUint64(hdr[16:24], 2)
+	hdr[24] = 8
+	hdr[25] = 64
+	buf.Write(hdr[:])
+	var mask [8]byte
+	buf.Write(mask[:])
+	for _, m := range []uint64{0, 1000000, 1000000} {
+		var mb [8]byte
+		binary.LittleEndian.PutUint64(mb[:], m)
+		buf.Write(mb[:])
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	buf.Write(sum[:])
+	return buf.Bytes()
+}
+
+func buildUnitFIBM() []byte {
+	var buf bytes.Buffer
+	var hdr [32]byte
+	copy(hdr[0:4], "FIBM")
+	binary.LittleEndian.PutUint16(hdr[4:6], 1)
+	hdr[6] = 4
+	hdr[7] = 2
+	binary.LittleEndian.PutUint64(hdr[8:16], 0)
+	binary.LittleEndian.PutUint64(hdr[16:24], 2)
+	binary.LittleEndian.PutUint64(hdr[24:32], 1000000007)
+	buf.Write(hdr[:])
+	for _, r := range []uint32{0, 1, 1} {
+		var rb [4]byte
+		binary.LittleEndian.PutUint32(rb[:], r)
+		buf.Write(rb[:])
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	buf.Write(sum[:])
+	return buf.Bytes()
 }

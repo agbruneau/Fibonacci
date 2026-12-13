@@ -70,7 +70,9 @@ func dispatchAction(ctx context.Context, cmd Command, _ io.Reader, stdout, stder
 			return ExitInfra
 		}
 		return ExitOK
-	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionVerify, ActionBench, ActionDoctor:
+	case ActionVerify:
+		return runVerify(ctx, cmd.Verify, stdout, stderr)
+	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench, ActionDoctor:
 		if ctx.Err() != nil {
 			RenderError(stderr, "canceled")
 			return ExitCanceled

@@ -127,6 +127,7 @@ go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants)
 vec_count=0
 shopt -s nullglob
 for f in contracts/fib_*.fibc; do
+    ./build/fibcpugpu verify --no-fibcpu -q "${f}"
     vec_count=$((vec_count + 1))
 done
 shopt -u nullglob
