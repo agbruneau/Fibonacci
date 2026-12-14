@@ -12,13 +12,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	maxZstdStderrBytes = 64 * 1024
-	zstdWaitDelay      = 5 * time.Second
-	zstdReadBufSize    = 256 * 1024
+	maxZstdStderrBytes  = 64 * 1024
+	zstdWaitDelay       = 5 * time.Second
+	zstdReadBufSize     = 256 * 1024
+	maxWSLZstdCacheSize = 16
 )
 
 // ZstdMagic is the 4-byte RFC 8878 frame magic header (0xFD2FB528 little-endian).
@@ -38,9 +41,22 @@ type zstdInvocation struct {
 	argv    []string
 }
 
+type wslZstdCacheKey struct {
+	wslPath   string
+	pathEnv   string
+	wslDistro string
+}
+
+var (
+	wslZstdCacheMu sync.RWMutex
+	wslZstdCache   = make(map[wslZstdCacheKey]string)
+)
+
 func resolveZstdInvocation(ctx context.Context, args ...string) (zstdInvocation, error) {
 	if zPath, err := resolveNativeZstd(); err == nil {
-		argv := append([]string{zPath}, args...)
+		argv := make([]string, 0, 1+len(args))
+		argv = append(argv, zPath)
+		argv = append(argv, args...)
 		return zstdInvocation{binPath: zPath, argv: argv}, nil
 	}
 	if runtime.GOOS == "windows" {
@@ -72,6 +88,46 @@ func resolveWSLZstd(ctx context.Context, args ...string) (zstdInvocation, error)
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if cErr := ctx.Err(); cErr != nil {
+		return zstdInvocation{}, cErr
+	}
+	key := wslZstdCacheKey{
+		wslPath:   wslPath,
+		pathEnv:   os.Getenv("PATH"),
+		wslDistro: os.Getenv("WSL_DISTRO_NAME"),
+	}
+	home, ok := lookupWSLZstdHome(key)
+	if !ok {
+		home, err = probeWSLZstdHome(ctx, wslPath)
+		if err != nil {
+			return zstdInvocation{}, err
+		}
+		storeWSLZstdHome(key, home)
+	}
+	pathEnv := fmt.Sprintf("PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin", home)
+	argv := make([]string, 0, 6+len(args))
+	argv = append(argv, wslPath, "-e", "/usr/bin/env", "LC_ALL=C", pathEnv, "zstd")
+	argv = append(argv, args...)
+	return zstdInvocation{binPath: wslPath, argv: argv}, nil
+}
+
+func lookupWSLZstdHome(key wslZstdCacheKey) (string, bool) {
+	wslZstdCacheMu.RLock()
+	home, ok := wslZstdCache[key]
+	wslZstdCacheMu.RUnlock()
+	return home, ok
+}
+
+func storeWSLZstdHome(key wslZstdCacheKey, home string) {
+	wslZstdCacheMu.Lock()
+	if len(wslZstdCache) >= maxWSLZstdCacheSize {
+		clear(wslZstdCache)
+	}
+	wslZstdCache[key] = home
+	wslZstdCacheMu.Unlock()
+}
+
+func probeWSLZstdHome(ctx context.Context, wslPath string) (string, error) {
 	probeCmd := exec.CommandContext(ctx, "wsl.exe", "-e", "printenv", "HOME")
 	probeCmd.Path = wslPath
 	probeCmd.WaitDelay = zstdWaitDelay
@@ -80,17 +136,16 @@ func resolveWSLZstd(ctx context.Context, args ...string) (zstdInvocation, error)
 	probeCmd.Stderr = &errBuf
 	homeOut, hErr := probeCmd.Output()
 	if hErr != nil {
-		return zstdInvocation{}, fmt.Errorf("%w: wsl printenv HOME failed (%w: %s)", ErrZstdUnavailable, hErr, strings.TrimSpace(errBuf.buf.String()))
+		if cErr := ctx.Err(); cErr != nil {
+			return "", cErr
+		}
+		return "", fmt.Errorf("%w: wsl printenv HOME failed (%w: %s)", ErrZstdUnavailable, hErr, strings.TrimSpace(errBuf.String()))
 	}
 	home := strings.TrimSpace(string(homeOut))
-	if home == "" || strings.ContainsAny(home, "\r\n") {
-		return zstdInvocation{}, fmt.Errorf("%w: invalid WSL HOME %q", ErrZstdUnavailable, home)
+	if !strings.HasPrefix(home, "/") || strings.ContainsAny(home, "\r\n:") {
+		return "", fmt.Errorf("%w: invalid WSL HOME %q", ErrZstdUnavailable, home)
 	}
-	pathEnv := fmt.Sprintf("PATH=%s/.local/bin:/usr/local/bin:/usr/bin:/bin", home)
-	argv := make([]string, 0, 5+len(args))
-	argv = append(argv, wslPath, "-e", "/usr/bin/env", pathEnv, "zstd")
-	argv = append(argv, args...)
-	return zstdInvocation{binPath: wslPath, argv: argv}, nil
+	return home, nil
 }
 
 func buildZstdCmd(ctx context.Context, inv zstdInvocation) *exec.Cmd {
@@ -102,11 +157,13 @@ func buildZstdCmd(ctx context.Context, inv zstdInvocation) *exec.Cmd {
 }
 
 type limitedBuffer struct {
+	mu  sync.Mutex
 	buf bytes.Buffer
 	cap int
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
 	rem := l.cap - l.buf.Len()
 	if rem > 0 {
 		if len(p) <= rem {
@@ -115,24 +172,39 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 			_, _ = l.buf.Write(p[:rem])
 		}
 	}
+	l.mu.Unlock()
 	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	s := l.buf.String()
+	l.mu.Unlock()
+	return s
 }
 
 // ZstdStreamReader decodes a zstd stream from an external zstd process.
 type ZstdStreamReader struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	cmd     *exec.Cmd
-	stdout  io.ReadCloser
-	errBuf  *limitedBuffer
-	waited  bool
-	waitErr error
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cmd             *exec.Cmd
+	stdout          io.ReadCloser
+	errBuf          *limitedBuffer
+	mu              sync.Mutex
+	waitOnce        sync.Once
+	waited          bool
+	waitErr         error
+	canceledByClose bool
+	closed          bool
 }
 
 // OpenZstdReader opens a streaming `zstd -dc` reader over src with zero shell wrappers.
 func OpenZstdReader(ctx context.Context, src io.Reader) (*ZstdStreamReader, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if src == nil {
+		return nil, fmt.Errorf("%w: nil zstd source reader", ErrInvalidFormat)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -152,6 +224,7 @@ func OpenZstdReader(ctx context.Context, src io.Reader) (*ZstdStreamReader, erro
 		return nil, fmt.Errorf("%w: zstd stdout pipe: %w", ErrReadIO, pErr)
 	}
 	if sErr := cmd.Start(); sErr != nil {
+		_ = stdoutPipe.Close()
 		cancel()
 		return nil, mapZstdProcessErr(ctx, sErr, "")
 	}
@@ -166,9 +239,18 @@ func OpenZstdReader(ctx context.Context, src io.Reader) (*ZstdStreamReader, erro
 
 // Read implements io.Reader and propagates non-zero zstd exit codes as ErrInvalidFormat on EOF.
 func (r *ZstdStreamReader) Read(p []byte) (int, error) {
+	if r == nil || r.stdout == nil {
+		return 0, io.ErrClosedPipe
+	}
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	if closed {
+		return 0, io.ErrClosedPipe
+	}
 	n, err := r.stdout.Read(p)
 	if errors.Is(err, io.EOF) {
-		if wErr := r.waitOnce(); wErr != nil {
+		if wErr := r.waitProcess(); wErr != nil {
 			return n, wErr
 		}
 		return n, io.EOF
@@ -178,36 +260,59 @@ func (r *ZstdStreamReader) Read(p []byte) (int, error) {
 
 // Close cancels the underlying zstd process if still running and waits cleanly.
 func (r *ZstdStreamReader) Close() error {
-	if r == nil {
+	if r == nil || r.cmd == nil {
 		return nil
 	}
-	if !r.waited {
+	r.mu.Lock()
+	alreadyWaited := r.waited
+	r.closed = true
+	if !alreadyWaited {
+		r.canceledByClose = true
+	}
+	r.mu.Unlock()
+	if !alreadyWaited && r.cancel != nil {
 		r.cancel()
 	}
-	err := r.waitOnce()
-	r.cancel()
+	err := r.waitProcess()
+	if r.cancel != nil {
+		r.cancel()
+	}
 	return err
 }
 
-func (r *ZstdStreamReader) waitOnce() error {
-	if r.waited {
-		return r.waitErr
+func (r *ZstdStreamReader) waitProcess() error {
+	r.waitOnce.Do(func() {
+		err := r.cmd.Wait()
+		mapped := mapZstdProcessErr(r.ctx, err, r.errBuf.String())
+		r.mu.Lock()
+		r.waited = true
+		r.waitErr = mapped
+		r.mu.Unlock()
+	})
+	r.mu.Lock()
+	err := r.waitErr
+	canceled := r.canceledByClose
+	r.mu.Unlock()
+	if canceled {
+		if r.ctx != nil {
+			return r.ctx.Err()
+		}
+		return nil
 	}
-	r.waited = true
-	err := r.cmd.Wait()
-	r.waitErr = mapZstdProcessErr(r.ctx, err, r.errBuf.buf.String())
-	return r.waitErr
+	return err
 }
 
 // ZstdStreamWriter encodes bytes through `zstd -1 -T0` directly into dst.
 type ZstdStreamWriter struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	errBuf  *limitedBuffer
-	copyErr chan error
-	closed  bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	errBuf    *limitedBuffer
+	copyErr   chan error
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // NewZstdWriter opens a streaming `zstd -1 -T0` writer directly to dst with zero shell wrappers.
@@ -252,6 +357,9 @@ func NewZstdWriter(ctx context.Context, dst io.Writer) (*ZstdStreamWriter, error
 	go func() {
 		_, cErr := io.Copy(dst, stdoutPipe)
 		_ = stdoutPipe.Close()
+		if cErr != nil {
+			cancel()
+		}
 		copyDone <- cErr
 	}()
 
@@ -267,27 +375,39 @@ func NewZstdWriter(ctx context.Context, dst io.Writer) (*ZstdStreamWriter, error
 
 // Write implements io.Writer.
 func (w *ZstdStreamWriter) Write(p []byte) (int, error) {
+	if w == nil || w.stdin == nil || w.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
 	return w.stdin.Write(p)
 }
 
 // Close flushes zstd stdin, waits for output copy completion, and propagates zstd exit status.
 func (w *ZstdStreamWriter) Close() error {
-	if w == nil || w.closed {
+	if w == nil || w.cmd == nil {
 		return nil
 	}
-	w.closed = true
-	inCloseErr := w.stdin.Close()
-	cErr := <-w.copyErr
-	waitErr := w.cmd.Wait()
-	w.cancel()
+	w.closeOnce.Do(func() {
+		w.closed.Store(true)
+		inCloseErr := w.stdin.Close()
+		cErr := <-w.copyErr
+		waitErr := w.cmd.Wait()
+		w.cancel()
 
-	if zErr := mapZstdProcessErr(w.ctx, waitErr, w.errBuf.buf.String()); zErr != nil {
-		return zErr
-	}
-	if cErr != nil {
-		return cErr
-	}
-	return inCloseErr
+		if w.ctx != nil && w.ctx.Err() != nil {
+			w.closeErr = w.ctx.Err()
+			return
+		}
+		if cErr != nil {
+			w.closeErr = cErr
+			return
+		}
+		if zErr := mapZstdProcessErr(w.ctx, waitErr, w.errBuf.String()); zErr != nil {
+			w.closeErr = zErr
+			return
+		}
+		w.closeErr = inCloseErr
+	})
+	return w.closeErr
 }
 
 func mapZstdProcessErr(ctx context.Context, err error, stderr string) error {
@@ -301,13 +421,82 @@ func mapZstdProcessErr(ctx context.Context, err error, stderr string) error {
 		return fmt.Errorf("%w: %w", ErrZstdUnavailable, err)
 	}
 	msg := strings.TrimSpace(stderr)
-	if strings.Contains(msg, "not found") || strings.Contains(msg, "No such file") {
-		return fmt.Errorf("%w: %s", ErrZstdUnavailable, msg)
+	var exitErr *exec.ExitError
+	if (errors.As(err, &exitErr) && exitErr.ExitCode() == 127) ||
+		strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "No such file") {
+		if msg != "" {
+			return fmt.Errorf("%w: %s", ErrZstdUnavailable, msg)
+		}
+		return fmt.Errorf("%w: %w", ErrZstdUnavailable, err)
 	}
 	if msg != "" {
 		return fmt.Errorf("%w: zstd failed: %s (%w)", ErrInvalidFormat, msg, err)
 	}
 	return fmt.Errorf("%w: zstd failed: %w", ErrInvalidFormat, err)
+}
+
+type prefixReader struct {
+	prefix [len(ZstdMagic)]byte
+	off    int
+	n      int
+	eof    bool
+	rest   io.Reader
+}
+
+func (p *prefixReader) Read(dst []byte) (int, error) {
+	if p.off < p.n {
+		copied := copy(dst, p.prefix[p.off:p.n])
+		p.off += copied
+		return copied, nil
+	}
+	if p.eof {
+		return 0, io.EOF
+	}
+	return p.rest.Read(dst)
+}
+
+func runWithAutoZstd[T any](
+	ctx context.Context,
+	r io.Reader,
+	fn func(io.Reader) (T, error),
+) (res T, isZstd bool, err error) {
+	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if r == nil {
+		return zero, false, fmt.Errorf("%w: nil input reader", ErrInvalidFormat)
+	}
+	if cErr := ctx.Err(); cErr != nil {
+		return zero, false, cErr
+	}
+	pr := prefixReader{rest: r}
+	n, pErr := io.ReadFull(r, pr.prefix[:])
+	pr.n = n
+	if pErr != nil {
+		if !errors.Is(pErr, io.EOF) && !errors.Is(pErr, io.ErrUnexpectedEOF) {
+			return zero, false, wrapReadErr(pErr)
+		}
+		pr.eof = true
+	}
+	if HasZstdMagic(pr.prefix[:pr.n]) {
+		zr, zErr := OpenZstdReader(ctx, &pr)
+		if zErr != nil {
+			return zero, true, zErr
+		}
+		defer func() { _ = zr.Close() }()
+		out, vErr := fn(bufio.NewReaderSize(zr, zstdReadBufSize))
+		if vErr != nil {
+			return zero, true, vErr
+		}
+		if cErr := zr.Close(); cErr != nil {
+			return zero, true, cErr
+		}
+		return out, true, nil
+	}
+	out, vErr := fn(&pr)
+	return out, false, vErr
 }
 
 // AnalyzeAutoWithHeaderCheck auto-detects RFC 8878 zstd compression and validates a single FIBC v1 frame.
@@ -317,64 +506,14 @@ func AnalyzeAutoWithHeaderCheck(
 	primes []uint64,
 	onHeader func(Header) error,
 ) (Summary, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if r == nil {
-		return Summary{}, false, fmt.Errorf("%w: nil input reader", ErrInvalidFormat)
-	}
-	br := bufio.NewReaderSize(r, zstdReadBufSize)
-	prefix, pErr := br.Peek(len(ZstdMagic))
-	if pErr != nil && !errors.Is(pErr, io.EOF) {
-		return Summary{}, false, fmt.Errorf("%w: %w", ErrReadIO, pErr)
-	}
-	if HasZstdMagic(prefix) {
-		zr, zErr := OpenZstdReader(ctx, br)
-		if zErr != nil {
-			return Summary{}, true, zErr
-		}
-		defer func() { _ = zr.Close() }()
-		sum, vErr := ValidateFIBCFrame(ctx, bufio.NewReaderSize(zr, zstdReadBufSize), primes, onHeader)
-		if vErr != nil {
-			return Summary{}, true, vErr
-		}
-		if cErr := zr.Close(); cErr != nil {
-			return Summary{}, true, cErr
-		}
-		return sum, true, nil
-	}
-	sum, vErr := ValidateFIBCFrame(ctx, br, primes, onHeader)
-	return sum, false, vErr
+	return runWithAutoZstd(ctx, r, func(src io.Reader) (Summary, error) {
+		return ValidateFIBCFrame(ctx, src, primes, onHeader)
+	})
 }
 
 // ValidateFIBCStreamAuto auto-detects RFC 8878 zstd compression and validates 1..N FIBC v1 frames.
 func ValidateFIBCStreamAuto(ctx context.Context, r io.Reader, primes []uint64, onHeader func(Header) error) ([]Summary, bool, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if r == nil {
-		return nil, false, fmt.Errorf("%w: nil input reader", ErrInvalidFormat)
-	}
-	br := bufio.NewReaderSize(r, zstdReadBufSize)
-	prefix, pErr := br.Peek(len(ZstdMagic))
-	if pErr != nil && !errors.Is(pErr, io.EOF) {
-		return nil, false, fmt.Errorf("%w: %w", ErrReadIO, pErr)
-	}
-	if HasZstdMagic(prefix) {
-		zr, zErr := OpenZstdReader(ctx, br)
-		if zErr != nil {
-			return nil, true, zErr
-		}
-		defer func() { _ = zr.Close() }()
-		frames, vErr := ValidateFIBCStreamWithHeaderCheck(ctx, bufio.NewReaderSize(zr, zstdReadBufSize), primes, onHeader)
-		if vErr != nil {
-			return nil, true, vErr
-		}
-		if cErr := zr.Close(); cErr != nil {
-			return nil, true, cErr
-		}
-		return frames, true, nil
-	}
-	frames, vErr := ValidateFIBCStreamWithHeaderCheck(ctx, br, primes, onHeader)
-	return frames, false, vErr
+	return runWithAutoZstd(ctx, r, func(src io.Reader) ([]Summary, error) {
+		return ValidateFIBCStreamWithHeaderCheck(ctx, src, primes, onHeader)
+	})
 }

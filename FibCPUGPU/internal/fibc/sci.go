@@ -55,21 +55,17 @@ func FormatScientificFromTopLimbs(bitlen uint64, topLimbs []uint64, precision in
 		return "", err
 	}
 	if bitlen == 0 {
+		if len(topLimbs) != 0 {
+			return "", fmt.Errorf("%w: non-empty top limbs window for bitlen 0", ErrInvalidFormat)
+		}
 		return "0", nil
 	}
-	if len(topLimbs) == 0 {
-		return "", fmt.Errorf("%w: empty top limbs window for bitlen %d", ErrInvalidFormat, bitlen)
-	}
-	totalLimbs := LimbsCount(bitlen)
-	winLen := uint64(len(topLimbs))
-	if winLen > totalLimbs {
-		return "", fmt.Errorf("%w: top limbs window length %d > total limbs %d", ErrInvalidFormat, winLen, totalLimbs)
-	}
-	if err := validateTopLimb(totalLimbs, bitlen, topLimbs[len(topLimbs)-1]); err != nil {
+	totalLimbs, err := validateSciTopLimbs(bitlen, topLimbs)
+	if err != nil {
 		return "", err
 	}
 
-	skippedLimbs := totalLimbs - winLen
+	skippedLimbs := totalLimbs - uint64(len(topLimbs))
 	if skippedLimbs == 0 && bitlen <= 128 {
 		var hi uint64
 		if len(topLimbs) >= 2 {
@@ -90,6 +86,21 @@ func FormatScientificFromTopLimbs(bitlen uint64, topLimbs []uint64, precision in
 		return formatSciExactSmallWindow(topLimbs, precision), nil
 	}
 	return "", fmt.Errorf("%w: sci interval ambiguous for bitlen=%d precision=%d", ErrInvalidFormat, bitlen, precision)
+}
+
+func validateSciTopLimbs(bitlen uint64, topLimbs []uint64) (uint64, error) {
+	if len(topLimbs) == 0 {
+		return 0, fmt.Errorf("%w: empty top limbs window for bitlen %d", ErrInvalidFormat, bitlen)
+	}
+	totalLimbs := LimbsCount(bitlen)
+	winLen := uint64(len(topLimbs))
+	if winLen > totalLimbs {
+		return 0, fmt.Errorf("%w: top limbs window length %d > total limbs %d", ErrInvalidFormat, winLen, totalLimbs)
+	}
+	if err := validateTopLimb(totalLimbs, bitlen, topLimbs[len(topLimbs)-1]); err != nil {
+		return 0, err
+	}
+	return totalLimbs, nil
 }
 
 type u128 struct {
@@ -161,21 +172,19 @@ func (a u128) divMod(d u128) (q, r u128) {
 		qLo, rLo := bits.Div64(rHi, a.lo, d.lo)
 		return u128{hi: qHi, lo: qLo}, u128{lo: rLo}
 	}
-	nBits := a.bitLen()
-	for bit := nBits - 1; bit >= 0; bit-- {
+	shift := a.bitLen() - d.bitLen()
+	k := uint(shift + 1)
+	if k == 64 {
+		r = u128{lo: a.hi}
+	} else {
+		r = u128{hi: a.hi >> k, lo: (a.lo >> k) | (a.hi << (64 - k))}
+	}
+	for bit := shift; bit >= 0; bit-- {
 		r = r.lsh1()
-		if bit >= 64 {
-			r.lo |= (a.hi >> uint(bit-64)) & 1
-		} else {
-			r.lo |= (a.lo >> uint(bit)) & 1
-		}
+		r.lo |= (a.lo >> uint(bit)) & 1
 		if r.cmp(d) >= 0 {
 			r = r.sub(d)
-			if bit >= 64 {
-				q.hi |= uint64(1) << uint(bit-64)
-			} else {
-				q.lo |= uint64(1) << uint(bit)
-			}
+			q.lo |= uint64(1) << uint(bit)
 		}
 	}
 	return q, r
@@ -201,9 +210,6 @@ func formatSciU128(x u128, precision int) string {
 	e, _ := bits.Mul64(bl-1, log10TwoFrac64)
 	for e+1 < uint64(len(pow10U128)) && x.cmp(pow10U128[e+1]) >= 0 {
 		e++
-	}
-	for e > 0 && x.cmp(pow10U128[e]) < 0 {
-		e--
 	}
 
 	pMinus1 := uint64(precision - 1)
@@ -264,22 +270,12 @@ func formatSciExactSmallWindow(topLimbs []uint64, precision int) string {
 	bl := uint64(x.BitLen())
 	e, _ := bits.Mul64(bl-1, log10TwoFrac64)
 	ten := big.NewInt(10)
-	pE := pow10BigInt(e)
-	pEp1 := new(big.Int).Mul(pE, ten)
+	pEp1 := pow10BigInt(e + 1)
 	for x.Cmp(pEp1) >= 0 {
 		e++
-		pE = pEp1
-		pEp1 = new(big.Int).Mul(pE, ten)
-	}
-	for e > 0 && x.Cmp(pE) < 0 {
-		e--
-		pE = pow10BigInt(e)
+		pEp1.Mul(pEp1, ten)
 	}
 	pMinus1 := uint64(precision - 1)
-	if e <= pMinus1 {
-		scaled := new(big.Int).Mul(x, pow10BigInt(pMinus1-e))
-		return formatSciMantissa(bigIntToU128(scaled), e, precision)
-	}
 	d := pow10BigInt(e - pMinus1)
 	q, r := new(big.Int).QuoRem(x, d, new(big.Int))
 	cmp := new(big.Int).Lsh(r, 1).Cmp(d)
@@ -295,14 +291,21 @@ func formatSciExactSmallWindow(topLimbs []uint64, precision int) string {
 }
 
 func bigIntFromUint64Slice(limbs []uint64) *big.Int {
-	val := new(big.Int)
-	word := new(big.Int)
-	for i := len(limbs) - 1; i >= 0; i-- {
-		val.Lsh(val, 64)
-		word.SetUint64(limbs[i])
-		val.Add(val, word)
+	n := len(limbs)
+	if n == 0 {
+		return new(big.Int)
 	}
-	return val
+	var stackBuf [64]byte
+	var buf []byte
+	if n <= len(stackBuf)/8 {
+		buf = stackBuf[:n*8]
+	} else {
+		buf = make([]byte, n*8)
+	}
+	for i := 0; i < n; i++ {
+		binary.BigEndian.PutUint64(buf[i*8:(i+1)*8], limbs[n-1-i])
+	}
+	return new(big.Int).SetBytes(buf)
 }
 
 func bigIntToU128(v *big.Int) u128 {
@@ -465,10 +468,7 @@ func (f *sciFloat) incULP() {
 		f.mant[i], carry = bits.Add64(f.mant[i], carry, 0)
 	}
 	if carry != 0 {
-		for i := 0; i+1 < f.w; i++ {
-			f.mant[i] = (f.mant[i] >> 1) | (f.mant[i+1] << 63)
-		}
-		f.mant[f.w-1] = (f.mant[f.w-1] >> 1) | (1 << 63)
+		f.mant[f.w-1] = 1 << 63
 		f.exp2++
 	}
 }
@@ -544,12 +544,43 @@ func lowDiscardedBits(prod *[20]uint64, w int) bool {
 }
 
 func sciFloatMulSmall(f sciFloat, m uint64, roundUp bool) sciFloat {
-	var mFloat sciFloat
-	mFloat.w = f.w
-	bl := bits.Len64(m)
-	mFloat.mant[f.w-1] = m << uint(64-bl)
-	mFloat.exp2 = int64(bl)
-	return sciFloatMul(f, mFloat, roundUp)
+	w := min(f.w, len(f.mant))
+	var p [11]uint64
+	var carry uint64
+	for i := 0; i < w; i++ {
+		hi, lo := bits.Mul64(f.mant[i], m)
+		lo, c := bits.Add64(lo, carry, 0)
+		p[i] = lo
+		carry = hi + c
+	}
+	p[w] = carry
+	if p[w] == 0 {
+		return f
+	}
+	sh := uint(bits.Len64(p[w]))
+	var res sciFloat
+	res.w = w
+	res.exp2 = f.exp2 + int64(sh)
+	var discarded bool
+	if sh == 64 {
+		discarded = p[0] != 0
+		copy(res.mant[:w], p[1:w+1])
+	} else {
+		discarded = (p[0] & ((uint64(1) << sh) - 1)) != 0
+		invSh := 64 - sh
+		pNext := p[1:]
+		for i := 0; i < w; i++ {
+			res.mant[i] = (p[i] >> sh) | (pNext[i] << invSh)
+		}
+	}
+	if roundUp && discarded {
+		res.incULP()
+	}
+	return res
+}
+
+func sciFloatMulTen(f sciFloat, roundUp bool) sciFloat {
+	return sciFloatMulSmall(f, 10, roundUp)
 }
 
 func (f sciFloat) floorU128WithFrac() (floorVal u128, hasFrac, ok bool) {
@@ -588,13 +619,17 @@ func hasNonZeroMantPrefix(limbs []uint64) bool {
 }
 
 func pow10Interval(tbl *[40]pow10Entry, exp10 uint64, w int) (lo, hi sciFloat) {
-	lo = sciFloatOne(w)
-	hi = sciFloatOne(w)
-	for j := 0; j < 40 && exp10 > 0; j++ {
-		if (exp10>>uint(j))&1 == 1 {
-			lo = sciFloatMul(lo, sciFloatFromTable(tbl, j, w, false), false)
-			hi = sciFloatMul(hi, sciFloatFromTable(tbl, j, w, true), true)
-		}
+	if exp10 == 0 {
+		one := sciFloatOne(w)
+		return one, one
+	}
+	j0 := bits.TrailingZeros64(exp10)
+	lo = sciFloatFromTable(tbl, j0, w, false)
+	hi = sciFloatFromTable(tbl, j0, w, true)
+	for rem := exp10 & (exp10 - 1); rem != 0; rem &= rem - 1 {
+		j := bits.TrailingZeros64(rem)
+		lo = sciFloatMul(lo, sciFloatFromTable(tbl, j, w, false), false)
+		hi = sciFloatMul(hi, sciFloatFromTable(tbl, j, w, true), true)
 	}
 	return lo, hi
 }
@@ -625,20 +660,21 @@ func extractShiftedWindow(topLimbs []uint64, skippedLimbs, skipLimbs uint64, rem
 	return top, hiW
 }
 
-func buildWindowBounds(topLimbs []uint64, skippedLimbs, bitlen uint64, windowBits uint, w int) (xLo, xHi sciFloat, ok bool) {
+func buildWindowBounds(topLimbs []uint64, skippedLimbs, bitlen uint64, windowBits uint, w int) (xLo, xHi sciFloat, strictUpper, ok bool) {
 	nw := int(windowBits / 64)
 	var shift uint64
 	if bitlen > uint64(windowBits) {
 		shift = bitlen - uint64(windowBits)
 	}
+	minShift := skippedLimbs * 64
+	if shift < minShift {
+		shift = minShift
+	}
 	skipLimbs := shift / 64
 	remBits := uint(shift % 64)
-	if skipLimbs < skippedLimbs {
-		return sciFloat{}, sciFloat{}, false
-	}
 	top, hiW := extractShiftedWindow(topLimbs, skippedLimbs, skipLimbs, remBits, nw)
 	if hiW == 0 {
-		return sciFloat{}, sciFloat{}, false
+		return sciFloat{}, sciFloat{}, false, false
 	}
 	topBL := uint(bits.Len64(top[hiW-1]))
 	normSh := 64 - topBL
@@ -654,7 +690,7 @@ func buildWindowBounds(topLimbs []uint64, skippedLimbs, bitlen uint64, windowBit
 		prev = cur
 	}
 	xLo.exp2 = int64(shift) + int64(uint64(hiW-1)*64+uint64(topBL))
-	return xLo, addWindowUpperBound(xLo, hiW, w, normSh, shift), true
+	return xLo, addWindowUpperBound(xLo, hiW, w, normSh, shift), shift > 0, true
 }
 
 func addWindowUpperBound(xLo sciFloat, hiW, w int, normSh uint, shift uint64) sciFloat {
@@ -667,28 +703,26 @@ func addWindowUpperBound(xLo sciFloat, hiW, w int, normSh uint, shift uint64) sc
 		xHi.mant[idx], addCarry = bits.Add64(xHi.mant[idx], addCarry, 0)
 	}
 	if addCarry != 0 {
-		for idx := 0; idx+1 < w; idx++ {
-			xHi.mant[idx] = (xHi.mant[idx] >> 1) | (xHi.mant[idx+1] << 63)
-		}
-		xHi.mant[w-1] = (xHi.mant[w-1] >> 1) | (1 << 63)
+		xHi.mant[w-1] = 1 << 63
 		xHi.exp2++
 	}
 	return xHi
 }
 
 func trySciWindow(topLimbs []uint64, skippedLimbs, bitlen uint64, windowBits uint, w, precision int) (string, bool) {
-	xLo, xHi, ok := buildWindowBounds(topLimbs, skippedLimbs, bitlen, windowBits, w)
+	e, _ := bits.Mul64(bitlen-1, log10TwoFrac64)
+	if e+1 >= (uint64(1) << 40) {
+		return "", false
+	}
+	xLo, xHi, strictUpper, ok := buildWindowBounds(topLimbs, skippedLimbs, bitlen, windowBits, w)
 	if !ok {
 		return "", false
 	}
-	e, _ := bits.Mul64(bitlen-1, log10TwoFrac64)
 	for iter := 0; iter < 4; iter++ {
-		if e+1 >= (uint64(1) << 40) {
-			return "", false
-		}
 		pELo, pEHi := pow10Interval(&pow10Table2J, e, w)
-		pEp1Lo, pEp1Hi := pow10Interval(&pow10Table2J, e+1, w)
-		if sciFloatCmp(xHi, pELo) <= 0 {
+		pEp1Lo := sciFloatMulTen(pELo, false)
+		pEp1Hi := sciFloatMulTen(pEHi, true)
+		if cmp := sciFloatCmp(xHi, pELo); cmp < 0 || (cmp == 0 && strictUpper) {
 			if e == 0 {
 				return "", false
 			}
@@ -697,15 +731,18 @@ func trySciWindow(topLimbs []uint64, skippedLimbs, bitlen uint64, windowBits uin
 		}
 		if sciFloatCmp(xLo, pEp1Hi) >= 0 {
 			e++
+			if e+1 >= (uint64(1) << 40) {
+				return "", false
+			}
 			continue
 		}
-		if sciFloatCmp(xLo, pEHi) >= 0 && sciFloatCmp(xHi, pEp1Lo) <= 0 {
+		if sciFloatCmp(xLo, pEHi) < 0 {
+			return "", false
+		}
+		if sciFloatCmp(xHi, pEp1Lo) <= 0 {
 			return resolveNormalSciInterval(xLo, xHi, e, w, precision)
 		}
-		if sciFloatCmp(xLo, pEHi) >= 0 && sciFloatCmp(xHi, pEp1Lo) > 0 {
-			return resolveRolloverSciInterval(xLo, xHi, e+1, w, precision)
-		}
-		return "", false
+		return resolveRolloverSciInterval(xLo, xHi, e+1, w, precision)
 	}
 	return "", false
 }

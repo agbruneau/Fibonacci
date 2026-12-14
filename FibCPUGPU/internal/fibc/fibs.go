@@ -22,10 +22,14 @@ const (
 	// FIBSBlockTerms is the fixed 64-term delta block width in FIBS v1.
 	FIBSBlockTerms uint8 = 64
 
-	fibsFlagU128Mantissa uint8 = 0x01
-	fibsFlagSHA256Footer uint8 = 0x02
-	fibsFlagDeltaBlocks  uint8 = 0x04
-	fibsRequiredFlags    uint8 = fibsFlagSHA256Footer | fibsFlagDeltaBlocks
+	fibsFlagU128Mantissa uint8  = 0x01
+	fibsFlagSHA256Footer uint8  = 0x02
+	fibsFlagDeltaBlocks  uint8  = 0x04
+	fibsRequiredFlags    uint8  = fibsFlagSHA256Footer | fibsFlagDeltaBlocks
+	fibsAllowedFlags     uint8  = fibsFlagU128Mantissa | fibsRequiredFlags
+	fibsU128MinPrecision uint8  = 19
+	fibsMaxExp10         uint64 = 1 << 40
+	fibsBatchBlocks      uint64 = 128
 )
 
 // FIBSHeader holds the decoded 32-byte FIBS v1 header.
@@ -54,6 +58,9 @@ func ValidateFIBS(ctx context.Context, r io.Reader) (FIBSSummary, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if r == nil {
+		return FIBSSummary{}, fmt.Errorf("%w: nil input reader", ErrInvalidFormat)
+	}
 	if err := ctx.Err(); err != nil {
 		return FIBSSummary{}, err
 	}
@@ -75,15 +82,15 @@ func ValidateFIBS(ctx context.Context, r io.Reader) (FIBSSummary, error) {
 	}
 
 	var footer [sha256.Size]byte
-	if err := readExact(r, footer[:]); err != nil {
-		return FIBSSummary{}, err
+	if fErr := readExact(r, footer[:]); fErr != nil {
+		return FIBSSummary{}, fErr
 	}
 	if eofErr := assertEOF(r); eofErr != nil {
 		return FIBSSummary{}, eofErr
 	}
 
-	computed := hasher.Sum(nil)
-	if !bytes.Equal(footer[:], computed) {
+	var computed [sha256.Size]byte
+	if !bytes.Equal(footer[:], hasher.Sum(computed[:0])) {
 		return FIBSSummary{}, fmt.Errorf("%w: FIBS SHA-256 footer mismatch", ErrInvalidFormat)
 	}
 	return FIBSSummary{
@@ -120,14 +127,8 @@ func parseAndValidateFIBSHeader(raw [FIBSHeaderSize]byte) (FIBSHeader, uint64, e
 	}
 	count := (end - start) + 1
 	startExp10 := readUint48LE(raw[26:32])
-	if start == 0 && startExp10 != 0 {
-		return FIBSHeader{}, 0, fmt.Errorf("%w: FIBS start=0 must have start_exp10=0 (got %d)", ErrInvalidFormat, startExp10)
-	}
-	if start >= 7 && startExp10 == 0 {
-		return FIBSHeader{}, 0, fmt.Errorf("%w: FIBS start=%d must have non-zero start_exp10", ErrInvalidFormat, start)
-	}
-	if startExp10 >= (uint64(1) << 40) {
-		return FIBSHeader{}, 0, fmt.Errorf("%w: FIBS start_exp10=%d exceeds sci-stream bound", ErrInvalidFormat, startExp10)
+	if err := validateFIBSStartExp10(start, startExp10); err != nil {
+		return FIBSHeader{}, 0, err
 	}
 	if err := checkFIBSTotalSize(count, mantBytes); err != nil {
 		return FIBSHeader{}, 0, err
@@ -145,11 +146,24 @@ func parseAndValidateFIBSHeader(raw [FIBSHeaderSize]byte) (FIBSHeader, uint64, e
 	}, count, nil
 }
 
+func validateFIBSStartExp10(start, startExp10 uint64) error {
+	if startExp10 >= fibsMaxExp10 {
+		return fmt.Errorf("%w: FIBS start_exp10=%d exceeds sci-stream bound", ErrInvalidFormat, startExp10)
+	}
+	if start <= 6 && startExp10 != 0 {
+		return fmt.Errorf("%w: FIBS start=%d must have start_exp10=0 (got %d)", ErrInvalidFormat, start, startExp10)
+	}
+	if start >= 7 && startExp10 == 0 {
+		return fmt.Errorf("%w: FIBS start=%d must have non-zero start_exp10", ErrInvalidFormat, start)
+	}
+	return nil
+}
+
 func validateFIBSFlagsAndSizes(prec, flags, mantBytes, blockTerms uint8) error {
-	if flags&0xF8 != 0 || (flags&fibsRequiredFlags) != fibsRequiredFlags {
+	if flags&^fibsAllowedFlags != 0 || (flags&fibsRequiredFlags) != fibsRequiredFlags {
 		return fmt.Errorf("%w: invalid FIBS flags 0x%02x", ErrInvalidFormat, flags)
 	}
-	wantU128 := prec >= 19
+	wantU128 := prec >= fibsU128MinPrecision
 	hasU128 := (flags & fibsFlagU128Mantissa) != 0
 	if wantU128 != hasU128 {
 		return fmt.Errorf("%w: FIBS u128 flag 0x%02x inconsistent with precision %d", ErrInvalidFormat, flags, prec)
@@ -168,7 +182,7 @@ func validateFIBSFlagsAndSizes(prec, flags, mantBytes, blockTerms uint8) error {
 }
 
 func checkFIBSTotalSize(count uint64, mantBytes uint8) error {
-	blocks := (count-1)/64 + 1
+	blocks := (count-1)/uint64(FIBSBlockTerms) + 1
 	hiB, maskBytes := bits.Mul64(blocks, 8)
 	hiM, mantTotal := bits.Mul64(count, uint64(mantBytes))
 	if hiB != 0 || hiM != 0 {
@@ -185,68 +199,110 @@ func checkFIBSTotalSize(count uint64, mantBytes uint8) error {
 func validateFIBSBlocks(ctx context.Context, r io.Reader, hasher io.Writer, hdr FIBSHeader, count uint64) error {
 	lowBound := pow10U128[hdr.Precision-1]
 	highBound := pow10U128[hdr.Precision].sub(u128{lo: 1})
-	var maskBuf [8]byte
-	mantBuf := make([]byte, int(FIBSBlockTerms)*int(hdr.MantissaBytes))
+	mantBytes := uint64(hdr.MantissaBytes)
+	isU128 := hdr.MantissaBytes == 16
+
+	totalBlocks := (count-1)/uint64(FIBSBlockTerms) + 1
+	maxBatchBlocks := min(totalBlocks, fibsBatchBlocks)
+	maxBatchTerms := min(count, maxBatchBlocks*uint64(FIBSBlockTerms))
+	buf := make([]byte, int(maxBatchBlocks*8+maxBatchTerms*mantBytes))
 
 	remaining := count
 	blockIdx := uint64(0)
 	globalTerm := uint64(0)
+	curExp10 := hdr.StartExp10
 
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		t := min(remaining, uint64(FIBSBlockTerms))
-		if err := readExact(r, maskBuf[:]); err != nil {
+		remBlocks := (remaining-1)/uint64(FIBSBlockTerms) + 1
+		nBlocks := min(remBlocks, fibsBatchBlocks)
+		batchTerms := min(remaining, nBlocks*uint64(FIBSBlockTerms))
+		batchBytes := int(nBlocks*8 + batchTerms*mantBytes)
+		if err := readExact(r, buf[:batchBytes]); err != nil {
 			return err
 		}
-		_, _ = hasher.Write(maskBuf[:])
-		mask := binary.LittleEndian.Uint64(maskBuf[:])
-		if blockIdx == 0 && (mask&1) != 0 {
-			return fmt.Errorf("%w: FIBS block 0 bit 0 delta_exp10_mask must be 0", ErrInvalidFormat)
-		}
-		if t < 64 && (mask>>t) != 0 {
-			return fmt.Errorf("%w: FIBS unused delta_exp10_mask bits non-zero", ErrInvalidFormat)
-		}
+		_, _ = hasher.Write(buf[:batchBytes])
 
-		mantLen := int(t) * int(hdr.MantissaBytes)
-		if err := readExact(r, mantBuf[:mantLen]); err != nil {
-			return err
-		}
-		_, _ = hasher.Write(mantBuf[:mantLen])
-
-		for j := uint64(0); j < t; j++ {
-			k := hdr.Start + globalTerm + j
-			q := readMantissa(mantBuf[int(j)*int(hdr.MantissaBytes):], hdr.MantissaBytes)
-			if err := validateFIBSMantissa(k, q, lowBound, highBound); err != nil {
+		off := 0
+		for b := uint64(0); b < nBlocks; b++ {
+			t := min(remaining, uint64(FIBSBlockTerms))
+			mask := binary.LittleEndian.Uint64(buf[off : off+8])
+			off += 8
+			var err error
+			curExp10, err = validateFIBSBlockMask(blockIdx, t, mask, curExp10)
+			if err != nil {
 				return err
 			}
+			mantLen := int(t * mantBytes)
+			mantSlice := buf[off : off+mantLen]
+			off += mantLen
+
+			startK := hdr.Start + globalTerm
+			if isU128 {
+				err = validateFIBSMantissasU128(mantSlice, startK, lowBound, highBound)
+			} else {
+				err = validateFIBSMantissasU64(mantSlice, startK, lowBound.lo, highBound.lo)
+			}
+			if err != nil {
+				return err
+			}
+			remaining -= t
+			globalTerm += t
+			blockIdx++
 		}
-		remaining -= t
-		globalTerm += t
-		blockIdx++
 	}
 	return nil
 }
 
-func readMantissa(src []byte, mantBytes uint8) u128 {
-	lo := binary.LittleEndian.Uint64(src[0:8])
-	var hi uint64
-	if mantBytes == 16 {
-		hi = binary.LittleEndian.Uint64(src[8:16])
+func validateFIBSBlockMask(blockIdx, terms, mask, curExp10 uint64) (uint64, error) {
+	if blockIdx == 0 && (mask&1) != 0 {
+		return 0, fmt.Errorf("%w: FIBS block 0 bit 0 delta_exp10_mask must be 0", ErrInvalidFormat)
 	}
-	return u128{hi: hi, lo: lo}
+	if terms < uint64(FIBSBlockTerms) && (mask>>terms) != 0 {
+		return 0, fmt.Errorf("%w: FIBS unused delta_exp10_mask bits non-zero", ErrInvalidFormat)
+	}
+	curExp10 += uint64(bits.OnesCount64(mask))
+	if curExp10 >= fibsMaxExp10 {
+		return 0, fmt.Errorf("%w: FIBS cumulative exp10=%d exceeds sci-stream bound", ErrInvalidFormat, curExp10)
+	}
+	return curExp10, nil
 }
 
-func validateFIBSMantissa(k uint64, q, lowBound, highBound u128) error {
-	if k == 0 {
-		if q.hi != 0 || q.lo != 0 {
+func validateFIBSMantissasU64(raw []byte, startK, lowBound, highBound uint64) error {
+	off := 0
+	if startK == 0 {
+		if binary.LittleEndian.Uint64(raw[0:8]) != 0 {
 			return fmt.Errorf("%w: FIBS q_0 must be 0", ErrInvalidFormat)
 		}
-		return nil
+		off = 8
 	}
-	if q.cmp(lowBound) < 0 || q.cmp(highBound) > 0 {
-		return fmt.Errorf("%w: FIBS mantissa out of canonical range at k=%d", ErrInvalidFormat, k)
+	for ; off < len(raw); off += 8 {
+		q := binary.LittleEndian.Uint64(raw[off : off+8])
+		if q < lowBound || q > highBound {
+			return fmt.Errorf("%w: FIBS mantissa out of canonical range at k=%d", ErrInvalidFormat, startK+uint64(off/8))
+		}
+	}
+	return nil
+}
+
+func validateFIBSMantissasU128(raw []byte, startK uint64, lowBound, highBound u128) error {
+	off := 0
+	if startK == 0 {
+		if binary.LittleEndian.Uint64(raw[0:8]) != 0 || binary.LittleEndian.Uint64(raw[8:16]) != 0 {
+			return fmt.Errorf("%w: FIBS q_0 must be 0", ErrInvalidFormat)
+		}
+		off = 16
+	}
+	for ; off < len(raw); off += 16 {
+		q := u128{
+			lo: binary.LittleEndian.Uint64(raw[off : off+8]),
+			hi: binary.LittleEndian.Uint64(raw[off+8 : off+16]),
+		}
+		if q.cmp(lowBound) < 0 || q.cmp(highBound) > 0 {
+			return fmt.Errorf("%w: FIBS mantissa out of canonical range at k=%d", ErrInvalidFormat, startK+uint64(off/16))
+		}
 	}
 	return nil
 }

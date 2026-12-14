@@ -35,12 +35,21 @@ const (
 	ModVal1e9p7 uint64 = 1_000_000_007
 	// ModValMers61 is 2^61 - 1.
 	ModValMers61 uint64 = (1 << 61) - 1
-	// ModValCRT2x32 is 0x3b9aca073b800001 ((10^9+7) * 998244353 + ... wait canonical constant 4294967327063015425).
-	ModValCRT2x32 uint64 = 0x3b9aca073b800001
-	// ModValCRTSecond is 998244353.
+	// ModValCRTSecond is 998244353 (low 32-bit modulus in ModIDCRT2x32).
 	ModValCRTSecond uint64 = 998_244_353
+	// ModValCRT2x32 packs (ModVal1e9p7 << 32) | ModValCRTSecond (0x3b9aca073b800001 / 4294967327063015425).
+	ModValCRT2x32 uint64 = (ModVal1e9p7 << 32) | ModValCRTSecond
 
 	fibmStreamChunkWords = 8192
+)
+
+type fibmCheckKind uint8
+
+const (
+	fibmCheckNone fibmCheckKind = iota
+	fibmCheckCRT2x32
+	fibmCheckU32
+	fibmCheckU64
 )
 
 // FIBMHeader holds the decoded 32-byte FIBM v1 header.
@@ -67,6 +76,9 @@ func ValidateFIBM(ctx context.Context, r io.Reader) (FIBMSummary, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if r == nil {
+		return FIBMSummary{}, fmt.Errorf("%w: nil input reader", ErrInvalidFormat)
+	}
 	if err := ctx.Err(); err != nil {
 		return FIBMSummary{}, err
 	}
@@ -88,14 +100,15 @@ func ValidateFIBM(ctx context.Context, r io.Reader) (FIBMSummary, error) {
 	}
 
 	var footer [sha256.Size]byte
-	if err := readExact(r, footer[:]); err != nil {
-		return FIBMSummary{}, err
+	if fErr := readExact(r, footer[:]); fErr != nil {
+		return FIBMSummary{}, fErr
 	}
 	if eofErr := assertEOF(r); eofErr != nil {
 		return FIBMSummary{}, eofErr
 	}
 
-	if !bytes.Equal(footer[:], hasher.Sum(nil)) {
+	var computed [sha256.Size]byte
+	if !bytes.Equal(footer[:], hasher.Sum(computed[:0])) {
 		return FIBMSummary{}, fmt.Errorf("%w: FIBM SHA-256 footer mismatch", ErrInvalidFormat)
 	}
 	return FIBMSummary{
@@ -146,26 +159,30 @@ func parseAndValidateFIBMHeader(raw [FIBMHeaderSize]byte) (FIBMHeader, uint64, e
 }
 
 func validateFIBMModulusBijection(wordBytes, modID uint8, modVal uint64) error {
-	type fixedSpec struct {
-		wantVal   uint64
-		wantBytes uint8
-		desc      string
-	}
-	fixed := map[uint8]fixedSpec{
-		ModIDPow2_64: {0, 8, "modulus_value=0 word_bytes=8"},
-		ModID1e9p7:   {ModVal1e9p7, 4, "modulus_value=1000000007 word_bytes=4"},
-		ModIDMers61:  {ModValMers61, 8, "modulus_value=2^61-1 word_bytes=8"},
-		ModIDCRT2x32: {ModValCRT2x32, 8, "crt2x32 modulus_value word_bytes=8"},
-	}
-	if spec, ok := fixed[modID]; ok {
-		if modVal != spec.wantVal || wordBytes != spec.wantBytes {
-			return fmt.Errorf("%w: FIBM id=%d requires %s", ErrInvalidFormat, modID, spec.desc)
-		}
-		return nil
-	}
-	if modID != ModIDCustom {
+	switch modID {
+	case ModIDPow2_64:
+		return checkFixedFIBMModulus(modID, wordBytes, modVal, 8, 0, "modulus_value=0 word_bytes=8")
+	case ModID1e9p7:
+		return checkFixedFIBMModulus(modID, wordBytes, modVal, 4, ModVal1e9p7, "modulus_value=1000000007 word_bytes=4")
+	case ModIDMers61:
+		return checkFixedFIBMModulus(modID, wordBytes, modVal, 8, ModValMers61, "modulus_value=2^61-1 word_bytes=8")
+	case ModIDCRT2x32:
+		return checkFixedFIBMModulus(modID, wordBytes, modVal, 8, ModValCRT2x32, "crt2x32 modulus_value word_bytes=8")
+	case ModIDCustom:
+		return validateCustomFIBMModulus(wordBytes, modVal)
+	default:
 		return fmt.Errorf("%w: unknown FIBM modulus_id %d", ErrInvalidFormat, modID)
 	}
+}
+
+func checkFixedFIBMModulus(modID, wordBytes uint8, modVal uint64, wantBytes uint8, wantVal uint64, desc string) error {
+	if modVal != wantVal || wordBytes != wantBytes {
+		return fmt.Errorf("%w: FIBM id=%d requires %s", ErrInvalidFormat, modID, desc)
+	}
+	return nil
+}
+
+func validateCustomFIBMModulus(wordBytes uint8, modVal uint64) error {
 	if modVal < 2 {
 		return fmt.Errorf("%w: FIBM id=0 requires modulus_value >= 2 (got %d)", ErrInvalidFormat, modVal)
 	}
@@ -179,31 +196,39 @@ func validateFIBMModulusBijection(wordBytes, modID uint8, modVal uint64) error {
 	return nil
 }
 
+func classifyFIBMCheck(hdr FIBMHeader) fibmCheckKind {
+	switch {
+	case hdr.ModulusID == ModIDPow2_64 || (hdr.ModulusID == ModIDCustom && hdr.ModulusValue == math.MaxUint32+1):
+		return fibmCheckNone
+	case hdr.ModulusID == ModIDCRT2x32:
+		return fibmCheckCRT2x32
+	case hdr.WordBytes == 4:
+		return fibmCheckU32
+	default:
+		return fibmCheckU64
+	}
+}
+
 func validateFIBMResidues(ctx context.Context, r io.Reader, hasher io.Writer, hdr FIBMHeader, count uint64) error {
-	bufCap := int(min(count, fibmStreamChunkWords)) * int(hdr.WordBytes)
+	wordBytes := int(hdr.WordBytes)
+	bufCap := int(min(count, fibmStreamChunkWords)) * wordBytes
 	buf := make([]byte, bufCap)
+	kind := classifyFIBMCheck(hdr)
+
 	remaining := count
 	idx := uint64(0)
-
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		batch := min(remaining, fibmStreamChunkWords)
-		byteLen := int(batch) * int(hdr.WordBytes)
+		byteLen := int(batch) * wordBytes
 		if err := readExact(r, buf[:byteLen]); err != nil {
 			return err
 		}
 		_, _ = hasher.Write(buf[:byteLen])
-		for i := uint64(0); i < batch; i++ {
-			off := int(i) * int(hdr.WordBytes)
-			var val uint64
-			if hdr.WordBytes == 4 {
-				val = uint64(binary.LittleEndian.Uint32(buf[off : off+4]))
-			} else {
-				val = binary.LittleEndian.Uint64(buf[off : off+8])
-			}
-			if err := validateFIBMResidue(hdr.ModulusID, hdr.ModulusValue, val, hdr.Start+idx+i); err != nil {
+		if kind != fibmCheckNone {
+			if err := validateFIBMChunk(kind, buf[:byteLen], hdr.ModulusValue, hdr.Start+idx); err != nil {
 				return err
 			}
 		}
@@ -213,21 +238,47 @@ func validateFIBMResidues(ctx context.Context, r io.Reader, hasher io.Writer, hd
 	return nil
 }
 
-func validateFIBMResidue(modID uint8, modVal, val, k uint64) error {
-	switch modID {
-	case ModIDPow2_64:
-		return nil
-	case ModIDCRT2x32:
-		hi := val >> 32
-		lo := val & math.MaxUint32
-		if hi >= ModVal1e9p7 || lo >= ModValCRTSecond {
-			return fmt.Errorf("%w: FIBM crt2x32 residue out of bounds at k=%d", ErrInvalidFormat, k)
-		}
-		return nil
+func validateFIBMChunk(kind fibmCheckKind, raw []byte, modVal, startK uint64) error {
+	switch kind {
+	case fibmCheckCRT2x32:
+		return validateFIBMChunkCRT2x32(raw, startK)
+	case fibmCheckU32:
+		return validateFIBMChunkU32(raw, modVal, startK)
 	default:
-		if val >= modVal {
-			return fmt.Errorf("%w: FIBM residue %d >= modulus %d at k=%d", ErrInvalidFormat, val, modVal, k)
-		}
-		return nil
+		return validateFIBMChunkU64(raw, modVal, startK)
 	}
+}
+
+func validateFIBMChunkCRT2x32(raw []byte, startK uint64) error {
+	const maxLo = uint32(ModValCRTSecond)
+	const maxHi = uint32(ModVal1e9p7)
+	for off := 0; off < len(raw); off += 8 {
+		lo := binary.LittleEndian.Uint32(raw[off : off+4])
+		hi := binary.LittleEndian.Uint32(raw[off+4 : off+8])
+		if hi >= maxHi || lo >= maxLo {
+			return fmt.Errorf("%w: FIBM crt2x32 residue out of bounds at k=%d", ErrInvalidFormat, startK+uint64(off/8))
+		}
+	}
+	return nil
+}
+
+func validateFIBMChunkU32(raw []byte, modVal, startK uint64) error {
+	mod32 := uint32(modVal)
+	for off := 0; off < len(raw); off += 4 {
+		val := binary.LittleEndian.Uint32(raw[off : off+4])
+		if val >= mod32 {
+			return fmt.Errorf("%w: FIBM residue %d >= modulus %d at k=%d", ErrInvalidFormat, val, modVal, startK+uint64(off/4))
+		}
+	}
+	return nil
+}
+
+func validateFIBMChunkU64(raw []byte, modVal, startK uint64) error {
+	for off := 0; off < len(raw); off += 8 {
+		val := binary.LittleEndian.Uint64(raw[off : off+8])
+		if val >= modVal {
+			return fmt.Errorf("%w: FIBM residue %d >= modulus %d at k=%d", ErrInvalidFormat, val, modVal, startK+uint64(off/8))
+		}
+	}
+	return nil
 }
