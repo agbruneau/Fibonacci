@@ -713,10 +713,10 @@ Tout retour arrière s'opère sans `git reset --hard` ni `force push` sur l'hist
 | **`T09`** Pipeline 3 étages, `"spill-odirect"` `<= 21,0 Gio`, `C2` CPU, `auto=100M` | `J2` | `0 CU` | `DONE` | `VmHWM=20,62 Gio`, `Δ Cached=0,05 Mio`, `C(ii-b)`+direct `0` GMP, `C2` `+29,59%`, `F(50B)`/`F(100B)` local, `FM-16`–`FM-20` | `bd9d295` |
 | **`T10`** Audit certifié `1B..100B` local (`j2-cuda-100b.md`) | `J2` | `0 CU` | `DONE` | [`docs/audits/j2-cuda-100b.md`](docs/audits/j2-cuda-100b.md), [`CONTEXT.md`](CONTEXT.md) (`J2->J3`), parité `1M..10B` (`FibCPU`/`FibGPU`), `IPC <= 514 o`, `P_miss <= 1.60e-64` | `5ba4ccf` |
 | **`GATE-J2`** Clôture moteur exact `C3` `100B` local | `J2` | `0 CU` | `DONE` | `check.ps1` (`90,8%`, `0` lint/CVE) & `check-wsl.sh` (`90,0%`, `PASS`), revue indépendante `@grader` `IA-R3` `[approved]` (`5ba4ccf`) | Clôturé `J2` |
-| **`T11`** `Milestone DAG`, `TRIPLE`/`QUINTUPLE`, `fibcpugpu list` | `J3` | `0 CU` | `PENDING` | `13 971 618 624 o`, `dag_nodes=29`, `FM-21`, `FM-22` | — |
-| **`T12`** Repli hors-VRAM `C(iii)` Bailey `<= 2,20 Gio` | `J3` | `0 CU` | `PENDING` | `FIBCPUGPU_MAX_VRAM_MIB=2560`, `FM-23` | — |
-| **`T13`** `fibcpugpu bench` ABBA/`--calibrate` + audit `J3` | `J3` | `0 CU` | `PENDING` | `10/11` `arch_test`, `docs/audits/j3-dag.md`, `FM-24` | — |
-| **`GATE-J3`** Clôture `Milestone DAG` & Bailey | `J3` | `0 CU` | `PENDING` | `FM-01`–`FM-24` + `j3-dag.md` + revue `IA-R3` | — |
+| **`T11`** `Milestone DAG`, `TRIPLE`/`QUINTUPLE`, `fibcpugpu list` | `J3` | `0 CU` | `DONE` | `13 971 618 624 o`, `dag_nodes=29`, `MaxLiveNodes=2`, `+38,15 %` mur ABBA, `4/4 verify PASS`, `FM-21`, `FM-22` | `6dee3de` |
+| **`T12`** Repli hors-VRAM `C(iii)` Bailey `<= 2,20 Gio` | `J3` | `0 CU` | `DONE` | `FIBCPUGPU_MAX_VRAM_MIB=2560` Bailey `50B`/`100B` bit-identique (`C(ii-b)`/`C(i)`), `VRAM 0,252 GiB <= 2,20 GiB`, `250B 3*2^30`, `FM-23` | `4127b6e` |
+| **`T13`** `fibcpugpu bench` ABBA/`--calibrate` + audit `J3` | `J3` | `0 CU` | `DONE` | `10/11` `arch_test` (`4` feuilles pures), `PRD §5.2` `~/.fibcpugpu_calibration.json` (`TTL 7 j`), [`docs/audits/j3-dag.md`](docs/audits/j3-dag.md), `FM-24` | `7260e86` (`cf4252a`) |
+| **`GATE-J3`** Clôture `Milestone DAG` & Bailey | `J3` | `0 CU` | `DONE` | `check.ps1` (`90,9%`, `bench 92,6%`, `0` lint/CVE) & `check-wsl.sh` (`90,3%`, `0` spill, isolation `OK`), revue indépendante `@grader-2` `IA-R3` `[approved]` (`cf4252a`) | Clôturé `J3` |
 | **`T14`** Intégration `tests/` (`fibcpugpu:cpu+cuda`, `TierUltra`) | `J4` | `0 CU` | `PENDING` | `test-consolidated.{ps1,sh}`, `FM-25` | — |
 | **`T15`** Intégration `cockpit/`, `README.md` mesuré, `ADR-0001` *Accepted* | `J4` | `0 CU` | `PENDING` | `go test -C cockpit` + `npm` + E2E, `FM-26` | — |
 | **`GATE-J4`** Clôture noyau `0 CU`, suivi § 9.1 & `git push origin main` (progression `J5` pré-autorisée) | `J4` | `0 CU` | `PENDING` | `FM-01`–`FM-26` + `IA-R3` + `git push` | — |
