@@ -720,11 +720,11 @@ Tout retour arrière s'opère sans `git reset --hard` ni `force push` sur l'hist
 | **`T14`** Intégration `tests/` (`fibcpugpu:cpu+cuda`, `TierUltra`) | `J4` | `0 CU` | `DONE` | `test-consolidated.ps1` (`standard/high/extreme/ultra`, `13/13` cibles, `50B` `24,55s`, `100B` `58,91s`–`63,74s`, `UltraStreamParity1B`) & `.sh`, `FM-25` | `20a2cf2` |
 | **`T15`** Intégration `cockpit/`, `README.md` mesuré, `ADR-0001` *Accepted* | `J4` | `0 CU` | `DONE` | `go test -C cockpit -race` (`21/21`), `typecheck` + Vitest (`22/22`, `123/123`) + `embed_ui` + Playwright E2E (`11/11`), [`README.md`](README.md) 100 % `[MESURÉ]`, `ADR-0001` *Accepted*, `FM-26` | `ca0a07a` |
 | **`GATE-J4`** Clôture noyau `0 CU`, suivi § 9.1 & `git push origin main` (progression `J5` pré-autorisée) | `J4` | `0 CU` | `DONE` | `check.ps1` (`90,8–90,9 %`, `0` lint/CVE) & `check-wsl.sh` (`90,3 %`, `0` spill, `0,251953 GiB`, isolation `PASS`), `FM-01`–`FM-26`, revue indépendante `@grader-2` `IA-R3` `[approved]` (`#206`) | Clôturé `J4` |
-| **`T16`** *(Opt-in)* Feuille pure `internal/colab` CPU+GPU, export, guards (`0 CU`) | `J5` | `0 CU` | `PENDING` | `11/12` `arch_test`, `12/12` inv., `FM-27` *(socle)* | — |
-| **`T17`** *(Opt-in)* CUDA `C(0)` Full-VRAM, `range_hbm`, `remote-build` | `J5` | `0 CU` | `PENDING` | `test_full_vram_c0`, `0` spill, `FM-31` *(build)* | — |
-| **`T18`** *(Opt-in)* CLI `--target colab\|hybrid` 4 piliers, rejets `exit 2` | `J5` | `0 CU` | `PENDING` | `FM-27`, `FM-28`, `FM-32` *(mock)* | — |
-| **`T19`** *(Opt-in)* Smoke CPU+GPU, audit `j5`, verrou `cockpit/` `SEC-CU-01` | `J5` | `<= 0,33 CU` *(ou `<= 0,93` `--a100`)* | `PENDING` | `docs/audits/j5-colab-4pillars.md`, `FM-29`–`FM-32` | — |
-| **`GATE-J5`** Clôture 4 piliers (`sessions_leaked == 0`, `<= 0,33 CU`, `git push origin main`) | `J5` | `<= 0,33 CU` *(ou `<= 0,93` `--a100`)* | `PENDING` | `FM-01`–`FM-32` + `IA-R3` + `git push` | — |
+| **`T16`** *(Opt-in)* Feuille pure `internal/colab` CPU+GPU, export, guards (`0 CU`) | `J5` | `0 CU` | `DONE` | `11/12` `arch_test`, `12/12` inv., `internal/colab` `90,7 %` Win / `90,9 %` WSL2, `FM-27` *(socle)* | `b536a24` |
+| **`T17`** *(Opt-in)* CUDA `C(0)` Full-VRAM, `range_hbm`, `remote-build` | `J5` | `0 CU` | `DONE` | `test_full_vram_c0` (`7` sous-paliers + `RangeHbm`), `0` spill PTX (`28` noyaux), `remote-build`, `FM-31` *(build)* | `71c5632` |
+| **`T18`** *(Opt-in)* CLI `--target colab\|hybrid` 4 piliers, rejets `exit 2` | `J5` | `0 CU` | `DONE` | `fibcpugpu colab`, *pull-queue* `L_anchor=65536`, rejets `exit 2`, `FM-27`, `FM-28`, `FM-32` *(mock)* | `ee47905` |
+| **`T19`** *(Opt-in)* Smoke CPU+GPU, audit `j5`, verrou `cockpit/` `SEC-CU-01` | `J5` | `0,19 CU` *(cumul `<= 0,33 CU`)* | `DONE` | [`docs/audits/j5-colab-4pillars.md`](docs/audits/j5-colab-4pillars.md), `FM-29`–`FM-32` (`0` fuite), `cockpit/` Go `-race` (`20/20`) + Vitest (`22/22`, `125/125`) + E2E (`11/11`) | `5c99de9` |
+| **`GATE-J5`** Clôture 4 piliers (`sessions_leaked == 0`, `<= 0,33 CU`, `git push origin main`) | `J5` | `0,19 CU` *(cumul `<= 0,33 CU`)* | `DONE` | `check.ps1` (`90,3 %`, `0` lint/CVE) & `check-wsl.sh` (`90,0 %`, `0` spill, `0` `zmm`, isolation `PASS`), `test-consolidated.{ps1,sh}`, `FM-01`–`FM-32`, revue indépendante `@grader-2` `IA-R3` `[approved]` (`#269`) | Clôturé `J5` |
 
 ### 9.2 Historique des révisions
 
