@@ -48,7 +48,7 @@ import type { BenchIterationEventPayload } from "../types/sse";
 type HardwareFilter = "all" | "local" | "colab";
 
 const PRESET_SCALES: Record<
-  "choc" | "standard" | "high" | "extreme",
+  "choc" | "standard" | "high" | "extreme" | "ultra",
   { label: string; scales: string[]; targets?: TargetID[] }
 > = {
   choc: {
@@ -74,6 +74,11 @@ const PRESET_SCALES: Record<
     label: "Extrême (1B, 10B)",
     scales: ["1000000000", "10000000000"],
   },
+  ultra: {
+    label: "Ultra (50B, 100B)",
+    scales: ["50000000000", "100000000000"],
+    targets: ["fibcpugpu:cuda"],
+  },
 };
 
 const LOCAL_BENCH_TARGETS: readonly TargetID[] = [
@@ -87,6 +92,8 @@ const LOCAL_BENCH_TARGETS: readonly TargetID[] = [
   "fibgpu:cpu-flint",
   "fibgpu:cuda-ntt",
   "fibgpu:cuda-cufft",
+  "fibcpugpu:cpu",
+  "fibcpugpu:cuda",
 ];
 
 const POLY_PY_BENCH_WARN_THRESHOLD = 10_000_000n;
@@ -784,7 +791,8 @@ export function BenchmarksView({
         <div className="row justify-between">
           <h2 className="card-title">Nouvelle campagne multi-paliers</h2>
           <div className="row">
-            {(["choc", "standard", "high", "extreme"] as const).map((tier) => (
+            {(["choc", "standard", "high", "extreme", "ultra"] as const).map(
+              (tier) => (
               <button
                 key={tier}
                 type="button"

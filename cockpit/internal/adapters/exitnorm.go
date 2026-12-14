@@ -17,6 +17,7 @@ const (
 	ModuleFibCPU        = "fibcpu"
 	ModuleFibPolyglotte = "fibpoly"
 	ModuleFibGPU        = "fibgpu"
+	ModuleFibCPUGPU     = "fibcpugpu"
 )
 
 // MaxStderrExcerptBytes caps NormalizedError.StderrExcerpt and TargetExecutionResult.StderrExcerpt.
@@ -95,6 +96,8 @@ func NormalizeExit(module string, exitCode int, stderr string, subcmd string) No
 		out = normalizeFibPolyExit(exitCode, cleanStderr, sub)
 	case ModuleFibGPU:
 		out = normalizeFibGPUExit(exitCode, cleanStderr, lower)
+	case ModuleFibCPUGPU:
+		out = normalizeFibCPUGPUExit(exitCode, cleanStderr, lower)
 	default:
 		out = NormalizedError{
 			Code:    config.ErrRuntimeIO,
@@ -300,6 +303,97 @@ func classifyFibGPUExit4(cleanStderr, lower string) NormalizedError {
 	return NormalizedError{
 		Code:    config.ErrConfig,
 		Message: firstUsefulLine(cleanStderr, "FibGPU infrastructure or configuration error (exit 4)"),
+	}
+}
+
+func normalizeFibCPUGPUExit(exitCode int, cleanStderr, lower string) NormalizedError {
+	switch exitCode {
+	case 2:
+		return NormalizedError{
+			Code:    config.ErrUsage,
+			Message: firstUsefulLine(cleanStderr, "FibCPUGPU usage error (exit 2)"),
+		}
+	case 3:
+		return NormalizedError{
+			Code:    config.ErrVerifyFailed,
+			Message: firstUsefulLine(cleanStderr, "FibCPUGPU verification, sentinel tail_zero, or parity check failed (exit 3)"),
+		}
+	case 4:
+		return classifyFibCPUGPUExit4(cleanStderr, lower)
+	case 5:
+		if containsAny(lower, "cancel", "sigint", "sigterm", "interrupt") {
+			return NormalizedError{
+				Code:    config.ErrCanceled,
+				Message: firstUsefulLine(cleanStderr, "FibCPUGPU execution canceled (exit 5)"),
+			}
+		}
+		return NormalizedError{
+			Code:             config.ErrTimeout,
+			Message:          firstUsefulLine(cleanStderr, "FibCPUGPU execution timed out (exit 5)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN},
+		}
+	default:
+		return NormalizedError{
+			Code:    config.ErrRuntimeIO,
+			Message: firstUsefulLine(cleanStderr, fmt.Sprintf("FibCPUGPU failed with exit code %d", exitCode)),
+		}
+	}
+}
+
+func classifyFibCPUGPUExit4(cleanStderr, lower string) NormalizedError {
+	// 1. Missing executable / worker / WSL delegation dependency.
+	if containsAny(lower, "fibcpugpu-cpu", "fibcpugpu-cuda", "fibcalc", "not found", "no such file", "executable file not found", "missing binary") {
+		return NormalizedError{
+			Code:             config.ErrBinaryMissing,
+			Message:          firstUsefulLine(cleanStderr, "required FibCPUGPU binary or worker missing (exit 4)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
+		}
+	}
+
+	// 2. CUDA VRAM / Bailey C(iii) floor guard.
+	if containsAny(lower, "vram", "v_budget", "bailey", "cuda out of memory", "c(iii)") {
+		var maxN string
+		actions := []config.ErrorActionID{config.ErrorActionReduceN}
+		if m := reMaxSupportedN.FindStringSubmatch(cleanStderr); len(m) == 2 && m[1] != "0" {
+			maxN = m[1]
+			actions = []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN}
+		}
+		return NormalizedError{
+			Code:             config.ErrPreflightVRAM,
+			Message:          firstUsefulLine(cleanStderr, "FibCPUGPU CUDA VRAM guard exceeded (exit 4)"),
+			MaxSupportedN:    maxN,
+			SuggestedActions: actions,
+		}
+	}
+
+	// 3. Disk budget, Theta(N^2) range cap, or forbidden FAT32/G: volume.
+	if containsAny(lower, "disk_required_bytes=", "fat32", "quadratic range guard", "10 gb safety cap", "spill dir", "insufficient free space") {
+		return NormalizedError{
+			Code:             config.ErrConfig,
+			Message:          firstUsefulLine(cleanStderr, "FibCPUGPU disk budget or FAT32 guard rejected path (exit 4)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionReduceN},
+		}
+	}
+
+	// 4. Host / WSL2 RAM preflight guard (< 23 GiB or < 1.15 * peak_needed).
+	if containsAny(lower, "mem_available_bytes=", "memavailable", "ram guard", "insufficient ram", "host memory", "23.00 gib", "23 gio") {
+		var maxN string
+		actions := []config.ErrorActionID{config.ErrorActionReduceN}
+		if m := reMaxSupportedN.FindStringSubmatch(cleanStderr); len(m) == 2 && m[1] != "0" {
+			maxN = m[1]
+			actions = append([]config.ErrorActionID{config.ErrorActionApplyMaxSupportedN}, actions...)
+		}
+		return NormalizedError{
+			Code:             config.ErrPreflightRAM,
+			Message:          firstUsefulLine(cleanStderr, "FibCPUGPU host RAM guard exceeded (exit 4)"),
+			MaxSupportedN:    maxN,
+			SuggestedActions: actions,
+		}
+	}
+
+	return NormalizedError{
+		Code:    config.ErrConfig,
+		Message: firstUsefulLine(cleanStderr, "FibCPUGPU infrastructure or configuration error (exit 4)"),
 	}
 }
 

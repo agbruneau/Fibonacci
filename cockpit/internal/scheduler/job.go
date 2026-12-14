@@ -163,7 +163,7 @@ func ShouldRunTargetsSerially(req config.RunRequest) bool {
 		return true
 	}
 	for _, t := range req.Targets {
-		if config.IsColabTarget(t) || t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT {
+		if config.IsColabTarget(t) || t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT || t == runner.FibCPUGPUCUDA {
 			return true
 		}
 	}

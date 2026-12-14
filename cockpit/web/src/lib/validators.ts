@@ -5,6 +5,9 @@ export const MAX_LIST_TERMS = 100_001;
 export const POLY_PY_WARN_THRESHOLD = 10_000_000n;
 export const POLY_SLOW_ALGO_WARN_THRESHOLD = 200_000n;
 export const FIBGPU_PARITY_MAX_N = 100_000_000n;
+export const FIBCPUGPU_CPU_MAX_N = 10_000_000_000n;
+export const FIBCPUGPU_CUDA_MAX_N = 100_000_000_000n;
+export const FIBCPUGPU_STEP_RE = /^[0-9]+[KMBkmb]?$/;
 
 export interface ValidationWarning {
   code: string;
@@ -447,6 +450,70 @@ export function validateFibGpuD2(
   return { ok: true, value: { effectiveEngine }, warnings };
 }
 
+export function validateStepToken(raw: string): ValidationResult<string> {
+  const trimmed = raw.trim();
+  if (!FIBCPUGPU_STEP_RE.test(trimmed)) {
+    return {
+      ok: false,
+      code: "ERR_USAGE",
+      message:
+        'Pas invalide : utilisez un entier positif ou un suffixe K/M/B (ex. "100", "1K", "10M").',
+      field: "step",
+    };
+  }
+  if (/^0+[KMBkmb]?$/.test(trimmed)) {
+    return {
+      ok: false,
+      code: "ERR_USAGE",
+      message: "Le pas de stride doit être strictement supérieur à zéro.",
+      field: "step",
+    };
+  }
+  return { ok: true, value: trimmed, warnings: [] };
+}
+
+export function validateFibCpuGpuRange(
+  startRaw: string,
+  endRaw: string,
+): ValidationResult<{ start: bigint; end: bigint }> {
+  const startRes = validateUint64(startRaw);
+  if (!startRes.ok) {
+    return { ...startRes, field: "start" };
+  }
+  const endRes = validateUint64(endRaw);
+  if (!endRes.ok) {
+    return { ...endRes, field: "end" };
+  }
+  if (endRes.value < startRes.value) {
+    return {
+      ok: false,
+      code: "ERR_USAGE",
+      message: "La borne end doit être supérieure ou égale à start.",
+      field: "end",
+    };
+  }
+  return {
+    ok: true,
+    value: { start: startRes.value, end: endRes.value },
+    warnings: [],
+  };
+}
+
+export function isExportZstdAllowedForTargets(
+  mode: "single" | "list",
+  targets: readonly string[],
+): boolean {
+  const hasAnyFibGPU = targets.some((t) => t.startsWith("fibgpu:"));
+  const hasAnyFibCPUGPU = targets.some((t) => t.startsWith("fibcpugpu:"));
+  if (mode === "single") {
+    return hasAnyFibGPU || hasAnyFibCPUGPU;
+  }
+  if (mode === "list") {
+    return hasAnyFibCPUGPU && !hasAnyFibGPU;
+  }
+  return false;
+}
+
 export function evaluateClientRunWarnings(
   req: RunRequest,
 ): ValidationWarning[] {
@@ -493,6 +560,31 @@ export function evaluateClientRunWarnings(
       code: "POLY_LIST_TIME_INCLUDES_IO",
       message:
         "En mode liste bin/sci, le temps mesuré par FibPolyglotte inclut l'encodage et les entrées/sorties.",
+    });
+  }
+
+  if (
+    req.targets.includes("fibcpugpu:cpu") &&
+    maxN > FIBCPUGPU_CPU_MAX_N
+  ) {
+    warnings.push({
+      code: "FIBCPUGPU_CPU_MAX_10B",
+      message:
+        "fibcpugpu:cpu est borné à 10B : utilisez fibcpugpu:cuda pour dépasser 10B (jusqu'à 100B).",
+      blockingWithoutOverride: false,
+    });
+  }
+
+  if (
+    req.export_zstd &&
+    req.export_bin &&
+    !isExportZstdAllowedForTargets(req.mode, req.targets)
+  ) {
+    warnings.push({
+      code: "ZSTD_UNSUPPORTED_MODE",
+      message:
+        "La compression .zst n'est autorisée qu'en mode single (FibGPU/FibCPUGPU) ou en liste FibCPUGPU sans FibGPU.",
+      blockingWithoutOverride: false,
     });
   }
 

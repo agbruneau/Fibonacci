@@ -408,13 +408,14 @@ func TestValidateTierRejectsUnknownValue(t *testing.T) {
 		{"standard", runner.TierStandard},
 		{"high", runner.TierHigh},
 		{"extreme", runner.TierExtreme},
+		{"ultra", runner.TierUltra},
 	} {
 		got, err := preflight.ValidateTier(tc.raw)
 		if err != nil || got != tc.want {
 			t.Errorf("ValidateTier(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
 		}
 	}
-	for _, bad := range []string{"", "fast", "STANDARD", "smoke", "ultra"} {
+	for _, bad := range []string{"", "fast", "STANDARD", "smoke", "cosmic"} {
 		if _, err := preflight.ValidateTier(bad); err == nil {
 			t.Errorf("ValidateTier(%q) expected error (must not fall back to TierStandard)", bad)
 		}
@@ -665,5 +666,104 @@ func TestEstimatorSaturatesLargeNWithoutUint64Overflow(t *testing.T) {
 	}
 	if maxVal := preflight.EstimateFibCPURAMBytes(^uint64(0)); maxVal != ^uint64(0) {
 		t.Fatalf("EstimateFibCPURAMBytes(MaxUint64) = %d, want MaxUint64", maxVal)
+	}
+}
+
+func TestPreflightTierUltraAndFibCPUGPU(t *testing.T) {
+	// 1. ValidateTier & ExpandBenchmarkPreset accept "ultra".
+	tier, err := preflight.ValidateTier("ultra")
+	if err != nil || tier != runner.TierUltra {
+		t.Fatalf("ValidateTier(ultra) = (%q, %v), want (%q, nil)", tier, err, runner.TierUltra)
+	}
+	scales, err := preflight.ExpandBenchmarkPreset("ultra")
+	if err != nil || len(scales) != 2 || scales[0] != "50000000000" || scales[1] != "100000000000" {
+		t.Fatalf("ExpandBenchmarkPreset(ultra) = (%v, %v)", scales, err)
+	}
+
+	cfg := config.DefaultConfig()
+	env := readyEnv(15000, "32212254720", true) // 30 GiB WSL mem -> >= 23 GiB spill-odirect OK
+
+	// 2. rules_d2.go export_zstd rules:
+	// single allowed with FibCPUGPU
+	singleZstd := preflight.EvaluateStatic(config.RunRequest{
+		Mode:       "single",
+		N:          "1000000000",
+		Targets:    []runner.TargetID{runner.FibCPUGPUCUDA},
+		Format:     "bin",
+		ExportBin:  true,
+		ExportZstd: true,
+	}, cfg)
+	if !singleZstd.OK {
+		t.Fatalf("single export_zstd with FibCPUGPU expected OK, got %+v", singleZstd)
+	}
+	// list allowed iff hasAnyFibCPUGPU && !hasAnyFibGPU
+	listZstdOK := preflight.EvaluateStatic(config.RunRequest{
+		Mode:       "list",
+		ListSpec:   "0,1,93,94",
+		Targets:    []runner.TargetID{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA},
+		Format:     "bin",
+		ExportBin:  true,
+		ExportZstd: true,
+	}, cfg)
+	if !listZstdOK.OK {
+		t.Fatalf("list export_zstd with FibCPUGPU-only expected OK, got %+v", listZstdOK)
+	}
+	// list with FibCPUGPU + FibGPU mixed must reject export_zstd
+	listZstdMixed := preflight.EvaluateStatic(config.RunRequest{
+		Mode:       "list",
+		ListSpec:   "0,1,93,94",
+		Targets:    []runner.TargetID{runner.FibCPUGPUCUDA, runner.FibGPUCudaNTT},
+		Format:     "bin",
+		ExportBin:  true,
+		ExportZstd: true,
+	}, cfg)
+	if listZstdMixed.OK || listZstdMixed.Error == nil || listZstdMixed.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("list export_zstd mixed FibGPU+FibCPUGPU expected 422 ERR_USAGE, got %+v", listZstdMixed)
+	}
+	// single on FibCPU alone must still reject export_zstd
+	singleCpuZstd := preflight.EvaluateStatic(config.RunRequest{
+		Mode:       "single",
+		N:          "94",
+		Targets:    []runner.TargetID{runner.FibCPUFast},
+		Format:     "bin",
+		ExportBin:  true,
+		ExportZstd: true,
+	}, cfg)
+	if singleCpuZstd.OK {
+		t.Fatalf("single export_zstd on FibCPU expected rejection")
+	}
+
+	// 3. Dynamic preflight passes 100B on fibcpugpu:cuda with 30 GiB WSL RAM and 15 GiB VRAM,
+	// and rejects < 23 GiB WSL RAM at >= 50B.
+	dyn100B := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "100000000000",
+		Targets: []runner.TargetID{runner.FibCPUGPUCUDA},
+		Format:  "bin",
+	}, env, cfg, 0)
+	if !dyn100B.OK {
+		t.Fatalf("expected 100B fibcpugpu:cuda preflight OK on 30 GiB WSL + 15 GiB VRAM, got %+v", dyn100B)
+	}
+	lowWSL := readyEnv(15000, "21474836480", true) // 20 GiB < 23 GiB
+	dynLow := preflight.EvaluateDynamic(config.RunRequest{
+		Mode:    "single",
+		N:       "100000000000",
+		Targets: []runner.TargetID{runner.FibCPUGPUCUDA},
+		Format:  "bin",
+	}, lowWSL, cfg, 0)
+	if dynLow.OK || dynLow.Error == nil || dynLow.Error.Error.Code != config.ErrPreflightRAM {
+		t.Fatalf("expected 422 ERR_PREFLIGHT_RAM below 23 GiB WSL RAM at 100B, got %+v", dynLow)
+	}
+
+	// 4. Invalid FibCPUGPUOptions rejected.
+	badSpill := preflight.EvaluateStatic(config.RunRequest{
+		Mode:      "single",
+		N:         "1000",
+		Targets:   []runner.TargetID{runner.FibCPUGPUCPU},
+		Format:    "none",
+		FibCPUGPU: &config.FibCPUGPUOptions{Spill: "disk"},
+	}, cfg)
+	if badSpill.OK || badSpill.Error == nil || badSpill.Error.Error.Code != config.ErrUsage {
+		t.Fatalf("expected ERR_USAGE for invalid fibcpugpu.spill, got %+v", badSpill)
 	}
 }

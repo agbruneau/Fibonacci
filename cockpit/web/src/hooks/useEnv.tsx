@@ -41,7 +41,10 @@ function stripColabFromLocalPreset(
   preset: Partial<RunRequest>,
 ): Partial<RunRequest> {
   const localTargets = preset.targets?.filter(
-    (t) => !t.startsWith("fibgpu:colab:"),
+    (t) =>
+      !t.startsWith("fibgpu:colab:") &&
+      !t.startsWith("fibcpugpu:colab:") &&
+      t !== ("fibcpugpu:hybrid" as string),
   );
   const fibgpu = preset.fibgpu
     ? {
@@ -54,6 +57,7 @@ function stripColabFromLocalPreset(
     ...preset,
     targets: localTargets && localTargets.length > 0 ? localTargets : undefined,
     fibgpu,
+    fibcpugpu: preset.fibcpugpu,
   };
 }
 

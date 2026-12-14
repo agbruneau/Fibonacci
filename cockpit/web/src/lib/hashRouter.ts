@@ -1,6 +1,11 @@
 import type { ViewId } from "../hooks/useKeyboardShortcuts";
 
-export type ExpertTabId = "fibcpu" | "fibgpu-local" | "fibgpu-colab" | "fibpoly";
+export type ExpertTabId =
+  | "fibcpu"
+  | "fibgpu-local"
+  | "fibgpu-colab"
+  | "fibpoly"
+  | "fibcpugpu";
 export type ConformanceTabId = "suites" | "identities" | "sci" | "fibc";
 export type ArchitectureMode = "portal" | "diagrams" | "diagnostics";
 
@@ -21,6 +26,7 @@ const VALID_EXPERT_TABS: ReadonlySet<string> = new Set<ExpertTabId>([
   "fibgpu-local",
   "fibgpu-colab",
   "fibpoly",
+  "fibcpugpu",
 ]);
 
 const VALID_CONFORMANCE_TABS: ReadonlySet<string> = new Set<ConformanceTabId>([
@@ -135,6 +141,7 @@ const EXPERT_TAB_TITLES: Record<ExpertTabId, string> = {
   "fibgpu-local": "FibGPU Local",
   "fibgpu-colab": "FibGPU Colab",
   fibpoly: "FibPolyglotte",
+  fibcpugpu: "FibCPUGPU",
 };
 
 const CONFORMANCE_TAB_TITLES: Record<ConformanceTabId, string> = {

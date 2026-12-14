@@ -90,7 +90,7 @@ func NewAdapterWithRunner(repoRoot, reportsDir, goBin string, runFn CommandRunne
 
 // RequiresHeavyLocks reports whether executing tier must acquire heavyRamMu + gpuLocalMu (Q16).
 func RequiresHeavyLocks(tier runner.Tier) bool {
-	return tier == runner.TierHigh || tier == runner.TierExtreme
+	return tier == runner.TierHigh || tier == runner.TierExtreme || tier == runner.TierUltra
 }
 
 // ValidateRequest strictly validates tier (no silent fallback, RF-BE-07), package whitelist, and -run regex.

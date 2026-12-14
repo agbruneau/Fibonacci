@@ -15,6 +15,7 @@ import { toViewError, type ViewErrorState } from "../lib/errors";
 import { estimateFibcBytes, formatBytesIEC } from "../lib/format";
 import {
   evaluateClientRunWarnings,
+  isExportZstdAllowedForTargets,
   parseListSpecCount,
   validateUint64,
 } from "../lib/validators";
@@ -81,6 +82,14 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
   const [fibgpuThreads, setFibgpuThreads] = useState<number | undefined>(
     initialRequest?.fibgpu?.threads,
   );
+  const [fibcpugpuThreads, setFibcpugpuThreads] = useState<string>(
+    initialRequest?.fibcpugpu?.threads !== undefined
+      ? String(initialRequest.fibcpugpu.threads)
+      : "",
+  );
+  const [fibcpugpuSpill, setFibcpugpuSpill] = useState<"auto" | "off" | "on">(
+    initialRequest?.fibcpugpu?.spill ?? "auto",
+  );
   const [overrideWarnings, setOverrideWarnings] = useState(
     initialRequest?.override_warnings ?? false,
   );
@@ -126,6 +135,14 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
       setAllowSlowFp64(Boolean(studioPreset.fibgpu.allow_slow_fp64));
       setNoFibCpu(Boolean(studioPreset.fibgpu.no_fibcpu));
       setFibgpuThreads(studioPreset.fibgpu.threads);
+    }
+    if (studioPreset.fibcpugpu !== undefined) {
+      setFibcpugpuThreads(
+        studioPreset.fibcpugpu.threads !== undefined
+          ? String(studioPreset.fibcpugpu.threads)
+          : "",
+      );
+      setFibcpugpuSpill(studioPreset.fibcpugpu.spill ?? "auto");
     }
     setInputTouched(false);
     setFormSubmitted(false);
@@ -222,12 +239,18 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     allowSlowFp64,
     noFibCpu,
     fibgpuThreads,
+    fibcpugpuThreads,
+    fibcpugpuSpill,
     exportBin,
     exportZstd,
   ]);
 
   const hasFibGpuTarget = useMemo(
     () => selectedTargets.some((t) => t.startsWith("fibgpu:")),
+    [selectedTargets],
+  );
+  const hasFibCpuGpuTarget = useMemo(
+    () => selectedTargets.some((t) => t.startsWith("fibcpugpu:")),
     [selectedTargets],
   );
 
@@ -241,6 +264,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
   const showInputError = !inputValidation.ok && (inputTouched || formSubmitted);
 
   const buildRequest = useCallback((): RunRequest => {
+    const zstdAllowed = isExportZstdAllowedForTargets(mode, selectedTargets);
     const req: RunRequest = {
       mode,
       targets: selectedTargets,
@@ -248,7 +272,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
       precision,
       timeout_sec: timeoutSec,
       export_bin: exportBin,
-      export_zstd: exportBin ? exportZstd : false,
+      export_zstd: exportBin && zstdAllowed ? exportZstd : false,
       override_warnings: overrideWarnings,
     };
     if (mode === "single") {
@@ -264,6 +288,20 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
         ...(allowSlowFp64 ? { allow_slow_fp64: true } : {}),
         ...(noFibCpu ? { no_fibcpu: true } : {}),
         ...(fibgpuThreads !== undefined ? { threads: fibgpuThreads } : {}),
+      };
+    }
+    const parsedCpuGpuThreads = Number(fibcpugpuThreads.trim());
+    const hasCustomThreads =
+      fibcpugpuThreads.trim() !== "" &&
+      Number.isInteger(parsedCpuGpuThreads) &&
+      parsedCpuGpuThreads > 0;
+    if (
+      hasFibCpuGpuTarget &&
+      (hasCustomThreads || fibcpugpuSpill !== "auto")
+    ) {
+      req.fibcpugpu = {
+        ...(hasCustomThreads ? { threads: parsedCpuGpuThreads } : {}),
+        ...(fibcpugpuSpill !== "auto" ? { spill: fibcpugpuSpill } : {}),
       };
     }
     return req;
@@ -282,6 +320,9 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     allowSlowFp64,
     noFibCpu,
     fibgpuThreads,
+    hasFibCpuGpuTarget,
+    fibcpugpuThreads,
+    fibcpugpuSpill,
   ]);
 
   const clientWarnings = useMemo(
@@ -504,7 +545,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
             Studio d&apos;exécution — Duel &amp; Parité
           </h1>
           <p className="view-subtitle">
-            Exécutez et confrontez jusqu&apos;à 11 cibles locales avec preuve
+            Exécutez et confrontez jusqu&apos;à 13 cibles locales avec preuve
             SHA-256 et streaming SSE
           </p>
         </div>
@@ -546,6 +587,11 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
             noFibCpu={noFibCpu}
             onNoFibCpuChange={setNoFibCpu}
             hasFibGpuTarget={hasFibGpuTarget}
+            hasFibCpuGpuTarget={hasFibCpuGpuTarget}
+            fibcpugpuThreads={fibcpugpuThreads}
+            onFibcpugpuThreadsChange={setFibcpugpuThreads}
+            fibcpugpuSpill={fibcpugpuSpill}
+            onFibcpugpuSpillChange={setFibcpugpuSpill}
           />
 
           <StudioPreflightCard

@@ -41,6 +41,9 @@ const KIND_OPTIONS: ReadonlyArray<{ value: HistoryKindFilter; label: string }> =
     { value: "calibrate", label: "calibrate" },
     { value: "differentiel", label: "differentiel" },
     { value: "echelle", label: "echelle" },
+    { value: "range", label: "range" },
+    { value: "stride", label: "stride" },
+    { value: "stream", label: "stream" },
     { value: "verify", label: "verify" },
   ];
 
@@ -57,6 +60,8 @@ const ALL_TARGETS: readonly TargetID[] = [
   "fibgpu:cpu-flint",
   "fibgpu:cuda-ntt",
   "fibgpu:cuda-cufft",
+  "fibcpugpu:cpu",
+  "fibcpugpu:cuda",
   "fibgpu:colab:cpu-flint",
   "fibgpu:colab:cuda-ntt",
   "fibgpu:colab:cuda-cufft",

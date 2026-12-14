@@ -13,21 +13,22 @@ import (
 
 // BenchmarkRequest configures a serial multi-scale benchmark campaign (FR-BENCH-01, FR-BENCH-02).
 type BenchmarkRequest struct {
-	Preset           string                 `json:"preset,omitempty"`
-	Scales           []string               `json:"scales"`
-	Targets          []runner.TargetID      `json:"targets"`
-	Warmup           int                    `json:"warmup"`
-	Runs             int                    `json:"runs"`
-	Format           string                 `json:"format,omitempty"`
-	Precision        int                    `json:"precision,omitempty"`
-	TimeoutSec       int                    `json:"timeout_sec,omitempty"`
-	OverrideWarnings bool                   `json:"override_warnings,omitempty"`
-	GitCommit        string                 `json:"git_commit,omitempty"`
-	GitDirty         bool                   `json:"git_dirty,omitempty"`
-	EnvProvenance    *config.EnvProvenance  `json:"env_provenance,omitempty"`
-	FibCPU           *config.FibCPUOptions  `json:"fibcpu,omitempty"`
-	FibPoly          *config.FibPolyOptions `json:"fibpoly,omitempty"`
-	FibGPU           *config.FibGPUOptions  `json:"fibgpu,omitempty"`
+	Preset           string                   `json:"preset,omitempty"`
+	Scales           []string                 `json:"scales"`
+	Targets          []runner.TargetID        `json:"targets"`
+	Warmup           int                      `json:"warmup"`
+	Runs             int                      `json:"runs"`
+	Format           string                   `json:"format,omitempty"`
+	Precision        int                      `json:"precision,omitempty"`
+	TimeoutSec       int                      `json:"timeout_sec,omitempty"`
+	OverrideWarnings bool                     `json:"override_warnings,omitempty"`
+	GitCommit        string                   `json:"git_commit,omitempty"`
+	GitDirty         bool                     `json:"git_dirty,omitempty"`
+	EnvProvenance    *config.EnvProvenance    `json:"env_provenance,omitempty"`
+	FibCPU           *config.FibCPUOptions    `json:"fibcpu,omitempty"`
+	FibPoly          *config.FibPolyOptions   `json:"fibpoly,omitempty"`
+	FibGPU           *config.FibGPUOptions    `json:"fibgpu,omitempty"`
+	FibCPUGPU        *config.FibCPUGPUOptions `json:"fibcpugpu,omitempty"`
 }
 
 // BenchIterationEvent is the payload emitted on SSE event "bench.iteration" (PRD §7.3).
@@ -350,7 +351,7 @@ func (s *Scheduler) SubmitBenchmarkWithColab(
 		} else {
 			hasLocal = true
 		}
-		if t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT {
+		if t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT || t == runner.FibCPUGPUCUDA {
 			hasCUDA = true
 		}
 		if t == runner.FibGPUFlint {

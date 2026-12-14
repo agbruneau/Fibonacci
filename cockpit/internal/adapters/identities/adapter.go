@@ -175,21 +175,22 @@ func (a *Adapter) Check(
 		}
 	}
 
-	// Enforce FibGPU identity caps (100M default, 1B opt-in; PRD FR-CONF-02 / Q17).
-	usesFibGPU := false
+	// Enforce temp-export identity caps (100M default, 1B opt-in; PRD FR-CONF-02 / Q17).
+	usesTempExportCap := false
 	for i := range termNs {
-		if isLocalFibGPUTarget(targets[i%len(targets)]) {
-			usesFibGPU = true
+		tid := targets[i%len(targets)]
+		if isLocalFibGPUTarget(tid) || isLocalFibCPUGPUTarget(tid) {
+			usesTempExportCap = true
 			break
 		}
 	}
-	if usesFibGPU {
+	if usesTempExportCap {
 		capN := DefaultMaxFibGPUIdentityN
 		if req.AllowLargeFibGPU {
 			capN = OptInMaxFibGPUIdentityN
 		}
 		if maxTermN > capN {
-			return IdentityResult{}, fmt.Errorf("identities: max term N=%d exceeds FibGPU cap %d (allow_large_fibgpu=%v)", maxTermN, capN, req.AllowLargeFibGPU)
+			return IdentityResult{}, fmt.Errorf("identities: max term N=%d exceeds GPU/temp-export cap %d (allow_large_fibgpu=%v)", maxTermN, capN, req.AllowLargeFibGPU)
 		}
 	}
 
@@ -472,7 +473,69 @@ func (a *Adapter) fetchTermSubprocess(ctx context.Context, target runner.TargetI
 	if isLocalFibGPUTarget(target) {
 		return a.fetchFibGPUTerm(ctx, target, n, exactMode)
 	}
+	if isLocalFibCPUGPUTarget(target) {
+		return a.fetchFibCPUGPUTerm(ctx, target, n, exactMode)
+	}
 	return a.fetchRawStdoutTerm(ctx, target, n, exactMode)
+}
+
+func (a *Adapter) fetchFibCPUGPUTerm(ctx context.Context, target runner.TargetID, n uint64, exactMode bool) (TermData, error) {
+	if a.fs == nil {
+		return TermData{}, errors.New("FileStore required to stage FibCPUGPU -o .fibc in tmp/")
+	}
+	if a.disc == nil {
+		return TermData{}, errors.New("discovery service required to locate FibCPUGPU binary")
+	}
+
+	engine := "cpu"
+	if target == runner.FibCPUGPUCUDA {
+		engine = "cuda"
+	}
+
+	tmpFile, tmpPath, err := a.fs.CreateTemp(".fibc")
+	if err != nil {
+		return TermData{}, fmt.Errorf("create confined tmp export: %w", err)
+	}
+	_ = tmpFile.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	binPath, ok := a.disc.ResolveTargetBinary(target)
+	if !ok {
+		return TermData{}, fmt.Errorf("FibCPUGPU binary missing for %s", target)
+	}
+
+	subArgs := []string{
+		"calc",
+		"--engine", engine,
+		"--format", "bin",
+		"-o", tmpPath,
+		"--json",
+		"-q",
+		strconv.FormatUint(n, 10),
+	}
+	spec := proc.CommandSpec{
+		Bin:         binPath,
+		Args:        subArgs,
+		GracePeriod: proc.DefaultLocalGracePeriod,
+	}
+
+	execRes, runErr := a.run(ctx, spec, nil, nil)
+	if runErr != nil || execRes.ExitCode != 0 {
+		return TermData{}, fmt.Errorf("fibcpugpu exit %d: %s", execRes.ExitCode, execRes.StderrTail)
+	}
+
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return TermData{}, fmt.Errorf("open staged FibCPUGPU export: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+
+	td, err := decodeTermFromReader(f, target, exactMode)
+	if err != nil {
+		return TermData{}, err
+	}
+	td.UsedTempExport = true
+	return td, nil
 }
 
 func (a *Adapter) fetchFibGPUTerm(ctx context.Context, target runner.TargetID, n uint64, exactMode bool) (TermData, error) {
@@ -597,6 +660,12 @@ func (a *Adapter) fetchRawStdoutTerm(ctx context.Context, target runner.TargetID
 			Dir:         filepath.Join(a.disc.RepoRoot(), "FibPolyglotte"),
 			GracePeriod: proc.DefaultLocalGracePeriod,
 		}
+	case runner.FibCPUGPUCPU:
+		spec = proc.CommandSpec{
+			Bin:         binPath,
+			Args:        []string{"range", "--engine", "cpu", "--format", "bin", "-q", nStr + ".." + nStr},
+			GracePeriod: proc.DefaultLocalGracePeriod,
+		}
 	default:
 		return TermData{}, fmt.Errorf("unsupported target %q", target)
 	}
@@ -647,6 +716,10 @@ func decodeTermFromReader(r io.Reader, target runner.TargetID, exactMode bool) (
 
 func isLocalFibGPUTarget(t runner.TargetID) bool {
 	return t == runner.FibGPUFlint || t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT
+}
+
+func isLocalFibCPUGPUTarget(t runner.TargetID) bool {
+	return t == runner.FibCPUGPUCPU || t == runner.FibCPUGPUCUDA
 }
 
 func parseStrictUint64(s string) (uint64, error) {

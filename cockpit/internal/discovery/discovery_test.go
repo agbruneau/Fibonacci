@@ -67,6 +67,11 @@ func makeFakeRepo(t *testing.T, goos string) string {
 	if goos == "windows" {
 		writeFileWithTime(filepath.Join("FibGPU", "build", "fibgpu.exe"), []byte("MZ"), binTime, 0o755)
 	}
+
+	// FibCPUGPU: CLI + CPU worker present; fibcpugpu-cuda missing so CUDA target is missing while cpu is ready
+	writeFileWithTime(filepath.Join("FibCPUGPU", "engines", "cpu", "main.cpp"), []byte("int main(){}\n"), oldTime, 0o600)
+	writeFileWithTime(filepath.Join("FibCPUGPU", "build", "fibcpugpu"+exe), []byte("bin"), binTime, 0o755)
+	writeFileWithTime(filepath.Join("FibCPUGPU", "build", "fibcpugpu-cpu"+exe), []byte("bin"), binTime, 0o755)
 	return root
 }
 
@@ -154,13 +159,19 @@ func TestDiscoveryZeroCUNeverInvokesColab(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Verify all 11 base local targets are classified accurately.
+	// Verify all 13 base local targets are classified accurately.
 	byID := make(map[runner.TargetID]TargetStatus, len(snap.Targets))
 	for _, ts := range snap.Targets {
 		byID[ts.Info.ID] = ts
 	}
-	if len(byID) != 11 {
-		t.Fatalf("expected 11 base local targets (no gmp), got %d", len(byID))
+	if len(byID) != 13 {
+		t.Fatalf("expected 13 base local targets (no gmp), got %d", len(byID))
+	}
+	if byID[runner.FibCPUGPUCPU].State != StateReady {
+		t.Errorf("fibcpugpu:cpu state = %q, want ready", byID[runner.FibCPUGPUCPU].State)
+	}
+	if byID[runner.FibCPUGPUCUDA].State != StateMissing {
+		t.Errorf("fibcpugpu:cuda state = %q, want missing", byID[runner.FibCPUGPUCUDA].State)
 	}
 	if byID[runner.FibCPUFast].State != StateReady {
 		t.Errorf("fibcpu:fast state = %q, want ready", byID[runner.FibCPUFast].State)
@@ -184,11 +195,11 @@ func TestDiscoveryZeroCUNeverInvokesColab(t *testing.T) {
 		t.Errorf("fibgpu:cuda-ntt state = %q, want missing", byID[runner.FibGPUCudaNTT].State)
 	}
 
-	// Verify macOS marks local FibGPU targets as unavailable.
+	// Verify macOS marks local FibGPU and FibCPUGPU CUDA targets as unavailable.
 	macSvc := NewServiceWithDeps(makeFakeRepo(t, "darwin"), "darwin", "arm64", spyRunner, lookPath)
 	macSnap := macSvc.Refresh(context.Background())
 	for _, ts := range macSnap.Targets {
-		if ts.Info.Approach == runner.ApproachFibGPU && ts.State != StateUnavailable {
+		if (ts.Info.Approach == runner.ApproachFibGPU || ts.Info.ID == runner.FibCPUGPUCUDA) && ts.State != StateUnavailable {
 			t.Errorf("macOS target %s state = %q, want unavailable", ts.Info.ID, ts.State)
 		}
 	}
@@ -338,6 +349,22 @@ func TestBuildCommandSpecs(t *testing.T) {
 	}
 	if cudaSpec.Bin != "wsl" || !cudaSpec.IsWSL || !strings.HasSuffix(cudaSpec.Args[len(cudaSpec.Args)-1], "build-cuda-wsl.sh") {
 		t.Fatalf("unexpected fibgpu:cuda-ntt build spec: %+v", cudaSpec)
+	}
+
+	fibCPUGPUCPUSpec, err := svc.BuildCommandSpec(runner.FibCPUGPUCPU)
+	if err != nil {
+		t.Fatalf("BuildCommandSpec(fibcpugpu:cpu) failed: %v", err)
+	}
+	if fibCPUGPUCPUSpec.Bin != "go" || !slices.Contains(fibCPUGPUCPUSpec.Args, "./cmd/fibcpugpu") {
+		t.Fatalf("unexpected fibcpugpu:cpu build spec: %+v", fibCPUGPUCPUSpec)
+	}
+
+	fibCPUGPUCUDASpec, err := svc.BuildCommandSpec(runner.FibCPUGPUCUDA)
+	if err != nil {
+		t.Fatalf("BuildCommandSpec(fibcpugpu:cuda) failed: %v", err)
+	}
+	if fibCPUGPUCUDASpec.Bin != "wsl" || !fibCPUGPUCUDASpec.IsWSL || !strings.HasSuffix(fibCPUGPUCUDASpec.Args[len(fibCPUGPUCUDASpec.Args)-1], "build-cuda-wsl.sh") {
+		t.Fatalf("unexpected fibcpugpu:cuda build spec: %+v", fibCPUGPUCUDASpec)
 	}
 
 	// Colab targets cannot be built locally.

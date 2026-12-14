@@ -13,7 +13,9 @@ export type TargetID =
   | "fibgpu:cuda-cufft"
   | "fibgpu:colab:cpu-flint"
   | "fibgpu:colab:cuda-ntt"
-  | "fibgpu:colab:cuda-cufft";
+  | "fibgpu:colab:cuda-cufft"
+  | "fibcpugpu:cpu"
+  | "fibcpugpu:cuda";
 
 export const ALL_ERROR_CODES = [
   "ERR_USAGE",
@@ -119,6 +121,11 @@ export interface FibGPUOptions {
   colab?: FibGPUColabOptions;
 }
 
+export interface FibCPUGPUOptions {
+  threads?: number;
+  spill?: "auto" | "off" | "on";
+}
+
 export interface RunRequest {
   mode: "single" | "list";
   n?: string;
@@ -133,6 +140,7 @@ export interface RunRequest {
   fibcpu?: FibCPUOptions;
   fibpoly?: FibPolyOptions;
   fibgpu?: FibGPUOptions;
+  fibcpugpu?: FibCPUGPUOptions;
 }
 
 export type TargetExecutionStatus =
@@ -205,6 +213,8 @@ export interface TargetExecutionResult {
   first_frame_preview?: FramePreview;
   last_frame_preview?: FramePreview;
   max_roe?: number | null;
+  memory_mode?: "ram" | "spill-odirect" | string;
+  vram_tier?: string;
   proof?: ProofSummary;
   indicators_o1?: IndicatorsO1;
   cu_delta: number;
@@ -237,6 +247,9 @@ export type JobKind =
   | "calibrate"
   | "differentiel"
   | "echelle"
+  | "range"
+  | "stride"
+  | "stream"
   | "verify";
 
 export type JobState =
@@ -266,6 +279,10 @@ export type ExpertJobKind =
   | "echelle"
   | "identities"
   | "fibc_verify"
+  | "fibcpugpu_range"
+  | "fibcpugpu_stride"
+  | "fibcpugpu_stream"
+  | "fibcpugpu_calibrate"
   | "benchmark_campaign";
 
 export interface FibPolyBenchStdEntry {
@@ -461,12 +478,173 @@ export interface FibcVerifyOutput {
   command_preview?: string;
 }
 
+export interface FibCpuGpuDoctorCheck {
+  id: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface FibCpuGpuDoctorHost {
+  os: string;
+  cpu_cores: number;
+  mem_total_bytes: string;
+  mem_available_bytes: string;
+  gpu_name: string;
+  vram_free_bytes: string;
+  nvme_free_bytes: string;
+  memory_mode_100b: string;
+  wslconfig_recommended: boolean;
+}
+
+export interface FibCpuGpuDoctorReport {
+  schema_version: number;
+  command: string;
+  ok: boolean;
+  host: FibCpuGpuDoctorHost;
+  checks: FibCpuGpuDoctorCheck[];
+  command_preview?: string;
+}
+
+export interface FibCpuGpuRangeRequest {
+  start: string;
+  end: string;
+  engine?: "auto" | "cpu";
+  threads?: number;
+  format?: "digest" | "sci" | "bin" | "none";
+  precision?: number;
+  tile_s?: number;
+  tile_k?: number;
+  force_large?: boolean;
+  export_bin?: boolean;
+  export_zstd?: boolean;
+  timeout_sec?: number;
+}
+
+export interface FibCpuGpuStrideRequest {
+  start: string;
+  end: string;
+  step: string;
+  engine?: "auto" | "cpu";
+  threads?: number;
+  format?: "digest" | "sci" | "bin" | "none";
+  precision?: number;
+  tile_s?: number;
+  tile_k?: number;
+  force_large?: boolean;
+  export_bin?: boolean;
+  export_zstd?: boolean;
+  timeout_sec?: number;
+}
+
+export interface FibCpuGpuStreamRequest {
+  start: string;
+  end: string;
+  engine?: "auto" | "cpu" | "cuda";
+  threads?: number;
+  format?: "digest" | "sci" | "sci-bin" | "mod";
+  modulus?: string;
+  precision?: number;
+  export_bin?: boolean;
+  export_zstd?: boolean;
+  timeout_sec?: number;
+}
+
+export interface FibCpuGpuCalibrateRequest {
+  engine?: "auto" | "cpu" | "cuda";
+  threads?: number;
+  spill?: "auto" | "off" | "on";
+  timeout_sec?: number;
+}
+
+export interface FibCpuGpuDigestSummary {
+  xor64: string;
+  sum64: string;
+  indexed_mix_xor64: string;
+}
+
+export interface FibCpuGpuRangeReport {
+  schema_version: number;
+  command: string;
+  engine: string;
+  memory_mode: string;
+  start: string;
+  end: string;
+  step: string;
+  format: string;
+  count: string;
+  last_bitlen: string;
+  last_sci: string;
+  total_bits: string;
+  digest?: FibCpuGpuDigestSummary;
+  export_file_id?: string;
+  seed_ms: number;
+  step_ms: number;
+  compute_ms: number;
+  wall_ms: number;
+  cu_delta: number;
+  command_preview?: string;
+}
+
+export interface FibCpuGpuStreamReport {
+  schema_version: number;
+  command: string;
+  engine: string;
+  start: string;
+  end: string;
+  format: string;
+  modulus?: string | null;
+  precision?: number | null;
+  count: string;
+  digest?: FibCpuGpuDigestSummary;
+  fallback_bf512_count: string;
+  sha256_file?: string;
+  export_file_id?: string;
+  compute_ms: number;
+  wall_ms: number;
+  cu_delta: number;
+  command_preview?: string;
+}
+
+export interface FibCpuGpuCalibrateHostSignature {
+  os: string;
+  arch: string;
+  cpu_model: string;
+  cpu_cores: number;
+  gpu_name?: string;
+  vram_bytes?: string;
+}
+
+export interface FibCpuGpuCalibrateThresholds {
+  auto_cuda_min_n: string;
+  toom3_limbs: number;
+  ntt_limbs_24t: number;
+}
+
+export interface FibCpuGpuCalibrateReport {
+  schema_version: number;
+  command: string;
+  memory_mode?: string;
+  profile_path?: string;
+  calibrated_at?: string;
+  ttl_days?: number;
+  host_signature?: FibCpuGpuCalibrateHostSignature;
+  thresholds?: FibCpuGpuCalibrateThresholds;
+  abba_tours?: number;
+  confidence_score?: number;
+  cu_delta: number;
+  command_preview?: string;
+}
+
 export type ExpertJobPayload =
   | { kind: "fibpoly_bench"; payload: FibPolyBenchResult }
   | { kind: "differentiel"; payload: DifferentielResult }
   | { kind: "echelle"; payload: EchelleResult }
   | { kind: "identities"; payload: IdentitiesCheckResultPayload }
-  | { kind: "fibc_verify"; payload: FibcVerifyOutput };
+  | { kind: "fibc_verify"; payload: FibcVerifyOutput }
+  | { kind: "fibcpugpu_range"; payload: FibCpuGpuRangeReport }
+  | { kind: "fibcpugpu_stride"; payload: FibCpuGpuRangeReport }
+  | { kind: "fibcpugpu_stream"; payload: FibCpuGpuStreamReport }
+  | { kind: "fibcpugpu_calibrate"; payload: FibCpuGpuCalibrateReport };
 
 export interface JobRecord {
   id: string;
@@ -796,7 +974,7 @@ export interface BuildsRequest {
 }
 
 export interface BenchmarkRequest {
-  preset?: "choc" | "standard" | "high" | "extreme";
+  preset?: "choc" | "standard" | "high" | "extreme" | "ultra";
   targets: TargetID[];
   scales: string[];
   warmup: number;
@@ -804,10 +982,11 @@ export interface BenchmarkRequest {
   override_warnings?: boolean;
   fibgpu?: FibGPUOptions;
   fibcpu?: FibCPUOptions;
+  fibcpugpu?: FibCPUGPUOptions;
 }
 
 export interface SuiteRunRequest {
-  tier: "standard" | "high" | "extreme";
+  tier: "standard" | "high" | "extreme" | "ultra";
   short?: boolean;
   packages?: Array<"conformance" | "highvalue" | "fibc" | "runner">;
   run_filter?: string;

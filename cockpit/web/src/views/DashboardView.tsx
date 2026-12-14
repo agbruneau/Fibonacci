@@ -47,6 +47,12 @@ const MODULE_GROUPS: ReadonlyArray<{
     prefix: "poly:",
   },
   { key: "fibgpu", title: "FibGPU", cardClass: "card--gpu", prefix: "fibgpu:" },
+  {
+    key: "fibcpugpu",
+    title: "FibCPUGPU",
+    cardClass: "card--emerald",
+    prefix: "fibcpugpu:",
+  },
 ];
 
 export function DashboardView({
@@ -440,8 +446,8 @@ export function DashboardView({
         )}
       </section>
 
-      {/* Matrice des 3 modules */}
-      <section className="grid-3" aria-label="Matrice des cibles locales">
+      {/* Matrice des 4 modules */}
+      <section className="grid-2" aria-label="Matrice des cibles locales">
         {MODULE_GROUPS.map((group) => {
           const groupTargets = targets.filter(
             (t) =>

@@ -56,10 +56,13 @@ const FAMILY_MARKERS: readonly MarkerShape[] = [
   "diamond",
 ];
 
-function targetFamily(targetId: TargetID): "cpu" | "poly" | "colab" | "gpu" {
+function targetFamily(
+  targetId: TargetID,
+): "cpu" | "poly" | "colab" | "fibcpugpu" | "gpu" {
   if (targetId.startsWith("fibcpu:")) return "cpu";
   if (targetId.startsWith("poly:")) return "poly";
   if (targetId.startsWith("fibgpu:colab:")) return "colab";
+  if (targetId.startsWith("fibcpugpu:")) return "fibcpugpu";
   return "gpu";
 }
 
@@ -68,6 +71,7 @@ export function accentColorForTarget(targetId: TargetID): string {
   if (family === "cpu") return "var(--accent-cpu)";
   if (family === "poly") return "var(--accent-poly)";
   if (family === "colab") return "var(--accent-colab)";
+  if (family === "fibcpugpu") return "var(--accent-emerald)";
   return "var(--accent-gpu-text)";
 }
 

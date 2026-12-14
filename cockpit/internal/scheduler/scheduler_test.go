@@ -721,3 +721,56 @@ func TestSchedulerTracksIsBenchmarkActiveAndTrimsCompletedWhileLongJobActive(t *
 	close(releaseLong)
 	waitJobTerminal(t, sched, longID, 2*time.Second)
 }
+
+func TestSchedulerSerializesFibCPUGPUCUDA(t *testing.T) {
+	req := config.RunRequest{
+		Mode:    "single",
+		N:       "1000",
+		Targets: []runner.TargetID{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA},
+		Format:  "bin",
+	}
+	if !scheduler.ShouldRunTargetsSerially(req) {
+		t.Fatalf("ShouldRunTargetsSerially(%v) = false, want true when fibcpugpu:cuda present", req.Targets)
+	}
+
+	st := openTestStore(t)
+	sched := scheduler.New(st, nil, 4)
+
+	var curCUDA, maxCUDA atomic.Int32
+	execFn := func(ctx context.Context, jobID string, r config.RunRequest, target runner.TargetID, sink scheduler.EventSink) config.TargetExecutionResult {
+		c := curCUDA.Add(1)
+		for {
+			prev := maxCUDA.Load()
+			if c <= prev || maxCUDA.CompareAndSwap(prev, c) {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+		curCUDA.Add(-1)
+		ms := 1.0
+		return config.TargetExecutionResult{
+			TargetID:  target,
+			Status:    config.JobStateSucceeded,
+			ComputeMS: &ms,
+			WallMS:    2.0,
+			SHA256:    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}
+	}
+
+	id, err := sched.SubmitRun(
+		config.JobRecord{ID: store.NewUUIDv7(), Kind: config.JobKindRun, Request: req},
+		req,
+		scheduler.LockSet{GPULocal: true, CPUSlots: true},
+		execFn,
+	)
+	if err != nil {
+		t.Fatalf("SubmitRun failed: %v", err)
+	}
+	rec := waitJobTerminal(t, sched, id, 3*time.Second)
+	if rec.State != config.JobStateSucceeded {
+		t.Fatalf("job state = %q, want succeeded", rec.State)
+	}
+	if maxCUDA.Load() != 1 {
+		t.Fatalf("max concurrent execution with fibcpugpu:cuda = %d, want 1 (strictly serial)", maxCUDA.Load())
+	}
+}

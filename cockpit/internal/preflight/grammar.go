@@ -62,7 +62,7 @@ func ParseBenchmarkScale(raw string) (uint64, string, error) {
 	return val, config.FormatUint64Decimal(val), nil
 }
 
-// ExpandBenchmarkPreset resolves a named benchmark scale preset ("choc", "standard", "high", "extreme")
+// ExpandBenchmarkPreset resolves a named benchmark scale preset ("choc", "standard", "high", "extreme", "ultra")
 // into its canonical decimal ASCII scale list.
 func ExpandBenchmarkPreset(preset string) ([]string, error) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
@@ -74,8 +74,10 @@ func ExpandBenchmarkPreset(preset string) ([]string, error) {
 		return []string{"100000000", "1000000000"}, nil
 	case "extreme":
 		return []string{"1000000000", "10000000000"}, nil
+	case "ultra":
+		return []string{"50000000000", "100000000000"}, nil
 	default:
-		return nil, fmt.Errorf("préréglage benchmark inconnu %q (attendu choc, standard, high ou extreme)", preset)
+		return nil, fmt.Errorf("préréglage benchmark inconnu %q (attendu choc, standard, high, extreme ou ultra)", preset)
 	}
 }
 
@@ -203,7 +205,7 @@ func ValidateGitRefSyntax(ref string) error {
 	return nil
 }
 
-// ValidateTier strictly validates one of the three tests/runner tiers without silent fallback (RF-BE-07).
+// ValidateTier strictly validates one of the four tests/runner tiers without silent fallback (RF-BE-07).
 func ValidateTier(raw string) (runner.Tier, error) {
 	switch runner.Tier(raw) {
 	case runner.TierStandard:
@@ -212,7 +214,9 @@ func ValidateTier(raw string) (runner.Tier, error) {
 		return runner.TierHigh, nil
 	case runner.TierExtreme:
 		return runner.TierExtreme, nil
+	case runner.TierUltra:
+		return runner.TierUltra, nil
 	default:
-		return "", fmt.Errorf("palier de test inconnu %q (attendu standard, high ou extreme)", raw)
+		return "", fmt.Errorf("palier de test inconnu %q (attendu standard, high, extreme ou ultra)", raw)
 	}
 }

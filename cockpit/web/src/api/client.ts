@@ -22,6 +22,11 @@ import type {
   FibcSciRequest,
   FibcSciResponse,
   FibcVerifyRequest,
+  FibCpuGpuCalibrateRequest,
+  FibCpuGpuDoctorReport,
+  FibCpuGpuRangeRequest,
+  FibCpuGpuStreamRequest,
+  FibCpuGpuStrideRequest,
   FibPolyBenchRequest,
   FibPolyDifferentielRequest,
   FibPolyEchelleRequest,
@@ -399,6 +404,30 @@ export const cockpitApi = {
       `/api/v1/fibcpu/profiles/${encodeURIComponent(fileId)}`,
       filename ?? fileId,
     ),
+
+  // FibCPUGPU expert (C2-C5 local)
+  getFibCpuGpuDoctor: () =>
+    apiFetch<FibCpuGpuDoctorReport>("/api/v1/fibcpugpu/doctor"),
+  startFibCpuGpuRange: (req: FibCpuGpuRangeRequest) =>
+    apiFetch<JobAcceptedResponse>("/api/v1/fibcpugpu/range", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  startFibCpuGpuStride: (req: FibCpuGpuStrideRequest) =>
+    apiFetch<JobAcceptedResponse>("/api/v1/fibcpugpu/stride", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  startFibCpuGpuStream: (req: FibCpuGpuStreamRequest) =>
+    apiFetch<JobAcceptedResponse>("/api/v1/fibcpugpu/stream", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+  startFibCpuGpuCalibrate: (req: FibCpuGpuCalibrateRequest) =>
+    apiFetch<JobAcceptedResponse>("/api/v1/fibcpugpu/calibrate", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
 
   // Git & FibPolyglotte expert
   getGitRefs: () => apiFetch<{ refs: GitRefEntry[] }>("/api/v1/git/refs"),

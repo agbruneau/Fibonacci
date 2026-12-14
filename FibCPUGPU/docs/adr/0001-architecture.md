@@ -1,6 +1,6 @@
 # ADR-0001: Architecture `FibCPUGPU` (`C3 + C4 + C5`, 4 piliers, `0 CU` local par défaut)
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-13
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: [`../../PRD.md`](../../PRD.md) v1.4 et [`../../PLAN.md`](../../PLAN.md) v1.2 (52 décisions `/grill-me` closes, dossiers `01`–`09`).

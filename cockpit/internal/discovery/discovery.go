@@ -311,7 +311,7 @@ func (s *Service) Refresh(ctx context.Context) EnvSnapshot {
 	snap.WSLMemAvailBytes = wslMemAvail
 	snap.GPU = s.probeGPU(ctx)
 
-	// 3. Probe targets across FibCPU, FibPolyglotte, and FibGPU.
+	// 3. Probe targets across FibCPU, FibPolyglotte, FibGPU, and FibCPUGPU.
 	fibCPUTargets, gmpAvailable := s.probeFibCPU(ctx, bins)
 	snap.FibCPUGMPAvailable = gmpAvailable
 	snap.Targets = append(snap.Targets, fibCPUTargets...)
@@ -321,6 +321,9 @@ func (s *Service) Refresh(ctx context.Context) EnvSnapshot {
 
 	gpuTargets := s.probeFibGPU(wslReady, snap.GPU != nil, bins)
 	snap.Targets = append(snap.Targets, gpuTargets...)
+
+	fibCPUGPUTargets := s.probeFibCPUGPU(wslReady, snap.GPU != nil, bins)
+	snap.Targets = append(snap.Targets, fibCPUGPUTargets...)
 
 	s.mu.Lock()
 	s.snapshot = snap
@@ -792,6 +795,114 @@ func (s *Service) probeFibGPU(wslReady, hasGPU bool, bins map[runner.TargetID]st
 					BuiltAt:    &mod,
 				})
 			}
+		}
+	}
+
+	return out
+}
+
+func (s *Service) probeFibCPUGPU(wslReady, hasGPU bool, bins map[runner.TargetID]string) []TargetStatus {
+	out := make([]TargetStatus, 0, 2)
+	fibCPUGPUDir := filepath.Join(s.repoRoot, "FibCPUGPU")
+	exe := ""
+	if s.goos == "windows" {
+		exe = ".exe"
+	}
+	cliBin := filepath.Join(fibCPUGPUDir, "build", "fibcpugpu"+exe)
+	cliInfo, cliErr := os.Stat(cliBin)
+	hasCLI := cliErr == nil && !cliInfo.IsDir()
+	cliGoStale := false
+	if hasCLI {
+		if stale, err := IsStaleAgainstSources(cliInfo.ModTime(), []string{fibCPUGPUDir}, IsGoSourceFile); err == nil {
+			cliGoStale = stale
+		}
+	}
+
+	// 1. fibcpugpu:cpu (native Windows worker or WSL2 ELF fallback on Windows, native ELF on Linux).
+	tiCPU, _ := runner.DefaultTargetInfo(runner.FibCPUGPUCPU)
+	cpuWorkerNative := filepath.Join(fibCPUGPUDir, "build", "fibcpugpu-cpu"+exe)
+	cpuWorkerWSL := filepath.Join(fibCPUGPUDir, "build", "fibcpugpu-cpu")
+	cpuInfo, cpuErr := os.Stat(cpuWorkerNative)
+	hasCPUWorker := cpuErr == nil && !cpuInfo.IsDir()
+	if !hasCPUWorker && s.goos == "windows" && wslReady {
+		if info, err := os.Stat(cpuWorkerWSL); err == nil && !info.IsDir() {
+			cpuInfo = info
+			hasCPUWorker = true
+		}
+	}
+	if !hasCLI || !hasCPUWorker {
+		tiCPU.SkipReason = "binaire FibCPUGPU/build/fibcpugpu ou fibcpugpu-cpu manquant"
+		out = append(out, TargetStatus{Info: tiCPU, State: StateMissing, SkipReason: tiCPU.SkipReason})
+	} else {
+		cpuStale, _ := IsStaleAgainstSources(
+			cpuInfo.ModTime(),
+			[]string{filepath.Join(fibCPUGPUDir, "engines", "cpu"), filepath.Join(fibCPUGPUDir, "engines", "common")},
+			IsFibGPUNativeSourceFile,
+		)
+		mod := cpuInfo.ModTime().UTC()
+		tiCPU.Available = true
+		bins[runner.FibCPUGPUCPU] = cliBin
+		if cliGoStale || cpuStale {
+			tiCPU.SkipReason = "sources FibCPUGPU/CPU plus récentes que le binaire"
+			out = append(out, TargetStatus{
+				Info:       tiCPU,
+				State:      StateStale,
+				BinaryPath: cliBin,
+				SkipReason: tiCPU.SkipReason,
+				BuiltAt:    &mod,
+			})
+		} else {
+			out = append(out, TargetStatus{
+				Info:       tiCPU,
+				State:      StateReady,
+				BinaryPath: cliBin,
+				BuiltAt:    &mod,
+			})
+		}
+	}
+
+	// 2. fibcpugpu:cuda (CUDA ELF worker via Linux or Windows WSL2 delegation).
+	tiCUDA, _ := runner.DefaultTargetInfo(runner.FibCPUGPUCUDA)
+	cudaELF := filepath.Join(fibCPUGPUDir, "build", "fibcpugpu-cuda")
+	cudaInfo, cudaErr := os.Stat(cudaELF)
+	switch {
+	case s.goos == "darwin":
+		tiCUDA.SkipReason = "moteur CUDA FibCPUGPU indisponible sur macOS (Linux/WSL2 requis)"
+		out = append(out, TargetStatus{Info: tiCUDA, State: StateUnavailable, SkipReason: tiCUDA.SkipReason})
+	case s.goos == "windows" && !wslReady:
+		tiCUDA.SkipReason = "WSL2 indisponible : FibCPUGPU CUDA requiert WSL2 sur Windows"
+		out = append(out, TargetStatus{Info: tiCUDA, State: StateUnavailable, SkipReason: tiCUDA.SkipReason})
+	case !hasGPU:
+		tiCUDA.SkipReason = "aucun GPU CUDA local détecté via nvidia-smi"
+		out = append(out, TargetStatus{Info: tiCUDA, State: StateUnavailable, SkipReason: tiCUDA.SkipReason})
+	case !hasCLI || cudaErr != nil || cudaInfo.IsDir():
+		tiCUDA.SkipReason = "binaire ELF FibCPUGPU/build/fibcpugpu ou fibcpugpu-cuda manquant"
+		out = append(out, TargetStatus{Info: tiCUDA, State: StateMissing, SkipReason: tiCUDA.SkipReason})
+	default:
+		cudaStale, _ := IsStaleAgainstSources(
+			cudaInfo.ModTime(),
+			[]string{filepath.Join(fibCPUGPUDir, "engines", "cuda"), filepath.Join(fibCPUGPUDir, "engines", "common")},
+			IsFibGPUNativeSourceFile,
+		)
+		mod := cudaInfo.ModTime().UTC()
+		tiCUDA.Available = true
+		bins[runner.FibCPUGPUCUDA] = cliBin
+		if cliGoStale || cudaStale {
+			tiCUDA.SkipReason = "sources FibCPUGPU/CUDA plus récentes que le binaire ELF"
+			out = append(out, TargetStatus{
+				Info:       tiCUDA,
+				State:      StateStale,
+				BinaryPath: cliBin,
+				SkipReason: tiCUDA.SkipReason,
+				BuiltAt:    &mod,
+			})
+		} else {
+			out = append(out, TargetStatus{
+				Info:       tiCUDA,
+				State:      StateReady,
+				BinaryPath: cliBin,
+				BuiltAt:    &mod,
+			})
 		}
 	}
 

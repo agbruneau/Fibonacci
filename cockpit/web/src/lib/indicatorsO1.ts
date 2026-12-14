@@ -121,6 +121,8 @@ const TARGET_SUBLABELS: Readonly<Record<TargetID, string>> = {
   "fibgpu:colab:cpu-flint": "Colab C++/FLINT",
   "fibgpu:colab:cuda-ntt": "Colab CUDA NTT",
   "fibgpu:colab:cuda-cufft": "Colab CUDA cuFFT",
+  "fibcpugpu:cpu": "C++20 AVX2 + C5",
+  "fibcpugpu:cuda": "CUDA 3×64b + DAG",
 };
 
 export function getTargetSublabel(id: TargetID): string {

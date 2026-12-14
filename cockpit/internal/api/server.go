@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibcpugpu"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/suites"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
@@ -93,6 +95,15 @@ type IdentitiesRunner interface {
 	RunCheck(ctx context.Context, jobID string, req IdentitiesCheckRequest, sink scheduler.EventSink) (any, error)
 }
 
+// FibCPUGPUExpert injects FibCPUGPU doctor, range, stride, stream, and calibrate commands (T15).
+type FibCPUGPUExpert interface {
+	Doctor(ctx context.Context) (fibcpugpu.DoctorReport, error)
+	RunRange(ctx context.Context, jobID string, req fibcpugpu.RangeRequest, sink adapters.EventSink) (fibcpugpu.RangeReport, error)
+	RunStride(ctx context.Context, jobID string, req fibcpugpu.StrideRequest, sink adapters.EventSink) (fibcpugpu.RangeReport, error)
+	RunStream(ctx context.Context, jobID string, req fibcpugpu.StreamRequest, sink adapters.EventSink) (fibcpugpu.StreamReport, error)
+	RunCalibrate(ctx context.Context, jobID string, req fibcpugpu.CalibrateRequest, sink adapters.EventSink) (fibcpugpu.CalibrateReport, error)
+}
+
 // Deps bundles all services and adapter interfaces wired into the HTTP/SSE API server.
 type Deps struct {
 	Config            *config.Config
@@ -112,6 +123,7 @@ type Deps struct {
 	FibGPUBenchRunner FibGPUBenchRunner
 	FibPolyRunner     FibPolyRunner
 	IdentitiesRunner  IdentitiesRunner
+	FibCPUGPUExpert   FibCPUGPUExpert
 	WebFS             fs.FS
 	SSEHub            *SSEHub
 	HeartbeatInterval time.Duration
@@ -307,10 +319,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/colab/usage", s.handleGetColabUsage)
 	s.mux.HandleFunc("POST /api/v1/colab/stop-all", s.handlePostColabStopAll)
 
-	// Expert panels (FibCPU, FibPolyglotte, suites, identities) & telemetry SSE (10 routes).
+	// Expert panels (FibCPU, FibPolyglotte, FibCPUGPU, suites, identities) & telemetry SSE (15 routes).
 	s.mux.HandleFunc("GET /api/v1/fibcpu/calibration", s.handleGetFibCPUCalibration)
 	s.mux.HandleFunc("POST /api/v1/fibcpu/calibrate", s.handlePostFibCPUCalibrate)
 	s.mux.HandleFunc("GET /api/v1/fibcpu/profiles/{fileId}", s.handleGetFibCPUProfile)
+	s.mux.HandleFunc("GET /api/v1/fibcpugpu/doctor", s.handleGetFibCPUGPUDoctor)
+	s.mux.HandleFunc("POST /api/v1/fibcpugpu/range", s.handlePostFibCPUGPURange)
+	s.mux.HandleFunc("POST /api/v1/fibcpugpu/stride", s.handlePostFibCPUGPUStride)
+	s.mux.HandleFunc("POST /api/v1/fibcpugpu/stream", s.handlePostFibCPUGPUStream)
+	s.mux.HandleFunc("POST /api/v1/fibcpugpu/calibrate", s.handlePostFibCPUGPUCalibrate)
 	s.mux.HandleFunc("POST /api/v1/fibpoly/bench", s.handlePostFibPolyBench)
 	s.mux.HandleFunc("POST /api/v1/fibpoly/differentiel", s.handlePostFibPolyDifferentiel)
 	s.mux.HandleFunc("POST /api/v1/fibpoly/echelle", s.handlePostFibPolyEchelle)

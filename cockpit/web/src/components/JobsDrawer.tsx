@@ -11,16 +11,16 @@ export interface JobTargetRoute {
 }
 
 function jobUsesColabTarget(job: JobRecord): boolean {
-  if (job.results.some((r) => r.target_id.startsWith("fibgpu:colab:"))) {
+  const isColab = (t: string) =>
+    t.startsWith("fibgpu:colab:") || t.startsWith("fibcpugpu:colab:");
+  if (job.results.some((r) => isColab(r.target_id))) {
     return true;
   }
   if (job.request && typeof job.request === "object") {
     const req = job.request as { targets?: unknown };
     if (
       Array.isArray(req.targets) &&
-      req.targets.some(
-        (t) => typeof t === "string" && t.startsWith("fibgpu:colab:"),
-      )
+      req.targets.some((t) => typeof t === "string" && isColab(t))
     ) {
       return true;
     }
@@ -35,6 +35,11 @@ export function resolveRouteForJob(job: JobRecord): JobTargetRoute {
       case "differentiel":
       case "echelle":
         return { view: "experts", expertTab: "fibpoly" };
+      case "fibcpugpu_range":
+      case "fibcpugpu_stride":
+      case "fibcpugpu_stream":
+      case "fibcpugpu_calibrate":
+        return { view: "experts", expertTab: "fibcpugpu" };
       case "identities":
         return { view: "conformance", conformanceTab: "identities" };
       case "fibc_verify":
@@ -53,6 +58,10 @@ export function resolveRouteForJob(job: JobRecord): JobTargetRoute {
       return { view: "dashboard" };
     case "calibrate":
       return { view: "experts", expertTab: "fibcpu" };
+    case "range":
+    case "stride":
+    case "stream":
+      return { view: "experts", expertTab: "fibcpugpu" };
     case "differentiel":
     case "echelle":
       return { view: "experts", expertTab: "fibpoly" };

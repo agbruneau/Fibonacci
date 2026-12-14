@@ -92,6 +92,16 @@ describe("Task 7: State split (4 providers), hash router, telemetry isolation & 
       view: "experts",
       expertTab: "fibgpu-colab",
     });
+    expect(parseCockpitHash("#experts/fibcpugpu")).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+    expect(formatCockpitHash({ view: "experts", expertTab: "fibcpugpu" })).toBe(
+      "#experts/fibcpugpu",
+    );
+    expect(
+      titleForRoute({ view: "experts", expertTab: "fibcpugpu" }),
+    ).toContain("FibCPUGPU");
     expect(parseCockpitHash("#conformance/fibc")).toEqual({
       view: "conformance",
       conformanceTab: "fibc",

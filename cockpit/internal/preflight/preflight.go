@@ -33,15 +33,16 @@ type PreflightResult struct {
 // BenchmarkPreflightInput carries the benchmark parameters validated by EvaluateBenchmark
 // without introducing an import dependency on internal/scheduler.
 type BenchmarkPreflightInput struct {
-	Targets          []runner.TargetID      `json:"targets"`
-	Scales           []string               `json:"scales"`
-	Format           string                 `json:"format,omitempty"`
-	Precision        int                    `json:"precision,omitempty"`
-	TimeoutSec       int                    `json:"timeout_sec,omitempty"`
-	OverrideWarnings bool                   `json:"override_warnings,omitempty"`
-	FibGPU           *config.FibGPUOptions  `json:"fibgpu,omitempty"`
-	FibCPU           *config.FibCPUOptions  `json:"fibcpu,omitempty"`
-	FibPoly          *config.FibPolyOptions `json:"fibpoly,omitempty"`
+	Targets          []runner.TargetID        `json:"targets"`
+	Scales           []string                 `json:"scales"`
+	Format           string                   `json:"format,omitempty"`
+	Precision        int                      `json:"precision,omitempty"`
+	TimeoutSec       int                      `json:"timeout_sec,omitempty"`
+	OverrideWarnings bool                     `json:"override_warnings,omitempty"`
+	FibGPU           *config.FibGPUOptions    `json:"fibgpu,omitempty"`
+	FibCPU           *config.FibCPUOptions    `json:"fibcpu,omitempty"`
+	FibPoly          *config.FibPolyOptions   `json:"fibpoly,omitempty"`
+	FibCPUGPU        *config.FibCPUGPUOptions `json:"fibcpugpu,omitempty"`
 }
 
 // EvaluateBenchmark performs full static + dynamic preflight validation for a multi-scale
@@ -80,6 +81,7 @@ func EvaluateBenchmark(
 		FibCPU:           in.FibCPU,
 		FibPoly:          in.FibPoly,
 		FibGPU:           in.FibGPU,
+		FibCPUGPU:        in.FibCPUGPU,
 	}
 	return EvaluateDynamic(req, env, cfg, cumulatedCU)
 }
@@ -93,15 +95,17 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 	}
 
 	var (
-		hasFibCPU     bool
-		hasPoly       bool
-		hasPolyPy     bool
-		hasLocalGPU   bool
-		hasLocalFlint bool
-		hasColab      bool
-		hasCudaNTT    bool
-		hasCudaCuFFT  bool
-		hasLocal      bool
+		hasFibCPU        bool
+		hasPoly          bool
+		hasPolyPy        bool
+		hasLocalGPU      bool
+		hasLocalFlint    bool
+		hasFibCPUGPU     bool
+		hasFibCPUGPUCUDA bool
+		hasColab         bool
+		hasCudaNTT       bool
+		hasCudaCuFFT     bool
+		hasLocal         bool
 	)
 
 	seenTargets := make(map[runner.TargetID]bool, len(req.Targets))
@@ -128,6 +132,10 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 			hasCudaNTT, hasLocalGPU, hasLocal = true, true, true
 		case runner.FibGPUCudaCuFFT:
 			hasCudaCuFFT, hasLocalGPU, hasLocal = true, true, true
+		case runner.FibCPUGPUCPU:
+			hasFibCPUGPU, hasLocal = true, true
+		case runner.FibCPUGPUCUDA:
+			hasFibCPUGPU, hasFibCPUGPUCUDA, hasLocalGPU, hasLocal = true, true, true, true
 		case config.TargetColabFlint:
 			hasColab = true
 		case config.TargetColabCudaNTT:
@@ -188,6 +196,11 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 			return *errCPU
 		}
 
+		// Validate FibCPUGPU options.
+		if errFG := validateFibCPUGPUOptions(req, hasFibCPUGPU); errFG != nil {
+			return *errFG
+		}
+
 		// Validate FibPoly K08/K11 rules.
 		errPoly, polyWarns := validateFibPolyRules(req, maxN, hasPoly, hasPolyPy)
 		warnings = append(warnings, polyWarns...)
@@ -212,6 +225,13 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 			}
 			estMaxRAM = max(estMaxRAM, EstimateFlintRAMBytes(maxN, threads))
 		}
+		if hasFibCPUGPU {
+			spill := ""
+			if req.FibCPUGPU != nil {
+				spill = req.FibCPUGPU.Spill
+			}
+			estMaxRAM = max(estMaxRAM, EstimateFibCPUGPURAMBytes(maxN, spill))
+		}
 
 		var estVRAM uint64
 		if hasCudaNTT {
@@ -219,6 +239,9 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 		}
 		if hasCudaCuFFT {
 			estVRAM = max(estVRAM, EstimateCudaCuFFTVRAMBytes(maxN))
+		}
+		if hasFibCPUGPUCUDA {
+			estVRAM = max(estVRAM, EstimateFibCPUGPUVRAMBytes(maxN))
 		}
 
 		// Canonical lock order (§4.6A): gpuColabMu -> heavyRamMu -> gpuLocalMu -> cpuPool.
@@ -277,6 +300,7 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 	hasLocalFlint := false
 	hasLocalCudaNTT := false
 	hasLocalCudaCuFFT := false
+	hasFibCPUGPUCUDA := false
 	hasColab := false
 
 	for _, id := range req.Targets {
@@ -291,6 +315,8 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 			hasLocalFibGPU, hasLocalCudaNTT = true, true
 		case runner.FibGPUCudaCuFFT:
 			hasLocalFibGPU, hasLocalCudaCuFFT = true, true
+		case runner.FibCPUGPUCUDA:
+			hasFibCPUGPUCUDA = true
 		}
 
 		ts, ok := statusByID[id]
@@ -380,6 +406,25 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 				r.Warnings = res.Warnings
 				return r
 			}
+		}
+		// FibCPUGPU CUDA uses C(iii) Bailey fallback down to ~2.20 GiB VRAM at >= 10B.
+		if hasFibCPUGPUCUDA && maxN >= 10_000_000_000 && env.GPU.VRAMFreeMiB > 0 && env.GPU.VRAMFreeMiB < 2300 {
+			r := reject(http.StatusUnprocessableEntity, config.ErrPreflightVRAM, "n",
+				fmt.Sprintf("VRAM CUDA insuffisante pour fibcpugpu:cuda (inclus C(iii) Bailey ~2.20 Gio) : %d Mio libres", env.GPU.VRAMFreeMiB),
+				config.ErrorActionReduceN)
+			r.Warnings = res.Warnings
+			return r
+		}
+	}
+
+	// FibCPUGPU CUDA requires >= 23 GiB host/WSL RAM at >= 50B (20.72 GiB O_DIRECT floor).
+	if hasFibCPUGPUCUDA && maxN >= 50_000_000_000 && env.WSLMemAvailBytes != "" {
+		if memAvail, err := strconv.ParseUint(env.WSLMemAvailBytes, 10, 64); err == nil && memAvail > 0 && memAvail < (23<<30) {
+			r := reject(http.StatusUnprocessableEntity, config.ErrPreflightRAM, "n",
+				fmt.Sprintf("RAM WSL insuffisante pour fibcpugpu:cuda >= 50B (minimum 23 Gio requis, disponible %d Mio)", memAvail>>20),
+				config.ErrorActionReduceN)
+			r.Warnings = res.Warnings
+			return r
 		}
 	}
 

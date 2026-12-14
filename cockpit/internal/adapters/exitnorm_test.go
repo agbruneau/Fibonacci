@@ -102,6 +102,52 @@ func TestNormalizeExitCodesAllModulesAndOOMSplit(t *testing.T) {
 		},
 		{name: "gpu_timeout_exit5", module: ModuleFibGPU, exitCode: 5, subcmd: "run", stderr: "context deadline exceeded", wantCode: config.ErrTimeout},
 		{name: "gpu_canceled_exit5", module: ModuleFibGPU, exitCode: 5, subcmd: "run", stderr: "received SIGINT, canceled", wantCode: config.ErrCanceled},
+
+		// FibCPUGPU matrix (PRD §5.3, T15)
+		{name: "fibcpugpu_ok", module: ModuleFibCPUGPU, exitCode: 0, subcmd: "calc", wantCode: ""},
+		{name: "fibcpugpu_io", module: ModuleFibCPUGPU, exitCode: 1, subcmd: "stream", stderr: "short write", wantCode: config.ErrRuntimeIO},
+		{name: "fibcpugpu_usage", module: ModuleFibCPUGPU, exitCode: 2, subcmd: "calc", stderr: "invalid --precision", wantCode: config.ErrUsage},
+		{name: "fibcpugpu_verify_failed", module: ModuleFibCPUGPU, exitCode: 3, subcmd: "calc", stderr: "tail_zero check failed (exit 3)", wantCode: config.ErrVerifyFailed},
+		{
+			name:           "fibcpugpu_ram_mem_available_bytes",
+			module:         ModuleFibCPUGPU,
+			exitCode:       4,
+			subcmd:         "calc",
+			stderr:         "host RAM insufficient (mem_available_bytes=20000000000, required_bytes=24000000000, max_supported_n=10000000000, requested_bytes=24000000000, free_bytes=20000000000)",
+			wantCode:       config.ErrPreflightRAM,
+			wantMaxN:       "10000000000",
+			wantHasActions: []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN, config.ErrorActionReduceN},
+		},
+		{
+			name:           "fibcpugpu_vram_guard",
+			module:         ModuleFibCPUGPU,
+			exitCode:       4,
+			subcmd:         "calc",
+			stderr:         "CUDA VRAM insufficient even for C(iii) Bailey fallback (max_supported_n=50000000000, requested_bytes=2500000000, free_bytes=1200000000)",
+			wantCode:       config.ErrPreflightVRAM,
+			wantMaxN:       "50000000000",
+			wantHasActions: []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN},
+		},
+		{
+			name:           "fibcpugpu_disk_required_bytes_fat32",
+			module:         ModuleFibCPUGPU,
+			exitCode:       4,
+			subcmd:         "range",
+			stderr:         "quadratic range guard: disk_required_bytes=12000000000 exceeds 10 GB safety cap",
+			wantCode:       config.ErrConfig,
+			wantHasActions: []config.ErrorActionID{config.ErrorActionReduceN},
+		},
+		{
+			name:           "fibcpugpu_worker_missing",
+			module:         ModuleFibCPUGPU,
+			exitCode:       4,
+			subcmd:         "calc",
+			stderr:         "fibcpugpu-cuda not found in build/",
+			wantCode:       config.ErrBinaryMissing,
+			wantHasActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
+		},
+		{name: "fibcpugpu_timeout_exit5", module: ModuleFibCPUGPU, exitCode: 5, subcmd: "calc", stderr: "timeout 15m exceeded", wantCode: config.ErrTimeout, wantHasActions: []config.ErrorActionID{config.ErrorActionIncreaseTimeout, config.ErrorActionReduceN}},
+		{name: "fibcpugpu_canceled_exit5", module: ModuleFibCPUGPU, exitCode: 5, subcmd: "calc", stderr: "received SIGINT, canceled", wantCode: config.ErrCanceled},
 	}
 
 	canonical := config.AllErrorActionIDs()
@@ -137,5 +183,27 @@ func TestNormalizeExitCodesAllModulesAndOOMSplit(t *testing.T) {
 	}
 	if secretErr.StderrExcerpt == "" {
 		t.Fatalf("expected non-empty StderrExcerpt on error")
+	}
+}
+
+func TestNormalizeFibCPUGPUExit(t *testing.T) {
+	t.Parallel()
+	if got := NormalizeExit(ModuleFibCPUGPU, 0, "", "calc"); got.Code != "" {
+		t.Fatalf("exit 0 Code=%q, want empty", got.Code)
+	}
+	if got := NormalizeExit(ModuleFibCPUGPU, 2, "unknown flag", "stream"); got.Code != config.ErrUsage {
+		t.Fatalf("exit 2 Code=%q, want %q", got.Code, config.ErrUsage)
+	}
+	if got := NormalizeExit(ModuleFibCPUGPU, 3, "cassini_ok=false", "calc"); got.Code != config.ErrVerifyFailed {
+		t.Fatalf("exit 3 Code=%q, want %q", got.Code, config.ErrVerifyFailed)
+	}
+	if got := NormalizeExit(ModuleFibCPUGPU, 4, "host ram guard (mem_available_bytes=21474836480)", "calc"); got.Code != config.ErrPreflightRAM {
+		t.Fatalf("exit 4 mem_available_bytes Code=%q, want %q", got.Code, config.ErrPreflightRAM)
+	}
+	if got := NormalizeExit(ModuleFibCPUGPU, 4, "fat32 reject disk_required_bytes=8589934592", "range"); got.Code != config.ErrConfig {
+		t.Fatalf("exit 4 disk_required_bytes Code=%q, want %q", got.Code, config.ErrConfig)
+	}
+	if got := NormalizeExit(ModuleFibCPUGPU, 5, "deadline exceeded", "calc"); got.Code != config.ErrTimeout {
+		t.Fatalf("exit 5 Code=%q, want %q", got.Code, config.ErrTimeout)
 	}
 }

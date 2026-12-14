@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibcpugpu"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibpoly"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/api"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/colab"
@@ -867,5 +869,181 @@ func TestFibPolyDifferentielVerifiesGitCommit(t *testing.T) {
 	}
 	if polyStub.diffCalls.Load() != 0 {
 		t.Fatalf("invalid git revision must be rejected before 202 (0 calls), got %d", polyStub.diffCalls.Load())
+	}
+}
+
+type stubFibCPUGPUExpert struct {
+	doctorCalls    atomic.Int32
+	rangeCalls     atomic.Int32
+	strideCalls    atomic.Int32
+	streamCalls    atomic.Int32
+	calibrateCalls atomic.Int32
+}
+
+func (s *stubFibCPUGPUExpert) Doctor(_ context.Context) (fibcpugpu.DoctorReport, error) {
+	s.doctorCalls.Add(1)
+	return fibcpugpu.DoctorReport{
+		SchemaVersion: 1,
+		Command:       "doctor",
+		OK:            true,
+		Host: fibcpugpu.DoctorHost{
+			OS:             "windows",
+			CPUCores:       24,
+			MemoryMode100B: "ram",
+		},
+		Checks: []fibcpugpu.DoctorCheck{{ID: "cpu_worker", OK: true, Detail: "ok"}},
+	}, nil
+}
+
+func (s *stubFibCPUGPUExpert) RunRange(_ context.Context, _ string, req fibcpugpu.RangeRequest, _ adapters.EventSink) (fibcpugpu.RangeReport, error) {
+	s.rangeCalls.Add(1)
+	return fibcpugpu.RangeReport{
+		SchemaVersion: 1,
+		Command:       "range",
+		Engine:        "cpu-l1tiled",
+		MemoryMode:    "ram",
+		Start:         req.Start,
+		End:           req.End,
+		Count:         "101",
+		Digest:        &fibcpugpu.DigestSummary{XOR64: "333619808cff5251", Sum64: "b7eb922561bfad01", IndexedMixXOR64: "08f1cd11d953930b"},
+	}, nil
+}
+
+func (s *stubFibCPUGPUExpert) RunStride(_ context.Context, _ string, req fibcpugpu.StrideRequest, _ adapters.EventSink) (fibcpugpu.RangeReport, error) {
+	s.strideCalls.Add(1)
+	return fibcpugpu.RangeReport{
+		SchemaVersion: 1,
+		Command:       "stride",
+		Engine:        "cpu-l1tiled",
+		MemoryMode:    "ram",
+		Start:         req.Start,
+		End:           req.End,
+		Step:          req.Step,
+		Count:         "15",
+		Digest:        &fibcpugpu.DigestSummary{XOR64: "1f4fd5945b70f992", Sum64: "a8c6583a35e87936", IndexedMixXOR64: "faebb807e0da4a4c"},
+	}, nil
+}
+
+func (s *stubFibCPUGPUExpert) RunStream(_ context.Context, _ string, req fibcpugpu.StreamRequest, _ adapters.EventSink) (fibcpugpu.StreamReport, error) {
+	s.streamCalls.Add(1)
+	return fibcpugpu.StreamReport{
+		SchemaVersion: 1,
+		Command:       "stream",
+		Engine:        "cuda-stream",
+		Start:         req.Start,
+		End:           req.End,
+		Count:         "1000000001",
+		Digest:        &fibcpugpu.DigestSummary{XOR64: "3842418d9a953901", Sum64: "163988fb2b152357", IndexedMixXOR64: "a6f22a1ff7a18d24"},
+	}, nil
+}
+
+func (s *stubFibCPUGPUExpert) RunCalibrate(_ context.Context, _ string, _ fibcpugpu.CalibrateRequest, _ adapters.EventSink) (fibcpugpu.CalibrateReport, error) {
+	s.calibrateCalls.Add(1)
+	return fibcpugpu.CalibrateReport{
+		SchemaVersion:   1,
+		Command:         "bench",
+		MemoryMode:      "ram",
+		ABBATours:       3,
+		ConfidenceScore: 0.91,
+		Thresholds: &fibcpugpu.CalibrateThresholds{
+			AutoCUDAMinN: "50000000",
+			Toom3Limbs:   256,
+			NTTLimbs24T:  8192,
+		},
+	}, nil
+}
+
+func TestAPIFibCPUGPURoutesSecurity(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	defer func() { _ = sched.Shutdown(context.Background()) }()
+
+	fgStub := &stubFibCPUGPUExpert{}
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Scheduler = sched
+		d.FibCPUGPUExpert = fgStub
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	routes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/api/v1/fibcpugpu/doctor", ""},
+		{http.MethodPost, "/api/v1/fibcpugpu/range", `{"start":"0","end":"100","format":"digest"}`},
+		{http.MethodPost, "/api/v1/fibcpugpu/stride", `{"start":"0","end":"100","step":"7","format":"digest"}`},
+		{http.MethodPost, "/api/v1/fibcpugpu/stream", `{"start":"0","end":"1000000000","engine":"cuda","format":"digest"}`},
+		{http.MethodPost, "/api/v1/fibcpugpu/calibrate", `{"engine":"auto"}`},
+	}
+
+	// 1. Missing token and ?token= query param must always return 403 ERR_FORBIDDEN.
+	for _, rt := range routes {
+		var rdrNoTok io.Reader
+		if rt.body != "" {
+			rdrNoTok = strings.NewReader(rt.body)
+		}
+		recNoTok := httptest.NewRecorder()
+		h.ServeHTTP(recNoTok, apiReq(rt.method, rt.path, "", rdrNoTok))
+		if recNoTok.Code != http.StatusForbidden {
+			t.Errorf("%s %s without token = %d, want 403", rt.method, rt.path, recNoTok.Code)
+		}
+
+		var rdrQTok io.Reader
+		if rt.body != "" {
+			rdrQTok = strings.NewReader(rt.body)
+		}
+		recQTok := httptest.NewRecorder()
+		h.ServeHTTP(recQTok, apiReq(rt.method, rt.path+"?token="+tok, tok, rdrQTok))
+		if recQTok.Code != http.StatusForbidden {
+			t.Errorf("%s %s with ?token= = %d, want 403", rt.method, rt.path, recQTok.Code)
+		}
+	}
+
+	// 2. GET /api/v1/fibcpugpu/doctor with header token -> 200 OK.
+	recDoc := httptest.NewRecorder()
+	h.ServeHTTP(recDoc, apiReq(http.MethodGet, "/api/v1/fibcpugpu/doctor", tok, nil))
+	if recDoc.Code != http.StatusOK || !strings.Contains(recDoc.Body.String(), `"memory_mode_100b":"ram"`) {
+		t.Fatalf("doctor status=%d body=%s", recDoc.Code, recDoc.Body.String())
+	}
+
+	// 3. Invalid request -> 422 ERR_USAGE before 202.
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, apiReq(http.MethodPost, "/api/v1/fibcpugpu/range", tok, strings.NewReader(`{"start":"100","end":"10"}`)))
+	if recBad.Code != http.StatusUnprocessableEntity || !strings.Contains(recBad.Body.String(), string(config.ErrUsage)) {
+		t.Fatalf("inverted range status=%d body=%s", recBad.Code, recBad.Body.String())
+	}
+
+	// 4. All 4 POST routes accept with 202 {job_id, stream_url} and settle cleanly.
+	for _, rt := range routes[1:] {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(rt.method, rt.path, tok, strings.NewReader(rt.body)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("%s status=%d body=%s, want 202", rt.path, rec.Code, rec.Body.String())
+		}
+		var acc struct {
+			JobID     string `json:"job_id"`
+			StreamURL string `json:"stream_url"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &acc); err != nil || acc.JobID == "" {
+			t.Fatalf("%s decode 202 failed: %v body=%s", rt.path, err, rec.Body.String())
+		}
+		job := waitAPIJobDone(t, h, tok, acc.JobID)
+		if job.State != config.JobStateSucceeded {
+			t.Fatalf("%s job state=%q, want succeeded", rt.path, job.State)
+		}
+	}
+	if fgStub.doctorCalls.Load() != 1 || fgStub.rangeCalls.Load() != 1 ||
+		fgStub.strideCalls.Load() != 1 || fgStub.streamCalls.Load() != 1 || fgStub.calibrateCalls.Load() != 1 {
+		t.Fatalf("unexpected call counts: doc=%d range=%d stride=%d stream=%d cal=%d",
+			fgStub.doctorCalls.Load(), fgStub.rangeCalls.Load(), fgStub.strideCalls.Load(),
+			fgStub.streamCalls.Load(), fgStub.calibrateCalls.Load())
 	}
 }

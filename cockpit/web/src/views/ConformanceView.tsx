@@ -279,7 +279,9 @@ export function ConformanceView({
   const activeTab = conformanceTab;
 
   // Onglet 1 : Suites tests/
-  const [tier, setTier] = useState<"standard" | "high" | "extreme">("standard");
+  const [tier, setTier] = useState<"standard" | "high" | "extreme" | "ultra">(
+    "standard",
+  );
   const [shortMode, setShortMode] = useState(false);
   const [packages, setPackages] = useState<
     Array<"conformance" | "highvalue" | "fibc" | "runner">
@@ -321,7 +323,7 @@ export function ConformanceView({
   const noSuitePackagesSelected = packages.length === 0;
 
   const handleRunSuite = async (override?: {
-    tier: "standard" | "high" | "extreme";
+    tier: "standard" | "high" | "extreme" | "ultra";
     short: boolean;
   }) => {
     if (!override && packages.length === 0) {
@@ -557,12 +559,19 @@ export function ConformanceView({
                   className="select"
                   value={tier}
                   onChange={(e) =>
-                    setTier(e.target.value as "standard" | "high" | "extreme")
+                    setTier(
+                      e.target.value as
+                        | "standard"
+                        | "high"
+                        | "extreme"
+                        | "ultra",
+                    )
                   }
                 >
                   <option value="standard">standard (&lt;= 10M)</option>
                   <option value="high">high (100M..1B)</option>
                   <option value="extreme">extreme (10B)</option>
+                  <option value="ultra">ultra (50B..100B)</option>
                 </select>
               </label>
 
@@ -851,6 +860,8 @@ export function ConformanceView({
                     "poly:rust",
                     "fibgpu:cpu-flint",
                     "fibgpu:cuda-ntt",
+                    "fibcpugpu:cpu",
+                    "fibcpugpu:cuda",
                   ] as TargetID[]
                 ).map((tid) => (
                   <label key={`id-${tid}`} className="check-pill">

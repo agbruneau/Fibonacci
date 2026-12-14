@@ -273,4 +273,66 @@ func TestIdentitiesExactBigIntAndModularO1(t *testing.T) {
 			t.Errorf("expected UsedTempExport=true for %+v", term)
 		}
 	}
+
+	// 6. Verify FibCPUGPU subprocess identity path stages --format bin -o inside tmp/ and deletes it in defer.
+	fgBuild := filepath.Join(repoDir, "FibCPUGPU", "build")
+	if err := os.MkdirAll(fgBuild, 0o700); err != nil {
+		t.Fatalf("mkdir FibCPUGPU/build: %v", err)
+	}
+	for _, name := range []string{"fibcpugpu", "fibcpugpu.exe", "fibcpugpu-cpu", "fibcpugpu-cpu.exe", "fibcpugpu-cuda"} {
+		if err := os.WriteFile(filepath.Join(fgBuild, name), []byte("stub"), 0o700); err != nil {
+			t.Fatalf("write stub %s: %v", name, err)
+		}
+	}
+	fgDisc := discovery.NewServiceWithDeps(repoDir, "windows", "amd64",
+		func(ctx context.Context, spec proc.CommandSpec) (string, string, int, error) {
+			if spec.Bin == "wsl" {
+				return "MemAvailable:   32768000 kB\n", "", 0, nil
+			}
+			if spec.Bin == "nvidia-smi" {
+				return "RTX 5080, 570.0, 16384, 15000\n", "", 0, nil
+			}
+			return "", "", 0, nil
+		},
+		func(file string) (string, error) { return "/usr/bin/" + file, nil },
+	)
+	fgDisc.Refresh(t.Context())
+
+	var fgStaged []string
+	fgFakeRun := func(
+		ctx context.Context,
+		spec proc.CommandSpec,
+		stdoutHandler func(io.Reader) error,
+		stderrHandler func(io.Reader) error,
+	) (proc.ExecResult, error) {
+		idx := slices.Index(spec.Args, "-o")
+		if idx < 0 || idx+1 >= len(spec.Args) {
+			t.Fatalf("expected -o in FibCPUGPU args: %v", spec.Args)
+		}
+		exportPath := spec.Args[idx+1]
+		fgStaged = append(fgStaged, exportPath)
+		termN, _ := strconv.ParseUint(spec.Args[len(spec.Args)-1], 10, 64)
+		var buf bytes.Buffer
+		if err := fibc.EncodeFrame(&buf, termN, fibBig(termN)); err != nil {
+			return proc.ExecResult{ExitCode: 1}, err
+		}
+		if err := os.WriteFile(exportPath, buf.Bytes(), 0o600); err != nil {
+			return proc.ExecResult{ExitCode: 1}, err
+		}
+		return proc.ExecResult{ExitCode: 0, Duration: time.Millisecond}, nil
+	}
+	fgAdp := NewAdapterWithRunner(fgDisc, fs, fgFakeRun)
+	fgRes, err := fgAdp.Check(t.Context(), "job-fg-id", IdentityRequest{
+		Identity: IdentityRecurrence,
+		N:        "10",
+		Targets:  []runner.TargetID{runner.FibCPUGPUCUDA},
+	}, nil)
+	if err != nil || !fgRes.OK || len(fgStaged) != 3 {
+		t.Fatalf("FibCPUGPU identity check failed: res=%+v staged=%d err=%v", fgRes, len(fgStaged), err)
+	}
+	for _, p := range fgStaged {
+		if _, statErr := os.Stat(p); !os.IsNotExist(statErr) {
+			t.Errorf("expected FibCPUGPU staged temp file %q deleted, statErr=%v", p, statErr)
+		}
+	}
 }

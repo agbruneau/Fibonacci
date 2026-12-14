@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibcpu"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibcpugpu"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibgpu"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibpoly"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/identities"
@@ -178,6 +179,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// 5. Construct local adapters (0 CU) and isolated opt-in Colab service (ADR-C04).
 	cpuAdapter := fibcpu.NewAdapter(disc, fileStore)
 	gpuAdapter := fibgpu.NewAdapter(disc, fileStore)
+	fibCPUGPUAdapter := fibcpugpu.NewAdapter(disc, fileStore)
 	polyAdapter := fibpoly.NewAdapter(disc, fileStore)
 	idAdapter := identities.NewAdapter(disc, fileStore)
 	suitesAdapter := suites.NewAdapter(repoRoot, fileStore.ReportsDir())
@@ -234,6 +236,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return polyAdapter.Execute(runCtx, jobID, req, target, sink)
 		case runner.FibGPUFlint, runner.FibGPUCudaNTT, runner.FibGPUCudaCuFFT:
 			return gpuAdapter.Execute(runCtx, jobID, req, target, sink)
+		case runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA:
+			return fibCPUGPUAdapter.Execute(runCtx, jobID, req, target, sink)
 		default:
 			return config.TargetExecutionResult{
 				TargetID:     target,
@@ -264,6 +268,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		FibGPUBenchRunner: &fibGPUBenchBridge{adapter: gpuAdapter},
 		FibPolyRunner:     &fibPolyBridge{adapter: polyAdapter},
 		IdentitiesRunner:  &identitiesBridge{adapter: idAdapter},
+		FibCPUGPUExpert:   fibCPUGPUAdapter,
 		WebFS:             web.DistFS,
 		SSEHub:            sseHub,
 	})

@@ -13,7 +13,7 @@ import { DashboardView } from "../views/DashboardView";
 import { StudioResultsPanel } from "../views/StudioResultsPanel";
 import { StudioView } from "../views/StudioView";
 
-const ELEVEN_LOCAL_TARGETS: TargetID[] = [
+const THIRTEEN_LOCAL_TARGETS: TargetID[] = [
   "fibcpu:fast",
   "fibcpu:matrix",
   "fibcpu:fft",
@@ -25,13 +25,15 @@ const ELEVEN_LOCAL_TARGETS: TargetID[] = [
   "fibgpu:cpu-flint",
   "fibgpu:cuda-ntt",
   "fibgpu:cuda-cufft",
+  "fibcpugpu:cpu",
+  "fibcpugpu:cuda",
 ];
 
 function makeEnvSnapshot(
   staleIds: TargetID[] = [],
   unavailableIds: TargetID[] = [],
 ): EnvSnapshot {
-  const targets: TargetStatus[] = ELEVEN_LOCAL_TARGETS.map((id) => {
+  const targets: TargetStatus[] = THIRTEEN_LOCAL_TARGETS.map((id) => {
     const unavailable = unavailableIds.includes(id);
     const stale = staleIds.includes(id);
     return {
@@ -41,12 +43,20 @@ function makeEnvSnapshot(
           ? "FibCPU"
           : id.startsWith("poly:")
             ? "FibPolyglotte"
-            : "FibGPU",
+            : id.startsWith("fibcpugpu:")
+              ? "FibCPUGPU"
+              : "FibGPU",
         available: !unavailable,
-        max_single_n: id === "poly:py" ? "10000000" : "10000000000",
+        max_single_n:
+          id === "poly:py"
+            ? "10000000"
+            : id === "fibcpugpu:cuda"
+              ? "100000000000"
+              : "10000000000",
         supports_list: id !== "fibgpu:cuda-cufft",
         supports_sci: true,
-        supports_raw_fibc_stdout: !id.startsWith("fibgpu:"),
+        supports_raw_fibc_stdout:
+          !id.startsWith("fibgpu:") && id !== "fibcpugpu:cuda",
       },
       state: unavailable ? "unavailable" : stale ? "stale" : "ready",
       ...(unavailable ? { skip_reason: "GPU CUDA absent" } : {}),
@@ -149,8 +159,8 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
       expect(screen.getByText("Binaire périmé")).toBeInTheDocument();
     });
 
-    // All 11 local targets rendered
-    for (const id of ELEVEN_LOCAL_TARGETS) {
+    // All 13 local targets rendered
+    for (const id of THIRTEEN_LOCAL_TARGETS) {
       expect(screen.getByText(id)).toBeInTheDocument();
     }
 
@@ -347,6 +357,18 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
       name: "fibgpu:cuda-cufft",
     });
     expect(cufftCheckbox).toBeDisabled();
+
+    // T15 rules_d2: .zst enabled in list mode for fibcpugpu without fibgpu
+    fireEvent.click(screen.getByRole("checkbox", { name: "poly:py" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "fibcpugpu:cpu" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Exporter \.fibc/i }));
+    const zstdCheckbox = screen.getByRole("checkbox", {
+      name: /Compresser \.zst/i,
+    });
+    expect(zstdCheckbox).not.toBeDisabled();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "fibgpu:cpu-flint" }));
+    expect(zstdCheckbox).toBeDisabled();
   });
 
   it("studio_validates_on_blur_invalidates_preflight_disables_gpu_flags_refreshes_jobs_and_wires_actions", async () => {

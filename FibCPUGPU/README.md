@@ -1,35 +1,62 @@
-# `FibCPUGPU` — Spécification et architecture haute performance (`1B` à `100B`, `4` piliers, `0 CU` local par défaut)
+# `FibCPUGPU` — Moteur haute performance `1B` à `100B` (`C2 + C3 + C4 + C5`, `0 CU` local)
 
-Dossier d'architecture, de Preuves de Concept (`PoC-1`–`PoC-8`), d'analyse 4 piliers (`09`) et de spécification normative de la prochaine génération algorithmique du monorepo [`Fibonacci`](../README.md), conçue pour le calcul exact local jusqu'à **`F(100B)` (`0 CU` par défaut)** et l'orchestration opt-in `J5` des **4 piliers (`CPU local + GPU local + CPU Google Colab + GPU Google Colab`)** sur l'hôte (`Intel Core Ultra 9 275HX` 24 cœurs, `63,38 Gio` DDR5 / `31,03 Gio` WSL2 par défaut, `NVIDIA GeForce RTX 5080 Laptop 15,92 Gio` GDDR7).
+Sous-projet autonome du monorepo [`Fibonacci`](../README.md) dédié au calcul exact Fibonacci de **`F(0)` à `F(100B)` (`13,9716 Go` exacts, `0 CU` local)**, au streaming `0..100B` en mémoire $O(1)$ (`Q64.64`/`Q116.76` + repli `BF512`) et à la progression parallèle `L1-Tiled` / `stride` $Q^\Delta$. L'orchestrateur Go `1.26+` (`0` dépendance externe) pilote en boîte noire un socle natif 100 % C++20 AVX2 + CUDA `13.0` (`sm_75..sm_120`).
 
-## Architecture normative retenue (`PRD.md` v1.4)
+> Tous les résultats chiffrés ci-dessous proviennent exclusivement d'exécutions réelles compilées sur l'hôte de référence (`[MESURÉ]`, audits [`j1-stream.md`](docs/audits/j1-stream.md), [`j2-cuda-100b.md`](docs/audits/j2-cuda-100b.md), [`j3-dag.md`](docs/audits/j3-dag.md)) : CPU `Intel Core Ultra 9 275HX` (24 cœurs), GPU `NVIDIA RTX 5080 Laptop` (`16 303 MiB` VRAM GDDR7, `sm_120`, driver `595.79`, `nvcc 13.0.88`), Windows 11 + WSL2 Ubuntu `24.04.5` (`31,03 Gio` RAM WSL2 par défaut).
 
-Architecture composite **`C3 + C4 + C5`** pilotée par un **orchestrateur Go `1.26+` stdlib sans dépendance tierce** (`10` paquets / `11` arêtes sur `J0`–`J4`, `11` / `12` sur `J5`) et un **socle natif 100 % C++20 / CUDA `13.0` unifié** (`engines/common/*.hpp`, zéro FFI, zéro base 10, `"FIBC"`/`"FIBS"`/`"FIBM"` v1, preuve IPC `protocol_version = 3` `< 2 Ko`/jalon sur `8` premiers hors `39` `FORBIDDEN_PRIMES`, $P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B` et $\le 1{,}60 \times 10^{-72}$ jusqu'à `10B`), enrichi des motifs validés de `FibCPU/` (`PoC-8` : chaîne CPU `SB→KA→Toom-3→NTT 3×64b`, `parallelSteal` `8P+16E` `+16–32 %`, `TransformCache REV-14` `+22,5–24,9 %`, bascule `--engine auto = 100M`, calibration ABBA `--calibrate`) et du palier **`C(0)` Full-VRAM** (`J5`) :
+## 1. Architecture réalisée (`C2 + C3 + C4 + C5`)
 
-- **`C3` (Hybride CPU + GPU 3×64 bits base $2^{64}$)** : $p_1 = 2^{64}-2^{32}+1$ (Goldilocks PTX `345,25 G-mulmod/s`), $p_2 = 2^{64}-2^{40}+1$ et $p_3 = 2^{64}-241\cdot 2^{32}+1$ (Montgomery 64b `c_128`-safe `289–292 G-mulmod/s`), Winograd-5 mesuré à **`160,9 G-papillons/s`** à `10,00 Gio` (`[MESURÉ PoC]`, `0` écart vs `GMP mpn_sqr`). Aiguillage VRAM paramétrique **`7` sous-paliers** `req_tier_guard(maxN)` (marge ~`3 %`, surcoût CUDA uniforme **`0,60 Gio`** sur `V_budget = min(0,92·free, free - 1,0 Gio)`) : **`C(0-direct)`** (`>= 40,0 Gio` @ `100B`, `>= 20,5 Gio` @ `50B`, `~95 Gio` @ `250B` écarté sur `80G`), **`C(0-kara)`** (`>= 35,0 Gio` @ `100B`, `>= 18,0 Gio` @ `50B`), **`C(i)-2buf`** (`2·B_direct(N)+B_op(N)+0,60 Gio`, `60,5 Gio` pour `58,70 Gio` @ `250B` sur `A100/H100 80G` `~72,8 Gio`), **`C(i)+`** (`>= 15,5 Gio` @ `100B`, `14,64 Gio` sur `L4`), **`C(ii-b)` Karatsuba `5·2^27` (`12,62 Gio` `[VÉRIFIÉ]` 2-buf + `d_in` + `0,60 Gio`, seuils `13,0` / `6,85` / `1,90 Gio` @ `100B`/`50B`/`10B`, `5,09 s` `50B→100B` en local)**, `C(i)` Direct `5·2^28` (**`10,60 Gio` `[VÉRIFIÉ]`**, `11,0` / `5,80` / `1,70 Gio` @ `100B`/`50B`/`10B` et `50,0 Gio` @ `500B`, `5,78 s`) et `C(iii)` Bailey hors-VRAM (`V_budget < req_Ci_guard(N)`, `< 11,0 Gio` à `100B`, `<= 2,20 Gio`, `250B+`). Sur RTX 5080 réelle sous Win11 (`13,30–14,69 Gio` libres → `V_budget = 12,23–13,51 Gio`), `SelectVRAMTier` active légitimement `C(ii-b)` (`>= 13,0`) ou `C(i)` (`[11,0, 13,0)`), tous deux 100 % en VRAM et bit-identiques. Politique RAM adaptative : `"ram"` (`28,80 Gio` dès `>= 33 Gio` sous Windows natif ou WSL2) ou **`"spill-odirect"` (`20,72 Gio`, plafond `<= 21,0 Gio`, `Δ Cached = +0,0 Mio` / borne `<= 32 Mio`, pré-allocation `posix_fallocate` `+2,41 s` sous `C(ii-b)` → `7,50 s` `50B→100B` — délégation WSL2 `wsl.exe -e` automatique sous Windows si `--spill on` ou `[23, 33) Gio`)** (`[MESURÉ PoC]` / `[VÉRIFIÉ]` / `[PROJETÉ]`).
-- **`C4` (`Milestone DAG`)** : partage algébrique `1B → 5B → 10B → 50B → 100B` (`29` nœuds, `MaxLiveNodes = 2`, `-35,83 %` éléments NTT `[VÉRIFIÉ]`), soit **`8,53 s`** calcul+PCIe (**`10,94 s`** `"spill-odirect"` pré-alloué `posix_fallocate` / `12,27 s` neuf, `~11–17 s` wall) `[PROJETÉ]` pour les `4` trames exactes totalisant **`13,9716 Go`** (`13 971 618 624 o`) `[VÉRIFIÉ]`.
-- **`C5` (Listes contiguës parallèles & streaming `0..100B`)** : `L1-Tiled Limb-Stripe` (`4 024–4 036 termes/s` à `1B` sur 24T `[MESURÉ]`), `stride` $Q^\Delta$ sur 4 régimes (`100 %` bit-à-bit `[VÉRIFIÉ]`), et `stream 0..100B` sur RTX 5080 en **`36,43 ms`** (`mod 2^64` brut) / **`411,83 ms`** (digest 3-hash sensible à l'ordre) / **`1,80 s`** (`sci P=7`) / **`3,10 s`** (`sci P=34`, `0` divergence sur `214 244` chaînes, `BF512_hits = 0`) avec saturation GDDR7 **`828,3 Go/s`** (`Warp-Coalesced Leapfrog Q^32`) `[MESURÉ PoC]`.
-- **Jalon opt-in `J5` (post-`J4`, pré-autorisé `<= 0,33 CU`) — Google Colab CPU + GPU & orchestration 4 piliers (`--target colab|hybrid`)** : `--target local` (`0 CU`) demeure l'unique défaut immuable (`SEC-CU-01`) ; l'option opt-in `J5` ajoute l'unique feuille `internal/colab` (`11` paquets / `12` arêtes, `11 → 12` invariants via `TestZeroCULocalPaths` top-level + `t.Run` aux côtés de `NoColabTPU`, fatbinary CUDA précompilé par défaut + repli `--remote-build`, `ClusterGuard`, budgets `--max-cu` recalibrés + coupe-circuit chronomètre mur) pour exploiter `CPU Colab (0..3 VMs)` et `GPU Colab (0..1 VM t4|l4|a100|h100|g4)` en palier `C(0)` Full-VRAM, `range [100B..100B+W]` HBM (`16,164 > 15,92 Gio` RTX 5080), double certification croisée `< 2 Ko` et sharding 3-hash N-voies (`T16`–`T19`, `FM-27`–`FM-32`).
+- **Orchestrateur Go 0-dep (`internal/`)** : `10` paquets / `11` arêtes vérifiés par bijection (`arch_test.go`), analyseur CLI manuel, JSON fermé `schema_version = 1`, exécution directe `wsl.exe -e` sans shell (`SEC-EXEC-01`), renommage atomique post-`DONE` et `11` invariants mécanisés (`TestZeroCULocalPaths`, séparation `NoColabTPU`).
+- **Moteur CPU `C2` & `C5` (`engines/cpu`)** : chaîne `SB → KA → Toom-3 → NTT 3×64b` avec `parallelSteal` (`+26,90 %` sous `check-wsl.sh`, `+30,24 %` isolé `[MESURÉ J2]`), `L1-Tiled` (`4 567,1 t/s` à `1B` `[MESURÉ J1]`), `TransformCache REV-14` (`+16,65 %` à `21,39 %` `[MESURÉ J1]`), zéro instruction `zmm`, zéro lien dynamique GMP/Zstd.
+- **Moteur CUDA `C3` (`engines/cuda`)** : NTT 3×64 bits base $2^{64}$ (`p1` Goldilocks PTX, `p2`/`p3` Montgomery `c128`-safe, Winograd-5 + radix-3), débit mesuré **`152,55 G-papillons/s`** à `N=5·2^28` (`167,26 G-papillons/s` à `5·2^20`), `0` octet de stack/spill `ptxas` sur `100 %` des noyaux vérifiés, sentinelle GPU `k_check_tail_zero`.
+- **Politique VRAM & RAM `O_DIRECT`** : sélection automatique sur `V_budget = min(0,92·free, free - 1,0 Gio)` entre `C(ii-b)` Karatsuba, `C(i)` Direct et repli hors-VRAM **`C(iii)` Bailey 4-step** (`peak_delta = 0,251953 GiB <= 2,20 GiB` `[MESURÉ J3]`). En RAM `< 33 Gio`, bascule automatique `"spill-odirect"` plafonnée à **`20,62 Gio` `VmHWM`** (`<= 21,0 Gio`) avec **`Δ Cached = -0,230 MiB`** (`+0,398 MiB` en concurrence `1 Gio` + DMA CUDA `[MESURÉ J2]`).
+- **`Milestone DAG` (`C4`) & IPC v3** : ordonnancement topologique (`dag_nodes = 29`, `max_live_nodes = 2`, `-35,10 %` d'opérations NTT sur `{1B,10B,50B,100B}`) livrant un gain mur ABBA de **`+38,15 %`** (`63 003,12 ms` vs `101 856,72 ms` `[MESURÉ J3]`). Preuve IPC JSONL `protocol_version = 3` (`INIT 111 o`, `COMMIT_ITEM 271 o`, `PROOF_ITEM 514 o`, `DONE 111 o`, `< 2 Ko`) sur `8` premiers de `63` bits hors `39` `FORBIDDEN_PRIMES` ($P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B`).
 
-## Index du dossier
+## 2. Résultats `[MESURÉ]` (`J1`–`J3`, `0 CU`)
 
-| Document | Rôle | Contenu clé |
-|---|---|---|
-| [**`PRD.md`**](PRD.md) | **Document maître normatif (v1.4)** | Spécification complète en 12 sections (`O1`–`O7`), `52` décisions `/grill-me` closes (`GM-SYS`/`EXACT`/`STREAM`/`COLAB`/`FIBCPU`), `7` sous-paliers VRAM paramétriques `req_tier_guard`, 4 piliers & palier `C(0)` Full-VRAM, formats `"FIBC"`/`"FIBS"`/`"FIBM"`, IPC v3 (canal `--ipc-out`), CLI `--target local\|colab\|hybrid` & `FM-01`–`FM-32`, DAG `10/11` → `11/12`, `11 → 12` invariants (`TestZeroCULocalPaths` + `NoColabTPU`), `IA-R1`–`IA-R5`, jalons `J0`–`J5` et tickets `T01`–`T19`. |
-| [**`PLAN.md`**](PLAN.md) | **Plan d'implémentation opérationnel (v1.2)** | Plan exécutable TDD en 9 sections dérivé de `PRD.md` v1.4 : *Definition of Done* transversale, prérequis & toolchain hôte vérifiée, arborescence canonique unifiée (`File Map`, `9` scripts dont `build-cpu.ps1`), graphe Mermaid `J0`–`J5`, `15` contrats inter-tickets, portes `GATE-J0`–`GATE-J5` (`<= 0,33 CU` pré-autorisé + `git push origin main`), `19` fiches exécutables `T01`–`T19`, traçabilité complète (`52` `GM-*`, `FM-01`–`FM-32`, `R01`–`R16`), retour arrière § 8.4 et suivi. |
-| [**`ANALYSE_SOLUTIONS_CANDIDATES.md`**](ANALYSE_SOLUTIONS_CANDIDATES.md) | **Synthèse d'architecture initiale** | Cadrage `1B..100B` (`P1`/`P2a`/`P2b`), diagnostic de l'existant, analyse comparative `C1`..`C5`, justification du choix composite `C3 + C4 + C5`. |
-| [**`dossiers/01-infrastructure-et-baselines.md`**](dossiers/01-infrastructure-et-baselines.md) | **Dossier 01 — Matériel & baselines** | Profil hôte mesuré (`asyncEngineCount = 1`, PCIe `28,65 Go/s`, GDDR7 `790,5 Go/s`, DDR5 `89,4 Go/s`, L1d `1 000,4 Go/s`, NVMe `C:` `515,6 Gio` / `553,6 Go` libres, `G:` FAT32), baselines listes et audit des `exit 4` `50B`/`100B`. |
-| [**`dossiers/02-algorithmes-exacts-100b.md`**](dossiers/02-algorithmes-exacts-100b.md) | **Dossier 02 — Algorithmes exacts `100B`** | Dimensionnement `"FIBC"` v1 (`13,9716 Go`), preuves `Milestone DAG` & Quintupling $P_{\text{hi}}$, 3 premiers NTT 64b vérifiés, comparaison `C(i)`/`C(ii-b)`/`C(iii)`, pic `28,8 Gio` RAM et analyse $a^2 \parallel c^2$. |
-| [**`dossiers/03-listes-contigues-et-streaming.md`**](dossiers/03-listes-contigues-et-streaming.md) | **Dossier 03 — Listes & streaming `0..100B`** | Preuve du mur $\Theta(N^2)$ (`43,39 Po` à `433,90 Eo`), micro-benchmarks `L1-Tiled` (`4 036 t/s`), checkpoints $Q^\Delta$, `BlockAdd`/`Leapfrog Q^32` GPU vs CPU AVX2 jusqu'à `100B`, preuve TMD `sci u192` + `BigFloat<4>`. |
-| [**`dossiers/04-poc-architecture-et-contrats.md`**](dossiers/04-poc-architecture-et-contrats.md) | **Dossier 04 — PoC-1/PoC-2 & contrats (`GM-SYS-01`..`12`)** | Arbitrage ABBA C++20 unifié vs Rust, preuve `O_DIRECT` sous CUDA+CPU (`Δ Cached = +0,0 Mio`, pic `20,72 Gio`, `+2,31 s` pré-PoC-3 / `+2,41 s` recalibré `C(ii-b)` `posix_fallocate`), CLI, schémas JSON v1, DAG Go `10/11`, `check.ps1`/invariants, intégration `tests/` & `cockpit/`. |
-| [**`dossiers/05-poc-cuda-3p64-et-dag.md`**](dossiers/05-poc-cuda-3p64-et-dag.md) | **Dossier 05 — PoC-3/PoC-4 CUDA & DAG (`GM-EXACT-01`..`12`)** | Noyau CUDA `sm_120` 3×64b Winograd-5 (`160,9 G-papillons/s`, `0` écart GMP), arbitrage Goldilocks/Montgomery, renversement `C(ii-b)` (`5,09 s` / `8,53 s` DAG, `10,94 s` spill `posix_fallocate`), PoC Go `Milestone DAG`, IPC v3 (`1 063 o`), `39` `FORBIDDEN_PRIMES`. |
-| [**`dossiers/06-poc-streaming-sci-et-formats.md`**](dossiers/06-poc-streaming-sci-et-formats.md) | **Dossier 06 — PoC-5/PoC-6 streaming & formats (`GM-STREAM-01`..`10`)** | Parité `sci-stream` `0/214 244` divergences (`Q64.64`/`Q116.76` + `BF512`, `55,68`/`32,22 G/s`), validation `stride` 4 régimes, spécifications octet par octet `"FIBC"`/`"FIBS"`/`"FIBM"` v1, digest 3-hash 7-voies, gardes $\Theta(N^2)$/`O_DIRECT`/`zstd`. |
-| [**`dossiers/07-poc-colab-cpu-et-coexecution.md`**](dossiers/07-poc-colab-cpu-et-coexecution.md) | **Dossier 07 — PoC-7 Google Colab CPU (`GM-COLAB-01`..`08`)** | Sondes réelles `6` VMs CPU (`0,01 CU`, `sessions: []`, `0/6` AVX-512, Xeon `sha_ni = 0`, `K = 3` concurrents `PASS`, WAN `2,42`/`4,16 Mo/s`), arbitrages 4 régimes et cadrage initial opt-in `J5` (étendu aux 4 piliers `T16`–`T19` en Dossier 09). |
-| [**`dossiers/08-audit-algorithmes-fibcpu.md`**](dossiers/08-audit-algorithmes-fibcpu.md) | **Dossier 08 — Audit `FibCPU` & PoC-8 (`GM-FIBCPU-01`..`06`)** | Audit source `A1`–`A5`, `PoC-8` C++20 validé `GMP` (`SB→KA 32/48 → Toom-3 384/512 → NTT 3×64b 8 192`, `parallelSteal` `+16–32 %`, `TransformCache REV-14` `+22,5–24,9 %`, rejet `1-mul` / `bigfft` / `matrix` / `-tags gmp`, seuil `--engine auto = 100M`, `--calibrate` ABBA). |
-| [**`dossiers/09-colab-gpu-et-orchestration-4-piliers.md`**](dossiers/09-colab-gpu-et-orchestration-4-piliers.md) | **Dossier 09 — Colab GPU & 4 piliers (`GM-COLAB-01`..`12`)** | Audit `T4/L4/A100/H100/G4` (`Ubuntu 24.04.4 / glibc 2.39 / CUDA 13.0`, `A100 = 13,10 CU/h`), palier `C(0)` Full-VRAM (`38,89` / `33,89 Gio`, `250B` `58,7 Gio` sans Bailey), déploiement fatbinary + `--remote-build` repli, orchestration `--target hybrid` (`range 100B` HBM, *pull-queue*, 3-hash N-voies, seuils temps-mur) et budgets `--max-cu` + `NoColabTPU`. |
+### 2.1 Exactitude `1M..100B` (`CPU C2`, `CUDA C3`, `C(iii)` Bailey, `O_DIRECT`)
 
-## Références du monorepo
+| Palier | `bitlen` | `CPU C2` (`compute / wall` WSL2) | `CUDA C3` (`compute / wall` WSL2) | `CUDA C3` Win `wall` | Vérifications & notes (`[MESURÉ]`) |
+|---:|---:|---:|---:|---:|---|
+| `1M` | `694 241` | `8,715 ms / 66,34 ms` | `9,804 ms / 269,62 ms` | — | `CPU ≡ CUDA` (`sha256=465629b3...`) |
+| `10M` | `6 942 418` | `64,028 ms / 121,74 ms` | `51,345 ms / 298,88 ms` | — | `CPU ≡ CUDA` (`sha256=eecaad08...`) |
+| `100M` | `69 424 191` | `642,107 ms / 707,44 ms` | `111,979 ms / 369,77 ms` | `912,52 ms` | Bascule `--engine auto = 100M` (`1,91×` vs CPU), parité `FibCPU` |
+| `1B` | `694 241 913` | `4 714,921 ms / 4 850,75 ms` | `559,468 ms / 1 007,71 ms` | `1 296,75 ms` | Parité `FibGPU cpu-flint` (`sha256=c084099b...`) |
+| `10B` | `6 942 419 136` | `33 877,368 ms / 36 909,53 ms` | `4 082,623 ms / 5 204,35 ms` | `5 491,36 ms` | Parité `FibGPU cpu-flint` (`sha256=725499fa...`) |
+| `50B` | `34 712 095 681` | — | `20 060,43 ms / 24 654,33 ms` (`ram`) | — | `spill-odirect`: `28 063,43 ms / 32 548,92 ms`; `C(iii)` 2560 MiB: `59 979,30 ms` |
+| `100B` | `69 424 191 362` | — | `58 335,103 ms / 66 894,06 ms` (`spill-odirect`) | `63 320,27 ms` | `VmHWM = 20,62 Gio`, `Δ Cached = -0,230 MiB`; `C(iii)` 2560 MiB: `432 904,23 ms` |
 
-- [Analyse comparative et guide de décision](../architecture/analyse-comparative-et-decision.md)
-- [Politique Browser Support & Modern Web Guidance (`AGENTS.md`)](../AGENTS.md)
-- [Suite de tests consolidée (`tests/`)](../tests/README.md) · [Web Cockpit (`cockpit/`)](../cockpit/README.md)
+- **Archive jalons `FM-22` (`list 1B,10B,50B,100B --format bin`)** : `milestones.fibc = 13 971 618 624 o`, `4/4` preuves `verify` `PASS`.
+- **Calibration ABBA (`bench --calibrate`)** : `auto_cuda_min_n = 50 000 000`, `toom3_limbs = 256`, `ntt_limbs_24t = 8192`, TTL `7` jours (`~/.fibcpugpu_calibration.json`).
+
+### 2.2 Streaming `0..100B` & saturation GDDR7 (`J1`)
+
+| Charge RTX 5080 (`sm_120`) | Cible | `[MESURÉ]` |
+|---|---:|---:|
+| `mod 2^64` brut `0..100B` (`xor64`) | `< 50 ms` | `22,813 ms` |
+| GDDR7 `Leapfrog Q^32` (`8,00 Go`) | `>= 750 Go/s` | `819,31 Go/s` (`9,764 ms`) |
+| GDDR7 `smem 32x33 transpose` (`8,00 Go`) | `>= 750 Go/s` | `778,90 Go/s` (`10,271 ms`) |
+| `0..100B mod 2^64` digest 3-hash (`FM-13`) | `< 450 ms` | `372,646 ms` |
+| `0..100B sci P=7` digest (`FM-13`) | `< 2 000 ms` | `1 442,781 ms` (`bf512=0`) |
+| `0..100B sci P=34` digest (`FM-13`) | `< 3 500 ms` | `2 635,530 ms` (`bf512=0`) |
+
+## 3. Commandes & intégration monorepo (`J4`, `0 CU`)
+
+```powershell
+# Compilation CPU statique Windows + suite complète Go/invariants (0 CU)
+powershell -NoProfile -ExecutionPolicy Bypass -File FibCPUGPU\scripts\build-cpu.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File FibCPUGPU\scripts\check.ps1
+
+# WSL2 Ubuntu (C++20 CPU + CUDA sm_75..sm_120 + tests Go -race)
+wsl -e bash -lc 'cd /mnt/c/Github/Fibonacci/FibCPUGPU && make check && ./scripts/check-wsl.sh'
+
+# Suite consolidée 13/13 cibles locales (inclut fibcpugpu:cpu, fibcpugpu:cuda et TierUltra)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-consolidated.ps1 -Tier standard
+wsl -e bash scripts/test-consolidated.sh --tier standard
+```
+
+## 4. Index documentaire
+
+- [`PRD.md`](PRD.md) (v1.4) · [`PLAN.md`](PLAN.md) (v1.2) · [`CONTEXT.md`](CONTEXT.md) · [`docs/adr/0001-architecture.md`](docs/adr/0001-architecture.md) (*Accepted*)
+- [`contracts/feature_map.md`](contracts/feature_map.md) · [Audits `J1`–`J3`](docs/audits/j3-dag.md) · [Dossiers `01`–`09`](dossiers/01-infrastructure-et-baselines.md)
+- Intégrations aval : [`tests/README.md`](../tests/README.md) · [`cockpit/`](../cockpit/README.md) · [`AGENTS.md`](../AGENTS.md)

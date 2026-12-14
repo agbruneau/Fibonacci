@@ -410,6 +410,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 		FibGPU:           req.FibGPU,
 		FibCPU:           req.FibCPU,
 		FibPoly:          req.FibPoly,
+		FibCPUGPU:        req.FibCPUGPU,
 	}
 
 	var benchCheck preflight.PreflightResult
@@ -427,6 +428,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 			FibCPU:           req.FibCPU,
 			FibPoly:          req.FibPoly,
 			FibGPU:           req.FibGPU,
+			FibCPUGPU:        req.FibCPUGPU,
 		}, cfg)
 		if benchCheck.OK && hasColab {
 			benchCheck = preflight.ValidateBenchmarkFibGPU(req.Targets, req.FibGPU, cfg, cumCU)

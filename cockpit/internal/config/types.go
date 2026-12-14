@@ -7,7 +7,7 @@ import (
 	"github.com/agbruneau/Fibonacci/tests/runner"
 )
 
-// Extended TargetID constants beyond the 11 base local targets defined in tests/runner.
+// Extended TargetID constants beyond the 13 base local targets defined in tests/runner.
 const (
 	// TargetFibCPUGMP is optional and only exposed when fibcalc is compiled with -tags gmp (Linux/WSL).
 	TargetFibCPUGMP runner.TargetID = "fibcpu:gmp"
@@ -28,7 +28,7 @@ func IsColabTarget(id runner.TargetID) bool {
 	}
 }
 
-// IsKnownTarget reports whether id is either one of the 11 base local targets from tests/runner
+// IsKnownTarget reports whether id is either one of the 13 base local targets from tests/runner
 // or one of the 4 extended cockpit targets (fibcpu:gmp and the 3 Colab targets).
 func IsKnownTarget(id runner.TargetID) bool {
 	if _, ok := runner.DefaultTargetInfo(id); ok {
@@ -37,7 +37,7 @@ func IsKnownTarget(id runner.TargetID) bool {
 	return id == TargetFibCPUGMP || IsColabTarget(id)
 }
 
-// AllExtendedTargets returns all 15 known TargetIDs (11 base local + fibcpu:gmp + 3 Colab).
+// AllExtendedTargets returns all 17 known TargetIDs (13 base local + fibcpu:gmp + 3 Colab).
 func AllExtendedTargets() []runner.TargetID {
 	base := runner.AllTargets()
 	out := make([]runner.TargetID, 0, len(base)+4)
@@ -182,17 +182,24 @@ const (
 	JobKindDifferentiel = "differentiel"
 	JobKindEchelle      = "echelle"
 	JobKindVerify       = "verify"
+	JobKindRange        = "range"
+	JobKindStride       = "stride"
+	JobKindStream       = "stream"
 )
 
 // ExtraKind constants discriminate structured payloads stored on JobRecord.ExtraResult
 // and emitted via SSE event "expert.completed".
 const (
-	ExtraKindFibPolyBench      = "fibpoly_bench"
-	ExtraKindDifferentiel      = "differentiel"
-	ExtraKindEchelle           = "echelle"
-	ExtraKindIdentities        = "identities"
-	ExtraKindFibcVerify        = "fibc_verify"
-	ExtraKindBenchmarkCampaign = "benchmark_campaign"
+	ExtraKindFibPolyBench       = "fibpoly_bench"
+	ExtraKindDifferentiel       = "differentiel"
+	ExtraKindEchelle            = "echelle"
+	ExtraKindIdentities         = "identities"
+	ExtraKindFibcVerify         = "fibc_verify"
+	ExtraKindBenchmarkCampaign  = "benchmark_campaign"
+	ExtraKindFibCPUGPURange     = "fibcpugpu_range"
+	ExtraKindFibCPUGPUStride    = "fibcpugpu_stride"
+	ExtraKindFibCPUGPUStream    = "fibcpugpu_stream"
+	ExtraKindFibCPUGPUCalibrate = "fibcpugpu_calibrate"
 )
 
 // Job state constants matching the 11-state job machine (PRD §4.6B, §7.2).
@@ -259,6 +266,12 @@ type FibGPUOptions struct {
 	Colab         *ColabRunOptions `json:"colab,omitempty"`
 }
 
+// FibCPUGPUOptions carries optional FibCPUGPU-specific flags for RunRequest (0 CU local).
+type FibCPUGPUOptions struct {
+	Threads *int   `json:"threads,omitempty"`
+	Spill   string `json:"spill,omitempty"` // "auto" | "off" | "on"
+}
+
 // RunRequest represents POST /api/v1/runs and POST /api/v1/preflight input (PRD §7.2).
 type RunRequest struct {
 	Mode             string            `json:"mode"`        // "single" | "list"
@@ -274,6 +287,7 @@ type RunRequest struct {
 	FibCPU           *FibCPUOptions    `json:"fibcpu,omitempty"`
 	FibPoly          *FibPolyOptions   `json:"fibpoly,omitempty"`
 	FibGPU           *FibGPUOptions    `json:"fibgpu,omitempty"`
+	FibCPUGPU        *FibCPUGPUOptions `json:"fibcpugpu,omitempty"`
 }
 
 // FramePreview summarizes the first or last frame in a multi-frame FIBC stream (PRD §7.2).
@@ -378,6 +392,8 @@ type TargetExecutionResult struct {
 	FirstFramePreview   *FramePreview   `json:"first_frame_preview,omitempty"`
 	LastFramePreview    *FramePreview   `json:"last_frame_preview,omitempty"`
 	MaxROE              *float64        `json:"max_roe,omitempty"`
+	MemoryMode          string          `json:"memory_mode,omitempty"`
+	VRAMTier            string          `json:"vram_tier,omitempty"`
 	Proof               *ProofSummary   `json:"proof,omitempty"`
 	IndicatorsO1        *IndicatorsO1   `json:"indicators_o1,omitempty"`
 	CUDelta             float64         `json:"cu_delta"`

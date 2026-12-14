@@ -1,7 +1,10 @@
 import { useId } from "react";
 import { formatUint64Grouped } from "../lib/format";
 import { getTargetSublabel } from "../lib/indicatorsO1";
-import type { ValidationResult } from "../lib/validators";
+import {
+  isExportZstdAllowedForTargets,
+  type ValidationResult,
+} from "../lib/validators";
 import type { EnvSnapshot, TargetID } from "../types/api";
 
 const PRESETS: ReadonlyArray<{ label: string; value: string }> = [
@@ -12,6 +15,8 @@ const PRESETS: ReadonlyArray<{ label: string; value: string }> = [
   { label: "100M", value: "100000000" },
   { label: "1B", value: "1000000000" },
   { label: "10B", value: "10000000000" },
+  { label: "50B", value: "50000000000" },
+  { label: "100B", value: "100000000000" },
 ];
 
 const LOCAL_TARGET_GROUPS: ReadonlyArray<{
@@ -29,6 +34,10 @@ const LOCAL_TARGET_GROUPS: ReadonlyArray<{
   {
     title: "FibGPU (WSL2 / Linux)",
     targets: ["fibgpu:cpu-flint", "fibgpu:cuda-ntt", "fibgpu:cuda-cufft"],
+  },
+  {
+    title: "FibCPUGPU (C2–C5 Local)",
+    targets: ["fibcpugpu:cpu", "fibcpugpu:cuda"],
   },
 ];
 
@@ -61,6 +70,11 @@ export interface StudioConfigFormProps {
   noFibCpu: boolean;
   onNoFibCpuChange: (next: boolean) => void;
   hasFibGpuTarget: boolean;
+  hasFibCpuGpuTarget: boolean;
+  fibcpugpuThreads: string;
+  onFibcpugpuThreadsChange: (next: string) => void;
+  fibcpugpuSpill: "auto" | "off" | "on";
+  onFibcpugpuSpillChange: (next: "auto" | "off" | "on") => void;
 }
 
 export function StudioConfigForm({
@@ -92,6 +106,11 @@ export function StudioConfigForm({
   noFibCpu,
   onNoFibCpuChange,
   hasFibGpuTarget,
+  hasFibCpuGpuTarget,
+  fibcpugpuThreads,
+  onFibcpugpuThreadsChange,
+  fibcpugpuSpill,
+  onFibcpugpuSpillChange,
 }: StudioConfigFormProps) {
   const inputErrorId = useId();
   const inputHintId = useId();
@@ -104,11 +123,14 @@ export function StudioConfigForm({
       ? (inputValidation.value as { count: number }).count
       : null;
 
+  const zstdAllowed = isExportZstdAllowedForTargets(mode, selectedTargets);
   const advancedActiveCount =
     (timeoutSec !== 300 ? 1 : 0) +
-    (exportZstd ? 1 : 0) +
+    (exportZstd && zstdAllowed ? 1 : 0) +
     (allowSlowFp64 ? 1 : 0) +
-    (noFibCpu ? 1 : 0);
+    (noFibCpu ? 1 : 0) +
+    (fibcpugpuThreads.trim() !== "" ? 1 : 0) +
+    (fibcpugpuSpill !== "auto" ? 1 : 0);
 
   return (
     <div className="stack">
@@ -362,15 +384,66 @@ export function StudioConfigForm({
                 />
               </div>
 
-              <label className="check-pill">
+              <label
+                className="check-pill"
+                title={
+                  zstdAllowed
+                    ? "Compresser l'export FIBC avec Zstandard"
+                    : "Disponible en mode single (FibGPU/FibCPUGPU) ou liste FibCPUGPU sans FibGPU"
+                }
+              >
                 <input
                   type="checkbox"
-                  checked={exportZstd}
-                  disabled={!exportBin}
+                  checked={exportZstd && zstdAllowed}
+                  disabled={!exportBin || !zstdAllowed}
                   onChange={(e) => onExportZstdChange(e.target.checked)}
                 />
-                <span>Compresser .zst (FibGPU)</span>
+                <span>Compresser .zst (FibGPU / FibCPUGPU)</span>
               </label>
+
+              <div className="form-field">
+                <label
+                  htmlFor="studio-fibcpugpu-threads"
+                  className="form-label"
+                >
+                  FibCPUGPU threads
+                </label>
+                <input
+                  id="studio-fibcpugpu-threads"
+                  type="number"
+                  min={1}
+                  size={6}
+                  placeholder="Auto"
+                  disabled={!hasFibCpuGpuTarget}
+                  className="input mono-num"
+                  value={fibcpugpuThreads}
+                  onChange={(e) => onFibcpugpuThreadsChange(e.target.value)}
+                />
+              </div>
+
+              <div className="form-field">
+                <label
+                  htmlFor="studio-fibcpugpu-spill"
+                  className="form-label"
+                >
+                  FibCPUGPU spill
+                </label>
+                <select
+                  id="studio-fibcpugpu-spill"
+                  className="select"
+                  disabled={!hasFibCpuGpuTarget}
+                  value={fibcpugpuSpill}
+                  onChange={(e) =>
+                    onFibcpugpuSpillChange(
+                      e.target.value as "auto" | "off" | "on",
+                    )
+                  }
+                >
+                  <option value="auto">auto</option>
+                  <option value="off">off</option>
+                  <option value="on">on (O_DIRECT)</option>
+                </select>
+              </div>
 
               <label
                 className="check-pill"

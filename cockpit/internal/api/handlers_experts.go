@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibcpugpu"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/fibpoly"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/adapters/suites"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
@@ -432,4 +433,190 @@ func writeSubmitError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, err.Error())
+}
+
+func (s *Server) handleGetFibCPUGPUDoctor(w http.ResponseWriter, r *http.Request) {
+	if s.deps.FibCPUGPUExpert == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "adaptateur FibCPUGPU non configuré")
+		return
+	}
+	rep, err := s.deps.FibCPUGPUExpert.Doctor(r.Context())
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, string(config.ErrBinaryMissing)) {
+			writeError(w, http.StatusUnprocessableEntity, config.ErrBinaryMissing, msg)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, config.ErrRuntimeIO, msg)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handlePostFibCPUGPURange(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil || s.deps.FibCPUGPUExpert == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "exécuteur FibCPUGPU range non configuré")
+		return
+	}
+	var req fibcpugpu.RangeRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête fibcpugpu/range JSON invalide : "+err.Error())
+		return
+	}
+	if err := fibcpugpu.ValidateRangeRequest(req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+
+	locks := scheduler.LockSet{CPUSlots: true}
+	if endN, pErr := preflight.ParseUint64Strict(strings.TrimSpace(req.End)); pErr == nil && endN >= 1_000_000_000 {
+		locks.HeavyRAM = true
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
+		config.JobRecord{ID: jobID, Kind: config.JobKindRange, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		locks,
+		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
+		func(ctx context.Context, h *scheduler.JobHandle) error {
+			out, runErr := s.deps.FibCPUGPUExpert.RunRange(ctx, h.ID, req, h.Sink)
+			publishExpertResult(h, config.ExtraKindFibCPUGPURange, out, runErr)
+			return runErr
+		},
+	)
+	if err != nil {
+		writeSubmitError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
+}
+
+func (s *Server) handlePostFibCPUGPUStride(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil || s.deps.FibCPUGPUExpert == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "exécuteur FibCPUGPU stride non configuré")
+		return
+	}
+	var req fibcpugpu.StrideRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête fibcpugpu/stride JSON invalide : "+err.Error())
+		return
+	}
+	if err := fibcpugpu.ValidateStrideRequest(req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+
+	locks := scheduler.LockSet{CPUSlots: true}
+	if endN, pErr := preflight.ParseUint64Strict(strings.TrimSpace(req.End)); pErr == nil && endN >= 1_000_000_000 {
+		locks.HeavyRAM = true
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
+		config.JobRecord{ID: jobID, Kind: config.JobKindStride, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		locks,
+		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
+		func(ctx context.Context, h *scheduler.JobHandle) error {
+			out, runErr := s.deps.FibCPUGPUExpert.RunStride(ctx, h.ID, req, h.Sink)
+			publishExpertResult(h, config.ExtraKindFibCPUGPUStride, out, runErr)
+			return runErr
+		},
+	)
+	if err != nil {
+		writeSubmitError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
+}
+
+func (s *Server) handlePostFibCPUGPUStream(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil || s.deps.FibCPUGPUExpert == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "exécuteur FibCPUGPU stream non configuré")
+		return
+	}
+	var req fibcpugpu.StreamRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête fibcpugpu/stream JSON invalide : "+err.Error())
+		return
+	}
+	if err := fibcpugpu.ValidateStreamRequest(req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+
+	locks := scheduler.LockSet{CPUSlots: true}
+	eng := strings.ToLower(strings.TrimSpace(req.Engine))
+	if eng == "cuda" || eng == "auto" || eng == "" {
+		if endN, pErr := preflight.ParseUint64Strict(strings.TrimSpace(req.End)); eng == "cuda" || (pErr == nil && endN >= 10_000_000) {
+			locks.GPULocal = true
+		}
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
+		config.JobRecord{ID: jobID, Kind: config.JobKindStream, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		locks,
+		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
+		func(ctx context.Context, h *scheduler.JobHandle) error {
+			out, runErr := s.deps.FibCPUGPUExpert.RunStream(ctx, h.ID, req, h.Sink)
+			publishExpertResult(h, config.ExtraKindFibCPUGPUStream, out, runErr)
+			return runErr
+		},
+	)
+	if err != nil {
+		writeSubmitError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
+}
+
+func (s *Server) handlePostFibCPUGPUCalibrate(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Scheduler == nil || s.deps.FibCPUGPUExpert == nil {
+		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "calibrateur FibCPUGPU non configuré")
+		return
+	}
+	var req fibcpugpu.CalibrateRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "requête fibcpugpu/calibrate JSON invalide : "+err.Error())
+		return
+	}
+	if err := fibcpugpu.ValidateCalibrateRequest(req); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
+		return
+	}
+
+	locks := scheduler.LockSet{HeavyRAM: true, CPUSlots: true}
+	eng := strings.ToLower(strings.TrimSpace(req.Engine))
+	if eng == "" || eng == "auto" || eng == "cuda" {
+		locks.GPULocal = true
+	}
+
+	jobID := store.NewUUIDv7()
+	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
+		config.JobRecord{ID: jobID, Kind: config.JobKindCalibrate, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		locks,
+		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec, IsBenchmark: true},
+		func(ctx context.Context, h *scheduler.JobHandle) error {
+			out, runErr := s.deps.FibCPUGPUExpert.RunCalibrate(ctx, h.ID, req, h.Sink)
+			publishExpertResult(h, config.ExtraKindFibCPUGPUCalibrate, out, runErr)
+			return runErr
+		},
+	)
+	if err != nil {
+		writeSubmitError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{
+		"job_id":     id,
+		"stream_url": "/api/v1/jobs/" + id + "/events",
+	})
 }

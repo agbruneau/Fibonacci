@@ -115,3 +115,34 @@ func nextSmoothNTTLen(minLen uint64) uint64 {
 	}
 	return p2
 }
+
+// EstimateFibCPUGPURAMBytes estimates host RAM for FibCPUGPU exact engines (C2/C3).
+// Calibrated from measured J2 100B peaks (~28.80 GiB in ram mode, ~20.72 GiB with O_DIRECT spill).
+func EstimateFibCPUGPURAMBytes(n uint64, spill string) uint64 {
+	if n == 0 {
+		return 64 << 20
+	}
+	s := float64(EstimateFIBCBytes(n))
+	factor := 3.60
+	if spill == "on" {
+		factor = 2.60
+	}
+	est := ceilToUint64(s * factor)
+	if est < 64<<20 {
+		return 64 << 20
+	}
+	return est
+}
+
+// EstimateFibCPUGPUVRAMBytes estimates GPU VRAM for FibCPUGPU CUDA (C(ii-b) / C(i), with C(iii) Bailey fallback <= 2.2 GiB).
+func EstimateFibCPUGPUVRAMBytes(n uint64) uint64 {
+	if n == 0 {
+		return 64 << 20
+	}
+	s := float64(EstimateFIBCBytes(n))
+	base := ceilToUint64(s * 1.50)
+	if base > math.MaxUint64-(640<<20) {
+		return math.MaxUint64
+	}
+	return base + (640 << 20)
+}

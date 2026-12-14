@@ -40,6 +40,8 @@ export const TARGET_SHORT_LABELS: Readonly<Partial<Record<TargetID, string>>> = 
   "fibgpu:colab:cpu-flint": "Colab FLINT CPU",
   "fibgpu:colab:cuda-ntt": "Colab CUDA NTT",
   "fibgpu:colab:cuda-cufft": "Colab CUDA cuFFT FP64",
+  "fibcpugpu:cpu": "FibCPUGPU CPU",
+  "fibcpugpu:cuda": "FibCPUGPU CUDA",
 };
 
 /**

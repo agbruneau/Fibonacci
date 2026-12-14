@@ -878,6 +878,13 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     ).toBeVisible();
     await captureFullWindow("colab-blueprint-1440x900.png");
 
+    // FibCPUGPU Experts Blueprint (0 CU · memory_mode)
+    await page.getByRole("tab", { name: /FibCPUGPU \(C2-C5/i }).click();
+    await expect(page.getByTestId("fibcpugpu-memory-mode")).toBeVisible({
+      timeout: 15_000,
+    });
+    await captureFullWindow("fibcpugpu-blueprint-1440x900.png");
+
     // Architecture Portail Blueprint
     await page
       .locator("nav.cockpit-rail")
@@ -941,6 +948,13 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
       page.getByText(/Google Colab est désactivé par défaut/i),
     ).toBeVisible();
     await captureFullWindow("colab-hc-1440x900.png");
+
+    // FibCPUGPU High Contrast AAA
+    await page.getByRole("tab", { name: /FibCPUGPU \(C2-C5/i }).click();
+    await expect(page.getByTestId("fibcpugpu-memory-mode")).toBeVisible({
+      timeout: 15_000,
+    });
+    await captureFullWindow("fibcpugpu-hc-1440x900.png");
 
     // Studio High Contrast
     await page

@@ -282,8 +282,11 @@ func TestZeroCULocalPaths(t *testing.T) {
 				case *ast.BasicLit:
 					if node.Kind == token.STRING {
 						val, uErr := strconv.Unquote(node.Value)
-						if uErr == nil && strings.Contains(strings.ToLower(val), "--target=colab") {
-							t.Errorf("ZeroCULocalPaths violation in %s: forbidden literal %q", relSlash, val)
+						if uErr == nil {
+							lowVal := strings.ToLower(val)
+							if strings.Contains(lowVal, "--target=colab") || strings.Contains(lowVal, "--target=hybrid") {
+								t.Errorf("ZeroCULocalPaths violation in %s: forbidden literal %q", relSlash, val)
+							}
 						}
 					}
 				case *ast.CallExpr:
@@ -359,8 +362,11 @@ func checkColabArgs(t *testing.T, relSlash string, exprs []ast.Expr, strictSingl
 			t.Errorf("ZeroCULocalPaths violation in %s: forbidden CLI arg %q", relSlash, val)
 		}
 		if low == "--target" && i+1 < len(exprs) {
-			if next, okNext := unquoteStringExpr(exprs[i+1]); okNext && strings.ToLower(next) == "colab" {
-				t.Errorf("ZeroCULocalPaths violation in %s: forbidden --target colab argument", relSlash)
+			if next, okNext := unquoteStringExpr(exprs[i+1]); okNext {
+				lowNext := strings.ToLower(next)
+				if lowNext == "colab" || lowNext == "hybrid" {
+					t.Errorf("ZeroCULocalPaths violation in %s: forbidden --target %s argument", relSlash, lowNext)
+				}
 			}
 		}
 	}
@@ -376,6 +382,7 @@ func TestNoNeighborInternalImports(t *testing.T) {
 	forbiddenPrefixes := []string{
 		"github.com/agbruneau/Fibonacci/FibCPU",
 		"github.com/agbruneau/Fibonacci/FibGPU",
+		"github.com/agbruneau/Fibonacci/FibCPUGPU",
 		"github.com/agbruneau/Fibonacci/FibPolyglotte",
 		"github.com/agbruneau/Fibonacci/tests/internal",
 	}

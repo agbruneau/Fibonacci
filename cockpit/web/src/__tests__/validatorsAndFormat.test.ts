@@ -6,10 +6,14 @@ import {
   truncateDecimalPreview,
 } from "../lib/format";
 import {
+  evaluateClientRunWarnings,
+  isExportZstdAllowedForTargets,
   parseListSpecCount,
+  validateFibCpuGpuRange,
   validateFibGpuD2,
   validateMemoryLimit,
   validateSessionName,
+  validateStepToken,
   validateStrassenThreshold,
   validateUint64,
 } from "../lib/validators";
@@ -127,5 +131,32 @@ describe("Task 14: BigInt IEC formatters & D2/K02-K11 validators", () => {
     // SEC-VAL-01: session name
     expect(validateSessionName("../bad").ok).toBe(false);
     expect(validateSessionName("demo-a100_1.0").ok).toBe(true);
+
+    // T15: FibCPUGPU range, step token & zstd rules_d2 parity
+    expect(validateStepToken("1K").ok).toBe(true);
+    expect(validateStepToken("0K").ok).toBe(false);
+    expect(validateStepToken("bad!").ok).toBe(false);
+    expect(validateFibCpuGpuRange("0", "1000").ok).toBe(true);
+    expect(validateFibCpuGpuRange("500", "100").ok).toBe(false);
+
+    expect(
+      isExportZstdAllowedForTargets("single", ["fibcpugpu:cuda"]),
+    ).toBe(true);
+    expect(
+      isExportZstdAllowedForTargets("list", ["fibcpugpu:cpu"]),
+    ).toBe(true);
+    expect(
+      isExportZstdAllowedForTargets("list", ["fibcpugpu:cpu", "fibgpu:cpu-flint"]),
+    ).toBe(false);
+
+    const cpuMaxWarn = evaluateClientRunWarnings({
+      mode: "single",
+      n: "50000000000",
+      targets: ["fibcpugpu:cpu"],
+      format: "bin",
+    });
+    expect(cpuMaxWarn.some((w) => w.code === "FIBCPUGPU_CPU_MAX_10B")).toBe(
+      true,
+    );
   });
 });

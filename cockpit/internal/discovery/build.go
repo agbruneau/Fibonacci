@@ -77,6 +77,48 @@ func (s *Service) BuildCommandSpec(target runner.TargetID) (proc.CommandSpec, er
 	case runner.FibGPUCudaNTT, runner.FibGPUCudaCuFFT:
 		return s.fibGPUScriptBuildSpec("build-cuda-wsl.sh")
 
+	case runner.FibCPUGPUCPU:
+		fibCPUGPUDir := filepath.Join(s.repoRoot, "FibCPUGPU")
+		if s.goos == "windows" {
+			cpuExe := filepath.Join(fibCPUGPUDir, "build", "fibcpugpu-cpu.exe")
+			if !fileExists(cpuExe) {
+				return proc.CommandSpec{
+					Bin:  "powershell",
+					Args: []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(fibCPUGPUDir, "scripts", "build-cpu.ps1")},
+					Dir:  fibCPUGPUDir,
+				}, nil
+			}
+			return proc.CommandSpec{
+				Bin:  "go",
+				Args: []string{"build", "-trimpath", "-o", filepath.Join("build", "fibcpugpu.exe"), "./cmd/fibcpugpu"},
+				Dir:  fibCPUGPUDir,
+			}, nil
+		}
+		return proc.CommandSpec{
+			Bin:  "make",
+			Args: []string{"build-cpu"},
+			Dir:  fibCPUGPUDir,
+		}, nil
+
+	case runner.FibCPUGPUCUDA:
+		if s.goos == "darwin" {
+			return proc.CommandSpec{}, fmt.Errorf("discovery: FibCPUGPU CUDA engine is unavailable on macOS")
+		}
+		fibCPUGPUDir := filepath.Join(s.repoRoot, "FibCPUGPU")
+		scriptHost := filepath.Join(fibCPUGPUDir, "scripts", "build-cuda-wsl.sh")
+		if s.goos == "windows" {
+			return proc.CommandSpec{
+				Bin:   "wsl",
+				Args:  []string{"-e", runner.ToWSLPath(scriptHost)},
+				Dir:   fibCPUGPUDir,
+				IsWSL: true,
+			}, nil
+		}
+		return proc.CommandSpec{
+			Bin: scriptHost,
+			Dir: fibCPUGPUDir,
+		}, nil
+
 	default:
 		return proc.CommandSpec{}, fmt.Errorf("discovery: unknown target %q", target)
 	}

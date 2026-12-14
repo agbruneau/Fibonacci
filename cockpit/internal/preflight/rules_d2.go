@@ -202,6 +202,7 @@ func ValidateBenchmarkFibGPU(
 func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*PreflightResult, []PreflightWarning) {
 	var (
 		hasAnyFibGPU      bool
+		hasAnyFibCPUGPU   bool
 		hasFlint          bool
 		hasCudaCuFFT      bool
 		hasColabTarget    bool
@@ -220,6 +221,8 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 			hasAnyFibGPU = true
 		case runner.FibGPUCudaCuFFT:
 			hasAnyFibGPU, hasCudaCuFFT = true, true
+		case runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA:
+			hasAnyFibCPUGPU = true
 		case config.TargetColabFlint:
 			hasAnyFibGPU, hasColabTarget, hasFlint, hasColabFlint = true, true, true, true
 		case config.TargetColabCudaNTT:
@@ -245,9 +248,11 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 				"export_zstd exige export_bin=true")
 			return &r, nil
 		}
-		if !hasAnyFibGPU || req.Mode != "single" {
+		allowedSingle := req.Mode == "single" && (hasAnyFibGPU || hasAnyFibCPUGPU)
+		allowedList := req.Mode == "list" && (hasAnyFibCPUGPU && !hasAnyFibGPU)
+		if !allowedSingle && !allowedList {
 			r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "export_zstd",
-				"export_zstd est pris en charge uniquement sur FibGPU en mode terme unique")
+				"export_zstd requiert FibGPU/FibCPUGPU en mode single, ou FibCPUGPU seul (sans FibGPU) en mode list")
 			return &r, nil
 		}
 	}
@@ -351,4 +356,28 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 	}
 
 	return nil, warnings
+}
+
+func validateFibCPUGPUOptions(req config.RunRequest, hasAnyFibCPUGPU bool) *PreflightResult {
+	if req.FibCPUGPU == nil {
+		return nil
+	}
+	if !hasAnyFibCPUGPU {
+		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu",
+			"les options fibcpugpu exigent au moins une cible fibcpugpu:*")
+		return &r
+	}
+	if req.FibCPUGPU.Threads != nil && *req.FibCPUGPU.Threads < 1 {
+		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.threads",
+			"fibcpugpu.threads doit être >= 1")
+		return &r
+	}
+	switch req.FibCPUGPU.Spill {
+	case "", "auto", "off", "on":
+	default:
+		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.spill",
+			fmt.Sprintf("politique spill invalide %q (attendu auto, off ou on)", req.FibCPUGPU.Spill))
+		return &r
+	}
+	return nil
 }

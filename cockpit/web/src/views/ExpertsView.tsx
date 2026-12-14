@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { TabList, type TabItem } from "../components/TabList";
 import { useNavUi, type ExpertTabId } from "../hooks/useNavUi";
 import { FibCpuExpertView } from "./FibCpuExpertView";
+import { FibCpuGpuExpertView } from "./FibCpuGpuExpertView";
 import { FibGpuColabView } from "./FibGpuColabView";
 import { FibGpuLocalView } from "./FibGpuLocalView";
 import { FibPolyExpertView } from "./FibPolyExpertView";
@@ -23,6 +24,11 @@ const TABS: readonly TabItem<ExpertTabId>[] = [
     id: "fibgpu-colab",
     label: "FibGPU Colab (Opt-in)",
     controlsId: "experts-panel-fibgpu-colab",
+  },
+  {
+    id: "fibcpugpu",
+    label: "FibCPUGPU (C2-C5 · 0 CU)",
+    controlsId: "experts-panel-fibcpugpu",
   },
   {
     id: "fibpoly",
@@ -73,7 +79,8 @@ export function ExpertsView({ initialTab }: ExpertsViewProps) {
           <span className="bp-section-tag">SEC-03 // EXPERTS</span>
           <h1 className="view-title">Panneaux Experts par module</h1>
           <p className="view-subtitle">
-            Accès complet aux options CLI vérifiées de FibCPU, FibGPU (local 0 CU &amp; Colab opt-in) et FibPolyglotte
+            Accès complet aux options CLI vérifiées de FibCPU, FibGPU (local 0
+            CU &amp; Colab opt-in), FibPolyglotte et FibCPUGPU
           </p>
         </div>
       </div>
@@ -101,6 +108,7 @@ export function ExpertsView({ initialTab }: ExpertsViewProps) {
             {isMounted && tab.id === "fibcpu" && <FibCpuExpertView />}
             {isMounted && tab.id === "fibgpu-local" && <FibGpuLocalView />}
             {isMounted && tab.id === "fibgpu-colab" && <FibGpuColabView />}
+            {isMounted && tab.id === "fibcpugpu" && <FibCpuGpuExpertView />}
             {isMounted && tab.id === "fibpoly" && <FibPolyExpertView />}
           </div>
         );

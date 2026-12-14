@@ -261,7 +261,7 @@ func (s *Scheduler) SubmitRun(
 ) (string, error) {
 	var hasCUDA, hasFlint, hasColab bool
 	for _, t := range req.Targets {
-		if t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT {
+		if t == runner.FibGPUCudaNTT || t == runner.FibGPUCudaCuFFT || t == runner.FibCPUGPUCUDA {
 			hasCUDA = true
 		}
 		if t == runner.FibGPUFlint {
