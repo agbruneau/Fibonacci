@@ -85,12 +85,14 @@ func TestGoldenJSONParity(t *testing.T) {
 		}
 	})
 
-	// Representative targets across all 3 approaches.
+	// Representative targets across all 4 approaches.
 	representatives := []runner.TargetID{
 		runner.FibCPUFast,
 		runner.PolyGo,
 		runner.PolyRust,
 		runner.FibGPUFlint,
+		runner.FibCPUGPUCPU,
+		runner.FibCPUGPUCUDA,
 	}
 
 	selected := entries
@@ -206,6 +208,39 @@ func TestFIBCByteParityAllTargets(t *testing.T) {
 				t.Errorf("oracle.fibc missing N=%d", v.N)
 			} else if oraFrame.SHA256 != sum.SHA256 {
 				t.Errorf("N=%d FibGPU %s SHA256 (%x) != oracle.fibc (%x)", v.N, v.File, sum.SHA256, oraFrame.SHA256)
+			}
+		}
+	})
+
+	t.Run("FibCPUGPUGoldenFiles", func(t *testing.T) {
+		contractsDir := filepath.Join(env.FibCPUGPUDir, "contracts")
+		if _, err := os.Stat(contractsDir); err != nil {
+			t.Skipf("FibCPUGPU/contracts unavailable: %v", err)
+		}
+		goldenNames := []string{"fib_0.fibc", "fib_1.fibc", "fib_2.fibc", "fib_10.fibc", "fib_93.fibc", "fib_94.fibc"}
+		for _, name := range goldenNames {
+			fibcPath := filepath.Join(contractsDir, name)
+			raw, err := os.ReadFile(fibcPath)
+			if err != nil {
+				t.Fatalf("read %s: %v", fibcPath, err)
+			}
+			sum, parseErr := fibc.ValidateFrame(bytes.NewReader(raw), fibc.DefaultPrimes[:])
+			if parseErr != nil {
+				t.Fatalf("validate %s: %v", fibcPath, parseErr)
+			}
+			if err := fibc.VerifyResidues(sum.N, fibc.DefaultPrimes[:], sum.Residues); err != nil {
+				t.Errorf("%s residue check failed: %v", name, err)
+			}
+			assertBitlenBounds(t, sum.N, sum.Bitlen, "fibcpugpu/"+name)
+			if oraFrame, ok := oracle[sum.N]; !ok {
+				t.Errorf("oracle.fibc missing N=%d", sum.N)
+			} else if oraFrame.SHA256 != sum.SHA256 {
+				t.Errorf("N=%d FibCPUGPU %s SHA256 (%x) != oracle.fibc (%x)", sum.N, name, sum.SHA256, oraFrame.SHA256)
+			}
+			if refRaw, rErr := os.ReadFile(filepath.Join(env.FibGPUDir, "contracts", name)); rErr == nil {
+				if !bytes.Equal(raw, refRaw) {
+					t.Errorf("FibCPUGPU/%s diverges byte-for-byte from FibGPU/%s", name, name)
+				}
 			}
 		}
 	})

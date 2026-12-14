@@ -26,8 +26,8 @@ func TestMain(m *testing.M) {
 
 // TestHighValueParity validates exact byte-for-byte FIBC v1 SHA-256 parity,
 // bitlen bounds, Low64 consistency, 8-prime modular residues, O(1) scientific
-// notation parity, and cross-module FibCPU->FibGPU verification across the
-// 1M, 10M, 100M, 1B, and 10B tiers strictly in O(1) RAM and 0 CU.
+// notation parity, and cross-module FibCPU->FibGPU/FibCPUGPU verification across the
+// 1M, 10M, 100M, 1B, 10B, 50B, and 100B tiers strictly in O(1) RAM and 0 CU.
 func TestHighValueParity(t *testing.T) {
 	env := getEnv(t)
 	curTier := runner.CurrentTier()
@@ -89,10 +89,11 @@ func TestHighValueParity(t *testing.T) {
 				sciChecks []runner.TargetID
 			)
 
-			// Build list of non-GPU targets to verify explicit O(1) sci (P=7).
+			// Build list of targets requiring explicit ComputeSci(P=7).
+			// FibGPU and fibcpugpu:cuda already return Sci in ComputeFIBC.
 			if len(spec.SciTargets) > 0 {
 				for _, info := range participating {
-					if info.Approach != runner.ApproachFibGPU && containsTarget(spec.SciTargets, info.ID) {
+					if info.Approach != runner.ApproachFibGPU && info.ID != runner.FibCPUGPUCUDA && containsTarget(spec.SciTargets, info.ID) {
 						sciChecks = append(sciChecks, info.ID)
 					}
 				}
@@ -179,14 +180,14 @@ func TestHighValueParity(t *testing.T) {
 							t.Fatalf("%s max_roe = %.6f out of safe bounds [0, %.2f)", info.ID, *res.MaxROE, maxCuFFTRoe)
 						}
 						statusNote = fmt.Sprintf("PASS (roe=%.4f)", *res.MaxROE)
-					case runner.FibGPUFlint, runner.FibGPUCudaNTT:
+					case runner.FibGPUFlint, runner.FibGPUCudaNTT, runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA:
 						if res.MaxROE != nil {
 							t.Fatalf("%s expected max_roe=nil for exact integer engine, got %v", info.ID, *res.MaxROE)
 						}
 					}
 
 					sciVal := res.Sci
-					if info.Approach == runner.ApproachFibGPU {
+					if info.Approach == runner.ApproachFibGPU || info.ID == runner.FibCPUGPUCUDA {
 						if sciVal != spec.Sci7 {
 							t.Fatalf("%s sci(P=7) = %q, want %q", info.ID, sciVal, spec.Sci7)
 						}
@@ -475,4 +476,64 @@ func TestHighValueVRAMGuard10B(t *testing.T) {
 	}
 	reportRec.Record(row)
 	t.Logf("VRAM guard verified in %.2f ms (exit=%d): %s", row.DurationMS, res.ExitCode, stderrStr)
+}
+
+// TestHighValueUltraStreamParity1B validates bit-exact 3-hash digest parity
+// between fibcpugpu:cpu and fibcpugpu:cuda over stream 0..1B (1,000,000,001 terms)
+// in O(1) memory and 0 CU under FIB_TEST_TIER=ultra.
+func TestHighValueUltraStreamParity1B(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 0..1B stream parity in -short mode")
+	}
+	if !runner.TierAtLeast(runner.TierUltra) {
+		t.Skipf("skipping 0..1B stream parity: requires FIB_TEST_TIER=ultra (current=%s)", runner.CurrentTier())
+	}
+
+	env := getEnv(t)
+	for _, id := range []runner.TargetID{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA} {
+		info, ok := env.Target(id)
+		if !ok || !info.Available {
+			reason := "unknown target"
+			if ok {
+				reason = info.SkipReason
+			}
+			t.Skipf("skipping 0..1B stream parity: %s unavailable (%s)", id, reason)
+		}
+	}
+
+	const startN uint64 = 0
+	const endN uint64 = 1_000_000_000
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	cpuRes, err := env.ComputeStreamDigest(ctx, runner.FibCPUGPUCPU, startN, endN, 0)
+	if err != nil {
+		t.Fatalf("ComputeStreamDigest(fibcpugpu:cpu, 0..1B): %v", err)
+	}
+	cudaRes, err := env.ComputeStreamDigest(ctx, runner.FibCPUGPUCUDA, startN, endN, 0)
+	if err != nil {
+		t.Fatalf("ComputeStreamDigest(fibcpugpu:cuda, 0..1B): %v", err)
+	}
+
+	if cpuRes.Xor64 != cudaRes.Xor64 || cpuRes.Sum64 != cudaRes.Sum64 || cpuRes.IndexedMixXor64 != cudaRes.IndexedMixXor64 {
+		t.Fatalf("stream 0..1B 3-hash parity mismatch: cpu=(%s/%s/%s) != cuda=(%s/%s/%s)",
+			cpuRes.Xor64, cpuRes.Sum64, cpuRes.IndexedMixXor64,
+			cudaRes.Xor64, cudaRes.Sum64, cudaRes.IndexedMixXor64)
+	}
+
+	var rows []runner.ReportRow
+	for _, res := range []runner.StreamDigestResult{cpuRes, cudaRes} {
+		row := runner.ReportRow{
+			Test:         "TestHighValueUltraStreamParity1B",
+			Target:       string(res.Target),
+			N:            endN,
+			SHA256Prefix: shaPrefix12(res.IndexedMixXor64),
+			DurationMS:   float64(res.Duration.Microseconds()) / 1000.0,
+			Status:       fmt.Sprintf("PASS (xor=%s sum=%s mix=%s)", res.Xor64, res.Sum64, res.IndexedMixXor64),
+		}
+		reportRec.Record(row)
+		rows = append(rows, row)
+	}
+	logSummaryTable(t, "Ultra Stream 0..1B 3-Hash Parity (CPU == CUDA)", rows)
 }

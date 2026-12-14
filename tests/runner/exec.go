@@ -28,7 +28,7 @@ const (
 	maxRawCaptureBytes     = 16 * 1024 * 1024
 )
 
-// ErrColabForbidden is returned if any caller attempts to invoke FibGPU against Colab (0-CU guard).
+// ErrColabForbidden is returned if any caller attempts to invoke FibGPU or FibCPUGPU against Colab (0-CU guard).
 var ErrColabForbidden = errors.New("runner: Colab execution is forbidden in consolidated tests (strict 0-CU guard)")
 
 // ComputeResult holds the unified verification and timing output of ComputeFIBC.
@@ -76,6 +76,22 @@ type RawResult struct {
 	Duration time.Duration
 }
 
+// StreamDigestResult holds the O(1)-memory 3-hash digest output from `fibcpugpu stream --format digest --json`.
+type StreamDigestResult struct {
+	Target             TargetID
+	Engine             string
+	Start              uint64
+	End                uint64
+	Count              uint64
+	Xor64              string
+	Sum64              string
+	IndexedMixXor64    string
+	FallbackBF512Count uint64
+	ComputeMS          float64
+	WallMS             float64
+	Duration           time.Duration
+}
+
 type fibgpuRunJSON struct {
 	SchemaVersion        int      `json:"schema_version"`
 	N                    uint64   `json:"n"`
@@ -95,6 +111,67 @@ type fibgpuRunJSON struct {
 	VerifyMS             float64  `json:"verify_ms"`
 	WallMS               float64  `json:"wall_ms"`
 	CUDelta              float64  `json:"cu_delta"`
+}
+
+type fibcpugpuCalcJSON struct {
+	SchemaVersion        int              `json:"schema_version"`
+	Command              string           `json:"command"`
+	N                    uint64           `json:"n"`
+	Engine               string           `json:"engine"`
+	MemoryMode           string           `json:"memory_mode"`
+	VRAMTier             string           `json:"vram_tier"`
+	Bitlen               uint64           `json:"bitlen"`
+	NumLimbs             uint64           `json:"num_limbs"`
+	SHA256               string           `json:"sha256"`
+	Sci                  string           `json:"sci"`
+	Verified             bool             `json:"verified"`
+	ChallengePrimesCount int              `json:"challenge_primes_count"`
+	CassiniOK            bool             `json:"cassini_ok"`
+	StepCheckOK          bool             `json:"step_check_ok"`
+	TailZeroOK           bool             `json:"tail_zero_ok"`
+	OutputPath           string           `json:"output_path"`
+	ComputeMS            float64          `json:"compute_ms"`
+	VerifyMS             float64          `json:"verify_ms"`
+	WallMS               float64          `json:"wall_ms"`
+	Colab                *json.RawMessage `json:"colab"`
+}
+
+type fibcpugpuVerifyJSON struct {
+	SchemaVersion        int     `json:"schema_version"`
+	Command              string  `json:"command"`
+	File                 string  `json:"file"`
+	Format               string  `json:"format"`
+	FrameCount           int     `json:"frame_count"`
+	Verified             bool    `json:"verified"`
+	ChallengePrimesCount int     `json:"challenge_primes_count"`
+	FibCPUCrossCheck     *bool   `json:"fibcpu_cross_check"`
+	ParityOK             *bool   `json:"parity_ok"`
+	VerifyMS             float64 `json:"verify_ms"`
+	Items                []struct {
+		N      uint64 `json:"n"`
+		Bitlen uint64 `json:"bitlen"`
+		SHA256 string `json:"sha256"`
+		Sci    string `json:"sci"`
+	} `json:"items"`
+}
+
+type fibcpugpuStreamJSON struct {
+	SchemaVersion int    `json:"schema_version"`
+	Command       string `json:"command"`
+	Engine        string `json:"engine"`
+	Start         uint64 `json:"start"`
+	End           uint64 `json:"end"`
+	Format        string `json:"format"`
+	Count         uint64 `json:"count"`
+	Digest        *struct {
+		Xor64           string `json:"xor64"`
+		Sum64           string `json:"sum64"`
+		IndexedMixXor64 string `json:"indexed_mix_xor64"`
+	} `json:"digest"`
+	FallbackBF512Count uint64           `json:"fallback_bf512_count"`
+	ComputeMS          float64          `json:"compute_ms"`
+	WallMS             float64          `json:"wall_ms"`
+	Colab              *json.RawMessage `json:"colab"`
 }
 
 // ComputeFIBC computes F(n) on target id and validates the result.
@@ -127,6 +204,8 @@ func (e *Environment) ComputeFIBC(ctx context.Context, id TargetID, n uint64, pr
 		return e.computeFIBCSingleStream(ctx, id, n, primes, cmd)
 	case ApproachFibGPU:
 		return e.computeFIBCGPU(ctx, id, n, primes)
+	case ApproachFibCPUGPU:
+		return e.computeFIBCPUGPU(ctx, id, n, primes)
 	default:
 		return ComputeResult{}, fmt.Errorf("runner: unsupported approach %q for target %q", info.Approach, id)
 	}
@@ -295,6 +374,112 @@ func (e *Environment) computeFIBCGPU(ctx context.Context, id TargetID, n uint64,
 	return res, nil
 }
 
+func (e *Environment) computeFIBCPUGPU(ctx context.Context, id TargetID, n uint64, primes []uint64) (ComputeResult, error) {
+	engine, ok := fibCPUGPUEngine(id)
+	if !ok {
+		return ComputeResult{}, fmt.Errorf("runner: unknown FibCPUGPU target %q", id)
+	}
+	if id == FibCPUGPUCPU {
+		args := []string{
+			"calc",
+			"--target", "local",
+			"--engine", engine,
+			"--format", "bin",
+			"-q",
+		}
+		args = appendFibCPUGPUTimeoutArg(ctx, args)
+		args = append(args, strconv.FormatUint(n, 10))
+		cmd := exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+		return e.computeFIBCSingleStream(ctx, id, n, primes, cmd)
+	}
+
+	var tmpDir, exportPath string
+	format := "none"
+	if n <= fibgpuExportThresholdN {
+		var err error
+		tmpDir, err = os.MkdirTemp("", "fibcpugpu-export-*")
+		if err != nil {
+			return ComputeResult{}, fmt.Errorf("%s: create temp dir: %w", id, err)
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+		exportPath = filepath.Join(tmpDir, fmt.Sprintf("fib_%d.fibc", n))
+		format = "bin"
+	}
+
+	args := e.buildFibCPUGPUCalcArgs(ctx, engine, n, format, 7, exportPath, true)
+	cmd := exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+
+	var stdout bytes.Buffer
+	stderr := newLimitedBuffer(maxCapturedStderrBytes)
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+
+	start := time.Now()
+	runErr := cmd.Run()
+	elapsed := time.Since(start)
+	if runErr != nil {
+		return ComputeResult{}, formatProcessError(id, runErr, stderr.String(), nil)
+	}
+
+	calcRes, err := parseFibCPUGPUCalcJSON(stdout.Bytes())
+	if err != nil {
+		return ComputeResult{}, fmt.Errorf("%s: parse fibcpugpu JSON: %w (stdout=%q stderr=%q)", id, err, strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()))
+	}
+	if err := validateFibCPUGPUCalcResult(id, n, calcRes); err != nil {
+		return ComputeResult{}, err
+	}
+	shaBytes, err := decodeSHA256Hex(calcRes.SHA256)
+	if err != nil {
+		return ComputeResult{}, fmt.Errorf("%s: invalid sha256 %q: %w", id, calcRes.SHA256, err)
+	}
+
+	res := ComputeResult{
+		Target:    id,
+		N:         calcRes.N,
+		SHA256:    shaBytes,
+		SHA256Hex: strings.ToLower(calcRes.SHA256),
+		Bitlen:    calcRes.Bitlen,
+		NumLimbs:  calcRes.NumLimbs,
+		Sci:       calcRes.Sci,
+		Verified:  calcRes.Verified,
+		MaxROE:    nil,
+		Duration:  elapsed,
+		ComputeMS: calcRes.ComputeMS,
+		VerifyMS:  calcRes.VerifyMS,
+	}
+
+	if exportPath != "" {
+		f, err := os.Open(exportPath)
+		if err != nil {
+			return ComputeResult{}, fmt.Errorf("%s: open exported FIBC %s: %w", id, exportPath, err)
+		}
+		summary, parseErr := fibc.ValidateFrame(f, primes)
+		closeErr := f.Close()
+		if parseErr != nil {
+			return ComputeResult{}, fmt.Errorf("%s: validate exported FIBC %s: %w", id, exportPath, parseErr)
+		}
+		if closeErr != nil {
+			return ComputeResult{}, fmt.Errorf("%s: close exported FIBC %s: %w", id, exportPath, closeErr)
+		}
+		if summary.N != n || summary.Bitlen != calcRes.Bitlen || summary.NumLimbs != calcRes.NumLimbs || summary.SHA256 != shaBytes {
+			return ComputeResult{}, fmt.Errorf("%s: exported FIBC metadata disagrees with fibcpugpu JSON (file sha=%x bitlen=%d, json sha=%s bitlen=%d)",
+				id, summary.SHA256, summary.Bitlen, calcRes.SHA256, calcRes.Bitlen)
+		}
+		if len(primes) > 0 {
+			if err := fibc.VerifyResidues(n, primes, summary.Residues); err != nil {
+				return ComputeResult{}, fmt.Errorf("%s: exported FIBC residue mismatch for N=%d: %w", id, n, err)
+			}
+		}
+		sumCopy := summary
+		res.Low64 = summary.Low64
+		res.HasLow64 = true
+		res.Residues = summary.Residues
+		res.FrameSummary = &sumCopy
+	}
+
+	return res, nil
+}
+
 // ComputeFIBCFile computes F(n) on target id, writes a real FIBC v1 file to outPath,
 // and validates the file on disk with fibc.ValidateFrame.
 func (e *Environment) ComputeFIBCFile(ctx context.Context, id TargetID, n uint64, outPath string) (fibc.FrameSummary, time.Duration, error) {
@@ -368,6 +553,24 @@ func (e *Environment) ComputeFIBCFile(ctx context.Context, id TargetID, n uint64
 		if !gpuRes.Verified {
 			return fibc.FrameSummary{}, time.Since(start), fmt.Errorf("%s: fibgpu reported verified=false for N=%d", id, n)
 		}
+	case ApproachFibCPUGPU:
+		engine, _ := fibCPUGPUEngine(id)
+		args := e.buildFibCPUGPUCalcArgs(ctx, engine, n, "bin", 7, absOut, true)
+		cmd := exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+		var stdout bytes.Buffer
+		stderr := newLimitedBuffer(maxCapturedStderrBytes)
+		cmd.Stdout = &stdout
+		cmd.Stderr = stderr
+		if err := cmd.Run(); err != nil {
+			return fibc.FrameSummary{}, time.Since(start), formatProcessError(id, err, stderr.String(), nil)
+		}
+		calcRes, err := parseFibCPUGPUCalcJSON(stdout.Bytes())
+		if err != nil {
+			return fibc.FrameSummary{}, time.Since(start), fmt.Errorf("%s: parse fibcpugpu JSON: %w", id, err)
+		}
+		if err := validateFibCPUGPUCalcResult(id, n, calcRes); err != nil {
+			return fibc.FrameSummary{}, time.Since(start), err
+		}
 	default:
 		return fibc.FrameSummary{}, 0, fmt.Errorf("runner: unsupported approach %q", info.Approach)
 	}
@@ -433,6 +636,15 @@ func (e *Environment) ComputeSci(ctx context.Context, id TargetID, n uint64, pre
 		engine, _ := fibGPUEngine(id)
 		args := e.buildFibGPURunArgs(ctx, engine, n, precision, "")
 		cmd = e.buildFibGPUCmd(ctx, args...)
+	case ApproachFibCPUGPU:
+		engine, _ := fibCPUGPUEngine(id)
+		if id == FibCPUGPUCPU {
+			args := e.buildFibCPUGPUCalcArgs(ctx, engine, n, "sci", precision, "", false)
+			cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+		} else {
+			args := e.buildFibCPUGPUCalcArgs(ctx, engine, n, "none", precision, "", true)
+			cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+		}
 	default:
 		return "", 0, fmt.Errorf("runner: unsupported approach %q", info.Approach)
 	}
@@ -458,6 +670,16 @@ func (e *Environment) ComputeSci(ctx context.Context, id TargetID, n uint64, pre
 			return "", elapsed, fmt.Errorf("%s: fibgpu reported verified=false for N=%d", id, n)
 		}
 		return strings.TrimSpace(gpuRes.Sci), elapsed, nil
+	}
+	if id == FibCPUGPUCUDA {
+		calcRes, err := parseFibCPUGPUCalcJSON(stdout.Bytes())
+		if err != nil {
+			return "", elapsed, fmt.Errorf("%s: parse fibcpugpu JSON: %w", id, err)
+		}
+		if err := validateFibCPUGPUCalcResult(id, n, calcRes); err != nil {
+			return "", elapsed, err
+		}
+		return strings.TrimSpace(calcRes.Sci), elapsed, nil
 	}
 
 	return strings.TrimSpace(stdout.String()), elapsed, nil
@@ -494,6 +716,21 @@ func (e *Environment) ComputeListFIBC(ctx context.Context, id TargetID, spec str
 	case ApproachFibGPU:
 		engine, _ := fibGPUEngine(id)
 		cmd = e.buildFibGPUCmd(ctx, "list", "--target", "local", "--engine", engine, "--no-fibcpu", "--format", "bin", "-q", spec)
+	case ApproachFibCPUGPU:
+		engine, _ := fibCPUGPUEngine(id)
+		if strings.Contains(spec, "..") {
+			if id == FibCPUGPUCPU {
+				cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, "range", "--target", "local", "--engine", engine, "--format", "bin", "-q", spec)
+			} else {
+				csvSpec, expErr := expandRangeToCSV(spec, 4096)
+				if expErr != nil {
+					return fibc.StreamListSummary{}, 0, fmt.Errorf("%s: %w", id, expErr)
+				}
+				cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, "list", "--target", "local", "--engine", engine, "--format", "bin", "-q", csvSpec)
+			}
+		} else {
+			cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, "list", "--target", "local", "--engine", engine, "--format", "bin", "-q", spec)
+		}
 	default:
 		return fibc.StreamListSummary{}, 0, fmt.Errorf("runner: unsupported approach %q", info.Approach)
 	}
@@ -571,6 +808,159 @@ func (e *Environment) VerifyWithFibGPU(ctx context.Context, fibcPath string, pre
 	return res, nil
 }
 
+// VerifyWithFibCPUGPU invokes the host-native `fibcpugpu(.exe) verify --no-fibcpu --precision P --json -q <fibcPath>`.
+func (e *Environment) VerifyWithFibCPUGPU(ctx context.Context, fibcPath string, precision int) (VerifyResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !e.CanVerifyWithFibCPUGPU() {
+		return VerifyResult{}, errors.New("runner: native fibcpugpu binary not available for offline verify")
+	}
+	if precision == 0 {
+		precision = 7
+	}
+	if precision < 1 || precision > 34 {
+		return VerifyResult{}, fmt.Errorf("runner: precision must be in [1, 34], got %d", precision)
+	}
+
+	cmd := exec.CommandContext(
+		ctx,
+		e.FibCPUGPUBin,
+		"verify",
+		"--no-fibcpu",
+		"--precision", strconv.Itoa(precision),
+		"--json",
+		"-q",
+		fibcPath,
+	)
+	var stdout bytes.Buffer
+	stderr := newLimitedBuffer(maxCapturedStderrBytes)
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+
+	start := time.Now()
+	runErr := cmd.Run()
+	elapsed := time.Since(start)
+	if runErr != nil {
+		return VerifyResult{}, formatProcessError("fibcpugpu:verify", runErr, stderr.String(), nil)
+	}
+
+	var raw fibcpugpuVerifyJSON
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &raw); err != nil {
+		return VerifyResult{}, fmt.Errorf("fibcpugpu verify: parse JSON: %w (stdout=%q)", err, strings.TrimSpace(stdout.String()))
+	}
+	if raw.SchemaVersion != 1 || raw.Command != "verify" || raw.Format != "FIBC-v1" {
+		return VerifyResult{}, fmt.Errorf("fibcpugpu verify: unexpected schema/format (%d/%s/%s)", raw.SchemaVersion, raw.Command, raw.Format)
+	}
+	res := VerifyResult{
+		SchemaVersion:        raw.SchemaVersion,
+		File:                 raw.File,
+		Verified:             raw.Verified,
+		ChallengePrimesCount: raw.ChallengePrimesCount,
+		FibCPUCrossCheck:     raw.FibCPUCrossCheck,
+		ParityOK:             raw.ParityOK,
+		VerifyMS:             raw.VerifyMS,
+		Duration:             elapsed,
+	}
+	if len(raw.Items) > 0 {
+		last := raw.Items[len(raw.Items)-1]
+		res.N = last.N
+		res.Bitlen = last.Bitlen
+		if last.Bitlen > 0 {
+			res.NumLimbs = (last.Bitlen-1)/64 + 1
+		}
+		res.SHA256 = last.SHA256
+		res.Sci = last.Sci
+	}
+	return res, nil
+}
+
+// ComputeStreamDigest executes `fibcpugpu stream --target local --engine <cpu|cuda> --format digest --json`
+// over [startN..endN] in O(1) memory and 0 CU. Pass precision == 0 for mod 2^64 digest or precision in [1..34] for sci digest.
+func (e *Environment) ComputeStreamDigest(ctx context.Context, id TargetID, startN, endN uint64, precision int) (StreamDigestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	info, err := e.requireAvailable(id)
+	if err != nil {
+		return StreamDigestResult{}, err
+	}
+	if info.Approach != ApproachFibCPUGPU {
+		return StreamDigestResult{}, fmt.Errorf("runner: ComputeStreamDigest requires a FibCPUGPU target, got %q", id)
+	}
+	if startN > endN {
+		return StreamDigestResult{}, fmt.Errorf("runner: invalid stream range %d..%d", startN, endN)
+	}
+	if precision < 0 || precision > 34 {
+		return StreamDigestResult{}, fmt.Errorf("runner: precision must be 0 or in [1, 34], got %d", precision)
+	}
+	engine, ok := fibCPUGPUEngine(id)
+	if !ok {
+		return StreamDigestResult{}, fmt.Errorf("runner: unknown FibCPUGPU target %q", id)
+	}
+
+	args := []string{
+		"stream",
+		"--target", "local",
+		"--engine", engine,
+		"--format", "digest",
+	}
+	if precision > 0 {
+		args = append(args, "--precision", strconv.Itoa(precision))
+	} else {
+		args = append(args, "--modulus", "2^64")
+	}
+	args = appendFibCPUGPUTimeoutArg(ctx, args)
+	args = append(args, "--json", "-q", fmt.Sprintf("%d..%d", startN, endN))
+
+	cmd := exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
+	var stdout bytes.Buffer
+	stderr := newLimitedBuffer(maxCapturedStderrBytes)
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+
+	start := time.Now()
+	runErr := cmd.Run()
+	elapsed := time.Since(start)
+	if runErr != nil {
+		return StreamDigestResult{}, formatProcessError(id, runErr, stderr.String(), nil)
+	}
+
+	var parsed fibcpugpuStreamJSON
+	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &parsed); err != nil {
+		return StreamDigestResult{}, fmt.Errorf("%s: parse stream JSON: %w (stdout=%q)", id, err, strings.TrimSpace(stdout.String()))
+	}
+	if parsed.Colab != nil {
+		return StreamDigestResult{}, fmt.Errorf("%s: 0-CU guard violated: unexpected colab block in stream JSON", id)
+	}
+	if parsed.SchemaVersion != 1 || parsed.Command != "stream" || parsed.Format != "digest" {
+		return StreamDigestResult{}, fmt.Errorf("%s: unexpected stream JSON schema/command/format (%d/%s/%s)", id, parsed.SchemaVersion, parsed.Command, parsed.Format)
+	}
+	wantCount := endN - startN + 1
+	if parsed.Start != startN || parsed.End != endN || parsed.Count != wantCount {
+		return StreamDigestResult{}, fmt.Errorf("%s: stream range/count mismatch: got (%d..%d, count=%d), want (%d..%d, count=%d)",
+			id, parsed.Start, parsed.End, parsed.Count, startN, endN, wantCount)
+	}
+	if parsed.Digest == nil || len(parsed.Digest.Xor64) != 16 || len(parsed.Digest.Sum64) != 16 || len(parsed.Digest.IndexedMixXor64) != 16 {
+		return StreamDigestResult{}, fmt.Errorf("%s: incomplete 3-hash digest in stream JSON", id)
+	}
+
+	return StreamDigestResult{
+		Target:             id,
+		Engine:             parsed.Engine,
+		Start:              parsed.Start,
+		End:                parsed.End,
+		Count:              parsed.Count,
+		Xor64:              strings.ToLower(parsed.Digest.Xor64),
+		Sum64:              strings.ToLower(parsed.Digest.Sum64),
+		IndexedMixXor64:    strings.ToLower(parsed.Digest.IndexedMixXor64),
+		FallbackBF512Count: parsed.FallbackBF512Count,
+		ComputeMS:          parsed.ComputeMS,
+		WallMS:             parsed.WallMS,
+		Duration:           elapsed,
+	}, nil
+}
+
 // RunRaw executes the target binary with arbitrary arguments, returning stdout, stderr,
 // exit code, and duration. Non-zero child exit codes are returned in RawResult.ExitCode
 // with err == nil so callers can assert negative/error contracts directly.
@@ -599,6 +989,11 @@ func (e *Environment) RunRaw(ctx context.Context, id TargetID, args ...string) (
 			return RawResult{}, ErrColabForbidden
 		}
 		cmd = e.buildFibGPUCmd(ctx, args...)
+	case ApproachFibCPUGPU:
+		if hasForbiddenColabArgs(args) {
+			return RawResult{}, ErrColabForbidden
+		}
+		cmd = exec.CommandContext(ctx, e.FibCPUGPUBin, args...)
 	default:
 		return RawResult{}, fmt.Errorf("runner: unsupported approach %q", info.Approach)
 	}
@@ -730,14 +1125,120 @@ func (e *Environment) buildFibGPUCmd(ctx context.Context, args ...string) *exec.
 func hasForbiddenColabArgs(args []string) bool {
 	for i, arg := range args {
 		low := strings.ToLower(strings.TrimSpace(arg))
-		if low == "colab" || strings.HasPrefix(low, "--target=colab") || strings.HasPrefix(low, "--colab-config") {
+		if low == "colab" ||
+			strings.HasPrefix(low, "--target=colab") ||
+			strings.HasPrefix(low, "--target=hybrid") ||
+			strings.HasPrefix(low, "--colab-config") ||
+			strings.HasPrefix(low, "--colab-gpu") ||
+			strings.HasPrefix(low, "--colab-cpu-workers") ||
+			strings.HasPrefix(low, "--accelerator") ||
+			strings.HasPrefix(low, "--max-cu") ||
+			strings.HasPrefix(low, "--remote-build") ||
+			strings.HasPrefix(low, "--allow-wan-export") {
 			return true
 		}
-		if low == "--target" && i+1 < len(args) && strings.ToLower(strings.TrimSpace(args[i+1])) == "colab" {
-			return true
+		if low == "--target" && i+1 < len(args) {
+			next := strings.ToLower(strings.TrimSpace(args[i+1]))
+			if next == "colab" || next == "hybrid" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func (e *Environment) buildFibCPUGPUCalcArgs(ctx context.Context, engine string, n uint64, format string, precision int, outPath string, asJSON bool) []string {
+	args := []string{
+		"calc",
+		"--target", "local",
+		"--engine", engine,
+		"--format", format,
+		"--precision", strconv.Itoa(precision),
+	}
+	if outPath != "" {
+		args = append(args, "-o", outPath)
+	}
+	if asJSON {
+		args = append(args, "--json")
+	}
+	args = appendFibCPUGPUTimeoutArg(ctx, args)
+	args = append(args, "-q", strconv.FormatUint(n, 10))
+	return args
+}
+
+func appendFibCPUGPUTimeoutArg(ctx context.Context, args []string) []string {
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem > 15*time.Minute {
+			return append(args, "--timeout", rem.Truncate(time.Second).String())
+		}
+	}
+	return args
+}
+
+func parseFibCPUGPUCalcJSON(raw []byte) (fibcpugpuCalcJSON, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return fibcpugpuCalcJSON{}, errors.New("empty stdout")
+	}
+	var res fibcpugpuCalcJSON
+	if err := json.Unmarshal(trimmed, &res); err != nil {
+		return fibcpugpuCalcJSON{}, err
+	}
+	return res, nil
+}
+
+func validateFibCPUGPUCalcResult(id TargetID, n uint64, res fibcpugpuCalcJSON) error {
+	if res.Colab != nil {
+		return fmt.Errorf("%s: 0-CU guard violated: unexpected colab block in JSON", id)
+	}
+	if res.SchemaVersion != 1 || res.Command != "calc" {
+		return fmt.Errorf("%s: unexpected schema/command (%d/%q)", id, res.SchemaVersion, res.Command)
+	}
+	if res.N != n {
+		return fmt.Errorf("%s: JSON N mismatch: got %d, want %d", id, res.N, n)
+	}
+	if !res.Verified {
+		return fmt.Errorf("%s: fibcpugpu reported verified=false for N=%d", id, n)
+	}
+	if res.ChallengePrimesCount < 8 {
+		return fmt.Errorf("%s: challenge_primes_count=%d, want >= 8", id, res.ChallengePrimesCount)
+	}
+	if !res.CassiniOK || !res.StepCheckOK || !res.TailZeroOK {
+		return fmt.Errorf("%s: invariant flags failed (cassini=%v step=%v tail_zero=%v)",
+			id, res.CassiniOK, res.StepCheckOK, res.TailZeroOK)
+	}
+	return nil
+}
+
+func expandRangeToCSV(spec string, maxTerms uint64) (string, error) {
+	parts := strings.Split(spec, "..")
+	if len(parts) != 2 {
+		return "", fmt.Errorf("invalid range spec %q", spec)
+	}
+	start, err := strconv.ParseUint(strings.TrimSpace(parts[0]), 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("invalid range start in %q: %w", spec, err)
+	}
+	end, err := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("invalid range end in %q: %w", spec, err)
+	}
+	if start > end {
+		return "", fmt.Errorf("invalid range %q: start > end", spec)
+	}
+	count := end - start + 1
+	if count > maxTerms {
+		return "", fmt.Errorf("range %q exceeds %d terms for CSV list expansion", spec, maxTerms)
+	}
+	var b strings.Builder
+	for i := uint64(0); i < count; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatUint(start+i, 10))
+	}
+	return b.String(), nil
 }
 
 func parseFibGPURunJSON(raw []byte) (fibgpuRunJSON, error) {

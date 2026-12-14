@@ -17,10 +17,13 @@ const (
 	TierStandard Tier = "standard"
 	TierHigh     Tier = "high"
 	TierExtreme  Tier = "extreme"
+	TierUltra    Tier = "ultra"
 )
 
 func tierRank(t Tier) int {
 	switch t {
+	case TierUltra:
+		return 4
 	case TierExtreme:
 		return 3
 	case TierHigh:
@@ -38,6 +41,8 @@ func ParseTier(raw string) Tier {
 		return TierHigh
 	case string(TierExtreme):
 		return TierExtreme
+	case string(TierUltra):
+		return TierUltra
 	default:
 		return TierStandard
 	}

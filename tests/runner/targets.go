@@ -1,6 +1,6 @@
 package runner
 
-// TargetID uniquely identifies an execution target across the three monorepo approaches.
+// TargetID uniquely identifies an execution target across the four monorepo approaches.
 type TargetID string
 
 const (
@@ -20,19 +20,24 @@ const (
 	FibGPUFlint     TargetID = "fibgpu:cpu-flint"
 	FibGPUCudaNTT   TargetID = "fibgpu:cuda-ntt"
 	FibGPUCudaCuFFT TargetID = "fibgpu:cuda-cufft"
+
+	// FibCPUGPU local targets (0 CU; never Colab).
+	FibCPUGPUCPU  TargetID = "fibcpugpu:cpu"
+	FibCPUGPUCUDA TargetID = "fibcpugpu:cuda"
 )
 
-// Approach names matching the three top-level directories in the monorepo.
+// Approach names matching the four top-level engine directories in the monorepo.
 const (
 	ApproachFibCPU        = "FibCPU"
 	ApproachFibPolyglotte = "FibPolyglotte"
 	ApproachFibGPU        = "FibGPU"
+	ApproachFibCPUGPU     = "FibCPUGPU"
 )
 
 // TargetInfo describes static capabilities and discovered runtime availability for a target.
 type TargetInfo struct {
 	ID                    TargetID
-	Approach              string // "FibCPU" | "FibPolyglotte" | "FibGPU"
+	Approach              string // "FibCPU" | "FibPolyglotte" | "FibGPU" | "FibCPUGPU"
 	Available             bool
 	SkipReason            string
 	MaxSingleN            uint64
@@ -53,6 +58,8 @@ var orderedTargets = []TargetID{
 	FibGPUFlint,
 	FibGPUCudaNTT,
 	FibGPUCudaCuFFT,
+	FibCPUGPUCPU,
+	FibCPUGPUCUDA,
 }
 
 // AllTargets returns a fresh slice of all registered targets in canonical order.
@@ -165,6 +172,24 @@ func DefaultTargetInfo(id TargetID) (TargetInfo, bool) {
 			SupportsSci:           true,
 			SupportsRawFIBCStdout: false,
 		}, true
+	case FibCPUGPUCPU:
+		return TargetInfo{
+			ID:                    FibCPUGPUCPU,
+			Approach:              ApproachFibCPUGPU,
+			MaxSingleN:            10_000_000_000,
+			SupportsList:          true,
+			SupportsSci:           true,
+			SupportsRawFIBCStdout: true,
+		}, true
+	case FibCPUGPUCUDA:
+		return TargetInfo{
+			ID:                    FibCPUGPUCUDA,
+			Approach:              ApproachFibCPUGPU,
+			MaxSingleN:            100_000_000_000,
+			SupportsList:          true,
+			SupportsSci:           true,
+			SupportsRawFIBCStdout: false,
+		}, true
 	default:
 		return TargetInfo{}, false
 	}
@@ -193,6 +218,17 @@ func fibGPUEngine(id TargetID) (string, bool) {
 		return "cuda-ntt", true
 	case FibGPUCudaCuFFT:
 		return "cuda-cufft", true
+	default:
+		return "", false
+	}
+}
+
+func fibCPUGPUEngine(id TargetID) (string, bool) {
+	switch id {
+	case FibCPUGPUCPU:
+		return "cpu", true
+	case FibCPUGPUCUDA:
+		return "cuda", true
 	default:
 		return "", false
 	}

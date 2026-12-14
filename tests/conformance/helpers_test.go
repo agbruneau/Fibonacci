@@ -74,7 +74,7 @@ func requireTarget(t *testing.T, env *runner.Environment, id runner.TargetID) ru
 }
 
 func isCUDATarget(id runner.TargetID) bool {
-	return id == runner.FibGPUCudaNTT || id == runner.FibGPUCudaCuFFT
+	return id == runner.FibGPUCudaNTT || id == runner.FibGPUCudaCuFFT || id == runner.FibCPUGPUCUDA
 }
 
 func computeFIBCSafe(ctx context.Context, env *runner.Environment, id runner.TargetID, n uint64, primes []uint64) (runner.ComputeResult, error) {

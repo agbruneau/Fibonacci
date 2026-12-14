@@ -15,11 +15,11 @@ usage() {
     cat <<'EOF'
 Usage: test-consolidated.sh [OPTIONS]
 
-Exécute la suite de tests consolidée (tests/) pour FibCPU, FibPolyglotte et FibGPU.
+Exécute la suite de tests consolidée (tests/) pour FibCPU, FibPolyglotte, FibGPU et FibCPUGPU.
 Garantie stricte 0 CU : 100 % local, aucun appel Google Colab.
 
 Options :
-  --tier <standard|high|extreme>  Palier hautes valeurs (défaut : standard)
+  --tier <standard|high|extreme|ultra>  Palier hautes valeurs (défaut : standard)
   --package <pkg>                 Paquet Go dans tests/ (défaut : ./...)
   --short                         Passe -short à go test
   --no-build                      Définit FIB_AUTO_BUILD=0 (réutilise les binaires existants)
@@ -91,8 +91,9 @@ case "${TIER}" in
     standard) TIMEOUT="5m" ;;
     high)     TIMEOUT="15m" ;;
     extreme)  TIMEOUT="30m" ;;
+    ultra)    TIMEOUT="45m" ;;
     *)
-        echo "ERREUR : palier invalide '${TIER}' (attendu : standard, high ou extreme)." >&2
+        echo "ERREUR : palier invalide '${TIER}' (attendu : standard, high, extreme ou ultra)." >&2
         exit 2
         ;;
 esac
@@ -183,7 +184,7 @@ if [ "${SHORT_FLAG}" -eq 1 ]; then
 fi
 
 printf '%s\n' '========================================================================'
-printf ' Suite de tests consolidée Fibonacci (FibCPU / FibPolyglotte / FibGPU)\n'
+printf ' Suite de tests consolidée Fibonacci (FibCPU / FibPolyglotte / FibGPU / FibCPUGPU)\n'
 printf '%s\n' '------------------------------------------------------------------------'
 printf ' Garantie 0 CU   : exécution 100 %% locale (aucun appel Google Colab)\n'
 printf ' Palier (tier)   : %s (timeout %s)\n' "${TIER}" "${TIMEOUT}"

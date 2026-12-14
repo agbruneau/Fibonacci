@@ -20,15 +20,17 @@ var buildMu sync.Mutex
 type Environment struct {
 	Root string
 
-	FibCPUDir  string
-	FibPolyDir string
-	FibGPUDir  string
+	FibCPUDir    string
+	FibPolyDir   string
+	FibGPUDir    string
+	FibCPUGPUDir string
 
 	FibCPUBin    string
 	PolyGoBin    string
 	PolyRustBin  string
 	PolyTSCli    string
 	PolyPyScript string
+	FibCPUGPUBin string
 
 	NodeBin   string
 	PythonBin string
@@ -99,6 +101,11 @@ func (e *Environment) CanVerifyWithFibGPU() bool {
 	return e != nil && e.FibGPUNativeBin != ""
 }
 
+// CanVerifyWithFibCPUGPU reports whether the host-native fibcpugpu binary is available for `verify`.
+func (e *Environment) CanVerifyWithFibCPUGPU() bool {
+	return e != nil && e.FibCPUGPUBin != ""
+}
+
 // Discover locates the monorepo root, checks binary freshness (auto-building stale or
 // missing binaries unless FIB_AUTO_BUILD=0), and probes local WSL2/CUDA capabilities
 // strictly at 0 CU (never touching Colab).
@@ -114,11 +121,12 @@ func Discover(ctx context.Context) (*Environment, error) {
 	autoBuild := strings.TrimSpace(os.Getenv("FIB_AUTO_BUILD")) != "0"
 
 	env := &Environment{
-		Root:       root,
-		FibCPUDir:  filepath.Join(root, "FibCPU"),
-		FibPolyDir: filepath.Join(root, "FibPolyglotte"),
-		FibGPUDir:  filepath.Join(root, "FibGPU"),
-		Targets:    make(map[TargetID]TargetInfo, len(orderedTargets)),
+		Root:         root,
+		FibCPUDir:    filepath.Join(root, "FibCPU"),
+		FibPolyDir:   filepath.Join(root, "FibPolyglotte"),
+		FibGPUDir:    filepath.Join(root, "FibGPU"),
+		FibCPUGPUDir: filepath.Join(root, "FibCPUGPU"),
+		Targets:      make(map[TargetID]TargetInfo, len(orderedTargets)),
 	}
 	for _, id := range orderedTargets {
 		info, _ := DefaultTargetInfo(id)
@@ -131,6 +139,7 @@ func Discover(ctx context.Context) (*Environment, error) {
 	discoverFibCPU(ctx, env, autoBuild)
 	discoverFibPolyglotte(ctx, env, autoBuild)
 	discoverFibGPU(ctx, env, autoBuild)
+	discoverFibCPUGPU(ctx, env, autoBuild)
 
 	return env, nil
 }
@@ -440,6 +449,102 @@ func discoverFibGPUDirectLinux(ctx context.Context, env *Environment) {
 
 	setAvailable(env, FibGPUCudaNTT)
 	setAvailable(env, FibGPUCudaCuFFT)
+}
+
+func discoverFibCPUGPU(ctx context.Context, env *Environment, autoBuild bool) {
+	if !dirExists(env.FibCPUGPUDir) {
+		reason := "FibCPUGPU directory not found"
+		setUnavailable(env, FibCPUGPUCPU, reason)
+		setUnavailable(env, FibCPUGPUCUDA, reason)
+		return
+	}
+
+	binName := "fibcpugpu"
+	cpuWorkerName := "fibcpugpu-cpu"
+	if runtime.GOOS == "windows" {
+		binName = "fibcpugpu.exe"
+		cpuWorkerName = "fibcpugpu-cpu.exe"
+	}
+
+	binPath := filepath.Join(env.FibCPUGPUDir, "build", binName)
+	needBuild := !fileExists(binPath)
+	if !needBuild {
+		if stale, err := isStaleAgainstSources(binPath, env.FibCPUGPUDir, isGoSourceFile); err == nil && stale {
+			needBuild = true
+		}
+	}
+
+	var buildErr error
+	if needBuild && autoBuild {
+		_ = os.MkdirAll(filepath.Join(env.FibCPUGPUDir, "build"), 0o755)
+		buildErr = runBuildCmd(ctx, env.FibCPUGPUDir, "go", "build", "-trimpath", "-o", filepath.Join("build", binName), "./cmd/fibcpugpu")
+	}
+	if buildErr != nil {
+		reason := fmt.Sprintf("FibCPUGPU rebuild failed: %v", buildErr)
+		setUnavailable(env, FibCPUGPUCPU, reason)
+		setUnavailable(env, FibCPUGPUCUDA, reason)
+		return
+	}
+	if !fileExists(binPath) {
+		reason := fmt.Sprintf("missing %s (FIB_AUTO_BUILD=0)", binPath)
+		setUnavailable(env, FibCPUGPUCPU, reason)
+		setUnavailable(env, FibCPUGPUCUDA, reason)
+		return
+	}
+	env.FibCPUGPUBin = binPath
+
+	cpuWorkerBin := filepath.Join(env.FibCPUGPUDir, "build", cpuWorkerName)
+	if isExecutableFile(cpuWorkerBin) {
+		setAvailable(env, FibCPUGPUCPU)
+	} else {
+		setUnavailable(env, FibCPUGPUCPU, fmt.Sprintf("missing executable %s", cpuWorkerBin))
+	}
+
+	cudaWorkerBin := filepath.Join(env.FibCPUGPUDir, "build", "fibcpugpu-cuda")
+	if runtime.GOOS == "windows" {
+		discoverFibCPUGPUCUDAWSL(ctx, env, cudaWorkerBin)
+		return
+	}
+	if !isExecutableFile(cudaWorkerBin) {
+		setUnavailable(env, FibCPUGPUCUDA, fmt.Sprintf("missing executable %s", cudaWorkerBin))
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(probeCtx, "nvidia-smi", "-L").Run(); err != nil {
+		setUnavailable(env, FibCPUGPUCUDA, "no CUDA GPU visible via nvidia-smi")
+		return
+	}
+	setAvailable(env, FibCPUGPUCUDA)
+}
+
+func discoverFibCPUGPUCUDAWSL(ctx context.Context, env *Environment, hostCUDAPath string) {
+	if _, err := exec.LookPath("wsl"); err != nil {
+		setUnavailable(env, FibCPUGPUCUDA, "wsl not found on PATH")
+		return
+	}
+	wslCUDA := ToWSLPath(hostCUDAPath)
+	probeScript := fmt.Sprintf(
+		"test -x %s && echo CUDA_BIN=1 || echo CUDA_BIN=0; "+
+			"(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1) && echo NVIDIA=1 || echo NVIDIA=0",
+		shellSingleQuote(wslCUDA),
+	)
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(probeCtx, "wsl", "-e", "bash", "-lc", probeScript).Output()
+	if err != nil {
+		setUnavailable(env, FibCPUGPUCUDA, fmt.Sprintf("WSL2 probe failed: %v", err))
+		return
+	}
+	flags := parseProbeKeyValues(string(out))
+	switch {
+	case !flags["CUDA_BIN"]:
+		setUnavailable(env, FibCPUGPUCUDA, "missing executable WSL2 FibCPUGPU/build/fibcpugpu-cuda")
+	case !flags["NVIDIA"]:
+		setUnavailable(env, FibCPUGPUCUDA, "no CUDA GPU visible via nvidia-smi in WSL2")
+	default:
+		setAvailable(env, FibCPUGPUCUDA)
+	}
 }
 
 func parseProbeKeyValues(s string) map[string]bool {

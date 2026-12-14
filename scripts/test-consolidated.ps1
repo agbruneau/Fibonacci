@@ -1,12 +1,12 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    Runs the consolidated test suite for the Fibonacci monorepo (FibCPU, FibPolyglotte, FibGPU).
+    Runs the consolidated test suite for the Fibonacci monorepo (FibCPU, FibPolyglotte, FibGPU, FibCPUGPU).
 .DESCRIPTION
     Executes the local Go tests/ module only (strict 0 CU guarantee, no Google Colab calls).
     Compatible with Windows PowerShell 5.1 and PowerShell 7+. Pure 7-bit ASCII.
 .PARAMETER Tier
-    High-value test tier: standard (default), high, or extreme.
+    High-value test tier: standard (default), high, extreme, or ultra.
 .PARAMETER Package
     Go package pattern to execute inside tests/ (default: ./...).
 .PARAMETER Short
@@ -20,7 +20,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('standard', 'high', 'extreme')]
+    [ValidateSet('standard', 'high', 'extreme', 'ultra')]
     [string]$Tier = 'standard',
 
     [string]$Package = './...',
@@ -61,6 +61,7 @@ switch ($Tier) {
     'standard' { $Timeout = '5m' }
     'high'     { $Timeout = '15m' }
     'extreme'  { $Timeout = '30m' }
+    'ultra'    { $Timeout = '45m' }
     default    { $Timeout = '5m' }
 }
 
@@ -106,7 +107,7 @@ try {
     $shortDisplay = if ($Short) { 'yes (-short)' } else { 'no' }
 
     Write-Host "========================================================================" -ForegroundColor Cyan
-    Write-Host " Fibonacci Consolidated Test Suite (FibCPU / FibPolyglotte / FibGPU)" -ForegroundColor Cyan
+    Write-Host " Fibonacci Consolidated Test Suite (FibCPU/FibPolyglotte/FibGPU/FibCPUGPU)" -ForegroundColor Cyan
     Write-Host "------------------------------------------------------------------------" -ForegroundColor Cyan
     Write-Host " 0 CU Guarantee  : 100% local execution (no Google Colab calls)" -ForegroundColor Green
     Write-Host " Tier            : $Tier (timeout $Timeout)"

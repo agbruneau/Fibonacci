@@ -23,6 +23,7 @@ func pickApproachRepresentatives(env *runner.Environment) []runner.TargetID {
 		{runner.FibCPUFast, runner.FibCPUFFT, runner.FibCPUMatrix},
 		{runner.PolyRust, runner.PolyGo, runner.PolyTS, runner.PolyPy},
 		{runner.FibGPUFlint, runner.FibGPUCudaNTT, runner.FibGPUCudaCuFFT},
+		{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA},
 	}
 	var reps []runner.TargetID
 	for _, group := range candidates {
@@ -254,6 +255,70 @@ func runNativeFibGPUVerifyRaw(ctx context.Context, env *runner.Environment, path
 	return outBuf.Bytes(), errBuf.Bytes(), 0, nil
 }
 
+func TestCrossModuleVerifyWithFibCPUGPU(t *testing.T) {
+	env := sharedEnv(t)
+	if !env.CanVerifyWithFibCPUGPU() {
+		t.Skip("native fibcpugpu binary unavailable for offline verify")
+	}
+
+	generators := []runner.TargetID{
+		runner.FibCPUFast,
+		runner.PolyGo,
+		runner.PolyRust,
+		runner.PolyTS,
+		runner.PolyPy,
+		runner.FibCPUGPUCPU,
+	}
+	values := []uint64{0, 94, 1000, 100000}
+
+	ctx := testContext(t, 2*time.Minute)
+	tmpDir := t.TempDir()
+
+	for _, n := range values {
+		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
+			var refSHA string
+			var refTarget runner.TargetID
+
+			for _, id := range generators {
+				t.Run(string(id), func(t *testing.T) {
+					requireTarget(t, env, id)
+					fileName := fmt.Sprintf("fibcpugpu_%s_n%d.fibc", strings.ReplaceAll(string(id), ":", "_"), n)
+					outPath := filepath.Join(tmpDir, fileName)
+
+					sum, _, err := env.ComputeFIBCFile(ctx, id, n, outPath)
+					if err != nil {
+						t.Fatalf("ComputeFIBCFile(%s, %d): %v", id, n, err)
+					}
+					vres, err := env.VerifyWithFibCPUGPU(ctx, outPath, 7)
+					if err != nil {
+						t.Fatalf("VerifyWithFibCPUGPU(%s, %d): %v", id, n, err)
+					}
+					if !vres.Verified {
+						t.Fatalf("VerifyWithFibCPUGPU(%s, %d) returned verified=false", id, n)
+					}
+					if vres.N != n {
+						t.Errorf("VerifyWithFibCPUGPU(%s, %d): N=%d, want %d", id, n, vres.N, n)
+					}
+					if vres.Bitlen != sum.Bitlen || vres.NumLimbs != sum.NumLimbs {
+						t.Errorf("VerifyWithFibCPUGPU(%s, %d): (bitlen=%d limbs=%d) != file (bitlen=%d limbs=%d)",
+							id, n, vres.Bitlen, vres.NumLimbs, sum.Bitlen, sum.NumLimbs)
+					}
+					fileSHA := hex.EncodeToString(sum.SHA256[:])
+					if strings.ToLower(vres.SHA256) != fileSHA {
+						t.Errorf("VerifyWithFibCPUGPU(%s, %d): SHA256=%s != file %s", id, n, vres.SHA256, fileSHA)
+					}
+					if refSHA == "" {
+						refSHA = fileSHA
+						refTarget = id
+					} else if fileSHA != refSHA {
+						t.Errorf("cross-generator SHA256 mismatch at N=%d: %s (%s) != %s (%s)", n, id, fileSHA, refTarget, refSHA)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestNegativeErrorContracts(t *testing.T) {
 	env := sharedEnv(t)
 	ctx := testContext(t, 2*time.Minute)
@@ -308,6 +373,22 @@ func TestNegativeErrorContracts(t *testing.T) {
 				}
 			}
 		})
+
+		t.Run("FibCPUGPU", func(t *testing.T) {
+			requireTarget(t, env, runner.FibCPUGPUCPU)
+			for _, bad := range []string{"-1", "abc", "1b", "+5"} {
+				res, err := env.RunRaw(ctx, runner.FibCPUGPUCPU, "calc", "--target", "local", "--engine", "cpu", bad)
+				if err != nil {
+					t.Fatalf("RunRaw FibCPUGPU %q: %v", bad, err)
+				}
+				if res.ExitCode != 2 {
+					t.Errorf("FibCPUGPU %q exit=%d, want 2 (stderr=%q)", bad, res.ExitCode, strings.TrimSpace(string(res.Stderr)))
+				}
+				if len(res.Stdout) != 0 {
+					t.Errorf("FibCPUGPU %q expected empty stdout, got %d bytes", bad, len(res.Stdout))
+				}
+			}
+		})
 	})
 
 	t.Run("InvalidPrecision", func(t *testing.T) {
@@ -357,6 +438,22 @@ func TestNegativeErrorContracts(t *testing.T) {
 				}
 				if len(res.Stdout) != 0 {
 					t.Errorf("FibGPU --precision %s expected empty stdout, got %d bytes", badP, len(res.Stdout))
+				}
+			}
+		})
+
+		t.Run("FibCPUGPU", func(t *testing.T) {
+			requireTarget(t, env, runner.FibCPUGPUCPU)
+			for _, badP := range []string{"0", "35"} {
+				res, err := env.RunRaw(ctx, runner.FibCPUGPUCPU, "calc", "--target", "local", "--engine", "cpu", "--format", "sci", "--precision", badP, "10")
+				if err != nil {
+					t.Fatalf("RunRaw FibCPUGPU --precision %s: %v", badP, err)
+				}
+				if res.ExitCode != 2 {
+					t.Errorf("FibCPUGPU --precision %s exit=%d, want 2 (stderr=%q)", badP, res.ExitCode, strings.TrimSpace(string(res.Stderr)))
+				}
+				if len(res.Stdout) != 0 {
+					t.Errorf("FibCPUGPU --precision %s expected empty stdout, got %d bytes", badP, len(res.Stdout))
 				}
 			}
 		})
@@ -425,40 +522,81 @@ func TestNegativeErrorContracts(t *testing.T) {
 
 				if !env.CanVerifyWithFibGPU() {
 					t.Log("skipping native fibgpu verify check (binary unavailable)")
-					return
+				} else {
+					corruptPath := filepath.Join(tmpDir, tc.name+".fibc")
+					if err := os.WriteFile(corruptPath, tc.data, 0o644); err != nil {
+						t.Fatalf("write %s: %v", corruptPath, err)
+					}
+					stdout, stderr, exitCode, runErr := runNativeFibGPUVerifyRaw(ctx, env, corruptPath)
+					if runErr != nil {
+						t.Fatalf("run native fibgpu verify (%s): %v", tc.name, runErr)
+					}
+					if exitCode != 3 {
+						t.Errorf("fibgpu verify (%s) exit=%d, want 3 (stdout=%q stderr=%q)",
+							tc.name, exitCode, strings.TrimSpace(string(stdout)), strings.TrimSpace(string(stderr)))
+					}
+					if len(stdout) != 0 {
+						t.Errorf("fibgpu verify (%s) expected empty stdout on exit 3, got %q", tc.name, string(stdout))
+					}
 				}
-				corruptPath := filepath.Join(tmpDir, tc.name+".fibc")
-				if err := os.WriteFile(corruptPath, tc.data, 0o644); err != nil {
-					t.Fatalf("write %s: %v", corruptPath, err)
-				}
-				stdout, stderr, exitCode, runErr := runNativeFibGPUVerifyRaw(ctx, env, corruptPath)
-				if runErr != nil {
-					t.Fatalf("run native fibgpu verify (%s): %v", tc.name, runErr)
-				}
-				if exitCode != 3 {
-					t.Errorf("fibgpu verify (%s) exit=%d, want 3 (stdout=%q stderr=%q)",
-						tc.name, exitCode, strings.TrimSpace(string(stdout)), strings.TrimSpace(string(stderr)))
-				}
-				if len(stdout) != 0 {
-					t.Errorf("fibgpu verify (%s) expected empty stdout on exit 3, got %q", tc.name, string(stdout))
+
+				if env.CanVerifyWithFibCPUGPU() {
+					corruptPath := filepath.Join(tmpDir, "cpugpu_"+tc.name+".fibc")
+					if err := os.WriteFile(corruptPath, tc.data, 0o644); err != nil {
+						t.Fatalf("write %s: %v", corruptPath, err)
+					}
+					cmd := exec.CommandContext(ctx, env.FibCPUGPUBin, "verify", "--no-fibcpu", "--json", "-q", corruptPath)
+					var outBuf, errBuf bytes.Buffer
+					cmd.Stdout = &outBuf
+					cmd.Stderr = &errBuf
+					runErr := cmd.Run()
+					exitCode := 0
+					if runErr != nil {
+						var exitErr *exec.ExitError
+						if errors.As(runErr, &exitErr) {
+							exitCode = exitErr.ExitCode()
+						} else {
+							t.Fatalf("run native fibcpugpu verify (%s): %v", tc.name, runErr)
+						}
+					}
+					if exitCode != 3 {
+						t.Errorf("fibcpugpu verify (%s) exit=%d, want 3 (stdout=%q stderr=%q)",
+							tc.name, exitCode, strings.TrimSpace(outBuf.String()), strings.TrimSpace(errBuf.String()))
+					}
+					if len(outBuf.Bytes()) != 0 {
+						t.Errorf("fibcpugpu verify (%s) expected empty stdout on exit 3, got %q", tc.name, outBuf.String())
+					}
 				}
 			})
 		}
 	})
 
 	t.Run("ZeroCUGuardRefusesColab", func(t *testing.T) {
-		requireTarget(t, env, runner.FibGPUFlint)
 		forbiddenCalls := [][]string{
 			{"colab", "status"},
 			{"colab", "usage"},
 			{"run", "--target", "colab", "10"},
 			{"run", "--target=colab", "10"},
+			{"calc", "--target", "hybrid", "10"},
+			{"calc", "--target=hybrid", "10"},
 			{"run", "--colab-config=/tmp/colab.json", "10"},
 		}
-		for _, args := range forbiddenCalls {
-			_, err := env.RunRaw(ctx, runner.FibGPUFlint, args...)
-			if !errors.Is(err, runner.ErrColabForbidden) {
-				t.Errorf("RunRaw(%v) err=%v, want runner.ErrColabForbidden", args, err)
+		if info, ok := env.Target(runner.FibGPUFlint); ok && info.Available {
+			for _, args := range forbiddenCalls {
+				_, err := env.RunRaw(ctx, runner.FibGPUFlint, args...)
+				if !errors.Is(err, runner.ErrColabForbidden) {
+					t.Errorf("RunRaw(FibGPUFlint, %v) err=%v, want runner.ErrColabForbidden", args, err)
+				}
+			}
+		}
+		for _, id := range []runner.TargetID{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA} {
+			if info, ok := env.Target(id); ok && info.Available {
+				for _, args := range forbiddenCalls {
+					_, err := env.RunRaw(ctx, id, args...)
+					if !errors.Is(err, runner.ErrColabForbidden) {
+						t.Errorf("RunRaw(%s, %v) err=%v, want runner.ErrColabForbidden", id, args, err)
+					}
+				}
 			}
 		}
 	})

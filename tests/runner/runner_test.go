@@ -50,6 +50,8 @@ func TestTierParsing(t *testing.T) {
 		{"  High ", TierHigh},
 		{"extreme", TierExtreme},
 		{"EXTREME", TierExtreme},
+		{"ultra", TierUltra},
+		{"ULTRA", TierUltra},
 		{"unknown", TierStandard},
 	}
 	for _, tc := range cases {
@@ -62,13 +64,18 @@ func TestTierParsing(t *testing.T) {
 	if got := CurrentTier(); got != TierHigh {
 		t.Fatalf("CurrentTier() = %q, want %q", got, TierHigh)
 	}
-	if !TierAtLeast(TierStandard) || !TierAtLeast(TierHigh) || TierAtLeast(TierExtreme) {
+	if !TierAtLeast(TierStandard) || !TierAtLeast(TierHigh) || TierAtLeast(TierExtreme) || TierAtLeast(TierUltra) {
 		t.Fatalf("TierAtLeast inconsistent for high tier")
 	}
 
 	t.Setenv("FIB_TEST_TIER", "extreme")
-	if !TierAtLeast(TierExtreme) {
-		t.Fatalf("TierAtLeast(TierExtreme) should be true for extreme tier")
+	if !TierAtLeast(TierExtreme) || TierAtLeast(TierUltra) {
+		t.Fatalf("TierAtLeast inconsistent for extreme tier")
+	}
+
+	t.Setenv("FIB_TEST_TIER", "ultra")
+	if CurrentTier() != TierUltra || !TierAtLeast(TierExtreme) || !TierAtLeast(TierUltra) {
+		t.Fatalf("TierAtLeast inconsistent for ultra tier")
 	}
 
 	t.Setenv("FIB_TEST_TIER", "")
@@ -79,8 +86,8 @@ func TestTierParsing(t *testing.T) {
 
 func TestTargetRegistryInvariants(t *testing.T) {
 	all := AllTargets()
-	if len(all) != 11 {
-		t.Fatalf("AllTargets() length = %d, want 11", len(all))
+	if len(all) != 13 {
+		t.Fatalf("AllTargets() length = %d, want 13", len(all))
 	}
 
 	seen := make(map[TargetID]bool, len(all))
@@ -100,7 +107,7 @@ func TestTargetRegistryInvariants(t *testing.T) {
 			t.Fatalf("target %q has MaxSingleN == 0", id)
 		}
 		switch info.Approach {
-		case ApproachFibCPU, ApproachFibPolyglotte, ApproachFibGPU:
+		case ApproachFibCPU, ApproachFibPolyglotte, ApproachFibGPU, ApproachFibCPUGPU:
 		default:
 			t.Fatalf("target %q has unexpected approach %q", id, info.Approach)
 		}
@@ -121,11 +128,22 @@ func TestTargetRegistryInvariants(t *testing.T) {
 	if cufft.SupportsList {
 		t.Errorf("fibgpu:cuda-cufft SupportsList must be false")
 	}
-	for _, id := range []TargetID{FibCPUFast, PolyGo, PolyRust, FibGPUFlint, FibGPUCudaNTT} {
+	for _, id := range []TargetID{FibCPUFast, PolyGo, PolyRust, FibGPUFlint, FibGPUCudaNTT, FibCPUGPUCPU} {
 		info, _ := DefaultTargetInfo(id)
 		if info.MaxSingleN != 10_000_000_000 {
 			t.Errorf("%s MaxSingleN = %d, want 10_000_000_000", id, info.MaxSingleN)
 		}
+	}
+	fcpu, _ := DefaultTargetInfo(FibCPUGPUCPU)
+	if !fcpu.SupportsRawFIBCStdout || !fcpu.SupportsList || !fcpu.SupportsSci {
+		t.Errorf("fibcpugpu:cpu capabilities mismatch: %+v", fcpu)
+	}
+	fcuda, _ := DefaultTargetInfo(FibCPUGPUCUDA)
+	if fcuda.MaxSingleN != 100_000_000_000 {
+		t.Errorf("fibcpugpu:cuda MaxSingleN = %d, want 100_000_000_000", fcuda.MaxSingleN)
+	}
+	if fcuda.SupportsRawFIBCStdout || !fcuda.SupportsList || !fcuda.SupportsSci {
+		t.Errorf("fibcpugpu:cuda capabilities mismatch: %+v", fcuda)
 	}
 }
 
@@ -134,7 +152,12 @@ func TestColabGuard(t *testing.T) {
 		{"colab", "status"},
 		{"run", "--target", "colab", "10"},
 		{"run", "--target=colab", "10"},
+		{"calc", "--target", "hybrid", "10"},
+		{"calc", "--target=hybrid", "10"},
 		{"run", "--colab-config=/tmp/x", "10"},
+		{"calc", "--accelerator=t4", "10"},
+		{"calc", "--colab-gpu", "t4", "10"},
+		{"calc", "--max-cu", "0.1", "10"},
 	}
 	for _, args := range forbidden {
 		if !hasForbiddenColabArgs(args) {
@@ -143,6 +166,7 @@ func TestColabGuard(t *testing.T) {
 	}
 	allowed := [][]string{
 		{"run", "--target", "local", "--engine", "cpu-flint", "--no-fibcpu", "10"},
+		{"calc", "--target", "local", "--engine", "cuda", "10"},
 		{"verify", "--no-fibcpu", "fib_94.fibc"},
 	}
 	for _, args := range allowed {
@@ -158,11 +182,28 @@ func TestColabGuard(t *testing.T) {
 				Approach:  ApproachFibGPU,
 				Available: true,
 			},
+			FibCPUGPUCPU: {
+				ID:        FibCPUGPUCPU,
+				Approach:  ApproachFibCPUGPU,
+				Available: true,
+			},
+			FibCPUGPUCUDA: {
+				ID:        FibCPUGPUCUDA,
+				Approach:  ApproachFibCPUGPU,
+				Available: true,
+			},
 		},
 	}
-	_, err := env.RunRaw(context.Background(), FibGPUFlint, "run", "--target", "colab", "10")
-	if !errors.Is(err, ErrColabForbidden) {
-		t.Fatalf("RunRaw colab error = %v, want ErrColabForbidden", err)
+	for _, id := range []TargetID{FibGPUFlint, FibCPUGPUCPU, FibCPUGPUCUDA} {
+		for _, args := range [][]string{
+			{"run", "--target", "colab", "10"},
+			{"calc", "--target=hybrid", "10"},
+		} {
+			_, err := env.RunRaw(context.Background(), id, args...)
+			if !errors.Is(err, ErrColabForbidden) {
+				t.Fatalf("RunRaw(%s, %v) error = %v, want ErrColabForbidden", id, args, err)
+			}
+		}
 	}
 }
 
@@ -234,7 +275,7 @@ func TestDiscoverAndSmokeN94(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Discover failed: %v", err)
 	}
-	t.Logf("Monorepo root: %s (native fibgpu verify=%v, wsl=%v)", env.Root, env.CanVerifyWithFibGPU(), env.UseWSLForFibGPU)
+	t.Logf("Monorepo root: %s (native fibgpu verify=%v, fibcpugpu verify=%v, wsl=%v)", env.Root, env.CanVerifyWithFibGPU(), env.CanVerifyWithFibCPUGPU(), env.UseWSLForFibGPU)
 
 	avail := env.AvailableTargets()
 	for _, id := range AllTargets() {
@@ -293,7 +334,7 @@ func TestDiscoverAndSmokeN94(t *testing.T) {
 	for _, info := range env.TargetsForList() {
 		// Run a quick 0..5 check on fast representatives so runner_test stays fast.
 		switch info.ID {
-		case FibCPUFast, PolyGo, FibGPUFlint, FibGPUCudaNTT:
+		case FibCPUFast, PolyGo, FibGPUFlint, FibGPUCudaNTT, FibCPUGPUCPU, FibCPUGPUCUDA:
 		default:
 			continue
 		}
@@ -326,6 +367,29 @@ func TestDiscoverAndSmokeN94(t *testing.T) {
 				vres, err := env.VerifyWithFibGPU(ctx, outFile, 7)
 				if err != nil {
 					t.Fatalf("VerifyWithFibGPU: %v", err)
+				}
+				if !vres.Verified || vres.N != smokeN || vres.Bitlen != wantBitlen || vres.Sci != wantSci7 {
+					t.Fatalf("unexpected VerifyResult: %+v", vres)
+				}
+				if hasRef && sum.SHA256 != refSHA {
+					t.Fatalf("file SHA256 %x != ref %x", sum.SHA256, refSHA)
+				}
+			})
+		}
+	}
+
+	// Smoke-test ComputeFIBCFile + offline VerifyWithFibCPUGPU.
+	if env.CanVerifyWithFibCPUGPU() {
+		if info, ok := env.Target(FibCPUFast); ok && info.Available {
+			t.Run("ComputeFIBCFile+VerifyWithFibCPUGPU", func(t *testing.T) {
+				outFile := filepath.Join(t.TempDir(), "fib_94.fibc")
+				sum, _, err := env.ComputeFIBCFile(ctx, FibCPUFast, smokeN, outFile)
+				if err != nil {
+					t.Fatalf("ComputeFIBCFile: %v", err)
+				}
+				vres, err := env.VerifyWithFibCPUGPU(ctx, outFile, 7)
+				if err != nil {
+					t.Fatalf("VerifyWithFibCPUGPU: %v", err)
 				}
 				if !vres.Verified || vres.N != smokeN || vres.Bitlen != wantBitlen || vres.Sci != wantSci7 {
 					t.Fatalf("unexpected VerifyResult: %+v", vres)

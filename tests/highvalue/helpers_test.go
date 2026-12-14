@@ -83,6 +83,7 @@ var highValueSpecs = []highValueSpec{
 			runner.PolyRust,
 			runner.FibGPUFlint,
 			runner.FibGPUCudaNTT,
+			runner.FibCPUGPUCPU,
 		},
 		Targets: runner.AllTargets(),
 		SciTargets: []runner.TargetID{
@@ -94,6 +95,7 @@ var highValueSpecs = []highValueSpec{
 			runner.PolyRust,
 			runner.PolyTS,
 			runner.PolyPy,
+			runner.FibCPUGPUCPU,
 		},
 		SciP15Targets: []runner.TargetID{
 			runner.FibCPUFast,
@@ -102,6 +104,8 @@ var highValueSpecs = []highValueSpec{
 			runner.FibGPUFlint,
 			runner.FibGPUCudaNTT,
 			runner.FibGPUCudaCuFFT,
+			runner.FibCPUGPUCPU,
+			runner.FibCPUGPUCUDA,
 		},
 		CrossVerifyFibGPU: true,
 		TargetTimeout:     2 * time.Minute,
@@ -122,6 +126,7 @@ var highValueSpecs = []highValueSpec{
 			runner.PolyRust,
 			runner.PolyTS,
 			runner.PolyPy,
+			runner.FibCPUGPUCPU,
 		},
 		CrossVerifyFibGPU: false,
 		TargetTimeout:     3 * time.Minute,
@@ -143,11 +148,14 @@ var highValueSpecs = []highValueSpec{
 			runner.FibGPUFlint,
 			runner.FibGPUCudaNTT,
 			runner.FibGPUCudaCuFFT,
+			runner.FibCPUGPUCPU,
+			runner.FibCPUGPUCUDA,
 		},
 		SciTargets: []runner.TargetID{
 			runner.FibCPUFast,
 			runner.PolyGo,
 			runner.PolyRust,
+			runner.FibCPUGPUCPU,
 		},
 		CrossVerifyFibGPU: true,
 		TargetTimeout:     5 * time.Minute,
@@ -172,10 +180,13 @@ var highValueSpecs = []highValueSpec{
 			runner.FibGPUFlint,
 			runner.FibGPUCudaNTT,
 			runner.FibGPUCudaCuFFT,
+			runner.FibCPUGPUCPU,
+			runner.FibCPUGPUCUDA,
 		},
 		SciTargets: []runner.TargetID{
 			runner.FibCPUFast,
 			runner.PolyRust,
+			runner.FibCPUGPUCPU,
 		},
 		CrossVerifyFibGPU: false,
 		TargetTimeout:     8 * time.Minute,
@@ -201,10 +212,13 @@ var highValueSpecs = []highValueSpec{
 			runner.PolyRust,
 			runner.FibGPUFlint,
 			runner.FibGPUCudaNTT,
+			runner.FibCPUGPUCPU,
+			runner.FibCPUGPUCUDA,
 		},
 		SciTargets: []runner.TargetID{
 			runner.FibCPUFast,
 			runner.PolyRust,
+			runner.FibCPUGPUCPU,
 		},
 		CrossVerifyFibGPU: false,
 		TargetTimeout:     15 * time.Minute,
@@ -215,6 +229,42 @@ var highValueSpecs = []highValueSpec{
 			{Target: runner.PolyPy, Reason: "post-ADR-0006 pure-Python int Karatsuba capped at MaxSingleN=10M"},
 			{Target: runner.FibCPUMatrix, Reason: "capped at MaxSingleN=10M"},
 			{Target: runner.FibCPUAll, Reason: "capped at MaxSingleN=10M"},
+		},
+	},
+	{
+		Name:        "50B",
+		N:           50_000_000_000,
+		ExactBitlen: 34_712_095_681,
+		Sci7:        "1.410755e+10449382012",
+		MinTier:     runner.TierUltra,
+		SkipInShort: true,
+		Targets: []runner.TargetID{
+			runner.FibCPUGPUCUDA,
+		},
+		TargetTimeout: 10 * time.Minute,
+		ExpectedSkips: []targetSkipNote{
+			{Target: runner.FibCPUGPUCPU, Reason: "MaxSingleN=10B (local 50B verified on fibcpugpu:cuda < 2 KiB)"},
+			{Target: runner.FibGPUCudaNTT, Reason: "max_supported_n=37.1B (< 50B)"},
+			{Target: runner.FibGPUFlint, Reason: "MaxSingleN=10B"},
+			{Target: runner.FibCPUFast, Reason: "MaxSingleN=10B"},
+		},
+	},
+	{
+		Name:        "100B",
+		N:           100_000_000_000,
+		ExactBitlen: 69_424_191_362,
+		Sci7:        "4.450291e+20898764024",
+		MinTier:     runner.TierUltra,
+		SkipInShort: true,
+		Targets: []runner.TargetID{
+			runner.FibCPUGPUCUDA,
+		},
+		TargetTimeout: 15 * time.Minute,
+		ExpectedSkips: []targetSkipNote{
+			{Target: runner.FibCPUGPUCPU, Reason: "MaxSingleN=10B (local 100B verified on fibcpugpu:cuda < 2 KiB)"},
+			{Target: runner.FibGPUCudaNTT, Reason: "max_supported_n=37.1B (< 100B)"},
+			{Target: runner.FibGPUFlint, Reason: "MaxSingleN=10B"},
+			{Target: runner.FibCPUFast, Reason: "MaxSingleN=10B"},
 		},
 	},
 }
@@ -351,6 +401,16 @@ func verifyFibCPUExportWithFibGPU(
 		if !vres15.Verified || vres15.Sci != spec.Sci15 {
 			t.Fatalf("VerifyWithFibGPU(P=15): verified=%v sci=%q, want verified=true sci=%q",
 				vres15.Verified, vres15.Sci, spec.Sci15)
+		}
+	}
+
+	if env.CanVerifyWithFibCPUGPU() {
+		vcres, vcErr := env.VerifyWithFibCPUGPU(ctx, outPath, 7)
+		if vcErr != nil {
+			t.Fatalf("VerifyWithFibCPUGPU(%s, P=7): %v", outPath, vcErr)
+		}
+		if !vcres.Verified || vcres.N != spec.N || vcres.Bitlen != spec.ExactBitlen || !strings.EqualFold(vcres.SHA256, refSHAHex) || vcres.Sci != spec.Sci7 {
+			t.Fatalf("VerifyWithFibCPUGPU mismatch: %+v", vcres)
 		}
 	}
 
