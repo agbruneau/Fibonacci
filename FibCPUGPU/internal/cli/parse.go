@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/colab"
 )
 
 // Target, engine, spill, and format constants.
@@ -463,6 +465,9 @@ func applyExecutionFlag(cfg *CommonConfig, name, val string, hasEq bool, args []
 		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
 		if fErr != nil {
 			return true, false, fErr
+		}
+		if colab.IsTPUAccelerator(v) {
+			return true, false, fmt.Errorf("invalid --target %q: %w", v, colab.ErrTPUForbidden)
 		}
 		if v != TargetLocal {
 			return true, false, fmt.Errorf("invalid --target %q: only %q is supported (0 CU)", v, TargetLocal)

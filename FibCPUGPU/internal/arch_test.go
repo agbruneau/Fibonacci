@@ -18,7 +18,8 @@ var allowedImports = map[string][]string{
 	"contracts":         nil,
 	"internal":          nil,
 	"internal/bench":    {"internal/dag", "internal/protocol"},
-	"internal/cli":      {"internal/bench", "internal/dag", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/cli":      {"internal/bench", "internal/colab", "internal/dag", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/colab":    nil,
 	"internal/dag":      nil,
 	"internal/fibc":     nil,
 	"internal/oracle":   nil,
@@ -64,8 +65,8 @@ func TestArchitectureLayering(t *testing.T) {
 			pureLeaves++
 		}
 	}
-	if len(allowedImports) != 10 || edgeCount != 11 || pureLeaves != 4 {
-		t.Errorf("J3 module graph invariant violated: packages=%d edges=%d pureLeaves=%d (want 10/11/4)",
+	if len(allowedImports) != 11 || edgeCount != 12 || pureLeaves != 5 {
+		t.Errorf("J5 module graph invariant violated: packages=%d edges=%d pureLeaves=%d (want 11/12/5)",
 			len(allowedImports), edgeCount, pureLeaves)
 	}
 }

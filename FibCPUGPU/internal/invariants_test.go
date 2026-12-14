@@ -175,34 +175,9 @@ func TestRepoInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("ZeroColabAndZeroCU", func(t *testing.T) {
-		t.Parallel()
-		if _, err := os.Stat(filepath.Join(root, "internal", "colab")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("internal/colab must not exist in J0-J4 (stat err=%v)", err)
-		}
-		for _, rel := range findFilesWithExt(t, root, ".go") {
-			if rel == "internal/invariants_test.go" {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(root, rel))
-			if err != nil {
-				t.Fatalf("read %s: %v", rel, err)
-			}
-			isTest := strings.HasSuffix(rel, "_test.go")
-			if vErr := checkZeroColabGo(rel, data, isTest); vErr != nil {
-				t.Error(vErr)
-			}
-		}
-		for _, rel := range findScriptAndConfigFiles(t, root) {
-			data, err := os.ReadFile(filepath.Join(root, rel))
-			if err != nil {
-				t.Fatalf("read %s: %v", rel, err)
-			}
-			if vErr := checkZeroColabScript(rel, data); vErr != nil {
-				t.Error(vErr)
-			}
-		}
-	})
+	t.Run("ZeroCULocalPaths", TestZeroCULocalPaths)
+
+	t.Run("NoColabTPU", TestNoColabTPU)
 
 	t.Run("SkillsHygiene", func(t *testing.T) {
 		t.Parallel()
@@ -352,14 +327,23 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		}
 	}
 
-	if err := checkZeroColabGo("p/c.go", []byte("package p\nimport \"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/co"+"lab\"\n"), false); err == nil {
+	if err := checkZeroCULocalGo("p/c.go", []byte("package p\nimport \"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/co"+"lab\"\n")); err == nil {
 		t.Error("expected internal/colab import rejection")
 	}
-	if err := checkZeroColabGo("p/c2.go", []byte("package p\nimport \"os/exec\"\nfunc f() { _ = exec.Command(\"co"+"lab\", \"status\") }\n"), false); err == nil {
+	if err := checkZeroCULocalGo("p/c2.go", []byte("package p\nimport \"os/exec\"\nfunc f() { _ = exec.Command(\"co"+"lab\", \"status\") }\n")); err == nil {
 		t.Error("expected colab binary invocation rejection")
 	}
-	if err := checkZeroColabGo("p/c3.go", []byte("package p\nvar u = \"https://co"+"lab.research.google.com\"\n"), false); err == nil {
+	if err := checkZeroCULocalGo("p/c3.go", []byte("package p\nvar u = \"https://co"+"lab.research.google.com\"\n")); err == nil {
 		t.Error("expected colab URL rejection")
+	}
+	if err := checkZeroCULocalGo("p/c4.go", []byte("package p\nvar args = []string{\"--target\", \"hyb\"+\"rid\"}\nvar s = \"--target=hyb\"+\"rid\"\n")); err == nil {
+		t.Error("expected --target hybrid rejection in local paths")
+	}
+	if err := checkZeroCULocalGo("p/c5.go", []byte("package p\nvar args = []string{\"--target\", \"co\"+\"lab\"}\n")); err == nil {
+		t.Error("expected --target colab slice rejection in local paths")
+	}
+	if err := checkNoColabTPU("p/tpu.go", []byte("package p\nvar f = \"--t\"+\"pu\"\n")); err == nil {
+		t.Error("expected --tpu literal rejection")
 	}
 	if err := checkZeroColabScript("Makefile", []byte("check-co"+"lab-smoke:\n\techo hi\n")); err == nil {
 		t.Error("expected colab script target rejection")
@@ -760,18 +744,94 @@ func checkSliceForShell(rel string, exprs []ast.Expr) error {
 }
 
 func unquoteStringExpr(expr ast.Expr) (string, bool) {
-	lit, ok := expr.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return "", false
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		s, err := strconv.Unquote(e.Value)
+		if err != nil {
+			return "", false
+		}
+		return s, true
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		left, okL := unquoteStringExpr(e.X)
+		right, okR := unquoteStringExpr(e.Y)
+		if !okL || !okR {
+			return "", false
+		}
+		return left + right, true
 	}
-	s, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		return "", false
-	}
-	return s, true
+	return "", false
 }
 
-func checkZeroColabGo(rel string, data []byte, isTest bool) error {
+// TestZeroCULocalPaths enforces SEC-CU-01 / GM-COLAB-01: non-Colab local packages and local
+// quality gates must never import internal/colab, invoke colab, or reference --target colab/hybrid.
+func TestZeroCULocalPaths(t *testing.T) {
+	t.Parallel()
+	root := fibCPUGPURoot(t)
+
+	for _, rel := range findFilesWithExt(t, root, ".go") {
+		if strings.HasSuffix(rel, "_test.go") ||
+			strings.HasPrefix(rel, "internal/colab/") ||
+			strings.HasPrefix(rel, "internal/cli/") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if vErr := checkZeroCULocalGo(rel, data); vErr != nil {
+			t.Error(vErr)
+		}
+	}
+	for _, rel := range findScriptAndConfigFiles(t, root) {
+		if strings.HasPrefix(rel, "scripts/check-colab-") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if vErr := checkZeroColabScript(rel, data); vErr != nil {
+			t.Error(vErr)
+		}
+	}
+}
+
+// TestNoColabTPU enforces NoColabTPU across all production Go files and scripts.
+func TestNoColabTPU(t *testing.T) {
+	t.Parallel()
+	root := fibCPUGPURoot(t)
+
+	for _, rel := range findFilesWithExt(t, root, ".go") {
+		if strings.HasSuffix(rel, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if vErr := checkNoColabTPU(rel, data); vErr != nil {
+			t.Error(vErr)
+		}
+	}
+	for _, rel := range findScriptAndConfigFiles(t, root) {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		low := strings.ToLower(string(data))
+		if strings.Contains(low, "--tpu") {
+			t.Errorf("NoColabTPU violation in %s: forbidden --tpu flag", rel)
+		}
+	}
+}
+
+func checkZeroCULocalGo(rel string, data []byte) error {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, rel, data, 0)
 	if err != nil {
@@ -783,11 +843,8 @@ func checkZeroColabGo(rel string, data []byte, isTest bool) error {
 			continue
 		}
 		if strings.HasSuffix(impPath, "/internal/colab") || strings.Contains(strings.ToLower(impPath), "/colab") {
-			return fmt.Errorf("ZeroColabAndZeroCU violation in %s: forbidden import %q", rel, impPath)
+			return fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden import %q", rel, impPath)
 		}
-	}
-	if isTest {
-		return nil
 	}
 	bannedProd := []string{
 		"colab.research.google.com",
@@ -799,6 +856,10 @@ func checkZeroColabGo(rel string, data []byte, isTest bool) error {
 		"--colab-cpu-workers",
 		"--max-cu",
 		"--allow-wan-export",
+		"--target=colab",
+		"--target=hybrid",
+		"--target colab",
+		"--target hybrid",
 	}
 	var violation error
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -808,24 +869,80 @@ func checkZeroColabGo(rel string, data []byte, isTest bool) error {
 		switch node := n.(type) {
 		case *ast.Ident:
 			if strings.EqualFold(node.Name, "ActionColab") {
-				violation = fmt.Errorf("ZeroColabAndZeroCU violation in %s: forbidden identifier %q", rel, node.Name)
+				violation = fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden identifier %q", rel, node.Name)
 				return false
 			}
-		case *ast.BasicLit:
-			if node.Kind == token.STRING {
-				if val, uErr := strconv.Unquote(node.Value); uErr == nil {
-					low := strings.ToLower(val)
-					for _, b := range bannedProd {
-						if strings.Contains(low, b) {
-							violation = fmt.Errorf("ZeroColabAndZeroCU violation in %s: forbidden literal %q", rel, val)
-							return false
-						}
-					}
-					if low == "colab" || low == "colab.exe" {
-						violation = fmt.Errorf("ZeroColabAndZeroCU violation in %s: forbidden colab token %q", rel, val)
+		case *ast.BasicLit, *ast.BinaryExpr:
+			expr, ok := n.(ast.Expr)
+			if !ok {
+				return true
+			}
+			if val, okU := unquoteStringExpr(expr); okU {
+				low := strings.ToLower(val)
+				for _, b := range bannedProd {
+					if strings.Contains(low, b) {
+						violation = fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden literal %q", rel, val)
 						return false
 					}
 				}
+				if low == "colab" || low == "colab.exe" {
+					violation = fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden colab token %q", rel, val)
+					return false
+				}
+			}
+		case *ast.CallExpr:
+			if vErr := checkSliceForTargetColab(rel, node.Args); vErr != nil {
+				violation = vErr
+				return false
+			}
+		case *ast.CompositeLit:
+			if vErr := checkSliceForTargetColab(rel, node.Elts); vErr != nil {
+				violation = vErr
+				return false
+			}
+		}
+		return true
+	})
+	return violation
+}
+
+func checkSliceForTargetColab(rel string, exprs []ast.Expr) error {
+	for i := 0; i+1 < len(exprs); i++ {
+		a, okA := unquoteStringExpr(exprs[i])
+		b, okB := unquoteStringExpr(exprs[i+1])
+		if !okA || !okB {
+			continue
+		}
+		if strings.EqualFold(a, "--target") {
+			lb := strings.ToLower(b)
+			if lb == "colab" || lb == "hybrid" {
+				return fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden --target %s", rel, lb)
+			}
+		}
+	}
+	return nil
+}
+
+func checkNoColabTPU(rel string, data []byte) error {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, rel, data, 0)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", rel, err)
+	}
+	var violation error
+	ast.Inspect(file, func(n ast.Node) bool {
+		if violation != nil {
+			return false
+		}
+		expr, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if val, okU := unquoteStringExpr(expr); okU {
+			low := strings.ToLower(val)
+			if strings.Contains(low, "--tpu") {
+				violation = fmt.Errorf("NoColabTPU violation in %s: forbidden --tpu literal %q", rel, val)
+				return false
 			}
 		}
 		return true
@@ -836,7 +953,7 @@ func checkZeroColabGo(rel string, data []byte, isTest bool) error {
 func checkZeroColabScript(rel string, data []byte) error {
 	low := strings.ToLower(string(data))
 	if strings.Contains(low, "colab") {
-		return fmt.Errorf("ZeroColabAndZeroCU violation in %s: forbidden colab reference", rel)
+		return fmt.Errorf("ZeroCULocalPaths violation in %s: forbidden colab reference", rel)
 	}
 	return nil
 }
@@ -910,6 +1027,15 @@ func checkMonorepoIsolation(t *testing.T, root string) error {
 		return err
 	} else if out != "" {
 		return fmt.Errorf("monorepo isolation violation in neighbor projects:\n%s", out)
+	}
+
+	if _, colabErr := os.Stat(filepath.Join(root, "internal", "colab")); colabErr == nil {
+		if out, err := gitStatusPorcelain(t, root, "../tests", "../scripts"); err != nil {
+			return err
+		} else if out != "" {
+			return fmt.Errorf("J5 monorepo isolation violation in tests/scripts:\n%s", out)
+		}
+		return nil
 	}
 
 	j3AuditPath := filepath.Join(root, "docs", "audits", "j3-dag.md")
