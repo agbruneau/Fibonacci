@@ -15,7 +15,10 @@ export type TargetID =
   | "fibgpu:colab:cuda-ntt"
   | "fibgpu:colab:cuda-cufft"
   | "fibcpugpu:cpu"
-  | "fibcpugpu:cuda";
+  | "fibcpugpu:cuda"
+  | "fibcpugpu:colab:cpu"
+  | "fibcpugpu:colab:cuda"
+  | "fibcpugpu:hybrid";
 
 export const ALL_ERROR_CODES = [
   "ERR_USAGE",
@@ -104,6 +107,23 @@ export interface FibPolyOptions {
   algo?: "fast" | "matrix" | "iterative" | "all";
 }
 
+export interface ColabRunOptions {
+  target?: "colab" | "hybrid";
+  accelerator?: ColabAccelerator | "auto";
+  workers?: number;
+  colab_gpu?: "none" | "auto" | ColabAccelerator;
+  colab_cpu_workers?: number;
+  high_mem?: boolean;
+  session?: string;
+  keep?: boolean;
+  remote_build?: boolean;
+  allow_wan_export?: boolean;
+  max_cu?: number;
+  hard_max_cu?: boolean;
+  confirmed_cu_optin: boolean;
+  budget_override_confirmed?: boolean;
+}
+
 export interface FibGPUColabOptions {
   accelerator: ColabAccelerator;
   high_mem?: boolean;
@@ -124,6 +144,7 @@ export interface FibGPUOptions {
 export interface FibCPUGPUOptions {
   threads?: number;
   spill?: "auto" | "off" | "on";
+  colab?: ColabRunOptions;
 }
 
 export interface RunRequest {
@@ -1124,4 +1145,5 @@ export interface ArchitectureDocsResponse {
 export interface ColabStopAllResponse {
   stopped: string[];
   remaining: string[];
+  aborted?: boolean;
 }

@@ -645,3 +645,42 @@ func TestStopAll409ReturnsCanonicalErrorEnvelope(t *testing.T) {
 		t.Fatalf("unexpected 409 details: %+v", details)
 	}
 }
+
+func TestFibCPUGPUColabAPICheckMCPRejectedAndAbortedStopAll(t *testing.T) {
+	colabSvc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibCPUGPUBin: "fibcpugpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			if stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"command":"stop-all","stopped":[],"remaining":[],"aborted":true}`))
+			}
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Colab = colabSvc
+	})
+
+	// Enable Colab opt-in to test doctor?check_mcp=true guard on FibCPUGPU.
+	recCfg := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recCfg, apiReq(http.MethodPut, "/api/v1/colab/config", srv.Token(), strings.NewReader(`{"colab_enabled":true}`)))
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/colab/config status=%d, body=%s", recCfg.Code, recCfg.Body.String())
+	}
+
+	recMCP := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recMCP, apiReq(http.MethodGet, "/api/v1/colab/doctor?check_mcp=true", srv.Token(), nil))
+	if recMCP.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("doctor?check_mcp=true status=%d, want 422 (body=%s)", recMCP.Code, recMCP.Body.String())
+	}
+
+	recStop := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recStop, apiReq(http.MethodPost, "/api/v1/colab/stop-all", srv.Token(), nil))
+	if recStop.Code != http.StatusOK {
+		t.Fatalf("stop-all status=%d, want 200 (body=%s)", recStop.Code, recStop.Body.String())
+	}
+	var sa colab.StopAllResponse
+	if err := json.Unmarshal(recStop.Body.Bytes(), &sa); err != nil || !sa.Aborted {
+		t.Fatalf("decode stop-all aborted = (%+v, %v)", sa, err)
+	}
+}

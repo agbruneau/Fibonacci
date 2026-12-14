@@ -5,15 +5,16 @@ description: End-to-end verification procedure exercising the compiled fibcpugpu
 
 # FibCPUGPU Compiled Binary Verification
 
-Use this skill to verify `FibCPUGPU/` changes against the real compiled binary (`./build/fibcpugpu` on Linux/WSL, `.\build\fibcpugpu.exe` on Windows). Never use `go run` to exercise CLI subcommands, and never create `../.agents/skills.json`.
+Use this skill to verify `FibCPUGPU/` changes against the real compiled binary (`./build/fibcpugpu` on Linux/WSL, `.\build\fibcpugpu.exe` on Windows). Never use `go run` to exercise CLI subcommands, never invoke Colab without explicit opt-in, and never create `../.agents/skills.json`.
 
-## Step 1: Run the Local Quality Gate (0 CU)
+## Step 1: Run the Local Quality Gates (0 CU)
 
 From `FibCPUGPU/`:
 
 - **Linux / WSL**:
   ```bash
   make check
+  ./scripts/check-wsl.sh
   ```
 - **Windows PowerShell 5.1 / pwsh** (no `&&` or `||`):
   ```powershell
@@ -21,25 +22,32 @@ From `FibCPUGPU/`:
   if ($LASTEXITCODE -ne 0) { throw "check.ps1 failed" }
   ```
 
-Confirm build, `go vet`, `-race` tests, `TestArchitectureLayering`, `TestRepoInvariants` (`11/11` in `J0`-`J4`), `golangci-lint`, coverage (`>= 90.0%`), and `govulncheck` all exit `0`.
+Confirm build, `go vet`, `-race` tests, `TestArchitectureLayering` (`11` packages / `12` edges / `5` pure leaves), `TestRepoInvariants` (`12/12` in `J5`, including `ZeroCULocalPaths` and `NoColabTPU`), `golangci-lint` (`0` issues), coverage (`>= 90.0%`), `govulncheck` (`0` vulns), C++ (`0 zmm`), and CUDA (`test_full_vram_c0`, `remote-build`, `check-ptxas-spill`) all exit `0`.
 
-## Step 2: Replay Active `contracts/feature_map.md` Scenarios on Compiled Binary (0 CU)
+## Step 2: Replay `contracts/feature_map.md` Scenarios on Compiled Binary (0 CU)
 
-Execute active milestone scenarios directly against `./build/fibcpugpu` (or `.\build\fibcpugpu.exe`):
+Execute active `FM-01`–`FM-28` checks directly against `./build/fibcpugpu` (or `.\build\fibcpugpu.exe`):
 
 1. **FM-01 Help & version (`--help`, `-h`, `calc --help`, `--version`, `-V`)**:
    Confirm exit `0`, LF-only ASCII `stdout`, and `fibcpugpu <version> (<commit>)\n`.
-2. **FM-02 Strict N/suffix & grammar rejections (`exit 2`)**:
-   Confirm `1b`, `+5`, `-1`, `1_000`, `1e9`, `""`, `18446744073709551616`, `20000000000B`, `unknown --help`, `--version extra`, and `--target colab` exit `2` with empty `stdout` and `fibcpugpu: invalid ...` on `stderr`.
+2. **FM-02 Strict N/suffix & FM-28 Colab static rejections (`exit 2`)**:
+   Confirm `1b`, `+5`, `-1`, `1_000`, `1e9`, `""`, `18446744073709551616`, `20000000000B`, `--target colab` without target/args, TPU accelerators, `--check-mcp`, `colab stop-all` non-TTY without `--yes`, and `--stdin` > `256 MiB` without `--allow-wan-export` exit `2` with empty `stdout` and `0` Colab CLI calls.
 3. **FM-03 Closed `stderr` (`2>&-`) and truncated `stdout` (`EPIPE`)**:
    Confirm `--version 2>&-` exits `0` with unchanged `stdout`, and writing to a closed `stdout` pipe exits `4` with zero leftover `.tmp` files.
-4. **FM-04 System diagnostics (`doctor --json`)** *(active from `T03`)*:
-   Confirm `schema_version=1`, `memory_mode_100b`, `zero_cu=true`, and `ok:false -> exit 4` with valid JSON.
-5. **FM-05 Format validation (`verify`)** *(active from `T02`)*:
-   Confirm `fibcpugpu verify --no-fibcpu` passes on all 6 golden vectors `contracts/fib_*.fibc`, `.fibc.zst`, `.fibs`, and `.fibm`, exits `3` (`fibcpugpu: verification failed:`) on 1-bit corruption or truncation, and exits `2` on missing file.
-6. **FM-06 Disk & Theta(N^2) guards** *(active from `T03`)*:
-   Confirm `fibcpugpu range 0..1B --format bin -o tmp.fibc` and `FAT32`/`G:` targets reject immediately (`< 50 ms`) with `exit 4`, `disk_required_bytes=`, and zero files created.
+4. **FM-04 & FM-27 System & Colab diagnostics (`doctor --json`, `colab doctor --json`, `colab status --json`)**:
+   Confirm local `doctor --json` returns `zero_cu=true`, and `colab doctor --json` + `colab status --json` run strictly at `0 CU` (`sessions: []`, `4/4` ADC scopes, `remote_build_sources`).
+5. **FM-05–FM-26 Local compute, FIBC/FIBS/FIBM verify, DAG, C(0)–C(iii), Cockpit & Consolidated Suites (`0 CU`)**:
+   Confirm `6/6` golden vectors `contracts/fib_*.fibc`, `scripts/test-consolidated.{ps1,sh}` (`ErrColabForbidden` permanent in `tests/`), `go test -C cockpit -race -tags embed_ui ./...`, and `npm --prefix cockpit/web` (`typecheck`, `test`, `build`, `test:e2e -- v2-colab-mock.spec.ts`) pass at `0 CU`.
 
-## Step 3: Verify Monorepo Isolation
+## Step 3: Verify Monorepo Isolation & 0 Active Colab Sessions
 
-Confirm `git status --porcelain -- ../FibCPU ../FibGPU ../FibPolyglotte ../architecture ../tests ../cockpit ../scripts` is empty (`J0`-`J3`).
+1. Confirm `git status --porcelain -- ../FibCPU ../FibGPU ../FibPolyglotte ../architecture ../tests ../scripts/build* ../scripts/check*` is clean (`../cockpit` integrated in `J4`–`J5`, `tests/` untouched).
+2. Confirm `colab status --json` -> `"sessions": []` and `colab --auth=adc sessions` -> `No active sessions found on server.`.
+
+## Step 4: Opt-In Colab Smokes (ONLY when explicitly pre-authorized, `<= 0.33 CU`, never `--a100` unapproved)
+
+```bash
+./scripts/check-colab-cpu-smoke.sh
+./scripts/check-colab-gpu-smoke.sh t4
+```
+Verify `"sessions_leaked": 0` and empty `colab status --json` after every execution.

@@ -53,11 +53,17 @@ function stripColabFromLocalPreset(
         no_fibcpu: preset.fibgpu.no_fibcpu,
       }
     : undefined;
+  const fibcpugpu = preset.fibcpugpu
+    ? {
+        threads: preset.fibcpugpu.threads,
+        spill: preset.fibcpugpu.spill,
+      }
+    : undefined;
   return {
     ...preset,
     targets: localTargets && localTargets.length > 0 ? localTargets : undefined,
     fibgpu,
-    fibcpugpu: preset.fibcpugpu,
+    fibcpugpu,
   };
 }
 

@@ -69,6 +69,12 @@ func EvaluateBenchmark(
 			maxN = n
 		}
 	}
+	for _, id := range in.Targets {
+		if id == config.TargetHybridFibCPUGPU {
+			return reject(http.StatusUnprocessableEntity, config.ErrUsage, "targets",
+				"bench est interdit avec fibcpugpu:hybrid (utilisez fibcpugpu:colab:cpu ou fibcpugpu:colab:cuda)")
+		}
+	}
 
 	req := config.RunRequest{
 		Mode:             "single",
@@ -136,6 +142,10 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 			hasFibCPUGPU, hasLocal = true, true
 		case runner.FibCPUGPUCUDA:
 			hasFibCPUGPU, hasFibCPUGPUCUDA, hasLocalGPU, hasLocal = true, true, true, true
+		case config.TargetColabFibCPUGPUCPU, config.TargetColabFibCPUGPUCUDA:
+			hasFibCPUGPU, hasColab = true, true
+		case config.TargetHybridFibCPUGPU:
+			hasFibCPUGPU, hasColab, hasLocal = true, true, true
 		case config.TargetColabFlint:
 			hasColab = true
 		case config.TargetColabCudaNTT:
@@ -144,7 +154,7 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 			hasCudaCuFFT, hasColab = true, true
 		}
 	}
-	if req.FibGPU != nil && req.FibGPU.Colab != nil {
+	if (req.FibGPU != nil && req.FibGPU.Colab != nil) || (req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil) {
 		hasColab = true
 	}
 
@@ -197,7 +207,10 @@ func EvaluateStatic(req config.RunRequest, cfg config.Config) PreflightResult {
 		}
 
 		// Validate FibCPUGPU options.
-		if errFG := validateFibCPUGPUOptions(req, hasFibCPUGPU); errFG != nil {
+		errFG, fgWarns := validateFibCPUGPUOptions(req, hasFibCPUGPU)
+		warnings = append(warnings, fgWarns...)
+		if errFG != nil {
+			errFG.Warnings = warnings
 			return *errFG
 		}
 
@@ -430,7 +443,8 @@ func EvaluateDynamic(req config.RunRequest, env discovery.EnvSnapshot, cfg confi
 
 	// Colab CU budget governance (FR-GPU-03, Q12).
 	if hasColab {
-		override := req.FibGPU != nil && req.FibGPU.Colab != nil && req.FibGPU.Colab.BudgetOverrideConfirmed
+		override := (req.FibGPU != nil && req.FibGPU.Colab != nil && req.FibGPU.Colab.BudgetOverrideConfirmed) ||
+			(req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil && req.FibCPUGPU.Colab.BudgetOverrideConfirmed)
 		if cumulatedCU >= cfg.SoftBlockCU && !override {
 			r := reject(http.StatusUnprocessableEntity, config.ErrColabBudget, "fibgpu.colab.budget_override_confirmed",
 				fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU) : confirmation budget_override_confirmed requise", cumulatedCU, cfg.SoftBlockCU),

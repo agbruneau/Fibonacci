@@ -542,7 +542,10 @@ export function FibGpuColabView({
     }
   };
 
-  const effectiveHighMem = accelerator === "L4" ? false : highMem;
+  const effectiveHighMem =
+    accelerator === "L4" || accelerator === "G4" || accelerator === "H100"
+      ? false
+      : highMem;
   const effectiveRemoteBuild = engine === "cpu-flint" ? false : remoteBuild;
   const effectiveAllowSlowFp64 =
     engine === "cuda-cufft" ? allowSlowFp64 : false;
@@ -576,6 +579,12 @@ export function FibGpuColabView({
   const selectedAccelMeta =
     COLAB_ACCELERATORS.find((a) => a.id === accelerator) ??
     COLAB_ACCELERATORS[0]!;
+  const effectiveCuRate =
+    accelerator === "cpu" &&
+    effectiveHighMem &&
+    selectedAccelMeta.highMemCuRatePerHour !== undefined
+      ? selectedAccelMeta.highMemCuRatePerHour
+      : selectedAccelMeta.cuRatePerHour;
   const isSoftBlocked = config.cumulated_cu >= config.soft_block_cu;
 
   const handleOpenConfirmModal = (e: React.FormEvent) => {
@@ -773,7 +782,7 @@ export function FibGpuColabView({
         open={confirmModalOpen}
         title="Confirmer la consommation de CU Google Colab"
         accelerator={accelerator}
-        estimateText={`~${selectedAccelMeta.cuRatePerHour.toFixed(2)} CU/h (${selectedAccelMeta.vramLabel})`}
+        estimateText={`~${effectiveCuRate.toFixed(2)} CU/h (${selectedAccelMeta.vramLabel})`}
         overBudget={isSoftBlocked}
         budgetOverrideConfirmed={budgetOverrideConfirmed}
         onToggleBudgetOverride={setBudgetOverrideConfirmed}

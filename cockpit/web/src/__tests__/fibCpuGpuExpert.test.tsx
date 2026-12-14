@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
 import { CockpitProvider } from "../hooks/useCockpitState";
-import type { FibCpuGpuDoctorReport } from "../types/api";
+import type { EnvSnapshot, FibCpuGpuDoctorReport } from "../types/api";
 import { ExpertsView } from "../views/ExpertsView";
 import { FibCpuGpuExpertView } from "../views/FibCpuGpuExpertView";
 
@@ -475,6 +475,90 @@ describe("T15: FibCpuGpuExpertView (doctor, range/stride, stream, calibrate, 0 C
     expect(tab).toHaveAttribute("aria-selected", "true");
     await waitFor(() => {
       expect(screen.getByTestId("fibcpugpu-memory-mode")).toHaveTextContent("ram");
+    });
+  });
+
+  it("sec_cu_01_locks_fibcpugpu_colab_hybrid_when_disabled_and_never_calls_colab", () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    render(
+      <CockpitProvider>
+        <FibCpuGpuExpertView initialDoctor={makeDoctor("ram", false)} />
+      </CockpitProvider>,
+    );
+
+    expect(screen.getByText(/SEC-CU-01 : Opt-in Colab verrouillé par défaut/i)).toBeInTheDocument();
+    const colabBtn = screen.getByRole("button", { name: /Lancer FibCPUGPU sur Colab/i });
+    expect(colabBtn).toBeDisabled();
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("/api/v1/colab"))).toBe(false);
+  });
+
+  it("fibcpugpu_colab_and_hybrid_confirm_modal_submits_confirmed_cu_optin_and_disables_high_mem_on_l4_g4_h100", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/runs") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ job_id: "hyb_1", stream_url: "/api/v1/jobs/hyb_1/events" }),
+            { status: 202 },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    const envWithColab: EnvSnapshot = {
+      probing: false,
+      host_os: "windows",
+      host_arch: "amd64",
+      wsl_ready: true,
+      wsl_mem_avail_bytes: "32212254720",
+      gpu: null,
+      toolchains: [],
+      targets: [],
+      oracle_fibc_ok: true,
+      zstd_available: true,
+      fibcpu_gmp_available: true,
+      colab_enabled: true,
+    };
+    render(
+      <CockpitProvider initialEnv={envWithColab} hydrateConfig={false}>
+        <FibCpuGpuExpertView initialDoctor={makeDoctor("ram", false)} />
+      </CockpitProvider>,
+    );
+
+    const accelSelect = screen.getByLabelText("Accélérateur GPU");
+    const highMemBox = screen.getByRole("checkbox", { name: /--high-mem/i });
+    for (const gpu of ["L4", "G4", "H100"]) {
+      fireEvent.change(accelSelect, { target: { value: gpu } });
+      expect(highMemBox).toBeDisabled();
+    }
+
+    fireEvent.change(screen.getByLabelText("Cible Colab / Hybride"), {
+      target: { value: "fibcpugpu:hybrid" },
+    });
+    const colabBtn = screen.getByRole("button", { name: /Lancer FibCPUGPU sur Colab/i });
+    expect(colabBtn).toBeEnabled();
+    fireEvent.click(colabBtn);
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/cible=hybrid/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/colab_gpu=T4/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/colab_cpu_workers=2/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/max_cu=0\.15 \(coupe-circuit strict\)/i)).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: /Confirmer et lancer/i }));
+    await waitFor(() => {
+      const runCall = fetchMock.mock.calls.find((c) => String(c[0]) === "/api/v1/runs");
+      expect(runCall).toBeDefined();
+      const body = JSON.parse(String(runCall?.[1]?.body ?? "{}"));
+      expect(body.targets).toEqual(["fibcpugpu:hybrid"]);
+      expect(body.fibcpugpu.colab.confirmed_cu_optin).toBe(true);
+      expect(body.fibcpugpu.colab.target).toBe("hybrid");
+      expect(body.fibcpugpu.colab.colab_gpu).toBe("T4");
+      expect(body.fibcpugpu.colab.colab_cpu_workers).toBe(2);
+      expect(body.fibcpugpu.colab.max_cu).toBe(0.15);
+      expect(body.fibcpugpu.colab.hard_max_cu).toBe(true);
     });
   });
 });

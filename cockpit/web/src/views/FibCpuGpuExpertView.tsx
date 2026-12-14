@@ -2,9 +2,11 @@ import { useCallback, useEffect, useId, useState } from "react";
 import { cockpitApi } from "../api/client";
 import type { connectSseStream } from "../api/sse";
 import { ActiveJobBar } from "../components/ActiveJobBar";
+import { ColabConfirmModal } from "../components/ColabConfirmModal";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { StatusBadge } from "../components/StatusBadge";
+import { useEnv } from "../hooks/useEnv";
 import { useJobs } from "../hooks/useJobs";
 import { useNavUi } from "../hooks/useNavUi";
 import { toViewError, type ViewErrorState } from "../lib/errors";
@@ -16,15 +18,19 @@ import {
 import {
   validateFibCpuGpuRange,
   validateStepToken,
+  validateUint64,
 } from "../lib/validators";
 import type {
+  ColabAccelerator,
   FibCpuGpuCalibrateReport,
   FibCpuGpuDoctorCheck,
   FibCpuGpuDoctorReport,
   FibCpuGpuRangeReport,
   FibCpuGpuStreamReport,
   JobRecord,
+  TargetID,
 } from "../types/api";
+import { COLAB_ACCELERATORS } from "./colab/ColabRunBenchForm";
 
 export interface FibCpuGpuExpertViewProps {
   initialDoctor?: FibCpuGpuDoctorReport | null;
@@ -95,6 +101,7 @@ export function FibCpuGpuExpertView({
   initialCalibrateReport = null,
   connectFn,
 }: FibCpuGpuExpertViewProps) {
+  const { colabEnabled } = useEnv();
   const { setActiveJobId } = useJobs();
   const { announcePolite, announceAssertive } = useNavUi();
 
@@ -145,6 +152,25 @@ export function FibCpuGpuExpertView({
   const [calThreads, setCalThreads] = useState("");
   const [calSpill, setCalSpill] = useState<"auto" | "off" | "on">("auto");
   const [calTimeoutSec, setCalTimeoutSec] = useState(300);
+
+  // Colab / Hybrid 4-pillar opt-in state (SEC-CU-01)
+  const [colabTarget, setColabTarget] = useState<
+    "fibcpugpu:colab:cpu" | "fibcpugpu:colab:cuda" | "fibcpugpu:hybrid"
+  >("fibcpugpu:colab:cuda");
+  const [colabN, setColabN] = useState("1000000000");
+  const [colabAccel, setColabAccel] = useState<ColabAccelerator | "auto">("L4");
+  const [colabHybridGpu, setColabHybridGpu] = useState<
+    "none" | "auto" | ColabAccelerator
+  >("T4");
+  const [colabWorkers, setColabWorkers] = useState(1);
+  const [colabCpuWorkers, setColabCpuWorkers] = useState(2);
+  const [colabHighMem, setColabHighMem] = useState(false);
+  const [colabRemoteBuild, setColabRemoteBuild] = useState(true);
+  const [colabAllowWanExport, setColabAllowWanExport] = useState(false);
+  const [colabMaxCu, setColabMaxCu] = useState("0.15");
+  const [colabHardMaxCu, setColabHardMaxCu] = useState(true);
+  const [colabModalOpen, setColabModalOpen] = useState(false);
+  const [colabBudgetOverride, setColabBudgetOverride] = useState(false);
 
   // Job & reports state
   const [localJobId, setLocalJobId] = useState<string | null>(null);
@@ -361,6 +387,121 @@ export function FibCpuGpuExpertView({
       );
       setError(mapped);
       announceAssertive(mapped.message);
+    }
+  };
+
+  const resolvedColabAccel: ColabAccelerator | "auto" | "none" =
+    colabTarget === "fibcpugpu:colab:cpu"
+      ? "cpu"
+      : colabTarget === "fibcpugpu:hybrid"
+        ? colabHybridGpu
+        : colabAccel;
+  const colabHighMemDisabled =
+    resolvedColabAccel === "L4" ||
+    resolvedColabAccel === "G4" ||
+    resolvedColabAccel === "H100";
+  const colabEffectiveHighMem = colabHighMemDisabled ? false : colabHighMem;
+  const colabRemoteBuildDisabled =
+    colabTarget === "fibcpugpu:colab:cpu" ||
+    (colabTarget === "fibcpugpu:hybrid" && colabHybridGpu === "none");
+  const parsedMaxCu = Number(colabMaxCu);
+  const colabAccelMeta = COLAB_ACCELERATORS.find(
+    (a) => a.id === resolvedColabAccel,
+  );
+  const colabCpuRate = colabEffectiveHighMem ? 0.26 : 0.08;
+  const colabRateLabel = (() => {
+    if (colabTarget === "fibcpugpu:hybrid") {
+      const gpuRate = colabAccelMeta?.cuRatePerHour ?? 0;
+      const total = gpuRate + colabCpuWorkers * colabCpuRate;
+      return `~${total.toFixed(2)} CU/h (GPU ${colabHybridGpu} + ${colabCpuWorkers}×CPU ${colabCpuRate.toFixed(2)})`;
+    }
+    if (colabTarget === "fibcpugpu:colab:cpu") {
+      return `~${(colabWorkers * colabCpuRate).toFixed(2)} CU/h (${colabWorkers}×CPU @ ${colabCpuRate.toFixed(2)} CU/h)`;
+    }
+    const rate = colabAccelMeta?.cuRatePerHour ?? 3.09;
+    return `~${rate.toFixed(2)} CU/h (${resolvedColabAccel})`;
+  })();
+
+  const handleOpenColabConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!colabEnabled) {
+      setError({
+        code: "ERR_COLAB_DISABLED",
+        message:
+          "Google Colab est désactivé (garantie 0 CU) : activez l'opt-in Colab.",
+      });
+      return;
+    }
+    const nCheck = validateUint64(colabN);
+    if (!nCheck.ok) {
+      setError({ code: nCheck.code, message: nCheck.message });
+      return;
+    }
+    if (!Number.isFinite(parsedMaxCu) || parsedMaxCu <= 0) {
+      setError({
+        code: "ERR_USAGE",
+        message: "max_cu doit être un nombre positif (ex. 0.15).",
+      });
+      return;
+    }
+    setError(null);
+    setColabModalOpen(true);
+  };
+
+  const handleConfirmLaunchColab = async () => {
+    if (!colabEnabled) {
+      return;
+    }
+    setSubmittingAction("colab");
+    setError(null);
+    try {
+      const cliTarget: "colab" | "hybrid" =
+        colabTarget === "fibcpugpu:hybrid" ? "hybrid" : "colab";
+      const accepted = await cockpitApi.createRun({
+        mode: "single",
+        n: colabN.trim(),
+        targets: [colabTarget as TargetID],
+        format: "none",
+        fibcpugpu: {
+          colab: {
+            target: cliTarget,
+            accelerator:
+              cliTarget === "colab"
+                ? (resolvedColabAccel as ColabAccelerator | "auto")
+                : undefined,
+            workers:
+              colabTarget === "fibcpugpu:colab:cpu" ? colabWorkers : undefined,
+            colab_gpu:
+              cliTarget === "hybrid" ? colabHybridGpu : undefined,
+            colab_cpu_workers:
+              cliTarget === "hybrid" ? colabCpuWorkers : undefined,
+            high_mem: colabEffectiveHighMem || undefined,
+            remote_build:
+              !colabRemoteBuildDisabled && colabRemoteBuild ? true : undefined,
+            allow_wan_export: colabAllowWanExport || undefined,
+            max_cu: parsedMaxCu,
+            hard_max_cu: colabHardMaxCu || undefined,
+            confirmed_cu_optin: true,
+            budget_override_confirmed: colabBudgetOverride || undefined,
+          },
+        },
+      });
+      setColabModalOpen(false);
+      setColabBudgetOverride(false);
+      setLocalJobLabel(`FibCPUGPU ${colabTarget} (N=${colabN.trim()})`);
+      setLocalJobId(accepted.job_id);
+      setActiveJobId(accepted.job_id);
+      announcePolite(`Job Colab ${colabTarget} lancé (opt-in confirmé).`);
+    } catch (err) {
+      const mapped = toViewError(
+        err,
+        "ERR_RUNTIME_IO",
+        `Erreur lancement ${colabTarget}`,
+      );
+      setError(mapped);
+      announceAssertive(mapped.message);
+    } finally {
+      setSubmittingAction(null);
     }
   };
 
@@ -1163,6 +1304,257 @@ export function FibCpuGpuExpertView({
           </div>
         )}
       </form>
+
+      {/* 5. Opt-in Colab CPU/GPU & Hybride 4 piliers (SEC-CU-01) */}
+      <form
+        className="card card--colab"
+        onSubmit={handleOpenColabConfirm}
+        aria-label="Exécution Colab CPU/GPU et Hybride 4 piliers"
+      >
+        <div className="row justify-between">
+          <h2 className="card-title">
+            <span>Colab CPU/GPU &amp; Hybride 4 piliers (Opt-in CU)</span>
+          </h2>
+          <StatusBadge
+            variant={colabEnabled ? "colab" : "0cu"}
+            label={colabEnabled ? "Opt-in Colab actif" : "Verrouillé 0 CU"}
+          />
+        </div>
+
+        {!colabEnabled && (
+          <div className="banner banner--warn" role="status">
+            <span>
+              SEC-CU-01 : Opt-in Colab verrouillé par défaut (0 CU garanti).
+              Activez l&apos;opt-in Colab global pour déverrouiller les
+              exécutions distantes et hybrides 4 piliers.
+            </span>
+          </div>
+        )}
+
+        <div className="row">
+          <div className="form-field">
+            <label htmlFor="fibcpugpu-colab-target" className="form-label">
+              Cible Colab / Hybride
+            </label>
+            <select
+              id="fibcpugpu-colab-target"
+              className="select mono-num"
+              value={colabTarget}
+              onChange={(e) =>
+                setColabTarget(
+                  e.target.value as
+                    | "fibcpugpu:colab:cpu"
+                    | "fibcpugpu:colab:cuda"
+                    | "fibcpugpu:hybrid",
+                )
+              }
+            >
+              <option value="fibcpugpu:colab:cpu">
+                fibcpugpu:colab:cpu (CPU Colab ~0.08/0.26 CU/h)
+              </option>
+              <option value="fibcpugpu:colab:cuda">
+                fibcpugpu:colab:cuda (GPU T4/L4 ~3.09 / A100 13.10 CU/h)
+              </option>
+              <option value="fibcpugpu:hybrid">
+                fibcpugpu:hybrid (4 piliers Local + Colab GPU/CPU)
+              </option>
+            </select>
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="fibcpugpu-colab-n" className="form-label">
+              Indice N
+            </label>
+            <input
+              id="fibcpugpu-colab-n"
+              type="text"
+              className="input mono-num"
+              value={colabN}
+              onChange={(e) => setColabN(e.target.value)}
+            />
+          </div>
+
+          {colabTarget === "fibcpugpu:colab:cuda" && (
+            <div className="form-field">
+              <label htmlFor="fibcpugpu-colab-accel" className="form-label">
+                Accélérateur GPU
+              </label>
+              <select
+                id="fibcpugpu-colab-accel"
+                className="select mono-num"
+                value={colabAccel}
+                onChange={(e) =>
+                  setColabAccel(e.target.value as ColabAccelerator | "auto")
+                }
+              >
+                <option value="T4">T4 (~1.07 CU/h)</option>
+                <option value="L4">L4 (~3.09 CU/h)</option>
+                <option value="A100">A100 (13.10 CU/h)</option>
+                <option value="G4">G4 (~8.90 CU/h)</option>
+                <option value="H100">H100 (~18.05 CU/h)</option>
+                <option value="auto">auto</option>
+              </select>
+            </div>
+          )}
+
+          {colabTarget === "fibcpugpu:colab:cpu" && (
+            <div className="form-field">
+              <label htmlFor="fibcpugpu-colab-workers" className="form-label">
+                Workers CPU Colab (1..3)
+              </label>
+              <input
+                id="fibcpugpu-colab-workers"
+                type="number"
+                min={1}
+                max={3}
+                className="input mono-num"
+                value={colabWorkers}
+                onChange={(e) => setColabWorkers(Number(e.target.value))}
+              />
+            </div>
+          )}
+
+          {colabTarget === "fibcpugpu:hybrid" && (
+            <>
+              <div className="form-field">
+                <label htmlFor="fibcpugpu-hybrid-gpu" className="form-label">
+                  --colab-gpu
+                </label>
+                <select
+                  id="fibcpugpu-hybrid-gpu"
+                  className="select mono-num"
+                  value={colabHybridGpu}
+                  onChange={(e) =>
+                    setColabHybridGpu(
+                      e.target.value as "none" | "auto" | ColabAccelerator,
+                    )
+                  }
+                >
+                  <option value="none">none (CPU seul)</option>
+                  <option value="T4">T4 (~1.07 CU/h)</option>
+                  <option value="L4">L4 (~3.09 CU/h)</option>
+                  <option value="A100">A100 (13.10 CU/h)</option>
+                  <option value="G4">G4 (~8.90 CU/h)</option>
+                  <option value="H100">H100 (~18.05 CU/h)</option>
+                  <option value="auto">auto</option>
+                </select>
+              </div>
+              <div className="form-field">
+                <label
+                  htmlFor="fibcpugpu-hybrid-cpu-workers"
+                  className="form-label"
+                >
+                  --colab-cpu-workers (0..3)
+                </label>
+                <input
+                  id="fibcpugpu-hybrid-cpu-workers"
+                  type="number"
+                  min={0}
+                  max={3}
+                  className="input mono-num"
+                  value={colabCpuWorkers}
+                  onChange={(e) => setColabCpuWorkers(Number(e.target.value))}
+                />
+              </div>
+            </>
+          )}
+
+          <div className="form-field">
+            <label htmlFor="fibcpugpu-colab-max-cu" className="form-label">
+              Plafond --max-cu
+            </label>
+            <input
+              id="fibcpugpu-colab-max-cu"
+              type="text"
+              className="input mono-num"
+              value={colabMaxCu}
+              onChange={(e) => setColabMaxCu(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="row">
+          <label
+            className={`check-pill${colabHighMemDisabled ? " text-muted" : ""}`}
+            title={
+              colabHighMemDisabled
+                ? `--high-mem désactivé sur ${resolvedColabAccel}`
+                : undefined
+            }
+          >
+            <input
+              type="checkbox"
+              disabled={colabHighMemDisabled}
+              checked={!colabHighMemDisabled && colabHighMem}
+              onChange={(e) => setColabHighMem(e.target.checked)}
+            />
+            <span>--high-mem (0.26 CU/h sur CPU)</span>
+          </label>
+
+          <label
+            className={`check-pill${colabRemoteBuildDisabled ? " text-muted" : ""}`}
+          >
+            <input
+              type="checkbox"
+              disabled={colabRemoteBuildDisabled}
+              checked={!colabRemoteBuildDisabled && colabRemoteBuild}
+              onChange={(e) => setColabRemoteBuild(e.target.checked)}
+            />
+            <span>--remote-build</span>
+          </label>
+
+          <label className="check-pill">
+            <input
+              type="checkbox"
+              checked={colabAllowWanExport}
+              onChange={(e) => setColabAllowWanExport(e.target.checked)}
+            />
+            <span>--allow-wan-export</span>
+          </label>
+
+          <label className="check-pill">
+            <input
+              type="checkbox"
+              checked={colabHardMaxCu}
+              onChange={(e) => setColabHardMaxCu(e.target.checked)}
+            />
+            <span>hard_max_cu</span>
+          </label>
+
+          <button
+            type="submit"
+            className="btn btn--colab"
+            disabled={!colabEnabled || submittingAction !== null}
+          >
+            Lancer FibCPUGPU sur Colab
+          </button>
+        </div>
+      </form>
+
+      <ColabConfirmModal
+        open={colabModalOpen}
+        title={`Confirmer ${colabTarget} (SEC-CU-01)`}
+        target={colabTarget === "fibcpugpu:hybrid" ? "hybrid" : "colab"}
+        accelerator={resolvedColabAccel}
+        colabGpu={
+          colabTarget === "fibcpugpu:hybrid" ? colabHybridGpu : undefined
+        }
+        colabCpuWorkers={
+          colabTarget === "fibcpugpu:hybrid" ? colabCpuWorkers : undefined
+        }
+        maxCu={Number.isFinite(parsedMaxCu) ? parsedMaxCu : undefined}
+        hardMaxCu={colabHardMaxCu}
+        estimateText={colabRateLabel}
+        overBudget={false}
+        budgetOverrideConfirmed={colabBudgetOverride}
+        onToggleBudgetOverride={setColabBudgetOverride}
+        confirming={submittingAction === "colab"}
+        onConfirm={() => void handleConfirmLaunchColab()}
+        onClose={() => {
+          setColabModalOpen(false);
+          setColabBudgetOverride(false);
+        }}
+      />
     </div>
   );
 }

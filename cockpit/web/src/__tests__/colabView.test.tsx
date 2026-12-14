@@ -84,7 +84,11 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
     expect(highMemBox).not.toBeDisabled();
     expect(remoteBuildBox).not.toBeDisabled();
 
-    // L4 + cuda-cufft -> --high-mem disabled (K13), --allow-slow-fp64 enabled & required
+    // L4 / G4 / H100 -> --high-mem désactivé
+    fireEvent.change(accelSelect, { target: { value: "G4" } });
+    expect(highMemBox).toBeDisabled();
+    fireEvent.change(accelSelect, { target: { value: "H100" } });
+    expect(highMemBox).toBeDisabled();
     fireEvent.change(accelSelect, { target: { value: "L4" } });
     expect(highMemBox).toBeDisabled();
     fireEvent.change(engineSelect, { target: { value: "cuda-cufft" } });
@@ -132,7 +136,7 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
     const dialog = screen.getByRole("dialog");
     expect(dialog.tagName).toBe("DIALOG");
     expect(dialog).toHaveAttribute("open");
-    expect(within(dialog).getByText(/~7\.52 CU\/h/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/~13\.10 CU\/h/)).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -766,10 +770,10 @@ describe("Task 31: ColabTopbarBanner & FibGpuColabView (opt-in 0 CU, D2, budget 
       COLAB_ACCELERATORS.map((a) => [a.id, a.cuRatePerHour]),
     );
     expect(rateById).toEqual({
-      cpu: 0.14,
+      cpu: 0.08,
       T4: 1.07,
-      L4: 1.71,
-      A100: 7.52,
+      L4: 3.09,
+      A100: 13.1,
       G4: 8.9,
       H100: 18.05,
     });

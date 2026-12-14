@@ -612,3 +612,15 @@ func TestColabAdminTextRenderHelpers(t *testing.T) {
 type byteFailWriter struct{}
 
 func (byteFailWriter) Write([]byte) (int, error) { return 0, errors.New("write err") }
+
+func TestColabParseL4MaxCU013StaticOK(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := Parse([]string{"calc", "100B", "--target", "colab", "--accelerator", "l4", "--format", "none", "--max-cu", "0.13", "--timeout", "4m", "--json"})
+	if err != nil {
+		t.Fatalf("Parse static calc 100B L4 --max-cu 0.13 failed: %v", err)
+	}
+	if cmd.Calc.Colab.Accelerator != colab.AccelL4 || cmd.Calc.Colab.MaxCU != 0.13 {
+		t.Fatalf("parsed colab options = %+v", cmd.Calc.Colab)
+	}
+}

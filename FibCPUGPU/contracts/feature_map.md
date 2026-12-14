@@ -32,7 +32,7 @@ Ce document inventorie les `32` parcours de bout en bout (`FM-01`–`FM-32`) ex�
 | **FM-26** | Web Cockpit (`127.0.0.1:8765`, `Experts → FibCPUGPU`) Vitest + Playwright | `0 CU` | `0` erreur console, `AGENTS.md` WCAG AA/AAA, `0` inline style | `J4` |
 | **FM-27** | `fibcpugpu colab doctor --json` & `fibcpugpu colab status --json` | `0 CU` | `4/4` scopes ADC, `sessions: []`, `0` secret | `J5` |
 | **FM-28** | Rejets statiques `J5` (TPU, flags Colab sur `local`, `range bin`, `stream sci/mod`, etc.) | `0 CU` | Rejet immédiat `exit 2` (`0` appel `colab`) | `J5` |
-| **FM-29** | `scripts/check-colab-cpu-smoke.sh` (`F(1M)` Colab CPU) | `<= 0,01 CU` | `verified=true`, `sessions_leaked=0` | `J5` |
-| **FM-30** | `fibcpugpu calc 100B --target colab --accelerator cpu --high-mem --format none --max-cu 0.10 --json` | `~0,02 CU` | `verified=true`, `sha256` ≡ local `100B`, `sessions_leaked=0` | `J5` |
-| **FM-31** | `scripts/check-colab-gpu-smoke.sh` (`t4`/`l4`, ou `--a100` opt-in) | `<= 0,15 CU` | Fatbinary + `--remote-build`, `tail_zero_ok=true`, `sessions_leaked=0` | `J5` |
-| **FM-32** | Orchestration hybride 4 piliers (`--target hybrid`) + `v2-colab-mock.spec.ts` | `0` / `<= 0,15 CU` | Digest 4 piliers identique, double certif, `sessions_leaked=0`, verrou `SEC-CU-01` | `J5` |
+| **FM-29** | `scripts/check-colab-cpu-smoke.sh` (`F(1M)` Colab CPU) | `<= 0,01 CU` | `verified=true`, parité `FibCPU`, `sessions_leaked=0` | `J5` |
+| **FM-30** | Oracle distant `100B` (`--target colab --accelerator cpu --high-mem` / `l4`, `--max-cu`) | `~0,02–0,13 CU` | Certificat `< 2 Ko`, parité `j2-cuda-100b.md` (ou arrêt propre `WallClockBreaker`/`timeout`), `sessions_leaked=0` | `J5` |
+| **FM-31** | `scripts/check-colab-gpu-smoke.sh` (`t4`/`l4`, ou `--a100` opt-in) | `<= 0,15 CU` | Fatbinary + `--remote-build` (`-arch=native`), `tail_zero_ok=true`, `sessions_leaked=0` | `J5` |
+| **FM-32** | Orchestration hybride 4 piliers (`--target hybrid`) + `v2-colab-mock.spec.ts` | `0` / `<= 0,15 CU` | Digest 4 piliers identique, double certif `< 2 Ko`, `1 GPU + K CPU`, `sessions_leaked=0`, verrou `SEC-CU-01` | `J5` |

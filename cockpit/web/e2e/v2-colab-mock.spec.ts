@@ -77,8 +77,8 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
       // 2e appel+ : solde réel bas (3.80 CU)
       const body =
         usageCallCount === 1
-          ? { cu_balance: null, cu_rate_per_hour: 7.52 }
-          : { cu_balance: 3.8, cu_rate_per_hour: 7.52 };
+          ? { cu_balance: null, cu_rate_per_hour: 13.1 }
+          : { cu_balance: 3.8, cu_rate_per_hour: 13.1 };
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -236,5 +236,22 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
 
     await stopAllBtn.click();
     await expect(page.getByText("0 session restante")).toBeVisible();
+
+    // L4/G4/H100 désactivent --high-mem et FibCPUGPU hybride affiche les détails dans ColabConfirmModal
+    const accelSelect = page.getByLabel("Accélérateur Colab");
+    const highMemCheck = page.getByRole("checkbox", { name: "--high-mem" });
+    await accelSelect.selectOption("G4");
+    await expect(highMemCheck).toBeDisabled();
+    await accelSelect.selectOption("H100");
+    await expect(highMemCheck).toBeDisabled();
+
+    await page.getByRole("tab", { name: /FibCPUGPU/i }).click();
+    await page.getByLabel("Cible Colab / Hybride").selectOption("fibcpugpu:hybrid");
+    await page.getByRole("button", { name: /Lancer FibCPUGPU sur Colab/i }).click();
+    const hybridDialog = page.getByRole("dialog");
+    await expect(hybridDialog.getByText(/cible=hybrid/i)).toBeVisible();
+    await expect(hybridDialog.getByText(/colab_gpu=T4/i)).toBeVisible();
+    await expect(hybridDialog.getByText(/max_cu=0\.15/i)).toBeVisible();
+    await hybridDialog.getByRole("button", { name: "Annuler" }).click();
   });
 });

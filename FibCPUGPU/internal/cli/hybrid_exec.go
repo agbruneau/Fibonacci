@@ -107,6 +107,11 @@ func prepareHybridSummary(
 		RenderError(stderr, uErr.Error())
 		return nil, hybridConfigSummary{}, mapColabErrToExit(uErr)
 	}
+	effGPU := gpu
+	if effGPU == colab.AccelAuto {
+		effGPU = colab.ResolveAutoAccelerator(colabActionName(cmd.Action), common.Engine, maxN, streamCount)
+	}
+	isGPU := colab.IsGPUAccelerator(effGPU)
 	profile, pErr := colab.ResolveBudgetProfile(colab.BudgetOptions{
 		HybridMode:    true,
 		CommandKind:   colabActionName(cmd.Action),
@@ -118,7 +123,7 @@ func prepareHybridSummary(
 		HighMem:       common.Colab.HighMem,
 		MaxCU:         common.Colab.MaxCU,
 		MaxCUSet:      common.Colab.MaxCUSet,
-		TComputeEstS:  estimateColabComputeSec(cmd.Action, maxN, streamCount),
+		TComputeEstS:  estimateColabComputeSec(cmd.Action, maxN, streamCount, isGPU),
 		CURatePerHour: usage.RatePerHour,
 	})
 	if pErr != nil {
@@ -1095,7 +1100,7 @@ func executeSingleLocalChunk(
 			expectedEng = "cuda-stream"
 		}
 		protoCfg := protocol.Config{
-			Mode: protocol.ModeStream, Start: ch.start, End: ch.end, Step: 1,
+			Mode: protocol.ModeStream, Start: ch.start, End: ch.end,
 			Format: c.Format, Precision: c.Precision, ExpectedEngine: expectedEng,
 		}
 		res, code, err := invokeLocalHybridWorker(ctx, deps, spec, buildStreamWorkerArgs(c), protoCfg, false)
@@ -1129,6 +1134,9 @@ func executeSingleLocalChunk(
 	protoCfg.Format = c.Format
 	if spec.isCUDA {
 		protoCfg.ExpectedEngine = "cuda-range-hbm"
+		if !job.isStride {
+			protoCfg.Step = 0
+		}
 	}
 	res, code, err := invokeLocalHybridWorker(ctx, deps, spec, args, protoCfg, false)
 	if code != ExitOK {
@@ -1183,7 +1191,7 @@ func executeSingleRemoteChunk(
 			expectedEng = "cuda-stream"
 		}
 		protoCfg := protocol.Config{
-			Mode: protocol.ModeStream, Start: ch.start, End: ch.end, Step: 1,
+			Mode: protocol.ModeStream, Start: ch.start, End: ch.end,
 			Format: c.Format, Precision: c.Precision, ExpectedEngine: expectedEng,
 		}
 		res, code, err := runRemoteWorkerIPC(ctx, client, session, binPath, buildStreamWorkerArgs(c), protoCfg, false)
@@ -1214,6 +1222,9 @@ func executeSingleRemoteChunk(
 	protoCfg.Format = c.Format
 	if useCUDA {
 		protoCfg.ExpectedEngine = "cuda-range-hbm"
+		if !job.isStride {
+			protoCfg.Step = 0
+		}
 	}
 	res, code, err := runRemoteWorkerIPC(ctx, client, session, binPath, args, protoCfg, false)
 	if code != ExitOK {

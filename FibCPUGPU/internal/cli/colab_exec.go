@@ -73,6 +73,7 @@ func defaultColabExecDeps() colabExecDeps {
 		repoRoot:       root,
 		cpuLinuxBin:    findColabLinuxWorker(root, "fibcpugpu-cpu"),
 		cudaLinuxBin:   findColabLinuxWorker(root, "fibcpugpu-cuda"),
+		workerResolver: defaultWorkerDeps(context.Background()),
 		localHostProbe: sysinfo.ProbeForPaths,
 	}
 }
@@ -86,6 +87,9 @@ func (d colabExecDeps) withDefaults() colabExecDeps {
 	}
 	if d.cudaLinuxBin == "" {
 		d.cudaLinuxBin = findColabLinuxWorker(d.repoRoot, "fibcpugpu-cuda")
+	}
+	if d.workerResolver.findBin == nil {
+		d.workerResolver = defaultWorkerDeps(context.Background())
 	}
 	if d.localHostProbe == nil {
 		d.localHostProbe = sysinfo.ProbeForPaths
@@ -189,6 +193,11 @@ func resolvePureColabProfile(cmd Command, common CommonConfig, maxN, streamCount
 	if !common.Colab.WorkersSet {
 		workers = 1
 	}
+	effAccel := accel
+	if effAccel == colab.AccelAuto {
+		effAccel = colab.ResolveAutoAccelerator(colabActionName(cmd.Action), common.Engine, maxN, streamCount)
+	}
+	isGPU := colab.IsGPUAccelerator(effAccel)
 	return colab.ResolveBudgetProfile(colab.BudgetOptions{
 		HybridMode:    false,
 		CommandKind:   colabActionName(cmd.Action),
@@ -200,7 +209,7 @@ func resolvePureColabProfile(cmd Command, common CommonConfig, maxN, streamCount
 		HighMem:       common.Colab.HighMem,
 		MaxCU:         common.Colab.MaxCU,
 		MaxCUSet:      common.Colab.MaxCUSet,
-		TComputeEstS:  estimateColabComputeSec(cmd.Action, maxN, streamCount),
+		TComputeEstS:  estimateColabComputeSec(cmd.Action, maxN, streamCount, isGPU),
 		CURatePerHour: cuRate,
 	})
 }
@@ -843,7 +852,6 @@ func runColabStream(ctx context.Context, cfg StreamConfig, deps colabExecDeps, s
 		Mode:           protocol.ModeStream,
 		Start:          cfg.Start,
 		End:            cfg.End,
-		Step:           1,
 		Format:         cfg.Format,
 		Precision:      cfg.Precision,
 		ExpectedEngine: expectedEng,
@@ -1320,13 +1328,25 @@ func expectedColabCalcEngine(useCUDA bool) string {
 	return "cpu-c2"
 }
 
-func estimateColabComputeSec(action Action, maxN, streamCount uint64) float64 {
+func estimateColabComputeSec(action Action, maxN, streamCount uint64, isGPU bool) float64 {
 	switch action {
 	case ActionStream:
 		return float64(max(streamCount, 1)) / 1_000_000_000.0 * 10.0
 	case ActionRange, ActionStride:
 		return float64(max(streamCount, 1)) / 1_000_000.0 * 0.5
 	default:
+		if isGPU {
+			if maxN >= 100_000_000_000 {
+				return 60.0
+			}
+			if maxN >= 10_000_000_000 {
+				return 10.0
+			}
+			if maxN >= 1_000_000_000 {
+				return 2.0
+			}
+			return 1.0
+		}
 		if maxN >= 100_000_000_000 {
 			return 600.0
 		}

@@ -207,3 +207,17 @@ func TestNormalizeFibCPUGPUExit(t *testing.T) {
 		t.Fatalf("exit 5 Code=%q, want %q", got.Code, config.ErrTimeout)
 	}
 }
+
+func TestNormalizeFibCPUGPUExitZeroAuth(t *testing.T) {
+	t.Parallel()
+	got := NormalizeExit(ModuleFibCPUGPU, 0, "ERROR: No valid default credentials found.", "colab")
+	if got.Code != config.ErrColabAuth {
+		t.Fatalf("EXT-02.4 exit 0 Code=%q, want %q", got.Code, config.ErrColabAuth)
+	}
+	if len(got.SuggestedActions) == 0 || got.SuggestedActions[0] != config.ErrorActionOpenColabDoctor {
+		t.Fatalf("expected SuggestedActions OpenColabDoctor, got %v", got.SuggestedActions)
+	}
+	if ok := NormalizeExit(ModuleFibCPUGPU, 0, "[fibcpugpu] done", "calc"); ok.Code != "" {
+		t.Fatalf("benign exit 0 Code=%q, want empty", ok.Code)
+	}
+}

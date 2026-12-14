@@ -59,6 +59,7 @@ func TestCockpitInvariants(t *testing.T) {
 	t.Run("NoShellInjection", TestNoShellInjection)
 	t.Run("PowerShell51ASCII", TestCockpitPS1IsPS51ASCII)
 	t.Run("ZeroCULocalPaths", TestZeroCULocalPaths)
+	t.Run("NoHybridFlagOutsideColab", TestNoHybridFlagOutsideColab)
 	t.Run("NoNeighborInternalImports", TestNoNeighborInternalImports)
 	t.Run("NoDirectRevisionsDelete", TestNoDirectRevisionsDeletion)
 }
@@ -367,6 +368,61 @@ func checkColabArgs(t *testing.T, relSlash string, exprs []ast.Expr, strictSingl
 				if lowNext == "colab" || lowNext == "hybrid" {
 					t.Errorf("ZeroCULocalPaths violation in %s: forbidden --target %s argument", relSlash, lowNext)
 				}
+			}
+		}
+	}
+}
+
+// TestNoHybridFlagOutsideColab enforces T19 isolation: `--target hybrid` / `--target=hybrid`
+// MUST NEVER appear in any non-test Go file outside cockpit/internal/colab/.
+func TestNoHybridFlagOutsideColab(t *testing.T) {
+	root := cockpitRoot(t)
+	colabDir := filepath.ToSlash(filepath.Join(root, "internal", "colab")) + "/"
+	fset := token.NewFileSet()
+
+	for _, path := range walkGoFiles(t, root, false) {
+		slashPath := filepath.ToSlash(path)
+		if strings.HasPrefix(slashPath, colabDir) {
+			continue
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", relSlash, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.BasicLit:
+				if node.Kind == token.STRING {
+					if val, uErr := strconv.Unquote(node.Value); uErr == nil {
+						lowVal := strings.ToLower(val)
+						if strings.Contains(lowVal, "--target=hybrid") || strings.Contains(lowVal, "--target hybrid") {
+							t.Errorf("NoHybridFlagOutsideColab violation in %s: forbidden literal %q", relSlash, val)
+						}
+					}
+				}
+			case *ast.CallExpr:
+				checkHybridArgsOutsideColab(t, relSlash, node.Args)
+			case *ast.CompositeLit:
+				checkHybridArgsOutsideColab(t, relSlash, node.Elts)
+			}
+			return true
+		})
+	}
+}
+
+func checkHybridArgsOutsideColab(t *testing.T, relSlash string, exprs []ast.Expr) {
+	t.Helper()
+	for i, expr := range exprs {
+		val, ok := unquoteStringExpr(expr)
+		if !ok {
+			continue
+		}
+		if strings.EqualFold(val, "--target") && i+1 < len(exprs) {
+			if next, okNext := unquoteStringExpr(exprs[i+1]); okNext && strings.EqualFold(next, "hybrid") {
+				t.Errorf("NoHybridFlagOutsideColab violation in %s: forbidden --target hybrid argument", relSlash)
 			}
 		}
 	}

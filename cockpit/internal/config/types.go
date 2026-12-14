@@ -13,15 +13,29 @@ const (
 	TargetFibCPUGMP runner.TargetID = "fibcpu:gmp"
 
 	// Colab opt-in targets (strictly disabled by default; 0 CU guarantee).
-	TargetColabFlint     runner.TargetID = "fibgpu:colab:cpu-flint"
-	TargetColabCudaNTT   runner.TargetID = "fibgpu:colab:cuda-ntt"
-	TargetColabCudaCuFFT runner.TargetID = "fibgpu:colab:cuda-cufft"
+	TargetColabFlint         runner.TargetID = "fibgpu:colab:cpu-flint"
+	TargetColabCudaNTT       runner.TargetID = "fibgpu:colab:cuda-ntt"
+	TargetColabCudaCuFFT     runner.TargetID = "fibgpu:colab:cuda-cufft"
+	TargetColabFibCPUGPUCPU  runner.TargetID = "fibcpugpu:colab:cpu"
+	TargetColabFibCPUGPUCUDA runner.TargetID = "fibcpugpu:colab:cuda"
+	TargetHybridFibCPUGPU    runner.TargetID = "fibcpugpu:hybrid"
 )
 
 // IsColabTarget reports whether id is one of the registered Google Colab opt-in targets.
 func IsColabTarget(id runner.TargetID) bool {
 	switch id {
-	case TargetColabFlint, TargetColabCudaNTT, TargetColabCudaCuFFT:
+	case TargetColabFlint, TargetColabCudaNTT, TargetColabCudaCuFFT,
+		TargetColabFibCPUGPUCPU, TargetColabFibCPUGPUCUDA, TargetHybridFibCPUGPU:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsFibCPUGPUColabTarget reports whether id targets FibCPUGPU on Google Colab or 4-pillar hybrid mode.
+func IsFibCPUGPUColabTarget(id runner.TargetID) bool {
+	switch id {
+	case TargetColabFibCPUGPUCPU, TargetColabFibCPUGPUCUDA, TargetHybridFibCPUGPU:
 		return true
 	default:
 		return false
@@ -29,7 +43,7 @@ func IsColabTarget(id runner.TargetID) bool {
 }
 
 // IsKnownTarget reports whether id is either one of the 13 base local targets from tests/runner
-// or one of the 4 extended cockpit targets (fibcpu:gmp and the 3 Colab targets).
+// or one of the extended cockpit targets (fibcpu:gmp and the Colab targets).
 func IsKnownTarget(id runner.TargetID) bool {
 	if _, ok := runner.DefaultTargetInfo(id); ok {
 		return true
@@ -37,12 +51,20 @@ func IsKnownTarget(id runner.TargetID) bool {
 	return id == TargetFibCPUGMP || IsColabTarget(id)
 }
 
-// AllExtendedTargets returns all 17 known TargetIDs (13 base local + fibcpu:gmp + 3 Colab).
+// AllExtendedTargets returns all known TargetIDs (13 base local + fibcpu:gmp + Colab targets).
 func AllExtendedTargets() []runner.TargetID {
 	base := runner.AllTargets()
-	out := make([]runner.TargetID, 0, len(base)+4)
+	out := make([]runner.TargetID, 0, len(base)+7)
 	out = append(out, base...)
-	out = append(out, TargetFibCPUGMP, TargetColabFlint, TargetColabCudaNTT, TargetColabCudaCuFFT)
+	out = append(out,
+		TargetFibCPUGMP,
+		TargetColabFlint,
+		TargetColabCudaNTT,
+		TargetColabCudaCuFFT,
+		TargetColabFibCPUGPUCPU,
+		TargetColabFibCPUGPUCUDA,
+		TargetHybridFibCPUGPU,
+	)
 	return out
 }
 
@@ -249,13 +271,20 @@ type FibPolyOptions struct {
 
 // ColabRunOptions carries explicit opt-in Google Colab parameters for RunRequest (PRD §7.2).
 type ColabRunOptions struct {
-	Accelerator             string `json:"accelerator"` // "cpu" | "T4" | "L4" | "A100" | "G4" | "H100"
-	HighMem                 bool   `json:"high_mem,omitempty"`
-	Session                 string `json:"session,omitempty"` // ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$
-	Keep                    bool   `json:"keep,omitempty"`
-	RemoteBuild             bool   `json:"remote_build,omitempty"` // CUDA only
-	ConfirmedCUOptIn        bool   `json:"confirmed_cu_optin"`
-	BudgetOverrideConfirmed bool   `json:"budget_override_confirmed,omitempty"`
+	Target                  string   `json:"target,omitempty"`            // "colab" | "hybrid"
+	Accelerator             string   `json:"accelerator,omitempty"`       // "cpu"|"T4"|"L4"|"A100"|"G4"|"H100"|"auto"
+	Workers                 *int     `json:"workers,omitempty"`           // 1..3 for pure Colab CPU
+	ColabGPU                string   `json:"colab_gpu,omitempty"`         // 4-pillar hybrid GPU ("none"|"auto"|"T4"|...)
+	ColabCPUWorkers         *int     `json:"colab_cpu_workers,omitempty"` // 4-pillar hybrid CPU VMs (0..3)
+	HighMem                 bool     `json:"high_mem,omitempty"`
+	Session                 string   `json:"session,omitempty"` // ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$
+	Keep                    bool     `json:"keep,omitempty"`
+	RemoteBuild             bool     `json:"remote_build,omitempty"`     // CUDA only
+	AllowWANExport          bool     `json:"allow_wan_export,omitempty"` // explicit WAN transfer opt-in
+	MaxCU                   *float64 `json:"max_cu,omitempty"`
+	HardMaxCU               bool     `json:"hard_max_cu,omitempty"`
+	ConfirmedCUOptIn        bool     `json:"confirmed_cu_optin"`
+	BudgetOverrideConfirmed bool     `json:"budget_override_confirmed,omitempty"`
 }
 
 // FibGPUOptions carries optional FibGPU-specific flags for RunRequest and local benchmarks (PRD §7.2).
@@ -266,10 +295,11 @@ type FibGPUOptions struct {
 	Colab         *ColabRunOptions `json:"colab,omitempty"`
 }
 
-// FibCPUGPUOptions carries optional FibCPUGPU-specific flags for RunRequest (0 CU local).
+// FibCPUGPUOptions carries optional FibCPUGPU-specific flags for RunRequest (0 CU local or Colab opt-in).
 type FibCPUGPUOptions struct {
-	Threads *int   `json:"threads,omitempty"`
-	Spill   string `json:"spill,omitempty"` // "auto" | "off" | "on"
+	Threads *int             `json:"threads,omitempty"`
+	Spill   string           `json:"spill,omitempty"` // "auto" | "off" | "on"
+	Colab   *ColabRunOptions `json:"colab,omitempty"`
 }
 
 // RunRequest represents POST /api/v1/runs and POST /api/v1/preflight input (PRD §7.2).

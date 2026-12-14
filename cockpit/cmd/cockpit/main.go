@@ -200,7 +200,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			if srv != nil {
 				curCfg = srv.ConfigSnapshot()
 			}
-			if !curCfg.ColabEnabled || req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
+			hasOptIn := (req.FibGPU != nil && req.FibGPU.Colab != nil && req.FibGPU.Colab.ConfirmedCUOptIn) ||
+				(config.IsFibCPUGPUColabTarget(target) && req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil && req.FibCPUGPU.Colab.ConfirmedCUOptIn)
+			if !curCfg.ColabEnabled || !hasOptIn {
 				return config.TargetExecutionResult{
 					TargetID:     target,
 					Status:       "failed",

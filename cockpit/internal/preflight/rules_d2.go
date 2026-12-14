@@ -3,6 +3,7 @@ package preflight
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/cockpit/internal/config"
@@ -159,58 +160,91 @@ func ValidateBenchmarkFibGPU(
 	cfg config.Config,
 	cumulatedCU float64,
 ) PreflightResult {
-	req := config.RunRequest{
-		Mode:    "single",
-		Targets: targets,
-		FibGPU:  fibgpu,
+	return ValidateBenchmarkColab(targets, fibgpu, nil, cfg, cumulatedCU)
+}
+
+// ValidateBenchmarkColab enforces FibGPU + FibCPUGPU D2 rules, SEC-CU-01 double barrier, and Colab CU budget
+// governance (soft_block_cu + budget_override_confirmed) for POST /api/v1/benchmarks.
+func ValidateBenchmarkColab(
+	targets []runner.TargetID,
+	fibgpu *config.FibGPUOptions,
+	fibcpugpu *config.FibCPUGPUOptions,
+	cfg config.Config,
+	cumulatedCU float64,
+) PreflightResult {
+	hasAnyFibCPUGPU := false
+	for _, id := range targets {
+		if id == config.TargetHybridFibCPUGPU {
+			return reject(http.StatusUnprocessableEntity, config.ErrUsage, "targets",
+				"bench est interdit avec fibcpugpu:hybrid (utilisez fibcpugpu:colab:cpu ou fibcpugpu:colab:cuda)")
+		}
+		if id == runner.FibCPUGPUCPU || id == runner.FibCPUGPUCUDA || config.IsFibCPUGPUColabTarget(id) {
+			hasAnyFibCPUGPU = true
+		}
 	}
-	if errRes, warns := validateFibGPURulesD2(req, cfg); errRes != nil {
+	req := config.RunRequest{
+		Mode:      "single",
+		Targets:   targets,
+		FibGPU:    fibgpu,
+		FibCPUGPU: fibcpugpu,
+	}
+	errRes, warns := validateFibGPURulesD2(req, cfg)
+	if errRes != nil {
 		errRes.Warnings = warns
 		return *errRes
-	} else {
-		hasColab := fibgpu != nil && fibgpu.Colab != nil
-		for _, id := range targets {
-			if config.IsColabTarget(id) {
-				hasColab = true
-				break
-			}
+	}
+	fgErr, fgWarns := validateFibCPUGPUOptions(req, hasAnyFibCPUGPU)
+	warns = append(warns, fgWarns...)
+	if fgErr != nil {
+		fgErr.Warnings = warns
+		return *fgErr
+	}
+	hasColab := (fibgpu != nil && fibgpu.Colab != nil) || (fibcpugpu != nil && fibcpugpu.Colab != nil)
+	for _, id := range targets {
+		if config.IsColabTarget(id) {
+			hasColab = true
+			break
 		}
-		if hasColab {
-			override := fibgpu != nil && fibgpu.Colab != nil && fibgpu.Colab.BudgetOverrideConfirmed
-			if cumulatedCU >= cfg.SoftBlockCU && !override {
-				r := reject(http.StatusUnprocessableEntity, config.ErrColabBudget, "fibgpu.colab.budget_override_confirmed",
-					fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU) : confirmation budget_override_confirmed requise", cumulatedCU, cfg.SoftBlockCU),
-					config.ErrorActionConfirmBudgetOverride)
-				r.Warnings = warns
-				return r
-			}
-			if cumulatedCU >= cfg.WarnCU {
-				warns = append(warns, PreflightWarning{
-					Code:    "COLAB_BUDGET_WARNING",
-					Message: fmt.Sprintf("cumul Colab %.2f CU >= seuil d'alerte %.2f CU", cumulatedCU, cfg.WarnCU),
-				})
-			}
+	}
+	if hasColab {
+		override := (fibgpu != nil && fibgpu.Colab != nil && fibgpu.Colab.BudgetOverrideConfirmed) ||
+			(fibcpugpu != nil && fibcpugpu.Colab != nil && fibcpugpu.Colab.BudgetOverrideConfirmed)
+		if cumulatedCU >= cfg.SoftBlockCU && !override {
+			r := reject(http.StatusUnprocessableEntity, config.ErrColabBudget, "fibgpu.colab.budget_override_confirmed",
+				fmt.Sprintf("seuil budgétaire Colab atteint (%.2f CU >= %.2f CU) : confirmation budget_override_confirmed requise", cumulatedCU, cfg.SoftBlockCU),
+				config.ErrorActionConfirmBudgetOverride)
+			r.Warnings = warns
+			return r
 		}
-		return PreflightResult{
-			OK:         true,
-			HTTPStatus: http.StatusOK,
-			Warnings:   warns,
+		if cumulatedCU >= cfg.WarnCU {
+			warns = append(warns, PreflightWarning{
+				Code:    "COLAB_BUDGET_WARNING",
+				Message: fmt.Sprintf("cumul Colab %.2f CU >= seuil d'alerte %.2f CU", cumulatedCU, cfg.WarnCU),
+			})
 		}
+	}
+	return PreflightResult{
+		OK:         true,
+		HTTPStatus: http.StatusOK,
+		Warnings:   warns,
 	}
 }
 
 func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*PreflightResult, []PreflightWarning) {
 	var (
-		hasAnyFibGPU      bool
-		hasAnyFibCPUGPU   bool
-		hasFlint          bool
-		hasCudaCuFFT      bool
-		hasColabTarget    bool
-		hasColabFlint     bool
-		hasColabCudaNTT   bool
-		hasColabCudaCuFFT bool
-		hasColabOptions   = req.FibGPU != nil && req.FibGPU.Colab != nil
-		warnings          []PreflightWarning
+		hasAnyFibGPU          bool
+		hasAnyFibCPUGPU       bool
+		hasFlint              bool
+		hasCudaCuFFT          bool
+		hasColabFibGPU        bool
+		hasColabFibCPUGPU     bool
+		hasColabTarget        bool
+		hasColabFlint         bool
+		hasColabCudaNTT       bool
+		hasColabCudaCuFFT     bool
+		hasFibGPUColabOpts    = req.FibGPU != nil && req.FibGPU.Colab != nil
+		hasFibCPUGPUColabOpts = req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil
+		warnings              []PreflightWarning
 	)
 
 	for _, id := range req.Targets {
@@ -223,19 +257,34 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 			hasAnyFibGPU, hasCudaCuFFT = true, true
 		case runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA:
 			hasAnyFibCPUGPU = true
+		case config.TargetColabFibCPUGPUCPU, config.TargetColabFibCPUGPUCUDA, config.TargetHybridFibCPUGPU:
+			hasAnyFibCPUGPU, hasColabFibCPUGPU, hasColabTarget = true, true, true
 		case config.TargetColabFlint:
-			hasAnyFibGPU, hasColabTarget, hasFlint, hasColabFlint = true, true, true, true
+			hasAnyFibGPU, hasColabFibGPU, hasColabTarget, hasFlint, hasColabFlint = true, true, true, true, true
 		case config.TargetColabCudaNTT:
-			hasAnyFibGPU, hasColabTarget, hasColabCudaNTT = true, true, true
+			hasAnyFibGPU, hasColabFibGPU, hasColabTarget, hasColabCudaNTT = true, true, true, true
 		case config.TargetColabCudaCuFFT:
-			hasAnyFibGPU, hasColabTarget, hasCudaCuFFT, hasColabCudaCuFFT = true, true, true, true
+			hasAnyFibGPU, hasColabFibGPU, hasColabTarget, hasCudaCuFFT, hasColabCudaCuFFT = true, true, true, true, true
 		}
 	}
 
 	// SEC-CU-01 double barrier: Colab requires config.colab_enabled AND request confirmed_cu_optin.
-	if hasColabTarget || hasColabOptions {
-		if !cfg.ColabEnabled || !hasColabOptions || !req.FibGPU.Colab.ConfirmedCUOptIn {
-			r := reject(http.StatusForbidden, config.ErrColabDisabled, "fibgpu.colab",
+	if hasColabTarget || hasFibGPUColabOpts || hasFibCPUGPUColabOpts {
+		fibGPUOK := !hasColabFibGPU && !hasFibGPUColabOpts
+		if hasColabFibGPU || hasFibGPUColabOpts {
+			fibGPUOK = hasFibGPUColabOpts && req.FibGPU.Colab.ConfirmedCUOptIn
+		}
+		fibCPUGPUOK := !hasColabFibCPUGPU && !hasFibCPUGPUColabOpts
+		if hasColabFibCPUGPU || hasFibCPUGPUColabOpts {
+			fibCPUGPUOK = (hasFibCPUGPUColabOpts && req.FibCPUGPU.Colab.ConfirmedCUOptIn) ||
+				(hasFibGPUColabOpts && req.FibGPU.Colab.ConfirmedCUOptIn)
+		}
+		if !cfg.ColabEnabled || !fibGPUOK || !fibCPUGPUOK {
+			field := "fibgpu.colab"
+			if hasColabFibCPUGPU || hasFibCPUGPUColabOpts {
+				field = "fibcpugpu.colab"
+			}
+			r := reject(http.StatusForbidden, config.ErrColabDisabled, field,
 				"Google Colab est désactivé (garantie 0 CU) : activez colab_enabled et confirmed_cu_optin",
 				config.ErrorActionOpenColabOptIn)
 			return &r, nil
@@ -306,8 +355,8 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 			}
 		}
 
-		if hasColabOptions {
-			if !hasColabTarget {
+		if hasFibGPUColabOpts && (hasColabFibGPU || !hasColabFibCPUGPU) {
+			if !hasColabFibGPU {
 				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibgpu.colab",
 					"les options Colab exigent au moins une cible fibgpu:colab:*")
 				return &r, nil
@@ -345,11 +394,15 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 					config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT)
 				return &r, nil
 			}
-			// K13: --high-mem ignored with warning on L4.
-			if col.HighMem && col.Accelerator == "L4" {
+			// K13: --high-mem ignored/disabled with warning on L4, G4, H100.
+			if col.HighMem && (col.Accelerator == "L4" || col.Accelerator == "G4" || col.Accelerator == "H100") {
+				code := "COLAB_HIGH_MEM_IGNORED"
+				if col.Accelerator == "L4" {
+					code = "COLAB_HIGH_MEM_IGNORED_L4"
+				}
 				warnings = append(warnings, PreflightWarning{
-					Code:    "COLAB_HIGH_MEM_IGNORED_L4",
-					Message: "K13: l'option --high-mem est ignorée sur accélérateur Colab L4",
+					Code:    code,
+					Message: fmt.Sprintf("K13: l'option --high-mem est ignorée sur accélérateur Colab %s", col.Accelerator),
 				})
 			}
 		}
@@ -358,26 +411,155 @@ func validateFibGPURulesD2(req config.RunRequest, cfg config.Config) (*Preflight
 	return nil, warnings
 }
 
-func validateFibCPUGPUOptions(req config.RunRequest, hasAnyFibCPUGPU bool) *PreflightResult {
-	if req.FibCPUGPU == nil {
-		return nil
+func validateFibCPUGPUOptions(req config.RunRequest, hasAnyFibCPUGPU bool) (*PreflightResult, []PreflightWarning) {
+	var warnings []PreflightWarning
+	hasColabFibCPUGPU := false
+	hasCPUColab := false
+	hasCUDAColab := false
+	hasHybrid := false
+	for _, id := range req.Targets {
+		switch id {
+		case config.TargetColabFibCPUGPUCPU:
+			hasColabFibCPUGPU, hasCPUColab = true, true
+		case config.TargetColabFibCPUGPUCUDA:
+			hasColabFibCPUGPU, hasCUDAColab = true, true
+		case config.TargetHybridFibCPUGPU:
+			hasColabFibCPUGPU, hasHybrid = true, true
+		}
 	}
-	if !hasAnyFibCPUGPU {
+
+	if req.FibCPUGPU == nil {
+		return nil, nil
+	}
+	if !hasAnyFibCPUGPU && !hasColabFibCPUGPU {
 		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu",
 			"les options fibcpugpu exigent au moins une cible fibcpugpu:*")
-		return &r
+		return &r, nil
 	}
 	if req.FibCPUGPU.Threads != nil && *req.FibCPUGPU.Threads < 1 {
 		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.threads",
 			"fibcpugpu.threads doit être >= 1")
-		return &r
+		return &r, nil
 	}
 	switch req.FibCPUGPU.Spill {
 	case "", "auto", "off", "on":
 	default:
 		r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.spill",
 			fmt.Sprintf("politique spill invalide %q (attendu auto, off ou on)", req.FibCPUGPU.Spill))
-		return &r
+		return &r, nil
 	}
-	return nil
+	if req.FibCPUGPU.Colab != nil {
+		if !hasColabFibCPUGPU {
+			r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab",
+				"les options fibcpugpu.colab exigent une cible fibcpugpu:colab:* ou fibcpugpu:hybrid")
+			return &r, nil
+		}
+		col := req.FibCPUGPU.Colab
+		if col.MaxCU != nil && *col.MaxCU <= 0 {
+			r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.max_cu",
+				"max_cu doit être > 0")
+			return &r, nil
+		}
+		if hasHybrid {
+			gpu := strings.ToLower(strings.TrimSpace(col.ColabGPU))
+			if gpu == "" {
+				gpu = "none"
+			}
+			if gpu == "tpu" || gpu == "cpu" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.colab_gpu",
+					fmt.Sprintf("--colab-gpu invalide %q (tpu/cpu interdits)", col.ColabGPU))
+				return &r, nil
+			}
+			switch gpu {
+			case "none", "auto", "t4", "l4", "a100", "g4", "h100":
+			default:
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.colab_gpu",
+					fmt.Sprintf("accélérateur hybrid invalide %q", col.ColabGPU))
+				return &r, nil
+			}
+			cpuW := 0
+			if col.ColabCPUWorkers != nil {
+				cpuW = *col.ColabCPUWorkers
+				if cpuW < 0 || cpuW > 3 {
+					r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.colab_cpu_workers",
+						fmt.Sprintf("colab_cpu_workers=%d hors limites (0..3)", cpuW))
+					return &r, nil
+				}
+			} else if gpu == "none" {
+				cpuW = 1
+			}
+			if cpuW == 0 && gpu == "none" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab",
+					"mode hybrid exige colab_cpu_workers > 0 ou colab_gpu != none")
+				return &r, nil
+			}
+			if col.RemoteBuild && gpu == "none" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.remote_build",
+					"--remote-build exige un GPU Colab en mode hybrid")
+				return &r, nil
+			}
+			totalVMs := cpuW
+			if gpu != "none" {
+				totalVMs++
+			}
+			if col.Keep && totalVMs > 1 {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.keep",
+					"--keep est limité à 1 VM Colab active")
+				return &r, nil
+			}
+			if col.HighMem && (gpu == "l4" || gpu == "g4" || gpu == "h100") {
+				warnings = append(warnings, PreflightWarning{
+					Code:    "COLAB_HIGH_MEM_IGNORED",
+					Message: fmt.Sprintf("l'option --high-mem est désactivée/ignorée sur Colab %s", strings.ToUpper(gpu)),
+				})
+			}
+		}
+		if hasCPUColab || hasCUDAColab {
+			acc := strings.ToLower(strings.TrimSpace(col.Accelerator))
+			if acc == "tpu" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.accelerator",
+					"les TPU Google Colab ne sont pas supportés")
+				return &r, nil
+			}
+			switch acc {
+			case "", "cpu", "auto", "t4", "l4", "a100", "g4", "h100":
+			default:
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.accelerator",
+					fmt.Sprintf("accélérateur Colab FibCPUGPU invalide %q", col.Accelerator))
+				return &r, nil
+			}
+			if hasCPUColab && acc != "" && acc != "cpu" && acc != "auto" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.accelerator",
+					fmt.Sprintf("fibcpugpu:colab:cpu incompatible avec l'accélérateur %q", col.Accelerator))
+				return &r, nil
+			}
+			if hasCUDAColab && acc == "cpu" {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.accelerator",
+					"fibcpugpu:colab:cuda incompatible avec --accelerator cpu")
+				return &r, nil
+			}
+			if hasCPUColab && col.RemoteBuild {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.remote_build",
+					"--remote-build est interdit avec fibcpugpu:colab:cpu")
+				return &r, nil
+			}
+			if col.Workers != nil && (*col.Workers < 1 || *col.Workers > 3) {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.workers",
+					fmt.Sprintf("workers=%d hors limites (1..3)", *col.Workers))
+				return &r, nil
+			}
+			if col.Keep && col.Workers != nil && *col.Workers > 1 {
+				r := reject(http.StatusUnprocessableEntity, config.ErrUsage, "fibcpugpu.colab.keep",
+					"--keep est limité à 1 VM Colab active")
+				return &r, nil
+			}
+			if col.HighMem && (acc == "l4" || acc == "g4" || acc == "h100") {
+				warnings = append(warnings, PreflightWarning{
+					Code:    "COLAB_HIGH_MEM_IGNORED",
+					Message: fmt.Sprintf("l'option --high-mem est désactivée/ignorée sur Colab %s", strings.ToUpper(acc)),
+				})
+			}
+		}
+	}
+	return nil, warnings
 }

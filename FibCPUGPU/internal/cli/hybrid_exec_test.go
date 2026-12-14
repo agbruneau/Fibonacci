@@ -741,8 +741,15 @@ func TestHybridCrossPlatformWorkerAndDigest(t *testing.T) {
 	if cmd := buildWorkerCmd(t.Context(), cpuWorkerSpec{}, nil); cmd == nil {
 		t.Fatal("buildWorkerCmd local returned nil")
 	}
-	if estimateColabComputeSec(ActionCalc, 1_000_000_000, 1) != 15.0 {
-		t.Fatal("estimateColabComputeSec 1B mismatch")
+	if estimateColabComputeSec(ActionCalc, 1_000_000_000, 1, false) != 15.0 {
+		t.Fatal("estimateColabComputeSec CPU 1B mismatch")
+	}
+	if estimateColabComputeSec(ActionCalc, 100_000_000_000, 1, false) != 600.0 ||
+		estimateColabComputeSec(ActionCalc, 100_000_000_000, 1, true) != 60.0 ||
+		estimateColabComputeSec(ActionCalc, 10_000_000_000, 1, true) != 10.0 ||
+		estimateColabComputeSec(ActionCalc, 1_000_000_000, 1, true) != 2.0 ||
+		estimateColabComputeSec(ActionCalc, 1_000_000, 1, true) != 1.0 {
+		t.Fatal("estimateColabComputeSec GPU/CPU tiers mismatch")
 	}
 	noBin := func(string) string { return "" }
 	if sp, err := selectCPUWorkerSpec(t.Context(), workerResolverDeps{goos: "linux", workers: sysinfo.WorkersInfo{CPUBin: "/bin/c", CPUOK: true}}, false); err != nil || sp.binPath != "/bin/c" {
@@ -783,4 +790,22 @@ func TestHybridCrossPlatformWorkerAndDigest(t *testing.T) {
 	if _, err := defaultProbeWSLHome(t.Context(), "__missing_wsl_exe__"); err == nil {
 		t.Fatal("expected error probing missing wsl executable")
 	}
+}
+
+func TestDefaultColabExecDepsInitializesWorkerResolver(t *testing.T) {
+	t.Parallel()
+
+	d := defaultColabExecDeps()
+	if d.workerResolver.findBin == nil || d.workerResolver.lookExe == nil || d.workerResolver.probeGPU == nil {
+		t.Fatalf("defaultColabExecDeps missing workerResolver callbacks: %+v", d.workerResolver)
+	}
+	zero := (colabExecDeps{}).withDefaults()
+	if zero.workerResolver.findBin == nil || zero.workerResolver.lookExe == nil {
+		t.Fatalf("withDefaults() missing workerResolver callbacks: %+v", zero.workerResolver)
+	}
+	if _, err := resolveLocalHybridCPUSpec(t.Context(), false, zero); err != nil {
+		// Acceptable if binary not on cwd, must not panic on nil findBin.
+		_ = err
+	}
+	_, _ = selectLocalHybridCUDASpec(t.Context(), zero)
 }

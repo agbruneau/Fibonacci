@@ -36,7 +36,7 @@ TEST_C0_BIN  := $(BUILD_DIR)/test_full_vram_c0
 all: $(BIN)
 
 remote-build:
-	$(MAKE) OBJ_DIR="$(BUILD_DIR)/cuda-obj-remote" CUDA_ARCH_FLAGS="-arch=native" BIN="$(BIN)" all
+	$(MAKE) -j$$(nproc) OBJ_DIR="$(BUILD_DIR)/cuda-obj-remote" CUDA_ARCH_FLAGS="-arch=native" BIN="$(BIN)" all
 
 $(OBJ_DIR):
 	@mkdir -p $(OBJ_DIR)

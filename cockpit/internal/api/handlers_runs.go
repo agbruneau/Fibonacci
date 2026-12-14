@@ -391,7 +391,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Scales = normalizedScales
 
-	hasColab := req.FibGPU != nil && req.FibGPU.Colab != nil
+	hasColab := (req.FibGPU != nil && req.FibGPU.Colab != nil) || (req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil)
 	for _, t := range req.Targets {
 		if config.IsColabTarget(t) {
 			hasColab = true
@@ -431,7 +431,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 			FibCPUGPU:        req.FibCPUGPU,
 		}, cfg)
 		if benchCheck.OK && hasColab {
-			benchCheck = preflight.ValidateBenchmarkFibGPU(req.Targets, req.FibGPU, cfg, cumCU)
+			benchCheck = preflight.ValidateBenchmarkColab(req.Targets, req.FibGPU, req.FibCPUGPU, cfg, cumCU)
 		}
 	}
 	if !benchCheck.OK {
@@ -485,7 +485,9 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 			curCfg := s.ConfigSnapshot()
-			if !curCfg.ColabEnabled || benchReq.FibGPU == nil || benchReq.FibGPU.Colab == nil || !benchReq.FibGPU.Colab.ConfirmedCUOptIn {
+			hasOptIn := (benchReq.FibGPU != nil && benchReq.FibGPU.Colab != nil && benchReq.FibGPU.Colab.ConfirmedCUOptIn) ||
+				(config.IsFibCPUGPUColabTarget(target) && benchReq.FibCPUGPU != nil && benchReq.FibCPUGPU.Colab != nil && benchReq.FibCPUGPU.Colab.ConfirmedCUOptIn)
+			if !curCfg.ColabEnabled || !hasOptIn {
 				return config.BenchmarkCampaignResult{}, 0, colab.ErrColabDisabled
 			}
 			out, bErr := s.deps.Colab.Bench(runCtx, jobID, colab.BenchRequest{
@@ -494,6 +496,7 @@ func (s *Server) handlePostBenchmarks(w http.ResponseWriter, r *http.Request) {
 				Warmup:     benchReq.Warmup,
 				Runs:       benchReq.Runs,
 				FibGPU:     benchReq.FibGPU,
+				FibCPUGPU:  benchReq.FibCPUGPU,
 				TimeoutSec: benchReq.TimeoutSec,
 				GitCommit:  benchReq.GitCommit,
 				GitDirty:   benchReq.GitDirty,

@@ -69,7 +69,15 @@ func NormalizeExit(module string, exitCode int, stderr string, subcmd string) No
 
 	// K13 / EXT-02.4: Google Colab CLI can exit 0 while reporting missing ADC credentials on stderr.
 	if exitCode == 0 {
-		if mod == ModuleFibGPU && containsAny(lower, "no valid default credentials found") {
+		if (mod == ModuleFibGPU || mod == ModuleFibCPUGPU) && containsAny(lower,
+			"no valid default credentials found",
+			"could not find default credentials",
+			"missing valid adc credentials",
+			"failed to refresh credentials",
+			"invalid_grant",
+			"invalid_token",
+			"runtime-proxy token is invalid",
+		) {
 			return NormalizedError{
 				Code:             config.ErrColabAuth,
 				Message:          firstUsefulLine(cleanStderr, "Colab ADC credentials missing (EXT-02.4)"),
@@ -341,6 +349,29 @@ func normalizeFibCPUGPUExit(exitCode int, cleanStderr, lower string) NormalizedE
 }
 
 func classifyFibCPUGPUExit4(cleanStderr, lower string) NormalizedError {
+	// 0. Colab authentication / EXT-02.4, rate limits, and --max-cu budget guards.
+	if containsAny(lower, "no valid default credentials found", "could not find default credentials", "invalid_grant", "invalid_token", "colab auth", "adc credentials", "unauthorized", "ssh key") {
+		return NormalizedError{
+			Code:             config.ErrColabAuth,
+			Message:          firstUsefulLine(cleanStderr, "Colab authentication error (exit 4)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionOpenColabDoctor},
+		}
+	}
+	if containsAny(lower, "http 412", "http 429", "http 503", "status 429", "status 503", "rate limit", "too many sessions", "active gpu") {
+		return NormalizedError{
+			Code:             config.ErrColabRateLimit,
+			Message:          firstUsefulLine(cleanStderr, "Colab rate limit or GPU quota conflict (exit 4)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionColabStopAll},
+		}
+	}
+	if containsAny(lower, "--max-cu", "cu_balance", "estimated colab cost", "budget cap") {
+		return NormalizedError{
+			Code:             config.ErrColabBudget,
+			Message:          firstUsefulLine(cleanStderr, "Colab CU budget cap exceeded (exit 4)"),
+			SuggestedActions: []config.ErrorActionID{config.ErrorActionConfirmBudgetOverride},
+		}
+	}
+
 	// 1. Missing executable / worker / WSL delegation dependency.
 	if containsAny(lower, "fibcpugpu-cpu", "fibcpugpu-cuda", "fibcalc", "not found", "no such file", "executable file not found", "missing binary") {
 		return NormalizedError{

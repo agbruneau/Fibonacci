@@ -439,10 +439,18 @@ export function validateFibGpuD2(
         field: "fibgpu.allow_slow_fp64",
       };
     }
-    if (opts.accelerator === "L4" && opts.high_mem) {
+    if (
+      (opts.accelerator === "L4" ||
+        opts.accelerator === "G4" ||
+        opts.accelerator === "H100") &&
+      opts.high_mem
+    ) {
       warnings.push({
-        code: "HIGH_MEM_IGNORED_L4",
-        message: "L'option --high-mem est ignorée sur l'accélérateur Colab L4.",
+        code:
+          opts.accelerator === "L4"
+            ? "HIGH_MEM_IGNORED_L4"
+            : "HIGH_MEM_IGNORED",
+        message: `L'option --high-mem est désactivée/ignorée sur l'accélérateur Colab ${opts.accelerator}.`,
       });
     }
   }

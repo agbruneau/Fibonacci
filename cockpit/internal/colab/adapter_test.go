@@ -649,3 +649,206 @@ func TestColabRunSetsExportFileIDWhenExportBinEnabled(t *testing.T) {
 		t.Fatalf("ExportFileID = %q, want %q", res.ExportFileID, "colab_cuda_ntt_job1.fibc")
 	}
 }
+
+func TestFibCPUGPUColabAdapterDisabledByDefault(t *testing.T) {
+	t.Parallel()
+
+	called := 0
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibCPUGPUBin: "FibCPUGPU/build/fibcpugpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			called++
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	checked := 0
+	for _, target := range config.AllExtendedTargets() {
+		if !config.IsFibCPUGPUColabTarget(target) {
+			continue
+		}
+		checked++
+		res, err := svc.Run(context.Background(), "job-sec", config.RunRequest{
+			Mode:   "single",
+			N:      "1000",
+			Format: "none",
+		}, target, "", nil)
+		if !errors.Is(err, colab.ErrColabDisabled) || res.ErrorCode != config.ErrColabDisabled {
+			t.Fatalf("Run(%s) without opt-in = (%+v, %v), want ERR_COLAB_DISABLED", target, res, err)
+		}
+		_, bErr := svc.Bench(context.Background(), "bench-sec", colab.BenchRequest{
+			TargetID: target,
+			Scales:   []string{"1000"},
+			Warmup:   0,
+			Runs:     1,
+		}, nil)
+		var ce *colab.ColabError
+		if !errors.As(bErr, &ce) || (ce.Code != config.ErrColabDisabled && ce.Code != config.ErrUsage) {
+			t.Fatalf("Bench(%s) without opt-in = %v, want ERR_COLAB_DISABLED/ERR_USAGE", target, bErr)
+		}
+	}
+	if checked != 3 {
+		t.Fatalf("checked %d FibCPUGPU Colab targets, want 3", checked)
+	}
+	if called != 0 {
+		t.Fatalf("runner invoked %d times without opt-in, want 0", called)
+	}
+}
+
+func TestFibCPUGPUColabDualDecodeV1AndV2(t *testing.T) {
+	t.Parallel()
+
+	var capturedArgs []string
+	var capturedWorkDir string
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibCPUGPUBin: "FibCPUGPU/build/fibcpugpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			capturedArgs = append([]string(nil), spec.Args...)
+			capturedWorkDir = spec.Dir
+			if stdoutHandler != nil {
+				if len(spec.Args) > 0 && spec.Args[0] == "bench" {
+					_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"command":"bench","warmup":1,"runs":2,"results":[{"n":1000000,"verified":true,"compute_ms":{"min":1.1,"median":1.2,"p95":1.3,"max":1.4},"wall_ms":{"min":10,"median":11,"p95":12,"max":13}}],"colab":{"cu_before":3790.10,"cu_after":3790.07,"cu_delta":0.03}}`))
+				} else {
+					_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"n":1000000,"engine":"hybrid","memory_mode":"c0-direct","bitlen":694242,"num_limbs":10848,"sha256":"deadbeef","sci":"1.953e+208987","verified":true,"step_check_ok":true,"tail_zero_ok":true,"compute_ms":42.5,"verify_ms":1.2,"wall_ms":1800.0,"colab":{"target":"hybrid","colab_gpu":"t4","vram_tier_remote":"C(0-direct)","cu_before":3790.33,"cu_after":3790.29,"cu_delta":0.04,"sessions_leaked":0}}`))
+				}
+			}
+			return proc.ExecResult{ExitCode: 0, Duration: 2 * time.Second}, nil
+		},
+	})
+
+	cpuW := 2
+	maxCU := 0.25
+	res, err := svc.Run(context.Background(), "job-hybrid", config.RunRequest{
+		Mode:      "single",
+		N:         "1000000",
+		Format:    "sci",
+		Precision: 12,
+		FibCPUGPU: &config.FibCPUGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Target:           "hybrid",
+				ColabGPU:         "T4",
+				ColabCPUWorkers:  &cpuW,
+				RemoteBuild:      true,
+				MaxCU:            &maxCU,
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, config.TargetHybridFibCPUGPU, "", nil)
+	if err != nil {
+		t.Fatalf("Hybrid Run error: %v", err)
+	}
+	joined := strings.Join(capturedArgs, " ")
+	for _, want := range []string{"calc", "--target hybrid", "--colab-gpu t4", "--colab-cpu-workers 2", "--remote-build", "--max-cu 0.25", "--format none", "--precision 12", "--json 1000000"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("hybrid args %q missing %q", joined, want)
+		}
+	}
+	if res.VRAMTier != "C(0-direct)" || res.CUDelta != 0.04 {
+		t.Fatalf("Run decoded = (VRAMTier=%q, CUDelta=%v), want (C(0-direct), 0.04)", res.VRAMTier, res.CUDelta)
+	}
+	if res.Proof == nil || res.Proof.DoublingOK == nil || !*res.Proof.DoublingOK {
+		t.Fatalf("Proof.DoublingOK = %+v, want true via step_check_ok && tail_zero_ok", res.Proof)
+	}
+	if capturedWorkDir != "" {
+		t.Fatalf("expected empty Dir without RepoRoot, got %q", capturedWorkDir)
+	}
+
+	bOut, bErr := svc.Bench(context.Background(), "bench-cuda", colab.BenchRequest{
+		TargetID: config.TargetColabFibCPUGPUCUDA,
+		Scales:   []string{"1000000"},
+		Warmup:   1,
+		Runs:     2,
+		FibCPUGPU: &config.FibCPUGPUOptions{
+			Colab: &config.ColabRunOptions{
+				Accelerator:      "L4",
+				RemoteBuild:      true,
+				ConfirmedCUOptIn: true,
+			},
+		},
+	}, nil)
+	if bErr != nil {
+		t.Fatalf("Bench error: %v", bErr)
+	}
+	if bOut.CUDelta != 0.03 || bOut.CUBefore == nil || *bOut.CUBefore != 3790.10 {
+		t.Fatalf("BenchOutput nested colab CU decode = %+v", bOut)
+	}
+}
+
+func TestFibCPUGPUColabDoctorIdNameAndStopAllAborted(t *testing.T) {
+	t.Parallel()
+
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibCPUGPUBin: "FibCPUGPU/build/fibcpugpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			if len(spec.Args) >= 2 && spec.Args[1] == "doctor" {
+				_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"command":"doctor","ok":true,"checks":[{"id":"adc_scopes","ok":true,"detail":"ok"},{"name":"remote_build_sources","ok":true,"detail":"ok"}]}`))
+				return proc.ExecResult{ExitCode: 0}, nil
+			}
+			_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"command":"stop-all","stopped":[],"remaining":[],"aborted":true}`))
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	if _, err := svc.Doctor(context.Background(), true); err == nil {
+		t.Fatal("Doctor with checkMCP=true on FibCPUGPU must fail")
+	}
+	doc, err := svc.Doctor(context.Background(), false)
+	if err != nil || !doc.OK || len(doc.Checks) != 2 || doc.Checks[0].Name != "adc_scopes" || doc.Checks[1].Name != "remote_build_sources" {
+		t.Fatalf("Doctor dual decode = (%+v, %v)", doc, err)
+	}
+	sa, sErr := svc.StopAll(context.Background())
+	if sErr != nil || !sa.Aborted {
+		t.Fatalf("StopAll aborted decode = (%+v, %v)", sa, sErr)
+	}
+}
+
+func TestFibCPUGPUColabUpperToLowerAndRejectsTPU(t *testing.T) {
+	t.Parallel()
+
+	called := 0
+	var lastArgs []string
+	svc := colab.NewServiceWithOptions(colab.ServiceOptions{
+		FibCPUGPUBin: "FibCPUGPU/build/fibcpugpu.exe",
+		Runner: func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error) {
+			called++
+			lastArgs = append([]string(nil), spec.Args...)
+			_ = stdoutHandler(strings.NewReader(`{"schema_version":1,"n":94,"verified":true,"compute_ms":1,"wall_ms":1,"colab":{"cu_delta":0.01}}`))
+			return proc.ExecResult{ExitCode: 0}, nil
+		},
+	})
+
+	_, err := svc.Run(context.Background(), "job-l4", config.RunRequest{
+		Mode: "single", N: "94", Format: "none",
+		FibCPUGPU: &config.FibCPUGPUOptions{
+			Colab: &config.ColabRunOptions{Accelerator: "L4", ConfirmedCUOptIn: true},
+		},
+	}, config.TargetColabFibCPUGPUCUDA, "", nil)
+	if err != nil {
+		t.Fatalf("L4->l4 failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(lastArgs, " "), "--accelerator l4") {
+		t.Fatalf("expected lowercase --accelerator l4, got %v", lastArgs)
+	}
+
+	callsBefore := called
+	_, tpuErr := svc.Run(context.Background(), "job-tpu", config.RunRequest{
+		Mode: "single", N: "94", Format: "none",
+		FibCPUGPU: &config.FibCPUGPUOptions{
+			Colab: &config.ColabRunOptions{Accelerator: "TPU", ConfirmedCUOptIn: true},
+		},
+	}, config.TargetColabFibCPUGPUCUDA, "", nil)
+	if tpuErr == nil || called != callsBefore {
+		t.Fatalf("TPU should be rejected pre-runner: err=%v called=%d/%d", tpuErr, called, callsBefore)
+	}
+
+	_, hyBenchErr := svc.Bench(context.Background(), "job-hb", colab.BenchRequest{
+		TargetID: config.TargetHybridFibCPUGPU,
+		Scales:   []string{"94"},
+		FibCPUGPU: &config.FibCPUGPUOptions{
+			Colab: &config.ColabRunOptions{ColabGPU: "T4", ConfirmedCUOptIn: true},
+		},
+	}, nil)
+	if hyBenchErr == nil || called != callsBefore {
+		t.Fatalf("hybrid bench must be rejected pre-runner: err=%v", hyBenchErr)
+	}
+}

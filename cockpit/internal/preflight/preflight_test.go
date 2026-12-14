@@ -767,3 +767,65 @@ func TestPreflightTierUltraAndFibCPUGPU(t *testing.T) {
 		t.Fatalf("expected ERR_USAGE for invalid fibcpugpu.spill, got %+v", badSpill)
 	}
 }
+
+func TestFibCPUGPUColabAndHybridPreflightRules(t *testing.T) {
+	cfg := config.DefaultConfig()
+	env := readyEnv(15000, "32212254720", true)
+
+	// 1. SEC-CU-01 double barrier enforced by default (0 CU).
+	for _, tgt := range []runner.TargetID{
+		config.TargetColabFibCPUGPUCPU,
+		config.TargetColabFibCPUGPUCUDA,
+		config.TargetHybridFibCPUGPU,
+	} {
+		denied := preflight.EvaluateStatic(config.RunRequest{
+			Mode: "single", N: "1000000", Targets: []runner.TargetID{tgt}, Format: "none",
+		}, cfg)
+		if denied.OK || denied.HTTPStatus != http.StatusForbidden || denied.Error == nil || denied.Error.Error.Code != config.ErrColabDisabled {
+			t.Fatalf("target %s expected 403 ERR_COLAB_DISABLED, got %+v", tgt, denied)
+		}
+	}
+
+	cfg.ColabEnabled = true
+	// 2. TPU rejected statically.
+	badTPU := preflight.EvaluateStatic(config.RunRequest{
+		Mode: "single", N: "1000", Targets: []runner.TargetID{config.TargetColabFibCPUGPUCUDA}, Format: "none",
+		FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{Accelerator: "TPU", ConfirmedCUOptIn: true}},
+	}, cfg)
+	if badTPU.OK || badTPU.HTTPStatus != http.StatusUnprocessableEntity {
+		t.Fatalf("TPU expected 422 ERR_USAGE, got %+v", badTPU)
+	}
+
+	// 3. --high-mem disabled/ignored warning on L4, G4, H100.
+	for _, acc := range []string{"L4", "G4", "H100"} {
+		res := preflight.EvaluateStatic(config.RunRequest{
+			Mode: "single", N: "1000", Targets: []runner.TargetID{config.TargetColabFibCPUGPUCUDA}, Format: "none",
+			FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{Accelerator: acc, HighMem: true, ConfirmedCUOptIn: true}},
+		}, cfg)
+		if !res.OK || len(res.Warnings) == 0 || !strings.Contains(res.Warnings[0].Code, "COLAB_HIGH_MEM_IGNORED") {
+			t.Fatalf("acc=%s high_mem expected COLAB_HIGH_MEM_IGNORED warning, got %+v", acc, res)
+		}
+	}
+
+	// 4. Hybrid preflight passes with valid GPU + CPU workers, and rejects benchmark campaign.
+	cpuW := 2
+	hyOK := preflight.EvaluateDynamic(config.RunRequest{
+		Mode: "single", N: "100000000", Targets: []runner.TargetID{config.TargetHybridFibCPUGPU}, Format: "none",
+		FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{
+			ColabGPU: "T4", ColabCPUWorkers: &cpuW, RemoteBuild: true, ConfirmedCUOptIn: true,
+		}},
+	}, env, cfg, 0)
+	if !hyOK.OK || len(hyOK.RequiredLocks) == 0 || hyOK.RequiredLocks[0] != "gpuColabMu" {
+		t.Fatalf("hybrid preflight expected OK with gpuColabMu, got %+v", hyOK)
+	}
+	hyBench := preflight.EvaluateBenchmark(preflight.BenchmarkPreflightInput{
+		Targets: []runner.TargetID{config.TargetHybridFibCPUGPU},
+		Scales:  []string{"1000"},
+		FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{
+			ColabGPU: "T4", ConfirmedCUOptIn: true,
+		}},
+	}, env, cfg, 0)
+	if hyBench.OK || hyBench.HTTPStatus != http.StatusUnprocessableEntity {
+		t.Fatalf("hybrid benchmark expected 422 rejection, got %+v", hyBench)
+	}
+}

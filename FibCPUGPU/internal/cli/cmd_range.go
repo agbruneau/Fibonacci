@@ -72,6 +72,9 @@ func runRange(ctx context.Context, cfg RangeConfig, isStride bool, stdout, stder
 	protoCfg := buildRangeProtoConfig(cfg, isStride, step)
 	if useCUDA {
 		protoCfg.ExpectedEngine = "cuda-range-hbm"
+		if !isStride {
+			protoCfg.Step = 0
+		}
 	}
 
 	var res protocol.Result
@@ -117,7 +120,7 @@ func selectRangeWorkerSpec(
 			))
 			return cpuWorkerSpec{}, false, ExitInfra
 		}
-		spec, specErr = selectCUDAWorkerSpec(ctx, workerResolverDeps{})
+		spec, specErr = selectCUDAWorkerSpec(ctx, defaultWorkerDeps(ctx))
 	} else {
 		spec, specErr = resolveCPUWorkerSpec(ctx, needWSL)
 	}

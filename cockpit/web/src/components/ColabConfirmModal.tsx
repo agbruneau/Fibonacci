@@ -6,7 +6,12 @@ import { StatusBadge } from "./StatusBadge";
 export interface ColabConfirmModalProps {
   open: boolean;
   title?: string;
-  accelerator: ColabAccelerator;
+  target?: "colab" | "hybrid" | string;
+  accelerator: ColabAccelerator | "auto" | "none";
+  colabGpu?: string;
+  colabCpuWorkers?: number;
+  maxCu?: number;
+  hardMaxCu?: boolean;
   estimateText: string;
   overBudget: boolean;
   budgetOverrideConfirmed: boolean;
@@ -20,7 +25,12 @@ export interface ColabConfirmModalProps {
 export function ColabConfirmModal({
   open,
   title = "Confirmation exécution Google Colab (CU opt-in)",
+  target,
   accelerator,
+  colabGpu,
+  colabCpuWorkers,
+  maxCu,
+  hardMaxCu,
   estimateText,
   overBudget,
   budgetOverrideConfirmed,
@@ -68,6 +78,21 @@ export function ColabConfirmModal({
             {estimateText}
           </span>
         </div>
+        {(target || colabGpu || colabCpuWorkers !== undefined || maxCu !== undefined) && (
+          <div className="row mono-num text-xs text-secondary">
+            {target && <span>cible={target}</span>}
+            {colabGpu && <span>colab_gpu={colabGpu}</span>}
+            {colabCpuWorkers !== undefined && (
+              <span>colab_cpu_workers={colabCpuWorkers}</span>
+            )}
+            {maxCu !== undefined && (
+              <span>
+                max_cu={maxCu.toFixed(2)}
+                {hardMaxCu ? " (coupe-circuit strict)" : ""}
+              </span>
+            )}
+          </div>
+        )}
         <p className="text-sm text-secondary m-0">
           Cette action consomme des Compute Units (CU) Google Colab et requiert
           votre confirmation explicite (<code>confirmed_cu_optin</code>).

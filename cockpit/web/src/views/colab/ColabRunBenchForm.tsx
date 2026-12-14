@@ -5,14 +5,15 @@ export interface AcceleratorMeta {
   id: ColabAccelerator;
   vramLabel: string;
   cuRatePerHour: number;
+  highMemCuRatePerHour?: number;
   slowFp64: boolean;
 }
 
 export const COLAB_ACCELERATORS: readonly AcceleratorMeta[] = [
-  { id: "cpu", vramLabel: "CPU (0 Gio VRAM)", cuRatePerHour: 0.14, slowFp64: false },
+  { id: "cpu", vramLabel: "CPU (0 Gio VRAM)", cuRatePerHour: 0.08, highMemCuRatePerHour: 0.26, slowFp64: false },
   { id: "T4", vramLabel: "16 Gio VRAM", cuRatePerHour: 1.07, slowFp64: true },
-  { id: "L4", vramLabel: "24 Gio VRAM", cuRatePerHour: 1.71, slowFp64: true },
-  { id: "A100", vramLabel: "80 Gio VRAM", cuRatePerHour: 7.52, slowFp64: false },
+  { id: "L4", vramLabel: "24 Gio VRAM", cuRatePerHour: 3.09, slowFp64: true },
+  { id: "A100", vramLabel: "80 Gio VRAM", cuRatePerHour: 13.1, slowFp64: false },
   { id: "G4", vramLabel: "96 Gio VRAM", cuRatePerHour: 8.9, slowFp64: true },
   { id: "H100", vramLabel: "80 Gio VRAM", cuRatePerHour: 18.05, slowFp64: false },
 ];
@@ -78,7 +79,8 @@ export function ColabRunBenchForm({
   onAllowSlowFp64Change,
   onSubmit,
 }: ColabRunBenchFormProps) {
-  const highMemDisabled = accelerator === "L4";
+  const highMemDisabled =
+    accelerator === "L4" || accelerator === "G4" || accelerator === "H100";
   const remoteBuildDisabled = engine === "cpu-flint";
   const allowSlowFp64Disabled = engine !== "cuda-cufft";
 
@@ -103,7 +105,10 @@ export function ColabRunBenchForm({
           >
             {COLAB_ACCELERATORS.map((acc) => (
               <option key={acc.id} value={acc.id}>
-                {acc.id} — {acc.vramLabel} (~{acc.cuRatePerHour.toFixed(2)}{" "}
+                {acc.id} — {acc.vramLabel} (~{acc.cuRatePerHour.toFixed(2)}
+                {acc.highMemCuRatePerHour !== undefined
+                  ? `/${acc.highMemCuRatePerHour.toFixed(2)} high-mem`
+                  : ""}{" "}
                 CU/h)
               </option>
             ))}
@@ -217,7 +222,7 @@ export function ColabRunBenchForm({
           className={`check-pill${highMemDisabled ? " text-muted" : ""}`}
           title={
             highMemDisabled
-              ? "--high-mem est ignoré sur l'accélérateur Colab L4 (K13)"
+              ? `--high-mem est désactivé/ignoré sur l'accélérateur Colab ${accelerator}`
               : undefined
           }
         >

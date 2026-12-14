@@ -101,22 +101,24 @@ type UsageResponse struct {
 	ActiveAssignments int     `json:"active_assignments,omitempty"`
 }
 
-// StopAllResponse represents the normalized output of `fibgpu colab stop-all --yes --json`.
+// StopAllResponse represents the normalized output of `fibgpu|fibcpugpu colab stop-all --yes --json`.
 type StopAllResponse struct {
 	Stopped   []string `json:"stopped"`
 	Remaining []string `json:"remaining"`
+	Aborted   bool     `json:"aborted,omitempty"`
 }
 
-// BenchRequest describes a Google Colab `fibgpu bench --target colab` invocation.
+// BenchRequest describes a Google Colab `fibgpu|fibcpugpu bench --target colab` invocation.
 type BenchRequest struct {
-	TargetID   runner.TargetID       `json:"target_id"`
-	Scales     []string              `json:"scales"`
-	Warmup     int                   `json:"warmup"`
-	Runs       int                   `json:"runs"`
-	FibGPU     *config.FibGPUOptions `json:"fibgpu,omitempty"`
-	TimeoutSec int                   `json:"timeout_sec,omitempty"`
-	GitCommit  string                `json:"git_commit,omitempty"`
-	GitDirty   bool                  `json:"git_dirty,omitempty"`
+	TargetID   runner.TargetID          `json:"target_id"`
+	Scales     []string                 `json:"scales"`
+	Warmup     int                      `json:"warmup"`
+	Runs       int                      `json:"runs"`
+	FibGPU     *config.FibGPUOptions    `json:"fibgpu,omitempty"`
+	FibCPUGPU  *config.FibCPUGPUOptions `json:"fibcpugpu,omitempty"`
+	TimeoutSec int                      `json:"timeout_sec,omitempty"`
+	GitCommit  string                   `json:"git_commit,omitempty"`
+	GitDirty   bool                     `json:"git_dirty,omitempty"`
 }
 
 // BenchOutput holds the converted BenchmarkCampaignResult plus Colab CU billing deltas.
@@ -132,24 +134,28 @@ type BenchOutput struct {
 type ServiceOptions struct {
 	RepoRoot        string
 	FibGPUBin       string
+	FibCPUGPUBin    string
 	ColabConfigPath string // server-side only; NEVER populated from HTTP requests (SEC-FS-01)
 	Runner          CommandRunner
 	Sessions        *SessionMonitor
 	Budget          *BudgetGuard
 }
 
-// Service invokes the native FibGPU binary strictly for opt-in Google Colab operations,
+// Service invokes the native FibGPU or FibCPUGPU binary strictly for opt-in Google Colab operations,
 // completely isolated from tests/runner (ADR-C04).
 type Service struct {
-	repoRoot        string
-	fibgpuBin       string
-	colabConfigPath string
-	runner          CommandRunner
-	sessions        *SessionMonitor
-	budget          *BudgetGuard
+	repoRoot          string
+	fibgpuBin         string
+	fibcpugpuBin      string
+	fibgpuExplicit    bool
+	fibcpugpuExplicit bool
+	colabConfigPath   string
+	runner            CommandRunner
+	sessions          *SessionMonitor
+	budget            *BudgetGuard
 }
 
-// NewService constructs a Colab Service resolving the native FibGPU binary under repoRoot.
+// NewService constructs a Colab Service resolving the native FibGPU and FibCPUGPU binaries under repoRoot.
 func NewService(repoRoot, colabConfigPath string) *Service {
 	return NewServiceWithOptions(ServiceOptions{
 		RepoRoot:        repoRoot,
@@ -159,13 +165,26 @@ func NewService(repoRoot, colabConfigPath string) *Service {
 
 // NewServiceWithOptions constructs a Colab Service with explicit options (and optional stub runner for tests).
 func NewServiceWithOptions(opts ServiceOptions) *Service {
-	bin := strings.TrimSpace(opts.FibGPUBin)
-	if bin == "" && opts.RepoRoot != "" {
-		name := "fibgpu"
-		if runtime.GOOS == "windows" {
-			name = "fibgpu.exe"
+	gpuBin := strings.TrimSpace(opts.FibGPUBin)
+	cpuGpuBin := strings.TrimSpace(opts.FibCPUGPUBin)
+	gpuExplicit := gpuBin != ""
+	cpuGpuExplicit := cpuGpuBin != ""
+
+	if opts.RepoRoot != "" {
+		if !gpuExplicit {
+			name := "fibgpu"
+			if runtime.GOOS == "windows" {
+				name = "fibgpu.exe"
+			}
+			gpuBin = filepath.Join(opts.RepoRoot, "FibGPU", "build", name)
 		}
-		bin = filepath.Join(opts.RepoRoot, "FibGPU", "build", name)
+		if !cpuGpuExplicit {
+			name := "fibcpugpu"
+			if runtime.GOOS == "windows" {
+				name = "fibcpugpu.exe"
+			}
+			cpuGpuBin = filepath.Join(opts.RepoRoot, "FibCPUGPU", "build", name)
+		}
 	}
 	runFn := opts.Runner
 	if runFn == nil {
@@ -180,18 +199,72 @@ func NewServiceWithOptions(opts ServiceOptions) *Service {
 		budget = NewBudgetGuard()
 	}
 	return &Service{
-		repoRoot:        opts.RepoRoot,
-		fibgpuBin:       bin,
-		colabConfigPath: strings.TrimSpace(opts.ColabConfigPath),
-		runner:          runFn,
-		sessions:        sessions,
-		budget:          budget,
+		repoRoot:          opts.RepoRoot,
+		fibgpuBin:         gpuBin,
+		fibcpugpuBin:      cpuGpuBin,
+		fibgpuExplicit:    gpuExplicit,
+		fibcpugpuExplicit: cpuGpuExplicit,
+		colabConfigPath:   strings.TrimSpace(opts.ColabConfigPath),
+		runner:            runFn,
+		sessions:          sessions,
+		budget:            budget,
 	}
 }
 
 // BinaryPath returns the native fibgpu executable path used by this adapter.
 func (s *Service) BinaryPath() string {
 	return s.fibgpuBin
+}
+
+// FibCPUGPUBinaryPath returns the native fibcpugpu executable path used by this adapter.
+func (s *Service) FibCPUGPUBinaryPath() string {
+	return s.fibcpugpuBin
+}
+
+func (s *Service) adminBinary() (bin string, useFibCPUGPU bool) {
+	if s.fibcpugpuExplicit && !s.fibgpuExplicit {
+		return s.fibcpugpuBin, true
+	}
+	if s.fibgpuExplicit {
+		return s.fibgpuBin, false
+	}
+	if s.fibcpugpuBin != "" && fileExists(s.fibcpugpuBin) && (s.fibgpuBin == "" || !fileExists(s.fibgpuBin)) {
+		return s.fibcpugpuBin, true
+	}
+	if s.fibgpuBin != "" {
+		return s.fibgpuBin, false
+	}
+	return s.fibcpugpuBin, s.fibcpugpuBin != ""
+}
+
+func (s *Service) runBinaryForTarget(target runner.TargetID) (bin string, useFibCPUGPU bool, err error) {
+	if config.IsFibCPUGPUColabTarget(target) {
+		if s.fibcpugpuBin == "" {
+			return "", true, ErrBinaryMissing
+		}
+		return s.fibcpugpuBin, true, nil
+	}
+	if s.fibgpuExplicit {
+		return s.fibgpuBin, false, nil
+	}
+	if s.fibcpugpuExplicit {
+		return s.fibcpugpuBin, true, nil
+	}
+	if s.fibgpuBin != "" && (s.fibcpugpuBin == "" || fileExists(s.fibgpuBin) || !fileExists(s.fibcpugpuBin)) {
+		return s.fibgpuBin, false, nil
+	}
+	if s.fibcpugpuBin != "" {
+		return s.fibcpugpuBin, true, nil
+	}
+	return "", false, ErrBinaryMissing
+}
+
+func fileExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 // Sessions returns the SessionMonitor tracking --keep sessions and proxy expiry warnings.
@@ -235,32 +308,41 @@ func isAuthFailureStderr(stderr string) bool {
 		(strings.Contains(low, "auth") && strings.Contains(low, "credential"))
 }
 
-// Doctor executes `fibgpu colab doctor [--check-mcp] --json` and returns structured check results
-// even when fibgpu exits with code 4 on failed checks.
+// Doctor executes `fibgpu|fibcpugpu colab doctor [--check-mcp] --json` and returns structured check results
+// even when the CLI exits with code 4 on failed checks.
 func (s *Service) Doctor(ctx context.Context, checkMCP bool) (DoctorResponse, error) {
-	if s.fibgpuBin == "" {
+	bin, useFibCPUGPU := s.adminBinary()
+	if bin == "" {
 		return DoctorResponse{}, &ColabError{
 			Code:       config.ErrBinaryMissing,
 			HTTPStatus: http.StatusFailedDependency,
-			Message:    "binaire fibgpu introuvable",
+			Message:    "binaire fibgpu/fibcpugpu introuvable",
 			Err:        ErrBinaryMissing,
+		}
+	}
+	if useFibCPUGPU && checkMCP {
+		return DoctorResponse{}, &ColabError{
+			Code:       config.ErrUsage,
+			HTTPStatus: http.StatusUnprocessableEntity,
+			Message:    "--check-mcp est interdit sur FibCPUGPU",
 		}
 	}
 
 	args := []string{"colab", "doctor", "--json"}
-	if checkMCP {
+	if checkMCP && !useFibCPUGPU {
 		args = append(args, "--check-mcp")
 	}
 	if s.colabConfigPath != "" {
 		args = append(args, "--colab-config", s.colabConfigPath)
 	}
 
-	stdout, res, err := s.execJSON(ctx, args)
+	stdout, res, err := s.execJSONWith(ctx, bin, useFibCPUGPU, args)
 	if DetectEXT024(res.StderrTail) && len(bytes.TrimSpace(stdout)) == 0 {
 		return DoctorResponse{}, authColabError(res.StderrTail)
 	}
 
 	var raw struct {
+		OK     *bool `json:"ok"`
 		Checks []struct {
 			ID     string `json:"id"`
 			Name   string `json:"name"`
@@ -285,6 +367,9 @@ func (s *Service) Doctor(ctx context.Context, checkMCP bool) (DoctorResponse, er
 				Detail: c.Detail,
 			})
 		}
+		if raw.OK != nil && !*raw.OK {
+			allOK = false
+		}
 		return DoctorResponse{OK: allOK, Checks: checks}, nil
 	}
 
@@ -294,19 +379,20 @@ func (s *Service) Doctor(ctx context.Context, checkMCP bool) (DoctorResponse, er
 	return DoctorResponse{}, &ColabError{
 		Code:       config.ErrRuntimeIO,
 		HTTPStatus: http.StatusInternalServerError,
-		Message:    "réponse JSON fibgpu colab doctor invalide",
+		Message:    "réponse JSON colab doctor invalide",
 		StderrTail: res.StderrTail,
 	}
 }
 
-// Status executes `fibgpu colab status --json`, catches EXT-02.4 on exit 0 (K13),
+// Status executes `fibgpu|fibcpugpu colab status --json`, catches EXT-02.4 on exit 0 (K13),
 // and enriches sessions with AgeSec and ProxyWarning (>= 50 min).
 func (s *Service) Status(ctx context.Context) (StatusResponse, error) {
-	if s.fibgpuBin == "" {
+	bin, useFibCPUGPU := s.adminBinary()
+	if bin == "" {
 		return StatusResponse{}, &ColabError{
 			Code:       config.ErrBinaryMissing,
 			HTTPStatus: http.StatusFailedDependency,
-			Message:    "binaire fibgpu introuvable",
+			Message:    "binaire fibgpu/fibcpugpu introuvable",
 			Err:        ErrBinaryMissing,
 		}
 	}
@@ -316,7 +402,7 @@ func (s *Service) Status(ctx context.Context) (StatusResponse, error) {
 		args = append(args, "--colab-config", s.colabConfigPath)
 	}
 
-	stdout, res, err := s.execJSON(ctx, args)
+	stdout, res, err := s.execJSONWith(ctx, bin, useFibCPUGPU, args)
 	if DetectEXT024(res.StderrTail) {
 		return StatusResponse{}, authColabError(res.StderrTail)
 	}
@@ -344,13 +430,14 @@ func (s *Service) Status(ctx context.Context) (StatusResponse, error) {
 	return StatusResponse{Sessions: enriched}, nil
 }
 
-// Usage executes `fibgpu colab usage --json` and catches EXT-02.4 on exit 0 (K13).
+// Usage executes `fibgpu|fibcpugpu colab usage --json` and catches EXT-02.4 on exit 0 (K13).
 func (s *Service) Usage(ctx context.Context) (UsageResponse, error) {
-	if s.fibgpuBin == "" {
+	bin, useFibCPUGPU := s.adminBinary()
+	if bin == "" {
 		return UsageResponse{}, &ColabError{
 			Code:       config.ErrBinaryMissing,
 			HTTPStatus: http.StatusFailedDependency,
-			Message:    "binaire fibgpu introuvable",
+			Message:    "binaire fibgpu/fibcpugpu introuvable",
 			Err:        ErrBinaryMissing,
 		}
 	}
@@ -360,7 +447,7 @@ func (s *Service) Usage(ctx context.Context) (UsageResponse, error) {
 		args = append(args, "--colab-config", s.colabConfigPath)
 	}
 
-	stdout, res, err := s.execJSON(ctx, args)
+	stdout, res, err := s.execJSONWith(ctx, bin, useFibCPUGPU, args)
 	if DetectEXT024(res.StderrTail) {
 		return UsageResponse{}, authColabError(res.StderrTail)
 	}
@@ -381,15 +468,16 @@ func (s *Service) Usage(ctx context.Context) (UsageResponse, error) {
 	return out, nil
 }
 
-// StopAll executes `fibgpu colab stop-all --yes --json` (always passing --yes, K13).
-// When fibgpu exits 4 with remaining active sessions, returns the parsed StopAllResponse
+// StopAll executes `fibgpu|fibcpugpu colab stop-all --yes --json` (always passing --yes, K13).
+// When the CLI exits 4 with remaining active sessions, returns the parsed StopAllResponse
 // alongside a ColabError (HTTPStatus 409) wrapping ErrStopAllRemaining (RF-BE-10, AC-12).
 func (s *Service) StopAll(ctx context.Context) (StopAllResponse, error) {
-	if s.fibgpuBin == "" {
+	bin, useFibCPUGPU := s.adminBinary()
+	if bin == "" {
 		return StopAllResponse{}, &ColabError{
 			Code:       config.ErrBinaryMissing,
 			HTTPStatus: http.StatusFailedDependency,
-			Message:    "binaire fibgpu introuvable",
+			Message:    "binaire fibgpu/fibcpugpu introuvable",
 			Err:        ErrBinaryMissing,
 		}
 	}
@@ -399,7 +487,7 @@ func (s *Service) StopAll(ctx context.Context) (StopAllResponse, error) {
 		args = append(args, "--colab-config", s.colabConfigPath)
 	}
 
-	stdout, res, err := s.execJSON(ctx, args)
+	stdout, res, err := s.execJSONWith(ctx, bin, useFibCPUGPU, args)
 	if DetectEXT024(res.StderrTail) && len(bytes.TrimSpace(stdout)) == 0 {
 		return StopAllResponse{}, authColabError(res.StderrTail)
 	}
@@ -446,7 +534,8 @@ func (s *Service) StopAll(ctx context.Context) (StopAllResponse, error) {
 	return out, nil
 }
 
-// Run executes `fibgpu run --target colab ... --json` with a 30 s grace period for SessionGuard.Close().
+// Run executes `fibgpu run --target colab ... --json` or `fibcpugpu calc --target <colab|hybrid> ... --json`
+// with a 30 s grace period for SessionGuard.Close().
 func (s *Service) Run(
 	ctx context.Context,
 	jobID string,
@@ -455,29 +544,20 @@ func (s *Service) Run(
 	exportPath string,
 	sink EventSink,
 ) (config.TargetExecutionResult, error) {
-	if s.fibgpuBin == "" {
+	binPath, useFibCPUGPU, binErr := s.runBinaryForTarget(target)
+	if binErr != nil || binPath == "" {
 		return config.TargetExecutionResult{
 			TargetID:         target,
 			Status:           config.JobStateFailed,
 			ErrorCode:        config.ErrBinaryMissing,
-			ErrorMessage:     "binaire fibgpu introuvable",
+			ErrorMessage:     "binaire Colab (fibgpu/fibcpugpu) introuvable",
 			ExitCode:         -1,
 			SuggestedActions: []config.ErrorActionID{config.ErrorActionBuildMissingTarget},
 		}, ErrBinaryMissing
 	}
 
-	engine, err := colabTargetToEngine(target)
-	if err != nil {
-		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       config.JobStateFailed,
-			ErrorCode:    config.ErrUsage,
-			ErrorMessage: err.Error(),
-			ExitCode:     2,
-		}, err
-	}
-
-	if req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
+	colabOpts, cpuThreads, allowSlowFP64, noFibCPU := extractColabRunInputs(req, useFibCPUGPU)
+	if colabOpts == nil || !colabOpts.ConfirmedCUOptIn {
 		return config.TargetExecutionResult{
 			TargetID:         target,
 			Status:           config.JobStateFailed,
@@ -488,28 +568,6 @@ func (s *Service) Run(
 		}, ErrColabDisabled
 	}
 
-	colabOpts := req.FibGPU.Colab
-	if !isValidColabAccelerator(colabOpts.Accelerator) {
-		msg := fmt.Sprintf("accélérateur Colab invalide %q", colabOpts.Accelerator)
-		return config.TargetExecutionResult{
-			TargetID:     target,
-			Status:       config.JobStateFailed,
-			ErrorCode:    config.ErrUsage,
-			ErrorMessage: msg,
-			ExitCode:     2,
-		}, errors.New(msg)
-	}
-	if colabOpts.Session != "" {
-		if vErr := preflight.ValidateSessionName(colabOpts.Session); vErr != nil {
-			return config.TargetExecutionResult{
-				TargetID:     target,
-				Status:       config.JobStateFailed,
-				ErrorCode:    config.ErrUsage,
-				ErrorMessage: vErr.Error(),
-				ExitCode:     2,
-			}, vErr
-		}
-	}
 	if _, nErr := preflight.ParseUint64Strict(req.N); nErr != nil {
 		return config.TargetExecutionResult{
 			TargetID:     target,
@@ -520,57 +578,22 @@ func (s *Service) Run(
 		}, nErr
 	}
 
-	args := []string{
-		"run",
-		"--target", "colab",
-		"--engine", engine,
-		"--accelerator", colabOpts.Accelerator,
-		"--json",
+	engine, args, buildErr := s.buildColabRunArgs(target, useFibCPUGPU, req, colabOpts, cpuThreads, allowSlowFP64, noFibCPU, exportPath)
+	if buildErr != nil {
+		return config.TargetExecutionResult{
+			TargetID:     target,
+			Status:       config.JobStateFailed,
+			ErrorCode:    config.ErrUsage,
+			ErrorMessage: buildErr.Error(),
+			ExitCode:     2,
+		}, buildErr
 	}
-	if req.Precision > 0 {
-		args = append(args, "--precision", strconv.Itoa(req.Precision))
-	}
-	if req.FibGPU.Threads != nil && engine == "cpu-flint" {
-		args = append(args, "--threads", strconv.Itoa(*req.FibGPU.Threads))
-	}
-	if req.FibGPU.AllowSlowFP64 && engine == "cuda-cufft" {
-		args = append(args, "--allow-slow-fp64")
-	}
-	if req.FibGPU.NoFibCPU {
-		args = append(args, "--no-fibcpu")
-	}
-	if colabOpts.HighMem {
-		args = append(args, "--high-mem")
-	}
-	if colabOpts.Session != "" {
-		args = append(args, "--session", colabOpts.Session)
-	}
-	if colabOpts.Keep {
-		args = append(args, "--keep")
-	}
-	if colabOpts.RemoteBuild && engine != "cpu-flint" {
-		args = append(args, "--remote-build")
-	}
-	if exportPath != "" {
-		args = append(args, "--export-bin", exportPath)
-		if req.ExportZstd {
-			args = append(args, "--zstd")
-		}
-	}
-	if req.TimeoutSec > 0 {
-		args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
-	}
-	// Server-side --colab-config only (SEC-FS-01: never from HTTP request).
-	if s.colabConfigPath != "" {
-		args = append(args, "--colab-config", s.colabConfigPath)
-	}
-	args = append(args, req.N)
 
-	preview := formatCommandPreview(s.fibgpuBin, args)
+	preview := formatCommandPreview(binPath, args)
 	spec := proc.CommandSpec{
-		Bin:         s.fibgpuBin,
+		Bin:         binPath,
 		Args:        args,
-		Dir:         s.workDir(),
+		Dir:         s.workDirFor(useFibCPUGPU),
 		IsWSL:       false, // Native binary only for Colab (K01/Q05).
 		GracePeriod: proc.DefaultColabGracePeriod,
 	}
@@ -637,7 +660,11 @@ func (s *Service) Run(
 	}
 
 	var parsed struct {
+		SchemaVersion        int      `json:"schema_version"`
 		N                    uint64   `json:"n"`
+		Engine               string   `json:"engine"`
+		MemoryMode           string   `json:"memory_mode"`
+		VRAMTier             string   `json:"vram_tier"`
 		Bitlen               uint64   `json:"bitlen"`
 		NumLimbs             uint64   `json:"num_limbs"`
 		SHA256               string   `json:"sha256"`
@@ -646,19 +673,26 @@ func (s *Service) Run(
 		Verified             bool     `json:"verified"`
 		ChallengePrimesCount int      `json:"challenge_primes_count"`
 		CassiniOK            bool     `json:"cassini_ok"`
-		DoublingOK           bool     `json:"doubling_ok"`
+		DoublingOK           *bool    `json:"doubling_ok"`
+		StepCheckOK          *bool    `json:"step_check_ok"`
+		TailZeroOK           *bool    `json:"tail_zero_ok"`
 		FibCPUCrossCheck     *bool    `json:"fibcpu_cross_check"`
 		ComputeMS            float64  `json:"compute_ms"`
 		VerifyMS             float64  `json:"verify_ms"`
 		WallMS               float64  `json:"wall_ms"`
 		CUDelta              float64  `json:"cu_delta"`
+		Colab                *struct {
+			VRAMTierRemote string  `json:"vram_tier_remote"`
+			CUDelta        float64 `json:"cu_delta"`
+			SessionsLeaked int     `json:"sessions_leaked"`
+		} `json:"colab"`
 	}
 	if err := json.Unmarshal(stdoutBuf.Bytes(), &parsed); err != nil {
 		return config.TargetExecutionResult{
 			TargetID:       target,
 			Status:         config.JobStateFailed,
 			ErrorCode:      config.ErrRuntimeIO,
-			ErrorMessage:   fmt.Sprintf("décodage JSON fibgpu run colab: %v", err),
+			ErrorMessage:   fmt.Sprintf("décodage JSON run colab: %v", err),
 			ExitCode:       execRes.ExitCode,
 			CommandPreview: preview,
 			WallMS:         float64(execRes.Duration.Milliseconds()),
@@ -672,7 +706,28 @@ func (s *Service) Run(
 		wallMS = float64(execRes.Duration.Milliseconds())
 	}
 	cassini := parsed.CassiniOK
-	doubling := parsed.DoublingOK
+	doubling := false
+	switch {
+	case parsed.DoublingOK != nil:
+		doubling = *parsed.DoublingOK
+	case parsed.StepCheckOK != nil && parsed.TailZeroOK != nil:
+		doubling = *parsed.StepCheckOK && *parsed.TailZeroOK
+	case parsed.StepCheckOK != nil:
+		doubling = *parsed.StepCheckOK
+	case parsed.TailZeroOK != nil:
+		doubling = *parsed.TailZeroOK
+	}
+
+	cuDelta := parsed.CUDelta
+	vramTier := parsed.VRAMTier
+	if parsed.Colab != nil {
+		if cuDelta == 0 && parsed.Colab.CUDelta != 0 {
+			cuDelta = parsed.Colab.CUDelta
+		}
+		if vramTier == "" {
+			vramTier = parsed.Colab.VRAMTierRemote
+		}
+	}
 
 	status := config.JobStateSucceeded
 	var errCode config.ErrorCode
@@ -702,6 +757,8 @@ func (s *Service) Run(
 		SHA256:         parsed.SHA256,
 		Sci:            parsed.Sci,
 		MaxROE:         parsed.MaxROE,
+		MemoryMode:     parsed.MemoryMode,
+		VRAMTier:       vramTier,
 		Proof: &config.ProofSummary{
 			Verified:             parsed.Verified,
 			ChallengePrimesCount: parsed.ChallengePrimesCount,
@@ -710,57 +767,34 @@ func (s *Service) Run(
 			DoublingOK:           &doubling,
 			FibCPUCrossCheck:     parsed.FibCPUCrossCheck,
 		},
-		CUDelta:      parsed.CUDelta,
+		CUDelta:      cuDelta,
 		ExportFileID: exportFileID,
 	}, nil
 }
 
-// Bench executes `fibgpu bench --target colab ... --json` and converts JSON v2 into BenchmarkCampaignResult.
+// Bench executes `fibgpu bench --target colab` or `fibcpugpu bench --target colab` and converts JSON into BenchmarkCampaignResult.
 func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sink EventSink) (BenchOutput, error) {
-	if s.fibgpuBin == "" {
+	if req.TargetID == config.TargetHybridFibCPUGPU {
+		return BenchOutput{}, &ColabError{
+			Code:       config.ErrUsage,
+			HTTPStatus: http.StatusUnprocessableEntity,
+			Message:    "bench est interdit avec --target hybrid (utilisez fibcpugpu:colab:cpu ou fibcpugpu:colab:cuda)",
+		}
+	}
+
+	binPath, useFibCPUGPU, binErr := s.runBinaryForTarget(req.TargetID)
+	if binErr != nil || binPath == "" {
 		return BenchOutput{}, &ColabError{
 			Code:       config.ErrBinaryMissing,
 			HTTPStatus: http.StatusFailedDependency,
-			Message:    "binaire fibgpu introuvable",
+			Message:    "binaire Colab (fibgpu/fibcpugpu) introuvable",
 			Err:        ErrBinaryMissing,
 		}
 	}
 
-	engine, err := colabTargetToEngine(req.TargetID)
-	if err != nil {
-		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: err.Error(), Err: err}
-	}
-	if req.FibGPU == nil || req.FibGPU.Colab == nil || !req.FibGPU.Colab.ConfirmedCUOptIn {
+	colabOpts, threads, allowSlowFP64, noFibCPU := extractColabBenchInputs(req, useFibCPUGPU)
+	if colabOpts == nil || !colabOpts.ConfirmedCUOptIn {
 		return BenchOutput{}, &ColabError{Code: config.ErrColabDisabled, HTTPStatus: http.StatusForbidden, Message: "opt-in Colab explicite requis", Err: ErrColabDisabled}
-	}
-	colabOpts := req.FibGPU.Colab
-	if !isValidColabAccelerator(colabOpts.Accelerator) {
-		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("accélérateur Colab invalide %q", colabOpts.Accelerator)}
-	}
-	if colabOpts.Session != "" {
-		if vErr := preflight.ValidateSessionName(colabOpts.Session); vErr != nil {
-			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: vErr.Error(), Err: vErr}
-		}
-	}
-	if req.FibGPU.Threads != nil {
-		if engine != "cpu-flint" {
-			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--threads est réservé au moteur cpu-flint"}
-		}
-		if *req.FibGPU.Threads < 1 {
-			return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "fibgpu.threads doit être >= 1"}
-		}
-	}
-	if req.FibGPU.AllowSlowFP64 && engine != "cuda-cufft" {
-		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--allow-slow-fp64 est réservé au moteur cuda-cufft"}
-	}
-	if colabOpts.Accelerator == "cpu" && (engine == "cuda-ntt" || engine == "cuda-cufft") {
-		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "les moteurs CUDA (cuda-ntt/cuda-cufft) sont incompatibles avec --accelerator cpu"}
-	}
-	if colabOpts.RemoteBuild && engine == "cpu-flint" {
-		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--remote-build est interdit avec le moteur cpu-flint (CUDA uniquement)"}
-	}
-	if engine == "cuda-cufft" && (colabOpts.Accelerator == "T4" || colabOpts.Accelerator == "L4" || colabOpts.Accelerator == "G4") && !req.FibGPU.AllowSlowFP64 {
-		return BenchOutput{}, &ColabError{Code: config.ErrSlowFP64, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("cuda-cufft sur Colab %s exige --allow-slow-fp64 (ratio FP64 > 8)", colabOpts.Accelerator)}
 	}
 	if len(req.Scales) == 0 {
 		return BenchOutput{}, &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "au moins une échelle N est requise"}
@@ -780,49 +814,16 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 		runs = 5
 	}
 
-	args := []string{
-		"bench",
-		"--target", "colab",
-		"--engine", engine,
-		"--accelerator", colabOpts.Accelerator,
-		"--warmup", strconv.Itoa(warmup),
-		"--runs", strconv.Itoa(runs),
-		"--json",
+	args, accForKeep, argErr := s.buildColabBenchArgs(req, useFibCPUGPU, colabOpts, threads, allowSlowFP64, noFibCPU, warmup, runs)
+	if argErr != nil {
+		return BenchOutput{}, argErr
 	}
-	if req.FibGPU.Threads != nil && engine == "cpu-flint" {
-		args = append(args, "--threads", strconv.Itoa(*req.FibGPU.Threads))
-	}
-	if req.FibGPU.AllowSlowFP64 && engine == "cuda-cufft" {
-		args = append(args, "--allow-slow-fp64")
-	}
-	if req.FibGPU.NoFibCPU {
-		args = append(args, "--no-fibcpu")
-	}
-	if colabOpts.HighMem {
-		args = append(args, "--high-mem")
-	}
-	if colabOpts.Session != "" {
-		args = append(args, "--session", colabOpts.Session)
-	}
-	if colabOpts.Keep {
-		args = append(args, "--keep")
-	}
-	if colabOpts.RemoteBuild && engine != "cpu-flint" {
-		args = append(args, "--remote-build")
-	}
-	if req.TimeoutSec > 0 {
-		args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
-	}
-	if s.colabConfigPath != "" {
-		args = append(args, "--colab-config", s.colabConfigPath)
-	}
-	args = append(args, req.Scales...)
 
-	preview := formatCommandPreview(s.fibgpuBin, args)
+	preview := formatCommandPreview(binPath, args)
 	spec := proc.CommandSpec{
-		Bin:         s.fibgpuBin,
+		Bin:         binPath,
 		Args:        args,
-		Dir:         s.workDir(),
+		Dir:         s.workDirFor(useFibCPUGPU),
 		IsWSL:       false,
 		GracePeriod: proc.DefaultColabGracePeriod,
 	}
@@ -862,7 +863,7 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 	}
 
 	if colabOpts.Keep && colabOpts.Session != "" {
-		s.sessions.TrackKeep(colabOpts.Session, colabOpts.Accelerator)
+		s.sessions.TrackKeep(colabOpts.Session, accForKeep)
 	}
 
 	var raw struct {
@@ -871,7 +872,12 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 		CUBefore *float64 `json:"cu_before"`
 		CUAfter  *float64 `json:"cu_after"`
 		CUDelta  float64  `json:"cu_delta"`
-		Results  []struct {
+		Colab    *struct {
+			CUBefore *float64 `json:"cu_before"`
+			CUAfter  *float64 `json:"cu_after"`
+			CUDelta  float64  `json:"cu_delta"`
+		} `json:"colab"`
+		Results []struct {
 			N         uint64               `json:"n"`
 			Verified  bool                 `json:"verified"`
 			ComputeMS config.DurationStats `json:"compute_ms"`
@@ -882,15 +888,28 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 		return BenchOutput{CommandPreview: preview}, &ColabError{
 			Code:       config.ErrRuntimeIO,
 			HTTPStatus: http.StatusInternalServerError,
-			Message:    fmt.Sprintf("décodage JSON fibgpu bench colab: %v", uErr),
+			Message:    fmt.Sprintf("décodage JSON bench colab: %v", uErr),
 			StderrTail: execRes.StderrTail,
 			Err:        uErr,
 		}
 	}
 
+	cuBefore := raw.CUBefore
+	cuAfter := raw.CUAfter
 	totalCU := raw.CUDelta
-	if totalCU <= 0 && raw.CUBefore != nil && raw.CUAfter != nil && *raw.CUBefore > *raw.CUAfter {
-		totalCU = *raw.CUBefore - *raw.CUAfter
+	if raw.Colab != nil {
+		if cuBefore == nil && raw.Colab.CUBefore != nil {
+			cuBefore = raw.Colab.CUBefore
+		}
+		if cuAfter == nil && raw.Colab.CUAfter != nil {
+			cuAfter = raw.Colab.CUAfter
+		}
+		if totalCU == 0 && raw.Colab.CUDelta != 0 {
+			totalCU = raw.Colab.CUDelta
+		}
+	}
+	if totalCU <= 0 && cuBefore != nil && cuAfter != nil && *cuBefore > *cuAfter {
+		totalCU = *cuBefore - *cuAfter
 	}
 	perScaleCU := 0.0
 	if len(raw.Results) > 0 && totalCU > 0 {
@@ -923,18 +942,18 @@ func (s *Service) Bench(ctx context.Context, jobID string, req BenchRequest, sin
 			Runs:      raw.Runs,
 			Scales:    scales,
 		},
-		CUBefore:       raw.CUBefore,
-		CUAfter:        raw.CUAfter,
+		CUBefore:       cuBefore,
+		CUAfter:        cuAfter,
 		CUDelta:        totalCU,
 		CommandPreview: preview,
 	}, nil
 }
 
-func (s *Service) execJSON(ctx context.Context, args []string) ([]byte, proc.ExecResult, error) {
+func (s *Service) execJSONWith(ctx context.Context, bin string, useFibCPUGPU bool, args []string) ([]byte, proc.ExecResult, error) {
 	spec := proc.CommandSpec{
-		Bin:         s.fibgpuBin,
+		Bin:         bin,
 		Args:        args,
-		Dir:         s.workDir(),
+		Dir:         s.workDirFor(useFibCPUGPU),
 		IsWSL:       false,
 		GracePeriod: proc.DefaultColabGracePeriod,
 	}
@@ -952,11 +971,436 @@ func (s *Service) execJSON(ctx context.Context, args []string) ([]byte, proc.Exe
 	return stdoutBuf.Bytes(), res, err
 }
 
-func (s *Service) workDir() string {
+func (s *Service) workDirFor(useFibCPUGPU bool) string {
 	if s.repoRoot == "" {
 		return ""
 	}
+	if useFibCPUGPU {
+		return filepath.Join(s.repoRoot, "FibCPUGPU")
+	}
 	return filepath.Join(s.repoRoot, "FibGPU")
+}
+
+func extractColabRunInputs(req config.RunRequest, useFibCPUGPU bool) (colabOpts *config.ColabRunOptions, threads *int, allowSlowFP64 bool, noFibCPU bool) {
+	if useFibCPUGPU {
+		if req.FibCPUGPU != nil {
+			threads = req.FibCPUGPU.Threads
+			if req.FibCPUGPU.Colab != nil {
+				return req.FibCPUGPU.Colab, threads, false, false
+			}
+		}
+		if req.FibGPU != nil && req.FibGPU.Colab != nil {
+			return req.FibGPU.Colab, threads, false, false
+		}
+		return nil, threads, false, false
+	}
+	if req.FibGPU == nil {
+		return nil, nil, false, false
+	}
+	return req.FibGPU.Colab, req.FibGPU.Threads, req.FibGPU.AllowSlowFP64, req.FibGPU.NoFibCPU
+}
+
+func extractColabBenchInputs(req BenchRequest, useFibCPUGPU bool) (colabOpts *config.ColabRunOptions, threads *int, allowSlowFP64 bool, noFibCPU bool) {
+	if useFibCPUGPU {
+		if req.FibCPUGPU != nil {
+			threads = req.FibCPUGPU.Threads
+			if req.FibCPUGPU.Colab != nil {
+				return req.FibCPUGPU.Colab, threads, false, false
+			}
+		}
+		if req.FibGPU != nil && req.FibGPU.Colab != nil {
+			return req.FibGPU.Colab, threads, false, false
+		}
+		return nil, threads, false, false
+	}
+	if req.FibGPU == nil {
+		return nil, nil, false, false
+	}
+	return req.FibGPU.Colab, req.FibGPU.Threads, req.FibGPU.AllowSlowFP64, req.FibGPU.NoFibCPU
+}
+
+func (s *Service) buildColabRunArgs(
+	target runner.TargetID,
+	useFibCPUGPU bool,
+	req config.RunRequest,
+	colabOpts *config.ColabRunOptions,
+	cpuThreads *int,
+	allowSlowFP64 bool,
+	noFibCPU bool,
+	exportPath string,
+) (engine string, args []string, err error) {
+	if !useFibCPUGPU {
+		engine, cErr := colabTargetToEngine(target)
+		if cErr != nil {
+			return "", nil, cErr
+		}
+		if !isValidColabAccelerator(colabOpts.Accelerator) {
+			return "", nil, fmt.Errorf("accélérateur Colab invalide %q (attendu cpu|T4|L4|A100|G4|H100)", colabOpts.Accelerator)
+		}
+		if colabOpts.Session != "" {
+			if vErr := preflight.ValidateSessionName(colabOpts.Session); vErr != nil {
+				return "", nil, vErr
+			}
+		}
+		if cpuThreads != nil {
+			if engine != "cpu-flint" {
+				return "", nil, errors.New("--threads est réservé au moteur cpu-flint")
+			}
+			if *cpuThreads < 1 {
+				return "", nil, errors.New("fibgpu.threads doit être >= 1")
+			}
+		}
+		if allowSlowFP64 && engine != "cuda-cufft" {
+			return "", nil, errors.New("--allow-slow-fp64 est réservé au moteur cuda-cufft")
+		}
+		if colabOpts.Accelerator == "cpu" && (engine == "cuda-ntt" || engine == "cuda-cufft") {
+			return "", nil, errors.New("les moteurs CUDA (cuda-ntt/cuda-cufft) sont incompatibles avec --accelerator cpu")
+		}
+		if colabOpts.RemoteBuild && engine == "cpu-flint" {
+			return "", nil, errors.New("--remote-build est interdit avec le moteur cpu-flint (CUDA uniquement)")
+		}
+		if engine == "cuda-cufft" && (colabOpts.Accelerator == "T4" || colabOpts.Accelerator == "L4" || colabOpts.Accelerator == "G4") && !allowSlowFP64 {
+			return "", nil, fmt.Errorf("cuda-cufft sur Colab %s exige --allow-slow-fp64 (ratio FP64 > 8)", colabOpts.Accelerator)
+		}
+
+		args = []string{
+			"run",
+			"--target", "colab",
+			"--engine", engine,
+			"--accelerator", colabOpts.Accelerator,
+		}
+		if cpuThreads != nil && engine == "cpu-flint" {
+			args = append(args, "--threads", strconv.Itoa(*cpuThreads))
+		}
+		if allowSlowFP64 && engine == "cuda-cufft" {
+			args = append(args, "--allow-slow-fp64")
+		}
+		if noFibCPU {
+			args = append(args, "--no-fibcpu")
+		}
+		if colabOpts.HighMem {
+			args = append(args, "--high-mem")
+		}
+		if colabOpts.Session != "" {
+			args = append(args, "--session", colabOpts.Session)
+		}
+		if colabOpts.Keep {
+			args = append(args, "--keep")
+		}
+		if colabOpts.RemoteBuild && engine != "cpu-flint" {
+			args = append(args, "--remote-build")
+		}
+		if req.TimeoutSec > 0 {
+			args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
+		}
+		if s.colabConfigPath != "" {
+			args = append(args, "--colab-config", s.colabConfigPath)
+		}
+		if req.Format == "bin" && exportPath != "" {
+			args = append(args, "--format", "bin", "-o", exportPath)
+			if req.ExportZstd {
+				args = append(args, "--zstd")
+			}
+		} else {
+			format := req.Format
+			if format == "" || format == "bin" {
+				format = "sci"
+			}
+			args = append(args, "--format", format)
+			if format == "sci" && req.Precision > 0 {
+				args = append(args, "--precision", strconv.Itoa(req.Precision))
+			}
+		}
+		args = append(args, "--json", req.N)
+		return engine, args, nil
+	}
+
+	if cpuThreads != nil && *cpuThreads < 0 {
+		return "", nil, errors.New("fibcpugpu.threads doit être >= 0")
+	}
+
+	switch target {
+	case config.TargetHybridFibCPUGPU:
+		gpu, gErr := normalizeFibCPUGPUAccelerator(colabOpts.ColabGPU, "none", true)
+		if gErr != nil {
+			return "", nil, gErr
+		}
+		if gpu == "cpu" {
+			return "", nil, errors.New("--colab-gpu n'accepte pas cpu (utilisez --colab-cpu-workers)")
+		}
+		cpuWorkers := 0
+		if colabOpts.ColabCPUWorkers != nil {
+			cpuWorkers = *colabOpts.ColabCPUWorkers
+			if cpuWorkers < 0 || cpuWorkers > 3 {
+				return "", nil, fmt.Errorf("--colab-cpu-workers invalide %d (attendu 0..3)", cpuWorkers)
+			}
+		} else if gpu == "none" {
+			cpuWorkers = 1
+		}
+		if cpuWorkers == 0 && gpu == "none" {
+			return "", nil, errors.New("--target hybrid exige --colab-cpu-workers > 0 ou --colab-gpu != none")
+		}
+		if colabOpts.RemoteBuild && gpu == "none" {
+			return "", nil, errors.New("--remote-build exige --colab-gpu != none en mode hybrid")
+		}
+		engine = "auto"
+		args = []string{
+			"calc",
+			"--target", "hybrid",
+			"--engine", engine,
+			"--colab-gpu", gpu,
+			"--colab-cpu-workers", strconv.Itoa(cpuWorkers),
+		}
+		if colabOpts.RemoteBuild && gpu != "none" {
+			args = append(args, "--remote-build")
+		}
+	case config.TargetColabFibCPUGPUCPU:
+		normAcc, aErr := normalizeFibCPUGPUAccelerator(colabOpts.Accelerator, "cpu", false)
+		if aErr != nil {
+			return "", nil, aErr
+		}
+		if normAcc != "cpu" && normAcc != "auto" {
+			return "", nil, fmt.Errorf("cible %s incompatible avec accélérateur %q", target, normAcc)
+		}
+		if colabOpts.RemoteBuild {
+			return "", nil, errors.New("--remote-build est interdit avec --engine cpu")
+		}
+		engine = "cpu"
+		args = []string{
+			"calc",
+			"--target", "colab",
+			"--engine", engine,
+			"--accelerator", "cpu",
+		}
+		if colabOpts.Workers != nil {
+			if *colabOpts.Workers < 1 || *colabOpts.Workers > 3 {
+				return "", nil, fmt.Errorf("--workers invalide %d (attendu 1..3)", *colabOpts.Workers)
+			}
+			args = append(args, "--workers", strconv.Itoa(*colabOpts.Workers))
+		}
+	case config.TargetColabFibCPUGPUCUDA:
+		normAcc, aErr := normalizeFibCPUGPUAccelerator(colabOpts.Accelerator, "auto", false)
+		if aErr != nil {
+			return "", nil, aErr
+		}
+		if normAcc == "cpu" {
+			return "", nil, errors.New("cible fibcpugpu:colab:cuda incompatible avec --accelerator cpu")
+		}
+		engine = "cuda"
+		args = []string{
+			"calc",
+			"--target", "colab",
+			"--engine", engine,
+			"--accelerator", normAcc,
+		}
+		if colabOpts.RemoteBuild {
+			args = append(args, "--remote-build")
+		}
+	default:
+		return "", nil, fmt.Errorf("cible Colab FibCPUGPU inconnue %q", target)
+	}
+
+	if cpuThreads != nil && *cpuThreads > 0 {
+		args = append(args, "--threads", strconv.Itoa(*cpuThreads))
+	}
+	if colabOpts.HighMem {
+		args = append(args, "--high-mem")
+	}
+	if colabOpts.Keep {
+		args = append(args, "--keep")
+	}
+	if colabOpts.AllowWANExport {
+		args = append(args, "--allow-wan-export")
+	}
+	if colabOpts.MaxCU != nil && *colabOpts.MaxCU > 0 {
+		args = append(args, "--max-cu", strconv.FormatFloat(*colabOpts.MaxCU, 'f', -1, 64))
+	}
+	if req.TimeoutSec > 0 {
+		args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
+	}
+	if s.colabConfigPath != "" {
+		args = append(args, "--colab-config", s.colabConfigPath)
+	}
+	if req.Format == "bin" && exportPath != "" {
+		args = append(args, "--format", "bin", "-o", exportPath)
+		if req.ExportZstd {
+			args = append(args, "--zstd")
+		}
+		if req.Precision > 0 {
+			args = append(args, "--precision", strconv.Itoa(req.Precision))
+		}
+	} else {
+		args = append(args, "--format", "none")
+		if req.Precision > 0 {
+			args = append(args, "--precision", strconv.Itoa(req.Precision))
+		}
+	}
+	args = append(args, "--json", req.N)
+	return engine, args, nil
+}
+
+func (s *Service) buildColabBenchArgs(
+	req BenchRequest,
+	useFibCPUGPU bool,
+	colabOpts *config.ColabRunOptions,
+	threads *int,
+	allowSlowFP64 bool,
+	noFibCPU bool,
+	warmup, runs int,
+) (args []string, accForKeep string, err error) {
+	if !useFibCPUGPU {
+		engine, cErr := colabTargetToEngine(req.TargetID)
+		if cErr != nil {
+			return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: cErr.Error(), Err: cErr}
+		}
+		if !isValidColabAccelerator(colabOpts.Accelerator) {
+			return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("accélérateur Colab invalide %q", colabOpts.Accelerator)}
+		}
+		if colabOpts.Session != "" {
+			if vErr := preflight.ValidateSessionName(colabOpts.Session); vErr != nil {
+				return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: vErr.Error(), Err: vErr}
+			}
+		}
+		if threads != nil {
+			if engine != "cpu-flint" {
+				return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--threads est réservé au moteur cpu-flint"}
+			}
+			if *threads < 1 {
+				return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "fibgpu.threads doit être >= 1"}
+			}
+		}
+		if allowSlowFP64 && engine != "cuda-cufft" {
+			return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--allow-slow-fp64 est réservé au moteur cuda-cufft"}
+		}
+		if colabOpts.Accelerator == "cpu" && (engine == "cuda-ntt" || engine == "cuda-cufft") {
+			return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "les moteurs CUDA (cuda-ntt/cuda-cufft) sont incompatibles avec --accelerator cpu"}
+		}
+		if colabOpts.RemoteBuild && engine == "cpu-flint" {
+			return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--remote-build est interdit avec le moteur cpu-flint (CUDA uniquement)"}
+		}
+		if engine == "cuda-cufft" && (colabOpts.Accelerator == "T4" || colabOpts.Accelerator == "L4" || colabOpts.Accelerator == "G4") && !allowSlowFP64 {
+			return nil, "", &ColabError{Code: config.ErrSlowFP64, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("cuda-cufft sur Colab %s exige --allow-slow-fp64 (ratio FP64 > 8)", colabOpts.Accelerator)}
+		}
+
+		args = []string{
+			"bench",
+			"--target", "colab",
+			"--engine", engine,
+			"--accelerator", colabOpts.Accelerator,
+			"--warmup", strconv.Itoa(warmup),
+			"--runs", strconv.Itoa(runs),
+			"--json",
+		}
+		if threads != nil && engine == "cpu-flint" {
+			args = append(args, "--threads", strconv.Itoa(*threads))
+		}
+		if allowSlowFP64 && engine == "cuda-cufft" {
+			args = append(args, "--allow-slow-fp64")
+		}
+		if noFibCPU {
+			args = append(args, "--no-fibcpu")
+		}
+		if colabOpts.HighMem {
+			args = append(args, "--high-mem")
+		}
+		if colabOpts.Session != "" {
+			args = append(args, "--session", colabOpts.Session)
+		}
+		if colabOpts.Keep {
+			args = append(args, "--keep")
+		}
+		if colabOpts.RemoteBuild && engine != "cpu-flint" {
+			args = append(args, "--remote-build")
+		}
+		if req.TimeoutSec > 0 {
+			args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
+		}
+		if s.colabConfigPath != "" {
+			args = append(args, "--colab-config", s.colabConfigPath)
+		}
+		args = append(args, req.Scales...)
+		return args, colabOpts.Accelerator, nil
+	}
+
+	engine := "cpu"
+	defaultAcc := "cpu"
+	if req.TargetID == config.TargetColabFibCPUGPUCUDA {
+		engine = "cuda"
+		defaultAcc = "auto"
+	} else if req.TargetID != config.TargetColabFibCPUGPUCPU {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("cible Colab FibCPUGPU invalide %q", req.TargetID)}
+	}
+	normAcc, aErr := normalizeFibCPUGPUAccelerator(colabOpts.Accelerator, defaultAcc, false)
+	if aErr != nil {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: aErr.Error(), Err: aErr}
+	}
+	if engine == "cpu" && normAcc != "cpu" && normAcc != "auto" {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: fmt.Sprintf("cible %s incompatible avec accélérateur %q", req.TargetID, normAcc)}
+	}
+	if engine == "cuda" && normAcc == "cpu" {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "cible fibcpugpu:colab:cuda incompatible avec --accelerator cpu"}
+	}
+	if colabOpts.RemoteBuild && engine == "cpu" {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "--remote-build est interdit avec --engine cpu"}
+	}
+	if threads != nil && *threads < 0 {
+		return nil, "", &ColabError{Code: config.ErrUsage, HTTPStatus: http.StatusUnprocessableEntity, Message: "fibcpugpu.threads doit être >= 0"}
+	}
+
+	args = []string{
+		"bench",
+		"--target", "colab",
+		"--engine", engine,
+		"--accelerator", normAcc,
+		"--warmup", strconv.Itoa(warmup),
+		"--runs", strconv.Itoa(runs),
+		"--json",
+	}
+	if threads != nil && *threads > 0 {
+		args = append(args, "--threads", strconv.Itoa(*threads))
+	}
+	if colabOpts.Workers != nil && *colabOpts.Workers > 0 && engine == "cpu" {
+		args = append(args, "--workers", strconv.Itoa(*colabOpts.Workers))
+	}
+	if colabOpts.HighMem {
+		args = append(args, "--high-mem")
+	}
+	if colabOpts.Keep {
+		args = append(args, "--keep")
+	}
+	if colabOpts.RemoteBuild && engine == "cuda" {
+		args = append(args, "--remote-build")
+	}
+	if colabOpts.MaxCU != nil && *colabOpts.MaxCU > 0 {
+		args = append(args, "--max-cu", strconv.FormatFloat(*colabOpts.MaxCU, 'f', -1, 64))
+	}
+	if req.TimeoutSec > 0 {
+		args = append(args, "--timeout", fmt.Sprintf("%ds", req.TimeoutSec))
+	}
+	if s.colabConfigPath != "" {
+		args = append(args, "--colab-config", s.colabConfigPath)
+	}
+	args = append(args, req.Scales...)
+	return args, normAcc, nil
+}
+
+func normalizeFibCPUGPUAccelerator(raw, fallback string, allowNone bool) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return fallback, nil
+	}
+	if trimmed == "tpu" {
+		return "", errors.New("les TPU Google Colab ne sont pas supportés (cpu|t4|l4|a100|g4|h100 uniquement)")
+	}
+	switch trimmed {
+	case "cpu", "auto", "t4", "l4", "a100", "g4", "h100":
+		return trimmed, nil
+	case "none":
+		if allowNone {
+			return trimmed, nil
+		}
+	}
+	return "", fmt.Errorf("accélérateur Colab FibCPUGPU invalide %q", raw)
 }
 
 func authColabError(stderr string) *ColabError {
@@ -1054,13 +1498,16 @@ func classifyColabRunFailure(ctx context.Context, engine string, res proc.ExecRe
 	if isRateLimitStderr(low) {
 		return config.ErrColabRateLimit, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "limite de sessions GPU Colab atteinte (412/429/503)"), []config.ErrorActionID{config.ErrorActionColabStopAll}
 	}
+	if strings.Contains(low, "--max-cu") || strings.Contains(low, "cu_balance") || strings.Contains(low, "insufficient compute units") || strings.Contains(low, "budget") {
+		return config.ErrColabBudget, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "budget Colab (CU) insuffisant"), []config.ErrorActionID{config.ErrorActionConfirmBudgetOverride, config.ErrorActionReduceN}
+	}
 	if strings.Contains(low, "allow-slow-fp64") {
 		return config.ErrSlowFP64, config.JobStateFailed, "", firstErrorLine(res.StderrTail, "FP64 lent : --allow-slow-fp64 requis"), []config.ErrorActionID{config.ErrorActionEnableAllowSlowFP64, config.ErrorActionSwitchCudaNTT}
 	}
-	// K15 differentiated OOM handling: only cuda-ntt emits max_supported_n=.
-	if engine == "cuda-ntt" {
+	// K15 differentiated OOM handling: cuda-ntt and FibCPUGPU cuda emit max_supported_n=.
+	if engine == "cuda-ntt" || engine == "cuda" {
 		if m := reMaxSupportedN.FindStringSubmatch(res.StderrTail); len(m) == 2 {
-			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstErrorLine(res.StderrTail, "VRAM GPU insuffisante (cuda-ntt)"), []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN, config.ErrorActionUseLargerColabGPU}
+			return config.ErrPreflightVRAM, config.JobStateFailed, m[1], firstErrorLine(res.StderrTail, "VRAM GPU insuffisante"), []config.ErrorActionID{config.ErrorActionApplyMaxSupportedN, config.ErrorActionUseLargerColabGPU}
 		}
 	}
 	if reRequestedVRAM.MatchString(res.StderrTail) || strings.Contains(low, "vram") || strings.Contains(low, "out of memory") {

@@ -409,7 +409,7 @@ func (m *colabMockCluster) streamWorker(remote []string) (*colab.Stream, error) 
 			if isCUDA {
 				eng = "cuda-stream"
 			}
-			initLine := fmt.Sprintf(`{"type":"INIT","protocol_version":3,"engine":%q,"mode":"stream","start":%d,"end":%d,"step":1}`,
+			initLine := fmt.Sprintf(`{"type":"INIT","protocol_version":3,"engine":%q,"mode":"stream","start":%d,"end":%d}`,
 				eng, start, end)
 			_, _ = io.WriteString(outW, initLine+"\n")
 			cnt := (end - start) + 1
@@ -1106,5 +1106,25 @@ func TestColabMoreErrorAndBoolPaths(t *testing.T) {
 	}
 	if c := dispatchColabOrHybridAction(t.Context(), Command{Action: Action(99)}, nil, &out, &errBuf); c != ExitUsage {
 		t.Fatalf("dispatchColabOrHybridAction(99) got %d", c)
+	}
+}
+
+func TestColabPureProfileGPUBudgetEstimate100BOnL4(t *testing.T) {
+	t.Parallel()
+
+	cmd, err := Parse([]string{"calc", "100B", "--target", "colab", "--accelerator", "l4", "--format", "none", "--max-cu", "0.13", "--json"})
+	if err != nil {
+		t.Fatalf("Parse calc 100B L4 failed: %v", err)
+	}
+	prof, pErr := resolvePureColabProfile(cmd, cmd.Calc.CommonConfig, cmd.Calc.N, 0, colab.RateL4PerHour)
+	if pErr != nil {
+		t.Fatalf("resolvePureColabProfile L4 100B failed: %v", pErr)
+	}
+	// (60 + 60) * 3.09 / 3600 = 0.1030 CU <= 0.13 CU.
+	if prof.EstimatedCU < 0.1029 || prof.EstimatedCU > 0.1031 {
+		t.Fatalf("L4 100B EstimatedCU = %.4f, want 0.1030", prof.EstimatedCU)
+	}
+	if bErr := colab.CheckPreflightBudget(colab.UsageInfo{Balance: 100.0}, prof); bErr != nil {
+		t.Fatalf("L4 100B preflight budget rejected unexpectedly: %v", bErr)
 	}
 }
