@@ -21,6 +21,33 @@ bool next_arg(int& i, int argc, char** argv, std::string& val) {
     return true;
 }
 
+int parse_cpu_threshold_flag(int& i, int argc, char** argv, const std::string& flag,
+                             size_t& toom3_limbs, size_t& ntt_limbs, bool& handled) {
+    handled = false;
+    std::string val;
+    if (flag == "--toom3-limbs") {
+        handled = true;
+        uint64_t t = 0ULL;
+        if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 64ULL) {
+            std::cerr << "fibcpugpu-cpu: invalid --toom3-limbs\n";
+            return 2;
+        }
+        toom3_limbs = static_cast<size_t>(t);
+        return 0;
+    }
+    if (flag == "--ntt-limbs") {
+        handled = true;
+        uint64_t t = 0ULL;
+        if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 16ULL) {
+            std::cerr << "fibcpugpu-cpu: invalid --ntt-limbs\n";
+            return 2;
+        }
+        ntt_limbs = static_cast<size_t>(t);
+        return 0;
+    }
+    return 0;
+}
+
 int dispatch_calc(int argc, char** argv) {
     fib::cpu::CalcJob job;
     bool has_n = false;
@@ -68,8 +95,16 @@ int dispatch_calc(int argc, char** argv) {
                 return 2;
             }
         } else {
-            std::cerr << "fibcpugpu-cpu: unknown calc flag " << flag << "\n";
-            return 2;
+            bool thresh_handled = false;
+            const int rc = parse_cpu_threshold_flag(i, argc, argv, flag, job.toom3_limbs,
+                                                    job.ntt_limbs, thresh_handled);
+            if (rc != 0) {
+                return rc;
+            }
+            if (!thresh_handled) {
+                std::cerr << "fibcpugpu-cpu: unknown calc flag " << flag << "\n";
+                return 2;
+            }
         }
     }
     if (!has_n) {
@@ -279,20 +314,13 @@ int dispatch_dag_list(int argc, char** argv, int start_idx) {
                 return 2;
             }
             job.threads = static_cast<size_t>(t);
-        } else if (flag == "--toom3-limbs") {
-            uint64_t t = 0ULL;
-            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 64ULL) {
-                std::cerr << "fibcpugpu-cpu: invalid --toom3-limbs\n";
-                return 2;
+        } else if (flag == "--toom3-limbs" || flag == "--ntt-limbs") {
+            bool thresh_handled = false;
+            const int rc = parse_cpu_threshold_flag(i, argc, argv, flag, job.toom3_limbs,
+                                                    job.ntt_limbs, thresh_handled);
+            if (rc != 0) {
+                return rc;
             }
-            job.toom3_limbs = static_cast<size_t>(t);
-        } else if (flag == "--ntt-limbs") {
-            uint64_t t = 0ULL;
-            if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, t) || t < 16ULL) {
-                std::cerr << "fibcpugpu-cpu: invalid --ntt-limbs\n";
-                return 2;
-            }
-            job.ntt_limbs = static_cast<size_t>(t);
         } else if (flag == "--precision") {
             uint64_t p = 0ULL;
             if (!next_arg(i, argc, argv, val) || !fib::common::parse_strict_u64(val, p) || p < 1ULL || p > 34ULL) {

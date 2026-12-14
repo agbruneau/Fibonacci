@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
@@ -463,4 +464,150 @@ type failingWriter struct {
 
 func (f failingWriter) Write(_ []byte) (int, error) {
 	return 0, f.err
+}
+
+func TestBenchProfileAutoThresholdAndCLIHelpers(t *testing.T) {
+	deps := workerResolverDeps{
+		goos:         "linux",
+		workers:      sysinfo.WorkersInfo{CUDAOK: true, CUDABin: "fibcpugpu-cuda"},
+		findBin:      func(string) string { return "fibcpugpu-cuda" },
+		probeGPU:     func(context.Context) (string, uint64) { return "RTX 5080", 16 * sysinfo.GiB },
+		autoCUDAMinN: 250_000_000,
+	}
+	if got := resolveEngine(context.Background(), ActionCalc, EngineAuto, 150_000_000, 0, 0, deps); got != EngineCPU {
+		t.Fatalf("auto engine below calibrated threshold got %q, want cpu", got)
+	}
+	if got := resolveEngine(context.Background(), ActionList, EngineAuto, 250_000_000, 0, 0, deps); got != EngineCUDA {
+		t.Fatalf("auto engine at calibrated threshold got %q, want cuda", got)
+	}
+
+	args := appendCPUThresholdArgs([]string{"calc"}, EngineCPU, bench.Profile{Toom3Limbs: 256, NTTLimbs24T: 4096}, true)
+	if strings.Join(args, " ") != "calc --toom3-limbs 256 --ntt-limbs 4096" {
+		t.Fatalf("appendCPUThresholdArgs got %v", args)
+	}
+	if got := codeFromBenchErr(context.Background(), &benchExecError{code: ExitVerify, err: errors.New("bad digest")}); got != ExitVerify {
+		t.Fatalf("codeFromBenchErr got %d, want ExitVerify", got)
+	}
+	if got := codeFromBenchErr(context.Background(), context.Canceled); got != ExitCanceled {
+		t.Fatalf("codeFromBenchErr canceled got %d, want ExitCanceled", got)
+	}
+
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("APPDATA", cfgHome)
+	host := sysinfo.Probe(context.Background())
+	prof := bench.DefaultProfile(hostSignatureFromSysinfo(host), time.Now().UTC())
+	prof.Calibrated = true
+	prof.AutoCUDAMinN = 50_000_000
+	profPath, _ := bench.DefaultProfilePath()
+	if err := bench.SaveProfileAtomic(profPath, prof); err != nil {
+		t.Fatalf("SaveProfileAtomic failed: %v", err)
+	}
+	loaded, ok := loadCalibratedProfile(host)
+	if !ok || loaded.AutoCUDAMinN != 50_000_000 {
+		t.Fatalf("loadCalibratedProfile got (%+v, %v)", loaded, ok)
+	}
+
+	// Cover benchExecError, resolveBenchProfilePath, expectedWorkerEngine, emitBenchReport, renderBenchText, resolveBenchWorker, and buildBenchRunnerDeps.
+	be := &benchExecError{code: ExitVerify, err: errors.New("verify boom")}
+	if be.Error() != "verify boom" || !errors.Is(be, be.err) {
+		t.Fatalf("benchExecError unexpected: %v %v", be.Error(), errors.Unwrap(be))
+	}
+	var errBuf strings.Builder
+	if p, code := resolveBenchProfilePath(BenchConfig{Calibrate: true, Profile: "custom.json"}, &errBuf); p != "custom.json" || code != ExitOK {
+		t.Fatalf("resolveBenchProfilePath custom got (%q, %d)", p, code)
+	}
+	if p, code := resolveBenchProfilePath(BenchConfig{Calibrate: true}, &errBuf); p == "" || code != ExitOK {
+		t.Fatalf("resolveBenchProfilePath default got (%q, %d)", p, code)
+	}
+	if got := expectedWorkerEngine(EngineCUDA); got != "cuda-3p64" {
+		t.Fatalf("expectedWorkerEngine(cuda) = %q", got)
+	}
+	if got := expectedWorkerEngine(EngineCPU); got != "cpu-c2" {
+		t.Fatalf("expectedWorkerEngine(cpu) = %q", got)
+	}
+
+	rep := bench.Report{
+		SchemaVersion: SchemaVersion,
+		Command:       "bench",
+		Engine:        EngineCPU,
+		Targets: []bench.TargetResult{{
+			N:      10,
+			Engine: "cpu-c2",
+			Stats:  bench.SampleStats{MedianMS: 1.5, MinMS: 1.0, P95MS: 2.0},
+			SHA256: strings.Repeat("a", 64),
+		}},
+		DAGComparison: &bench.DAGComparison{
+			DAGNodes: 4, MaxLiveNodes: 2, SavingsPct: 25.0,
+			ABBA: &bench.ABBAResult{GainPct: 30.0, Winner: "dag-list"},
+		},
+		Profile: &prof,
+	}
+	var textOut strings.Builder
+	if code := emitBenchReport(BenchConfig{CommonConfig: CommonConfig{Quiet: false}}, &rep, &textOut, &errBuf); code != ExitOK {
+		t.Fatalf("emitBenchReport text got %d: %s", code, errBuf.String())
+	}
+	if !strings.Contains(textOut.String(), "calibrated_profile:") || !strings.Contains(textOut.String(), "abba_gain=30.00%") {
+		t.Fatalf("renderBenchText output unexpected: %q", textOut.String())
+	}
+	if code := emitBenchReport(BenchConfig{CommonConfig: CommonConfig{JSON: true}}, &rep, failingWriter{err: errors.New("write json err")}, &errBuf); code != ExitInfra {
+		t.Fatalf("emitBenchReport failing JSON writer got %d, want ExitInfra", code)
+	}
+	if code := emitBenchReport(BenchConfig{}, &rep, failingWriter{err: errors.New("write text err")}, &errBuf); code != ExitInfra {
+		t.Fatalf("emitBenchReport failing text writer got %d, want ExitInfra", code)
+	}
+
+	noWorkers := workerResolverDeps{
+		goos:     "linux",
+		findBin:  func(string) string { return "" },
+		probeGPU: func(context.Context) (string, uint64) { return "", 0 },
+	}
+	if _, _, err := resolveBenchWorker(context.Background(), BenchConfig{}, noWorkers, EngineCPU, 100); err == nil {
+		t.Fatal("expected resolveBenchWorker CPU missing binary error")
+	}
+	if _, _, err := resolveBenchWorker(context.Background(), BenchConfig{}, noWorkers, EngineCUDA, 100); err == nil {
+		t.Fatal("expected resolveBenchWorker CUDA missing binary error")
+	}
+	if _, _, err := resolveBenchWorker(context.Background(), BenchConfig{CommonConfig: CommonConfig{Spill: SpillOff}}, noWorkers, EngineCPU, 1_000_000_000_000); err == nil {
+		t.Fatal("expected resolveBenchWorker RAM policy error on --spill off 1T")
+	}
+
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "1024")
+	cudaFake := workerResolverDeps{
+		goos:     "linux",
+		workers:  sysinfo.WorkersInfo{CUDAOK: true, CUDABin: "fibcpugpu-cuda"},
+		findBin:  func(string) string { return "fibcpugpu-cuda" },
+		probeGPU: func(context.Context) (string, uint64) { return "RTX 5080", 16 * sysinfo.GiB },
+	}
+	if _, _, err := resolveBenchWorker(context.Background(), BenchConfig{}, cudaFake, EngineCUDA, 100_000_000_000); err == nil {
+		t.Fatal("expected resolveBenchWorker 1024 MiB C(iii) guard error on 100B")
+	}
+
+	depsReal := defaultWorkerDeps(context.Background())
+	runnerDeps := buildBenchRunnerDeps(BenchConfig{CommonConfig: CommonConfig{Engine: EngineCPU, Spill: SpillOff}}, depsReal, prof, true)
+	if ms, mErr := runnerDeps.Probes.MeasureCPU(context.Background(), 1000, 256, 4096); mErr != nil || ms <= 0 {
+		t.Fatalf("MeasureCPU probe failed: ms=%v err=%v", ms, mErr)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, mErr := runnerDeps.Probes.MeasureCPU(canceledCtx, 1000, 256, 4096); mErr == nil {
+		t.Fatal("expected canceled MeasureCPU probe error")
+	}
+	if _, mErr := runnerDeps.Probes.MeasureCUDA(canceledCtx, 1000); mErr == nil {
+		t.Fatal("expected canceled MeasureCUDA probe error")
+	}
+
+	if _, dErr := executeBenchDAGList(canceledCtx, BenchConfig{CommonConfig: CommonConfig{Engine: EngineCPU}}, depsReal, prof, true, []uint64{10, 20}); dErr == nil {
+		t.Fatal("expected canceled executeBenchDAGList error")
+	}
+	if _, dErr := executeBenchDAGList(context.Background(), BenchConfig{}, noWorkers, prof, false, nil); dErr == nil {
+		t.Fatal("expected empty targets executeBenchDAGList error")
+	}
+	if got := codeFromBenchErr(context.Background(), errors.New("generic err")); got != ExitInfra {
+		t.Fatalf("codeFromBenchErr generic got %d, want ExitInfra", got)
+	}
+	_ = os.WriteFile(profPath, []byte("{corrupt"), 0o600)
+	if _, okCorrupt := loadCalibratedProfile(host); okCorrupt {
+		t.Fatal("expected loadCalibratedProfile(corrupt) false")
+	}
 }

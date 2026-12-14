@@ -17,7 +17,8 @@ var allowedImports = map[string][]string{
 	"cmd/fibcpugpu":     {"internal/cli"},
 	"contracts":         nil,
 	"internal":          nil,
-	"internal/cli":      {"internal/dag", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/bench":    {"internal/dag", "internal/protocol"},
+	"internal/cli":      {"internal/bench", "internal/dag", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
 	"internal/dag":      nil,
 	"internal/fibc":     nil,
 	"internal/oracle":   nil,
@@ -54,6 +55,18 @@ func TestArchitectureLayering(t *testing.T) {
 	}
 	if err := checkNoCycles(graph); err != nil {
 		t.Error(err)
+	}
+	edgeCount := 0
+	pureLeaves := 0
+	for pkg, imps := range allowedImports {
+		edgeCount += len(imps)
+		if strings.HasPrefix(pkg, "internal/") && len(imps) == 0 {
+			pureLeaves++
+		}
+	}
+	if len(allowedImports) != 10 || edgeCount != 11 || pureLeaves != 4 {
+		t.Errorf("J3 module graph invariant violated: packages=%d edges=%d pureLeaves=%d (want 10/11/4)",
+			len(allowedImports), edgeCount, pureLeaves)
 	}
 }
 

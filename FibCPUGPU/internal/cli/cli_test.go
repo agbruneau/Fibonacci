@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
@@ -256,16 +258,23 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 		t.Fatalf("expected IsEPIPE(true), got %v", jErr)
 	}
 
-	// Run on subcommands not yet wired in T11 returns ExitInfra cleanly.
-	for _, sub := range [][]string{
-		{"bench", "10"},
-	} {
-		out.Reset()
-		errBuf.Reset()
-		c := cli.Run(context.Background(), sub, strings.NewReader(""), &out, &errBuf)
-		if c != cli.ExitInfra {
-			t.Errorf("unwired subcommand %v got code=%d, want ExitInfra (4)", sub, c)
-		}
+	// Run on bench executes and emits valid canonical JSON.
+	benchDir := t.TempDir()
+	benchOut := filepath.Join(benchDir, "bench.json")
+	out.Reset()
+	errBuf.Reset()
+	if c := cli.Run(context.Background(), []string{"bench", "--engine", "cpu", "--warmup", "0", "--runs", "2", "--json", "--out", benchOut, "100", "200"}, strings.NewReader(""), &out, &errBuf); c != cli.ExitOK {
+		t.Fatalf("bench run got code=%d stderr=%q", c, errBuf.String())
+	}
+	var benchRep bench.Report
+	if uErr := json.Unmarshal(out.Bytes(), &benchRep); uErr != nil {
+		t.Fatalf("bench --json invalid JSON: %v (%q)", uErr, out.String())
+	}
+	if benchRep.SchemaVersion != cli.SchemaVersion || benchRep.Command != "bench" || len(benchRep.Targets) != 2 || benchRep.DAGComparison == nil || benchRep.DAGComparison.ABBA == nil {
+		t.Fatalf("unexpected bench JSON report: %+v", benchRep)
+	}
+	if _, sErr := os.Stat(benchOut); sErr != nil {
+		t.Fatalf("bench --out file missing: %v", sErr)
 	}
 
 	// Verify on missing file returns ExitUsage (2); on directory returns ExitInfra (4).
@@ -1199,5 +1208,62 @@ func TestCalcVRAMTierCiiiAndErrorBranches(t *testing.T) {
 		if cCiii := cli.Run(context.Background(), []string{"calc", "--engine", "cuda", "10B", "--json", "-q"}, strings.NewReader(""), &out, &errBuf); cCiii != cli.ExitOK || !strings.Contains(out.String(), `"vram_tier":"C(iii)"`) {
 			t.Fatalf("calc 10B under 2560 MiB C(iii) got (%d, %q, %q), want ExitOK + vram_tier=C(iii)", cCiii, out.String(), errBuf.String())
 		}
+	}
+}
+
+func TestBenchTextCalibrateAndProfileConsumption(t *testing.T) {
+	// Uses t.Setenv for isolated profile config directory, so not parallel.
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("APPDATA", cfgHome)
+
+	host := sysinfo.Probe(context.Background())
+	sig := bench.HostSignature{
+		OS:             host.OS,
+		Arch:           runtime.GOARCH,
+		CPUModel:       fmt.Sprintf("%s-%s-%dc", host.OS, runtime.GOARCH, host.CPUCores),
+		CPUCores:       host.CPUCores,
+		GPUName:        host.GPUName,
+		VRAMTotalBytes: 0,
+	}
+	prof := bench.DefaultProfile(sig, time.Now().UTC())
+	prof.Calibrated = true
+	prof.AutoCUDAMinN = 500_000_000
+	prof.Toom3Limbs = 256
+	prof.NTTLimbs24T = 4096
+	defPath, pErr := bench.DefaultProfilePath()
+	if pErr != nil {
+		t.Fatalf("DefaultProfilePath failed: %v", pErr)
+	}
+	if sErr := bench.SaveProfileAtomic(defPath, prof); sErr != nil {
+		t.Fatalf("SaveProfileAtomic failed: %v", sErr)
+	}
+
+	var out, errBuf bytes.Buffer
+	// Text mode bench + DAG comparison consuming calibrated profile.
+	if code := cli.Run(context.Background(), []string{"bench", "--engine", "cpu", "--warmup", "0", "--runs", "1", "100", "200"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK {
+		t.Fatalf("bench text run failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "bench F(100)") || !strings.Contains(out.String(), "dag_comparison:") {
+		t.Fatalf("unexpected bench text output: %q", out.String())
+	}
+
+	// calc and list --engine auto should honor AutoCUDAMinN=500M and route 150M/100 to CPU with profile thresholds.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"calc", "--engine", "auto", "--json", "-q", "10000"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK || !strings.Contains(out.String(), `"engine":"cpu-c2"`) {
+		t.Fatalf("calc --engine auto with calibrated profile failed (%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"list", "--engine", "auto", "--json", "-q", "1000,2000"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitOK || !strings.Contains(out.String(), `"engine":"cpu-c2"`) {
+		t.Fatalf("list --engine auto with calibrated profile failed (%d): out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Verify --out to existing directory returns ExitInfra cleanly.
+	out.Reset()
+	errBuf.Reset()
+	if code := cli.Run(context.Background(), []string{"bench", "--engine", "cpu", "--warmup", "0", "--runs", "1", "--out", cfgHome, "10"}, strings.NewReader(""), &out, &errBuf); code != cli.ExitInfra {
+		t.Fatalf("bench --out dir got %d, want ExitInfra", code)
 	}
 }

@@ -41,6 +41,7 @@ type workerResolverDeps struct {
 	toWSL        func(context.Context, string) (string, error)
 	probeWSLHome func(context.Context, string) (string, error)
 	probeGPU     func(context.Context) (string, uint64)
+	autoCUDAMinN uint64
 }
 
 func defaultWorkerDeps(ctx context.Context) workerResolverDeps {
@@ -131,10 +132,14 @@ func resolveEngine(ctx context.Context, action Action, requested string, maxN, s
 	case EngineCPU:
 		return EngineCPU
 	default:
+		autoCUDAMinN := deps.autoCUDAMinN
+		if autoCUDAMinN == 0 {
+			autoCUDAMinN = cudaCalcAutoThreshold
+		}
 		thresholdMet := false
 		switch action {
 		case ActionCalc, ActionList:
-			thresholdMet = maxN >= cudaCalcAutoThreshold
+			thresholdMet = maxN >= autoCUDAMinN
 		case ActionStream:
 			thresholdMet = streamEnd >= streamStart && (streamEnd-streamStart) >= (cudaStreamAutoThreshShared-1)
 		}

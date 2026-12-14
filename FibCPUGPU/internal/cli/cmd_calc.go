@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/oracle"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
@@ -42,9 +43,12 @@ type CalcJSON struct {
 }
 
 type calcExecPlan struct {
-	spec     cpuWorkerSpec
-	memMode  string
-	vramTier string
+	spec       cpuWorkerSpec
+	engine     string
+	memMode    string
+	vramTier   string
+	profile    bench.Profile
+	hasProfile bool
 }
 
 func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int {
@@ -65,6 +69,7 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 		RenderError(stderr, argErr.Error())
 		return ExitInfra
 	}
+	args = appendCPUThresholdArgs(args, plan.engine, plan.profile, plan.hasProfile)
 
 	protoCfg := protocol.Config{
 		Mode:      protocol.ModeCalc,
@@ -84,10 +89,13 @@ func runCalc(ctx context.Context, cfg CalcConfig, stdout, stderr io.Writer) int 
 }
 
 func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer) (calcExecPlan, bool) {
-	deps := defaultWorkerDeps(ctx)
-	engine := resolveEngine(ctx, ActionCalc, cfg.Engine, cfg.N, 0, 0, deps)
-
 	host := sysinfo.ProbeForPaths(ctx, cfg.Output, cfg.SpillDir)
+	prof, hasProf := loadCalibratedProfile(host)
+	deps := defaultWorkerDeps(ctx)
+	if hasProf {
+		deps.autoCUDAMinN = prof.AutoCUDAMinN
+	}
+	engine := resolveEngine(ctx, ActionCalc, cfg.Engine, cfg.N, 0, 0, deps)
 	peakBytes := estimateCalcPeakRAM(cfg.N)
 
 	// On Windows, CUDA workers and --spill-on CPU jobs run inside WSL2 (check WSL2 MemAvailable when probed).
@@ -130,7 +138,14 @@ func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer)
 		RenderError(stderr, specErr.Error())
 		return calcExecPlan{}, false
 	}
-	return calcExecPlan{spec: spec, memMode: memMode, vramTier: vramTier}, true
+	return calcExecPlan{
+		spec:       spec,
+		engine:     engine,
+		memMode:    memMode,
+		vramTier:   vramTier,
+		profile:    prof,
+		hasProfile: hasProf,
+	}, true
 }
 
 func buildCalcWorkerArgs(ctx context.Context, spec cpuWorkerSpec, cfg CalcConfig, memMode, rawTmp string) ([]string, error) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/dag"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/protocol"
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
@@ -65,7 +66,7 @@ func runList(ctx context.Context, cfg ListConfig, stdin io.Reader, stdout, stder
 	uniqueTargets, maxN := extractDAGTargets(plan)
 
 	deps := defaultWorkerDeps(ctx)
-	spec, engine, memMode, ok := resolveListExecution(ctx, cfg, deps, maxN, stderr)
+	listPlan, ok := resolveListExecution(ctx, cfg, deps, maxN, stderr)
 	if !ok {
 		return ExitInfra
 	}
@@ -88,14 +89,15 @@ func runList(ctx context.Context, cfg ListConfig, stdin io.Reader, stdout, stder
 		protocol.CleanupTempFiles(planPath, rawTmp, zstTmp)
 	}()
 
-	workerArgs, wErr := buildListWorkerArgs(ctx, cfg, spec, planPath, rawTmp)
+	workerArgs, wErr := buildListWorkerArgs(ctx, cfg, listPlan.spec, planPath, rawTmp)
 	if wErr != nil {
 		RenderError(stderr, wErr.Error())
 		return ExitInfra
 	}
+	workerArgs = appendCPUThresholdArgs(workerArgs, listPlan.engine, listPlan.profile, listPlan.hasProfile)
 
 	expectedEng := "cpu-c2"
-	if engine == EngineCUDA {
+	if listPlan.engine == EngineCUDA {
 		expectedEng = "cuda-3p64"
 	}
 	protoCfg := protocol.Config{
@@ -108,7 +110,7 @@ func runList(ctx context.Context, cfg ListConfig, stdin io.Reader, stdout, stder
 		ExpectedEngine:     expectedEng,
 		PlanPath:           planPath,
 	}
-	res, code, runErr := runWorkerModeA(ctx, spec, workerArgs, protoCfg, true)
+	res, code, runErr := runWorkerModeA(ctx, listPlan.spec, workerArgs, protoCfg, true)
 	if code != ExitOK {
 		RenderError(stderr, runErr.Error())
 		return code
@@ -122,7 +124,7 @@ func runList(ctx context.Context, cfg ListConfig, stdin io.Reader, stdout, stder
 	if cCode := commitListOutputs(ctx, cfg, orderedItems, rawTmp, zstTmp, stdout, stderr); cCode != ExitOK {
 		return cCode
 	}
-	return emitListSummary(cfg, plan, memMode, res, orderedItems, wallStart, stdout, stderr)
+	return emitListSummary(cfg, plan, listPlan.memMode, res, orderedItems, wallStart, stdout, stderr)
 }
 
 func resolveListInputs(cfg ListConfig, stdin io.Reader, stderr io.Writer) ([]uint64, bool) {
@@ -181,15 +183,27 @@ func extractDAGTargets(plan dag.Plan) (targets []uint64, maxN uint64) {
 	return targets, maxN
 }
 
+type listExecPlan struct {
+	spec       cpuWorkerSpec
+	engine     string
+	memMode    string
+	profile    bench.Profile
+	hasProfile bool
+}
+
 func resolveListExecution(
 	ctx context.Context,
 	cfg ListConfig,
 	deps workerResolverDeps,
 	maxN uint64,
 	stderr io.Writer,
-) (spec cpuWorkerSpec, engine, memMode string, ok bool) {
-	engine = resolveEngine(ctx, ActionList, cfg.Engine, maxN, 0, 0, deps)
+) (listExecPlan, bool) {
 	host := sysinfo.ProbeForPaths(ctx, cfg.Output, cfg.SpillDir)
+	prof, hasProf := loadCalibratedProfile(host)
+	if hasProf && deps.autoCUDAMinN == 0 {
+		deps.autoCUDAMinN = prof.AutoCUDAMinN
+	}
+	engine := resolveEngine(ctx, ActionList, cfg.Engine, maxN, 0, 0, deps)
 	peakBytes := estimateCalcPeakRAM(maxN)
 	availRAM := host.MemAvailableBytes
 	runsInWSL := runtime.GOOS == "windows" && (engine == EngineCUDA || cfg.Spill == SpillOn)
@@ -197,20 +211,20 @@ func resolveListExecution(
 		availRAM = host.WSL2MemAvailBytes
 	}
 
-	var ramErr error
-	memMode, ramErr = sysinfo.SelectRAMPolicy(availRAM, cfg.Spill, peakBytes)
+	memMode, ramErr := sysinfo.SelectRAMPolicy(availRAM, cfg.Spill, peakBytes)
 	if ramErr != nil {
 		RenderError(stderr, ramErr.Error())
-		return cpuWorkerSpec{}, "", "", false
+		return listExecPlan{}, false
 	}
 
+	var spec cpuWorkerSpec
 	var specErr error
 	if engine == EngineCUDA {
 		vramFree := applyVRAMEnvOverride(host.VRAMFreeBytes)
 		tier, vErr := sysinfo.SelectVRAMTier(vramFree, maxN)
 		if vErr != nil {
 			RenderError(stderr, vErr.Error())
-			return cpuWorkerSpec{}, "", "", false
+			return listExecPlan{}, false
 		}
 		if tier == sysinfo.VRAMTierCiii {
 			ciiiReq := sysinfo.ReqTierGuardBytes(sysinfo.VRAMTierCiii, maxN)
@@ -219,7 +233,7 @@ func resolveListExecution(
 					"CUDA VRAM insufficient even for C(iii) Bailey fallback (requested_bytes=%d, free_bytes=%d, mem_available_bytes=%d)",
 					ciiiReq, vramFree, availRAM,
 				))
-				return cpuWorkerSpec{}, "", "", false
+				return listExecPlan{}, false
 			}
 		}
 		spec, specErr = selectCUDAWorkerSpec(ctx, deps)
@@ -229,9 +243,15 @@ func resolveListExecution(
 	}
 	if specErr != nil {
 		RenderError(stderr, specErr.Error())
-		return cpuWorkerSpec{}, "", "", false
+		return listExecPlan{}, false
 	}
-	return spec, engine, memMode, true
+	return listExecPlan{
+		spec:       spec,
+		engine:     engine,
+		memMode:    memMode,
+		profile:    prof,
+		hasProfile: hasProf,
+	}, true
 }
 
 func prepareListTempOutputs(cfg ListConfig, reqBytes uint64, stderr io.Writer) (rawTmp, zstTmp string, code int, err error) {

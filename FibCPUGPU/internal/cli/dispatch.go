@@ -124,6 +124,8 @@ func dispatchComputeAction(ctx context.Context, cmd Command, stdin io.Reader, st
 		return runStride(runCtx, cmd.Stride, stdout, stderr)
 	case ActionStream:
 		return runStream(runCtx, cmd.Stream, stdout, stderr)
+	case ActionBench:
+		return runBench(runCtx, cmd.Bench, stdout, stderr)
 	default:
 		RenderError(stderr, fmt.Sprintf("subcommand not yet enabled (action=%d)", cmd.Action))
 		return protocol.MapWorkerExit(4, false, nil)

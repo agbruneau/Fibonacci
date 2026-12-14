@@ -932,7 +932,8 @@ public:
         }
         out.assign(na + nb + 4ULL, 0ULL);
         BumpArena arena(std::max<size_t>(16384ULL, (na + nb) * 24ULL));
-        const size_t written = mul_dispatch(a, na, b, nb, out.data(), arena, num_threads_);
+        const size_t written = mul_dispatch(a, na, b, nb, out.data(), arena, num_threads_, nullptr,
+                                            nullptr, toom3_limbs_);
         out.resize(written);
         trim_vec(out);
     }
@@ -957,7 +958,8 @@ public:
         }
         out.assign(2ULL * na + 4ULL, 0ULL);
         BumpArena arena(std::max<size_t>(16384ULL, na * 32ULL));
-        const size_t written = sqr_dispatch(a, na, out.data(), arena, num_threads_);
+        const size_t written = sqr_dispatch(a, na, out.data(), arena, num_threads_, nullptr,
+                                            nullptr, toom3_limbs_);
         out.resize(written);
         trim_vec(out);
     }

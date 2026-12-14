@@ -245,8 +245,8 @@ struct C2State {
 };
 
 [[nodiscard]] bool compute_c2_core(uint64_t n, size_t eff_threads, bool use_spill,
-                                   const std::string& spill_dir, C2State& out,
-                                   std::string& err_msg) {
+                                   const std::string& spill_dir, size_t toom3_limbs,
+                                   size_t ntt_limbs, C2State& out, std::string& err_msg) {
     if (n <= 93ULL) {
         common::FibCalcResult sm = common::compute_fibonacci_takahashi(n, 1ULL);
         out.na = sm.fn.size();
@@ -295,7 +295,8 @@ struct C2State {
         out.step_op = bit ? "DOUBLE_ADD1(2k+1)" : "DOUBLE(2k)";
 
         const size_t max_len = std::max(na, nc);
-        const size_t ntt_thresh = (eff_threads > 1ULL) ? kC2NttMinLimbs : 32768ULL;
+        const size_t ntt_base = (ntt_limbs >= 16ULL) ? ntt_limbs : kC2NttMinLimbs;
+        const size_t ntt_thresh = (eff_threads > 1ULL) ? ntt_base : std::max<size_t>(ntt_base, 32768ULL);
         common::Aligned4KBuffer<uint64_t> a2_buf;
         common::Aligned4KBuffer<uint64_t> c2_buf;
         size_t na2 = 0ULL;
@@ -306,9 +307,9 @@ struct C2State {
             a2_buf.allocate(sq_cap, false);
             c2_buf.allocate(sq_cap, false);
             na2 = common::sqr_dispatch(a_buf.data(), na, a2_buf.data(), small_arena, eff_threads,
-                                       nullptr, nullptr);
+                                       nullptr, nullptr, toom3_limbs);
             nc2 = common::sqr_dispatch(c_buf.data(), nc, c2_buf.data(), small_arena, eff_threads,
-                                       nullptr, nullptr);
+                                       nullptr, nullptr, toom3_limbs);
             if (is_final) {
                 std::array<uint64_t, 1> m{kPInt}, ra{}, rc{};
                 common::reduce_limbs_mod_parallel<1>(a2_buf.data(), na2, m, ra, eff_threads);
@@ -416,7 +417,7 @@ common::FibCalcResult compute_fibonacci_c2_ntt(uint64_t n, size_t num_threads) {
     C2State st;
     std::string err;
     const size_t eff = (num_threads == 0ULL) ? common::StealPool::default_hw_threads() : num_threads;
-    if (!compute_c2_core(n, eff, false, "", st, err)) {
+    if (!compute_c2_core(n, eff, false, "", 384ULL, kC2NttMinLimbs, st, err)) {
         throw std::runtime_error(err);
     }
     common::FibCalcResult res;
@@ -484,7 +485,8 @@ int run_calc_c2_worker(const CalcJob& job, std::istream& in, std::ostream& out, 
     auto t0 = Clock::now();
     C2State st;
     std::string core_err;
-    if (!compute_c2_core(job.n, eff_threads, use_spill, spill_dir, st, core_err)) {
+    if (!compute_c2_core(job.n, eff_threads, use_spill, spill_dir, job.toom3_limbs,
+                         job.ntt_limbs, st, core_err)) {
         err << "fibcpugpu-cpu: " << core_err << "\n";
         return 4;
     }

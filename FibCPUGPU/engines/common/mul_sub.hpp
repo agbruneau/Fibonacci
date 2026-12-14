@@ -281,11 +281,12 @@ inline size_t sb_sqr(const u64* a, size_t na, u64* out) noexcept {
 // Forward declarations for recursive dispatch
 inline size_t mul_dispatch(const u64* a, size_t na, const u64* b, size_t nb, u64* out,
                            BumpArena& arena, size_t num_threads = 1ULL,
-                           LargeMulHook ntt_hook = nullptr, void* hook_ctx = nullptr);
+                           LargeMulHook ntt_hook = nullptr, void* hook_ctx = nullptr,
+                           size_t toom3_thresh = 0ULL);
 
 inline size_t sqr_dispatch(const u64* a, size_t na, u64* out, BumpArena& arena,
                            size_t num_threads = 1ULL, LargeMulHook ntt_hook = nullptr,
-                           void* hook_ctx = nullptr);
+                           void* hook_ctx = nullptr, size_t toom3_thresh = 0ULL);
 
 namespace detail {
 
@@ -601,7 +602,7 @@ inline size_t mul_unbalanced(const u64* a, size_t na, const u64* b, size_t nb, u
 
 inline size_t mul_dispatch(const u64* a, size_t na, const u64* b, size_t nb, u64* out,
                            BumpArena& arena, size_t num_threads, LargeMulHook ntt_hook,
-                           void* hook_ctx) {
+                           void* hook_ctx, size_t toom3_thresh) {
     na = trim_limbs(a, na);
     nb = trim_limbs(b, nb);
     if (na == 0ULL || nb == 0ULL) {
@@ -637,7 +638,8 @@ inline size_t mul_dispatch(const u64* a, size_t na, const u64* b, size_t nb, u64
         }
     }
 
-    if (nb < kToom3MulThreshold) {
+    const size_t eff_toom3 = (toom3_thresh != 0ULL) ? toom3_thresh : kToom3MulThreshold;
+    if (nb < eff_toom3) {
         if (na > (3ULL * nb) / 2ULL) {
             return detail::mul_unbalanced(a, na, b, nb, out, arena, num_threads, ntt_hook,
                                           hook_ctx);
@@ -652,7 +654,8 @@ inline size_t mul_dispatch(const u64* a, size_t na, const u64* b, size_t nb, u64
 }
 
 inline size_t sqr_dispatch(const u64* a, size_t na, u64* out, BumpArena& arena,
-                           size_t num_threads, LargeMulHook ntt_hook, void* hook_ctx) {
+                           size_t num_threads, LargeMulHook ntt_hook, void* hook_ctx,
+                           size_t toom3_thresh) {
     na = trim_limbs(a, na);
     if (na == 0ULL) {
         return 0ULL;
@@ -667,7 +670,8 @@ inline size_t sqr_dispatch(const u64* a, size_t na, u64* out, BumpArena& arena,
             return trim_limbs(out, out_len);
         }
     }
-    if (na < kToom3SqrThreshold) {
+    const size_t eff_toom3 = (toom3_thresh != 0ULL) ? toom3_thresh : kToom3SqrThreshold;
+    if (na < eff_toom3) {
         return detail::ka_sqr(a, na, out, arena, num_threads, ntt_hook, hook_ctx);
     }
     return detail::toom3_sqr(a, na, out, arena, num_threads, ntt_hook, hook_ctx);

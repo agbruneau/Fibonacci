@@ -18,6 +18,8 @@ struct CalcJob {
     std::string out_path;
     std::string spill_mode = "auto"; // "auto", "off", "on"
     std::string spill_dir;
+    size_t toom3_limbs = 384ULL;
+    size_t ntt_limbs = 4096ULL;
     common::LargeMulHook ntt_hook = nullptr;
     void* ntt_ctx = nullptr;
 };
