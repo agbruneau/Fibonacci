@@ -1669,6 +1669,18 @@ public:
     [[nodiscard]] const char* engine_name() const noexcept override { return "cuda-3p64"; }
     [[nodiscard]] std::string vram_tier_name() const override { return tier_name_; }
 
+    void reset_tail_zero_status() noexcept override {
+        cpu_tail_ok_ = true;
+        pipe_.reset_tail_zero_ok();
+    }
+    [[nodiscard]] bool last_tail_zero_ok() const noexcept override {
+        if (const char* fault = std::getenv("FIBCPUGPU_TEST_FAULT");
+            fault != nullptr && std::strcmp(fault, "tail_zero_flag") == 0) {
+            return false;
+        }
+        return cpu_tail_ok_ && pipe_.last_tail_zero_ok();
+    }
+
     void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
                     std::vector<uint64_t>& out,
                     fib::common::LocalFFTCacheStats* stats = nullptr) override {
@@ -1683,6 +1695,12 @@ public:
             fib::common::BumpArena arena(std::max<size_t>(4096ULL, (na + nb) * 24ULL));
             const size_t w = fib::common::mul_dispatch(a, na, b, nb, out.data(), arena,
                                                        std::max<size_t>(1ULL, pipe_.num_threads()));
+            for (size_t i = w; i < out.size(); ++i) {
+                if (out[i] != 0ULL) {
+                    cpu_tail_ok_ = false;
+                    break;
+                }
+            }
             out.resize(w);
             fib::common::trim_vec(out);
             return;
@@ -1706,6 +1724,12 @@ public:
             fib::common::BumpArena arena(std::max<size_t>(4096ULL, na * 32ULL));
             const size_t w = fib::common::sqr_dispatch(a, na, out.data(), arena,
                                                        std::max<size_t>(1ULL, pipe_.num_threads()));
+            for (size_t i = w; i < out.size(); ++i) {
+                if (out[i] != 0ULL) {
+                    cpu_tail_ok_ = false;
+                    break;
+                }
+            }
             out.resize(w);
             fib::common::trim_vec(out);
             return;
@@ -1766,6 +1790,7 @@ public:
 private:
     Pipeline3Stage& pipe_;
     std::string tier_name_;
+    bool cpu_tail_ok_ = true;
 };
 
 std::unique_ptr<fib::common::IDagBackend> make_cuda_dag_backend(Pipeline3Stage& pipe) {

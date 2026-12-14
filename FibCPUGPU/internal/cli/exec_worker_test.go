@@ -481,7 +481,9 @@ func TestBenchProfileAutoThresholdAndCLIHelpers(t *testing.T) {
 		t.Fatalf("auto engine at calibrated threshold got %q, want cuda", got)
 	}
 
-	args := appendCPUThresholdArgs([]string{"calc"}, EngineCPU, bench.Profile{Toom3Limbs: 256, NTTLimbs24T: 4096}, true)
+	args := appendCPUThresholdArgs([]string{"calc"}, EngineCPU, bench.Profile{
+		Thresholds: bench.Thresholds{Toom3Limbs: 256, NTTLimbs24T: 4096},
+	}, true)
 	if strings.Join(args, " ") != "calc --toom3-limbs 256 --ntt-limbs 4096" {
 		t.Fatalf("appendCPUThresholdArgs got %v", args)
 	}
@@ -492,19 +494,36 @@ func TestBenchProfileAutoThresholdAndCLIHelpers(t *testing.T) {
 		t.Fatalf("codeFromBenchErr canceled got %d, want ExitCanceled", got)
 	}
 
+	// Verify buildListWorkerArgs forwards --spill-dir natively and via WSL translation + /tmp default.
+	listArgsNat, laErr := buildListWorkerArgs(context.Background(), ListConfig{
+		CommonConfig: CommonConfig{SpillDir: `/data/spill`},
+		Precision:    7,
+		Format:       FormatNone,
+	}, cpuWorkerSpec{useWSL: false}, `/tmp/p.json`, "")
+	if laErr != nil || !strings.Contains(strings.Join(listArgsNat, " "), "--spill-dir /data/spill") {
+		t.Fatalf("buildListWorkerArgs native spill-dir got (%v, %v)", listArgsNat, laErr)
+	}
+	listArgsWSL, lwErr := buildListWorkerArgs(context.Background(), ListConfig{
+		Precision: 7,
+		Format:    FormatBin,
+	}, cpuWorkerSpec{useWSL: true}, `/tmp/p.json`, `/tmp/out.fibc`)
+	if lwErr != nil || !strings.Contains(strings.Join(listArgsWSL, " "), "--spill-dir /tmp") || !strings.Contains(strings.Join(listArgsWSL, " "), "--out /tmp/out.fibc") {
+		t.Fatalf("buildListWorkerArgs WSL default spill-dir got (%v, %v)", listArgsWSL, lwErr)
+	}
+
 	cfgHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfgHome)
-	t.Setenv("APPDATA", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("USERPROFILE", cfgHome)
 	host := sysinfo.Probe(context.Background())
 	prof := bench.DefaultProfile(hostSignatureFromSysinfo(host), time.Now().UTC())
-	prof.Calibrated = true
-	prof.AutoCUDAMinN = 50_000_000
+	prof.Thresholds.AutoCUDAMinN = 50_000_000
+	prof.ConfidenceScore = 0.92
 	profPath, _ := bench.DefaultProfilePath()
 	if err := bench.SaveProfileAtomic(profPath, prof); err != nil {
 		t.Fatalf("SaveProfileAtomic failed: %v", err)
 	}
 	loaded, ok := loadCalibratedProfile(host)
-	if !ok || loaded.AutoCUDAMinN != 50_000_000 {
+	if !ok || loaded.Thresholds.AutoCUDAMinN != 50_000_000 {
 		t.Fatalf("loadCalibratedProfile got (%+v, %v)", loaded, ok)
 	}
 
@@ -527,21 +546,38 @@ func TestBenchProfileAutoThresholdAndCLIHelpers(t *testing.T) {
 		t.Fatalf("expectedWorkerEngine(cpu) = %q", got)
 	}
 
+	wVal := 0
+	rVal := 1
+	ttlVal := prof.TTLDays
+	toursVal := prof.ABBATours
+	confVal := prof.ConfidenceScore
+	thVal := prof.Thresholds
+	hsVal := prof.HostSignature
 	rep := bench.Report{
 		SchemaVersion: SchemaVersion,
 		Command:       "bench",
-		Engine:        EngineCPU,
-		Targets: []bench.TargetResult{{
-			N:      10,
-			Engine: "cpu-c2",
-			Stats:  bench.SampleStats{MedianMS: 1.5, MinMS: 1.0, P95MS: 2.0},
-			SHA256: strings.Repeat("a", 64),
+		Engine:        "cpu-c2",
+		MemoryMode:    "ram",
+		Warmup:        &wVal,
+		Runs:          &rVal,
+		Results: []bench.TargetResult{{
+			N:         10,
+			Verified:  true,
+			ComputeMS: bench.MetricStats{Min: 0.5, Median: 0.8, P95: 1.0, Max: 1.1},
+			WallMS:    bench.MetricStats{Min: 1.0, Median: 1.5, P95: 2.0, Max: 2.1},
 		}},
 		DAGComparison: &bench.DAGComparison{
 			DAGNodes: 4, MaxLiveNodes: 2, SavingsPct: 25.0,
 			ABBA: &bench.ABBAResult{GainPct: 30.0, Winner: "dag-list"},
 		},
-		Profile: &prof,
+		Calibrate:       true,
+		ProfilePath:     profPath,
+		CalibratedAt:    prof.CalibratedAt,
+		TTLDays:         &ttlVal,
+		HostSignature:   &hsVal,
+		Thresholds:      &thVal,
+		ABBATours:       &toursVal,
+		ConfidenceScore: &confVal,
 	}
 	var textOut strings.Builder
 	if code := emitBenchReport(BenchConfig{CommonConfig: CommonConfig{Quiet: false}}, &rep, &textOut, &errBuf); code != ExitOK {

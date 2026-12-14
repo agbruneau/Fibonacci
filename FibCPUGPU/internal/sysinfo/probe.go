@@ -80,6 +80,8 @@ type HostInfo struct {
 	SpillIsFAT32      bool   `json:"-"`
 	WSL2Available     bool   `json:"-"`
 	WSL2MemAvailBytes uint64 `json:"-"`
+	CPUModel          string `json:"-"`
+	VRAMTotalBytes    uint64 `json:"-"`
 }
 
 type memStats struct {
@@ -126,9 +128,10 @@ func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
 	}
 
 	mem := probeHostMemory()
+	cpuModel := probeCPUModel()
 	targetVol, _ := volumeProbeFunc(targetPath)
 	spillVol, _ := volumeProbeFunc(spillDir)
-	gpuName, vramFree := probeGPU(ctx)
+	gpuName, vramFree, vramTotal := probeGPUDetails(ctx)
 	wslAvail, wslAvailMem := probeWSLRuntime(ctx, mem.isWSL2)
 
 	mode, polErr := SelectRAMPolicy(mem.availableBytes, "auto", 0)
@@ -159,6 +162,8 @@ func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
 		SpillIsFAT32:         spillVol.IsFAT32,
 		WSL2Available:        wslAvail,
 		WSL2MemAvailBytes:    wslAvailMem,
+		CPUModel:             cpuModel,
+		VRAMTotalBytes:       vramTotal,
 	}
 }
 
@@ -438,37 +443,54 @@ func ProbeGPU(ctx context.Context) (gpuName string, vramFree uint64) {
 }
 
 func probeGPU(ctx context.Context) (gpuName string, vramFree uint64) {
+	gpuName, vramFree, _ = probeGPUDetails(ctx)
+	return gpuName, vramFree
+}
+
+func probeGPUDetails(ctx context.Context) (gpuName string, vramFree, vramTotal uint64) {
 	bin, err := findNvidiaSMI()
 	if err != nil {
-		return "", 0
+		return "", 0, 0
 	}
 	pCtx, cancel := context.WithTimeout(ctx, subprocProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(pCtx, "./nvidia-smi", "--query-gpu=name,memory.free", "--format=csv,noheader,nounits")
+	cmd := exec.CommandContext(pCtx, "./nvidia-smi", "--query-gpu=name,memory.free,memory.total", "--format=csv,noheader,nounits")
 	cmd.Path = bin
 	out, oErr := cmd.Output()
 	if oErr != nil {
-		return "", 0
+		return "", 0, 0
 	}
-	return parseNvidiaSMIOutput(out)
+	return parseNvidiaSMIDetails(out)
 }
 
-func parseNvidiaSMIOutput(out []byte) (gpuName string, vramFree uint64) {
+func parseNvidiaSMIDetails(out []byte) (gpuName string, vramFree, vramTotal uint64) {
 	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		parts := strings.Split(line, ",")
 		if len(parts) < 2 {
 			continue
 		}
 		name := strings.TrimSpace(parts[0])
-		mibStr := strings.TrimSpace(parts[1])
-		mib, pErr := strconv.ParseUint(mibStr, 10, 64)
+		mibFreeStr := strings.TrimSpace(parts[1])
+		mibFree, pErr := strconv.ParseUint(mibFreeStr, 10, 64)
 		if pErr != nil {
 			continue
 		}
-		return name, satMul64(mib, MiB)
+		var vramTotalBytes uint64
+		if len(parts) >= 3 {
+			mibTotalStr := strings.TrimSpace(parts[2])
+			if mibTotal, tErr := strconv.ParseUint(mibTotalStr, 10, 64); tErr == nil {
+				vramTotalBytes = satMul64(mibTotal, MiB)
+			}
+		}
+		return name, satMul64(mibFree, MiB), vramTotalBytes
 	}
-	return "", 0
+	return "", 0, 0
+}
+
+func parseNvidiaSMIOutput(out []byte) (gpuName string, vramFree uint64) {
+	gpuName, vramFree, _ = parseNvidiaSMIDetails(out)
+	return gpuName, vramFree
 }
 
 func findNvidiaSMI() (string, error) {

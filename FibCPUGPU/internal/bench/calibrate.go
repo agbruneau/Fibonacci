@@ -97,12 +97,44 @@ func Calibrate(ctx context.Context, host HostSignature, hasCUDA bool, probes Cal
 	}
 
 	cCUDA, cToom3, cNTT := ClampThresholds(bestCUDA, bestToom3, bestNTT)
-	prof.AutoCUDAMinN = cCUDA
-	prof.Toom3Limbs = cToom3
-	prof.NTTLimbs24T = cNTT
-	prof.Calibrated = true
-	prof.ABBAResults = allResults
+	prof.Thresholds = Thresholds{
+		AutoCUDAMinN: cCUDA,
+		Toom3Limbs:   cToom3,
+		NTTLimbs24T:  cNTT,
+	}
+	prof.ABBATours = ABBARounds
+	prof.ConfidenceScore = aggregateConfidence(allResults)
 	return prof, nil
+}
+
+// CalibrateABBA executes Calibrate and atomically writes the resulting profile to profilePath (or ~/.fibcpugpu_calibration.json).
+func CalibrateABBA(ctx context.Context, host HostSignature, profilePath string, hasCUDA bool, probes CalibrateProbes) (Profile, error) {
+	prof, err := Calibrate(ctx, host, hasCUDA, probes)
+	if err != nil {
+		return Profile{}, err
+	}
+	target := profilePath
+	if target == "" {
+		target, err = DefaultProfilePath()
+		if err != nil {
+			return Profile{}, err
+		}
+	}
+	if sErr := SaveProfileAtomic(target, prof); sErr != nil {
+		return Profile{}, sErr
+	}
+	return prof, nil
+}
+
+func aggregateConfidence(results []ABBAResult) float64 {
+	if len(results) == 0 {
+		return 0
+	}
+	var sum float64
+	for i := range results {
+		sum += results[i].ConfidenceScore
+	}
+	return round4(clamp01(sum / float64(len(results))))
 }
 
 func runWarmups(ctx context.Context, count int, fn func(context.Context) (float64, error)) error {
@@ -151,7 +183,7 @@ func calibrateToom3(ctx context.Context, probes CalibrateProbes) (int, []ABBARes
 
 func calibrateNTT(ctx context.Context, toom3 int, probes CalibrateProbes) (int, []ABBAResult, error) {
 	const testN uint64 = 2_000_000
-	candidates := []int{8192, 16384}
+	candidates := []int{4096, 16384}
 	best := DefaultNTTLimbs24T
 	results := make([]ABBAResult, 0, len(candidates))
 
@@ -205,9 +237,11 @@ func calibrateAutoCUDA(ctx context.Context, toom3, ntt int, probes CalibrateProb
 		if rErr != nil {
 			return 0, nil, rErr
 		}
-		res := CompareABBA(fmt.Sprintf("cpu_%d", n), fmt.Sprintf("cuda_%d", n), seq, cpuS, cudaS)
+		labelA := fmt.Sprintf("cpu_%d", n)
+		labelB := fmt.Sprintf("cuda_%d", n)
+		res := CompareABBA(labelA, labelB, seq, cpuS, cudaS)
 		results = append(results, res)
-		if res.Winner == fmt.Sprintf("cuda_%d", n) {
+		if res.Winner == labelB {
 			return n, results, nil
 		}
 	}

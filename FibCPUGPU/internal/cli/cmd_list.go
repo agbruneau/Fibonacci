@@ -201,7 +201,7 @@ func resolveListExecution(
 	host := sysinfo.ProbeForPaths(ctx, cfg.Output, cfg.SpillDir)
 	prof, hasProf := loadCalibratedProfile(host)
 	if hasProf && deps.autoCUDAMinN == 0 {
-		deps.autoCUDAMinN = prof.AutoCUDAMinN
+		deps.autoCUDAMinN = prof.Thresholds.AutoCUDAMinN
 	}
 	engine := resolveEngine(ctx, ActionList, cfg.Engine, maxN, 0, 0, deps)
 	peakBytes := estimateCalcPeakRAM(maxN)
@@ -311,6 +311,14 @@ func buildListWorkerArgs(ctx context.Context, cfg ListConfig, spec cpuWorkerSpec
 	if err != nil {
 		return nil, err
 	}
+	workerSpillDir := cfg.SpillDir
+	if spec.useWSL {
+		if workerSpillDir == "" {
+			workerSpillDir = "/tmp"
+		} else if workerSpillDir, err = translateWorkerPathArg(ctx, spec, workerSpillDir); err != nil {
+			return nil, err
+		}
+	}
 	workerFormat := "json"
 	if cfg.Format == FormatBin {
 		workerFormat = FormatBin
@@ -321,6 +329,9 @@ func buildListWorkerArgs(ctx context.Context, cfg ListConfig, spec cpuWorkerSpec
 		"--threads", strconv.Itoa(cfg.Threads),
 		"--precision", strconv.Itoa(cfg.Precision),
 		"--format", workerFormat,
+	}
+	if workerSpillDir != "" {
+		args = append(args, "--spill-dir", workerSpillDir)
 	}
 	if cfg.Format == FormatBin && rawTmp != "" {
 		workerOutPath, wErr := translateWorkerPathArg(ctx, spec, rawTmp)

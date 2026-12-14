@@ -162,11 +162,114 @@ void test_cuda_bitlen_mismatch_aborts_before_pwrite() {
     std::cout << "[PASS] CUDA predicted_bitlen mismatch exits 3 strictly BEFORE pwrite\n";
 }
 
+void test_cuda_intermediate_target_step_check_and_tail_zero_propagation() {
+    const std::string plan_path =
+        (std::filesystem::temp_directory_path() / "fibcpugpu_cuda_test_step_tail_plan.json").string();
+    std::filesystem::remove(plan_path);
+
+    std::vector<uint64_t> wf93, wl93, wf186, wl186, wf372, wl372;
+    gmp_fib_lucas(93ULL, wf93, wl93);
+    gmp_fib_lucas(186ULL, wf186, wl186);
+    gmp_fib_lucas(372ULL, wf372, wl372);
+    const uint64_t bl93 = fib::common::fibc_bitlen(wf93.data(), wf93.size());
+    const uint64_t bl186 = fib::common::fibc_bitlen(wf186.data(), wf186.size());
+    const uint64_t bl372 = fib::common::fibc_bitlen(wf372.data(), wf372.size());
+
+    {
+        std::ofstream pf(plan_path, std::ios::binary);
+        pf << "{\"schema_version\":1,\"preserve_order\":true,\"requested_count\":2,"
+           << "\"total_bytes\":128,\"total_bits\":" << (bl186 + bl372) << ",\"max_live_nodes\":2,"
+           << "\"nodes\":[{\"id\":0,\"n\":93,\"op\":\"SMALL\",\"parent\":-1,\"delta\":0,"
+           << "\"ref_count\":1,\"expected_bitlen\":" << bl93 << ",\"is_target\":false},"
+           << "{\"id\":1,\"n\":186,\"op\":\"DOUBLE\",\"parent\":0,\"delta\":0,"
+           << "\"ref_count\":2,\"expected_bitlen\":" << bl186
+           << ",\"is_target\":true,\"target_slots\":[0],\"out_offsets\":[0]},"
+           << "{\"id\":2,\"n\":372,\"op\":\"DOUBLE\",\"parent\":1,\"delta\":0,"
+           << "\"ref_count\":1,\"expected_bitlen\":" << bl372
+           << ",\"is_target\":true,\"target_slots\":[1],\"out_offsets\":[0]}]}";
+    }
+    std::vector<uint64_t> primes;
+    for (uint64_t p = 1000000007ULL; primes.size() < 8ULL; p += 2ULL) {
+        if (fib::common::is_prime_u64_sinclair(p)) {
+            primes.push_back(p);
+        }
+    }
+    std::ostringstream cs;
+    for (int idx = 0; idx < 2; ++idx) {
+        cs << "{\"type\":\"CHALLENGE_ITEM\",\"item_index\":" << idx << ",\"primes\":[";
+        for (size_t k = 0ULL; k < 8ULL; ++k) {
+            if (k > 0ULL) cs << ',';
+            cs << '"' << primes[k] << '"';
+        }
+        cs << "]}\n";
+    }
+    const std::string challenges = cs.str();
+
+    fib::cuda::Pipeline3Stage pipe;
+    std::ostringstream init_err;
+    pipe.init(372ULL, 4ULL, init_err);
+    auto real_backend = fib::cuda::make_cuda_dag_backend(pipe);
+
+    class FaultingCudaBackend final : public fib::common::IDagBackend {
+    public:
+        explicit FaultingCudaBackend(fib::common::IDagBackend& inner) : inner_(inner) {}
+        [[nodiscard]] const char* engine_name() const noexcept override { return inner_.engine_name(); }
+        void reset_tail_zero_status() noexcept override {
+            tail_ok_ = true;
+            inner_.reset_tail_zero_status();
+        }
+        [[nodiscard]] bool last_tail_zero_ok() const noexcept override {
+            return tail_ok_ && inner_.last_tail_zero_ok();
+        }
+        void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                        std::vector<uint64_t>& out,
+                        fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.mul_bigint(a, na, b, nb, out, stats);
+        }
+        void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+                        fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.sqr_bigint(a, na, out, stats);
+        }
+        void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                                std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                                fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.sqr_and_mul_shared(a, na, b, nb, out_aa, out_ab, stats);
+            if (!faulted_once_ && !out_ab.empty()) {
+                faulted_once_ = true;
+                out_ab[0] ^= 1ULL;
+                tail_ok_ = false;
+            }
+        }
+    private:
+        fib::common::IDagBackend& inner_;
+        bool faulted_once_ = false;
+        bool tail_ok_ = true;
+    };
+
+    fib::common::DagListRunOptions opts;
+    opts.plan_path = plan_path;
+    opts.format = "json";
+    opts.num_threads = 4ULL;
+
+    FaultingCudaBackend faulty(*real_backend);
+    std::istringstream ipc_in(challenges);
+    std::ostringstream ipc_out, err_out;
+    const int rc = fib::common::run_dag_list_worker(faulty, opts, ipc_in, ipc_out, err_out);
+    assert(rc == 0);
+    const std::string out_s = ipc_out.str();
+    assert(out_s.find("\"step_check_ok\":false") != std::string::npos);
+    assert(out_s.find("\"tail_zero_ok\":false") != std::string::npos);
+
+    std::filesystem::remove(plan_path);
+    std::cout << "[PASS] CUDA intermediate target step_pair_mod + tail_zero_ok propagation verified\n";
+}
+
 } // namespace
 
 int main() {
     test_cuda_triple_quintuple_and_local_fft_cache();
     test_cuda_bitlen_mismatch_aborts_before_pwrite();
+    test_cuda_intermediate_target_step_check_and_tail_zero_propagation();
     std::cout << "ALL_CUDA_DAG_OPS_TESTS_PASS\n";
     return 0;
 }

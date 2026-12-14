@@ -27,6 +27,21 @@ func probeHostMemory() memStats {
 	}
 }
 
+func probeCPUModel() string {
+	data, err := os.ReadFile("/proc/cpuinfo")
+	if err == nil {
+		for line := range strings.SplitSeq(string(data), "\n") {
+			k, v, ok := strings.Cut(line, ":")
+			if ok && strings.TrimSpace(k) == "model name" {
+				if name := strings.TrimSpace(v); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return "unknown-cpu"
+}
+
 func probeVolumeOS(path string) (volumeInfo, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {

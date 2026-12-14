@@ -74,6 +74,9 @@ public:
     [[nodiscard]] uint64_t vram_free_bytes() const noexcept { return vram_free_bytes_; }
     [[nodiscard]] uint64_t vram_budget_bytes() const noexcept { return vram_budget_bytes_; }
     [[nodiscard]] size_t ring_bytes() const noexcept { return ring_slots_ * slot_words_ * sizeof(uint64_t); }
+    void reset_tail_zero_ok() noexcept { last_tail_zero_ok_ = true; }
+    [[nodiscard]] bool last_tail_zero_ok() const noexcept { return last_tail_zero_ok_; }
+    void mark_tail_zero_status(bool ok) noexcept { last_tail_zero_ok_ = last_tail_zero_ok_ && ok; }
 
     // Squares canonical big integer `a[0..l_limbs)` using 3x64b RNS-NTT + 2-pass base-2^64 Garner.
     // Populates `out_buf` (reallocated to >= 2*l_limbs) and returns trimmed canonical limb length.
@@ -170,6 +173,7 @@ private:
     size_t slot_words_ = 0ULL;
     cudaEvent_t ring_events_[kRingSlots]{};
     bool initialized_ = false;
+    bool last_tail_zero_ok_ = true;
 };
 
 [[nodiscard]] int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream& out,

@@ -7,6 +7,7 @@ import (
 	"io"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
@@ -29,13 +30,17 @@ func (e *benchExecError) Unwrap() error {
 }
 
 func hostSignatureFromSysinfo(host sysinfo.HostInfo) bench.HostSignature {
+	cpuModel := strings.TrimSpace(host.CPUModel)
+	if cpuModel == "" {
+		cpuModel = "unknown-cpu"
+	}
 	return bench.HostSignature{
-		OS:             host.OS,
-		Arch:           runtime.GOARCH,
-		CPUModel:       fmt.Sprintf("%s-%s-%dc", host.OS, runtime.GOARCH, host.CPUCores),
-		CPUCores:       host.CPUCores,
-		GPUName:        host.GPUName,
-		VRAMTotalBytes: 0,
+		OS:        host.OS,
+		Arch:      runtime.GOARCH,
+		CPUModel:  cpuModel,
+		CPUCores:  host.CPUCores,
+		GPUName:   host.GPUName,
+		VRAMBytes: host.VRAMTotalBytes,
 	}
 }
 
@@ -55,11 +60,11 @@ func appendCPUThresholdArgs(args []string, engine string, prof bench.Profile, ha
 	if engine != EngineCPU || !hasProf {
 		return args
 	}
-	if prof.Toom3Limbs > 0 {
-		args = append(args, "--toom3-limbs", strconv.Itoa(prof.Toom3Limbs))
+	if prof.Thresholds.Toom3Limbs > 0 {
+		args = append(args, "--toom3-limbs", strconv.Itoa(prof.Thresholds.Toom3Limbs))
 	}
-	if prof.NTTLimbs24T > 0 {
-		args = append(args, "--ntt-limbs", strconv.Itoa(prof.NTTLimbs24T))
+	if prof.Thresholds.NTTLimbs24T > 0 {
+		args = append(args, "--ntt-limbs", strconv.Itoa(prof.Thresholds.NTTLimbs24T))
 	}
 	return args
 }
@@ -69,7 +74,7 @@ func runBench(ctx context.Context, cfg BenchConfig, stdout, stderr io.Writer) in
 	deps := defaultWorkerDeps(ctx)
 	prof, hasProf := loadCalibratedProfile(host)
 	if hasProf {
-		deps.autoCUDAMinN = prof.AutoCUDAMinN
+		deps.autoCUDAMinN = prof.Thresholds.AutoCUDAMinN
 	}
 
 	cudaReady := cudaRuntimeReady(ctx, deps)
@@ -202,7 +207,12 @@ func executeBenchCalc(
 		effProf := prof
 		effHasProf := hasProf
 		if overrideToom3 > 0 || overrideNTT > 0 {
-			effProf = bench.Profile{Toom3Limbs: overrideToom3, NTTLimbs24T: overrideNTT}
+			effProf = bench.Profile{
+				Thresholds: bench.Thresholds{
+					Toom3Limbs:  overrideToom3,
+					NTTLimbs24T: overrideNTT,
+				},
+			}
 			effHasProf = true
 		}
 		args = appendCPUThresholdArgs(args, engine, effProf, effHasProf)
@@ -225,12 +235,13 @@ func executeBenchCalc(
 	}
 	item := res.Items[0]
 	return bench.CalcSample{
-		Engine:    res.Engine,
-		ComputeMS: item.ComputeMS,
-		WallMS:    wallMS,
-		Bitlen:    item.Bitlen,
-		NumLimbs:  item.NumLimbs,
-		SHA256:    item.SHA256,
+		Engine:     res.Engine,
+		MemoryMode: memMode,
+		ComputeMS:  item.ComputeMS,
+		WallMS:     wallMS,
+		Bitlen:     item.Bitlen,
+		NumLimbs:   item.NumLimbs,
+		SHA256:     item.SHA256,
 	}, nil
 }
 
@@ -370,10 +381,10 @@ func codeFromBenchErr(ctx context.Context, err error) int {
 }
 
 func renderBenchText(stdout io.Writer, rep *bench.Report) error {
-	for i := range rep.Targets {
-		tr := &rep.Targets[i]
-		line := fmt.Sprintf("bench F(%d) [%s]: median=%.2fms min=%.2fms p95=%.2fms sha256=%s\n",
-			tr.N, tr.Engine, tr.Stats.MedianMS, tr.Stats.MinMS, tr.Stats.P95MS, tr.SHA256)
+	for i := range rep.Results {
+		tr := &rep.Results[i]
+		line := fmt.Sprintf("bench F(%d) [%s/%s]: compute_med=%.2fms wall_med=%.2fms (min=%.2fms p95=%.2fms max=%.2fms)\n",
+			tr.N, rep.Engine, rep.MemoryMode, tr.ComputeMS.Median, tr.WallMS.Median, tr.WallMS.Min, tr.WallMS.P95, tr.WallMS.Max)
 		if err := writeASCII(stdout, line); err != nil {
 			return err
 		}
@@ -388,9 +399,13 @@ func renderBenchText(stdout io.Writer, rep *bench.Report) error {
 			return err
 		}
 	}
-	if rep.Profile != nil {
-		line := fmt.Sprintf("calibrated_profile: auto_cuda_min_n=%d toom3_limbs=%d ntt_limbs_24t=%d expires=%s\n",
-			rep.Profile.AutoCUDAMinN, rep.Profile.Toom3Limbs, rep.Profile.NTTLimbs24T, rep.Profile.ExpiresAtUTC)
+	if rep.Thresholds != nil {
+		conf := 0.0
+		if rep.ConfidenceScore != nil {
+			conf = *rep.ConfidenceScore
+		}
+		line := fmt.Sprintf("calibrated_profile: path=%s auto_cuda_min_n=%d toom3_limbs=%d ntt_limbs_24t=%d confidence=%.4f\n",
+			rep.ProfilePath, rep.Thresholds.AutoCUDAMinN, rep.Thresholds.Toom3Limbs, rep.Thresholds.NTTLimbs24T, conf)
 		if err := writeASCII(stdout, line); err != nil {
 			return err
 		}

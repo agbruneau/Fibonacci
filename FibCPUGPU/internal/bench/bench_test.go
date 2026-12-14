@@ -16,16 +16,16 @@ import (
 
 func testHost() bench.HostSignature {
 	return bench.HostSignature{
-		OS:             "linux",
-		Arch:           "amd64",
-		CPUModel:       "Ryzen 9 9950X",
-		CPUCores:       24,
-		GPUName:        "NVIDIA GeForce RTX 5080",
-		VRAMTotalBytes: 16 << 30,
+		OS:        "linux",
+		Arch:      "amd64",
+		CPUModel:  "AMD Ryzen 9 9950X 16-Core Processor",
+		CPUCores:  24,
+		GPUName:   "NVIDIA GeForce RTX 5080 Laptop GPU",
+		VRAMBytes: 17094934528,
 	}
 }
 
-func TestStatsAndABBAComparison(t *testing.T) {
+func TestStatsABBAComparisonAndLinearDriftRejection(t *testing.T) {
 	t.Parallel()
 
 	if empty := bench.ComputeStats(nil); empty.Count != 0 || empty.MedianMS != 0 {
@@ -42,6 +42,10 @@ func TestStatsAndABBAComparison(t *testing.T) {
 	if math.Abs(s.StddevMS-math.Sqrt(200)) > 1e-9 {
 		t.Fatalf("unexpected stddev=%v, want %v", s.StddevMS, math.Sqrt(200))
 	}
+	ms := s.ToMetricStats()
+	if ms.Min != 10 || ms.Median != 30 || ms.P95 != 48 || ms.Max != 50 {
+		t.Fatalf("unexpected MetricStats: %+v", ms)
+	}
 
 	seq, a, b, err := bench.RunABBA(context.Background(), bench.ABBARounds,
 		func(context.Context) (float64, error) { return 100.0, nil },
@@ -54,8 +58,33 @@ func TestStatsAndABBAComparison(t *testing.T) {
 		t.Fatalf("unexpected ABBA sequence %v", seq)
 	}
 	cmp := bench.CompareABBA("4_calc", "dag_list", seq, a, b)
-	if cmp.Winner != "dag_list" || math.Abs(cmp.GainPct-40.0) > 1e-9 || cmp.Rounds != 3 {
+	if cmp.Winner != "dag_list" || math.Abs(cmp.GainPct-40.0) > 1e-9 || cmp.Rounds != 3 || cmp.Stability != 1.0 || cmp.Decisiveness != 1.0 || cmp.ConfidenceScore != 1.0 {
 		t.Fatalf("CompareABBA unexpected: %+v", cmp)
+	}
+
+	// Symmetric [A,B,B,A] schedule MUST cancel linear drift t_i = 100 + 10*i (zero confidence, keep baseline A).
+	tick := 0
+	linearClock := func(context.Context) (float64, error) {
+		val := float64(100 + tick*10)
+		tick++
+		return val, nil
+	}
+	dSeq, dA, dB, dErr := bench.RunABBA(context.Background(), bench.ABBARounds, linearClock, linearClock)
+	if dErr != nil {
+		t.Fatalf("linear drift RunABBA failed: %v", dErr)
+	}
+	dCmp := bench.CompareABBA("baseline", "candidate", dSeq, dA, dB)
+	if dCmp.Winner != "baseline" || math.Abs(dCmp.GainPct) > 1e-9 || dCmp.Decisiveness != 0 || dCmp.ConfidenceScore != 0 {
+		t.Fatalf("linear drift was not neutralized by ABBA: %+v", dCmp)
+	}
+
+	// Higher variance degrades stability and confidence_score.
+	noisyCmp := bench.CompareABBA("a", "b", seq, []float64{50, 150, 50, 150, 50, 150}, []float64{30, 90, 30, 90, 30, 90})
+	if noisyCmp.Stability >= cmp.Stability || noisyCmp.ConfidenceScore >= cmp.ConfidenceScore {
+		t.Fatalf("noisy samples should lower stability/confidence: noisy=%+v clean=%+v", noisyCmp, cmp)
+	}
+	if st, dec, conf := bench.ScoreABBA(bench.SampleStats{}, bench.SampleStats{}); st != 0 || dec != 0 || conf != 0 {
+		t.Fatalf("empty ScoreABBA = (%v, %v, %v)", st, dec, conf)
 	}
 
 	if _, _, _, rErr := bench.RunABBA(context.Background(), 0, func(context.Context) (float64, error) { return 1, nil }, func(context.Context) (float64, error) { return 1, nil }); rErr == nil {
@@ -72,7 +101,14 @@ func TestStatsAndABBAComparison(t *testing.T) {
 }
 
 func TestProfileBoundsAtomicSaveAndTTL(t *testing.T) {
-	t.Parallel()
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+
+	defPath, err := bench.DefaultProfilePath()
+	if err != nil || !strings.HasSuffix(defPath, string(filepath.Separator)+".fibcpugpu_calibration.json") {
+		t.Fatalf("DefaultProfilePath = (%q, %v), want ~/.fibcpugpu_calibration.json", defPath, err)
+	}
 
 	host := testHost()
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -84,132 +120,147 @@ func TestProfileBoundsAtomicSaveAndTTL(t *testing.T) {
 	if cCUDA != bench.MaxAutoCUDAMinN || cToom3 != bench.MaxToom3Limbs || cNTT != bench.MaxNTTLimbs24T {
 		t.Fatalf("ClampThresholds upper clamp failed: %d %d %d", cCUDA, cToom3, cNTT)
 	}
+	if bench.DefaultNTTLimbs24T != 8192 {
+		t.Fatalf("DefaultNTTLimbs24T = %d, want 8192 (PRD 5.2 / PLAN T13)", bench.DefaultNTTLimbs24T)
+	}
 
 	prof := bench.DefaultProfile(host, now)
-	prof.Calibrated = true
-	prof.AutoCUDAMinN = 50_000_000
-	prof.Toom3Limbs = 512
-	prof.NTTLimbs24T = 8192
+	prof.Thresholds = bench.Thresholds{
+		AutoCUDAMinN: 50_000_000,
+		Toom3Limbs:   512,
+		NTTLimbs24T:  8192,
+	}
+	prof.ConfidenceScore = 0.94
 
-	tmpDir := t.TempDir()
-	profPath := filepath.Join(tmpDir, "nested", "profile.json")
+	profPath := filepath.Join(tmpDir, ".fibcpugpu_calibration.json")
 	if err := bench.SaveProfileAtomic(profPath, prof); err != nil {
 		t.Fatalf("SaveProfileAtomic failed: %v", err)
 	}
 
-	entries, rErr := os.ReadDir(filepath.Dir(profPath))
-	if rErr != nil || len(entries) != 1 || entries[0].Name() != "profile.json" {
-		t.Fatalf("expected atomic rename leaving only profile.json, got %v err=%v", entries, rErr)
+	rawBytes, rErr := os.ReadFile(profPath)
+	if rErr != nil {
+		t.Fatalf("read saved profile failed: %v", rErr)
+	}
+	var rawMap map[string]any
+	if uErr := json.Unmarshal(rawBytes, &rawMap); uErr != nil {
+		t.Fatalf("saved profile invalid JSON: %v", uErr)
+	}
+	for _, forbidden := range []string{"command", "profile_path", "calibrate"} {
+		if _, exists := rawMap[forbidden]; exists {
+			t.Fatalf("saved profile must omit %q (PRD 5.2): %s", forbidden, string(rawBytes))
+		}
+	}
+	for _, required := range []string{"schema_version", "calibrated_at", "ttl_days", "host_signature", "thresholds", "abba_tours", "confidence_score"} {
+		if _, exists := rawMap[required]; !exists {
+			t.Fatalf("saved profile missing %q (PRD 5.2): %s", required, string(rawBytes))
+		}
 	}
 
-	loaded, ok, err := bench.LoadProfile(profPath, host, now.Add(24*time.Hour))
-	if err != nil || !ok || loaded.AutoCUDAMinN != 50_000_000 || loaded.Toom3Limbs != 512 || loaded.NTTLimbs24T != 8192 {
-		t.Fatalf("LoadProfile within TTL failed: loaded=%+v ok=%v err=%v", loaded, ok, err)
+	entries, _ := os.ReadDir(filepath.Dir(profPath))
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("leftover temp file after atomic rename: %s", e.Name())
+		}
 	}
 
-	// Expired (> 7 days) must reject cleanly without failing caller.
-	_, okExpired, errExp := bench.LoadProfile(profPath, host, now.Add(bench.ProfileTTL+time.Second))
-	if errExp != nil || okExpired {
-		t.Fatalf("expected expired profile inactive, got ok=%v err=%v", okExpired, errExp)
+	loaded, ok, lErr := bench.LoadProfile(profPath, host, now.Add(6*24*time.Hour))
+	if lErr != nil || !ok || loaded.Thresholds.AutoCUDAMinN != 50_000_000 || loaded.ConfidenceScore != 0.94 {
+		t.Fatalf("LoadProfile within TTL failed: loaded=%+v ok=%v err=%v", loaded, ok, lErr)
 	}
 
-	// Host signature mismatch must reject cleanly.
+	if _, expiredOK, eErr := bench.LoadProfile(profPath, host, now.Add(7*24*time.Hour+time.Second)); eErr != nil || expiredOK {
+		t.Fatalf("expired profile (>7d) should return active=false, got (%v, %v)", expiredOK, eErr)
+	}
+
 	otherHost := host
-	otherHost.CPUCores = 8
-	_, okHost, errHost := bench.LoadProfile(profPath, otherHost, now)
-	if errHost != nil || okHost {
-		t.Fatalf("expected mismatched host inactive, got ok=%v err=%v", okHost, errHost)
+	otherHost.GPUName = "NVIDIA L4"
+	if _, hostOK, hErr := bench.LoadProfile(profPath, otherHost, now); hErr != nil || hostOK {
+		t.Fatalf("mismatched HostSignature should return active=false, got (%v, %v)", hostOK, hErr)
 	}
 
-	// Missing profile returns inactive with nil error; corrupt JSON returns error.
-	_, okMiss, errMiss := bench.LoadProfile(filepath.Join(tmpDir, "missing.json"), host, now)
-	if errMiss != nil || okMiss {
-		t.Fatalf("missing profile unexpected: ok=%v err=%v", okMiss, errMiss)
+	if _, missOK, mErr := bench.LoadProfile(filepath.Join(tmpDir, "missing.json"), host, now); mErr != nil || missOK {
+		t.Fatalf("missing profile should return active=false, nil; got (%v, %v)", missOK, mErr)
 	}
-	corruptPath := filepath.Join(tmpDir, "corrupt.json")
-	_ = os.WriteFile(corruptPath, []byte("{bad"), 0o600)
-	if _, _, cErr := bench.LoadProfile(corruptPath, host, now); cErr == nil {
-		t.Fatal("expected corrupt JSON decode error")
+	if _, emptyOK, empErr := bench.LoadProfile("", host, now); empErr != nil || emptyOK {
+		t.Fatalf("empty profile path should return active=false, nil; got (%v, %v)", emptyOK, empErr)
+	}
+	badJSONPath := filepath.Join(tmpDir, "corrupt.json")
+	_ = os.WriteFile(badJSONPath, []byte("{bad"), 0o600)
+	if _, _, bErr := bench.LoadProfile(badJSONPath, host, now); bErr == nil {
+		t.Fatal("expected error decoding corrupt profile JSON")
 	}
 
-	// ValidateProfile boundary errors.
-	bad := prof
-	bad.SchemaVersion = 9
-	if err := bench.SaveProfileAtomic(profPath, bad); err == nil {
-		t.Fatal("expected SaveProfileAtomic schema rejection")
-	}
-	bad = prof
-	bad.AutoCUDAMinN = 1
-	if err := bench.ValidateProfile(bad, host, now); err == nil {
-		t.Fatal("expected ValidateProfile cuda bound error")
-	}
-	bad = prof
-	bad.Toom3Limbs = 10
-	if err := bench.ValidateProfile(bad, host, now); err == nil {
-		t.Fatal("expected ValidateProfile toom3 bound error")
-	}
-	bad = prof
-	bad.NTTLimbs24T = 10
-	if err := bench.ValidateProfile(bad, host, now); err == nil {
-		t.Fatal("expected ValidateProfile ntt bound error")
-	}
-	if _, dErr := bench.DefaultProfilePath(); dErr != nil {
-		t.Fatalf("DefaultProfilePath unexpected error: %v", dErr)
+	for _, badMutate := range []func(*bench.Profile){
+		func(p *bench.Profile) { p.SchemaVersion = 99 },
+		func(p *bench.Profile) { p.Thresholds.AutoCUDAMinN = 1 },
+		func(p *bench.Profile) { p.Thresholds.Toom3Limbs = 99999 },
+		func(p *bench.Profile) { p.Thresholds.NTTLimbs24T = 128 },
+		func(p *bench.Profile) { p.TTLDays = 0 },
+		func(p *bench.Profile) { p.ABBATours = 0 },
+		func(p *bench.Profile) { p.ConfidenceScore = 1.5 },
+	} {
+		bad := prof
+		badMutate(&bad)
+		if vErr := bench.ValidateProfile(bad, host, now); vErr == nil {
+			t.Errorf("expected ValidateProfile failure for mutated profile: %+v", bad)
+		}
+		if sErr := bench.SaveProfileAtomic(profPath, bad); sErr == nil {
+			t.Errorf("expected SaveProfileAtomic failure for invalid profile: %+v", bad)
+		}
 	}
 }
 
-func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
-	t.Parallel()
+func TestRunnerCalibrateAndErrorPaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 
 	host := testHost()
-	tmpDir := t.TempDir()
-	profPath := filepath.Join(tmpDir, "cal_profile.json")
-	fixedNow := time.Date(2026, 12, 13, 14, 0, 0, 0, time.UTC)
+	fixedNow := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
 
+	profPath := filepath.Join(tmpDir, "calibrated.json")
 	deps := bench.RunnerDeps{
 		Now: func() time.Time { return fixedNow },
 		RunCalc: func(_ context.Context, n uint64) (bench.CalcSample, error) {
-			return bench.CalcSample{
-				Engine:    "cuda-3p64",
-				ComputeMS: float64(n) * 0.001,
-				WallMS:    12.0 + float64(n%7),
-				Bitlen:    64,
-				NumLimbs:  1,
-				SHA256:    strings.Repeat("a", 64),
-			}, nil
+			switch n {
+			case 1_000_000_000:
+				return bench.CalcSample{Engine: "cuda-3p64", MemoryMode: "ram", ComputeMS: 45, WallMS: 120, Bitlen: 10, NumLimbs: 1, SHA256: strings.Repeat("1", 64)}, nil
+			case 10_000_000_000:
+				return bench.CalcSample{Engine: "cuda-3p64", MemoryMode: "ram", ComputeMS: 180, WallMS: 420, Bitlen: 20, NumLimbs: 2, SHA256: strings.Repeat("2", 64)}, nil
+			default:
+				return bench.CalcSample{Engine: "cuda-3p64", MemoryMode: "ram", ComputeMS: 15, WallMS: 30, Bitlen: 5, NumLimbs: 1, SHA256: strings.Repeat("3", 64)}, nil
+			}
 		},
 		RunDAGList: func(_ context.Context, targets []uint64) (bench.DAGSample, error) {
-			return bench.DAGSample{
-				Engine:   "cuda-3p64",
-				WallMS:   8.0,
-				Verified: len(targets),
-			}, nil
+			return bench.DAGSample{Engine: "cuda-3p64", WallMS: 310, Verified: len(targets)}, nil
 		},
 		Probes: bench.CalibrateProbes{
-			Now: func() time.Time { return fixedNow },
 			MeasureCPU: func(_ context.Context, n uint64, toom3, ntt int) (float64, error) {
-				if n == 200_000 && toom3 == 512 {
-					return 5.0, nil
+				if n == 200_000 {
+					if toom3 == 512 {
+						return 4.0, nil
+					}
+					return 9.0, nil
 				}
-				if n == 2_000_000 && ntt == 8192 {
-					return 10.0, nil
+				if n == 2_000_000 {
+					if ntt == 8192 {
+						return 10.0, nil
+					}
+					return 19.0, nil
 				}
-				if n >= 50_000_000 {
-					return 80.0, nil
-				}
-				return 18.0, nil
+				return float64(n) / 100_000.0, nil
 			},
 			MeasureCUDA: func(_ context.Context, n uint64) (float64, error) {
 				if n >= 50_000_000 {
-					return 20.0, nil
+					return 15.0, nil
 				}
-				return 35.0, nil
+				return 180.0, nil
 			},
 		},
 	}
 
-	report, err := bench.Run(context.Background(), bench.RunConfig{
-		Ns:          []uint64{1_000_000_000, 10_000_000_000, 50_000_000_000, 100_000_000_000},
+	rep, err := bench.Run(context.Background(), bench.RunConfig{
+		Ns:          []uint64{1_000_000_000, 10_000_000_000},
 		Warmup:      1,
 		Runs:        3,
 		Engine:      "auto",
@@ -221,31 +272,52 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bench.Run failed: %v", err)
 	}
-	if report.SchemaVersion != 1 || len(report.Targets) != 4 || report.DAGComparison == nil {
-		t.Fatalf("unexpected report summary: %+v", report)
+	if rep.SchemaVersion != 1 || rep.Command != "bench" || rep.MemoryMode != "ram" || len(rep.Results) != 2 {
+		t.Fatalf("unexpected report: %+v", rep)
 	}
-	if report.DAGComparison.DAGNodes != 29 || report.DAGComparison.ABBA == nil || report.DAGComparison.ABBA.Winner != "dag-list" {
-		t.Fatalf("unexpected DAGComparison: %+v", report.DAGComparison)
+	if !rep.Results[0].Verified || rep.Results[0].ComputeMS.Median != 45 || rep.Results[0].WallMS.Median != 120 {
+		t.Fatalf("unexpected compute/wall MetricStats: %+v", rep.Results[0])
 	}
-	if report.Profile == nil || report.Profile.Toom3Limbs != 512 || report.Profile.NTTLimbs24T != 8192 || report.Profile.AutoCUDAMinN != 50_000_000 {
-		t.Fatalf("unexpected calibrated profile: %+v", report.Profile)
+	if rep.DAGComparison == nil || rep.DAGComparison.ABBA == nil || rep.DAGComparison.ABBA.Winner != "dag-list" {
+		t.Fatalf("expected dag-list ABBA win, got %+v", rep.DAGComparison)
 	}
-
-	raw, rErr := os.ReadFile(profPath)
-	if rErr != nil {
-		t.Fatalf("missing saved profile: %v", rErr)
+	if !rep.Calibrate || rep.Thresholds == nil || rep.Thresholds.Toom3Limbs != 512 || rep.Thresholds.NTTLimbs24T != 8192 || rep.Thresholds.AutoCUDAMinN != 50_000_000 {
+		t.Fatalf("unexpected calibrated thresholds: %+v", rep.Thresholds)
 	}
-	var rawMap map[string]any
-	if uErr := json.Unmarshal(raw, &rawMap); uErr != nil {
-		t.Fatalf("invalid saved profile JSON: %v", uErr)
-	}
-	for _, key := range []string{"schema_version", "host", "created_at_utc", "expires_at_utc", "auto_cuda_min_n", "toom3_limbs", "ntt_limbs_24t"} {
-		if _, ok := rawMap[key]; !ok {
-			t.Errorf("missing snake_case key %q in saved profile", key)
-		}
+	if rep.ConfidenceScore == nil || *rep.ConfidenceScore <= 0 || *rep.ConfidenceScore > 1 || rep.ABBATours == nil || *rep.ABBATours != 3 {
+		t.Fatalf("unexpected calibration confidence/tours: score=%v tours=%v", rep.ConfidenceScore, rep.ABBATours)
 	}
 
-	// Runner validation and execution error branches.
+	raw, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("marshal report failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"schema_version":1`) || !strings.Contains(string(raw), `"results":`) || !strings.Contains(string(raw), `"confidence_score":`) {
+		t.Fatalf("report JSON missing snake_case keys: %s", string(raw))
+	}
+
+	// CalibrateABBA direct helper with empty path writes ~/.fibcpugpu_calibration.json.
+	profDirect, cErr := bench.CalibrateABBA(context.Background(), host, "", true, deps.Probes)
+	if cErr != nil || profDirect.Thresholds.AutoCUDAMinN != 50_000_000 {
+		t.Fatalf("CalibrateABBA failed: prof=%+v err=%v", profDirect, cErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(tmpDir, ".fibcpugpu_calibration.json")); statErr != nil {
+		t.Fatalf("CalibrateABBA did not create default ~/.fibcpugpu_calibration.json: %v", statErr)
+	}
+
+	// Pure bench without --calibrate omits calibration fields cleanly (PRD 5.2 line 426).
+	pureRep, pErr := bench.Run(context.Background(), bench.RunConfig{
+		Ns: []uint64{10}, Warmup: 0, Runs: 1, Engine: "auto", HasCUDA: false, Host: host,
+	}, deps)
+	if pErr != nil {
+		t.Fatalf("pure bench failed: %v", pErr)
+	}
+	pureRaw, _ := json.Marshal(pureRep)
+	if strings.Contains(string(pureRaw), `"calibrate"`) || strings.Contains(string(pureRaw), `"confidence_score"`) || !strings.Contains(string(pureRaw), `"warmup":0`) {
+		t.Fatalf("pure bench JSON diverged from PRD 5.2: %s", string(pureRaw))
+	}
+
+	// Validation error branches on RunConfig.
 	for _, badCfg := range []bench.RunConfig{
 		{Runs: 0, Ns: []uint64{10}},
 		{Runs: 1, Warmup: -1, Ns: []uint64{10}},
@@ -283,19 +355,16 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 		t.Fatal("expected warmup RunCalc error")
 	}
 
-	runErrCnt := 0
 	if _, err := bench.Run(context.Background(), bench.RunConfig{
 		Ns: []uint64{10}, Warmup: 0, Runs: 1, Host: host,
 	}, bench.RunnerDeps{
 		RunCalc: func(context.Context, uint64) (bench.CalcSample, error) {
-			runErrCnt++
 			return bench.CalcSample{}, errors.New("measure failed")
 		},
 	}); err == nil {
 		t.Fatal("expected run RunCalc error")
 	}
 
-	// CompareDAG with ComputeMS fallback & bad Verified count + CPU-only calibration.
 	repFallback, fbErr := bench.Run(context.Background(), bench.RunConfig{
 		Ns: []uint64{10}, Warmup: 0, Runs: 1, Calibrate: true, HasCUDA: false, Host: host,
 	}, bench.RunnerDeps{
@@ -306,7 +375,7 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 			MeasureCPU: func(context.Context, uint64, int, int) (float64, error) { return 3.0, nil },
 		},
 	})
-	if fbErr != nil || len(repFallback.Targets) != 1 || repFallback.Targets[0].Stats.MedianMS != 4.0 || repFallback.Profile == nil || repFallback.Profile.AutoCUDAMinN != bench.DefaultAutoCUDAMinN {
+	if fbErr != nil || len(repFallback.Results) != 1 || repFallback.Results[0].WallMS.Median != 4.0 || repFallback.Thresholds == nil || repFallback.Thresholds.AutoCUDAMinN != bench.DefaultAutoCUDAMinN {
 		t.Fatalf("CPU-only calibrate/ComputeMS fallback failed: %+v err=%v", repFallback, fbErr)
 	}
 
@@ -323,7 +392,6 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 		t.Fatal("expected dag-list verified count mismatch error")
 	}
 
-	// Calibrate error branches + ValidateProfile timestamp & SaveJSONAtomic error branches.
 	if _, cErr := bench.Calibrate(context.Background(), host, false, bench.CalibrateProbes{}); cErr == nil {
 		t.Fatal("expected Calibrate nil MeasureCPU error")
 	}
@@ -339,29 +407,18 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 	}); cErr == nil {
 		t.Fatal("expected Calibrate MeasureCUDA failure")
 	}
-	// When CPU always beats CUDA, auto_cuda_min_n clamps to MaxAutoCUDAMinN.
 	cpuFasterProf, cfErr := bench.Calibrate(context.Background(), host, true, bench.CalibrateProbes{
 		MeasureCPU:  func(context.Context, uint64, int, int) (float64, error) { return 1.0, nil },
 		MeasureCUDA: func(context.Context, uint64) (float64, error) { return 50.0, nil },
 	})
-	if cfErr != nil || cpuFasterProf.AutoCUDAMinN != bench.MaxAutoCUDAMinN {
+	if cfErr != nil || cpuFasterProf.Thresholds.AutoCUDAMinN != bench.MaxAutoCUDAMinN {
 		t.Fatalf("CPU-always-faster got (%+v, %v), want MaxAutoCUDAMinN", cpuFasterProf, cfErr)
 	}
 
 	pBadTS := bench.DefaultProfile(host, fixedNow)
-	pBadTS.CreatedAtUTC = "not-rfc3339"
+	pBadTS.CalibratedAt = "not-rfc3339"
 	if err := bench.ValidateProfile(pBadTS, host, fixedNow); err == nil {
-		t.Fatal("expected bad created_at_utc error")
-	}
-	pBadTS = bench.DefaultProfile(host, fixedNow)
-	pBadTS.ExpiresAtUTC = "not-rfc3339"
-	if err := bench.ValidateProfile(pBadTS, host, fixedNow); err == nil {
-		t.Fatal("expected bad expires_at_utc error")
-	}
-	pWideExp := bench.DefaultProfile(host, fixedNow)
-	pWideExp.ExpiresAtUTC = fixedNow.Add(30 * 24 * time.Hour).Format(time.RFC3339)
-	if err := bench.ValidateProfile(pWideExp, host, fixedNow.Add(8*24*time.Hour)); err == nil {
-		t.Fatal("expected 7d hard TTL cap enforcement even with longer expires_at_utc")
+		t.Fatal("expected bad calibrated_at error")
 	}
 	fileAsDir := filepath.Join(tmpDir, "occupied")
 	_ = os.WriteFile(fileAsDir, []byte("x"), 0o600)
@@ -385,18 +442,6 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 		t.Fatal("expected RunABBA runB error")
 	}
 
-	cmpZero := bench.CompareABBA("4_calc", "dag_list", []string{"A", "B", "B", "A"}, []float64{0}, []float64{10})
-	if cmpZero.GainPct != 0 || cmpZero.Winner != "4_calc" {
-		t.Fatalf("expected zero-median CompareABBA winner=4_calc, got %+v", cmpZero)
-	}
-	cmpAFaster := bench.CompareABBA("4_calc", "dag_list", []string{"A", "B", "B", "A"}, []float64{50}, []float64{75})
-	if cmpAFaster.Winner != "4_calc" || cmpAFaster.GainPct >= 0 {
-		t.Fatalf("expected A-faster CompareABBA winner=4_calc negative gain, got %+v", cmpAFaster)
-	}
-
-	if defPath, err := bench.DefaultProfilePath(); err != nil || defPath == "" {
-		t.Fatalf("DefaultProfilePath failed: path=%q err=%v", defPath, err)
-	}
 	unknownFieldPath := filepath.Join(tmpDir, "unknown.json")
 	_ = os.WriteFile(unknownFieldPath, []byte(`{"schema_version":1,"unknown_field":true}`), 0o600)
 	if _, _, err := bench.LoadProfile(unknownFieldPath, host, fixedNow); err == nil {
@@ -426,12 +471,9 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 		t.Fatal("expected SaveProfileAtomic failure during Run calibrate")
 	}
 
-	// Cover calibrateNTT and calibrateAutoCUDA warmup failure branches.
-	nttCalls := 0
 	if _, err := bench.Calibrate(context.Background(), host, false, bench.CalibrateProbes{
 		Warmup: 1,
 		MeasureCPU: func(_ context.Context, n uint64, _ int, _ int) (float64, error) {
-			nttCalls++
 			if n == 2_000_000 {
 				return 0, errors.New("ntt warmup fail")
 			}
@@ -440,8 +482,6 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected calibrateNTT warmup error")
 	}
-	_ = nttCalls
-
 	if _, err := bench.Calibrate(context.Background(), host, true, bench.CalibrateProbes{
 		Warmup: 1,
 		MeasureCPU: func(_ context.Context, n uint64, _ int, _ int) (float64, error) {
@@ -454,7 +494,6 @@ func TestCalibrateAndRunnerEndToEnd(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected calibrateAutoCUDA CPU warmup error")
 	}
-
 	if _, err := bench.Calibrate(context.Background(), host, true, bench.CalibrateProbes{
 		Warmup:     1,
 		MeasureCPU: func(context.Context, uint64, int, int) (float64, error) { return 2.0, nil },

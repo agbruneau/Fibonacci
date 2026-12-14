@@ -1690,7 +1690,10 @@ func TestCudaBaileyFallback50BFM23(t *testing.T) {
 
 func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 	tmpDir := t.TempDir()
-	cfgHome := filepath.Join(tmpDir, "cfg")
+	cfgHome := filepath.Join(tmpDir, "home")
+	if mErr := os.MkdirAll(cfgHome, 0o750); mErr != nil {
+		t.Fatalf("FM-24 mkdir isolated home failed: %v", mErr)
+	}
 
 	// 1. Static guard: --profile without --calibrate must exit 2.
 	profBad := filepath.Join(tmpDir, "bad_profile.json")
@@ -1699,10 +1702,10 @@ func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 		t.Fatalf("FM-24 --profile without --calibrate got code=%d err=%q, want exit 2", cBad, errBad)
 	}
 
-	// 2. Benchmark 10M 100M with 3-round ABBA DAG comparison and atomic --out.
+	// 2. Benchmark 10M 100M matching PRD 5.2 schema (results[], memory_mode, compute_ms & wall_ms min/median/p95/max, ABBA DAG).
 	env := []string{
-		"XDG_CONFIG_HOME=" + cfgHome,
-		"APPDATA=" + cfgHome,
+		"HOME=" + cfgHome,
+		"USERPROFILE=" + cfgHome,
 	}
 	benchOut := filepath.Join(tmpDir, "out", "bench.json")
 	c1, out1, err1 := runBinaryWithEnv(t, env, "bench", "--warmup", "1", "--runs", "3", "--json", "--out", benchOut, "-q", "10M", "100M")
@@ -1710,60 +1713,53 @@ func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 		t.Fatalf("FM-24 bench 10M 100M failed: code=%d err=%q out=%q", c1, err1, out1)
 	}
 
+	type metricStatsJSON struct {
+		Min    float64 `json:"min"`
+		Median float64 `json:"median"`
+		P95    float64 `json:"p95"`
+		Max    float64 `json:"max"`
+	}
+	type benchResultJSON struct {
+		N         uint64          `json:"n"`
+		Verified  bool            `json:"verified"`
+		ComputeMS metricStatsJSON `json:"compute_ms"`
+		WallMS    metricStatsJSON `json:"wall_ms"`
+	}
 	type abbaJSON struct {
-		LabelA   string    `json:"label_a"`
-		LabelB   string    `json:"label_b"`
-		Rounds   int       `json:"rounds"`
-		Sequence []string  `json:"sequence"`
-		SamplesA []float64 `json:"samples_a_ms"`
-		SamplesB []float64 `json:"samples_b_ms"`
-		GainPct  float64   `json:"gain_pct"`
-		Winner   string    `json:"winner"`
-	}
-	type benchTargetJSON struct {
-		N         uint64    `json:"n"`
-		Engine    string    `json:"engine"`
-		SamplesMS []float64 `json:"samples_ms"`
-		Stats     struct {
-			Count    int     `json:"count"`
-			MedianMS float64 `json:"median_ms"`
-		} `json:"stats"`
-		SHA256 string `json:"sha256"`
-	}
-	type profileJSON struct {
-		SchemaVersion int        `json:"schema_version"`
-		CreatedAtUTC  string     `json:"created_at_utc"`
-		ExpiresAtUTC  string     `json:"expires_at_utc"`
-		AutoCUDAMinN  uint64     `json:"auto_cuda_min_n"`
-		Toom3Limbs    int        `json:"toom3_limbs"`
-		NTTLimbs24T   int        `json:"ntt_limbs_24t"`
-		Calibrated    bool       `json:"calibrated"`
-		ABBAResults   []abbaJSON `json:"abba_results"`
+		Rounds   int      `json:"rounds"`
+		Sequence []string `json:"sequence"`
 	}
 	type benchReportJSON struct {
 		SchemaVersion int               `json:"schema_version"`
 		Command       string            `json:"command"`
-		Targets       []benchTargetJSON `json:"targets"`
+		Engine        string            `json:"engine"`
+		MemoryMode    string            `json:"memory_mode"`
+		Warmup        int               `json:"warmup"`
+		Runs          int               `json:"runs"`
+		Results       []benchResultJSON `json:"results"`
 		DAGComparison *struct {
 			DAGNodes     int       `json:"dag_nodes"`
 			MaxLiveNodes int       `json:"max_live_nodes"`
 			SavingsPct   float64   `json:"savings_pct"`
 			ABBA         *abbaJSON `json:"abba"`
 		} `json:"dag_comparison"`
-		Profile *profileJSON `json:"profile"`
 	}
 
 	var rep benchReportJSON
 	if uErr := json.Unmarshal([]byte(out1), &rep); uErr != nil {
 		t.Fatalf("FM-24 bench --json invalid JSON: %v (%q)", uErr, out1)
 	}
-	if rep.SchemaVersion != 1 || rep.Command != "bench" || len(rep.Targets) != 2 {
-		t.Fatalf("FM-24 unexpected bench report header/targets: %+v", rep)
+	if rep.SchemaVersion != 1 || rep.Command != "bench" || rep.Engine == "" || rep.MemoryMode == "" ||
+		rep.Warmup != 1 || rep.Runs != 3 || len(rep.Results) != 2 {
+		t.Fatalf("FM-24 unexpected bench report header/results: %+v", rep)
 	}
-	if rep.Targets[0].N != 10_000_000 || rep.Targets[1].N != 100_000_000 ||
-		len(rep.Targets[0].SamplesMS) != 3 || rep.Targets[0].Stats.MedianMS <= 0 ||
-		len(rep.Targets[0].SHA256) != 64 || len(rep.Targets[1].SHA256) != 64 {
-		t.Fatalf("FM-24 unexpected target stats: %+v", rep.Targets)
+	if rep.Results[0].N != 10_000_000 || rep.Results[1].N != 100_000_000 ||
+		!rep.Results[0].Verified || !rep.Results[1].Verified ||
+		rep.Results[0].ComputeMS.Median <= 0 || rep.Results[0].WallMS.Median <= 0 ||
+		rep.Results[0].WallMS.Min > rep.Results[0].WallMS.Median ||
+		rep.Results[0].WallMS.Median > rep.Results[0].WallMS.P95 ||
+		rep.Results[0].WallMS.P95 > rep.Results[0].WallMS.Max {
+		t.Fatalf("FM-24 unexpected compute_ms/wall_ms MetricStats: %+v", rep.Results)
 	}
 	if rep.DAGComparison == nil || rep.DAGComparison.ABBA == nil ||
 		rep.DAGComparison.ABBA.Rounds != 3 || len(rep.DAGComparison.ABBA.Sequence) != 12 {
@@ -1773,42 +1769,81 @@ func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 		t.Fatalf("FM-24 bench --out missing: %v", statErr)
 	}
 
-	// 3. --calibrate atomic profile creation within strict hard bounds and 7-day TTL.
-	profPath := filepath.Join(tmpDir, "calib", "profile.json")
-	c2, out2, err2 := runBinaryWithEnv(t, env, "bench", "--calibrate", "--warmup", "0", "--profile", profPath, "--json", "-q")
+	// 3. --calibrate atomic profile creation at default ~/.fibcpugpu_calibration.json (PRD 5.2).
+	defaultProfPath := filepath.Join(cfgHome, ".fibcpugpu_calibration.json")
+	c2, out2, err2 := runBinaryWithEnv(t, env, "bench", "--calibrate", "--warmup", "0", "--json", "-q")
 	if c2 != 0 || err2 != "" {
 		t.Fatalf("FM-24 bench --calibrate failed: code=%d err=%q out=%q", c2, err2, out2)
 	}
-	var calibRep benchReportJSON
-	if uErr := json.Unmarshal([]byte(out2), &calibRep); uErr != nil {
+
+	type hostSigJSON struct {
+		OS        string `json:"os"`
+		Arch      string `json:"arch"`
+		CPUModel  string `json:"cpu_model"`
+		CPUCores  int    `json:"cpu_cores"`
+		GPUName   string `json:"gpu_name"`
+		VRAMBytes uint64 `json:"vram_bytes"`
+	}
+	type thresholdsJSON struct {
+		AutoCUDAMinN uint64 `json:"auto_cuda_min_n"`
+		Toom3Limbs   int    `json:"toom3_limbs"`
+		NTTLimbs24T  int    `json:"ntt_limbs_24t"`
+	}
+	type calibStdoutJSON struct {
+		SchemaVersion   int            `json:"schema_version"`
+		Command         string         `json:"command"`
+		Calibrate       bool           `json:"calibrate"`
+		ProfilePath     string         `json:"profile_path"`
+		CalibratedAt    string         `json:"calibrated_at"`
+		TTLDays         int            `json:"ttl_days"`
+		HostSignature   hostSigJSON    `json:"host_signature"`
+		Thresholds      thresholdsJSON `json:"thresholds"`
+		ABBATours       int            `json:"abba_tours"`
+		ConfidenceScore float64        `json:"confidence_score"`
+	}
+
+	var calibOut calibStdoutJSON
+	if uErr := json.Unmarshal([]byte(out2), &calibOut); uErr != nil {
 		t.Fatalf("FM-24 calibrate JSON invalid: %v (%q)", uErr, out2)
 	}
-	if calibRep.SchemaVersion != 1 || calibRep.Profile == nil || !calibRep.Profile.Calibrated {
-		t.Fatalf("FM-24 missing calibrated profile: %+v", calibRep)
+	if calibOut.SchemaVersion != 1 || calibOut.Command != "bench" || !calibOut.Calibrate ||
+		calibOut.ProfilePath != defaultProfPath || calibOut.TTLDays != 7 || calibOut.ABBATours != 3 ||
+		calibOut.ConfidenceScore <= 0 || calibOut.ConfidenceScore > 1 ||
+		calibOut.HostSignature.CPUModel == "" || calibOut.HostSignature.CPUCores <= 0 {
+		t.Fatalf("FM-24 calibrate stdout schema violation: %+v", calibOut)
 	}
-	p := calibRep.Profile
-	if p.SchemaVersion != 1 ||
-		p.AutoCUDAMinN < 10_000_000 || p.AutoCUDAMinN > 500_000_000 ||
-		p.Toom3Limbs < 128 || p.Toom3Limbs > 2048 ||
-		p.NTTLimbs24T < 4096 || p.NTTLimbs24T > 32768 {
-		t.Fatalf("FM-24 profile bounds violated: %+v", p)
+	if _, tsErr := time.Parse(time.RFC3339, calibOut.CalibratedAt); tsErr != nil {
+		t.Fatalf("FM-24 invalid calibrated_at %q: %v", calibOut.CalibratedAt, tsErr)
 	}
-	createdAt, ctErr := time.Parse(time.RFC3339, p.CreatedAtUTC)
-	expiresAt, etErr := time.Parse(time.RFC3339, p.ExpiresAtUTC)
-	if ctErr != nil || etErr != nil || expiresAt.Sub(createdAt) != 7*24*time.Hour {
-		t.Fatalf("FM-24 invalid profile TTL timestamps: created=%q expires=%q", p.CreatedAtUTC, p.ExpiresAtUTC)
+	th := calibOut.Thresholds
+	if th.AutoCUDAMinN < 10_000_000 || th.AutoCUDAMinN > 500_000_000 ||
+		th.Toom3Limbs < 128 || th.Toom3Limbs > 2048 ||
+		th.NTTLimbs24T < 4096 || th.NTTLimbs24T > 32768 {
+		t.Fatalf("FM-24 threshold bounds violated: %+v", th)
 	}
-	if len(p.ABBAResults) < 5 {
-		t.Fatalf("FM-24 expected >= 5 ABBA sweep results, got %d", len(p.ABBAResults))
+
+	// Verify saved ~/.fibcpugpu_calibration.json omits "command"/"profile_path"/"calibrate" and leaves 0 .tmp files.
+	rawProf, rErr := os.ReadFile(defaultProfPath)
+	if rErr != nil {
+		t.Fatalf("FM-24 read ~/.fibcpugpu_calibration.json failed: %v", rErr)
 	}
-	for _, r := range p.ABBAResults {
-		if r.Rounds != 3 || len(r.Sequence) != 12 || len(r.SamplesA) != 6 || len(r.SamplesB) != 6 {
-			t.Fatalf("FM-24 malformed ABBA sweep %+v", r)
+	var profMap map[string]any
+	if uErr := json.Unmarshal(rawProf, &profMap); uErr != nil {
+		t.Fatalf("FM-24 saved profile invalid JSON: %v", uErr)
+	}
+	for _, forbidden := range []string{"command", "profile_path", "calibrate"} {
+		if _, exists := profMap[forbidden]; exists {
+			t.Fatalf("FM-24 saved profile must omit %q (PRD 5.2): %s", forbidden, string(rawProf))
 		}
 	}
-	entries, dirErr := os.ReadDir(filepath.Dir(profPath))
+	for _, required := range []string{"schema_version", "calibrated_at", "ttl_days", "host_signature", "thresholds", "abba_tours", "confidence_score"} {
+		if _, exists := profMap[required]; !exists {
+			t.Fatalf("FM-24 saved profile missing %q: %s", required, string(rawProf))
+		}
+	}
+	entries, dirErr := os.ReadDir(cfgHome)
 	if dirErr != nil {
-		t.Fatalf("FM-24 read profile dir failed: %v", dirErr)
+		t.Fatalf("FM-24 read home dir failed: %v", dirErr)
 	}
 	for _, e := range entries {
 		if strings.Contains(e.Name(), ".tmp") {
@@ -1816,18 +1851,15 @@ func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 		}
 	}
 
-	// 4. Stage calibrated profile at default user config path and verify calc & list consume it cleanly.
-	rawProf, rErr := os.ReadFile(profPath)
-	if rErr != nil {
-		t.Fatalf("FM-24 read profile.json failed: %v", rErr)
+	// Also verify explicit --profile override path works.
+	explicitProf := filepath.Join(tmpDir, "calib", "custom_prof.json")
+	if c3, out3, err3 := runBinaryWithEnv(t, env, "bench", "--calibrate", "--warmup", "0", "--profile", explicitProf, "--json", "-q"); c3 != 0 || err3 != "" || !strings.Contains(out3, `"schema_version":1`) {
+		t.Fatalf("FM-24 explicit --profile failed: code=%d err=%q out=%q", c3, err3, out3)
+	} else if _, statErr := os.Stat(explicitProf); statErr != nil {
+		t.Fatalf("FM-24 explicit --profile missing on disk: %v", statErr)
 	}
-	defaultProfPath := filepath.Join(cfgHome, "fibcpugpu", "profile.json")
-	if mErr := os.MkdirAll(filepath.Dir(defaultProfPath), 0o750); mErr != nil {
-		t.Fatalf("FM-24 mkdir default profile dir failed: %v", mErr)
-	}
-	if wErr := os.WriteFile(defaultProfPath, rawProf, 0o600); wErr != nil {
-		t.Fatalf("FM-24 stage default profile failed: %v", wErr)
-	}
+
+	// 4. Verify calc and list --engine auto consume ~/.fibcpugpu_calibration.json cleanly.
 	if cCalc, outCalc, errCalc := runBinaryWithEnv(t, env, "calc", "10000", "--engine", "auto", "--json", "-q"); cCalc != 0 || errCalc != "" || !strings.Contains(outCalc, `"verified":true`) {
 		t.Fatalf("FM-24 calc with calibrated profile failed: code=%d err=%q out=%q", cCalc, errCalc, outCalc)
 	}

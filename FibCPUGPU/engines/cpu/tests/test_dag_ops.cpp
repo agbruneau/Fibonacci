@@ -197,12 +197,131 @@ void test_bitlen_mismatch_aborts_before_pwrite() {
     std::cout << "[PASS] predicted_bitlen mismatch exits 3 strictly BEFORE pwrite\n";
 }
 
+void test_intermediate_target_step_check_and_tail_zero_propagation() {
+    const std::string plan_path =
+        (std::filesystem::temp_directory_path() / "fibcpugpu_test_dag_step_tail_plan.json").string();
+    std::filesystem::remove(plan_path);
+
+    std::vector<uint64_t> wf93, wl93, wf186, wl186, wf372, wl372;
+    gmp_fib_lucas(93ULL, wf93, wl93);
+    gmp_fib_lucas(186ULL, wf186, wl186);
+    gmp_fib_lucas(372ULL, wf372, wl372);
+    const uint64_t bl93 = fib::common::fibc_bitlen(wf93.data(), wf93.size());
+    const uint64_t bl186 = fib::common::fibc_bitlen(wf186.data(), wf186.size());
+    const uint64_t bl372 = fib::common::fibc_bitlen(wf372.data(), wf372.size());
+
+    // Intermediate target id=1 (n=186, parent=0 SMALL 93) has is_target=true AND ref_count=2
+    // (out_deg=1 > 0) AND parent=0 >= 0 => !state.l.empty().
+    {
+        std::ofstream pf(plan_path, std::ios::binary);
+        pf << "{\"schema_version\":1,\"preserve_order\":true,\"requested_count\":2,"
+           << "\"total_bytes\":128,\"total_bits\":" << (bl186 + bl372) << ",\"max_live_nodes\":2,"
+           << "\"nodes\":[{\"id\":0,\"n\":93,\"op\":\"SMALL\",\"parent\":-1,\"delta\":0,"
+           << "\"ref_count\":1,\"expected_bitlen\":" << bl93 << ",\"is_target\":false},"
+           << "{\"id\":1,\"n\":186,\"op\":\"DOUBLE\",\"parent\":0,\"delta\":0,"
+           << "\"ref_count\":2,\"expected_bitlen\":" << bl186
+           << ",\"is_target\":true,\"target_slots\":[0],\"out_offsets\":[0]},"
+           << "{\"id\":2,\"n\":372,\"op\":\"DOUBLE\",\"parent\":1,\"delta\":0,"
+           << "\"ref_count\":1,\"expected_bitlen\":" << bl372
+           << ",\"is_target\":true,\"target_slots\":[1],\"out_offsets\":[0]}]}";
+    }
+
+    std::vector<uint64_t> primes;
+    for (uint64_t p = 1000000007ULL; primes.size() < 8ULL; p += 2ULL) {
+        if (fib::common::is_prime_u64_sinclair(p)) {
+            primes.push_back(p);
+        }
+    }
+    auto make_challenges = [&]() {
+        std::ostringstream cs;
+        for (int idx = 0; idx < 2; ++idx) {
+            cs << "{\"type\":\"CHALLENGE_ITEM\",\"item_index\":" << idx << ",\"primes\":[";
+            for (size_t k = 0ULL; k < 8ULL; ++k) {
+                if (k > 0ULL) cs << ',';
+                cs << '"' << primes[k] << '"';
+            }
+            cs << "]}\n";
+        }
+        return cs.str();
+    };
+
+    // 1. Healthy run: intermediate target n=186 must emit step_check_ok:true & tail_zero_ok:true.
+    {
+        fib::common::CpuDagBackend healthy(2ULL);
+        fib::common::DagListRunOptions opts;
+        opts.plan_path = plan_path;
+        opts.format = "json";
+        std::istringstream ipc_in(make_challenges());
+        std::ostringstream ipc_out, err_out;
+        const int rc = fib::common::run_dag_list_worker(healthy, opts, ipc_in, ipc_out, err_out);
+        assert(rc == 0);
+        const std::string out_s = ipc_out.str();
+        assert(out_s.find("\"step_check_ok\":true") != std::string::npos);
+        assert(out_s.find("\"step_check_ok\":false") == std::string::npos);
+        assert(out_s.find("\"tail_zero_ok\":true") != std::string::npos);
+        assert(out_s.find("\"tail_zero_ok\":false") == std::string::npos);
+    }
+
+    // 2. Corrupt intermediate target F(186) by 1 low bit + signal tail_zero_ok=false from backend:
+    // even though node 1 has non-empty L and out_deg > 0, step_pair_mod MUST detect step_check_ok:false
+    // and tail_zero_ok:false MUST propagate from the backend!
+    class FaultingDagBackend final : public fib::common::IDagBackend {
+    public:
+        explicit FaultingDagBackend(fib::common::CpuDagBackend& inner) : inner_(inner) {}
+        [[nodiscard]] const char* engine_name() const noexcept override { return inner_.engine_name(); }
+        void reset_tail_zero_status() noexcept override { tail_ok_ = true; }
+        [[nodiscard]] bool last_tail_zero_ok() const noexcept override { return tail_ok_; }
+        void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                        std::vector<uint64_t>& out,
+                        fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.mul_bigint(a, na, b, nb, out, stats);
+        }
+        void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+                        fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.sqr_bigint(a, na, out, stats);
+        }
+        void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                                std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                                fib::common::LocalFFTCacheStats* stats = nullptr) override {
+            inner_.sqr_and_mul_shared(a, na, b, nb, out_aa, out_ab, stats);
+            if (!faulted_once_ && !out_ab.empty()) {
+                faulted_once_ = true;
+                out_ab[0] ^= 1ULL;
+                tail_ok_ = false;
+            }
+        }
+    private:
+        fib::common::CpuDagBackend& inner_;
+        bool faulted_once_ = false;
+        bool tail_ok_ = true;
+    };
+
+    {
+        fib::common::CpuDagBackend base(2ULL);
+        FaultingDagBackend faulty(base);
+        fib::common::DagListRunOptions opts;
+        opts.plan_path = plan_path;
+        opts.format = "json";
+        std::istringstream ipc_in(make_challenges());
+        std::ostringstream ipc_out, err_out;
+        const int rc = fib::common::run_dag_list_worker(faulty, opts, ipc_in, ipc_out, err_out);
+        assert(rc == 0);
+        const std::string out_s = ipc_out.str();
+        assert(out_s.find("\"step_check_ok\":false") != std::string::npos);
+        assert(out_s.find("\"tail_zero_ok\":false") != std::string::npos);
+    }
+
+    std::filesystem::remove(plan_path);
+    std::cout << "[PASS] intermediate target step_pair_mod + tail_zero_ok propagation verified\n";
+}
+
 } // namespace
 
 int main() {
     test_small_93_two_limb_lucas();
     test_triple_quintuple_parity_borrows_and_cache();
     test_bitlen_mismatch_aborts_before_pwrite();
+    test_intermediate_target_step_check_and_tail_zero_propagation();
     std::cout << "ALL_CPU_DAG_OPS_TESTS_PASS\n";
     return 0;
 }

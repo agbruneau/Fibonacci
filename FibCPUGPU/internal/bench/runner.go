@@ -16,6 +16,7 @@ type RunConfig struct {
 	Warmup      int
 	Runs        int
 	Engine      string
+	MemoryMode  string
 	Calibrate   bool
 	ProfilePath string
 	HasCUDA     bool
@@ -24,12 +25,13 @@ type RunConfig struct {
 
 // CalcSample records one verified worker execution timing and digest metadata.
 type CalcSample struct {
-	Engine    string
-	ComputeMS float64
-	WallMS    float64
-	Bitlen    uint64
-	NumLimbs  uint64
-	SHA256    string
+	Engine     string
+	MemoryMode string
+	ComputeMS  float64
+	WallMS     float64
+	Bitlen     uint64
+	NumLimbs   uint64
+	SHA256     string
 }
 
 // DAGSample records one multi-target dag-list execution timing and plan count.
@@ -39,19 +41,12 @@ type DAGSample struct {
 	Verified int
 }
 
-// TargetResult summarizes repeated runs for a single Fibonacci index N.
+// TargetResult summarizes repeated verified runs for a single Fibonacci index N (PRD 5.2).
 type TargetResult struct {
-	N                   uint64      `json:"n"`
-	Engine              string      `json:"engine"`
-	Mode                string      `json:"mode"`
-	Warmup              int         `json:"warmup"`
-	Runs                int         `json:"runs"`
-	SamplesMS           []float64   `json:"samples_ms"`
-	Stats               SampleStats `json:"stats"`
-	Bitlen              uint64      `json:"bitlen"`
-	NumLimbs            uint64      `json:"num_limbs"`
-	SHA256              string      `json:"sha256"`
-	ThroughputTermsPerS float64     `json:"throughput_terms_per_s"`
+	N         uint64      `json:"n"`
+	Verified  bool        `json:"verified"`
+	ComputeMS MetricStats `json:"compute_ms"`
+	WallMS    MetricStats `json:"wall_ms"`
 }
 
 // DAGComparison reports Milestone DAG planning efficiency and optional ABBA wall comparison.
@@ -63,17 +58,24 @@ type DAGComparison struct {
 	ABBA         *ABBAResult `json:"abba,omitempty"`
 }
 
-// Report holds canonical schema_version=1 snake_case JSON benchmark results.
+// Report holds canonical schema_version=1 snake_case JSON benchmark/calibration results (PRD 5.2).
 type Report struct {
-	SchemaVersion int            `json:"schema_version"`
-	Command       string         `json:"command"`
-	Engine        string         `json:"engine"`
-	Host          HostSignature  `json:"host"`
-	Warmup        int            `json:"warmup"`
-	Runs          int            `json:"runs"`
-	Targets       []TargetResult `json:"targets"`
-	DAGComparison *DAGComparison `json:"dag_comparison,omitempty"`
-	Profile       *Profile       `json:"profile,omitempty"`
+	SchemaVersion   int            `json:"schema_version"`
+	Command         string         `json:"command"`
+	Engine          string         `json:"engine,omitempty"`
+	MemoryMode      string         `json:"memory_mode,omitempty"`
+	Warmup          *int           `json:"warmup,omitempty"`
+	Runs            *int           `json:"runs,omitempty"`
+	Results         []TargetResult `json:"results,omitempty"`
+	DAGComparison   *DAGComparison `json:"dag_comparison,omitempty"`
+	Calibrate       bool           `json:"calibrate,omitempty"`
+	ProfilePath     string         `json:"profile_path,omitempty"`
+	CalibratedAt    string         `json:"calibrated_at,omitempty"`
+	TTLDays         *int           `json:"ttl_days,omitempty"`
+	HostSignature   *HostSignature `json:"host_signature,omitempty"`
+	Thresholds      *Thresholds    `json:"thresholds,omitempty"`
+	ABBATours       *int           `json:"abba_tours,omitempty"`
+	ConfidenceScore *float64       `json:"confidence_score,omitempty"`
 }
 
 // RunnerDeps injects OS-free execution callbacks for calc, dag-list, and calibration probes.
@@ -99,11 +101,6 @@ func Run(ctx context.Context, cfg RunConfig, deps RunnerDeps) (Report, error) {
 	report := Report{
 		SchemaVersion: ProfileSchemaVersion,
 		Command:       "bench",
-		Engine:        cfg.Engine,
-		Host:          cfg.Host,
-		Warmup:        cfg.Warmup,
-		Runs:          cfg.Runs,
-		Targets:       make([]TargetResult, 0, len(cfg.Ns)),
 	}
 
 	if len(cfg.Ns) > 0 {
@@ -113,11 +110,9 @@ func Run(ctx context.Context, cfg RunConfig, deps RunnerDeps) (Report, error) {
 	}
 
 	if cfg.Calibrate {
-		prof, err := runCalibrationPhase(ctx, cfg, deps)
-		if err != nil {
+		if err := applyCalibrationPhase(ctx, cfg, deps, &report); err != nil {
 			return Report{}, err
 		}
-		report.Profile = &prof
 	}
 
 	return report, nil
@@ -127,13 +122,33 @@ func runTargetMeasurements(ctx context.Context, cfg RunConfig, deps RunnerDeps, 
 	if deps.RunCalc == nil {
 		return errors.New("bench RunCalc dependency is nil")
 	}
+	w := cfg.Warmup
+	r := cfg.Runs
+	report.Warmup = &w
+	report.Runs = &r
+	report.Results = make([]TargetResult, 0, len(cfg.Ns))
+
+	effEngine := cfg.Engine
+	effMemMode := cfg.MemoryMode
 	for _, n := range cfg.Ns {
-		tr, err := benchSingleTarget(ctx, n, cfg.Warmup, cfg.Runs, deps.RunCalc)
+		tr, sampleEngine, sampleMemMode, err := benchSingleTarget(ctx, n, cfg.Warmup, cfg.Runs, deps.RunCalc)
 		if err != nil {
 			return err
 		}
-		report.Targets = append(report.Targets, tr)
+		if sampleEngine != "" {
+			effEngine = sampleEngine
+		}
+		if sampleMemMode != "" {
+			effMemMode = sampleMemMode
+		}
+		report.Results = append(report.Results, tr)
 	}
+	report.Engine = effEngine
+	if effMemMode == "" {
+		effMemMode = "ram"
+	}
+	report.MemoryMode = effMemMode
+
 	if len(cfg.Ns) >= 2 {
 		dagCmp, err := compareTargetsWithDAG(ctx, cfg.Ns, cfg.Warmup, deps.RunCalc, deps.RunDAGList)
 		if err != nil {
@@ -144,7 +159,7 @@ func runTargetMeasurements(ctx context.Context, cfg RunConfig, deps RunnerDeps, 
 	return nil
 }
 
-func runCalibrationPhase(ctx context.Context, cfg RunConfig, deps RunnerDeps) (Profile, error) {
+func applyCalibrationPhase(ctx context.Context, cfg RunConfig, deps RunnerDeps, report *Report) error {
 	probes := deps.Probes
 	if probes.Now == nil {
 		probes.Now = deps.Now
@@ -152,14 +167,29 @@ func runCalibrationPhase(ctx context.Context, cfg RunConfig, deps RunnerDeps) (P
 	probes.Warmup = cfg.Warmup
 	prof, err := Calibrate(ctx, cfg.Host, cfg.HasCUDA, probes)
 	if err != nil {
-		return Profile{}, err
+		return err
 	}
 	if cfg.ProfilePath != "" {
 		if sErr := SaveProfileAtomic(cfg.ProfilePath, prof); sErr != nil {
-			return Profile{}, sErr
+			return sErr
 		}
 	}
-	return prof, nil
+
+	ttl := prof.TTLDays
+	tours := prof.ABBATours
+	conf := prof.ConfidenceScore
+	hs := prof.HostSignature
+	th := prof.Thresholds
+
+	report.Calibrate = true
+	report.ProfilePath = cfg.ProfilePath
+	report.CalibratedAt = prof.CalibratedAt
+	report.TTLDays = &ttl
+	report.HostSignature = &hs
+	report.Thresholds = &th
+	report.ABBATours = &tours
+	report.ConfidenceScore = &conf
+	return nil
 }
 
 func benchSingleTarget(
@@ -168,48 +198,43 @@ func benchSingleTarget(
 	warmup int,
 	runs int,
 	runCalc func(context.Context, uint64) (CalcSample, error),
-) (TargetResult, error) {
+) (res TargetResult, engine, memoryMode string, err error) {
 	for w := 0; w < warmup; w++ {
-		if _, err := runCalc(ctx, n); err != nil {
-			return TargetResult{}, fmt.Errorf("warmup N=%d: %w", n, err)
+		if _, wErr := runCalc(ctx, n); wErr != nil {
+			return TargetResult{}, "", "", fmt.Errorf("warmup N=%d: %w", n, wErr)
 		}
 	}
-	samples := make([]float64, 0, runs)
+	computeSamples := make([]float64, 0, runs)
+	wallSamples := make([]float64, 0, runs)
 	var first CalcSample
 	for r := 0; r < runs; r++ {
-		sample, err := runCalc(ctx, n)
-		if err != nil {
-			return TargetResult{}, fmt.Errorf("run %d N=%d: %w", r+1, n, err)
+		sample, rErr := runCalc(ctx, n)
+		if rErr != nil {
+			return TargetResult{}, "", "", fmt.Errorf("run %d N=%d: %w", r+1, n, rErr)
 		}
 		if r == 0 {
 			first = sample
 		} else if sample.SHA256 != first.SHA256 {
-			return TargetResult{}, fmt.Errorf("non-deterministic SHA256 for N=%d: %s vs %s", n, sample.SHA256, first.SHA256)
+			return TargetResult{}, "", "", fmt.Errorf("non-deterministic SHA256 for N=%d: %s vs %s", n, sample.SHA256, first.SHA256)
 		}
-		ms := sample.WallMS
-		if ms <= 0 {
-			ms = sample.ComputeMS
+		cMS := sample.ComputeMS
+		if cMS <= 0 {
+			cMS = sample.WallMS
 		}
-		samples = append(samples, ms)
+		wMS := sample.WallMS
+		if wMS <= 0 {
+			wMS = sample.ComputeMS
+		}
+		computeSamples = append(computeSamples, cMS)
+		wallSamples = append(wallSamples, wMS)
 	}
-	stats := ComputeStats(samples)
-	var tps float64
-	if stats.MedianMS > 0 {
-		tps = 1000.0 / stats.MedianMS
-	}
+
 	return TargetResult{
-		N:                   n,
-		Engine:              first.Engine,
-		Mode:                string(protocol.ModeCalc),
-		Warmup:              warmup,
-		Runs:                runs,
-		SamplesMS:           samples,
-		Stats:               stats,
-		Bitlen:              first.Bitlen,
-		NumLimbs:            first.NumLimbs,
-		SHA256:              first.SHA256,
-		ThroughputTermsPerS: tps,
-	}, nil
+		N:         n,
+		Verified:  true,
+		ComputeMS: ComputeStats(computeSamples).ToMetricStats(),
+		WallMS:    ComputeStats(wallSamples).ToMetricStats(),
+	}, first.Engine, first.MemoryMode, nil
 }
 
 func compareTargetsWithDAG(

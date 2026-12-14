@@ -93,7 +93,7 @@ func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer)
 	prof, hasProf := loadCalibratedProfile(host)
 	deps := defaultWorkerDeps(ctx)
 	if hasProf {
-		deps.autoCUDAMinN = prof.AutoCUDAMinN
+		deps.autoCUDAMinN = prof.Thresholds.AutoCUDAMinN
 	}
 	engine := resolveEngine(ctx, ActionCalc, cfg.Engine, cfg.N, 0, 0, deps)
 	peakBytes := estimateCalcPeakRAM(cfg.N)

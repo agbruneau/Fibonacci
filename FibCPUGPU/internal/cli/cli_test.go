@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,8 +269,11 @@ func TestRunHelpVersionJSONAndPipes(t *testing.T) {
 	if uErr := json.Unmarshal(out.Bytes(), &benchRep); uErr != nil {
 		t.Fatalf("bench --json invalid JSON: %v (%q)", uErr, out.String())
 	}
-	if benchRep.SchemaVersion != cli.SchemaVersion || benchRep.Command != "bench" || len(benchRep.Targets) != 2 || benchRep.DAGComparison == nil || benchRep.DAGComparison.ABBA == nil {
+	if benchRep.SchemaVersion != cli.SchemaVersion || benchRep.Command != "bench" || len(benchRep.Results) != 2 || benchRep.MemoryMode == "" || benchRep.DAGComparison == nil || benchRep.DAGComparison.ABBA == nil {
 		t.Fatalf("unexpected bench JSON report: %+v", benchRep)
+	}
+	if !benchRep.Results[0].Verified || benchRep.Results[0].ComputeMS.Median <= 0 || benchRep.Results[0].WallMS.Median <= 0 {
+		t.Fatalf("expected verified compute/wall MetricStats, got %+v", benchRep.Results[0])
 	}
 	if _, sErr := os.Stat(benchOut); sErr != nil {
 		t.Fatalf("bench --out file missing: %v", sErr)
@@ -1212,28 +1214,37 @@ func TestCalcVRAMTierCiiiAndErrorBranches(t *testing.T) {
 }
 
 func TestBenchTextCalibrateAndProfileConsumption(t *testing.T) {
-	// Uses t.Setenv for isolated profile config directory, so not parallel.
+	// Uses t.Setenv for isolated ~/.fibcpugpu_calibration.json directory, so not parallel.
 	cfgHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", cfgHome)
-	t.Setenv("APPDATA", cfgHome)
+	t.Setenv("HOME", cfgHome)
+	t.Setenv("USERPROFILE", cfgHome)
 
 	host := sysinfo.Probe(context.Background())
+	cpuModel := host.CPUModel
+	if cpuModel == "" {
+		cpuModel = "unknown-cpu"
+	}
 	sig := bench.HostSignature{
-		OS:             host.OS,
-		Arch:           runtime.GOARCH,
-		CPUModel:       fmt.Sprintf("%s-%s-%dc", host.OS, runtime.GOARCH, host.CPUCores),
-		CPUCores:       host.CPUCores,
-		GPUName:        host.GPUName,
-		VRAMTotalBytes: 0,
+		OS:        host.OS,
+		Arch:      runtime.GOARCH,
+		CPUModel:  cpuModel,
+		CPUCores:  host.CPUCores,
+		GPUName:   host.GPUName,
+		VRAMBytes: host.VRAMTotalBytes,
 	}
 	prof := bench.DefaultProfile(sig, time.Now().UTC())
-	prof.Calibrated = true
-	prof.AutoCUDAMinN = 500_000_000
-	prof.Toom3Limbs = 256
-	prof.NTTLimbs24T = 4096
+	prof.Thresholds = bench.Thresholds{
+		AutoCUDAMinN: 500_000_000,
+		Toom3Limbs:   256,
+		NTTLimbs24T:  4096,
+	}
+	prof.ConfidenceScore = 0.91
 	defPath, pErr := bench.DefaultProfilePath()
 	if pErr != nil {
 		t.Fatalf("DefaultProfilePath failed: %v", pErr)
+	}
+	if !strings.HasSuffix(defPath, string(filepath.Separator)+".fibcpugpu_calibration.json") {
+		t.Fatalf("unexpected DefaultProfilePath: %q", defPath)
 	}
 	if sErr := bench.SaveProfileAtomic(defPath, prof); sErr != nil {
 		t.Fatalf("SaveProfileAtomic failed: %v", sErr)

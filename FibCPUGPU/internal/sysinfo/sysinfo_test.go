@@ -596,4 +596,10 @@ func TestSysinfoEdgeCasesAndAllGuards(t *testing.T) {
 	if pDrv, dErr := ToWSLPath(context.Background(), `C:\tmp\test.fibc`); dErr != nil || !strings.HasPrefix(pDrv, "/mnt/c/") {
 		t.Errorf("ToWSLPath drive = (%q, %v)", pDrv, dErr)
 	}
+	if name, freeB, totB := parseNvidiaSMIDetails([]byte("NVIDIA GeForce RTX 5080 Laptop GPU, 14000, 16303\n")); name == "" || freeB != 14000*MiB || totB != 16303*MiB {
+		t.Errorf("parseNvidiaSMIDetails unexpected: name=%q free=%d tot=%d", name, freeB, totB)
+	}
+	if cpu := probeCPUModel(); cpu == "" {
+		t.Error("probeCPUModel returned empty string")
+	}
 }

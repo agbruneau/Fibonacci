@@ -851,6 +851,9 @@ public:
     [[nodiscard]] virtual const char* engine_name() const noexcept = 0;
     [[nodiscard]] virtual std::string vram_tier_name() const { return {}; }
 
+    virtual void reset_tail_zero_status() noexcept {}
+    [[nodiscard]] virtual bool last_tail_zero_ok() const noexcept { return true; }
+
     virtual void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
                             std::vector<uint64_t>& out, LocalFFTCacheStats* stats = nullptr) = 0;
 
@@ -902,7 +905,7 @@ public:
 class CpuDagBackend final : public IDagBackend {
 public:
     explicit CpuDagBackend(size_t num_threads = 0ULL, size_t toom3_limbs = 384ULL,
-                           size_t ntt_limbs = 4096ULL)
+                           size_t ntt_limbs = 8192ULL)
         : num_threads_(num_threads == 0ULL ? StealPool::default_hw_threads() : num_threads),
           toom3_limbs_(std::max<size_t>(64ULL, toom3_limbs)),
           ntt_limbs_(std::max<size_t>(16ULL, ntt_limbs)) {}
@@ -910,6 +913,9 @@ public:
     [[nodiscard]] const char* engine_name() const noexcept override { return "cpu-c2"; }
     [[nodiscard]] size_t ntt_threshold_limbs() const noexcept { return ntt_limbs_; }
     [[nodiscard]] size_t toom3_threshold_limbs() const noexcept { return toom3_limbs_; }
+
+    void reset_tail_zero_status() noexcept override { last_tail_zero_ok_ = true; }
+    [[nodiscard]] bool last_tail_zero_ok() const noexcept override { return last_tail_zero_ok_; }
 
     void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
                     std::vector<uint64_t>& out, LocalFFTCacheStats* stats = nullptr) override {
@@ -922,6 +928,7 @@ public:
         if (should_use_ntt(na, nb)) {
             out.assign(na + nb, 0ULL);
             const size_t written = ntt_mul_3p64(a, na, b, nb, out.data(), num_threads_);
+            check_vec_tail_zero(out, written);
             out.resize(written);
             trim_vec(out);
             if (stats != nullptr) {
@@ -934,6 +941,7 @@ public:
         BumpArena arena(std::max<size_t>(16384ULL, (na + nb) * 24ULL));
         const size_t written = mul_dispatch(a, na, b, nb, out.data(), arena, num_threads_, nullptr,
                                             nullptr, toom3_limbs_);
+        check_vec_tail_zero(out, written);
         out.resize(written);
         trim_vec(out);
     }
@@ -948,6 +956,7 @@ public:
         if (should_use_ntt(na, na)) {
             out.assign(2ULL * na, 0ULL);
             const size_t written = ntt_mul_3p64(a, na, a, na, out.data(), num_threads_);
+            check_vec_tail_zero(out, written);
             out.resize(written);
             trim_vec(out);
             if (stats != nullptr) {
@@ -960,6 +969,7 @@ public:
         BumpArena arena(std::max<size_t>(16384ULL, na * 32ULL));
         const size_t written = sqr_dispatch(a, na, out.data(), arena, num_threads_, nullptr,
                                             nullptr, toom3_limbs_);
+        check_vec_tail_zero(out, written);
         out.resize(written);
         trim_vec(out);
     }
@@ -1161,12 +1171,36 @@ private:
         return entry;
     }
 
+    void check_vec_tail_zero(const std::vector<uint64_t>& buf, size_t written) const noexcept {
+        for (size_t i = written; i < buf.size(); ++i) {
+            if (buf[i] != 0ULL) {
+                last_tail_zero_ok_ = false;
+                return;
+            }
+        }
+        if (const char* fault = std::getenv("FIBCPUGPU_TEST_FAULT");
+            fault != nullptr && std::strcmp(fault, "tail_zero_flag") == 0) {
+            last_tail_zero_ok_ = false;
+        }
+    }
+
     void garner_to_vec(const std::vector<uint64_t>& r0, const std::vector<uint64_t>& r1,
                        const std::vector<uint64_t>& r2, size_t coeff_len, size_t out_cap,
                        std::vector<uint64_t>& out) const {
         if (coeff_len == 0ULL || out_cap == 0ULL) {
             out.clear();
             return;
+        }
+        const size_t n_ntt = std::min({r0.size(), r1.size(), r2.size()});
+        for (size_t i = coeff_len; i < n_ntt; ++i) {
+            if (r0[i] != 0ULL || r1[i] != 0ULL || r2[i] != 0ULL) {
+                last_tail_zero_ok_ = false;
+                break;
+            }
+        }
+        if (const char* fault = std::getenv("FIBCPUGPU_TEST_FAULT");
+            fault != nullptr && std::strcmp(fault, "tail_zero_flag") == 0) {
+            last_tail_zero_ok_ = false;
         }
         out.assign(out_cap, 0ULL);
         garner_carry_2pass_32to64(r0.data(), r1.data(), r2.data(), coeff_len, out.data(), out_cap,
@@ -1176,8 +1210,9 @@ private:
 
     size_t num_threads_ = 1ULL;
     size_t toom3_limbs_ = 384ULL;
-    size_t ntt_limbs_ = 4096ULL;
+    size_t ntt_limbs_ = 8192ULL;
     uint64_t step_tag_ = 1ULL;
+    mutable bool last_tail_zero_ok_ = true;
 };
 
 // -----------------------------------------------------------------------------
@@ -1747,6 +1782,7 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
     int next_pipe_slot = 0;
 
     std::unordered_map<int, DagPairState> live;
+    std::unordered_map<int, bool> node_tail_ok;
     std::vector<int> refs(plan.nodes.size(), 0);
     for (size_t i = 0ULL; i < plan.nodes.size(); ++i) {
         refs[i] = plan.nodes[i].ref_count;
@@ -1775,10 +1811,18 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             parent_n = plan.nodes[static_cast<size_t>(node.parent)].n;
         }
 
+        backend.reset_tail_zero_status();
         DagPairState cur;
         LocalFFTCacheStats stats;
         compute_dag_transition(backend, node, parent_ptr, parent_n, need_lucas, cur, &stats, nullptr,
                                eff_threads);
+
+        bool cur_tail_ok =
+            backend.last_tail_zero_ok() && (node.n == 0ULL || (!cur.f.empty() && cur.f.back() != 0ULL));
+        if (node.parent >= 0) {
+            cur_tail_ok = cur_tail_ok && node_tail_ok.at(node.parent);
+        }
+        node_tail_ok[node.id] = cur_tail_ok;
 
         const auto t_done_step = std::chrono::steady_clock::now();
         const double step_ms =
@@ -1791,6 +1835,7 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             refs[static_cast<size_t>(node.parent)] -= 1;
             if (refs[static_cast<size_t>(node.parent)] == 0) {
                 live.erase(node.parent);
+                node_tail_ok.erase(node.parent);
             }
         }
 
@@ -1841,6 +1886,7 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             std::array<uint64_t, 8> fnm1_mod{};
             bool cassini_ok = true;
             bool step_ok = true;
+            const bool tail_zero_ok = node_tail_ok.at(node.id);
 
             if (!state.l.empty()) {
                 reduce_limbs_mod_parallel<8>(state.l.data(), state.l.size(), primes, l_mod, eff_threads);
@@ -1851,7 +1897,8 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                     fnm1_mod[k] =
                         detail_mod::mul_mod(detail_mod::sub_mod(l_mod[k], fn_mod[k], p), inv2, p);
                 }
-            } else if (node.parent >= 0) {
+            }
+            if (node.parent >= 0) {
                 const auto& p_state = live.at(node.parent);
                 std::array<uint64_t, 8> pf_mod{}, pl_mod{};
                 reduce_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(), primes, pf_mod,
@@ -1866,9 +1913,14 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                     detail_mod::step_pair_mod(node.op, parent_n, node.delta, pf_mod[k], pl_mod[k], p,
                                               step_f, step_l);
                     step_ok = step_ok && (step_f == fn_mod[k]);
-                    cassini_ok = cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], step_l, p);
-                    fnm1_mod[k] =
-                        detail_mod::mul_mod(detail_mod::sub_mod(step_l, fn_mod[k], p), inv2, p);
+                    if (!state.l.empty()) {
+                        step_ok = step_ok && (step_l == l_mod[k]);
+                    } else {
+                        cassini_ok =
+                            cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], step_l, p);
+                        fnm1_mod[k] =
+                            detail_mod::mul_mod(detail_mod::sub_mod(step_l, fn_mod[k], p), inv2, p);
+                    }
                 }
             }
 
@@ -1876,6 +1928,7 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                 refs[static_cast<size_t>(node.parent)] -= 1;
                 if (refs[static_cast<size_t>(node.parent)] == 0) {
                     live.erase(node.parent);
+                    node_tail_ok.erase(node.parent);
                 }
             }
 
@@ -1884,8 +1937,8 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                     .count();
             total_verify_ms += v_ms;
 
-            const std::string proof_line =
-                format_proof_item_line(item_idx, fn_mod, fnm1_mod, cassini_ok, step_ok, true, v_ms);
+            const std::string proof_line = format_proof_item_line(
+                item_idx, fn_mod, fnm1_mod, cassini_ok, step_ok, tail_zero_ok, v_ms);
             if (proof_line.size() + 1ULL > kMaxJSONLLineBytes || !(ipc_out << proof_line << "\n") ||
                 !ipc_out.flush()) {
                 err_out << "dag-list: failed to send PROOF_ITEM\n";
