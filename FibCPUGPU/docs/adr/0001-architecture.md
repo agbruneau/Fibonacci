@@ -7,7 +7,7 @@
 
 ## Context
 
-`FibCPUGPU` constitue le quatrième sous-projet autonome de `agbruneau/Fibonacci`, conçu pour calculer et certifier `F(1B)` à `F(100B)` (`13,9716 Go` exacts) 100 % en local (`0 CU`) sur Windows 11 + WSL2 (`31,03 Gio` par défaut grâce à `"spill-odirect"` ou `>= 33 Gio` en `"ram"`), traiter les plages parallèles `[A..B]` (`L1-Tiled`), `stride` $Q^\Delta$ et `stream 0..100B` en $O(1)$ (`Q64.64`/`Q116.76` + `BF512`), puis ouvrir en jalon opt-in `J5` l'orchestration à 4 piliers (`--target colab|hybrid`, `<= 1` GPU Colab + `0..3` CPU Colab, zéro TPU).
+`FibCPUGPU` constitue le quatrième sous-projet autonome de `agbruneau/Fibonacci`, conçu pour calculer et certifier `F(1B)` à `F(100B)` (`13,9716 Go` exacts) 100 % en local (`0 CU`) sur Windows 11 + WSL2 (`31,03 Gio` par défaut grâce à `"spill-odirect"` ou `>= 33 Gio` en `"ram"`), traiter les plages parallèles `[A..B]` (`L1-Tiled`), `stride` $Q^\Delta$ et `stream 0..100B` en $O(1)$ (`Q64.64`/`Q116.76` + `BF512`), et ouvrir en jalon opt-in `J5` clos l'orchestration à 4 piliers (`--target colab|hybrid`, `<= 1` GPU Colab + `0..3` CPU Colab, zéro TPU).
 
 ## Decision
 
@@ -25,7 +25,7 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 | `GM-SYS-06` | Codes de sortie `{0, 2, 3, 4, 5}` et jetons `stderr` `fibcpugpu: ...` (`max_supported_n=`, `requested_bytes=`, `free_bytes=`, `mem_available_bytes=`, `disk_required_bytes=`, `disk_free_bytes=`). |
 | `GM-SYS-07` | Tolérance `2>&-` sur `stderr` ; `SIGPIPE` ignoré et `EPIPE → exit 4` avec nettoyage `.tmp`/`spill`/`<tmp_ipc>`. |
 | `GM-SYS-08` | Sécurité `SEC-EXEC-01`/`SEC-FS`/`SEC-CU-01` et `AGENTS.md` : zéro shell AST, renommage atomique post-`DONE`, rejet `FAT32`/`G:`, zéro base 10. |
-| `GM-SYS-09` | DAG Go `0-dep` (`go 1.26`, `0` `require`, `0` `go.sum`) vérifié par bijection progressive (`T01` → `10/11` `T13` → `11/12` `T16`). |
+| `GM-SYS-09` | DAG Go `0-dep` (`go 1.26`, `0` `require`, `0` `go.sum`) vérifié par bijection progressive (`T01` → `10/11` `T13` → `11/12/5` `T16`, avec `5` feuilles pures : `internal/{colab,dag,fibc,oracle,sysinfo}`). |
 | `GM-SYS-10` | Portes `Makefile`, `scripts/tools.env` (`golangci-lint@v2.15.0`, `govulncheck@v1.7.0` via `go run`), `check.ps1` (PS 5.1 ASCII 7 bits LF), `check.sh` (`-race`, `>= 90,0 %`), `11 → 12` invariants. |
 | `GM-SYS-11` | Intégration `tests/` (`J4`, `0 CU`) : `fibcpugpu:cpu`, `fibcpugpu:cuda`, `TierUltra`, `ErrColabForbidden` permanent. |
 | `GM-SYS-12` | Intégration `cockpit/` (`J4`, `0 CU`) : adaptateur boîte noire, `exitnorm.go`, onglet `Experts → FibCPUGPU` conforme Black Dark Blueprint. |
@@ -51,23 +51,23 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 
 | ID | Décision verrouillée |
 |---|---|
-| `GM-STREAM-01` | ASCII `sci` strict (`"0"`, `<d>e+<exp>`, `<d>.<P-1>e+<exp>`, exposant `>= 2` chiffres, IEEE *half-to-even*). |
+| `GM-STREAM-01` | ASCII `sci` strict (`"0"`, `<d>e+<exp>`, `<d>.<P-1>e+<exp>`, exposant `>= 2` chiffres, IEEE *half-to-even*, `0` `float64`) porté côté Go par la feuille pure `internal/fibc/` (`sci.go`, intervalles 128/256/512 bits + tables 2048 bits). |
 | `GM-STREAM-02` | `sci-stream` : préfixe `u256` (`n <= 250`), `Q64.64` (`P <= 18`), `Q116.76` (`19 <= P <= 34`), `BigFloat<4>` + `INV_POW10_2J` (`N <= 5,26T`), `__noinline__ tiebreak_bf512`. |
 | `GM-STREAM-03` | `stride` 4 régimes : `Δ == 0 → exit 2`, `Δ > B-A → {F(A)}`, `[1,12] → L1-Tiled`, `[13,92] → M1,M2,M3` 1-limbe fusionné, `>= 93` (seuil $L_\Delta < 0{,}5 L_B^{0{,}8}$) → `M1,M2,M3` NTT + `REV-14`, sinon Fast Doubling //. |
-| `GM-STREAM-04` | Format `"FIBC"` v1 multi-trames (24 o LE + `8L` o limbes LE canoniques). |
-| `GM-STREAM-05` | Format `"FIBS"` v1 (32 o LE, `start_exp10` et `delta_exp10_mask` sur `e_out` post-arrondi, mantisses canoniques `8/16 o`, pied `SHA-256` 32 o). |
-| `GM-STREAM-06` | Format `"FIBM"` v1 (32 o LE, bijection stricte `word_bytes ∈ {4,8}` ↔ `(modulus_id, modulus_value)`, résidus canoniques, pied `SHA-256` 32 o). |
+| `GM-STREAM-04` | Format `"FIBC"` v1 multi-trames (24 o LE + `8L` o limbes LE canoniques) validé et écrit en streaming `O(1)` RAM par la feuille pure `internal/fibc/` (`fibc.go`, réducteur Möller-Granlund + `ReadTopWindow`). |
+| `GM-STREAM-05` | Format `"FIBS"` v1 (32 o LE, `start_exp10` et `delta_exp10_mask` sur `e_out` post-arrondi, mantisses canoniques `8/16 o`, pied `SHA-256` 32 o) validé en streaming par la feuille pure `internal/fibc/` (`fibs.go`). |
+| `GM-STREAM-06` | Format `"FIBM"` v1 (32 o LE, bijection stricte `word_bytes ∈ {4,8}` ↔ `(modulus_id, modulus_value)`, résidus canoniques dont `crt2x32`, pied `SHA-256` 32 o) validé en streaming par la feuille pure `internal/fibc/` (`fibm.go`). |
 | `GM-STREAM-07` | Digest parallèle 3-hash `{xor64, sum64, indexed_mix_xor64}` via `SplitMix64` (couvrant `stream` et projection $O(L)$ `range`/`stride`). |
 | `GM-STREAM-08` | Garde pré-vol $\Theta(N^2)$ et disque `C:` (`exit 4`, cap `10 Go` sans `--force-large`, `R_safe = max(10 %, 4 Gio)`, `<tmp_raw>`, rejet `FAT32`/`G:`). |
 | `GM-STREAM-09` | `Ordered Ring Buffer` `2P` slots `4 Kio` + `O_DIRECT` + `ftruncate` + repli `EINVAL` + séparation `--ipc-out`. |
-| `GM-STREAM-10` | `zstd -1 -T0` subprocess Go direct autorisé uniquement sur `stream --format sci` et `--format bin` (`exit 2` sinon). |
+| `GM-STREAM-10` | `zstd -1 -T0` subprocess Go direct sans shell dans la feuille pure `internal/fibc/` (`zstd.go`, RFC 8878 + repli WSL2 Windows) autorisé uniquement sur `stream --format sci` et `--format bin` (`exit 2` sinon). |
 
 ### 4. Audit `FibCPU` (`GM-FIBCPU-01`..`06`) et Colab 4 piliers `J5` (`GM-COLAB-01`..`12`)
 
 | ID | Décision verrouillée |
 |---|---|
 | `GM-FIBCPU-01`..`06` | `advanceUint64Prefix` (`<= 92/93`) + `takahashiCombine` 1-passe (`0` raccourci `1-mul`) ; `isFibSymMatrix` réf. + `TransformCache REV-14` (`<= 512 Mio`) + `localFFTCache` ; `SB→KA→Toom-3→NTT 3×64b` (`auto=100M`) ; `parallelSteal` + `a² ‖ c²` `[512, 8 192)` sur `> 16` cœurs ; `BumpAllocator`/arène + `FormatScientific` Go ; `bench --calibrate` ABBA 3 tours dans `bench`. |
-| `GM-COLAB-01`..`12` | En `J5` opt-in : feuille pure `internal/colab` (`11/12`, `TestZeroCULocalPaths`, `NoColabTPU`), portabilité `haswell`/`glibc 2.39 CUDA 13.0`, double certif/lots `M >= 6`, `range 100B` HBM, `stream digest` seul, `ClusterGuard`/`WithoutCancel`, fatbinary + `--remote-build`, `7` sous-paliers VRAM paramétriques, `lower → UPPER`, politique `--high-mem` & `HTTP 503`, budgets `--max-cu` + coupe-circuit mur. |
+| `GM-COLAB-01`..`12` | **`J5` clos et vérifié (opt-in, `0,19 CU <= 0,33 CU`, `12/12` invariants, [`j5-colab-4pillars.md`](../audits/j5-colab-4pillars.md))** : feuille pure `internal/colab` (`11/12/5`, `TestZeroCULocalPaths`, `NoColabTPU`), portabilité `haswell`/`glibc 2.39 CUDA 13.0`, double certif/lots `M >= 6`, `range 100B` HBM, `stream digest` seul, `ClusterGuard`/`WithoutCancel`, fatbinary + `--remote-build`, `7` sous-paliers VRAM paramétriques, `lower → UPPER`, politique `--high-mem` & `HTTP 503`, budgets `--max-cu` + coupe-circuit mur. |
 
 ## Consequences
 
@@ -76,4 +76,4 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 
 ## References
 
-- [`../../PRD.md`](../../PRD.md) v1.4 · [`../../PLAN.md`](../../PLAN.md) v1.2 · [`../../CONTEXT.md`](../../CONTEXT.md) · [`../contracts/feature_map.md`](../../contracts/feature_map.md)
+- [`../../PRD.md`](../../PRD.md) v1.4 · [`../../PLAN.md`](../../PLAN.md) v1.2 · [`../../CONTEXT.md`](../../CONTEXT.md) · [`../../contracts/feature_map.md`](../../contracts/feature_map.md) · [`../../docs/audits/j5-colab-4pillars.md`](../../docs/audits/j5-colab-4pillars.md)

@@ -1,6 +1,6 @@
 # FibCalc — Calculateur Fibonacci haute performance
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibCPU/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibCPU/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
 
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=for-the-badge&logo=go)](https://go.dev/)
 [![Release](https://img.shields.io/github/v/tag/agbruneau/FiboGo?style=for-the-badge&label=Release&color=2ea44f)](CHANGELOG.md)

@@ -1,8 +1,8 @@
 Fibonacci (github.com/agbruneau/Fibonacci)
 Copyright 2026 André-Guy Bruneau
 
-This repository, FibCPU/ (FibCalc), FibPolyglotte/ (Fib), FibGPU/, cockpit/
-(Web Cockpit) and tests/ included, is licensed under the Apache License,
+This repository, FibCPU/ (FibCalc), FibPolyglotte/ (Fib), FibGPU/, FibCPUGPU/,
+cockpit/ (Web Cockpit) and tests/ included, is licensed under the Apache License,
 Version 2.0 (see LICENSE).
 
 -------------------------------------------------------------------------------

@@ -36,7 +36,7 @@ Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance ex
 | `fibcpugpu verify` | FibCPUGPU | `FibCPUGPU/build/fibcpugpu(.exe) verify --no-fibcpu` | Windows / WSL2 / Linux | Vérification hors ligne de trames FIBC v1 (0 CU) |
 
 Notes opérationnelles :
-- **Détection et exécution WSL2 / CUDA :** sous Windows, `./runner` sonde la disponibilité via `wsl -e bash -lc ...` puis exécute directement les moteurs natifs `FibGPU` via `wsl -e <chemin> ...` s'ils sont présents dans `FibGPU/build/` (`fibgpu`, `fib_flint`, `fib_cuda`). Si WSL2, un moteur natif ou CUDA est absent, les cibles concernées sont ignorées proprement (`t.Skip`) sans casser le reste de la suite.
+- **Détection et exécution WSL2 / CUDA :** sous Windows, `./runner` sonde la disponibilité via `wsl -e bash -lc ...` puis exécute directement les moteurs natifs `FibGPU` et `FibCPUGPU` via `wsl -e <chemin> ...` s'ils sont présents dans `FibGPU/build/` (`fibgpu`, `fib_flint`, `fib_cuda`) et `FibCPUGPU/build/` (`fibcpugpu`, `fibcpugpu-cpu`, `fibcpugpu-cuda`). Si WSL2, un moteur natif ou CUDA est absent, les cibles concernées sont ignorées proprement (`t.Skip`) sans casser le reste de la suite.
 - **Python (`poly:py`) :** depuis ADR-0006 (zéro base 10), Python utilise `int` natif (Karatsuba `O(N^1.585)` sans `decimal.Decimal` ni `gmpy2`). Il est couvert jusqu'à `10M`, mais exclu des paliers `100M`–`10B`.
 - **Quirk `fibgpu list` :** `cuda-cufft` n'accepte pas `--allow-slow-fp64` sur `fibgpu list` sur GPU grand public (ratio FP32/FP64 > 8) ; les listes `FibGPU` utilisent `cpu-flint` et `cuda-ntt`.
 
@@ -107,15 +107,15 @@ FIB_TEST_TIER=standard go test -v -count=1 -timeout 5m ./...
 | `FIB_TEST_TIER` | `standard`, `high`, `extreme`, `ultra` | `standard` | Sélectionne l'amplitude des tests `./highvalue`. |
 | `FIB_AUTO_BUILD` | `1`, `0` | `1` | Recompile automatiquement les binaires requis (`0` les réutilise tels quels). |
 | `FIB_REPORT_PATH` | Chemin / préfixe de fichier | *(vide)* | Écrit systématiquement les deux fichiers frères `.json` et `.md` (ex. `rapport.md` écrit `rapport.md` + `rapport.json` ; `rapport` sans extension écrit `rapport.json` + `rapport.md`). |
-| `FIB_MONOREPO_ROOT` | Chemin de répertoire | *(autodétecté)* | Remplace l'autodétection de la racine du monorepo contenant `FibCPU/`, `FibPolyglotte/` et `FibGPU/`. |
+| `FIB_MONOREPO_ROOT` | Chemin de répertoire | *(autodétecté)* | Remplace l'autodétection de la racine du monorepo contenant `FibCPU/`, `FibPolyglotte/`, `FibGPU/` et `FibCPUGPU/`. |
 
 ## Contrat commun vérifié
 
-Les trois approches convergent sur un contrat binaire pur (zéro sortie décimale base 10) :
+Les quatre approches convergent sur un contrat binaire pur (zéro sortie décimale base 10) :
 
-- **Trame FIBC v1 (little-endian, sans checksum interne) :** en-tête fixe de 24 octets (`"FIBC"` sur 4 o, `version = 1` en `uint32`, `n` en `uint64`, `bitlen` en `uint64` avec `bitlen == 0` ssi `n == 0`), suivi de `L = 0` ou `floor((bitlen - 1)/64) + 1` limbes `uint64` LE normalisés (limbe de tête non nul). Les listes en streaming sont une concaténation directe de trames FIBC v1.
+- **Trame FIBC v1 (little-endian, sans checksum interne) :** en-tête fixe de 24 octets (`"FIBC"` sur 4 o, `version = 1` en `uint32`, `n` en `uint64`, `bitlen` en `uint64` avec `bitlen == 0` ssi `n == 0`), suivi de `L = 0` ou `floor((bitlen - 1)/64) + 1` limbes `uint64` LE normalisés (limbe de tête non nul). Les listes en streaming sont une concaténation directe de trames FIBC v1, interopérables octet à octet avec la feuille pure `FibCPUGPU/internal/fibc` (qui valide également nativement les formats `"FIBS"` v1 et `"FIBM"` v1 via `fibcpugpu verify`).
 - **Notation scientifique `O(1)` :** `"0"` pour `F(0)`, sinon `<d>.<P-1 chiffres>e+<exp>` (`<d>e+<exp>` si `P = 1`), `P ∈ [1, 34]` (défaut `7`), exposant d'au moins 2 chiffres, arrondi IEEE *half-to-even* sans `float64`.
-- **Codes de sortie :** seuls `0` (succès) et `3` (discordance / échec de vérification) sont identiques entre les trois projets ; `./runner` tient compte des divergences (`FibCPU` : `2` timeout, `4` config/RAM, `130` signal ; `FibPolyglotte` : `2` usage ; `FibGPU` : `2` usage, `4` infra/RAM/VRAM, `5` timeout/signal).
+- **Codes de sortie :** seuls `0` (succès) et `3` (discordance / échec de vérification) sont identiques entre les quatre projets ; `./runner` tient compte des divergences (`FibCPU` : `2` timeout, `4` config/RAM, `130` signal ; `FibPolyglotte` : `2` usage ; `FibGPU` : `2` usage, `4` infra/RAM/VRAM, `5` timeout/signal ; `FibCPUGPU` : `2` usage, `4` infra/RAM/VRAM/disque, `5` timeout/signal).
 
 ## Prérequis
 

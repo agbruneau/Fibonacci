@@ -3,6 +3,7 @@
 Portail de documentation **100 % hors ligne** regroupant les **5 diagrammes interactifs Archify** (*showcase*) et les **5 diagnostics statiques Code Analysis** du monorepo `agbruneau/Fibonacci` (vue 3D interactive Three.js sur le diagnostic hybride TypeScript `analysis-root-ts.html` ; Atlas 2D et lecteur statique sur les 4 diagnostics Go autonomes).
 
 - **Révision vérifiée** : `e9e53d8160e36908c70a5b9bb5116de6150f3383` (`2026-12-11`)
+- **Périmètre de l'instantané** : cet instantané Archify (`e9e53d8`, `2026-12-11`) précède l'ajout de **`FibCPUGPU/`** (et de sa feuille pure `FibCPUGPU/internal/fibc`) ; les 10 artefacts HTML publiés reflètent donc le périmètre `FibCPU/`, `FibPolyglotte/`, `FibGPU/`, `cockpit/` et `tests/` à cette révision. Pour l'architecture à jour incluant l'Approche 4 (`FibCPUGPU/`), consulter [`../approche-4-fibcpugpu.md`](../approche-4-fibcpugpu.md), [`../README.md`](../README.md) et [`../SAD-architecture-detaillee.md`](../SAD-architecture-detaillee.md).
 - **Synthèse vérifiée** : `5` diagrammes · `5` diagnostics · `192` citations vérifiées · `311` fichiers analysés · `0` erreur · `0` cycle d'import runtime (1 avertissement `coupling/cycle` `type-only` entre `cockpit/web/src/hooks` et `cockpit/web/src/lib`)
 - **Autonomie & sécurité** : zéro CDN externe, zéro police distante, zéro script ou gestionnaire en ligne (conforme à `script-src 'self'; connect-src 'none'`).
 
@@ -60,6 +61,8 @@ architecture/atlas/
 | `tests-go` | `tests/` | Go | 7 | 2 | 1 | 5 (`0` / `1` / `4`) | [`artifacts/analysis-tests-go.html`](artifacts/analysis-tests-go.html) |
 
 > Note sur `root-ts` : `0` erreur bloquante et `0` cycle d'import à l'exécution (`coupling/import-cycle`), avec `1` avertissement `coupling/cycle` causé uniquement par un import `type-only` (`cockpit/web/src/lib/hashRouter.ts` -> `hooks/useKeyboardShortcuts.ts`).
+>
+> Note de périmètre : aucun diagnostic `fibcpugpu-go` n'est encore présent dans les 10 artefacts HTML de la révision `e9e53d8` (`2026-12-11`), qui précède `FibCPUGPU/` et `FibCPUGPU/internal/fibc`. Lors de la prochaine régénération complète Archify, un 6e diagnostic `fibcpugpu-go` pourra être ajouté puis synchronisé dans `manifest.json`, `manifest-data.js` et `index.html`.
 
 ## Régénération via Archify CLI et harmonisation
 
@@ -71,8 +74,9 @@ Depuis la racine du dépôt :
 # 1. Finaliser un diagramme natif Archify (quality showcase, sortie hors dépôt)
 archify finalize <type> <candidate.json> <dossier-temporaire>/<output.html> --repo-root . --quality showcase --json
 
-# 2. Préparer un diagnostic Code Analysis Go autonome
+# 2. Préparer un diagnostic Code Analysis Go autonome (incluant le futur diagnostic fibcpugpu-go)
 archify code-analysis prepare <chemin> --out <dossier-temporaire> --language go
+archify code-analysis prepare FibCPUGPU --out <dossier-temporaire> --language go
 
 # 3. Préparer le diagnostic hybride TypeScript / JS (avec --ir pour la vue 3D Three.js)
 archify code-analysis prepare . --out <dossier-temporaire> --language ts --ir <dossier-temporaire>/fibonacci-architecture.json --config <ts-analysis.config.json>

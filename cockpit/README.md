@@ -1,22 +1,22 @@
 # Web Cockpit (`cockpit/`)
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · **`cockpit/` (ici)** · [`tests/` (Suite consolidée)](../tests/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · **`cockpit/` (ici)** · [`tests/` (Suite consolidée)](../tests/README.md)
 
-Interface Web locale (`github.com/agbruneau/Fibonacci/cockpit`) qui pilote les trois laboratoires (`FibCPU/`, `FibPolyglotte/`, `FibGPU/`), la suite consolidée `tests/` et le portail [Atlas interactif](../architecture/atlas/index.html) depuis un binaire Go `1.26+` autonome embarquant une SPA React `19` (`-tags embed_ui`).
+Interface Web locale (`github.com/agbruneau/Fibonacci/cockpit`) qui pilote les quatre laboratoires (`FibCPU/`, `FibPolyglotte/`, `FibGPU/`, `FibCPUGPU/`), la suite consolidée `tests/` et le portail [Atlas interactif](../architecture/atlas/index.html) depuis un binaire Go `1.26+` autonome embarquant une SPA React `19` (`-tags embed_ui`).
 
 > **Garantie stricte `0 CU` par défaut :** le serveur écoute exclusivement sur la boucle locale IPv4 `127.0.0.1` et n'invoque jamais Google Colab au démarrage ni sur les cibles locales. Toute exécution Colab est opt-in explicite avec double barrière (`colab_enabled && confirmed_cu_optin`), garde budgétaire (`warn_cu = 25`, `soft_block_cu = 30`) et arrêt d'urgence `stop-all`.
 
 ## Architecture
 
-- **Backend Go (`1.26+`, CGO-free)** : **20 paquets Go** (`19` paquets avec tests unitaires/d'intégration, `web/` pour l'embarquement `embed_ui`), **47 routes HTTP** au total :
-  - **`42` routes REST `/api/v1/*`** + **`2` flux SSE `/api/v1/*`** (`GET /api/v1/jobs/{id}/events`, `GET /api/v1/telemetry/stream`) = **`44` endpoints `/api/v1/*`** ;
+- **Backend Go (`1.26+`, CGO-free)** : **21 paquets Go** (`20` paquets avec tests unitaires/d'intégration, incluant `internal/adapters/fibcpugpu`, plus `web/` pour l'embarquement `embed_ui`), **52 routes HTTP** au total :
+  - **`47` routes REST `/api/v1/*`** (dont les `5` routes `/api/v1/fibcpugpu/{doctor,range,stride,stream,calibrate}`) + **`2` flux SSE `/api/v1/*`** (`GET /api/v1/jobs/{id}/events`, `GET /api/v1/telemetry/stream`) = **`49` endpoints `/api/v1/*`** ;
   - **`2` routes statiques confinées** (`GET /architecture-docs`, `GET /architecture-docs/{path...}`) servant `architecture/atlas/` en lecture seule ;
   - **`1` route SPA** (`GET /`) injectant le jeton dans `index.html` (et renvoyant `404` JSON sur tout asset absent sans jamais fuiter `__COCKPIT_TOKEN__`).
 - **Temps réel & contrats** : **16 événements SSE** (`job.snapshot`, `job.state`, `target.started`, `target.phase`, `target.progress`, `target.log`, `suite.test`, `bench.iteration`, `telemetry.host`, `telemetry.gpu`, `locks.updated`, `target.completed`, `expert.completed`, `parity.evaluated`, `job.completed`, `colab.sessions`), **`22` codes `ErrorCode`**, **`16` actions `ErrorActionID`**, journalisation persistante (`PersistingEventSink`) et réconciliation post-crash (`ERR_SERVER_RESTARTED`).
 - **Persistance (`jsonl` par défaut ou `sqlite`)** : stockage local dans `.cockpit-data/` (`JSONLStore` avec rotation `.bak` ou `SQLiteStore` pure Go WAL `modernc.org/sqlite` avec migration idempotente depuis JSONL) et quota disque par défaut `5 Gio` (`config.json`).
 - **Frontend SPA (`cockpit/web/`)** : React `19`, Vite `6`, TypeScript `5.8` (`"target": "ES2023"`), **0 dépendance UI/CSS externe**, **hors ligne strict** :
   - **7 vues principales** (`g d` / `1` `Tableau de bord`, `g s` / `2` `Studio`, `g e` / `3` `Experts`, `g b` / `4` `Benchmarks`, `g i` / `5` `Conformité & .fibc`, `g h` / `6` `Historique`, `g a` / `7` `Architecture`) ;
-  - **12 vues fonctionnelles** réparties sur **20 fichiers `views/`** : `ExpertsView` regroupe `4` onglets (`FibCPU`, `FibGPU Local (0 CU)`, `FibGPU Colab (Opt-in)`, `FibPolyglotte`), `ConformanceView` regroupe `4` onglets (`Suites tests/ (0 CU)`, `Identités croisées`, `Labo sci O(1)`, `Inspecteur .fibc/.fibc.zst` multi-trames), `StudioView` (5 fichiers) et `FibGpuColabView` (`+ 4` sous-panneaux `views/colab/`) sont modulaires ;
+  - **13 vues fonctionnelles** réparties sur **21 fichiers `views/`** (`+ FibCpuGpuExpertView.tsx`) : `ExpertsView` regroupe **`5` onglets** (`FibCPU`, `FibGPU Local (0 CU)`, `FibGPU Colab (Opt-in)`, `FibPolyglotte`, `FibCPUGPU (C2-C5 · 0 CU)`), `ConformanceView` regroupe `4` onglets (`Suites tests/ (0 CU)`, `Identités croisées`, `Labo sci O(1)`, `Inspecteur .fibc/.fibc.zst` multi-trames — `fibcapi` inspecte les exports `.fibc`/`.fibc.zst` dont `fibcpugpu_*`, `FibGPU/contracts` et `FibPolyglotte/contracts`, tandis que les formats `.fibs` (`"FIBS"` v1) et `.fibm` (`"FIBM"` v1) relèvent nativement de `FibCPUGPU/internal/fibc` via `fibcpugpu verify`), `StudioView` (5 fichiers) et `FibGpuColabView` (`+ 4` sous-panneaux `views/colab/`) sont modulaires ;
   - **17 composants** (`<ModalDialog>` sur `<dialog>` natif, `<TabList>` APG, `<LogViewer>` virtualisé sur `LogRingBuffer` `O(1)`, `DataTable`, `ErrorActionBanner`, `ColabTopbarBanner`, `4` graphiques SVG : `BoxBarChart`, `GpuSparkline`, `LogLogChart`, `MaxRoeGauge`) et **8 hooks** (`4` providers dans `CockpitProvider` : `Env`, `Jobs`, `NavUi`, `Telemetry`).
 
 ## Design system « Black Dark Blueprint » & Modern Web Guidance
@@ -29,15 +29,15 @@ Les règles frontend et le support navigateur sont verrouillés dans [`AGENTS.md
 
 ## Sécurité et invariants mécanisés
 
-Cinq invariants AST/portabilité sont verrouillés dans [`internal/invariants_test.go`](internal/invariants_test.go) (`TestCockpitInvariants`) :
+Six invariants AST/portabilité sont verrouillés dans [`internal/invariants_test.go`](internal/invariants_test.go) (`TestCockpitInvariants`, `6/6`) :
 
 | Domaine | Contrôles appliqués |
 |---|---|
 | **`SEC-NET` (Réseau & HTTP)** | Écoute IPv4 `127.0.0.1` uniquement (`--addr` et `--allow-remote` rejetés en code `2`), validation `Host`/`Origin`/`Sec-Fetch-Site`, zéro `Access-Control-Allow-Origin`, jeton 256 bits `X-Cockpit-Token` (jamais en paramètre d'URL `?token=`), tickets de téléchargement opaques à usage unique (`30 s`), CSP stricte (`style-src 'self'`, `frame-ancestors 'none'` sur `/` ; `connect-src 'none'` et `X-Frame-Options: SAMEORIGIN` restreints à `/architecture-docs/*`). |
 | **`SEC-EXEC` (Exécution)** | Zéro invocation shell dynamique (`cmd /c`, `powershell -Command`, `bash -lc`, `sh -c` hors wrapper PGID constant audité), vérifié par `TestNoShellInjection`. |
 | **`SEC-FS` (Système de fichiers)** | Confinement `os.Root` + rejet des liens symboliques (`Lstat` / `os.SameFile`) sur `architecture/atlas/` et les exports/uploads ; `architecture/presentation.html` strictement hors `os.Root` ; interdiction de supprimer directement `FibPolyglotte/.build/revisions` (`TestNoDirectRevisionsDeletion`). |
-| **`SEC-CU` (Isolation 0 CU)** | Isolation AST des paquets locaux (`TestZeroCULocalPaths` : zéro import `internal/colab` ni `--target colab`), `colab_enabled = false` par défaut, double barrière opt-in et `POST /api/v1/colab/stop-all` toujours disponible. |
-| **`P1` & `NFR-PORT-01`** | Zéro import vers `FibCPU`/`FibGPU`/`FibPolyglotte`/`tests/internal` (`TestNoNeighborInternalImports`) ; [`scripts/cockpit.ps1`](../scripts/cockpit.ps1) vérifié pur ASCII 7 bits LF sans BOM compatible Windows PowerShell 5.1 (`TestCockpitPS1IsPS51ASCII`). |
+| **`SEC-CU` (Isolation 0 CU)** | Isolation AST des paquets locaux (`TestZeroCULocalPaths` : zéro import `internal/colab` ni `--target colab|hybrid`), bannissement strict de `--target hybrid` hors `internal/colab/` (`TestNoHybridFlagOutsideColab`), `colab_enabled = false` par défaut, double barrière opt-in et `POST /api/v1/colab/stop-all` toujours disponible. |
+| **`P1` & `NFR-PORT-01`** | Zéro import vers `FibCPU`/`FibGPU`/`FibCPUGPU`/`FibPolyglotte`/`tests/internal` (`TestNoNeighborInternalImports`) ; [`scripts/cockpit.ps1`](../scripts/cockpit.ps1) vérifié pur ASCII 7 bits LF sans BOM compatible Windows PowerShell 5.1 (`TestCockpitPS1IsPS51ASCII`). |
 
 ## Démarrage et options des lanceurs
 
@@ -102,13 +102,13 @@ make test-e2e
 Équivalents directs (Windows PowerShell 5.1 / Linux / WSL2) :
 
 ```powershell
-# Frontend : build, typage strict ES2023, 19 suites / 102 tests Vitest, 4 specs / 11 tests E2E Playwright
+# Frontend : build, typage strict ES2023, 22 suites / 125 tests Vitest, 4 specs / 11 tests E2E Playwright
 npm --prefix web run build
 npm --prefix web run typecheck
 npm --prefix web run test
 npm --prefix web run test:e2e
 
-# Backend Go : vet et 19/19 paquets de tests avec -race -tags embed_ui (incluant TestCockpitInvariants 5/5)
+# Backend Go : vet et 20 paquets testés + web/ (183 func Test*, incluant TestCockpitInvariants 6/6) avec -race -tags embed_ui
 go vet -tags embed_ui ./...
 go test -race -tags embed_ui -shuffle=on -count=1 ./...
 ```
@@ -122,19 +122,19 @@ cockpit/
 ├── go.mod, go.sum      module github.com/agbruneau/Fibonacci/cockpit (Go 1.26+)
 ├── cmd/cockpit/        point d'entrée serveur loopback 127.0.0.1 et arrêt gracieux
 ├── internal/
-│   ├── api/            42 REST + 2 SSE + /architecture-docs*, sécurité CSP/Host/Origin/Token/Tickets
-│   ├── adapters/       adaptateurs FibCPU, FibPolyglotte, FibGPU local, identités croisées et suites tests/
-│   ├── colab/          orchestration Colab opt-in isolée, budget CU et stop-all
+│   ├── api/            47 REST + 2 SSE + /architecture-docs*, sécurité CSP/Host/Origin/Token/Tickets
+│   ├── adapters/       adaptateurs FibCPU, FibPolyglotte, FibGPU local, FibCPUGPU, identités croisées et suites tests/
+│   ├── colab/          orchestration Colab opt-in isolée (décodage dual FibGPU v2 / FibCPUGPU v1), budget CU et stop-all
 │   ├── config/         configuration persistée, 22 ErrorCode, 16 ErrorActionID
 │   ├── discovery/      découverte locale 0 CU des chaînes d'outils, binaires et refs Git
 │   ├── docsapi/        accès os.Root lecture seule à architecture/atlas/ (SEC-FS-01)
-│   ├── fibcapi/        inspection streaming O(1) RAM .fibc/.fibc.zst, sci O(1), confinement exports
+│   ├── fibcapi/        inspection streaming O(1) RAM .fibc/.fibc.zst (dont exports FibCPUGPU), sci O(1), confinement exports (.fibs/.fibm via FibCPUGPU/internal/fibc)
 │   ├── preflight/      estimateur RAM/VRAM et règles statiques D2 pré-vol
 │   ├── proc/           exécution sans shell (SEC-EXEC-01), PGID WSL, rédaction de secrets
 │   ├── scheduler/      file d'exécution, verrous CPU/GPU/Colab/Build, campagnes benchmarks
 │   ├── store/          persistance JSONL (.bak) et SQLite WAL pure Go + export
 │   ├── telemetry/      télémétrie hôte/GPU temps réel et diffusion locks.updated
-│   └── invariants_test.go  5 invariants statiques AST & portabilité (TestCockpitInvariants)
+│   └── invariants_test.go  6 invariants statiques AST & portabilité (TestCockpitInvariants)
 ├── tools/              pont TypeScript FibPolyglotte (fibpoly_bridge.ts)
 └── web/                SPA React 19 / Vite 6 (src/, e2e/, embed.go `-tags embed_ui`)
 ```
