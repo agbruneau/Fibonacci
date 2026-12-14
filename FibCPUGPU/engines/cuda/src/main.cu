@@ -1,3 +1,4 @@
+#include "full_vram_c0.cuh"
 #include "pipeline_cuda_ops.hpp"
 #include "protocol_jsonl.hpp"
 #include "stream_cuda_ops.hpp"
@@ -220,6 +221,70 @@ int dispatch_dag_list(int argc, char** argv, int start_idx) {
     return fib::cuda::run_cuda_dag_list_worker(job, std::cin, std::cout, std::cerr);
 }
 
+int dispatch_range(int argc, char** argv) {
+    fib::cuda::RangeCudaJob job;
+    bool has_start = false;
+    bool has_end = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string flag = argv[i];
+        auto need_val = [&](std::string& out_val) -> bool {
+            if (i + 1 >= argc) {
+                return false;
+            }
+            out_val = argv[++i];
+            return true;
+        };
+        std::string val;
+        if (flag == "--start") {
+            if (!need_val(val) || !fib::common::parse_strict_u64(val, job.start)) {
+                std::cerr << "fibcpugpu-cuda: invalid range --start\n";
+                return 2;
+            }
+            has_start = true;
+        } else if (flag == "--end") {
+            if (!need_val(val) || !fib::common::parse_strict_u64(val, job.end)) {
+                std::cerr << "fibcpugpu-cuda: invalid range --end\n";
+                return 2;
+            }
+            has_end = true;
+        } else if (flag == "--threads") {
+            uint64_t t = 0ULL;
+            if (!need_val(val) || !fib::common::parse_strict_u64(val, t)) {
+                std::cerr << "fibcpugpu-cuda: invalid range --threads\n";
+                return 2;
+            }
+            job.threads = static_cast<size_t>(t);
+        } else if (flag == "--tiles") {
+            uint64_t tl = 0ULL;
+            if (!need_val(val) || !fib::common::parse_strict_u64(val, tl)) {
+                std::cerr << "fibcpugpu-cuda: invalid range --tiles\n";
+                return 2;
+            }
+            job.tiles = static_cast<size_t>(tl);
+        } else if (flag == "--precision") {
+            uint64_t p = 0ULL;
+            if (!need_val(val) || !fib::common::parse_strict_u64(val, p)) {
+                std::cerr << "fibcpugpu-cuda: invalid range --precision\n";
+                return 2;
+            }
+            job.precision = static_cast<int>(p);
+        } else if (flag == "--format") {
+            if (!need_val(job.format)) {
+                std::cerr << "fibcpugpu-cuda: missing range --format\n";
+                return 2;
+            }
+        } else {
+            std::cerr << "fibcpugpu-cuda: unknown range flag " << flag << "\n";
+            return 2;
+        }
+    }
+    if (!has_start || !has_end) {
+        std::cerr << "fibcpugpu-cuda: range requires --start and --end\n";
+        return 2;
+    }
+    return fib::cuda::run_range_cuda_worker(job, std::cout, std::cerr);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -227,7 +292,7 @@ int main(int argc, char** argv) {
     std::cin.tie(nullptr);
 
     if (argc < 2) {
-        std::cerr << "fibcpugpu-cuda: missing mode (calc|dag-list|stream)\n";
+        std::cerr << "fibcpugpu-cuda: missing mode (calc|dag-list|range|stream)\n";
         return 2;
     }
     std::string mode = argv[1];
@@ -248,6 +313,9 @@ int main(int argc, char** argv) {
     }
     if (mode == "dag-list") {
         return dispatch_dag_list(argc, argv, 2);
+    }
+    if (mode == "range") {
+        return dispatch_range(argc, argv);
     }
     if (mode == "stream") {
         return dispatch_stream(argc, argv);

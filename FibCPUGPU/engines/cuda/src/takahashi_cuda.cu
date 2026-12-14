@@ -1,4 +1,5 @@
 #include "pipeline_cuda_ops.hpp"
+#include "full_vram_c0.cuh"
 
 #include "carry_2pass.hpp"
 #include "fibc_io.hpp"
@@ -360,22 +361,68 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     }
 
     // Initialize CUDA pipeline BEFORE INIT so VRAM tier rejections exit 4 cleanly.
+    // Use 100% Full-VRAM C(0-direct) / C(0-kara) executor when selected VRAM tier permits
+    // (0 inter-step PCIe); if bordered by extra scratch slots, gracefully fall back to Pipeline3Stage.
+    fib::cuda3p::FullVramC0Executor c0_exec;
+    bool use_c0_vram = false;
     Pipeline3Stage pipeline;
     try {
-        if (use_spill) {
-            std::string dir_err;
-            const uint64_t est_l = fib::cuda3p::limbs_for_fib(job.n);
-            const uint64_t min_req =
-                (est_l >= kSpillStepMinLimbs) ? (est_l * sizeof(uint64_t) * 2ULL) : 4096ULL;
-            if (!fib::common::ODirectSpillFile::check_spill_directory(spill_dir, min_req, nullptr,
-                                                                      dir_err)) {
-                err << "fibcpugpu-cuda: " << dir_err << "\n";
-                return 4;
+        int dev_count = 0;
+        fib::cuda3p::VRAMTier probed_tier = fib::cuda3p::VRAMTier::Ciii;
+        if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0 &&
+            cudaSetDevice(0) == cudaSuccess) {
+            size_t free_b = 0ULL;
+            size_t total_b = 0ULL;
+            if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
+                uint64_t capped_free = static_cast<uint64_t>(free_b);
+                if (const char* env_max_mib = std::getenv("FIBCPUGPU_MAX_VRAM_MIB");
+                    env_max_mib != nullptr && *env_max_mib != '\0') {
+                    uint64_t cap_mib = 0ULL;
+                    bool ok = true;
+                    for (const char* p = env_max_mib; *p != '\0'; ++p) {
+                        if (*p < '0' || *p > '9') {
+                            ok = false;
+                            break;
+                        }
+                        cap_mib = cap_mib * 10ULL + static_cast<uint64_t>(*p - '0');
+                    }
+                    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+                    if (ok && cap_mib > 0ULL && cap_mib * kMiB < capped_free) {
+                        capped_free = cap_mib * kMiB;
+                    }
+                }
+                probed_tier = fib::cuda3p::select_vram_tier(capped_free, job.n, nullptr, nullptr);
             }
         }
-        pipeline.set_spill_dir(spill_dir);
-        pipeline.init(job.n, eff_threads, err);
+        if (probed_tier == fib::cuda3p::VRAMTier::C0Direct ||
+            probed_tier == fib::cuda3p::VRAMTier::C0Kara) {
+            try {
+                c0_exec.init(probed_tier, job.n);
+                use_c0_vram = true;
+            } catch (const std::exception&) {
+                c0_exec.destroy();
+                use_c0_vram = false;
+            }
+        }
+        if (!use_c0_vram) {
+            if (use_spill) {
+                std::string dir_err;
+                const uint64_t est_l = fib::cuda3p::limbs_for_fib(job.n);
+                const uint64_t min_req =
+                    (est_l >= kSpillStepMinLimbs) ? (est_l * sizeof(uint64_t) * 2ULL) : 4096ULL;
+                if (!fib::common::ODirectSpillFile::check_spill_directory(spill_dir, min_req,
+                                                                          nullptr, dir_err)) {
+                    err << "fibcpugpu-cuda: " << dir_err << "\n";
+                    return 4;
+                }
+            }
+            pipeline.set_spill_dir(spill_dir);
+            pipeline.init(job.n, eff_threads, err);
+        }
     } catch (const PipelineAbortError& ex) {
+        err << "fibcpugpu-cuda: " << ex.what() << "\n";
+        return ex.exit_code();
+    } catch (const fib::cuda3p::FullVramC0AbortError& ex) {
         err << "fibcpugpu-cuda: " << ex.what() << "\n";
         return ex.exit_code();
     } catch (const std::exception& ex) {
@@ -404,8 +451,11 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     uint64_t r_c2_pint = 0ULL;
     bool have_last_squares_mod = false;
 
+    bool c0_tail_zero_ok = true;
+
     try {
         if (job.n <= 93ULL) {
+            c0_exec.destroy();
             fib::common::FibCalcResult sm = fib::common::compute_fibonacci_takahashi(job.n, 1ULL);
             na = sm.fn.size();
             nc = sm.fnm1.size();
@@ -419,6 +469,26 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
             }
             bitlen = sm.bitlen;
             step_op = sm.step_op;
+        } else if (use_c0_vram) {
+            fib::cuda3p::C0FibResult c0res = c0_exec.compute_fibonacci(job.n, fault);
+            c0_exec.destroy();
+            na = c0res.fn.size();
+            nc = c0res.fnm1.size();
+            fn_buf.allocate(na, false);
+            fnm1_buf.allocate(nc, false);
+            if (na > 0ULL) {
+                std::memcpy(fn_buf.data(), c0res.fn.data(), na * sizeof(uint64_t));
+            }
+            if (nc > 0ULL) {
+                std::memcpy(fnm1_buf.data(), c0res.fnm1.data(), nc * sizeof(uint64_t));
+            }
+            bitlen = c0res.bitlen;
+            step_op = std::move(c0res.step_op);
+            r_a2_pint = c0res.r_a2_pint;
+            r_c2_pint = c0res.r_c2_pint;
+            last_bit = ((job.n & 1ULL) != 0ULL);
+            have_last_squares_mod = true;
+            c0_tail_zero_ok = c0res.tail_zero_ok;
         } else {
             const fib::common::PrefixSplit ps = fib::common::advance_uint64_prefix_split(job.n);
             const fib::common::U64FibPair init_pair = fib::common::fib_pair_u64_strict(ps.prefix);
@@ -565,7 +635,12 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     } catch (const PipelineAbortError& ex) {
         err << "fibcpugpu-cuda: " << ex.what() << "\n";
         return ex.exit_code();
+    } catch (const fib::cuda3p::FullVramC0AbortError& ex) {
+        c0_exec.destroy();
+        err << "fibcpugpu-cuda: " << ex.what() << "\n";
+        return ex.exit_code();
     } catch (const std::exception& ex) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: runtime failure: " << ex.what() << "\n";
         return 4;
     }
@@ -606,7 +681,7 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
         const uint64_t want_f2kp1 = last_bit ? r_fn : r_fnp1;
         step_check_ok = cassini_ok && (r_f2kp1 == want_f2kp1);
     }
-    bool tail_zero_ok = top_ok && (fault != "tail_zero_flag");
+    bool tail_zero_ok = top_ok && c0_tail_zero_ok && (fault != "tail_zero_flag");
 
     // Non-tautological SHA-256 and scientific formatting directly from fn_buf
     const std::string sha256_hex =

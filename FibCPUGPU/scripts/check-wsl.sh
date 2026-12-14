@@ -82,9 +82,11 @@ fi
 
 make -C "${REPO_ROOT}/engines/cpu" test
 
-step "0b. build-cuda-wsl.sh & engines/cuda test-stream + test-ntt (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
+step "0b. build-cuda-wsl.sh & engines/cuda test-stream + test-ntt + test-full-vram-c0 + remote-build (0 spill, 0 libgmp/libcudart dynamic, GDDR7, 100B)"
+make -C "${REPO_ROOT}/engines/cuda" remote-build BIN="${REPO_ROOT}/build/fibcpugpu-cuda-remote"
+rm -f "${REPO_ROOT}/build/fibcpugpu-cuda-remote"
 bash "${SCRIPT_DIR}/build-cuda-wsl.sh"
-make -C "${REPO_ROOT}/engines/cuda" test-stream test-ntt test-pipeline-spill test-dag test-bailey
+make -C "${REPO_ROOT}/engines/cuda" test-stream test-ntt test-pipeline-spill test-dag test-bailey test-full-vram-c0
 export FIBCPUGPU_REQUIRE_CUDA=1
 
 # Step 1: Go quality gate (-race, arch_test, invariants_test, lint, >=90% coverage, govulncheck).

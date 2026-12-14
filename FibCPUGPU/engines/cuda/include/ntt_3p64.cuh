@@ -13,9 +13,13 @@ inline constexpr uint64_t kGiB = 1024ULL * kMiB;
 inline constexpr uint64_t kCudaOverheadBytes = 60ULL * kGiB / 100ULL;
 
 enum class VRAMTier : int {
-    CiiB = 0, // 2x B_kara + B_half + 0.60 GiB (12.62 GiB raw @ 100B, guard 13.0 GiB)
-    Ci = 1,   // 1x B_direct + 0.60 GiB          (10.60 GiB raw @ 100B, guard 11.0 GiB)
-    Ciii = 2, // Bailey fallback for V_budget < req_Ci_guard(max_n)
+    C0Direct = 0, // Full-VRAM 3x B_direct + 2x B_op + ovh (40.0/20.5/~95 GiB)
+    C0Kara = 1,   // Full-VRAM 5x B_kara + 2x B_op + ovh   (35.0/18.0/~82.5 GiB)
+    Ci2Buf = 2,   // 2x B_direct + B_op + ovh             (60.5 GiB @ 250B 3*2^30)
+    CiPlus = 3,   // 1x B_direct + B_op + ovh             (15.5 GiB @ 100B)
+    CiiB = 4,     // 2x B_kara + B_half + 0.60 GiB (12.62 GiB raw @ 100B, guard 13.0 GiB)
+    Ci = 5,       // 1x B_direct + 0.60 GiB          (10.60 GiB raw @ 100B, guard 11.0 GiB; 50.0 GiB @ 500B 3*2^31)
+    Ciii = 6,     // Bailey fallback for V_budget < req_Ci_guard(max_n)
 };
 
 const char* vram_tier_name(VRAMTier tier) noexcept;

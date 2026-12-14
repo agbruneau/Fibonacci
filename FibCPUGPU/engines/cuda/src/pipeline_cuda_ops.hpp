@@ -68,6 +68,10 @@ public:
     void init(uint64_t max_n, size_t num_threads, std::ostream& err_out);
     void destroy() noexcept;
     void set_spill_dir(std::string spill_dir) { spill_dir_ = std::move(spill_dir); }
+    void set_tier_override(fib::cuda3p::VRAMTier tier) noexcept {
+        has_tier_override_ = true;
+        tier_override_ = tier;
+    }
 
     [[nodiscard]] fib::cuda3p::VRAMTier tier() const noexcept { return tier_; }
     [[nodiscard]] size_t num_threads() const noexcept { return num_threads_; }
@@ -174,6 +178,8 @@ private:
     cudaEvent_t ring_events_[kRingSlots]{};
     bool initialized_ = false;
     bool last_tail_zero_ok_ = true;
+    bool has_tier_override_ = false;
+    fib::cuda3p::VRAMTier tier_override_ = fib::cuda3p::VRAMTier::CiiB;
 };
 
 [[nodiscard]] int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream& out,

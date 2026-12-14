@@ -165,6 +165,7 @@ void test_pipeline_3stage_direct_and_karatsuba_gmp_parity() {
     // Wait: let's choose max_n = 15,000,000 (max_a ~ 162,713, max_h ~ 81,357 -> 2*max_h=162,714 -> n_k=2^18=262,144;
     // then l_limbs = 140,000 has n_direct = 3*2^17=393,216 > 262,144 -> forces square_karatsuba_ciib!).
     fib::cuda::Pipeline3Stage pipe;
+    pipe.set_tier_override(fib::cuda3p::VRAMTier::CiiB);
     pipe.init(15000000ULL, 8ULL, std::cerr);
     assert(pipe.tier() == fib::cuda3p::VRAMTier::CiiB);
 

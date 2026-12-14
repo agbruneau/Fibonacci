@@ -1,0 +1,1934 @@
+#include "full_vram_c0.cuh"
+
+#include "garner_192.hpp"
+#include "mul_sub.hpp"
+#include "primes_3p64.hpp"
+#include "primes_device.cuh"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <vector>
+
+namespace fib::cuda3p {
+
+namespace {
+
+constexpr uint32_t kBlockElems = 256U;
+
+inline void ck_c0(cudaError_t err, const char* what) {
+    if (err != cudaSuccess) {
+        throw FullVramC0AbortError(4, std::string("full_vram_c0: ") + what + ": " +
+                                          cudaGetErrorString(err));
+    }
+}
+
+struct DeviceU192 {
+    uint64_t w0;
+    uint64_t w1;
+    uint64_t w2;
+};
+
+constexpr uint64_t kGarnerP1 = fib::common::P1;
+constexpr uint64_t kGarnerP2 = fib::common::P2;
+constexpr uint64_t kGarnerP3 = fib::common::P3;
+constexpr uint64_t kGarnerP1InvP2M =
+    fib::common::to_mont<kGarnerP2, fib::common::P2_NINV, fib::common::R2_P2>(
+        fib::common::P1_INV_P2);
+constexpr uint64_t kGarnerP1ModP3M =
+    fib::common::to_mont<kGarnerP3, fib::common::P3_NINV, fib::common::R2_P3>(
+        fib::common::P1_MOD_P3);
+constexpr uint64_t kGarnerP12InvP3M =
+    fib::common::to_mont<kGarnerP3, fib::common::P3_NINV, fib::common::R2_P3>(
+        fib::common::P12_INV_P3);
+constexpr fib::common::u128 kGarnerP12_128 =
+    static_cast<fib::common::u128>(kGarnerP1) * static_cast<fib::common::u128>(kGarnerP2);
+constexpr uint64_t kGarnerP12Lo = static_cast<uint64_t>(kGarnerP12_128);
+constexpr uint64_t kGarnerP12Hi = static_cast<uint64_t>(kGarnerP12_128 >> 64U);
+
+__device__ __forceinline__ DeviceU192 d_garner_192(uint64_t r1, uint64_t r2, uint64_t r3) {
+    constexpr uint64_t P1 = kGarnerP1;
+    constexpr uint64_t P2 = kGarnerP2;
+    constexpr uint64_t P3 = kGarnerP3;
+    constexpr uint64_t P1_INV_P2_M = kGarnerP1InvP2M;
+    constexpr uint64_t P1_MOD_P3_M = kGarnerP1ModP3M;
+    constexpr uint64_t P12_INV_P3_M = kGarnerP12InvP3M;
+    constexpr uint64_t P12_LO = kGarnerP12Lo;
+    constexpr uint64_t P12_HI = kGarnerP12Hi;
+
+    const uint64_t r1_mod_p2 = (r1 >= P2) ? (r1 - P2) : r1;
+    const uint64_t diff2 = cuda::d_sub_mod<P2>(r2, r1_mod_p2);
+    const uint64_t x2 = cuda::d_mul_domain<1>(diff2, P1_INV_P2_M);
+
+    const uint64_t r1_mod_p3 = (r1 >= P3) ? (r1 - P3) : r1;
+    const uint64_t x2_mod_p3 = (x2 >= P3) ? (x2 - P3) : x2;
+    const uint64_t p1_x2_mod_p3 = cuda::d_mul_domain<2>(P1_MOD_P3_M, x2_mod_p3);
+    const uint64_t u = cuda::d_add_mod<P3>(r1_mod_p3, p1_x2_mod_p3);
+    const uint64_t diff3 = cuda::d_sub_mod<P3>(r3, u);
+    const uint64_t x3 = cuda::d_mul_domain<2>(diff3, P12_INV_P3_M);
+
+    const uint64_t lo_p1x2 = P1 * x2;
+    const uint64_t hi_p1x2 = __umul64hi(P1, x2);
+    uint64_t acc0 = lo_p1x2 + r1;
+    const uint64_t c_r1 = (acc0 < lo_p1x2) ? 1ULL : 0ULL;
+    uint64_t acc1 = hi_p1x2 + c_r1;
+
+    const uint64_t t_lo0 = P12_LO * x3;
+    const uint64_t t_lo1 = __umul64hi(P12_LO, x3);
+    const uint64_t t_hi0 = P12_HI * x3;
+    const uint64_t t_hi1 = __umul64hi(P12_HI, x3);
+
+    acc0 += t_lo0;
+    const uint64_t c0 = (acc0 < t_lo0) ? 1ULL : 0ULL;
+
+    const uint64_t s1a = acc1 + t_lo1;
+    const uint64_t cy1a = (s1a < acc1) ? 1ULL : 0ULL;
+    const uint64_t s1b = s1a + t_hi0;
+    const uint64_t cy1b = (s1b < s1a) ? 1ULL : 0ULL;
+    acc1 = s1b + c0;
+    const uint64_t cy1c = (acc1 < s1b) ? 1ULL : 0ULL;
+
+    const uint64_t acc2 = t_hi1 + cy1a + cy1b + cy1c;
+    return DeviceU192{acc0, acc1, acc2};
+}
+
+// Shared 256-thread 1-bit carry/borrow lookahead within a block using __ballot_sync.
+// `extra_gen` is 1 if this lane already generated an outgoing carry/borrow into lane+1.
+// `blk_cin` is an incoming 1-bit carry/borrow into lane 0 of the block.
+template <bool IsSub>
+__device__ __forceinline__ void d_block_ripple_1bit(uint64_t& val, bool extra_gen, bool blk_cin,
+                                                    uint32_t tid, bool& out_blk_cout,
+                                                    bool& out_blk_all_prop) {
+    __shared__ uint32_t s_wg[8];
+    __shared__ uint32_t s_wp[8];
+
+    const uint32_t warp_id = tid >> 5U;
+    const uint32_t lane = tid & 31U;
+
+    const bool prop = IsSub ? (val == 0ULL) : (val == 0xFFFFFFFFFFFFFFFFULL);
+    const uint32_t gmask = __ballot_sync(0xFFFFFFFFU, extra_gen);
+    const uint32_t pmask = __ballot_sync(0xFFFFFFFFU, prop);
+
+    const uint64_t intra64 =
+        ((static_cast<uint64_t>(gmask) << 1ULL) + static_cast<uint64_t>(pmask)) ^
+        static_cast<uint64_t>(pmask);
+    if (lane == 0U) {
+        s_wg[warp_id] = static_cast<uint32_t>((intra64 >> 32U) & 1ULL);
+        s_wp[warp_id] = (pmask == 0xFFFFFFFFU) ? 1U : 0U;
+    }
+    __syncthreads();
+
+    uint32_t wg_mask = 0U;
+    uint32_t wp_mask = 0U;
+#pragma unroll
+    for (uint32_t w = 0U; w < 8U; ++w) {
+        wg_mask |= (s_wg[w] << w);
+        wp_mask |= (s_wp[w] << w);
+    }
+    const uint32_t blk_c =
+        (((wg_mask << 1U) | (blk_cin ? 1U : 0U)) + wp_mask) ^ wp_mask;
+    const uint64_t warp_cin = static_cast<uint64_t>((blk_c >> warp_id) & 1U);
+    const uint64_t c64 =
+        (((static_cast<uint64_t>(gmask) << 1ULL) | warp_cin) + static_cast<uint64_t>(pmask)) ^
+        static_cast<uint64_t>(pmask);
+    const uint64_t lane_cin = (c64 >> lane) & 1ULL;
+
+    if constexpr (IsSub) {
+        val -= lane_cin;
+    } else {
+        val += lane_cin;
+    }
+
+    out_blk_cout = ((blk_c >> 8U) & 1U) != 0U;
+    const bool lane_prop_after = IsSub ? (val == 0ULL) : (val == 0xFFFFFFFFFFFFFFFFULL);
+    out_blk_all_prop = (__syncthreads_and(lane_prop_after ? 1 : 0) != 0);
+}
+
+__global__ void k_garner_pass1(const uint64_t* __restrict__ r0, const uint64_t* __restrict__ r1,
+                               const uint64_t* __restrict__ r2, uint64_t out_len,
+                               uint64_t* __restrict__ d_out, Carry192* __restrict__ d_carries) {
+    __shared__ uint64_t s_w1[258];
+    __shared__ uint64_t s_w2[258];
+    __shared__ uint64_t s_csmall[257];
+    __shared__ uint64_t s_cin1[257];
+
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    if (tid == 0U) {
+        s_w1[0] = 0ULL;
+        s_w2[0] = 0ULL;
+        s_w2[1] = 0ULL;
+        s_csmall[0] = 0ULL;
+        s_cin1[0] = 0ULL;
+    }
+
+    DeviceU192 x{0ULL, 0ULL, 0ULL};
+    if (idx < out_len) {
+        x = d_garner_192(r0[idx], r1[idx], r2[idx]);
+    }
+    s_w1[tid + 1U] = x.w1;
+    s_w2[tid + 2U] = x.w2;
+    __syncthreads();
+
+    const uint64_t u_sum = x.w0 + s_w1[tid];
+    const uint64_t ca = (u_sum < x.w0) ? 1ULL : 0ULL;
+    const uint64_t base_val = u_sum + s_w2[tid];
+    const uint64_t cb = (base_val < u_sum) ? 1ULL : 0ULL;
+    s_csmall[tid + 1U] = ca + cb;
+    __syncthreads();
+
+    const uint64_t val = base_val + s_csmall[tid];
+    const uint64_t c_small = (val < base_val) ? 1ULL : 0ULL;
+    s_cin1[tid + 1U] = c_small;
+    __syncthreads();
+
+    const uint64_t val2 = val + s_cin1[tid];
+    const bool gen_bit = (val2 < val);
+    uint64_t final_val = val2;
+    bool blk_cout = false;
+    bool blk_all_ones = false;
+    d_block_ripple_1bit<false>(final_val, gen_bit, false, tid, blk_cout, blk_all_ones);
+    (void)blk_all_ones;
+
+    if (idx < out_len) {
+        d_out[idx] = final_val;
+    }
+
+    if (tid == 255U) {
+        // Carry out of index 255 into chunk+1 limbs {0, 1, 2}.
+        uint64_t c0 = s_w1[256];
+        const uint64_t s0 = c0 + s_w2[256];
+        uint64_t cy0 = (s0 < c0) ? 1ULL : 0ULL;
+        c0 = s0;
+
+        const uint64_t rem0 = s_csmall[256] + s_cin1[256] + (blk_cout ? 1ULL : 0ULL);
+        const uint64_t s1 = c0 + rem0;
+        if (s1 < c0) {
+            ++cy0;
+        }
+        c0 = s1;
+
+        const uint64_t c1 = s_w2[257] + cy0;
+        const uint64_t c2 = (c1 < s_w2[257]) ? 1ULL : 0ULL;
+        d_carries[blk] = Carry192{c0, c1, c2};
+    }
+}
+
+__global__ void k_garner_pass2(uint64_t* __restrict__ d_out, uint64_t out_len,
+                               const Carry192* __restrict__ d_carries,
+                               uint8_t* __restrict__ d_g, uint8_t* __restrict__ d_p) {
+    __shared__ uint64_t s_low[4];
+    __shared__ uint64_t s_c4;
+
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    uint64_t val = (idx < out_len) ? d_out[idx] : 0ULL;
+    if (tid < 4U) {
+        s_low[tid] = val;
+    }
+    if (tid == 0U) {
+        s_c4 = 0ULL;
+    }
+    __syncthreads();
+
+    if (tid == 0U && blk > 0ULL) {
+        const Carry192 ic = d_carries[blk - 1ULL];
+        uint64_t c = ic.c0;
+
+        const uint64_t w0 = s_low[0] + c;
+        c = (w0 < s_low[0]) ? 1ULL : 0ULL;
+        s_low[0] = w0;
+
+        const uint64_t w1a = s_low[1] + ic.c1;
+        uint64_t c1 = (w1a < s_low[1]) ? 1ULL : 0ULL;
+        const uint64_t w1b = w1a + c;
+        if (w1b < w1a) {
+            ++c1;
+        }
+        s_low[1] = w1b;
+        c = c1;
+
+        const uint64_t w2a = s_low[2] + ic.c2;
+        uint64_t c2 = (w2a < s_low[2]) ? 1ULL : 0ULL;
+        const uint64_t w2b = w2a + c;
+        if (w2b < w2a) {
+            ++c2;
+        }
+        s_low[2] = w2b;
+
+        const uint64_t w3 = s_low[3] + c2;
+        s_c4 = (w3 < s_low[3]) ? 1ULL : 0ULL;
+        s_low[3] = w3;
+    }
+    __syncthreads();
+
+    if (tid < 4U) {
+        val = s_low[tid];
+    }
+    const bool gen3 = (tid == 3U && s_c4 != 0ULL);
+    bool blk_cout = false;
+    bool blk_all_ones = false;
+    d_block_ripple_1bit<false>(val, gen3, false, tid, blk_cout, blk_all_ones);
+
+    if (idx < out_len) {
+        d_out[idx] = val;
+    } else {
+        blk_all_ones = false;
+    }
+    if (tid == 0U) {
+        d_g[blk] = blk_cout ? 1U : 0U;
+        d_p[blk] = blk_all_ones ? 1U : 0U;
+    }
+}
+
+__global__ void k_gp_scan_blocks(const uint8_t* __restrict__ d_g,
+                                 const uint8_t* __restrict__ d_p, uint64_t count,
+                                 uint8_t* __restrict__ d_cin,
+                                 uint8_t* __restrict__ d_g_out,
+                                 uint8_t* __restrict__ d_p_out) {
+    __shared__ uint32_t s_wg[8];
+    __shared__ uint32_t s_wp[8];
+
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    const bool g = (idx < count) ? (d_g[idx] != 0U) : false;
+    const bool p = (idx < count) ? (d_p[idx] != 0U) : false;
+
+    const uint32_t warp_id = tid >> 5U;
+    const uint32_t lane = tid & 31U;
+
+    const uint32_t gmask = __ballot_sync(0xFFFFFFFFU, g);
+    const uint32_t pmask = __ballot_sync(0xFFFFFFFFU, p);
+    const uint64_t intra64 =
+        ((static_cast<uint64_t>(gmask) << 1ULL) + static_cast<uint64_t>(pmask)) ^
+        static_cast<uint64_t>(pmask);
+    if (lane == 0U) {
+        s_wg[warp_id] = static_cast<uint32_t>((intra64 >> 32U) & 1ULL);
+        s_wp[warp_id] = (pmask == 0xFFFFFFFFU) ? 1U : 0U;
+    }
+    __syncthreads();
+
+    uint32_t wg_mask = 0U;
+    uint32_t wp_mask = 0U;
+#pragma unroll
+    for (uint32_t w = 0U; w < 8U; ++w) {
+        wg_mask |= (s_wg[w] << w);
+        wp_mask |= (s_wp[w] << w);
+    }
+    const uint32_t blk_c = ((wg_mask << 1U) + wp_mask) ^ wp_mask;
+    const uint64_t warp_cin = static_cast<uint64_t>((blk_c >> warp_id) & 1U);
+    const uint64_t c64 =
+        (((static_cast<uint64_t>(gmask) << 1ULL) | warp_cin) + static_cast<uint64_t>(pmask)) ^
+        static_cast<uint64_t>(pmask);
+
+    if (idx < count) {
+        d_cin[idx] = static_cast<uint8_t>((c64 >> lane) & 1ULL);
+    }
+    if (tid == 0U && d_g_out != nullptr && d_p_out != nullptr) {
+        d_g_out[blk] = ((blk_c >> 8U) & 1U) != 0U ? 1U : 0U;
+        d_p_out[blk] = (wp_mask == 0xFFU) ? 1U : 0U;
+    }
+}
+
+__global__ void k_gp_apply_parent_cin(const uint8_t* __restrict__ d_p,
+                                      const uint8_t* __restrict__ d_parent_cin, uint64_t count,
+                                      uint8_t* __restrict__ d_cin) {
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+    const bool parent_c = (d_parent_cin[blk] != 0U);
+    if (!parent_c) {
+        return;
+    }
+    const bool p = (idx < count) ? (d_p[idx] != 0U) : true;
+    // All elements [0 .. tid-1] within this block must have p == 1 for parent_c to reach tid.
+    __shared__ uint32_t s_wp[8];
+    const uint32_t warp_id = tid >> 5U;
+    const uint32_t lane = tid & 31U;
+    const uint32_t pmask = __ballot_sync(0xFFFFFFFFU, p);
+    if (lane == 0U) {
+        s_wp[warp_id] = (pmask == 0xFFFFFFFFU) ? 1U : 0U;
+    }
+    __syncthreads();
+
+    uint32_t wp_mask = 0U;
+#pragma unroll
+    for (uint32_t w = 0U; w < 8U; ++w) {
+        wp_mask |= (s_wp[w] << w);
+    }
+    const uint32_t blk_c = (1U + wp_mask) ^ wp_mask;
+    const uint64_t warp_cin = static_cast<uint64_t>((blk_c >> warp_id) & 1U);
+    const uint64_t c64 = (warp_cin + static_cast<uint64_t>(pmask)) ^ static_cast<uint64_t>(pmask);
+    if (idx < count && ((c64 >> lane) & 1ULL) != 0ULL) {
+        d_cin[idx] = 1U;
+    }
+}
+
+template <bool IsSub>
+__global__ void k_apply_1bit_to_chunks(uint64_t* __restrict__ d_out, uint64_t out_len,
+                                       const uint8_t* __restrict__ d_cin) {
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    if (d_cin[blk] == 0U) {
+        return;
+    }
+    const uint32_t tid = threadIdx.x;
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+    uint64_t val = (idx < out_len) ? d_out[idx] : 0ULL;
+    bool blk_cout = false;
+    bool blk_all_prop = false;
+    d_block_ripple_1bit<IsSub>(val, false, true, tid, blk_cout, blk_all_prop);
+    (void)blk_cout;
+    (void)blk_all_prop;
+    if (idx < out_len) {
+        d_out[idx] = val;
+    }
+}
+
+__global__ void k_add_limbs_pass1(const uint64_t* __restrict__ a, uint64_t na,
+                                  const uint64_t* __restrict__ b, uint64_t nb, uint64_t b_offset,
+                                  uint64_t out_len, uint64_t* __restrict__ d_out,
+                                  uint8_t* __restrict__ d_g, uint8_t* __restrict__ d_p) {
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    const uint64_t av = (idx < na) ? a[idx] : 0ULL;
+    const uint64_t bv = (idx >= b_offset && (idx - b_offset) < nb) ? b[idx - b_offset] : 0ULL;
+    uint64_t val = av + bv;
+    const bool gen = (val < av);
+
+    bool blk_cout = false;
+    bool blk_all_ones = false;
+    d_block_ripple_1bit<false>(val, gen, false, tid, blk_cout, blk_all_ones);
+
+    if (idx < out_len) {
+        d_out[idx] = val;
+    } else {
+        blk_all_ones = false;
+    }
+    if (tid == 0U) {
+        d_g[blk] = blk_cout ? 1U : 0U;
+        d_p[blk] = blk_all_ones ? 1U : 0U;
+    }
+}
+
+__global__ void k_sub_limbs_pass1(const uint64_t* __restrict__ a, uint64_t na,
+                                  const uint64_t* __restrict__ b, uint64_t nb, uint64_t out_len,
+                                  uint64_t* __restrict__ d_out, uint8_t* __restrict__ d_g,
+                                  uint8_t* __restrict__ d_p) {
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    const uint64_t av = (idx < na) ? a[idx] : 0ULL;
+    const uint64_t bv = (idx < nb) ? b[idx] : 0ULL;
+    uint64_t val = av - bv;
+    const bool gen_borrow = (av < bv);
+
+    bool blk_bout = false;
+    bool blk_all_zero = false;
+    d_block_ripple_1bit<true>(val, gen_borrow, false, tid, blk_bout, blk_all_zero);
+
+    if (idx < out_len) {
+        d_out[idx] = val;
+    } else {
+        blk_all_zero = false;
+    }
+    if (tid == 0U) {
+        d_g[blk] = blk_bout ? 1U : 0U;
+        d_p[blk] = blk_all_zero ? 1U : 0U;
+    }
+}
+
+__global__ void k_shl_small_limbs(const uint64_t* __restrict__ src, uint64_t n, uint32_t shift,
+                                  uint64_t* __restrict__ dst, uint64_t out_len) {
+    const uint64_t idx =
+        static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
+        static_cast<uint64_t>(threadIdx.x);
+    if (idx >= out_len) {
+        return;
+    }
+    const uint64_t cur = (idx < n) ? src[idx] : 0ULL;
+    const uint64_t prev = (idx > 0ULL && (idx - 1ULL) < n) ? src[idx - 1ULL] : 0ULL;
+    dst[idx] = (cur << shift) | ((shift > 0U) ? (prev >> (64U - shift)) : 0ULL);
+}
+
+__global__ void k_add_const0_pass1(uint64_t* __restrict__ d_out, uint64_t out_len, uint64_t delta,
+                                   bool is_sub, uint8_t* __restrict__ d_g,
+                                   uint8_t* __restrict__ d_p) {
+    const uint32_t tid = threadIdx.x;
+    const uint64_t blk = static_cast<uint64_t>(blockIdx.x);
+    const uint64_t idx = blk * static_cast<uint64_t>(kBlockElems) + static_cast<uint64_t>(tid);
+
+    uint64_t val = (idx < out_len) ? d_out[idx] : 0ULL;
+    bool gen = false;
+    if (idx == 0ULL) {
+        if (is_sub) {
+            gen = (val < delta);
+            val -= delta;
+        } else {
+            const uint64_t nv = val + delta;
+            gen = (nv < val);
+            val = nv;
+        }
+    }
+    bool blk_cout = false;
+    bool blk_all_prop = false;
+    if (is_sub) {
+        d_block_ripple_1bit<true>(val, gen, false, tid, blk_cout, blk_all_prop);
+    } else {
+        d_block_ripple_1bit<false>(val, gen, false, tid, blk_cout, blk_all_prop);
+    }
+    if (idx < out_len) {
+        d_out[idx] = val;
+    } else {
+        blk_all_prop = false;
+    }
+    if (tid == 0U) {
+        d_g[blk] = blk_cout ? 1U : 0U;
+        d_p[blk] = blk_all_prop ? 1U : 0U;
+    }
+}
+
+__global__ void k_find_top_limb(const uint64_t* __restrict__ buf, uint64_t max_len,
+                                uint64_t* __restrict__ out_max_idx_plus1) {
+    const uint64_t idx =
+        static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
+        static_cast<uint64_t>(threadIdx.x);
+    const uint64_t stride =
+        static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+    uint64_t local_top = 0ULL;
+    for (uint64_t i = idx; i < max_len; i += stride) {
+        if (buf[i] != 0ULL) {
+            local_top = i + 1ULL;
+        }
+    }
+    // Warp-reduce max before atomicMax on global result.
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        const uint64_t other = __shfl_xor_sync(0xFFFFFFFFU, local_top, offset);
+        if (other > local_top) {
+            local_top = other;
+        }
+    }
+    if ((threadIdx.x & 31U) == 0U && local_top > 0ULL) {
+        atomicMax(reinterpret_cast<unsigned long long*>(out_max_idx_plus1),
+                  static_cast<unsigned long long>(local_top));
+    }
+}
+
+__global__ void k_inject_tail_fault_word(uint64_t* d_buf, uint64_t idx) {
+    if (threadIdx.x == 0U && blockIdx.x == 0U) {
+        d_buf[idx] ^= 1ULL;
+    }
+}
+
+// Host helpers for GPU linear big-int operations & 2-pass Garner host fallback (Ci2Buf / CiPlus).
+
+uint64_t gpu_trim_len(const uint64_t* d_buf, uint64_t cap, uint32_t* d_scratch_u64,
+                      cudaStream_t stream) {
+    if (cap == 0ULL) {
+        return 0ULL;
+    }
+    uint64_t* d_top = reinterpret_cast<uint64_t*>(d_scratch_u64);
+    ck_c0(cudaMemsetAsync(d_top, 0, sizeof(uint64_t), stream), "memset d_top");
+    const uint32_t blocks =
+        static_cast<uint32_t>(std::min<uint64_t>(1024ULL, (cap + 255ULL) / 256ULL));
+    k_find_top_limb<<<blocks, 256, 0, stream>>>(d_buf, cap, d_top);
+    ck_c0(cudaGetLastError(), "k_find_top_limb");
+    uint64_t top = 0ULL;
+    ck_c0(cudaMemcpyAsync(&top, d_top, sizeof(uint64_t), cudaMemcpyDeviceToHost, stream),
+          "D2H top");
+    ck_c0(cudaStreamSynchronize(stream), "sync top");
+    return top;
+}
+
+void garner_reconstruct_host_64(const uint64_t* r0, const uint64_t* r1, const uint64_t* r2,
+                                uint64_t len, uint64_t* out, uint64_t& out_trimmed) {
+    unsigned __int128 carry = 0U;
+    for (uint64_t i = 0ULL; i < len; ++i) {
+        const fib::common::U192 c = fib::common::garner_192_fast(r0[i], r1[i], r2[i]);
+        const unsigned __int128 lo = static_cast<unsigned __int128>(c.w0) +
+                                     static_cast<unsigned __int128>(static_cast<uint64_t>(carry));
+        out[i] = static_cast<uint64_t>(lo);
+        const unsigned __int128 mid = static_cast<unsigned __int128>(c.w1) +
+                                      (lo >> 64U) + (carry >> 64U);
+        const unsigned __int128 hi = static_cast<unsigned __int128>(c.w2) + (mid >> 64U);
+        carry = (hi << 64U) | static_cast<uint64_t>(mid);
+    }
+    out_trimmed = len;
+    while (out_trimmed > 0ULL && out[out_trimmed - 1ULL] == 0ULL) {
+        --out_trimmed;
+    }
+}
+
+[[nodiscard]] uint64_t reduce_limbs_pint_host(const uint64_t* ptr, size_t len) noexcept {
+    constexpr uint64_t kPInt = (1ULL << 61U) - 1ULL;
+    unsigned __int128 acc = 0U;
+    for (size_t i = len; i > 0ULL; --i) {
+        acc = (acc * 8U + static_cast<unsigned __int128>(ptr[i - 1ULL])) % kPInt;
+    }
+    return static_cast<uint64_t>(acc);
+}
+
+} // namespace
+
+FullVramC0Executor::~FullVramC0Executor() {
+    destroy();
+}
+
+void FullVramC0Executor::destroy() noexcept {
+    ctx_.destroy();
+    for (size_t i = 0ULL; i < 5ULL; ++i) {
+        if (d_ntt_[i] != nullptr) {
+            cudaFree(d_ntt_[i]);
+            d_ntt_[i] = nullptr;
+        }
+    }
+    for (size_t i = 0ULL; i < 6ULL; ++i) {
+        if (d_work_[i] != nullptr) {
+            cudaFree(d_work_[i]);
+            d_work_[i] = nullptr;
+        }
+    }
+    for (size_t i = 0ULL; i < 3ULL; ++i) {
+        if (h_pin_r_[i] != nullptr) {
+            cudaFreeHost(h_pin_r_[i]);
+            h_pin_r_[i] = nullptr;
+        }
+    }
+    if (d_carries_ != nullptr) {
+        cudaFree(d_carries_);
+        d_carries_ = nullptr;
+    }
+    for (int lvl = 0; lvl < 4; ++lvl) {
+        if (d_gp_g_[lvl] != nullptr) {
+            cudaFree(d_gp_g_[lvl]);
+            d_gp_g_[lvl] = nullptr;
+        }
+        if (d_gp_p_[lvl] != nullptr) {
+            cudaFree(d_gp_p_[lvl]);
+            d_gp_p_[lvl] = nullptr;
+        }
+        if (d_gp_cin_[lvl] != nullptr) {
+            cudaFree(d_gp_cin_[lvl]);
+            d_gp_cin_[lvl] = nullptr;
+        }
+    }
+    if (d_tail_flag_ != nullptr) {
+        cudaFree(d_tail_flag_);
+        d_tail_flag_ = nullptr;
+    }
+    if (d_signed_carries_ != nullptr) {
+        cudaFree(d_signed_carries_);
+        d_signed_carries_ = nullptr;
+    }
+    if (owns_streams_) {
+        if (stream_comp_ != nullptr) {
+            cudaStreamDestroy(stream_comp_);
+        }
+        if (stream_dma_ != nullptr) {
+            cudaStreamDestroy(stream_dma_);
+        }
+    }
+    stream_comp_ = nullptr;
+    stream_dma_ = nullptr;
+    owns_streams_ = false;
+    num_ntt_slots_ = 0ULL;
+    ntt_slot_elems_ = 0ULL;
+    work_cap_limbs_ = 0ULL;
+    pin_cap_limbs_ = 0ULL;
+    max_chunks_ = 0ULL;
+    gp_cap_chunks_ = 0ULL;
+    max_op_limbs_ = 0ULL;
+    max_out_limbs_ = 0ULL;
+    max_nfft_ = 0ULL;
+    initialized_ = false;
+}
+
+void FullVramC0Executor::init(VRAMTier tier, uint64_t max_n, cudaStream_t stream) {
+    const uint64_t l_half = std::max<uint64_t>(64ULL, limbs_for_fib(max_n / 2ULL + (max_n & 1ULL)) + 16ULL);
+    init_for_limbs(tier, l_half, stream);
+}
+
+void FullVramC0Executor::init_for_limbs(VRAMTier tier, uint64_t max_op_limbs, cudaStream_t stream) {
+    if (tier != VRAMTier::C0Direct && tier != VRAMTier::C0Kara &&
+        tier != VRAMTier::Ci2Buf && tier != VRAMTier::CiPlus) {
+        throw FullVramC0AbortError(4, std::string("FullVramC0Executor does not handle tier ") +
+                                          vram_tier_name(tier));
+    }
+    destroy();
+
+    tier_ = tier;
+    max_op_limbs_ = std::max<uint64_t>(64ULL, max_op_limbs);
+    max_out_limbs_ = 2ULL * max_op_limbs_ + 64ULL;
+
+    if (tier_ == VRAMTier::C0Kara) {
+        const uint64_t split = (max_op_limbs_ + 1ULL) / 2ULL;
+        const uint64_t min_kara = std::max<uint64_t>(1024ULL, 2ULL * (split + 4ULL) + 8ULL);
+        max_nfft_ = next_5smooth(min_kara);
+        // Reserve 5 half-size slots (r0, r1, r2 + 2 scratch/half-product slots).
+        num_ntt_slots_ = 5ULL;
+    } else {
+        const uint64_t min_direct = std::max<uint64_t>(1024ULL, max_out_limbs_);
+        max_nfft_ = next_5smooth(min_direct);
+        if (tier_ == VRAMTier::C0Direct) {
+            // 3x prime buffers + 1 mul scratch slot so full_mul stays 100% in VRAM.
+            num_ntt_slots_ = 4ULL;
+        } else if (tier_ == VRAMTier::Ci2Buf) {
+            num_ntt_slots_ = 2ULL;
+        } else {
+            num_ntt_slots_ = 1ULL;
+        }
+    }
+    ntt_slot_elems_ = max_nfft_;
+    work_cap_limbs_ = std::max<uint64_t>(max_nfft_, max_out_limbs_ + 32ULL);
+
+    if (stream != nullptr) {
+        stream_comp_ = stream;
+        ck_c0(cudaStreamCreateWithFlags(&stream_dma_, cudaStreamNonBlocking),
+              "create stream_dma");
+        owns_streams_ = false;
+    } else {
+        ck_c0(cudaStreamCreateWithFlags(&stream_comp_, cudaStreamNonBlocking),
+              "create stream_comp");
+        ck_c0(cudaStreamCreateWithFlags(&stream_dma_, cudaStreamNonBlocking),
+              "create stream_dma");
+        owns_streams_ = true;
+    }
+
+    for (size_t i = 0ULL; i < num_ntt_slots_; ++i) {
+        ck_c0(cudaMalloc(&d_ntt_[i], static_cast<size_t>(ntt_slot_elems_ * sizeof(uint64_t))),
+              "cudaMalloc d_ntt slot");
+    }
+    // 6 work slots: d_a, d_c, d_sa, d_sc, d_tmp, d_dag_aux
+    for (size_t i = 0ULL; i < 6ULL; ++i) {
+        ck_c0(cudaMalloc(&d_work_[i], static_cast<size_t>(work_cap_limbs_ * sizeof(uint64_t))),
+              "cudaMalloc d_work");
+    }
+    if (tier_ == VRAMTier::Ci2Buf || tier_ == VRAMTier::CiPlus) {
+        pin_cap_limbs_ = work_cap_limbs_;
+        for (size_t i = 0ULL; i < 3ULL; ++i) {
+            ck_c0(cudaHostAlloc(&h_pin_r_[i],
+                                static_cast<size_t>(pin_cap_limbs_ * sizeof(uint64_t)),
+                                cudaHostAllocDefault),
+                  "cudaHostAlloc h_pin_r");
+        }
+    }
+
+    ck_c0(cudaMalloc(&d_tail_flag_, 4ULL * sizeof(uint64_t)), "cudaMalloc d_tail_flag");
+
+    const uint64_t init_chunks = (work_cap_limbs_ + kBlockElems - 1ULL) / kBlockElems;
+    ensure_gp_capacity(init_chunks);
+
+    ctx_.configure(max_nfft_, stream_comp_);
+    ck_c0(cudaStreamSynchronize(stream_comp_), "init sync");
+    initialized_ = true;
+}
+
+void FullVramC0Executor::ensure_gp_capacity(uint64_t num_chunks) {
+    const uint64_t need = std::max<uint64_t>(256ULL, num_chunks);
+    if (need <= gp_cap_chunks_) {
+        return;
+    }
+    if (d_carries_ != nullptr) {
+        cudaFree(d_carries_);
+        d_carries_ = nullptr;
+    }
+    for (int lvl = 0; lvl < 4; ++lvl) {
+        if (d_gp_g_[lvl] != nullptr) {
+            cudaFree(d_gp_g_[lvl]);
+            d_gp_g_[lvl] = nullptr;
+        }
+        if (d_gp_p_[lvl] != nullptr) {
+            cudaFree(d_gp_p_[lvl]);
+            d_gp_p_[lvl] = nullptr;
+        }
+        if (d_gp_cin_[lvl] != nullptr) {
+            cudaFree(d_gp_cin_[lvl]);
+            d_gp_cin_[lvl] = nullptr;
+        }
+    }
+
+    ck_c0(cudaMalloc(&d_carries_, static_cast<size_t>(need * sizeof(Carry192))),
+          "cudaMalloc d_carries");
+    uint64_t sz = need;
+    for (int lvl = 0; lvl < 4; ++lvl) {
+        ck_c0(cudaMalloc(&d_gp_g_[lvl], static_cast<size_t>(sz)), "cudaMalloc d_gp_g");
+        ck_c0(cudaMalloc(&d_gp_p_[lvl], static_cast<size_t>(sz)), "cudaMalloc d_gp_p");
+        ck_c0(cudaMalloc(&d_gp_cin_[lvl], static_cast<size_t>(sz)), "cudaMalloc d_gp_cin");
+        sz = std::max<uint64_t>(1ULL, (sz + kBlockElems - 1ULL) / kBlockElems);
+    }
+    max_chunks_ = need;
+    gp_cap_chunks_ = need;
+}
+
+void FullVramC0Executor::garner_carry_2pass_gpu(const uint64_t* d_r0, const uint64_t* d_r1,
+                                                const uint64_t* d_r2, uint64_t out_len,
+                                                uint64_t* d_out, cudaStream_t stream) {
+    if (out_len == 0ULL) {
+        return;
+    }
+    const uint64_t num_chunks = (out_len + kBlockElems - 1ULL) / kBlockElems;
+    ensure_gp_capacity(num_chunks);
+
+    k_garner_pass1<<<static_cast<uint32_t>(num_chunks), kBlockElems, 0, stream>>>(
+        d_r0, d_r1, d_r2, out_len, d_out, d_carries_);
+    ck_c0(cudaGetLastError(), "k_garner_pass1");
+
+    if (num_chunks <= 1ULL) {
+        return;
+    }
+
+    k_garner_pass2<<<static_cast<uint32_t>(num_chunks), kBlockElems, 0, stream>>>(
+        d_out, out_len, d_carries_, d_gp_g_[0], d_gp_p_[0]);
+    ck_c0(cudaGetLastError(), "k_garner_pass2");
+
+    // Hierarchical (G, P) prefix scan over chunks (<= 4 levels handles > 4 billion chunks).
+    std::array<uint64_t, 4> counts{};
+    int levels = 0;
+    uint64_t cur = num_chunks;
+    while (levels < 4) {
+        counts[levels] = cur;
+        const uint64_t next = (cur + kBlockElems - 1ULL) / kBlockElems;
+        if (next <= 1ULL || levels == 3) {
+            k_gp_scan_blocks<<<static_cast<uint32_t>(next), kBlockElems, 0, stream>>>(
+                d_gp_g_[levels], d_gp_p_[levels], cur, d_gp_cin_[levels], nullptr, nullptr);
+            ck_c0(cudaGetLastError(), "k_gp_scan_blocks top");
+            ++levels;
+            break;
+        }
+        k_gp_scan_blocks<<<static_cast<uint32_t>(next), kBlockElems, 0, stream>>>(
+            d_gp_g_[levels], d_gp_p_[levels], cur, d_gp_cin_[levels], d_gp_g_[levels + 1],
+            d_gp_p_[levels + 1]);
+        ck_c0(cudaGetLastError(), "k_gp_scan_blocks level");
+        cur = next;
+        ++levels;
+    }
+    for (int lvl = levels - 2; lvl >= 0; --lvl) {
+        const uint64_t blks = (counts[lvl] + kBlockElems - 1ULL) / kBlockElems;
+        k_gp_apply_parent_cin<<<static_cast<uint32_t>(blks), kBlockElems, 0, stream>>>(
+            d_gp_p_[lvl], d_gp_cin_[lvl + 1], counts[lvl], d_gp_cin_[lvl]);
+        ck_c0(cudaGetLastError(), "k_gp_apply_parent_cin");
+    }
+
+    k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(num_chunks), kBlockElems, 0, stream>>>(
+        d_out, out_len, d_gp_cin_[0]);
+    ck_c0(cudaGetLastError(), "k_apply_1bit_to_chunks garner");
+}
+
+namespace {
+
+void run_gp_scan_inplace_gpu(uint8_t** d_g, uint8_t** d_p, uint8_t** d_cin, uint64_t num_chunks,
+                             cudaStream_t stream) {
+    std::array<uint64_t, 4> counts{};
+    int levels = 0;
+    uint64_t cur = num_chunks;
+    while (levels < 4) {
+        counts[levels] = cur;
+        const uint64_t next = (cur + kBlockElems - 1ULL) / kBlockElems;
+        if (next <= 1ULL || levels == 3) {
+            k_gp_scan_blocks<<<static_cast<uint32_t>(next), kBlockElems, 0, stream>>>(
+                d_g[levels], d_p[levels], cur, d_cin[levels], nullptr, nullptr);
+            ck_c0(cudaGetLastError(), "k_gp_scan_blocks inplace top");
+            ++levels;
+            break;
+        }
+        k_gp_scan_blocks<<<static_cast<uint32_t>(next), kBlockElems, 0, stream>>>(
+            d_g[levels], d_p[levels], cur, d_cin[levels], d_g[levels + 1], d_p[levels + 1]);
+        ck_c0(cudaGetLastError(), "k_gp_scan_blocks inplace");
+        cur = next;
+        ++levels;
+    }
+    for (int lvl = levels - 2; lvl >= 0; --lvl) {
+        const uint64_t blks = (counts[lvl] + kBlockElems - 1ULL) / kBlockElems;
+        k_gp_apply_parent_cin<<<static_cast<uint32_t>(blks), kBlockElems, 0, stream>>>(
+            d_p[lvl], d_cin[lvl + 1], counts[lvl], d_cin[lvl]);
+        ck_c0(cudaGetLastError(), "k_gp_apply_parent_cin inplace");
+    }
+}
+
+} // namespace
+
+void FullVramC0Executor::square_or_mul_direct_gpu(const uint64_t* d_a, uint64_t la,
+                                                  const uint64_t* d_b, uint64_t lb, bool is_square,
+                                                  uint64_t* d_out, uint64_t& out_limbs,
+                                                  bool inject_tail_fault, cudaStream_t stream) {
+    const uint64_t eff_lb = is_square ? la : lb;
+    if (la == 0ULL || eff_lb == 0ULL) {
+        out_limbs = 0ULL;
+        last_tail_zero_ok_ = true;
+        return;
+    }
+    const uint64_t prod_bound = la + eff_lb;
+    const uint64_t nfft = next_5smooth(std::max<uint64_t>(1024ULL, prod_bound + 2ULL));
+    if (nfft > ntt_slot_elems_) {
+        throw FullVramC0AbortError(4, "C(0-direct) product length exceeds configured VRAM slot");
+    }
+    ctx_.configure(nfft, stream);
+
+    const uint64_t tail_start = std::min<uint64_t>(nfft, prod_bound);
+    bool all_tails_zero = true;
+    for (int j = 0; j < 3; ++j) {
+        if (is_square) {
+            ctx_.full_square(j, d_a, la, d_ntt_[j], stream);
+        } else {
+            ctx_.full_mul(j, d_a, la, d_b, eff_lb, d_ntt_[j], d_ntt_[3], stream);
+        }
+        if (j == 0 && inject_tail_fault && tail_start < nfft) {
+            k_inject_tail_fault_word<<<1, 1, 0, stream>>>(d_ntt_[j], tail_start);
+            ck_c0(cudaGetLastError(), "k_inject_tail_fault_word");
+        }
+        if (tail_start < nfft) {
+            if (!ctx_.check_tail_zero(d_ntt_[j], tail_start, nfft, stream)) {
+                all_tails_zero = false;
+            }
+        }
+    }
+    last_tail_zero_ok_ = all_tails_zero;
+    if (!all_tails_zero) {
+        throw FullVramC0AbortError(3, "verification failed: k_check_tail_zero in C(0-direct)");
+    }
+
+    const uint64_t rec_len = std::min<uint64_t>(work_cap_limbs_, std::min<uint64_t>(nfft, prod_bound + 2ULL));
+    garner_carry_2pass_gpu(d_ntt_[0], d_ntt_[1], d_ntt_[2], rec_len, d_out, stream);
+    out_limbs = gpu_trim_len(d_out, rec_len, d_tail_flag_, stream);
+}
+
+void FullVramC0Executor::square_or_mul_kara_gpu(const uint64_t* d_a, uint64_t la,
+                                                const uint64_t* d_b, uint64_t lb, bool is_square,
+                                                uint64_t* d_out, uint64_t& out_limbs,
+                                                bool inject_tail_fault, cudaStream_t stream) {
+    const uint64_t eff_lb = is_square ? la : lb;
+    if (la == 0ULL || eff_lb == 0ULL) {
+        out_limbs = 0ULL;
+        last_tail_zero_ok_ = true;
+        return;
+    }
+
+    // Sub-block helper executing one half-size 3-prime NTT + GPU Garner purely inside VRAM.
+    auto eval_small_mul_vram = [&](const uint64_t* da, uint64_t nla, const uint64_t* db,
+                                   uint64_t nlb, bool sq, uint64_t* d_dst, bool inj_fault) -> uint64_t {
+        if (nla == 0ULL || (!sq && nlb == 0ULL)) {
+            return 0ULL;
+        }
+        const uint64_t eb = sq ? nla : nlb;
+        const uint64_t pbound = nla + eb;
+        const uint64_t nfft = next_5smooth(std::max<uint64_t>(1024ULL, pbound + 2ULL));
+        if (nfft > ntt_slot_elems_) {
+            throw FullVramC0AbortError(4, "C(0-kara) subproduct length exceeds half-NTT VRAM slot");
+        }
+        ctx_.configure(nfft, stream);
+        const uint64_t tstart = std::min<uint64_t>(nfft, pbound);
+        for (int j = 0; j < 3; ++j) {
+            if (sq) {
+                ctx_.full_square(j, da, nla, d_ntt_[j], stream);
+            } else {
+                // d_ntt_[4] acts as transient B spectrum slot so d_ntt_[0..2] keep r0,r1,r2 intact.
+                ctx_.full_mul(j, da, nla, db, eb, d_ntt_[j], d_ntt_[4], stream);
+            }
+            if (j == 0 && inj_fault && tstart < nfft) {
+                k_inject_tail_fault_word<<<1, 1, 0, stream>>>(d_ntt_[j], tstart);
+                ck_c0(cudaGetLastError(), "k_inject_tail_fault_word kara");
+            }
+            if (tstart < nfft && !ctx_.check_tail_zero(d_ntt_[j], tstart, nfft, stream)) {
+                last_tail_zero_ok_ = false;
+                throw FullVramC0AbortError(3, "verification failed: k_check_tail_zero in C(0-kara)");
+            }
+        }
+        const uint64_t rlen = std::min<uint64_t>(work_cap_limbs_, std::min<uint64_t>(nfft, pbound + 2ULL));
+        garner_carry_2pass_gpu(d_ntt_[0], d_ntt_[1], d_ntt_[2], rlen, d_dst, stream);
+        return gpu_trim_len(d_dst, rlen, d_tail_flag_, stream);
+    };
+
+    const uint64_t max_l = std::max(la, eff_lb);
+    if (max_l <= 256ULL || (max_l * 2ULL + 8ULL) <= ntt_slot_elems_) {
+        // Fits inside a single half-size NTT slot directly without splitting!
+        out_limbs = eval_small_mul_vram(d_a, la, d_b, eff_lb, is_square, d_out, inject_tail_fault);
+        last_tail_zero_ok_ = true;
+        return;
+    }
+
+    const uint64_t split = (max_l + 1ULL) / 2ULL;
+    const uint64_t la0 = std::min(la, split);
+    const uint64_t la1 = (la > split) ? (la - split) : 0ULL;
+    const uint64_t lb0 = std::min(eff_lb, split);
+    const uint64_t lb1 = (eff_lb > split) ? (eff_lb - split) : 0ULL;
+
+    // Helper lambdas reusing our GPU (G, P) prefix scan on arbitrary device slices.
+    auto gpu_add = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                       uint64_t y_off, uint64_t* dst, uint64_t cap) -> uint64_t {
+        const uint64_t n = std::min<uint64_t>(cap, std::max<uint64_t>(nx, ny + y_off) + 1ULL);
+        if (n == 0ULL) {
+            return 0ULL;
+        }
+        const uint64_t chunks = (n + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_add_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream>>>(
+            x, nx, y, ny, y_off, n, dst, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "k_add_limbs_pass1 kara");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, stream);
+            k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream>>>(
+                dst, n, d_gp_cin_[0]);
+            ck_c0(cudaGetLastError(), "k_apply_1bit add kara");
+        }
+        return gpu_trim_len(dst, n, d_tail_flag_, stream);
+    };
+
+    auto gpu_sub = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                       uint64_t* dst, uint64_t cap) -> uint64_t {
+        const uint64_t n = std::min(cap, std::max(nx, ny));
+        if (n == 0ULL) {
+            return 0ULL;
+        }
+        const uint64_t chunks = (n + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_sub_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream>>>(
+            x, nx, y, ny, n, dst, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "k_sub_limbs_pass1 kara");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, stream);
+            k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream>>>(
+                dst, n, d_gp_cin_[0]);
+            ck_c0(cudaGetLastError(), "k_apply_1bit sub kara");
+        }
+        return gpu_trim_len(dst, n, d_tail_flag_, stream);
+    };
+
+    // Use d_ntt_[3] for P0 and d_work_[5] as mid/sum scratch (never collides with caller d_a/d_c/d_sa/d_sc/d_tmp!).
+    // Note: if d_work_[5] is already held as d_out, assemble directly via d_ntt_[3] / d_ntt_[4].
+    uint64_t* d_p0 = d_ntt_[3];
+    uint64_t* d_p2_buf = d_ntt_[4]; // note: for is_square, eval_small_mul_vram doesn't touch d_ntt_[4]!
+    // Wait: for !is_square, eval_small_mul_vram touches d_ntt_[4], so keep P0 in d_ntt_[3] (up to ntt_slot_elems_),
+    // write P1 into d_out at offset 0 temporarily or copy P1 into d_out[2*split..], and use P2 directly in d_out[0..]!
+    const uint64_t np0 = eval_small_mul_vram(d_a, la0, d_b, lb0, is_square, d_p0, inject_tail_fault);
+    // Compute P1 into d_out (at offset 0 temporarily; product length <= 2*split).
+    const uint64_t* da1 = (la1 > 0ULL) ? (d_a + split) : d_a;
+    const uint64_t* db1 = (!is_square && lb1 > 0ULL) ? (d_b + split) : d_b;
+    const uint64_t np1 =
+        (la1 == 0ULL || (!is_square && lb1 == 0ULL))
+            ? 0ULL
+            : eval_small_mul_vram(da1, la1, db1, lb1, is_square, d_out, false);
+
+    // Build S_a = A0 + A1 in d_p2_buf (temporary before squaring), S_b = B0 + B1 in d_work_[5] (if !is_square).
+    // Wait: what if d_out == d_work_[5]? For FullVramC0Executor, caller never aliases d_work_[5] with d_out!
+    // Still, guard by allocating/using a safe staging check: d_out is caller-supplied (d_sa, d_sc, d_tmp, d_dag_aux).
+    // Even cleaner: copy P1 from d_out[0..np1) into d_out[2*split..), then zero d_out[0..2*split), copy P0 into d_out[0..np0)!
+    // Wait: P1 could overlap if np1 > 2*split? Impossible: la1 <= max_l - split <= split, so np1 <= 2*split ALWAYS!
+    if (np1 > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_out + 2ULL * split, d_out, static_cast<size_t>(np1 * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToDevice, stream),
+              "copy P1 high");
+    }
+    const uint64_t p1_top = 2ULL * split + np1;
+    if (p1_top < work_cap_limbs_) {
+        ck_c0(cudaMemsetAsync(d_out + p1_top, 0,
+                              static_cast<size_t>((work_cap_limbs_ - p1_top) * sizeof(uint64_t)), stream),
+              "zero d_out tail");
+    }
+    ck_c0(cudaMemsetAsync(d_out, 0, static_cast<size_t>(2ULL * split * sizeof(uint64_t)), stream),
+          "zero d_out low");
+    if (np0 > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_out, d_p0, static_cast<size_t>(np0 * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToDevice, stream),
+              "copy P0 low");
+    }
+    const uint64_t total_base_len = std::max(np0, p1_top);
+
+    // Now d_p0 is still in d_ntt_[3], P1 is safely at d_out[2*split..].
+    // Store S_a in d_ntt_[0..split+1) and copy to d_work_[5] (Wait: can't touch d_out; if d_work_[5] aliases d_out we avoid d_work_[5]!).
+    // Wait: where can P2 live while S_a/S_b are fed to eval_small_mul_vram?
+    // Inside d_p2_buf = d_ntt_[4] ONLY if eval_small_mul_vram outputs to a buffer NOT overwritten by mul!
+    // Look: inside eval_small_mul_vram, for prime j=2, d_ntt_[0..2] store r0,r1,r2; d_ntt_[3] has P0; d_work_[5] is free UNLESS d_out == d_work_[5].
+    // So just allocate/keep d_sa, d_sc, d_tmp as d_work_[0..4] and keep d_work_[5] EXCLUSIVE for internal Kara scratch!
+    uint64_t* d_kara_scratch = d_work_[5];
+    const uint64_t nsa = gpu_add(d_a, la0, da1, la1, 0ULL, d_kara_scratch, work_cap_limbs_);
+    uint64_t np2 = 0ULL;
+    if (is_square) {
+        np2 = eval_small_mul_vram(d_kara_scratch, nsa, nullptr, 0ULL, true, d_p2_buf, false);
+    } else {
+        // Store S_b in d_ntt_[0] BEFORE NTT overwrites d_ntt_[0]? No, NTT(j=0) reads d_b BEFORE overwriting d_ntt_[0]?
+        // No! Wait: in full_mul(j=0), d_ntt_[4] reads d_b while d_ntt_[0] reads d_a! So if S_a is in d_kara_scratch
+        // and S_b is in d_ntt_[4] (temporary for prime 0?), wait: prime 0 full_mul OVERWRITES d_ntt_[4] for B's spectrum!!
+        // Solution: store S_a at d_kara_scratch[0..split+2) and S_b at d_kara_scratch[split+4 .. 2*split+6)!
+        // Their sizes <= split+2 each -> total <= 2*split+6 <= max_op_limbs_ + 6 <= work_cap_limbs_! ZERO aliasing!
+        uint64_t* d_sb = d_kara_scratch + (split + 4ULL);
+        const uint64_t nsb = gpu_add(d_b, lb0, db1, lb1, 0ULL, d_sb, work_cap_limbs_ - (split + 4ULL));
+        np2 = eval_small_mul_vram(d_kara_scratch, nsa, d_sb, nsb, false, d_kara_scratch, false);
+        // Copy np2 result to d_p2_buf? Actually keep P2 right in d_kara_scratch!
+        d_p2_buf = d_kara_scratch;
+    }
+
+    // Now subtract P0 (in d_p0 = d_ntt_[3]) and P1 (in d_out + 2*split) from P2 (in d_p2_buf):
+    // Use d_ntt_[0] as temp for mid = (P2 - P0) - P1!
+    uint64_t* d_mid = d_ntt_[0];
+    uint64_t* d_mid2 = d_ntt_[1];
+    const uint64_t nmid1 = gpu_sub(d_p2_buf, np2, d_p0, np0, d_mid, ntt_slot_elems_);
+    const uint64_t nmid = gpu_sub(d_mid, nmid1, d_out + 2ULL * split, np1, d_mid2, ntt_slot_elems_);
+
+    // Add (d_mid2 << split*64) into d_out in-place:
+    const uint64_t final_bound = std::min<uint64_t>(work_cap_limbs_, std::max(total_base_len, split + nmid) + 2ULL);
+    out_limbs = gpu_add(d_out, total_base_len, d_mid2, nmid, split, d_out, final_bound);
+    last_tail_zero_ok_ = true;
+}
+
+void FullVramC0Executor::square_or_mul_staged_gpu(const uint64_t* d_a, uint64_t la,
+                                                  const uint64_t* d_b, uint64_t lb, bool is_square,
+                                                  uint64_t* d_out, uint64_t& out_limbs,
+                                                  bool inject_tail_fault, cudaStream_t stream) {
+    const uint64_t eff_lb = is_square ? la : lb;
+    if (la == 0ULL || eff_lb == 0ULL) {
+        out_limbs = 0ULL;
+        last_tail_zero_ok_ = true;
+        return;
+    }
+    const uint64_t prod_bound = la + eff_lb;
+    const uint64_t nfft = next_5smooth(std::max<uint64_t>(1024ULL, prod_bound + 2ULL));
+    if (nfft > ntt_slot_elems_) {
+        throw FullVramC0AbortError(4, "staged tier product length exceeds NTT slot capacity");
+    }
+    ctx_.configure(nfft, stream);
+
+    const uint64_t rec_len = std::min<uint64_t>(pin_cap_limbs_, std::min<uint64_t>(nfft, prod_bound + 2ULL));
+    const uint64_t tail_start = std::min<uint64_t>(nfft, prod_bound);
+    const size_t copy_bytes = static_cast<size_t>(rec_len * sizeof(uint64_t));
+
+    // For mul (!is_square), stage B once on host or use 2nd slot if Ci2Buf;
+    // keep d_a / d_b resident on GPU so zero repeated H2D of operands occurs!
+    cudaEvent_t ev_comp{};
+    ck_c0(cudaEventCreateWithFlags(&ev_comp, cudaEventDisableTiming), "create ev_comp");
+
+    uint64_t* d_b_tmp = nullptr;
+    if (!is_square) {
+        // Temporary B spectrum slot when Ci2Buf uses slot 1 or allocate transient scratch if CiPlus.
+        d_b_tmp = (tier_ == VRAMTier::Ci2Buf) ? d_ntt_[1] : nullptr;
+        if (d_b_tmp == nullptr) {
+            ck_c0(cudaMalloc(&d_b_tmp, static_cast<size_t>(nfft * sizeof(uint64_t))),
+                  "cudaMalloc d_b_tmp staged");
+        }
+    }
+
+    for (int j = 0; j < 3; ++j) {
+        const size_t slot = (tier_ == VRAMTier::Ci2Buf && is_square) ? static_cast<size_t>(j & 1) : 0ULL;
+        if (tier_ == VRAMTier::Ci2Buf && is_square && j >= 2) {
+            // Ensure slot 0 D2H completed before overwriting d_ntt_[0].
+            ck_c0(cudaStreamSynchronize(stream_dma_), "sync stream_dma");
+        }
+        if (is_square) {
+            ctx_.full_square(j, d_a, la, d_ntt_[slot], stream);
+        } else {
+            ctx_.full_mul(j, d_a, la, d_b, eff_lb, d_ntt_[slot], d_b_tmp, stream);
+        }
+        if (j == 0 && inject_tail_fault && tail_start < nfft) {
+            k_inject_tail_fault_word<<<1, 1, 0, stream>>>(d_ntt_[slot], tail_start);
+            ck_c0(cudaGetLastError(), "k_inject_tail_fault_word staged");
+        }
+        if (tail_start < nfft && !ctx_.check_tail_zero(d_ntt_[slot], tail_start, nfft, stream)) {
+            if (!is_square && tier_ == VRAMTier::CiPlus && d_b_tmp != nullptr) {
+                cudaFree(d_b_tmp);
+            }
+            cudaEventDestroy(ev_comp);
+            last_tail_zero_ok_ = false;
+            throw FullVramC0AbortError(3, "verification failed: k_check_tail_zero in staged tier");
+        }
+
+        ck_c0(cudaEventRecord(ev_comp, stream), "record ev_comp");
+        ck_c0(cudaStreamWaitEvent(stream_dma_, ev_comp, 0U), "wait ev_comp");
+        ck_c0(cudaMemcpyAsync(h_pin_r_[j], d_ntt_[slot], copy_bytes, cudaMemcpyDeviceToHost,
+                              stream_dma_),
+              "D2H residue staged");
+        if (tier_ == VRAMTier::CiPlus || !is_square) {
+            ck_c0(cudaStreamSynchronize(stream_dma_), "sync D2H staged");
+        }
+    }
+    ck_c0(cudaStreamSynchronize(stream_dma_), "drain D2H staged");
+    cudaEventDestroy(ev_comp);
+    if (!is_square && tier_ == VRAMTier::CiPlus && d_b_tmp != nullptr) {
+        cudaFree(d_b_tmp);
+    }
+
+    last_tail_zero_ok_ = true;
+    std::vector<uint64_t> h_out(static_cast<size_t>(rec_len), 0ULL);
+    uint64_t trimmed = 0ULL;
+    garner_reconstruct_host_64(h_pin_r_[0], h_pin_r_[1], h_pin_r_[2], rec_len, h_out.data(),
+                               trimmed);
+    out_limbs = trimmed;
+    if (d_out != nullptr && trimmed > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_out, h_out.data(), static_cast<size_t>(trimmed * sizeof(uint64_t)),
+                              cudaMemcpyHostToDevice, stream),
+              "H2D reconstructed staged");
+        ck_c0(cudaStreamSynchronize(stream), "sync H2D staged");
+    }
+}
+
+void FullVramC0Executor::square_device(const uint64_t* d_in, uint64_t l_in, uint64_t* d_out,
+                                       uint64_t& out_limbs, bool inject_tail_fault,
+                                       cudaStream_t stream) {
+    if (!initialized_) {
+        throw FullVramC0AbortError(4, "FullVramC0Executor::square_device called before init");
+    }
+    cudaStream_t s = (stream != nullptr) ? stream : stream_comp_;
+    if (tier_ == VRAMTier::C0Direct) {
+        square_or_mul_direct_gpu(d_in, l_in, nullptr, 0ULL, true, d_out, out_limbs,
+                                 inject_tail_fault, s);
+    } else if (tier_ == VRAMTier::C0Kara) {
+        square_or_mul_kara_gpu(d_in, l_in, nullptr, 0ULL, true, d_out, out_limbs,
+                               inject_tail_fault, s);
+    } else {
+        square_or_mul_staged_gpu(d_in, l_in, nullptr, 0ULL, true, d_out, out_limbs,
+                                 inject_tail_fault, s);
+    }
+}
+
+void FullVramC0Executor::mul_device(const uint64_t* d_a, uint64_t la, const uint64_t* d_b,
+                                    uint64_t lb, uint64_t* d_out, uint64_t& out_limbs,
+                                    bool inject_tail_fault, cudaStream_t stream) {
+    if (!initialized_) {
+        throw FullVramC0AbortError(4, "FullVramC0Executor::mul_device called before init");
+    }
+    cudaStream_t s = (stream != nullptr) ? stream : stream_comp_;
+    if (tier_ == VRAMTier::C0Direct) {
+        square_or_mul_direct_gpu(d_a, la, d_b, lb, false, d_out, out_limbs, inject_tail_fault, s);
+    } else if (tier_ == VRAMTier::C0Kara) {
+        square_or_mul_kara_gpu(d_a, la, d_b, lb, false, d_out, out_limbs, inject_tail_fault, s);
+    } else {
+        square_or_mul_staged_gpu(d_a, la, d_b, lb, false, d_out, out_limbs, inject_tail_fault, s);
+    }
+}
+
+void FullVramC0Executor::square_host(const uint64_t* a, size_t la, std::vector<uint64_t>& out,
+                                     bool inject_tail_fault) {
+    out.clear();
+    if (la == 0ULL) {
+        last_tail_zero_ok_ = true;
+        return;
+    }
+    const uint64_t req_op = static_cast<uint64_t>(la);
+    if (!initialized_ || req_op > max_op_limbs_) {
+        init_for_limbs(tier_, req_op);
+    }
+    ck_c0(cudaMemcpyAsync(d_work_[0], a, la * sizeof(uint64_t), cudaMemcpyHostToDevice, stream_comp_),
+          "H2D square_host");
+    uint64_t out_l = 0ULL;
+    square_device(d_work_[0], req_op, d_work_[2], out_l, inject_tail_fault, stream_comp_);
+    out.resize(static_cast<size_t>(out_l));
+    if (out_l > 0ULL) {
+        ck_c0(cudaMemcpyAsync(out.data(), d_work_[2],
+                              static_cast<size_t>(out_l * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H square_host");
+    }
+    ck_c0(cudaStreamSynchronize(stream_comp_), "sync square_host");
+}
+
+void FullVramC0Executor::mul_host(const uint64_t* a, size_t la, const uint64_t* b, size_t lb,
+                                  std::vector<uint64_t>& out, bool inject_tail_fault) {
+    out.clear();
+    if (la == 0ULL || lb == 0ULL) {
+        last_tail_zero_ok_ = true;
+        return;
+    }
+    const uint64_t req_op = std::max<uint64_t>(static_cast<uint64_t>(la), static_cast<uint64_t>(lb));
+    if (!initialized_ || req_op > max_op_limbs_) {
+        init_for_limbs(tier_, req_op);
+    }
+    ck_c0(cudaMemcpyAsync(d_work_[0], a, la * sizeof(uint64_t), cudaMemcpyHostToDevice, stream_comp_),
+          "H2D mul_host a");
+    ck_c0(cudaMemcpyAsync(d_work_[1], b, lb * sizeof(uint64_t), cudaMemcpyHostToDevice, stream_comp_),
+          "H2D mul_host b");
+    uint64_t out_l = 0ULL;
+    mul_device(d_work_[0], static_cast<uint64_t>(la), d_work_[1], static_cast<uint64_t>(lb),
+               d_work_[2], out_l, inject_tail_fault, stream_comp_);
+    out.resize(static_cast<size_t>(out_l));
+    if (out_l > 0ULL) {
+        ck_c0(cudaMemcpyAsync(out.data(), d_work_[2],
+                              static_cast<size_t>(out_l * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H mul_host");
+    }
+    ck_c0(cudaStreamSynchronize(stream_comp_), "sync mul_host");
+}
+
+C0FibResult FullVramC0Executor::compute_fibonacci(uint64_t n, const std::string& fault) {
+    C0FibResult res{};
+    if (n <= 93ULL) {
+        fib::common::FibCalcResult sm = fib::common::compute_fibonacci_takahashi(n, 1ULL);
+        res.fn.assign(sm.fn.begin(), sm.fn.end());
+        res.fnm1.assign(sm.fnm1.begin(), sm.fnm1.end());
+        res.bitlen = sm.bitlen;
+        res.step_check_ok = sm.step_check_ok;
+        res.tail_zero_ok = sm.tail_zero_ok;
+        res.step_op = sm.step_op;
+        return res;
+    }
+
+    const fib::common::PrefixSplit ps = fib::common::advance_uint64_prefix_split(n);
+    const fib::common::U64FibPair init_pair = fib::common::fib_pair_u64_strict(ps.prefix);
+    const uint64_t req_op = std::max<uint64_t>(64ULL, limbs_for_fib(n / 2ULL + (n & 1ULL)) + 16ULL);
+    if (!initialized_ || req_op > max_op_limbs_) {
+        init_for_limbs(tier_, req_op);
+    }
+
+    // Small-limb CPU prefix up to GPU threshold (< 256 limbs -> tiny fast host warm-up, then
+    // 100% resident in GPU VRAM for every subsequent doubling step with 0 PCIe inter-steps!).
+    constexpr size_t kGpuCutoffLimbs = 64ULL;
+    std::vector<uint64_t> ha{init_pair.fk};
+    std::vector<uint64_t> hc{init_pair.fk1};
+    uint64_t na = (init_pair.fk == 0ULL) ? 0ULL : 1ULL;
+    uint64_t nc = (init_pair.fk1 == 0ULL) ? 0ULL : 1ULL;
+    uint64_t k_cur = ps.prefix;
+    uint32_t s = ps.remaining_bits;
+
+    fib::common::BumpArena small_arena(fib::common::recommended_arena_words(kGpuCutoffLimbs + 128ULL));
+    bool gpu_loaded = false;
+    uint64_t* d_a = d_work_[0];
+    uint64_t* d_c = d_work_[1];
+    uint64_t* d_sa = d_work_[2];
+    uint64_t* d_sc = d_work_[3];
+    uint64_t* d_tmp = d_work_[4];
+
+    // Local GPU vector helpers reusing d_gp_*.
+    auto gpu_add = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                       uint64_t y_off, uint64_t* dst, uint64_t cap) -> uint64_t {
+        const uint64_t len = std::min<uint64_t>(cap, std::max<uint64_t>(nx, ny + y_off) + 1ULL);
+        if (len == 0ULL) {
+            return 0ULL;
+        }
+        const uint64_t chunks = (len + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_add_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+            x, nx, y, ny, y_off, len, dst, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "k_add_limbs_pass1 fib");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, stream_comp_);
+            k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+                dst, len, d_gp_cin_[0]);
+            ck_c0(cudaGetLastError(), "k_apply_1bit add fib");
+        }
+        return gpu_trim_len(dst, len, d_tail_flag_, stream_comp_);
+    };
+
+    auto gpu_sub = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                       uint64_t* dst, uint64_t cap) -> uint64_t {
+        const uint64_t len = std::min(cap, std::max(nx, ny));
+        if (len == 0ULL) {
+            return 0ULL;
+        }
+        const uint64_t chunks = (len + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_sub_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+            x, nx, y, ny, len, dst, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "k_sub_limbs_pass1 fib");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, stream_comp_);
+            k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+                dst, len, d_gp_cin_[0]);
+            ck_c0(cudaGetLastError(), "k_apply_1bit sub fib");
+        }
+        return gpu_trim_len(dst, len, d_tail_flag_, stream_comp_);
+    };
+
+    auto gpu_add_or_sub_const0 = [&](uint64_t* dst, uint64_t len, uint64_t delta,
+                                     bool is_sub) -> uint64_t {
+        const uint64_t n_op = is_sub ? len : std::min<uint64_t>(work_cap_limbs_, len + 1ULL);
+        if (n_op == 0ULL) {
+            return 0ULL;
+        }
+        if (!is_sub && len < n_op) {
+            ck_c0(cudaMemsetAsync(dst + len, 0, sizeof(uint64_t), stream_comp_), "zero pad delta");
+        }
+        const uint64_t chunks = (n_op + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_add_const0_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+            dst, n_op, delta, is_sub, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "k_add_const0_pass1");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, stream_comp_);
+            if (is_sub) {
+                k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+                    dst, n_op, d_gp_cin_[0]);
+            } else {
+                k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, stream_comp_>>>(
+                    dst, n_op, d_gp_cin_[0]);
+            }
+            ck_c0(cudaGetLastError(), "k_apply_1bit const0");
+        }
+        return gpu_trim_len(dst, n_op, d_tail_flag_, stream_comp_);
+    };
+
+    auto gpu_scale2_or3 = [&](const uint64_t* src, uint64_t len, uint64_t coeff, uint64_t* dst,
+                              uint64_t* aux) -> uint64_t {
+        const uint64_t shl_len = std::min<uint64_t>(work_cap_limbs_, len + 1ULL);
+        const uint32_t blks = static_cast<uint32_t>((shl_len + 255ULL) / 256ULL);
+        k_shl_small_limbs<<<blks, 256, 0, stream_comp_>>>(src, len, 1U, aux, shl_len);
+        ck_c0(cudaGetLastError(), "k_shl_small_limbs");
+        const uint64_t n2 = gpu_trim_len(aux, shl_len, d_tail_flag_, stream_comp_);
+        if (coeff == 2ULL) {
+            if (dst != aux && n2 > 0ULL) {
+                ck_c0(cudaMemcpyAsync(dst, aux, static_cast<size_t>(n2 * sizeof(uint64_t)),
+                                      cudaMemcpyDeviceToDevice, stream_comp_),
+                      "copy 2x");
+            }
+            return n2;
+        }
+        return gpu_add(src, len, aux, n2, 0ULL, dst, work_cap_limbs_);
+    };
+
+    bool last_bit = false;
+    uint64_t last_nsa = 0ULL;
+    uint64_t last_nsc = 0ULL;
+    while (s > 0U) {
+        const uint32_t bit_idx = s - 1U;
+        const bool bit = ((n >> bit_idx) & 1ULL) != 0ULL;
+        const bool k_is_odd = (k_cur & 1ULL) != 0ULL;
+        const bool is_final = (s == 1U);
+        last_bit = bit;
+        res.step_op = bit ? "DOUBLE_ADD1(2k+1)" : "DOUBLE(2k)";
+
+        if (!gpu_loaded && std::max(na, nc) < kGpuCutoffLimbs && !is_final) {
+            const size_t sq_cap = 2ULL * std::max<size_t>(static_cast<size_t>(std::max(na, nc)), 4ULL) + 8ULL;
+            std::vector<uint64_t> a2(sq_cap, 0ULL), c2(sq_cap, 0ULL);
+            const size_t na2 =
+                fib::common::sqr_dispatch(ha.data(), static_cast<size_t>(na), a2.data(), small_arena, 1ULL);
+            const size_t nc2 =
+                fib::common::sqr_dispatch(hc.data(), static_cast<size_t>(nc), c2.data(), small_arena, 1ULL);
+            const size_t cap_c = std::max(na2, nc2) + 4ULL;
+            std::vector<uint64_t> next_a(cap_c, 0ULL), next_c(cap_c, 0ULL);
+            size_t nna = 0ULL, nnc = 0ULL;
+            fib::common::takahashi_combine_onepass(a2.data(), na2, c2.data(), nc2, bit, k_is_odd,
+                                                   next_a.data(), nna, next_c.data(), nnc);
+            ha.assign(next_a.begin(), next_a.begin() + static_cast<ptrdiff_t>(nna));
+            hc.assign(next_c.begin(), next_c.begin() + static_cast<ptrdiff_t>(nnc));
+            na = static_cast<uint64_t>(nna);
+            nc = static_cast<uint64_t>(nnc);
+            k_cur = (k_cur << 1U) | (bit ? 1ULL : 0ULL);
+            --s;
+            continue;
+        }
+
+        if (!gpu_loaded) {
+            if (na > 0ULL) {
+                ck_c0(cudaMemcpyAsync(d_a, ha.data(), static_cast<size_t>(na * sizeof(uint64_t)),
+                                      cudaMemcpyHostToDevice, stream_comp_),
+                      "H2D seed a");
+            }
+            if (nc > 0ULL) {
+                ck_c0(cudaMemcpyAsync(d_c, hc.data(), static_cast<size_t>(nc * sizeof(uint64_t)),
+                                      cudaMemcpyHostToDevice, stream_comp_),
+                      "H2D seed c");
+            }
+            gpu_loaded = true;
+        }
+
+        // Compute S_a = a^2 and S_c = c^2 strictly on GPU (0 inter-step PCIe).
+        uint64_t nsa = 0ULL;
+        uint64_t nsc = 0ULL;
+        const bool inject_tail = is_final && (fault == "tail_zero_bit");
+        square_device(d_a, na, d_sa, nsa, inject_tail, stream_comp_);
+        square_device(d_c, nc, d_sc, nsc, false, stream_comp_);
+        last_nsa = nsa;
+        last_nsc = nsc;
+
+        // new_odd = S_c + S_a (stored in d_tmp)
+        const uint64_t nodd = gpu_add(d_sc, nsc, d_sa, nsa, 0ULL, d_tmp, work_cap_limbs_);
+
+        // new_even = alpha * S_c - beta * S_a + (k_is_odd ? +2 : -2)
+        // bit == 0: F(2k)   = 2*S_c - 3*S_a +/- 2
+        // bit == 1: F(2k+2) = 3*S_c - 2*S_a +/- 2
+        const uint64_t alpha = bit ? 3ULL : 2ULL;
+        const uint64_t beta = bit ? 2ULL : 3ULL;
+        // d_work_[5] (cap = work_cap_limbs_) is always free during Takahashi combine across all 4 tiers.
+        uint64_t npos = gpu_scale2_or3(d_sc, nsc, alpha, d_a, d_work_[5]);
+        npos = gpu_add_or_sub_const0(d_a, npos, 2ULL, !k_is_odd);
+        const uint64_t nneg = gpu_scale2_or3(d_sa, nsa, beta, d_c, d_work_[5]);
+
+        uint64_t neven = 0ULL;
+        if (!bit) {
+            // a' = F(2k) (into d_work_[5]), c' = F(2k+1) (from d_tmp -> d_c)
+            neven = gpu_sub(d_a, npos, d_c, nneg, d_work_[5], work_cap_limbs_);
+            if (neven > 0ULL) {
+                ck_c0(cudaMemcpyAsync(d_a, d_work_[5], static_cast<size_t>(neven * sizeof(uint64_t)),
+                                      cudaMemcpyDeviceToDevice, stream_comp_),
+                      "copy new_a");
+            }
+            if (nodd > 0ULL) {
+                ck_c0(cudaMemcpyAsync(d_c, d_tmp, static_cast<size_t>(nodd * sizeof(uint64_t)),
+                                      cudaMemcpyDeviceToDevice, stream_comp_),
+                      "copy new_c");
+            }
+            na = neven;
+            nc = nodd;
+        } else {
+            // a' = F(2k+1) (from d_tmp -> d_a), c' = F(2k+2) (into d_c)
+            neven = gpu_sub(d_a, npos, d_c, nneg, d_c, work_cap_limbs_);
+            if (nodd > 0ULL) {
+                ck_c0(cudaMemcpyAsync(d_a, d_tmp, static_cast<size_t>(nodd * sizeof(uint64_t)),
+                                      cudaMemcpyDeviceToDevice, stream_comp_),
+                      "copy new_a odd");
+            }
+            na = nodd;
+            nc = neven;
+        }
+
+        k_cur = (k_cur << 1U) | (bit ? 1ULL : 0ULL);
+        --s;
+    }
+
+    // Final F(n-1) = F(n+1) - F(n) = d_c - d_a in VRAM -> transfer final (F(n), F(n-1)) ONCE!
+    const uint64_t n_fnm1 = gpu_sub(d_c, nc, d_a, na, d_tmp, work_cap_limbs_);
+    res.fn.resize(static_cast<size_t>(na));
+    res.fnm1.resize(static_cast<size_t>(n_fnm1));
+    if (na > 0ULL) {
+        ck_c0(cudaMemcpyAsync(res.fn.data(), d_a, static_cast<size_t>(na * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H final fn");
+    }
+    if (n_fnm1 > 0ULL) {
+        ck_c0(cudaMemcpyAsync(res.fnm1.data(), d_tmp,
+                              static_cast<size_t>(n_fnm1 * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H final fnm1");
+    }
+    std::vector<uint64_t> hsa(static_cast<size_t>(last_nsa));
+    std::vector<uint64_t> hsc(static_cast<size_t>(last_nsc));
+    if (last_nsa > 0ULL) {
+        ck_c0(cudaMemcpyAsync(hsa.data(), d_sa, static_cast<size_t>(last_nsa * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H final sa");
+    }
+    if (last_nsc > 0ULL) {
+        ck_c0(cudaMemcpyAsync(hsc.data(), d_sc, static_cast<size_t>(last_nsc * sizeof(uint64_t)),
+                              cudaMemcpyDeviceToHost, stream_comp_),
+              "D2H final sc");
+    }
+    ck_c0(cudaStreamSynchronize(stream_comp_), "sync final outputs");
+
+    res.bitlen = fib::common::limbs_bitlen(res.fn.data(), res.fn.size());
+    res.tail_zero_ok = last_tail_zero_ok_ && (fault != "tail_zero_flag");
+
+    constexpr uint64_t kPInt = (1ULL << 61U) - 1ULL;
+    const uint64_t r_fn = reduce_limbs_pint_host(res.fn.data(), res.fn.size());
+    const uint64_t r_fnm1 = reduce_limbs_pint_host(res.fnm1.data(), res.fnm1.size());
+    uint64_t r_fnp1 = r_fn + r_fnm1;
+    if (r_fnp1 >= kPInt) {
+        r_fnp1 -= kPInt;
+    }
+    const uint64_t fn_sq =
+        static_cast<uint64_t>((static_cast<unsigned __int128>(r_fn) * r_fn) % kPInt);
+    const uint64_t prod =
+        static_cast<uint64_t>((static_cast<unsigned __int128>(r_fnp1) * r_fnm1) % kPInt);
+    const uint64_t cassini_lhs = (fn_sq >= prod) ? (fn_sq - prod) : (kPInt - (prod - fn_sq));
+    const uint64_t want_cassini = ((n & 1ULL) == 0ULL) ? (kPInt - 1ULL) : 1ULL;
+    const bool cassini_ok = (cassini_lhs == want_cassini);
+
+    res.r_a2_pint = reduce_limbs_pint_host(hsa.data(), hsa.size());
+    res.r_c2_pint = reduce_limbs_pint_host(hsc.data(), hsc.size());
+    const uint64_t r_f2kp1 = (res.r_a2_pint + res.r_c2_pint) % kPInt;
+    const uint64_t want_f2kp1 = last_bit ? r_fn : r_fnp1;
+    res.step_check_ok = cassini_ok && (r_f2kp1 == want_f2kp1);
+
+    return res;
+}
+
+void FullVramC0Executor::dag_triple_device(const uint64_t* d_fk, uint64_t nf, const uint64_t* d_lk,
+                                           uint64_t nl, bool k_even, bool need_lucas, uint64_t* d_f3k,
+                                           uint64_t& out_nf, uint64_t* d_l3k, uint64_t& out_nl,
+                                           cudaStream_t stream) {
+    cudaStream_t st = (stream != nullptr) ? stream : stream_comp_;
+    if (nf == 0ULL) {
+        out_nf = 0ULL;
+        out_nl = 0ULL;
+        return;
+    }
+    uint64_t* d_s = d_work_[2];
+    uint64_t* d_five_s = d_work_[3];
+    uint64_t* d_aux = d_work_[4];
+
+    auto gpu_add = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                       uint64_t* dst) -> uint64_t {
+        const uint64_t len = std::min<uint64_t>(work_cap_limbs_, std::max(nx, ny) + 1ULL);
+        const uint64_t chunks = (len + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_add_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+            x, nx, y, ny, 0ULL, len, dst, d_gp_g_[0], d_gp_p_[0]);
+        ck_c0(cudaGetLastError(), "triple add");
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, st);
+            k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                dst, len, d_gp_cin_[0]);
+        }
+        return gpu_trim_len(dst, len, d_tail_flag_, st);
+    };
+    auto gpu_const0 = [&](uint64_t* dst, uint64_t len, uint64_t delta, bool is_sub) -> uint64_t {
+        const uint64_t n_op = is_sub ? len : std::min<uint64_t>(work_cap_limbs_, len + 1ULL);
+        if (n_op == 0ULL) {
+            return 0ULL;
+        }
+        if (!is_sub && len < n_op) {
+            ck_c0(cudaMemsetAsync(dst + len, 0, sizeof(uint64_t), st), "zero delta");
+        }
+        const uint64_t chunks = (n_op + kBlockElems - 1ULL) / kBlockElems;
+        ensure_gp_capacity(chunks);
+        k_add_const0_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+            dst, n_op, delta, is_sub, d_gp_g_[0], d_gp_p_[0]);
+        if (chunks > 1ULL) {
+            run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, st);
+            if (is_sub) {
+                k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                    dst, n_op, d_gp_cin_[0]);
+            } else {
+                k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                    dst, n_op, d_gp_cin_[0]);
+            }
+        }
+        return gpu_trim_len(dst, n_op, d_tail_flag_, st);
+    };
+
+    uint64_t ns = 0ULL;
+    square_device(d_fk, nf, d_s, ns, false, st);
+    // 5*S = S + (S << 2)
+    const uint64_t shl_len = std::min<uint64_t>(work_cap_limbs_, ns + 1ULL);
+    k_shl_small_limbs<<<static_cast<uint32_t>((shl_len + 255ULL) / 256ULL), 256, 0, st>>>(
+        d_s, ns, 2U, d_aux, shl_len);
+    const uint64_t n4s = gpu_trim_len(d_aux, shl_len, d_tail_flag_, st);
+    uint64_t n5s = gpu_add(d_s, ns, d_aux, n4s, d_five_s);
+
+    if (!need_lucas) {
+        n5s = gpu_const0(d_five_s, n5s, 3ULL, !k_even);
+        mul_device(d_fk, nf, d_five_s, n5s, d_f3k, out_nf, false, st);
+        out_nl = 0ULL;
+        return;
+    }
+
+    if (k_even) {
+        // M_L = 5*S + 1, M_F = M_L + 2 = 5*S + 3
+        const uint64_t nml = gpu_const0(d_five_s, n5s, 1ULL, false);
+        mul_device(d_lk, nl, d_five_s, nml, d_l3k, out_nl, false, st);
+        const uint64_t nmf = gpu_const0(d_five_s, nml, 2ULL, false);
+        mul_device(d_fk, nf, d_five_s, nmf, d_f3k, out_nf, false, st);
+    } else {
+        // M_F = 5*S - 3, M_L = M_F + 2 = 5*S - 1
+        const uint64_t nmf = gpu_const0(d_five_s, n5s, 3ULL, true);
+        mul_device(d_fk, nf, d_five_s, nmf, d_f3k, out_nf, false, st);
+        const uint64_t nml = gpu_const0(d_five_s, nmf, 2ULL, false);
+        mul_device(d_lk, nl, d_five_s, nml, d_l3k, out_nl, false, st);
+    }
+}
+
+void FullVramC0Executor::dag_quintuple_device(const uint64_t* d_fk, uint64_t nf,
+                                              const uint64_t* d_lk, uint64_t nl, bool k_even,
+                                              bool need_lucas, uint64_t* d_f5k, uint64_t& out_nf,
+                                              uint64_t* d_l5k, uint64_t& out_nl,
+                                              cudaStream_t stream) {
+    cudaStream_t st = (stream != nullptr) ? stream : stream_comp_;
+    if (nf == 0ULL) {
+        out_nf = 0ULL;
+        out_nl = 0ULL;
+        return;
+    }
+
+    // Allocate transient GPU work buffers sized cleanly for 5*max(nf, nl) + 64 limbs;
+    // max NTT product length inside quintuple is Q = S^2 (~4*lk limbs).
+    const uint64_t lk = std::max<uint64_t>(1ULL, std::max(nf, nl));
+    if ((4ULL * lk + 16ULL) > max_nfft_) {
+        throw FullVramC0AbortError(4, "dag_quintuple_device operand exceeds configured NTT slot");
+    }
+    const uint64_t buf_cap = std::max<uint64_t>(work_cap_limbs_, 5ULL * lk + 64ULL);
+
+    auto alloc_tmp = [&]() -> uint64_t* {
+        uint64_t* p = nullptr;
+        ck_c0(cudaMalloc(&p, static_cast<size_t>(buf_cap * sizeof(uint64_t))), "malloc quint tmp");
+        return p;
+    };
+    uint64_t* d_s = alloc_tmp();
+    uint64_t* d_q = alloc_tmp();
+    uint64_t* d_pf = alloc_tmp();
+    uint64_t* d_aux1 = alloc_tmp();
+    uint64_t* d_aux2 = alloc_tmp();
+    uint64_t* d_alo = alloc_tmp();
+    uint64_t* d_ahi = alloc_tmp();
+
+    auto free_all = [&]() noexcept {
+        cudaFree(d_s);
+        cudaFree(d_q);
+        cudaFree(d_pf);
+        cudaFree(d_aux1);
+        cudaFree(d_aux2);
+        cudaFree(d_alo);
+        cudaFree(d_ahi);
+    };
+
+    try {
+        auto gpu_add = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                           uint64_t y_off, uint64_t* dst) -> uint64_t {
+            const uint64_t len = std::min<uint64_t>(buf_cap, std::max<uint64_t>(nx, ny + y_off) + 1ULL);
+            const uint64_t chunks = (len + kBlockElems - 1ULL) / kBlockElems;
+            ensure_gp_capacity(chunks);
+            k_add_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                x, nx, y, ny, y_off, len, dst, d_gp_g_[0], d_gp_p_[0]);
+            if (chunks > 1ULL) {
+                run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, st);
+                k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                    dst, len, d_gp_cin_[0]);
+            }
+            return gpu_trim_len(dst, len, d_tail_flag_, st);
+        };
+        auto gpu_sub = [&](const uint64_t* x, uint64_t nx, const uint64_t* y, uint64_t ny,
+                           uint64_t* dst) -> uint64_t {
+            const uint64_t len = std::min(buf_cap, std::max(nx, ny));
+            if (len == 0ULL) {
+                return 0ULL;
+            }
+            const uint64_t chunks = (len + kBlockElems - 1ULL) / kBlockElems;
+            ensure_gp_capacity(chunks);
+            k_sub_limbs_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                x, nx, y, ny, len, dst, d_gp_g_[0], d_gp_p_[0]);
+            if (chunks > 1ULL) {
+                run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, st);
+                k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                    dst, len, d_gp_cin_[0]);
+            }
+            return gpu_trim_len(dst, len, d_tail_flag_, st);
+        };
+        auto gpu_const0 = [&](uint64_t* dst, uint64_t len, uint64_t delta, bool is_sub) -> uint64_t {
+            const uint64_t n_op = is_sub ? len : std::min<uint64_t>(buf_cap, len + 1ULL);
+            if (n_op == 0ULL) {
+                return 0ULL;
+            }
+            if (!is_sub && len < n_op) {
+                ck_c0(cudaMemsetAsync(dst + len, 0, sizeof(uint64_t), st), "zero delta q");
+            }
+            const uint64_t chunks = (n_op + kBlockElems - 1ULL) / kBlockElems;
+            ensure_gp_capacity(chunks);
+            k_add_const0_pass1<<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                dst, n_op, delta, is_sub, d_gp_g_[0], d_gp_p_[0]);
+            if (chunks > 1ULL) {
+                run_gp_scan_inplace_gpu(d_gp_g_, d_gp_p_, d_gp_cin_, chunks, st);
+                if (is_sub) {
+                    k_apply_1bit_to_chunks<true><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                        dst, n_op, d_gp_cin_[0]);
+                } else {
+                    k_apply_1bit_to_chunks<false><<<static_cast<uint32_t>(chunks), kBlockElems, 0, st>>>(
+                        dst, n_op, d_gp_cin_[0]);
+                }
+            }
+            return gpu_trim_len(dst, n_op, d_tail_flag_, st);
+        };
+        auto gpu_scale25 = [&](const uint64_t* src, uint64_t len, uint64_t* dst) -> uint64_t {
+            // 25*x = (x << 4) + (x << 3) + x
+            const uint64_t sl = std::min<uint64_t>(buf_cap, len + 1ULL);
+            const uint32_t blks = static_cast<uint32_t>((sl + 255ULL) / 256ULL);
+            k_shl_small_limbs<<<blks, 256, 0, st>>>(src, len, 4U, d_aux1, sl);
+            const uint64_t n16 = gpu_trim_len(d_aux1, sl, d_tail_flag_, st);
+            k_shl_small_limbs<<<blks, 256, 0, st>>>(src, len, 3U, d_aux2, sl);
+            const uint64_t n8 = gpu_trim_len(d_aux2, sl, d_tail_flag_, st);
+            const uint64_t n24 = gpu_add(d_aux1, n16, d_aux2, n8, 0ULL, d_aux1);
+            return gpu_add(d_aux1, n24, src, len, 0ULL, dst);
+        };
+
+        uint64_t ns = 0ULL;
+        square_device(d_fk, nf, d_s, ns, false, st);
+        uint64_t nq = 0ULL;
+        square_device(d_s, ns, d_q, nq, false, st);
+
+        const uint64_t n25q = gpu_scale25(d_q, nq, d_pf);
+        const uint64_t n25s = gpu_scale25(d_s, ns, d_q);
+        uint64_t npf = k_even ? gpu_add(d_pf, n25q, d_q, n25s, 0ULL, d_pf)
+                              : gpu_sub(d_pf, n25q, d_q, n25s, d_pf);
+        npf = gpu_const0(d_pf, npf, 5ULL, false);
+
+        const uint64_t m_limbs = 2ULL * std::max<uint64_t>(1ULL, nl) + 1ULL;
+        const uint64_t np_lo_f = std::min(npf, m_limbs);
+        const uint64_t np_hi_f = (npf > m_limbs) ? (npf - m_limbs) : 0ULL;
+
+        uint64_t n_alo = 0ULL;
+        uint64_t n_ahi = 0ULL;
+        mul_device(d_fk, nf, d_pf, np_lo_f, d_alo, n_alo, false, st);
+        if (np_hi_f > 0ULL) {
+            mul_device(d_fk, nf, d_pf + m_limbs, np_hi_f, d_ahi, n_ahi, false, st);
+        }
+        out_nf = gpu_add(d_alo, n_alo, d_ahi, n_ahi, m_limbs, d_f5k);
+
+        if (!need_lucas) {
+            out_nl = 0ULL;
+            free_all();
+            return;
+        }
+
+        // diff = 10*S + (k_even ? +4 : -4) = (S<<3) + (S<<1) +/- 4
+        const uint64_t sl = std::min<uint64_t>(buf_cap, ns + 1ULL);
+        const uint32_t blks = static_cast<uint32_t>((sl + 255ULL) / 256ULL);
+        k_shl_small_limbs<<<blks, 256, 0, st>>>(d_s, ns, 3U, d_aux1, sl);
+        const uint64_t n8s = gpu_trim_len(d_aux1, sl, d_tail_flag_, st);
+        k_shl_small_limbs<<<blks, 256, 0, st>>>(d_s, ns, 1U, d_aux2, sl);
+        const uint64_t n2s = gpu_trim_len(d_aux2, sl, d_tail_flag_, st);
+        uint64_t ndiff = gpu_add(d_aux1, n8s, d_aux2, n2s, 0ULL, d_q);
+        ndiff = gpu_const0(d_q, ndiff, 4ULL, !k_even);
+
+        // Build P_lo_L in d_aux1 cleanly with exact borrow detection via host compare on top mismatch if needed,
+        // or GPU sub/add: notice we already have d_pf[0..np_lo_f) and d_q[0..ndiff)!
+        int borrow = 0;
+        uint64_t np_lo_l = 0ULL;
+        if (k_even) {
+            // Check if P_lo_F < diff by comparing (diff > P_lo_F) via trial subtraction on GPU or size check:
+            // Actually compute trial `P_lo_F - diff`: if `d_pf[m_limbs]` borrow? Check `chunks` MSB borrow!
+            // Simple & exact: copy P_lo_F & diff only when same length, or even easier: compute B^m + P_lo_F - diff directly!
+            // If result >= B^m (has limb at index >= m_limbs), borrow == 0 and keep lower m_limbs;
+            // else (result < B^m), borrow == 1 and keep all of result!
+            ck_c0(cudaMemsetAsync(d_aux2, 0, static_cast<size_t>((m_limbs + 2ULL) * sizeof(uint64_t)), st),
+                  "zero Bm");
+            const uint64_t one = 1ULL;
+            ck_c0(cudaMemcpyAsync(d_aux2 + m_limbs, &one, sizeof(uint64_t), cudaMemcpyHostToDevice, st),
+                  "set Bm");
+            const uint64_t nbmpf = gpu_add(d_aux2, m_limbs + 1ULL, d_pf, np_lo_f, 0ULL, d_aux2);
+            const uint64_t nres = gpu_sub(d_aux2, nbmpf, d_q, ndiff, d_aux1);
+            if (nres > m_limbs) {
+                borrow = 0;
+                np_lo_l = gpu_trim_len(d_aux1, m_limbs, d_tail_flag_, st);
+            } else {
+                borrow = 1;
+                np_lo_l = nres;
+            }
+        } else {
+            const uint64_t nraw = gpu_add(d_pf, np_lo_f, d_q, ndiff, 0ULL, d_aux1);
+            if (nraw > m_limbs) {
+                borrow = 1;
+                np_lo_l = gpu_trim_len(d_aux1, m_limbs, d_tail_flag_, st);
+            } else {
+                borrow = 0;
+                np_lo_l = nraw;
+            }
+        }
+
+        uint64_t n_blo = 0ULL;
+        uint64_t n_bhi = 0ULL;
+        mul_device(d_lk, nl, d_aux1, np_lo_l, d_alo, n_blo, false, st);
+        if (np_hi_f > 0ULL) {
+            mul_device(d_lk, nl, d_pf + m_limbs, np_hi_f, d_ahi, n_bhi, false, st);
+        } else {
+            n_bhi = 0ULL;
+        }
+        if (borrow == 1) {
+            if (k_even) {
+                n_bhi = gpu_sub(d_ahi, n_bhi, d_lk, nl, d_ahi);
+            } else {
+                n_bhi = gpu_add(d_ahi, n_bhi, d_lk, nl, 0ULL, d_ahi);
+            }
+        }
+        out_nl = gpu_add(d_alo, n_blo, d_ahi, n_bhi, m_limbs, d_l5k);
+        free_all();
+    } catch (...) {
+        free_all();
+        throw;
+    }
+}
+
+C0DagPair FullVramC0Executor::dag_triple_host(const uint64_t* fk, size_t nf, const uint64_t* lk,
+                                              size_t nl, uint64_t k, bool need_lucas) {
+    const uint64_t max_in = std::max<uint64_t>(1ULL, std::max<uint64_t>(nf, nl));
+    const uint64_t req = std::max<uint64_t>(64ULL, ((3ULL * max_in + 32ULL) + 1ULL) / 2ULL + 16ULL);
+    if (!initialized_ || req > max_op_limbs_) {
+        init_for_limbs(tier_, req);
+    }
+    if (nf > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_work_[0], fk, nf * sizeof(uint64_t), cudaMemcpyHostToDevice,
+                              stream_comp_),
+              "H2D triple fk");
+    }
+    if (need_lucas && nl > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_work_[1], lk, nl * sizeof(uint64_t), cudaMemcpyHostToDevice,
+                              stream_comp_),
+              "H2D triple lk");
+    }
+    uint64_t* d_f3k = nullptr;
+    uint64_t* d_l3k = nullptr;
+    ck_c0(cudaMalloc(&d_f3k, static_cast<size_t>(work_cap_limbs_ * sizeof(uint64_t))), "malloc d_f3k");
+    ck_c0(cudaMalloc(&d_l3k, static_cast<size_t>(work_cap_limbs_ * sizeof(uint64_t))), "malloc d_l3k");
+    C0DagPair out{};
+    try {
+        uint64_t onf = 0ULL, onl = 0ULL;
+        dag_triple_device(d_work_[0], static_cast<uint64_t>(nf), d_work_[1],
+                          static_cast<uint64_t>(nl), (k & 1ULL) == 0ULL, need_lucas, d_f3k, onf,
+                          d_l3k, onl, stream_comp_);
+        out.f.resize(static_cast<size_t>(onf));
+        out.l.resize(static_cast<size_t>(onl));
+        if (onf > 0ULL) {
+            ck_c0(cudaMemcpyAsync(out.f.data(), d_f3k, static_cast<size_t>(onf * sizeof(uint64_t)),
+                                  cudaMemcpyDeviceToHost, stream_comp_),
+                  "D2H f3k");
+        }
+        if (onl > 0ULL) {
+            ck_c0(cudaMemcpyAsync(out.l.data(), d_l3k, static_cast<size_t>(onl * sizeof(uint64_t)),
+                                  cudaMemcpyDeviceToHost, stream_comp_),
+                  "D2H l3k");
+        }
+        ck_c0(cudaStreamSynchronize(stream_comp_), "sync triple");
+    } catch (...) {
+        cudaFree(d_f3k);
+        cudaFree(d_l3k);
+        throw;
+    }
+    cudaFree(d_f3k);
+    cudaFree(d_l3k);
+    return out;
+}
+
+C0DagPair FullVramC0Executor::dag_quintuple_host(const uint64_t* fk, size_t nf, const uint64_t* lk,
+                                                 size_t nl, uint64_t k, bool need_lucas) {
+    const uint64_t max_in = std::max<uint64_t>(1ULL, std::max<uint64_t>(nf, nl));
+    const uint64_t req = std::max<uint64_t>(64ULL, 2ULL * max_in + 32ULL);
+    if (!initialized_ || req > max_op_limbs_) {
+        init_for_limbs(tier_, req);
+    }
+    if (nf > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_work_[0], fk, nf * sizeof(uint64_t), cudaMemcpyHostToDevice,
+                              stream_comp_),
+              "H2D quint fk");
+    }
+    if (need_lucas && nl > 0ULL) {
+        ck_c0(cudaMemcpyAsync(d_work_[1], lk, nl * sizeof(uint64_t), cudaMemcpyHostToDevice,
+                              stream_comp_),
+              "H2D quint lk");
+    }
+    const uint64_t out_cap = std::max<uint64_t>(work_cap_limbs_, 5ULL * max_in + 64ULL);
+    uint64_t* d_f5k = nullptr;
+    uint64_t* d_l5k = nullptr;
+    ck_c0(cudaMalloc(&d_f5k, static_cast<size_t>(out_cap * sizeof(uint64_t))), "malloc d_f5k");
+    ck_c0(cudaMalloc(&d_l5k, static_cast<size_t>(out_cap * sizeof(uint64_t))), "malloc d_l5k");
+    C0DagPair out{};
+    try {
+        uint64_t onf = 0ULL, onl = 0ULL;
+        dag_quintuple_device(d_work_[0], static_cast<uint64_t>(nf), d_work_[1],
+                             static_cast<uint64_t>(nl), (k & 1ULL) == 0ULL, need_lucas, d_f5k, onf,
+                             d_l5k, onl, stream_comp_);
+        out.f.resize(static_cast<size_t>(onf));
+        out.l.resize(static_cast<size_t>(onl));
+        if (onf > 0ULL) {
+            ck_c0(cudaMemcpyAsync(out.f.data(), d_f5k, static_cast<size_t>(onf * sizeof(uint64_t)),
+                                  cudaMemcpyDeviceToHost, stream_comp_),
+                  "D2H f5k");
+        }
+        if (onl > 0ULL) {
+            ck_c0(cudaMemcpyAsync(out.l.data(), d_l5k, static_cast<size_t>(onl * sizeof(uint64_t)),
+                                  cudaMemcpyDeviceToHost, stream_comp_),
+                  "D2H l5k");
+        }
+        ck_c0(cudaStreamSynchronize(stream_comp_), "sync quint");
+    } catch (...) {
+        cudaFree(d_f5k);
+        cudaFree(d_l5k);
+        throw;
+    }
+    cudaFree(d_f5k);
+    cudaFree(d_l5k);
+    return out;
+}
+
+} // namespace fib::cuda3p

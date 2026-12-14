@@ -92,6 +92,14 @@ uint32_t ctz_u64(uint64_t v) noexcept {
 
 const char* vram_tier_name(VRAMTier tier) noexcept {
     switch (tier) {
+    case VRAMTier::C0Direct:
+        return "C(0-direct)";
+    case VRAMTier::C0Kara:
+        return "C(0-kara)";
+    case VRAMTier::Ci2Buf:
+        return "C(i)-2buf";
+    case VRAMTier::CiPlus:
+        return "C(i)+";
     case VRAMTier::CiiB:
         return "C(ii-b)";
     case VRAMTier::Ci:
@@ -162,6 +170,20 @@ uint64_t req_tier_guard_bytes(VRAMTier tier, uint64_t max_n) noexcept {
 
     uint64_t raw = 0ULL;
     switch (tier) {
+    case VRAMTier::C0Direct:
+        raw = sat_add64(sat_add64(sat_mul64(b_direct, 3ULL), sat_mul64(b_op, 2ULL)),
+                        kCudaOverheadBytes);
+        break;
+    case VRAMTier::C0Kara:
+        raw = sat_add64(sat_add64(sat_mul64(b_kara, 5ULL), sat_mul64(b_op, 2ULL)),
+                        kCudaOverheadBytes);
+        break;
+    case VRAMTier::Ci2Buf:
+        raw = sat_add64(sat_add64(sat_mul64(b_direct, 2ULL), b_op), kCudaOverheadBytes);
+        break;
+    case VRAMTier::CiPlus:
+        raw = sat_add64(sat_add64(b_direct, b_op), kCudaOverheadBytes);
+        break;
     case VRAMTier::CiiB:
         raw = sat_add64(sat_add64(sat_mul64(b_kara, 2ULL), b_half), kCudaOverheadBytes);
         break;
@@ -180,19 +202,27 @@ VRAMTier select_vram_tier(uint64_t vram_free_bytes, uint64_t max_n, uint64_t* ou
     if (out_budget != nullptr) {
         *out_budget = budget;
     }
-    const uint64_t req_ciib = req_tier_guard_bytes(VRAMTier::CiiB, max_n);
-    if (budget >= req_ciib) {
-        if (out_req != nullptr) {
-            *out_req = req_ciib;
+    static constexpr VRAMTier kOrderedTiers[] = {
+        VRAMTier::C0Direct,
+        VRAMTier::C0Kara,
+        VRAMTier::Ci2Buf,
+        VRAMTier::CiPlus,
+        VRAMTier::CiiB,
+        VRAMTier::Ci,
+    };
+    uint64_t last_req = 0ULL;
+    for (VRAMTier candidate : kOrderedTiers) {
+        const uint64_t req = req_tier_guard_bytes(candidate, max_n);
+        last_req = req;
+        if (budget >= req) {
+            if (out_req != nullptr) {
+                *out_req = req;
+            }
+            return candidate;
         }
-        return VRAMTier::CiiB;
     }
-    const uint64_t req_ci = req_tier_guard_bytes(VRAMTier::Ci, max_n);
     if (out_req != nullptr) {
-        *out_req = req_ci;
-    }
-    if (budget >= req_ci) {
-        return VRAMTier::Ci;
+        *out_req = last_req;
     }
     return VRAMTier::Ciii;
 }

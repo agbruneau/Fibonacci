@@ -475,6 +475,9 @@ void Pipeline3Stage::init(uint64_t max_n, size_t num_threads, std::ostream& /*er
 
     uint64_t req_bytes = 0ULL;
     tier_ = fib::cuda3p::select_vram_tier(vram_free_bytes_, max_n, &vram_budget_bytes_, &req_bytes);
+    if (has_tier_override_) {
+        tier_ = tier_override_;
+    }
     if (tier_ == fib::cuda3p::VRAMTier::Ciii) {
         const uint64_t ciii_req =
             fib::cuda3p::req_tier_guard_bytes(fib::cuda3p::VRAMTier::Ciii, max_n);
@@ -509,7 +512,9 @@ void Pipeline3Stage::init(uint64_t max_n, size_t num_threads, std::ostream& /*er
         ck_cuda(cudaMalloc(&d_buf_b_, max_buf_words_ * sizeof(uint64_t)), "malloc d_buf_b C(ii-b)");
         ck_cuda(cudaMalloc(&d_half_, max_half_words_ * sizeof(uint64_t)), "malloc d_half C(ii-b)");
     } else {
-        tier_ = fib::cuda3p::VRAMTier::Ci;
+        if (tier_ == fib::cuda3p::VRAMTier::CiiB) {
+            tier_ = fib::cuda3p::VRAMTier::Ci;
+        }
         max_half_words_ = 0ULL;
         max_buf_words_ = fib::cuda3p::next_5smooth(2ULL * max_a_limbs);
         ck_cuda(cudaMalloc(&d_buf_a_, max_buf_words_ * sizeof(uint64_t)), "malloc d_buf_a C(i)");
