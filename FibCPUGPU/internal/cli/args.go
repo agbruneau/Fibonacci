@@ -293,3 +293,30 @@ func parseTimeoutFlag(name, val string, hasEq bool, args []string, idx int) (dur
 	}
 	return d, consumed, nil
 }
+
+func parseBoundedIntFlag(name, val string, hasEq bool, args []string, idx, minVal, maxVal int) (parsed int, consumed bool, err error) {
+	v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
+	if err != nil {
+		return 0, false, err
+	}
+	parsed, pErr := ParseIntNonNegativeStrict(name, v)
+	if pErr != nil {
+		return 0, false, pErr
+	}
+	if parsed < minVal || parsed > maxVal {
+		return 0, false, fmt.Errorf("invalid %s %d: must be in [%d, %d]", name, parsed, minVal, maxVal)
+	}
+	return parsed, consumed, nil
+}
+
+func parsePositiveFloatFlag(name, val string, hasEq bool, args []string, idx int) (parsed float64, consumed bool, err error) {
+	v, consumed, err := requireFlagValue(name, val, hasEq, args, idx)
+	if err != nil {
+		return 0, false, err
+	}
+	parsed, pErr := strconv.ParseFloat(v, 64)
+	if pErr != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed <= 0 {
+		return 0, false, fmt.Errorf("invalid %s %q: must be a positive finite number", name, v)
+	}
+	return parsed, consumed, nil
+}

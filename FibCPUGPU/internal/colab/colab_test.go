@@ -691,4 +691,119 @@ func main() {
 	if _, saErr := NewClient(mrStopAllFail, "").StopAll(context.Background()); !errors.Is(saErr, ErrInfra) {
 		t.Fatalf("expected ErrInfra when stop --all fails, got %v", saErr)
 	}
+	if _, exc := CheckWallClockBudget(0, 10, 10, 1); exc {
+		t.Fatal("elapsed=0 must not exceed budget")
+	}
+	if _, exc := CheckWallClockBudget(time.Second, 0, 0, 1); exc {
+		t.Fatal("rate=0 must not exceed budget")
+	}
+	if proj, exc := CheckWallClockBudget(time.Hour, 13.10, 13.10, 1.0); !exc || proj < 13.0 {
+		t.Fatalf("1h @ 13.10 CU/h must exceed 1.0, got (%v, %v)", proj, exc)
+	}
+	if _, err := BuildColabArgs("", "ssh", "--timeout", "10s", "s1"); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("BuildColabArgs ssh --timeout must reject with ErrInvalidCommand, got %v", err)
+	}
+	if _, err := BuildColabArgs("", "ssh", "--timeout=10s", "s1"); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("BuildColabArgs ssh --timeout= must reject with ErrInvalidCommand, got %v", err)
+	}
+	if _, err := BuildColabArgs("", ""); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("BuildColabArgs empty subcmd must reject, got %v", err)
+	}
+	if _, err := BuildColabArgs("", "-flag"); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("BuildColabArgs flag before subcmd must reject, got %v", err)
+	}
+	if _, err := NormalizeCLIAccelerator("v5e1", false, false); !errors.Is(err, ErrTPUForbidden) {
+		t.Fatalf("NormalizeCLIAccelerator(v5e1) must reject with ErrTPUForbidden, got %v", err)
+	}
+	if cErr := cHM.NewSession(context.Background(), NewSessionOptions{Session: "   ", Accelerator: "l4"}); !errors.Is(cErr, ErrInvalidCommand) {
+		t.Fatalf("NewSession whitespace name got %v", cErr)
+	}
+	if aErr := cHM.NewSession(context.Background(), NewSessionOptions{Session: "a100-hm", Accelerator: "a100"}); aErr != nil {
+		t.Fatalf("NewSession a100-hm err = %v", aErr)
+	}
+}
+
+func TestDeployValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	fPath := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(fPath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(&mockRunner{}, "")
+	for _, opts := range []RemoteBuildOptions{
+		{RepoRoot: t.TempDir()},
+		{Session: "s1"},
+		{Session: "s1", RepoRoot: filepath.Join(t.TempDir(), "missing")},
+		{Session: "s1", RepoRoot: fPath},
+		{Session: "s1", RepoRoot: t.TempDir(), RemotePath: "rel/bad"},
+	} {
+		if _, err := DeployRemoteCUDABuild(context.Background(), c, opts); err == nil {
+			t.Fatalf("expected DeployRemoteCUDABuild rejection for %+v", opts)
+		}
+	}
+	if _, err := computeLocalFileSHA256(t.TempDir()); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("expected ErrInvalidCommand hashing dir, got %v", err)
+	}
+	merged := mergeEnv([]string{"NOEQUALS", "PATH=/a", "FOO=1"}, "/loc", map[string]string{"PATH": "/b", "FOO": "2", "BAR": "3"})
+	if pathFromEnv(merged) == "" || len(merged) < 3 {
+		t.Fatalf("mergeEnv unexpected: %v", merged)
+	}
+	if _, lErr := lookPathInEnv("colab", ""); lErr == nil {
+		t.Fatal("expected ErrNotFound for empty PATH")
+	}
+	if _, err := commandForAllowedBinary(context.Background(), "bash", nil); !errors.Is(err, ErrInvalidCommand) {
+		t.Fatalf("expected ErrInvalidCommand for bash, got %v", err)
+	}
+	if p, a, bErr := BuildInvocation("windows", "", CommandSpec{Program: "printenv", Args: []string{"HOME"}}); bErr != nil || p != "wsl.exe" || len(a) != 3 {
+		t.Fatalf("BuildInvocation printenv windows got (%q, %v, %v)", p, a, bErr)
+	}
+	if _, _, bErr := BuildInvocation("windows", "", CommandSpec{Program: "colab"}); !errors.Is(bErr, ErrInfra) {
+		t.Fatalf("BuildInvocation missing wslHome got %v, want ErrInfra", bErr)
+	}
+	if p, a, bErr := BuildInvocation("windows", "/home/u", CommandSpec{Program: "colab", Env: map[string]string{"PATH": "/opt/bin", "FOO": "1"}}); bErr != nil || p != "wsl.exe" || len(a) < 5 {
+		t.Fatalf("BuildInvocation colab env got (%q, %v, %v)", p, a, bErr)
+	}
+	if sErr := streamBinaryAtomic(context.Background(), c, "s1", filepath.Join(t.TempDir(), "missing"), "/tmp/fibcpugpu/bin"); sErr == nil {
+		t.Fatal("expected streamBinaryAtomic error for missing local file")
+	}
+	if sErr := streamBinaryAtomic(context.Background(), c, "s1", fPath, "rel/bad"); !errors.Is(sErr, ErrInvalidCommand) {
+		t.Fatalf("expected streamBinaryAtomic invalid remote path error, got %v", sErr)
+	}
+	nilStreamClient := NewClient(&mockRunner{streamFn: func(context.Context, CommandSpec) (*Stream, error) { return &Stream{}, nil }}, "")
+	if sErr := streamReaderOverSSH(context.Background(), nilStreamClient, "s1", strings.NewReader("x"), "dd"); !errors.Is(sErr, ErrSSH) {
+		t.Fatalf("expected ErrSSH on incomplete deploy stream handle, got %v", sErr)
+	}
+	for _, failCmd := range []string{"mkdir", "chmod"} {
+		fc := failCmd
+		mrCmdFail := &mockRunner{
+			runFn: func(_ context.Context, spec CommandSpec) (RunResult, error) {
+				if strings.Contains(strings.Join(spec.Args, " "), fc) {
+					return RunResult{ExitCode: 1}, errors.New("ssh cmd fail")
+				}
+				return RunResult{}, nil
+			},
+			streamFn: func(context.Context, CommandSpec) (*Stream, error) {
+				return &Stream{
+					Stdin:  nopWriteCloser{},
+					Stdout: io.NopCloser(strings.NewReader("")),
+					Stderr: io.NopCloser(strings.NewReader("")),
+					Wait:   func() (int, error) { return 0, nil },
+				}, nil
+			},
+		}
+		if sErr := streamBinaryAtomic(context.Background(), NewClient(mrCmdFail, ""), "s1", fPath, "/tmp/fibcpugpu/b"); sErr == nil {
+			t.Fatalf("expected streamBinaryAtomic fail at %s", fc)
+		}
+	}
+	closeStreamPipes(nil)
+	if _, maj := parseDriverVersion(""); maj != 0 {
+		t.Fatal("empty driver version should have major 0")
+	}
+	if _, maj := parseDriverVersion("bad.1"); maj != 0 {
+		t.Fatal("non-numeric driver version should have major 0")
+	}
+	if parseGLIBCVersion("") != "" || isGLIBCAtLeast239("") || isGLIBCAtLeast239("bad") || isGLIBCAtLeast239("2.bad") || !isGLIBCAtLeast239("3.0") {
+		t.Fatal("GLIBC helper edge mismatch")
+	}
 }

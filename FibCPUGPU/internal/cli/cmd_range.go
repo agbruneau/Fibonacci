@@ -34,6 +34,7 @@ type RangeJSON struct {
 	StepMS        float64                 `json:"step_ms"`
 	ComputeMS     float64                 `json:"compute_ms"`
 	WallMS        float64                 `json:"wall_ms"`
+	Colab         *ColabJSON              `json:"colab,omitempty"`
 }
 
 func runRange(ctx context.Context, cfg RangeConfig, isStride bool, stdout, stderr io.Writer) int {
@@ -54,11 +55,9 @@ func runRange(ctx context.Context, cfg RangeConfig, isStride bool, stdout, stder
 		return ExitInfra
 	}
 
-	needWSL := runtime.GOOS == "windows" && memMode == sysinfo.MemoryModeSpillODirect
-	spec, specErr := resolveCPUWorkerSpec(ctx, needWSL)
-	if specErr != nil {
-		RenderError(stderr, specErr.Error())
-		return ExitInfra
+	spec, useCUDA, specCode := selectRangeWorkerSpec(ctx, cfg, isStride, host, memMode, stderr)
+	if specCode != ExitOK {
+		return specCode
 	}
 
 	isStreamFormat := cfg.Format == FormatBin || cfg.Format == FormatSci
@@ -69,8 +68,11 @@ func runRange(ctx context.Context, cfg RangeConfig, isStride bool, stdout, stder
 		protocol.CleanupTempFiles(ipcTmp, dataTmp)
 	}()
 
-	workerArgs := buildRangeWorkerArgs(cfg, isStride, step)
+	workerArgs := buildRangeWorkerArgsForEngine(cfg, isStride, step, useCUDA)
 	protoCfg := buildRangeProtoConfig(cfg, isStride, step)
+	if useCUDA {
+		protoCfg.ExpectedEngine = "cuda-range-hbm"
+	}
 
 	var res protocol.Result
 	var code int
@@ -92,6 +94,38 @@ func runRange(ctx context.Context, cfg RangeConfig, isStride bool, stdout, stder
 		}
 	}
 	return emitRangeSummary(cfg, isStride, step, memMode, res, wallStart, stdout, stderr)
+}
+
+func selectRangeWorkerSpec(
+	ctx context.Context,
+	cfg RangeConfig,
+	isStride bool,
+	host sysinfo.HostInfo,
+	memMode string,
+	stderr io.Writer,
+) (spec cpuWorkerSpec, useCUDA bool, code int) {
+	needWSL := runtime.GOOS == "windows" && (memMode == sysinfo.MemoryModeSpillODirect || (!isStride && cfg.Engine == EngineCUDA))
+	useCUDA = !isStride && cfg.Engine == EngineCUDA
+	var specErr error
+	if useCUDA {
+		vramFree := applyVRAMEnvOverride(host.VRAMFreeBytes)
+		const minRangeHBMVRAM = 20 * sysinfo.GiB
+		if vramFree < minRangeHBMVRAM {
+			RenderError(stderr, fmt.Sprintf(
+				"CUDA VRAM insufficient for range_hbm.cu (requested_bytes=%d, free_bytes=%d, >= 20 GiB required)",
+				minRangeHBMVRAM, vramFree,
+			))
+			return cpuWorkerSpec{}, false, ExitInfra
+		}
+		spec, specErr = selectCUDAWorkerSpec(ctx, workerResolverDeps{})
+	} else {
+		spec, specErr = resolveCPUWorkerSpec(ctx, needWSL)
+	}
+	if specErr != nil {
+		RenderError(stderr, specErr.Error())
+		return cpuWorkerSpec{}, false, ExitInfra
+	}
+	return spec, useCUDA, ExitOK
 }
 
 func buildRangeProtoConfig(cfg RangeConfig, isStride bool, step uint64) protocol.Config {
@@ -175,6 +209,10 @@ func executeRangeModeA(
 }
 
 func buildRangeWorkerArgs(cfg RangeConfig, isStride bool, step uint64) []string {
+	return buildRangeWorkerArgsForEngine(cfg, isStride, step, false)
+}
+
+func buildRangeWorkerArgsForEngine(cfg RangeConfig, isStride bool, step uint64, isCUDA bool) []string {
 	sub := "range"
 	if isStride {
 		sub = "stride"
@@ -184,10 +222,14 @@ func buildRangeWorkerArgs(cfg RangeConfig, isStride bool, step uint64) []string 
 		"--start", strconv.FormatUint(cfg.Start, 10),
 		"--end", strconv.FormatUint(cfg.End, 10),
 		"--threads", strconv.Itoa(cfg.Threads),
-		"--tile-s", strconv.Itoa(cfg.TileS),
-		"--tile-k", strconv.Itoa(cfg.TileK),
 		"--precision", strconv.Itoa(cfg.Precision),
 		"--format", cfg.Format,
+	}
+	if !isCUDA {
+		args = append(args,
+			"--tile-s", strconv.Itoa(cfg.TileS),
+			"--tile-k", strconv.Itoa(cfg.TileK),
+		)
 	}
 	if isStride {
 		args = append(args, "--step", strconv.FormatUint(step, 10))

@@ -7,11 +7,15 @@ import (
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/colab"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/oracle"
+	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/sysinfo"
 )
 
 // Target, engine, spill, and format constants.
 const (
-	TargetLocal = "local"
+	TargetLocal  = colab.TargetLocal
+	TargetColab  = colab.TargetColab
+	TargetHybrid = colab.TargetHybrid
 
 	EngineAuto = "auto"
 	EngineCUDA = "cuda"
@@ -43,6 +47,7 @@ const (
 		"       fibcpugpu verify [OPTIONS] <file.fibc|.fibc.zst|.fibs|.fibm>\n" +
 		"       fibcpugpu bench [OPTIONS] N [N...]\n" +
 		"       fibcpugpu doctor [OPTIONS]\n" +
+		"       fibcpugpu colab <doctor|status|usage|stop-all> [OPTIONS]\n" +
 		"       fibcpugpu --help | -h\n" +
 		"       fibcpugpu --version | -V\n"
 
@@ -190,9 +195,46 @@ const (
 	ActionBench
 	// ActionDoctor dispatches the doctor subcommand.
 	ActionDoctor
+	// ActionColab dispatches the 0-CU colab admin subcommand.
+	ActionColab
 )
 
-// CommonConfig captures shared local execution options.
+// ColabUsage holds the usage text for the `fibcpugpu colab` subcommand.
+const ColabUsage = "" +
+	"usage: fibcpugpu colab <doctor|status|usage|stop-all> [OPTIONS]\n\n" +
+	"Subcommands:\n" +
+	"  doctor       Check ADC scopes, SSH key, remote build sources, and 0 sessions\n" +
+	"  status       List active and tracked Colab sessions\n" +
+	"  usage        Display Colab Compute Units balance and rate\n" +
+	"  stop-all     Terminate all active Colab sessions (requires --yes in non-TTY)\n\n" +
+	"Options:\n" +
+	"  --colab-config PATH  Path to google-colab-cli config\n" +
+	"  --yes                Confirm non-interactive stop-all\n" +
+	"  --json               Emit schema_version=1 JSON on stdout\n" +
+	"  -q, --quiet          Suppress non-JSON text output\n" +
+	"  -h, --help           Show help\n"
+
+// ColabOptions captures opt-in Google Colab CPU+GPU and hybrid flags.
+type ColabOptions struct {
+	Accelerator        string
+	AcceleratorSet     bool
+	Workers            int
+	WorkersSet         bool
+	ColabGPU           string
+	ColabGPUSet        bool
+	ColabCPUWorkers    int
+	ColabCPUWorkersSet bool
+	HighMem            bool
+	RemoteBuild        bool
+	MaxCU              float64
+	MaxCUSet           bool
+	Keep               bool
+	ColabConfig        string
+	AllowWANExport     bool
+	CheckMCP           bool
+}
+
+// CommonConfig captures shared local and opt-in Colab execution options.
 type CommonConfig struct {
 	Target   string
 	Engine   string
@@ -202,6 +244,7 @@ type CommonConfig struct {
 	Timeout  time.Duration
 	JSON     bool
 	Quiet    bool
+	Colab    ColabOptions
 }
 
 // CalcConfig holds validated options for fibcpugpu calc.
@@ -302,6 +345,7 @@ type Command struct {
 	Verify   VerifyConfig
 	Bench    BenchConfig
 	Doctor   DoctorConfig
+	Colab    ColabSubcommandConfig
 }
 
 // Parse parses and statically validates CLI arguments without using flag stdlib.
@@ -349,6 +393,8 @@ func parseSubcommand(name string, args []string) (Command, error) {
 		return parseBench(args)
 	case "doctor":
 		return parseDoctor(args)
+	case "colab":
+		return parseColab(args)
 	default:
 		return Command{}, fmt.Errorf("invalid command %q", name)
 	}
@@ -356,7 +402,7 @@ func parseSubcommand(name string, args []string) (Command, error) {
 
 func isSubcommand(name string) bool {
 	switch name {
-	case "calc", "list", "range", "stride", "stream", "verify", "bench", "doctor":
+	case "calc", "list", "range", "stride", "stream", "verify", "bench", "doctor", "colab":
 		return true
 	default:
 		return false
@@ -381,6 +427,8 @@ func subcommandUsage(name string) string {
 		return BenchUsage
 	case "doctor":
 		return DoctorUsage
+	case "colab":
+		return ColabUsage
 	default:
 		return RootUsage
 	}
@@ -462,39 +510,11 @@ func applyCommonFlag(cfg *CommonConfig, allowSpill bool, name, val string, hasEq
 func applyExecutionFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
 	switch name {
 	case "--target":
-		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
-		if fErr != nil {
-			return true, false, fErr
-		}
-		if colab.IsTPUAccelerator(v) {
-			return true, false, fmt.Errorf("invalid --target %q: %w", v, colab.ErrTPUForbidden)
-		}
-		if v != TargetLocal {
-			return true, false, fmt.Errorf("invalid --target %q: only %q is supported (0 CU)", v, TargetLocal)
-		}
-		cfg.Target = v
-		return true, c, nil
+		return applyTargetFlag(cfg, name, val, hasEq, args, idx)
 	case "--engine":
-		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
-		if fErr != nil {
-			return true, false, fErr
-		}
-		if v != EngineAuto && v != EngineCUDA && v != EngineCPU {
-			return true, false, fmt.Errorf("invalid --engine %q: expected auto, cuda, or cpu", v)
-		}
-		cfg.Engine = v
-		return true, c, nil
+		return applyEngineFlag(cfg, name, val, hasEq, args, idx)
 	case "--threads":
-		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
-		if fErr != nil {
-			return true, false, fErr
-		}
-		parsed, pErr := ParseIntNonNegativeStrict(name, v)
-		if pErr != nil {
-			return true, false, pErr
-		}
-		cfg.Threads = parsed
-		return true, c, nil
+		return applyThreadsFlag(cfg, name, val, hasEq, args, idx)
 	case "--timeout":
 		d, c, tErr := parseTimeoutFlag(name, val, hasEq, args, idx)
 		if tErr != nil {
@@ -503,8 +523,48 @@ func applyExecutionFlag(cfg *CommonConfig, name, val string, hasEq bool, args []
 		cfg.Timeout = d
 		return true, c, nil
 	default:
-		return false, false, nil
+		return applyColabExecutionFlag(cfg, name, val, hasEq, args, idx)
 	}
+}
+
+func applyTargetFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+	if fErr != nil {
+		return true, false, fErr
+	}
+	if colab.IsTPUAccelerator(v) {
+		return true, false, fmt.Errorf("invalid --target %q: %w", v, colab.ErrTPUForbidden)
+	}
+	if v != TargetLocal && v != TargetColab && v != TargetHybrid {
+		return true, false, fmt.Errorf("invalid --target %q: expected local, colab, or hybrid", v)
+	}
+	cfg.Target = v
+	return true, c, nil
+}
+
+func applyEngineFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+	if fErr != nil {
+		return true, false, fErr
+	}
+	if v != EngineAuto && v != EngineCUDA && v != EngineCPU {
+		return true, false, fmt.Errorf("invalid --engine %q: expected auto, cuda, or cpu", v)
+	}
+	cfg.Engine = v
+	return true, c, nil
+}
+
+func applyThreadsFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+	if fErr != nil {
+		return true, false, fErr
+	}
+	parsed, pErr := ParseIntNonNegativeStrict(name, v)
+	if pErr != nil {
+		return true, false, pErr
+	}
+	cfg.Threads = parsed
+	return true, c, nil
 }
 
 func rejectBoolFlagValue(name string, hasEq bool) error {
@@ -632,6 +692,12 @@ func parseCalc(args []string) (Command, error) {
 	if vErr := validateCalcListOutput(cfg.CommonConfig, cfg.Format, cfg.Output, cfg.Zstd, cfg.PrecisionSet); vErr != nil {
 		return Command{}, vErr
 	}
+	if cErr := validateColabConfig(staticColabSpec{
+		action: ActionCalc, common: cfg.CommonConfig, format: cfg.Format,
+		precision: cfg.Precision, values: []uint64{cfg.N},
+	}); cErr != nil {
+		return Command{}, cErr
+	}
 	return Command{Action: ActionCalc, Quiet: cfg.Quiet, JSON: cfg.JSON, Calc: cfg}, nil
 }
 
@@ -678,6 +744,12 @@ func parseList(args []string) (Command, error) {
 	}
 	if vErr := validateCalcListOutput(cfg.CommonConfig, cfg.Format, cfg.Output, cfg.Zstd, cfg.PrecisionSet); vErr != nil {
 		return Command{}, vErr
+	}
+	if cErr := validateColabConfig(staticColabSpec{
+		action: ActionList, common: cfg.CommonConfig, format: cfg.Format,
+		precision: cfg.Precision, values: cfg.Values, valuesLate: cfg.UseStdin,
+	}); cErr != nil {
+		return Command{}, cErr
 	}
 	return Command{Action: ActionList, Quiet: cfg.Quiet, JSON: cfg.JSON, List: cfg}, nil
 }
@@ -741,33 +813,52 @@ func parseRangeOrStride(args []string, isStride bool) (Command, error) {
 	if err != nil {
 		return Command{}, err
 	}
-	if cfg.Engine == EngineCUDA {
-		return Command{}, fmt.Errorf("invalid --engine cuda: not supported for %s in J0-J4", cmdName)
+	if bErr := validateRangeBoundsAndStep(&cfg, isStride, cmdName, pos); bErr != nil {
+		return Command{}, bErr
 	}
+	step := uint64(1)
+	action := ActionRange
 	if isStride {
-		if !cfg.StepSet {
-			return Command{}, errors.New("invalid stride arguments: missing required --step DELTA")
-		}
-		if cfg.Step == 0 {
-			return Command{}, errors.New("invalid --step 0: DELTA must be >= 1")
-		}
+		step = cfg.Step
+		action = ActionStride
 	}
-	if len(pos) != 1 {
-		return Command{}, fmt.Errorf("invalid %s arguments: expected 1 range A..B, got %d", cmdName, len(pos))
-	}
-	start, end, rErr := ParseRange(pos[0])
-	if rErr != nil {
-		return Command{}, rErr
-	}
-	cfg.Start = start
-	cfg.End = end
-	if vErr := validateRangeOutput(&cfg); vErr != nil {
-		return Command{}, vErr
+	if cErr := validateColabConfig(staticColabSpec{
+		action: action, common: cfg.CommonConfig, format: cfg.Format,
+		precision: cfg.Precision, start: cfg.Start, end: cfg.End, step: step,
+	}); cErr != nil {
+		return Command{}, cErr
 	}
 	if isStride {
 		return Command{Action: ActionStride, Quiet: cfg.Quiet, JSON: cfg.JSON, Stride: cfg}, nil
 	}
 	return Command{Action: ActionRange, Quiet: cfg.Quiet, JSON: cfg.JSON, Range: cfg}, nil
+}
+
+func validateRangeBoundsAndStep(cfg *RangeConfig, isStride bool, cmdName string, pos []string) error {
+	if isStride && cfg.Engine == EngineCUDA {
+		return errors.New("invalid --engine cuda: not supported for stride")
+	}
+	if !isStride && cfg.Engine == EngineCUDA && cfg.Format != FormatNone && cfg.Format != FormatDigest {
+		return fmt.Errorf("invalid --engine cuda on range with --format %s: expected digest or none", cfg.Format)
+	}
+	if isStride {
+		if !cfg.StepSet {
+			return errors.New("invalid stride arguments: missing required --step DELTA")
+		}
+		if cfg.Step == 0 {
+			return errors.New("invalid --step 0: DELTA must be >= 1")
+		}
+	}
+	if len(pos) != 1 {
+		return fmt.Errorf("invalid %s arguments: expected 1 range A..B, got %d", cmdName, len(pos))
+	}
+	start, end, rErr := ParseRange(pos[0])
+	if rErr != nil {
+		return rErr
+	}
+	cfg.Start = start
+	cfg.End = end
+	return validateRangeOutput(cfg)
 }
 
 func applyRangeSpecificFlag(cfg *RangeConfig, isStride bool, cmdName, name, val string, hasEq bool, args []string, idx int) (bool, error) {
@@ -864,6 +955,12 @@ func parseStream(args []string) (Command, error) {
 	cfg.End = end
 	if vErr := validateStreamOptions(&cfg); vErr != nil {
 		return Command{}, vErr
+	}
+	if cErr := validateColabConfig(staticColabSpec{
+		action: ActionStream, common: cfg.CommonConfig, format: cfg.Format,
+		precision: cfg.Precision, start: cfg.Start, end: cfg.End, step: 1,
+	}); cErr != nil {
+		return Command{}, cErr
 	}
 	return Command{Action: ActionStream, Quiet: cfg.Quiet, JSON: cfg.JSON, Stream: cfg}, nil
 }
@@ -995,6 +1092,12 @@ func parseBench(args []string) (Command, error) {
 		}
 		cfg.Ns = append(cfg.Ns, nVal)
 	}
+	if cErr := validateColabConfig(staticColabSpec{
+		action: ActionBench, common: cfg.CommonConfig, values: cfg.Ns,
+		calibrate: cfg.Calibrate, hasProfile: cfg.Profile != "",
+	}); cErr != nil {
+		return Command{}, cErr
+	}
 	return Command{Action: ActionBench, Quiet: cfg.Quiet, JSON: cfg.JSON, Bench: cfg}, nil
 }
 
@@ -1071,4 +1174,456 @@ func parseDoctor(args []string) (Command, error) {
 		return Command{}, fmt.Errorf("invalid doctor arguments: unexpected positional argument %q", pos[0])
 	}
 	return Command{Action: ActionDoctor, Quiet: cfg.Quiet, JSON: cfg.JSON, Doctor: cfg}, nil
+}
+
+func applyColabExecutionFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	if handled, consumed, err := applyColabTopologyFlag(cfg, name, val, hasEq, args, idx); handled {
+		return true, consumed, err
+	}
+	return applyColabPolicyFlag(cfg, name, val, hasEq, args, idx)
+}
+
+func applyColabTopologyFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	switch name {
+	case "--accelerator":
+		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+		if fErr != nil {
+			return true, false, fErr
+		}
+		norm, nErr := colab.NormalizeCLIAccelerator(v, true, false)
+		if nErr != nil {
+			return true, false, fmt.Errorf("invalid --accelerator %q: %w", v, nErr)
+		}
+		cfg.Colab.Accelerator = norm
+		cfg.Colab.AcceleratorSet = true
+		return true, c, nil
+	case "--workers":
+		w, c, wErr := parseBoundedIntFlag(name, val, hasEq, args, idx, 1, colab.MaxColabCPUWorkers)
+		if wErr != nil {
+			return true, false, wErr
+		}
+		cfg.Colab.Workers = w
+		cfg.Colab.WorkersSet = true
+		return true, c, nil
+	case "--colab-gpu":
+		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+		if fErr != nil {
+			return true, false, fErr
+		}
+		norm, nErr := colab.NormalizeCLIAccelerator(v, false, true)
+		if nErr != nil {
+			return true, false, fmt.Errorf("invalid --colab-gpu %q: %w", v, nErr)
+		}
+		cfg.Colab.ColabGPU = norm
+		cfg.Colab.ColabGPUSet = true
+		return true, c, nil
+	case "--colab-cpu-workers":
+		k, c, kErr := parseBoundedIntFlag(name, val, hasEq, args, idx, 0, colab.MaxColabCPUWorkers)
+		if kErr != nil {
+			return true, false, kErr
+		}
+		cfg.Colab.ColabCPUWorkers = k
+		cfg.Colab.ColabCPUWorkersSet = true
+		return true, c, nil
+	default:
+		return false, false, nil
+	}
+}
+
+func applyColabPolicyFlag(cfg *CommonConfig, name, val string, hasEq bool, args []string, idx int) (handled, consumed bool, err error) {
+	switch name {
+	case "--high-mem", "--remote-build", "--keep", "--allow-wan-export", "--check-mcp":
+		return applyColabBoolFlag(cfg, name, hasEq)
+	case "--max-cu":
+		v, c, mErr := parsePositiveFloatFlag(name, val, hasEq, args, idx)
+		if mErr != nil {
+			return true, false, mErr
+		}
+		cfg.Colab.MaxCU = v
+		cfg.Colab.MaxCUSet = true
+		return true, c, nil
+	case "--colab-config":
+		v, c, fErr := requireFlagValue(name, val, hasEq, args, idx)
+		if fErr != nil {
+			return true, false, fErr
+		}
+		cfg.Colab.ColabConfig = v
+		return true, c, nil
+	default:
+		return false, false, nil
+	}
+}
+
+func applyColabBoolFlag(cfg *CommonConfig, name string, hasEq bool) (handled, consumed bool, err error) {
+	if bErr := rejectBoolFlagValue(name, hasEq); bErr != nil {
+		return true, false, bErr
+	}
+	switch name {
+	case "--high-mem":
+		cfg.Colab.HighMem = true
+	case "--remote-build":
+		cfg.Colab.RemoteBuild = true
+	case "--keep":
+		cfg.Colab.Keep = true
+	case "--allow-wan-export":
+		cfg.Colab.AllowWANExport = true
+	case "--check-mcp":
+		cfg.Colab.CheckMCP = true
+		return true, false, errors.New("invalid --check-mcp: MCP server checks are forbidden in FibCPUGPU")
+	}
+	return true, false, nil
+}
+
+func parseColab(args []string) (Command, error) {
+	var cfg ColabSubcommandConfig
+	pos, err := collectArgs(args, func(name, val string, hasEq bool, a []string, idx int) (bool, error) {
+		switch name {
+		case "--colab-config":
+			v, c, fErr := requireFlagValue(name, val, hasEq, a, idx)
+			if fErr != nil {
+				return false, fErr
+			}
+			cfg.ColabConfig = v
+			return c, nil
+		case "--yes":
+			if bErr := rejectBoolFlagValue(name, hasEq); bErr != nil {
+				return false, bErr
+			}
+			cfg.Yes = true
+			return false, nil
+		case "--json":
+			if bErr := rejectBoolFlagValue(name, hasEq); bErr != nil {
+				return false, bErr
+			}
+			cfg.JSON = true
+			return false, nil
+		case "-q", "--quiet":
+			if bErr := rejectBoolFlagValue(name, hasEq); bErr != nil {
+				return false, bErr
+			}
+			cfg.Quiet = true
+			return false, nil
+		case "--check-mcp":
+			return false, errors.New("invalid --check-mcp: MCP server checks are forbidden in FibCPUGPU")
+		default:
+			return false, fmt.Errorf("invalid colab flag %q", name)
+		}
+	})
+	if err != nil {
+		return Command{}, err
+	}
+	if len(pos) != 1 {
+		return Command{}, fmt.Errorf("invalid colab arguments: expected 1 subcommand <doctor|status|usage|stop-all>, got %d", len(pos))
+	}
+	sub := pos[0]
+	switch sub {
+	case "doctor", "status", "usage", "stop-all":
+		cfg.Subcommand = sub
+	default:
+		return Command{}, fmt.Errorf("invalid colab subcommand %q: expected doctor, status, usage, or stop-all", sub)
+	}
+	if cfg.Yes && sub != "stop-all" {
+		return Command{}, fmt.Errorf("invalid --yes on colab %s: only valid with colab stop-all", sub)
+	}
+	return Command{Action: ActionColab, Quiet: cfg.Quiet, JSON: cfg.JSON, Colab: cfg}, nil
+}
+
+type staticColabSpec struct {
+	action     Action
+	common     CommonConfig
+	format     string
+	precision  int
+	values     []uint64
+	valuesLate bool
+	start      uint64
+	end        uint64
+	step       uint64
+	calibrate  bool
+	hasProfile bool
+}
+
+func hasAnyColabFlag(c ColabOptions) bool {
+	return c.AcceleratorSet || c.WorkersSet || c.ColabGPUSet || c.ColabCPUWorkersSet ||
+		c.HighMem || c.RemoteBuild || c.MaxCUSet || c.Keep ||
+		c.ColabConfig != "" || c.AllowWANExport || c.CheckMCP
+}
+
+func validateColabConfig(spec staticColabSpec) error {
+	if spec.common.Colab.CheckMCP {
+		return errors.New("invalid --check-mcp: MCP server checks are forbidden in FibCPUGPU")
+	}
+	if spec.common.Target == TargetLocal {
+		if hasAnyColabFlag(spec.common.Colab) {
+			return errors.New("invalid colab options with --target local: pass --target colab or --target hybrid")
+		}
+		return nil
+	}
+	if colab.IsTPUAccelerator(spec.common.Colab.Accelerator) || colab.IsTPUAccelerator(spec.common.Colab.ColabGPU) {
+		return fmt.Errorf("invalid accelerator: %w", colab.ErrTPUForbidden)
+	}
+	if err := validateColabActionRules(spec); err != nil {
+		return err
+	}
+	if spec.common.Target == TargetHybrid {
+		return validateColabHybridRules(spec)
+	}
+	return validateColabPureRules(spec)
+}
+
+func validateColabActionRules(spec staticColabSpec) error {
+	c := spec.common.Colab
+	allowWAN := ((spec.action == ActionCalc || spec.action == ActionList) && spec.format == FormatBin) ||
+		((spec.action == ActionRange || spec.action == ActionStride) && spec.format == FormatSci)
+	if c.AllowWANExport && !allowWAN {
+		return errors.New("invalid --allow-wan-export: only valid with calc/list --format bin or range/stride --format sci")
+	}
+	return validateColabActionSpecific(spec)
+}
+
+func validateColabActionSpecific(spec staticColabSpec) error {
+	c := spec.common.Colab
+	switch spec.action {
+	case ActionCalc:
+		if c.WorkersSet && c.Workers > 1 {
+			return errors.New("invalid --workers: calc allows at most 1 worker")
+		}
+		return validateWANFIBCSize(spec.format, spec.values, c.AllowWANExport)
+	case ActionList:
+		if !spec.valuesLate {
+			return validateWANFIBCSize(spec.format, spec.values, c.AllowWANExport)
+		}
+	case ActionRange, ActionStride:
+		return validateColabRangeWAN(spec)
+	case ActionStream:
+		if spec.format != FormatDigest {
+			return fmt.Errorf("invalid --format %q: --target %s stream supports only --format digest", spec.format, spec.common.Target)
+		}
+	case ActionBench:
+		return validateColabBenchRules(spec)
+	}
+	return nil
+}
+
+func validateColabBenchRules(spec staticColabSpec) error {
+	if spec.common.Target == TargetHybrid {
+		return errors.New("invalid --target hybrid: bench does not support --target hybrid")
+	}
+	if spec.calibrate || spec.hasProfile {
+		return errors.New("invalid --calibrate/--profile: only supported with --target local")
+	}
+	if spec.common.Colab.WorkersSet && spec.common.Colab.Workers > 1 {
+		return errors.New("invalid --workers: bench allows at most 1 worker")
+	}
+	return nil
+}
+
+func validateWANFIBCSize(format string, values []uint64, allowWAN bool) error {
+	if format != FormatBin || allowWAN || len(values) == 0 {
+		return nil
+	}
+	const maxWANBytes = 256 * 1024 * 1024
+	var total uint64
+	for _, n := range values {
+		sz, err := oracle.ExpectedFIBCSize(n)
+		if err != nil {
+			return fmt.Errorf("invalid FIBC size estimate for N=%d: %w", n, err)
+		}
+		if sz > maxWANBytes || total > maxWANBytes-sz {
+			return errors.New("invalid WAN export: estimated FIBC size exceeds 256 MiB without --allow-wan-export")
+		}
+		total += sz
+	}
+	return nil
+}
+
+func validateColabRangeWAN(spec staticColabSpec) error {
+	if spec.format == FormatBin {
+		return fmt.Errorf("invalid --format bin: unsupported with --target %s on range/stride", spec.common.Target)
+	}
+	if spec.format != FormatSci || spec.common.Colab.AllowWANExport {
+		return nil
+	}
+	count := countStaticTerms(spec.start, spec.end, spec.step)
+	if count > 100000 {
+		return errors.New("invalid range/stride --format sci: exceeds 100000 terms without --allow-wan-export")
+	}
+	prec := spec.precision
+	if prec <= 0 {
+		prec = DefaultSciPrecision
+	}
+	estBytes, err := sysinfo.EstimateStreamSciTextBytes(spec.end, count, prec, false)
+	if err == nil && estBytes > 5*1024*1024 {
+		return errors.New("invalid range/stride --format sci: exceeds 5 MiB WAN threshold without --allow-wan-export")
+	}
+	return nil
+}
+
+func validateColabPureRules(spec staticColabSpec) error {
+	c := spec.common.Colab
+	if c.ColabGPUSet || c.ColabCPUWorkersSet {
+		return errors.New("invalid --colab-gpu/--colab-cpu-workers: only valid with --target hybrid")
+	}
+	accel, workers := resolveColabPureInputs(c)
+	if c.Keep && workers > 1 {
+		return errors.New("invalid --keep: allowed only for a single Colab VM")
+	}
+	if spec.valuesLate && accel == colab.AccelAuto {
+		return nil
+	}
+	maxN, streamCount := staticBoundsForColab(spec)
+	if err := validateColabPureConflicts(spec.action, spec.common.Engine, accel, workers, c.RemoteBuild, maxN, streamCount); err != nil {
+		return err
+	}
+	_, bErr := colab.ResolveBudgetProfile(colab.BudgetOptions{
+		HybridMode:  false,
+		CommandKind: colabActionName(spec.action),
+		Engine:      spec.common.Engine,
+		MaxN:        maxN,
+		StreamCount: streamCount,
+		Accelerator: accel,
+		Workers:     workers,
+		HighMem:     c.HighMem,
+		MaxCU:       c.MaxCU,
+		MaxCUSet:    c.MaxCUSet,
+	})
+	return bErr
+}
+
+func resolveColabPureInputs(c ColabOptions) (accel string, workers int) {
+	accel = c.Accelerator
+	if !c.AcceleratorSet || accel == "" {
+		accel = colab.AccelAuto
+	}
+	workers = c.Workers
+	if !c.WorkersSet {
+		workers = 1
+	}
+	return accel, workers
+}
+
+func validateColabPureConflicts(action Action, engine, accel string, workers int, remoteBuild bool, maxN, streamCount uint64) error {
+	effAccel := accel
+	if effAccel == colab.AccelAuto {
+		effAccel = colab.ResolveAutoAccelerator(colabActionName(action), engine, maxN, streamCount)
+	}
+	if engine == EngineCUDA && effAccel == colab.AccelCPU {
+		return errors.New("invalid --engine cuda: incompatible with --accelerator cpu")
+	}
+	if engine == EngineCPU && colab.IsGPUAccelerator(effAccel) {
+		return fmt.Errorf("invalid --engine cpu: incompatible with Colab GPU --accelerator %s", effAccel)
+	}
+	if workers > 1 && effAccel != colab.AccelCPU {
+		return fmt.Errorf("invalid --workers %d: multiple workers require cpu accelerator (resolved %s)", workers, effAccel)
+	}
+	if remoteBuild && !colab.IsGPUAccelerator(effAccel) {
+		return fmt.Errorf("invalid --remote-build: requires a Colab GPU accelerator (resolved %s)", effAccel)
+	}
+	return nil
+}
+
+func validateColabHybridRules(spec staticColabSpec) error {
+	c := spec.common.Colab
+	if c.AcceleratorSet || c.WorkersSet {
+		return errors.New("invalid --accelerator/--workers: not valid with --target hybrid")
+	}
+	gpu, cpuW := resolveHybridDefaults(c)
+	if cpuW == 0 && gpu == colab.AccelNone {
+		return errors.New("invalid --target hybrid: requires --colab-cpu-workers > 0 or --colab-gpu != none")
+	}
+	if spec.common.Engine == EngineCPU && colab.IsGPUAccelerator(gpu) {
+		return fmt.Errorf("invalid --engine cpu: incompatible with --colab-gpu %s", gpu)
+	}
+	if c.RemoteBuild && gpu == colab.AccelNone {
+		return errors.New("invalid --remote-build: requires --colab-gpu != none in hybrid mode")
+	}
+	totalVMs := cpuW
+	if colab.IsGPUAccelerator(gpu) {
+		totalVMs++
+	}
+	if c.Keep && totalVMs > 1 {
+		return fmt.Errorf("invalid --keep: allowed only when total Colab VMs == 1 (got %d)", totalVMs)
+	}
+	maxN, streamCount := staticBoundsForColab(spec)
+	_, bErr := colab.ResolveBudgetProfile(colab.BudgetOptions{
+		HybridMode:  true,
+		CommandKind: colabActionName(spec.action),
+		Engine:      spec.common.Engine,
+		MaxN:        maxN,
+		StreamCount: streamCount,
+		GPU:         gpu,
+		CPUWorkers:  cpuW,
+		HighMem:     c.HighMem,
+		MaxCU:       c.MaxCU,
+		MaxCUSet:    c.MaxCUSet,
+	})
+	return bErr
+}
+
+// validateColabListPostStdin runs after reading `list --stdin` indices and before any Colab call.
+func validateColabListPostStdin(cfg ListConfig) error {
+	return validateColabConfig(staticColabSpec{
+		action:     ActionList,
+		common:     cfg.CommonConfig,
+		format:     cfg.Format,
+		precision:  cfg.Precision,
+		values:     cfg.Values,
+		valuesLate: false,
+	})
+}
+
+func resolveHybridDefaults(c ColabOptions) (gpu string, cpuWorkers int) {
+	gpu = c.ColabGPU
+	if !c.ColabGPUSet || gpu == "" {
+		gpu = colab.AccelNone
+	}
+	cpuWorkers = c.ColabCPUWorkers
+	if !c.ColabCPUWorkersSet && gpu == colab.AccelNone {
+		cpuWorkers = 1
+	}
+	return gpu, cpuWorkers
+}
+
+func staticBoundsForColab(spec staticColabSpec) (maxN, streamCount uint64) {
+	switch spec.action {
+	case ActionRange, ActionStride:
+		return spec.end, countStaticTerms(spec.start, spec.end, spec.step)
+	case ActionStream:
+		return spec.end, countStaticTerms(spec.start, spec.end, 1)
+	default:
+		for _, v := range spec.values {
+			if v > maxN {
+				maxN = v
+			}
+		}
+		return maxN, 0
+	}
+}
+
+func countStaticTerms(start, end, step uint64) uint64 {
+	if end < start {
+		return 0
+	}
+	if step <= 1 {
+		return (end - start) + 1
+	}
+	return (end-start)/step + 1
+}
+
+func colabActionName(a Action) string {
+	switch a {
+	case ActionCalc:
+		return "calc"
+	case ActionList:
+		return "list"
+	case ActionRange:
+		return "range"
+	case ActionStride:
+		return "stride"
+	case ActionStream:
+		return "stream"
+	case ActionBench:
+		return "bench"
+	default:
+		return ""
+	}
 }

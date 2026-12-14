@@ -90,6 +90,9 @@ func dispatchAction(ctx context.Context, cmd Command, stdin io.Reader, stdout, s
 	case ActionDoctor:
 		return runDoctor(ctx, cmd.Doctor, stdout, stderr)
 
+	case ActionColab:
+		return runColabSubcommand(ctx, cmd.Colab, stdin, stdout, stderr)
+
 	case ActionCalc, ActionList, ActionRange, ActionStride, ActionStream, ActionBench:
 		return dispatchComputeAction(ctx, cmd, stdin, stdout, stderr)
 
@@ -112,6 +115,9 @@ func dispatchComputeAction(ctx context.Context, cmd Command, stdin io.Reader, st
 	if err := preflightCommandGuards(cmd); err != nil {
 		RenderError(stderr, err.Error())
 		return ExitInfra
+	}
+	if target := commandTarget(cmd); target == TargetColab || target == TargetHybrid {
+		return dispatchColabOrHybridAction(runCtx, cmd, stdin, stdout, stderr)
 	}
 	switch cmd.Action {
 	case ActionCalc:
@@ -206,6 +212,25 @@ func commandSpillDir(cmd Command) string {
 		return cmd.Bench.SpillDir
 	default:
 		return ""
+	}
+}
+
+func commandTarget(cmd Command) string {
+	switch cmd.Action {
+	case ActionCalc:
+		return cmd.Calc.Target
+	case ActionList:
+		return cmd.List.Target
+	case ActionRange:
+		return cmd.Range.Target
+	case ActionStride:
+		return cmd.Stride.Target
+	case ActionStream:
+		return cmd.Stream.Target
+	case ActionBench:
+		return cmd.Bench.Target
+	default:
+		return TargetLocal
 	}
 }
 

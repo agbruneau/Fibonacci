@@ -21,25 +21,26 @@ import (
 
 // CalcJSON captures the canonical schema_version=1 output for fibcpugpu calc --json.
 type CalcJSON struct {
-	SchemaVersion        int     `json:"schema_version"`
-	Command              string  `json:"command"`
-	N                    uint64  `json:"n"`
-	Engine               string  `json:"engine"`
-	MemoryMode           string  `json:"memory_mode"`
-	VRAMTier             string  `json:"vram_tier,omitempty"`
-	Bitlen               uint64  `json:"bitlen"`
-	NumLimbs             uint64  `json:"num_limbs"`
-	SHA256               string  `json:"sha256"`
-	Sci                  string  `json:"sci"`
-	Verified             bool    `json:"verified"`
-	ChallengePrimesCount int     `json:"challenge_primes_count"`
-	CassiniOK            bool    `json:"cassini_ok"`
-	StepCheckOK          bool    `json:"step_check_ok"`
-	TailZeroOK           bool    `json:"tail_zero_ok"`
-	OutputPath           string  `json:"output_path"`
-	ComputeMS            float64 `json:"compute_ms"`
-	VerifyMS             float64 `json:"verify_ms"`
-	WallMS               float64 `json:"wall_ms"`
+	SchemaVersion        int        `json:"schema_version"`
+	Command              string     `json:"command"`
+	N                    uint64     `json:"n"`
+	Engine               string     `json:"engine"`
+	MemoryMode           string     `json:"memory_mode"`
+	VRAMTier             string     `json:"vram_tier,omitempty"`
+	Bitlen               uint64     `json:"bitlen"`
+	NumLimbs             uint64     `json:"num_limbs"`
+	SHA256               string     `json:"sha256"`
+	Sci                  string     `json:"sci"`
+	Verified             bool       `json:"verified"`
+	ChallengePrimesCount int        `json:"challenge_primes_count"`
+	CassiniOK            bool       `json:"cassini_ok"`
+	StepCheckOK          bool       `json:"step_check_ok"`
+	TailZeroOK           bool       `json:"tail_zero_ok"`
+	OutputPath           string     `json:"output_path"`
+	ComputeMS            float64    `json:"compute_ms"`
+	VerifyMS             float64    `json:"verify_ms"`
+	WallMS               float64    `json:"wall_ms"`
+	Colab                *ColabJSON `json:"colab,omitempty"`
 }
 
 type calcExecPlan struct {

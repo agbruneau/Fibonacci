@@ -156,7 +156,7 @@ func TestParseUint64SuffixAndGrammar(t *testing.T) {
 		{"--no-fibcpu on calc", []string{"calc", "--no-fibcpu", "10"}},
 		{"--no-fibcpu on list", []string{"list", "--no-fibcpu", "10"}},
 		{"--no-fibcpu on bench", []string{"bench", "--no-fibcpu", "10"}},
-		{"--engine cuda on range", []string{"range", "--engine", "cuda", "0..100"}},
+		{"--engine cuda on range bin", []string{"range", "--engine", "cuda", "--format", "bin", "-o", "r.bin", "0..100"}},
 		{"--engine cuda on stride", []string{"stride", "--step", "2", "--engine", "cuda", "0..100"}},
 		{"--precision and --modulus on stream digest", []string{"stream", "--format", "digest", "--precision", "7", "--modulus", "2^64", "0..100"}},
 		{"--zstd on calc --format none", []string{"calc", "--zstd", "10"}},
@@ -167,8 +167,8 @@ func TestParseUint64SuffixAndGrammar(t *testing.T) {
 		{"--zstd on stream --format digest", []string{"stream", "--format", "digest", "--zstd", "0..10"}},
 		{"--zstd on stream --format sci-bin", []string{"stream", "--format", "sci-bin", "-o", "a.fibs", "--zstd", "0..10"}},
 		{"--zstd on stream --format mod", []string{"stream", "--format", "mod", "-o", "a.fibm", "--zstd", "0..10"}},
-		{"--target colab", []string{"calc", "--target", "colab", "10"}},
-		{"--target hybrid", []string{"calc", "--target", "hybrid", "10"}},
+		{"--target tpu v5e1", []string{"calc", "--target", "v5e1", "10"}},
+		{"--target unknown", []string{"calc", "--target", "unknown", "10"}},
 		{"calc --json with bin no -o", []string{"calc", "--format", "bin", "--json", "10"}},
 		{"calc --json with sci no -o", []string{"calc", "--format", "sci", "--json", "10"}},
 		{"calc --precision with bin no --json", []string{"calc", "--format", "bin", "-o", "a.fibc", "--precision", "7", "10"}},
@@ -707,7 +707,7 @@ func TestVerifySubcommandUnitCoverage(t *testing.T) {
 
 	// Additional parser flag error paths & missing verify file text path.
 	extraBad := [][]string{
-		{"calc", "--target", "colab", "10"},
+		{"calc", "--target", "v5e1", "10"},
 		{"calc", "--engine"},
 		{"calc", "--threads"},
 		{"calc", "--timeout"},

@@ -44,6 +44,7 @@ type ListJSON struct {
 	ComputeMS     float64        `json:"compute_ms"`
 	VerifyMS      float64        `json:"verify_ms"`
 	WallMS        float64        `json:"wall_ms"`
+	Colab         *ColabJSON     `json:"colab,omitempty"`
 }
 
 func runList(ctx context.Context, cfg ListConfig, stdin io.Reader, stdout, stderr io.Writer) int {

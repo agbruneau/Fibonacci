@@ -106,10 +106,10 @@ func TestRootHelpVersionAndRejectionsContract(t *testing.T) {
 		{"calc", "20000000000B"},
 		{"unknown", "--help"},
 		{"--version", "extra"},
-		{"calc", "--target", "colab", "10"},
-		{"calc", "--target", "hybrid", "10"},
+		{"calc", "--target", "v5e1", "10"},
+		{"calc", "--target", "hybrid", "--colab-cpu-workers", "0", "10"},
 		{"calc", "--no-fibcpu", "10"},
-		{"range", "--engine", "cuda", "0..100"},
+		{"range", "--engine", "cuda", "--format", "bin", "-o", "r.bin", "0..100"},
 	}
 	for _, args := range badCases {
 		code, stdout, stderr := runBinary(t, args...)
@@ -1865,5 +1865,87 @@ func TestBenchABBAAndCalibrateFM24(t *testing.T) {
 	}
 	if cList, outList, errList := runBinaryWithEnv(t, env, "list", "1000,2000", "--engine", "auto", "--json", "-q"); cList != 0 || errList != "" || !strings.Contains(outList, `"dag_nodes"`) {
 		t.Fatalf("FM-24 list with calibrated profile failed: code=%d err=%q out=%q", cList, errList, outList)
+	}
+}
+
+func TestContractsFM27AndFM28(t *testing.T) {
+	t.Parallel()
+
+	// FM-27 help surfaces & 0-CU admin guardrails on the real compiled binary.
+	codeHelp, outHelp, errHelp := runBinary(t, "--help")
+	if codeHelp != 0 || errHelp != "" || !strings.Contains(outHelp, "fibcpugpu colab") {
+		t.Fatalf("FM-27 root --help missing colab subcommand: code=%d err=%q out=%q", codeHelp, errHelp, outHelp)
+	}
+	codeColabHelp, outColabHelp, errColabHelp := runBinary(t, "colab", "--help")
+	if codeColabHelp != 0 || errColabHelp != "" || !strings.Contains(outColabHelp, "usage: fibcpugpu colab") {
+		t.Fatalf("FM-27 colab --help failed: code=%d err=%q out=%q", codeColabHelp, errColabHelp, outColabHelp)
+	}
+
+	// FM-28 static exit-2 rejections on compiled binary (strictly 0 CU).
+	rejectCases := [][]string{
+		{"colab", "doctor", "--check-mcp"},
+		{"colab", "stop-all"}, // non-TTY without --yes -> exit 2
+		{"calc", "--target", "v6e1", "10"},
+		{"calc", "--target", "colab", "--workers", "2", "10"},
+		{"calc", "--target", "colab", "--accelerator", "cpu", "--engine", "cuda", "10"},
+		{"calc", "--target", "hybrid", "--colab-gpu", "l4", "--engine", "cpu", "10"},
+		{"calc", "--target", "colab", "--accelerator", "auto", "--remote-build", "10"},
+		{"range", "--target", "colab", "--format", "bin", "-o", "r.bin", "0..10"},
+		{"range", "--target", "colab", "--format", "sci", "-o", "r.sci", "0..100000"},
+		{"stride", "--step", "2", "--engine", "cuda", "0..10"},
+		{"stream", "--target", "colab", "--format", "mod", "-o", "s.fibm", "0..10"},
+		{"bench", "--target", "hybrid", "10"},
+		{"bench", "--target", "colab", "--calibrate", "10"},
+		{"doctor", "--target", "colab"},
+		{"verify", "--target", "colab", "missing.fibc"},
+	}
+	for _, args := range rejectCases {
+		c, out, errStr := runBinary(t, args...)
+		if c != 2 || out != "" || !strings.HasPrefix(errStr, "fibcpugpu: invalid") {
+			t.Errorf("FM-28 %v got code=%d out=%q err=%q, want code=2 empty stdout prefix 'fibcpugpu: invalid'", args, c, out, errStr)
+		}
+	}
+
+	// FM-28 post-stdin > 256 MiB FIBC WAN guard on real compiled binary.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	stdinCmd := exec.CommandContext(ctx, compiledBinary, "list", "--stdin", "--target", "colab", "--format", "bin", "-o", "big.fibc")
+	stdinCmd.Stdin = strings.NewReader("5B\n10\n")
+	var stdinOut, stdinErr bytes.Buffer
+	stdinCmd.Stdout = &stdinOut
+	stdinCmd.Stderr = &stdinErr
+	stdinRunErr := stdinCmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(stdinRunErr, &exitErr) || exitErr.ExitCode() != 2 || stdinOut.Len() != 0 || !strings.HasPrefix(stdinErr.String(), "fibcpugpu: invalid") {
+		t.Fatalf("FM-28 list --stdin >256MiB guard failed: err=%v out=%q stderr=%q", stdinRunErr, stdinOut.String(), stdinErr.String())
+	}
+
+	// J5 local range --engine cuda VRAM < 20 GiB preflight guard -> exit 4.
+	cRange, outRange, errRange := runBinaryWithEnv(t, []string{"FIBCPUGPU_TEST_VRAM_FREE_BYTES=14000000000"}, "range", "--engine", "cuda", "0..100")
+	if cRange != 4 || outRange != "" || !strings.Contains(errRange, "20 GiB") {
+		t.Fatalf("range --engine cuda <20GiB got code=%d out=%q err=%q, want code=4", cRange, outRange, errRange)
+	}
+
+	// Local --target local omits "colab" key cleanly.
+	cLoc, outLoc, errLoc := runBinary(t, "calc", "10", "--json", "-q")
+	if cLoc != 0 || errLoc != "" || strings.Contains(outLoc, `"colab"`) {
+		t.Fatalf("local calc 10 leaked colab field or failed: code=%d err=%q out=%q", cLoc, errLoc, outLoc)
+	}
+
+	// FM-27 read-only 0-CU colab status/usage/doctor probes when google-colab-cli ADC is available.
+	cStat, outStat, _ := runBinary(t, "colab", "status", "--json")
+	if cStat == 0 {
+		var statusObj struct {
+			SchemaVersion int    `json:"schema_version"`
+			Command       string `json:"command"`
+			Sessions      []any  `json:"sessions"`
+			ActiveCount   int    `json:"active_count"`
+		}
+		if err := json.Unmarshal([]byte(outStat), &statusObj); err != nil {
+			t.Fatalf("FM-27 invalid colab status JSON %q: %v", outStat, err)
+		}
+		if statusObj.SchemaVersion != 1 || statusObj.Command != "colab_status" || statusObj.Sessions == nil {
+			t.Fatalf("FM-27 unexpected colab status JSON: %+v", statusObj)
+		}
 	}
 }

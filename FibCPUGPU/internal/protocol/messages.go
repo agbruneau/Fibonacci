@@ -526,7 +526,7 @@ func isLowerHexN(s string, want int) bool {
 
 func isValidWorkerEngine(engine string) bool {
 	switch engine {
-	case "cuda-3p64", "cuda-stream", "cuda-hbm", "cpu-c2", "cpu-l1tiled", "cpu-stride", "cpu-stream":
+	case "cuda-3p64", "cuda-stream", "cuda-hbm", "cuda-range-hbm", "cpu-c2", "cpu-l1tiled", "cpu-stride", "cpu-stream":
 		return true
 	default:
 		return false

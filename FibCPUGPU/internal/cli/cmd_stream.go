@@ -32,6 +32,7 @@ type StreamJSON struct {
 	OutputPath         string                  `json:"output_path"`
 	ComputeMS          float64                 `json:"compute_ms"`
 	WallMS             float64                 `json:"wall_ms"`
+	Colab              *ColabJSON              `json:"colab,omitempty"`
 }
 
 func isStreamSciMode(cfg StreamConfig) bool {
