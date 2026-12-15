@@ -44,6 +44,7 @@ struct BaileyPlanInfo {
     uint64_t tile_cols = 0ULL;
     uint64_t tile_rows_sq = 0ULL;
     uint64_t tile_rows_mul = 0ULL;
+    uint64_t spill_blk_w = 0ULL;
     double crt_headroom_bits = 0.0;
     uint32_t pass2_roundtrips_per_prime = 1U;
 };

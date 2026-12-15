@@ -14,9 +14,12 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -29,6 +32,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 #endif
 
 #include "fibc_io.hpp"
@@ -111,9 +117,91 @@ struct LocalFFTCacheStats {
     uint64_t cache_hits = 0ULL;
 };
 
+// Allocator for multi-GiB DAG limb vectors:
+// - Uses mmap + MADV_HUGEPAGE on Linux (>= 2 MiB) so large buffers fault 2 MiB THPs in parallel
+//   and return physical memory immediately on munmap without glibc arena fragmentation.
+// - Default-constructs uint64_t without zero-fill (0.02 ms vs 2.23 s for 8.68 GiB std::vector!).
+template <typename T>
+class MmapThpNoInitAlloc {
+public:
+    using value_type = T;
+
+    template <typename U>
+    struct rebind {
+        using other = MmapThpNoInitAlloc<U>;
+    };
+
+    MmapThpNoInitAlloc() noexcept = default;
+    template <typename U>
+    MmapThpNoInitAlloc(const MmapThpNoInitAlloc<U>&) noexcept {}
+
+    [[nodiscard]] T* allocate(size_t n) {
+        if (n == 0ULL) {
+            return nullptr;
+        }
+        if (n > static_cast<size_t>(-1) / sizeof(T)) {
+            throw std::bad_alloc();
+        }
+        const size_t bytes = n * sizeof(T);
+#if defined(__linux__)
+        if (bytes >= 2ULL * 1024ULL * 1024ULL) {
+            const size_t aligned = ((bytes + size_t{4095}) / size_t{4096}) * size_t{4096};
+            void* p = ::mmap(nullptr, aligned, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (p == MAP_FAILED) {
+                throw std::bad_alloc();
+            }
+#if defined(MADV_HUGEPAGE)
+            (void)::madvise(p, aligned, MADV_HUGEPAGE);
+#endif
+            return static_cast<T*>(p);
+        }
+#endif
+        return static_cast<T*>(::operator new(bytes));
+    }
+
+    void deallocate(T* p, size_t n) noexcept {
+        if (p == nullptr) {
+            return;
+        }
+#if defined(__linux__)
+        const size_t bytes = n * sizeof(T);
+        if (bytes >= 2ULL * 1024ULL * 1024ULL) {
+            const size_t aligned = ((bytes + size_t{4095}) / size_t{4096}) * size_t{4096};
+            (void)::munmap(p, aligned);
+            return;
+        }
+#else
+        (void)n;
+#endif
+        ::operator delete(p);
+    }
+
+    template <typename U>
+    void construct(U* ptr) noexcept(std::is_nothrow_default_constructible_v<U>) {
+        ::new (static_cast<void*>(ptr)) U;
+    }
+
+    template <typename U, typename... Args>
+    void construct(U* ptr, Args&&... args) {
+        ::new (static_cast<void*>(ptr)) U(std::forward<Args>(args)...);
+    }
+
+    template <typename U>
+    bool operator==(const MmapThpNoInitAlloc<U>&) const noexcept {
+        return true;
+    }
+    template <typename U>
+    bool operator!=(const MmapThpNoInitAlloc<U>&) const noexcept {
+        return false;
+    }
+};
+
+using DagVec = std::vector<uint64_t, MmapThpNoInitAlloc<uint64_t>>;
+
 struct DagPairState {
-    std::vector<uint64_t> f;
-    std::vector<uint64_t> l;
+    DagVec f;
+    DagVec l;
 };
 
 // -----------------------------------------------------------------------------
@@ -605,39 +693,124 @@ private:
 // Arbitrary-precision unsigned helpers and SMALL(<= 93) exact generator.
 // -----------------------------------------------------------------------------
 
-inline void trim_vec(std::vector<uint64_t>& v) noexcept {
+inline void fast_resize_u64_vec(DagVec& v, size_t n) {
+    v.resize(n);
+}
+
+inline void trim_vec(DagVec& v) noexcept {
     while (!v.empty() && v.back() == 0ULL) {
         v.pop_back();
     }
 }
 
-[[nodiscard]] inline int cmp_vec(const std::vector<uint64_t>& a, const std::vector<uint64_t>& b) noexcept {
+[[nodiscard]] inline int cmp_vec(const DagVec& a, const DagVec& b) noexcept {
     return cmp_limbs(a.data(), a.size(), b.data(), b.size());
 }
 
-[[nodiscard]] inline std::vector<uint64_t> add_vec(const std::vector<uint64_t>& a,
-                                                   const std::vector<uint64_t>& b) {
-    const size_t cap = std::max(a.size(), b.size()) + 1ULL;
-    std::vector<uint64_t> out(cap, 0ULL);
-    const size_t n = add_limbs(a.data(), a.size(), b.data(), b.size(), out.data());
-    out.resize(n);
+[[nodiscard]] inline DagVec add_vec(const DagVec& a, const DagVec& b, size_t num_threads = 1ULL) {
+    const size_t n = std::max(a.size(), b.size());
+    if (n == 0ULL) {
+        return {};
+    }
+    DagVec out;
+    fast_resize_u64_vec(out, n + size_t{1});
+    if (num_threads <= 1ULL || n < 65536ULL) {
+        const size_t len = add_limbs(a.data(), a.size(), b.data(), b.size(), out.data());
+        out.resize(len);
+        trim_vec(out);
+        return out;
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    std::vector<uint8_t> carries(nblk, 0U);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(n, lo + kBlock);
+            uint64_t c = 0ULL;
+            for (size_t i = lo; i < hi; ++i) {
+                const uint64_t av = (i < a.size()) ? a[i] : 0ULL;
+                const uint64_t bv = (i < b.size()) ? b[i] : 0ULL;
+                const uint64_t s1 = av + bv;
+                const uint64_t c1 = (s1 < av) ? 1ULL : 0ULL;
+                const uint64_t s2 = s1 + c;
+                const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
+                out[i] = s2;
+                c = c1 + c2;
+            }
+            carries[blk] = static_cast<uint8_t>(c);
+        }
+    });
+    uint64_t run = 0ULL;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(n, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0ULL; ++i) {
+            const uint64_t cur = out[i];
+            const uint64_t nxt = cur + run;
+            run = (nxt < cur) ? 1ULL : 0ULL;
+            out[i] = nxt;
+        }
+        run += carries[blk];
+    }
+    out[n] = run;
     trim_vec(out);
     return out;
 }
 
-[[nodiscard]] inline std::vector<uint64_t> sub_vec(const std::vector<uint64_t>& a,
-                                                   const std::vector<uint64_t>& b) {
+[[nodiscard]] inline DagVec sub_vec(const DagVec& a, const DagVec& b, size_t num_threads = 1ULL) {
     if (cmp_vec(a, b) < 0) {
         throw std::runtime_error("sub_vec underflow");
     }
-    std::vector<uint64_t> out(a.size(), 0ULL);
-    const size_t n = sub_limbs(a.data(), a.size(), b.data(), b.size(), out.data());
-    out.resize(n);
+    if (a.empty()) {
+        return {};
+    }
+    DagVec out;
+    fast_resize_u64_vec(out, a.size());
+    if (num_threads <= 1ULL || a.size() < 65536ULL) {
+        const size_t len = sub_limbs(a.data(), a.size(), b.data(), b.size(), out.data());
+        out.resize(len);
+        trim_vec(out);
+        return out;
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t n = a.size();
+    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    std::vector<uint8_t> borrows(nblk, 0U);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(n, lo + kBlock);
+            uint64_t bw = 0ULL;
+            for (size_t i = lo; i < hi; ++i) {
+                const uint64_t av = a[i];
+                const uint64_t bv = (i < b.size()) ? b[i] : 0ULL;
+                const uint64_t d1 = av - bv;
+                const uint64_t b1 = (av < bv) ? 1ULL : 0ULL;
+                const uint64_t d2 = d1 - bw;
+                const uint64_t b2 = (d1 < bw) ? 1ULL : 0ULL;
+                out[i] = d2;
+                bw = b1 + b2;
+            }
+            borrows[blk] = static_cast<uint8_t>(bw);
+        }
+    });
+    uint64_t run = 0ULL;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(n, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0ULL; ++i) {
+            const uint64_t cur = out[i];
+            out[i] = cur - run;
+            run = (cur < run) ? 1ULL : 0ULL;
+        }
+        run += borrows[blk];
+    }
     trim_vec(out);
     return out;
 }
 
-inline void add_u64_inplace_vec(std::vector<uint64_t>& a, uint64_t val) {
+inline void add_u64_inplace_vec(DagVec& a, uint64_t val) {
     if (val == 0ULL) {
         return;
     }
@@ -653,7 +826,7 @@ inline void add_u64_inplace_vec(std::vector<uint64_t>& a, uint64_t val) {
     trim_vec(a);
 }
 
-inline void sub_u64_inplace_vec(std::vector<uint64_t>& a, uint64_t val) {
+inline void sub_u64_inplace_vec(DagVec& a, uint64_t val) {
     if (val == 0ULL) {
         return;
     }
@@ -669,88 +842,286 @@ inline void sub_u64_inplace_vec(std::vector<uint64_t>& a, uint64_t val) {
     trim_vec(a);
 }
 
-[[nodiscard]] inline std::vector<uint64_t> scale_u64_vec(const std::vector<uint64_t>& a, uint64_t factor) {
-    if (a.empty() || factor == 0ULL) {
-        return {};
-    }
-    if (factor == 1ULL) {
-        return a;
-    }
-    std::vector<uint64_t> out(a.size() + 1ULL, 0ULL);
-    uint64_t carry = 0ULL;
-    for (size_t i = 0ULL; i < a.size(); ++i) {
-#if defined(_MSC_VER) && !defined(__clang__)
-        uint64_t hi = 0ULL;
-        const uint64_t lo = _umul128(a[i], factor, &hi);
-        const uint64_t lo2 = lo + carry;
-        out[i] = lo2;
-        carry = hi + ((lo2 < lo) ? 1ULL : 0ULL);
-#else
-        const unsigned __int128 p =
-            static_cast<unsigned __int128>(a[i]) * static_cast<unsigned __int128>(factor) + carry;
-        out[i] = static_cast<uint64_t>(p);
-        carry = static_cast<uint64_t>(p >> 64U);
-#endif
-    }
-    if (carry != 0ULL) {
-        out[a.size()] = carry;
-    } else {
-        out.pop_back();
-    }
-    trim_vec(out);
-    return out;
-}
-
-inline void shr1_vec(std::vector<uint64_t>& a) noexcept {
-    if (a.empty()) {
+inline void scale_u64_inplace_parallel(DagVec& a, uint64_t factor, size_t num_threads = 1ULL) {
+    if (a.empty() || factor == 1ULL) {
         return;
     }
-    const size_t n = shr1_inplace(a.data(), a.size());
-    a.resize(n);
+    if (factor == 0ULL) {
+        a.clear();
+        return;
+    }
+    const size_t n = a.size();
+    if (num_threads <= 1ULL || n < 65536ULL) {
+        uint64_t carry = 0ULL;
+        for (size_t i = 0ULL; i < n; ++i) {
+#if defined(_MSC_VER) && !defined(__clang__)
+            uint64_t hi = 0ULL;
+            const uint64_t lo = _umul128(a[i], factor, &hi);
+            const uint64_t lo2 = lo + carry;
+            a[i] = lo2;
+            carry = hi + ((lo2 < lo) ? 1ULL : 0ULL);
+#else
+            const unsigned __int128 p =
+                static_cast<unsigned __int128>(a[i]) * static_cast<unsigned __int128>(factor) + carry;
+            a[i] = static_cast<uint64_t>(p);
+            carry = static_cast<uint64_t>(p >> 64U);
+#endif
+        }
+        if (carry != 0ULL) {
+            a.push_back(carry);
+        }
+        trim_vec(a);
+        return;
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    std::vector<uint64_t> carries(nblk, 0ULL);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(n, lo + kBlock);
+            uint64_t carry = 0ULL;
+            for (size_t i = lo; i < hi; ++i) {
+#if defined(_MSC_VER) && !defined(__clang__)
+                uint64_t hiw = 0ULL;
+                const uint64_t low = _umul128(a[i], factor, &hiw);
+                const uint64_t lo2 = low + carry;
+                a[i] = lo2;
+                carry = hiw + ((lo2 < low) ? 1ULL : 0ULL);
+#else
+                const unsigned __int128 p =
+                    static_cast<unsigned __int128>(a[i]) * static_cast<unsigned __int128>(factor) +
+                    carry;
+                a[i] = static_cast<uint64_t>(p);
+                carry = static_cast<uint64_t>(p >> 64U);
+#endif
+            }
+            carries[blk] = carry;
+        }
+    });
+    uint64_t run = 0ULL;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(n, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0ULL; ++i) {
+            const uint64_t cur = a[i];
+            const uint64_t nxt = cur + run;
+            run = (nxt < cur) ? 1ULL : 0ULL;
+            a[i] = nxt;
+        }
+        run += carries[blk];
+    }
+    if (run != 0ULL) {
+        a.push_back(run);
+    }
     trim_vec(a);
 }
 
-[[nodiscard]] inline std::vector<uint64_t> shl1_vec(const std::vector<uint64_t>& a) {
+inline void add_or_sub_scaled_inplace_parallel(DagVec& dst, const DagVec& src, uint64_t factor,
+                                               bool is_add, size_t num_threads = 1ULL) {
+    if (src.empty() || factor == 0ULL) {
+        return;
+    }
+    const size_t n = std::max<size_t>(dst.size(), src.size() + size_t{1});
+    if (dst.size() < n + size_t{1}) {
+        dst.resize(n + size_t{1}, 0ULL);
+    }
+    if (num_threads <= 1ULL || n < 65536ULL) {
+        __int128_t carry = 0;
+        for (size_t i = 0ULL; i < n; ++i) {
+            const unsigned __int128 sv =
+                (i < src.size()) ? static_cast<unsigned __int128>(src[i]) * factor : 0U;
+            const __int128_t term = is_add ? static_cast<__int128_t>(sv)
+                                           : -static_cast<__int128_t>(sv);
+            const __int128_t val =
+                static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + term + carry;
+            const uint64_t lo64 = static_cast<uint64_t>(val);
+            dst[i] = lo64;
+            carry = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
+        }
+        if (carry < 0) {
+            throw std::runtime_error("add_or_sub_scaled_inplace_parallel underflow");
+        }
+        dst[n] = static_cast<uint64_t>(carry);
+        trim_vec(dst);
+        return;
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    std::vector<int64_t> carries(nblk, 0LL);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(n, lo + kBlock);
+            __int128_t carry = 0;
+            for (size_t i = lo; i < hi; ++i) {
+                const unsigned __int128 sv =
+                    (i < src.size()) ? static_cast<unsigned __int128>(src[i]) * factor : 0U;
+                const __int128_t term = is_add ? static_cast<__int128_t>(sv)
+                                               : -static_cast<__int128_t>(sv);
+                const __int128_t val =
+                    static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + term + carry;
+                const uint64_t lo64 = static_cast<uint64_t>(val);
+                dst[i] = lo64;
+                carry = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
+            }
+            carries[blk] = static_cast<int64_t>(carry);
+        }
+    });
+    __int128_t run = 0;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(n, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0; ++i) {
+            const __int128_t val =
+                static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + run;
+            const uint64_t lo64 = static_cast<uint64_t>(val);
+            dst[i] = lo64;
+            run = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
+        }
+        run += static_cast<__int128_t>(carries[blk]);
+    }
+    if (run < 0) {
+        throw std::runtime_error("add_or_sub_scaled_inplace_parallel underflow");
+    }
+    dst[n] = static_cast<uint64_t>(run);
+    trim_vec(dst);
+}
+
+[[nodiscard]] inline DagVec scale_u64_vec(const DagVec& a, uint64_t factor,
+                                          size_t num_threads = 1ULL) {
+    if (a.empty() || factor == 0ULL) {
+        return {};
+    }
+    DagVec out;
+    fast_resize_u64_vec(out, a.size());
+    if (num_threads > 1ULL && a.size() >= 65536ULL) {
+        parallel_steal(a.size(), 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
+            std::memcpy(out.data() + s_lo, a.data() + s_lo, (s_hi - s_lo) * sizeof(uint64_t));
+        });
+    } else {
+        std::memcpy(out.data(), a.data(), a.size() * sizeof(uint64_t));
+    }
+    scale_u64_inplace_parallel(out, factor, num_threads);
+    return out;
+}
+
+inline void shr1_vec(DagVec& a, size_t num_threads = 1ULL) noexcept {
+    if (a.empty()) {
+        return;
+    }
+    if (num_threads <= 1ULL || a.size() < 65536ULL) {
+        const size_t n = shr1_inplace(a.data(), a.size());
+        a.resize(n);
+        trim_vec(a);
+        return;
+    }
+    const size_t n = a.size();
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    std::vector<uint64_t> next_bits(nblk, 0ULL);
+    for (size_t blk = 0ULL; blk + 1ULL < nblk; ++blk) {
+        next_bits[blk] = a[(blk + 1ULL) * kBlock] << 63U;
+    }
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(n, lo + kBlock);
+            for (size_t i = lo; i + 1ULL < hi; ++i) {
+                a[i] = (a[i] >> 1U) | (a[i + 1ULL] << 63U);
+            }
+            a[hi - 1ULL] = (a[hi - 1ULL] >> 1U) | next_bits[blk];
+        }
+    });
+    trim_vec(a);
+}
+
+[[nodiscard]] inline DagVec shl1_vec(const DagVec& a, size_t num_threads = 1ULL) {
     if (a.empty()) {
         return {};
     }
-    std::vector<uint64_t> out(a.size() + 1ULL, 0ULL);
-    const size_t n = shl_small(a.data(), a.size(), 1U, out.data());
-    out.resize(n);
+    const size_t n = a.size();
+    DagVec out;
+    fast_resize_u64_vec(out, n + size_t{1});
+    if (num_threads <= 1ULL || n < 65536ULL) {
+        const size_t len = shl_small(a.data(), n, 1U, out.data());
+        out.resize(len);
+        trim_vec(out);
+        return out;
+    }
+    parallel_steal(n, 32768ULL, num_threads, [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; ++i) {
+            const uint64_t prev = (i > 0ULL) ? (a[i - 1ULL] >> 63U) : 0ULL;
+            out[i] = (a[i] << 1U) | prev;
+        }
+    });
+    out[n] = a[n - 1ULL] >> 63U;
     trim_vec(out);
     return out;
 }
 
-inline void split_at_limbs(const std::vector<uint64_t>& a, size_t m_limbs,
-                           std::vector<uint64_t>& out_lo, std::vector<uint64_t>& out_hi) {
+inline void split_at_limbs(const DagVec& a, size_t m_limbs, DagVec& out_lo, DagVec& out_hi,
+                           size_t num_threads = 1ULL) {
     const size_t take_lo = std::min(m_limbs, a.size());
-    out_lo.assign(a.begin(), a.begin() + static_cast<ptrdiff_t>(take_lo));
+    fast_resize_u64_vec(out_lo, take_lo);
+    if (num_threads > 1ULL && take_lo >= 65536ULL) {
+        parallel_steal(take_lo, 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
+            std::memcpy(out_lo.data() + s_lo, a.data() + s_lo, (s_hi - s_lo) * sizeof(uint64_t));
+        });
+    } else if (take_lo > 0ULL) {
+        std::memcpy(out_lo.data(), a.data(), take_lo * sizeof(uint64_t));
+    }
     trim_vec(out_lo);
     if (a.size() > m_limbs) {
-        out_hi.assign(a.begin() + static_cast<ptrdiff_t>(m_limbs), a.end());
+        const size_t take_hi = a.size() - m_limbs;
+        fast_resize_u64_vec(out_hi, take_hi);
+        if (num_threads > 1ULL && take_hi >= 65536ULL) {
+            parallel_steal(take_hi, 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
+                std::memcpy(out_hi.data() + s_lo, a.data() + m_limbs + s_lo,
+                            (s_hi - s_lo) * sizeof(uint64_t));
+            });
+        } else {
+            std::memcpy(out_hi.data(), a.data() + m_limbs, take_hi * sizeof(uint64_t));
+        }
         trim_vec(out_hi);
     } else {
         out_hi.clear();
     }
 }
 
-[[nodiscard]] inline std::vector<uint64_t> assemble_shifted(const std::vector<uint64_t>& lo,
-                                                            const std::vector<uint64_t>& hi,
-                                                            size_t shift_limbs,
-                                                            size_t num_threads = 1ULL) {
+[[nodiscard]] inline DagVec assemble_shifted(const DagVec& lo, const DagVec& hi, size_t shift_limbs,
+                                             size_t num_threads = 1ULL) {
     if (hi.empty()) {
         return lo;
     }
     const size_t hi_end = shift_limbs + hi.size();
-    const size_t out_sz = std::max(lo.size(), hi_end) + 1ULL;
-    std::vector<uint64_t> out(out_sz, 0ULL);
-    if (num_threads > 1ULL && lo.size() >= 65536ULL) {
-        parallel_steal(lo.size(), 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
+    const size_t out_sz = std::max(lo.size(), hi_end) + size_t{1};
+    DagVec out;
+    fast_resize_u64_vec(out, out_sz);
+
+    // Copy non-overlapping low prefix [0 .. min(lo.size(), shift_limbs)) and zero gap if any.
+    const size_t lo_prefix = std::min(lo.size(), shift_limbs);
+    if (num_threads > 1ULL && lo_prefix >= 65536ULL) {
+        parallel_steal(lo_prefix, 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
             std::memcpy(out.data() + s_lo, lo.data() + s_lo, (s_hi - s_lo) * sizeof(uint64_t));
         });
-    } else {
-        std::copy(lo.begin(), lo.end(), out.begin());
+    } else if (lo_prefix > 0ULL) {
+        std::memcpy(out.data(), lo.data(), lo_prefix * sizeof(uint64_t));
     }
+    if (lo.size() < shift_limbs) {
+        const size_t gap = shift_limbs - lo.size();
+        if (num_threads > 1ULL && gap >= 65536ULL) {
+            parallel_steal(gap, 32768ULL, num_threads, [&](size_t g_lo, size_t g_hi) {
+                std::memset(out.data() + lo.size() + g_lo, 0, (g_hi - g_lo) * sizeof(uint64_t));
+            });
+        } else {
+            std::memset(out.data() + lo.size(), 0, gap * sizeof(uint64_t));
+        }
+    }
+    for (size_t pos = hi_end; pos < out_sz; ++pos) {
+        out[pos] = (pos < lo.size()) ? lo[pos] : 0ULL;
+    }
+
     if (num_threads > 1ULL && hi.size() >= 65536ULL) {
         constexpr size_t kBlock = 65536ULL;
         const size_t nblk = (hi.size() + kBlock - 1ULL) / kBlock;
@@ -761,12 +1132,13 @@ inline void split_at_limbs(const std::vector<uint64_t>& a, size_t m_limbs,
                 const size_t bh = std::min(hi.size(), bl + kBlock);
                 uint64_t carry = 0ULL;
                 for (size_t i = bl; i < bh; ++i) {
-                    const uint64_t dst = out[shift_limbs + i];
+                    const size_t pos = shift_limbs + i;
+                    const uint64_t dst = (pos < lo.size()) ? lo[pos] : 0ULL;
                     const uint64_t s1 = dst + hi[i];
                     const uint64_t c1 = (s1 < dst) ? 1ULL : 0ULL;
                     const uint64_t s2 = s1 + carry;
                     const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
-                    out[shift_limbs + i] = s2;
+                    out[pos] = s2;
                     carry = c1 + c2;
                 }
                 carries[blk] = static_cast<uint8_t>(carry);
@@ -793,12 +1165,13 @@ inline void split_at_limbs(const std::vector<uint64_t>& a, size_t m_limbs,
     }
     uint64_t carry = 0ULL;
     for (size_t i = 0ULL; i < hi.size(); ++i) {
-        const uint64_t dst = out[shift_limbs + i];
+        const size_t pos = shift_limbs + i;
+        const uint64_t dst = (pos < lo.size()) ? lo[pos] : 0ULL;
         const uint64_t s1 = dst + hi[i];
         const uint64_t c1 = (s1 < dst) ? 1ULL : 0ULL;
         const uint64_t s2 = s1 + carry;
         const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
-        out[shift_limbs + i] = s2;
+        out[pos] = s2;
         carry = c1 + c2;
     }
     for (size_t idx = hi_end; carry != 0ULL && idx < out.size(); ++idx) {
@@ -855,14 +1228,23 @@ public:
     [[nodiscard]] virtual bool last_tail_zero_ok() const noexcept { return true; }
 
     virtual void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                            std::vector<uint64_t>& out, LocalFFTCacheStats* stats = nullptr) = 0;
+                            DagVec& out, LocalFFTCacheStats* stats = nullptr) = 0;
 
-    virtual void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+    // Optional streaming-hash variant for leaf target products (e.g. 50B -> 100B):
+    // may populate `out_sha256` iff actual bitlen matches `expected_bitlen`.
+    virtual void mul_bigint_hashed(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                                   DagVec& out, uint64_t /*target_n*/, uint64_t /*expected_bitlen*/,
+                                   std::string& out_sha256, LocalFFTCacheStats* stats = nullptr) {
+        out_sha256.clear();
+        mul_bigint(a, na, b, nb, out, stats);
+    }
+
+    virtual void sqr_bigint(const uint64_t* a, size_t na, DagVec& out,
                             LocalFFTCacheStats* stats = nullptr) = 0;
 
     // Computes out_aa = a^2 and out_ab = a * b while caching forward NTT(a).
     virtual void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                                    std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                                    DagVec& out_aa, DagVec& out_ab,
                                     LocalFFTCacheStats* stats = nullptr) {
         sqr_bigint(a, na, out_aa, stats);
         mul_bigint(a, na, b, nb, out_ab, stats);
@@ -871,10 +1253,9 @@ public:
     // Computes out1 = a1 * B1 and out2 = a2 * B2 where B_shifted = base_b + shift_c (add at limb 0).
     virtual void mul_pair_const_shift(const uint64_t* a1, size_t na1, const uint64_t* a2, size_t na2,
                                       const uint64_t* base_b, size_t nbase, uint64_t shift_c,
-                                      bool second_gets_shift, std::vector<uint64_t>& out1,
-                                      std::vector<uint64_t>& out2,
+                                      bool second_gets_shift, DagVec& out1, DagVec& out2,
                                       LocalFFTCacheStats* stats = nullptr) {
-        std::vector<uint64_t> shifted(base_b, base_b + nbase);
+        DagVec shifted(base_b, base_b + nbase);
         add_u64_inplace_vec(shifted, shift_c);
         if (second_gets_shift) {
             mul_bigint(a1, na1, base_b, nbase, out1, stats);
@@ -890,15 +1271,24 @@ public:
                                        const uint64_t* p_lo_f, size_t np_lo_f,
                                        const uint64_t* p_hi_f, size_t np_hi_f,
                                        const uint64_t* p_lo_l, size_t np_lo_l,
-                                       std::vector<uint64_t>& out_f_plo,
-                                       std::vector<uint64_t>& out_f_phi,
-                                       std::vector<uint64_t>& out_l_plo,
-                                       std::vector<uint64_t>& out_l_phi,
-                                       LocalFFTCacheStats* stats = nullptr) {
+                                       DagVec& out_f_plo, DagVec& out_f_phi, DagVec& out_l_plo,
+                                       DagVec& out_l_phi, LocalFFTCacheStats* stats = nullptr) {
         mul_bigint(f, nf, p_lo_f, np_lo_f, out_f_plo, stats);
         mul_bigint(f, nf, p_hi_f, np_hi_f, out_f_phi, stats);
         mul_bigint(l, nl, p_lo_l, np_lo_l, out_l_plo, stats);
         mul_bigint(l, nl, p_hi_f, np_hi_f, out_l_phi, stats);
+    }
+
+    // Optional fused direct-to-output quintuple (F(5k), L(5k)) + overlapped SHA-NI.
+    // Returns true if handled; default returns false to fall back to quintuple_batch_4muls.
+    virtual bool quintuple_assemble_direct(
+        const uint64_t* /*f*/, size_t /*nf*/, const uint64_t* /*l*/, size_t /*nl*/,
+        const uint64_t* /*p_lo_f*/, size_t /*np_lo_f*/, const uint64_t* /*p_hi_f*/,
+        size_t /*np_hi_f*/, const uint64_t* /*p_lo_l*/, size_t /*np_lo_l*/, size_t /*m_limbs*/,
+        int /*borrow*/, bool /*k_even*/, DagVec& /*out_f*/, DagVec& /*out_l*/,
+        uint64_t /*target_n*/, uint64_t /*expected_bitlen*/, std::string* /*out_sha256*/,
+        LocalFFTCacheStats* /*stats*/ = nullptr) {
+        return false;
     }
 };
 
@@ -918,7 +1308,7 @@ public:
     [[nodiscard]] bool last_tail_zero_ok() const noexcept override { return last_tail_zero_ok_; }
 
     void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                    std::vector<uint64_t>& out, LocalFFTCacheStats* stats = nullptr) override {
+                    DagVec& out, LocalFFTCacheStats* stats = nullptr) override {
         na = trim_limbs(a, na);
         nb = trim_limbs(b, nb);
         if (na == 0ULL || nb == 0ULL) {
@@ -946,7 +1336,7 @@ public:
         trim_vec(out);
     }
 
-    void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+    void sqr_bigint(const uint64_t* a, size_t na, DagVec& out,
                     LocalFFTCacheStats* stats = nullptr) override {
         na = trim_limbs(a, na);
         if (na == 0ULL) {
@@ -975,7 +1365,7 @@ public:
     }
 
     void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                            std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                            DagVec& out_aa, DagVec& out_ab,
                             LocalFFTCacheStats* stats = nullptr) override {
         na = trim_limbs(a, na);
         nb = trim_limbs(b, nb);
@@ -1026,8 +1416,7 @@ public:
 
     void mul_pair_const_shift(const uint64_t* a1, size_t na1, const uint64_t* a2, size_t na2,
                               const uint64_t* base_b, size_t nbase, uint64_t shift_c,
-                              bool second_gets_shift, std::vector<uint64_t>& out1,
-                              std::vector<uint64_t>& out2,
+                              bool second_gets_shift, DagVec& out1, DagVec& out2,
                               LocalFFTCacheStats* stats = nullptr) override {
         na1 = trim_limbs(a1, na1);
         na2 = trim_limbs(a2, na2);
@@ -1088,11 +1477,8 @@ public:
                                const uint64_t* p_lo_f, size_t np_lo_f,
                                const uint64_t* p_hi_f, size_t np_hi_f,
                                const uint64_t* p_lo_l, size_t np_lo_l,
-                               std::vector<uint64_t>& out_f_plo,
-                               std::vector<uint64_t>& out_f_phi,
-                               std::vector<uint64_t>& out_l_plo,
-                               std::vector<uint64_t>& out_l_phi,
-                               LocalFFTCacheStats* stats = nullptr) override {
+                               DagVec& out_f_plo, DagVec& out_f_phi, DagVec& out_l_plo,
+                               DagVec& out_l_phi, LocalFFTCacheStats* stats = nullptr) override {
         nf = trim_limbs(f, nf);
         nl = trim_limbs(l, nl);
         np_lo_f = trim_limbs(p_lo_f, np_lo_f);
@@ -1171,7 +1557,7 @@ private:
         return entry;
     }
 
-    void check_vec_tail_zero(const std::vector<uint64_t>& buf, size_t written) const noexcept {
+    void check_vec_tail_zero(const DagVec& buf, size_t written) const noexcept {
         for (size_t i = written; i < buf.size(); ++i) {
             if (buf[i] != 0ULL) {
                 last_tail_zero_ok_ = false;
@@ -1186,7 +1572,7 @@ private:
 
     void garner_to_vec(const std::vector<uint64_t>& r0, const std::vector<uint64_t>& r1,
                        const std::vector<uint64_t>& r2, size_t coeff_len, size_t out_cap,
-                       std::vector<uint64_t>& out) const {
+                       DagVec& out) const {
         if (coeff_len == 0ULL || out_cap == 0ULL) {
             out.clear();
             return;
@@ -1222,7 +1608,11 @@ private:
 inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, const DagPairState* parent,
                                    uint64_t parent_n, bool need_lucas, DagPairState& out,
                                    LocalFFTCacheStats* stats = nullptr, int* out_borrow = nullptr,
-                                   size_t num_threads = 1ULL) {
+                                   size_t num_threads = 1ULL,
+                                   std::string* out_sha256 = nullptr) {
+    if (out_sha256 != nullptr) {
+        out_sha256->clear();
+    }
     if (node.op == DagOp::Small) {
         small_fib_lucas(node.n, out);
         return;
@@ -1239,7 +1629,7 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
     case DagOp::Double:
     case DagOp::DoubleAdd1: {
         const bool want_l2k = need_lucas || (node.op == DagOp::DoubleAdd1);
-        std::vector<uint64_t> f2k, l2k;
+        DagVec f2k, l2k;
         if (want_l2k) {
             backend.sqr_and_mul_shared(parent->l.data(), parent->l.size(), parent->f.data(),
                                        parent->f.size(), l2k, f2k, stats);
@@ -1248,6 +1638,10 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
             } else {
                 add_u64_inplace_vec(l2k, 2ULL);
             }
+        } else if (out_sha256 != nullptr && node.is_target && node.op == DagOp::Double) {
+            backend.mul_bigint_hashed(parent->f.data(), parent->f.size(), parent->l.data(),
+                                      parent->l.size(), f2k, node.n, node.expected_bitlen,
+                                      *out_sha256, stats);
         } else {
             backend.mul_bigint(parent->f.data(), parent->f.size(), parent->l.data(), parent->l.size(), f2k,
                                stats);
@@ -1256,11 +1650,11 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
             out.f = std::move(f2k);
             out.l = std::move(l2k);
         } else {
-            std::vector<uint64_t> f2k1 = add_vec(f2k, l2k);
-            shr1_vec(f2k1);
+            DagVec f2k1 = add_vec(f2k, l2k, num_threads);
+            shr1_vec(f2k1, num_threads);
             out.f = std::move(f2k1);
             if (need_lucas) {
-                out.l = add_vec(shl1_vec(f2k), out.f);
+                out.l = add_vec(shl1_vec(f2k, num_threads), out.f, num_threads);
             } else {
                 out.l.clear();
             }
@@ -1268,28 +1662,27 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
         return;
     }
     case DagOp::AddDelta: {
-        std::vector<uint64_t> a = parent->f;
-        std::vector<uint64_t> b = add_vec(parent->f, parent->l);
-        shr1_vec(b);
+        DagVec a = parent->f;
+        DagVec b = add_vec(parent->f, parent->l, num_threads);
+        shr1_vec(b, num_threads);
         for (uint64_t step = 0ULL; step < node.delta; ++step) {
-            std::vector<uint64_t> next = add_vec(a, b);
+            DagVec next = add_vec(a, b, num_threads);
             a = std::move(b);
             b = std::move(next);
         }
         out.f = std::move(a);
         if (need_lucas) {
-            out.l = sub_vec(shl1_vec(b), out.f);
+            out.l = sub_vec(shl1_vec(b, num_threads), out.f, num_threads);
         } else {
             out.l.clear();
         }
         return;
     }
     case DagOp::Triple: {
-        std::vector<uint64_t> s;
+        DagVec s;
         backend.sqr_bigint(parent->f.data(), parent->f.size(), s, stats);
-        std::vector<uint64_t> five_s = scale_u64_vec(s, 5ULL);
-        s.clear();
-        s.shrink_to_fit();
+        scale_u64_inplace_parallel(s, 5ULL, num_threads);
+        DagVec five_s = std::move(s);
         if (!need_lucas) {
             if (k_even) {
                 add_u64_inplace_vec(five_s, 3ULL);
@@ -1317,35 +1710,41 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
         return;
     }
     case DagOp::Quintuple: {
-        std::vector<uint64_t> s;
+        DagVec s;
         backend.sqr_bigint(parent->f.data(), parent->f.size(), s, stats);
-        std::vector<uint64_t> q;
+        DagVec q;
         backend.sqr_bigint(s.data(), s.size(), q, stats);
 
-        std::vector<uint64_t> p_f = scale_u64_vec(q, 25ULL);
-        q.clear();
-        q.shrink_to_fit();
-        {
-            std::vector<uint64_t> s25 = scale_u64_vec(s, 25ULL);
-            if (k_even) {
-                p_f = add_vec(p_f, s25);
-            } else {
-                p_f = sub_vec(p_f, s25);
-            }
-        }
+        // Compute p_f = 25*q +/- 25*s + 5 strictly in-place inside `q` (saves ~8.7 GiB @ 50B!).
+        scale_u64_inplace_parallel(q, 25ULL, num_threads);
+        DagVec p_f = std::move(q);
+        add_or_sub_scaled_inplace_parallel(p_f, s, 25ULL, k_even, num_threads);
         add_u64_inplace_vec(p_f, 5ULL);
 
         const size_t lk = std::max<size_t>(1ULL, parent->l.size());
         const size_t m_limbs = 2ULL * lk + 1ULL;
-        std::vector<uint64_t> p_lo_f, p_hi_f;
-        split_at_limbs(p_f, m_limbs, p_lo_f, p_hi_f);
-        p_f.clear();
-        p_f.shrink_to_fit();
+        DagVec p_hi_f;
+        if (p_f.size() > m_limbs) {
+            const size_t take_hi = p_f.size() - m_limbs;
+            fast_resize_u64_vec(p_hi_f, take_hi);
+            if (num_threads > 1ULL && take_hi >= 65536ULL) {
+                parallel_steal(take_hi, 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
+                    std::memcpy(p_hi_f.data() + s_lo, p_f.data() + m_limbs + s_lo,
+                                (s_hi - s_lo) * sizeof(uint64_t));
+                });
+            } else {
+                std::memcpy(p_hi_f.data(), p_f.data() + m_limbs, take_hi * sizeof(uint64_t));
+            }
+            trim_vec(p_hi_f);
+            p_f.resize(m_limbs);
+        }
+        trim_vec(p_f);
+        DagVec p_lo_f = std::move(p_f);
 
         if (!need_lucas) {
             s.clear();
             s.shrink_to_fit();
-            std::vector<uint64_t> a_lo, a_hi;
+            DagVec a_lo, a_hi;
             backend.mul_bigint(parent->f.data(), parent->f.size(), p_lo_f.data(), p_lo_f.size(), a_lo,
                                stats);
             p_lo_f.clear();
@@ -1359,9 +1758,9 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
             return;
         }
 
-        std::vector<uint64_t> diff = scale_u64_vec(s, 10ULL);
-        s.clear();
-        s.shrink_to_fit();
+        // Compute diff = 10*s +/- 4 in-place inside `s` (saves ~1.7 GiB @ 50B!).
+        scale_u64_inplace_parallel(s, 10ULL, num_threads);
+        DagVec diff = std::move(s);
         if (k_even) {
             add_u64_inplace_vec(diff, 4ULL);
         } else {
@@ -1369,25 +1768,25 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
         }
 
         int borrow = 0;
-        std::vector<uint64_t> p_lo_l;
+        DagVec p_lo_l;
         if (k_even) {
             if (cmp_vec(p_lo_f, diff) < 0) {
                 borrow = 1;
-                std::vector<uint64_t> bm(m_limbs + 1ULL, 0ULL);
+                DagVec bm;
+                bm.assign(m_limbs + size_t{1}, 0ULL);
                 bm[m_limbs] = 1ULL;
-                p_lo_l = sub_vec(add_vec(bm, p_lo_f), diff);
+                p_lo_l = sub_vec(add_vec(bm, p_lo_f, num_threads), diff, num_threads);
             } else {
-                p_lo_l = sub_vec(p_lo_f, diff);
+                p_lo_l = sub_vec(p_lo_f, diff, num_threads);
             }
         } else {
-            std::vector<uint64_t> raw = add_vec(p_lo_f, diff);
+            DagVec raw = add_vec(p_lo_f, diff, num_threads);
             if (raw.size() > m_limbs) {
                 borrow = 1;
-                p_lo_l.assign(raw.begin(), raw.begin() + static_cast<ptrdiff_t>(m_limbs));
-                trim_vec(p_lo_l);
-            } else {
-                p_lo_l = std::move(raw);
+                raw.resize(m_limbs);
+                trim_vec(raw);
             }
+            p_lo_l = std::move(raw);
         }
         diff.clear();
         diff.shrink_to_fit();
@@ -1395,7 +1794,16 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
             *out_borrow = borrow;
         }
 
-        std::vector<uint64_t> a_lo, a_hi, b_lo, b_hi;
+        if (backend.quintuple_assemble_direct(
+                parent->f.data(), parent->f.size(), parent->l.data(), parent->l.size(),
+                p_lo_f.data(), p_lo_f.size(), p_hi_f.data(), p_hi_f.size(), p_lo_l.data(),
+                p_lo_l.size(), m_limbs, borrow, k_even, out.f, out.l,
+                node.is_target ? node.n : 0ULL, node.is_target ? node.expected_bitlen : 0ULL,
+                node.is_target ? out_sha256 : nullptr, stats)) {
+            return;
+        }
+
+        DagVec a_lo, a_hi, b_lo, b_hi;
         backend.quintuple_batch_4muls(parent->f.data(), parent->f.size(), parent->l.data(),
                                       parent->l.size(), p_lo_f.data(), p_lo_f.size(), p_hi_f.data(),
                                       p_hi_f.size(), p_lo_l.data(), p_lo_l.size(), a_lo, a_hi, b_lo,
@@ -1409,9 +1817,9 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
 
         if (borrow == 1) {
             if (k_even) {
-                b_hi = sub_vec(b_hi, parent->l);
+                b_hi = sub_vec(b_hi, parent->l, num_threads);
             } else {
-                b_hi = add_vec(b_hi, parent->l);
+                b_hi = add_vec(b_hi, parent->l, num_threads);
             }
         }
         out.f = assemble_shifted(a_lo, a_hi, m_limbs, num_threads);
@@ -1419,7 +1827,31 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
         a_lo.shrink_to_fit();
         a_hi.clear();
         a_hi.shrink_to_fit();
+
+        // Overlap SHA-NI hashing of F(5k) with assembling L(5k) on multi-GiB target milestones!
+        std::thread sha_thr;
+        if (out_sha256 != nullptr && node.is_target && out.f.size() >= 1048576ULL) {
+            const uint64_t bl = fibc_bitlen(out.f.data(), out.f.size());
+            if (bl == node.expected_bitlen) {
+                const uint64_t tn = node.n;
+                sha_thr = std::thread([&out, out_sha256, tn, bl]() {
+                    *out_sha256 = sha256_fibc_frame_hex(tn, out.f.data(), out.f.size(), bl);
+                });
+            }
+        }
+        struct ThrJoiner {
+            std::thread& t;
+            ~ThrJoiner() {
+                if (t.joinable()) {
+                    t.join();
+                }
+            }
+        } sha_join{sha_thr};
+
         out.l = assemble_shifted(b_lo, b_hi, m_limbs, num_threads);
+        if (sha_thr.joinable()) {
+            sha_thr.join();
+        }
         return;
     }
     }
@@ -1814,8 +2246,9 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
         backend.reset_tail_zero_status();
         DagPairState cur;
         LocalFFTCacheStats stats;
+        std::string pre_sha256;
         compute_dag_transition(backend, node, parent_ptr, parent_n, need_lucas, cur, &stats, nullptr,
-                               eff_threads);
+                               eff_threads, node.is_target ? &pre_sha256 : nullptr);
 
         bool cur_tail_ok =
             backend.last_tail_zero_ok() && (node.n == 0ULL || (!cur.f.empty() && cur.f.back() != 0ULL));
@@ -1850,7 +2283,9 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             }
 
             const std::string sha256_hex =
-                sha256_fibc_frame_hex(node.n, state.f.data(), state.f.size(), actual_bl);
+                !pre_sha256.empty()
+                    ? std::move(pre_sha256)
+                    : sha256_fibc_frame_hex(node.n, state.f.data(), state.f.size(), actual_bl);
             const std::string sci =
                 format_scientific_limbs(state.f.data(), state.f.size(), actual_bl, opts.precision);
 
@@ -1880,8 +2315,6 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
 
             const auto v_start = std::chrono::steady_clock::now();
             std::array<uint64_t, 8> fn_mod{};
-            reduce_limbs_mod_parallel<8>(state.f.data(), state.f.size(), primes, fn_mod, eff_threads);
-
             std::array<uint64_t, 8> l_mod{};
             std::array<uint64_t, 8> fnm1_mod{};
             bool cassini_ok = true;
@@ -1889,7 +2322,9 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             const bool tail_zero_ok = node_tail_ok.at(node.id);
 
             if (!state.l.empty()) {
-                reduce_limbs_mod_parallel<8>(state.l.data(), state.l.size(), primes, l_mod, eff_threads);
+                reduce_pair_limbs_mod_parallel<8>(state.f.data(), state.f.size(), state.l.data(),
+                                                  state.l.size(), primes, fn_mod, l_mod,
+                                                  eff_threads);
                 for (size_t k = 0ULL; k < 8ULL; ++k) {
                     const uint64_t p = primes[k];
                     const uint64_t inv2 = (p + 1ULL) >> 1U;
@@ -1897,14 +2332,16 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                     fnm1_mod[k] =
                         detail_mod::mul_mod(detail_mod::sub_mod(l_mod[k], fn_mod[k], p), inv2, p);
                 }
+            } else {
+                reduce_limbs_mod_parallel<8>(state.f.data(), state.f.size(), primes, fn_mod,
+                                             eff_threads);
             }
             if (node.parent >= 0) {
                 const auto& p_state = live.at(node.parent);
                 std::array<uint64_t, 8> pf_mod{}, pl_mod{};
-                reduce_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(), primes, pf_mod,
-                                             eff_threads);
-                reduce_limbs_mod_parallel<8>(p_state.l.data(), p_state.l.size(), primes, pl_mod,
-                                             eff_threads);
+                reduce_pair_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(),
+                                                  p_state.l.data(), p_state.l.size(), primes,
+                                                  pf_mod, pl_mod, eff_threads);
                 for (size_t k = 0ULL; k < 8ULL; ++k) {
                     const uint64_t p = primes[k];
                     const uint64_t inv2 = (p + 1ULL) >> 1U;

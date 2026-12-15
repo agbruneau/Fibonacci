@@ -647,3 +647,29 @@ func TestBenchProfileAutoThresholdAndCLIHelpers(t *testing.T) {
 		t.Fatal("expected loadCalibratedProfile(corrupt) false")
 	}
 }
+
+func TestApplyRAMAndVRAMEnvOverrides(t *testing.T) {
+	t.Setenv("FIBCPUGPU_MAX_RAM_MIB", "")
+	if got := applyRAMEnvOverride(40 * sysinfo.GiB); got != 40*sysinfo.GiB {
+		t.Fatalf("empty FIBCPUGPU_MAX_RAM_MIB got %d, want 40 GiB", got)
+	}
+	t.Setenv("FIBCPUGPU_MAX_RAM_MIB", "invalid")
+	if got := applyRAMEnvOverride(40 * sysinfo.GiB); got != 40*sysinfo.GiB {
+		t.Fatalf("invalid FIBCPUGPU_MAX_RAM_MIB got %d, want 40 GiB", got)
+	}
+	t.Setenv("FIBCPUGPU_MAX_RAM_MIB", "0")
+	if got := applyRAMEnvOverride(40 * sysinfo.GiB); got != 40*sysinfo.GiB {
+		t.Fatalf("zero FIBCPUGPU_MAX_RAM_MIB got %d, want 40 GiB", got)
+	}
+	t.Setenv("FIBCPUGPU_MAX_RAM_MIB", "30000")
+	if got := applyRAMEnvOverride(40 * sysinfo.GiB); got != 30000*sysinfo.MiB {
+		t.Fatalf("30000 MiB cap got %d, want %d", got, 30000*sysinfo.MiB)
+	}
+	if got := applyRAMEnvOverride(20 * sysinfo.GiB); got != 20*sysinfo.GiB {
+		t.Fatalf("cap > avail got %d, want 20 GiB", got)
+	}
+	t.Setenv("FIBCPUGPU_MAX_VRAM_MIB", "4096")
+	if got := applyVRAMEnvOverride(16 * sysinfo.GiB); got != 4096*sysinfo.MiB {
+		t.Fatalf("4096 MiB vram cap got %d, want %d", got, 4096*sysinfo.MiB)
+	}
+}

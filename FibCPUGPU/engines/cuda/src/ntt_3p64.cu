@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -10,6 +11,8 @@
 namespace fib::cuda3p {
 
 namespace {
+
+std::atomic<const NttContext*> g_const_owner{nullptr};
 
 inline void check_cuda(cudaError_t err, const char* what) {
     if (err != cudaSuccess) {
@@ -207,8 +210,8 @@ VRAMTier select_vram_tier(uint64_t vram_free_bytes, uint64_t max_n, uint64_t* ou
         VRAMTier::C0Kara,
         VRAMTier::Ci2Buf,
         VRAMTier::CiPlus,
-        VRAMTier::CiiB,
         VRAMTier::Ci,
+        VRAMTier::CiiB,
     };
     uint64_t last_req = 0ULL;
     for (VRAMTier candidate : kOrderedTiers) {
@@ -572,7 +575,7 @@ __device__ __forceinline__ void d_smem_dit_radix4_2(uint64_t* smem,
 // ======================== Kernels ========================
 
 template <int PrimeIdx>
-__global__ void k_reduce_and_zero(const uint64_t* __restrict__ src, uint64_t l_limbs,
+__global__ void k_reduce_and_zero(const uint64_t* src, uint64_t l_limbs,
                                   uint64_t* dst, uint64_t n) {
     constexpr uint64_t P = cuda::PrimeTraits<PrimeIdx>::P;
     const uint64_t stride = static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
@@ -1634,6 +1637,37 @@ void launch_k_check_tail_zero(const uint64_t* d_buf, uint64_t start_idx, uint64_
     check_cuda(cudaGetLastError(), "k_check_tail_zero launch");
 }
 
+__global__ void k_or_tail_nonzero(const uint64_t* __restrict__ d_buf, uint64_t start_idx,
+                                  uint64_t n, uint32_t* d_flag) {
+    const uint64_t stride = static_cast<uint64_t>(gridDim.x) * static_cast<uint64_t>(blockDim.x);
+    uint32_t local_nz = 0U;
+    for (uint64_t idx = start_idx +
+                        static_cast<uint64_t>(blockIdx.x) * static_cast<uint64_t>(blockDim.x) +
+                        static_cast<uint64_t>(threadIdx.x);
+         idx < n; idx += stride) {
+        if (d_buf[idx] != 0ULL) {
+            local_nz = 1U;
+            break;
+        }
+    }
+    const uint32_t warp_nz = __any_sync(0xFFFFFFFFU, local_nz != 0U) ? 1U : 0U;
+    if ((threadIdx.x & 31U) == 0U && warp_nz != 0U) {
+        atomicOr(d_flag, 1U);
+    }
+}
+
+void launch_k_or_tail_nonzero(const uint64_t* d_buf, uint64_t start_idx, uint64_t n,
+                              uint32_t* d_flag, cudaStream_t stream) {
+    if (start_idx >= n) {
+        return;
+    }
+    const uint64_t tail_len = n - start_idx;
+    const uint32_t blocks = static_cast<uint32_t>(
+        std::min<uint64_t>(65535ULL, (tail_len + 255ULL) / 256ULL));
+    k_or_tail_nonzero<<<blocks, 256, 0, stream>>>(d_buf, start_idx, n, d_flag);
+    check_cuda(cudaGetLastError(), "k_or_tail_nonzero launch");
+}
+
 // ======================== NttContext Dispatch ========================
 
 namespace {
@@ -1928,9 +1962,14 @@ void NttContext::destroy() noexcept {
     geom_ = {};
     active_prime_ = -1;
     active_n_ = 0ULL;
+    const NttContext* expected = this;
+    g_const_owner.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 }
 
 void NttContext::configure(uint64_t n, cudaStream_t stream) {
+    if (active_n_ == n && geom_.n == n && d_tw_m_[0] != nullptr) {
+        return;
+    }
     const NttGeometry g = compute_ntt_geometry(n);
     const uint64_t half_m = g.m_row / 2ULL;
 
@@ -2109,7 +2148,8 @@ void NttContext::ensure_prime_constants(int prime_idx, cudaStream_t stream) {
     if (geom_.n == 0ULL) {
         throw std::logic_error("NttContext must be configured before kernel dispatch");
     }
-    if (active_prime_ == prime_idx && active_n_ == geom_.n) {
+    if (active_prime_ == prime_idx && active_n_ == geom_.n &&
+        g_const_owner.load(std::memory_order_acquire) == this) {
         return;
     }
     check_cuda(cudaMemcpyToSymbolAsync(c_omega_pow, h_omega_pow_[prime_idx],
@@ -2128,6 +2168,7 @@ void NttContext::ensure_prime_constants(int prime_idx, cudaStream_t stream) {
                "cudaMemcpyToSymbolAsync c_r3");
     active_prime_ = prime_idx;
     active_n_ = geom_.n;
+    g_const_owner.store(this, std::memory_order_release);
 }
 
 void NttContext::reduce_and_zero(int prime_idx, const uint64_t* d_src, uint64_t l_limbs,

@@ -105,6 +105,7 @@ func prepareCalcExecution(ctx context.Context, cfg CalcConfig, stderr io.Writer)
 	if runsInWSL && host.WSL2MemAvailBytes > 0 {
 		availRAM = host.WSL2MemAvailBytes
 	}
+	availRAM = applyRAMEnvOverride(availRAM)
 
 	memMode, ramErr := sysinfo.SelectRAMPolicy(availRAM, cfg.Spill, peakBytes)
 	if ramErr != nil {
@@ -191,19 +192,27 @@ func buildCalcWorkerArgs(ctx context.Context, spec cpuWorkerSpec, cfg CalcConfig
 }
 
 func applyVRAMEnvOverride(freeBytes uint64) uint64 {
-	raw := os.Getenv("FIBCPUGPU_MAX_VRAM_MIB")
+	return applyMiBEnvCap("FIBCPUGPU_MAX_VRAM_MIB", freeBytes)
+}
+
+func applyRAMEnvOverride(availBytes uint64) uint64 {
+	return applyMiBEnvCap("FIBCPUGPU_MAX_RAM_MIB", availBytes)
+}
+
+func applyMiBEnvCap(envKey string, curBytes uint64) uint64 {
+	raw := os.Getenv(envKey)
 	if raw == "" {
-		return freeBytes
+		return curBytes
 	}
 	mib, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || mib == 0 {
-		return freeBytes
+		return curBytes
 	}
 	capped := mib * sysinfo.MiB
-	if capped < freeBytes {
+	if capped < curBytes {
 		return capped
 	}
-	return freeBytes
+	return curBytes
 }
 
 func reserveCheckedTemp(createTarget, budgetTarget string, reqBytes uint64, checkBudget bool, stderr io.Writer) (string, error) {

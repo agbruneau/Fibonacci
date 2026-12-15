@@ -89,6 +89,19 @@ void test_parametric_trigger_and_geometry() {
               << "(d_tw_m=" << info250.tw_m_bytes << " B, c1=" << info250.c1
               << ", smem=" << info250.col_smem_bytes << " B, crt_headroom="
               << info250.crt_headroom_bits << " b)\n";
+
+    // Regression test for N_fft = 2^32 (n1=n2=65536): blk_w must adapt dynamically to 256 so tile_bcs >= 1.
+    const BaileyPlanInfo info4g = Bailey4StepExecutor::inspect_geometry(1ULL << 32U);
+    if (info4g.nfft != (1ULL << 32U) || info4g.n1 != 65536ULL || info4g.n2 != 65536ULL ||
+        info4g.spill_blk_w != 256ULL || info4g.tile_cols < info4g.spill_blk_w ||
+        (info4g.tile_cols / info4g.spill_blk_w) < 1ULL) {
+        std::cerr << "invalid Bailey N_fft=2^32 dynamic blk_w geometry: spill_blk_w="
+                  << info4g.spill_blk_w << " tile_cols=" << info4g.tile_cols << "\n";
+        std::exit(1);
+    }
+    std::cout << "[PASS] Bailey N_fft=2^32 dynamic spill_blk_w=" << info4g.spill_blk_w
+              << " tile_cols=" << info4g.tile_cols << " tile_bcs="
+              << (info4g.tile_cols / info4g.spill_blk_w) << "\n";
 }
 
 size_t gmp_square_u64(const uint64_t* a, size_t la, std::vector<uint64_t>& out) {

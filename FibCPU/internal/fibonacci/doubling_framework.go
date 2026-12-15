@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"math/big"
 	"math/bits"
+	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
 )
@@ -352,16 +354,89 @@ func addSignedCarry(lo uint, hi, carry int) (outLo uint, outHi int) {
 	return diff, hi - int(b)
 }
 
-// takahashiCombineOdd fuses F(2k+1) = 4*sa - sc + delta and
-// F(2k) = 3*sa - 2*sc + delta into a single pass over (sa, sc) directly into
-// (dstA, dstC) without touching s.T3 (PERF-07).
-func takahashiCombineOdd(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
-	n := max(len(sa), len(sc))
-	outA := resizeWordBuf(dstA, n+1)
-	outC := resizeWordBuf(dstC, n+1)
-	carryA := delta
-	carryC := delta
-	for i := 0; i < n; i++ {
+const (
+	// parallelCombineThresholdWords gates 2-pass parallel word-level linear
+	// combinations (takahashiCombine and final operand builders).
+	parallelCombineThresholdWords = 65_536
+	combineChunkWords             = 65_536
+)
+
+func tryAcquireTaskToken(sem chan struct{}) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func runCombineChunksParallel(numChunks int, fn func(chunkIdx int)) {
+	workers := runtime.GOMAXPROCS(0)
+	if numChunks <= 1 || workers <= 1 {
+		for c := range numChunks {
+			fn(c)
+		}
+		return
+	}
+	sem := getTaskSemaphore()
+	var next atomic.Int64
+	next.Store(1)
+	helpers := min(workers-1, numChunks-1)
+	var wg sync.WaitGroup
+	for range helpers {
+		if !tryAcquireTaskToken(sem) {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			for {
+				c := int(next.Add(1) - 1)
+				if c >= numChunks {
+					return
+				}
+				fn(c)
+			}
+		}()
+	}
+	fn(0)
+	for {
+		c := int(next.Add(1) - 1)
+		if c >= numChunks {
+			break
+		}
+		fn(c)
+	}
+	wg.Wait()
+}
+
+// propagateSignedCarry propagates a small signed carry across out[lo:hi],
+// stopping as soon as carry/borrow clears, and returns any carry out of hi.
+func propagateSignedCarry(out []big.Word, lo, hi, carry int) int {
+	if carry > 0 {
+		c := uint(carry)
+		for i := lo; i < hi && c != 0; i++ {
+			sum, cc := bits.Add(uint(out[i]), c, 0)
+			out[i] = big.Word(sum)
+			c = cc
+		}
+		return int(c)
+	}
+	if carry < 0 {
+		b := uint(-carry)
+		for i := lo; i < hi && b != 0; i++ {
+			diff, bb := bits.Sub(uint(out[i]), b, 0)
+			out[i] = big.Word(diff)
+			b = bb
+		}
+		return -int(b)
+	}
+	return 0
+}
+
+func takahashiCombineOddRange(outA, outC, sa, sc []big.Word, lo, hi, carryA, carryC int) (outCarryA, outCarryC int) {
+	for i := lo; i < hi; i++ {
 		var a, b uint
 		if i < len(sa) {
 			a = uint(sa[i])
@@ -381,22 +456,54 @@ func takahashiCombineOdd(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
 		outC[i] = big.Word(loC)
 		carryC = hiC - int(b>>(bits.UintSize-1)) - int(bwC)
 	}
-	outA[n] = big.Word(carryA)
-	outC[n] = big.Word(carryC)
+	return carryA, carryC
+}
+
+// takahashiCombineOdd fuses F(2k+1) = 4*sa - sc + delta and
+// F(2k) = 3*sa - 2*sc + delta into a single pass over (sa, sc) directly into
+// (dstA, dstC) without touching s.T3 (PERF-07). Parallelized in 2 passes at
+// >= parallelCombineThresholdWords words.
+func takahashiCombineOdd(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
+	n := max(len(sa), len(sc))
+	outA := resizeWordBuf(dstA, n+1)
+	outC := resizeWordBuf(dstC, n+1)
+	if n < parallelCombineThresholdWords || runtime.GOMAXPROCS(0) <= 1 {
+		cA, cC := takahashiCombineOddRange(outA, outC, sa, sc, 0, n, delta, delta)
+		outA[n] = big.Word(cA)
+		outC[n] = big.Word(cC)
+		dstA.SetBits(trimWords(outA))
+		dstC.SetBits(trimWords(outC))
+		return
+	}
+
+	numChunks := (n + combineChunkWords - 1) / combineChunkWords
+	chunkCA := make([]int, numChunks)
+	chunkCC := make([]int, numChunks)
+	runCombineChunksParallel(numChunks, func(c int) {
+		lo := c * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		initCarry := 0
+		if c == 0 {
+			initCarry = delta
+		}
+		chunkCA[c], chunkCC[c] = takahashiCombineOddRange(outA, outC, sa, sc, lo, hi, initCarry, initCarry)
+	})
+
+	cA, cC := chunkCA[0], chunkCC[0]
+	for c := 1; c < numChunks; c++ {
+		lo := c * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		cA = chunkCA[c] + propagateSignedCarry(outA, lo, hi, cA)
+		cC = chunkCC[c] + propagateSignedCarry(outC, lo, hi, cC)
+	}
+	outA[n] = big.Word(cA)
+	outC[n] = big.Word(cC)
 	dstA.SetBits(trimWords(outA))
 	dstC.SetBits(trimWords(outC))
 }
 
-// takahashiCombineEven fuses F(2k) = 3*sa - 2*sc + delta and
-// F(2k-1) = sa + sc into a single pass over (sa, sc) directly into
-// (dstA, dstC) without touching s.T3 (PERF-07).
-func takahashiCombineEven(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
-	n := max(len(sa), len(sc))
-	outA := resizeWordBuf(dstA, n+1)
-	outC := resizeWordBuf(dstC, n+1)
-	carryA := delta
-	var carryC uint
-	for i := 0; i < n; i++ {
+func takahashiCombineEvenRange(outA, outC, sa, sc []big.Word, lo, hi, carryA int, carryC uint) (outCarryA int, outCarryC uint) {
+	for i := lo; i < hi; i++ {
 		var a, b uint
 		if i < len(sa) {
 			a = uint(sa[i])
@@ -415,10 +522,211 @@ func takahashiCombineEven(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
 		sumC, carryC = bits.Add(a, b, carryC)
 		outC[i] = big.Word(sumC)
 	}
-	outA[n] = big.Word(carryA)
-	outC[n] = big.Word(carryC)
+	return carryA, carryC
+}
+
+// takahashiCombineEven fuses F(2k) = 3*sa - 2*sc + delta and
+// F(2k-1) = sa + sc into a single pass over (sa, sc) directly into
+// (dstA, dstC) without touching s.T3 (PERF-07). Parallelized in 2 passes at
+// >= parallelCombineThresholdWords words.
+func takahashiCombineEven(dstA, dstC *big.Int, sa, sc []big.Word, delta int) {
+	n := max(len(sa), len(sc))
+	outA := resizeWordBuf(dstA, n+1)
+	outC := resizeWordBuf(dstC, n+1)
+	if n < parallelCombineThresholdWords || runtime.GOMAXPROCS(0) <= 1 {
+		cA, cC := takahashiCombineEvenRange(outA, outC, sa, sc, 0, n, delta, 0)
+		outA[n] = big.Word(cA)
+		outC[n] = big.Word(cC)
+		dstA.SetBits(trimWords(outA))
+		dstC.SetBits(trimWords(outC))
+		return
+	}
+
+	numChunks := (n + combineChunkWords - 1) / combineChunkWords
+	chunkCA := make([]int, numChunks)
+	chunkCC := make([]uint, numChunks)
+	runCombineChunksParallel(numChunks, func(c int) {
+		lo := c * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		initCarry := 0
+		if c == 0 {
+			initCarry = delta
+		}
+		chunkCA[c], chunkCC[c] = takahashiCombineEvenRange(outA, outC, sa, sc, lo, hi, initCarry, 0)
+	})
+
+	cA := chunkCA[0]
+	cC := int(chunkCC[0])
+	for c := 1; c < numChunks; c++ {
+		lo := c * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		cA = chunkCA[c] + propagateSignedCarry(outA, lo, hi, cA)
+		cC = int(chunkCC[c]) + propagateSignedCarry(outC, lo, hi, cC)
+	}
+	outA[n] = big.Word(cA)
+	outC[n] = big.Word(cC)
 	dstA.SetBits(trimWords(outA))
 	dstC.SetBits(trimWords(outC))
+}
+
+func buildFinalEvenRange(out, a, c []big.Word, lo, hi int) uint {
+	var carry uint
+	for i := lo; i < hi; i++ {
+		var av, cv uint
+		if i < len(a) {
+			av = uint(a[i])
+		}
+		if i < len(c) {
+			cv = uint(c[i])
+		}
+		sum1, c1 := bits.Add(av, cv<<1, 0)
+		sum2, c2 := bits.Add(sum1, carry, 0)
+		out[i] = big.Word(sum2)
+		carry = (cv >> (bits.UintSize - 1)) + c1 + c2
+	}
+	return carry
+}
+
+func fillFinalEvenOperand(out, a, c []big.Word, n int) []big.Word {
+	if n == 0 {
+		return out[:0]
+	}
+	if n < parallelCombineThresholdWords || runtime.GOMAXPROCS(0) <= 1 {
+		out[n] = big.Word(buildFinalEvenRange(out, a, c, 0, n))
+		return trimWords(out)
+	}
+	numChunks := (n + combineChunkWords - 1) / combineChunkWords
+	carries := make([]uint, numChunks)
+	runCombineChunksParallel(numChunks, func(chunk int) {
+		lo := chunk * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		carries[chunk] = buildFinalEvenRange(out, a, c, lo, hi)
+	})
+	carry := int(carries[0])
+	for chunk := 1; chunk < numChunks; chunk++ {
+		lo := chunk * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		carry = int(carries[chunk]) + propagateSignedCarry(out, lo, hi, carry)
+	}
+	out[n] = big.Word(carry)
+	return trimWords(out)
+}
+
+// buildFinalEvenOperand computes a + 2*c in a standalone slice (outside any
+// CalculationArena) using a fused 1-pass parallel word loop.
+func buildFinalEvenOperand(a, c []big.Word) []big.Word {
+	n := max(len(a), len(c))
+	if n == 0 {
+		return nil
+	}
+	out := make([]big.Word, n+1)
+	return fillFinalEvenOperand(out, a, c, n)
+}
+
+func buildFinalEvenOperandInto(dst *big.Int, a, c []big.Word) {
+	n := max(len(a), len(c))
+	out := resizeWordBuf(dst, n+1)
+	dst.SetBits(fillFinalEvenOperand(out, a, c, n))
+}
+
+func buildFinalOddRange(xOut, yOut, a, c []big.Word, lo, hi int) (outCarryX int, outCarryY uint) {
+	carryX := 0
+	var carryY uint
+	for i := lo; i < hi; i++ {
+		var av, cv uint
+		if i < len(a) {
+			av = uint(a[i])
+		}
+		if i < len(c) {
+			cv = uint(c[i])
+		}
+		a2Lo := av << 1
+		a2Hi := int(av >> (bits.UintSize - 1))
+
+		loX, hiX := addSignedCarry(a2Lo, a2Hi, carryX)
+		loX, bwX := bits.Sub(loX, cv, 0)
+		xOut[i] = big.Word(loX)
+		carryX = hiX - int(bwX)
+
+		sum1, c1 := bits.Add(a2Lo, cv, 0)
+		sum2, c2 := bits.Add(sum1, carryY, 0)
+		yOut[i] = big.Word(sum2)
+		carryY = uint(a2Hi) + c1 + c2
+	}
+	return carryX, carryY
+}
+
+func fillFinalOddOperands(xOut, yOut, a, c []big.Word, n int) (x, y []big.Word) {
+	if n == 0 {
+		return xOut[:0], yOut[:0]
+	}
+	if n < parallelCombineThresholdWords || runtime.GOMAXPROCS(0) <= 1 {
+		cX, cY := buildFinalOddRange(xOut, yOut, a, c, 0, n)
+		xOut[n] = big.Word(cX)
+		yOut[n] = big.Word(cY)
+		return trimWords(xOut), trimWords(yOut)
+	}
+	numChunks := (n + combineChunkWords - 1) / combineChunkWords
+	chunkCX := make([]int, numChunks)
+	chunkCY := make([]uint, numChunks)
+	runCombineChunksParallel(numChunks, func(chunk int) {
+		lo := chunk * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		chunkCX[chunk], chunkCY[chunk] = buildFinalOddRange(xOut, yOut, a, c, lo, hi)
+	})
+	cX := chunkCX[0]
+	cY := int(chunkCY[0])
+	for chunk := 1; chunk < numChunks; chunk++ {
+		lo := chunk * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		cX = chunkCX[chunk] + propagateSignedCarry(xOut, lo, hi, cX)
+		cY = int(chunkCY[chunk]) + propagateSignedCarry(yOut, lo, hi, cY)
+	}
+	xOut[n] = big.Word(cX)
+	yOut[n] = big.Word(cY)
+	return trimWords(xOut), trimWords(yOut)
+}
+
+// buildFinalOddOperands computes (2*a - c, 2*a + c) simultaneously in two
+// standalone slices (outside any CalculationArena) in one parallel pass.
+func buildFinalOddOperands(a, c []big.Word) (x, y []big.Word) {
+	n := max(len(a), len(c))
+	if n == 0 {
+		return nil, nil
+	}
+	xOut := make([]big.Word, n+1)
+	yOut := make([]big.Word, n+1)
+	return fillFinalOddOperands(xOut, yOut, a, c, n)
+}
+
+func buildFinalOddOperandsInto(dstX, dstY *big.Int, a, c []big.Word) {
+	n := max(len(a), len(c))
+	xOut := resizeWordBuf(dstX, n+1)
+	yOut := resizeWordBuf(dstY, n+1)
+	x, y := fillFinalOddOperands(xOut, yOut, a, c, n)
+	dstX.SetBits(x)
+	dstY.SetBits(y)
+}
+
+// cloneWordsParallel copies src into a standalone heap slice so callers can
+// drop CalculationArena before a giant final NTT multiplication.
+func cloneWordsParallel(src []big.Word) []big.Word {
+	n := len(src)
+	if n == 0 {
+		return nil
+	}
+	dst := make([]big.Word, n)
+	if n < parallelCombineThresholdWords || runtime.GOMAXPROCS(0) <= 1 {
+		copy(dst, src)
+		return dst
+	}
+	numChunks := (n + combineChunkWords - 1) / combineChunkWords
+	runCombineChunksParallel(numChunks, func(chunk int) {
+		lo := chunk * combineChunkWords
+		hi := min(lo+combineChunkWords, n)
+		copy(dst[lo:hi], src[lo:hi])
+	})
+	return dst
 }
 
 // takahashiCombine computes the next (s.FK, s.FK1) pair directly from

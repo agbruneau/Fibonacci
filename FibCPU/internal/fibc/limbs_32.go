@@ -46,8 +46,8 @@ func (sw *StreamWriter) writeWordsBuffered(words []big.Word) error {
 		if i+1 < len(words) {
 			v |= uint64(words[i+1]) << 32
 		}
-		binary.LittleEndian.PutUint64(sw.buf[:], v)
-		if _, err := sw.bw.Write(sw.buf[:]); err != nil {
+		binary.LittleEndian.PutUint64(sw.buf[:8], v)
+		if _, err := sw.bw.Write(sw.buf[:8]); err != nil {
 			return err
 		}
 	}

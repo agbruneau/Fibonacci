@@ -13,12 +13,12 @@
 
 namespace {
 
-std::vector<uint64_t> mpz_to_limbs(const mpz_t z) {
+fib::common::DagVec mpz_to_limbs(const mpz_t z) {
     if (mpz_sgn(z) == 0) {
         return {};
     }
     const size_t count = (mpz_sizeinbase(z, 2) + 63ULL) / 64ULL;
-    std::vector<uint64_t> out(count, 0ULL);
+    fib::common::DagVec out(count, 0ULL);
     size_t written = 0ULL;
     mpz_export(out.data(), &written, -1, sizeof(uint64_t), -1, 0, z);
     out.resize(written);
@@ -26,7 +26,7 @@ std::vector<uint64_t> mpz_to_limbs(const mpz_t z) {
     return out;
 }
 
-void gmp_fib_lucas(uint64_t k, std::vector<uint64_t>& out_f, std::vector<uint64_t>& out_l) {
+void gmp_fib_lucas(uint64_t k, fib::common::DagVec& out_f, fib::common::DagVec& out_l) {
     mpz_t f, f_prev, l;
     mpz_init(f);
     mpz_init(f_prev);
@@ -47,8 +47,8 @@ void gmp_fib_lucas(uint64_t k, std::vector<uint64_t>& out_f, std::vector<uint64_
     mpz_clear(l);
 }
 
-void assert_eq_vec(const char* label, uint64_t idx, const std::vector<uint64_t>& got,
-                   const std::vector<uint64_t>& want) {
+void assert_eq_vec(const char* label, uint64_t idx, const fib::common::DagVec& got,
+                   const fib::common::DagVec& want) {
     if (got != want) {
         std::cerr << "MISMATCH " << label << " at n=" << idx << " (got_limbs=" << got.size()
                   << " want_limbs=" << want.size() << ")\n";
@@ -60,7 +60,7 @@ void test_small_93_two_limb_lucas() {
     for (uint64_t n = 0ULL; n <= 93ULL; ++n) {
         fib::common::DagPairState state;
         fib::common::small_fib_lucas(n, state);
-        std::vector<uint64_t> want_f, want_l;
+        fib::common::DagVec want_f, want_l;
         gmp_fib_lucas(n, want_f, want_l);
         assert_eq_vec("SMALL_F", n, state.f, want_f);
         assert_eq_vec("SMALL_L", n, state.l, want_l);
@@ -78,7 +78,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
 
     bool seen[2][2] = {{false, false}, {false, false}};
     for (uint64_t k = 32ULL; k <= 95ULL; ++k) {
-        std::vector<uint64_t> fk, lk;
+        fib::common::DagVec fk, lk;
         gmp_fib_lucas(k, fk, lk);
         const fib::common::DagPairState p{fk, lk};
 
@@ -89,7 +89,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
         fib::common::DagPairState out3;
         fib::common::LocalFFTCacheStats stats3;
         fib::common::compute_dag_transition(cached_mid, n3, &p, k, true, out3, &stats3);
-        std::vector<uint64_t> wf3, wl3;
+        fib::common::DagVec wf3, wl3;
         gmp_fib_lucas(3ULL * k, wf3, wl3);
         assert_eq_vec("TRIPLE_F", 3ULL * k, out3.f, wf3);
         assert_eq_vec("TRIPLE_L", 3ULL * k, out3.l, wl3);
@@ -102,7 +102,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
         fib::common::LocalFFTCacheStats stats5;
         int borrow = 0;
         fib::common::compute_dag_transition(cached_mid, n5, &p, k, true, out5, &stats5, &borrow);
-        std::vector<uint64_t> wf5, wl5;
+        fib::common::DagVec wf5, wl5;
         gmp_fib_lucas(5ULL * k, wf5, wl5);
         assert_eq_vec("QUINTUPLE_F", 5ULL * k, out5.f, wf5);
         assert_eq_vec("QUINTUPLE_L", 5ULL * k, out5.l, wl5);
@@ -114,7 +114,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
     // Large NTT verification (L_F > 4096 limbs -> k = 400,000 -> 3k=1.2M, 5k=2.0M)
     fib::common::CpuDagBackend full_ntt(4ULL, 384ULL, 4096ULL);
     for (uint64_t k : {400000ULL, 400001ULL}) {
-        std::vector<uint64_t> fk, lk;
+        fib::common::DagVec fk, lk;
         gmp_fib_lucas(k, fk, lk);
         const fib::common::DagPairState p{fk, lk};
 
@@ -125,7 +125,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
         fib::common::DagPairState out2;
         fib::common::LocalFFTCacheStats stats2;
         fib::common::compute_dag_transition(full_ntt, n2, &p, k, true, out2, &stats2);
-        std::vector<uint64_t> wf2, wl2;
+        fib::common::DagVec wf2, wl2;
         gmp_fib_lucas(2ULL * k, wf2, wl2);
         assert_eq_vec("DOUBLE_NTT_F", 2ULL * k, out2.f, wf2);
         assert_eq_vec("DOUBLE_NTT_L", 2ULL * k, out2.l, wl2);
@@ -140,7 +140,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
         fib::common::DagPairState out3;
         fib::common::LocalFFTCacheStats stats3;
         fib::common::compute_dag_transition(full_ntt, n3, &p, k, true, out3, &stats3);
-        std::vector<uint64_t> wf3, wl3;
+        fib::common::DagVec wf3, wl3;
         gmp_fib_lucas(3ULL * k, wf3, wl3);
         assert_eq_vec("TRIPLE_NTT_F", 3ULL * k, out3.f, wf3);
         assert_eq_vec("TRIPLE_NTT_L", 3ULL * k, out3.l, wl3);
@@ -155,7 +155,7 @@ void test_triple_quintuple_parity_borrows_and_cache() {
         fib::common::LocalFFTCacheStats stats5;
         int borrow = 0;
         fib::common::compute_dag_transition(full_ntt, n5, &p, k, true, out5, &stats5, &borrow);
-        std::vector<uint64_t> wf5, wl5;
+        fib::common::DagVec wf5, wl5;
         gmp_fib_lucas(5ULL * k, wf5, wl5);
         assert_eq_vec("QUINTUPLE_NTT_F", 5ULL * k, out5.f, wf5);
         assert_eq_vec("QUINTUPLE_NTT_L", 5ULL * k, out5.l, wl5);
@@ -202,7 +202,7 @@ void test_intermediate_target_step_check_and_tail_zero_propagation() {
         (std::filesystem::temp_directory_path() / "fibcpugpu_test_dag_step_tail_plan.json").string();
     std::filesystem::remove(plan_path);
 
-    std::vector<uint64_t> wf93, wl93, wf186, wl186, wf372, wl372;
+    fib::common::DagVec wf93, wl93, wf186, wl186, wf372, wl372;
     gmp_fib_lucas(93ULL, wf93, wl93);
     gmp_fib_lucas(186ULL, wf186, wl186);
     gmp_fib_lucas(372ULL, wf372, wl372);
@@ -272,16 +272,16 @@ void test_intermediate_target_step_check_and_tail_zero_propagation() {
         void reset_tail_zero_status() noexcept override { tail_ok_ = true; }
         [[nodiscard]] bool last_tail_zero_ok() const noexcept override { return tail_ok_; }
         void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                        std::vector<uint64_t>& out,
+                        fib::common::DagVec& out,
                         fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.mul_bigint(a, na, b, nb, out, stats);
         }
-        void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+        void sqr_bigint(const uint64_t* a, size_t na, fib::common::DagVec& out,
                         fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.sqr_bigint(a, na, out, stats);
         }
         void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                                std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                                fib::common::DagVec& out_aa, fib::common::DagVec& out_ab,
                                 fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.sqr_and_mul_shared(a, na, b, nb, out_aa, out_ab, stats);
             if (!faulted_once_ && !out_ab.empty()) {

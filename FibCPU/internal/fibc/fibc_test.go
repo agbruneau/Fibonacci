@@ -291,3 +291,51 @@ func TestIOErrors(t *testing.T) {
 		t.Fatalf("ReadHeader invalid magic: got %v", err)
 	}
 }
+
+func TestMultiBlockRoundTripOver2MiB(t *testing.T) {
+	t.Parallel()
+
+	// 300,003 limbs (~2.4 MiB): exceeds both 256 KiB streamWriteBufSize and
+	// 32 KiB StreamWriter batch size, with a non-multiple-of-4 tail to exercise
+	// both the 4x unrolled and scalar paths in encodeWordsLE64.
+	const limbCount = 300_003
+	rawBytes := make([]byte, limbCount*8)
+	s := uint64(0x517cc1b727220a95)
+	for i := range limbCount {
+		s ^= s << 13
+		s ^= s >> 7
+		s ^= s << 17
+		binary.BigEndian.PutUint64(rawBytes[i*8:(i+1)*8], s)
+	}
+	rawBytes[0] |= 0x80
+	bigVal := new(big.Int).SetBytes(rawBytes)
+
+	// 1. WriteBigInt / ReadBigInt round-trip.
+	var singleBuf bytes.Buffer
+	if err := WriteBigInt(&singleBuf, 30_000_000, bigVal); err != nil {
+		t.Fatalf("WriteBigInt(>2MiB): %v", err)
+	}
+	gotN, gotVal, err := ReadBigInt(bytes.NewReader(singleBuf.Bytes()))
+	if err != nil || gotN != 30_000_000 || gotVal.Cmp(bigVal) != 0 {
+		t.Fatalf("ReadBigInt(>2MiB) mismatch: n=%d err=%v", gotN, err)
+	}
+
+	// 2. StreamWriter multi-batch round-trip.
+	var streamBuf bytes.Buffer
+	sw := NewStreamWriter(&streamBuf)
+	if err := sw.WriteBigInt(30_000_000, bigVal); err != nil {
+		t.Fatalf("StreamWriter.WriteBigInt(>2MiB): %v", err)
+	}
+	if err := sw.Flush(); err != nil {
+		t.Fatalf("StreamWriter.Flush(>2MiB): %v", err)
+	}
+	if !bytes.Equal(streamBuf.Bytes(), singleBuf.Bytes()) {
+		t.Fatal("StreamWriter and WriteBigInt produced different bytes for >2MiB payload")
+	}
+
+	// 3. Error propagation mid-stream on StreamWriter (> 256 KiB triggers bufio flush).
+	swFail := NewStreamWriter(&errWriter{failAfter: HeaderSize + 1024})
+	if err := swFail.WriteBigInt(30_000_000, bigVal); err == nil {
+		t.Fatal("expected mid-stream write error for >2MiB payload")
+	}
+}

@@ -19,7 +19,9 @@ const (
 	// HeaderSize is the fixed 24-byte header size.
 	HeaderSize = 24
 
-	defaultStreamBufSize = 64 << 10
+	defaultStreamBufSize = 256 * 1024
+	streamBatchWords     = 4096
+	streamBatchBytes     = streamBatchWords * 8
 )
 
 var (
@@ -155,7 +157,7 @@ func WriteWords(w io.Writer, n uint64, words []big.Word) error {
 // and zero per-frame heap allocations. Callers must call Flush after writing.
 type StreamWriter struct {
 	bw  *bufio.Writer
-	buf [8]byte
+	buf [streamBatchBytes]byte
 }
 
 // NewStreamWriter creates a buffered FIBC v1 stream writer targeting w.

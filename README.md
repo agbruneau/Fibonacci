@@ -6,12 +6,12 @@ Quatre laboratoires d'expérimentation qui prennent un problème volontairement 
 
 | Projet | Dossier | Dépôt d'origine | En bref |
 |---|---|---|---|
-| [**FibCalc**](FibCPU/README.md) | [`FibCPU/`](FibCPU/) | [agbruneau/FiboGo](https://github.com/agbruneau/FiboGo) | Calculateur haute performance en Go : Fast Doubling de Takahashi, matrices Strassen-Winograd, FFT Schönhage-Strassen récursive, parallélisme adaptatif, PGO, interface TUI. |
+| [**FibCalc**](FibCPU/README.md) | [`FibCPU/`](FibCPU/) | [agbruneau/FiboGo](https://github.com/agbruneau/FiboGo) | Calculateur haute performance en Go pur (`0 unsafe`) jusqu'à `100B` : Fast Doubling de Takahashi, matrices Strassen-Winograd, moteur hybride FFT Fermat (`<= 192M` mots) + NTT 3×64 bits `5-smooth` (`> 192M` mots, modes Direct/Compact), PGO, interface TUI. |
 | [**Fib**](FibPolyglotte/README.md) | [`FibPolyglotte/`](FibPolyglotte/) | [agbruneau/FiboPolyGlotte](https://github.com/agbruneau/FiboPolyGlotte) | Une même CLI écrite quatre fois (Go, Rust, TypeScript, Python) sous un contrat commun vérifié à l'octet près. |
 | [**FibGPU**](FibGPU/README.md) | [`FibGPU/`](FibGPU/) | *(natif au dépôt)* | Calculateur exact accéléré sur CPU AVX2 (FLINT 3.6.0) et GPU CUDA (`cuFFT` FP64, NTT 2×64 bits + CRT + CUB), orchestré en Go en local (`0 CU`) ou sur Google Colab (opt-in). |
 | [**FibCPUGPU**](FibCPUGPU/README.md) | [`FibCPUGPU/`](FibCPUGPU/) | *(natif au dépôt)* | Calculateur exact `1B` à `100B` (`0 CU` local) en C++20 AVX2 + CUDA 13.0 NTT 3×64 bits, `Milestone DAG`, streaming `0..100B`, codecs canoniques `"FIBC"`/`"FIBS"`/`"FIBM"` v1 (`internal/fibc`) et orchestration Colab 4 piliers (`J5`, opt-in). |
 
-FibCalc et Fib ont été intégrés ici en totalité depuis leur dépôt d'origine (`FiboGo@6b51364`, `FiboPolyGlotte@18877d5`), où demeure leur historique de commits antérieur ; les évolutions ultérieures (dont FibCalc `v5.1.0` et `ADR-0016`, Fib `ADR-0005`/`0006`, FibGPU, FibCPUGPU, la convergence 100 % binaire `"FIBC"` v1 + notation scientifique `O(1)` et la suite consolidée `tests/`) sont développées directement dans ce dépôt. Les guides [`FibCPU/README.md`](FibCPU/README.md), [`FibPolyglotte/README.md`](FibPolyglotte/README.md), [`FibGPU/README.md`](FibGPU/README.md), [`FibCPUGPU/README.md`](FibCPUGPU/README.md) et [`tests/README.md`](tests/README.md) détaillent l'installation, l'utilisation, les mesures et l'état vérifié de chaque composant.
+FibCalc et Fib ont été intégrés ici en totalité depuis leur dépôt d'origine (`FiboGo@6b51364`, `FiboPolyGlotte@18877d5`), où demeure leur historique de commits antérieur ; les évolutions ultérieures (dont FibCalc `v5.1.0`, `ADR-0016` et `ADR-0017` jusqu'à `100B`, Fib `ADR-0005`/`0006`, FibGPU, FibCPUGPU Piste 2 `100B` en `18,55 s`, la convergence 100 % binaire `"FIBC"` v1 + notation scientifique `O(1)` et la suite consolidée `tests/`) sont développées directement dans ce dépôt. Les guides [`FibCPU/README.md`](FibCPU/README.md), [`FibPolyglotte/README.md`](FibPolyglotte/README.md), [`FibGPU/README.md`](FibGPU/README.md), [`FibCPUGPU/README.md`](FibCPUGPU/README.md) et [`tests/README.md`](tests/README.md) détaillent l'installation, l'utilisation, les mesures et l'état vérifié de chaque composant.
 
 ## Cloner
 
@@ -21,7 +21,7 @@ git clone https://github.com/agbruneau/Fibonacci.git
 
 ## FibCalc (`FibCPU/`)
 
-Calcul de nombres de Fibonacci arbitrairement grands en 100 % binaire (`"FIBC"` v1) et notation scientifique `O(1)` (`-format none|bin|sci`, `-list`, `-range`), chronométré et certifié jusqu'à `n = 10 000 000 000` (`8,80 s` Windows natif / `10,66 s` WSL2 sur 24 threads, `gc=0` — [`ADR-0016`](FibCPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)). Le projet sert aussi de terrain pour la méthode logicielle : Clean Architecture (**23 paquets, 48 arêtes**), tests golden et property-based, **16 ADR** et porte qualité locale.
+Calcul de nombres de Fibonacci arbitrairement grands en Go pur (`0 unsafe`) en 100 % binaire (`"FIBC"` v1 `256 KiB` déroulé `4×`) et notation scientifique `O(1)` (`-format none|bin|sci`, `-list`, `-range`), chronométré et certifié en parité `SHA-256` `64/64` contre `FibCPUGPU` CUDA jusqu'à **`n = 100 000 000 000` (`100B`)** grâce au moteur hybride Fermat (`<= 192M` mots) + NTT 3×64 bits `5-smooth` (`> 192M` mots) : **`10B`** en `8,13 s` Win / `8,78 s` WSL2 (`gc=0`), **`50B`** en `58,36 s` WSL2 / `62,78 s` Win, et **`100B`** en **`1m 59,78 s`** Direct (`40,39 Gio`) / **`2m 35,72 s`** Compact `-memory-limit 44G` (`28,32 Gio <= 32 Gio`) WSL2 et **`2m 13,40 s`** Win (`40,41 Gio`) — [`ADR-0017`](FibCPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md). Le projet sert aussi de terrain pour la méthode logicielle : Clean Architecture (**23 paquets, 48 arêtes**), tests golden et property-based, **17 ADR** et porte qualité locale.
 
 - **Prérequis** : Go 1.26.1 ou plus (CGO + `libgmp-dev` optionnels pour `-tags gmp`).
 - **Démarrage** :
@@ -33,7 +33,7 @@ Calcul de nombres de Fibonacci arbitrairement grands en 100 % binaire (`"FIBC"` 
   ```
 
   Sous Windows : `go build -o fibcalc.exe ./cmd/fibcalc`, puis `.\fibcalc.exe -n 100 -format sci -q`.
-- **Porte qualité** : `.\scripts\check.ps1` sous Windows, ou `bash scripts/check.sh` sous Linux/WSL (plancher de couverture 90 %, dernière mesure 93,1 % WSL2 / 93,3 % Windows).
+- **Porte qualité** : `.\scripts\check.ps1` sous Windows, ou `bash scripts/check.sh` sous Linux/WSL (plancher de couverture 90 %, dernière mesure 93,4 % Windows / 93,3 % WSL2).
 - **Licence** : Apache 2.0 ; le code dérivé de `bigfft` reste sous BSD-3-Clause ([`FibCPU/NOTICE`](FibCPU/NOTICE)).
 - **Documentation** : [`FibCPU/README.md`](FibCPU/README.md), [`FibCPU/docs/ARCH.md`](FibCPU/docs/ARCH.md), [`FibCPU/docs/architecture/README.md`](FibCPU/docs/architecture/README.md), [`FibCPU/CHANGELOG.md`](FibCPU/CHANGELOG.md) et [`FibCPU/docs/adr/`](FibCPU/docs/adr/).
 
@@ -74,7 +74,7 @@ Accélération matérielle du calcul exact de F(n) massif combinant un moteur CP
 
 ## FibCPUGPU (`FibCPUGPU/`)
 
-Calculateur haute performance dédié à `F(1B)`–`F(100B)` (`13,9716 Go` exacts) et au streaming `0..100B` en mémoire `O(1)` entièrement en local (`0 CU` par défaut). Un orchestrateur Go `1.26+` zéro dépendance tierce (**11 paquets, 12 arêtes, 5 feuilles pures** incluant `internal/fibc`, `12/12` `TestRepoInvariants`, **9 sous-commandes CLI** : `calc`, `list`, `range`, `stride`, `stream`, `verify`, `bench`, `doctor`, `colab`, IPC JSONL `protocol_version = 3`, JSON `schema_version = 1`) pilote un socle natif C++20 AVX2 (`C2`/`C5`), CUDA `13.0` NTT 3×64 bits (`C3`, paliers VRAM `C(0)`–`C(iii)` Bailey, politique RAM `"spill-odirect"`, `100B` vérifié localement en `66,89 s` WSL2 / `63,32 s` Windows à `0 CU`), `Milestone DAG` (`C4`, `+38,15 %` mur ABBA sur `{1B,10B,50B,100B}`) et orchestration Google Colab 4 piliers (`J5`, opt-in `--target colab|hybrid`, `0,19 CU <= 0,33 CU`).
+Calculateur haute performance dédié à `F(1B)`–`F(100B)` (`13,9716 Go` exacts) et au streaming `0..100B` en mémoire `O(1)` entièrement en local (`0 CU` par défaut). Un orchestrateur Go `1.26+` zéro dépendance tierce (**11 paquets, 12 arêtes, 5 feuilles pures** incluant `internal/fibc`, `12/12` `TestRepoInvariants`, **9 sous-commandes CLI** : `calc`, `list`, `range`, `stride`, `stream`, `verify`, `bench`, `doctor`, `colab`, IPC JSONL `protocol_version = 3`, JSON `schema_version = 1`) pilote un socle natif C++20 AVX2 (`C2` Montgomery `0 DIVQ` / `C5`), CUDA `13.0` NTT 3×64 bits (`C3`, préfixe **`C(0-compact)` 100 % VRAM `0 → 25B`**, paliers VRAM `C(0)`–`C(iii)` avec `C(i)` prioritaire devant `C(ii-b)`, `Pipeline3Stage` `cap_words = 2*L+8` + `MADV_HUGEPAGE`, `0` spill PTX sur `sm_75..sm_120`, politique RAM `"ram"`/`"spill-odirect"` — **`10B` en `1,092 s` WSL2 (`4,76×`), `50B` en `8,243 s` (`2,99×`), `100B` en `18,78 s` WSL2 / `18,55 s` Windows (`3,56×`/`3,41×`, `38,28 s` en `--spill on`) à `0 CU`**), `Milestone DAG` (`C4`, **`19,89 s`** Windows sur `{1B,10B,50B,100B}`, **`3,17×` plus rapide**) et orchestration Google Colab 4 piliers (`J5`, opt-in `--target colab|hybrid`, `0,19 CU <= 0,33 CU`).
 
 - **Feuille pure `FibCPUGPU/internal/fibc`** (`doc.go`, `fibc.go`, `fibs.go`, `fibm.go`, `sci.go`, `zstd.go`) :
   - Codecs binaires canoniques en streaming `O(1)` RAM : `"FIBC"` v1 (en-tête 24 o LE mono/multi-trames + réducteur modulaire 64 bits Möller-Granlund avec réutilisation d'état de flux), `"FIBS"` v1 (`sci-bin`, en-tête 32 o LE + blocs 64 termes à `delta_exp10_mask` + pied SHA-256), `"FIBM"` v1 (`mod`, en-tête 32 o LE + bijection stricte `word_bytes ↔ (modulus_id, modulus_value)` + `crt2x32` + pied SHA-256) ;
@@ -92,7 +92,7 @@ Calculateur haute performance dédié à `F(1B)`–`F(100B)` (`13,9716 Go` exact
   ```
 
   Sous Windows : `.\scripts\build-cpu.ps1` (moteur CPU C++20 statique), `go build -trimpath -o build\fibcpugpu.exe ./cmd/fibcpugpu`, puis `.\build\fibcpugpu.exe verify --no-fibcpu contracts\fib_94.fibc`.
-- **Porte qualité** : `.\scripts\check.ps1` sous Windows (`0 CU`, couverture globale `91,2 %`, `internal/fibc` `96,9 %`, `12/12` invariants), ou `make check && ./scripts/check-wsl.sh` sous Linux/WSL2 (`0 CU`, couverture globale `90,8 %`, `internal/fibc` `95,4 %`, `C2`/`C3`/`C4`/`C5`/`C(0)`–`C(iii)` vérifiés jusqu'à `100B` ; smokes Colab opt-in `scripts/check-colab-{cpu,gpu}-smoke.sh`).
+- **Porte qualité** : `.\scripts\check.ps1` sous Windows (`0 CU`, couverture globale `91,1 %`, `internal/fibc` `96,9 %`, `12/12` invariants), ou `make check && ./scripts/check-wsl.sh` sous Linux/WSL2 (`0 CU`, couverture globale `90,7 %`, `internal/fibc` `95,4 %`, `C2`/`C3`/`C4`/`C5`/`C(0-compact)`–`C(iii)` vérifiés jusqu'à `100B` avec `0` spill PTX ; smokes Colab opt-in `scripts/check-colab-{cpu,gpu}-smoke.sh`).
 - **Licence** : Apache 2.0 ([`LICENSE`](LICENSE)).
 - **Documentation** : [`FibCPUGPU/README.md`](FibCPUGPU/README.md), [`FibCPUGPU/CONTEXT.md`](FibCPUGPU/CONTEXT.md), [`FibCPUGPU/contracts/feature_map.md`](FibCPUGPU/contracts/feature_map.md), [`FibCPUGPU/docs/audits/j5-colab-4pillars.md`](FibCPUGPU/docs/audits/j5-colab-4pillars.md) et [`FibCPUGPU/docs/adr/0001-architecture.md`](FibCPUGPU/docs/adr/0001-architecture.md).
 

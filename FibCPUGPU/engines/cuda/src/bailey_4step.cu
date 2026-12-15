@@ -67,6 +67,16 @@ uint64_t query_host_mem_available_bytes() noexcept {
     return 0ULL;
 }
 
+uint64_t pick_spill_blk_w(uint64_t n1, uint64_t n2, uint64_t slot_words) noexcept {
+    const uint64_t max_cols = std::max<uint64_t>(32ULL, slot_words / std::max<uint64_t>(1ULL, n1));
+    for (uint64_t cand : {512ULL, 256ULL, 128ULL, 64ULL, 32ULL}) {
+        if (cand <= max_cols && n2 >= cand && (n2 % cand) == 0ULL) {
+            return cand;
+        }
+    }
+    return n2;
+}
+
 uint64_t pick_tile_cols(uint64_t n1, uint64_t n2, uint64_t slot_words, uint64_t blk_w) noexcept {
     const uint64_t raw_cols = slot_words / std::max<uint64_t>(1ULL, n1);
     const uint64_t align_w = std::max<uint64_t>(32ULL, blk_w);
@@ -98,7 +108,7 @@ public:
     HostMatrixStorage& operator=(const HostMatrixStorage&) = delete;
 
     void allocate(uint64_t n1, uint64_t n2, bool use_spill, const std::string& spill_dir,
-                  const std::string& tag) {
+                  const std::string& tag, uint64_t slot_words = Bailey4StepExecutor::kMaxSlotWords) {
         release();
         n1_ = n1;
         n2_ = n2;
@@ -117,7 +127,7 @@ public:
         }
 
         blk_r_ = (n1 >= 64ULL && (n1 % 64ULL) == 0ULL) ? 64ULL : 1ULL;
-        blk_w_ = (n2 >= 512ULL && (n2 % 512ULL) == 0ULL) ? 512ULL : n2;
+        blk_w_ = pick_spill_blk_w(n1, n2, slot_words);
         num_bc_ = n2 / blk_w_;
         blk_elems_ = blk_r_ * blk_w_;
         band_elems_ = blk_r_ * n2_;
@@ -416,7 +426,8 @@ BaileyPlanInfo Bailey4StepExecutor::inspect_geometry(uint64_t nfft, uint64_t slo
     info.device_twiddle_bytes =
         3ULL * ((g.m_row / 2ULL + g.m_row + 3ULL * 768ULL + 2ULL * 4ULL * 256ULL) * sizeof(uint64_t)) +
         sizeof(uint32_t);
-    info.tile_cols = pick_tile_cols(g.n1, g.n2, effective_words, 512ULL);
+    info.spill_blk_w = pick_spill_blk_w(g.n1, g.n2, effective_words);
+    info.tile_cols = pick_tile_cols(g.n1, g.n2, effective_words, info.spill_blk_w);
     info.tile_rows_sq = pick_tile_rows(g.n1, g.n2, effective_words, 64ULL);
     info.tile_rows_mul = pick_tile_rows(g.n1, g.n2, effective_words / 2ULL, 64ULL);
 
@@ -668,7 +679,7 @@ void Bailey4StepExecutor::run_single_prime_square(int prime_idx, const uint64_t*
         (avail_ram != 0ULL) && (matrix_bytes >= (2ULL << 30)) && (eff_avail < matrix_bytes + (3ULL << 30));
 
     HostMatrixStorage mat_a;
-    mat_a.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_sq");
+    mat_a.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_sq", slot_words_);
 
     const uint64_t col_align = use_spill ? mat_a.blk_w() : 32ULL;
     const uint64_t row_align = use_spill ? mat_a.blk_r() : 1ULL;
@@ -847,7 +858,9 @@ size_t Bailey4StepExecutor::square_bigint(const uint64_t* a, uint64_t la,
         (num_threads == 0ULL) ? fib::common::StealPool::default_hw_threads() : num_threads;
     const NttGeometry& g = ctx_.geometry();
 
-    fib::common::Aligned4KBuffer<uint64_t> r1(static_cast<size_t>(out_words), false);
+    const uint64_t cap_words = out_words + 8ULL;
+    fib::common::Aligned4KBuffer<uint64_t> r1(static_cast<size_t>(cap_words), false);
+    std::memset(r1.data() + out_words, 0, 8ULL * sizeof(uint64_t));
     fib::common::Aligned4KBuffer<uint64_t> r2(static_cast<size_t>(out_words), false);
 
     uint64_t peak_delta = 0ULL;
@@ -871,7 +884,7 @@ size_t Bailey4StepExecutor::square_bigint(const uint64_t* a, uint64_t la,
         (avail_ram != 0ULL) && (matrix_bytes >= (2ULL << 30)) && (eff_avail < matrix_bytes + (3ULL << 30));
 
     HostMatrixStorage mat_p3;
-    mat_p3.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_p3");
+    mat_p3.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_p3", slot_words_);
 
     const uint64_t col_align = use_spill ? mat_p3.blk_w() : 32ULL;
     const uint64_t row_align = use_spill ? mat_p3.blk_r() : 1ULL;
@@ -1021,8 +1034,8 @@ size_t Bailey4StepExecutor::mul_bigint(const uint64_t* a, uint64_t la, const uin
 
     HostMatrixStorage mat_a;
     HostMatrixStorage mat_b;
-    mat_a.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_ma");
-    mat_b.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_mb");
+    mat_a.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_ma", slot_words_);
+    mat_b.allocate(g.n1, g.n2, use_spill, spill_dir_, "bailey_mb", slot_words_);
 
     const uint64_t col_align = use_spill ? mat_a.blk_w() : 32ULL;
     const uint64_t row_align = use_spill ? mat_a.blk_r() : 1ULL;
@@ -1041,7 +1054,9 @@ size_t Bailey4StepExecutor::mul_bigint(const uint64_t* a, uint64_t la, const uin
     build_col_tiles(g.n2, tile_cols, col_tiles);
     build_row_tiles(g.n1, tile_rows, row_tiles);
 
-    fib::common::Aligned4KBuffer<uint64_t> r1(static_cast<size_t>(out_words), false);
+    const uint64_t cap_words = out_words + 8ULL;
+    fib::common::Aligned4KBuffer<uint64_t> r1(static_cast<size_t>(cap_words), false);
+    std::memset(r1.data() + out_words, 0, 8ULL * sizeof(uint64_t));
     fib::common::Aligned4KBuffer<uint64_t> r2(static_cast<size_t>(out_words), false);
     uint64_t peak_delta = 0ULL;
     sample_vram_delta(baseline_free_vram_, peak_delta);

@@ -165,6 +165,102 @@ void test_sinclair_miller_rabin() {
     assert(!is_prime_u64_sinclair(341550071728321ULL)); // strong pseudoprime to small bases
 }
 
+void test_montmod64_and_mersenne61() {
+    std::mt19937_64 rng(0xdecafbadc0ffee01ULL);
+
+    // 1. MontMod64 unit verification across small and 62-bit odd primes.
+    const std::array<u64, 8> odd_primes = {
+        3ULL,
+        1000000007ULL,
+        2305843009213693951ULL, // 2^61 - 1
+        4611686018427387847ULL,
+        5764607523034235009ULL,
+        6917529027641081857ULL,
+        8070450532247928833ULL,
+        9223372036854775783ULL, // largest prime < 2^63
+    };
+    for (u64 m : odd_primes) {
+        assert(MontMod64::is_supported(m));
+        const MontMod64 mm(m);
+        for (int i = 0; i < 500; ++i) {
+            const u64 a = rng() % m;
+            const u64 b = rng() % m;
+            const u64 got = mm.from_mont(mm.mul(mm.to_mont(a), mm.to_mont(b)));
+            const u64 ref = static_cast<u64>((static_cast<u128>(a) * b) % m);
+            assert(got == ref);
+        }
+        const u64 base = rng() % m;
+        const u64 got_p = mm.pow_std(base, 12345ULL);
+        const u64 ref_p = powmod64(base, 12345ULL, m);
+        assert(got_p == ref_p);
+    }
+    assert(!MontMod64::is_supported(2ULL));
+    assert(!MontMod64::is_supported(1000000008ULL));
+    assert(!MontMod64::is_supported(18446744073709551557ULL)); // > 2^63 -> fallback path
+
+    // 2. Multi-limb reduction parity (1T vs 8T vs exact Horner) for odd < 2^63, > 2^63, and even.
+    auto horner_exact = [](const u64* limbs, size_t n, u64 m) -> u64 {
+        u128 acc = 0U;
+        for (size_t i = n; i > 0ULL; --i) {
+            acc = ((acc << 64U) | static_cast<u128>(limbs[i - 1ULL])) % m;
+        }
+        return static_cast<u64>(acc);
+    };
+
+    const size_t n_a = 150000ULL;
+    const size_t n_b = 149999ULL;
+    std::vector<u64> a(n_a), b(n_b);
+    for (size_t i = 0ULL; i < n_a; ++i) {
+        a[i] = (i % 7 == 0) ? ~0ULL : rng();
+    }
+    for (size_t i = 0ULL; i < n_b; ++i) {
+        b[i] = (i % 5 == 0) ? 0ULL : rng();
+    }
+
+    std::array<u64, 8> ra1{}, ra8{}, rb8{}, pa8{}, pb8{};
+    reduce_limbs_mod_parallel<8>(a.data(), a.size(), odd_primes, ra1, 1ULL);
+    reduce_limbs_mod_parallel<8>(a.data(), a.size(), odd_primes, ra8, 8ULL);
+    reduce_limbs_mod_parallel<8>(b.data(), b.size(), odd_primes, rb8, 8ULL);
+    reduce_pair_limbs_mod_parallel<8>(a.data(), a.size(), b.data(), b.size(), odd_primes, pa8, pb8,
+                                      8ULL);
+    for (size_t k = 0ULL; k < 8ULL; ++k) {
+        const u64 ref_a = horner_exact(a.data(), a.size(), odd_primes[k]);
+        const u64 ref_b = horner_exact(b.data(), b.size(), odd_primes[k]);
+        assert(ra1[k] == ref_a);
+        assert(ra8[k] == ref_a);
+        assert(pa8[k] == ref_a);
+        assert(rb8[k] == ref_b);
+        assert(pb8[k] == ref_b);
+    }
+
+    // Fallback test with > 2^63 prime + even modulus mixed in.
+    const std::array<u64, 4> mixed_mods = {
+        18446744073709551557ULL,
+        1000000008ULL,
+        5764607523034235009ULL,
+        2ULL,
+    };
+    std::array<u64, 4> m_a{}, m_b{};
+    reduce_pair_limbs_mod_parallel<4>(a.data(), a.size(), b.data(), b.size(), mixed_mods, m_a, m_b,
+                                      8ULL);
+    for (size_t k = 0ULL; k < 4ULL; ++k) {
+        assert(m_a[k] == horner_exact(a.data(), a.size(), mixed_mods[k]));
+        assert(m_b[k] == horner_exact(b.data(), b.size(), mixed_mods[k]));
+    }
+
+    // 3. Mersenne 2^61 - 1 division-free parallel reduction parity (1T vs 8T vs exact Horner).
+    constexpr u64 kM61 = (1ULL << 61U) - 1ULL;
+    const u64 m61_1 = reduce_limbs_mersenne61_parallel(a.data(), a.size(), 1ULL);
+    const u64 m61_8 = reduce_limbs_mersenne61_parallel(a.data(), a.size(), 8ULL);
+    const u64 m61_ref = horner_exact(a.data(), a.size(), kM61);
+    assert(m61_1 == m61_ref);
+    assert(m61_8 == m61_ref);
+    assert(reduce_limbs_mersenne61_parallel(nullptr, 0ULL, 8ULL) == 0ULL);
+    const std::vector<u64> all_ones(2048ULL, ~0ULL);
+    assert(reduce_limbs_mersenne61_parallel(all_ones.data(), all_ones.size(), 8ULL) ==
+           horner_exact(all_ones.data(), all_ones.size(), kM61));
+}
+
 } // namespace
 
 int main() {
@@ -173,6 +269,7 @@ int main() {
     test_arena_and_steal();
     test_sha256_shani_vs_scalar();
     test_sinclair_miller_rabin();
+    test_montmod64_and_mersenne61();
     std::cout << "test_common_arith: PASS (shani=" << (cpu_supports_shani() ? "true" : "false")
               << ")\n";
     return 0;

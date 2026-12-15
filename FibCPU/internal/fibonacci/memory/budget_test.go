@@ -21,6 +21,8 @@ func TestEstimateMemoryUsage(t *testing.T) {
 		{10_000_000, 10_000_000, 500_000_000},
 		{1_000_000_000, 2_000_000_000, 6_000_000_000},
 		{10_000_000_000, 14_000_000_000, 25_000_000_000},
+		{50_000_000_000, 20 << 30, 32 << 30},
+		{100_000_000_000, 36 << 30, 48 << 30},
 	}
 
 	for _, tc := range cases {
@@ -298,7 +300,7 @@ func TestEstimateMemoryUsageMonotonic(t *testing.T) {
 	t.Parallel()
 
 	var prev uint64
-	for _, n := range []uint64{0, 1, 93, 94, 1000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000} {
+	for _, n := range []uint64{0, 1, 93, 94, 1000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000, 50_000_000_000, 100_000_000_000} {
 		est := EstimateMemoryUsage(n)
 		if est.TotalBytes < prev {
 			t.Errorf("n=%d: total %d is below the previous index's %d", n, est.TotalBytes, prev)

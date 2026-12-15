@@ -25,7 +25,7 @@ the [hub](architecture/README.md).
 |---|---|---|
 | [`system-context.md`](architecture/system-context.md) | C4-1: the user and the three external systems touched (OS, file system, optional GMP) | [§1](#1-project-overview) |
 | [`container-diagram.md`](architecture/container-diagram.md) | C4-2: the logical containers; every `Rel` between two `Container`s is a real Go import | [§2](#2-high-level-architecture-clean-architecture) |
-| [`dependency-graph.md`](architecture/dependency-graph.md) | the module's 47 direct internal imports, one per edge (neither superset nor subset) | [§2](#2-high-level-architecture-clean-architecture), [§3](#3-directory-structure) |
+| [`dependency-graph.md`](architecture/dependency-graph.md) | the module's 48 direct internal imports across 23 packages, one per edge (neither superset nor subset) | [§2](#2-high-level-architecture-clean-architecture), [§3](#3-directory-structure) |
 | [`component-diagram.md`](architecture/component-diagram.md) | `classDiagram`: interfaces, fields, class collaborations — **not** imports | [§4](#4-core-packages-responsibilities-key-types-interfaces) |
 | [`patterns/interface-hierarchy.md`](architecture/patterns/interface-hierarchy.md) | the key interfaces and their implementations, grouped by domain | [§5](#5-design-patterns), [§8](#presentation-layer-integration) |
 | **inline in [§6](#6-data-flow-cli-input-to-final-result)** (CLI flow) | `main.go` → exit code: configuration, dispatch, execution, presentation, errors | the section itself, ten numbered steps |
@@ -299,17 +299,22 @@ flowchart TD
 ```text
 internal/
 ├── app/                         # Lifecycle, mode dispatch, version, -o dedup, DI via WithFactory()
-├── bigfft/                      # Recursive FFT multiplication & O(1) scientific formatter for big.Int
+├── bigfft/                      # Hybrid FFT (Fermat <=192M words + 3-prime 64-bit 5-smooth NTT >192M) & O(1) sci
 │   ├── fft.go                   # Public API: Mul, MulTo, Sqr, SqrTo
 │   ├── fft_core.go              # Core FFT algorithm
 │   ├── fft_recursion.go         # Recursive FFT decomposition, zero-escape reconstructRange
 │   ├── fft_poly.go              # Polynomial ops, parallel normalizeInvTransform, negacyclic bump FFT
 │   ├── fft_cache.go             # FFT transform cache (maphash keyed, byte-bounded LRU)
+│   ├── ntt_primes.go            # 3-prime 64-bit RNS primes (Goldilocks/Solinas/Montgomery) & 5-smooth lengths (ADR-0017)
+│   ├── ntt_kernels_ref.go, ntt_kernels_generic.go # Strip-mined L2-fused radix butterflies & row kernels
+│   ├── ntt_4step.go             # 4-step strip-mined L2-fused NTT orchestration
+│   ├── ntt_words_64.go, ntt_words_32.go # Zero-unsafe portable big.Word <-> uint64 conversion
+│   ├── ntt_3p64.go              # SqrNTTTo/MulNTTFinalTo (Direct & Compact Karatsuba), 2-pass parallel Garner 192b
 │   ├── scientific.go            # FormatScientific & AppendScientificWords (O(1), 1..34 digits, half-to-even, zero float64)
 │   ├── memory_est.go            # Exact pool memory estimates via GetFFTParams/valueSize
 │   ├── fermat.go                # Fermat ring arithmetic Z/(2^k+1) + recursive negacyclic FFT
-│   ├── pool.go, pool_warming.go # Size-class pools, monotone mutex-barrier pre-warming
-│   ├── allocator.go, bump.go    # Allocators, AllocUnsafe, SA6002-clean *[]fermat bump pool
+│   ├── pool.go, pool_warming.go # Size-class pools, largeWordPools, PurgeLargeWordPools, monotone pre-warming
+│   ├── allocator.go, bump.go    # Allocators, AllocUnsafe, DiscardBumpAllocator, SA6002-clean *[]fermat bump pool
 │   ├── arith_decl.go            # go:linkname + //go:noescape declarations into math/big (!purego)
 │   ├── arith_purego.go          # pure-Go replacements, -tags purego (EVAL-21)
 │   └── arith.go                 # AddVV/SubVV/AddMulVVW wrappers (no build-tag split)
@@ -319,10 +324,10 @@ internal/
 ├── clock/                       # High-resolution interval timing (QueryPerformanceCounter on Windows)
 ├── config/                      # Flag parsing, env override, calibrated adaptive thresholds
 ├── apperrors/                   # Typed app errors + exit code handling
-├── fibc/                        # Leaf: canonical "FIBC" v1 binary codec (24-byte header, 64 KiB StreamWriter)
+├── fibc/                        # Leaf: canonical "FIBC" v1 binary codec (24-byte header, 256 KiB 4x-unrolled, 0 unsafe)
 ├── fibonacci/                   # Core Fibonacci algorithms + framework/strategy/factory + list.go + scientific.go relay
 │   ├── fibmath/                 # Size of F(n): GrowthFactor, BitsFor
-│   └── memory/                  # Balanced arena allocator (~2.66x), non-STW GC control, memory budget
+│   └── memory/                  # ~2.66x arena, non-STW GC control, piecewise memory budget (nttBudgetKneeBytes)
 ├── format/                      # Duration/number/progress ETA formatting
 ├── metrics/                     # Zero-alloc L1-tiled indicators
 ├── orchestration/               # Concurrent execution, analysis, list.go, scientific.go relay
@@ -393,9 +398,9 @@ internal/
 ### `internal/fibonacci/memory`
 - **Responsibility:** memory management during large computations.
 - **Key types/functions:**
-  - `CalculationArena` — contiguous bump-style arena (`10 * wordsNeeded`, split evenly into `2 * wordsNeeded` across all 5 slots, `ADR-0015 D4`)
-  - `GCController` (`auto`/`aggressive`/`disabled`) — reads non-STW `runtime/metrics` (`PERF-01`), disables GOGC for `N >= 1M`, installs an overflow-safe `GOMEMLIMIT` floor (`max(3*sysBytes, 2*EstimateMemoryUsage(n).TotalBytes)`) while leaving explicit user `GOMEMLIMIT` untouched, and restricts synchronous `runtime.GC()` on exit to `GCModeAggressive` (`ADR-0015 D5`)
-  - `EstimateMemoryUsage`, `ParseMemoryLimit`, `FormatMemoryEstimate`
+  - `CalculationArena` — contiguous bump-style arena (`~2.66 * wordsNeeded`, interior slots `w/2 + w/32 + 512`, `ADR-0016 D2`) with zero-copy `detachedResult` handoff and `releaseArenaBeforeGiantFinal` teardown before giant NTT products (`ADR-0017 D3`)
+  - `GCController` (`auto`/`aggressive`/`disabled`) — reads non-STW `runtime/metrics` (`PERF-01`), disables GOGC for `N >= 1M`, installs an overflow-safe `GOMEMLIMIT` floor (`max(3*sysBytes, 2*EstimateMemoryUsage(n).TotalBytes)`) while leaving explicit user `GOMEMLIMIT` untouched, and restricts synchronous `runtime.GC()` on exit to `GCModeAggressive` (`ADR-0015 D5`, `ADR-0016 D2`)
+  - `EstimateMemoryUsage` (piecewise model with knee `nttBudgetKneeBytes = 868 MiB`, `3×` marginal slope above: `15.81 GiB` @ `10B`, `26.10 GiB` @ `50B`, `38.22 GiB` @ `100B`, `ADR-0017 D4`), `ParseMemoryLimit`, `FormatMemoryEstimate`
 
 ### `internal/fibonacci/fibmath`
 - **Responsibility:** the three facts about the size of F(n) that used to be duplicated across `fibonacci`, `fibonacci/memory` and `config` : `GrowthFactor` (log₂ φ), `MaxUint64Index` (93) and `BitsFor(n)`.
@@ -408,14 +413,15 @@ internal/
 - **Optimization:** `Freeze()` creates a lock-free snapshot to avoid lock acquisition in hot computation loops; `FibCalculator.Calculate` skips constructing `ProgressSubject` altogether when `progressChan == nil` (`PERF-07`).
 
 ## `internal/bigfft`
-- **Responsibility:** recursive Schönhage–Strassen FFT multiplication/squaring and $O(1)$ canonical scientific formatting (`scientific.go`) for `big.Int`.
-- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`, `FormatScientific`, `AppendScientificWords`.
+- **Responsibility:** hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) and $O(1)$ canonical scientific formatting (`scientific.go`) for `big.Int`.
+- **Key APIs:** `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `FormatScientific`, `AppendScientificWords`.
 - **Subsystems:**
-  - Recursive Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `1,800` words (`PERF-13`) and `smallMulThreshold` (30 words) schoolbook cutover
+  - Recursive Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `1,152` words (`ADR-0016 D3`) and `smallMulThreshold` (30 words) schoolbook cutover
+  - 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT (`> 192M` words, `ADR-0017`: Goldilocks $P_1$, Solinas $P_2$, Montgomery $P_3$, parallel 2-pass in-place Garner 192-bit CRT, Direct and Compact 1-level Karatsuba final modes, `0 unsafe`)
   - Cooley–Tukey radix-2 FFT recursion with zero-escape `reconstructRange` (`PERF-02`) and parallel in-place `normalizeInvTransform` (`PERF-04`)
-  - `hash/maphash`-keyed byte-bounded LRU transform cache (`PERF-04`)
-  - Size-class object pools (33 classes) with mutex + monotone `warmedMaxN` barrier (`PERF-02`)
-  - Exact bump allocator (`EstimateBumpCapacity` supporting `k=16`, `AllocUnsafe`, SA6002-clean `*[]fermat` pool, `PERF-02`)
+  - `hash/maphash`-keyed domain-separated (`REV-14`) byte-bounded LRU transform cache (`PERF-04`, `ADR-0016 D5`)
+  - Size-class object pools + 64-bit `largeWordPools` (20 quarter-octave classes) with `PurgeLargeWordPools` and mutex + monotone `warmedMaxN` barrier (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
+  - Exact bump allocator (`EstimateBumpCapacity` supporting `k=16`, `AllocUnsafe`, `DiscardBumpAllocator`, SA6002-clean `*[]fermat` pool, `PERF-02`)
   - Architecture-neutral arithmetic via `go:linkname` + `//go:noescape` to `math/big` internals (`arith_decl.go`, replaced by `arith_purego.go` under `-tags purego`)
 
 ## `internal/cli`
@@ -783,13 +789,13 @@ Implementations:
 ```
 
 ### `internal/bigfft` Role
-- Provides recursive Schönhage–Strassen FFT multiplication ($O(n \log n \log \log n)$, `PERF-13`) and canonical $O(1)$ scientific formatting (`scientific.go`, zero `float64`, zero base-10 conversion):
-  - **Recursive Fermat ring arithmetic (`Z/(2^k+1)`)**: negacyclic FFT recursion above `1,152` words (`ADR-0016 D3`, `ntransformWithBump`/`invNTransformWithBump`), in-place `divByPow2`, single-pass `basicSqr`, direct `reduceTo`.
+- Provides hybrid multiplication/squaring (recursive Schönhage–Strassen Fermat FFT up to `192M` words + 3-prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT above `192M` words, `ADR-0017`) and canonical $O(1)$ scientific formatting (`scientific.go`, zero `float64`, zero base-10 conversion):
+  - **Hybrid Fermat / 3-prime 64-bit NTT cutover (`ADR-0017 D1–D3`)**: Fermat ring arithmetic (`Z/(2^k+1)`) with negacyclic FFT recursion above `1,152` words (`ADR-0016 D3`) serves `<= 192M` words (`~F(17.7B)`, preserving 100% of `100K..10B` performance). Above `192M` words (`50B`/`100B`), routes to 3-prime 64-bit `5-smooth` ($r_0 \in \{1, 3, 5, 15\}\cdot 2^k$) 4-step Strip-Mined L2-Fused NTT ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) with parallel 2-pass in-place Garner 192-bit CRT (`ntt_3p64.go`, `0 unsafe`, 32/64-bit portable). Releases `BumpAllocator` (`DiscardBumpAllocator`) and `largeWordPools` (`PurgeLargeWordPools()`) at transition/final product (`releaseArenaBeforeGiantFinal`), with Direct (default / `--memory-limit >= 48G`) and Compact (1-level Karatsuba `N/2` when `0 < --memory-limit < 48 GiB`) final modes.
   - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
   - **Transform caching (`hash/maphash` keyed, domain-separated `REV-14`, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
   - **Size-class pools + 64-bit `largeWordPools` + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity`, `AllocUnsafe`, SA6002-clean pointer pools (`ADR-0016 D1`).
   - **Architecture-neutral arithmetic**: `go:linkname` + `//go:noescape` (`arith_decl.go`), replaced by `arith_purego.go` under `-tags purego`.
-- Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `FormatScientific`, `AppendScientificWords`.
+- Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `FormatScientific`, `AppendScientificWords`.
 
 ---
 
@@ -1073,7 +1079,7 @@ From `go.mod`, direct dependencies are:
 
 ## 14) Architectural Decision Records (ADR)
 
-> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0015`, four-digit numbering and different subjects); read that directory for the canonical ADRs, especially [ADR-0015](adr/0015-perf-audit-2026-12-decisions.md) for the `v5.1.0` (`2026-12-04`) performance audit decisions `D1`–`D8`.
+> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0017`, four-digit numbering and different subjects); read that directory for the canonical ADRs, especially [ADR-0015](adr/0015-perf-audit-2026-12-decisions.md) (`v5.1.0`), [ADR-0016](adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`F(10B)` scaling), and [ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`F(50B)`/`F(100B)` hybrid Fermat + 3-prime 64-bit `5-smooth` NTT).
 
 ### ADR-001: Using `sync.Pool` for Calculation States
 - **Context:** Fibonacci calculations for large N require numerous temporary `big.Int` objects.

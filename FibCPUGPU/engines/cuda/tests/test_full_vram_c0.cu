@@ -1,6 +1,8 @@
 #include "full_vram_c0.cuh"
 
+#include "carry_2pass.hpp"
 #include "digest_3hash.hpp"
+#include "fibc_io.hpp"
 #include "l1_tiled.hpp"
 #include "ntt_3p64.cuh"
 #include "pipeline_cuda_ops.hpp"
@@ -8,9 +10,11 @@
 #include <gmp.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -164,14 +168,14 @@ void test_seven_vram_tiers_parametric() {
             "select Ci2Buf (30 GiB)");
     require(select_vram_tier(18ULL * kGiB, k100B, &out_budget, &out_req) == VRAMTier::CiPlus,
             "select CiPlus (18 GiB)");
-    require(select_vram_tier(15ULL * kGiB, k100B, &out_budget, &out_req) == VRAMTier::CiiB,
-            "select CiiB (15 GiB)");
+    require(select_vram_tier(15ULL * kGiB, k100B, &out_budget, &out_req) == VRAMTier::Ci,
+            "select Ci ahead of CiiB (15 GiB)");
     require(select_vram_tier((125ULL * kGiB) / 10ULL, k100B, &out_budget, &out_req) == VRAMTier::Ci,
             "select Ci (12.5 GiB)");
     require(select_vram_tier(4ULL * kGiB, k100B, &out_budget, &out_req) == VRAMTier::Ciii,
             "select Ciii (4 GiB)");
 
-    // 250B C(i)-2buf fits 80G H100 (V_budget ~73.6 GiB); 500B fits C(i) at 60 GiB and C(i)+/C(ii-b) (not C(iii)) on 80G.
+    // 250B C(i)-2buf fits 80G H100 (V_budget ~73.6 GiB); 500B fits C(i) at 60 GiB and C(i)+/C(i) (not C(iii)) on 80G.
     const VRAMTier t_80g_500b = select_vram_tier(80ULL * kGiB, k500B, &out_budget, &out_req);
     std::printf("[tiers@80G-500B] selected=%s budget=%.2f req=%.2f GiB\n",
                 vram_tier_name(t_80g_500b), to_gib(out_budget), to_gib(out_req));
@@ -179,8 +183,17 @@ void test_seven_vram_tiers_parametric() {
             "80G H100 selects Ci2Buf at 250B");
     require(select_vram_tier(60ULL * kGiB, k500B, &out_budget, &out_req) == VRAMTier::Ci,
             "60 GiB selects Ci at 500B");
-    require(t_80g_500b == VRAMTier::CiPlus || t_80g_500b == VRAMTier::CiiB,
-            "80G H100 selects CiPlus or CiiB at 500B");
+    require(t_80g_500b == VRAMTier::CiPlus || t_80g_500b == VRAMTier::Ci,
+            "80G H100 selects CiPlus or Ci at 500B");
+
+    // Verify Takahashi milestone planner picks 25B under RTX 5080 (15 GiB) for both 50B and 100B!
+    const auto m100 = FullVramC0Executor::build_takahashi_milestones(k100B);
+    const auto m50 = FullVramC0Executor::build_takahashi_milestones(k50B);
+    const uint64_t rtx_budget = v_budget_bytes(15ULL * kGiB);
+    const uint64_t pref100 = FullVramC0Executor::max_supported_prefix_milestone(m100, rtx_budget);
+    const uint64_t pref50 = FullVramC0Executor::max_supported_prefix_milestone(m50, rtx_budget);
+    require(pref100 == 25'000'000'000ULL, "100B prefix milestone under 15 GiB must be 25B");
+    require(pref50 == 25'000'000'000ULL, "50B prefix milestone under 15 GiB must be 25B");
 }
 
 void test_all_four_executors_parity_and_fault() {
@@ -494,6 +507,110 @@ void test_range_hbm_parity() {
     std::printf("[range-hbm] TestRangeHbmParity (0..1000 & 1000000..1002000, 1/4 tiles) PASS\n");
 }
 
+void test_c0_compact_streaming_gpu_reduce_and_relay() {
+    using namespace fib::cuda3p;
+    constexpr uint64_t kTargetN = 8'000'000ULL;
+    const auto milestones = FullVramC0Executor::build_takahashi_milestones(kTargetN);
+    require(!milestones.empty() && milestones.back() == kTargetN, "milestones ends at target");
+    // Choose k = 2,000,000 as intermediate prefix milestone (2 doubling steps left to 8,000,000).
+    const uint64_t mid_k = 2'000'000ULL;
+
+    FullVramC0Executor exec;
+    exec.init(VRAMTier::C0Direct, kTargetN);
+    require(exec.pool_bytes() > 0ULL, "compact C0Direct pool_bytes must be non-zero");
+
+    const C0DeviceFibView dev_view = exec.compute_fibonacci_device(kTargetN, "");
+    require(dev_view.cassini_ok && dev_view.step_check_ok && dev_view.tail_zero_ok,
+            "compute_fibonacci_device self-checks must pass");
+
+    // 1. Streaming SHA-256 directly from device memory must match host sha256_fibc_frame_hex bit-for-bit.
+    std::vector<uint64_t> h_fn(static_cast<size_t>(dev_view.n_fn));
+    std::vector<uint64_t> h_fnm1(static_cast<size_t>(dev_view.n_fnm1));
+    exec.export_device_limbs_d2h(dev_view.d_fn, dev_view.n_fn, h_fn.data());
+    exec.export_device_limbs_d2h(dev_view.d_fnm1, dev_view.n_fnm1, h_fnm1.data());
+    const std::string gpu_sha =
+        exec.stream_sha256_and_fibc_from_device(kTargetN, dev_view.d_fn, dev_view.n_fn, dev_view.bitlen);
+    const std::string host_sha =
+        fib::common::sha256_fibc_frame_hex(kTargetN, h_fn.data(), h_fn.size(), dev_view.bitlen);
+    require(gpu_sha == host_sha, "stream_sha256_and_fibc_from_device mismatch vs host SHA-256");
+
+    // 2. GPU Mersenne61 and Challenge8 Montgomery reductions must match host parallel reductions bit-for-bit.
+    uint64_t gpu_m61_a = 0ULL, gpu_m61_b = 0ULL;
+    exec.reduce_pair_mersenne61_gpu(dev_view.d_fn, dev_view.n_fn, dev_view.d_fnm1, dev_view.n_fnm1,
+                                    gpu_m61_a, gpu_m61_b);
+    const uint64_t host_m61_a =
+        fib::common::reduce_limbs_mersenne61_parallel(h_fn.data(), h_fn.size(), 4ULL);
+    const uint64_t host_m61_b =
+        fib::common::reduce_limbs_mersenne61_parallel(h_fnm1.data(), h_fnm1.size(), 4ULL);
+    require(gpu_m61_a == host_m61_a && gpu_m61_b == host_m61_b,
+            "reduce_pair_mersenne61_gpu mismatch vs host");
+
+    const std::array<uint64_t, 8> ch_primes = {
+        5764607523034235009ULL,
+        6917529027641081857ULL,
+        8070450532247928833ULL,
+        9223372036854775783ULL,
+        10376293541461622793ULL, // > 2^63 odd prime!
+        12682136550675316737ULL, // > 2^63 odd prime!
+        15000000000000000017ULL,
+        18446744073709551557ULL, // 2^64 - 59
+    };
+    std::array<uint64_t, 8> g_fa{}, g_fb{}, h_fa{}, h_fb{};
+    exec.reduce_pair_challenge8_gpu(dev_view.d_fn, dev_view.n_fn, dev_view.d_fnm1, dev_view.n_fnm1,
+                                    ch_primes, g_fa, g_fb);
+    fib::common::reduce_pair_limbs_mod_parallel<8>(h_fn.data(), h_fn.size(), h_fnm1.data(),
+                                                   h_fnm1.size(), ch_primes, h_fa, h_fb, 4ULL);
+    require(g_fa == h_fa && g_fb == h_fb, "reduce_pair_challenge8_gpu mismatch vs host");
+    exec.destroy();
+
+    // 3. Prefix relay 0 -> mid_k in C(0-compact) must match exact GMP F(mid_k), F(mid_k+1),
+    // and feed Pipeline3Stage cleanly for the remaining doubling steps up to kTargetN!
+    exec.init(VRAMTier::C0Direct, mid_k);
+    const C0PrefixPairView pv = exec.run_doubling_prefix_device(kTargetN, mid_k);
+    require(pv.k_reached == mid_k && pv.tail_zero_ok, "prefix relay failed to reach mid_k");
+    fib::common::Aligned4KBuffer<uint64_t> a_buf(pv.na + 8ULL, false);
+    fib::common::Aligned4KBuffer<uint64_t> c_buf(pv.nc + 8ULL, false);
+    exec.export_device_limbs_d2h(pv.d_a, pv.na, a_buf.data());
+    exec.export_device_limbs_d2h(pv.d_c, pv.nc, c_buf.data());
+    exec.destroy();
+
+    mpz_t zfk, zfk1;
+    mpz_init(zfk);
+    mpz_init(zfk1);
+    mpz_fib2_ui(zfk1, zfk, static_cast<unsigned long>(mid_k + 1ULL));
+    const std::vector<uint64_t> exp_fk = mpz_to_limbs(zfk);
+    const std::vector<uint64_t> exp_fk1 = mpz_to_limbs(zfk1);
+    mpz_clear(zfk);
+    mpz_clear(zfk1);
+    require(pv.na == exp_fk.size() && std::memcmp(a_buf.data(), exp_fk.data(), pv.na * 8ULL) == 0,
+            "prefix relay F(mid_k) mismatch vs GMP");
+    require(pv.nc == exp_fk1.size() && std::memcmp(c_buf.data(), exp_fk1.data(), pv.nc * 8ULL) == 0,
+            "prefix relay F(mid_k+1) mismatch vs GMP");
+
+    // Verify Pipeline3Stage full-duplex prefetch + cap+8 output matches exact square!
+    std::ostringstream dummy_err;
+    fib::cuda::Pipeline3Stage pipe;
+    pipe.init(kTargetN, 4ULL, dummy_err);
+    pipe.set_reuse_ram_workspace(true);
+    fib::common::Aligned4KBuffer<uint64_t> a2_buf;
+    fib::common::Aligned4KBuffer<uint64_t> c2_buf;
+    const size_t na2 =
+        pipe.square_bigint(a_buf.data(), pv.na, a2_buf, nullptr, false, c_buf.data(), pv.nc);
+    const size_t nc2 = pipe.square_bigint(c_buf.data(), pv.nc, c2_buf, nullptr, false);
+    pipe.destroy();
+    require(a2_buf.size() >= na2 + 8ULL && c2_buf.size() >= nc2 + 8ULL,
+            "square_bigint must allocate cap + 8 guard tail");
+    std::vector<uint64_t> gmp_a2, gmp_c2;
+    gmp_sqr_vec(exp_fk, gmp_a2);
+    gmp_sqr_vec(exp_fk1, gmp_c2);
+    require(na2 == gmp_a2.size() && std::memcmp(a2_buf.data(), gmp_a2.data(), na2 * 8ULL) == 0,
+            "Pipeline3Stage full-duplex a^2 mismatch vs GMP");
+    require(nc2 == gmp_c2.size() && std::memcmp(c2_buf.data(), gmp_c2.data(), nc2 * 8ULL) == 0,
+            "Pipeline3Stage prefetched c^2 mismatch vs GMP");
+
+    std::printf("[c0-compact+relay] streaming SHA-256, GPU M61/Challenge8, prefix relay & full-duplex PASS\n");
+}
+
 } // namespace
 
 int main() {
@@ -505,6 +622,7 @@ int main() {
     test_seven_vram_tiers_parametric();
     test_all_four_executors_parity_and_fault();
     test_c0_fibonacci_and_dag_saturated();
+    test_c0_compact_streaming_gpu_reduce_and_relay();
     test_range_hbm_parity();
     std::printf("ALL test_full_vram_c0 CHECKS PASSED\n");
     return 0;

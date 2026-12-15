@@ -65,10 +65,14 @@ func fftmul(x, y nat) (nat, error) {
 // smartMultiply, defined in fibonacci/fft.go, from matrix_ops.go) and
 // calibration/microbench.go.
 func fftmulTo(dst, x, y nat) (nat, error) {
+	wordLen := len(x) + len(y)
+	if nttShouldActivate(wordLen) {
+		return MulNTTFinalTo(dst, x, y, nil, nil, false)
+	}
+
 	k, m := fftSize(x, y)
 
 	// Estimate and acquire bump allocator for temporary allocations
-	wordLen := len(x) + len(y)
 	ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
 	defer ReleaseBumpAllocator(ba)
 
@@ -97,10 +101,14 @@ func fftsqr(x nat) (nat, error) {
 // Uses a bump allocator for temporary allocations to minimize GC pressure
 // and improve cache locality during the FFT computation.
 func fftsqrTo(dst, x nat) (nat, error) {
+	wordLen := 2 * len(x)
+	if nttShouldActivate(wordLen) {
+		return SqrNTTTo(dst, x)
+	}
+
 	k, m := fftSizeSqr(x)
 
 	// Estimate and acquire bump allocator for temporary allocations
-	wordLen := 2 * len(x)
 	ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
 	defer ReleaseBumpAllocator(ba)
 

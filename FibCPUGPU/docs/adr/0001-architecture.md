@@ -38,8 +38,8 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 | `GM-EXACT-02` | Winograd-5 (`5` mulmods) + radix-3 (`k_row_radix3_head`, `c_r3` `16 o`) + 4-step *in-place* et roundtrip fusionné `1024` (`8,25 Kio` smem). |
 | `GM-EXACT-03` | Twiddles hybrides : `__constant__` (`16 384 o` + `40 o` `c_r5` + `16 o` `c_r3`) + `d_tw_m[m_row/2]` alloué dynamiquement (`65 536` / `131 072` / `262 144 o`). |
 | `GM-EXACT-04` | Sentinelle GPU obligatoire `k_check_tail_zero` sur `[2L..N-1]` avant D2H (`exit 3` si non nul). |
-| `GM-EXACT-05` | Aiguillage VRAM paramétrique `req_tier_guard(maxN)` sur `V_budget = min(0,92·free, free - 1,0 Gio)` (overhead `0,60 Gio`) : `C(ii-b)`, `C(i)`, `C(iii)` Bailey (étendu aux 7 sous-paliers en `J5`). |
-| `GM-EXACT-06` | Politique RAM alignée `GM-SYS-02` (`"ram"` `28,80 Gio` / `"spill-odirect"` `<= 21,0 Gio`, `posix_fallocate`). |
+| `GM-EXACT-05` | Aiguillage VRAM paramétrique `req_tier_guard(maxN)` sur `V_budget = min(0,92·free, free - 1,0 Gio)` (overhead `0,60 Gio`) sur `7` sous-paliers unifiés : `C(0-direct)`/`C(0-compact)` (`0 → 25B` 100 % VRAM sur pool `3·B_direct + D_sa`), `C(0-kara)`, **`C(i)-2buf` / `C(i)+` / `C(i)` prioritaires devant `C(ii-b)` Karatsuba** (`d_in_cache_` adaptatif, `50B` en `C(i)-2buf`, `100B` en `C(i)`), et repli `C(iii)` Bailey (`blk_w_` dynamique à `N_fft = 2^32`). |
+| `GM-EXACT-06` | Politique RAM alignée `GM-SYS-02` étendue `> 100B` (`SelectRAMPolicy`, `FIBCPUGPU_MAX_RAM_MIB` pour `FM-18`) : `"ram"` (`28,78 Gio` avec `Pipeline3Stage` `cap_words = 2·L + 8` + `MADV_HUGEPAGE` éliminant le `mmap`+`memcpy` `16,16 GiB`) / `"spill-odirect"` (`<= 21,0 Gio`, `20,74 Gio` vérifié, `posix_fallocate`). |
 | `GM-EXACT-07` | Planificateur `Milestone DAG` : `MaxSmallN = 93` (sans `F(94)` `u64`), `MaxAddDelta = 64`, `MinMultBase = 32`, relais 5-lisses, *liveness* (`refCnt == 0`). |
 | `GM-EXACT-08` | Ordre et doublons en `list` : `none`/`sci` en ordre `Requested`, `-o` via offsets Binet + `pwrite`, pipe `stdout` tamponné `<= 256 Mio` (garde `FM-21` `exit 2` pré-`<tmp_raw>`). |
 | `GM-EXACT-09` | IPC JSONL `protocol_version = 3` (`<= 2 048 o`/ligne) : `INIT → (COMMIT_ITEM → CHALLENGE_ITEM → PROOF_ITEM)* → DONE`, `--plan`, `--ipc-out` Mode B, Miller–Rabin 7 bases. |
@@ -68,6 +68,14 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 |---|---|
 | `GM-FIBCPU-01`..`06` | `advanceUint64Prefix` (`<= 92/93`) + `takahashiCombine` 1-passe (`0` raccourci `1-mul`) ; `isFibSymMatrix` réf. + `TransformCache REV-14` (`<= 512 Mio`) + `localFFTCache` ; `SB→KA→Toom-3→NTT 3×64b` (`auto=100M`) ; `parallelSteal` + `a² ‖ c²` `[512, 8 192)` sur `> 16` cœurs ; `BumpAllocator`/arène + `FormatScientific` Go ; `bench --calibrate` ABBA 3 tours dans `bench`. |
 | `GM-COLAB-01`..`12` | **`J5` clos et vérifié (opt-in, `0,19 CU <= 0,33 CU`, `12/12` invariants, [`j5-colab-4pillars.md`](../audits/j5-colab-4pillars.md))** : feuille pure `internal/colab` (`11/12/5`, `TestZeroCULocalPaths`, `NoColabTPU`), portabilité `haswell`/`glibc 2.39 CUDA 13.0`, double certif/lots `M >= 6`, `range 100B` HBM, `stream digest` seul, `ClusterGuard`/`WithoutCancel`, fatbinary + `--remote-build`, `7` sous-paliers VRAM paramétriques, `lower → UPPER`, politique `--high-mem` & `HTTP 503`, budgets `--max-cu` + coupe-circuit mur. |
+
+### 5. Amendement Piste 2 (`2026-12-15` — `C(0-compact)`, `Pipeline3Stage`, hiérarchie `C(i)` et `0` spill PTX)
+
+Sans modifier aucune arête du DAG Go (`11/12/5`, `0` dép. tierce, `12/12` invariants, couverture `91,1 %` Win / `90,7 %` WSL2), les optimisations Piste 2 verrouillent :
+- **Préfixe `C(0-compact)` 100 % VRAM (`0 → 25B` sans PCIe par étape)** : pool unique `3·B_direct + D_sa`, kernels GPU Mersenne61 et 8-prime Montgomery en VRAM, flux D2H épinglé SHA-NI.
+- **Hiérarchie VRAM `C(i)` devant `C(ii-b)` & `Pipeline3Stage` (`cap_words = 2·L + 8`, `MADV_HUGEPAGE`)** : élimination du bug `16,16 GiB` `mmap`+`memcpy` dans `takahashi_combine_inplace_ram`, `50B` en `C(i)-2buf` et `100B` en `C(i)` ; `bailey_4step.cu` `blk_w_` dynamique à `N_fft = 2^32` ; **`0` PTX register spill** sur `sm_75, sm_80, sm_89, sm_90, sm_120`.
+- **CPU fallback `cpu-c2` Montgomery 64b (`0 DIVQ`) & `SelectRAMPolicy > 100B`** (`FIBCPUGPU_MAX_RAM_MIB` pour `FM-18`).
+- **Gains mesurés (`0 CU`, `0` swap, RTX 5080, `verified: true` 100 %, parité SHA-256 `64/64` avec `FibCPU`)** : `10B` **`1,092 s`** WSL2 / `1,331 s` Win (`4,76×`), `50B` **`8,243 s`** WSL2 / `8,295 s` Win (`2,99×`), `100B` **`18,777 s`** JSON wall WSL2 (`17,71 s` time, `15,291 s` compute) / **`18,549 s`** Win (`14,820 s` compute, `3,56×`/`3,41×`), `100B --spill on` `38,28 s` WSL2 (`20,74 Gio`) / `38,50 s` Win, et `list 1B,10B,50B,100B` **`19,888 s`** Win (`3,17×`, `-30,96 %` vs `4×calc`).
 
 ## Consequences
 

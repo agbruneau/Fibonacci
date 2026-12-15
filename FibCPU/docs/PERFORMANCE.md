@@ -40,6 +40,23 @@ geomean `sec/op` **−15.78 %** (`2.177 ms → 1.834 ms`) and `allocs/op` **−4
 \*At `10M`, the higher `B/op` reflects the outer-parallel `(1M, 4M]` worker bump and `detachedResult`,
 offset by −12.6 % to −17.4 % lower latency at `10M` and **−66.4 % `B/op`** at `100M` in `pprof`.)*
 
+### Hybrid Fermat + 3-Prime 64-bit `5-smooth` NTT Scale Benchmarks (`100M..100B`, `2026-12-15`, `ADR-0017`)
+
+Measured serially without contention (`0 CU`, `0` swap, `Intel Core Ultra 9 275HX` 24C/24T, 63.38 GiB DDR5, WSL2 `52G` RAM `go1.26.1` and native Windows 11 `go1.27.5` post-`wsl --shutdown`). All four giant milestones (`1B`, `10B`, `50B`, `100B`) match `FibCPUGPU` CUDA `SHA-256` `"FIBC"` v1 **64/64 exact**:
+
+| N | Mode | WSL2 `calc` / `wall` (`bin`) | WSL2 `VmHWM` | Win `calc` / `wall` | Win `PeakWS` | `SHA-256[:12]` |
+|---:|---|---:|---:|---:|---:|---|
+| `100M` | Fermat (`gc=0`) | `81 ms` / `0.11 s` | `0.11 GiB` | `69 ms` / `111 ms` | `0.14 GiB` | `db66424f296e` |
+| `1B` | Fermat (`gc=0`) | `836 ms` / `0.89 s` (`bin 939 ms`) | `1.22 GiB` | `718 ms` / `771 ms` | `1.24 GiB` | `c084099bdc04` |
+| `10B` | Fermat (`gc=0`) | **`8.781 s`** / `8.96 s` (`bin 9.97 s`) | `10.51 GiB` | **`8.130 s`** / `8.46 s` | `9.81 GiB` | `725499faec5b` |
+| `50B` | NTT Direct | `59.572 s` / **`58.36 s`** | `23.27 GiB` | `1m 02.65 s` / `62.78 s` | `20.22 GiB` | `684aaf382834` |
+| `50B` | NTT Compact (`-memory-limit 36G`) | `1m 15.36 s` / `1m 13.65 s` | `15.77 GiB` | — | — | `684aaf382834` |
+| **`100B`** | **NTT Direct** | `2m 00.55 s` / **`1m 59.78 s`** (`2129%` CPU) | **`40.39 GiB`** | **`2m 13.40 s`** / `133.69 s` | **`40.41 GiB`** | **`a958718e6c54`** |
+| **`100B`** | **NTT Compact (`-memory-limit 44G`)** | `2m 40.42 s` / **`2m 35.72 s`** | **`28.32 GiB`** | — | — | **`a958718e6c54`** |
+| `100B` | NTT Compact (`-memory-limit 40G`) | `2m 38.65 s` / `2m 34.89 s` | `31.37 GiB` | — | — | `a958718e6c54` |
+
+*(Before `ADR-0017`, `10B` took `13.56 s` in binary `"FIBC"` v1 streaming and `10.66 s` WSL2 / `8.80 s` Win calc, while `50B` and `100B` OOM'd past `128 GiB` on pure Fermat FFT.)*
+
 ### Scale & Cross-Engine Benchmarks (`1M..10B`, `2026-12-08`, `ADR-0016`)
 
 Measured serially on an idle 24-thread host (`Intel Core Ultra 9 275HX`, 8P+16E, 63.38 GiB RAM,
@@ -298,12 +315,15 @@ func smartMultiply(z, x, y *big.Int, fftThreshold int) (*big.Int, error) {
 
 | Tier | Algorithm | Complexity | Activation Threshold |
 |------|-----------|------------|----------------------|
-| 1 | Recursive FFT (Schönhage-Strassen, bump-hosted negacyclic recursion > **1,152 words**, `ADR-0016 D3`) | **$O(n \log n \log \log n)$** ([FFT.md](algorithms/FFT.md#complexity-analysis)) | **> 220,000 bits** (`PERF-14`, 110,000 on 32-bit) |
+| 1a | **3-Prime 64-bit `5-smooth` 4-step Strip-Mined L2-Fused NTT** (`ADR-0017`: $P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery, parallel 2-pass in-place Garner 192-bit CRT; Direct & Compact 1-level Karatsuba modes) | $O(n \log n)$ | **> 192M words** (`~1.50 GiB`, `~F(17.7B)`, `50B`/`100B`) |
+| 1b | Recursive FFT (Schönhage-Strassen on Fermat rings, bump-hosted negacyclic recursion > **1,152 words**, `ADR-0016 D3`) | **$O(n \log n \log \log n)$** ([FFT.md](algorithms/FFT.md#complexity-analysis)) | **> 220,000 bits** up to `192M` words (`PERF-14`, 110,000 on 32-bit) |
 | 2 | Standard `math/big` | O(n^2) / O(n^1.585) | Below FFT threshold |
+
+**NTT Memory Transition & Direct vs. Compact Final Modes (`ADR-0017 D3`)**: Upon entering the NTT regime (`> 192M` words) and before the final giant product (`releaseArenaBeforeGiantFinal`), FibCalc releases `BumpAllocator` (`DiscardBumpAllocator`), purges `largeWordPools` (`PurgeLargeWordPools()`), and runs `runtime.GC(); debug.FreeOSMemory()`. Inside the NTT kernel, operands `x`/`y` are released early at Prime 3 and `debug.FreeOSMemory()` runs above `64M` words (`nttOSFreeThresholdWords`). By default (or when `--memory-limit >= 48G`), the **Direct** mode runs (`40.39 GiB` VmHWM / `1m 59.78 s` at `100B`); when `0 < --memory-limit < 48 GiB`, the **Compact** mode (1-level Karatsuba half-size `N/2`) activates automatically (`28.32 GiB` VmHWM / `2m 35.72 s` at `100B` under `-memory-limit 44G`).
 
 ### 3. Multi-core Parallelism & Takahashi 2-Squaring
 
-Both `FastDoublingCalculator` and `FFTBasedCalculator` run **Takahashi's 2-squaring recurrence** (2 squarings per interior bit via `executeParallel2` with inline caller execution, 1-pass fused `takahashiCombine` + $O(1)$ `addTwoInPlace`/`subTwoInPlace`, 1 multiplication on the final bit `i == 0` for both even and odd `n`, preceded by `advanceUint64Prefix` for leading MSB bits).
+Both `FastDoublingCalculator` and `FFTBasedCalculator` run **Takahashi's 2-squaring recurrence** (2 squarings per interior bit via `executeParallel2` with inline caller execution, **2-pass parallel `takahashiCombine`** (`ADR-0017`, further accelerating `10B` to `8.78 s` WSL2 / `8.13 s` Win) + $O(1)$ `addTwoInPlace`/`subTwoInPlace`, 1 multiplication on the final bit `i == 0` for both even and odd `n`, preceded by `advanceUint64Prefix` for leading MSB bits).
 
 #### Considerations
 
@@ -342,21 +362,21 @@ Verified in `docs/audits/audit-et-bench-2026-12-08.md` *(Git history, see [`docs
 Pre-calculate estimated memory usage before starting with `--memory-limit`:
 
 `memory.EstimateMemoryUsage(n)` (`internal/fibonacci/memory/budget.go`) is the sole
-source of these numbers. Since `ADR-0016 D2`, it computes `bytesPerFib = (⌊n × log2 φ / 64⌋ + 1) × 8`
-and combines linear state/FFT terms (`state = 6×`, `fft = 10×`, linear overhead `2×`) with physically
-capped subsystems (`cache = min(48×, 512 MiB)` matching `FFTCacheMaxBytesCap`, and pool-warming
-`min(114×, 768 MiB)` matching `6 × 128 MiB`), plus the flat **10 MiB** floor for `n > 93`. Below
-`n ≈ 50M` the sum remains identical to the calibrated `180×` envelope; at `1B..10B` the caps eliminate
-the historical 10× overshoot (`145.5 GiB` → `15.8 GB` at `10B`, matching `10.63 GiB` measured RSS):
+source of these numbers. Since `ADR-0016 D2` and **`ADR-0017 D4`**, it computes `bytesPerFib = (⌊n × log2 φ / 64⌋ + 1) × 8`
+and uses a piecewise model with knee **`nttBudgetKneeBytes = 868 MiB`** (`~F(10.5B)`):
+- **Below `868 MiB` (`0..10B`, bit-identical to `ADR-0016 D2`)**: linear state/FFT/overhead terms (`state = 6×`, `fft = 10×`, `overhead = 2×`) plus physically capped subsystems (`cache = min(48×, 512 MiB)` and pool-warming `min(114×, 768 MiB)`) plus the flat **10 MiB** floor for `n > 93` (`15.81 GiB` at `10B`).
+- **Above `868 MiB` (`50B..100B`, `ADR-0017 D4`)**: `3×` marginal slope (`state 1× + fft 2× + overhead 0×`) reflecting the 3-prime 64-bit NTT with early arena teardown (`26.10 GiB` at `50B`, `38.22 GiB` at `100B`). This guarantees a coherent window `[39G, 47G]` activating **Compact** mode (`<= 31.4 GiB` actual VmHWM at `100B`) while `>= 48G` or no limit runs **Direct** mode (`~40.4 GiB`).
 
-| N | Estimated Peak Memory (`ADR-0016 D2`) |
+| N | Estimated Peak Memory (`ADR-0016 D2` / `ADR-0017 D4`) |
 |---|---|
 | 1M | ~24.9 MB |
 | 10M | ~159.0 MB |
 | 100M | ~1.3 GB |
 | 1B | ~2.7 GB |
 | 5B | ~8.5 GB |
-| 10B | ~15.8 GB |
+| 10B | ~15.81 GiB |
+| 50B | ~26.10 GiB |
+| 100B | ~38.22 GiB |
 
 Measured on the live binary (`5b93e9a`, `2026-12-08`):
 `fibcalc -n <N> -memory-limit 1K -algo fast` prints the estimate in its refusal
@@ -376,7 +396,7 @@ If the estimate exceeds the limit, the tool exits immediately with exit code 4 (
 
 Since the 100% binary `"FIBC"` v1 convergence, `fibcalc` eliminates all base-10 conversion and the legacy `--last-digits` / `modular.go` path in favor of:
 
-- **Canonical binary output (`-format bin`, `internal/fibc`)**: streams a 24-byte little-endian header plus normalized `uint64_le` limbs over a 64 KiB `StreamWriter`, matching `FibPolyglotte` and `FibGPU` byte for byte.
+- **Canonical binary output (`-format bin`, `internal/fibc`, `ADR-0017 D5`)**: streams a 24-byte little-endian header plus normalized `uint64_le` limbs over a **`256 KiB` `StreamWriter`** writing `4×`-unrolled `4,096`-word batches (`binary.LittleEndian.PutUint64`, **`0 unsafe`**), matching `FibPolyglotte`, `FibGPU`, and `FibCPUGPU` byte for byte (`10B` binary streaming `9.97 s` in WSL2 vs `13.56 s` previously).
 - **Streaming lists and ranges (`-list`, `-range`)**: computes `0..N`, contiguous ranges `A..B` (initialized by one Fast Doubling call followed by in-place binary additions on 2 rolling buffers in $O(B)$ RAM), or arbitrary index lists `n1,n2,...` in `none`, `bin`, or `sci` formats.
 
 ```bash
@@ -498,12 +518,12 @@ Verifies zero closure/task escapes on hot loops (`PERF-02`, `PERF-10`).
 
 ## Algorithm Comparison
 
-### Fast Doubling (`ADR-0016`, Takahashi)
+### Fast Doubling (`ADR-0016` / `ADR-0017`, Hybrid Takahashi)
 
 **Advantages**:
-- Fastest general-purpose calculator across `100K..10B` (`82.41 µs`, `1.828 ms`, `10.84 ms` in `bench-baseline.txt`; `86.04 ms` at `100M`, `885.88 ms` at `1B`, `10.66 s` WSL2 / `8.80 s` Windows at `10B` with `gc_cycles = 0`)
-- Only **2 squarings per interior bit** (1-pass fused `takahashiCombine`) and **1 multiply on the final bit**, with pure `uint64` leading-bit prefix
-- `~2.66×` arena + zero-copy `detachedResult` + `largeWordPools` + `stateCache`
+- Fastest general-purpose calculator across `100K..100B` (`82.41 µs`, `1.828 ms`, `10.84 ms` in `bench-baseline.txt`; `69 ms` Win / `81 ms` WSL2 at `100M`, `718 ms` Win / `836 ms` WSL2 at `1B`, **`8.13 s` Win / `8.78 s` WSL2 at `10B`** with `gc_cycles = 0`, `58.36 s` WSL2 at `50B`, and **`1m 59.78 s` WSL2 Direct / `2m 35.72 s` Compact (`28.32 GiB`) at `100B`**)
+- Only **2 squarings per interior bit** (2-pass parallel `takahashiCombine`) and **1 multiply on the final bit**, with pure `uint64` leading-bit prefix and hybrid Fermat (`<= 192M` words) → 3-prime 64-bit `5-smooth` NTT (`> 192M` words) cutover
+- `~2.66×` arena + zero-copy `detachedResult` + `largeWordPools` + `stateCache` + automatic Compact mode under `0 < --memory-limit < 48 GiB`
 
 **Disadvantages**:
 - More complex state management than naive matrix exponentiation
@@ -558,7 +578,7 @@ make build-pgo
 
 ## Known Limitations
 
-1. **Memory**: `EstimateMemoryUsage` puts F(1B) at ~2.7 GB and F(10B) at ~15.8 GB (safety bound, recalibrated in `ADR-0016 D2`; measured F(10B) peak RSS is `10.63 GiB` in WSL2 / `10.90 GiB` PeakWS on Windows with `gc_cycles = 0` and no manual `GOMEMLIMIT`). Use `--memory-limit` to validate before starting.
-2. **Time**: largest timed and cross-verified `N` in the repo is **`10,000,000,000`** (`8.80 s` Windows PGO / `10.66 s` WSL2 PGO on 24 threads; raw report `docs/audits/audit-et-bench-2026-12-08.md` archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)).
+1. **Memory**: `EstimateMemoryUsage` (`ADR-0016 D2` / `ADR-0017 D4`) puts `F(1B)` at `~2.7 GB`, `F(10B)` at `15.81 GiB` (`10.51 GiB` WSL2 / `9.81 GiB` Win measured with `gc=0`), `F(50B)` at `26.10 GiB` (`23.27 GiB` Direct / `15.77 GiB` Compact `36G`), and `F(100B)` at `38.22 GiB` (`40.39 GiB` WSL2 / `40.41 GiB` Win Direct, or `28.32 GiB <= 32 GiB` Compact under `-memory-limit 44G`). Use `--memory-limit` to validate before starting or select Compact mode (`0 < limit < 48 GiB`).
+2. **Time**: largest timed and cross-verified `N` in the repo is **`100,000,000,000` (`100B`)** (`1m 59.78 s` WSL2 wall / `2m 13.40 s` Win calc in Direct mode, `2m 35.72 s` WSL2 Compact `44G`, `SHA-256` 64/64 exact parity with `FibCPUGPU` CUDA, `ADR-0017`).
 3. **FFT Contention**: Internal FFT parallelism saturates 24 threads above `4M` bits, so outer FFT parallelism is bounded to `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits (`ADR-0016 D3`).
-4. **Output format**: All base-10 conversion is removed; use `-format bin -q` for exact binary `"FIBC"` v1 interchange or `-format sci -precision P` for $O(1)$ human-readable output, and `--memory-limit` (`K`/`M`/`G`/`T`) to guard peak memory before allocation.
+4. **Output format**: All base-10 conversion is removed; use `-format bin -q` for exact binary `"FIBC"` v1 interchange (`256 KiB` `4×`-unrolled writer, `0 unsafe`) or `-format sci -precision P` for $O(1)$ human-readable output, and `--memory-limit` (`K`/`M`/`G`/`T`) to guard peak memory before allocation.

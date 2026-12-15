@@ -53,6 +53,8 @@ NttGeometry compute_ntt_geometry(uint64_t n);
 
 void launch_k_check_tail_zero(const uint64_t* d_buf, uint64_t start_idx, uint64_t n,
                               uint32_t* d_flag, cudaStream_t stream = nullptr);
+void launch_k_or_tail_nonzero(const uint64_t* d_buf, uint64_t start_idx, uint64_t n,
+                              uint32_t* d_flag, cudaStream_t stream = nullptr);
 
 class NttContext {
 public:

@@ -151,7 +151,7 @@ func (s *AdaptiveStrategy) executeTakahashiStep(ctx context.Context, state *Calc
 // a = F(k) exceeds FFTThreshold (PERF-04, PERF-09, ANOM-07).
 func (s *AdaptiveStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, opts Options, inParallel bool) error {
 	if opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold {
-		return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, inParallel)
+		return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, opts.MemoryLimitBytes, inParallel)
 	}
 	// Clear FFTThreshold on the sub-FFT branch so odd-n operands (2*a-c, 2*a+c)
 	// just above a's bit length stay on math/big instead of silently entering
@@ -234,6 +234,6 @@ func (s *FFTOnlyStrategy) executeTakahashiStep(ctx context.Context, state *Calcu
 
 // executeTakahashiFinalStep computes F(n) via a single 3-transform FFT product
 // for both even and odd n (PERF-04, PERF-09).
-func (s *FFTOnlyStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, _ Options, inParallel bool) error {
-	return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, inParallel)
+func (s *FFTOnlyStrategy) executeTakahashiFinalStep(ctx context.Context, state *CalculationState, nOdd, signMinus bool, opts Options, inParallel bool) error {
+	return executeTakahashiFinalStepFFT(ctx, state, nOdd, signMinus, opts.MemoryLimitBytes, inParallel)
 }

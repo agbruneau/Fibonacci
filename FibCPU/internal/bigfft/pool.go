@@ -138,6 +138,16 @@ func recomputeLargeWordHintLocked() {
 	largeWordHintCap.Store(int64(maxCap))
 }
 
+// PurgeLargeWordPools drains all cached multi-megabyte buffers from the 64-bit
+// large-word recycler so GC can reclaim them when transitioning from Fermat FFT
+// to the 3-prime 64-bit NTT engine. Safe for concurrent callers.
+func PurgeLargeWordPools() {
+	for i := range largeWordPools {
+		for largeWordPools[i].Get() != nil {
+		}
+	}
+}
+
 // getWordSlicePoolIndex returns the standard pool index for a given size.
 // Returns -1 if the size exceeds the largest standard bucket (16M words).
 //

@@ -316,9 +316,9 @@ void test_tier_guard_thresholds() {
 
     uint64_t budget = 0ULL, req = 0ULL;
     assert(select_vram_tier(13900ULL * kMiB, 100000000000ULL, &budget, &req) == VRAMTier::Ci);
-    assert(select_vram_tier(14600ULL * kMiB, 100000000000ULL, &budget, &req) == VRAMTier::CiiB);
+    assert(select_vram_tier(14600ULL * kMiB, 100000000000ULL, &budget, &req) == VRAMTier::Ci);
     assert(select_vram_tier(10000ULL * kMiB, 100000000000ULL, &budget, &req) == VRAMTier::Ciii);
-    std::cout << "  PASS: C(ii-b) 1.90/6.85/13.0 GiB & C(i) 1.70/5.80/11.0 GiB verified\n";
+    std::cout << "  PASS: C(ii-b) 1.90/6.85/13.0 GiB & C(i) 1.70/5.80/11.0 GiB (Ci ahead of CiiB) verified\n";
 }
 
 void test_rtx5080_throughput() {

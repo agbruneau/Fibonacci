@@ -84,6 +84,11 @@ public:
         if (p == MAP_FAILED) {
             throw std::bad_alloc();
         }
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (aligned_bytes >= 2ULL * 1024ULL * 1024ULL) {
+            (void)::madvise(p, aligned_bytes, MADV_HUGEPAGE);
+        }
+#endif
         if (zero_init) {
             std::memset(p, 0, raw_bytes);
         }

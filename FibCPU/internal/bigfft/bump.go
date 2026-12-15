@@ -245,6 +245,22 @@ func ReleaseBumpAllocator(ba *BumpAllocator) {
 	bumpAllocatorPools[tier].Put(ba)
 }
 
+// DiscardBumpAllocator releases tracked fermat-slice headers and drops ba's
+// backing buffer directly to GC without returning largeBufPtr to largeWordPools
+// or ba to bumpAllocatorPools. Used when transitioning out of Fermat FFT into
+// the 3-prime 64-bit NTT regime so multi-GiB scratch is reclaimed immediately.
+// Safe to call with nil.
+func DiscardBumpAllocator(ba *BumpAllocator) {
+	if ba == nil {
+		return
+	}
+	ba.releaseAllFermatSlices()
+	ba.offset = 0
+	ba.fallbacks = 0
+	ba.largeBufPtr = nil
+	ba.buffer = nil
+}
+
 // Alloc allocates n words from the bump allocator.
 // Returns a zeroed slice of exactly n words (or nil if n <= 0).
 //

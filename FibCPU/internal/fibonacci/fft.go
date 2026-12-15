@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"runtime"
+	"runtime/debug"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
 )
@@ -310,17 +312,12 @@ func executeFFTProductInto(ctx context.Context, s *CalculationState, dst, x, y *
 	}
 
 	ba.Reset()
-	v, err := xPoly.MulWithBump(&yPoly, ba)
-	if err != nil {
-		return fmt.Errorf("final FFT pointwise multiply failed: %w", err)
-	}
-	// Release forward transforms immediately before InvTransform allocates the
-	// output Poly backing array so peak pooled memory drops by ~2 transforms
-	// (Release is idempotent with the defers above).
-	xPoly.Release()
+	xPoly.MulInPlaceWithBump(&yPoly, ba)
+	// Release yPoly immediately before InvTransform allocates the output Poly
+	// backing array; xPoly is released by fftInvTransformPolValuesPtr.
 	yPoly.Release()
 
-	if invErr := fftInvTransformPolValues(dst, m, v, ba); invErr != nil {
+	if invErr := fftInvTransformPolValuesPtr(dst, m, &xPoly, ba); invErr != nil {
 		return fmt.Errorf("final FFT inverse transform failed: %w", invErr)
 	}
 	return nil
@@ -354,24 +351,16 @@ func executeTwoFFTSquares(ctx context.Context, poly1, poly2 *bigfft.PolValues, d
 	}
 
 	ba.Reset()
-	v, err := poly1.SqrWithBump(ba)
-	if err != nil {
-		return err
-	}
-	poly1.Release()
-	if invErr := fftInvTransformPolValues(dst1, m, v, ba); invErr != nil {
+	poly1.SqrInPlaceWithBump(ba)
+	if invErr := fftInvTransformPolValuesPtr(dst1, m, poly1, ba); invErr != nil {
 		return invErr
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("canceled after FFT square 1: %w", ctxErr)
 	}
 	ba.Reset()
-	v, err = poly2.SqrWithBump(ba)
-	if err != nil {
-		return err
-	}
-	poly2.Release()
-	return fftInvTransformPolValues(dst2, m, v, ba)
+	poly2.SqrInPlaceWithBump(ba)
+	return fftInvTransformPolValuesPtr(dst2, m, poly2, ba)
 }
 
 // executeFinalDoublingStepFFT computes only F(n) on the final doubling step
@@ -432,23 +421,94 @@ func executeFinalDoublingOddFFT(ctx context.Context, s *CalculationState, inPara
 	return nil
 }
 
+// executeSingleFFTSquare transforms src, squares its PolValues in place, and
+// writes the inverse transform into dst so only one PolValues is live at a time.
+func executeSingleFFTSquare(src, dst *big.Int, k uint, m, nWords int, ba *bigfft.BumpAllocator) error {
+	ba.Reset()
+	p := bigfft.PolyFromIntPooled(src, k, m)
+	defer p.Release()
+	pv, err := p.TransformWithBump(nWords, ba)
+	p.Release()
+	if err != nil {
+		return fmt.Errorf("FFT transform failed: %w", err)
+	}
+	defer pv.Release()
+	ba.Reset()
+	pv.SqrInPlaceWithBump(ba)
+	return fftInvTransformPolValuesPtr(dst, m, &pv, ba)
+}
+
+func nttSquareInto(dst, src *big.Int) error {
+	prev := dst.Bits()
+	res, err := bigfft.SqrNTTTo(prev, src.Bits())
+	if err != nil {
+		return err
+	}
+	if len(res) == 0 && cap(prev) > 0 {
+		dst.SetBits(prev[:0])
+		return nil
+	}
+	dst.SetBits(res)
+	return nil
+}
+
+func executeTakahashiStepNTT(ctx context.Context, s *CalculationState) error {
+	if !s.nttEntered {
+		s.nttEntered = true
+		bigfft.DiscardBumpAllocator(s.bump)
+		s.bump = nil
+		s.fftBumpCapWords = 0
+		bigfft.PurgeLargeWordPools()
+		// Two GC cycles (the second via debug.FreeOSMemory) clear both per-P
+		// private slots and victim caches of Fermat sync.Pools and immediately
+		// return freed pages to the OS before multi-GiB NTT allocations.
+		runtime.GC()
+		debug.FreeOSMemory()
+	}
+	if err := nttSquareInto(s.T1, s.FK); err != nil {
+		return fmt.Errorf("takahashi NTT square a failed: %w", err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("canceled after takahashi NTT square a: %w", ctxErr)
+	}
+	if err := nttSquareInto(s.T2, s.FK1); err != nil {
+		return fmt.Errorf("takahashi NTT square c failed: %w", err)
+	}
+	return nil
+}
+
 // executeTakahashiStepFFT computes T1 = a^2 and T2 = c^2 for an interior
-// Takahashi doubling step using 2 forward transforms, 2 pointwise squarings,
-// and 2 inverse transforms (4 transforms total instead of 5; adopted under
-// ADR-0015 D2 — docs/audits/bench-takahashi-2026-12.txt) (REQ-PERF-02, PERF-04, PERF-09).
+// Takahashi doubling step. Routes to 3-prime 64-bit NTT once targetWords
+// reaches bigfft.NTTThresholdWords(); below it, sequential steps transform,
+// square in place, and inverse-transform a before c (1 live PolValues instead
+// of 3).
 func executeTakahashiStepFFT(ctx context.Context, s *CalculationState, inParallel bool) error {
 	maxWords := max(len(s.FK.Bits()), len(s.FK1.Bits()))
 	targetWords := 2*maxWords + FFTSafetyMarginWords
-	k, m := bigfft.GetFFTParams(targetWords)
 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled before Takahashi FFT transforms: %w", err)
 	}
 
+	if thresh := bigfft.NTTThresholdWords(); thresh > 0 && targetWords >= thresh {
+		return executeTakahashiStepNTT(ctx, s)
+	}
+
+	k, m := bigfft.GetFFTParams(targetWords)
 	ensureStateFFTPoolsWarmed(s, max(s.FK.BitLen(), s.FK1.BitLen()))
 
 	nWords := bigfft.ValueSize(k, m, 2)
 	ba := acquireStateBump(s, 2*maxWords)
+
+	if !inParallel {
+		if err := executeSingleFFTSquare(s.FK, s.T1, k, m, nWords, ba); err != nil {
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("canceled after Takahashi FFT square 1: %w", ctxErr)
+		}
+		return executeSingleFFTSquare(s.FK1, s.T2, k, m, nWords, ba)
+	}
 
 	aPoly, cPoly, err := transformPairWithBump(ctx, s.FK, s.FK1, k, m, nWords, ba, 2*maxWords, inParallel)
 	if err != nil {
@@ -460,16 +520,70 @@ func executeTakahashiStepFFT(ctx context.Context, s *CalculationState, inParalle
 	return executeTwoFFTSquares(ctx, &aPoly, &cPoly, s.T1, s.T2, m, ba, inParallel)
 }
 
+const compactNTTMemoryThreshold uint64 = 48 << 30
+
+func executeTakahashiFinalStepNTT(s *CalculationState, nOdd, signMinus bool, memLimitBytes uint64) error {
+	var xWords, yWords []big.Word
+	if !nOdd {
+		xWords = cloneWordsParallel(s.FK.Bits())
+		yWords = buildFinalEvenOperand(s.FK.Bits(), s.FK1.Bits())
+	} else {
+		xWords, yWords = buildFinalOddOperands(s.FK.Bits(), s.FK1.Bits())
+	}
+
+	s.releaseArenaBeforeGiantFinal()
+	compact := memLimitBytes > 0 && memLimitBytes < compactNTTMemoryThreshold
+
+	outWords, err := bigfft.MulNTTFinalTo(
+		nil,
+		xWords,
+		yWords,
+		func() { xWords = nil },
+		func() { yWords = nil },
+		compact,
+	)
+	if err != nil {
+		return fmt.Errorf("final Takahashi NTT multiply failed: %w", err)
+	}
+
+	out := new(big.Int)
+	out.SetBits(outWords)
+	if nOdd {
+		if signMinus {
+			subTwoInPlace(out)
+		} else {
+			addTwoInPlace(out)
+		}
+	}
+	s.FK = out
+	s.detachedResult = out
+	return nil
+}
+
 // executeTakahashiFinalStepFFT computes F(n) on the final bit (i == 0) into a
-// detached heap big.Int via a single 3-transform FFT product for both parities
-// and stores F(n) in s.FK (REQ-PERF-02, PERF-02, PERF-04, PERF-07, PERF-09):
+// detached heap big.Int via a single product for both parities and stores F(n)
+// in s.FK (REQ-PERF-02, PERF-02, PERF-04, PERF-07, PERF-09):
 //   - even (n = 2k):   F(2k)   = a * (a + 2*c)
 //   - odd  (n = 2k+1): F(2k+1) = (2*a - c) * (2*a + c) + 2*(-1)^k
-func executeTakahashiFinalStepFFT(ctx context.Context, s *CalculationState, nOdd, signMinus, inParallel bool) error {
+func executeTakahashiFinalStepFFT(ctx context.Context, s *CalculationState, nOdd, signMinus bool, memLimitBytes uint64, inParallel bool) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("canceled before final Takahashi FFT step: %w", err)
+	}
+
+	aWords := s.FK.Bits()
+	cWords := s.FK1.Bits()
+	maxWords := max(len(aWords), len(cWords))
+	targetWords := 2*(maxWords+1) + FFTSafetyMarginWords
+	if !nOdd {
+		targetWords = len(aWords) + maxWords + 1 + FFTSafetyMarginWords
+	}
+	if thresh := bigfft.NTTThresholdWords(); thresh > 0 && targetWords >= thresh {
+		return executeTakahashiFinalStepNTT(s, nOdd, signMinus, memLimitBytes)
+	}
+
 	out := new(big.Int)
 	if !nOdd {
-		s.T1.Lsh(s.FK1, 1)
-		s.T1.Add(s.T1, s.FK)
+		buildFinalEvenOperandInto(s.T1, aWords, cWords)
 		if err := executeFFTProductInto(ctx, s, out, s.FK, s.T1, inParallel); err != nil {
 			return err
 		}
@@ -478,9 +592,7 @@ func executeTakahashiFinalStepFFT(ctx context.Context, s *CalculationState, nOdd
 		return nil
 	}
 
-	s.T1.Lsh(s.FK, 1)
-	s.T2.Sub(s.T1, s.FK1) // 2*a - c
-	s.T1.Add(s.T1, s.FK1) // 2*a + c
+	buildFinalOddOperandsInto(s.T2, s.T1, aWords, cWords)
 	if err := executeFFTProductInto(ctx, s, out, s.T2, s.T1, inParallel); err != nil {
 		return err
 	}
@@ -499,6 +611,10 @@ func executeTakahashiFinalStepFFT(ctx context.Context, s *CalculationState, nOdd
 // big.Int into dst, reusing dst's existing arena-backed storage when present
 // (PERF-01, ANOM-11).
 func fftInvTransformPolValues(dst *big.Int, m int, v bigfft.PolValues, ba *bigfft.BumpAllocator) error {
+	return fftInvTransformPolValuesPtr(dst, m, &v, ba)
+}
+
+func fftInvTransformPolValuesPtr(dst *big.Int, m int, v *bigfft.PolValues, ba *bigfft.BumpAllocator) error {
 	defer v.Release()
 	var (
 		p   bigfft.Poly

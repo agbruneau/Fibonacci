@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"math/bits"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 
@@ -272,6 +273,9 @@ type CalculationState struct {
 	// fftWarmed records whether bigfft's sync.Pools have already been warmed
 	// for targetN during this calculation (PERF-11).
 	fftWarmed bool
+	// nttEntered tracks whether this calculation has already purged Fermat
+	// bump/large-word pools upon entering the 3-prime 64-bit NTT regime.
+	nttEntered bool
 }
 
 // Reset prepares the state for a new calculation.
@@ -286,6 +290,7 @@ func (s *CalculationState) Reset() {
 	s.FK1.SetInt64(1)
 	s.detachedResult = nil
 	s.fftWarmed = false
+	s.nttEntered = false
 	// T1..T3 are temporaries used as scratch space, so we don't need to clear them.
 }
 
@@ -321,6 +326,9 @@ func reserveLargeWordCapForN(n uint64) func() {
 		return noopRelease
 	}
 	targetWords := wordsNeeded + 2*FFTSafetyMarginWords
+	if nttThresh := bigfft.NTTThresholdWords(); nttThresh > 0 && targetWords > nttThresh {
+		targetWords = nttThresh
+	}
 	k, m := bigfft.GetFFTParams(targetWords)
 	nWords := bigfft.ValueSize(k, m, 2)
 	if k >= bits.UintSize-1 || nWords < 0 {
@@ -367,6 +375,7 @@ func prepareStateForN(s *CalculationState, n uint64) {
 	s.targetN = n
 	s.detachedResult = nil
 	s.fftWarmed = false
+	s.nttEntered = false
 	if n > 1000 {
 		wordsNeeded, slotWords, totalWords := acquireSizingForN(n)
 
@@ -392,11 +401,14 @@ func prepareStateForN(s *CalculationState, n uint64) {
 		s.arena.PreSizeFromArena(s.T1, slotWords)
 		s.arena.PreSizeFromArena(s.T2, slotWords)
 		s.arena.PreSizeFromArena(s.T3, slotWords)
-		// Target capacity for the FFT bump scratch at the FINAL step, whose
-		// product is F(n) (~wordsNeeded words, NOT F(2n) = 2*wordsNeeded),
-		// using bigfft.EstimateTransformBumpCapacity for single-phase reuse
-		// (~1.75 GiB vs ~7.0 GiB legacy at F(10B)) (PERF-01).
-		s.fftBumpCapWords = bigfft.EstimateTransformBumpCapacity(wordsNeeded + FFTSafetyMarginWords)
+		// Target capacity for the FFT bump scratch at the FINAL Fermat step,
+		// capped at NTTThresholdWords so giant calculations (50B/100B) do not
+		// pre-allocate multi-GiB Fermat scratch past the NTT crossover.
+		bumpTarget := wordsNeeded + FFTSafetyMarginWords
+		if nttThresh := bigfft.NTTThresholdWords(); nttThresh > 0 && bumpTarget > nttThresh {
+			bumpTarget = nttThresh
+		}
+		s.fftBumpCapWords = bigfft.EstimateTransformBumpCapacity(bumpTarget)
 	} else {
 		if s.arena != nil {
 			// Even on the small-N path we reset the arena so any previous
@@ -481,6 +493,25 @@ func clearStateAliases(s *CalculationState) {
 	s.T3 = new(big.Int)
 	s.detachedResult = nil
 	s.fftWarmed = false
+	s.nttEntered = false
+}
+
+// releaseArenaBeforeGiantFinal drops CalculationArena, Fermat bump scratch, and
+// large-word pools before launching the final NTT multiplication so multi-GiB
+// interior buffers are reclaimed before the final transform allocates.
+func (s *CalculationState) releaseArenaBeforeGiantFinal() {
+	clearStateAliases(s)
+	s.arena = nil
+	s.arenaCapWords = 0
+	bigfft.DiscardBumpAllocator(s.bump)
+	s.bump = nil
+	s.fftBumpCapWords = 0
+	bigfft.PurgeLargeWordPools()
+	// Two GC cycles (the second via debug.FreeOSMemory) clear both per-P
+	// private slots and victim caches of Fermat sync.Pools and immediately
+	// return the dropped CalculationArena pages to the OS.
+	runtime.GC()
+	debug.FreeOSMemory()
 }
 
 // ReleaseState puts a state back into the pool. This is the error-path

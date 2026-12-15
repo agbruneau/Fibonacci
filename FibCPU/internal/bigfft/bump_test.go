@@ -718,3 +718,31 @@ func BenchmarkExtendedPoolSizes(b *testing.B) {
 		})
 	}
 }
+
+func TestDiscardBumpAllocator(t *testing.T) {
+	t.Parallel()
+
+	// Nil-safe.
+	DiscardBumpAllocator(nil)
+
+	// Pooled-tier bump allocator: releases tracked fermat headers and drops buffer.
+	smallBa := AcquireBumpAllocator(4096)
+	_, _, _ = smallBa.allocFermatSlice(16, 4)
+	_ = smallBa.Alloc(8192) // triggers fallback
+	DiscardBumpAllocator(smallBa)
+	if smallBa.buffer != nil || smallBa.largeBufPtr != nil || smallBa.offset != 0 || smallBa.fallbacks != 0 || len(smallBa.fermatSlices) != 0 {
+		t.Fatalf("DiscardBumpAllocator(small) left dirty state: buf=%v largePtr=%v offset=%d fallbacks=%d slices=%d",
+			smallBa.buffer != nil, smallBa.largeBufPtr != nil, smallBa.offset, smallBa.fallbacks, len(smallBa.fermatSlices))
+	}
+
+	// Oversized (> bumpMaxPooledWords) bump allocator: drops largeBufPtr and buffer
+	// without returning them to largeWordPools or bumpAllocatorPools.
+	bigBa := AcquireBumpAllocator(bumpMaxPooledWords + 1)
+	if len(bigBa.buffer) != bumpMaxPooledWords+1 {
+		t.Fatalf("AcquireBumpAllocator(oversized) len = %d, want %d", len(bigBa.buffer), bumpMaxPooledWords+1)
+	}
+	DiscardBumpAllocator(bigBa)
+	if bigBa.buffer != nil || bigBa.largeBufPtr != nil || bigBa.offset != 0 || bigBa.fallbacks != 0 {
+		t.Fatalf("DiscardBumpAllocator(oversized) did not clear backing references")
+	}
+}

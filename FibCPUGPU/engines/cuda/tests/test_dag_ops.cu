@@ -14,12 +14,12 @@
 
 namespace {
 
-std::vector<uint64_t> mpz_to_limbs(const mpz_t z) {
+fib::common::DagVec mpz_to_limbs(const mpz_t z) {
     if (mpz_sgn(z) == 0) {
         return {};
     }
     const size_t count = (mpz_sizeinbase(z, 2) + 63ULL) / 64ULL;
-    std::vector<uint64_t> out(count, 0ULL);
+    fib::common::DagVec out(count, 0ULL);
     size_t written = 0ULL;
     mpz_export(out.data(), &written, -1, sizeof(uint64_t), -1, 0, z);
     out.resize(written);
@@ -27,7 +27,7 @@ std::vector<uint64_t> mpz_to_limbs(const mpz_t z) {
     return out;
 }
 
-void gmp_fib_lucas(uint64_t k, std::vector<uint64_t>& out_f, std::vector<uint64_t>& out_l) {
+void gmp_fib_lucas(uint64_t k, fib::common::DagVec& out_f, fib::common::DagVec& out_l) {
     mpz_t f, f_prev, l;
     mpz_init(f);
     mpz_init(f_prev);
@@ -47,8 +47,8 @@ void gmp_fib_lucas(uint64_t k, std::vector<uint64_t>& out_f, std::vector<uint64_
     mpz_clear(l);
 }
 
-void assert_eq_vec(const char* label, uint64_t idx, const std::vector<uint64_t>& got,
-                   const std::vector<uint64_t>& want) {
+void assert_eq_vec(const char* label, uint64_t idx, const fib::common::DagVec& got,
+                   const fib::common::DagVec& want) {
     if (got != want) {
         std::cerr << "CUDA MISMATCH " << label << " at n=" << idx << " (got_limbs=" << got.size()
                   << " want_limbs=" << want.size() << ")\n";
@@ -65,7 +65,7 @@ void test_cuda_triple_quintuple_and_local_fft_cache() {
     // 1. Small/medium parity & borrow check (hits both GPU NTT >= 64 limbs via forced k=60000..60015 and small dispatch).
     bool seen[2][2] = {{false, false}, {false, false}};
     for (uint64_t k : {32ULL, 33ULL, 64ULL, 65ULL, 60000ULL, 60001ULL, 60002ULL, 60003ULL, 60004ULL, 60005ULL}) {
-        std::vector<uint64_t> fk, lk;
+        fib::common::DagVec fk, lk;
         gmp_fib_lucas(k, fk, lk);
         const fib::common::DagPairState p{fk, lk};
 
@@ -76,7 +76,7 @@ void test_cuda_triple_quintuple_and_local_fft_cache() {
         fib::common::DagPairState out2;
         fib::common::LocalFFTCacheStats s2;
         fib::common::compute_dag_transition(*backend, n2, &p, k, true, out2, &s2);
-        std::vector<uint64_t> wf2, wl2;
+        fib::common::DagVec wf2, wl2;
         gmp_fib_lucas(2ULL * k, wf2, wl2);
         assert_eq_vec("CUDA_DOUBLE_F", 2ULL * k, out2.f, wf2);
         assert_eq_vec("CUDA_DOUBLE_L", 2ULL * k, out2.l, wl2);
@@ -92,7 +92,7 @@ void test_cuda_triple_quintuple_and_local_fft_cache() {
         n2p1.op = fib::common::DagOp::DoubleAdd1;
         fib::common::DagPairState out2p1;
         fib::common::compute_dag_transition(*backend, n2p1, &p, k, true, out2p1);
-        std::vector<uint64_t> wf21, wl21;
+        fib::common::DagVec wf21, wl21;
         gmp_fib_lucas(2ULL * k + 1ULL, wf21, wl21);
         assert_eq_vec("CUDA_DOUBLE_ADD1_F", 2ULL * k + 1ULL, out2p1.f, wf21);
         assert_eq_vec("CUDA_DOUBLE_ADD1_L", 2ULL * k + 1ULL, out2p1.l, wl21);
@@ -104,7 +104,7 @@ void test_cuda_triple_quintuple_and_local_fft_cache() {
         fib::common::DagPairState out3;
         fib::common::LocalFFTCacheStats s3;
         fib::common::compute_dag_transition(*backend, n3, &p, k, true, out3, &s3);
-        std::vector<uint64_t> wf3, wl3;
+        fib::common::DagVec wf3, wl3;
         gmp_fib_lucas(3ULL * k, wf3, wl3);
         assert_eq_vec("CUDA_TRIPLE_F", 3ULL * k, out3.f, wf3);
         assert_eq_vec("CUDA_TRIPLE_L", 3ULL * k, out3.l, wl3);
@@ -121,7 +121,7 @@ void test_cuda_triple_quintuple_and_local_fft_cache() {
         fib::common::LocalFFTCacheStats s5;
         int borrow = 0;
         fib::common::compute_dag_transition(*backend, n5, &p, k, true, out5, &s5, &borrow);
-        std::vector<uint64_t> wf5, wl5;
+        fib::common::DagVec wf5, wl5;
         gmp_fib_lucas(5ULL * k, wf5, wl5);
         assert_eq_vec("CUDA_QUINTUPLE_F", 5ULL * k, out5.f, wf5);
         assert_eq_vec("CUDA_QUINTUPLE_L", 5ULL * k, out5.l, wl5);
@@ -167,7 +167,7 @@ void test_cuda_intermediate_target_step_check_and_tail_zero_propagation() {
         (std::filesystem::temp_directory_path() / "fibcpugpu_cuda_test_step_tail_plan.json").string();
     std::filesystem::remove(plan_path);
 
-    std::vector<uint64_t> wf93, wl93, wf186, wl186, wf372, wl372;
+    fib::common::DagVec wf93, wl93, wf186, wl186, wf372, wl372;
     gmp_fib_lucas(93ULL, wf93, wl93);
     gmp_fib_lucas(186ULL, wf186, wl186);
     gmp_fib_lucas(372ULL, wf372, wl372);
@@ -222,16 +222,16 @@ void test_cuda_intermediate_target_step_check_and_tail_zero_propagation() {
             return tail_ok_ && inner_.last_tail_zero_ok();
         }
         void mul_bigint(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                        std::vector<uint64_t>& out,
+                        fib::common::DagVec& out,
                         fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.mul_bigint(a, na, b, nb, out, stats);
         }
-        void sqr_bigint(const uint64_t* a, size_t na, std::vector<uint64_t>& out,
+        void sqr_bigint(const uint64_t* a, size_t na, fib::common::DagVec& out,
                         fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.sqr_bigint(a, na, out, stats);
         }
         void sqr_and_mul_shared(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                                std::vector<uint64_t>& out_aa, std::vector<uint64_t>& out_ab,
+                                fib::common::DagVec& out_aa, fib::common::DagVec& out_ab,
                                 fib::common::LocalFFTCacheStats* stats = nullptr) override {
             inner_.sqr_and_mul_shared(a, na, b, nb, out_aa, out_ab, stats);
             if (!faulted_once_ && !out_ab.empty()) {

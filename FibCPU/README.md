@@ -11,22 +11,19 @@ Ce dépôt est un **laboratoire d'expérimentation algorithmique et d'ingénieri
 (*computational sandbox*) : un bac à sable où l'on pousse un problème volontairement simple — calculer F(n) — jusqu'à ses limites, pour y expérimenter des techniques réelles et **mesurer** ce qu'elles valent.
 Le nombre de Fibonacci n'est pas la finalité; c'est le banc d'essai. Il a l'avantage d'avoir une réponse exactement vérifiable, de se calculer par plusieurs algorithmes comparables entre eux, et de devenir arbitrairement coûteux quand n grandit — tout écart de conception se voit donc au chronomètre et à la mémoire, sans place pour l'opinion.
 
-Ce qu'on y expérimente : algorithmique (Fast Doubling de Takahashi à 2 carrés, exponentiation matricielle symétrique 3 produits / 2 carrés et Strassen-Winograd, multiplication FFT récursive Schönhage-Strassen), ingénierie de performance (pooling 64 bits `largeWordPools`, arène `~2,66×` + transfert zéro-copie, allocateur bump scopé, contrôle du GC monotone sans STW, parallélisme hybride P/E-cores, PGO, auto-calibration), et méthode logicielle (Clean Architecture, tests golden et property-based, ADR, gate de qualité local). Toute affirmation chiffrée doit venir d'un artefact de mesure du dépôt; ce qui n'a pas été réexécuté est signalé comme tel. **FibCalc**, le binaire qui en sort, calcule des nombres de Fibonacci arbitrairement grands à très haute vitesse. Écrit en Go ; le plus grand indice chronométré et certifié contre `FibGPU` dans le dépôt est **n = 10 000 000 000** (`8,80 s` sous Windows natif / `10,66 s` sous WSL2 sur 24 threads, sans `GOMEMLIMIT` manuel — [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)).
+Ce qu'on y expérimente : algorithmique (Fast Doubling de Takahashi à 2 carrés, exponentiation matricielle symétrique 3 produits / 2 carrés et Strassen-Winograd, multiplication hybride FFT récursive Schönhage-Strassen sur Fermat `<= 192M` mots + NTT 4-step 3×64 bits `5-smooth` `> 192M` mots), ingénierie de performance (pooling 64 bits `largeWordPools`, arène `~2,66×` + transfert zéro-copie, transition mémoire NTT + modes Direct / Compact, allocateur bump scopé, contrôle du GC monotone sans STW, parallélisme hybride P/E-cores, PGO, auto-calibration), et méthode logicielle (Clean Architecture, tests golden et property-based, ADR, gate de qualité local). Toute affirmation chiffrée doit venir d'un artefact de mesure du dépôt; ce qui n'a pas été réexécuté est signalé comme tel. **FibCalc**, le binaire qui en sort, calcule des nombres de Fibonacci arbitrairement grands à très haute vitesse. Écrit en Go pur (`0 unsafe`) ; le plus grand indice chronométré et certifié bit-à-bit (`SHA-256` `"FIBC"` v1 `64/64`) contre `FibCPUGPU` CUDA dans le dépôt est désormais **n = 100 000 000 000 (`100B`)** en **`1m 59,78 s`** wall WSL2 (`40,39 Gio` Direct) / **`2m 35,72 s`** Compact (`28,32 Gio <= 32 Gio`) et **`2m 13,40 s`** calc Windows natif (`40,41 Gio`), avec **`10B`** ramené à **`8,13 s`** Windows / **`8,78 s`** WSL2 (`gc=0` — [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)).
 
 ### Historique
 
-Onze campagnes d'audit entre mai 2026 et décembre 2026 : le détail commit par
+Douze campagnes d'audit et de mise à l'échelle entre mai 2026 et décembre 2026 : le détail commit par
 commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
-[`docs/adr/`](docs/adr/) (`0001`–`0016`), et l'index des identifiants dans
+[`docs/adr/`](docs/adr/) (`0001`–`0017`), et l'index des identifiants dans
 [`docs/audits/INDEX.md`](docs/audits/INDEX.md).
 
-**État vérifié (convergence 100 % binaire `"FIBC"` v1, post-[ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
-(Intel Core Ultra 9 275HX 24 threads, `go1.27.4`, WSL2 Ubuntu 24.04 + Windows 11 natif, `golangci-lint v2.15.0`, `govulncheck v1.7.0`) :
-`bash scripts/check.sh` vert de bout en bout **sans `PATH` manuel** (`go1.27.4` auto-détecté) — `go build`, `go vet`, `go test -race -shuffle=on -count=1`
-sur les **23 paquets** (`21` de production ; **132 fichiers `.go` prod / 24 047 LOC**, **140 fichiers test / 37 228 LOC**, **943 tests**, **54 benchmarks**),
-`-tags gmp` vert (4 calculateurs), `golangci-lint` à **0 finding** (défaut, `gmp` et `purego`), couverture **93,1 %** WSL2 / **93,3 %** Windows (plancher 90 %, mesurée au relevé `5b93e9a`),
-`govulncheck` sans vulnérabilité en WSL2 ; `-tags purego`, cross-compilations `386`/`arm`/`arm64` et **6 cibles fuzz** verts ; **48 arêtes d'import exactes** (`internal/arch_test.go`, incluant la feuille `internal/fibc`) ; certification croisée directe `FibGPU` (`--target local`, `0 CU`) **`5/5` PASS sur `1M..10B`**.
-Relevés antérieurs : 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
+**État vérifié (moteur hybride Fermat + NTT 3×64 bits `5-smooth`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
+(Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
+`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `0` `//nolint`/`//nosec`, `0` `unsafe`), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **93,4 %** Windows / **93,3 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
+Relevés antérieurs : 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
 vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
 [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibCPU/`, ce workflow
 ne s'exécute pas : GitHub ne lit que le `.github/` de la racine.
@@ -93,7 +90,7 @@ make all      # clean + build + test
 
 | `-algo` | Coût de F(n) | Notes |
 |---|---|---|
-| `fast` (défaut) — **Fast Doubling** | Θ(M(n)) — O(log n) carrés | Récurrence de **Takahashi à 2 carrés** fusionnée en 1 passe (`ADR-0015 D2`, `ADR-0016`), 1 seul produit au bit final, préfixe pur `uint64` ; `AdaptiveStrategy` bascule en FFT au-delà de **220 000 bits** ; arène `~2,66×` + `detachedResult` zéro-copie + `largeWordPools` |
+| `fast` (défaut) — **Fast Doubling** | Θ(M(n)) — O(log n) carrés | Récurrence de **Takahashi à 2 carrés** (`takahashiCombine` parallèle en 2 passes, `ADR-0017`), 1 seul produit au bit final, préfixe pur `uint64` ; `AdaptiveStrategy` bascule en FFT Fermat au-delà de **220 000 bits** puis en **NTT 3×64 bits `5-smooth`** au-delà de **`192M` mots** (`~F(17,7B)`, modes Direct / Compact) ; arène `~2,66×` + `detachedResult` zéro-copie + `largeWordPools` |
 | `matrix` — **Exponentiation matricielle** | Θ(M(n)) — O(log n) produits matriciels | Produit symétrique Fibonacci **3 produits** (`isFibSymMatrix`), carré `Q^(2^i)` réduit à **2 carrés** (`knownFibDet`, `ADR-0016`), repli Strassen-Winograd (6–7 produits) pour matrices arbitraires, partage FFT local et réutilisation bump |
 | `fft` — **FFT-Based Doubling** | Θ(M(n)), M **toujours** FFT | **Pas un troisième algorithme** : `FFTBasedCalculator.CalculateCore` relance la même boucle de Takahashi via `FFTOnlyStrategy` (sans test de seuil), avec son propre `stateCache` GC-immune et le parallélisme aligné sur `fast`. Banc d'essai du chemin FFT isolé (`10,85 s` à `F(10B)` en WSL2) |
 | `gmp` (tag de build `gmp`) — **GMP** | Θ(M(n)), M de GMP | Même boucle de **Takahashi à 2 carrés** (carrés parallèles via `executeParallel2`) avec échanges de pointeurs sur les entiers `mpz` de GNU MP (`ncw/gmp`) ; annulation par bit et progression préservées ; vérifié par `scripts/check.sh` étape 3b quand `libgmp-dev` est présent (`check.ps1` n'a pas d'équivalent) |
@@ -126,12 +123,13 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 
 ### Ingénierie de performance
 
+- **Moteur hybride Fermat + NTT 3×64 bits `5-smooth` (`50B`–`100B`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** : Fermat FFT en place conservé jusqu'à **`192M` mots** (`~F(17,7B)`) + `takahashiCombine` parallèle en 2 passes ; au-dessus (`> 192M` mots), **NTT 4-step *Strip-Mined L2-Fused* 3 premiers 64 bits** ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) `5-smooth` ($r_0 \in \{1, 3, 5, 15\}\cdot 2^k$) avec CRT Garner 192 bits parallèle en 2 passes en place (`0 unsafe`). Transition mémoire propre (`DiscardBumpAllocator` + `PurgeLargeWordPools()` + `releaseArenaBeforeGiantFinal`) et deux modes finaux : **Direct** (défaut ou `--memory-limit >= 48G`, `~40,4 Gio` à `100B`) et **Compact** (Karatsuba 1 niveau demi-taille `N/2`, automatique si `0 < --memory-limit < 48 GiB`, `28,32 Gio` à `100B` sous `44G`).
 - **Pooling 64 bits, arène `~2,66×` et transfert zéro-copie ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D1/D2)** : pools de pointeurs dans `bigfft` (0 boxing SA6002, étendus jusqu'à `k=18`), recycleur 64 bits `largeWordPools` (20 classes quart d'octave `20M..512M` mots, `New: nil`) + `ReserveLargeWordCap` ; `CalculationArena` réduite à `~2,66 * wordsNeeded` avec résultat final `i == 0` détaché sans copie (`detachedResult`), et `stateCache` GC-immune borné via `(*BumpAllocator).Cap()`.
 - **Allocateur bump O(1) scopé** : 4 paliers (`4K/64K/1M/16M`), `ba.save/restore`, découpage 3 indices `[lo:hi:hi]`, `EstimateTransformBumpCapacity` et `PolyFromIntPooled`.
-- **GC monotone sans pauses STW et budget `10B`** : `GCController` (`runtime/metrics`, hausse monotone `gcAppliedLimit`, idempotence `begun`) et `EstimateMemoryUsage` plafonné (`512 MiB` cache / `768 MiB` pre-warm → `15,8 GiB` à `10B`) assurent **`gc_cycles = 0`** sur `1M..10B` **sans `GOMEMLIMIT` manuel** ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)).
+- **GC monotone sans pauses STW et budget par morceaux `10B..100B`** : `GCController` (`runtime/metrics`, hausse monotone `gcAppliedLimit`, idempotence `begun`) assure `gc_cycles = 0` sur `1M..10B` sans `GOMEMLIMIT` manuel. `EstimateMemoryUsage` par morceaux (genou `nttBudgetKneeBytes = 868 MiB`, pente marginale `3×` au-dessus, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)) préserve `15,81 GiB` à `10B` et prévoit **`26,10 GiB`** à `50B` et **`38,22 GiB`** à `100B`.
 - **Parallélisme hybride P/E-cores ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3)** : `maxParallelFFTDepth = max(3, ceil(log2(GOMAXPROCS)))` (`5` sur 24 threads), work-stealing atomique lock-free `parallelSteal`, `prepareTransformInput`/`IntTo` parallèles, fenêtre outer-parallel `(1M, 4M]` bits, `//go:noescape`.
 - **Cache LRU de transformées FFT ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D5)** : clé `hash/maphash` à séparation de domaine incluant `p.M` et les longueurs de tranches (`0 alloc/op`, `REV-14`), plafonné à `512 MiB` (`FFTCacheMaxBytesCap`), copie hors verrou et partage local `localFFTCache` sur `matrix`.
-- **Formatage binaire `FIBC` v1 et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, `StreamWriter` 64 Kio), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
+- **Formatage binaire `FIBC` v1 optimisé et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4 / [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D5)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, tampon `256 KiB` écrit par lots `4 096` mots déroulés `4×` via `binary.LittleEndian.PutUint64`, `0 unsafe`), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
 - **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés, profil **v5** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
 - **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-08`, `402 411` octets, `828,66 s` d'échantillons CPU).
 - **Mode listes et plages (`-list`, `-range`)** : calcul en streaming de `0..N`, `A..B` (1 seul Fast Doubling initial + additions binaires en place sur 2 tampons roulants, $O(B)$ RAM, 0 alloc/terme) ou d'indices arbitraires `n1,n2,...` en formats `none`, `bin` (`FIBC` v1) ou `sci`.
@@ -162,17 +160,34 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 | `cmd/generate-golden` | Générateur du golden (oracle indépendant : `math/big` itératif, zéro import interne — ne valide pas la lib par elle-même) |
 | `internal/app` | Cycle de vie, dispatch, version |
 | `internal/fibonacci` | Algorithmes, frameworks, stratégies ; `memory/` (arène, GC, budget), `fibmath/` (taille de F(n)) |
-| `internal/bigfft` | Schönhage-Strassen sur anneaux de Fermat, bump allocator, cache LRU |
+| `internal/bigfft` | Schönhage-Strassen sur anneaux de Fermat (`<= 192M` mots), NTT 3×64 bits `5-smooth` 4-step (`> 192M` mots), bump allocator, cache LRU, `sci` $O(1)$ |
 | `internal/orchestration` | Exécution concurrente (`errgroup`), agrégation, sélection des calculateurs |
 | `internal/calibration` | Calibration adaptative au matériel, micro-benchmarks, profils |
 | `internal/cli` / `internal/tui` | Couches de présentation (`ProgressReporter` / `ResultPresenter` partagés) ; sous-package `cli/completion` (génération complétion shell) |
 | `internal/config` | Parsing flags + variables d'environnement, estimation des seuils |
-| `internal/fibc` | Codec binaire canonique `"FIBC"` v1 (feuille pure : en-tête 24 o, streaming 64 Kio, flux multi-trames) |
+| `internal/fibc` | Codec binaire canonique `"FIBC"` v1 (feuille pure : en-tête 24 o, tampon `256 KiB` déroulé `4×`, `0 unsafe`, flux multi-trames) |
 | `internal/progress` | Pattern observer (chemin de production : `Freeze`) |
 | `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration à la résolution de `QueryPerformanceCounter` sous Windows |
 | `test/e2e` | Tests bout-en-bout du binaire CLI (hors `internal/`) |
 
 ## Performance
+
+### Relevé `2026-12-15` — Mise à l'échelle `100M..100B` hybride Fermat + NTT 3×64b ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))
+
+Mesuré séquentiellement sans contention (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24C/24T, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` et Windows 11 natif `go1.27.5` post-`wsl --shutdown`), avec parité cryptographique `"FIBC"` v1 `SHA-256` **64/64 exacte** contre `FibCPUGPU` CUDA sur `1B`, `10B`, `50B` et `100B` :
+
+| Jalon ($N$) | Mode | WSL2 `calc` / `wall` (`bin`) | WSL2 `VmHWM` | Win `calc` / `wall` | Win `PeakWS` | `SHA-256[:12]` (`"FIBC"` v1) |
+|---:|---|---:|---:|---:|---:|---|
+| `100M` | Fermat (`gc=0`) | `81 ms` / `0,11 s` | `0,11 Gio` | `69 ms` / `111 ms` | `0,14 Gio` | `db66424f296e` |
+| `1B` | Fermat (`gc=0`) | `836 ms` / `0,89 s` (`bin 939 ms`) | `1,22 Gio` | `718 ms` / `771 ms` | `1,24 Gio` | `c084099bdc04` |
+| `10B` | Fermat (`gc=0`) | **`8,781 s`** / `8,96 s` (`bin 9,97 s`) | `10,51 Gio` | **`8,130 s`** / `8,46 s` | `9,81 Gio` | `725499faec5b` |
+| `50B` | NTT Direct | `59,572 s` / **`58,36 s`** | `23,27 Gio` | `1m 02,65 s` / `62,78 s` | `20,22 Gio` | `684aaf382834` |
+| `50B` | NTT Compact (`36G`) | `1m 15,36 s` / `1m 13,65 s` | `15,77 Gio` | — | — | `684aaf382834` |
+| **`100B`** | **NTT Direct** | `2m 00,55 s` / **`1m 59,78 s`** (`2129 %` CPU) | **`40,39 Gio`** | **`2m 13,40 s`** / `133,69 s` | **`40,41 Gio`** | **`a958718e6c54`** |
+| **`100B`** | **NTT Compact (`44G`)** | `2m 40,42 s` / **`2m 35,72 s`** | **`28,32 Gio`** | — | — | **`a958718e6c54`** |
+| `100B` | NTT Compact (`40G`) | `2m 38,65 s` / `2m 34,89 s` | `31,37 Gio` | — | — | `a958718e6c54` |
+
+*(Avant [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) : `10B` prenait `13,56 s` en flux `"FIBC"` v1 et `10,66 s` calc WSL2 / `8,80 s` Win ; `50B` et `100B` étaient impossibles sur Fermat pur avec OOM > `128 Gio`.)*
 
 ### Relevé `2026-12-08` (`5b93e9a`, Intel Core Ultra 9 275HX 24 threads, `100K..10B`)
 
@@ -259,9 +274,9 @@ l'estimateur `--memory-limit`, majorant d'au plus **2,47×**) mesurait :
 | 10 000 000 | 62 Mo | 67 Mo | 141 Mo | 101 Mo |
 | 100 000 000 | 617 Mo | 460 Mo | — | — |
 
-**Choix d'algorithme** : `fast` pour l'usage général (le plus régulier sur `100K..10B`) ; `matrix`
+**Choix d'algorithme** : `fast` pour l'usage général (`100K..100B`, basculage hybride Fermat `<= 192M` mots → NTT 3×64 bits `> 192M` mots) ; `matrix`
 pour la pédagogie et la validation croisée (`1M..1B`) ; `fft` — la même boucle Takahashi que `fast` avec FFT forcée
-à chaque pas — pour isoler le moteur `bigfft` (`10,85 s` à `F(10B)` en WSL2) ; `gmp` (`-tags gmp`) pour disposer de la référence GNU MP.
+à chaque pas — pour isoler le moteur `bigfft` ; `gmp` (`-tags gmp`) pour disposer de la référence GNU MP.
 Méthodologie, tuning et suivi de non-régression : [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) ;
 baseline du gate perf : `docs/audits/bench-baseline.txt` (rafraîchie le `2026-12-08`, `5b93e9a`).
 
@@ -289,7 +304,7 @@ fibcalc [flags]
 | `-machine` | | `false` | Sortie machine (sans ANSI ni spinner) |
 | `-tui` | | `false` | Dashboard TUI interactif (métriques mémoire non-STW via `runtime/metrics`) |
 | `-tui-theme` | | `dark` | Palette TUI : `dark` ou `high-contrast` |
-| `-memory-limit` | | | Budget mémoire (ex. `8G`, `32G`, `1T`) ; l'estimation préalable est une **borne haute** recalibrée (`~15,8 Go` à `10B`, [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)) |
+| `-memory-limit` | | | Budget mémoire (ex. `8G`, `36G`, `44G`, `1T`) ; estimation par morceaux recalibrée (`15,81 GiB` à `10B`, `26,10 GiB` à `50B`, `38,22 GiB` à `100B`) ; `0 < limite < 48 GiB` active automatiquement le mode NTT **Compact** (`[39G, 47G]` à `100B` → `<= 31,4 Gio`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)) |
 | `-gc-control` | | `auto` | GC pendant le calcul : `auto` (sans `runtime.GC()` final), `aggressive` (purge finale), `disabled` |
 | `-timeout` | | `5m` | Durée maximale du calcul |
 | `-log-level` | | `off` | Diagnostics sur stderr : `off`, `error`, `warn`, `info`, `debug` |
@@ -365,7 +380,7 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
 - **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
-  dernière mesure **93,1 %** des instructions en WSL2 et **93,3 %** sous Windows natif (relevé `5b93e9a`, `go1.27.4` ; module aujourd'hui à **23 paquets** après ajout d'`internal/fibc`). Le chiffre est daté, pas figé ; le plancher,
+  dernière mesure **93,4 %** des instructions sous Windows natif et **93,3 %** en WSL2 (post-[ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md), **23 paquets / 48 arêtes**). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
   angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
@@ -379,9 +394,10 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   `libgmp 6.3.0`. Validation manuelle : `go test -tags gmp -race ./internal/fibonacci/`.
 - Environnement reproductible : [`.devcontainer/`](.devcontainer/devcontainer.json) (Go + CGO + libgmp +
   benchstat) ou [`Dockerfile`](Dockerfile) multi-étages.
-- Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0016`, plus `0000-template.md`).
-  **Dernière campagne : l'audit et mise à l'échelle `F(10B)` du 2026-12-08** (112 constats,
-  [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)), après l'audit de
+- Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0017`, plus `0000-template.md`).
+  **Dernière campagne : mise à l'échelle `F(50B)`/`F(100B)` par moteur hybride Fermat + NTT 3×64 bits `5-smooth` du 2026-12-15**
+  ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)), après l'audit `F(10B)` du 2026-12-08 (112 constats,
+  [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md)), l'audit de
   performance du 2026-12-04 (`v5.1.0`, [ADR-0015](docs/adr/0015-perf-audit-2026-12-decisions.md)),
   l'audit du 2026-11-07, le suivi d'évaluation du 2026-10-10 ([ADR-0014](docs/adr/0014-suivi-2026-10-decisions.md)),
   l'évaluation académique exécutée le 2026-09-23 ([ADR-0013](docs/adr/0013-evaluation-2026-09-decisions.md))
@@ -437,6 +453,8 @@ audit qualité et documentation 2026-08-07 (lint et gosec à zéro), audit exhau
 lint bloquant) et passe de sur-ingénierie, audit « livre » 2026-09-07 (CI, outils épinglés, `v4.1.0`),
 évaluation académique 2026-09-15 / 2026-09-23 (`v5.0.0`), suivi 2026-10-10 (`internal/clock`), audit
 du dépôt 2026-11-07, audit de performance et de profilage 2026-12-04 (`v5.1.0`, `PERF-00`–`PERF-15`,
-`−50,49 %` geomean `sec/op`, `−77,38 %` `allocs/op`), et audit de mise à l'échelle `F(10B)` 2026-12-08
-(112 constats, `−15,98 %` geomean `sec/op`, `−43,40 %` `allocs/op`, `F(10B)` certifié `5/5` contre `FibGPU`
-en `8,80 s` Windows / `10,66 s` WSL2 à `gc_cycles = 0`).
+`−50,49 %` geomean `sec/op`, `−77,38 %` `allocs/op`), audit de mise à l'échelle `F(10B)` 2026-12-08
+(112 constats, `−15,98 %` geomean `sec/op`, `−43,40 %` `allocs/op`, `F(10B)` certifié `5/5` contre `FibGPU`),
+et mise à l'échelle hybride Fermat + NTT 3×64 bits `5-smooth` du 2026-12-15 ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) :
+`F(10B)` `8,13 s` Win / `8,78 s` WSL2, `F(50B)` `58,36 s` WSL2, `F(100B)` **`1m 59,78 s`** Direct `40,39 Gio` /
+**`2m 35,72 s`** Compact `28,32 Gio`, parité SHA-256 `64/64` avec `FibCPUGPU` CUDA).

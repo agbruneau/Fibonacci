@@ -72,6 +72,15 @@ const (
 	overheadPoolWarmMultiplier        = 114
 	overheadPoolWarmMaxBytes   uint64 = 768 << 20
 
+	// Piecewise NTT memory knee (~F(10.5B)): below nttBudgetKneeBytes the
+	// Fermat model stays bit-identical (preserving 0..10B estimates); above it
+	// the 3-prime 64-bit 5-smooth NTT engine with early arena teardown scales
+	// at a 3x marginal slope (state 1x + fft 2x + overhead 0x).
+	nttBudgetKneeBytes uint64 = 868 << 20
+	stateMarginal             = 1
+	fftMarginal               = 2
+	overheadMarginal          = 0
+
 	// baselineBytes is the floor that applies as soon as the FFT machinery is
 	// engaged at all. It is not proportional to n: the smallest pool size
 	// classes, the pre-warmed buffer counts and the Go runtime's own
@@ -131,11 +140,17 @@ func EstimateMemoryUsage(n uint64) MemoryEstimate {
 	// Saturating arithmetic: a silent uint64 wrap of total toward a small
 	// value would let CanCalculate pass for a physically uncomputable n.
 	// Defense-in-depth — for realistic n the result is bit-identical.
-	stateBytes := satMul(bytesPerFib, stateMultiplier)
-	fftBytes := satMul(bytesPerFib, fftBufferMultiplier)
+	baseBytes := min(bytesPerFib, nttBudgetKneeBytes)
+	excessBytes := bytesPerFib - baseBytes
+
+	stateBytes := satAdd(satMul(baseBytes, stateMultiplier), satMul(excessBytes, stateMarginal))
+	fftBytes := satAdd(satMul(baseBytes, fftBufferMultiplier), satMul(excessBytes, fftMarginal))
 	cacheBytes := min(satMul(bytesPerFib, cacheMultiplier), cacheMaxBytes)
 	poolWarmBytes := min(satMul(bytesPerFib, overheadPoolWarmMultiplier), overheadPoolWarmMaxBytes)
-	overheadBytes := satAdd(satMul(bytesPerFib, overheadLinearMultiplier), poolWarmBytes)
+	overheadBytes := satAdd(
+		satAdd(satMul(baseBytes, overheadLinearMultiplier), satMul(excessBytes, overheadMarginal)),
+		poolWarmBytes,
+	)
 	if n > baselineMinN {
 		overheadBytes = satAdd(overheadBytes, baselineBytes)
 	}

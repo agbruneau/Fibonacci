@@ -31,7 +31,7 @@ TEST_DAG_BIN := $(BUILD_DIR)/test_dag_ops_cuda
 TEST_BAILEY_BIN := $(BUILD_DIR)/test_bailey_4step
 TEST_C0_BIN  := $(BUILD_DIR)/test_full_vram_c0
 
-.PHONY: all remote-build check-ptxas-spill test-stream test-ntt test-pipeline-spill test-dag test-bailey test-full-vram-c0 clean
+.PHONY: all remote-build check-ptxas-spill test test-stream test-ntt test-pipeline-spill test-dag test-bailey test-full-vram-c0 clean
 
 all: $(BIN)
 
@@ -59,7 +59,7 @@ check-ptxas-spill: | $(OBJ_DIR)
 	for src in src/stream_mod.cu src/stream_sci.cu src/ntt_3p64.cu src/bailey_4step.cu src/full_vram_c0.cu src/range_hbm.cu src/pipeline_3stage.cu; do \
 		$(NVCC) $(NVCC_FLAGS) --ptxas-options=-v -c "$$src" -o "$(OBJ_DIR)/check_$$(basename $$src .cu).o" 2>&1 | tee -a "$$log"; \
 	done; \
-	python3 -c 'import re, sys; txt = open(sys.argv[1], encoding="utf-8").read(); cur = None; hot = ("kernel_mod_blockadd_digest", "kernel_mod_leapfrog32_vram", "kernel_mod_leapfrog32_digest", "kernel_sci_dec_u128", "kernel_sci_dec_u192", "kernel_sci_blockadd_smem_transpose", "tiebreak_bf512", "k_reduce_and_zero", "k_reduce_and_zero_inplace", "k_ntt_col_sub", "k_row_radix5_head", "k_row_radix3_head", "k_row_col", "k_row_contig_1024", "k_row_sqr_roundtrip_1024", "k_row_mul_pointwise", "k_check_tail_zero", "k_garner_pass1", "k_garner_pass2", "k_gp_scan_blocks", "k_gp_apply_parent_cin", "k_apply_1bit_to_chunks", "k_add_limbs_pass1", "k_sub_limbs_pass1", "k_shl_small_limbs", "k_add_const0_pass1", "k_find_top_limb", "k_range_hbm_tile_sweep"); seen = {h: 0 for h in hot}; bad = []; exec("for line in txt.splitlines():\n m = re.search(r\"Function properties for (\\S+)\", line)\n if m: cur = m.group(1)\n for h in hot:\n  if cur and h in cur: seen[h] += 1\n if cur and any(h in cur for h in hot):\n  if re.search(r\"[1-9]\\d*\\s+bytes\\s+(stack frame|spill stores|spill loads)\", line): bad.append(f\"{cur}: {line.strip()}\")"); missing = [h for h, c in seen.items() if c == 0]; print("PTXAS:", seen); print("PTXAS_BAD:", bad) if bad else None; sys.exit(1 if (missing or bad) else 0)' "$$log"
+	python3 -c 'import re, sys; txt = open(sys.argv[1], encoding="utf-8").read(); cur = None; hot = ("kernel_mod_blockadd_digest", "kernel_mod_leapfrog32_vram", "kernel_mod_leapfrog32_digest", "kernel_sci_dec_u128", "kernel_sci_dec_u192", "kernel_sci_blockadd_smem_transpose", "tiebreak_bf512", "k_reduce_and_zero", "k_reduce_and_zero_inplace", "k_ntt_col_sub", "k_row_radix5_head", "k_row_radix3_head", "k_row_col", "k_row_contig_1024", "k_row_sqr_roundtrip_1024", "k_row_mul_pointwise", "k_check_tail_zero", "k_or_tail_nonzero", "k_garner_pass1", "k_garner_pass2", "k_gp_scan_blocks", "k_gp_apply_parent_cin", "k_apply_1bit_to_chunks", "k_add_limbs_pass1", "k_sub_limbs_pass1", "k_shl_small_limbs", "k_add_const0_pass1", "k_find_top_limb", "k_takahashi_combine_c0", "k_reduce_mersenne61_pair", "k_reduce_challenge8_mont_pair", "k_range_hbm_tile_sweep"); seen = {h: 0 for h in hot}; bad = []; exec("for line in txt.splitlines():\n m = re.search(r\"Function properties for (\\S+)\", line)\n if m: cur = m.group(1)\n for h in hot:\n  if cur and h in cur: seen[h] += 1\n if cur and any(h in cur for h in hot):\n  if re.search(r\"[1-9]\\d*\\s+bytes\\s+(stack frame|spill stores|spill loads)\", line): bad.append(f\"{cur}: {line.strip()}\")"); missing = [h for h, c in seen.items() if c == 0]; print("PTXAS:", seen); print("PTXAS_BAD:", bad) if bad else None; sys.exit(1 if (missing or bad) else 0)' "$$log"
 
 $(OBJ_DIR)/test_stream_cpu.o: ../cpu/src/stream_cpu.cpp $(COMMON_HDRS) ../cpu/src/cpu_ops.hpp | $(OBJ_DIR)
 	$(CXX) -std=c++20 -O3 -Wall -Wextra -Werror -pthread -I../common -I../cpu/src -c $< -o $@
@@ -99,6 +99,8 @@ $(TEST_BAILEY_BIN): $(OBJ_DIR)/test_bailey_4step.o $(OBJ_DIR)/bailey_4step.o $(O
 
 $(TEST_C0_BIN): $(OBJ_DIR)/test_full_vram_c0.o $(OBJ_DIR)/full_vram_c0.o $(OBJ_DIR)/range_hbm.o $(OBJ_DIR)/ntt_3p64.o $(OBJ_DIR)/bailey_4step.o $(OBJ_DIR)/pipeline_3stage.o
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lgmp -lpthread -o $@
+
+test: test-stream test-ntt test-pipeline-spill test-dag test-bailey test-full-vram-c0
 
 test-stream: $(TEST_BIN)
 	$(TEST_BIN)

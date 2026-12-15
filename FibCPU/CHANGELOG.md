@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Moteur hybride Fermat + NTT 3×64 bits `5-smooth` (`50B`/`100B`) et I/O `"FIBC"` v1 `256 KiB` (2026-12-15)
+
+Extension du noyau `internal/bigfft` vers un moteur hybride conservant la FFT de Fermat jusqu'à `192M` mots (`~F(17,7B)`) et basculant au-delà sur une NTT 4-step *Strip-Mined L2-Fused* à 3 premiers 64 bits `5-smooth` (modes Direct et Compact), documentée dans [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md). Les **23 paquets / 48 arêtes exactes** (`internal/arch_test.go`), `0` `//nolint`/`//nosec` et `0` `unsafe` sont intégralement préservés.
+
+#### Ajouté
+
+- **Moteur NTT 3×64 bits `5-smooth` (`internal/bigfft`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D1/D2)** : nouveaux fichiers `ntt_primes.go`, `ntt_kernels_ref.go`, `ntt_kernels_generic.go`, `ntt_4step.go`, `ntt_words_64.go`, `ntt_words_32.go`, `ntt_3p64.go`, `ntt_primes_test.go`, `ntt_3p64_test.go` et `internal/fibonacci/ntt_integration_test.go`. Trois premiers 64 bits ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery), longueurs `5-smooth` ($r_0 \in \{1, 3, 5, 15\}\cdot 2^k$), NTT 4-step *Strip-Mined L2-Fused* et reconstruction CRT Garner 192 bits parallèle en 2 passes en place (`0 unsafe`, portable `32`/`64` bits).
+- **Deux modes finaux Direct / Compact & transition mémoire propre ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D3)** : `DiscardBumpAllocator`, `PurgeLargeWordPools()`, `runtime.GC(); debug.FreeOSMemory()` à la transition NTT et avant le produit final (`releaseArenaBeforeGiantFinal`), libération précoce des opérandes `x`/`y` au Premier 3 + `debug.FreeOSMemory()` au-delà de `64M` mots. Mode **Direct** par défaut (ou `--memory-limit >= 48G`) et mode **Compact** (Karatsuba 1 niveau demi-taille `N/2`) activé automatiquement lorsque `0 < --memory-limit < 48 GiB`.
+
+#### Performance
+
+- **Mise à l'échelle `50B` et `100B` en Go pur sans GPU (Intel Core Ultra 9 275HX 24C/24T, 63,38 Gio DDR5, `0 CU`, `0` swap)** :
+  - **WSL2 (`./fibcalc`, Go 1.26.1)** : `100M` `81 ms` calc (`0,11 s` wall, `0,11 Gio`), `1B` `836 ms` calc (`0,89 s` wall, `bin 939 ms`, `1,22 Gio`), `10B` **`8,781 s`** calc (`8,96 s` wall, `bin 9,97 s` vs `13,56 s` avant, `10,51 Gio`, `gc=0`), `50B` Direct `59,572 s` calc (`58,36 s` wall, `23,27 Gio`) / Compact `36G` `1m 15,36 s` calc (`15,77 Gio`), **`100B` Direct `1m 59,78 s` wall (`2m 00,55 s` calc, `40,39 Gio` VmHWM, `2129 %` CPU)** / **Compact `44G` `2m 35,72 s` wall (`28,32 Gio <= 32 Gio`)** / Compact `40G` `2m 34,89 s` wall (`31,37 Gio`).
+  - **Windows natif (`fibcalc.exe`, Go 1.27.5, post-`wsl --shutdown`)** : `100M` `69 ms`, `1B` `718 ms`, `10B` **`8,130 s`** calc (`8,46 s` wall, `9,81 Gio`, `gc=0`), `50B` `1m 02,65 s` (`20,22 Gio`), **`100B` Direct `2m 13,40 s` calc (`133,69 s` wall, `40,41 Gio` PeakWS)**.
+- **Parallélisation 2-passes `takahashiCombine` et I/O `"FIBC"` v1 `256 KiB` déroulé `4×` ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D1/D5)** : accélère également `10B` sur le chemin Fermat et l'émission binaire `"FIBC"` v1 (`binary.LittleEndian.PutUint64`, `0 unsafe`).
+
+#### Modifié
+
+- **Budget mémoire par morceaux `EstimateMemoryUsage` ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D4)** : genou `nttBudgetKneeBytes = 868 MiB` (`~F(10,5B)`), `0..10B` inchangé (`15,81 GiB` à `10B`), pente marginale `3×` au-dessus (`26,10 GiB` à `50B`, `38,22 GiB` à `100B`), garantissant la fenêtre `[39G, 47G]` → Compact (`<= 31,4 Gio`) et `>= 48G` ou défaut → Direct (`~40,4 Gio`).
+
+#### Vérification
+
+- **Parité cryptographique `"FIBC"` v1 `SHA-256` (`FibCPU` ≡ `FibCPUGPU` CUDA, `64/64` exacte)** sur `1B` (`c084099bdc04…`), `10B` (`725499faec5b…`), `50B` (`684aaf382834…`) et `100B` (`a958718e6c54…`).
+- **Portes qualité** : `23` paquets / `48` arêtes (`internal/arch_test.go`), `0` `//nolint`/`//nosec`, `0` `unsafe`, couverture **`93,4 %`** Windows / **`93,3 %`** WSL2, `-tags purego`, `GOARCH=386` et `-tags gmp` verts.
+
 ### Convergence 100 % binaire `"FIBC"` v1, notation scientifique $O(1)$ et listes en streaming (2026-12-09)
 
 Alignement complet de `FibCPU` sur le format binaire canonique `"FIBC"` v1 partagé avec `FibPolyglotte` et `FibGPU`, avec retrait intégral des chemins de conversion base 10 et du mode modulaire `--last-digits`.

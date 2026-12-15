@@ -1468,6 +1468,13 @@ func (v *PolValues) MulWithBump(q *PolValues, ba *BumpAllocator) (PolValues, err
 	return v.mul(q, ba)
 }
 
+// MulInPlaceWithBump computes the pointwise product v[i] = v[i] * q[i]
+// mod (2^(N*_W)+1) directly in place without allocating a third PolValues.
+// Callers must hold exclusive ownership of v (never a cache-shared PolValues).
+func (v *PolValues) MulInPlaceWithBump(q *PolValues, ba *BumpAllocator) {
+	runPointwiseMulSlices(v.Values, v.Values, q.Values, v.N, ba)
+}
+
 func (v *PolValues) mul(q *PolValues, alloc tempAllocator) (PolValues, error) {
 	n := v.N
 	K := len(v.Values)
@@ -1508,6 +1515,13 @@ func (v *PolValues) Sqr() (PolValues, error) {
 // for temporary buffers.
 func (v *PolValues) SqrWithBump(ba *BumpAllocator) (PolValues, error) {
 	return v.sqr(ba)
+}
+
+// SqrInPlaceWithBump computes the pointwise square v[i] = v[i]^2
+// mod (2^(N*_W)+1) directly in place without allocating a second PolValues.
+// Callers must hold exclusive ownership of v (never a cache-shared PolValues).
+func (v *PolValues) SqrInPlaceWithBump(ba *BumpAllocator) {
+	runPointwiseSqrSlices(v.Values, v.Values, v.N, ba)
 }
 
 func (v *PolValues) sqr(alloc tempAllocator) (PolValues, error) {

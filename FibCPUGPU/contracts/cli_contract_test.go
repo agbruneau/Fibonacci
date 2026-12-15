@@ -1329,15 +1329,13 @@ func TestCudaCalc50B100BSpillFM17AndFM18(t *testing.T) {
 	requireCudaStreamRuntime(t)
 
 	// 1. FM-18: calc 100B --engine cuda --spill off under < 33 GiB must exit 4 with the 5 exact tokens.
-	cOff, _, eOff := runBinary(t, "calc", "100B", "--engine", "cuda", "--spill", "off", "-q")
-	if runtime.GOOS == "windows" || cOff != 0 {
-		if cOff != 4 {
-			t.Fatalf("FM-18 calc 100B --spill off under <33 GiB got code=%d stderr=%q, want exit 4", cOff, eOff)
-		}
-		for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n=", "requested_bytes=", "free_bytes="} {
-			if !strings.Contains(eOff, tok) {
-				t.Fatalf("FM-18 calc 100B --spill off stderr missing token %q: %q", tok, eOff)
-			}
+	cOff, _, eOff := runBinaryWithEnv(t, []string{"FIBCPUGPU_MAX_RAM_MIB=30000"}, "calc", "100B", "--engine", "cuda", "--spill", "off", "-q")
+	if cOff != 4 {
+		t.Fatalf("FM-18 calc 100B --spill off under 30000 MiB got code=%d stderr=%q, want exit 4", cOff, eOff)
+	}
+	for _, tok := range []string{"mem_available_bytes=", "required_bytes=", "max_supported_n=", "requested_bytes=", "free_bytes="} {
+		if !strings.Contains(eOff, tok) {
+			t.Fatalf("FM-18 calc 100B --spill off stderr missing token %q: %q", tok, eOff)
 		}
 	}
 

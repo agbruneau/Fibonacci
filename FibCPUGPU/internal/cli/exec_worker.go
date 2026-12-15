@@ -258,7 +258,7 @@ func buildWorkerCmd(ctx context.Context, spec cpuWorkerSpec, workerArgs []string
 		if spec.wslHome != "" {
 			allArgs = append(allArgs, "HOME="+spec.wslHome)
 		}
-		for _, envKey := range []string{"FIBCPUGPU_MAX_VRAM_MIB", "FIBCPUGPU_TEST_FAULT"} {
+		for _, envKey := range []string{"FIBCPUGPU_MAX_VRAM_MIB", "FIBCPUGPU_MAX_RAM_MIB", "FIBCPUGPU_TEST_FAULT"} {
 			if val, ok := os.LookupEnv(envKey); ok && isSafeEnvToken(val) {
 				allArgs = append(allArgs, envKey+"="+val)
 			}

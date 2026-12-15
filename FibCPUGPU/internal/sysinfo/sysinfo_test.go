@@ -68,6 +68,26 @@ func TestRAMPolicyAndDiskGuard(t *testing.T) {
 		t.Fatalf("2 GiB for 2 GiB peak (needs 2.3 GiB) err = %v", err)
 	}
 
+	// Linear scaling beyond 100B (ref100BPeak = limbsForFib(100B)*30).
+	peak200B := limbsForFib(200_000_000_000) * 30
+	mode, err = SelectRAMPolicy(52*GiB, "auto", peak200B)
+	if err != nil || mode != MemoryModeSpillODirect {
+		t.Fatalf("52 GiB for 200B auto got (%q, %v), want spill-odirect", mode, err)
+	}
+	peak250B := limbsForFib(250_000_000_000) * 30
+	if _, err = SelectRAMPolicy(52*GiB, "auto", peak250B); !errors.Is(err, ErrHostRAMInsufficient) {
+		t.Fatalf("52 GiB for 250B auto got err=%v, want ErrHostRAMInsufficient", err)
+	}
+	if _, err = SelectRAMPolicy(70*GiB, "off", peak250B); !errors.Is(err, ErrHostRAMInsufficient) {
+		t.Fatalf("70 GiB for 250B --spill off got err=%v, want ErrHostRAMInsufficient", err)
+	}
+	if got := mulDivCeil64(10, 2, 0); got != math.MaxUint64 {
+		t.Fatalf("mulDivCeil64 div0 = %d, want MaxUint64", got)
+	}
+	if got := mulDivCeil64(math.MaxUint64, math.MaxUint64, 1); got != math.MaxUint64 {
+		t.Fatalf("mulDivCeil64 overflow = %d, want MaxUint64", got)
+	}
+
 	// Invalid spill flag must fail clearly.
 	if _, sErr := SelectRAMPolicy(avail33, "bogus", 0); sErr == nil {
 		t.Error("expected error for invalid spill flag")
@@ -126,12 +146,22 @@ func TestSelectVRAMTierAndAll7Enums(t *testing.T) {
 	}
 
 	// V_budget = min(0.92*free, free - 1 GiB).
-	// Free = 14.5 GiB -> V_budget = 13.34 GiB >= 13.0 GiB -> C(ii-b) at 100B.
+	// Free = 14.5 GiB -> V_budget = 13.34 GiB >= 11.0 GiB (C(i) precedes C(ii-b)) -> C(i) at 100B.
 	tier, err := SelectVRAMTier(14500*GiB/1000, n100B)
-	if err != nil || tier != VRAMTierCiiB {
-		t.Fatalf("14.5 GiB at 100B got (%q, %v), want %q", tier, err, VRAMTierCiiB)
+	if err != nil || tier != VRAMTierCi {
+		t.Fatalf("14.5 GiB at 100B got (%q, %v), want %q", tier, err, VRAMTierCi)
 	}
-	// Free = 13.3 GiB -> V_budget = 12.236 GiB in [11.0, 13.0) -> C(i) at 100B.
+	// Free = 15.0 GiB at 10B -> C(0-direct) (guard ~4.60 GiB <= 13.80 GiB).
+	tier, err = SelectVRAMTier(15*GiB, n10B)
+	if err != nil || tier != VRAMTierC0Direct {
+		t.Fatalf("15.0 GiB at 10B got (%q, %v), want %q", tier, err, VRAMTierC0Direct)
+	}
+	// Free = 15.0 GiB at 25B -> C(0-direct) (guard ~10.50 GiB <= 13.80 GiB).
+	tier, err = SelectVRAMTier(15*GiB, 25_000_000_000)
+	if err != nil || tier != VRAMTierC0Direct {
+		t.Fatalf("15.0 GiB at 25B got (%q, %v), want %q", tier, err, VRAMTierC0Direct)
+	}
+	// Free = 13.3 GiB -> V_budget = 12.236 GiB >= 11.0 GiB -> C(i) at 100B.
 	tier, err = SelectVRAMTier(13300*GiB/1000, n100B)
 	if err != nil || tier != VRAMTierCi {
 		t.Fatalf("13.3 GiB at 100B got (%q, %v), want %q", tier, err, VRAMTierCi)

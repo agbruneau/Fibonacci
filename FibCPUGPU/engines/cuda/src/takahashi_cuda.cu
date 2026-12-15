@@ -15,6 +15,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fib::cuda {
@@ -35,6 +36,22 @@ constexpr uint64_t kMinRamModeBytes = 33ULL * kGiB;
 [[nodiscard]] std::string read_fault_env() {
     const char* f = std::getenv("FIBCPUGPU_TEST_FAULT");
     return (f != nullptr) ? std::string(f) : std::string{};
+}
+
+[[nodiscard]] uint64_t parse_env_mib_cap(const char* name) noexcept {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr || *raw == '\0') {
+        return 0ULL;
+    }
+    uint64_t cap_mib = 0ULL;
+    for (const char* p = raw; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') {
+            return 0ULL;
+        }
+        cap_mib = cap_mib * 10ULL + static_cast<uint64_t>(*p - '0');
+    }
+    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+    return cap_mib * kMiB;
 }
 
 [[nodiscard]] uint64_t probe_linux_mem_available() {
@@ -71,8 +88,37 @@ constexpr uint64_t kMinRamModeBytes = 33ULL * kGiB;
     if (avail_kib == 0ULL) {
         avail_kib = free_kib + buf_kib + cache_kib;
     }
-    return avail_kib * 1024ULL;
+    uint64_t avail_bytes = avail_kib * 1024ULL;
+    const uint64_t env_cap = parse_env_mib_cap("FIBCPUGPU_MAX_RAM_MIB");
+    if (env_cap > 0ULL && env_cap < avail_bytes) {
+        avail_bytes = env_cap;
+    }
+    return avail_bytes;
 }
+
+void prefault_buffer_parallel(fib::common::Aligned4KBuffer<uint64_t>& buf, size_t num_threads) {
+    const size_t n = buf.size();
+    if (n == 0ULL) {
+        return;
+    }
+    constexpr size_t kWordsPerPage = 512ULL; // 4096 bytes
+    const size_t num_pages = (n + kWordsPerPage - 1ULL) / kWordsPerPage;
+    uint64_t* ptr = buf.data();
+    fib::common::parallel_steal(num_pages, 64ULL, num_threads, [&](size_t p_lo, size_t p_hi) {
+        for (size_t p = p_lo; p < p_hi; ++p) {
+            ptr[p * kWordsPerPage] = 0ULL;
+        }
+    });
+}
+
+struct ThreadJoinGuard {
+    std::thread& t;
+    ~ThreadJoinGuard() {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+};
 
 struct AddSubSpan {
     size_t lo = 0ULL;
@@ -325,11 +371,6 @@ void takahashi_combine_chunked_spill(fib::common::ODirectSpillFile& spill_sa, si
     }
 }
 
-// Compute out = c - a in-place inside `c_buf` (assuming c >= a), returns trimmed length.
-size_t sub_inplace_parallel_or_seq(uint64_t* c_buf, size_t nc, const uint64_t* a_buf, size_t na) {
-    return fib::common::sub_limbs(c_buf, nc, a_buf, na, c_buf);
-}
-
 } // namespace
 
 int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream& out,
@@ -352,44 +393,33 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     const std::string spill_dir = job.spill_dir.empty() ? "/tmp" : job.spill_dir;
     const std::string fault = read_fault_env();
 
+    const uint64_t mem_avail = probe_linux_mem_available();
     bool use_spill = false;
     if (job.spill_mode == "on") {
         use_spill = true;
     } else if (job.spill_mode == "auto") {
-        const uint64_t mem_avail = probe_linux_mem_available();
         use_spill = (mem_avail > 0ULL && mem_avail < kMinRamModeBytes);
     }
 
-    // Initialize CUDA pipeline BEFORE INIT so VRAM tier rejections exit 4 cleanly.
-    // Use 100% Full-VRAM C(0-direct) / C(0-kara) executor when selected VRAM tier permits
-    // (0 inter-step PCIe); if bordered by extra scratch slots, gracefully fall back to Pipeline3Stage.
+    // Initialize CUDA executor BEFORE INIT so VRAM / spill-dir rejections exit 4 cleanly.
     fib::cuda3p::FullVramC0Executor c0_exec;
     bool use_c0_vram = false;
+    bool use_c0_prefix = false;
+    uint64_t prefix_milestone = 0ULL;
     Pipeline3Stage pipeline;
     try {
         int dev_count = 0;
+        uint64_t capped_free = 0ULL;
         fib::cuda3p::VRAMTier probed_tier = fib::cuda3p::VRAMTier::Ciii;
         if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0 &&
             cudaSetDevice(0) == cudaSuccess) {
             size_t free_b = 0ULL;
             size_t total_b = 0ULL;
             if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess) {
-                uint64_t capped_free = static_cast<uint64_t>(free_b);
-                if (const char* env_max_mib = std::getenv("FIBCPUGPU_MAX_VRAM_MIB");
-                    env_max_mib != nullptr && *env_max_mib != '\0') {
-                    uint64_t cap_mib = 0ULL;
-                    bool ok = true;
-                    for (const char* p = env_max_mib; *p != '\0'; ++p) {
-                        if (*p < '0' || *p > '9') {
-                            ok = false;
-                            break;
-                        }
-                        cap_mib = cap_mib * 10ULL + static_cast<uint64_t>(*p - '0');
-                    }
-                    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
-                    if (ok && cap_mib > 0ULL && cap_mib * kMiB < capped_free) {
-                        capped_free = cap_mib * kMiB;
-                    }
+                capped_free = static_cast<uint64_t>(free_b);
+                const uint64_t vram_cap = parse_env_mib_cap("FIBCPUGPU_MAX_VRAM_MIB");
+                if (vram_cap > 0ULL && vram_cap < capped_free) {
+                    capped_free = vram_cap;
                 }
                 probed_tier = fib::cuda3p::select_vram_tier(capped_free, job.n, nullptr, nullptr);
             }
@@ -416,16 +446,41 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
                     return 4;
                 }
             }
-            pipeline.set_spill_dir(spill_dir);
-            pipeline.init(job.n, eff_threads, err);
+            if (probed_tier != fib::cuda3p::VRAMTier::Ciii && job.n > 93ULL) {
+                const auto milestones =
+                    fib::cuda3p::FullVramC0Executor::build_takahashi_milestones(job.n);
+                const uint64_t budget = fib::cuda3p::v_budget_bytes(capped_free);
+                const uint64_t cand =
+                    fib::cuda3p::FullVramC0Executor::max_supported_prefix_milestone(milestones,
+                                                                                    budget);
+                if (cand >= 1000000ULL && cand < job.n) {
+                    try {
+                        c0_exec.init(fib::cuda3p::VRAMTier::C0Direct, cand);
+                        prefix_milestone = cand;
+                        use_c0_prefix = true;
+                    } catch (const std::exception&) {
+                        c0_exec.destroy();
+                        use_c0_prefix = false;
+                        prefix_milestone = 0ULL;
+                    }
+                }
+            }
+            if (!use_c0_prefix) {
+                pipeline.set_spill_dir(spill_dir);
+                pipeline.init(job.n, eff_threads, err);
+                pipeline.set_reuse_ram_workspace(!use_spill);
+            }
         }
     } catch (const PipelineAbortError& ex) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: " << ex.what() << "\n";
         return ex.exit_code();
     } catch (const fib::cuda3p::FullVramC0AbortError& ex) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: " << ex.what() << "\n";
         return ex.exit_code();
     } catch (const std::exception& ex) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: init failure: " << ex.what() << "\n";
         return 4;
     }
@@ -434,11 +489,111 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     out << common::format_init_calc_line("cuda-3p64", job.n) << '\n';
     out.flush();
     if (!out.good()) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: failed to write INIT\n";
         return 4;
     }
 
     auto t0 = Clock::now();
+
+    // Fast 100% in-VRAM path for C(0-compact) / C(0-kara): zero full host limb allocation,
+    // streaming double-buffered pinned D2H SHA-256 / .fibc + GPU CHALLENGE reduction.
+    if (use_c0_vram && job.n > 93ULL) {
+        try {
+            const fib::cuda3p::C0DeviceFibView view = c0_exec.compute_fibonacci_device(job.n, fault);
+            auto t1 = Clock::now();
+            const double compute_ms = elapsed_ms(t0, t1);
+
+            const bool top_ok =
+                (view.n_fn == 0ULL && job.n == 0ULL) ||
+                (view.n_fn > 0ULL && !view.top_limbs.empty() && view.top_limbs.back() != 0ULL);
+            if (!top_ok || fault == "top_limb") {
+                c0_exec.destroy();
+                err << "fibcpugpu-cuda: verification failed: non-canonical top_limb pre-COMMIT\n";
+                return 3;
+            }
+
+            const std::string sci =
+                (view.bitlen == 0ULL)
+                    ? std::string("0")
+                    : fib::common::format_scientific_from_top_limbs(
+                          view.bitlen, view.top_limbs.data(), view.top_limbs.size(),
+                          static_cast<size_t>(view.n_fn), job.precision);
+            const std::string bin_path =
+                (job.format == "bin" && !job.out_path.empty()) ? job.out_path : std::string{};
+            const std::string sha256_hex = c0_exec.stream_sha256_and_fibc_from_device(
+                job.n, view.d_fn, view.n_fn, view.bitlen, bin_path);
+
+            const uint64_t commit_bitlen =
+                (fault == "commit_bitlen") ? (view.bitlen + 1ULL) : view.bitlen;
+            const std::string commit_line = fib::common::format_commit_item_line(
+                0, job.n, commit_bitlen, view.n_fn, view.step_op, sha256_hex, sci, compute_ms);
+            if (commit_line.size() + 1ULL > fib::common::kMaxJSONLLineBytes) {
+                c0_exec.destroy();
+                err << "fibcpugpu-cuda: COMMIT_ITEM exceeds 2048 bytes\n";
+                return 3;
+            }
+            out << commit_line << '\n';
+            out.flush();
+            if (!out.good()) {
+                c0_exec.destroy();
+                err << "fibcpugpu-cuda: failed to write COMMIT_ITEM\n";
+                return 4;
+            }
+
+            std::string challenge_line;
+            if (!std::getline(in, challenge_line)) {
+                c0_exec.destroy();
+                err << "fibcpugpu-cuda: unexpected EOF waiting for CHALLENGE_ITEM\n";
+                return 3;
+            }
+            if (!challenge_line.empty() && challenge_line.back() == '\r') {
+                challenge_line.pop_back();
+            }
+            std::array<uint64_t, 8> primes{};
+            if (!fib::common::parse_challenge_item_line(challenge_line, 0, primes)) {
+                c0_exec.destroy();
+                err << "fibcpugpu-cuda: invalid or non-prime CHALLENGE_ITEM\n";
+                return 2;
+            }
+
+            auto tv0 = Clock::now();
+            std::array<uint64_t, 8> fn_mod{};
+            std::array<uint64_t, 8> fnm1_mod{};
+            c0_exec.reduce_pair_challenge8_gpu(view.d_fn, view.n_fn, view.d_fnm1, view.n_fnm1,
+                                               primes, fn_mod, fnm1_mod);
+            if (fault == "proof_residue") {
+                fn_mod[0] ^= 1ULL;
+            }
+            c0_exec.destroy();
+            auto tv1 = Clock::now();
+            const double verify_ms = elapsed_ms(tv0, tv1);
+
+            const bool tail_zero_ok = top_ok && view.tail_zero_ok && (fault != "tail_zero_flag");
+            const std::string proof_line = fib::common::format_proof_item_line(
+                0, fn_mod, fnm1_mod, view.cassini_ok, view.step_check_ok, tail_zero_ok, verify_ms);
+            if (proof_line.size() + 1ULL > fib::common::kMaxJSONLLineBytes) {
+                err << "fibcpugpu-cuda: PROOF_ITEM exceeds 2048 bytes\n";
+                return 3;
+            }
+            out << proof_line << '\n';
+            out << fib::common::format_done_calc_line(1, compute_ms, verify_ms) << '\n';
+            out.flush();
+            if (!out.good()) {
+                err << "fibcpugpu-cuda: failed to write DONE\n";
+                return 4;
+            }
+            return 0;
+        } catch (const fib::cuda3p::FullVramC0AbortError& ex) {
+            c0_exec.destroy();
+            err << "fibcpugpu-cuda: " << ex.what() << "\n";
+            return ex.exit_code();
+        } catch (const std::exception& ex) {
+            c0_exec.destroy();
+            err << "fibcpugpu-cuda: runtime failure: " << ex.what() << "\n";
+            return 4;
+        }
+    }
 
     fib::common::Aligned4KBuffer<uint64_t> fn_buf;
     fib::common::Aligned4KBuffer<uint64_t> fnm1_buf;
@@ -450,12 +605,18 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     uint64_t r_a2_pint = 0ULL;
     uint64_t r_c2_pint = 0ULL;
     bool have_last_squares_mod = false;
-
     bool c0_tail_zero_ok = true;
+
+    std::string sha256_hex;
+    std::string sci;
+    bool cassini_ok = true;
+    bool step_check_ok = true;
+    double compute_ms = 0.0;
 
     try {
         if (job.n <= 93ULL) {
             c0_exec.destroy();
+            pipeline.destroy();
             fib::common::FibCalcResult sm = fib::common::compute_fibonacci_takahashi(job.n, 1ULL);
             na = sm.fn.size();
             nc = sm.fnm1.size();
@@ -469,26 +630,12 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
             }
             bitlen = sm.bitlen;
             step_op = sm.step_op;
-        } else if (use_c0_vram) {
-            fib::cuda3p::C0FibResult c0res = c0_exec.compute_fibonacci(job.n, fault);
-            c0_exec.destroy();
-            na = c0res.fn.size();
-            nc = c0res.fnm1.size();
-            fn_buf.allocate(na, false);
-            fnm1_buf.allocate(nc, false);
-            if (na > 0ULL) {
-                std::memcpy(fn_buf.data(), c0res.fn.data(), na * sizeof(uint64_t));
-            }
-            if (nc > 0ULL) {
-                std::memcpy(fnm1_buf.data(), c0res.fnm1.data(), nc * sizeof(uint64_t));
-            }
-            bitlen = c0res.bitlen;
-            step_op = std::move(c0res.step_op);
-            r_a2_pint = c0res.r_a2_pint;
-            r_c2_pint = c0res.r_c2_pint;
-            last_bit = ((job.n & 1ULL) != 0ULL);
-            have_last_squares_mod = true;
-            c0_tail_zero_ok = c0res.tail_zero_ok;
+            auto t1 = Clock::now();
+            compute_ms = elapsed_ms(t0, t1);
+            sha256_hex = fib::common::sha256_fibc_frame_hex(job.n, fn_buf.data(), na, bitlen);
+            sci = fib::common::format_scientific_limbs(fn_buf.data(), na, bitlen, job.precision);
+            cassini_ok = true;
+            step_check_ok = sm.step_check_ok;
         } else {
             const fib::common::PrefixSplit ps = fib::common::advance_uint64_prefix_split(job.n);
             const fib::common::U64FibPair init_pair = fib::common::fib_pair_u64_strict(ps.prefix);
@@ -496,19 +643,98 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
 
             fib::common::BumpArena small_arena(
                 fib::common::recommended_arena_words(kGpuMinLimbs + 256ULL));
-            fib::common::Aligned4KBuffer<uint64_t> a_buf(est_max_limbs < kGpuMinLimbs ? est_max_limbs
-                                                                                     : kGpuMinLimbs + 16ULL,
-                                                        false);
-            fib::common::Aligned4KBuffer<uint64_t> c_buf(a_buf.size(), false);
-            a_buf[0] = init_pair.fk;
-            c_buf[0] = init_pair.fk1;
-            na = (init_pair.fk == 0ULL) ? 0ULL : 1ULL;
-            nc = (init_pair.fk1 == 0ULL) ? 0ULL : 1ULL;
+            fib::common::Aligned4KBuffer<uint64_t> a_buf;
+            fib::common::Aligned4KBuffer<uint64_t> c_buf;
+            fib::common::Aligned4KBuffer<uint64_t> pre_a2;
+            fib::common::Aligned4KBuffer<uint64_t> pre_c2;
             uint64_t k_cur = ps.prefix;
+            uint32_t s_start = ps.remaining_bits;
 
-            constexpr uint64_t kPInt = (1ULL << 61U) - 1ULL;
+            if (use_c0_prefix) {
+                // Execute 0 -> prefix_milestone (e.g. 25B) 100% in VRAM while pre-faulting
+                // the CPU RAM workspace in parallel on a background thread (RAM mode).
+                fib::common::Aligned4KBuffer<uint64_t> pre_r2;
+                std::thread prefault_thr;
+                if (!use_spill) {
+                    const uint64_t pref_a_cap = fib::cuda3p::limbs_for_fib(prefix_milestone) + 32ULL;
+                    const uint64_t pref_c_cap =
+                        fib::cuda3p::limbs_for_fib(prefix_milestone + 1ULL) + 32ULL;
+                    const uint64_t step1_cap = 2ULL * pref_c_cap + 16ULL;
+                    const uint64_t final_half =
+                        fib::cuda3p::limbs_for_fib(job.n / 2ULL + (job.n & 1ULL)) + 16ULL;
+                    const uint64_t final_r2_cap = 2ULL * final_half + 16ULL;
+                    const uint64_t total_pf_bytes =
+                        (pref_a_cap + pref_c_cap + 2ULL * step1_cap + final_r2_cap) *
+                        sizeof(uint64_t);
+                    const bool prefault_workspace =
+                        (total_pf_bytes <= 24ULL * kGiB) &&
+                        (mem_avail == 0ULL || total_pf_bytes + 4ULL * kGiB <= mem_avail);
+                    prefault_thr = std::thread([&, pref_a_cap, pref_c_cap, step1_cap, final_r2_cap,
+                                                prefault_workspace]() {
+                        a_buf.allocate(pref_a_cap, false);
+                        prefault_buffer_parallel(a_buf, eff_threads);
+                        c_buf.allocate(pref_c_cap, false);
+                        prefault_buffer_parallel(c_buf, eff_threads);
+                        if (prefault_workspace) {
+                            pre_r2.allocate(final_r2_cap, false);
+                            prefault_buffer_parallel(pre_r2, eff_threads);
+                            pre_a2.allocate(step1_cap, false);
+                            prefault_buffer_parallel(pre_a2, eff_threads);
+                            pre_c2.allocate(step1_cap, false);
+                            prefault_buffer_parallel(pre_c2, eff_threads);
+                        }
+                    });
+                }
+                ThreadJoinGuard pf_guard{prefault_thr};
 
-            for (uint32_t s = ps.remaining_bits; s > 0U; --s) {
+                const fib::cuda3p::C0PrefixPairView pv =
+                    c0_exec.run_doubling_prefix_device(job.n, prefix_milestone);
+                if (prefault_thr.joinable()) {
+                    prefault_thr.join();
+                }
+
+                if (a_buf.size() < pv.na + 8ULL) {
+                    a_buf.allocate(pv.na + 8ULL, false);
+                }
+                if (c_buf.size() < pv.nc + 8ULL) {
+                    c_buf.allocate(pv.nc + 8ULL, false);
+                }
+                c0_exec.export_device_limbs_d2h(pv.d_a, pv.na, a_buf.data());
+                c0_exec.export_device_limbs_d2h(pv.d_c, pv.nc, c_buf.data());
+                na = static_cast<size_t>(pv.na);
+                nc = static_cast<size_t>(pv.nc);
+                c0_tail_zero_ok = pv.tail_zero_ok;
+                c0_exec.destroy();
+
+                pipeline.set_spill_dir(spill_dir);
+                pipeline.init(job.n, eff_threads, err);
+                pipeline.set_reuse_ram_workspace(!use_spill);
+                if (!use_spill && pre_r2.size() > 0ULL) {
+                    pipeline.adopt_r2_workspace(std::move(pre_r2));
+                }
+
+                // Advance bit index to immediately follow `prefix_milestone`.
+                uint64_t walk = ps.prefix;
+                uint32_t s_walk = ps.remaining_bits;
+                while (s_walk > 0U && walk != prefix_milestone) {
+                    const bool b = ((job.n >> (s_walk - 1U)) & 1ULL) != 0ULL;
+                    walk = (walk << 1U) | (b ? 1ULL : 0ULL);
+                    --s_walk;
+                }
+                k_cur = walk;
+                s_start = s_walk;
+            } else {
+                const size_t init_cap =
+                    (est_max_limbs < kGpuMinLimbs) ? est_max_limbs : (kGpuMinLimbs + 16ULL);
+                a_buf.allocate(init_cap, false);
+                c_buf.allocate(init_cap, false);
+                a_buf[0] = init_pair.fk;
+                c_buf[0] = init_pair.fk1;
+                na = (init_pair.fk == 0ULL) ? 0ULL : 1ULL;
+                nc = (init_pair.fk1 == 0ULL) ? 0ULL : 1ULL;
+            }
+
+            for (uint32_t s = s_start; s > 0U; --s) {
                 const uint32_t bit_idx = s - 1U;
                 const bool bit = ((job.n >> bit_idx) & 1ULL) != 0ULL;
                 const bool k_is_odd = (k_cur & 1ULL) != 0ULL;
@@ -528,13 +754,10 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
                                                                  small_arena, eff_threads, nullptr,
                                                                  nullptr);
                     if (is_final) {
-                        std::array<uint64_t, 1> m{kPInt}, ra{}, rc{};
-                        fib::common::reduce_limbs_mod_parallel<1>(a2_buf.data(), na2, m, ra,
-                                                                  eff_threads);
-                        fib::common::reduce_limbs_mod_parallel<1>(c2_buf.data(), nc2, m, rc,
-                                                                  eff_threads);
-                        r_a2_pint = ra[0];
-                        r_c2_pint = rc[0];
+                        r_a2_pint =
+                            fib::common::reduce_limbs_mersenne61_parallel(a2_buf.data(), na2, eff_threads);
+                        r_c2_pint =
+                            fib::common::reduce_limbs_mersenne61_parallel(c2_buf.data(), nc2, eff_threads);
                         have_last_squares_mod = true;
                     }
                     a_buf.reset();
@@ -560,10 +783,8 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
                     const size_t na2 = pipeline.square_bigint(
                         a_buf.data(), na, a2_buf, [&]() { a_buf.reset(); }, inject_tail);
                     if (is_final) {
-                        std::array<uint64_t, 1> m{kPInt}, ra{};
-                        fib::common::reduce_limbs_mod_parallel<1>(a2_buf.data(), na2, m, ra,
-                                                                  eff_threads);
-                        r_a2_pint = ra[0];
+                        r_a2_pint = fib::common::reduce_limbs_mersenne61_parallel(a2_buf.data(), na2,
+                                                                                  eff_threads);
                     }
 
                     const uint64_t sa_bytes = static_cast<uint64_t>(na2) * sizeof(uint64_t);
@@ -586,53 +807,88 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
                     const size_t nc2 = pipeline.square_bigint(
                         c_buf.data(), nc, c2_buf, [&]() { c_buf.reset(); }, false);
                     if (is_final) {
-                        std::array<uint64_t, 1> m{kPInt}, rc{};
-                        fib::common::reduce_limbs_mod_parallel<1>(c2_buf.data(), nc2, m, rc,
-                                                                  eff_threads);
-                        r_c2_pint = rc[0];
+                        r_c2_pint = fib::common::reduce_limbs_mersenne61_parallel(c2_buf.data(), nc2,
+                                                                                  eff_threads);
                         have_last_squares_mod = true;
                     }
 
                     takahashi_combine_chunked_spill(spill_sa, na2, c2_buf, nc2, bit, k_is_odd,
                                                     eff_threads, a_buf, na, c_buf, nc);
                 } else {
-                    // Sequential GPU squaring in RAM (strictly zero a^2 || c^2)
-                    fib::common::Aligned4KBuffer<uint64_t> a2_buf;
-                    fib::common::Aligned4KBuffer<uint64_t> c2_buf;
+                    // Sequential GPU squaring in RAM with full-duplex H2D prefetch of `c`
+                    // overlapping D2H(p3) + Garner of `a^2`, and pre-faulted output reuse.
+                    fib::common::Aligned4KBuffer<uint64_t> a2_buf = std::move(pre_a2);
+                    fib::common::Aligned4KBuffer<uint64_t> c2_buf = std::move(pre_c2);
                     const bool inject_tail = is_final && (fault == "tail_zero_bit");
-                    const size_t na2 =
-                        pipeline.square_bigint(a_buf.data(), na, a2_buf, nullptr, inject_tail);
+                    const size_t na2 = pipeline.square_bigint(a_buf.data(), na, a2_buf, nullptr,
+                                                              inject_tail, c_buf.data(), nc);
+                    a_buf.reset();
                     const size_t nc2 =
                         pipeline.square_bigint(c_buf.data(), nc, c2_buf, nullptr, false);
+                    c_buf.reset();
                     if (is_final) {
-                        std::array<uint64_t, 1> m{kPInt}, ra{}, rc{};
-                        fib::common::reduce_limbs_mod_parallel<1>(a2_buf.data(), na2, m, ra,
-                                                                  eff_threads);
-                        fib::common::reduce_limbs_mod_parallel<1>(c2_buf.data(), nc2, m, rc,
-                                                                  eff_threads);
-                        r_a2_pint = ra[0];
-                        r_c2_pint = rc[0];
+                        r_a2_pint = fib::common::reduce_limbs_mersenne61_parallel(a2_buf.data(), na2,
+                                                                                  eff_threads);
+                        r_c2_pint = fib::common::reduce_limbs_mersenne61_parallel(c2_buf.data(), nc2,
+                                                                                  eff_threads);
                         have_last_squares_mod = true;
                     }
-                    a_buf.reset();
-                    c_buf.reset();
                     takahashi_combine_inplace_ram(a2_buf, na2, c2_buf, nc2, bit, k_is_odd,
                                                   eff_threads, a_buf, na, c_buf, nc);
                 }
                 k_cur = (k_cur << 1U) | (bit ? 1ULL : 0ULL);
             }
 
-            // Free GPU working allocations promptly before SHA-256 / binary export
+            // Free GPU working allocations and r2 workspace promptly before post-processing.
             pipeline.destroy();
 
-            // c_buf = F(n+1), a_buf = F(n) -> overwrite c_buf in-place with F(n-1) = c_buf - a_buf
-            const size_t n_fnm1 = sub_inplace_parallel_or_seq(c_buf.data(), nc, a_buf.data(), na);
+            bitlen = fib::common::limbs_bitlen(a_buf.data(), na);
+
+            // Launch SHA-NI hashing of F(n) in a dedicated thread while 24T StealPool computes
+            // F(n-1) = c - a, O(1) scientific notation, and Mersenne61 Cassini self-check!
+            std::thread sha_thr([&]() {
+                sha256_hex = fib::common::sha256_fibc_frame_hex(job.n, a_buf.data(), na, bitlen);
+            });
+            ThreadJoinGuard sha_guard{sha_thr};
+
+            const size_t n_fnm1 =
+                parallel_sub_limbs_inplace(c_buf.data(), nc, a_buf.data(), na, eff_threads);
+            auto t1 = Clock::now();
+            compute_ms = elapsed_ms(t0, t1);
+
+            sci = fib::common::format_scientific_limbs(a_buf.data(), na, bitlen, job.precision);
+
+            constexpr uint64_t kPInt = (1ULL << 61U) - 1ULL;
+            const uint64_t r_fn =
+                fib::common::reduce_limbs_mersenne61_parallel(a_buf.data(), na, eff_threads);
+            const uint64_t r_fnm1 =
+                fib::common::reduce_limbs_mersenne61_parallel(c_buf.data(), n_fnm1, eff_threads);
+            uint64_t r_fnp1 = r_fn + r_fnm1;
+            if (r_fnp1 >= kPInt) {
+                r_fnp1 -= kPInt;
+            }
+            const uint64_t fn_sq =
+                static_cast<uint64_t>((static_cast<unsigned __int128>(r_fn) * r_fn) % kPInt);
+            const uint64_t prod =
+                static_cast<uint64_t>((static_cast<unsigned __int128>(r_fnp1) * r_fnm1) % kPInt);
+            const uint64_t cassini_lhs =
+                (fn_sq >= prod) ? (fn_sq - prod) : (kPInt - (prod - fn_sq));
+            const uint64_t want_cassini = ((job.n & 1ULL) == 0ULL) ? (kPInt - 1ULL) : 1ULL;
+            cassini_ok = (cassini_lhs == want_cassini);
+            step_check_ok = cassini_ok;
+            if (have_last_squares_mod) {
+                const uint64_t r_f2kp1 = (r_a2_pint + r_c2_pint) % kPInt;
+                const uint64_t want_f2kp1 = last_bit ? r_fn : r_fnp1;
+                step_check_ok = cassini_ok && (r_f2kp1 == want_f2kp1);
+            }
+
+            sha_thr.join();
             fn_buf = std::move(a_buf);
             fnm1_buf = std::move(c_buf);
             nc = n_fnm1;
-            bitlen = fib::common::limbs_bitlen(fn_buf.data(), na);
         }
     } catch (const PipelineAbortError& ex) {
+        c0_exec.destroy();
         err << "fibcpugpu-cuda: " << ex.what() << "\n";
         return ex.exit_code();
     } catch (const fib::cuda3p::FullVramC0AbortError& ex) {
@@ -645,9 +901,6 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
         return 4;
     }
 
-    auto t1 = Clock::now();
-    const double compute_ms = elapsed_ms(t0, t1);
-
     // Pre-COMMIT invariant check: top_limb != 0 & exact bitlen
     const bool top_ok = (na == 0ULL && job.n == 0ULL) || (na > 0ULL && fn_buf[na - 1ULL] != 0ULL);
     if (!top_ok || fault == "top_limb") {
@@ -655,39 +908,7 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
         return 3;
     }
 
-    // Self-check Cassini & step_check mod P_INT = 2^61 - 1 directly from limb buffers
-    constexpr uint64_t kPInt = (1ULL << 61U) - 1ULL;
-    std::array<uint64_t, 1> m_int{kPInt};
-    std::array<uint64_t, 1> r_fn_arr{};
-    std::array<uint64_t, 1> r_fnm1_arr{};
-    fib::common::reduce_limbs_mod_parallel<1>(fn_buf.data(), na, m_int, r_fn_arr, eff_threads);
-    fib::common::reduce_limbs_mod_parallel<1>(fnm1_buf.data(), nc, m_int, r_fnm1_arr, eff_threads);
-    const uint64_t r_fn = r_fn_arr[0];
-    const uint64_t r_fnm1 = r_fnm1_arr[0];
-    uint64_t r_fnp1 = r_fn + r_fnm1;
-    if (r_fnp1 >= kPInt) {
-        r_fnp1 -= kPInt;
-    }
-    const uint64_t fn_sq = static_cast<uint64_t>((static_cast<unsigned __int128>(r_fn) * r_fn) % kPInt);
-    const uint64_t prod =
-        static_cast<uint64_t>((static_cast<unsigned __int128>(r_fnp1) * r_fnm1) % kPInt);
-    const uint64_t cassini_lhs =
-        (fn_sq >= prod) ? (fn_sq - prod) : (kPInt - (prod - fn_sq));
-    const uint64_t want_cassini = ((job.n & 1ULL) == 0ULL) ? (kPInt - 1ULL) : 1ULL;
-    const bool cassini_ok = (cassini_lhs == want_cassini);
-    bool step_check_ok = cassini_ok;
-    if (have_last_squares_mod) {
-        const uint64_t r_f2kp1 = (r_a2_pint + r_c2_pint) % kPInt;
-        const uint64_t want_f2kp1 = last_bit ? r_fn : r_fnp1;
-        step_check_ok = cassini_ok && (r_f2kp1 == want_f2kp1);
-    }
-    bool tail_zero_ok = top_ok && c0_tail_zero_ok && (fault != "tail_zero_flag");
-
-    // Non-tautological SHA-256 and scientific formatting directly from fn_buf
-    const std::string sha256_hex =
-        fib::common::sha256_fibc_frame_hex(job.n, fn_buf.data(), na, bitlen);
-    const std::string sci =
-        fib::common::format_scientific_limbs(fn_buf.data(), na, bitlen, job.precision);
+    const bool tail_zero_ok = top_ok && c0_tail_zero_ok && (fault != "tail_zero_flag");
 
     // Stream FIBC v1 frame to .tmp BEFORE COMMIT/DONE (Go commits atomically post-DONE)
     if (job.format == "bin" && !job.out_path.empty()) {
@@ -744,8 +965,8 @@ int run_cuda_calc_worker(const CudaCalcJob& job, std::istream& in, std::ostream&
     auto tv0 = Clock::now();
     std::array<uint64_t, 8> fn_mod{};
     std::array<uint64_t, 8> fnm1_mod{};
-    fib::common::reduce_limbs_mod_parallel<8>(fn_buf.data(), na, primes, fn_mod, eff_threads);
-    fib::common::reduce_limbs_mod_parallel<8>(fnm1_buf.data(), nc, primes, fnm1_mod, eff_threads);
+    fib::common::reduce_pair_limbs_mod_parallel<8>(fn_buf.data(), na, fnm1_buf.data(), nc, primes,
+                                                   fn_mod, fnm1_mod, eff_threads);
     if (fault == "proof_residue") {
         fn_mod[0] ^= 1ULL;
     }

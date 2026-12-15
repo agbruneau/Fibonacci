@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -131,8 +132,7 @@ func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
 	cpuModel := probeCPUModel()
 	targetVol, _ := volumeProbeFunc(targetPath)
 	spillVol, _ := volumeProbeFunc(spillDir)
-	gpuName, vramFree, vramTotal := probeGPUDetails(ctx)
-	wslAvail, wslAvailMem := probeWSLRuntime(ctx, mem.isWSL2)
+	gpuName, vramFree, vramTotal, wslAvail, wslAvailMem := probeGPUAndWSL(ctx, mem.isWSL2)
 
 	mode, polErr := SelectRAMPolicy(mem.availableBytes, "auto", 0)
 	if polErr != nil {
@@ -167,7 +167,25 @@ func ProbeForPaths(ctx context.Context, targetPath, spillDir string) HostInfo {
 	}
 }
 
-// SelectRAMPolicy selects "ram" or "spill-odirect" according to the 33 GiB / 23 GiB policy.
+func probeGPUAndWSL(ctx context.Context, isWSL2 bool) (gpuName string, vramFree, vramTotal uint64, wslAvail bool, wslAvailMem uint64) {
+	if runtime.GOOS != "windows" {
+		gpuName, vramFree, vramTotal = probeGPUDetails(ctx)
+		wslAvail, wslAvailMem = probeWSLRuntime(ctx, isWSL2)
+		return gpuName, vramFree, vramTotal, wslAvail, wslAvailMem
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		wslAvail, wslAvailMem = probeWSLRuntime(ctx, isWSL2)
+	}()
+	gpuName, vramFree, vramTotal = probeGPUDetails(ctx)
+	wg.Wait()
+	return gpuName, vramFree, vramTotal, wslAvail, wslAvailMem
+}
+
+// SelectRAMPolicy selects "ram" or "spill-odirect" according to the 33 GiB / 23 GiB policy
+// (exact at <= 100B, scaling linearly beyond ref100BPeak = limbsForFib(100B) * 30).
 func SelectRAMPolicy(memAvail uint64, spillFlag string, peakNeeded uint64) (string, error) {
 	if spillFlag == "" {
 		spillFlag = "auto"
@@ -177,8 +195,14 @@ func SelectRAMPolicy(memAvail uint64, spillFlag string, peakNeeded uint64) (stri
 	}
 
 	maxN := EstimateMaxSupportedNFromRAM(memAvail, spillFlag == "on")
-	if peakNeeded == 0 || peakNeeded >= MinRAMSpillModeBytes {
-		return selectRAMPolicy100B(memAvail, spillFlag, maxN)
+	ref100BPeak := satMul64(limbsForFib(100_000_000_000), 30)
+	if peakNeeded == 0 || (peakNeeded >= MinRAMSpillModeBytes && peakNeeded <= ref100BPeak) {
+		return selectRAMPolicyScaled(memAvail, spillFlag, MinRAMRamModeBytes, MinRAMSpillModeBytes, maxN)
+	}
+	if peakNeeded > ref100BPeak {
+		reqRAM := mulDivCeil64(MinRAMRamModeBytes, peakNeeded, ref100BPeak)
+		reqSpill := mulDivCeil64(MinRAMSpillModeBytes, peakNeeded, ref100BPeak)
+		return selectRAMPolicyScaled(memAvail, spillFlag, reqRAM, reqSpill, maxN)
 	}
 
 	req := mulAddSafety15Pct(peakNeeded)
@@ -195,37 +219,52 @@ func SelectRAMPolicy(memAvail uint64, spillFlag string, peakNeeded uint64) (stri
 	return MemoryModeRAM, nil
 }
 
-func selectRAMPolicy100B(memAvail uint64, spillFlag string, maxN uint64) (string, error) {
+func selectRAMPolicyScaled(memAvail uint64, spillFlag string, reqRAM, reqSpill, maxN uint64) (string, error) {
 	const hint = `set memory=52GB in %USERPROFILE%\.wslconfig`
 	switch spillFlag {
 	case "off":
-		if memAvail < MinRAMRamModeBytes {
+		if memAvail < reqRAM {
 			return "", fmt.Errorf(
 				"%w for --spill off (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
-				ErrHostRAMInsufficient, memAvail, MinRAMRamModeBytes, maxN, MinRAMRamModeBytes, memAvail, hint,
+				ErrHostRAMInsufficient, memAvail, reqRAM, maxN, reqRAM, memAvail, hint,
 			)
 		}
 		return MemoryModeRAM, nil
 	case "on":
-		if memAvail < MinRAMSpillModeBytes {
+		if memAvail < reqSpill {
 			return "", fmt.Errorf(
 				"%w for --spill on (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
-				ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, MinRAMSpillModeBytes, memAvail, hint,
+				ErrHostRAMInsufficient, memAvail, reqSpill, maxN, reqSpill, memAvail, hint,
 			)
 		}
 		return MemoryModeSpillODirect, nil
 	default:
-		if memAvail >= MinRAMRamModeBytes {
+		if memAvail >= reqRAM {
 			return MemoryModeRAM, nil
 		}
-		if memAvail >= MinRAMSpillModeBytes {
+		if memAvail >= reqSpill {
 			return MemoryModeSpillODirect, nil
 		}
 		return "", fmt.Errorf(
 			"%w (mem_available_bytes=%d, required_bytes=%d, max_supported_n=%d, requested_bytes=%d, free_bytes=%d, hint=%q)",
-			ErrHostRAMInsufficient, memAvail, MinRAMSpillModeBytes, maxN, MinRAMSpillModeBytes, memAvail, hint,
+			ErrHostRAMInsufficient, memAvail, reqSpill, maxN, reqSpill, memAvail, hint,
 		)
 	}
+}
+
+func mulDivCeil64(a, b, d uint64) uint64 {
+	if d == 0 {
+		return math.MaxUint64
+	}
+	hi, lo := bits.Mul64(a, b)
+	if hi >= d {
+		return math.MaxUint64
+	}
+	q, r := bits.Div64(hi, lo, d)
+	if r != 0 && q < math.MaxUint64 {
+		q++
+	}
+	return q
 }
 
 // EstimateMaxSupportedNFromRAM estimates the largest N executable within memAvail bytes.
@@ -273,10 +312,8 @@ func VBudgetBytes(vramFree uint64) uint64 {
 
 // ReqTierGuardBytes computes the parametric VRAM requirement guard (~3% margin + 0.60 GiB overhead).
 func ReqTierGuardBytes(tier VRAMTier, maxN uint64) uint64 {
-	limbsN := limbsForFib(maxN)
-	sOut := satMul64(limbsN, 8)
 	limbsHalf := limbsForFib(maxN/2 + maxN%2)
-	minFFT := limbsHalf * 2
+	minFFT := satMul64(limbsHalf, 2)
 	if minFFT < 1024 {
 		minFFT = 1024
 	}
@@ -289,9 +326,9 @@ func ReqTierGuardBytes(tier VRAMTier, maxN uint64) uint64 {
 	var raw uint64
 	switch tier {
 	case VRAMTierC0Direct:
-		raw = satAdd64(satAdd64(satAdd64(satMul64(sOut, 3), bOp), bDirect), cudaOverheadBytes)
+		raw = satAdd64(satAdd64(satMul64(bDirect, 3), satMul64(bOp, 2)), cudaOverheadBytes)
 	case VRAMTierC0Kara:
-		raw = satAdd64(satAdd64(satAdd64(satMul64(sOut, 2), satMul64(bOp, 3)), bKara), cudaOverheadBytes)
+		raw = satAdd64(satAdd64(satMul64(bKara, 5), satMul64(bOp, 2)), cudaOverheadBytes)
 	case VRAMTierCi2Buf:
 		raw = satAdd64(satAdd64(satMul64(bDirect, 2), bOp), cudaOverheadBytes)
 	case VRAMTierCiPlus:
@@ -353,7 +390,8 @@ func roundNearestStep(v, step uint64) uint64 {
 	return v - rem
 }
 
-// SelectVRAMTier selects the best local VRAM tier (C(ii-b), C(i), or C(iii) Bailey) using req_tier_guard(maxN).
+// SelectVRAMTier selects the best VRAM tier matching CUDA select_vram_tier parity
+// (C(0-direct) -> C(0-kara) -> C(i)-2buf -> C(i)+ -> C(i) -> C(iii) Bailey).
 func SelectVRAMTier(vramFree, maxN uint64) (VRAMTier, error) {
 	if vramFree == 0 {
 		req := ReqTierGuardBytes(VRAMTierCiii, maxN)
@@ -363,11 +401,17 @@ func SelectVRAMTier(vramFree, maxN uint64) (VRAMTier, error) {
 		)
 	}
 	budget := VBudgetBytes(vramFree)
-	if budget >= ReqTierGuardBytes(VRAMTierCiiB, maxN) {
-		return VRAMTierCiiB, nil
+	ordered := [...]VRAMTier{
+		VRAMTierC0Direct,
+		VRAMTierC0Kara,
+		VRAMTierCi2Buf,
+		VRAMTierCiPlus,
+		VRAMTierCi,
 	}
-	if budget >= ReqTierGuardBytes(VRAMTierCi, maxN) {
-		return VRAMTierCi, nil
+	for _, candidate := range ordered {
+		if budget >= ReqTierGuardBytes(candidate, maxN) {
+			return candidate, nil
+		}
 	}
 	return VRAMTierCiii, nil
 }

@@ -483,8 +483,237 @@ inline void garner_carry_2pass_64to64(const u64* r1, const u64* r2, const u64* r
     ripple_subchunk_carries_64(out_limbs, out_len, active_len, kSubChunk, carries.data());
 }
 
-// Parallel multi-modulus reduction of canonical limbs[0..n) mod mods[0..k_mods).
-// Identical mathematically to Horner `reduce_limbs_mod64`.
+// 64-bit Montgomery modulus helper for any odd modulus m in [3, 2^63).
+// Eliminates hardware DIVQ on multi-modulus limb reductions via Newton-Raphson inverse.
+struct MontMod64 {
+    u64 m = 0ULL;
+    u64 ninv = 0ULL; // -m^{-1} mod 2^64
+    u64 r1 = 0ULL;   // 2^64 mod m
+    u64 r2 = 0ULL;   // 2^128 mod m
+    u64 r3 = 0ULL;   // 2^192 mod m
+
+    constexpr MontMod64() noexcept = default;
+    explicit constexpr MontMod64(u64 mod) noexcept { *this = from_modulus(mod); }
+
+    [[nodiscard]] static constexpr bool is_supported(u64 mod) noexcept {
+        return mod >= 3ULL && (mod & 1ULL) != 0ULL && mod < (1ULL << 63U);
+    }
+
+    [[nodiscard]] static constexpr MontMod64 from_modulus(u64 mod) noexcept {
+        MontMod64 mm{};
+        mm.m = mod;
+        if (!is_supported(mod)) {
+            return mm;
+        }
+        u64 inv = mod;
+        for (int i = 0; i < 6; ++i) {
+            inv *= 2ULL - mod * inv;
+        }
+        mm.ninv = 0ULL - inv;
+        mm.r1 = static_cast<u64>((static_cast<u128>(1ULL) << 64U) % mod);
+        mm.r2 = static_cast<u64>((static_cast<u128>(mm.r1) * mm.r1) % mod);
+        mm.r3 = static_cast<u64>((static_cast<u128>(mm.r2) * mm.r1) % mod);
+        return mm;
+    }
+
+    // Montgomery reduction of t < m * 2^64 -> t * 2^{-64} mod m in [0, m).
+    [[nodiscard]] constexpr u64 reduce(u128 t) const noexcept {
+        const u64 k = static_cast<u64>(t) * ninv;
+        const u64 res = static_cast<u64>((t + static_cast<u128>(k) * m) >> 64U);
+        return (res >= m) ? (res - m) : res;
+    }
+
+    // Montgomery multiply a * b * 2^{-64} mod m (valid for a * b < m * 2^64).
+    [[nodiscard]] constexpr u64 mul(u64 a, u64 b) const noexcept {
+        return reduce(static_cast<u128>(a) * static_cast<u128>(b));
+    }
+
+    [[nodiscard]] constexpr u64 to_mont(u64 x) const noexcept {
+        return mul(x, r2);
+    }
+
+    [[nodiscard]] constexpr u64 from_mont(u64 x_mont) const noexcept {
+        return reduce(static_cast<u128>(x_mont));
+    }
+
+    [[nodiscard]] constexpr u64 pow_std(u64 base, size_t exp) const noexcept {
+        u64 res_m = r1; // to_mont(1)
+        u64 cur_m = to_mont(base);
+        while (exp > 0ULL) {
+            if ((exp & 1ULL) != 0ULL) {
+                res_m = mul(res_m, cur_m);
+            }
+            cur_m = mul(cur_m, cur_m);
+            exp >>= 1U;
+        }
+        return from_mont(res_m);
+    }
+};
+
+namespace detail_mod_reduce {
+
+inline constexpr u64 kMersenne61 = (1ULL << 61U) - 1ULL;
+
+[[nodiscard]] inline constexpr u64 rotl61_canonical(u64 x, uint32_t sh) noexcept {
+    if (sh == 0U) {
+        return x;
+    }
+    const u64 r = ((x << sh) & kMersenne61) | (x >> (61U - sh));
+    return (r >= kMersenne61) ? (r - kMersenne61) : r;
+}
+
+[[nodiscard]] inline u64 reduce_chunk_mersenne61(const u64* limbs, size_t lo, size_t hi) noexcept {
+    u64 acc = 0ULL;
+    for (size_t i = hi; i > lo; --i) {
+        const u64 w = limbs[i - 1ULL];
+        const u64 s = ((acc << 3U) & kMersenne61) + (acc >> 58U) + (w & kMersenne61) + (w >> 61U);
+        acc = (s & kMersenne61) + (s >> 61U);
+    }
+    acc = (acc & kMersenne61) + (acc >> 61U);
+    return (acc >= kMersenne61) ? (acc - kMersenne61) : acc;
+}
+
+[[nodiscard]] inline u64 mont_step_low_to_high(u64 acc, u64 w, u64 m, u64 ninv) noexcept {
+    const u128 t = static_cast<u128>(acc) + static_cast<u128>(w);
+    const u64 k = static_cast<u64>(t) * ninv;
+    const u64 res = static_cast<u64>((t + static_cast<u128>(k) * m) >> 64U);
+    return (res >= m) ? (res - m) : res;
+}
+
+template <size_t KMods>
+inline void reduce_chunk_mont_u64(const u64* limbs, size_t lo, size_t hi,
+                                  const std::array<MontMod64, KMods>& mont,
+                                  const std::array<u64, KMods>& pow_r_m, u64* out_rems) noexcept {
+    std::array<u64, KMods> acc{};
+    constexpr size_t kTile = 512ULL;
+    for (size_t t0 = lo; t0 < hi; t0 += kTile) {
+        const size_t t1 = std::min(hi, t0 + kTile);
+        size_t m0 = 0ULL;
+        for (; m0 + 4ULL <= KMods; m0 += 4ULL) {
+            u64 a0 = acc[m0];
+            u64 a1 = acc[m0 + 1ULL];
+            u64 a2 = acc[m0 + 2ULL];
+            u64 a3 = acc[m0 + 3ULL];
+            const u64 M0 = mont[m0].m;
+            const u64 M1 = mont[m0 + 1ULL].m;
+            const u64 M2 = mont[m0 + 2ULL].m;
+            const u64 M3 = mont[m0 + 3ULL].m;
+            const u64 N0 = mont[m0].ninv;
+            const u64 N1 = mont[m0 + 1ULL].ninv;
+            const u64 N2 = mont[m0 + 2ULL].ninv;
+            const u64 N3 = mont[m0 + 3ULL].ninv;
+            for (size_t i = t0; i < t1; ++i) {
+                const u64 w = limbs[i];
+                a0 = mont_step_low_to_high(a0, w, M0, N0);
+                a1 = mont_step_low_to_high(a1, w, M1, N1);
+                a2 = mont_step_low_to_high(a2, w, M2, N2);
+                a3 = mont_step_low_to_high(a3, w, M3, N3);
+            }
+            acc[m0] = a0;
+            acc[m0 + 1ULL] = a1;
+            acc[m0 + 2ULL] = a2;
+            acc[m0 + 3ULL] = a3;
+        }
+        for (size_t m = m0; m < KMods; ++m) {
+            u64 a = acc[m];
+            const u64 M = mont[m].m;
+            const u64 N = mont[m].ninv;
+            for (size_t i = t0; i < t1; ++i) {
+                a = mont_step_low_to_high(a, limbs[i], M, N);
+            }
+            acc[m] = a;
+        }
+    }
+    for (size_t m = 0ULL; m < KMods; ++m) {
+        out_rems[m] = mont[m].mul(acc[m], pow_r_m[m]);
+    }
+}
+
+[[nodiscard]] inline u64 powmod64_fallback(u64 base, size_t exp, u64 mod) noexcept {
+    u64 res = 1ULL;
+    base %= mod;
+    while (exp > 0ULL) {
+        if ((exp & 1ULL) != 0ULL) {
+            res = static_cast<u64>((static_cast<u128>(res) * base) % mod);
+        }
+        base = static_cast<u64>((static_cast<u128>(base) * base) % mod);
+        exp >>= 1U;
+    }
+    return res;
+}
+
+template <size_t KMods>
+inline void combine_chunk_rems(const u64* chunk_rems, size_t num_chunks, size_t chunk_words,
+                               const std::array<u64, KMods>& mods,
+                               const std::array<MontMod64, KMods>& mont, bool all_mont,
+                               std::array<u64, KMods>& out_rems) noexcept {
+    out_rems.fill(0ULL);
+    if (num_chunks == 0ULL) {
+        return;
+    }
+    for (size_t m = 0ULL; m < KMods; ++m) {
+        const u64 mod = mods[m];
+        if (mod <= 1ULL) {
+            continue;
+        }
+        if (all_mont) {
+            const u64 pow_full_m = mont[m].to_mont(mont[m].pow_std(mont[m].r1, chunk_words));
+            u64 acc = chunk_rems[(num_chunks - 1ULL) * KMods + m];
+            for (size_t c = num_chunks - 1ULL; c > 0ULL; --c) {
+                const size_t idx = c - 1ULL;
+                const u64 scaled = mont[m].mul(acc, pow_full_m);
+                const u64 sum = scaled + chunk_rems[idx * KMods + m];
+                acc = (sum >= mod) ? (sum - mod) : sum;
+            }
+            out_rems[m] = acc;
+        } else {
+            const u64 word_base = static_cast<u64>((static_cast<u128>(1ULL) << 64U) % mod);
+            const u64 pow_full = powmod64_fallback(word_base, chunk_words, mod);
+            u64 acc = chunk_rems[(num_chunks - 1ULL) * KMods + m];
+            for (size_t c = num_chunks - 1ULL; c > 0ULL; --c) {
+                const size_t idx = c - 1ULL;
+                acc = static_cast<u64>(
+                    (static_cast<u128>(acc) * pow_full + chunk_rems[idx * KMods + m]) % mod);
+            }
+            out_rems[m] = acc;
+        }
+    }
+}
+
+} // namespace detail_mod_reduce
+
+// Division-free parallel reduction modulo Mersenne prime kPInt = 2^61 - 1.
+[[nodiscard]] inline u64 reduce_limbs_mersenne61_parallel(const u64* limbs, size_t n,
+                                                          size_t num_threads = 1ULL) {
+    if (n == 0ULL) {
+        return 0ULL;
+    }
+    constexpr size_t kChunkWords = 32768ULL;
+    if (num_threads <= 1ULL || n < kChunkWords * 2ULL) {
+        return detail_mod_reduce::reduce_chunk_mersenne61(limbs, 0ULL, n);
+    }
+    const size_t num_chunks = (n + kChunkWords - 1ULL) / kChunkWords;
+    std::vector<u64> chunk_rems(num_chunks, 0ULL);
+    parallel_steal(num_chunks, 1ULL, num_threads, [&](size_t c_lo, size_t c_hi) {
+        for (size_t c = c_lo; c < c_hi; ++c) {
+            const size_t lo = c * kChunkWords;
+            const size_t hi = std::min(n, lo + kChunkWords);
+            chunk_rems[c] = detail_mod_reduce::reduce_chunk_mersenne61(limbs, lo, hi);
+        }
+    });
+    constexpr uint32_t kChunkShift = static_cast<uint32_t>((3ULL * kChunkWords) % 61ULL);
+    u64 acc = chunk_rems[num_chunks - 1ULL];
+    for (size_t c = num_chunks - 1ULL; c > 0ULL; --c) {
+        const u64 rot = detail_mod_reduce::rotl61_canonical(acc, kChunkShift);
+        const u64 s = rot + chunk_rems[c - 1ULL];
+        acc = (s >= detail_mod_reduce::kMersenne61) ? (s - detail_mod_reduce::kMersenne61) : s;
+    }
+    return acc;
+}
+
+// Parallel multi-modulus reduction of canonical limbs[0..n) mod mods[0..KMods).
+// Uses division-free 64-bit Montgomery when all moduli are odd in [3, 2^63),
+// falling back automatically to exact 128-bit division for even/edge moduli.
 template <size_t KMods>
 inline void reduce_limbs_mod_parallel(const u64* limbs, size_t n,
                                       const std::array<u64, KMods>& mods,
@@ -494,8 +723,27 @@ inline void reduce_limbs_mod_parallel(const u64* limbs, size_t n,
     if (n == 0ULL) {
         return;
     }
+    bool all_mont = true;
+    std::array<MontMod64, KMods> mont{};
+    for (size_t m = 0ULL; m < KMods; ++m) {
+        if (!MontMod64::is_supported(mods[m])) {
+            all_mont = false;
+            break;
+        }
+        mont[m] = MontMod64::from_modulus(mods[m]);
+    }
+
     constexpr size_t kChunkWords = 32768ULL;
     if (num_threads <= 1ULL || n < kChunkWords * 2ULL) {
+        if (all_mont) {
+            std::array<u64, KMods> pow_r_m{};
+            for (size_t m = 0ULL; m < KMods; ++m) {
+                pow_r_m[m] = mont[m].to_mont(mont[m].pow_std(mont[m].r1, n));
+            }
+            detail_mod_reduce::reduce_chunk_mont_u64<KMods>(limbs, 0ULL, n, mont, pow_r_m,
+                                                            out_rems.data());
+            return;
+        }
         for (size_t m = 0ULL; m < KMods; ++m) {
             const u64 mod = mods[m];
             if (mod <= 1ULL) {
@@ -511,11 +759,29 @@ inline void reduce_limbs_mod_parallel(const u64* limbs, size_t n,
     }
 
     const size_t num_chunks = (n + kChunkWords - 1ULL) / kChunkWords;
+    const size_t last_len = n - (num_chunks - 1ULL) * kChunkWords;
+    std::array<u64, KMods> pow_full_m{};
+    std::array<u64, KMods> pow_last_m{};
+    if (all_mont) {
+        for (size_t m = 0ULL; m < KMods; ++m) {
+            pow_full_m[m] = mont[m].to_mont(mont[m].pow_std(mont[m].r1, kChunkWords));
+            pow_last_m[m] = (last_len == kChunkWords)
+                                ? pow_full_m[m]
+                                : mont[m].to_mont(mont[m].pow_std(mont[m].r1, last_len));
+        }
+    }
+
     std::vector<u64> chunk_rems(num_chunks * KMods, 0ULL);
     parallel_steal(num_chunks, 1ULL, num_threads, [&](size_t c_lo, size_t c_hi) {
         for (size_t c = c_lo; c < c_hi; ++c) {
             const size_t lo = c * kChunkWords;
             const size_t hi = std::min(n, lo + kChunkWords);
+            if (all_mont) {
+                const auto& pm = ((hi - lo) == kChunkWords) ? pow_full_m : pow_last_m;
+                detail_mod_reduce::reduce_chunk_mont_u64<KMods>(limbs, lo, hi, mont, pm,
+                                                                chunk_rems.data() + c * KMods);
+                continue;
+            }
             for (size_t m = 0ULL; m < KMods; ++m) {
                 const u64 mod = mods[m];
                 if (mod <= 1ULL) {
@@ -530,33 +796,98 @@ inline void reduce_limbs_mod_parallel(const u64* limbs, size_t n,
         }
     });
 
-    auto powmod64_fn = [](u64 base, size_t exp, u64 mod) -> u64 {
-        u64 res = 1ULL;
-        base %= mod;
-        while (exp > 0ULL) {
-            if ((exp & 1ULL) != 0ULL) {
-                res = static_cast<u64>((static_cast<u128>(res) * base) % mod);
-            }
-            base = static_cast<u64>((static_cast<u128>(base) * base) % mod);
-            exp >>= 1U;
-        }
-        return res;
-    };
+    detail_mod_reduce::combine_chunk_rems<KMods>(chunk_rems.data(), num_chunks, kChunkWords, mods,
+                                                 mont, all_mont, out_rems);
+}
 
+// Single-dispatch parallel multi-modulus reduction of a pair (a[0..na), b[0..nb)) mod mods[0..KMods).
+template <size_t KMods>
+inline void reduce_pair_limbs_mod_parallel(const u64* a, size_t na, const u64* b, size_t nb,
+                                           const std::array<u64, KMods>& mods,
+                                           std::array<u64, KMods>& out_a,
+                                           std::array<u64, KMods>& out_b,
+                                           size_t num_threads = 1ULL) {
+    out_a.fill(0ULL);
+    out_b.fill(0ULL);
+    constexpr size_t kChunkWords = 32768ULL;
+    if (num_threads <= 1ULL || (na < kChunkWords && nb < kChunkWords)) {
+        reduce_limbs_mod_parallel<KMods>(a, na, mods, out_a, num_threads);
+        reduce_limbs_mod_parallel<KMods>(b, nb, mods, out_b, num_threads);
+        return;
+    }
+
+    bool all_mont = true;
+    std::array<MontMod64, KMods> mont{};
     for (size_t m = 0ULL; m < KMods; ++m) {
-        const u64 mod = mods[m];
-        if (mod <= 1ULL) {
-            continue;
+        if (!MontMod64::is_supported(mods[m])) {
+            all_mont = false;
+            break;
         }
-        const u64 word_base = static_cast<u64>((static_cast<u128>(1ULL) << 64U) % mod);
-        const u64 pow_full = powmod64_fn(word_base, kChunkWords, mod);
-        u64 acc = chunk_rems[(num_chunks - 1ULL) * KMods + m];
-        for (size_t c = num_chunks - 1ULL; c > 0ULL; --c) {
-            const size_t idx = c - 1ULL;
-            acc = static_cast<u64>(
-                (static_cast<u128>(acc) * pow_full + chunk_rems[idx * KMods + m]) % mod);
+        mont[m] = MontMod64::from_modulus(mods[m]);
+    }
+
+    const size_t chunks_a = (na + kChunkWords - 1ULL) / kChunkWords;
+    const size_t chunks_b = (nb + kChunkWords - 1ULL) / kChunkWords;
+    const size_t total_chunks = chunks_a + chunks_b;
+    if (total_chunks == 0ULL) {
+        return;
+    }
+
+    std::array<u64, KMods> pow_full_m{};
+    std::array<u64, KMods> pow_last_a_m{};
+    std::array<u64, KMods> pow_last_b_m{};
+    if (all_mont) {
+        const size_t last_a = (chunks_a > 0ULL) ? (na - (chunks_a - 1ULL) * kChunkWords) : 0ULL;
+        const size_t last_b = (chunks_b > 0ULL) ? (nb - (chunks_b - 1ULL) * kChunkWords) : 0ULL;
+        for (size_t m = 0ULL; m < KMods; ++m) {
+            pow_full_m[m] = mont[m].to_mont(mont[m].pow_std(mont[m].r1, kChunkWords));
+            pow_last_a_m[m] = (last_a == kChunkWords || last_a == 0ULL)
+                                  ? pow_full_m[m]
+                                  : mont[m].to_mont(mont[m].pow_std(mont[m].r1, last_a));
+            pow_last_b_m[m] = (last_b == kChunkWords || last_b == 0ULL)
+                                  ? pow_full_m[m]
+                                  : mont[m].to_mont(mont[m].pow_std(mont[m].r1, last_b));
         }
-        out_rems[m] = acc;
+    }
+
+    std::vector<u64> all_rems(total_chunks * KMods, 0ULL);
+    parallel_steal(total_chunks, 1ULL, num_threads, [&](size_t t_lo, size_t t_hi) {
+        for (size_t t = t_lo; t < t_hi; ++t) {
+            const bool is_a = (t < chunks_a);
+            const u64* src = is_a ? a : b;
+            const size_t total_n = is_a ? na : nb;
+            const size_t c = is_a ? t : (t - chunks_a);
+            const size_t lo = c * kChunkWords;
+            const size_t hi = std::min(total_n, lo + kChunkWords);
+            if (all_mont) {
+                const auto& pm = ((hi - lo) == kChunkWords)
+                                     ? pow_full_m
+                                     : (is_a ? pow_last_a_m : pow_last_b_m);
+                detail_mod_reduce::reduce_chunk_mont_u64<KMods>(src, lo, hi, mont, pm,
+                                                                all_rems.data() + t * KMods);
+                continue;
+            }
+            for (size_t m = 0ULL; m < KMods; ++m) {
+                const u64 mod = mods[m];
+                if (mod <= 1ULL) {
+                    continue;
+                }
+                u128 rem = 0U;
+                for (size_t i = hi; i > lo; --i) {
+                    rem = ((rem << 64U) | static_cast<u128>(src[i - 1ULL])) % mod;
+                }
+                all_rems[t * KMods + m] = static_cast<u64>(rem);
+            }
+        }
+    });
+
+    if (chunks_a > 0ULL) {
+        detail_mod_reduce::combine_chunk_rems<KMods>(all_rems.data(), chunks_a, kChunkWords, mods,
+                                                     mont, all_mont, out_a);
+    }
+    if (chunks_b > 0ULL) {
+        detail_mod_reduce::combine_chunk_rems<KMods>(all_rems.data() + chunks_a * KMods, chunks_b,
+                                                     kChunkWords, mods, mont, all_mont, out_b);
     }
 }
 
