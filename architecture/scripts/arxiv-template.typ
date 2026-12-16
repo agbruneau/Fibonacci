@@ -28,10 +28,14 @@
 #let breakable-inline-code(raw-elem) = {
   let broken = raw-elem.text
     .replace("/", "/" + sym.zws)
+    .replace("\\", "\\" + sym.zws)
     .replace("_", "_" + sym.zws)
     .replace(".", "." + sym.zws)
     .replace("-", "-" + sym.zws)
-    .replace("+", "+" + sym.zws)
+    .replace(",", "," + sym.zws)
+    .replace(":", ":" + sym.zws)
+    .replace("|", "|" + sym.zws)
+    .replace(regex("\++"), m => m.text + sym.zws)
     .replace(regex("([a-z])([A-Z])"), m => m.captures.at(0) + sym.zws + m.captures.at(1))
   text(
     font: ("DejaVu Sans Mono", "Consolas"),
@@ -237,6 +241,7 @@
     set text(size: sz, hyphenate: true, fill: arxiv-ink)
     set par(justify: false, leading: 0.46em)
     show math.equation: set text(font: "New Computer Modern Math", size: sz)
+    show regex("C\+\+[0-9]*"): box
     it
   }
 

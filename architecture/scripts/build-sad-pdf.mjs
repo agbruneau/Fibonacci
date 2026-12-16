@@ -192,7 +192,8 @@ export function escapeTypstContent(text) {
     .replace(/>/g, "\\>")
     .replace(/@/g, "\\@")
     .replace(/\[/g, "\\[")
-    .replace(/\]/g, "\\]");
+    .replace(/\]/g, "\\]")
+    .replace(/-{2,}/g, (m) => `#text(ligatures: false)[${"\\-".repeat(m.length)}]`);
 }
 
 /**
@@ -613,8 +614,9 @@ function computeSmartColumnsSpec(ncols, cellLengths) {
   });
 
   // Largeur de caractère approximative (% de 164 mm) selon la taille de police du tableau
-  const charPct = ncols <= 3 ? 0.95 : ncols <= 5 ? 0.85 : 0.78;
-  const padPct = ncols <= 3 ? 2.8 : ncols <= 5 ? 2.5 : 2.3;
+  const charPct = ncols <= 2 ? 1.05 : ncols <= 3 ? 0.95 : ncols <= 5 ? 0.85 : 0.78;
+  const padPct = ncols <= 2 ? 3.5 : ncols <= 3 ? 2.8 : ncols <= 5 ? 2.5 : 2.3;
+  const maxFixedShare = ncols <= 2 ? 24.0 : 18.0;
 
   const fixedShares = new Array(ncols).fill(null);
   let reservedSum = 0;
@@ -628,7 +630,7 @@ function computeSmartColumnsSpec(ncols, cellLengths) {
   for (const cand of shortCandidates) {
     const fixedCount = fixedShares.filter((v) => v !== null).length;
     if (fixedCount >= ncols - 1) break;
-    const share = Math.min(18.0, Math.max(4.5, cand.maxLen * charPct + padPct));
+    const share = Math.min(maxFixedShare, Math.max(4.5, cand.maxLen * charPct + padPct));
     if (reservedSum + share <= maxReservedPct) {
       fixedShares[cand.idx] = share;
       reservedSum += share;
@@ -667,7 +669,7 @@ function computeSmartColumnsSpec(ncols, cellLengths) {
 
 /**
  * Transforme chaque appel #table(...) émis par Pandoc en tableau booktabs pur :
- *   - largeurs de colonnes intelligentes (`auto` + poids `fr`)
+ *   - largeurs de colonnes proportionnelles (poids `fr` calculés selon le contenu)
  *   - align: left + top
  *   - table.hline(stroke: 1.05pt + black) au sommet de table.header(...) (répété multi-pages)
  *   - table.hline(stroke: 0.55pt + black) au bas de table.header(...) (répété multi-pages)

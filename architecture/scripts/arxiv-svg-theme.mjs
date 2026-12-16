@@ -180,8 +180,7 @@ function compositeRgbaOnWhite(rawRgba) {
 }
 
 function formatSvgNumber(num) {
-  const rounded = Math.round(num * 100) / 100;
-  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  return String(Math.round(num * 100) / 100);
 }
 
 /**
