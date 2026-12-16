@@ -77,7 +77,7 @@ func DefaultTargetInfo(id TargetID) (TargetInfo, bool) {
 		return TargetInfo{
 			ID:                    FibCPUFast,
 			Approach:              ApproachFibCPU,
-			MaxSingleN:            10_000_000_000,
+			MaxSingleN:            100_000_000_000,
 			SupportsList:          true,
 			SupportsSci:           true,
 			SupportsRawFIBCStdout: true,

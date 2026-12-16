@@ -28,6 +28,7 @@ import type {
   FibCpuGpuRangeReport,
   FibCpuGpuStreamReport,
   JobRecord,
+  RunRequest,
   TargetID,
 } from "../types/api";
 import { COLAB_ACCELERATORS } from "./colab/ColabRunBenchForm";
@@ -94,6 +95,19 @@ function parseOptionalInt(raw: string): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function isFibCpuGpuColabPreset(preset: Partial<RunRequest>): boolean {
+  const targets = preset.targets ?? [];
+  if (
+    targets.some(
+      (t) => t.startsWith("fibcpugpu:colab:") || t === "fibcpugpu:hybrid",
+    )
+  ) {
+    return true;
+  }
+  const hasFibGpuColab = targets.some((t) => t.startsWith("fibgpu:colab:"));
+  return preset.fibcpugpu?.colab !== undefined && !hasFibGpuColab;
+}
+
 export function FibCpuGpuExpertView({
   initialDoctor,
   initialRangeReport = null,
@@ -101,7 +115,7 @@ export function FibCpuGpuExpertView({
   initialCalibrateReport = null,
   connectFn,
 }: FibCpuGpuExpertViewProps) {
-  const { colabEnabled } = useEnv();
+  const { colabEnabled, colabPreset, clearColabPreset } = useEnv();
   const { setActiveJobId } = useJobs();
   const { announcePolite, announceAssertive } = useNavUi();
 
@@ -165,6 +179,8 @@ export function FibCpuGpuExpertView({
   const [colabWorkers, setColabWorkers] = useState(1);
   const [colabCpuWorkers, setColabCpuWorkers] = useState(2);
   const [colabHighMem, setColabHighMem] = useState(false);
+  const [colabSession, setColabSession] = useState("");
+  const [colabKeep, setColabKeep] = useState(false);
   const [colabRemoteBuild, setColabRemoteBuild] = useState(true);
   const [colabAllowWanExport, setColabAllowWanExport] = useState(false);
   const [colabMaxCu, setColabMaxCu] = useState("0.15");
@@ -215,6 +231,71 @@ export function FibCpuGpuExpertView({
     setDoctor(initialDoctor);
     setDoctorLoading(false);
   }, [initialDoctor, loadDoctor]);
+
+  // Appliquer un preset issu de l'historique Colab/Hybride FibCPUGPU (sans jamais soumettre automatiquement : 0 CU strict)
+  useEffect(() => {
+    if (!colabPreset || !isFibCpuGpuColabPreset(colabPreset)) {
+      return;
+    }
+    setColabModalOpen(false);
+    setColabBudgetOverride(false);
+    if (colabPreset.n) {
+      setColabN(colabPreset.n);
+    }
+    const matchingTarget = colabPreset.targets?.find(
+      (t): t is "fibcpugpu:colab:cpu" | "fibcpugpu:colab:cuda" | "fibcpugpu:hybrid" =>
+        t === "fibcpugpu:colab:cpu" ||
+        t === "fibcpugpu:colab:cuda" ||
+        t === "fibcpugpu:hybrid",
+    );
+    const colab = colabPreset.fibcpugpu?.colab;
+    if (matchingTarget) {
+      setColabTarget(matchingTarget);
+    } else if (colab) {
+      if (colab.target === "hybrid") {
+        setColabTarget("fibcpugpu:hybrid");
+      } else if (colab.accelerator === "cpu") {
+        setColabTarget("fibcpugpu:colab:cpu");
+      } else {
+        setColabTarget("fibcpugpu:colab:cuda");
+      }
+    }
+    if (colab) {
+      if (colab.accelerator && colab.accelerator !== "cpu") {
+        setColabAccel(colab.accelerator);
+      }
+      if (colab.colab_gpu) {
+        setColabHybridGpu(colab.colab_gpu);
+      }
+      if (typeof colab.workers === "number" && Number.isFinite(colab.workers)) {
+        setColabWorkers(colab.workers);
+      }
+      if (
+        typeof colab.colab_cpu_workers === "number" &&
+        Number.isFinite(colab.colab_cpu_workers)
+      ) {
+        setColabCpuWorkers(colab.colab_cpu_workers);
+      }
+      setColabHighMem(Boolean(colab.high_mem));
+      setColabSession(colab.session ?? "");
+      setColabKeep(Boolean(colab.keep));
+      if (colab.remote_build !== undefined) {
+        setColabRemoteBuild(Boolean(colab.remote_build));
+      }
+      setColabAllowWanExport(Boolean(colab.allow_wan_export));
+      if (
+        typeof colab.max_cu === "number" &&
+        Number.isFinite(colab.max_cu) &&
+        colab.max_cu > 0
+      ) {
+        setColabMaxCu(String(colab.max_cu));
+      }
+      if (colab.hard_max_cu !== undefined) {
+        setColabHardMaxCu(Boolean(colab.hard_max_cu));
+      }
+    }
+    clearColabPreset();
+  }, [colabPreset, clearColabPreset]);
 
   const handleSubmitRangeOrStride = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -476,6 +557,8 @@ export function FibCpuGpuExpertView({
             colab_cpu_workers:
               cliTarget === "hybrid" ? colabCpuWorkers : undefined,
             high_mem: colabEffectiveHighMem || undefined,
+            session: colabSession.trim() || undefined,
+            keep: colabKeep || undefined,
             remote_build:
               !colabRemoteBuildDisabled && colabRemoteBuild ? true : undefined,
             allow_wan_export: colabAllowWanExport || undefined,
@@ -1471,6 +1554,23 @@ export function FibCpuGpuExpertView({
               onChange={(e) => setColabMaxCu(e.target.value)}
             />
           </div>
+
+          <div className="form-field">
+            <label htmlFor="fibcpugpu-colab-session" className="form-label">
+              Session Colab (--session)
+            </label>
+            <input
+              id="fibcpugpu-colab-session"
+              type="text"
+              className="input mono-num"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="optionnel"
+              value={colabSession}
+              onChange={(e) => setColabSession(e.target.value)}
+            />
+          </div>
         </div>
 
         <div className="row">
@@ -1489,6 +1589,15 @@ export function FibCpuGpuExpertView({
               onChange={(e) => setColabHighMem(e.target.checked)}
             />
             <span>--high-mem (0.26 CU/h sur CPU)</span>
+          </label>
+
+          <label className="check-pill">
+            <input
+              type="checkbox"
+              checked={colabKeep}
+              onChange={(e) => setColabKeep(e.target.checked)}
+            />
+            <span>--keep</span>
           </label>
 
           <label

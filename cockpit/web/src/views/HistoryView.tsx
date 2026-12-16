@@ -65,6 +65,9 @@ const ALL_TARGETS: readonly TargetID[] = [
   "fibgpu:colab:cpu-flint",
   "fibgpu:colab:cuda-ntt",
   "fibgpu:colab:cuda-cufft",
+  "fibcpugpu:colab:cpu",
+  "fibcpugpu:colab:cuda",
+  "fibcpugpu:hybrid",
 ];
 
 const ALL_STATUSES: readonly JobState[] = [
@@ -91,26 +94,56 @@ function formatTimestamp(iso: string | undefined): string {
   return trimmed;
 }
 
+function isColabTargetId(id: string): boolean {
+  return (
+    id.startsWith("fibgpu:colab:") ||
+    id.startsWith("fibcpugpu:colab:") ||
+    id === "fibcpugpu:hybrid"
+  );
+}
+
+function isFibCpuGpuColabTargetId(id: string): boolean {
+  return id.startsWith("fibcpugpu:colab:") || id === "fibcpugpu:hybrid";
+}
+
 function isColabRunRecord(job: JobRecord): boolean {
   if (job.total_cu_delta > 0) {
     return true;
   }
   if (
-    job.results.some(
-      (r) => r.target_id.startsWith("fibgpu:colab:") || r.cu_delta > 0,
-    )
+    job.results.some((r) => isColabTargetId(r.target_id) || r.cu_delta > 0)
   ) {
     return true;
   }
   if (job.request !== null && typeof job.request === "object") {
     const req = job.request as Partial<RunRequest>;
-    if (req.fibgpu?.colab !== undefined) {
+    if (req.fibgpu?.colab !== undefined || req.fibcpugpu?.colab !== undefined) {
       return true;
     }
     if (
       Array.isArray(req.targets) &&
-      req.targets.some((t) => String(t).startsWith("fibgpu:colab:"))
+      req.targets.some((t) => isColabTargetId(String(t)))
     ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isFibCpuGpuColabRunRecord(job: JobRecord): boolean {
+  if (job.results.some((r) => isFibCpuGpuColabTargetId(r.target_id))) {
+    return true;
+  }
+  if (job.request !== null && typeof job.request === "object") {
+    const req = job.request as Partial<RunRequest>;
+    const targets = Array.isArray(req.targets) ? req.targets.map(String) : [];
+    if (targets.some(isFibCpuGpuColabTargetId)) {
+      return true;
+    }
+    const hasFibGpuColab =
+      targets.some((t) => t.startsWith("fibgpu:colab:")) ||
+      job.results.some((r) => r.target_id.startsWith("fibgpu:colab:"));
+    if (req.fibcpugpu?.colab !== undefined && !hasFibGpuColab) {
       return true;
     }
   }
@@ -119,7 +152,7 @@ function isColabRunRecord(job: JobRecord): boolean {
 
 export function HistoryView() {
   const { announcePolite, announceAssertive } = useNavUi();
-  const { launchStudioPreset, replayInStudio, openColabReplayPreset } =
+  const { env, launchStudioPreset, replayInStudio, openColabReplayPreset } =
     useEnv();
 
   const [kind, setKind] = useState<HistoryKindFilter>("");
@@ -465,16 +498,29 @@ export function HistoryView() {
               job.request !== null &&
               typeof job.request === "object" &&
               (isColabRunRecord(job) ? (
-                <button
-                  type="button"
-                  className="btn btn--colab btn--sm"
-                  aria-label={`Ouvrir dans FibGPU Colab — ${job.id}`}
-                  onClick={() =>
-                    openColabReplayPreset(job.request as Partial<RunRequest>)
-                  }
-                >
-                  Ouvrir dans FibGPU Colab
-                </button>
+                isFibCpuGpuColabRunRecord(job) ? (
+                  <button
+                    type="button"
+                    className="btn btn--colab btn--sm"
+                    aria-label={`Ouvrir dans FibCPUGPU — ${job.id}`}
+                    onClick={() =>
+                      openColabReplayPreset(job.request as Partial<RunRequest>)
+                    }
+                  >
+                    Ouvrir dans FibCPUGPU
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn--colab btn--sm"
+                    aria-label={`Ouvrir dans FibGPU Colab — ${job.id}`}
+                    onClick={() =>
+                      openColabReplayPreset(job.request as Partial<RunRequest>)
+                    }
+                  >
+                    Ouvrir dans FibGPU Colab
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
@@ -603,6 +649,23 @@ export function HistoryView() {
     ],
     [],
   );
+
+  const emptyDuelTargets = useMemo<TargetID[]>(() => {
+    const base: TargetID[] = ["fibcpu:fast", "poly:rust"];
+    if (!env || env.targets.length === 0) {
+      return [...base, "fibcpugpu:cpu"];
+    }
+    const fibCpuGpuCpu = env.targets.find((t) => t.info.id === "fibcpugpu:cpu");
+    if (
+      fibCpuGpuCpu &&
+      fibCpuGpuCpu.info.available &&
+      fibCpuGpuCpu.state !== "unavailable" &&
+      fibCpuGpuCpu.state !== "missing"
+    ) {
+      return [...base, "fibcpugpu:cpu"];
+    }
+    return base;
+  }, [env]);
 
   return (
     <div className="stack">
@@ -831,7 +894,7 @@ export function HistoryView() {
                   launchStudioPreset({
                     mode: "single",
                     n: "100000000",
-                    targets: ["fibcpu:fast", "poly:rust"],
+                    targets: emptyDuelTargets,
                     format: "bin",
                   })
                 }

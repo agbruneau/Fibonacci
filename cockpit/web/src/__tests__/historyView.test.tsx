@@ -224,6 +224,9 @@ describe("Task 9 & 27: HistoryView (<search> debounce, from/to export, archived 
         "fibgpu:colab:cpu-flint",
         "fibgpu:colab:cuda-ntt",
         "fibgpu:colab:cuda-cufft",
+        "fibcpugpu:colab:cpu",
+        "fibcpugpu:colab:cuda",
+        "fibcpugpu:hybrid",
       ]),
     );
 
@@ -467,7 +470,8 @@ describe("Task 9 & 27: HistoryView (<search> debounce, from/to export, archived 
       const { activeView, studioPreset } = useCockpitState();
       return (
         <div data-testid="empty-preset-probe">
-          {activeView}|{studioPreset?.n ?? "none"}
+          {activeView}|{studioPreset?.n ?? "none"}|
+          {(studioPreset?.targets ?? []).join(",")}
         </div>
       );
     }
@@ -489,7 +493,7 @@ describe("Task 9 & 27: HistoryView (<search> debounce, from/to export, archived 
       screen.getByRole("button", { name: "Lancer un duel 100M" }),
     );
     expect(screen.getByTestId("empty-preset-probe").textContent).toBe(
-      "studio|100000000",
+      "studio|100000000|fibcpu:fast,poly:rust,fibcpugpu:cpu",
     );
   });
 
@@ -578,6 +582,138 @@ describe("Task 9 & 27: HistoryView (<search> debounce, from/to export, archived 
 
     expect(screen.getByTestId("replay-probe").textContent).toBe(
       "experts|fibgpu-colab|none|10000000000|L4",
+    );
+  });
+
+  it("fibcpugpu_colab_and_hybrid_runs_open_in_fibcpugpu_expert_tab", async () => {
+    const hybridJob: JobRecord = {
+      id: "0194-fibcpugpu-hybrid-4",
+      kind: "run",
+      state: "succeeded",
+      created_at: "2026-12-15T10:20:00Z",
+      request: {
+        mode: "single",
+        n: "50000000000",
+        targets: ["fibcpugpu:hybrid"],
+        format: "none",
+        fibcpugpu: {
+          colab: {
+            target: "hybrid",
+            colab_gpu: "T4",
+            colab_cpu_workers: 2,
+            session: "hyb-50b",
+            keep: true,
+            max_cu: 0.2,
+            confirmed_cu_optin: true,
+          },
+        },
+      },
+      results: [
+        {
+          target_id: "fibcpugpu:hybrid",
+          status: "succeeded",
+          exit_code: 0,
+          command_preview:
+            "fibcpugpu.exe calc --target hybrid --colab-gpu T4 50000000000",
+          compute_ms: 820.0,
+          verify_ms: 40.0,
+          wall_ms: 1500.0,
+          cu_delta: 0,
+        },
+      ],
+      total_cu_delta: 0,
+    };
+
+    const colabCudaJob: JobRecord = {
+      id: "0194-fibcpugpu-colab-5",
+      kind: "run",
+      state: "succeeded",
+      created_at: "2026-12-15T10:25:00Z",
+      request: {
+        mode: "single",
+        n: "10000000000",
+        targets: ["fibcpugpu:colab:cuda"],
+        format: "none",
+        fibcpugpu: {
+          colab: {
+            target: "colab",
+            accelerator: "L4",
+            confirmed_cu_optin: true,
+          },
+        },
+      },
+      results: [
+        {
+          target_id: "fibcpugpu:colab:cuda",
+          status: "succeeded",
+          exit_code: 0,
+          command_preview:
+            "fibcpugpu.exe calc --target colab --engine cuda --accelerator L4 10000000000",
+          compute_ms: 310.0,
+          verify_ms: 20.0,
+          wall_ms: 950.0,
+          cu_delta: 0.12,
+        },
+      ],
+      total_cu_delta: 0.12,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.startsWith("/api/v1/history")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [hybridJob, colabCudaJob, SAMPLE_JOBS[0]!],
+              total: 3,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(STORAGE), { status: 200 }),
+      );
+    });
+
+    function FibCpuGpuReplayProbe() {
+      const { activeView, expertTab, studioPreset, colabPreset } =
+        useCockpitState();
+      return (
+        <div data-testid="fibcpugpu-replay-probe">
+          {activeView}|{expertTab}|{studioPreset?.n ?? "none"}|
+          {colabPreset?.n ?? "none"}|
+          {colabPreset?.fibcpugpu?.colab?.target ?? "none"}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="history">
+        <FibCpuGpuReplayProbe />
+        <HistoryView />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("0194-fibcpugpu-hybrid-4")).toBeInTheDocument();
+      expect(screen.getByText("0194-fibcpugpu-colab-5")).toBeInTheDocument();
+    });
+
+    expect(
+      screen.getAllByRole("button", { name: /Rejouer dans le Studio/i }),
+    ).toHaveLength(1);
+    expect(
+      screen.queryByRole("button", { name: /Ouvrir dans FibGPU Colab/i }),
+    ).toBeNull();
+    const openFibCpuGpuBtns = screen.getAllByRole("button", {
+      name: /Ouvrir dans FibCPUGPU/i,
+    });
+    expect(openFibCpuGpuBtns).toHaveLength(2);
+
+    fireEvent.click(openFibCpuGpuBtns[0]!);
+    expect(screen.getByTestId("fibcpugpu-replay-probe").textContent).toBe(
+      "experts|fibcpugpu|none|50000000000|hybrid",
     );
   });
 });

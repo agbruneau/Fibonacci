@@ -73,6 +73,9 @@ func TestFileStoreRejectsSymlinkAndTraversal(t *testing.T) {
 	if _, err := fs.OpenInspectable(ScopeFibPolyContracts, "bench.ts"); !errors.Is(err, ErrInvalidFileID) {
 		t.Errorf("non-fibc poly contract file got %v, want ErrInvalidFileID", err)
 	}
+	if _, err := fs.OpenInspectable(ScopeFibCPUGPUContracts, "feature_map.md"); !errors.Is(err, ErrInvalidFileID) {
+		t.Errorf("non-fibc fibcpugpu contract file got %v, want ErrInvalidFileID", err)
+	}
 
 	// 3. Valid regular file in exports, profiles, reports, and read-only contracts.
 	exportContent := []byte("export-payload")
@@ -128,6 +131,7 @@ func TestFileStoreRejectsSymlinkAndTraversal(t *testing.T) {
 	foundExport := false
 	foundFib94 := false
 	foundOracle := false
+	foundFibCPUGPU94 := false
 	for _, item := range list {
 		if item.Scope == ScopeExports && item.FileID == "sample.fibc" && !item.ReadOnly {
 			foundExport = true
@@ -138,12 +142,15 @@ func TestFileStoreRejectsSymlinkAndTraversal(t *testing.T) {
 		if item.Scope == ScopeFibPolyContracts && item.FileID == "oracle.fibc" && item.ReadOnly {
 			foundOracle = true
 		}
+		if item.Scope == ScopeFibCPUGPUContracts && item.FileID == "fib_94.fibc" && item.ReadOnly {
+			foundFibCPUGPU94 = true
+		}
 		if !strings.HasSuffix(item.FileID, ".fibc") && !strings.HasSuffix(item.FileID, ".fibc.zst") {
 			t.Errorf("ListInspectable returned non-FIBC file: %+v", item)
 		}
 	}
-	if !foundExport || !foundFib94 || !foundOracle {
-		t.Errorf("ListInspectable missing expected files: export=%v fib94=%v oracle=%v (list=%+v)", foundExport, foundFib94, foundOracle, list)
+	if !foundExport || !foundFib94 || !foundOracle || !foundFibCPUGPU94 {
+		t.Errorf("ListInspectable missing expected files: export=%v fib94=%v oracle=%v fibcpugpu94=%v (list=%+v)", foundExport, foundFib94, foundOracle, foundFibCPUGPU94, list)
 	}
 
 	cf, err := fs.OpenInspectable(ScopeFibGPUContracts, "fib_94.fibc")
@@ -151,9 +158,18 @@ func TestFileStoreRejectsSymlinkAndTraversal(t *testing.T) {
 		t.Fatalf("OpenInspectable(fibgpu-contracts, fib_94.fibc): %v", err)
 	}
 	_ = cf.Close()
+	cf4, err := fs.OpenInspectable(ScopeFibCPUGPUContracts, "fib_94.fibc")
+	if err != nil {
+		t.Fatalf("OpenInspectable(fibcpugpu-contracts, fib_94.fibc): %v", err)
+	}
+	_ = cf4.Close()
 	resolvedPath, err := fs.ResolveInspectablePath(ScopeFibPolyContracts, "oracle.fibc")
 	if err != nil || !strings.HasSuffix(resolvedPath, "oracle.fibc") {
 		t.Fatalf("ResolveInspectablePath(oracle.fibc) = (%q, %v)", resolvedPath, err)
+	}
+	resolvedFibCPUGPU, err := fs.ResolveInspectablePath(ScopeFibCPUGPUContracts, "fib_94.fibc")
+	if err != nil || !strings.HasSuffix(resolvedFibCPUGPU, "fib_94.fibc") {
+		t.Fatalf("ResolveInspectablePath(fibcpugpu-contracts, fib_94.fibc) = (%q, %v)", resolvedFibCPUGPU, err)
 	}
 
 	// 5. Symlink pointing outside exports/ and inside reports/ must be rejected by Lstat + os.Root.

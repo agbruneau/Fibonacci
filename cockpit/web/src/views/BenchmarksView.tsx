@@ -29,6 +29,7 @@ import {
   formatCampaignLabels,
   formatCampaignLatexTable,
   formatCampaignMarkdownTable,
+  isColabOrHybridTarget,
 } from "../lib/academicExport";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import {
@@ -65,19 +66,43 @@ const PRESET_SCALES: Record<
   standard: {
     label: "Standard (1M, 10M)",
     scales: ["1000000", "10000000"],
+    targets: [
+      "fibcpu:fast",
+      "poly:rust",
+      "fibgpu:cpu-flint",
+      "fibgpu:cuda-ntt",
+      "fibcpugpu:cpu",
+      "fibcpugpu:cuda",
+    ],
   },
   high: {
     label: "Haute échelle (100M, 1B)",
     scales: ["100000000", "1000000000"],
+    targets: [
+      "fibcpu:fast",
+      "poly:rust",
+      "fibgpu:cpu-flint",
+      "fibgpu:cuda-ntt",
+      "fibcpugpu:cpu",
+      "fibcpugpu:cuda",
+    ],
   },
   extreme: {
     label: "Extrême (1B, 10B)",
     scales: ["1000000000", "10000000000"],
+    targets: [
+      "fibcpu:fast",
+      "poly:rust",
+      "fibgpu:cpu-flint",
+      "fibgpu:cuda-ntt",
+      "fibcpugpu:cpu",
+      "fibcpugpu:cuda",
+    ],
   },
   ultra: {
     label: "Ultra (50B, 100B)",
     scales: ["50000000000", "100000000000"],
-    targets: ["fibcpugpu:cuda"],
+    targets: ["fibcpugpu:cuda", "fibcpu:fast"],
   },
 };
 
@@ -102,6 +127,8 @@ const COLAB_BENCH_TARGETS: readonly TargetID[] = [
   "fibgpu:colab:cpu-flint",
   "fibgpu:colab:cuda-ntt",
   "fibgpu:colab:cuda-cufft",
+  "fibcpugpu:colab:cpu",
+  "fibcpugpu:colab:cuda",
 ];
 
 const COLAB_ACCELERATORS: readonly ColabAccelerator[] = [
@@ -135,7 +162,7 @@ function matchesHardwareFilter(
   cuDelta: number,
   hwFilter: HardwareFilter,
 ): boolean {
-  const isColab = targetId.startsWith("fibgpu:colab:") || cuDelta > 0;
+  const isColab = isColabOrHybridTarget(targetId) || cuDelta > 0;
   if (hwFilter === "local") return !isColab;
   if (hwFilter === "colab") return isColab;
   return true;
@@ -200,6 +227,10 @@ export function BenchmarksView({
     "fibgpu:cpu-flint",
     "fibgpu:cuda-ntt",
   ]);
+  const [fibcpugpuThreads, setFibcpugpuThreads] = useState("");
+  const [fibcpugpuSpill, setFibcpugpuSpill] = useState<"auto" | "off" | "on">(
+    "auto",
+  );
 
   // Options Colab (visibles et soumises uniquement si colabEnabled === true et cible Colab cochée)
   const [colabAccelerator, setColabAccelerator] =
@@ -312,7 +343,7 @@ export function BenchmarksView({
   // Nettoyer toute cible Colab sélectionnée si Colab repasse à OFF (SEC-CU-01)
   useEffect(() => {
     if (!colabEnabled) {
-      setTargets((prev) => prev.filter((t) => !t.startsWith("fibgpu:colab:")));
+      setTargets((prev) => prev.filter((t) => !isColabOrHybridTarget(t)));
       setConfirmModalOpen(false);
     }
   }, [colabEnabled]);
@@ -333,13 +364,28 @@ export function BenchmarksView({
   }, [announcePolite, jobStream.job, loadCampaigns, refreshJobs]);
 
   const hasColabTargets = useMemo(
+    () => colabEnabled && targets.some((t) => isColabOrHybridTarget(t)),
+    [colabEnabled, targets],
+  );
+  const hasFibGpuColabTargets = useMemo(
     () => colabEnabled && targets.some((t) => t.startsWith("fibgpu:colab:")),
     [colabEnabled, targets],
   );
+  const hasFibCpuGpuColabTargets = useMemo(
+    () =>
+      colabEnabled && targets.some((t) => t.startsWith("fibcpugpu:colab:")),
+    [colabEnabled, targets],
+  );
+  const hasFibCpuGpuTarget = useMemo(
+    () => targets.some((t) => t.startsWith("fibcpugpu:")),
+    [targets],
+  );
   const hasColabFlint = targets.includes("fibgpu:colab:cpu-flint");
   const hasColabCuFft = targets.includes("fibgpu:colab:cuda-cufft");
+  const hasColabFibCpuGpuCpu = targets.includes("fibcpugpu:colab:cpu");
   const highMemDisabled =
-    colabAccelerator === "cpu" || colabAccelerator === "L4";
+    colabAccelerator === "L4" ||
+    (colabAccelerator === "cpu" && !hasFibCpuGpuColabTargets);
 
   const activeCampaign = campaigns[selectedIdx] ?? null;
   const compareCampaign =
@@ -475,7 +521,7 @@ export function BenchmarksView({
         header: "Cible / Matériel",
         cellClassName: "mono-num",
         render: (row) =>
-          `${row.target_id}${row.cu_delta === 0 ? " (Local)" : " (Colab)"}`,
+          `${row.target_id}${row.cu_delta === 0 && !isColabOrHybridTarget(row.target_id) ? " (Local)" : " (Colab)"}`,
       },
       {
         key: "compute",
@@ -565,14 +611,16 @@ export function BenchmarksView({
       ...(overrideWarnings ? { override_warnings: true } : {}),
     };
 
-    if (hasColabTargets) {
+    if (hasFibGpuColabTargets) {
       req.fibgpu = {
         ...(hasColabCuFft && colabAllowSlowFp64
           ? { allow_slow_fp64: true }
           : {}),
         colab: {
           accelerator: colabAccelerator,
-          ...(colabHighMem && !highMemDisabled ? { high_mem: true } : {}),
+          ...(colabHighMem && !highMemDisabled && colabAccelerator !== "cpu"
+            ? { high_mem: true }
+            : {}),
           ...(colabRemoteBuild && !hasColabFlint ? { remote_build: true } : {}),
           ...(colabKeep ? { keep: true } : {}),
           ...(colabSession.trim() ? { session: colabSession.trim() } : {}),
@@ -581,6 +629,45 @@ export function BenchmarksView({
             ? { budget_override_confirmed: true }
             : {}),
         },
+      };
+    }
+
+    const parsedCpuGpuThreads = Number(fibcpugpuThreads.trim());
+    const hasCustomCpuGpuThreads =
+      fibcpugpuThreads.trim() !== "" &&
+      Number.isInteger(parsedCpuGpuThreads) &&
+      parsedCpuGpuThreads > 0;
+    const hasCustomCpuGpuSpill = fibcpugpuSpill !== "auto";
+
+    if (
+      hasFibCpuGpuTarget &&
+      (hasCustomCpuGpuThreads ||
+        hasCustomCpuGpuSpill ||
+        hasFibCpuGpuColabTargets)
+    ) {
+      req.fibcpugpu = {
+        ...(hasCustomCpuGpuThreads ? { threads: parsedCpuGpuThreads } : {}),
+        ...(hasCustomCpuGpuSpill ? { spill: fibcpugpuSpill } : {}),
+        ...(hasFibCpuGpuColabTargets
+          ? {
+              colab: {
+                target: "colab",
+                accelerator: colabAccelerator,
+                ...(colabHighMem && !highMemDisabled ? { high_mem: true } : {}),
+                ...(colabSession.trim()
+                  ? { session: colabSession.trim() }
+                  : {}),
+                ...(colabKeep ? { keep: true } : {}),
+                ...(colabRemoteBuild && !hasColabFibCpuGpuCpu
+                  ? { remote_build: true }
+                  : {}),
+                confirmed_cu_optin: confirmedCuOptIn,
+                ...(budgetOverrideConfirmed
+                  ? { budget_override_confirmed: true }
+                  : {}),
+              },
+            }
+          : {}),
       };
     }
 
@@ -833,6 +920,52 @@ export function BenchmarksView({
           </div>
         </fieldset>
 
+        {hasFibCpuGpuTarget && (
+          <fieldset className="form-fieldset">
+            <legend className="form-legend">Options FibCPUGPU</legend>
+            <div className="row">
+              <div className="form-field">
+                <label
+                  htmlFor="bench-fibcpugpu-threads"
+                  className="form-label"
+                >
+                  FibCPUGPU threads
+                </label>
+                <input
+                  id="bench-fibcpugpu-threads"
+                  type="number"
+                  min={1}
+                  size={6}
+                  placeholder="Auto"
+                  className="input mono-num"
+                  value={fibcpugpuThreads}
+                  onChange={(e) => setFibcpugpuThreads(e.target.value)}
+                />
+              </div>
+              <div className="form-field">
+                <label
+                  htmlFor="bench-fibcpugpu-spill"
+                  className="form-label"
+                >
+                  FibCPUGPU spill
+                </label>
+                <select
+                  id="bench-fibcpugpu-spill"
+                  className="select"
+                  value={fibcpugpuSpill}
+                  onChange={(e) =>
+                    setFibcpugpuSpill(e.target.value as "auto" | "off" | "on")
+                  }
+                >
+                  <option value="auto">auto</option>
+                  <option value="off">off</option>
+                  <option value="on">on (O_DIRECT)</option>
+                </select>
+              </div>
+            </div>
+          </fieldset>
+        )}
+
         {colabEnabled && (
           <fieldset className="form-fieldset card--colab">
             <legend className="form-legend text-colab">
@@ -848,6 +981,11 @@ export function BenchmarksView({
                     onChange={() => toggleTarget(tid)}
                   />
                   <span className="mono-num">{tid}</span>
+                  {TARGET_SHORT_LABELS[tid] && (
+                    <span className="target-sublabel">
+                      {TARGET_SHORT_LABELS[tid]}
+                    </span>
+                  )}
                 </label>
               ))}
             </div>
@@ -914,7 +1052,7 @@ export function BenchmarksView({
                     <input
                       type="checkbox"
                       checked={colabRemoteBuild}
-                      disabled={hasColabFlint}
+                      disabled={hasColabFlint || hasColabFibCpuGpuCpu}
                       onChange={(e) => setColabRemoteBuild(e.target.checked)}
                     />
                     <span>--remote-build</span>

@@ -829,3 +829,31 @@ func TestFibCPUGPUColabAndHybridPreflightRules(t *testing.T) {
 		t.Fatalf("hybrid benchmark expected 422 rejection, got %+v", hyBench)
 	}
 }
+
+func TestEstimateFibCPURAMBytesADR0017HybridCurve(t *testing.T) {
+	const gib = float64(1 << 30)
+
+	ram10B := preflight.EstimateFibCPURAMBytes(10_000_000_000)
+	ram50B := preflight.EstimateFibCPURAMBytes(50_000_000_000)
+	ram100B := preflight.EstimateFibCPURAMBytes(100_000_000_000)
+
+	gib10B := float64(ram10B) / gib
+	gib50B := float64(ram50B) / gib
+	gib100B := float64(ram100B) / gib
+
+	// 10B knee: ~11.31 GiB (14 * S backward compatible).
+	if gib10B < 11.20 || gib10B > 11.45 {
+		t.Fatalf("EstimateFibCPURAMBytes(10B) = %.3f GiB (%d B), want ~11.31 GiB", gib10B, ram10B)
+	}
+	// 50B: marginal slope 3.9 above 10B knee (~23.9 GiB, expected 22..27 GiB).
+	if gib50B < 22.0 || gib50B > 27.0 {
+		t.Fatalf("EstimateFibCPURAMBytes(50B) = %.3f GiB (%d B), want in [22, 27] GiB", gib50B, ram50B)
+	}
+	// 100B: ADR-0017 Direct peak (~39.7 GiB, expected 36..42 GiB).
+	if gib100B < 36.0 || gib100B > 42.0 {
+		t.Fatalf("EstimateFibCPURAMBytes(100B) = %.3f GiB (%d B), want in [36, 42] GiB", gib100B, ram100B)
+	}
+	if !(ram10B < ram50B && ram50B < ram100B) {
+		t.Fatalf("EstimateFibCPURAMBytes not strictly monotonic: 10B=%d 50B=%d 100B=%d", ram10B, ram50B, ram100B)
+	}
+}

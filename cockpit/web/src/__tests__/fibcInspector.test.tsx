@@ -474,4 +474,204 @@ describe("Task 16: FibcInspectorView (multi-frame, uint64 primes, sci slider, pa
       }),
     );
   });
+
+  it("fibc_inspector_supports_fibcpugpu_contracts_and_fibcpugpu_verifier_cli", async () => {
+    const handlersByUrl = new Map<string, SseHandlers>();
+    const mockConnect = vi.fn((url: string, handlers: SseHandlers) => {
+      handlersByUrl.set(url, handlers);
+      return { close: vi.fn() };
+    });
+
+    const singleFrame94: FibcInspectResponse = {
+      compressed_zst: false,
+      multi_frame: false,
+      total_frames: 1,
+      stream_sha256: "a".repeat(64),
+      page: 1,
+      page_size: 200,
+      frames: [
+        {
+          n: "94",
+          bitlen: "65",
+          num_limbs: "2",
+          byte_count: "40",
+          sha256: "b".repeat(64),
+          low64: "0x1111111111111111",
+          top_limbs: ["0x0000000000000001", "0x1111111111111111"],
+          sci: "1.974027e+19",
+          binet_ok: true,
+          binet_bounds: { min_bitlen: "64", max_bitlen: "66" },
+          residues: EIGHT_LARGE_PRIMES.map((p) => ({
+            prime: p,
+            actual: "94",
+            expected: "94",
+            ok: true,
+          })),
+        },
+      ],
+    };
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/fibc/files") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                files: [
+                  {
+                    id: "fib_94.fibc",
+                    name: "fib_94.fibc",
+                    source: "fibcpugpu_contracts",
+                    size_bytes: "40",
+                    compressed_zst: false,
+                  },
+                ],
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/storage") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ total_bytes: "0", quota_bytes: "100", buckets: [] }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url === "/api/v1/fibc/inspect") {
+          return Promise.resolve(
+            new Response(JSON.stringify(singleFrame94), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/fibc/verify") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "verify_fibcpugpu_1",
+                stream_url: "/api/v1/jobs/verify_fibcpugpu_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    const { container } = render(
+      <CockpitProvider>
+        <FibcInspectorView connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    expect(container.querySelectorAll("h1")).toHaveLength(0);
+    expect(container.querySelectorAll("h2")).toHaveLength(1);
+
+    const fileSelect = screen.getByLabelText(
+      /Ou choisir un fichier confiné/i,
+    ) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(
+        Array.from(fileSelect.options).some(
+          (opt) =>
+            opt.value === "fibcpugpu_contracts:fib_94.fibc" &&
+            opt.textContent?.includes("FibCPUGPU/contracts"),
+        ),
+      ).toBe(true);
+    });
+
+    fireEvent.change(fileSelect, {
+      target: { value: "fibcpugpu_contracts:fib_94.fibc" },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("65 bits / 2 limbs")).toBeInTheDocument();
+      expect(screen.getByText("FIBC v1 valide")).toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/fibc/inspect",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"source":"fibcpugpu_contracts"'),
+      }),
+    );
+
+    const verifierSelect = screen.getByLabelText(
+      "Vérificateur CLI FIBC",
+    ) as HTMLSelectElement;
+    expect(verifierSelect.value).toBe("fibgpu");
+    expect(
+      screen.getByRole("button", { name: "Lancer fibgpu verify --json" }),
+    ).toBeInTheDocument();
+
+    fireEvent.change(verifierSelect, { target: { value: "fibcpugpu" } });
+    const verifyBtn = screen.getByRole("button", {
+      name: "Lancer fibcpugpu verify --json",
+    });
+    fireEvent.click(verifyBtn);
+
+    await waitFor(() => {
+      const verifyCall = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === "/api/v1/fibc/verify",
+      );
+      expect(verifyCall).toBeDefined();
+      const body = JSON.parse(String(verifyCall![1]?.body));
+      expect(body).toEqual({
+        file_id: "fib_94.fibc",
+        source: "fibcpugpu_contracts",
+        parity: false,
+        verifier: "fibcpugpu",
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        handlersByUrl.has("/api/v1/jobs/verify_fibcpugpu_1/events"),
+      ).toBe(true);
+    });
+
+    const out: FibcVerifyOutput = {
+      schema_version: 1,
+      file: "fib_94.fibc",
+      n: "94",
+      bitlen: "65",
+      num_limbs: "2",
+      sha256: "b".repeat(64),
+      sci: "1.974027e+19",
+      verified: true,
+      challenge_primes_count: 8,
+      fibcpu_cross_check: null,
+      parity_ok: null,
+      verify_ms: 2.3,
+      verifier: "fibcpugpu",
+      format: "FIBC-v1",
+      frame_count: 1,
+      command_preview: "fibcpugpu verify --json fib_94.fibc",
+    };
+
+    act(() => {
+      const h = handlersByUrl.get("/api/v1/jobs/verify_fibcpugpu_1/events")!;
+      h.onEvent?.("expert.completed", {
+        job_id: "verify_fibcpugpu_1",
+        kind: "fibc_verify",
+        status: "succeeded",
+        payload: out,
+      });
+      h.onEvent?.("job.completed", {
+        job_id: "verify_fibcpugpu_1",
+        state: "succeeded",
+        finished_at: "2026-12-15T12:00:00Z",
+        total_cu_delta: 0,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Vérification CLI réussie/i)).toBeInTheDocument();
+      expect(screen.getByText("FIBC-v1 (1 trame(s))")).toBeInTheDocument();
+      expect(screen.getByText("2.3 ms")).toBeInTheDocument();
+    });
+  });
 });

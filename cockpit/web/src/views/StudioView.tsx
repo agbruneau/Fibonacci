@@ -11,6 +11,7 @@ import { useEnv } from "../hooks/useEnv";
 import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
 import { useNavUi } from "../hooks/useNavUi";
+import { isColabOrHybridTarget } from "../lib/academicExport";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import { estimateFibcBytes, formatBytesIEC } from "../lib/format";
 import {
@@ -43,6 +44,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
   } = useNavUi();
   const {
     env,
+    colabEnabled,
     refreshEnv,
     studioPreset,
     clearStudioPreset,
@@ -154,7 +156,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
       const presetMode = studioPreset.mode ?? "single";
       const presetN = (studioPreset.n ?? "").trim();
       const presetTargets = (studioPreset.targets ?? []).filter(
-        (id) => !id.startsWith("fibgpu:colab:"),
+        (id) => !isColabOrHybridTarget(id),
       );
       const nCheck = presetMode === "single" ? validateUint64(presetN) : null;
       if (
@@ -217,6 +219,16 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     announcePolite,
     announceAssertive,
   ]);
+
+  // Purger toute cible Colab ou hybride lors de la désactivation Colab (SEC-CU-01)
+  useEffect(() => {
+    if (!colabEnabled) {
+      setSelectedTargets((prev) => {
+        const next = prev.filter((id) => !isColabOrHybridTarget(id));
+        return next.length === prev.length ? prev : next;
+      });
+    }
+  }, [colabEnabled]);
 
   // K02 : en mode liste, retirer automatiquement fibgpu:cuda-cufft
   useEffect(() => {
@@ -572,6 +584,7 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
             estFibcLocal={estFibcLocal}
             selectedTargets={selectedTargets}
             onToggleTarget={toggleTarget}
+            onSelectTargets={setSelectedTargets}
             format={format}
             onFormatChange={setFormat}
             precision={precision}

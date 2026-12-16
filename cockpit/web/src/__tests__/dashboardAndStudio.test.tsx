@@ -50,7 +50,7 @@ function makeEnvSnapshot(
         max_single_n:
           id === "poly:py"
             ? "10000000"
-            : id === "fibcpugpu:cuda"
+            : id === "fibcpugpu:cuda" || id === "fibcpu:fast"
               ? "100000000000"
               : "10000000000",
         supports_list: id !== "fibgpu:cuda-cufft",
@@ -320,8 +320,157 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
 
     fireEvent.click(screen.getByRole("button", { name: /Duel 1B CPU vs GPU/i }));
     expect(screen.getByTestId("shortcut-probe").textContent).toBe(
-      "studio|fibcpu:fast,poly:rust,fibgpu:cpu-flint",
+      "studio|fibcpu:fast,poly:rust,fibgpu:cpu-flint,fibcpugpu:cpu,fibcpugpu:cuda",
     );
+  });
+
+  it("dashboard_hides_colab_and_hybrid_targets_and_express_fallback_includes_fibcpugpu_cpu", () => {
+    const base = makeEnvSnapshot(THIRTEEN_LOCAL_TARGETS, []);
+    const envWithColab: EnvSnapshot = {
+      ...base,
+      targets: [
+        ...base.targets,
+        {
+          info: {
+            id: "fibcpugpu:colab:cpu",
+            approach: "FibCPUGPU",
+            available: true,
+            max_single_n: "100000000000",
+            supports_list: false,
+            supports_sci: true,
+            supports_raw_fibc_stdout: false,
+          },
+          state: "ready",
+        },
+        {
+          info: {
+            id: "fibcpugpu:colab:cuda",
+            approach: "FibCPUGPU",
+            available: true,
+            max_single_n: "100000000000",
+            supports_list: false,
+            supports_sci: true,
+            supports_raw_fibc_stdout: false,
+          },
+          state: "ready",
+        },
+        {
+          info: {
+            id: "fibcpugpu:hybrid",
+            approach: "FibCPUGPU",
+            available: true,
+            max_single_n: "100000000000",
+            supports_list: false,
+            supports_sci: true,
+            supports_raw_fibc_stdout: false,
+          },
+          state: "ready",
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url === "/api/v1/env") {
+        return Promise.resolve(
+          new Response(JSON.stringify(envWithColab), { status: 200 }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ records: [], jobs: [] }), { status: 200 }),
+      );
+    });
+
+    function PresetProbe() {
+      const { studioPreset } = useCockpitState();
+      return (
+        <div data-testid="express-probe">
+          {(studioPreset?.targets ?? []).join(",")}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialEnv={envWithColab}>
+        <PresetProbe />
+        <DashboardView enableTelemetry={false} />
+      </CockpitProvider>,
+    );
+
+    // Colab & hybrid targets must never appear in the local matrix
+    expect(screen.queryByText("fibcpugpu:colab:cpu")).toBeNull();
+    expect(screen.queryByText("fibcpugpu:colab:cuda")).toBeNull();
+    expect(screen.queryByText("fibcpugpu:hybrid")).toBeNull();
+    expect(screen.getByText("fibcpugpu:cpu")).toBeInTheDocument();
+
+    // All targets stale -> readyLocalIds is empty -> expressLocalTargets fallback includes fibcpugpu:cpu
+    fireEvent.click(
+      screen.getByRole("button", { name: /Polyglotte express/i }),
+    );
+    expect(screen.getByTestId("express-probe").textContent).toBe(
+      "fibcpu:fast,poly:rust,poly:go,fibcpugpu:cpu",
+    );
+  });
+
+  it("studio_select_four_approaches_picks_available_targets_with_fallbacks_and_purges_colab_when_off", () => {
+    // 1. All 13 ready -> prefers fast, rust, cuda-ntt, fibcpugpu:cuda
+    const { unmount } = render(
+      <CockpitProvider initialEnv={makeEnvSnapshot()}>
+        <StudioView
+          initialRequest={{
+            mode: "single",
+            n: "1000",
+            targets: ["fibcpu:fast", "fibcpugpu:colab:cuda", "fibcpugpu:hybrid"],
+            format: "bin",
+          }}
+        />
+      </CockpitProvider>,
+    );
+
+    // Colab & hybrid targets purged immediately when colabEnabled === false
+    expect(screen.getByText("Sélection des cibles (1)")).toBeInTheDocument();
+
+    const fourBtn = screen.getByRole("button", {
+      name: "Sélectionner 4 approches",
+    });
+    expect(fourBtn).toHaveAttribute("type", "button");
+    fireEvent.click(fourBtn);
+
+    expect(screen.getByText("Sélection des cibles (4)")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "fibcpu:fast" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "poly:rust" })).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibgpu:cuda-ntt" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibcpugpu:cuda" }),
+    ).toBeChecked();
+    unmount();
+
+    // 2. Fallbacks when rust, cuda-ntt and fibcpugpu:cuda are unavailable
+    render(
+      <CockpitProvider
+        initialEnv={makeEnvSnapshot(
+          [],
+          ["poly:rust", "fibgpu:cuda-ntt", "fibcpugpu:cuda"],
+        )}
+      >
+        <StudioView />
+      </CockpitProvider>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sélectionner 4 approches" }),
+    );
+    expect(screen.getByText("Sélection des cibles (4)")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "fibcpu:fast" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "poly:go" })).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibgpu:cpu-flint" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibcpugpu:cpu" }),
+    ).toBeChecked();
   });
 
   it("studio_preflight_blocks_cufft_in_list_and_requires_override_for_poly_py_1b", () => {

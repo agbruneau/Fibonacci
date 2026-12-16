@@ -82,6 +82,7 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
     await expect(page.getByText("poly:rust")).toBeVisible();
     await expect(page.getByText("fibgpu:cpu-flint")).toBeVisible();
     await expect(page.getByText("fibgpu:cuda-ntt")).toBeVisible();
+    await expect(page.getByText("fibcpugpu:cpu")).toBeVisible();
 
     // Bascule thème high-contrast (libellé fixe "Haut contraste" + aria-pressed)
     const themeBtn = page.getByRole("button", { name: "Haut contraste" });
@@ -174,5 +175,11 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
     await select.selectOption("fibpoly_contracts:oracle.fibc");
     await expect(page.getByText(/Page 1\/11/i)).toBeVisible();
     await expect(page.getByText(/2 001 trames/i)).toBeVisible();
+
+    // 3. Inspecter fib_94.fibc depuis FibCPUGPU/contracts (n=94, bitlen=65, 8/8 résidus OK)
+    await select.selectOption("fibcpugpu_contracts:fib_94.fibc");
+    await expect(page.getByText("65 bits / 2 limbs")).toBeVisible();
+    await expect(page.getByText("FIBC v1 valide")).toBeVisible();
+    await expect(page.locator("tbody tr")).toHaveCount(8);
   });
 });

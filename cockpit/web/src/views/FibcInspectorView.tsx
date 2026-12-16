@@ -27,6 +27,13 @@ import type {
 
 const DEFAULT_PAGE_SIZE = 200;
 
+const FIBC_SOURCE_LABELS: Readonly<Record<FibcFileEntry["source"], string>> = {
+  exports: "exports/",
+  fibgpu_contracts: "FibGPU/contracts",
+  fibpoly_contracts: "FibPolyglotte/contracts",
+  fibcpugpu_contracts: "FibCPUGPU/contracts",
+};
+
 const RESIDUE_COLUMNS: readonly DataTableColumn<FibcResidue>[] = [
   {
     key: "prime",
@@ -89,6 +96,7 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
   const [liveSci, setLiveSci] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [verifier, setVerifier] = useState<"fibgpu" | "fibcpugpu">("fibgpu");
   const [verifying, setVerifying] = useState(false);
   const [verifyJobId, setVerifyJobId] = useState<string | null>(null);
   const [verifyOutput, setVerifyOutput] = useState<FibcVerifyOutput | null>(
@@ -322,19 +330,20 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
         file_id: selectedEntry.id,
         source: selectedEntry.source,
         parity,
+        verifier,
       });
       setVerifyJobId(accepted.job_id);
       setActiveJobId(accepted.job_id);
       announcePolite(
         parity
-          ? "Vérification fibgpu verify --parity lancée."
-          : "Vérification fibgpu verify lancée.",
+          ? `Vérification ${verifier} verify --parity lancée.`
+          : `Vérification ${verifier} verify lancée.`,
       );
     } catch (err) {
       const mapped = toViewError(
         err,
         "ERR_VERIFY_FAILED",
-        "Erreur lors du lancement de fibgpu verify",
+        `Erreur lors du lancement de ${verifier} verify`,
       );
       setError(mapped);
       announceAssertive(mapped.message);
@@ -351,14 +360,15 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
       ) {
         const out = completedJob.extra_result as FibcVerifyOutput;
         setVerifyOutput(out);
+        const verifierName = out.verifier ?? verifier;
         announcePolite(
           out.verified
-            ? "Vérification fibgpu verify réussie."
-            : "Échec de vérification fibgpu verify.",
+            ? `Vérification ${verifierName} verify réussie.`
+            : `Échec de vérification ${verifierName} verify.`,
         );
       }
     },
-    [announcePolite],
+    [announcePolite, verifier],
   );
 
   const handleConfirmPurgeExports = async () => {
@@ -490,9 +500,10 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
               <option value="">-- Sélectionner un fichier --</option>
               {files.map((f) => {
                 const key = `${f.source}:${f.id}`;
+                const sourceLabel = FIBC_SOURCE_LABELS[f.source] ?? f.source;
                 return (
                   <option key={key} value={key}>
-                    [{f.source}] {f.name} ({formatBytesIEC(f.size_bytes)})
+                    [{sourceLabel}] {f.name} ({formatBytesIEC(f.size_bytes)})
                   </option>
                 );
               })}
@@ -773,7 +784,33 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
                 </div>
 
                 <div className="card">
-                  <h3 className="card-title">Vérification CLI fibgpu verify</h3>
+                  <h3 className="card-title">
+                    Vérification CLI ({verifier} verify)
+                  </h3>
+                  <div className="row">
+                    <div className="form-field">
+                      <label
+                        htmlFor="fibc-verifier-select"
+                        className="form-label"
+                      >
+                        Vérificateur CLI FIBC
+                      </label>
+                      <select
+                        id="fibc-verifier-select"
+                        aria-label="Vérificateur CLI FIBC"
+                        className="select mono-num"
+                        value={verifier}
+                        onChange={(e) =>
+                          setVerifier(
+                            e.target.value as "fibgpu" | "fibcpugpu",
+                          )
+                        }
+                      >
+                        <option value="fibgpu">fibgpu (FibGPU)</option>
+                        <option value="fibcpugpu">fibcpugpu (FibCPUGPU)</option>
+                      </select>
+                    </div>
+                  </div>
                   <div className="row">
                     <button
                       type="button"
@@ -783,7 +820,9 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
                         void handleVerify(false);
                       }}
                     >
-                      Lancer fibgpu verify --json
+                      {verifier === "fibcpugpu"
+                        ? "Lancer fibcpugpu verify --json"
+                        : "Lancer fibgpu verify --json"}
                     </button>
                     <button
                       type="button"
@@ -813,7 +852,7 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
                       </span>
                       <ActiveJobBar
                         jobId={verifyJobId}
-                        title="Suivi fibgpu verify"
+                        title={`Suivi ${verifier} verify`}
                         onJobCompleted={handleVerifyCompleted}
                         connectFn={connectFn}
                       />
@@ -840,6 +879,25 @@ export function FibcInspectorView({ connectFn }: FibcInspectorViewProps = {}) {
                         </span>
                       </div>
                       <div className="kpi-grid mono-num text-xs">
+                        {verifyOutput.verifier && (
+                          <div className="kpi-tile">
+                            <span className="kpi-label">Vérificateur</span>
+                            <span className="kpi-value">
+                              {verifyOutput.verifier}
+                            </span>
+                          </div>
+                        )}
+                        {verifyOutput.format && (
+                          <div className="kpi-tile">
+                            <span className="kpi-label">Format</span>
+                            <span className="kpi-value">
+                              {verifyOutput.format}
+                              {verifyOutput.frame_count !== undefined
+                                ? ` (${verifyOutput.frame_count} trame(s))`
+                                : ""}
+                            </span>
+                          </div>
+                        )}
                         <div className="kpi-tile">
                           <span className="kpi-label">Oracle premiers</span>
                           <span className="kpi-value">

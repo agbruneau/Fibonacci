@@ -284,24 +284,29 @@ func (s *Server) handlePostBuilds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	specs := make([]struct {
+	targetBuilds := make([]struct {
 		target runner.TargetID
-		spec   proc.CommandSpec
+		specs  []proc.CommandSpec
 	}, 0, len(req.Targets))
 	for _, target := range req.Targets {
 		if config.IsColabTarget(target) {
 			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, fmt.Sprintf("impossible de compiler localement la cible distante %q", target))
 			return
 		}
-		spec, err := s.deps.Discovery.BuildCommandSpec(target)
+		stepSpecs, err := s.deps.Discovery.BuildCommandSpecs(target)
 		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, err.Error())
 			return
 		}
-		specs = append(specs, struct {
+		targetBuilds = append(targetBuilds, struct {
 			target runner.TargetID
-			spec   proc.CommandSpec
-		}{target: target, spec: spec})
+			specs  []proc.CommandSpec
+		}{target: target, specs: stepSpecs})
+	}
+
+	runBuildStep := s.deps.BuildRunner
+	if runBuildStep == nil {
+		runBuildStep = proc.RunStreamed
 	}
 
 	jobID := store.NewUUIDv7()
@@ -313,9 +318,13 @@ func (s *Server) handlePostBuilds(w http.ResponseWriter, r *http.Request) {
 			Request:       req,
 		},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
-			results := make([]config.TargetExecutionResult, 0, len(specs))
-			for _, item := range specs {
-				preview := proc.RedactSecrets(strings.Join(append([]string{item.spec.Bin}, item.spec.Args...), " "))
+			results := make([]config.TargetExecutionResult, 0, len(targetBuilds))
+			for _, item := range targetBuilds {
+				stepPreviews := make([]string, 0, len(item.specs))
+				for _, sp := range item.specs {
+					stepPreviews = append(stepPreviews, proc.RedactSecrets(strings.Join(append([]string{sp.Bin}, sp.Args...), " ")))
+				}
+				preview := strings.Join(stepPreviews, " ; ")
 				h.Sink.Publish(h.ID, "target.started", map[string]any{
 					"job_id":          h.ID,
 					"target_id":       item.target,
@@ -338,27 +347,36 @@ func (s *Server) handlePostBuilds(w http.ResponseWriter, r *http.Request) {
 						return cpErr
 					}
 				}
-				execRes, runErr := proc.RunStreamed(ctx, item.spec, emitLog("stdout"), emitLog("stderr"))
 				res := config.TargetExecutionResult{
 					TargetID:       item.target,
 					Status:         "succeeded",
-					ExitCode:       execRes.ExitCode,
 					CommandPreview: preview,
-					WallMS:         float64(execRes.Duration.Microseconds()) / 1000.0,
 					CUDelta:        0,
 				}
-				if runErr != nil {
-					res.Status = "failed"
-					res.ErrorCode = config.ErrRuntimeIO
-					res.ErrorMessage = runErr.Error()
-					if execRes.Canceled {
-						res.Status = "canceled"
-						res.ErrorCode = config.ErrCanceled
-					} else if execRes.TimedOut {
-						res.Status = "timed_out"
-						res.ErrorCode = config.ErrTimeout
+				var totalWallMS float64
+				for _, stepSpec := range item.specs {
+					execRes, runErr := runBuildStep(ctx, stepSpec, emitLog("stdout"), emitLog("stderr"))
+					totalWallMS += float64(execRes.Duration.Microseconds()) / 1000.0
+					res.ExitCode = execRes.ExitCode
+					if runErr != nil || execRes.ExitCode != 0 || execRes.Canceled || execRes.TimedOut {
+						res.Status = "failed"
+						res.ErrorCode = config.ErrRuntimeIO
+						if runErr != nil {
+							res.ErrorMessage = runErr.Error()
+						} else {
+							res.ErrorMessage = fmt.Sprintf("build step %q exited with code %d", stepSpec.Bin, execRes.ExitCode)
+						}
+						if execRes.Canceled {
+							res.Status = "canceled"
+							res.ErrorCode = config.ErrCanceled
+						} else if execRes.TimedOut {
+							res.Status = "timed_out"
+							res.ErrorCode = config.ErrTimeout
+						}
+						break
 					}
 				}
+				res.WallMS = totalWallMS
 				results = append(results, res)
 				h.Sink.Publish(h.ID, "target.completed", res)
 			}

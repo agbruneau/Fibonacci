@@ -48,11 +48,20 @@ func EstimateFlintRAMBytes(n uint64, threads int) uint64 {
 	return ceilToUint64(s * factor)
 }
 
-// EstimateFibCPURAMBytes estimates conservative peak RAM for FibCPU (PRD §3.2, FR-PLAY-03).
+// EstimateFibCPURAMBytes estimates conservative peak RAM for FibCPU (PRD §3.2, FR-PLAY-03, ADR-0017).
+// Up to the 10B knee it keeps 14*S (~1.54 GiB at 1B, ~11.31 GiB at 10B); above 10B, the
+// ADR-0017 hybrid Fermat+NTT engine scales with marginal slope 3.9*S (~23.9 GiB at 50B,
+// ~39.7 GiB at 100B, aligned with the measured Direct peak of ~38.2-40.4 GiB).
 func EstimateFibCPURAMBytes(n uint64) uint64 {
+	if n == math.MaxUint64 {
+		return math.MaxUint64
+	}
 	s := float64(EstimateFIBCBytes(n))
-	// Verified: ~1.54 GiB at 1B (S=82.8 MiB) and ~11.2 GiB at 10B (S=827.6 MiB) ≈ 14 * S.
-	return ceilToUint64(s * 14.0)
+	knee := float64(EstimateFIBCBytes(10_000_000_000))
+	if s <= knee {
+		return ceilToUint64(s * 14.0)
+	}
+	return ceilToUint64(knee*14.0 + (s-knee)*3.9)
 }
 
 // EstimatePolyRAMBytes estimates peak RAM for FibPolyglotte (Go/Rust/TS) NTT engines.

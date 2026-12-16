@@ -67,6 +67,20 @@ function stripColabFromLocalPreset(
   };
 }
 
+function isFibCpuGpuColabPreset(preset: Partial<RunRequest>): boolean {
+  const targets = preset.targets ?? [];
+  const hasFibCpuGpuColabTarget = targets.some(
+    (t) => t.startsWith("fibcpugpu:colab:") || t === "fibcpugpu:hybrid",
+  );
+  if (hasFibCpuGpuColabTarget) {
+    return true;
+  }
+  const hasFibGpuColabTarget = targets.some((t) =>
+    t.startsWith("fibgpu:colab:"),
+  );
+  return preset.fibcpugpu?.colab !== undefined && !hasFibGpuColabTarget;
+}
+
 export function EnvProvider({
   children,
   initialEnv = null,
@@ -131,7 +145,9 @@ export function EnvProvider({
   const openColabReplayPreset = useCallback(
     (preset: Partial<RunRequest>) => {
       setColabPreset(preset);
-      setExpertTab("fibgpu-colab");
+      setExpertTab(
+        isFibCpuGpuColabPreset(preset) ? "fibcpugpu" : "fibgpu-colab",
+      );
       setActiveView("experts");
     },
     [setActiveView, setExpertTab],

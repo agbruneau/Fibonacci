@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -192,6 +194,48 @@ type CalibrateReport struct {
 	CommandPreview  string                  `json:"command_preview,omitempty"`
 }
 
+// VerifyItem represents one verified frame returned by `fibcpugpu verify --json` for FIBC-v1,
+// with uint64 quantities encoded as decimal ASCII strings for Q24 JS precision safety.
+type VerifyItem struct {
+	N        string `json:"n"`
+	Bitlen   string `json:"bitlen"`
+	NumLimbs string `json:"num_limbs,omitempty"`
+	SHA256   string `json:"sha256"`
+	Sci      string `json:"sci"`
+}
+
+// VerifyOutput holds the normalized JSON v1 result from `fibcpugpu verify --json` across
+// FIBC-v1, FIBS-v1, and FIBM-v1 files, matching the frontend FibcVerifyOutput contract.
+type VerifyOutput struct {
+	SchemaVersion        int          `json:"schema_version"`
+	Verifier             string       `json:"verifier"`
+	Command              string       `json:"command,omitempty"`
+	File                 string       `json:"file"`
+	Format               string       `json:"format"`
+	FrameCount           int          `json:"frame_count"`
+	N                    string       `json:"n"`
+	Bitlen               string       `json:"bitlen"`
+	NumLimbs             string       `json:"num_limbs"`
+	SHA256               string       `json:"sha256"`
+	Sci                  string       `json:"sci"`
+	Verified             bool         `json:"verified"`
+	ChallengePrimesCount int          `json:"challenge_primes_count"`
+	FibCPUCrossCheck     *bool        `json:"fibcpu_cross_check,omitempty"`
+	ParityOK             *bool        `json:"parity_ok,omitempty"`
+	Items                []VerifyItem `json:"items,omitempty"`
+	Start                string       `json:"start,omitempty"`
+	End                  string       `json:"end,omitempty"`
+	Count                string       `json:"count,omitempty"`
+	Precision            *int         `json:"precision,omitempty"`
+	MantissaBytes        *int         `json:"mantissa_bytes,omitempty"`
+	ModulusID            *int         `json:"modulus_id,omitempty"`
+	ModulusValue         string       `json:"modulus_value,omitempty"`
+	WordBytes            *int         `json:"word_bytes,omitempty"`
+	SHA256FooterOK       *bool        `json:"sha256_footer_ok,omitempty"`
+	VerifyMS             float64      `json:"verify_ms"`
+	CommandPreview       string       `json:"command_preview,omitempty"`
+}
+
 type rawDoctorHost struct {
 	OS                   string `json:"os"`
 	CPUCores             int    `json:"cpu_cores"`
@@ -258,6 +302,37 @@ type rawCalibrateJSON struct {
 	} `json:"thresholds,omitempty"`
 	ABBATours       *int     `json:"abba_tours,omitempty"`
 	ConfidenceScore *float64 `json:"confidence_score,omitempty"`
+}
+
+type rawVerifyFIBCItem struct {
+	N        uint64  `json:"n"`
+	Bitlen   uint64  `json:"bitlen"`
+	NumLimbs *uint64 `json:"num_limbs,omitempty"`
+	SHA256   string  `json:"sha256"`
+	Sci      string  `json:"sci"`
+}
+
+type rawVerifyJSON struct {
+	SchemaVersion        int                 `json:"schema_version"`
+	Command              string              `json:"command"`
+	File                 string              `json:"file"`
+	Format               string              `json:"format"`
+	FrameCount           int                 `json:"frame_count"`
+	Verified             bool                `json:"verified"`
+	ChallengePrimesCount int                 `json:"challenge_primes_count"`
+	FibCPUCrossCheck     *bool               `json:"fibcpu_cross_check"`
+	ParityOK             *bool               `json:"parity_ok"`
+	Items                []rawVerifyFIBCItem `json:"items"`
+	Start                *uint64             `json:"start"`
+	End                  *uint64             `json:"end"`
+	Count                *uint64             `json:"count"`
+	Precision            *uint8              `json:"precision"`
+	MantissaBytes        *uint8              `json:"mantissa_bytes"`
+	ModulusID            *uint8              `json:"modulus_id"`
+	ModulusValue         *uint64             `json:"modulus_value"`
+	WordBytes            *uint8              `json:"word_bytes"`
+	SHA256FooterOK       *bool               `json:"sha256_footer_ok"`
+	VerifyMS             float64             `json:"verify_ms"`
 }
 
 // ValidateRangeRequest validates POST /api/v1/fibcpugpu/range inputs statically.
@@ -929,4 +1004,240 @@ func (a *Adapter) RunCalibrate(ctx context.Context, jobID string, req CalibrateR
 		}
 	}
 	return rep, nil
+}
+
+// VerifyFile invokes local `fibcpugpu(.exe) verify --json` at 0 CU and decodes
+// FIBC-v1, FIBS-v1, or FIBM-v1 JSON v1 output into a Q24-safe VerifyOutput.
+func (a *Adapter) VerifyFile(ctx context.Context, filePath string, parity, noFibCPU bool) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return VerifyOutput{Verifier: "fibcpugpu"}, fmt.Errorf("fibcpugpu verify: empty file path")
+	}
+
+	isStream := isStreamVerifyFile(filePath)
+	if !isStream && parity && noFibCPU {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath}, fmt.Errorf("%s: --parity est incompatible avec --no-fibcpu", config.ErrUsage)
+	}
+
+	binPath, err := a.resolveBinary(runner.FibCPUGPUCPU)
+	if err != nil {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath}, fmt.Errorf("%s: %s", config.ErrBinaryMissing, err.Error())
+	}
+
+	args := []string{"verify", "--json"}
+	if !isStream {
+		if parity {
+			args = append(args, "--parity")
+		}
+		if noFibCPU {
+			args = append(args, "--no-fibcpu")
+		} else if fibCPUBin := a.resolveFibCPUBinary(); fibCPUBin != "" {
+			args = append(args, "--fibcpu-bin", fibCPUBin)
+		}
+	}
+	args = append(args, filePath)
+
+	spec := proc.CommandSpec{
+		Bin:         binPath,
+		Args:        args,
+		GracePeriod: proc.DefaultLocalGracePeriod,
+	}
+	cmdPreview := proc.RedactSecrets(formatCommandPreview(spec.Bin, spec.Args))
+
+	stdoutBuf := proc.NewLimitedBuffer(512 * 1024)
+	execRes, runErr := a.run(
+		ctx,
+		spec,
+		func(r io.Reader) error {
+			_, _ = io.Copy(stdoutBuf, r)
+			return nil
+		},
+		nil,
+	)
+
+	if execRes.Canceled {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview}, context.Canceled
+	}
+	if execRes.TimedOut {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview}, context.DeadlineExceeded
+	}
+	if execRes.ExitCode != 0 {
+		norm := adapters.NormalizeExit(adapters.ModuleFibCPUGPU, execRes.ExitCode, execRes.StderrTail, "verify")
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview},
+			fmt.Errorf("%s: %s", norm.Code, norm.Message)
+	}
+	if runErr != nil {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview}, runErr
+	}
+
+	var parsed rawVerifyJSON
+	if err := json.Unmarshal(bytes.TrimSpace(stdoutBuf.Bytes()), &parsed); err != nil {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview},
+			fmt.Errorf("fibcpugpu verify: decode JSON v1 output: %w", err)
+	}
+	if parsed.SchemaVersion != expectedSchemaVersion {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview},
+			fmt.Errorf("fibcpugpu verify: unexpected schema_version %d (want %d)", parsed.SchemaVersion, expectedSchemaVersion)
+	}
+	format := strings.TrimSpace(parsed.Format)
+	if format == "" {
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview},
+			fmt.Errorf("fibcpugpu verify: missing format in JSON v1 output")
+	}
+
+	out := VerifyOutput{
+		SchemaVersion:        parsed.SchemaVersion,
+		Verifier:             "fibcpugpu",
+		Command:              parsed.Command,
+		File:                 filePath,
+		Format:               format,
+		FrameCount:           parsed.FrameCount,
+		Verified:             parsed.Verified,
+		ChallengePrimesCount: parsed.ChallengePrimesCount,
+		FibCPUCrossCheck:     parsed.FibCPUCrossCheck,
+		ParityOK:             parsed.ParityOK,
+		VerifyMS:             parsed.VerifyMS,
+		CommandPreview:       cmdPreview,
+	}
+
+	switch strings.ToUpper(format) {
+	case "FIBC-V1":
+		if len(parsed.Items) > 0 {
+			out.Items = make([]VerifyItem, 0, len(parsed.Items))
+			for _, it := range parsed.Items {
+				nl := limbsFromBitlen(it.Bitlen)
+				if it.NumLimbs != nil {
+					nl = *it.NumLimbs
+				}
+				out.Items = append(out.Items, VerifyItem{
+					N:        config.FormatUint64Decimal(it.N),
+					Bitlen:   config.FormatUint64Decimal(it.Bitlen),
+					NumLimbs: config.FormatUint64Decimal(nl),
+					SHA256:   it.SHA256,
+					Sci:      it.Sci,
+				})
+			}
+			last := out.Items[len(out.Items)-1]
+			out.N = last.N
+			out.Bitlen = last.Bitlen
+			out.NumLimbs = last.NumLimbs
+			out.SHA256 = last.SHA256
+			out.Sci = last.Sci
+			if out.FrameCount == 0 {
+				out.FrameCount = len(out.Items)
+			}
+		}
+
+	case "FIBS-V1":
+		if parsed.Start != nil {
+			out.Start = config.FormatUint64Decimal(*parsed.Start)
+		}
+		if parsed.End != nil {
+			out.End = config.FormatUint64Decimal(*parsed.End)
+		}
+		if parsed.Count != nil {
+			out.Count = config.FormatUint64Decimal(*parsed.Count)
+			if out.FrameCount == 0 {
+				out.FrameCount = clampUint64ToInt(*parsed.Count)
+			}
+		}
+		if parsed.Precision != nil {
+			p := int(*parsed.Precision)
+			out.Precision = &p
+		}
+		if parsed.MantissaBytes != nil {
+			mb := int(*parsed.MantissaBytes)
+			out.MantissaBytes = &mb
+		}
+		out.SHA256FooterOK = parsed.SHA256FooterOK
+
+	case "FIBM-V1":
+		if parsed.Start != nil {
+			out.Start = config.FormatUint64Decimal(*parsed.Start)
+		}
+		if parsed.End != nil {
+			out.End = config.FormatUint64Decimal(*parsed.End)
+		}
+		if parsed.Count != nil {
+			out.Count = config.FormatUint64Decimal(*parsed.Count)
+			if out.FrameCount == 0 {
+				out.FrameCount = clampUint64ToInt(*parsed.Count)
+			}
+		}
+		if parsed.ModulusID != nil {
+			mid := int(*parsed.ModulusID)
+			out.ModulusID = &mid
+		}
+		if parsed.ModulusValue != nil {
+			out.ModulusValue = config.FormatUint64Decimal(*parsed.ModulusValue)
+		}
+		if parsed.WordBytes != nil {
+			wb := int(*parsed.WordBytes)
+			out.WordBytes = &wb
+		}
+		out.SHA256FooterOK = parsed.SHA256FooterOK
+
+	default:
+		return VerifyOutput{Verifier: "fibcpugpu", File: filePath, CommandPreview: cmdPreview},
+			fmt.Errorf("fibcpugpu verify: unsupported format %q", format)
+	}
+
+	return out, nil
+}
+
+func (a *Adapter) resolveFibCPUBinary() string {
+	if a.disc == nil {
+		return ""
+	}
+	if p, ok := a.disc.ResolveTargetBinary(runner.FibCPUFast); ok && p != "" {
+		return p
+	}
+	if root := a.disc.RepoRoot(); root != "" {
+		name := "fibcalc"
+		if a.goos == "windows" {
+			name = "fibcalc.exe"
+		}
+		candidate := filepath.Join(root, "FibCPU", name)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func isStreamVerifyFile(filePath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	if strings.HasSuffix(lower, ".fibs") || strings.HasSuffix(lower, ".fibm") {
+		return true
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var magic [4]byte
+	if n, rErr := io.ReadFull(f, magic[:]); rErr == nil || n == 4 {
+		m := string(magic[:n])
+		if m == "FIBS" || m == "FIBM" {
+			return true
+		}
+	}
+	return false
+}
+
+func limbsFromBitlen(bitlen uint64) uint64 {
+	if bitlen == 0 {
+		return 0
+	}
+	return (bitlen-1)/64 + 1
+}
+
+func clampUint64ToInt(v uint64) int {
+	if v > uint64(math.MaxInt) {
+		return math.MaxInt
+	}
+	return int(v)
 }

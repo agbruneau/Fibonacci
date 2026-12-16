@@ -999,6 +999,8 @@ var canonicalScales = []canonicalScale{
 	{label: "100M", nStr: "100000000", n: 100_000_000},
 	{label: "1B", nStr: "1000000000", n: 1_000_000_000},
 	{label: "10B", nStr: "10000000000", n: 10_000_000_000},
+	{label: "50B", nStr: "50000000000", n: 50_000_000_000},
+	{label: "100B", nStr: "100000000000", n: 100_000_000_000},
 }
 
 func scaleForN(n uint64) (canonicalScale, bool) {
@@ -1010,7 +1012,7 @@ func scaleForN(n uint64) (canonicalScale, bool) {
 	return canonicalScale{}, false
 }
 
-// Records aggregates the fastest valid local run per canonical scale (1M, 10M, 100M, 1B, 10B; FR-ENV-07).
+// Records aggregates the fastest valid local run per canonical scale (1M, 10M, 100M, 1B, 10B, 50B, 100B; FR-ENV-07).
 func (s *JSONLStore) Records() ([]RecordEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1673,16 +1675,21 @@ func isColabJob(job config.JobRecord) bool {
 	}
 	switch req := job.Request.(type) {
 	case config.RunRequest:
-		if req.FibGPU != nil && req.FibGPU.Colab != nil {
+		if (req.FibGPU != nil && req.FibGPU.Colab != nil) || (req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil) {
 			return true
 		}
 	case *config.RunRequest:
-		if req != nil && req.FibGPU != nil && req.FibGPU.Colab != nil {
+		if req != nil && ((req.FibGPU != nil && req.FibGPU.Colab != nil) || (req.FibCPUGPU != nil && req.FibCPUGPU.Colab != nil)) {
 			return true
 		}
 	case map[string]any:
 		if fg, ok := req["fibgpu"].(map[string]any); ok {
 			if colab, exists := fg["colab"]; exists && colab != nil {
+				return true
+			}
+		}
+		if fcg, ok := req["fibcpugpu"].(map[string]any); ok {
+			if colab, exists := fcg["colab"]; exists && colab != nil {
 				return true
 			}
 		}

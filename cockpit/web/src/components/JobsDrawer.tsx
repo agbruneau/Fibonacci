@@ -1,4 +1,5 @@
 import type { ViewId } from "../hooks/useKeyboardShortcuts";
+import { isColabOrHybridTarget } from "../lib/academicExport";
 import type { ConformanceTabId, ExpertTabId } from "../lib/hashRouter";
 import type { JobRecord } from "../types/api";
 import { useNativeDialog } from "./ModalDialog";
@@ -10,17 +11,92 @@ export interface JobTargetRoute {
   conformanceTab?: ConformanceTabId;
 }
 
-function jobUsesColabTarget(job: JobRecord): boolean {
-  const isColab = (t: string) =>
-    t.startsWith("fibgpu:colab:") || t.startsWith("fibcpugpu:colab:");
-  if (job.results.some((r) => isColab(r.target_id))) {
+function isFibCpuGpuColabTarget(id: string): boolean {
+  return id.startsWith("fibcpugpu:colab:") || id === "fibcpugpu:hybrid";
+}
+
+function jobUsesFibCpuGpuColab(job: JobRecord): boolean {
+  if (job.results.some((r) => isFibCpuGpuColabTarget(r.target_id))) {
     return true;
   }
   if (job.request && typeof job.request === "object") {
-    const req = job.request as { targets?: unknown };
+    const req = job.request as {
+      targets?: unknown;
+      fibcpugpu?: { colab?: unknown } | null;
+    };
     if (
       Array.isArray(req.targets) &&
-      req.targets.some((t) => typeof t === "string" && isColab(t))
+      req.targets.some(
+        (t) => typeof t === "string" && isFibCpuGpuColabTarget(t),
+      )
+    ) {
+      return true;
+    }
+    if (
+      req.fibcpugpu &&
+      typeof req.fibcpugpu === "object" &&
+      req.fibcpugpu.colab !== undefined &&
+      req.fibcpugpu.colab !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isFibCpuGpuCalibrateRequest(request: unknown): boolean {
+  if (!request || typeof request !== "object") {
+    return false;
+  }
+  const req = request as {
+    mode?: unknown;
+    spill?: unknown;
+    engine?: unknown;
+  };
+  const hasMode =
+    req.mode !== undefined &&
+    req.mode !== null &&
+    (typeof req.mode !== "string" || req.mode.trim() !== "");
+  if (hasMode) {
+    return false;
+  }
+  return req.spill !== undefined || req.engine !== undefined;
+}
+
+export function jobUsesColabTarget(job: JobRecord): boolean {
+  if (jobUsesFibCpuGpuColab(job)) {
+    return true;
+  }
+  if (job.results.some((r) => isColabOrHybridTarget(r.target_id))) {
+    return true;
+  }
+  if (job.request && typeof job.request === "object") {
+    const req = job.request as {
+      targets?: unknown;
+      fibgpu?: { colab?: unknown } | null;
+      fibcpugpu?: { colab?: unknown } | null;
+    };
+    if (
+      Array.isArray(req.targets) &&
+      req.targets.some(
+        (t) => typeof t === "string" && isColabOrHybridTarget(t),
+      )
+    ) {
+      return true;
+    }
+    if (
+      req.fibgpu &&
+      typeof req.fibgpu === "object" &&
+      req.fibgpu.colab !== undefined &&
+      req.fibgpu.colab !== null
+    ) {
+      return true;
+    }
+    if (
+      req.fibcpugpu &&
+      typeof req.fibcpugpu === "object" &&
+      req.fibcpugpu.colab !== undefined &&
+      req.fibcpugpu.colab !== null
     ) {
       return true;
     }
@@ -51,13 +127,18 @@ export function resolveRouteForJob(job: JobRecord): JobTargetRoute {
     case "bench":
       return { view: "benchmarks" };
     case "run":
+      if (jobUsesFibCpuGpuColab(job)) {
+        return { view: "experts", expertTab: "fibcpugpu" };
+      }
       return jobUsesColabTarget(job)
         ? { view: "experts", expertTab: "fibgpu-colab" }
         : { view: "studio" };
     case "build":
       return { view: "dashboard" };
     case "calibrate":
-      return { view: "experts", expertTab: "fibcpu" };
+      return isFibCpuGpuCalibrateRequest(job.request)
+        ? { view: "experts", expertTab: "fibcpugpu" }
+        : { view: "experts", expertTab: "fibcpu" };
     case "range":
     case "stride":
     case "stream":

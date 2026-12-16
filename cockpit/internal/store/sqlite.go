@@ -609,7 +609,7 @@ func (s *SQLiteStore) ListCampaigns(limit int) ([]config.BenchmarkCampaignResult
 	return out, nil
 }
 
-// Records aggregates the fastest valid local run per canonical scale (1M..10B, FR-ENV-07).
+// Records aggregates the fastest valid local run per canonical scale (1M..100B, FR-ENV-07).
 func (s *SQLiteStore) Records() ([]RecordEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

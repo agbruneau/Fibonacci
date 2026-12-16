@@ -878,6 +878,12 @@ type stubFibCPUGPUExpert struct {
 	strideCalls    atomic.Int32
 	streamCalls    atomic.Int32
 	calibrateCalls atomic.Int32
+	verifyCalls    atomic.Int32
+
+	verifyOut any
+	verifyErr error
+	blockCh   <-chan struct{}
+	enteredCh chan struct{}
 }
 
 func (s *stubFibCPUGPUExpert) Doctor(_ context.Context) (fibcpugpu.DoctorReport, error) {
@@ -895,8 +901,21 @@ func (s *stubFibCPUGPUExpert) Doctor(_ context.Context) (fibcpugpu.DoctorReport,
 	}, nil
 }
 
+func (s *stubFibCPUGPUExpert) waitGate() {
+	if s.enteredCh != nil {
+		select {
+		case s.enteredCh <- struct{}{}:
+		default:
+		}
+	}
+	if s.blockCh != nil {
+		<-s.blockCh
+	}
+}
+
 func (s *stubFibCPUGPUExpert) RunRange(_ context.Context, _ string, req fibcpugpu.RangeRequest, _ adapters.EventSink) (fibcpugpu.RangeReport, error) {
 	s.rangeCalls.Add(1)
+	s.waitGate()
 	return fibcpugpu.RangeReport{
 		SchemaVersion: 1,
 		Command:       "range",
@@ -911,6 +930,7 @@ func (s *stubFibCPUGPUExpert) RunRange(_ context.Context, _ string, req fibcpugp
 
 func (s *stubFibCPUGPUExpert) RunStride(_ context.Context, _ string, req fibcpugpu.StrideRequest, _ adapters.EventSink) (fibcpugpu.RangeReport, error) {
 	s.strideCalls.Add(1)
+	s.waitGate()
 	return fibcpugpu.RangeReport{
 		SchemaVersion: 1,
 		Command:       "stride",
@@ -926,6 +946,7 @@ func (s *stubFibCPUGPUExpert) RunStride(_ context.Context, _ string, req fibcpug
 
 func (s *stubFibCPUGPUExpert) RunStream(_ context.Context, _ string, req fibcpugpu.StreamRequest, _ adapters.EventSink) (fibcpugpu.StreamReport, error) {
 	s.streamCalls.Add(1)
+	s.waitGate()
 	return fibcpugpu.StreamReport{
 		SchemaVersion: 1,
 		Command:       "stream",
@@ -939,6 +960,7 @@ func (s *stubFibCPUGPUExpert) RunStream(_ context.Context, _ string, req fibcpug
 
 func (s *stubFibCPUGPUExpert) RunCalibrate(_ context.Context, _ string, _ fibcpugpu.CalibrateRequest, _ adapters.EventSink) (fibcpugpu.CalibrateReport, error) {
 	s.calibrateCalls.Add(1)
+	s.waitGate()
 	return fibcpugpu.CalibrateReport{
 		SchemaVersion:   1,
 		Command:         "bench",
@@ -950,6 +972,27 @@ func (s *stubFibCPUGPUExpert) RunCalibrate(_ context.Context, _ string, _ fibcpu
 			Toom3Limbs:   256,
 			NTTLimbs24T:  8192,
 		},
+	}, nil
+}
+
+func (s *stubFibCPUGPUExpert) VerifyFile(_ context.Context, filePath string, parity, noFibCPU bool) (any, error) {
+	s.verifyCalls.Add(1)
+	if s.verifyOut != nil || s.verifyErr != nil {
+		return s.verifyOut, s.verifyErr
+	}
+	return fibcpugpu.VerifyOutput{
+		SchemaVersion:        1,
+		Verifier:             "fibcpugpu",
+		File:                 filePath,
+		Format:               "FIBC-v1",
+		FrameCount:           1,
+		N:                    "94",
+		Bitlen:               "65",
+		NumLimbs:             "2",
+		Verified:             true,
+		ChallengePrimesCount: 8,
+		VerifyMS:             1.5,
+		CommandPreview:       "fibcpugpu.exe verify --json " + filePath,
 	}, nil
 }
 
@@ -1045,5 +1088,300 @@ func TestAPIFibCPUGPURoutesSecurity(t *testing.T) {
 		t.Fatalf("unexpected call counts: doc=%d range=%d stride=%d stream=%d cal=%d",
 			fgStub.doctorCalls.Load(), fgStub.rangeCalls.Load(), fgStub.strideCalls.Load(),
 			fgStub.streamCalls.Load(), fgStub.calibrateCalls.Load())
+	}
+}
+
+func TestPostBuildsMultiStepExecutionAndStopOnFailure(t *testing.T) {
+	runCase := func(t *testing.T, failStep1 bool) {
+		t.Helper()
+		st, err := store.OpenJSONL(t.TempDir())
+		if err != nil {
+			t.Fatalf("OpenJSONL: %v", err)
+		}
+		defer func() { _ = st.Close() }()
+
+		hub := api.NewSSEHub(64, time.Minute, 50*time.Millisecond)
+		sched := scheduler.New(st, hub, 2)
+		defer func() { _ = sched.Shutdown(context.Background()) }()
+
+		disc := discovery.NewServiceWithDeps(
+			t.TempDir(),
+			"windows",
+			"amd64",
+			func(ctx context.Context, spec proc.CommandSpec) (string, string, int, error) {
+				return "", "", 0, nil
+			},
+			func(name string) (string, error) { return "", os.ErrNotExist },
+		)
+
+		var steps []proc.CommandSpec
+		buildRunner := func(
+			ctx context.Context,
+			spec proc.CommandSpec,
+			stdoutHandler func(io.Reader) error,
+			stderrHandler func(io.Reader) error,
+		) (proc.ExecResult, error) {
+			steps = append(steps, spec)
+			stepNum := len(steps)
+			if stdoutHandler != nil {
+				_ = stdoutHandler(strings.NewReader("step log " + spec.Bin + "\n"))
+			}
+			if failStep1 && stepNum == 1 {
+				return proc.ExecResult{ExitCode: 1, Duration: 12 * time.Millisecond}, errors.New("exit status 1")
+			}
+			dur := 15 * time.Millisecond
+			if stepNum == 2 {
+				dur = 25 * time.Millisecond
+			}
+			return proc.ExecResult{ExitCode: 0, Duration: dur}, nil
+		}
+
+		srv := newTestServer(t, func(d *api.Deps) {
+			d.Store = st
+			d.Scheduler = sched
+			d.SSEHub = hub
+			d.Discovery = disc
+			d.BuildRunner = buildRunner
+		})
+		h := srv.Handler()
+		tok := srv.Token()
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodPost, "/api/v1/builds", tok, strings.NewReader(`{"targets":["fibcpugpu:cpu"]}`)))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST /api/v1/builds status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var accepted struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+			t.Fatalf("decode accepted: %v", err)
+		}
+
+		job := waitAPIJobDone(t, h, tok, accepted.JobID)
+		if len(job.Results) != 1 {
+			t.Fatalf("expected 1 target result, got %d", len(job.Results))
+		}
+		res := job.Results[0]
+		if !strings.Contains(res.CommandPreview, " ; ") {
+			t.Fatalf("expected multi-step command preview joined by ' ; ', got %q", res.CommandPreview)
+		}
+
+		// Replay SSE stream to assert exactly 1 target.started and 1 target.completed per target.
+		recSSE := httptest.NewRecorder()
+		reqSSE := apiReq(http.MethodGet, "/api/v1/jobs/"+accepted.JobID+"/events", tok, nil)
+		reqSSE.Header.Set("Last-Event-ID", "1")
+		h.ServeHTTP(recSSE, reqSSE)
+		sseBody := recSSE.Body.String()
+		if gotStarted := strings.Count(sseBody, "event: target.started\n"); gotStarted != 1 {
+			t.Fatalf("expected exactly 1 target.started event, got %d:\n%s", gotStarted, sseBody)
+		}
+		if gotCompleted := strings.Count(sseBody, "event: target.completed\n"); gotCompleted != 1 {
+			t.Fatalf("expected exactly 1 target.completed event, got %d:\n%s", gotCompleted, sseBody)
+		}
+
+		if failStep1 {
+			if len(steps) != 1 {
+				t.Fatalf("expected build to stop after step 1 failure, ran %d steps", len(steps))
+			}
+			if res.Status != "failed" || res.ExitCode != 1 || res.WallMS < 11.9 || res.WallMS > 12.1 {
+				t.Fatalf("unexpected failed multi-step result: %+v", res)
+			}
+		} else {
+			if len(steps) != 2 || steps[0].Bin != "powershell" || steps[1].Bin != "go" {
+				t.Fatalf("expected [powershell, go] build steps, got %+v", steps)
+			}
+			if res.Status != "succeeded" || res.ExitCode != 0 || res.WallMS < 39.9 || res.WallMS > 40.1 {
+				t.Fatalf("expected succeeded result with summed WallMS=40ms, got %+v", res)
+			}
+			if !strings.Contains(sseBody, "step log powershell") || !strings.Contains(sseBody, "step log go") {
+				t.Fatalf("expected streamed logs from both build steps:\n%s", sseBody)
+			}
+		}
+	}
+
+	t.Run("success_two_steps", func(t *testing.T) { runCase(t, false) })
+	t.Run("stop_on_step1_failure", func(t *testing.T) { runCase(t, true) })
+}
+
+func TestFibcContractsScopeAndVerifierSelection(t *testing.T) {
+	repoDir := t.TempDir()
+	contractsDir := filepath.Join(repoDir, "FibCPUGPU", "contracts")
+	if err := os.MkdirAll(contractsDir, 0o700); err != nil {
+		t.Fatalf("mkdir contracts: %v", err)
+	}
+	var fib94Buf bytes.Buffer
+	f94, _ := new(big.Int).SetString("19740274219868223167", 10)
+	if err := fibc.EncodeFrame(&fib94Buf, 94, f94); err != nil {
+		t.Fatalf("EncodeFrame(94): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(contractsDir, "fib_94.fibc"), fib94Buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write fib_94.fibc: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(contractsDir, "feature_map.md"), []byte("# map\n"), 0o600); err != nil {
+		t.Fatalf("write feature_map.md: %v", err)
+	}
+
+	dataDir := t.TempDir()
+	st, err := store.OpenJSONL(dataDir)
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	files, err := fibcapi.NewFileStore(dataDir, repoDir)
+	if err != nil {
+		t.Fatalf("NewFileStore: %v", err)
+	}
+	defer func() { _ = files.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	defer func() { _ = sched.Shutdown(context.Background()) }()
+
+	fgStub := &stubFibCPUGPUExpert{}
+	// Deliberately leave FibGPUVerifier == nil to prove verifier="fibcpugpu" does NOT require it.
+	srv := newTestServer(t, func(d *api.Deps) {
+		d.Store = st
+		d.Files = files
+		d.Scheduler = sched
+		d.FibCPUGPUExpert = fgStub
+	})
+	h := srv.Handler()
+	tok := srv.Token()
+
+	// 1. GET /api/v1/fibc/files exposes fibcpugpu_contracts and hides non-.fibc files.
+	recFiles := httptest.NewRecorder()
+	h.ServeHTTP(recFiles, apiReq(http.MethodGet, "/api/v1/fibc/files", tok, nil))
+	if recFiles.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/fibc/files status=%d body=%s", recFiles.Code, recFiles.Body.String())
+	}
+	if !strings.Contains(recFiles.Body.String(), `"source":"fibcpugpu_contracts"`) ||
+		!strings.Contains(recFiles.Body.String(), `"id":"fib_94.fibc"`) ||
+		strings.Contains(recFiles.Body.String(), "feature_map.md") {
+		t.Fatalf("unexpected GET /api/v1/fibc/files body: %s", recFiles.Body.String())
+	}
+
+	// 2. POST /api/v1/fibc/inspect supports source="fibcpugpu_contracts".
+	recInsp := httptest.NewRecorder()
+	h.ServeHTTP(recInsp, apiReq(http.MethodPost, "/api/v1/fibc/inspect", tok,
+		strings.NewReader(`{"file_id":"fib_94.fibc","source":"fibcpugpu_contracts"}`)))
+	if recInsp.Code != http.StatusOK || !strings.Contains(recInsp.Body.String(), `"n":"94"`) {
+		t.Fatalf("POST /api/v1/fibc/inspect fibcpugpu_contracts status=%d body=%s", recInsp.Code, recInsp.Body.String())
+	}
+
+	// 3. POST /api/v1/fibc/verify with invalid verifier -> 422 ERR_USAGE.
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, apiReq(http.MethodPost, "/api/v1/fibc/verify", tok,
+		strings.NewReader(`{"file_id":"fib_94.fibc","source":"fibcpugpu_contracts","verifier":"invalid"}`)))
+	if recBad.Code != http.StatusUnprocessableEntity || !strings.Contains(recBad.Body.String(), string(config.ErrUsage)) {
+		t.Fatalf("invalid verifier expected 422 ERR_USAGE, got status=%d body=%s", recBad.Code, recBad.Body.String())
+	}
+
+	// 4. Default verifier ("fibgpu") with FibGPUVerifier==nil -> 503 ERR_BINARY_MISSING.
+	recNoGPU := httptest.NewRecorder()
+	h.ServeHTTP(recNoGPU, apiReq(http.MethodPost, "/api/v1/fibc/verify", tok,
+		strings.NewReader(`{"file_id":"fib_94.fibc","source":"fibcpugpu_contracts"}`)))
+	if recNoGPU.Code != http.StatusServiceUnavailable || !strings.Contains(recNoGPU.Body.String(), string(config.ErrBinaryMissing)) {
+		t.Fatalf("missing fibgpu verifier expected 503 ERR_BINARY_MISSING, got status=%d body=%s", recNoGPU.Code, recNoGPU.Body.String())
+	}
+
+	// 5. verifier="fibcpugpu" succeeds even when FibGPUVerifier==nil and routes to FibCPUGPUExpert.VerifyFile.
+	recFG := httptest.NewRecorder()
+	h.ServeHTTP(recFG, apiReq(http.MethodPost, "/api/v1/fibc/verify", tok,
+		strings.NewReader(`{"file_id":"fib_94.fibc","source":"fibcpugpu_contracts","verifier":"fibcpugpu"}`)))
+	if recFG.Code != http.StatusAccepted {
+		t.Fatalf("fibcpugpu verify status=%d body=%s", recFG.Code, recFG.Body.String())
+	}
+	var acc struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(recFG.Body.Bytes(), &acc); err != nil {
+		t.Fatalf("decode accepted: %v", err)
+	}
+	job := waitAPIJobDone(t, h, tok, acc.JobID)
+	if job.State != config.JobStateSucceeded || job.ExtraKind != config.ExtraKindFibcVerify {
+		t.Fatalf("unexpected fibcpugpu verify job: state=%q extra_kind=%q", job.State, job.ExtraKind)
+	}
+	if !strings.Contains(string(job.ExtraResult), `"verifier":"fibcpugpu"`) || fgStub.verifyCalls.Load() != 1 {
+		t.Fatalf("expected verifier=fibcpugpu in ExtraResult and 1 call, got calls=%d result=%s", fgStub.verifyCalls.Load(), string(job.ExtraResult))
+	}
+}
+
+func TestFibCPUGPUHandlersPrefillExtraKindOnSubmission(t *testing.T) {
+	st, err := store.OpenJSONL(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	sched := scheduler.New(st, nil, 2)
+	defer func() { _ = sched.Shutdown(context.Background()) }()
+
+	cases := []struct {
+		path          string
+		body          string
+		wantExtraKind string
+	}{
+		{"/api/v1/fibcpugpu/range", `{"start":"0","end":"100","format":"digest"}`, config.ExtraKindFibCPUGPURange},
+		{"/api/v1/fibcpugpu/stride", `{"start":"0","end":"100","step":"7","format":"digest"}`, config.ExtraKindFibCPUGPUStride},
+		{"/api/v1/fibcpugpu/stream", `{"start":"0","end":"1000","engine":"cpu","format":"digest"}`, config.ExtraKindFibCPUGPUStream},
+		{"/api/v1/fibcpugpu/calibrate", `{"engine":"cpu"}`, config.ExtraKindFibCPUGPUCalibrate},
+	}
+
+	for _, tc := range cases {
+		gate := make(chan struct{})
+		entered := make(chan struct{}, 1)
+		fgStub := &stubFibCPUGPUExpert{blockCh: gate, enteredCh: entered}
+		srv := newTestServer(t, func(d *api.Deps) {
+			d.Store = st
+			d.Scheduler = sched
+			d.FibCPUGPUExpert = fgStub
+		})
+		h := srv.Handler()
+		tok := srv.Token()
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, apiReq(http.MethodPost, tc.path, tok, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusAccepted {
+			close(gate)
+			t.Fatalf("POST %s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+		var acc struct {
+			JobID string `json:"job_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &acc); err != nil {
+			close(gate)
+			t.Fatalf("decode 202 %s: %v", tc.path, err)
+		}
+
+		// Wait until execution has entered the stub (still in-flight, before publishExpertResult).
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(gate)
+			t.Fatalf("timed out waiting for %s job to start", tc.path)
+		}
+
+		recJob := httptest.NewRecorder()
+		h.ServeHTTP(recJob, apiReq(http.MethodGet, "/api/v1/jobs/"+acc.JobID, tok, nil))
+		if recJob.Code != http.StatusOK {
+			close(gate)
+			t.Fatalf("GET job %s status=%d", acc.JobID, recJob.Code)
+		}
+		var inFlight config.JobRecord
+		if err := json.Unmarshal(recJob.Body.Bytes(), &inFlight); err != nil {
+			close(gate)
+			t.Fatalf("decode in-flight job: %v", err)
+		}
+		if inFlight.ExtraKind != tc.wantExtraKind {
+			close(gate)
+			t.Fatalf("%s in-flight ExtraKind = %q, want %q before completion", tc.path, inFlight.ExtraKind, tc.wantExtraKind)
+		}
+
+		close(gate)
+		doneJob := waitAPIJobDone(t, h, tok, acc.JobID)
+		if doneJob.State != config.JobStateSucceeded || doneJob.ExtraKind != tc.wantExtraKind {
+			t.Fatalf("%s completed job state=%q extra_kind=%q", tc.path, doneJob.State, doneJob.ExtraKind)
+		}
 	}
 }

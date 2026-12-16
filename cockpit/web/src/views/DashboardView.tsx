@@ -12,6 +12,7 @@ import { useJobs } from "../hooks/useJobs";
 import { useNavUi } from "../hooks/useNavUi";
 import { useHostGpuTelemetry } from "../hooks/useTelemetry";
 import type { TelemetryStreamState } from "../hooks/useTelemetryStream";
+import { isColabOrHybridTarget } from "../lib/academicExport";
 import { toViewError, type ViewErrorState } from "../lib/errors";
 import {
   formatBytesIEC,
@@ -32,6 +33,15 @@ export interface DashboardViewProps {
   telemetry?: TelemetryStreamState;
   buildConnectFn?: typeof connectSseStream;
 }
+
+const HIGH_SCALE_CANDIDATES: readonly TargetID[] = [
+  "fibcpu:fast",
+  "poly:rust",
+  "fibgpu:cpu-flint",
+  "fibgpu:cuda-ntt",
+  "fibcpugpu:cpu",
+  "fibcpugpu:cuda",
+];
 
 const MODULE_GROUPS: ReadonlyArray<{
   key: string;
@@ -216,27 +226,38 @@ export function DashboardView({
   );
   const readyLocalIds = targets
     .filter(
-      (t) => t.state === "ready" && !t.info.id.startsWith("fibgpu:colab:"),
+      (t) => t.state === "ready" && !isColabOrHybridTarget(t.info.id),
     )
     .map((t) => t.info.id);
 
-  const cudaNttStatus = targets.find((t) => t.info.id === "fibgpu:cuda-ntt");
-  const cudaNttAvailable =
-    env === null || targets.length === 0
-      ? true
-      : cudaNttStatus !== undefined &&
-        cudaNttStatus.info.available &&
-        cudaNttStatus.state !== "unavailable" &&
-        cudaNttStatus.state !== "missing";
+  const isTargetRunnable = (id: TargetID): boolean => {
+    if (env === null || targets.length === 0) {
+      return true;
+    }
+    const status = targets.find((t) => t.info.id === id);
+    return (
+      status !== undefined &&
+      status.info.available &&
+      status.state !== "unavailable" &&
+      status.state !== "missing"
+    );
+  };
 
-  const highScaleTargets: TargetID[] = cudaNttAvailable
-    ? ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint", "fibgpu:cuda-ntt"]
-    : ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint"];
+  const cudaNttAvailable = isTargetRunnable("fibgpu:cuda-ntt");
 
+  const filteredHighScale = HIGH_SCALE_CANDIDATES.filter(isTargetRunnable);
+  const highScaleTargets: TargetID[] =
+    filteredHighScale.length > 0
+      ? filteredHighScale
+      : ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint"];
+
+  const expressFallback: TargetID[] = isTargetRunnable("fibcpugpu:cpu")
+    ? ["fibcpu:fast", "poly:rust", "poly:go", "fibcpugpu:cpu"]
+    : ["fibcpu:fast", "poly:rust", "poly:go"];
   const expressLocalTargets: TargetID[] =
     readyLocalIds.filter((id) => id !== "poly:py").length > 0
       ? readyLocalIds.filter((id) => id !== "poly:py")
-      : ["fibcpu:fast", "poly:rust", "poly:go"];
+      : expressFallback;
 
   const parityQuickTargets: TargetID[] = expressLocalTargets.slice(0, 4);
 
@@ -452,7 +473,7 @@ export function DashboardView({
           const groupTargets = targets.filter(
             (t) =>
               t.info.id.startsWith(group.prefix) &&
-              !t.info.id.startsWith("fibgpu:colab:"),
+              !isColabOrHybridTarget(t.info.id),
           );
           return (
             <article key={group.key} className={`card ${group.cardClass}`}>

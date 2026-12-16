@@ -1147,3 +1147,172 @@ func TestJSONLStoreConcurrentAccess(t *testing.T) {
 		t.Fatalf("final Total = %d, want %d", recent.Total, workers*ops)
 	}
 }
+
+func TestJSONLStoreRecords50B100BAndFibCPUGPUColabFilter(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	st, err := store.OpenJSONL(dir)
+	if err != nil {
+		t.Fatalf("OpenJSONL: %v", err)
+	}
+
+	baseTime := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// Local 50B job (fibcpu:fast vs faster fibcpugpu:cuda).
+	job50B := config.JobRecord{
+		ID:         store.NewUUIDv7(),
+		Kind:       config.JobKindRun,
+		State:      config.JobStateSucceeded,
+		CreatedAt:  baseTime.Format(time.RFC3339Nano),
+		FinishedAt: baseTime.Add(5 * time.Second).Format(time.RFC3339Nano),
+		Request:    config.RunRequest{Mode: "single", N: "50000000000", Targets: []runner.TargetID{runner.FibCPUFast, runner.FibCPUGPUCUDA}, Format: "bin"},
+		Results: []config.TargetExecutionResult{
+			{TargetID: runner.FibCPUFast, Status: config.JobStateSucceeded, ComputeMS: floatPtr(42000.0), WallMS: 43000.0},
+			{TargetID: runner.FibCPUGPUCUDA, Status: config.JobStateSucceeded, ComputeMS: floatPtr(11500.0), WallMS: 12000.0},
+		},
+		Parity: &config.ParityResult{Evaluated: true, Mode: "sha256", Unanimous: true},
+	}
+
+	// Local 100B job (fibcpugpu:cuda local record) with non-Colab FibCPUGPU options.
+	job100BLocal := config.JobRecord{
+		ID:         store.NewUUIDv7(),
+		Kind:       config.JobKindRun,
+		State:      config.JobStateSucceeded,
+		CreatedAt:  baseTime.Add(1 * time.Minute).Format(time.RFC3339Nano),
+		FinishedAt: baseTime.Add(2 * time.Minute).Format(time.RFC3339Nano),
+		Request: config.RunRequest{
+			Mode:      "single",
+			N:         "100000000000",
+			Targets:   []runner.TargetID{runner.FibCPUGPUCUDA},
+			Format:    "bin",
+			FibCPUGPU: &config.FibCPUGPUOptions{Spill: "on"},
+		},
+		Results: []config.TargetExecutionResult{
+			{TargetID: runner.FibCPUGPUCUDA, Status: config.JobStateSucceeded, ComputeMS: floatPtr(24500.0), WallMS: 25100.0},
+		},
+	}
+
+	// Faster Colab 100B FibCPUGPU job (must NOT override local 100B record, MUST match ColabOnly).
+	job100BColab := config.JobRecord{
+		ID:         store.NewUUIDv7(),
+		Kind:       config.JobKindRun,
+		State:      config.JobStateSucceeded,
+		CreatedAt:  baseTime.Add(3 * time.Minute).Format(time.RFC3339Nano),
+		FinishedAt: baseTime.Add(4 * time.Minute).Format(time.RFC3339Nano),
+		Request: config.RunRequest{
+			Mode:      "single",
+			N:         "100000000000",
+			Targets:   []runner.TargetID{config.TargetColabFibCPUGPUCUDA},
+			Format:    "bin",
+			FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{Accelerator: "A100", ConfirmedCUOptIn: true}},
+		},
+		Results: []config.TargetExecutionResult{
+			{TargetID: config.TargetColabFibCPUGPUCUDA, Status: config.JobStateSucceeded, ComputeMS: floatPtr(9000.0), WallMS: 11000.0},
+		},
+	}
+
+	// FibCPUGPU Colab detection purely via typed RunRequest.FibCPUGPU.Colab (zero CU, no Colab target ID).
+	jobTypedFibCPUGPUColab := config.JobRecord{
+		ID:        store.NewUUIDv7(),
+		Kind:      config.JobKindRun,
+		State:     config.JobStateQueued,
+		CreatedAt: baseTime.Add(5 * time.Minute).Format(time.RFC3339Nano),
+		Request: config.RunRequest{
+			Mode:      "single",
+			N:         "1000000",
+			Format:    "none",
+			FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{Accelerator: "T4", ConfirmedCUOptIn: true}},
+		},
+	}
+
+	// FibCPUGPU Colab detection via pointer *RunRequest.FibCPUGPU.Colab (zero CU, no Colab target ID).
+	jobPtrFibCPUGPUColab := config.JobRecord{
+		ID:        store.NewUUIDv7(),
+		Kind:      config.JobKindRun,
+		State:     config.JobStateQueued,
+		CreatedAt: baseTime.Add(6 * time.Minute).Format(time.RFC3339Nano),
+		Request: &config.RunRequest{
+			Mode:      "single",
+			N:         "1000000",
+			Format:    "none",
+			FibCPUGPU: &config.FibCPUGPUOptions{Colab: &config.ColabRunOptions{Accelerator: "L4", ConfirmedCUOptIn: true}},
+		},
+	}
+
+	// FibCPUGPU Colab detection via map[string]any["fibcpugpu"]["colab"] (zero CU, no Colab target ID).
+	jobMapFibCPUGPUColab := config.JobRecord{
+		ID:        store.NewUUIDv7(),
+		Kind:      config.JobKindBench,
+		State:     config.JobStateQueued,
+		CreatedAt: baseTime.Add(7 * time.Minute).Format(time.RFC3339Nano),
+		Request: map[string]any{
+			"scales": []string{"50000000000"},
+			"fibcpugpu": map[string]any{
+				"colab": map[string]any{"accelerator": "A100", "confirmed_cu_optin": true},
+			},
+		},
+	}
+
+	for _, j := range []config.JobRecord{
+		job50B,
+		job100BLocal,
+		job100BColab,
+		jobTypedFibCPUGPUColab,
+		jobPtrFibCPUGPUColab,
+		jobMapFibCPUGPUColab,
+	} {
+		if err := st.SaveJob(j); err != nil {
+			t.Fatalf("SaveJob(%s): %v", j.ID, err)
+		}
+	}
+
+	assertState := func(label string, s store.Store) {
+		t.Helper()
+		recs, err := s.Records()
+		if err != nil {
+			t.Fatalf("%s Records: %v", label, err)
+		}
+		if len(recs) != 2 {
+			t.Fatalf("%s Records len = %d, want 2 (50B, 100B): %+v", label, len(recs), recs)
+		}
+		if recs[0].Scale != "50B" || recs[0].N != "50000000000" || recs[0].BestTarget != runner.FibCPUGPUCUDA || recs[0].ComputeMS != 11500.0 {
+			t.Fatalf("%s record[0] = %+v, want 50B fibcpugpu:cuda 11500.0", label, recs[0])
+		}
+		if recs[1].Scale != "100B" || recs[1].N != "100000000000" || recs[1].BestTarget != runner.FibCPUGPUCUDA || recs[1].ComputeMS != 24500.0 {
+			t.Fatalf("%s record[1] = %+v, want 100B fibcpugpu:cuda 24500.0", label, recs[1])
+		}
+
+		colabPage, err := s.QueryHistory(store.HistoryFilter{ColabOnly: true, Limit: 20})
+		if err != nil {
+			t.Fatalf("%s QueryHistory(ColabOnly): %v", label, err)
+		}
+		if colabPage.Total != 4 {
+			t.Fatalf("%s ColabOnly total = %d, want 4: %+v", label, colabPage.Total, colabPage.Items)
+		}
+		gotIDs := make(map[string]bool, len(colabPage.Items))
+		for _, item := range colabPage.Items {
+			gotIDs[item.ID] = true
+		}
+		for _, wantID := range []string{job100BColab.ID, jobTypedFibCPUGPUColab.ID, jobPtrFibCPUGPUColab.ID, jobMapFibCPUGPUColab.ID} {
+			if !gotIDs[wantID] {
+				t.Fatalf("%s ColabOnly missing expected job %s (got %v)", label, wantID, gotIDs)
+			}
+		}
+		if gotIDs[job50B.ID] || gotIDs[job100BLocal.ID] {
+			t.Fatalf("%s ColabOnly unexpectedly matched local FibCPUGPU job", label)
+		}
+	}
+
+	assertState("in-memory", st)
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st2, err := store.OpenJSONL(dir)
+	if err != nil {
+		t.Fatalf("reopen JSONL: %v", err)
+	}
+	defer st2.Close()
+	assertState("reopened", st2)
+}

@@ -128,10 +128,16 @@ func TestTargetRegistryInvariants(t *testing.T) {
 	if cufft.SupportsList {
 		t.Errorf("fibgpu:cuda-cufft SupportsList must be false")
 	}
-	for _, id := range []TargetID{FibCPUFast, PolyGo, PolyRust, FibGPUFlint, FibGPUCudaNTT, FibCPUGPUCPU} {
+	for _, id := range []TargetID{PolyGo, PolyRust, FibGPUFlint, FibGPUCudaNTT, FibCPUGPUCPU} {
 		info, _ := DefaultTargetInfo(id)
 		if info.MaxSingleN != 10_000_000_000 {
 			t.Errorf("%s MaxSingleN = %d, want 10_000_000_000", id, info.MaxSingleN)
+		}
+	}
+	for _, id := range []TargetID{FibCPUFast, FibCPUGPUCUDA} {
+		info, _ := DefaultTargetInfo(id)
+		if info.MaxSingleN != 100_000_000_000 {
+			t.Errorf("%s MaxSingleN = %d, want 100_000_000_000", id, info.MaxSingleN)
 		}
 	}
 	fcpu, _ := DefaultTargetInfo(FibCPUGPUCPU)
@@ -139,9 +145,6 @@ func TestTargetRegistryInvariants(t *testing.T) {
 		t.Errorf("fibcpugpu:cpu capabilities mismatch: %+v", fcpu)
 	}
 	fcuda, _ := DefaultTargetInfo(FibCPUGPUCUDA)
-	if fcuda.MaxSingleN != 100_000_000_000 {
-		t.Errorf("fibcpugpu:cuda MaxSingleN = %d, want 100_000_000_000", fcuda.MaxSingleN)
-	}
 	if fcuda.SupportsRawFIBCStdout || !fcuda.SupportsList || !fcuda.SupportsSci {
 		t.Errorf("fibcpugpu:cuda capabilities mismatch: %+v", fcuda)
 	}

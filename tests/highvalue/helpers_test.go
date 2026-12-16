@@ -246,7 +246,7 @@ var highValueSpecs = []highValueSpec{
 			{Target: runner.FibCPUGPUCPU, Reason: "MaxSingleN=10B (local 50B verified on fibcpugpu:cuda < 2 KiB)"},
 			{Target: runner.FibGPUCudaNTT, Reason: "max_supported_n=37.1B (< 50B)"},
 			{Target: runner.FibGPUFlint, Reason: "MaxSingleN=10B"},
-			{Target: runner.FibCPUFast, Reason: "MaxSingleN=10B"},
+			{Target: runner.FibCPUFast, Reason: "excluded from default automated ultra tier (~38-40 GiB Direct RAM at 100B; MaxSingleN=100B ADR-0017)"},
 		},
 	},
 	{
@@ -264,7 +264,7 @@ var highValueSpecs = []highValueSpec{
 			{Target: runner.FibCPUGPUCPU, Reason: "MaxSingleN=10B (local 100B verified on fibcpugpu:cuda < 2 KiB)"},
 			{Target: runner.FibGPUCudaNTT, Reason: "max_supported_n=37.1B (< 100B)"},
 			{Target: runner.FibGPUFlint, Reason: "MaxSingleN=10B"},
-			{Target: runner.FibCPUFast, Reason: "MaxSingleN=10B"},
+			{Target: runner.FibCPUFast, Reason: "excluded from default automated ultra tier (~38-40 GiB Direct RAM at 100B; MaxSingleN=100B ADR-0017)"},
 		},
 	},
 }

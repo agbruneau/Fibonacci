@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
+import { accentColorForTarget } from "../components/charts/LogLogChart";
 import { CockpitProvider } from "../hooks/useCockpitState";
 import type { BenchmarkCampaignResult, EnvSnapshot } from "../types/api";
 import { BenchmarksView } from "../views/BenchmarksView";
@@ -131,10 +132,13 @@ describe("Task 9: BenchmarksView live loading, override_warnings, benchIteration
     });
     expect(listCalls).toBe(1);
 
-    // Colab targets strictly absent when colabEnabled === false
+    // Colab targets strictly absent when colabEnabled === false (all 5 + hybrid)
     expect(screen.queryByText("fibgpu:colab:cuda-ntt")).toBeNull();
     expect(screen.queryByText("fibgpu:colab:cpu-flint")).toBeNull();
     expect(screen.queryByText("fibgpu:colab:cuda-cufft")).toBeNull();
+    expect(screen.queryByText("fibcpugpu:colab:cpu")).toBeNull();
+    expect(screen.queryByText("fibcpugpu:colab:cuda")).toBeNull();
+    expect(screen.queryByText("fibcpugpu:hybrid")).toBeNull();
 
     // Check long-scale override and submit campaign
     const overrideCb = screen.getByRole("checkbox", {
@@ -233,6 +237,9 @@ describe("Task 9: BenchmarksView live loading, override_warnings, benchIteration
       expect(screen.getByText("fibgpu:colab:cpu-flint")).toBeInTheDocument();
       expect(screen.getByText("fibgpu:colab:cuda-ntt")).toBeInTheDocument();
       expect(screen.getByText("fibgpu:colab:cuda-cufft")).toBeInTheDocument();
+      expect(screen.getByText("fibcpugpu:colab:cpu")).toBeInTheDocument();
+      expect(screen.getByText("fibcpugpu:colab:cuda")).toBeInTheDocument();
+      expect(screen.queryByText("fibcpugpu:hybrid")).toBeNull();
     });
 
     // Check a Colab target -> accelerator selector appears
@@ -274,7 +281,192 @@ describe("Task 9: BenchmarksView live loading, override_warnings, benchIteration
       const body = JSON.parse(String(postCall![1]?.body));
       expect(body.fibgpu.colab.accelerator).toBe("L4");
       expect(body.fibgpu.colab.confirmed_cu_optin).toBe(true);
+      expect(body.fibcpugpu).toBeUndefined();
     });
+  });
+
+  it("submits_fibcpugpu_colab_payload_after_modal_confirm_and_omits_fibgpu_colab", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.startsWith("/api/v1/benchmarks") && method === "GET") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ campaigns: [], total: 0 }), {
+              status: 200,
+            }),
+          );
+        }
+        if (url === "/api/v1/benchmarks" && method === "POST") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "bench_fibcpugpu_colab_1",
+                stream_url: "/api/v1/jobs/bench_fibcpugpu_colab_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <CockpitProvider initialEnv={makeEnv(true)}>
+        <BenchmarksView />
+      </CockpitProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("fibcpugpu:colab:cuda")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "fibcpugpu:colab:cuda" }),
+    );
+    fireEvent.change(screen.getByLabelText(/Accélérateur Colab/i), {
+      target: { value: "A100" },
+    });
+    fireEvent.change(screen.getByLabelText(/Session Colab/i), {
+      target: { value: "bench-a100" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: /--high-mem/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /--remote-build/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /--keep/i }));
+
+    // Launch opens confirm modal with 0 POST calls yet
+    fireEvent.click(screen.getByRole("button", { name: "Lancer la campagne" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAttribute("open");
+    expect(
+      fetchMock.mock.calls.some(
+        (c) =>
+          String(c[0]) === "/api/v1/benchmarks" &&
+          (c[1]?.method ?? "GET").toUpperCase() === "POST",
+      ),
+    ).toBe(false);
+
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /Confirmer et lancer \(confirmed_cu_optin\)/i,
+      }),
+    );
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        (c) =>
+          String(c[0]) === "/api/v1/benchmarks" &&
+          (c[1]?.method ?? "GET").toUpperCase() === "POST",
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(String(postCall![1]?.body));
+      expect(body.fibgpu).toBeUndefined();
+      expect(body.fibcpugpu.colab).toEqual({
+        target: "colab",
+        accelerator: "A100",
+        high_mem: true,
+        session: "bench-a100",
+        keep: true,
+        remote_build: true,
+        confirmed_cu_optin: true,
+      });
+    });
+  });
+
+  it("exposes_local_fibcpugpu_threads_and_spill_options_and_sends_them_at_0_cu", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.startsWith("/api/v1/benchmarks") && method === "GET") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ campaigns: [], total: 0 }), {
+              status: 200,
+            }),
+          );
+        }
+        if (url === "/api/v1/benchmarks" && method === "POST") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "bench_local_fibcpugpu_1",
+                stream_url: "/api/v1/jobs/bench_local_fibcpugpu_1/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <CockpitProvider initialEnv={makeEnv(false)}>
+        <BenchmarksView />
+      </CockpitProvider>,
+    );
+
+    // Local FibCPUGPU options hidden until a fibcpugpu:* target is selected
+    expect(screen.queryByLabelText("FibCPUGPU threads")).toBeNull();
+    expect(screen.queryByLabelText("FibCPUGPU spill")).toBeNull();
+
+    // Selecting Ultra preset selects fibcpugpu:cuda + fibcpu:fast and exposes FibCPUGPU options
+    fireEvent.click(screen.getByRole("button", { name: /Ultra \(50B, 100B\)/i }));
+    expect(
+      (screen.getByLabelText("Paliers N") as HTMLInputElement).value,
+    ).toBe("50000000000,100000000000");
+    expect(
+      screen.getByRole("checkbox", { name: "fibcpugpu:cuda" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "fibcpu:fast" }),
+    ).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText("FibCPUGPU threads"), {
+      target: { value: "12" },
+    });
+    fireEvent.change(screen.getByLabelText("FibCPUGPU spill"), {
+      target: { value: "on" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Lancer la campagne" }));
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        (c) =>
+          String(c[0]) === "/api/v1/benchmarks" &&
+          (c[1]?.method ?? "GET").toUpperCase() === "POST",
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(String(postCall![1]?.body));
+      expect(body.fibgpu).toBeUndefined();
+      expect(body.fibcpugpu).toEqual({ threads: 12, spill: "on" });
+    });
+
+    // Verify LogLogChart accent colors classify FibCPUGPU Colab & Hybrid targets under Colab accent
+    expect(accentColorForTarget("fibcpugpu:colab:cpu")).toBe(
+      "var(--accent-colab)",
+    );
+    expect(accentColorForTarget("fibcpugpu:colab:cuda")).toBe(
+      "var(--accent-colab)",
+    );
+    expect(accentColorForTarget("fibcpugpu:hybrid")).toBe(
+      "var(--accent-colab)",
+    );
+    expect(accentColorForTarget("fibcpugpu:cuda")).toBe(
+      "var(--accent-emerald)",
+    );
   });
 
   it("supports_choc_preset_reference_slopes_scale_selector_ab_labels_and_exports", async () => {

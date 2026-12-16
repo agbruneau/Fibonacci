@@ -1,10 +1,19 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
 import { CockpitProvider } from "../hooks/useCockpitState";
 import type {
+  EnvSnapshot,
   IdentitiesCheckResultPayload,
   TargetExecutionResult,
+  TargetID,
 } from "../types/api";
 import { ConformanceView } from "../views/ConformanceView";
 
@@ -202,7 +211,7 @@ describe("Task 10: ConformanceView (TabList APG, Suites LogViewer, Identities ex
       return { close: vi.fn() };
     });
 
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           job_id: "sci_job_1",
@@ -225,6 +234,18 @@ describe("Task 10: ConformanceView (TabList APG, Suites LogViewer, Identities ex
     await waitFor(() => {
       expect(handlersByUrl.has("/api/v1/jobs/sci_job_1/events")).toBe(true);
     });
+
+    const postCall = fetchMock.mock.calls.find(
+      (c) => String(c[0]) === "/api/v1/runs",
+    );
+    expect(postCall).toBeDefined();
+    expect(JSON.parse(String(postCall![1]?.body)).targets).toEqual([
+      "fibcpu:fast",
+      "poly:go",
+      "poly:rust",
+      "fibgpu:cpu-flint",
+      "fibcpugpu:cpu",
+    ]);
 
     const cpuRes: TargetExecutionResult = {
       target_id: "fibcpu:fast",
@@ -290,11 +311,120 @@ describe("Task 10: ConformanceView (TabList APG, Suites LogViewer, Identities ex
 
     await waitFor(() => {
       expect(screen.getByText("PARITÉ UNANIME")).toBeInTheDocument();
-      expect(screen.getByText("fibcpu:fast")).toBeInTheDocument();
-      expect(screen.getByText("poly:rust")).toBeInTheDocument();
+      const sciTable = screen.getByRole("table", {
+        name: /Comparaison notation scientifique sci inter-modules/i,
+      });
+      expect(within(sciTable).getByText("fibcpu:fast")).toBeInTheDocument();
+      expect(within(sciTable).getByText("poly:rust")).toBeInTheDocument();
       expect(screen.getAllByText("1.220016e+19").length).toBeGreaterThanOrEqual(2);
     });
     expect(screen.queryByText("should_not_render_in_sci")).toBeNull();
+  });
+
+  it("conformance_sci_lab_fieldset_filters_by_env_and_blocks_zero_targets", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          job_id: "sci_env_1",
+          stream_url: "/api/v1/jobs/sci_env_1/events",
+        }),
+        { status: 202 },
+      ),
+    );
+    const mockConnect = vi.fn(() => ({ close: vi.fn() }));
+
+    const makeTargetStatus = (
+      id: TargetID,
+      approach: string,
+      state: "ready" | "missing" | "unavailable",
+    ) => ({
+      info: {
+        id,
+        approach,
+        available: state === "ready",
+        skip_reason: state === "ready" ? undefined : `${id} indisponible`,
+        max_single_n: "1000000000",
+        supports_list: true,
+        supports_sci: true,
+        supports_raw_fibc_stdout: true,
+      },
+      state,
+    });
+
+    const initialEnv: EnvSnapshot = {
+      probing: false,
+      host_os: "windows",
+      host_arch: "amd64",
+      wsl_ready: true,
+      wsl_mem_avail_bytes: "32212254720",
+      gpu: null,
+      toolchains: [],
+      targets: [
+        makeTargetStatus("fibcpu:fast", "FibCPU", "ready"),
+        makeTargetStatus("poly:go", "FibPolyglotte", "unavailable"),
+        makeTargetStatus("poly:rust", "FibPolyglotte", "ready"),
+        makeTargetStatus("fibgpu:cpu-flint", "FibGPU", "missing"),
+        makeTargetStatus("fibcpugpu:cpu", "FibCPUGPU", "ready"),
+      ],
+      oracle_fibc_ok: true,
+      zstd_available: true,
+      fibcpu_gmp_available: false,
+      colab_enabled: false,
+    };
+
+    render(
+      <CockpitProvider initialEnv={initialEnv}>
+        <ConformanceView initialTab="sci" connectFn={mockConnect} />
+      </CockpitProvider>,
+    );
+
+    const fieldset = screen.getByRole("group", {
+      name: /Cibles locales sci/i,
+    });
+    expect(fieldset.tagName).toBe("FIELDSET");
+    expect(
+      within(fieldset).getByRole("checkbox", { name: /poly:go/i }),
+    ).toBeDisabled();
+    expect(
+      within(fieldset).getByRole("checkbox", { name: /fibgpu:cpu-flint/i }),
+    ).toBeDisabled();
+    expect(
+      within(fieldset).getByRole("checkbox", { name: /fibcpugpu:cpu/i }),
+    ).toBeChecked();
+
+    const submitBtn = screen.getByRole("button", {
+      name: "Comparer sci inter-modules",
+    });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === "/api/v1/runs",
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(String(postCall![1]?.body));
+      expect(body.targets).toEqual([
+        "fibcpu:fast",
+        "poly:rust",
+        "fibcpugpu:cpu",
+      ]);
+    });
+
+    // Unchecking all available targets blocks submission
+    fireEvent.click(
+      within(fieldset).getByRole("checkbox", { name: /fibcpu:fast/i }),
+    );
+    fireEvent.click(
+      within(fieldset).getByRole("checkbox", { name: /poly:rust/i }),
+    );
+    fireEvent.click(
+      within(fieldset).getByRole("checkbox", { name: /fibcpugpu:cpu/i }),
+    );
+
+    expect(submitBtn).toBeDisabled();
+    expect(
+      screen.getByText(/Sélectionnez au moins une cible locale disponible/i),
+    ).toBeInTheDocument();
   });
 
   it("conformance_identities_renders_5_formulas_65536_bit_threshold_and_sends_multiplier", async () => {

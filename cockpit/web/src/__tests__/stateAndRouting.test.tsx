@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
+import { jobUsesColabTarget, resolveRouteForJob } from "../components/JobsDrawer";
 import { CockpitProvider } from "../hooks/useCockpitState";
 import { useEnv } from "../hooks/useEnv";
 import { useJobStream } from "../hooks/useJobStream";
@@ -14,7 +15,7 @@ import {
   parseCockpitHash,
   titleForRoute,
 } from "../lib/hashRouter";
-import type { CockpitConfig, ExpertJobKind } from "../types/api";
+import type { CockpitConfig, ExpertJobKind, JobRecord } from "../types/api";
 
 describe("Task 7: State split (4 providers), hash router, telemetry isolation & rAF job stream", () => {
   beforeEach(() => {
@@ -344,5 +345,108 @@ describe("Task 7: State split (4 providers), hash router, telemetry isolation & 
 
     expect(screen.getByTestId("expert-kind")).toHaveTextContent("differentiel");
     expect(screen.getByTestId("expert-status")).toHaveTextContent("failed");
+  });
+
+  it("jobs_drawer_routes_fibcpugpu_colab_hybrid_and_calibrate_jobs_accurately", () => {
+    const baseJob: JobRecord = {
+      id: "job_route_test",
+      kind: "run",
+      state: "succeeded",
+      created_at: "2026-12-15T10:00:00Z",
+      request: {},
+      results: [],
+      total_cu_delta: 0,
+    };
+
+    // Local run -> Studio
+    const localRun: JobRecord = {
+      ...baseJob,
+      request: { mode: "single", n: "1000", targets: ["fibcpu:fast", "fibcpugpu:cpu"] },
+    };
+    expect(jobUsesColabTarget(localRun)).toBe(false);
+    expect(resolveRouteForJob(localRun)).toEqual({ view: "studio" });
+
+    // FibGPU Colab run -> experts / fibgpu-colab
+    const fibgpuColabRun: JobRecord = {
+      ...baseJob,
+      request: { mode: "single", n: "1000000000", targets: ["fibgpu:colab:cuda-ntt"] },
+    };
+    expect(jobUsesColabTarget(fibgpuColabRun)).toBe(true);
+    expect(resolveRouteForJob(fibgpuColabRun)).toEqual({
+      view: "experts",
+      expertTab: "fibgpu-colab",
+    });
+
+    // FibCPUGPU Colab run -> experts / fibcpugpu
+    const fibcpugpuColabRun: JobRecord = {
+      ...baseJob,
+      request: { mode: "single", n: "1000000000", targets: ["fibcpugpu:colab:cuda"] },
+    };
+    expect(jobUsesColabTarget(fibcpugpuColabRun)).toBe(true);
+    expect(resolveRouteForJob(fibcpugpuColabRun)).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+
+    // FibCPUGPU Hybrid J5 run -> experts / fibcpugpu
+    const fibcpugpuHybridRun: JobRecord = {
+      ...baseJob,
+      request: { mode: "single", n: "10000000000", targets: ["fibcpugpu:hybrid"] },
+    };
+    expect(jobUsesColabTarget(fibcpugpuHybridRun)).toBe(true);
+    expect(resolveRouteForJob(fibcpugpuHybridRun)).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+
+    // Run with req.fibcpugpu.colab -> detected as Colab and routed to fibcpugpu
+    const fibcpugpuColabReqOnly: JobRecord = {
+      ...baseJob,
+      request: {
+        mode: "single",
+        n: "1000000000",
+        targets: [],
+        fibcpugpu: { colab: { target: "colab", confirmed_cu_optin: true } },
+      },
+    };
+    expect(jobUsesColabTarget(fibcpugpuColabReqOnly)).toBe(true);
+    expect(resolveRouteForJob(fibcpugpuColabReqOnly)).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+
+    // Calibrate with extra_kind="fibcpugpu_calibrate" -> experts / fibcpugpu
+    const calExtraKind: JobRecord = {
+      ...baseJob,
+      kind: "calibrate",
+      extra_kind: "fibcpugpu_calibrate",
+      request: {},
+    };
+    expect(resolveRouteForJob(calExtraKind)).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+
+    // Calibrate without extra_kind, with spill/engine and no mode -> experts / fibcpugpu
+    const calFibCpuGpuReq: JobRecord = {
+      ...baseJob,
+      kind: "calibrate",
+      request: { engine: "cuda", spill: "auto", threads: 8 },
+    };
+    expect(resolveRouteForJob(calFibCpuGpuReq)).toEqual({
+      view: "experts",
+      expertTab: "fibcpugpu",
+    });
+
+    // Calibrate with FibCPU mode -> experts / fibcpu
+    const calFibCpuReq: JobRecord = {
+      ...baseJob,
+      kind: "calibrate",
+      request: { mode: "calibrate", isolated: true },
+    };
+    expect(resolveRouteForJob(calFibCpuReq)).toEqual({
+      view: "experts",
+      expertTab: "fibcpu",
+    });
   });
 });

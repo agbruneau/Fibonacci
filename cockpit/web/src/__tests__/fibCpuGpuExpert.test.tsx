@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SseHandlers } from "../api/sse";
-import { CockpitProvider } from "../hooks/useCockpitState";
+import { CockpitProvider, useCockpitState } from "../hooks/useCockpitState";
 import type { EnvSnapshot, FibCpuGpuDoctorReport } from "../types/api";
 import { ExpertsView } from "../views/ExpertsView";
 import { FibCpuGpuExpertView } from "../views/FibCpuGpuExpertView";
@@ -560,5 +560,127 @@ describe("T15: FibCpuGpuExpertView (doctor, range/stride, stream, calibrate, 0 C
       expect(body.fibcpugpu.colab.max_cu).toBe(0.15);
       expect(body.fibcpugpu.colab.hard_max_cu).toBe(true);
     });
+  });
+
+  it("consumes_fibcpugpu_colab_preset_prefills_form_clears_preset_and_never_auto_submits", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+
+    function PresetDriver() {
+      const { activeView, expertTab, colabPreset, openColabReplayPreset } =
+        useCockpitState();
+      return (
+        <div>
+          <div data-testid="preset-state">
+            {activeView}|{expertTab}|{colabPreset ? "pending" : "cleared"}
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              openColabReplayPreset({
+                mode: "single",
+                n: "50000000000",
+                targets: ["fibcpugpu:hybrid"],
+                format: "none",
+                fibcpugpu: {
+                  colab: {
+                    target: "hybrid",
+                    colab_gpu: "L4",
+                    colab_cpu_workers: 3,
+                    high_mem: true,
+                    session: "exp-hyb-50b",
+                    keep: true,
+                    remote_build: true,
+                    allow_wan_export: true,
+                    max_cu: 0.25,
+                    hard_max_cu: false,
+                    confirmed_cu_optin: true,
+                  },
+                },
+              })
+            }
+          >
+            Injecter preset FibCPUGPU
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              openColabReplayPreset({
+                mode: "single",
+                n: "10000000000",
+                targets: ["fibgpu:colab:cuda-ntt"],
+                format: "bin",
+                fibgpu: {
+                  colab: {
+                    accelerator: "A100",
+                    confirmed_cu_optin: true,
+                  },
+                },
+              })
+            }
+          >
+            Injecter preset FibGPU
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialView="history">
+        <PresetDriver />
+        <FibCpuGpuExpertView initialDoctor={makeDoctor("ram", false)} />
+      </CockpitProvider>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Injecter preset FibCPUGPU" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("preset-state")).toHaveTextContent(
+        "experts|fibcpugpu|cleared",
+      );
+    });
+
+    expect(
+      (screen.getByLabelText("Cible Colab / Hybride") as HTMLSelectElement)
+        .value,
+    ).toBe("fibcpugpu:hybrid");
+    expect((screen.getByLabelText("Indice N") as HTMLInputElement).value).toBe(
+      "50000000000",
+    );
+    expect(
+      (screen.getByLabelText("--colab-gpu") as HTMLSelectElement).value,
+    ).toBe("L4");
+    expect(
+      (screen.getByLabelText("--colab-cpu-workers (0..3)") as HTMLInputElement)
+        .value,
+    ).toBe("3");
+    expect(
+      (screen.getByLabelText("Plafond --max-cu") as HTMLInputElement).value,
+    ).toBe("0.25");
+    expect(
+      (screen.getByLabelText("Session Colab (--session)") as HTMLInputElement)
+        .value,
+    ).toBe("exp-hyb-50b");
+    expect(screen.getByRole("checkbox", { name: "--keep" })).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "--allow-wan-export" }),
+    ).toBeChecked();
+    expect(
+      screen.getByRole("checkbox", { name: "hard_max_cu" }),
+    ).not.toBeChecked();
+
+    // Strict 0 CU: modal NOT opened and 0 API call submitted automatically
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // A FibGPU Colab preset routes to fibgpu-colab and is NOT cleared by FibCpuGpuExpertView
+    fireEvent.click(
+      screen.getByRole("button", { name: "Injecter preset FibGPU" }),
+    );
+    expect(screen.getByTestId("preset-state")).toHaveTextContent(
+      "experts|fibgpu-colab|pending",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

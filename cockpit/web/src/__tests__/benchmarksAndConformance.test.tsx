@@ -214,6 +214,49 @@ describe("Task 26 & Task 32: Benchmarks SVG (incl. Local vs Colab) & Conformance
     ).toBe("3");
   });
 
+  it("identities_defaults_to_4_approaches_and_requires_optin_above_100m_for_fibcpugpu_only", () => {
+    render(
+      <CockpitProvider>
+        <ConformanceView initialTab="identities" />
+      </CockpitProvider>,
+    );
+
+    const fibcpuBox = screen.getByRole("checkbox", { name: /fibcpu:fast/i });
+    const polyBox = screen.getByRole("checkbox", { name: /poly:rust/i });
+    const fibgpuBox = screen.getByRole("checkbox", { name: /fibgpu:cpu-flint/i });
+    const fibcpugpuBox = screen.getByRole("checkbox", { name: /fibcpugpu:cpu/i });
+
+    expect(fibcpuBox).toBeChecked();
+    expect(polyBox).toBeChecked();
+    expect(fibgpuBox).toBeChecked();
+    expect(fibcpugpuBox).toBeChecked();
+
+    // Keep only fibcpugpu:cpu selected and test N > 100M opt-in + hard cap > 1B
+    fireEvent.click(fibcpuBox);
+    fireEvent.click(polyBox);
+    fireEvent.click(fibgpuBox);
+    expect(fibcpugpuBox).toBeChecked();
+
+    const nInput = screen.getByLabelText("Indice N identités");
+    const submitBtn = screen.getByRole("button", {
+      name: "Vérifier les identités",
+    });
+
+    fireEvent.change(nInput, { target: { value: "500000000" } });
+    expect(submitBtn).toBeDisabled();
+    const optInBox = screen.getByRole("checkbox", {
+      name: /Autoriser l'export temporaire FibGPU jusqu'à 1B/i,
+    });
+    expect(optInBox).toBeInTheDocument();
+    fireEvent.click(optInBox);
+    expect(submitBtn).not.toBeDisabled();
+
+    // N > 1B exceeds hard cap for FibCPUGPU temp export
+    fireEvent.change(nInput, { target: { value: "2000000000" } });
+    expect(submitBtn).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Plafond absolu 1B dépassé/i);
+  });
+
   it("benchmarks_compares_local_rtx_vs_colab_accelerators_with_cu_delta", () => {
     const campaign: BenchmarkCampaignResult = {
       job_id: "camp_local_vs_colab",

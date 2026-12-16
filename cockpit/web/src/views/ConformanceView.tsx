@@ -7,6 +7,7 @@ import { ErrorActionBanner } from "../components/ErrorActionBanner";
 import { LogViewer } from "../components/LogViewer";
 import { StatusBadge } from "../components/StatusBadge";
 import { TabList, type TabItem } from "../components/TabList";
+import { useEnv } from "../hooks/useEnv";
 import { useJobs } from "../hooks/useJobs";
 import { useJobStream } from "../hooks/useJobStream";
 import { useNavUi, type ConformanceTabId } from "../hooks/useNavUi";
@@ -34,6 +35,27 @@ const FIBGPU_IDENTITY_OPTIN_CAP = 1_000_000_000n;
 const EXACT_BIGINT_BITLEN_THRESHOLD = 65_536;
 const MIN_DIVISIBILITY_MULTIPLIER = 2;
 const MAX_DIVISIBILITY_MULTIPLIER = 100;
+
+const SCI_LOCAL_TARGETS: readonly TargetID[] = [
+  "fibcpu:fast",
+  "poly:go",
+  "poly:rust",
+  "poly:ts",
+  "poly:py",
+  "fibgpu:cpu-flint",
+  "fibgpu:cuda-ntt",
+  "fibgpu:cuda-cufft",
+  "fibcpugpu:cpu",
+  "fibcpugpu:cuda",
+];
+
+const DEFAULT_SCI_TARGETS: readonly TargetID[] = [
+  "fibcpu:fast",
+  "poly:go",
+  "poly:rust",
+  "fibgpu:cpu-flint",
+  "fibcpugpu:cpu",
+];
 
 type IdentityKind = "recurrence" | "cassini" | "doubling" | "divisibility";
 
@@ -253,6 +275,7 @@ export function ConformanceView({
     announcePolite,
     announceAssertive,
   } = useNavUi();
+  const { env } = useEnv();
   const { setActiveJobId } = useJobs();
 
   const [mountedTabs, setMountedTabs] = useState<ReadonlySet<ConformanceTabId>>(
@@ -300,6 +323,7 @@ export function ConformanceView({
     "fibcpu:fast",
     "poly:rust",
     "fibgpu:cpu-flint",
+    "fibcpugpu:cpu",
   ]);
   const [allowLargeTmpExport, setAllowLargeTmpExport] = useState(false);
   const [identities, setIdentities] = useState<IdentityKind[]>([
@@ -313,6 +337,9 @@ export function ConformanceView({
   // Onglet 3 : Labo sci O(1)
   const [sciN, setSciN] = useState("93");
   const [sciPrecision, setSciPrecision] = useState(7);
+  const [sciTargets, setSciTargets] = useState<TargetID[]>([
+    ...DEFAULT_SCI_TARGETS,
+  ]);
   const [sciJobId, setSciJobId] = useState<string | null>(null);
   const [sciResults, setSciResults] = useState<TargetExecutionResult[]>([]);
   const [sciParity, setSciParity] = useState<ParityResult | null>(null);
@@ -374,8 +401,8 @@ export function ConformanceView({
     }
   };
 
-  const hasFibGpuIdentityTarget = idTargets.some((t) =>
-    t.startsWith("fibgpu:"),
+  const hasTempExportTarget = idTargets.some(
+    (t) => t.startsWith("fibgpu:") || t.startsWith("fibcpugpu:"),
   );
   const idNParsed = validateUint64(idN);
   const idEstimatedBitlen = idNParsed.ok
@@ -388,12 +415,10 @@ export function ConformanceView({
     Number.isInteger(idMultiplier) &&
     idMultiplier >= MIN_DIVISIBILITY_MULTIPLIER &&
     idMultiplier <= MAX_DIVISIBILITY_MULTIPLIER;
-  const exceedsDefaultGpuCap =
-    hasFibGpuIdentityTarget &&
-    idNParsed.ok &&
-    idNParsed.value > FIBGPU_IDENTITY_DEFAULT_CAP;
-  const exceedsHardGpuCap =
-    hasFibGpuIdentityTarget &&
+  const exceedsDefaultCap =
+    idNParsed.ok && idNParsed.value > FIBGPU_IDENTITY_DEFAULT_CAP;
+  const exceedsHardTempExportCap =
+    hasTempExportTarget &&
     idNParsed.ok &&
     idNParsed.value > FIBGPU_IDENTITY_OPTIN_CAP;
   const identityBlocked =
@@ -401,8 +426,8 @@ export function ConformanceView({
     !idMultiplierValid ||
     idTargets.length === 0 ||
     identities.length === 0 ||
-    exceedsHardGpuCap ||
-    (exceedsDefaultGpuCap && !allowLargeTmpExport);
+    exceedsHardTempExportCap ||
+    (exceedsDefaultCap && !allowLargeTmpExport);
 
   const handleRunIdentities = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -444,6 +469,24 @@ export function ConformanceView({
   }, []);
 
   const sciNValidation = validateUint64(sciN);
+  const hasEnvTargets = Boolean(env && env.targets.length > 0);
+  const isSciTargetAvailable = (tid: TargetID): boolean => {
+    if (!hasEnvTargets || !env) {
+      return true;
+    }
+    const status = env.targets.find((t) => t.info.id === tid);
+    return (
+      status !== undefined &&
+      status.info.available &&
+      status.info.supports_sci &&
+      status.state !== "unavailable" &&
+      status.state !== "missing"
+    );
+  };
+  const effectiveSciTargets = hasEnvTargets
+    ? sciTargets.filter((tid) => isSciTargetAvailable(tid))
+    : sciTargets;
+  const noSciTargetsSelected = effectiveSciTargets.length === 0;
 
   const handleRunSciLab = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -458,13 +501,21 @@ export function ConformanceView({
       });
       return;
     }
+    if (noSciTargetsSelected) {
+      setError({
+        code: "ERR_USAGE",
+        message:
+          "Sélectionnez au moins une cible locale disponible pour le laboratoire sci O(1).",
+      });
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
       const accepted = await cockpitApi.createRun({
         mode: "single",
         n: sciN.trim(),
-        targets: ["fibcpu:fast", "poly:go", "poly:rust", "fibgpu:cpu-flint"],
+        targets: effectiveSciTargets,
         format: "sci",
         precision: sciPrecision,
       });
@@ -853,73 +904,87 @@ export function ConformanceView({
                 </p>
               )}
 
-              <div className="row">
-                {(
-                  [
-                    "fibcpu:fast",
-                    "poly:rust",
-                    "fibgpu:cpu-flint",
-                    "fibgpu:cuda-ntt",
-                    "fibcpugpu:cpu",
-                    "fibcpugpu:cuda",
-                  ] as TargetID[]
-                ).map((tid) => (
-                  <label key={`id-${tid}`} className="check-pill">
-                    <input
-                      type="checkbox"
-                      checked={idTargets.includes(tid)}
-                      onChange={() =>
-                        setIdTargets((prev) =>
-                          prev.includes(tid)
-                            ? prev.filter((x) => x !== tid)
-                            : [...prev, tid],
-                        )
-                      }
-                    />
-                    <span className="mono-num">{tid}</span>
-                    {TARGET_SHORT_LABELS[tid] && (
-                      <span className="target-sublabel">
-                        {TARGET_SHORT_LABELS[tid]}
-                      </span>
-                    )}
-                  </label>
-                ))}
-              </div>
+              <fieldset className="form-fieldset">
+                <legend className="form-legend">
+                  Cibles locales (4 approches · 0 CU)
+                </legend>
+                <div className="row">
+                  {(
+                    [
+                      "fibcpu:fast",
+                      "poly:rust",
+                      "fibgpu:cpu-flint",
+                      "fibgpu:cuda-ntt",
+                      "fibcpugpu:cpu",
+                      "fibcpugpu:cuda",
+                    ] as TargetID[]
+                  ).map((tid) => (
+                    <label key={`id-${tid}`} className="check-pill">
+                      <input
+                        type="checkbox"
+                        checked={idTargets.includes(tid)}
+                        onChange={() =>
+                          setIdTargets((prev) =>
+                            prev.includes(tid)
+                              ? prev.filter((x) => x !== tid)
+                              : [...prev, tid],
+                          )
+                        }
+                      />
+                      <span className="mono-num">{tid}</span>
+                      {TARGET_SHORT_LABELS[tid] && (
+                        <span className="target-sublabel">
+                          {TARGET_SHORT_LABELS[tid]}
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
 
-              <div className="row">
-                {(
-                  ["recurrence", "cassini", "doubling", "divisibility"] as const
-                ).map((idType) => (
-                  <label key={idType} className="check-pill">
-                    <input
-                      type="checkbox"
-                      checked={identities.includes(idType)}
-                      onChange={() =>
-                        setIdentities((prev) =>
-                          prev.includes(idType)
-                            ? prev.filter((x) => x !== idType)
-                            : [...prev, idType],
-                        )
-                      }
-                    />
-                    <span>{IDENTITY_OPTION_LABELS[idType]}</span>
-                  </label>
-                ))}
-              </div>
+              <fieldset className="form-fieldset">
+                <legend className="form-legend">Identités à vérifier</legend>
+                <div className="row">
+                  {(
+                    [
+                      "recurrence",
+                      "cassini",
+                      "doubling",
+                      "divisibility",
+                    ] as const
+                  ).map((idType) => (
+                    <label key={idType} className="check-pill">
+                      <input
+                        type="checkbox"
+                        checked={identities.includes(idType)}
+                        onChange={() =>
+                          setIdentities((prev) =>
+                            prev.includes(idType)
+                              ? prev.filter((x) => x !== idType)
+                              : [...prev, idType],
+                          )
+                        }
+                      />
+                      <span>{IDENTITY_OPTION_LABELS[idType]}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
 
-              {exceedsHardGpuCap && (
+              {exceedsHardTempExportCap && (
                 <div className="banner banner--error" role="alert">
                   Plafond absolu 1B dépassé pour les identités croisées avec
-                  FibGPU.
+                  FibGPU ou FibCPUGPU.
                 </div>
               )}
 
-              {exceedsDefaultGpuCap && !exceedsHardGpuCap && (
+              {exceedsDefaultCap && !exceedsHardTempExportCap && (
                 <div className="banner banner--warn" role="status">
                   <div className="stack">
                     <span>
-                      Plafond par défaut 100M dépassé avec FibGPU (export
-                      temporaire sur disque jusqu&apos;à 1B).
+                      Plafond par défaut 100M dépassé (opt-in requis pour N &gt;
+                      100M ; export temporaire sur disque jusqu&apos;à 1B pour
+                      FibGPU / FibCPUGPU).
                     </span>
                     <label className="check-pill">
                       <input
@@ -931,7 +996,7 @@ export function ConformanceView({
                       />
                       <span>
                         Autoriser l&apos;export temporaire FibGPU jusqu&apos;à
-                        1B (opt-in)
+                        1B (et FibCPUGPU, N &gt; 100M)
                       </span>
                     </label>
                   </div>
@@ -1009,6 +1074,57 @@ export function ConformanceView({
                 ))}
               </div>
 
+              <fieldset className="form-fieldset">
+                <legend className="form-legend">
+                  Cibles locales sci (4 approches · 0 CU)
+                </legend>
+                <div className="row">
+                  {SCI_LOCAL_TARGETS.map((tid) => {
+                    const available = isSciTargetAvailable(tid);
+                    const skipReason = hasEnvTargets
+                      ? env?.targets.find((t) => t.info.id === tid)?.skip_reason
+                      : undefined;
+                    return (
+                      <label
+                        key={`sci-${tid}`}
+                        className={`check-pill${!available ? " text-muted" : ""}`}
+                        title={
+                          !available
+                            ? (skipReason ?? "Cible locale indisponible")
+                            : undefined
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!available}
+                          checked={available && sciTargets.includes(tid)}
+                          onChange={() =>
+                            setSciTargets((prev) =>
+                              prev.includes(tid)
+                                ? prev.filter((x) => x !== tid)
+                                : [...prev, tid],
+                            )
+                          }
+                        />
+                        <span className="mono-num">{tid}</span>
+                        {TARGET_SHORT_LABELS[tid] && (
+                          <span className="target-sublabel">
+                            {TARGET_SHORT_LABELS[tid]}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {noSciTargetsSelected && (
+                <p className="form-error" role="status">
+                  Sélectionnez au moins une cible locale disponible pour le
+                  laboratoire sci O(1).
+                </p>
+              )}
+
               <div className="row">
                 <label className="row">
                   <span>N :</span>
@@ -1039,7 +1155,9 @@ export function ConformanceView({
                 <button
                   type="submit"
                   className="btn btn--primary btn--sm"
-                  disabled={submitting || !sciNValidation.ok}
+                  disabled={
+                    submitting || !sciNValidation.ok || noSciTargetsSelected
+                  }
                 >
                   Comparer sci inter-modules
                 </button>

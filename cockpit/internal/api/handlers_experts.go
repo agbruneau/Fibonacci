@@ -475,7 +475,7 @@ func (s *Server) handlePostFibCPUGPURange(w http.ResponseWriter, r *http.Request
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindRange, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindRange, ExtraKind: config.ExtraKindFibCPUGPURange, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
@@ -516,7 +516,7 @@ func (s *Server) handlePostFibCPUGPUStride(w http.ResponseWriter, r *http.Reques
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindStride, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindStride, ExtraKind: config.ExtraKindFibCPUGPUStride, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
@@ -560,7 +560,7 @@ func (s *Server) handlePostFibCPUGPUStream(w http.ResponseWriter, r *http.Reques
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindStream, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindStream, ExtraKind: config.ExtraKindFibCPUGPUStream, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
@@ -602,7 +602,7 @@ func (s *Server) handlePostFibCPUGPUCalibrate(w http.ResponseWriter, r *http.Req
 
 	jobID := store.NewUUIDv7()
 	id, err := s.deps.Scheduler.SubmitGenericJobWithOptions(
-		config.JobRecord{ID: jobID, Kind: config.JobKindCalibrate, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
+		config.JobRecord{ID: jobID, Kind: config.JobKindCalibrate, ExtraKind: config.ExtraKindFibCPUGPUCalibrate, EnvProvenance: s.buildEnvProvenance("", false), Request: req},
 		locks,
 		scheduler.GenericJobOptions{TimeoutSec: req.TimeoutSec, IsBenchmark: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {

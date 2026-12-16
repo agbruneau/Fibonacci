@@ -497,6 +497,9 @@ export interface FibcVerifyOutput {
   verify_ms: number;
   used_pure_go_zstd?: boolean;
   command_preview?: string;
+  verifier?: "fibgpu" | "fibcpugpu";
+  format?: string;
+  frame_count?: number;
 }
 
 export interface FibCpuGpuDoctorCheck {
@@ -720,7 +723,11 @@ export interface FibcInspectResponse {
 export interface FibcFileEntry {
   id: string;
   name: string;
-  source: "exports" | "fibgpu_contracts" | "fibpoly_contracts";
+  source:
+    | "exports"
+    | "fibgpu_contracts"
+    | "fibpoly_contracts"
+    | "fibcpugpu_contracts";
   size_bytes: string;
   compressed_zst: boolean;
   modified_at?: string;
@@ -746,6 +753,7 @@ export interface FibcVerifyRequest {
   source?: FibcFileEntry["source"];
   parity?: boolean;
   no_fibcpu?: boolean;
+  verifier?: "fibgpu" | "fibcpugpu";
 }
 
 export interface BenchmarkMetricStats {
@@ -848,7 +856,7 @@ export interface EnvSnapshot {
 }
 
 export interface RecordEntry {
-  scale: "1M" | "10M" | "100M" | "1B" | "10B" | string;
+  scale: "1M" | "10M" | "100M" | "1B" | "10B" | "50B" | "100B" | string;
   n: string;
   target_id: TargetID;
   compute_ms: number;

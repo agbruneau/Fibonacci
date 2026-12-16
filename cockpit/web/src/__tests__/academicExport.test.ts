@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  TARGET_SHORT_LABELS,
   buildAsymptoticReferenceCurves,
   computeLogLogSlope,
   escapeLatex,
@@ -8,6 +9,7 @@ import {
   formatCampaignLatexTable,
   formatCampaignMarkdownTable,
   formatEmpiricalExponent,
+  isColabOrHybridTarget,
   serializeStandaloneSvg,
 } from "../lib/academicExport";
 import type { BenchmarkCampaignResult } from "../types/api";
@@ -204,5 +206,94 @@ describe("academicExport pure utilities", () => {
     expect(estimateFibonacciBitlen("90000")!).toBeLessThanOrEqual(65_536);
     expect(estimateFibonacciBitlen("100000")!).toBeGreaterThan(65_536);
     expect(estimateFibonacciBitlen("invalid")).toBeNull();
+  });
+
+  it("isColabOrHybridTarget classifies FibGPU Colab, FibCPUGPU Colab and Hybrid J5 targets", () => {
+    expect(isColabOrHybridTarget("fibgpu:colab:cpu-flint")).toBe(true);
+    expect(isColabOrHybridTarget("fibgpu:colab:cuda-ntt")).toBe(true);
+    expect(isColabOrHybridTarget("fibgpu:colab:cuda-cufft")).toBe(true);
+    expect(isColabOrHybridTarget("fibcpugpu:colab:cpu")).toBe(true);
+    expect(isColabOrHybridTarget("fibcpugpu:colab:cuda")).toBe(true);
+    expect(isColabOrHybridTarget("fibcpugpu:hybrid")).toBe(true);
+
+    expect(isColabOrHybridTarget("fibcpu:fast")).toBe(false);
+    expect(isColabOrHybridTarget("poly:rust")).toBe(false);
+    expect(isColabOrHybridTarget("fibgpu:cuda-ntt")).toBe(false);
+    expect(isColabOrHybridTarget("fibcpugpu:cpu")).toBe(false);
+    expect(isColabOrHybridTarget("fibcpugpu:cuda")).toBe(false);
+
+    expect(TARGET_SHORT_LABELS["fibcpugpu:colab:cpu"]).toBe(
+      "FibCPUGPU Colab CPU",
+    );
+    expect(TARGET_SHORT_LABELS["fibcpugpu:colab:cuda"]).toBe(
+      "FibCPUGPU Colab CUDA",
+    );
+    expect(TARGET_SHORT_LABELS["fibcpugpu:hybrid"]).toBe(
+      "FibCPUGPU Hybride J5",
+    );
+  });
+
+  it("filters and labels FibCPUGPU Colab and Hybrid targets as Colab in Markdown and LaTeX tables", () => {
+    const campaign: BenchmarkCampaignResult = {
+      job_id: "camp_fibcpugpu_colab_01",
+      created_at: "2026-12-15T10:00:00Z",
+      git_commit: "1234567890ab",
+      git_dirty: false,
+      warmup: 1,
+      runs: 3,
+      scales: [
+        {
+          n: "1000000000",
+          entries: [
+            {
+              target_id: "fibcpugpu:cuda",
+              compute_ms: { min: 150, median: 155, p95: 160, max: 165 },
+              wall_ms: { min: 210, median: 220, p95: 230, max: 240 },
+              cu_delta: 0,
+            },
+            {
+              target_id: "fibcpugpu:colab:cpu",
+              compute_ms: { min: 300, median: 310, p95: 320, max: 330 },
+              wall_ms: { min: 600, median: 620, p95: 640, max: 660 },
+              cu_delta: 0,
+            },
+            {
+              target_id: "fibcpugpu:colab:cuda",
+              compute_ms: { min: 180, median: 185, p95: 190, max: 195 },
+              wall_ms: { min: 410, median: 420, p95: 430, max: 440 },
+              cu_delta: 0.12,
+            },
+            {
+              target_id: "fibcpugpu:hybrid",
+              compute_ms: { min: 140, median: 145, p95: 150, max: 155 },
+              wall_ms: { min: 380, median: 390, p95: 400, max: 410 },
+              cu_delta: 0,
+            },
+          ],
+        },
+      ],
+    };
+
+    const mdLocal = formatCampaignMarkdownTable(campaign, {
+      hwFilter: "local",
+    });
+    expect(mdLocal).toContain("`fibcpugpu:cuda` | Local");
+    expect(mdLocal).not.toContain("fibcpugpu:colab:cpu");
+    expect(mdLocal).not.toContain("fibcpugpu:colab:cuda");
+    expect(mdLocal).not.toContain("fibcpugpu:hybrid");
+
+    const mdColab = formatCampaignMarkdownTable(campaign, {
+      hwFilter: "colab",
+    });
+    expect(mdColab).not.toContain("`fibcpugpu:cuda`");
+    expect(mdColab).toContain("`fibcpugpu:colab:cpu` | Colab");
+    expect(mdColab).toContain("`fibcpugpu:colab:cuda` | Colab");
+    expect(mdColab).toContain("`fibcpugpu:hybrid` | Colab");
+
+    const latexAll = formatCampaignLatexTable(campaign, { hwFilter: "all" });
+    expect(latexAll).toContain("\\texttt{fibcpugpu:cuda} & Local");
+    expect(latexAll).toContain("\\texttt{fibcpugpu:colab:cpu} & Colab");
+    expect(latexAll).toContain("\\texttt{fibcpugpu:colab:cuda} & Colab");
+    expect(latexAll).toContain("\\texttt{fibcpugpu:hybrid} & Colab");
   });
 });

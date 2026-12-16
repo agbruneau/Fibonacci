@@ -49,6 +49,21 @@ test.describe("Task 27: Suite E2E V1 Workflows (0 CU)", () => {
       page.locator('select[aria-label="Moteur FibGPU"] option[value="cuda-cufft"]'),
     ).toBeDisabled();
 
+    // Onglet FibCPUGPU (C2-C5 · 0 CU : panneau local rendu sans requête Colab)
+    await page.getByRole("tab", { name: /FibCPUGPU/i }).click();
+    await expect(
+      page.getByRole("heading", { name: /Range & Stride \(L1-Tiled C2\/C3\)/i }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Stream 0\.\.100B/i }),
+    ).toBeVisible();
+    await expect(
+      page.getByText(/SEC-CU-01 : Opt-in Colab verrouillé par défaut/i),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /Lancer FibCPUGPU sur Colab/i }),
+    ).toBeDisabled();
+
     // Onglet FibPolyglotte (descripteurs désactivé sous Windows K09)
     await page.getByRole("tab", { name: "FibPolyglotte" }).click();
     if (process.platform === "win32") {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"github.com/agbruneau/Fibonacci/cockpit/internal/discovery"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/docsapi"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/fibcapi"
+	"github.com/agbruneau/Fibonacci/cockpit/internal/proc"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/scheduler"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/store"
 	"github.com/agbruneau/Fibonacci/cockpit/internal/telemetry"
@@ -95,13 +97,14 @@ type IdentitiesRunner interface {
 	RunCheck(ctx context.Context, jobID string, req IdentitiesCheckRequest, sink scheduler.EventSink) (any, error)
 }
 
-// FibCPUGPUExpert injects FibCPUGPU doctor, range, stride, stream, and calibrate commands (T15).
+// FibCPUGPUExpert injects FibCPUGPU doctor, range, stride, stream, calibrate, and verify commands (T15).
 type FibCPUGPUExpert interface {
 	Doctor(ctx context.Context) (fibcpugpu.DoctorReport, error)
 	RunRange(ctx context.Context, jobID string, req fibcpugpu.RangeRequest, sink adapters.EventSink) (fibcpugpu.RangeReport, error)
 	RunStride(ctx context.Context, jobID string, req fibcpugpu.StrideRequest, sink adapters.EventSink) (fibcpugpu.RangeReport, error)
 	RunStream(ctx context.Context, jobID string, req fibcpugpu.StreamRequest, sink adapters.EventSink) (fibcpugpu.StreamReport, error)
 	RunCalibrate(ctx context.Context, jobID string, req fibcpugpu.CalibrateRequest, sink adapters.EventSink) (fibcpugpu.CalibrateReport, error)
+	VerifyFile(ctx context.Context, filePath string, parity, noFibCPU bool) (any, error)
 }
 
 // Deps bundles all services and adapter interfaces wired into the HTTP/SSE API server.
@@ -118,6 +121,7 @@ type Deps struct {
 	Colab             *colab.Service
 	Suites            *suites.Adapter
 	TargetExecutor    scheduler.TargetExecutor
+	BuildRunner       func(ctx context.Context, spec proc.CommandSpec, stdoutHandler func(io.Reader) error, stderrHandler func(io.Reader) error) (proc.ExecResult, error)
 	FibCPUCalibrator  FibCPUCalibrator
 	FibGPUVerifier    FibGPUVerifier
 	FibGPUBenchRunner FibGPUBenchRunner

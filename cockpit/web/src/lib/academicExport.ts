@@ -24,6 +24,14 @@ export interface ReferenceSlopeCurve {
 const LOG2_3 = Math.log2(3); // ~1.5849625 (Karatsuba)
 const LOG2_PHI = Math.log2((1 + Math.sqrt(5)) / 2); // ~0.6942419
 
+export function isColabOrHybridTarget(id: string): boolean {
+  return (
+    id.startsWith("fibgpu:colab:") ||
+    id.startsWith("fibcpugpu:colab:") ||
+    id === "fibcpugpu:hybrid"
+  );
+}
+
 export const TARGET_SHORT_LABELS: Readonly<Partial<Record<TargetID, string>>> = {
   "fibcpu:fast": "Go Fast Doubling",
   "fibcpu:matrix": "Go Matrice 2×2",
@@ -42,6 +50,9 @@ export const TARGET_SHORT_LABELS: Readonly<Partial<Record<TargetID, string>>> = 
   "fibgpu:colab:cuda-cufft": "Colab CUDA cuFFT FP64",
   "fibcpugpu:cpu": "FibCPUGPU CPU",
   "fibcpugpu:cuda": "FibCPUGPU CUDA",
+  "fibcpugpu:colab:cpu": "FibCPUGPU Colab CPU",
+  "fibcpugpu:colab:cuda": "FibCPUGPU Colab CUDA",
+  "fibcpugpu:hybrid": "FibCPUGPU Hybride J5",
 };
 
 /**
@@ -288,7 +299,7 @@ function filterEntryByHardware(
   cuDelta: number,
   hwFilter: "all" | "local" | "colab",
 ): boolean {
-  const isColab = targetId.startsWith("fibgpu:colab:") || cuDelta > 0;
+  const isColab = isColabOrHybridTarget(targetId) || cuDelta > 0;
   if (hwFilter === "local") return !isColab;
   if (hwFilter === "colab") return isColab;
   return true;
@@ -361,7 +372,7 @@ export function formatCampaignMarkdownTable(
       if (!filterEntryByHardware(entry.target_id, entry.cu_delta, hwFilter)) {
         continue;
       }
-      const hw = entry.cu_delta > 0 || entry.target_id.startsWith("fibgpu:colab:")
+      const hw = entry.cu_delta > 0 || isColabOrHybridTarget(entry.target_id)
         ? "Colab"
         : "Local";
       const p95 =
@@ -401,7 +412,7 @@ export function formatCampaignLatexTable(
       if (!filterEntryByHardware(entry.target_id, entry.cu_delta, hwFilter)) {
         continue;
       }
-      const hw = entry.cu_delta > 0 || entry.target_id.startsWith("fibgpu:colab:")
+      const hw = entry.cu_delta > 0 || isColabOrHybridTarget(entry.target_id)
         ? "Colab"
         : "Local";
       const p95 =

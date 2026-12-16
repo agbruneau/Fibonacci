@@ -3,6 +3,7 @@ import {
   buildAsymptoticReferenceCurves,
   computeLogLogSlope,
   formatEmpiricalExponent,
+  isColabOrHybridTarget,
   type ReferenceSlopeId,
 } from "../../lib/academicExport";
 import { formatDurationMs } from "../../lib/format";
@@ -61,7 +62,7 @@ function targetFamily(
 ): "cpu" | "poly" | "colab" | "fibcpugpu" | "gpu" {
   if (targetId.startsWith("fibcpu:")) return "cpu";
   if (targetId.startsWith("poly:")) return "poly";
-  if (targetId.startsWith("fibgpu:colab:")) return "colab";
+  if (isColabOrHybridTarget(targetId)) return "colab";
   if (targetId.startsWith("fibcpugpu:")) return "fibcpugpu";
   return "gpu";
 }

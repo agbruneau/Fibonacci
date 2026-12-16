@@ -182,6 +182,7 @@ func RunBenchmarkCampaignWithColab(
 				FibCPU:           req.FibCPU,
 				FibPoly:          req.FibPoly,
 				FibGPU:           req.FibGPU,
+				FibCPUGPU:        req.FibCPUGPU,
 			}
 
 			var targetCU float64

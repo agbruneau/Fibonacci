@@ -32,6 +32,8 @@ func scopeToFrontendSource(scope string) string {
 		return "fibgpu_contracts"
 	case fibcapi.ScopeFibPolyContracts:
 		return "fibpoly_contracts"
+	case fibcapi.ScopeFibCPUGPUContracts:
+		return "fibcpugpu_contracts"
 	default:
 		return scope
 	}
@@ -45,6 +47,8 @@ func normalizeInspectScope(raw string) string {
 		return fibcapi.ScopeFibGPUContracts
 	case "fibpoly_contracts", fibcapi.ScopeFibPolyContracts:
 		return fibcapi.ScopeFibPolyContracts
+	case "fibcpugpu_contracts", fibcapi.ScopeFibCPUGPUContracts:
+		return fibcapi.ScopeFibCPUGPUContracts
 	default:
 		return raw
 	}
@@ -267,10 +271,6 @@ func (s *Server) handlePostFibcVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, config.ErrRuntimeIO, "ordonnanceur ou FileStore non configuré")
 		return
 	}
-	if s.deps.FibGPUVerifier == nil {
-		writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "vérificateur fibgpu verify non configuré")
-		return
-	}
 
 	var req struct {
 		FileID   string `json:"file_id"`
@@ -278,11 +278,34 @@ func (s *Server) handlePostFibcVerify(w http.ResponseWriter, r *http.Request) {
 		Scope    string `json:"scope"`
 		Parity   bool   `json:"parity"`
 		NoFibCPU bool   `json:"no_fibcpu"`
+		Verifier string `json:"verifier"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "corps JSON verify invalide : "+err.Error())
 		return
 	}
+
+	verifier := strings.ToLower(strings.TrimSpace(req.Verifier))
+	var verifyFn func(ctx context.Context, filePath string, parity, noFibCPU bool) (any, error)
+	switch verifier {
+	case "", "fibgpu":
+		if s.deps.FibGPUVerifier == nil {
+			writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "vérificateur fibgpu verify non configuré")
+			return
+		}
+		verifyFn = s.deps.FibGPUVerifier.VerifyFile
+	case "fibcpugpu":
+		if s.deps.FibCPUGPUExpert == nil {
+			writeError(w, http.StatusServiceUnavailable, config.ErrBinaryMissing, "vérificateur fibcpugpu verify non configuré")
+			return
+		}
+		verifyFn = s.deps.FibCPUGPUExpert.VerifyFile
+	default:
+		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage,
+			fmt.Sprintf("vérificateur invalide %q (attendu fibgpu ou fibcpugpu)", req.Verifier))
+		return
+	}
+
 	if req.Parity && req.NoFibCPU {
 		writeError(w, http.StatusUnprocessableEntity, config.ErrUsage, "--parity est incompatible avec --no-fibcpu (règle D2)")
 		return
@@ -308,7 +331,7 @@ func (s *Server) handlePostFibcVerify(w http.ResponseWriter, r *http.Request) {
 		},
 		scheduler.LockSet{CPUSlots: true},
 		func(ctx context.Context, h *scheduler.JobHandle) error {
-			out, vErr := s.deps.FibGPUVerifier.VerifyFile(ctx, resolvedPath, req.Parity, req.NoFibCPU)
+			out, vErr := verifyFn(ctx, resolvedPath, req.Parity, req.NoFibCPU)
 			publishExpertResult(h, config.ExtraKindFibcVerify, out, vErr)
 			return vErr
 		},

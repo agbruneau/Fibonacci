@@ -3,6 +3,7 @@ package fibcpugpu
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"math/big"
 	"os"
@@ -222,5 +223,162 @@ func TestAdapterFibCPUGPUExecuteAndExpert(t *testing.T) {
 		if !slices.Contains(phases, want) {
 			t.Errorf("missing SSE phase %q in %v", want, phases)
 		}
+	}
+}
+
+func TestAdapterFibCPUGPUVerifyFileFormatsAndFlags(t *testing.T) {
+	t.Parallel()
+
+	disc, fs, repoDir := setupTestFibCPUGPURepo(t, "windows")
+
+	// Place a stub FibCPU/fibcalc.exe so VerifyFile passes --fibcpu-bin when !noFibCPU.
+	fibCPUDir := filepath.Join(repoDir, "FibCPU")
+	if err := os.MkdirAll(fibCPUDir, 0o700); err != nil {
+		t.Fatalf("mkdir FibCPU: %v", err)
+	}
+	fibCalcPath := filepath.Join(fibCPUDir, "fibcalc.exe")
+	if err := os.WriteFile(fibCalcPath, []byte("stub"), 0o700); err != nil {
+		t.Fatalf("write fibcalc.exe: %v", err)
+	}
+	disc.Refresh(t.Context())
+
+	tmpDir := t.TempDir()
+	fibcPath := filepath.Join(tmpDir, "sample.fibc")
+	fibsPath := filepath.Join(tmpDir, "stream.fibs")
+	fibmPath := filepath.Join(tmpDir, "stream.fibm")
+	if err := os.WriteFile(fibcPath, []byte("FIBCstub"), 0o600); err != nil {
+		t.Fatalf("write fibc: %v", err)
+	}
+	if err := os.WriteFile(fibsPath, []byte("FIBSstub"), 0o600); err != nil {
+		t.Fatalf("write fibs: %v", err)
+	}
+	if err := os.WriteFile(fibmPath, []byte("FIBMstub"), 0o600); err != nil {
+		t.Fatalf("write fibm: %v", err)
+	}
+
+	var recorded []proc.CommandSpec
+	var nextJSON string
+	var nextExit int
+	var nextStderr string
+
+	fakeRun := func(
+		ctx context.Context,
+		spec proc.CommandSpec,
+		stdoutHandler func(io.Reader) error,
+		stderrHandler func(io.Reader) error,
+	) (proc.ExecResult, error) {
+		recorded = append(recorded, spec)
+		if stdoutHandler != nil && nextJSON != "" {
+			_ = stdoutHandler(strings.NewReader(nextJSON))
+		}
+		return proc.ExecResult{
+			ExitCode:   nextExit,
+			StderrTail: nextStderr,
+			Duration:   3 * time.Millisecond,
+		}, nil
+	}
+
+	adp := NewAdapterWithDeps(disc, fs, "windows", fakeRun)
+
+	// 1. FIBC-v1 with parity=true, noFibCPU=false -> passes --parity and --fibcpu-bin; decodes uint64 > 2^53 as ASCII strings.
+	nextExit = 0
+	nextStderr = ""
+	nextJSON = `{"schema_version":1,"command":"verify","file":"sample.fibc","format":"FIBC-v1","frame_count":2,"verified":true,"challenge_primes_count":8,"fibcpu_cross_check":true,"parity_ok":true,"items":[{"n":10,"bitlen":6,"sha256":"aaa","sci":"5.500000e+01"},{"n":9007199254740993,"bitlen":6252350220914380,"sha256":"bbb","sci":"1.234567e+100"}],"verify_ms":4.25}`
+	rawOut, err := adp.VerifyFile(t.Context(), fibcPath, true, false)
+	if err != nil {
+		t.Fatalf("VerifyFile FIBC-v1 failed: %v", err)
+	}
+	out, ok := rawOut.(VerifyOutput)
+	if !ok {
+		t.Fatalf("VerifyFile returned %T, want VerifyOutput", rawOut)
+	}
+	if out.Verifier != "fibcpugpu" || out.Format != "FIBC-v1" || out.FrameCount != 2 || !out.Verified {
+		t.Fatalf("unexpected FIBC-v1 output: %+v", out)
+	}
+	if out.N != "9007199254740993" || out.Bitlen != "6252350220914380" || out.NumLimbs != "97692972201788" {
+		t.Fatalf("Q24 uint64 string normalization mismatch: n=%q bitlen=%q limbs=%q", out.N, out.Bitlen, out.NumLimbs)
+	}
+	if out.FibCPUCrossCheck == nil || !*out.FibCPUCrossCheck || out.ParityOK == nil || !*out.ParityOK {
+		t.Fatalf("expected fibcpu_cross_check=true and parity_ok=true, got %+v", out)
+	}
+	if out.ChallengePrimesCount != 8 || out.VerifyMS != 4.25 || out.CommandPreview == "" || len(out.Items) != 2 {
+		t.Fatalf("missing FIBC-v1 verify metadata: %+v", out)
+	}
+	lastSpec := recorded[len(recorded)-1]
+	if !slices.Contains(lastSpec.Args, "--parity") || !slices.Contains(lastSpec.Args, "--fibcpu-bin") || !slices.Contains(lastSpec.Args, fibCalcPath) {
+		t.Fatalf("expected --parity and --fibcpu-bin %q in args, got %v", fibCalcPath, lastSpec.Args)
+	}
+	if slices.Contains(lastSpec.Args, "--no-fibcpu") {
+		t.Fatalf("unexpected --no-fibcpu in args: %v", lastSpec.Args)
+	}
+	// Verify JSON serialization keeps Q24 strings and required keys.
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal VerifyOutput: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"verifier":"fibcpugpu"`) || !strings.Contains(string(encoded), `"n":"9007199254740993"`) {
+		t.Fatalf("unexpected serialized VerifyOutput: %s", string(encoded))
+	}
+
+	// 2. FIBC-v1 with noFibCPU=true -> passes --no-fibcpu and omits --fibcpu-bin & --parity.
+	nextJSON = `{"schema_version":1,"command":"verify","file":"sample.fibc","format":"FIBC-v1","frame_count":1,"verified":true,"challenge_primes_count":8,"fibcpu_cross_check":null,"parity_ok":null,"items":[{"n":94,"bitlen":65,"sha256":"ccc","sci":"1.974027e+19"}],"verify_ms":1.1}`
+	rawOutNoCPU, err := adp.VerifyFile(t.Context(), fibcPath, false, true)
+	if err != nil {
+		t.Fatalf("VerifyFile --no-fibcpu failed: %v", err)
+	}
+	outNoCPU := rawOutNoCPU.(VerifyOutput)
+	if outNoCPU.N != "94" || outNoCPU.Bitlen != "65" || outNoCPU.NumLimbs != "2" {
+		t.Fatalf("unexpected F(94) verify output: %+v", outNoCPU)
+	}
+	lastSpec = recorded[len(recorded)-1]
+	if !slices.Contains(lastSpec.Args, "--no-fibcpu") || slices.Contains(lastSpec.Args, "--fibcpu-bin") || slices.Contains(lastSpec.Args, "--parity") {
+		t.Fatalf("unexpected args for --no-fibcpu: %v", lastSpec.Args)
+	}
+
+	// 3. FIBS-v1 -> must NOT pass --parity nor --precision even if parity=true.
+	nextJSON = `{"schema_version":1,"command":"verify","file":"stream.fibs","format":"FIBS-v1","start":0,"end":1000000,"count":1000001,"precision":7,"mantissa_bytes":8,"sha256_footer_ok":true,"verified":true,"verify_ms":2.5}`
+	rawFIBS, err := adp.VerifyFile(t.Context(), fibsPath, true, false)
+	if err != nil {
+		t.Fatalf("VerifyFile FIBS-v1 failed: %v", err)
+	}
+	outFIBS := rawFIBS.(VerifyOutput)
+	if outFIBS.Verifier != "fibcpugpu" || outFIBS.Format != "FIBS-v1" || outFIBS.Start != "0" || outFIBS.End != "1000000" || outFIBS.Count != "1000001" || outFIBS.FrameCount != 1000001 || !outFIBS.Verified {
+		t.Fatalf("unexpected FIBS-v1 output: %+v", outFIBS)
+	}
+	lastSpec = recorded[len(recorded)-1]
+	if slices.Contains(lastSpec.Args, "--parity") || slices.Contains(lastSpec.Args, "--precision") || slices.Contains(lastSpec.Args, "--fibcpu-bin") {
+		t.Fatalf("FIBS-v1 must not pass --parity/--precision/--fibcpu-bin, got %v", lastSpec.Args)
+	}
+
+	// 4. FIBM-v1 -> must NOT pass --parity nor --precision; modulus_value normalized as uint64 decimal string.
+	nextJSON = `{"schema_version":1,"command":"verify","file":"stream.fibm","format":"FIBM-v1","start":10,"end":100,"count":91,"modulus_id":3,"modulus_value":2305843009213693951,"word_bytes":8,"sha256_footer_ok":true,"verified":true,"verify_ms":1.8}`
+	rawFIBM, err := adp.VerifyFile(t.Context(), fibmPath, true, false)
+	if err != nil {
+		t.Fatalf("VerifyFile FIBM-v1 failed: %v", err)
+	}
+	outFIBM := rawFIBM.(VerifyOutput)
+	if outFIBM.Verifier != "fibcpugpu" || outFIBM.Format != "FIBM-v1" || outFIBM.ModulusValue != "2305843009213693951" || outFIBM.Count != "91" || !outFIBM.Verified {
+		t.Fatalf("unexpected FIBM-v1 output: %+v", outFIBM)
+	}
+	lastSpec = recorded[len(recorded)-1]
+	if slices.Contains(lastSpec.Args, "--parity") || slices.Contains(lastSpec.Args, "--precision") {
+		t.Fatalf("FIBM-v1 must not pass --parity/--precision, got %v", lastSpec.Args)
+	}
+
+	// 5. Incompatible --parity + --no-fibcpu on .fibc rejected without invoking subprocess.
+	beforeCalls := len(recorded)
+	if _, err := adp.VerifyFile(t.Context(), fibcPath, true, true); err == nil {
+		t.Fatalf("expected error for --parity + --no-fibcpu")
+	}
+	if len(recorded) != beforeCalls {
+		t.Fatalf("incompatible flags must fail before launching subprocess")
+	}
+
+	// 6. Non-zero exit code 3 surfaces ERR_VERIFY_FAILED.
+	nextExit = 3
+	nextJSON = ""
+	nextStderr = "verification failed: residue mismatch"
+	if _, err := adp.VerifyFile(t.Context(), fibcPath, false, true); err == nil || !strings.Contains(err.Error(), string(config.ErrVerifyFailed)) {
+		t.Fatalf("expected ERR_VERIFY_FAILED on exit 3, got %v", err)
 	}
 }

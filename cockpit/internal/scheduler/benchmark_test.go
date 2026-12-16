@@ -323,3 +323,57 @@ func TestBenchmarkPersistsProvenanceParityAndExtraResult(t *testing.T) {
 		t.Fatalf("scale 0 missing unanimous parity: %+v", campaigns[0].Scales[0].Parity)
 	}
 }
+
+func TestBenchmarkCampaignForwardsFibCPUGPUOptions(t *testing.T) {
+	st := openTestStore(t)
+	sink := &recordingSink{}
+	sched := scheduler.New(st, sink, 2)
+
+	threads := 6
+	req := scheduler.BenchmarkRequest{
+		Scales:    []string{"1000000"},
+		Targets:   []runner.TargetID{runner.FibCPUGPUCPU, runner.FibCPUGPUCUDA},
+		Warmup:    1,
+		Runs:      2,
+		FibCPUGPU: &config.FibCPUGPUOptions{Threads: &threads, Spill: "on"},
+	}
+
+	var calls atomic.Int32
+	execFn := func(_ context.Context, _ string, r config.RunRequest, target runner.TargetID, _ scheduler.EventSink) config.TargetExecutionResult {
+		calls.Add(1)
+		if r.FibCPUGPU == nil {
+			t.Errorf("target %s: RunRequest.FibCPUGPU is nil, want non-nil", target)
+		} else {
+			if r.FibCPUGPU.Threads == nil || *r.FibCPUGPU.Threads != threads {
+				t.Errorf("target %s: RunRequest.FibCPUGPU.Threads = %v, want %d", target, r.FibCPUGPU.Threads, threads)
+			}
+			if r.FibCPUGPU.Spill != "on" {
+				t.Errorf("target %s: RunRequest.FibCPUGPU.Spill = %q, want %q", target, r.FibCPUGPU.Spill, "on")
+			}
+		}
+		cms := 4.2
+		return config.TargetExecutionResult{
+			TargetID:  target,
+			Status:    config.JobStateSucceeded,
+			ComputeMS: &cms,
+			WallMS:    6.5,
+		}
+	}
+
+	jobID, err := sched.SubmitBenchmark(
+		config.JobRecord{ID: store.NewUUIDv7(), Kind: config.JobKindBench, Request: req},
+		req,
+		execFn,
+	)
+	if err != nil {
+		t.Fatalf("SubmitBenchmark failed: %v", err)
+	}
+	rec := waitJobTerminal(t, sched, jobID, 5*time.Second)
+	if rec.State != config.JobStateSucceeded {
+		t.Fatalf("state = %q, want succeeded", rec.State)
+	}
+	// 1 scale * 2 targets * (1 warmup + 2 runs) = 6 executions.
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("TargetExecutor calls = %d, want 6", got)
+	}
+}

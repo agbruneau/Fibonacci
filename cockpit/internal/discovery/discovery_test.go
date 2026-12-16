@@ -351,24 +351,78 @@ func TestBuildCommandSpecs(t *testing.T) {
 		t.Fatalf("unexpected fibgpu:cuda-ntt build spec: %+v", cudaSpec)
 	}
 
-	fibCPUGPUCPUSpec, err := svc.BuildCommandSpec(runner.FibCPUGPUCPU)
+	fibCPUGPUCPUSpecs, err := svc.BuildCommandSpecs(runner.FibCPUGPUCPU)
 	if err != nil {
-		t.Fatalf("BuildCommandSpec(fibcpugpu:cpu) failed: %v", err)
+		t.Fatalf("BuildCommandSpecs(fibcpugpu:cpu) failed: %v", err)
 	}
-	if fibCPUGPUCPUSpec.Bin != "go" || !slices.Contains(fibCPUGPUCPUSpec.Args, "./cmd/fibcpugpu") {
-		t.Fatalf("unexpected fibcpugpu:cpu build spec: %+v", fibCPUGPUCPUSpec)
+	if len(fibCPUGPUCPUSpecs) != 2 {
+		t.Fatalf("expected 2 build steps for fibcpugpu:cpu on windows, got %d: %+v", len(fibCPUGPUCPUSpecs), fibCPUGPUCPUSpecs)
+	}
+	if fibCPUGPUCPUSpecs[0].Bin != "powershell" || !slices.Contains(fibCPUGPUCPUSpecs[0].Args, "-File") || !strings.HasSuffix(fibCPUGPUCPUSpecs[0].Args[len(fibCPUGPUCPUSpecs[0].Args)-1], "build-cpu.ps1") {
+		t.Fatalf("unexpected fibcpugpu:cpu step 0 on windows: %+v", fibCPUGPUCPUSpecs[0])
+	}
+	if fibCPUGPUCPUSpecs[1].Bin != "go" || !slices.Contains(fibCPUGPUCPUSpecs[1].Args, "./cmd/fibcpugpu") {
+		t.Fatalf("unexpected fibcpugpu:cpu step 1 on windows: %+v", fibCPUGPUCPUSpecs[1])
+	}
+	fibCPUGPUCPUSpec0, err := svc.BuildCommandSpec(runner.FibCPUGPUCPU)
+	if err != nil || fibCPUGPUCPUSpec0.Bin != fibCPUGPUCPUSpecs[0].Bin {
+		t.Fatalf("BuildCommandSpec(fibcpugpu:cpu) must delegate to specs[0], got %+v err=%v", fibCPUGPUCPUSpec0, err)
 	}
 
-	fibCPUGPUCUDASpec, err := svc.BuildCommandSpec(runner.FibCPUGPUCUDA)
+	fibCPUGPUCUDASpecs, err := svc.BuildCommandSpecs(runner.FibCPUGPUCUDA)
 	if err != nil {
-		t.Fatalf("BuildCommandSpec(fibcpugpu:cuda) failed: %v", err)
+		t.Fatalf("BuildCommandSpecs(fibcpugpu:cuda) failed: %v", err)
 	}
-	if fibCPUGPUCUDASpec.Bin != "wsl" || !fibCPUGPUCUDASpec.IsWSL || !strings.HasSuffix(fibCPUGPUCUDASpec.Args[len(fibCPUGPUCUDASpec.Args)-1], "build-cuda-wsl.sh") {
-		t.Fatalf("unexpected fibcpugpu:cuda build spec: %+v", fibCPUGPUCUDASpec)
+	if len(fibCPUGPUCUDASpecs) != 2 {
+		t.Fatalf("expected 2 build steps for fibcpugpu:cuda on windows, got %d: %+v", len(fibCPUGPUCUDASpecs), fibCPUGPUCUDASpecs)
+	}
+	if fibCPUGPUCUDASpecs[0].Bin != "wsl" || !fibCPUGPUCUDASpecs[0].IsWSL || !strings.HasSuffix(fibCPUGPUCUDASpecs[0].Args[len(fibCPUGPUCUDASpecs[0].Args)-1], "build-cuda-wsl.sh") {
+		t.Fatalf("unexpected fibcpugpu:cuda step 0 on windows: %+v", fibCPUGPUCUDASpecs[0])
+	}
+	if fibCPUGPUCUDASpecs[1].Bin != "go" || !slices.Contains(fibCPUGPUCUDASpecs[1].Args, "./cmd/fibcpugpu") {
+		t.Fatalf("unexpected fibcpugpu:cuda step 1 on windows: %+v", fibCPUGPUCUDASpecs[1])
+	}
+	fibCPUGPUCUDASpec0, err := svc.BuildCommandSpec(runner.FibCPUGPUCUDA)
+	if err != nil || fibCPUGPUCUDASpec0.Bin != fibCPUGPUCUDASpecs[0].Bin {
+		t.Fatalf("BuildCommandSpec(fibcpugpu:cuda) must delegate to specs[0], got %+v err=%v", fibCPUGPUCUDASpec0, err)
+	}
+
+	// Single-step targets must return a 1-element slice.
+	for _, singleTarget := range []runner.TargetID{runner.FibCPUFast, runner.PolyGo, runner.PolyRust, runner.PolyTS, runner.FibGPUFlint, runner.FibGPUCudaNTT} {
+		specs, sErr := svc.BuildCommandSpecs(singleTarget)
+		if sErr != nil || len(specs) != 1 {
+			t.Fatalf("BuildCommandSpecs(%s) = (%d specs, %v), want 1 spec", singleTarget, len(specs), sErr)
+		}
+	}
+
+	// Verify Linux multi-step specs for FibCPUGPU (both C++/CUDA worker and Go CLI).
+	linuxSvc := NewServiceWithDeps(makeFakeRepo(t, "linux"), "linux", "amd64", nil, func(s string) (string, error) { return s, nil })
+	linuxCPUSpecs, err := linuxSvc.BuildCommandSpecs(runner.FibCPUGPUCPU)
+	if err != nil || len(linuxCPUSpecs) != 2 {
+		t.Fatalf("linux BuildCommandSpecs(fibcpugpu:cpu) = (%+v, %v), want 2 steps", linuxCPUSpecs, err)
+	}
+	if linuxCPUSpecs[0].Bin != "make" || !slices.Contains(linuxCPUSpecs[0].Args, "build-cpu") {
+		t.Fatalf("unexpected linux fibcpugpu:cpu step 0: %+v", linuxCPUSpecs[0])
+	}
+	if linuxCPUSpecs[1].Bin != "go" || !slices.Contains(linuxCPUSpecs[1].Args, "build/fibcpugpu") {
+		t.Fatalf("unexpected linux fibcpugpu:cpu step 1: %+v", linuxCPUSpecs[1])
+	}
+	linuxCUDASpecs, err := linuxSvc.BuildCommandSpecs(runner.FibCPUGPUCUDA)
+	if err != nil || len(linuxCUDASpecs) != 2 {
+		t.Fatalf("linux BuildCommandSpecs(fibcpugpu:cuda) = (%+v, %v), want 2 steps", linuxCUDASpecs, err)
+	}
+	if !strings.HasSuffix(linuxCUDASpecs[0].Bin, "build-cuda-wsl.sh") || linuxCUDASpecs[0].IsWSL {
+		t.Fatalf("unexpected linux fibcpugpu:cuda step 0: %+v", linuxCUDASpecs[0])
+	}
+	if linuxCUDASpecs[1].Bin != "go" || !slices.Contains(linuxCUDASpecs[1].Args, "build/fibcpugpu") {
+		t.Fatalf("unexpected linux fibcpugpu:cuda step 1: %+v", linuxCUDASpecs[1])
 	}
 
 	// Colab targets cannot be built locally.
 	if _, err := svc.BuildCommandSpec(config.TargetColabCudaNTT); err == nil {
 		t.Fatalf("expected error building remote target locally")
+	}
+	if _, err := svc.BuildCommandSpecs(config.TargetColabCudaNTT); err == nil {
+		t.Fatalf("expected BuildCommandSpecs error building remote target locally")
 	}
 }

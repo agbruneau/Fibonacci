@@ -17,12 +17,13 @@ import (
 
 // Whitelisted file scopes managed by FileStore (PRD SEC-FS-01, FR-CONF-04).
 const (
-	ScopeExports          = "exports"
-	ScopeProfiles         = "profiles"
-	ScopeReports          = "reports"
-	ScopeTmp              = "tmp"
-	ScopeFibGPUContracts  = "fibgpu-contracts"
-	ScopeFibPolyContracts = "fibpoly-contracts"
+	ScopeExports            = "exports"
+	ScopeProfiles           = "profiles"
+	ScopeReports            = "reports"
+	ScopeTmp                = "tmp"
+	ScopeFibGPUContracts    = "fibgpu-contracts"
+	ScopeFibPolyContracts   = "fibpoly-contracts"
+	ScopeFibCPUGPUContracts = "fibcpugpu-contracts"
 )
 
 var (
@@ -53,8 +54,9 @@ type FileStore struct {
 	logsDir     string
 	tmpDir      string
 
-	fibgpuContractsDir  string
-	fibpolyContractsDir string
+	fibgpuContractsDir    string
+	fibpolyContractsDir   string
+	fibcpugpuContractsDir string
 
 	exports  *os.Root
 	profiles *os.Root
@@ -62,14 +64,15 @@ type FileStore struct {
 	logs     *os.Root
 	tmp      *os.Root
 
-	fibgpuContracts  *os.Root
-	fibpolyContracts *os.Root
+	fibgpuContracts    *os.Root
+	fibpolyContracts   *os.Root
+	fibcpugpuContracts *os.Root
 }
 
 // NewFileStore creates writable subdirectories under dataDir (exports, profiles,
 // reports, logs, tmp), opens distinct os.Root handles for each, and opens
-// read-only os.Root handles for FibGPU/contracts and FibPolyglotte/contracts
-// under repoRoot when present.
+// read-only os.Root handles for FibGPU/contracts, FibPolyglotte/contracts,
+// and FibCPUGPU/contracts under repoRoot when present.
 func NewFileStore(dataDir, repoRoot string) (*FileStore, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, fmt.Errorf("%w: empty data directory", ErrInvalidScope)
@@ -123,6 +126,7 @@ func NewFileStore(dataDir, repoRoot string) (*FileStore, error) {
 		}
 		s.fibgpuContractsDir = filepath.Join(absRepo, "FibGPU", "contracts")
 		s.fibpolyContractsDir = filepath.Join(absRepo, "FibPolyglotte", "contracts")
+		s.fibcpugpuContractsDir = filepath.Join(absRepo, "FibCPUGPU", "contracts")
 
 		readOnly := []struct {
 			dir  string
@@ -130,6 +134,7 @@ func NewFileStore(dataDir, repoRoot string) (*FileStore, error) {
 		}{
 			{s.fibgpuContractsDir, &s.fibgpuContracts},
 			{s.fibpolyContractsDir, &s.fibpolyContracts},
+			{s.fibcpugpuContractsDir, &s.fibcpugpuContracts},
 		}
 		for _, ro := range readOnly {
 			root, err := os.OpenRoot(ro.dir)
@@ -160,6 +165,7 @@ func (s *FileStore) Close() error {
 		s.tmp,
 		s.fibgpuContracts,
 		s.fibpolyContracts,
+		s.fibcpugpuContracts,
 	}
 	var errs []error
 	for _, r := range roots {
@@ -309,14 +315,16 @@ func (s *FileStore) inspectableScope(scope string) (root *os.Root, dir string, c
 		return s.fibgpuContracts, s.fibgpuContractsDir, true, nil
 	case ScopeFibPolyContracts:
 		return s.fibpolyContracts, s.fibpolyContractsDir, true, nil
+	case ScopeFibCPUGPUContracts:
+		return s.fibcpugpuContracts, s.fibcpugpuContractsDir, true, nil
 	default:
 		return nil, "", false, fmt.Errorf("%w: %q", ErrInvalidScope, scope)
 	}
 }
 
 // OpenInspectable opens a whitelisted regular non-symlink file from exports,
-// fibgpu-contracts, or fibpoly-contracts. Contract scopes restrict access to
-// .fibc and .fibc.zst files only.
+// fibgpu-contracts, fibpoly-contracts, or fibcpugpu-contracts. Contract scopes
+// restrict access to .fibc and .fibc.zst files only.
 func (s *FileStore) OpenInspectable(scope, fileID string) (*os.File, error) {
 	root, _, contractsOnly, err := s.inspectableScope(scope)
 	if err != nil {
@@ -362,7 +370,7 @@ func (s *FileStore) ResolveInspectablePath(scope, fileID string) (string, error)
 }
 
 // ListInspectable returns all whitelisted regular non-symlink .fibc / .fibc.zst
-// files across exports/, FibGPU/contracts/, and FibPolyglotte/contracts/.
+// files across exports/, FibGPU/contracts/, FibPolyglotte/contracts/, and FibCPUGPU/contracts/.
 func (s *FileStore) ListInspectable() ([]InspectableFile, error) {
 	sources := []struct {
 		scope    string
@@ -372,6 +380,7 @@ func (s *FileStore) ListInspectable() ([]InspectableFile, error) {
 		{ScopeExports, s.exports, false},
 		{ScopeFibGPUContracts, s.fibgpuContracts, true},
 		{ScopeFibPolyContracts, s.fibpolyContracts, true},
+		{ScopeFibCPUGPUContracts, s.fibcpugpuContracts, true},
 	}
 
 	out := make([]InspectableFile, 0, 16)

@@ -41,6 +41,13 @@ const LOCAL_TARGET_GROUPS: ReadonlyArray<{
   },
 ];
 
+const FOUR_APPROACH_PREFERENCES: ReadonlyArray<readonly TargetID[]> = [
+  ["fibcpu:fast"],
+  ["poly:rust", "poly:go"],
+  ["fibgpu:cuda-ntt", "fibgpu:cpu-flint"],
+  ["fibcpugpu:cuda", "fibcpugpu:cpu"],
+];
+
 export interface StudioConfigFormProps {
   env: EnvSnapshot | null;
   mode: "single" | "list";
@@ -55,6 +62,7 @@ export interface StudioConfigFormProps {
   estFibcLocal: string | null;
   selectedTargets: readonly TargetID[];
   onToggleTarget: (id: TargetID) => void;
+  onSelectTargets: (next: TargetID[]) => void;
   format: "bin" | "sci" | "none";
   onFormatChange: (next: "bin" | "sci" | "none") => void;
   precision: number;
@@ -91,6 +99,7 @@ export function StudioConfigForm({
   estFibcLocal,
   selectedTargets,
   onToggleTarget,
+  onSelectTargets,
   format,
   onFormatChange,
   precision,
@@ -124,6 +133,27 @@ export function StudioConfigForm({
       : null;
 
   const zstdAllowed = isExportZstdAllowedForTargets(mode, selectedTargets);
+  const isTargetSelectable = (targetId: TargetID): boolean => {
+    if (mode === "list" && targetId === "fibgpu:cuda-cufft") {
+      return false;
+    }
+    const statusItem = env?.targets.find((t) => t.info.id === targetId);
+    if (!statusItem) {
+      return true;
+    }
+    return (
+      statusItem.info.available &&
+      statusItem.state !== "unavailable" &&
+      statusItem.state !== "missing"
+    );
+  };
+  const fourApproachTargets: TargetID[] = [];
+  for (const candidates of FOUR_APPROACH_PREFERENCES) {
+    const match = candidates.find((id) => isTargetSelectable(id));
+    if (match) {
+      fourApproachTargets.push(match);
+    }
+  }
   const advancedActiveCount =
     (timeoutSec !== 300 ? 1 : 0) +
     (exportZstd && zstdAllowed ? 1 : 0) +
@@ -254,9 +284,19 @@ export function StudioConfigForm({
 
       {/* Sélection des cibles + options d'exécution */}
       <section className="card" aria-label="Sélection des cibles">
-        <h2 className="card-title">
-          Sélection des cibles ({selectedTargets.length})
-        </h2>
+        <div className="row justify-between">
+          <h2 className="card-title">
+            Sélection des cibles ({selectedTargets.length})
+          </h2>
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={fourApproachTargets.length === 0}
+            onClick={() => onSelectTargets(fourApproachTargets)}
+          >
+            Sélectionner 4 approches
+          </button>
+        </div>
 
         <div className="stack gap-2">
           {LOCAL_TARGET_GROUPS.map((grp) => (
