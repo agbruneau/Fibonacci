@@ -2,30 +2,47 @@
 /**
  * build-sad-pdf.mjs
  *
- * Génère le PDF éditorial du Document d'architecture de solution (SAD) exhaustif
- * à partir de architecture/SAD-architecture-detaillee.md :
- *   1. Substitution des marqueurs <!-- SVG:<key> --> (+ bloc Mermaid associé)
- *      par les 8 diagrammes vectoriels de architecture/presentation/diagrams.js.
- *   2. Conversion typographique de toute notation LaTeX ($...$, $$...$$) en HTML
- *      propre (zéro formule LaTeX brute dans le PDF).
- *   3. Conversion Markdown GFM -> HTML5 via Pandoc (ancres compatibles GitHub).
- *   4. Habillage éditorial A4 haute lisibilité (page de garde, en-têtes/pieds
- *      @page avec pagination Page X / Y, répétition thead, zéro débordement).
- *   5. Rendu PDF via Chrome headless (repli Edge) dans un profil temporaire
- *      isolé (os.tmpdir), nettoyé systématiquement en fin d'exécution.
+ * Génère le PDF académique au gabarit arXiv.org (arxiv.sty / LaTeX article)
+ * du Document d'architecture de solution (SAD) exhaustif sur la chaîne :
+ *   Node.js (ESM) + Pandoc 3.14 + Typst 0.15.1 + New Computer Modern.
+ *
+ * Étapes du pipeline :
+ *   1. Extraction des métadonnées et prétraitement Markdown : suppression du
+ *      titre H1, de la barre de navigation web, du chapô web et de la TDM
+ *      manuelle ; promotion des titres d'un cran ; substitution des marqueurs
+ *      <!-- SVG:<key> --> (+ bloc Mermaid associé) et conversion des SVG vers
+ *      le thème papier clair via ./arxiv-svg-theme.mjs ; préservation des
+ *      virgules décimales françaises {,} en math et des balises <br>.
+ *   2. Conversion Markdown GFM + math LaTeX -> Typst via Pandoc 3.14.
+ *   3. Post-traitement Typst : injection des figures vectorielles (#figure),
+ *      habillage booktabs pur (toprule 1.05pt, midrule 0.55pt, bottomrule 1.05pt)
+ *      avec répétition d'en-tête multi-pages, réécriture des liens relatifs vers
+ *      GitHub, validation/normalisation des ancres internes #link(<label>), et
+ *      contrôle 0 Mermaid / 0 LaTeX brut.
+ *   4. Assemblage avec arxiv-template.typ dans un répertoire temporaire isolé
+ *      (os.tmpdir), compilation PDF via Typst 0.15.1 (et export PNG 150 PPI
+ *      optionnel via --render-png-dir), vérification d'intégrité PDF et
+ *      nettoyage systématique dans finally.
  *
  * Usage :
  *   node architecture/scripts/build-sad-pdf.mjs
- *   node architecture/scripts/build-sad-pdf.mjs --dry-run --input architecture/README.md
- *   node architecture/scripts/build-sad-pdf.mjs --input <md> --output <pdf> [--keep-html <path>]
+ *   node architecture/scripts/build-sad-pdf.mjs --dry-run
+ *   node architecture/scripts/build-sad-pdf.mjs --dry-run --input architecture/README.md --allow-unmarked-mermaid
+ *   node architecture/scripts/build-sad-pdf.mjs --render-png-dir <dir> --dry-run
+ *   node architecture/scripts/build-sad-pdf.mjs --input <md> --output <pdf> [--keep-typ <typ>]
  */
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+import {
+  ARXIV_FIGURE_CAPTIONS,
+  assertZeroDarkRemnants,
+  loadDiagramsMap,
+  transformSvgToArxivLight
+} from "./arxiv-svg-theme.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,51 +52,62 @@ const REPO_ROOT = path.resolve(ARCH_DIR, "..");
 const DEFAULT_INPUT = path.join(ARCH_DIR, "SAD-architecture-detaillee.md");
 const DEFAULT_OUTPUT = path.join(ARCH_DIR, "SAD-architecture-detaillee.pdf");
 const DEFAULT_DIAGRAMS = path.join(ARCH_DIR, "presentation", "diagrams.js");
+const TEMPLATE_PATH = path.join(__dirname, "arxiv-template.typ");
 const GITHUB_BLOB_BASE = "https://github.com/agbruneau/Fibonacci/blob/main";
 
-const FIGURE_CAPTIONS = {
-  "monorepo-map":
-    "Carte d'architecture globale du monorepo agbruneau/Fibonacci — 4 laboratoires, convergence FIBC v1 + sci O(1), suite consolidée tests/ (13 cibles, ultra 100B), Web Cockpit (21 paquets) et Atlas interactif (11 artefacts, 0 CU)",
-  "fibcpu-arch":
-    "FibCPU (FibCalc) — Clean Architecture (23 paquets, 48 arêtes), ADR-0017 hybride Fermat + NTT 3×64b 5-smooth jusqu'à 100B, format FIBC v1 256 KiB 4×, 7 fuzzers et garde mécanique arch_test.go",
-  "fibpoly-contract":
-    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests, 77 gardes PERF-*), oracle oracle.fibc (2 001 trames), NTT binaire 10B et 4 îlots isolés",
-  "fibgpu-pipeline":
-    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 10 invariants, 5 commandes, 118 tests), protocole JSONL v2 < 2 Ko, Colab durci (3941b4e) et moteurs natifs vérifiés jusqu'à 10B",
-  "fibcpugpu-pipeline":
-    "FibCPUGPU — Orchestrateur Go zéro dépendance (11 paquets / 12 arêtes / 5 feuilles pures dont internal/fibc, 12 invariants, 9 commandes, 126 tests), IPC JSONL v3 < 2 Ko, moteurs C2–C5 + Piste 2 (100B en 18,55 s) et J5 Colab 4 piliers",
-  "cockpit-arch":
-    "Web Cockpit (cockpit/) & Atlas interactif — Backend Go 1.26 (21 paquets, 47 REST + 2 SSE = 52 HTTP, 6 invariants AST, 183 tests), SPA React 19 Black Dark Blueprint (7/13 vues, 5 Experts, 18 composants, 125 Vitest) et Atlas 11 artefacts sous os.Root (0 CU)",
-  "perf-overview":
-    "Plages d'indices vérifiées 1M..100B (vs capacité cible FibGPU 2,227×10¹¹) et parité SHA-256 64/64 consolidée à 10B, 50B et 100B (Core Ultra 9 275HX + RTX 5080, 0 CU)",
-  "decision-flow":
-    "Arbre de décision architectural à 4 approches — orientation entre FibPolyglotte, FibCPU, FibGPU, FibCPUGPU, la suite consolidée tests/ (13 cibles) et le Web Cockpit + Atlas"
-};
+const DEC_COMMA_SENTINEL = "ARXIVDECCOMMA";
+const LINEBREAK_SENTINEL = "ARXIVLINEBREAKTOKEN";
+
+const SAD_DEFAULT_ABSTRACT_TYPST = [
+  "Ce document présente l'architecture détaillée du monorepo de référence `agbruneau/Fibonacci`, qui articule quatre laboratoires autonomes et isolés (`FibCPU/`, `FibPolyglotte/`, `FibGPU/` et `FibCPUGPU/`) autour d'un problème canonique unique : le calcul exact du $n$-ième terme de la suite de Fibonacci $F(n)$ jusqu'à $F(10^11)$ (`100B`, soit `69 424 191 364` bits ou `13,9716 Go` bruts).",
+  "Les quatre approches convergent sur un contrat 100 % binaire sans conversion base 10, centré sur le format canonique `\"FIBC\"` v1 et la notation scientifique `O(1)` (`P` entre `1` et `34`, arrondi #emph[half-to-even]), étendus par les formats de streaming `\"FIBS\"` v1 et `\"FIBM\"` v1 dans `FibCPUGPU/internal/fibc`.",
+  "Le jalon $F(10^11)$ est certifié localement à `0 CU` en parité cryptographique SHA-256 `64/64` par deux moteurs indépendants : `FibCPUGPU` CUDA 3×64 bits (`18,55 s` sous Windows, `18,78 s` sous WSL2) et `FibCPU` Go pur (`1m 59,78 s` en mode Direct, `2m 35,72 s` en mode Compact `28,32 Gio`, `ADR-0017`).",
+  "L'ensemble est vérifié en boîte noire par la suite consolidée `tests/` (`13` cibles, palier `ultra` à `0 CU`), piloté par le Web Cockpit (`cockpit/`, `6` invariants AST, design system #emph[Black Dark Blueprint]) avec l'Atlas interactif hors ligne (`11` artefacts sous `os.Root`), et gouverné par `25` ADR."
+].join(" ");
+
+const SAD_DEFAULT_KEYWORDS_TYPST =
+  "architecture logicielle ; arithmétique multiprécision ; suite de Fibonacci ; Transformée en Théorie des Nombres (NTT) ; CUDA ; Go ; Rust ; formats binaires `FIBC`/`FIBS`/`FIBM` v1 ; vérification non tautologique ; Web Cockpit.";
 
 /* ============================================================================
- * 1. Arguments CLI & détection des binaires (Pandoc, Chrome / Edge)
+ * 1. Arguments CLI & résolution sécurisée des binaires (Pandoc, Typst)
  * ========================================================================== */
 
-function parseArgs(argv) {
+function requireArgValue(argv, index, flag) {
+  const val = argv[index + 1];
+  if (!val || val.startsWith("-")) {
+    throw new Error(`Valeur manquante pour l'option ${flag}`);
+  }
+  return val;
+}
+
+export function parseArgs(argv) {
   const opts = {
     input: DEFAULT_INPUT,
     output: DEFAULT_OUTPUT,
     diagrams: DEFAULT_DIAGRAMS,
-    keepHtml: null,
+    keepTyp: null,
+    renderPngDir: null,
     dryRun: false,
     allowUnmarkedMermaid: false
   };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--input" && argv[i + 1]) {
-      opts.input = path.resolve(argv[++i]);
-    } else if (arg === "--output" && argv[i + 1]) {
-      opts.output = path.resolve(argv[++i]);
-    } else if (arg === "--diagrams" && argv[i + 1]) {
-      opts.diagrams = path.resolve(argv[++i]);
-    } else if (arg === "--keep-html" && argv[i + 1]) {
-      opts.keepHtml = path.resolve(argv[++i]);
+    if (arg === "--input") {
+      opts.input = path.resolve(requireArgValue(argv, i, arg));
+      i += 1;
+    } else if (arg === "--output") {
+      opts.output = path.resolve(requireArgValue(argv, i, arg));
+      i += 1;
+    } else if (arg === "--diagrams") {
+      opts.diagrams = path.resolve(requireArgValue(argv, i, arg));
+      i += 1;
+    } else if (arg === "--keep-typ" || arg === "--keep-html") {
+      opts.keepTyp = path.resolve(requireArgValue(argv, i, arg));
+      i += 1;
+    } else if (arg === "--render-png-dir") {
+      opts.renderPngDir = path.resolve(requireArgValue(argv, i, arg));
+      i += 1;
     } else if (arg === "--dry-run") {
       opts.dryRun = true;
     } else if (arg === "--allow-unmarked-mermaid") {
@@ -87,7 +115,9 @@ function parseArgs(argv) {
     } else if (arg === "-h" || arg === "--help") {
       console.log(
         "Usage: node architecture/scripts/build-sad-pdf.mjs " +
-          "[--input <md>] [--output <pdf>] [--diagrams <js>] [--keep-html <html>] [--dry-run]"
+          "[--input <md>] [--output <pdf>] [--diagrams <js>] " +
+          "[--keep-typ <typ> | --keep-html <typ>] [--render-png-dir <dir>] " +
+          "[--dry-run] [--allow-unmarked-mermaid]"
       );
       process.exit(0);
     } else {
@@ -97,708 +127,628 @@ function parseArgs(argv) {
   return opts;
 }
 
-function findPandoc() {
-  const candidates = [
-    process.env.PANDOC_PATH,
-    "C:\\Program Files\\Pandoc\\pandoc.exe",
-    "pandoc"
-  ].filter(Boolean);
-
+function resolveExecutable(candidates, versionArgs, label) {
   for (const bin of candidates) {
-    if (bin !== "pandoc" && !fs.existsSync(bin)) continue;
+    if (!bin) continue;
+    const isBareName = !bin.includes("/") && !bin.includes("\\");
+    if (!isBareName && !fs.existsSync(bin)) continue;
     try {
-      execFileSync(bin, ["--version"], { stdio: "ignore" });
+      execFileSync(bin, versionArgs, {
+        stdio: "ignore",
+        shell: false,
+        windowsHide: true
+      });
       return bin;
     } catch {
-      // essayer suivant
+      // essayer candidat suivant
     }
   }
-  throw new Error(
-    "Pandoc introuvable (C:\\Program Files\\Pandoc\\pandoc.exe ou PATH)."
+  throw new Error(`${label} introuvable (${candidates.filter(Boolean).join(", ")}).`);
+}
+
+export function findPandoc() {
+  return resolveExecutable(
+    [
+      process.env.PANDOC_PATH,
+      "pandoc",
+      "C:\\Program Files\\Pandoc\\pandoc.exe"
+    ],
+    ["--version"],
+    "Pandoc"
   );
 }
 
-function findBrowser() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium"
-  ].filter(Boolean);
-
-  for (const bin of candidates) {
-    if (fs.existsSync(bin)) return bin;
-  }
-  throw new Error(
-    "Chrome/Edge introuvable pour l'impression PDF headless."
+export function findTypst() {
+  const winGetTypst = process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, "Microsoft", "WinGet", "Links", "typst.exe")
+    : null;
+  return resolveExecutable(
+    [
+      process.env.TYPST_PATH,
+      "typst",
+      winGetTypst
+    ],
+    ["--version"],
+    "Typst"
   );
 }
 
 /* ============================================================================
- * 2. Chargement des diagrammes SVG depuis diagrams.js
+ * 2. Échappement Typst & extraction dynamique des métadonnées (Page 1 arXiv)
  * ========================================================================== */
 
-function loadDiagrams(diagramsPath) {
-  const source = fs.readFileSync(diagramsPath, "utf8");
-  const sandbox = { window: {} };
-  vm.createContext(sandbox);
-  vm.runInContext(source, sandbox, { filename: diagramsPath });
-  const map = sandbox.window.FIB_DIAGRAMS;
-  if (!map || typeof map !== "object") {
-    throw new Error(`window.FIB_DIAGRAMS introuvable dans ${diagramsPath}`);
-  }
-  return map;
-}
-
-function prepareSvgForPrint(svgRaw) {
-  const vbMatch = svgRaw.match(/viewBox="0\s+0\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)"/);
-  const width = vbMatch ? Number(vbMatch[1]) : 1000;
-  const height = vbMatch ? Number(vbMatch[2]) : 500;
-  const isWide = width / height >= 1.75;
-
-  // Remplacer width="100%" height="100%" par un ratio explicite fiable en impression Chrome
-  const cleaned = svgRaw.replace(
-    /\swidth="100%"\s+height="100%"/,
-    ` width="100%" style="display:block;width:100%;height:auto;aspect-ratio:${width}/${height};"`
-  );
-
-  return { svg: cleaned, isWide, width, height };
-}
-
-function buildSvgFigureHtml(key, svgRaw, figureIndex) {
-  const { svg, isWide } = prepareSvgForPrint(svgRaw);
-  const caption = FIGURE_CAPTIONS[key] || key;
-  const sizeClass = isWide ? "svg-frame-wide" : "svg-frame-compact";
-  return [
-    `<figure class="svg-figure ${sizeClass}" data-svg-key="${escapeHtml(key)}">`,
-    `  <div class="svg-frame">${svg}</div>`,
-    `  <figcaption><span class="fig-num">Figure ${figureIndex}</span> — ${escapeHtml(caption)}</figcaption>`,
-    `</figure>`
-  ].join("\n");
-}
-
-/* ============================================================================
- * 3. Pré-traitement Markdown : substitution SVG & conversion LaTeX -> HTML
- * ========================================================================== */
-
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+/**
+ * Échappe un texte brut pour insertion sûre dans un bloc de contenu Typst [...].
+ */
+export function escapeTypstContent(text) {
+  return String(text)
+    .replace(/\\/g, "\\\\")
+    .replace(/#/g, "\\#")
+    .replace(/\$/g, "\\$")
+    .replace(/\*/g, "\\*")
+    .replace(/_/g, "\\_")
+    .replace(/`/g, "\\`")
+    .replace(/</g, "\\<")
+    .replace(/>/g, "\\>")
+    .replace(/@/g, "\\@")
+    .replace(/\[/g, "\\[")
+    .replace(/\]/g, "\\]");
 }
 
 /**
- * Remplace chaque marqueur `<!-- SVG:<key> -->` (suivi optionnellement d'un
- * bloc ```mermaid ... ```) par un marqueur temporaire qui sera injecté après Pandoc.
+ * Convertit un court extrait Markdown (titre H1 avec éventuels backticks) en
+ * contenu Typst propre sans altérer les spans de code inline.
+ */
+function markdownInlineToTypst(str) {
+  const parts = String(str).split(/(`[^`]+`)/g);
+  return parts
+    .map((part) => {
+      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+        return part;
+      }
+      return escapeTypstContent(part);
+    })
+    .join("");
+}
+
+function stripMarkdownFormatting(str) {
+  return String(str)
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildDocumentMetadata(rawMarkdown, inputPath) {
+  const isPrimarySad =
+    path.basename(inputPath).toLowerCase() === "sad-architecture-detaillee.md";
+
+  if (isPrimarySad) {
+    return {
+      titleTypst: "Document d'architecture de solution (SAD) exhaustif",
+      subtitleTypst:
+        'Monorepo `agbruneau/Fibonacci` — Quatre laboratoires autonomes, convergence binaire `"FIBC"` v1 et certification locale $F(10^11)$',
+      runningTitleTypst: "A.-G. Bruneau — Document d'Architecture de Solution (SAD)",
+      abstractTypst: SAD_DEFAULT_ABSTRACT_TYPST,
+      keywordsTypst: SAD_DEFAULT_KEYWORDS_TYPST,
+      categoriesTypst: "cs.DC · cs.MS · cs.SE · cs.PF"
+    };
+  }
+
+  const h1Match = rawMarkdown.match(/^#[ \t]+(.+?)[ \t]*$/m);
+  const h1Raw = h1Match ? h1Match[1].trim() : path.basename(inputPath, path.extname(inputPath));
+  const dashSplit = h1Raw.split(/\s+[—–]\s+/);
+  const titleRaw = dashSplit[0].trim();
+  const subtitleRaw =
+    dashSplit.length > 1
+      ? dashSplit.slice(1).join(" — ").trim()
+      : "Monorepo `agbruneau/Fibonacci` — Documentation d'architecture";
+
+  const plainShort = stripMarkdownFormatting(titleRaw);
+  const clippedTitle =
+    plainShort.length > 56 ? `${plainShort.slice(0, 53).trim()}…` : plainShort;
+  const relSource = path.relative(REPO_ROOT, inputPath).replace(/\\/g, "/");
+
+  return {
+    titleTypst: markdownInlineToTypst(titleRaw),
+    subtitleTypst: markdownInlineToTypst(subtitleRaw),
+    runningTitleTypst: escapeTypstContent(`A.-G. Bruneau — ${clippedTitle}`),
+    abstractTypst:
+      `Édition académique générée automatiquement depuis \`${relSource}\` dans le monorepo \`agbruneau/Fibonacci\`. ` +
+      "Ce document synthétise les décisions architecturales, les frontières d'isolation et les mesures vérifiées des quatre laboratoires (`FibCPU/`, `FibPolyglotte/`, `FibGPU/`, `FibCPUGPU/`), de la suite consolidée `tests/` (`0 CU`), du Web Cockpit (`cockpit/`) et de l'Atlas interactif (`11` artefacts), gouvernés par `25` ADR.",
+    keywordsTypst: SAD_DEFAULT_KEYWORDS_TYPST,
+    categoriesTypst: "cs.DC · cs.MS · cs.SE · cs.PF"
+  };
+}
+
+/* ============================================================================
+ * 3. Prétraitement Markdown : en-tête web, SVG/Mermaid, math {,} & titres
+ * ========================================================================== */
+
+/**
+ * Supprime le H1 initial, la barre de navigation web, le chapô italique de
+ * navigation et la section manuelle `## Table des matières`.
+ */
+function stripWebHeaderAndManualToc(markdown) {
+  let text = markdown;
+
+  // 1) Titre H1 initial
+  text = text.replace(/^\s*#[ \t]+[^\n]+\n+/, "");
+
+  // 2) Barre de navigation web (> **Dossier d'architecture globale (SAD)**...)
+  text = text.replace(
+    /^\s*>[ \t]*\*\*Dossier d'architecture[\s\S]*?(?:\n[ \t]*\n|$)/,
+    ""
+  );
+
+  // 3) Chapô italique de navigation web qui suit immédiatement
+  text = text.replace(
+    /^\s*\*Structuré selon le chapitre 17[\s\S]*?\*[ \t]*(?:\n[ \t]*\n|$)/,
+    ""
+  );
+
+  // 4) Section manuelle ## Table des matières (liste statique jusqu'au --- ou ## suivant)
+  text = text.replace(
+    /^##[ \t]+Table des matières[ \t]*\n[\s\S]*?(?:^[ \t]*---[ \t]*\n+|(?=^##[ \t]+))/m,
+    ""
+  );
+
+  return text.trimStart();
+}
+
+/**
+ * Substitue chaque couple <!-- SVG:<key> --> (+ bloc ```mermaid ... ```) par
+ * un marqueur ASCII paragraphe unique, et prépare les SVG en thème papier clair.
  */
 function replaceSvgAndMermaid(markdown, diagramsMap, allowUnmarkedMermaid) {
-  const svgPlaceholders = [];
-  let figureIndex = 0;
+  const figures = [];
+  let text = markdown;
 
-  // Normaliser CRLF -> LF pour des regex fiables
-  let text = markdown.replace(/\r\n/g, "\n");
-
-  // 1) <!-- SVG:key --> suivi optionnellement d'un bloc ```mermaid ... ```
-  const svgMarkerRe =
-    /<!--\s*SVG:([a-z0-9-]+)\s*-->[ \t]*(?:\n[ \t]*)*(?:```mermaid[ \t]*\n[\s\S]*?\n```[ \t]*)?/g;
-
-  text = text.replace(svgMarkerRe, (_match, key) => {
+  const pushFigure = (key) => {
     const svgRaw = diagramsMap[key];
     if (!svgRaw) {
       throw new Error(
         `Clé SVG inconnue dans <!-- SVG:${key} -->. Clés valides : ${Object.keys(diagramsMap).join(", ")}`
       );
     }
-    figureIndex += 1;
-    const token = `SVGPLACEHOLDERTOKEN${svgPlaceholders.length}END`;
-    svgPlaceholders.push({
+    const svgLight = transformSvgToArxivLight(svgRaw, key);
+    assertZeroDarkRemnants(svgLight, key);
+
+    const token = `ARXIVSVGFIGUREPLACEHOLDER${figures.length}END`;
+    const fileName = `fig-${key}.svg`;
+    const caption = ARXIV_FIGURE_CAPTIONS[key] || key;
+    figures.push({
+      index: figures.length + 1,
       token,
       key,
-      html: buildSvgFigureHtml(key, svgRaw, figureIndex)
+      fileName,
+      svgLight,
+      caption
     });
-    return `\n\n<div class="svg-slot">${token}</div>\n\n`;
-  });
+    return `\n\n${token}\n\n`;
+  };
 
-  // 2) Vérifier s'il reste des blocs ```mermaid non marqués
+  // 1) <!-- SVG:key --> suivi optionnellement d'un bloc ```mermaid ... ```
+  const svgMarkerRe =
+    /<!--\s*SVG:([a-z0-9-]+)\s*-->[ \t]*(?:\n[ \t]*)*(?:```mermaid[ \t]*\n[\s\S]*?\n```[ \t]*)?/g;
+  text = text.replace(svgMarkerRe, (_match, key) => pushFigure(key));
+
+  // 2) Détection des blocs ```mermaid non marqués restants
   const leftoverMermaidRe = /```mermaid[ \t]*\n([\s\S]*?)\n```/g;
   const leftoverMatches = [...text.matchAll(leftoverMermaidRe)];
   if (leftoverMatches.length > 0) {
     if (!allowUnmarkedMermaid) {
       throw new Error(
         `${leftoverMatches.length} bloc(s) Mermaid sans marqueur <!-- SVG:<key> --> détecté(s). ` +
-          `Ajoutez le marqueur SVG ou utilisez --allow-unmarked-mermaid pour un dry-run.`
+          "Ajoutez le marqueur SVG ou utilisez --allow-unmarked-mermaid."
       );
     }
-    // En mode dry-run (ex. architecture/README.md), mapper le schéma connu si possible
     text = text.replace(leftoverMermaidRe, (_m, body) => {
       if (body.includes("Monorepo agbruneau/Fibonacci") && diagramsMap["monorepo-map"]) {
-        figureIndex += 1;
-        const token = `SVGPLACEHOLDERTOKEN${svgPlaceholders.length}END`;
-        svgPlaceholders.push({
-          token,
-          key: "monorepo-map",
-          html: buildSvgFigureHtml("monorepo-map", diagramsMap["monorepo-map"], figureIndex)
-        });
-        return `\n\n<div class="svg-slot">${token}</div>\n\n`;
+        return pushFigure("monorepo-map");
       }
-      return "\n\n> *[Diagramme Mermaid omis en mode dry-run sans marqueur SVG]*\n\n";
+      return "\n\n> *Diagramme Mermaid omis (mode --allow-unmarked-mermaid sans marqueur SVG).*\n\n";
     });
   }
 
-  return { markdown: text, svgPlaceholders };
+  return { markdown: text, figures };
 }
 
-/* ---------- Convertisseur LaTeX math -> HTML typographique ---------- */
+/**
+ * Protège le code clôturé et inline, puis applique :
+ *   - préservation des virgules décimales françaises {,} dans le math LaTeX,
+ *   - remplacement des <br> HTML par un marqueur de saut de ligne Typst,
+ *   - remontée des titres restants d'un cran (## -> # ... ###### -> #####).
+ */
+function transformMarkdownStructure(markdown) {
+  const codeVault = [];
+  const stash = (raw) => {
+    const idx = codeVault.length;
+    codeVault.push(raw);
+    return `ARXIVCODEVAULT${idx}END`;
+  };
 
-const LATEX_SYMBOLS = {
-  le: "≤",
-  leq: "≤",
-  ge: "≥",
-  geq: "≥",
-  ne: "≠",
-  neq: "≠",
-  times: "×",
-  cdot: "·",
-  approx: "≈",
-  equiv: "≡",
-  sim: "∼",
-  simeq: "≃",
-  cong: "≅",
-  pm: "±",
-  mp: "∓",
-  to: "→",
-  rightarrow: "→",
-  leftarrow: "←",
-  gets: "←",
-  leftrightarrow: "↔",
-  Rightarrow: "⇒",
-  Leftarrow: "⇐",
-  Leftrightarrow: "⇔",
-  in: "∈",
-  notin: "∉",
-  subset: "⊂",
-  subseteq: "⊆",
-  cup: "∪",
-  cap: "∩",
-  mid: "∣",
-  parallel: "∥",
-  lceil: "⌈",
-  rceil: "⌉",
-  lfloor: "⌊",
-  rfloor: "⌋",
-  langle: "⟨",
-  rangle: "⟩",
-  infty: "∞",
-  dots: "…",
-  ldots: "…",
-  cdots: "⋯",
-  forall: "∀",
-  exists: "∃",
-  neg: "¬",
-  land: "∧",
-  lor: "∨",
-  propto: "∝",
-  partial: "∂",
-  nabla: "∇",
-  emptyset: "∅",
-  alpha: "α",
-  beta: "β",
-  gamma: "γ",
-  delta: "δ",
-  epsilon: "ε",
-  varepsilon: "ε",
-  zeta: "ζ",
-  eta: "η",
-  theta: "θ",
-  vartheta: "ϑ",
-  iota: "ι",
-  kappa: "κ",
-  lambda: "λ",
-  mu: "µ",
-  nu: "ν",
-  xi: "ξ",
-  pi: "π",
-  rho: "ρ",
-  varrho: "ϱ",
-  sigma: "σ",
-  tau: "τ",
-  upsilon: "υ",
-  phi: "φ",
-  varphi: "φ",
-  chi: "χ",
-  psi: "ψ",
-  omega: "ω",
-  Gamma: "Γ",
-  Delta: "Δ",
-  Theta: "Θ",
-  Lambda: "Λ",
-  Xi: "Ξ",
-  Pi: "Π",
-  Sigma: "Σ",
-  Phi: "Φ",
-  Psi: "Ψ",
-  Omega: "Ω"
-};
+  // 1) Protéger les blocs clôturés (``` ou ~~~)
+  let text = markdown.replace(
+    /^([ \t]{0,3}(?:`{3,}|~{3,}))[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm,
+    (m) => stash(m)
+  );
 
-const LATEX_OPERATORS = new Set([
-  "min",
-  "max",
-  "log",
-  "ln",
-  "lg",
-  "gcd",
-  "lcm",
-  "lim",
-  "sup",
-  "inf",
-  "exp",
-  "sin",
-  "cos",
-  "tan",
-  "arg",
-  "det",
-  "dim",
-  "ker",
-  "Pr"
-]);
+  // 2) Protéger les spans de code inline (`...`)
+  text = text.replace(/(`+)([^\n]*?)\1/g, (m) => stash(m));
 
-const SPACED_RELATIONS = new Set([
-  "=",
-  "<",
-  ">",
-  "≤",
-  "≥",
-  "≠",
-  "≈",
-  "≡",
-  "∼",
-  "≃",
-  "→",
-  "←",
-  "↔",
-  "⇒",
-  "⇐",
-  "⇔",
-  "∈",
-  "∉",
-  "∣",
-  "×"
-]);
+  // 3) Préserver les virgules décimales françaises {,} dans $$...$$ et $...$
+  const fixDecimalCommas = (expr) =>
+    expr.replace(/(\d)\{,\}(\d)/g, `$1\\text{${DEC_COMMA_SENTINEL}}$2`);
+
+  text = text.replace(/(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$/g, (_m, expr) => {
+    return `$$${fixDecimalCommas(expr)}$$`;
+  });
+
+  text = text.replace(
+    /(?<!\\)\$(?!\$)(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?!\d)/g,
+    (_m, expr) => `$${fixDecimalCommas(expr)}$`
+  );
+
+  // 4) Remplacer les balises HTML <br> / <br/> par un marqueur entouré d'espaces
+  //    (évite que Pandoc GFM supprime <br> et fusionne des spans `code` contigus)
+  text = text.replace(/<br\s*\/?>/gi, ` ${LINEBREAK_SENTINEL} `);
+
+  // 5) Promouvoir les titres restants d'un cran : ## -> #, ### -> ##, ..., ###### -> #####
+  text = text.replace(/^(#{2,6})([ \t]+)/gm, (_m, hashes, sp) => {
+    return `${hashes.slice(1)}${sp}`;
+  });
+
+  // 6) Restituer le code protégé
+  text = text.replace(/ARXIVCODEVAULT(\d+)END/g, (_m, idx) => codeVault[Number(idx)]);
+
+  return text;
+}
+
+/* ============================================================================
+ * 4. Conversion Pandoc GFM -> Typst & post-traitement Typst académique
+ * ========================================================================== */
+
+function runPandocToTypst(pandocBin, markdown) {
+  return execFileSync(
+    pandocBin,
+    ["--from=gfm+tex_math_dollars+smart", "--to=typst", "--wrap=none"],
+    {
+      input: Buffer.from(markdown, "utf8"),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      shell: false,
+      windowsHide: true
+    }
+  );
+}
 
 /**
- * Parseur récursif léger de sous-ensemble LaTeX mathématique vers HTML propre.
+ * Saute un span raw Typst (`...` ou ```...```) démarrant à idx et retourne
+ * l'index immédiatement après la clôture.
  */
-function texToHtml(expr) {
-  let i = 0;
-  const n = expr.length;
-
-  function skipSpaces() {
-    while (i < n && (expr[i] === " " || expr[i] === "\t" || expr[i] === "\n")) {
-      i++;
-    }
+function skipRawSpan(src, idx) {
+  const n = src.length;
+  let i = idx;
+  let ticks = 0;
+  while (i < n && src[i] === "`") {
+    ticks += 1;
+    i += 1;
   }
+  const closer = "`".repeat(ticks);
+  const endTick = src.indexOf(closer, i);
+  return endTick === -1 ? n : endTick + ticks;
+}
 
-  function readBracedGroup() {
-    skipSpaces();
-    if (i >= n || expr[i] !== "{") return null;
-    i++; // consume '{'
-    const start = i;
-    let depth = 1;
-    while (i < n && depth > 0) {
-      if (expr[i] === "\\" && i + 1 < n) {
-        i += 2;
-        continue;
-      }
-      if (expr[i] === "{") depth++;
-      else if (expr[i] === "}") depth--;
-      i++;
-    }
-    return expr.slice(start, i - 1);
-  }
-
-  function readAtom() {
-    skipSpaces();
-    if (i >= n) return "";
-    if (expr[i] === "{") {
-      const inner = readBracedGroup();
-      return texToHtml(inner);
-    }
-    if (expr[i] === "\\") {
-      return readCommand();
-    }
-    const ch = expr[i++];
-    if (/[A-Za-z]/.test(ch)) return `<i>${ch}</i>`;
-    if (ch === "-") return "−";
-    return escapeHtml(ch);
-  }
-
-  function readCommand() {
-    // expr[i] === '\\'
-    i++;
-    if (i >= n) return "";
-
-    const ch = expr[i];
-    // Commandes à 1 caractère non alphabétique
-    if (!/[A-Za-z]/.test(ch)) {
-      i++;
-      switch (ch) {
-        case ",":
-          return "&#8239;"; // espace fine insécable (milliers)
-        case ";":
-        case ":":
-        case " ":
-          return "&nbsp;";
-        case "!":
-          return "";
-        case "{":
-          return "{";
-        case "}":
-          return "}";
-        case "%":
-          return "%";
-        case "_":
-          return "_";
-        case "&":
-          return "&amp;";
-        case "#":
-          return "#";
-        case "$":
-          return "$";
-        case "\\":
-          return "<br>";
-        default:
-          return escapeHtml(ch);
-      }
-    }
-
-    const start = i;
-    while (i < n && /[A-Za-z]/.test(expr[i])) i++;
-    const cmd = expr.slice(start, i);
-
-    if (cmd === "left" || cmd === "right" || cmd === "big" || cmd === "Big" || cmd === "bigl" || cmd === "bigr") {
-      skipSpaces();
-      if (i < n && expr[i] === ".") {
-        i++;
-        return "";
-      }
-      return "";
-    }
-    if (cmd === "quad") return "&emsp;";
-    if (cmd === "qquad") return "&emsp;&emsp;";
-    if (cmd === "bmod") return '<span class="math-op math-mod">mod</span>';
-
-    if (cmd === "pmod") {
-      const arg = readBracedGroup();
-      return `<span class="math-pmod">(<span class="math-op">mod</span>&#8239;${texToHtml(arg ?? "")})</span>`;
-    }
-
-    if (cmd === "text" || cmd === "mathrm" || cmd === "operatorname" || cmd === "textrm" || cmd === "mathsf" || cmd === "tt" || cmd === "texttt") {
-      const arg = readBracedGroup();
-      const raw = (arg ?? "")
-        .replace(/\\,/g, "\u202F")
-        .replace(/\\;/g, "\u00A0")
-        .replace(/\\%/g, "%")
-        .replace(/\\_/g, "_");
-      const cls = cmd === "texttt" || cmd === "tt" ? "math-tt" : "math-rm";
-      return `<span class="${cls}">${escapeHtml(raw)}</span>`;
-    }
-
-    if (cmd === "mathbf" || cmd === "textbf" || cmd === "boldsymbol") {
-      const arg = readBracedGroup();
-      return `<strong>${texToHtml(arg ?? "")}</strong>`;
-    }
-
-    if (cmd === "mathbb") {
-      const arg = (readBracedGroup() ?? "").trim();
-      const bbMap = { Z: "ℤ", N: "ℕ", R: "ℝ", Q: "ℚ", C: "ℂ", F: "𝔽", P: "ℙ" };
-      const mapped = arg
-        .split("")
-        .map((c) => bbMap[c] || escapeHtml(c))
-        .join("");
-      return `<span class="math-rm">${mapped}</span>`;
-    }
-
-    if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
-      const num = readBracedGroup() ?? readAtom();
-      const den = readBracedGroup() ?? readAtom();
-      return `<span class="math-frac"><span class="math-num">${texToHtml(num)}</span><span class="math-den">${texToHtml(den)}</span></span>`;
-    }
-
-    if (cmd === "sqrt") {
-      skipSpaces();
-      let rootIdx = "";
-      if (i < n && expr[i] === "[") {
-        const end = expr.indexOf("]", i);
-        if (end !== -1) {
-          rootIdx = `<sup>${texToHtml(expr.slice(i + 1, end))}</sup>`;
-          i = end + 1;
-        }
-      }
-      const arg = readBracedGroup() ?? readAtom();
-      return `${rootIdx}<span class="math-sqrt">√<span class="math-rad">${texToHtml(arg)}</span></span>`;
-    }
-
-    if (LATEX_OPERATORS.has(cmd)) {
-      const needsSpace = cmd === "log" || cmd === "ln" || cmd === "lg" || cmd === "exp" || cmd === "lim";
-      return `<span class="math-op${needsSpace ? " math-op-sp" : ""}">${cmd}</span>`;
-    }
-
-    if (Object.prototype.hasOwnProperty.call(LATEX_SYMBOLS, cmd)) {
-      const sym = LATEX_SYMBOLS[cmd];
-      if (SPACED_RELATIONS.has(sym)) {
-        return `<span class="math-rel">${sym}</span>`;
-      }
-      return sym;
-    }
-
-    // Commande inconnue : renvoyer le texte brut sans backslash pour éviter tout LaTeX brut
-    return `<span class="math-rm">${escapeHtml(cmd)}</span>`;
-  }
-
-  let out = "";
-  let prevTokenType = "start"; // start | op | atom
+/**
+ * Trouve le ']' fermant un bloc de contenu Typst [...] démarrant à openIdx.
+ * En mode contenu, '(' et ')' et '"' sont du texte ordinaire ; seuls '[', ']',
+ * les échappements '\x', les spans raw `...` et les chaînes dans #func("...")
+ * influencent le balancement.
+ */
+function findMatchingBracket(src, openIdx) {
+  let depth = 0;
+  let i = openIdx;
+  const n = src.length;
 
   while (i < n) {
-    const ch = expr[i];
-
-    if (ch === " " || ch === "\t" || ch === "\n") {
-      i++;
-      continue;
-    }
-
+    const ch = src[i];
     if (ch === "\\") {
-      const rendered = readCommand();
-      out += rendered;
-      prevTokenType = rendered.includes("math-rel") ? "op" : "atom";
+      i += 2;
       continue;
     }
+    if (ch === "`") {
+      i = skipRawSpan(src, i);
+      continue;
+    }
+    if (ch === "[") {
+      depth += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
 
-    if (ch === "{") {
-      const inner = readBracedGroup();
-      if (inner === ",") {
-        // Virgule décimale française {,}
-        out += ",";
-        prevTokenType = "atom";
-      } else {
-        out += texToHtml(inner ?? "");
-        prevTokenType = "atom";
+/**
+ * Trouve le ')' fermant un appel en mode code Typst (...) démarrant à openIdx.
+ * Saute les chaînes "...", les spans raw `...` et les blocs de contenu [...]
+ * (où des parenthèses non appariées comme `\(ce fichier)` sont licites).
+ */
+function findMatchingParen(src, openIdx) {
+  let depth = 0;
+  let i = openIdx;
+  const n = src.length;
+
+  while (i < n) {
+    const ch = src[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
       }
       continue;
     }
-
-    if (ch === "^" || ch === "_") {
-      const tag = ch === "^" ? "sup" : "sub";
-      i++;
-      const atom = readAtom();
-      out += `<${tag}>${atom}</${tag}>`;
-      prevTokenType = "atom";
+    if (ch === "`") {
+      i = skipRawSpan(src, i);
       continue;
     }
-
-    if (/[A-Za-z]/.test(ch)) {
-      const start = i;
-      while (i < n && /[A-Za-z]/.test(expr[i])) i++;
-      const word = expr.slice(start, i);
-      if (word.length === 1) {
-        out += `<i>${word}</i>`;
-      } else {
-        out += `<span class="math-rm">${escapeHtml(word)}</span>`;
-      }
-      prevTokenType = "atom";
+    if (ch === "[") {
+      const closeBr = findMatchingBracket(src, i);
+      i = closeBr === -1 ? n : closeBr + 1;
       continue;
     }
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
 
-    if (/[0-9]/.test(ch)) {
-      const start = i;
-      while (i < n && /[0-9.]/.test(expr[i])) i++;
-      out += expr.slice(start, i);
-      prevTokenType = "atom";
+/**
+ * Extrait la longueur visuelle approximative d'une cellule Typst [...] (sans
+ * compter les URL des #link("...") ni les noms de commandes Typst).
+ */
+function visibleCellTextLength(cellContent) {
+  let s = cellContent;
+  // Remplacer #link("url")[label] ou #link(<lbl>)[label] par son label seul
+  s = s.replace(/#link\([^)]*\)\[/g, "[");
+  s = s.replace(/#(?:strong|emph|linebreak)\b/g, "");
+  s = s.replace(/upright\("([^"]*)"\)/g, "$1");
+  s = s.replace(/\\(.)/g, "$1");
+  s = s.replace(/[[\]`$()]/g, "");
+  s = s.replace(/\s+/g, " ").trim();
+  return s.length;
+}
+
+/**
+ * Collecte les contenus des cellules [...] d'un corps #table(...) dans l'ordre
+ * afin de calculer des largeurs de colonnes proportionnelles sans gaspillage.
+ */
+function extractTableCellLengths(tableInner) {
+  const lengths = [];
+  let i = 0;
+  const n = tableInner.length;
+
+  while (i < n) {
+    const ch = tableInner[i];
+    if (ch === "\\") {
+      i += 2;
       continue;
     }
-
-    i++;
-    if (ch === "-") {
-      if (prevTokenType === "atom") {
-        out += "&#8239;−&#8239;";
-      } else {
-        out += "−";
+    if (ch === '"') {
+      i += 1;
+      while (i < n) {
+        if (tableInner[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (tableInner[i] === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
       }
-      prevTokenType = "op";
-    } else if (ch === "+") {
-      if (prevTokenType === "atom") {
-        out += "&#8239;+&#8239;";
-      } else {
-        out += "+";
-      }
-      prevTokenType = "op";
-    } else if (ch === "=" || ch === "<" || ch === ">") {
-      const sym = ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : "=";
-      out += `<span class="math-rel">${sym}</span>`;
-      prevTokenType = "op";
-    } else if (ch === ",") {
-      out += ", ";
-      prevTokenType = "op";
-    } else if (ch === "(" || ch === "[") {
-      out += ch;
-      prevTokenType = "op";
-    } else if (ch === ")" || ch === "]") {
-      out += ch;
-      prevTokenType = "atom";
-    } else if (ch === "'") {
-      out += "′";
-      prevTokenType = "atom";
-    } else {
-      out += escapeHtml(ch);
-      prevTokenType = "atom";
+      continue;
     }
+    if (ch === "`") {
+      i = skipRawSpan(tableInner, i);
+      continue;
+    }
+    if (ch === "[") {
+      const closeBr = findMatchingBracket(tableInner, i);
+      if (closeBr === -1) break;
+      lengths.push(visibleCellTextLength(tableInner.slice(i + 1, closeBr)));
+      i = closeBr + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return lengths;
+}
+
+/**
+ * Calcule une spécification Typst `columns: (w0fr, w1fr, ...)` 100 % en unités
+ * `fr` (jamais de mélange `auto` + `fr`, qui provoque l'écrasement des pistes
+ * `fr` à 0 pt dans `align(center)[#table(...)]` sous Typst).
+ * Les colonnes courtes (ex. `#`, `ID`, `Date`, `Coût CU`, `N`, `bitlen`)
+ * reçoivent leur part exacte mesurée sur leurs cellules, et le reste est
+ * réparti proportionnellement sur les colonnes de prose/code.
+ */
+function computeSmartColumnsSpec(ncols, cellLengths) {
+  if (ncols <= 1 || cellLengths.length < ncols) {
+    return `${ncols}`;
+  }
+
+  const perCol = Array.from({ length: ncols }, () => []);
+  for (let i = 0; i < cellLengths.length; i++) {
+    perCol[i % ncols].push(cellLengths[i]);
+  }
+
+  const stats = perCol.map((vals) => {
+    const sorted = vals.slice().sort((a, b) => a - b);
+    const maxLen = sorted[sorted.length - 1] || 1;
+    const p80 = sorted[Math.floor((sorted.length - 1) * 0.8)] || maxLen;
+    return { maxLen, p80 };
+  });
+
+  // Largeur de caractère approximative (% de 164 mm) selon la taille de police du tableau
+  const charPct = ncols <= 3 ? 0.95 : ncols <= 5 ? 0.85 : 0.78;
+  const padPct = ncols <= 3 ? 2.8 : ncols <= 5 ? 2.5 : 2.3;
+
+  const fixedShares = new Array(ncols).fill(null);
+  let reservedSum = 0;
+  const maxReservedPct = 62;
+
+  const shortCandidates = stats
+    .map((st, idx) => ({ idx, maxLen: st.maxLen }))
+    .filter((c) => c.maxLen <= 22)
+    .sort((a, b) => a.maxLen - b.maxLen);
+
+  for (const cand of shortCandidates) {
+    const fixedCount = fixedShares.filter((v) => v !== null).length;
+    if (fixedCount >= ncols - 1) break;
+    const share = Math.min(18.0, Math.max(4.5, cand.maxLen * charPct + padPct));
+    if (reservedSum + share <= maxReservedPct) {
+      fixedShares[cand.idx] = share;
+      reservedSum += share;
+    }
+  }
+
+  const flexIndices = [];
+  for (let i = 0; i < ncols; i++) {
+    if (fixedShares[i] === null) flexIndices.push(i);
+  }
+
+  const remainingPct = Math.max(20, 100 - reservedSum);
+  const rawFlex = flexIndices.map((idx) => {
+    const st = stats[idx];
+    const effective = Math.max(12, st.p80 * 0.65 + st.maxLen * 0.35);
+    return Math.pow(effective, 0.58);
+  });
+  const rawFlexSum = rawFlex.reduce((a, b) => a + b, 0) || 1;
+
+  const shares = new Array(ncols).fill(0);
+  for (let i = 0; i < ncols; i++) {
+    if (fixedShares[i] !== null) {
+      shares[i] = fixedShares[i];
+    }
+  }
+  const minFlexFloor = ncols >= 6 ? 9.5 : 12.0;
+  flexIndices.forEach((colIdx, k) => {
+    shares[colIdx] = Math.max(minFlexFloor, (rawFlex[k] / rawFlexSum) * remainingPct);
+  });
+
+  // Normaliser à somme = 100.00fr
+  const total = shares.reduce((a, b) => a + b, 0) || 100;
+  const tracks = shares.map((s) => `${((s / total) * 100).toFixed(2)}fr`);
+  return `(${tracks.join(", ")})`;
+}
+
+/**
+ * Transforme chaque appel #table(...) émis par Pandoc en tableau booktabs pur :
+ *   - largeurs de colonnes intelligentes (`auto` + poids `fr`)
+ *   - align: left + top
+ *   - table.hline(stroke: 1.05pt + black) au sommet de table.header(...) (répété multi-pages)
+ *   - table.hline(stroke: 0.55pt + black) au bas de table.header(...) (répété multi-pages)
+ *   - table.hline(stroke: 1.05pt + black) en pied de tableau (bottomrule)
+ */
+function upgradeTablesToBooktabs(typst) {
+  let out = "";
+  let cursor = 0;
+  const needle = "#table(";
+
+  while (cursor < typst.length) {
+    const idx = typst.indexOf(needle, cursor);
+    if (idx === -1) {
+      out += typst.slice(cursor);
+      break;
+    }
+
+    out += typst.slice(cursor, idx);
+    const openParen = idx + needle.length - 1;
+    const closeParen = findMatchingParen(typst, openParen);
+    if (closeParen === -1) {
+      out += typst.slice(idx);
+      break;
+    }
+
+    let inner = typst.slice(openParen + 1, closeParen);
+
+    // 1) Calculer les largeurs intelligentes à partir du contenu réel des cellules
+    const colsMatch = inner.match(/columns:\s*(\d+)\s*,/);
+    if (colsMatch) {
+      const ncols = Number(colsMatch[1]);
+      const cellLengths = extractTableCellLengths(inner);
+      const smartSpec = computeSmartColumnsSpec(ncols, cellLengths);
+      inner = inner.replace(/columns:\s*\d+\s*,/, `columns: ${smartSpec},`);
+    }
+
+    // 2) Forcer align: left + top sur tout le tableau (remplace align: (auto,right,...),)
+    inner = inner.replace(/align:\s*\([^)]*\),/, "align: left + top,");
+
+    // 3) Enrichir table.header(...) avec toprule 1.05pt et midrule 0.55pt
+    const hdrNeedle = "table.header(";
+    const hdrIdx = inner.indexOf(hdrNeedle);
+    if (hdrIdx !== -1) {
+      const hdrOpen = hdrIdx + hdrNeedle.length - 1;
+      const hdrClose = findMatchingParen(inner, hdrOpen);
+      if (hdrClose !== -1) {
+        const hdrContent = inner.slice(hdrOpen + 1, hdrClose).trim();
+        const hdrWithComma = hdrContent.endsWith(",") ? hdrContent : `${hdrContent},`;
+        const afterHdr = inner.slice(hdrClose + 1);
+        // Retirer le table.hline() immédiatement suivant émis par Pandoc
+        const afterWithoutHline = afterHdr.replace(/^\s*,\s*table\.hline\(\)\s*,?/, ",");
+
+        const newHeader =
+          "table.header(\n" +
+          "      table.hline(stroke: 1.05pt + black),\n" +
+          `      ${hdrWithComma}\n` +
+          "      table.hline(stroke: 0.55pt + black),\n" +
+          "    )";
+
+        inner = inner.slice(0, hdrIdx) + newHeader + afterWithoutHline;
+      }
+    }
+
+    // 4) Ajouter le bottomrule 1.05pt en fin de tableau
+    const trimmedInner = inner.trimEnd();
+    const withComma = trimmedInner.endsWith(",") ? trimmedInner : `${trimmedInner},`;
+    const upgraded = `${withComma}\n    table.hline(stroke: 1.05pt + black),\n  `;
+
+    out += `#table(${upgraded})`;
+    cursor = closeParen + 1;
   }
 
   return out;
 }
 
 /**
- * Convertit $$...$$ et $...$ hors blocs de code (``` / ~~~) et hors code inline (`...`).
+ * Réécrit les liens relatifs du dépôt #link("...")[...] vers GitHub blob/main.
  */
-function convertMathInMarkdown(markdown) {
-  const codeVault = [];
-  const stash = (raw) => {
-    const idx = codeVault.length;
-    codeVault.push(raw);
-    return `@@CODEVAULT_${idx}@@`;
-  };
-
-  // 1) Protéger les blocs de code clôturés (``` ou ~~~)
-  let text = markdown.replace(
-    /^([ \t]{0,3}(?:`{3,}|~{3,}))[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm,
-    (m) => stash(m)
-  );
-
-  // 2) Protéger les spans de code inline (1+ backticks)
-  text = text.replace(/(`+)([^\n]*?)\1/g, (m) => stash(m));
-
-  // 3) Math display $$...$$
-  text = text.replace(/(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$/g, (_m, expr) => {
-    return `<div class="math-display">${texToHtml(expr.trim())}</div>`;
-  });
-
-  // 4) Math inline $...$ (une ligne, non vide, sans espace juste après ouvrant ni avant fermant)
-  text = text.replace(
-    /(?<!\\)\$(?!\$)(?!\s)([^\n$]+?)(?<!\s)(?<!\\)\$(?!\d)/g,
-    (_m, expr) => {
-      const html = texToHtml(expr);
-      const isShort = expr.length <= 24;
-      return `<span class="math-inline${isShort ? " math-nowrap" : ""}">${html}</span>`;
-    }
-  );
-
-  // 5) Restituer le code protégé (en boucle au cas où imbriqué)
-  text = text.replace(/@@CODEVAULT_(\d+)@@/g, (_m, idx) => codeVault[Number(idx)]);
-
-  return text;
-}
-
-/* ============================================================================
- * 4. Conversion Pandoc & post-traitement HTML éditorial
- * ========================================================================== */
-
-function runPandoc(pandocBin, markdown) {
-  return execFileSync(
-    pandocBin,
-    ["--from=gfm-tex_math_dollars+raw_html", "--to=html5", "--wrap=none"],
-    {
-      input: Buffer.from(markdown, "utf8"),
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024
-    }
-  );
-}
-
-function postProcessHtml(html, svgPlaceholders, inputPath) {
-  let out = html;
-
-  // 1) Réinjecter les figures SVG dans leurs emplacements
-  for (const item of svgPlaceholders) {
-    const slotRe = new RegExp(
-      `<div class="svg-slot">\\s*${item.token}\\s*</div>`,
-      "g"
-    );
-    out = out.replace(slotRe, item.html);
-    // Repli si Pandoc a enveloppé dans <p>
-    out = out.replace(
-      new RegExp(`<p>\\s*${item.token}\\s*</p>`, "g"),
-      item.html
-    );
-  }
-
-  // 2) Supprimer le titre H1 et la barre de navigation Markdown en tête
-  //    (remplacés par la page de garde dédiée du PDF)
-  out = out.replace(/^\s*<h1[^>]*>[\s\S]*?<\/h1>\s*/, "");
-  out = out.replace(
-    /^\s*<blockquote>\s*<p><strong>Dossier d'architecture[\s\S]*?<\/blockquote>\s*/,
-    ""
-  );
-  out = out.replace(
-    /^\s*<p><em>Structuré selon le chapitre 17[\s\S]*?<\/p>\s*/,
-    ""
-  );
-
-  // 3) Envelopper toute la Table des matières (listes imbriquées incluses) jusqu'au <hr> ou au <h2> suivant
-  out = out.replace(
-    /(<h2 id="table-des-matières"[^>]*>[\s\S]*?)(?:<hr\s*\/?>|(?=<h2\b))/,
-    '<section class="toc-section">$1</section>\n'
-  );
-
-  // 4) Détecter les tableaux denses (>= 5 colonnes) et ajouter des points de césure <wbr>
-  //    uniquement dans les chemins/identifiants longs <code> des cellules pour éviter tout
-  //    débordement horizontal sans jamais couper les mots normaux en milieu de syllabe
-  out = out.replace(/<table>([\s\S]*?)<\/table>/g, (match, inner) => {
-    const headMatch = inner.match(/<thead>([\s\S]*?)<\/thead>/);
-    const cols = headMatch ? (headMatch[1].match(/<th\b/g) || []).length : 0;
-    let cls = "sad-table";
-    if (cols >= 6) cls += " table-xdense";
-    else if (cols >= 5) cls += " table-dense";
-    const withWbr = inner.replace(/<(td|th)([^>]*)>([\s\S]*?)<\/\1>/g, (_m, tag, attrs, cell) => {
-      let updated = cell.replace(/<code>([^<]{14,})<\/code>/g, (_cm, codeTxt) => {
-        return `<code>${codeTxt.replace(/([/_.-])/g, "$1<wbr>")}</code>`;
-      });
-      // Permettre une césure propre après '/' uniquement hors balises HTML (jamais dans href="...")
-      updated = updated
-        .split(/(<[^>]+>)/)
-        .map((part) => (part.startsWith("<") ? part : part.replace(/([A-Za-zÀ-ÿ0-9])\/([A-Za-zÀ-ÿ0-9])/g, "$1/<wbr>$2")))
-        .join("");
-      return `<${tag}${attrs}>${updated}</${tag}>`;
-    });
-    return `<table class="${cls}">${withWbr}</table>`;
-  });
-
-  // 5) Marquer les blocs de code courts (<= 18 lignes) comme insécables
-  out = out.replace(/<pre([^>]*)>([\s\S]*?)<\/pre>/g, (match, attrs, body) => {
-    const lineCount = body.split("\n").length;
-    if (lineCount <= 18) {
-      if (attrs.includes('class="')) {
-        return `<pre${attrs.replace('class="', 'class="pre-short ')}>${body}</pre>`;
-      }
-      return `<pre class="pre-short"${attrs}>${body}</pre>`;
-    }
-    return match;
-  });
-
-  // 6) Différencier les callouts d'avertissement / précaution méthodologique
-  out = out.replace(/<blockquote>([\s\S]*?)<\/blockquote>/g, (match, body) => {
-    if (/(Précaution|Attention|Limite|Avertissement|Note méthodologique)/i.test(body)) {
-      return `<blockquote class="callout-warn">${body}</blockquote>`;
-    }
-    return `<blockquote class="callout-info">${body}</blockquote>`;
-  });
-
-  // 7) Réécrire les liens relatifs du dépôt vers des URL GitHub cliquables dans le PDF
-  //    tout en conservant intacts les liens d'ancres internes (#...)
+function rewriteRelativeLinksToGithub(typst, inputPath) {
   const inputDir = path.dirname(inputPath);
-  out = out.replace(/href="([^"]+)"/g, (match, href) => {
+  return typst.replace(/#link\("([^"]+)"\)/g, (match, href) => {
     if (
       href.startsWith("#") ||
       href.startsWith("http://") ||
@@ -812,901 +762,265 @@ function postProcessHtml(html, svgPlaceholders, inputPath) {
     const relFromRepo = path.relative(REPO_ROOT, resolved).replace(/\\/g, "/");
     if (!relFromRepo.startsWith("..")) {
       const suffix = hashPart ? `#${hashPart}` : "";
-      return `href="${GITHUB_BLOB_BASE}/${relFromRepo}${suffix}"`;
+      return `#link("${GITHUB_BLOB_BASE}/${relFromRepo}${suffix}")`;
     }
     return match;
   });
+}
 
-  return out;
+function normalizeLabelId(label) {
+  return String(label)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
+ * Valide et normalise chaque #link(<label>)[...] face aux <label> réellement
+ * déclarés dans le document Typst. Toute cible absente est désactivée en texte
+ * simple pour garantir zéro ancre cassée et zéro erreur Typst.
+ */
+function validateAndNormalizeInternalLinks(typst) {
+  const exactLabels = new Set();
+  const normalizedMap = new Map();
+
+  // Labels de titres émis par Pandoc (sur leur propre ligne) et labels de figures
+  const labelDeclRe = /(?:^|\)\s*)<([a-zA-Z0-9_.\u00C0-\u024F-]+)>[ \t]*$/gm;
+  for (const m of typst.matchAll(labelDeclRe)) {
+    const lbl = m[1];
+    exactLabels.add(lbl);
+    const norm = normalizeLabelId(lbl);
+    if (!normalizedMap.has(norm)) {
+      normalizedMap.set(norm, lbl);
+    }
+  }
+
+  let out = "";
+  let cursor = 0;
+  let brokenCount = 0;
+  let normalizedCount = 0;
+  const linkStartRe = /#link\(<([^>]+)>\)\[/g;
+
+  while (cursor < typst.length) {
+    linkStartRe.lastIndex = cursor;
+    const match = linkStartRe.exec(typst);
+    if (!match) {
+      out += typst.slice(cursor);
+      break;
+    }
+
+    const matchStart = match.index;
+    const target = match[1];
+    const openBracket = matchStart + match[0].length - 1;
+    const closeBracket = findMatchingBracket(typst, openBracket);
+    if (closeBracket === -1) {
+      out += typst.slice(cursor);
+      break;
+    }
+
+    out += typst.slice(cursor, matchStart);
+    const body = typst.slice(openBracket + 1, closeBracket);
+
+    if (exactLabels.has(target)) {
+      out += `#link(<${target}>)[${body}]`;
+    } else {
+      const mapped = normalizedMap.get(normalizeLabelId(target));
+      if (mapped) {
+        normalizedCount += 1;
+        out += `#link(<${mapped}>)[${body}]`;
+      } else {
+        brokenCount += 1;
+        out += body;
+      }
+    }
+
+    cursor = closeBracket + 1;
+  }
+
+  return { typst: out, brokenCount, normalizedCount };
+}
+
+function buildTypstFigureBlock(fig) {
+  const escapedCaption = escapeTypstContent(fig.caption);
+  return [
+    "#figure(",
+    `  image("${fig.fileName}", width: 100%),`,
+    `  caption: [${escapedCaption}],`,
+    `) <fig-${fig.key}>`
+  ].join("\n");
+}
+
+function postProcessTypst(rawTypst, figures, inputPath) {
+  let out = rawTypst.replace(/\r\n/g, "\n");
+
+  // 1) Restaurer les virgules décimales françaises serrées en math Typst : 0","69424
+  out = out.replace(
+    new RegExp(`\\s*upright\\("${DEC_COMMA_SENTINEL}"\\)\\s*`, "g"),
+    '","'
+  );
+
+  // 2) Restaurer les sauts de ligne issus de <br> dans les cellules de tableaux
+  out = out.replace(new RegExp(`[ \\t]*${LINEBREAK_SENTINEL}[ \\t]*`, "g"), " #linebreak() ");
+
+  // 3) Injecter les figures vectorielles SVG (Figure 1 .. Figure 8)
+  for (const fig of figures) {
+    const figureTypst = buildTypstFigureBlock(fig);
+    out = out.replace(new RegExp(fig.token, "g"), figureTypst);
+  }
+
+  // 4) Transformer les tableaux Pandoc en tableaux académiques booktabs purs
+  out = upgradeTablesToBooktabs(out);
+
+  // 5) Réécrire les liens relatifs du dépôt vers GitHub
+  out = rewriteRelativeLinksToGithub(out, inputPath);
+
+  // 6) Valider/normaliser les #link(<label>) internes
+  const linkCheck = validateAndNormalizeInternalLinks(out);
+  out = linkCheck.typst;
+
+  return {
+    typst: out,
+    brokenInternalLinksDisabled: linkCheck.brokenCount,
+    normalizedInternalLinks: linkCheck.normalizedCount
+  };
 }
 
 /* ============================================================================
- * 5. Vérifications d'intégrité avant impression (0 Mermaid brut, 0 LaTeX brut)
+ * 5. Contrôle d'intégrité Typst (0 Mermaid brut, 0 LaTeX brut, 0 marqueur)
  * ========================================================================== */
 
-function assertNoRawArtifacts(htmlBody) {
-  // Retirer temporairement les SVG et les blocs <code>/<pre> pour inspecter la prose rendue
-  const proseOnly = htmlBody
-    .replace(/<svg[\s\S]*?<\/svg>/g, "")
-    .replace(/<pre[\s\S]*?<\/pre>/g, "")
-    .replace(/<code[\s\S]*?<\/code>/g, "");
+function assertNoRawArtifacts(typstBody, expectedFiguresCount) {
+  // Retirer temporairement les blocs de code et les spans raw pour inspecter la prose
+  const proseOnly = typstBody
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/`[^`\n]*`/g, "");
 
   const issues = [];
 
-  if (/<code[^>]*class="[^"]*language-mermaid/i.test(htmlBody)) {
-    issues.push("Bloc <code class='language-mermaid'> détecté dans le HTML final.");
+  if (/```mermaid\b/i.test(typstBody)) {
+    issues.push("Bloc ```mermaid résiduel détecté dans le document Typst.");
   }
   if (/\bflowchart\s+(?:LR|TB|TD)\b/.test(proseOnly) || /\bsubgraph\s+\w+/.test(proseOnly)) {
-    issues.push("Syntaxe Mermaid brute détectée dans la prose HTML.");
+    issues.push("Syntaxe Mermaid brute détectée dans la prose Typst.");
   }
 
-  const latexLeakRe = /\\(?:times|le|leq|ge|geq|text|lceil|rceil|lfloor|rfloor|pmod|bmod|cdot|approx|equiv|pm|rightarrow|leftarrow|min|max|log|gcd|frac|sqrt|Theta|omega|varepsilon)\b/;
+  const latexLeakRe =
+    /\\(?:times|le|leq|ge|geq|text|lceil|rceil|lfloor|rfloor|pmod|bmod|cdot|approx|equiv|pm|rightarrow|leftarrow|min|max|log|gcd|frac|sqrt|Theta|omega|varepsilon|mathbb)\b/;
   const latexMatch = proseOnly.match(latexLeakRe);
   if (latexMatch) {
     issues.push(`Commande LaTeX brute résiduelle détectée : "${latexMatch[0]}"`);
   }
 
-  // Vérifier les délimiteurs $...$ non convertis dans la prose (hors $PATH ou monnaie isolée)
-  const dollarMathMatch = proseOnly.match(/\$[^$<>\n]{1,60}\$/);
-  if (dollarMathMatch) {
-    issues.push(`Formule $...$ non convertie détectée : "${dollarMathMatch[0]}"`);
+  if (/\{,\}/.test(proseOnly)) {
+    issues.push("Séparateur décimal LaTeX brut \"{,}\" détecté dans le Typst final.");
+  }
+  if (/<br\s*\/?>/i.test(proseOnly)) {
+    issues.push("Balise HTML <br> non convertie détectée dans le Typst final.");
+  }
+  if (
+    typstBody.includes("ARXIVSVGFIGUREPLACEHOLDER") ||
+    typstBody.includes(LINEBREAK_SENTINEL) ||
+    typstBody.includes(DEC_COMMA_SENTINEL)
+  ) {
+    issues.push("Marqueur interne temporaire non substitué détecté dans le Typst final.");
+  }
+
+  const injectedFigures = (typstBody.match(/#figure\(\s*\n\s*image\("fig-[a-z0-9-]+\.svg"/g) || []).length;
+  if (injectedFigures !== expectedFiguresCount) {
+    issues.push(
+      `Nombre de figures SVG injectées (${injectedFigures}) différent du nombre attendu (${expectedFiguresCount}).`
+    );
   }
 
   if (issues.length > 0) {
     throw new Error(
-      `Échec du contrôle d'intégrité HTML avant PDF :\n  - ${issues.join("\n  - ")}`
+      `Échec du contrôle d'intégrité Typst avant compilation PDF :\n  - ${issues.join("\n  - ")}`
     );
   }
 }
 
 /* ============================================================================
- * 6. Gabarit HTML complet (Page de garde + CSS d'impression éditorial A4)
+ * 6. Assemblage main.typ, compilation Typst PDF / PNG & inspection basique
  * ========================================================================== */
 
-function formatDateFr(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+function assembleMainTypst(meta, typstBody) {
+  return [
+    '#import "arxiv-template.typ": arxiv-article, blockquote, divider',
+    "",
+    "#show: arxiv-article.with(",
+    `  title: [${meta.titleTypst}],`,
+    `  subtitle: [${meta.subtitleTypst}],`,
+    `  running-title: [${meta.runningTitleTypst}],`,
+    "  author: [André-Guy Bruneau],",
+    "  affiliation: [Monorepo de référence agbruneau/Fibonacci — Architecture logicielle & calcul multiprécision],",
+    '  repo-url: "https://github.com/agbruneau/Fibonacci",',
+    "  license-label: [Licence Apache-2.0],",
+    "  date-fr: [15 décembre 2026],",
+    "  running-right: [Preprint · 15 décembre 2026],",
+    "  arxiv-stamp: [arXiv:2612.00025v1  \\[cs.DC\\]  15 Dec 2026  —  Solution Architecture Monograph (Preprint)],",
+    `  abstract: [${meta.abstractTypst}],`,
+    `  keywords: [${meta.keywordsTypst}],`,
+    `  categories: [${meta.categoriesTypst}],`,
+    "  show-toc: true,",
+    "  toc-depth: 3,",
+    ")",
+    "",
+    typstBody.trim(),
+    ""
+  ].join("\n");
 }
 
-function buildFullHtmlDocument(bodyHtml, svgCount) {
-  const dateStr = formatDateFr(new Date());
-
-  return `<!DOCTYPE html>
-<html lang="fr-CA">
-<head>
-<meta charset="utf-8">
-<title>Document d'architecture de solution (SAD) — agbruneau/Fibonacci</title>
-<style>
-  /* ======================== MISE EN PAGE @page (A4) ======================== */
-  @page {
-    size: A4 portrait;
-    margin: 18mm 16mm 20mm 16mm;
-
-    @top-left {
-      content: "SAD — Monorepo agbruneau/Fibonacci";
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      font-size: 7.5pt;
-      font-weight: 600;
-      color: #64748B;
-      border-bottom: 0.5pt solid #CBD5E1;
-      padding-bottom: 2.5mm;
-      margin-bottom: 4mm;
-      vertical-align: bottom;
-    }
-    @top-right {
-      content: "Architecture détaillée · Chapitre 17";
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      font-size: 7.5pt;
-      color: #64748B;
-      border-bottom: 0.5pt solid #CBD5E1;
-      padding-bottom: 2.5mm;
-      margin-bottom: 4mm;
-      vertical-align: bottom;
-    }
-    @bottom-left {
-      content: "agbruneau/Fibonacci · Licence Apache 2.0 · © 2026 André-Guy Bruneau";
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      font-size: 7.3pt;
-      color: #64748B;
-      border-top: 0.5pt solid #CBD5E1;
-      padding-top: 2.5mm;
-      margin-top: 4mm;
-      vertical-align: top;
-    }
-    @bottom-right {
-      content: "Page " counter(page) " / " counter(pages);
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      font-size: 7.5pt;
-      font-weight: 600;
-      color: #334155;
-      border-top: 0.5pt solid #CBD5E1;
-      padding-top: 2.5mm;
-      margin-top: 4mm;
-      vertical-align: top;
-    }
-  }
-
-  @page :first {
-    margin: 14mm 16mm 14mm 16mm;
-    @top-left { content: none; border: none; }
-    @top-right { content: none; border: none; }
-    @bottom-left { content: none; border: none; }
-    @bottom-right { content: none; border: none; }
-  }
-
-  /* ======================== BASE TYPOGRAPHIQUE ======================== */
-  * {
-    box-sizing: border-box;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
-
-  html, body {
-    margin: 0;
-    padding: 0;
-    background: #FFFFFF;
-    color: #0F172A;
-    font-family: 'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif;
-    font-size: 9.4pt;
-    line-height: 1.50;
-  }
-
-  /* ======================== PAGE DE GARDE ======================== */
-  .cover-page {
-    height: 267mm;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    page-break-after: always;
-    break-after: page;
-  }
-
-  .cover-accent-bar {
-    height: 4.5pt;
-    width: 100%;
-    border-radius: 3pt;
-    background: linear-gradient(90deg, #0284C7 0%, #0284C7 25%, #D97706 25%, #D97706 50%, #7C3AED 50%, #7C3AED 75%, #0D9488 75%, #0D9488 100%);
-    margin-bottom: 9mm;
-  }
-
-  .cover-kicker {
-    display: inline-block;
-    font-size: 7.8pt;
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    color: #0369A1;
-    background: #F0F9FF;
-    border: 0.75pt solid #BAE6FD;
-    padding: 3pt 8.5pt;
-    border-radius: 999pt;
-    margin-bottom: 5mm;
-  }
-
-  .cover-title {
-    font-size: 25pt;
-    font-weight: 800;
-    line-height: 1.13;
-    letter-spacing: -0.025em;
-    color: #0F172A;
-    margin: 0 0 3mm 0;
-  }
-
-  .cover-repo {
-    display: inline-block;
-    font-family: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
-    font-size: 16pt;
-    font-weight: 700;
-    color: #0284C7;
-    background: #F8FAFC;
-    border: 0.75pt solid #CBD5E1;
-    border-radius: 6pt;
-    padding: 2pt 8pt;
-    margin-top: 2mm;
-  }
-
-  .cover-subtitle {
-    font-size: 10.2pt;
-    line-height: 1.46;
-    color: #475569;
-    margin: 4mm 0 6mm 0;
-    max-width: 98%;
-  }
-
-  .cover-meta-card {
-    background: #F8FAFC;
-    border: 0.75pt solid #CBD5E1;
-    border-left: 3.5pt solid #0284C7;
-    border-radius: 0 6pt 6pt 0;
-    padding: 7pt 11pt;
-    margin-bottom: 5.5mm;
-  }
-
-  .cover-meta-grid {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 8.3pt;
-  }
-
-  .cover-meta-grid td {
-    padding: 2.3pt 4pt;
-    vertical-align: top;
-    border: none;
-  }
-
-  .cover-meta-grid td.meta-label {
-    width: 31%;
-    font-weight: 700;
-    color: #334155;
-  }
-
-  .cover-meta-grid td.meta-val {
-    color: #0F172A;
-  }
-
-  .cover-kpi-title {
-    font-size: 7.8pt;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #64748B;
-    margin: 0 0 3mm 0;
-  }
-
-  .cover-kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 3.2mm;
-  }
-
-  .kpi-card {
-    background: #FFFFFF;
-    border: 0.75pt solid #CBD5E1;
-    border-radius: 6pt;
-    padding: 6.5pt 8.5pt;
-    border-top-width: 3pt;
-  }
-
-  .kpi-card.cpu { border-top-color: #0284C7; }
-  .kpi-card.poly { border-top-color: #D97706; }
-  .kpi-card.gpu { border-top-color: #7C3AED; }
-  .kpi-card.hybrid { border-top-color: #0D9488; }
-
-  .kpi-badge {
-    display: inline-block;
-    font-size: 6.8pt;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    padding: 1.2pt 5.5pt;
-    border-radius: 999pt;
-    margin-bottom: 3pt;
-  }
-
-  .kpi-card.cpu .kpi-badge { color: #0369A1; background: #E0F2FE; }
-  .kpi-card.poly .kpi-badge { color: #B45309; background: #FEF3C7; }
-  .kpi-card.gpu .kpi-badge { color: #6D28D9; background: #EDE9FE; }
-  .kpi-card.hybrid .kpi-badge { color: #0F766E; background: #CCFBF1; }
-
-  .kpi-name {
-    font-size: 9.8pt;
-    font-weight: 800;
-    color: #0F172A;
-    margin: 0 0 2pt 0;
-  }
-
-  .kpi-metric {
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 7.8pt;
-    font-weight: 700;
-    color: #1E293B;
-    margin: 0 0 3pt 0;
-  }
-
-  .kpi-desc {
-    font-size: 7.4pt;
-    line-height: 1.35;
-    color: #475569;
-    margin: 0;
-  }
-
-  .kpi-banner {
-    margin-top: 3.2mm;
-    background: #F0FDF4;
-    border: 0.75pt solid #86EFAC;
-    border-left: 3pt solid #059669;
-    border-radius: 6pt;
-    padding: 6pt 8.5pt;
-    font-size: 7.5pt;
-    line-height: 1.38;
-    color: #1E293B;
-  }
-
-  .kpi-banner strong {
-    color: #065F46;
-  }
-
-  .cover-footer {
-    border-top: 0.75pt solid #CBD5E1;
-    padding-top: 5mm;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 8mm;
-    font-size: 7.6pt;
-    color: #64748B;
-  }
-
-  .cover-footer strong {
-    color: #334155;
-  }
-
-  /* ======================== TABLE DES MATIÈRES ======================== */
-  .toc-section {
-    background: #F8FAFC;
-    border: 0.75pt solid #CBD5E1;
-    border-radius: 6pt;
-    padding: 10pt 14pt 12pt;
-    margin: 0 0 12pt 0;
-    page-break-after: always;
-    break-after: page;
-  }
-
-  .toc-section h2 {
-    margin-top: 0;
-    border-bottom-color: #0F172A;
-    font-size: 13.5pt;
-  }
-
-  .toc-section ul {
-    margin: 4pt 0;
-    padding-left: 14pt;
-    list-style-type: none;
-  }
-
-  .toc-section > ul {
-    padding-left: 0;
-  }
-
-  .toc-section li {
-    margin: 2.8pt 0;
-    font-size: 8.9pt;
-    line-height: 1.38;
-  }
-
-  .toc-section > ul > li {
-    margin-top: 5pt;
-    font-weight: 700;
-  }
-
-  .toc-section > ul > li > ul > li {
-    font-weight: 600;
-  }
-
-  .toc-section > ul > li > ul > li > ul > li {
-    font-weight: 400;
-    font-size: 8.5pt;
-  }
-
-  .toc-section a {
-    color: #0F172A;
-    text-decoration: none;
-  }
-
-  .toc-section a:hover {
-    color: #0284C7;
-  }
-
-  /* ======================== HIÉRARCHIE DES TITRES ======================== */
-  h1, h2, h3, h4, h5, h6 {
-    break-after: avoid;
-    page-break-after: avoid;
-    color: #0F172A;
-    font-weight: 700;
-  }
-
-  h2 {
-    font-size: 14pt;
-    line-height: 1.24;
-    margin: 18pt 0 8pt 0;
-    padding-bottom: 3.5pt;
-    border-bottom: 1.5pt solid #0284C7;
-    letter-spacing: -0.01em;
-  }
-
-  h3 {
-    font-size: 11.6pt;
-    line-height: 1.28;
-    color: #0369A1;
-    margin: 14pt 0 6pt 0;
-  }
-
-  h4 {
-    font-size: 10.2pt;
-    line-height: 1.3;
-    color: #1E293B;
-    margin: 11pt 0 5pt 0;
-    padding-left: 6.5pt;
-    border-left: 2.6pt solid #0284C7;
-  }
-
-  h5 {
-    font-size: 9.8pt;
-    line-height: 1.34;
-    color: #0F172A;
-    margin: 11pt 0 5pt 0;
-    padding-bottom: 2pt;
-    border-bottom: 0.6pt solid #E2E8F0;
-  }
-
-  h6 {
-    font-size: 9.1pt;
-    line-height: 1.35;
-    color: #334155;
-    margin: 8.5pt 0 3.5pt 0;
-  }
-
-  p {
-    margin: 0 0 6pt 0;
-    orphans: 3;
-    widows: 3;
-    text-align: left;
-  }
-
-  ul, ol {
-    margin: 0 0 7pt 0;
-    padding-left: 16pt;
-  }
-
-  li {
-    margin-bottom: 2.8pt;
-    orphans: 2;
-    widows: 2;
-  }
-
-  li > ul, li > ol {
-    margin-top: 2.5pt;
-    margin-bottom: 2.5pt;
-  }
-
-  hr {
-    border: none;
-    border-top: 0.75pt solid #E2E8F0;
-    margin: 12pt 0;
-  }
-
-  a {
-    color: #0369A1;
-    text-decoration: none;
-  }
-
-  /* ======================== CODE & BLOCS DE CODE ======================== */
-  code {
-    font-family: 'Cascadia Mono', 'JetBrains Mono', Consolas, ui-monospace, monospace;
-    font-size: 8.2pt;
-    background: #F1F5F9;
-    color: #0F172A;
-    padding: 0.8pt 3pt;
-    border-radius: 2.5pt;
-    overflow-wrap: break-word;
-    word-break: normal;
-  }
-
-  pre {
-    background: #F8FAFC;
-    border: 0.75pt solid #CBD5E1;
-    border-left: 2.8pt solid #334155;
-    border-radius: 4pt;
-    padding: 6.5pt 9pt;
-    margin: 6pt 0 9pt 0;
-    font-family: 'Cascadia Mono', 'JetBrains Mono', Consolas, ui-monospace, monospace;
-    font-size: 7.7pt;
-    line-height: 1.4;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  pre.pre-short {
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  pre code {
-    background: transparent;
-    padding: 0;
-    font-size: inherit;
-    border-radius: 0;
-  }
-
-  /* ======================== CALLOUTS (BLOCKQUOTES) ======================== */
-  blockquote {
-    margin: 7pt 0 10pt 0;
-    padding: 6.5pt 10pt;
-    border-radius: 0 5pt 5pt 0;
-    break-inside: avoid;
-    page-break-inside: avoid;
-    font-size: 8.8pt;
-    line-height: 1.45;
-  }
-
-  blockquote p:last-child {
-    margin-bottom: 0;
-  }
-
-  blockquote.callout-info {
-    background: #F0F9FF;
-    border-left: 3pt solid #0284C7;
-    color: #0C4A6E;
-  }
-
-  blockquote.callout-warn {
-    background: #FFFBEB;
-    border-left: 3pt solid #D97706;
-    color: #78350F;
-  }
-
-  /* ======================== TABLEAUX (ZÉRO DÉBORDEMENT) ======================== */
-  table.sad-table {
-    width: 100%;
-    max-width: 100%;
-    border-collapse: collapse;
-    table-layout: auto;
-    margin: 7pt 0 11pt 0;
-    font-size: 8.0pt;
-    line-height: 1.38;
-  }
-
-  table.sad-table.table-dense {
-    font-size: 7.4pt;
-    line-height: 1.34;
-  }
-
-  table.sad-table.table-dense th,
-  table.sad-table.table-dense td {
-    padding: 3.6pt 4.5pt;
-  }
-
-  table.sad-table.table-xdense {
-    font-size: 6.8pt;
-    line-height: 1.28;
-  }
-
-  table.sad-table.table-xdense th,
-  table.sad-table.table-xdense td {
-    padding: 3.2pt 3.8pt;
-  }
-
-  table.sad-table thead {
-    display: table-header-group;
-  }
-
-  table.sad-table tr {
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  table.sad-table th {
-    background: #0F172A;
-    color: #F8FAFC;
-    font-weight: 600;
-    text-align: left;
-    padding: 4.5pt 5.5pt;
-    border: 0.5pt solid #1E293B;
-    vertical-align: bottom;
-    overflow-wrap: break-word;
-    word-break: normal;
-  }
-
-  table.sad-table th .math-inline {
-    color: #F8FAFC;
-  }
-
-  table.sad-table td {
-    padding: 4.2pt 5.5pt;
-    border-bottom: 0.6pt solid #CBD5E1;
-    border-left: 0.4pt solid #E2E8F0;
-    border-right: 0.4pt solid #E2E8F0;
-    vertical-align: top;
-    overflow-wrap: break-word;
-    word-break: normal;
-  }
-
-  table.sad-table tbody tr:nth-child(even) td {
-    background: #F8FAFC;
-  }
-
-  table.sad-table td code,
-  table.sad-table th code {
-    font-size: 0.90em;
-    padding: 0.5pt 2pt;
-    white-space: normal;
-    overflow-wrap: break-word;
-    word-break: normal;
-  }
-
-  table.sad-table th code {
-    background: rgba(255, 255, 255, 0.14);
-    color: #FFFFFF;
-  }
-
-  /* ======================== FIGURES VECTORIELLES SVG ======================== */
-  figure.svg-figure {
-    margin: 9pt 0 13pt 0;
-    padding: 0;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  .svg-frame {
-    background: #090C12;
-    border: 1pt solid #1E293B;
-    border-radius: 7pt;
-    padding: 7pt;
-    overflow: hidden;
-    box-shadow: 0 2pt 8pt rgba(15, 23, 42, 0.12);
-  }
-
-  .svg-frame-compact .svg-frame {
-    max-width: 146mm;
-    margin: 0 auto;
-  }
-
-  .svg-frame-wide .svg-frame {
-    width: 100%;
-  }
-
-  .svg-frame svg {
-    display: block;
-    width: 100%;
-    height: auto;
-    max-height: 135mm;
-  }
-
-  figure.svg-figure figcaption {
-    margin-top: 4.5pt;
-    font-size: 8.1pt;
-    line-height: 1.35;
-    color: #475569;
-    text-align: center;
-  }
-
-  figure.svg-figure figcaption .fig-num {
-    font-weight: 700;
-    color: #0F172A;
-  }
-
-  /* ======================== MATHÉMATIQUES TYPOGRAPHIQUES ======================== */
-  .math-inline {
-    font-family: 'Cambria Math', 'STIX Two Math', Georgia, 'Segoe UI', serif;
-    font-size: 1.02em;
-    color: inherit;
-  }
-
-  .math-nowrap {
-    white-space: nowrap;
-  }
-
-  .math-display {
-    display: block;
-    text-align: center;
-    margin: 7pt 0 9pt 0;
-    padding: 5pt 8pt;
-    background: #F8FAFC;
-    border: 0.5pt solid #E2E8F0;
-    border-radius: 4pt;
-    font-family: 'Cambria Math', 'STIX Two Math', Georgia, serif;
-    font-size: 10pt;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  .math-rm, .math-op {
-    font-style: normal;
-    font-family: 'Segoe UI', system-ui, sans-serif;
-    font-size: 0.93em;
-  }
-
-  .math-tt {
-    font-style: normal;
-    font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 0.88em;
-  }
-
-  .math-rel {
-    margin: 0 0.18em;
-  }
-
-  .math-mod {
-    margin: 0 0.28em;
-  }
-
-  .math-pmod {
-    margin-left: 0.34em;
-  }
-
-  .math-op-sp {
-    margin: 0 0.14em;
-  }
-
-  .math-frac {
-    display: inline-flex;
-    flex-direction: column;
-    align-items: center;
-    vertical-align: middle;
-    margin: 0 0.15em;
-    font-size: 0.86em;
-    line-height: 1.1;
-  }
-
-  .math-frac .math-num {
-    border-bottom: 0.6pt solid currentColor;
-    padding: 0 2pt 1pt;
-  }
-
-  .math-frac .math-den {
-    padding: 1pt 2pt 0;
-  }
-
-  .math-sqrt .math-rad {
-    border-top: 0.6pt solid currentColor;
-    padding-top: 0.5pt;
-  }
-
-  sup, sub {
-    font-size: 0.74em;
-    line-height: 0;
-    position: relative;
-    vertical-align: baseline;
-  }
-
-  sup { top: -0.40em; }
-  sub { bottom: -0.22em; }
-</style>
-</head>
-<body>
-
-  <!-- ======================== PAGE DE GARDE ======================== -->
-  <section class="cover-page">
-    <div>
-      <div class="cover-accent-bar"></div>
-      <div class="cover-kicker">Document d'architecture de solution (SAD) · Version exhaustive</div>
-      <h1 class="cover-title">
-        Architecture détaillée du monorepo<br>
-        <span class="cover-repo">agbruneau/Fibonacci</span>
-      </h1>
-      <p class="cover-subtitle">
-        Quatre laboratoires indépendants autour d'un même problème canonique — le calcul exact de
-        <span class="math-inline math-nowrap"><i>F</i>(<i>n</i>)</span> — convergés sur le format binaire canonique
-        <code>"FIBC"</code> v1 (étendu par <code>"FIBS"</code>/<code>"FIBM"</code> v1) et la notation scientifique
-        <code>O(1)</code>, vérifiés en parité SHA-256 64/64 de 10<sup>6</sup> à 10<sup>11</sup>
-        (<code>100B</code>, <code>tests/</code>, 13 cibles + <code>ultra</code>, 0 CU) et pilotés par le Web Cockpit
-        (<code>cockpit/</code>, Black Dark Blueprint) et l'Atlas interactif hors ligne (11 artefacts).
-      </p>
-
-      <div class="cover-meta-card">
-        <table class="cover-meta-grid">
-          <tr>
-            <td class="meta-label">Cadre méthodologique</td>
-            <td class="meta-val">Chapitre 17 (<em>Solution Architecture Document</em>) — <em>Solutions Architect's Handbook</em> (4e édition)</td>
-          </tr>
-          <tr>
-            <td class="meta-label">Dépôt de référence</td>
-            <td class="meta-val"><code>github.com/agbruneau/Fibonacci</code> (<code>architecture/</code>, <code>AGENTS.md</code>)</td>
-          </tr>
-          <tr>
-            <td class="meta-label">Date de génération</td>
-            <td class="meta-val">${dateStr} · Édition complète (${svgCount} diagrammes vectoriels, 25 ADR inventoriés : 17 + 6 + 1 + 1)</td>
-          </tr>
-          <tr>
-            <td class="meta-label">Licence et droits</td>
-            <td class="meta-val">Apache 2.0 (© 2026 André-Guy Bruneau) · noyau <code>bigfft</code> sous BSD-3-Clause (<code>NOTICE</code>)</td>
-          </tr>
-          <tr>
-            <td class="meta-label">Parité &amp; gouvernance</td>
-            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code>/<code>FIBS</code>/<code>FIBM</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; <code>tests/</code> certifié <code>1M..100B</code> (13 cibles + <code>ultra</code>, 0 CU) ; Web Cockpit &amp; Atlas (11 artefacts) conformes <code>AGENTS.md</code></td>
-          </tr>
-        </table>
-      </div>
-
-      <p class="cover-kpi-title">Les quatre approches architecturales (+ suite <code>tests/</code>, Web Cockpit &amp; Atlas)</p>
-      <div class="cover-kpi-grid">
-        <div class="kpi-card cpu">
-          <span class="kpi-badge">Approche 1</span>
-          <div class="kpi-name">FibCPU/ (FibCalc)</div>
-          <div class="kpi-metric">100B · 1m 59,8 s · 17 ADR</div>
-          <p class="kpi-desc">
-            Clean Architecture Go (23 paquets, 48 arêtes, 139 <code>.go</code>, 960 tests, 7 fuzzers). ADR-0017 hybride
-            Fermat ≤ 192M + NTT 3×64b 5-smooth &gt; 192M (Direct 40,39 Gio / Compact 28,32 Gio), 10B 8,13 s (<code>gc=0</code>), I/O 256 KiB 4× et TUI.
-          </p>
-        </div>
-        <div class="kpi-card poly">
-          <span class="kpi-badge">Approche 2</span>
-          <div class="kpi-name">FibPolyglotte/ (Fib)</div>
-          <div class="kpi-metric">10B · 549 tests · 6 ADR</div>
-          <p class="kpi-desc">
-            Quatre îlots isolés (Go, Rust, TS, Python) convergés 100 % <code>FIBC</code> v1 + <code>--exp</code> (ADR-0006),
-            NTT binaire multi-cœurs jusqu'à 10B (Rust 19,23 s / Go 21,93 s ; Python <code>int</code> ≤ 10M), oracle <code>oracle.fibc</code> (2 001) et 77 gardes <code>PERF-*</code>.
-          </p>
-        </div>
-        <div class="kpi-card gpu">
-          <span class="kpi-badge">Approche 3</span>
-          <div class="kpi-name">FibGPU/ (fibgpu)</div>
-          <div class="kpi-metric">10B en 1,43 s · 0 CU · v2</div>
-          <p class="kpi-desc">
-            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes / 3 feuilles, 10 invariants, 5 cmd, 118 tests), JSONL v2 &lt; 2 Ko
-            (36 primes), Colab durci (<code>3941b4e</code>), live RTX 5080 (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s, A100 <code>cufft</code> 781 ms).
-          </p>
-        </div>
-        <div class="kpi-card hybrid">
-          <span class="kpi-badge">Approche 4</span>
-          <div class="kpi-name">FibCPUGPU/ (fibcpugpu)</div>
-          <div class="kpi-metric">100B en 18,55 s · 0 CU · v3</div>
-          <p class="kpi-desc">
-            Orchestrateur Go 0 dép. (11 paquets / 12 arêtes / 5 feuilles dont <code>internal/fibc</code> <code>FIBC</code>/<code>FIBS</code>/<code>FIBM</code> v1, 12 invariants, 9 cmd, 126 tests),
-            IPC v3 (39 primes), C2–C5 + Piste 2 (0 spill PTX, DAG 19,89 s, <code>stream 0..100B</code>, <code>--spill</code> 20,74 Gio) et J5 Colab (0,19 CU).
-          </p>
-        </div>
-      </div>
-      <div class="kpi-banner">
-        <strong>Couches transverses (0 CU) — Web Cockpit (<code>cockpit/</code>) &amp; Atlas interactif (<code>architecture/atlas/</code>) :</strong>
-        Backend Go 1.26 sur <code>127.0.0.1:8765</code> (21 paquets, 47 REST + 2 SSE = 52 HTTP, 16 événements SSE, 22 <code>ErrorCode</code> / 16 <code>ErrorActionID</code>, 6 invariants AST dont <code>NoHybridFlagOutsideColab</code>, <code>JSONL .bak</code> / <code>SQLite</code> WAL, 183 tests Go),
-        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/13 vues dont 5 Experts avec <code>FibCPUGPU</code>, 21 fichiers <code>views/</code>, 18 composants <code>.tsx</code>, 22 suites / 125 Vitest + 4 specs / 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify · 213 citations + 6 diagnostics Code Analysis · 382 fichiers, 73 modules, 170 arêtes, 243 constats = 11 artefacts HTML incluant <code>analysis-fibcpugpu-go.html</code>, 0 erreur, 0 cycle runtime, rév. <code>f9316d91</code>, confinés par <code>os.Root</code>).
-      </div>
-    </div>
-
-    <div class="cover-footer">
-      <div>
-        <strong>Production reproductible</strong> : généré depuis <code>architecture/SAD-architecture-detaillee.md</code>
-        via <code>architecture/scripts/build-sad-pdf.mjs</code> (Pandoc GFM + SVG vectoriels + Chrome headless).
-      </div>
-      <div style="white-space:nowrap;"><strong>Format A4</strong> · UTF-8</div>
-    </div>
-  </section>
-
-  <!-- ======================== CORPS DU DOCUMENT ======================== -->
-  <main class="sad-body">
-${bodyHtml}
-  </main>
-
-</body>
-</html>`;
-}
-
-/* ============================================================================
- * 7. Impression PDF headless & validation basique du PDF
- * ========================================================================== */
-
-function renderPdfWithBrowser(browserBin, htmlPath, pdfPath) {
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "sad-chrome-profile-"));
-  try {
-    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
-    const fileUrl = pathToFileURL(htmlPath).href;
-    const args = [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-sandbox",
-      "--disable-extensions",
-      "--disable-background-networking",
-      "--no-first-run",
-      "--no-default-browser-check",
-      `--user-data-dir=${userDataDir}`,
-      "--no-pdf-header-footer",
-      `--print-to-pdf=${pdfPath}`,
-      fileUrl
-    ];
-    execFileSync(browserBin, args, {
+function compileTypstPdf(typstBin, tmpWorkDir, mainTypPath, pdfPath) {
+  fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+  execFileSync(
+    typstBin,
+    ["compile", "--root", tmpWorkDir, mainTypPath, pdfPath],
+    {
       stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+      windowsHide: true,
       timeout: 120_000
-    });
-  } finally {
-    fs.rmSync(userDataDir, { recursive: true, force: true });
-  }
+    }
+  );
 }
 
-function inspectPdfBasic(pdfPath) {
+function compileTypstPngs(typstBin, tmpWorkDir, mainTypPath, pngDir) {
+  fs.mkdirSync(pngDir, { recursive: true });
+  for (const entry of fs.readdirSync(pngDir)) {
+    if (/^page-\d+\.png$/i.test(entry)) {
+      fs.unlinkSync(path.join(pngDir, entry));
+    }
+  }
+  const outputPattern = path.join(pngDir, "page-{0p}.png");
+  execFileSync(
+    typstBin,
+    [
+      "compile",
+      "--root",
+      tmpWorkDir,
+      "--format",
+      "png",
+      "--ppi",
+      "150",
+      mainTypPath,
+      outputPattern
+    ],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
+      windowsHide: true,
+      timeout: 180_000
+    }
+  );
+  return fs
+    .readdirSync(pngDir)
+    .filter((f) => /^page-\d+\.png$/i.test(f))
+    .sort();
+}
+
+export function inspectPdfBasic(pdfPath) {
   if (!fs.existsSync(pdfPath)) {
     throw new Error(`Le fichier PDF n'a pas été créé : ${pdfPath}`);
   }
@@ -1715,17 +1029,24 @@ function inspectPdfBasic(pdfPath) {
   if (header !== "%PDF-") {
     throw new Error(`En-tête PDF invalide : "${header}"`);
   }
-  // Compter les objets /Type /Page (hors /Pages) dans le flux PDF
   const rawLatin = buf.toString("latin1");
   const pageMatches = rawLatin.match(/\/Type\s*\/Page\b(?!s)/g);
+  const baseFonts = [
+    ...new Set([...rawLatin.matchAll(/\/BaseFont\s*\/([^\s/[\]<>()]+)/g)].map((m) => m[1]))
+  ];
+  const hasNewComputerModern = baseFonts.some((f) =>
+    /NewCM(?:10|Math|08|Sans|Mono)|NewComputerModern/i.test(f)
+  );
   return {
     bytes: buf.length,
-    pages: pageMatches ? pageMatches.length : 0
+    pages: pageMatches ? pageMatches.length : 0,
+    baseFonts,
+    hasNewComputerModern
   };
 }
 
 /* ============================================================================
- * 8. Orchestration principale
+ * 7. Orchestration principale
  * ========================================================================== */
 
 function main() {
@@ -1733,71 +1054,112 @@ function main() {
   if (!fs.existsSync(opts.input)) {
     throw new Error(`Fichier source introuvable : ${opts.input}`);
   }
+  if (!fs.existsSync(TEMPLATE_PATH)) {
+    throw new Error(`Gabarit Typst introuvable : ${TEMPLATE_PATH}`);
+  }
 
   const pandocBin = findPandoc();
-  const browserBin = findBrowser();
-  const diagramsMap = loadDiagrams(opts.diagrams);
+  const typstBin = findTypst();
+  const diagramsMap = loadDiagramsMap(opts.diagrams);
 
-  const rawMarkdown = fs.readFileSync(opts.input, "utf8").replace(/^\uFEFF/, "");
+  const rawMarkdown = fs
+    .readFileSync(opts.input, "utf8")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n");
 
-  // Étape 1 : SVG + suppression Mermaid
-  const { markdown: mdWithSvgSlots, svgPlaceholders } = replaceSvgAndMermaid(
-    rawMarkdown,
+  // Étape 1 : métadonnées dynamiques + nettoyage en-tête web / TDM manuelle
+  const meta = buildDocumentMetadata(rawMarkdown, opts.input);
+  const cleanedMd = stripWebHeaderAndManualToc(rawMarkdown);
+
+  // Étape 2 : substitution SVG (thème papier clair arXiv) + suppression Mermaid
+  const { markdown: mdWithSvgTokens, figures } = replaceSvgAndMermaid(
+    cleanedMd,
     diagramsMap,
-    opts.allowUnmarkedMermaid || opts.dryRun
+    opts.allowUnmarkedMermaid
   );
 
-  // Étape 2 : LaTeX -> HTML typographique
-  const mdCleanMath = convertMathInMarkdown(mdWithSvgSlots);
+  // Étape 3 : virgules décimales {,} en math, <br> et promotion des titres
+  const preprocessedMd = transformMarkdownStructure(mdWithSvgTokens);
 
-  // Étape 3 : Pandoc GFM -> HTML5
-  const rawHtml = runPandoc(pandocBin, mdCleanMath);
+  // Étape 4 : conversion Markdown GFM -> Typst via Pandoc 3.14
+  const rawTypst = runPandocToTypst(pandocBin, preprocessedMd);
 
-  // Étape 4 : Post-traitement éditorial + réinjection SVG
-  const bodyHtml = postProcessHtml(rawHtml, svgPlaceholders, opts.input);
+  // Étape 5 : post-traitement Typst (figures, booktabs, liens GitHub & ancres)
+  const {
+    typst: typstBody,
+    brokenInternalLinksDisabled,
+    normalizedInternalLinks
+  } = postProcessTypst(rawTypst, figures, opts.input);
 
-  // Étape 5 : Contrôle 0 Mermaid / 0 LaTeX brut
-  assertNoRawArtifacts(bodyHtml);
+  // Étape 6 : contrôle d'intégrité (0 Mermaid, 0 LaTeX brut, N/N SVG)
+  assertNoRawArtifacts(typstBody, figures.length);
 
-  // Étape 6 : Assemblage document complet
-  const fullHtml = buildFullHtmlDocument(bodyHtml, svgPlaceholders.length);
-
-  // Fichiers temporaires hors dépôt (os.tmpdir)
-  const tmpWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), "sad-pdf-build-"));
-  const tmpHtmlPath = path.join(tmpWorkDir, "sad.html");
+  // Étape 7 : assemblage complet + compilation Typst dans os.tmpdir()
+  const fullTypst = assembleMainTypst(meta, typstBody);
+  const tmpWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), "sad-arxiv-typst-"));
+  const tmpTemplatePath = path.join(tmpWorkDir, "arxiv-template.typ");
+  const tmpMainPath = path.join(tmpWorkDir, "main.typ");
   const targetPdfPath = opts.dryRun
     ? path.join(tmpWorkDir, "dry-run.pdf")
     : opts.output;
 
   try {
-    fs.writeFileSync(tmpHtmlPath, fullHtml, "utf8");
-    if (opts.keepHtml) {
-      fs.mkdirSync(path.dirname(opts.keepHtml), { recursive: true });
-      fs.writeFileSync(opts.keepHtml, fullHtml, "utf8");
+    fs.copyFileSync(TEMPLATE_PATH, tmpTemplatePath);
+    for (const fig of figures) {
+      fs.writeFileSync(path.join(tmpWorkDir, fig.fileName), fig.svgLight, "utf8");
+    }
+    fs.writeFileSync(tmpMainPath, fullTypst, "utf8");
+
+    if (opts.keepTyp) {
+      fs.mkdirSync(path.dirname(opts.keepTyp), { recursive: true });
+      fs.writeFileSync(opts.keepTyp, fullTypst, "utf8");
     }
 
-    renderPdfWithBrowser(browserBin, tmpHtmlPath, targetPdfPath);
+    compileTypstPdf(typstBin, tmpWorkDir, tmpMainPath, targetPdfPath);
     const stats = inspectPdfBasic(targetPdfPath);
+
+    let pngFiles = [];
+    if (opts.renderPngDir) {
+      pngFiles = compileTypstPngs(typstBin, tmpWorkDir, tmpMainPath, opts.renderPngDir);
+    }
 
     const modeLabel = opts.dryRun ? "[DRY-RUN]" : "[OK]";
     console.log(
-      `${modeLabel} PDF généré : ${opts.dryRun ? "(temporaire nettoyé)" : targetPdfPath}`
+      `${modeLabel} PDF arXiv généré : ${opts.dryRun ? "(temporaire nettoyé)" : targetPdfPath}`
     );
     console.log(
-      `  Source : ${path.relative(REPO_ROOT, opts.input)} | Pages : ${stats.pages} | ` +
-        `Taille : ${(stats.bytes / 1024).toFixed(1)} Kio | SVG injectés : ${svgPlaceholders.length}`
+      `  Source : ${path.relative(REPO_ROOT, opts.input).replace(/\\/g, "/")} | ` +
+        `Pages : ${stats.pages} | Taille : ${(stats.bytes / 1024).toFixed(1)} Kio | ` +
+        `SVG injectés : ${figures.length} | NewComputerModern : ${stats.hasNewComputerModern ? "oui" : "non"}`
     );
     console.log(
-      `  Outils : Pandoc (${path.basename(pandocBin)}) + ${path.basename(browserBin)}`
+      `  Outils : Pandoc (${path.basename(pandocBin)}) + Typst (${path.basename(typstBin)}) | ` +
+        `Ancres normalisées : ${normalizedInternalLinks} | Ancres désactivées : ${brokenInternalLinksDisabled}`
     );
+    if (pngFiles.length > 0) {
+      console.log(
+        `  PNG 150 PPI : ${pngFiles.length} page(s) exportée(s) dans ${opts.renderPngDir}`
+      );
+    }
   } finally {
     fs.rmSync(tmpWorkDir, { recursive: true, force: true });
   }
 }
 
-try {
-  main();
-} catch (err) {
-  console.error(`[ERREUR] ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+const isEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isEntrypoint) {
+  try {
+    main();
+  } catch (err) {
+    const detail =
+      err && typeof err === "object" && "stderr" in err && err.stderr
+        ? `${err.message}\n${String(err.stderr).trim()}`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    console.error(`[ERREUR] ${detail}`);
+    process.exit(1);
+  }
 }
