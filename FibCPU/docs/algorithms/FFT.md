@@ -1,11 +1,11 @@
 # FFT Multiplication for Large Integers
 
-> **Complexity**: Schönhage–Strassen Fermat-ring FFT [[1]](../REFERENCES.md#ref-1). Since `v5.1.0` (`PERF-13`), `fermat.Mul` and `fermat.Sqr` recurse into a negacyclic FFT above `1,800` words (`getFermatRecursiveFFTThreshold()`) with `k'` growing past `16`, achieving the true **$O(n \log n \log \log n)$** asymptotic bound — see [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
-> **Used by**: `"fft"` at every size; `"fast"` from `n = 633 790` up and `"matrix"` from `n = 841 183` up at the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`, `bench-fft-threshold-2026-12.txt`) — see [FFT Routing](#fft-routing), which is the canonical description of the switch.
+> **Complexity**: hybrid **recursive Schönhage–Strassen Fermat-ring FFT** [[1]](../REFERENCES.md#ref-1) (`<= 192M` words; `fermat.Mul` and `fermat.Sqr` recurse into bump-hosted negacyclic FFT above **`1,152` words** (`getFermatRecursiveFFTThreshold()`, `ADR-0016 D3`) with `k'` growing past `16`, achieving **$O(n \log n \log \log n)$**) + **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, `~F(17.7B)` through `F(100B)`, `ADR-0017`) — see [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
+> **Used by**: `"fft"` at every size; `"fast"` from `n = 633,790` up and `"matrix"` from `n = 841,183` up at the calibrated `DefaultFFTThreshold = 220_000` bits (`PERF-14`), switching from Fermat FFT to 3-prime 64-bit NTT above `192M` words (`~F(17.7B)`, `ADR-0017`) — see [FFT Routing](#fft-routing), which is the canonical description of the 3-regime switch.
 
 ## Introduction
 
-FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). Prior to `v5.1.0`, `internal/bigfft` ran a single FFT level over Karatsuba (`Θ(n^log2 3)`); since `PERF-13`, `fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,152 words (`ADR-0016 D3`, 1,800 words in `v5.1.0`), restoring true O(n log n log log n) scaling ([Complexity Analysis](#complexity-analysis)). In `v5.1.0`, `DefaultFFTThreshold` was tuned from `500_000` to **`220_000` bits** via an idle ABBA sweep (`docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md), `PERF-14`), and `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) is aligned to `220_000` bits on 64-bit targets (`110_000` bits on 32-bit).
+FFT multiplication turns an integer product into a convolution of its pieces, computed by a **Fast Fourier Transform** [[4]](../REFERENCES.md#ref-4): quadratic schoolbook multiplication costs O(n^2), Karatsuba [[3]](../REFERENCES.md#ref-3) O(n^log2 3) ≈ O(n^1.585), and the recursive FFT of Schönhage and Strassen [[1]](../REFERENCES.md#ref-1) O(n log n log log n). Prior to `v5.1.0`, `internal/bigfft` ran a single FFT level over Karatsuba (`Θ(n^log2 3)`); since `PERF-13` and `ADR-0016 D3`, `fermat.Mul`/`Sqr` recurse via bump-hosted negacyclic FFT above **`1,152` words** (lowered from the initial `v5.1.0` setting), restoring true O(n log n log log n) scaling ([Complexity Analysis](#complexity-analysis)). Above **`192M` words** (`~F(17.7B)`, [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md)), `internal/bigfft` transitions cleanly to a **3-prime 64-bit 5-smooth 4-step NTT** so `F(50B)` and `F(100B)` run inside workstation RAM (`40.39 GiB` Direct / `28.32 GiB` Compact). In `v5.1.0`, `DefaultFFTThreshold` was tuned from `500_000` to **`220_000` bits** via an idle ABBA sweep (`docs/audits/bench-fft-threshold-2026-12.txt` in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md), `PERF-14`), and `estimateFFTThresholdForHeuristic` (`internal/config/thresholds.go`) is aligned to `220_000` bits on 64-bit targets (`110_000` bits on 32-bit).
 
 Even at 220,000 bits, that figure is compared against an intermediate operand, not against `F(n)`, and each calculator compares it at a different site — the full mechanism is laid out in [FFT Routing](#fft-routing) below.
 
@@ -79,9 +79,10 @@ propagate carries — takes this concrete form in `internal/bigfft` (`fftSize`,
    a subtract — no multiplication — radix-2 as in [[4]](../REFERENCES.md#ref-4).
 4. **Pointwise products.** K products mod 2^n'+1 (`fermat.Mul`/`Sqr`, `fermat.go`):
    - Under `smallMulThreshold` (30 words): schoolbook `basicMul` / single-pass `basicSqr` (`PERF-04`).
-   - Between 30 and `getFermatRecursiveFFTThreshold()` (`1,800` words by default): `math/big` Karatsuba followed by linear-time `reduceTo`.
-   - **Above `1,800` words (`PERF-13`)**: recursive **negacyclic FFT** (`fermatNegacyclicMulTo`/`SqrTo` via `ntransformWithBump`/`invNTransformWithBump`) when `K' = 2^k' >= 4` divides `n'` (with `negacyclicTargetK` scaling past `k = 16`), or uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`) for arbitrary `n'`, strictly decreasing `subN < n'` until termination.
+   - Between 30 and `getFermatRecursiveFFTThreshold()` (**`1,152` words** by default, `ADR-0016 D3`): `math/big` Karatsuba followed by linear-time `reduceTo`.
+   - **Above `1,152` words (`PERF-13`, `ADR-0016 D3`)**: recursive **negacyclic FFT** (`fermatNegacyclicMulTo`/`SqrTo` via bump-hosted `ntransformWithBump`/`invNTransformWithBump` + `fourierSequential`, `0 allocs/op`) when `K' = 2^k' >= 4` divides `n'` (with `negacyclicTargetK` scaling past `k = 16`), or uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`) for arbitrary `n'`, strictly decreasing `subN < n'` until termination.
 5. **Inverse transform and recombination**, with parallel in-place `divByPow2` normalization (`normalizeInvTransform`, `PERF-04`) and carry propagation back into a `big.Int`.
+6. **Giant-scale NTT handoff (`> 192M` words, `ADR-0017`)**: once product length reaches `NTTThresholdWords()` (`192M` words = `192 << 20`, `~1.50 GiB`, `~F(17.7B)`), the engine switches from Fermat rings to a **3-prime 64-bit 5-smooth 4-step NTT** ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery, $N = r_0 \cdot 2^k$ with $r_0 \in \{1, 3, 5\}$) with parallel 2-pass in-place 192-bit Garner CRT reconstruction.
 
 Squaring transforms one operand instead of two (2 transforms instead of 3). On the
 `"fast"` and `"fft"` calculators under Takahashi's 2-squaring recurrence (`PERF-09`),
@@ -92,74 +93,88 @@ loop), and the final bit `i == 0` performs **3 transforms** (`executeTakahashiFi
 
 ## Implementation in FibCalc
 
-The FFT multiplication is implemented in the `internal/bigfft` package using a **Fermat FFT** operating in the ring Z/(2^n' + 1), where the roots of unity are powers of √2 and multiplying by them becomes shifts and adds (steps 2–3 above). The package is derived from `remyoudompheng/bigfft` [[12]](../REFERENCES.md#ref-12).
+The transform multiplication core is implemented in the `internal/bigfft` package as a **hybrid engine**: a **recursive Fermat FFT** operating in $\mathbb{Z}/(2^{n'} + 1)$ (`<= 192M` words, derived from `remyoudompheng/bigfft` [[12]](../REFERENCES.md#ref-12)) paired with a **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, original Apache-2.0 code, [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md)).
 
-For the implementation itself (public API, Fermat arithmetic, recursive negacyclic FFT, memory management, transform cache, fast decimal/scientific formatting), see [BIGFFT.md](BIGFFT.md).
+For the implementation itself (public API, Fermat arithmetic, recursive negacyclic FFT, 3-prime 64-bit 5-smooth 4-step NTT, memory management, transform cache, $O(1)$ scientific formatting), see [BIGFFT.md](BIGFFT.md).
 
 ## FFT Routing
 
-**This section is the canonical description of FFT routing for this repository.** It answers, in one place: where the switch is taken, on which operand, with which threshold value, where that value comes from, and for which `n` the FFT actually runs. The other pages — [FAST_DOUBLING.md](FAST_DOUBLING.md), [MATRIX.md](MATRIX.md), [BIGFFT.md](BIGFFT.md), [COMPARISON.md](COMPARISON.md), [GMP.md](GMP.md), and outside `docs/algorithms/` the `README.md`, [`../ARCH.md`](../ARCH.md), [`../PERFORMANCE.md`](../PERFORMANCE.md) and [`../CALIBRATION.md`](../CALIBRATION.md) — link here rather than restate the rule, so it drifts in one file or in none.
+**This section is the canonical description of multiplication & FFT/NTT routing for this repository.** It answers, in one place: where each regime switch is taken, on which operand, with which threshold value, where that value comes from, and for which `n` each regime actually runs. The other pages — [FAST_DOUBLING.md](FAST_DOUBLING.md), [MATRIX.md](MATRIX.md), [BIGFFT.md](BIGFFT.md), [COMPARISON.md](COMPARISON.md), [GMP.md](GMP.md), and outside `docs/algorithms/` the `README.md`, [`../ARCH.md`](../ARCH.md), [`../PERFORMANCE.md`](../PERFORMANCE.md) and [`../CALIBRATION.md`](../CALIBRATION.md) — link here rather than restate the rule, so it drifts in one file or in none.
 
-The short version: there is **no single FFT switch**. `FFTThreshold` is compared against different operands at different points of the call graph, is ignored outright on two of the five paths below, and on the default `"fast"` calculator does not choose a multiplication routine at all — it chooses a whole doubling-step implementation.
+The short version: multiplication spans **three regimes** — (1) **`math/big` Karatsuba** (`<= 220,000` bits), (2) **recursive Fermat FFT** (`> 220,000` bits up to `192M` words, with inner negacyclic recursion above `1,152` words), and (3) **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, `~F(17.7B)` through `F(100B)`, in **Direct** or **Compact** Karatsuba `N/2` mode depending on `--memory-limit < 48 GiB`, `ADR-0017`). There is **no single FFT switch**: `FFTThreshold` is compared against different operands at different points of the call graph, is ignored outright on two of the five paths below, and on the default `"fast"` calculator chooses a whole doubling-step implementation.
 
-### Where `FFTThreshold` is read
+### Three-regime summary
+
+| Regime | Activation condition | Engine & key mechanics | Typical Fibonacci range (64-bit) |
+|---|---|---|---|
+| **1. Karatsuba (`math/big`)** | Operand `<= FFTThreshold` (`220,000` bits 64-bit / `110,000` bits 32-bit) | `math/big` schoolbook (`< 40` words) and Karatsuba (`>= 40` words), `Θ(n^1.585)` | `0 <= n < 633,790` (`fast`), `n < 841,183` (`matrix`); prefix `k <= 92/93` in pure `uint64` |
+| **2. Recursive Fermat FFT** | Operand `> FFTThreshold` **and** `targetWords < 192M` words (`defaultNTTThresholdWords`) | Schönhage–Strassen over $\mathbb{Z}/(2^{n'}+1)$ (`internal/bigfft`); recursive negacyclic FFT above **`1,152` words** (`ADR-0016 D3`), `O(n log n log log n)`, `largeWordPools`, `gc = 0` | `633,790 <= n <= ~17.7B` (`1M`, `10M`, `100M`, `1B`, `10B`) |
+| **3. 3-Prime 64-bit 5-Smooth 4-Step NTT (`ADR-0017`)** | `targetWords >= 192M` words (`192 << 20`, `~1.50 GiB`) | 3 primes ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery), $N = r_0 \cdot 2^k$ ($r_0 \in \{1, 3, 5\}$), Bailey 4-step strip-mined L2-fused + 2-pass parallel 192-bit Garner CRT. Clean teardown (`DiscardBumpAllocator`, `PurgeLargeWordPools`, `releaseArenaBeforeGiantFinal`). **Direct** by default (`--memory-limit == 0` or `>= 48 GiB`, `~40.4 GiB` @ 100B) or **Compact** 1-level Karatsuba `N/2` (`0 < --memory-limit < 48 GiB`, `28.32 GiB` @ 100B under `44G`) | `n > ~17.7B` (`50B`, `100B`) |
+
+### Where `FFTThreshold` and `NTTThresholdWords` are read
 
 | Path | Decision site | Predicate | What runs above it | Reads the transform cache? |
 |---|---|---|---|---|
-| `"fast"` (`FastDoublingCalculator`, the default algorithm) | `AdaptiveStrategy.executeTakahashiStep` / `executeTakahashiFinalStep`, `internal/fibonacci/strategy.go` | `opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold` — a **single** operand `a = F(k)` (the fallback 3-product `ExecuteStep`/`ExecuteFinalStep` tests `state.FK1.BitLen()`) | `executeTakahashiStepFFT` (4 transforms) / `executeTakahashiFinalStepFFT` (3 transforms) in `internal/fibonacci/fft.go`: `PolyFromInt` + `TransformWithBump`, **no further threshold test** | **no** |
-| `"fast"`, below that gate | `executeTakahashiStepMultiplications` / `executeTakahashiFinalStepMultiplications` → `smartSquare` / `smartMultiply` | `bx > t` / `bx > t && by > t` | nothing — unreachable on interior steps (`c < a <= t`) | n/a |
-| `"fft"` (`FFTBasedCalculator`) | `FFTOnlyStrategy.executeTakahashiStep` / `executeTakahashiFinalStep`, `strategy.go` | none | `executeTakahashiStepFFT` / `executeTakahashiFinalStepFFT` on every step past the `uint64` prefix; `FFTThreshold` is **not read** on this path | **no** |
-| `"matrix"` (`MatrixCalculator`) | `executeMatrixFFTProducts` / `squareThreeMatrixElementsFFT` (`matrix_ops.go`) and `multiplicationTask` / `squaringTask` (`common.go`) | `bx > t && by > t` (products); `bx > t` (squares) | `localFFTCache` + `TransformCachedWithBump` (bulk ops, `PERF-10`) or `bigfft.MulTo` / `bigfft.SqrTo` | **yes** — local intra-op sharing + global `TransformCache` (`internal/calibration/microbench.go` also reaches global cache) |
-| `-tags gmp` (`GMPCalculator`) | — | — | libgmp picks its own algorithm; the `Options` thresholds are ignored ([GMP.md](GMP.md)) | n/a |
+| `"fast"` (`FastDoublingCalculator`, default algorithm) | `AdaptiveStrategy.executeTakahashiStep` / `executeTakahashiFinalStep` (`strategy.go`), then `executeTakahashiStepFFT` / `executeTakahashiFinalStepFFT` (`fft.go`) | 1) `opts.FFTThreshold > 0 && state.FK.BitLen() > opts.FFTThreshold` (`a = F(k)`). 2) Inside FFT step: `targetWords >= bigfft.NTTThresholdWords()` (`192M` words) | `<= 192M` words: Fermat FFT (`4` transforms interior, `3` final, no `1800`-word re-check). `> 192M` words: `executeTakahashiStepNTT` (`SqrNTTTo`) / `executeTakahashiFinalStepNTT` (`MulNTTFinalTo` Direct or Compact when `0 < MemoryLimitBytes < 48 GiB`) | **no** |
+| `"fast"`, below `FFTThreshold` | `executeTakahashiStepMultiplications` / `executeTakahashiFinalStepMultiplications` → `smartSquare` / `smartMultiply` | `bx > t` / `bx > t && by > t` | nothing — unreachable on interior steps (`c < a <= t`), and `subFFTOpts.FFTThreshold = 0` on final step (`ANOM-07`) | n/a |
+| `"fft"` (`FFTBasedCalculator`) | `FFTOnlyStrategy.executeTakahashiStep` / `executeTakahashiFinalStep` (`strategy.go`) | `FFTThreshold` **ignored**; NTT gate `targetWords >= 192M` words still applies inside `executeTakahashi*StepFFT` | Fermat FFT (`<= 192M` words) → 3-prime 64-bit NTT (`> 192M` words) on every step past the `uint64` prefix | **no** |
+| `"matrix"` (`MatrixCalculator`) | `squareFibPowerMatrix` (`2` sqrs via `knownFibDet`) / `squareSymmetricMatrix` (`3` sqrs) / `multiplyMatrixFibSymmetric` (`3` prods via `isFibSymMatrix`) / `multiplyMatrixStrassen` (`matrix_ops.go`) | `bx > t` (squares) / `bx > t && by > t` (products) **and** `len(x.Bits()) > bigfft.FFTThresholdWords()` (`1800` words) | `squareTwoMatrixElementsFFT` / `squareThreeMatrixElementsFFT` / `executeMatrixFFTProducts` (`localFFTCache` + `TransformCachedWithBump`), or `bigfft.MulTo` / `bigfft.SqrTo` (which also route to NTT past `192M` words via `nttShouldActivate`) | **yes** — local intra-op sharing + global `TransformCache` (`internal/calibration/microbench.go` also reaches global cache) |
+| `-tags gmp` (`GMPCalculator`) | — | — | libgmp picks its own algorithm; `FFTThreshold` and `StrassenThreshold` are ignored (`ParallelThreshold` controls `executeParallel2` on `a²`/`c²`; see [GMP.md](GMP.md)) | n/a |
 
 Two consequences follow immediately, and both contradict the "2-tier multiplication" story the name `smartMultiply` suggests:
 
-1. **Tier 1 of `smartSquare` is dead code on `"fast"` interior steps.** Reaching `executeTakahashiStepMultiplications` means `state.FK.BitLen() <= t`, and `c = F(k-1) <= F(k) = a`, so both operands are at or below `t` (`smartMultiply` on `2*a + c` at the final odd bit can exceed `t` by at most 2 bits only in the rare boundary where `a` sits within 2 bits of `t`). See [FAST_DOUBLING.md § Where this actually fires — and where it cannot](FAST_DOUBLING.md#where-this-actually-fires--and-where-it-cannot).
+1. **Tier 1 of `smartSquare` is dead code on `"fast"` interior steps.** Reaching `executeTakahashiStepMultiplications` means `state.FK.BitLen() <= t`, and `c = F(k-1) <= F(k) = a`, so both operands are at or below `t`; on the final step `executeTakahashiFinalStep` explicitly clears `subFFTOpts.FFTThreshold = 0` (`ANOM-07`) so odd-`n` operands `2a±c` stay cleanly on `math/big`. See [FAST_DOUBLING.md § Where this actually fires — and where it cannot](FAST_DOUBLING.md#where-this-actually-fires--and-where-it-cannot).
 2. **The FFT step on `"fast"` never consults the transform cache.** `executeTakahashiStepFFT` transforms through `TransformWithBump`, while the global cache is read only by `TransformCachedWithBump` / `bigfft.Mul`/`MulTo`/`Sqr`/`SqrTo` (`internal/fibonacci/options.go:configureFFTCache`). Tuning `FFTCacheMaxEntries` on a `"fast"` run changes nothing. See [BIGFFT.md § FFT Transform Caching](BIGFFT.md#fft-transform-caching).
 
 ### Routing diagram
 
 ```mermaid
 flowchart TD
-    Opts["opts.FFTThreshold = t<br/>normalizeOptions rewrites 0 to 220 000"]
+    Opts["opts.FFTThreshold = t (0 → 220 000 bits)<br/>opts.MemoryLimitBytes, NTTThresholdWords = 192M words"]
 
     subgraph FAST["algo fast — FastDoublingCalculator"]
-        FA["AdaptiveStrategy.executeTakahashiStep<br/>strategy.go"] --> FG{"FK.BitLen() &gt; t ?"}
-        FG -- yes --> FFFT["executeTakahashiStepFFT / FinalStepFFT<br/>fft.go (4 / 3 transforms)<br/>no threshold re-check, no transform cache"]
-        FG -- no --> FSTD["executeTakahashiStepMultiplications<br/>smartSquare / smartMultiply"]
-        FSTD --> FT2["Tier 2: math/big Karatsuba"]
+        FA["AdaptiveStrategy.executeTakahashiStep / Final<br/>strategy.go"] --> FG{"FK.BitLen() &gt; t ?"}
+        FG -- no --> FSTD["executeTakahashiStepMultiplications<br/>Regime 1: math/big Karatsuba"]
+        FG -- yes --> FFFT["executeTakahashiStepFFT / FinalStepFFT<br/>fft.go (no word-gate re-check, no cache)"]
     end
 
     subgraph FFTC["algo fft — FFTBasedCalculator"]
-        XA["FFTOnlyStrategy.executeTakahashiStep<br/>strategy.go"] --> XFFT["executeTakahashiStepFFT / FinalStepFFT<br/>unconditional, t ignored"]
+        XA["FFTOnlyStrategy.executeTakahashiStep / Final<br/>strategy.go (t ignored)"] --> FFFT
     end
+
+    FFFT --> NTTGATE{"targetWords &gt;= 192M words<br/>(~F(17.7B), ADR-0017)?"}
+    NTTGATE -- "no (<= 192M words)" --> FERMAT["Regime 2: Fermat FFT (Z/(2^k+1))<br/>recursive negacyclic above 1,152 words<br/>largeWordPools, gc=0 (1M..10B)"]
+    NTTGATE -- "yes (> 192M words)" --> TEARDOWN["Clean teardown: DiscardBumpAllocator<br/>+ PurgeLargeWordPools + releaseArenaBeforeGiantFinal"]
+    TEARDOWN --> COMPACT{"Final step &amp; 0 &lt; MemoryLimitBytes &lt; 48 GiB?"}
+    COMPACT -- "no (Direct)" --> NTTD["Regime 3a: NTT 3x64b 5-smooth Direct<br/>SqrNTTTo / MulNTTFinalTo(compact=false)<br/>~40.4 GiB @ 100B"]
+    COMPACT -- "yes (Compact)" --> NTTC["Regime 3b: NTT 3x64b 5-smooth Compact<br/>1-level Karatsuba N/2, compact=true<br/>28.32 GiB @ 100B (-memory-limit 44G)"]
 
     subgraph MAT["algo matrix — MatrixCalculator"]
         MA["ExecuteMatrixLoop, iteration i<br/>matrix_framework.go<br/>p = Q^(2^i), res = Q^(e mod 2^i), e = n-1"]
-        MA --> MSQ["squareSymmetricMatrix (3 sqrs on Q^k)<br/>matrix_ops.go"]
-        MA --> MMU["multiplyMatrices (6 Strassen on Q^r)<br/>matrix_ops.go"]
-        MSQ --> MGS{"first gate to open:<br/>a = F(2^i+1), bx &gt; t ?"}
-        MMU --> MGM{"first gate to open:<br/>P2 = res.a x p.a, both &gt; t ?"}
+        MA --> MSQ["squareSymmetricMatrix<br/>knownFibDet: 2 sqrs on Q^(2^i)<br/>3 sqrs (a-d=b) / 4 general"]
+        MA --> MMU["multiplyMatrices<br/>isFibSymMatrix: 3 prods<br/>Strassen-Winograd (6/7) / classic (8)"]
+        MSQ --> MGS{"operands &gt; t ?"}
+        MMU --> MGM{"both operands &gt; t ?"}
         MGS -- yes --> MT1["Tier 1: localFFTCache + TransformCachedWithBump / bigfft"]
         MGM -- yes --> MT1
-        MGS -- no --> MT2["Tier 2: math/big Karatsuba"]
+        MGS -- no --> MT2["Regime 1: math/big Karatsuba"]
         MGM -- no --> MT2
     end
 
     Opts --> FA
     Opts --> MA
-    MT1 --> IG{"second gate, inside bigfft:<br/>both operands &gt; 1800 words<br/>= 115 200 bits (64-bit) / 57 600 (32-bit)"}
-    IG -- yes --> CORE["fftmulTo / localFFTCache — reads TransformCache"]
+    MT1 --> IG{"second gate, inside bigfft:<br/>operands &gt; defaultFFTThresholdWords<br/>(1800 words = 115,200b / 57,600b)"}
+    IG -- yes --> CORE["Fermat FFT + TransformCache<br/>(or NTT if wordLen &gt;= 192M words)"]
     IG -- no --> MB["math/big fallback"]
 ```
 
-The `-tags gmp` calculator has no box in this diagram because it has no branch: libgmp selects its own multiplication algorithm and the `Options` thresholds are never read ([GMP.md](GMP.md)).
+The `-tags gmp` calculator has no box in this diagram because libgmp selects its own multiplication algorithm and `FFTThreshold` / `NTTThresholdWords` are never read ([GMP.md](GMP.md)).
 
 ### The two gates are in series, not the same gate
 
-`fibonacci.Options.FFTThreshold` counts **bits**; `bigfft`'s own `fftThreshold` counts **words** and defaults to `defaultFFTThresholdWords = 1800` (`internal/bigfft/fft.go`), i.e. 115,200 bits on a 64-bit host (57,600 bits on 32-bit). Passing the first gate does not exempt an operand from the second: `bigfft.MulTo` re-tests `xwords > t && ywords > t` and silently falls back to `math/big` below it.
+`fibonacci.Options.FFTThreshold` counts **bits**; `bigfft`'s own `fftThreshold` counts **words** and defaults to `defaultFFTThresholdWords = 1800` (`internal/bigfft/fft.go`), i.e. 115,200 bits on a 64-bit host (57,600 bits on 32-bit). Passing the first gate does not exempt an operand from the second: `bigfft.MulTo` re-tests `xwords > t && ywords > t` and silently falls back to `math/big` below it. Note that this outer word gate is **separate** from `defaultFermatRecursiveFFTThreshold = 1152` (`internal/bigfft/fermat.go`, `ADR-0016 D3`), which controls inner recursive negacyclic FFT inside Fermat pointwise products, and from `defaultNTTThresholdWords = 192 << 20` (`internal/bigfft/ntt_3p64.go`, `ADR-0017`), which gates the 3-prime 64-bit NTT.
 
-In practice the second gate never bites on the `"matrix"` path for the calibrated heuristic values (`220,000` bits on 64-bit, `110,000` bits on 32-bit — both nearly 2× the `1,800`-word floor); an explicit `--fft-threshold` below 115,200 bits on 64-bit would open the bit gate while the word gate stays shut. It also matters for `"fft"`: `FFTOnlyStrategy.Multiply`/`Square` route through `bigfft.MulTo`/`SqrTo` and therefore honour the word gate, while `FFTOnlyStrategy.executeTakahashiStep` calls `executeTakahashiStepFFT`, which bypasses it entirely.
+In practice the outer word gate never bites on the `"matrix"` path for the calibrated heuristic values (`220,000` bits on 64-bit, `110,000` bits on 32-bit — both nearly 2× the `defaultFFTThresholdWords` floor); an explicit `--fft-threshold` below 115,200 bits on 64-bit would open the bit gate while the word gate stays shut. It also matters for `"fft"`: `FFTOnlyStrategy.Multiply`/`Square` route through `bigfft.MulTo`/`SqrTo` and therefore honour the outer word gate, while `FFTOnlyStrategy.executeTakahashiStep` calls `executeTakahashiStepFFT`, which bypasses it entirely.
 
 ### Which values of n reach the FFT
 
@@ -277,7 +292,7 @@ changes how many products fire, not whether any does.
 | **220 000** (64-bit default & heuristic, `PERF-14`) | 316 895 | 19 | **841 183** | `P2`, iteration 19 | 1 048 577 |
 | 500 000 (historical pre-`v5.1.0` default) | 720 212 | 20 | 1 768 788 | `P2`, iteration 20 | 2 097 153 |
 
-Note: since `PERF-10`, `multiplyMatrixStrassen` skips `P1 = S2 * S6` whenever `S2 == 0` (all Fibonacci `Q^r`), `squareSymmetricMatrix` uses 3 squarings (`b*(a+d) = a^2 - d^2`) when `a - d == b`, and bulk FFT operations share forward transforms locally via `localFFTCache` + `TransformCachedWithBump`. At `220,000` bits, `MatrixExp/1M` drops **−14.93 %** and `MatrixExp/10M` drops **−18.42 %** compared to `500,000` bits (`docs/audits/bench-fft-threshold-2026-12.txt`, Git history — see [`INDEX.md`](../audits/INDEX.md)).
+Note: since `PERF-10` and `ADR-0016`, `multiplyMatrices` uses the 3-product Fibonacci symmetric shortcut (`isFibSymMatrix` → `multiplyMatrixFibSymmetric`), `squareSymmetricMatrix` uses 2 squarings (`knownFibDet` → `squareFibPowerMatrix` / `squareTwoMatrixElementsFFT`) for `Q^(2^i)` powers and 3 squarings (`a - d == b`) for general Fibonacci symmetric matrices, `multiplyMatrixStrassen` skips `P1 = S2 * S6` whenever `S2 == 0`, and bulk FFT operations share forward transforms locally via `localFFTCache` + `TransformCachedWithBump`. At `220,000` bits, `MatrixExp/1M` drops **−14.93 %** and `MatrixExp/10M` drops **−18.42 %** compared to `500,000` bits (`docs/audits/bench-fft-threshold-2026-12.txt`, Git history — see [`INDEX.md`](../audits/INDEX.md)).
 
 #### Reading these numbers under `-algo all`
 
@@ -343,15 +358,13 @@ The FFT algorithm tends to **saturate CPU resources** as it performs many parall
 
 ### Implemented Solution
 
-Both `shouldParallelizeMultiplicationCached` (`internal/fibonacci/fastdoubling.go`) and `shouldParallelizeMatrix` (`internal/fibonacci/matrix_framework.go`, `PERF-10`) disable external parallelism when FFT is active, re-enabling it only above `ParallelFFTThreshold = 5,000,000` bits:
+Both `shouldParallelizeMultiplicationCached` (`internal/fibonacci/fastdoubling.go`) and `shouldParallelizeMatrix` (`internal/fibonacci/matrix_framework.go`) disable external parallelism when FFT is active, re-enabling it **only inside the empirically calibrated window `(ParallelFFTThreshold = 1,000,000, ParallelFFTMaxBits = 4,000,000]` bits** (`ADR-0016 D3`): operands in `(1M, 4M]` bits fit in L3 and gain 5–14% by overlapping two transforms, whereas above `4M` bits (`F(100M)..F(10B)`) a single transform's dynamic-depth internal parallelism (`max(3, ceil(log2(GOMAXPROCS)))` + `parallelSteal`) saturates all cores and outer parallelism would duplicate multi-GiB bump and `PolValues` buffers:
 
 ```go
 // shouldParallelizeMultiplicationCached, internal/fibonacci/fastdoubling.go
 // maxBitLen = max(fkBitLen, fk1BitLen)
 if opts.FFTThreshold > 0 && maxBitLen > opts.FFTThreshold {
-    // FFT will be used: parallelism is re-enabled only for
-    // extremely large numbers (> ParallelFFTThreshold = 5M bits).
-    return maxBitLen > ParallelFFTThreshold
+    return maxBitLen > ParallelFFTThreshold && maxBitLen <= ParallelFFTMaxBits
 }
 ```
 
@@ -395,12 +408,13 @@ This calculator is used to isolate the FFT path for benchmarking, regression tes
 | Algorithm | Bound for an n-bit product | Present in this project? |
 |---|---|---|
 | Schoolbook | Θ(n^2) | yes — `basicMul`/`basicSqr` in `bigfft/fermat.go` under 30 words; `math/big` under 40 words [[13]](../REFERENCES.md#ref-13) |
-| Karatsuba [[3]](../REFERENCES.md#ref-3) | Θ(n^log2 3) ≈ n^1.585 | yes — `math/big.Int.Mul`, Tier 2 of `smartMultiply`, and Fermat residues from 30 to `1,800` words |
+| Karatsuba [[3]](../REFERENCES.md#ref-3) | Θ(n^log2 3) ≈ n^1.585 | yes — `math/big.Int.Mul`, Tier 2 of `smartMultiply`, and Fermat residues from 30 to **`1,152` words** |
 | Toom-Cook 3 | Θ(n^log3 5) ≈ n^1.465 | **no** — `math/big` stops at Karatsuba [[13]](../REFERENCES.md#ref-13) |
-| **Schönhage–Strassen, recursive** [[1]](../REFERENCES.md#ref-1) | **$O(n \log n \log \log n)$** | **yes (since `v5.1.0`, `PERF-13`)** — `fermat.Mul`/`Sqr` recurse via negacyclic FFT above `1,800` words with `k'` unbounded past `16` |
-| Harvey–van der Hoeven [[2]](../REFERENCES.md#ref-2) | O(n log n) | **no** — nor in GMP 6.3.0 [[11]](../REFERENCES.md#ref-11) |
+| **Schönhage–Strassen, recursive** [[1]](../REFERENCES.md#ref-1) | **$O(n \log n \log \log n)$** | **yes (`PERF-13`, `ADR-0016 D3`)** — `fermat.Mul`/`Sqr` recurse via bump-hosted negacyclic FFT above **`1,152` words** with `k'` unbounded past `16` (`<= 192M` words) |
+| **3-Prime 64-bit 5-Smooth 4-Step NTT** (`ADR-0017`) | **$O(n \log n)$ practical word ops** (bounded up to $N \le 5 \cdot 2^{32}$) | **yes (`ADR-0017`)** — activates above **`192M` words** (`~F(17.7B)`), carrying `F(50B)` and `F(100B)` in Direct (`~40.4 GiB`) or Compact Karatsuba `N/2` (`28.32 GiB`) mode |
+| Harvey–van der Hoeven [[2]](../REFERENCES.md#ref-2) | O(n log n) asymptotic | **no** — nor in GMP 6.3.0 [[11]](../REFERENCES.md#ref-11) |
 
-Prior to `v5.1.0`, `fermat.Mul` sent every pointwise product back to `math/big` Karatsuba and `fftSize` capped `k` at `16`, leaving asymptotic complexity at `Θ(n^log2 3)` past `n ≈ 9.06·10^8`. In `v5.1.0` (`PERF-13`), `fermat.Mul` / `fermat.Sqr` (`internal/bigfft/fermat.go`) check `n >= getFermatRecursiveFFTThreshold()` (default `max(getFFTThreshold(), 1800)` = **1,800 words**):
+Prior to `v5.1.0`, `fermat.Mul` sent every pointwise product back to `math/big` Karatsuba and `fftSize` capped `k` at `16`, leaving asymptotic complexity at `Θ(n^log2 3)` past `n ≈ 9.06·10^8`. Since `PERF-13` and `ADR-0016 D3`, `fermat.Mul` / `fermat.Sqr` (`internal/bigfft/fermat.go`) check `n >= getFermatRecursiveFFTThreshold()` (`defaultFermatRecursiveFFTThreshold` = **`1,152` words**, independent of `fftThreshold`):
 
 - **Direct negacyclic recursion (`fermatNegacyclicMulTo` / `fermatNegacyclicSqrTo`)**: `selectNegacyclicFFTParams(n)` selects `K' = 2^k' >= 4` dividing `n` near `negacyclicTargetK(n)` (scaling smoothly past `k = 16` above 600 MiB bits), rounds `subN*_W >= 2*m'*_W + k' + 1` to a multiple of `max(K', _W)` so `θ` is an exact primitive `(2K')`-th root of unity, enforces strict `subN < n` termination, and executes bump-backed `ntransformWithBump` / `invNTransformWithBump` with zero bump fallbacks and non-blocking `getSemaphore()` parallelism.
 - **Arbitrary-`n` fallback (`fermatCyclicMulTo` / `fermatCyclicSqrTo`)**: when no suitable power-of-two `K'` divides `n`, runs an uncached cyclic FFT followed by `reduceTo` (never polluting `TransformCache` with ephemeral inner residues).
@@ -462,7 +476,7 @@ go test -bench=. -benchmem ./internal/bigfft/
 
 ## Cross-References
 
-- [BIGFFT.md](BIGFFT.md) -- Implementation internals: public API, Fermat arithmetic, recursive negacyclic FFT, memory management, transform caching, fast decimal/scientific formatting
+- [BIGFFT.md](BIGFFT.md) -- Implementation internals: public API, Fermat arithmetic, recursive negacyclic FFT, 3-prime 64-bit 5-smooth 4-step NTT, memory management, transform caching, $O(1)$ scientific formatting
 - [FAST_DOUBLING.md](FAST_DOUBLING.md) -- The `"fast"` path: Takahashi 2-squaring and FFT step gating
 - [MATRIX.md](MATRIX.md) -- The one production path where the 2-tier `smartMultiply` really is 2-tier, plus local FFT sharing
 - [COMPARISON.md](COMPARISON.md) -- Algorithm comparison and benchmarks

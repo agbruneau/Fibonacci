@@ -29,7 +29,7 @@ The default build produces a statically linked binary for the current platform. 
 
 ### GMP
 
-The GMP build tag enables the GNU Multiple Precision Arithmetic Library backend, an external reference for the pure-Go calculators. It is not faster on the one host measured: tied with `fast` at F(1M), while `fast` is 23 % faster in wall time at F(10M) ([algorithms/GMP.md § Performance](algorithms/GMP.md#performance)).
+The GMP build tag enables the GNU Multiple Precision Arithmetic Library backend, an external reference for the pure-Go calculators. On the 24-thread reference host, multi-core pure-Go `fast` (`8.13 s` Win / `8.78 s` WSL2 at `F(10B)`) runs > 4× faster than `wsl-gmp` (`36.80 s` at `10B`, parallelizing at most two squares via `executeParallel2`) ([algorithms/GMP.md § Performance](algorithms/GMP.md#performance)).
 
 - **Source file**: `internal/fibonacci/calculator_gmp.go`
 - **Build tag**: `gmp`
@@ -109,9 +109,11 @@ The `internal/bigfft` package uses `go:linkname` to access `math/big` internal v
 
 | File | Responsibility |
 |------|---------------|
-| `internal/bigfft/arith_decl.go` | `go:linkname` declarations to `math/big` internals (all platforms, `//go:build !purego`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` |
+| `internal/bigfft/arith_decl.go` | `go:linkname` + `//go:noescape` declarations to `math/big` internals (all platforms, `//go:build !purego`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` |
 | `internal/bigfft/arith_purego.go` | the same six functions in pure Go with `math/bits`, `//go:build purego` — the fallback if a Go release renames or removes one of those internals ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
 | `internal/bigfft/arith.go` | Exported wrappers `AddVV` / `SubVV` / `AddMulVVW`, portable — no build tags |
+| `internal/bigfft/ntt_words_64.go` / `ntt_words_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters for the 3-prime 64-bit NTT engine (`ADR-0017 D2`) — see [PORTABILITY.md § 2.5](PORTABILITY.md#25-internalbigfftntt_words_64go--ntt_words_32go) |
+| `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 binary limb encoder/decoder (`256 KiB` 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
 
 The exported wrappers are **not** the hot path: they exist as test oracles for
 `arith_test.go`, and each carries a `len(z) == 0` guard. Production code in
@@ -302,7 +304,8 @@ there is `scripts/check.ps1`.
 
 | Target | Description |
 |--------|-------------|
-| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`) |
+| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`: 23 packages [21 prod], 139 prod / 143 test files) |
+| `fuzz-smoke` | Run bounded smoke mutation fuzzing across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
 | `bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (regression baseline; fixed flags, benchstat-comparable) |
 | `bench-versioned` | Record a benchmark snapshot with Go version and Git revision to `build/bench/` |
 | `version` | Display version info |
@@ -458,8 +461,8 @@ that were left to the tool (`internal/calibration/calibration.go`). Deleting the
 profile is no longer necessary to make an explicit threshold stick.
 
 When no valid profile loads, `ApplyAdaptiveThresholds` fills in just the thresholds
-still left at `0`: hardware-adaptive estimation, then the static defaults
-(parallelism=4,096, FFT=500,000, Strassen=3,072).
+still left at `0`: hardware-adaptive estimation (`16,384`/`32,768`, `220,000`/`110,000`, `1,024`/`2,048`), then the static defaults in `internal/fibonacci/constants.go`
+(parallelism=16,384, FFT=220,000, Strassen=1,024).
 
 `-1` means **disabled** for `FIBCALC_THRESHOLD` / `FIBCALC_FFT_THRESHOLD` and their
 flags (audit H-02) — it is the value calibration stores on hosts where sequential
@@ -487,7 +490,7 @@ for a measurement, so the measurement is what gets stored and applied.
 | `FIBCALC_TUI` | Launch interactive TUI dashboard | `false` |
 | `FIBCALC_TUI_THEME` | TUI palette; `high-contrast` for the accessible variant, empty for the dark default | (dark) |
 | `FIBCALC_MACHINE_OUTPUT` | Emit machine-readable output (same as `--machine`) | `false` |
-| `FIBCALC_MEMORY_LIMIT` | Memory budget ceiling; pre-flight estimator aborts if exceeded. Suffix is a **single letter** `K`/`M`/`G`/`T` (case-insensitive), e.g. `4G`, `512M`, `1T` — `4GB` is rejected | (unbounded) |
+| `FIBCALC_MEMORY_LIMIT` | Memory budget ceiling; pre-flight piecewise estimator (`15.81 GiB` @ 10B, `26.10 GiB` @ 50B, `38.22 GiB` @ 100B) aborts if exceeded, and `0 < limit < 48 GiB` selects automatic Compact NTT mode (`ADR-0017`). Suffix is a **single letter** `K`/`M`/`G`/`T` (case-insensitive), e.g. `4G`, `44G`, `512M`, `1T` — `4GB` is rejected | (unbounded) |
 | `FIBCALC_GC_CONTROL` | GC control during calculation: `auto`, `aggressive`, `disabled` | `auto` |
 | `FIBCALC_LOG_LEVEL` | Diagnostic log verbosity on stderr: `off`, `error`, `warn`, `info`, `debug` (flag `--log-level`) | `off` |
 | `NO_COLOR` | Disable ANSI color output (standard; no `FIBCALC_` prefix) | (unset) |

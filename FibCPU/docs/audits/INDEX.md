@@ -35,7 +35,7 @@ Un identifiant n'est admis que si son préfixe figure dans le tableau ci-dessous
 | `P0-`, `P1-`, `P2-`, `P3-` | Audit remediation (mai 2026), lots de priorité 0 à 3 | `CHANGELOG.md`, section « Audit remediation (May 2026) » |
 | `EVAL-` | Évaluation académique 2026-09-15 (grille universitaire C1–C10), tâches du plan d'exécution | [ADR-0013](../adr/0013-evaluation-2026-09-decisions.md), `CHANGELOG.md` et historique Git |
 | `PERF-`, `ANOM-`, `REV-` | Audits de performance 2026-12 (`v5.1.0` : `ANOM-01`–`14`, `REQ-PERF-01`–`12`, `PERF-00`–`15`) et mise à l'échelle `F(10B)` 2026-12-08 (`112` constats : `PERF-{BIGFFT,FIB,APP}-*`, `ANOM-{BIGFFT,FIB,APP}-*`, `REV-01`–`14`) | [ADR-0015](../adr/0015-perf-audit-2026-12-decisions.md), [ADR-0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md), `CHANGELOG.md` et historique Git |
-| `ADR-00NN` | Décision d'architecture | [`docs/adr/`](../adr/) |
+| `ADR-00NN` | Décisions d'architecture (`0001`–`0017`, incluant la campagne Piste C `2026-12-15` `F(50B)`/`F(100B)` moteur hybride Fermat + NTT 3×64 bits `5-smooth` dans [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md)) | [`docs/adr/`](../adr/) |
 
 Une décision notée `D1`…`D8` sans autre contexte appartient à l'ADR cité dans la
 même phrase.

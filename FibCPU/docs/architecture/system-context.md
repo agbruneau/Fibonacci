@@ -8,16 +8,16 @@ C4Context
 
     Person(user, "User", "Developer or researcher computing Fibonacci numbers")
 
-    System(fibcalc, "FibCalc", "High-performance Fibonacci calculator with CLI and TUI modes")
+    System(fibcalc, "FibCalc", "High-performance pure-Go Fibonacci calculator (CLI -format none|bin|sci, -list/-range, and TUI modes)")
 
-    System_Ext(gmp, "GMP Library", "GNU Multiple Precision Arithmetic (optional, build tag)")
-    System_Ext(os, "Operating System", "CPU/memory metrics, signal handling")
-    System_Ext(fs, "File System", "Calibration profile persistence (~/.fibcalc_calibration.json)")
+    System_Ext(gmp, "GMP Library", "GNU Multiple Precision Arithmetic (optional, -tags gmp)")
+    System_Ext(os, "Operating System", "CPU/memory metrics (runtime/metrics, gopsutil), signal handling")
+    System_Ext(fs, "File System", "Calibration profiles (~/.fibcalc_calibration.json), atomic FIBC v1 / sci outputs (-o), pprof profiles")
 
     Rel(user, fibcalc, "Runs CLI commands / interacts with TUI")
-    Rel(fibcalc, gmp, "Uses for GMP-accelerated fast doubling (optional)")
+    Rel(fibcalc, gmp, "Uses for GMP-accelerated Takahashi fast doubling (optional)")
     Rel(fibcalc, os, "Reads CPU/memory stats, handles signals")
-    Rel(fibcalc, fs, "Reads/writes calibration profiles")
+    Rel(fibcalc, fs, "Reads/writes calibration profiles and atomic FIBC v1 / sci / pprof files")
 ```
 
 ---

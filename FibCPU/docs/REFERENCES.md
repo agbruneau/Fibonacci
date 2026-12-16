@@ -16,8 +16,8 @@ re-checked against a copy of the text, and say so.
 *Computing* 7(3–4), 1971, pp. 281–292. DOI [10.1007/BF02242355](https://doi.org/10.1007/BF02242355)
 (→ link.springer.com).
 The Fermat-ring FFT multiplication that `internal/bigfft` is built on, and the
-O(n log n log log n) bound — a bound for the *recursive* algorithm, which this repository
-does not implement ([FFT.md § Complexity Analysis](algorithms/FFT.md#complexity-analysis)).
+$O(n \log n \log \log n)$ bound — achieved here since `PERF-13` / `ADR-0016 D3` via recursive
+bump-hosted negacyclic FFT above `1,152` words ([FFT.md § Complexity Analysis](algorithms/FFT.md#complexity-analysis)).
 
 <a id="ref-2"></a>**[2]** D. Harvey and J. van der Hoeven, "Integer multiplication in time O(n log n)",
 *Annals of Mathematics* 193(2), 2021, pp. 563–617. DOI
@@ -54,11 +54,11 @@ Seven multiplications with 15 additions/subtractions — the variant in
 <a id="ref-7"></a>**[7]** D. Takahashi, "A fast algorithm for computing large Fibonacci numbers",
 *Information Processing Letters* 75(6), 2000, pp. 243–246. DOI
 [10.1016/S0020-0190(00)00112-5](https://doi.org/10.1016/S0020-0190(00)00112-5) (→ linkinghub.elsevier.com).
-Doubling through F(k) and the Lucas number L(k) with **two squarings per bit** and one
+Doubling through $F(k)$ and $F(k-1)$ with **two squarings per interior bit** and one
 final product; under the paper's FFT cost model (a square ≈ 2/3 of a product, three
-transforms against two) the total is at most (7/6)·M(γn), γ = log2 φ ≈ 0.69424. The
-comparison with this repository's loop is in
-[FAST_DOUBLING.md § Complexity Analysis](algorithms/FAST_DOUBLING.md#complexity-analysis).
+transforms against two) the total is at most $(7/6)\cdot M(\gamma n)$, $\gamma = \log_2 \varphi \approx 0.69424$.
+Implemented as the primary doubling loop across `"fast"`, `"fft"`, and `"gmp"` since `PERF-09`
+([FAST_DOUBLING.md § Complexity Analysis](algorithms/FAST_DOUBLING.md#complexity-analysis)).
 
 <a id="ref-8"></a>**[8]** D. E. Knuth, *The Art of Computer Programming*, Vol. 1: *Fundamental Algorithms*,
 3rd ed., Addison-Wesley, Reading, MA, 1997. ISBN 0-201-89683-4 (edition and ISBN checked on
@@ -95,12 +95,12 @@ Schonhage-Strassen method for multiplying integers" (its README), BSD-3-Clause.
 (the `go` directive of this module's `go.mod`),
 <https://github.com/golang/go/blob/go1.26.1/src/math/big/natmul.go>. Schoolbook
 multiplication below `karatsubaThreshold = 40` words, Karatsuba [3] above; no Toom–Cook and
-no FFT. Both the `math/big` tier and the pointwise products of `internal/bigfft` end here.
+no FFT. Used below `FFTThreshold` (`220,000` bits) and for Fermat pointwise products between 30 and `1,152` words.
 
 <a id="ref-14"></a>**[14]** Project Nayuki, "Fast Fibonacci algorithms",
 <https://www.nayuki.io/page/fast-fibonacci-algorithms> (page dated 2023-01-22). States the
-doubling pair F(2k) = F(k)·[2F(k+1) − F(k)], F(2k+1) = F(k+1)² + F(k)² in the form this
-repository uses.
+classical 3-product doubling pair $F(2k) = F(k)\cdot[2F(k+1) - F(k)]$, $F(2k+1) = F(k+1)^2 + F(k)^2$
+retained as the fallback loop for custom `DoublingStepExecutor` implementations.
 
 ## Software engineering
 

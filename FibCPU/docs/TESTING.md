@@ -7,13 +7,13 @@ combines unit tests, golden file validation, fuzz targets replayed as seed
 regression tests on every gate plus scheduled/manual mutation fuzzing (see
 [Fuzz Testing](#fuzz-testing)), property-based
 testing, panic-contract testing, an architecture-layering gate, benchmark
-testing, and end-to-end testing. The test suite spans **140 test files** across the
-**23 packages** (`21` production; `37,228` test LOC, `943` tests, `54` benchmarks, `6` fuzz targets — recount with `git ls-files '*_test.go' | wc -l` rather
-than trusting a dated figure) and covered **93.1 % (WSL2) / 93.3 % (Windows) of statements**
-at the `5b93e9a` reading (prior readings: 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
+testing, and end-to-end testing. The test suite spans **143 test files** across the
+**23 packages** (`21` production; `38,176` test LOC, **`960` tests**, **`54` benchmarks**, **`7` fuzz targets** including `FuzzNTTMulSqr`, `4` `gopter` properties, `26` goldens `N <= 200,000` — recount with `git ls-files '*_test.go' | wc -l` rather
+than trusting a dated figure) and covered **93.4 % (Windows) / 93.3 % (WSL2) of statements**
+post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (prior readings: 93.1 % WSL2 / 93.3 % Win at `5b93e9a`, 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
 floor is enforced — by `make coverage-check`, `scripts/check.ps1` and the CI
 `gate` job; `make coverage` renders `coverage.html` and asserts nothing. The
-6-point margin between the reading and the floor is unenforced slack, not a
+3+ point margin between the reading and the floor is unenforced slack, not a
 guarantee; see [Coverage](#coverage) for the command that re-dates the figure.
 
 All tests follow standard Go conventions: table-driven subtests, `t.Parallel()` for independent cases, and the `-race` flag run locally (requires CGO).
@@ -109,7 +109,7 @@ Golden file testing validates all calculators against precomputed Fibonacci valu
 
 | File | Purpose |
 |------|---------|
-| `internal/fibonacci/testdata/fibonacci_golden.json` | Canonical golden data (N and result pairs) |
+| `internal/fibonacci/testdata/fibonacci_golden.json` | Canonical golden data (**26** N and result pairs, `N <= 200,000`) |
 | `cmd/generate-golden/main.go` | Generator tool for rebuilding golden data |
 | `internal/fibonacci/fibonacci_golden_test.go` | Validates all 3 calculators against golden data |
 | `internal/cli/goldens_test.go` | Golden tests for CLI output formatting |
@@ -134,7 +134,7 @@ The CLI package has separate golden tests (`goldens_test.go`) that validate exac
 
 ## Fuzz Testing
 
-Six fuzz targets use Go's built-in fuzzing framework (`testing.F`) — reduced from seven when `FuzzFastDoublingMod` was removed alongside `modular.go` / `--last-digits` during the 100% binary `"FIBC"` v1 convergence. Read the
+Seven (**7**) fuzz targets use Go's built-in fuzzing framework (`testing.F`) — `FuzzFastDoublingMod` was retired alongside `modular.go` / `--last-digits` during the 100% binary `"FIBC"` v1 convergence, and **`FuzzNTTMulSqr`** was added in [ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) to cross-validate the 3-prime 64-bit 5-smooth 4-step NTT engine (`SqrNTTTo` and `MulNTTFinalTo` Direct & Compact) against `math/big`. Read the
 next paragraph before reading the table: what these targets buy the project
 today is **not** what "fuzz testing" usually means.
 
@@ -145,7 +145,7 @@ today is **not** what "fuzz testing" usually means.
 >    subtests. That has always been true, and it is the bulk of what these
 >    targets buy day to day.
 > 2. **Mutation fuzzing now runs on a schedule.** `make fuzz-smoke` fuzzes all
->    six targets for 30 s each locally, and `.github/workflows/ci.yml` runs
+>    seven targets for 30 s each locally, and `.github/workflows/ci.yml` runs
 >    them for 120 s each every Monday and on demand, uploading any crasher as an
 >    artifact. Before that date nothing ever mutated an input: `grep -rn "fuzz"
 >    scripts/ Makefile` returned nothing, and the cumulative fuzzing time this
@@ -175,9 +175,10 @@ slash, the inputs the fuzzing engine keeps after deduplication (see
 | `FuzzProgressMonotonicity` | `internal/fibonacci` | Ensures progress is monotonically increasing | n 10 to 20,000 | 4 / 4 |
 | `FuzzMul` | `internal/bigfft` | Cross-validates `bigfft.Mul` against `math/big.Int.Mul`. Seeds straddle the crossover: one pair just below it, one pair one word above (`Mul` dispatches to `mulFFT` only when **both** operands exceed `defaultFFTThresholdWords`), one well inside the FFT regime, and one asymmetric pair that must still agree through the non-FFT branch. | operand size up to 32 000 bytes (= 4 000 words) | 8 |
 | `FuzzSqr` | `internal/bigfft` | Cross-validates `bigfft.Sqr` against `math/big` squaring, with seeds on both sides of the FFT threshold | operand size up to 32 000 bytes | 7 |
+| `FuzzNTTMulSqr` | `internal/bigfft` | Cross-validates `SqrNTTTo` and `MulNTTFinalTo` (Direct & Compact 1-level Karatsuba `N/2`) against `math/big` (`ntt_3p64_test.go`, `ADR-0017`) | 5-smooth lengths across `r0 in {1, 3, 5}` | in-code seeds |
 
 Fibonacci targets live in `internal/fibonacci/fibonacci_fuzz_test.go`;
-`bigfft` targets in `internal/bigfft/fft_fuzz_test.go`.
+`bigfft` targets live in `internal/bigfft/fft_fuzz_test.go` (`FuzzMul`, `FuzzSqr`) and `internal/bigfft/ntt_3p64_test.go` (`FuzzNTTMulSqr`).
 
 ### Seed corpus: two sources, no duplicates
 
@@ -186,8 +187,7 @@ persistent files under `<pkg>/testdata/fuzz/<TargetName>/`. `go test` replays
 both. Until 2026-09-23, 12 of the 15 persistent files repeated a value already
 passed to `f.Add` in the same target; those duplicates were removed (EVAL-14),
 and the former `FuzzFastDoublingMod` seeds were retired alongside `modular.go`.
-`internal/bigfft` has no `testdata/fuzz/` directory — `FuzzMul` and
-`FuzzSqr` run their in-code seeds.
+`internal/bigfft` has no `testdata/fuzz/` directory — `FuzzMul`, `FuzzSqr`, and `FuzzNTTMulSqr` run their in-code seeds.
 
 ### Running Fuzz Tests
 
@@ -340,8 +340,10 @@ a benchstat-comparable run against `docs/audits/bench-baseline.txt`, reuse the
 baseline's own flags and write elsewhere:
 
 ```bash
-go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' \
-    -benchmem -run='^$' -count=5 -benchtime=1x ./internal/fibonacci/ > new.txt
+go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' \
+    -benchmem -run='^$' -count=1 -benchtime=1x ./internal/fibonacci/ > /dev/null
+go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)/(100K|1M|10M)$' \
+    -benchmem -run='^$' -count=8 -benchtime=3x ./internal/fibonacci/ > new.txt
 benchstat docs/audits/bench-baseline.txt new.txt
 ```
 
@@ -404,11 +406,11 @@ Two numbers live here and they are not interchangeable.
 | | Value | Status |
 |---|---|---|
 | **Enforced floor** | 90.0 % of statements, module total | Asserted by `make coverage-check`, which delegates to `scripts/check.sh --coverage-only` (`COVERAGE_FLOOR=90.0`), by `scripts/check.ps1` and by the CI `gate` job on Ubuntu. Raised from 80 % on 2026-09-23 (EVAL-12): the Ubuntu CI run of 2026-09-21 measured 94.0 %, and 90 % keeps a 4-point margin under the lowest platform. Below it, the gate fails. |
-| **Last measured** | **93.1 % (WSL2) / 93.3 % (Windows)** of statements, module total | Dated reading at `5b93e9a` (`2026-12-08`, `go1.27.4`; the module now spans **23 packages** after adding `internal/fibc`). Prior readings: 94.3 % on 2026-11-07 (`642e7ae`, `go1.27.3 windows/amd64`), 96.0 % on 2026-10-11 (`0590ab8`, `go1.27.0`). Nothing enforces the slack above 90 % before the gate reacts. |
+| **Last measured** | **93.4 % (Windows) / 93.3 % (WSL2)** of statements, module total | Dated reading post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`2026-12-15`, **23 packages / 48 edges**, `143` test files / `38,176` test LOC). Prior readings: 93.1 % WSL2 / 93.3 % Win at `5b93e9a` (`2026-12-08`), 94.3 % on 2026-11-07 (`642e7ae`), 96.0 % on 2026-10-11 (`0590ab8`). Nothing enforces the slack above 90 % before the gate reacts. |
 
-Read the 94.3 % against [Coverage blind spots](#coverage-blind-spots-a5-08)
-below: it counts no e2e subprocess path and no GMP backend, so it is 94.3 % of
-what the instrumentation can see, not of the shipped code.
+Read the 93.4 % / 93.3 % figures against [Coverage blind spots](#coverage-blind-spots-a5-08)
+below: they count no e2e subprocess path and no GMP backend, so they measure
+what the instrumentation can see, not all shipped code.
 
 That reading came from the same two commands `check.sh --coverage-only` runs
 internally, so reproducing it needs neither `make` nor bash — a plain Go
@@ -514,7 +516,7 @@ fast path and are still expected to be green before pushing:
 
 Run the appropriate `scripts/check.*` (or the underlying `make` targets) locally before committing so issues are caught before the remote CI gate runs.
 
-**Pre-commit guardrails replay fuzz seeds without `-fuzz`.** The six fuzz
+**Pre-commit guardrails replay fuzz seeds without `-fuzz`.** The seven fuzz
 targets enter the standard `go test` runs as replayed seed inputs
 described in [Fuzz Testing](#fuzz-testing); bounded mutation fuzzing runs via
 `make fuzz-smoke` locally and in the weekly CI `fuzz` job.
@@ -529,10 +531,10 @@ The table lists key test files per package; it is **not exhaustive** (`internal/
 
 | Package | Key Test Files | Testing Approach |
 |---------|---------------|-----------------|
-| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `list_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Strassen correctness, streaming lists/ranges, Fast Doubling state pooling, state/arena/bump cache guardians (8 tests, commits fa13bfd + 7999c39), calculator registry, strategy selection. The `TestMain` that pinned the zerolog level was removed with zerolog itself (audit OBS-01): logging is injected through `fibonacci.Options.Logger` and defaults to a discarding handler, so `-bench` output stays benchstat-parseable without a package-wide hook |
-| `internal/fibc` | `format_test.go` | Canonical `"FIBC"` v1 binary codec, header validation, streaming 64 KiB writer, multi-frame round-trip |
-| `internal/fibonacci/memory` | `arena_test.go`, `arena_fallback_test.go`, `budget_test.go`, `gc_control_test.go` | Bump arena allocation, heap-fallback pre-sizing, memory-budget pre-flight estimation, GC controller |
-| `internal/bigfft` | `fft_precision_test.go`, `fft_parallel_test.go`, `pool_test.go`, `fermat_test.go`, `bump_test.go`, `fft_cache_test.go` | Unit, precision, parallel correctness, pool recycling, Fermat arithmetic, bump allocator, FFT cache |
+| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `list_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `ntt_integration_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Strassen & `knownFibDet`/`isFibSymMatrix` correctness, streaming lists/ranges, NTT Direct/Compact & `TestCompactModeReachableAt100B` integration (`ADR-0017`), Fast Doubling state pooling, state/arena/bump cache guardians, calculator registry, strategy selection |
+| `internal/fibc` | `fibc_test.go` | Canonical `"FIBC"` v1 binary codec, header validation, `256 KiB` 4×-unrolled `StreamWriter` (`0 unsafe`), 32/64-bit limbs, multi-frame round-trip |
+| `internal/fibonacci/memory` | `arena_test.go`, `arena_fallback_test.go`, `budget_test.go`, `gc_control_test.go` | `~2.66×` bump arena allocation, heap-fallback pre-sizing, piecewise memory-budget pre-flight estimation (`nttBudgetKneeBytes`), monotone GC controller |
+| `internal/bigfft` | `fft_precision_test.go`, `fft_parallel_test.go`, `fermat_recursive_test.go`, `fft_cache_test.go`, `fft_cache_shape_test.go`, `ntt_primes_test.go`, `ntt_3p64_test.go`, `scientific_test.go`, `pool_test.go`, `fermat_test.go`, `bump_test.go` | Unit, precision, parallel correctness, recursive negacyclic Fermat (`> 1,152` words), 3-prime 64-bit 5-smooth 4-step NTT + `FuzzNTTMulSqr` (`ADR-0017`), $O(1)$ scientific formatter, pool recycling (`largeWordPools`, `PurgeLargeWordPools`), bump allocator (`DiscardBumpAllocator`), domain-separated FFT cache (`REV-14`) |
 | `internal/cli` | `output_test.go`, `ui_test.go`, `goldens_test.go`, `presenter_test.go` | Unit, golden output, result presentation |
 | `internal/tui` | `model_test.go`, `bridge_test.go`, `header_test.go`, `chart_test.go`, `metrics_test.go`, `sparkline_test.go`, `footer_test.go`, `logs_test.go`, `keymap_test.go`, `cli_flags_test.go` | Unit, sub-model testing, message handling |
 | `internal/orchestration` | `orchestrator_test.go`, `orchestration_spy_test.go`, `calculator_selection_test.go` | Integration, spy-based config propagation, calculator selection |

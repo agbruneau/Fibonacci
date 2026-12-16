@@ -5,11 +5,11 @@ Precedence order of the configuration sources and construction of `fibonacci.Opt
 ```mermaid
 flowchart LR
     subgraph Sources["Configuration Sources — UNIFORM precedence, the 3 thresholds included since audit M-03 (2026-09)"]
-        S1[1. CLI Flags<br/>--threshold, --fft-threshold,<br/>--strassen-threshold<br/>+ every other flag: highest priority]
-        S2[2. Environment Variables<br/>FIBCALC_* prefix — read only when the<br/>matching flag is absent from argv.<br/>Marks the threshold explicit, same as a flag]
-        S3[3. Cached Calibration Profile<br/>~/.fibcalc_calibration.json — fills ONLY the<br/>thresholds whose *Explicit marker is false<br/>calibration.go:applyProfileThresholds]
-        S4[4. Adaptive Hardware Estimation<br/>CPU cores, architecture — fills zeros only]
-        S5[5. Static Defaults<br/>constants.go]
+        S1["1. CLI Flags<br/>--threshold, --fft-threshold, --strassen-threshold,<br/>-format none|bin|sci, -precision, -list, -range, --memory-limit<br/>+ every other flag: highest priority"]
+        S2["2. Environment Variables<br/>FIBCALC_* prefix — read only when the<br/>matching flag is absent from argv.<br/>Marks the threshold explicit, same as a flag"]
+        S3["3. Cached Calibration Profile (v5)<br/>~/.fibcalc_calibration.json — fills ONLY the<br/>thresholds whose *Explicit marker is false<br/>calibration.go:applyProfileThresholds"]
+        S4["4. Adaptive Hardware Estimation<br/>CPU cores, word size (16384/32768, 220K/110K, 1024/2048)<br/>fills zeros only"]
+        S5["5. Static Defaults<br/>constants.go (16384 / 220000 / 1024)"]
     end
 
     subgraph Parse["Flag & Env Parsing"]
@@ -35,20 +35,20 @@ flowchart LR
         C3 -->|Yes| C4["AutoCalibrate (calibration.go): fresh cached profile wins,<br/>else FastStrategy -> MicroBenchmark.RunQuick (microbench.go),<br/>escalating to CompleteStrategy (strategy_complete.go -> runner.go)<br/>when confidence is low — overwrites cfg, then falls through"]
     end
 
-    subgraph Adaptive["Adaptive Threshold Estimation (each reads HardwareHeuristic.SIMD)"]
-        C8 --> D1[EstimateOptimalParallelThreshold<br/>CPU core count, then SIMD class]
-        C8 --> D2[EstimateOptimalFFTThreshold<br/>word size, then SIMD class]
-        C8 --> D3[EstimateOptimalStrassenThreshold<br/>CPU core count, then SIMD class]
+    subgraph Adaptive["Adaptive Threshold Estimation (internal/config/thresholds.go)"]
+        C8 --> D1["EstimateOptimalParallelThreshold<br/>CPU count: 0 (1 CPU), 16384 (<=16), 32768 (>16)"]
+        C8 --> D2["EstimateOptimalFFTThreshold<br/>word size: 220000 (64-bit) / 110000 (32-bit)"]
+        C8 --> D3["EstimateOptimalStrassenThreshold<br/>CPU count: 1024 (>=4 CPUs) / 2048 (<4 CPUs)"]
     end
 
     subgraph Options["Options Construction"]
-        C7 --> E1[fibonacci.Options]
+        C7 --> E1["fibonacci.Options<br/>(incl. MemoryLimitBytes -> NTT Compact if 0 < limit < 48 GiB)"]
         D1 --> E1
         D2 --> E1
         D3 --> E1
         E1 --> E2[normalizeOptions]
         E2 --> E3{Any zero values?}
-        E3 -->|Yes| E4[Fill from constants.go<br/>ParallelThreshold=4096<br/>FFTThreshold=500K<br/>StrassenThreshold=3072]
+        E3 -->|Yes| E4["Fill from constants.go<br/>ParallelThreshold=16384<br/>FFTThreshold=220000<br/>StrassenThreshold=1024"]
         E3 -->|No| E5[Options ready]
         E4 --> E5
     end

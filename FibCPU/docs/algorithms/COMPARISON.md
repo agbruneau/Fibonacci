@@ -2,17 +2,18 @@
 
 ## Overview
 
-This document compares the three Fibonacci calculation algorithms implemented in FibCalc.
+This document compares the Fibonacci calculation algorithms implemented in FibCalc (`FibCPU`): the three built-in pure-Go calculators (`"fast"`, `"matrix"`, `"fft"`) and the optional `-tags gmp` calculator (`"gmp"`).
 
 ## Available Algorithms
 
-| Algorithm | Registry Name | Name() Output |
-|-----------|--------------|---------------|
-| Fast Doubling | `"fast"` | "Fast Doubling" |
-| Matrix Exponentiation | `"matrix"` | "Matrix Exponentiation" |
-| FFT-Based | `"fft"` | "FFT-Based Doubling" |
+| Algorithm | Registry Name | `Name()` Output | Recurrence & Multiplication Engine |
+|-----------|---------------|-----------------|------------------------------------|
+| Fast Doubling | `"fast"` | `"Fast Doubling"` | Takahashi 2-squaring (`takahashiCombine` parallel 2-pass) + 1 final multiply; `math/big` Karatsuba (`<= 220k` bits) → recursive Fermat FFT (`<= 192M` words) → 3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words, Direct/Compact) |
+| Matrix Exponentiation | `"matrix"` | `"Matrix Exponentiation"` | Binary exponentiation of $Q^{n-1}$: 2-squaring `knownFibDet` on $Q^{2^i}$, 3-product `isFibSymMatrix`, Strassen-Winograd (`6`/`7` prods) fallback + `localFFTCache` + global `TransformCache` |
+| FFT-Based | `"fft"` | `"FFT-Based Doubling"` | Same Takahashi 2-squaring loop and `stateCache` as `"fast"`, forcing FFT (`<= 192M` words) / NTT (`> 192M` words) on every big-int step past the `uint64` prefix |
+| GMP (`-tags gmp`) | `"gmp"` | `"GMP (Fast Doubling)"` | Same Takahashi 2-squaring loop (parallel squares via `executeParallel2`, pointer rotation) over GNU MP `mpz` (`ncw/gmp`) — see [`GMP.md`](GMP.md) |
 
-An optional GMP-based calculator (`"gmp"`) is compiled in with `-tags=gmp`, and every factory `NewDefaultFactory()` builds then offers it: `fibcalc -algo gmp` works and `-algo all` compares four calculators (since 2026-09-23, EVAL-23; before that the tag registered it into a private factory nothing read) — see [`GMP.md`](GMP.md).
+When built with `-tags gmp`, every factory `NewDefaultFactory()` builds registers `"gmp"` alongside the three pure-Go calculators, so `fibcalc -algo gmp` works and `-algo all` compares four calculators.
 
 > **Note**: The former base-10 modular path (`--last-digits` / `FastDoublingMod` in `modular.go`) was removed during the 100% binary `"FIBC"` v1 convergence; streaming list and range modes (`-list`, `-range`) now handle multi-term workloads in $O(B)$ RAM without base-10 conversion.
 
@@ -20,330 +21,186 @@ An optional GMP-based calculator (`"gmp"`) is compiled in with `-tags=gmp`, and 
 
 ### Complexity
 
-All algorithms have the same asymptotic complexity:
+All calculators have the same asymptotic bit complexity:
 
 ```
 Θ(M(n))
 ```
 
-where M(n) is the cost of multiplying two n-bit numbers. The familiar O(log n · M(n)) — O(log n)
-steps times one multiplication each — is an upper bound, not the order: the operands double
-from one step to the next, so for any M with M(x)/x non-decreasing the per-step costs form a
-geometric series dominated by the last step
-([FAST_DOUBLING.md § Total Complexity](FAST_DOUBLING.md#total-complexity),
-[MATRIX.md § Total Complexity](MATRIX.md#total-complexity)).
+where $M(n)$ is the cost of multiplying two $n$-bit numbers. The familiar $O(\log n \cdot M(n))$ — $O(\log n)$ steps times one multiplication each — is only an upper bound: the operands double at every step, so for any $M$ with $M(x)/x$ non-decreasing the per-step costs form a geometric series dominated by the final two steps ([FAST_DOUBLING.md § Total Complexity](FAST_DOUBLING.md#total-complexity), [MATRIX.md § Total Complexity](MATRIX.md#total-complexity)).
 
-With the multiplication routines in this repository — `math/big` Karatsuba
-[[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13), and `internal/bigfft`, a
-one-level Schönhage–Strassen FFT over the same Karatsuba [[1]](../REFERENCES.md#ref-1),
-[[12]](../REFERENCES.md#ref-12) — M(n) = Θ(n^log2 3), so every pure-Go calculator is
-Θ(n^log2 3) ≈ Θ(n^1.585) in the index n. Neither the O(n log n log log n) of recursive
-Schönhage–Strassen [[1]](../REFERENCES.md#ref-1) nor the O(n log n) of Harvey–van der Hoeven
-[[2]](../REFERENCES.md#ref-2) applies to them
-([FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). Under `-tags gmp` the products
-are GMP's [[11]](../REFERENCES.md#ref-11). Numbers in brackets refer to
-[`docs/REFERENCES.md`](../REFERENCES.md).
+With FibCalc's hybrid multiplication stack (`internal/bigfft`, `PERF-13`, [ADR-0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3, [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md)):
+
+- **Below `220,000` bits** (`110,000` bits on 32-bit): `math/big` schoolbook (`< 40` words) and Karatsuba (`>= 40` words, $\Theta(n^{\log_2 3}) \approx n^{1.585}$) [[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13).
+- **Recursive Fermat FFT (`> 220,000` bits up to `192M` words)**: Schönhage–Strassen over $\mathbb{Z}/(2^{n'}+1)$ [[1]](../REFERENCES.md#ref-1), [[12]](../REFERENCES.md#ref-12); above **`1,152` words** (`defaultFermatRecursiveFFTThreshold`, `ADR-0016 D3`), `fermat.Mul`/`Sqr` recurse into bump-hosted negacyclic FFT (`fourierSequential`, `0 allocs/op`) with `k'` unbounded past `16`, achieving true **$O(n \log n \log \log n)$** asymptotic bit complexity ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis)).
+- **3-Prime 64-bit 5-Smooth 4-Step NTT (`> 192M` words, `~F(17.7B)` through `F(100B)`)**: three 64-bit RNS primes ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery) with $N = r_0 \cdot 2^k$ ($r_0 \in \{1, 3, 5\}$), strip-mined L2-fused 4-step Bailey transforms, and parallel 2-pass 192-bit Garner CRT, keeping peak RAM within `40.4 GiB` (Direct) or `28.32 GiB` (Compact Karatsuba `N/2`) at `F(100B)`.
+- **Harvey–van der Hoeven** $O(n \log n)$ [[2]](../REFERENCES.md#ref-2) is not implemented (nor in GMP 6.3.0 [[11]](../REFERENCES.md#ref-11)). Under `-tags gmp`, products use libgmp's own multiplication stack [[11]](../REFERENCES.md#ref-11). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
 
 ### Detailed Operation Count
 
-The unit differs by row — a loop iteration for Fast Doubling, a single matrix
-operation for the three Matrix Exp. rows; the note under the table spells out
-which is which.
+The unit differs by row — one interior loop iteration for Takahashi Fast Doubling (`fast`, `fft`, `gmp`), and one single matrix operation for the Matrix Exp. rows:
 
-| Algorithm | BigInt Mults | BigInt Adds | BigInt Subs | BigInt Shifts | Total Ops |
-|-----------|--------------|-------------|-------------|---------------|-----------|
-| **Fast Doubling** | **3** | 1 | 1 | 1 | **6** |
-| Matrix Exp. (Classic) | 8 | 4 | 0 | 0 | 12 |
-| Matrix Exp. (Symmetric) | 4 | 3 | 0 | 0 | 7 |
-| Matrix Exp. (Strassen-Winograd) | 7 | 7 | 8 | 0 | 22 |
+| Algorithm / Operation | BigInt Mults / Squares | Linear Work / Notes |
+|-----------------------|------------------------|---------------------|
+| **Fast Doubling — Takahashi interior bit** (`fast`, `fft`, `gmp`) | **2 squarings** ($a^2, c^2$; 4 FFT transforms) | Single-pass / 2-pass parallel `takahashiCombine` (`>= 65,536` words, `ADR-0017`) |
+| **Fast Doubling — Takahashi final bit (`i == 0`)** | **1 multiply** (3 FFT transforms, both even & odd `n`) | `a*(a+2c)` (even) or `(2a-c)*(2a+c) + 2(-1)^k` (odd), written directly to detached heap result |
+| Matrix Exp. — `Q^(2^i)` Square (`knownFibDet`, `ADR-0016`) | **2 squarings** ($b^2, d^2$) | `dest.a = 4b² - d² + 2s`, `dest.d = b² + d²`, `dest.b = dest.a - dest.d` |
+| Matrix Exp. — Fibonacci Symmetric Multiply (`isFibSymMatrix`, `ADR-0016`) | **3 products** ($a_1 a_2, b_1 b_2, d_1 d_2$) | `C11 = p1+p2`, `C22 = p2+p3`, `C12 = C21 = C11-C22` |
+| Matrix Exp. — General Symmetric Square (`a-d == b` / arbitrary) | 3 squarings / 4 (3 sqrs + 1 mul) | Fallback when `knownFibDet == 0` |
+| Matrix Exp. — Strassen-Winograd (`> StrassenThreshold = 1,024`) | 6 (`Q^r`, `P1=0`) / 7 (arbitrary) | 15 additions/subtractions; fallback for non-Fibonacci matrices |
+| Matrix Exp. — Classic 2×2 (`<= StrassenThreshold`) | 8 | 4 additions; fallback for small non-Fibonacci matrices |
 
-> **Note**: Fast Doubling's row is a per-loop-iteration count
-> (`ExecuteDoublingLoop`: `T3.Lsh`, `T3.Sub`, `T1.Add`, plus the three
-> multiplications inside `ExecuteStep`), and excludes the one extra `Add` that a
-> set exponent bit triggers. The three Matrix Exp. rows count **one matrix
-> operation**, not one loop iteration: each iteration of `ExecuteMatrixLoop`
-> performs one symmetric squaring (the row with 4 mults) and, when the exponent
-> bit is set, one full multiplication (Classic or Strassen-Winograd) as well.
-
-> **Note**: The implemented Strassen-Winograd variant (`internal/fibonacci/matrix_ops.go`) keeps 7 multiplications and uses 15 additions/subtractions total (7 adds + 8 subs) — fewer than the textbook Strassen (18 add/sub). It still trades more add/sub for fewer multiplications, so it pays off once one entry-sized product costs more than the extra additions — between 512 and 1024 bits on the one host measured, well below the 3072-bit default ([CALIBRATION.md § Where the Defaults Come From](../CALIBRATION.md#where-the-defaults-come-from)).
-
-> **Note**: The three multiplications in the current implementation are `FK×FK1`, `FK²`, and `FK1²` (using the reformulated `F(2k) = 2·FK·FK1 - FK²` identity).
+> **Note**: On the final matrix bit (`i == numBits - 1`), squaring is skipped and `multiplyFinalMatrixEntry` computes only the returned top-left entry $F(n) = \text{res.a} \cdot p.a + \text{res.b} \cdot p.c$ in **2 multiplications**. On the first set exponent bit, `res, p = p, res` swaps in $O(1)$ with 0 multiplications.
 
 ### Asymptotic Constants Analysis
 
-Let T(n) be the time to compute F(n), with k multiplications per step on operands that halve
-going backwards from about γn/2 bits (γ = log2 φ ≈ 0.694):
+Let $T(n)$ be the time to compute $F(n)$, with operands halving going backwards from $\approx \gamma n / 2$ bits ($\gamma = \log_2 \varphi \approx 0.69424$):
 
-```
-T(n) ≈ k · Σ_j M(γn / 2^j)  ≤  k · M(γn)            (M(x)/x non-decreasing)
-     = k · M(γn/2) / (1 − 2^-α)                      (M(x) = c·x^α; α = log2 3 gives k/2 · M(γn))
-```
+1. **Fast Doubling (`"fast"`, `"fft"`, `"gmp"` — Takahashi 2-squaring, `PERF-09`, `ADR-0015 D2`)**:
+   - Leading bits (`k <= 92` / final `n <= 93`) run in pure `uint64` registers (`advanceUint64Prefix`).
+   - Every interior bit performs **2 squarings** ($a^2, c^2$, i.e. 4 FFT transforms) followed by fused word-level combination (`takahashiCombine`, parallelized in 2 passes above `65,536` words in `ADR-0017`).
+   - The final bit (`i == 0`) performs **1 multiplication** (3 FFT transforms) for both even and odd `n`, yielding total FFT-model work $\le \frac{7}{6} M(\gamma n)$ [[7]](../REFERENCES.md#ref-7) — matching GMP `mpz_fib_ui`'s operation count [[11]](../REFERENCES.md#ref-11) (see [FAST_DOUBLING.md § Against the two-squaring formulations](FAST_DOUBLING.md#against-the-two-squaring-formulations)).
+   - The legacy 3-product `(F(k), F(k+1))` loop is retained only as a compatibility fallback for external custom `DoublingStepExecutor` implementations that do not implement the internal `takahashiStepExecutor` extension.
 
-There is no log2(n) factor. The constant k represents the "multiplicative density" of the
-algorithm, and it is what the comparison below turns on.
+2. **Matrix Exponentiation (`"matrix"` — `ADR-0016` specializations)**:
+   - Every interior squaring of $Q^{2^i}$ uses `knownFibDet` (`squareFibPowerMatrix`): **2 squarings** ($b^2, d^2$, omitting the largest entry $a^2$).
+   - Every set interior exponent bit adds one Fibonacci symmetric multiplication (`isFibSymMatrix` → `multiplyMatrixFibSymmetric`): **3 products** ($a_1 a_2, b_1 b_2, d_1 d_2$), rather than 6–8.
+   - Per interior bit, the cost therefore alternates between **2 squarings** (bit clear) and **2 squarings + 3 products** (bit set), averaging ~3.5 operations per bit against Takahashi's flat 2 squarings per interior bit and 1 product on the final bit.
 
-1. **Fast Doubling (k = 3)**:
-   - Exactly 3 multiplications per loop iteration, for every iteration: `FK·FK1`, `FK²`, `FK1²`
-   - F(2k) = F(k) * (2*F(k+1) - F(k)), evaluated as `2·FK·FK1 - FK²`
-   - F(2k+1) = F(k+1)^2 + F(k)^2
-   - It is the smallest k among the algorithms implemented here, but **not the smallest
-     known**: GMP's `mpz_fib_ui` [[11]](../REFERENCES.md#ref-11) and Takahashi's algorithm
-     [[7]](../REFERENCES.md#ref-7) double with two squarings per bit, using the (−1)^k terms
-     of Cassini's identity [[8]](../REFERENCES.md#ref-8). Neither is implemented here; the
-     cost model that puts this loop at about twice their multiplication work is in
-     [FAST_DOUBLING.md § Against the two-squaring formulations](FAST_DOUBLING.md#against-the-two-squaring-formulations).
+### Memory Architecture
 
-2. **Matrix Exponentiation (k = 4 when the exponent bit is clear, 11-12 when set)**:
-   - Symmetric squaring runs every iteration but the last: 4 mults (`squareSymmetricMatrix`)
-   - A set exponent bit adds one matrix multiplication: 7 with Strassen-Winograd, 8 classic
-   - So the per-iteration k alternates between 4 and 11/12, averaging ~7.5-8 over a
-     random exponent, against Fast Doubling's flat 3
+| Algorithm | Working State | Memory Management & Peak Behavior |
+|-----------|---------------|-------------------------------------|
+| **Fast Doubling (`"fast"`) & FFT-Based (`"fft"`)** | 5 `*big.Int` in `CalculationState` | State-bound `CalculationArena` sized to **`~2.66 × wordsNeeded`** (`w/2 + w/32 + 512` words × 5 slots, `ADR-0016 D2`) + heap-allocated **`detachedResult`** zero-copy final handoff; shared per-calculator GC-immune `stateCache` (cap `4M` words ≈ `32 MiB`, covering `n` up to `~138M`) + `sync.Pool`; `largeWordPools` (20 quarter-octave 64-bit classes `20M..512M` words) with `gc = 0` through `F(10B)`; clean NTT teardown (`DiscardBumpAllocator` + `PurgeLargeWordPools()` + `releaseArenaBeforeGiantFinal`) for `50B`/`100B` |
+| **Matrix Exp. (`"matrix"`)** | 3 matrices (`res`, `p`, `tempMatrix`) + temporaries + fixed task arrays (`[8]`, `[3]`, `[8]`) + `fftBump` in `matrixState` | Zero-escape pre-allocated task arrays, zero-copy `res.a` steal on exit, intra-op `localFFTCache` + global `TransformCache` (`512 MiB` cap) |
+| **GMP (`"gmp"`)** | 5 `*gmp.Int` registers rotated by pointer swap | Explicit `Clear()` on return (`toStdBigIntAndClear` frees dead C buffers before `Bytes()`/`SetBytes()`), outside Go heap |
 
-**Conclusion**: Fast Doubling's constant factor k is strictly smaller (a flat 3 vs 4 or 11-12). The one measurement artifact the repo carries, `docs/audits/bench-baseline.txt` (linux/amd64, 24 threads, `-count=5 -benchtime=1x`, 2026-07-07), agrees at the two sizes it covers — medians 3.15 ms vs 6.03 ms (Matrix) and 5.13 ms (FFT) at N=1M; 23.87 ms vs 30.84 ms and 29.08 ms at N=10M. The scale curve (`docs/audits/bench-scale-2026-09.txt`, one Windows host, 10 samples) extends this to N = 100K and 100M: Fast Doubling has the lowest median at all four sizes, significantly (Bonferroni level) except at 10M, where the three calculators are not separated ([Ordering](#ordering-as-far-as-it-is-established)). A smaller k lowers the constant; it does not decide the ordering by itself, since the calculators also differ in parallelism and in which multiplication path they take.
+Piecewise memory budget (`internal/fibonacci/memory/budget.go`, `ADR-0017 D4`): below `nttBudgetKneeBytes = 868 MiB` (`~F(10.5B)`), `EstimateMemoryUsage` preserves the Fermat envelope (`15.81 GiB` at `10B`); above the knee, marginal growth drops to `3×` (`state 1× + fft 2× + overhead 0×`), giving **`26.10 GiB`** at `50B` and **`38.22 GiB`** at `100B` — guaranteeing that `-memory-limit` in `[39G, 47G]` triggers automatic Compact Karatsuba `N/2` mode (`<= 31.4 GiB` measured) while `>= 48G` or unset uses Direct mode (`~40.4 GiB` measured).
 
-### Memory
+## Benchmarks & Certified Measurements
 
-| Algorithm | Temporary variables | Pool objects |
-|-----------|---------------------|--------------|
-| Fast Doubling | 5 big.Int | CalculationState (sync.Pool + per-instance GC-immune cache slot, ~32 MB cap) |
-| Matrix Exp. | 3 matrices (res, p, tempMatrix) + 20 big.Int | matrixState |
+### Certified `100M..100B` Scale Campaign (`2026-12-15`, ADR-0017)
 
-> **Note (2026-06, commit `fa13bfd`)**: `FastDoublingCalculator` additionally retains the last released `CalculationState` in a per-instance, GC-immune cache slot (arena capped at 4M words ≈ 32 MB), preferred over the shared `sync.Pool` for repeated calls. Matrix Exp. and FFT-Based are unaffected (FFT-Based acquires its state through the shared `AcquireStateForN` pool path). Measured impact (2026-06-10, cumulative with the F-012 bump fix): `BenchmarkFibonacci/FastDoubling/10M` 33.30 ms -> 28.20 ms sec/op, ~-70 % B/op — see [`CHANGELOG.md`](../../CHANGELOG.md).
+Measured sequentially without contention (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24C/24T, 63.38 GiB DDR5, WSL2 `52G` RAM `go1.26.1` and native Windows 11 `go1.27.5` post-`wsl --shutdown`), with **64/64 exact `"FIBC"` v1 `SHA-256` parity** against `FibCPUGPU` CUDA on `1B`, `10B`, `50B`, and `100B`:
 
-#### Resident memory, measured
+| Milestone ($N$) | Mode | WSL2 `calc` / `wall` | WSL2 `VmHWM` | Windows `calc` / `wall` | Windows `PeakWS` | `SHA-256[:12]` (`"FIBC"` v1) |
+|---:|---|---:|---:|---:|---:|---|
+| `100M` | Fermat (`gc=0`) | `81 ms` / `0.11 s` | `0.11 GiB` | `69 ms` / `111 ms` | `0.14 GiB` | `db66424f296e` |
+| `1B` | Fermat (`gc=0`) | `836 ms` / `0.89 s` | `1.22 GiB` | `718 ms` / `771 ms` | `1.24 GiB` | `c084099bdc04` |
+| `10B` | Fermat (`gc=0`) | **`8.781 s`** / `8.96 s` | `10.51 GiB` | **`8.130 s`** / `8.46 s` | `9.81 GiB` | `725499faec5b` |
+| `50B` | NTT Direct | `59.572 s` / **`58.36 s`** | `23.27 GiB` | `1m 02.65 s` / `62.78 s` | `20.22 GiB` | `684aaf382834` |
+| `50B` | NTT Compact (`36G`) | `1m 15.36 s` / `1m 13.65 s` | `15.77 GiB` | — | — | `684aaf382834` |
+| **`100B`** | **NTT Direct** | `2m 00.55 s` / **`1m 59.78 s`** | **`40.39 GiB`** | **`2m 13.40 s`** / `133.69 s` | **`40.41 GiB`** | **`a958718e6c54`** |
+| **`100B`** | **NTT Compact (`44G`)** | `2m 40.42 s` / **`2m 35.72 s`** | **`28.32 GiB`** | — | — | **`a958718e6c54`** |
 
-`docs/audits/mem-baseline-2026-09.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*
-records the `runtime.MemStats.Sys` delta across one calculation, **one process
-per data point** — `Sys` never shrinks, so several points in one process would
-all report the same high-water mark. `all` runs the three calculators
-concurrently, as `--algo all` does by default. Blank cells were not run.
+### Cross-Algorithm Regression Baseline (`bench-baseline.txt`, `2026-12-08`)
 
-| n | `fast` | `fft` | `matrix` | `all` |
-|---|---|---|---|---|
-| 1,000 | 0 MB | | | |
-| 100,000 | 0 MB | | | 6 MB |
-| 1,000,000 | 9 MB | 18 MB | 13 MB | 23 MB |
-| 5,000,000 | 34 MB | | | |
-| 10,000,000 | 62 MB | 67 MB | 141 MB | 101 MB |
-| 50,000,000 | 536 MB | | | |
-| 100,000,000 | 617 MB | 460 MB | | |
+[`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) (`go1.27.4 linux/amd64`, `GOMAXPROCS=24`, commit `5b93e9a` + PGO, 1× warm-up discarded then `-count=8 -benchtime=3x`, geomean `1.829 ms`, `369.4 allocs/op`):
 
-Two things this table says that the `B/op` table above does not. First, the
-resident gap between Fast Doubling and Matrix at F(10M) is **2.3x**, where the
-allocated-bytes ratio is 5.3x — most of Matrix's extra allocation is churn
-through pooled buffers, not retained footprint. Second, at F(1M) the two
-metrics disagree on the *order*: Matrix allocates more than FFT-Based
-(6.33 MB vs 5.38 MB `B/op`) but holds less (13 MB vs 18 MB `Sys`). At N = 100M
-the only other figures are the scale curve's timings and `B/op`
-([PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host));
-this table stays the only resident-memory reading there.
+| $N$ | Fast Doubling (`"fast"`) | FFT-Based (`"fft"`) | Matrix Exp. (`"matrix"`) |
+|---:|---:|---:|---:|
+| `100K` | **82.41 µs** | 497.6 µs | 214.6 µs |
+| `1M` | **1.828 ms** | 2.217 ms | 3.155 ms |
+| `10M` | **10.84 ms** | 11.23 ms | 16.74 ms |
 
-The same artifact is why `--memory-limit`'s estimator was rewritten (audit
-H-03 / M-08): the old model was under the real figure at every measured point,
-by 5x to 12x, so it validated runs that then consumed several times the
-declared budget. The replacement is never under and at most 2.47x over, the
-overshoot peaking where `n` sits just past one of `bigfft`'s power-of-four pool
-size classes.
+At `100K`, `Fast < Matrix < FFT` (FFT overhead dominates small operands); from `1M` upward, `Fast < FFT < Matrix` because `"fft"` shares Takahashi's 2-squaring loop and `stateCache` while `"matrix"` still performs extra products on set exponent bits.
 
-## Benchmarks
+### Cross-Algorithm CLI Comparison (`1M..10B`, `ADR-0016` / `ADR-0017`)
 
-### What this repo has actually measured
+On the 24-thread Intel Core Ultra 9 275HX reference station (`0 CU`), `win-fast` (`8.13 s` post-ADR-0017, `8.80 s` in ADR-0016) beats `wsl-gmp` (`36.80 s` at `10B`, **> 4.1× faster** because `fast` parallelizes across all 24 threads while `gmp` parallelizes at most 2 squares) and stays within ~1.24× of `FibGPU cpu-flint (T=8)` (`6.57 s`).
 
-Historical measurement artifacts referenced below are archived in Git history (see [`docs/audits/INDEX.md`](../audits/INDEX.md)); [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) remains the live regression reference tracked in the tree:
+### Historical Resident Memory Reference (`100K..100M`)
 
-| Artifact | Kind | What it measures | Host |
-|---|---|---|---|
-| [`bench-baseline.txt`](../audits/bench-baseline.txt) | reference | `BenchmarkFibonacci`, the three calculators (refreshed `2026-12-08`, `5b93e9a`; historical `2026-07-07` table below) | linux/amd64, 24 threads |
-| `bench-scale-2026-09.txt` *(Git history)* | scale curve, 10 samples | `BenchmarkFibonacci`, the three calculators at N = 100K / 1M / 10M / 100M (EVAL-09) — read in [PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| `bench-gmp-2026-09.txt` *(Git history)* | external reference, 5 samples | `FastDoubling` against `GMPCalculator` at N = 1M / 10M (EVAL-07) — read in [GMP.md § Performance](GMP.md#performance) | Core Ultra 9 275HX, WSL2 linux/amd64, go1.26.1 |
-| `bench-dtm-removal-2026-09.txt` *(Git history)* | benchstat A/B | `main` against the branch without the dynamic threshold manager (EVAL-10) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| `bench-fftcache-2026-09.txt` *(Git history)* | benchstat A/B | the same six cases, for the FFT-cache byte bound (M-08) | Core Ultra 9 275HX, windows/amd64, go1.27.0 |
-| `bench-poolclear-2026-09.txt` *(Git history)* | benchstat A/B, **both orders** | the same six cases, for the pool memclr narrowing (M-05) | idem |
-| `bench-dtm-2026-09.txt` *(Git history)* | benchstat A/B | dynamic thresholds off vs on, N = 1M / 10M (M-04) | idem |
-| `mem-baseline-2026-09.txt` *(Git history)* | one-shot probe | resident memory (`MemStats.Sys` delta), N = 1,000 … 100M (H-03 / M-08) | idem |
-| `microbench-stability-2026-09.txt` *(Git history)* | repeatability | ten `QuickCalibrate()` runs, before/after M-01 | idem |
+Historical `runtime.MemStats.Sys` deltas from `docs/audits/mem-baseline-2026-09.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*, one fresh process per data point prior to the `ADR-0016` `~2.66×` arena reduction:
 
-The four benchstat A/B files are **not** a cross-algorithm ranking: their two
-columns differ by one code change, not by algorithm, and they were taken on a
-different host and OS from the reference. On **timing**, only the scale curve
-goes beyond 1M and 10M, to 100K and 100M, on one host; the wider N range in
-`mem-baseline-2026-09.txt` is memory only, with no clock attached.
+| $n$ | `fast` | `fft` | `matrix` | `all` |
+|---:|---:|---:|---:|---:|
+| `1,000,000` | 9 MB | 18 MB | 13 MB | 23 MB |
+| `10,000,000` | 62 MB | 67 MB | 141 MB | 101 MB |
+| `100,000,000` | 617 MB | 460 MB | — | — |
 
-### The cross-algorithm reference
-
-`docs/audits/bench-baseline.txt` records `BenchmarkFibonacci`
-(`internal/fibonacci/fibonacci_test.go`) at two sizes only — N = 1,000,000 and
-N = 10,000,000 — with `-count=5 -benchtime=1x`, on `linux/amd64`, 24 threads,
-dated 2026-07-07. Medians of the five samples:
-
-| N | Metric | Fast Doubling | Matrix Exp. | FFT-Based |
-|---|--------|---------------|-------------|-----------|
-| 1M | ns/op | **3.15 ms** | 6.03 ms | 5.13 ms |
-| 1M | B/op | **1.32 MB** | 6.33 MB | 5.38 MB |
-| 10M | ns/op | **23.87 ms** | 30.84 ms | 29.08 ms |
-| 10M | B/op | **17.38 MB** | 92.25 MB | 30.88 MB |
-
-These are op times with per-process pools already warm, not one-shot wall times
-for a cold `fibcalc` run. Reproduce with `make bench-baseline` (which rewrites
-the file) or measure your own host with `make benchmark`.
-
-> **Removed on 2026-08-09.** This section previously carried four tables
-> (N = 100 … 500,000,000), a "Test Configuration" block naming a Ryzen 9 5900X,
-> and an ASCII performance graph, all flagged as "historical, indicative only"
-> because no raw output was ever archived. They were not merely unbacked, they
-> contradicted the file above by more than an order of magnitude — the table
-> claimed 85 ms for Fast Doubling at N = 1M against the baseline's 3.15 ms — and
-> the N ≥ 50M rows described runs nothing in this repo has ever performed. They
-> were deleted rather than restated more cautiously. The only timing beyond 1M
-> and 10M is now the scale curve, which stops at 100M.
-
-### Ordering, as far as it is established
-
-At the two baseline sizes, Fast Doubling is fastest and smallest, in that order:
-Fast Doubling < FFT-Based < Matrix Exp. on time, Fast Doubling < FFT-Based <
-Matrix Exp. on allocated bytes.
-
-The scale curve (`bench-scale-2026-09.txt`, medians of 10, pairwise benchstat;
-the full table and its caveats are in
-[PERFORMANCE.md § Scale curve](../PERFORMANCE.md#scale-curve-four-sizes-one-host))
-refines the time ordering on its one host:
-
-| N | Fast / Matrix / FFT (median) | Established order |
-|---|---|---|
-| 100K | 143.2 µs / 342.8 µs / 876.7 µs | Fast < Matrix < FFT |
-| 1M | 3.972 ms / 8.341 ms / 5.853 ms | Fast < FFT < Matrix |
-| 10M | 32.28 ms / 35.23 ms / 36.53 ms | not separated at the Bonferroni level 0.004 (Fast vs Matrix p = 0.035; FFT p = 0.063, 0.579) |
-| 100M | 193.2 ms / 351.4 ms / 272.0 ms | Fast < FFT < Matrix |
-
-So FFT-Based sits between the other two only at 1M and 100M. An earlier revision
-of PERFORMANCE.md warned, without an artifact, that the Fast Doubling / Matrix
-ordering can invert at N ≥ 10M on some CPUs; on this CPU it does not, at 10M or
-100M. No second CPU has been measured, so the warning is neither confirmed nor
-ruled out elsewhere.
-
-On memory, one qualification from the resident-memory table above: the `B/op`
-order and the `Sys` order agree at F(10M) but **not** at F(1M), where Matrix
-allocates more than FFT-Based yet holds less. The two artifacts come from
-different hosts and operating systems, so the disagreement cannot be attributed
-to the metric alone.
-
-## Related work (not measured)
-
-Two established implementations compute F(n) directly. Neither is measured in
-this repo; they are cited so that a reader knows what a fair external comparison
-would be, and how far the one archived measurement is from it.
-
-- **GMP `mpz_fib_ui`** [[11]](../REFERENCES.md#ref-11) — the GNU MP library's own
-  Fibonacci function, which doubles with two squarings per bit using the
-  (−1)^k term of Cassini's identity, against this repo's three products. The cost
-  model in [FAST_DOUBLING.md § Against the two-squaring formulations](FAST_DOUBLING.md#against-the-two-squaring-formulations)
-  puts this repo's loop at about twice its multiplication work; that is a model,
-  not a timing. What `docs/audits/bench-gmp-2026-09.txt` *(Git history, [`INDEX.md`](../audits/INDEX.md))*
-  measures instead is `GMPCalculator`, this repo's three-product loop on GMP
-  `mpz` arithmetic ([GMP.md § Performance](GMP.md#performance)): GMP's
-  multiplication under our algorithm, not GMP's algorithm. The binding the repo
-  uses, `github.com/ncw/gmp` v1.0.5, has no Fibonacci entry point (no `fib` in its
-  sources), so measuring `mpz_fib_ui` would take a CGO call of our own.
-- **PARI/GP `fibonacci(x)`** — documented as "x-th Fibonacci number", library
-  syntax `GEN fibo(long x)`
-  (<https://pari.math.u-bordeaux.fr/dochtml/html/Combinatorics.html>, read on
-  2026-09-23; the page states no version). Its documentation says nothing about
-  the algorithm, and this repo has not read the PARI sources, so no claim is made
-  here about how it compares.
+Post-`ADR-0016`/`ADR-0017` peak RSS (`VmHWM` on WSL2) for `"fast"` dropped to `10.7 MiB` (`1M`), `28.3 MiB` (`10M`), `0.11 GiB` (`100M`), `1.22 GiB` (`1B`), and `10.51 GiB` (`10B`, `gc = 0`).
 
 ## When to Use Each Algorithm
 
 ### Fast Doubling (`"fast"`)
 
-**Recommended for**: general usage. Fastest and smallest of the three at both baseline sizes, and lowest median time at the four sizes of the scale curve (N = 100K to 100M, one host) — though not the fewest bytes at 100M, where FFT-Based allocates 347.1 MiB per op against its 561.5 MiB; behavior above N = 100M is untested here. Note the CLI does **not** default to it: `DefaultAlgo = "all"` (`internal/config/config.go`), which runs every registered calculator (`GetCalculatorsToRun`, `internal/orchestration/calculator_selection.go`). Pass `-algo fast` to run this one alone.
+**Recommended for**: all general production workloads from `N = 0` to `N = 100B`. Lowest operation count (Takahashi 2-squaring + 1 final multiply), lowest memory footprint (`~2.66×` arena + `detachedResult` + hybrid Fermat/NTT with automatic Compact mode under `--memory-limit < 48G`), and fastest across every measured size. Note that the CLI default is `-algo all`; pass `-algo fast` to run this calculator alone.
 
 ```go
 factory := fibonacci.NewDefaultFactory()
 calc, _ := factory.Get("fast")
 result, _ := calc.Calculate(ctx, progressChan, 0, 10_000_000, fibonacci.Options{
-    ParallelThreshold: 4096,
-    FFTThreshold:      500_000,
+    ParallelThreshold: 16_384,
+    FFTThreshold:      220_000,
 })
 ```
 
 ### Matrix Exponentiation (`"matrix"`)
 
-**Recommended for**: Educational understanding, cross-verification of results, testing Strassen algorithm.
+**Recommended for**: educational clarity, cross-verification of results, and exercising `localFFTCache` + global `TransformCache` / Strassen-Winograd paths. With `knownFibDet` (2 squarings) and `isFibSymMatrix` (3 products), `MatrixExp/10M` reaches `16.74 ms` (`bench-baseline.txt`, `2026-12-08`).
 
 ```go
 factory := fibonacci.NewDefaultFactory()
 calc, _ := factory.Get("matrix")
 result, _ := calc.Calculate(ctx, progressChan, 0, 10_000_000, fibonacci.Options{
-    StrassenThreshold: 3072,
+    StrassenThreshold: 1_024,
 })
 ```
 
 ### FFT-Based (`"fft"`)
 
-**Recommended for**: exercising the FFT path in isolation — FFT multiplication benchmarking, regression testing, FFT vs standard `math/big` comparison. It is **not** the faster calculator at any size this repo measures (see the tables above), and the type comment on `FFTBasedCalculator` (`internal/fibonacci/fft_based.go`) says so explicitly. The scale curve has it 40.82 % slower than Fast Doubling at 100M (272.0 ms vs 193.2 ms, p = 0.000), so a crossover where forcing FFT at every size pays off, if any, lies beyond F(100M) and is unmeasured here.
+**Recommended for**: isolating the `internal/bigfft` Fermat/NTT path for benchmarking, regression testing, and cross-checking against `"fast"`. Because `"fft"` shares `stateCache`, Takahashi 2-squaring, parallel `takahashiCombine`, and the `192M`-word NTT handoff, it converges closely toward `"fast"` from `10M` upward (`11.23 ms` vs `10.84 ms` at `10M`; `10.85 s` at `10B` WSL2) while still paying FFT overhead on small steps.
 
 ```go
 factory := fibonacci.NewDefaultFactory()
 calc, _ := factory.Get("fft")
-result, _ := calc.Calculate(ctx, progressChan, 0, 100_000_000, fibonacci.Options{
-    FFTThreshold: 500_000,
-})
+result, _ := calc.Calculate(ctx, progressChan, 0, 100_000_000, fibonacci.Options{})
 ```
+
+### GMP (`"gmp"`, `-tags gmp`)
+
+**Recommended for**: comparing pure-Go arithmetic against GNU MP C/assembly on Linux/WSL/macOS hosts with `libgmp-dev` installed ([GMP.md](GMP.md)).
 
 ### Streaming Lists & Ranges (`-list`, `-range`)
 
-**Recommended for**: Generating prefixes (`0..N`), contiguous ranges (`A..B`), or arbitrary index lists (`n1,n2,...`) in $O(B)$ RAM using rolling binary buffers (`internal/fibonacci/list.go`), emitting `"FIBC"` v1 binary frames (`-format bin`) or $O(1)$ scientific notation (`-format sci`). *(Replaces the former `--last-digits` base-10 modular path removed during the `"FIBC"` v1 convergence.)*
+**Recommended for**: generating prefixes (`0..N`), contiguous ranges (`A..B`), or arbitrary index lists (`n1,n2,...`) in $O(B)$ RAM using rolling binary buffers (`internal/fibonacci/list.go`), emitting `"FIBC"` v1 binary frames (`-format bin`) or $O(1)$ scientific notation (`-format sci`).
 
 ## Running a Complete Comparison
 
 ```bash
-# Compare all algorithm benchmarks
+# Compare all pure-Go algorithm benchmarks
 go test -bench='BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)' -benchmem -run='^$' ./internal/fibonacci/
 ```
 
 ## Configuration Recommendations
 
-All thresholds are configured via the `fibonacci.Options` struct:
+All thresholds are configured via `fibonacci.Options` (passing `0` selects the calibrated default; pass `-1` to disable parallelism or FFT):
 
 ```go
-// Small calculations (N < 100,000): keep parallelism and FFT out of the way.
-// Note: 0 is NOT "off" — normalizeOptions() rewrites 0 to the package default
-// (4096 / 500,000). Use -1 for the genuine sequential path, or set the FFT
-// threshold above any operand you expect.
+// Small calculations (N < 100,000): stay purely sequential in math/big
 opts := fibonacci.Options{
-    ParallelThreshold: -1,        // sequential (the real "off" sentinel)
-    FFTThreshold:      1 << 30,   // effectively never reached at this size
+    ParallelThreshold: -1, // genuine sequential sentinel
+    FFTThreshold:      -1, // disable FFT
 }
 
-// Medium calculations (100,000 < N < 10,000,000)
+// Medium to large calculations (100K <= N <= 10B): calibrated defaults
 opts := fibonacci.Options{
-    ParallelThreshold: 4096,
-    FFTThreshold:      500_000,
+    ParallelThreshold: 16_384,  // DefaultParallelThreshold (ADR-0016 D3)
+    FFTThreshold:      220_000, // DefaultFFTThreshold (PERF-14)
+    StrassenThreshold: 1_024,   // DefaultStrassenThreshold (ADR-0016 D3)
 }
 
-// Large calculations (N > 10,000,000): use calibration or defaults
+// Giant calculations (50B..100B) on 32-48 GiB hosts: enable Compact NTT mode
 opts := fibonacci.Options{
-    ParallelThreshold: 4096,
-    FFTThreshold:      500_000,
-    StrassenThreshold: 3072,
+    MemoryLimitBytes: 44 << 30, // 0 < limit < 48 GiB -> Karatsuba N/2 Compact NTT (28.32 GiB @ 100B)
 }
 ```
 
-Setting `FFTThreshold` is not the same as changing when the FFT runs, and how much
-it changes depends on the calculator. On `"fast"` the value is compared against an
-intermediate operand, so `500_000` keeps the FFT out of the picture entirely below
-`N = 1 440 422` — the "medium" block above is a no-op on that path for most of its
-range. On `"matrix"` it is compared against the matrix entries instead — a different
-rule, and one that never sees a larger operand than `"fast"` does at the same `N`, so
-the same 500 000 keeps the FFT out below `N = 1 768 788`. On `"fft"` the field is not
-read at all. Before tuning it, read
-[FFT.md § FFT Routing](FFT.md#fft-routing), which is the canonical description of
-what this option actually gates.
+Before tuning `FFTThreshold`, read [FFT.md § FFT Routing](FFT.md#fft-routing) — the canonical description of the three-regime switch (`Karatsuba <= 220k bits → Fermat FFT <= 192M words → NTT 3×64b > 192M words`).
 
 ## Conclusion
 
-**Fast Doubling** is the recommended algorithm for all general use cases: it requires only 3 multiplications per iteration — the fewest of the three implementations here — and allocates the least up to N = 10M. `docs/audits/bench-baseline.txt` — the repo's only cross-algorithm baseline — shows it fastest and smallest at the two sizes it covers: medians of 3.15 ms / 1.32 MB per op at N=1M (vs Matrix 6.03 ms / 6.33 MB and FFT 5.13 ms / 5.38 MB) and 23.87 ms / 17.38 MB at N=10M (vs Matrix 30.84 ms / 92.25 MB and FFT 29.08 ms / 30.88 MB). `mem-baseline-2026-09.txt` puts it lowest on resident memory too at both sizes (9 / 62 MB). The scale curve (`bench-scale-2026-09.txt`, one Windows host) keeps it fastest at N = 100K and 100M as well (143.2 µs and 193.2 ms medians), but at 100M FFT-Based allocates less (347.1 MiB vs 561.5 MiB per op), as `mem-baseline-2026-09.txt` also has it on resident memory (460 MB vs 617 MB).
-
-**Matrix Exponentiation** is valuable for educational purposes and result verification. Its elegant mathematical foundation (Q-matrix) makes it ideal for understanding the theory, and the Strassen optimization demonstrates practical algorithm design. In `docs/audits/bench-baseline.txt` it is slower than Fast Doubling by **+91 %** at N=1M and **+29 %** at N=10M — the gap narrows with N and is not a stable 30–50 % band. The scale curve says the narrowing does not continue: +139 % at 100K, +110 % at 1M, +9 % at 10M, +82 % at 100M on its one host — significant at the Bonferroni level except the +9 % at 10M (p = 0.035).
-
-**FFT-Based** is a specialized variant that forces FFT multiplication for all operations. At the two baseline sizes it is slower than Fast Doubling (5.13 ms vs 3.15 ms at N=1M; 29.08 ms vs 23.87 ms at N=10M) and allocates ~4x more at 1M. Whether forcing FFT at every size ever pays off — the usual argument being that FFT multiplication's lower growth rate eventually outweighs its overhead — is not borne out up to N = 100M: the scale curve has it 47.36 % slower than Fast Doubling at 1M, tied at 10M (p = 0.063) and 40.82 % slower at 100M, so the gap does not close steadily with N. Nothing here measures beyond 100M. For this repository's FFT the argument is weaker than usual: `internal/bigfft` runs one transform level over Karatsuba and keeps Karatsuba's exponent, so what it can win is a constant factor ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). Its established use is exercising the FFT subsystem in isolation.
+- **Fast Doubling (`"fast"`)** is the universal choice from `N = 0` to `N = 100B`: Takahashi's 2-squaring recurrence + parallel 2-pass `takahashiCombine`, `~2.66×` arena + `detachedResult`, recursive Fermat FFT (`> 1,152` words, `gc = 0` through `10B`), and 3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words, Direct & Compact modes) deliver `8.13 s` Win / `8.78 s` WSL2 at `10B`, `58.36 s` at `50B`, and `1m 59.78 s` Direct (`40.39 GiB`) / `2m 35.72 s` Compact (`28.32 GiB`) at `100B`.
+- **Matrix Exponentiation (`"matrix"`)** remains valuable for pedagogy and cross-validation, now accelerated by `knownFibDet` (2 squarings), `isFibSymMatrix` (3 products), and `localFFTCache`.
+- **FFT-Based (`"fft"`)** isolates `internal/bigfft` (Fermat + NTT) under the exact same Takahashi loop and `stateCache` as `"fast"`, serving as the dedicated engine testbed.

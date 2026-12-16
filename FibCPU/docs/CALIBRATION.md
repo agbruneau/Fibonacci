@@ -42,17 +42,17 @@ The calibration system tunes three thresholds that control algorithm and concurr
 
 | Threshold | Default | Unit | Description |
 |-----------|---------|------|-------------|
-| `ParallelThreshold` | 4096 *(heuristic: 16,384 / 32,768)* | bits | Goroutine parallelism activation point for multiplication steps |
-| `FFTThreshold` | **220,000** *(tuned `PERF-14`, was 500,000)* | bits | Crossover point from standard math/big to FFT multiplication |
-| `StrassenThreshold` | 3072 *(heuristic: 1,024 / 2,048)* | bits | Activation point for Strassen matrix multiplication |
+| `ParallelThreshold` | **16,384** *(heuristic: 16,384 / 32,768)* | bits | Goroutine parallelism activation point for multiplication steps (`ADR-0016 D3`) |
+| `FFTThreshold` | **220,000** *(tuned `PERF-14`, 110,000 on 32-bit)* | bits | Crossover point from standard math/big to FFT multiplication |
+| `StrassenThreshold` | **1,024** *(heuristic: 1,024 / 2,048)* | bits | Activation point for Strassen matrix multiplication (`ADR-0016 D3`) |
 
-These values interact with the 2-tier adaptive multiplication system described in [PERFORMANCE.md](PERFORMANCE.md) — for *which* calculator reads `FFTThreshold` where, and from which `n` the FFT actually runs, see [algorithms/FFT.md § FFT Routing](algorithms/FFT.md#fft-routing):
+These values interact with the 3-regime multiplication system (Karatsuba → Fermat FFT `<= 192M` words → 3-prime 64-bit NTT `> 192M` words) described in [PERFORMANCE.md](PERFORMANCE.md) — for *which* calculator reads `FFTThreshold` where, and from which `n` each regime actually runs, see [algorithms/FFT.md § FFT Routing](algorithms/FFT.md#fft-routing):
 
 ```go
 opts := fibonacci.Options{
-    ParallelThreshold:  4096,
+    ParallelThreshold:  16_384,
     FFTThreshold:       220_000,
-    StrassenThreshold:  3072,
+    StrassenThreshold:  1_024,
 }
 ```
 
@@ -69,7 +69,8 @@ measured: the upstream calibrations the code inherits, and one short run on one
 host (see [Measurement](#measurement) for what it can and cannot support).
 The `math/big` facts refer to Go 1.27, `$GOROOT/src/math/big/natmul.go`.
 
-**Parallel: 4096 bits.**
+**Parallel: 16,384 bits (`ADR-0016 D3`; pre-`ADR-0016` library default was 4,096 bits).**
+*(Historical 2026-09-23 analysis of the pre-Takahashi 3-product loop and the original 4,096-bit default; the current Takahashi 2-squaring loop uses `executeParallel2` and `DefaultParallelThreshold = 16,384`.)*
 `shouldParallelizeMultiplicationCached` compares the larger doubling operand
 with `ParallelThreshold`. Above it, `executeParallel3` runs F(k)·F(k+1),
 F(k+1)² and F(k)² on three goroutines. The matrix path applies the same gate to
@@ -102,8 +103,8 @@ words and Karatsuba, O(n^log2 3), above; it has no Toom-3. `bigfft` multiplies
 modulo 2^N+1, splitting the operands into 2^k pieces. `fftSize` picks k from
 `fftSizeThreshold` according to bits(x)+bits(y). *(In `v5.0.0`, `fermat.Mul`
 handed every pointwise product back to `math/big` without recursing; since
-`v5.1.0` / `PERF-13`, `fermat.Mul` and `fermat.Sqr` recurse via negacyclic FFT
-above `1,800` words, achieving $O(n \log n \log \log n)$ asymptotically.)*
+`v5.1.0` / `PERF-13` and `ADR-0016 D3`, `fermat.Mul` and `fermat.Sqr` recurse via bump-hosted negacyclic FFT
+above **`1,152` words**, achieving $O(n \log n \log \log n)$ asymptotically.)*
 
 - *Argument.* For a full product, an FFT with 2^k pieces does 2^k pointwise
   products. Each one is about 1/2^(k−2) of the operand size: pieces of
@@ -121,7 +122,7 @@ above `1,800` words, achieving $O(n \log n \log \log n)$ asymptotically.)*
   manual reports against Toom-3, where k = 7 is predicted and k = 8 found. The
   host run agrees with the upstream figure: `math/big` wins at 1000 words and
   `bigfft` at 1800 words, for products and squares, on 1 thread and on 24.
-- *The default.* 500,000 bits (7813 words) is 4.3× the `bigfft` threshold.
+- *The pre-`v5.1.0` default.* 500,000 bits (7813 words) is 4.3× the `bigfft` threshold.
   There, `fftSize` picks k = 9, with 512 pieces and 64-word coefficients.
   Neither the argument nor the measurement singles this size out. At 8000
   words (512,000 bits), `bigfft` is 2.4× faster for products and 2.3× for
@@ -131,7 +132,8 @@ above `1,800` words, achieving $O(n \log n \log \log n)$ asymptotically.)*
   across the three operations. By inference, that should favour the FFT
   further.
 
-**Strassen: 3072 bits.**
+**Strassen: 1,024 bits (`ADR-0016 D3`; pre-`ADR-0016` library default was 3,072 bits).**
+*(Historical 2026-09-23 derivation explaining why `3,072` sat 3–6× above the measured crossover and motivated lowering `DefaultStrassenThreshold` to `1,024` bits.)*
 `multiplyMatrices` compares the largest entry with `StrassenThreshold`. Only
 the res×p step reaches it; squaring goes through `squareSymmetricMatrix`. The
 classic path does 8 products and 4 additions on product-sized values.
@@ -399,8 +401,8 @@ After all tests complete, the engine analyzes results:
   ever flagged parallel (see [Test Matrix](#test-matrix)), so its `parCount` is
   always 0 and it returns 0 on every host — as it also does early on
   single-core systems. `analyzeResults` discards the value
-  (`_ = mb.findParallelCrossover(bySize)`) and keeps the conservative
-  `ParallelThreshold: 4096` default.
+  (`_ = mb.findParallelCrossover(bySize)`) and falls back to
+  `config.EstimateOptimalParallelThreshold()` (`16,384` / `32,768` bits).
 
 ### Confidence Scoring
 
@@ -622,7 +624,7 @@ Each sweep returns the best threshold and its duration. If all trials fail (time
 | Laptop / Desktop (2–16 cores) | 16,384 | 220,000 | 1,024 (≥4c) / 2,048 | Matches calibrated `v5.1.0` heuristics (`PERF-05`, `PERF-14`) |
 | Server (17+ cores) | 32,768 | 220,000 | 1,024 | Avoids multi-socket goroutine wakeup overhead below 32K bits |
 | Low memory (< 8 GB) | 16,384+ | 500,000+ | 2,048 | Higher FFT threshold delays FFT transform buffer allocation |
-| 32-bit system | 16,384 | 110,000 | 1,024–2,048 | Half-sized words halve `bigfft`'s 1,800-word bit floor |
+| 32-bit system | 16,384 | 110,000 | 1,024–2,048 | Half-sized words halve `bigfft`'s `defaultFFTThresholdWords` (1800-word) bit floor |
 
 For most users, running `fibcalc --auto-calibrate` once (or relying on the `v5.1.0` defaults) is sufficient. The saved v5 profile will be reused on subsequent runs until the hardware configuration changes.
 

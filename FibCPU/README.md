@@ -22,7 +22,7 @@ commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
 
 **État vérifié (moteur hybride Fermat + NTT 3×64 bits `5-smooth`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
 (Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
-`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `0` `//nolint`/`//nosec`, `0` `unsafe`), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **93,4 %** Windows / **93,3 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
+`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `139` fichiers `.go` prod / `27 127` LOC, `143` fichiers `*_test.go` / `38 176` LOC, `960` tests, `54` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `17` ADR `0001`–`0017`, `0` `//nolint`/`//nosec`, `0` `unsafe`), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **93,4 %** Windows / **93,3 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
 Relevés antérieurs : 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
 vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
 [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibCPU/`, ce workflow
@@ -60,9 +60,12 @@ Prérequis : **Go 1.26.1+** (`go.mod` déclare `go 1.26.1`, sans directive `tool
 `go build -o fibcalc.exe ./cmd/fibcalc` puis `.\fibcalc.exe`.
 
 Le projet vit dans le dossier `FibCPU/` du dépôt [**`agbruneau/Fibonacci`**](../README.md), aux côtés de
-[Fib (`FibPolyglotte/`)](../FibPolyglotte/README.md) et [FibGPU (`FibGPU/`)](../FibGPU/README.md). Son dépôt d'origine, avec l'historique des commits et les
+[Fib (`FibPolyglotte/`)](../FibPolyglotte/README.md), [FibGPU (`FibGPU/`)](../FibGPU/README.md),
+[FibCPUGPU (`FibCPUGPU/`)](../FibCPUGPU/README.md), du tableau de bord [`cockpit/`](../cockpit/README.md),
+de la suite d'orchestration [`tests/`](../tests/README.md) et du dossier d'architecture
+[`architecture/`](../architecture/README.md). Son dépôt d'origine, avec l'historique des commits et les
 étiquettes de version, est **`agbruneau/FiboGo`**. Le chemin de module est
-`github.com/agbruneau/Fibonacci/FibCPU` (aligné sur celui de `FibGPU/`).
+`github.com/agbruneau/Fibonacci/FibCPU` (aligné sur ceux de `FibGPU/` et `FibCPUGPU/`).
 
 ```bash
 git clone https://github.com/agbruneau/Fibonacci.git
@@ -123,7 +126,7 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 
 ### Ingénierie de performance
 
-- **Moteur hybride Fermat + NTT 3×64 bits `5-smooth` (`50B`–`100B`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** : Fermat FFT en place conservé jusqu'à **`192M` mots** (`~F(17,7B)`) + `takahashiCombine` parallèle en 2 passes ; au-dessus (`> 192M` mots), **NTT 4-step *Strip-Mined L2-Fused* 3 premiers 64 bits** ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) `5-smooth` ($r_0 \in \{1, 3, 5, 15\}\cdot 2^k$) avec CRT Garner 192 bits parallèle en 2 passes en place (`0 unsafe`). Transition mémoire propre (`DiscardBumpAllocator` + `PurgeLargeWordPools()` + `releaseArenaBeforeGiantFinal`) et deux modes finaux : **Direct** (défaut ou `--memory-limit >= 48G`, `~40,4 Gio` à `100B`) et **Compact** (Karatsuba 1 niveau demi-taille `N/2`, automatique si `0 < --memory-limit < 48 GiB`, `28,32 Gio` à `100B` sous `44G`).
+- **Moteur hybride Fermat + NTT 3×64 bits `5-smooth` (`50B`–`100B`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** : Fermat FFT en place conservé jusqu'à **`192M` mots** (`~F(17,7B)`) + `takahashiCombine` parallèle en 2 passes ; au-dessus (`> 192M` mots), **NTT 4-step *Strip-Mined L2-Fused* 3 premiers 64 bits** ($P_1 = 2^{64}-2^{32}+1$ Goldilocks, $P_2 = 2^{64}-2^{40}+1$ Solinas, $P_3 = 2^{64}-241\cdot 2^{32}+1$ Montgomery) `5-smooth` ($N = r_0 \cdot 2^k$, $r_0 \in \{1, 3, 5\}$) avec CRT Garner 192 bits parallèle en 2 passes en place (`0 unsafe`). Transition mémoire propre (`DiscardBumpAllocator` + `PurgeLargeWordPools()` + `releaseArenaBeforeGiantFinal`) et deux modes finaux : **Direct** (défaut ou `--memory-limit >= 48G`, `~40,4 Gio` à `100B`) et **Compact** (Karatsuba 1 niveau demi-taille `N/2`, automatique si `0 < --memory-limit < 48 GiB`, `28,32 Gio` à `100B` sous `44G`).
 - **Pooling 64 bits, arène `~2,66×` et transfert zéro-copie ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D1/D2)** : pools de pointeurs dans `bigfft` (0 boxing SA6002, étendus jusqu'à `k=18`), recycleur 64 bits `largeWordPools` (20 classes quart d'octave `20M..512M` mots, `New: nil`) + `ReserveLargeWordCap` ; `CalculationArena` réduite à `~2,66 * wordsNeeded` avec résultat final `i == 0` détaché sans copie (`detachedResult`), et `stateCache` GC-immune borné via `(*BumpAllocator).Cap()`.
 - **Allocateur bump O(1) scopé** : 4 paliers (`4K/64K/1M/16M`), `ba.save/restore`, découpage 3 indices `[lo:hi:hi]`, `EstimateTransformBumpCapacity` et `PolyFromIntPooled`.
 - **GC monotone sans pauses STW et budget par morceaux `10B..100B`** : `GCController` (`runtime/metrics`, hausse monotone `gcAppliedLimit`, idempotence `begun`) assure `gc_cycles = 0` sur `1M..10B` sans `GOMEMLIMIT` manuel. `EstimateMemoryUsage` par morceaux (genou `nttBudgetKneeBytes = 868 MiB`, pente marginale `3×` au-dessus, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)) préserve `15,81 GiB` à `10B` et prévoit **`26,10 GiB`** à `50B` et **`38,22 GiB`** à `100B`.
@@ -379,6 +382,7 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
+- **Suite de tests et fuzzing** : `143` fichiers `*_test.go` (`38 176` LOC), **`960` tests**, **`54` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `gopter` et `26` vecteurs golden (`N <= 200 000`).
 - **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
   dernière mesure **93,4 %** des instructions sous Windows natif et **93,3 %** en WSL2 (post-[ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md), **23 paquets / 48 arêtes**). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
@@ -416,7 +420,7 @@ make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benc
 make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 24 047 LOC prod, 37 228 LOC test)
+make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 139 fichiers / 27 127 LOC prod, 143 fichiers / 38 176 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :

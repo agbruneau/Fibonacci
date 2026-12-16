@@ -38,11 +38,13 @@ This project adheres to a code of conduct. By participating, you are expected to
    git remote add upstream https://github.com/agbruneau/Fibonacci.git
    ```
 
-   FibCalc lives in the `FibCPU/` folder of `agbruneau/Fibonacci`, next to Fib
-   (`FibPolyglotte/`) and FibGPU (`FibGPU/`); run every command below from
-   `FibCPU/`. Its original repository, which keeps the commit history and the
-   release tags, is `agbruneau/FiboGo`. The Go module path is
-   `github.com/agbruneau/Fibonacci/FibCPU` (matching `FibGPU/`).
+   FibCalc lives in the `FibCPU/` folder of `agbruneau/Fibonacci`, alongside Fib
+   (`FibPolyglotte/`), FibGPU (`FibGPU/`), FibCPUGPU (`FibCPUGPU/`), the
+   monitoring dashboard (`cockpit/`), the cross-lab orchestration suite
+   (`tests/`), and the architecture documentation (`architecture/`); run every
+   command below from `FibCPU/`. Its original repository, which keeps the commit
+   history and the release tags, is `agbruneau/FiboGo`. The Go module path is
+   `github.com/agbruneau/Fibonacci/FibCPU` (matching `FibGPU/` and `FibCPUGPU/`).
 
 ## Development Setup
 
@@ -99,7 +101,10 @@ go build -o build/fibcalc ./cmd/fibcalc
 | `make coverage`   | Generate the HTML coverage report (asserts nothing) |
 | `make coverage-check` | Enforce the 90% floor — delegates to `bash scripts/check.sh --coverage-only` |
 | `make benchmark`  | Run benchmarks           |
+| `make bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (1x warm-up + `-count=8 -benchtime=3x`) |
 | `make bench-versioned` | Fixed-flag benchmark snapshot + Git/Go metadata (`build/bench/`, see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)) |
+| `make fuzz-smoke` | Run short smoke pass across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
+| `make stats`      | Print canonical package and LOC counts (23 packages, 139 prod / 143 test files) |
 | `make lint`       | Run linter               |
 | `make format`     | Format code              |
 | `make check`      | Pre-commit gate — delegates to `bash scripts/check.sh` |
@@ -361,9 +366,10 @@ internal/
    go test -bench=. -benchmem ./internal/fibonacci/
    ```
 
-4. **Fuzzing**: Find edge cases
+4. **Fuzzing**: Find edge cases across the 7 fuzz targets (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr` in `internal/bigfft/`, plus `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity` in `internal/fibonacci/`):
    ```bash
    go test -fuzz=FuzzFastDoublingConsistency ./internal/fibonacci/
+   go test -fuzz=FuzzNTTMulSqr ./internal/bigfft/
    ```
 
 ### Testing `CoreCalculator` in isolation

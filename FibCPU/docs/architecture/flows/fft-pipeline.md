@@ -1,74 +1,62 @@
-# FFT Multiplication Pipeline (bigfft)
+# FFT & NTT Multiplication Pipeline (`internal/bigfft`)
 
-Full path of `bigfft.Mul`/`Sqr`: activation threshold, allocation, polynomial conversion, transform, pointwise product, inverse transform.
+Full hybrid path of `internal/bigfft`: outer word gate (`defaultFFTThresholdWords`), hybrid dispatch between recursive Fermat FFT (`<= 192M` words, negacyclic recursion above `1,152` words, `parallelSteal`, `largeWordPools`) and 3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words, Direct & Compact modes).
 
 ```mermaid
 flowchart LR
-    subgraph Input["FFT Multiplication Input (bigfft.Mul/MulTo/Sqr/SqrTo)"]
-        A0{"len(x.Bits()) > getFFTThreshold()<br/>(default 1800 words; both operands for Mul/MulTo)"}
-        A0 -->|No| A0a[math/big fallback — no FFT at all]
+    subgraph Input["Entry Gate (bigfft.Mul / MulTo / Sqr / SqrTo)"]
+        A0{"len(x.Bits()) > getFFTThreshold()<br/>(defaultFFTThresholdWords = 1800 words;<br/>both operands for Mul/MulTo)"}
+        A0 -->|No| A0a[math/big Karatsuba fallback — no FFT]
         A0 -->|Yes| A1[fftmulTo / fftsqrTo]
-        A1 --> A2[fftSize / fftSizeSqr -> k, m]
+        A1 --> H0{"nttShouldActivate(wordLen)?<br/>(wordLen >= 192M words, ~F(17.7B), ADR-0017)"}
     end
 
-    subgraph Alloc["Memory Allocation"]
-        A2 --> B2["AcquireBumpAllocator(EstimateBumpCapacity(...))<br/>— unconditional on this path,<br/>O&#40;1&#41; pointer bump, zero fragmentation"]
-        B2 -.->|"poolAllocator is the other tempAllocator impl;<br/>it serves the non-bump Transform/Mul oracles<br/>and the parallel pointwise workers"| B3[poolAllocator: sync.Pool get]
+    subgraph NTTBranch["Regime 3: 3-Prime 64-Bit 5-Smooth 4-Step NTT (> 192M words)"]
+        H0 -->|Yes| N1["next5Smooth(outLen64): N = r0 * 2^k<br/>r0 in {1, 3, 5}, 10 <= k <= 32 (ntt_primes.go)"]
+        N1 --> N2["SqrNTTTo / MulNTTFinalTo (Direct or Compact N/2)<br/>P1 Goldilocks, P2 Solinas, P3 Montgomery<br/>4-step Bailey strip-mined cols + L2-fused rows (ntt_4step.go)<br/>parallelSteal + math/bits branchless kernels (0 unsafe)"]
+        N2 --> N3["2-pass parallel 192-bit Garner CRT in place<br/>(nttGarnerCarryInPlace, 65536-word chunks)<br/>ntt_words_64.go / ntt_words_32.go -> finalizeWords"]
+        N3 --> G3
     end
 
-    subgraph Convert["Polynomial Conversion"]
-        B2 --> C1[polyFromNat<br/>big.Int magnitude to polynomial]
-        C1 --> C2[Split into m-word coefficients]
-        C2 --> C3[Each coefficient becomes<br/>Fermat-ring element]
+    subgraph FermatAlloc["Regime 2: Fermat FFT Setup (<= 192M words)"]
+        H0 -->|No| A2["fftSize / fftSizeSqr -> k, m<br/>(fftSizeThreshold[15] = 900<<20, ADR-0016 D3)"]
+        A2 --> B2["AcquireBumpAllocator(EstimateBumpCapacity)<br/>4-tier pools (4K/64K/1M/16M) + 64-bit largeWordPools (20M..512M)<br/>pointer-boxed k=3..18 slice pools (0 SA6002)"]
+        B2 --> C1["polyFromNatPooled: split into m-word chunks<br/>each coefficient in Z/(2^(n*W)+1)"]
     end
 
-    subgraph ForwardFFT["Forward FFT Transform (TransformCachedWithBump)"]
-        C3 --> D1{"cacheGate(): enabled<br/>AND polyBitLen >= MinBitLen?"}
-        D1 -->|No| D3["TransformWithBump -> fourierWithBump<br/>Cooley-Tukey butterfly;<br/>cache never touched"]
-        D1 -->|Yes| D1a{computePolyKey in LRU?}
-        D1a -->|Hit| D2[cached PolValues returned]
-        D1a -->|Miss| D4[TransformWithBump, then putByKey]
-        D3 --> D5[Transformed coefficients]
+    subgraph ForwardFFT["Forward FFT (TransformCachedWithBump / TransformWithBump)"]
+        C1 --> D1{"cacheGate(): enabled<br/>AND polyBitLen >= MinBitLen?"}
+        D1 -->|No| D3["TransformWithBump -> fourierWithBump<br/>dynamic depth max(3, ceil(log2(GOMAXPROCS)))<br/>+ parallelSteal work-stealing"]
+        D1 -->|Yes| D1a{"Domain-separated maphash key<br/>(cacheKeyDomainPoly + p.M + lengths, REV-14)?"}
+        D1a -->|Hit| D2[Cached PolValues copied outside RLock]
+        D1a -->|Miss| D4[TransformWithBump, then putByKey 512 MiB cap]
+        D3 --> D5[Transformed PolValues]
         D2 --> D5
         D4 --> D5
     end
 
-    subgraph Pointwise["Pointwise Multiplication (PolValues.mul / sqr via runPointwise)"]
-        D5 --> E1{"K*(n+1) >= 65536<br/>AND runtime.NumCPU() > 1?"}
-        E1 -->|No| E1a[single loop over the K coefficients]
-        E1 -->|Yes| E1b["chunks on extra goroutines,<br/>non-blocking acquire on the FFT semaphore<br/>(cap = runtime.NumCPU); no token -> run inline"]
-        E1a --> E2[fermat.Mul / fermat.Sqr<br/>in the ring mod 2^&#40;n*W&#41; + 1]
-        E1b --> E2
-        E2 --> E4["addVV/subVV/addVW/subVW/shlVU/addMulVVW<br/>reached through go:linkname into math/big —<br/>declared in arith_decl.go:<br/>no per-architecture split, no CPU-feature test.<br/>The SIMD assembly is math/big's own.<br/>-tags purego swaps in arith_purego.go (math/bits)."]
-        E4 --> E6[Product coefficients]
+    subgraph Pointwise["Pointwise Fermat Multiply / Square (runPointwise + parallelSteal)"]
+        D5 --> E2{"fermat.Mul / Sqr residue size n<br/>(internal/bigfft/fermat.go)"}
+        E2 -->|"n < 30 words"| E2a[basicMul / single-pass basicSqr]
+        E2 -->|"30 <= n < 1,152 words"| E2b[math/big Karatsuba + reduceTo]
+        E2 -->|"n >= 1,152 words (ADR-0016 D3)"| E2c["Recursive negacyclic FFT (O(n log n log log n))<br/>bump-hosted ntransformWithBump + fourierSequential<br/>(0 allocs/op; cyclic fallback for arbitrary n)"]
+        E2a --> E4["arith_decl.go (go:linkname + //go:noescape)<br/>or -tags purego arith_purego.go (math/bits)"]
+        E2b --> E4
+        E2c --> E4
     end
 
-    subgraph InverseFFT["Inverse FFT Transform (invTransform)"]
-        E6 --> F1[fourierWithBump backward=true<br/>inverse butterfly]
-        F1 --> F2["fermat.Shift by -k:<br/>divide by K = 1&lt;&lt;k"]
-    end
-
-    subgraph Output["Result Conversion"]
-        F2 --> G1[IntTo<br/>polynomial to big.Int magnitude]
-        G1 --> G2["Reassemble coefficients with<br/>carry propagation (addVV / addVW), then trim"]
-        G2 --> G3[Return big.Int product]
-    end
-
-    subgraph Cache["Transform Cache Details"]
-        H1[LRU eviction policy]
-        H2[Thread-safe RWMutex]
-        H3[Configurable max entries]
-        H4[Benefits cache-consulting paths only<br/>direct Mul/Sqr/MulTo/SqrTo —<br/>no effect on any doubling loop]
+    subgraph InverseFFT["Inverse Transform & Recombination"]
+        E4 --> F1["fourierWithBump backward=true<br/>+ parallel in-place divByPow2 (normalizeInvTransform)"]
+        F1 --> G1["IntTo: carry-propagating reassembly + trim"]
+        G1 --> G3[Return big.Int product]
     end
 
     style Input fill:#e1f5fe
-    style Alloc fill:#f3e5f5
-    style Convert fill:#fff3e0
+    style NTTBranch fill:#ede7f6
+    style FermatAlloc fill:#f3e5f5
     style ForwardFFT fill:#e8f5e9
     style Pointwise fill:#fce4ec
     style InverseFFT fill:#e0f2f1
-    style Output fill:#f5f5f5
-    style Cache fill:#fffde7
 ```
 
 ---

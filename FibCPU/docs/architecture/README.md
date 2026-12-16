@@ -1,6 +1,6 @@
 # FibCPU Architecture — Detailed Reference
 
-> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`FibCPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`FibPolyglotte/` (Fib)](../../../FibPolyglotte/README.md) · [`FibGPU/`](../../../FibGPU/README.md) · [`cockpit/`](../../../cockpit/README.md) · [`tests/`](../../../tests/README.md) · [`architecture/`](../../../architecture/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`FibCPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`FibPolyglotte/` (Fib)](../../../FibPolyglotte/README.md) · [`FibGPU/`](../../../FibGPU/README.md) · [`FibCPUGPU/`](../../../FibCPUGPU/README.md) · [`cockpit/`](../../../cockpit/README.md) · [`tests/`](../../../tests/README.md) · [`architecture/`](../../../architecture/README.md)
 
 This directory holds the detailed architecture documentation of the FibCalc project: technical diagrams, data flows, and the invariant validation record (§5). The ADRs (Architectural Decision Records) do not live here but in [`docs/adr/`](../adr/); §4 below gives only their index.
 

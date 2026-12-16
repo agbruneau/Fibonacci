@@ -84,14 +84,15 @@ not formally profiled to date).
   - `HeuristicKey()` (`hardware.go:HardwareHeuristic.HeuristicKey`) /
     `CurrentHardwareHeuristicKey()` (`hardware.go:CurrentHardwareHeuristicKey`) —
     calibration profile invalidation (a profile calibrated on a different SIMD
-    class is rejected);
-  - **the three adaptive threshold estimators**, which branch directly
-    on `h.SIMD`: `thresholds.go:estimateParallelThresholdForHeuristic`
-    (parallel: −512 / −256 bits if NumCPU ≥ 8),
-    `thresholds.go:estimateFFTThresholdForHeuristic` (FFT: 460,000 / 480,000 /
-    500,000 bits for AVX512 / AVX2 / other),
-    `thresholds.go:estimateStrassenThresholdForHeuristic` (Strassen: 224 / 240 /
-    256 bits if NumCPU ≥ 4).
+    class is rejected).
+  - **The three adaptive threshold estimators** in `internal/config/thresholds.go`
+    no longer subtract SIMD offsets (`PERF-05`, `PERF-14`, `ANOM-07`):
+    `estimateParallelThresholdForHeuristic` uses CPU count only
+    (`0` for 1 CPU, `16,384` for `2–16` CPUs, `32,768` for `> 16` CPUs),
+    `estimateFFTThresholdForHeuristic` uses machine word size only
+    (`220,000` bits on 64-bit, `110,000` bits on 32-bit), and
+    `estimateStrassenThresholdForHeuristic` uses CPU count only
+    (`1,024` bits for `>= 4` CPUs, `2,048` bits for `< 4` CPUs).
 - On non-amd64/386 architectures, no advanced SIMD detection;
   only the `NumCPU`/`GOARCH` classification applies.
 
@@ -122,6 +123,32 @@ not formally profiled to date).
   `time`.
 - `TestResolution` (`clock_test.go`) fails if the smallest observable step
   exceeds 50 µs; the CI `gate` job runs it on `windows-latest`.
+
+### 2.5 `internal/bigfft/ntt_words_64.go` & `ntt_words_32.go`
+
+- Split by machine word width (`ADR-0017 D2`) with **zero `unsafe`**:
+  - `ntt_words_64.go` (`//go:build !386 && !arm && !mips && !mipsle`): maps one
+    64-bit `big.Word` directly to one `uint64` NTT limb and stores prime-1
+    residues and final Garner output **in place** inside the destination
+    `[]big.Word` buffer in 512-word stack tiles (avoiding an extra `~8 GiB`
+    copy at `F(100B)`).
+  - `ntt_words_32.go` (`//go:build 386 || arm || mips || mipsle`): pairs two
+    32-bit `big.Word` limbs into each `uint64` NTT limb (`nttReadU64`,
+    `nttWordSplit`, `nttWordOffsetForU64`) and unpacks `[]uint64` residues back
+    to `[]big.Word` on `finalizeWords()`.
+- Verified green under `GOARCH=386` and `-tags purego`.
+
+### 2.6 `internal/fibc/limbs_64.go` & `limbs_32.go`
+
+- Split by the same word-size build tags (`ADR-0017 D5`) with **zero `unsafe`**
+  and strict little-endian canonical wire format (`"FIBC"` v1):
+  - `limbs_64.go` (`//go:build !386 && !arm && !mips && !mipsle`): streams
+    `big.Word` slices in `256 KiB` buffers (`4,096`-word batches) using a
+    `4×`-unrolled `encodeWordsLE64` loop over `binary.LittleEndian.PutUint64`.
+  - `limbs_32.go` (`//go:build 386 || arm || mips || mipsle`): packs pairs of
+    32-bit `big.Word` limbs into `uint64_le` on write (`32 KiB` stack buffer)
+    and splits `uint64_le` back into two 32-bit words on read (`appendLimbsAsWords`),
+    trimming any trailing zero high word (`finalizeBigIntWords`).
 
 ## 3. Race detector
 
@@ -243,12 +270,13 @@ all six targets exit 0.
   dependencies, not through rewriting the core.
 - **`unsafe`**: outside Windows, production code does **not** use
   `unsafe.Pointer`; the uses of `unsafe` are `unsafe.Sizeof`
-  (`internal/bigfft/fft.go:_W`) and the blank import required by `go:linkname`
-  (`import` block of `internal/bigfft/arith_decl.go`). The Windows build adds
-  two `unsafe.Pointer` conversions in `internal/clock/clock_windows.go`
-  (`//go:build windows`), the out-parameter of the `QueryPerformanceCounter`
-  and `QueryPerformanceFrequency` system calls, since 2026-10-10 (ADR-0014).
-  This paragraph said "does not use `unsafe.Pointer`" until 2026-11-07; a
-  Windows-hosted `gosec` (G103) reports both. The other `unsafe.Pointer` is in a test
+  (`internal/bigfft/fft.go:_W`), zero-copy word-slice hashing in `internal/bigfft/fft_cache.go`,
+  and the blank import required by `go:linkname` (`internal/bigfft/arith_decl.go`).
+  Both the 3-prime 64-bit NTT engine (`internal/bigfft/ntt_*.go`) and the `"FIBC"` v1
+  binary codec (`internal/fibc/*.go`) use **zero `unsafe`** (`ADR-0017 D2/D5`).
+  The Windows build adds two `unsafe.Pointer` conversions in
+  `internal/clock/clock_windows.go` (`//go:build windows`), the out-parameter of
+  the `QueryPerformanceCounter` and `QueryPerformanceFrequency` system calls,
+  since 2026-10-10 (ADR-0014). The other `unsafe.Pointer` is in a test
   (`internal/fibonacci/memory/arena_test.go`, `TestCalculationArena_MultipleAllocs_NoAliasing`).
 - **32-bit**: compiles since 2026-09-07, not tested by CI and not distributed; see §1.

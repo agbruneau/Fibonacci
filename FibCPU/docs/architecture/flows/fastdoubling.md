@@ -1,6 +1,6 @@
 # Fast Doubling Pipeline
 
-From the `FibCalculator` decorator to result extraction, by way of `DoublingFramework` and the FFT step.
+From the `FibCalculator` decorator to zero-copy result extraction, by way of `DoublingFramework` (Takahashi 2-squaring recurrence), `takahashiCombine`, and the hybrid Fermat FFT / 3-prime 64-bit NTT backend.
 
 ```mermaid
 flowchart LR
@@ -8,81 +8,73 @@ flowchart LR
         A1[FibCalculator.Calculate] --> A4[Create ProgressSubject]
         A4 --> A5["Register ChannelObserver<br/>(if progressChan != nil)"]
         A5 --> A5b[CalculateWithObservers]
-        A5b --> A5c[Memory budget guard, GCController,<br/>reporter = subject.Freeze or no-op]
+        A5b --> A5c["Memory budget guard (CanCalculate),<br/>monotone GCController, reporter = subject.Freeze"]
         A5c --> A2{n <= 93?}
-        A2 -->|Yes| A3["calculateSmall:<br/>iterative big.Int addition"]
-        A2 -->|No| A5d["configureFFTCache, EnsurePoolsWarmed,<br/>gcCtrl.WithGC wrapping core.CalculateCore()"]
+        A2 -->|Yes| A3["calculateSmall:<br/>iterative uint64/big.Int fast path"]
+        A2 -->|No| A5d["configureFFTCache (skipped for gmp),<br/>gcCtrl.WithGC wrapping core.CalculateCore()<br/>(bigfft pools warmed lazily on first FFT entry)"]
     end
 
-    subgraph Strategy["CoreCalculator (chosen by the factory before Calculate)"]
+    subgraph Strategy["CoreCalculator (chosen by factory before Calculate)"]
         A5d --> B1{Which CoreCalculator?}
-        B1 -->|fast| B2["FastDoublingCalculator:<br/>acquireStateForN, normalizeOptions,<br/>AdaptiveStrategy"]
-        B1 -->|fft| B3["FFTBasedCalculator:<br/>AcquireStateForN, FFTOnlyStrategy,<br/>useParallel hard-coded false"]
-        B1 -->|"gmp — -tags gmp (auto-registered in<br/>NewDefaultFactory via taggedRegistrations,<br/>EVAL-23)"| B4["GMPCalculator: standalone loop,<br/>no DoublingFramework"]
+        B1 -->|fast| B2["FastDoublingCalculator:<br/>stateCache.acquireStateForN (~2.66x arena),<br/>normalizeOptions, useParallel, AdaptiveStrategy"]
+        B1 -->|fft| B3["FFTBasedCalculator:<br/>stateCache.acquireStateForN (~2.66x arena),<br/>normalizeOptions, useParallel aligned with fast,<br/>FFTOnlyStrategy"]
+        B1 -->|"gmp (-tags gmp)"| B4["GMPCalculator: standalone Takahashi loop<br/>(advanceUint64Prefix + executeParallel2 on a^2/c^2)"]
     end
 
-    subgraph Framework["DoublingFramework.ExecuteDoublingLoop"]
-        B2 --> C1[numBits = bits.Len64 of n]
-        B3 --> C1
-        C1 --> C2[Iterate bits MSB to LSB]
-        C2 --> C3["Doubling step (unconditional)<br/>F(2k) = 2*FK*FK1 - FK^2<br/>F(2k+1) = FK1^2 + FK^2"]
+    subgraph Framework["DoublingFramework.ExecuteDoublingLoop (Takahashi 2-squaring)"]
+        B2 --> C0["reserveLargeWordCapForN(n)<br/>advanceUint64Prefix (k <= 92/93 in uint64)"]
+        B3 --> C0
+        C0 --> C0a{Done in uint64?}
+        C0a -->|Yes| G3
+        C0a -->|No| C1["Convert (F(k), F(k+1)) to (a, c) = (F(k), F(k-1))<br/>signMinus = (k & 1 == 1); iterate i = startBit..0"]
+        C1 --> C2{"i == 0 (final bit)?"}
+        C2 -->|No| C3["Interior step: executeTakahashiStep<br/>2 squarings: T1 = a^2, T2 = c^2"]
+        C2 -->|Yes| C4["Final step: executeTakahashiFinalStep<br/>1 multiply: even a*(a+2c) | odd (2a-c)*(2a+c)+2*(-1)^k"]
     end
 
-    subgraph Multiply["Multiplication Decision (strategy.ExecuteStep)"]
-        C3 -->|AdaptiveStrategy| D1{"FFTThreshold > 0 AND<br/>FK1.BitLen() > FFTThreshold?<br/>(FK1 only — strictly greater)"}
-        D1 -->|No| D2[executeDoublingStepMultiplications<br/>smartMultiply/smartSquare, math/big]
-        D1 -->|Yes| D3[executeDoublingStepFFT]
-        C3 -->|"FFTOnlyStrategy — no threshold test"| D3
-        C3 -.->|"computed in the loop BEFORE ExecuteStep,<br/>passed as inParallel to BOTH branches"| D4{shouldParallelizeMultiplicationCached}
-        D4 -->|"maxBitLen > FFTThreshold:<br/>true only if > ParallelFFTThreshold (5M)"| D4a[inParallel]
-        D4 -->|"otherwise: maxBitLen > ParallelThreshold"| D4a
+    subgraph Dispatch["Regime & Parallelism Dispatch"]
+        C3 -->|AdaptiveStrategy| D1{"FFTThreshold > 0 AND<br/>state.FK.BitLen() > FFTThreshold (220k)?"}
+        C4 -->|AdaptiveStrategy| D1
+        D1 -->|No| D2["Regime 1: math/big Karatsuba<br/>executeTakahashi*Multiplications<br/>(executeParallel2 when inParallel;<br/>subFFTOpts.FFTThreshold = 0 on final bit)"]
+        D1 -->|Yes| D3["executeTakahashiStepFFT / FinalStepFFT"]
+        C3 -->|"FFTOnlyStrategy (threshold ignored)"| D3
+        C4 -->|"FFTOnlyStrategy (threshold ignored)"| D3
+        C1 -.->|"computed once per bit before step"| D4{shouldParallelizeMultiplicationCached}
+        D4 -->|"FFT active: true ONLY in<br/>(ParallelFFTThreshold 1M, ParallelFFTMaxBits 4M]"| D4a[inParallel]
+        D4 -->|"sub-FFT: maxBitLen > ParallelThreshold (16384)"| D4a
     end
 
-    subgraph FFTPipeline["FFT Doubling Step (mono-goroutine forward phase)"]
-        D3 --> E1[GetFFTParams -> k, m<br/>ValueSize -> n]
-        E1 --> E2[Acquire/Reset state-bound BumpAllocator<br/>sized by fftBumpCapWords]
-        E2 --> E3[PolyFromInt on FK and FK1]
-        E3 --> E6["TransformWithBump x2<br/>(NOT TransformCached —<br/>the doubling loop never consults the LRU)"]
-        E6 --> E7[executeFFTTransforms:<br/>T3 = FK*FK1, T1 = FK1², T2 = FK²]
+    subgraph HybridEngine["Hybrid Fermat FFT / 3-Prime 64-Bit NTT (internal/fibonacci/fft.go)"]
+        D3 --> H0{"targetWords >= NTTThresholdWords()<br/>(192M words, ~F(17.7B), ADR-0017)?"}
+        H0 -->|"No (<= 192M words)"| F1["Regime 2: Fermat FFT (Z/(2^k+1))<br/>ensureStateFFTPoolsWarmed + acquireStateBump<br/>PolyFromIntPooled + TransformWithBump (no LRU)<br/>recursive negacyclic Fermat > 1,152 words<br/>parallelSteal + largeWordPools (gc = 0)"]
+        H0 -->|"Yes (> 192M words)"| N0["Clean Fermat -> NTT teardown:<br/>DiscardBumpAllocator + PurgeLargeWordPools<br/>+ releaseArenaBeforeGiantFinal (on i == 0)"]
+        N0 --> N1{"Interior Sqr vs Final Mul?"}
+        N1 -->|Interior| N2["Regime 3: SqrNTTTo (a^2, c^2)<br/>3x64b 5-smooth 4-step + Garner 192b"]
+        N1 -->|"Final, Direct (limit == 0 or >= 48 GiB)"| N3["Regime 3a: MulNTTFinalTo(compact=false)<br/>early freeX/freeY at Prime 3 (~40.4 GiB @ 100B)"]
+        N1 -->|"Final, Compact (0 < limit < 48 GiB)"| N4["Regime 3b: MulNTTFinalTo(compact=true)<br/>1-level Karatsuba N/2 (28.32 GiB @ 100B @ 44G)"]
     end
 
-    subgraph Parallel["Per-operation Execution (executeFFTTransforms)"]
-        D4a -.-> F0
-        E7 --> F0{inParallel?}
-        F0 -->|No| F0a[op1, op2, op3 sequentially<br/>with ctx.Err checks between]
-        F0 -->|Yes| F2[executeParallel3]
-        F2 --> F3["Launch 3 goroutines FIRST,<br/>each acquires a task-semaphore token<br/>INSIDE itself (runParallel3Op)"]
-        F3 --> F1["Task semaphore cap = runtime.GOMAXPROCS(0)"]
-        F1 --> E7b[per op: PolValues.Mul/Sqr]
-        F0a --> E7b
-        E7b --> F4{"runPointwise:<br/>K*(n+1) >= 65536 and NumCPU > 1?"}
-        F4 -->|Yes| F4a["chunks on extra goroutines,<br/>non-blocking acquire on the bigfft<br/>FFT semaphore (cap = runtime.NumCPU)"]
-        F4 -->|No| F4b[single loop over the K coefficients]
-        F4a --> E8[InvTransform: fourier backward,<br/>then Shift by -k = divide by K]
-        F4b --> E8
-        E8 --> E9[IntToBigInt: poly to big.Int<br/>with carry propagation]
-    end
-
-    subgraph Result["Result Extraction (back in ExecuteDoublingLoop)"]
-        D2 --> G1["Post-multiply: T3 = 2·T3 − T2, T1 = T1 + T2<br/>then rotate FK, FK1, T1, T2, T3"]
-        E9 --> G1
-        G1 --> G1b{Current bit of n set?}
-        G1b -->|1| G1c["Advance one index<br/>FK, FK1 = FK1, FK+FK1"]
-        G1b -->|0| G2{More bits?}
-        G1c --> G2
-        G2 -->|Yes| C2
-        G2 -->|No| G3["Deep-copy result out of arena<br/>releaseStateWithResult (no steal: P1-04)"]
-        G3 --> G4["Return the state: cachedState slot then<br/>statePool (FastDoubling), statePool only (FFTBased)"]
-        G4 --> G5[Return big.Int result]
+    subgraph Combine["Combine & Zero-Copy Result Extraction"]
+        D2 --> G1["Interior: takahashiCombine (parallel 2-pass >= 65,536 words)<br/>F(2k-1) = sa+sc, F(2k+1) = 4*sa-sc+2*(-1)^k, F(2k) = F(2k+1)-F(2k-1)"]
+        F1 --> G1
+        N2 --> G1
+        G1 --> G2["Next bit (update signMinus, ReportStepProgress)"]
+        G2 --> C2
+        F1 -->|"Final i == 0 -> heap detachedResult"| G3
+        D2 -->|"Final i == 0 -> heap detachedResult"| G3
+        N3 -->|"Final i == 0 -> heap detachedResult"| G3
+        N4 -->|"Final i == 0 -> heap detachedResult"| G3
+        G3["releaseStateWithResult:<br/>zero-copy handoff for s.detachedResult<br/>(deep-copy fallback only for arena-aliased slots)"]
+        G3 --> G4["Return state to shared stateCache<br/>(arena <= 4M words & bump.Cap() <= 4M)<br/>or statePool (drop if > 50M bits)"]
+        G4 --> G5[Return big.Int F(n)]
     end
 
     style Input fill:#e1f5fe
     style Strategy fill:#f3e5f5
     style Framework fill:#fff3e0
-    style Multiply fill:#e8f5e9
-    style FFTPipeline fill:#fce4ec
-    style Parallel fill:#e0f2f1
-    style Result fill:#f5f5f5
+    style Dispatch fill:#e8f5e9
+    style HybridEngine fill:#fce4ec
+    style Combine fill:#e0f2f1
 ```
 
 ---

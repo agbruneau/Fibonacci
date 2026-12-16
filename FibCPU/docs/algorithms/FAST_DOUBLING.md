@@ -1,7 +1,7 @@
 # Fast Doubling Algorithm
 
-> **Arithmetic operations**: pure `uint64` prefix for leading bits (`k <= 92/93`), then Takahashi's 2-squaring recurrence per interior bit (2 squarings) and **1 multiplication** on the final bit (`i == 0`) for both even and odd `n` (`PERF-08`, `PERF-09`)
-> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; with `internal/bigfft`'s recursive negacyclic FFT (`PERF-13`), M(n) = O(n log n log log n) asymptotically. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
+> **Arithmetic operations**: pure `uint64` prefix for leading bits (`k <= 92/93`), then Takahashi's 2-squaring recurrence per interior bit (2 squarings + parallel 2-pass `takahashiCombine`, `ADR-0017`) and **1 multiplication** on the final bit (`i == 0`) for both even and odd `n` (`PERF-08`, `PERF-09`)
+> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; with `internal/bigfft`'s hybrid engine (recursive negacyclic Fermat FFT above **`1,152` words** up to **`192M` words**, `ADR-0016 D3`, plus **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words**, `ADR-0017`), M(n) = O(n log n log log n) asymptotically and scales cleanly to `F(100B)`. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
 
 ## Introduction
 
@@ -99,10 +99,10 @@ graph TD
     DoneEarly -- Yes --> RetEarly([Return F(n)])
     DoneEarly -- No --> Init["Init a = F(k), c = F(k+1)-F(k), sign = (-1)^k"]
     Init --> CheckLast{"i == 0 (final bit)?"}
-    CheckLast -- Yes --> Final["executeTakahashiFinalStep (1 multiply)<br/>even: a*(a+2c)<br/>odd: (2a-c)*(2a+c) + 2*(-1)^k"]
+    CheckLast -- Yes --> Final["executeTakahashiFinalStep (1 multiply)<br/>Fermat <= 192M words or NTT 3x64b Direct/Compact > 192M<br/>even: a*(a+2c) | odd: (2a-c)*(2a+c) + 2*(-1)^k<br/>→ detachedResult (zero-copy handoff)"]
     Final --> Done([Return F(n)])
-    CheckLast -- No --> Sqr["executeTakahashiStep (2 squarings)<br/>sa = a², sc = c²"]
-    Sqr --> Combine["F(2k-1) = sa + sc<br/>F(2k+1) = 4*sa - sc + 2*(-1)^k<br/>F(2k) = F(2k+1) - F(2k-1)"]
+    CheckLast -- No --> Sqr["executeTakahashiStep (2 squarings)<br/>math/big <= 220k bits | Fermat <= 192M words | NTT SqrNTTTo > 192M<br/>sa = a², sc = c²"]
+    Sqr --> Combine["takahashiCombine (parallel 2-pass >= 65,536 words)<br/>F(2k-1) = sa + sc, F(2k+1) = 4*sa - sc + 2*(-1)^k<br/>F(2k) = F(2k+1) - F(2k-1)"]
     Combine --> IsBitSet{Current Bit == 1?}
     IsBitSet -- No --> Even["(a, c) = (F(2k), F(2k-1)), sign = +1"]
     IsBitSet -- Yes --> Odd["(a, c) = (F(2k+1), F(2k)), sign = -1"]
@@ -180,41 +180,50 @@ Both `AdaptiveStrategy` (`FastDoublingCalculator`) and `FFTOnlyStrategy` (`FFTBa
 
 Before allocating or mutating any `big.Int` buffers inside the loop, `advanceUint64Prefix` (`PERF-08`) processes the leading MSB bits of `n` in pure `uint64` registers while the resulting index stays `<= 92` (or `<= 93` on `i == 0`), skipping the first 6–7 `big.Int` iterations with zero allocations.
 
-### 2. State Pooling with sync.Pool & Shared `stateCache`
+After the two interior squarings ($T_1 = a^2, T_2 = c^2$), **`takahashiCombine`** (`internal/fibonacci/doubling_framework.go`, `takahashiCombineEven` / `takahashiCombineOdd`) computes the next `(s.FK, s.FK1)` pair directly in one word-level fused pass (replacing 5 full-slice `math/big` passes). Since [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md), once operand length reaches `parallelCombineThresholdWords = 65,536` words, `takahashiCombine` and the final-operand builders (`buildFinalEvenOperand`, `buildFinalOddOperands`, `cloneWordsParallel`) execute in **2 parallel passes**: pass 1 combines independent `65,536`-word chunks across `GOMAXPROCS` workers while recording per-chunk signed carries, and pass 2 propagates carries across chunk boundaries — cutting `F(10B)` wall time from `10.66 s` to `8.78 s` (WSL2) / `8.80 s` to `8.13 s` (Windows).
 
-Calculation states are recycled via a `sync.Pool`. The `CalculationState` type is public; besides five `*big.Int` temporaries it owns its calculation arena, its FFT scratch allocator, and the target index for lazy FFT pool warming (ten fields total):
+### 2. State Pooling with sync.Pool, Shared `stateCache` & Zero-Copy `detachedResult`
+
+Calculation states are recycled via a `sync.Pool`. The `CalculationState` type owns five `*big.Int` temporaries, its interior `CalculationArena`, its FFT bump scratch, a heap-allocated `detachedResult` pointer, and lazy Fermat/NTT lifecycle flags:
 
 ```go
 type CalculationState struct {
     FK, FK1, T1, T2, T3 *big.Int
 
-    arena         *memory.CalculationArena // state-bound arena (5 balanced 2x slots, PERF-07)
-    arenaCapWords int                      // cached arena capacity in words
+    arena           *memory.CalculationArena // interior arena (~2.66x wordsNeeded, ADR-0016 D2)
+    arenaCapWords   int                      // cached arena capacity in words
 
     bump            *bigfft.BumpAllocator // FFT forward-transform scratch, acquired once per calculation (F-012)
-    fftBumpCapWords int                   // bump capacity targeted at the final doubling step
+    fftBumpCapWords int                   // bump capacity capped at NTTThresholdWords (ADR-0017)
     targetN         uint64                // target Fibonacci index for lazy FFT pool warming (PERF-07)
+    detachedResult  *big.Int              // heap-allocated final F(n) for zero-copy handoff (ADR-0016 D2)
+    fftWarmed       bool                  // tracks lazy pool warming
+    nttEntered      bool                  // tracks one-time Fermat -> NTT pool teardown (ADR-0017)
 }
 ```
 
-Both `FastDoublingCalculator` and `FFTBasedCalculator` embed the shared `stateCache` (`PERF-07`), acquiring via `c.acquireStateForN(n)` and releasing via `c.releaseState(s)` on error or `c.releaseStateWithResult(s, raw)` on success (deep-copying the result out of the arena before returning the state to the GC-immune slot or `sync.Pool`). The public `AcquireStateForN`/`ReleaseState`/`ReleaseStateWithResult` functions remain exported for custom callers.
+Both `FastDoublingCalculator` and `FFTBasedCalculator` embed the shared `stateCache` (`PERF-07`), acquiring via `c.acquireStateForN(n)` and releasing via `c.releaseState(s)` on error or `c.releaseStateWithResult(s, raw)` on success. When `raw == s.detachedResult` (the final `i == 0` step writes directly to a heap `*big.Int` outside `s.arena`), `extractDetachedOrCopy` hands it off **zero-copy** (`ADR-0016 D2`); any arena-aliased slot (such as the small-`n` `uint64` prefix or a custom strategy) is still deep-copied out before resetting the arena.
 
-Objects exceeding `MaxPooledBitLen` (50M bits) are left for GC rather than returned to the pool.
+Objects exceeding `MaxPooledBitLen` (50M bits) are left for GC rather than returned to the pool (`overLimit` evaluated before `clearStateAliases`).
 
-### 3. Calculation Arena (Balanced 2× Slots, State-Bound)
+### 3. Calculation Arena (`~2.66×` Interior Slots, State-Bound) & Giant NTT Transition
 
-For N > 1,000, a `CalculationArena` pre-allocates a single contiguous `10 * wordsNeeded` block (ADR-0009 R4) for all five `big.Int` backing arrays. Since `v5.1.0` (`PERF-07`, `ADR-0015 D4`), `prepareStateForN` distributes that budget evenly at **`2 * wordsNeeded` words per slot** across all five variables (`FK`, `FK1`, `T1`, `T2`, `T3`) — eliminating the 50 % unused-arena waste that previously forced `(*Poly).IntTo` to spill to the heap on the final doubling step (verified at **0 bytes / 0 heap reallocations** across all five slots on F(1.5M) and F(10M)).
+For `N > 1,000`, `CalculationArena` pre-allocates a single contiguous block sized by `memory.ArenaSizingForN(n)` (`ADR-0016 D2`): each of the five interior slots (`FK`, `FK1`, `T1`, `T2`, `T3`) receives `wordsNeeded/2 + wordsNeeded/32 + 512` words — **`~2.66 * wordsNeeded` total** (down from `10 * wordsNeeded`), because interior Takahashi steps never exceed `~0.52 * wordsNeeded` while the full-size final step `i == 0` writes directly into the detached heap result `s.detachedResult`.
 
-If the arena is exhausted, allocation falls back to the standard heap. Past `maxArenaPoolWords` (~50M words / ~400 MB), the arena is dropped rather than pooled. `ReleaseStateWithResult` performs a single deep-copy of the result out of the arena (~850 KB for F(10M)) so the arena can be reset and reused safely.
+If the arena is exhausted, allocation falls back to the standard heap. Past `maxArenaPoolWords` (50M words / ~400 MB), the arena is dropped rather than pooled. Two refinements layered on top of the pool are shared by both `FastDoublingCalculator` and `FFTBasedCalculator` via `stateCache`:
 
-Two refinements layered on top of the pool (now shared by both `FastDoublingCalculator` and `FFTBasedCalculator` via `stateCache`, `PERF-07`):
+- **GC-immune cache slot** (`cachedState`, `atomic.Pointer[CalculationState]`): bounded by `maxCachedArenaWords` (`4M` words ≈ `32 MiB`, checked on both `arenaCapWords` and `s.bump.Cap()`, covering `n` up to `~138M`), surviving GC cycles between calls.
+- **Per-calculation FFT bump allocator & scoped `largeWordPools` hint** (`reserveLargeWordCapForN`): `fftBumpCapWords` is capped at `bigfft.NTTThresholdWords()` (`192M` words) so giant calculations (`50B`/`100B`) never pre-allocate multi-GiB Fermat scratch past the NTT crossover, while `1B..10B` reuse 3–4 demand-paged `largeWordPools` buffers with `gc = 0`.
 
-- **GC-immune cache slot** (`cachedState`, `atomic.Pointer[CalculationState]`): bounded by `maxCachedArenaWords` (4M words, ~32 MB, covering `n` up to ≈ 36.9M), surviving any GC cycles between calls.
-- **Per-calculation FFT bump allocator** (`fftBumpCapWords`): sized once with the exact `bigfft.EstimateBumpCapacity` (`PERF-02`, 0 heap fallbacks up to `N = 10^8`), carried by the state, and `Reset()` between steps.
+**Transition to 3-prime 64-bit 5-smooth NTT (`> 192M` words, `ADR-0017`)**:
+- **Interior giant steps** (`executeTakahashiStepFFT` → `executeTakahashiStepNTT` when `targetWords >= 192M` words, `~F(17.7B)`): on first entry (`!s.nttEntered`), drops Fermat scratch via `bigfft.DiscardBumpAllocator(s.bump)` + `bigfft.PurgeLargeWordPools()` + `runtime.GC(); debug.FreeOSMemory()`, then computes $T_1 = a^2$ and $T_2 = c^2$ via `bigfft.SqrNTTTo`.
+- **Final giant step** (`executeTakahashiFinalStepFFT` → `executeTakahashiFinalStepNTT` when `targetWords >= 192M` words): extracts the standalone operands (`cloneWordsParallel` + `buildFinalEvenOperand`, or `buildFinalOddOperands`), calls `s.releaseArenaBeforeGiantFinal()` to drop `CalculationArena`, `s.bump`, and `largeWordPools` + reclaim OS pages, then invokes `bigfft.MulNTTFinalTo` with early operand release (`freeX`/`freeY` at Prime 3):
+  - **Direct mode** (`--memory-limit` unset or `>= 48 GiB`): 3 transforms/prime (`40.39 GiB` WSL2 / `40.41 GiB` Win at `F(100B)`, `1m 59.78 s` wall WSL2 / `2m 13.40 s` calc Win).
+  - **Compact mode** (`0 < --memory-limit < 48 GiB`, `compactNTTMemoryThreshold = 48 << 30`): 1-level Karatsuba at half-size `N/2` (`28.32 GiB <= 32 GiB` at `F(100B)` under `-memory-limit 44G`, `2m 35.72 s` wall WSL2).
 
 ### 4. Parallel Multiplication via Strategy
 
-Under Takahashi's 2-squaring recurrence (`PERF-09`), `executeTakahashiStepMultiplications` runs the two independent squarings (`a^2` and `c^2`) concurrently via `executeParallel2` (1-alloc `[2]error` struct bounded by `getTaskSemaphore()`), and `executeTakahashiStepFFT` parallelizes the two FFT squarings/inverse transforms when `inParallel` is true (`PERF-08`, `PERF-09`). `DoublingFramework.ExecuteDoublingLoop` computes `shouldParallelizeMultiplicationCached(opts, fkBitLen, fk1BitLen)` and passes the verdict as `inParallel`:
+Under Takahashi's 2-squaring recurrence (`PERF-09`), `executeTakahashiStepMultiplications` runs the two independent squarings (`a^2` and `c^2`) concurrently via `executeParallel2` (1-alloc `parallel2Result` bounded by `getTaskSemaphore()`), and `executeTakahashiStepFFT` parallelizes the two FFT squarings/inverse transforms when `inParallel` is true (`PERF-08`, `PERF-09`). `DoublingFramework.ExecuteDoublingLoop` computes `shouldParallelizeMultiplicationCached(opts, fkBitLen, fk1BitLen)` and passes the verdict as `inParallel`:
 
 ```go
 // Narrow interface for basic operations
@@ -232,10 +241,10 @@ type DoublingStepExecutor interface {
 }
 ```
 
-Parallelism considerations:
-- **Activation threshold**: `DefaultParallelThreshold` = 4,096 bits (library default); CLI heuristic `16,384` bits (`<= 16` CPUs) / `32,768` bits (`> 16` CPUs) (`PERF-05`)
-- **Disabled with FFT**: FFT already saturates CPU cores internally
-- **Re-enabled for very large numbers**: Above `ParallelFFTThreshold` (5,000,000 bits)
+Parallelism considerations (`ADR-0016 D3`):
+- **Activation threshold**: `DefaultParallelThreshold = 16,384` bits (`internal/fibonacci/constants.go`); CLI heuristic `16,384` bits (`<= 16` CPUs) / `32,768` bits (`> 16` CPUs).
+- **Disabled with FFT outside the L3 window**: FFT saturates all cores internally via dynamic depth `max(3, ceil(log2(GOMAXPROCS)))` + `parallelSteal`.
+- **Re-enabled only in `(ParallelFFTThreshold, ParallelFFTMaxBits]` = `(1,000,000, 4,000,000]` bits**: L3-fit operands (`F(10M)`) gain 5–14% by overlapping two transforms, while above `4M` bits (`F(100M)..F(10B)`) sequential outer transforms avoid duplicating multi-GiB buffers.
 
 ### 5. 2-Tier Adaptive Multiplication
 
@@ -301,9 +310,8 @@ The routines behind `M`:
 
 - `math/big`: schoolbook under 40 words, Karatsuba above — `Θ(n^log2 3) ≈ n^1.585`
   [[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13).
-- `internal/bigfft`: since `v5.1.0` (`PERF-13`), a **recursive** Schönhage–Strassen
-  Fermat-ring FFT (`fermat.Mul`/`Sqr` recurse via negacyclic FFT above 1,800 words,
-  with `k'` growing past 16) — true **$O(n \log n \log \log n)$** [[1]](../REFERENCES.md#ref-1).
+- `internal/bigfft`: hybrid multiplication engine — **recursive** Schönhage–Strassen
+  Fermat-ring FFT (`<= 192M` words; `fermat.Mul`/`Sqr` recurse via bump-hosted negacyclic FFT above **`1,152` words**, `ADR-0016 D3`, with `k'` growing past 16 — true **$O(n \log n \log \log n)$** [[1]](../REFERENCES.md#ref-1)) paired with the **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words** (`~F(17.7B)` through `F(100B)`, `ADR-0017`).
   Harvey–van der Hoeven $O(n \log n)$ [[2]](../REFERENCES.md#ref-2) is not implemented.
   Derivation in [FFT.md § Complexity Analysis](FFT.md#complexity-analysis).
 - `-tags gmp`: GMP's own multiplication [[11]](../REFERENCES.md#ref-11); the `Options`
@@ -333,9 +341,9 @@ Prior to `v5.1.0`, `DoublingFramework` evaluated the classical 3-product `(F(k),
 
 | Method | Bit complexity | Multiplications per interior bit | Final bit | Note |
 |--------|----------------|----------------------------------|-----------|------|
-| **Fast Doubling (Takahashi, `v5.1.0`)** | Θ(M(n)) = O(n log n log log n) | **2 squarings** (4 FFT transforms) | **1 multiply** (3 FFT transforms) | Implemented in `fast`, `fft`, and `gmp` (`PERF-09`, `PERF-11`) |
+| **Fast Doubling (Takahashi, `ADR-0017`)** | Θ(M(n)) = O(n log n log log n) | **2 squarings** (4 FFT transforms + parallel `takahashiCombine`) | **1 multiply** (Fermat or NTT 3×64b Direct/Compact) | Implemented in `fast`, `fft`, and `gmp` (`PERF-09`, `PERF-11`, `ADR-0017`) |
 | Legacy 3-product Fast Doubling | Θ(M(n)) | 3 (1 product, 2 squares) | 1 M / 2 S | Retained as fallback for custom `DoublingStepExecutor` |
-| Matrix Exp. (`v5.1.0`) | Θ(M(n)) = O(n log n log log n) | 3 squarings (bit clear) or 9 (bit set, Strassen `P1=0`) | 2 multiplies | See [MATRIX.md](MATRIX.md) |
+| Matrix Exp. (`ADR-0016`) | Θ(M(n)) = O(n log n log log n) | **2 squarings** (`knownFibDet`, bit clear) or **2 sqrs + 3 prods** (`isFibSymMatrix`, bit set) | 2 multiplies | See [MATRIX.md](MATRIX.md) |
 | Naive recursion | Θ(φ^n) additions | 0 | — | Impractical |
 | Iteration | Θ(n²) bit operations | 0 | — | Simple, slow for large n |
 

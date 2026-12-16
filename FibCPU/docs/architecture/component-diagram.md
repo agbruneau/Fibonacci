@@ -55,6 +55,7 @@ classDiagram
         +Multiply(z, x, y, opts) *big.Int, error
         +Square(z, x, opts) *big.Int, error
         +ExecuteStep(ctx, state, opts, inParallel) error
+        +ExecuteFinalStep(ctx, state, nOdd, opts, inParallel) error
         +Name() string
     }
 
@@ -62,12 +63,18 @@ classDiagram
         +Multiply(z, x, y, opts) *big.Int, error
         +Square(z, x, opts) *big.Int, error
         +ExecuteStep(ctx, state, opts, inParallel) error
+        +ExecuteFinalStep(ctx, state, nOdd, opts, inParallel) error
+        -executeTakahashiStep(ctx, state, opts, inParallel) error
+        -executeTakahashiFinalStep(ctx, state, nOdd, signMinus, opts, inParallel) error
     }
 
     class FFTOnlyStrategy {
         +Multiply(z, x, y, opts) *big.Int, error
         +Square(z, x, opts) *big.Int, error
         +ExecuteStep(ctx, state, opts, inParallel) error
+        +ExecuteFinalStep(ctx, state, nOdd, opts, inParallel) error
+        -executeTakahashiStep(ctx, state, opts, inParallel) error
+        -executeTakahashiFinalStep(ctx, state, nOdd, signMinus, opts, inParallel) error
     }
 
     class DoublingFramework {
@@ -137,6 +144,8 @@ classDiagram
         -buffer []big.Word
         -offset int
         +Alloc(n) []big.Word
+        +AllocUnsafe(n) []big.Word
+        +Cap() int
         +Remaining() int
         +Used() int
         +Reset()
@@ -204,7 +213,7 @@ classDiagram
 
     note for FibCalculator "*FibCalculator exposes Name, Calculate and CalculateWithObservers only. It has no CalculateCore, so it does NOT implement CoreCalculator - it composes one through the private core field."
     note for ProgressCallback "Neither framework ever receives a *ProgressSubject: ExecuteDoublingLoop and ExecuteMatrixLoop both take a progress.ProgressCallback, the lock-free closure returned by ProgressSubject.Freeze."
-    note for TransformCache "Cached TRANSFORMS are consulted only from Mul/Sqr/MulTo/SqrTo (fftmulTo/fftsqrTo call MulCachedWithBump/SqrCachedWithBump), which the matrix path enters through smartMultiply/smartSquare. No doubling loop reads a cached transform: AdaptiveStrategy routes every operand above FFTThreshold to executeDoublingStepFFT, which calls TransformWithBump, and the operands left below it never clear smartMultiply's own FFT gate. The cache is still CONFIGURED from one other place: options.go:configureFFTCache, once per calculation with n > 93."
+    note for TransformCache "Cached TRANSFORMS (domain-separated hash/maphash, 512 MiB cap, REV-14) are consulted only from TransformCachedWithBump / Mul / Sqr / MulTo / SqrTo, which the matrix path enters via localFFTCache + executeMatrixFFTProducts / square*MatrixElementsFFT or smartMultiply/smartSquare. No doubling loop reads a cached transform: AdaptiveStrategy routes every operand with FK.BitLen() > FFTThreshold to executeTakahashi*StepFFT (TransformWithBump, or NTT 3x64b above 192M words), and sub-FFT operands never clear smartMultiply's own FFT gate. configureFFTCache runs once per calculation with n > 93 unless core implements skipFFTCacheConfig() (GMPCalculator)."
 ```
 
 ---

@@ -101,7 +101,7 @@ and exposes the percentage/clamp helpers used by `layoutPanels()`.
 func (m Model) Init() tea.Cmd {
     return tea.Batch(
         tickCmd(),
-        startCalculationCmd(m.ctx, m.ref, m.calculators, m.config, m.generation),
+        startCalculationCmd(m.ctx, m.ref, m.calculators, m.config, m.generation, m.logger),
         watchContextCmd(m.ctx, m.generation),
     )
 }
@@ -176,7 +176,7 @@ them directly:
 |-----------|------|----------------|
 | `HeaderModel` | `header.go` | Title, version, elapsed time with pipe separator (freezes on done via `SetDone()`, resets via `Reset()`) |
 | `LogsModel` | `logs.go` | Scrollable viewport, auto-scroll, color-coded entries, max 10,000 entries |
-| `MetricsModel` | `metrics.go` | Compact view: Heap usage (Heap: X / Y), GC stats (GC: N, Xms total pause), speed, goroutines, post-calc indicators (EMA smoothing, alpha=0.3) |
+| `MetricsModel` | `metrics.go` | Compact view: Heap usage (Heap: X / Y), GC stats (GC: N, Xms total pause — sampled via non-STW `runtime/metrics`), speed, goroutines, post-calc indicators (EMA smoothing, alpha=0.3) |
 | `ChartModel` | `chart.go` | Progress bar, ETA, CPU/MEM sparkline indicators |
 | `FooterModel` | `footer.go` | Keyboard shortcuts display, status indicator (Running/Paused/Done/Error) |
 
@@ -213,7 +213,7 @@ the panel width. When done, displays total elapsed time instead of ETA.
 | `FinalResultMsg` | `Result`, `N`, `Verbose`, `Details`, `ShowValue`, `Generation` | `TUIResultPresenter` | logs |
 | `ErrorMsg` | `Err`, `Duration`, `Generation` | `TUIResultPresenter` | logs, footer, header (`handleError` calls `header.SetDone()`) |
 | `TickMsg` | `time.Time` (`type TickMsg time.Time`) | `tickCmd()` (500ms) | `handleTick()`: when running, batches `sampleMemStatsCmd()` + `sampleSysStatsCmd()` + `tickCmd()`; when paused, re-arms only `tickCmd()` |
-| `MemStatsMsg` | `Alloc`, `HeapSys`, `NumGC`, `PauseTotalNs`, `NumGoroutine` | `sampleMemStatsCmd()` | metrics |
+| `MemStatsMsg` | `Alloc`, `HeapSys`, `NumGC`, `PauseTotalNs`, `NumGoroutine` | `sampleMemStatsCmd()` (non-STW `runtime/metrics`) | metrics |
 | `SysStatsMsg` | `CPUPercent`, `MemPercent` | `sampleSysStatsCmd()` | chart (`UpdateSysStats`) |
 | `IndicatorsMsg` | `Indicators *metrics.Indicators`, `Generation` | `computeIndicatorsCmd()` | metrics (`UpdateIndicators`) |
 | `CalculationCompleteMsg` | `ExitCode`, `Generation` | `startCalculationCmd()` | header, chart, footer |
@@ -458,7 +458,7 @@ func Run(ctx context.Context, calculators []orchestration.Calculator,
   `TUI error: program was interrupted` and exiting **1** — so the documented
   SIGINT-is-130 contract (APP-04) only held for a `^C` typed in a terminal. `Run` now
   maps it to `apperrors.ExitErrorCanceled` (130) before the generic branch.
-- The final model is type-asserted to extract the exit code for the process.
+- After `runProgram(p)` returns, `Run` explicitly cancels the latest generation's context on `finalModel.(Model).cancel()` (preventing timer/goroutine leaks after one or more `r` restarts), then type-asserts the final model to extract the exit code for the process.
 
 ---
 

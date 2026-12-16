@@ -1,33 +1,38 @@
 # BigFFT Subsystem: Implementation Internals
 
 > **Scope**: Implementation architecture of `internal/bigfft`
-> **Complexity**: recursive Schönhage-Strassen FFT over Fermat rings (`PERF-13`); above `1,800` words, `fermat.Mul`/`Sqr` recurse via negacyclic FFT with `k'` unbounded past `16`, achieving **$O(n \log n \log \log n)$** ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis))
-> **Provenance**: derived from [`github.com/remyoudompheng/bigfft`](https://github.com/remyoudompheng/bigfft) (BSD-3-Clause) — see [§ Provenance](#provenance)
-> **See also**: [FFT.md](FFT.md) for the mathematical theory, and [FFT.md § FFT Routing](FFT.md#fft-routing) — the canonical answer to *when* a calculation reaches this package
+> **Complexity**: hybrid **recursive Schönhage–Strassen FFT** over Fermat rings (`<= 192M` words; above **`1,152` words**, `fermat.Mul`/`Sqr` recurse via negacyclic FFT with `k'` unbounded past `16`, achieving **$O(n \log n \log \log n)$**, `PERF-13`, `ADR-0016 D3`) + **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, `~F(17.7B)` through `F(100B)`, `ADR-0017`) ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis))
+> **Provenance**: Fermat FFT core derived from [`github.com/remyoudompheng/bigfft`](https://github.com/remyoudompheng/bigfft) (BSD-3-Clause); 3-prime 64-bit NTT engine and memory/formatting layers are original Apache-2.0 code — see [§ Provenance](#provenance)
+> **See also**: [FFT.md](FFT.md) for the mathematical theory, and [FFT.md § FFT Routing](FFT.md#fft-routing) — the canonical answer to *when* a calculation reaches each regime
 
 ## Overview
 
-The `internal/bigfft` package implements **recursive Schönhage-Strassen FFT multiplication** over
-Fermat rings for arbitrarily large integers, plus canonical $O(1)$ scientific formatting
+The `internal/bigfft` package implements a **hybrid large-integer multiplication engine** —
+recursive Schönhage–Strassen FFT over Fermat rings (`<= 192M` words) paired with a 3-prime 64-bit
+5-smooth 4-step NTT (`> 192M` words, `ADR-0017`) — plus canonical $O(1)$ scientific formatting
 (`scientific.go`, zero `float64`, zero base-10 conversion). All three registered pure-Go
 calculators reach it, under different rules: `"fft"` unconditionally via
 `executeTakahashi*StepFFT`, `"fast"` via the same functions once `state.FK` passes
 `FFTThreshold` (`n >= 633,790` at the calibrated `220,000`-bit default, `PERF-14`),
 `"matrix"` via `localFFTCache` + `TransformCachedWithBump` / `smartMultiply` once the
-entries of `Q^(2^i)` and `res` pass it (`n >= 841,183` at `220,000` bits). The CLI reaches
-`FormatScientific` / `AppendScientificWords` via the zero-edge relay (`fibonacci/scientific.go`
-→ `orchestration/scientific.go`). Only the optional `-tags gmp` calculator never calls
-`internal/bigfft`.
+entries of `Q^(2^i)` and `res` pass it (`n >= 841,183` at `220,000` bits). Both doubling
+calculators (`"fast"` and `"fft"`) automatically switch from Fermat FFT to the 3-prime 64-bit
+5-smooth NTT once `targetWords >= NTTThresholdWords()` (`192M` words by default, `~F(17.7B)`),
+and `fftmulTo`/`fftsqrTo` apply the same threshold for direct `bigfft.Mul`/`Sqr` callers. The CLI
+reaches `FormatScientific` / `AppendScientificWords` via the zero-edge relay
+(`fibonacci/scientific.go` → `orchestration/scientific.go`). Only the optional `-tags gmp`
+calculator never calls `internal/bigfft`.
 
-The subsystem has **16** non-test source files, enumerated in
-[Package Structure](#package-structure) below. They are organized around five
+The subsystem has **23** non-test source files (16 Fermat/memory/formatting files + 7 NTT files),
+enumerated in [Package Structure](#package-structure) below. They are organized around six
 concerns:
 
-1. **Public API** -- panic-safe entry points for multiplication, squaring, and $O(1)$ scientific formatting
-2. **FFT core** -- polynomial decomposition, cyclic and negacyclic forward/inverse transforms, parallel pointwise and normalization passes
-3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with recursive negacyclic FFT (`PERF-13`, `ADR-0016 D3`)
-4. **Memory management** -- four pool hierarchies + 64-bit `largeWordPools` + SA6002-clean pointer pools, exact bump allocator, monotone pool warming barrier, and capacity estimation (`PERF-02`, `ADR-0016 D1`)
-5. **Transform caching & $O(1)$ scientific formatter** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`) and `FormatScientific` / `AppendScientificWords` (`scientific.go`)
+1. **Public API** -- panic-safe entry points for Fermat/NTT multiplication, squaring (`Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`), and $O(1)$ scientific formatting
+2. **Fermat FFT core** -- polynomial decomposition, cyclic and negacyclic forward/inverse transforms, dynamic-depth `parallelSteal` work-stealing, and in-place normalization
+3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with bump-hosted recursive negacyclic FFT above **`1,152` words** (`PERF-13`, `ADR-0016 D3`)
+4. **3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words)** -- Goldilocks/Solinas/Montgomery primes, Bailey 4-step strip-mined L2-fused transforms, branchless `math/bits` kernels, parallel 2-pass 192-bit Garner CRT, zero-`unsafe` 32/64-bit word adapters, and Direct / Compact Karatsuba `N/2` modes (`ADR-0017`)
+5. **Memory management** -- four standard pool hierarchies (up to `k=18`) + 20-class 64-bit `largeWordPools` (`ReserveLargeWordCap`, `PurgeLargeWordPools`) + SA6002-clean pointer pools, 4-tier bump allocator (`DiscardBumpAllocator`, `EstimateTransformBumpCapacity`, `Cap`), monotone pool warming barrier, and capacity estimation (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
+6. **Transform caching & $O(1)$ scientific formatter** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`, `512 MiB` cap) and `FormatScientific` / `AppendScientificWords` (`scientific.go`)
 
 ---
 
@@ -49,14 +54,16 @@ lists what it took and what changed; the table summarizes those headers.
 | File | Upstream origin | Main changes in this repository |
 |------|-----------------|---------------------------------|
 | `arith_decl.go` | `arith_decl.go`: `Word` alias and `go:linkname` declarations (upstream carries the Go Authors 2010 notice, kept) | `mulAddVWW` dropped; `//go:noescape` directives (`PERF-04`); warning and per-declaration comments |
-| `fermat.go` | `fermat.go`: the `fermat` type, `norm`, `Shift`, `ShiftHalf`, `Add`, `Sub`, `Mul`, and `basicMul` (which upstream marks "copied from math/big") | `*Safe` wrappers, `Sqr`/`basicSqr` (single-pass carry), `reduceTo`/`mulTo`/`sqrTo`, in-place `divByPow2`, recursive negacyclic FFT above 1,800 words (`PERF-04`, `PERF-13`) |
-| `fft.go` | `fft.go`: `nat`, `_W`, `Mul`, `mulFFT`, `fftSize` and the `fftSizeThreshold` table, `valueSize`, the 1 800-word threshold and its calibration comment | atomic threshold (ADR-0003), error returns and panic recovery (ADR-0002), `MulTo`/`Sqr`/`SqrTo`, exported parameter helpers |
-| `fft_core.go` | `fft.go`: `fourier` entry point, `fftmul` | pooled/bump scratch buffers, `fftmulTo`, `fftsqr`/`fftsqrTo`, transform cache |
+| `fermat.go` | `fermat.go`: the `fermat` type, `norm`, `Shift`, `ShiftHalf`, `Add`, `Sub`, `Mul`, and `basicMul` (which upstream marks "copied from math/big") | `*Safe` wrappers, `Sqr`/`basicSqr` (single-pass carry), `reduceTo`/`mulTo`/`sqrTo`, in-place `divByPow2`, inline carry helpers, bump-hosted recursive negacyclic FFT above **`1,152` words** (`PERF-04`, `PERF-13`, `ADR-0016 D3`) |
+| `fft.go` | `fft.go`: `nat`, `_W`, `Mul`, `mulFFT`, `fftSize` and the `fftSizeThreshold` table, `valueSize`, the `defaultFFTThresholdWords` threshold and its calibration comment | atomic threshold (ADR-0003), error returns and panic recovery (ADR-0002), `MulTo`/`Sqr`/`SqrTo`, `PolyFromIntPooled`, `fftSizeThreshold[15] = 900<<20` (`ADR-0016 D3`), exported parameter helpers |
+| `fft_core.go` | `fft.go`: `fourier` entry point, `fftmul` | pooled/bump scratch buffers, `fftmulTo`, `fftsqr`/`fftsqrTo`, NTT hybrid handoff (`nttShouldActivate`), transform cache |
 | `fft_poly.go` | `fft.go`: `poly`/`polValues` (exported as `Poly`/`PolValues`), `polyFromNat`, `Int`, `trim`, `Mul`, `Transform`, `InvTransform`, `NTransform`, `InvNTransform`, pointwise `Mul` | pooled backing arrays and `Release`, `*WithBump` + `AllocUnsafe` variants, `IntTo`, pointwise `Sqr`, `Clone`, parallel pointwise, parallel in-place `normalizeInvTransform`, bump-backed `ntransformWithBump`/`invNTransformWithBump` (`PERF-02`, `PERF-04`, `PERF-13`) |
-| `fft_recursion.go` | `fft.go`: the radix-2 recursion that upstream's `fourier` runs as a closure | named recursion with error returns, bounded parallel recursion and panic re-propagation, tunable thresholds, zero-escape package-level `reconstructRange` (`PERF-02`, `PERF-04`) |
+| `fft_recursion.go` | `fft.go`: the radix-2 recursion that upstream's `fourier` runs as a closure | named recursion with error returns, dynamic-depth parallel recursion (`max(3, ceil(log2(GOMAXPROCS)))`), `parallelSteal` work-stealing, `fourierSequential`, panic re-propagation, tunable thresholds, zero-escape package-level `reconstructRange` (`PERF-02`, `PERF-04`, `ADR-0016 D3`) |
 
 Every other file — `allocator.go`, `arith.go`, `arith_purego.go`, `bump.go`, `doc.go`, `fft_cache.go`,
-`memory_est.go`, `pool.go`, `pool_warming.go`, `scientific.go` and all `*_test.go` files — is original to this
+`memory_est.go`, `ntt_3p64.go`, `ntt_4step.go`, `ntt_kernels_generic.go`, `ntt_kernels_ref.go`,
+`ntt_primes.go`, `ntt_words_32.go`, `ntt_words_64.go`, `pool.go`, `pool_warming.go`, `scientific.go`,
+and all `*_test.go` files — is original to this
 repository. Upstream's `scan.go` (`FromDecimalString`) was carried at one point and removed
 ([ADR-0009 R1](../adr/0009-audit-2026-07-cleanup-and-rejected-fib05.md)); none of upstream's
 test files are present.
@@ -71,13 +78,20 @@ boilerplate (`b.ResetTimer()`, `z := new(big.Int)`) and no upstream test functio
 
 ## Public API
 
-**File**: `internal/bigfft/fft.go`
+**File**: `internal/bigfft/fft.go`, `internal/bigfft/ntt_3p64.go`
 
 ```go
+// Fermat/hybrid general entry points (fft.go)
 func Mul(x, y *big.Int) (res *big.Int, err error)
 func MulTo(z, x, y *big.Int) (res *big.Int, err error)
 func Sqr(x *big.Int) (res *big.Int, err error)
 func SqrTo(z, x *big.Int) (res *big.Int, err error)
+
+// 3-prime 64-bit 5-smooth NTT entry points (ntt_3p64.go, ADR-0017)
+func SqrNTTTo(dst, x []big.Word) ([]big.Word, error)
+func MulNTTFinalTo(dst, x, y []big.Word, freeX, freeY func(), compact bool) ([]big.Word, error)
+func NTTThresholdWords() int
+func SetNTTThresholdWords(words int)
 ```
 
 All four functions wrap their core logic in `defer/recover`, but the recovered value
@@ -117,19 +131,23 @@ The heart of the package is `fftmulTo`, which orchestrates a complete FFT multip
 
 ```go
 func fftmulTo(dst, x, y nat) (nat, error) {
-    k, m := fftSize(x, y)
     wordLen := len(x) + len(y)
+    if nttShouldActivate(wordLen) {
+        return MulNTTFinalTo(dst, x, y, nil, nil, false)
+    }
+    k, m := fftSize(x, y)
     ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
     defer ReleaseBumpAllocator(ba)
-    xp := polyFromNat(x, k, m)
-    yp := polyFromNat(y, k, m)
+    xp := polyFromNatPooled(x, k, m)
+    defer xp.Release()
+    yp := polyFromNatPooled(y, k, m)
+    defer yp.Release()
     rp, err := xp.MulCachedWithBump(&yp, ba)
     if err != nil {
         return nil, err
     }
-    result := rp.IntTo(dst)
-    rp.Release() // return pooled buffers after the result is copied
-    return result, nil
+    defer rp.Release()
+    return rp.IntTo(dst), nil
 }
 ```
 
@@ -195,7 +213,7 @@ The `fftSize` function derives the FFT parameters from a lookup table:
 var fftSizeThreshold = [...]int64{0, 0, 0,
     4<<10, 8<<10, 16<<10,            // k=3..5
     32<<10, 64<<10, 1<<18, 1<<20, 3<<20, // k=6..10
-    8<<20, 30<<20, 100<<20, 300<<20, 600<<20,  // k=11..15
+    8<<20, 30<<20, 100<<20, 300<<20, 900<<20,  // k=11..15 (entry 15 raised to 900<<20 in ADR-0016 D3)
 }
 ```
 
@@ -327,7 +345,42 @@ the FFT reduce to cyclic bit shifts and additions/subtractions.
 `mulTo` / `sqrTo` dispatch across three tiers:
 1. **Schoolbook (`n < smallMulThreshold = 30` words)**: `basicMul` and single-carry-pass `basicSqr` (`bits.Add`, `PERF-04`).
 2. **Karatsuba (`30 <= n < getFermatRecursiveFFTThreshold()`)**: `math/big` multiplication followed by direct `reduceTo`.
-3. **Recursive Negacyclic FFT (`n >= getFermatRecursiveFFTThreshold()`, default `1,800` words, `PERF-13`)**: `selectNegacyclicFFTParams(n)` chooses `K' = 2^k' >= 4` dividing `n` (growing smoothly past `k = 16` above 600 MiB bits) with strict `subN < n` termination, calling bump-backed `ntransformWithBump`/`invNTransformWithBump` (`fermatNegacyclicMulTo`/`SqrTo`); arbitrary `n` falls back to uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`). Preserves all `ADR-0002` `fermatPostConditionPanics` sentinels and `-tags purego` parity (`BenchmarkFermatRecursiveVsKaratsuba`: `1.81×` at `n=2048` up to `5.80×`/`6.10×` at `n=16384`).
+3. **Recursive Negacyclic FFT (`n >= getFermatRecursiveFFTThreshold()`, default `1,152` words, `PERF-13` / `ADR-0016 D3`)**: `selectNegacyclicFFTParams(n)` chooses `K' = 2^k' >= 4` dividing `n` (growing smoothly past `k = 16` above 900 MiB bits) with strict `subN < n` termination, calling bump-backed `ntransformWithBump`/`invNTransformWithBump` over `fourierSequential` (`0 allocs/op`, zero semaphore contention, `fermatNegacyclicMulTo`/`SqrTo`); arbitrary `n` falls back to uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`). Preserves all `ADR-0002` `fermatPostConditionPanics` sentinels and `-tags purego` parity (lowering the threshold from `1,800` in `v5.1.0` to **`1,152` words** in `ADR-0016 D3` brings `F(10B)` step 1 at `n = 1,792` onto the recursive path: `~2.1×` faster at `n = 1,792` and `~3.4×` faster at `n = 3,328`).
+
+---
+
+## 3-Prime 64-Bit 5-Smooth 4-Step NTT Engine (`> 192M` Words, ADR-0017)
+
+**Files**: `ntt_primes.go`, `ntt_kernels_ref.go`, `ntt_kernels_generic.go`, `ntt_4step.go`, `ntt_words_64.go`, `ntt_words_32.go`, `ntt_3p64.go`
+
+Pure Fermat FFT requires power-of-two transform lengths with zero-padding in $\mathbb{Z}/(2^k+1)$, which projects `F(50B)` and `F(100B)` past `128 GiB` RAM. Since [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md), `internal/bigfft` keeps Fermat FFT untouched up to **`192M` words** (`defaultNTTThresholdWords = 192 << 20`, `~1.50 GiB` product, `~F(17.7B)`) and switches above that threshold to a **3-prime 64-bit 5-smooth 4-step *Strip-Mined L2-Fused* NTT** (`0 unsafe`):
+
+### Three 64-Bit RNS Primes & 192-Bit Garner CRT
+
+| Prime | Value | Primitive Root | $v_2(P-1)$ | Reduction Domain (`ntt_primes.go`) |
+|---|---|---|---|---|
+| $P_1$ (Goldilocks) | $2^{64} - 2^{32} + 1$ (`0xffffffff00000001`) | $g_1 = 7$ | 32 | Standard domain, branchless shift-add (`mulModP1Goldilocks`) |
+| $P_2$ (Solinas) | $2^{64} - 2^{40} + 1$ (`0xffffff0000000001`) | $g_2 = 19$ | 40 | Standard domain, 3-step shift-add (`mulModP2Solinas`) |
+| $P_3$ (Montgomery) | $2^{64} - 241 \cdot 2^{32} + 1$ (`0xffffff0f00000001`) | $g_3 = 7$ | 32 | Montgomery domain (`mulMontP3`, `toMontP3`/`fromMontP3`) |
+
+All three primes satisfy $3 \mid (P-1)$ and $5 \mid (P-1)$, giving exact convolution lengths $N = r_0 \cdot 2^k$ with $r_0 \in \{1, 3, 5\}$ and $10 \le k \le 32$ (`next5Smooth`), avoiding the up-to-2× power-of-two padding blowup.
+
+After transforming each prime sequentially into the shared work buffer, residues $(r_1, r_2, r_3)$ are reconstructed in place into `r1` by **2-pass parallel 192-bit Garner CRT + carry propagation** (`nttGarnerStage1Parallel` followed by `nttGarnerCarryInPlace` in `65,536`-word chunks, with strict final carry-overflow detection).
+
+### 4-Step Bailey Geometry & Branchless Kernels
+
+- **Geometry (`ntt_4step.go`)**: $N = R \times C$ with $R = 2^{\lfloor k/2 \rfloor}$, $M = 2^{k - \lfloor k/2 \rfloor}$, $C = r_0 \cdot M$ ($r_0 \in \{1, 3, 5\}$).
+- **Strip-mined columns + L2-fused rows**: column forward/inverse passes process `nttColStripWidth = 16` columns per strip (`nttColForwardStripMined`, `nttColInverseStripMined`) for TLB/cache locality; row passes fuse forward + pointwise square/multiply + inverse inside L2 cache (`nttRowSqrFusedL2`, `nttRowFwdMulInvFusedL2`). Parallelism reuses `parallelSteal` and `getSemaphore()`.
+- **Portable branchless kernels (`ntt_kernels_ref.go`, `ntt_kernels_generic.go`)**: Radix-4 DIF/DIT, L1 small stages, Radix-3 and Winograd Radix-5 heads/tails, pointwise squaring/multiplication, and Garner CRT chunks built exclusively on `math/bits` (`Add64`, `Sub64`, `Mul64`), which the Go compiler lowers directly to `MULQ`/`ADCQ`/`SBBQ` on `amd64`/`arm64`.
+- **Zero-`unsafe` 32/64-bit word adapters (`ntt_words_64.go`, `ntt_words_32.go`)**:
+  - On 64-bit targets (`!386 && !arm && !mips && !mipsle`), `nttResidueBuf` stores prime-1 residues and final Garner output **directly inside the destination `[]big.Word`** in 512-word stack tiles, saving an entire `~8 GiB` duplicate buffer at `F(100B)` with `0 unsafe`.
+  - On 32-bit targets (`386 || arm || mips || mipsle`), `ntt_words_32.go` pairs two 32-bit `big.Word` limbs per `uint64` NTT limb and unpacks on `finalizeWords()`.
+
+### Memory Transition & Direct vs Compact Modes (`ADR-0017 D3`)
+
+1. **Clean Fermat → NTT handoff**: before the first NTT squaring (`executeTakahashiStepNTT`) and before the giant final product (`releaseArenaBeforeGiantFinal`), the caller drops Fermat buffers via `DiscardBumpAllocator(ba)` and `PurgeLargeWordPools()` followed by `runtime.GC(); debug.FreeOSMemory()`. Inside the NTT kernel, multi-GiB products (`outLen64 >= nttOSFreeThresholdWords = 64 << 20`, `512 MiB`) invoke `debug.FreeOSMemory()` at phase boundaries to return multi-GiB spans to the OS.
+2. **Direct mode** (`MulNTTFinalTo(..., compact=false)` — default or `--memory-limit >= 48G`): runs 3 transforms per prime with early operand release (`freeX` / `freeY` invoked as soon as Prime 3 loads `x` and `y`) and drops `buf2` before Garner reconstruction (`~40.4 GiB` peak RSS at `F(100B)`, `1m 59.78 s` WSL2 / `2m 13.40 s` Win).
+3. **Compact mode** (`MulNTTFinalTo(..., compact=true)` — automatic when `0 < --memory-limit < 48 GiB`, `compactNTTMemoryThreshold = 48 << 30`): applies **1-level Karatsuba at half-size `N/2`** (`z0 = x0*y0`, `z1 = (x0+x1)*(y0+y1) - z0 - z2`, `z2 = x1*y1`), releasing `x`/`y` and intermediate sums as soon as consumed to cap `F(100B)` peak RSS at **`28.32 GiB`** (`<= 32 GiB`) under `-memory-limit 44G` (`2m 35.72 s` WSL2).
 
 ---
 
@@ -360,11 +413,11 @@ Cooley-Tukey radix-2 decimation-in-time:
 
 ### Parallelism Control
 
-Four dispatch points share one non-blocking `getSemaphore()` channel sized to `runtime.NumCPU()` (preventing deadlock even during nested `PERF-13` recursion; panics are re-propagated per `ADR-0002`):
-- **(a) Recursion split** (`fourierRecursiveUnified`): runtime-configurable via `GetFFTParallelismConfig()` / `SetFFTParallelismConfig()` (defaults: `RecursionThreshold = 4`, `MaxDepth = 3`).
-- **(b) Butterfly reconstruction** (`executeReconstruction`): gated by `reconstructionMinParallelWords = 1 << 16`.
+All parallel dispatch points share one non-blocking `getSemaphore()` channel sized to `runtime.GOMAXPROCS(0)` (respecting container CPU quotas, preventing deadlock even during nested `PERF-13` recursion; panics are re-propagated per `ADR-0002`):
+- **(a) Recursion split** (`fourierRecursiveUnified`): runtime-configurable via `GetFFTParallelismConfig()` / `SetFFTParallelismConfig()` (defaults: `RecursionThreshold = 4`, `MaxDepth = max(3, ceil(log2(GOMAXPROCS)))` — e.g. `5` on 24 threads — with `minDeepParallelWords = 4096` guarding spawns at depth `>= 3`, `ADR-0016 D3`). Inner recursive negacyclic Fermat transforms run on worker bump scratch via `fourierSequential` (`0 allocs/op`, zero semaphore contention).
+- **(b) Butterfly reconstruction** (`executeReconstruction`): atomic lock-free work-stealing (`parallelSteal`, balancing hybrid P-cores/E-cores, `ADR-0016 D3`), gated by `reconstructionMinParallelWords = 1 << 16`.
 - **(c) Pointwise multiply/square** (`runPointwise`): gated by `pointwiseMinParallelWords = 1 << 16`.
-- **(d) Inverse normalization & negacyclic twist/untwist** (`normalizeInvTransform`, `twistWithBump`, `untwistWithBump`): gated by `reconstructionMinParallelWords = 1 << 16`.
+- **(d) Inverse normalization, negacyclic twist/untwist, and NTT 4-step passes** (`normalizeInvTransform`, `twistWithBump`, `untwistWithBump`, `nttParallelRun`): share `parallelSteal` and `getSemaphore()`.
 
 ---
 
@@ -374,33 +427,36 @@ Four dispatch points share one non-blocking `getSemaphore()` channel sized to `r
 
 **File**: `internal/bigfft/pool.go`
 
-Four `sync.Pool` hierarchies (33 size classes total) minimize allocation overhead:
+Five `sync.Pool` hierarchies (51 standard classes + 20 lazy 64-bit large-word classes, all pointer-boxed for zero `SA6002` allocations since `ADR-0016 D1`) minimize allocation overhead:
 
 | Pool | Size Classes (elements) | Count | Use Case |
 |------|------------------------|-------|----------|
-| `wordSlicePools` | 64, 256, 1K, 4K, 16K, 64K, 256K, 1M, 4M, 16M | 10 | General `big.Word` buffers |
-| `fermatPools` | 32, 128, 512, 2K, 8K, 32K, 128K, 512K, 2M | 9 | Fermat number buffers |
-| `natSlicePools` | 8, 32, 128, 512, 2K, 8K, 32K | 7 | `nat` slice buffers |
-| `fermatSlicePools` | 8, 32, 128, 512, 2K, 8K, 32K | 7 | `fermat` slice buffers |
+| `wordSlicePools` | 64, 256, 1K, 4K, 16K, 64K, 256K, 1M, 4M, 16M | 10 | Standard `*[]big.Word` buffers (`<= 128 MiB`) |
+| `largeWordPools` | 20M, 24M, 28M, 32M, …, 448M, 512M (quarter-octave, `<= 25%` slack) | 20 | Lazy (`New: nil`) 64-bit recycler (`> 16M` up to `512M` words = `4 GiB`), disabled on 32-bit; driven by scoped `ReserveLargeWordCap(words) func()` and drained by `PurgeLargeWordPools()` at NTT entry (`ADR-0016 D1`, `ADR-0017 D3`) |
+| `fermatPools` | 32, 128, 512, 2K, 8K, 32K, 128K, 512K, 2M | 9 | `*fermat` number buffers |
+| `natSlicePools` | 8, 16, 32, …, 65,536, 131,072, 262,144 (`k = 3..18`) | 16 | Exact power-of-two `*[]nat` slice headers (`ADR-0016 D1`) |
+| `fermatSlicePools` | 8, 16, 32, …, 65,536, 131,072, 262,144 (`k = 3..18`) | 16 | Exact power-of-two `*[]fermat` slice headers (`ADR-0016 D1`) |
 
-`acquireWordSlice` zeroes only `slice[:size]` (audit M-05); `acquireWordSliceUnsafe` skips zeroing for callers that immediately overwrite every element. `releaseWordSlice` tracks capacity mismatches via `WordSlicePoolMissCount()`.
+`acquireWordSlice` zeroes only `slice[:size]` (audit M-05); `acquireWordSliceUnsafe` skips zeroing for callers that immediately overwrite every element. `releaseNatSlicePtr` / `releaseFermatSlicePtr` reslice to `s[:cap]` before `clear(s)` (`REV-04`) so idle slices never pin backing arrays. `releaseWordSlice` tracks capacity mismatches via `WordSlicePoolMissCount()`.
 
 ### Bump Allocator & Exact Capacity Estimation
 
 **File**: `internal/bigfft/bump.go`
 
-`BumpAllocator` provides $O(1)$ contiguous temporary allocation (`Alloc`, `AllocUnsafe` without zeroing for `(*Poly).transform`, `allocFermat`, `allocFermatSlice`/`allocFermatSliceUnsafe`, `Reset`, `Remaining`, `Used`). Since `v5.1.0` (`PERF-02`):
+`BumpAllocator` provides $O(1)$ contiguous temporary allocation (`Alloc`, `AllocUnsafe` with 3-index `[lo:hi:hi]` slicing, `allocFermat`, `allocFermatSlice`/`allocFermatSliceUnsafe`, `save`/`restore`, `Reset`, `Remaining`, `Used`, `Cap`, `DiscardBumpAllocator`). Since `ADR-0016 D1` / `ADR-0017 D3`:
 
-- **Pooled `*[]fermat` headers (`bumpFermatSlicePools`)**: slice headers for `1<<3..1<<16` are stored as pointer types `*[]fermat` (satisfying `staticcheck SA6002` with zero exclusions) and bulk-cleared/released on `Reset`/`ReleaseBumpAllocator` with `noopCleanup` (0 allocs, 0 closures).
-- **Exact `EstimateBumpCapacity(wordLen)`**: derives capacity directly from `GetFFTParams(wordLen + 2)` (supporting `k = 16`, removing the old `k = 15` cap) and `valueSize(k, m, 2)` in `int64` with boundary-straddle handling and overflow saturation, achieving **0 heap fallbacks** across real FFT operations up to `N = 10^8` and `bits > 600 << 20`.
+- **4-tier bump pools (`bumpAllocatorPools`)**: `4K`, `64K`, `1M`, `16M` words, plus `largeWordPools` recycling above `16M` words.
+- **Pooled `*[]fermat` headers (`bumpFermatSlicePools`)**: exact power-of-two pointer headers for `k = 3..18` (`8..262,144`, `SA6002`-clean) bulk-cleared/released on `Reset`/`ReleaseBumpAllocator` with `noopCleanup` (0 allocs, 0 closures).
+- **Exact `EstimateBumpCapacity(wordLen)` & `EstimateTransformBumpCapacity(wordLen)`**: derive capacities from `GetFFTParams(wordLen + 2)` and `valueSize(k, m, 2)` in `int64` with boundary-straddle handling and overflow saturation; `(*BumpAllocator).Cap()` lets `stateCache` enforce its retention ceiling reliably (`REV-01`).
+- **`DiscardBumpAllocator(ba)`**: releases tracked headers and drops backing word references immediately without returning multi-GiB slices to the pool during Fermat → NTT transition (`ADR-0017 D3`).
 
 ### Pool Pre-Warming & Exact Memory Estimation
 
 **Files**: `internal/bigfft/pool_warming.go`, `internal/bigfft/memory_est.go`
 
 - `EstimateMemoryNeeds(n)` (`PERF-02`) derives `MaxFermatSize`, `MaxNatSliceSize`, `MaxFermatSliceSize`, and `MaxWordSliceSize` directly from `GetFFTParams(2*wordLen + 2)` and `valueSize(k, m, 2)` using `_W` word width with 32/64-bit overflow saturation.
-- `EnsurePoolsWarmed(maxN)` (`PERF-02`) uses double-checked `poolWarmMu sync.Mutex` + post-warm `warmedMaxN atomic.Uint64` so concurrent `--algo all` goroutines block until warming completes and larger subsequent `n` monotonically warm newly required size classes (`preWarmPoolsDelta`).
-- Since `PERF-07`, `FibCalculator.CalculateWithObservers` no longer pre-warms pools eagerly for small/non-FFT runs: warming is triggered **lazily** at actual `bigfft` entry points (`executeTakahashi*StepFFT`, `executeMatrixFFTProducts`, `smartMultiply`/`smartSquare`, Barrett modular reduction).
+- `EnsurePoolsWarmed(maxN)` (`PERF-02`) uses double-checked `poolWarmMu sync.Mutex` + post-warm `warmedMaxN atomic.Uint64` so concurrent `--algo all` goroutines block until warming completes and larger subsequent `n` monotonically warm newly required standard classes (`preWarmPoolsDelta`); `largeWordPools` (`New: nil`) is never speculatively pre-warmed.
+- Since `PERF-07`, `FibCalculator.CalculateWithObservers` no longer pre-warms pools eagerly for small/non-FFT runs: warming is triggered **lazily** at actual `bigfft` entry points (`executeTakahashi*StepFFT`, `executeMatrixFFTProducts`, `squareTwoMatrixElementsFFT`, `squareThreeMatrixElementsFFT`, `smartMultiply`/`smartSquare`).
 
 ---
 
@@ -408,7 +464,7 @@ Four `sync.Pool` hierarchies (33 size classes total) minimize allocation overhea
 
 **File**: `internal/bigfft/fft_cache.go`
 
-Thread-safe LRU cache (`sync.RWMutex`) bounded in both entries (`clamp(2*bits.Len64(n), 64, 4096)`) and bytes (`48 × size(F(n))`, M-08 / ADR-0010 R1). Since `v5.1.0` (`PERF-04`), key generation uses streaming **`hash/maphash`** (`cacheHashSeed` + zero-copy `unsafe.Slice` word hashing, ~6 GB/s, 0 allocs/op) instead of byte-by-byte FNV-1a, keeping `computeCacheKey` and `computePolyKey` bit-identical.
+Thread-safe LRU cache (`sync.RWMutex`) bounded in both entries (`clamp(2*bits.Len64(n), 64, 4096)`) and bytes (`min(48 × size(F(n)), FFTCacheMaxBytesCap = 512 MiB)`, M-08 / ADR-0010 R1 / `ADR-0016 D5`). Key generation uses domain-separated streaming **`hash/maphash`** (`cacheKeyDomainNat = 0` for `computeCacheKey`, `cacheKeyDomainPoly = 1` for `computePolyKey`, framing `p.M`, `len(p.A)`, and each `uint64(len(a))` before `writeNat(a)` at 0 allocs/op, closing the `m1 != m2` collision class `REV-14`), with entry copies performed outside `tc.mu.Lock()`.
 
 Consulted only by `TransformCached*` / `MulCachedWithBump` / `SqrCachedWithBump` (reached from `"matrix"`, `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`); `"fast"` and `"fft"` doubling loops call `TransformWithBump` directly.
 
@@ -438,20 +494,27 @@ All six `//go:linkname` declarations (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU
 
 ## Package Structure
 
-Sixteen non-test source files:
+Twenty-three (**23**) non-test source files (16 Fermat/memory/formatting files + 7 NTT files):
 
 | File | Responsibility |
 |------|---------------|
-| `fft.go` | Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`; FFT size selection (`GetFFTParams`, `ValueSize`) |
-| `fft_core.go` | Core FFT: `fftmulTo`, `fftsqrTo`, `fourier`, `fourierWithBump` |
-| `fft_recursion.go` | Recursive FFT decomposition, `FFTParallelismConfig`, zero-escape `reconstructRange` (`PERF-02`) |
+| `fft.go` | Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`; FFT size selection (`GetFFTParams`, `ValueSize`, `PolyFromIntPooled`) |
+| `fft_core.go` | Core FFT: `fftmulTo`, `fftsqrTo` (with `nttShouldActivate` dispatch), `fourier`, `fourierWithBump` |
+| `fft_recursion.go` | Recursive FFT decomposition, dynamic-depth `FFTParallelismConfig`, `parallelSteal`, `fourierSequential`, zero-escape `reconstructRange` (`PERF-02`, `ADR-0016 D3`) |
 | `fft_poly.go` | `Poly` and `PolValues` types; cyclic & negacyclic bump transforms, parallel `normalizeInvTransform` (`PERF-04`, `PERF-13`) |
-| `fft_cache.go` | `TransformCache`: thread-safe LRU bounded in entries and bytes, `hash/maphash` keyed (`PERF-04`) |
+| `fft_cache.go` | `TransformCache`: thread-safe LRU bounded in entries and bytes (`512 MiB` cap), domain-separated `hash/maphash` (`REV-14`) |
 | `scientific.go` | `FormatScientific` and `AppendScientificWords` ($O(1)$ interval arithmetic, 1..34 digits, half-to-even, zero `float64`) |
-| `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and recursive negacyclic FFT (`PERF-04`, `PERF-13`) |
-| `pool.go` | `sync.Pool` hierarchies (4 types, 33 size classes); prefix-only zeroing (M-05) |
+| `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and bump-hosted recursive negacyclic FFT above `1,152` words (`PERF-04`, `PERF-13`, `ADR-0016 D3`) |
+| `ntt_primes.go` | 3-prime 64-bit RNS constants ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery), branchless modular arithmetic, Garner 192-bit constants, `next5Smooth` ($r_0 \in \{1, 3, 5\}$) (`ADR-0017`) |
+| `ntt_kernels_ref.go` | Branchless `math/bits` reference kernels: Radix-2/4 DIF/DIT, L1 small stages, Radix-3 and Winograd Radix-5 heads/tails, pointwise sqr/mul, 192-bit Garner CRT chunks (`ADR-0017`) |
+| `ntt_kernels_generic.go` | Portable `math/bits` dispatch wiring `ntt_4step.go` and `ntt_3p64.go` to the reference kernels (`ADR-0017`) |
+| `ntt_4step.go` | 4-step Bailey 5-smooth strip-mined L2-fused NTT planner and transforms (`nttColStripWidth = 16`), parallelized via `parallelSteal` + `getSemaphore()` (`ADR-0017`) |
+| `ntt_words_64.go` | 64-bit (`!386 && !arm && !mips && !mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters storing prime-1 and Garner output in place (`ADR-0017`) |
+| `ntt_words_32.go` | 32-bit (`386 || arm || mips || mipsle`) zero-`unsafe` limb-pairing `big.Word ↔ uint64` adapters (`ADR-0017`) |
+| `ntt_3p64.go` | Top-level `SqrNTTTo`, `MulNTTFinalTo` (Direct & Compact 1-level Karatsuba `N/2`), `NTTThresholdWords`/`SetNTTThresholdWords` (`192M` words), parallel 2-pass Garner CRT, `nttMaybeGC` (`ADR-0017`) |
+| `pool.go` | `sync.Pool` hierarchies (51 standard + 20 lazy 64-bit `largeWordPools` classes, pointer-boxed); `ReserveLargeWordCap`, `PurgeLargeWordPools`, prefix-only zeroing (M-05, `ADR-0016 D1`, `ADR-0017 D3`) |
 | `pool_warming.go` | `PreWarmPools`, monotone mutex-barrier `EnsurePoolsWarmed` (`PERF-02`) |
-| `bump.go` | `BumpAllocator`: $O(1)$ `Alloc`/`AllocUnsafe`, SA6002 `*[]fermat` pool, exact `EstimateBumpCapacity` (`PERF-02`) |
+| `bump.go` | `BumpAllocator`: 4-tier pools, $O(1)$ `Alloc`/`AllocUnsafe`, SA6002 `*[]fermat` pool (`k=3..18`), `Cap`, `save`/`restore`, `DiscardBumpAllocator`, `EstimateTransformBumpCapacity` (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`) |
 | `allocator.go` | `tempAllocator` interface, `poolAllocator` (`*BumpAllocator` implements it directly) |
 | `memory_est.go` | Exact `EstimateMemoryNeeds` via `GetFFTParams`/`valueSize` (`PERF-02`) |
 | `arith.go` | Portable vector arithmetic wrappers (test-only oracles) |
@@ -467,21 +530,23 @@ Sixteen non-test source files:
 
 Production files outside `internal/bigfft` importing it:
 
-- `internal/fibonacci/fft.go` -- `smartMultiply`/`smartSquare`, `executeTakahashi*StepFFT`, `executeDoublingStepFFT`, lazy `warmFFTPoolsForOperandBits`
-- `internal/fibonacci/fastdoubling.go` -- holds `*bigfft.BumpAllocator` on `CalculationState`; `EstimateBumpCapacity`, `ReleaseBumpAllocator`
+- `internal/fibonacci/fft.go` -- `smartMultiply`/`smartSquare`, `executeTakahashi*StepFFT`, `executeTakahashiStepNTT` / `executeTakahashiFinalStepNTT` (`SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`), `executeDoublingStepFFT`, lazy `warmFFTPoolsForOperandBits`
+- `internal/fibonacci/fastdoubling.go` -- holds `*bigfft.BumpAllocator` on `CalculationState`; `EstimateTransformBumpCapacity`, `ReserveLargeWordCap`, `ReleaseBumpAllocator`, `DiscardBumpAllocator`, `PurgeLargeWordPools`
 - `internal/fibonacci/strategy.go` -- `FFTOnlyStrategy.Multiply`/`Square` → `bigfft.MulTo`/`SqrTo`
 - `internal/fibonacci/options.go` -- `configureFFTCache` → `DefaultTransformCacheConfig` / `SetTransformCacheConfig`
-- `internal/fibonacci/matrix_ops.go` & `internal/fibonacci/matrix_types.go` -- `localFFTCache` (`TransformCachedWithBump`, `PolyFromInt`, `GetFFTParams`, `ValueSize`) and pooled `*bigfft.BumpAllocator` (`PERF-10`)
+- `internal/fibonacci/matrix_ops.go` & `internal/fibonacci/matrix_types.go` -- `localFFTCache` (`TransformCachedWithBump`, `PolyFromIntPooled`, `GetFFTParams`, `ValueSize`) and pooled `*bigfft.BumpAllocator` (`PERF-10`, `ADR-0016`)
 - `internal/fibonacci/scientific.go` -- `FormatScientific` / `AppendScientificWords` relay to `internal/bigfft/scientific.go`
 - `internal/calibration/microbench.go` -- `bigfft.Mul` in the micro-benchmark
 
 ### Configuration
 
-| Option | Default | Effect |
-|--------|---------|--------|
-| `FFTThreshold` | **220,000 bits** (`PERF-14`, 110,000 on 32-bit) | Bit-length gate: on `"fast"` selects `executeTakahashi*StepFFT` (`FK.BitLen() > t`), on `"matrix"` selects `localFFTCache`/`bigfft.MulTo`, on `"fft"` ignored. See [FFT.md § FFT Routing](FFT.md#fft-routing) |
-
-The internal `fftThreshold` (`1,800` words) within `bigfft` itself controls both `Mul`/`Sqr` entry fallback and `getFermatRecursiveFFTThreshold()` (`PERF-13`).
+| Threshold / Option | Default | Scope & Effect |
+|--------------------|---------|----------------|
+| `fibonacci.Options.FFTThreshold` | **220,000 bits** (`PERF-14`, 110,000 on 32-bit) | Bit-length gate: on `"fast"` selects `executeTakahashi*StepFFT` (`FK.BitLen() > t`), on `"matrix"` selects `localFFTCache`/`bigfft.MulTo`, on `"fft"` ignored. See [FFT.md § FFT Routing](FFT.md#fft-routing) |
+| `defaultFFTThresholdWords` (`fft.go`) | **1800 words** (~115 Kbits on 64-bit / 57.6 Kbits on 32-bit) | Package-internal outer word gate for `Mul`/`MulTo`/`Sqr`/`SqrTo` (`FFTThresholdWords()` / `SetFFTThreshold`) |
+| `defaultFermatRecursiveFFTThreshold` (`fermat.go`) | **1,152 words** (`ADR-0016 D3`) | Independent inner Fermat residue size at which `fermat.Mul`/`Sqr` recurse into bump-hosted negacyclic FFT (`getFermatRecursiveFFTThreshold()`) |
+| `defaultNTTThresholdWords` (`ntt_3p64.go`) | **192M words** (`192 << 20`, ~1.50 GiB, `~F(17.7B)`, `ADR-0017`) | Product word length at which doubling steps and `fftmulTo`/`fftsqrTo` switch from Fermat FFT to the 3-prime 64-bit 5-smooth 4-step NTT (`NTTThresholdWords()` / `SetNTTThresholdWords`) |
+| `compactNTTMemoryThreshold` (`fibonacci/fft.go`) | **48 GiB** (`48 << 30`, `ADR-0017 D3`) | When `0 < --memory-limit < 48 GiB`, switches the final giant NTT multiply from Direct mode to Compact 1-level Karatsuba `N/2` mode |
 
 ---
 

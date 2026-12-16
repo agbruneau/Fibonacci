@@ -54,7 +54,7 @@ grep -oE '^ +[a-z]+ --> [a-z]+$' docs/architecture/dependency-graph.md \
 diff /tmp/real.txt /tmp/drawn.txt
 ```
 
-Updated for the **100% binary `"FIBC"` v1 convergence** (`internal/fibc` leaf added, imported solely by `internal/cli`): **23 packages** (`21` production) and **48 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`).
+Updated through **[ADR-0017](../../adr/0017-hybrid-fermat-ntt-scale-100b.md)** (17 accepted ADRs `0001`–`0017`, 100% binary `"FIBC"` v1 convergence with zero base-10 / `--last-digits` residue, `-format none|bin|sci`, `-list`, `-range`, `--memory-limit`, and the hybrid Fermat + 3-prime 64-bit 5-smooth 4-step NTT engine in `internal/bigfft`): **23 packages** (`21` production, `139` non-test `.go` files / `27,127` LOC, `143` `*_test.go` files / `38,176` LOC) and **48 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`). The `internal/fibc` leaf (imported solely by `internal/cli`) carries the 256 KiB 4×-unrolled `"FIBC"` v1 binary codec (`0 unsafe`), while `internal/bigfft` stays a zero-internal-import kernel leaf (`23` non-test files: 16 Fermat/memory/sci + 7 NTT).
 
 Earlier readings: re-run on **2026-10-10**, after the addition of `internal/clock` (imported by
 `orchestration` and `calibration`): `47` lines on each side, empty `diff`.
@@ -108,19 +108,13 @@ re-verified arrow-by-arrow against the `go list` command above:
   `Person` → `Container` relation that is not an import at all. The
   `orch → config` edge the diagram used to draw was **false**:
   `internal/orchestration` imports only `apperrors`, `clock`, `fibonacci`,
-  `fibonacci/memory`, `progress` (and `fibonacci/threshold` until 2026-09-23). It was removed on 2026-08-07, and the real
-  `cli → config`, `tui → config`, `calib → config`, `calib → bigfft` edges plus
-  the edges into the leaf-package container were added. On 2026-08-07 the
-  leaf container was also widened from six packages to nine: it previously
-  omitted `fibonacci/memory`, `fibonacci/threshold` and `cli/completion`, so
-  `config → fibonacci/memory`, `app → fibonacci/memory`,
-  `app → fibonacci/threshold`, `orch → fibonacci/memory`,
-  `fibonacci → fibonacci/memory` and `fibonacci → fibonacci/threshold` had no
-  representation. With those nine leaves inside one container, the **eight**
-  `Rel(*, support, …)` labels (`entry`, `app`, `config`, `orch`, `fib`, `cli`,
-  `tui`, `calib`) now enumerate every remaining direct internal import — the
-  `entry` one added 2026-09-04 with the `cmd/fibcalc → errors` correction
-  above.
+  `fibonacci/memory`, `progress`. The leaf container now groups the **eleven**
+  support/leaf packages (`apperrors`, `clock`, `fibc`, `format`, `metrics`,
+  `progress`, `ui`, `testutil`, `fibonacci/memory`, `fibonacci/fibmath`,
+  `cli/completion` — all with zero internal imports except `fibonacci/memory` →
+  `fibonacci/fibmath`), and the **eight** `Rel(*, support, …)` labels (`entry`,
+  `app`, `config`, `orch`, `fib`, `cli` including `fibc`, `tui`, `calib`)
+  enumerate every remaining direct internal import.
 
 `system-context.md` has no package edges at all — its four `Rel`s are
 to a Person and three external systems. `component-diagram.md` is a
@@ -137,28 +131,17 @@ corrected on 2026-08-07:
   `*ProgressSubject`; `ExecuteDoublingLoop` and `ExecuteMatrixLoop` both take a
   `progress.ProgressCallback`. Retargeted.
 - `AdaptiveStrategy --> TransformCache` — cached *transforms* are read only
-  through `Mul`/`Sqr`/`MulTo`/`SqrTo` (`fftmulTo`/`fftsqrTo` →
-  `MulCachedWithBump`/`SqrCachedWithBump`, called from
-  `internal/bigfft/fft_core.go:fftmulTo` and `internal/bigfft/fft_core.go:fftsqrTo`),
-  which the *matrix* path enters via `smartMultiply`/`smartSquare`.
-  `executeDoublingStepFFT` calls `TransformWithBump`, not
-  `TransformCachedWithBump`, and `AdaptiveStrategy.ExecuteStep` routes every
-  operand above `FFTThreshold` there (`internal/fibonacci/strategy.go:AdaptiveStrategy.ExecuteStep`),
-  so the operands that fall through to `smartMultiply` never clear its own FFT
-  gate. Retargeted to `MatrixFramework`. Corrected further on 2026-08-07: the
-  cache is nevertheless *configured* from two places outside that set —
-  `configureFFTCache` → `SetTransformCacheConfig` once per calculation with
-  `n > MaxFibUint64` (`internal/fibonacci/options.go:configureFFTCache`, called
-  from `calculator.go:FibCalculator.CalculateWithObservers`), and `bigfftCacheStrategy.Sample` →
-  `GetTransformCache`/`SetTransformCacheConfig` from *inside*
-  `ExecuteDoublingLoop`, gated on a non-nil `DynamicThresholdManager` and
-  throttled to every `cacheSampleInterval` iterations
-  (`internal/fibonacci/doubling_framework.go:DoublingFramework.ExecuteDoublingLoop`,
-  `cache_strategy_bigfft.go:bigfftCacheStrategy.Sample`). A
-  `DoublingFramework --> TransformCache` edge was added for that path.
-  That edge and the `CacheStrategy` hook behind it were removed with the
-  dynamic threshold manager on 2026-09-23 (EVAL-10); `configureFFTCache` is now
-  the only place that configures the cache.
+  through `TransformCachedWithBump` / `Mul` / `Sqr` / `MulTo` / `SqrTo`,
+  which the *matrix* path enters via `localFFTCache` + `executeMatrixFFTProducts`
+  / `square*MatrixElementsFFT` or `smartMultiply`/`smartSquare`.
+  `executeTakahashi*StepFFT` calls `TransformWithBump` (or NTT `SqrNTTTo` /
+  `MulNTTFinalTo` above `192M` words), never `TransformCachedWithBump`, and
+  `AdaptiveStrategy.executeTakahashiStep` routes every operand with
+  `state.FK.BitLen() > opts.FFTThreshold` there (`internal/fibonacci/strategy.go`),
+  so the operands left below it never clear `smartMultiply`'s own FFT gate.
+  Retargeted to `MatrixFramework`. `configureFFTCache` (`internal/fibonacci/options.go`)
+  remains the single place that configures the global cache (`512 MiB` cap,
+  skipped when `skipFFTCacheConfig()` returns true on `GMPCalculator`).
 
 Class *members* (field/method listings in `component-diagram.md`) drift
 independently from both checks; they were last corrected on 2026-08-07 —

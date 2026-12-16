@@ -147,9 +147,9 @@ two match that shape directly, and the matrix loop inverts the index at the call
 
 | Caller | Loop | Call |
 |---|---|---|
-| `DoublingFramework.ExecuteDoublingLoop` (`doubling_framework.go:162,225`) — serves `"fast"` and `"fft"` | `for i := numBits-1; i >= 0; i--` | `ReportStepProgress(reporter, &last, i, numBits)` |
-| `GMPCalculator.CalculateCore` (`calculator_gmp.go:127,144`, `//go:build gmp`) | idem | idem |
-| `MatrixFramework.ExecuteMatrixLoop` (`matrix_framework.go:63,92`) | `for i := 0; i < numBits; i++` — LSB to MSB | `ReportStepProgress(reporter, &last, numBits-1-i, numBits)` |
+| `DoublingFramework.ExecuteDoublingLoop` / `executeDoublingLoopTakahashi` (`doubling_framework.go`) — serves `"fast"` and `"fft"` | `for i := startBit; i >= 0; i--` (after `advanceUint64Prefix`) | `ReportStepProgress(reporter, &last, i, numBits)` |
+| `GMPCalculator.CalculateCore` (`calculator_gmp.go`, `//go:build gmp`) | `for i := startBit; i >= 1; i--`, then `i = 0` after `takahashiFinalStep` | idem |
+| `MatrixFramework.ExecuteMatrixLoop` (`matrix_framework.go`) | `for i := 0; i < numBits; i++` — LSB to MSB | `ReportStepProgress(reporter, &last, numBits-1-i, numBits)` |
 
 Streaming list/range modes (`-list`, `-range`, `internal/fibonacci/list.go`) advance linearly over rolling buffers and do not use `ReportStepProgress` (whose 4^i geometric model applies only to single-term binary doubling/matrix exponentiation). *(The former `--last-digits` / `modular.go` path was removed during the 100% binary `"FIBC"` v1 convergence.)*
 

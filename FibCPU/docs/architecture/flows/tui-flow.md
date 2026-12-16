@@ -5,7 +5,7 @@ The interactive dashboard's Elm cycle: initialization, `programRef` bridge, mess
 ```mermaid
 flowchart LR
     subgraph Init["TUI Initialization"]
-        A1[app.runTUI] --> A1a["tui.Run: NewModel, then tea.NewProgram,<br/>then ref.SetProgram(p)"]
+        A1[app.runTUI] --> A1a["tui.Run: initTUIStyles(cfg.TUITheme), NewModel,<br/>tea.NewProgram, ref.SetProgram(p);<br/>cancels latest generation on exit"]
         A1a --> A3[Model.Init]
         A3 --> A4[tickCmd 500ms]
         A3 --> A5[startCalculationCmd]
@@ -25,7 +25,7 @@ flowchart LR
         B4 --> M4[ErrorMsg]
         A5 -->|"returned by the tea.Cmd itself,<br/>NOT sent through the bridge"| M5[CalculationCompleteMsg]
         A4 --> M6[TickMsg]
-        M6 -->|"handleTick — sampling only when<br/>neither done nor paused"| M7[MemStatsMsg]
+        M6 -->|"handleTick — non-STW runtime/metrics + gopsutil<br/>sampling only when neither done nor paused"| M7[MemStatsMsg]
         M6 --> M8[SysStatsMsg]
         M6 -->|"re-arms tickCmd unless done<br/>(paused still re-arms)"| M6
         M3 -->|"handleFinalResult -> computeIndicatorsCmd,<br/>only when Result.Result != nil"| M9[IndicatorsMsg]

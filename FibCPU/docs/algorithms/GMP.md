@@ -4,10 +4,10 @@
 
 The GMP-based calculator utilizes the [GNU Multiple Precision Arithmetic Library (GMP)](https://gmplib.org/) to perform Fibonacci calculations, delegating every arithmetic operation to GMP's C/assembly routines instead of Go's `math/big`. Whether that wins is measured at two sizes only, on one host — see [Performance](#performance) below. Until 2026-09-23 the type comment in `calculator_gmp.go` asserted an advantage above N = 100,000,000 and a CGO-overhead penalty below it; it now states only what the measurement shows. The measurement stops at N = 10,000,000, so it tests neither former claim directly, and at the sizes it covers it does not show the penalty.
 
-This implementation uses **Takahashi's 2-squaring Fast Doubling** recurrence (adopted across the pure-Go and GMP calculators in `v5.1.0`, `PERF-09` / `PERF-11`), as a dedicated loop over GMP `mpz` integers:
+This implementation uses **Takahashi's 2-squaring Fast Doubling** recurrence (adopted across the pure-Go and GMP calculators in `v5.1.0`, `PERF-09` / `PERF-11`, and parallelized on `a²`/`c²` in `ADR-0016`), as a dedicated loop over GMP `mpz` integers:
 
-- It does **not** use `DoublingFramework`, `AdaptiveStrategy`, `CalculationState`, the arena, or any parallelism. `CalculateCore` (`internal/fibonacci/calculator_gmp.go:CalculateCore`) consumes the leading MSB bits in pure `uint64` registers via `advanceUint64Prefix` (skipping the first 6–7 CGO iterations), then runs a self-contained MSB→LSB loop over the remaining bits of `n`.
-- Each interior bit executes `gmpTakahashiStep` (2 squarings per bit on `(a, c) = (F(k), F(k-1))` with `*gmp.Int` pointer rotation — zero `.Set()` limb copies), and the final bit `i == 0` executes `gmpTakahashiFinalStep` (1 multiplication for both even and odd `n`), matching `mpz_fib_ui`'s asymptotic operation count while retaining per-bit `ctx.Done()` cancellation and progress reporting.
+- It does **not** use `DoublingFramework`, `AdaptiveStrategy`, `CalculationState`, or `CalculationArena`. `CalculateCore` (`internal/fibonacci/calculator_gmp.go:CalculateCore`) consumes the leading MSB bits in pure `uint64` registers via `advanceUint64Prefix` (skipping the first 6–7 CGO iterations), then runs a self-contained MSB→LSB loop over the remaining bits of `n`.
+- Each interior bit executes `(*gmpTakahashiState).takahashiStep` (2 squarings per bit on `(a, c) = (F(k), F(k-1))`, parallelizing `a²` and `c²` on disjoint `mpz_t` buffers via `executeParallel2` when `runtime.GOMAXPROCS(0) > 1` and operand bit length exceeds `opts.ParallelThreshold`, with `*gmp.Int` pointer rotation — zero `.Set()` limb copies), and the final bit `i == 0` executes `takahashiFinalStep` (1 multiplication for both even and odd `n`), matching `mpz_fib_ui`'s asymptotic operation count while retaining per-bit `ctx.Done()` cancellation and progress reporting.
 
 ## Requirements
 
@@ -92,7 +92,21 @@ same work (aligned on 2026-09-23, EVAL-07; before that the two shared no N).
 
 ## Performance
 
-### 2026-12-04 Reference (`v5.1.0`, Takahashi on both arms)
+### 2026-12-08 / 2026-12-15 Scale Reference (`1M..10B`, 24 threads, `ADR-0016` / `ADR-0017`)
+
+On the 24-thread Intel Core Ultra 9 275HX reference station (`WSL2` vs native `Windows 11`, `0 CU`, PGO CLI), parallel `GMPCalculator` (`executeParallel2` on `a²`/`c²`, `1..2` concurrent GMP threads) compares as follows against multi-core pure-Go `FastDoubling` (all 24 threads via `internal/bigfft`):
+
+| $N$ | `wsl-gmp -d` (C/asm, 2-way sqrs) | `wsl-fast -d` (pure Go, 24T) | `win-fast -d` (pure Go, 24T) |
+|---:|---:|---:|---:|
+| `1,000,000` | **1.62 ms** | 3.00 ms | 2.60 ms |
+| `10,000,000` | 18.08 ms | 14.74 ms | **13.31 ms** |
+| `100,000,000` | 270.32 ms | 81 ms (`ADR-0017`) | **69 ms** (`ADR-0017`) |
+| `1,000,000,000` | 3,147.92 ms | 836 ms (`ADR-0017`) | **718 ms** (`ADR-0017`) |
+| `10,000,000,000` | 36,803.11 ms | 8,781 ms (`ADR-0017`) | **8,130 ms** (`ADR-0017`) |
+
+At `10B`, pure-Go `win-fast` (`8.13 s`) runs **4.53× faster** than `wsl-gmp` (`36.80 s`) because `internal/bigfft` parallelizes FFT/butterfly passes across all 24 threads while `libgmp` executes each `mpz_mul` single-threaded.
+
+### 2026-12-04 Reference (`v5.1.0`, 2 vCPUs, Takahashi on both arms)
 
 Current artifact: `docs/audits/bench-gmp-2026-12.txt` *(archived in Git history — see [`docs/audits/INDEX.md`](../audits/INDEX.md))*
 (`PERF-15`, `go1.26.1 linux/amd64`, Intel Xeon 2.30 GHz, `nproc` 2, libgmp
@@ -179,11 +193,11 @@ archived files are local/devbox runs, not CI runner outputs.
 
 ## Implementation Details
 
-- **Algorithm**: Takahashi 2-squaring Fast Doubling (`gmpTakahashiStep` for interior bits, 1-multiply `gmpTakahashiFinalStep` on `i == 0`), preceded by pure `uint64` prefix `advanceUint64Prefix` (`PERF-11`)
+- **Algorithm**: Takahashi 2-squaring Fast Doubling (`(*gmpTakahashiState).takahashiStep` for interior bits, 1-multiply `takahashiFinalStep` on `i == 0`), preceded by pure `uint64` prefix `advanceUint64Prefix` (`PERF-11`, `ADR-0016`)
 - **Arithmetic**: Uses `github.com/ncw/gmp` bindings to call `libgmp` (`go.mod`: `github.com/ncw/gmp v1.0.5`)
-- **Memory Management**: five `gmp.Int` registers (`aBuf`, `cBuf`, `t1Buf`, `t2Buf`, `t3Buf`) allocated per `CalculateCore` call, rotated by pointer swap (zero `.Set()` copies), and explicitly released via `defer ...Clear()` before return; no `sync.Pool`, no arena
-- **Concurrency**: none — the two squarings per step run sequentially; the `Options` thresholds (`ParallelThreshold`, `FFTThreshold`, `StrassenThreshold`) are ignored on this path, libgmp selecting its own multiplication algorithm. For what those thresholds gate on the other paths, see [FFT.md § FFT Routing](FFT.md#fft-routing)
-- **Result conversion**: `gmpToStdBigInt` copies through `g.Bytes()` into a fresh `big.Int` — one full serialize/parse of the result per call (see [Direct CGO vs ncw/gmp Evaluation](#direct-cgo-vs-ncwgmp-evaluation-perf-11) above)
+- **Memory Management**: five `gmp.Int` registers (`a`, `c`, `t1`, `t2`, `t3` tracked in `bufs [5]*gmp.Int`) allocated per `CalculateCore` call, rotated by pointer swap (zero `.Set()` copies), and explicitly released via `defer st.clearAll()` before return; no `sync.Pool`, no arena
+- **Concurrency**: parallelizes the two disjoint interior squarings `a²` and `c²` via `executeParallel2` when `runtime.GOMAXPROCS(0) > 1 && opts.ParallelThreshold > 0` and estimated operand bit length exceeds `opts.ParallelThreshold`; `FFTThreshold` and `StrassenThreshold` are ignored (`skipFFTCacheConfig() == true`), libgmp selecting its own multiplication algorithm. For what those thresholds gate on the other paths, see [FFT.md § FFT Routing](FFT.md#fft-routing)
+- **Result conversion**: `toStdBigIntAndClear` clears every dead `gmp.Int` before calling `res.Bytes()`, clears `res` before `big.Int.SetBytes`, minimizing peak C+Go RSS (see [Direct CGO vs ncw/gmp Evaluation](#direct-cgo-vs-ncwgmp-evaluation-perf-11) above)
 - **File**: `internal/fibonacci/calculator_gmp.go`
 - **Name()**: Returns `"GMP (Fast Doubling)"`
 - **Registration**: `"gmp"` key in every factory `NewDefaultFactory()` builds under `-tags gmp` — `init()` appends `RegisterGMPCalculator` to `taggedRegistrations` (`registry.go`), so `fibcalc -algo gmp` works; see [Auto-Registration](#auto-registration).
