@@ -16,7 +16,7 @@
   1. Brièveté initiale (~200 lignes par langage, [ADR-0003](../FibPolyglotte/docs/adr/0003-taille-de-l-implementation-go.md), caduque).
   2. Priorité au temps de réponse sans dépendance native ([ADR-0004](../FibPolyglotte/docs/adr/0004-performance-du-calcul.md)).
   3. Passage à l'échelle **`10 000 000 000` (`10B`)** par moteurs NTT multi-cœurs en bibliothèque standard pure ([ADR-0005](../FibPolyglotte/docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md)).
-  4. **Élimination complète de la base 10 ([ADR-0006](../FibPolyglotte/docs/adr/0006-elimination-base-10-et-listes-binaires.md))** : convergence 100 % binaire sur `"FIBC"` v1 (partagé avec `FibCPU` et `FibGPU`), listes en streaming `O(N)` RAM jusqu'à **`MAX_LIST = 100 000`**, notation exponentielle `O(1)` (`--exp`, `--precision 1..34`, zéro `float64`) et mode `--format none`.
+  4. **Élimination complète de la base 10 ([ADR-0006](../FibPolyglotte/docs/adr/0006-elimination-base-10-et-listes-binaires.md))** : convergence 100 % binaire sur `"FIBC"` v1 (partagé avec `FibCPU`, `FibGPU` et `FibCPUGPU`), listes en streaming `O(N)` RAM jusqu'à **`MAX_LIST = 100 000`**, notation exponentielle `O(1)` (`--exp`, `--precision 1..34`, zéro `float64`) et mode `--format none`.
 - **Architecture à deux *seams* (frontières)** :
   1. **Seam 1 (bibliothèque)** : expose les algorithmes de calcul binaire (`iterative`, `matrix`, `fast`) et les itérateurs/listes sans borne supérieure sur `n`.
   2. **Seam 2 (adaptateur CLI mince)** : porte la grammaire manuelle des arguments ([ADR-0002](../FibPolyglotte/docs/adr/0002-analyse-manuelle-des-arguments.md)), les bornes (`MAX_TERM = 10 000 000 000`, `MAX_LIST = 100 000`), la comparaison (`--algo all`), la mesure (`--time`) et le streaming `"FIBC"` v1 / `--exp` sur tampon 64 Kio.
@@ -46,7 +46,7 @@ usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [-
 
 ### 2.2 Oracle binaire indépendant et faits mathématiques
 
-- **Format `"FIBC"` v1** (identique à `FibCPU` et `FibGPU`) : en-tête fixe 24 octets little-endian (`"FIBC"`, `version = 1` `u32`, `n` `u64`, `bitlen` `u64` avec `bitlen == 0` ssi `n == 0`), suivi de `L = 0` ou `floor((bitlen - 1)/64) + 1` limbes `u64` LE normalisés (limbe de tête non nul). En mode `--list`, les trames sont concaténées directement sans séparateur.
+- **Format `"FIBC"` v1** (identique à `FibCPU`, `FibGPU` et `FibCPUGPU`) : en-tête fixe 24 octets little-endian (`"FIBC"`, `version = 1` `u32`, `n` `u64`, `bitlen` `u64` avec `bitlen == 0` ssi `n == 0`), suivi de `L = 0` ou `floor((bitlen - 1)/64) + 1` limbes `u64` LE normalisés (limbe de tête non nul). En mode `--list`, les trames sont concaténées directement sans séparateur.
 - **Oracle [`contracts/oracle.fibc`](../FibPolyglotte/contracts/oracle.fibc)** : **229 464 octets**, **2 001 trames `"FIBC"` v1** (`F(0)..F(2000)`, `F(2000)` = `1 388` bits / `22` limbes), remplaçant l'ancien `b000045.txt`. Généré en binaire pur par [`contracts/generer_oracle.py`](../FibPolyglotte/contracts/generer_oracle.py) via la formule de Binet en virgule fixe binaire (`math.isqrt`, zéro `decimal`).
 - **Auto-vérification `ORA-01` à `ORA-06` ([`contracts/oracle.ts`](../FibPolyglotte/contracts/oracle.ts))** : contrôle l'existence, le cadrage `"FIBC"` v1, la continuité `0..2000`, `F(0) = 0`, `F(1) = 1`, la récurrence `F(n) = F(n-1) + F(n-2)` et les bits exacts de `F(2000)`.
 - **Attendus non tautologiques au-delà de `2 000`** : `bitlen`, `low64`, divisibilité par `F(2000)` lu dans `oracle.fibc`, identité de Cassini (`BIB-09`), deux résidus premiers indépendants (`mod 1 000 000 007` et `mod 998 244 353`), notation `--exp` `O(1)` et parité `SHA-256` intégrale du flux `stdout` dans [`contracts/echelle.ts`](../FibPolyglotte/contracts/echelle.ts).
@@ -136,7 +136,7 @@ L'élimination totale de `decimal.Decimal` (`libmpdec` NTT base `10^19`) au prof
 
 - **Chaînes d'outils vérifiées (Windows 11)** : `go1.27.4`, `rustc 1.99.1` (GNU), `node v26.14.0`, `Python 3.14.10`.
 - **Traçabilité ADR** : **6 ADR** dans [`docs/adr/`](../FibPolyglotte/docs/adr/) (`0001` à `0006`), glossaire [`CONTEXT.md`](../FibPolyglotte/CONTEXT.md), journal [`docs/exploration.md`](../FibPolyglotte/docs/exploration.md) et **77 gardes `PERF-*` uniques** (`21` Go, `22` Rust, `20` TS, `14` Python ; les anciens `*/audit.md` ont été purgés en `e3d4869`).
-- **Validation transversale (`tests/`) & pilotage Cockpit** : les 4 cibles `poly:{go,rust,ts,py}` sont validées en parité `"FIBC"` v1 et `--exp` `O(1)` contre `FibCPU` et `FibGPU` par [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`), et pilotables via [Web Cockpit](../cockpit/README.md) (`FibPolyExpertView`, pont lecture seule `cockpit/tools/fibpoly_bridge.ts`).
+- **Validation transversale (`tests/`) & pilotage Cockpit** : les 4 cibles `poly:{go,rust,ts,py}` sont validées en parité `"FIBC"` v1 et `--exp` `O(1)` contre `FibCPU`, `FibGPU` et `FibCPUGPU` par [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) (`0 CU`), et pilotables via [Web Cockpit](../cockpit/README.md) (`FibPolyExpertView`, pont lecture seule `cockpit/tools/fibpoly_bridge.ts`).
 
 ---
 
@@ -155,7 +155,7 @@ Médianes sur 5 exécutions après chauffe — avant (`--list 10000` décimal `1
 
 ### 5.2 Certification binaire `"FIBC"` v1 à l'échelle `1M..10B` (suite consolidée `tests/`, Windows 11)
 
-Temps wall-to-wall mesurés en direct sur la même station (Core Ultra 9 275HX, `go1.27.4`, `rustc 1.99.1`, `node v26.14.0`, `Python 3.14.10`, `0 CU`) avec parité SHA-256 exacte contre `FibCPU` et `FibGPU` :
+Temps wall-to-wall mesurés en direct sur la même station (Core Ultra 9 275HX, `go1.27.4`, `rustc 1.99.1`, `node v26.14.0`, `Python 3.14.10`, `0 CU`) avec parité SHA-256 exacte contre `FibCPU`, `FibGPU` et `FibCPUGPU` :
 
 | Indice `N` | `bitlen` | `poly:go` | `poly:rust` | `poly:ts` | `poly:py` | Empreinte `SHA-256[:12]` (`"FIBC"` v1) |
 |---:|---:|---:|---:|---:|---:|---|

@@ -41,7 +41,7 @@
   }
 
   function sanitizeAccent(accent) {
-    const allowed = { neutral: true, cpu: true, poly: true, gpu: true, emerald: true };
+    const allowed = { neutral: true, cpu: true, poly: true, gpu: true, hybrid: true, colab: true, emerald: true };
     return allowed[accent] ? accent : 'neutral';
   }
 

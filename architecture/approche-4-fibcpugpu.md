@@ -18,7 +18,7 @@ Sa conception est verrouillée dans [`ADR-0001`](../FibCPUGPU/docs/adr/0001-arch
 
 ## 2. Architecture globale, frontières Go et invariants (`11/12/5` & `12/12`)
 
-L'orchestrateur Go suit une Clean Architecture strictement verrouillée en bijection aller-retour par [`internal/arch_test.go`](../FibCPUGPU/internal/arch_test.go) : **11 paquets, 12 arêtes d'import internes, 5 feuilles pures (`internal/{colab,dag,fibc,oracle,sysinfo}`), 2 paquets `*_test.go`-only (`internal`, `contracts`) et zéro cycle**.
+L'orchestrateur Go suit une Clean Architecture strictement verrouillée en bijection aller-retour par [`internal/arch_test.go`](../FibCPUGPU/internal/arch_test.go) : **11 paquets, 12 arêtes d'import internes, 5 feuilles pures (`internal/{colab,dag,fibc,oracle,sysinfo}`), 2 paquets `*_test.go`-only (`internal`, `contracts`) et zéro cycle**, regroupant **`58` fichiers `.go` de production**, **`29` fichiers `*_test.go`** (`126` `Test*`, `7` `Benchmark*`, `4` `Fuzz*`) et **`18` en-têtes `engines/common/*.hpp`**.
 
 ```mermaid
 flowchart TD
@@ -160,7 +160,7 @@ Vérification indépendante en régime strict `0 CU` (Windows 11 + WSL2 Ubuntu `
 
 ## 4. Moteurs de calcul natifs (`C2`–`C5` + `C(0)`–`C(iii)`)
 
-Les workers natifs partagent un socle d'en-têtes C++20 ([`engines/common/`](../FibCPUGPU/engines/common/)) et sont compilés sans aucune bibliothèque tierce dynamique (zéro `libgmp.so`, zéro `libzstd.so`, zéro `libcudart.so`, zéro `libcufft.so`).
+Les workers natifs partagent un socle de **`18` en-têtes C++20** ([`engines/common/`](../FibCPUGPU/engines/common/)) et sont compilés sans aucune bibliothèque tierce dynamique (zéro `libgmp.so`, zéro `libzstd.so`, zéro `libcudart.so`, zéro `libcufft.so`).
 
 ### 4.1 Moteurs CPU `C2` & `C5` (`engines/cpu`, `build/fibcpugpu-cpu[.exe]`)
 

@@ -174,7 +174,8 @@
   --slide-accent-border: rgba(168, 85, 247, 0.38);
 }
 
-[data-accent="colab"] {
+[data-accent="colab"],
+[data-accent="hybrid"] {
   --slide-accent: var(--accent-colab);
   --slide-accent-soft: var(--accent-colab-soft);
   --slide-accent-border: rgba(45, 212, 191, 0.40);
@@ -501,8 +502,9 @@ button {
   background: linear-gradient(
     90deg,
     var(--accent-cpu) 0%,
-    var(--accent-poly) 50%,
-    var(--accent-gpu) 100%
+    var(--accent-poly) 33%,
+    var(--accent-gpu) 66%,
+    var(--accent-colab) 100%
   );
   opacity: 0.72;
 }
@@ -817,6 +819,11 @@ button {
   background: linear-gradient(180deg, rgba(168, 85, 247, 0.065) 0%, var(--bg-surface) 38%);
 }
 
+.card--hybrid {
+  border-top: 2px solid var(--accent-colab);
+  background: linear-gradient(180deg, rgba(45, 212, 191, 0.06) 0%, var(--bg-surface) 38%);
+}
+
 .card--emerald {
   border-top: 2px solid var(--accent-emerald);
   background: linear-gradient(180deg, rgba(16, 185, 129, 0.055) 0%, var(--bg-surface) 38%);
@@ -899,6 +906,14 @@ button {
   color: var(--accent-gpu-text);
 }
 
+.kpi--hybrid {
+  border-left: 3px solid var(--accent-colab);
+}
+
+.kpi--hybrid .kpi__value {
+  color: var(--accent-colab);
+}
+
 /* Badges & pilules de code */
 .badge {
   display: inline-flex;
@@ -938,6 +953,12 @@ button {
   background: var(--accent-colab-soft);
   color: var(--accent-colab);
   border: 1px dashed var(--accent-colab);
+}
+
+.badge--hybrid {
+  background: var(--accent-colab-soft);
+  color: var(--accent-colab);
+  border-color: rgba(45, 212, 191, 0.38);
 }
 
 .badge--ok {
@@ -1027,6 +1048,10 @@ button {
 
 .card--gpu .bullet-list li::before {
   background: var(--accent-gpu);
+}
+
+.card--hybrid .bullet-list li::before {
+  background: var(--accent-colab);
 }
 
 .card--emerald .bullet-list li::before {
@@ -1130,7 +1155,7 @@ button {
 
 .decision-bar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1194,6 +1219,15 @@ button {
   box-shadow: inset 0 -2px 0 var(--accent-gpu);
 }
 
+.decision-btn[data-target="hybrid"].is-active,
+.decision-btn[data-target="hybrid"][aria-pressed="true"],
+.decision-btn[data-target="hybrid"][aria-selected="true"] {
+  border-color: var(--accent-colab);
+  background: rgba(45, 212, 191, 0.14);
+  color: #CCFBF1;
+  box-shadow: inset 0 -2px 0 var(--accent-colab);
+}
+
 .decision-panel {
   display: none;
   background: var(--bg-surface);
@@ -1218,6 +1252,10 @@ button {
 
 .decision-panel[data-panel="gpu"] {
   border-top: 2px solid var(--accent-gpu);
+}
+
+.decision-panel[data-panel="hybrid"] {
+  border-top: 2px solid var(--accent-colab);
 }
 
 .decision-panel p {
@@ -1327,7 +1365,7 @@ button {
 
 .progress-fill {
   height: 100%;
-  width: 8.33%;
+  width: 6.67%;
   background: var(--slide-accent);
   transition: width 240ms var(--ease-out), background-color 240ms ease;
 }
@@ -1757,7 +1795,8 @@ button {
   }
 
   .grid-3,
-  .grid-4 {
+  .grid-4,
+  .decision-bar {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1788,6 +1827,7 @@ button {
 [data-theme="high-contrast"] .card--cpu,
 [data-theme="high-contrast"] .card--poly,
 [data-theme="high-contrast"] .card--gpu,
+[data-theme="high-contrast"] .card--hybrid,
 [data-theme="high-contrast"] .card--emerald {
   background-image: none;
 }
@@ -1808,6 +1848,7 @@ button {
   .card--cpu,
   .card--poly,
   .card--gpu,
+  .card--hybrid,
   .card--emerald {
     background-image: none;
   }

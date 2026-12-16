@@ -5,7 +5,7 @@
  * Génère le PDF éditorial du Document d'architecture de solution (SAD) exhaustif
  * à partir de architecture/SAD-architecture-detaillee.md :
  *   1. Substitution des marqueurs <!-- SVG:<key> --> (+ bloc Mermaid associé)
- *      par les 7 diagrammes vectoriels de architecture/presentation/diagrams.js.
+ *      par les 8 diagrammes vectoriels de architecture/presentation/diagrams.js.
  *   2. Conversion typographique de toute notation LaTeX ($...$, $$...$$) en HTML
  *      propre (zéro formule LaTeX brute dans le PDF).
  *   3. Conversion Markdown GFM -> HTML5 via Pandoc (ancres compatibles GitHub).
@@ -39,19 +39,21 @@ const GITHUB_BLOB_BASE = "https://github.com/agbruneau/Fibonacci/blob/main";
 
 const FIGURE_CAPTIONS = {
   "monorepo-map":
-    "Carte d'architecture globale du monorepo agbruneau/Fibonacci, convergence FIBC v1 + sci O(1), suite consolidée tests/, Web Cockpit et Atlas interactif (0 CU)",
+    "Carte d'architecture globale du monorepo agbruneau/Fibonacci — 4 laboratoires, convergence FIBC v1 + sci O(1), suite consolidée tests/ (13 cibles, ultra 100B), Web Cockpit (21 paquets) et Atlas interactif (11 artefacts, 0 CU)",
   "fibcpu-arch":
-    "FibCPU (FibCalc) — Clean Architecture (23 paquets, 48 arêtes), format FIBC v1, ADR-0016 et garde mécanique arch_test.go",
+    "FibCPU (FibCalc) — Clean Architecture (23 paquets, 48 arêtes), ADR-0017 hybride Fermat + NTT 3×64b 5-smooth jusqu'à 100B, format FIBC v1 256 KiB 4×, 7 fuzzers et garde mécanique arch_test.go",
   "fibpoly-contract":
-    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests, 77 gardes PERF-*), oracle oracle.fibc, NTT binaire 10B et 4 îlots isolés",
+    "FibPolyglotte (Fib) — Hub contrat CLI FIBC v1 + --exp (549 tests, 77 gardes PERF-*), oracle oracle.fibc (2 001 trames), NTT binaire 10B et 4 îlots isolés",
   "fibgpu-pipeline":
-    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 10 invariants, 5 commandes), protocole JSONL v2 < 2 Ko et moteurs natifs vérifiés jusqu'à 10B",
+    "FibGPU — Orchestrateur Go zéro dépendance (9 paquets / 9 arêtes, 10 invariants, 5 commandes, 118 tests), protocole JSONL v2 < 2 Ko, Colab durci (3941b4e) et moteurs natifs vérifiés jusqu'à 10B",
+  "fibcpugpu-pipeline":
+    "FibCPUGPU — Orchestrateur Go zéro dépendance (11 paquets / 12 arêtes / 5 feuilles pures dont internal/fibc, 12 invariants, 9 commandes, 126 tests), IPC JSONL v3 < 2 Ko, moteurs C2–C5 + Piste 2 (100B en 18,55 s) et J5 Colab 4 piliers",
   "cockpit-arch":
-    "Web Cockpit (cockpit/) & Atlas interactif — Backend Go 1.26 (20 paquets, 42 REST + 2 SSE, 5 invariants AST), SPA React 19 Black Dark Blueprint et confinement os.Root (0 CU)",
+    "Web Cockpit (cockpit/) & Atlas interactif — Backend Go 1.26 (21 paquets, 47 REST + 2 SSE = 52 HTTP, 6 invariants AST, 183 tests), SPA React 19 Black Dark Blueprint (7/13 vues, 5 Experts, 18 composants, 125 Vitest) et Atlas 11 artefacts sous os.Root (0 CU)",
   "perf-overview":
-    "Plages d'indices vérifiées jusqu'à 10B (vs capacité cible 2,227×10¹¹) et repères mesurés en parité SHA-256 consolidée (Core Ultra 9 275HX + RTX 5080, 0 CU)",
+    "Plages d'indices vérifiées 1M..100B (vs capacité cible FibGPU 2,227×10¹¹) et parité SHA-256 64/64 consolidée à 10B, 50B et 100B (Core Ultra 9 275HX + RTX 5080, 0 CU)",
   "decision-flow":
-    "Arbre de décision architectural — orientation entre FibPolyglotte, FibCPU, FibGPU, la suite consolidée tests/ et le Web Cockpit + Atlas"
+    "Arbre de décision architectural à 4 approches — orientation entre FibPolyglotte, FibCPU, FibGPU, FibCPUGPU, la suite consolidée tests/ (13 cibles) et le Web Cockpit + Atlas"
 };
 
 /* ============================================================================
@@ -965,37 +967,37 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
     height: 4.5pt;
     width: 100%;
     border-radius: 3pt;
-    background: linear-gradient(90deg, #0284C7 0%, #0284C7 33%, #D97706 33%, #D97706 66%, #7C3AED 66%, #7C3AED 100%);
-    margin-bottom: 14mm;
+    background: linear-gradient(90deg, #0284C7 0%, #0284C7 25%, #D97706 25%, #D97706 50%, #7C3AED 50%, #7C3AED 75%, #0D9488 75%, #0D9488 100%);
+    margin-bottom: 9mm;
   }
 
   .cover-kicker {
     display: inline-block;
-    font-size: 8pt;
+    font-size: 7.8pt;
     font-weight: 700;
     letter-spacing: 0.09em;
     text-transform: uppercase;
     color: #0369A1;
     background: #F0F9FF;
     border: 0.75pt solid #BAE6FD;
-    padding: 3.5pt 9pt;
+    padding: 3pt 8.5pt;
     border-radius: 999pt;
-    margin-bottom: 7mm;
+    margin-bottom: 5mm;
   }
 
   .cover-title {
-    font-size: 27pt;
+    font-size: 25pt;
     font-weight: 800;
-    line-height: 1.14;
+    line-height: 1.13;
     letter-spacing: -0.025em;
     color: #0F172A;
-    margin: 0 0 4mm 0;
+    margin: 0 0 3mm 0;
   }
 
   .cover-repo {
     display: inline-block;
     font-family: 'Cascadia Mono', 'JetBrains Mono', Consolas, monospace;
-    font-size: 17pt;
+    font-size: 16pt;
     font-weight: 700;
     color: #0284C7;
     background: #F8FAFC;
@@ -1006,11 +1008,11 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
   }
 
   .cover-subtitle {
-    font-size: 11.2pt;
-    line-height: 1.5;
+    font-size: 10.2pt;
+    line-height: 1.46;
     color: #475569;
-    margin: 5mm 0 9mm 0;
-    max-width: 96%;
+    margin: 4mm 0 6mm 0;
+    max-width: 98%;
   }
 
   .cover-meta-card {
@@ -1018,24 +1020,24 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
     border: 0.75pt solid #CBD5E1;
     border-left: 3.5pt solid #0284C7;
     border-radius: 0 6pt 6pt 0;
-    padding: 9pt 13pt;
-    margin-bottom: 8mm;
+    padding: 7pt 11pt;
+    margin-bottom: 5.5mm;
   }
 
   .cover-meta-grid {
     width: 100%;
     border-collapse: collapse;
-    font-size: 8.6pt;
+    font-size: 8.3pt;
   }
 
   .cover-meta-grid td {
-    padding: 2.8pt 4pt;
+    padding: 2.3pt 4pt;
     vertical-align: top;
     border: none;
   }
 
   .cover-meta-grid td.meta-label {
-    width: 34%;
+    width: 31%;
     font-weight: 700;
     color: #334155;
   }
@@ -1045,78 +1047,80 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
   }
 
   .cover-kpi-title {
-    font-size: 8pt;
+    font-size: 7.8pt;
     font-weight: 700;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: #64748B;
-    margin: 0 0 3.5mm 0;
+    margin: 0 0 3mm 0;
   }
 
   .cover-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4mm;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 3.2mm;
   }
 
   .kpi-card {
     background: #FFFFFF;
     border: 0.75pt solid #CBD5E1;
     border-radius: 6pt;
-    padding: 8pt 9pt;
+    padding: 6.5pt 8.5pt;
     border-top-width: 3pt;
   }
 
   .kpi-card.cpu { border-top-color: #0284C7; }
   .kpi-card.poly { border-top-color: #D97706; }
   .kpi-card.gpu { border-top-color: #7C3AED; }
+  .kpi-card.hybrid { border-top-color: #0D9488; }
 
   .kpi-badge {
     display: inline-block;
-    font-size: 7pt;
+    font-size: 6.8pt;
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    padding: 1.5pt 5.5pt;
+    padding: 1.2pt 5.5pt;
     border-radius: 999pt;
-    margin-bottom: 4pt;
+    margin-bottom: 3pt;
   }
 
   .kpi-card.cpu .kpi-badge { color: #0369A1; background: #E0F2FE; }
   .kpi-card.poly .kpi-badge { color: #B45309; background: #FEF3C7; }
   .kpi-card.gpu .kpi-badge { color: #6D28D9; background: #EDE9FE; }
+  .kpi-card.hybrid .kpi-badge { color: #0F766E; background: #CCFBF1; }
 
   .kpi-name {
-    font-size: 10.5pt;
+    font-size: 9.8pt;
     font-weight: 800;
     color: #0F172A;
-    margin: 0 0 3pt 0;
+    margin: 0 0 2pt 0;
   }
 
   .kpi-metric {
     font-family: 'Cascadia Mono', Consolas, monospace;
-    font-size: 8pt;
+    font-size: 7.8pt;
     font-weight: 700;
     color: #1E293B;
-    margin: 0 0 4pt 0;
+    margin: 0 0 3pt 0;
   }
 
   .kpi-desc {
-    font-size: 7.7pt;
-    line-height: 1.38;
+    font-size: 7.4pt;
+    line-height: 1.35;
     color: #475569;
     margin: 0;
   }
 
   .kpi-banner {
-    margin-top: 3.5mm;
+    margin-top: 3.2mm;
     background: #F0FDF4;
     border: 0.75pt solid #86EFAC;
     border-left: 3pt solid #059669;
     border-radius: 6pt;
-    padding: 6.5pt 9pt;
-    font-size: 7.8pt;
-    line-height: 1.4;
+    padding: 6pt 8.5pt;
+    font-size: 7.5pt;
+    line-height: 1.38;
     color: #1E293B;
   }
 
@@ -1574,11 +1578,12 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
         <span class="cover-repo">agbruneau/Fibonacci</span>
       </h1>
       <p class="cover-subtitle">
-        Trois laboratoires indépendants autour d'un même problème canonique — le calcul exact de
+        Quatre laboratoires indépendants autour d'un même problème canonique — le calcul exact de
         <span class="math-inline math-nowrap"><i>F</i>(<i>n</i>)</span> — convergés sur le format binaire canonique
-        <code>"FIBC"</code> v1 et la notation scientifique <code>O(1)</code>, vérifiés en parité SHA-256 de
-        10<sup>6</sup> à 10<sup>10</sup> (<code>tests/</code>, 11 cibles, 0 CU) et pilotés par le Web Cockpit
-        (<code>cockpit/</code>, Black Dark Blueprint) et l'Atlas interactif hors ligne.
+        <code>"FIBC"</code> v1 (étendu par <code>"FIBS"</code>/<code>"FIBM"</code> v1) et la notation scientifique
+        <code>O(1)</code>, vérifiés en parité SHA-256 64/64 de 10<sup>6</sup> à 10<sup>11</sup>
+        (<code>100B</code>, <code>tests/</code>, 13 cibles + <code>ultra</code>, 0 CU) et pilotés par le Web Cockpit
+        (<code>cockpit/</code>, Black Dark Blueprint) et l'Atlas interactif hors ligne (11 artefacts).
       </p>
 
       <div class="cover-meta-card">
@@ -1593,7 +1598,7 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           </tr>
           <tr>
             <td class="meta-label">Date de génération</td>
-            <td class="meta-val">${dateStr} · Édition complète (${svgCount} diagrammes vectoriels, 23 ADR inventoriés : 16 + 6 + 1)</td>
+            <td class="meta-val">${dateStr} · Édition complète (${svgCount} diagrammes vectoriels, 25 ADR inventoriés : 17 + 6 + 1 + 1)</td>
           </tr>
           <tr>
             <td class="meta-label">Licence et droits</td>
@@ -1601,20 +1606,20 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           </tr>
           <tr>
             <td class="meta-label">Parité &amp; gouvernance</td>
-            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; <code>tests/</code> certifié <code>1M..10B</code> (0 CU) ; Web Cockpit &amp; Atlas conformes <code>AGENTS.md</code></td>
+            <td class="meta-val">Convergence 100 % binaire <code>FIBC</code>/<code>FIBS</code>/<code>FIBM</code> v1 + <code>sci</code> <code>O(1)</code> (zéro base 10) ; <code>tests/</code> certifié <code>1M..100B</code> (13 cibles + <code>ultra</code>, 0 CU) ; Web Cockpit &amp; Atlas (11 artefacts) conformes <code>AGENTS.md</code></td>
           </tr>
         </table>
       </div>
 
-      <p class="cover-kpi-title">Les trois approches architecturales (+ suite <code>tests/</code>, Web Cockpit &amp; Atlas)</p>
+      <p class="cover-kpi-title">Les quatre approches architecturales (+ suite <code>tests/</code>, Web Cockpit &amp; Atlas)</p>
       <div class="cover-kpi-grid">
         <div class="kpi-card cpu">
           <span class="kpi-badge">Approche 1</span>
           <div class="kpi-name">FibCPU/ (FibCalc)</div>
-          <div class="kpi-metric">10B · 8,80 s PGO · 16 ADR</div>
+          <div class="kpi-metric">100B · 1m 59,8 s · 17 ADR</div>
           <p class="kpi-desc">
-            Clean Architecture Go (23 paquets, 48 arêtes verrouillées, <code>internal/fibc</code>, 6 fuzzers). Takahashi,
-            Strassen, <code>bigfft</code> récursif, ADR-0016 (arène ~2,66×, <code>gc=0</code> à 10B), <code>FIBC</code> v1 + <code>sci</code> <code>O(1)</code> et TUI Bubble Tea.
+            Clean Architecture Go (23 paquets, 48 arêtes, 139 <code>.go</code>, 960 tests, 7 fuzzers). ADR-0017 hybride
+            Fermat ≤ 192M + NTT 3×64b 5-smooth &gt; 192M (Direct 40,39 Gio / Compact 28,32 Gio), 10B 8,13 s (<code>gc=0</code>), I/O 256 KiB 4× et TUI.
           </p>
         </div>
         <div class="kpi-card poly">
@@ -1623,7 +1628,7 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           <div class="kpi-metric">10B · 549 tests · 6 ADR</div>
           <p class="kpi-desc">
             Quatre îlots isolés (Go, Rust, TS, Python) convergés 100 % <code>FIBC</code> v1 + <code>--exp</code> (ADR-0006),
-            NTT binaire multi-cœurs jusqu'à 10B (Python <code>int</code> natif ≤ 10M), oracle <code>oracle.fibc</code> et 77 gardes <code>PERF-*</code>.
+            NTT binaire multi-cœurs jusqu'à 10B (Rust 19,23 s / Go 21,93 s ; Python <code>int</code> ≤ 10M), oracle <code>oracle.fibc</code> (2 001) et 77 gardes <code>PERF-*</code>.
           </p>
         </div>
         <div class="kpi-card gpu">
@@ -1631,15 +1636,24 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
           <div class="kpi-name">FibGPU/ (fibgpu)</div>
           <div class="kpi-metric">10B en 1,43 s · 0 CU · v2</div>
           <p class="kpi-desc">
-            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes, 10 invariants, 5 sous-commandes), protocole JSONL v2 &lt; 2 Ko,
-            Colab durci (<code>3941b4e</code>), mesuré live RTX 5080 à 10B (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s).
+            Orchestrateur Go 0 dép. (9 paquets / 9 arêtes / 3 feuilles, 10 invariants, 5 cmd, 118 tests), JSONL v2 &lt; 2 Ko
+            (36 primes), Colab durci (<code>3941b4e</code>), live RTX 5080 (<code>cuda-ntt</code> 1,43 s, <code>cpu-flint</code> 9,38 s, A100 <code>cufft</code> 781 ms).
+          </p>
+        </div>
+        <div class="kpi-card hybrid">
+          <span class="kpi-badge">Approche 4</span>
+          <div class="kpi-name">FibCPUGPU/ (fibcpugpu)</div>
+          <div class="kpi-metric">100B en 18,55 s · 0 CU · v3</div>
+          <p class="kpi-desc">
+            Orchestrateur Go 0 dép. (11 paquets / 12 arêtes / 5 feuilles dont <code>internal/fibc</code> <code>FIBC</code>/<code>FIBS</code>/<code>FIBM</code> v1, 12 invariants, 9 cmd, 126 tests),
+            IPC v3 (39 primes), C2–C5 + Piste 2 (0 spill PTX, DAG 19,89 s, <code>stream 0..100B</code>, <code>--spill</code> 20,74 Gio) et J5 Colab (0,19 CU).
           </p>
         </div>
       </div>
       <div class="kpi-banner">
         <strong>Couches transverses (0 CU) — Web Cockpit (<code>cockpit/</code>) &amp; Atlas interactif (<code>architecture/atlas/</code>) :</strong>
-        Backend Go 1.26 sur <code>127.0.0.1:8765</code> (20 paquets, 42 REST + 2 SSE, 16 événements SSE, 16 <code>ErrorActionID</code>, 5 invariants AST, <code>JSONL .bak</code> / <code>SQLite</code> WAL, 158 tests Go),
-        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/12 vues, 102 Vitest + 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify · 192 citations + 5 diagnostics Code Analysis · 311 fichiers analysés, 0 erreur, 0 cycle runtime, confinés par <code>os.Root</code>).
+        Backend Go 1.26 sur <code>127.0.0.1:8765</code> (21 paquets, 47 REST + 2 SSE = 52 HTTP, 16 événements SSE, 22 <code>ErrorCode</code> / 16 <code>ErrorActionID</code>, 6 invariants AST dont <code>NoHybridFlagOutsideColab</code>, <code>JSONL .bak</code> / <code>SQLite</code> WAL, 183 tests Go),
+        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/13 vues dont 5 Experts avec <code>FibCPUGPU</code>, 21 fichiers <code>views/</code>, 18 composants <code>.tsx</code>, 22 suites / 125 Vitest + 4 specs / 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify + 6 diagnostics Code Analysis = 11 artefacts HTML incluant <code>analysis-fibcpugpu-go.html</code>, 0 erreur, 0 cycle runtime, confinés par <code>os.Root</code>).
       </div>
     </div>
 

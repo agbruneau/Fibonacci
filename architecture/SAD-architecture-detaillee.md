@@ -57,7 +57,7 @@ Ce document couvre l'ensemble du monorepo [`agbruneau/Fibonacci`](../README.md) 
 | **Synthèse de navigation** | [SAD condensé (`README.md`)](README.md) | Vue rapide et point d'entrée de lecture du dossier d'architecture globale. |
 | **SAD exhaustif (ce document)** | `SAD-architecture-detaillee.md` *(ce fichier)* et [sa version PDF éditoriale](SAD-architecture-detaillee.pdf) | Spécification complète des 8 vues du chapitre 17, incluant l'inventaire des paquets, arêtes, moteurs, `FibCPUGPU/internal/fibc`, protocoles v2/v3, suite consolidée `tests/` (`ultra`), **Web Cockpit** (Black Dark Blueprint / MWG), Atlas, mesures `1M..100B` Piste C / Piste 2, sécurité et registre des **25 ADR**. |
 | **Fiches d'approches & analyse** | [Approche 1 — FibCPU](approche-1-fibcpu.md), [Approche 2 — FibPolyglotte](approche-2-fibpolyglotte.md), [Approche 3 — FibGPU](approche-3-fibgpu.md), [Approche 4 — FibCPUGPU](approche-4-fibcpugpu.md), [Analyse comparative et décision](analyse-comparative-et-decision.md) | Fiches autonomes consultables par sous-projet et guide comparatif transversal. |
-| **Support de présentation & Atlas** | [Présentation interactive (`presentation.html`)](presentation.html) et [Atlas interactif (`atlas/index.html`)](atlas/index.html) | Deck autonome hors ligne en **13 diapositives** (7 diagrammes SVG, thème Black Dark Blueprint + HC AAA) et portail Atlas **100 % hors ligne** (**5 diagrammes Archify** + **5 diagnostics Code Analysis**, instantané `e9e53d8` antérieur à `FibCPUGPU/`, intégré dans Web Cockpit). |
+| **Support de présentation & Atlas** | [Présentation interactive (`presentation.html`)](presentation.html) et [Atlas interactif (`atlas/index.html`)](atlas/index.html) | Deck autonome hors ligne en **15 diapositives** (**8 diagrammes SVG** incluant `fibcpugpu-pipeline`, thème Black Dark Blueprint + HC AAA) et portail Atlas **100 % hors ligne** (**5 diagrammes Archify** + **6 diagnostics Code Analysis** = **11 artefacts HTML** incluant `analysis-fibcpugpu-go.html`, `0` erreur, `0` cycle runtime, intégré dans Web Cockpit). |
 | **Documentation interne & gouvernance** | [`AGENTS.md`](../AGENTS.md), [`cockpit/README.md`](../cockpit/README.md), [`FibCPU/docs/architecture/README.md`](../FibCPU/docs/architecture/README.md), [`FibPolyglotte/CONTEXT.md`](../FibPolyglotte/CONTEXT.md), [`FibGPU/CONTEXT.md`](../FibGPU/CONTEXT.md), [`FibCPUGPU/CONTEXT.md`](../FibCPUGPU/CONTEXT.md), [`tests/README.md`](../tests/README.md) | Politique frontend MWG/Black Dark Blueprint et spécifications opérationnelles propres à chaque module. |
 
 ### Auditoires cibles
@@ -136,7 +136,7 @@ La coexistence en quatre silos autonomes unifiés par un **format d'échange com
 | **Plage & listes** | **Vérifié `100B` Go pur** (`10B` `8,13 s`, `100B` `1m 59,8 s` Direct / `28,3 Gio` Compact) ; `-list`/`-range` | **`MAX_TERM = 10B`**, **`MAX_LIST = 100 000`** streaming | Vérifié **`10B`** (`1,43 s` wall RTX 5080, `781 ms` A100) ; cible `2,227e11` (`G4`) | **Vérifié local `100B` `0 CU`** (`10B` **`1,09 s`**, `50B` **`8,24 s`**, **`100B` `18,55 s` Win / `18,78 s` WSL2**), `stream 0..100B`, `J5` | `standard` (`1M`/`10M`), `high` (`100M`/`1B`), `extreme` (`10B`), **`ultra` (`50B`/`100B` + `stream 0..1B`)** |
 | **Sortie nominale** | `-format none\|bin\|sci` (`256 KiB` `4×`), `-precision 1..34`, TUI | `--format bin\|exp\|none`, `--exp`, `--precision 1..34` | `"FIBC"` v1 (+ `--zstd`), `sci` `O(1)`, JSON `schema_version = 2` | `"FIBC"`/`"FIBS"`/`"FIBM"` v1 (+ `zstd` sans shell), `sci` `O(1)`, JSON `schema_version = 1` | Rapports doubles `.json` + `.md` (`FIB_REPORT_PATH`) |
 | **Gouvernance ADR** | **17 ADR** (`0001`–`0017`) | **6 ADR** (`0001`–`0006`) | **1 ADR** (`0001-architecture.md` `D1`–`D13`) | **1 ADR** (`0001-architecture.md`, `52` `GM-*`, amendé Piste 2) | Adossé au contrat commun `"FIBC"` v1 + `0 CU` |
-| **État vérifié** | Couv. **93,4 %** Win / **93,3 %** WSL2, `0 unsafe`, `6` fuzzers | **549 tests**, `77` `PERF-*`, `oracle.fibc` | Couv. **90,4 %** Win / **90,9 %** WSL, `118` tests, `28/28` `FM` | Couv. **91,1 %** Win / **90,7 %** WSL (`internal/fibc` **96,9 %** / **95,4 %**, `10,7M` fuzz), `0` spill PTX, `32/32` `FM`, `0,19 CU` `J5` | **30 tests** (`11+6+9+4`), **13 cibles**, paliers `standard`..`ultra` PASS |
+| **État vérifié** | Couv. **93,4 %** Win / **93,3 %** WSL2, `0 unsafe`, `960` `Test*`, **`7` fuzzers** | **549 tests**, `77` `PERF-*`, `oracle.fibc` | Couv. **90,4 %** Win / **90,9 %** WSL, `118` tests, `28/28` `FM` | Couv. **91,1 %** Win / **90,7 %** WSL (`internal/fibc` **96,9 %** / **95,4 %**, `10,7M` fuzz), `126` `Test*`, `0` spill PTX, `32/32` `FM`, `0,19 CU` `J5` | **30 tests** (`11+6+9+4`), **13 cibles**, paliers `standard`..`ultra` PASS |
 
 En surcouche d'orchestration locale, **[`cockpit/`](../cockpit/README.md) (Web Cockpit)** assemble un backend Go `1.26` (**21 paquets**, **52 routes HTTP** dont **47 REST + 2 SSE**, **`183` tests Go**, **6 invariants AST** incluant `NoHybridFlagOutsideColab`) et une SPA React `19` embarquée (`-tags embed_ui`) en thème **Black Dark Blueprint** (**7 `@layer` CSS**, WCAG AA/AAA/1.4.11, **7/13 vues** dont **5 onglets Experts** avec `FibCPUGPU`, **`22` suites / `125` tests Vitest**, `4` specs / `11` tests Playwright E2E) qui intègre également l'**[Atlas interactif (`architecture/atlas/`)](atlas/index.html)** en lecture seule (`os.Root`).
 
@@ -151,7 +151,7 @@ Le monorepo `agbruneau/Fibonacci` (© 2026 André-Guy Bruneau, licence Apache 2.
 1. **Objectif 1 — Maîtrise d'une architecture Go haute performance (`FibCPU/`)** : démontrer qu'une implémentation en Go pur (`0 unsafe`), structurée en Clean Architecture (23 paquets / 48 arêtes), peut atteindre **`F(10B)` en `8,13 s` Win / `8,78 s` WSL2 (`gc=0`)** et **`F(100B)` en `1m 59,78 s` Direct (`40,39 Gio`) / `2m 35,72 s` Compact (`28,32 Gio`)** sans GPU tout en offrant TUI non-STW, auto-calibration, PGO, `-list`/`-range` et sortie `"FIBC"` v1 / `sci` `O(1)`.
 2. **Objectif 2 — Évaluation comparative et méthodologique multi-langages (`FibPolyglotte/`)** : comparer de manière reproductible Go, Rust, TypeScript et Python sous un contrat binaire strict à l'octet près sans code partagé (NTT binaires en stdlib pure jusqu'à `10B` pour Go/Rust/TS, compromis explicite Python `int` pur, **549 tests** de contrat).
 3. **Objectif 3 — Passage à l'échelle certifié sur matériel accéléré (`FibGPU/`)** : valider une architecture hybride CPU AVX2 / GPU CUDA atteignant `F(10B)` sous la seconde de calcul (`963 ms` RTX 5080, `781 ms` A100) avec preuve `< 2 Ko`, streaming natif `list` et contrôle strict du budget Colab (`0 CU` par défaut).
-4. **Objectif 4 — Certification locale `100B` (`0 CU`), streaming `0..100B` et orchestration 4 piliers (`FibCPUGPU/`)** : prouver qu'une station grand public (`16 Gio` VRAM + `31 Gio` RAM WSL2) peut certifier `F(100B)` (`13,9716 Go` exacts) à `0 CU` via NTT 3×64b + `"spill-odirect"` + `C(0)`–`C(iii)` Bailey, traiter le streaming `0..100B` en mémoire $O(1)$, accélérer les séries de jalons par `Milestone DAG` (`+38,15 %`), industrialiser les codecs `"FIBC"`/`"FIBS"`/`"FIBM"` v1 dans la feuille pure `internal/fibc` et orchestrer Google Colab sur 4 piliers (`J5`, `0,19 CU`).
+4. **Objectif 4 — Certification locale `100B` (`0 CU`), streaming `0..100B` et orchestration 4 piliers (`FibCPUGPU/`)** : prouver qu'une station grand public (`16 Gio` VRAM + `31 Gio` RAM WSL2) peut certifier `F(100B)` (`13,9716 Go` exacts) à `0 CU` via NTT 3×64b + `"spill-odirect"` + `C(0)`–`C(iii)` Bailey, traiter le streaming `0..100B` en mémoire $O(1)$, accélérer les séries de jalons par `Milestone DAG` (`19,89 s` Win, `3,17×`), industrialiser les codecs `"FIBC"`/`"FIBS"`/`"FIBM"` v1 dans la feuille pure `internal/fibc` et orchestrer Google Colab sur 4 piliers (`J5`, `0,19 CU`).
 5. **Objectif 5 — Garantie de parité transversale (`tests/`)** : sceller en `0 CU` l'interopérabilité bit-à-bit `"FIBC"` v1 et `sci` `O(1)` des **13 cibles** locales de `F(0)` jusqu'à `10B` (`extreme`) et `50B`/`100B` + `stream 0..1B` (`ultra`).
 6. **Objectif 6 — Pilotage unifié, observabilité et exploration architecturale (`cockpit/` & `architecture/atlas/`)** : offrir une interface Web locale confinée (`127.0.0.1:8765`, `0 CU`, design system **Black Dark Blueprint** conforme WCAG AA/AAA et [`AGENTS.md`](../AGENTS.md)) orchestrant les 4 moteurs, l'inspection `.fibc` multi-trames, les campagnes de benchmarks et l'Atlas interactif 100 % hors ligne.
 
@@ -189,13 +189,13 @@ Le monorepo `agbruneau/Fibonacci` (© 2026 André-Guy Bruneau, licence Apache 2.
 
 | Attribut de qualité (NFR) | Exigence mesurable ou règle architecturale | Mécanisme de vérification dans le dépôt |
 |---|---|---|
-| **Exactitude non tautologique** | Aucun moteur ne peut être validé par lui-même ; parité bit-à-bit prouvée inter-approches jusqu'à `10B` (`extreme`) et `100B` (`ultra`). | `FibCPU` : `26` goldens + `4` `gopter` + `6` fuzzers. `FibPolyglotte` : `oracle.fibc` (`2 001` trames) + `echelle.ts`. `FibGPU` : Binet + `8` défis hors `36` primes ($P_{\text{miss}} \le 1{,}60 \times 10^{-72}$) + pont `FibCPU`. **`FibCPUGPU`** : IPC v3 `8` défis hors `39` primes ($P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B`), `k_check_tail_zero`, `internal/fibc` (`10,7M` fuzz), parité 7 voies `stream`. `tests/` : parité `1M..100B`. |
+| **Exactitude non tautologique** | Aucun moteur ne peut être validé par lui-même ; parité bit-à-bit prouvée inter-approches jusqu'à `10B` (`extreme`) et `100B` (`ultra`). | `FibCPU` : `26` goldens + `4` `gopter` + **`7` fuzzers** (dont `FuzzNTTMulSqr`). `FibPolyglotte` : `oracle.fibc` (`2 001` trames) + `echelle.ts`. `FibGPU` : Binet + `8` défis hors `36` primes ($P_{\text{miss}} \le 1{,}60 \times 10^{-72}$) + pont `FibCPU`. **`FibCPUGPU`** : IPC v3 `8` défis hors `39` primes ($P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B`), `k_check_tail_zero`, `internal/fibc` (`10,7M` fuzz), parité 7 voies `stream`. `tests/` : parité `1M..100B`. |
 | **Performance & passage à l'échelle** | Optimiser le goulot dominant de chaque régime jusqu'à `100B`. | `FibCPU` : `10B` en `8,13 s` Win / `8,78 s` WSL2 (`gc=0`), **`100B` en `1m 59,78 s` Direct / `2m 35,72 s` Compact (`28,32 Gio`)**. `FibPolyglotte` : Go/Rust `19,2–21,9 s` à `10B`. `FibGPU` : `cuda-ntt` `963 ms` compute / `1,43 s` wall à `10B` (`781 ms` A100). **`FibCPUGPU` Piste 2** : **`10B` `1,092 s` (`506 ms` compute), `50B` `8,243 s`, `100B` `18,55 s` Win / `18,78 s` WSL2 (`38,28 s` `--spill on`)**, `Milestone DAG` `19,89 s` Win, `stream 0..100B` `372,6 ms` (`2^64`) / `1,44 s` (`P=7`). |
 | **Isolation du monorepo** | Autonomie complète des 4 sous-projets ; dossiers voisins en lecture seule depuis `FibGPU/`, `FibCPUGPU/`, `tests/` et `cockpit/`. | Configs séparées (`go.mod`, `package.json`) ; `MonorepoIsolation` (`FibGPU` & `FibCPUGPU`) ; `TestNoNeighborInternalImports` (`cockpit`, couvrant aussi `FibCPUGPU`). |
 | **Maîtrise des coûts cloud** | `0 CU` pour toute commande locale, porte par défaut, `tests/` et Web Cockpit ; Colab strictement opt-in. | `--target local` par défaut ; `SessionGuard`/`ClusterGuard` (`0` orphelin `FibGPU` `2,53 CU` et `FibCPUGPU J5` `0,19 CU`) ; `ErrColabForbidden` (`tests/runner`) ; `TestZeroCULocalPaths` & **`NoHybridFlagOutsideColab`** (`cockpit`). |
 | **Accessibilité & Modern Web Guidance** | Zéro CDN, zéro style inline JSX (`0` `style={{`), 7 `@layer`, contraste WCAG AA `>= 4,5:1`, 1.4.11 `>= 3,0:1`, thème `high-contrast` AAA `>= 7,0:1` et `forced-colors: active`. | Politique [`AGENTS.md`](../AGENTS.md) ; `tokensAndConfig.test.ts` ; [`verify-atlas-portal.mjs`](scripts/verify-atlas-portal.mjs) ; [`harmonize-atlas-artifacts.mjs`](scripts/harmonize-atlas-artifacts.mjs) ; `e2e/blueprint-refonte.spec.ts`. |
 | **Portabilité** | Exécution multi-OS de l'outillage Go/polyglotte/Cockpit ; pont WSL2 gracieux pour le natif CUDA. | `FibCPU` : Win/Linux/macOS/WSL2. `FibPolyglotte` : Win 11 + Linux. `FibGPU` : Go Win/WSL2 ; natifs Linux AVX2 + CUDA. **`FibCPUGPU`** : Go + `C2` CPU Win/Linux/WSL2 ; CUDA Linux/WSL2 ; `zstd` repli WSL. `cockpit/` & `tests/` : PS 5.1 + Bash. |
-| **Qualité & couverture** | Plancher bloquant **`>= 90,0 %`** sur les modules Go calculs ; contrat binaire strict ; couverture E2E/unitaire Web Cockpit. | `FibCPU` : **93,4 %** Win / **93,3 %** WSL2 (`0 unsafe`, `6` fuzzers). `FibGPU` : **90,4 %** / **90,9 %** (`118` tests, `10` inv.). **`FibCPUGPU`** : **91,1 %** Win / **90,7 %** WSL (`internal/fibc` **96,9 %** / **95,4 %**, `10,7M` fuzz, **`12` inv.**, `0` spill PTX, `32/32` `FM`). `FibPolyglotte` : **549 tests**, `77` `PERF-*`. `tests/` : **30 tests** (`13` cibles). `cockpit/` : **`183` Go (`6` inv. AST) + `22/125` Vitest + `4/11` Playwright E2E**. |
+| **Qualité & couverture** | Plancher bloquant **`>= 90,0 %`** sur les modules Go calculs ; contrat binaire strict ; couverture E2E/unitaire Web Cockpit. | `FibCPU` : **93,4 %** Win / **93,3 %** WSL2 (`0 unsafe`, `960` `Test*`, **`7` fuzzers**). `FibGPU` : **90,4 %** / **90,9 %** (`118` tests, `10` inv.). **`FibCPUGPU`** : **91,1 %** Win / **90,7 %** WSL (`internal/fibc` **96,9 %** / **95,4 %**, `126` `Test*`, `10,7M` fuzz, **`12` inv.**, `0` spill PTX, `32/32` `FM`). `FibPolyglotte` : **549 tests**, `77` `PERF-*`. `tests/` : **30 tests** (`13` cibles). `cockpit/` : **`183` Go (`6` inv. AST) + `22/125` Vitest + `4/11` Playwright E2E**. |
 | **Conformité juridique** | Licence Apache 2.0 globale et attribution BSD-3-Clause pour `bigfft`. | [`LICENSE`](../LICENSE) Apache 2.0 ; [`NOTICE`](../NOTICE) (incluant `FibCPUGPU/`) et [`FibCPU/NOTICE`](../FibCPU/NOTICE). |
 
 ---
@@ -209,7 +209,7 @@ Le monorepo est structuré en **quatre silos autonomes** documentés sous `archi
 flowchart LR
     subgraph Root["Monorepo agbruneau/Fibonacci"]
         direction TB
-        DOC["architecture/ (SAD MD/PDF, 4 fiches, analyse, présentation HTML, atlas/ 10 artefacts)"]
+        DOC["architecture/ (SAD MD/PDF, 4 fiches, analyse, présentation 15 slides, atlas/ 11 artefacts)"]
 
         subgraph CK["Interface locale : cockpit/ (Web Cockpit Black Dark Blueprint, 127.0.0.1:8765, 0 CU)"]
             direction TB
@@ -226,7 +226,7 @@ flowchart LR
             C2["internal/cli + internal/fibc (FIBC v1 256 KiB 4x) + internal/tui"]
             C3["internal/fibonacci (Takahashi, Matrix, FFT, GMP)"]
             C4["internal/bigfft (Fermat <=192M + NTT 3x64b 5-smooth >192M, sci O(1)) + memory/"]
-            C5["Oracle : 26 goldens (N <= 200 000) + gopter + 6 fuzzers"]
+            C5["Oracle : 26 goldens (N <= 200 000) + gopter + 7 fuzzers"]
             C1 --> C2
             C1 --> C3
             C3 --> C4
@@ -363,7 +363,7 @@ Le domaine ne manipule aucune donnée personnelle ni état transactionnel métie
 
 ##### Approche 1 — FibCalc (`FibCPU/`, `ADR-0017`)
 
-[`FibCPU/`](../FibCPU/README.md) est structuré comme un **monolithe modulaire Go en Clean Architecture** (`module github.com/agbruneau/Fibonacci/FibCPU`, Go `1.26.1+`, `0 unsafe`), totalisant **23 paquets Go** (`21` de production, `6` fuzzers, incluant `internal/fibc` et les 10 nouveaux fichiers NTT 3×64 bits de `ADR-0017`) reliés par **48 arêtes d'import internes directes** exactement verrouillées.
+[`FibCPU/`](../FibCPU/README.md) est structuré comme un **monolithe modulaire Go en Clean Architecture** (`module github.com/agbruneau/Fibonacci/FibCPU`, Go `1.26.1+`, `0 unsafe`), totalisant **23 paquets Go** (`21` de production, `139` `.go` prod / **`27 127` LOC**, `143` `*_test.go` / **`38 176` LOC**, **`23` sources `bigfft`**, `960` `Test*`, `54` `Benchmark*`, **`7` fuzzers** dont `FuzzNTTMulSqr`, incluant `internal/fibc` et les 10 nouveaux fichiers NTT 3×64 bits de `ADR-0017`) reliés par **48 arêtes d'import internes directes** exactement verrouillées.
 
 <!-- SVG:fibcpu-arch -->
 ```mermaid
@@ -622,7 +622,47 @@ Les trois moteurs implémentent le Fast Doubling de Takahashi à 2 carrés par b
 
 ##### Approche 4 — FibCPUGPU (`FibCPUGPU/`, IPC v3 et `J5`)
 
-[`FibCPUGPU/`](../FibCPUGPU/README.md) est le quatrième laboratoire autonome du monorepo ([`ADR-0001`](../FibCPUGPU/docs/adr/0001-architecture.md), *Accepted*, `2026-12-13`, `52` décisions `GM-*` closes). Il combine un **orchestrateur Go `1.26+` zéro dépendance tierce** (`module github.com/agbruneau/Fibonacci/FibCPUGPU`, sans `go.sum`) et des **workers natifs 100 % C++20 AVX2 + CUDA `13.0`** sans lien dynamique GMP/Zstd/cuFFT, dialoguant en **IPC JSONL `protocol_version = 3` (`< 2 Ko`)**. C'est le premier laboratoire du dépôt à certifier **`F(100B)` (`13,9716 Go` exacts) localement à `0 CU`**, le streaming `0..100B` en mémoire $O(1)$, le `Milestone DAG` et l'orchestration opt-in `J5` Google Colab à 4 piliers (`--target colab|hybrid`, zéro TPU). Pour la fiche détaillée complète (avec diagramme d'architecture), consulter [`approche-4-fibcpugpu.md`](approche-4-fibcpugpu.md).
+[`FibCPUGPU/`](../FibCPUGPU/README.md) est le quatrième laboratoire autonome du monorepo ([`ADR-0001`](../FibCPUGPU/docs/adr/0001-architecture.md), *Accepted*, `2026-12-13`, amendé Piste 2 `2026-12-15`, `52` décisions `GM-*` closes). Il combine un **orchestrateur Go `1.26+` zéro dépendance tierce** (`module github.com/agbruneau/Fibonacci/FibCPUGPU`, sans `go.sum`, `58` `.go` prod / `29` `*_test.go`, `126` `Test*`, `7` `Benchmark*`, `4` `Fuzz*`) et des **workers natifs 100 % C++20 AVX2 + CUDA `13.0`** (`18` en-têtes `engines/common/*.hpp`, sans lien dynamique GMP/Zstd/cuFFT), dialoguant en **IPC JSONL `protocol_version = 3` (`< 2 Ko`)**. C'est le premier laboratoire du dépôt à certifier **`F(100B)` (`13,9716 Go` exacts) localement à `0 CU`**, le streaming `0..100B` en mémoire $O(1)$, le `Milestone DAG` et l'orchestration opt-in `J5` Google Colab à 4 piliers (`--target colab|hybrid`, zéro TPU). Pour la fiche détaillée complète, consulter [`approche-4-fibcpugpu.md`](approche-4-fibcpugpu.md).
+
+<!-- SVG:fibcpugpu-pipeline -->
+```mermaid
+flowchart TD
+    subgraph GO["Orchestrateur Go 0-dep (11 paquets / 12 arêtes / 5 feuilles pures)"]
+        MAIN["cmd/fibcpugpu (main.go, signaux OS)"]
+        CLI["internal/cli (9 sous-commandes, JSON v1, exit 0/2/3/4/5)"]
+        BENCH["internal/bench (ABBA 3 tours, calibration TTL 7 j)"]
+        PROTO["internal/protocol (IPC JSONL v3 < 2 Ko, Mode A / --ipc-out)"]
+        FIBC["internal/fibc (feuille pure : FIBC/FIBS/FIBM v1, sci O(1), zstd)"]
+        DAG["internal/dag (feuille pure : Milestone DAG, liveness, offsets Binet)"]
+        ORACLE["internal/oracle (feuille pure : mod 64b, Binet, 39 primes, 3-hash)"]
+        SYS["internal/sysinfo (feuille pure : RAM/VRAM, garde Theta(N^2), FAT32)"]
+        COLAB["internal/colab (feuille pure : WSL CLI, SessionGuard/ClusterGuard, J5)"]
+    end
+
+    subgraph NATIVE["Workers natifs C++20 / CUDA 13.0 (IPC JSONL v3, 18 headers common/)"]
+        CPU["engines/cpu (C2 Mont 0 DIVQ, L1-Tiled, stride, stream)"]
+        CUDA["engines/cuda (C3 NTT 3x64b + C(0-compact)..C(iii) + MADV_HUGEPAGE + spill-odirect, C4 DAG, C5 stream)"]
+    end
+
+    EXT["FibCPU/fibcalc & FibGPU/contracts (lecture seule : parité 64/64 & 6 vecteurs)"]
+
+    MAIN --> CLI
+    CLI --> BENCH
+    CLI --> COLAB
+    CLI --> DAG
+    CLI --> FIBC
+    CLI --> ORACLE
+    CLI --> PROTO
+    CLI --> SYS
+    BENCH --> DAG
+    BENCH --> PROTO
+    PROTO --> DAG
+    PROTO --> ORACLE
+
+    PROTO -. "JSONL v3 local WSL2 ou SSH Colab 4 piliers" .-> CPU
+    PROTO -. "JSONL v3 local WSL2 ou SSH Colab 4 piliers" .-> CUDA
+    ORACLE -. "parité SHA-256 FIBC v1 (lecture seule)" .-> EXT
+```
 
 ###### Orchestrateur Go zéro dépendance : 11 paquets, 12 arêtes, 5 feuilles pures et 12 invariants
 
@@ -681,7 +721,7 @@ flowchart LR
     subgraph UI["SPA React 19 + Vite 6 (Black Dark Blueprint / MWG)"]
         SHELL["AppShell (7 vues top-level / 13 vues fonctionnelles, 5 Experts, 7 @layer CSS)"]
         STATE["8 hooks + 4 providers (useNavUi, useEnv, useJobs, useTelemetry)"]
-        COMP["17 composants (dialog, TabList APG, LogViewer virtualisé, 4 charts SVG)"]
+        COMP["18 composants .tsx (dialog, TabList APG, LogViewer virtualisé, 4 charts SVG)"]
         SHELL --- STATE
         SHELL --- COMP
     end
@@ -698,7 +738,7 @@ flowchart LR
         SCHED --> ADAPT
     end
 
-    ATLAS["Atlas interactif (architecture/atlas/ : 5 Archify + 5 Code Analysis, rév. e9e53d8)"]
+    ATLAS["Atlas interactif (architecture/atlas/ : 5 Archify + 6 Code Analysis = 11 artefacts)"]
     BIN["Binaires compilés (FibCPU, FibPolyglotte, FibGPU, FibCPUGPU, tests/)"]
 
     UI -- "HTTP JSON + SSE + X-Cockpit-Token" --> API
@@ -721,15 +761,14 @@ flowchart LR
 
 Gouverné par la politique [`AGENTS.md`](../AGENTS.md) (**Black Dark Blueprint** & *Modern Web Guidance*) :
 - **Cascade CSS et accessibilité** : 7 feuilles organisées en **`@layer reset, tokens, base, layout, components, views, utilities;`** (`cockpit/web/src/styles/`), contrastes WCAG AA `>= 4,5:1`, non-texte WCAG 1.4.11 `>= 3,0:1`, thème **`[data-theme="high-contrast"]`** WCAG AAA `>= 7,0:1` et `@media (forced-colors: active)`. **`0` prop `style={{...}}` inline JSX** (`LogViewer.tsx` seul CSSOM, compatible CSP `style-src 'self'`) et **`0` suppression de lint**.
-- **Vues, composants et état** : **7 vues top-level** (`Dashboard`, `Studio`, `Experts`, `Benchmarks`, `Conformance`, `History`, `Architecture`, raccourcis `g d/s/e/b/i/h/a`) déclinées en **13 vues fonctionnelles** (**`5` onglets Experts** : `FibCPU`, `FibGPU Local`, `FibGPU Colab`, `FibPolyglotte` et **`FibCPUGPU (C2-C5 · 0 CU)`** via `FibCpuGpuExpertView.tsx` + `FibcInspectorView` multi-trames dans `Conformance`), réparties sur **21 fichiers** dans `views/`, **17 composants**, et **8 hooks / 4 providers**.
+- **Vues, composants et état** : **7 vues top-level** (`Dashboard`, `Studio`, `Experts`, `Benchmarks`, `Conformance`, `History`, `Architecture`, raccourcis `g d/s/e/b/i/h/a`) déclinées en **13 vues fonctionnelles** (**`5` onglets Experts** : `FibCPU`, `FibGPU Local`, `FibGPU Colab`, `FibPolyglotte` et **`FibCPUGPU (C2-C5 · 0 CU)`** via `FibCpuGpuExpertView.tsx` + `FibcInspectorView` multi-trames dans `Conformance`), réparties sur **21 fichiers** dans `views/`, **18 composants `.tsx`**, et **8 hooks / 4 providers**.
 - **Portes qualité frontend** : **22 suites / `125` tests Vitest** (`cockpit/web/src/__tests__/`) et **4 specs / `11` tests E2E Playwright** (`cockpit/web/e2e/`, incluant `v2-colab-mock.spec.ts`).
 
 ###### Atlas architectural interactif (`architecture/atlas/`)
 
-Portail **100 % hors ligne** ([`architecture/atlas/index.html`](atlas/index.html), [`manifest.json`](atlas/manifest.json), [`manifest-data.js`](atlas/manifest-data.js), synchronisé au `2026-12-11` sur la révision `e9e53d8`) réunissant **10 artefacts HTML autonomes** générés hors ligne par l'outil CLI Archify puis harmonisés sur le design system **Black Dark Blueprint** par [`scripts/harmonize-atlas-artifacts.mjs`](scripts/harmonize-atlas-artifacts.mjs) (`10/10` PASS) et validés par [`scripts/verify-atlas-portal.mjs`](scripts/verify-atlas-portal.mjs) (`3/3` PASS) :
-- **5 diagrammes interactifs Archify (`192` citations vérifiées, `0` diagnostic)** : `fibonacci-architecture`, `fibonacci-repo-tree`, `fibgpu-protocol-sequence`, `cockpit-job-lifecycle` et `fibc-parity-dataflow`.
-- **5 diagnostics Code Analysis (`311` fichiers analysés, `63` modules, `149` arêtes, `191` constats, `0` erreur, `0` cycle d'import runtime)** : `root-ts`, `fibcpu-go`, `cockpit-go`, `fibgpu-go` et `tests-go`.
-- **Note de périmètre** : l'instantané `e9e53d8` (`2026-12-11`) précède `FibCPUGPU/` (et `FibCPUGPU/internal/fibc`) ; le futur 6e diagnostic `fibcpugpu-go` est documenté dans [`atlas/README.md`](atlas/README.md).
+Portail **100 % hors ligne** ([`architecture/atlas/index.html`](atlas/index.html), [`manifest.json`](atlas/manifest.json), [`manifest-data.js`](atlas/manifest-data.js)) réunissant **11 artefacts HTML autonomes** générés hors ligne par l'outil CLI Archify puis harmonisés sur le design system **Black Dark Blueprint** par [`scripts/harmonize-atlas-artifacts.mjs`](scripts/harmonize-atlas-artifacts.mjs) (`11/11` PASS) et validés par [`scripts/verify-atlas-portal.mjs`](scripts/verify-atlas-portal.mjs) (`3/3` PASS) :
+- **5 diagrammes interactifs Archify (`0` diagnostic)** : `fibonacci-architecture`, `fibonacci-repo-tree`, `fibgpu-protocol-sequence`, `cockpit-job-lifecycle` et `fibc-parity-dataflow`.
+- **6 diagnostics Code Analysis (`0` erreur, `0` cycle d'import runtime)** : `root-ts` (3D Three.js), `fibcpu-go`, `cockpit-go`, `fibgpu-go`, **`fibcpugpu-go` (`analysis-fibcpugpu-go.html`)** et `tests-go`.
 
 En mode embarqué dans `ArchitectureView`, le portail synchronise son thème et ses liens profonds via le protocole **`fibonacci:theme-sync` v1** (`postMessage` sur origine locale vérifiée).
 
@@ -816,7 +855,7 @@ Implémenté de manière identique dans `FibCPU/internal/fibc`, `FibPolyglotte/`
 ##### Persistance locale, `"spill-odirect"` et atomicité
 
 - **Profils de calibration JSON** : [`~/.fibcalc_calibration.json`](../FibCPU/internal/calibration/profile.go) (`ProfileVersion = 5`, TTL `168h`, `0600`) côté `FibCPU` ; `~/.fibcpugpu_calibration.json` (protocole ABBA 3 tours, TTL `7 j`, écriture atomique `.tmp` + `fsync` + `Rename`) côté `FibCPUGPU`.
-- **Débordement `"spill-odirect"` (`FibCPUGPU`)** : pour `100B` sous `< 33 Gio` RAM, [`odirect_spill.hpp`](../FibCPUGPU/engines/common/odirect_spill.hpp) évince les tampons de travail via `O_DIRECT` + `posix_fallocate` (`VmHWM = 20,62 Gio <= 21,0 Gio`, `Δ Cached = -0,230 MiB`), nettoyé systématiquement sur sortie normale, faute ou signal (`FM-18`/`FM-19`).
+- **Débordement `"spill-odirect"` (`FibCPUGPU`)** : pour `100B` sous `< 33 Gio` RAM, [`odirect_spill.hpp`](../FibCPUGPU/engines/common/odirect_spill.hpp) évince les tampons de travail via `O_DIRECT` + `posix_fallocate` (`VmHWM = 20,74 Gio <= 21,0 Gio`, `Δ Cached = -0,230 MiB`), nettoyé systématiquement sur sortie normale, faute ou signal (`FM-18`/`FM-19`).
 - **Atomicité post-preuve** : renommage atomique post-`PROOF` (`FibGPU`), post-`DONE` (`FibCPUGPU` `atomic_commit.go`, `os.Rename` + `fsync(dir)`) et `-o` (`FibCPU`) ; paire `.json` + `.md` (`FIB_REPORT_PATH`) côté `tests/`.
 - **Persistance locale Web Cockpit (`cockpit/internal/store/`)** : `JSONLStore` (`.bak`) ou `SQLite` WAL + migration idempotente, identifiants `UUIDv7`, et `docsapi/store.go` (`os.Root`).
 
@@ -985,13 +1024,13 @@ Chaque sous-projet conserve sa propre chaîne de construction et ses portes qual
 | **`FibCPUGPU/`** | `FibCPUGPU\scripts\build-cpu.ps1` (Win)<br>`bash FibCPUGPU/scripts/build-cpu-wsl.sh`<br>`bash FibCPUGPU/scripts/build-cuda-wsl.sh` (ou `make -C engines/cuda remote-build`) | `build/fibcpugpu[.exe]`, `build/fibcpugpu-cpu[.exe]` (statique, `0` `zmm`), `build/fibcpugpu-cuda` (fatbinary CUDA `13.0`, `0` spill PTX). | Zéro lien dynamique GMP/Zstd/cuFFT (`ldd` vérifié) ; `-arch=native -j$(nproc)` sur Colab `--remote-build`. |
 | **`tests/`** | `go -C tests test ./...` ou compilation automatique via `FIB_AUTO_BUILD=1` dans [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) / [`.sh`](../scripts/test-consolidated.sh). | Rapports optionnels `.json` + `.md` (`FIB_REPORT_PATH`). | Module Go pur (`0` dép. tierce) ; 4 paliers `standard`..`ultra`. |
 | **`cockpit/`** | `.\scripts\cockpit.ps1 -Build` / `bash scripts/cockpit.sh --build` ou `make -C cockpit build`. | Binaire autonome `cockpit/build/cockpit[.exe]` (SPA embarquée) + `cockpit/web/dist/`. | Fraîcheur UI vérifiée, `-ldflags` `Version`/`Commit` injectés depuis Git, zéro requête externe. |
-| **`architecture/`** | `node architecture/scripts/harmonize-atlas-artifacts.mjs --apply`<br>`node architecture/scripts/verify-atlas-portal.mjs`<br>`node architecture/scripts/build-sad-pdf.mjs` | Portail `architecture/atlas/` (10 artefacts harmonisés) et `SAD-architecture-detaillee.pdf` vectoriel. | Artefacts Atlas générés hors ligne par Archify ; PDF compilé via Pandoc + Chrome headless avec 7 figures SVG injectées. |
+| **`architecture/`** | `node architecture/scripts/harmonize-atlas-artifacts.mjs --apply`<br>`node architecture/scripts/verify-atlas-portal.mjs`<br>`node architecture/scripts/build-sad-pdf.mjs` | Portail `architecture/atlas/` (**11 artefacts** harmonisés) et `SAD-architecture-detaillee.pdf` vectoriel. | Artefacts Atlas générés hors ligne par Archify ; PDF compilé via Pandoc + Chrome headless avec **8 figures SVG** injectées. |
 
 #### Matrice exhaustive des portes qualité locales et consolidées
 
 | Composant | Porte qualité | Environnement | Coût CU | Étapes bloquantes vérifiées | Indicateurs & couverture vérifiés |
 |---|---|---|---:|---|---|
-| **`FibCPU/`** | [`scripts/check.sh`](../FibCPU/scripts/check.sh) / [`check.ps1`](../FibCPU/scripts/check.ps1) | Linux / WSL2 / Windows | `0 CU` | `go build`, `go vet`, `go test -race -shuffle=on`, étape `3b` `-tags gmp`, `golangci-lint@v2.15.0`, couverture `>= 90,0 %`, `govulncheck@v1.7.0` (WSL2), `-tags purego`, `GOARCH=386`. | **93,4 %** Win / **93,3 %** WSL2, **23 paquets / 48 arêtes**, `0 unsafe`, `26` goldens, `4` `gopter`, **`6` fuzzers**, `0` finding/CVE. |
+| **`FibCPU/`** | [`scripts/check.sh`](../FibCPU/scripts/check.sh) / [`check.ps1`](../FibCPU/scripts/check.ps1) | Linux / WSL2 / Windows | `0 CU` | `go build`, `go vet`, `go test -race -shuffle=on`, étape `3b` `-tags gmp`, `golangci-lint@v2.15.0`, couverture `>= 90,0 %`, `govulncheck@v1.7.0` (WSL2), `-tags purego`, `GOARCH=386`. | **93,4 %** Win / **93,3 %** WSL2, **23 paquets / 48 arêtes**, `0 unsafe`, `960` `Test*`, `54` `Benchmark*`, `26` goldens, `4` `gopter`, **`7` fuzzers** (dont `FuzzNTTMulSqr`), `0` finding/CVE. |
 | **`FibPolyglotte/`** | `npm run check`, `contract`, `differentiel`, `bench`, `echelle` | Windows 11 / Linux | `0 CU` | `go vet`/`test`, `cargo clippy -D warnings`/`test`, `tsc --noEmit`/`node --test`, `python -m unittest`, contrat binaire `cli.test.ts` (`oracle.fibc`). | **549 tests** contrat (`4 × 132` CLI + `6` ORA + `15` HAR), **77 gardes `PERF-*`**, `10` scénarios `bench.ts`, `57/64` mutants tués. |
 | **`FibGPU/`** | [`scripts/check.ps1`](../FibGPU/scripts/check.ps1), [`check.sh`](../FibGPU/scripts/check.sh), [`check-wsl.sh`](../FibGPU/scripts/check-wsl.sh) | Windows PS 5.1 / Linux / WSL2 | `0 CU` | Build Go (`0` dép.), `vet`, `test -race`, `arch_test` (9/9) + `invariants_test` (**10**), 6 vecteurs `.fibc`, `golangci-lint`, `>= 90 %`, `govulncheck` + en WSL2 : `cpu-flint` + `26/26` goldens + `cuda` + `colab doctor` + isolation. | **90,4 %** Win / **90,9 %** WSL, `118` tests Go, `28/28` `FM`, `87/87` audit, `0` issue/CVE. |
 | **`FibGPU/`** | [`scripts/check-colab-smoke.sh`](../FibGPU/scripts/check-colab-smoke.sh) | WSL2 *(opt-in)* | `~0,003 CU` | `colab doctor --json`, $F(10^6)$ sur Colab CPU recoupé avec `FibCPU`, `0` orphelin, `cu_delta >= 0`. | **PASS** (`FM-22`, `4,41 ms` compute, `0` orphelin). |
@@ -999,7 +1038,7 @@ Chaque sous-projet conserve sa propre chaîne de construction et ses portes qual
 | **`FibCPUGPU/`** | [`check-colab-{cpu,gpu}-smoke.sh`](../FibCPUGPU/scripts/check-colab-gpu-smoke.sh) | WSL2 *(opt-in `J5`)* | `<= 0,15 CU` | `colab doctor --json`, `F(1M)` CPU (`FM-29`), `T4` `1B` fatbinary + `10B` `--remote-build` (`FM-31`), 4 piliers (`FM-32`), `0` fuite. | **PASS** (cumul `J5` **`0,19 CU <= 0,33 CU`**, `0` orphelin). |
 | **`tests/` (Consolidé)** | [`scripts/test-consolidated.ps1`](../scripts/test-consolidated.ps1) / [`test-consolidated.sh`](../scripts/test-consolidated.sh) | Windows PS 5.1/7+ / Linux / WSL2 | **`0 CU`** | `./fibc` (`11`), `./runner` (`6`, `ErrColabForbidden`), `./conformance` (`9`, dont `fibgpu`/`fibcpugpu verify`), `./highvalue` (`4`, paliers `standard`/`high`/`extreme`/`ultra` `1M..100B` + `stream 0..1B`). | **30 tests, 13 cibles** + `verify`, parité SHA-256 `1M..100B`, `go vet`/`gofmt` propres. |
 | **`cockpit/`** | `make -C cockpit check`, `npm --prefix cockpit/web test`, `make -C cockpit test-e2e` | Windows / Linux / WSL2 | **`0 CU`** | `go vet -tags embed_ui ./...`, `go test -race -tags embed_ui ./...` (**`6/6` invariants AST** + **`183` tests Go**), `tsc --noEmit`, Vitest (**22 suites / `125` tests**), Playwright E2E (**4 specs / `11` tests**), `0` `style={{` JSX. | Backend **`183` tests + `6/6` inv. AST** PASS ; Frontend **`125/125` Vitest** + `11/11` Playwright PASS ; conformité `AGENTS.md`. |
-| **`architecture/atlas/`** | [`scripts/harmonize-atlas-artifacts.mjs`](scripts/harmonize-atlas-artifacts.mjs) (`--check`) & [`verify-atlas-portal.mjs`](scripts/verify-atlas-portal.mjs) | Node.js local | **`0 CU`** | Intégrité du manifeste (`192` citations, `311` fichiers), des **10 artefacts HTML** harmonisés (zéro CDN/police distante), thème AAA et CSP. | **10/10 harmonisation** + **3/3 portail PASS** (`0` erreur, `0` cycle runtime). |
+| **`architecture/atlas/`** | [`scripts/harmonize-atlas-artifacts.mjs`](scripts/harmonize-atlas-artifacts.mjs) (`--check`) & [`verify-atlas-portal.mjs`](scripts/verify-atlas-portal.mjs) | Node.js local | **`0 CU`** | Intégrité du manifeste et des **11 artefacts HTML** harmonisés (5 Archify + 6 Code Analysis incluant `analysis-fibcpugpu-go.html`, zéro CDN/police distante), thème AAA et CSP. | **11/11 harmonisation** + **3/3 portail PASS** (`0` erreur, `0` cycle runtime). |
 
 #### Lacune CI GitHub Actions racine et statut du jalon `100B`
 
@@ -1033,7 +1072,6 @@ Le dépôt maintient **25 ADR** répartis par sous-projet (inventaire exhaustif 
 | Catégorie | Constat vérifié | Piste d'évolution prioritaire |
 |---|---|---|
 | **Intégration CI monorepo** | Aucun `.github/workflows/` à la racine ; `FibCPU/.github/workflows/ci.yml` est inactif ici. | Ajouter un workflow racine GitHub Actions filtré par chemins exécutant les portes **`0 CU`** (dont `FibCPUGPU` et `cockpit/`) et `test-consolidated.sh --tier standard`. |
-| **Instantané Atlas Archify** | L'instantané `architecture/atlas/` (`e9e53d8`, `2026-12-11`) précède `FibCPUGPU/` (sans diagnostic `fibcpugpu-go`). | Exécuter `archify code-analysis prepare FibCPUGPU --out <tmp> --language go` lors de la prochaine régénération complète puis synchroniser `manifest.json`/`manifest-data.js`/`index.html`. |
 | **Hygiène ciblée `FibPolyglotte` & `FibGPU`** | `FibPolyglotte` : absence de linter Python dans `check:py`, A/B `--contre` limité au temps total. `FibGPU` : `cmd_list.go:buildListWorkerArgs` ne propage pas `--allow-slow-fp64`. | Ajouter `ruff`/`mypy` à `check:py`, propager `--allow-slow-fp64` dans `fibgpu list` et étendre l'A/B à `--time`. |
 | **Historique et issues distribués** | Les commits d'origine (`FiboGo@6b51364`, `FiboPolyGlotte@18877d5`), tags `v3.0.0`–`v5.0.0`, `PRD.md` et issues `agbruneau/Fib#…` vivent dans les dépôts historiques. | Conserver les liens traçables documentés dans les `README.md` et `docs/audits/INDEX.md`. |
 | **Capacité `G4` 96 Go (`FibGPU`) & maintenance** | `100B` est déjà certifié localement (`0 CU`) dans `FibCPUGPU` ; seule la cible `100B..2,227 × 10^11` de **`FibGPU` `cuda-ntt` 2×64b** reste suspendue à `G4`/`H100`. | Comparer `FibGPU cuda-ntt` $3 \cdot 2^{30}$ face à `FibCPUGPU` dès disponibilité `G4`/`H100`. |
@@ -1059,8 +1097,8 @@ Le dépôt maintient **25 ADR** répartis par sous-projet (inventaire exhaustif 
   1. **Convergence universelle `"FIBC"` v1 + `sci` `O(1)`** sur les 4 laboratoires, enrichie par `"FIBS"`/`"FIBM"` v1 et `zstd` sans shell dans `FibCPUGPU/internal/fibc` (`96,9 %`/`95,4 %`, `10,7M` fuzz).
   2. **Ponts binaires SHA-256 `FibGPU`/`FibCPUGPU` → `FibCPU`** (`-format bin -q`, `N <= 10^8`, zéro base 10) sous `MonorepoIsolation`.
   3. **Suite consolidée multi-approches (`tests/`, `0 CU`)** validant **13 cibles** + `fibgpu`/`fibcpugpu verify` (**30 tests**) jusqu'à `10B` (`extreme`) et `50B`/`100B` + `stream 0..1B` (`ultra`).
-  4. **Web Cockpit (`cockpit/`) et Atlas interactif (`architecture/atlas/`)** unifiant les 4 laboratoires (`21` paquets, `47` REST + `2` SSE, `6` inv. AST, `13` vues / `5` Experts dont `FibCPUGPU`, `22/125` Vitest) et l'Atlas hors ligne sous **Black Dark Blueprint**.
-- **Synergies potentielles** : workflow CI GitHub Actions racine `0 CU`, régénération Atlas incluant `fibcpugpu-go`, comparatif `FibGPU` sur `G4` 96 Go, et hygiène ciblée (`ruff`/`mypy`, `fibgpu list --allow-slow-fp64`).
+  4. **Web Cockpit (`cockpit/`) et Atlas interactif (`architecture/atlas/`)** unifiant les 4 laboratoires (`21` paquets, `47` REST + `2` SSE, `6` inv. AST, `13` vues / `5` Experts dont `FibCPUGPU`, `18` composants `.tsx`, `22/125` Vitest) et l'Atlas hors ligne (**11 artefacts** incluant `analysis-fibcpugpu-go.html`) sous **Black Dark Blueprint**.
+- **Synergies potentielles** : workflow CI GitHub Actions racine `0 CU`, comparatif `FibGPU` sur `G4` 96 Go, et hygiène ciblée (`ruff`/`mypy`, `fibgpu list --allow-slow-fp64`).
 
 ---
 
@@ -1142,7 +1180,7 @@ Le monorepo contient exactement **25 ADR** (`17` dans `FibCPU/`, `6` dans `FibPo
 - **`FIBS` v1 & `FIBM` v1** : formats binaires de streaming spécifiés dans `FibCPUGPU/internal/fibc` (en-tête `32` o LE + pied `SHA-256` `32` o ; blocs 64 termes `delta_exp10_mask` pour `"FIBS"`, résidus modulaires avec bijection `word_bytes`/`crt2x32` pour `"FIBM"`).
 - **`sci` / `--exp` `O(1)`** : notation scientifique canonique sans `float64` ni conversion base 10 (`P ∈ [1, 34]`, défaut `7`, arrondi *half-to-even*).
 - **JSONL v2 / IPC JSONL v3 (*JSON Lines*)** : protocoles ligne-à-ligne (`<= 2 048` octets/ligne) *commit-then-challenge* (`protocol_version = 2` dans `FibGPU` ; `protocol_version = 3` multi-jalons + `--ipc-out` Mode B dans `FibCPUGPU`).
-- **`Milestone DAG`** : ordonnancement topologique (`FibCPUGPU C4`, `internal/dag`) partageant les calculs intermédiaires entre plusieurs cibles (`-35,10 %` NTT, `+38,15 %` mur ABBA sur `{1B, 10B, 50B, 100B}`).
+- **`Milestone DAG`** : ordonnancement topologique (`FibCPUGPU C4`, `internal/dag`) partageant les calculs intermédiaires entre plusieurs cibles (`29` nœuds, `-35,1 %` NTT, `19,89 s` Win / `3,17×` Piste 2 sur `{1B, 10B, 50B, 100B}`).
 - **NTT (*Number Theoretic Transform*)** : transformée discrète exacte dans un anneau fini $\mathbb{Z}/p\mathbb{Z}$ (sans erreur d'arrondi flottant).
 - **`os.Root`** : primitive Go 1.24+ confinant les accès fichiers du Web Cockpit (`docsapi/store.go`, excluant `presentation.html`) et le déploiement 2 niveaux `FibCPUGPU` (`internal/colab`).
 - **PGO (*Profile-Guided Optimization*)** : optimisation du compilateur Go guidée par profil CPU (`FibCPU/cmd/fibcalc/default.pgo`).
