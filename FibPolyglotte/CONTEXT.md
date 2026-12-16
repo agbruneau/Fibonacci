@@ -1,6 +1,6 @@
 # Fib
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](README.md) › **`CONTEXT.md` (ici)** · [`FibGPU/`](../FibGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](README.md) › **`CONTEXT.md` (ici)** · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · [`cockpit/` (Web Cockpit)](../cockpit/README.md) · [`tests/` (Suite consolidée)](../tests/README.md)
 
 Calcul exact des termes de la suite de Fibonacci, réalisé quatre fois (Go, Rust, TypeScript, Python) derrière un même contrat 100 % binaire (`"FIBC"` v1, [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)), pour explorer des pratiques d'ingénierie assistée par agents.
 
@@ -23,7 +23,7 @@ Une suite finie de termes demandée par `--list` en streaming `O(N)` RAM : préf
 _Avoid_ : suite (réservé à la suite infinie), séquence, préfixe
 
 **`"FIBC"` v1** :
-Le format binaire canonique little-endian par défaut sur `stdout` (partagé avec `FibCPU` et `FibGPU`) : en-tête fixe de 24 octets (`"FIBC"`, `version = 1`, `n`, `bitlen`) suivi de `⌈bitlen / 64⌉` limbs `uint64_le` normalisés sans zéro de tête (ADR-0006).
+Le format binaire canonique little-endian par défaut sur `stdout` (partagé avec `FibCPU`, `FibGPU` et `FibCPUGPU`) : en-tête fixe de 24 octets (`"FIBC"`, `version = 1`, `n`, `bitlen`) suivi de `⌈bitlen / 64⌉` limbs `uint64_le` normalisés sans zéro de tête (ADR-0006).
 _Avoid_ : sortie décimale brute, format texte par défaut
 
 **Format exponentiel (`--exp` / `--format exp`)** :

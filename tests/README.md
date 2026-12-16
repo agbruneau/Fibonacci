@@ -19,7 +19,7 @@ Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance ex
 
 | Cible | Approche | Binaire / commande | Environnement | Hautes valeurs supportées |
 |---|---|---|---|---|
-| `fibcpu:fast` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo fast`) | Windows / Linux | Jusqu'à `10B` |
+| `fibcpu:fast` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo fast`) | Windows / Linux | `MaxSingleN = 10B` dans `tests/runner` (`FibCPU` certifié jusqu'à `100B`, [`ADR-0017`](../FibCPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)) |
 | `fibcpu:matrix` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo matrix`) | Windows / Linux | `standard` (`1M`, `10M`) |
 | `fibcpu:fft` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo fft`) | Windows / Linux | Runner `1B` ; `./highvalue` jusqu'à `100M` (`high`, ignoré à `1B`/`10B` car redondant avec `fibcpu:fast`) |
 | `fibcpu:all` | FibCPU | `FibCPU/fibcalc(.exe)` (`-algo all`) | Windows / Linux | `standard` (`1M`, `10M`, croisement interne) |
@@ -36,6 +36,7 @@ Module Go autonome (`github.com/agbruneau/Fibonacci/tests`, zéro dépendance ex
 | `fibcpugpu verify` | FibCPUGPU | `FibCPUGPU/build/fibcpugpu(.exe) verify --no-fibcpu` | Windows / WSL2 / Linux | Vérification hors ligne de trames FIBC v1 (0 CU) |
 
 Notes opérationnelles :
+- **Borne `MaxSingleN` de `fibcpu:fast` (`10B`) vs certification `FibCPU` (`100B`) :** [`FibCPU/`](../FibCPU/README.md) est certifié en parité `SHA-256` `64/64` jusqu'à `100B` ([`ADR-0017`](../FibCPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)), tandis que `tests/runner` borne volontairement `MaxSingleN` de `fibcpu:fast` à `10B` pour maîtriser la durée des paliers `extreme`/`ultra` (où `50B` et `100B` tournent en preuve `< 2 Ko` sur `fibcpugpu:cuda`).
 - **Détection et exécution WSL2 / CUDA :** sous Windows, `./runner` sonde la disponibilité via `wsl -e bash -lc ...` puis exécute directement les moteurs natifs `FibGPU` et `FibCPUGPU` via `wsl -e <chemin> ...` s'ils sont présents dans `FibGPU/build/` (`fibgpu`, `fib_flint`, `fib_cuda`) et `FibCPUGPU/build/` (`fibcpugpu`, `fibcpugpu-cpu`, `fibcpugpu-cuda`). Si WSL2, un moteur natif ou CUDA est absent, les cibles concernées sont ignorées proprement (`t.Skip`) sans casser le reste de la suite.
 - **Python (`poly:py`) :** depuis ADR-0006 (zéro base 10), Python utilise `int` natif (Karatsuba `O(N^1.585)` sans `decimal.Decimal` ni `gmpy2`). Il est couvert jusqu'à `10M`, mais exclu des paliers `100M`–`10B`.
 - **Quirk `fibgpu list` :** `cuda-cufft` n'accepte pas `--allow-slow-fp64` sur `fibgpu list` sur GPU grand public (ratio FP32/FP64 > 8) ; les listes `FibGPU` utilisent `cpu-flint` et `cuda-ntt`.

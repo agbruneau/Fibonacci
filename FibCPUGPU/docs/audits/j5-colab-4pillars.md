@@ -9,7 +9,7 @@ Validation factuelle (`IA-R1`, 100 % `[MESURÉ]`) de clôture `GATE-J5` sur la b
 | `T16` | Feuille pure `internal/colab` (runner sans shell, `SessionGuard`/`ClusterGuard`, `budget.go`, déploiement 2 niveaux `os.OpenRoot`, `StreamRemoteFile`, `doctor`), `11` paquets / `12` arêtes / `5` feuilles (`arch_test`), `12/12` `TestRepoInvariants` | `DONE` | `b536a24` |
 | `T17` | Palier CUDA `C(0)` Full-VRAM (`C(0-direct)`, `C(0-kara)`, `C(i)-2buf`, `C(i)+`, `7` sous-paliers `req_tier_guard`), `range_hbm.cu`, cible `remote-build` (`-arch=native`), `0` spill PTX | `DONE` | `71c5632` |
 | `T18` | Câblage CLI `--target colab\|hybrid` (4 piliers), `fibcpugpu colab <doctor\|status\|usage\|stop-all>`, *pull-queue* `L_anchor=65536`, rejets statiques `exit 2` | `DONE` | `ee47905` |
-| `T19` | Verrou `cockpit/` `SEC-CU-01` (Go + Web `AGENTS.md` `0` `style={{...}}`), `check-colab-{cpu,gpu}-smoke.sh`, campagne live `<= 0,33 CU`, correctifs CLI/Makefile, audit `j5-colab-4pillars.md` | `DONE` (ce commit) | — |
+| `T19` | Verrou `cockpit/` `SEC-CU-01` (Go + Web `AGENTS.md` `0` `style={{...}}`), `check-colab-{cpu,gpu}-smoke.sh`, campagne live `<= 0,33 CU`, correctifs CLI/Makefile, audit `j5-colab-4pillars.md` | `DONE` | `5c99de9` |
 
 ## 2. Pré-vol Colab `0 CU` & gouvernance budgétaire `[MESURÉ]`
 

@@ -20,8 +20,8 @@ Ce document inventorie les `32` parcours de bout en bout (`FM-01`–`FM-32`) ex�
 | **FM-14** | `fibcpugpu stream 0..10K --format sci-bin\|mod` + `fibcpugpu verify` | `0 CU` | `"FIBS"`/`"FIBM"` v1 `SHA-256` `PASS`, corrompu `exit 3`, `--zstd → exit 2` | `J1` |
 | **FM-15** | `fibcpugpu stream 0..100B --format sci-bin -o big.fibs` | `0 CU` | Rejet pré-vol `exit 4` (`disk_required_bytes=`), `0` fichier créé | `J1` |
 | **FM-16** | `fibcpugpu calc 10B --engine cuda --format bin -o f10b.fibc --json` + `verify --parity` (`100M`) | `0 CU` | SHA-256 `725499faec5b` (`10B`), `tail_zero_ok=true` | `J2` |
-| **FM-17** | `fibcpugpu calc 50B --engine cuda --json` & `100B --spill auto --json` | `0 CU` | `verified=true`, `C(ii-b)` ou `C(i)` sous RTX 5080 réelle | `J2` |
-| **FM-18** | `fibcpugpu calc 100B --engine cuda --spill on` vs `--spill off` | `0 CU` | `--spill on` (`spill-odirect`, `<= 21,0 Gio`, `Δ Cached <= 32 Mio`) ; `--spill off < 33 Gio → exit 4` | `J2` |
+| **FM-17** | `fibcpugpu calc 50B --engine cuda --json` & `100B --spill auto --json` | `0 CU` | `verified=true`, `C(i)-2buf` (`50B`) / `C(i)` (`100B`, prioritaire devant `C(ii-b)` depuis Piste 2) sous RTX 5080 réelle | `J2` |
+| **FM-18** | `fibcpugpu calc 100B --engine cuda --spill on` vs `--spill off` *(+ `FIBCPUGPU_MAX_RAM_MIB`)* | `0 CU` | `--spill on` (`spill-odirect`, `<= 21,0 Gio`, `Δ Cached <= 32 Mio`) ; `--spill off < 33 Gio → exit 4` | `J2` |
 | **FM-19** | Injection fautes IPC + `--timeout`/`SIGINT` (`TestTimeoutAndSIGINTCleanupExit5`) | `0 CU` | Faute `exit 3` (`0` `.fibc`) ; signal/timeout `exit 5` (`0` `.tmp`/`.spill`) | `J2` |
 | **FM-20** | `fibcpugpu calc 10B --engine cpu --json` (`C2` C++20 pur) | `0 CU` | SHA-256 `725499faec5b`, `verified=true` | `J2` |
 | **FM-21** | `fibcpugpu list 100K,1K,10K --format bin -o u.fibc`, doublons & pipe non-monotone `> 256 Mio` | `0 CU` | Ordre `pwrite`, doublons sans recalcul, pipe `> 256 Mio → exit 2` | `J3` |
@@ -36,3 +36,10 @@ Ce document inventorie les `32` parcours de bout en bout (`FM-01`–`FM-32`) ex�
 | **FM-30** | Oracle distant `100B` (`--target colab --accelerator cpu --high-mem` / `l4`, `--max-cu`) | `~0,02–0,13 CU` | Certificat `< 2 Ko`, parité `j2-cuda-100b.md` (ou arrêt propre `WallClockBreaker`/`timeout`), `sessions_leaked=0` | `J5` |
 | **FM-31** | `scripts/check-colab-gpu-smoke.sh` (`t4`/`l4`, ou `--a100` opt-in) | `<= 0,15 CU` | Fatbinary + `--remote-build` (`-arch=native`), `tail_zero_ok=true`, `sessions_leaked=0` | `J5` |
 | **FM-32** | Orchestration hybride 4 piliers (`--target hybrid`) + `v2-colab-mock.spec.ts` | `0` / `<= 0,15 CU` | Digest 4 piliers identique, double certif `< 2 Ko`, `1 GPU + K CPU`, `sessions_leaked=0`, verrou `SEC-CU-01` | `J5` |
+
+## Synthèse post-`GATE-J5` (durcissement `internal/fibc` & gains Piste 2 `[MESURÉ]`)
+
+Les **`32/32` parcours (`FM-01`–`FM-32`)** demeurent vérifiés sur binaire compilé (`0 CU` local, `11` paquets / `12` arêtes / `5` feuilles pures, `12/12` invariants) après les deux évolutions post-`GATE-J5` :
+
+- **Durcissement `internal/fibc` (`aed5fa1`, `FM-05`, `FM-14`)** : couverture `-race` **`96,9 %`** Windows / **`95,4 %`** WSL2, **`10,7 M`** d'exécutions fuzz sur `4` cibles (`0` panic, `0` échec), `0` alerte `golangci-lint`/`govulncheck` ; validation streaming `"FIBC"`/`"FIBS"`/`"FIBM"` v1, formateur `sci` `O(1)` vérifié sur tables 2048 bits et streaming `zstd` sans shell (priorité aux erreurs destination et repli Windows → WSL2).
+- **Gains mesurés Piste 2 (`f9316d9`, `FM-16`–`FM-23`)** : préfixe **`C(0-compact)`** 100 % VRAM (`0 → 25B`), **`C(i)` prioritaire devant `C(ii-b)`**, `Pipeline3Stage` `cap_words = 2*L+8` + **`MADV_HUGEPAGE`**, Montgomery CPU `0 DIVQ`, `bailey_4step.cu` `blk_w_` dynamique (`N_fft = 2^32`), `SelectRAMPolicy > 100B` + `FIBCPUGPU_MAX_RAM_MIB`, `0` spill PTX (`sm_75..sm_120`) et couverture globale **`91,1 %`** Windows / **`90,7 %`** WSL2. Temps wall-to-wall `[MESURÉ]` sur RTX 5080 (`verified=true`, parité `SHA-256` `64/64` avec `FibCPU`) : **`10B`** en **`1,092 s`** WSL2 (`1,331 s` Win, `4,76×`), **`50B`** en **`8,243 s`** WSL2 (`8,295 s` Win, `2,99×`), **`100B`** en **`18,55 s`** Win / **`18,78 s`** WSL2 (`3,41×`/`3,56×` ; `--spill on` `38,28 s` WSL2 `20,74 Gio`) et **`Milestone DAG`** `{1B,10B,50B,100B}` en **`19,89 s`** Win (`3,17×`, `-30,96 %` vs `4×calc`).

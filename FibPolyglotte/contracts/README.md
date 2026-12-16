@@ -1,6 +1,6 @@
 # Contrat commun
 
-> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [`FibCPU/` (FibCalc)](../../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md) · [`cockpit/`](../../cockpit/README.md) · [`tests/`](../../tests/README.md) · [`architecture/`](../../architecture/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../README.md)** · [Architecture globale](../../architecture/README.md) · [Atlas interactif](../../architecture/atlas/README.md) · [`FibCPU/` (FibCalc)](../../FibCPU/README.md) · [`FibPolyglotte/` (Fib)](../README.md) › **`contracts/` (ici)** · [`FibGPU/`](../../FibGPU/README.md) · [`FibCPUGPU/`](../../FibCPUGPU/README.md) · [`cockpit/` (Web Cockpit)](../../cockpit/README.md) · [`tests/` (Suite consolidée)](../../tests/README.md)
 
 - `oracle.fibc` : l'oracle binaire canonique (F(0) à F(2000)), concaténation de 2 001 trames `"FIBC"` v1 little-endian (229 464 octets, zéro base 10).
 - `generer_oracle.py` : génère l'oracle binaire par la formule de Binet en virgule fixe binaire (`math.isqrt`, zéro `decimal` : `python contracts/generer_oracle.py`).

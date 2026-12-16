@@ -1,5 +1,7 @@
 # Journal d'exploration des skills
 
+> **Archive historique (`2026-10`–`2026-11`, période décimale initiale)** : ce journal consigne la démarche d'origine avec les skills de Matt Pocock jusqu'à l'intégration dans le monorepo (`ADR-0001`–`ADR-0004`). Depuis lors, `FibPolyglotte/` a évolué vers la borne `10 000 000 000` (`10B`, [`ADR-0005`](adr/0005-echelle-10-milliards-et-ntt-decimal.md)) puis vers la convergence **100 % binaire `"FIBC"` v1 + `--exp` `O(1)`** sans base 10 ([`ADR-0006`](adr/0006-elimination-base-10-et-listes-binaires.md)), au sein du monorepo à **4 approches** (`FibCPU/`, `FibPolyglotte/`, `FibGPU/`, `FibCPUGPU/`). Pour l'état exécutable courant (`549` tests de contrat, `77` gardes `PERF-*`, `6` ADR), voir [`../README.md`](../README.md) et [`../contracts/README.md`](../contracts/README.md).
+
 Une entrée par usage de skill (PRD § 9, objectif O2).
 
 ## 2026-10-10 — `/setup-matt-pocock-skills` (étape 0)
