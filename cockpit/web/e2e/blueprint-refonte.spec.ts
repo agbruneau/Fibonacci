@@ -514,7 +514,7 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
         }
         return { count: cards.length, overflows };
       });
-    expect(pillarOverflows.count).toBe(5);
+    expect(pillarOverflows.count).toBe(6);
     expect(pillarOverflows.overflows).toEqual([]);
 
     // Non-régression CSS Atlas (#78/#84) : 0 intersection DOMRect entre #btn-embed-sidebar-toggle
