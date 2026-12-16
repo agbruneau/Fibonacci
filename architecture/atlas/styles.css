@@ -1029,10 +1029,10 @@ code {
 .pill-colab { background: var(--accent-colab-soft); color: var(--accent-colab); border: 1px dashed var(--accent-colab); }
 .pill-neutral { background: var(--accent-neutral-soft); color: var(--accent-neutral); }
 
-/* Topologie 5 piliers */
+/* Topologie 6 piliers (grille 3x2 équilibrée sur desktop) */
 .pillars-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
@@ -1544,7 +1544,7 @@ a.sad-item:hover {
   }
 
   .pillars-grid {
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   }
 }
 

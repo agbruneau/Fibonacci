@@ -461,7 +461,7 @@
       {
         value: summary.diagnosticsCount || 0,
         label: "Diagnostics statiques",
-        hint: "1 TS (3D Three.js) · 4 Go (Atlas 2D)",
+        hint: "1 TS (3D Three.js) · 5 Go (Atlas 2D)",
         tone: "kpi-value-gpu"
       },
       {
@@ -511,15 +511,16 @@
     var fibcpu = diagMap.get("fibcpu-go");
     var rootTs = diagMap.get("root-ts");
     var fibgpu = diagMap.get("fibgpu-go");
+    var fibcpugpu = diagMap.get("fibcpugpu-go");
     var cockpit = diagMap.get("cockpit-go");
     var tests = diagMap.get("tests-go");
 
     var pillars = [
       {
         name: "FibCPU/",
-        badge: "Go",
+        badge: "Go · 100B",
         pill: "pill-cpu",
-        role: "Clean Architecture Go haute performance (Takahashi, Matrix, bigfft récursif, PGO) certifiée jusqu'à F(10B).",
+        role: "Clean Architecture Go haute performance (Takahashi, FFT Fermat + NTT 3x64b ADR-0017, PGO) certifiée jusqu'à F(100B).",
         stats: fibcpu ? fibcpu.analyzedFiles + " fichiers · " + fibcpu.modules + " modules · " + fibcpu.edges + " arêtes" : "",
         docId: "fibcpu-go",
         action: "Voir le diagnostic"
@@ -537,25 +538,34 @@
         name: "FibGPU/",
         badge: "Go · C · CUDA",
         pill: "pill-gpu",
-        role: "Orchestrateur Go 0 dépendance, protocole Commit-then-Challenge <= 2 Kio et workers FLINT AVX2 / CUDA.",
+        role: "Orchestrateur Go 0 dépendance, protocole Commit-then-Challenge JSONL v2 <= 2 Kio et workers FLINT AVX2 / CUDA.",
         stats: fibgpu ? fibgpu.analyzedFiles + " fichiers · " + fibgpu.modules + " modules · " + fibgpu.edges + " arêtes" : "",
         docId: "sequence",
         action: "Voir le protocole"
       },
       {
+        name: "FibCPUGPU/",
+        badge: "C++20 · CUDA 3x64b",
+        pill: "pill-gpu",
+        role: "Hybride CPU/GPU NTT 3x64b (100B en 18,55 s), feuille pure internal/fibc (FIBC/FIBS/FIBM v1), IPC v3 et J5 Colab 4 piliers.",
+        stats: fibcpugpu ? fibcpugpu.analyzedFiles + " fichiers Go · " + fibcpugpu.modules + " modules · " + fibcpugpu.edges + " arêtes" : "",
+        docId: "fibcpugpu-go",
+        action: "Diagnostic FibCPUGPU"
+      },
+      {
         name: "cockpit/",
         badge: "Go · React",
         pill: "pill-cpu",
-        role: "Interface locale Black Dark Blueprint (127.0.0.1, 7/12 vues, 42 REST + 2 SSE, os.Root, 102 Vitest + 11 E2E).",
+        role: "Interface locale Black Dark Blueprint (21 paq. Go, 47 REST + 2 SSE, 7/13 vues / 5 Experts, 6 inv. AST, 125 Vitest + 11 E2E).",
         stats: cockpit ? cockpit.analyzedFiles + " fichiers Go · " + cockpit.modules + " modules · " + cockpit.edges + " arêtes" : "",
         docId: "lifecycle",
         action: "Cycle de vie job"
       },
       {
         name: "tests/",
-        badge: "0 CU · Parité",
+        badge: "0 CU · 100B",
         pill: "pill-emerald",
-        role: "Suite consolidée boîte noire vérifiant FIBC v1 en streaming O(1) RAM et sci O(1) sur 11 cibles locales.",
+        role: "Suite consolidée boîte noire vérifiant FIBC v1 en streaming O(1) RAM et sci O(1) sur 13 cibles locales + TierUltra 100B.",
         stats: tests ? tests.analyzedFiles + " fichiers · " + tests.modules + " modules · " + tests.edges + " arête" : "",
         docId: "dataflow",
         action: "Flux FIBC & parité"

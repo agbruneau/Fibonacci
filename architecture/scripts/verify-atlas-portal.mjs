@@ -401,7 +401,7 @@ function atlas_high_contrast_tokens_complete_and_3d_claim_accurate() {
   assert.doesNotMatch(
     indexHtml,
     /cartes stellaires radiales et vues 3D/i,
-    "index.html ne doit plus attribuer les vues 3D aux 5 diagnostics indifféremment",
+    "index.html ne doit plus attribuer les vues 3D aux 6 diagnostics indifféremment",
   );
   assert.match(
     indexHtml,
@@ -410,30 +410,40 @@ function atlas_high_contrast_tokens_complete_and_3d_claim_accurate() {
   );
   assert.match(
     indexHtml,
+    /5 diagnostics Go/i,
+    "index.html doit préciser les 5 diagnostics Go autonomes",
+  );
+  assert.match(
+    indexHtml,
     /Atlas 2D/i,
-    "index.html doit préciser que les 4 diagnostics Go fournissent l'Atlas 2D",
+    "index.html doit préciser que les 5 diagnostics Go fournissent l'Atlas 2D",
   );
 
   assert.doesNotMatch(
     atlasJs,
     /Graphe · étoile · 3D/,
-    "app.js ne doit plus afficher 'Graphe · étoile · 3D' pour les 5 diagnostics",
+    "app.js ne doit plus afficher 'Graphe · étoile · 3D' pour les 6 diagnostics",
   );
   assert.match(
     atlasJs,
-    /3D Three\.js[\s\S]{0,30}Atlas 2D/i,
-    "app.js doit distinguer 1 TS (3D Three.js) et 4 Go (Atlas 2D) dans la carte KPI",
+    /1 TS \(3D Three\.js\) · 5 Go \(Atlas 2D\)/i,
+    "app.js doit distinguer 1 TS (3D Three.js) et 5 Go (Atlas 2D) dans la carte KPI",
   );
 
   assert.doesNotMatch(
     atlasReadme,
     /cartes stellaires radiales et vues 3D/i,
-    "README.md ne doit plus attribuer les vues 3D aux 5 diagnostics indifféremment",
+    "README.md ne doit plus attribuer les vues 3D aux 6 diagnostics indifféremment",
+  );
+  assert.match(
+    atlasReadme,
+    /analysis-root-ts\.html[\s\S]{0,120}5 diagnostics Go/i,
+    "README.md doit préciser que seul analysis-root-ts.html a Three.js 3D et les 5 Go l'Atlas 2D",
   );
   assert.match(
     atlasReadme,
     /analysis-root-ts\.html[\s\S]{0,120}Atlas 2D/i,
-    "README.md doit préciser que seul analysis-root-ts.html a Three.js 3D et les 4 Go l'Atlas 2D",
+    "README.md doit préciser que les 5 diagnostics Go utilisent l'Atlas 2D",
   );
 }
 
@@ -862,6 +872,20 @@ function atlas_rejects_cross_origin_and_null_theme_sync() {
     "Un diagnostic Go standalone doit recevoir ?theme=dark&contrast=normal sans &present=1",
   );
 
+  // Ouverture du diagnostic Go FibCPUGPU standalone : sans &present=1
+  sidebarEl.dispatchEvent("click", {
+    target: {
+      closest(sel) {
+        return sel === "[data-doc-id]" ? { dataset: { docId: "fibcpugpu-go" } } : null;
+      },
+    },
+  });
+  assert.equal(
+    viewerFrame.src,
+    "artifacts/analysis-fibcpugpu-go.html?theme=dark&contrast=normal",
+    "analysis-fibcpugpu-go.html doit recevoir ?theme=dark&contrast=normal sans &present=1",
+  );
+
   // Ouverture du diagnostic hybride TS (root-ts) : avec &present=1
   sidebarEl.dispatchEvent("click", {
     target: {
@@ -876,13 +900,14 @@ function atlas_rejects_cross_origin_and_null_theme_sync() {
     "analysis-root-ts.html doit recevoir ?theme=dark&contrast=normal&present=1",
   );
 
-  // Vérification <th scope="row"> et noms uniques sur les boutons d'action
+  // Vérification <th scope="row"> et noms uniques sur les boutons d'action (6 diagnostics)
   const tbody = httpEnv.elementsById.get("diagnostics-tbody");
-  assert.equal(tbody.children.length, 5);
+  assert.equal(tbody.children.length, 6);
   assert.equal(tbody.children[0].children[0].tagName, "TH");
   assert.equal(tbody.children[0].children[0].scope, "row");
   const exploreLabels = tbody.children.map((tr) => tr.children[9].children[0].getAttribute("aria-label"));
-  assert.equal(new Set(exploreLabels).size, 5, "Chaque bouton Explorer doit avoir un aria-label unique");
+  assert.equal(new Set(exploreLabels).size, 6, "Chaque bouton Explorer doit avoir un aria-label unique");
+  assert.equal(httpEnv.elementsById.get("pillars-grid").children.length, 6, "Topologie doit afficher 6 piliers");
 
   // Sync window storage
   httpEnv.window.dispatchWindowEvent("storage", {

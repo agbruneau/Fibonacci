@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Harmonisation déterministe et idempotente des 10 artefacts HTML de l'Atlas
+ * Harmonisation déterministe et idempotente des 11 artefacts HTML de l'Atlas
  * (`architecture/atlas/artifacts/*.html`) sur le design system Black Dark Blueprint.
  *
  * Usage :
@@ -37,6 +37,7 @@ const ARCHIFY_ARTIFACTS = [
 const GO_STANDALONE_ARTIFACTS = [
   "analysis-cockpit-go.html",
   "analysis-fibcpu-go.html",
+  "analysis-fibcpugpu-go.html",
   "analysis-fibgpu-go.html",
   "analysis-tests-go.html",
 ];
@@ -46,6 +47,7 @@ const ALL_ARTIFACTS = [...ARCHIFY_ARTIFACTS, ...GO_STANDALONE_ARTIFACTS].sort();
 const ANALYSIS_RESUME_SCOPE = {
   "analysis-cockpit-go.html": "code-analysis-cockpit-go",
   "analysis-fibcpu-go.html": "code-analysis-fibcpu-go",
+  "analysis-fibcpugpu-go.html": "code-analysis-fibcpugpu-go",
   "analysis-fibgpu-go.html": "code-analysis-fibgpu-go",
   "analysis-tests-go.html": "code-analysis-tests-go",
   "analysis-root-ts.html": "code-analysis-root-ts",
@@ -58,13 +60,19 @@ const ROOT_TS_EXPECTED_TITLE = "Fibonacci — TypeScript / JavaScript";
 const EXPECTED_VENDORED_SCRIPT_HASHES = {
   "analysis-cockpit-go.html": [
     { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 134961, sha256: "6feaa80173bbaeb2608663740db42479224e06c06d971bc8dfbb78c2d5b1c24c" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 153038, sha256: "fe0714820f243d3846b7b16e53f55a74c72a23acdef01ae55d9610282f5d8896" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
   ],
   "analysis-fibcpu-go.html": [
     { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 162345, sha256: "6bbdab237a5d736c3f2a3579e794c8352b2a771f0cd7fc6fe84b65673a5869d1" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 188139, sha256: "8c1b5d726cf1d3f79a98536ac4f5ddc4a8716ac2978953a50088923a2ac9dab7" },
+    { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
+    { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
+  ],
+  "analysis-fibcpugpu-go.html": [
+    { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 141753, sha256: "338a4cc2c7b978cd385d99ed80c9533f9388fb1cb17aa1b34e81532fb47e54db" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
   ],
@@ -76,61 +84,61 @@ const EXPECTED_VENDORED_SCRIPT_HASHES = {
   ],
   "analysis-root-ts.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3190, sha256: "e5170555dd4bd656f0c776c6ffc9c024e22a63d8ad2d593635039c3243bb1a59" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 6248, sha256: "c06510d62d6130836abd191162ce0e1a53b14d1ee73e5b07c553c51691140e96" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3804, sha256: "afbc4c88fa987e5a052cbf6581c3424a9cd536fbb2ff1bc309b68ae13b28db3f" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 7339, sha256: "a0b080dfd1a24bef37c9a822c5167e96081e517018aa2f1a0b7bb997da5f8acf" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 150673, sha256: "7fbaa9a2d8724c378c2481282432edad8dc2c604bc8d5483f30e2afd6edcdc11" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 161388, sha256: "f0dd8fcdd4087fe7ba280eb868e397e1e3f179b9834d475cde94c4bfc97fe6fa" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
-    { attrs: 'type="application/json" id="bauify-atlas3d-data"', len: 22173, sha256: "2483a522ca251bfd9c109f1449a00b2c4bb94da4a28444aeab19d11b981fbcd9" },
+    { attrs: 'type="application/json" id="bauify-atlas3d-data"', len: 24564, sha256: "6a48c5f5dffbeb664ee7fbb3f530e2f7f2bb6203d3b5341c5cac745edd598e4f" },
     { attrs: 'type="text/plain" id="bauify-three"', len: 603445, sha256: "9274bbcec8d96168626c732b5d31c775aa8cfb7eaa0599bec0c175908a2c1ce2" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
     { attrs: 'id="bauify-atlas3d-script"', len: 57218, sha256: "c49c0cb00cbffd56b3076732218c593f1098eb8a0f4d8bf03bb4d8016e82cf9d" },
   ],
   "analysis-tests-go.html": [
     { attrs: "", len: 1343, sha256: "f388e11a52f11af61ee0c4334e47e29cae2039037022406adf1ef749d1b74ff9" },
-    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 14159, sha256: "49d293bca8d3bebe60a90e68de37514664f252c57bc7271ba4d5442668ffe898" },
+    { attrs: 'type="application/json" id="bauify-atlas-data"', len: 16896, sha256: "d870509335d3cfe41e52a0cf6c379263a9c7092a6146ead685c235669da2ae2d" },
     { attrs: 'id="bauify-script"', len: 196309, sha256: "a7832cbbb1feaf71ff666c1556000092a158f64b0e603a6e5e7ba843c3c1459c" },
     { attrs: 'id="bauify-atlas-script"', len: 103240, sha256: "4920fc3b48079d1be76ef9d071b5ccf273e52fb0d5d1b106314061ac05b03596" },
   ],
   "cockpit-job-lifecycle.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 4106, sha256: "12b16d391a954519870b19f0e6f599748e3d81c54ee4fd3a9059ae0a4d010bd7" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 8627, sha256: "501dfd0104de5896f38390aa03f1bdf55f8b7fd65e67b12b006791c466baadc9" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3681, sha256: "bdef5ff3449b5026c4713a6adb6558bf5af1b0f05614d29da3fc99ba6f3b0772" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 8642, sha256: "e7eb659841eff9dc6e1c9695b67c9621dcad4f7acdab49db78e3b1b96655fe4e" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibc-parity-dataflow.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 2960, sha256: "7335009199751de06e286d60d4aabfcdc3284d19a93b43c8410b822eaf88f5bd" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 9269, sha256: "2dcc993ba4eb3a034de04bc81e2b46762ab151e96e291e7f9c06026dde581ea1" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3126, sha256: "d1e7bcc52c8cd96b15ef90f0a87cc2bd2ff8e67c8e1ac016eae134c7924b8b3a" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 9711, sha256: "1dba0a913dd6aa07b42c9e472867582aefe20fa11f3bbbe1e39a8a05e2039a41" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibgpu-protocol-sequence.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-payloads-data" type="application/json"', len: 1289, sha256: "85809ff382b277b54816788d4f80120487ea26bd43ae939dd3adf3da002ce09a" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 4726, sha256: "459356e54522d2d9303f76637ba6b1df55740fd2e0ce650a8fae15af7d16bd03" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-payloads-data" type="application/json"', len: 1220, sha256: "b941b7c6df6f6f0f7a384078db8e87f92d537bc8b8f453222684b1187a8c945f" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 4871, sha256: "72dcf1c30daa046524307d7084a47dddf602abe6ab88a94420de0b27d331edbb" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibonacci-architecture.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3190, sha256: "e5170555dd4bd656f0c776c6ffc9c024e22a63d8ad2d593635039c3243bb1a59" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 6248, sha256: "c06510d62d6130836abd191162ce0e1a53b14d1ee73e5b07c553c51691140e96" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-explanations-data" type="application/json"', len: 3804, sha256: "afbc4c88fa987e5a052cbf6581c3424a9cd536fbb2ff1bc309b68ae13b28db3f" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 7339, sha256: "a0b080dfd1a24bef37c9a822c5167e96081e517018aa2f1a0b7bb997da5f8acf" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
   "fibonacci-repo-tree.html": [
     { attrs: "", len: 1104, sha256: "d9b1d1a72e8d0899c130b3f5b962e9cc235c954320efd5b91738fc7cd2e53802" },
-    { attrs: 'type="application/json" id="archify-software-notices"', len: 21639, sha256: "2da57aea5fe23beff4976560993cbe6af24a26e5ba9dd23896abc205ac467dbb" },
-    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 19763, sha256: "1471ab9c4bc1ce074d958028da0e6dfd68a8c3b96831f00e8b4ca78d7bfeea20" },
-    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27099, sha256: "3298e21967d882a85aace67a0f84d6788ae39bb4a253251e5a9a8ad8ff2fe0b0" },
+    { attrs: 'type="application/json" id="archify-software-notices"', len: 22349, sha256: "9f1a8c1fb2a201747d8116e258ad7f8bcdd17e52bd3c3fe0b7c583c8897c024c" },
+    { attrs: 'id="archify-source-evidence-data" type="application/json"', len: 23965, sha256: "c46ea0319320ce06b0c11fdd27ef8dcf995319c44e99621fc255cb7b8a54e327" },
+    { attrs: 'id="archify-i18n-data" type="application/json"', len: 27110, sha256: "490b42ac7fe417e38b859a77936f27f33c8e42317f3e953e270cd11bc1338621" },
     { attrs: "", len: 488093, sha256: "36235be4c71d1e6f4a0718adee3e604769550c0c8ed490df4f752fe6fc16820a" },
   ],
 };
@@ -339,7 +347,7 @@ function buildGoStandaloneStyleBlock() {
 </style>`;
 }
 
-// Micro-script autonome (<= 30 lignes) partagé par les 10 artefacts.
+// Micro-script autonome (<= 30 lignes) partagé par les 11 artefacts.
 const BRIDGE_SCRIPT_BODY = `(function () {
   var root = document.documentElement;
   var hasPresent = root.hasAttribute("data-preset");
@@ -1026,7 +1034,7 @@ function checkAllArtifacts() {
   }
 
   console.log(
-    `PASS: ${ALL_ARTIFACTS.length}/10 artefacts conformes (Black Dark Blueprint, HC AAA, 0 chemin local, SHA-256 vendored intact, idempotent, artifacts_ignore_untrusted_origin_and_preserve_present_mode PASS).`,
+    `PASS: ${ALL_ARTIFACTS.length}/11 artefacts conformes (Black Dark Blueprint, HC AAA, 0 chemin local, SHA-256 vendored intact, idempotent, artifacts_ignore_untrusted_origin_and_preserve_present_mode PASS).`,
   );
 }
 

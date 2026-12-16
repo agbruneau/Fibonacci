@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Atlas d'architecture interactif et 100 % hors ligne du monorepo Fibonacci : 5 diagrammes Archify et 5 diagnostics statiques Code Analysis.">
+  <meta name="description" content="Atlas d'architecture interactif et 100 % hors ligne du monorepo Fibonacci : 5 diagrammes Archify et 6 diagnostics statiques Code Analysis.">
   <title>Atlas d'architecture — Fibonacci</title>
   <link rel="stylesheet" href="styles.css">
   <script src="manifest-data.js" defer></script>
@@ -46,8 +46,8 @@
         </button>
 
         <div class="topbar-meta" aria-label="Métadonnées de version">
-          <span id="meta-revision" class="meta-chip mono-num" title="Révision Git vérifiée">e9e53d81</span>
-          <span id="meta-date" class="meta-chip mono-num">2026-12-11</span>
+          <span id="meta-revision" class="meta-chip mono-num" title="Révision Git vérifiée">f9316d91</span>
+          <span id="meta-date" class="meta-chip mono-num">2026-12-15</span>
           <span class="meta-chip meta-chip-ok">100 % hors ligne</span>
         </div>
       </div>
@@ -133,7 +133,7 @@
           <div id="nav-group-diagnostics" class="nav-group">
             <div class="nav-group-header">
               <span class="nav-group-title">Diagnostics Code Analysis</span>
-              <span id="nav-count-diagnostics" class="nav-group-count mono-num">5</span>
+              <span id="nav-count-diagnostics" class="nav-group-count mono-num">6</span>
             </div>
             <ul id="nav-list-diagnostics" class="nav-list"></ul>
           </div>
@@ -145,7 +145,7 @@
 
         <div class="sidebar-footer">
           <div id="sidebar-health-summary" class="sidebar-health mono-num">
-            0 erreur · 0 cycle · 192 citations
+            0 erreur · 0 cycle · 213 citations
           </div>
           <div class="sidebar-shortcuts">
             <span><kbd>/</kbd> filtrer</span>
@@ -186,13 +186,13 @@
                 <div class="hero-eyebrow">
                   <span class="pill pill-cpu">Archify Showcase</span>
                   <span class="pill pill-emerald">0 CU · 100 % hors ligne</span>
-                  <span id="hero-revision" class="pill pill-neutral mono-num">rév. e9e53d81</span>
+                  <span id="hero-revision" class="pill pill-neutral mono-num">rév. f9316d91</span>
                 </div>
                 <h1 id="overview-heading" class="hero-title">Atlas d'architecture — Fibonacci</h1>
                 <p class="hero-desc">
-                  Portail unifié des <strong>5 diagrammes interactifs Archify</strong> et des <strong>5 diagnostics statiques Code Analysis</strong>
+                  Portail unifié des <strong>5 diagrammes interactifs Archify</strong> et des <strong>6 diagnostics statiques Code Analysis</strong>
                   du monorepo <code>agbruneau/Fibonacci</code> : vue 3D interactive Three.js sur le diagnostic hybride TypeScript
-                  (<code>analysis-root-ts.html</code>), et Atlas 2D avec lecteur statique sur les 4 diagnostics Go autonomes.
+                  (<code>analysis-root-ts.html</code>), et Atlas 2D avec lecteur statique sur les 5 diagnostics Go autonomes.
                   Tous les liens de navigation entre artefacts résolvent localement dans <code>artifacts/</code>.
                 </p>
                 <div class="hero-actions">
@@ -214,7 +214,7 @@
               <div class="panel-header">
                 <div>
                   <h2 id="pillars-heading" class="panel-title">Topologie du monorepo</h2>
-                  <p class="panel-subtitle">Cinq périmètres isolés unis par le format binaire <code>FIBC</code> v1, la notation <code>sci</code> O(1) et la garde <code>0 CU</code>.</p>
+                  <p class="panel-subtitle">Six périmètres isolés (4 laboratoires + Web Cockpit + <code>tests/</code>) unis par les formats <code>FIBC</code>/<code>FIBS</code>/<code>FIBM</code> v1, la notation <code>sci</code> O(1) et la garde <code>0 CU</code>.</p>
                 </div>
               </div>
               <div id="pillars-grid" class="pillars-grid"></div>
@@ -224,9 +224,9 @@
               <div class="panel-header">
                 <div>
                   <h2 id="diagrams-heading" class="panel-title">Diagrammes interactifs Archify</h2>
-                  <p class="panel-subtitle">Chaque diagramme est ancré sur le code source vérifié à la révision <code id="diagrams-rev">e9e53d81</code> et relié aux autres vues par drilldown.</p>
+                  <p class="panel-subtitle">Chaque diagramme est ancré sur le code source vérifié à la révision <code id="diagrams-rev">f9316d91</code> et relié aux autres vues par drilldown.</p>
                 </div>
-                <span id="diagrams-section-badge" class="pill pill-cpu mono-num">5 diagrammes · 192 citations</span>
+                <span id="diagrams-section-badge" class="pill pill-cpu mono-num">5 diagrammes · 213 citations</span>
               </div>
               <div id="diagrams-grid" class="cards-grid"></div>
             </section>
@@ -235,13 +235,13 @@
               <div class="panel-header">
                 <div>
                   <h2 id="diagnostics-heading" class="panel-title">Santé statique — Diagnostics Code Analysis</h2>
-                  <p class="panel-subtitle">Métriques extraites des analyses Archify (<code>overview.json</code>) : aucune erreur bloquante ni cycle d'import sur les 5 périmètres.</p>
+                  <p class="panel-subtitle">Métriques extraites des analyses Archify (<code>overview.json</code>) : aucune erreur bloquante ni cycle d'import sur les 6 périmètres.</p>
                 </div>
-                <span id="diagnostics-section-badge" class="pill pill-emerald mono-num">311 fichiers · 0 erreur · 0 cycle</span>
+                <span id="diagnostics-section-badge" class="pill pill-emerald mono-num">382 fichiers · 0 erreur · 0 cycle</span>
               </div>
               <div class="table-wrap" tabindex="0" role="region" aria-labelledby="diagnostics-heading">
                 <table class="health-table">
-                  <caption class="sr-only">Métriques d'analyse statique des 5 périmètres du monorepo Fibonacci</caption>
+                  <caption class="sr-only">Métriques d'analyse statique des 6 périmètres du monorepo Fibonacci</caption>
                   <thead>
                     <tr>
                       <th scope="col">Périmètre</th>

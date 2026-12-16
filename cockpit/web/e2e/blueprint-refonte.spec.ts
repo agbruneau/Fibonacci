@@ -814,7 +814,7 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     await expect(
       filePage.locator("#diagrams-grid .artifact-card"),
     ).toHaveCount(5);
-    await expect(filePage.locator("#diagnostics-tbody tr")).toHaveCount(5);
+    await expect(filePage.locator("#diagnostics-tbody tr")).toHaveCount(6);
     await expect(
       filePage.locator("#sad-grid a.sad-item").first(),
     ).toBeVisible();
