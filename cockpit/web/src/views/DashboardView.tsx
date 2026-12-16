@@ -19,6 +19,11 @@ import {
   formatDurationMs,
   formatUint64Grouped,
 } from "../lib/format";
+import {
+  buildGuidedScenarios,
+  type GuidedScenario,
+  type ScenarioCategory,
+} from "../lib/guidedScenarios";
 import { getTargetSublabel } from "../lib/indicatorsO1";
 import type {
   EnvSnapshot,
@@ -34,13 +39,14 @@ export interface DashboardViewProps {
   buildConnectFn?: typeof connectSseStream;
 }
 
-const HIGH_SCALE_CANDIDATES: readonly TargetID[] = [
-  "fibcpu:fast",
-  "poly:rust",
-  "fibgpu:cpu-flint",
-  "fibgpu:cuda-ntt",
-  "fibcpugpu:cpu",
-  "fibcpugpu:cuda",
+const SCENARIO_FILTER_LABELS: ReadonlyArray<{
+  id: ScenarioCategory;
+  label: string;
+}> = [
+  { id: "all", label: "Tous" },
+  { id: "auto", label: "Auto" },
+  { id: "preconfigured", label: "Pré-configurés" },
+  { id: "conformance", label: "Conformité" },
 ];
 
 const MODULE_GROUPS: ReadonlyArray<{
@@ -111,6 +117,7 @@ export function DashboardView({
   const [buildJobId, setBuildJobId] = useState<string | null>(null);
   const [records, setRecords] = useState<RecordEntry[]>([]);
   const [error, setError] = useState<ViewErrorState | null>(null);
+  const [scenarioFilter, setScenarioFilter] = useState<ScenarioCategory>("all");
 
   const hasEnvRef = useRef(env !== null);
   hasEnvRef.current = env !== null;
@@ -224,11 +231,6 @@ export function DashboardView({
   const rebuildableIds = [...staleTargets, ...missingTargets].map(
     (t) => t.info.id,
   );
-  const readyLocalIds = targets
-    .filter(
-      (t) => t.state === "ready" && !isColabOrHybridTarget(t.info.id),
-    )
-    .map((t) => t.info.id);
 
   const isTargetRunnable = (id: TargetID): boolean => {
     if (env === null || targets.length === 0) {
@@ -245,21 +247,41 @@ export function DashboardView({
 
   const cudaNttAvailable = isTargetRunnable("fibgpu:cuda-ntt");
 
-  const filteredHighScale = HIGH_SCALE_CANDIDATES.filter(isTargetRunnable);
-  const highScaleTargets: TargetID[] =
-    filteredHighScale.length > 0
-      ? filteredHighScale
-      : ["fibcpu:fast", "poly:rust", "fibgpu:cpu-flint"];
+  const guidedScenarios = useMemo(() => buildGuidedScenarios(env), [env]);
+  const visibleScenarios = useMemo(
+    () =>
+      scenarioFilter === "all"
+        ? guidedScenarios
+        : guidedScenarios.filter((s) => s.category === scenarioFilter),
+    [guidedScenarios, scenarioFilter],
+  );
+  const scenarioCounts = useMemo(() => {
+    const counts: Record<ScenarioCategory, number> = {
+      all: guidedScenarios.length,
+      auto: 0,
+      preconfigured: 0,
+      conformance: 0,
+    };
+    for (const s of guidedScenarios) {
+      counts[s.category] += 1;
+    }
+    return counts;
+  }, [guidedScenarios]);
 
-  const expressFallback: TargetID[] = isTargetRunnable("fibcpugpu:cpu")
-    ? ["fibcpu:fast", "poly:rust", "poly:go", "fibcpugpu:cpu"]
-    : ["fibcpu:fast", "poly:rust", "poly:go"];
-  const expressLocalTargets: TargetID[] =
-    readyLocalIds.filter((id) => id !== "poly:py").length > 0
-      ? readyLocalIds.filter((id) => id !== "poly:py")
-      : expressFallback;
-
-  const parityQuickTargets: TargetID[] = expressLocalTargets.slice(0, 4);
+  const handleRunScenario = useCallback(
+    (scenario: GuidedScenario) => {
+      if (scenario.kind === "oracle-fibc") {
+        openOracleFibc();
+        return;
+      }
+      if (!scenario.preset) {
+        return;
+      }
+      setStudioAutoSubmitPending(Boolean(scenario.autoSubmit));
+      launchStudioPreset(scenario.preset);
+    },
+    [launchStudioPreset, openOracleFibc, setStudioAutoSubmitPending],
+  );
 
   const recentRuns: JobRecord[] = jobs.slice(0, 5);
 
@@ -535,57 +557,58 @@ export function DashboardView({
         })}
       </section>
 
-      {/* Télémétrie Live + Scénarios rapides */}
-      <div className="grid-60-40">
-        <section className="card" aria-label="Télémétrie hôte temps réel">
-          <h2 className="card-title">
-            <span>Télémétrie hôte (Live)</span>
-            <StatusBadge
-              variant={telemetry.connectionState === "open" ? "ready" : "queued"}
-              label={
-                telemetry.connectionState === "open"
-                  ? "SSE connecté"
-                  : "En attente"
-              }
-            />
-          </h2>
+      {/* Télémétrie Live */}
+      <section className="card" aria-label="Télémétrie hôte temps réel">
+        <h2 className="card-title">
+          <span>Télémétrie hôte (Live)</span>
+          <StatusBadge
+            variant={telemetry.connectionState === "open" ? "ready" : "queued"}
+            label={
+              telemetry.connectionState === "open"
+                ? "SSE connecté"
+                : "En attente"
+            }
+          />
+        </h2>
 
-          <div className="grid-2">
-            <div className="stack gap-2">
-              <div className="mono-num">
-                CPU :{" "}
-                <strong>
-                  {telemetry.host
-                    ? `${telemetry.host.cpu_pct.toFixed(1)} %`
-                    : "—"}
-                </strong>
-              </div>
-              <div className="mono-num">
-                RAM hôte :{" "}
-                <strong>
-                  {telemetry.host
-                    ? `${formatBytesIEC(telemetry.host.ram_used_bytes)} / ${formatBytesIEC(telemetry.host.ram_total_bytes)}`
-                    : "—"}
-                </strong>
-              </div>
-              <div className="mono-num">
-                WSL MemAvailable :{" "}
-                <strong>
-                  {telemetry.host?.wsl_mem_avail_bytes &&
-                  telemetry.host.wsl_mem_avail_bytes !== "0"
-                    ? formatBytesIEC(telemetry.host.wsl_mem_avail_bytes)
-                    : env?.wsl_mem_avail_bytes
-                      ? formatBytesIEC(env.wsl_mem_avail_bytes)
-                      : "—"}
-                </strong>
-              </div>
+        <div className="grid-2">
+          <div className="stack gap-2">
+            <div className="mono-num">
+              CPU :{" "}
+              <strong>
+                {telemetry.host
+                  ? `${telemetry.host.cpu_pct.toFixed(1)} %`
+                  : "—"}
+              </strong>
             </div>
-
-            <GpuSparkline samples={telemetry.gpuHistory} />
+            <div className="mono-num">
+              RAM hôte :{" "}
+              <strong>
+                {telemetry.host
+                  ? `${formatBytesIEC(telemetry.host.ram_used_bytes)} / ${formatBytesIEC(telemetry.host.ram_total_bytes)}`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="mono-num">
+              WSL MemAvailable :{" "}
+              <strong>
+                {telemetry.host?.wsl_mem_avail_bytes &&
+                telemetry.host.wsl_mem_avail_bytes !== "0"
+                  ? formatBytesIEC(telemetry.host.wsl_mem_avail_bytes)
+                  : env?.wsl_mem_avail_bytes
+                    ? formatBytesIEC(env.wsl_mem_avail_bytes)
+                    : "—"}
+              </strong>
+            </div>
           </div>
-        </section>
 
-        <section className="card" aria-label="Scénarios pédagogiques guidés">
+          <GpuSparkline samples={telemetry.gpuHistory} />
+        </div>
+      </section>
+
+      {/* Scénarios pédagogiques guidés (0 CU) */}
+      <section className="card" aria-label="Scénarios pédagogiques guidés">
+        <div className="scenario-section-head">
           <h2 className="card-title">
             <span>Scénarios pédagogiques guidés (0 CU)</span>
             {!cudaNttAvailable && (
@@ -595,110 +618,44 @@ export function DashboardView({
               />
             )}
           </h2>
-          <div className="stack gap-2">
-            <button
-              type="button"
-              className="scenario-btn scenario-btn--primary"
-              onClick={() => {
-                setStudioAutoSubmitPending(true);
-                launchStudioPreset({
-                  mode: "single",
-                  n: "93",
-                  targets: parityQuickTargets,
-                  format: "sci",
-                  precision: 7,
-                });
-              }}
-            >
-              <span className="scenario-btn-head">
-                <strong className="scenario-btn-title">
-                  Parité &amp; arrondi sci O(1) (N = 93)
-                </strong>
-                <span className="scenario-btn-meta mono-num">
-                  ~0,1 s · 0 CU · Auto
-                </span>
-              </span>
-              <span className="scenario-btn-desc">
-                Vérifier la parité SHA-256 et l&apos;arrondi exact à la frontière
-                64 bits.
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="scenario-btn"
-              onClick={() => {
-                setStudioAutoSubmitPending(true);
-                launchStudioPreset({
-                  mode: "single",
-                  n: "100000000",
-                  targets: expressLocalTargets,
-                  format: "bin",
-                });
-              }}
-            >
-              <span className="scenario-btn-head">
-                <strong className="scenario-btn-title">
-                  Polyglotte express (N = 100M)
-                </strong>
-                <span className="scenario-btn-meta mono-num">
-                  ~1–3 s · 0 CU · Auto
-                </span>
-              </span>
-              <span className="scenario-btn-desc">
-                Confronter les moteurs locaux multi-langages sur 20,9 millions de
-                chiffres.
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="scenario-btn"
-              onClick={() => {
-                setStudioAutoSubmitPending(false);
-                launchStudioPreset({
-                  mode: "single",
-                  n: "1000000000",
-                  targets: highScaleTargets,
-                  format: "bin",
-                });
-              }}
-            >
-              <span className="scenario-btn-head">
-                <strong className="scenario-btn-title">
-                  Duel 1B CPU vs GPU (croisement)
-                </strong>
-                <span className="scenario-btn-meta mono-num">
-                  ~5–15 s · 0 CU · Pré-configuré
-                </span>
-              </span>
-              <span className="scenario-btn-desc">
-                Observer le point de croisement CUDA NTT vs CPU sur 209 millions
-                de chiffres (repli CPU auto).
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="scenario-btn"
-              onClick={openOracleFibc}
-            >
-              <span className="scenario-btn-head">
-                <strong className="scenario-btn-title">
-                  Inspecter oracle.fibc (preuve &lt; 2 Ko)
-                </strong>
-                <span className="scenario-btn-meta mono-num">
-                  Instantané · 0 CU · Conformité
-                </span>
-              </span>
-              <span className="scenario-btn-desc">
-                Auditer l&apos;en-tête binaire FIBC, les 8 résidus premiers et les
-                bornes de Binet.
-              </span>
-            </button>
+          <div
+            className="scenario-filters"
+            role="group"
+            aria-label="Filtrer les scénarios pédagogiques"
+          >
+            {SCENARIO_FILTER_LABELS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`btn btn--sm${scenarioFilter === item.id ? " btn--primary" : ""}`}
+                aria-pressed={scenarioFilter === item.id}
+                onClick={() => setScenarioFilter(item.id)}
+              >
+                {item.label} ({scenarioCounts[item.id]})
+              </button>
+            ))}
           </div>
-        </section>
-      </div>
+        </div>
+
+        <div className="scenario-grid">
+          {visibleScenarios.map((scenario) => (
+            <button
+              key={scenario.id}
+              type="button"
+              className={`scenario-btn${scenario.primary ? " scenario-btn--primary" : ""}`}
+              onClick={() => handleRunScenario(scenario)}
+            >
+              <span className="scenario-btn-head">
+                <strong className="scenario-btn-title">{scenario.title}</strong>
+                <span className="scenario-btn-meta mono-num">
+                  {scenario.meta}
+                </span>
+              </span>
+              <span className="scenario-btn-desc">{scenario.description}</span>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {/* Records locaux & Derniers runs */}
       <div className="grid-2">

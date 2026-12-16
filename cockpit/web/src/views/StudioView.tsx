@@ -149,35 +149,60 @@ export function StudioView({ initialRequest, connectFn }: StudioViewProps) {
     setInputTouched(false);
     setFormSubmitted(false);
 
-    // Auto-lancement strictement limité aux presets courts 0 CU (<= 100M) sans avertissement bloquant
+    // Auto-lancement strictement limité aux presets courts 0 CU (single <= 100M ou list <= 1001 termes, maxN <= 100k) sans avertissement bloquant
     const shouldAutoRun = studioAutoSubmitPending;
     if (shouldAutoRun) {
       setStudioAutoSubmitPending(false);
       const presetMode = studioPreset.mode ?? "single";
-      const presetN = (studioPreset.n ?? "").trim();
       const presetTargets = (studioPreset.targets ?? []).filter(
-        (id) => !isColabOrHybridTarget(id),
+        (id) =>
+          !isColabOrHybridTarget(id) &&
+          !(presetMode === "list" && id === "fibgpu:cuda-cufft"),
       );
-      const nCheck = presetMode === "single" ? validateUint64(presetN) : null;
-      if (
-        presetMode === "single" &&
-        nCheck?.ok &&
-        nCheck.value <= 100_000_000n &&
-        presetTargets.length > 0
-      ) {
-        const autoReq: RunRequest = {
-          mode: "single",
-          n: presetN,
-          targets: presetTargets,
-          format: studioPreset.format ?? "bin",
-          precision: studioPreset.precision ?? 7,
-          timeout_sec: studioPreset.timeout_sec ?? 300,
-          export_bin: Boolean(studioPreset.export_bin),
-          export_zstd:
-            Boolean(studioPreset.export_bin) &&
-            Boolean(studioPreset.export_zstd),
-          override_warnings: false,
-        };
+      let autoReq: RunRequest | null = null;
+      if (presetMode === "single" && presetTargets.length > 0) {
+        const presetN = (studioPreset.n ?? "").trim();
+        const nCheck = validateUint64(presetN);
+        if (nCheck.ok && nCheck.value <= 100_000_000n) {
+          autoReq = {
+            mode: "single",
+            n: presetN,
+            targets: presetTargets,
+            format: studioPreset.format ?? "bin",
+            precision: studioPreset.precision ?? 7,
+            timeout_sec: studioPreset.timeout_sec ?? 300,
+            export_bin: Boolean(studioPreset.export_bin),
+            export_zstd:
+              Boolean(studioPreset.export_bin) &&
+              Boolean(studioPreset.export_zstd),
+            override_warnings: false,
+          };
+        }
+      } else if (presetMode === "list" && presetTargets.length > 0) {
+        const presetListSpec = (studioPreset.list_spec ?? "").trim();
+        const listCheck = parseListSpecCount(presetListSpec);
+        if (
+          listCheck.ok &&
+          listCheck.value.count <= 1_001 &&
+          listCheck.value.maxN <= 100_000n
+        ) {
+          autoReq = {
+            mode: "list",
+            list_spec: presetListSpec,
+            targets: presetTargets,
+            format: studioPreset.format ?? "bin",
+            precision: studioPreset.precision ?? 7,
+            timeout_sec: studioPreset.timeout_sec ?? 300,
+            export_bin: Boolean(studioPreset.export_bin),
+            export_zstd:
+              Boolean(studioPreset.export_bin) &&
+              Boolean(studioPreset.export_zstd),
+            override_warnings: false,
+          };
+        }
+      }
+
+      if (autoReq !== null) {
         const warnings = evaluateClientRunWarnings(autoReq);
         const hasBlock = warnings.some((w) => w.blockingWithoutOverride);
         if (!hasBlock) {

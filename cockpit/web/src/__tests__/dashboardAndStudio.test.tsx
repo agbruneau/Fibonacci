@@ -3,9 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { SseHandlers } from "../api/sse";
 import { CockpitProvider, useCockpitState } from "../hooks/useCockpitState";
+import { isColabOrHybridTarget } from "../lib/academicExport";
+import { buildGuidedScenarios } from "../lib/guidedScenarios";
+import { evaluateClientRunWarnings } from "../lib/validators";
 import type {
   EnvSnapshot,
   JobRecord,
+  RunRequest,
   TargetID,
   TargetStatus,
 } from "../types/api";
@@ -1365,5 +1369,190 @@ describe("Task 9 & 16: App, DashboardView, StudioView & StudioResultsPanel", () 
     expect(document.documentElement.getAttribute("data-present")).toBe("1");
     fireEvent.keyDown(document.body, { key: "p" });
     expect(document.documentElement.getAttribute("data-present")).toBeNull();
+  });
+
+  it("guided_scenarios_catalog_enforces_0cu_and_adapts_targets_and_zstd_fallback", () => {
+    const fullEnv = makeEnvSnapshot();
+    const scenarios = buildGuidedScenarios(fullEnv);
+    expect(scenarios.length).toBeGreaterThanOrEqual(10);
+
+    for (const s of scenarios) {
+      if (s.kind !== "studio" || !s.preset) continue;
+      const targets = s.preset.targets ?? [];
+      expect(targets.length).toBeGreaterThan(0);
+      expect(targets.some((id) => isColabOrHybridTarget(id))).toBe(false);
+
+      const req: RunRequest = {
+        mode: s.preset.mode ?? "single",
+        n: s.preset.n,
+        list_spec: s.preset.list_spec,
+        targets,
+        format: s.preset.format ?? "bin",
+        precision: s.preset.precision ?? 7,
+        export_bin: Boolean(s.preset.export_bin),
+        export_zstd: Boolean(s.preset.export_zstd),
+      };
+      const blocking = evaluateClientRunWarnings(req).filter(
+        (w) => w.blockingWithoutOverride,
+      );
+      expect(blocking).toEqual([]);
+    }
+
+    const listScenario = scenarios.find((s) => s.id === "list-range-1000");
+    expect(listScenario?.preset?.mode).toBe("list");
+    expect(listScenario?.preset?.list_spec).toBe("0..1000");
+    expect(listScenario?.preset?.targets).not.toContain("fibgpu:cuda-cufft");
+
+    const zstdFull = scenarios.find((s) => s.id === "export-zstd-10m");
+    expect(zstdFull?.preset?.export_bin).toBe(true);
+    expect(zstdFull?.preset?.export_zstd).toBe(true);
+
+    // Without FibGPU / FibCPUGPU available, export-zstd-10m falls back cleanly to export_zstd=false
+    const cpuOnlyEnv = makeEnvSnapshot(
+      [],
+      [
+        "fibgpu:cpu-flint",
+        "fibgpu:cuda-ntt",
+        "fibgpu:cuda-cufft",
+        "fibcpugpu:cpu",
+        "fibcpugpu:cuda",
+      ],
+    );
+    const zstdFallback = buildGuidedScenarios(cpuOnlyEnv).find(
+      (s) => s.id === "export-zstd-10m",
+    );
+    expect(zstdFallback?.preset?.export_bin).toBe(true);
+    expect(zstdFallback?.preset?.export_zstd).toBe(false);
+    expect(zstdFallback?.preset?.targets).toEqual(["fibcpu:fast", "poly:rust"]);
+
+    // With fibcpu:gmp discovered, fibcpu-algos-10m includes it
+    const gmpEnv: EnvSnapshot = {
+      ...fullEnv,
+      targets: [
+        ...fullEnv.targets,
+        {
+          info: {
+            id: "fibcpu:gmp",
+            approach: "FibCPU",
+            available: true,
+            max_single_n: "10000000000",
+            supports_list: true,
+            supports_sci: true,
+            supports_raw_fibc_stdout: true,
+          },
+          state: "ready",
+        },
+      ],
+    };
+    const fibCpuAlgos = buildGuidedScenarios(gmpEnv).find(
+      (s) => s.id === "fibcpu-algos-10m",
+    );
+    expect(fibCpuAlgos?.preset?.targets).toContain("fibcpu:gmp");
+  });
+
+  it("dashboard_guided_scenarios_filter_and_list_auto_submit_and_10b_preconfig", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input) => {
+        const url = String(input);
+        if (url === "/api/v1/env") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeEnvSnapshot()), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/records") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ records: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/jobs") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ jobs: [] }), { status: 200 }),
+          );
+        }
+        if (url === "/api/v1/runs") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                job_id: "auto_list_1000",
+                stream_url: "/api/v1/jobs/auto_list_1000/events",
+              }),
+              { status: 202 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    function Switcher() {
+      const { activeView, setActiveView } = useCockpitState();
+      return (
+        <div>
+          <button type="button" onClick={() => setActiveView("dashboard")}>
+            Retour Dashboard
+          </button>
+          {activeView === "dashboard" && (
+            <DashboardView enableTelemetry={false} />
+          )}
+          {activeView === "studio" && <StudioView />}
+        </div>
+      );
+    }
+
+    render(
+      <CockpitProvider initialEnv={makeEnvSnapshot()}>
+        <Switcher />
+      </CockpitProvider>,
+    );
+
+    // 1. Filter pills filter displayed scenarios and reset cleanly to "Tous"
+    fireEvent.click(screen.getByRole("button", { name: /^Pré-configurés \(/i }));
+    expect(
+      screen.getByRole("button", { name: /Paliers extrêmes 10B/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Parité & arrondi sci O\(1\)/i }),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Tous \(/i }));
+    expect(
+      screen.getByRole("button", { name: /Plage multi-trames 0\.\.1000/i }),
+    ).toBeInTheDocument();
+
+    // 2. Short list scenario (0..1000) auto-submits POST /api/v1/runs with mode=list
+    fireEvent.click(
+      screen.getByRole("button", { name: /Plage multi-trames 0\.\.1000/i }),
+    );
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/runs",
+        expect.objectContaining({
+          method: "POST",
+          body: expect.stringContaining('"mode":"list"'),
+        }),
+      );
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/runs",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"list_spec":"0..1000"'),
+      }),
+    );
+
+    // 3. 10B pure compute scenario pre-configures Studio WITHOUT auto-submitting
+    fireEvent.click(screen.getByRole("button", { name: "Retour Dashboard" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Paliers extrêmes 10B/i }),
+    );
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Indice N/i) as HTMLInputElement).value).toBe(
+        "10000000000",
+      );
+    });
+    const runsCalls = fetchMock.mock.calls.filter(
+      (c) => String(c[0]) === "/api/v1/runs",
+    ).length;
+    expect(runsCalls).toBe(1);
   });
 });
