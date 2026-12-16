@@ -1653,7 +1653,7 @@ function buildFullHtmlDocument(bodyHtml, svgCount) {
       <div class="kpi-banner">
         <strong>Couches transverses (0 CU) — Web Cockpit (<code>cockpit/</code>) &amp; Atlas interactif (<code>architecture/atlas/</code>) :</strong>
         Backend Go 1.26 sur <code>127.0.0.1:8765</code> (21 paquets, 47 REST + 2 SSE = 52 HTTP, 16 événements SSE, 22 <code>ErrorCode</code> / 16 <code>ErrorActionID</code>, 6 invariants AST dont <code>NoHybridFlagOutsideColab</code>, <code>JSONL .bak</code> / <code>SQLite</code> WAL, 183 tests Go),
-        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/13 vues dont 5 Experts avec <code>FibCPUGPU</code>, 21 fichiers <code>views/</code>, 18 composants <code>.tsx</code>, 22 suites / 125 Vitest + 4 specs / 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify + 6 diagnostics Code Analysis = 11 artefacts HTML incluant <code>analysis-fibcpugpu-go.html</code>, 0 erreur, 0 cycle runtime, confinés par <code>os.Root</code>).
+        SPA React 19 <em>Black Dark Blueprint</em> (7 <code>@layer</code> CSS, WCAG AA/AAA, 0 <code>style={{</code>, 7/13 vues dont 5 Experts avec <code>FibCPUGPU</code>, 21 fichiers <code>views/</code>, 18 composants <code>.tsx</code>, 22 suites / 125 Vitest + 4 specs / 11 Playwright E2E) et Atlas 100 % hors ligne (5 diagrammes Archify · 213 citations + 6 diagnostics Code Analysis · 382 fichiers, 73 modules, 170 arêtes, 243 constats = 11 artefacts HTML incluant <code>analysis-fibcpugpu-go.html</code>, 0 erreur, 0 cycle runtime, rév. <code>f9316d91</code>, confinés par <code>os.Root</code>).
       </div>
     </div>
 

@@ -724,7 +724,7 @@
             <h3 class="card__title"><span>Frontend MWG &amp; Atlas</span> <span class="code-pill">11 artefacts</span></h3>
             <ul class="bullet-list">
               <li><strong>Design system :</strong> 7 <span class="code-pill">@layer</span> CSS, WCAG AA/AAA/1.4.11 + <span class="code-pill">high-contrast</span>, <strong>21 fichiers <span class="code-pill">views/</span></strong> (<strong>5 Experts</strong> dont <span class="code-pill">FibCPUGPU</span>), <strong>18 composants <span class="code-pill">.tsx</span></strong>.</li>
-              <li><strong>Atlas 100 % hors ligne :</strong> <strong>5 diagrammes Archify</strong> + <strong>6 diagnostics Code Analysis</strong> = <strong>11 artefacts HTML</strong> (incluant <span class="code-pill">analysis-fibcpugpu-go.html</span>, 0 erreur, 0 cycle runtime, <span class="code-pill">fibonacci:theme-sync</span>).</li>
+              <li><strong>Atlas 100 % hors ligne :</strong> <strong>5 diagrammes Archify</strong> (213 citations) + <strong>6 diagnostics Code Analysis</strong> (382 fichiers, 73 modules, 170 arêtes, 243 constats) = <strong>11 artefacts HTML</strong> (incluant <span class="code-pill">analysis-fibcpugpu-go.html</span>, 0 erreur, 0 cycle runtime, rév. <span class="code-pill">f9316d91</span>, <span class="code-pill">fibonacci:theme-sync</span>).</li>
             </ul>
           </div>
         </div>
@@ -733,7 +733,7 @@
         "Le Web Cockpit (cockpit/) embarque la SPA React 19 + Vite 6 (-tags embed_ui) dans un binaire Go 1.26 autonome sur 127.0.0.1:8765 à 0 CU par défaut. " +
         "Le backend Go (21 paquets, 183 Test*, 6 invariants AST incluant NoHybridFlagOutsideColab et NoNeighborInternalImports sur les 4 laboratoires) expose 52 routes HTTP (47 REST dont 5 /api/v1/fibcpugpu/* + 2 SSE + 2 /architecture-docs* sous os.Root + SPA), 16 événements SSE et 22 ErrorCode / 16 ErrorActionID. " +
         "Le frontend conforme AGENTS.md (7 @layer CSS, WCAG AA/AAA/1.4.11, 0 prop style inline JSX) regroupe 7/13 vues (5 onglets Experts dont FibCPUGPU), 21 fichiers views/, 18 composants .tsx, 22 suites / 125 tests Vitest et 4 specs / 11 tests Playwright E2E. " +
-        "L'Atlas interactif hors ligne compte désormais 5 diagrammes Archify + 6 diagnostics Code Analysis = 11 artefacts HTML incluant analysis-fibcpugpu-go.html, 0 erreur et 0 cycle d'import runtime.",
+        "L'Atlas interactif hors ligne (révision f9316d91, 2026-12-15) compte désormais 5 diagrammes Archify (213 citations vérifiées) + 6 diagnostics Code Analysis (382 fichiers analysés, 73 modules, 170 arêtes, 243 constats) = 11 artefacts HTML incluant analysis-fibcpugpu-go.html, 0 erreur et 0 cycle d'import runtime.",
       sources: [
         { label: "Web Cockpit (../cockpit/README.md)", href: "../cockpit/README.md" },
         { label: "Atlas interactif", href: "atlas/index.html" }
