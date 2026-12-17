@@ -18,19 +18,22 @@ fn count() {
     let _ = ALLOCS.try_with(|n| n.set(n.get() + 1));
 }
 
-// SAFETY : chaque méthode délègue telle quelle à `System`.
+// SAFETY: chaque méthode délègue telle quelle à `System`.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
+        // SAFETY: les préconditions de `GlobalAlloc::alloc` sont garanties par l'appelant.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` et `layout` proviennent d'une allocation correspondante de `System`.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count();
+        // SAFETY: les préconditions de `GlobalAlloc::realloc` sont garanties par l'appelant.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -106,12 +109,13 @@ fn perf_rs_21_streaming_fibc_et_exp_zero_allocation_et_allocations_fast_matrix_m
     // Liste complète 0..=10_000 en `--exp` streaming : uniquement les 2 tampons roulants `a` et `b` (0 alloc par terme).
     let mut exp_bytes = 0usize;
     let exp_stream_allocs = allocations(|| {
-        let _ = stream_fib_range::<std::convert::Infallible>(0, 10_000, |_, limbs| {
+        stream_fib_range::<std::convert::Infallible>(0, 10_000, |_, limbs| {
             exp_buf.clear();
             format_exp_into(limbs, 7, &mut exp_buf);
             exp_bytes += exp_buf.len() + 1;
             Ok(())
-        });
+        })
+        .unwrap_or_else(|never| match never {});
     });
     assert!(exp_bytes > 100_000);
     assert!(

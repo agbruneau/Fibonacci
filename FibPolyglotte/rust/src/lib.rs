@@ -5,8 +5,8 @@ mod ntt;
 
 pub use exp::{format_exp_into, format_exp_limbs};
 pub use fibc::{
-    BinaryTerm, FIBC_HEADER_LEN, FIBC_MAGIC, FIBC_VERSION, bit_len_limbs, decode_fibc_stream, read_fibc_frame,
-    write_fibc_limbs,
+    BinaryTerm, FIBC_HEADER_LEN, FIBC_MAGIC, FIBC_MAX_BITLEN, FIBC_VERSION, bit_len_limbs, decode_fibc_stream,
+    read_fibc_frame, write_fibc_limbs,
 };
 
 use num_bigint::BigUint;

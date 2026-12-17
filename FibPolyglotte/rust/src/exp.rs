@@ -97,7 +97,7 @@ fn write_sci(mut mantissa: u128, mut exp: u64, p: usize, out: &mut String) {
     out.push(digits[0] as char);
     if p > 1 {
         out.push('.');
-        // SAFETY : tous les octets de `digits[1..p]` sont compris entre `b'0'` et `b'9'`.
+        // Invariant : tous les octets de `digits[1..p]` sont compris entre `b'0'` et `b'9'`.
         out.push_str(std::str::from_utf8(&digits[1..p]).expect("chiffres ASCII"));
     }
     out.push_str("e+");

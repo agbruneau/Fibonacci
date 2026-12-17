@@ -1,11 +1,20 @@
 // Certification à l'échelle (ADR-0005 / ADR-0006) : valide les implémentations jusqu'à F(10 000 000 000) en mémoire constante O(1),
 // sur le flux binaire canonique « FIBC » v1 (launchStream) et parité SHA-256 bit-à-bit inter-langages, plus vérification `--exp` O(1).
 // Hors de `npm run check` et `npm run contract`.
-// Usage : node contracts/echelle.ts [go|rust|ts|py …] [N …]
+// Usage : node contracts/echelle.ts [--all] [go|rust|ts|py …] [N …]
 // Code 0 si 100 % PASS et parité SHA-256 unanime, 1 en cas d'échec ou de discordance, 2 pour une erreur d'usage.
 import { createHash, type Hash } from 'node:crypto';
-import { build, decimalInt, IDS, launch, launchStream, present, type StreamResult } from './lancement.ts';
-import { bitLen64, FIBC_HEADER_SIZE, FIBC_MAGIC, FIBC_VERSION, limbsCount, terms } from './oracle.ts';
+import { build, decimalInt, hostProvenance, IDS, launch, launchStream, present, type StreamResult } from './lancement.ts';
+import { bitLen64, FIBC_HEADER_SIZE, FIBC_MAGIC, FIBC_MAX_BITLEN, FIBC_VERSION, limbsCount, terms } from './oracle.ts';
+
+// Palier maximal certifié par langage après élimination de la base 10 / libmpdec (ADR-0006) :
+// Go et Rust (NTT 2×64 bits) jusqu'à 10B, TypeScript (NTT 3×32 bits) jusqu'à 1B, Python (int natif Karatsuba) jusqu'à 10M.
+export const CERTIFIED_MAX_N: Readonly<Record<string, number>> = Object.freeze({
+  go: 10_000_000_000,
+  rust: 10_000_000_000,
+  ts: 1_000_000_000,
+  py: 10_000_000,
+});
 
 export type ScaleTarget = {
   readonly n: number;
@@ -156,6 +165,10 @@ export class StreamVerifier {
     this.#bitlen = this.#headerBuf.readBigUInt64LE(16);
     if ((this.#bitlen === 0n) !== (this.#n === 0n)) {
       this.#formatError = `FIBC : invariant bitlen==0 ssi n==0 violé (n=${this.#n}, bitlen=${this.#bitlen})`;
+      return;
+    }
+    if (this.#bitlen > FIBC_MAX_BITLEN) {
+      this.#formatError = `FIBC : bitlen hors limite (> 2^61 : ${this.#bitlen})`;
       return;
     }
     this.#expectedLimbs = limbsCount(this.#bitlen);
@@ -350,12 +363,24 @@ export function checkParity(verdicts: readonly Pick<RunVerdict, 'id' | 'ok' | 's
   return { ok: true, sha256, detail: `OK (${verdicts.length}/${verdicts.length})` };
 }
 
-const USAGE = 'usage : node contracts/echelle.ts [go|rust|ts|py …] [N …]';
+const USAGE = 'usage : node contracts/echelle.ts [--all] [go|rust|ts|py …] [N …]';
 
-export function parseArgs(args: readonly string[]): { ids: string[]; targets: ScaleTarget[] } {
+export type ScaleArgs = {
+  readonly ids: string[];
+  readonly targets: ScaleTarget[];
+  readonly all: boolean;
+  readonly explicitTargets: boolean;
+};
+
+export function parseArgs(args: readonly string[]): ScaleArgs {
   const ids: string[] = [];
   const targets: ScaleTarget[] = [];
+  let all = false;
   for (const arg of args) {
+    if (arg === '--all') {
+      all = true;
+      continue;
+    }
     if (IDS.includes(arg)) {
       if (!ids.includes(arg)) ids.push(arg);
       continue;
@@ -369,15 +394,21 @@ export function parseArgs(args: readonly string[]): { ids: string[]; targets: Sc
       if (!targets.includes(target)) targets.push(target);
       continue;
     }
-    throw new Error(`argument inconnu : ${JSON.stringify(arg)} (identifiants : ${IDS.join(', ')}; indices : ${TARGETS.map((t) => t.n).join(', ')})`);
+    throw new Error(`argument inconnu : ${JSON.stringify(arg)} (identifiants : ${IDS.join(', ')}; indices : ${TARGETS.map((t) => t.n).join(', ')}; option : --all)`);
   }
-  return { ids, targets: targets.length ? targets : [...TARGETS] };
+  return { ids, targets: targets.length ? targets : [...TARGETS], all, explicitTargets: targets.length > 0 };
+}
+
+/** Filtre les implémentations retenues pour la cible targetN selon CERTIFIED_MAX_N, sauf si forceAll est vrai. */
+export function selectIdsForTarget(ids: readonly string[], targetN: number, forceAll: boolean): string[] {
+  if (forceAll) return [...ids];
+  return ids.filter((id) => targetN <= (CERTIFIED_MAX_N[id] ?? 0));
 }
 
 const fmtMs = (ms: number | undefined): string => (ms === undefined ? '—' : `${ms.toFixed(1)} ms`);
 
 export async function main(argv: readonly string[]): Promise<number> {
-  let parsed: ReturnType<typeof parseArgs>;
+  let parsed: ScaleArgs;
   try {
     parsed = parseArgs(argv);
   } catch (e) {
@@ -397,6 +428,9 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
 
+  const { cpu, sha } = hostProvenance();
+  console.log(`Certification à l’échelle (« FIBC » v1 binaire + --exp O(1)) — ${cpu} · SHA ${sha}`);
+
   try {
     getF2000();
     for (const id of ids) build(id);
@@ -405,12 +439,26 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 1;
   }
 
+  // En mode par défaut (ou filtre partiel), on respecte les paliers certifiés CERTIFIED_MAX_N par langage.
+  // `--all` ou une sélection explicite de couples (langage(s) + cible(s)) force l'exécution hors palier.
+  const forceAll = parsed.all || (parsed.ids.length > 0 && parsed.explicitTargets);
   let allOk = true;
+  let totalExecuted = 0;
   const rows: { target: ScaleTarget; verdicts: RunVerdict[]; parity: ParityVerdict }[] = [];
 
   for (const target of parsed.targets) {
-    const verdicts: RunVerdict[] = [];
+    const activeIds = selectIdsForTarget(ids, target.n, forceAll);
     for (const id of ids) {
+      if (!activeIds.includes(id)) {
+        const cap = CERTIFIED_MAX_N[id] ?? 0;
+        console.log(`[${String(target.n).padStart(11)}] ${id.padEnd(4)} | hors palier certifié (<= ${cap}, --all pour forcer) | SKIP`);
+      }
+    }
+    if (activeIds.length === 0) continue;
+
+    const verdicts: RunVerdict[] = [];
+    for (const id of activeIds) {
+      totalExecuted++;
       const verifier = new StreamVerifier();
       let verdict: RunVerdict;
       let result: StreamResult | undefined;
@@ -434,8 +482,8 @@ export async function main(argv: readonly string[]): Promise<number> {
           sha256: summary.sha256,
         };
       }
-      // Vérifie également --exp sur l'indice cible lorsque le flux binaire passe.
-      if (verdict.ok && target.n <= 10_000_000) {
+      // Vérifie également --exp (P = 7) sur toutes les cibles (1M..10B) lorsque le flux binaire passe.
+      if (verdict.ok) {
         const expRun = launch(id, ['--exp', String(target.n)]);
         if (expRun.code !== 0 || expRun.out !== `${target.exp7}\n`) {
           verdict = {
@@ -454,7 +502,12 @@ export async function main(argv: readonly string[]): Promise<number> {
     rows.push({ target, verdicts, parity });
   }
 
-  console.log('\nRésumé de certification à l’échelle (« FIBC » v1 binaire) :');
+  if (totalExecuted === 0) {
+    console.error('echelle: aucune exécution dans les paliers certifiés (utilisez --all pour forcer)');
+    return 1;
+  }
+
+  console.log('\nRésumé de certification à l’échelle (« FIBC » v1 binaire + --exp) :');
   console.log(`${'N'.padStart(11)} | ${'bits'.padStart(13)} | ${'parité SHA-256'.padEnd(20)} | empreinte SHA-256`);
   for (const { target, parity } of rows) {
     console.log(

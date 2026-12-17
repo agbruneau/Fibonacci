@@ -49,3 +49,14 @@ Nous choisissons d'éliminer totalement `decimal.Decimal` de `python/fib.py` au 
 
 - **Positives** : suppression complète de la base 10 dans le code, les données et les tests; réduction drastique du code (suppression de `go/decimal.go`, `P3` et de toute la pile décimale Go/Rust/TS/Python); streaming `O(N)` RAM permettant `MAX_LIST = 100 000`; volume de sortie réduit de `2,26×` en binaire `"FIBC"` v1 (`4,62 Mo` vs `10,46 Mo` sur `--list 10000`) et de `~75×` en `--exp` (`~140 Ko`); parité binaire et exponentielle exacte avec `FibCPU` et `FibGPU`.
 - **Rupture assumée** : la sortie par défaut de la CLI passe du texte décimal au binaire `"FIBC"` v1; les consommateurs humains ou textuels utilisent désormais `--exp` (avec `--precision P`).
+
+## Amendement — Gouvernance mémoire et contrat minimaliste (`2026-12-17`)
+
+Dans le monorepo `agbruneau/Fibonacci`, `FibPolyglotte/` est un banc comparatif de quatre implémentations indépendantes sans dépendance système ([ADR-0001](0001-implementations-independantes.md), [ADR-0002](0002-analyse-manuelle-des-arguments.md) : Go stdlib pure, Rust limité à `num-bigint`, Node natif pur, Python `-I -S` sans `ctypes`/`psutil`).
+
+En cohérence avec le contrat inter-modules (`ARC-07`, `cockpit/internal/adapters/exitnorm.go` qui ne mappe pour `FibPolyglotte` que les codes `0`, `1`, `2`, `3`) :
+- **Dérogation documentée vis-à-vis d'`ENG-ALL-03`** : la CLI `FibPolyglotte` ne définit ni drapeau `--memory-limit` ni code de sortie `4` (réservés aux moteurs spécialisés `FibCPU`, `FibGPU`, `FibCPUGPU`). Son enveloppe mémoire est gouvernée par quatre gardes déterministes indépendants de l'OS :
+  1. Plafonds statiques stricts à l'analyse d'arguments : `MAX_TERM = 10 000 000 000` (~3–4 Gio en Go/Rust NTT 2×64 bits), `MAX_LIST = 100 000` (listes streamées en `O(N)` RAM), `MAX_BIGINT_INDEX = 1 546 000 000` sur `fibPair` TS (`fibPairBinary` sans limite V8 `BigInt`).
+  2. Borne canonique `"FIBC"` v1 `FIBC_MAX_BITLEN = 2^61` et lecture incrémentale par blocs bornés de 64 Kio dans les quatre décodeurs (zéro pré-allocation sur en-tête non fiable).
+  3. Paliers certifiés explicites dans `contracts/echelle.ts` (`CERTIFIED_MAX_N` : `go`/`rust` `10B`, `ts` `1B`, `py` `10M`, surchargeable via `--all`).
+  4. Libération explicite du pool `worker_threads` / `SharedArrayBuffer` en TypeScript (`disposeNttPool()` dans `finally` de `cli.ts`, watchdog anti-interblocage sur `Atomics.wait`).

@@ -1,7 +1,7 @@
 // CLI de Fib : analyse les arguments, calcule par la bibliothèque binaire, diffuse FIBC v1 ou --exp O(1) sur stdout, durées sur stderr.
 // run(args, io) la joue dans le processus : les tests de garde (cli.test.ts) y substituent fib, l'horloge et les flux.
 import { DEFAULT_PRECISION, formatExpBase26, formatExpBigInt, formatExpWords32, MAX_PRECISION, MIN_PRECISION } from './exp.ts';
-import { fib, streamFibRange, type Algo, type BinarySink } from './fib.ts';
+import { disposeNttPool, fib, streamFibRange, type Algo, type BinarySink } from './fib.ts';
 import {
   base26ToHex,
   bitLenBase26,
@@ -325,6 +325,9 @@ export function run(args: readonly string[], io: Io = processIo): number {
     if (!(e instanceof CliError)) throw e;
     io.stderr.write(`fib: ${e.message}\n`);
     return e.code;
+  } finally {
+    // Libère les workers NTT et SharedArrayBuffer sur tout chemin de sortie (succès, erreur ou EPIPE), sans charger worker_threads s'il est inactif.
+    disposeNttPool();
   }
 }
 

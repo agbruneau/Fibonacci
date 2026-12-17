@@ -12,6 +12,8 @@ use std::io::{self, ErrorKind, Read, Write};
 pub const FIBC_MAGIC: [u8; 4] = *b"FIBC";
 pub const FIBC_VERSION: u32 = 1;
 pub const FIBC_HEADER_LEN: usize = 24;
+/// Borne maximale canonique de `bitlen` (`2^61` bits) : empêche tout débordement `u64` sur `24 + 8*L` (ARC-03).
+pub const FIBC_MAX_BITLEN: u64 = 1u64 << 61;
 
 /// Entier non signé exact en limbes `u64` (poids faible d'abord), normalisé : aucun limbe de tête nul, vide pour `0`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,6 +134,12 @@ pub fn write_fibc_limbs<W: Write>(n: u64, limbs: &[u64], w: &mut W) -> io::Resul
         None => 0u64,
         Some(&top) => ((trimmed.len() as u64 - 1) * 64) + u64::from(u64::BITS - top.leading_zeros()),
     };
+    if (n == 0) != (bitlen == 0) {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "invariant FIBC bitlen==0 ssi n==0 violé"));
+    }
+    if bitlen > FIBC_MAX_BITLEN {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "bitlen FIBC hors limite (> 2^61)"));
+    }
 
     let mut header = [0u8; FIBC_HEADER_LEN];
     header[0..4].copy_from_slice(&FIBC_MAGIC);
@@ -173,29 +181,45 @@ pub fn read_fibc_frame<R: Read>(r: &mut R) -> io::Result<Option<(u64, BinaryTerm
     if header[0..4] != FIBC_MAGIC {
         return Err(io::Error::new(ErrorKind::InvalidData, "magique FIBC invalide"));
     }
-    let version = u32::from_le_bytes(header[4..8].try_into().expect("4 octets"));
+    let version = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
     if version != FIBC_VERSION {
         return Err(io::Error::new(ErrorKind::InvalidData, "version FIBC non prise en charge"));
     }
-    let n = u64::from_le_bytes(header[8..16].try_into().expect("8 octets"));
-    let bitlen = u64::from_le_bytes(header[16..24].try_into().expect("8 octets"));
+    let n = u64::from_le_bytes([
+        header[8], header[9], header[10], header[11], header[12], header[13], header[14], header[15],
+    ]);
+    let bitlen = u64::from_le_bytes([
+        header[16], header[17], header[18], header[19], header[20], header[21], header[22], header[23],
+    ]);
+    if (n == 0) != (bitlen == 0) {
+        return Err(io::Error::new(ErrorKind::InvalidData, "invariant FIBC bitlen==0 ssi n==0 violé"));
+    }
+    if bitlen > FIBC_MAX_BITLEN {
+        return Err(io::Error::new(ErrorKind::InvalidData, "bitlen FIBC hors limite (> 2^61)"));
+    }
 
     if bitlen == 0 {
-        return Ok(Some((n, BinaryTerm::zero())));
+        return Ok(Some((0, BinaryTerm::zero())));
     }
     let limb_count = usize::try_from((bitlen - 1) / 64 + 1)
         .map_err(|_| io::Error::new(ErrorKind::InvalidData, "bitlen FIBC hors capacité"))?;
-    let byte_len = limb_count
-        .checked_mul(8)
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "taille payload FIBC hors capacité"))?;
-    let mut raw = vec![0u8; byte_len];
-    r.read_exact(&mut raw)?;
 
-    let mut limbs = Vec::with_capacity(limb_count);
-    for &chunk in raw.as_chunks::<8>().0 {
-        limbs.push(u64::from_le_bytes(chunk));
+    // Lecture incrémentale par blocs bornés de 64 Kio : aucune pré-allocation aveugle sur un en-tête non fiable.
+    const READ_CHUNK_LIMBS: usize = 8192;
+    let mut buf = [0u8; READ_CHUNK_LIMBS * 8];
+    let mut limbs = Vec::with_capacity(limb_count.min(READ_CHUNK_LIMBS));
+    while limbs.len() < limb_count {
+        let take = (limb_count - limbs.len()).min(READ_CHUNK_LIMBS);
+        let slice = &mut buf[..take * 8];
+        r.read_exact(slice)?;
+        for &chunk in slice.as_chunks::<8>().0 {
+            limbs.push(u64::from_le_bytes(chunk));
+        }
     }
-    let top = *limbs.last().expect("au moins un limbe");
+
+    let Some(&top) = limbs.last() else {
+        return Err(io::Error::new(ErrorKind::InvalidData, "trame FIBC sans limbe"));
+    };
     if top == 0 {
         return Err(io::Error::new(ErrorKind::InvalidData, "trame FIBC non normalisée (limbe de tête nul)"));
     }
@@ -213,4 +237,69 @@ pub fn decode_fibc_stream<R: Read>(r: &mut R) -> io::Result<Vec<(u64, BinaryTerm
         frames.push(frame);
     }
     Ok(frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_header(n: u64, bitlen: u64) -> Vec<u8> {
+        let mut h = Vec::with_capacity(FIBC_HEADER_LEN);
+        h.extend_from_slice(&FIBC_MAGIC);
+        h.extend_from_slice(&FIBC_VERSION.to_le_bytes());
+        h.extend_from_slice(&n.to_le_bytes());
+        h.extend_from_slice(&bitlen.to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn fibc_rejette_trames_invalides_sans_allocation_demesuree() {
+        let mut good = Vec::new();
+        write_fibc_limbs(10, &[55], &mut good).expect("trame valide");
+
+        let mut bad_magic = good.clone();
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+
+        let mut bad_ver = good.clone();
+        bad_ver[4..8].copy_from_slice(&2u32.to_le_bytes());
+
+        let mut high_bitlen = good.clone();
+        high_bitlen[16..24].copy_from_slice(&64u64.to_le_bytes());
+
+        let mut excess_bits = good.clone();
+        excess_bits[16..24].copy_from_slice(&5u64.to_le_bytes());
+
+        let mut zero_top = make_header(10, 65);
+        zero_top.extend_from_slice(&55u64.to_le_bytes());
+        zero_top.extend_from_slice(&0u64.to_le_bytes());
+
+        let mut n0_bit1 = make_header(0, 1);
+        n0_bit1.extend_from_slice(&1u64.to_le_bytes());
+
+        let bad_cases: [(&str, Vec<u8>); 12] = [
+            ("en-tête tronqué", good[..12].to_vec()),
+            ("payload absent", good[..24].to_vec()),
+            ("payload tronqué", good[..28].to_vec()),
+            ("magic invalide", bad_magic),
+            ("version invalide", bad_ver),
+            ("bitlen surestimé", high_bitlen),
+            ("bits excédentaires au-dessus de bitlen", excess_bits),
+            ("limbe de tête nul", zero_top),
+            ("n non nul avec bitlen nul", make_header(5, 0)),
+            ("n nul avec bitlen non nul", n0_bit1),
+            ("bitlen > 2^61", make_header(1, FIBC_MAX_BITLEN + 1)),
+            ("bitlen = 2^61 tronqué sans OOM", make_header(1, FIBC_MAX_BITLEN)),
+        ];
+        for (label, raw) in bad_cases {
+            assert!(read_fibc_frame(&mut raw.as_slice()).is_err(), "read_fibc_frame({label}) devait échouer");
+            assert!(decode_fibc_stream(&mut raw.as_slice()).is_err(), "decode_fibc_stream({label}) devait échouer");
+        }
+        assert!(read_fibc_frame(&mut make_header(1, u64::MAX).as_slice()).is_err());
+
+        // Encodeur rejette les trames non canoniques (bijection n==0 <=> bitlen==0).
+        let mut sink = Vec::new();
+        assert_eq!(write_fibc_limbs(5, &[], &mut sink).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(write_fibc_limbs(0, &[1], &mut sink).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert!(sink.is_empty());
+    }
 }

@@ -5,7 +5,7 @@
 // --nettoyer : vide .build/revisions/, où l'A/B extrait ses révisions, sans suivre le lien vers node_modules qu'elles portent.
 import { existsSync, lstatSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { build, decimalInt, extract, IDS, launch, present, resolve, REVISIONS, revisionArg, shown } from './lancement.ts';
+import { build, decimalInt, extract, hostProvenance, IDS, launch, present, resolve, REVISIONS, revisionArg, shown } from './lancement.ts';
 
 const SCENARIOS: [name: string, args: string[]][] = [
   ['petit (10)', ['10']],
@@ -179,7 +179,8 @@ const cell = (x: number) => x.toFixed(1).padStart(8);
 
 // Le banc ordinaire : médianes du temps total et du calcul, par langage et par scénario.
 function table(ids: string[], runs: number): void {
-  console.log(`médianes sur ${runs} exécutions (ms) : total du processus / calcul selon --time`);
+  const { cpu, sha } = hostProvenance();
+  console.log(`médianes sur ${runs} exécutions (ms) : total du processus / calcul selon --time [${cpu} · SHA ${sha}]`);
   console.log(`${'scénario'.padEnd(22)}${ids.map((id) => `${id.padStart(10)} total   calcul`).join('')}`);
   const rows = SCENARIOS.map(([name]) => name.padEnd(22));
   for (const id of ids) {
@@ -196,7 +197,8 @@ function table(ids: string[], runs: number): void {
 // des sorties : ref n'est pas un attendu (ADR-0001). Comme le banc, il lève si une CLI sort avec un code non nul. Les deux côtés
 // se construisent avec les commandes d'aujourd'hui, justes tant qu'elles n'ont pas changé entre ref et l'arbre de travail.
 function versus(ids: string[], runs: number, ref: string, rev: string): void {
-  console.log(`A/B apparié sur ${runs} paire${runs > 1 ? 's' : ''} (ms, temps total) : A = ${ref} (${basename(rev).slice(0, 7)}), B = l'arbre de travail; ordre alterné, tour 0 écarté`);
+  const { cpu, sha } = hostProvenance();
+  console.log(`A/B apparié sur ${runs} paire${runs > 1 ? 's' : ''} (ms, temps total) : A = ${ref} (${basename(rev).slice(0, 7)}), B = l'arbre de travail (${sha}); ordre alterné, tour 0 écarté [${cpu}]`);
   for (const id of ids) {
     build(id);
     build(id, rev);

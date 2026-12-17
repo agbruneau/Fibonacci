@@ -567,7 +567,8 @@ const OP_ZERO_FILL = 11;
 const WORKER_SCRIPT = `'use strict';
 const { workerData } = process.getBuiltinModule('node:worker_threads');
 const { tid, ctrlSab, carrySab, twSab, bufASab, bufBSab, rem1Sab, rem2Sab } = workerData;
-const ctrl = new Int32Array(ctrlSab);
+const ctrl = new Int32Array(ctrlSab, 0, 16);
+const errBytes = new Uint8Array(ctrlSab, 64);
 const carryOut = new Int32Array(carrySab);
 const tw = new Uint32Array(twSab);
 const bufA = new Uint32Array(bufASab);
@@ -927,14 +928,28 @@ function wCrt(stageLen, tid, nThreads) {
   carryOut[tid * 3 + 2] = c2;
 }
 
+function reportWorkerError(err) {
+  if (Atomics.compareExchange(ctrl, 9, 0, 1) === 0) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const len = Math.min(msg.length, errBytes.length);
+    for (let i = 0; i < len; i++) {
+      const c = msg.charCodeAt(i);
+      errBytes[i] = c >= 0x20 && c <= 0x7e ? c : 0x3f;
+    }
+    Atomics.store(ctrl, 10, len);
+  }
+  Atomics.add(ctrl, 1, 1);
+  Atomics.notify(ctrl, 1);
+}
+
 let gen = 0;
-while (true) {
-  Atomics.wait(ctrl, 0, gen);
-  gen = Atomics.load(ctrl, 0);
-  if (gen < 0) break;
-  const nThreads = ctrl[8];
-  if (tid < nThreads) {
-    try {
+try {
+  while (true) {
+    Atomics.wait(ctrl, 0, gen);
+    gen = Atomics.load(ctrl, 0);
+    if (gen < 0) break;
+    const nThreads = ctrl[8];
+    if (tid < nThreads) {
       const op = ctrl[2];
       const buf = ctrl[3] === 0 ? bufA : bufB;
       const pi = ctrl[4];
@@ -956,19 +971,25 @@ while (true) {
       else if (op === ${OP_ZERO_FILL}) {
         const [from, to] = sliceRange(totalN - stageLen, tid, nThreads);
         buf.fill(0, stageLen + from, stageLen + to);
+      } else {
+        throw new Error('operation NTT inconnue : ' + op);
       }
-    } catch (err) {
-      // Réveille le thread principal bloqué dans Atomics.wait en signalant l'échec avant de relancer l'exception.
-      Atomics.store(ctrl, 9, 1);
-      Atomics.add(ctrl, 1, 1);
-      Atomics.notify(ctrl, 1);
-      throw err;
     }
+    Atomics.add(ctrl, 1, 1);
+    Atomics.notify(ctrl, 1);
   }
-  Atomics.add(ctrl, 1, 1);
-  Atomics.notify(ctrl, 1);
+} catch (err) {
+  // Écrit le diagnostic dans le SAB partagé et réveille immédiatement le thread principal avant de quitter.
+  reportWorkerError(err);
 }
 `;
+
+// Délai maximal d'attente sur une barrière NTT synchrone (empêche tout interblocage permanent en cas de crash natif/OOM d'un worker).
+const DEFAULT_WORKER_WAIT_TIMEOUT_MS = 60_000;
+const WORKER_WAIT_SLICE_MS = 50;
+const CTRL_SAB_BYTES = 1024;
+
+let workerWaitTimeoutMs = DEFAULT_WORKER_WAIT_TIMEOUT_MS;
 
 // Espace de travail NTT et pool de workers persistants (réutilisés entre appels, redimensionnés si maxN croît).
 type Workspace = {
@@ -983,7 +1004,9 @@ type Workspace = {
   rem1: Uint32Array;
   rem2: Uint32Array;
   ctrl: Int32Array | undefined;
+  errBytes: Uint8Array | undefined;
   carryOut: Int32Array | undefined;
+  workers: import('node:worker_threads').Worker[];
   numWorkers: number;
   gen: number;
   rem1Borrowed: boolean;
@@ -992,11 +1015,66 @@ type Workspace = {
 
 let ws: Workspace | undefined;
 
+function readWorkerErrorMessage(w: Workspace): string | undefined {
+  if (w.ctrl === undefined || w.errBytes === undefined) return undefined;
+  const len = Atomics.load(w.ctrl, 10);
+  if (len <= 0 || len > w.errBytes.length) return undefined;
+  let out = '';
+  for (let i = 0; i < len; i++) out += String.fromCharCode(w.errBytes[i]);
+  return out;
+}
+
 function releaseWorkers(w: Workspace): void {
   if (w.ctrl !== undefined && w.numWorkers > 0) {
-    // Signale aux workers de quitter proprement leur boucle Atomics.wait pour libérer leurs références SAB.
+    // Signale aux workers de quitter proprement leur boucle Atomics.wait puis force la terminaison pour libérer les SAB.
     Atomics.store(w.ctrl, 0, -1);
     Atomics.notify(w.ctrl, 0);
+  }
+  for (const worker of w.workers) {
+    void worker.terminate();
+  }
+  w.workers.length = 0;
+}
+
+/** Libère explicitement le pool de workers NTT et les SharedArrayBuffer associés (sans charger worker_threads si inactif). */
+export function disposeNttPool(): void {
+  if (ws === undefined) return;
+  const current = ws;
+  ws = undefined;
+  releaseWorkers(current);
+}
+
+/** Utilitaire de test interne : éprouve la remontée d'exception d'un worker ou le délai watchdog sans interblocage. */
+export function _testNttWorkerFailure(mode: 'exception' | 'timeout', timeoutMs = 100): void {
+  const prevTimeout = workerWaitTimeoutMs;
+  workerWaitTimeoutMs = timeoutMs;
+  try {
+    const w = ensureWorkspace(PARALLEL_MIN_N, PARALLEL_MIN_N, false);
+    if (w.numWorkers === 0 || w.ctrl === undefined) return;
+    if (mode === 'exception') {
+      // Déclenche une opération inconnue côté workers (pi=0) pour éprouver le canal d'erreur SAB + nettoyage du pool.
+      const ctrl = w.ctrl;
+      ctrl[1] = 0;
+      ctrl[2] = 999;
+      ctrl[3] = 0;
+      ctrl[4] = 0;
+      ctrl[5] = 0;
+      ctrl[6] = 0;
+      ctrl[7] = 0;
+      ctrl[8] = w.numWorkers + 1;
+      w.gen++;
+      Atomics.store(ctrl, 0, w.gen);
+      Atomics.notify(ctrl, 0);
+      waitWorkers(w);
+    } else {
+      // Simule la disparition silencieuse d'un worker (crash natif / terminate) avant la barrière.
+      const ctrl = w.ctrl;
+      ctrl[1] = 0;
+      // N'incrémente pas gen : les workers dorment, simulant un blocage / crash silencieux de barrière.
+      waitWorkers(w);
+    }
+  } finally {
+    workerWaitTimeoutMs = prevTimeout;
   }
 }
 
@@ -1046,7 +1124,9 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
     rem1: new Uint32Array(rem1Sab),
     rem2: new Uint32Array(rem2Sab),
     ctrl: undefined,
+    errBytes: undefined,
     carryOut: undefined,
+    workers: [],
     numWorkers: 0,
     gen: 0,
     rem1Borrowed: false,
@@ -1056,9 +1136,10 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
     // Chargement paresseux de node:worker_threads uniquement au-delà de PARALLEL_MIN_N (PERF-TS-9/11 intacts).
     const wt = process.getBuiltinModule('node:worker_threads') as typeof import('node:worker_threads');
     const { sab: twSab } = getSmallTwiddles();
-    const ctrlSab = new SharedArrayBuffer(64);
+    const ctrlSab = new SharedArrayBuffer(CTRL_SAB_BYTES);
     const carrySab = new SharedArrayBuffer((wantWorkers + 1) * 3 * 4);
-    next.ctrl = new Int32Array(ctrlSab);
+    next.ctrl = new Int32Array(ctrlSab, 0, 16);
+    next.errBytes = new Uint8Array(ctrlSab, 64);
     next.carryOut = new Int32Array(carrySab);
     next.numWorkers = wantWorkers;
     for (let tid = 1; tid <= wantWorkers; tid++) {
@@ -1066,15 +1147,26 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
         eval: true,
         workerData: { tid, ctrlSab, carrySab, twSab, bufASab, bufBSab, rem1Sab, rem2Sab },
       });
-      // Mémorise toute erreur asynchrone et réveille le thread principal sans relancer dans le listener (évite uncaughtException).
+      // Mémorise toute erreur ou sortie inattendue si la boucle d'événements reprend entre deux appels dispatch.
       worker.on('error', (err) => {
         if (next.workerError === undefined) next.workerError = err;
         Atomics.store(next.ctrl!, 9, 1);
         Atomics.add(next.ctrl!, 1, wantWorkers);
         Atomics.notify(next.ctrl!, 1);
       });
+      worker.on('exit', (code) => {
+        if (Atomics.load(next.ctrl!, 0) >= 0) {
+          if (next.workerError === undefined) {
+            next.workerError = new Error(`worker NTT interrompu inopinément (code ${code})`);
+          }
+          Atomics.store(next.ctrl!, 9, 1);
+          Atomics.add(next.ctrl!, 1, wantWorkers);
+          Atomics.notify(next.ctrl!, 1);
+        }
+      });
       // unref() : dès que le thread principal termine, le processus sort sans délai ni terminate().
       worker.unref();
+      next.workers.push(worker);
     }
   }
   ws = next;
@@ -1083,6 +1175,34 @@ function ensureWorkspace(maxN: number, maxOut: number, needBufB: boolean): Works
 
 function sliceRange(total: number, t: number, nThreads: number): [number, number] {
   return [Math.floor((total * t) / nThreads), Math.floor((total * (t + 1)) / nThreads)];
+}
+
+function waitWorkers(w: Workspace): void {
+  const ctrl = w.ctrl!;
+  const deadline = Date.now() + workerWaitTimeoutMs;
+  while (true) {
+    if (Atomics.load(ctrl, 9) !== 0) break;
+    const done = Atomics.load(ctrl, 1);
+    if (done >= w.numWorkers) break;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      releaseWorkers(w);
+      if (ws === w) ws = undefined;
+      throw new Error(`délai d'attente dépassé sur le pool de workers NTT (${workerWaitTimeoutMs} ms)`);
+    }
+    Atomics.wait(ctrl, 1, done, Math.min(remaining, WORKER_WAIT_SLICE_MS));
+  }
+  if (Atomics.load(ctrl, 9) !== 0) {
+    const sabMsg = readWorkerErrorMessage(w);
+    const cause = w.workerError ?? (sabMsg !== undefined ? new Error(sabMsg) : undefined);
+    // Invalide le pool dégradé avant de lever : tout appel ultérieur recréera un pool sain au lieu de bloquer sur done >= numWorkers.
+    releaseWorkers(w);
+    if (ws === w) ws = undefined;
+    throw new Error(
+      sabMsg !== undefined ? `erreur fatale dans un worker NTT : ${sabMsg}` : 'erreur fatale dans un worker NTT',
+      cause !== undefined ? { cause } : undefined,
+    );
+  }
 }
 
 // Exécute un travail synchrone sur le thread principal (tid=0) + workers (tid=1..nThreads-1).
@@ -1100,6 +1220,9 @@ function dispatch(
   const activeThreads = parallel ? Math.min(nThreads, w.numWorkers + 1) : 1;
   if (parallel) {
     const ctrl = w.ctrl!;
+    if (Atomics.load(ctrl, 9) !== 0) {
+      waitWorkers(w);
+    }
     ctrl[1] = 0;
     ctrl[2] = op;
     ctrl[3] = targetBuf;
@@ -1169,18 +1292,7 @@ function dispatch(
   }
 
   if (parallel) {
-    const ctrl = w.ctrl!;
-    while (true) {
-      const done = Atomics.load(ctrl, 1);
-      if (done >= w.numWorkers) break;
-      Atomics.wait(ctrl, 1, done);
-    }
-    if (Atomics.load(ctrl, 9) !== 0) {
-      // Invalide le pool dégradé avant de lever : tout appel ultérieur recréera un pool sain au lieu de bloquer sur done >= numWorkers.
-      releaseWorkers(w);
-      if (ws === w) ws = undefined;
-      throw new Error('erreur fatale dans un worker NTT', w.workerError !== undefined ? { cause: w.workerError } : undefined);
-    }
+    waitWorkers(w);
   }
 }
 

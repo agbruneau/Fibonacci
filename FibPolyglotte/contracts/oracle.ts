@@ -8,6 +8,8 @@ const file = fileURLToPath(new URL('./oracle.fibc', import.meta.url));
 export const FIBC_MAGIC = 'FIBC';
 export const FIBC_VERSION = 1;
 export const FIBC_HEADER_SIZE = 24;
+/** Borne maximale canonique de bitlen (2^61 bits, ARC-03) : évite tout débordement uint64 sur 24 + 8*L. */
+export const FIBC_MAX_BITLEN = 1n << 61n;
 
 export type FibcFrame = {
   readonly n: bigint;
@@ -55,6 +57,9 @@ export function encodeFibc(n: number | bigint, value: bigint): Buffer {
   if ((bitlen === 0n) !== (nBig === 0n)) {
     throw new Error(`invariant bitlen==0 ssi n==0 violé (n=${nBig}, bitlen=${bitlen})`);
   }
+  if (bitlen > FIBC_MAX_BITLEN) {
+    throw new RangeError(`bitlen FIBC hors limite (> 2^61) : ${bitlen}`);
+  }
   const count = Number(limbsCount(bitlen));
   const out = Buffer.allocUnsafe(FIBC_HEADER_SIZE + count * 8);
   out.write(FIBC_MAGIC, 0, 4, 'ascii');
@@ -88,13 +93,18 @@ export function decodeFibcFrame(buf: Buffer, offset = 0): { frame: FibcFrame; ne
   if ((bitlen === 0n) !== (n === 0n)) {
     throw new Error(`invariant bitlen==0 ssi n==0 violé (n=${n}, bitlen=${bitlen})`);
   }
-  const countBig = limbsCount(bitlen);
-  const count = Number(countBig);
-  const payloadBytes = count * 8;
-  const end = offset + FIBC_HEADER_SIZE + payloadBytes;
-  if (end > buf.length) {
-    throw new Error(`payload FIBC tronqué pour n=${n} (attendu ${payloadBytes} o, disponible ${buf.length - offset - FIBC_HEADER_SIZE} o)`);
+  if (bitlen > FIBC_MAX_BITLEN) {
+    throw new RangeError(`bitlen FIBC hors limite (> 2^61) : ${bitlen}`);
   }
+  const countBig = limbsCount(bitlen);
+  const payloadBytesBig = countBig * 8n;
+  const availBig = BigInt(buf.length - offset - FIBC_HEADER_SIZE);
+  if (payloadBytesBig > availBig) {
+    throw new Error(`payload FIBC tronqué pour n=${n} (attendu ${payloadBytesBig} o, disponible ${availBig} o)`);
+  }
+  const count = Number(countBig);
+  const payloadBytes = Number(payloadBytesBig);
+  const end = offset + FIBC_HEADER_SIZE + payloadBytes;
   const limbs: bigint[] = new Array(count);
   for (let i = 0; i < count; i++) {
     limbs[i] = buf.readBigUInt64LE(offset + FIBC_HEADER_SIZE + i * 8);

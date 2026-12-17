@@ -44,9 +44,24 @@ Les quatre implémentations passent `npm run check` sous Windows 11, avec Go 1.2
 
 ## Résultats
 
-Temps total du processus, en millisecondes, médianes de 15 exécutions (`npm run bench -- --runs 15`), avant toute optimisation → ADR-0004 → ADR-0005 (2026-12-09, Windows 11) :
+Médianes sur 5 exécutions (`npm run bench -- --runs 5`, **total processus / calcul `--time`**, format binaire `"FIBC"` v1 + `--exp` `O(1)` post-[`ADR-0006`](docs/adr/0006-elimination-base-10-et-listes-binaires.md), Windows 11, `Intel(R) Core(TM) Ultra 9 275HX`, base `e38abf7`, `2026-12-17`) :
 
-| Scénario | Go | Rust | TypeScript | Python |
+| Scénario | Go (total / calcul) | Rust (total / calcul) | TypeScript (total / calcul) | Python (total / calcul) |
+|---|---:|---:|---:|---:|
+| petit (`10`) | 7,3 / 0,0 ms | 6,0 / 0,0 ms | 41,2 / 0,1 ms | 24,8 / 0,0 ms |
+| terme `100000` (`fast`) | 7,6 / 0,0 ms | 6,4 / 0,3 ms | 43,4 / 0,3 ms | 24,7 / 0,4 ms |
+| terme `1000000` (`fast`) | 11,5 / 3,1 ms | 12,2 / 5,7 ms | 46,9 / 3,6 ms | 43,3 / 19,3 ms |
+| terme `999999` (`fast`, impair) | 14,8 / 6,3 ms | 12,0 / 5,6 ms | 49,5 / 4,2 ms | 41,0 / 16,9 ms |
+| `--algo matrix 100000` | 8,1 / 0,0 ms | 6,4 / 0,3 ms | 41,3 / 0,3 ms | 25,0 / 0,5 ms |
+| `--algo iterative 100000` | 38,3 / 30,6 ms | 35,2 / 28,8 ms | 99,1 / 55,2 ms | 78,0 / 55,7 ms |
+| `--algo all 100000` | 35,3 / 26,8 ms | 35,2 / 28,6 ms | 95,2 / 51,3 ms | 83,7 / 60,5 ms |
+| `--list 10000` (`bin`) | 19,6 / 8,8 ms | 10,7 / 2,2 ms | 56,3 / 13,2 ms | 34,9 / 9,0 ms |
+| `--list 10000 --exp` | 12,3 / 3,7 ms | 9,2 / 2,9 ms | 77,6 / 36,0 ms | 40,7 / 17,7 ms |
+| `--list 10000 --format none` | 8,0 / 0,5 ms | 6,3 / 0,2 ms | 48,1 / 7,6 ms | 25,5 / 1,2 ms |
+
+*Relevé historique décimal (`ADR-0004` → `ADR-0005`, pré-`ADR-0006`, 2026-12-09, Windows 11)* — conservé à titre d'archive avant la suppression de la base 10 (`npm run bench -- --runs 15`, temps total du processus en ms) :
+
+| Scénario *(historique décimal)* | Go | Rust | TypeScript | Python |
 |---|---|---|---|---|
 | petit (`10`) | 6,1 → 7,2 → **7,7** | 5,8 → 5,5 → **6,1** | 63,8 → 38,1 → **39,7** | 29,3 → 18,7 → **22,1** |
 | terme `100000` (`fast`) | 6,7 → 7,3 → **8,2** | 7,0 → 5,9 → **6,2** | 69,2 → 39,6 → **40,9** | 33,9 → 21,3 → **24,9** |
@@ -57,15 +72,15 @@ Temps total du processus, en millisecondes, médianes de 15 exécutions (`npm ru
 | `--algo all 100000` | 73,5 → 23,8 → **40,6** | 45,4 → 32,5 → **38,2** | 110,1 → 83,1 → **97,7** | 95,3 → 77,0 → **86,9** |
 | `--list 10000` | 78,6 → 23,2 → **21,5** | 107,2 → 25,2 → **23,5** | 206,3 → 71,8 → **67,4** | 229,2 → 65,3 → **70,4** |
 
-Parité binaire `"FIBC"` v1 et temps wall-to-wall mesurés après [`ADR-0006`](docs/adr/0006-elimination-base-10-et-listes-binaires.md) (suite consolidée `tests/`, Windows 11, Core Ultra 9 275HX 24 threads, `0 CU`) :
+Parité binaire `"FIBC"` v1 + `--exp` `O(1)` (`P = 7`) mesurée par `npm run echelle` après [`ADR-0006`](docs/adr/0006-elimination-base-10-et-listes-binaires.md) (durée calcul `--time` / total processus, Windows 11, `Intel(R) Core(TM) Ultra 9 275HX` 24 threads, base `e38abf7`, `2026-12-17`, `0 CU`) :
 
-| Échelle | Indice `N` | `bitlen` | `SHA-256[:12]` (`"FIBC"` v1) | `--exp` (`P = 7`) | Go | Rust | TypeScript | Python (`int` natif) |
+| Échelle | Indice `N` | `bitlen` | `SHA-256[:12]` (`"FIBC"` v1) | `--exp` (`P = 7`) | Go (calc / total) | Rust (calc / total) | TypeScript (calc / total) | Python (`int` natif) |
 |---|---:|---:|---|---|---:|---:|---:|---:|
-| **`1M`** | `1 000 000` | `694 241` | `465629b3b1ae` | `1.953282e+208987` | 10,5 ms | 11,0 ms | 43,5 ms | 40,8 ms |
-| **`10M`** | `10 000 000` | `6 942 418` | `eecaad085086` | `1.129834e+2089876` | 37,5 ms | 41,4 ms | 610,4 ms | 732,8 ms |
-| **`100M`** | `100 000 000` | `69 424 191` | `db66424f296e` | `4.737103e+20898763` | 266,6 ms | 293,0 ms | 1,79 s | *(Karatsuba `O(N^{1,585})`)* |
-| **`1B`** | `1 000 000 000` | `694 241 913` | `c084099bdc04` | `7.952318e+208987639` | 2,23 s | 1,94 s | *(~10 s V8)* | *(Karatsuba)* |
-| **`10B`** | `10 000 000 000` | `6 942 419 136` | `725499faec5b` | `1.413521e+2089876402` | 21,93 s | 19,23 s | *(hors palier)* | *(Karatsuba)* |
+| **`1M`** | `1 000 000` | `694 241` | `465629b3b1ae` | `1.953282e+208987` | 6,7 / 21,8 ms | 4,7 / 12,9 ms | 3,9 / 47,4 ms | 21,5 / 46,3 ms |
+| **`10M`** | `10 000 000` | `6 942 418` | `eecaad085086` | `1.129834e+2089876` | 23,3 / 56,5 ms | 37,4 / 68,0 ms | 572,6 / 646,1 ms | 805,0 / 859,2 ms |
+| **`100M`** | `100 000 000` | `69 424 191` | `db66424f296e` | `4.737103e+20898763` | 228,6 / 473,6 ms | 248,6 / 486,6 ms | 1,73 / 2,03 s | *(hors palier `<= 10M`)* |
+| **`1B`** | `1 000 000 000` | `694 241 913` | `c084099bdc04` | `7.952318e+208987639` | 1,73 / 4,03 s | 1,57 / 3,84 s | 10,17 / 12,45 s | *(hors palier `<= 10M`)* |
+| **`10B`** | `10 000 000 000` | `6 942 419 136` | `725499faec5b` | `1.413521e+2089876402` | 16,86 / 38,59 s | 15,03 / 36,05 s | *(hors palier `<= 1B`)* | *(hors palier `<= 10M`)* |
 
 *Relevé historique décimal (`ADR-0005`, pré-`ADR-0006`, 2026-12-09)* — conservé à titre d'archive avant la suppression de la base 10 et de `libmpdec` en Python (`npm run echelle`, **20/20 PASS**, parité SHA-256 décimale **4/4**, durée `--time` / total processus) :
 
@@ -87,16 +102,16 @@ Parité binaire `"FIBC"` v1 et temps wall-to-wall mesurés après [`ADR-0006`](d
 **Qualité.**
 
 - L'audit, en 8 dimensions (les quatre langages, contrat, cohérence, test différentiel, documentation), a rendu 233 constats, dont 36 réfutés par un vérificateur sceptique. Il n'a trouvé aucune erreur de calcul et un seul écart au contrat : Python laissait `PYTHONIOENCODING` changer l'encodage de sa sortie. L'écart est corrigé et gardé par PERF-PY-20 : CLI-V03 ne peut pas le voir, car `python -I` ignore la variable. Un test différentiel de 121 vecteurs hors catalogue n'a trouvé aucun écart entre les quatre implémentations. Le 2026-10-12, une boucle différentielle d'environ 170 000 entrées en a trouvé un : avec stderr fermé, Python sortait en code 1, stdout vide. Il est corrigé et gardé par CLI-V04 et PERF-PY-23. Elle a aussi relevé des comportements que le contrat ne tranchait pas, comme un stdout qui refuse l'écriture : ils sont désormais hors contrat (PRD § 4, [agbruneau/Fib#18](https://github.com/agbruneau/Fib/issues/18)).
-- Chaque langage passe les **132 cas CLI** du contrat (`CLI-T15` à `10 000 000` inclus, `CLI-I12`/`I13` sur la borne `10 000 000 000`, `CLI-V04` sauté sous Windows, formats `"FIBC"` v1 / `--exp` / `--precision` / `--format none`, listes `N` / `A..B` / `n1,n2,...` jusqu'à `MAX_LIST = 100 000`), **ORA-01 à ORA-06** sur `contracts/oracle.fibc` et les **15 tests** du groupe harnais (`HAR-1` à `HAR-11`, `HAR-7` en un test par commande de lancement, plus la sonde du fd 2 de `CLI-V04`) — soit **549 tests de contrat au total** (`132 × 4 + 6 + 15`), complétés par BIB-01 à BIB-14 sur chaque bibliothèque (BIB-14 sans objet en Rust) et **77 gardes `PERF-*` uniques** propres aux quatre implémentations (**21** en Go, **22** en Rust, **20** en TypeScript, **14** en Python, suite à l'élimination de la pile base 10 en [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). Ces gardes verrouillent aussi les exigences que le contrat ne sait pas provoquer : la discordance (F3), l'algorithme réellement exécuté (F2, F6), l'aiguillage de chaque nom vers sa propre fonction et la fenêtre de mesure réelle de `--time`.
+- Chaque langage passe les **134 cas CLI** du contrat (`CLI-T15` à `10 000 000` inclus, `CLI-I12`/`I13` sur la borne `10 000 000 000`, `CLI-V04` sauté sous Windows, formats `"FIBC"` v1 / `--exp` / `--precision` / `--format none`, listes `N` / `A..B` / `n1,n2,...` jusqu'à `MAX_LIST = 100 000`, dont `CLI-E22`/`E23` sur `--list --format none`), **ORA-01 à ORA-06** sur `contracts/oracle.fibc` et les **15 tests** du groupe harnais (`HAR-1` à `HAR-11`, `HAR-7` en un test par commande de lancement, plus la sonde du fd 2 de `CLI-V04`) — soit **557 tests de contrat au total** (`134 × 4 + 6 + 15`), complétés par **60 tests `BIB-*`** (`14` en Go `BIB-01..14`, `13` en Rust `BIB-01..13`, `15` en TypeScript `BIB-00..14`, `18` en Python `BIB-01..18`) et **81 gardes `PERF-*` uniques** propres aux quatre implémentations (**21** en Go, **23** en Rust, **22** en TypeScript, **15** en Python, suite à l'élimination de la pile base 10 en [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md) et au durcissement post-audit). Ces gardes verrouillent aussi les exigences que le contrat ne sait pas provoquer : la discordance (F3), l'algorithme réellement exécuté (F2, F6), l'aiguillage de chaque nom vers sa propre fonction, la fenêtre de mesure réelle de `--time`, les invariants `"FIBC"` v1 (`bitlen <= 2^61`, `(n==0)==(bitlen==0)`, anti-OOM), la propagation des erreurs I/O `stdout` en Rust et la résilience du pool `worker_threads` NTT en TypeScript.
 - Une revue `/code-review` a suivi chaque chantier du tableau d'état depuis le 2026-10-11, sauf l'étape 11; les tickets #2 à #5 du 2026-10-10 ont été fermés sans elle. Ces revues ont trouvé, entre autres, une violation du PRD § 7 en Rust (lignes vides de l'oracle) et un `matrix` TypeScript qui refaisait l'ancien `fast`. Les constats sont corrigés.
 
 **Coût.**
 
 | Lignes de code (sources de production ; `src/*.rs` en Rust) | Go | Rust | TypeScript | Python |
 |---|---|---|---|---|
-| avant → ADR-0004 → ADR-0005 → **ADR-0006** | 255 → 394 → 2 119 → **3 181** | 205 → 569 → 2 912 → **3 455** | 151 → 270 → 2 045 → **2 973** | 158 → 270 → 385 → **671** |
+| avant → ADR-0004 → ADR-0005 → **ADR-0006 (durci)** | 255 → 394 → 2 119 → **3 243** | 205 → 569 → 2 912 → **3 666** | 151 → 270 → 2 045 → **3 226** | 158 → 270 → 385 → **731** |
 
-- En Rust, le total `src/*.rs` (`3 455` lignes) inclut les tests unitaires `#[cfg(test)]` intégrés dans les fichiers sources. Les moteurs NTT binaires multi-cœurs en Go (`2×64 bits`), Rust (`2×64 bits`) et TypeScript (`3×32 bits` base `2^26`), ainsi que l'encodage `"FIBC"` v1 et le formateur exponentiel `O(1)` (`--exp`) sans `float64`, sont écrits en bibliothèque standard pure ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md), [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). Python fonctionne à **100 % sur `int` natif** (zéro `libmpdec` / `decimal`). La cible initiale d'environ 200 lignes (PRD, A3) a été remplacée par les ADR-0004 à ADR-0006.
+- En Rust, le total `src/*.rs` (`3 666` lignes) inclut les tests unitaires `#[cfg(test)]` intégrés dans les fichiers sources. Les moteurs NTT binaires multi-cœurs en Go (`2×64 bits`), Rust (`2×64 bits`) et TypeScript (`3×32 bits` base `2^26`), ainsi que l'encodage `"FIBC"` v1 et le formateur exponentiel `O(1)` (`--exp`) sans `float64`, sont écrits en bibliothèque standard pure ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md), [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)). Python fonctionne à **100 % sur `int` natif** (zéro `libmpdec` / `decimal`). La cible initiale d'environ 200 lignes (PRD, A3) a été remplacée par les ADR-0004 à ADR-0006.
 - `iterative` reste en O(n²) opérations sur les mots : à 1 000 000, il prend environ 1,6 s en Go et 5 s en Python, ce que F8 accepte.
 
 Le détail des décisions et des mesures est dans l'[ADR-0004](docs/adr/0004-performance-du-calcul.md), l'[ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) et l'[ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md).
@@ -161,7 +176,7 @@ Go, Rust et TypeScript se lancent compilés : la compilation ne se paie qu'une f
 ## Vérifier
 
 ```bash
-npm install
+npm ci
 ```
 
 ```bash
@@ -177,25 +192,27 @@ npm run check
 ```
 
 ```bash
+npm run audit:deps
 npm run bench -- --runs 15
 npm run bench -- py --contre main
 npm run differentiel
 npm run echelle
 ```
 
-- `check:<id>` vérifie un langage (`go`, `rust`, `ts` ou `py`) : analyse statique (aucune en Python), tests du langage, puis contrat.
-- `contract` compile Go, Rust et TypeScript, puis joue le contrat (**549 tests** : `132` cas CLI × 4 langages + `6` ORA + `15` HAR) sur les implémentations présentes.
+- `check:<id>` vérifie un langage (`go`, `rust`, `ts` ou `py`) : analyse statique (`go vet` + `-race -shuffle=on`, `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings`, `tsc --noEmit`), tests du langage, puis contrat.
+- `contract` compile Go, Rust et TypeScript, puis joue le contrat (**557 tests** : `134` cas CLI × 4 langages + `6` ORA + `15` HAR) sur les implémentations présentes.
 - `check` vérifie les quatre langages.
-- `bench` compile, puis mesure le temps total et le temps de calcul de chaque langage sur dix scénarios, dont un terme à 1 000 000, un terme impair (999 999, la branche impaire du dernier bit de `fast`) et `liste 10000` en `bin`, `exp` et `none`. Il prend aussi des identifiants de langage; sans `--runs`, il fait 11 exécutions.
+- `audit:deps` exécute `govulncheck -C go ./...`, `npm audit --omit=dev` et `cargo audit --file rust/Cargo.lock` (échoue explicitement si `cargo-audit` manque sur l'hôte).
+- `bench` compile, puis mesure le temps total et le temps de calcul de chaque langage sur dix scénarios (avec provenance CPU et SHA Git dans l'en-tête), dont un terme à 1 000 000, un terme impair (999 999, la branche impaire du dernier bit de `fast`) et `liste 10000` en `bin`, `exp` et `none`. Il prend aussi des identifiants de langage; sans `--runs`, il fait 11 exécutions.
 - `differentiel` lance la boucle différentielle, un outil de recherche hors de `check` et de `contract` (ADR-0001) : elle joue les quatre CLI sur les mêmes entrées et rend les écarts, sans attendu ni référence, en code 1 s'il y en a.
-- `echelle` lance la certification à l'échelle en flux continu binaire `"FIBC"` v1 à mémoire constante `O(1)` ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) / [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)), séparée de `check`, de `contract` et de `differentiel` : elle certifie en série `1M`, `10M`, `100M`, `1B` et `10B` (`X-1`, `X-3`, en-tête 24 o, normalisation du limbe de tête, `bitlen`, `low64`, divisibilité par `F(2000)`, résidus `mod 1 000 000 007` et `mod 998 244 353`, parité SHA-256 bit-à-bit et sortie `--exp`). Accepte des filtres optionnels : `npm run echelle -- go rust 1000000 10000000`.
+- `echelle` lance la certification à l'échelle en flux continu binaire `"FIBC"` v1 à mémoire constante `O(1)` ([ADR-0005](docs/adr/0005-echelle-10-milliards-et-ntt-decimal.md) / [ADR-0006](docs/adr/0006-elimination-base-10-et-listes-binaires.md)), séparée de `check`, de `contract` et de `differentiel` : par défaut elle certifie chaque langage jusqu'à son palier post-`ADR-0006` (`go`/`rust` jusqu'à `10B`, `ts` jusqu'à `1B`, `py` jusqu'à `10M` ; `--all` force hors palier) en vérifiant `X-1`, `X-3`, l'en-tête 24 o (`bitlen <= 2^61`), la normalisation du limbe de tête, `bitlen`, `low64`, la divisibilité par `F(2000)`, les résidus `mod 1 000 000 007` et `mod 998 244 353`, la parité SHA-256 bit-à-bit et la sortie `--exp` sur toutes les cibles (`1M..10B`). Accepte des filtres optionnels : `npm run echelle -- go rust 1000000 10000000`.
 - `bench -- <id> --contre REF` mesure un travail de démarrage par un A/B apparié : la révision REF, extraite sous `.build/revisions/` (à vider par `npm run bench -- --nettoyer`, jamais par `Remove-Item -Recurse` : chaque révision porte un lien vers `node_modules`), contre l'arbre de travail, lancées en alternance, avec la médiane des différences par paire (ADR-0004). Sans `--runs`, l'A/B fait 100 paires ; un `--runs` impair est arrondi au pair supérieur, pour que chaque côté parte le premier aussi souvent.
 
 ## Prérequis
 
-- Go 1.26 ou plus
+- Go 1.26 ou plus (directive `go 1.26` dans `go/go.mod`, alignée sur `FibGPU/`, `FibCPUGPU/` et `tests/`)
 - Rust stable, édition 2024
-- Node 24.2 ou plus, ou 22.18 et plus dans la ligne 22, avec npm : la CLI TypeScript lance son point d'entrée par `import.meta.main`
+- Node 24.2 ou plus, ou 22.18 et plus dans la ligne 22, avec npm (`npm ci` recommandé pour respecter `package-lock.json`) : la CLI TypeScript lance son point d'entrée par `import.meta.main` et les contrats utilisent `typescript ^7.0.2` / `@types/node ^24.19.2` pour l'exécution directe `.ts` sans bundler (écart assumé vis-à-vis de TypeScript `5.8` dans `cockpit/web`, qui dépend de Vite/React)
 - Python 3.12 ou plus
 
 Sous Windows, la toolchain Rust MSVC exige le composant C++ de Visual Studio Build Tools. Sans lui, utilisez la toolchain GNU pour ce dossier seulement, depuis le dossier `FibPolyglotte/` :
@@ -206,7 +223,7 @@ rustup override set stable-x86_64-pc-windows-gnu
 
 rustup range cette override sous le chemin absolu du dossier : elle couvre ses sous-dossiers, donc les worktrees, mais se refait après un déplacement du dépôt ou dans un nouveau clone. L'ancienne apparaît alors en « not a directory » dans `rustup override list`, et `rustup override unset --nonexistent` la retire.
 
-Le fichier `.gitattributes` force les fins de ligne LF, dont le contrat a besoin.
+Le fichier `.gitattributes` force les fins de ligne LF pour le texte et déclare explicitement `*.fibc binary` pour les trames binaires.
 
 ## Organisation
 

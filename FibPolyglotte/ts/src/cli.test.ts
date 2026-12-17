@@ -398,13 +398,18 @@ test('PERF-TS-18 : USAGE exact, bornes, précédence --exp/--format, --precision
   assert.equal(run(['--exp', '--format=none', '10'], hNone.io), 0);
   assert.deepEqual(hNone.stdout, []);
 
-  // Liste arbitraire en --exp.
+  // Liste arbitraire en --exp + borne exacte MAX_LIST + 1 (acceptée en --format none) et MAX_LIST + 2 (rejetée en code 2).
   const hArbExp = harness();
   assert.equal(run(['--list', '--exp', '--precision', '4', '0,10,100'], hArbExp.io), 0);
   assert.equal(
     stdoutText(hArbExp.stdout),
     `0\n${formatExpBigInt(oracle(10), 4)}\n${formatExpBigInt(oracle(100), 4)}\n`,
   );
+  const hMaxArb = harness({ fib: () => 0n });
+  const maxArbSpec = `${'0,'.repeat(MAX_LIST)}0`;
+  assert.equal(run(['--list', '--format', 'none', maxArbSpec], hMaxArb.io), 0);
+  assert.deepEqual(hMaxArb.stdout, []);
+  assert.deepEqual(hMaxArb.stderr, []);
 
   // Toutes les erreurs d'usage : code 2, stdout vide, 1 ligne ASCII 0x20..0x7E sur stderr.
   const BAD_CASES: string[][] = [
@@ -422,6 +427,7 @@ test('PERF-TS-18 : USAGE exact, bornes, précédence --exp/--format, --precision
     ['--list', '1,'],
     ['--list', ',1'],
     ['--list', '10000000001,1'],
+    ['--list', `${'0,'.repeat(MAX_LIST + 1)}0`],
     ['--list', '10000000000..10000000001'],
     ['--list', '--algo', 'fast', '10'],
     ['--format'],

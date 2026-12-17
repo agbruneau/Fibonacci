@@ -4,7 +4,7 @@ use fib::{Algo, BinaryTerm, fib_term, format_exp_into, stream_fib_range, write_f
 use std::{
     env,
     hint::black_box,
-    io::{BufWriter, Write},
+    io::{self, BufWriter, Write},
     process::ExitCode,
     time::Instant,
 };
@@ -28,12 +28,16 @@ const ONLY_MATRIX: [Algo; 1] = [Algo::Matrix];
 /// Tampon de stdout de 64 Kio : réutilise la même mémoire pour les listes streaming et les grands termes `"FIBC"`.
 const STDOUT_BUFFER: usize = 1 << 16;
 
-/// Code de sortie (2 : erreur d'usage, 3 : discordance) et message, sans le préfixe `fib: `.
+/// Code de sortie (1 : erreur I/O stdout, 2 : erreur d'usage, 3 : discordance) et message, sans le préfixe `fib: `.
 #[derive(Debug)]
 struct CliError(u8, String);
 
 fn usage_error(msg: impl Into<String>) -> CliError {
     CliError(2, msg.into())
+}
+
+fn io_write_error(err: io::Error) -> CliError {
+    CliError(1, format!("erreur ecriture : \"{}\"", err.to_string().escape_default()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,22 +216,29 @@ fn timed<T>(measure: bool, name: &str, calc: impl FnOnce() -> T) -> (T, String) 
     (result, format!("{name} {ms:.3} ms\n"))
 }
 
-/// Écrit un terme unique sur `out` selon `format`, en ignorant les erreurs I/O (stdout fermé hors contrat).
-fn write_single<W: Write>(out: &mut BufWriter<W>, n: u64, term: &BinaryTerm, format: Format, precision: u8) {
+/// Écrit un terme unique sur `out` selon `format` et propage toute erreur I/O (`BrokenPipe`, `ENOSPC`, `EIO`).
+fn write_single<W: Write>(
+    out: &mut BufWriter<W>,
+    n: u64,
+    term: &BinaryTerm,
+    format: Format,
+    precision: u8,
+) -> io::Result<()> {
     match format {
         Format::Bin => {
-            let _ = term.write_fibc(n, out);
-            let _ = out.flush();
+            term.write_fibc(n, out)?;
+            out.flush()
         }
         Format::Exp => {
             let mut line = String::with_capacity(precision as usize + 24);
             format_exp_into(term.limbs(), precision, &mut line);
             line.push('\n');
-            let _ = out.write_all(line.as_bytes());
-            let _ = out.flush();
+            out.write_all(line.as_bytes())?;
+            out.flush()
         }
         Format::None => {
             black_box(term.limbs().len());
+            Ok(())
         }
     }
 }
@@ -241,8 +252,8 @@ fn execute<W: Write>(
     // L'aide l'emporte sur tout le reste, y compris à la place d'une valeur d'option.
     if args.iter().any(|a| a == "--help" || a == "-h") {
         let mut out = BufWriter::with_capacity(STDOUT_BUFFER, stdout);
-        let _ = out.write_all(USAGE.as_bytes());
-        let _ = out.flush();
+        out.write_all(USAGE.as_bytes()).map_err(io_write_error)?;
+        out.flush().map_err(io_write_error)?;
         return Ok((None, String::new()));
     }
 
@@ -267,57 +278,71 @@ fn execute<W: Write>(
             }
             let val = first.expect("au moins un algorithme");
             // Diffusion strictement hors fenêtre `--time` pour un terme unique.
-            write_single(&mut out, n, &val, options.format, options.precision);
+            write_single(&mut out, n, &val, options.format, options.precision).map_err(io_write_error)?;
             Ok((Some(val), durations))
         }
         Target::Range(start, end) => {
             let mut exp_buf = String::with_capacity(options.precision as usize + 24);
-            let ((), dur) = timed(options.time, "iterative", || {
-                let _ = stream_fib_range::<std::convert::Infallible>(start, end, |k, limbs| {
+            let (res, dur) = timed(options.time, "iterative", || -> io::Result<()> {
+                stream_fib_range::<io::Error>(start, end, |k, limbs| {
                     match options.format {
-                        Format::Bin => {
-                            let _ = write_fibc_limbs(k, limbs, &mut out);
-                        }
+                        Format::Bin => write_fibc_limbs(k, limbs, &mut out)?,
                         Format::Exp => {
                             exp_buf.clear();
                             format_exp_into(limbs, options.precision, &mut exp_buf);
                             exp_buf.push('\n');
-                            let _ = out.write_all(exp_buf.as_bytes());
+                            out.write_all(exp_buf.as_bytes())?;
                         }
                         Format::None => {
                             black_box(limbs.len());
                         }
                     }
                     Ok(())
-                });
-                let _ = out.flush();
+                })?;
+                if options.format != Format::None {
+                    out.flush()?;
+                }
+                Ok(())
             });
+            res.map_err(io_write_error)?;
             Ok((None, dur))
         }
         Target::Arbitrary(indices) => {
             let mut exp_buf = String::with_capacity(options.precision as usize + 24);
-            let ((), dur) = timed(options.time, "fast", || {
+            let (res, dur) = timed(options.time, "fast", || -> io::Result<()> {
                 for k in indices {
                     let val = term(k, Algo::Fast);
                     match options.format {
-                        Format::Bin => {
-                            let _ = val.write_fibc(k, &mut out);
-                        }
+                        Format::Bin => val.write_fibc(k, &mut out)?,
                         Format::Exp => {
                             exp_buf.clear();
                             format_exp_into(val.limbs(), options.precision, &mut exp_buf);
                             exp_buf.push('\n');
-                            let _ = out.write_all(exp_buf.as_bytes());
+                            out.write_all(exp_buf.as_bytes())?;
                         }
                         Format::None => {
                             black_box(val.limbs().len());
                         }
                     }
                 }
-                let _ = out.flush();
+                if options.format != Format::None {
+                    out.flush()?;
+                }
+                Ok(())
             });
+            res.map_err(io_write_error)?;
             Ok((None, dur))
         }
+    }
+}
+
+/// Écrit sur `stderr` sans modifier le code de sortie si le descripteur 2 est fermé au lancement (contrat `CLI-V04`).
+fn write_stderr_best_effort(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if std::io::stderr().write_all(bytes).is_err() {
+        // Contrat CLI-V04 : fd 2 fermé (EBADF) au lancement ne doit ni paniquer ni changer le code de sortie.
     }
 }
 
@@ -326,13 +351,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     match execute(&args, fib_term, std::io::stdout().lock()) {
         Ok((keep, err)) => {
-            let _ = std::io::stderr().write_all(err.as_bytes());
+            write_stderr_best_effort(err.as_bytes());
             // Le processus se termine : éviter de libérer un grand `BinaryTerm` (ex. ~867 Mio à N = 10^10).
             std::mem::forget(keep);
             ExitCode::SUCCESS
         }
         Err(CliError(code, msg)) => {
-            let _ = writeln!(std::io::stderr(), "fib: {msg}");
+            write_stderr_best_effort(format!("fib: {msg}\n").as_bytes());
             ExitCode::from(code)
         }
     }
@@ -560,6 +585,12 @@ mod tests {
         assert_eq!(parse(&args(&["--list", "1,,2"])).unwrap_err().0, 2);
         assert_eq!(parse(&args(&["--list", ",1"])).unwrap_err().0, 2);
         assert_eq!(parse(&args(&["--list", "1,"])).unwrap_err().0, 2);
+        let max_arb = vec!["0"; MAX_LIST as usize + 1].join(",");
+        assert!(
+            matches!(parse(&args(&["--list", &max_arb])), Ok(Options { target: Target::Arbitrary(v), .. }) if v.len() == MAX_LIST as usize + 1)
+        );
+        let too_many_arb = vec!["0"; MAX_LIST as usize + 2].join(",");
+        assert_eq!(parse(&args(&["--list", &too_many_arb])).unwrap_err().0, 2);
         assert_eq!(parse(&args(&["--exp=1", "10"])).unwrap_err().0, 2);
         assert_eq!(parse(&args(&["--precision", "0", "10"])).unwrap_err().0, 2);
         assert_eq!(parse(&args(&["--precision", "35", "10"])).unwrap_err().0, 2);
@@ -598,5 +629,96 @@ mod tests {
         let calc_ms: f64 = err.split_whitespace().nth(1).and_then(|s| s.parse().ok()).expect("durée");
         assert!(wall_ms >= 15.0, "le flux lent devait dormir dans execute ({wall_ms} ms)");
         assert!(calc_ms < wall_ms / 2.0, "la durée {calc_ms} ms ne doit pas englober l'écriture ({wall_ms} ms)");
+    }
+
+    // PERF-RS-23 (AUDIT-FIBPOLY-002) : toute erreur I/O sur stdout (BrokenPipe, WriteZero, StorageFull)
+    // interrompt immédiatement le calcul/streaming et retourne un code non nul (1) avec message ASCII strict.
+    #[test]
+    fn perf_rs_23_erreur_ecriture_stdout_interrompt_immediatement_et_rend_code_1_ascii() {
+        struct FailAfter {
+            limit: usize,
+            written: usize,
+            calls: usize,
+            kind: io::ErrorKind,
+            msg: &'static str,
+        }
+        impl Write for FailAfter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.written >= self.limit {
+                    return Err(io::Error::new(self.kind, self.msg));
+                }
+                let take = (self.limit - self.written).min(buf.len());
+                self.written += take;
+                if take < buf.len() {
+                    return Err(io::Error::new(self.kind, self.msg));
+                }
+                Ok(take)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                if self.written >= self.limit {
+                    return Err(io::Error::new(self.kind, self.msg));
+                }
+                Ok(())
+            }
+        }
+
+        let is_ascii_printable = |s: &str| s.bytes().all(|b| (0x20..=0x7e).contains(&b));
+
+        // 1) Échec immédiat (ENOSPC / WriteZero / BrokenPipe) sur terme unique, aide et listes.
+        for (kind, msg) in [
+            (io::ErrorKind::BrokenPipe, "tube fermé"),
+            (io::ErrorKind::WriteZero, "disque plein (ENOSPC)"),
+            (io::ErrorKind::StorageFull, "espace épuisé"),
+        ] {
+            for argv in [&["10"][..], &["--exp", "10"], &["--help"], &["--list", "10"], &["--list", "0,10"]] {
+                let writer = FailAfter { limit: 0, written: 0, calls: 0, kind, msg };
+                let Err(CliError(code, err_msg)) = execute(&args(argv), fib_term, writer) else {
+                    panic!("{argv:?} ({kind:?}) devait échouer en code 1");
+                };
+                assert_eq!(code, 1, "{argv:?} ({kind:?})");
+                assert!(!err_msg.is_empty() && is_ascii_printable(&err_msg), "stderr non ASCII : {err_msg:?}");
+            }
+        }
+
+        // 2) BrokenPipe après 64 Kio sur `--list 50000` (bin et exp) : arrêt immédiat sans calculer les 50 000 termes.
+        for argv in [&["--list", "50000"][..], &["--list", "--exp", "50000"]] {
+            let mut writer = FailAfter {
+                limit: STDOUT_BUFFER,
+                written: 0,
+                calls: 0,
+                kind: io::ErrorKind::BrokenPipe,
+                msg: "broken pipe",
+            };
+            let Err(CliError(code, err_msg)) = execute(&args(argv), fib_term, &mut writer) else {
+                panic!("{argv:?} devait s'interrompre sur BrokenPipe");
+            };
+            assert_eq!(code, 1);
+            assert!(is_ascii_printable(&err_msg));
+            assert!(writer.written <= STDOUT_BUFFER);
+            // Au plus 3 appels write : 1er bloc 64 Kio accepté, 2e bloc en BrokenPipe (arrêt immédiat), et 1 flush final dans Drop de BufWriter.
+            assert!(
+                writer.calls <= 3,
+                "{argv:?} a continué à écrire ({} appels) au lieu de s'interrompre dès BrokenPipe",
+                writer.calls
+            );
+        }
+
+        // 3) Liste arbitraire (> 64 Kio) : arrêt dès le premier flush en échec (ne calcule pas les termes restants).
+        let calls = Cell::new(0usize);
+        let big_arb = vec!["1000"; 1000].join(",");
+        let writer = FailAfter { limit: 0, written: 0, calls: 0, kind: io::ErrorKind::BrokenPipe, msg: "broken pipe" };
+        let Err(CliError(code, _)) = execute(
+            &args(&["--list", &big_arb]),
+            |n, algo| {
+                calls.set(calls.get() + 1);
+                fib_term(n, algo)
+            },
+            writer,
+        ) else {
+            panic!("liste arbitraire devait s'interrompre sur BrokenPipe");
+        };
+        assert_eq!(code, 1);
+        assert!(calls.get() < 1000, "la boucle arbitraire a calculé {} termes au lieu de s'arrêter tôt", calls.get());
     }
 }
