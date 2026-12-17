@@ -76,13 +76,28 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
       page.getByText("0 CU — Mode local strict").first(),
     ).toBeVisible();
 
-    // Attendre la fin de la sonde locale 0 CU (jusqu'à 10 s)
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByText("poly:go")).toBeVisible();
-    await expect(page.getByText("poly:rust")).toBeVisible();
-    await expect(page.getByText("fibgpu:cpu-flint")).toBeVisible();
-    await expect(page.getByText("fibgpu:cuda-ntt")).toBeVisible();
-    await expect(page.getByText("fibcpugpu:cpu")).toBeVisible();
+    // Attendre la fin de la sonde locale 0 CU (jusqu'à 10 s) dans la matrice des cibles locales
+    const targetsMatrix = page.getByRole("region", {
+      name: "Matrice des cibles locales",
+    });
+    await expect(
+      targetsMatrix.getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(
+      targetsMatrix.getByText("poly:go", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      targetsMatrix.getByText("poly:rust", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      targetsMatrix.getByText("fibgpu:cpu-flint", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      targetsMatrix.getByText("fibgpu:cuda-ntt", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      targetsMatrix.getByText("fibcpugpu:cpu", { exact: true }),
+    ).toBeVisible();
 
     // Bascule thème high-contrast (libellé fixe "Haut contraste" + aria-pressed)
     const themeBtn = page.getByRole("button", { name: "Haut contraste" });
@@ -105,7 +120,11 @@ test.describe("Task 17: Suite E2E Smoke Playwright MVP (0 CU)", () => {
 
   test("studio_runs_local_1000_duel_with_sse_and_parity", async ({ page }) => {
     await page.goto(server.url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page
+        .getByRole("region", { name: "Matrice des cibles locales" })
+        .getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
 
     // Naviguer vers Vue 2 Studio
     await page.getByRole("button", { name: /Studio/i }).click();

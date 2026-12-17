@@ -194,7 +194,7 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
 
     // colab doctor
     await page.getByRole("button", { name: "Exécuter colab doctor" }).click();
-    await expect(page.getByText("ssh_key")).toBeVisible();
+    await expect(page.getByText("ssh_key", { exact: true })).toBeVisible();
 
     // Modale native <dialog open> tarifaire + budget_override_confirmed
     await page.getByRole("button", { name: "Lancer sur Colab" }).click();
@@ -231,7 +231,9 @@ test.describe("Task 32: Suite E2E V2 Colab Opt-in (Simulé, 0 vrai CU)", () => {
       page.getByText(/Arrêt partiel \(409\).*restantes :\s*s2/i),
     ).toBeVisible();
     await expect(
-      page.getByTestId("colab-sessions-list").getByText("s2"),
+      page
+        .getByTestId("colab-sessions-list")
+        .getByText("s2", { exact: true }),
     ).toBeVisible();
 
     await stopAllBtn.click();

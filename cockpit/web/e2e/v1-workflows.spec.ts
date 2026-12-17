@@ -26,7 +26,11 @@ test.describe("Task 27: Suite E2E V1 Workflows (0 CU)", () => {
     });
 
     await page.goto(server.url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({ timeout: 10_000 });
+    await expect(
+      page
+        .getByRole("region", { name: "Matrice des cibles locales" })
+        .getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({ timeout: 10_000 });
 
     // 1. Vue 3 Experts : FibCPU (StrassenThreshold sans -1)
     await page.getByRole("button", { name: /Experts/i }).click();
