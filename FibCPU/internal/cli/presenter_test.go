@@ -15,7 +15,7 @@ import (
 
 // PR#27 / P1-25:
 // These tests cover the thin CLI adapter methods in presenter.go. The
-// underlying DisplayProgress / DisplayResult / HandleCalculationError are
+// underlying DisplayProgress / WriteDisplayResult / HandleCalculationError are
 // tested elsewhere; these tests pin down that the adapter methods wire
 // their arguments through and that CLIResultPresenter satisfies the
 // three orchestration interfaces it is documented to implement.

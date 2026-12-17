@@ -317,13 +317,13 @@ internal/
 │   ├── fermat.go                # Fermat ring arithmetic Z/(2^k+1) + recursive negacyclic FFT
 │   ├── pool.go, pool_warming.go # Size-class pools, largeWordPools, PurgeLargeWordPools, monotone pre-warming
 │   ├── allocator.go, bump.go    # Allocators, AllocUnsafe, DiscardBumpAllocator, SA6002-clean *[]fermat bump pool
-│   ├── arith_decl.go            # go:linkname + //go:noescape declarations into math/big (!purego)
-│   ├── arith_purego.go          # pure-Go replacements, -tags purego (EVAL-21)
-│   └── arith.go                 # AddVV/SubVV/AddMulVVW wrappers (no build-tag split)
+│   ├── arith_amd64.go, .s       # native baseline x86-64 kernels (amd64 && !purego, 0 unsafe, 0 go:linkname)
+│   ├── arith_purego.go          # pure-Go math/bits fallback (!amd64 || purego, EVAL-21)
+│   └── arith.go                 # Word alias + AddVV/SubVV/AddMulVVW test-oracle wrappers
 ├── calibration/                 # Threshold benchmarking (warm-up + 3-trial median) + v5 profile
 ├── cli/                         # CLI output/presenter/spinner, O(1) --details, 256 KiB bufio
 │   └── completion/              # Shell completion generators (bash/zsh/fish/powershell)
-├── clock/                       # High-resolution interval timing (QueryPerformanceCounter on Windows)
+├── clock/                       # High-resolution interval timing (GetSystemTimePreciseAsFileTime on Windows, 0 unsafe)
 ├── config/                      # Flag parsing, env override, calibrated adaptive thresholds
 ├── apperrors/                   # Typed app errors + exit code handling
 ├── fibc/                        # Leaf: canonical "FIBC" v1 binary codec (24-byte header, 256 KiB 4x-unrolled, 0 unsafe)
@@ -424,11 +424,11 @@ internal/
   - `hash/maphash`-keyed domain-separated (`REV-14`) byte-bounded LRU transform cache (`PERF-04`, `ADR-0016 D5`)
   - Size-class object pools + 64-bit `largeWordPools` (20 quarter-octave classes) with `PurgeLargeWordPools` and mutex + monotone `warmedMaxN` barrier (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
   - Exact bump allocator (`EstimateBumpCapacity` supporting `k=16`, `AllocUnsafe`, `DiscardBumpAllocator`, SA6002-clean `*[]fermat` pool, `PERF-02`)
-  - Architecture-neutral arithmetic via `go:linkname` + `//go:noescape` to `math/big` internals (`arith_decl.go`, replaced by `arith_purego.go` under `-tags purego`)
+  - Zero-`unsafe`, zero-`go:linkname` vector arithmetic (`arith_amd64.go` + `arith_amd64.s` with `//go:noescape` on `amd64 && !purego`, portable `math/bits` `arith_purego.go` on `!amd64 || purego`)
 
 ## `internal/cli`
 - **Responsibility:** terminal UX for non-TUI mode (progress, table/result output, `O(1)` `--details`, deduplicated `-o` export over 256 KiB `bufio`, `PERF-12`).
-- **Key components:** `CLIResultPresenter` (also satisfies `orchestration.ErrorHandler`), `WriteCalculationStatus`, `CalibrationReporter`, `progressLine`, `DisplayProgress`, `DisplayResult` / `DisplayResultWithFormatted`, `DisplayQuietResult` / `DisplayQuietResultWithFormatted`, `WriteResultToFile` / `WriteFormattedResultToFile`, `PrintExecutionConfig`, `PrintExecutionMode`.
+- **Key components:** `CLIResultPresenter` (also satisfies `orchestration.ErrorHandler`), `WriteCalculationStatus`, `CalibrationReporter`, `progressLine`, `DisplayProgress`, `WriteDisplayResult` / `DisplayResultWithFormatted`, `DisplayQuietResult` / `DisplayQuietResultWithFormatted`, `WriteResultToFile` / `WriteFormattedResultToFile`, `PrintExecutionConfig`, `PrintExecutionMode`.
 - **Not here:** shell completion. It lives in the leaf subpackage `internal/cli/completion` (`Generate`), and `internal/cli` does **not** import it — `internal/app` does, from `runCompletion` (`internal/app/app.go`).
 
 ## `internal/tui`
@@ -443,7 +443,7 @@ internal/
 - **Key helpers:** `NewConfigError`, `WrapCalculationError`, `ExitCodeFor` (pure `error → int` ; the message lives in `cli.WriteCalculationStatus`).
 
 ## `internal/metrics`, `internal/format`, `internal/ui`, `internal/testutil`, `internal/clock`
-- **Responsibility:** zero-allocation `digitalRoot` (mod 9 via `wordBaseMod9`: `4` on 32-bit, `7` on 64-bit) and CRT `lastNDigits` indicators (`PERF-03`), telemetry formatting, theming/color controls (`NO_COLOR` support), test helpers, and the high-resolution interval clock (`internal/clock`: `QueryPerformanceCounter` on Windows). Host CPU/memory sampling is inlined in `internal/tui`.
+- **Responsibility:** zero-allocation `digitalRoot` (mod 9 via `wordBaseMod9`: `4` on 32-bit, `7` on 64-bit) and CRT `lastNDigits` indicators (`PERF-03`), telemetry formatting, theming/color controls (`NO_COLOR` support), test helpers, and the high-resolution interval clock (`internal/clock`: typed `GetSystemTimePreciseAsFileTime` on Windows, `100 ns`, `0 unsafe`). Host CPU/memory sampling is inlined in `internal/tui`.
 
 ---
 
@@ -797,7 +797,7 @@ Implementations:
   - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
   - **Transform caching (`hash/maphash` keyed, domain-separated `REV-14`, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
   - **Size-class pools + 64-bit `largeWordPools` + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity`, `AllocUnsafe`, SA6002-clean pointer pools (`ADR-0016 D1`).
-  - **Architecture-neutral arithmetic**: `go:linkname` + `//go:noescape` (`arith_decl.go`), replaced by `arith_purego.go` under `-tags purego`.
+  - **Zero-`unsafe` vector arithmetic**: native baseline x86-64 kernels (`arith_amd64.go` / `arith_amd64.s` with `//go:noescape` on `amd64 && !purego`), replaced by pure-Go `math/bits` (`arith_purego.go`) on non-amd64 targets and under `-tags purego`.
 - Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`, `FormatScientific`, `AppendScientificWords`.
 
 ---

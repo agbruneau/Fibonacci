@@ -201,16 +201,21 @@ func BenchmarkFibonacci(b *testing.B) {
 		{"100M", 100_000_000},
 	}
 
-	calculators := map[string]Calculator{
-		"FastDoubling": MustNewCalculator(&FastDoublingCalculator{}),
-		"MatrixExp":    MustNewCalculator(&MatrixExponentiationCalculator{}),
-		"FFTBased":     MustNewCalculator(&FFTBasedCalculator{}),
+	// Deterministic order (avoids Go map iteration jitter where the first
+	// calculator at each tier pays one-time bigfft pool pre-warming).
+	calculators := []struct {
+		name string
+		calc Calculator
+	}{
+		{"MatrixExp", MustNewCalculator(&MatrixExponentiationCalculator{})},
+		{"FFTBased", MustNewCalculator(&FFTBasedCalculator{})},
+		{"FastDoubling", MustNewCalculator(&FastDoublingCalculator{})},
 	}
 
 	for _, bm := range benchmarks {
-		for calcName, calc := range calculators {
-			b.Run(fmt.Sprintf("%s/%s", calcName, bm.name), func(b *testing.B) {
-				runBenchmark(b, calc, bm.n)
+		for _, entry := range calculators {
+			b.Run(fmt.Sprintf("%s/%s", entry.name, bm.name), func(b *testing.B) {
+				runBenchmark(b, entry.calc, bm.n)
 			})
 		}
 	}

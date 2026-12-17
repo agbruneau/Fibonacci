@@ -200,10 +200,15 @@ func (a *Application) executeCalculations(ctx context.Context, out io.Writer) []
 }
 
 // validateMemoryBudget checks if the estimated memory usage fits within the
-// configured limit and records the parsed limit on a.Config.
+// configured limit (or available host RAM) and verifies output disk space
+// when --output is set, recording the parsed memory limit on a.Config.
 func (a *Application) validateMemoryBudget(out io.Writer) int {
 	report, err := config.ValidateMemoryBudget(a.Config)
 	if err == nil {
+		if diskErr := config.ValidateOutputDiskSpace(a.Config); diskErr != nil {
+			fmt.Fprintf(a.ErrWriter, "Configuration error: %v.\n", diskErr)
+			return apperrors.ExitErrorConfig
+		}
 		a.Config.MemoryLimitBytes = report.LimitBytes
 		rawStdout := a.Config.OutputFile == "" && (a.Config.EffectiveFormat() == config.FormatBin || a.Config.EffectiveFormat() == config.FormatSci)
 		if a.Config.MemoryLimit != "" && !a.Config.Quiet && !rawStdout {

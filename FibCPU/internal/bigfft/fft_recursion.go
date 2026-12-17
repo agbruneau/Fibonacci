@@ -19,12 +19,34 @@
 package bigfft
 
 import (
+	"context"
 	"fmt"
 	"math/bits"
 	"runtime"
 	"sync"
 	"sync/atomic"
 )
+
+// bindCancelToken binds ctx to a per-call atomic.Bool using context.AfterFunc
+// without spawning a watcher goroutine (avoiding ADR-0006's global clear-race).
+// Returns (nil, noop, nil) with zero allocations for nil or non-cancelable ctx.
+func bindCancelToken(ctx context.Context) (flag *atomic.Bool, stop func(), err error) {
+	if ctx == nil || ctx.Done() == nil {
+		return nil, func() {}, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, func() {}, ctxErr
+	}
+	var canceled atomic.Bool
+	stopFn := context.AfterFunc(ctx, func() {
+		canceled.Store(true)
+	})
+	return &canceled, func() { stopFn() }, nil
+}
+
+func isCanceled(cancel *atomic.Bool) bool {
+	return cancel != nil && cancel.Load()
+}
 
 // concurrencySemaphore is a buffered channel limiting concurrent goroutines
 // in FFT recursion and parallel loops. Initialized eagerly at init() sized to
@@ -162,6 +184,7 @@ type parallelSteal struct {
 	block    int64
 	wg       sync.WaitGroup
 	panicked atomic.Bool
+	cancel   *atomic.Bool
 	panicMu  sync.Mutex
 	panicVal any
 }
@@ -202,7 +225,7 @@ func (ps *parallelSteal) init(total int, block int64) (firstHi, maxHelpers int) 
 }
 
 func (ps *parallelSteal) claim() (lo, hi int, ok bool) {
-	if ps.panicked.Load() {
+	if ps.panicked.Load() || isCanceled(ps.cancel) {
 		return 0, 0, false
 	}
 	end := ps.next.Add(ps.block)
@@ -319,10 +342,10 @@ func fourierSequential(dst, src []fermat, backward bool, n int, k, size uint, tm
 	return nil
 }
 
-// fourierRecursiveParallel executes the two recursive halves concurrently
+// fourierRecursiveParallelCancel executes the two recursive halves concurrently
 // using one already-acquired semaphore token, unconditionally joining the
 // worker before re-propagating any panic (ADR-0002, FFT-02).
-func fourierRecursiveParallel(dst1, dst2, src []fermat, backward bool, n int, k, size, depth, idxShift uint, ω2shift int, tmp, tmp2 fermat, sem chan struct{}) error {
+func fourierRecursiveParallelCancel(dst1, dst2, src []fermat, backward bool, n int, k, size, depth, idxShift uint, ω2shift int, tmp, tmp2 fermat, sem chan struct{}, cancel *atomic.Bool) error {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var errAsync error
@@ -341,14 +364,14 @@ func fourierRecursiveParallel(dst1, dst2, src []fermat, backward bool, n int, k,
 		defer releaseFermatPtr(fp1)
 		defer releaseFermatPtr(fp2)
 
-		errAsync = fourierRecursiveUnified(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, t1, t2)
+		errAsync = fourierRecursiveUnifiedCancel(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, t1, t2, cancel)
 	}()
 
 	var rSync any
 	var errSync error
 	func() {
 		defer func() { rSync = recover() }()
-		errSync = fourierRecursiveUnified(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2)
+		errSync = fourierRecursiveUnifiedCancel(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2, cancel)
 	}()
 
 	wg.Wait()
@@ -364,22 +387,16 @@ func fourierRecursiveParallel(dst1, dst2, src []fermat, backward bool, n int, k,
 	if errSync != nil {
 		return errSync
 	}
-	return executeReconstruction(dst1, dst2, ω2shift, tmp, tmp2)
+	return executeReconstructionCancel(dst1, dst2, ω2shift, tmp, tmp2, cancel)
 }
 
-// fourierRecursiveUnified is the unified recursive FFT function that works with
-// pooled worker scratch buffers and caller-provided sequential scratch buffers.
-//
-// Parameters:
-//   - dst: destination slice for FFT results
-//   - src: source slice of fermat numbers
-//   - backward: true for inverse transform
-//   - n: coefficient length
-//   - k: log2 of FFT size
-//   - size: current recursion size
-//   - depth: current recursion depth
-//   - tmp, tmp2: temporary buffers for this goroutine
-func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, depth uint, tmp, tmp2 fermat) error {
+// fourierRecursiveUnifiedCancel executes the recursive FFT with an optional
+// per-call cancellation token checked at coarse recursion nodes (size >= 4) and
+// work-stealing reconstruction boundaries (zero overhead on butterfly loops).
+func fourierRecursiveUnifiedCancel(dst, src []fermat, backward bool, n int, k, size, depth uint, tmp, tmp2 fermat, cancel *atomic.Bool) error {
+	if size >= 4 && isCanceled(cancel) {
+		return context.Canceled
+	}
 	idxShift := k - size
 	ω2shift := (4 * n * _W) >> size
 	if backward {
@@ -417,17 +434,17 @@ func fourierRecursiveUnified(dst, src []fermat, backward bool, n int, k, size, d
 	}
 	if allowParallel {
 		if sem := getSemaphore(); tryAcquireFFTToken(sem) {
-			return fourierRecursiveParallel(dst1, dst2, src, backward, n, k, size, depth, idxShift, ω2shift, tmp, tmp2, sem)
+			return fourierRecursiveParallelCancel(dst1, dst2, src, backward, n, k, size, depth, idxShift, ω2shift, tmp, tmp2, sem, cancel)
 		}
 	}
 
-	if err := fourierRecursiveUnified(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2); err != nil {
+	if err := fourierRecursiveUnifiedCancel(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2, cancel); err != nil {
 		return err
 	}
-	if err := fourierRecursiveUnified(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, tmp, tmp2); err != nil {
+	if err := fourierRecursiveUnifiedCancel(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, tmp, tmp2, cancel); err != nil {
 		return err
 	}
-	return executeReconstruction(dst1, dst2, ω2shift, tmp, tmp2)
+	return executeReconstructionCancel(dst1, dst2, ω2shift, tmp, tmp2, cancel)
 }
 
 // reconstructionMinParallelWords gates the parallel butterfly path: below
@@ -495,10 +512,20 @@ func reconstructStealWorker(dst1, dst2 []fermat, omega2shift, n int, sem chan st
 // hosts stay balanced without deadlocking when getSemaphore() is saturated
 // (PERF-16, ANOM-15).
 func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) error {
+	return executeReconstructionCancel(dst1, dst2, ω2shift, tmp, tmp2, nil)
+}
+
+func executeReconstructionCancel(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat, cancel *atomic.Bool) error {
+	if isCanceled(cancel) {
+		return context.Canceled
+	}
 	total := len(dst1)
 	workers := maxFFTWorkers()
 	if total*len(tmp) < reconstructionMinParallelWords || workers <= 1 {
 		reconstructRange(dst1, dst2, 0, total, ω2shift, tmp, tmp2)
+		if isCanceled(cancel) {
+			return context.Canceled
+		}
 		return nil
 	}
 	if workers > total {
@@ -507,7 +534,7 @@ func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) 
 	n := len(tmp) - 1
 	block := computeStealBlock(total, workers, len(tmp), 6)
 
-	var ps parallelSteal
+	ps := parallelSteal{cancel: cancel}
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -524,7 +551,9 @@ func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) 
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		reconstructRange(dst1, dst2, 0, firstHi, ω2shift, tmp, tmp2)
+		if !isCanceled(cancel) {
+			reconstructRange(dst1, dst2, 0, firstHi, ω2shift, tmp, tmp2)
+		}
 		for {
 			lo, hi, ok := ps.claim()
 			if !ok {
@@ -535,11 +564,14 @@ func executeReconstruction(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fermat) 
 	}()
 
 	ps.finishAndRepanic(rSync)
+	if isCanceled(cancel) {
+		return context.Canceled
+	}
 	return nil
 }
 
 // fourierRecursive enters the recursion at depth 0; the descent itself is
 // handled by fourierRecursiveUnified.
 func fourierRecursive(dst, src []fermat, backward bool, n int, k, size uint, tmp, tmp2 fermat) error {
-	return fourierRecursiveUnified(dst, src, backward, n, k, size, 0, tmp, tmp2)
+	return fourierRecursiveUnifiedCancel(dst, src, backward, n, k, size, 0, tmp, tmp2, nil)
 }

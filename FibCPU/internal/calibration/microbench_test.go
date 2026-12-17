@@ -132,7 +132,7 @@ func TestRunSingleTestRespectsCancellationBeforeWarmup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	d, _, _, err := mb.runSingleTest(ctx, 1024, false, false)
+	d, _, _, err := mb.runSingleTest(ctx, 1024, false)
 	if err != context.Canceled {
 		t.Fatalf("expected context.Canceled before warm-up, got d=%v err=%v", d, err)
 	}

@@ -51,22 +51,19 @@ statement of support.
 
 ### 2.1 `internal/bigfft/arith.go`
 
-- `arith.go` (portable, no build tag — merge of the former
-  `arith_amd64.go`/`arith_generic.go` split, audit FFT-06): exported wrappers
-  `AddVV`, `SubVV`, `AddMulVVW`, which delegate to the internal routines of
-  `math/big` via `go:linkname`. The `go:linkname` declarations live in
-  `arith_decl.go` (common to all architectures), which also covers
-  `addVW`, `subVW`, `shlVU`. No original assembly in this repository:
-  the optimized assembly in use is `math/big`'s, for all
-  architectures (amd64, arm64, riscv64, ppc64le, etc.).
+- `arith.go` (portable, no build tag): defines `type Word = big.Word` and the
+  exported test-oracle wrappers `AddVV`, `SubVV`, `AddMulVVW`.
+- **Native amd64 kernels** (`internal/bigfft/arith_amd64.go` +
+  `internal/bigfft/arith_amd64.s`, `//go:build amd64 && !purego`): implements
+  `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` using baseline
+  x86-64 instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`, `MULQ`) with
+  `//go:noescape`, **zero `unsafe` imports**, and **zero `go:linkname`**.
 - **Pure-Go fallback** (EVAL-21): `internal/bigfft/arith_purego.go`
-  (`//go:build purego`) implements in pure Go, with `math/bits`, the six
-  functions that `arith_decl.go` (now `//go:build !purego`) links through
-  `go:linkname` — `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`.
-  It is the way out when a Go release renames or removes one of these
-  `math/big` internals. `go test -tags purego ./internal/bigfft/` passes
-  (153 tests), and the CI `cross-build` job runs it. The default path
-  remains `go:linkname`.
+  (`//go:build !amd64 || purego`) implements the same six functions in pure Go
+  with `math/bits` (4×-unrolled carry/borrow loops). Built automatically on
+  non-amd64 targets (`arm64`, `386`, `arm`, `riscv64`, `ppc64le`, etc.) and
+  explicitly on `amd64` under `-tags purego`. `go test -tags purego -race ./...`
+  passes cleanly across all packages.
 
 **Consequence**: the binary built for `linux/arm64` or `darwin/arm64`
 is functionally equivalent; raw arithmetic performance is
@@ -109,12 +106,12 @@ not formally profiled to date).
 
 ### 2.4 `internal/clock`
 
-- `clock_windows.go` (`//go:build windows`) reads `QueryPerformanceCounter`
-  through `golang.org/x/sys/windows`, as Go's `testing` package does
-  (`src/testing/testing_windows.go`). On Windows the runtime clock
-  (`time.Now`, monotonic and wall readings alike) steps by about 0.5 ms
-  (513–531 µs measured on the reference host): a shorter interval reads as 0,
-  a longer one is rounded to a multiple of the step.
+- `clock_windows.go` (`//go:build windows`) calls the typed
+  `golang.org/x/sys/windows.GetSystemTimePreciseAsFileTime(&ft)` API
+  (100 ns tick resolution interpolated from QPC, **zero `unsafe`**). On Windows
+  the runtime clock (`time.Now`, monotonic and wall readings alike) steps by
+  about 0.5 ms (512–531 µs measured on the reference host): a shorter interval
+  reads as 0, a longer one is rounded to a multiple of the step.
 - `clock_other.go` (`//go:build !windows`) is a thin wrapper over the
   runtime's monotonic clock, already fine-grained there.
 - Scope ([ADR-0014 D1](adr/0014-suivi-2026-10-decisions.md)): displayed
@@ -268,15 +265,16 @@ all six targets exit 0.
   fails in `github.com/muesli/termenv` (`output.ColorProfile undefined`, …).
   A WASM port would therefore go through excluding `internal/tui` and its
   dependencies, not through rewriting the core.
-- **`unsafe`**: outside Windows, production code does **not** use
-  `unsafe.Pointer`; the uses of `unsafe` are `unsafe.Sizeof`
-  (`internal/bigfft/fft.go:_W`), zero-copy word-slice hashing in `internal/bigfft/fft_cache.go`,
-  and the blank import required by `go:linkname` (`internal/bigfft/arith_decl.go`).
-  Both the 3-prime 64-bit NTT engine (`internal/bigfft/ntt_*.go`) and the `"FIBC"` v1
-  binary codec (`internal/fibc/*.go`) use **zero `unsafe`** (`ADR-0017 D2/D5`).
-  The Windows build adds two `unsafe.Pointer` conversions in
-  `internal/clock/clock_windows.go` (`//go:build windows`), the out-parameter of
-  the `QueryPerformanceCounter` and `QueryPerformanceFrequency` system calls,
-  since 2026-10-10 (ADR-0014). The other `unsafe.Pointer` is in a test
-  (`internal/fibonacci/memory/arena_test.go`, `TestCalculationArena_MultipleAllocs_NoAliasing`).
+- **`unsafe`**: **`0` production imports across all OS/arch targets**, enforced
+  by the AST guard `TestRepoInvariants/NoUnsafeImports` in
+  `internal/invariants_test.go`. Specifically: `internal/bigfft/fft.go` uses
+  `bits.UintSize`, `internal/bigfft/fft_cache.go` encodes words via a
+  stack-allocated `binary.LittleEndian.PutUint64` buffer, `internal/bigfft`
+  vector arithmetic uses `arith_amd64.s` / `arith_purego.go` (no `go:linkname`),
+  `internal/bigfft/ntt_*.go` and `internal/fibc/*.go` use zero `unsafe`, and
+  `internal/clock/clock_windows.go` uses typed
+  `windows.GetSystemTimePreciseAsFileTime(&ft)`. The only remaining `unsafe`
+  references live in arena aliasing unit tests
+  (`internal/fibonacci/memory/arena_test.go`,
+  `internal/fibonacci/state_pool_arena_test.go`).
 - **32-bit**: compiles since 2026-09-07, not tested by CI and not distributed; see §1.

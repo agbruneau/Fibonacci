@@ -2,6 +2,7 @@ package fibonacci
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"testing"
 
@@ -83,11 +84,31 @@ func TestFastDoublingFullNTTCycle(t *testing.T) {
 		}
 	}
 
-	// Verify canceled context is honored on the NTT interior/final paths.
+	// Verify pre-canceled and mid-flight NTT cancellation are honored cleanly.
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := fd.CalculateCore(canceledCtx, noopReporter, 260_000, Options{}); err == nil {
-		t.Fatal("expected error for canceled context on NTT path")
+	if _, err := fd.CalculateCore(canceledCtx, noopReporter, 260_000, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled context, got %v", err)
+	}
+
+	// Cancel mid-flight once the calculation has entered the NTT regime (strictly
+	// before the final bit report at p == 1.0, where operand word count already
+	// exceeds the lowered 2048-word NTT threshold).
+	midCtx, midCancel := context.WithCancel(ctx)
+	defer midCancel()
+	var nttCanceled bool
+	midReporter := func(p float64) {
+		if p >= 0.05 && p < 0.99 && !nttCanceled {
+			nttCanceled = true
+			midCancel()
+		}
+	}
+	res, err := fd.CalculateCore(midCtx, midReporter, 2_000_000, Options{})
+	if !nttCanceled {
+		t.Fatal("mid-flight reporter did not reach NTT phase before completion")
+	}
+	if !errors.Is(err, context.Canceled) || res != nil {
+		t.Fatalf("mid-flight NTT cancel: got (res!=nil=%v, err=%v), want (false, context.Canceled)", res != nil, err)
 	}
 }
 

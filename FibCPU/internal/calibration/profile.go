@@ -285,7 +285,7 @@ func (p *CalibrationProfile) IsValid() bool {
 		return false
 	}
 
-	return true
+	return profileThresholdsInRange(p)
 }
 
 // IsStale checks if the profile is older than the given duration.

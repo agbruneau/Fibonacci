@@ -17,8 +17,10 @@
 package bigfft
 
 import (
+	"context"
 	"fmt"
 	"math/big"
+	"sync/atomic"
 )
 
 // Poly represents an integer via a polynomial in Z[x]/(x^K+1)
@@ -421,13 +423,13 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 	// * 2 itself is a square (see fermat.ShiftHalf)
 	n := valueSize(p.K, p.M, 2)
 
-	pv, err := p.transform(n, alloc)
+	pv, err := p.transform(n, alloc, nil)
 	if err != nil {
 		return Poly{}, err
 	}
 	defer pv.Release()
 
-	qv, err := q.transform(n, alloc)
+	qv, err := q.transform(n, alloc, nil)
 	if err != nil {
 		return Poly{}, err
 	}
@@ -443,7 +445,7 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 	qv.Release()
 	defer rv.Release()
 
-	r, err := rv.invTransform(alloc)
+	r, err := rv.invTransform(alloc, nil)
 	if err != nil {
 		return Poly{}, err
 	}
@@ -456,7 +458,7 @@ func (p *Poly) mul(q *Poly, alloc tempAllocator) (Poly, error) {
 func (p *Poly) sqrWithBump(ba *BumpAllocator) (Poly, error) {
 	n := valueSize(p.K, p.M, 2)
 
-	pv, err := p.transform(n, ba)
+	pv, err := p.transform(n, ba, nil)
 	if err != nil {
 		return Poly{}, err
 	}
@@ -469,7 +471,7 @@ func (p *Poly) sqrWithBump(ba *BumpAllocator) (Poly, error) {
 	pv.Release()
 	defer rv.Release()
 
-	r, err := rv.invTransform(ba)
+	r, err := rv.invTransform(ba, nil)
 	if err != nil {
 		return Poly{}, err
 	}
@@ -522,13 +524,28 @@ func (v *PolValues) Release() {
 //
 // Test oracle: retained as the reference for cross-validation (audit OVR-10).
 func (p *Poly) Transform(n int) (PolValues, error) {
-	return p.transform(n, defaultPoolAllocator)
+	return p.transform(n, defaultPoolAllocator, nil)
 }
 
 // TransformWithBump evaluates p at θ^i for i = 0...K-1, using a bump allocator
 // for temporary allocations.
 func (p *Poly) TransformWithBump(n int, ba *BumpAllocator) (PolValues, error) {
-	return p.transform(n, ba)
+	return p.transform(n, ba, nil)
+}
+
+// TransformWithBumpContext evaluates p at θ^i for i = 0...K-1 using ba while
+// honoring per-call context cancellation inside FFT recursion.
+func (p *Poly) TransformWithBumpContext(ctx context.Context, n int, ba *BumpAllocator) (PolValues, error) {
+	cancel, stop, err := bindCancelToken(ctx)
+	if err != nil {
+		return PolValues{}, err
+	}
+	defer stop()
+	pv, err := p.transform(n, ba, cancel)
+	if err != nil && isCanceled(cancel) {
+		return PolValues{}, nttContextErr(ctx)
+	}
+	return pv, err
 }
 
 func fillTransformInputRange(input []fermat, coeffs []nat, lo, hi, numCoeffs int) {
@@ -606,7 +623,10 @@ func prepareTransformInput(input []fermat, inbits []big.Word, coeffs []nat, numC
 	ps.finishAndRepanic(rSync)
 }
 
-func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
+func (p *Poly) transform(n int, alloc tempAllocator, cancel *atomic.Bool) (PolValues, error) {
+	if isCanceled(cancel) {
+		return PolValues{}, context.Canceled
+	}
 	k := p.K
 	K := 1 << k
 	wordCount := (n + 1) * K
@@ -647,9 +667,9 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 
 	var err error
 	if isBump {
-		err = fourierWithBump(values, input, false, n, k, ba)
+		err = fourierWithBumpCancel(values, input, false, n, k, ba, cancel)
 	} else {
-		err = fourier(values, input, false, n, k)
+		err = fourierCancel(values, input, false, n, k, cancel)
 	}
 	if err != nil {
 		return PolValues{}, err
@@ -670,16 +690,48 @@ func (p *Poly) transform(n int, alloc tempAllocator) (PolValues, error) {
 // InvTransform reconstructs p (modulo X^K - 1) from its
 // values at θ^i for i = 0..K-1.
 func (v *PolValues) InvTransform() (Poly, error) {
-	return v.invTransform(defaultPoolAllocator)
+	return v.invTransform(defaultPoolAllocator, nil)
+}
+
+// InvTransformContext reconstructs p while honoring per-call ctx cancellation.
+func (v *PolValues) InvTransformContext(ctx context.Context) (Poly, error) {
+	cancel, stop, err := bindCancelToken(ctx)
+	if err != nil {
+		return Poly{}, err
+	}
+	defer stop()
+	p, err := v.invTransform(defaultPoolAllocator, cancel)
+	if err != nil && isCanceled(cancel) {
+		return Poly{}, nttContextErr(ctx)
+	}
+	return p, err
 }
 
 // InvTransformWithBump reconstructs p (modulo X^K - 1) from its values,
 // using a bump allocator for temporary allocations.
 func (v *PolValues) InvTransformWithBump(ba *BumpAllocator) (Poly, error) {
-	return v.invTransform(ba)
+	return v.invTransform(ba, nil)
 }
 
-func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
+// InvTransformWithBumpContext reconstructs p using ba while honoring per-call
+// context cancellation inside FFT recursion.
+func (v *PolValues) InvTransformWithBumpContext(ctx context.Context, ba *BumpAllocator) (Poly, error) {
+	cancel, stop, err := bindCancelToken(ctx)
+	if err != nil {
+		return Poly{}, err
+	}
+	defer stop()
+	p, err := v.invTransform(ba, cancel)
+	if err != nil && isCanceled(cancel) {
+		return Poly{}, nttContextErr(ctx)
+	}
+	return p, err
+}
+
+func (v *PolValues) invTransform(alloc tempAllocator, cancel *atomic.Bool) (Poly, error) {
+	if isCanceled(cancel) {
+		return Poly{}, context.Canceled
+	}
 	k, n := v.K, v.N
 	K := 1 << k
 	wordCount := (n + 1) * K
@@ -707,9 +759,9 @@ func (v *PolValues) invTransform(alloc tempAllocator) (Poly, error) {
 	if ba, ok := alloc.(*BumpAllocator); ok {
 		mark := ba.save()
 		defer ba.restore(mark)
-		err = fourierWithBump(p, v.Values, true, n, k, ba)
+		err = fourierWithBumpCancel(p, v.Values, true, n, k, ba, cancel)
 	} else {
-		err = fourier(p, v.Values, true, n, k)
+		err = fourierCancel(p, v.Values, true, n, k, cancel)
 	}
 	if err != nil {
 		return Poly{}, err
@@ -1515,6 +1567,14 @@ func (v *PolValues) Sqr() (PolValues, error) {
 // for temporary buffers.
 func (v *PolValues) SqrWithBump(ba *BumpAllocator) (PolValues, error) {
 	return v.sqr(ba)
+}
+
+// SqrInPlace computes the pointwise square v[i] = v[i]^2 mod (2^(N*_W)+1)
+// directly in place using pooled temporary buffers without allocating a second
+// PolValues. Callers must hold exclusive ownership of v (never a cache-shared
+// PolValues).
+func (v *PolValues) SqrInPlace() {
+	runPointwiseSqrSlices(v.Values, v.Values, v.N, defaultPoolAllocator)
 }
 
 // SqrInPlaceWithBump computes the pointwise square v[i] = v[i]^2

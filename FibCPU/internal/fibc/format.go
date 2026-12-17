@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/big"
 	"math/bits"
 )
@@ -18,6 +17,9 @@ const (
 	Version uint32 = 1
 	// HeaderSize is the fixed 24-byte header size.
 	HeaderSize = 24
+	// MaxBitlen is the contractual ARC-03 upper bound on frame bit length (2^61),
+	// guaranteeing 24 + 8*L fits comfortably in uint64 without overflow.
+	MaxBitlen uint64 = 1 << 61
 
 	defaultStreamBufSize = 256 * 1024
 	streamBatchWords     = 4096
@@ -48,12 +50,12 @@ func LimbsCount(bitlen uint64) uint64 {
 	return (bitlen-1)/64 + 1
 }
 
-// ExpectedByteLen returns 24 + 8*L with explicit uint64 overflow protection.
+// ExpectedByteLen returns 24 + 8*L after enforcing bitlen <= MaxBitlen (2^61).
 func ExpectedByteLen(bitlen uint64) (uint64, error) {
-	limbs := LimbsCount(bitlen)
-	if limbs > (math.MaxUint64-HeaderSize)/8 {
-		return 0, fmt.Errorf("%w: bitlen %d limb byte count overflows uint64", ErrInvalidFormat, bitlen)
+	if bitlen > MaxBitlen {
+		return 0, fmt.Errorf("%w: bitlen %d exceeds MaxBitlen (%d)", ErrInvalidFormat, bitlen, MaxBitlen)
 	}
+	limbs := LimbsCount(bitlen)
 	return HeaderSize + 8*limbs, nil
 }
 
@@ -125,7 +127,11 @@ func WordsBitLen(words []big.Word) uint64 {
 	if n == 0 {
 		return 0
 	}
-	return uint64(n-1)*uint64(bits.UintSize) + uint64(bits.Len(uint(words[n-1])))
+	topBits := bits.Len(uint(words[n-1]))
+	if n < 1 || topBits < 0 {
+		return 0
+	}
+	return uint64(n-1)*uint64(bits.UintSize) + uint64(topBits)
 }
 
 // WriteBigInt encodes (n, val) as a canonical FIBC v1 frame to w.
@@ -252,8 +258,12 @@ func readWordsStreamed(r io.Reader, count, bitlen uint64) ([]big.Word, error) {
 	var topLimb uint64
 
 	for remaining > 0 {
-		batch := min(remaining, chunkLimbs)
-		byteLen := int(batch * 8)
+		batch := uint64(chunkLimbs)
+		byteLen := chunkLimbs * 8
+		if remaining < chunkLimbs {
+			batch = remaining
+			byteLen = int(remaining) * 8
+		}
 		if err := readExact(r, buf[:byteLen]); err != nil {
 			return nil, err
 		}
@@ -274,7 +284,11 @@ func validateTopLimb(limbs, bitlen, topLimb uint64) error {
 	if topLimb == 0 {
 		return fmt.Errorf("%w: leading zero limb prohibited", ErrInvalidFormat)
 	}
-	actualBits := 64*(limbs-1) + uint64(bits.Len64(topLimb))
+	topBits := bits.Len64(topLimb)
+	if topBits < 0 {
+		return fmt.Errorf("%w: invalid top limb bit length", ErrInvalidFormat)
+	}
+	actualBits := 64*(limbs-1) + uint64(topBits)
 	if actualBits != bitlen {
 		return fmt.Errorf("%w: bitlen mismatch (header=%d, actual=%d)", ErrInvalidFormat, bitlen, actualBits)
 	}

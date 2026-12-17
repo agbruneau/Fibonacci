@@ -547,6 +547,9 @@ func (z fermat) sqrToWithBump(dst, x fermat, ba *BumpAllocator) fermat {
 // multiplication scales in O(n log n log log n) without saturating at k = 16.
 func negacyclicTargetK(n int) uint {
 	bits64 := int64(n) * int64(_W)
+	if bits64 <= 0 {
+		return 0
+	}
 	for i := range fftSizeThreshold {
 		if fftSizeThreshold[i] > bits64 {
 			return uint(i)
@@ -785,13 +788,16 @@ func untwistFermatsDirect(dst, src []fermat, k uint, thetaShift int) {
 	if K == 0 {
 		return
 	}
+	if k > math.MaxInt {
+		panic("bigfft: FFT level k exceeds math.MaxInt")
+	}
+	negK := -int(k)
 	if k < uint(_W) {
 		copy(dst[0], src[0])
 		dst[0].divByPow2(k)
 	} else {
-		dst[0].Shift(src[0], -int(k)) // #nosec G115 -- k < 64
+		dst[0].Shift(src[0], negK)
 	}
-	negK := -int(k) // #nosec G115 -- k < 64
 	for i := 1; i < K; i++ {
 		dst[i].Shift(src[i], negK-i*thetaShift)
 	}

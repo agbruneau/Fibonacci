@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -171,13 +172,28 @@ func tryUseCachedCalibrationProfile(profilePath string, rep Reporter) bool {
 	return true
 }
 
+// maxCalibrationThresholdBits bounds persisted threshold values loaded from
+// disk so forged/corrupt JSON profiles cannot inject absurd bit thresholds.
+const maxCalibrationThresholdBits = 1 << 30
+
 // profileThresholdsInRange enforces the same bounds as config.Validate on a
-// profile loaded from disk so forged or corrupted threshold values trigger
-// re-calibration instead of leaking into the running config.
+// profile loaded from disk, plus upper bounds and [0.0, 1.0] Confidence range,
+// so forged or corrupted values trigger re-calibration instead of leaking into
+// the running config.
 func profileThresholdsInRange(profile *CalibrationProfile) bool {
+	if profile == nil {
+		return false
+	}
+	if math.IsNaN(profile.Confidence) || math.IsInf(profile.Confidence, 0) ||
+		profile.Confidence < 0.0 || profile.Confidence > 1.0 {
+		return false
+	}
 	return profile.OptimalParallelThreshold >= config.ThresholdDisabled &&
+		profile.OptimalParallelThreshold <= maxCalibrationThresholdBits &&
 		profile.OptimalFFTThreshold >= config.ThresholdDisabled &&
-		profile.OptimalStrassenThreshold >= 0
+		profile.OptimalFFTThreshold <= maxCalibrationThresholdBits &&
+		profile.OptimalStrassenThreshold >= 0 &&
+		profile.OptimalStrassenThreshold <= maxCalibrationThresholdBits
 }
 
 // configureHardwareDetection resolves the calculator used for calibration
@@ -575,7 +591,7 @@ func finalizeStrategyResult(cfg config.AppConfig, profile *CalibrationProfile, p
 // choice with nothing on screen to say so.
 func LoadCachedCalibration(cfg config.AppConfig, profilePath string) (updated config.AppConfig, ok bool) {
 	profile, loaded := LoadOrCreateProfile(profilePath)
-	if !loaded || !profile.IsValid() {
+	if !loaded || !profile.IsValid() || !profileThresholdsInRange(profile) {
 		return cfg, false
 	}
 

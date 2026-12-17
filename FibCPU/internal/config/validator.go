@@ -2,10 +2,43 @@ package config
 
 import (
 	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/mem"
 
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
 	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
 )
+
+// hostAvailableMemory probes available physical RAM on the host.
+// Replaced in unit tests to verify budget refusal deterministically.
+var hostAvailableMemory = defaultHostAvailableMemory
+
+func defaultHostAvailableMemory() (uint64, error) {
+	vm, err := mem.VirtualMemory()
+	if err != nil {
+		return 0, err
+	}
+	if vm.Available > 0 {
+		return vm.Available, nil
+	}
+	return vm.Total, nil
+}
+
+// availableDiskSpace probes free bytes on the filesystem containing dir.
+// Replaced in unit tests to verify disk-space refusal deterministically.
+var availableDiskSpace = defaultAvailableDiskSpace
+
+func defaultAvailableDiskSpace(dir string) (uint64, error) {
+	usage, err := disk.Usage(dir)
+	if err != nil {
+		return 0, err
+	}
+	return usage.Free, nil
+}
 
 // MemoryBudgetReport summarizes the result of a memory budget validation.
 // It is returned even when the budget is satisfied so callers can present
@@ -13,9 +46,9 @@ import (
 type MemoryBudgetReport struct {
 	// Estimate is the predicted memory usage breakdown for F(N).
 	Estimate memory.MemoryEstimate
-	// LimitBytes is the parsed user-provided limit, in bytes.
+	// LimitBytes is the parsed user-provided limit (or probed host RAM), in bytes.
 	LimitBytes uint64
-	// LimitRaw is the original human-readable limit string (e.g. "8G").
+	// LimitRaw is the human-readable limit string (e.g. "8G" or "40.2 GB available host RAM").
 	LimitRaw string
 }
 
@@ -53,20 +86,35 @@ func (e IndexTooLargeError) Error() string {
 		e.N, memory.FormatBytes(e.EstimateBytes), memory.FormatBytes(memory.AddressableHeapBytes))
 }
 
+// DiskSpaceError reports that the filesystem targeted by -o does not have
+// enough free space to hold the estimated output file.
+type DiskSpaceError struct {
+	Path           string
+	RequiredBytes  uint64
+	AvailableBytes uint64
+}
+
+// Error returns a one-line message naming the required and available bytes.
+func (e DiskSpaceError) Error() string {
+	return fmt.Sprintf("insufficient disk space for %q: estimated output requires %s, only %s available",
+		e.Path, memory.FormatBytes(e.RequiredBytes), memory.FormatBytes(e.AvailableBytes))
+}
+
 // ValidateMemoryBudget checks whether the estimated memory usage for F(cfg.N)
-// fits within the configured memory limit. It is a pure function: it performs
-// no I/O. Callers are responsible for presenting the report or error.
+// fits within the configured memory limit, or within available host RAM when
+// no explicit --memory-limit is provided.
 //
 // Returns a zero-value report and nil error when cfg.MemoryLimit is empty
-// (no validation requested) and the estimate is addressable.
+// and the estimate fits both AddressableHeapBytes and available host RAM.
 //
 // Error contract:
 //   - IndexTooLargeError when the estimate exceeds memory.AddressableHeapBytes,
 //     with or without a limit; the report carries the estimate.
 //   - MemoryLimitParseError when --memory-limit cannot be parsed.
-//   - apperrors.MemoryError when the estimate exceeds the limit. The report
-//     is also returned in this case so callers can format the estimate.
-//   - nil when no limit is set or the estimate fits.
+//   - apperrors.MemoryError when the estimate exceeds the explicit limit or
+//     available host RAM. The report is also returned so callers can format
+//     the estimate and limit.
+//   - nil when the estimate fits.
 func ValidateMemoryBudget(cfg AppConfig) (MemoryBudgetReport, error) {
 	targetN := cfg.N
 	if cfg.IsListMode() {
@@ -80,6 +128,18 @@ func ValidateMemoryBudget(cfg AppConfig) (MemoryBudgetReport, error) {
 	}
 
 	if cfg.MemoryLimit == "" {
+		if avail, err := hostAvailableMemory(); err == nil && avail > 0 && est.TotalBytes > avail {
+			report := MemoryBudgetReport{
+				Estimate:   est,
+				LimitBytes: avail,
+				LimitRaw:   memory.FormatBytes(avail) + " available host RAM",
+			}
+			return report, apperrors.MemoryError{
+				Requested: est.TotalBytes,
+				Available: avail,
+				Limit:     avail,
+			}
+		}
 		return MemoryBudgetReport{}, nil
 	}
 
@@ -103,4 +163,96 @@ func ValidateMemoryBudget(cfg AppConfig) (MemoryBudgetReport, error) {
 	}
 
 	return report, nil
+}
+
+// EstimateOutputBytes estimates the output file size in bytes for cfg.OutputFile.
+func EstimateOutputBytes(cfg AppConfig) uint64 {
+	if cfg.OutputFile == "" {
+		return 0
+	}
+	formatMode := cfg.EffectiveFormat()
+	if cfg.IsListMode() {
+		spec, err := cfg.ParsedListSpec()
+		if err != nil {
+			return 0
+		}
+		if formatMode == FormatSci {
+			prec := cfg.EffectivePrecision()
+			if prec < 0 {
+				prec = 0
+			}
+			perLine := uint64(prec) + 16
+			count := spec.Count()
+			if count > 0 && perLine > math.MaxUint64/count {
+				return math.MaxUint64
+			}
+			return count * perLine
+		}
+		// List mode with -o defaults to FIBC v1 binary when format == none.
+		if spec.IsRange {
+			return memory.EstimateFIBCRangeBytes(spec.Start, spec.End)
+		}
+		var total uint64
+		for _, n := range spec.Indices {
+			frame := memory.EstimateFIBCBytes(n)
+			if total > math.MaxUint64-frame {
+				return math.MaxUint64
+			}
+			total += frame
+		}
+		return total
+	}
+
+	if formatMode == FormatBin {
+		return memory.EstimateFIBCBytes(cfg.N)
+	}
+	// Scientific or metadata report is O(1) (< 4 KiB).
+	return 4096
+}
+
+// ValidateOutputDiskSpace verifies that the filesystem hosting cfg.OutputFile
+// has enough free space for the estimated output before computation begins.
+func ValidateOutputDiskSpace(cfg AppConfig) error {
+	if cfg.OutputFile == "" {
+		return nil
+	}
+	required := EstimateOutputBytes(cfg)
+	if required == 0 {
+		return nil
+	}
+	dir, err := nearestExistingDir(cfg.OutputFile)
+	if err != nil {
+		return nil
+	}
+	free, err := availableDiskSpace(dir)
+	if err != nil {
+		return nil
+	}
+	if required > free {
+		return DiskSpaceError{
+			Path:           cfg.OutputFile,
+			RequiredBytes:  required,
+			AvailableBytes: free,
+		}
+	}
+	return nil
+}
+
+func nearestExistingDir(path string) (string, error) {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(absPath)
+	for range 64 {
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("no existing parent directory for %q", path)
 }

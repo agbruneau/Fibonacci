@@ -105,8 +105,17 @@ func TestStreamWriterConcatenatedFrames(t *testing.T) {
 func TestHeaderAndValidationErrors(t *testing.T) {
 	t.Parallel()
 
-	if nBytes, err := ExpectedByteLen(math.MaxUint64); err != nil || nBytes == 0 {
-		t.Fatalf("ExpectedByteLen(MaxUint64): got (%d, %v), want valid byte len", nBytes, err)
+	if nBytes, err := ExpectedByteLen(MaxBitlen); err != nil || nBytes != HeaderSize+8*LimbsCount(MaxBitlen) {
+		t.Fatalf("ExpectedByteLen(MaxBitlen): got (%d, %v), want exact byte len", nBytes, err)
+	}
+	if _, err := ExpectedByteLen(MaxBitlen + 1); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("ExpectedByteLen(MaxBitlen+1): got %v, want ErrInvalidFormat", err)
+	}
+	if _, err := ExpectedByteLen(math.MaxUint64); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("ExpectedByteLen(MaxUint64): got %v, want ErrInvalidFormat", err)
+	}
+	if _, err := EncodeHeader(1, MaxBitlen+1); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("EncodeHeader(1, MaxBitlen+1): got %v, want ErrInvalidFormat", err)
 	}
 	if _, err := EncodeHeader(0, 1); !errors.Is(err, ErrInvalidFormat) {
 		t.Fatalf("EncodeHeader(0,1): got %v, want ErrInvalidFormat", err)
@@ -149,10 +158,31 @@ func TestHeaderAndValidationErrors(t *testing.T) {
 	if _, err := ValidateHeader(raw); !errors.Is(err, ErrInvalidFormat) {
 		t.Fatalf("invariant violation: got %v", err)
 	}
-	// Valid header with MaxUint64 bitlen
+	// Boundary bitlen == MaxBitlen accepted; bitlen > MaxBitlen rejected (ARC-03).
+	binary.LittleEndian.PutUint64(raw[16:24], MaxBitlen)
+	if hdr, err := ValidateHeader(raw); err != nil || hdr.Bitlen != MaxBitlen {
+		t.Fatalf("MaxBitlen header: got (%+v, %v)", hdr, err)
+	}
+	binary.LittleEndian.PutUint64(raw[16:24], MaxBitlen+1)
+	if _, err := ValidateHeader(raw); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("MaxBitlen+1 header: got %v, want ErrInvalidFormat", err)
+	}
 	binary.LittleEndian.PutUint64(raw[16:24], math.MaxUint64)
-	if hdr, err := ValidateHeader(raw); err != nil || hdr.Bitlen != math.MaxUint64 {
-		t.Fatalf("max bitlen header: got (%+v, %v)", hdr, err)
+	if _, err := ValidateHeader(raw); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("MaxUint64 bitlen header: got %v, want ErrInvalidFormat", err)
+	}
+	// n == 0 with non-zero bitlen rejected
+	binary.LittleEndian.PutUint64(raw[8:16], 0)
+	binary.LittleEndian.PutUint64(raw[16:24], 1)
+	if _, err := ValidateHeader(raw); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("n=0 bitlen=1 header: got %v, want ErrInvalidFormat", err)
+	}
+	// Version 0 rejected
+	binary.LittleEndian.PutUint32(raw[4:8], 0)
+	binary.LittleEndian.PutUint64(raw[8:16], 0)
+	binary.LittleEndian.PutUint64(raw[16:24], 0)
+	if _, err := ValidateHeader(raw); !errors.Is(err, ErrInvalidFormat) {
+		t.Fatalf("version 0 header: got %v, want ErrInvalidFormat", err)
 	}
 
 	// Trailing bytes rejected by ReadBigInt
@@ -177,24 +207,37 @@ func TestHeaderAndValidationErrors(t *testing.T) {
 		t.Fatalf("EncodeHeader: %v", err)
 	}
 	badPayload := append(hdr[:], make([]byte, 16)...)
-	if _, _, err := ReadBigInt(bytes.NewReader(badPayload)); !errors.Is(err, ErrInvalidFormat) {
-		t.Fatalf("leading zero limb: got %v", err)
+	if _, _, rErr := ReadBigInt(bytes.NewReader(badPayload)); !errors.Is(rErr, ErrInvalidFormat) {
+		t.Fatalf("leading zero limb: got %v", rErr)
 	}
 
-	// Bitlen mismatch in top limb
+	// Bitlen mismatch in top limb (excess high bit above header bitlen)
 	badPayload2 := append([]byte(nil), hdr[:]...)
 	limbBuf := make([]byte, 16)
 	binary.LittleEndian.PutUint64(limbBuf[8:16], 3) // payload bitlen is 66 while header claims 65
 	badPayload2 = append(badPayload2, limbBuf...)
-	if _, _, err := ReadBigInt(bytes.NewReader(badPayload2)); !errors.Is(err, ErrInvalidFormat) {
-		t.Fatalf("bitlen mismatch: got %v", err)
+	if _, _, rErr := ReadBigInt(bytes.NewReader(badPayload2)); !errors.Is(rErr, ErrInvalidFormat) {
+		t.Fatalf("bitlen mismatch (excess high bit): got %v", rErr)
+	}
+
+	// Denormalized top limb (actual bitlen < header bitlen while top limb != 0)
+	hdr66, err := EncodeHeader(10, 66)
+	if err != nil {
+		t.Fatalf("EncodeHeader(10, 66): %v", err)
+	}
+	denormPayload := append([]byte(nil), hdr66[:]...)
+	denormLimbs := make([]byte, 16)
+	binary.LittleEndian.PutUint64(denormLimbs[8:16], 1) // actual bitlen is 65 while header claims 66
+	denormPayload = append(denormPayload, denormLimbs...)
+	if _, _, rErr := ReadBigInt(bytes.NewReader(denormPayload)); !errors.Is(rErr, ErrInvalidFormat) {
+		t.Fatalf("denormalized top limb (actual < header): got %v", rErr)
 	}
 
 	// Truncated payload
 	truncPayload := append([]byte(nil), hdr[:]...)
 	truncPayload = append(truncPayload, make([]byte, 8)...)
-	if _, _, err := ReadBigInt(bytes.NewReader(truncPayload)); !errors.Is(err, ErrInvalidFormat) {
-		t.Fatalf("truncated payload: got %v", err)
+	if _, _, rErr := ReadBigInt(bytes.NewReader(truncPayload)); !errors.Is(rErr, ErrInvalidFormat) {
+		t.Fatalf("truncated payload: got %v", rErr)
 	}
 }
 

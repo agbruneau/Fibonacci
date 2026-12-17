@@ -6,7 +6,7 @@
 //
 //   - Display* functions write formatted output to an [io.Writer].
 //     They handle presentation logic and colorization.
-//     Examples: [DisplayResult], [DisplayProgress].
+//     Examples: [WriteDisplayResult], [DisplayProgress].
 //
 //   - Pure formatting helpers (duration, numbers, ETA) live in the format
 //     package and should be imported from there directly.
@@ -134,12 +134,6 @@ func displayScientificValue(out io.Writer, sci string, bitLen int, n uint64) err
 		ui.ColorGreen(), sci, ui.ColorReset(),
 		ui.ColorCyan(), format.FormatNumberString(strconv.Itoa(bitLen)), ui.ColorReset())
 	return err
-}
-
-// DisplayResult formats and prints the final calculation result using O(1)
-// binary metadata and canonical O(1) scientific notation (zero base-10 conversion).
-func DisplayResult(result *big.Int, n uint64, duration time.Duration, verbose, details, showValue bool, out io.Writer) {
-	_ = WriteDisplayResult(result, n, duration, verbose, details, showValue, orchestration.DefaultScientificPrecision, out)
 }
 
 // WriteDisplayResult renders the final calculation result with configurable

@@ -230,7 +230,7 @@ benchmark:
 # same targets weekly with a longer budget; 30s each is the local smoke test.
 ## fuzz-smoke: Run every fuzz target for 30s (mutation, not just seed replay)
 fuzz-smoke:
-	@for t in FuzzMul FuzzSqr; do \
+	@for t in FuzzMul FuzzSqr FuzzNTTMulSqr; do \
 		echo "==> internal/bigfft $$t"; \
 		$(GO) test -run='^$$' -fuzz="^$$t$$" -fuzztime=30s ./internal/bigfft/ || exit 1; \
 	done

@@ -19,10 +19,11 @@
 //     via ReleaseBumpAllocator, which resets it for reuse. Reset is exposed
 //     separately for reusing one allocator instance across multiple phases
 //     without a full release/acquire round-trip.
-//   - Element-wise word arithmetic delegates to math/big's
-//     internal assembly via go:linkname (arith_decl.go); there is no
-//     per-architecture split. The one build tag, purego, replaces those
-//     bindings with the math/bits code of arith_purego.go.
+//   - Element-wise word arithmetic uses native baseline x86-64 kernels
+//     (arith_amd64.go / arith_amd64.s under //go:build amd64 && !purego) with
+//     zero unsafe imports and zero go:linkname bindings, falling back to the
+//     pure-Go math/bits implementation in arith_purego.go on non-amd64 targets
+//     and whenever -tags purego is specified.
 //   - The FFT transform-result cache (fft_cache.go) is thread-safe
 //     (sync.RWMutex + LRU); it caches computed PolValues keyed by a
 //     hash/maphash digest of the input, not precomputed FFT plans.
@@ -39,11 +40,10 @@
 // by Rémy Oudompheng, upstream commit 24d4a6f8daec (2023-01-29), distributed
 // under the BSD 3-Clause license with the notice "Copyright (c) 2012 The Go
 // Authors". That license is kept verbatim in LICENSE in this directory, and
-// its conditions still apply to the upstream portions. Six files derive from
+// its conditions still apply to the upstream portions. Five files derive from
 // upstream, each opening with a header that lists what it took and what
 // changed:
 //
-//   - arith_decl.go from upstream arith_decl.go
 //   - fermat.go from upstream fermat.go
 //   - fft.go, fft_core.go, fft_poly.go and fft_recursion.go, split out of
 //     upstream fft.go

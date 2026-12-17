@@ -688,8 +688,8 @@ about 40 µs and 340 µs on the reference host, so each iteration read as either
 so the two sizes that decide between 115 200 and 460 800 bits were left out of
 the confidence score, and the crossover itself was a comparison of quantised
 means. The micro-benchmark and the calibration sweeps now time with
-`internal/clock`, which reads `QueryPerformanceCounter` on Windows as the
-`testing` package does. Ten consecutive quick passes on the reference host
+`internal/clock`, which calls `GetSystemTimePreciseAsFileTime` on Windows
+(100 ns resolution, zero `unsafe`). Ten consecutive quick passes on the reference host
 return 115 200 bits ten times, against seven of ten before. Confidence still
 stays under the escalation bar, because the 2000-word FFT arm still spreads
 1.4×, so the pass still escalates, now on a real measurement. Elsewhere the

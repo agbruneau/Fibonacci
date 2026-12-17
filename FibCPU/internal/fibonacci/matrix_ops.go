@@ -499,10 +499,13 @@ func assembleStrassenResult(dest *matrix, state *matrixState) {
 // TransformCachedWithBump (preserving ADR-0010 R1 cache replay wins while
 // reusing state.fftBump across forward, pointwise, and inverse phases)
 // (PERF-06, PERF-10, ANOM-08).
-func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
+func fftSqrMatrixElement(ctx context.Context, dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	if x.Sign() == 0 {
 		dst.SetInt64(0)
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	xWords := len(x.Bits())
 	k, m := bigfft.GetFFTParams(2*xWords + FFTSafetyMarginWords)
@@ -529,7 +532,7 @@ func fftSqrMatrixElement(dst, x *big.Int, ba *bigfft.BumpAllocator) error {
 	pv.Release()
 
 	ba.Reset()
-	p, err := v.InvTransformWithBump(ba)
+	p, err := v.InvTransformWithBumpContext(ctx, ba)
 	if err != nil {
 		return err
 	}
@@ -552,13 +555,13 @@ func squareTwoMatrixElementsFFT(ctx context.Context, mat *matrix, state *matrixS
 	ba := acquireMatrixBump(state, 2*maxWords)
 
 	if !inParallel {
-		if err := fftSqrMatrixElement(state.t2, mat.b, ba); err != nil {
+		if err := fftSqrMatrixElement(ctx, state.t2, mat.b, ba); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
 		}
-		return fftSqrMatrixElement(state.t3, mat.d, ba)
+		return fftSqrMatrixElement(ctx, state.t3, mat.d, ba)
 	}
 
 	k, m := bigfft.GetFFTParams(2*maxWords + FFTSafetyMarginWords)
@@ -614,19 +617,19 @@ func squareThreeMatrixElementsFFT(ctx context.Context, mat *matrix, state *matri
 		return squareThreeMatrixElementsFFTParallel(ctx, mat, state, maxWords, ba)
 	}
 
-	if err := fftSqrMatrixElement(state.t1, mat.a, ba); err != nil {
+	if err := fftSqrMatrixElement(ctx, state.t1, mat.a, ba); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
 	}
-	if err := fftSqrMatrixElement(state.t2, mat.b, ba); err != nil {
+	if err := fftSqrMatrixElement(ctx, state.t2, mat.b, ba); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("canceled during matrix FFT squaring: %w", err)
 	}
-	return fftSqrMatrixElement(state.t3, mat.d, ba)
+	return fftSqrMatrixElement(ctx, state.t3, mat.d, ba)
 }
 
 // squareThreeMatrixElementsFFTParallel runs forward transforms sequentially on
@@ -672,7 +675,7 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 			return sqrErr
 		}
 		aPoly.Release()
-		return fftInvTransformPolValues(state.t1, m, v, nil)
+		return fftInvTransformPolValues(ctx, state.t1, m, v, nil)
 	}
 	op2 := func() error {
 		v, sqrErr := bPoly.Sqr()
@@ -680,7 +683,7 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 			return sqrErr
 		}
 		bPoly.Release()
-		return fftInvTransformPolValues(state.t2, m, v, nil)
+		return fftInvTransformPolValues(ctx, state.t2, m, v, nil)
 	}
 	op3 := func() error {
 		ba.Reset()
@@ -689,7 +692,7 @@ func squareThreeMatrixElementsFFTParallel(ctx context.Context, mat *matrix, stat
 			return sqrErr
 		}
 		dPoly.Release()
-		return fftInvTransformPolValues(state.t3, m, v, ba)
+		return fftInvTransformPolValues(ctx, state.t3, m, v, ba)
 	}
 	return executeParallel3(ctx, op1, op2, op3)
 }

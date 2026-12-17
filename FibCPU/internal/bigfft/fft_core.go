@@ -13,16 +13,22 @@
 
 package bigfft
 
+import "sync/atomic"
+
 // fourier performs an unnormalized Fourier transform
 // of src, a length 1<<k vector of numbers modulo b^n+1
 // where b = 1<<_W.
 func fourier(dst, src []fermat, backward bool, n int, k uint) error {
+	return fourierCancel(dst, src, backward, n, k, nil)
+}
+
+func fourierCancel(dst, src []fermat, backward bool, n int, k uint, cancel *atomic.Bool) error {
 	fp1, tmp := acquireFermatPtr(n + 1)
 	fp2, tmp2 := acquireFermatPtr(n + 1)
 	defer releaseFermatPtr(fp1)
 	defer releaseFermatPtr(fp2)
 
-	return fourierRecursive(dst, src, backward, n, k, k, tmp, tmp2)
+	return fourierRecursiveUnifiedCancel(dst, src, backward, n, k, k, 0, tmp, tmp2, cancel)
 }
 
 // fourierWithBump performs the Fourier transform with its two top-level
@@ -30,6 +36,10 @@ func fourier(dst, src []fermat, backward bool, n int, k uint) error {
 // than the pooled-buffer path in fourier() (which acquires tmp/tmp2 via
 // acquireFermatPtr/releaseFermatPtr).
 func fourierWithBump(dst, src []fermat, backward bool, n int, k uint, ba *BumpAllocator) error {
+	return fourierWithBumpCancel(dst, src, backward, n, k, ba, nil)
+}
+
+func fourierWithBumpCancel(dst, src []fermat, backward bool, n int, k uint, ba *BumpAllocator, cancel *atomic.Bool) error {
 	// The bump allocator supplies the two top-level scratch buffers. It does
 	// NOT reach further down: the recursion's parallel branch must use the
 	// pool (BumpAllocator is not thread-safe) and its sequential branch reuses
@@ -38,7 +48,7 @@ func fourierWithBump(dst, src []fermat, backward bool, n int, k uint, ba *BumpAl
 	tmp := ba.allocFermat(n)
 	tmp2 := ba.allocFermat(n)
 
-	return fourierRecursiveUnified(dst, src, backward, n, k, k, 0, tmp, tmp2)
+	return fourierRecursiveUnifiedCancel(dst, src, backward, n, k, k, 0, tmp, tmp2, cancel)
 }
 
 func fftmul(x, y nat) (nat, error) {

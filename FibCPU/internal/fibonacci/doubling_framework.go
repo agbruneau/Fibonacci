@@ -383,6 +383,7 @@ func runCombineChunksParallel(numChunks int, fn func(chunkIdx int)) {
 	next.Store(1)
 	helpers := min(workers-1, numChunks-1)
 	var wg sync.WaitGroup
+	defer wg.Wait()
 	for range helpers {
 		if !tryAcquireTaskToken(sem) {
 			break
@@ -408,7 +409,6 @@ func runCombineChunksParallel(numChunks int, fn func(chunkIdx int)) {
 		}
 		fn(c)
 	}
-	wg.Wait()
 }
 
 // propagateSignedCarry propagates a small signed carry across out[lo:hi],

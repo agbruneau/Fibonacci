@@ -220,8 +220,17 @@ func next5Smooth(minLen int) (n, r0 int, k uint) {
 	var bestR0 int
 	var bestK uint
 
-	for _, r := range [3]int{1, 3, 5} {
-		ur := uint64(r)
+	radices := [3]struct {
+		r  int
+		ur uint64
+	}{
+		{1, 1},
+		{3, 3},
+		{5, 5},
+	}
+	for _, rad := range radices {
+		r := rad.r
+		ur := rad.ur
 		// Find smallest shift s >= nttMinLog2 with ur << s >= target.
 		quot := (target + ur - 1) / ur
 		shift := uint(bits.Len64(quot - 1))
