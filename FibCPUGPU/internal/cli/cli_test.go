@@ -907,22 +907,31 @@ func TestDoctorTimeoutAndPreflightGuards(t *testing.T) {
 	var out, errBuf bytes.Buffer
 
 	// Doctor JSON + text + quiet + canceled context + EPIPE.
+	workers := sysinfo.ResolveWorkers(context.Background())
+	wantCode := cli.ExitOK
+	wantOK := true
+	wantStatus := "fibcpugpu doctor: OK"
+	if !workers.CPUOK {
+		wantCode = cli.ExitInfra
+		wantOK = false
+		wantStatus = "fibcpugpu doctor: DEGRADED"
+	}
 	c := cli.Run(context.Background(), []string{"doctor", "--json", "-q"}, strings.NewReader(""), &out, &errBuf)
-	if c != cli.ExitOK || errBuf.Len() != 0 {
-		t.Fatalf("doctor --json -q got code=%d stderr=%q", c, errBuf.String())
+	if c != wantCode || errBuf.Len() != 0 {
+		t.Fatalf("doctor --json -q got code=%d (want %d) stderr=%q", c, wantCode, errBuf.String())
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
 		t.Fatalf("doctor invalid JSON: %v", err)
 	}
-	if doc["schema_version"] != float64(cli.SchemaVersion) || doc["ok"] != true {
-		t.Fatalf("doctor JSON unexpected: %v", doc)
+	if doc["schema_version"] != float64(cli.SchemaVersion) || doc["ok"] != wantOK {
+		t.Fatalf("doctor JSON unexpected (want ok=%v): %v", wantOK, doc)
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	if c = cli.Run(context.Background(), []string{"doctor"}, strings.NewReader(""), &out, &errBuf); c != cli.ExitOK || !strings.Contains(out.String(), "fibcpugpu doctor: OK") {
-		t.Fatalf("doctor text got code=%d out=%q", c, out.String())
+	if c = cli.Run(context.Background(), []string{"doctor"}, strings.NewReader(""), &out, &errBuf); c != wantCode || !strings.Contains(out.String(), wantStatus) {
+		t.Fatalf("doctor text got code=%d (want %d) out=%q", c, wantCode, out.String())
 	}
 
 	if c = cli.Run(context.Background(), []string{"doctor", "--json"}, strings.NewReader(""), errWriter{err: syscall.EPIPE}, &errBuf); c != cli.ExitInfra {

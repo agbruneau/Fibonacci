@@ -9,7 +9,7 @@ import (
 	"unicode/utf16"
 )
 
-// SchemaVersion is the closed JSON output schema version (PRD 5.2).
+// SchemaVersion is the closed JSON output schema version (ADR-0001 / GM-SYS-05).
 const SchemaVersion = 1
 
 // RenderError writes a single diagnostic line to stderr, tolerating closed fd 2 (2>&-).
@@ -63,7 +63,7 @@ func escapeJSONNonASCII(s string) string {
 	buf.Grow(len(s) + 16)
 	for _, r := range s {
 		switch {
-		case r < 0x80:
+		case r >= 0 && r < 0x80:
 			buf.WriteByte(byte(r))
 		case r <= 0xFFFF:
 			fmt.Fprintf(&buf, "\\u%04x", r)

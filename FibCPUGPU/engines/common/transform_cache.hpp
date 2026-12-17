@@ -12,7 +12,7 @@
 namespace fib::common {
 
 // -----------------------------------------------------------------------------
-// TransformCache REV-14 (PRD / Dossier 05 / T05)
+// TransformCache REV-14 (ADR-0001 / Dossier 05)
 //   - Strict memory cap <= 512 MiB with LRU eviction.
 //   - Strict domain separation key: (domain_tag, prime_id, delta_or_node_id, ntt_len).
 //   - Returns immutable std::shared_ptr<const std::vector<uint64_t>> handles under

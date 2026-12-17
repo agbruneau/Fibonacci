@@ -73,14 +73,13 @@ linters:
         - performance
         - style
       disabled-checks:
-        - whyNoLint
-        - wrapperFunc
-        - hugeParam
+        - whyNoLint    # Covered by strict suppression linter and repo invariant tests.
+        - wrapperFunc  # Intentional small wrappers preserve CLI/protocol readability.
+        - hugeParam    # Config/Report value structs avoid heap escapes on cold orchestration paths.
 
     gosec:
       excludes:
-        - G104
-        - G115
+        - G104 # Duplicate of errcheck, which is enabled across all packages.
 
     prealloc:
       simple: true
@@ -99,6 +98,14 @@ linters:
       - std-error-handling
 
     rules:
+      # Scoped G115 exclusion strictly for audited numeric/binary codec leaves (bitlen/limb/exponent
+      # conversions proven bounded by MaxBitlen=2^61, P in [1,34], and 256 KiB streaming buffers).
+      - path: ^internal/(fibc|oracle)/
+        linters:
+          - gosec
+        text: "G115:"
+
+      # Test files allow higher table-driven complexity and fixture helpers.
       - path: _test\.go
         linters:
           - gocyclo

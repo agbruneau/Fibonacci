@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/bench"
@@ -144,6 +145,7 @@ type colabExecEnv struct {
 	keep           bool
 	resolvedAccel  string
 	workers        int
+	finalized      bool
 }
 
 func prepareColabPureEnv(
@@ -338,10 +340,11 @@ func deployPureColabWorker(env *colabExecEnv, cmd Command, common CommonConfig, 
 	return nil
 }
 
-func finalizeColabEnv(ctx context.Context, env *colabExecEnv, succeeded bool, stderr io.Writer) (cuAfter, cuDelta float64, leaked int) {
-	if env == nil {
-		return 0, 0, 0
+func finalizeColabEnv(ctx context.Context, env *colabExecEnv, succeeded bool, stderr io.Writer) (cuAfter, cuDelta float64, leaked int, leakErr error) {
+	if env == nil || env.finalized {
+		return 0, 0, 0, nil
 	}
+	env.finalized = true
 	if env.stopBreaker != nil {
 		env.stopBreaker()
 	}
@@ -355,24 +358,27 @@ func finalizeColabEnv(ctx context.Context, env *colabExecEnv, succeeded bool, st
 	}
 	if env.keep && succeeded {
 		env.guard.DisarmAll()
-		return cuAfter, cuDelta, 0
+		return cuAfter, cuDelta, 0, nil
 	}
 	if env.guard != nil {
 		if cErr := env.guard.Close(); cErr != nil {
 			RenderWarning(stderr, fmt.Sprintf("colab cleanup warning: %v", cErr))
 		}
 	}
-	leaked = countLeakedSessions(finCtx, env.client, env.sessionNames)
-	return cuAfter, cuDelta, leaked
+	leaked, leakErr = countLeakedSessions(finCtx, env.client, env.sessionNames)
+	if leakErr != nil {
+		RenderWarning(stderr, fmt.Sprintf("colab leak check failed: %v", leakErr))
+	}
+	return cuAfter, cuDelta, leaked, leakErr
 }
 
-func countLeakedSessions(ctx context.Context, client *colab.Client, owned []string) int {
+func countLeakedSessions(ctx context.Context, client *colab.Client, owned []string) (int, error) {
 	if len(owned) == 0 {
-		return 0
+		return 0, nil
 	}
 	active, err := client.Sessions(ctx)
 	if err != nil {
-		return 0
+		return -1, fmt.Errorf("verify leaked colab sessions: %w", err)
 	}
 	ownedSet := make(map[string]struct{}, len(owned))
 	for _, s := range owned {
@@ -386,7 +392,7 @@ func countLeakedSessions(ctx context.Context, client *colab.Client, owned []stri
 			leaked++
 		}
 	}
-	return leaked
+	return leaked, nil
 }
 
 func buildPureColabSummary(env *colabExecEnv, cuAfter, cuDelta float64, leaked int, shards []ColabShardJSON) *ColabJSON {
@@ -415,7 +421,7 @@ func runColabCalc(ctx context.Context, cfg CalcConfig, deps colabExecDeps, stdou
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_, _, _ = finalizeColabEnv(ctx, env, false, stderr)
+			_, _, _, _ = finalizeColabEnv(ctx, env, false, stderr)
 		}
 	}()
 
@@ -474,7 +480,11 @@ func runColabCalc(ctx context.Context, cfg CalcConfig, deps colabExecDeps, stdou
 	}
 
 	succeeded = true
-	cuAfter, cuDelta, leaked := finalizeColabEnv(ctx, env, true, stderr)
+	cuAfter, cuDelta, leaked, leakErr := finalizeColabEnv(ctx, env, true, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	colabMeta := buildPureColabSummary(env, cuAfter, cuDelta, leaked, nil)
 	return emitColabCalcOutput(cfg, item, res, colabMeta, env.vramTierRemote, wallStart, stdout, stderr)
 }
@@ -563,7 +573,7 @@ func runColabList(ctx context.Context, cfg ListConfig, deps colabExecDeps, stdin
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_, _, _ = finalizeColabEnv(ctx, env, false, stderr)
+			_, _, _, _ = finalizeColabEnv(ctx, env, false, stderr)
 		}
 	}()
 
@@ -662,7 +672,11 @@ func executeColabListRun(
 	if cCode := commitListOutputs(ctx, cfg, orderedItems, rawTmp, zstTmp, stdout, stderr); cCode != ExitOK {
 		return cCode
 	}
-	cuAfter, cuDelta, leaked := finalizeColabEnv(ctx, env, true, stderr)
+	cuAfter, cuDelta, leaked, leakErr := finalizeColabEnv(ctx, env, true, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	colabMeta := buildPureColabSummary(env, cuAfter, cuDelta, leaked, nil)
 	return emitColabListOutput(cfg, plan, res, orderedItems, colabMeta, wallStart, stdout, stderr)
 }
@@ -729,7 +743,7 @@ func runColabRangeOrStride(ctx context.Context, cfg RangeConfig, isStride bool, 
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_, _, _ = finalizeColabEnv(ctx, env, false, stderr)
+			_, _, _, _ = finalizeColabEnv(ctx, env, false, stderr)
 		}
 	}()
 
@@ -800,7 +814,11 @@ func emitColabRangeOutcome(
 	wallStart time.Time,
 	stdout, stderr io.Writer,
 ) int {
-	cuAfter, cuDelta, leaked := finalizeColabEnv(ctx, env, true, stderr)
+	cuAfter, cuDelta, leaked, leakErr := finalizeColabEnv(ctx, env, true, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	pillar := "colab_cpu"
 	if env.useCUDA {
 		pillar = "colab_gpu"
@@ -839,7 +857,7 @@ func runColabStream(ctx context.Context, cfg StreamConfig, deps colabExecDeps, s
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_, _, _ = finalizeColabEnv(ctx, env, false, stderr)
+			_, _, _, _ = finalizeColabEnv(ctx, env, false, stderr)
 		}
 	}()
 
@@ -867,7 +885,11 @@ func runColabStream(ctx context.Context, cfg StreamConfig, deps colabExecDeps, s
 	}
 
 	succeeded = true
-	cuAfter, cuDelta, leaked := finalizeColabEnv(ctx, env, true, stderr)
+	cuAfter, cuDelta, leaked, leakErr := finalizeColabEnv(ctx, env, true, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	pillar := "colab_cpu"
 	if env.useCUDA {
 		pillar = "colab_gpu"
@@ -942,7 +964,7 @@ func runColabBench(ctx context.Context, cfg BenchConfig, deps colabExecDeps, std
 	succeeded := false
 	defer func() {
 		if !succeeded {
-			_, _, _ = finalizeColabEnv(ctx, env, false, stderr)
+			_, _, _, _ = finalizeColabEnv(ctx, env, false, stderr)
 		}
 	}()
 
@@ -974,7 +996,11 @@ func runColabBench(ctx context.Context, cfg BenchConfig, deps colabExecDeps, std
 	}
 
 	succeeded = true
-	cuAfter, cuDelta, leaked := finalizeColabEnv(ctx, env, true, stderr)
+	cuAfter, cuDelta, leaked, leakErr := finalizeColabEnv(ctx, env, true, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	colabMeta := buildPureColabSummary(env, cuAfter, cuDelta, leaked, nil)
 	wrapped := BenchJSON{Report: report, Colab: colabMeta}
 	if cfg.Out != "" {
@@ -1180,19 +1206,29 @@ func uploadRemoteBytes(ctx context.Context, client *colab.Client, session, remot
 	if err != nil {
 		return err
 	}
-	writeErr := writeAllAndClose(stream.Stdin, data)
-	if stream.Stdout != nil {
-		_, _ = io.Copy(io.Discard, stream.Stdout)
-		_ = stream.Stdout.Close()
-	}
 	var errBuf boundedStderr
-	if stream.Stderr != nil {
-		_, _ = io.Copy(&errBuf, stream.Stderr)
-		_ = stream.Stderr.Close()
+	var drainWG sync.WaitGroup
+	if stream.Stdout != nil {
+		drainWG.Add(1)
+		go func() {
+			defer drainWG.Done()
+			_, _ = io.Copy(io.Discard, stream.Stdout)
+			_ = stream.Stdout.Close()
+		}()
 	}
+	if stream.Stderr != nil {
+		drainWG.Add(1)
+		go func() {
+			defer drainWG.Done()
+			_, _ = io.Copy(&errBuf, stream.Stderr)
+			_ = stream.Stderr.Close()
+		}()
+	}
+	writeErr := writeAllAndClose(stream.Stdin, data)
+	drainWG.Wait()
 	waitCode, waitErr := stream.Wait()
 	if writeErr != nil {
-		return fmt.Errorf("%w: upload %s: %v", colab.ErrSSH, remotePath, writeErr)
+		return fmt.Errorf("%w: upload %s: %w", colab.ErrSSH, remotePath, writeErr)
 	}
 	if waitErr != nil || waitCode != 0 {
 		return fmt.Errorf("%w: upload %s exit=%d %s", colab.ErrSSH, remotePath, waitCode, sanitizeSingleLineASCII(errBuf.String()))

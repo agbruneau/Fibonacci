@@ -2,10 +2,12 @@ package cli
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strconv"
@@ -261,6 +263,47 @@ type hybridCalcColabMeta struct {
 	pillar      string
 }
 
+type hybridColabPairOutcome struct {
+	out  hybridCalcOutcome
+	meta hybridCalcColabMeta
+}
+
+func waitHybridPair(
+	localCh <-chan hybridCalcOutcome,
+	colabCh <-chan hybridColabPairOutcome,
+	cancelPair context.CancelFunc,
+) (lRes, cRes hybridCalcOutcome, meta hybridCalcColabMeta) {
+	var gotLocal, gotColab bool
+	for !gotLocal || !gotColab {
+		select {
+		case r := <-localCh:
+			lRes = r
+			gotLocal = true
+			if r.code != ExitOK {
+				cancelPair()
+			}
+		case r := <-colabCh:
+			cRes = r.out
+			meta = r.meta
+			gotColab = true
+			if r.out.code != ExitOK {
+				cancelPair()
+			}
+		}
+	}
+	return lRes, cRes, meta
+}
+
+func selectPrimaryHybridPairFailure(lRes, cRes hybridCalcOutcome) (hybridCalcOutcome, bool) {
+	if lRes.code == ExitOK && cRes.code == ExitOK {
+		return hybridCalcOutcome{}, false
+	}
+	if lRes.code != ExitOK && (cRes.code == ExitOK || lRes.code != ExitCanceled || cRes.code == ExitCanceled) {
+		return lRes, true
+	}
+	return cRes, true
+}
+
 func runHybridCalc(ctx context.Context, cfg CalcConfig, deps colabExecDeps, stdout, stderr io.Writer) int {
 	wallStart := time.Now()
 	client, hsum, preCode := prepareHybridSummary(ctx, Command{Action: ActionCalc, Calc: cfg}, cfg.CommonConfig, cfg.N, 0, cfg.Output, deps, stderr)
@@ -305,7 +348,11 @@ func runHybridCalc(ctx context.Context, cfg CalcConfig, deps colabExecDeps, stdo
 	li := lRes.res.Items[0]
 	succeeded = true
 	stopBreaker()
-	afterUsage, leaked := finalizeHybridCluster(ctx, client, provRes.Guard, collectClusterSessionNames(provRes), cfg.Colab.Keep, hsum.before, stderr)
+	afterUsage, leaked, leakErr := finalizeHybridCluster(ctx, client, provRes.Guard, collectClusterSessionNames(provRes), cfg.Colab.Keep, hsum.before, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	pillars := collectCalcPillars(localSpec.isCUDA, cMeta.pillar, provRes)
 	meta := buildHybridColabSummary(
 		hsum.before, afterUsage, hsum.gpu, provRes.ActiveCPUWorkers,
@@ -372,11 +419,14 @@ func executeHybridCalcPair(
 	localEng, localMem, rawTmp string,
 	deps colabExecDeps,
 ) (lRes, cRes hybridCalcOutcome, meta hybridCalcColabMeta) {
+	pairCtx, cancelPair := context.WithCancel(monCtx)
+	defer cancelPair()
+
 	localCh := make(chan hybridCalcOutcome, 1)
-	colabCh := make(chan hybridCalcOutcome, 1)
+	colabCh := make(chan hybridColabPairOutcome, 1)
 
 	go func() {
-		args, aErr := buildCalcWorkerArgs(monCtx, localSpec.spec, cfg, localMem, rawTmp)
+		args, aErr := buildCalcWorkerArgs(pairCtx, localSpec.spec, cfg, localMem, rawTmp)
 		if aErr != nil {
 			localCh <- hybridCalcOutcome{code: ExitInfra, err: aErr}
 			return
@@ -385,21 +435,19 @@ func executeHybridCalcPair(
 			Mode: protocol.ModeCalc, Targets: []uint64{cfg.N}, Precision: cfg.Precision,
 			ExpectedEngine: expectedWorkerEngine(localEng), PrimeSource: deps.randomPrimes,
 		}
-		res, code, err := invokeLocalHybridWorker(monCtx, deps, localSpec, args, protoCfg, true)
+		res, code, err := invokeLocalHybridWorker(pairCtx, deps, localSpec, args, protoCfg, true)
 		localCh <- hybridCalcOutcome{res: res, code: code, err: err}
 	}()
 
 	go func() {
-		pw, pErr := deployPrimaryHybridWorker(monCtx, client, provRes, cfg.CommonConfig, cfg.N, false, deps)
+		pw, pErr := deployPrimaryHybridWorker(pairCtx, client, provRes, cfg.CommonConfig, cfg.N, false, deps)
 		if pErr != nil {
-			colabCh <- hybridCalcOutcome{code: mapColabExecFailure(breaker, pErr), err: pErr}
+			colabCh <- hybridColabPairOutcome{out: hybridCalcOutcome{code: mapColabExecFailure(breaker, pErr), err: pErr}}
 			return
 		}
-		meta.remoteBuilt = pw.remoteBuilt
-		meta.vramTier = pw.vramTier
-		meta.pillar = "colab_cpu"
+		cMeta := hybridCalcColabMeta{remoteBuilt: pw.remoteBuilt, vramTier: pw.vramTier, pillar: "colab_cpu"}
 		if pw.useCUDA {
-			meta.pillar = "colab_gpu"
+			cMeta.pillar = "colab_gpu"
 		}
 		cCfg := cfg
 		cCfg.Format = FormatNone
@@ -408,13 +456,11 @@ func executeHybridCalcPair(
 			Mode: protocol.ModeCalc, Targets: []uint64{cfg.N}, Precision: cfg.Precision,
 			ExpectedEngine: expectedColabCalcEngine(pw.useCUDA), PrimeSource: deps.randomPrimes,
 		}
-		res, code, err := runRemoteWorkerIPC(monCtx, client, pw.session, pw.binPath, buildColabCalcArgs(cCfg, ""), protoCfg, true)
-		colabCh <- hybridCalcOutcome{res: res, code: code, err: err}
+		res, code, err := runRemoteWorkerIPC(pairCtx, client, pw.session, pw.binPath, buildColabCalcArgs(cCfg, ""), protoCfg, true)
+		colabCh <- hybridColabPairOutcome{out: hybridCalcOutcome{res: res, code: code, err: err}, meta: cMeta}
 	}()
 
-	lRes = <-localCh
-	cRes = <-colabCh
-	return lRes, cRes, meta
+	return waitHybridPair(localCh, colabCh, cancelPair)
 }
 
 func checkHybridCalcPairErrors(lRes, cRes hybridCalcOutcome, breaker *colab.WallClockBreaker, stderr io.Writer) int {
@@ -422,13 +468,9 @@ func checkHybridCalcPairErrors(lRes, cRes hybridCalcOutcome, breaker *colab.Wall
 		RenderError(stderr, breaker.Err().Error())
 		return ExitCanceled
 	}
-	if lRes.code != ExitOK {
-		RenderError(stderr, errMsgOrCode(lRes.err, lRes.code))
-		return lRes.code
-	}
-	if cRes.code != ExitOK {
-		RenderError(stderr, errMsgOrCode(cRes.err, cRes.code))
-		return cRes.code
+	if fail, hasFail := selectPrimaryHybridPairFailure(lRes, cRes); hasFail {
+		RenderError(stderr, errMsgOrCode(fail.err, fail.code))
+		return fail.code
 	}
 	if len(lRes.res.Items) != 1 || len(cRes.res.Items) != 1 {
 		RenderError(stderr, "verification failed: hybrid calc missing verified item")
@@ -548,7 +590,11 @@ func executeHybridListCluster(
 	}
 	succeeded = true
 	stopBreaker()
-	afterUsage, leaked := finalizeHybridCluster(ctx, client, provRes.Guard, collectClusterSessionNames(provRes), cfg.Colab.Keep, hsum.before, stderr)
+	afterUsage, leaked, leakErr := finalizeHybridCluster(ctx, client, provRes.Guard, collectClusterSessionNames(provRes), cfg.Colab.Keep, hsum.before, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return ExitInfra
+	}
 	localPillar := "local_cpu"
 	if localSpec.isCUDA {
 		localPillar = "local_gpu"
@@ -576,11 +622,14 @@ func runHybridListPair(
 	localEng, rawTmp string,
 	deps colabExecDeps,
 ) (lRes, cRes hybridCalcOutcome, meta hybridCalcColabMeta) {
+	pairCtx, cancelPair := context.WithCancel(monCtx)
+	defer cancelPair()
+
 	localCh := make(chan hybridCalcOutcome, 1)
-	colabCh := make(chan hybridCalcOutcome, 1)
+	colabCh := make(chan hybridColabPairOutcome, 1)
 
 	go func() {
-		wArgs, aErr := buildListWorkerArgs(monCtx, cfg, localSpec.spec, planPath, rawTmp)
+		wArgs, aErr := buildListWorkerArgs(pairCtx, cfg, localSpec.spec, planPath, rawTmp)
 		if aErr != nil {
 			localCh <- hybridCalcOutcome{code: ExitInfra, err: aErr}
 			return
@@ -590,25 +639,23 @@ func runHybridListPair(
 			HasPlanFile: true, ExpectedPlanSHA256: planSHA, Precision: cfg.Precision,
 			ExpectedEngine: expectedWorkerEngine(localEng), PrimeSource: deps.randomPrimes,
 		}
-		res, code, err := invokeLocalHybridWorker(monCtx, deps, localSpec, wArgs, protoCfg, true)
+		res, code, err := invokeLocalHybridWorker(pairCtx, deps, localSpec, wArgs, protoCfg, true)
 		localCh <- hybridCalcOutcome{res: res, code: code, err: err}
 	}()
 
 	go func() {
-		pw, pErr := deployPrimaryHybridWorker(monCtx, client, provRes, cfg.CommonConfig, maxN, false, deps)
+		pw, pErr := deployPrimaryHybridWorker(pairCtx, client, provRes, cfg.CommonConfig, maxN, false, deps)
 		if pErr != nil {
-			colabCh <- hybridCalcOutcome{code: mapColabExecFailure(breaker, pErr), err: pErr}
+			colabCh <- hybridColabPairOutcome{out: hybridCalcOutcome{code: mapColabExecFailure(breaker, pErr), err: pErr}}
 			return
 		}
-		meta.remoteBuilt = pw.remoteBuilt
-		meta.vramTier = pw.vramTier
-		meta.pillar = "colab_cpu"
+		cMeta := hybridCalcColabMeta{remoteBuilt: pw.remoteBuilt, vramTier: pw.vramTier, pillar: "colab_cpu"}
 		if pw.useCUDA {
-			meta.pillar = "colab_gpu"
+			cMeta.pillar = "colab_gpu"
 		}
 		remotePlan := colab.RemoteExportTempPath(randomColabTag("hplan") + ".json")
-		if uErr := uploadRemoteBytes(monCtx, client, pw.session, remotePlan, planBytes); uErr != nil {
-			colabCh <- hybridCalcOutcome{code: mapColabExecFailure(breaker, uErr), err: uErr}
+		if uErr := uploadRemoteBytes(pairCtx, client, pw.session, remotePlan, planBytes); uErr != nil {
+			colabCh <- hybridColabPairOutcome{out: hybridCalcOutcome{code: mapColabExecFailure(breaker, uErr), err: uErr}, meta: cMeta}
 			return
 		}
 		defer func() { _ = colab.RemoveRemoteTemp(monCtx, client, pw.session, remotePlan) }()
@@ -620,11 +667,11 @@ func runHybridListPair(
 			HasPlanFile: true, ExpectedPlanSHA256: planSHA, Precision: cfg.Precision,
 			ExpectedEngine: expectedColabCalcEngine(pw.useCUDA), PrimeSource: deps.randomPrimes,
 		}
-		res, code, err := runRemoteWorkerIPC(monCtx, client, pw.session, pw.binPath, buildColabListArgs(cCfg, remotePlan, ""), protoCfg, true)
-		colabCh <- hybridCalcOutcome{res: res, code: code, err: err}
+		res, code, err := runRemoteWorkerIPC(pairCtx, client, pw.session, pw.binPath, buildColabListArgs(cCfg, remotePlan, ""), protoCfg, true)
+		colabCh <- hybridColabPairOutcome{out: hybridCalcOutcome{res: res, code: code, err: err}, meta: cMeta}
 	}()
 
-	return <-localCh, <-colabCh, meta
+	return waitHybridPair(localCh, colabCh, cancelPair)
 }
 
 func checkHybridListErrors(lRes, cRes hybridCalcOutcome, breaker *colab.WallClockBreaker, stderr io.Writer) int {
@@ -632,13 +679,9 @@ func checkHybridListErrors(lRes, cRes hybridCalcOutcome, breaker *colab.WallCloc
 		RenderError(stderr, breaker.Err().Error())
 		return ExitCanceled
 	}
-	if lRes.code != ExitOK {
-		RenderError(stderr, errMsgOrCode(lRes.err, lRes.code))
-		return lRes.code
-	}
-	if cRes.code != ExitOK {
-		RenderError(stderr, errMsgOrCode(cRes.err, cRes.code))
-		return cRes.code
+	if fail, hasFail := selectPrimaryHybridPairFailure(lRes, cRes); hasFail {
+		RenderError(stderr, errMsgOrCode(fail.err, fail.code))
+		return fail.code
 	}
 	return ExitOK
 }
@@ -930,7 +973,11 @@ func executeHybridPullQueue(
 	sort.Slice(st.results, func(i, j int) bool { return st.results[i].chunk.index < st.results[j].chunk.index })
 	succeeded = true
 	stopBreaker()
-	afterUsage, leaked := finalizeHybridCluster(ctx, client, guard, st.ownedSessions, common.Colab.Keep, hsum.before, stderr)
+	afterUsage, leaked, leakErr := finalizeHybridCluster(ctx, client, guard, st.ownedSessions, common.Colab.Keep, hsum.before, stderr)
+	if leakErr != nil {
+		RenderError(stderr, leakErr.Error())
+		return hybridQueueOutcome{}, ExitInfra
+	}
 	meta := buildHybridColabSummary(
 		hsum.before, afterUsage, hsum.gpu, st.activeCPUW,
 		hsum.cpuHighMem || hsum.gpuHighMem, common.Colab.RemoteBuild || st.remoteBuilt, st.vramTierRemote,
@@ -1265,8 +1312,8 @@ func buildHybridChunks(start, end, step uint64, action Action, prec int, precSet
 	if action == ActionStream {
 		return buildAlignedStreamChunks(start, end, total, prec, precSet, workerCount)
 	}
-	targetChunks := min(int(total), max(workerCount*4, 8))
-	if total < uint64(targetChunks) {
+	targetChunks := max(workerCount*4, 8)
+	if total < uint64(targetChunks) && total <= math.MaxInt {
 		targetChunks = int(total)
 	}
 	base := total / uint64(targetChunks)
@@ -1324,6 +1371,14 @@ func assembleHybridRangeJSON(cfg RangeConfig, isStride bool, step uint64, out hy
 	var totalCount, totalBits uint64
 	var seedMS, stepMS, computeMS float64
 	digests := make([]oracle.StreamDigest, 0, len(out.results))
+	effStep := step
+	if effStep == 0 {
+		effStep = 1
+	}
+	lastTerm := cfg.Start
+	if cfg.End >= cfg.Start {
+		lastTerm = cfg.Start + ((cfg.End-cfg.Start)/effStep)*effStep
+	}
 	var lastBitlen uint64
 	var lastSci string
 	for i := range out.results {
@@ -1344,7 +1399,7 @@ func assembleHybridRangeJSON(cfg RangeConfig, isStride bool, step uint64, out hy
 				digests = append(digests, d)
 			}
 		}
-		if cr.chunk.end == cfg.End {
+		if cr.chunk.end == lastTerm {
 			if cr.res.Done.LastBitlen != nil {
 				lastBitlen = *cr.res.Done.LastBitlen
 			}
@@ -1481,9 +1536,7 @@ func decodeProtocolDigest(d *protocol.DigestSummary) (oracle.StreamDigest, error
 func encodeProtocolDigest(d oracle.StreamDigest) *protocol.DigestSummary {
 	toHex16 := func(v uint64) string {
 		var b [8]byte
-		for i := range 8 {
-			b[7-i] = byte(v >> (uint(i) * 8))
-		}
+		binary.BigEndian.PutUint64(b[:], v)
 		return hex.EncodeToString(b[:])
 	}
 	return &protocol.DigestSummary{
@@ -1637,7 +1690,7 @@ func finalizeHybridCluster(
 	keep bool,
 	before colab.UsageInfo,
 	stderr io.Writer,
-) (after colab.UsageInfo, leaked int) {
+) (after colab.UsageInfo, leaked int, leakErr error) {
 	finCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), colab.DefaultStopTimeout)
 	defer cancel()
 
@@ -1647,10 +1700,14 @@ func finalizeHybridCluster(
 	}
 	if keep {
 		guard.DisarmAll()
-		return after, 0
+		return after, 0, nil
 	}
 	if cErr := guard.Close(); cErr != nil {
 		RenderWarning(stderr, fmt.Sprintf("colab cleanup warning: %v", cErr))
 	}
-	return after, countLeakedSessions(finCtx, client, owned)
+	leaked, leakErr = countLeakedSessions(finCtx, client, owned)
+	if leakErr != nil {
+		RenderWarning(stderr, fmt.Sprintf("colab leak check failed: %v", leakErr))
+	}
+	return after, leaked, leakErr
 }

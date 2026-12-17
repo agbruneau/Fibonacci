@@ -94,15 +94,24 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 $objdumpCmd = Get-Command objdump.exe -ErrorAction SilentlyContinue
-if ($objdumpCmd) {
-    $zmmMatches = & $objdumpCmd.Source -d $OutExe | Select-String -Pattern "\bzmm"
-    if ($zmmMatches) {
-        Write-Error "AVX-512 zmm instruction found in $OutExe"
-        exit 1
+if (-not $objdumpCmd) {
+    $mingwBinDir = Split-Path -Parent $CXX
+    $candObjdump = Join-Path $mingwBinDir "objdump.exe"
+    if (Test-Path $candObjdump) {
+        $objdumpCmd = Get-Command $candObjdump
     }
 }
+if (-not $objdumpCmd) {
+    Write-Error "objdump.exe not found in PATH or MinGW directory; cannot verify 0 AVX-512 zmm invariant."
+    exit 1
+}
+$zmmMatches = & $objdumpCmd.Source -d $OutExe | Select-String -Pattern "\bzmm"
+if ($zmmMatches) {
+    Write-Error "AVX-512 zmm instruction found in $OutExe"
+    exit 1
+}
 
-Write-Host "PASS: built static Windows worker $OutExe"
+Write-Host "PASS: built static Windows worker $OutExe (0 zmm verified via objdump)"
 
 if ($Test) {
     if (-not (Test-Path $TestBinDir)) {
@@ -128,5 +137,5 @@ if ($Test) {
     & $testProto
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "PASS: native Windows C++ non-GMP tests green"
+    Write-Host "PASS: 3/3 native Windows C++ non-GMP tests green (6 GMP-backed suites run in WSL2 via scripts/check-wsl.sh)"
 }

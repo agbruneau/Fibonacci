@@ -21,7 +21,7 @@ var (
 	Commit  = "unknown"
 )
 
-// Normative CLI exit codes (PRD 5.3).
+// Normative CLI exit codes (ADR-0001 / contracts/feature_map.md).
 const (
 	ExitOK       = 0
 	ExitUsage    = 2

@@ -200,7 +200,7 @@ func TestBinetBitlenSciAndFIBCSize(t *testing.T) {
 		}
 	}
 
-	// Verify 4 milestone FIBC sum = 13,971,618,624 bytes (PRD §3.4).
+	// Verify 4 milestone FIBC sum = 13,971,618,624 bytes (ADR-0001 / Dossier 06).
 	var sum uint64
 	for _, n := range []uint64{1_000_000_000, 10_000_000_000, 50_000_000_000, 100_000_000_000} {
 		sz, err := oracle.ExpectedFIBCSize(n)
@@ -223,7 +223,7 @@ func TestBinetBitlenSciAndFIBCSize(t *testing.T) {
 		t.Error("ExpectedBitLenAndSci precision=35 should fail")
 	}
 
-	// Verify FIBS rollover vector n = 86,974,243,384, P=7 -> 1.000000e+18176541887 (PRD §4.1).
+	// Verify FIBS rollover vector n = 86,974,243,384, P=7 -> 1.000000e+18176541887 (GM-STREAM-05).
 	sciRollPrev, err := oracle.ExpectedSci(86_974_243_383, 7)
 	if err != nil || sciRollPrev != "6.180340e+18176541886" {
 		t.Logf("note sci(86974243383) = %q err=%v", sciRollPrev, err)
@@ -240,7 +240,7 @@ func TestBinetBitlenSciAndFIBCSize(t *testing.T) {
 func TestDigest3HashMergeAndPermutation(t *testing.T) {
 	t.Parallel()
 
-	// Exact pinned vectors from PRD §3.5.
+	// Exact pinned digest golden vectors (Dossier 06 / GM-STREAM-03).
 	bigFib := func(n int) (uint64, []uint64) {
 		a, b := big.NewInt(0), big.NewInt(1)
 		for i := 0; i < n; i++ {

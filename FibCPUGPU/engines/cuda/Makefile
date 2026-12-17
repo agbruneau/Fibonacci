@@ -15,6 +15,7 @@ CUDA_ARCH_FLAGS := \
 
 NVCC_FLAGS := -std=c++20 -O3 --cudart static --threads 0 \
 	-I../common -Iinclude -Isrc \
+	-Werror all-warnings \
 	-Xcompiler -Wall,-Wextra,-Werror \
 	$(CUDA_ARCH_FLAGS)
 

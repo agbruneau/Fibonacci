@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -58,63 +59,75 @@ public:
         // and external callers serialize cleanly without deadlocking.
         std::unique_lock<std::mutex> dispatch_lock(dispatch_mtx_);
 
-        std::atomic<size_t> next_block{0ULL};
-        std::atomic<size_t> remaining_workers{active_workers - 1ULL};
-
-        auto run_worker_loop = [&](size_t worker_id) {
-            for (;;) {
-                size_t b = next_block.fetch_add(1ULL, std::memory_order_relaxed);
-                if (b >= num_blocks) {
-                    break;
-                }
-                size_t lo = b * block_size;
-                size_t hi = std::min(total, lo + block_size);
-                fn(worker_id, lo, hi);
-            }
-        };
-
-        auto trampoline = +[](void* ctx, size_t worker_id) {
-            auto* self = static_cast<JobState<Fn>*>(ctx);
-            for (;;) {
-                size_t b = self->next_block->fetch_add(1ULL, std::memory_order_relaxed);
-                if (b >= self->num_blocks) {
-                    break;
-                }
-                size_t lo = b * self->block_size;
-                size_t hi = std::min(self->total, lo + self->block_size);
-                (*(self->fn))(worker_id, lo, hi);
-            }
-        };
-
-        JobState<Fn> state{&fn, &next_block, total, block_size, num_blocks};
-
+        std::exception_ptr first_exc = nullptr;
         {
-            std::lock_guard<std::mutex> lk(work_mtx_);
-            current_fn_ = trampoline;
-            current_ctx_ = &state;
-            current_active_ = active_workers;
-            remaining_ptr_ = &remaining_workers;
-            ++generation_;
+            std::atomic<size_t> next_block{0ULL};
+            std::atomic<size_t> remaining_workers{active_workers - 1ULL};
+            std::atomic<bool> failed{false};
+            std::mutex exc_mtx;
+
+            auto run_worker_loop = [&](size_t worker_id) noexcept {
+                try {
+                    for (;;) {
+                        if (failed.load(std::memory_order_acquire)) {
+                            break;
+                        }
+                        size_t b = next_block.fetch_add(1ULL, std::memory_order_relaxed);
+                        if (b >= num_blocks) {
+                            break;
+                        }
+                        size_t lo = b * block_size;
+                        size_t hi = std::min(total, lo + block_size);
+                        fn(worker_id, lo, hi);
+                    }
+                } catch (...) {
+                    record_exception(failed, exc_mtx, first_exc);
+                }
+            };
+
+            auto trampoline = +[](void* ctx, size_t worker_id) noexcept {
+                auto* self = static_cast<JobState<Fn>*>(ctx);
+                try {
+                    for (;;) {
+                        if (self->failed->load(std::memory_order_acquire)) {
+                            break;
+                        }
+                        size_t b = self->next_block->fetch_add(1ULL, std::memory_order_relaxed);
+                        if (b >= self->num_blocks) {
+                            break;
+                        }
+                        size_t lo = b * self->block_size;
+                        size_t hi = std::min(self->total, lo + self->block_size);
+                        (*(self->fn))(worker_id, lo, hi);
+                    }
+                } catch (...) {
+                    record_exception(*(self->failed), *(self->exc_mtx), *(self->first_exc));
+                }
+            };
+
+            JobState<Fn> state{
+                &fn, &next_block, total, block_size, num_blocks, &failed, &exc_mtx, &first_exc,
+            };
+
+            DispatchGuard guard{this, &remaining_workers, false};
+            {
+                std::lock_guard<std::mutex> lk(work_mtx_);
+                current_fn_ = trampoline;
+                current_ctx_ = &state;
+                current_active_ = active_workers;
+                remaining_ptr_ = &remaining_workers;
+                ++generation_;
+                guard.armed = true;
+            }
+            work_cv_.notify_all();
+
+            // Caller participates as worker 0 immediately.
+            run_worker_loop(0ULL);
+            // DispatchGuard joins all background workers and clears shared pointers before
+            // stack-allocated state, atomics, and mutex leave scope.
         }
-        work_cv_.notify_all();
-
-        // Caller participates as worker 0 immediately.
-        run_worker_loop(0ULL);
-
-        // Wait until all participating background workers finish their stolen blocks.
-        if (remaining_workers.load(std::memory_order_acquire) != 0ULL) {
-            std::unique_lock<std::mutex> lk(done_mtx_);
-            done_cv_.wait(lk, [&]() {
-                return remaining_workers.load(std::memory_order_acquire) == 0ULL;
-            });
-        }
-
-        {
-            std::lock_guard<std::mutex> lk(work_mtx_);
-            current_fn_ = nullptr;
-            current_ctx_ = nullptr;
-            current_active_ = 0ULL;
-            remaining_ptr_ = nullptr;
+        if (first_exc) {
+            std::rethrow_exception(first_exc);
         }
     }
 
@@ -126,7 +139,42 @@ private:
         size_t total;
         size_t block_size;
         size_t num_blocks;
+        std::atomic<bool>* failed;
+        std::mutex* exc_mtx;
+        std::exception_ptr* first_exc;
     };
+
+    struct DispatchGuard {
+        StealPool* pool;
+        std::atomic<size_t>* rem;
+        bool armed = false;
+
+        ~DispatchGuard() noexcept {
+            if (!armed) {
+                return;
+            }
+            if (rem->load(std::memory_order_acquire) != 0ULL) {
+                std::unique_lock<std::mutex> lk(pool->done_mtx_);
+                pool->done_cv_.wait(lk, [&]() {
+                    return rem->load(std::memory_order_acquire) == 0ULL;
+                });
+            }
+            std::lock_guard<std::mutex> lk(pool->work_mtx_);
+            pool->current_fn_ = nullptr;
+            pool->current_ctx_ = nullptr;
+            pool->current_active_ = 0ULL;
+            pool->remaining_ptr_ = nullptr;
+        }
+    };
+
+    static void record_exception(std::atomic<bool>& failed, std::mutex& exc_mtx,
+                                 std::exception_ptr& first_exc) noexcept {
+        failed.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(exc_mtx);
+        if (!first_exc) {
+            first_exc = std::current_exception();
+        }
+    }
 
     static bool& in_worker_tls() noexcept {
         thread_local bool in_worker = false;
@@ -162,7 +210,7 @@ private:
         in_worker_tls() = true;
         uint64_t seen_gen = 0ULL;
         for (;;) {
-            void (*fn_ptr)(void*, size_t) = nullptr;
+            void (*fn_ptr)(void*, size_t) noexcept = nullptr;
             void* ctx = nullptr;
             std::atomic<size_t>* rem = nullptr;
             bool participate = false;
@@ -196,7 +244,7 @@ private:
     std::mutex done_mtx_;
     std::condition_variable done_cv_;
 
-    void (*current_fn_)(void*, size_t) = nullptr;
+    void (*current_fn_)(void*, size_t) noexcept = nullptr;
     void* current_ctx_ = nullptr;
     size_t current_active_ = 0ULL;
     std::atomic<size_t>* remaining_ptr_ = nullptr;

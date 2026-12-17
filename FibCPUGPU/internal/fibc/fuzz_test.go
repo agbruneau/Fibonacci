@@ -25,6 +25,12 @@ func FuzzValidateFIBCFrame(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte("FIBC\x01\x00\x00\x00"))
 	f.Add(make([]byte, fibc.HeaderSize))
+	var overMax [fibc.HeaderSize]byte
+	copy(overMax[0:4], fibc.Magic)
+	binary.LittleEndian.PutUint32(overMax[4:8], fibc.Version)
+	binary.LittleEndian.PutUint64(overMax[8:16], 1)
+	binary.LittleEndian.PutUint64(overMax[16:24], fibc.MaxBitlen+1)
+	f.Add(overMax[:])
 
 	primes := []uint64{1_000_000_007, 2_305_843_009_213_693_951}
 	ctx := context.Background()
@@ -33,6 +39,9 @@ func FuzzValidateFIBCFrame(f *testing.F) {
 		sum, err := fibc.ValidateFIBCFrame(ctx, bytes.NewReader(data), primes, nil)
 		if err != nil {
 			return
+		}
+		if sum.Bitlen > fibc.MaxBitlen {
+			t.Fatalf("accepted bitlen=%d > MaxBitlen=%d", sum.Bitlen, fibc.MaxBitlen)
 		}
 		if sum.NumLimbs != fibc.LimbsCount(sum.Bitlen) {
 			t.Fatalf("NumLimbs=%d != LimbsCount(%d)=%d", sum.NumLimbs, sum.Bitlen, fibc.LimbsCount(sum.Bitlen))

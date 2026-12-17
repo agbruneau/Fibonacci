@@ -14,7 +14,7 @@
 namespace fib::common {
 
 // -----------------------------------------------------------------------------
-// Arbitrary-precision integer kernel for CPU Fibonacci calculation (T04 / PRD §4)
+// Arbitrary-precision integer kernel for CPU Fibonacci calculation (ADR-0001 / GM-FIBCPU-01..05)
 // Ladder: Schoolbook -> Karatsuba (32/48) -> Toom-3 (384/512) -> optional NTT hook
 // Takahashi 2-squaring with 1-pass combine and external a^2 || c^2 strictly
 // bounded to [512, 8192) limbs on > 16 cores. Zero 1-mul final shortcut.
@@ -824,7 +824,7 @@ inline FibCalcResult compute_fibonacci_takahashi(u64 n, size_t num_threads = 1UL
     size_t est_max_limbs =
         static_cast<size_t>((static_cast<double>(n) * 0.694242) / 64.0) + 32ULL;
 
-    // Arena sizing: PRD §3.1 >= 32 * n + 4096 uint64 words.
+    // Arena sizing (GM-FIBCPU-05): >= 32 * n + 4096 uint64 words.
     // Split cleanly when threads > 16 so c^2 gets an independent scratch arena during [512, 8192).
     size_t arena_words = recommended_arena_words(est_max_limbs);
     BumpArena arena_a(arena_words);
@@ -849,9 +849,7 @@ inline FibCalcResult compute_fibonacci_takahashi(u64 n, size_t num_threads = 1UL
     u64 k_cur = ps.prefix;
 
     bool last_bit = false;
-    u64 prev_k = k_cur;
     std::string last_op = "DOUBLE(2k)";
-    size_t last_max_len = 1ULL;
     size_t last_na2 = 0ULL;
     size_t last_nc2 = 0ULL;
     size_t last_combine_cap = 0ULL;
@@ -860,12 +858,11 @@ inline FibCalcResult compute_fibonacci_takahashi(u64 n, size_t num_threads = 1UL
         uint32_t bit_idx = s - 1U;
         bool bit = ((n >> bit_idx) & 1ULL) != 0ULL;
         last_bit = bit;
-        prev_k = k_cur;
-        last_max_len = std::max(na, nc);
+        const size_t cur_max_len = std::max(na, nc);
 
         size_t na2 = 0ULL;
         size_t nc2 = 0ULL;
-        bool par_pair = should_parallel_a2_c2(num_threads, last_max_len);
+        bool par_pair = should_parallel_a2_c2(num_threads, cur_max_len);
         if (par_pair) {
             parallel_invoke_pair(
                 true,
@@ -941,8 +938,6 @@ inline FibCalcResult compute_fibonacci_takahashi(u64 n, size_t num_threads = 1UL
     // Step check: verify last Takahashi combine F(2k+1) = c^2 + a^2 mod P_INT directly from buffers.
     u64 r_a2 = reduce_p_int(a2_buf.data(), last_na2);
     u64 r_c2 = reduce_p_int(c2_buf.data(), last_nc2);
-    (void)prev_k;
-    (void)last_max_len;
     u64 r_f2kp1 = (r_c2 + r_a2) % P_INT;
     u64 want_f2kp1 = last_bit ? r_fn : r_fnp1;
     res.step_check_ok = res.cassini_ok && (r_f2kp1 == want_f2kp1);

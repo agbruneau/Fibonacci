@@ -185,7 +185,7 @@ void test_205_forced_bf512_fallbacks() {
 }
 
 void test_rollover_86974243384_and_preflight() {
-    // PRD §4.1 rollover test vector: n = 86974243384, P = 7
+    // Decimal rollover test vector: n = 86974243384, P = 7 (GM-STREAM-05)
     // 86974243383..385 -> e_out = 18176541886, 18176541887, 18176541887 (post-rounding!)
     fib::common::SciStreamStats st{};
     std::vector<std::pair<SciU128, uint64_t>> got;
@@ -276,7 +276,7 @@ void mpf_binet_to_sci_qe(const mpf_t x, int precision, SciU128& out_q, uint64_t&
 
 void test_binet_250_digit_1m_to_100b_and_special_points() {
     // 1280-bit (~385 decimal digits > 250 digits) independent Binet oracle over [1M..100B]
-    // covering PRD/PLAN rollovers (86974243384, 100000119047) and quasi-half-points
+    // covering decimal rollovers (86974243384, 100000119047) and quasi-half-points
     // (100000012426, 87082381724, 86529681780).
     const mp_bitcnt_t prev_prec = mpf_get_default_prec();
     mpf_set_default_prec(1280);

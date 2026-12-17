@@ -35,6 +35,7 @@ namespace fib::common {
 
 inline constexpr uint32_t kFibcVersion = 1U;
 inline constexpr size_t kFibcHeaderSize = 24ULL;
+inline constexpr uint64_t kFibcMaxBitlen = 1ULL << 61U;
 inline constexpr size_t kDirectAlignBytes = 4096ULL;
 
 [[nodiscard]] inline uint64_t fibc_bitlen(const uint64_t* limbs, size_t nlimbs) noexcept {
@@ -61,7 +62,31 @@ inline void write_le64(uint8_t* dst, uint64_t v) noexcept {
     }
 }
 
-inline void encode_fibc_header(uint8_t hdr[kFibcHeaderSize], uint64_t n, uint64_t bitlen) noexcept {
+[[nodiscard]] inline uint32_t read_le32(const uint8_t* src) noexcept {
+    return static_cast<uint32_t>(src[0]) | (static_cast<uint32_t>(src[1]) << 8U) |
+           (static_cast<uint32_t>(src[2]) << 16U) | (static_cast<uint32_t>(src[3]) << 24U);
+}
+
+[[nodiscard]] inline uint64_t read_le64(const uint8_t* src) noexcept {
+    uint64_t v = 0ULL;
+    for (int i = 0; i < 8; ++i) {
+        v |= static_cast<uint64_t>(src[i]) << (8U * static_cast<unsigned int>(i));
+    }
+    return v;
+}
+
+[[nodiscard]] inline bool validate_fibc_header_fields(uint64_t n, uint64_t bitlen) noexcept {
+    if ((bitlen == 0ULL) != (n == 0ULL)) {
+        return false;
+    }
+    return bitlen <= kFibcMaxBitlen;
+}
+
+[[nodiscard]] inline bool try_encode_fibc_header(uint8_t hdr[kFibcHeaderSize], uint64_t n,
+                                                 uint64_t bitlen) noexcept {
+    if (!validate_fibc_header_fields(n, bitlen)) {
+        return false;
+    }
     hdr[0] = 'F';
     hdr[1] = 'I';
     hdr[2] = 'B';
@@ -69,6 +94,31 @@ inline void encode_fibc_header(uint8_t hdr[kFibcHeaderSize], uint64_t n, uint64_
     write_le32(hdr + 4, kFibcVersion);
     write_le64(hdr + 8, n);
     write_le64(hdr + 16, bitlen);
+    return true;
+}
+
+[[nodiscard]] inline bool validate_fibc_header(const uint8_t hdr[kFibcHeaderSize], uint64_t& n_out,
+                                               uint64_t& bitlen_out) noexcept {
+    if (hdr[0] != 'F' || hdr[1] != 'I' || hdr[2] != 'B' || hdr[3] != 'C') {
+        return false;
+    }
+    if (read_le32(hdr + 4) != kFibcVersion) {
+        return false;
+    }
+    const uint64_t n = read_le64(hdr + 8);
+    const uint64_t bitlen = read_le64(hdr + 16);
+    if (!validate_fibc_header_fields(n, bitlen)) {
+        return false;
+    }
+    n_out = n;
+    bitlen_out = bitlen;
+    return true;
+}
+
+inline void encode_fibc_header(uint8_t hdr[kFibcHeaderSize], uint64_t n, uint64_t bitlen) {
+    if (!try_encode_fibc_header(hdr, n, bitlen)) {
+        throw std::invalid_argument("invalid FIBC v1 header (bitlen==0 iff n==0 and bitlen<=2^61)");
+    }
 }
 
 [[nodiscard]] inline std::string sha256_fibc_frame_hex(uint64_t n, const uint64_t* limbs,

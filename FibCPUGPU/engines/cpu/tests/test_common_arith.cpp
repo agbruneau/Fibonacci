@@ -8,14 +8,18 @@
 #include "sha256_cpuid.hpp"
 
 #include <array>
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <new>
 #include <random>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -155,7 +159,7 @@ void test_sha256_shani_vs_scalar() {
 }
 
 void test_sinclair_miller_rabin() {
-    // Real primes from PRD §4.2 + composites/edge values
+    // Real challenge primes (ADR-0001 / protocol_version=3) + composites/edge values
     assert(is_prime_u64_sinclair(5764607523034235009ULL));
     assert(is_prime_u64_sinclair(9123456789012345697ULL));
     assert(is_prime_u64_sinclair(18446744073709551557ULL)); // largest u64 prime 2^64-59
@@ -261,12 +265,129 @@ void test_montmod64_and_mersenne61() {
            horner_exact(all_ones.data(), all_ones.size(), kM61));
 }
 
+void test_steal_pool_exception_safety() {
+    const size_t threads = std::min<size_t>(StealPool::instance().max_threads(), 8ULL);
+    // 1. Exception thrown on worker 0 while background workers are still active inside trampoline.
+    {
+        std::atomic<size_t> bg_entered{0ULL};
+        bool caught = false;
+        try {
+            StealPool::instance().parallel_for_blocks(
+                64ULL, 1ULL, threads, [&](size_t worker_id, size_t lo, size_t /*hi*/) {
+                    if (worker_id == 0ULL) {
+                        if (threads > 1ULL && lo == 0ULL) {
+                            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                            while (bg_entered.load(std::memory_order_acquire) == 0ULL &&
+                                   std::chrono::steady_clock::now() < deadline) {
+                                std::this_thread::yield();
+                            }
+                        }
+                        throw std::runtime_error("worker0-boom");
+                    }
+                    bg_entered.fetch_add(1ULL, std::memory_order_release);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                });
+        } catch (const std::runtime_error& e) {
+            caught = (std::string(e.what()) == "worker0-boom");
+        }
+        assert(caught);
+    }
+
+    // 2. Exception thrown on a background worker (> 0) must be captured and rethrown (never terminate).
+    if (threads > 1ULL) {
+        std::atomic<bool> bg_threw{false};
+        bool caught = false;
+        try {
+            StealPool::instance().parallel_for_blocks(
+                128ULL, 1ULL, threads, [&](size_t worker_id, size_t /*lo*/, size_t /*hi*/) {
+                    if (worker_id > 0ULL) {
+                        bg_threw.store(true, std::memory_order_release);
+                        throw std::runtime_error("bg-worker-boom");
+                    }
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                    while (!bg_threw.load(std::memory_order_acquire) &&
+                           std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::yield();
+                    }
+                });
+        } catch (const std::runtime_error& e) {
+            caught = (std::string(e.what()) == "bg-worker-boom");
+        }
+        assert(caught);
+    }
+
+    // 3. Simultaneous exceptions across worker 0 and background workers must serialize cleanly.
+    {
+        bool caught = false;
+        try {
+            StealPool::instance().parallel_for_blocks(
+                64ULL, 1ULL, threads, [&](size_t /*worker_id*/, size_t /*lo*/, size_t /*hi*/) {
+                    throw std::runtime_error("multi-worker-boom");
+                });
+        } catch (const std::runtime_error& e) {
+            caught = (std::string(e.what()) == "multi-worker-boom");
+        }
+        assert(caught);
+    }
+
+    // 4. Pool must remain completely healthy for subsequent dispatches.
+    std::vector<u64> vals(4096ULL, 0ULL);
+    parallel_steal(vals.size(), 64ULL, threads, [&](size_t lo, size_t hi) {
+        for (size_t i = lo; i < hi; ++i) {
+            vals[i] = static_cast<u64>(i) + 1ULL;
+        }
+    });
+    u64 sum = 0ULL;
+    for (u64 v : vals) {
+        sum += v;
+    }
+    assert(sum == 4096ULL * 4097ULL / 2ULL);
+}
+
+void test_fibc_header_max_bitlen() {
+    uint8_t hdr[kFibcHeaderSize]{};
+    uint64_t n_out = 99ULL;
+    uint64_t bl_out = 99ULL;
+
+    assert(try_encode_fibc_header(hdr, 0ULL, 0ULL));
+    assert(validate_fibc_header(hdr, n_out, bl_out) && n_out == 0ULL && bl_out == 0ULL);
+
+    assert(try_encode_fibc_header(hdr, 1ULL, kFibcMaxBitlen));
+    assert(validate_fibc_header(hdr, n_out, bl_out) && n_out == 1ULL && bl_out == kFibcMaxBitlen);
+
+    // Reject bitlen == 0 iff n == 0 violations and bitlen > 2^61 (ARC-03).
+    assert(!try_encode_fibc_header(hdr, 0ULL, 1ULL));
+    assert(!try_encode_fibc_header(hdr, 1ULL, 0ULL));
+    assert(!try_encode_fibc_header(hdr, 1ULL, kFibcMaxBitlen + 1ULL));
+    assert(!try_encode_fibc_header(hdr, 1ULL, UINT64_MAX));
+
+    // Craft raw header exceeding kFibcMaxBitlen and assert decoder rejects it.
+    hdr[0] = 'F';
+    hdr[1] = 'I';
+    hdr[2] = 'B';
+    hdr[3] = 'C';
+    write_le32(hdr + 4, kFibcVersion);
+    write_le64(hdr + 8, 1ULL);
+    write_le64(hdr + 16, kFibcMaxBitlen + 1ULL);
+    assert(!validate_fibc_header(hdr, n_out, bl_out));
+
+    bool threw = false;
+    try {
+        encode_fibc_header(hdr, 1ULL, kFibcMaxBitlen + 1ULL);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    assert(threw);
+}
+
 } // namespace
 
 int main() {
     test_primes_and_garner();
     test_carry_2pass();
     test_arena_and_steal();
+    test_steal_pool_exception_safety();
+    test_fibc_header_max_bitlen();
     test_sha256_shani_vs_scalar();
     test_sinclair_miller_rabin();
     test_montmod64_and_mersenne61();

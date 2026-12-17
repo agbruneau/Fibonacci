@@ -1128,3 +1128,110 @@ func TestColabPureProfileGPUBudgetEstimate100BOnL4(t *testing.T) {
 		t.Fatalf("L4 100B preflight budget rejected unexpectedly: %v", bErr)
 	}
 }
+
+func TestUploadRemoteBytesConcurrentPipeDrain(t *testing.T) {
+	t.Parallel()
+
+	payload := bytes.Repeat([]byte("A"), 256*1024)
+	stderrNoise := bytes.Repeat([]byte("E"), 256*1024)
+	stdoutNoise := bytes.Repeat([]byte("O"), 128*1024)
+	var received []byte
+	var recvMu sync.Mutex
+
+	runner := &mockColabRunner{
+		runFn: func(_ context.Context, _ colab.CommandSpec) (colab.RunResult, error) {
+			return colab.RunResult{}, nil
+		},
+		streamFn: func(_ context.Context, _ colab.CommandSpec) (*colab.Stream, error) {
+			inR, inW := io.Pipe()
+			outR, outW := io.Pipe()
+			errR, errW := io.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				// Deliberately saturate stderr and stdout BEFORE reading a single byte of stdin.
+				// Sequential write-then-drain deadlocks here; concurrent draining succeeds.
+				_, _ = errW.Write(stderrNoise)
+				_, _ = outW.Write(stdoutNoise)
+				data, _ := io.ReadAll(inR)
+				_ = inR.Close()
+				recvMu.Lock()
+				received = data
+				recvMu.Unlock()
+				_ = outW.Close()
+				_ = errW.Close()
+			}()
+			return &colab.Stream{
+				Stdin:  inW,
+				Stdout: outR,
+				Stderr: errR,
+				Wait: func() (int, error) {
+					<-done
+					return 0, nil
+				},
+			}, nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := colab.NewClient(runner, "")
+	if err := uploadRemoteBytes(ctx, client, "sess-pipe", "/tmp/fibcpugpu/plan.json", payload); err != nil {
+		t.Fatalf("uploadRemoteBytes failed under concurrent pipe pressure: %v", err)
+	}
+	recvMu.Lock()
+	gotLen := len(received)
+	recvMu.Unlock()
+	if gotLen != len(payload) {
+		t.Fatalf("uploaded %d bytes, want %d", gotLen, len(payload))
+	}
+}
+
+func TestCountLeakedSessionsPropagatesError(t *testing.T) {
+	t.Parallel()
+
+	mock := newColabMockCluster()
+	deps := makeTempColabExecDeps(t, mock)
+	baseRunner := deps.runner
+	var failSessions bool
+	var mu sync.Mutex
+	deps.runner = &mockColabRunner{
+		runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+			mu.Lock()
+			shouldFail := failSessions
+			mu.Unlock()
+			if shouldFail && containsString(spec.Args, "sessions") {
+				return colab.RunResult{ExitCode: 1, Stderr: "sessions probe unavailable"}, errors.New("sessions RPC error")
+			}
+			return baseRunner.Run(ctx, spec)
+		},
+		streamFn: baseRunner.StartStream,
+	}
+
+	// Direct unit check on countLeakedSessions: error must never return (0, nil).
+	mu.Lock()
+	failSessions = true
+	mu.Unlock()
+	client := colab.NewClient(deps.runner, "")
+	leaked, err := countLeakedSessions(t.Context(), client, []string{"sess-1"})
+	if err == nil || leaked >= 0 {
+		t.Fatalf("countLeakedSessions on RPC error got (%d, %v), want (<0, non-nil err)", leaked, err)
+	}
+
+	// End-to-end pure Colab calc: sessions probe error after teardown must return ExitInfra and warn on stderr.
+	cmd, pErr := Parse([]string{"calc", "--target", "colab", "--accelerator", "cpu", "--format", "none", "--json", "10"})
+	if pErr != nil {
+		t.Fatalf("Parse failed: %v", pErr)
+	}
+	var out, errBuf bytes.Buffer
+	code := dispatchColabOrHybridWithDeps(t.Context(), cmd, deps, nil, &out, &errBuf)
+	if code != ExitInfra {
+		t.Fatalf("calc with failing leak probe got code=%d, want ExitInfra(4) (out=%q err=%q)", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String(), `"sessions_leaked":0`) {
+		t.Fatalf("must not emit false sessions_leaked:0 JSON when leak verification failed: %s", out.String())
+	}
+	if !strings.Contains(errBuf.String(), "colab leak check failed") {
+		t.Fatalf("expected explicit stderr warning on leak check failure, got %q", errBuf.String())
+	}
+}

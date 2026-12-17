@@ -25,7 +25,7 @@ void test_calc_ipc_protocol() {
     job.format = "bin";
     job.out_path = out_file;
 
-    // 8 real challenge primes from PRD §4.2
+    // 8 real challenge primes from protocol_version=3 (Sinclair 2011)
     std::istringstream in(
         "{\"type\":\"CHALLENGE_ITEM\",\"protocol_version\":3,\"item_index\":0,\"primes\":["
         "\"5764607523034235009\",\"6123456789012345773\",\"6891234567890123467\","

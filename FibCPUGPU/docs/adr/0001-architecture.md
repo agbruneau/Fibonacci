@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-13
 - **Deciders**: André-Guy Bruneau (mainteneur)
-- **Context source**: [`../../PRD.md`](../../PRD.md) v1.4 et [`../../PLAN.md`](../../PLAN.md) v1.2 (52 décisions `/grill-me` closes, dossiers `01`–`09`).
+- **Context source**: [`../../CONTEXT.md`](../../CONTEXT.md), [`../../README.md`](../../README.md) et dossiers techniques [`01`](../../dossiers/01-infrastructure-et-baselines.md)–[`09`](../../dossiers/09-colab-gpu-et-orchestration-4-piliers.md) (52 décisions `/grill-me` closes).
 
 ## Context
 
@@ -11,7 +11,7 @@
 
 ## Decision
 
-Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans branche ouverte :
+Les `52` décisions normatives `GM-*` (consolidées dans les dossiers `04`–`09` et verrouillées ci-dessous) sont closes sans branche ouverte :
 
 ### 1. Socle système, mémoire et contrats (`GM-SYS-01`..`12`)
 
@@ -26,7 +26,7 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 | `GM-SYS-07` | Tolérance `2>&-` sur `stderr` ; `SIGPIPE` ignoré et `EPIPE → exit 4` avec nettoyage `.tmp`/`spill`/`<tmp_ipc>`. |
 | `GM-SYS-08` | Sécurité `SEC-EXEC-01`/`SEC-FS`/`SEC-CU-01` et `AGENTS.md` : zéro shell AST, renommage atomique post-`DONE`, rejet `FAT32`/`G:`, zéro base 10. |
 | `GM-SYS-09` | DAG Go `0-dep` (`go 1.26`, `0` `require`, `0` `go.sum`) vérifié par bijection progressive (`T01` → `10/11` `T13` → `11/12/5` `T16`, avec `5` feuilles pures : `internal/{colab,dag,fibc,oracle,sysinfo}`). |
-| `GM-SYS-10` | Portes `Makefile`, `scripts/tools.env` (`golangci-lint@v2.15.0`, `govulncheck@v1.7.0` via `go run`), `check.ps1` (PS 5.1 ASCII 7 bits LF), `check.sh` (`-race`, `>= 90,0 %`), `11 → 12` invariants. |
+| `GM-SYS-10` | Portes `Makefile`, `scripts/tools.env` (`golangci-lint@v2.15.0`, `govulncheck@v1.7.0` via `go run`), `check.ps1` (PS 5.1 ASCII 7 bits LF), `check.sh` (`-race`, `>= 90,0 %` global / `>= 95,0 %` `internal/fibc`), `13/13` invariants mécanisés. |
 | `GM-SYS-11` | Intégration `tests/` (`J4`, `0 CU`) : `fibcpugpu:cpu`, `fibcpugpu:cuda`, `TierUltra`, `ErrColabForbidden` permanent. |
 | `GM-SYS-12` | Intégration `cockpit/` (`J4`, `0 CU`) : adaptateur boîte noire, `exitnorm.go`, onglet `Experts → FibCPUGPU` conforme Black Dark Blueprint. |
 
@@ -67,21 +67,25 @@ Les `52` décisions normatives `GM-*` (`PRD.md` § 2.2) sont verrouillées sans 
 | ID | Décision verrouillée |
 |---|---|
 | `GM-FIBCPU-01`..`06` | `advanceUint64Prefix` (`<= 92/93`) + `takahashiCombine` 1-passe (`0` raccourci `1-mul`) ; `isFibSymMatrix` réf. + `TransformCache REV-14` (`<= 512 Mio`) + `localFFTCache` ; `SB→KA→Toom-3→NTT 3×64b` (`auto=100M`) ; `parallelSteal` + `a² ‖ c²` `[512, 8 192)` sur `> 16` cœurs ; `BumpAllocator`/arène + `FormatScientific` Go ; `bench --calibrate` ABBA 3 tours dans `bench`. |
-| `GM-COLAB-01`..`12` | **`J5` clos et vérifié (opt-in, `0,19 CU <= 0,33 CU`, `12/12` invariants, [`j5-colab-4pillars.md`](../audits/j5-colab-4pillars.md))** : feuille pure `internal/colab` (`11/12/5`, `TestZeroCULocalPaths`, `NoColabTPU`), portabilité `haswell`/`glibc 2.39 CUDA 13.0`, double certif/lots `M >= 6`, `range 100B` HBM, `stream digest` seul, `ClusterGuard`/`WithoutCancel`, fatbinary + `--remote-build`, `7` sous-paliers VRAM paramétriques, `lower → UPPER`, politique `--high-mem` & `HTTP 503`, budgets `--max-cu` + coupe-circuit mur. |
+| `GM-COLAB-01`..`12` | **`J5` clos et vérifié (opt-in, `0,19 CU <= 0,33 CU`, `13/13` invariants, [`j5-colab-4pillars.md`](../audits/j5-colab-4pillars.md))** : feuille pure `internal/colab` (`11/12/5`, `TestZeroCULocalPaths`, `NoColabTPU`, `MarkdownLinksValid`), portabilité `haswell`/`glibc 2.39 CUDA 13.0`, double certif/lots `M >= 6`, `range 100B` HBM, `stream digest` seul, `ClusterGuard`/`WithoutCancel`, fatbinary + `--remote-build`, `7` sous-paliers VRAM paramétriques, `lower → UPPER`, politique `--high-mem` & `HTTP 503`, budgets `--max-cu` + coupe-circuit mur. |
 
 ### 5. Amendement Piste 2 (`2026-12-15` — `C(0-compact)`, `Pipeline3Stage`, hiérarchie `C(i)` et `0` spill PTX)
 
-Sans modifier aucune arête du DAG Go (`11/12/5`, `0` dép. tierce, `12/12` invariants, couverture `91,1 %` Win / `90,7 %` WSL2), les optimisations Piste 2 verrouillent :
+Sans modifier aucune arête du DAG Go (`11/12/5`, `0` dép. tierce, `13/13` invariants, couverture `>= 90 %` global et `>= 95 %` `internal/fibc`), les optimisations Piste 2 verrouillent :
 - **Préfixe `C(0-compact)` 100 % VRAM (`0 → 25B` sans PCIe par étape)** : pool unique `3·B_direct + D_sa`, kernels GPU Mersenne61 et 8-prime Montgomery en VRAM, flux D2H épinglé SHA-NI.
 - **Hiérarchie VRAM `C(i)` devant `C(ii-b)` & `Pipeline3Stage` (`cap_words = 2·L + 8`, `MADV_HUGEPAGE`)** : élimination du bug `16,16 GiB` `mmap`+`memcpy` dans `takahashi_combine_inplace_ram`, `50B` en `C(i)-2buf` et `100B` en `C(i)` ; `bailey_4step.cu` `blk_w_` dynamique à `N_fft = 2^32` ; **`0` PTX register spill** sur `sm_75, sm_80, sm_89, sm_90, sm_120`.
 - **CPU fallback `cpu-c2` Montgomery 64b (`0 DIVQ`) & `SelectRAMPolicy > 100B`** (`FIBCPUGPU_MAX_RAM_MIB` pour `FM-18`).
 - **Gains mesurés (`0 CU`, `0` swap, RTX 5080, `verified: true` 100 %, parité SHA-256 `64/64` avec `FibCPU`)** : `10B` **`1,092 s`** WSL2 / `1,331 s` Win (`4,76×`), `50B` **`8,243 s`** WSL2 / `8,295 s` Win (`2,99×`), `100B` **`18,777 s`** JSON wall WSL2 (`17,71 s` time, `15,291 s` compute) / **`18,549 s`** Win (`14,820 s` compute, `3,56×`/`3,41×`), `100B --spill on` `38,28 s` WSL2 (`20,74 Gio`) / `38,50 s` Win, et `list 1B,10B,50B,100B` **`19,888 s`** Win (`3,17×`, `-30,96 %` vs `4×calc`).
 
+### 6. Politique de liaison CUDA statique (différence intentionnelle vs `FibGPU`, `PRE-14`)
+
+`FibCPUGPU` lie `build/fibcpugpu-cuda` exclusivement en mode statique pour le runtime CUDA (`--cudart static`) et interdit par porte `ldd` toute dépendance dynamique vers `libcudart.so`, `libcufft.so`, `libgmp.so` et `libzstd.so` ([`engines/cuda/Makefile`](../../engines/cuda/Makefile#L49), [`scripts/build-cuda-wsl.sh`](../../scripts/build-cuda-wsl.sh#L21)). Cette politique diffère intentionnellement de `FibGPU` (qui lie dynamiquement `-lcufft -lzstd` pour son chemin FP64 `cuda-cufft` et son compresseur embarqué) : `FibCPUGPU` repose sur une NTT 3×64 bits 100 % autonome sans cuFFT et délègue `zstd` à un sous-processus Go sans shell (`internal/fibc/zstd.go`), ce qui garantit un fatbinary autonome portable sur WSL2 et Google Colab (`~400 Ko` déployable en `< 1 s` WAN).
+
 ## Consequences
 
-- **Positive** : Orchestrateur Go stdlib `0-dep` auditable de bout en bout, progression TDD stricte par ticket avec bijection DAG et invariants mécanisés, défaut `0 CU` protégé par AST.
+- **Positive** : Orchestrateur Go stdlib `0-dep` auditable de bout en bout, progression TDD stricte par ticket avec bijection DAG et invariants mécanisés, défaut `0 CU` protégé par AST, fatbinary CUDA autonome sans dépendance `libcufft`/`libzstd`.
 - **Negative / Trade-offs** : Analyseur CLI manuel sans bibliothèque tierce, sous-traitance `zstd` via subprocess direct (`wsl.exe -e` sous Windows si absent du `PATH`).
 
 ## References
 
-- [`../../PRD.md`](../../PRD.md) v1.4 · [`../../PLAN.md`](../../PLAN.md) v1.2 · [`../../CONTEXT.md`](../../CONTEXT.md) · [`../../contracts/feature_map.md`](../../contracts/feature_map.md) · [`../../docs/audits/j5-colab-4pillars.md`](../../docs/audits/j5-colab-4pillars.md)
+- [`../../CONTEXT.md`](../../CONTEXT.md) · [`../../README.md`](../../README.md) · [`../../contracts/feature_map.md`](../../contracts/feature_map.md) · [`../../docs/audits/j5-colab-4pillars.md`](../../docs/audits/j5-colab-4pillars.md) · [`../../LICENSE`](../../LICENSE)

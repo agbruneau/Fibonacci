@@ -68,7 +68,7 @@ struct Digest3Hash {
     return acc;
 }
 
-// PRD §3.5 canonical sci-stream 64-bit projection:
+// Canonical sci-stream 64-bit projection (GM-STREAM-03):
 //   P <= 18:      q_k ^ (e10_k * 0x9e3779b97f4a7c15ULL)
 //   19 <= P <= 34: splitmix64(q_hi) ^ q_lo ^ (e10_k * 0x9e3779b97f4a7c15ULL)
 [[nodiscard]] FIB_HD inline u64 digest_val_from_sci(detail::SciU128 q, u64 e10, int precision) noexcept {

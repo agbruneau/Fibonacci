@@ -1,6 +1,6 @@
 # Dossier 05 — PoC-3 (CUDA `sm_120` NTT 3×64 bits radix-5), PoC-4 (`Milestone DAG` Go) et décisions `GM-EXACT-01..12`
 
-> **Auteur** : `algo-exact` · **Portée** : preuves de concept compilées et exécutées en local (`0 CU`) sur `NVIDIA GeForce RTX 5080 Laptop GPU` (`sm_120`, CUDA `13.0.88`, `14,69 Gio` VRAM libres / `15,92 Gio` totaux) et `Go 1.27.4` stdlib `0-dep`, tranchant définitivement les branches `GM-EXACT-01` à `GM-EXACT-12` pour [`FibCPUGPU/PRD.md`](../PRD.md).
+> **Auteur** : `algo-exact` · **Portée** : preuves de concept compilées et exécutées en local (`0 CU`) sur `NVIDIA GeForce RTX 5080 Laptop GPU` (`sm_120`, CUDA `13.0.88`, `14,69 Gio` VRAM libres / `15,92 Gio` totaux) et `Go 1.27.4` stdlib `0-dep`, tranchant définitivement les branches `GM-EXACT-01` à `GM-EXACT-12` pour [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md).
 >
 > **Étiquetage épistémique strict** : `[MESURÉ]` (mesures infrastructure de [`01-infrastructure-et-baselines.md`](01-infrastructure-et-baselines.md)), `[MESURÉ PoC]` (exécutions réelles PoC-3/PoC-4 sur cet hôte), `[VÉRIFIÉ]` (prouvé par oracle mathématique `GMP mpn_sqr` / `math/big` / `ProbablyPrime(0)` ou lu dans le code source), `[PROJETÉ]` (extrapolation analytique ancrée sur les débits `[MESURÉ PoC]` et `[MESURÉ]`).
 
@@ -141,7 +141,7 @@ Le planificateur génère exactement **`29` nœuds**, **`MaxLiveNodes = 2`**, **
 
 ## 3. Résolution normative des branches `/grill-me` (`GM-EXACT-01` à `GM-EXACT-12`)
 
-Toutes les décisions suivantes sont **définitives** (aucune alternative laissée ouverte dans `PRD.md`).
+Toutes les décisions suivantes sont **définitives** (aucune alternative laissée ouverte dans [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md)).
 
 | ID | Décision tranchée | Justification chiffrée / normative |
 |---|---|---|
@@ -156,7 +156,7 @@ Toutes les décisions suivantes sont **définitives** (aucune alternative laiss�
 | **`GM-EXACT-09`** | **Protocole IPC JSONL `protocol_version = 3` multi-jalons** : machine à états stricte `INIT` → (`COMMIT_ITEM` → `CHALLENGE_ITEM` → `PROOF_ITEM`)* → `DONE` (`< 2 048 o`/ligne, mesuré `1 063 o`/jalon). Voir § 3.2. | Étend proprement `FibGPU` v2 (monojalon) aux DAG multi-jalons sans rompre la borne `< 2 Ko` ni la non-tautologie. |
 | **`GM-EXACT-10`** | **Table exacte des `39` `FORBIDDEN_PRIMES`** : `36` `FibGPU` (incluant déjà $p_1$ en `[0]`) + $p_2$ `[36]` + $p_3$ `[37]` + $10^9+7$ `[38]` (`mod-stream` `C5`). Voir § 3.3. | `[VÉRIFIÉ]` : 39/39 premiers exacts et deux à deux distincts (évite le doublon silencieux de $p_1$ dans `36 + 3`). |
 | **`GM-EXACT-11`** | **Garde limbe de tête pré-`COMMIT` & atomicité post-`PROOF`** : vérification du limbe de tête normalisé contre `bitlen` Binet avant `COMMIT_ITEM` (`exit 3` sur divergence) ; écriture dans `<dir>/.fibcpugpu-<pid>-<rand>.tmp` puis `rename()` + `fsync(parent_dir)` **uniquement après** `PROOF_ITEM` validé pour tous les jalons. | Empêche l'exposition de tout fichier `.fibc` corrompu ou tronqué (jusqu'à `13,97 Go`), y compris sous `SIGINT`/timeout. |
-| **`GM-EXACT-12`** | **Budget consolidé `PRD.md`** : `1B..100B` exacts (`13,9716 Go`) en **`8,53 s` calcul+PCIe** (`10,94 s` en `"spill-odirect"` `posix_fallocate` / `12,27 s` fichier neuf, `~11–15 s` wall en mode RAM), `0 CU`, `12,62 Gio` VRAM (`< 13,51 Gio` `[VÉRIFIÉ]`), `28,80 Gio` RAM (`20,72 Gio` en `"spill-odirect"`), probabilité d'erreur non détectée $P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B` ($\le 1{,}60 \times 10^{-72}$ jusqu'à `10B` `[VÉRIFIÉ]`). | 100 % ancré sur PoC-2/PoC-3/PoC-4 et mesures matérielles réelles. |
+| **`GM-EXACT-12`** | **Budget consolidé `FibCPUGPU`** : `1B..100B` exacts (`13,9716 Go`) en **`8,53 s` calcul+PCIe** (`10,94 s` en `"spill-odirect"` `posix_fallocate` / `12,27 s` fichier neuf, `~11–15 s` wall en mode RAM), `0 CU`, `12,62 Gio` VRAM (`< 13,51 Gio` `[VÉRIFIÉ]`), `28,80 Gio` RAM (`20,72 Gio` en `"spill-odirect"`), probabilité d'erreur non détectée $P_{\text{miss}} \le 1{,}60 \times 10^{-64}$ à `100B` ($\le 1{,}60 \times 10^{-72}$ jusqu'à `10B` `[VÉRIFIÉ]`). | 100 % ancré sur PoC-2/PoC-3/PoC-4 et mesures matérielles réelles. |
 
 ---
 

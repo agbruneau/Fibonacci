@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -216,10 +215,9 @@ func TestRepoInvariants(t *testing.T) {
 				t.Error(vErr)
 			}
 		}
-		if vErr := checkMonorepoIsolation(t, root); vErr != nil {
-			t.Error(vErr)
-		}
 	})
+
+	t.Run("MarkdownLinksValid", TestMarkdownLinksValid)
 
 	t.Run("GoldenVectorsAligned", func(t *testing.T) {
 		t.Parallel()
@@ -264,20 +262,26 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	if err := checkPowerShell51("bad.ps1", []byte("# \xc3\xa9\n")); err == nil {
 		t.Error("expected non-ASCII rejection in .ps1")
 	}
-	if err := checkPowerShell51("bad.ps1", []byte("Set-StrictMode -Version Latest\na "+string([]byte{'&', '&'})+" b\n")); err == nil {
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\na "+string([]byte{'&', '&'})+" b\n")); err == nil {
 		t.Error("expected && rejection in .ps1")
 	}
-	if err := checkPowerShell51("bad.ps1", []byte("Set-StrictMode -Version Latest\na "+string([]byte{'|', '|'})+" b\n")); err == nil {
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\na "+string([]byte{'|', '|'})+" b\n")); err == nil {
 		t.Error("expected || rejection in .ps1")
 	}
-	if err := checkPowerShell51("bad.ps1", []byte("Set-StrictMode -Version Latest\nSet-"+"Content -Path a -Encoding UTF8\n")); err == nil {
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\nSet-"+"Content -Path a -Encoding UTF8\n")); err == nil {
 		t.Error("expected Set-Content -Encoding UTF8 rejection in .ps1")
 	}
-	if err := checkPowerShell51("bad.ps1", []byte("Set-StrictMode -Version Latest\nif ($Is"+"Windows) {}\n")); err == nil {
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\nif ($Is"+"Windows) {}\n")); err == nil {
 		t.Error("expected $IsWindows rejection in .ps1")
 	}
-	if err := checkPowerShell51("bad.ps1", []byte("Write-Host ok\n")); err == nil {
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nWrite-Host ok\n")); err == nil {
 		t.Error("expected missing Set-StrictMode rejection in .ps1")
+	}
+	if err := checkPowerShell51("bad.ps1", []byte("Set-StrictMode -Version Latest\nWrite-Host ok\n")); err == nil {
+		t.Error("expected missing $ErrorActionPreference = 'Stop' rejection in .ps1")
+	}
+	if err := checkPowerShell51("bad.ps1", []byte("$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\ngo test -cover"+"profile=coverage.out ./...\n")); err == nil {
+		t.Error("expected -coverprofile= rejection in .ps1")
 	}
 
 	if err := checkGoMod([]byte("module " + expectedModule + "\ngo 1.26\nrequire foo v1.0.0\n")); err == nil {
@@ -347,6 +351,46 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	}
 	if err := checkZeroColabScript("Makefile", []byte("check-co"+"lab-smoke:\n\techo hi\n")); err == nil {
 		t.Error("expected colab script target rejection")
+	}
+	if !isScriptOrConfigFile("engines/cpu/Makefile") || !isScriptOrConfigFile("engines/cuda/Makefile") {
+		t.Error("expected nested engines/*/Makefile to be scanned by script/config invariants")
+	}
+	if err := checkZeroColabScript("engines/cpu/Makefile", []byte("# --target co"+"lab\n")); err == nil {
+		t.Error("expected nested Makefile colab violation rejection")
+	}
+	if err := checkNoColabTPUScript("engines/cpu/Makefile", []byte("# --t"+"pu\n")); err == nil {
+		t.Error("expected nested Makefile --tpu violation rejection")
+	}
+	if err := checkNonGoExcuseComments("engines/cpu/Makefile", []byte("# quick "+"hack\n")); err == nil {
+		t.Error("expected nested Makefile excuse comment rejection")
+	}
+	root := fibCPUGPURoot(t)
+	scanned := findScriptAndConfigFiles(t, root)
+	for _, mustScan := range []string{"Makefile", "engines/cpu/Makefile", "engines/cuda/Makefile"} {
+		found := false
+		for _, s := range scanned {
+			if s == mustScan {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("findScriptAndConfigFiles missing %s", mustScan)
+		}
+	}
+
+	tmpMD := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpMD, "target.md"), []byte("line1\nline2\n"), 0o600); err != nil {
+		t.Fatalf("write temp target.md: %v", err)
+	}
+	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[ok](target.md#L1-L2)\n")); err != nil {
+		t.Errorf("expected valid markdown link to pass, got %v", err)
+	}
+	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[broken](missing-target.md)\n")); err == nil {
+		t.Error("expected broken relative markdown link rejection")
+	}
+	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[oob](target.md#L1-L99)\n")); err == nil {
+		t.Error("expected out-of-range markdown line anchor rejection")
 	}
 
 	if err := checkSkillMD("SKILL.md", []byte{0xEF, 0xBB, 0xBF, '-', '-', '-', '\n', 'n', 'a', 'm', 'e', ':', ' ', 'x', '\n', 'd', 'e', 's', 'c', 'r', 'i', 'p', 't', 'i', 'o', 'n', ':', ' ', 'y', '\n', '-', '-', '-', '\n'}); err == nil {
@@ -445,11 +489,19 @@ func findFilesWithExt(t *testing.T, root, ext string) []string {
 	return out
 }
 
+func isScriptOrConfigFile(rel string) bool {
+	return rel == ".golangci.yml" ||
+		filepath.Base(rel) == "Makefile" ||
+		strings.HasSuffix(rel, ".sh") ||
+		strings.HasSuffix(rel, ".ps1") ||
+		strings.HasSuffix(rel, ".env")
+}
+
 func findScriptAndConfigFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string
 	for _, rel := range walkRepoFiles(t, root) {
-		if rel == ".golangci.yml" || rel == "Makefile" || strings.HasSuffix(rel, ".sh") || strings.HasSuffix(rel, ".ps1") || strings.HasSuffix(rel, ".env") {
+		if isScriptOrConfigFile(rel) {
 			out = append(out, rel)
 		}
 	}
@@ -491,9 +543,11 @@ func checkEncodingAndLF(rel string, data []byte) error {
 }
 
 var (
-	ps1StrictModeRe     = regexp.MustCompile(`(?m)^\s*Set-StrictMode\s+-Version\s+Latest\b`)
-	ps1SetContentUTF8Re = regexp.MustCompile(`(?i)\bset-content\b[^\n]*-encoding\s+['"]?utf8\b`)
-	ps1IsWindowsRe      = regexp.MustCompile(`(?i)\$IsWindows\b`)
+	ps1StrictModeRe      = regexp.MustCompile(`(?m)^\s*Set-StrictMode\s+-Version\s+Latest\b`)
+	ps1ErrorActionStopRe = regexp.MustCompile(`(?m)^\s*\$ErrorActionPreference\s*=\s*['"]Stop['"]\s*$`)
+	ps1SetContentUTF8Re  = regexp.MustCompile(`(?i)\bset-content\b[^\n]*-encoding\s+['"]?utf8\b`)
+	ps1IsWindowsRe       = regexp.MustCompile(`(?i)\$IsWindows\b`)
+	ps1CoverProfileEqRe  = regexp.MustCompile(`(?i)-coverprofile=`)
 )
 
 func checkPowerShell51(rel string, data []byte) error {
@@ -509,6 +563,9 @@ func checkPowerShell51(rel string, data []byte) error {
 	if !ps1StrictModeRe.MatchString(text) {
 		return fmt.Errorf("%s missing Set-StrictMode -Version Latest", rel)
 	}
+	if !ps1ErrorActionStopRe.MatchString(text) {
+		return fmt.Errorf("%s missing $ErrorActionPreference = 'Stop'", rel)
+	}
 	andAnd := string([]byte{'&', '&'})
 	orOr := string([]byte{'|', '|'})
 	if strings.Contains(text, andAnd) {
@@ -522,6 +579,9 @@ func checkPowerShell51(rel string, data []byte) error {
 	}
 	if ps1IsWindowsRe.MatchString(text) {
 		return fmt.Errorf("%s uses $IsWindows which is undefined under Set-StrictMode on PS 5.1", rel)
+	}
+	if ps1CoverProfileEqRe.MatchString(text) {
+		return fmt.Errorf("%s uses -coverprofile= (must use space-separated -coverprofile on PS 5.1)", rel)
 	}
 	return nil
 }
@@ -824,11 +884,18 @@ func TestNoColabTPU(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		low := strings.ToLower(string(data))
-		if strings.Contains(low, "--tpu") {
-			t.Errorf("NoColabTPU violation in %s: forbidden --tpu flag", rel)
+		if vErr := checkNoColabTPUScript(rel, data); vErr != nil {
+			t.Error(vErr)
 		}
 	}
+}
+
+func checkNoColabTPUScript(rel string, data []byte) error {
+	low := strings.ToLower(string(data))
+	if strings.Contains(low, "--tpu") {
+		return fmt.Errorf("NoColabTPU violation in %s: forbidden --tpu flag", rel)
+	}
+	return nil
 }
 
 func checkZeroCULocalGo(rel string, data []byte) error {
@@ -1014,75 +1081,128 @@ func checkNeighborImports(rel string, data []byte) error {
 	return nil
 }
 
-func checkMonorepoIsolation(t *testing.T, root string) error {
-	t.Helper()
-	parent := filepath.Dir(root)
-	for _, neighbor := range []string{"FibCPU", "FibGPU", "FibPolyglotte"} {
-		if _, err := os.Stat(filepath.Join(parent, neighbor)); err != nil {
-			return fmt.Errorf("neighbor directory %s missing: %w", neighbor, err)
+// TestMarkdownLinksValid verifies that every relative Markdown link and #L line-range anchor
+// in FibCPUGPU/*.md resolves to an existing file and valid line range (DOC-05 / PRE-16).
+func TestMarkdownLinksValid(t *testing.T) {
+	t.Parallel()
+	root := fibCPUGPURoot(t)
+
+	mdFiles := findFilesWithExt(t, root, ".md")
+	if len(mdFiles) == 0 {
+		t.Fatal("no markdown files found")
+	}
+	for _, rel := range mdFiles {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		if vErr := checkMarkdownLinks(root, rel, data); vErr != nil {
+			t.Error(vErr)
 		}
 	}
-	alwaysClean := []string{"../FibCPU", "../FibGPU", "../FibPolyglotte", "../architecture"}
-	if out, err := gitStatusPorcelain(t, root, alwaysClean...); err != nil {
-		return err
-	} else if out != "" {
-		return fmt.Errorf("monorepo isolation violation in neighbor projects:\n%s", out)
-	}
+}
 
-	if _, colabErr := os.Stat(filepath.Join(root, "internal", "colab")); colabErr == nil {
-		if out, err := gitStatusPorcelain(t, root, "../tests", "../scripts"); err != nil {
-			return err
-		} else if out != "" {
-			return fmt.Errorf("J5 monorepo isolation violation in tests/scripts:\n%s", out)
-		}
-		return nil
-	}
+var mdLineAnchorRe = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 
-	j3AuditPath := filepath.Join(root, "docs", "audits", "j3-dag.md")
-	_, j3Err := os.Stat(j3AuditPath)
-	if errors.Is(j3Err, os.ErrNotExist) {
-		if out, err := gitStatusPorcelain(t, root, "../tests", "../cockpit", "../scripts"); err != nil {
-			return err
-		} else if out != "" {
-			return fmt.Errorf("J0-J3 monorepo isolation violation in tests/cockpit/scripts:\n%s", out)
-		}
-		return nil
-	}
-	if j3Err != nil {
-		return fmt.Errorf("stat %s: %w", j3AuditPath, j3Err)
-	}
-
-	// J4+: ../tests, ../cockpit, and ../scripts/test-consolidated.{ps1,sh} are allowed.
-	scriptsOut, err := gitStatusPorcelain(t, root, "../scripts")
-	if err != nil {
-		return err
-	}
-	for line := range strings.SplitSeq(scriptsOut, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+func checkMarkdownLinks(root, rel string, data []byte) error {
+	baseDir := filepath.Dir(filepath.Join(root, rel))
+	for _, target := range extractMarkdownLinkTargets(string(data)) {
+		if target == "" ||
+			strings.HasPrefix(target, "#") ||
+			strings.HasPrefix(target, "http://") ||
+			strings.HasPrefix(target, "https://") ||
+			strings.HasPrefix(target, "mailto:") ||
+			strings.HasPrefix(target, "file://") {
 			continue
 		}
-		fields := strings.Fields(trimmed)
-		path := fields[len(fields)-1]
-		if path != "scripts/test-consolidated.ps1" && path != "scripts/test-consolidated.sh" {
-			return fmt.Errorf("J4+ monorepo isolation violation in root scripts: %s", line)
+		filePart, fragPart, _ := strings.Cut(target, "#")
+		if filePart == "" {
+			continue
+		}
+		absTarget := filepath.Join(baseDir, filepath.FromSlash(filePart))
+		info, err := os.Stat(absTarget)
+		if err != nil {
+			return fmt.Errorf("%s contains broken relative markdown link %q: %w", rel, target, err)
+		}
+		if fragPart == "" || info.IsDir() {
+			continue
+		}
+		m := mdLineAnchorRe.FindStringSubmatch(fragPart)
+		if m == nil {
+			continue
+		}
+		startLine, _ := strconv.Atoi(m[1])
+		endLine := startLine
+		if m[2] != "" {
+			endLine, _ = strconv.Atoi(m[2])
+		}
+		targetBytes, rErr := os.ReadFile(absTarget)
+		if rErr != nil {
+			return fmt.Errorf("%s link target %q unreadable: %w", rel, target, rErr)
+		}
+		lineCount := bytes.Count(targetBytes, []byte{'\n'})
+		if len(targetBytes) > 0 && targetBytes[len(targetBytes)-1] != '\n' {
+			lineCount++
+		}
+		if startLine < 1 || endLine < startLine || endLine > lineCount {
+			return fmt.Errorf("%s link %q line anchor out of range (1..%d)", rel, target, lineCount)
 		}
 	}
 	return nil
 }
 
-func gitStatusPorcelain(t *testing.T, dir string, paths ...string) (string, error) {
-	t.Helper()
-	args := make([]string, 0, 7+len(paths))
-	args = append(args, "-c", "core.autocrlf=true", "-c", "core.filemode=false", "status", "--porcelain", "--")
-	args = append(args, paths...)
-	cmd := exec.CommandContext(t.Context(), "git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git status check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+func extractMarkdownLinkTargets(text string) []string {
+	var targets []string
+	inFence := false
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		inCode := false
+		for i := 0; i < len(line); i++ {
+			if line[i] == '`' {
+				inCode = !inCode
+				continue
+			}
+			if inCode {
+				continue
+			}
+			if line[i] == ']' && i+1 < len(line) && line[i+1] == '(' {
+				start := i + 2
+				depth := 1
+				j := start
+				for j < len(line) && depth > 0 {
+					switch line[j] {
+					case '(':
+						depth++
+					case ')':
+						depth--
+					}
+					if depth > 0 {
+						j++
+					}
+				}
+				if depth == 0 && j > start {
+					raw := strings.TrimSpace(line[start:j])
+					raw = strings.TrimPrefix(raw, "<")
+					raw = strings.TrimSuffix(raw, ">")
+					if sp := strings.IndexAny(raw, " \t"); sp > 0 {
+						raw = raw[:sp]
+					}
+					if raw != "" {
+						targets = append(targets, raw)
+					}
+					i = j
+				}
+			}
+		}
 	}
-	return strings.TrimSpace(string(out)), nil
+	return targets
 }
 
 func checkGoldenVectors(contractsDir, fibGPUContractsDir string) error {

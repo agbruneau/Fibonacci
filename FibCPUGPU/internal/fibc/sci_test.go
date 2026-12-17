@@ -365,7 +365,7 @@ func TestSciRolloverAndBoundaries(t *testing.T) {
 		t.Errorf("FormatSciFromSeeker nil seeker got %v, want ErrInvalidFormat", e)
 	}
 
-	// Self-verify binetTopWindow on F(500), then test PRD §4.1 rollover n=86,974,243,384 and F(1B).
+	// Self-verify binetTopWindow on F(500), then test decimal rollover n=86,974,243,384 and F(1B).
 	f500 := bigFibValue(500)
 	b500BL, b500Top := binetTopWindow(500)
 	if b500BL != uint64(f500.BitLen()) {
@@ -378,7 +378,7 @@ func TestSciRolloverAndBoundaries(t *testing.T) {
 		}
 	}
 
-	// PRD rollover n = 86,974,243,384.
+	// Decimal rollover n = 86,974,243,384.
 	rollBL, rollTop := binetTopWindow(86_974_243_384)
 	for _, tc := range []struct {
 		prec int
@@ -390,7 +390,7 @@ func TestSciRolloverAndBoundaries(t *testing.T) {
 	} {
 		got, pErr := fibc.FormatScientificFromTopLimbs(rollBL, rollTop, tc.prec)
 		if pErr != nil || got != tc.want {
-			t.Errorf("PRD rollover n=86974243384 P=%d got (%q, %v), want %q", tc.prec, got, pErr, tc.want)
+			t.Errorf("decimal rollover n=86974243384 P=%d got (%q, %v), want %q", tc.prec, got, pErr, tc.want)
 		}
 	}
 

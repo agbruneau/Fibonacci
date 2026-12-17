@@ -14,7 +14,7 @@
 namespace fib::common {
 
 // -----------------------------------------------------------------------------
-// Decimal-ready Fixed-Point `sci-stream` engine (PRD §3.5 / GM-STREAM-01..02)
+// Decimal-ready Fixed-Point `sci-stream` engine (GM-STREAM-01..02)
 //   - Pre-flight hard bound: N <= 5,260,000,000,000 (e10 < 2^40)
 //   - Exact prefix u256 for n in [0..250]
 //   - Fast Q64.64 (u128, E_BOUND = 2^22) for P <= 18

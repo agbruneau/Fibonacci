@@ -15,11 +15,11 @@ import (
 )
 
 const (
-	// MaxLineBytes is the strict per-line JSONL cap including trailing LF (PRD 4.2).
+	// MaxLineBytes is the strict per-line JSONL cap including trailing LF (protocol_version=3).
 	MaxLineBytes = 2048
 	// Version is the active IPC JSONL version (`protocol_version = 3`).
 	Version = 3
-	// ProtocolVersion mirrors Version for PRD 4.2 compatibility.
+	// ProtocolVersion mirrors Version for protocol_version=3 compatibility.
 	ProtocolVersion = Version
 
 	// Canonical worker session modes carried in INIT.

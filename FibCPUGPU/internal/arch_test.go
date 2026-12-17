@@ -11,7 +11,7 @@ import (
 
 const modulePath = "github.com/agbruneau/Fibonacci/FibCPUGPU/"
 
-// allowedImports defines the progressive exact module DAG (PLAN.md T01 -> T13 -> T16).
+// allowedImports defines the exact 11-package module DAG (ADR-0001).
 // Both forward allowlist and reverse bijection checks are enforced strictly.
 var allowedImports = map[string][]string{
 	"cmd/fibcpugpu":     {"internal/cli"},

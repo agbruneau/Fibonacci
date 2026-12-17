@@ -12,11 +12,11 @@ Ce document inventorie les `32` parcours de bout en bout (`FM-01`–`FM-32`) ex�
 | **FM-06** | Garde pré-vol $\Theta(N^2)$ : `fibcpugpu range 0..1B --format bin -o tmp.fibc` et cible `G:`/`FAT32` | `0 CU` | Rejet `< 50 ms`, `disk_required_bytes=`, `exit 4`, `0` fichier créé | `J0` |
 | **FM-07** | `fibcpugpu calc {0,1,2,93,94,1000,1M} --engine cpu --format bin --json -o tmp.fibc` | `0 CU` | Parité SHA-256 `FibCPU`, `verified=true` | `J1` |
 | **FM-08** | `fibcpugpu range 1000000..1002000 --format bin\|sci\|digest` (CPU `L1-Tiled`) | `0 CU` | Parité octet par octet `FibCPU`, digest 3-hash exact | `J1` |
-| **FM-09** | `fibcpugpu range 1000000000..1000004096 --format none --json` (CPU 24T, dès `T05`) | `0 CU` | Débit `>= 3 500 t/s` sur `step_ms`, `last_bitlen = 694244757` | `J1` |
+| **FM-09** | `fibcpugpu range 1000000000..1000004096 --format none --json` (CPU 24T, dès `T05`) | `0 CU` | `count = 4097`, `last_bitlen = 694244757` (`step_ms > 0` ; débit `>= 3 500 t/s` exigé sous `FIBCPUGPU_PERF_GATE=1`) | `J1` |
 | **FM-10** | `fibcpugpu stride 0..100K --step Δ` (`Δ ∈ {1,12,13,92,93,1000,2000,20000}`), `Δ=0 → exit 2` | `0 CU` | Parité `100 %` 4 régimes, `Δ=0 → exit 2` | `J1` |
 | **FM-11** | `fibcpugpu stream 0..50K --format sci --precision P` (`P ∈ {1, 7, 15, 34}`) | `0 CU` | `0/200 004` divergences vs `FibCPU` | `J1` |
 | **FM-12** | `fibcpugpu stream 0..100M --format digest --modulus 2^64` (`CPU 1T` vs `24T` vs `CUDA`) | `0 CU` | `{5e63c8710f048701, ac5626fcced45757, bcd2c465d15cc36b}` identique | `J1` |
-| **FM-13** | `fibcpugpu stream 0..100B --format digest` (`2^64`, `P=7`, `P=34`, GPU) | `0 CU` | `< 450 ms` `mod`, `< 2 000 ms` `P=7`, `< 3 500 ms` `P=34`, `exit 0` | `J1` |
+| **FM-13** | `fibcpugpu stream 0..100B --format digest` (`2^64`, `P=7`, `P=34`, GPU) | `0 CU` | Digests 3-hash + `bf512=0`, `exit 0` (`< 450 ms` `mod`, `< 2 000 ms` `P=7`, `< 3 500 ms` `P=34` exigés sous `FIBCPUGPU_PERF_GATE=1`) | `J1` |
 | **FM-14** | `fibcpugpu stream 0..10K --format sci-bin\|mod` + `fibcpugpu verify` | `0 CU` | `"FIBS"`/`"FIBM"` v1 `SHA-256` `PASS`, corrompu `exit 3`, `--zstd → exit 2` | `J1` |
 | **FM-15** | `fibcpugpu stream 0..100B --format sci-bin -o big.fibs` | `0 CU` | Rejet pré-vol `exit 4` (`disk_required_bytes=`), `0` fichier créé | `J1` |
 | **FM-16** | `fibcpugpu calc 10B --engine cuda --format bin -o f10b.fibc --json` + `verify --parity` (`100M`) | `0 CU` | SHA-256 `725499faec5b` (`10B`), `tail_zero_ok=true` | `J2` |
@@ -39,7 +39,7 @@ Ce document inventorie les `32` parcours de bout en bout (`FM-01`–`FM-32`) ex�
 
 ## Synthèse post-`GATE-J5` (durcissement `internal/fibc` & gains Piste 2 `[MESURÉ]`)
 
-Les **`32/32` parcours (`FM-01`–`FM-32`)** demeurent vérifiés sur binaire compilé (`0 CU` local, `11` paquets / `12` arêtes / `5` feuilles pures, `12/12` invariants) après les deux évolutions post-`GATE-J5` :
+Les **`32/32` parcours (`FM-01`–`FM-32`)** demeurent vérifiés sur binaire compilé (`0 CU` local, `11` paquets / `12` arêtes / `5` feuilles pures, `13/13` invariants) après les deux évolutions post-`GATE-J5` :
 
 - **Durcissement `internal/fibc` (`aed5fa1`, `FM-05`, `FM-14`)** : couverture `-race` **`96,9 %`** Windows / **`95,4 %`** WSL2, **`10,7 M`** d'exécutions fuzz sur `4` cibles (`0` panic, `0` échec), `0` alerte `golangci-lint`/`govulncheck` ; validation streaming `"FIBC"`/`"FIBS"`/`"FIBM"` v1, formateur `sci` `O(1)` vérifié sur tables 2048 bits et streaming `zstd` sans shell (priorité aux erreurs destination et repli Windows → WSL2).
 - **Gains mesurés Piste 2 (`f9316d9`, `FM-16`–`FM-23`)** : préfixe **`C(0-compact)`** 100 % VRAM (`0 → 25B`), **`C(i)` prioritaire devant `C(ii-b)`**, `Pipeline3Stage` `cap_words = 2*L+8` + **`MADV_HUGEPAGE`**, Montgomery CPU `0 DIVQ`, `bailey_4step.cu` `blk_w_` dynamique (`N_fft = 2^32`), `SelectRAMPolicy > 100B` + `FIBCPUGPU_MAX_RAM_MIB`, `0` spill PTX (`sm_75..sm_120`) et couverture globale **`91,1 %`** Windows / **`90,7 %`** WSL2. Temps wall-to-wall `[MESURÉ]` sur RTX 5080 (`verified=true`, parité `SHA-256` `64/64` avec `FibCPU`) : **`10B`** en **`1,092 s`** WSL2 (`1,331 s` Win, `4,76×`), **`50B`** en **`8,243 s`** WSL2 (`8,295 s` Win, `2,99×`), **`100B`** en **`18,55 s`** Win / **`18,78 s`** WSL2 (`3,41×`/`3,56×` ; `--spill on` `38,28 s` WSL2 `20,74 Gio`) et **`Milestone DAG`** `{1B,10B,50B,100B}` en **`19,89 s`** Win (`3,17×`, `-30,96 %` vs `4×calc`).

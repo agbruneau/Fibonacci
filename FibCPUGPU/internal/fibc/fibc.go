@@ -20,6 +20,8 @@ const (
 	Version uint32 = 1
 	// HeaderSize is the fixed 24-byte FIBC header size.
 	HeaderSize = 24
+	// MaxBitlen is the normative upper bound on FIBC v1 bitlen (2^61 bits, ARC-03).
+	MaxBitlen uint64 = 1 << 61
 
 	fibcChunkLimbsLog2        = 15
 	fibcChunkLimbs     uint64 = 1 << fibcChunkLimbsLog2
@@ -121,9 +123,11 @@ func LimbsCount(bitlen uint64) uint64 {
 }
 
 // ExpectedByteLen returns 24 + 8*L for the canonical FIBC v1 frame size.
-// Because LimbsCount(bitlen) <= 2^58 for every uint64 bitlen, 24 + 8*L <= 24 + 2^61
-// and can never overflow uint64.
+// Inputs exceeding MaxBitlen (2^61) are rejected explicitly with ErrInvalidFormat.
 func ExpectedByteLen(bitlen uint64) (uint64, error) {
+	if bitlen > MaxBitlen {
+		return 0, fmt.Errorf("%w: bitlen %d exceeds MaxBitlen (%d)", ErrInvalidFormat, bitlen, MaxBitlen)
+	}
 	return HeaderSize + 8*LimbsCount(bitlen), nil
 }
 
@@ -141,6 +145,9 @@ func ValidateHeader(raw [HeaderSize]byte) (Header, error) {
 	if (bitlen == 0) != (nVal == 0) {
 		return Header{}, fmt.Errorf("%w: bitlen==0 iff n==0 violated (n=%d bitlen=%d)", ErrInvalidFormat, nVal, bitlen)
 	}
+	if bitlen > MaxBitlen {
+		return Header{}, fmt.Errorf("%w: bitlen %d exceeds MaxBitlen (%d)", ErrInvalidFormat, bitlen, MaxBitlen)
+	}
 	return Header{
 		Version: ver,
 		N:       nVal,
@@ -154,6 +161,9 @@ func EncodeHeader(n, bitlen uint64) ([HeaderSize]byte, error) {
 	var hdr [HeaderSize]byte
 	if (bitlen == 0) != (n == 0) {
 		return hdr, fmt.Errorf("%w: bitlen==0 iff n==0 violated (n=%d bitlen=%d)", ErrInvalidFormat, n, bitlen)
+	}
+	if bitlen > MaxBitlen {
+		return hdr, fmt.Errorf("%w: bitlen %d exceeds MaxBitlen (%d)", ErrInvalidFormat, bitlen, MaxBitlen)
 	}
 	copy(hdr[0:4], Magic)
 	binary.LittleEndian.PutUint32(hdr[4:8], Version)

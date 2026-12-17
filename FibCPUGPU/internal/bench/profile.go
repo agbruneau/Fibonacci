@@ -57,7 +57,7 @@ type Thresholds struct {
 	NTTLimbs24T  int    `json:"ntt_limbs_24t"`
 }
 
-// Profile persists ABBA-calibrated auto-routing and CPU multiplication thresholds (PRD 5.2).
+// Profile persists ABBA-calibrated auto-routing and CPU multiplication thresholds (schema_version=1).
 // Stored profile files intentionally omit "command", "calibrate", and "profile_path".
 type Profile struct {
 	SchemaVersion   int           `json:"schema_version"`
@@ -207,7 +207,9 @@ func SaveJSONAtomic(path string, v any) error {
 	if cErr := tmpFile.Close(); cErr != nil {
 		return fmt.Errorf("close temp JSON %s: %w", tmpPath, cErr)
 	}
-	_ = os.Chmod(tmpPath, 0o600)
+	if chErr := os.Chmod(tmpPath, 0o600); chErr != nil {
+		return fmt.Errorf("chmod temp JSON %s: %w", tmpPath, chErr)
+	}
 	if rErr := os.Rename(tmpPath, cleanPath); rErr != nil {
 		return fmt.Errorf("atomic rename %s -> %s: %w", tmpPath, cleanPath, rErr)
 	}

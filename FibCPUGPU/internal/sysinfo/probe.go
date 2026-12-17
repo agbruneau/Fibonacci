@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Canonical IEC/SI storage and policy thresholds (PRD 3.3, 4.4, 5.2, 5.3).
+// Canonical IEC/SI storage and policy thresholds (ADR-0001 / Dossier 04).
 const (
 	KiB uint64 = 1024
 	MiB uint64 = 1024 * KiB

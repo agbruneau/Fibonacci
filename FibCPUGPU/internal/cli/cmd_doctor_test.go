@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,9 +56,29 @@ func TestRunDoctorWithSyntheticStates(t *testing.T) {
 				WSLConfigRecommended: true,
 				SpillDir:             "/tmp",
 			},
+			workers: sysinfo.WorkersInfo{
+				CPUBin: "build/fibcpugpu-cpu",
+				CPUOK:  true,
+			},
 			jsonOut:  true,
 			wantCode: ExitOK,
 			wantOK:   true,
+		},
+		{
+			name: "degraded_missing_cpu_worker",
+			host: sysinfo.HostInfo{
+				OS:                "linux",
+				CPUCores:          24,
+				MemTotalBytes:     64 * sysinfo.GiB,
+				MemAvailableBytes: 48 * sysinfo.GiB,
+				MemoryMode100B:    sysinfo.MemoryModeRAM,
+				SpillDir:          "/tmp",
+				SpillFSType:       "ext4",
+			},
+			workers:  sysinfo.WorkersInfo{},
+			jsonOut:  true,
+			wantCode: ExitInfra,
+			wantOK:   false,
 		},
 		{
 			name: "degraded_ram_insufficient",
@@ -114,6 +135,17 @@ func TestRunDoctorWithSyntheticStates(t *testing.T) {
 				}
 				if rep.OK != tc.wantOK {
 					t.Fatalf("rep.OK=%v, want %v", rep.OK, tc.wantOK)
+				}
+				for _, chk := range rep.Checks {
+					if strings.Contains(chk.Detail, "J0") || strings.Contains(chk.Detail, "T04") || strings.Contains(chk.Detail, "T07") {
+						t.Fatalf("stale milestone wording in check %s: %q", chk.ID, chk.Detail)
+					}
+					if chk.ID == "worker_cpu" && chk.OK != tc.workers.CPUOK {
+						t.Fatalf("worker_cpu OK=%v, want %v", chk.OK, tc.workers.CPUOK)
+					}
+					if chk.ID == "worker_cuda" && chk.OK != tc.workers.CUDAOK {
+						t.Fatalf("worker_cuda OK=%v, want %v", chk.OK, tc.workers.CUDAOK)
+					}
 				}
 			}
 		})
