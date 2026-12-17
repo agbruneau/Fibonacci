@@ -148,7 +148,7 @@ void test_seven_vram_tiers_parametric() {
     require(g_ciib_100b > g_ci_100b, "CiiB > Ci");
     require(g_ci_100b > g_ciii_100b, "Ci > Ciii");
 
-    // Nominal PLAN.md envelopes:
+    // Nominal VRAM/RAM envelopes (ADR-0001 / Dossier 05):
     require(g_c0d_100b >= 38ULL * kGiB && g_c0d_100b <= 43ULL * kGiB, "C0Direct@100B ~40 GiB");
     require(g_c0k_100b >= 33ULL * kGiB && g_c0k_100b <= 38ULL * kGiB, "C0Kara@100B ~35 GiB");
     require(g_ci2b_250b >= 56ULL * kGiB && g_ci2b_250b <= 66ULL * kGiB, "Ci2Buf@250B ~60.5 GiB");

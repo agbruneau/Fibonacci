@@ -398,10 +398,37 @@ func TestFIBCValidationAndCorruption(t *testing.T) {
 		}
 	}
 
-	// ExpectedByteLen max uint64 boundary.
-	maxLen, maxErr := fibc.ExpectedByteLen(math.MaxUint64)
-	if maxErr != nil || maxLen != fibc.HeaderSize+8*(uint64(1)<<58) {
-		t.Errorf("ExpectedByteLen(MaxUint64) got (%d, %v)", maxLen, maxErr)
+	// ExpectedByteLen & header MaxBitlen (2^61) boundary checks (ARC-03).
+	maxLen, maxErr := fibc.ExpectedByteLen(fibc.MaxBitlen)
+	if maxErr != nil || maxLen != fibc.HeaderSize+8*fibc.LimbsCount(fibc.MaxBitlen) {
+		t.Errorf("ExpectedByteLen(MaxBitlen) got (%d, %v)", maxLen, maxErr)
+	}
+	if _, err := fibc.ExpectedByteLen(fibc.MaxBitlen + 1); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("ExpectedByteLen(MaxBitlen+1) err=%v, want ErrInvalidFormat", err)
+	}
+	if _, err := fibc.ExpectedByteLen(math.MaxUint64); !errors.Is(err, fibc.ErrInvalidFormat) {
+		t.Errorf("ExpectedByteLen(MaxUint64) err=%v, want ErrInvalidFormat", err)
+	}
+	if hdrAtMax, err := fibc.EncodeHeader(1, fibc.MaxBitlen); err != nil {
+		t.Errorf("EncodeHeader(1, MaxBitlen) unexpected err=%v", err)
+	} else if parsed, vErr := fibc.ValidateHeader(hdrAtMax); vErr != nil || parsed.Bitlen != fibc.MaxBitlen {
+		t.Errorf("ValidateHeader(MaxBitlen) got (%+v, %v)", parsed, vErr)
+	}
+	for _, over := range []uint64{fibc.MaxBitlen + 1, math.MaxUint64} {
+		if _, err := fibc.EncodeHeader(1, over); !errors.Is(err, fibc.ErrInvalidFormat) {
+			t.Errorf("EncodeHeader(1, %d) err=%v, want ErrInvalidFormat", over, err)
+		}
+		var overHdr [fibc.HeaderSize]byte
+		copy(overHdr[0:4], fibc.Magic)
+		binary.LittleEndian.PutUint32(overHdr[4:8], fibc.Version)
+		binary.LittleEndian.PutUint64(overHdr[8:16], 1)
+		binary.LittleEndian.PutUint64(overHdr[16:24], over)
+		if _, err := fibc.ValidateHeader(overHdr); !errors.Is(err, fibc.ErrInvalidFormat) {
+			t.Errorf("ValidateHeader(bitlen=%d) err=%v, want ErrInvalidFormat", over, err)
+		}
+		if _, err := fibc.ValidateFIBCFrame(context.Background(), bytes.NewReader(overHdr[:]), primes, nil); !errors.Is(err, fibc.ErrInvalidFormat) {
+			t.Errorf("ValidateFIBCFrame(bitlen=%d) err=%v, want ErrInvalidFormat", over, err)
+		}
 	}
 
 	// Zero top limb & non-minimal bitlen padding on F(94).
@@ -836,7 +863,7 @@ func TestFIBSValidationAndEdgeCases(t *testing.T) {
 		t.Fatalf("ValidateFIBS P=34 err=%v sum=%+v", err34, sum34)
 	}
 
-	// PRD §4.1 rollover vectors around n = 86,974,243,384 (P=7).
+	// Canonical FIBS rollover vectors around n = 86,974,243,384 (P=7).
 	roll3 := makeTestFIBS(t, 7, 86_974_243_383, 18176541886, []uint64{0x2}, [][2]uint64{
 		{6_180_340, 0}, {1_000_000, 0}, {1_618_034, 0},
 	})

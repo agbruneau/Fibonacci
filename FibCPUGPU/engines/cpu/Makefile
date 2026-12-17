@@ -17,6 +17,7 @@ TESTS_NO_GMP := \
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT) \
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)
 TEST_GMP := $(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT)
+TEST_ARITH_TSAN := $(TEST_BIN_DIR)/test_common_arith_tsan$(EXE_EXT)
 TEST_STRIDE := $(TEST_BIN_DIR)/test_stride_cache$(EXE_EXT)
 TEST_STRIDE_TSAN := $(TEST_BIN_DIR)/test_stride_cache_tsan$(EXE_EXT)
 TEST_SCI_STREAM := $(TEST_BIN_DIR)/test_sci_stream$(EXE_EXT)
@@ -36,9 +37,13 @@ $(TARGET): $(OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o $@
 
-$(TEST_BIN_DIR)/test_common_arith$(EXE_EXT): tests/test_common_arith.cpp
+$(TEST_BIN_DIR)/test_common_arith$(EXE_EXT): tests/test_common_arith.cpp $(COMMON_HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LDFLAGS)
+
+$(TEST_ARITH_TSAN): tests/test_common_arith.cpp $(COMMON_HDRS)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -g -O2 -fsanitize=thread $< -o $@ $(LDFLAGS)
 
 $(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT): tests/test_mul_sub_gmp.cpp
 	@mkdir -p $(dir $@)
@@ -95,8 +100,9 @@ test-no-gmp: $(TESTS_NO_GMP)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)
 
-test: $(TESTS_NO_GMP) $(TEST_GMP) test-stride test-stream test-c2 test-dag
+test: $(TESTS_NO_GMP) $(TEST_ARITH_TSAN) $(TEST_GMP) test-stride test-stream test-c2 test-dag
 	$(TEST_BIN_DIR)/test_common_arith$(EXE_EXT)
+	TSAN_OPTIONS="halt_on_error=1" setarch x86_64 -R $(TEST_ARITH_TSAN)
 	$(TEST_BIN_DIR)/test_mul_sub_gmp$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_l1tiled_range$(EXE_EXT)
 	$(TEST_BIN_DIR)/test_protocol_cpu$(EXE_EXT)

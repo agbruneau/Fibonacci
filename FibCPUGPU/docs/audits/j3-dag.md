@@ -46,9 +46,9 @@ Mesures sur WSL2 (`30 GiB` RAM disponible) avec `cuda-3p64` :
 - `F(50B)` `--spill on --spill-dir /tmp` (`memory_mode="spill-odirect"`, `C(ii-b)`) : `compute_ms = 28 603,69`, `verify_ms = 2 479,46`, `wall_ms = 32 939,08` (surcoût E/S `O_DIRECT` mesuré `+33,6 %`, même `sha256 = 684aaf38...`).
 - `F(100B)` `--spill auto` (`memory_mode="spill-odirect"`, `C(i)`) : bascule automatique en `spill-odirect` (`wall_ms = 70 652,86`), car l'estimation de pic RAM dépasse les `30 GiB` disponibles dans WSL2.
 
-## 4. `fibcpugpu bench` et calibration ABBA `--calibrate` (`PRD.md §5.2`, `T13`)
+## 4. `fibcpugpu bench` et calibration ABBA `--calibrate` (`schema_version=1`, `T13`)
 
-### 4.1 Campagne `bench` (`PRD.md §5.2`, `results[]` `compute_ms` & `wall_ms`)
+### 4.1 Campagne `bench` (`schema_version=1`, `results[]` `compute_ms` & `wall_ms`)
 
 Commande : `./build/fibcpugpu bench --warmup 1 --runs 3 10M 100M 1B --json -q` (`engine = "cuda-3p64"`, `memory_mode = "ram"`) :
 
@@ -66,7 +66,7 @@ Commande : `./build/fibcpugpu bench --calibrate --warmup 1 --json -q` :
 - `calibrated_at = "2026-12-14T02:47:56Z"`, `ttl_days = 7`, `abba_tours = 3`, `confidence_score = 0,4187` (`stability × decisiveness`).
 - `host_signature` réel : `os = "linux"`, `arch = "amd64"`, `cpu_model = "Intel(R) Core(TM) Ultra 9 275HX"`, `cpu_cores = 24`, `gpu_name = "NVIDIA GeForce RTX 5080 Laptop GPU"`, `vram_bytes = 17 094 934 528`.
 - `thresholds` retenus et bornés : `auto_cuda_min_n = 50 000 000` (`[10M, 500M]`), `toom3_limbs = 256` (`[128, 2048]`), `ntt_limbs_24t = 8192` (`[4096, 32768]`).
-- Fichier `~/.fibcpugpu_calibration.json` écrit atomiquement (`.tmp` + `fsync` + `Rename`) sans `"command"`, `"profile_path"` ni `"calibrate"` (`PRD.md §5.2`), et consommé par `calc` et `list` (`--engine auto` + `--toom3-limbs` / `--ntt-limbs`).
+- Fichier `~/.fibcpugpu_calibration.json` écrit atomiquement (`.tmp` + `fsync` + `Rename`) sans `"command"`, `"profile_path"` ni `"calibrate"` (`schema_version=1`), et consommé par `calc` et `list` (`--engine auto` + `--toom3-limbs` / `--ntt-limbs`).
 
 ## 5. Architecture, couverture et couverture contractuelle `FM-21`–`FM-24`
 
@@ -76,4 +76,4 @@ Commande : `./build/fibcpugpu bench --calibrate --warmup 1 --json -q` :
   - `FM-21` : garde statique tampon de réordonnancement (`--format bin` sans `-o` non-monotone `> 256 Mio` → `exit 2` avant création de fichier temporaire).
   - `FM-22` : `fibcpugpu list 1B,10B,50B,100B --format bin -o milestones.fibc --json` → `13 971 618 624 o`, `29` nœuds DAG, `verify` `exit 0`.
   - `FM-23` : repli `C(iii)` Bailey sous `FIBCPUGPU_MAX_VRAM_MIB=2560` sur `50B`, bit-identique au palier `C(ii-b)` actif; rejet `1024 MiB` (`exit 4`).
-  - `FM-24` : `bench 10M 100M` (`results[]` `compute_ms` & `wall_ms`, `memory_mode`) + `--calibrate` (`~/.fibcpugpu_calibration.json` conforme `PRD.md §5.2`, `TTL = 7 j`, écriture atomique, consommation aval par `calc` et `list`).
+  - `FM-24` : `bench 10M 100M` (`results[]` `compute_ms` & `wall_ms`, `memory_mode`) + `--calibrate` (`~/.fibcpugpu_calibration.json` conforme `schema_version=1`, `TTL = 7 j`, écriture atomique, consommation aval par `calc` et `list`).

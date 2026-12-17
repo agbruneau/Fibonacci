@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// MetricStats summarizes latency samples in milliseconds using PRD 5.2 keys.
+// MetricStats summarizes latency samples in milliseconds using canonical schema_version=1 keys.
 type MetricStats struct {
 	Min    float64 `json:"min"`
 	Median float64 `json:"median"`
@@ -24,7 +24,7 @@ type SampleStats struct {
 	StddevMS float64 `json:"stddev_ms"`
 }
 
-// ToMetricStats projects SampleStats into canonical PRD 5.2 {min, median, p95, max} summary.
+// ToMetricStats projects SampleStats into canonical schema_version=1 {min, median, p95, max} summary.
 func (s SampleStats) ToMetricStats() MetricStats {
 	return MetricStats{
 		Min:    round3(s.MinMS),

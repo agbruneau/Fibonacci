@@ -11,7 +11,7 @@ namespace fib::common {
 
 // -----------------------------------------------------------------------------
 // Zero-allocation scoped arena for Fast Doubling + recursive multiplication.
-// PRD GM-FIBCPU-04 / T04: pre-allocated >= 32 * n + 4096 uint64 words with
+// GM-FIBCPU-04: pre-allocated >= 32 * n + 4096 uint64 words with
 // hard capacity check (never reallocates or calls malloc inside hot recursion).
 // -----------------------------------------------------------------------------
 
@@ -120,7 +120,7 @@ private:
     size_t top_;
 };
 
-// Required capacity rule per PRD §3.1 / T04: >= 32 * n + 4096 uint64 words.
+// Required capacity rule per ADR-0001 / GM-FIBCPU-04: >= 32 * n + 4096 uint64 words.
 [[nodiscard]] constexpr size_t recommended_arena_words(size_t max_limbs) noexcept {
     return 32ULL * max_limbs + 4096ULL;
 }

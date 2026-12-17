@@ -83,7 +83,11 @@ func exactSmallFibLimbs(n uint64) uint64 {
 		bigA.Set(bigB)
 		bigB.Set(&tmp)
 	}
-	bl := uint64(bigB.BitLen())
+	blInt := bigB.BitLen()
+	if blInt <= 0 {
+		return 1
+	}
+	bl := uint64(blInt)
 	return (bl-1)/64 + 1
 }
 

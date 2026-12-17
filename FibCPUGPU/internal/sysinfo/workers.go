@@ -46,7 +46,12 @@ func findWorkerBinary(name string) (string, bool) {
 		dirs = append(dirs, filepath.Dir(exe))
 	}
 	if wd, err := os.Getwd(); err == nil && wd != "" {
-		dirs = append(dirs, filepath.Join(wd, "build"), wd)
+		dirs = append(dirs,
+			filepath.Join(wd, "build"),
+			filepath.Join(wd, "..", "build"),
+			filepath.Join(wd, "..", "..", "build"),
+			wd,
+		)
 	}
 	for _, d := range dirs {
 		cand := filepath.Join(d, name)

@@ -41,7 +41,7 @@ type DAGSample struct {
 	Verified int
 }
 
-// TargetResult summarizes repeated verified runs for a single Fibonacci index N (PRD 5.2).
+// TargetResult summarizes repeated verified runs for a single Fibonacci index N (schema_version=1).
 type TargetResult struct {
 	N         uint64      `json:"n"`
 	Verified  bool        `json:"verified"`
@@ -58,7 +58,7 @@ type DAGComparison struct {
 	ABBA         *ABBAResult `json:"abba,omitempty"`
 }
 
-// Report holds canonical schema_version=1 snake_case JSON benchmark/calibration results (PRD 5.2).
+// Report holds canonical schema_version=1 snake_case JSON benchmark/calibration results.
 type Report struct {
 	SchemaVersion   int            `json:"schema_version"`
 	Command         string         `json:"command"`

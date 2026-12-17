@@ -10,6 +10,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $CoverageFloor = 90.0
+$FibcCoverageFloor = 95.0
 $ExpectedModule = 'github.com/agbruneau/Fibonacci/FibCPUGPU'
 
 # Step 0: Load pinned tool versions from scripts/tools.env.
@@ -107,17 +108,22 @@ Write-Host "FIBCPUGPU_BIN=$($env:FIBCPUGPU_BIN)"
 # Step 2: Static vet
 Invoke-HardStep -Name "2. go vet ./..." -Action { go vet ./... }
 
-# Step 3: Tests and coverage (auto-detect CGO + C compiler for -race).
+# Step 3: Tests and coverage (require CGO + C compiler for -race unless explicitly overridden).
 $global:LASTEXITCODE = 0
 $cgoEnabled = (go env CGO_ENABLED) -eq '1'
 $cc = Get-Command gcc -ErrorAction SilentlyContinue
 if ($null -eq $cc) { $cc = Get-Command clang -ErrorAction SilentlyContinue }
 $raceArgs = @()
+$raceSummary = 'SKIPPED'
 if ($cgoEnabled -and $null -ne $cc) {
     $raceArgs = @('-race')
+    $raceSummary = 'ENABLED'
     Write-Host "race detector: ENABLED (CGO_ENABLED=1, $($cc.Name) on PATH)" -ForegroundColor Green
+} elseif ($env:FIBCPUGPU_ALLOW_NO_RACE -eq '1') {
+    Write-Host "race detector: SKIPPED (FIBCPUGPU_ALLOW_NO_RACE=1 override)" -ForegroundColor Yellow
 } else {
-    Write-Host "race detector: SKIPPED (requires CGO_ENABLED=1 and gcc or clang on PATH)" -ForegroundColor Yellow
+    Write-Host "FAIL: race detector unavailable (requires CGO_ENABLED=1 and gcc or clang on PATH; set FIBCPUGPU_ALLOW_NO_RACE=1 only for non-gate diagnostics)" -ForegroundColor Red
+    exit 1
 }
 Invoke-HardStep -Name "3. go test $raceArgs -shuffle=on -count=1 -timeout 30m -coverprofile coverage.out ./..." -Action {
     go test @raceArgs '-p=1' '-shuffle=on' '-count=1' '-timeout' '30m' -coverprofile coverage.out ./...
@@ -198,6 +204,57 @@ if ($total -lt $CoverageFloor) {
 }
 Write-Host ("OK: coverage {0}% >= {1}%" -f $match.Groups[1].Value, $CoverageFloor) -ForegroundColor Green
 
+# Step 6b: Pure leaf internal/fibc coverage floor (>= 95.0%).
+Write-Step "6b. internal/fibc coverage floor (>= $FibcCoverageFloor%)"
+$fibcCoverPath = Join-Path ([System.IO.Path]::GetTempPath()) ("fibcpugpu-fibc-" + [System.Guid]::NewGuid().ToString("N") + ".out")
+try {
+    $allLines = @(Get-Content 'coverage.out')
+    if ($allLines.Count -lt 2) {
+        Write-Host "FAIL: coverage.out is empty." -ForegroundColor Red
+        exit 1
+    }
+    $fibcPrefix = "$ExpectedModule/internal/fibc/"
+    $fibcLines = New-Object System.Collections.Generic.List[string]
+    $fibcLines.Add($allLines[0])
+    for ($i = 1; $i -lt $allLines.Count; $i++) {
+        if ($allLines[$i].StartsWith($fibcPrefix, [System.StringComparison]::Ordinal)) {
+            $fibcLines.Add($allLines[$i])
+        }
+    }
+    if ($fibcLines.Count -lt 2) {
+        Write-Host "FAIL: no internal/fibc coverage blocks found in coverage.out." -ForegroundColor Red
+        exit 1
+    }
+    [System.IO.File]::WriteAllLines($fibcCoverPath, $fibcLines, [System.Text.UTF8Encoding]::new($false))
+    $global:LASTEXITCODE = 0
+    $fibcCoverFunc = go tool cover -func $fibcCoverPath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: go tool cover -func (internal/fibc) exit $LASTEXITCODE" -ForegroundColor Red
+        exit 1
+    }
+    $fibcTotalLine = $fibcCoverFunc | Select-String -Pattern '^total:' | Select-Object -First 1
+    if ($null -eq $fibcTotalLine) {
+        Write-Host "FAIL: could not locate 'total:' line in internal/fibc coverage output." -ForegroundColor Red
+        exit 1
+    }
+    $fibcMatch = [regex]::Match($fibcTotalLine.ToString(), '([0-9]+(?:\.[0-9]+)?)%')
+    if (-not $fibcMatch.Success) {
+        Write-Host "FAIL: could not parse internal/fibc coverage percentage from: $($fibcTotalLine.ToString())" -ForegroundColor Red
+        exit 1
+    }
+    $fibcTotal = [double]::Parse($fibcMatch.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture)
+    Write-Host ("internal/fibc coverage: {0}%" -f $fibcMatch.Groups[1].Value)
+    if ($fibcTotal -lt $FibcCoverageFloor) {
+        Write-Host ("FAIL: internal/fibc coverage {0}% < {1}%" -f $fibcMatch.Groups[1].Value, $FibcCoverageFloor) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host ("OK: internal/fibc coverage {0}% >= {1}%" -f $fibcMatch.Groups[1].Value, $FibcCoverageFloor) -ForegroundColor Green
+} finally {
+    if (Test-Path $fibcCoverPath) {
+        Remove-Item -Force $fibcCoverPath
+    }
+}
+
 # Step 7: Vulnerability scan
 Write-Step "7. govulncheck ./... ($($ToolsEnv['GOVULNCHECK']))"
 $hadSslCert = -not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable('SSL_CERT_FILE'))
@@ -227,6 +284,7 @@ Write-Host "OK: govulncheck" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "================ summary ================"
+Write-Host "race detector:           $raceSummary"
 Write-Host "build/vet/test/coverage: PASS"
 Write-Host "arch/invariants:         PASS"
 Write-Host "lint:                    PASS"

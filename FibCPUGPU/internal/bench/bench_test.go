@@ -121,7 +121,7 @@ func TestProfileBoundsAtomicSaveAndTTL(t *testing.T) {
 		t.Fatalf("ClampThresholds upper clamp failed: %d %d %d", cCUDA, cToom3, cNTT)
 	}
 	if bench.DefaultNTTLimbs24T != 8192 {
-		t.Fatalf("DefaultNTTLimbs24T = %d, want 8192 (PRD 5.2 / PLAN T13)", bench.DefaultNTTLimbs24T)
+		t.Fatalf("DefaultNTTLimbs24T = %d, want 8192 (ADR-0001 calibration profile)", bench.DefaultNTTLimbs24T)
 	}
 
 	prof := bench.DefaultProfile(host, now)
@@ -147,12 +147,12 @@ func TestProfileBoundsAtomicSaveAndTTL(t *testing.T) {
 	}
 	for _, forbidden := range []string{"command", "profile_path", "calibrate"} {
 		if _, exists := rawMap[forbidden]; exists {
-			t.Fatalf("saved profile must omit %q (PRD 5.2): %s", forbidden, string(rawBytes))
+			t.Fatalf("saved profile must omit %q (schema_version=1): %s", forbidden, string(rawBytes))
 		}
 	}
 	for _, required := range []string{"schema_version", "calibrated_at", "ttl_days", "host_signature", "thresholds", "abba_tours", "confidence_score"} {
 		if _, exists := rawMap[required]; !exists {
-			t.Fatalf("saved profile missing %q (PRD 5.2): %s", required, string(rawBytes))
+			t.Fatalf("saved profile missing %q (schema_version=1): %s", required, string(rawBytes))
 		}
 	}
 
@@ -305,7 +305,7 @@ func TestRunnerCalibrateAndErrorPaths(t *testing.T) {
 		t.Fatalf("CalibrateABBA did not create default ~/.fibcpugpu_calibration.json: %v", statErr)
 	}
 
-	// Pure bench without --calibrate omits calibration fields cleanly (PRD 5.2 line 426).
+	// Pure bench without --calibrate omits calibration fields cleanly (schema_version=1).
 	pureRep, pErr := bench.Run(context.Background(), bench.RunConfig{
 		Ns: []uint64{10}, Warmup: 0, Runs: 1, Engine: "auto", HasCUDA: false, Host: host,
 	}, deps)
@@ -314,7 +314,7 @@ func TestRunnerCalibrateAndErrorPaths(t *testing.T) {
 	}
 	pureRaw, _ := json.Marshal(pureRep)
 	if strings.Contains(string(pureRaw), `"calibrate"`) || strings.Contains(string(pureRaw), `"confidence_score"`) || !strings.Contains(string(pureRaw), `"warmup":0`) {
-		t.Fatalf("pure bench JSON diverged from PRD 5.2: %s", string(pureRaw))
+		t.Fatalf("pure bench JSON diverged from schema_version=1: %s", string(pureRaw))
 	}
 
 	// Validation error branches on RunConfig.

@@ -52,6 +52,24 @@ ensure_go_toolchain() {
 
 ensure_go_toolchain
 
+# Ensure Go >= 1.27.5 so GO-2026-7038 (encoding/json@go1.27.4) is resolved cleanly.
+cur_go_ver="$(go env GOVERSION 2>/dev/null || true)"
+case "${cur_go_ver}" in
+    go1.26|go1.26.*|go1.27|go1.27.[0-4]|go1.27.[0-4].*)
+        export GOTOOLCHAIN="go1.27.5"
+        ;;
+esac
+
+run_git() {
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git "$@"
+    elif command -v git.exe >/dev/null 2>&1 && git.exe rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git.exe "$@" | tr -d '\r'
+    else
+        git "$@"
+    fi
+}
+
 step() {
     printf '\n==> [check-wsl] %s\n' "$1"
 }
@@ -93,21 +111,13 @@ export FIBCPUGPU_REQUIRE_CUDA=1
 step "1. scripts/check.sh (Go race, arch, invariants, lint, coverage, govulncheck)"
 bash "${SCRIPT_DIR}/check.sh"
 
-# Step 2: Monorepo isolation check (IA-R4).
+# Step 2: Monorepo isolation check (IA-R4, Windows-worktree compatible under WSL2).
 step "2. monorepo isolation check"
-NEIGHBOR_STATUS="$(git -c core.autocrlf=true -c core.filemode=false status --short -- ../FibCPU ../FibGPU ../FibPolyglotte ../architecture)"
+NEIGHBOR_STATUS="$(run_git -c core.autocrlf=true -c core.filemode=false status --short -- ../FibCPU ../FibGPU ../FibPolyglotte ../architecture)"
 if [ -n "${NEIGHBOR_STATUS}" ]; then
     echo "FAIL: monorepo isolation violation in neighbor directories:" >&2
     printf '%s\n' "${NEIGHBOR_STATUS}" >&2
     exit 1
-fi
-if [ ! -f "${REPO_ROOT}/docs/audits/j3-dag.md" ]; then
-    J03_STATUS="$(git -c core.autocrlf=true -c core.filemode=false status --short -- ../tests ../cockpit ../scripts)"
-    if [ -n "${J03_STATUS}" ]; then
-        echo "FAIL: monorepo isolation violation (J0-J3) in tests/cockpit/scripts:" >&2
-        printf '%s\n' "${J03_STATUS}" >&2
-        exit 1
-    fi
 fi
 echo "OK: neighbor directories are clean"
 

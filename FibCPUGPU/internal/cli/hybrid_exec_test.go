@@ -809,3 +809,222 @@ func TestDefaultColabExecDepsInitializesWorkerResolver(t *testing.T) {
 	}
 	_, _ = selectLocalHybridCUDASpec(t.Context(), zero)
 }
+
+func TestHybridStrideNonDivisibleLastBitlenAndSci(t *testing.T) {
+	t.Parallel()
+
+	mock := newColabMockCluster()
+	deps := makeTempColabExecDeps(t, mock)
+	var mu sync.Mutex
+	var calls []string
+	deps.localRunner = makeMockLocalRunner(&mu, &calls, 0, false, false)
+
+	// stride 0..10 --step 3 visits {0, 3, 6, 9}; last term is 9 != 10 (F(9)=34, bitlen=6, sci=3.400000e+01).
+	cmd, err := Parse([]string{"stride", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--step", "3", "--format", "digest", "--json", "0..10"})
+	if err != nil {
+		t.Fatalf("Parse hybrid stride 0..10 --step 3 failed: %v", err)
+	}
+	var out, errBuf bytes.Buffer
+	code := dispatchColabOrHybridWithDeps(t.Context(), cmd, deps, nil, &out, &errBuf)
+	if code != ExitOK {
+		t.Fatalf("hybrid stride 0..10 --step 3 failed: code=%d err=%q out=%q", code, errBuf.String(), out.String())
+	}
+	var res RangeJSON
+	if jErr := json.Unmarshal(out.Bytes(), &res); jErr != nil {
+		t.Fatalf("invalid stride JSON %q: %v", out.String(), jErr)
+	}
+	if res.Count != 4 || res.LastBitlen != 6 || res.LastSci != "3.400000e+01" {
+		t.Fatalf("hybrid stride 0..10 --step 3 got count=%d last_bitlen=%d last_sci=%q, want (4, 6, 3.400000e+01)",
+			res.Count, res.LastBitlen, res.LastSci)
+	}
+
+	// Single-term non-divisible stride 10..20 --step 100 visits {10} (F(10)=55, bitlen=6, sci=5.500000e+01).
+	cmdSingle, err := Parse([]string{"stride", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--step", "100", "--format", "none", "--json", "10..20"})
+	if err != nil {
+		t.Fatalf("Parse hybrid stride 10..20 --step 100 failed: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := dispatchColabOrHybridWithDeps(t.Context(), cmdSingle, deps, nil, &out, &errBuf); code != ExitOK {
+		t.Fatalf("hybrid stride 10..20 --step 100 failed: code=%d err=%q", code, errBuf.String())
+	}
+	var singleRes RangeJSON
+	if jErr := json.Unmarshal(out.Bytes(), &singleRes); jErr != nil {
+		t.Fatalf("invalid single stride JSON %q: %v", out.String(), jErr)
+	}
+	if singleRes.Count != 1 || singleRes.LastBitlen != 6 || singleRes.LastSci != "5.500000e+01" {
+		t.Fatalf("hybrid stride 10..20 --step 100 got count=%d last_bitlen=%d last_sci=%q, want (1, 6, 5.500000e+01)",
+			singleRes.Count, singleRes.LastBitlen, singleRes.LastSci)
+	}
+}
+
+func TestHybridPairCrossCancellation(t *testing.T) {
+	t.Parallel()
+
+	// 1. Local fails fast -> Colab peer receives context cancellation promptly (calc & list).
+	t.Run("local_fail_cancels_colab_calc", func(t *testing.T) {
+		t.Parallel()
+		mock := newColabMockCluster()
+		deps := makeTempColabExecDeps(t, mock)
+		baseRunner := deps.runner
+		colabStarted := make(chan struct{}, 1)
+		colabCanceled := make(chan struct{}, 1)
+		deps.runner = &mockColabRunner{
+			runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				if containsString(spec.Args, "ssh") {
+					select {
+					case colabStarted <- struct{}{}:
+					default:
+					}
+					<-ctx.Done()
+					select {
+					case colabCanceled <- struct{}{}:
+					default:
+					}
+					return colab.RunResult{ExitCode: 1}, ctx.Err()
+				}
+				return baseRunner.Run(ctx, spec)
+			},
+			streamFn: func(ctx context.Context, spec colab.CommandSpec) (*colab.Stream, error) {
+				select {
+				case colabStarted <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				select {
+				case colabCanceled <- struct{}{}:
+				default:
+				}
+				return nil, ctx.Err()
+			},
+		}
+		deps.localRunner = func(ctx context.Context, _ bool, _ cpuWorkerSpec, _ []string, _ protocol.Config, _ bool) (protocol.Result, int, error) {
+			select {
+			case <-colabStarted:
+			case <-ctx.Done():
+				return protocol.Result{}, ExitCanceled, ctx.Err()
+			}
+			return protocol.Result{}, ExitVerify, errors.New("local verification failure")
+		}
+		cmd, _ := Parse([]string{"calc", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--format", "none", "10"})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var out, errBuf bytes.Buffer
+		code := dispatchColabOrHybridWithDeps(ctx, cmd, deps, nil, &out, &errBuf)
+		if code != ExitVerify {
+			t.Fatalf("expected root ExitVerify(3), got %d (err=%q)", code, errBuf.String())
+		}
+		select {
+		case <-colabCanceled:
+		default:
+			t.Fatal("expected Colab peer to be canceled when local peer failed")
+		}
+	})
+
+	// 2. Colab fails fast -> local peer receives context cancellation promptly and Colab root code is preserved.
+	t.Run("colab_fail_cancels_local_calc", func(t *testing.T) {
+		t.Parallel()
+		mock := newColabMockCluster()
+		deps := makeTempColabExecDeps(t, mock)
+		baseRunner := deps.runner
+		deps.runner = &mockColabRunner{
+			runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				if containsString(spec.Args, "ssh") {
+					return colab.RunResult{ExitCode: 1, Stderr: "remote ssh broken"}, errors.New("ssh failed")
+				}
+				return baseRunner.Run(ctx, spec)
+			},
+			streamFn: baseRunner.StartStream,
+		}
+		localCanceled := make(chan struct{}, 1)
+		deps.localRunner = func(ctx context.Context, _ bool, _ cpuWorkerSpec, _ []string, _ protocol.Config, _ bool) (protocol.Result, int, error) {
+			<-ctx.Done()
+			select {
+			case localCanceled <- struct{}{}:
+			default:
+			}
+			return protocol.Result{}, ExitCanceled, ctx.Err()
+		}
+		cmd, _ := Parse([]string{"calc", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--format", "none", "10"})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var out, errBuf bytes.Buffer
+		code := dispatchColabOrHybridWithDeps(ctx, cmd, deps, nil, &out, &errBuf)
+		if code != ExitInfra {
+			t.Fatalf("expected Colab root ExitInfra(4), got %d (err=%q)", code, errBuf.String())
+		}
+		select {
+		case <-localCanceled:
+		default:
+			t.Fatal("expected local peer to be canceled when Colab peer failed")
+		}
+	})
+
+	// 3. List pair cross-cancellation: Colab fails fast -> local list peer receives cancellation promptly.
+	t.Run("colab_fail_cancels_local_list", func(t *testing.T) {
+		t.Parallel()
+		mock := newColabMockCluster()
+		deps := makeTempColabExecDeps(t, mock)
+		baseRunner := deps.runner
+		deps.runner = &mockColabRunner{
+			runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				if containsString(spec.Args, "ssh") {
+					return colab.RunResult{ExitCode: 1, Stderr: "remote ssh broken"}, errors.New("ssh failed")
+				}
+				return baseRunner.Run(ctx, spec)
+			},
+			streamFn: baseRunner.StartStream,
+		}
+		localCanceled := make(chan struct{}, 1)
+		deps.localRunner = func(ctx context.Context, _ bool, _ cpuWorkerSpec, _ []string, _ protocol.Config, _ bool) (protocol.Result, int, error) {
+			<-ctx.Done()
+			select {
+			case localCanceled <- struct{}{}:
+			default:
+			}
+			return protocol.Result{}, ExitCanceled, ctx.Err()
+		}
+		cmd, _ := Parse([]string{"list", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--format", "none", "10,20"})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var out, errBuf bytes.Buffer
+		code := dispatchColabOrHybridWithDeps(ctx, cmd, deps, nil, &out, &errBuf)
+		if code != ExitInfra {
+			t.Fatalf("expected Colab root ExitInfra(4) on list, got %d (err=%q)", code, errBuf.String())
+		}
+		select {
+		case <-localCanceled:
+		default:
+			t.Fatal("expected local list peer to be canceled when Colab peer failed")
+		}
+	})
+
+	// 4. Hybrid finalize leak check error must return ExitInfra.
+	t.Run("hybrid_finalize_leak_check_error", func(t *testing.T) {
+		t.Parallel()
+		mock := newColabMockCluster()
+		deps := makeTempColabExecDeps(t, mock)
+		baseRunner := deps.runner
+		deps.runner = &mockColabRunner{
+			runFn: func(ctx context.Context, spec colab.CommandSpec) (colab.RunResult, error) {
+				if containsString(spec.Args, "sessions") {
+					return colab.RunResult{ExitCode: 1, Stderr: "sessions probe down"}, errors.New("sessions error")
+				}
+				return baseRunner.Run(ctx, spec)
+			},
+			streamFn: baseRunner.StartStream,
+		}
+		var mu sync.Mutex
+		var calls []string
+		deps.localRunner = makeMockLocalRunner(&mu, &calls, 0, false, false)
+		cmd, _ := Parse([]string{"calc", "--target", "hybrid", "--colab-gpu", "none", "--colab-cpu-workers", "1", "--format", "none", "--json", "10"})
+		var out, errBuf bytes.Buffer
+		code := dispatchColabOrHybridWithDeps(t.Context(), cmd, deps, nil, &out, &errBuf)
+		if code != ExitInfra {
+			t.Fatalf("hybrid calc with failing leak probe got code=%d, want ExitInfra(4) (err=%q)", code, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "colab leak check failed") {
+			t.Fatalf("expected stderr leak warning, got %q", errBuf.String())
+		}
+	})
+}

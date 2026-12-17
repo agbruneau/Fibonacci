@@ -118,7 +118,7 @@ void test_takahashi_fib_vs_gmp_and_vectors() {
     }
     mpz_clears(gfn, gfnm1, nullptr);
 
-    // Normative PRD §3.5 digest_val vectors
+    // Normative digest_val golden vectors (GM-STREAM-03)
     auto digest_of = [](u64 n) {
         FibCalcResult r = compute_fibonacci_takahashi(n, 1ULL);
         return digest_val_from_limbs(r.bitlen, r.fn.data(), r.fn.size());

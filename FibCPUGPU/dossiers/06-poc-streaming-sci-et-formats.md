@@ -7,7 +7,7 @@
 
 ## Résumé des décisions `/grill-me` tranchées (`GM-STREAM-01` à `GM-STREAM-10`)
 
-Aucune option n'est laissée ouverte pour `FibCPUGPU/PRD.md` :
+Aucune option n'est laissée ouverte pour [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md) :
 
 | ID | Décision normative tranchée | Preuve / justification |
 |---|---|---|

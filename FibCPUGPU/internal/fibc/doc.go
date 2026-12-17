@@ -2,7 +2,7 @@
 // FIBC v1, FIBS v1, and FIBM v1 Fibonacci files, O(1) top-limb scientific
 // notation formatting, and direct zero-shell zstd subprocess streaming.
 //
-// # Canonical Binary Formats (PRD §4.1, GM-STREAM-04..06)
+// # Canonical Binary Formats (ADR-0001, GM-STREAM-04..06)
 //
 // All multi-byte integers are little-endian and all validation passes enforce
 // strict canonical bounds and reject truncated or trailing bytes:

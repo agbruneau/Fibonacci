@@ -59,21 +59,14 @@ inline void garner_carry_2pass_32to64(const u64* r1, const u64* r2, const u64* r
         auto step_pos = [&](size_t idx) -> uint32_t {
             U192 x = (idx < coeff_len) ? garner_192_fast(r1[idx], r2[idx], r3[idx]) : U192{0ULL, 0ULL, 0ULL};
             // total = x + carry (up to 192 + 160 bits, never >= 2^193)
-            u128 s01 = static_cast<u128>(x.w0) + static_cast<u64>(c_lo_hi);
-            uint32_t limb32 = static_cast<uint32_t>(s01 & 0xffffffffULL);
-
-            // Add carry[64..127] + x.w1 shifted appropriately before shifting by 32
-            u64 s0_hi32 = static_cast<u64>(s01 >> 32); // includes carry from w0 + c0
-            // Wait: simpler 32-bit shift on 3x64 words!
             u128 acc0 = static_cast<u128>(x.w0) + static_cast<u64>(c_lo_hi);
             u64 w0 = static_cast<u64>(acc0);
             u128 acc1 = static_cast<u128>(x.w1) + static_cast<u64>(c_lo_hi >> 64) + static_cast<u64>(acc0 >> 64);
             u64 w1 = static_cast<u64>(acc1);
             u128 acc2 = static_cast<u128>(x.w2) + c_top + static_cast<u64>(acc1 >> 64);
             u64 w2 = static_cast<u64>(acc2);
-            (void)s0_hi32;
 
-            limb32 = static_cast<uint32_t>(w0 & 0xffffffffULL);
+            uint32_t limb32 = static_cast<uint32_t>(w0 & 0xffffffffULL);
             u64 nw0 = (w0 >> 32) | (w1 << 32);
             u64 nw1 = (w1 >> 32) | (w2 << 32);
             u64 nw2 = (w2 >> 32) | (static_cast<u64>(acc2 >> 64) << 32);

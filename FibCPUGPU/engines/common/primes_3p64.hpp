@@ -210,12 +210,16 @@ struct PrimeSpec {
 };
 
 inline constexpr PrimeSpec PRIMES[3] = {
-    {P1, EPS1, 0ULL, R1_P2, 0ULL, OMEGA_MAX_P1, OMEGA_MAX_INV_P1, TWO_ADICITY_1},
+    {P1, EPS1, 0ULL, 0ULL, 0ULL, OMEGA_MAX_P1, OMEGA_MAX_INV_P1, TWO_ADICITY_1},
     {P2, EPS2, P2_NINV, R1_P2, R2_P2, OMEGA_MAX_P2, OMEGA_MAX_INV_P2, TWO_ADICITY_2},
     {P3, EPS3, P3_NINV, R1_P3, R2_P3, OMEGA_MAX_P3, OMEGA_MAX_INV_P3, TWO_ADICITY_3},
 };
 
 // Compile-time proofs of all prime & Montgomery invariants.
+static_assert(PRIMES[0].ninv == 0ULL && PRIMES[0].r1 == 0ULL && PRIMES[0].r2 == 0ULL,
+              "P1 uses Goldilocks reduction, not Montgomery");
+static_assert(compute_r1<P1>() == EPS1, "2^64 mod P1 must equal EPS1");
+static_assert(PRIMES[1].r1 == R1_P2 && PRIMES[2].r1 == R1_P3, "P2/P3 Montgomery r1 mismatch");
 static_assert(static_cast<u64>(P2 * P2_NINV) == static_cast<u64>(-1ULL), "P2_NINV mismatch");
 static_assert(static_cast<u64>(P3 * P3_NINV) == static_cast<u64>(-1ULL), "P3_NINV mismatch");
 static_assert(reduce_p1(static_cast<u128>(P1 - 1ULL) * (P1 - 1ULL)) == 1ULL, "reduce_p1 max edge failed");

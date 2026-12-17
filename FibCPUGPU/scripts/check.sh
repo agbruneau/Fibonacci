@@ -4,6 +4,7 @@
 set -euo pipefail
 
 COVERAGE_FLOOR=90.0
+FIBC_COVERAGE_FLOOR=95.0
 EXPECTED_MODULE="github.com/agbruneau/Fibonacci/FibCPUGPU"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,11 +56,29 @@ ensure_go_toolchain() {
 
 ensure_go_toolchain
 
+# Ensure Go >= 1.27.5 so GO-2026-7038 (encoding/json@go1.27.4) is resolved cleanly.
+cur_go_ver="$(go env GOVERSION 2>/dev/null || true)"
+case "${cur_go_ver}" in
+    go1.26|go1.26.*|go1.27|go1.27.[0-4]|go1.27.[0-4].*)
+        export GOTOOLCHAIN="go1.27.5"
+        ;;
+esac
+
 # shellcheck source=tools.env
 . "${SCRIPT_DIR}/tools.env"
 
-VERSION="$(git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "dev")"
-COMMIT="$(git -c core.autocrlf=true -c core.filemode=false rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+run_git() {
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git "$@"
+    elif command -v git.exe >/dev/null 2>&1 && git.exe rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git.exe "$@" | tr -d '\r'
+    else
+        git "$@"
+    fi
+}
+
+VERSION="$(run_git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "dev")"
+COMMIT="$(run_git -c core.autocrlf=true -c core.filemode=false rev-parse --short HEAD 2>/dev/null || echo "unknown")"
 BUILD_ARGS=(-ldflags="-s -w -X github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fibonacci/FibCPUGPU/internal/cli.Commit=${COMMIT}")
 
 step() {
@@ -67,7 +86,7 @@ step() {
 }
 
 check_coverage_floor() {
-    step "coverage floor (>= ${COVERAGE_FLOOR}%)"
+    step "coverage floor (>= ${COVERAGE_FLOOR}% global, >= ${FIBC_COVERAGE_FLOOR}% internal/fibc)"
     total="$(LC_ALL=C go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
     if [ -z "${total}" ]; then
         echo "FAIL: could not parse total coverage from coverage.out"
@@ -78,6 +97,28 @@ check_coverage_floor() {
         printf 'OK: coverage %s%% >= %s%%\n' "${total}" "${COVERAGE_FLOOR}"
     else
         printf 'FAIL: coverage %s%% < %s%%\n' "${total}" "${COVERAGE_FLOOR}"
+        exit 1
+    fi
+
+    local fibc_cov_tmp
+    fibc_cov_tmp="$(mktemp)"
+    trap 'rm -f "${fibc_cov_tmp:-}"' RETURN
+    head -n 1 coverage.out > "${fibc_cov_tmp}"
+    grep "^${EXPECTED_MODULE}/internal/fibc/" coverage.out >> "${fibc_cov_tmp}" || true
+    if [ "$(wc -l < "${fibc_cov_tmp}")" -lt 2 ]; then
+        echo "FAIL: no internal/fibc coverage blocks found in coverage.out"
+        exit 1
+    fi
+    fibc_total="$(LC_ALL=C go tool cover -func="${fibc_cov_tmp}" | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+    if [ -z "${fibc_total}" ]; then
+        echo "FAIL: could not parse internal/fibc coverage"
+        exit 1
+    fi
+    printf 'internal/fibc coverage: %s%%\n' "${fibc_total}"
+    if LC_ALL=C awk -v t="${fibc_total}" -v f="${FIBC_COVERAGE_FLOOR}" 'BEGIN { exit (t+0 < f+0) }'; then
+        printf 'OK: internal/fibc coverage %s%% >= %s%%\n' "${fibc_total}" "${FIBC_COVERAGE_FLOOR}"
+    else
+        printf 'FAIL: internal/fibc coverage %s%% < %s%%\n' "${fibc_total}" "${FIBC_COVERAGE_FLOOR}"
         exit 1
     fi
 }
@@ -175,6 +216,7 @@ fi
 
 echo ""
 echo "================ summary ================"
+echo "race detector:           ENABLED"
 echo "build/vet/test/coverage: PASS"
 echo "arch/invariants:         PASS"
 echo "lint:                    PASS"

@@ -69,7 +69,11 @@ func exactSmallBitlen(n uint64) uint64 {
 		a.Add(a, b)
 		a, b = b, a
 	}
-	return uint64(a.BitLen())
+	bl := a.BitLen()
+	if bl <= 0 {
+		return 0
+	}
+	return uint64(bl)
 }
 
 // FIBCFrameSize returns the exact bitlen, 64-bit limb count, and FIBC v1 frame

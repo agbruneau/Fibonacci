@@ -11,7 +11,7 @@ namespace fib::common {
 
 // -----------------------------------------------------------------------------
 // IPC JSONL protocol_version = 3 helpers + deterministic 7-base Miller-Rabin
-// (Sinclair 2011) matching PRD §4.2 and internal/protocol/messages.go.
+// (Sinclair 2011) matching protocol_version=3 and internal/protocol/messages.go.
 // -----------------------------------------------------------------------------
 
 inline constexpr int kProtocolVersion = 3;

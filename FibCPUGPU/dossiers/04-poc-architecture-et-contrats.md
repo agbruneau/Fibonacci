@@ -8,14 +8,14 @@
 
 ## 1. Registre exécutif des décisions `/grill-me` tranchées (`GM-SYS-01`–`GM-SYS-12`)
 
-Aucune branche technique ne reste ouverte : chaque décision ci-dessous est définitive et immédiatement exécutable dans `FibCPUGPU/PRD.md`.
+Aucune branche technique ne reste ouverte : chaque décision ci-dessous est définitive et verrouillée dans [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md).
 
 | ID | Sujet | Décision normative tranchée | Fondement |
 |---|---|---|---|
 | **`GM-SYS-01`** | Langage natif CPU & hôte Garner | **Socle C++20 unifié (`g++ 13.3+` / `nvcc 13.0`, `-std=c++20 -O3 -march=haswell -mavx2 -mbmi2 -madx -pthread`)** produisant `fibcpugpu-cpu(.exe)` et `fibcpugpu-cuda` à partir des mêmes en-têtes `engines/common/*.hpp`. **Rust définitivement écarté.** | PoC-1 ABBA 24T (§2) |
 | **`GM-SYS-02`** | Politique RAM `31 Gio` WSL2 vs `52 Gio` | **Politique adaptative 3 paliers sur `MemAvailable`** : `>= 33 Gio` → **Mode RAM plein** (`28,8 Gio`, `+0,00 s`) ; `[23, 33) Gio` → **Mode Éviction `O_DIRECT`** (`c` + `S_a`, pré-alloué `posix_fallocate`, pic **`20,72 Gio`**, `+0,0 Mio` page cache, **`+2,31 s`** base pré-PoC-3 / **`+2,41 s`** post-PoC-3 à `100B`) ; `< 23 Gio` → rejet pré-vol `exit 4`. Zéro `.wslconfig` requis pour réussir `100B`. | PoC-2 CUDA+NVMe (§3) |
 | **`GM-SYS-03`** | Topologie Windows / WSL2 & `0 CU` | Orchestrateur Go `build/fibcpugpu(.exe)` autonome : exécute `fibcpugpu-cpu(.exe)` en local, et relaie `--engine cuda\|auto` via `wsl.exe -e` direct (zéro shell) sous Windows. **Défaut `--target local` `0 CU` absolu (`J0`–`J4` 100 % local, opt-in Colab CPU différé en `J5`).** | Audit `tests/` & `cockpit/` (§4.1) |
-| **`GM-SYS-04`** | Grammaire CLI & suffixes `K`/`M`/`B` | Analyse manuelle déterministe, **8 sous-commandes** (`calc`, `list`, `range`, `stride`, `stream`, `verify`, `bench`, `doctor`), entiers stricts `^[0-9]+([KMB])?$` (majuscules uniquement), matrice d'exclusions mutuelles normative. | Audit `FibGPU/PRD.md` (§4.2) |
+| **`GM-SYS-04`** | Grammaire CLI & suffixes `K`/`M`/`B` | Analyse manuelle déterministe, **8 sous-commandes** (`calc`, `list`, `range`, `stride`, `stream`, `verify`, `bench`, `doctor`), entiers stricts `^[0-9]+([KMB])?$` (majuscules uniquement), matrice d'exclusions mutuelles normative. | Audit `FibGPU` (§4.2) |
 | **`GM-SYS-05`** | Schémas `--json` (`schema_version = 1`) | Enveloppe canonique `schema_version = 1` sans champs Colab, `snake_case`, temps `compute_ms`/`verify_ms`/`wall_ms`, `memory_mode` (`"ram"\|"spill-odirect"`), schémas fermés pour les 8 sous-commandes. | Audit `FibGPU` & `cockpit` (§4.3) |
 | **`GM-SYS-06`** | Codes de sortie & `stderr` normalisé | Codes **`{0, 2, 3, 4, 5}`** identiques à `FibGPU` ; `stderr` mono-ligne `fibcpugpu: ...` exposant `max_supported_n=`, `requested_bytes=`, `free_bytes=`, `mem_available_bytes=` pour `exitnorm.go`. | Audit `exitnorm.go` (§4.4) |
 | **`GM-SYS-07`** | `stderr` fermé (`2>&-`) & `EPIPE` | Écritures `stderr` tolérantes à `fd 2` fermé (jamais d'échec sur `2>&-`) ; `EPIPE` sur flux `stdout` ferme proprement le worker, nettoie les `.tmp`/`spill` et retourne **`exit 4`** (zéro troncature silencieuse `exit 0`). | Audit `check.sh` & `render.go` (§4.5) |
@@ -121,11 +121,11 @@ Au pas critique `50B → 100B` (`a` = `c` = `4,041 Gio`, `S_a` = `S_c` = `R_1` =
 - **Résolution de `--engine <auto|cuda|cpu>`** :
   - `auto` : choisit `cuda` si `fibcpugpu-cuda` est exécutable et un GPU CUDA est détecté (avec `N >= 10^7` ou en `stream`), sinon `cpu` (`fibcpugpu-cpu` pour `N < 10^7` où le surcoût de démarrage CUDA `~80 ms` ne se paie pas).
   - Sous Windows natif, `build/fibcpugpu.exe --engine cuda|auto` relaie les arguments directement à `wsl.exe -e <wsl_path_to_fibcpugpu> ...` via `exec.CommandContext` (zéro `bash -c`, conforme `SEC-EXEC-01`), ou exécute `build/fibcpugpu-cpu.exe` nativement si `--engine cpu` ou si WSL2/CUDA est absent.
-- **`0 CU` absolu par défaut (`J0`–`J4` 100 % local)** : sur les jalons `J0`–`J4`, aucun drapeau `--target`, aucune sous-commande `colab`, aucun paquet `internal/colab` — tout essai `--target colab` est rejeté statiquement en **`exit 2`**. L'extension opt-in Google Colab CPU (`--target colab --accelerator cpu`, jalon `J5` dans [`07-poc-colab-cpu-et-coexecution.md`](07-poc-colab-cpu-et-coexecution.md) et [`../PRD.md`](../PRD.md)) ajoute une feuille isolée `internal/colab` sans jamais altérer le défaut `--target local` (`0 CU`, `SEC-CU-01`).
+- **`0 CU` absolu par défaut (`J0`–`J4` 100 % local)** : sur les jalons `J0`–`J4`, aucun drapeau `--target`, aucune sous-commande `colab`, aucun paquet `internal/colab` — tout essai `--target colab` est rejeté statiquement en **`exit 2`**. L'extension opt-in Google Colab (`--target colab|hybrid`, jalon `J5` dans [`07-poc-colab-cpu-et-coexecution.md`](07-poc-colab-cpu-et-coexecution.md), [`09-colab-gpu-et-orchestration-4-piliers.md`](09-colab-gpu-et-orchestration-4-piliers.md) et [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md)) ajoute une feuille isolée `internal/colab` sans jamais altérer le défaut `--target local` (`0 CU`, `SEC-CU-01`).
 
 ### 4.2 Grammaire CLI exacte de `fibcpugpu` (`GM-SYS-04`)
 
-Analyse manuelle stricte (zéro `flag` stdlib, identique à `FibGPU/PRD.md` §5.1) :
+Analyse manuelle stricte (zéro `flag` stdlib, alignée sur `FibGPU`) :
 - **Pré-règles prioritaires** : premier argument `--help`/`-h` → usage racine sur `stdout` (`exit 0`) ; sous-commande valide suivie de `--help`/`-h` avant `--` → usage de la sous-commande (`exit 0`) ; `--version`/`-V` seul (arité exacte `1`) → `fibcpugpu <version> (<commit>)\n` (`exit 0`). Tout premier argument inconnu suivi de `--help` → **`exit 2`**.
 - **Validation stricte de `N` et suffixes `K`/`M`/`B`** : chaque indice doit correspondre octet par octet à **`^[0-9]+([KMB])?$`** (majuscules strictes : `K = 10^3`, `M = 10^6`, `B = 10^9`, vérifié sans débordement `uint64` ; zéros de tête permis). Sont rejetés en **`exit 2`** : `""`, `1b`, `1k`, `1m`, `1.5B`, `+5`, `-1`, `1_000`, `1,000`, `0x10`, `1e9`, espaces, chiffres non ASCII, `> 18446744073709551615`. Les plages `A..B` exigent `A <= B` ; les listes `n1,n2,...` interdisent les éléments vides (`1,,2`, `,1`, `1,`).
 
@@ -157,7 +157,7 @@ usage: fibcpugpu calc [OPTIONS] N
 
 ### 4.3 Schémas `--json` canoniques (`schema_version = 1`, `GM-SYS-05`)
 
-Toute sortie `--json` est un unique objet JSON UTF-8 sans BOM terminé par `\n` (`SetEscapeHTML(false)`), strictement `schema_version = 1`, sans champ Colab sous `--target local` (exemples alignés sur les mesures recalibrées PoC-2..PoC-6 et [`../PRD.md`](../PRD.md) §5.2).
+Toute sortie `--json` est un unique objet JSON UTF-8 sans BOM terminé par `\n` (`SetEscapeHTML(false)`), strictement `schema_version = 1`, sans champ Colab sous `--target local` (exemples alignés sur les mesures recalibrées PoC-2..PoC-6 et [`docs/adr/0001-architecture.md`](../docs/adr/0001-architecture.md)).
 
 - **`calc` (`--json`)** :
 ```json

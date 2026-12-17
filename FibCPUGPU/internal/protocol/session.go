@@ -13,7 +13,7 @@ import (
 	"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/oracle"
 )
 
-// Exit codes mirrored from PRD 5.3 so protocol stays decoupled from internal/cli.
+// Exit codes mirrored from ADR-0001 / CLI contract so protocol stays decoupled from internal/cli.
 const (
 	exitOK                = 0
 	exitVerifyFailed      = 3

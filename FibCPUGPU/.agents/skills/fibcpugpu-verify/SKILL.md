@@ -22,7 +22,7 @@ From `FibCPUGPU/`:
   if ($LASTEXITCODE -ne 0) { throw "check.ps1 failed" }
   ```
 
-Confirm build, `go vet`, `-race` tests, `TestArchitectureLayering` (`11` packages / `12` edges / `5` pure leaves), `TestRepoInvariants` (`12/12` in `J5`, including `ZeroCULocalPaths` and `NoColabTPU`), `golangci-lint` (`0` issues), coverage (`>= 90.0%`), `govulncheck` (`0` vulns), C++ (`0 zmm`), and CUDA (`test_full_vram_c0`, `remote-build`, `check-ptxas-spill`) all exit `0`.
+Confirm build, `go vet`, `-race` tests, `TestArchitectureLayering` (`11` packages / `12` edges / `5` pure leaves), `TestRepoInvariants` (`13/13` including `ZeroCULocalPaths`, `NoColabTPU`, and `MarkdownLinksValid`), `golangci-lint` (`0` issues), coverage (`>= 90.0%` global, `>= 95.0%` `internal/fibc`), `govulncheck` (`0` vulns), C++ (`0 zmm`), and CUDA (`test_full_vram_c0`, `remote-build`, `check-ptxas-spill`) all exit `0`.
 
 ## Step 2: Replay `contracts/feature_map.md` Scenarios on Compiled Binary (0 CU)
 

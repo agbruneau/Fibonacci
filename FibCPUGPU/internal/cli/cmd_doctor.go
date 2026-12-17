@@ -83,11 +83,11 @@ func buildDoctorReport(
 	workers sysinfo.WorkersInfo,
 	spillCheckFn func(string) error,
 ) DoctorReport {
-	cpuDetail := "pending T04 native CPU build (not required in J0)"
+	cpuDetail := "missing native CPU worker (build via scripts/build-cpu.ps1 or scripts/build-cpu-wsl.sh)"
 	if workers.CPUOK {
 		cpuDetail = workers.CPUBin
 	}
-	cudaDetail := "pending T07 CUDA build (not required in J0)"
+	cudaDetail := "missing native CUDA worker (optional on CPU-only host; build via scripts/build-cuda-wsl.sh)"
 	if workers.CUDAOK {
 		cudaDetail = workers.CUDABin
 	}
@@ -117,14 +117,14 @@ func buildDoctorReport(
 	}
 
 	checks := []DoctorCheck{
-		{ID: "worker_cpu", OK: true, Detail: cpuDetail},
-		{ID: "worker_cuda", OK: true, Detail: cudaDetail},
+		{ID: "worker_cpu", OK: workers.CPUOK, Detail: cpuDetail},
+		{ID: "worker_cuda", OK: workers.CUDAOK, Detail: cudaDetail},
 		{ID: "ram_100b", OK: ramOK, Detail: ramDetail},
 		{ID: "spill_dir", OK: spillOK, Detail: spillDetail},
 		{ID: "zero_cu", OK: true, Detail: "local only (0 CU)"},
 	}
 
-	overallOK := ramOK && spillOK
+	overallOK := workers.CPUOK && ramOK && spillOK
 	return DoctorReport{
 		SchemaVersion: SchemaVersion,
 		Command:       "doctor",

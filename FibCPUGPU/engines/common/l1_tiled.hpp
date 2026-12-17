@@ -21,7 +21,7 @@ namespace fib::common {
 
 // -----------------------------------------------------------------------------
 // L1-Tiled Streamer for consecutive / strided Fibonacci additions in L1d cache
-// PRD §3.1 / §3.5 / T04:
+// L1-tiled contiguous range streaming contract (ADR-0001 / Dossier 03):
 //   - Defaults S = 1024 uint64 limbs (16 KiB for ta[S] + tb[S], 64B aligned),
 //     K = 256 consecutive terms per tile, carries[K] in L1d.
 //   - Zero trailing zero-limb folding: folds splitmix64(i ^ splitmix64(limb)) for
