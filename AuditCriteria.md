@@ -2,8 +2,23 @@
 
 Référentiel de validation d'un audit détaillé de bout en bout du monorepo `agbruneau/Fibonacci`, en **régime Production**. Il couvre les quatre moteurs (`FibCPU/`, `FibPolyglotte/`, `FibGPU/`, `FibCPUGPU/`), la suite consolidée (`tests/`), le Web Cockpit (`cockpit/`), la chaîne documentaire (`architecture/`) et l'outillage racine (`scripts/`).
 
-- **Base de vérification** : révision `d73651f` (`2026-12-17`). Les constats de la [section 2](#2-constats-pré-identifiés) ont été vérifiés sur cette révision; tout le reste est un critère à exécuter.
-- **Ordre de lecture** : protocole (§ 0) → légende (§ 1) → constats ouverts (§ 2) → portes à exécuter (§ 3) → critères par domaine (§ 4 à § 10) → clôture (§ 11).
+- **Base de vérification** : révision `6d7b643` (`2026-12-17`). Elle ne diffère de `d73651f` (base de la rédaction initiale) que par la suppression de `FibCPUGPU/PRD.md` et `PLAN.md`, l'ajout d'un cache Vitest suivi (`0e5c819`) et les révisions de ce document : aucun fichier de code n'a changé. Les constats de la [section 2](#2-constats-pré-identifiés) sont vérifiés sur cette base; tout le reste est un critère à exécuter.
+- **Ordre de lecture** : tableau de bord → protocole (§ 0) → légende (§ 1) → constats ouverts (§ 2) → portes à exécuter (§ 3) → critères par domaine (§ 4 à § 10) → clôture (§ 11).
+
+### Tableau de bord
+
+| Domaine | Préfixe | Critères | P0 | P1 | P2 |
+|---|---|---:|---:|---:|---:|
+| Hygiène et chaîne d'approvisionnement | `HYG` | 13 | 4 | 6 | 3 |
+| Architecture et contrats | `ARC` | 8 | 4 | 3 | 1 |
+| Moteurs (communs, CPU, Polyglotte, GPU, hybride) | `ENG` | 28 | 16 | 11 | 1 |
+| Suite consolidée | `TST` | 5 | 3 | 2 | 0 |
+| Cockpit, backend | `CKP-BE` | 8 | 4 | 4 | 0 |
+| Cockpit, frontend | `CKP-FE` | 7 | 4 | 3 | 0 |
+| Atlas et documentation | `DOC` | 6 | 1 | 2 | 3 |
+| **Total** | | **75** | **36** | **31** | **8** |
+
+**Constats pré-identifiés** : 16 (1 Haute, 6 Moyennes, 9 Mineures), aucun Critique. **Critères `Matériel`** (WSL2, GPU CUDA ou bibliothèque native) : 12, à marquer `NON EXÉCUTÉ` si le prérequis manque (`PROTO-02`).
 
 ---
 
@@ -18,6 +33,7 @@ Référentiel de validation d'un audit détaillé de bout en bout du monorepo `a
 | **`PROTO-05`** | **`0 CU` par défaut.** Les phases 1 à 5 du [§ 3.2](#32-séquence-dexécution) consomment `0` Compute Unit Colab. La phase 6 est opt-in, plafonnée et close par `stop-all`. |
 | **`PROTO-06`** | **Preuves traçables.** Chaque preuve indique le SHA Git audité, l'hôte (OS, CPU, GPU, pilote), les versions d'outils (`go version`, `node -v`, `rustc -V`, `nvcc --version`) et est archivée hors de l'arbre suivi (dossier ignoré ou artefact externe). |
 | **`PROTO-07`** | **Clone neuf.** Les portes s'exécutent au moins une fois sur un clone neuf (`git clone` + `core.autocrlf` par défaut de l'hôte), pas seulement sur l'arbre de travail du mainteneur : le [constat `PRE-01`](#2-constats-pré-identifiés) montre que les deux divergent. |
+| **`PROTO-08`** | **Dérive de base.** Avant de conclure, `git diff --stat <SHA de base> HEAD` : tout fichier cité par un critère ou un constat qui a changé est revérifié. Une suppression de fichier (voir `PRE-16`) rend caduc chaque lien ou renvoi qui le cite. |
 
 ---
 
@@ -39,7 +55,7 @@ Référentiel de validation d'un audit détaillé de bout en bout du monorepo `a
 
 ## 2. Constats pré-identifiés
 
-Vérifiés sur `d73651f`; à confirmer, corriger ou justifier en priorité. La colonne **Critère** renvoie au critère qui les couvre.
+Établis sur `d73651f`, puis revérifiés à `6d7b643` pour `PRE-01` (octets CR et nombre de fichiers), `PRE-05`, `PRE-06`, `PRE-08`, `PRE-10`, `PRE-11` et `PRE-12` (lignes de code et comportement); `PRE-09` a changé de nature et `PRE-16` est nouveau; les autres sont inchangés, car aucun code n'a bougé entre les deux révisions. `PRE-02` reste une déduction à confirmer par mutation. À confirmer, corriger ou justifier en priorité. La colonne **Critère** renvoie au critère qui les couvre.
 
 | ID | Sév. | Constat et preuve | Critère |
 |---|---|---|---|
@@ -51,13 +67,14 @@ Vérifiés sur `d73651f`; à confirmer, corriger ou justifier en priorité. La c
 | **`PRE-06`** | Moyenne | **Aucune CI distante.** Pas de `.github/` racine; `FibCPU/.github/workflows/ci.yml` n'est pas exécuté par GitHub dans ce dépôt. Toute garantie repose sur les portes locales. | `HYG-11` |
 | **`PRE-07`** | Mineure | **Dérive entre copies d'invariants.** `checkPowerShell51` de `FibGPU` n'exige pas `Set-StrictMode` (celui de `FibCPUGPU` l'exige); `FibGPU` n'a pas de `NoShellInjection`; le garde du Cockpit diffère des deux (`PRE-02`). Les 6 scripts `.ps1` contiennent bien `Set-StrictMode` aujourd'hui. | `ARC-08` |
 | **`PRE-08`** | Mineure | **Commentaire et documentation inexacts.** [invariants_test.go](cockpit/internal/invariants_test.go) ligne 57 annonce « all 5 » invariants, le test en exécute 6. `AGENTS.md` parle de « 6 invariants AST », alors que `PowerShell51ASCII` est un scan d'octets, pas un contrôle AST. | `DOC-04` |
-| **`PRE-09`** | Mineure | **`node_modules/` racine non ignoré** (`git status` : `?? node_modules/`); le `.gitignore` racine ne le couvre pas. | `HYG-06` |
+| **`PRE-09`** | Mineure | **`node_modules/` racine non ignoré et partiellement suivi.** Le `.gitignore` racine ne le couvre pas, et le commit `0e5c819` a fait suivre `node_modules/.vite/vitest/<hash>/results.json`, un cache Vitest généré. `git status` est propre à `6d7b643`, mais tout `npm install` ou `vitest` lancé depuis la racine réintroduit du bruit; à confirmer pendant G10 si Vitest réécrit ce fichier. | `HYG-06` |
 | **`PRE-10`** | Mineure | **CSP de `/architecture-docs/*` avec `'unsafe-inline'`** pour `script-src` et `style-src` ([security.go](cockpit/internal/api/security.go) ligne 26). Probablement requis par les artefacts Archify autonomes; compensé par `connect-src 'none'` et `frame-ancestors 'self'`. À justifier explicitement. | `CKP-BE-01` |
 | **`PRE-11`** | Mineure | **`.dev-token` : erreur `Chmod` ignorée** (`_ = tmp.Chmod(0o600)`, [security.go](cockpit/internal/api/security.go) ligne 56). Sous Windows, `Chmod` ne restreint pas l'ACL : le fichier hérite des droits du dossier de données. | `CKP-BE-01` |
 | **`PRE-12`** | Mineure | **`isAllowedHost` accepte tout port tant que `boundPort == 0`** ([security.go](cockpit/internal/api/security.go) ligne 202). Vérifier qu'aucune requête n'est servie avant `SetBoundPort` lorsque `--port 0`. | `CKP-BE-01` |
 | **`PRE-13`** | Mineure | **`-race` désactivable sans échec.** `FibCPU/scripts/check.ps1` affiche `race detector: SKIPPED` puis `Overall: PASS` si CGO ou `gcc` manque. Même logique dans `cockpit/Makefile` (`RACE_FLAG` vide). | `PROTO-01`, `HYG-03` |
 | **`PRE-14`** | Mineure | **Politiques de liaison CUDA divergentes.** `FibGPU/engines/cuda/Makefile` lie `-lcufft -lzstd` dynamiquement et `check-static` ne contrôle que `libcudart`; `FibCPUGPU` interdit `libcufft.so` et `libzstd.so`. À documenter comme choix ou à aligner. | `ENG-GPU-03` |
 | **`PRE-15`** | Mineure | **Versions hétérogènes.** Directive `go` : `1.26` (`FibGPU`, `FibCPUGPU`, `tests`, `FibPolyglotte/go`), `1.26.0` (`cockpit`), `1.26.1` (`FibCPU`). TypeScript : `^5.8.3` (`cockpit/web`) contre `^7.0.2` (`FibPolyglotte`). `scripts/cockpit.ps1` utilise `npm install` (pas `npm ci`), donc le lockfile peut dériver. | `HYG-10` |
+| **`PRE-16`** | Moyenne | **Références orphelines depuis la purge de `FibCPUGPU/PRD.md` et `PLAN.md`** (commit `6d7b643`). `9` fichiers Markdown pointent encore vers ces cibles supprimées (`FibCPUGPU/README.md`, `CONTEXT.md`, `docs/adr/0001-architecture.md` et `dossiers/03`, `04`, `05`, `07`, `08`, `09`), et `26` commentaires Go de `FibCPUGPU` citent « PRD § … » ou « PRD 5.2 » (ex. [cli_contract_test.go](FibCPUGPU/contracts/cli_contract_test.go) ligne 622). La spécification ne vit plus que dans l'historique Git; les liens sont brisés. | `DOC-05` |
 
 > [!NOTE]
 > **Fausse alerte à ne pas reconduire** : les 11 artefacts de `architecture/atlas/artifacts/` contiennent environ 1 100 chaînes `http(s)://`, mais ce sont des espaces de noms XML (`http://www.w3.org`), des hyperliens `<a href>` et des mentions de licences. Aucun chargement de ressource externe n'a été trouvé. `DOC-01` teste donc les **chargements**, pas les chaînes.
@@ -90,7 +107,7 @@ Source unique des commandes, référencée par les critères. Sous Windows, `mak
 
 ### 3.2 Séquence d'exécution
 
-1. **Phase 1 — Statique et hygiène (`0 CU`, quelques minutes)** : § 4 (`HYG`), `DOC-04`, `DOC-05`, clone neuf (`PROTO-07`).
+1. **Phase 1 — Statique et hygiène (`0 CU`, quelques minutes)** : § 4 (`HYG`), `DOC-04`, `DOC-05`, clone neuf (`PROTO-07`), dérive de base (`PROTO-08`).
 2. **Phase 2 — Portes Windows** : G1, G3, G4, G5, G7, G9, G10, G11, G12.
 3. **Phase 3 — Portes natives WSL2 et sanitizers** : G2, G6, G8, plus ASan/UBSan sur `engines/cpu-flint` et `engines/cpu`, `compute-sanitizer` sur `engines/cuda`.
 4. **Phase 4 — Parité consolidée et fuzzing** : G13 (`standard` → `high` → `extreme` → `ultra` selon matériel), G14.
@@ -98,6 +115,28 @@ Source unique des commandes, référencée par les critères. Sous Windows, `mak
 6. **Phase 6 — Colab, sur demande explicite seulement** : G15.
 
 Les phases 2 et 3 et les sept domaines des § 4 à § 10 sont indépendants : ils se parallélisent sans conflit.
+
+### 3.3 Traçabilité porte → critères
+
+Couverture indicative, déduite de la colonne « Preuve attendue » de chaque critère; cette dernière fait foi en cas d'écart. Un critère absent de ce tableau relève d'une revue `Manuel` ou d'un script `Outiller`.
+
+| Porte | Critères principalement prouvés |
+|---|---|
+| G1 | `ENG-CPU-02` à `ENG-CPU-07`, `ENG-ALL-02`, `HYG-02`, `HYG-03` |
+| G2 | `ENG-CPU-01`, `ENG-CPU-03` |
+| G3 | `ENG-POLY-01` à `ENG-POLY-03`, `ARC-03`, `HYG-04` (`clippy`) |
+| G4 | `ENG-POLY-02`, `ENG-POLY-04`, `ARC-03` |
+| G5 | `ENG-GPU-04`, `ARC-01`, `ARC-02`, `ARC-08`, `HYG-05`, `HYG-07` |
+| G6 | `ENG-GPU-01` à `ENG-GPU-05` |
+| G7 | `ENG-HYB-06`, `ENG-HYB-07`, `ARC-02`, `HYG-02` |
+| G8 | `ENG-HYB-01` à `ENG-HYB-04` |
+| G9 | `CKP-BE-01` à `CKP-BE-06`, `CKP-BE-08`, `ARC-01`, `HYG-01` |
+| G10 | `CKP-FE-01` à `CKP-FE-07` |
+| G11 | `DOC-01`, `DOC-02`, `DOC-06` |
+| G12 | `DOC-03` |
+| G13 | `TST-02` à `TST-04`, `ARC-03`, `ARC-05`, `ARC-07`, `ENG-ALL-02` |
+| G14 | `ARC-03` à `ARC-05`, `ENG-CPU-02`, `ENG-CPU-03`, `ENG-HYB-06` |
+| G15 | `ENG-HYB-07`, `PROTO-05` |
 
 ---
 
@@ -110,12 +149,14 @@ Les phases 2 et 3 et les sept domaines des § 4 à § 10 sont indépendants : il
 | **`HYG-03`** | P1 | Auto + Manuel | **Robustesse des 14 `.sh` et des `Makefile`.** `set -euo pipefail`, sélection d'un Go `>= 1.26` quand celui d'apt est en 1.22, `trap ... EXIT` pour chaque `mktemp -d`, aucune variable de toolchain écrasée (`BUILD_FLAGS` et non `GOFLAGS` dans `cockpit/Makefile`). Une étape facultative sautée (`-race`, GPU, `gmp`) doit apparaître dans le résumé final, pas seulement dans le flux (`PRE-13`). | `bash -n` sur les 14 scripts; relecture des résumés finaux. |
 | **`HYG-04`** | P0 | Outiller | **Zéro commentaire-alibi ni suppression injustifiée.** **Go** : pas de `//nolint` nu ou `:all`, pas de `#nosec` sans `Gxxx` et justification; chaque `_ = f.Close()` / `_ = w.Write()` sur un chemin d'écriture est justifié ou corrigé; exclusions `.golangci.yml` revues (`G104`, `G115`, `SA1019`, `SA6002`, les 3 exceptions `gocyclo` de `FibCPU`). **TS** : pas de `@ts-ignore`, `@ts-expect-error`, `@ts-nocheck`; chaque `as unknown as T`, `as any` et `!` est justifié. **Rust** : pas de `#[allow]` sur un lint de justesse, pas de `unwrap()` / `expect()` atteignable par une entrée externe, chaque `unsafe` porte un `// SAFETY:` vérifiable. **Python** : pas de `# noqa`, `# type: ignore`, `except: pass`. **C/C++/CUDA** : `-Wall -Wextra -Werror` partout, pas de `#pragma ... diagnostic ignored`. | Scan regex sur `git ls-files`; `golangci-lint` (`nolintlint`); `cargo clippy --all-targets -- -D warnings`; `tsc --noEmit`. |
 | **`HYG-05`** | P1 | Auto + Outiller | **Aucun résidu base 10** sur un chemin actif : `flint/radix.h`, `mpz_get_str`, `fmpz_get_str`, `decimal.Decimal`, `sys.set_int_max_str_digits`, `toString(10)` sur un `F(n)`, `--export-dec`, `mod10e18`, `top18_digits`. | `NoBase10Residuals` (`FibGPU`, `FibCPUGPU`) + même scan sur `FibCPU/`, `FibPolyglotte/`, `cockpit/`, `tests/`. |
-| **`HYG-06`** | P1 | Outiller | **Arbre propre après build et tests complets** : aucun binaire, objet, `.spill`, profil, `coverage.*`, `.dev-token` ni `node_modules/` non ignoré (`PRE-09`). | `git status --porcelain --ignored` après G1 à G13. |
+| **`HYG-06`** | P1 | Outiller | **Arbre propre après build et tests complets** : aucun binaire, objet, `.spill`, profil, `coverage.*`, `.dev-token` ni `node_modules/` non ignoré ou partiellement suivi (`PRE-09`). | `git status --porcelain --ignored` après G1 à G13. |
 | **`HYG-07`** | P2 | Auto | **Skills d'agent locaux** : pas de `.agents/skills.json` racine; chaque `SKILL.md` commence par `---\n` à l'octet 0, porte `name:` et `description:` non vides, sans BOM ni CRLF. | Sous-test `SkillsHygiene` (`FibGPU`, `FibCPUGPU`). |
 | **`HYG-08`** | P0 | Auto + Outiller | **Dépendances et vulnérabilités.** Modules sans dépendance (`FibGPU`, `FibCPUGPU`, `tests`, `FibPolyglotte/go`) : pas de `go.sum`, aucune directive `require`/`replace`/`exclude`/`retract`/`toolchain`/`tool` (vérifier aussi `tests/` et `FibPolyglotte/go`, que le sous-test `ZeroThirdPartyDeps` ne couvre pas). Modules avec dépendances : `govulncheck ./...` à `0` vulnérabilité atteignable dans `FibCPU`, `cockpit` et `tests`; `npm audit --omit=dev` sur `cockpit/web` et `FibPolyglotte`; `cargo audit` si disponible. Dépendances runtime de `cockpit/web` limitées à `react` et `react-dom`; Rust limité à `num-bigint`. Outils Go épinglés dans `scripts/tools.env` et lancés par `go run` (classe d'erreur `GATE-01`). | Sorties `govulncheck`, `npm audit`, `cargo audit` (ou `NON EXÉCUTÉ`). |
 | **`HYG-09`** | P1 | Manuel | **Licences et attributions.** Apache 2.0 à la racine et dans `FibCPU/LICENSE` (embarquée par `FibCPU/Dockerfile`); `NOTICE`, `FibCPU/NOTICE` et `FibCPU/internal/bigfft/LICENSE` (BSD-3-Clause) cohérents; `oracle.fibc` généré par Binet, non copié de l'OEIS; implications LGPL de la liaison statique `libflint.a`, `libmpfr.a`, `libgmp.a` évaluées si un binaire est redistribué. | Lecture croisée des quatre fichiers et du `Dockerfile`. |
 | **`HYG-10`** | P2 | Outiller | **Alignement des versions d'outils** (`PRE-15`) : directive `go` identique ou écart justifié, versions TypeScript et `@types/node` cohérentes, `npm ci` dans les lanceurs (lockfile respecté), `Cargo.lock` suivi. | Tableau des versions relevées par module. |
 | **`HYG-11`** | P1 | Manuel | **Parité locale en l'absence de CI distante** (`PRE-06`) : chaque porte produit le même verdict sous Windows et sous WSL2 sur le même SHA; les étapes propres à un hôte sont listées. Recommandation à consigner : une CI racine minimale (G1, G3, G5, G7, G9 à G12). | Verdicts G1/G2, G5/G6, G7/G8 comparés. |
+| **`HYG-12`** | P1 | Outiller | **Secrets et historique.** Aucun jeton, clé ni fichier `.env` dans l'arbre ni dans l'historique complet; `.env` et `.cockpit-data/` ignorés (`.dev-token` n'est écrit que dans `.cockpit-data/`); le jeton maître et les tickets n'apparaissent dans aucun journal, historique de job ni capture E2E (`redact.go`); `FibCPU/.github/` n'expose aucun secret. | `gitleaks detect --log-opts="--all"` (ou `trufflehog git file://.`, ou balayage regex équivalent); sinon `NON EXÉCUTÉ — prérequis : gitleaks`. |
+| **`HYG-13`** | P2 | Auto + Manuel | **Image `FibCPU/Dockerfile`.** Bases épinglées par condensé SHA-256 (constaté à `6d7b643` : `golang:1.26-bookworm@sha256:…` et `distroless/base-debian12@sha256:…`), exécution `USER nonroot:nonroot`, build multi-étapes sans outils de compilation dans l'image finale, licences embarquées (`HYG-09`); le binaire démarre dans le conteneur. | `docker build`, puis `docker run --rm <image> --help`; `trivy image` ou `grype` si disponible (sinon `NON EXÉCUTÉ`). |
 
 ---
 
@@ -214,6 +255,7 @@ Les phases 2 et 3 et les sept domaines des § 4 à § 10 sont indépendants : il
 | **`CKP-BE-05`** | P1 | Auto + Manuel | **Ordonnanceur et SSE** : transitions d'état atomiques; `locks.go` empêche un benchmark concurrent d'un calcul lourd; un client SSE lent ne bloque pas le producteur (anneau borné, perte documentée); aucune panique `send on closed channel` à l'arrêt simultané; nettoyage à l'annulation de `r.Context()`. | `go test -race -shuffle=on -count=3 ./internal/scheduler/... ./internal/api/...`. |
 | **`CKP-BE-06`** | P1 | Auto + Manuel | **Persistance et prévol** : `jsonl.go` (écriture atomique, `.bak`, dernière ligne tronquée tolérée) et `sqlite.go` (`modernc.org/sqlite`, `journal_mode = WAL`, `busy_timeout = 5000`, connexion unique, requêtes paramétrées) au même contrat; `UUIDv7` monotone; `migrate.go` idempotent; règles de `preflight` et options des adaptateurs alignées sur les vraies CLI des moteurs. | Tests `store`, `preflight`, `adapters`, `discovery`; crash simulé en cours d'écriture. |
 | **`CKP-BE-07`** | P1 | Outiller | **Porte qualité complète** (`PRE-04`) : `golangci-lint` (configuration alignée sur les moteurs), `govulncheck`, plancher de couverture déclaré et `-race` obligatoire, dans `cockpit/` et `tests/`. Exécuter une passe ponctuelle même sans configuration versionnée, et consigner les constats. | Sorties `golangci-lint run ./...`, `govulncheck ./...`, `go tool cover -func`. |
+| **`CKP-BE-08`** | P1 | Auto + Manuel | **Limites de ressources HTTP, même en boucle locale.** `ReadHeaderTimeout` et `IdleTimeout` définis sur `http.Server`; `http.MaxBytesReader` sur chaque corps JSON entrant; nombre de flux SSE simultanés et taille des tampons bornés; arrêt gracieux (`Shutdown`) borné par un contexte avec délai, sans fuite de goroutine ni de processus fils. | `go test -race ./internal/api/...`; requête à corps surdimensionné (`413` attendu) et en-têtes envoyés au compte-gouttes; `runtime.NumGoroutine` avant et après l'arrêt. |
 
 ---
 
@@ -238,8 +280,9 @@ Les phases 2 et 3 et les sept domaines des § 4 à § 10 sont indépendants : il
 | **`DOC-01`** | P0 | Auto + Outiller | **Atlas hors ligne** : aucun **chargement** externe (`<script src>`, `<link rel=stylesheet>`, `@import`, `url()`, `fetch`, `import` ESM vers `http(s)://`) dans `atlas/index.html`, `styles.css`, `app.js` et les 11 artefacts; les hyperliens `<a href>` et les espaces de noms XML sont admis (voir la note du § 2). `manifest.json` et `manifest-data.js` concordent et chaque fichier référencé existe. `app.js` rejette `fibonacci:theme-sync` venant d'une origine externe, `"null"`, vide, `file://`, d'un autre port ou de l'autre nom d'hôte de bouclage. | G11; scan des chargements externes dans les artefacts; ouverture hors réseau sans requête sortante. |
 | **`DOC-02`** | P2 | Auto + Manuel | **Présentation** (`presentation.html`, 15 diapositives) : hors ligne, jetons et haut contraste conformes, navigation clavier, chiffres de `slides-content.js` et `diagrams.js` exacts. | G11; recoupement avec `DOC-04`. |
 | **`DOC-03`** | P1 | Auto | **SAD PDF arXiv** : 8 SVG en thème clair (pas de `#090C12`, aucun reste sombre ni `rgba()`); dry-run Pandoc + Typst sans Mermaid ni LaTeX brut; PDF avec `%PDF-`, `> 250 Kio`, `>= 25` pages, polices `NewCM10-*` et `NewCMMath-*` embarquées; aucun tableau débordant. | G12; inspection visuelle des pages à tableaux. |
-| **`DOC-04`** | P1 | Outiller | **Compteurs publiés = code à `HEAD`** dans `README.md`, `AGENTS.md`, `architecture/*.md`, `cockpit/README.md`, `tests/README.md` et les 4 README moteurs. Valeurs vérifiées sur `d73651f` : 52 routes (47 REST + 2 SSE + 2 docs + 1 SPA); 25 ADR (17 + 6 + 1 + 1); 11 fuzzers (7 `FibCPU`, 4 `FibCPUGPU`); 32 kernels chauds; 22 suites Vitest; 4 specs Playwright; 6 invariants Cockpit (dont 1 non AST, `PRE-08`); 6 `.ps1`; 14 `.sh`. À recompter : graphes de paquets, 549 tests contrat, révision Git de `atlas/manifest.json` contre `HEAD`. | Script de comptage; tableau valeur publiée / valeur mesurée. |
-| **`DOC-05`** | P2 | Outiller | **Liens et langue** : chaque lien relatif et ancre des `.md` résout; rédaction en français canadien, termes techniques et identifiants en anglais. | Vérificateur de liens sur `git ls-files '*.md'`; relecture. |
+| **`DOC-04`** | P1 | Outiller | **Compteurs publiés = code à `HEAD`** dans `README.md`, `AGENTS.md`, `architecture/*.md`, `cockpit/README.md`, `tests/README.md` et les 4 README moteurs. Valeurs publiées (ADR, fuzzers, suites Vitest, specs Playwright, `.ps1` et `.sh` recomptés à `6d7b643`) : 52 routes (47 REST + 2 SSE + 2 docs + 1 SPA), alors qu'un relevé brut compte `54` appels `Handle`/`HandleFunc` hors tests dans `cockpit/internal/api/` : écart à expliquer; 25 ADR (17 + 6 + 1 + 1, `FibCPU/docs/adr/0000-template.md` exclu); 11 fuzzers (7 `FibCPU`, 4 `FibCPUGPU`); 32 kernels chauds; 22 suites Vitest; 4 specs Playwright; 6 invariants Cockpit (dont 1 non AST, `PRE-08`); 6 `.ps1`; 14 `.sh`. À recompter : graphes de paquets, 549 tests contrat, révision Git de `atlas/manifest.json` contre `HEAD`. | Script de comptage; tableau valeur publiée / valeur mesurée. |
+| **`DOC-05`** | P2 | Outiller | **Liens et langue** : chaque lien relatif et ancre des `.md` résout (cas connu : `PRE-16`, `9` fichiers vers `PRD.md` et `PLAN.md` supprimés); les renvois dans les commentaires de code visent des cibles existantes; rédaction en français canadien, termes techniques et identifiants en anglais. | Vérificateur de liens sur `git ls-files '*.md'`; `git grep -E 'PRD\.md\|PLAN\.md'`; relecture. |
+| **`DOC-06`** | P2 | Auto + Manuel | **Accessibilité de l'Atlas et de la présentation.** `lang="fr-CA"` et lien d'évitement (constatés dans `atlas/index.html`), repères sémantiques (`<main>`, `<nav>`), noms accessibles des contrôles et des artefacts embarqués, ordre de tabulation, focus visible, contrastes issus des jetons du Cockpit (`CKP-FE-04`), repli `prefers-reduced-motion`. | G11; balayage axe-core (ou `pa11y`) sur `atlas/index.html` et `presentation.html`; parcours clavier manuel. |
 
 ---
 
