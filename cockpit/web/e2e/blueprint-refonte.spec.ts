@@ -192,7 +192,11 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     // 2a. Desktop 1440×900 et 1280×720 : .topbar-mobile-menu-btn masqué, topbar 48px, 0 clipping
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(server.url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({
+    await expect(
+      page
+        .getByRole("region", { name: "Matrice des cibles locales" })
+        .getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({
       timeout: 10_000,
     });
     await ensureTheme(page, "dark");
@@ -285,7 +289,11 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     // 3a. Sur Dashboard (sans LogViewer), la touche Space fait défiler sans être interceptée
     await page.setViewportSize({ width: 1280, height: 420 });
     await page.goto(server.url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({
+    await expect(
+      page
+        .getByRole("region", { name: "Matrice des cibles locales" })
+        .getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({
       timeout: 10_000,
     });
     await ensureTheme(page, "dark");
@@ -849,7 +857,11 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
     // === 1440×900 Black Dark Blueprint ===
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(server.url, { waitUntil: "domcontentloaded" });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible({
+    await expect(
+      page
+        .getByRole("region", { name: "Matrice des cibles locales" })
+        .getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible({
       timeout: 10_000,
     });
     await ensureTheme(page, "dark");
@@ -971,13 +983,20 @@ test.describe("Task 11: Refonte Black Dark Blueprint, HC AAA, Atlas postMessage 
       .locator("nav.cockpit-rail")
       .getByRole("button", { name: "Tableau de bord" })
       .click();
-    await expect(page.getByText("fibcpu:fast")).toBeVisible();
+    const dashboardTargets = page.getByRole("region", {
+      name: "Matrice des cibles locales",
+    });
+    await expect(
+      dashboardTargets.getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible();
     await captureFullWindow("dashboard-hc-1440x900.png");
 
     // === 768×1024 Black Dark Blueprint (Responsive) ===
     await ensureTheme(page, "dark");
     await page.setViewportSize({ width: 768, height: 1024 });
-    await expect(page.getByText("fibcpu:fast")).toBeVisible();
+    await expect(
+      dashboardTargets.getByText("fibcpu:fast", { exact: true }),
+    ).toBeVisible();
     await captureFullWindow("dashboard-blueprint-768x1024.png");
 
     await page

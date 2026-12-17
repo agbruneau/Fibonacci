@@ -1,0 +1,56 @@
+# Default: every file git auto-detects as text is normalized to LF in the
+# index AND checked out LF, regardless of local core.autocrlf (PRE-01).
+# Eliminates Windows (core.autocrlf=true) vs WSL/Linux divergence, keeps
+# scripts/cockpit.ps1 LF-only (TestCockpitPS1IsPS51ASCII) and ensures shell
+# scripts stay directly executable under WSL/Linux.
+* text=auto eol=lf
+
+# Explicit text formats — always LF in index and working tree.
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.svg text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.cpp text eol=lf
+*.cu text eol=lf
+*.cuh text eol=lf
+*.h text eol=lf
+*.hpp text eol=lf
+*.s text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.typ text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.env text eol=lf
+*.example text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+.dockerignore text eol=lf
+Dockerfile text eol=lf
+Makefile text eol=lf
+LICENSE text eol=lf
+NOTICE text eol=lf
+
+# Explicit binary formats — never line-ending normalized, never diffed as text.
+*.fibc binary
+*.fibs binary
+*.fibm binary
+*.zst binary
+*.pdf binary
+*.png binary
+*.ico binary
+*.pgo binary
