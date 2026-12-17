@@ -315,6 +315,94 @@ void test_intermediate_target_step_check_and_tail_zero_propagation() {
     std::cout << "[PASS] intermediate target step_pair_mod + tail_zero_ok propagation verified\n";
 }
 
+void test_parallel_mod_and_scaled_inplace_edges() {
+    auto limbs_to_mpz = [](const fib::common::DagVec& v, mpz_t out) {
+        if (v.empty()) {
+            mpz_set_ui(out, 0UL);
+            return;
+        }
+        mpz_import(out, v.size(), -1, sizeof(uint64_t), -1, 0, v.data());
+    };
+
+    // Exercise > 2*kBlock (kBlock = 65536) multi-block carry/borrow ripples across all-zero and all-ones blocks.
+    constexpr size_t kM = 150000ULL;
+    mpz_t ma, mb, mbase, mwant;
+    mpz_inits(ma, mb, mbase, mwant, nullptr);
+    mpz_set_ui(mbase, 1UL);
+    mpz_mul_2exp(mbase, mbase, static_cast<mp_bitcnt_t>(kM * 64ULL));
+
+    // 1. sub_mod_limbs_inplace_parallel with borrow=1 propagating through an entire zero block.
+    {
+        fib::common::DagVec a(kM, 0ULL);
+        a[0] = 5ULL;
+        a[kM - 1ULL] = 1ULL;
+        fib::common::DagVec dst(kM, 0ULL);
+        dst[0] = 12ULL;
+        dst[kM - 1ULL] = 1ULL;
+        limbs_to_mpz(a, ma);
+        limbs_to_mpz(dst, mb);
+        mpz_add(mwant, mbase, ma);
+        mpz_sub(mwant, mwant, mb);
+        const int bw = fib::common::sub_mod_limbs_inplace_parallel(a.data(), a.size(), dst, kM, 4ULL);
+        assert(bw == 1);
+        assert_eq_vec("SUB_MOD_BORROW_ZERO_BLK", kM, dst, mpz_to_limbs(mwant));
+    }
+
+    // 2. sub_mod_limbs_inplace_parallel with a == dst (exact zero, borrow=0).
+    {
+        fib::common::DagVec a(kM, 0xA5A5A5A5A5A5A5A5ULL);
+        fib::common::DagVec dst = a;
+        const int bw = fib::common::sub_mod_limbs_inplace_parallel(a.data(), a.size(), dst, kM, 4ULL);
+        assert(bw == 0);
+        assert(dst.empty());
+    }
+
+    // 3. add_mod_limbs_inplace_parallel with carry=1 rippling through all-0xFFFF... blocks.
+    {
+        fib::common::DagVec a(kM, ~uint64_t{0});
+        fib::common::DagVec dst(kM, 0ULL);
+        dst[0] = 7ULL;
+        limbs_to_mpz(a, ma);
+        limbs_to_mpz(dst, mb);
+        mpz_add(mwant, ma, mb);
+        mpz_sub(mwant, mwant, mbase);
+        const int cy = fib::common::add_mod_limbs_inplace_parallel(a.data(), a.size(), dst, kM, 4ULL);
+        assert(cy == 1);
+        assert_eq_vec("ADD_MOD_CARRY_ONES_BLK", kM, dst, mpz_to_limbs(mwant));
+    }
+
+    // 4. add_or_sub_scaled_inplace_parallel with src.size() < dst.size() and ripple into upper limbs.
+    {
+        constexpr size_t kSrc = 70000ULL;
+        constexpr size_t kDst = 160000ULL;
+        fib::common::DagVec dst_add(kDst, 0ULL);
+        for (size_t i = 0ULL; i < kSrc + 100ULL; ++i) {
+            dst_add[i] = ~uint64_t{0};
+        }
+        dst_add[kDst - 1ULL] = 42ULL;
+        fib::common::DagVec src(kSrc, 0ULL);
+        src[0] = 0x123456789ABCDEF0ULL;
+        src[kSrc - 1ULL] = 0xFEDCBA9876543210ULL;
+
+        limbs_to_mpz(dst_add, ma);
+        limbs_to_mpz(src, mb);
+        mpz_addmul_ui(ma, mb, 25UL);
+        fib::common::add_or_sub_scaled_inplace_parallel(dst_add, src, 25ULL, true, 4ULL);
+        assert_eq_vec("ADD_SCALED_RIPPLE", kDst, dst_add, mpz_to_limbs(ma));
+
+        // Now subtract 25*src back and check exact borrow ripple across zero gap into high limb.
+        fib::common::DagVec dst_sub(kDst, 0ULL);
+        dst_sub[kDst - 1ULL] = 1ULL;
+        limbs_to_mpz(dst_sub, ma);
+        mpz_submul_ui(ma, mb, 25UL);
+        fib::common::add_or_sub_scaled_inplace_parallel(dst_sub, src, 25ULL, false, 4ULL);
+        assert_eq_vec("SUB_SCALED_RIPPLE", kDst, dst_sub, mpz_to_limbs(ma));
+    }
+
+    mpz_clears(ma, mb, mbase, mwant, nullptr);
+    std::cout << "[PASS] parallel mod add/sub & scaled inplace multi-block ripples verified vs GMP\n";
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +410,7 @@ int main() {
     test_triple_quintuple_parity_borrows_and_cache();
     test_bitlen_mismatch_aborts_before_pwrite();
     test_intermediate_target_step_check_and_tail_zero_propagation();
+    test_parallel_mod_and_scaled_inplace_edges();
     std::cout << "ALL_CPU_DAG_OPS_TESTS_PASS\n";
     return 0;
 }

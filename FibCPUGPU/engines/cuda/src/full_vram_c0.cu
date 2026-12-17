@@ -3239,4 +3239,43 @@ void launch_gpu_garner_64to64(const uint64_t* d_r0, const uint64_t* d_r1, const 
     ck_c0(cudaGetLastError(), "k_apply_1bit_to_chunks ext");
 }
 
+void build_challenge8_mont_meta(const std::array<uint64_t, 8>& mods, uint64_t* h_meta_out,
+                                std::array<uint64_t, 8>& out_chunk_mul) {
+    static_assert(kChallenge8ChunkElems == kRedChunkElems, "challenge8 chunk size mismatch");
+    for (size_t p = 0ULL; p < 8ULL; ++p) {
+        const uint64_t m = mods[p];
+        if (m < 3ULL || (m & 1ULL) == 0ULL) {
+            throw FullVramC0AbortError(2, "build_challenge8_mont_meta requires odd primes >= 3");
+        }
+        const uint64_t ninv = host_mont_neg_inv64(m);
+        const uint64_t r1 =
+            static_cast<uint64_t>((static_cast<unsigned __int128>(1U) << 64U) % m);
+        const uint64_t r2 = host_mulmod_u64(r1, r1, m);
+        uint64_t* dst = h_meta_out + p * 260ULL;
+        dst[0] = m;
+        dst[1] = ninv;
+        dst[4] = r2;
+        for (size_t t = 1ULL; t < 256ULL; ++t) {
+            dst[4ULL + t] = host_mulmod_u64(dst[3ULL + t], r1, m);
+        }
+        dst[2] = dst[4ULL + 255ULL];
+        dst[3] = 0ULL;
+        out_chunk_mul[p] = host_powmod_u64(dst[4ULL + 254ULL], 256ULL, m);
+    }
+}
+
+void launch_reduce_challenge8_mont_pair_raw(const uint64_t* d_a, uint64_t na, const uint64_t* d_b,
+                                            uint64_t nb, const uint64_t* d_meta,
+                                            uint64_t num_chunks, uint64_t* d_partials,
+                                            cudaStream_t stream) {
+    if (num_chunks == 0ULL) {
+        return;
+    }
+    const uint32_t gy = static_cast<uint32_t>(std::min<uint64_t>(num_chunks, 65535ULL));
+    const dim3 grid(8U, gy, 2U);
+    k_reduce_challenge8_mont_pair<<<grid, kBlockElems, 0, stream>>>(d_a, na, d_b, nb, d_meta,
+                                                                    num_chunks, d_partials);
+    ck_c0(cudaGetLastError(), "k_reduce_challenge8_mont_pair raw");
+}
+
 } // namespace fib::cuda3p

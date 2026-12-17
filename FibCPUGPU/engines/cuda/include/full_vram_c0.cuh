@@ -280,6 +280,16 @@ void launch_gpu_garner_64to64(const uint64_t* d_r0, const uint64_t* d_r1, const 
                               uint64_t out_len, uint64_t* d_out, void* d_scratch,
                               size_t scratch_bytes, cudaStream_t stream);
 
+// Reusable GPU Montgomery 64-bit challenge8 reduction helpers (zero extra kernels).
+inline constexpr uint64_t kChallenge8ChunkElems = 65536ULL;
+inline constexpr uint64_t kChallenge8MetaWords = 8ULL * 260ULL;
+void build_challenge8_mont_meta(const std::array<uint64_t, 8>& mods, uint64_t* h_meta_out,
+                                std::array<uint64_t, 8>& out_chunk_mul);
+void launch_reduce_challenge8_mont_pair_raw(const uint64_t* d_a, uint64_t na, const uint64_t* d_b,
+                                            uint64_t nb, const uint64_t* d_meta,
+                                            uint64_t num_chunks, uint64_t* d_partials,
+                                            cudaStream_t stream);
+
 } // namespace fib::cuda3p
 
 namespace fib::cuda {
