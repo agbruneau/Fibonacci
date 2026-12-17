@@ -1631,6 +1631,11 @@ func TestListOrderingAndMilestones100B(t *testing.T) {
 	benchListWallMS := listWallMS
 	calcUseBin := runtime.GOOS != "windows"
 	if !calcUseBin {
+		// Native Windows verify (~55s) can let WSL2 vmIdleTimeout stop the Linux VM; warm it once
+		// before timing so dag_list and 4_calc run on the same warm WSL2/CUDA runtime.
+		if cw, _, ew := runBinary(t, "calc", "10", "--engine", "cuda", "--json", "-q"); cw != 0 || ew != "" {
+			t.Fatalf("FM-22 WSL2 warmup calc 10 failed: code=%d err=%q", cw, ew)
+		}
 		tNoneStart := time.Now()
 		cN, outN, errN := runBinary(t, "list", "1B,10B,50B,100B", "--engine", "cuda", "--format", "none", "--json", "-q")
 		benchListWallMS = float64(time.Since(tNoneStart).Microseconds()) / 1000.0

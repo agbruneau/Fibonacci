@@ -5,6 +5,7 @@
 #include "ntt_3p64.cuh"
 #include "odirect_spill.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cuda_runtime.h>
@@ -150,6 +151,11 @@ public:
         fib::common::DagVec& out_l, uint64_t target_n, uint64_t expected_bitlen,
         std::string* out_sha256, fib::common::LocalFFTCacheStats* stats = nullptr);
 
+    [[nodiscard]] bool reduce_pair_mod8_gpu(const uint64_t* a, size_t na, const uint64_t* b,
+                                            size_t nb, const std::array<uint64_t, 8>& primes,
+                                            std::array<uint64_t, 8>& out_a,
+                                            std::array<uint64_t, 8>& out_b);
+
 private:
     struct SubShr2HashCtx {
         uint64_t* target_out = nullptr;
@@ -194,14 +200,13 @@ private:
                               const uint64_t* next_prefetch = nullptr,
                               uint64_t next_prefetch_words = 0ULL,
                               bool wait_cache_free_ev = false);
-    size_t square_direct_raw(const uint64_t* a, uint64_t l_limbs, uint64_t* ext_r1,
-                             const std::function<void()>& on_input_consumed,
-                             bool inject_tail_fault,
-                             const uint64_t* next_prefetch,
-                             uint64_t next_prefetch_words,
-                             const std::function<uint64_t*()>& materialize_r1 = nullptr,
-                             SubShr2HashCtx* sub_hash_ctx = nullptr,
-                             bool touch_r1_during_ntt = false);
+    size_t square_direct_raw(
+        const uint64_t* a, uint64_t l_limbs, uint64_t* ext_r1,
+        const std::function<void()>& on_input_consumed, bool inject_tail_fault,
+        const uint64_t* next_prefetch, uint64_t next_prefetch_words,
+        const std::function<uint64_t*()>& materialize_r1 = nullptr,
+        SubShr2HashCtx* sub_hash_ctx = nullptr, bool touch_r1_during_ntt = false,
+        const std::function<void(const uint64_t*&, uint64_t&)>& prepare_next_prefetch = nullptr);
     size_t square_direct(const uint64_t* a, uint64_t l_limbs,
                          fib::common::Aligned4KBuffer<uint64_t>& out_buf,
                          const std::function<void()>& on_input_consumed,
@@ -218,6 +223,8 @@ private:
 
     void h2d_staged(const uint64_t* host_src, uint64_t words, uint64_t* d_dst,
                     cudaStream_t stream);
+    void h2d_staged_on_h2d_stream(const uint64_t* host_src, uint64_t words, uint64_t* d_dst,
+                                  bool wait_cache_free);
     void d2h_to_buffer_staged(const uint64_t* d_src, uint64_t words, uint64_t* host_dst,
                               cudaStream_t stream);
 

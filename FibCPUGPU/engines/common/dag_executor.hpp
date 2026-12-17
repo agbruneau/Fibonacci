@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -34,6 +35,7 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/mman.h>
+#include <sys/vfs.h>
 #endif
 #endif
 
@@ -810,6 +812,139 @@ inline void trim_vec(DagVec& v) noexcept {
     return out;
 }
 
+// Computes dst[0..m-1] = (a[0..a_len-1] - dst[0..m-1]) mod 2^(64*m) in-place inside `dst`,
+// trims trailing zeros, and returns the borrow out of limb m-1 (0 or 1).
+[[nodiscard]] inline int sub_mod_limbs_inplace_parallel(const uint64_t* a, size_t a_len,
+                                                        DagVec& dst, size_t m,
+                                                        size_t num_threads = 1ULL) {
+    if (m == 0ULL) {
+        dst.clear();
+        return 0;
+    }
+    if (dst.size() < m) {
+        dst.resize(m, 0ULL);
+    } else if (dst.size() > m) {
+        dst.resize(m);
+    }
+    a_len = std::min(a_len, m);
+    if (num_threads <= 1ULL || m < 65536ULL) {
+        uint64_t bw = 0ULL;
+        for (size_t i = 0ULL; i < m; ++i) {
+            const uint64_t av = (i < a_len) ? a[i] : 0ULL;
+            const uint64_t bv = dst[i];
+            const uint64_t d1 = av - bv;
+            const uint64_t b1 = (av < bv) ? 1ULL : 0ULL;
+            const uint64_t d2 = d1 - bw;
+            const uint64_t b2 = (d1 < bw) ? 1ULL : 0ULL;
+            dst[i] = d2;
+            bw = b1 + b2;
+        }
+        trim_vec(dst);
+        return static_cast<int>(bw);
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (m + kBlock - 1ULL) / kBlock;
+    std::vector<uint8_t> borrows(nblk, 0U);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(m, lo + kBlock);
+            uint64_t bw = 0ULL;
+            for (size_t i = lo; i < hi; ++i) {
+                const uint64_t av = (i < a_len) ? a[i] : 0ULL;
+                const uint64_t bv = dst[i];
+                const uint64_t d1 = av - bv;
+                const uint64_t b1 = (av < bv) ? 1ULL : 0ULL;
+                const uint64_t d2 = d1 - bw;
+                const uint64_t b2 = (d1 < bw) ? 1ULL : 0ULL;
+                dst[i] = d2;
+                bw = b1 + b2;
+            }
+            borrows[blk] = static_cast<uint8_t>(bw);
+        }
+    });
+    uint64_t run = 0ULL;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(m, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0ULL; ++i) {
+            const uint64_t cur = dst[i];
+            dst[i] = cur - run;
+            run = (cur < run) ? 1ULL : 0ULL;
+        }
+        run += borrows[blk];
+    }
+    trim_vec(dst);
+    return static_cast<int>(run);
+}
+
+// Computes dst[0..m-1] = (a[0..a_len-1] + dst[0..m-1]) mod 2^(64*m) in-place inside `dst`,
+// trims trailing zeros, and returns the carry out of limb m-1 (0 or 1).
+[[nodiscard]] inline int add_mod_limbs_inplace_parallel(const uint64_t* a, size_t a_len,
+                                                        DagVec& dst, size_t m,
+                                                        size_t num_threads = 1ULL) {
+    if (m == 0ULL) {
+        dst.clear();
+        return 0;
+    }
+    if (dst.size() < m) {
+        dst.resize(m, 0ULL);
+    } else if (dst.size() > m) {
+        dst.resize(m);
+    }
+    a_len = std::min(a_len, m);
+    if (num_threads <= 1ULL || m < 65536ULL) {
+        uint64_t c = 0ULL;
+        for (size_t i = 0ULL; i < m; ++i) {
+            const uint64_t av = (i < a_len) ? a[i] : 0ULL;
+            const uint64_t bv = dst[i];
+            const uint64_t s1 = av + bv;
+            const uint64_t c1 = (s1 < av) ? 1ULL : 0ULL;
+            const uint64_t s2 = s1 + c;
+            const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
+            dst[i] = s2;
+            c = c1 + c2;
+        }
+        trim_vec(dst);
+        return static_cast<int>(c);
+    }
+    constexpr size_t kBlock = 65536ULL;
+    const size_t nblk = (m + kBlock - 1ULL) / kBlock;
+    std::vector<uint8_t> carries(nblk, 0U);
+    parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
+        for (size_t blk = b_lo; blk < b_hi; ++blk) {
+            const size_t lo = blk * kBlock;
+            const size_t hi = std::min(m, lo + kBlock);
+            uint64_t c = 0ULL;
+            for (size_t i = lo; i < hi; ++i) {
+                const uint64_t av = (i < a_len) ? a[i] : 0ULL;
+                const uint64_t bv = dst[i];
+                const uint64_t s1 = av + bv;
+                const uint64_t c1 = (s1 < av) ? 1ULL : 0ULL;
+                const uint64_t s2 = s1 + c;
+                const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
+                dst[i] = s2;
+                c = c1 + c2;
+            }
+            carries[blk] = static_cast<uint8_t>(c);
+        }
+    });
+    uint64_t run = 0ULL;
+    for (size_t blk = 0ULL; blk < nblk; ++blk) {
+        const size_t lo = blk * kBlock;
+        const size_t hi = std::min(m, lo + kBlock);
+        for (size_t i = lo; i < hi && run != 0ULL; ++i) {
+            const uint64_t cur = dst[i];
+            const uint64_t nxt = cur + run;
+            run = (nxt < cur) ? 1ULL : 0ULL;
+            dst[i] = nxt;
+        }
+        run += carries[blk];
+    }
+    trim_vec(dst);
+    return static_cast<int>(run);
+}
+
 inline void add_u64_inplace_vec(DagVec& a, uint64_t val) {
     if (val == 0ULL) {
         return;
@@ -922,19 +1057,26 @@ inline void add_or_sub_scaled_inplace_parallel(DagVec& dst, const DagVec& src, u
     if (src.empty() || factor == 0ULL) {
         return;
     }
-    const size_t n = std::max<size_t>(dst.size(), src.size() + size_t{1});
+    const size_t m = src.size();
+    const size_t n = std::max<size_t>(dst.size(), m + size_t{1});
     if (dst.size() < n + size_t{1}) {
         dst.resize(n + size_t{1}, 0ULL);
     }
-    if (num_threads <= 1ULL || n < 65536ULL) {
+    if (num_threads <= 1ULL || m < 65536ULL) {
         __int128_t carry = 0;
-        for (size_t i = 0ULL; i < n; ++i) {
-            const unsigned __int128 sv =
-                (i < src.size()) ? static_cast<unsigned __int128>(src[i]) * factor : 0U;
+        for (size_t i = 0ULL; i < m; ++i) {
+            const unsigned __int128 sv = static_cast<unsigned __int128>(src[i]) * factor;
             const __int128_t term = is_add ? static_cast<__int128_t>(sv)
                                            : -static_cast<__int128_t>(sv);
             const __int128_t val =
                 static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + term + carry;
+            const uint64_t lo64 = static_cast<uint64_t>(val);
+            dst[i] = lo64;
+            carry = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
+        }
+        for (size_t i = m; i < n && carry != 0; ++i) {
+            const __int128_t val =
+                static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + carry;
             const uint64_t lo64 = static_cast<uint64_t>(val);
             dst[i] = lo64;
             carry = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
@@ -947,16 +1089,15 @@ inline void add_or_sub_scaled_inplace_parallel(DagVec& dst, const DagVec& src, u
         return;
     }
     constexpr size_t kBlock = 65536ULL;
-    const size_t nblk = (n + kBlock - 1ULL) / kBlock;
+    const size_t nblk = (m + kBlock - 1ULL) / kBlock;
     std::vector<int64_t> carries(nblk, 0LL);
     parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
         for (size_t blk = b_lo; blk < b_hi; ++blk) {
             const size_t lo = blk * kBlock;
-            const size_t hi = std::min(n, lo + kBlock);
+            const size_t hi = std::min(m, lo + kBlock);
             __int128_t carry = 0;
             for (size_t i = lo; i < hi; ++i) {
-                const unsigned __int128 sv =
-                    (i < src.size()) ? static_cast<unsigned __int128>(src[i]) * factor : 0U;
+                const unsigned __int128 sv = static_cast<unsigned __int128>(src[i]) * factor;
                 const __int128_t term = is_add ? static_cast<__int128_t>(sv)
                                                : -static_cast<__int128_t>(sv);
                 const __int128_t val =
@@ -971,7 +1112,7 @@ inline void add_or_sub_scaled_inplace_parallel(DagVec& dst, const DagVec& src, u
     __int128_t run = 0;
     for (size_t blk = 0ULL; blk < nblk; ++blk) {
         const size_t lo = blk * kBlock;
-        const size_t hi = std::min(n, lo + kBlock);
+        const size_t hi = std::min(m, lo + kBlock);
         for (size_t i = lo; i < hi && run != 0; ++i) {
             const __int128_t val =
                 static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + run;
@@ -980,6 +1121,13 @@ inline void add_or_sub_scaled_inplace_parallel(DagVec& dst, const DagVec& src, u
             run = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
         }
         run += static_cast<__int128_t>(carries[blk]);
+    }
+    for (size_t i = m; i < n && run != 0; ++i) {
+        const __int128_t val =
+            static_cast<__int128_t>(static_cast<unsigned __int128>(dst[i])) + run;
+        const uint64_t lo64 = static_cast<uint64_t>(val);
+        dst[i] = lo64;
+        run = (val - static_cast<__int128_t>(static_cast<unsigned __int128>(lo64))) >> 64;
     }
     if (run < 0) {
         throw std::runtime_error("add_or_sub_scaled_inplace_parallel underflow");
@@ -1290,6 +1438,22 @@ public:
         LocalFFTCacheStats* /*stats*/ = nullptr) {
         return false;
     }
+
+    // Optional GPU-accelerated 8-prime Montgomery reduction for overlapping parent/Lucas
+    // challenge verification with CPU reduction; default returns false to run on CPU.
+    [[nodiscard]] virtual bool supports_gpu_verify() const noexcept { return false; }
+
+    virtual bool reduce_pair_mod8_gpu(const uint64_t* /*a*/, size_t /*na*/,
+                                      const uint64_t* /*b*/, size_t /*nb*/,
+                                      const std::array<uint64_t, 8>& /*primes*/,
+                                      std::array<uint64_t, 8>& /*out_a*/,
+                                      std::array<uint64_t, 8>& /*out_b*/) {
+        return false;
+    }
+
+    // Optional hook to release reusable host scratch buffers (e.g. multi-GiB r2 workspace)
+    // once the final DAG node has been computed and verified.
+    virtual void release_scratch() noexcept {}
 };
 
 class CpuDagBackend final : public IDagBackend {
@@ -1344,6 +1508,7 @@ public:
             return;
         }
         if (should_use_ntt(na, na)) {
+            out.reserve(2ULL * na + 4ULL);
             out.assign(2ULL * na, 0ULL);
             const size_t written = ntt_mul_3p64(a, na, a, na, out.data(), num_threads_);
             check_vec_tail_zero(out, written);
@@ -1723,42 +1888,30 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
 
         const size_t lk = std::max<size_t>(1ULL, parent->l.size());
         const size_t m_limbs = 2ULL * lk + 1ULL;
-        DagVec p_hi_f;
-        if (p_f.size() > m_limbs) {
-            const size_t take_hi = p_f.size() - m_limbs;
-            fast_resize_u64_vec(p_hi_f, take_hi);
-            if (num_threads > 1ULL && take_hi >= 65536ULL) {
-                parallel_steal(take_hi, 32768ULL, num_threads, [&](size_t s_lo, size_t s_hi) {
-                    std::memcpy(p_hi_f.data() + s_lo, p_f.data() + m_limbs + s_lo,
-                                (s_hi - s_lo) * sizeof(uint64_t));
-                });
-            } else {
-                std::memcpy(p_hi_f.data(), p_f.data() + m_limbs, take_hi * sizeof(uint64_t));
-            }
-            trim_vec(p_hi_f);
-            p_f.resize(m_limbs);
-        }
-        trim_vec(p_f);
-        DagVec p_lo_f = std::move(p_f);
+        // Zero-copy pointer views of p_lo_f and p_hi_f directly inside `p_f` (saves 1.74 GiB copy @ 50B).
+        const uint64_t* p_lo_f_ptr = p_f.data();
+        const size_t p_lo_f_len = trim_limbs(p_lo_f_ptr, std::min(p_f.size(), m_limbs));
+        const uint64_t* p_hi_f_ptr = (p_f.size() > m_limbs) ? (p_f.data() + m_limbs) : nullptr;
+        const size_t p_hi_f_len =
+            (p_f.size() > m_limbs) ? trim_limbs(p_hi_f_ptr, p_f.size() - m_limbs) : 0ULL;
 
         if (!need_lucas) {
             s.clear();
             s.shrink_to_fit();
             DagVec a_lo, a_hi;
-            backend.mul_bigint(parent->f.data(), parent->f.size(), p_lo_f.data(), p_lo_f.size(), a_lo,
+            backend.mul_bigint(parent->f.data(), parent->f.size(), p_lo_f_ptr, p_lo_f_len, a_lo,
                                stats);
-            p_lo_f.clear();
-            p_lo_f.shrink_to_fit();
-            backend.mul_bigint(parent->f.data(), parent->f.size(), p_hi_f.data(), p_hi_f.size(), a_hi,
+            backend.mul_bigint(parent->f.data(), parent->f.size(), p_hi_f_ptr, p_hi_f_len, a_hi,
                                stats);
-            p_hi_f.clear();
-            p_hi_f.shrink_to_fit();
+            p_f.clear();
+            p_f.shrink_to_fit();
             out.f = assemble_shifted(a_lo, a_hi, m_limbs, num_threads);
             out.l.clear();
             return;
         }
 
-        // Compute diff = 10*s +/- 4 in-place inside `s` (saves ~1.7 GiB @ 50B!).
+        // Compute diff = 10*s +/- 4 in-place inside `s`, then p_lo_l = (p_lo_f -/+ diff) mod B^m
+        // in-place inside `diff` (zero extra 1.74 GiB heap allocation or page-faults @ 50B).
         scale_u64_inplace_parallel(s, 10ULL, num_threads);
         DagVec diff = std::move(s);
         if (k_even) {
@@ -1766,52 +1919,36 @@ inline void compute_dag_transition(IDagBackend& backend, const DagNode& node, co
         } else {
             sub_u64_inplace_vec(diff, 4ULL);
         }
-
-        int borrow = 0;
-        DagVec p_lo_l;
-        if (k_even) {
-            if (cmp_vec(p_lo_f, diff) < 0) {
-                borrow = 1;
-                DagVec bm;
-                bm.assign(m_limbs + size_t{1}, 0ULL);
-                bm[m_limbs] = 1ULL;
-                p_lo_l = sub_vec(add_vec(bm, p_lo_f, num_threads), diff, num_threads);
-            } else {
-                p_lo_l = sub_vec(p_lo_f, diff, num_threads);
-            }
-        } else {
-            DagVec raw = add_vec(p_lo_f, diff, num_threads);
-            if (raw.size() > m_limbs) {
-                borrow = 1;
-                raw.resize(m_limbs);
-                trim_vec(raw);
-            }
-            p_lo_l = std::move(raw);
+        if (diff.size() > m_limbs) {
+            throw std::logic_error("quintuple diff exceeds m_limbs");
         }
-        diff.clear();
-        diff.shrink_to_fit();
+
+        const int borrow =
+            k_even ? sub_mod_limbs_inplace_parallel(p_lo_f_ptr, p_lo_f_len, diff, m_limbs,
+                                                    num_threads)
+                   : add_mod_limbs_inplace_parallel(p_lo_f_ptr, p_lo_f_len, diff, m_limbs,
+                                                    num_threads);
+        DagVec p_lo_l = std::move(diff);
         if (out_borrow != nullptr) {
             *out_borrow = borrow;
         }
 
         if (backend.quintuple_assemble_direct(
                 parent->f.data(), parent->f.size(), parent->l.data(), parent->l.size(),
-                p_lo_f.data(), p_lo_f.size(), p_hi_f.data(), p_hi_f.size(), p_lo_l.data(),
-                p_lo_l.size(), m_limbs, borrow, k_even, out.f, out.l,
-                node.is_target ? node.n : 0ULL, node.is_target ? node.expected_bitlen : 0ULL,
+                p_lo_f_ptr, p_lo_f_len, p_hi_f_ptr, p_hi_f_len, p_lo_l.data(), p_lo_l.size(),
+                m_limbs, borrow, k_even, out.f, out.l, node.is_target ? node.n : 0ULL,
+                node.is_target ? node.expected_bitlen : 0ULL,
                 node.is_target ? out_sha256 : nullptr, stats)) {
             return;
         }
 
         DagVec a_lo, a_hi, b_lo, b_hi;
         backend.quintuple_batch_4muls(parent->f.data(), parent->f.size(), parent->l.data(),
-                                      parent->l.size(), p_lo_f.data(), p_lo_f.size(), p_hi_f.data(),
-                                      p_hi_f.size(), p_lo_l.data(), p_lo_l.size(), a_lo, a_hi, b_lo,
+                                      parent->l.size(), p_lo_f_ptr, p_lo_f_len, p_hi_f_ptr,
+                                      p_hi_f_len, p_lo_l.data(), p_lo_l.size(), a_lo, a_hi, b_lo,
                                       b_hi, stats);
-        p_lo_f.clear();
-        p_lo_f.shrink_to_fit();
-        p_hi_f.clear();
-        p_hi_f.shrink_to_fit();
+        p_f.clear();
+        p_f.shrink_to_fit();
         p_lo_l.clear();
         p_lo_l.shrink_to_fit();
 
@@ -1988,11 +2125,37 @@ public:
             close_quiet();
             return false;
         }
+#if defined(__linux__)
+        struct statfs sfs{};
+        if (::fstatfs(fd_, &sfs) == 0) {
+            // Avoid synchronous 9P (V9FS) or in-memory tmpfs stalls; flush & evict on real block FS.
+            constexpr unsigned long kV9fsMagic = 0x01021997UL;
+            constexpr unsigned long kTmpfsMagic = 0x01021994UL;
+            const unsigned long ftype = static_cast<unsigned long>(sfs.f_type);
+            drop_page_cache_ = (ftype != kV9fsMagic && ftype != kTmpfsMagic);
+        }
+#endif
 #endif
         return true;
     }
 
     [[nodiscard]] int fd() const noexcept { return fd_; }
+
+    void flush_and_evict_range(uint64_t file_offset, uint64_t len) const noexcept {
+#if defined(__linux__)
+        if (fd_ < 0 || !drop_page_cache_ || len < 4ULL * 1024ULL * 1024ULL) {
+            return;
+        }
+        const off_t off = static_cast<off_t>(file_offset);
+        const off_t nbytes = static_cast<off_t>(len);
+        (void)::sync_file_range(fd_, off, nbytes,
+                                SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+        (void)::posix_fadvise(fd_, off, nbytes, POSIX_FADV_DONTNEED);
+#else
+        (void)file_offset;
+        (void)len;
+#endif
+    }
 
     [[nodiscard]] bool sync_and_close() noexcept {
         if (fd_ < 0) {
@@ -2003,9 +2166,13 @@ public:
         const bool ok_close = (::_close(fd_) == 0);
 #else
         const bool ok_sync = (::fsync(fd_) == 0);
+#if defined(__linux__)
+        (void)::posix_fadvise(fd_, 0, 0, POSIX_FADV_DONTNEED);
+#endif
         const bool ok_close = (::close(fd_) == 0);
 #endif
         fd_ = -1;
+        drop_page_cache_ = false;
         return ok_sync && ok_close;
     }
 
@@ -2018,10 +2185,12 @@ public:
 #endif
             fd_ = -1;
         }
+        drop_page_cache_ = false;
     }
 
 private:
     int fd_ = -1;
+    bool drop_page_cache_ = false;
 };
 
 } // namespace detail_io
@@ -2321,34 +2490,92 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
             bool step_ok = true;
             const bool tail_zero_ok = node_tail_ok.at(node.id);
 
-            if (!state.l.empty()) {
-                reduce_pair_limbs_mod_parallel<8>(state.f.data(), state.f.size(), state.l.data(),
-                                                  state.l.size(), primes, fn_mod, l_mod,
-                                                  eff_threads);
-                for (size_t k = 0ULL; k < 8ULL; ++k) {
-                    const uint64_t p = primes[k];
-                    const uint64_t inv2 = (p + 1ULL) >> 1U;
-                    cassini_ok = cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], l_mod[k], p);
-                    fnm1_mod[k] =
-                        detail_mod::mul_mod(detail_mod::sub_mod(l_mod[k], fn_mod[k], p), inv2, p);
-                }
-            } else {
-                reduce_limbs_mod_parallel<8>(state.f.data(), state.f.size(), primes, fn_mod,
-                                             eff_threads);
-            }
-            if (node.parent >= 0) {
+            constexpr size_t kGpuVerifyMinLimbs = 32ULL * 1024ULL * 1024ULL;
+            std::array<uint64_t, 8> pf_mod{};
+            std::array<uint64_t, 8> pl_mod{};
+            const bool use_hybrid_verify =
+                (node.parent >= 0 && state.f.size() >= kGpuVerifyMinLimbs &&
+                 backend.supports_gpu_verify());
+
+            if (use_hybrid_verify) {
                 const auto& p_state = live.at(node.parent);
-                std::array<uint64_t, 8> pf_mod{}, pl_mod{};
-                reduce_pair_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(),
-                                                  p_state.l.data(), p_state.l.size(), primes,
-                                                  pf_mod, pl_mod, eff_threads);
+                const size_t cpu_verify_threads =
+                    (eff_threads > 4ULL) ? (eff_threads - 4ULL) : 1ULL;
+                bool gpu_ok_pair = false;
+                std::exception_ptr gpu_exc = nullptr;
+                std::thread gpu_thr;
+                struct VerifyThrGuard {
+                    std::thread& t;
+                    ~VerifyThrGuard() {
+                        if (t.joinable()) {
+                            t.join();
+                        }
+                    }
+                } verify_guard{gpu_thr};
+
+                if (state.l.empty()) {
+                    gpu_thr = std::thread([&]() {
+                        try {
+                            gpu_ok_pair = backend.reduce_pair_mod8_gpu(
+                                p_state.f.data(), p_state.f.size(), p_state.l.data(),
+                                p_state.l.size(), primes, pf_mod, pl_mod);
+                        } catch (...) {
+                            gpu_exc = std::current_exception();
+                        }
+                    });
+                    reduce_limbs_mod_parallel<8>(state.f.data(), state.f.size(), primes, fn_mod,
+                                                 cpu_verify_threads);
+                    gpu_thr.join();
+                    if (gpu_exc != nullptr) {
+                        std::rethrow_exception(gpu_exc);
+                    }
+                    if (!gpu_ok_pair) {
+                        reduce_pair_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(),
+                                                          p_state.l.data(), p_state.l.size(),
+                                                          primes, pf_mod, pl_mod, eff_threads);
+                    }
+                } else {
+                    // Balanced 50/50 split with a single GPU call:
+                    // GPU reduces (state.l, p_state.f) while CPU reduces (state.f, p_state.l).
+                    gpu_thr = std::thread([&]() {
+                        try {
+                            gpu_ok_pair = backend.reduce_pair_mod8_gpu(
+                                state.l.data(), state.l.size(), p_state.f.data(), p_state.f.size(),
+                                primes, l_mod, pf_mod);
+                        } catch (...) {
+                            gpu_exc = std::current_exception();
+                        }
+                    });
+                    reduce_pair_limbs_mod_parallel<8>(state.f.data(), state.f.size(),
+                                                      p_state.l.data(), p_state.l.size(), primes,
+                                                      fn_mod, pl_mod, cpu_verify_threads);
+                    gpu_thr.join();
+                    if (gpu_exc != nullptr) {
+                        std::rethrow_exception(gpu_exc);
+                    }
+                    if (!gpu_ok_pair) {
+                        reduce_pair_limbs_mod_parallel<8>(state.l.data(), state.l.size(),
+                                                          p_state.f.data(), p_state.f.size(),
+                                                          primes, l_mod, pf_mod, eff_threads);
+                    }
+                }
+                if (!state.l.empty()) {
+                    for (size_t k = 0ULL; k < 8ULL; ++k) {
+                        const uint64_t p = primes[k];
+                        const uint64_t inv2 = (p + 1ULL) >> 1U;
+                        cassini_ok =
+                            cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], l_mod[k], p);
+                        fnm1_mod[k] =
+                            detail_mod::mul_mod(detail_mod::sub_mod(l_mod[k], fn_mod[k], p), inv2, p);
+                    }
+                }
                 for (size_t k = 0ULL; k < 8ULL; ++k) {
                     const uint64_t p = primes[k];
                     const uint64_t inv2 = (p + 1ULL) >> 1U;
                     uint64_t step_f = 0ULL;
                     uint64_t step_l = 0ULL;
-                    detail_mod::step_pair_mod(node.op, parent_n, node.delta, pf_mod[k], pl_mod[k], p,
-                                              step_f, step_l);
+                    detail_mod::step_pair_mod(node.op, parent_n, node.delta, pf_mod[k], pl_mod[k],
+                                              p, step_f, step_l);
                     step_ok = step_ok && (step_f == fn_mod[k]);
                     if (!state.l.empty()) {
                         step_ok = step_ok && (step_l == l_mod[k]);
@@ -2357,6 +2584,46 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                             cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], step_l, p);
                         fnm1_mod[k] =
                             detail_mod::mul_mod(detail_mod::sub_mod(step_l, fn_mod[k], p), inv2, p);
+                    }
+                }
+            } else {
+                if (!state.l.empty()) {
+                    reduce_pair_limbs_mod_parallel<8>(state.f.data(), state.f.size(),
+                                                      state.l.data(), state.l.size(), primes,
+                                                      fn_mod, l_mod, eff_threads);
+                    for (size_t k = 0ULL; k < 8ULL; ++k) {
+                        const uint64_t p = primes[k];
+                        const uint64_t inv2 = (p + 1ULL) >> 1U;
+                        cassini_ok =
+                            cassini_ok && detail_mod::verify_cassini_mod(node.n, fn_mod[k], l_mod[k], p);
+                        fnm1_mod[k] =
+                            detail_mod::mul_mod(detail_mod::sub_mod(l_mod[k], fn_mod[k], p), inv2, p);
+                    }
+                } else {
+                    reduce_limbs_mod_parallel<8>(state.f.data(), state.f.size(), primes, fn_mod,
+                                                 eff_threads);
+                }
+                if (node.parent >= 0) {
+                    const auto& p_state = live.at(node.parent);
+                    reduce_pair_limbs_mod_parallel<8>(p_state.f.data(), p_state.f.size(),
+                                                      p_state.l.data(), p_state.l.size(), primes,
+                                                      pf_mod, pl_mod, eff_threads);
+                    for (size_t k = 0ULL; k < 8ULL; ++k) {
+                        const uint64_t p = primes[k];
+                        const uint64_t inv2 = (p + 1ULL) >> 1U;
+                        uint64_t step_f = 0ULL;
+                        uint64_t step_l = 0ULL;
+                        detail_mod::step_pair_mod(node.op, parent_n, node.delta, pf_mod[k],
+                                                  pl_mod[k], p, step_f, step_l);
+                        step_ok = step_ok && (step_f == fn_mod[k]);
+                        if (!state.l.empty()) {
+                            step_ok = step_ok && (step_l == l_mod[k]);
+                        } else {
+                            cassini_ok = cassini_ok &&
+                                         detail_mod::verify_cassini_mod(node.n, fn_mod[k], step_l, p);
+                            fnm1_mod[k] = detail_mod::mul_mod(
+                                detail_mod::sub_mod(step_l, fn_mod[k], p), inv2, p);
+                        }
                     }
                 }
             }
@@ -2380,6 +2647,10 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                 !ipc_out.flush()) {
                 err_out << "dag-list: failed to send PROOF_ITEM\n";
                 return 4;
+            }
+
+            if (static_cast<size_t>(verified_items + 1) == target_count) {
+                backend.release_scratch();
             }
 
             if (write_bin) {
@@ -2429,12 +2700,16 @@ inline int run_dag_list_worker(IDagBackend& backend, const DagListRunOptions& op
                         }
                         file_opened = true;
                     }
+                    const uint64_t frame_bytes =
+                        static_cast<uint64_t>(kFibcHeaderSize) +
+                        static_cast<uint64_t>(state.f.size()) * sizeof(uint64_t);
                     for (uint64_t off : node.out_offsets) {
                         if (!detail_io::pwrite_fibc_frame(out_file.fd(), node.n, actual_bl,
                                                           state.f.data(), state.f.size(), off)) {
                             err_out << "dag-list: pwrite failed at offset " << off << "\n";
                             return 4;
                         }
+                        out_file.flush_and_evict_range(off, frame_bytes);
                     }
                 }
             }

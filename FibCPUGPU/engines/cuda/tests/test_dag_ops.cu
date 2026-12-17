@@ -264,12 +264,71 @@ void test_cuda_intermediate_target_step_check_and_tail_zero_propagation() {
     std::cout << "[PASS] CUDA intermediate target step_pair_mod + tail_zero_ok propagation verified\n";
 }
 
+void test_cuda_reduce_pair_mod8_gpu() {
+    fib::cuda::Pipeline3Stage pipe;
+    std::ostringstream init_err;
+    pipe.init(50000000ULL, 4ULL, init_err);
+    auto backend = fib::cuda::make_cuda_dag_backend(pipe);
+    assert(backend->supports_gpu_verify());
+
+    std::array<uint64_t, 8> primes{};
+    size_t found = 0ULL;
+    for (uint64_t p = (1ULL << 62U) + 1ULL; found < 8ULL; p += 2ULL) {
+        if (fib::common::is_prime_u64_sinclair(p)) {
+            primes[found++] = p;
+        }
+    }
+
+    // Deterministic synthetic multi-chunk operands (including asymmetric lengths and single-operand mode).
+    const size_t na = 2500000ULL;
+    const size_t nb = 1300000ULL;
+    fib::common::DagVec a(na);
+    fib::common::DagVec b(nb);
+    uint64_t st = 0x9E3779B97F4A7C15ULL;
+    for (size_t i = 0ULL; i < na; ++i) {
+        st ^= st >> 12U;
+        st ^= st << 25U;
+        st ^= st >> 27U;
+        a[i] = st * 0x2545F4914F6CDD1DULL;
+    }
+    for (size_t i = 0ULL; i < nb; ++i) {
+        st ^= st >> 12U;
+        st ^= st << 25U;
+        st ^= st >> 27U;
+        b[i] = st * 0x2545F4914F6CDD1DULL;
+    }
+
+    std::array<uint64_t, 8> cpu_a{}, cpu_b{}, gpu_a{}, gpu_b{};
+    fib::common::reduce_pair_limbs_mod_parallel<8>(a.data(), a.size(), b.data(), b.size(), primes,
+                                                   cpu_a, cpu_b, 4ULL);
+    const bool ok_pair =
+        backend->reduce_pair_mod8_gpu(a.data(), a.size(), b.data(), b.size(), primes, gpu_a, gpu_b);
+    assert(ok_pair);
+    assert(gpu_a == cpu_a);
+    assert(gpu_b == cpu_b);
+
+    // Single-operand mode (nb == 0) must zero out_b and match cpu_a exactly.
+    std::array<uint64_t, 8> gpu_single_a{}, gpu_single_b{};
+    gpu_single_b.fill(123ULL);
+    const bool ok_single =
+        backend->reduce_pair_mod8_gpu(a.data(), a.size(), nullptr, 0ULL, primes, gpu_single_a,
+                                      gpu_single_b);
+    assert(ok_single);
+    assert(gpu_single_a == cpu_a);
+    for (uint64_t v : gpu_single_b) {
+        assert(v == 0ULL);
+    }
+
+    std::cout << "[PASS] CUDA reduce_pair_mod8_gpu exact parity vs CPU 8-prime reduction\n";
+}
+
 } // namespace
 
 int main() {
     test_cuda_triple_quintuple_and_local_fft_cache();
     test_cuda_bitlen_mismatch_aborts_before_pwrite();
     test_cuda_intermediate_target_step_check_and_tail_zero_propagation();
+    test_cuda_reduce_pair_mod8_gpu();
     std::cout << "ALL_CUDA_DAG_OPS_TESTS_PASS\n";
     return 0;
 }

@@ -221,87 +221,6 @@ size_t parallel_add_limbs_buf(const uint64_t* a, size_t na, const uint64_t* b, s
     return fib::common::trim_limbs(out.data(), n + 1ULL);
 }
 
-void parallel_add_and_sub_buf(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
-                              fib::common::Aligned4KBuffer<uint64_t>& sum_out,
-                              fib::common::Aligned4KBuffer<uint64_t>& diff_out, size_t& n_sum,
-                              size_t& n_diff, size_t num_threads) {
-    const int cmp = fib::common::cmp_limbs(a, na, b, nb);
-    const uint64_t* hi_p = (cmp >= 0) ? a : b;
-    const size_t n_hi = (cmp >= 0) ? na : nb;
-    const uint64_t* lo_p = (cmp >= 0) ? b : a;
-    const size_t n_lo = (cmp >= 0) ? nb : na;
-
-    sum_out.allocate(n_hi + 1ULL, false);
-    diff_out.allocate(std::max<size_t>(n_hi, size_t{1}), false);
-    if (n_hi == 0ULL) {
-        sum_out[0] = 0ULL;
-        diff_out[0] = 0ULL;
-        n_sum = 0ULL;
-        n_diff = 0ULL;
-        return;
-    }
-    if (num_threads <= 1ULL || n_hi < 65536ULL) {
-        const size_t ws = fib::common::add_limbs(hi_p, n_hi, lo_p, n_lo, sum_out.data());
-        const size_t wd = fib::common::sub_limbs(hi_p, n_hi, lo_p, n_lo, diff_out.data());
-        n_sum = fib::common::trim_limbs(sum_out.data(), ws);
-        n_diff = fib::common::trim_limbs(diff_out.data(), wd);
-        return;
-    }
-    constexpr size_t kBlock = 65536ULL;
-    const size_t nblk = (n_hi + kBlock - 1ULL) / kBlock;
-    std::vector<uint8_t> carries(nblk, 0U);
-    std::vector<uint8_t> borrows(nblk, 0U);
-    fib::common::parallel_steal(nblk, 1ULL, num_threads, [&](size_t b_lo, size_t b_hi) {
-        for (size_t blk = b_lo; blk < b_hi; ++blk) {
-            const size_t lo = blk * kBlock;
-            const size_t hi = std::min(n_hi, lo + kBlock);
-            uint64_t c = 0ULL;
-            uint64_t bw = 0ULL;
-            for (size_t i = lo; i < hi; ++i) {
-                const uint64_t hv = hi_p[i];
-                const uint64_t lv = (i < n_lo) ? lo_p[i] : 0ULL;
-                const uint64_t s1 = hv + lv;
-                const uint64_t c1 = (s1 < hv) ? 1ULL : 0ULL;
-                const uint64_t s2 = s1 + c;
-                const uint64_t c2 = (s2 < s1) ? 1ULL : 0ULL;
-                sum_out[i] = s2;
-                c = c1 + c2;
-
-                const uint64_t d1 = hv - lv;
-                const uint64_t b1 = (hv < lv) ? 1ULL : 0ULL;
-                const uint64_t d2 = d1 - bw;
-                const uint64_t b2 = (d1 < bw) ? 1ULL : 0ULL;
-                diff_out[i] = d2;
-                bw = b1 + b2;
-            }
-            carries[blk] = static_cast<uint8_t>(c);
-            borrows[blk] = static_cast<uint8_t>(bw);
-        }
-    });
-    uint64_t run_c = 0ULL;
-    uint64_t run_b = 0ULL;
-    for (size_t blk = 0ULL; blk < nblk; ++blk) {
-        const size_t lo = blk * kBlock;
-        const size_t hi = std::min(n_hi, lo + kBlock);
-        for (size_t i = lo; i < hi && run_c != 0ULL; ++i) {
-            const uint64_t cur = sum_out[i];
-            const uint64_t nxt = cur + run_c;
-            run_c = (nxt < cur) ? 1ULL : 0ULL;
-            sum_out[i] = nxt;
-        }
-        run_c += carries[blk];
-        for (size_t i = lo; i < hi && run_b != 0ULL; ++i) {
-            const uint64_t cur = diff_out[i];
-            diff_out[i] = cur - run_b;
-            run_b = (cur < run_b) ? 1ULL : 0ULL;
-        }
-        run_b += borrows[blk];
-    }
-    sum_out[n_hi] = run_c;
-    n_sum = fib::common::trim_limbs(sum_out.data(), n_hi + 1ULL);
-    n_diff = fib::common::trim_limbs(diff_out.data(), n_hi);
-}
-
 void parallel_sub_inplace(uint64_t* a, size_t na, const uint64_t* b, size_t nb,
                           size_t num_threads) {
     const size_t n = std::min(na, nb);
@@ -751,16 +670,16 @@ void Pipeline3Stage::allocate_adaptive_in_cache(uint64_t max_a_limbs) {
         ((d_buf_a_ != nullptr) ? max_buf_words_ * sizeof(uint64_t) : 0ULL) +
         ((d_buf_b_ != nullptr) ? max_buf_words_ * sizeof(uint64_t) : 0ULL) +
         ((d_half_ != nullptr) ? max_half_words_ * sizeof(uint64_t) : 0ULL) +
-        272ULL * kMiB;
+        128ULL * kMiB;
     const uint64_t capped_rem =
         (vram_free_bytes_ > used_primary) ? (vram_free_bytes_ - used_primary) : 0ULL;
     const uint64_t eff_free = std::min<uint64_t>(static_cast<uint64_t>(real_free), capped_rem);
-    constexpr uint64_t kSafetyGuardBytes = 512ULL * kMiB;
+    constexpr uint64_t kSafetyGuardBytes = 256ULL * kMiB;
     if (eff_free <= kSafetyGuardBytes + 8ULL * kMiB) {
         return;
     }
     const uint64_t avail_words = (eff_free - kSafetyGuardBytes) / sizeof(uint64_t);
-    const uint64_t want_words = std::min<uint64_t>(max_a_limbs, avail_words);
+    const uint64_t want_words = std::min<uint64_t>(max_a_limbs + 4096ULL, avail_words);
     if (want_words < 1024ULL) {
         return;
     }
@@ -926,6 +845,44 @@ void Pipeline3Stage::h2d_staged(const uint64_t* host_src, uint64_t words, uint64
     }
 }
 
+void Pipeline3Stage::h2d_staged_on_h2d_stream(const uint64_t* host_src, uint64_t words,
+                                              uint64_t* d_dst, bool wait_cache_free) {
+    if (words == 0ULL || host_src == nullptr || d_dst == nullptr) {
+        return;
+    }
+    if (pinned_h2d_ == nullptr || h2d_slot_words_ == 0ULL) {
+        if (wait_cache_free) {
+            ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_cache_free_, 0U), "h2d fb wait cache");
+        }
+        h2d_staged(host_src, words, d_dst, stream_dma_);
+        return;
+    }
+    if (wait_cache_free) {
+        ck_cuda(cudaStreamWaitEvent(stream_h2d_, ev_cache_free_, 0U), "h2d_s wait cache");
+    }
+    const size_t chunk_cap = h2d_slot_words_;
+    const size_t num_chunks = static_cast<size_t>((words + chunk_cap - 1ULL) / chunk_cap);
+    for (size_t c = 0ULL; c < num_chunks; ++c) {
+        const size_t slot = c % kH2DPinSlots;
+        if (c >= kH2DPinSlots) {
+            ck_cuda(cudaEventSynchronize(h2d_events_[slot]), "h2d_s ring sync");
+        }
+        const uint64_t word_off = static_cast<uint64_t>(c) * chunk_cap;
+        const size_t n_words =
+            static_cast<size_t>(std::min<uint64_t>(chunk_cap, words - word_off));
+        uint64_t* slot_ptr = pinned_h2d_ + slot * chunk_cap;
+        parallel_copy_u64(slot_ptr, host_src + word_off, n_words, num_threads_);
+        ck_cuda(cudaMemcpyAsync(d_dst + word_off, slot_ptr, n_words * sizeof(uint64_t),
+                                cudaMemcpyHostToDevice, stream_h2d_),
+                "h2d_s staged copy");
+        ck_cuda(cudaEventRecord(h2d_events_[slot], stream_h2d_), "h2d_s ring record");
+    }
+    const size_t tail_begin = (num_chunks > kH2DPinSlots) ? (num_chunks - kH2DPinSlots) : 0ULL;
+    for (size_t c = tail_begin; c < num_chunks; ++c) {
+        ck_cuda(cudaEventSynchronize(h2d_events_[c % kH2DPinSlots]), "h2d_s tail sync");
+    }
+}
+
 void Pipeline3Stage::d2h_to_buffer_staged(const uint64_t* d_src, uint64_t words, uint64_t* host_dst,
                                           cudaStream_t stream) {
     const size_t chunk_cap = slot_words_;
@@ -1033,14 +990,13 @@ size_t Pipeline3Stage::square_direct(const uint64_t* a, uint64_t l_limbs,
     return trimmed;
 }
 
-size_t Pipeline3Stage::square_direct_raw(const uint64_t* a, uint64_t l_limbs, uint64_t* ext_r1,
-                                         const std::function<void()>& on_input_consumed,
-                                         bool inject_tail_fault,
-                                         const uint64_t* next_prefetch,
-                                         uint64_t next_prefetch_words,
-                                         const std::function<uint64_t*()>& materialize_r1,
-                                         SubShr2HashCtx* sub_hash_ctx,
-                                         bool touch_r1_during_ntt) {
+size_t Pipeline3Stage::square_direct_raw(
+    const uint64_t* a, uint64_t l_limbs, uint64_t* ext_r1,
+    const std::function<void()>& on_input_consumed, bool inject_tail_fault,
+    const uint64_t* next_prefetch, uint64_t next_prefetch_words,
+    const std::function<uint64_t*()>& materialize_r1, SubShr2HashCtx* sub_hash_ctx,
+    bool touch_r1_during_ntt,
+    const std::function<void(const uint64_t*&, uint64_t&)>& prepare_next_prefetch) {
     const uint64_t out_words = 2ULL * l_limbs;
     const uint64_t cap_words = out_words + 8ULL;
     const uint64_t n = fib::cuda3p::next_5smooth(out_words);
@@ -1071,12 +1027,12 @@ size_t Pipeline3Stage::square_direct_raw(const uint64_t* a, uint64_t l_limbs, ui
          next_prefetch_words == 0ULL || next_prefetch == a)
             ? nullptr
             : next_prefetch;
-    const uint64_t eff_next_pf_words = (eff_next_pf != nullptr) ? next_prefetch_words : 0ULL;
+    uint64_t eff_next_pf_words = (eff_next_pf != nullptr) ? next_prefetch_words : 0ULL;
 
     // Fast path: 100% GPU Garner when all 3 residues + operand + scratch fit in existing VRAM
     // (3x less PCIe D2H, 0 r2 RAM allocation, overlapped host output allocation + page faulting!).
     if (sub_hash_ctx == nullptr && !inject_tail_fault && !on_input_consumed &&
-        eff_next_pf == nullptr && !cache_hit_p1) {
+        eff_next_pf == nullptr && !prepare_next_prefetch && !cache_hit_p1) {
         const size_t scr_bytes = fib::cuda3p::gpu_garner_scratch_bytes(out_words);
         const uint64_t scr_words = static_cast<uint64_t>((scr_bytes + 7ULL) / 8ULL);
         VramArena3 g_arena{};
@@ -1150,7 +1106,8 @@ size_t Pipeline3Stage::square_direct_raw(const uint64_t* a, uint64_t l_limbs, ui
 
     fib::common::Aligned4KBuffer<uint64_t> local_r2;
     const bool keep_r2 =
-        reuse_ram_workspace_ && (!on_input_consumed || sub_hash_ctx != nullptr || eff_next_pf != nullptr);
+        reuse_ram_workspace_ && (!on_input_consumed || sub_hash_ctx != nullptr ||
+                                 eff_next_pf != nullptr || static_cast<bool>(prepare_next_prefetch));
     uint64_t* r2_ptr = nullptr;
     bool r2_needs_touch = false;
     if (keep_r2) {
@@ -1250,6 +1207,16 @@ size_t Pipeline3Stage::square_direct_raw(const uint64_t* a, uint64_t l_limbs, ui
                 "d2h async flag dual");
 
         // Overlap D2H(p1) from slot 1 while GPU computes NTT(p2) in slot 0!
+        if (prepare_next_prefetch) {
+            const uint64_t* pf_ptr = nullptr;
+            uint64_t pf_w = 0ULL;
+            prepare_next_prefetch(pf_ptr, pf_w);
+            if (sub_hash_ctx == nullptr && d_in_cache_ != nullptr && pf_ptr != nullptr &&
+                pf_w > 0ULL && pf_ptr != a) {
+                eff_next_pf = pf_ptr;
+                eff_next_pf_words = pf_w;
+            }
+        }
         ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_slot_comp_done_[1], 0U), "wait dual p1 d2h");
         d2h_to_buffer_staged(slot_buf[1], out_words, r2_ptr, stream_dma_);
         if (keep_r2) {
@@ -1336,6 +1303,16 @@ size_t Pipeline3Stage::square_direct_raw(const uint64_t* a, uint64_t l_limbs, ui
                     ws_r2_faulted_ = true;
                 }
             }
+            if (j == 1 && prepare_next_prefetch) {
+                const uint64_t* pf_ptr = nullptr;
+                uint64_t pf_w = 0ULL;
+                prepare_next_prefetch(pf_ptr, pf_w);
+                if (sub_hash_ctx == nullptr && d_in_cache_ != nullptr && pf_ptr != nullptr &&
+                    pf_w > 0ULL && pf_ptr != a) {
+                    eff_next_pf = pf_ptr;
+                    eff_next_pf_words = pf_w;
+                }
+            }
             ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_compute_to_dma_, 0U), "wait comp done ci");
             uint64_t* dst = (j == 0) ? ext_r1 : r2_ptr;
             d2h_to_buffer_staged(d_buf_a_, out_words, dst, stream_dma_);
@@ -1397,12 +1374,14 @@ void Pipeline3Stage::square_bigint_to_vec(const uint64_t* a, uint64_t na,
         (tier_ == fib::cuda3p::VRAMTier::CiiB && na >= 8192ULL && n_direct > max_buf_words_)) {
         fib::common::Aligned4KBuffer<uint64_t> buf;
         const size_t len = square_bigint(a, na, buf, nullptr, false);
+        out.reserve(len + 4ULL);
         fib::common::fast_resize_u64_vec(out, len);
         parallel_copy_u64(out.data(), buf.data(), len, num_threads_);
         return;
     }
     const size_t len = square_direct_raw(
         a, na, nullptr, nullptr, false, nullptr, 0ULL, [&]() -> uint64_t* {
+            out.reserve(static_cast<size_t>(2ULL * na + 4ULL));
             fib::common::fast_resize_u64_vec(out, static_cast<size_t>(2ULL * na));
             return out.data();
         });
@@ -2508,19 +2487,38 @@ void Pipeline3Stage::mul_bigint_to_vec(const uint64_t* a, uint64_t na, const uin
     if (!alias_ab && tier_ != fib::cuda3p::VRAMTier::CiiB && tier_ != fib::cuda3p::VRAMTier::Ciii &&
         sq_need <= max_buf_words_) {
         // Compute ((a + b)^2 - |a - b|^2) >> 2 writing (a + b)^2 directly into zero-init DagVec `out`
-        // (0.02 ms mmap THP resize!), with full-duplex H2D prefetch of |a - b| and fused streaming
-        // Garner + sub + shr2 + SHA-NI on p3 D2H of |a - b|^2!
+        // (0.02 ms mmap THP resize!), overlapping |a - b| computation behind p1 NTT of (a + b)^2,
+        // full-duplex H2D prefetch of |a - b|, and fused streaming Garner + sub + shr2 + SHA-NI!
         fib::common::Aligned4KBuffer<uint64_t> sum_buf;
+        const size_t n_sum = parallel_add_limbs_buf(a, static_cast<size_t>(na), b,
+                                                    static_cast<size_t>(nb), sum_buf, num_threads_);
+
         fib::common::Aligned4KBuffer<uint64_t> diff_buf;
-        size_t n_sum = 0ULL;
         size_t n_diff = 0ULL;
-        parallel_add_and_sub_buf(a, static_cast<size_t>(na), b, static_cast<size_t>(nb), sum_buf,
-                                 diff_buf, n_sum, n_diff, num_threads_);
+        auto compute_diff_cb = [&](const uint64_t*& pf_ptr, uint64_t& pf_w) {
+            const int cmp =
+                fib::common::cmp_limbs(a, static_cast<size_t>(na), b, static_cast<size_t>(nb));
+            const uint64_t* hi_p = (cmp >= 0) ? a : b;
+            const size_t n_hi = static_cast<size_t>((cmp >= 0) ? na : nb);
+            const uint64_t* lo_p = (cmp >= 0) ? b : a;
+            const size_t n_lo = static_cast<size_t>((cmp >= 0) ? nb : na);
+            diff_buf.allocate(std::max<size_t>(n_hi, size_t{1}), false);
+            if (n_hi > 0ULL) {
+                parallel_copy_u64(diff_buf.data(), hi_p, n_hi, num_threads_);
+                parallel_sub_inplace(diff_buf.data(), n_hi, lo_p, n_lo, num_threads_);
+                n_diff = fib::common::trim_limbs(diff_buf.data(), n_hi);
+            } else {
+                diff_buf[0] = 0ULL;
+                n_diff = 0ULL;
+            }
+            pf_ptr = diff_buf.data();
+            pf_w = static_cast<uint64_t>(n_diff);
+        };
 
         fib::common::fast_resize_u64_vec(out, static_cast<size_t>(2ULL * n_sum));
         const size_t n_sq_sum = square_direct_raw(
-            sum_buf.data(), n_sum, out.data(), [&]() { sum_buf.reset(); }, false, diff_buf.data(),
-            n_diff, nullptr, nullptr, /*touch_r1_during_ntt=*/true);
+            sum_buf.data(), n_sum, out.data(), [&]() { sum_buf.reset(); }, false, nullptr, 0ULL,
+            nullptr, nullptr, /*touch_r1_during_ntt=*/true, compute_diff_cb);
 
         if (n_diff >= 1048576ULL && n_sq_sum > 0ULL) {
             fib::common::Aligned4KBuffer<uint64_t> r1_diff(2ULL * n_diff + 8ULL, false);
@@ -2680,6 +2678,8 @@ void Pipeline3Stage::sqr_and_mul_cached(const uint64_t* a, uint64_t na, const ui
                 } else {
                     fib::cuda3p::launch_gpu_garner_64to64(d_aa0, d_aa1, gb0, w_aa, d_aa0, g_scr,
                                                           scr_bytes, stream_compute_);
+                    ck_cuda(cudaEventRecord(ev_slot_comp_done_[0], stream_compute_),
+                            "ev sqrmul gar aa done");
                 }
 
                 // 2) a * b reusing gb1 = fwd(a)
@@ -2720,11 +2720,17 @@ void Pipeline3Stage::sqr_and_mul_cached(const uint64_t* a, uint64_t na, const ui
                     "d2h flag sqrmul gar");
             ck_cuda(cudaEventRecord(ev_compute_to_dma_, stream_compute_), "ev sqrmul gar done");
 
-            // Resize host outputs while GPU runs all 3 primes + Garner!
+            // Resize & pre-fault host outputs while GPU runs all 3 primes + Garner, then overlap
+            // D2H(a^2) with j=2 NTT+Garner of a*b!
             fib::common::fast_resize_u64_vec(out_aa, static_cast<size_t>(w_aa));
+            parallel_touch_pages(out_aa.data(), static_cast<size_t>(w_aa), num_threads_);
             fib::common::fast_resize_u64_vec(out_ab, static_cast<size_t>(w_ab));
-            ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_compute_to_dma_, 0U), "wait sqrmul gar d2h");
+            parallel_touch_pages(out_ab.data(), static_cast<size_t>(w_ab), num_threads_);
+            ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_slot_comp_done_[0], 0U),
+                    "wait sqrmul gar aa d2h");
             d2h_to_buffer_staged(d_aa0, w_aa, out_aa.data(), stream_dma_);
+            ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_compute_to_dma_, 0U),
+                    "wait sqrmul gar ab d2h");
             d2h_to_buffer_staged(d_ab0, w_ab, out_ab.data(), stream_dma_);
 
             ck_cuda(cudaEventSynchronize(ev_compute_to_dma_), "sync flag sqrmul gar");
@@ -3591,77 +3597,110 @@ bool Pipeline3Stage::quintuple_assemble_direct_cuda(
 
     uint64_t* gb0 = g_arena.alloc(nfft);
     uint64_t* gb1 = g_arena.alloc(nfft);
-    uint64_t* gr0 = g_arena.alloc(max_w);
-    uint64_t* gr1 = g_arena.alloc(max_w);
+    uint64_t* gr[2] = {g_arena.alloc(max_w), g_arena.alloc(max_w)};
     uint64_t* gscr = g_arena.alloc(scr_words);
-    uint64_t* gc_fl = g_arena.alloc(std::max<uint64_t>(nf, nl));
-    uint64_t* gc_p = g_arena.alloc(std::max<uint64_t>({np_lo_f, np_hi_f, np_lo_l}));
-    if (gb0 == nullptr || gb1 == nullptr || gr0 == nullptr || gr1 == nullptr || gscr == nullptr ||
-        gc_fl == nullptr || gc_p == nullptr) {
+    if (gb0 == nullptr || gb1 == nullptr || gr[0] == nullptr || gr[1] == nullptr ||
+        gscr == nullptr) {
         return false;
     }
+    // Optional VRAM operand caches: keep 100% GPU Garner even when VRAM is tight (0 VRAM cliff!),
+    // and enable full double-buffered ping-pong GPU || D2H overlap when gc_p0 & gc_p1 both fit.
+    uint64_t* gc_fl = g_arena.alloc(std::max<uint64_t>(nf, nl));
+    const uint64_t max_p_words = std::max<uint64_t>({np_lo_f, np_hi_f, np_lo_l});
+    uint64_t* gc_p0 = g_arena.alloc(max_p_words);
+    uint64_t* gc_p1 = (gc_fl != nullptr && gc_p0 != nullptr) ? g_arena.alloc(max_p_words) : nullptr;
 
     cancel_prefetch();
     ctx_.configure(nfft, stream_compute_);
     ck_cuda(cudaMemsetAsync(d_flag_, 0, sizeof(uint32_t), stream_compute_),
             "zero d_flag quint direct");
 
-    auto queue_gpu_mul = [&](const uint64_t* h_a, uint64_t la, bool a_cached, uint64_t* d_ca,
-                             const uint64_t* h_b, uint64_t lb, bool b_cached, uint64_t* d_cb,
-                             uint64_t w_out, bool last_prod, bool record_cache_free) {
-        if (!a_cached) {
-            h2d_staged(h_a, la, d_ca, stream_dma_);
+    auto queue_prime_j = [&](int j, const uint64_t* h_a, uint64_t la, uint64_t* d_ca,
+                             const uint64_t* h_b, uint64_t lb, uint64_t* d_cb, uint64_t w_out,
+                             uint64_t* d_dst_r, bool record_cache_free_on_j2) {
+        if (d_ca == nullptr || d_cb == nullptr) {
+            ck_cuda(cudaEventRecord(ev_compute_to_dma_, stream_compute_), "ev qdir wait gb free");
+            ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_compute_to_dma_, 0U),
+                    "wait qdir gb free");
         }
-        if (!b_cached) {
-            h2d_staged(h_b, lb, d_cb, stream_dma_);
-        }
-        if (!a_cached || !b_cached) {
-            ck_cuda(cudaEventRecord(ev_dma_to_compute_, stream_dma_), "ev qdir h2d");
-            ck_cuda(cudaStreamWaitEvent(stream_compute_, ev_dma_to_compute_, 0U), "wait qdir h2d");
-        }
-        for (int j = 0; j < 3; ++j) {
+        if (d_ca != nullptr) {
             ck_cuda(cudaMemcpyAsync(gb0, d_ca, static_cast<size_t>(la * sizeof(uint64_t)),
                                     cudaMemcpyDeviceToDevice, stream_compute_),
                     "d2d qdir a");
+        } else {
+            h2d_staged(h_a, la, gb0, stream_dma_);
+            ck_cuda(cudaEventRecord(ev_dma_to_compute_, stream_dma_), "ev qdir stream a");
+            ck_cuda(cudaStreamWaitEvent(stream_compute_, ev_dma_to_compute_, 0U),
+                    "wait qdir stream a");
+        }
+        if (d_cb != nullptr) {
             ck_cuda(cudaMemcpyAsync(gb1, d_cb, static_cast<size_t>(lb * sizeof(uint64_t)),
                                     cudaMemcpyDeviceToDevice, stream_compute_),
                     "d2d qdir b");
-            if (j == 2 && record_cache_free) {
-                ck_cuda(cudaEventRecord(ev_cache_free_, stream_compute_), "ev qdir cache free");
-            }
-            launch_reduce_and_zero_inplace(j, gb0, la, nfft, stream_compute_);
-            ctx_.forward(j, gb0, false, stream_compute_);
-
-            launch_reduce_and_zero_inplace(j, gb1, lb, nfft, stream_compute_);
-            ctx_.forward(j, gb1, false, stream_compute_);
-
-            ctx_.mul_pointwise(j, gb0, gb1, stream_compute_);
-            ctx_.inverse(j, gb0, false, stream_compute_);
-            if (stats != nullptr) {
-                stats->forward_transforms += 2ULL;
-                stats->inverse_transforms += 1ULL;
-            }
-            if (w_out < nfft) {
-                fib::cuda3p::launch_k_or_tail_nonzero(gb0, w_out, nfft, d_flag_, stream_compute_);
-            }
-            if (j == 0) {
-                ck_cuda(cudaMemcpyAsync(gr0, gb0, static_cast<size_t>(w_out * sizeof(uint64_t)),
-                                        cudaMemcpyDeviceToDevice, stream_compute_),
-                        "d2d qdir r0");
-            } else if (j == 1) {
-                ck_cuda(cudaMemcpyAsync(gr1, gb0, static_cast<size_t>(w_out * sizeof(uint64_t)),
-                                        cudaMemcpyDeviceToDevice, stream_compute_),
-                        "d2d qdir r1");
-            }
+        } else {
+            h2d_staged(h_b, lb, gb1, stream_dma_);
+            ck_cuda(cudaEventRecord(ev_dma_to_compute_, stream_dma_), "ev qdir stream b");
+            ck_cuda(cudaStreamWaitEvent(stream_compute_, ev_dma_to_compute_, 0U),
+                    "wait qdir stream b");
         }
-        fib::cuda3p::launch_gpu_garner_64to64(gr0, gr1, gb0, w_out, gr0, gscr, scr_bytes,
-                                              stream_compute_);
-        if (last_prod) {
-            ck_cuda(cudaMemcpyAsync(h_flag_, d_flag_, sizeof(uint32_t), cudaMemcpyDeviceToHost,
-                                    stream_compute_),
-                    "d2h flag qdir");
+        if (j == 2 && record_cache_free_on_j2) {
+            ck_cuda(cudaEventRecord(ev_cache_free_, stream_compute_), "ev qdir cache free");
         }
-        ck_cuda(cudaEventRecord(ev_compute_to_dma_, stream_compute_), "ev qdir done");
+        launch_reduce_and_zero_inplace(j, gb0, la, nfft, stream_compute_);
+        ctx_.forward(j, gb0, false, stream_compute_);
+
+        launch_reduce_and_zero_inplace(j, gb1, lb, nfft, stream_compute_);
+        ctx_.forward(j, gb1, false, stream_compute_);
+
+        ctx_.mul_pointwise(j, gb0, gb1, stream_compute_);
+        ctx_.inverse(j, gb0, false, stream_compute_);
+        if (stats != nullptr) {
+            stats->forward_transforms += 2ULL;
+            stats->inverse_transforms += 1ULL;
+        }
+        if (w_out < nfft) {
+            fib::cuda3p::launch_k_or_tail_nonzero(gb0, w_out, nfft, d_flag_, stream_compute_);
+        }
+        if (j < 2) {
+            ck_cuda(cudaMemcpyAsync(d_dst_r, gb0, static_cast<size_t>(w_out * sizeof(uint64_t)),
+                                    cudaMemcpyDeviceToDevice, stream_compute_),
+                    "d2d qdir r");
+        }
+    };
+
+    auto d2h_consume_staged = [&](const uint64_t* d_src, uint64_t words, cudaEvent_t ready_ev,
+                                  const auto& consume_fn) {
+        ck_cuda(cudaStreamWaitEvent(stream_dma_, ready_ev, 0U), "wait qdir pp d2h");
+        const size_t chunk_cap = slot_words_;
+        const size_t num_chunks = static_cast<size_t>((words + chunk_cap - 1ULL) / chunk_cap);
+        for (size_t c = 0ULL; c < num_chunks; ++c) {
+            const size_t slot = c % ring_slots_;
+            if (c >= ring_slots_) {
+                const size_t done_c = c - ring_slots_;
+                ck_cuda(cudaEventSynchronize(ring_events_[slot]), "qdir pp ring sync");
+                const uint64_t prev_off = static_cast<uint64_t>(done_c) * chunk_cap;
+                const size_t prev_n =
+                    static_cast<size_t>(std::min<uint64_t>(chunk_cap, words - prev_off));
+                consume_fn(ring_host_ + slot * chunk_cap, prev_off, prev_n);
+            }
+            const uint64_t word_off = static_cast<uint64_t>(c) * chunk_cap;
+            const size_t n_words =
+                static_cast<size_t>(std::min<uint64_t>(chunk_cap, words - word_off));
+            ck_cuda(cudaMemcpyAsync(ring_host_ + slot * chunk_cap, d_src + word_off,
+                                    n_words * sizeof(uint64_t), cudaMemcpyDeviceToHost,
+                                    stream_dma_),
+                    "qdir pp d2h copy");
+            ck_cuda(cudaEventRecord(ring_events_[slot], stream_dma_), "qdir pp d2h ev");
+        }
+        const size_t tail_begin = (num_chunks > ring_slots_) ? (num_chunks - ring_slots_) : 0ULL;
+        for (size_t c = tail_begin; c < num_chunks; ++c) {
+            const size_t slot = c % ring_slots_;
+            ck_cuda(cudaEventSynchronize(ring_events_[slot]), "qdir pp tail sync");
+            const uint64_t word_off = static_cast<uint64_t>(c) * chunk_cap;
+            const size_t n_words =
+                static_cast<size_t>(std::min<uint64_t>(chunk_cap, words - word_off));
+            consume_fn(ring_host_ + slot * chunk_cap, word_off, n_words);
+        }
     };
 
     const size_t f_cap =
@@ -3682,97 +3721,259 @@ bool Pipeline3Stage::quintuple_assemble_direct_cuda(
         }
     } sha_guard{sha_thr};
 
-    // Prod 0: a_lo = F * P_lo_F -> directly into out_f[0 .. w_flo), overlapping H2D(P_hi_F -> gc_p).
-    queue_gpu_mul(f, nf, false, gc_fl, p_lo_f, np_lo_f, false, gc_p, w_flo, false, true);
-    fib::common::fast_resize_u64_vec(out_f, f_cap);
-    parallel_touch_pages(out_f.data(), static_cast<size_t>(w_flo), num_threads_);
-    parallel_zero_u64(out_f.data() + w_flo, f_cap - static_cast<size_t>(w_flo), num_threads_);
-    d2h_with_h2d_overlap(gr0, w_flo, out_f.data(), p_hi_f, np_hi_f, gc_p);
-
-    // Prod 1: a_hi = F * P_hi_F -> streamed D2H added directly into out_f[m_limbs..], || H2D(L -> gc_fl).
-    queue_gpu_mul(f, nf, true, gc_fl, p_hi_f, np_hi_f, true, gc_p, w_fhi, false, true);
-    uint64_t f_carry = 0ULL;
-    d2h_consume_with_h2d_overlap(
-        gr0, w_fhi,
-        [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
-            parallel_add_slice_inplace(out_f.data() + m_limbs + static_cast<size_t>(off), slot_ptr,
-                                       n_w, f_carry, num_threads_);
-        },
-        l, nl, gc_fl);
-    for (size_t pos = m_limbs + static_cast<size_t>(w_fhi); f_carry != 0ULL && pos < f_cap; ++pos) {
-        const uint64_t cur = out_f[pos];
-        out_f[pos] = cur + f_carry;
-        f_carry = (out_f[pos] < cur) ? 1ULL : 0ULL;
-    }
-    out_f.resize(fib::common::trim_limbs(out_f.data(), f_cap));
-
-    // Launch SHA-NI(F(5k)) RIGHT NOW so it runs completely hidden behind Prod 2 & Prod 3 on GPU!
-    if (out_sha256 != nullptr && target_n > 0ULL && expected_bitlen > 0ULL &&
-        out_f.size() >= 1048576ULL) {
-        const uint64_t bl = fib::common::fibc_bitlen(out_f.data(), out_f.size());
-        if (bl == expected_bitlen) {
-            sha_thr = std::thread([&out_f, out_sha256, target_n, bl]() {
-                *out_sha256 =
-                    fib::common::sha256_fibc_frame_hex(target_n, out_f.data(), out_f.size(), bl);
-            });
-        }
-    }
-
-    // Prod 2: b_hi = L * P_hi_F -> directly into out_l[m_limbs..m_limbs+w_lhi), || H2D(P_lo_L -> gc_p).
-    queue_gpu_mul(l, nl, true, gc_fl, p_hi_f, np_hi_f, true, gc_p, w_lhi, false, true);
-    fib::common::fast_resize_u64_vec(out_l, l_cap);
-    parallel_touch_pages(out_l.data() + m_limbs, static_cast<size_t>(w_lhi), num_threads_);
-    parallel_zero_u64(out_l.data() + m_limbs + w_lhi, l_cap - (m_limbs + static_cast<size_t>(w_lhi)),
-                      num_threads_);
-    if (static_cast<size_t>(w_llo) < m_limbs) {
-        parallel_zero_u64(out_l.data() + w_llo, m_limbs - static_cast<size_t>(w_llo), num_threads_);
-    }
-    d2h_with_h2d_overlap(gr0, w_lhi, out_l.data() + m_limbs, p_lo_l, np_lo_l, gc_p);
-
-    // Apply borrow adjustment in-place on out_l[m_limbs..l_cap).
-    if (borrow == 1) {
-        if (k_even) {
-            parallel_sub_inplace(out_l.data() + m_limbs, l_cap - m_limbs, l, nl, num_threads_);
-        } else {
-            uint64_t b_carry = 0ULL;
-            parallel_add_slice_inplace(out_l.data() + m_limbs, l, nl, b_carry, num_threads_);
-            for (size_t pos = m_limbs + nl; b_carry != 0ULL && pos < l_cap; ++pos) {
-                const uint64_t cur = out_l[pos];
-                out_l[pos] = cur + b_carry;
-                b_carry = (out_l[pos] < cur) ? 1ULL : 0ULL;
+    const auto launch_sha_if_target = [&]() {
+        if (out_sha256 != nullptr && target_n > 0ULL && expected_bitlen > 0ULL &&
+            out_f.size() >= 1048576ULL) {
+            const uint64_t bl = fib::common::fibc_bitlen(out_f.data(), out_f.size());
+            if (bl == expected_bitlen) {
+                sha_thr = std::thread([&out_f, out_sha256, target_n, bl]() {
+                    *out_sha256 =
+                        fib::common::sha256_fibc_frame_hex(target_n, out_f.data(), out_f.size(), bl);
+                });
             }
         }
-    }
+    };
 
-    // Prod 3: b_lo = L * P_lo_L -> copy [0..m_limbs), add [m_limbs..w_llo) in-place into out_l!
-    queue_gpu_mul(l, nl, true, gc_fl, p_lo_l, np_lo_l, true, gc_p, w_llo, true, false);
-    parallel_touch_pages(out_l.data(), std::min<size_t>(static_cast<size_t>(w_llo), m_limbs),
-                         num_threads_);
-    uint64_t l_carry = 0ULL;
-    d2h_consume_with_h2d_overlap(
-        gr0, w_llo,
-        [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
-            const size_t s_lo = static_cast<size_t>(off);
-            const size_t s_hi = s_lo + n_w;
-            if (s_hi <= m_limbs) {
-                parallel_copy_u64(out_l.data() + s_lo, slot_ptr, n_w, num_threads_);
-            } else if (s_lo >= m_limbs) {
-                parallel_add_slice_inplace(out_l.data() + s_lo, slot_ptr, n_w, l_carry,
-                                           num_threads_);
+    const auto apply_borrow_out_l = [&]() {
+        if (borrow == 1) {
+            if (k_even) {
+                parallel_sub_inplace(out_l.data() + m_limbs, l_cap - m_limbs, l, nl, num_threads_);
             } else {
-                const size_t lo_n = m_limbs - s_lo;
-                parallel_copy_u64(out_l.data() + s_lo, slot_ptr, lo_n, num_threads_);
-                parallel_add_slice_inplace(out_l.data() + m_limbs, slot_ptr + lo_n, n_w - lo_n,
-                                           l_carry, num_threads_);
+                uint64_t b_carry = 0ULL;
+                parallel_add_slice_inplace(out_l.data() + m_limbs, l, nl, b_carry, num_threads_);
+                for (size_t pos = m_limbs + nl; b_carry != 0ULL && pos < l_cap; ++pos) {
+                    const uint64_t cur = out_l[pos];
+                    out_l[pos] = cur + b_carry;
+                    b_carry = (out_l[pos] < cur) ? 1ULL : 0ULL;
+                }
             }
-        },
-        nullptr, 0ULL, nullptr);
-    for (size_t pos = static_cast<size_t>(w_llo); l_carry != 0ULL && pos < l_cap; ++pos) {
-        const uint64_t cur = out_l[pos];
-        out_l[pos] = cur + l_carry;
-        l_carry = (out_l[pos] < cur) ? 1ULL : 0ULL;
+        }
+    };
+
+    if (gc_fl != nullptr && gc_p0 != nullptr && gc_p1 != nullptr) {
+        // Full ping-pong pipeline: gr[0]/gr[1] alternate Garner outputs while gc_p0/gc_p1
+        // double-buffer polynomial H2D so next product j=0 overlaps previous product D2H+CPU add!
+        h2d_staged(f, nf, gc_fl, stream_dma_);
+        h2d_staged(p_lo_f, np_lo_f, gc_p0, stream_dma_);
+        ck_cuda(cudaEventRecord(ev_dma_to_compute_, stream_dma_), "ev qdir pp init");
+        ck_cuda(cudaStreamWaitEvent(stream_compute_, ev_dma_to_compute_, 0U), "wait qdir pp init");
+
+        // Prod 0 (F * P_lo_F -> gr[0])
+        queue_prime_j(0, f, nf, gc_fl, p_lo_f, np_lo_f, gc_p0, w_flo, gr[0], false);
+        queue_prime_j(1, f, nf, gc_fl, p_lo_f, np_lo_f, gc_p0, w_flo, gr[1], false);
+        queue_prime_j(2, f, nf, gc_fl, p_lo_f, np_lo_f, gc_p0, w_flo, nullptr, false);
+        fib::cuda3p::launch_gpu_garner_64to64(gr[0], gr[1], gb0, w_flo, gr[0], gscr, scr_bytes,
+                                              stream_compute_);
+        ck_cuda(cudaEventRecord(ev_slot_comp_done_[0], stream_compute_), "ev qdir pp p0");
+
+        // Overlap H2D(P_hi_F -> gc_p1) + out_f allocation/touch with Prod 0, then queue Prod 1 j=0!
+        h2d_staged_on_h2d_stream(p_hi_f, np_hi_f, gc_p1, false);
+        fib::common::fast_resize_u64_vec(out_f, f_cap);
+        parallel_touch_pages(out_f.data(), static_cast<size_t>(w_flo), num_threads_);
+        parallel_zero_u64(out_f.data() + w_flo, f_cap - static_cast<size_t>(w_flo), num_threads_);
+        queue_prime_j(0, f, nf, gc_fl, p_hi_f, np_hi_f, gc_p1, w_fhi, gr[1], false);
+
+        // Drain Prod 0 gr[0] -> out_f[0..w_flo) in parallel with Prod 1 j=0!
+        ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_slot_comp_done_[0], 0U), "wait qdir pp p0 d2h");
+        d2h_to_buffer_staged(gr[0], w_flo, out_f.data(), stream_dma_);
+
+        // Prod 1 j=1,2 + Garner -> gr[1] (gr[0] is now completely drained!)
+        queue_prime_j(1, f, nf, gc_fl, p_hi_f, np_hi_f, gc_p1, w_fhi, gr[0], false);
+        queue_prime_j(2, f, nf, gc_fl, p_hi_f, np_hi_f, gc_p1, w_fhi, nullptr, true);
+        fib::cuda3p::launch_gpu_garner_64to64(gr[1], gr[0], gb0, w_fhi, gr[1], gscr, scr_bytes,
+                                              stream_compute_);
+        ck_cuda(cudaEventRecord(ev_slot_comp_done_[1], stream_compute_), "ev qdir pp p1");
+
+        // Overlap H2D(L -> gc_fl) behind Prod 1 j=2 + Garner, then queue Prod 2 j=0!
+        h2d_staged_on_h2d_stream(l, nl, gc_fl, true);
+        queue_prime_j(0, l, nl, gc_fl, p_hi_f, np_hi_f, gc_p1, w_lhi, gr[0], false);
+
+        // Drain Prod 1 gr[1] -> add into out_f[m_limbs..) in parallel with Prod 2 j=0!
+        uint64_t f_carry = 0ULL;
+        d2h_consume_staged(gr[1], w_fhi, ev_slot_comp_done_[1],
+                           [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
+                               parallel_add_slice_inplace(
+                                   out_f.data() + m_limbs + static_cast<size_t>(off), slot_ptr,
+                                   n_w, f_carry, num_threads_);
+                           });
+        for (size_t pos = m_limbs + static_cast<size_t>(w_fhi); f_carry != 0ULL && pos < f_cap;
+             ++pos) {
+            const uint64_t cur = out_f[pos];
+            out_f[pos] = cur + f_carry;
+            f_carry = (out_f[pos] < cur) ? 1ULL : 0ULL;
+        }
+        out_f.resize(fib::common::trim_limbs(out_f.data(), f_cap));
+        launch_sha_if_target();
+
+        // Prod 2 j=1,2 + Garner -> gr[0] (gr[1] is now completely drained!)
+        queue_prime_j(1, l, nl, gc_fl, p_hi_f, np_hi_f, gc_p1, w_lhi, gr[1], false);
+        queue_prime_j(2, l, nl, gc_fl, p_hi_f, np_hi_f, gc_p1, w_lhi, nullptr, false);
+        fib::cuda3p::launch_gpu_garner_64to64(gr[0], gr[1], gb0, w_lhi, gr[0], gscr, scr_bytes,
+                                              stream_compute_);
+        ck_cuda(cudaEventRecord(ev_slot_comp_done_[0], stream_compute_), "ev qdir pp p2");
+
+        // Overlap H2D(P_lo_L -> gc_p0) + out_l allocation/touch with Prod 2, then queue Prod 3 j=0!
+        h2d_staged_on_h2d_stream(p_lo_l, np_lo_l, gc_p0, false);
+        fib::common::fast_resize_u64_vec(out_l, l_cap);
+        parallel_touch_pages(out_l.data() + m_limbs, static_cast<size_t>(w_lhi), num_threads_);
+        parallel_zero_u64(out_l.data() + m_limbs + w_lhi,
+                          l_cap - (m_limbs + static_cast<size_t>(w_lhi)), num_threads_);
+        if (static_cast<size_t>(w_llo) < m_limbs) {
+            parallel_zero_u64(out_l.data() + w_llo, m_limbs - static_cast<size_t>(w_llo),
+                              num_threads_);
+        }
+        queue_prime_j(0, l, nl, gc_fl, p_lo_l, np_lo_l, gc_p0, w_llo, gr[1], false);
+
+        // Drain Prod 2 gr[0] -> out_l[m_limbs..) + borrow adjust in parallel with Prod 3 j=0!
+        ck_cuda(cudaStreamWaitEvent(stream_dma_, ev_slot_comp_done_[0], 0U), "wait qdir pp p2 d2h");
+        d2h_to_buffer_staged(gr[0], w_lhi, out_l.data() + m_limbs, stream_dma_);
+        apply_borrow_out_l();
+
+        // Prod 3 j=1,2 + Garner -> gr[1] + flag D2H (gr[0] is now completely drained!)
+        queue_prime_j(1, l, nl, gc_fl, p_lo_l, np_lo_l, gc_p0, w_llo, gr[0], false);
+        queue_prime_j(2, l, nl, gc_fl, p_lo_l, np_lo_l, gc_p0, w_llo, nullptr, false);
+        fib::cuda3p::launch_gpu_garner_64to64(gr[1], gr[0], gb0, w_llo, gr[1], gscr, scr_bytes,
+                                              stream_compute_);
+        ck_cuda(cudaMemcpyAsync(h_flag_, d_flag_, sizeof(uint32_t), cudaMemcpyDeviceToHost,
+                                stream_compute_),
+                "d2h flag qdir pp");
+        ck_cuda(cudaEventRecord(ev_compute_to_dma_, stream_compute_), "ev qdir pp p3");
+
+        parallel_touch_pages(out_l.data(), std::min<size_t>(static_cast<size_t>(w_llo), m_limbs),
+                             num_threads_);
+        uint64_t l_carry = 0ULL;
+        d2h_consume_staged(
+            gr[1], w_llo, ev_compute_to_dma_,
+            [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
+                const size_t s_lo = static_cast<size_t>(off);
+                const size_t s_hi = s_lo + n_w;
+                if (s_hi <= m_limbs) {
+                    parallel_copy_u64(out_l.data() + s_lo, slot_ptr, n_w, num_threads_);
+                } else if (s_lo >= m_limbs) {
+                    parallel_add_slice_inplace(out_l.data() + s_lo, slot_ptr, n_w, l_carry,
+                                               num_threads_);
+                } else {
+                    const size_t lo_n = m_limbs - s_lo;
+                    parallel_copy_u64(out_l.data() + s_lo, slot_ptr, lo_n, num_threads_);
+                    parallel_add_slice_inplace(out_l.data() + m_limbs, slot_ptr + lo_n,
+                                               n_w - lo_n, l_carry, num_threads_);
+                }
+            });
+        for (size_t pos = static_cast<size_t>(w_llo); l_carry != 0ULL && pos < l_cap; ++pos) {
+            const uint64_t cur = out_l[pos];
+            out_l[pos] = cur + l_carry;
+            l_carry = (out_l[pos] < cur) ? 1ULL : 0ULL;
+        }
+        out_l.resize(fib::common::trim_limbs(out_l.data(), l_cap));
+    } else {
+        // Low-VRAM resilient path (gc_p1 == nullptr, or gc_p0/gc_fl == nullptr):
+        // Keeps 100% GPU Garner (3x less D2H, 0 r2 RAM, 0 temp vectors) down to 11.0 GiB VRAM!
+        auto queue_gpu_mul_resilient = [&](const uint64_t* h_a, uint64_t la, bool a_cached,
+                                           uint64_t* d_ca, const uint64_t* h_b, uint64_t lb,
+                                           bool b_cached, uint64_t* d_cb, uint64_t w_out,
+                                           bool last_prod, bool record_cache_free) {
+            const bool upload_a = (d_ca != nullptr && !a_cached);
+            const bool upload_b = (d_cb != nullptr && !b_cached);
+            if (upload_a) {
+                h2d_staged(h_a, la, d_ca, stream_dma_);
+            }
+            if (upload_b) {
+                h2d_staged(h_b, lb, d_cb, stream_dma_);
+            }
+            if (upload_a || upload_b) {
+                ck_cuda(cudaEventRecord(ev_dma_to_compute_, stream_dma_), "ev qdir h2d");
+                ck_cuda(cudaStreamWaitEvent(stream_compute_, ev_dma_to_compute_, 0U),
+                        "wait qdir h2d");
+            }
+            queue_prime_j(0, h_a, la, d_ca, h_b, lb, d_cb, w_out, gr[0], false);
+            queue_prime_j(1, h_a, la, d_ca, h_b, lb, d_cb, w_out, gr[1], false);
+            queue_prime_j(2, h_a, la, d_ca, h_b, lb, d_cb, w_out, nullptr, record_cache_free);
+            fib::cuda3p::launch_gpu_garner_64to64(gr[0], gr[1], gb0, w_out, gr[0], gscr, scr_bytes,
+                                                  stream_compute_);
+            if (last_prod) {
+                ck_cuda(cudaMemcpyAsync(h_flag_, d_flag_, sizeof(uint32_t), cudaMemcpyDeviceToHost,
+                                        stream_compute_),
+                        "d2h flag qdir");
+            }
+            ck_cuda(cudaEventRecord(ev_compute_to_dma_, stream_compute_), "ev qdir done");
+        };
+
+        // Prod 0: a_lo = F * P_lo_F
+        queue_gpu_mul_resilient(f, nf, false, gc_fl, p_lo_f, np_lo_f, false, gc_p0, w_flo, false,
+                                gc_p0 != nullptr);
+        fib::common::fast_resize_u64_vec(out_f, f_cap);
+        parallel_touch_pages(out_f.data(), static_cast<size_t>(w_flo), num_threads_);
+        parallel_zero_u64(out_f.data() + w_flo, f_cap - static_cast<size_t>(w_flo), num_threads_);
+        d2h_with_h2d_overlap(gr[0], w_flo, out_f.data(), (gc_p0 != nullptr) ? p_hi_f : nullptr,
+                             (gc_p0 != nullptr) ? np_hi_f : 0ULL, gc_p0);
+
+        // Prod 1: a_hi = F * P_hi_F
+        queue_gpu_mul_resilient(f, nf, gc_fl != nullptr, gc_fl, p_hi_f, np_hi_f, gc_p0 != nullptr,
+                                gc_p0, w_fhi, false, gc_fl != nullptr);
+        uint64_t f_carry = 0ULL;
+        d2h_consume_with_h2d_overlap(
+            gr[0], w_fhi,
+            [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
+                parallel_add_slice_inplace(out_f.data() + m_limbs + static_cast<size_t>(off),
+                                           slot_ptr, n_w, f_carry, num_threads_);
+            },
+            (gc_fl != nullptr) ? l : nullptr, (gc_fl != nullptr) ? nl : 0ULL, gc_fl);
+        for (size_t pos = m_limbs + static_cast<size_t>(w_fhi); f_carry != 0ULL && pos < f_cap;
+             ++pos) {
+            const uint64_t cur = out_f[pos];
+            out_f[pos] = cur + f_carry;
+            f_carry = (out_f[pos] < cur) ? 1ULL : 0ULL;
+        }
+        out_f.resize(fib::common::trim_limbs(out_f.data(), f_cap));
+        launch_sha_if_target();
+
+        // Prod 2: b_hi = L * P_hi_F
+        queue_gpu_mul_resilient(l, nl, gc_fl != nullptr, gc_fl, p_hi_f, np_hi_f, gc_p0 != nullptr,
+                                gc_p0, w_lhi, false, gc_p0 != nullptr);
+        fib::common::fast_resize_u64_vec(out_l, l_cap);
+        parallel_touch_pages(out_l.data() + m_limbs, static_cast<size_t>(w_lhi), num_threads_);
+        parallel_zero_u64(out_l.data() + m_limbs + w_lhi,
+                          l_cap - (m_limbs + static_cast<size_t>(w_lhi)), num_threads_);
+        if (static_cast<size_t>(w_llo) < m_limbs) {
+            parallel_zero_u64(out_l.data() + w_llo, m_limbs - static_cast<size_t>(w_llo),
+                              num_threads_);
+        }
+        d2h_with_h2d_overlap(gr[0], w_lhi, out_l.data() + m_limbs,
+                             (gc_p0 != nullptr) ? p_lo_l : nullptr,
+                             (gc_p0 != nullptr) ? np_lo_l : 0ULL, gc_p0);
+        apply_borrow_out_l();
+
+        // Prod 3: b_lo = L * P_lo_L
+        queue_gpu_mul_resilient(l, nl, gc_fl != nullptr, gc_fl, p_lo_l, np_lo_l, gc_p0 != nullptr,
+                                gc_p0, w_llo, true, false);
+        parallel_touch_pages(out_l.data(), std::min<size_t>(static_cast<size_t>(w_llo), m_limbs),
+                             num_threads_);
+        uint64_t l_carry = 0ULL;
+        d2h_consume_with_h2d_overlap(
+            gr[0], w_llo,
+            [&](const uint64_t* slot_ptr, uint64_t off, size_t n_w) {
+                const size_t s_lo = static_cast<size_t>(off);
+                const size_t s_hi = s_lo + n_w;
+                if (s_hi <= m_limbs) {
+                    parallel_copy_u64(out_l.data() + s_lo, slot_ptr, n_w, num_threads_);
+                } else if (s_lo >= m_limbs) {
+                    parallel_add_slice_inplace(out_l.data() + s_lo, slot_ptr, n_w, l_carry,
+                                               num_threads_);
+                } else {
+                    const size_t lo_n = m_limbs - s_lo;
+                    parallel_copy_u64(out_l.data() + s_lo, slot_ptr, lo_n, num_threads_);
+                    parallel_add_slice_inplace(out_l.data() + m_limbs, slot_ptr + lo_n,
+                                               n_w - lo_n, l_carry, num_threads_);
+                }
+            },
+            nullptr, 0ULL, nullptr);
+        for (size_t pos = static_cast<size_t>(w_llo); l_carry != 0ULL && pos < l_cap; ++pos) {
+            const uint64_t cur = out_l[pos];
+            out_l[pos] = cur + l_carry;
+            l_carry = (out_l[pos] < cur) ? 1ULL : 0ULL;
+        }
+        out_l.resize(fib::common::trim_limbs(out_l.data(), l_cap));
     }
-    out_l.resize(fib::common::trim_limbs(out_l.data(), l_cap));
 
     ck_cuda(cudaEventSynchronize(ev_compute_to_dma_), "sync flag qdir");
     if (sha_thr.joinable()) {
@@ -3782,6 +3983,227 @@ bool Pipeline3Stage::quintuple_assemble_direct_cuda(
         last_tail_zero_ok_ = false;
         throw PipelineAbortError(
             3, "verification failed: k_check_tail_zero dirty (quintuple direct)");
+    }
+    return true;
+}
+
+bool Pipeline3Stage::reduce_pair_mod8_gpu(const uint64_t* a, size_t na, const uint64_t* b,
+                                          size_t nb, const std::array<uint64_t, 8>& primes,
+                                          std::array<uint64_t, 8>& out_a,
+                                          std::array<uint64_t, 8>& out_b) {
+    out_a.fill(0ULL);
+    out_b.fill(0ULL);
+    if (!initialized_ || tier_ == fib::cuda3p::VRAMTier::Ciii || d_buf_a_ == nullptr ||
+        pinned_h2d_ == nullptr || ring_host_ == nullptr || ring_slots_ < 3ULL) {
+        return false;
+    }
+    const size_t max_n = std::max(na, nb);
+    if (max_n == 0ULL) {
+        return true;
+    }
+    for (size_t p = 0ULL; p < 8ULL; ++p) {
+        if (primes[p] < 3ULL || (primes[p] & 1ULL) == 0ULL) {
+            return false;
+        }
+    }
+
+    constexpr uint64_t kChunkElems = fib::cuda3p::kChallenge8ChunkElems;
+    constexpr uint64_t kMetaWords = fib::cuda3p::kChallenge8MetaWords;
+    uint64_t slice_words = std::min<uint64_t>({static_cast<uint64_t>(h2d_slot_words_),
+                                               static_cast<uint64_t>(slot_words_), 8388608ULL});
+    slice_words = (slice_words / kChunkElems) * kChunkElems;
+    auto calc_dev_words = [&](uint64_t sw) noexcept -> uint64_t {
+        const uint64_t chunks = sw / kChunkElems;
+        const uint64_t p_slot = ((16ULL * chunks) + 31ULL) & ~31ULL;
+        return kMetaWords + 2ULL * p_slot + 4ULL * sw;
+    };
+    while (slice_words >= kChunkElems && calc_dev_words(slice_words) > max_buf_words_) {
+        slice_words /= 2ULL;
+        slice_words = (slice_words / kChunkElems) * kChunkElems;
+    }
+    if (slice_words < kChunkElems) {
+        return false;
+    }
+
+    const uint64_t max_chunks_per_slice = slice_words / kChunkElems;
+    const uint64_t part_slot_words = ((16ULL * max_chunks_per_slice) + 31ULL) & ~31ULL;
+    if (kMetaWords + 2ULL * part_slot_words > static_cast<uint64_t>(slot_words_)) {
+        return false;
+    }
+
+    cancel_prefetch();
+
+    // Carve device & pinned host staging exclusively from existing d_buf_a_ / ring_host_ / pinned_h2d_.
+    uint64_t* d_meta = d_buf_a_;
+    uint64_t* d_partials[2] = {d_meta + kMetaWords, d_meta + kMetaWords + part_slot_words};
+    uint64_t* d_slot_a[2] = {d_partials[1] + part_slot_words,
+                             d_partials[1] + part_slot_words + slice_words};
+    uint64_t* d_slot_b[2] = {d_slot_a[1] + slice_words, d_slot_a[1] + 2ULL * slice_words};
+
+    uint64_t* h_meta_pin = ring_host_ + 2ULL * slot_words_;
+    uint64_t* h_partials_pin[2] = {h_meta_pin + kMetaWords,
+                                   h_meta_pin + kMetaWords + part_slot_words};
+
+    std::array<uint64_t, 8> chunk_mul{};
+    fib::cuda3p::build_challenge8_mont_meta(primes, h_meta_pin, chunk_mul);
+
+    auto powmod_u64 = [](uint64_t base, uint64_t exp, uint64_t mod) noexcept -> uint64_t {
+        uint64_t res = 1ULL % mod;
+        base %= mod;
+        while (exp > 0ULL) {
+            if ((exp & 1ULL) != 0ULL) {
+                res = static_cast<uint64_t>((static_cast<unsigned __int128>(res) * base) % mod);
+            }
+            base = static_cast<uint64_t>((static_cast<unsigned __int128>(base) * base) % mod);
+            exp >>= 1U;
+        }
+        return res;
+    };
+    std::array<uint64_t, 8> slice_mul{};
+    for (size_t p = 0ULL; p < 8ULL; ++p) {
+        slice_mul[p] = powmod_u64(chunk_mul[p], max_chunks_per_slice, primes[p]);
+    }
+
+    ck_cuda(cudaMemcpyAsync(d_meta, h_meta_pin, static_cast<size_t>(kMetaWords * sizeof(uint64_t)),
+                            cudaMemcpyHostToDevice, stream_compute_),
+            "H2D challenge8 meta");
+
+    const size_t slices_a = (na + static_cast<size_t>(slice_words) - 1ULL) /
+                            static_cast<size_t>(slice_words);
+    const size_t slices_b = (nb + static_cast<size_t>(slice_words) - 1ULL) /
+                            static_cast<size_t>(slice_words);
+    const size_t total_slices = std::max(slices_a, slices_b);
+
+    std::vector<std::array<uint64_t, 8>> rem_a(slices_a);
+    std::vector<std::array<uint64_t, 8>> rem_b(slices_b);
+    std::array<uint64_t, 2> slot_chunks{0ULL, 0ULL};
+    std::array<size_t, 2> slot_slice_idx{0ULL, 0ULL};
+
+    auto finish_slot = [&](int slot) {
+        ck_cuda(cudaEventSynchronize(ev_slot_comp_done_[slot]), "sync challenge8 slice");
+        const size_t s_idx = slot_slice_idx[slot];
+        const uint64_t nc = slot_chunks[slot];
+        const uint64_t* hp = h_partials_pin[slot];
+        for (size_t p = 0ULL; p < 8ULL; ++p) {
+            const uint64_t m = primes[p];
+            const uint64_t cm = chunk_mul[p];
+            if (s_idx < slices_a) {
+                const uint64_t* pa = hp + p * static_cast<size_t>(nc);
+                uint64_t acc = 0ULL;
+                for (uint64_t c = nc; c > 0ULL; --c) {
+                    acc = static_cast<uint64_t>(
+                        (static_cast<unsigned __int128>(acc) * cm + pa[static_cast<size_t>(c - 1ULL)]) %
+                        m);
+                }
+                rem_a[s_idx][p] = acc;
+            }
+            if (s_idx < slices_b) {
+                const uint64_t* pb = hp + (8ULL + p) * static_cast<size_t>(nc);
+                uint64_t acc = 0ULL;
+                for (uint64_t c = nc; c > 0ULL; --c) {
+                    acc = static_cast<uint64_t>(
+                        (static_cast<unsigned __int128>(acc) * cm + pb[static_cast<size_t>(c - 1ULL)]) %
+                        m);
+                }
+                rem_b[s_idx][p] = acc;
+            }
+        }
+    };
+
+    for (size_t s = 0ULL; s < total_slices; ++s) {
+        const int slot = static_cast<int>(s & 1ULL);
+        if (s >= 2ULL) {
+            finish_slot(slot);
+        }
+        const size_t off = s * static_cast<size_t>(slice_words);
+        const uint64_t la = (off < na) ? static_cast<uint64_t>(
+                                             std::min<size_t>(static_cast<size_t>(slice_words), na - off))
+                                       : 0ULL;
+        const uint64_t lb = (off < nb) ? static_cast<uint64_t>(
+                                             std::min<size_t>(static_cast<size_t>(slice_words), nb - off))
+                                       : 0ULL;
+        const uint64_t nc = (std::max(la, lb) + kChunkElems - 1ULL) / kChunkElems;
+
+        // Copy slices into pinned buffers with up to 3 dedicated helper threads (never touching
+        // StealPool so parallel CPU challenge verification runs with zero queue contention).
+        auto copy_pinned_4t = [](uint64_t* dst, const uint64_t* src, uint64_t words) {
+            constexpr uint64_t kParMinWords = 524288ULL; // 4 MiB
+            if (words < kParMinWords) {
+                std::memcpy(dst, src, static_cast<size_t>(words) * sizeof(uint64_t));
+                return;
+            }
+            constexpr size_t kParts = 4ULL;
+            std::array<std::thread, kParts - 1ULL> workers;
+            const uint64_t chunk = (words + kParts - 1ULL) / kParts;
+            for (size_t t = 1ULL; t < kParts; ++t) {
+                const uint64_t lo = t * chunk;
+                if (lo >= words) {
+                    continue;
+                }
+                const uint64_t hi = std::min<uint64_t>(words, lo + chunk);
+                workers[t - 1ULL] = std::thread([dst, src, lo, hi]() {
+                    std::memcpy(dst + lo, src + lo, static_cast<size_t>(hi - lo) * sizeof(uint64_t));
+                });
+            }
+            const uint64_t hi0 = std::min<uint64_t>(words, chunk);
+            std::memcpy(dst, src, static_cast<size_t>(hi0) * sizeof(uint64_t));
+            for (auto& w : workers) {
+                if (w.joinable()) {
+                    w.join();
+                }
+            }
+        };
+        if (la > 0ULL) {
+            uint64_t* pin_a = pinned_h2d_ + static_cast<size_t>(slot) * h2d_slot_words_;
+            copy_pinned_4t(pin_a, a + off, la);
+            ck_cuda(cudaMemcpyAsync(d_slot_a[slot], pin_a,
+                                    static_cast<size_t>(la) * sizeof(uint64_t),
+                                    cudaMemcpyHostToDevice, stream_h2d_),
+                    "H2D challenge8 a");
+        }
+        if (lb > 0ULL) {
+            uint64_t* pin_b = ring_host_ + static_cast<size_t>(slot) * slot_words_;
+            copy_pinned_4t(pin_b, b + off, lb);
+            ck_cuda(cudaMemcpyAsync(d_slot_b[slot], pin_b,
+                                    static_cast<size_t>(lb) * sizeof(uint64_t),
+                                    cudaMemcpyHostToDevice, stream_h2d_),
+                    "H2D challenge8 b");
+        }
+        ck_cuda(cudaEventRecord(h2d_events_[slot], stream_h2d_), "ev challenge8 h2d");
+        ck_cuda(cudaStreamWaitEvent(stream_compute_, h2d_events_[slot], 0U),
+                "wait challenge8 h2d");
+        fib::cuda3p::launch_reduce_challenge8_mont_pair_raw(d_slot_a[slot], la, d_slot_b[slot], lb,
+                                                            d_meta, nc, d_partials[slot],
+                                                            stream_compute_);
+        ck_cuda(cudaMemcpyAsync(h_partials_pin[slot], d_partials[slot],
+                                static_cast<size_t>(16ULL * nc * sizeof(uint64_t)),
+                                cudaMemcpyDeviceToHost, stream_compute_),
+                "D2H challenge8 partials");
+        ck_cuda(cudaEventRecord(ev_slot_comp_done_[slot], stream_compute_), "ev challenge8 comp");
+        slot_chunks[slot] = nc;
+        slot_slice_idx[slot] = s;
+    }
+
+    const size_t tail_begin = (total_slices > 2ULL) ? (total_slices - 2ULL) : 0ULL;
+    for (size_t s = tail_begin; s < total_slices; ++s) {
+        finish_slot(static_cast<int>(s & 1ULL));
+    }
+
+    for (size_t p = 0ULL; p < 8ULL; ++p) {
+        const uint64_t m = primes[p];
+        const uint64_t sm = slice_mul[p];
+        uint64_t acc_a = 0ULL;
+        for (size_t s = slices_a; s > 0ULL; --s) {
+            acc_a = static_cast<uint64_t>(
+                (static_cast<unsigned __int128>(acc_a) * sm + rem_a[s - 1ULL][p]) % m);
+        }
+        uint64_t acc_b = 0ULL;
+        for (size_t s = slices_b; s > 0ULL; --s) {
+            acc_b = static_cast<uint64_t>(
+                (static_cast<unsigned __int128>(acc_b) * sm + rem_b[s - 1ULL][p]) % m);
+        }
+        out_a[p] = acc_a;
+        out_b[p] = acc_b;
     }
     return true;
 }
@@ -3940,6 +4362,16 @@ public:
             f, nf, l, nl, p_lo_f, np_lo_f, p_hi_f, np_hi_f, p_lo_l, np_lo_l, m_limbs, borrow,
             k_even, out_f, out_l, target_n, expected_bitlen, out_sha256, stats);
     }
+
+    [[nodiscard]] bool supports_gpu_verify() const noexcept override { return true; }
+
+    bool reduce_pair_mod8_gpu(const uint64_t* a, size_t na, const uint64_t* b, size_t nb,
+                              const std::array<uint64_t, 8>& primes, std::array<uint64_t, 8>& out_a,
+                              std::array<uint64_t, 8>& out_b) override {
+        return pipe_.reduce_pair_mod8_gpu(a, na, b, nb, primes, out_a, out_b);
+    }
+
+    void release_scratch() noexcept override { pipe_.release_r2_workspace(); }
 
 private:
     Pipeline3Stage& pipe_;
