@@ -192,7 +192,7 @@ type AppConfig struct {
 
 // IsListMode reports whether a list or range target is configured.
 func (c AppConfig) IsListMode() bool {
-	return strings.TrimSpace(c.List) != "" || strings.TrimSpace(c.Range) != ""
+	return c.List != "" || c.Range != ""
 }
 
 // ParsedListSpec parses the configured List / Range specification.
@@ -349,6 +349,48 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 	return errors.Join(problems...)
 }
 
+// parseStrictDecimalUint64 parses a canonical unsigned base-10 integer
+// ("0" or [1-9][0-9]* within uint64 range). It rejects signs (+/-),
+// whitespace, non-decimal prefixes (0x, 0b, 0o), octal-looking leading zeros
+// (010, 00), underscores, and scientific notation.
+func parseStrictDecimalUint64(s string) (uint64, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty unsigned decimal integer")
+	}
+	if len(s) > 1 && s[0] == '0' {
+		return 0, fmt.Errorf("leading zeros are not allowed in base-10 integer %q", s)
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("invalid base-10 unsigned integer %q", s)
+		}
+	}
+	return strconv.ParseUint(s, 10, 64)
+}
+
+// strictUint64Value implements flag.Value for -n so base auto-detection in
+// flag.FlagSet.Uint64Var (strconv.ParseUint base 0: octal 010, hex 0x10,
+// underscores) cannot silently misinterpret decimal indices.
+type strictUint64Value uint64
+
+func newStrictUint64Value(val uint64, p *uint64) *strictUint64Value {
+	*p = val
+	return (*strictUint64Value)(p)
+}
+
+func (v *strictUint64Value) Set(s string) error {
+	parsed, err := parseStrictDecimalUint64(s)
+	if err != nil {
+		return err
+	}
+	*v = strictUint64Value(parsed)
+	return nil
+}
+
+func (v *strictUint64Value) String() string {
+	return strconv.FormatUint(uint64(*v), 10)
+}
+
 // registerFlags binds all CLI flags to the given AppConfig on the provided
 // FlagSet. It is the single source of truth for flag names and defaults, and
 // is shared between ParseConfig and integrity tests that verify env-override
@@ -356,7 +398,7 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string) {
 	algoHelp := fmt.Sprintf("Algorithm to use: 'all' (default) or one of [%s].", strings.Join(availableAlgos, ", "))
 
-	fs.Uint64Var(&config.N, "n", DefaultN, "Index n of the Fibonacci number to calculate.")
+	fs.Var(newStrictUint64Value(DefaultN, &config.N), "n", "Index `uint` of the Fibonacci number to calculate.")
 	fs.BoolVar(&config.Verbose, "v", false, "Display the full value of the result (can be very long).")
 	fs.BoolVar(&config.Verbose, "verbose", false, "Alias for -v.")
 	fs.BoolVar(&config.Details, "d", false, "Display performance details and result metadata.")

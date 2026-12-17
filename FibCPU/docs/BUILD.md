@@ -105,22 +105,22 @@ make pgo-rebuild
 
 ## Vector Arithmetic
 
-The `internal/bigfft` package uses `go:linkname` to access `math/big` internal vector arithmetic functions (`addVV`, `subVV`, `addMulVVW`, etc.) for performance. These are declared in `arith_decl.go` and wrapped by a single portable file (the former `arith_amd64.go`/`arith_generic.go` build-tag split was merged by audit FFT-06):
+The `internal/bigfft` package implements its six vector arithmetic helpers (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`) with **zero `unsafe` imports and zero `go:linkname` coupling** to `math/big`:
 
 | File | Responsibility |
 |------|---------------|
-| `internal/bigfft/arith_decl.go` | `go:linkname` + `//go:noescape` declarations to `math/big` internals (all platforms, `//go:build !purego`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` |
-| `internal/bigfft/arith_purego.go` | the same six functions in pure Go with `math/bits`, `//go:build purego` — the fallback if a Go release renames or removes one of those internals ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
-| `internal/bigfft/arith.go` | Exported wrappers `AddVV` / `SubVV` / `AddMulVVW`, portable — no build tags |
+| `internal/bigfft/arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 assembly (`//go:build amd64 && !purego`, `//go:noescape`, `0 unsafe`, `0 go:linkname`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` |
+| `internal/bigfft/arith_purego.go` | Pure-Go `math/bits` implementation (`//go:build !amd64 \|\| purego`) used on non-amd64 targets and under `-tags purego` ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
+| `internal/bigfft/arith.go` | `Word` alias and exported test-oracle wrappers `AddVV` / `SubVV` / `AddMulVVW`, portable — no build tags |
 | `internal/bigfft/ntt_words_64.go` / `ntt_words_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters for the 3-prime 64-bit NTT engine (`ADR-0017 D2`) — see [PORTABILITY.md § 2.5](PORTABILITY.md#25-internalbigfftntt_words_64go--ntt_words_32go) |
 | `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 binary limb encoder/decoder (`256 KiB` 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
 
 The exported wrappers are **not** the hot path: they exist as test oracles for
 `arith_test.go`, and each carries a `len(z) == 0` guard. Production code in
-`bigfft` calls the linkname'd `addVV` / `subVV` / `addMulVVW` directly (see the
+`bigfft` calls `addVV` / `subVV` / `addMulVVW` directly (see the
 doc comment on each wrapper in `arith.go`).
 
-Go's `math/big` package already includes platform-optimized assembly for these operations, so the `go:linkname` approach provides the best available performance on all architectures without maintaining separate assembly code. Runtime CPU feature detection (`golang.org/x/sys/cpu`) lives separately in `internal/config/hardware.go`, used for adaptive threshold heuristics — not by the `bigfft` vector arithmetic above. The module's other use of `golang.org/x/sys` is `x/sys/windows` in `internal/clock/clock_windows.go`, the high-resolution timer ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
+On `amd64`, `arith_amd64.s` uses only baseline x86-64 integer instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`, `MULQ`) — no AVX/AVX-512 requirement and zero `unsafe`. Runtime CPU feature detection (`golang.org/x/sys/cpu`) lives separately in `internal/config/hardware.go`, used for adaptive threshold heuristics — not by the `bigfft` vector arithmetic above. The module's other use of `golang.org/x/sys` is `x/sys/windows` in `internal/clock/clock_windows.go`, the high-resolution timer ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
 
 ## Cross-Compilation
 
@@ -152,13 +152,13 @@ GOOS=darwin GOARCH=arm64 go build -o fibcalc-darwin-arm64 ./cmd/fibcalc
 
 | Target | GOOS | GOARCH | Notes |
 |--------|------|--------|-------|
-| `build-linux` | linux | amd64 | `math/big` assembly (amd64) |
-| `build-linux-arm64` | linux | arm64 | `math/big` assembly (arm64) |
-| `build-windows` | windows | amd64 | `math/big` assembly (amd64) |
-| `build-windows-arm64` | windows | arm64 | `math/big` assembly (arm64) |
-| `build-darwin` | darwin | amd64 + arm64 | `math/big` assembly per arch |
+| `build-linux` | linux | amd64 | baseline x86-64 `arith_amd64.s` (`0 unsafe`) |
+| `build-linux-arm64` | linux | arm64 | pure-Go `arith_purego.go` (`math/bits`) |
+| `build-windows` | windows | amd64 | baseline x86-64 `arith_amd64.s` (`0 unsafe`) |
+| `build-windows-arm64` | windows | arm64 | pure-Go `arith_purego.go` (`math/bits`) |
+| `build-darwin` | darwin | amd64 + arm64 | `arith_amd64.s` (amd64) / `arith_purego.go` (arm64) |
 
-The wrappers in `arith.go` are portable (no build tags): by default every architecture delegates to `math/big`'s own platform-optimized assembly via `go:linkname`; `-tags purego` swaps in `arith_purego.go`. Run `make build-all` locally to exercise `linux/arm64`, `darwin/arm64`, and `darwin/amd64` so a latent platform-specific import surfaces immediately. Full matrix and portability contract: [`docs/PORTABILITY.md`](PORTABILITY.md).
+The wrappers in `arith.go` are portable (no build tags): `amd64` default builds select `arith_amd64.s` (`0 unsafe`, `0 go:linkname`), while non-amd64 targets and `-tags purego` select `arith_purego.go`. Run `make build-all` locally to exercise `linux/arm64`, `darwin/arm64`, and `darwin/amd64` so a latent platform-specific import surfaces immediately. Full matrix and portability contract: [`docs/PORTABILITY.md`](PORTABILITY.md).
 
 Verified 2026-09-04 from a Windows host, running the same six `go build`
 invocations `build-all` issues (`GOOS=<os> GOARCH=<arch> go build -trimpath ./cmd/fibcalc`):

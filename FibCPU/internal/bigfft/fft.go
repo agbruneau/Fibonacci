@@ -24,12 +24,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"runtime/debug"
 	"sync/atomic"
-	"unsafe"
 )
 
-const _W = int(unsafe.Sizeof(big.Word(0)) * 8)
+const _W = bits.UintSize
 
 // nat is an alias for a slice of big.Word, used as the internal
 // representation of large integers in FFT-based arithmetic.

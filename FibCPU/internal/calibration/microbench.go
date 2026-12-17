@@ -218,7 +218,7 @@ func (mb *MicroBenchmark) runTests(ctx context.Context) []testResult {
 		if ctx.Err() != nil {
 			break
 		}
-		dur, fastest, slowest, err := mb.runSingleTest(ctx, c.wordSize, c.useFFT, false)
+		dur, fastest, slowest, err := mb.runSingleTest(ctx, c.wordSize, c.useFFT)
 		results = append(results, testResult{
 			wordSize: c.wordSize,
 			useFFT:   c.useFFT,
@@ -238,15 +238,7 @@ func (mb *MicroBenchmark) runTests(ctx context.Context) []testResult {
 // M-01): a mean is not evidence on its own, and confidence for finding a
 // crossover means nothing without looking at how noisy the timings behind it
 // were.
-//
-// The `parallel` flag is retained (even though the current implementation
-// does not branch on it) because callers pass it to record the intent of the
-// benchmark, and future work — e.g. actually running the multiplication
-// through the parallel fibonacci harness — is expected to consume it. See
-// P1-07.
-func (mb *MicroBenchmark) runSingleTest(ctx context.Context, wordSize int, useFFT, parallel bool) (mean, fastest, slowest time.Duration, err error) {
-	_ = parallel // documented above; silence unparam without dropping the knob
-
+func (mb *MicroBenchmark) runSingleTest(ctx context.Context, wordSize int, useFFT bool) (mean, fastest, slowest time.Duration, err error) {
 	// Honor cancellation before the (potentially expensive) warm-up multiply,
 	// not only inside the timed loop — a large wordSize warm-up can run long.
 	if err := ctx.Err(); err != nil {

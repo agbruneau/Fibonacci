@@ -1,6 +1,6 @@
 # ADR-0014: Suivi 2026-10 — horloge, `go:linkname`, défauts, porte d'architecture, ménage
 
-- **Status**: Accepted
+- **Status**: Accepted *(D1 et D2 amendées le 2026-12-17 pour l'invariant `0 unsafe` en production : `GetSystemTimePreciseAsFileTime` typé dans `clock_windows.go`, et noyaux natifs `arith_amd64.s` + `arith_purego.go` sans `go:linkname` ni `unsafe`)*
 - **Date**: 2026-10-10
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: constats laissés ouverts par l'évaluation du 2026-09-15
@@ -83,7 +83,7 @@ repris en cours de route (l'horloge, la porte d'architecture) :
 
 - Implementation file(s) : `internal/clock/`, `internal/orchestration/orchestrator.go`,
   `internal/orchestration/lastdigits.go`, `internal/calibration/{microbench,calibration,runner}.go`,
-  `internal/bigfft/arith_decl.go`, `internal/arch_test.go`
+  `internal/bigfft/{arith_amd64.go,arith_amd64.s,arith_purego.go}` *(remplace `arith_decl.go` supprimé le 2026-12-17)*, `internal/arch_test.go`
 - Test(s) : `internal/clock/clock_test.go`, `internal/arch_test.go`,
   `internal/cli/presenter_test.go` (alignement des colonnes µs)
 - Related ADR(s) : [ADR-0013](0013-evaluation-2026-09-decisions.md)

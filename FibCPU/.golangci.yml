@@ -115,11 +115,6 @@ linters:
     gosec:
       excludes:
         - G104 # Duplicate of errcheck (ineffectual assignment)
-        - G115 # Integer overflow casts validated — all observed n/bitLen values
-               # are bounded by context (Fibonacci index limits, math/bits output
-               # ranges, or explicit pre-cast checks).
-               # Individual casts are reviewed in source and annotated with
-               # //nosec G115 where the local bounds argument is non-obvious.
 
     prealloc:
       # Report preallocation suggestions only on simple loops that have no other false positives
@@ -160,11 +155,6 @@ linters:
           - unparam
           - noctx
 
-      # Exclude specific linter issues that are considered false positives or not relevant
-      - linters:
-          - staticcheck
-        text: "SA1019" # Deprecation warnings (keep until ready to upgrade)
-
       # gocyclo: production functions assumed over the 15 ceiling rather than
       # refactored. Measured with these three rules removed (min-complexity 15):
       # - fourierRecursiveUnified (17): FFT recursion dispatch; splitting would
@@ -195,20 +185,6 @@ linters:
       - linters:
           - revive
         text: "and that is repetitive; consider calling this"
-
-      # SA6002: sync.Pool.Put of a slice VALUE boxes the 3-word header (one alloc).
-      # In pool.go / pool_warming.go this value-Put is RETAINED deliberately.
-      # Measured (ADR-0007, micro-benchmark): the signature-preserving Put(&s) is
-      # allocation-NEUTRAL (&s escapes -> 24 B / 1 alloc, identical to value-Put);
-      # only Get/Put of a reused *[]T box is zero-alloc, which requires threading
-      # *[]T through the FFT acquire/release API and every caller (the FFTContext
-      # migration deferred under ADR-0004 B1). Excluded until that refactor lands.
-      # (The fftState type this comment used to name was deleted with the FFT-05
-      # machinery — see ADR-0009 R2; it no longer exists anywhere in the tree.)
-      - path: internal/bigfft/(pool|pool_warming)\.go
-        linters:
-          - staticcheck
-        text: "SA6002"
 
     paths:
       - third_party$

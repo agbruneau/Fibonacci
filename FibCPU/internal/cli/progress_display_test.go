@@ -59,11 +59,13 @@ func TestDisplayProgress_LoopCoverage(t *testing.T) {
 	}
 }
 
-// TestDisplayResult_VerySmallDuration covers "< 1µs" case in DisplayResult details
-func TestDisplayResult_VerySmallDuration(t *testing.T) {
+// TestWriteDisplayResult_VerySmallDuration covers "< 1µs" case in WriteDisplayResult details
+func TestWriteDisplayResult_VerySmallDuration(t *testing.T) {
 	var buf bytes.Buffer
 	// Test the case where duration is exactly 0, which triggers the "< 1µs" display logic
-	DisplayResult(big.NewInt(1), 1, 0, false, true, false, &buf)
+	if err := WriteDisplayResult(big.NewInt(1), 1, 0, false, true, false, 7, &buf); err != nil {
+		t.Fatalf("WriteDisplayResult: %v", err)
+	}
 	if !bytes.Contains(buf.Bytes(), []byte("< 1µs")) {
 		t.Errorf("Expected output to contain '< 1µs', got %s", buf.String())
 	}

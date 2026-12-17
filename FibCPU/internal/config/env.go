@@ -58,7 +58,7 @@ func override[T any](envKey string, flags []string, field func(*AppConfig) *T, p
 }
 
 func parseString(v string) (string, error) { return v, nil }
-func parseUint64(v string) (uint64, error) { return strconv.ParseUint(v, 10, 64) }
+func parseUint64(v string) (uint64, error) { return parseStrictDecimalUint64(v) }
 func flagsOf(names ...string) []string     { return names }
 
 // envOverrides is the declarative table of all environment variable overrides.

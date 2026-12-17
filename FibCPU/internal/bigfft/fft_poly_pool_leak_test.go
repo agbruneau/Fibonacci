@@ -70,12 +70,12 @@ func TestTransformReleasesBuffersOnError(t *testing.T) {
 	// Warm up once outside the measured window so any one-time setup cost
 	// (e.g. populating the pool's sync.Pool internals) doesn't skew the
 	// first measured iteration.
-	if _, err := p.transform(n, badFermatSliceAllocator{}); err == nil {
+	if _, err := p.transform(n, badFermatSliceAllocator{}, nil); err == nil {
 		t.Fatal("expected validation error from corrupted allocator")
 	}
 
 	avg := testing.AllocsPerRun(20, func() {
-		if _, err := p.transform(n, badFermatSliceAllocator{}); err == nil {
+		if _, err := p.transform(n, badFermatSliceAllocator{}, nil); err == nil {
 			t.Fatal("expected validation error from corrupted allocator")
 		}
 	})
@@ -114,13 +114,13 @@ func TestInvTransformReleasesBuffersOnError(t *testing.T) {
 	}
 
 	v := makeCorruptValues()
-	if _, err := v.invTransform(defaultPoolAllocator); err == nil {
+	if _, err := v.invTransform(defaultPoolAllocator, nil); err == nil {
 		t.Fatal("expected validation error from corrupted Values[0]")
 	}
 
 	avg := testing.AllocsPerRun(20, func() {
 		v := makeCorruptValues()
-		if _, err := v.invTransform(defaultPoolAllocator); err == nil {
+		if _, err := v.invTransform(defaultPoolAllocator, nil); err == nil {
 			t.Fatal("expected validation error from corrupted Values[0]")
 		}
 	})

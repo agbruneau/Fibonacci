@@ -5,6 +5,7 @@
 package bigfft
 
 import (
+	"context"
 	"fmt"
 	"math/big"
 	"math/bits"
@@ -76,29 +77,35 @@ func nttMaybeGC(outLen64 int) {
 }
 
 // nttStoreR1Parallel copies prime-1 residues from src[:outLen64] into r1.
-func nttStoreR1Parallel(r1 *nttResidueBuf, src []uint64, outLen64 int) {
-	nttParallelRun(outLen64, 1, 8, func(lo, hi int) {
+func nttStoreR1Parallel(r1 *nttResidueBuf, src []uint64, outLen64 int, cancel *atomic.Bool) {
+	nttParallelRunCancel(outLen64, 1, 8, cancel, func(lo, hi int) {
 		r1.storeU64Range(lo, hi, src)
 	})
 }
 
 // nttGarnerStage1Parallel computes x2Out = ((r2 - r1 mod p2) * p1^-1) mod p2.
-func nttGarnerStage1Parallel(x2Out []uint64, r1 *nttResidueBuf, r2 []uint64, outLen64 int) {
-	nttParallelRun(outLen64, 2, 8, func(lo, hi int) {
+func nttGarnerStage1Parallel(x2Out []uint64, r1 *nttResidueBuf, r2 []uint64, outLen64 int, cancel *atomic.Bool) {
+	nttParallelRunCancel(outLen64, 2, 8, cancel, func(lo, hi int) {
 		r1.garnerStage1Range(lo, hi, x2Out, r2)
 	})
 }
 
 // nttGarnerCarryInPlace performs 2-pass parallel Garner 192-bit CRT + carry
-// propagation in place into r1, returning an error if a non-zero carry escapes
-// past outLen64 (which would indicate convolution overflow).
-func nttGarnerCarryInPlace(r1 *nttResidueBuf, x2, r3 []uint64, outLen64 int) error {
+// propagation in place into r1, returning an error if canceled or if a non-zero
+// carry escapes past outLen64 (which would indicate convolution overflow).
+func nttGarnerCarryInPlace(r1 *nttResidueBuf, x2, r3 []uint64, outLen64 int, cancel *atomic.Bool) error {
 	if outLen64 == 0 {
 		return nil
+	}
+	if isCanceled(cancel) {
+		return context.Canceled
 	}
 	numChunks := (outLen64 + nttGarnerChunkWords - 1) / nttGarnerChunkWords
 	if numChunks <= 1 || maxFFTWorkers() <= 1 {
 		cLo, cHi := r1.garnerCarryPass1Range(0, outLen64, x2, r3)
+		if isCanceled(cancel) {
+			return context.Canceled
+		}
 		if cLo != 0 || cHi != 0 {
 			return fmt.Errorf("bigfft: NTT Garner carry overflow (lo=%d hi=%d)", cLo, cHi)
 		}
@@ -107,16 +114,22 @@ func nttGarnerCarryInPlace(r1 *nttResidueBuf, x2, r3 []uint64, outLen64 int) err
 
 	carryLo := make([]uint64, numChunks)
 	carryHi := make([]uint64, numChunks)
-	nttParallelRun(numChunks, nttGarnerChunkWords, 2, func(lo, hi int) {
+	nttParallelRunCancel(numChunks, nttGarnerChunkWords, 2, cancel, func(lo, hi int) {
 		for c := lo; c < hi; c++ {
 			start := c * nttGarnerChunkWords
 			end := min(start+nttGarnerChunkWords, outLen64)
 			carryLo[c], carryHi[c] = r1.garnerCarryPass1Range(start, end, x2, r3)
 		}
 	})
+	if isCanceled(cancel) {
+		return context.Canceled
+	}
 
 	runLo, runHi := carryLo[0], carryHi[0]
 	for c := 1; c < numChunks; c++ {
+		if c&15 == 0 && isCanceled(cancel) {
+			return context.Canceled
+		}
 		start := c * nttGarnerChunkWords
 		end := min(start+nttGarnerChunkWords, outLen64)
 		remLo, remHi := r1.propagateCarryRange(start, end, runLo, runHi)
@@ -130,10 +143,58 @@ func nttGarnerCarryInPlace(r1 *nttResidueBuf, x2, r3 []uint64, outLen64 int) err
 	return nil
 }
 
+func nttCanceled(ctx context.Context, cancel *atomic.Bool) bool {
+	if isCanceled(cancel) {
+		return true
+	}
+	if ctx != nil && ctx.Err() != nil {
+		if cancel != nil {
+			cancel.Store(true)
+		}
+		return true
+	}
+	return false
+}
+
+func nttContextErr(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return context.Canceled
+}
+
 // SqrNTTTo computes x*x using the 3-prime 64-bit 5-smooth 4-step NTT with a
 // single length-N work buffer, L2-fused row squaring, and 2-pass in-place
 // Garner 192-bit reconstruction. Reuses dst when its capacity suffices.
 func SqrNTTTo(dst, x []big.Word) ([]big.Word, error) {
+	return SqrNTTToContext(context.Background(), dst, x)
+}
+
+func nttSqrPrimePass(ctx context.Context, work []uint64, x []big.Word, outLen64 int, plan *nttPlan, cancel *atomic.Bool) bool {
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttColForwardStripMined(work, x, plan, cancel)
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttRowSqrFusedL2(work, plan, cancel)
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttColInverseStripMined(work, outLen64, plan, cancel)
+	return !nttCanceled(ctx, cancel)
+}
+
+// SqrNTTToContext computes x*x via the 3-prime 64-bit NTT while honoring ctx
+// cancellation across prime passes and parallel work-stealing blocks.
+func SqrNTTToContext(ctx context.Context, dst, x []big.Word) ([]big.Word, error) {
+	cancel, stop, err := bindCancelToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
 	x = trim(x)
 	if len(x) == 0 {
 		return nil, nil
@@ -147,33 +208,48 @@ func SqrNTTTo(dst, x []big.Word) ([]big.Word, error) {
 
 	work := make([]uint64, n)
 	r1 := allocNTTResidueBuf(dst, outLen64)
-
-	// Prime 1 (Goldilocks).
-	plan1 := newNTTPlan(n, r0, k, nttPrime1)
-	nttColForwardStripMined(work, x, plan1)
-	nttRowSqrFusedL2(work, plan1)
-	nttColInverseStripMined(work, outLen64, plan1)
-	nttStoreR1Parallel(&r1, work, outLen64)
-
-	// Prime 2 (Solinas).
-	plan2 := newNTTPlan(n, r0, k, nttPrime2)
-	nttColForwardStripMined(work, x, plan2)
-	nttRowSqrFusedL2(work, plan2)
-	nttColInverseStripMined(work, outLen64, plan2)
-
-	x2Buf := make([]uint64, outLen64)
-	nttGarnerStage1Parallel(x2Buf, &r1, work, outLen64)
-
-	// Prime 3 (Montgomery).
-	plan3 := newNTTPlan(n, r0, k, nttPrime3)
-	nttColForwardStripMined(work, x, plan3)
-	nttRowSqrFusedL2(work, plan3)
-	nttColInverseStripMined(work, outLen64, plan3)
-
-	if err := nttGarnerCarryInPlace(&r1, x2Buf, work, outLen64); err != nil {
+	var x2Buf []uint64
+	abort := func() ([]big.Word, error) {
 		releaseSliceRef(&x2Buf)
 		releaseSliceRef(&work)
+		return nil, nttContextErr(ctx)
+	}
+
+	// Prime 1 (Goldilocks).
+	if !nttSqrPrimePass(ctx, work, x, outLen64, newNTTPlan(n, r0, k, nttPrime1), cancel) {
+		return abort()
+	}
+	nttStoreR1Parallel(&r1, work, outLen64, cancel)
+	if nttCanceled(ctx, cancel) {
+		return abort()
+	}
+
+	// Prime 2 (Solinas).
+	if !nttSqrPrimePass(ctx, work, x, outLen64, newNTTPlan(n, r0, k, nttPrime2), cancel) {
+		return abort()
+	}
+
+	x2Buf = make([]uint64, outLen64)
+	nttGarnerStage1Parallel(x2Buf, &r1, work, outLen64, cancel)
+	if nttCanceled(ctx, cancel) {
+		return abort()
+	}
+
+	// Prime 3 (Montgomery).
+	if !nttSqrPrimePass(ctx, work, x, outLen64, newNTTPlan(n, r0, k, nttPrime3), cancel) {
+		return abort()
+	}
+
+	if err := nttGarnerCarryInPlace(&r1, x2Buf, work, outLen64, cancel); err != nil {
+		releaseSliceRef(&x2Buf)
+		releaseSliceRef(&work)
+		if nttCanceled(ctx, cancel) {
+			return nil, nttContextErr(ctx)
+		}
 		return nil, err
+	}
+	if nttCanceled(ctx, cancel) {
+		return abort()
 	}
 	releaseSliceRef(&x2Buf)
 	releaseSliceRef(&work)
@@ -191,6 +267,18 @@ func SqrNTTTo(dst, x []big.Word) ([]big.Word, error) {
 // it applies 1-level Karatsuba at half-size N/2 to keep peak RAM <= 29.3 GiB
 // at F(100B).
 func MulNTTFinalTo(dst, x, y []big.Word, freeX, freeY func(), compact bool) ([]big.Word, error) {
+	return MulNTTFinalToContext(context.Background(), dst, x, y, freeX, freeY, compact)
+}
+
+// MulNTTFinalToContext computes x*y via the 3-prime 64-bit NTT while honoring
+// ctx cancellation across prime passes, parallel strips, and Karatsuba stages.
+func MulNTTFinalToContext(ctx context.Context, dst, x, y []big.Word, freeX, freeY func(), compact bool) ([]big.Word, error) {
+	cancel, stop, err := bindCancelToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
+
 	x = trim(x)
 	y = trim(y)
 	if len(x) == 0 || len(y) == 0 {
@@ -199,9 +287,9 @@ func MulNTTFinalTo(dst, x, y []big.Word, freeX, freeY func(), compact bool) ([]b
 		return nil, nil
 	}
 	if compact {
-		return mulNTTCompactTo(dst, x, y, freeX, freeY)
+		return mulNTTCompactTo(ctx, cancel, dst, x, y, freeX, freeY)
 	}
-	return mulNTTDirectTo(dst, x, y, freeX, freeY)
+	return mulNTTDirectTo(ctx, cancel, dst, x, y, freeX, freeY)
 }
 
 func invokeFree(fn func()) {
@@ -216,7 +304,56 @@ func releaseSliceRef[T any](s *[]T) {
 	*s = nil
 }
 
-func mulNTTDirectTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, error) {
+func nttMulPrime1And2Pass(ctx context.Context, buf1 []uint64, buf2 *[]uint64, x, y []big.Word, outLen64 int, plan *nttPlan, dropBuf2 bool, cancel *atomic.Bool) bool {
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttColForwardStripMined(buf1, x, plan, cancel)
+	nttRowForwardL2Cancel(buf1, plan, cancel)
+	nttColForwardStripMined(*buf2, y, plan, cancel)
+	nttRowFwdMulInvFusedL2(buf1, *buf2, plan, cancel)
+	if dropBuf2 {
+		releaseSliceRef(buf2)
+		if !nttCanceled(ctx, cancel) {
+			nttMaybeGC(outLen64)
+		}
+	}
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttColInverseStripMined(buf1, outLen64, plan, cancel)
+	return !nttCanceled(ctx, cancel)
+}
+
+func nttMulPrime3Pass(ctx context.Context, buf1 []uint64, buf2 *[]uint64, x, y *[]big.Word, freeX, freeY func(), n, outLen64 int, plan *nttPlan, cancel *atomic.Bool) bool {
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttColForwardStripMined(buf1, *x, plan, cancel)
+	releaseSliceRef(x)
+	invokeFree(freeX)
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttMaybeGC(outLen64)
+	nttRowForwardL2Cancel(buf1, plan, cancel)
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	*buf2 = make([]uint64, n)
+	nttColForwardStripMined(*buf2, *y, plan, cancel)
+	releaseSliceRef(y)
+	invokeFree(freeY)
+	if nttCanceled(ctx, cancel) {
+		return false
+	}
+	nttRowFwdMulInvFusedL2(buf1, *buf2, plan, cancel)
+	releaseSliceRef(buf2)
+	nttColInverseStripMined(buf1, outLen64, plan, cancel)
+	return !nttCanceled(ctx, cancel)
+}
+
+func mulNTTDirectTo(ctx context.Context, cancel *atomic.Bool, dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, error) {
 	outLen64 := nttU64Len(x) + nttU64Len(y)
 	n, r0, k := next5Smooth(outLen64)
 	if n == 0 {
@@ -225,53 +362,49 @@ func mulNTTDirectTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, erro
 
 	buf1 := make([]uint64, n)
 	buf2 := make([]uint64, n)
+	var x2Buf []uint64
+	abort := func() ([]big.Word, error) {
+		releaseSliceRef(&x2Buf)
+		releaseSliceRef(&buf2)
+		releaseSliceRef(&buf1)
+		return nil, nttContextErr(ctx)
+	}
 
 	// Prime 1 (Goldilocks).
-	plan1 := newNTTPlan(n, r0, k, nttPrime1)
-	nttColForwardStripMined(buf1, x, plan1)
-	nttRowForwardL2(buf1, plan1)
-	nttColForwardStripMined(buf2, y, plan1)
-	nttRowFwdMulInvFusedL2(buf1, buf2, plan1)
-	nttColInverseStripMined(buf1, outLen64, plan1)
-
+	if !nttMulPrime1And2Pass(ctx, buf1, &buf2, x, y, outLen64, newNTTPlan(n, r0, k, nttPrime1), false, cancel) {
+		return abort()
+	}
 	r1 := allocNTTResidueBuf(dst, outLen64)
-	nttStoreR1Parallel(&r1, buf1, outLen64)
+	nttStoreR1Parallel(&r1, buf1, outLen64, cancel)
+	if nttCanceled(ctx, cancel) {
+		return abort()
+	}
 
 	// Prime 2 (Solinas): drop buf2 before allocating x2Buf to lower peak RAM.
-	plan2 := newNTTPlan(n, r0, k, nttPrime2)
-	nttColForwardStripMined(buf1, x, plan2)
-	nttRowForwardL2(buf1, plan2)
-	nttColForwardStripMined(buf2, y, plan2)
-	nttRowFwdMulInvFusedL2(buf1, buf2, plan2)
-	releaseSliceRef(&buf2)
-	nttMaybeGC(outLen64)
-	nttColInverseStripMined(buf1, outLen64, plan2)
+	if !nttMulPrime1And2Pass(ctx, buf1, &buf2, x, y, outLen64, newNTTPlan(n, r0, k, nttPrime2), true, cancel) {
+		return abort()
+	}
+	x2Buf = make([]uint64, outLen64)
+	nttGarnerStage1Parallel(x2Buf, &r1, buf1, outLen64, cancel)
+	if nttCanceled(ctx, cancel) {
+		return abort()
+	}
 
-	x2Buf := make([]uint64, outLen64)
-	nttGarnerStage1Parallel(x2Buf, &r1, buf1, outLen64)
+	// Prime 3 (Montgomery): release x/y early right after their forward loads.
+	if !nttMulPrime3Pass(ctx, buf1, &buf2, &x, &y, freeX, freeY, n, outLen64, newNTTPlan(n, r0, k, nttPrime3), cancel) {
+		return abort()
+	}
 
-	// Prime 3 (Montgomery): release x right after its forward load, then
-	// allocate buf2, release y right after its forward load, and drop buf2
-	// immediately after fused mul+inverse before Garner.
-	plan3 := newNTTPlan(n, r0, k, nttPrime3)
-	nttColForwardStripMined(buf1, x, plan3)
-	releaseSliceRef(&x)
-	invokeFree(freeX)
-	nttMaybeGC(outLen64)
-	nttRowForwardL2(buf1, plan3)
-
-	buf2 = make([]uint64, n)
-	nttColForwardStripMined(buf2, y, plan3)
-	releaseSliceRef(&y)
-	invokeFree(freeY)
-	nttRowFwdMulInvFusedL2(buf1, buf2, plan3)
-	releaseSliceRef(&buf2)
-	nttColInverseStripMined(buf1, outLen64, plan3)
-
-	if err := nttGarnerCarryInPlace(&r1, x2Buf, buf1, outLen64); err != nil {
+	if err := nttGarnerCarryInPlace(&r1, x2Buf, buf1, outLen64, cancel); err != nil {
 		releaseSliceRef(&x2Buf)
 		releaseSliceRef(&buf1)
+		if nttCanceled(ctx, cancel) {
+			return nil, nttContextErr(ctx)
+		}
 		return nil, err
+	}
+	if nttCanceled(ctx, cancel) {
+		return abort()
 	}
 	releaseSliceRef(&x2Buf)
 	releaseSliceRef(&buf1)
@@ -342,18 +475,18 @@ func assembleKaratsuba(dst, z0, zMid, z2 []big.Word, wordHalf, totalWords int) [
 	return trim(out)
 }
 
-func mulNTTCompactTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, error) {
+func mulNTTCompactTo(ctx context.Context, cancel *atomic.Bool, dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, error) {
 	nx64 := nttU64Len(x)
 	ny64 := nttU64Len(y)
 	half64 := (max(nx64, ny64) + 1) / 2
 	if half64 < nttCompactMinHalfU64 {
-		return mulNTTDirectTo(dst, x, y, freeX, freeY)
+		return mulNTTDirectTo(ctx, cancel, dst, x, y, freeX, freeY)
 	}
 
 	x0, x1View := nttWordSplit(x, half64)
 	y0, y1View := nttWordSplit(y, half64)
 	if len(x1View) == 0 || len(y1View) == 0 {
-		return mulNTTDirectTo(dst, x, y, freeX, freeY)
+		return mulNTTDirectTo(ctx, cancel, dst, x, y, freeX, freeY)
 	}
 
 	totalWords := len(x) + len(y)
@@ -361,7 +494,7 @@ func mulNTTCompactTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, err
 	outLen64 := nx64 + ny64
 
 	// 1. z0 = x0 * y0 (half-size NTT).
-	z0, err := mulNTTDirectTo(nil, x0, y0, nil, nil)
+	z0, err := mulNTTDirectTo(ctx, cancel, nil, x0, y0, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -380,10 +513,13 @@ func mulNTTCompactTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, err
 	releaseSliceRef(&y1View)
 	releaseSliceRef(&y)
 	invokeFree(freeY)
+	if nttCanceled(ctx, cancel) {
+		return nil, nttContextErr(ctx)
+	}
 	nttMaybeGC(outLen64)
 
 	// 3. z1 = sx * sy, releasing sx and sy early inside prime 3.
-	z1, err := mulNTTDirectTo(nil, sx, sy, func() { sx = nil }, func() { sy = nil })
+	z1, err := mulNTTDirectTo(ctx, cancel, nil, sx, sy, func() { sx = nil }, func() { sy = nil })
 	if err != nil {
 		return nil, err
 	}
@@ -391,7 +527,7 @@ func mulNTTCompactTo(dst, x, y []big.Word, freeX, freeY func()) ([]big.Word, err
 	z1 = subWordSliceInPlace(z1, z0)
 
 	// 4. z2 = x1 * y1, releasing x1 and y1 early inside prime 3.
-	z2, err := mulNTTDirectTo(nil, x1, y1, func() { x1 = nil }, func() { y1 = nil })
+	z2, err := mulNTTDirectTo(ctx, cancel, nil, x1, y1, func() { x1 = nil }, func() { y1 = nil })
 	if err != nil {
 		return nil, err
 	}

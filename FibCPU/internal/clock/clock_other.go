@@ -4,7 +4,7 @@ package clock
 
 import "time"
 
-const frequency = int64(time.Second)
+const frequency = uint64(time.Second)
 
 var origin = time.Now()
 

@@ -48,19 +48,18 @@ the root [`NOTICE`](../../NOTICE). Its conditions still apply to the upstream po
 modifications, and every file not in the table below, are Copyright 2026 André-Guy Bruneau and
 licensed under Apache-2.0 ([`LICENSE`](../../LICENSE)).
 
-Six files derive from upstream. Each opens with a header that names its upstream file and
+Five files derive from upstream. Each opens with a header that names its upstream file and
 lists what it took and what changed; the table summarizes those headers.
 
 | File | Upstream origin | Main changes in this repository |
 |------|-----------------|---------------------------------|
-| `arith_decl.go` | `arith_decl.go`: `Word` alias and `go:linkname` declarations (upstream carries the Go Authors 2010 notice, kept) | `mulAddVWW` dropped; `//go:noescape` directives (`PERF-04`); warning and per-declaration comments |
 | `fermat.go` | `fermat.go`: the `fermat` type, `norm`, `Shift`, `ShiftHalf`, `Add`, `Sub`, `Mul`, and `basicMul` (which upstream marks "copied from math/big") | `*Safe` wrappers, `Sqr`/`basicSqr` (single-pass carry), `reduceTo`/`mulTo`/`sqrTo`, in-place `divByPow2`, inline carry helpers, bump-hosted recursive negacyclic FFT above **`1,152` words** (`PERF-04`, `PERF-13`, `ADR-0016 D3`) |
 | `fft.go` | `fft.go`: `nat`, `_W`, `Mul`, `mulFFT`, `fftSize` and the `fftSizeThreshold` table, `valueSize`, the `defaultFFTThresholdWords` threshold and its calibration comment | atomic threshold (ADR-0003), error returns and panic recovery (ADR-0002), `MulTo`/`Sqr`/`SqrTo`, `PolyFromIntPooled`, `fftSizeThreshold[15] = 900<<20` (`ADR-0016 D3`), exported parameter helpers |
 | `fft_core.go` | `fft.go`: `fourier` entry point, `fftmul` | pooled/bump scratch buffers, `fftmulTo`, `fftsqr`/`fftsqrTo`, NTT hybrid handoff (`nttShouldActivate`), transform cache |
 | `fft_poly.go` | `fft.go`: `poly`/`polValues` (exported as `Poly`/`PolValues`), `polyFromNat`, `Int`, `trim`, `Mul`, `Transform`, `InvTransform`, `NTransform`, `InvNTransform`, pointwise `Mul` | pooled backing arrays and `Release`, `*WithBump` + `AllocUnsafe` variants, `IntTo`, pointwise `Sqr`, `Clone`, parallel pointwise, parallel in-place `normalizeInvTransform`, bump-backed `ntransformWithBump`/`invNTransformWithBump` (`PERF-02`, `PERF-04`, `PERF-13`) |
 | `fft_recursion.go` | `fft.go`: the radix-2 recursion that upstream's `fourier` runs as a closure | named recursion with error returns, dynamic-depth parallel recursion (`max(3, ceil(log2(GOMAXPROCS)))`), `parallelSteal` work-stealing, `fourierSequential`, panic re-propagation, tunable thresholds, zero-escape package-level `reconstructRange` (`PERF-02`, `PERF-04`, `ADR-0016 D3`) |
 
-Every other file — `allocator.go`, `arith.go`, `arith_purego.go`, `bump.go`, `doc.go`, `fft_cache.go`,
+Every other file — `allocator.go`, `arith.go`, `arith_amd64.go`, `arith_amd64.s`, `arith_purego.go`, `bump.go`, `doc.go`, `fft_cache.go`,
 `memory_est.go`, `ntt_3p64.go`, `ntt_4step.go`, `ntt_kernels_generic.go`, `ntt_kernels_ref.go`,
 `ntt_primes.go`, `ntt_words_32.go`, `ntt_words_64.go`, `pool.go`, `pool_warming.go`, `scientific.go`,
 and all `*_test.go` files — is original to this
@@ -480,21 +479,22 @@ Consulted only by `TransformCached*` / `MulCachedWithBump` / `SqrCachedWithBump`
 
 ## Low-Level Arithmetic
 
-Word-level vector arithmetic is delegated to `math/big`'s internal assembly via
-`go:linkname`; under `-tags purego`, `arith_purego.go` replaces those bindings
-with pure-Go `math/bits` code ([PORTABILITY.md § 2.1](../PORTABILITY.md#21-internalbigfftarithgo)).
+Word-level vector arithmetic uses native baseline x86-64 kernels on `amd64`
+(`arith_amd64.go` + `arith_amd64.s`, zero `unsafe`, zero `go:linkname`) and
+pure-Go `math/bits` code (`arith_purego.go`) on non-amd64 targets and whenever
+`-tags purego` is set ([PORTABILITY.md § 2.1](../PORTABILITY.md#21-internalbigfftarithgo)).
 
-### `go:linkname` & `//go:noescape` Declarations
+### `//go:noescape` Assembly Declarations
 
-**File**: `internal/bigfft/arith_decl.go` (`//go:build !purego`)
+**Files**: `internal/bigfft/arith_amd64.go` + `internal/bigfft/arith_amd64.s` (`//go:build amd64 && !purego`)
 
-All six `//go:linkname` declarations (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`) carry **`//go:noescape`** since `PERF-04` so Go's escape analyzer knows assembly calls never retain slice pointers.
+All six declarations (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`) carry **`//go:noescape`** so Go's escape analyzer knows the assembly kernels never retain slice pointers.
 
 ---
 
 ## Package Structure
 
-Twenty-three (**23**) non-test source files (16 Fermat/memory/formatting files + 7 NTT files):
+Twenty-three (**23**) non-test Go files plus one baseline assembly file (`arith_amd64.s`) (16 Fermat/memory/formatting `.go` files + 7 NTT `.go` files):
 
 | File | Responsibility |
 |------|---------------|
@@ -517,9 +517,9 @@ Twenty-three (**23**) non-test source files (16 Fermat/memory/formatting files +
 | `bump.go` | `BumpAllocator`: 4-tier pools, $O(1)$ `Alloc`/`AllocUnsafe`, SA6002 `*[]fermat` pool (`k=3..18`), `Cap`, `save`/`restore`, `DiscardBumpAllocator`, `EstimateTransformBumpCapacity` (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`) |
 | `allocator.go` | `tempAllocator` interface, `poolAllocator` (`*BumpAllocator` implements it directly) |
 | `memory_est.go` | Exact `EstimateMemoryNeeds` via `GetFFTParams`/`valueSize` (`PERF-02`) |
-| `arith.go` | Portable vector arithmetic wrappers (test-only oracles) |
-| `arith_decl.go` | Architecture-independent `go:linkname` + `//go:noescape` declarations (`!purego`, `PERF-04`) |
-| `arith_purego.go` | Pure-Go `math/bits` versions of the six functions (`purego`) |
+| `arith.go` | `Word` alias and portable vector arithmetic wrappers (test-only oracles) |
+| `arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 `//go:noescape` kernels (`amd64 && !purego`, `0 unsafe`, `0 go:linkname`) |
+| `arith_purego.go` | Pure-Go `math/bits` versions of the six functions (`!amd64 \|\| purego`) |
 | `doc.go` | Package documentation |
 
 ---

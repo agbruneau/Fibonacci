@@ -278,6 +278,8 @@ jobs:
             target: FuzzMul
           - pkg: ./internal/bigfft
             target: FuzzSqr
+          - pkg: ./internal/bigfft
+            target: FuzzNTTMulSqr
           - pkg: ./internal/fibonacci
             target: FuzzFastDoublingConsistency
           - pkg: ./internal/fibonacci

@@ -435,13 +435,27 @@ func TestCLI_FormatsAndLists(t *testing.T) {
 		for _, args := range [][]string{
 			{"-n", "10", "-precision", "0"},
 			{"-n", "10", "-precision", "35"},
+			{"-n", "010", "-algo", "fast", "-q"},
+			{"-n", "0x10", "-algo", "fast", "-q"},
+			{"-n", "+5", "-algo", "fast", "-q"},
+			{"-n", " 5 ", "-algo", "fast", "-q"},
+			{"-n", "1_000", "-algo", "fast", "-q"},
+			{"-n", "1e9", "-algo", "fast", "-q"},
 			{"-list", "10..5"},
+			{"-list", "010"},
+			{"-list", " 5 , 6 "},
+			{"-list", "5,5,10"},
 			{"-list", "10", "-range", "0..10"},
 		} {
 			cmd := exec.Command(binPath, args...)
 			cmd.Env = append(os.Environ(), "NO_COLOR=1")
-			if err := cmd.Run(); err == nil {
-				t.Errorf("expected config error for %v", args)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Errorf("expected config error for %v, got exit 0 (out=%q)", args, string(out))
+				continue
+			}
+			if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 4 {
+				t.Errorf("args %v: expected exit code 4, got %v (out=%q)", args, err, string(out))
 			}
 		}
 	})
@@ -489,11 +503,13 @@ func TestCLI_EnvOverrides(t *testing.T) {
 
 	t.Run("Malformed Env Value Is Rejected", func(t *testing.T) {
 		t.Parallel()
-		cmd := exec.Command(binPath, "--quiet")
-		cmd.Env = append(os.Environ(), "NO_COLOR=1", "FIBCALC_N=notanumber")
-		output, err := cmd.CombinedOutput()
-		if err == nil {
-			t.Errorf("Expected non-zero exit code for malformed FIBCALC_N.\nOutput: %s", string(output))
+		for _, badVal := range []string{"notanumber", "010", "0x10", "+5"} {
+			cmd := exec.Command(binPath, "--quiet")
+			cmd.Env = append(os.Environ(), "NO_COLOR=1", "FIBCALC_N="+badVal)
+			output, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Errorf("Expected non-zero exit code for malformed FIBCALC_N=%q.\nOutput: %s", badVal, string(output))
+			}
 		}
 	})
 }
@@ -624,6 +640,37 @@ func TestMemoryLimitValidatedOnEveryMode(t *testing.T) {
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("a well-formed limit must not fail: %v\nOutput: %s", err, string(output))
+		}
+		if got := strings.TrimSpace(string(output)); got != "3.542248e+20" {
+			t.Errorf("got %q, want 3.542248e+20", got)
+		}
+	})
+
+	t.Run("HostMemoryGuardRejectsUnboundedN", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.Command(binPath, "-n", "1000000000000000", "-algo", "fast", "--quiet")
+		cmd.Env = append(os.Environ(), "NO_COLOR=1")
+		output, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected host RAM guard to reject n=1e15, got exit 0 (out=%q)", string(output))
+		}
+		if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 4 {
+			t.Errorf("expected exit 4 (memory/config error), got %v\nOutput: %s", err, string(output))
+		}
+	})
+
+	t.Run("ForgedCalibrationProfileIgnored", func(t *testing.T) {
+		t.Parallel()
+		profilePath := filepath.Join(t.TempDir(), "forged-profile.json")
+		forged := `{"cpu_model":"test","num_cpu":4,"go_arch":"amd64","go_os":"linux","go_version":"go1.27.5","word_size":64,"parallel_threshold":4096,"fft_threshold":500000,"strassen_threshold":3072,"confidence":-99.5}`
+		if err := os.WriteFile(profilePath, []byte(forged), 0o600); err != nil {
+			t.Fatalf("write forged profile: %v", err)
+		}
+		cmd := exec.Command(binPath, "-n", "100", "-algo", "fast", "-format", "sci", "--quiet", "--calibration-profile", profilePath)
+		cmd.Env = append(os.Environ(), "NO_COLOR=1")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("forged calibration profile should be safely ignored, got %v\nOutput: %s", err, string(output))
 		}
 		if got := strings.TrimSpace(string(output)); got != "3.542248e+20" {
 			t.Errorf("got %q, want 3.542248e+20", got)

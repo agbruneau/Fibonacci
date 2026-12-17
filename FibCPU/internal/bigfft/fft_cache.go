@@ -12,7 +12,6 @@ import (
 	"math/big"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -233,7 +232,11 @@ func newCacheKeyBuilder(domain, k uint64, n int) cacheKeyBuilder {
 	var hdr [24]byte
 	binary.LittleEndian.PutUint64(hdr[0:8], domain)
 	binary.LittleEndian.PutUint64(hdr[8:16], k)
-	binary.LittleEndian.PutUint64(hdr[16:24], uint64(n)) // #nosec G115 -- bit-pattern reinterpretation for hash key; n is a non-negative size
+	var nu uint64
+	if n > 0 {
+		nu = uint64(n)
+	}
+	binary.LittleEndian.PutUint64(hdr[16:24], nu)
 	_, _ = b.h.Write(hdr[:])
 	return b
 }
@@ -245,15 +248,32 @@ func (b *cacheKeyBuilder) writeUint64(v uint64) {
 	_, _ = b.h.Write(buf[:])
 }
 
-// writeNat feeds the raw word bytes of data directly into the streaming
-// maphash.Hash with zero copies and zero heap allocations (PERF-04, ANOM-08).
+// writeNat feeds the words of data into the streaming maphash.Hash using a
+// stack-allocated buffer (zero heap allocations, zero unsafe, endian-neutral).
 func (b *cacheKeyBuilder) writeNat(data nat) {
 	if len(data) == 0 {
 		return
 	}
-	const wordBytes = int(unsafe.Sizeof(big.Word(0)))
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(data))), len(data)*wordBytes)
-	_, _ = b.h.Write(raw)
+	const batchWords = 32
+	var buf [batchWords * 8]byte
+	i := 0
+	for ; i+batchWords <= len(data); i += batchWords {
+		chunk := data[i : i+batchWords]
+		for j := 0; j < batchWords; j += 4 {
+			binary.LittleEndian.PutUint64(buf[j*8:j*8+8], uint64(chunk[j]))
+			binary.LittleEndian.PutUint64(buf[(j+1)*8:(j+1)*8+8], uint64(chunk[j+1]))
+			binary.LittleEndian.PutUint64(buf[(j+2)*8:(j+2)*8+8], uint64(chunk[j+2]))
+			binary.LittleEndian.PutUint64(buf[(j+3)*8:(j+3)*8+8], uint64(chunk[j+3]))
+		}
+		_, _ = b.h.Write(buf[:])
+	}
+	if i < len(data) {
+		rem := data[i:]
+		for j, w := range rem {
+			binary.LittleEndian.PutUint64(buf[j*8:j*8+8], uint64(w))
+		}
+		_, _ = b.h.Write(buf[:len(rem)*8])
+	}
 }
 
 // sum returns the accumulated 64-bit hash.
@@ -276,7 +296,11 @@ func computeCacheKey(data nat, k uint, n int) uint64 {
 func computePolyKey(p *Poly, k uint, n int) uint64 {
 	b := newCacheKeyBuilder(cacheKeyDomainPoly, uint64(k), n)
 	var meta [16]byte
-	binary.LittleEndian.PutUint64(meta[0:8], uint64(p.M)) // #nosec G115 -- bit-pattern reinterpretation for hash key; M is non-negative
+	var mu uint64
+	if p.M > 0 {
+		mu = uint64(p.M)
+	}
+	binary.LittleEndian.PutUint64(meta[0:8], mu)
 	binary.LittleEndian.PutUint64(meta[8:16], uint64(len(p.A)))
 	_, _ = b.h.Write(meta[:])
 	for _, a := range p.A {

@@ -101,7 +101,11 @@ func run() (err error) {
 // encodeGoldenEntry builds a canonical binary GoldenData entry independently
 // using only Go's standard library (zero internal package imports).
 func encodeGoldenEntry(n uint64, val *big.Int) GoldenData {
-	bitlen := uint64(val.BitLen())
+	bl := val.BitLen()
+	if bl < 0 {
+		bl = 0
+	}
+	bitlen := uint64(bl)
 
 	var hdr [24]byte
 	copy(hdr[0:4], "FIBC")

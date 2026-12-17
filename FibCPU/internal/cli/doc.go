@@ -8,7 +8,7 @@
 //     via Presenter implementations of orchestration.ResultPresenter.
 //   - Render in-flight progress (spinner, percent, ETA) for the non-TUI
 //     mode. Throughput is a post-completion indicator shown by
-//     DisplayResult's --details output, not part of the in-flight
+//     WriteDisplayResult's --details output, not part of the in-flight
 //     progress line. The TUI mode lives in internal/tui and bypasses
 //     these helpers.
 //   - Emit completion scripts for bash/zsh/fish/powershell — see the

@@ -7,6 +7,7 @@ package bigfft
 import (
 	"math/big"
 	"math/bits"
+	"sync/atomic"
 )
 
 const (
@@ -79,8 +80,7 @@ func fillPowerTable(length int, rootStd uint64, primeIdx int) []uint64 {
 }
 
 func buildPow2Twiddles(log2L uint, omegaLStd uint64, primeIdx int) nttPow2Twiddles {
-	length := 1 << log2L
-	w4Std := nttPowMod(omegaLStd, uint64(length/4), primeIdx)
+	w4Std := nttPowMod(omegaLStd, uint64(1)<<(log2L-2), primeIdx)
 	res := nttPow2Twiddles{
 		log2L: log2L,
 		w4:    nttToDomain(w4Std, primeIdx),
@@ -117,9 +117,10 @@ func buildPow2Twiddles(log2L uint, omegaLStd uint64, primeIdx int) nttPow2Twiddl
 
 func initRadix3Plan(plan *nttPlan, omegaCStd, omegaCInvStd uint64) {
 	m := plan.m
+	mU64 := uint64(1) << plan.mLog2
 	pIdx := plan.primeIdx
-	w3Std := nttPowMod(omegaCStd, uint64(m), pIdx)
-	w3InvStd := nttPowMod(omegaCInvStd, uint64(m), pIdx)
+	w3Std := nttPowMod(omegaCStd, mU64, pIdx)
+	w3InvStd := nttPowMod(omegaCInvStd, mU64, pIdx)
 	plan.w3 = nttToDomain(w3Std, pIdx)
 	plan.w3Inv = nttToDomain(w3InvStd, pIdx)
 
@@ -133,8 +134,9 @@ func initRadix3Plan(plan *nttPlan, omegaCStd, omegaCInvStd uint64) {
 
 func initRadix5Plan(plan *nttPlan, omegaCStd, omegaCInvStd uint64) {
 	m := plan.m
+	mU64 := uint64(1) << plan.mLog2
 	pIdx := plan.primeIdx
-	w5Std := nttPowMod(omegaCStd, uint64(m), pIdx)
+	w5Std := nttPowMod(omegaCStd, mU64, pIdx)
 	plan.r5Consts = makeRadix5Consts(w5Std, pIdx)
 
 	curFwd := omegaCStd
@@ -154,16 +156,25 @@ func newNTTPlan(n, r0 int, k uint, primeIdx int) *nttPlan {
 	m := 1 << mLog2
 	cols := r0 * m
 
+	rowsU64 := uint64(1) << colLog2
+	mU64 := uint64(1) << mLog2
+	var r0U64 uint64
+	if r0 > 0 {
+		r0U64 = uint64(r0)
+	}
+	colsU64 := r0U64 * mU64
+	nU64 := rowsU64 * colsU64
+
 	spec := nttPrimes[primeIdx]
-	omegaNStd := nttPowMod(spec.g, (spec.p-1)/uint64(n), primeIdx)
+	omegaNStd := nttPowMod(spec.g, (spec.p-1)/nU64, primeIdx)
 	omegaNInvStd := nttInvMod(omegaNStd, primeIdx)
 
-	omegaRStd := nttPowMod(omegaNStd, uint64(cols), primeIdx)
-	omegaRInvStd := nttPowMod(omegaNInvStd, uint64(cols), primeIdx)
-	omegaCStd := nttPowMod(omegaNStd, uint64(rows), primeIdx)
-	omegaCInvStd := nttPowMod(omegaNInvStd, uint64(rows), primeIdx)
-	omegaMStd := nttPowMod(omegaCStd, uint64(r0), primeIdx)
-	omegaMInvStd := nttPowMod(omegaCInvStd, uint64(r0), primeIdx)
+	omegaRStd := nttPowMod(omegaNStd, colsU64, primeIdx)
+	omegaRInvStd := nttPowMod(omegaNInvStd, colsU64, primeIdx)
+	omegaCStd := nttPowMod(omegaNStd, rowsU64, primeIdx)
+	omegaCInvStd := nttPowMod(omegaNInvStd, rowsU64, primeIdx)
+	omegaMStd := nttPowMod(omegaCStd, r0U64, primeIdx)
+	omegaMInvStd := nttPowMod(omegaCInvStd, r0U64, primeIdx)
 
 	plan := &nttPlan{
 		n:          n,
@@ -184,7 +195,7 @@ func newNTTPlan(n, r0 int, k uint, primeIdx int) *nttPlan {
 		colStepInv: fillPowerTable(cols, omegaNInvStd, primeIdx),
 		// For p3 (Montgomery), multiplying a Montgomery value by standard-domain
 		// invN performs both scaling by N^(-1) and fromMontP3 in one mulMontP3.
-		invNScale: nttInvMod(uint64(n), primeIdx),
+		invNScale: nttInvMod(nU64, primeIdx),
 	}
 	switch r0 {
 	case 3:
@@ -274,7 +285,11 @@ func nttStealWorker(sem chan struct{}, ps *parallelSteal, run func(lo, hi int)) 
 }
 
 func nttParallelRun(total, wordsPerItem, blocksPerWorker int, runWorker func(lo, hi int)) {
-	if total <= 0 {
+	nttParallelRunCancel(total, wordsPerItem, blocksPerWorker, nil, runWorker)
+}
+
+func nttParallelRunCancel(total, wordsPerItem, blocksPerWorker int, cancel *atomic.Bool, runWorker func(lo, hi int)) {
+	if total <= 0 || isCanceled(cancel) {
 		return
 	}
 	workers := maxFFTWorkers()
@@ -287,7 +302,7 @@ func nttParallelRun(total, wordsPerItem, blocksPerWorker int, runWorker func(lo,
 	}
 	block := computeStealBlock(total, workers, wordsPerItem, blocksPerWorker)
 
-	var ps parallelSteal
+	ps := parallelSteal{cancel: cancel}
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -304,7 +319,9 @@ func nttParallelRun(total, wordsPerItem, blocksPerWorker int, runWorker func(lo,
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		runWorker(0, firstHi)
+		if !isCanceled(cancel) {
+			runWorker(0, firstHi)
+		}
 		for {
 			lo, hi, ok := ps.claim()
 			if !ok {
@@ -334,8 +351,8 @@ func nttTileStealWorker(tileLen int, sem chan struct{}, ps *parallelSteal, run f
 	}
 }
 
-func nttParallelWithTile(total, wordsPerItem, tileLen int, run func(tile []uint64, lo, hi int)) {
-	if total <= 0 {
+func nttParallelWithTileCancel(total, wordsPerItem, tileLen int, cancel *atomic.Bool, run func(tile []uint64, lo, hi int)) {
+	if total <= 0 || isCanceled(cancel) {
 		return
 	}
 	workers := maxFFTWorkers()
@@ -349,7 +366,7 @@ func nttParallelWithTile(total, wordsPerItem, tileLen int, run func(tile []uint6
 	}
 	block := computeStealBlock(total, workers, wordsPerItem, 4)
 
-	var ps parallelSteal
+	ps := parallelSteal{cancel: cancel}
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -367,7 +384,9 @@ func nttParallelWithTile(total, wordsPerItem, tileLen int, run func(tile []uint6
 	func() {
 		defer func() { rSync = recover() }()
 		tile := make([]uint64, tileLen)
-		run(tile, 0, firstHi)
+		if !isCanceled(cancel) {
+			run(tile, 0, firstHi)
+		}
 		for {
 			lo, hi, ok := ps.claim()
 			if !ok {
@@ -486,11 +505,11 @@ func nttColForwardStripRange(buf []uint64, src []big.Word, srcU64Len int, plan *
 	}
 }
 
-func nttColForwardStripMined(buf []uint64, src []big.Word, plan *nttPlan) {
+func nttColForwardStripMined(buf []uint64, src []big.Word, plan *nttPlan, cancel *atomic.Bool) {
 	srcU64Len := nttU64Len(src)
 	numStrips := plan.cols / nttColStripWidth
 	tileLen := nttColStripWidth * plan.rows
-	nttParallelWithTile(numStrips, tileLen, tileLen, func(tile []uint64, lo, hi int) {
+	nttParallelWithTileCancel(numStrips, tileLen, tileLen, cancel, func(tile []uint64, lo, hi int) {
 		nttColForwardStripRange(buf, src, srcU64Len, plan, tile, lo, hi)
 	})
 }
@@ -499,10 +518,10 @@ func nttColForwardStripMined(buf []uint64, src []big.Word, plan *nttPlan) {
 // L2-Fused Row Passes (Squaring, Forward, Inverse, and Mul+Inverse Fusion)
 // ─────────────────────────────────────────────────────────────────────────────
 
-func nttRowSqrFusedL2(buf []uint64, plan *nttPlan) {
+func nttRowSqrFusedL2(buf []uint64, plan *nttPlan, cancel *atomic.Bool) {
 	cols := plan.cols
 	pIdx := plan.primeIdx
-	nttParallelRun(plan.rows, cols, 4, func(lo, hi int) {
+	nttParallelRunCancel(plan.rows, cols, 4, cancel, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			row := buf[r*cols : (r+1)*cols]
 			nttRowForward(row, plan)
@@ -513,8 +532,12 @@ func nttRowSqrFusedL2(buf []uint64, plan *nttPlan) {
 }
 
 func nttRowForwardL2(buf []uint64, plan *nttPlan) {
+	nttRowForwardL2Cancel(buf, plan, nil)
+}
+
+func nttRowForwardL2Cancel(buf []uint64, plan *nttPlan, cancel *atomic.Bool) {
 	cols := plan.cols
-	nttParallelRun(plan.rows, cols, 4, func(lo, hi int) {
+	nttParallelRunCancel(plan.rows, cols, 4, cancel, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			nttRowForward(buf[r*cols:(r+1)*cols], plan)
 		}
@@ -532,10 +555,10 @@ func nttRowInverseL2(buf []uint64, plan *nttPlan) {
 
 // nttRowFwdMulInvFusedL2 fuses RowForward(buf2) + PointwiseMul(buf1, buf2) +
 // RowInverse(buf1) in L2 cache, saving four full-buffer DDR5 passes per prime.
-func nttRowFwdMulInvFusedL2(buf1, buf2 []uint64, plan *nttPlan) {
+func nttRowFwdMulInvFusedL2(buf1, buf2 []uint64, plan *nttPlan, cancel *atomic.Bool) {
 	cols := plan.cols
 	pIdx := plan.primeIdx
-	nttParallelRun(plan.rows, cols, 4, func(lo, hi int) {
+	nttParallelRunCancel(plan.rows, cols, 4, cancel, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			off := r * cols
 			row1 := buf1[off : off+cols]
@@ -677,10 +700,10 @@ func nttColInverseStripRange(buf []uint64, outLen int, plan *nttPlan, tile []uin
 	}
 }
 
-func nttColInverseStripMined(buf []uint64, outLen int, plan *nttPlan) {
+func nttColInverseStripMined(buf []uint64, outLen int, plan *nttPlan, cancel *atomic.Bool) {
 	numStrips := plan.cols / nttColStripWidth
 	tileLen := nttColStripWidth * plan.rows
-	nttParallelWithTile(numStrips, tileLen, tileLen, func(tile []uint64, lo, hi int) {
+	nttParallelWithTileCancel(numStrips, tileLen, tileLen, cancel, func(tile []uint64, lo, hi int) {
 		nttColInverseStripRange(buf, outLen, plan, tile, lo, hi)
 	})
 }

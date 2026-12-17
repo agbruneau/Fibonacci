@@ -218,6 +218,36 @@ func FormatMemoryEstimate(est MemoryEstimate) string {
 // FormatBytes renders a byte count with a binary unit, from B up to TB.
 func FormatBytes(b uint64) string { return formatBytesInternal(b) }
 
+// EstimateFIBCBytes returns the canonical FIBC v1 frame size in bytes
+// (24 + 8*ceil(bitlen/64)) for F(n), saturating on overflow.
+func EstimateFIBCBytes(n uint64) uint64 {
+	if n == 0 {
+		return 24
+	}
+	bitsPerFib := fibmath.BitsFor(n)
+	limbs := uint64(bitsPerFib/64) + 1
+	return satAdd(24, satMul(limbs, 8))
+}
+
+// EstimateFIBCRangeBytes returns an upper-bound estimate in bytes for a
+// contiguous FIBC v1 stream covering [start, end], saturating on overflow.
+func EstimateFIBCRangeBytes(start, end uint64) uint64 {
+	if end < start {
+		return 0
+	}
+	count := uint64(math.MaxUint64)
+	if start != 0 || end != math.MaxUint64 {
+		count = end - start + 1
+	}
+	avgBits := (fibmath.BitsFor(start) + fibmath.BitsFor(end)) / 2
+	var avgLimbs uint64
+	if end > 0 {
+		avgLimbs = uint64(avgBits/64) + 1
+	}
+	perFrame := satAdd(24, satMul(avgLimbs, 8))
+	return satMul(count, perFrame)
+}
+
 func formatBytesInternal(b uint64) string {
 	switch {
 	case b >= 1024*1024*1024*1024:

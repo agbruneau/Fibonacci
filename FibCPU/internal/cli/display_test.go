@@ -67,16 +67,20 @@ func TestDisplayResult_O1AtLargeN(t *testing.T) {
 	}
 
 	// Verify O(1) allocation budget at F(1M) (no base-10 string conversion).
-	DisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, io.Discard)
+	if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, orchestration.DefaultScientificPrecision, io.Discard); err != nil {
+		t.Fatalf("WriteDisplayResult F(1M): %v", err)
+	}
 	benchRes := testing.Benchmark(func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			DisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, io.Discard)
+			if err := WriteDisplayResult(f1M, 1_000_000, 10*time.Millisecond, false, true, true, orchestration.DefaultScientificPrecision, io.Discard); err != nil {
+				b.Fatalf("WriteDisplayResult: %v", err)
+			}
 		}
 	})
 	const maxO1BytesPerOp = 16 * 1024
 	if got := benchRes.AllocedBytesPerOp(); got > maxO1BytesPerOp {
-		t.Errorf("DisplayResult(F(1M)) allocated %d B/op, want <= %d B/op", got, maxO1BytesPerOp)
+		t.Errorf("WriteDisplayResult(F(1M)) allocated %d B/op, want <= %d B/op", got, maxO1BytesPerOp)
 	}
 }
 

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestParseListSpec(t *testing.T) {
 	t.Parallel()
@@ -39,7 +42,7 @@ func TestParseListSpec(t *testing.T) {
 
 	t.Run("arbitrary comma indices", func(t *testing.T) {
 		t.Parallel()
-		spec, err := ParseListSpec("0, 10, 93, 5", "")
+		spec, err := ParseListSpec("0,10,93,5", "")
 		if err != nil || spec.IsRange || spec.Count() != 4 || spec.MaxN() != 93 {
 			t.Fatalf("list indices: got (%+v, %v)", spec, err)
 		}
@@ -67,6 +70,20 @@ func TestParseListSpec(t *testing.T) {
 			{"abc..10", ""},
 			{"10..abc", ""},
 			{"-5", ""},
+			{"+5", ""},
+			{"010", ""},
+			{"00", ""},
+			{"0x10", ""},
+			{"0b10", ""},
+			{"1_000", ""},
+			{"1e9", ""},
+			{" 5 , 6 ", ""},
+			{"5,5,10", ""},
+			{"010..20", ""},
+			{"10..020", ""},
+			{" 5", ""},
+			{"   ", ""},
+			{"", " 0..5 "},
 		}
 		for _, tc := range bad {
 			if _, err := ParseListSpec(tc.list, tc.rng); err == nil {
@@ -80,6 +97,14 @@ func TestParseListSpec(t *testing.T) {
 		s := ListSpec{IsRange: true, Start: 10, End: 5}
 		if s.Count() != 0 {
 			t.Errorf("Count() = %d, want 0", s.Count())
+		}
+	})
+
+	t.Run("full uint64 range count saturates without overflow", func(t *testing.T) {
+		t.Parallel()
+		s := ListSpec{IsRange: true, Start: 0, End: math.MaxUint64}
+		if got := s.Count(); got != math.MaxUint64 {
+			t.Errorf("Count() = %d, want math.MaxUint64 (%d)", got, uint64(math.MaxUint64))
 		}
 	})
 

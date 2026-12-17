@@ -21,11 +21,14 @@
 package bigfft
 
 import (
+	"math"
 	"math/big"
 	"math/bits"
 	"strconv"
 	"sync"
 )
+
+const asciiDigits = "0123456789"
 
 const (
 	// DefaultScientificPrecision is the default number of significant digits.
@@ -298,7 +301,7 @@ func formatUint128Digits(buf *[40]byte, v uint128) int {
 		for x > 0 {
 			pos--
 			q := x / 10
-			buf[pos] = byte('0' + x - q*10)
+			buf[pos] = asciiDigits[x-q*10]
 			x = q
 		}
 		return pos
@@ -321,20 +324,20 @@ func formatUint128Digits(buf *[40]byte, v uint128) int {
 		for x > 0 {
 			pos--
 			q := x / 10
-			buf[pos] = byte('0' + x - q*10)
+			buf[pos] = asciiDigits[x-q*10]
 			x = q
 		}
 		return pos
 	}
 	writeFixed19(buf[2:21], rMid)
-	buf[1] = byte('0' + q2)
+	buf[1] = asciiDigits[q2]
 	return 1
 }
 
 func writeFixed19(dst []byte, v uint64) {
 	for i := len(dst) - 1; i >= 0; i-- {
 		q := v / 10
-		dst[i] = byte('0' + v - q*10)
+		dst[i] = asciiDigits[v-q*10]
 		v = q
 	}
 }
@@ -367,8 +370,13 @@ func carryMantissa(mant []byte) bool {
 }
 
 func estimateExp10(bitLen int64) int64 {
-	// bitLen > 128, so bitLen-1 >= 128 > 0.
+	if bitLen <= 1 {
+		return 0
+	}
 	hi, _ := bits.Mul64(uint64(bitLen-1), log10Of2Fixed64)
+	if hi > math.MaxInt64 {
+		return math.MaxInt64
+	}
 	return int64(hi)
 }
 
@@ -403,8 +411,11 @@ func appendSciExtensible(dst []byte, words []big.Word, bitLen int64, precision i
 
 	for k := startK; ; k *= 2 {
 		useK := min(k, bitLen)
+		if useK < 0 {
+			return nil, 0, false
+		}
 		strictHi := useK < bitLen
-		prec := uint(useK + 128)
+		prec := uint(useK) + 128
 		sc := newSciScratch(prec)
 		buildTopKInterval(sc, words, bitLen, useK, prec)
 
@@ -643,7 +654,10 @@ func buildTopKInterval(sc *sciScratch, words []big.Word, bitLen, k int64, prec u
 	dropWords := max(len(words)-needWords, 0)
 	sub := words[dropWords:]
 	subBitLen := bitLen - int64(dropWords)*int64(_W)
-	shift := uint(subBitLen - k)
+	var shift uint
+	if diff := subBitLen - k; diff > 0 {
+		shift = uint(diff)
+	}
 
 	var view big.Int
 	view.SetBits(sub)
@@ -671,6 +685,9 @@ func invPow10IntervalFast(sc *sciScratch, exp int64) {
 	curLo.exp = int64(curLo.mant.MantExp(&curLo.mant))
 	curHi.mant.SetUint64(1)
 	curHi.exp = int64(curHi.mant.MantExp(&curHi.mant))
+	if exp <= 0 {
+		return
+	}
 	for j, e := 0, uint64(exp); e > 0; j, e = j+1, e>>1 {
 		if e&1 != 0 {
 			mulSciFloat(nxtLo, curLo, &invPow10Pow2Lo[j])
@@ -699,6 +716,9 @@ func pow10IntervalDynamic(lo, hi *sciFloat, exp int64, prec uint) {
 	baseHi.mant.SetPrec(prec).SetMode(big.ToPositiveInf).SetUint64(10)
 	baseHi.exp = int64(baseHi.mant.MantExp(&baseHi.mant))
 
+	if exp <= 0 {
+		return
+	}
 	for e := uint64(exp); e > 0; e >>= 1 {
 		if e&1 != 0 {
 			mulSciFloat(lo, lo, &baseLo)

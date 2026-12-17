@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -108,5 +109,85 @@ func TestValidateMemoryBudget_Fits(t *testing.T) {
 	}
 	if report.Estimate.TotalBytes == 0 || report.Estimate.TotalBytes > limitBytes {
 		t.Errorf("estimate total = %d, want non-zero and within limit %d", report.Estimate.TotalBytes, limitBytes)
+	}
+}
+
+func TestValidateMemoryBudget_HostRAMGuardWithoutFlag(t *testing.T) {
+	// Not parallel: overrides package-level hostAvailableMemory hook.
+	orig := hostAvailableMemory
+	t.Cleanup(func() { hostAvailableMemory = orig })
+
+	hostAvailableMemory = func() (uint64, error) {
+		return 1 << 30, nil // 1 GiB available host RAM
+	}
+
+	// F(1e15) (~236.8 TB < 256 TB addressable) must be rejected before allocation.
+	report, err := ValidateMemoryBudget(AppConfig{N: 1_000_000_000_000_000})
+	var merr apperrors.MemoryError
+	if !errors.As(err, &merr) {
+		t.Fatalf("F(1e15) without --memory-limit: expected MemoryError, got %T: %v", err, err)
+	}
+	if !strings.Contains(report.LimitRaw, "available host RAM") {
+		t.Errorf("LimitRaw = %q, expected available host RAM description", report.LimitRaw)
+	}
+	if merr.Requested <= merr.Available {
+		t.Errorf("Requested (%d) should exceed Available (%d)", merr.Requested, merr.Available)
+	}
+
+	// Probe error degrades gracefully (no spurious refusal for small N).
+	hostAvailableMemory = func() (uint64, error) {
+		return 0, errors.New("probe unavailable")
+	}
+	if _, err := ValidateMemoryBudget(AppConfig{N: 1000}); err != nil {
+		t.Fatalf("probe failure should not reject fitting N: %v", err)
+	}
+}
+
+func TestValidateOutputDiskSpace(t *testing.T) {
+	// Not parallel: overrides package-level availableDiskSpace hook.
+	orig := availableDiskSpace
+	t.Cleanup(func() { availableDiskSpace = orig })
+
+	outPath := filepath.Join(t.TempDir(), "nested", "fib.fibc")
+
+	availableDiskSpace = func(string) (uint64, error) {
+		return 1024, nil // 1 KiB free
+	}
+	err := ValidateOutputDiskSpace(AppConfig{
+		N:          10_000_000,
+		Format:     FormatBin,
+		OutputFile: outPath,
+	})
+	var derr DiskSpaceError
+	if !errors.As(err, &derr) {
+		t.Fatalf("expected DiskSpaceError, got %T: %v", err, err)
+	}
+	if derr.RequiredBytes <= derr.AvailableBytes {
+		t.Errorf("RequiredBytes (%d) should exceed AvailableBytes (%d)", derr.RequiredBytes, derr.AvailableBytes)
+	}
+	if !strings.Contains(derr.Error(), "insufficient disk space") {
+		t.Errorf("unexpected error text: %q", derr.Error())
+	}
+
+	// List range mode binary estimate also triggers disk guard when space is tiny.
+	err = ValidateOutputDiskSpace(AppConfig{
+		List:       "0..5000",
+		Format:     FormatNone, // -o defaults to bin in list mode
+		OutputFile: outPath,
+	})
+	if !errors.As(err, &derr) {
+		t.Fatalf("list mode: expected DiskSpaceError, got %T: %v", err, err)
+	}
+
+	// Sufficient disk space passes cleanly.
+	availableDiskSpace = func(string) (uint64, error) {
+		return 1 << 40, nil // 1 TiB free
+	}
+	if err := ValidateOutputDiskSpace(AppConfig{
+		N:          10_000_000,
+		Format:     FormatBin,
+		OutputFile: outPath,
+	}); err != nil {
+		t.Fatalf("unexpected error with 1 TiB free: %v", err)
 	}
 }

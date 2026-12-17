@@ -40,7 +40,7 @@ flowchart LR
         E2 -->|"n < 30 words"| E2a[basicMul / single-pass basicSqr]
         E2 -->|"30 <= n < 1,152 words"| E2b[math/big Karatsuba + reduceTo]
         E2 -->|"n >= 1,152 words (ADR-0016 D3)"| E2c["Recursive negacyclic FFT (O(n log n log log n))<br/>bump-hosted ntransformWithBump + fourierSequential<br/>(0 allocs/op; cyclic fallback for arbitrary n)"]
-        E2a --> E4["arith_decl.go (go:linkname + //go:noescape)<br/>or -tags purego arith_purego.go (math/bits)"]
+        E2a --> E4["arith_amd64.s (baseline x86-64, 0 unsafe)<br/>or !amd64 / -tags purego arith_purego.go (math/bits)"]
         E2b --> E4
         E2c --> E4
     end

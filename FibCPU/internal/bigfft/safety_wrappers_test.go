@@ -499,22 +499,24 @@ func TestPublicEntryPointsNilAndEdgeGuards(t *testing.T) {
 		}
 	}
 
-	// fourierSequential matches fourierRecursive across k=0..4 and validates errors.
-	for _, k := range []uint{0, 1, 2, 3, 4} {
-		const n = 4
-		K := 1 << k
-		src := newFermatVec(K, n)
-		fillFermatVec(src, uint64(k)+10)
-		dstSeq := newFermatVec(K, n)
-		dstRef := newFermatVec(K, n)
-		if err := fourierSequential(dstSeq, src, false, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
-			t.Fatalf("fourierSequential(k=%d) error: %v", k, err)
-		}
-		if err := fourierRecursive(dstRef, src, false, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
-			t.Fatalf("fourierRecursive(k=%d) error: %v", k, err)
-		}
-		for i := range dstRef {
-			assertFermatEqual(t, dstSeq[i], dstRef[i])
+	// fourierSequential matches fourierRecursive across k=0..4 (forward and inverse) and validates errors.
+	for _, backward := range []bool{false, true} {
+		for _, k := range []uint{0, 1, 2, 3, 4} {
+			const n = 4
+			K := 1 << k
+			src := newFermatVec(K, n)
+			fillFermatVec(src, uint64(k)+10)
+			dstSeq := newFermatVec(K, n)
+			dstRef := newFermatVec(K, n)
+			if err := fourierSequential(dstSeq, src, backward, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
+				t.Fatalf("fourierSequential(k=%d, backward=%v) error: %v", k, backward, err)
+			}
+			if err := fourierRecursive(dstRef, src, backward, n, k, k, make(fermat, n+1), make(fermat, n+1)); err != nil {
+				t.Fatalf("fourierRecursive(k=%d, backward=%v) error: %v", k, backward, err)
+			}
+			for i := range dstRef {
+				assertFermatEqual(t, dstSeq[i], dstRef[i])
+			}
 		}
 	}
 	badSrc := newFermatVec(4, 4)

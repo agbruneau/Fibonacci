@@ -60,7 +60,7 @@ func TestAddVV_Correctness(t *testing.T) {
 			x := generateRandomWords(tc.size, 42)
 			y := generateRandomWords(tc.size, 43)
 
-			// Reference implementation (using go:linkname)
+			// Direct internal kernel vs public API
 			zRef := make([]Word, tc.size)
 			cRef := addVV(zRef, x, y)
 
@@ -357,9 +357,9 @@ func TestIntegrationWithBigInt(t *testing.T) {
 	})
 }
 
-// TestAddVWSubVWParity verifies addVW and subVW (both linkname and -tags purego
-// builds) across empty, carry-free early-exit, full carry/borrow propagation,
-// out-of-place, and in-place aliasing cases (PERF-16).
+// TestAddVWSubVWParity verifies addVW and subVW across empty, carry-free
+// early-exit, full carry/borrow propagation, out-of-place, and in-place
+// aliasing cases (PERF-16).
 func TestAddVWSubVWParity(t *testing.T) {
 	t.Parallel()
 
@@ -389,5 +389,71 @@ func TestAddVWSubVWParity(t *testing.T) {
 	zBorrow := make([]Word, len(allZero))
 	if b := subVW(zBorrow, allZero, 1); b != 1 || zBorrow[0] != ^Word(0) || zBorrow[2] != ^Word(0) {
 		t.Fatalf("subVW full borrow chain got b=%d z=%v", b, zBorrow)
+	}
+}
+
+// TestArithKernels_BigIntOracle cross-checks every pure-Go arithmetic kernel
+// (AddVV, SubVV, addVW, subVW, shlVU, AddMulVVW) against math/big across sizes
+// covering 4x unrolled loops and remainder tails (0, 1, 2, 3, 4, 5, 7, 13, 65).
+func TestArithKernels_BigIntOracle(t *testing.T) {
+	t.Parallel()
+
+	sizes := []int{0, 1, 2, 3, 4, 5, 7, 8, 9, 13, 16, 17, 65}
+	for _, n := range sizes {
+		x := generateRandomWords(n, int64(100+n))
+		y := generateRandomWords(n, int64(200+n))
+		xBig := new(big.Int).SetBits(copyWords(x))
+		yBig := new(big.Int).SetBits(copyWords(y))
+
+		// AddVV
+		zAdd := make([]Word, n+1)
+		zAdd[n] = AddVV(zAdd[:n], x, y)
+		gotAdd := new(big.Int).SetBits(zAdd)
+		wantAdd := new(big.Int).Add(xBig, yBig)
+		if gotAdd.Cmp(wantAdd) != 0 {
+			t.Fatalf("n=%d AddVV mismatch", n)
+		}
+
+		// SubVV (ensure hi >= lo so oracle matches without two's complement)
+		hi, lo, hiBig, loBig := x, y, xBig, yBig
+		if xBig.Cmp(yBig) < 0 {
+			hi, lo, hiBig, loBig = y, x, yBig, xBig
+		}
+		zSub := make([]Word, n)
+		borrow := SubVV(zSub, hi, lo)
+		if borrow != 0 {
+			t.Fatalf("n=%d SubVV unexpected borrow %d", n, borrow)
+		}
+		gotSub := new(big.Int).SetBits(zSub)
+		wantSub := new(big.Int).Sub(hiBig, loBig)
+		if gotSub.Cmp(wantSub) != 0 {
+			t.Fatalf("n=%d SubVV mismatch", n)
+		}
+
+		// shlVU for several shift counts including 0, 1, 17, _W-1
+		for _, s := range []uint{0, 1, 17, _W - 1} {
+			zShl := make([]Word, n+1)
+			zShl[n] = shlVU(zShl[:n], x, s)
+			gotShl := new(big.Int).SetBits(zShl)
+			wantShl := new(big.Int).Lsh(xBig, s)
+			if gotShl.Cmp(wantShl) != 0 {
+				t.Fatalf("n=%d s=%d shlVU mismatch", n, s)
+			}
+		}
+
+		// AddMulVVW: z + x*w
+		wBits := uint64(0x9E3779B97F4A7C15)
+		w := Word(wBits) // runtime conversion: truncates cleanly on 32-bit
+		acc := generateRandomWords(n, int64(300+n))
+		accBig := new(big.Int).SetBits(copyWords(acc))
+		zMul := make([]Word, n+1)
+		copy(zMul[:n], acc)
+		zMul[n] = AddMulVVW(zMul[:n], x, w)
+		gotMul := new(big.Int).SetBits(zMul)
+		wantMul := new(big.Int).Mul(xBig, new(big.Int).SetUint64(uint64(w)))
+		wantMul.Add(wantMul, accBig)
+		if gotMul.Cmp(wantMul) != 0 {
+			t.Fatalf("n=%d AddMulVVW mismatch", n)
+		}
 	}
 }

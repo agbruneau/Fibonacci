@@ -20,17 +20,16 @@ commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
 [`docs/adr/`](docs/adr/) (`0001`–`0017`), et l'index des identifiants dans
 [`docs/audits/INDEX.md`](docs/audits/INDEX.md).
 
-**État vérifié (moteur hybride Fermat + NTT 3×64 bits `5-smooth`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
-(Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
-`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `139` fichiers `.go` prod / `27 127` LOC, `143` fichiers `*_test.go` / `38 176` LOC, `960` tests, `54` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `17` ADR `0001`–`0017`, `0` `//nolint`/`//nosec`, `0` `unsafe`), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **93,4 %** Windows / **93,3 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
+**État vérifié (moteur hybride Fermat + NTT 3×64 bits `5-smooth`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) et passe de durcissement `2026-12-17`)** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
+(Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.27.5` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
+`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `139` fichiers `.go` prod / `27 730` LOC + `1` noyau assembleur de base `arith_amd64.s`, `149` fichiers `*_test.go` / `39 542` LOC, `971` tests, `54` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `17` ADR `0001`–`0017`, `2` `//nolint` + `16` `#nosec` locaux justifiés et vérifiés par `invariants_test.go`, **`0` `unsafe` en production**), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **92,4 %** Windows / **92,1 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
 Relevés antérieurs : 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
 vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
 [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibCPU/`, ce workflow
 ne s'exécute pas : GitHub ne lit que le `.github/` de la racine.
 
 ⚠ **Limites déclarées.** Le backend `gmp` exige les en-têtes `libgmp-dev` (vérifié sous Linux/WSL et par le
-job CI `gmp` ; sauté sous Windows natif sans MinGW/WSL). Sous Windows natif, l'étape 6 (`govulncheck`) de
-`scripts/check.ps1` rencontre sur cet hôte une erreur TLS CA environnementale (`x509: certificate signed by unknown authority`), compensée par `govulncheck v1.7.0` vert en WSL2 sur les mêmes `go.mod`/`go.sum`. Les cibles 32 bits compilent depuis le 2026-09-07
+job CI `gmp` ; sauté sous Windows natif sans MinGW/WSL). `govulncheck v1.7.0` passe sous Windows natif (`check.ps1`) comme sous WSL2 (`check.sh`) avec `0` vulnérabilité atteignable. Les cibles 32 bits compilent depuis le 2026-09-07
 et leur suite de tests passe sous `GOARCH=386` depuis le 2026-11-07, mais elles ne sont ni testées en CI
 ni distribuées en binaires précompilés ([`docs/PORTABILITY.md`](docs/PORTABILITY.md) §1).
 
@@ -170,14 +169,14 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 | `internal/config` | Parsing flags + variables d'environnement, estimation des seuils |
 | `internal/fibc` | Codec binaire canonique `"FIBC"` v1 (feuille pure : en-tête 24 o, tampon `256 KiB` déroulé `4×`, `0 unsafe`, flux multi-trames) |
 | `internal/progress` | Pattern observer (chemin de production : `Freeze`) |
-| `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration à la résolution de `QueryPerformanceCounter` sous Windows |
+| `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration via `GetSystemTimePreciseAsFileTime` sous Windows (`100 ns`, `0 unsafe`) |
 | `test/e2e` | Tests bout-en-bout du binaire CLI (hors `internal/`) |
 
 ## Performance
 
-### Relevé `2026-12-15` — Mise à l'échelle `100M..100B` hybride Fermat + NTT 3×64b ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))
+### Relevé `2026-12-15` (`f9316d9`) — Mise à l'échelle `100M..100B` hybride Fermat + NTT 3×64b ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md))
 
-Mesuré séquentiellement sans contention (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24C/24T, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` et Windows 11 natif `go1.27.5` post-`wsl --shutdown`), avec parité cryptographique `"FIBC"` v1 `SHA-256` **64/64 exacte** contre `FibCPUGPU` CUDA sur `1B`, `10B`, `50B` et `100B` :
+Mesuré séquentiellement sans contention sur le commit `f9316d9` (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24C/24T, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.26.1` et Windows 11 natif `go1.27.5` post-`wsl --shutdown`), avec parité cryptographique `"FIBC"` v1 `SHA-256` **64/64 exacte** contre `FibCPUGPU` CUDA sur `1B`, `10B`, `50B` et `100B` :
 
 | Jalon ($N$) | Mode | WSL2 `calc` / `wall` (`bin`) | WSL2 `VmHWM` | Win `calc` / `wall` | Win `PeakWS` | `SHA-256[:12]` (`"FIBC"` v1) |
 |---:|---|---:|---:|---:|---:|---|
@@ -293,7 +292,7 @@ fibcalc [flags]
 
 | Flag | Raccourci | Défaut | Description |
 |---|---|---|---|
-| `-n` | | 100 000 000 | Indice Fibonacci. Un n dont l'estimation mémoire dépasse le tas adressable par Go (256 Tio en 64 bits, soit n au-delà d'environ 1,8·10¹³ ; 4 Gio en 32 bits) est refusé, code 4. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
+| `-n` | | 100 000 000 | Indice Fibonacci décimal strict (`0` ou `[1-9][0-9]*`, rejette `010`, `0x10`, `+5`, espaces, `1_000`, `1e9`). Un n dont l'estimation mémoire dépasse la RAM disponible de l'hôte (par défaut sans `-memory-limit`) ou le tas adressable par Go (`256 Tio` en 64 bits, soit n au-delà d'environ `1,08·10¹⁵` avec le budget par morceaux ADR-0017 ; `4 Gio` en 32 bits) est refusé avant allocation, code 4. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
 | `-algo` | | `all` | `fast`, `matrix`, `fft` ou `all` (comparaison) ; `gmp` en plus sous `-tags gmp` |
 | `-format` | | `none` | Format de sortie : `none` (résumé standard), `bin` (flux binaire canonique `FIBC` v1) ou `sci` (notation scientifique $O(1)$) |
 | `-precision` | | `7` | Nombre de chiffres significatifs en notation scientifique (`1..34`, arrondi half-to-even) |
@@ -382,9 +381,9 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
-- **Suite de tests et fuzzing** : `143` fichiers `*_test.go` (`38 176` LOC), **`960` tests**, **`54` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `gopter` et `26` vecteurs golden (`N <= 200 000`).
+- **Suite de tests et fuzzing** : `149` fichiers `*_test.go` (`39 542` LOC), **`971` tests**, **`54` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `gopter` et `26` vecteurs golden (`N <= 200 000`).
 - **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
-  dernière mesure **93,4 %** des instructions sous Windows natif et **93,3 %** en WSL2 (post-[ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md), **23 paquets / 48 arêtes**). Le chiffre est daté, pas figé ; le plancher,
+  dernière mesure **92,4 %** des instructions sous Windows natif et **92,1 %** en WSL2 (passe de durcissement `2026-12-17`, **23 paquets / 48 arêtes**). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
   angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
@@ -420,7 +419,7 @@ make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benc
 make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 139 fichiers / 27 127 LOC prod, 143 fichiers / 38 176 LOC test)
+make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 139 fichiers .go / 27 730 LOC prod + 1 .s, 149 fichiers / 39 542 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :
