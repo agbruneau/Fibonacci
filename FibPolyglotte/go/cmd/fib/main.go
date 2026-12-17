@@ -290,9 +290,12 @@ func writeSingleTerm(stdout io.Writer, n int, v *big.Int, format outputFormat, p
 		return fib.WriteFIBCBig(stdout, uint64(n), v)
 	case formatExp:
 		var stack [64]byte
-		b := fib.AppendExpBig(stack[:0], v, precision)
+		b, err := fib.AppendExpBig(stack[:0], v, precision)
+		if err != nil {
+			return err
+		}
 		b = append(b, '\n')
-		_, err := stdout.Write(b)
+		_, err = stdout.Write(b)
 		return err
 	case formatNone:
 		return nil
@@ -359,7 +362,10 @@ func runList(o options, stdout, stderr io.Writer, term termFunc) int {
 					return err
 				}
 			case formatExp:
-				b := fib.AppendExpWords(lineBuf[:0], limbs, bitLen, o.precision)
+				b, err := fib.AppendExpWords(lineBuf[:0], limbs, bitLen, o.precision)
+				if err != nil {
+					return err
+				}
 				b = append(b, '\n')
 				if _, err := out.Write(b); err != nil {
 					writeErr = err
@@ -410,7 +416,11 @@ func runList(o options, stdout, stderr io.Writer, term termFunc) int {
 				return 1
 			}
 		case formatExp:
-			b := fib.AppendExpBig(lineBuf[:0], v, o.precision)
+			b, err := fib.AppendExpBig(lineBuf[:0], v, o.precision)
+			if err != nil {
+				fmt.Fprintf(stderr, "fib: %v\n", err)
+				return 2
+			}
 			b = append(b, '\n')
 			if _, err := out.Write(b); err != nil {
 				fmt.Fprintf(stderr, "fib: erreur ecriture : %+q\n", err.Error())

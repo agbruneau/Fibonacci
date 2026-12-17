@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -399,11 +400,20 @@ func TestPERFGO14_FormatFIBCEtStreamingBinaire(t *testing.T) {
 		}
 		good := valid.Bytes()
 
+		makeHdr := func(n, bitLen uint64) []byte {
+			var b [fib.FIBCHeaderSize]byte
+			copy(b[0:4], "FIBC")
+			binary.LittleEndian.PutUint32(b[4:8], fib.FIBCVersion)
+			binary.LittleEndian.PutUint64(b[8:16], n)
+			binary.LittleEndian.PutUint64(b[16:24], bitLen)
+			return b[:]
+		}
 		cases := []struct {
 			name string
 			data []byte
 		}{
 			{"en-tete tronque", good[:12]},
+			{"payload absent (0 octet)", good[:24]},
 			{"payload tronque", good[:28]},
 			{"magic invalide", append([]byte("NOPE"), good[4:]...)},
 			{"version invalide", func() []byte {
@@ -411,16 +421,123 @@ func TestPERFGO14_FormatFIBCEtStreamingBinaire(t *testing.T) {
 				binary.LittleEndian.PutUint32(b[4:8], 2)
 				return b
 			}()},
-			{"bitLen non normalise", func() []byte {
+			{"bitLen non normalise (bits hauts manquants)", func() []byte {
 				b := slices.Clone(good)
 				binary.LittleEndian.PutUint64(b[16:24], 64) // 55 n'a que 6 bits, pas 64
 				return b
 			}()},
+			{"bits excedentaires au-dessus de bitLen", func() []byte {
+				b := slices.Clone(good)
+				binary.LittleEndian.PutUint64(b[16:24], 5) // 55 a 6 bits, donc bit 5 excède bitLen=5
+				return b
+			}()},
+			{"limbe de tete nul", func() []byte {
+				b := makeHdr(10, 65)
+				b = append(b, make([]byte, 16)...)
+				binary.LittleEndian.PutUint64(b[24:32], 55)
+				return b
+			}()},
+			{"n non nul avec bitLen nul", makeHdr(5, 0)},
+			{"n nul avec bitLen non nul", func() []byte {
+				b := makeHdr(0, 1)
+				var limb [8]byte
+				binary.LittleEndian.PutUint64(limb[:], 1)
+				return append(b, limb[:]...)
+			}()},
+			{"bitLen depasse 2^61 (2^61 + 1)", makeHdr(1, fib.FIBCMaxBitLen+1)},
+			{"bitLen = 2^61 tronque sans OOM", makeHdr(1, fib.FIBCMaxBitLen)},
+			{"bitLen = MaxUint64 sans panic ni OOM", makeHdr(1, ^uint64(0))},
 		}
 		for _, tc := range cases {
 			if _, err := fib.DecodeFIBCStream(bytes.NewReader(tc.data)); err == nil {
 				t.Errorf("DecodeFIBCStream(%s) a réussi, attendu une erreur", tc.name)
 			}
+			if _, err := fib.ReadFIBCFrame(bytes.NewReader(tc.data)); err == nil {
+				t.Errorf("ReadFIBCFrame(%s) a réussi, attendu une erreur", tc.name)
+			}
+		}
+
+		// Encodeurs : rejet des trames non canoniques (bijection n==0 <=> bitlen==0, normalisation, dépassement 2^61).
+		var sink bytes.Buffer
+		if err := fib.WriteFIBCBig(&sink, 5, big.NewInt(0)); err == nil {
+			t.Error("WriteFIBCBig(5, 0) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCBig(&sink, 0, big.NewInt(1)); err == nil {
+			t.Error("WriteFIBCBig(0, 1) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCBig(&sink, 1, big.NewInt(-1)); err == nil {
+			t.Error("WriteFIBCBig(1, -1) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCWords(&sink, 5, nil, 0); err == nil {
+			t.Error("WriteFIBCWords(5, nil, 0) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCWords(&sink, 0, []uint64{1}, 1); err == nil {
+			t.Error("WriteFIBCWords(0, [1], 1) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCWords(&sink, 1, []uint64{1}, fib.FIBCMaxBitLen+1); err == nil {
+			t.Error("WriteFIBCWords(bitLen > 2^61) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCWords(&sink, 10, []uint64{55}, 5); err == nil {
+			t.Error("WriteFIBCWords(bits excedentaires) a réussi, attendu une erreur")
+		}
+		if err := fib.WriteFIBCWords(&sink, 10, []uint64{55, 0}, 65); err == nil {
+			t.Error("WriteFIBCWords(limbe de tete nul) a réussi, attendu une erreur")
+		}
+	})
+
+	t.Run("PERF-GO-14 : ReadFIBCFrame lit l'oracle trame par trame en flux O(1) jusqu'à io.EOF", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "contracts", "oracle.fibc"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := bytes.NewReader(raw)
+		var count int
+		for {
+			fr, err := fib.ReadFIBCFrame(r)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("ReadFIBCFrame trame %d : %v", count, err)
+			}
+			if fr.N != uint64(count) {
+				t.Fatalf("trame %d : N=%d", count, fr.N)
+			}
+			count++
+		}
+		if count != 2001 {
+			t.Fatalf("ReadFIBCFrame a lu %d trames, attendu 2001", count)
+		}
+	})
+}
+
+// FuzzDecodeFIBCStream éprouve ReadFIBCFrame / DecodeFIBCStream contre toute entrée arbitraire (ARC-03).
+func FuzzDecodeFIBCStream(f *testing.F) {
+	var sample bytes.Buffer
+	_ = fib.WriteFIBCBig(&sample, 0, big.NewInt(0))
+	_ = fib.WriteFIBCBig(&sample, 10, big.NewInt(55))
+	f.Add(sample.Bytes())
+	f.Add([]byte("FIBC\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x20"))
+	f.Add([]byte("FIBC\x01\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		frames, err := fib.DecodeFIBCStream(bytes.NewReader(data))
+		if err != nil {
+			return
+		}
+		var roundTrip bytes.Buffer
+		for _, fr := range frames {
+			if (fr.N == 0) != (fr.BitLen == 0) {
+				t.Fatalf("invariant (N==0)==(BitLen==0) violé : N=%d BitLen=%d", fr.N, fr.BitLen)
+			}
+			if fr.BitLen > fib.FIBCMaxBitLen {
+				t.Fatalf("BitLen hors borne : %d", fr.BitLen)
+			}
+			if err := fib.WriteFIBCWords(&roundTrip, fr.N, fr.Limbs, fr.BitLen); err != nil {
+				t.Fatalf("ré-encodage d'une trame acceptée échoué : %v", err)
+			}
+		}
+		if !bytes.Equal(roundTrip.Bytes(), data) {
+			t.Fatalf("aller-retour FIBC non canonique")
 		}
 	})
 }
@@ -474,23 +591,57 @@ func TestPERFGO21_FormatExponentielExactO1(t *testing.T) {
 			{"F(1000000) P=1", mustFib(t, 1_000_000, "fast"), 1, "2e+208987"},
 		}
 		for _, tc := range cases {
-			gotBig := fib.FormatExpBig(tc.val, tc.p)
+			gotBig, err := fib.FormatExpBig(tc.val, tc.p)
+			if err != nil {
+				t.Fatalf("%s : FormatExpBig erreur inattendue : %v", tc.name, err)
+			}
 			if gotBig != tc.want {
 				t.Errorf("%s : FormatExpBig = %q, attendu %q", tc.name, gotBig, tc.want)
 			}
-			// Parité FormatExpWords vs FormatExpBig.
+			// Parité FormatExpWords vs FormatExpBig (indice canonique : n=0 ssi val==0).
 			var buf bytes.Buffer
-			if err := fib.WriteFIBCBig(&buf, 1, tc.val); err != nil {
+			frameN := uint64(1)
+			if tc.val.Sign() == 0 {
+				frameN = 0
+			}
+			if err := fib.WriteFIBCBig(&buf, frameN, tc.val); err != nil {
 				t.Fatal(err)
 			}
 			dec, err := fib.DecodeFIBCStream(&buf)
 			if err != nil {
 				t.Fatal(err)
 			}
-			gotWords := fib.FormatExpWords(dec[0].Limbs, dec[0].BitLen, tc.p)
+			gotWords, err := fib.FormatExpWords(dec[0].Limbs, dec[0].BitLen, tc.p)
+			if err != nil {
+				t.Fatalf("%s : FormatExpWords erreur inattendue : %v", tc.name, err)
+			}
 			if gotWords != tc.want {
 				t.Errorf("%s : FormatExpWords = %q, attendu %q", tc.name, gotWords, tc.want)
 			}
+		}
+	})
+
+	t.Run("PERF-GO-21 : erreurs idiomatiques sur précision hors borne ou valeur négative (zéro panic)", func(t *testing.T) {
+		var dst [64]byte
+		for _, badP := range []int{-1, 0, 35, 100} {
+			if _, err := fib.AppendExpWords(dst[:0], []uint64{1}, 1, badP); err == nil {
+				t.Errorf("AppendExpWords(P=%d) devait retourner une erreur", badP)
+			}
+			if _, err := fib.FormatExpWords([]uint64{1}, 1, badP); err == nil {
+				t.Errorf("FormatExpWords(P=%d) devait retourner une erreur", badP)
+			}
+			if _, err := fib.AppendExpBig(dst[:0], big.NewInt(1), badP); err == nil {
+				t.Errorf("AppendExpBig(P=%d) devait retourner une erreur", badP)
+			}
+			if _, err := fib.FormatExpBig(big.NewInt(1), badP); err == nil {
+				t.Errorf("FormatExpBig(P=%d) devait retourner une erreur", badP)
+			}
+		}
+		if _, err := fib.AppendExpBig(dst[:0], big.NewInt(-1), 7); err == nil {
+			t.Error("AppendExpBig(-1) devait retourner une erreur")
+		}
+		if _, err := fib.FormatExpBig(big.NewInt(-1), 7); err == nil {
+			t.Error("FormatExpBig(-1) devait retourner une erreur")
 		}
 	})
 
@@ -498,8 +649,14 @@ func TestPERFGO21_FormatExponentielExactO1(t *testing.T) {
 		for _, p := range []int{1, 7, 17, 24, 25, 34} {
 			for n := 0; n <= 2000; n++ {
 				fr := frames[n]
-				a := fib.FormatExpWords(fr.Limbs, fr.BitLen, p)
-				b := fib.FormatExpBig(fr.BigInt(), p)
+				a, err := fib.FormatExpWords(fr.Limbs, fr.BitLen, p)
+				if err != nil {
+					t.Fatalf("F(%d) P=%d Words : %v", n, p, err)
+				}
+				b, err := fib.FormatExpBig(fr.BigInt(), p)
+				if err != nil {
+					t.Fatalf("F(%d) P=%d Big : %v", n, p, err)
+				}
 				if a != b {
 					t.Fatalf("F(%d) P=%d : Words=%q != Big=%q", n, p, a, b)
 				}
@@ -510,15 +667,17 @@ func TestPERFGO21_FormatExponentielExactO1(t *testing.T) {
 	t.Run("PERF-GO-21 : AppendExpWords sur le chemin rapide (<=128 bits et >128 bits, P=7) fait 0 allocation", func(t *testing.T) {
 		// Chauffer pow5Table une fois avant la mesure.
 		var dst [64]byte
-		_ = fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7)
+		if _, err := fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7); err != nil {
+			t.Fatal(err)
+		}
 
 		if got := testing.AllocsPerRun(allocsRuns, func() {
-			_ = fib.AppendExpWords(dst[:0], frames[90].Limbs, frames[90].BitLen, 7)
+			_, _ = fib.AppendExpWords(dst[:0], frames[90].Limbs, frames[90].BitLen, 7)
 		}); got != 0 {
 			t.Errorf("AppendExpWords(F(90), P=7) alloue %v fois, attendu 0", got)
 		}
 		if got := testing.AllocsPerRun(allocsRuns, func() {
-			_ = fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7)
+			_, _ = fib.AppendExpWords(dst[:0], frames[2000].Limbs, frames[2000].BitLen, 7)
 		}); got != 0 {
 			t.Errorf("AppendExpWords(F(2000), P=7) alloue %v fois, attendu 0", got)
 		}

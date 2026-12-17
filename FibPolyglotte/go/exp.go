@@ -869,12 +869,13 @@ func appendMantissaExp(dst []byte, q u128, e uint64, precision int) []byte {
 }
 
 // AppendExpWords ajoute à dst la représentation exponentielle O(1) de l'entier non signé (words, bitLen) sans allocation.
-func AppendExpWords(dst []byte, words []uint64, bitLen uint64, precision int) []byte {
+// Retourne une erreur idiomatique si precision est hors [ExpMinPrecision, ExpMaxPrecision].
+func AppendExpWords(dst []byte, words []uint64, bitLen uint64, precision int) ([]byte, error) {
 	if precision < ExpMinPrecision || precision > ExpMaxPrecision {
-		panic(fmt.Sprintf("fib: precision hors borne (%d..%d) : %d", ExpMinPrecision, ExpMaxPrecision, precision))
+		return dst, fmt.Errorf("fib: precision hors borne (%d..%d) : %d", ExpMinPrecision, ExpMaxPrecision, precision)
 	}
 	if bitLen == 0 {
-		return append(dst, '0')
+		return append(dst, '0'), nil
 	}
 	if bitLen <= 128 {
 		var x u128
@@ -885,7 +886,7 @@ func AppendExpWords(dst []byte, words []uint64, bitLen uint64, precision int) []
 			x.hi = words[1]
 		}
 		q, e := resolveU128Exp(x, bitLen, precision)
-		return appendMantissaExp(dst, q, e, precision)
+		return appendMantissaExp(dst, q, e, precision), nil
 	}
 
 	e0, _ := bits.Mul64(bitLen-1, log10TwoQ64)
@@ -893,29 +894,34 @@ func AppendExpWords(dst []byte, words []uint64, bitLen uint64, precision int) []
 	if precision <= 24 && k < (uint64(1)<<32) {
 		xLo := extractTop127Words(words, bitLen)
 		if q, e, ok := tryFastIntervalExp(xLo, bitLen, e0, k, precision); ok {
-			return appendMantissaExp(dst, q, e, precision)
+			return appendMantissaExp(dst, q, e, precision), nil
 		}
 	}
 	q, e := resolveGeneralIntervalExp(words, nil, bitLen, e0, k, precision)
-	return appendMantissaExp(dst, q, e, precision)
+	return appendMantissaExp(dst, q, e, precision), nil
 }
 
 // FormatExpWords rend la représentation exponentielle O(1) exacte (half-to-even) de l'entier représenté par (words, bitLen).
-func FormatExpWords(words []uint64, bitLen uint64, precision int) string {
+func FormatExpWords(words []uint64, bitLen uint64, precision int) (string, error) {
 	var stack [64]byte
-	return string(AppendExpWords(stack[:0], words, bitLen, precision))
+	b, err := AppendExpWords(stack[:0], words, bitLen, precision)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 // AppendExpBig ajoute à dst la représentation exponentielle O(1) exacte (half-to-even) de x sans conversion base 10 de x.
-func AppendExpBig(dst []byte, x *big.Int, precision int) []byte {
+// Retourne une erreur idiomatique si precision est hors borne ou si x < 0.
+func AppendExpBig(dst []byte, x *big.Int, precision int) ([]byte, error) {
 	if precision < ExpMinPrecision || precision > ExpMaxPrecision {
-		panic(fmt.Sprintf("fib: precision hors borne (%d..%d) : %d", ExpMinPrecision, ExpMaxPrecision, precision))
+		return dst, fmt.Errorf("fib: precision hors borne (%d..%d) : %d", ExpMinPrecision, ExpMaxPrecision, precision)
 	}
 	if x == nil || x.Sign() == 0 {
-		return append(dst, '0')
+		return append(dst, '0'), nil
 	}
 	if x.Sign() < 0 {
-		panic("fib: FormatExpBig attend un entier non negatif")
+		return dst, fmt.Errorf("fib: FormatExpBig attend un entier non negatif")
 	}
 	bitLen := uint64(x.BitLen())
 	raw := x.Bits()
@@ -931,7 +937,7 @@ func AppendExpBig(dst []byte, x *big.Int, precision int) []byte {
 			u.lo, u.hi = w[0], w[1]
 		}
 		q, e := resolveU128Exp(u, bitLen, precision)
-		return appendMantissaExp(dst, q, e, precision)
+		return appendMantissaExp(dst, q, e, precision), nil
 	}
 
 	e0, _ := bits.Mul64(bitLen-1, log10TwoQ64)
@@ -939,15 +945,19 @@ func AppendExpBig(dst []byte, x *big.Int, precision int) []byte {
 	if precision <= 24 && k < (uint64(1)<<32) {
 		xLo := extractTop127Big(raw, bitLen)
 		if q, e, ok := tryFastIntervalExp(xLo, bitLen, e0, k, precision); ok {
-			return appendMantissaExp(dst, q, e, precision)
+			return appendMantissaExp(dst, q, e, precision), nil
 		}
 	}
 	q, e := resolveGeneralIntervalExp(nil, x, bitLen, e0, k, precision)
-	return appendMantissaExp(dst, q, e, precision)
+	return appendMantissaExp(dst, q, e, precision), nil
 }
 
 // FormatExpBig rend la représentation exponentielle O(1) exacte (half-to-even) de x sans conversion base 10 de x.
-func FormatExpBig(x *big.Int, precision int) string {
+func FormatExpBig(x *big.Int, precision int) (string, error) {
 	var stack [64]byte
-	return string(AppendExpBig(stack[:0], x, precision))
+	b, err := AppendExpBig(stack[:0], x, precision)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }

@@ -94,10 +94,11 @@ fn bib_09_cassini_a_n_100000_pour_chaque_algorithme() {
 
 fn collect_range(start: u64, end: u64) -> Vec<(u64, BinaryTerm)> {
     let mut out = Vec::new();
-    let _ = stream_fib_range::<std::convert::Infallible>(start, end, |k, limbs| {
+    stream_fib_range::<std::convert::Infallible>(start, end, |k, limbs| {
         out.push((k, BinaryTerm::from_limbs(limbs.to_vec())));
         Ok(())
-    });
+    })
+    .unwrap_or_else(|never| match never {});
     out
 }
 

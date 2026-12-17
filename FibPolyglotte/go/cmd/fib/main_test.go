@@ -173,14 +173,14 @@ func TestPERFGO10_LAlgorithmeNommeEstCeluiQuiCalcule(t *testing.T) {
 				var called []string
 				term := func(_ int, algo string) (*big.Int, error) {
 					called = append(called, algo)
-					return big.NewInt(0), nil
+					return big.NewInt(1), nil
 				}
 				var stdout, stderr writeCounter
 				if code := run(args, &stdout, &stderr, term); code != 0 {
 					t.Fatalf("run %v rend %d, attendu 0", args, code)
 				}
 				frames, err := fib.DecodeFIBCStream(bytes.NewReader(stdout.bytes()))
-				if err != nil || len(frames) != 1 || frames[0].N != uint64(n) || frames[0].BitLen != 0 {
+				if err != nil || len(frames) != 1 || frames[0].N != uint64(n) || frames[0].BitLen != 1 {
 					t.Fatalf("stdout FIBC inattendu : frames=%+v err=%v", frames, err)
 				}
 				var named []string
@@ -303,6 +303,10 @@ func TestPERFGO17_BornesGrammaireEtRejets(t *testing.T) {
 		if o, err := parse([]string{"--list", "0,10,10000000000"}); err != nil || !slices.Equal(o.indices, []int{0, 10, maxTerm}) {
 			t.Fatalf("parse(--list n1,n2,n3) = (%+v, %v)", o, err)
 		}
+		maxArb := strings.TrimSuffix(strings.Repeat("0,", maxList+1), ",")
+		if o, err := parse([]string{"--list", maxArb}); err != nil || len(o.indices) != maxList+1 {
+			t.Fatalf("parse(--list %d indices) = (len=%d, %v)", maxList+1, len(o.indices), err)
+		}
 		if o, err := parse([]string{"--exp", "--format", "bin", "5"}); err != nil || o.format != formatBin {
 			t.Fatalf("--exp puis --format bin : format=%v err=%v", o.format, err)
 		}
@@ -330,6 +334,7 @@ func TestPERFGO17_BornesGrammaireEtRejets(t *testing.T) {
 			{"--list", ",1"},
 			{"--list", "1,,2"},
 			{"--list", "1,10000000001"},
+			{"--list", strings.TrimSuffix(strings.Repeat("0,", maxList+2), ",")},
 			{"--list", "--algo", "fast", "5"},
 			{"--precision", "0", "5"},
 			{"--precision", "35", "5"},

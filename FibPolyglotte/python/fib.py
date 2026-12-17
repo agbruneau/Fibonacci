@@ -171,19 +171,79 @@ def fib_list(n):
 
 FIBC_MAGIC = b"FIBC"
 FIBC_VERSION = 1
+FIBC_MAX_BITLEN = 1 << 61
 _FIBC_HEADER = struct.Struct("<4sIQQ")
+_FIBC_READ_CHUNK = 65_536
 
 
 def encode_fibc(n, value):
     """Encode (n, value) en trame binaire canonique « FIBC » v1 little-endian."""
     _check_index(n)
     _check_index(value)
+    if n >= (1 << 64):
+        raise ValueError(f"indice FIBC hors u64 : {n}")
     bitlen = value.bit_length()
+    if (n == 0) != (bitlen == 0):
+        raise ValueError(f"invariant FIBC bitlen==0 ssi n==0 viole (n={n}, bitlen={bitlen})")
+    if bitlen > FIBC_MAX_BITLEN:
+        raise ValueError(f"bitlen FIBC hors limite (> 2^61) : {bitlen}")
     limbs = 0 if bitlen == 0 else ((bitlen - 1) >> 6) + 1
     header = _FIBC_HEADER.pack(FIBC_MAGIC, FIBC_VERSION, n, bitlen)
     if limbs == 0:
         return header
     return header + value.to_bytes(limbs << 3, "little")
+
+
+def _read_exact(stream, size, allow_eof_at_start=False):
+    chunks = []
+    got = 0
+    while got < size:
+        part = stream.read(min(_FIBC_READ_CHUNK, size - got))
+        if not part:
+            if allow_eof_at_start and got == 0:
+                return None
+            raise ValueError(f"flux FIBC tronque ({got}/{size} o)")
+        chunks.append(part)
+        got += len(part)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def read_fibc_frame(stream):
+    """Lit une trame « FIBC » v1 depuis un flux binaire en lecture incrémentale bornée (anti-OOM).
+    Rend None sur EOF propre au début d'une trame, sinon (n, bitlen, value)."""
+    hdr = _read_exact(stream, 24, allow_eof_at_start=True)
+    if hdr is None:
+        return None
+    magic, version, n, bitlen = _FIBC_HEADER.unpack(hdr)
+    if magic != FIBC_MAGIC:
+        raise ValueError(f"magic FIBC invalide : {magic!r}")
+    if version != FIBC_VERSION:
+        raise ValueError(f"version FIBC non supportee : {version}")
+    if (n == 0) != (bitlen == 0):
+        raise ValueError(f"invariant FIBC bitlen==0 ssi n==0 viole (n={n}, bitlen={bitlen})")
+    if bitlen > FIBC_MAX_BITLEN:
+        raise ValueError(f"bitlen FIBC hors limite (> 2^61) : {bitlen}")
+    if bitlen == 0:
+        return 0, 0, 0
+    limbs = ((bitlen - 1) >> 6) + 1
+    nbytes = limbs << 3
+    payload = _read_exact(stream, nbytes, allow_eof_at_start=False)
+    top_limb = int.from_bytes(payload[-8:], "little")
+    if top_limb == 0:
+        raise ValueError(f"limbe de tete nul interdit pour n={n}")
+    actual_bitlen = ((limbs - 1) << 6) + top_limb.bit_length()
+    if actual_bitlen != bitlen:
+        raise ValueError(f"bitlen FIBC incoherent pour n={n} (en-tete={bitlen}, reel={actual_bitlen})")
+    return n, bitlen, int.from_bytes(payload, "little")
+
+
+def iter_fibc_frames(stream):
+    """Générateur O(1) en nombre de trames sur un flux binaire « FIBC » v1."""
+    while True:
+        frame = read_fibc_frame(stream)
+        if frame is None:
+            return
+        yield frame
 
 
 # --- Format exponentiel O(1) (arithmétique entière binaire pure, zéro flottant, zéro conversion base 10) ---

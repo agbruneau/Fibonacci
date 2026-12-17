@@ -13,7 +13,11 @@ export type FibcFrame = {
 
 export const FIBC_HEADER_BYTES = 24;
 export const FIBC_VERSION = 1;
+/** Borne maximale canonique de bitlen (2^61 bits, ARC-03) : empêche tout débordement uint64 sur 24 + 8*L. */
+export const FIBC_MAX_BITLEN = 1n << 61n;
 export const STREAM_BUF_SIZE = 64 * 1024; // 64 Kio
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 const IS_LE = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 const TWO32 = 4_294_967_296;
@@ -52,6 +56,11 @@ export class BufferedWriter {
   }
 
   writeHeader(n: number, bitLen: number): void {
+    if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`indice FIBC invalide : ${n}`);
+    if (!Number.isSafeInteger(bitLen) || bitLen < 0) throw new RangeError(`bitLen FIBC invalide : ${bitLen}`);
+    if ((n === 0) !== (bitLen === 0)) {
+      throw new Error(`invariant bitlen==0 ssi n==0 violé (n=${n}, bitLen=${bitLen})`);
+    }
     this.ensure(FIBC_HEADER_BYTES);
     const b = this.buf;
     const v = this.view;
@@ -180,8 +189,11 @@ export function writeFibcWords32(
 ): void {
   let l = len;
   while (l > 0 && limbs[l - 1] === 0) l--;
-  const bitLen = knownBitLen !== undefined ? knownBitLen : l === 0 ? 0 : (l - 1) * 32 + (32 - Math.clz32(limbs[l - 1]));
-  w.writeHeader(n, bitLen);
+  const actualBitLen = l === 0 ? 0 : (l - 1) * 32 + (32 - Math.clz32(limbs[l - 1]));
+  if (knownBitLen !== undefined && knownBitLen !== actualBitLen) {
+    throw new Error(`bitLen FIBC incohérent pour n=${n} (fourni=${knownBitLen}, réel=${actualBitLen})`);
+  }
+  w.writeHeader(n, actualBitLen);
   if (l === 0) return;
   if (IS_LE) {
     w.writeBytes(new Uint8Array(limbs.buffer, limbs.byteOffset, l * 4));
@@ -242,6 +254,7 @@ export function writeFibcBase26(w: BufferedWriter, n: number, limbs: Uint32Array
 
 /** Écrit une trame « FIBC » v1 depuis un BigInt (extraction binaire directe, zéro base 10). */
 export function writeFibcBigInt(w: BufferedWriter, n: number, value: bigint): void {
+  if (value < 0n) throw new RangeError('valeur FIBC négative interdite');
   if (value === 0n) {
     w.writeHeader(n, 0);
     return;
@@ -373,67 +386,169 @@ export function bigIntToWords32(value: bigint, dst: Uint32Array): number {
   return out;
 }
 
-/** Décode un flux binaire « FIBC » v1 complet (concaténation de trames) et vérifie tous les invariants. */
-export function decodeFibcStream(data: Uint8Array): FibcFrame[] {
-  const frames: FibcFrame[] = [];
+type ParsedHeader = {
+  readonly nBig: bigint;
+  readonly bitLenBig: bigint;
+  readonly limbs64Big: bigint;
+  readonly payloadBytesBig: bigint;
+};
+
+function parseFibcHeader(data: Uint8Array, view: DataView, off: number): ParsedHeader {
+  if (
+    data[off] !== 0x46 ||
+    data[off + 1] !== 0x49 ||
+    data[off + 2] !== 0x42 ||
+    data[off + 3] !== 0x43
+  ) {
+    throw new Error(`magie FIBC invalide à l'octet ${off}`);
+  }
+  const version = view.getUint32(off + 4, true);
+  if (version !== FIBC_VERSION) {
+    throw new Error(`version FIBC non supportée : ${version}`);
+  }
+  const nBig = view.getBigUint64(off + 8, true);
+  const bitLenBig = view.getBigUint64(off + 16, true);
+  // Validation stricte en bigint AVANT toute conversion Number (ARC-03).
+  if ((bitLenBig === 0n) !== (nBig === 0n)) {
+    throw new Error(`invariant bitlen==0 ssi n==0 violé (n=${nBig}, bitLen=${bitLenBig})`);
+  }
+  if (bitLenBig > FIBC_MAX_BITLEN) {
+    throw new RangeError(`bitLen FIBC hors limite (> 2^61) : ${bitLenBig}`);
+  }
+  if (nBig > MAX_SAFE_BIGINT) {
+    throw new RangeError(`indice FIBC hors entier sûr JS : ${nBig}`);
+  }
+  const limbs64Big = bitLenBig === 0n ? 0n : (bitLenBig - 1n) / 64n + 1n;
+  const payloadBytesBig = limbs64Big * 8n;
+  return { nBig, bitLenBig, limbs64Big, payloadBytesBig };
+}
+
+function decodeFibcPayload(
+  data: Uint8Array,
+  view: DataView,
+  payloadOff: number,
+  hdr: ParsedHeader,
+): FibcFrame {
+  const n = Number(hdr.nBig);
+  const bitLen = Number(hdr.bitLenBig);
+  const limbs64 = Number(hdr.limbs64Big);
+  const payloadBytes = Number(hdr.payloadBytesBig);
+  let value = 0n;
+  if (limbs64 > 0) {
+    // Vérifie la normalisation du limbe haut (exact bitLen, aucun bit excédentaire) et reconstruit la valeur en BigInt.
+    const top = view.getBigUint64(payloadOff + (limbs64 - 1) * 8, true);
+    const topBits = Number(((hdr.bitLenBig - 1n) % 64n) + 1n);
+    const expectedMsb = 1n << BigInt(topBits - 1);
+    if (top === 0n || (top & expectedMsb) === 0n || (topBits < 64 && top >> BigInt(topBits) !== 0n)) {
+      throw new Error(`limbe haut FIBC non normalisé pour n=${hdr.nBig} (bitLen=${hdr.bitLenBig})`);
+    }
+    if (limbs64 <= 64) {
+      for (let i = limbs64 - 1; i >= 0; i--) {
+        value = (value << 64n) | view.getBigUint64(payloadOff + i * 8, true);
+      }
+    } else {
+      // Linéaire O(N) via hexadécimal pour les grandes trames (zéro base 10).
+      const chars = new Array<string>(payloadBytes * 2);
+      let c = 0;
+      for (let i = payloadBytes - 1; i >= 0; i--) {
+        const byte = data[payloadOff + i];
+        chars[c++] = HEX_CHARS[byte >>> 4];
+        chars[c++] = HEX_CHARS[byte & 0xf];
+      }
+      value = BigInt(`0x${chars.join('')}`);
+    }
+  }
+  return { n, bitLen, value };
+}
+
+/** Décode un flux binaire « FIBC » v1 trame par trame en mémoire O(1) par rapport au nombre de trames. */
+export function* iterFibcFrames(data: Uint8Array): Generator<FibcFrame> {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let off = 0;
   while (off < data.byteLength) {
     if (off + FIBC_HEADER_BYTES > data.byteLength) {
       throw new RangeError(`trame FIBC tronquée à l'octet ${off}`);
     }
-    if (
-      data[off] !== 0x46 ||
-      data[off + 1] !== 0x49 ||
-      data[off + 2] !== 0x42 ||
-      data[off + 3] !== 0x43
-    ) {
-      throw new Error(`magie FIBC invalide à l'octet ${off}`);
+    const hdr = parseFibcHeader(data, view, off);
+    const payloadOff = off + FIBC_HEADER_BYTES;
+    const availBig = BigInt(data.byteLength - payloadOff);
+    if (hdr.payloadBytesBig > availBig) {
+      throw new RangeError(
+        `charge FIBC tronquée pour n=${hdr.nBig} (attendu ${hdr.payloadBytesBig} o, disponible ${availBig} o)`,
+      );
     }
-    const version = view.getUint32(off + 4, true);
-    if (version !== FIBC_VERSION) {
-      throw new Error(`version FIBC non supportée : ${version}`);
-    }
-    const nBig = view.getBigUint64(off + 8, true);
-    const bitLenBig = view.getBigUint64(off + 16, true);
-    const n = Number(nBig);
-    const bitLen = Number(bitLenBig);
-    if ((bitLen === 0) !== (n === 0)) {
-      throw new Error(`invariant bitlen==0 ssi n==0 violé (n=${n}, bitLen=${bitLen})`);
-    }
-    off += FIBC_HEADER_BYTES;
-    const limbs64 = bitLen === 0 ? 0 : Math.floor((bitLen - 1) / 64) + 1;
-    const payloadBytes = limbs64 * 8;
-    if (off + payloadBytes > data.byteLength) {
-      throw new RangeError(`charge FIBC tronquée pour n=${n}`);
-    }
-    let value = 0n;
-    if (limbs64 > 0) {
-      // Vérifie la normalisation du limbe haut (exact bitLen) et reconstruit la valeur en BigInt.
-      const top = view.getBigUint64(off + (limbs64 - 1) * 8, true);
-      const topBits = ((bitLen - 1) % 64) + 1;
-      const expectedMsb = 1n << BigInt(topBits - 1);
-      if ((top & expectedMsb) === 0n || (topBits < 64 && top >> BigInt(topBits) !== 0n)) {
-        throw new Error(`limbe haut FIBC non normalisé pour n=${n} (bitLen=${bitLen})`);
-      }
-      if (limbs64 <= 64) {
-        for (let i = limbs64 - 1; i >= 0; i--) {
-          value = (value << 64n) | view.getBigUint64(off + i * 8, true);
-        }
-      } else {
-        // Linéaire O(N) via hexadécimal pour les grandes trames (zéro base 10).
-        const chars = new Array<string>(payloadBytes * 2);
-        let c = 0;
-        for (let i = payloadBytes - 1; i >= 0; i--) {
-          const byte = data[off + i];
-          chars[c++] = HEX_CHARS[byte >>> 4];
-          chars[c++] = HEX_CHARS[byte & 0xf];
-        }
-        value = BigInt(`0x${chars.join('')}`);
-      }
-    }
-    off += payloadBytes;
-    frames.push({ n, bitLen, value });
+    const payloadBytes = Number(hdr.payloadBytesBig);
+    yield decodeFibcPayload(data, view, payloadOff, hdr);
+    off = payloadOff + payloadBytes;
   }
-  return frames;
+}
+
+/** Décode un flux binaire « FIBC » v1 découpé en paquets arbitraires en mémoire O(1) par trame,
+ * sans pré-allocation sur en-tête non fiable (ARC-03). */
+export function* iterFibcChunks(chunks: Iterable<Uint8Array>): Generator<FibcFrame> {
+  const hdrBuf = new Uint8Array(FIBC_HEADER_BYTES);
+  const hdrView = new DataView(hdrBuf.buffer);
+  let hdrLen = 0;
+  let currentHdr: ParsedHeader | undefined;
+  let payloadParts: Uint8Array[] = [];
+  let payloadLen = 0n;
+
+  for (const chunk of chunks) {
+    let pos = 0;
+    while (pos < chunk.byteLength) {
+      if (currentHdr === undefined) {
+        const take = Math.min(FIBC_HEADER_BYTES - hdrLen, chunk.byteLength - pos);
+        hdrBuf.set(chunk.subarray(pos, pos + take), hdrLen);
+        hdrLen += take;
+        pos += take;
+        if (hdrLen < FIBC_HEADER_BYTES) continue;
+        currentHdr = parseFibcHeader(hdrBuf, hdrView, 0);
+        hdrLen = 0;
+        if (currentHdr.payloadBytesBig === 0n) {
+          yield { n: 0, bitLen: 0, value: 0n };
+          currentHdr = undefined;
+        }
+        continue;
+      }
+      const needBig = currentHdr.payloadBytesBig - payloadLen;
+      const avail = chunk.byteLength - pos;
+      const take = needBig < BigInt(avail) ? Number(needBig) : avail;
+      payloadParts.push(chunk.subarray(pos, pos + take));
+      payloadLen += BigInt(take);
+      pos += take;
+      if (payloadLen === currentHdr.payloadBytesBig) {
+        const total = Number(payloadLen);
+        let assembled: Uint8Array;
+        if (payloadParts.length === 1) {
+          assembled = payloadParts[0];
+        } else {
+          assembled = new Uint8Array(total);
+          let dst = 0;
+          for (const p of payloadParts) {
+            assembled.set(p, dst);
+            dst += p.byteLength;
+          }
+        }
+        const pView = new DataView(assembled.buffer, assembled.byteOffset, assembled.byteLength);
+        yield decodeFibcPayload(assembled, pView, 0, currentHdr);
+        currentHdr = undefined;
+        payloadParts = [];
+        payloadLen = 0n;
+      }
+    }
+  }
+
+  if (hdrLen > 0) {
+    throw new RangeError(`en-tête FIBC tronqué (${hdrLen}/${FIBC_HEADER_BYTES} o)`);
+  }
+  if (currentHdr !== undefined) {
+    throw new RangeError(
+      `charge FIBC tronquée pour n=${currentHdr.nBig} (attendu ${currentHdr.payloadBytesBig} o, reçu ${payloadLen} o)`,
+    );
+  }
+}
+
+/** Décode un flux binaire « FIBC » v1 complet (concaténation de trames) et vérifie tous les invariants. */
+export function decodeFibcStream(data: Uint8Array): FibcFrame[] {
+  return [...iterFibcFrames(data)];
 }

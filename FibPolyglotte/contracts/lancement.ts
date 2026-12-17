@@ -2,9 +2,68 @@
 // le banc d'essai l'appellent tous deux : le banc mesure ainsi ce que le contrat vérifie. La boucle différentielle, un outil
 // de recherche hors du contrat, s'en sert aussi, et le banc comme elle résolvent puis extraient une révision (`resolve`, `extract`).
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// Provenance d'exécution (CPU + SHA Git court) lue sans lancer `git` (aucun coût de démarrage, compatible HAR-5).
+function readHeadShortSha(startDir: string): string {
+  try {
+    let dir = resolvePath(startDir);
+    let gitDir: string | undefined;
+    while (true) {
+      const candidate = join(dir, '.git');
+      if (existsSync(candidate)) {
+        if (statSync(candidate).isDirectory()) {
+          gitDir = candidate;
+        } else {
+          const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(candidate, 'utf8'));
+          if (m) {
+            const raw = m[1].trim();
+            gitDir = isAbsolute(raw) ? raw : resolvePath(dir, raw);
+          }
+        }
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (!gitDir) return 'hors-git';
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8').trim();
+    if (/^[0-9a-f]{7,40}$/i.test(head)) return head.slice(0, 7);
+    if (!head.startsWith('ref:')) return 'inconnu';
+    const refName = head.slice(4).trim();
+    const commonPath = join(gitDir, 'commondir');
+    const commonDir = existsSync(commonPath)
+      ? resolvePath(gitDir, readFileSync(commonPath, 'utf8').trim())
+      : gitDir;
+    for (const base of [gitDir, commonDir]) {
+      const refFile = join(base, ...refName.split('/'));
+      if (existsSync(refFile)) {
+        const sha = readFileSync(refFile, 'utf8').trim();
+        if (/^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 7);
+      }
+    }
+    const packed = join(commonDir, 'packed-refs');
+    if (existsSync(packed)) {
+      for (const line of readFileSync(packed, 'utf8').split(/\r?\n/)) {
+        if (!line || line.startsWith('#') || line.startsWith('^')) continue;
+        const [sha, name] = line.split(' ');
+        if (name === refName && /^[0-9a-f]{7,40}$/i.test(sha)) return sha.slice(0, 7);
+      }
+    }
+  } catch {
+    // Repli silencieux si hors dépôt git ou métadonnées illisibles.
+  }
+  return 'hors-git';
+}
+
+export function hostProvenance(root = ROOT): { cpu: string; sha: string } {
+  const cpu = cpus()[0]?.model?.trim() || 'CPU inconnu';
+  return { cpu, sha: readHeadShortSha(root) };
+}
 
 // La racine de ce dépôt : la racine par défaut de tout lancement. Les révisions de l'A/B du banc et de la boucle y sont aussi rangées.
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));

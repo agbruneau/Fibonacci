@@ -11,9 +11,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { abPairs, abRound, main, measure, pair, paired, parseArgs, rounds } from './bench.ts';
-import { checkParity, evaluateRun, fibMod, MOD_PRIMES, parseArgs as parseScaleArgs, StreamVerifier, TARGETS, type ScaleTarget } from './echelle.ts';
+import { CERTIFIED_MAX_N, checkParity, evaluateRun, fibMod, MOD_PRIMES, parseArgs as parseScaleArgs, selectIdsForTarget, StreamVerifier, TARGETS, type ScaleTarget } from './echelle.ts';
 import { build, closeStderr, command, extract, IDS, launch, launchStream, present, resolve, ROOT, type LaunchOptions } from './lancement.ts';
-import { CHECKS, decodeFibcAll, encodeFibc, frames, rawFrames, terms } from './oracle.ts';
+import { CHECKS, decodeFibcAll, decodeFibcFrame, encodeFibc, FIBC_HEADER_SIZE, FIBC_MAGIC, FIBC_MAX_BITLEN, FIBC_VERSION, frames, rawFrames, terms } from './oracle.ts';
 
 const USAGE = `usage: fib [--algo iterative|matrix|fast|all] [--format bin|exp|none] [--exp] [--precision P] [--time] N
        fib --list [--format bin|exp|none] [--exp] [--precision P] [--time] N|A..B|n1,n2,...
@@ -226,6 +226,16 @@ const E: Case[] = [
   ['CLI-E19', '--precision 35 est refusé', ['--exp', '--precision', '35', '10'], 'erreur'],
   ['CLI-E20', '--format inconnu est refusé', ['--format', 'dec', '10'], 'erreur'],
   ['CLI-E21', '--exp=1 est refusé : un drapeau ne prend pas de valeur', ['--exp=1', '10'], 'erreur'],
+  ['CLI-E22', '--list A..B --format none --time n’écrit rien sur stdout et chronomètre iterative', ['--list', '0..10', '--format', 'none', '--time'], {
+    out: '',
+    times: ['iterative'],
+    asciiOut: true,
+  }],
+  ['CLI-E23', '--list n1,n2,... --format none --time n’écrit rien sur stdout et chronomètre fast', ['--list', '1,5,10', '--format', 'none', '--time'], {
+    out: '',
+    times: ['fast'],
+    asciiOut: true,
+  }],
 ];
 
 const D: Case[] = [
@@ -856,11 +866,24 @@ describe('harnais', () => {
 
   // HAR-10 : outil de certification streaming binaire « FIBC » v1 (`contracts/echelle.ts`).
   test('HAR-10 : echelle.ts valide le flux binaire FIBC v1 O(1), les résidus modulaires, la parité SHA-256 et les arguments', () => {
-    assert.deepEqual(parseScaleArgs([]), { ids: [], targets: [...TARGETS] });
+    assert.deepEqual(parseScaleArgs([]), { ids: [], targets: [...TARGETS], all: false, explicitTargets: false });
     assert.deepEqual(
       parseScaleArgs(['rust', '1000000', 'go', 'rust', '10000000', '1000000']),
-      { ids: ['rust', 'go'], targets: [TARGETS[0], TARGETS[1]] },
+      { ids: ['rust', 'go'], targets: [TARGETS[0], TARGETS[1]], all: false, explicitTargets: true },
     );
+    assert.deepEqual(
+      parseScaleArgs(['--all', 'py']),
+      { ids: ['py'], targets: [...TARGETS], all: true, explicitTargets: false },
+    );
+    assert.equal(CERTIFIED_MAX_N.go, 10_000_000_000);
+    assert.equal(CERTIFIED_MAX_N.rust, 10_000_000_000);
+    assert.equal(CERTIFIED_MAX_N.ts, 1_000_000_000);
+    assert.equal(CERTIFIED_MAX_N.py, 10_000_000);
+    assert.deepEqual(selectIdsForTarget(['go', 'rust', 'ts', 'py'], 10_000_000, false), ['go', 'rust', 'ts', 'py']);
+    assert.deepEqual(selectIdsForTarget(['go', 'rust', 'ts', 'py'], 100_000_000, false), ['go', 'rust', 'ts']);
+    assert.deepEqual(selectIdsForTarget(['go', 'rust', 'ts', 'py'], 1_000_000_000, false), ['go', 'rust', 'ts']);
+    assert.deepEqual(selectIdsForTarget(['go', 'rust', 'ts', 'py'], 10_000_000_000, false), ['go', 'rust']);
+    assert.deepEqual(selectIdsForTarget(['go', 'rust', 'ts', 'py'], 10_000_000_000, true), ['go', 'rust', 'ts', 'py']);
     for (const mauvais of ['perl', '500', '1000001', '10000000001', '--bogus', '']) {
       assert.throws(() => parseScaleArgs([mauvais]), /indice non certifié|argument inconnu/, `${JSON.stringify(mauvais)} accepté`);
     }
@@ -928,11 +951,17 @@ describe('harnais', () => {
     badVer.writeUInt32LE(2, 4);
     const badBitlen = Buffer.from(raw2000);
     badBitlen.writeBigUInt64LE(1387n, 16);
+    const overMaxBitlen = Buffer.alloc(FIBC_HEADER_SIZE);
+    overMaxBitlen.write(FIBC_MAGIC, 0, 4, 'ascii');
+    overMaxBitlen.writeUInt32LE(FIBC_VERSION, 4);
+    overMaxBitlen.writeBigUInt64LE(1n, 8);
+    overMaxBitlen.writeBigUInt64LE(FIBC_MAX_BITLEN + 1n, 16);
     const badStreams: [nom: string, chunks: Buffer[], motif: RegExp][] = [
       ['flux vide', [], /stdout vide/],
       ['en-tête tronqué', [raw2000.subarray(0, 10)], /en-tête tronqué/],
       ['magic invalide', [badMagic], /magic invalide/],
       ['version invalide', [badVer], /version non supportée/],
+      ['bitlen > 2^61', [overMaxBitlen], /bitlen hors limite/],
       ['bitlen incohérent', [badBitlen], /bitlen incohérent/],
       ['payload tronqué', [raw2000.subarray(0, raw2000.length - 8)], /payload tronqué/],
       ['payload non aligné', [raw2000.subarray(0, raw2000.length - 3)], /non aligné/],
@@ -1016,6 +1045,17 @@ describe('harnais', () => {
     const t = terms();
     assert.ok(Object.isFrozen(t), 'oracle.terms() doit rendre un tableau gelé');
     assert.ok(Object.isFrozen(rawFrames()), 'oracle.rawFrames() doit rendre un tableau gelé');
+
+    // ARC-03 : decodeFibcFrame rejette bitlen > 2^61 en bigint avant conversion Number, et conserve la taille exacte en bigint.
+    const hdrOver = Buffer.alloc(FIBC_HEADER_SIZE);
+    hdrOver.write(FIBC_MAGIC, 0, 4, 'ascii');
+    hdrOver.writeUInt32LE(FIBC_VERSION, 4);
+    hdrOver.writeBigUInt64LE(1n, 8);
+    hdrOver.writeBigUInt64LE(FIBC_MAX_BITLEN + 1n, 16);
+    assert.throws(() => decodeFibcFrame(hdrOver), /bitlen FIBC hors limite/);
+    const hdrAtMax = Buffer.from(hdrOver);
+    hdrAtMax.writeBigUInt64LE(FIBC_MAX_BITLEN, 16);
+    assert.throws(() => decodeFibcFrame(hdrAtMax), /attendu 288230376151711744 o, disponible 0 o/);
 
     assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: '' })), /stderr --time invalide/);
     assert.throws(() => spy(() => measure('go', ['10']), () => ({ stderr: 'fast 0.010 ms' })), /stderr --time invalide/);

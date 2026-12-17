@@ -1,13 +1,22 @@
 // Calcule les termes de la suite de Fibonacci : BigInt jusqu'à NTT_FROM, NTT binaire base 2^26 au-delà,
 // et additions binaires en place sur tampons roulants Uint32Array (base 2^32) pour les listes en streaming.
-import { base26ToWords32, bigIntToWords32, bitLenWords32 } from './fibc.ts';
-import { computeDoublingBinary, computeDoublingPairBinary, computeMatrixBinary, type BinarySink } from './ntt.ts';
+import { base26ToHex, base26ToWords32, bigIntToWords32, bitLenWords32 } from './fibc.ts';
+import {
+  computeDoublingBinary,
+  computeDoublingPairBinary,
+  computeMatrixBinary,
+  disposeNttPool,
+  type BinarySink,
+} from './ntt.ts';
 
 export type Algo = 'iterative' | 'matrix' | 'fast';
 export type { BinarySink };
+export { disposeNttPool };
 
 // Seuil où le NTT binaire base 2^26 prend le relais de V8 BigInt (et élimine la limite V8 BigInt de 2^30 bits jusqu'à 10^10).
 export const NTT_FROM = 8_000_000;
+// Borne sûre pour fibPair(n) en BigInt V8 (limite V8 = 2^30 bits ; F(1 546 000 001) < 2^30 bits). Au-delà, utiliser fibPairBinary(n).
+export const MAX_BIGINT_INDEX = 1_546_000_000;
 
 // Applique la définition indice par indice, avec deux termes consécutifs en mémoire.
 function iterative(n: number): bigint {
@@ -67,10 +76,24 @@ function checkIndex(n: number): void {
   if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`indice invalide : ${n}`);
 }
 
-/** Rend la paire [F(n), F(n+1)] en O(log n) par doublement rapide (amorce des plages A..B). */
+/** Rend la paire [F(n), F(n+1)] en limbes base 2^26 par doublement rapide NTT (sans limite V8 BigInt, jusqu'à 10B). */
+export function fibPairBinary(n: number): [Uint32Array, Uint32Array] {
+  checkIndex(n);
+  return computeDoublingPairBinary(n);
+}
+
+/** Rend la paire [F(n), F(n+1)] en O(log n) par doublement rapide (amorce des plages A..B).
+ * Bascule sur le moteur NTT binaire à partir de NTT_FROM, et rejette au-delà de MAX_BIGINT_INDEX (utiliser fibPairBinary). */
 export function fibPair(n: number): [bigint, bigint] {
   checkIndex(n);
   if (n === 0) return [0n, 1n];
+  if (n > MAX_BIGINT_INDEX) {
+    throw new RangeError(`indice hors limite BigInt (<= ${MAX_BIGINT_INDEX}, utiliser fibPairBinary) : ${n}`);
+  }
+  if (n >= NTT_FROM) {
+    const [f0, f1] = computeDoublingPairBinary(n);
+    return [BigInt(`0x${base26ToHex(f0, f0.length)}`), BigInt(`0x${base26ToHex(f1, f1.length)}`)];
+  }
   const bits = n.toString(2);
   let f = 0n;
   let f1 = 1n;

@@ -3,6 +3,7 @@ Les attendus viennent de l'oracle binaire canonique (contracts/oracle.fibc) ou d
 Zéro decimal, zéro conversion base 10 d'un nombre de Fibonacci.
 Chaque test porte son identifiant en tête de sa docstring : grep BIB-05 python/."""
 import ast
+import io
 import os
 import struct
 import subprocess
@@ -19,6 +20,7 @@ from fib import (
     COMPARISON,
     DEFAULT_PRECISION,
     FIBC_MAGIC,
+    FIBC_MAX_BITLEN,
     FIBC_VERSION,
     FORMATS,
     MAX_LIST,
@@ -38,8 +40,10 @@ from fib import (
     fib_pair,
     format_exp,
     iter_fib_range,
+    iter_fibc_frames,
     main,
     parse,
+    read_fibc_frame,
 )
 
 ALGOS = ("iterative", "matrix", "fast")
@@ -89,6 +93,8 @@ def decode_fibc_all(data: bytes):
             raise AssertionError(f"version FIBC invalide : {version}")
         if (bitlen == 0) != (n == 0):
             raise AssertionError(f"invariant bitlen==0 ssi n==0 violé (n={n}, bitlen={bitlen})")
+        if bitlen > FIBC_MAX_BITLEN:
+            raise AssertionError(f"bitlen FIBC hors limite (> 2^61) : {bitlen}")
         limbs = 0 if bitlen == 0 else ((bitlen - 1) >> 6) + 1
         nbytes = limbs << 3
         end = offset + 24 + nbytes
@@ -933,6 +939,46 @@ class TestFib(unittest.TestCase):
         ora = oracle()
         self.assertEqual(f_at % 2048, ora[1_000_000 % 3072] % 2048)
         self.assertEqual(f_at % 1000, ora[1_000_000 % 1500] % 1000)
+
+    def test_PERF_PY_36_invariants_fibc_encodeur_decodeur_streaming_et_anti_oom(self):
+        """PERF-PY-36 (AUDIT-FIBPOLY-001) : encode_fibc, read_fibc_frame et iter_fibc_frames rejettent toute trame
+        non canonique (bijection n==0 <=> bitlen==0, bitlen > 2^61, normalisation, troncature) sans OOM."""
+        # Aller-retour streaming O(1) sur l'oracle complet (2 001 trames).
+        stream = io.BytesIO(oracle_raw())
+        decoded = list(iter_fibc_frames(stream))
+        self.assertEqual(len(decoded), 2001)
+        for i, (n, bitlen, val) in enumerate(decoded):
+            self.assertEqual((n, bitlen, val), (i, oracle_frames()[i][1], oracle_frames()[i][2]))
+        self.assertIsNone(read_fibc_frame(io.BytesIO(b"")))
+
+        # Encodeur rejette bijection invalide et indice >= 2^64.
+        for bad_n, bad_val in ((5, 0), (0, 1), (1 << 64, 1)):
+            with self.subTest(encode=(bad_n, bad_val)), self.assertRaises(ValueError):
+                encode_fibc(bad_n, bad_val)
+
+        # Décodeur rejette tous les vecteurs négatifs ARC-03 sans pré-allocation OOM.
+        good = encode_fibc(10, 55)
+        make_hdr = lambda n, bl, ver=FIBC_VERSION, magic=FIBC_MAGIC: _FIBC_HEADER.pack(magic, ver, n, bl)
+        bad_frames = (
+            ("en-tête tronqué", good[:12]),
+            ("payload absent", good[:24]),
+            ("payload tronqué", good[:28]),
+            ("magic invalide", b"NOPE" + good[4:]),
+            ("version invalide", make_hdr(10, 6, ver=2) + good[24:]),
+            ("n != 0 avec bitlen == 0", make_hdr(5, 0)),
+            ("n == 0 avec bitlen != 0", make_hdr(0, 1) + (1).to_bytes(8, "little")),
+            ("bitlen > 2^61", make_hdr(1, FIBC_MAX_BITLEN + 1)),
+            ("bitlen == 2^61 tronqué sans OOM", make_hdr(1, FIBC_MAX_BITLEN)),
+            ("bitlen == 2^64 - 1", make_hdr(1, (1 << 64) - 1)),
+            ("limbe de tête nul", make_hdr(10, 65) + (55).to_bytes(8, "little") + (0).to_bytes(8, "little")),
+            ("bits excédentaires au-dessus de bitlen", make_hdr(10, 5) + (55).to_bytes(8, "little")),
+            ("bitlen surestimé", make_hdr(10, 64) + (55).to_bytes(8, "little")),
+        )
+        for label, raw in bad_frames:
+            with self.subTest(decode=label), self.assertRaises(ValueError):
+                read_fibc_frame(io.BytesIO(raw))
+            with self.subTest(iter=label), self.assertRaises(ValueError):
+                list(iter_fibc_frames(io.BytesIO(raw)))
 
 
 if __name__ == "__main__":

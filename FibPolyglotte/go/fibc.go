@@ -17,10 +17,14 @@ const (
 	FIBCVersion uint32 = 1
 	// FIBCHeaderSize est la taille fixe de l'en-tête « FIBC » v1 en octets (4 magic + 4 version + 8 n + 8 bitlen).
 	FIBCHeaderSize = 24
+	// FIBCMaxBitLen borne bitlen à 2^61 bits pour empêcher tout débordement uint64 sur 24 + 8*L (ARC-03).
+	FIBCMaxBitLen uint64 = 1 << 61
 	// fibcStackCap permet d'encoder sans allocation sur la pile les termes jusqu'à 509 limbes (32 576 bits, ~F(46 900)).
 	fibcStackCap = 4096
 	// fibcStreamChunk est la taille de bloc utilisée pour streamer un très grand terme isolé directement vers io.Writer.
 	fibcStreamChunk = 64 << 10
+	// fibcReadChunkLimbs borne chaque bloc de lecture incrémentale (8 192 limbes = 64 Kio) pour empêcher toute pré-allocation OOM sur en-tête non fiable.
+	fibcReadChunkLimbs = 8192
 )
 
 // FIBCFrame représente une trame « FIBC » v1 décodée (limbes uint64 normalisés, poids faible d'abord).
@@ -76,13 +80,24 @@ func putFIBCHeader(dst []byte, n, bitLen uint64) {
 
 // WriteFIBCWords écrit une trame « FIBC » v1 directement depuis une tranche de limbes uint64 (0 allocation par terme sur flux tamponné ou <= 32 576 bits).
 func WriteFIBCWords(w io.Writer, n uint64, words []uint64, bitLen uint64) error {
+	if (n == 0) != (bitLen == 0) {
+		return fmt.Errorf("fibc: invariant bitlen==0 ssi n==0 viole (n=%d, bitlen=%d)", n, bitLen)
+	}
+	if bitLen > FIBCMaxBitLen {
+		return fmt.Errorf("fibc: bitLen hors limite : %d", bitLen)
+	}
 	var limbCount int
 	if bitLen > 0 {
-		limbCount = int((bitLen-1)/64 + 1)
-		if limbCount > len(words) {
+		limbCountU := (bitLen-1)/64 + 1
+		if limbCountU > uint64(len(words)) {
 			return fmt.Errorf("fibc: bitLen %d depasse les limbes fournis (%d)", bitLen, len(words))
 		}
+		limbCount = int(limbCountU)
 		words = words[:limbCount]
+		top := words[limbCount-1]
+		if top == 0 || uint64(limbCount-1)*64+uint64(bits.Len64(top)) != bitLen {
+			return fmt.Errorf("fibc: bitLen %d incoherent avec le limbe de tete pour n=%d", bitLen, n)
+		}
 	} else {
 		words = nil
 	}
@@ -128,16 +143,25 @@ func WriteFIBCWords(w io.Writer, n uint64, words []uint64, bitLen uint64) error 
 
 // WriteFIBCBig écrit une trame « FIBC » v1 directement depuis *big.Int via x.Bits() sans copie intermédiaire du grand entier.
 func WriteFIBCBig(w io.Writer, n uint64, x *big.Int) error {
+	if x != nil && x.Sign() < 0 {
+		return errors.New("fibc: valeur negative non supportee")
+	}
 	if x == nil || x.Sign() == 0 {
+		if n != 0 {
+			return fmt.Errorf("fibc: invariant bitlen==0 ssi n==0 viole (n=%d, bitlen=0)", n)
+		}
 		var hdr [FIBCHeaderSize]byte
-		putFIBCHeader(hdr[:], n, 0)
+		putFIBCHeader(hdr[:], 0, 0)
 		_, err := w.Write(hdr[:])
 		return err
 	}
-	if x.Sign() < 0 {
-		return errors.New("fibc: valeur negative non supportee")
-	}
 	bitLen := uint64(x.BitLen())
+	if n == 0 {
+		return fmt.Errorf("fibc: invariant bitlen==0 ssi n==0 viole (n=0, bitlen=%d)", bitLen)
+	}
+	if bitLen > FIBCMaxBitLen {
+		return fmt.Errorf("fibc: bitLen hors limite : %d", bitLen)
+	}
 	raw := x.Bits()
 	limbCount := int((bitLen-1)/64 + 1)
 
@@ -195,53 +219,71 @@ func WriteFIBCBig(w io.Writer, n uint64, x *big.Int) error {
 	return nil
 }
 
+// ReadFIBCFrame lit une seule trame « FIBC » v1 depuis r en flux O(1) (lecture incrémentale par blocs bornés
+// sans pré-allocation sur en-tête non fiable) et valide tous les invariants canoniques. Rend io.EOF sur fin propre avant en-tête.
+func ReadFIBCFrame(r io.Reader) (FIBCFrame, error) {
+	var hdr [FIBCHeaderSize]byte
+	_, err := io.ReadFull(r, hdr[:])
+	if err == io.EOF {
+		return FIBCFrame{}, io.EOF
+	}
+	if err != nil {
+		return FIBCFrame{}, fmt.Errorf("fibc: en-tete tronque : %w", err)
+	}
+	if hdr[0] != 'F' || hdr[1] != 'I' || hdr[2] != 'B' || hdr[3] != 'C' {
+		return FIBCFrame{}, fmt.Errorf("fibc: magic invalide : %q", hdr[:4])
+	}
+	if ver := binary.LittleEndian.Uint32(hdr[4:8]); ver != FIBCVersion {
+		return FIBCFrame{}, fmt.Errorf("fibc: version inconnue : %d", ver)
+	}
+	n := binary.LittleEndian.Uint64(hdr[8:16])
+	bitLen := binary.LittleEndian.Uint64(hdr[16:24])
+	if (n == 0) != (bitLen == 0) {
+		return FIBCFrame{}, fmt.Errorf("fibc: invariant bitlen==0 ssi n==0 viole (n=%d, bitlen=%d)", n, bitLen)
+	}
+	if bitLen > FIBCMaxBitLen {
+		return FIBCFrame{}, fmt.Errorf("fibc: bitLen hors limite : %d", bitLen)
+	}
+	if bitLen == 0 {
+		return FIBCFrame{N: 0, BitLen: 0}, nil
+	}
+	limbCountU := (bitLen-1)/64 + 1
+	if limbCountU > uint64(math.MaxInt/8) {
+		return FIBCFrame{}, fmt.Errorf("fibc: bitLen hors capacite : %d", bitLen)
+	}
+	limbCount := int(limbCountU)
+	limbs := make([]uint64, 0, min(limbCount, fibcReadChunkLimbs))
+	var chunk [fibcReadChunkLimbs * 8]byte
+	for len(limbs) < limbCount {
+		take := min(limbCount-len(limbs), fibcReadChunkLimbs)
+		if _, err := io.ReadFull(r, chunk[:take*8]); err != nil {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return FIBCFrame{}, fmt.Errorf("fibc: payload tronque pour n=%d : %w", n, err)
+		}
+		for i := range take {
+			limbs = append(limbs, binary.LittleEndian.Uint64(chunk[i*8:i*8+8]))
+		}
+	}
+	top := limbs[limbCount-1]
+	if top == 0 || uint64(limbCount-1)*64+uint64(bits.Len64(top)) != bitLen {
+		return FIBCFrame{}, fmt.Errorf("fibc: bitLen %d incoherent avec le limbe de tete pour n=%d", bitLen, n)
+	}
+	return FIBCFrame{N: n, BitLen: bitLen, Limbs: limbs}, nil
+}
+
 // DecodeFIBCStream lit toutes les trames « FIBC » v1 concaténées depuis r jusqu'à io.EOF et valide chaque en-tête et normalisation.
 func DecodeFIBCStream(r io.Reader) ([]FIBCFrame, error) {
 	var frames []FIBCFrame
-	var hdr [FIBCHeaderSize]byte
-	var payload []byte
 	for {
-		_, err := io.ReadFull(r, hdr[:])
-		if err == io.EOF {
+		frame, err := ReadFIBCFrame(r)
+		if errors.Is(err, io.EOF) {
 			return frames, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("fibc: en-tete tronque : %w", err)
+			return nil, err
 		}
-		if hdr[0] != 'F' || hdr[1] != 'I' || hdr[2] != 'B' || hdr[3] != 'C' {
-			return nil, fmt.Errorf("fibc: magic invalide : %q", hdr[:4])
-		}
-		if ver := binary.LittleEndian.Uint32(hdr[4:8]); ver != FIBCVersion {
-			return nil, fmt.Errorf("fibc: version inconnue : %d", ver)
-		}
-		n := binary.LittleEndian.Uint64(hdr[8:16])
-		bitLen := binary.LittleEndian.Uint64(hdr[16:24])
-		if bitLen == 0 {
-			frames = append(frames, FIBCFrame{N: n, BitLen: 0})
-			continue
-		}
-		limbCountU := (bitLen-1)/64 + 1
-		if limbCountU > uint64(math.MaxInt/8) {
-			return nil, fmt.Errorf("fibc: bitLen hors limite : %d", bitLen)
-		}
-		limbCount := int(limbCountU)
-		byteLen := limbCount * 8
-		if cap(payload) < byteLen {
-			payload = make([]byte, byteLen)
-		} else {
-			payload = payload[:byteLen]
-		}
-		if _, err := io.ReadFull(r, payload); err != nil {
-			return nil, fmt.Errorf("fibc: payload tronque pour n=%d : %w", n, err)
-		}
-		limbs := make([]uint64, limbCount)
-		for i := range limbCount {
-			limbs[i] = binary.LittleEndian.Uint64(payload[i*8 : i*8+8])
-		}
-		top := limbs[limbCount-1]
-		if top == 0 || uint64(limbCount-1)*64+uint64(bits.Len64(top)) != bitLen {
-			return nil, fmt.Errorf("fibc: bitLen %d incoherent avec le limbe de tete pour n=%d", bitLen, n)
-		}
-		frames = append(frames, FIBCFrame{N: n, BitLen: bitLen, Limbs: limbs})
+		frames = append(frames, frame)
 	}
 }

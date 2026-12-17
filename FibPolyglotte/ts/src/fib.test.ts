@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { formatExpBase26, formatExpBigInt, formatExpWords32 } from './exp.ts';
-import { algos, fib, fibList, fibPair, NTT_FROM, streamFibRange, type Algo, type BinarySink } from './fib.ts';
+import { algos, disposeNttPool, fib, fibList, fibPair, fibPairBinary, MAX_BIGINT_INDEX, NTT_FROM, streamFibRange, type Algo, type BinarySink } from './fib.ts';
 import {
   base26ToHex,
   bigIntToWords32,
@@ -13,11 +13,17 @@ import {
   bitLenWords32,
   BufferedWriter,
   decodeFibcStream,
+  FIBC_HEADER_BYTES,
+  FIBC_MAX_BITLEN,
+  FIBC_VERSION,
+  iterFibcChunks,
+  iterFibcFrames,
   writeFibcBase26,
   writeFibcBigInt,
   writeFibcWords32,
 } from './fibc.ts';
 import {
+  _testNttWorkerFailure,
   chooseNttLen,
   computeDoublingBinary,
   computeDoublingPairBinary,
@@ -604,4 +610,110 @@ test('PERF-TS-20 : formatExp* respecte le contrat (0, P=1..34, half-to-even, rep
     assert.equal(formatExpBase26(sink100k.limbs!, sink100k.len!, p), sBig);
   }
   assert.equal(formatExpBigInt(f100k, 7), '2.597407e+20898');
+});
+
+// PERF-TS-21 (AUDIT-FIBPOLY-001 / 003) : validation stricte FIBC v1 (bitlen <= 2^61 en bigint, bijection n==0 <=> bitlen==0,
+// normalisation du limbe haut) et décodeurs streaming O(1) iterFibcFrames / iterFibcChunks sans pré-allocation sur en-tête non fiable.
+test('PERF-TS-21 : FIBC v1 rejette bitlen > 2^61, bijection invalide, normalisation et décode en streaming O(1)', () => {
+  const makeHdr = (n: bigint, bitLen: bigint, ver = FIBC_VERSION, magic = 'FIBC'): Uint8Array => {
+    const buf = new Uint8Array(FIBC_HEADER_BYTES);
+    for (let i = 0; i < 4; i++) buf[i] = magic.charCodeAt(i);
+    const v = new DataView(buf.buffer);
+    v.setUint32(4, ver, true);
+    v.setBigUint64(8, n, true);
+    v.setBigUint64(16, bitLen, true);
+    return buf;
+  };
+  const concat = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
+  const u64 = (x: bigint): Uint8Array => {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, x, true);
+    return b;
+  };
+
+  // Rejets décodeurs (decodeFibcStream, iterFibcFrames et iterFibcChunks).
+  const badFrames: [string, Uint8Array, RegExp][] = [
+    ['en-tête tronqué', makeHdr(0n, 0n).subarray(0, 12), /tronqu/],
+    ['magic invalide', makeHdr(0n, 0n, FIBC_VERSION, 'NOPE'), /magie FIBC invalide/],
+    ['version invalide', makeHdr(0n, 0n, 2), /version FIBC/],
+    ['n != 0 avec bitlen == 0', makeHdr(5n, 0n), /bitlen==0 ssi n==0/],
+    ['n == 0 avec bitlen != 0', concat(makeHdr(0n, 1n), u64(1n)), /bitlen==0 ssi n==0/],
+    ['bitlen = 2^61 + 1', makeHdr(1n, FIBC_MAX_BITLEN + 1n), /hors limite/],
+    ['bitlen = 2^61 tronqué (taille exacte en bigint)', makeHdr(1n, FIBC_MAX_BITLEN), /attendu 288230376151711744 o/],
+    ['bitlen = 2^64 - 1', makeHdr(1n, (1n << 64n) - 1n), /hors limite/],
+    ['limbe de tête nul', concat(makeHdr(10n, 65n), u64(55n), u64(0n)), /non normalis/],
+    ['bits excédentaires au-dessus de bitlen', concat(makeHdr(10n, 5n), u64(55n)), /non normalis/],
+    ['bitlen surestimé', concat(makeHdr(10n, 64n), u64(55n)), /non normalis/],
+  ];
+  for (const [label, raw, pattern] of badFrames) {
+    assert.throws(() => decodeFibcStream(raw), pattern, `decodeFibcStream(${label})`);
+    assert.throws(() => [...iterFibcFrames(raw)], pattern, `iterFibcFrames(${label})`);
+    assert.throws(() => [...iterFibcChunks([raw.subarray(0, 7), raw.subarray(7)])], pattern, `iterFibcChunks(${label})`);
+  }
+
+  // Rejets encodeurs (bijection n==0 <=> bitlen==0, valeur négative).
+  assert.throws(() => collectBytes((w) => writeFibcBigInt(w, 5, 0n)), /bitlen==0 ssi n==0/);
+  assert.throws(() => collectBytes((w) => writeFibcBigInt(w, 0, 1n)), /bitlen==0 ssi n==0/);
+  assert.throws(() => collectBytes((w) => writeFibcBigInt(w, 1, -1n)), /négative/);
+  assert.throws(() => collectBytes((w) => writeFibcWords32(w, 5, new Uint32Array(0), 0)), /bitlen==0 ssi n==0/);
+  assert.throws(() => collectBytes((w) => writeFibcBase26(w, 5, new Uint32Array(0), 0)), /bitlen==0 ssi n==0/);
+
+  // Streaming O(1) multi-trames sur oracle.fibc découpé en paquets irréguliers.
+  const chunks: Uint8Array[] = [];
+  for (let off = 0, step = 1; off < ORACLE_BYTES.byteLength; ) {
+    const take = Math.min(step, ORACLE_BYTES.byteLength - off);
+    chunks.push(ORACLE_BYTES.subarray(off, off + take));
+    off += take;
+    step = ((step * 7) % 131) + 1;
+  }
+  let count = 0;
+  for (const fr of iterFibcChunks(chunks)) {
+    assert.equal(fr.n, count);
+    assert.equal(fr.bitLen, ORACLE_FRAMES[count].bitLen);
+    assert.equal(fr.value, ORACLE_FRAMES[count].value);
+    count++;
+  }
+  assert.equal(count, 2001);
+});
+
+// PERF-TS-22 (AUDIT-FIBPOLY-005 / 014) : résilience du pool worker_threads NTT (exception, watchdog timeout,
+// disposeNttPool, récupération) et fibPair / fibPairBinary autour de NTT_FROM et MAX_BIGINT_INDEX.
+test('PERF-TS-22 : pool NTT résiste aux pannes workers (sans interblocage), disposeNttPool nettoie, et fibPairBinary couvre >= NTT_FROM', () => {
+  // 1) fibPairBinary et fibPair aux petits indices, à NTT_FROM et au-delà de MAX_BIGINT_INDEX.
+  for (const n of [0, 1, 2, 10, 93, 1999]) {
+    const [b0, b1] = fibPairBinary(n);
+    assert.equal(base26ToBigInt(b0), oracle(n), `fibPairBinary(${n})[0]`);
+    assert.equal(base26ToBigInt(b1), oracle(n + 1), `fibPairBinary(${n})[1]`);
+  }
+  assert.throws(() => fibPairBinary(-1), RangeError);
+  assert.throws(() => fibPair(MAX_BIGINT_INDEX + 1), RangeError);
+  assert.throws(() => fibPair(2_000_000_000), RangeError);
+
+  const [pAt0, pAt1] = fibPair(NTT_FROM);
+  const [bAt0, bAt1] = fibPairBinary(NTT_FROM);
+  assert.equal(pAt0, base26ToBigInt(bAt0));
+  assert.equal(pAt1, base26ToBigInt(bAt1));
+
+  // 2) Exception dans un worker NTT -> diagnostic exact transmis via SAB, pool détruit, récupération saine.
+  assert.throws(() => _testNttWorkerFailure('exception', 5_000), /operation NTT inconnue/);
+  const probe = new Uint32Array(70_000).fill(LIMB_MASK);
+  const sqAfterErr = nttSqr(probe);
+  assert.equal(sqAfterErr.length, 140_000);
+  assert.equal(sqAfterErr[0], 1);
+  assert.equal(sqAfterErr[70_000], LIMB_MASK - 1);
+
+  // 3) Blocage silencieux d'un worker -> sortie rapide par watchdog (sans deadlock), pool détruit, récupération saine.
+  const t0 = Date.now();
+  assert.throws(() => _testNttWorkerFailure('timeout', 120), /délai d'attente dépassé/);
+  assert.ok(Date.now() - t0 < 5_000, 'le watchdog devait interrompre rapidement sans interblocage');
+  const sqAfterTimeout = nttSqr(probe);
+  assert.equal(sqAfterTimeout[0], 1);
+  assert.equal(sqAfterTimeout[70_000], LIMB_MASK - 1);
+
+  // 4) Libération explicite du pool et réutilisation transparente.
+  disposeNttPool();
+  disposeNttPool(); // idempotent
+  const sqAfterDispose = nttSqr(new Uint32Array([123, 456]));
+  assert.equal(base26ToBigInt(sqAfterDispose), ((456n << 26n) | 123n) ** 2n);
+  disposeNttPool();
 });

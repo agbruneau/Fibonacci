@@ -814,7 +814,7 @@ fn crt2_binary(r1: &[u64], buf2: &[u64], scale2: u64) -> Vec<u32> {
 
 #[inline]
 fn trim_bin(v: &mut Vec<u32>) {
-    while v.len() > 1 && *v.last().unwrap() == 0 {
+    while v.len() > 1 && v.last() == Some(&0) {
         v.pop();
     }
     if v.is_empty() {
