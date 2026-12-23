@@ -1,0 +1,343 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fib/Colab/internal/colabcli"
+	"github.com/agbruneau/Fib/Colab/internal/orchestrator"
+	"github.com/agbruneau/Fib/Colab/internal/report"
+)
+
+func TestParseIndexAndSizes(t *testing.T) {
+	t.Parallel()
+
+	idxCases := []struct {
+		raw  string
+		want uint64
+	}{
+		{"0", 0},
+		{"93", 93},
+		{"1_000_000", 1_000_000},
+		{"1k", 1_000},
+		{"50M", 50_000_000},
+		{"10B", 10_000_000_000},
+		{"10g", 10_000_000_000},
+		{"2T", 2_000_000_000_000},
+	}
+	for _, tc := range idxCases {
+		got, err := ParseIndex(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseIndex(%q) = (%d, %v), want (%d, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "01", "1__0", "1_", "-5", "1x", "3000000T", "99999999999999999999"} {
+		if _, err := ParseIndex(bad); !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseIndex(%q) err = %v, want ErrUsage", bad, err)
+		}
+	}
+
+	if sz, err := ParseByteSize("64M"); err != nil || sz != 64<<20 {
+		t.Errorf("ParseByteSize(64M) = (%d, %v)", sz, err)
+	}
+	if sz, err := ParseByteSize("1GiB"); err != nil || sz != 1<<30 {
+		t.Errorf("ParseByteSize(1GiB) = (%d, %v)", sz, err)
+	}
+	if sz, err := ParseByteSize("4KiB"); err != nil || sz != 4<<10 {
+		t.Errorf("ParseByteSize(4KiB) = (%d, %v)", sz, err)
+	}
+	if _, err := ParseByteSize("0"); !errors.Is(err, ErrUsage) {
+		t.Errorf("ParseByteSize(0) err = %v", err)
+	}
+
+	if mc, err := ParseMerkleChunk("0"); err != nil || mc != "0" {
+		t.Errorf("ParseMerkleChunk(0) = (%q, %v)", mc, err)
+	}
+	if mc, err := ParseMerkleChunk("16MiB"); err != nil || mc != "16M" {
+		t.Errorf("ParseMerkleChunk(16MiB) = (%q, %v)", mc, err)
+	}
+	if _, err := ParseMerkleChunk("3M"); !errors.Is(err, ErrUsage) {
+		t.Errorf("ParseMerkleChunk(3M) err = %v", err)
+	}
+
+	if err := ValidateSessionName("fc-123-ab"); err != nil {
+		t.Errorf("ValidateSessionName valid err = %v", err)
+	}
+	for _, bad := range []string{"", "A", "-bad", "bad;rm", "a", strings.Repeat("a", 40)} {
+		if err := ValidateSessionName(bad); !errors.Is(err, ErrUsage) {
+			t.Errorf("ValidateSessionName(%q) err = %v", bad, err)
+		}
+	}
+}
+
+func TestParseArgsValidationAndTPURejection(t *testing.T) {
+	t.Parallel()
+
+	// Strict --tpu rejection (ARC-07 ExitUsage = 2).
+	for _, args := range [][]string{
+		{"run", "1M", "--tpu", "v5e1"},
+		{"probe", "--tpu=v6e1"},
+		{"plan", "1M", "--tpu"},
+	} {
+		if _, err := ParseArgs(args); !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseArgs(%v) err = %v, want ErrUsage", args, err)
+		}
+	}
+
+	// Deferred --with-gmp / --cpu-algo gmp rejection.
+	if _, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--with-gmp"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("expected --with-gmp rejection, got %v", err)
+	}
+	if _, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--cpu-algo", "gmp"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("expected --cpu-algo gmp rejection, got %v", err)
+	}
+
+	// Cross-verify defaults: precision=34, challenge-primes=32, merkle-chunk=16M, max-cu=10.0.
+	defCmd, defErr := ParseArgs([]string{"cross-verify", "10B", "--gpu", "L4", "--yes-spend-cu"})
+	if defErr != nil || defCmd.MaxCU != 10.0 || defCmd.Precision != 34 || defCmd.ChallengePrimes != 32 || defCmd.MerkleChunk != "16M" {
+		t.Fatalf("ParseArgs cross-verify defaults unexpected: cmd=%+v err=%v", defCmd, defErr)
+	}
+
+	cmd, err := ParseArgs([]string{
+		"cross-verify", "10B", "--gpu", "L4", "--yes-spend-cu", "--max-cu=10.0",
+		"--fallback-tier", "--fallback-cpu", "--high-mem", "--remote-fibc-verify",
+		"--checkpoint", "--merkle-chunk", "16M", "--cert-out", "a.cert.json",
+		"--report-out", "r.json", "--export-notebook", "n.ipynb", "--lease-file", "l.json",
+		"--json", "-q",
+	})
+	if err != nil {
+		t.Fatalf("ParseArgs cross-verify failed: %v", err)
+	}
+	if cmd.TargetN != 10_000_000_000 || cmd.Precision != 34 || cmd.ChallengePrimes != 32 || !cmd.RemoteFIBCVerify || !cmd.HighMem {
+		t.Fatalf("unexpected cross-verify cmd: %+v", cmd)
+	}
+
+	// Error matrix.
+	badCases := [][]string{
+		{},
+		{"unknown"},
+		{"version", "extra"},
+		{"plan"},
+		{"plan", "1M", "--gpu-profile", "TPU"},
+		{"run", "1M"}, // missing --gpu
+		{"run", "1M", "--gpu", "L4", "--mode", "cross-verify"},
+		{"run", "1B", "--gpu", "L4", "--pull-fibc", "a.fibc", "--max-pull-bytes", "1M"},
+		{"probe"}, // missing --gpu
+		{"probe", "--gpu", "L4", "--timeout", "55m"},
+		{"probe", "--gpu", "L4", "--ttl", "55m"},
+		{"probe", "--gpu", "L4", "--max-cu", "99"},
+		{"probe", "--gpu", "L4", "--burn-rate", "0"},
+		{"probe", "--gpu", "L4", "--auth", "magic"},
+		{"probe", "--gpu", "L4", "--yes-spend-cu=maybe"},
+		{"probe", "--gpu", "L4", "--precision", "35"},
+		{"probe", "--gpu", "L4", "--challenge-primes", "8"},
+		{"probe", "--gpu", "L4", "--unknown-flag"},
+		{"probe", "--gpu"},
+		{"session"},
+		{"session", "bogus"},
+		{"session", "up"},
+		{"session", "url"},
+		{"stop"},
+		{"stop", "--orphans", "--all"},
+		{"stop", "-s", "bad;id"},
+		{"auth-check", "extra"},
+	}
+	for _, args := range badCases {
+		if _, err := ParseArgs(args); !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseArgs(%v) err = %v, want ErrUsage", args, err)
+		}
+	}
+}
+
+func TestCLIRunSubcommandsWithFakeOrchestrator(t *testing.T) {
+	t.Parallel()
+
+	fc := colabcli.NewFakeClient()
+	fc.LocalRootDir = t.TempDir()
+	orch := orchestrator.New(orchestrator.Config{Client: fc, AuthMode: "adc"})
+
+	r := &runner{
+		newOrchFn: func(_ context.Context, _ *Command, _ io.Writer) (*orchestrator.Orchestrator, error) {
+			return orch, nil
+		},
+	}
+
+	// version and help
+	var out, errBuf bytes.Buffer
+	if rc := r.run(t.Context(), []string{"version"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "fibcolab") {
+		t.Fatalf("version rc=%d out=%q", rc, out.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"help"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "cross-verify") {
+		t.Fatalf("help rc=%d", rc)
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"plan", "--help"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "Usage:") {
+		t.Fatalf("plan --help rc=%d", rc)
+	}
+
+	// plan --json (0 CU)
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"plan", "10B", "--gpu-profile", "L4", "--mode", "cross-verify", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("plan 10B rc=%d err=%s", rc, errBuf.String())
+	}
+	var planRep report.PlanReport
+	if err := json.Unmarshal(out.Bytes(), &planRep); err != nil || planRep.N != 10_000_000_000 || !planRep.Feasible {
+		t.Fatalf("plan JSON decode failed: %v %+v", err, planRep)
+	}
+
+	// plan text & infeasible N=2T -> ExitRuntimeIO = 4
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"plan", "2T", "--gpu-profile", "A100-80"}, &out, &errBuf); rc != ExitRuntimeIO {
+		t.Fatalf("plan 2T rc=%d, want 4", rc)
+	}
+
+	// auth-check (text and JSON)
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"auth-check", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("auth-check --json rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"auth-check"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "auth-check: ok=true") {
+		t.Fatalf("auth-check text rc=%d out=%q", rc, out.String())
+	}
+
+	// probe (text and JSON)
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"probe", "--gpu", "L4", "--yes-spend-cu", "--max-cu", "0.5", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("probe --json rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"probe", "--gpu", "L4", "--yes-spend-cu", "--max-cu", "0.5"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("probe text rc=%d err=%s", rc, errBuf.String())
+	}
+
+	// session up / status / url / stop and top-level stop --all
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"session", "up", "-s", "fc-sess", "--gpu", "L4", "--yes-spend-cu", "--max-cu", "1.0", "--ttl", "10m"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("session up rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"session", "status", "-s", "fc-sess"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("session status rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"session", "url", "-s", "fc-sess"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "https://") {
+		t.Fatalf("session url rc=%d out=%q", rc, out.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"session", "stop", "-s", "fc-sess"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("session stop rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"stop", "--all", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("stop --all rc=%d err=%s", rc, errBuf.String())
+	}
+
+	// Default Run() offline plan smoke (0 CU, nil writers safe).
+	if rc := Run(t.Context(), []string{"plan", "1M", "--gpu-profile", "L4", "--json"}, nil, nil); rc != ExitOK {
+		t.Fatalf("Run(plan 1M) rc=%d", rc)
+	}
+	if rc := Run(t.Context(), []string{"run", "1M", "--tpu", "v5e1"}, nil, nil); rc != ExitUsage {
+		t.Fatalf("Run(--tpu) rc=%d, want 2", rc)
+	}
+
+	// Cover run/cross-verify dispatch, emitRun, and error formatting.
+	out.Reset()
+	errBuf.Reset()
+	if rc := r.run(t.Context(), []string{"run", "1M", "--gpu", "L4", "--max-cu", "1.0"}, &out, &errBuf); rc != ExitUsage {
+		t.Errorf("run without consent rc=%d, want 2", rc)
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"cross-verify", "1M", "--gpu", "L4", "--max-cu", "1.0"}, &out, &errBuf); rc != ExitUsage {
+		t.Errorf("cross-verify without consent rc=%d, want 2", rc)
+	}
+	if eErr := emitRun(&out, &report.RunReport{
+		Command: "cross-verify", N: 1_000_000, Sci: "1.95e+208987",
+		ProofStatus: report.ProofRemoteDualEngine, FIBCSHA256: "abc", Ed25519Verified: true, Session: "fc-1", SessionStopped: true, RemotePurged: true,
+	}, false); eErr != nil || !strings.Contains(out.String(), "REMOTE_DUAL_ENGINE_AGREEMENT") {
+		t.Errorf("emitRun text = (%v, %q)", eErr, out.String())
+	}
+	out.Reset()
+	if eErr := emitRun(&out, &report.RunReport{Command: "run", N: 100, OK: true}, true); eErr != nil || !strings.Contains(out.String(), `"n": "100"`) {
+		t.Errorf("emitRun JSON = (%v, %q)", eErr, out.String())
+	}
+	out.Reset()
+	if eErr := emitAuthCheck(&out, &report.AuthCheckReport{OK: false, RemediationHint: "gcloud auth"}, false); eErr != nil || !strings.Contains(out.String(), "remediation:") {
+		t.Errorf("emitAuthCheck hint = (%v, %q)", eErr, out.String())
+	}
+	out.Reset()
+	if eErr := emitSession(&out, &report.SessionReport{Action: "stop", StoppedSessions: []string{"m-s-1"}, OK: true}, false); eErr != nil || !strings.Contains(out.String(), "stop:") {
+		t.Errorf("emitSession stop = (%v, %q)", eErr, out.String())
+	}
+
+	// Cover parseStrictBool false/0/1, stop -s endpoint, and newOrchFn failure.
+	if b, bErr := parseStrictBool("false"); bErr != nil || b {
+		t.Errorf("parseStrictBool(false) = (%t, %v)", b, bErr)
+	}
+	if b, bErr := parseStrictBool("1"); bErr != nil || !b {
+		t.Errorf("parseStrictBool(1) = (%t, %v)", b, bErr)
+	}
+	if cmdStop, sErr := ParseArgs([]string{"stop", "-s", "m-s-abc123", "--yes-spend-cu=false"}); sErr != nil || cmdStop.SessionName != "m-s-abc123" {
+		t.Errorf("ParseArgs stop endpoint = (%+v, %v)", cmdStop, sErr)
+	}
+	failRunner := &runner{
+		newOrchFn: func(_ context.Context, _ *Command, _ io.Writer) (*orchestrator.Orchestrator, error) {
+			return nil, orchestrator.WithExitCode(ExitRuntimeIO, errors.New("no colab"))
+		},
+	}
+	if rc := failRunner.run(t.Context(), []string{"auth-check"}, &out, &errBuf); rc != ExitRuntimeIO {
+		t.Errorf("newOrchFn fail rc=%d, want 4", rc)
+	}
+
+	// Cover remaining parser branches (ParseByteSize, setCPUAlgo, valid crypto/budget flags, emitPlan warnings).
+	for _, tc := range []struct {
+		raw  string
+		want uint64
+	}{
+		{"1024", 1024},
+		{"2K", 2 << 10},
+		{"3MiB", 3 << 20},
+		{"1G", 1 << 30},
+	} {
+		if got, pErr := ParseByteSize(tc.raw); pErr != nil || got != tc.want {
+			t.Errorf("ParseByteSize(%q) = (%d, %v), want %d", tc.raw, got, pErr, tc.want)
+		}
+	}
+	for _, badSz := range []string{"", "bad", "999999999999999999G"} {
+		if _, pErr := ParseByteSize(badSz); !errors.Is(pErr, ErrUsage) {
+			t.Errorf("ParseByteSize(%q) err = %v", badSz, pErr)
+		}
+	}
+	if _, pErr := ParseArgs([]string{
+		"run", "1M", "--mode", "cpu", "--gpu", "none", "--cpu-algo", "fft",
+		"--auth", "oauth2", "--burn-rate", "0.5", "--timeout", "4m", "--ttl", "10m",
+		"-p", "15", "--challenge-primes", "20", "--max-pull-bytes", "16M",
+		"--allow-unmeasured", "--keep-session", "-s", "fc-cpu1", "--yes-spend-cu",
+	}); pErr != nil {
+		t.Errorf("valid full cpu run ParseArgs failed: %v", pErr)
+	}
+	if _, pErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--cpu-algo", "bogus"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("bad cpu-algo err = %v", pErr)
+	}
+	if _, pErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--mode", "bogus"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("bad mode err = %v", pErr)
+	}
+	if _, pErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--merkle-chunk", "bad"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("bad merkle-chunk err = %v", pErr)
+	}
+	if _, pErr := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--max-pull-bytes", "0"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("bad max-pull-bytes err = %v", pErr)
+	}
+	out.Reset()
+	if pErr := emitPlan(&out, &report.PlanReport{
+		N: 1000, Feasible: false, Warnings: []string{"cold boot"}, Reason: "too big",
+	}, false); pErr != nil || !strings.Contains(out.String(), "warn:") || !strings.Contains(out.String(), "reason:") {
+		t.Errorf("emitPlan warnings/reason = (%v, %q)", pErr, out.String())
+	}
+}

@@ -1,0 +1,653 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"math/bits"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agbruneau/Fib/Colab/internal/budget"
+	"github.com/agbruneau/Fib/Colab/internal/orchestrator"
+	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
+)
+
+const (
+	// ExitOK indicates successful completion (ARC-07).
+	ExitOK = orchestrator.ExitOK
+	// ExitUsage indicates invalid CLI usage, syntax, consent, or budget bounds (ARC-07).
+	ExitUsage = orchestrator.ExitUsage
+	// ExitVerifyFail indicates cryptographic or cross-engine verification failure (ARC-07).
+	ExitVerifyFail = orchestrator.ExitVerifyFail
+	// ExitRuntimeIO indicates auth, quota, disk/RAM, toolchain, or transport error (ARC-07).
+	ExitRuntimeIO = orchestrator.ExitRuntimeIO
+	// ExitTimeout indicates --timeout expiration or OS signal cancellation (ARC-07).
+	ExitTimeout = orchestrator.ExitTimeout
+
+	minPrecision       = 1
+	maxPrecision       = 34
+	minChallengePrimes = 16
+	maxChallengePrimes = 32
+	minMerkleChunk     = uint64(1 << 20)
+	maxMerkleChunk     = uint64(64 << 20)
+)
+
+// ErrUsage wraps CLI syntax and validation errors mapped to ExitUsage (2).
+var ErrUsage = errors.New("cli: usage error")
+
+var (
+	sessionNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}$`)
+	stopTargetRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$`)
+)
+
+// Command holds the parsed subcommand, positional arguments, and validated flags.
+type Command struct {
+	Subcommand       string
+	SessionAction    string
+	TargetN          uint64
+	Mode             string
+	GPUTier          string
+	GPUProfile       string
+	FallbackTier     bool
+	FallbackCPU      bool
+	AuthMode         string
+	YesSpendCU       bool
+	MaxCU            float64
+	BurnRate         float64
+	Timeout          time.Duration
+	TTL              time.Duration
+	AllowUnmeasured  bool
+	HighMem          bool
+	SessionName      string
+	KeepSession      bool
+	Orphans          bool
+	All              bool
+	Precision        int
+	PrecisionSet     bool
+	ChallengePrimes  int
+	PrimesSet        bool
+	MerkleChunk      string
+	CPUAlgo          string
+	RemoteFIBCVerify bool
+	PullFIBC         string
+	MaxPullBytes     uint64
+	Checkpoint       bool
+	CertOut          string
+	ReportOut        string
+	ExportNotebook   string
+	LeaseFile        string
+	JSON             bool
+	Quiet            bool
+}
+
+// ParseIndex parses a strict Fibonacci index literal: "0" or [1-9](_?[0-9])*[kKmMbBgGtT]?.
+// Values must lie in [0, remoteprobe.MaxSupportedIndex] (2.5e18).
+func ParseIndex(raw string) (uint64, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%w: empty index", ErrUsage)
+	}
+	if raw == "0" {
+		return 0, nil
+	}
+	digitsPart, mult := splitIndexSuffix(raw)
+	val, err := parseStrictUnsignedDigits(digitsPart)
+	if err != nil {
+		return 0, err
+	}
+	hi, lo := bits.Mul64(val, mult)
+	if hi != 0 || lo > remoteprobe.MaxSupportedIndex {
+		return 0, fmt.Errorf("%w: index %q exceeds max %d", ErrUsage, raw, remoteprobe.MaxSupportedIndex)
+	}
+	return lo, nil
+}
+
+func splitIndexSuffix(raw string) (digits string, mult uint64) {
+	switch raw[len(raw)-1] {
+	case 'k', 'K':
+		return raw[:len(raw)-1], 1_000
+	case 'm', 'M':
+		return raw[:len(raw)-1], 1_000_000
+	case 'b', 'B', 'g', 'G':
+		return raw[:len(raw)-1], 1_000_000_000
+	case 't', 'T':
+		return raw[:len(raw)-1], 1_000_000_000_000
+	default:
+		return raw, 1
+	}
+}
+
+func parseStrictUnsignedDigits(s string) (uint64, error) {
+	if s == "" || s[0] < '1' || s[0] > '9' {
+		return 0, fmt.Errorf("%w: invalid index literal %q", ErrUsage, s)
+	}
+	if s[len(s)-1] == '_' {
+		return 0, fmt.Errorf("%w: trailing underscore in index %q", ErrUsage, s)
+	}
+	var acc uint64
+	prevUnderscore := false
+	for i := range len(s) {
+		ch := s[i]
+		if ch == '_' {
+			if prevUnderscore {
+				return 0, fmt.Errorf("%w: consecutive underscores in index %q", ErrUsage, s)
+			}
+			prevUnderscore = true
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return 0, fmt.Errorf("%w: invalid character %q in index %q", ErrUsage, ch, s)
+		}
+		prevUnderscore = false
+		hi, lo := bits.Mul64(acc, 10)
+		if hi != 0 {
+			return 0, fmt.Errorf("%w: index overflow in %q", ErrUsage, s)
+		}
+		next, carry := bits.Add64(lo, uint64(ch-'0'), 0)
+		if carry != 0 {
+			return 0, fmt.Errorf("%w: index overflow in %q", ErrUsage, s)
+		}
+		acc = next
+	}
+	return acc, nil
+}
+
+// ParseByteSize parses a positive byte size with optional binary suffix K, M, G (or KiB/MiB/GiB).
+func ParseByteSize(raw string) (uint64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("%w: empty byte size", ErrUsage)
+	}
+	upper := strings.ToUpper(s)
+	mult := uint64(1)
+	numPart := s
+	switch {
+	case strings.HasSuffix(upper, "GIB"):
+		mult = 1 << 30
+		numPart = s[:len(s)-3]
+	case strings.HasSuffix(upper, "MIB"):
+		mult = 1 << 20
+		numPart = s[:len(s)-3]
+	case strings.HasSuffix(upper, "KIB"):
+		mult = 1 << 10
+		numPart = s[:len(s)-3]
+	case strings.HasSuffix(upper, "G"):
+		mult = 1 << 30
+		numPart = s[:len(s)-1]
+	case strings.HasSuffix(upper, "M"):
+		mult = 1 << 20
+		numPart = s[:len(s)-1]
+	case strings.HasSuffix(upper, "K"):
+		mult = 1 << 10
+		numPart = s[:len(s)-1]
+	}
+	val, err := strconv.ParseUint(numPart, 10, 64)
+	if err != nil || val == 0 {
+		return 0, fmt.Errorf("%w: invalid byte size %q", ErrUsage, raw)
+	}
+	hi, lo := bits.Mul64(val, mult)
+	if hi != 0 {
+		return 0, fmt.Errorf("%w: byte size overflow %q", ErrUsage, raw)
+	}
+	return lo, nil
+}
+
+// ParseMerkleChunk validates --merkle-chunk as "0" or a power of 2 in [1M, 64M].
+func ParseMerkleChunk(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "0" {
+		return "0", nil
+	}
+	sz, err := ParseByteSize(trimmed)
+	if err != nil || sz < minMerkleChunk || sz > maxMerkleChunk || bits.OnesCount64(sz) != 1 {
+		return "", fmt.Errorf("%w: --merkle-chunk %q must be 0 or a power of 2 in [1M, 64M]", ErrUsage, raw)
+	}
+	return fmt.Sprintf("%dM", sz>>20), nil
+}
+
+// ValidateSessionName enforces SEC-COL-03 regex ^[a-z0-9][a-z0-9-]{1,30}$.
+func ValidateSessionName(name string) error {
+	if !sessionNameRe.MatchString(name) {
+		return fmt.Errorf("%w: invalid --session %q (must match ^[a-z0-9][a-z0-9-]{1,30}$)", ErrUsage, name)
+	}
+	return nil
+}
+
+// ParseArgs manually parses CLI arguments without stdlib flag and validates all constraints.
+func ParseArgs(args []string) (*Command, error) {
+	if len(args) == 0 {
+		return nil, fmt.Errorf("%w: missing subcommand (see 'fibcolab help')", ErrUsage)
+	}
+	sub, ok := normalizeSubcommand(args[0])
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown subcommand %q (see 'fibcolab help')", ErrUsage, args[0])
+	}
+
+	cmd := &Command{
+		Subcommand:      sub,
+		Mode:            "gpu",
+		GPUProfile:      "L4",
+		AuthMode:        "adc",
+		MaxCU:           budget.DefaultMaxCU,
+		Precision:       7,
+		ChallengePrimes: 16,
+		MerkleChunk:     "16M",
+		CPUAlgo:         "fast",
+		MaxPullBytes:    orchestrator.DefaultMaxPullBytes,
+	}
+	if sub == "version" || sub == "help" {
+		if len(args) > 1 {
+			return nil, fmt.Errorf("%w: %s takes no arguments", ErrUsage, sub)
+		}
+		return cmd, nil
+	}
+
+	posArgs, wantHelp, err := parseFlags(cmd, args[1:])
+	if err != nil {
+		return nil, err
+	}
+	if wantHelp {
+		cmd.Subcommand = "help"
+		return cmd, nil
+	}
+	if err := bindPositionals(cmd, posArgs); err != nil {
+		return nil, err
+	}
+	if err := finalizeCommand(cmd); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
+
+func normalizeSubcommand(tok string) (string, bool) {
+	switch tok {
+	case "auth-check", "plan", "probe", "run", "cross-verify", "session", "stop":
+		return tok, true
+	case "version", "-v", "--version":
+		return "version", true
+	case "help", "-h", "--help":
+		return "help", true
+	default:
+		return "", false
+	}
+}
+
+func parseFlags(cmd *Command, rest []string) (pos []string, wantHelp bool, err error) {
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if tok == "-h" || tok == "--help" {
+			return nil, true, nil
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			pos = append(pos, tok)
+			continue
+		}
+		name, eqVal, hasEq := strings.Cut(tok, "=")
+		if name == "--tpu" {
+			return nil, false, fmt.Errorf("%w: --tpu is forbidden (TPUs are unsupported for exact 3x64-bit modular NTT)", ErrUsage)
+		}
+		if name == "--with-gmp" {
+			return nil, false, fmt.Errorf("%w: --with-gmp is deferred outside C0-C3 (use --cpu-algo fast|matrix|fft|all)", ErrUsage)
+		}
+		consumedNext, fErr := applyFlag(cmd, name, eqVal, hasEq, rest, i)
+		if fErr != nil {
+			return nil, false, fErr
+		}
+		if consumedNext {
+			i++
+		}
+	}
+	return pos, false, nil
+}
+
+func applyFlag(cmd *Command, name, eqVal string, hasEq bool, rest []string, idx int) (bool, error) {
+	if handled, err := applyBoolFlag(cmd, name, eqVal, hasEq); handled {
+		return false, err
+	}
+	val, consumedNext, err := resolveFlagVal(name, eqVal, hasEq, rest, idx)
+	if err != nil {
+		return false, err
+	}
+	if handled, sErr := applyStringFlag(cmd, name, val); handled {
+		return consumedNext, sErr
+	}
+	if handled, nErr := applyValueFlag(cmd, name, val); handled {
+		return consumedNext, nErr
+	}
+	return false, fmt.Errorf("%w: unknown flag %q", ErrUsage, name)
+}
+
+func applyBoolFlag(cmd *Command, name, eqVal string, hasEq bool) (bool, error) {
+	var dst *bool
+	switch name {
+	case "--fallback-tier":
+		dst = &cmd.FallbackTier
+	case "--fallback-cpu":
+		dst = &cmd.FallbackCPU
+	case "--yes-spend-cu":
+		dst = &cmd.YesSpendCU
+	case "--allow-unmeasured":
+		dst = &cmd.AllowUnmeasured
+	case "--high-mem":
+		dst = &cmd.HighMem
+	case "--keep-session":
+		dst = &cmd.KeepSession
+	case "--orphans":
+		dst = &cmd.Orphans
+	case "--all":
+		dst = &cmd.All
+	case "--remote-fibc-verify":
+		dst = &cmd.RemoteFIBCVerify
+	case "--checkpoint":
+		dst = &cmd.Checkpoint
+	case "--json":
+		dst = &cmd.JSON
+	case "-q", "--quiet":
+		dst = &cmd.Quiet
+	default:
+		return false, nil
+	}
+	b := true
+	if hasEq {
+		parsed, err := parseStrictBool(eqVal)
+		if err != nil {
+			return true, fmt.Errorf("%w: invalid boolean for %s: %q", ErrUsage, name, eqVal)
+		}
+		b = parsed
+	}
+	*dst = b
+	return true, nil
+}
+
+func parseStrictBool(raw string) (bool, error) {
+	switch strings.ToLower(raw) {
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, errors.New("invalid bool")
+	}
+}
+
+func resolveFlagVal(name, eqVal string, hasEq bool, rest []string, idx int) (val string, consumedNext bool, err error) {
+	if hasEq {
+		return eqVal, false, nil
+	}
+	if idx+1 >= len(rest) {
+		return "", false, fmt.Errorf("%w: flag %s requires a value", ErrUsage, name)
+	}
+	return rest[idx+1], true, nil
+}
+
+func applyStringFlag(cmd *Command, name, val string) (bool, error) {
+	if handled, err := applyTargetStringFlag(cmd, name, val); handled {
+		return true, err
+	}
+	return applyPathStringFlag(cmd, name, val)
+}
+
+func applyTargetStringFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--mode":
+		low := strings.ToLower(strings.TrimSpace(val))
+		if low != "gpu" && low != "cpu" && low != "cross-verify" {
+			return true, fmt.Errorf("%w: invalid --mode %q (allowed: gpu, cpu, cross-verify)", ErrUsage, val)
+		}
+		cmd.Mode = low
+		return true, nil
+	case "--gpu":
+		tier, err := budget.ValidateGPUTier(val)
+		if err != nil {
+			return true, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		cmd.GPUTier = tier
+		return true, nil
+	case "--gpu-profile":
+		prof, err := remoteprobe.LookupProfile(val)
+		if err != nil {
+			return true, fmt.Errorf("%w: %w", ErrUsage, err)
+		}
+		cmd.GPUProfile = prof.Name
+		return true, nil
+	case "--auth":
+		low := strings.ToLower(strings.TrimSpace(val))
+		if low != "adc" && low != "oauth2" {
+			return true, fmt.Errorf("%w: invalid --auth %q (allowed: adc, oauth2)", ErrUsage, val)
+		}
+		cmd.AuthMode = low
+		return true, nil
+	case "--cpu-algo":
+		return true, setCPUAlgo(cmd, val)
+	case "--merkle-chunk":
+		chunk, err := ParseMerkleChunk(val)
+		if err != nil {
+			return true, err
+		}
+		cmd.MerkleChunk = chunk
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func setCPUAlgo(cmd *Command, val string) error {
+	low := strings.ToLower(strings.TrimSpace(val))
+	if low == "gmp" {
+		return fmt.Errorf("%w: --cpu-algo gmp is deferred outside C0-C3 (use fast, matrix, fft, or all)", ErrUsage)
+	}
+	if low != "fast" && low != "matrix" && low != "fft" && low != "all" {
+		return fmt.Errorf("%w: invalid --cpu-algo %q (allowed: fast, matrix, fft, all)", ErrUsage, val)
+	}
+	cmd.CPUAlgo = low
+	return nil
+}
+
+func applyPathStringFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "-s", "--session":
+		cmd.SessionName = strings.TrimSpace(val)
+		return true, nil
+	case "--pull-fibc":
+		cmd.PullFIBC = val
+		return true, nil
+	case "--cert-out":
+		cmd.CertOut = val
+		return true, nil
+	case "--report-out":
+		cmd.ReportOut = val
+		return true, nil
+	case "--export-notebook":
+		cmd.ExportNotebook = val
+		return true, nil
+	case "--lease-file":
+		cmd.LeaseFile = val
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyValueFlag(cmd *Command, name, val string) (bool, error) {
+	if handled, err := applyBudgetValueFlag(cmd, name, val); handled {
+		return true, err
+	}
+	return applyCryptoValueFlag(cmd, name, val)
+}
+
+func applyBudgetValueFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--max-cu":
+		v, err := strconv.ParseFloat(val, 64)
+		if err != nil || v <= 0 || v > budget.MaxAllowedMaxCU {
+			return true, fmt.Errorf("%w: --max-cu must be in (0, %.0f]", ErrUsage, budget.MaxAllowedMaxCU)
+		}
+		cmd.MaxCU = v
+		return true, nil
+	case "--burn-rate":
+		v, err := strconv.ParseFloat(val, 64)
+		if err != nil || v <= 0 {
+			return true, fmt.Errorf("%w: --burn-rate must be > 0", ErrUsage)
+		}
+		cmd.BurnRate = v
+		return true, nil
+	case "--timeout":
+		d, err := time.ParseDuration(val)
+		if err != nil || budget.ValidateTimeout(d) != nil {
+			return true, fmt.Errorf("%w: --timeout must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+		}
+		cmd.Timeout = d
+		return true, nil
+	case "--ttl":
+		d, err := time.ParseDuration(val)
+		if err != nil || budget.ValidateTimeout(d) != nil {
+			return true, fmt.Errorf("%w: --ttl must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+		}
+		cmd.TTL = d
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyCryptoValueFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "-p", "--precision":
+		v, err := strconv.Atoi(val)
+		if err != nil || v < minPrecision || v > maxPrecision {
+			return true, fmt.Errorf("%w: --precision must be in [%d, %d]", ErrUsage, minPrecision, maxPrecision)
+		}
+		cmd.Precision = v
+		cmd.PrecisionSet = true
+		return true, nil
+	case "--challenge-primes":
+		v, err := strconv.Atoi(val)
+		if err != nil || v < minChallengePrimes || v > maxChallengePrimes {
+			return true, fmt.Errorf("%w: --challenge-primes must be in [%d, %d]", ErrUsage, minChallengePrimes, maxChallengePrimes)
+		}
+		cmd.ChallengePrimes = v
+		cmd.PrimesSet = true
+		return true, nil
+	case "--max-pull-bytes":
+		sz, err := ParseByteSize(val)
+		if err != nil {
+			return true, err
+		}
+		cmd.MaxPullBytes = sz
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func bindPositionals(cmd *Command, pos []string) error {
+	switch cmd.Subcommand {
+	case "auth-check", "probe", "stop":
+		if len(pos) != 0 {
+			return fmt.Errorf("%w: %s takes no positional arguments", ErrUsage, cmd.Subcommand)
+		}
+		return nil
+	case "plan", "run", "cross-verify":
+		if len(pos) != 1 {
+			return fmt.Errorf("%w: %s requires exactly 1 index argument <N>", ErrUsage, cmd.Subcommand)
+		}
+		n, err := ParseIndex(pos[0])
+		if err != nil {
+			return err
+		}
+		cmd.TargetN = n
+		return nil
+	case "session":
+		if len(pos) != 1 {
+			return fmt.Errorf("%w: session requires 1 action (up|status|url|stop)", ErrUsage)
+		}
+		act := strings.ToLower(pos[0])
+		if act != "up" && act != "status" && act != "url" && act != "stop" {
+			return fmt.Errorf("%w: unknown session action %q (allowed: up, status, url, stop)", ErrUsage, pos[0])
+		}
+		cmd.SessionAction = act
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported subcommand %q", ErrUsage, cmd.Subcommand)
+	}
+}
+
+func finalizeCommand(cmd *Command) error {
+	if err := validateSessionFlag(cmd); err != nil {
+		return err
+	}
+	if cmd.Subcommand == "cross-verify" {
+		if !cmd.PrecisionSet {
+			cmd.Precision = 34
+		}
+		if !cmd.PrimesSet {
+			cmd.ChallengePrimes = 32
+		}
+	}
+	if err := validateSubcommandReqs(cmd); err != nil {
+		return err
+	}
+	if cmd.PullFIBC != "" && (cmd.Subcommand == "run" || cmd.Subcommand == "cross-verify") {
+		if sz := remoteprobe.EstimateFIBCBytes(cmd.TargetN); sz > cmd.MaxPullBytes {
+			return fmt.Errorf("%w: F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)",
+				ErrUsage, cmd.TargetN, sz, cmd.MaxPullBytes)
+		}
+	}
+	return nil
+}
+
+func validateSessionFlag(cmd *Command) error {
+	if cmd.SessionName == "" {
+		return nil
+	}
+	if cmd.Subcommand == "stop" || (cmd.Subcommand == "session" && cmd.SessionAction == "stop") {
+		if !stopTargetRe.MatchString(cmd.SessionName) {
+			return fmt.Errorf("%w: invalid session or endpoint identifier %q", ErrUsage, cmd.SessionName)
+		}
+		return nil
+	}
+	return ValidateSessionName(cmd.SessionName)
+}
+
+func validateSubcommandReqs(cmd *Command) error {
+	switch cmd.Subcommand {
+	case "run":
+		if cmd.Mode != "gpu" && cmd.Mode != "cpu" {
+			return fmt.Errorf("%w: run --mode must be gpu or cpu", ErrUsage)
+		}
+		if cmd.GPUTier == "" {
+			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for run", ErrUsage)
+		}
+	case "probe", "cross-verify":
+		if cmd.GPUTier == "" {
+			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for %s", ErrUsage, cmd.Subcommand)
+		}
+	case "session":
+		if cmd.SessionAction == "up" && cmd.GPUTier == "" {
+			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for session up", ErrUsage)
+		}
+		if (cmd.SessionAction == "url" || cmd.SessionAction == "stop") && cmd.SessionName == "" {
+			return fmt.Errorf("%w: -s/--session is mandatory for session %s", ErrUsage, cmd.SessionAction)
+		}
+	case "stop":
+		if countStopModes(cmd) != 1 {
+			return fmt.Errorf("%w: stop requires exactly one of -s <session|endpoint>, --orphans, or --all", ErrUsage)
+		}
+	}
+	return nil
+}
+
+func countStopModes(cmd *Command) int {
+	n := 0
+	if cmd.SessionName != "" {
+		n++
+	}
+	if cmd.Orphans {
+		n++
+	}
+	if cmd.All {
+		n++
+	}
+	return n
+}

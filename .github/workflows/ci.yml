@@ -1,8 +1,9 @@
-# Continuous integration for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + cross-engine interop).
+# Continuous integration for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + Colab/ FibColab + cross-engine interop).
 #
 # Tool versions for Go linters and vulnerability scanners are read directly from
-# CPU/scripts/tools.env and GPU/scripts/tools.env (validated for synchronization
-# by scripts/check.sh --root-only). Nothing installs tools at @latest.
+# CPU/scripts/tools.env, GPU/scripts/tools.env, and Colab/scripts/tools.env
+# (validated for 3-way synchronization by scripts/check.sh --root-only and
+# scripts/check.ps1 -RootOnly). Nothing installs tools at @latest.
 
 name: CI
 
@@ -382,6 +383,45 @@ jobs:
       - name: Run full GPU gate (Go + C++20 ASan/TSan/gcov + CUDA host)
         run: bash scripts/check.sh
 
+  colab-gate:
+    name: Colab gate (0 CU, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: Colab
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Colab/go.mod
+          cache: false
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "FAIL: Colab/ is not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "OK: gofmt"
+
+      - name: Run Colab gate (Linux, 0 CU)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: bash scripts/check.sh
+
+      - name: Run Colab gate (Windows, 0 CU)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
   interop-fibc:
     name: Cross-engine FIBC v1 and sci interop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -398,10 +438,15 @@ jobs:
           cache: true
           cache-dependency-path: CPU/go.sum
 
-      - name: Verify tools.env sync and root Markdown links
+      - name: Verify 3-way tools.env sync and root Markdown links (Linux)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: bash scripts/check.sh --root-only
+
+      - name: Verify 3-way tools.env sync and root Markdown links (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -RootOnly
 
       - name: Run cross-engine interop suite (Linux)
         if: matrix.os == 'ubuntu-latest'

@@ -220,6 +220,9 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	if err := checkNeighborImports("p/n2.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/GPU/internal/fibc\"\n")); err == nil {
 		t.Error("expected Fib/GPU neighbor import rejection")
 	}
+	if err := checkNeighborImports("p/n2b.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/Colab/internal/budget\"\n")); err == nil {
+		t.Error("expected Fib/Colab neighbor import rejection")
+	}
 	if err := checkNeighborImports("p/n3.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc\"\n")); err == nil {
 		t.Error("expected FibTitan neighbor import rejection")
 	}
@@ -422,6 +425,7 @@ func checkPowerShell51(rel string, data []byte) error {
 
 var neighborModulePrefixes = []string{
 	"github.com/agbruneau/Fib/GPU",
+	"github.com/agbruneau/Fib/Colab",
 	"github.com/agbruneau/Fibonacci/FibTitan",
 	"github.com/agbruneau/Fibonacci/FibGPU",
 	"github.com/agbruneau/Fibonacci/FibCPUGPU",

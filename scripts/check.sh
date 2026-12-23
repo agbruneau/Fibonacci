@@ -2,11 +2,12 @@
 # check.sh - Monorepo quality gate for Fib (Linux / WSL / macOS).
 #
 # Steps (stop at first failure):
-#   1. Verify CPU/scripts/tools.env and GPU/scripts/tools.env pin sync (GOLANGCI_LINT, GOVULNCHECK)
+#   1. Verify CPU/scripts/tools.env, GPU/scripts/tools.env, and Colab/scripts/tools.env pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
 #   3. Run CPU/scripts/check.sh
 #   4. Run GPU/scripts/check.sh
-#   5. Run scripts/test-interop.sh
+#   5. Run Colab/scripts/check.sh (0 CU)
+#   6. Run scripts/test-interop.sh
 #
 # --root-only: run only steps 1 and 2 (monorepo root hygiene checks).
 
@@ -36,15 +37,16 @@ read_env_key() {
 }
 
 check_tools_env_sync() {
-    step "1. tools.env synchronization (CPU vs GPU)"
+    step "1. tools.env synchronization (CPU vs GPU vs Colab)"
     local cpu_env="${REPO_ROOT}/CPU/scripts/tools.env"
     local gpu_env="${REPO_ROOT}/GPU/scripts/tools.env"
-    if [ ! -f "${cpu_env}" ] || [ ! -f "${gpu_env}" ]; then
-        echo "FAIL: missing CPU/scripts/tools.env or GPU/scripts/tools.env" >&2
+    local colab_env="${REPO_ROOT}/Colab/scripts/tools.env"
+    if [ ! -f "${cpu_env}" ] || [ ! -f "${gpu_env}" ] || [ ! -f "${colab_env}" ]; then
+        echo "FAIL: missing CPU/scripts/tools.env, GPU/scripts/tools.env, or Colab/scripts/tools.env" >&2
         exit 1
     fi
 
-    local key cpu_val gpu_val
+    local key cpu_val gpu_val colab_val
     for key in GOLANGCI_LINT GOVULNCHECK; do
         cpu_val="$(read_env_key "${cpu_env}" "${key}")" || {
             echo "FAIL: ${key} missing from CPU/scripts/tools.env" >&2
@@ -54,13 +56,17 @@ check_tools_env_sync() {
             echo "FAIL: ${key} missing from GPU/scripts/tools.env" >&2
             exit 1
         }
-        if [ "${cpu_val}" != "${gpu_val}" ]; then
-            echo "FAIL: ${key} mismatch: CPU='${cpu_val}' vs GPU='${gpu_val}'" >&2
+        colab_val="$(read_env_key "${colab_env}" "${key}")" || {
+            echo "FAIL: ${key} missing from Colab/scripts/tools.env" >&2
+            exit 1
+        }
+        if [ "${cpu_val}" != "${gpu_val}" ] || [ "${cpu_val}" != "${colab_val}" ]; then
+            echo "FAIL: ${key} mismatch: CPU='${cpu_val}' vs GPU='${gpu_val}' vs Colab='${colab_val}'" >&2
             exit 1
         fi
         printf '  %s = %s\n' "${key}" "${cpu_val}"
     done
-    echo "OK: tools.env pins synchronized"
+    echo "OK: tools.env pins synchronized (CPU, GPU, Colab)"
 }
 
 check_root_markdown_links() {
@@ -135,15 +141,19 @@ bash "${REPO_ROOT}/CPU/scripts/check.sh"
 step "4. GPU/scripts/check.sh"
 bash "${REPO_ROOT}/GPU/scripts/check.sh"
 
-step "5. scripts/test-interop.sh"
+step "5. Colab/scripts/check.sh (0 CU)"
+bash "${REPO_ROOT}/Colab/scripts/check.sh"
+
+step "6. scripts/test-interop.sh"
 bash "${REPO_ROOT}/scripts/test-interop.sh"
 
 echo ""
 echo "================ monorepo summary ================"
-echo "tools.env sync:          PASS"
+echo "tools.env sync (3-way):  PASS"
 echo "root markdown links:     PASS"
 echo "CPU/ gate:               PASS"
 echo "GPU/ gate:               PASS"
+echo "Colab/ gate (0 CU):      PASS"
 echo "FIBC v1 & sci interop:   PASS"
 echo "=================================================="
 echo "Overall: PASS"

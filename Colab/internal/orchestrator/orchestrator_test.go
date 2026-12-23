@@ -1,0 +1,568 @@
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fib/Colab/internal/budget"
+	"github.com/agbruneau/Fib/Colab/internal/bundle"
+	"github.com/agbruneau/Fib/Colab/internal/colabcli"
+	"github.com/agbruneau/Fib/Colab/internal/report"
+)
+
+func TestExitNormalization(t *testing.T) {
+	t.Parallel()
+
+	fibcalcCases := []struct {
+		remote int
+		want   int
+	}{
+		{0, ExitOK},
+		{1, ExitRuntimeIO},
+		{2, ExitTimeout},
+		{3, ExitVerifyFail},
+		{4, ExitRuntimeIO},
+		{130, ExitTimeout},
+		{99, ExitRuntimeIO},
+	}
+	for _, tc := range fibcalcCases {
+		if got := NormalizeFibcalcExit(tc.remote); got != tc.want {
+			t.Errorf("NormalizeFibcalcExit(%d) = %d, want %d", tc.remote, got, tc.want)
+		}
+	}
+
+	fibtitanCases := []struct {
+		remote int
+		want   int
+	}{
+		{0, ExitOK},
+		{2, ExitRuntimeIO},
+		{3, ExitVerifyFail},
+		{4, ExitRuntimeIO},
+		{5, ExitTimeout},
+		{77, ExitRuntimeIO},
+	}
+	for _, tc := range fibtitanCases {
+		if got := NormalizeFibtitanExit(tc.remote); got != tc.want {
+			t.Errorf("NormalizeFibtitanExit(%d) = %d, want %d", tc.remote, got, tc.want)
+		}
+	}
+
+	if NormalizeColabCLIExit(0) != ExitOK || NormalizeColabCLIExit(1) != ExitRuntimeIO {
+		t.Error("unexpected NormalizeColabCLIExit mapping")
+	}
+	if ExitCodeOf(nil) != ExitOK {
+		t.Error("ExitCodeOf(nil) != ExitOK")
+	}
+	if ExitCodeOf(context.DeadlineExceeded) != ExitTimeout {
+		t.Error("ExitCodeOf(DeadlineExceeded) != ExitTimeout")
+	}
+	if ExitCodeOf(budget.ErrConsentRequired) != ExitUsage {
+		t.Error("ExitCodeOf(ErrConsentRequired) != ExitUsage")
+	}
+	if ExitCodeOf(WithExitCode(ExitVerifyFail, errors.New("bad"))) != ExitVerifyFail {
+		t.Error("ExitCodeOf(WithExitCode(3)) != 3")
+	}
+	if ExitCodeOf(errors.New("io fail")) != ExitRuntimeIO {
+		t.Error("ExitCodeOf(generic) != ExitRuntimeIO")
+	}
+	if (&ExitError{}).Error() != "" || (*ExitError)(nil).Unwrap() != nil {
+		t.Error("nil ExitError helpers unexpected")
+	}
+}
+
+func TestAuthCheckPlanAndSessionFlows(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store, err := colabcli.NewLeaseStore(filepath.Join(dir, "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uErr := store.Upsert(colabcli.LeaseRecord{SessionName: "fc-old", Endpoint: "m-s-orphan", GPUTier: "L4"}); uErr != nil {
+		t.Fatal(uErr)
+	}
+
+	fc := colabcli.NewFakeClient()
+	fc.Active = []colabcli.SessionInfo{
+		{Name: "?", Endpoint: "m-s-orphan", Hardware: "L4", Shape: "STANDARD", Variant: "GPU"},
+		{Name: "?", Endpoint: "m-s-external", Hardware: "T4", Shape: "STANDARD", Variant: "GPU"},
+	}
+	orch := New(Config{Client: fc, LeaseStore: store, AuthMode: "adc"})
+
+	// Healthy AuthCheck detects tracked orphan m-s-orphan (ignores m-s-external).
+	authRep, err := orch.AuthCheck(t.Context())
+	if err != nil || !authRep.OK || len(authRep.OrphanSessions) != 1 || authRep.OrphanSessions[0].Endpoint != "m-s-orphan" {
+		t.Fatalf("AuthCheck = (%+v, %v)", authRep, err)
+	}
+
+	// Missing ADC scope fails with ExitRuntimeIO and remediation hint.
+	fc.WhoAmIRes.Scopes = []string{"openid"}
+	missingRep, err := orch.AuthCheck(t.Context())
+	if ExitCodeOf(err) != ExitRuntimeIO || missingRep.OK || missingRep.RemediationHint == "" {
+		t.Fatalf("AuthCheck missing scopes = (%+v, %v)", missingRep, err)
+	}
+	fc.WhoAmIRes.Scopes = requiredADCScopes
+
+	// 0-CU Plan.
+	planRep, err := orch.Plan(PlanRequest{N: 10_000_000_000, ProfileName: "L4", Mode: "cross-verify"})
+	if err != nil || !planRep.Feasible || planRep.Regime != "R2" || !planRep.BurnRateMeasured {
+		t.Fatalf("Plan(10B, L4) = (%+v, %v)", planRep, err)
+	}
+	if _, pErr := orch.Plan(PlanRequest{N: 2_000_000_000_000, ProfileName: "A100-80", Mode: "gpu"}); ExitCodeOf(pErr) != ExitRuntimeIO {
+		t.Errorf("Plan(2T) exit = %d, want 4", ExitCodeOf(pErr))
+	}
+
+	// SessionUp, Status, URL, and Stop (--orphans, -s, --all).
+	upRep, err := orch.SessionUp(t.Context(), SessionUpRequest{
+		SessionName: "fc-dev",
+		GPUTier:     "L4",
+		YesSpendCU:  true,
+		MaxCU:       1.0,
+		TTL:         10 * time.Minute,
+	})
+	if err != nil || !upRep.OK || upRep.Session != "fc-dev" {
+		t.Fatalf("SessionUp = (%+v, %v)", upRep, err)
+	}
+	stRep, err := orch.SessionStatus(t.Context(), "fc-dev")
+	if err != nil || !stRep.OK || len(stRep.Sessions) != 1 {
+		t.Fatalf("SessionStatus(fc-dev) = (%+v, %v)", stRep, err)
+	}
+	allSt, err := orch.SessionStatus(t.Context(), "")
+	if err != nil || !allSt.OK || len(allSt.Sessions) != 3 {
+		t.Fatalf("SessionStatus(all) = (%+v, %v)", allSt, err)
+	}
+	urlRep, err := orch.SessionURL(t.Context(), "fc-dev")
+	if err != nil || !urlRep.OK || !strings.HasPrefix(urlRep.URL, "https://") {
+		t.Fatalf("SessionURL = (%+v, %v)", urlRep, err)
+	}
+
+	// Stop --orphans stops tracked m-s-orphan + fc-dev (not m-s-external).
+	stopOrph, err := orch.Stop(t.Context(), StopRequest{Orphans: true})
+	if err != nil || !stopOrph.OK || len(stopOrph.StoppedSessions) != 2 {
+		t.Fatalf("Stop --orphans = (%+v, %v)", stopOrph, err)
+	}
+	// Stop --all stops remaining m-s-external.
+	stopAll, err := orch.Stop(t.Context(), StopRequest{All: true})
+	if err != nil || !stopAll.OK || len(stopAll.StoppedSessions) != 1 {
+		t.Fatalf("Stop --all = (%+v, %v)", stopAll, err)
+	}
+	if _, err := orch.Stop(t.Context(), StopRequest{}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("Stop empty args exit = %d, want 2", ExitCodeOf(err))
+	}
+}
+
+func TestProbeFallbackTierAndTeardownOnError(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	store, _ := colabcli.NewLeaseStore(filepath.Join(dir, "leases.json"))
+	fc := colabcli.NewFakeClient()
+	fc.LocalRootDir = t.TempDir()
+	// First allocation (A100) returns HTTP 400 quota -> falls back to L4.
+	fc.NewErrQueue = []error{colabcli.ErrQuotaUnavailable, nil}
+
+	var stderr bytes.Buffer
+	orch := New(Config{Client: fc, LeaseStore: store, Stderr: &stderr})
+
+	rep, err := orch.Probe(t.Context(), ProbeRequest{
+		GPUTier:      "A100",
+		FallbackTier: true,
+		YesSpendCU:   true,
+		MaxCU:        1.0,
+		Timeout:      2 * time.Minute,
+	})
+	if err != nil || !rep.OK || rep.GPUTier != "L4" || !rep.SessionStopped || !rep.ToolchainReady {
+		t.Fatalf("Probe fallback = (%+v, %v)", rep, err)
+	}
+
+	// Missing --yes-spend-cu rejected in ExitUsage without allocating.
+	if _, pErr := orch.Probe(t.Context(), ProbeRequest{GPUTier: "L4", MaxCU: 1.0}); ExitCodeOf(pErr) != ExitUsage {
+		t.Errorf("Probe without consent exit = %d, want 2", ExitCodeOf(pErr))
+	}
+
+	// Unsafe FUSE /tmp fails probe and still guarantees teardown.
+	fc.ExecHandler = func(_ context.Context, _ string, spec colabcli.AgentSpec) (*colabcli.AgentResponse, error) {
+		if spec.Op == "probe" {
+			raw, _ := json.Marshal(map[string]any{"tmp_fs_type": "fuse", "dev_shm_bytes": 1024})
+			return &colabcli.AgentResponse{RC: 0, DataJSON: raw}, nil
+		}
+		return &colabcli.AgentResponse{RC: 0}, nil
+	}
+	badRep, err := orch.Probe(t.Context(), ProbeRequest{
+		GPUTier:    "L4",
+		YesSpendCU: true,
+		MaxCU:      1.0,
+		Timeout:    2 * time.Minute,
+	})
+	if ExitCodeOf(err) != ExitRuntimeIO || !badRep.SessionStopped {
+		t.Fatalf("Probe unsafe FS = (%+v, %v); expected ExitRuntimeIO + SessionStopped=true", badRep, err)
+	}
+}
+
+func TestSSHFallbackToExecAndSelfTestFallbackCPU(t *testing.T) {
+	t.Parallel()
+
+	fc := colabcli.NewFakeClient()
+	fc.LocalRootDir = t.TempDir()
+	fc.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return nil, colabcli.ErrRateLimited
+	}
+	execCalls := 0
+	fc.ExecHandler = func(_ context.Context, _ string, spec colabcli.AgentSpec) (*colabcli.AgentResponse, error) {
+		execCalls++
+		if spec.Op == "exec" {
+			joined := strings.Join(spec.Argv, " ")
+			if strings.Contains(joined, "test -x") {
+				return &colabcli.AgentResponse{RC: 1}, nil
+			}
+			if strings.Contains(joined, "engines/cuda") {
+				return &colabcli.AgentResponse{RC: 2, Stderr: "nvcc warning treated as error"}, nil
+			}
+			return &colabcli.AgentResponse{RC: 0, Stdout: "ok"}, nil
+		}
+		return &colabcli.AgentResponse{RC: 0}, nil
+	}
+
+	orch := New(Config{Client: fc})
+	res, tr, err := orch.execRemote(t.Context(), "fc-1", []string{"echo", "hi"}, "ssh")
+	if err != nil || tr != "exec" || res.Stdout != "ok" || execCalls == 0 {
+		t.Fatalf("SSH->exec fallback failed: res=%+v tr=%s err=%v", res, tr, err)
+	}
+
+	// Verify CUDA build failure triggers ExitRuntimeIO without --fallback-cpu,
+	// and falls back cleanly to fibtitan-cpu with --fallback-cpu.
+	tarPath := filepath.Join(t.TempDir(), "engines.tar.gz")
+	_ = os.WriteFile(tarPath, []byte("stub"), 0o600)
+	dp := &deployedPaths{CacheRoot: "/content/fibcolab/cache/abc", WorkerDir: "/content/fibcolab/cache/abc/build", Transport: "exec"}
+	if _, bErr := orch.buildRemoteNativeWorker(t.Context(), "fc-1", tarPath, dp, nil, true, false); ExitCodeOf(bErr) != ExitRuntimeIO {
+		t.Errorf("CUDA build failure without --fallback-cpu exit = %d, want 4", ExitCodeOf(bErr))
+	}
+	eng, err := orch.buildRemoteNativeWorker(t.Context(), "fc-1", tarPath, dp, nil, true, true)
+	if err != nil || eng != "cpu" {
+		t.Errorf("CUDA build failure with --fallback-cpu = (%q, %v), want (cpu, nil)", eng, err)
+	}
+}
+
+func TestRunPreFlightGuardrails(t *testing.T) {
+	t.Parallel()
+
+	orch := New(Config{Client: colabcli.NewFakeClient()})
+	// Pull limit exceeded rejected in ExitUsage at 0 CU.
+	if _, err := orch.Run(t.Context(), RunRequest{
+		N:            1_000_000_000, // ~82.76 MiB > 64 MiB default
+		Mode:         "gpu",
+		GPUTier:      "L4",
+		YesSpendCU:   true,
+		MaxCU:        1.0,
+		PullFIBCPath: filepath.Join(t.TempDir(), "out.fibc"),
+	}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("PullFIBC > 64M exit = %d, want 2", ExitCodeOf(err))
+	}
+
+	// Missing --yes-spend-cu rejected in ExitUsage at 0 CU.
+	if _, err := orch.CrossVerify(t.Context(), CrossVerifyRequest{
+		N:       1_000_000,
+		GPUTier: "L4",
+		MaxCU:   1.0,
+	}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("CrossVerify without consent exit = %d, want 2", ExitCodeOf(err))
+	}
+
+	// Critical stop failure logs exact manual remediation command.
+	fc := colabcli.NewFakeClient()
+	fc.StopErrQueue = []error{errors.New("down"), errors.New("down")}
+	var errBuf bytes.Buffer
+	lease := &SessionLease{
+		Client:      fc,
+		AuthMode:    "adc",
+		SessionName: "fc-stuck",
+		Endpoint:    "m-s-stuck",
+		Stderr:      &errBuf,
+		Purged:      true,
+	}
+	lease.Release()
+	if !strings.Contains(errBuf.String(), "colab --auth=adc stop -s m-s-stuck") {
+		t.Errorf("expected manual stop remediation hint, got: %s", errBuf.String())
+	}
+
+	// Verify report.ProofRemoteCertConsistent type link sanity.
+	if report.ProofRank(report.ProofRemoteCertConsistent) != 1 {
+		t.Error("unexpected ProofRank")
+	}
+
+	// Exercise remoteCommandError, shredRemoteDir, clamped helpers, and NewDefault.
+	if ExitCodeOf(remoteCommandError("fibcalc", 2, strings.Repeat("e", 500))) != ExitTimeout {
+		t.Error("expected fibcalc exit 2 -> ExitTimeout")
+	}
+	if ExitCodeOf(remoteCommandError("fibtitan", 3, "verify fail")) != ExitVerifyFail {
+		t.Error("expected fibtitan exit 3 -> ExitVerifyFail")
+	}
+	if ExitCodeOf(remoteCommandError("colab", 1, "net err")) != ExitRuntimeIO {
+		t.Error("expected colab exit 1 -> ExitRuntimeIO")
+	}
+	orch.shredRemoteDir(t.Context(), "fc-1", "/dev/shm/fibcolab-test")
+	orch.shredRemoteDir(t.Context(), "fc-1", "")
+	if clampedSecondsToDuration(999_999) != budget.MaxSyncTimeout {
+		t.Error("clampedSecondsToDuration did not clamp")
+	}
+	if durationToUint64Seconds(-time.Second) != 0 {
+		t.Error("durationToUint64Seconds negative != 0")
+	}
+	if clampUint64ToInt64(^uint64(0)) <= 0 {
+		t.Error("clampUint64ToInt64 overflow failed")
+	}
+}
+
+func TestPostBuildCUDASelfTestAndNewDefault(t *testing.T) {
+	t.Setenv("FIBCOLAB_COLAB_BIN", "/usr/bin/colab")
+	defOrch, err := NewDefault(t.Context(), DefaultConfig{
+		AuthMode:       "adc",
+		LeaseFile:      filepath.Join(t.TempDir(), "leases.json"),
+		EphemeralState: true,
+	})
+	if err != nil || defOrch == nil || defOrch.Client == nil {
+		t.Fatalf("NewDefault failed: %v", err)
+	}
+
+	// Test post-build CUDA 1M self-test: match, mismatch, and exec failure.
+	fc := colabcli.NewFakeClient()
+	cudaSci := "1.953282128707757731632014947596256e+208987"
+	inprocSci := cudaSci
+	fc.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		joined := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(joined, "test -x"):
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		case strings.Contains(joined, "--engine cuda"):
+			return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"sci":"` + cudaSci + `"}`}, nil
+		case strings.Contains(joined, "--engine inproc"):
+			return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"sci":"` + inprocSci + `"}`}, nil
+		default:
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+	}
+	orch := New(Config{Client: fc})
+	dp := &deployedPaths{
+		CacheRoot:    "/content/fibcolab/cache/abc",
+		FibtitanPath: "/content/fibcolab/cache/abc/bin/fibtitan",
+		WorkerDir:    "/content/fibcolab/cache/abc/build",
+		Transport:    "ssh",
+	}
+	if sErr := orch.buildAndTestRemoteCUDA(t.Context(), "fc-1", dp, nil); sErr != nil {
+		t.Fatalf("buildAndTestRemoteCUDA match failed: %v", sErr)
+	}
+
+	cudaSci = "9.999999e+208987"
+	if sErr := orch.runPostBuildCUDASelfTest(t.Context(), "fc-1", dp, nil); ExitCodeOf(sErr) != ExitVerifyFail {
+		t.Errorf("self-test mismatch exit = %d, want 3", ExitCodeOf(sErr))
+	}
+
+	fc.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return &colabcli.ExecResult{ExitCode: 4, Stderr: "cuda init fail"}, nil
+	}
+	if sErr := orch.runPostBuildCUDASelfTest(t.Context(), "fc-1", dp, nil); ExitCodeOf(sErr) != ExitVerifyFail {
+		t.Errorf("self-test rc=4 exit = %d, want 3", ExitCodeOf(sErr))
+	}
+}
+
+func TestOrchestratorErrorPathsAndHelpers(t *testing.T) {
+	t.Parallel()
+
+	// profileForTier & liveRAMForFibcalc
+	for tier, want := range map[string]string{
+		"none": "CPU",
+		"A100": "A100-80",
+		"H100": "H100-80",
+		"G4":   "G4-96",
+		"L4":   "L4",
+	} {
+		if got := profileForTier(tier); got != want {
+			t.Errorf("profileForTier(%q) = %q, want %q", tier, got, want)
+		}
+	}
+	if liveRAMForFibcalc(nil) != 0 {
+		t.Error("liveRAMForFibcalc(nil) != 0")
+	}
+
+	// AuthCheck error branches: Version fail, WhoAmI fail, Sessions fail.
+	fc := colabcli.NewFakeClient()
+	fc.VersionErr = colabcli.ErrTransport
+	orch := New(Config{Client: fc, AuthMode: "adc"})
+	if _, aErr := orch.AuthCheck(t.Context()); ExitCodeOf(aErr) != ExitRuntimeIO {
+		t.Errorf("AuthCheck VersionErr exit = %d, want 4", ExitCodeOf(aErr))
+	}
+	fc.VersionErr = nil
+	fc.WhoAmIErr = colabcli.ErrAuthRequired
+	if rep, aErr := orch.AuthCheck(t.Context()); ExitCodeOf(aErr) != ExitRuntimeIO || rep.RemediationHint == "" {
+		t.Errorf("AuthCheck WhoAmIErr = (%+v, %v)", rep, aErr)
+	}
+	fc.WhoAmIErr = nil
+	fc.SessionsErr = colabcli.ErrTransport
+	if _, aErr := orch.AuthCheck(t.Context()); ExitCodeOf(aErr) != ExitRuntimeIO {
+		t.Errorf("AuthCheck SessionsErr exit = %d, want 4", ExitCodeOf(aErr))
+	}
+
+	// Session error branches: SessionUp bad budget, Status fail, Sessions fail, URL fail, Stop partial fail, Stop orphans without LeaseStore.
+	fc2 := colabcli.NewFakeClient()
+	fc2.Active = []colabcli.SessionInfo{{Name: "fc-orph", Endpoint: "m-s-o1"}}
+	fc2.URLErr = colabcli.ErrSessionNotFound
+	orch2 := New(Config{Client: fc2})
+	if _, uErr := orch2.SessionUp(t.Context(), SessionUpRequest{GPUTier: "L4"}); ExitCodeOf(uErr) != ExitUsage {
+		t.Errorf("SessionUp without consent exit = %d, want 2", ExitCodeOf(uErr))
+	}
+	if _, sErr := orch2.SessionStatus(t.Context(), "missing"); ExitCodeOf(sErr) != ExitRuntimeIO {
+		t.Errorf("SessionStatus missing exit = %d, want 4", ExitCodeOf(sErr))
+	}
+	if _, uErr := orch2.SessionURL(t.Context(), "missing"); ExitCodeOf(uErr) != ExitRuntimeIO {
+		t.Errorf("SessionURL fail exit = %d, want 4", ExitCodeOf(uErr))
+	}
+	// Stop --orphans without LeaseStore uses fc- prefix fallback.
+	if stRep, sErr := orch2.Stop(t.Context(), StopRequest{Orphans: true}); sErr != nil || len(stRep.StoppedSessions) != 1 {
+		t.Errorf("Stop --orphans no store = (%+v, %v)", stRep, sErr)
+	}
+	fc2.StopErrQueue = []error{colabcli.ErrTransport}
+	if stRep, sErr := orch2.Stop(t.Context(), StopRequest{Session: "m-s-fail"}); ExitCodeOf(sErr) != ExitRuntimeIO || len(stRep.FailedSessions) != 1 {
+		t.Errorf("Stop failure = (%+v, %v)", stRep, sErr)
+	}
+	fc2.SessionsErr = colabcli.ErrTransport
+	if _, sErr := orch2.SessionStatus(t.Context(), ""); ExitCodeOf(sErr) != ExitRuntimeIO {
+		t.Errorf("SessionStatus list err exit = %d, want 4", ExitCodeOf(sErr))
+	}
+	if _, sErr := orch2.Stop(t.Context(), StopRequest{All: true}); ExitCodeOf(sErr) != ExitRuntimeIO {
+		t.Errorf("Stop --all SessionsErr exit = %d, want 4", ExitCodeOf(sErr))
+	}
+
+	// acquireLease ReuseExisting attaches to existing session without NewSession.
+	fc3 := colabcli.NewFakeClient()
+	fc3.Active = []colabcli.SessionInfo{{Name: "fc-reuse", Endpoint: "m-s-reuse", Hardware: "L4"}}
+	orch3 := New(Config{Client: fc3})
+	reused, rErr := orch3.acquireLease(t.Context(), AcquireLeaseOptions{SessionName: "fc-reuse", GPUTier: "L4", ReuseExisting: true, KeepSession: true})
+	if rErr != nil || reused.Endpoint != "m-s-reuse" {
+		t.Fatalf("acquireLease ReuseExisting = (%+v, %v)", reused, rErr)
+	}
+	reused.Release()
+
+	// Local verification error branches & readBoundedFile limit & defaultLocalExec errors.
+	badRunner := func(_ context.Context, _ string, _ []string) (string, string, int, error) {
+		return `{"verified":false,"status":"BAD"}`, "bad", 0, nil
+	}
+	orchBad := New(Config{Client: fc3, LocalRunner: badRunner})
+	if _, vErr := orchBad.verifyLocalCert(t.Context(), "fibtitan", "cert.json", "local.pub"); ExitCodeOf(vErr) != ExitVerifyFail {
+		t.Errorf("verifyLocalCert verified=false exit = %d, want 3", ExitCodeOf(vErr))
+	}
+	if _, vErr := orchBad.verifyLocalFIBC(t.Context(), "fibtitan", "a.fibc", 16, "16M", "deadbeef"); ExitCodeOf(vErr) != ExitVerifyFail {
+		t.Errorf("verifyLocalFIBC BAD exit = %d, want 3", ExitCodeOf(vErr))
+	}
+	if _, cErr := orchBad.compareLocalCerts(t.Context(), "fibcalc", "c.json", "g.json", "local.pub"); ExitCodeOf(cErr) != ExitVerifyFail {
+		t.Errorf("compareLocalCerts no MATCH exit = %d, want 3", ExitCodeOf(cErr))
+	}
+	if _, _, _, lErr := loadCrossVerifyCertPair(filepath.Join(t.TempDir(), "missing"), "g.json"); ExitCodeOf(lErr) != ExitVerifyFail {
+		t.Errorf("loadCrossVerifyCertPair missing exit = %d, want 3", ExitCodeOf(lErr))
+	}
+
+	bigFile := filepath.Join(t.TempDir(), "big.txt")
+	if wErr := os.WriteFile(bigFile, bytes.Repeat([]byte("a"), 128), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if _, rbErr := readBoundedFile(bigFile, 16); rbErr == nil {
+		t.Error("expected readBoundedFile overflow error")
+	}
+	if _, _, rc, dErr := defaultLocalExec(t.Context(), "go", []string{"nonexistent-cmd-xyz"}); dErr != nil || rc == 0 {
+		t.Errorf("defaultLocalExec bad arg rc=%d err=%v", rc, dErr)
+	}
+	if _, _, rc, dErr := defaultLocalExec(t.Context(), filepath.Join(t.TempDir(), "missing-bin"), nil); dErr == nil || rc != -1 {
+		t.Errorf("defaultLocalExec missing bin rc=%d err=%v", rc, dErr)
+	}
+
+	// writeRemoteSecret error & rc != 0.
+	fc4 := colabcli.NewFakeClient()
+	fc4.ExecHandler = func(_ context.Context, _ string, _ colabcli.AgentSpec) (*colabcli.AgentResponse, error) {
+		return &colabcli.AgentResponse{RC: 2, Error: "bad path"}, nil
+	}
+	orch4 := New(Config{Client: fc4})
+	if wErr := orch4.writeRemoteSecret(t.Context(), "fc-1", "/tmp/bad", []byte("x")); ExitCodeOf(wErr) != ExitRuntimeIO {
+		t.Errorf("writeRemoteSecret rc=2 exit = %d, want 4", ExitCodeOf(wErr))
+	}
+	if _, pErr := orch4.probeExtraVM(t.Context(), "fc-1"); ExitCodeOf(pErr) != ExitRuntimeIO {
+		t.Errorf("probeExtraVM rc=2 exit = %d, want 4", ExitCodeOf(pErr))
+	}
+
+	// verifyRemoteFIBCAndUnlink parse/status error branches.
+	fc5 := colabcli.NewFakeClient()
+	fc5.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"verified":false,"status":"MISMATCH"}`}, nil
+	}
+	orch5 := New(Config{Client: fc5})
+	dp5 := &deployedPaths{FibtitanPath: "/content/fibtitan", Transport: "ssh"}
+	if _, vErr := orch5.verifyRemoteFIBCAndUnlink(t.Context(), "fc-1", dp5, "/tmp/x.fibc", 16, "16M", true); ExitCodeOf(vErr) != ExitVerifyFail {
+		t.Errorf("verifyRemoteFIBCAndUnlink mismatch exit = %d, want 3", ExitCodeOf(vErr))
+	}
+	fc5.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return &colabcli.ExecResult{ExitCode: 3, Stderr: "corrupt fibc"}, nil
+	}
+	if _, vErr := orch5.verifyRemoteFIBCAndUnlink(t.Context(), "fc-1", dp5, "/tmp/x.fibc", 16, "16M", false); ExitCodeOf(vErr) != ExitVerifyFail {
+		t.Errorf("verifyRemoteFIBCAndUnlink rc=3 exit = %d, want 3", ExitCodeOf(vErr))
+	}
+
+	// Cover Run and CrossVerify remote command failure -> shred + teardown + normalized exit code.
+	fcFailRun := colabcli.NewFakeClient()
+	fcFailRun.LocalRootDir = t.TempDir()
+	fcFailRun.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		if len(argv) > 0 && (argv[0] == "mkdir" || argv[0] == "chmod") {
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+		if len(argv) > 0 && argv[0] == "test" {
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+		return &colabcli.ExecResult{ExitCode: 2, Stderr: "timeout reached"}, nil
+	}
+	stubLinux := func(_ context.Context, _ bundle.RepoPaths, opts bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error) {
+		dir := opts.StagingDir
+		_ = os.MkdirAll(dir, 0o700)
+		stub := filepath.Join(dir, "stub")
+		_ = os.WriteFile(stub, []byte("x"), 0o600)
+		return &bundle.LinuxArtifacts{FibcalcPath: stub, FibtitanPath: stub, BundleSHA256: "abcdef0123456789"}, nil
+	}
+	stubHost := func(_ context.Context, _ bundle.RepoPaths, _ bundle.BuildHostOptions) (*bundle.HostArtifacts, error) {
+		return &bundle.HostArtifacts{FibcalcPath: "fibcalc", FibtitanPath: "fibtitan"}, nil
+	}
+	orchFail := New(Config{
+		Client:       fcFailRun,
+		BuildLinuxFn: stubLinux,
+		BuildHostFn:  stubHost,
+	})
+	failRunRep, fErr := orchFail.Run(t.Context(), RunRequest{
+		N: 1000, Mode: "cpu", GPUTier: "L4", YesSpendCU: true, MaxCU: 0.5, Timeout: 3 * time.Minute,
+	})
+	if ExitCodeOf(fErr) != ExitTimeout || !failRunRep.SessionStopped {
+		t.Errorf("Run cpu rc=2 -> want ExitTimeout + SessionStopped, got exit=%d stopped=%t", ExitCodeOf(fErr), failRunRep.SessionStopped)
+	}
+	failXRep, xErr := orchFail.CrossVerify(t.Context(), CrossVerifyRequest{
+		N: 1000, GPUTier: "L4", YesSpendCU: true, MaxCU: 0.5, Timeout: 3 * time.Minute,
+	})
+	if ExitCodeOf(xErr) != ExitTimeout || !failXRep.SessionStopped {
+		t.Errorf("CrossVerify cpu rc=2 -> want ExitTimeout + SessionStopped, got exit=%d stopped=%t", ExitCodeOf(xErr), failXRep.SessionStopped)
+	}
+
+	// Cover BuildLinuxFn error before VM allocation (0 sessions allocated).
+	orchBuildFail := New(Config{
+		Client: colabcli.NewFakeClient(),
+		BuildLinuxFn: func(_ context.Context, _ bundle.RepoPaths, _ bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error) {
+			return nil, errors.New("compile error")
+		},
+	})
+	if _, bErr := orchBuildFail.Run(t.Context(), RunRequest{N: 1000, Mode: "gpu", GPUTier: "L4", YesSpendCU: true, MaxCU: 0.5}); ExitCodeOf(bErr) != ExitRuntimeIO {
+		t.Errorf("Run build fail exit = %d, want 4", ExitCodeOf(bErr))
+	}
+	if _, bErr := orchBuildFail.CrossVerify(t.Context(), CrossVerifyRequest{N: 1000, GPUTier: "L4", YesSpendCU: true, MaxCU: 0.5}); ExitCodeOf(bErr) != ExitRuntimeIO {
+		t.Errorf("CrossVerify build fail exit = %d, want 4", ExitCodeOf(bErr))
+	}
+}

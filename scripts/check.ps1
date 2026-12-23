@@ -2,11 +2,12 @@
 # check.ps1 - Monorepo quality gate for Fib (Windows PowerShell 5.1 and pwsh).
 #
 # Steps (stop at first failure):
-#   1. Verify CPU/scripts/tools.env and GPU/scripts/tools.env pin sync (GOLANGCI_LINT, GOVULNCHECK)
+#   1. Verify CPU/scripts/tools.env, GPU/scripts/tools.env, and Colab/scripts/tools.env pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
 #   3. Run CPU/scripts/check.ps1
 #   4. Run GPU/scripts/check.ps1
-#   5. Run scripts/test-interop.ps1
+#   5. Run Colab/scripts/check.ps1 (0 CU)
+#   6. Run scripts/test-interop.ps1
 #
 # -RootOnly: run only steps 1 and 2 (monorepo root hygiene checks).
 
@@ -41,9 +42,10 @@ function Read-ToolsEnv {
 }
 
 function Test-ToolsEnvSync {
-    Write-Step "1. tools.env synchronization (CPU vs GPU)"
+    Write-Step "1. tools.env synchronization (CPU vs GPU vs Colab)"
     $cpuEnv = Read-ToolsEnv (Join-Path $RepoRoot 'CPU\scripts\tools.env')
     $gpuEnv = Read-ToolsEnv (Join-Path $RepoRoot 'GPU\scripts\tools.env')
+    $colabEnv = Read-ToolsEnv (Join-Path $RepoRoot 'Colab\scripts\tools.env')
 
     foreach ($key in @('GOLANGCI_LINT', 'GOVULNCHECK')) {
         if (-not $cpuEnv.ContainsKey($key)) {
@@ -52,12 +54,18 @@ function Test-ToolsEnvSync {
         if (-not $gpuEnv.ContainsKey($key)) {
             throw "FAIL: $key missing from GPU/scripts/tools.env"
         }
+        if (-not $colabEnv.ContainsKey($key)) {
+            throw "FAIL: $key missing from Colab/scripts/tools.env"
+        }
         if ($cpuEnv[$key] -ne $gpuEnv[$key]) {
             throw "FAIL: $key mismatch between CPU/scripts/tools.env ($($cpuEnv[$key])) and GPU/scripts/tools.env ($($gpuEnv[$key]))"
         }
+        if ($cpuEnv[$key] -ne $colabEnv[$key]) {
+            throw "FAIL: $key mismatch between CPU/scripts/tools.env ($($cpuEnv[$key])) and Colab/scripts/tools.env ($($colabEnv[$key]))"
+        }
         Write-Host "  $key = $($cpuEnv[$key])"
     }
-    Write-Host "OK: tools.env pins synchronized" -ForegroundColor Green
+    Write-Host "OK: tools.env pins synchronized (CPU, GPU, Colab)" -ForegroundColor Green
 }
 
 function Test-RootMarkdownLinks {
@@ -142,14 +150,16 @@ try {
 
     Invoke-SubScript -Label "3. CPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'CPU\scripts\check.ps1')
     Invoke-SubScript -Label "4. GPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'GPU\scripts\check.ps1')
-    Invoke-SubScript -Label "5. scripts/test-interop.ps1" -ScriptPath (Join-Path $RepoRoot 'scripts\test-interop.ps1')
+    Invoke-SubScript -Label "5. Colab/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Colab\scripts\check.ps1')
+    Invoke-SubScript -Label "6. scripts/test-interop.ps1" -ScriptPath (Join-Path $RepoRoot 'scripts\test-interop.ps1')
 
     Write-Host ""
     Write-Host "================ monorepo summary ================"
-    Write-Host "tools.env sync:          PASS"
+    Write-Host "tools.env sync (3-way):  PASS"
     Write-Host "root markdown links:     PASS"
     Write-Host "CPU/ gate:               PASS"
     Write-Host "GPU/ gate:               PASS"
+    Write-Host "Colab/ gate (0 CU):      PASS"
     Write-Host "FIBC v1 & sci interop:   PASS"
     Write-Host "=================================================="
     Write-Host "Overall: PASS" -ForegroundColor Green

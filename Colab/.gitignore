@@ -1,0 +1,13 @@
+build/
+/coverage.*
+coverage.out
+*.exe
+*.test
+*.tmp
+*.out
+*.key
+*.pem
+*.seed
+*.pub
+*.fibc
+*.cert.json
