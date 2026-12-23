@@ -1,6 +1,6 @@
 package fibonacci
 
-import "github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
+import "github.com/agbruneau/Fib/CPU/internal/fibonacci/fibmath"
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Performance Tuning Constants

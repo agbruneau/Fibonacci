@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const modulePath = "github.com/agbruneau/Fibonacci/FibTitan/"
+const modulePath = "github.com/agbruneau/Fib/GPU/"
 
 // allowedImports defines the exact 10-package / 11-edge / 4-pure-leaf module DAG (ADR-0001 v2.2).
 // Both forward allowlist and reverse bijection checks are enforced strictly.

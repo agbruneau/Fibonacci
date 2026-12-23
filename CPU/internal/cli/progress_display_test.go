@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // TestDisplayProgress_LoopCoverage ensures every update sent on the

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // TestStrategyNames pins the human-facing names so log output stays

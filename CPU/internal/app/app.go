@@ -10,15 +10,15 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/calibration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/cli"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/cli/completion"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/tui"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/calibration"
+	"github.com/agbruneau/Fib/CPU/internal/cli"
+	"github.com/agbruneau/Fib/CPU/internal/cli/completion"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/tui"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // CalculatorRegistry is what the application layer needs from a calculator
@@ -125,6 +125,10 @@ func (a *Application) Run(ctx context.Context, out io.Writer) int {
 
 	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()
+
+	if a.Config.VerifyPath != "" {
+		return a.runVerify(out)
+	}
 
 	if a.Config.Calibrate {
 		return a.runCalibration(ctx, out)

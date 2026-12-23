@@ -7,7 +7,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 func TestMockCalculator_Name(t *testing.T) {

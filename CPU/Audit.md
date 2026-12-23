@@ -1,6 +1,6 @@
 # Audit de production — `FibCPU/` (`FibCalc`)
 
-Audit exhaustif et passe de remédiation du module autonome `FibCPU/` (`github.com/agbruneau/Fibonacci/FibCPU`) en **régime Production (`0 CU` strict)** selon [`AuditCriteria.md`](../AuditCriteria.md) (aligné sur la révision `68a56d4` incluant `PROTO-08`, `HYG-12` et `HYG-13`).
+Audit exhaustif et passe de remédiation du module autonome `CPU/` (`github.com/agbruneau/Fib/CPU`) en **régime Production (`0 CU` strict)** selon `AuditCriteria.md` (aligné sur la révision `68a56d4` incluant `PROTO-08`, `HYG-12` et `HYG-13`).
 
 ## 1. Provenance et environnement (`PROTO-06`)
 

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
 )
 
 const (
@@ -173,6 +173,18 @@ type AppConfig struct {
 	// never touches stdout.
 	LogLevel string
 
+	// Cryptographic certification, verification, and cross-engine comparison flags
+	// (TitanCert v1/v1.1, RFC 6962 Merkle, Ed25519 — zero overhead when unused).
+	CertOut            string
+	MerkleChunk        string
+	ChallengePrimes    int
+	SignKey            string
+	VerifyPath         string
+	ExpectedMerkleRoot string
+	VerifyPubkey       string
+	RequireEd25519     bool
+	CompareCertPath    string
+
 	// ThresholdExplicit, FFTThresholdExplicit and StrassenThresholdExplicit
 	// record whether the user pinned the corresponding threshold — on the
 	// command line or through its FIBCALC_* variable — rather than leaving it
@@ -188,6 +200,7 @@ type AppConfig struct {
 	StrassenThresholdExplicit bool
 	FormatExplicit            bool
 	PrecisionExplicit         bool
+	MerkleChunkExplicit       bool
 }
 
 // IsListMode reports whether a list or range target is configured.
@@ -299,14 +312,8 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		}
 	}
 
-	if c.TUI && c.IsListMode() {
-		add("--tui is incompatible with --list / --range: the TUI dashboard computes a single F(N)")
-	}
-	if c.TUI && strings.EqualFold(strings.TrimSpace(c.Format), FormatBin) {
-		add("--tui is incompatible with --format bin: the TUI dashboard renders interactive UI")
-	}
-	if c.TUI && c.OutputFile != "" {
-		add("--tui is incompatible with --output: the TUI dashboard does not save results to a file")
+	if c.TUI && (c.IsListMode() || strings.EqualFold(strings.TrimSpace(c.Format), FormatBin) || c.OutputFile != "") {
+		c.validateTUIConflicts(add)
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.GCControl)) {
@@ -345,6 +352,8 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("unrecognized algorithm: '%s'. Valid algorithms are: 'all' or [%s]",
 			c.Algo, strings.Join(availableAlgos, ", "))
 	}
+
+	c.validateCryptoFlags(add)
 
 	return errors.Join(problems...)
 }
@@ -432,6 +441,15 @@ func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string)
 	fs.StringVar(&config.TUITheme, "tui-theme", "", "TUI palette: dark (default) or high-contrast.")
 	fs.StringVar(&config.CPUProfile, "cpuprofile", "", "Write a pprof CPU profile of the run to this file.")
 	fs.StringVar(&config.MemProfile, "memprofile", "", "Write a pprof heap profile, taken after the run, to this file.")
+	fs.StringVar(&config.CertOut, "cert-out", "", "Write a TitanCert v1.1 JSON cryptographic attestation for F(N) to this file.")
+	fs.StringVar(&config.MerkleChunk, "merkle-chunk", "", "RFC 6962 Merkle chunk size (0 disables; power-of-2 in 1M..64M; default 16M with -cert-out).")
+	fs.IntVar(&config.ChallengePrimes, "challenge-primes", DefaultChallengePrimes, "Number of 63-bit CSPRNG challenge primes for TitanCert/verification (16..32).")
+	fs.StringVar(&config.SignKey, "sign-key", "", "Optional Ed25519 private key file to sign the emitted TitanCert v1.1.")
+	fs.StringVar(&config.VerifyPath, "verify", "", "Verify a .fibc frame stream or .cert.json TitanCert file and exit.")
+	fs.StringVar(&config.ExpectedMerkleRoot, "merkle-root", "", "Expected 64-hex RFC 6962 Merkle root SHA-256 for -verify.")
+	fs.StringVar(&config.VerifyPubkey, "verify-pubkey", "", "Expected Ed25519 public key file for -verify or -compare-cert.")
+	fs.BoolVar(&config.RequireEd25519, "require-ed25519", false, "Require a valid Ed25519 signature when verifying a TitanCert.")
+	fs.StringVar(&config.CompareCertPath, "compare-cert", "", "Compare the generated or verified TitanCert against an external certificate file.")
 }
 
 // FlagNames returns the names of every CLI flag registered by registerFlags.
@@ -515,6 +533,8 @@ func ParseConfig(programName string, args []string, errorWriter io.Writer, avail
 	config.GCControl = strings.ToLower(strings.TrimSpace(config.GCControl))
 	config.LogLevel = strings.ToLower(strings.TrimSpace(config.LogLevel))
 	config.TUITheme = strings.ToLower(strings.TrimSpace(config.TUITheme))
+	config.ExpectedMerkleRoot = strings.ToLower(strings.TrimSpace(config.ExpectedMerkleRoot))
+	config.MerkleChunkExplicit = isFlagSet(fs, "merkle-chunk")
 	if err := config.Validate(availableAlgos); err != nil {
 		fmt.Fprintln(errorWriter, "Configuration error:", err)
 		fs.Usage()

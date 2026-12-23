@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // CalibrationN is the standard Fibonacci index used for performance

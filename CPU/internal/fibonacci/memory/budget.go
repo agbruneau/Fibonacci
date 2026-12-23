@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/fibmath"
 )
 
 // AddressableHeapBytes is the most heap the Go runtime can map on this target:

@@ -218,72 +218,97 @@ const (
 	cacheKeyDomainPoly uint64 = 1
 )
 
-// cacheKeyBuilder accumulates a 64-bit hash/maphash digest with zero heap
-// allocations (PERF-04, ANOM-08).
+const cacheKeyBufSize = 4096
+
+// cacheKeyBuilder accumulates a 64-bit hash/maphash digest using a 4 KiB
+// stack-local batch buffer to minimize maphash.Hash.Write calls across
+// chunked polynomial slices with zero heap allocations (PERF-04, ANOM-08).
 type cacheKeyBuilder struct {
-	h maphash.Hash
+	h   maphash.Hash
+	buf [cacheKeyBufSize]byte
+	pos int
 }
 
-// newCacheKeyBuilder initializes a stack-local maphash.Hash with the shared
-// process seed and mixes the domain tag and (k, n) transform shape header.
-func newCacheKeyBuilder(domain, k uint64, n int) cacheKeyBuilder {
-	var b cacheKeyBuilder
+// init initializes a stack-local maphash.Hash in place with the shared process
+// seed and mixes the domain tag and (k, n) transform shape header without
+// copying the 4 KiB batch buffer by value.
+func (b *cacheKeyBuilder) init(domain, k uint64, n int) {
 	b.h.SetSeed(cacheHashSeed)
-	var hdr [24]byte
-	binary.LittleEndian.PutUint64(hdr[0:8], domain)
-	binary.LittleEndian.PutUint64(hdr[8:16], k)
+	binary.LittleEndian.PutUint64(b.buf[0:8], domain)
+	binary.LittleEndian.PutUint64(b.buf[8:16], k)
 	var nu uint64
 	if n > 0 {
 		nu = uint64(n)
 	}
-	binary.LittleEndian.PutUint64(hdr[16:24], nu)
-	_, _ = b.h.Write(hdr[:])
-	return b
+	binary.LittleEndian.PutUint64(b.buf[16:24], nu)
+	b.pos = 24
 }
 
-// writeUint64 feeds an 8-byte little-endian integer into the streaming hash.
+func (b *cacheKeyBuilder) flush() {
+	if b.pos > 0 {
+		_, _ = b.h.Write(b.buf[:b.pos])
+		b.pos = 0
+	}
+}
+
+// writeUint64 feeds an 8-byte little-endian integer into the batch buffer.
 func (b *cacheKeyBuilder) writeUint64(v uint64) {
-	var buf [8]byte
-	binary.LittleEndian.PutUint64(buf[:], v)
-	_, _ = b.h.Write(buf[:])
+	if b.pos+8 > cacheKeyBufSize {
+		b.flush()
+	}
+	binary.LittleEndian.PutUint64(b.buf[b.pos:b.pos+8], v)
+	b.pos += 8
 }
 
-// writeNat feeds the words of data into the streaming maphash.Hash using a
-// stack-allocated buffer (zero heap allocations, zero unsafe, endian-neutral).
+// writeNat feeds the words of data into the 4 KiB stack batch buffer before
+// hashing (zero heap allocations, zero unsafe, endian-neutral).
 func (b *cacheKeyBuilder) writeNat(data nat) {
-	if len(data) == 0 {
+	n := len(data)
+	if n == 0 {
 		return
 	}
-	const batchWords = 32
-	var buf [batchWords * 8]byte
 	i := 0
-	for ; i+batchWords <= len(data); i += batchWords {
-		chunk := data[i : i+batchWords]
-		for j := 0; j < batchWords; j += 4 {
-			binary.LittleEndian.PutUint64(buf[j*8:j*8+8], uint64(chunk[j]))
-			binary.LittleEndian.PutUint64(buf[(j+1)*8:(j+1)*8+8], uint64(chunk[j+1]))
-			binary.LittleEndian.PutUint64(buf[(j+2)*8:(j+2)*8+8], uint64(chunk[j+2]))
-			binary.LittleEndian.PutUint64(buf[(j+3)*8:(j+3)*8+8], uint64(chunk[j+3]))
+	for i < n {
+		availWords := (cacheKeyBufSize - b.pos) >> 3
+		if availWords == 0 {
+			b.flush()
+			availWords = cacheKeyBufSize >> 3
 		}
-		_, _ = b.h.Write(buf[:])
-	}
-	if i < len(data) {
-		rem := data[i:]
-		for j, w := range rem {
-			binary.LittleEndian.PutUint64(buf[j*8:j*8+8], uint64(w))
+		count := min(n-i, availWords)
+		dst := b.buf[b.pos : b.pos+count*8]
+		chunk := data[i : i+count]
+		_ = dst[len(dst)-1]
+		_ = chunk[count-1]
+		j := 0
+		pos := 0
+		for ; j+3 < count; j += 4 {
+			binary.LittleEndian.PutUint64(dst[pos:pos+8], uint64(chunk[j]))
+			binary.LittleEndian.PutUint64(dst[pos+8:pos+16], uint64(chunk[j+1]))
+			binary.LittleEndian.PutUint64(dst[pos+16:pos+24], uint64(chunk[j+2]))
+			binary.LittleEndian.PutUint64(dst[pos+24:pos+32], uint64(chunk[j+3]))
+			pos += 32
 		}
-		_, _ = b.h.Write(buf[:len(rem)*8])
+		for ; j < count; j++ {
+			binary.LittleEndian.PutUint64(dst[pos:pos+8], uint64(chunk[j]))
+			pos += 8
+		}
+		b.pos += count * 8
+		i += count
 	}
 }
 
-// sum returns the accumulated 64-bit hash.
-func (b *cacheKeyBuilder) sum() uint64 { return b.h.Sum64() }
+// sum flushes any buffered bytes and returns the accumulated 64-bit hash.
+func (b *cacheKeyBuilder) sum() uint64 {
+	b.flush()
+	return b.h.Sum64()
+}
 
 // computeCacheKey generates a 64-bit cache key from a flat nat slice using
 // hardware-accelerated hash/maphash, domain-separated from polynomial keys
 // (PERF-04, ANOM-08).
 func computeCacheKey(data nat, k uint, n int) uint64 {
-	b := newCacheKeyBuilder(cacheKeyDomainNat, uint64(k), n)
+	var b cacheKeyBuilder
+	b.init(cacheKeyDomainNat, uint64(k), n)
 	b.writeUint64(uint64(len(data)))
 	b.writeNat(data)
 	return b.sum()
@@ -294,15 +319,14 @@ func computeCacheKey(data nat, k uint, n int) uint64 {
 // and per-chunk boundaries ensures distinct polynomial splittings of the same
 // integer never alias when valueSize rounds them to the same (k, n).
 func computePolyKey(p *Poly, k uint, n int) uint64 {
-	b := newCacheKeyBuilder(cacheKeyDomainPoly, uint64(k), n)
-	var meta [16]byte
+	var b cacheKeyBuilder
+	b.init(cacheKeyDomainPoly, uint64(k), n)
 	var mu uint64
 	if p.M > 0 {
 		mu = uint64(p.M)
 	}
-	binary.LittleEndian.PutUint64(meta[0:8], mu)
-	binary.LittleEndian.PutUint64(meta[8:16], uint64(len(p.A)))
-	_, _ = b.h.Write(meta[:])
+	b.writeUint64(mu)
+	b.writeUint64(uint64(len(p.A)))
 	for _, a := range p.A {
 		b.writeUint64(uint64(len(a)))
 		b.writeNat(a)

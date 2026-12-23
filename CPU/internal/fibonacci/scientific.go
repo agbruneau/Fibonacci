@@ -3,7 +3,7 @@ package fibonacci
 import (
 	"math/big"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 const (

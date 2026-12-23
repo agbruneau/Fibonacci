@@ -2,11 +2,12 @@ package orchestration
 
 import (
 	"context"
+	"math"
 	"math/big"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // ListSpec describes a parsed Fibonacci list target: either a contiguous range
@@ -19,11 +20,15 @@ type ListSpec struct {
 	Indices []uint64
 }
 
-// Count returns the total number of Fibonacci terms in the spec.
+// Count returns the total number of Fibonacci terms in the spec, saturating at
+// math.MaxUint64 for the full uint64 range [0, math.MaxUint64].
 func (s ListSpec) Count() uint64 {
 	if s.IsRange {
 		if s.End < s.Start {
 			return 0
+		}
+		if s.Start == 0 && s.End == math.MaxUint64 {
+			return math.MaxUint64
 		}
 		return s.End - s.Start + 1
 	}

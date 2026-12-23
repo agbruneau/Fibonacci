@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // Every core-count branch of the threshold generators, exercised on one host.

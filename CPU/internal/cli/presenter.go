@@ -7,16 +7,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // CLIResultPresenter implements orchestration.ResultPresenter for CLI output.
 // It provides formatted, colorized output for calculation results in the
 // command-line interface.
 type CLIResultPresenter struct {
-	// MachineOutput disables ANSI in error messages (use with [github.com/agbruneau/Fibonacci/FibCPU/internal/ui.InitTheme]).
+	// MachineOutput disables ANSI in error messages (use with [github.com/agbruneau/Fib/CPU/internal/ui.InitTheme]).
 	MachineOutput bool
 	// Precision sets significant digits for O(1) scientific output (0 uses default 7).
 	Precision int

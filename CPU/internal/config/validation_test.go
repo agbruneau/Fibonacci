@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────

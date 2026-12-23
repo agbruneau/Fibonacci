@@ -9,7 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 func TestLogsModel_AddProgressEntry(t *testing.T) {

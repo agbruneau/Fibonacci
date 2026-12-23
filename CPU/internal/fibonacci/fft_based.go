@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"runtime"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // FFTBasedCalculator is a specialized Fibonacci calculator that uses the Fast

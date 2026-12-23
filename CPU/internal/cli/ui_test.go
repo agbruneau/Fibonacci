@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/testutil"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 func TestDisplayResult(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // ExampleNewCalculator demonstrates creating a Calculator with

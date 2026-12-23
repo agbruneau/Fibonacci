@@ -30,21 +30,17 @@ This project adheres to a code of conduct. By participating, you are expected to
 1. **Fork the repository** on GitHub
 2. **Clone your fork** locally:
    ```bash
-   git clone https://github.com/YOUR-USERNAME/Fibonacci.git
-   cd Fibonacci/FibCPU
+   git clone https://github.com/YOUR-USERNAME/Fib.git
+   cd Fib/CPU
    ```
 3. **Add the upstream remote**:
    ```bash
-   git remote add upstream https://github.com/agbruneau/Fibonacci.git
+   git remote add upstream https://github.com/agbruneau/Fib.git
    ```
 
-   FibCalc lives in the `FibCPU/` folder of `agbruneau/Fibonacci`, alongside Fib
-   (`FibPolyglotte/`), FibGPU (`FibGPU/`), FibCPUGPU (`FibCPUGPU/`), the
-   monitoring dashboard (`cockpit/`), the cross-lab orchestration suite
-   (`tests/`), and the architecture documentation (`architecture/`); run every
-   command below from `FibCPU/`. Its original repository, which keeps the commit
-   history and the release tags, is `agbruneau/FiboGo`. The Go module path is
-   `github.com/agbruneau/Fibonacci/FibCPU` (matching `FibGPU/` and `FibCPUGPU/`).
+   FibCalc lives in the `CPU/` folder of `agbruneau/Fib`, alongside FibTitan
+   (`GPU/`); run every command below from `CPU/`. The Go module path is
+   `github.com/agbruneau/Fib/CPU` (matching `github.com/agbruneau/Fib/GPU`).
 
 ## Development Setup
 
@@ -52,7 +48,7 @@ This project adheres to a code of conduct. By participating, you are expected to
 
 - Go 1.26.1 or later (`go.mod` declares `go 1.26.1`, no `toolchain` directive)
 - Make (optional but recommended) — POSIX/WSL only, see the note under Useful Commands
-- A C toolchain, if you want `-race` locally (both gates probe for it and skip the flag without it)
+- A C toolchain (gcc/clang) with `CGO_ENABLED=1` for `-race` (`scripts/check.sh` requires `-race`, and `scripts/check.ps1` fails hard without it unless `-AllowNoRace` is passed explicitly)
 
 **No tool installation step.** Since 2026-09-07 (audit PRO-02) `golangci-lint`,
 `govulncheck`, `gosec` and `benchstat` are pinned in [`scripts/tools.env`](scripts/tools.env)
@@ -104,7 +100,7 @@ go build -o build/fibcalc ./cmd/fibcalc
 | `make bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (1x warm-up + `-count=8 -benchtime=3x`) |
 | `make bench-versioned` | Fixed-flag benchmark snapshot + Git/Go metadata (`build/bench/`, see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)) |
 | `make fuzz-smoke` | Run short smoke pass across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
-| `make stats`      | Print canonical package and LOC counts (23 packages, 139 prod / 143 test files) |
+| `make stats`      | Print canonical package and LOC counts (24 packages, 149 prod + 1 asm / 159 test files) |
 | `make lint`       | Run linter               |
 | `make format`     | Format code              |
 | `make check`      | Pre-commit gate — delegates to `bash scripts/check.sh` |
@@ -176,7 +172,7 @@ perf(bigfft): optimize FFT butterfly operations
 3. **Make your changes** and commit them
 
 4. **Run checks locally.** GitHub Actions runs the same sequence on every push
-   and pull request (`.github/workflows/ci.yml`), but the local gate is faster
+   and pull request ([`../.github/workflows/ci.yml`](../.github/workflows/ci.yml)), but the local gate is faster
    and should still be green before you push.
 
    ```bash
@@ -189,8 +185,9 @@ perf(bigfft): optimize FFT butterfly operations
 
    The two scripts are not equivalent: `check.sh` adds a step 3b that builds/vets/tests
    under `-tags gmp` when the libgmp headers are present, which `check.ps1` has no
-   counterpart for. The race detector is no longer a difference — since 2026-09-03
-   `check.ps1` probes for CGO and a C compiler and runs `-race` when both are there.
+   counterpart for. On the race detector, both gates require `-race` by default:
+   `check.ps1` probes for `CGO_ENABLED=1` and a C compiler and fails hard when
+   unavailable unless the caller explicitly passes `-AllowNoRace`.
    Prefer `check.sh` (via WSL on Windows) before anything touching
    `internal/fibonacci` or `internal/bigfft`. In both scripts lint is a **hard** step:
    a `golangci-lint` that is absent or failing fails the gate.

@@ -2,7 +2,6 @@ package fastpath
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -11,8 +10,8 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 const (
@@ -553,19 +552,30 @@ func fibPairBigSmall(n uint64) (fn, fn1 *big.Int) {
 }
 
 func bigIntToLimbs(x *big.Int) []uint64 {
-	raw := x.Bytes()
-	if len(raw) == 0 {
+	words := x.Bits()
+	if len(words) == 0 {
 		return []uint64{}
 	}
-	numLimbs := (len(raw) + 7) / 8
+	if bits.UintSize != 64 {
+		return wordsToLimbs32(words)
+	}
+	limbs := make([]uint64, len(words))
+	for i, w := range words {
+		limbs[i] = uint64(w)
+	}
+	return limbs
+}
+
+func wordsToLimbs32(words []big.Word) []uint64 {
+	numLimbs := (len(words) + 1) / 2
 	limbs := make([]uint64, numLimbs)
-	end := len(raw)
 	for i := range numLimbs {
-		start := max(0, end-8)
-		var chunk [8]byte
-		copy(chunk[8-(end-start):], raw[start:end])
-		limbs[i] = binary.BigEndian.Uint64(chunk[:])
-		end = start
+		lo := uint64(words[2*i]) & 0xffffffff
+		var hi uint64
+		if 2*i+1 < len(words) {
+			hi = uint64(words[2*i+1]) & 0xffffffff
+		}
+		limbs[i] = lo | (hi << 32)
 	}
 	return limbs
 }
@@ -586,24 +596,151 @@ func reduceLimbsMod64(limbs []uint64, mod uint64) uint64 {
 	if len(limbs) == 0 {
 		return 0
 	}
-	_, step := bits.Div64(1, 0, mod)
+	if mod >= (1<<62) && mod < (1<<63) && mod&1 == 1 {
+		return reduceLimbsMont63(limbs, mod)
+	}
 	var acc uint64
-	base := uint64(1)
-	for _, w := range limbs {
-		term := mulMod64(w%mod, base, mod)
-		acc = addMod64(acc, term, mod)
-		base = mulMod64(base, step, mod)
+	for i := len(limbs) - 1; i >= 0; i-- {
+		_, acc = bits.Div64(acc, limbs[i], mod)
 	}
 	return acc
+}
+
+func reduceWordMod63(w, p, p2 uint64) uint64 {
+	if w >= p2 {
+		w -= p2
+	}
+	if w >= p {
+		w -= p
+	}
+	return w
+}
+
+func reduceLimbsMont63(limbs []uint64, p uint64) uint64 {
+	p2 := p << 1
+	nInv := montNegInv64(p)
+	_, r1 := bits.Div64(1, 0, p)
+	_, r2 := bits.Div64(r1, 0, p)
+	r3 := montMul63(r2, r2, p, nInv)
+
+	var acc0, acc1 uint64
+	i := len(limbs)
+	for i >= 2 {
+		w0 := reduceWordMod63(limbs[i-1], p, p2)
+		w1 := reduceWordMod63(limbs[i-2], p, p2)
+		acc0 = montMul63(acc0, r3, p, nInv) + w0
+		if acc0 >= p {
+			acc0 -= p
+		}
+		acc1 = montMul63(acc1, r3, p, nInv) + w1
+		if acc1 >= p {
+			acc1 -= p
+		}
+		i -= 2
+	}
+	acc := montMul63(acc0, r2, p, nInv) + acc1
+	if acc >= p {
+		acc -= p
+	}
+	if i == 1 {
+		acc = montMul63(acc, r2, p, nInv) + reduceWordMod63(limbs[0], p, p2)
+		if acc >= p {
+			acc -= p
+		}
+	}
+	return acc
+}
+
+func reduceBigWordsModM1(words []big.Word) uint64 {
+	if len(words) == 0 {
+		return 0
+	}
+	if bits.UintSize != 64 {
+		return reduceBigWords32ModM1(words)
+	}
+	const p = oracle.StepWitnessPrimeM1
+	const p2 = p << 1
+	nInv := montNegInv64(p)
+	_, r1 := bits.Div64(1, 0, p)
+	_, r2 := bits.Div64(r1, 0, p)
+	r3 := montMul63(r2, r2, p, nInv)
+
+	var acc0, acc1 uint64
+	i := len(words)
+	for i >= 2 {
+		w0 := reduceWordMod63(uint64(words[i-1]), p, p2)
+		w1 := reduceWordMod63(uint64(words[i-2]), p, p2)
+		acc0 = montMul63(acc0, r3, p, nInv) + w0
+		if acc0 >= p {
+			acc0 -= p
+		}
+		acc1 = montMul63(acc1, r3, p, nInv) + w1
+		if acc1 >= p {
+			acc1 -= p
+		}
+		i -= 2
+	}
+	acc := montMul63(acc0, r2, p, nInv) + acc1
+	if acc >= p {
+		acc -= p
+	}
+	if i == 1 {
+		acc = montMul63(acc, r2, p, nInv) + reduceWordMod63(uint64(words[0]), p, p2)
+		if acc >= p {
+			acc -= p
+		}
+	}
+	return acc
+}
+
+func reduceBigWords32ModM1(words []big.Word) uint64 {
+	const p = oracle.StepWitnessPrimeM1
+	const p2 = p << 1
+	nInv := montNegInv64(p)
+	_, r1 := bits.Div64(1, 0, p)
+	_, r2 := bits.Div64(r1, 0, p)
+	var acc uint64
+	for i := (len(words)+1)/2 - 1; i >= 0; i-- {
+		w := uint64(words[2*i]) & 0xffffffff
+		if 2*i+1 < len(words) {
+			w |= (uint64(words[2*i+1]) & 0xffffffff) << 32
+		}
+		acc = montMul63(acc, r2, p, nInv) + reduceWordMod63(w, p, p2)
+		if acc >= p {
+			acc -= p
+		}
+	}
+	return acc
+}
+
+func montNegInv64(p uint64) uint64 {
+	inv := p
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	return -inv
+}
+
+func montMul63(a, b, p, nInv uint64) uint64 {
+	tHi, tLo := bits.Mul64(a, b)
+	m := tLo * nInv
+	mpHi, mpLo := bits.Mul64(m, p)
+	_, c := bits.Add64(tLo, mpLo, 0)
+	u := tHi + mpHi + c
+	if u >= p {
+		u -= p
+	}
+	return u
 }
 
 func verifyPairCassiniModM1(k uint64, fk, fk1 *big.Int) bool {
 	if k == 0 {
 		return fk.Sign() == 0 && fk1.Cmp(big.NewInt(1)) == 0
 	}
-	m1 := oracle.StepWitnessPrimeM1
-	a := reduceLimbsMod64(bigIntToLimbs(fk), m1)
-	b := reduceLimbsMod64(bigIntToLimbs(fk1), m1)
+	a := reduceBigWordsModM1(fk.Bits())
+	b := reduceBigWordsModM1(fk1.Bits())
 	return checkCassiniModM1Uint64(k, a, b)
 }
 
@@ -649,14 +786,6 @@ func mulMod64(a, b, mod uint64) uint64 {
 	hi, lo := bits.Mul64(a, b)
 	_, rem := bits.Div64(hi, lo, mod)
 	return rem
-}
-
-func addMod64(a, b, mod uint64) uint64 {
-	sum, carry := bits.Add64(a, b, 0)
-	if carry != 0 || sum >= mod {
-		sum -= mod
-	}
-	return sum
 }
 
 func subMod64(a, b, mod uint64) uint64 {

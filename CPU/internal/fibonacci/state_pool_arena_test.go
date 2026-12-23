@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // noopReporter is a non-nil ProgressCallback used by tests that drive

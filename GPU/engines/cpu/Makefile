@@ -81,7 +81,7 @@ coverage: $(TEST_SRC) $(SRC) $(COMMON_HEADERS)
 	cov_dir="/tmp/fibtitan_cpu_cov_$$$$"; \
 	cleanup() { \
 		rm -rf "$$cov_dir" "$(COV_DIR)"; \
-		find .. -type f \( -name '*.gcda' -o -name '*.gcno' -o -name '*.gcov' \) -delete; \
+		find . ../common -type f \( -name '*.gcda' -o -name '*.gcno' -o -name '*.gcov' \) -delete; \
 	}; \
 	trap cleanup EXIT; \
 	mkdir -p "$$cov_dir"; \
@@ -132,6 +132,6 @@ coverage: $(TEST_SRC) $(SRC) $(COMMON_HEADERS)
 
 clean:
 	rm -rf $(TARGET) $(OBJ_DIR) $(COV_DIR)
-	find .. -type f \( -name '*.gcda' -o -name '*.gcno' -o -name '*.gcov' \) -delete
+	find . ../common -type f \( -name '*.gcda' -o -name '*.gcno' -o -name '*.gcov' \) -delete
 
 -include $(OBJ_DIR)/main.d

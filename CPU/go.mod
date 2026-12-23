@@ -1,4 +1,4 @@
-module github.com/agbruneau/Fibonacci/FibCPU
+module github.com/agbruneau/Fib/CPU
 
 go 1.26.1
 

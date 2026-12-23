@@ -98,29 +98,29 @@ make pgo-rebuild
 |--------|-------------|
 | `pgo-profile` | Generate CPU profile from benchmarks |
 | `build-pgo` | Build with PGO optimization |
-| `build-pgo-all` | Build linux/amd64, windows/amd64, and macOS (amd64 + arm64) with PGO — unlike `build-all`, no linux/arm64 or windows/arm64 |
+| `build-pgo-all` | Build linux (amd64 + arm64), windows (amd64 + arm64), and macOS (amd64 + arm64) with PGO (matches `build-all`) |
 | `pgo-rebuild` | Full PGO workflow (profile + build) |
 | `pgo-check` | Verify PGO profile exists |
 | `pgo-clean` | Clean PGO artifacts |
 
 ## Vector Arithmetic
 
-The `internal/bigfft` package implements its six vector arithmetic helpers (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`) with **zero `unsafe` imports and zero `go:linkname` coupling** to `math/big`:
+The `internal/bigfft` package implements its nine vector arithmetic helpers (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`, `negVV`) with **zero `unsafe` imports and zero `go:linkname` coupling** to `math/big`:
 
 | File | Responsibility |
 |------|---------------|
-| `internal/bigfft/arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 assembly (`//go:build amd64 && !purego`, `//go:noescape`, `0 unsafe`, `0 go:linkname`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` |
+| `internal/bigfft/arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 assembly (`//go:build amd64 && !purego`, `//go:noescape`, `0 unsafe`, `0 go:linkname`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`, `negVV` |
 | `internal/bigfft/arith_purego.go` | Pure-Go `math/bits` implementation (`//go:build !amd64 \|\| purego`) used on non-amd64 targets and under `-tags purego` ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
 | `internal/bigfft/arith.go` | `Word` alias and exported test-oracle wrappers `AddVV` / `SubVV` / `AddMulVVW`, portable — no build tags |
 | `internal/bigfft/ntt_words_64.go` / `ntt_words_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters for the 3-prime 64-bit NTT engine (`ADR-0017 D2`) — see [PORTABILITY.md § 2.5](PORTABILITY.md#25-internalbigfftntt_words_64go--ntt_words_32go) |
-| `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 binary limb encoder/decoder (`256 KiB` 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
+| `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 binary limb encoder/decoder (pooled `4 KiB` small / `256 KiB` streaming buffers, 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
 
 The exported wrappers are **not** the hot path: they exist as test oracles for
 `arith_test.go`, and each carries a `len(z) == 0` guard. Production code in
-`bigfft` calls `addVV` / `subVV` / `addMulVVW` directly (see the
+`bigfft` calls the unexported kernels directly (see the
 doc comment on each wrapper in `arith.go`).
 
-On `amd64`, `arith_amd64.s` uses only baseline x86-64 integer instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`, `MULQ`) — no AVX/AVX-512 requirement and zero `unsafe`. Runtime CPU feature detection (`golang.org/x/sys/cpu`) lives separately in `internal/config/hardware.go`, used for adaptive threshold heuristics — not by the `bigfft` vector arithmetic above. The module's other use of `golang.org/x/sys` is `x/sys/windows` in `internal/clock/clock_windows.go`, the high-resolution timer ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
+On `amd64`, `arith_amd64.s` uses only baseline x86-64 integer instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`/`ORQ`, `MULQ`, `NEGQ`/`NOTQ` — avoiding microcoded variable-count `SHLDQ`/`SHRDQ` that stall on hybrid E-cores) — no AVX/AVX-512 requirement and zero `unsafe`. Runtime CPU feature detection (`golang.org/x/sys/cpu`) lives separately in `internal/config/hardware.go`, used for adaptive threshold heuristics — not by the `bigfft` vector arithmetic above. The module's other use of `golang.org/x/sys` is `x/sys/windows` in `internal/clock/clock_windows.go`, the high-resolution timer ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
 
 ## Cross-Compilation
 
@@ -227,9 +227,9 @@ Version metadata is injected at build time via `-ldflags`:
 
 ```bash
 go build -ldflags "\
-  -X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Version=$(git describe --tags --always --dirty) \
-  -X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Commit=$(git rev-parse --short HEAD) \
-  -X github.com/agbruneau/Fibonacci/FibCPU/internal/app.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  -X github.com/agbruneau/Fib/CPU/internal/app.Version=$(git describe --tags --always --dirty) \
+  -X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(git rev-parse --short HEAD) \
+  -X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   ./cmd/fibcalc
 ```
 
@@ -262,7 +262,7 @@ there is `scripts/check.ps1`.
 | `build-windows-arm64` | Build for Windows arm64 |
 | `build-darwin` | Build for macOS amd64 and arm64 |
 | `build-pgo` | Build with profile-guided optimization |
-| `build-pgo-all` | Build linux/amd64, windows/amd64, and macOS (amd64 + arm64) with PGO — unlike `build-all`, no linux/arm64 or windows/arm64 |
+| `build-pgo-all` | Build linux (amd64 + arm64), windows (amd64 + arm64), and macOS (amd64 + arm64) with PGO (matches `build-all`) |
 | `install` | Install to `$GOPATH/bin` |
 | `clean` | Remove build artifacts |
 
@@ -347,17 +347,17 @@ patterns, along with `gosec`, `unparam` and `noctx` (the e2e suites spawn
 
 ## Continuous Integration
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main`
+[`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push and pull request to `main`
 (reinstated 2026-09-07, audit PRO-01 / ADR-0012 D1, reversing ADR-0004 §B3 and
-ADR-0010 D4). Jobs:
+ADR-0010 D4, and consolidated at the monorepo root alongside the GPU and interop jobs). CPU jobs:
 
 | Job | What it covers |
 |---|---|
-| `gate` (ubuntu + windows) | gofmt, vet, build, `go test -race -shuffle=on -count=1`, lint, govulncheck, 90% coverage floor (Ubuntu only), `go mod tidy -diff` |
-| `gmp` | `-tags gmp` build/vet/test with libgmp installed — the step that is SKIP on the maintainer's host; then `-algo all` must print four calculators, and Fast Doubling is benchmarked against GMP (artifact `bench-gmp`) |
-| `cross-build` | `GOARCH=386`, `GOARCH=arm` and `GOARCH=arm64` compile check, `go vet` of the whole module (test files included) under `GOARCH=386`; `go test -tags purego ./internal/bigfft/` |
-| `docker` | builds the image, asserts the version symbols are injected, runs a calculation |
-| `fuzz` | weekly (and on demand) mutation fuzzing, 120s per target |
+| `cpu-gate` (ubuntu + windows) | gofmt, `go mod tidy -diff`, `scripts/check.sh` / `scripts/check.ps1` (build, vet, `go test -race -shuffle=on -count=1`, lint, 90% coverage floor, govulncheck) |
+| `cpu-gmp` | `-tags gmp` build/vet/test with libgmp installed — the step that is SKIP on the maintainer's host; then `-algo all` must print four calculators, and Fast Doubling is benchmarked against GMP (artifact `bench-gmp`) |
+| `cpu-cross-build` | `GOARCH=386`, `GOARCH=arm`, `GOARCH=arm64`, `windows`/`darwin` compile checks, `go vet` of the whole module (test files included) under `GOARCH=386`; `go test -tags purego -race ./internal/bigfft/ ./internal/fibonacci/` |
+| `cpu-docker` | builds the `./CPU` image, asserts the version symbols are injected, runs a calculation |
+| `cpu-fuzz` | weekly (and on demand) mutation fuzzing, 120s per target (all 7 fuzz targets) |
 
 Tool versions come from `scripts/tools.env`, the same file the local gates read.
 

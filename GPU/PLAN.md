@@ -3,12 +3,12 @@
 | Métadonnée | Valeur normative |
 |---|---|
 | **Spécification de référence** | [`PRD.md`](PRD.md) (**v2.2**, `1 207` lignes, `2026-12-22`) |
-| **Ancrage dépôt (Greenfield)** | `c:\Github\Fibonacci` · branche `main` · `HEAD` **`ddb418e`** (`FibTitan/` ne contient que [`PRD.md`](PRD.md) — implémentation 100 % greenfield prévenant dès l'écriture les `24/24` écarts `E-01`..`E-24`) |
+| **Ancrage dépôt (État M2)** | `C:\Github\Fib\GPU` (initialisé greenfield depuis `PRD.md`, jalons `M0`–`M2` livrés et vérifiés dans `GPU/` : Go `1.26.1` `github.com/agbruneau/Fib/GPU`, workers C++20 `fibtitan-cpu` et CUDA `fibtitan-cuda`, OOC `K2`/`SB2x2`, couverture `> 90 %`) |
 | **Architecture retenue** | **Scénario A — Go `1.26` (`0-dep`) + C++20 + CUDA `sm_80..sm_120`** *(confirmé supérieur aux variantes Rust : stdlib Go `0-dep` sur `crypto/ed25519`+`sha256`+`json`+`big`+`go/ast`, partage header-only C++20/`nvcc`, `--remote-build` natif Colab `A100` `0` téléchargement, et conservation de l'artefact Atlas `analysis-fibtitan-go.html`)* |
 | **Granularité TDD** | **`46` tâches TDD autonomes** : **`13` `M0`** (`T0.1`–`T0.13`) + **`11` `M1`** (`T1.1`–`T1.11`) + **`10` `M2`** (`T2.1`–`T2.10`) + **`12` `M3`** (`T3.1`–`T3.12`) |
 | **Couverture `PRD.md` v2.2** | `14/14` `EF` · `11/11` `ENF` · `4/4` `SEC-CERT` · `10/10` `D` · `24/24` `E` (`E-17a`/`E-17b`) · `8/8` `R` · `7/7` étalons SHA-256 · `7/7` sous-commandes CLI · `5/5` codes `ARC-07` |
 | **Garde-fous transversaux** | **`0 CU` local** (`SEC-CU-01`), **zéro empreinte disque persistante par défaut** (`D-08`, `<= 4 Kio`), **couverture bloquante strictement `> 90,0 %`** multi-couches (`ENF-11`, `D-10`, `>= 95,0 %` `internal/fibc` & `internal/oracle`), **hors-ligne strict** (`ENF-06`), **UTF-8 sans BOM + LF strict** (`HYG-01`) |
-| **Référentiels monorepo** | [`../AGENTS.md`](../AGENTS.md) · [`../AuditCriteria.md`](../AuditCriteria.md) |
+| **Référentiels monorepo** | [`../README.md`](../README.md) · [`../CPU/README.md`](../CPU/README.md) · archives historiques `AGENTS.md` / `AuditCriteria.md` |
 
 > **Méthodologie d'exécution (TDD strict) :** Chaque tâche `Tx.y` s'exécute selon la boucle stricte *test qui échoue* -> *vérification de l'échec attendu* -> *implémentation minimale conforme* -> *validation complète (tests `-race`/`ASan`/`UBSan`/`compute-sanitizer`, couverture `> 90,0 %`, lint)* -> *commit atomique*. Tous les fichiers greenfield à créer sont volontairement notés en code inline (`` `...` ``) ; seuls les fichiers déjà présents sur `HEAD` et les ancres internes sont liés en Markdown afin de satisfaire `MarkdownLinksValid` (`PRE-16`) dès `M0`.
 
@@ -55,7 +55,7 @@ Les contraintes suivantes s'appliquent **de manière impérative et non négocia
 
 | Domaine | Contrainte normative (`PRD.md` v2.2 & `AuditCriteria.md`) | Vérification mécanique |
 |---|---|---|
-| **Module & Toolchain Go** | `module github.com/agbruneau/Fibonacci/FibTitan`, directive normative **`go 1.26`** (`E-13`, `HYG-10`). | `checkGoMod` (`T0.13`), `ensure_go_toolchain` (`T0.12`). |
+| **Module & Toolchain Go** | `module github.com/agbruneau/Fib/GPU`, directive normative **`go 1.26`** (`E-13`, `HYG-10`). | `checkGoMod` (`T0.13`), `ensure_go_toolchain` (`T0.12`). |
 | **Zéro dépendance & zéro `unsafe`** | `0` directive `require`/`replace`/`exclude`/`retract`/`toolchain`/`tool` dans `go.mod`, **`0` fichier `go.sum`**, **`0` import `unsafe`** sur 100 % du code Linux/WSL2 et de tous les paquets métier/arithmétique/codec/protocole/CLI (seul confinement AST autorisé sous `//go:build windows` : `unsafe.Pointer`/`unsafe.Sizeof` strictement bornés aux 3 appels Win32 `kernel32.dll` exigés par `PRD.md` §6.1.3 dans `internal/sysinfo/probe_windows.go`, identique à `FibCPUGPU/internal/sysinfo/probe_windows.go`), `0` requête réseau hors-ligne (`ENF-06`, `ENF-07`, `HYG-08`). | `ZeroThirdPartyDeps`, `NoUnsafeImports`, `go list -m all` (`T0.12`, `T0.13`). |
 | **Isolation boîte noire** | **`0` import interne inter-modules** vers `FibCPU`, `FibGPU`, `FibCPUGPU`, `FibPolyglotte`, `cockpit` ou `tests` (`ARC-01`, `AGENTS.md`). | `NoNeighborInternalImports` (`T0.13`). |
 | **Bijection DAG Go** | Graphe verrouillé en bijection stricte : exactement **`10` paquets / `11` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), zéro cycle (`ARC-02`, `PRD.md` §7.1). | `TestArchitectureLayering` (`T0.11`). |
@@ -115,7 +115,7 @@ Tous les chemins ci-dessous sont relatifs à `c:\Github\Fibonacci\FibTitan\`.
 
 | Fichier | Responsabilité unique | Tâche |
 |---|---|---|
-| `go.mod` | Déclaration du module `github.com/agbruneau/Fibonacci/FibTitan` sous `go 1.26` (`0` dépendance, `0` `go.sum`). | `T0.1` |
+| `go.mod` | Déclaration du module `github.com/agbruneau/Fib/GPU` sous `go 1.26` (`0` dépendance, `0` `go.sum`). | `T0.1` |
 | `.gitignore` | Ignore `build/`, `/coverage.*`, `*.exe`, `*.test`, `*.tmp`, `*.spill`, `*.prof`, `*.out`, `*.o`, `*.a`, `*.so`, `*.gcda`, `*.gcno`, `*.gcov`, `*.key`, `*.pem` (`D-08`, `E-20`, `HYG-12`). | `T0.1` |
 | `.gitattributes` | Force `* text=auto eol=lf`, règles explicites texte LF et règles binaires `*.fibc`, `*.fibs`, `*.fibm`, `*.zst` (`HYG-01`). | `T0.1` |
 | `.golangci.yml` | Configuration `golangci-lint` v2 stricte alignée sur `FibCPUGPU/.golangci.yml` (`nolintlint`, `gosec`, `G115` borné à `internal/(fibc|oracle)/`, `E-20`, `PRE-04`). | `T0.1` |
@@ -152,18 +152,18 @@ Tous les chemins ci-dessous sont relatifs à `c:\Github\Fibonacci\FibTitan\`.
   - *Create* : `FibTitan/go.mod`, `FibTitan/.gitignore`, `FibTitan/.gitattributes`, `FibTitan/.golangci.yml`, `FibTitan/LICENSE`, `FibTitan/Makefile`, `FibTitan/scripts/tools.env`, `FibTitan/docs/adr/0001-architecture-fibtitan.md`.
   - *Test* : vérifié par `go list -m all`, `make -n build`, et les invariants `T0.13` (`ZeroThirdPartyDeps`, `EncodingAndLF`, `CoverageGateAndHygieneRules`).
 - **Interfaces** :
-  - *Consumes* : conventions monorepo [`../FibCPUGPU/.golangci.yml`](../FibCPUGPU/.golangci.yml), [`../FibCPUGPU/scripts/tools.env`](../FibCPUGPU/scripts/tools.env), [`../FibCPUGPU/Makefile`](../FibCPUGPU/Makefile).
-  - *Produces* : module `github.com/agbruneau/Fibonacci/FibTitan` (`go 1.26`), `GOLANGCI_LINT` (`v2.15.0`) & `GOVULNCHECK` (`v1.7.0`), `ADR-0001 v2.2`.
+  - *Consumes* : conventions monorepo (`.golangci.yml`, `scripts/tools.env`, `Makefile` alignés sur l'archive `FibCPUGPU/`).
+  - *Produces* : module `github.com/agbruneau/Fib/GPU` (`go 1.26`), `GOLANGCI_LINT` (`v2.15.0`) & `GOVULNCHECK` (`v1.7.0`), `ADR-0001 v2.2`.
 - **Étapes TDD** :
   - [ ] **Vérifier l'état initial avant création (échec attendu)** : exécuter `go -C FibTitan list -m all` ; l'échec attendu est `go: go.mod file not found in current directory or any parent directory`.
-  - [ ] **Créer `FibTitan/go.mod`** : exactement 2 directives non vides (`module github.com/agbruneau/Fibonacci/FibTitan` et `go 1.26`), encodage UTF-8 sans BOM + LF, zéro `go.sum`.
+  - [ ] **Créer `FibTitan/go.mod`** : exactement 2 directives non vides (`module github.com/agbruneau/Fib/GPU` et `go 1.26`), encodage UTF-8 sans BOM + LF, zéro `go.sum`.
   - [ ] **Créer `FibTitan/.gitattributes`** : `* text=auto eol=lf`, règles explicites LF (`*.go`, `*.c`, `*.cu`, `*.h`, `*.hpp`, `*.cuh`, `*.cpp`, `*.sh`, `*.ps1`, `*.md`, `*.json`, `*.yml`, `*.env`, `Makefile`) et binaires (`*.fibc`, `*.fibs`, `*.fibm`, `*.zst`).
   - [ ] **Créer `FibTitan/.gitignore`** : inclure `build/`, `/coverage.*`, `coverage.out`, `*.exe`, `*.test`, `*.tmp`, `*.spill`, `*.prof`, `*.out`, `*.o`, `*.a`, `*.so`, `*.gcda`, `*.gcno`, `*.gcov`, `*.key`, `*.pem` (`D-08`, `E-20`, `HYG-12`).
   - [ ] **Créer `FibTitan/.golangci.yml`** : `version: "2"`, même liste de 21 linters stricts que `FibCPUGPU/.golangci.yml` (`govet` `enable-all` hors `fieldalignment`, `errcheck`, `staticcheck`, `unused`, `ineffassign`, `revive`, `gocyclo: 15`, `gocognit: 30`, `funlen: 100/50`, `whitespace`, `misspell`, `bodyclose`, `noctx`, `prealloc`, `gocritic`, `unparam`, `unconvert`, `nakedret`, `copyloopvar`, `gosec` hors `G104`, `nolintlint`), règle `G115` bornée **exclusivement** à `^internal/(fibc|oracle)/`, formateur `gofmt`, zéro exclusion artificielle de fichiers métier (`ENF-10`).
   - [ ] **Créer `FibTitan/LICENSE`** (Apache 2.0) et **`FibTitan/scripts/tools.env`** (`GOLANGCI_LINT=github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`, `GOVULNCHECK=golang.org/x/vuln/cmd/govulncheck@v1.7.0`).
   - [ ] **Créer `FibTitan/Makefile`** : sélecteur `GO` détectant automatiquement Go `>= 1.26` (`/usr/local/go/bin/go`, `$HOME/sdk/go1.*/bin/go`, `$GOPATH/pkg/mod/golang.org/toolchain@v0.0.1-go1.*.linux-*/bin/go`), `BUILD_FLAGS` (jamais `GOFLAGS`, `HYG-03`) injectant `internal/cli.Version` et `internal/cli.Commit`, cibles `build`, `build-go` (alias de `build` requis par Annexe A.2), `build-win`, `build-cpu` (`$(MAKE) -C engines/cpu`), `build-cuda` (`$(MAKE) -C engines/cuda`), `check`, `test`, `lint`, `vuln`, `vulncheck`, `clean`, `help`.
   - [ ] **Créer `FibTitan/docs/adr/0001-architecture-fibtitan.md`** : ADR-0001 v2.2 concis documentant les décisions `D-01..D-10`, la topologie `10/11/4`, le double profil disque A/B (`~412 Gio` vs `>= 515 Gio` / `>= 1 To`), `K2` (`M2-A` $D_k$ + `M2-C` `SB2x2`), `ARC-07` (`4`/`5`), `D-08` (`0 o` résiduel), `ENF-11` (`> 90,0 %` strict), avec liens relatifs valides uniquement vers des fichiers existants (`PRE-16`).
-  - [ ] **Valider (succès attendu)** : exécuter `go -C FibTitan list -m all` (doit afficher uniquement `github.com/agbruneau/Fibonacci/FibTitan`, 1 ligne), vérifier l'absence de `FibTitan/go.sum`, et en WSL2 `make -C FibTitan help` (`exit 0`).
+  - [ ] **Valider (succès attendu)** : exécuter `go -C FibTitan list -m all` (doit afficher uniquement `github.com/agbruneau/Fib/GPU`, 1 ligne), vérifier l'absence de `FibTitan/go.sum`, et en WSL2 `make -C FibTitan help` (`exit 0`).
   - [ ] **Commit** : `chore(FibTitan): initialiser le module Go 1.26, le linter v2, le Makefile et ADR-0001 v2.2`
 
 ---
@@ -515,7 +515,7 @@ Tous les chemins ci-dessous sont relatifs à `c:\Github\Fibonacci\FibTitan\`.
 - **Fichiers** :
   - *Create* : `FibTitan/internal/arch_test.go`.
 - **Interfaces** :
-  - *Consumes* : `go list -f '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}' github.com/agbruneau/Fibonacci/FibTitan/...` (`package internal_test`).
+  - *Consumes* : `go list -f '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}' github.com/agbruneau/Fib/GPU/...` (`package internal_test`).
   - *Produces* : `TestArchitectureLayering` (bijection aller + retour + détection de cycle + assertion `packages == 10 && edges == 11 && pureLeaves == 4`).
 - **Étapes TDD** :
   - [ ] **Écrire `internal/arch_test.go`** avec la carte exacte `allowedImports` (`PRD.md` §7.1) :
@@ -542,7 +542,7 @@ Tous les chemins ci-dessous sont relatifs à `c:\Github\Fibonacci\FibTitan\`.
   - *Produces* : portes qualité locales `0 CU` retournant `0` si et seulement si toutes les étapes (dont `> 90,0 %` global, `>= 95,0 %` `fibc` & `oracle`, `0` fichier `coverage.out`/temp résiduel) passent.
 - **Étapes TDD** :
   - [ ] **Écrire `FibTitan/scripts/check.sh`** (UTF-8 sans BOM, LF, `chmod +x`) :
-    - `set -euo pipefail`, `export GOTOOLCHAIN=local` (100 % hors-ligne strict `ENF-06`, aucun téléchargement réseau de toolchain), `COVERAGE_FLOOR=90.0`, `FIBC_COVERAGE_FLOOR=95.0`, `ORACLE_COVERAGE_FLOOR=95.0`, `EXPECTED_MODULE="github.com/agbruneau/Fibonacci/FibTitan"`.
+    - `set -euo pipefail`, `export GOTOOLCHAIN=local` (100 % hors-ligne strict `ENF-06`, aucun téléchargement réseau de toolchain), `COVERAGE_FLOOR=90.0`, `FIBC_COVERAGE_FLOOR=95.0`, `ORACLE_COVERAGE_FLOOR=95.0`, `EXPECTED_MODULE="github.com/agbruneau/Fib/GPU"`.
     - `trap cleanup EXIT` supprimant systématiquement `coverage.out`, tout fichier temporaire `mktemp` (`fibc_cov_tmp`, `oracle_cov_tmp`) et tout `*.gcda`/`*.gcno`/`*.gcov` résiduel (`D-08`).
     - `ensure_go_toolchain` détectant une installation locale Go `>= 1.26` (`PATH`, `/usr/local/go/bin/go`, `$HOME/sdk/go1.*/bin/go`, `$GOPATH/pkg/mod/golang.org/toolchain@v0.0.1-go1.*.linux-*/bin/go`) et échouant explicitement hors-ligne avec message clair si seul Go `< 1.26` (ex. `1.22.2` apt) est présent (`E-13`, `ENF-06`).
     - Étape 1a : `go build ./...` + `go list -m all` (`1` ligne == `EXPECTED_MODULE`) + absence de `go.sum`.
@@ -1864,7 +1864,7 @@ find . \( -name 'coverage.out' -o -name '*.gcda' -o -name '*.gcno' -o -name '*.g
 | **Modify** | `cockpit/internal/api/handlers_fibc.go` | `scopeToFrontendSource` / `normalizeInspectScope` (`"fibtitan_contracts"` <-> `ScopeFibTitanContracts`), `handlePostFibcVerify` (`case "fibtitan":`). |
 | **Modify** | `cockpit/internal/api/handlers_runs.go` | Câblage `req.FibTitan` dans `BenchmarkPreflightInput`, `RunRequest`, `hasOptIn` (`IsFibTitanColabTarget`) et `colabBenchFn`. |
 | **Modify** | `cockpit/cmd/cockpit/main.go` | Instanciation `fibtitan.NewAdapter(disc, fileStore)`, injection `FibTitanExpert` dans `api.Deps`, branchement `runner.FibTitanCPU`, `runner.FibTitanCUDA`, `runner.FibTitanInproc` et `TargetColabFibTitanCUDA` dans `targetExec`. |
-| **Modify** | `cockpit/internal/invariants_test.go` | Ajouter `"github.com/agbruneau/Fibonacci/FibTitan"` dans `TestNoNeighborInternalImports` ; vérifier couverture AST de `adapters/fibtitan/` dans `TestZeroCULocalPaths` et `TestNoHybridFlagOutsideColab`. |
+| **Modify** | `cockpit/internal/invariants_test.go` | Ajouter `"github.com/agbruneau/Fib/GPU"` dans `TestNoNeighborInternalImports` ; vérifier couverture AST de `adapters/fibtitan/` dans `TestZeroCULocalPaths` et `TestNoHybridFlagOutsideColab`. |
 | **Modify** | `cockpit/.gitignore` | Ajouter `web/coverage/` (`D-08`). |
 | **Modify** | `cockpit/Makefile` | Ajouter cibles `coverage-go`, `coverage-web`, `coverage-check` appliquant la porte bloquante **`> 90,0 %`** avec purge garantie de `coverage.out` et `web/coverage/` (`ENF-11`, `D-10`, `D-08`). |
 
@@ -2085,10 +2085,10 @@ find . \( -name 'coverage.out' -o -name '*.gcda' -o -name '*.gcno' -o -name '*.g
       5. `POST /api/v1/fibc/verify` -> accepte `verifier: "fibtitan"` en plus de `"fibgpu"` et `"fibcpugpu"`, ainsi que `source: "fibtitan_contracts"` (et `certs` pour vérification honnête d'un `.cert.json` `SEC-CERT-01`) ; lorsque `verifier == "fibtitan"` et `req.Parity || req.NoFibCPU`, renvoie explicitement `422 Unprocessable Entity` (`config.ErrUsage`, car `fibtitan verify` ne supporte pas `--parity`/`--no-fibcpu`).
     - `cmd/cockpit/main.go`: instancie `fibTitanAdapter := fibtitan.NewAdapter(disc, fileStore)`, injecte `FibTitanExpert: fibTitanAdapter`, route `runner.FibTitanCPU`, `runner.FibTitanCUDA`, `runner.FibTitanInproc` dans `targetExec` et étend `hasOptIn` avec `config.IsFibTitanColabTarget(target) && req.FibTitan != nil && req.FibTitan.Colab != nil && req.FibTitan.Colab.ConfirmedCUOptIn`.
     - `cockpit/internal/invariants_test.go`:
-      - `TestNoNeighborInternalImports` ajoute `"github.com/agbruneau/Fibonacci/FibTitan"` dans `forbiddenPrefixes`.
+      - `TestNoNeighborInternalImports` ajoute `"github.com/agbruneau/Fib/GPU"` dans `forbiddenPrefixes`.
       - `TestZeroCULocalPaths` et `TestNoHybridFlagOutsideColab` inspectent automatiquement `cockpit/internal/adapters/fibtitan/` et garantissent zéro import `internal/colab` et zéro flag `--target colab`/`--target hybrid` hors `cockpit/internal/colab/`.
 - **Étapes TDD** :
-  - [ ] Écrire `cockpit/internal/api/handlers_fibtitan_test.go` testant : `GET /api/v1/fibtitan/doctor`, `POST /api/v1/fibtitan/plan` (valide + rejet `N` invalide + rejet champ inconnu/chemin hôte), `POST /api/v1/downloads/ticket` + `GET /api/v1/fibtitan/certs/{fileId}` (ticket valide, réutilisation refusée `401`, traversal `..` refusé `404`/`403`), `POST /api/v1/fibtitan/colab/probe` (`403 ERR_COLAB_DISABLED` sans double opt-in, `200 OK` avec stub), `POST /api/v1/fibc/verify` avec `verifier: "fibtitan"` (rejet `422 ErrUsage` si `parity || no_fibcpu`, statut `CERT_CONSISTENT_NOT_E2E_PROOF` sur `.cert.json` et `VERIFIED_END_TO_END` sur `.fibc`, `parent_cassini_ok`/`step_mod_ok` absents sur `"fibc"` `E-01`), et test `TestNoNeighborInternalImports` vérifiant le rejet d'un import fictif `Fibonacci/FibTitan/internal/...`.
+  - [ ] Écrire `cockpit/internal/api/handlers_fibtitan_test.go` testant : `GET /api/v1/fibtitan/doctor`, `POST /api/v1/fibtitan/plan` (valide + rejet `N` invalide + rejet champ inconnu/chemin hôte), `POST /api/v1/downloads/ticket` + `GET /api/v1/fibtitan/certs/{fileId}` (ticket valide, réutilisation refusée `401`, traversal `..` refusé `404`/`403`), `POST /api/v1/fibtitan/colab/probe` (`403 ERR_COLAB_DISABLED` sans double opt-in, `200 OK` avec stub), `POST /api/v1/fibc/verify` avec `verifier: "fibtitan"` (rejet `422 ErrUsage` si `parity || no_fibcpu`, statut `CERT_CONSISTENT_NOT_E2E_PROOF` sur `.cert.json` et `VERIFIED_END_TO_END` sur `.fibc`, `parent_cassini_ok`/`step_mod_ok` absents sur `"fibc"` `E-01`), et test `TestNoNeighborInternalImports` vérifiant le rejet d'un import fictif `Fib/GPU/internal/...`.
   - [ ] Vérifier l'échec initial : `(cd cockpit && go test ./internal/api/... ./internal/ ./cmd/cockpit/...)`.
   - [ ] Implémenter `handlers_fibtitan.go`, mettre à jour `server.go`, `tickets.go`, `handlers_fibc.go`, `handlers_runs.go`, `cmd/cockpit/main.go` et `invariants_test.go`.
   - [ ] Vérifier le passage et la couverture `> 90,0 %` sur `handlers_fibtitan.go` et les invariants AST avec purge garantie (`HYG-02`, `D-08`) : `(cd cockpit && trap 'rm -f coverage.out' EXIT && go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile coverage.out ./internal/api/... ./internal/ ./cmd/cockpit/... && go tool cover -func coverage.out)`.

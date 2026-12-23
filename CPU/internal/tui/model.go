@@ -7,9 +7,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 // ExecutionState holds the execution-related fields of a TUI session.

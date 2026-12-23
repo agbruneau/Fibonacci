@@ -1,0 +1,271 @@
+package cli
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
+)
+
+func (r *runner) runVerify(cmd *Command, stdout io.Writer) error {
+	start := time.Now()
+	absPath, err := filepath.Abs(cmd.TargetPath)
+	if err != nil {
+		return fmt.Errorf("%w: resolve path: %w", errVerifyIntegrity, err)
+	}
+	root, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return fmt.Errorf("%w: open dir: %w", errVerifyIntegrity, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	f, err := root.Open(filepath.Base(absPath))
+	if err != nil {
+		return fmt.Errorf("%w: open target: %w", errVerifyIntegrity, err)
+	}
+	defer func() { _ = f.Close() }()
+
+	var magic [4]byte
+	nRead, readErr := io.ReadFull(f, magic[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: read header: %w", errVerifyIntegrity, readErr)
+	}
+	stream := io.MultiReader(bytes.NewReader(magic[:nRead]), f)
+
+	var rep *VerifyJSONReport
+	if nRead == 4 && string(magic[:]) == fibc.Magic {
+		rep, err = verifyFIBCStream(stream, absPath, cmd, start)
+	} else {
+		rep, err = verifyCertStream(stream, cmd, start)
+	}
+	if err != nil {
+		return err
+	}
+	return emitVerifyOutput(stdout, cmd, rep)
+}
+
+func verifyFIBCStream(r io.Reader, absPath string, cmd *Command, start time.Time) (*VerifyJSONReport, error) {
+	primes, err := oracle.DrawChallengePrimes(cmd.ChallengePrimes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: draw challenge primes: %w", errVerifyIntegrity, err)
+	}
+
+	var (
+		mb      *fibc.MerkleBuilder
+		inspect = r
+	)
+	if cmd.MerkleChunkBytes > 0 {
+		mb, err = fibc.NewMerkleBuilder(cmd.MerkleChunkBytes)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errVerifyIntegrity, err)
+		}
+		inspect = io.TeeReader(r, mb)
+	}
+
+	var (
+		lastFrame *fibc.FrameSummary
+		lastSci   string
+	)
+	count, err := fibc.InspectFrameStream(inspect, primes, func(s *fibc.FrameSummary) error {
+		if vErr := verifySingleFrameMath(s, primes); vErr != nil {
+			return vErr
+		}
+		sci, sErr := fibc.FormatScientific61(s.Bitlen, s.TopLimbs, s.Limbs <= fibc.BoundaryLimbWindow, cmd.Precision)
+		if sErr != nil {
+			return fmt.Errorf("%w: format sci61: %w", errVerifyIntegrity, sErr)
+		}
+		lastFrame = s
+		lastSci = sci
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errVerifyIntegrity, err)
+	}
+
+	merkleRootHex, merkleVerified, err := finalizeFIBCMerkleChecks(absPath, cmd, mb)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifyJSONReport{
+		Status:               "VERIFIED_END_TO_END",
+		TargetKind:           "fibc",
+		Verified:             true,
+		Items:                count,
+		N:                    lastFrame.N,
+		Bitlen:               lastFrame.Bitlen,
+		Limbs:                lastFrame.Limbs,
+		FIBCSHA256:           lastFrame.FIBCSHA256,
+		Sci:                  lastSci,
+		ChallengePrimesCount: len(primes),
+		MerkleRootSHA256:     merkleRootHex,
+		MerkleVerified:       merkleVerified,
+		VerifyMS:             durationToUint64MS(time.Since(start)),
+	}, nil
+}
+
+func finalizeFIBCMerkleChecks(absPath string, cmd *Command, mb *fibc.MerkleBuilder) (rootHex string, verified bool, err error) {
+	if mb == nil {
+		return "", false, nil
+	}
+	rootArr, _, sumErr := mb.Sum()
+	if sumErr != nil {
+		return "", false, fmt.Errorf("%w: %w", errVerifyIntegrity, sumErr)
+	}
+	rootHex = hex.EncodeToString(rootArr[:])
+	expectedRoot := rootArr
+	if cmd.ExpectedMerkleRoot != "" {
+		if subtle.ConstantTimeCompare([]byte(rootHex), []byte(cmd.ExpectedMerkleRoot)) != 1 {
+			return "", false, fmt.Errorf("%w: merkle_root_sha256 mismatch (got %s, want %s)",
+				errVerifyIntegrity, rootHex, cmd.ExpectedMerkleRoot)
+		}
+		rawExp, _ := hex.DecodeString(cmd.ExpectedMerkleRoot)
+		copy(expectedRoot[:], rawExp)
+		verified = true
+	}
+	if cmd.VerifyMerkleChunkSet {
+		if pErr := verifyFIBCChunkInclusion(absPath, cmd.MerkleChunkBytes, cmd.VerifyMerkleChunk, expectedRoot); pErr != nil {
+			return "", false, pErr
+		}
+		verified = true
+	}
+	return rootHex, verified, nil
+}
+
+func verifyFIBCChunkInclusion(absPath string, chunkBytes, chunkIdx uint64, expectedRoot [32]byte) error {
+	rootDir, err := os.OpenRoot(filepath.Dir(absPath))
+	if err != nil {
+		return fmt.Errorf("%w: open dir for merkle proof: %w", errVerifyIntegrity, err)
+	}
+	defer func() { _ = rootDir.Close() }()
+
+	pf, err := rootDir.Open(filepath.Base(absPath))
+	if err != nil {
+		return fmt.Errorf("%w: open file for merkle proof: %w", errVerifyIntegrity, err)
+	}
+	proof, _, pErr := fibc.BuildMerkleProofFromReader(pf, chunkBytes, chunkIdx)
+	_ = pf.Close()
+	if pErr != nil {
+		return fmt.Errorf("%w: build merkle proof: %w", errVerifyIntegrity, pErr)
+	}
+
+	cf, err := rootDir.Open(filepath.Base(absPath))
+	if err != nil {
+		return fmt.Errorf("%w: reopen file for chunk verification: %w", errVerifyIntegrity, err)
+	}
+	defer func() { _ = cf.Close() }()
+
+	offset := chunkIdx * chunkBytes
+	if offset > math.MaxInt64 || proof.ChunkLen > math.MaxInt {
+		return fmt.Errorf("%w: chunk offset or length overflow", errVerifyIntegrity)
+	}
+	if _, sErr := cf.Seek(int64(offset), io.SeekStart); sErr != nil {
+		return fmt.Errorf("%w: seek chunk %d: %w", errVerifyIntegrity, chunkIdx, sErr)
+	}
+	chunkData := make([]byte, int(proof.ChunkLen))
+	if _, rErr := io.ReadFull(cf, chunkData); rErr != nil {
+		return fmt.Errorf("%w: read chunk %d: %w", errVerifyIntegrity, chunkIdx, rErr)
+	}
+	if vErr := fibc.VerifyMerkleInclusion(chunkData, proof, expectedRoot); vErr != nil {
+		return fmt.Errorf("%w: %w", errVerifyIntegrity, vErr)
+	}
+	return nil
+}
+
+func verifySingleFrameMath(s *fibc.FrameSummary, primes []uint64) error {
+	if s.N > oracle.MaxSupportedIndex {
+		return fmt.Errorf("%w: index %d exceeds max", errVerifyIntegrity, s.N)
+	}
+	wantBitlen := oracle.ExactBitlen(s.N)
+	if s.Bitlen != wantBitlen {
+		return fmt.Errorf("%w: bitlen %d != exact %d", errVerifyIntegrity, s.Bitlen, wantBitlen)
+	}
+	if len(s.LowLimbs) > 0 {
+		wantLow := oracle.FastDoublingMod2Pow64W(s.N, len(s.LowLimbs))
+		if !slices.Equal(s.LowLimbs, wantLow) {
+			return fmt.Errorf("%w: low_limbs mismatch for F(%d)", errVerifyIntegrity, s.N)
+		}
+	}
+	if err := oracle.VerifyTopLimbsBinet(s.N, s.Bitlen, s.TopLimbs); err != nil {
+		return fmt.Errorf("%w: %w", errVerifyIntegrity, err)
+	}
+	for i, p := range primes {
+		want, _ := oracle.FastDoublingModUint64(s.N, p)
+		if s.Residues[i] != want {
+			return fmt.Errorf("%w: modular residue mismatch at prime %d for F(%d)", errVerifyIntegrity, i, s.N)
+		}
+	}
+	return nil
+}
+
+func verifyCertStream(r io.Reader, cmd *Command, start time.Time) (*VerifyJSONReport, error) {
+	limited := io.LimitReader(r, MaxCertFileBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read cert: %w", errVerifyIntegrity, err)
+	}
+	if len(raw) > MaxCertFileBytes {
+		return nil, fmt.Errorf("%w: certificate exceeds %d bytes", errVerifyIntegrity, MaxCertFileBytes)
+	}
+
+	var cert oracle.TitanCertificate
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dErr := dec.Decode(&cert); dErr != nil {
+		return nil, fmt.Errorf("%w: decode certificate JSON: %w", errVerifyIntegrity, dErr)
+	}
+
+	var expectedPub ed25519.PublicKey
+	if cmd.VerifyPubkey != "" {
+		var kErr error
+		expectedPub, kErr = oracle.LoadEd25519PublicKeyFile(cmd.VerifyPubkey)
+		if kErr != nil {
+			return nil, fmt.Errorf("%w: load verify pubkey: %w", errVerifyIntegrity, kErr)
+		}
+	}
+	if vErr := oracle.VerifyCertV11(&cert, oracle.VerifyCertOptions{
+		ExpectedEd25519Pubkey: expectedPub,
+		RequireEd25519:        cmd.RequireEd25519,
+	}); vErr != nil {
+		return nil, fmt.Errorf("%w: %w", errVerifyIntegrity, vErr)
+	}
+	derivedSci, err := fibc.FormatScientific61(cert.Bitlen, cert.TopLimbs, cert.Limbs <= fibc.BoundaryLimbWindow, cert.SciPrecision)
+	if err != nil || derivedSci != cert.Sci {
+		return nil, fmt.Errorf("%w: certificate sci %q disagrees with sci61 %q", errVerifyIntegrity, cert.Sci, derivedSci)
+	}
+
+	cassini := cert.ParentCassiniOK
+	stepMod := cert.StepModOK
+	ed25519Verified := cert.Ed25519Pubkey != "" && cert.Ed25519Sig != ""
+	return &VerifyJSONReport{
+		Status:               "CERT_CONSISTENT_NOT_E2E_PROOF",
+		TargetKind:           "cert",
+		Verified:             true,
+		Items:                1,
+		N:                    cert.N,
+		Bitlen:               cert.Bitlen,
+		Limbs:                cert.Limbs,
+		FIBCSHA256:           cert.FIBCSHA256,
+		Sci:                  cert.Sci,
+		CertVersion:          cert.CertVersion,
+		ChallengePrimesCount: len(cert.ChallengePrimes),
+		ParentCassiniOK:      &cassini,
+		StepModOK:            &stepMod,
+		MerkleRootSHA256:     cert.MerkleRootSHA256,
+		MerkleVerified:       false,
+		Ed25519Verified:      ed25519Verified,
+		VerifyMS:             durationToUint64MS(time.Since(start)),
+		Notice:               "TitanCert internal consistency verified; only a .fibc frame verified with fresh challenge primes constitutes an end-to-end proof.",
+	}, nil
+}

@@ -12,11 +12,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // ProgressBufferMultiplier defines the buffer size multiplier for the progress

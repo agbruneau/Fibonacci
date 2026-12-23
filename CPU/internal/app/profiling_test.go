@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // Regression tests for audit OBS-02: pprof was reachable only through

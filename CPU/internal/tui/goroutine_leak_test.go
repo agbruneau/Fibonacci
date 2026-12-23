@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // TestTUINoGoroutineLeakOnQuit verifies that canceling/quitting the TUI model

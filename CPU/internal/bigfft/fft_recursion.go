@@ -189,6 +189,29 @@ type parallelSteal struct {
 	panicVal any
 }
 
+var parallelStealPool = sync.Pool{
+	New: func() any {
+		return &parallelSteal{}
+	},
+}
+
+func acquireParallelSteal(cancel *atomic.Bool) *parallelSteal {
+	ps := parallelStealPool.Get().(*parallelSteal)
+	ps.next.Store(0)
+	ps.total = 0
+	ps.block = 0
+	ps.panicked.Store(false)
+	ps.cancel = cancel
+	ps.panicVal = nil
+	return ps
+}
+
+func releaseParallelSteal(ps *parallelSteal) {
+	ps.cancel = nil
+	ps.panicVal = nil
+	parallelStealPool.Put(ps)
+}
+
 func computeStealBlock(total, workers, wordsPerItem, blocksPerWorker int) int64 {
 	minBlock := 1
 	if wordsPerItem > 0 && wordsPerItem < 4096 {
@@ -277,17 +300,13 @@ func fourierBase2(dst, src []fermat, idxShift uint, halfShift int, tmp, tmp2 fer
 	x2 := src[2*step]
 	x3 := src[3*step]
 
-	dst[0].Add(x0, x2)
-	dst[1].Sub(x0, x2)
+	fermatAddSub(dst[0], dst[1], x0, x2)
+	fermatAddSub(tmp, tmp2, x1, x3)
 
-	tmp.Add(x1, x3)
-	dst[2].Sub(dst[0], tmp)
-	dst[0].Add(dst[0], tmp)
+	fermatAddSub(dst[0], dst[2], dst[0], tmp)
 
-	tmp2.Sub(x1, x3)
 	tmp.Shift(tmp2, halfShift)
-	dst[3].Sub(dst[1], tmp)
-	dst[1].Add(dst[1], tmp)
+	fermatAddSub(dst[1], dst[3], dst[1], tmp)
 }
 
 // fourierBase2Validate validates the two sub-call entry elements that the
@@ -319,8 +338,7 @@ func fourierSequential(dst, src []fermat, backward bool, n int, k, size uint, tm
 		copy(dst[0], src[0])
 		return nil
 	case 1:
-		dst[0].Add(src[0], src[1<<idxShift])
-		dst[1].Sub(src[0], src[1<<idxShift])
+		fermatAddSub(dst[0], dst[1], src[0], src[1<<idxShift])
 		return nil
 	case 2:
 		if err := fourierBase2Validate(dst, src, idxShift, n); err != nil {
@@ -342,30 +360,47 @@ func fourierSequential(dst, src []fermat, backward bool, n int, k, size uint, tm
 	return nil
 }
 
+// fourierAsyncState bundles the synchronization and return slots for the async
+// branch of fourierRecursiveParallelCancel into a single pooled object so
+// parallel FFT descent incurs zero per-node heap allocations.
+type fourierAsyncState struct {
+	wg       sync.WaitGroup
+	errAsync error
+	rAsync   any
+}
+
+var fourierAsyncPool = sync.Pool{
+	New: func() any {
+		return &fourierAsyncState{}
+	},
+}
+
+func fourierAsyncWorker(st *fourierAsyncState, dst2, src2 []fermat, backward bool, n int, k, size, depth uint, sem chan struct{}, cancel *atomic.Bool) {
+	defer st.wg.Done()
+	defer releaseFFTToken(sem)
+	defer func() {
+		if r := recover(); r != nil {
+			st.rAsync = r
+		}
+	}()
+
+	fp1, t1 := acquireFermatUnsafePtr(n + 1)
+	fp2, t2 := acquireFermatUnsafePtr(n + 1)
+	defer releaseFermatPtr(fp1)
+	defer releaseFermatPtr(fp2)
+
+	st.errAsync = fourierRecursiveUnifiedCancel(dst2, src2, backward, n, k, size, depth, t1, t2, cancel)
+}
+
 // fourierRecursiveParallelCancel executes the two recursive halves concurrently
 // using one already-acquired semaphore token, unconditionally joining the
 // worker before re-propagating any panic (ADR-0002, FFT-02).
 func fourierRecursiveParallelCancel(dst1, dst2, src []fermat, backward bool, n int, k, size, depth, idxShift uint, ω2shift int, tmp, tmp2 fermat, sem chan struct{}, cancel *atomic.Bool) error {
-	var wg sync.WaitGroup
-	wg.Add(1)
-	var errAsync error
-	var rAsync any
-	go func() {
-		defer wg.Done()
-		defer releaseFFTToken(sem)
-		defer func() {
-			if r := recover(); r != nil {
-				rAsync = r
-			}
-		}()
-
-		fp1, t1 := acquireFermatPtr(n + 1)
-		fp2, t2 := acquireFermatPtr(n + 1)
-		defer releaseFermatPtr(fp1)
-		defer releaseFermatPtr(fp2)
-
-		errAsync = fourierRecursiveUnifiedCancel(dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, t1, t2, cancel)
-	}()
+	st := fourierAsyncPool.Get().(*fourierAsyncState)
+	st.errAsync = nil
+	st.rAsync = nil
+	st.wg.Add(1)
+	go fourierAsyncWorker(st, dst2, src[1<<idxShift:], backward, n, k, size-1, depth+1, sem, cancel)
 
 	var rSync any
 	var errSync error
@@ -374,7 +409,13 @@ func fourierRecursiveParallelCancel(dst1, dst2, src []fermat, backward bool, n i
 		errSync = fourierRecursiveUnifiedCancel(dst1, src, backward, n, k, size-1, depth+1, tmp, tmp2, cancel)
 	}()
 
-	wg.Wait()
+	st.wg.Wait()
+	errAsync := st.errAsync
+	rAsync := st.rAsync
+	st.errAsync = nil
+	st.rAsync = nil
+	fourierAsyncPool.Put(st)
+
 	if rSync != nil {
 		panic(rSync)
 	}
@@ -412,8 +453,7 @@ func fourierRecursiveUnifiedCancel(dst, src []fermat, backward bool, n int, k, s
 		copy(dst[0], src[0])
 		return nil
 	case 1:
-		dst[0].Add(src[0], src[1<<idxShift])
-		dst[1].Sub(src[0], src[1<<idxShift])
+		fermatAddSub(dst[0], dst[1], src[0], src[1<<idxShift])
 		return nil
 	case 2:
 		if err := fourierBase2Validate(dst, src, idxShift, n); err != nil {
@@ -461,23 +501,20 @@ func reconstructRange(dst1, dst2 []fermat, lo, hi, omega2shift int, tmp, tmp2 fe
 		// directly skips ShiftHalf, Shift, and norm on every recursion node
 		// (PERF-04, ANOM-09).
 		copy(tmp, dst2[0])
-		dst2[0].Sub(dst1[0], tmp)
-		dst1[0].Add(dst1[0], tmp)
+		fermatAddSub(dst1[0], dst2[0], dst1[0], tmp)
 		lo = 1
 	}
 	if omega2shift&1 == 0 {
 		halfShift := omega2shift / 2
 		for i := lo; i < hi; i++ {
 			tmp.Shift(dst2[i], i*halfShift)
-			dst2[i].Sub(dst1[i], tmp)
-			dst1[i].Add(dst1[i], tmp)
+			fermatAddSub(dst1[i], dst2[i], dst1[i], tmp)
 		}
 		return
 	}
 	for i := lo; i < hi; i++ {
 		tmp.ShiftHalf(dst2[i], i*omega2shift, tmp2)
-		dst2[i].Sub(dst1[i], tmp)
-		dst1[i].Add(dst1[i], tmp)
+		fermatAddSub(dst1[i], dst2[i], dst1[i], tmp)
 	}
 }
 
@@ -492,8 +529,8 @@ func reconstructStealWorker(dst1, dst2 []fermat, omega2shift, n int, sem chan st
 			ps.recordPanic(r)
 		}
 	}()
-	fp1, t1 := acquireFermatPtr(n + 1)
-	fp2, t2 := acquireFermatPtr(n + 1)
+	fp1, t1 := acquireFermatUnsafePtr(n + 1)
+	fp2, t2 := acquireFermatUnsafePtr(n + 1)
 	defer releaseFermatPtr(fp1)
 	defer releaseFermatPtr(fp2)
 
@@ -534,7 +571,8 @@ func executeReconstructionCancel(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fe
 	n := len(tmp) - 1
 	block := computeStealBlock(total, workers, len(tmp), 6)
 
-	ps := parallelSteal{cancel: cancel}
+	ps := acquireParallelSteal(cancel)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -542,7 +580,7 @@ func executeReconstructionCancel(dst1, dst2 []fermat, ω2shift int, tmp, tmp2 fe
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go reconstructStealWorker(dst1, dst2, ω2shift, n, sem, &ps)
+			go reconstructStealWorker(dst1, dst2, ω2shift, n, sem, ps)
 		} else {
 			break
 		}

@@ -652,6 +652,59 @@ void test_sci61_guards_and_decade_boundary() {
     // [54*2^64, 55*2^64) = [9.961e20, 1.014e21): unambiguous "1.0e+21" at P=2, ambiguous at P=3.
     TITAN_REQUIRE(format_scientific_61(70ULL, {54ULL}, 1ULL, 2) == "1.0e+21");
     expect_invalid([&]() { (void)format_scientific_61(70ULL, {54ULL}, 1ULL, 3); });
+
+    // Straddling rounding midpoint regressions (cross-checked with Go sci61_test.go):
+    // 1. bitlen=70, top={46}, skipped=1: [46*2^64, 47*2^64-1] = [8.4855e20, 8.6699e20] straddles 8.5e20 at P=1.
+    expect_invalid([&]() { (void)format_scientific_61(70ULL, {46ULL}, 1ULL, 1); });
+    // 2. M = 125 * 10^40 (140 bits, not divisible by 2^64): top 2 limbs straddle 1.25e42 at P=2.
+    std::vector<u64> mid40 = {125ULL};
+    for (int i = 0; i < 40; ++i) {
+        u128 carry = 0;
+        for (u64& limb : mid40) {
+            const u128 cur = static_cast<u128>(limb) * 10U + carry;
+            limb = static_cast<u64>(cur);
+            carry = cur >> 64U;
+        }
+        if (carry != 0) {
+            mid40.push_back(static_cast<u64>(carry));
+        }
+    }
+    TITAN_REQUIRE(mid40.size() == 3 && mid40[0] != 0ULL);
+    const u64 mid40_bitlen =
+        64ULL * (mid40.size() - 1) + (64U - static_cast<u32>(std::countl_zero(mid40.back())));
+    const std::vector<u64> mid40_top2(mid40.begin() + 1, mid40.end());
+    expect_invalid([&]() { (void)format_scientific_61(mid40_bitlen, mid40_top2, 1ULL, 2); });
+    TITAN_REQUIRE(format_scientific_61(mid40_bitlen, mid40, 0ULL, 2) == "1.2e+42");
+    std::vector<u64> mid40_plus1 = mid40;
+    ++mid40_plus1[0];
+    TITAN_REQUIRE(format_scientific_61(mid40_bitlen, mid40_plus1, 0ULL, 2) == "1.3e+42");
+    std::vector<u64> mid40_minus1 = mid40;
+    --mid40_minus1[0];
+    TITAN_REQUIRE(format_scientific_61(mid40_bitlen, mid40_minus1, 0ULL, 2) == "1.2e+42");
+    // 3. Large scale shift10 > 512: bitlen=2000 (32 limbs, 31 skipped), top={48518} straddles 8.5e601 at P=1.
+    expect_invalid([&]() { (void)format_scientific_61(2000ULL, {48518ULL}, 31ULL, 1); });
+    // 4. Upper bound strictly below midpoint: trunc_tie with limb[0]-1 => X_hi_max = 125*10^64 - 1 < M.
+    std::vector<u64> trunc_below = trunc_tie;
+    --trunc_below[0];
+    TITAN_REQUIRE(format_scientific_61(tie_bitlen, trunc_below, 1ULL, 2) == "1.2e+66");
+    // 5. Odd exact midpoint 135 * 10^64: exact and truncated both round to 1.4e+66.
+    std::vector<u64> odd_tie = {135ULL};
+    for (int i = 0; i < 64; ++i) {
+        u128 carry = 0;
+        for (u64& limb : odd_tie) {
+            const u128 cur = static_cast<u128>(limb) * 10U + carry;
+            limb = static_cast<u64>(cur);
+            carry = cur >> 64U;
+        }
+        if (carry != 0) {
+            odd_tie.push_back(static_cast<u64>(carry));
+        }
+    }
+    const u64 odd_bitlen =
+        64ULL * (odd_tie.size() - 1) + (64U - static_cast<u32>(std::countl_zero(odd_tie.back())));
+    const std::vector<u64> odd_trunc(odd_tie.begin() + 1, odd_tie.end());
+    TITAN_REQUIRE(format_scientific_61(odd_bitlen, odd_tie, 0ULL, 2) == "1.4e+66");
+    TITAN_REQUIRE(format_scientific_61(odd_bitlen, odd_trunc, 1ULL, 2) == "1.4e+66");
 }
 
 void test_merkle_rfc6962_right_promotion() {
@@ -3680,6 +3733,667 @@ void test_parallel_fastmod_merkle_and_toom_perf_parity() {
     }
 }
 
+void test_p1_parallel_div_and_edge_coverage() {
+    using namespace titan::common;
+    ThreadPool pool(4);
+    const std::vector<u64> primes = {
+        9223372036854775783ULL, 9223372036854775643ULL, 9223372036854775549ULL,
+        9223372036854775507ULL, 9223372036854775433ULL, 9223372036854775421ULL,
+        9223372036854775417ULL, 9223372036854775399ULL, 9223372036854775351ULL,
+        9223372036854775337ULL, 9223372036854775291ULL, 9223372036854775279ULL,
+        9223372036854775259ULL, 9223372036854775147ULL, 9223372036854775097ULL,
+        9223372036854775067ULL,
+    };
+
+    auto expect_throws_impl = [](auto&& fn, const char* expr, int line) {
+        bool threw = false;
+        try {
+            fn();
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        if (!threw) {
+            throw TestFailure(std::string("Expected throw did not happen at line ") +
+                              std::to_string(line) + ": " + expr);
+        }
+    };
+#define expect_throws(fn) expect_throws_impl((fn), #fn, __LINE__)
+
+    // 1. Generalized 24T parallel div_exact_odd_chunk_par for Toom-5 (1575) and Toom-6 (7875)
+    {
+        auto check_div_par = [&]<u64 D, u64 D_inv>(size_t q_len, u64 seed) {
+            TITAN_REQUIRE((ooc_detail::div_exact_odd_chunk_par<D, D_inv>(nullptr, 0U, 7ULL, &pool) ==
+                           7ULL));
+            std::vector<u64> q_ref = make_det_limbs(q_len, seed);
+            std::vector<u64> prod_vec = detail::mul_u64_big(q_ref, D);
+
+            std::vector<u64> par_buf = prod_vec;
+            const u64 b_par =
+                ooc_detail::div_exact_odd_chunk_par<D, D_inv>(par_buf.data(), par_buf.size(), 0ULL, &pool);
+            TITAN_REQUIRE(b_par == 0ULL);
+            detail::normalize(par_buf);
+            TITAN_REQUIRE(par_buf == q_ref);
+
+            // Multi-chunk streaming parity with non-zero incoming borrow across split boundary
+            std::vector<u64> seq_buf = prod_vec;
+            const size_t split = 70003U;
+            const u64 mid_b = ooc_detail::div_exact_odd_chunk_par<D, D_inv>(
+                seq_buf.data(), split, 0ULL, &pool);
+            const u64 end_b = ooc_detail::div_exact_odd_chunk_par<D, D_inv>(
+                seq_buf.data() + split, seq_buf.size() - split, mid_b, &pool);
+            TITAN_REQUIRE(end_b == 0ULL);
+            detail::normalize(seq_buf);
+            TITAN_REQUIRE(seq_buf == q_ref);
+
+            // Fault injection on corrupted limb triggers boundary borrow mismatch or non-zero final borrow
+            std::vector<u64> bad = prod_vec;
+            bad[q_len / 2U] ^= 1ULL;
+            bool caught_or_nonzero = false;
+            try {
+                const u64 rem_b = ooc_detail::div_exact_odd_chunk_par<D, D_inv>(
+                    bad.data(), bad.size(), 0ULL, &pool);
+                caught_or_nonzero = (rem_b != 0ULL);
+            } catch (const std::runtime_error&) {
+                caught_or_nonzero = true;
+            }
+            TITAN_REQUIRE(caught_or_nonzero);
+        };
+        check_div_par.template operator()<1575ULL, INV_MOD64_1575>(140003U, 0xc501ULL);
+        check_div_par.template operator()<1575ULL, INV_MOD64_1575>(140010U, 0xc502ULL);
+        check_div_par.template operator()<7875ULL, INV_MOD64_7875>(140003U, 0xd601ULL);
+        check_div_par.template operator()<7875ULL, INV_MOD64_7875>(140025U, 0xd602ULL);
+    }
+
+    // 2. Toom-5 & Toom-6 RAM/OOC finalize + SB direct-leaf + streaming zero flush + OOC primitives edges
+    {
+        ScopedTempDir sp("fibtitan_p1_toom_edges");
+        SlabDiskTracker tracker;
+        SlabIoConfig io;
+        io.spill_dir = sp.path;
+        io.punch_hole = true;
+
+        OocContext ctx;
+        ctx.io = io;
+        ctx.tracker = &tracker;
+        ctx.leaf_limbs = 16384ULL;
+        ctx.leaf_hook = make_cpu_leaf_mul_hook(pool);
+        ctx.ram_cache_bytes = 64ULL << 20U;
+        ctx.stream_window_limbs = 131072U;
+        ctx.pool = &pool;
+
+        // Toom-5 and Toom-6 in RAM (>= 65536 acc limbs => parallel div<1575> and div<7875> in finalize_acc_fused)
+        for (int k : {5, 6}) {
+            const size_t n = 40000U;
+            const std::vector<u64> av = make_det_limbs(n, 0x5600ULL + static_cast<u64>(k));
+            const std::vector<u64> bv = make_det_limbs(n, 0x6700ULL + static_cast<u64>(k));
+            SlabBigInt sa(av), sb(bv), out_ram;
+            mul_ooc_toom(sa, sb, out_ram, {k}, 0U, false, ctx, nullptr);
+            std::vector<u64> got;
+            out_ram.load_to_ram(got);
+            std::vector<u64> ref(av.size() + bv.size(), 0ULL);
+            mul_15smooth_64(av.data(), av.size(), bv.data(), bv.size(), ref.data(), ref.size(),
+                            false, pool);
+            detail::normalize(ref);
+            TITAN_REQUIRE(got == ref);
+        }
+
+        // Direct-leaf mul_ooc_sb_compact (chain.empty()) for SB2 and SB3 + direct-leaf mul_ooc_toom root_sink
+        {
+            const std::vector<u64> av = make_det_limbs(256U, 0x7701ULL);
+            const std::vector<u64> bv = make_det_limbs(256U, 0x7702ULL);
+            std::vector<u64> ref(av.size() + bv.size(), 0ULL);
+            mul_15smooth_64(av.data(), av.size(), bv.data(), bv.size(), ref.data(), ref.size(),
+                            false, pool);
+            detail::normalize(ref);
+
+            for (int r : {2, 3}) {
+                SlabBigInt sa(av), sb(bv), out_sb;
+                OocContext sb_ctx = ctx;
+                sb_ctx.leaf_limbs = 1024ULL;
+                mul_ooc_sb_compact(sa, sb, out_sb, r, {}, false, false, sb_ctx, nullptr);
+                std::vector<u64> got;
+                out_sb.load_to_ram(got);
+                TITAN_REQUIRE(got == ref);
+            }
+
+            // Direct-leaf mul_ooc_toom emitting into root_sink (empty chain) + empty operand paths
+            SlabBigInt sa(av), sb(bv), zero_slab, out_dummy;
+            std::vector<u64> sink_got;
+            FinalStreamSink sink;
+            sink.on_limbs = [&](const u64* ptr, size_t cnt) {
+                sink_got.insert(sink_got.end(), ptr, ptr + cnt);
+            };
+            mul_ooc_toom(sa, sb, out_dummy, {}, 0U, false, ctx, &sink);
+            TITAN_REQUIRE(sink_got == ref);
+
+            mul_ooc_toom(zero_slab, sb, out_dummy, {3}, 0U, false, ctx, nullptr);
+            TITAN_REQUIRE(out_dummy.is_zero());
+            mul_ooc_sb_compact(zero_slab, sb, out_dummy, 2, {3}, false, false, ctx, nullptr);
+            TITAN_REQUIRE(out_dummy.is_zero());
+
+            // NormalizedStreamEmitter with internal zero limbs triggers flush_zeros
+            SlabBigInt emit_slab;
+            ooc_detail::NormalizedStreamEmitter emitter(&emit_slab, nullptr, 4U);
+            const std::vector<u64> zeros(10U, 0ULL);
+            const u64 hi_limb = 42ULL;
+            emitter.emit(zeros.data(), zeros.size());
+            emitter.emit(&hi_limb, 1U);
+            emitter.finish();
+            TITAN_REQUIRE(emit_slab.size_limbs() == 11ULL);
+            std::vector<u64> emit_got;
+            emit_slab.load_to_ram(emit_got);
+            TITAN_REQUIRE(emit_got.back() == 42ULL && emit_got[0] == 0ULL);
+
+            // OOC primitive zero / carry / invalid shift guards
+            SlabBigInt z1, z2, zout;
+            TITAN_REQUIRE(cmp_mag(z1, z2, 64U) == 0);
+            add_mag(z1, z2, zout, 64U);
+            TITAN_REQUIRE(zout.is_zero());
+            sub_mag(z1, z2, zout, 64U);
+            TITAN_REQUIRE(zout.is_zero());
+            shl_small_mag(z1, 1U, zout, 64U);
+            TITAN_REQUIRE(zout.is_zero());
+            shr_small_mag(z1, 1U, zout, 64U);
+            TITAN_REQUIRE(zout.is_zero());
+            mul_scalar_mag(z1, 5ULL, zout, 64U);
+            TITAN_REQUIRE(zout.is_zero());
+            SlabBigInt max1({0xffffffffffffffffULL}), one1({1ULL});
+            add_mag(max1, one1, zout, 64U);
+            TITAN_REQUIRE(zout.size_limbs() == 2ULL);
+            expect_throws([&]() { shl_small_mag(one1, 0U, zout, 64U); });
+            expect_throws([&]() { shr_small_mag(one1, 64U, zout, 64U); });
+            expect_throws([&]() { (void)toom_spec(7); });
+            u64 odd_word = 3ULL;
+            expect_throws([&]() { ooc_detail::shr_exact_small_buf_par(&odd_word, 1U, 1U, &pool); });
+            ooc_detail::shr_exact_small_buf_par(&odd_word, 0U, 1U, &pool);
+
+            // takahashi_v3_fused_ooc zero, carry, and underflow
+            SlabBigInt f0, f1;
+            takahashi_v3_fused_ooc(z1, z2, f0, f1, 0LL, false, 64U, &pool);
+            TITAN_REQUIRE(f0.is_zero() && f1.is_zero());
+            SlabBigInt big_b({0xffffffffffffffffULL}), small_a({0x4000000000000000ULL});
+            takahashi_v3_fused_ooc(small_a, big_b, f0, f1, 2LL, false, 64U, &pool);
+            TITAN_REQUIRE(f0.size_limbs() == 2ULL && f1.size_limbs() == 2ULL);
+            expect_throws([&]() { takahashi_v3_fused_ooc(big_b, one1, f0, f1, -2LL, false, 64U, &pool); });
+
+            // solve_optimal_toom_chain edge policies & RAM failure
+            ToomPlanRequest req;
+            req.operand_limbs = 1ULL << 22U;
+            req.leaf_limbs = 1ULL << 20U;
+            req.ram_avail_bytes = 32ULL << 30U;
+            req.phys_free_bytes = 512ULL << 30U;
+            req.compact_mode = "";
+            req.checkpoint_policy = "quarter";
+            const ToomPlan qp = solve_optimal_toom_chain(req);
+            TITAN_REQUIRE(!qp.chain.empty());
+            req.ram_avail_bytes = 16ULL << 20U;
+            expect_throws([&]() { (void)solve_optimal_toom_chain(req); });
+        }
+        TITAN_REQUIRE(tracker.live_bytes() == 0ULL);
+    }
+
+    // 3. Garner parallel tail overflow & zero-length edges
+    {
+        std::vector<u64> out(8U, 99ULL);
+        reconstruct_and_carry_64(nullptr, nullptr, nullptr, 0U, out.data(), out.size(), nullptr);
+        TITAN_REQUIRE(out[0] == 0ULL);
+
+        const size_t n = 131072U;
+        const size_t out_cap = 32768U;
+        std::vector<u64> r1(n, 0ULL), r2(n, 0ULL), r3(n, 0ULL), dst(out_cap, 0ULL);
+        r1[90000U] = 1ULL;
+        expect_throws([&]() {
+            reconstruct_and_carry_64(
+                r1.data(), r2.data(), r3.data(), n, dst.data(), out_cap,
+                [&pool](size_t count, const std::function<void(size_t, size_t)>& fn) {
+                    pool.parallel_for(count, 1U, fn);
+                });
+        });
+        reconstruct_and_carry_64(r1.data(), r2.data(), r3.data(), 1U, dst.data(), 0U, nullptr);
+    }
+
+    // 4. fast_mod63.hpp edges + parallel commit_limbs_single_pass(bin_stream != nullptr) + OOC F(13M) bin
+    {
+        detail::FastMod63 fm_small(1000000007ULL);
+        TITAN_REQUIRE(fm_small.reduce_limb(0xffffffffffffffffULL) ==
+                      (0xffffffffffffffffULL % 1000000007ULL));
+        const std::vector<u64> sample = {0x123456789abcdef0ULL, 0xfedcba9876543210ULL};
+        TITAN_REQUIRE(detail::mod_limbs_lsw(nullptr, 0U, 1000000000ULL) == 0ULL);
+        TITAN_REQUIRE(detail::mod_limbs_lsw(sample.data(), sample.size(), 1000000000ULL) ==
+                      static_cast<u64>((static_cast<u128>(sample[0]) +
+                                        (static_cast<u128>(sample[1]) << 64U)) %
+                                       1000000000ULL));
+
+        uint8_t dummy_hdr[24]{};
+        expect_throws([&]() {
+            (void)detail::compute_merkle_root_parallel(dummy_hdr, sample.data(), sample.size(), 123ULL,
+                                                       pool);
+        });
+        expect_throws([&]() { (void)detail::StreamingParallelMerkle(123ULL); });
+
+        // Single-chunk sequential StreamingParallelMerkle + odd chunk count (3 leaves => right-promotion)
+        {
+            std::vector<uint8_t> one_chunk(MIN_MERKLE_CHUNK_BYTES, 0x3cU);
+            detail::StreamingParallelMerkle spm(MIN_MERKLE_CHUNK_BYTES);
+            MerkleTreeBuilder seq(MIN_MERKLE_CHUNK_BYTES);
+            for (int c = 0; c < 3; ++c) {
+                one_chunk[0] = static_cast<uint8_t>(c);
+                spm.update(one_chunk.data(), one_chunk.size(), &pool);
+                seq.update(one_chunk.data(), one_chunk.size());
+            }
+            TITAN_REQUIRE(spm.finalize() == seq.finalize());
+        }
+
+        // Parallel commit_limbs_single_pass with bin_stream != nullptr on >= 65536 limbs
+        {
+            ScopedTempDir tmp("fibtitan_p1_par_bin");
+            const std::vector<u64> big_limbs = make_det_limbs(70000U, 0x9090ULL);
+            TitanEvalOptions opts;
+            opts.format = "bin";
+            opts.merkle_chunk_bytes = MIN_MERKLE_CHUNK_BYTES;
+
+            const std::string p_par = tmp.path + "/par.fibc.tmp";
+            const std::string p_seq = tmp.path + "/seq.fibc.tmp";
+            u64 bw_par = 0ULL;
+            u64 bw_seq = 0ULL;
+            std::ofstream ofs_par(p_par, std::ios::binary | std::ios::trunc);
+            std::ofstream ofs_seq(p_seq, std::ios::binary | std::ios::trunc);
+            const auto it_par = detail::commit_limbs_single_pass(
+                1000000ULL, 0, true, big_limbs.data(), big_limbs.size(), opts, &ofs_par, &bw_par,
+                &pool);
+            const auto it_seq = detail::commit_limbs_single_pass(
+                1000000ULL, 0, true, big_limbs.data(), big_limbs.size(), opts, &ofs_seq, &bw_seq,
+                nullptr);
+            ofs_par.close();
+            ofs_seq.close();
+            TITAN_REQUIRE(bw_par == 24ULL + 70000ULL * 8ULL && bw_par == bw_seq);
+            TITAN_REQUIRE(it_par.fibc_sha256 == it_seq.fibc_sha256);
+            TITAN_REQUIRE(it_par.merkle_root_sha256 == it_seq.merkle_root_sha256);
+            TITAN_REQUIRE(it_par.boundary_sha256 == it_seq.boundary_sha256);
+            TITAN_REQUIRE(it_par.sci == it_seq.sci);
+            TITAN_REQUIRE(std::filesystem::file_size(p_par) == bw_par);
+        }
+
+        // OOC F(6,500,000) (70,510 limbs >= 65536) in format=="bin" (exercises overlapped io_thread + hash_thread)
+        {
+            ScopedTempDir sp("fibtitan_p1_ooc6m5_bin");
+            const std::string bin_path = sp.path + "/f6m5.fibc.tmp";
+            TitanEvalOptions ooc_opts;
+            ooc_opts.regime = "R3";
+            ooc_opts.format = "bin";
+            ooc_opts.output_tmp_path = bin_path;
+            ooc_opts.leaf_limbs = 16384ULL;
+            ooc_opts.ram_budget_bytes = 45ULL << 30U;
+            ooc_opts.spill_dir = sp.path;
+            ooc_opts.merkle_chunk_bytes = MIN_MERKLE_CHUNK_BYTES;
+            ooc_opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+
+            TitanCommittedItem item;
+            std::vector<u64> res;
+            execute_dag_session(
+                {6500000ULL}, nullptr, ooc_opts, pool,
+                [&](const TitanCommittedItem& it) {
+                    item = it;
+                    return primes;
+                },
+                [&](int, const std::vector<u64>& r) { res = r; });
+            TITAN_REQUIRE(item.parent_cassini_ok && item.step_mod_ok);
+            TITAN_REQUIRE(std::filesystem::file_size(bin_path) == 24ULL + item.limbs * 8ULL);
+            TITAN_REQUIRE(res.size() == primes.size());
+        }
+
+        // takahashi_titan.hpp arithmetic & validation edge cases
+        {
+            std::vector<u64> a = {0xffffffffffffffffULL};
+            detail::add_u64_inplace(a, 0ULL);
+            detail::add_u64_inplace(a, 1ULL);
+            TITAN_REQUIRE(a.size() == 2U && a[0] == 0ULL && a[1] == 1ULL);
+            detail::sub_u64_inplace(a, 0ULL);
+            detail::sub_u64_inplace(a, 1ULL);
+            TITAN_REQUIRE(a.size() == 1U && a[0] == 0xffffffffffffffffULL);
+            std::vector<u64> empty_v;
+            expect_throws([&]() { detail::sub_u64_inplace(empty_v, 1ULL); });
+            std::vector<u64> small_v = {5ULL};
+            expect_throws([&]() { detail::sub_u64_inplace(small_v, 6ULL); });
+            const std::vector<u64> five_v = {5ULL};
+            expect_throws([&]() { (void)detail::sub_big(five_v, a); });
+            TITAN_REQUIRE(detail::cmp_big(five_v, five_v) == 0);
+            TITAN_REQUIRE(detail::mul_u64_big(five_v, 0ULL).empty());
+            TITAN_REQUIRE(detail::shl1_big(empty_v).empty());
+
+            HugeU64Vec hv = HugeU64Vec::from_vector(std::vector<u64>{0xffffffffffffffffULL});
+            detail::add_u64_huge_inplace(hv, 0ULL);
+            detail::add_u64_huge_inplace(hv, 1ULL);
+            TITAN_REQUIRE(hv.size() == 2U && hv[1] == 1ULL);
+            detail::sub_u64_huge_inplace(hv, 0ULL);
+            HugeU64Vec empty_h;
+            expect_throws([&]() { detail::sub_u64_huge_inplace(empty_h, 1ULL); });
+            HugeU64Vec tiny_h = HugeU64Vec::from_vector(std::vector<u64>{2ULL});
+            expect_throws([&]() { detail::sub_u64_huge_inplace(tiny_h, 5ULL); });
+
+            // linear_comb_inplace_huge resize + carry + underflow (small & parallel)
+            HugeU64Vec lcx = HugeU64Vec::from_vector(std::vector<u64>{0xffffffffffffffffULL});
+            std::vector<u64> lcy = {0xffffffffffffffffULL, 1ULL};
+            detail::linear_comb_inplace_huge(lcx, 2LL, lcy.data(), lcy.size(), 1LL, 2LL, pool);
+            TITAN_REQUIRE(lcx.size() >= 2U);
+            HugeU64Vec lcu = HugeU64Vec::from_vector(std::vector<u64>{1ULL});
+            expect_throws([&]() {
+                detail::linear_comb_inplace_huge(lcu, 1LL, lcy.data(), lcy.size(), -5LL, 0LL, pool);
+            });
+            HugeU64Vec big_u = HugeU64Vec::from_vector(std::vector<u64>(70000U, 1ULL));
+            const std::vector<u64> big_x(70000U, 1ULL);
+            const std::vector<u64> big_y(70000U, 5ULL);
+            expect_throws([&]() {
+                detail::linear_comb_inplace_huge(big_u, 1LL, big_y.data(), big_y.size(), -5LL, 0LL,
+                                                 pool);
+            });
+            expect_throws([&]() {
+                (void)detail::linear_comb_nonneg_par_huge(big_x.data(), big_x.size(), 1LL,
+                                                          big_y.data(), big_y.size(), -5LL, 0LL,
+                                                          pool);
+            });
+
+            // mul_big_huge with null leaf_mul_hook and empty input
+            TitanEvalOptions def_opts;
+            def_opts.leaf_limbs = 1024ULL;
+            TITAN_REQUIRE(detail::mul_big_huge(nullptr, 0U, nullptr, 0U, true, def_opts, pool).empty());
+            const std::vector<u64> mvec = make_det_limbs(200U, 0x1122ULL);
+            const auto prod_h =
+                detail::mul_big_huge(mvec.data(), mvec.size(), mvec.data(), mvec.size(), true,
+                                     def_opts, pool);
+            TITAN_REQUIRE(!prod_h.empty());
+
+            TitanSessionState st;
+            expect_throws([&]() {
+                (void)compute_target_pre_challenge(MAX_SUPPORTED_INDEX + 1ULL, 0, def_opts, pool, st);
+            });
+            expect_throws([&]() {
+                (void)evaluate_challenge_residues_and_release({primes[0]}, st, &pool);
+            });
+            TitanEvalOptions unsafe_opts = def_opts;
+            unsafe_opts.regime = "R3";
+            unsafe_opts.spill_dir = "/mnt/g/unsafe_spill";
+            expect_throws([&]() {
+                (void)compute_target_pre_challenge(1000ULL, 0, unsafe_opts, pool, st);
+            });
+            unsafe_opts.spill_dir.clear();
+            unsafe_opts.checkpoint_dir = "/mnt/g/unsafe_ckpt";
+            expect_throws([&]() {
+                (void)compute_target_pre_challenge(1000ULL, 0, unsafe_opts, pool, st);
+            });
+        }
+    }
+
+    // 5. checkpoint.hpp validation & FlatJsonReader negative guards
+    {
+        expect_throws([&]() { (void)fast_doubling_mod_u64(10ULL, 1ULL); });
+        expect_throws([&]() { (void)fast_doubling_mod_u64(10ULL, 1ULL << 63U); });
+        TITAN_REQUIRE(is_unsafe_spill_or_ckpt_path(" /mnt/g/test "));
+        purge_checkpoint_dir("");
+
+        ScopedTempDir td("fibtitan_p1_ckpt_guards");
+        const std::string reg_file = td.path + "/regular.txt";
+        {
+            std::ofstream ofs(reg_file);
+            ofs << "hi";
+        }
+        expect_throws([&]() { (void)ckpt_detail::open_dir_nofollow("", false); });
+        expect_throws([&]() { (void)ckpt_detail::open_dir_nofollow("/mnt/g/unsafe", false); });
+        expect_throws([&]() { (void)ckpt_detail::open_dir_nofollow(reg_file, false); });
+        expect_throws([&]() {
+            (void)ckpt_detail::open_dir_nofollow(td.path + "/nonexistent_dir", false);
+        });
+        const std::string created_dir = td.path + "/new_sub";
+        const int dfd = ckpt_detail::open_dir_nofollow(created_dir, true);
+        TITAN_REQUIRE(dfd >= 0);
+        (void)::close(dfd);
+
+        // FlatJsonReader syntax & validation errors
+        TITAN_REQUIRE(ckpt_detail::FlatJsonReader("{}").parse_manifest().target_n == 0ULL);
+        const std::vector<std::string> bad_jsons = {
+            "{\"unknown\":1}",
+            "{\"target_n\":1",
+            "{\"target_n\":1} trailing",
+            "[]",
+            "{\"state_repr\":\"abc\\",
+            "{\"state_repr\":\"\\x\"}",
+            "{\"state_repr\":\"unterminated}",
+            "{\"target_n\":\"notnum\"}",
+            "{\"target_n\":9999999999999999999999999}",
+            "{\"target_n\":01}",
+            "{\"parent_cassini_ok\":maybe}",
+        };
+        for (const auto& bj : bad_jsons) {
+            expect_throws([&]() { (void)ckpt_detail::FlatJsonReader(bj).parse_manifest(); });
+        }
+        // Valid escaped string + boolean false
+        const auto m_esc = ckpt_detail::FlatJsonReader(
+                               "{\"state_repr\":\"a\\\"\\\\\\/b\",\"parent_cassini_ok\":false}")
+                               .parse_manifest();
+        TITAN_REQUIRE(m_esc.state_repr == "a\"\\/b" && !m_esc.parent_cassini_ok);
+
+        // stream_verify_and_load_fibc malformed FIBC headers & witness mismatch
+        auto write_raw = [](const std::string& p, const std::vector<uint8_t>& b) {
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            ofs.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+        };
+        SlabBigInt out_s;
+        const std::string f_trunc = td.path + "/trunc.fibc";
+        write_raw(f_trunc, {1, 2, 3});
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_trunc, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        std::vector<uint8_t> hdr(32U, 0U);
+        hdr[0] = 'X';
+        const std::string f_bad = td.path + "/bad.fibc";
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        hdr[0] = 'F'; hdr[1] = 'I'; hdr[2] = 'B'; hdr[3] = 'C';
+        ckpt_detail::put_u32_le(hdr.data() + 4, 2U);  // bad version
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        ckpt_detail::put_u32_le(hdr.data() + 4, 1U);
+        ckpt_detail::put_u64_le(hdr.data() + 8, 11ULL);  // wrong n
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        ckpt_detail::put_u64_le(hdr.data() + 8, 10ULL);
+        ckpt_detail::put_u64_le(hdr.data() + 16, 99ULL);  // wrong bitlen
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        ckpt_detail::put_u64_le(hdr.data() + 16, estimate_fib_bitlen_exact(10ULL));
+        hdr.resize(40U, 0U);  // wrong size
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        hdr.resize(32U, 0U);  // top limb == 0 -> top limb bitlen mismatch
+        write_raw(f_bad, hdr);
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, std::string(64, '0'), 0, 0,
+                                                     out_s, nullptr, nullptr, 64U, &pool);
+        });
+        // Valid SHA-256 + valid bitlen (F(10)=55 has 6 bits) but wrong witness residue
+        ckpt_detail::put_u64_le(hdr.data() + 24, 55ULL);
+        write_raw(f_bad, hdr);
+        Sha256 hh;
+        hh.update(hdr.data(), hdr.size());
+        const std::string sha_ok = Sha256::to_hex(hh.finalize());
+        expect_throws([&]() {
+            ckpt_detail::stream_verify_and_load_fibc(f_bad, 10ULL, sha_ok, 999ULL, 55ULL, out_s,
+                                                     nullptr, nullptr, 64U, &pool);
+        });
+
+        // load_and_verify_checkpoint manifest field validation branches
+        const std::string ck_dir = td.path + "/ck_bad";
+        std::filesystem::create_directories(ck_dir);
+        auto write_manifest_and_expect_fail = [&](const CheckpointManifest& bm) {
+            CheckpointManifest cm = bm;
+            cm.manifest_sha256 = compute_checkpoint_manifest_sha256(cm);
+            std::ofstream ofs(ck_dir + "/checkpoint.json", std::ios::trunc);
+            ofs << serialize_checkpoint_json(cm);
+            ofs.close();
+            SlabBigInt sa, sb;
+            CheckpointManifest out_m;
+            expect_throws([&]() { load_and_verify_checkpoint(ck_dir, 1000ULL, sa, sb, out_m); });
+        };
+        CheckpointManifest base;
+        base.checkpoint_version = "fibtitan-ckpt-v1";
+        base.target_n = 1000ULL;
+        base.step_m = 500ULL;
+        base.bit_index = 1ULL;
+        base.state_repr = "pair_F_Fp1";
+        base.state_a_sha256 = std::string(64, 'a');
+        base.state_b_sha256 = std::string(64, 'b');
+        base.parent_cassini_ok = true;
+        base.state_a_mod_m1 = fast_doubling_mod_u64(500ULL, STEP_WITNESS_PRIME_M1);
+        base.state_a_mod_m2 = fast_doubling_mod_u64(500ULL, STEP_WITNESS_PRIME_M2);
+        base.state_b_mod_m1 = fast_doubling_mod_u64(501ULL, STEP_WITNESS_PRIME_M1);
+        base.state_b_mod_m2 = fast_doubling_mod_u64(501ULL, STEP_WITNESS_PRIME_M2);
+
+        { auto m = base; m.checkpoint_version = "v0"; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.step_m = 499ULL; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.state_repr = "bogus"; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.state_repr = "pair_F_L"; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.parent_cassini_ok = false; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.state_a_sha256 = "NOTHEX"; write_manifest_and_expect_fail(m); }
+        { auto m = base; m.ed25519_pubkey = "ZZ"; m.ed25519_sig = "ZZ"; write_manifest_and_expect_fail(m); }
+    }
+
+    // 6. slab_file.hpp edge & error paths
+    {
+        TITAN_REQUIRE(HugeU64Vec::alloc_uninit(0U).empty());
+        TITAN_REQUIRE(HugeU64Vec::alloc_zero_par(0U, pool).empty());
+        HugeU64Vec hv = HugeU64Vec::alloc_uninit(16U);
+        hv.resize_zero(8U);
+        hv.resize_zero(12U);  // grows within existing capacity
+        TITAN_REQUIRE(hv.size() == 12U && hv[11] == 0ULL);
+
+        SlabDiskTracker::unregister_active_path(-1);
+        TITAN_REQUIRE(SlabDiskTracker::register_active_path("") == -1);
+
+        ScopedTempDir sd("fibtitan_p1_slab_edges");
+        SlabIoConfig empty_cfg;
+        expect_throws([&]() { (void)SlabFile(empty_cfg, nullptr, 0ULL); });
+
+        SlabDiskTracker tr;
+        SlabIoConfig cfg;
+        cfg.spill_dir = sd.path;
+        cfg.punch_hole = true;
+        {
+            SlabFile sf(cfg, &tr, 1024ULL);
+            std::vector<u64> buf(16U, 0x55ULL);
+            sf.read_limbs(0ULL, buf.data(), 0U);
+            sf.write_limbs_at(0ULL, buf.data(), 0U);
+            sf.read_limbs(2000ULL, buf.data(), buf.size());  // past EOF -> zero-filled
+            TITAN_REQUIRE(buf[0] == 0ULL);
+            sf.read_limbs(1020ULL, buf.data(), buf.size());  // partial EOF
+            sf.punch_range(8192ULL, 0ULL);
+            sf.punch_range(0ULL, 4096ULL);
+            sf.punch_range(0ULL, 4096ULL);      // duplicate punch -> newly_covered == 0
+            sf.punch_range(2048ULL, 4096ULL);   // overlapping punch
+            sf.punch_range(100000ULL, 4096ULL); // past EOF
+        }
+        TITAN_REQUIRE(tr.live_bytes() == 0ULL);
+
+        SlabBigInt sb_disk;
+        sb_disk.init_disk(cfg, &tr, 0ULL);
+        std::vector<u64> zeros(2048U, 0ULL);
+        sb_disk.write_window(0ULL, zeros.data(), zeros.size());
+        sb_disk.trim_trailing_zeros(256U);  // all-zero disk slab -> logical_limbs = 0
+        TITAN_REQUIRE(sb_disk.is_zero());
+        expect_throws([&]() { (void)sb_disk.take_fast_ram(); });
+        sb_disk.clear();
+
+        SlabBigInt sb_empty;
+        std::vector<u64> r_out;
+        HugeU64Vec h_out;
+        sb_empty.load_to_ram(r_out);
+        sb_empty.load_to_huge(h_out);
+        TITAN_REQUIRE(r_out.empty() && h_out.empty());
+        sb_empty.read_window(0ULL, zeros.data(), 0U);
+        sb_empty.write_window(0ULL, zeros.data(), 0U);
+        sb_empty.init_ram_uninit(4U);
+        sb_empty.write_window(4ULL, zeros.data(), 4U);  // grows fast_ram_
+        TITAN_REQUIRE(sb_empty.size_limbs() == 8ULL);
+    }
+
+    // 7. dag_eval.hpp & jsonl_v4.hpp edge paths (odd-k TRIPLE, multi-target bin, parser edges)
+    {
+        expect_throws([&]() { (void)build_deterministic_dag({}); });
+        expect_throws([&]() { (void)build_deterministic_dag({MAX_SUPPORTED_INDEX + 1ULL}); });
+
+        // Odd-k TRIPLE (k=101 -> 303 -> 606) in multi-target format=="bin"
+        ScopedTempDir dt("fibtitan_p1_dag_bin");
+        TitanEvalOptions dopts;
+        dopts.format = "bin";
+        dopts.output_tmp_path = dt.path + "/dag.fibc.tmp";
+        dopts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+        size_t proof_cnt = 0;
+        execute_dag_session(
+            {101ULL, 303ULL, 606ULL}, nullptr, dopts, pool,
+            [&](const TitanCommittedItem& it) {
+                TITAN_REQUIRE(it.parent_cassini_ok && it.step_mod_ok);
+                return primes;
+            },
+            [&](int, const std::vector<u64>&) { ++proof_cnt; });
+        TITAN_REQUIRE(proof_cnt == 3U);
+
+        expect_throws([&]() {
+            execute_dag_session(
+                {}, nullptr, dopts, pool, [&](const TitanCommittedItem&) { return primes; },
+                [](int, const std::vector<u64>&) {});
+        });
+
+        // jsonl::Parser edge cases
+        TITAN_REQUIRE(jsonl::Parser("null").parse_root().data.index() == 0U);
+        TITAN_REQUIRE(jsonl::Parser("{}").parse_root().as_object().empty());
+        TITAN_REQUIRE(jsonl::Parser("\"\\/\\b\\f\"").parse_root().as_string() == "/\b\f");
+        TITAN_REQUIRE(jsonl::escape_json_string("\b\f\x01") == "\"\\b\\f \"");
+        TITAN_REQUIRE(jsonl::parse_dag_op("DOUBLE_ADD1") == DagOp::DOUBLE_ADD1);
+        std::istringstream crlf_in("hello\r\nworld\r");
+        std::string line;
+        TITAN_REQUIRE(jsonl::read_bounded_line(crlf_in, line) == jsonl::ReadStatus::OK &&
+                      line == "hello");
+        TITAN_REQUIRE(jsonl::read_bounded_line(crlf_in, line) == jsonl::ReadStatus::OK &&
+                      line == "world");
+        const std::vector<std::string> bad_jsonl = {
+            "",
+            "[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]",
+            "tru",
+            "\"abc\\",
+            "\"abc\x01\"",
+            "\"unterminated",
+            "-x",
+            "99999999999999999999999999",
+            "-99999999999999999999999999",
+            "[1 2]",
+            "{\"a\" 1}",
+            "{\"a\":1",
+            "{\"a\":1 \"b\":2}",
+        };
+        for (const auto& s : bad_jsonl) {
+            expect_throws([&]() { (void)jsonl::Parser(s).parse_root(); });
+        }
+        expect_throws([&]() { (void)jsonl::Value{static_cast<i64>(-1)}.as_u64(); });
+        expect_throws([&]() { (void)jsonl::Value{0xffffffffffffffffULL}.as_i64(); });
+    }
+#undef expect_throws
+}
+
 struct TestCase {
     std::string group;
     std::string name;
@@ -3743,6 +4457,7 @@ int main(int argc, char** argv) {
         {"t2_7", "test_checkpoint_resume_rejects_corrupt_and_symlink", test_checkpoint_resume_rejects_corrupt_and_symlink},
         {"t2_8", "test_r3_ooc_f1m_all_compact_modes_bin_and_ipc", test_r3_ooc_f1m_all_compact_modes_bin_and_ipc},
         {"t2_8", "test_parallel_fastmod_merkle_and_toom_perf_parity", test_parallel_fastmod_merkle_and_toom_perf_parity},
+        {"t2_8", "test_p1_parallel_div_and_edge_coverage", test_p1_parallel_div_and_edge_coverage},
     };
 
     size_t ran = 0;

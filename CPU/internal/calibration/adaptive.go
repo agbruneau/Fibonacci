@@ -5,7 +5,7 @@ package calibration
 import (
 	"runtime"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────

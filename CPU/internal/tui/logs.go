@@ -10,9 +10,9 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 const maxLogEntries = 10000

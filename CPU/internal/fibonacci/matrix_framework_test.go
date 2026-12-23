@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // TestExecuteMatrixLoop_ParallelGateMatchesGOMAXPROCS guards FIB-08: the task

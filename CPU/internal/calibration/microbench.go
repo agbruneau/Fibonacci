@@ -9,9 +9,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -99,7 +99,6 @@ type ThresholdResults struct {
 type testResult struct {
 	wordSize int
 	useFFT   bool
-	parallel bool
 	duration time.Duration
 	// fastest and slowest bracket the individual timed iterations. Their ratio
 	// is the dispersion analyzeResults turns into a confidence score (audit
@@ -299,6 +298,10 @@ func generateTestNumber(words int) *big.Int {
 
 // multiplyTest performs a multiplication using the specified method.
 //
+// The FFT branch calls bigfft.MulUncached so repeated iterations on the same
+// test operands measure genuine uncached FFT cost against math/big.Mul rather
+// than TransformCache hits on the forward transforms.
+//
 // The return value is intentionally discarded — every caller runs this
 // for its side effect (measuring wall-clock time). Previously the
 // function returned the product; P1-07 dropped the unused result to
@@ -306,7 +309,7 @@ func generateTestNumber(words int) *big.Int {
 // actually performs (Mul still writes to a heap big.Int).
 func multiplyTest(x, y *big.Int, useFFT bool) {
 	if useFFT {
-		_, _ = bigfft.Mul(x, y)
+		_, _ = bigfft.MulUncached(x, y)
 		return
 	}
 	_ = new(big.Int).Mul(x, y)

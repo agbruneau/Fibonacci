@@ -106,6 +106,9 @@ func EncodeHeader(n, bitlen uint64) ([HeaderSize]byte, error) {
 // ReadHeader reads and validates the 24-byte header from r.
 func ReadHeader(r io.Reader) (Header, [HeaderSize]byte, error) {
 	var raw [HeaderSize]byte
+	if r == nil {
+		return Header{}, raw, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
+	}
 	if err := readExact(r, raw[:]); err != nil {
 		return Header{}, raw, err
 	}
@@ -124,18 +127,18 @@ func WordsBitLen(words []big.Word) uint64 {
 	for n > 0 && words[n-1] == 0 {
 		n--
 	}
-	if n == 0 {
+	if n <= 0 {
 		return 0
 	}
-	topBits := bits.Len(uint(words[n-1]))
-	if n < 1 || topBits < 0 {
-		return 0
-	}
-	return uint64(n-1)*uint64(bits.UintSize) + uint64(topBits)
+	topBits := uint64(bits.Len(uint(words[n-1])) & 0x7f)
+	return uint64(n-1)*uint64(bits.UintSize) + topBits
 }
 
 // WriteBigInt encodes (n, val) as a canonical FIBC v1 frame to w.
 func WriteBigInt(w io.Writer, n uint64, val *big.Int) error {
+	if w == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
+	}
 	if val == nil || val.Sign() < 0 {
 		return fmt.Errorf("%w: negative or nil value", ErrInvalidFormat)
 	}
@@ -145,6 +148,9 @@ func WriteBigInt(w io.Writer, n uint64, val *big.Int) error {
 // WriteWords encodes (n, words) as a canonical FIBC v1 frame to w without
 // allocating a big.Int wrapper.
 func WriteWords(w io.Writer, n uint64, words []big.Word) error {
+	if w == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
+	}
 	for len(words) > 0 && words[len(words)-1] == 0 {
 		words = words[:len(words)-1]
 	}
@@ -168,6 +174,9 @@ type StreamWriter struct {
 
 // NewStreamWriter creates a buffered FIBC v1 stream writer targeting w.
 func NewStreamWriter(w io.Writer) *StreamWriter {
+	if w == nil {
+		return &StreamWriter{}
+	}
 	return &StreamWriter{
 		bw: bufio.NewWriterSize(w, defaultStreamBufSize),
 	}
@@ -175,6 +184,9 @@ func NewStreamWriter(w io.Writer) *StreamWriter {
 
 // WriteBigInt writes a single FIBC v1 frame for (n, val) into the buffer.
 func (sw *StreamWriter) WriteBigInt(n uint64, val *big.Int) error {
+	if sw == nil || sw.bw == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
+	}
 	if val == nil || val.Sign() < 0 {
 		return fmt.Errorf("%w: negative or nil value", ErrInvalidFormat)
 	}
@@ -184,6 +196,9 @@ func (sw *StreamWriter) WriteBigInt(n uint64, val *big.Int) error {
 // WriteWords writes a single FIBC v1 frame for (n, words) into the buffer with
 // zero heap allocations per term.
 func (sw *StreamWriter) WriteWords(n uint64, words []big.Word) error {
+	if sw == nil || sw.bw == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
+	}
 	for len(words) > 0 && words[len(words)-1] == 0 {
 		words = words[:len(words)-1]
 	}
@@ -200,12 +215,18 @@ func (sw *StreamWriter) WriteWords(n uint64, words []big.Word) error {
 
 // Flush flushes all buffered FIBC v1 bytes to the underlying writer.
 func (sw *StreamWriter) Flush() error {
+	if sw == nil || sw.bw == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidFormat)
+	}
 	return sw.bw.Flush()
 }
 
 // ReadBigInt decodes and validates a single canonical FIBC v1 frame into (n, val),
 // rejecting any unexpected trailing bytes.
 func ReadBigInt(r io.Reader) (uint64, *big.Int, error) {
+	if r == nil {
+		return 0, nil, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
+	}
 	n, val, err := readFrame(r, false)
 	if err != nil {
 		return 0, nil, err
@@ -219,6 +240,9 @@ func ReadBigInt(r io.Reader) (uint64, *big.Int, error) {
 // ReadFrame decodes the next canonical FIBC v1 frame from a concatenated stream.
 // Returns io.EOF cleanly when no more frames remain at a frame boundary.
 func ReadFrame(r io.Reader) (uint64, *big.Int, error) {
+	if r == nil {
+		return 0, nil, fmt.Errorf("%w: nil reader", ErrInvalidFormat)
+	}
 	return readFrame(r, true)
 }
 
@@ -258,17 +282,17 @@ func readWordsStreamed(r io.Reader, count, bitlen uint64) ([]big.Word, error) {
 	var topLimb uint64
 
 	for remaining > 0 {
-		batch := uint64(chunkLimbs)
+		batch := chunkLimbs
 		byteLen := chunkLimbs * 8
 		if remaining < chunkLimbs {
-			batch = remaining
-			byteLen = int(remaining) * 8
+			batch = int(remaining)
+			byteLen = batch * 8
 		}
 		if err := readExact(r, buf[:byteLen]); err != nil {
 			return nil, err
 		}
 		out, topLimb = appendLimbsAsWords(out, buf[:byteLen], batch)
-		remaining -= batch
+		remaining -= uint64(batch)
 	}
 
 	if err := validateTopLimb(count, bitlen, topLimb); err != nil {
@@ -284,11 +308,8 @@ func validateTopLimb(limbs, bitlen, topLimb uint64) error {
 	if topLimb == 0 {
 		return fmt.Errorf("%w: leading zero limb prohibited", ErrInvalidFormat)
 	}
-	topBits := bits.Len64(topLimb)
-	if topBits < 0 {
-		return fmt.Errorf("%w: invalid top limb bit length", ErrInvalidFormat)
-	}
-	actualBits := 64*(limbs-1) + uint64(topBits)
+	topBits := uint64(bits.Len64(topLimb) & 0x7f)
+	actualBits := 64*(limbs-1) + topBits
 	if actualBits != bitlen {
 		return fmt.Errorf("%w: bitlen mismatch (header=%d, actual=%d)", ErrInvalidFormat, bitlen, actualBits)
 	}

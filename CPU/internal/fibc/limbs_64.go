@@ -6,12 +6,32 @@ import (
 	"encoding/binary"
 	"io"
 	"math/big"
+	"math/bits"
+	"slices"
+	"sync"
 )
 
 const (
 	streamWriteBufSize  = 256 * 1024
 	streamWriteBufWords = streamWriteBufSize / 8
+	stackWriteBufSize   = 4 * 1024
+	stackWriteBufWords  = stackWriteBufSize / 8
 	maxPreallocLimbs    = 65536
+)
+
+var (
+	smallWriteBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, stackWriteBufSize)
+			return &b
+		},
+	}
+	streamWriteBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, streamWriteBufSize)
+			return &b
+		},
+	}
 )
 
 func encodeWordsLE64(dst []byte, words []big.Word) int {
@@ -40,7 +60,17 @@ func streamBigIntLimbs(w io.Writer, words []big.Word) error {
 	if len(words) == 0 {
 		return nil
 	}
-	buf := make([]byte, streamWriteBufSize)
+	if len(words) <= stackWriteBufWords {
+		bp := smallWriteBufPool.Get().(*[]byte)
+		buf := *bp
+		defer smallWriteBufPool.Put(bp)
+		written := encodeWordsLE64(buf, words)
+		_, err := w.Write(buf[:written])
+		return err
+	}
+	bp := streamWriteBufPool.Get().(*[]byte)
+	buf := *bp
+	defer streamWriteBufPool.Put(bp)
 	for offset := 0; offset < len(words); offset += streamWriteBufWords {
 		end := min(offset+streamWriteBufWords, len(words))
 		written := encodeWordsLE64(buf, words[offset:end])
@@ -69,14 +99,29 @@ func makeWordsBuffer(count uint64) []big.Word {
 	return make([]big.Word, 0, min(count, maxPreallocLimbs))
 }
 
-func appendLimbsAsWords(words []big.Word, raw []byte, batch uint64) (out []big.Word, topLimb uint64) {
-	out = words
-	for i := range batch {
-		limb := binary.LittleEndian.Uint64(raw[i*8 : (i+1)*8])
-		out = append(out, big.Word(limb))
-		topLimb = limb
+func appendLimbsAsWords(words []big.Word, raw []byte, batch int) (out []big.Word, topLimb uint64) {
+	if batch <= 0 {
+		return words, 0
 	}
-	return out, topLimb
+	oldLen := len(words)
+	out = slices.Grow(words, batch)[:oldLen+batch]
+	dst := out[oldLen:]
+	_ = raw[batch*8-1]
+	_ = dst[batch-1]
+	i := 0
+	pos := 0
+	for ; i+3 < batch; i += 4 {
+		dst[i] = big.Word(binary.LittleEndian.Uint64(raw[pos : pos+8]))
+		dst[i+1] = big.Word(binary.LittleEndian.Uint64(raw[pos+8 : pos+16]))
+		dst[i+2] = big.Word(binary.LittleEndian.Uint64(raw[pos+16 : pos+24]))
+		dst[i+3] = big.Word(binary.LittleEndian.Uint64(raw[pos+24 : pos+32]))
+		pos += 32
+	}
+	for ; i < batch; i++ {
+		dst[i] = big.Word(binary.LittleEndian.Uint64(raw[pos : pos+8]))
+		pos += 8
+	}
+	return out, uint64(dst[batch-1])
 }
 
 func finalizeBigIntWords(words []big.Word) *big.Int {
@@ -84,4 +129,23 @@ func finalizeBigIntWords(words []big.Word) *big.Int {
 		return new(big.Int)
 	}
 	return new(big.Int).SetBits(words)
+}
+
+func wordsLimbCount(words []big.Word) int {
+	return len(words)
+}
+
+func wordLimbAt(words []big.Word, limbIdx int) uint64 {
+	return uint64(words[limbIdx])
+}
+
+func reduceWordsSinglePrime(words []big.Word, st *primeModState) uint64 {
+	if st.fastMont63 {
+		return reduceWords64Mont63(words, st)
+	}
+	var acc uint64
+	for i := len(words) - 1; i >= 0; i-- {
+		_, acc = bits.Div64(acc, uint64(words[i]), st.p)
+	}
+	return acc
 }

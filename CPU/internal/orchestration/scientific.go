@@ -3,7 +3,7 @@ package orchestration
 import (
 	"math/big"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 const (

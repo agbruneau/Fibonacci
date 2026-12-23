@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 func TestExactBitlen128AdversarialNStar(t *testing.T) {

@@ -12,8 +12,13 @@ import (
 
 const (
 	nttColStripWidth   = 16
+	nttTilePad         = 8 // +64 B (1 cache line) per lane to eliminate L1D 4K-aliasing on power-of-2 rows
 	nttMinParallelElem = 1 << 14
 )
+
+func nttTileStride(rows int) int {
+	return rows + nttTilePad
+}
 
 type nttRadix4StageTw struct {
 	step int
@@ -302,7 +307,8 @@ func nttParallelRunCancel(total, wordsPerItem, blocksPerWorker int, cancel *atom
 	}
 	block := computeStealBlock(total, workers, wordsPerItem, blocksPerWorker)
 
-	ps := parallelSteal{cancel: cancel}
+	ps := acquireParallelSteal(cancel)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -310,7 +316,7 @@ func nttParallelRunCancel(total, wordsPerItem, blocksPerWorker int, cancel *atom
 	for range helpers {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go nttStealWorker(sem, &ps, runWorker)
+			go nttStealWorker(sem, ps, runWorker)
 		} else {
 			break
 		}
@@ -366,7 +372,8 @@ func nttParallelWithTileCancel(total, wordsPerItem, tileLen int, cancel *atomic.
 	}
 	block := computeStealBlock(total, workers, wordsPerItem, 4)
 
-	ps := parallelSteal{cancel: cancel}
+	ps := acquireParallelSteal(cancel)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(total, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -374,7 +381,7 @@ func nttParallelWithTileCancel(total, wordsPerItem, tileLen int, cancel *atomic.
 	for range helpers {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go nttTileStealWorker(tileLen, sem, &ps, run)
+			go nttTileStealWorker(tileLen, sem, ps, run)
 		} else {
 			break
 		}
@@ -402,36 +409,87 @@ func nttParallelWithTileCancel(total, wordsPerItem, tileLen int, cancel *atomic.
 // Strip-mined Column Forward (16-column L2 tiles, zero read past srcLen)
 // ─────────────────────────────────────────────────────────────────────────────
 
-func nttGatherStripFromWords(tile []uint64, src []big.Word, srcU64Len, c0, rows, cols, primeIdx int) {
-	activeRows := 0
-	if c0 < srcU64Len {
-		activeRows = min(rows, (srcU64Len-c0+cols-1)/cols)
-	}
+func nttGatherStripP1(tile []uint64, src []big.Word, srcU64Len, c0, activeRows, stride, cols int) {
 	for r := 0; r < activeRows; r++ {
 		rowBase := r*cols + c0
 		if rowBase+nttColStripWidth <= srcU64Len {
 			for lane := range nttColStripWidth {
-				tile[lane*rows+r] = nttToDomain(nttReadU64(src, rowBase+lane), primeIdx)
+				tile[lane*stride+r] = nttReduceWord(nttReadU64(src, rowBase+lane), nttP1)
 			}
 			continue
 		}
 		for lane := range nttColStripWidth {
 			idx := rowBase + lane
 			if idx < srcU64Len {
-				tile[lane*rows+r] = nttToDomain(nttReadU64(src, idx), primeIdx)
+				tile[lane*stride+r] = nttReduceWord(nttReadU64(src, idx), nttP1)
 			} else {
-				tile[lane*rows+r] = 0
+				tile[lane*stride+r] = 0
 			}
-		}
-	}
-	if activeRows < rows {
-		for lane := range nttColStripWidth {
-			clear(tile[lane*rows+activeRows : (lane+1)*rows])
 		}
 	}
 }
 
-func nttScatterTwiddleStripP1(buf, tile []uint64, c0, rows, cols int, steps []uint64) {
+func nttGatherStripP2(tile []uint64, src []big.Word, srcU64Len, c0, activeRows, stride, cols int) {
+	for r := 0; r < activeRows; r++ {
+		rowBase := r*cols + c0
+		if rowBase+nttColStripWidth <= srcU64Len {
+			for lane := range nttColStripWidth {
+				tile[lane*stride+r] = nttReduceWord(nttReadU64(src, rowBase+lane), nttP2)
+			}
+			continue
+		}
+		for lane := range nttColStripWidth {
+			idx := rowBase + lane
+			if idx < srcU64Len {
+				tile[lane*stride+r] = nttReduceWord(nttReadU64(src, idx), nttP2)
+			} else {
+				tile[lane*stride+r] = 0
+			}
+		}
+	}
+}
+
+func nttGatherStripP3(tile []uint64, src []big.Word, srcU64Len, c0, activeRows, stride, cols int) {
+	for r := 0; r < activeRows; r++ {
+		rowBase := r*cols + c0
+		if rowBase+nttColStripWidth <= srcU64Len {
+			for lane := range nttColStripWidth {
+				tile[lane*stride+r] = toMontP3(nttReadU64(src, rowBase+lane))
+			}
+			continue
+		}
+		for lane := range nttColStripWidth {
+			idx := rowBase + lane
+			if idx < srcU64Len {
+				tile[lane*stride+r] = toMontP3(nttReadU64(src, idx))
+			} else {
+				tile[lane*stride+r] = 0
+			}
+		}
+	}
+}
+
+func nttGatherStripFromWords(tile []uint64, src []big.Word, srcU64Len, c0, rows, stride, cols, primeIdx int) {
+	activeRows := 0
+	if c0 < srcU64Len {
+		activeRows = min(rows, (srcU64Len-c0+cols-1)/cols)
+	}
+	switch primeIdx {
+	case nttPrime1:
+		nttGatherStripP1(tile, src, srcU64Len, c0, activeRows, stride, cols)
+	case nttPrime2:
+		nttGatherStripP2(tile, src, srcU64Len, c0, activeRows, stride, cols)
+	default:
+		nttGatherStripP3(tile, src, srcU64Len, c0, activeRows, stride, cols)
+	}
+	if activeRows < rows {
+		for lane := range nttColStripWidth {
+			clear(tile[lane*stride+activeRows : lane*stride+rows])
+		}
+	}
+}
+
+func nttScatterTwiddleStripP1(buf, tile []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -442,13 +500,13 @@ func nttScatterTwiddleStripP1(buf, tile []uint64, c0, rows, cols int, steps []ui
 		dstRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = dstRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulModP1Goldilocks(tile[lane*rows+r], tw[lane])
+			dstRow[lane] = mulModP1Goldilocks(tile[lane*stride+r], tw[lane])
 			tw[lane] = mulModP1Goldilocks(tw[lane], st[lane])
 		}
 	}
 }
 
-func nttScatterTwiddleStripP2(buf, tile []uint64, c0, rows, cols int, steps []uint64) {
+func nttScatterTwiddleStripP2(buf, tile []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -459,13 +517,13 @@ func nttScatterTwiddleStripP2(buf, tile []uint64, c0, rows, cols int, steps []ui
 		dstRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = dstRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulModP2Solinas(tile[lane*rows+r], tw[lane])
+			dstRow[lane] = mulModP2Solinas(tile[lane*stride+r], tw[lane])
 			tw[lane] = mulModP2Solinas(tw[lane], st[lane])
 		}
 	}
 }
 
-func nttScatterTwiddleStripP3(buf, tile []uint64, c0, rows, cols int, steps []uint64) {
+func nttScatterTwiddleStripP3(buf, tile []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -476,7 +534,7 @@ func nttScatterTwiddleStripP3(buf, tile []uint64, c0, rows, cols int, steps []ui
 		dstRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = dstRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulMontP3(tile[lane*rows+r], tw[lane])
+			dstRow[lane] = mulMontP3(tile[lane*stride+r], tw[lane])
 			tw[lane] = mulMontP3(tw[lane], st[lane])
 		}
 	}
@@ -484,23 +542,24 @@ func nttScatterTwiddleStripP3(buf, tile []uint64, c0, rows, cols int, steps []ui
 
 func nttColForwardStripRange(buf []uint64, src []big.Word, srcU64Len int, plan *nttPlan, tile []uint64, lo, hi int) {
 	rows := plan.rows
+	stride := nttTileStride(rows)
 	cols := plan.cols
 	pIdx := plan.primeIdx
 	for s := lo; s < hi; s++ {
 		c0 := s * nttColStripWidth
-		nttGatherStripFromWords(tile, src, srcU64Len, c0, rows, cols, pIdx)
+		nttGatherStripFromWords(tile, src, srcU64Len, c0, rows, stride, cols, pIdx)
 		for lane := range nttColStripWidth {
-			col := tile[lane*rows : (lane+1)*rows]
+			col := tile[lane*stride : lane*stride+rows]
 			nttDIFPow2(col, &plan.colFwdTw, pIdx)
 			nttBitReverse(col, plan.colBitRev)
 		}
 		switch pIdx {
 		case nttPrime1:
-			nttScatterTwiddleStripP1(buf, tile, c0, rows, cols, plan.colStepFwd)
+			nttScatterTwiddleStripP1(buf, tile, c0, rows, stride, cols, plan.colStepFwd)
 		case nttPrime2:
-			nttScatterTwiddleStripP2(buf, tile, c0, rows, cols, plan.colStepFwd)
+			nttScatterTwiddleStripP2(buf, tile, c0, rows, stride, cols, plan.colStepFwd)
 		default:
-			nttScatterTwiddleStripP3(buf, tile, c0, rows, cols, plan.colStepFwd)
+			nttScatterTwiddleStripP3(buf, tile, c0, rows, stride, cols, plan.colStepFwd)
 		}
 	}
 }
@@ -508,8 +567,8 @@ func nttColForwardStripRange(buf []uint64, src []big.Word, srcU64Len int, plan *
 func nttColForwardStripMined(buf []uint64, src []big.Word, plan *nttPlan, cancel *atomic.Bool) {
 	srcU64Len := nttU64Len(src)
 	numStrips := plan.cols / nttColStripWidth
-	tileLen := nttColStripWidth * plan.rows
-	nttParallelWithTileCancel(numStrips, tileLen, tileLen, cancel, func(tile []uint64, lo, hi int) {
+	tileLen := nttColStripWidth * nttTileStride(plan.rows)
+	nttParallelWithTileCancel(numStrips, nttColStripWidth*plan.rows, tileLen, cancel, func(tile []uint64, lo, hi int) {
 		nttColForwardStripRange(buf, src, srcU64Len, plan, tile, lo, hi)
 	})
 }
@@ -574,7 +633,7 @@ func nttRowFwdMulInvFusedL2(buf1, buf2 []uint64, plan *nttPlan, cancel *atomic.B
 // Strip-mined Column Inverse (twiddle^-1 + bitReverse + DIT + N^-1 + fromDomain)
 // ─────────────────────────────────────────────────────────────────────────────
 
-func nttGatherInvTwiddleStripP1(tile, buf []uint64, c0, rows, cols int, steps []uint64) {
+func nttGatherInvTwiddleStripP1(tile, buf []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -585,13 +644,13 @@ func nttGatherInvTwiddleStripP1(tile, buf []uint64, c0, rows, cols int, steps []
 		srcRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = srcRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			tile[lane*rows+r] = mulModP1Goldilocks(srcRow[lane], tw[lane])
+			tile[lane*stride+r] = mulModP1Goldilocks(srcRow[lane], tw[lane])
 			tw[lane] = mulModP1Goldilocks(tw[lane], st[lane])
 		}
 	}
 }
 
-func nttGatherInvTwiddleStripP2(tile, buf []uint64, c0, rows, cols int, steps []uint64) {
+func nttGatherInvTwiddleStripP2(tile, buf []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -602,13 +661,13 @@ func nttGatherInvTwiddleStripP2(tile, buf []uint64, c0, rows, cols int, steps []
 		srcRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = srcRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			tile[lane*rows+r] = mulModP2Solinas(srcRow[lane], tw[lane])
+			tile[lane*stride+r] = mulModP2Solinas(srcRow[lane], tw[lane])
 			tw[lane] = mulModP2Solinas(tw[lane], st[lane])
 		}
 	}
 }
 
-func nttGatherInvTwiddleStripP3(tile, buf []uint64, c0, rows, cols int, steps []uint64) {
+func nttGatherInvTwiddleStripP3(tile, buf []uint64, c0, rows, stride, cols int, steps []uint64) {
 	var tw [nttColStripWidth]uint64
 	var st [nttColStripWidth]uint64
 	for lane := range nttColStripWidth {
@@ -619,13 +678,13 @@ func nttGatherInvTwiddleStripP3(tile, buf []uint64, c0, rows, cols int, steps []
 		srcRow := buf[r*cols+c0 : r*cols+c0+nttColStripWidth]
 		_ = srcRow[nttColStripWidth-1]
 		for lane := range nttColStripWidth {
-			tile[lane*rows+r] = mulMontP3(srcRow[lane], tw[lane])
+			tile[lane*stride+r] = mulMontP3(srcRow[lane], tw[lane])
 			tw[lane] = mulMontP3(tw[lane], st[lane])
 		}
 	}
 }
 
-func nttScaleScatterStrip(buf, tile []uint64, c0, rows, cols, outLen, primeIdx int, invN uint64) {
+func nttScaleScatterStrip(buf, tile []uint64, c0, rows, stride, cols, outLen, primeIdx int, invN uint64) {
 	activeRows := 0
 	if c0 < outLen {
 		activeRows = min(rows, (outLen-c0+cols-1)/cols)
@@ -635,7 +694,7 @@ func nttScaleScatterStrip(buf, tile []uint64, c0, rows, cols, outLen, primeIdx i
 		full := rowBase+nttColStripWidth <= outLen
 		if full {
 			dstRow := buf[rowBase : rowBase+nttColStripWidth]
-			nttScaleRow16(dstRow, tile, r, rows, invN, primeIdx)
+			nttScaleRow16(dstRow, tile, r, stride, invN, primeIdx)
 			continue
 		}
 		for lane := range nttColStripWidth {
@@ -643,7 +702,7 @@ func nttScaleScatterStrip(buf, tile []uint64, c0, rows, cols, outLen, primeIdx i
 			if idx >= outLen {
 				break
 			}
-			buf[idx] = nttScaleOne(tile[lane*rows+r], invN, primeIdx)
+			buf[idx] = nttScaleOne(tile[lane*stride+r], invN, primeIdx)
 		}
 	}
 }
@@ -659,51 +718,52 @@ func nttScaleOne(v, invN uint64, primeIdx int) uint64 {
 	}
 }
 
-func nttScaleRow16(dstRow, tile []uint64, r, rows int, invN uint64, primeIdx int) {
+func nttScaleRow16(dstRow, tile []uint64, r, stride int, invN uint64, primeIdx int) {
 	_ = dstRow[nttColStripWidth-1]
 	switch primeIdx {
 	case nttPrime1:
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulModP1Goldilocks(tile[lane*rows+r], invN)
+			dstRow[lane] = mulModP1Goldilocks(tile[lane*stride+r], invN)
 		}
 	case nttPrime2:
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulModP2Solinas(tile[lane*rows+r], invN)
+			dstRow[lane] = mulModP2Solinas(tile[lane*stride+r], invN)
 		}
 	default:
 		for lane := range nttColStripWidth {
-			dstRow[lane] = mulMontP3(tile[lane*rows+r], invN)
+			dstRow[lane] = mulMontP3(tile[lane*stride+r], invN)
 		}
 	}
 }
 
 func nttColInverseStripRange(buf []uint64, outLen int, plan *nttPlan, tile []uint64, lo, hi int) {
 	rows := plan.rows
+	stride := nttTileStride(rows)
 	cols := plan.cols
 	pIdx := plan.primeIdx
 	for s := lo; s < hi; s++ {
 		c0 := s * nttColStripWidth
 		switch pIdx {
 		case nttPrime1:
-			nttGatherInvTwiddleStripP1(tile, buf, c0, rows, cols, plan.colStepInv)
+			nttGatherInvTwiddleStripP1(tile, buf, c0, rows, stride, cols, plan.colStepInv)
 		case nttPrime2:
-			nttGatherInvTwiddleStripP2(tile, buf, c0, rows, cols, plan.colStepInv)
+			nttGatherInvTwiddleStripP2(tile, buf, c0, rows, stride, cols, plan.colStepInv)
 		default:
-			nttGatherInvTwiddleStripP3(tile, buf, c0, rows, cols, plan.colStepInv)
+			nttGatherInvTwiddleStripP3(tile, buf, c0, rows, stride, cols, plan.colStepInv)
 		}
 		for lane := range nttColStripWidth {
-			col := tile[lane*rows : (lane+1)*rows]
+			col := tile[lane*stride : lane*stride+rows]
 			nttBitReverse(col, plan.colBitRev)
 			nttDITPow2(col, &plan.colInvTw, pIdx)
 		}
-		nttScaleScatterStrip(buf, tile, c0, rows, cols, outLen, pIdx, plan.invNScale)
+		nttScaleScatterStrip(buf, tile, c0, rows, stride, cols, outLen, pIdx, plan.invNScale)
 	}
 }
 
 func nttColInverseStripMined(buf []uint64, outLen int, plan *nttPlan, cancel *atomic.Bool) {
 	numStrips := plan.cols / nttColStripWidth
-	tileLen := nttColStripWidth * plan.rows
-	nttParallelWithTileCancel(numStrips, tileLen, tileLen, cancel, func(tile []uint64, lo, hi int) {
+	tileLen := nttColStripWidth * nttTileStride(plan.rows)
+	nttParallelWithTileCancel(numStrips, nttColStripWidth*plan.rows, tileLen, cancel, func(tile []uint64, lo, hi int) {
 		nttColInverseStripRange(buf, outLen, plan, tile, lo, hi)
 	})
 }

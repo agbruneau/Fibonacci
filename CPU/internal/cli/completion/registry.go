@@ -52,6 +52,15 @@ var flagRegistry = []FlagCompletion{
 	{Long: "profile-max-age", Help: "Freshness window for a cached calibration profile", ValueName: "duration"},
 	{Long: "cpuprofile", Help: "Write a pprof CPU profile to this file", IsFile: true, ValueName: "file"},
 	{Long: "memprofile", Help: "Write a pprof heap profile to this file", IsFile: true, ValueName: "file"},
+	{Long: "cert-out", Help: "Write a TitanCert v1.1 JSON attestation file", IsFile: true, ValueName: "file"},
+	{Long: "merkle-chunk", Help: "RFC 6962 Merkle chunk size (0 or 1M..64M)", Values: []string{"0", "1M", "4M", "16M", "64M"}, ValueName: "size", OmitPowerShellSwitch: true},
+	{Long: "challenge-primes", Help: "Interactive 63-bit challenge prime count (16..32)", Values: []string{"16", "24", "32"}, ValueName: "count", OmitPowerShellSwitch: true},
+	{Long: "sign-key", Help: "Ed25519 private key file to sign TitanCert v1.1", IsFile: true, ValueName: "file"},
+	{Long: "verify", Help: "Verify a .fibc or .cert.json file", IsFile: true, ValueName: "file"},
+	{Long: "merkle-root", Help: "Expected RFC 6962 Merkle root SHA-256 for -verify", ValueName: "sha256"},
+	{Long: "verify-pubkey", Help: "Expected Ed25519 public key file for verification", IsFile: true, ValueName: "file"},
+	{Long: "require-ed25519", Help: "Require valid Ed25519 signature on verified TitanCert"},
+	{Long: "compare-cert", Help: "Compare certificate against an external TitanCert JSON file", IsFile: true, ValueName: "file"},
 }
 
 // flagKey returns the identifier used for lookups: Long name if present, else Short.

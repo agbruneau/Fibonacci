@@ -107,6 +107,29 @@ func Mul(x, y *big.Int) (res *big.Int, err error) {
 	return new(big.Int).Mul(x, y), nil
 }
 
+// MulUncached computes the product x*y using the FFT path above
+// FFTThresholdWords while bypassing the global TransformCache. Used by
+// calibration micro-benchmarks so repeated timings of the same operand size
+// measure uncached FFT cost against math/big.Mul rather than cache hits.
+//
+// Panic policy: see Mul.
+func MulUncached(x, y *big.Int) (res *big.Int, err error) {
+	if x == nil || y == nil {
+		return nil, errors.New("bigfft.MulUncached: nil operand")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fermatPanicToError(r, "MulUncached")
+		}
+	}()
+	xwords := len(x.Bits())
+	ywords := len(y.Bits())
+	if t := getFFTThreshold(); xwords > t && ywords > t {
+		return mulFFTUncached(x, y)
+	}
+	return new(big.Int).Mul(x, y), nil
+}
+
 // MulTo computes the product x*y and stores the result in z.
 // It can be used instead of the Mul method of *big.Int from math/big package.
 //
@@ -254,6 +277,20 @@ func fftSizeSqr(x nat) (k uint, m int) {
 func mulFFT(x, y *big.Int) (*big.Int, error) {
 	var xb, yb nat = x.Bits(), y.Bits()
 	zb, err := fftmul(xb, yb)
+	if err != nil {
+		return nil, err
+	}
+	z := new(big.Int)
+	z.SetBits(zb)
+	if x.Sign()*y.Sign() < 0 {
+		z.Neg(z)
+	}
+	return z, nil
+}
+
+func mulFFTUncached(x, y *big.Int) (*big.Int, error) {
+	var xb, yb nat = x.Bits(), y.Bits()
+	zb, err := fftmulUncached(xb, yb)
 	if err != nil {
 		return nil, err
 	}

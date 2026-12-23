@@ -6,8 +6,8 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
 )
 
 // TestFastDoublingFullNTTCycle exercises the full Fermat -> NTT transition in
@@ -26,16 +26,18 @@ func TestFastDoublingFullNTTCycle(t *testing.T) {
 	fftCalc := &FFTBasedCalculator{}
 	matCalc := &MatrixExponentiationCalculator{}
 
-	// Choose even and odd indices whose F(n) exceeds 2048 machine words on both
-	// 64-bit (~190k bits -> ~2970 words) and 32-bit (~5940 words) so both
-	// interior NTT steps (executeTakahashiStepNTT) and the final NTT step
-	// (executeTakahashiFinalStepNTT) execute end-to-end.
-	indices := []uint64{260_000, 260_001}
+	// Choose even and odd indices whose interior and final operands exceed 2048
+	// machine words on both 64-bit and 32-bit platforms, and lower FFTThreshold
+	// so AdaptiveStrategy (FastDoublingCalculator) genuinely enters FFT and
+	// transitions into BOTH executeTakahashiStepNTT (nttSquareInto) and
+	// executeTakahashiFinalStepNTT (MulNTTFinalTo).
+	const testFFTThresholdBits = 32_000
+	indices := []uint64{400_000, 400_001}
 
 	// Compute reference values under default (Fermat) threshold first.
 	refs := make(map[uint64]*big.Int, len(indices))
 	for _, n := range indices {
-		ref, err := fd.CalculateCore(ctx, noopReporter, n, Options{})
+		ref, err := fd.CalculateCore(ctx, noopReporter, n, Options{FFTThreshold: testFFTThresholdBits})
 		if err != nil {
 			t.Fatalf("reference FastDoubling(%d) failed: %v", n, err)
 		}
@@ -44,6 +46,31 @@ func TestFastDoublingFullNTTCycle(t *testing.T) {
 
 	// Lower NTT threshold to 2048 words and verify all modes and calculators.
 	bigfft.SetNTTThresholdWords(2048)
+
+	// Explicitly confirm FastDoubling (AdaptiveStrategy) enters the interior NTT
+	// phase (executeTakahashiStepNTT + nttSquareInto) and sets s.nttEntered
+	// before the final step clears arena state via releaseArenaBeforeGiantFinal.
+	probeState := AcquireStateForN(indices[0])
+	probeFramework := NewDoublingFramework(&AdaptiveStrategy{})
+	var sawInteriorNTT bool
+	probeReporter := func(float64) {
+		if probeState.nttEntered {
+			sawInteriorNTT = true
+		}
+	}
+	probeRaw, err := probeFramework.ExecuteDoublingLoop(ctx, probeReporter, indices[0], Options{FFTThreshold: testFFTThresholdBits}, probeState, false)
+	if err != nil {
+		ReleaseState(probeState)
+		t.Fatalf("probe AdaptiveStrategy(%d) NTT failed: %v", indices[0], err)
+	}
+	if !sawInteriorNTT {
+		ReleaseState(probeState)
+		t.Fatalf("expected FastDoubling(%d) with FFTThreshold=%d and NTTThreshold=2048 to enter interior NTT (sawInteriorNTT=false)", indices[0], testFFTThresholdBits)
+	}
+	probeRes := ReleaseStateWithResult(probeState, probeRaw)
+	if probeRes.Cmp(refs[indices[0]]) != 0 {
+		t.Fatalf("probe AdaptiveStrategy(%d) NTT mismatch", indices[0])
+	}
 
 	modeCases := []struct {
 		name     string
@@ -57,27 +84,30 @@ func TestFastDoublingFullNTTCycle(t *testing.T) {
 	for _, n := range indices {
 		want := refs[n]
 		for _, mc := range modeCases {
-			opts := Options{MemoryLimitBytes: mc.memLimit}
-			gotFD, err := fd.CalculateCore(ctx, noopReporter, n, opts)
-			if err != nil {
-				t.Fatalf("FastDoubling(%d, %s) NTT failed: %v", n, mc.name, err)
+			opts := Options{
+				FFTThreshold:     testFFTThresholdBits,
+				MemoryLimitBytes: mc.memLimit,
+			}
+			gotFD, fdErr := fd.CalculateCore(ctx, noopReporter, n, opts)
+			if fdErr != nil {
+				t.Fatalf("FastDoubling(%d, %s) NTT failed: %v", n, mc.name, fdErr)
 			}
 			if gotFD.Cmp(want) != 0 {
 				t.Fatalf("FastDoubling(%d, %s) NTT mismatch", n, mc.name)
 			}
 		}
 
-		gotFFT, err := fftCalc.CalculateCore(ctx, noopReporter, n, Options{})
-		if err != nil {
-			t.Fatalf("FFTBased(%d) NTT failed: %v", n, err)
+		gotFFT, fftErr := fftCalc.CalculateCore(ctx, noopReporter, n, Options{})
+		if fftErr != nil {
+			t.Fatalf("FFTBased(%d) NTT failed: %v", n, fftErr)
 		}
 		if gotFFT.Cmp(want) != 0 {
 			t.Fatalf("FFTBased(%d) NTT mismatch", n)
 		}
 
-		gotMat, err := matCalc.CalculateCore(ctx, noopReporter, n, Options{})
-		if err != nil {
-			t.Fatalf("MatrixExp(%d) NTT failed: %v", n, err)
+		gotMat, matErr := matCalc.CalculateCore(ctx, noopReporter, n, Options{FFTThreshold: testFFTThresholdBits})
+		if matErr != nil {
+			t.Fatalf("MatrixExp(%d) NTT failed: %v", n, matErr)
 		}
 		if gotMat.Cmp(want) != 0 {
 			t.Fatalf("MatrixExp(%d) NTT mismatch", n)
@@ -87,25 +117,26 @@ func TestFastDoublingFullNTTCycle(t *testing.T) {
 	// Verify pre-canceled and mid-flight NTT cancellation are honored cleanly.
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := fd.CalculateCore(canceledCtx, noopReporter, 260_000, Options{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled for pre-canceled context, got %v", err)
+	if _, cancelErr := fd.CalculateCore(canceledCtx, noopReporter, indices[0], Options{FFTThreshold: testFFTThresholdBits}); !errors.Is(cancelErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled context, got %v", cancelErr)
 	}
 
-	// Cancel mid-flight once the calculation has entered the NTT regime (strictly
-	// before the final bit report at p == 1.0, where operand word count already
-	// exceeds the lowered 2048-word NTT threshold).
+	// Cancel mid-flight strictly AFTER the calculation has entered the interior
+	// NTT regime (cancelState.nttEntered == true) and before completion.
 	midCtx, midCancel := context.WithCancel(ctx)
 	defer midCancel()
+	cancelState := AcquireStateForN(2_000_000)
+	defer ReleaseState(cancelState)
 	var nttCanceled bool
 	midReporter := func(p float64) {
-		if p >= 0.05 && p < 0.99 && !nttCanceled {
+		if cancelState.nttEntered && p < 0.99 && !nttCanceled {
 			nttCanceled = true
 			midCancel()
 		}
 	}
-	res, err := fd.CalculateCore(midCtx, midReporter, 2_000_000, Options{})
-	if !nttCanceled {
-		t.Fatal("mid-flight reporter did not reach NTT phase before completion")
+	res, err := probeFramework.ExecuteDoublingLoop(midCtx, midReporter, 2_000_000, Options{FFTThreshold: testFFTThresholdBits}, cancelState, false)
+	if !cancelState.nttEntered || !nttCanceled {
+		t.Fatalf("mid-flight cancellation did not fire during NTT phase (nttEntered=%v, nttCanceled=%v)", cancelState.nttEntered, nttCanceled)
 	}
 	if !errors.Is(err, context.Canceled) || res != nil {
 		t.Fatalf("mid-flight NTT cancel: got (res!=nil=%v, err=%v), want (false, context.Canceled)", res != nil, err)

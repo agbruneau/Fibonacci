@@ -2,7 +2,9 @@ package fibc
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math"
@@ -380,5 +382,144 @@ func TestMultiBlockRoundTripOver2MiB(t *testing.T) {
 	swFail := NewStreamWriter(&errWriter{failAfter: HeaderSize + 1024})
 	if err := swFail.WriteBigInt(30_000_000, bigVal); err == nil {
 		t.Fatal("expected mid-stream write error for >2MiB payload")
+	}
+}
+
+func TestCanonicalGoldenSHA256Vectors(t *testing.T) {
+	t.Parallel()
+
+	// Canonical FIBC v1 SHA-256 contract vectors shared with GPU/contracts/fib_*.fibc.
+	f94, ok := new(big.Int).SetString("19740274219868223167", 10)
+	if !ok {
+		t.Fatal("failed to parse F(94)")
+	}
+	vectors := []struct {
+		n          uint64
+		val        *big.Int
+		wantBytes  int
+		wantSHA256 string
+	}{
+		{0, big.NewInt(0), 24, "67b6ceb9a5c95142a44d46cb01c1612e663d0c463bbab021d66d2ee0cf24502a"},
+		{1, big.NewInt(1), 32, "ecf68c7458b1ee81a6dc9e16bf8722e371cc2415349049f34167227be6bf19f9"},
+		{2, big.NewInt(1), 32, "04430251295ec06997aa8e10ed1c5aea631f0721650b350a96ad9de0069a036e"},
+		{10, big.NewInt(55), 32, "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
+		{93, new(big.Int).SetUint64(12200160415121876738), 32, "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
+		{94, f94, 40, "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"},
+	}
+
+	for _, tc := range vectors {
+		var buf bytes.Buffer
+		if err := WriteBigInt(&buf, tc.n, tc.val); err != nil {
+			t.Fatalf("WriteBigInt(F(%d)): %v", tc.n, err)
+		}
+		if buf.Len() != tc.wantBytes {
+			t.Fatalf("F(%d): byte len = %d, want %d", tc.n, buf.Len(), tc.wantBytes)
+		}
+		sum := sha256.Sum256(buf.Bytes())
+		gotHex := hex.EncodeToString(sum[:])
+		if gotHex != tc.wantSHA256 {
+			t.Errorf("F(%d): SHA-256 = %s, want %s", tc.n, gotHex, tc.wantSHA256)
+		}
+		gotN, gotVal, err := ReadBigInt(bytes.NewReader(buf.Bytes()))
+		if err != nil || gotN != tc.n || gotVal.Cmp(tc.val) != 0 {
+			t.Fatalf("ReadBigInt(F(%d)) round-trip failed: n=%d err=%v", tc.n, gotN, err)
+		}
+	}
+}
+
+func TestNilWriterAndReaderGuards(t *testing.T) {
+	t.Parallel()
+
+	if err := WriteBigInt(nil, 1, big.NewInt(1)); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("WriteBigInt(nil): got %v, want ErrInvalidFormat", err)
+	}
+	if err := WriteWords(nil, 1, []big.Word{1}); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("WriteWords(nil): got %v, want ErrInvalidFormat", err)
+	}
+	if _, _, err := ReadHeader(nil); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("ReadHeader(nil): got %v, want ErrInvalidFormat", err)
+	}
+	if _, _, err := ReadBigInt(nil); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("ReadBigInt(nil): got %v, want ErrInvalidFormat", err)
+	}
+	if _, _, err := ReadFrame(nil); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("ReadFrame(nil): got %v, want ErrInvalidFormat", err)
+	}
+
+	var nilSW *StreamWriter
+	if err := nilSW.WriteBigInt(1, big.NewInt(1)); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("nil StreamWriter.WriteBigInt: got %v, want ErrInvalidFormat", err)
+	}
+	if err := nilSW.WriteWords(1, []big.Word{1}); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("nil StreamWriter.WriteWords: got %v, want ErrInvalidFormat", err)
+	}
+	if err := nilSW.Flush(); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("nil StreamWriter.Flush: got %v, want ErrInvalidFormat", err)
+	}
+
+	emptySW := NewStreamWriter(nil)
+	if err := emptySW.WriteBigInt(1, big.NewInt(1)); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("NewStreamWriter(nil).WriteBigInt: got %v, want ErrInvalidFormat", err)
+	}
+	if err := emptySW.Flush(); !errors.Is(err, ErrInvalidFormat) {
+		t.Errorf("NewStreamWriter(nil).Flush: got %v, want ErrInvalidFormat", err)
+	}
+}
+
+func BenchmarkFIBC(b *testing.B) {
+	sizes := []struct {
+		name string
+		n    uint64
+		bits uint
+	}{
+		{"Small_F100", 100, 69},
+		{"Medium_F1M", 1_000_000, 694_241},
+		{"Large_F10M", 10_000_000, 6_942_419},
+	}
+
+	for _, tc := range sizes {
+		val := new(big.Int).Lsh(big.NewInt(1), tc.bits-1)
+		val.SetBit(val, 0, 1)
+
+		var encoded bytes.Buffer
+		if err := WriteBigInt(&encoded, tc.n, val); err != nil {
+			b.Fatal(err)
+		}
+		raw := encoded.Bytes()
+
+		b.Run("WriteBigInt/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			for i := 0; i < b.N; i++ {
+				if err := WriteBigInt(io.Discard, tc.n, val); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+
+		b.Run("StreamWriter/"+tc.name, func(b *testing.B) {
+			sw := NewStreamWriter(io.Discard)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := sw.WriteBigInt(tc.n, val); err != nil {
+					b.Fatal(err)
+				}
+			}
+			if err := sw.Flush(); err != nil {
+				b.Fatal(err)
+			}
+		})
+
+		b.Run("ReadBigInt/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(raw)))
+			for i := 0; i < b.N; i++ {
+				if _, _, err := ReadBigInt(bytes.NewReader(raw)); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

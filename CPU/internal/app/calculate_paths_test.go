@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/cli"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/cli"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/testutil"
 )
 
 // TestRunListCancellationAndWriteErrors covers cancellation and write failure

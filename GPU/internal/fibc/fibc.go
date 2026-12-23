@@ -140,6 +140,17 @@ func WriteFrame(w io.Writer, n, bitlen uint64, limbs []uint64) (string, error) {
 		}
 	}
 
+	if w == io.Discard && len(limbs) <= 64 {
+		var frameBuf [HeaderSize + 64*8]byte
+		copy(frameBuf[:HeaderSize], hdr[:])
+		for i, limb := range limbs {
+			off := HeaderSize + i*8
+			binary.LittleEndian.PutUint64(frameBuf[off:off+8], limb)
+		}
+		sum := sha256.Sum256(frameBuf[:HeaderSize+len(limbs)*8])
+		return hex.EncodeToString(sum[:]), nil
+	}
+
 	h := sha256.New()
 	_, _ = h.Write(hdr[:])
 	if _, err := w.Write(hdr[:]); err != nil {
@@ -161,7 +172,8 @@ func WriteFrame(w io.Writer, n, bitlen uint64, limbs []uint64) (string, error) {
 			}
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0])), nil
 }
 
 // BoundarySHA256 computes the canonical FIBTITAN-BOUNDARY-V1 SHA-256 digest over metadata and boundary limbs.
@@ -188,7 +200,7 @@ func InspectSingleFrame(r io.Reader, primes []uint64) (*FrameSummary, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil reader", ErrReadIO)
 	}
-	baseSteps, err := preparePrimeBaseSteps(primes)
+	modStates, err := preparePrimeModStates(primes)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +215,7 @@ func InspectSingleFrame(r io.Reader, primes []uint64) (*FrameSummary, error) {
 		return nil, err
 	}
 
-	summary, _, err := inspectFrameBody(r, hdrRaw[:], hdr, primes, baseSteps, nil)
+	summary, _, err := inspectFrameBody(r, hdrRaw[:], hdr, modStates, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +234,7 @@ func InspectFrameStream(r io.Reader, primes []uint64, onFrame func(*FrameSummary
 	if r == nil {
 		return 0, fmt.Errorf("%w: nil reader", ErrReadIO)
 	}
-	baseSteps, err := preparePrimeBaseSteps(primes)
+	modStates, err := preparePrimeModStates(primes)
 	if err != nil {
 		return 0, err
 	}
@@ -252,7 +264,7 @@ func InspectFrameStream(r io.Reader, primes []uint64, onFrame func(*FrameSummary
 			return count, err
 		}
 		var summary *FrameSummary
-		summary, chunkBuf, err = inspectFrameBody(r, hdrRaw[:], hdr, primes, baseSteps, chunkBuf)
+		summary, chunkBuf, err = inspectFrameBody(r, hdrRaw[:], hdr, modStates, chunkBuf)
 		if err != nil {
 			return count, err
 		}
@@ -269,7 +281,7 @@ func inspectFrameBody(
 	r io.Reader,
 	hdrRaw []byte,
 	hdr Header,
-	primes, baseSteps []uint64,
+	modStates []primeModState,
 	chunkBuf []byte,
 ) (*FrameSummary, []byte, error) {
 	h := sha256.New()
@@ -279,10 +291,14 @@ func inspectFrameBody(
 	lowLimbs := make([]uint64, 0, lowCap)
 	var topRing [BoundaryLimbWindow]uint64
 
-	residues := make([]uint64, len(primes))
-	basePow := make([]uint64, len(primes))
-	for j := range basePow {
-		basePow[j] = 1
+	residues := make([]uint64, len(modStates))
+	basePow := make([]uint64, len(modStates))
+	for j := range modStates {
+		if modStates[j].fastMont63 {
+			basePow[j] = modStates[j].r1
+		} else {
+			basePow[j] = 1
+		}
 	}
 
 	var (
@@ -302,15 +318,18 @@ func inspectFrameBody(
 		}
 		_, _ = h.Write(buf)
 
-		for off := 0; off < needBytes; off += 8 {
-			w := binary.LittleEndian.Uint64(buf[off : off+8])
-			if limbIdx < BoundaryLimbWindow {
-				lowLimbs = append(lowLimbs, w)
+		if limbIdx < BoundaryLimbWindow {
+			needLow := int(min(take, BoundaryLimbWindow-limbIdx))
+			for i := range needLow {
+				lowLimbs = append(lowLimbs, binary.LittleEndian.Uint64(buf[i*8:(i+1)*8]))
 			}
-			topRing[limbIdx%BoundaryLimbWindow] = w
-			lastLimb = w
-			limbIdx++
-			accumulateModPrimes(w, primes, baseSteps, basePow, residues)
+		}
+		captureTopWindow(buf, limbIdx, take, &topRing)
+		lastLimb = binary.LittleEndian.Uint64(buf[needBytes-8 : needBytes])
+		limbIdx += take
+
+		if len(modStates) > 0 {
+			accumulateChunkModPrimes(buf, take, modStates, basePow, residues)
 		}
 
 		remaining -= take
@@ -325,17 +344,29 @@ func inspectFrameBody(
 	}
 
 	topLimbs := extractTopLimbs(lowLimbs, &topRing, hdr.Limbs)
+	var sum [sha256.Size]byte
 	summary := &FrameSummary{
 		N:              hdr.N,
 		Bitlen:         hdr.Bitlen,
 		Limbs:          hdr.Limbs,
-		FIBCSHA256:     hex.EncodeToString(h.Sum(nil)),
+		FIBCSHA256:     hex.EncodeToString(h.Sum(sum[:0])),
 		BoundarySHA256: BoundarySHA256(hdr.N, hdr.Bitlen, hdr.Limbs, lowLimbs, topLimbs),
 		LowLimbs:       lowLimbs,
 		TopLimbs:       topLimbs,
 		Residues:       residues,
 	}
 	return summary, chunkBuf, nil
+}
+
+func captureTopWindow(buf []byte, limbIdx, take uint64, topRing *[BoundaryLimbWindow]uint64) {
+	skip := uint64(0)
+	if take > BoundaryLimbWindow {
+		skip = take - BoundaryLimbWindow
+	}
+	for i := skip; i < take; i++ {
+		off := int(i * 8)
+		topRing[(limbIdx+i)%BoundaryLimbWindow] = binary.LittleEndian.Uint64(buf[off : off+8])
+	}
 }
 
 func extractTopLimbs(lowLimbs []uint64, topRing *[BoundaryLimbWindow]uint64, totalLimbs uint64) []uint64 {
@@ -355,28 +386,182 @@ func extractTopLimbs(lowLimbs []uint64, topRing *[BoundaryLimbWindow]uint64, tot
 	return top
 }
 
-func preparePrimeBaseSteps(primes []uint64) ([]uint64, error) {
+type primeModState struct {
+	p             uint64
+	p2            uint64
+	nInv          uint64
+	r1            uint64
+	r2            uint64
+	r3            uint64
+	chunkStepFull uint64
+	fastMont63    bool
+}
+
+func preparePrimeModStates(primes []uint64) ([]primeModState, error) {
 	if len(primes) == 0 {
 		return nil, nil
 	}
-	steps := make([]uint64, len(primes))
+	states := make([]primeModState, len(primes))
 	for i, p := range primes {
 		if p < 2 {
 			return nil, fmt.Errorf("%w: modulus %d must be >= 2", ErrInvalidFormat, p)
 		}
-		_, rem := bits.Div64(1, 0, p)
-		steps[i] = rem
+		_, r1 := bits.Div64(1, 0, p)
+		st := primeModState{p: p, r1: r1}
+		if p >= (1<<62) && p < (1<<63) && p&1 == 1 {
+			nInv := montNegInv64(p)
+			_, r2 := bits.Div64(r1, 0, p)
+			r3 := montMul63(r2, r2, p, nInv)
+			st.p2 = p << 1
+			st.nInv = nInv
+			st.r2 = r2
+			st.r3 = r3
+			st.chunkStepFull = montPow63(r2, StreamChunkLimbs, p, nInv, r1)
+			st.fastMont63 = true
+		}
+		states[i] = st
 	}
-	return steps, nil
+	return states, nil
 }
 
-func accumulateModPrimes(limb uint64, primes, baseSteps, basePow, residues []uint64) {
-	for j, p := range primes {
-		wMod := limb % p
-		term := mulMod64(wMod, basePow[j], p)
-		residues[j] = addMod64(residues[j], term, p)
-		basePow[j] = mulMod64(basePow[j], baseSteps[j], p)
+func accumulateChunkModPrimes(buf []byte, take uint64, states []primeModState, basePow, residues []uint64) {
+	for j := range states {
+		st := &states[j]
+		if st.fastMont63 {
+			chunkRem := reduceChunkHornerMSB63(buf, st)
+			term := montMul63(chunkRem, basePow[j], st.p, st.nInv)
+			res := residues[j] + term
+			if res >= st.p {
+				res -= st.p
+			}
+			residues[j] = res
+			step := st.chunkStepFull
+			if take != StreamChunkLimbs {
+				step = montPow63(st.r2, take, st.p, st.nInv, st.r1)
+			}
+			basePow[j] = montMul63(basePow[j], step, st.p, st.nInv)
+			continue
+		}
+		chunkRem := reduceChunkHornerMSBGeneral(buf, st.p)
+		term := mulMod64(chunkRem, basePow[j], st.p)
+		residues[j] = addMod64(residues[j], term, st.p)
+		step := powMod64(st.r1, take, st.p)
+		basePow[j] = mulMod64(basePow[j], step, st.p)
 	}
+}
+
+// reduceChunkHornerMSB63 evaluates a little-endian limb buffer mod p using 2-way interleaved
+// 64-bit Montgomery Horner MSB->LSB with zero DIVQ instructions for odd p in [2^62, 2^63).
+func reduceChunkHornerMSB63(buf []byte, st *primeModState) uint64 {
+	p := st.p
+	p2 := st.p2
+	nInv := st.nInv
+	r2 := st.r2
+	r3 := st.r3
+
+	var acc0, acc1 uint64
+	off := len(buf)
+	for off >= 16 {
+		w0 := binary.LittleEndian.Uint64(buf[off-8 : off])
+		w1 := binary.LittleEndian.Uint64(buf[off-16 : off-8])
+		if w0 >= p2 {
+			w0 -= p2
+		}
+		if w0 >= p {
+			w0 -= p
+		}
+		if w1 >= p2 {
+			w1 -= p2
+		}
+		if w1 >= p {
+			w1 -= p
+		}
+		acc0 = montMul63(acc0, r3, p, nInv) + w0
+		if acc0 >= p {
+			acc0 -= p
+		}
+		acc1 = montMul63(acc1, r3, p, nInv) + w1
+		if acc1 >= p {
+			acc1 -= p
+		}
+		off -= 16
+	}
+	acc := montMul63(acc0, r2, p, nInv) + acc1
+	if acc >= p {
+		acc -= p
+	}
+	if off == 8 {
+		w := binary.LittleEndian.Uint64(buf[0:8])
+		if w >= p2 {
+			w -= p2
+		}
+		if w >= p {
+			w -= p
+		}
+		acc = montMul63(acc, r2, p, nInv) + w
+		if acc >= p {
+			acc -= p
+		}
+	}
+	return acc
+}
+
+func reduceChunkHornerMSBGeneral(buf []byte, p uint64) uint64 {
+	var acc uint64
+	for off := len(buf); off >= 8; off -= 8 {
+		w := binary.LittleEndian.Uint64(buf[off-8 : off])
+		_, acc = bits.Div64(acc, w, p)
+	}
+	return acc
+}
+
+func montNegInv64(p uint64) uint64 {
+	inv := p
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	return -inv
+}
+
+// montMul63 computes (a * b * 2^-64) mod p for odd p < 2^63 and a, b < p with zero DIVQ.
+func montMul63(a, b, p, nInv uint64) uint64 {
+	tHi, tLo := bits.Mul64(a, b)
+	m := tLo * nInv
+	mpHi, mpLo := bits.Mul64(m, p)
+	_, c := bits.Add64(tLo, mpLo, 0)
+	u := tHi + mpHi + c
+	if u >= p {
+		u -= p
+	}
+	return u
+}
+
+func montPow63(baseMont, exp, p, nInv, oneMont uint64) uint64 {
+	res := oneMont
+	cur := baseMont
+	for exp > 0 {
+		if exp&1 != 0 {
+			res = montMul63(res, cur, p, nInv)
+		}
+		cur = montMul63(cur, cur, p, nInv)
+		exp >>= 1
+	}
+	return res
+}
+
+func powMod64(base, exp, mod uint64) uint64 {
+	res := uint64(1)
+	cur := base % mod
+	for exp > 0 {
+		if exp&1 != 0 {
+			res = mulMod64(res, cur, mod)
+		}
+		cur = mulMod64(cur, cur, mod)
+		exp >>= 1
+	}
+	return res
 }
 
 func mulMod64(a, b, mod uint64) uint64 {

@@ -145,7 +145,7 @@ today is **not** what "fuzz testing" usually means.
 >    subtests. That has always been true, and it is the bulk of what these
 >    targets buy day to day.
 > 2. **Mutation fuzzing now runs on a schedule.** `make fuzz-smoke` fuzzes all
->    seven targets for 30 s each locally, and `.github/workflows/ci.yml` runs
+>    seven targets for 30 s each locally, and [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs
 >    them for 120 s each every Monday and on demand, uploading any crasher as an
 >    artifact. Before that date nothing ever mutated an input: `grep -rn "fuzz"
 >    scripts/ Makefile` returned nothing, and the cumulative fuzzing time this
@@ -239,7 +239,7 @@ Each fuzz target seeds its own corpus of interesting values (e.g. `FuzzFastDoubl
 gates the test run, not the build: the `internal` package has no non-test Go
 file (`go list -f '{{.GoFiles}}' ./internal/` → `[]`), so `go build ./...` never
 compiles it and stays green even with a violation in place. One
-`go list -f '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}' github.com/agbruneau/Fibonacci/FibCPU/...`
+`go list -f '{{.ImportPath}}{{range .Imports}} {{.}}{{end}}' github.com/agbruneau/Fib/CPU/...`
 gives every package's direct imports (production code only — `_test.go` files
 are excluded), and the test checks them against `allowedImports`, an allowlist
 that names every package of the module and every internal package it may
@@ -501,7 +501,7 @@ go test -v ./test/e2e/
 
 ## Local Validation Guardrails (A5-02 + A5-10)
 
-Since 2026-09-07 (audit PRO-01 / ADR-0012 D1) `.github/workflows/ci.yml` runs the
+Since 2026-09-07 (audit PRO-01 / ADR-0012 D1) [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs the
 same sequence on every push and pull request, with `-race -shuffle=on -count=1`,
 plus three things no development host here can do: the `-tags gmp` suite, a
 32-bit compile, and a Docker image build. The local guardrails below remain the
@@ -523,7 +523,7 @@ described in [Fuzz Testing](#fuzz-testing); bounded mutation fuzzing runs via
 
 On Windows hosts without gcc, the `-race` run is executable via WSL (`wsl go test -race ./...`); with MinGW installed it runs natively (and `scripts/check.ps1` enables `-race` automatically when `gcc` is on `PATH`).
 
-In CI, `.github/workflows/ci.yml` runs `go test -race -shuffle=on -count=1 ./...` on every push and pull request across Ubuntu and Windows; locally, re-run `scripts/check.ps1` or `scripts/check.sh` rather than trusting a dated reading.
+In CI, [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs `go test -race -shuffle=on -count=1 ./...` on every push and pull request across Ubuntu and Windows; locally, re-run `scripts/check.ps1` or `scripts/check.sh` rather than trusting a dated reading.
 
 ## Test Organization
 

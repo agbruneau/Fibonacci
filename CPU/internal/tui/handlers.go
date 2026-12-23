@@ -8,9 +8,9 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/metrics"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/metrics"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 // handleProgress applies a progress update to the chart, metrics and logs.

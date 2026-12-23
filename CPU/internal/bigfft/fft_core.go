@@ -23,8 +23,8 @@ func fourier(dst, src []fermat, backward bool, n int, k uint) error {
 }
 
 func fourierCancel(dst, src []fermat, backward bool, n int, k uint, cancel *atomic.Bool) error {
-	fp1, tmp := acquireFermatPtr(n + 1)
-	fp2, tmp2 := acquireFermatPtr(n + 1)
+	fp1, tmp := acquireFermatUnsafePtr(n + 1)
+	fp2, tmp2 := acquireFermatUnsafePtr(n + 1)
 	defer releaseFermatPtr(fp1)
 	defer releaseFermatPtr(fp2)
 
@@ -45,8 +45,9 @@ func fourierWithBumpCancel(dst, src []fermat, backward bool, n int, k uint, ba *
 	// pool (BumpAllocator is not thread-safe) and its sequential branch reuses
 	// these same two buffers, which is why the recursion no longer takes an
 	// allocator at all (audit L-06).
-	tmp := ba.allocFermat(n)
-	tmp2 := ba.allocFermat(n)
+	// Both buffers are unconditionally overwritten before read.
+	tmp := ba.allocFermatUnsafe(n)
+	tmp2 := ba.allocFermatUnsafe(n)
 
 	return fourierRecursiveUnifiedCancel(dst, src, backward, n, k, k, 0, tmp, tmp2, cancel)
 }
@@ -98,6 +99,32 @@ func fftmulTo(dst, x, y nat) (nat, error) {
 	}
 	defer rp.Release()
 	return rp.IntTo(dst), nil
+}
+
+// fftmulUncached performs FFT multiplication of x and y without reading or
+// populating the global TransformCache.
+func fftmulUncached(x, y nat) (nat, error) {
+	wordLen := len(x) + len(y)
+	if nttShouldActivate(wordLen) {
+		return MulNTTFinalTo(nil, x, y, nil, nil, false)
+	}
+
+	k, m := fftSize(x, y)
+
+	ba := AcquireBumpAllocator(EstimateBumpCapacity(wordLen))
+	defer ReleaseBumpAllocator(ba)
+
+	xp := polyFromNatPooled(x, k, m)
+	defer xp.Release()
+	yp := polyFromNatPooled(y, k, m)
+	defer yp.Release()
+
+	rp, err := xp.MulWithBump(&yp, ba)
+	if err != nil {
+		return nil, err
+	}
+	defer rp.Release()
+	return rp.IntTo(nil), nil
 }
 
 func fftsqr(x nat) (nat, error) {

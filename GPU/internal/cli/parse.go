@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/sysinfo"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/sysinfo"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
 )
 
 func FuzzValidateFIBCFrame(f *testing.F) {

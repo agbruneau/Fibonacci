@@ -8,7 +8,7 @@ export GOTOOLCHAIN=local
 COVERAGE_FLOOR=90.0
 FIBC_COVERAGE_FLOOR=95.0
 ORACLE_COVERAGE_FLOOR=95.0
-EXPECTED_MODULE="github.com/agbruneau/Fibonacci/FibTitan"
+EXPECTED_MODULE="github.com/agbruneau/Fib/GPU"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -87,9 +87,9 @@ run_git() {
     fi
 }
 
-VERSION="$(run_git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "0.1.0-m0")"
+VERSION="$(run_git -c core.autocrlf=true -c core.filemode=false describe --tags --always --dirty 2>/dev/null || echo "0.2.0-m2")"
 COMMIT="$(run_git -c core.autocrlf=true -c core.filemode=false rev-parse --short HEAD 2>/dev/null || echo "unknown")"
-BUILD_ARGS=(-ldflags="-s -w -X github.com/agbruneau/Fibonacci/FibTitan/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fibonacci/FibTitan/internal/cli.Commit=${COMMIT}")
+BUILD_ARGS=(-ldflags="-s -w -X github.com/agbruneau/Fib/GPU/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fib/GPU/internal/cli.Commit=${COMMIT}")
 
 step() {
     printf '\n==> %s\n' "$1"
@@ -229,12 +229,36 @@ fi
 # 6. Coverage floor (Go strict > 90.0%, >= 95.0% fibc and oracle)
 check_coverage_floor
 
-# 6b. Native C++20 coverage hook (active once M1 engines/cpu/Makefile is present)
+# 6b. Native C++20 tests, TSan and coverage (> 90.0%)
 cpp_summary="NOT PRESENT (M0)"
 if [ -f engines/cpu/Makefile ]; then
-    step "6b. native C++20 tests and coverage (> 90.0%)"
-    make -C engines/cpu test coverage
-    cpp_summary="PASS"
+    step "6b. native C++20 tests, TSan and coverage (> 90.0%)"
+    make -C engines/cpu test test-tsan coverage
+    cpp_summary="PASS (ASan/UBSan + TSan + coverage)"
+fi
+
+# 6c. Native CUDA host tests, coverage (> 90.0%), and device/spill checks when nvcc/GPU available
+cuda_summary="NOT PRESENT (M0)"
+if [ -f engines/cuda/Makefile ]; then
+    step "6c. native CUDA host tests and coverage (> 90.0%)"
+    make -C engines/cuda test-host coverage-host
+    cuda_summary="PASS (host + coverage)"
+    nvcc_bin=""
+    if [ -x /usr/local/cuda/bin/nvcc ]; then
+        nvcc_bin="/usr/local/cuda/bin/nvcc"
+    elif command -v nvcc >/dev/null 2>&1; then
+        nvcc_bin="$(command -v nvcc)"
+    fi
+    if [ -n "${nvcc_bin}" ]; then
+        step "6d. CUDA PTX register spill check (0 spill)"
+        make -C engines/cuda check-ptxas-spill
+        cuda_summary="PASS (host + coverage + 0 spill)"
+        if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+            step "6e. CUDA device tests (real GPU)"
+            make -C engines/cuda test-device
+            cuda_summary="PASS (host + coverage + 0 spill + device)"
+        fi
+    fi
 fi
 
 # 7. Vulnerability scan
@@ -254,6 +278,7 @@ echo "build/vet/test/coverage: PASS (> ${COVERAGE_FLOOR}% global, >= ${FIBC_COVE
 echo "arch/invariants:         PASS"
 echo "lint:                    PASS"
 echo "cpp20 coverage:          ${cpp_summary}"
+echo "cuda validation:         ${cuda_summary}"
 echo "govulncheck:             PASS"
 echo "========================================"
 echo "Overall: PASS"

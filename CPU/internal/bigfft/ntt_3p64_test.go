@@ -297,3 +297,44 @@ func FuzzNTTMulSqr(f *testing.F) {
 		}
 	})
 }
+
+func BenchmarkNTT(b *testing.B) {
+	cases := []struct {
+		name  string
+		words int
+	}{
+		{"4K_words", 4096},
+		{"32K_words", 32768},
+		{"128K_words", 131072},
+	}
+	for _, tc := range cases {
+		xw := makePatternWords(101+uint64(tc.words), u64WordsToBigWords(tc.words))
+		yw := makePatternWords(202+uint64(tc.words), u64WordsToBigWords(tc.words))
+		dst := make([]big.Word, 2*len(xw))
+
+		b.Run("SqrNTTTo/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := SqrNTTTo(dst, xw); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run("MulNTTFinalTo_Direct/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := MulNTTFinalTo(dst, xw, yw, nil, nil, false); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run("MulNTTFinalTo_Compact/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := MulNTTFinalTo(dst, xw, yw, nil, nil, true); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

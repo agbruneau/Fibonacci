@@ -258,3 +258,43 @@ func TestAppendScientificWords_ZeroAllocFastPath(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkFormatScientific(b *testing.B) {
+	small := new(big.Int).SetUint64(12200160415121876738) // F(93)
+	med := new(big.Int).Lsh(big.NewInt(123456789), 100_000)
+	large := new(big.Int).Lsh(big.NewInt(987654321), 10_000_000)
+
+	cases := []struct {
+		name string
+		val  *big.Int
+		prec int
+	}{
+		{"Uint128_P7", small, 7},
+		{"100Kbits_P7", med, 7},
+		{"10Mbits_P7", large, 7},
+		{"10Mbits_P34", large, 34},
+	}
+
+	for _, tc := range cases {
+		words := tc.val.Bits()
+		b.Run("AppendWords/"+tc.name, func(b *testing.B) {
+			var buf [64]byte
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				out, _ := AppendScientificWords(buf[:0], words, tc.prec)
+				if len(out) == 0 {
+					b.Fatal("empty scientific output")
+				}
+			}
+		})
+		b.Run("FormatBigInt/"+tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_, s := FormatScientific(tc.val, tc.prec)
+				if s == "" {
+					b.Fatal("empty scientific output")
+				}
+			}
+		})
+	}
+}

@@ -259,13 +259,13 @@ func TestAcquirePointwiseWorkerScratchZeroAllocs(t *testing.T) {
 	defer ReleaseBumpAllocator(ba)
 
 	// Warm both bump and pool paths before measuring.
-	w1 := acquirePointwiseWorkerScratch(64, ba)
+	w1 := acquirePointwiseWorkerScratch(64, ba, false)
 	w1.release()
-	w2 := acquirePointwiseWorkerScratch(64, nil)
+	w2 := acquirePointwiseWorkerScratch(64, nil, false)
 	w2.release()
 
 	avgBump := testing.AllocsPerRun(50, func() {
-		ws := acquirePointwiseWorkerScratch(64, ba)
+		ws := acquirePointwiseWorkerScratch(64, ba, false)
 		defer ws.release()
 	})
 	if avgBump != 0 {
@@ -273,7 +273,7 @@ func TestAcquirePointwiseWorkerScratchZeroAllocs(t *testing.T) {
 	}
 
 	avgPool := testing.AllocsPerRun(50, func() {
-		ws := acquirePointwiseWorkerScratch(64, nil)
+		ws := acquirePointwiseWorkerScratch(64, nil, false)
 		defer ws.release()
 	})
 	if avgPool != 0 {

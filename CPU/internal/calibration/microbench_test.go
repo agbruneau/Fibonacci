@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 func TestNewMicroBenchmark(t *testing.T) {
@@ -94,8 +94,8 @@ func TestMicroBenchAnalyzeResultsAllErrored(t *testing.T) {
 	t.Parallel()
 	mb := NewMicroBenchmark()
 	results := []testResult{
-		{wordSize: 500, useFFT: false, parallel: false, err: context.DeadlineExceeded},
-		{wordSize: 500, useFFT: true, parallel: false, err: context.DeadlineExceeded},
+		{wordSize: 500, useFFT: false, err: context.DeadlineExceeded},
+		{wordSize: 500, useFFT: true, err: context.DeadlineExceeded},
 	}
 	tr := mb.analyzeResults(results)
 	if tr.Confidence >= 0.5 {
@@ -314,5 +314,38 @@ func TestRunTestsSkipsIdenticalWorkloads(t *testing.T) {
 	}
 	if large != 2 {
 		t.Errorf("the above-threshold size got %d arms, want 2", large)
+	}
+}
+
+// TestMultiplyTestBypassesTransformCache verifies that calibration's FFT
+// micro-benchmark does not read or populate the global TransformCache across
+// repeated iterations on identical operands.
+func TestMultiplyTestBypassesTransformCache(t *testing.T) {
+	cache := bigfft.GetTransformCache()
+	origCfg := cache.Config()
+	t.Cleanup(func() {
+		bigfft.SetTransformCacheConfig(origCfg)
+		cache.Clear()
+	})
+
+	bigfft.SetTransformCacheConfig(bigfft.TransformCacheConfig{
+		MaxEntries: 64,
+		MinBitLen:  0,
+		Enabled:    true,
+	})
+	cache.Clear()
+
+	wordSize := bigfft.FFTThresholdWords() + 256
+	x := generateTestNumber(wordSize)
+	y := generateTestNumber(wordSize)
+
+	for range 3 {
+		multiplyTest(x, y, true)
+	}
+
+	stats := cache.Stats()
+	if stats.Hits != 0 || stats.Misses != 0 || stats.Size != 0 {
+		t.Fatalf("multiplyTest polluted TransformCache: hits=%d misses=%d size=%d (want all 0)",
+			stats.Hits, stats.Misses, stats.Size)
 	}
 }

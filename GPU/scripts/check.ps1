@@ -14,7 +14,7 @@ Set-Location $RepoRoot
 $CoverageFloor = 90.0
 $FibcCoverageFloor = 95.0
 $OracleCoverageFloor = 95.0
-$ExpectedModule = 'github.com/agbruneau/Fibonacci/FibTitan'
+$ExpectedModule = 'github.com/agbruneau/Fib/GPU'
 
 function Write-Step {
     param([string]$Message)
@@ -142,9 +142,9 @@ try {
     if (-not (Test-Path 'build')) {
         New-Item -ItemType Directory -Force -Path 'build' | Out-Null
     }
-    $Version = Get-GitOutputOrDefault -GitArgs @('describe', '--tags', '--always', '--dirty') -Fallback '0.1.0-m0'
+    $Version = Get-GitOutputOrDefault -GitArgs @('describe', '--tags', '--always', '--dirty') -Fallback '0.2.0-m2'
     $Commit = Get-GitOutputOrDefault -GitArgs @('rev-parse', '--short', 'HEAD') -Fallback 'unknown'
-    $LdFlagsArg = "-ldflags=-s -w -X github.com/agbruneau/Fibonacci/FibTitan/internal/cli.Version=$Version -X github.com/agbruneau/Fibonacci/FibTitan/internal/cli.Commit=$Commit"
+    $LdFlagsArg = "-ldflags=-s -w -X github.com/agbruneau/Fib/GPU/internal/cli.Version=$Version -X github.com/agbruneau/Fib/GPU/internal/cli.Commit=$Commit"
     Invoke-HardStep -Name "1b. compile $binRel" -Action { go build $LdFlagsArg -trimpath -o $binRel ./cmd/fibtitan }
     $env:FIBTITAN_BIN = (Resolve-Path $binRel).Path
     Write-Host "FIBTITAN_BIN=$($env:FIBTITAN_BIN)"

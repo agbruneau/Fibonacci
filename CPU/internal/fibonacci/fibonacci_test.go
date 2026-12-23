@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // knownFibResults is a test oracle containing reference values

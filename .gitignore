@@ -1,0 +1,30 @@
+# Monorepo root .gitignore for Fib (CPU/ and GPU/ retain their own .gitignore files).
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Environment and secrets
+.env
+.env.local
+*.key
+*.pem
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Build, test, profiling, and coverage artifacts
+dist/
+build/
+/coverage.*
+coverage.out
+coverage.html
+*.out
+*.prof
+*.tmp
+*.test

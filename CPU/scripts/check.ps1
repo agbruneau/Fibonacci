@@ -37,9 +37,9 @@
 #      - linters.settings.gosec.excludes (G104 only, duplicate of errcheck;
 #        G115 is active globally);
 #   2. in-source annotations audited by TestRepoInvariants/NoUnjustifiedNolint:
-#      3 targeted inline //nolint directives (cli/completion/bash.go,
-#      fibonacci/fft.go, fibonacci/fibonacci_property_test.go) plus targeted
-#      #nosec G115 / G304 annotations with documented bounds/rationale.
+#      0 production //nolint directives (1 test-only //nolint in
+#      fibonacci/fibonacci_property_test.go) plus targeted #nosec G115 / G304
+#      annotations with documented bounds/rationale.
 # Anything golangci-lint still reports outside those two sets is a real finding.
 #
 # -CoverageOnly: skip to a no-race test run + the coverage floor (parity with

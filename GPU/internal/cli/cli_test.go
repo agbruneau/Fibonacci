@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/dag"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/protocol"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/sysinfo"
+	"github.com/agbruneau/Fib/GPU/internal/dag"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/protocol"
+	"github.com/agbruneau/Fib/GPU/internal/sysinfo"
 )
 
 func TestParseIndexStrictENGALL01(t *testing.T) {

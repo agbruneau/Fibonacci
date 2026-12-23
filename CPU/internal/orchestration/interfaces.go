@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // Re-exported aliases of fibonacci package types. UI/presentation packages

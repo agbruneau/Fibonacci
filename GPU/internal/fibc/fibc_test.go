@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
 )
 
 type goldenVector struct {

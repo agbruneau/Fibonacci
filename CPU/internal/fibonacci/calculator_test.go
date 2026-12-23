@@ -14,9 +14,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 func TestFibCalculator_Name(t *testing.T) {

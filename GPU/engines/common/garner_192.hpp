@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -104,9 +105,33 @@ inline void reconstruct_and_carry_64(
     const size_t m = std::min(n, out_cap);
 
     // Any non-zero coefficient at index >= out_cap overflows out_cap immediately.
-    for (size_t i = m; i < n; ++i) {
-        if ((r1[i] | r2[i] | r3[i]) != 0ULL) {
+    if (parallel_chunks && n > m && (n - m) >= 65536U) {
+        const size_t tail_len = n - m;
+        const size_t num_blocks = std::min<size_t>(64U, tail_len / 16384U);
+        std::atomic<bool> overflowed{false};
+        parallel_chunks(num_blocks, [&](size_t first_b, size_t last_b) {
+            for (size_t b = first_b; b < last_b; ++b) {
+                if (overflowed.load(std::memory_order_relaxed)) {
+                    return;
+                }
+                const size_t lo = m + (b * tail_len) / num_blocks;
+                const size_t hi = m + ((b + 1U) * tail_len) / num_blocks;
+                for (size_t i = lo; i < hi; ++i) {
+                    if ((r1[i] | r2[i] | r3[i]) != 0ULL) {
+                        overflowed.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
+        });
+        if (overflowed.load(std::memory_order_relaxed)) {
             throw std::overflow_error("garner carry overflow beyond out_cap");
+        }
+    } else {
+        for (size_t i = m; i < n; ++i) {
+            if ((r1[i] | r2[i] | r3[i]) != 0ULL) {
+                throw std::overflow_error("garner carry overflow beyond out_cap");
+            }
         }
     }
 

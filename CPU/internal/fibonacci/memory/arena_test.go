@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/fibmath"
 )
 
 func TestCalculationArena_AllocBigInt(t *testing.T) {

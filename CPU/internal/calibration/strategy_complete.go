@@ -9,8 +9,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // ErrMissingFastCalculator is returned by CompleteStrategy.Calibrate

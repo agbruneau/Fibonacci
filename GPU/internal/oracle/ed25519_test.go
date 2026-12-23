@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 func TestTitanCertV1BackwardCompatibility(t *testing.T) {

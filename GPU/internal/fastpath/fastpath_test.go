@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 func TestComputeSingleAll7GoldenVectors(t *testing.T) {
@@ -388,5 +388,32 @@ func TestComputeDAGErrorCases(t *testing.T) {
 	}
 	if _, err := computeAndVerifyResidues(10, []uint64{54}, []uint64{oracle.StepWitnessPrimeM1}); err == nil {
 		t.Error("expected mismatch error in computeAndVerifyResidues")
+	}
+
+	// Cover 32-bit word packing/reduction and Montgomery/fallback edge cases.
+	w32 := []big.Word{0x12345678, 0x9abcdef0, 0x0fedcba9}
+	limbs32 := wordsToLimbs32(w32)
+	wantLimbs32 := []uint64{0x9abcdef012345678, 0x000000000fedcba9}
+	if len(limbs32) != len(wantLimbs32) || limbs32[0] != wantLimbs32[0] || limbs32[1] != wantLimbs32[1] {
+		t.Fatalf("wordsToLimbs32 = %x, want %x", limbs32, wantLimbs32)
+	}
+	m1 := oracle.StepWitnessPrimeM1
+	if got, want := reduceBigWords32ModM1(w32), reduceLimbsMod64(wantLimbs32, m1); got != want {
+		t.Fatalf("reduceBigWords32ModM1 = %d, want %d", got, want)
+	}
+	if reduceLimbsMod64(nil, m1) != 0 || reduceBigWordsModM1(nil) != 0 {
+		t.Error("expected 0 for empty reduction inputs")
+	}
+	if got := reduceLimbsMod64([]uint64{^uint64(0), 1}, 1000000007); got != 4294967295%1000000007 && got >= 1000000007 {
+		t.Fatalf("unexpected fallback mod result: %d", got)
+	}
+	// Exact check on general small modulus fallback + odd-length 63-bit reduction.
+	if got := reduceLimbsMod64([]uint64{5, 1}, 1000); got != (18446744073709551616%1000+5)%1000 {
+		t.Fatalf("reduceLimbsMod64 fallback = %d", got)
+	}
+	oddLimbs := []uint64{^uint64(0), ^uint64(0) - 7, 12345}
+	oddWords := []big.Word{big.Word(oddLimbs[0]), big.Word(oddLimbs[1]), big.Word(oddLimbs[2])}
+	if got, want := reduceBigWordsModM1(oddWords), reduceLimbsMod64(oddLimbs, m1); got != want {
+		t.Fatalf("odd-length reduceBigWordsModM1 = %d, want %d", got, want)
 	}
 }

@@ -27,7 +27,7 @@ NVCC_TEST_FLAGS := $(NVCC_COMMON_FLAGS) $(TEST_ARCH_FLAGS)
 HOST_CXXFLAGS := -std=c++20 -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
 	-pthread -Wall -Wextra -Werror -I../common -Iinclude
 
-HOST_REL_CXXFLAGS := -std=c++20 -O3 -mno-avx512f -pthread -Wall -Wextra -Werror \
+HOST_REL_CXXFLAGS := -std=c++20 -O3 -march=x86-64-v3 -mno-avx512f -pthread -Wall -Wextra -Werror \
 	-I../common -Iinclude
 
 COMMON_HDRS := $(wildcard ../common/*.hpp) $(wildcard include/*.cuh) $(wildcard include/*.hpp)
@@ -56,11 +56,16 @@ $(OBJ_DIR)/%.o: src/%.cu $(COMMON_HDRS) | $(OBJ_DIR)
 
 $(BIN): $(CUDA_OBJS)
 	$(NVCC) -std=c++20 -O3 --cudart static $(CUDA_ARCH_FLAGS) $^ -Xlinker -lpthread -o $@
-	@if ldd $@ | grep -qE 'libcudart\.so|libcufft\.so|libgmp\.so|libzstd\.so'; then \
-		echo "ERROR: forbidden dynamic library dependency in $@"; \
-		ldd $@; \
+	@if objdump -d $@ | grep -q 'zmm'; then \
+		echo "ERROR: AVX-512 zmm instruction found in $@" >&2; \
 		exit 1; \
 	fi
+	@if ldd $@ | grep -qE 'libcudart\.so|libcufft\.so|libgmp\.so|libzstd\.so|libcrypto\.so|libssl\.so|liburing\.so'; then \
+		echo "ERROR: forbidden dynamic library dependency in $@" >&2; \
+		ldd $@ >&2; \
+		exit 1; \
+	fi
+	@echo "[OK] built $@ (0 zmm, 0 forbidden dynamic libs)"
 
 check-ptxas-spill: | $(OBJ_DIR)
 	@echo "==> Checking ptxas stack frames and register spills across sm_80..sm_120..."

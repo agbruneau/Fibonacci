@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 )
 
 // isFlagSet reports whether any of the named flags was explicitly set on the

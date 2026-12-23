@@ -331,3 +331,33 @@ func TestEstimateMemoryUsageBaselineOnlyAboveSmallN(t *testing.T) {
 		t.Errorf("n=%d engages the FFT machinery and must carry the floor, got %d", baselineMinN+1, got)
 	}
 }
+
+func TestEstimateFIBCBytesAndRange(t *testing.T) {
+	t.Parallel()
+
+	if got := EstimateFIBCBytes(0); got != 24 {
+		t.Errorf("EstimateFIBCBytes(0) = %d, want 24", got)
+	}
+	if got := EstimateFIBCBytes(1); got != 32 {
+		t.Errorf("EstimateFIBCBytes(1) = %d, want 32", got)
+	}
+	if got := EstimateFIBCBytes(100); got < 32 {
+		t.Errorf("EstimateFIBCBytes(100) = %d, want >= 32", got)
+	}
+	if got := EstimateFIBCBytes(math.MaxUint64); got == 0 {
+		t.Error("EstimateFIBCBytes(MaxUint64) should not wrap to 0")
+	}
+
+	if got := EstimateFIBCRangeBytes(10, 5); got != 0 {
+		t.Errorf("EstimateFIBCRangeBytes(10, 5) = %d, want 0", got)
+	}
+	if got := EstimateFIBCRangeBytes(0, 0); got != 24 {
+		t.Errorf("EstimateFIBCRangeBytes(0, 0) = %d, want 24", got)
+	}
+	if got := EstimateFIBCRangeBytes(0, 10); got < 11*24 {
+		t.Errorf("EstimateFIBCRangeBytes(0, 10) = %d, want >= %d", got, 11*24)
+	}
+	if got := EstimateFIBCRangeBytes(0, math.MaxUint64); got != math.MaxUint64 {
+		t.Errorf("EstimateFIBCRangeBytes(0, MaxUint64) = %d, want MaxUint64", got)
+	}
+}

@@ -7,7 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
 )
 
 func TestValidateMemoryBudget_NoLimit(t *testing.T) {
@@ -189,5 +190,45 @@ func TestValidateOutputDiskSpace(t *testing.T) {
 		OutputFile: outPath,
 	}); err != nil {
 		t.Fatalf("unexpected error with 1 TiB free: %v", err)
+	}
+}
+
+func TestEstimateOutputBytes_AllModes(t *testing.T) {
+	t.Parallel()
+
+	if got := EstimateOutputBytes(AppConfig{N: 100, Format: FormatBin}); got != 0 {
+		t.Fatalf("empty OutputFile: got %d, want 0", got)
+	}
+	if got := EstimateOutputBytes(AppConfig{N: 100, Format: FormatSci, OutputFile: "out.sci"}); got != 4096 {
+		t.Fatalf("single sci: got %d, want 4096", got)
+	}
+	if got := EstimateOutputBytes(AppConfig{N: 100, Format: FormatNone, OutputFile: "out.txt"}); got != 4096 {
+		t.Fatalf("single none: got %d, want 4096", got)
+	}
+	if got, want := EstimateOutputBytes(AppConfig{N: 100, Format: FormatBin, OutputFile: "out.fibc"}), memory.EstimateFIBCBytes(100); got != want {
+		t.Fatalf("single bin: got %d, want %d", got, want)
+	}
+
+	// List mode: invalid spec returns 0.
+	if got := EstimateOutputBytes(AppConfig{List: "10..5", OutputFile: "out.fibc"}); got != 0 {
+		t.Fatalf("invalid list spec: got %d, want 0", got)
+	}
+	// List mode scientific: exact count * (prec + 16).
+	if got := EstimateOutputBytes(AppConfig{List: "0..9", Format: FormatSci, Precision: 7, OutputFile: "out.sci"}); got != 10*(7+16) {
+		t.Fatalf("list sci: got %d, want %d", got, 10*(7+16))
+	}
+	// List mode scientific overflow saturation on full uint64 range.
+	if got := EstimateOutputBytes(AppConfig{Range: "0..18446744073709551615", Format: FormatSci, Precision: 7, OutputFile: "out.sci"}); got != math.MaxUint64 {
+		t.Fatalf("list sci overflow: got %d, want MaxUint64", got)
+	}
+	// List mode explicit indices binary: sum of EstimateFIBCBytes.
+	wantIdx := memory.EstimateFIBCBytes(0) + memory.EstimateFIBCBytes(10) + memory.EstimateFIBCBytes(100)
+	if got := EstimateOutputBytes(AppConfig{List: "0,10,100", Format: FormatBin, OutputFile: "out.fibc"}); got != wantIdx {
+		t.Fatalf("list indices bin: got %d, want %d", got, wantIdx)
+	}
+	// List mode range binary: matches EstimateFIBCRangeBytes.
+	wantRange := memory.EstimateFIBCRangeBytes(5, 50)
+	if got := EstimateOutputBytes(AppConfig{Range: "5..50", Format: FormatBin, OutputFile: "out.fibc"}); got != wantRange {
+		t.Fatalf("list range bin: got %d, want %d", got, wantRange)
 	}
 }

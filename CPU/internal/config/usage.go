@@ -4,7 +4,7 @@ import (
 	"flag"
 	"fmt"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // setCustomUsage configures the flag set with a colored usage function.

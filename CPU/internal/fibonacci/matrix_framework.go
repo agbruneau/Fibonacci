@@ -10,7 +10,7 @@ import (
 	"math/bits"
 	"runtime"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // SquareSymmetricMatrixFunc is the function signature for symmetric matrix squaring.

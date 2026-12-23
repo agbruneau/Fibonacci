@@ -23,4 +23,13 @@ func subVW(z, x []Word, y Word) (c Word)
 func shlVU(z, x []Word, s uint) (c Word)
 
 //go:noescape
+func shrVU(z, x []Word, s uint) (c Word)
+
+//go:noescape
 func addMulVVW(z, x []Word, y Word) (c Word)
+
+//go:noescape
+func addSubVV(sum, diff, x, y []Word) (c, b Word)
+
+//go:noescape
+func negVV(z, y []Word, borrow Word) (b Word)

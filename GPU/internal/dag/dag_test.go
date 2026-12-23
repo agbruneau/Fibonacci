@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/dag"
+	"github.com/agbruneau/Fib/GPU/internal/dag"
 )
 
 func TestBuildPlanErrors(t *testing.T) {

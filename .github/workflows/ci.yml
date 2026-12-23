@@ -1,0 +1,414 @@
+# Continuous integration for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + cross-engine interop).
+#
+# Tool versions for Go linters and vulnerability scanners are read directly from
+# CPU/scripts/tools.env and GPU/scripts/tools.env (validated for synchronization
+# by scripts/check.sh --root-only). Nothing installs tools at @latest.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Mondays 04:17 UTC — weekly mutation fuzzing (cpu-fuzz job only).
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpu-gate:
+    name: CPU gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: CPU
+    env:
+      GOFLAGS: -trimpath
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "FAIL: CPU/ is not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "OK: gofmt"
+
+      - name: go mod tidy -diff
+        shell: bash
+        run: go mod tidy -diff
+
+      - name: Run CPU gate (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: bash scripts/check.sh
+
+      - name: Run CPU gate (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
+  cpu-gmp:
+    name: CPU GMP build tag
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CPU
+    env:
+      GOFLAGS: -trimpath
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Install libgmp
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgmp-dev
+
+      - name: Build with -tags gmp
+        run: go build -tags gmp ./...
+
+      - name: Vet with -tags gmp
+        run: go vet -tags gmp ./internal/fibonacci/
+
+      - name: Test with -tags gmp -race
+        run: go test -tags gmp -race -shuffle=on -count=1 ./internal/fibonacci/
+
+      - name: Verify -algo all runs four calculators
+        run: |
+          out="$(NO_COLOR=1 go run -tags gmp ./cmd/fibcalc -n 100000 -algo all)"
+          echo "$out"
+          test "$(echo "$out" | grep -c 'Success$')" -eq 4
+
+      - name: Benchmark Fast Doubling against GMP
+        run: |
+          { go version; echo "runner: ${RUNNER_OS} ${RUNNER_ARCH}, nproc $(nproc)"; \
+            grep -m1 'model name' /proc/cpuinfo; echo "commit: ${GITHUB_SHA}, run: ${GITHUB_RUN_ID}"; \
+            go test -tags gmp -bench='BenchmarkFibonacci/FastDoubling|BenchmarkGMPCalculator' \
+              -benchmem -run='^$' -count=5 -benchtime=1x ./internal/fibonacci/; } | tee bench-gmp.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-gmp
+          path: CPU/bench-gmp.txt
+
+  cpu-cross-build:
+    name: CPU cross-build (386, arm, arm64, purego, OS matrix)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CPU
+    env:
+      GOFLAGS: -trimpath
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Build and vet GOARCH=386 (includes tests)
+        run: |
+          GOOS=linux GOARCH=386 go build ./...
+          GOOS=linux GOARCH=386 go vet ./...
+
+      - name: Cross-build linux/arm, linux/arm64, windows, darwin
+        run: |
+          GOOS=linux GOARCH=arm go build ./...
+          GOOS=linux GOARCH=arm64 go build ./...
+          GOOS=windows GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=arm64 go build ./...
+          GOOS=darwin GOARCH=amd64 go build ./...
+          GOOS=darwin GOARCH=arm64 go build ./...
+
+      - name: Vet, test, and cross-build -tags purego
+        run: |
+          go vet -tags purego ./internal/bigfft/ ./internal/fibonacci/
+          go test -tags purego -race -count=1 ./internal/bigfft/ ./internal/fibonacci/
+          GOOS=linux GOARCH=386 go build -tags purego ./...
+
+  cpu-docker:
+    name: CPU Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Base image digests (drift report)
+        continue-on-error: true
+        run: |
+          set -x
+          for ref in $(sed -n 's/^FROM \([^ @]*\).*/\1/p' CPU/Dockerfile); do
+            echo "===================================================== $ref"
+            docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' || echo "MANIFEST-DIGEST-FAILED"
+            docker buildx imagetools inspect "$ref" --format '{{.Manifest.MediaType}}' || true
+          done
+          set +x
+          echo "Pinned in CPU/Dockerfile:"
+          grep -n '^FROM' CPU/Dockerfile
+
+      - name: Compute build metadata
+        id: meta
+        run: |
+          echo "version=$(git describe --tags --always --dirty)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./CPU
+          file: ./CPU/Dockerfile
+          push: false
+          load: true
+          tags: fibcalc:ci
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.commit }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      - name: Verify version is injected
+        run: |
+          out="$(docker run --rm fibcalc:ci --version)"
+          echo "$out"
+          if echo "$out" | grep -qi 'unknown'; then
+            echo "FAIL: version symbols not injected"
+            exit 1
+          fi
+          echo "OK: version injected"
+
+      - name: Smoke test binary
+        run: docker run --rm fibcalc:ci -n 1000 -algo fast
+
+  cpu-fuzz:
+    name: CPU fuzz (${{ matrix.target }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CPU
+    env:
+      GOFLAGS: -trimpath
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pkg: ./internal/bigfft
+            target: FuzzMul
+          - pkg: ./internal/bigfft
+            target: FuzzSqr
+          - pkg: ./internal/bigfft
+            target: FuzzNTTMulSqr
+          - pkg: ./internal/fibonacci
+            target: FuzzFastDoublingConsistency
+          - pkg: ./internal/fibonacci
+            target: FuzzFFTBasedConsistency
+          - pkg: ./internal/fibonacci
+            target: FuzzFibonacciIdentities
+          - pkg: ./internal/fibonacci
+            target: FuzzProgressMonotonicity
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Fuzz ${{ matrix.target }}
+        run: go test -run='^$' -fuzz='^${{ matrix.target }}$' -fuzztime=120s ${{ matrix.pkg }}
+
+      - name: Upload crashers
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: |
+            CPU/internal/bigfft/testdata/fuzz/
+            CPU/internal/fibonacci/testdata/fuzz/
+          if-no-files-found: ignore
+
+  gpu-go-gate:
+    name: GPU Go gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: GPU
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: GPU/go.mod
+          cache: false
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "FAIL: GPU/ is not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "OK: gofmt"
+
+      - name: Run GPU Go gate (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
+      - name: Run GPU Go gate (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOTOOLCHAIN=local
+          . scripts/tools.env
+
+          EXPECTED_MODULE="github.com/agbruneau/Fib/GPU"
+          COVERAGE_FLOOR=90.0
+          FIBC_COVERAGE_FLOOR=95.0
+          ORACLE_COVERAGE_FLOOR=95.0
+
+          fibc_cov_tmp="$(mktemp)"
+          oracle_cov_tmp="$(mktemp)"
+          trap 'rm -f coverage.out "${fibc_cov_tmp}" "${oracle_cov_tmp}"' EXIT
+
+          go build ./...
+          mods="$(go list -m all)"
+          if [ "$(printf '%s\n' "${mods}" | wc -l | tr -d ' ')" -ne 1 ] || [ "${mods}" != "${EXPECTED_MODULE}" ]; then
+            echo "FAIL: unexpected module dependencies: ${mods}"
+            exit 1
+          fi
+          if [ -e go.sum ]; then
+            echo "FAIL: go.sum must not exist in zero-dependency module"
+            exit 1
+          fi
+
+          mkdir -p build
+          VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo '0.2.0-m2')"
+          COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+          go build -ldflags="-s -w -X github.com/agbruneau/Fib/GPU/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fib/GPU/internal/cli.Commit=${COMMIT}" -trimpath -o build/fibtitan ./cmd/fibtitan
+          export FIBTITAN_BIN="${PWD}/build/fibtitan"
+
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -p=1 -race -shuffle=on -count=1 -timeout 30m -covermode=atomic -coverprofile coverage.out ./...
+          go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants|TestInvariantCheckersRejectViolations)$'
+
+          vec_count=0
+          for f in contracts/fib_*.fibc; do
+            ./build/fibtitan verify -q "${f}"
+            vec_count=$((vec_count + 1))
+          done
+          test "${vec_count}" -eq 6
+
+          ver_out="$(./build/fibtitan --version 2>&-)"
+          test -n "${ver_out}"
+
+          go run "${GOLANGCI_LINT}" run ./...
+
+          total="$(LC_ALL=C go tool cover -func coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+          echo "Total coverage: ${total}%"
+          LC_ALL=C awk -v t="${total}" -v f="${COVERAGE_FLOOR}" 'BEGIN { exit !(t+0 > f+0) }'
+
+          check_pkg_floor() {
+            local sub="$1" floor="$2" tmp="$3"
+            head -n 1 coverage.out > "${tmp}"
+            grep "^${EXPECTED_MODULE}/${sub}/" coverage.out >> "${tmp}"
+            local pct
+            pct="$(LC_ALL=C go tool cover -func "${tmp}" | awk '/^total:/ {gsub(/%/,"",$3); print $3}')"
+            echo "${sub} coverage: ${pct}%"
+            LC_ALL=C awk -v t="${pct}" -v f="${floor}" 'BEGIN { exit !(t+0 >= f+0) }'
+          }
+          check_pkg_floor "internal/fibc" "${FIBC_COVERAGE_FLOOR}" "${fibc_cov_tmp}"
+          check_pkg_floor "internal/oracle" "${ORACLE_COVERAGE_FLOOR}" "${oracle_cov_tmp}"
+
+          go run "${GOVULNCHECK}" ./...
+
+  gpu-native-gate:
+    name: GPU native C++20 and CUDA-host gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: GPU
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: GPU/go.mod
+          cache: false
+
+      - name: Build fibtitan-cpu native worker
+        run: make build-cpu
+
+      - name: Run full GPU gate (Go + C++20 ASan/TSan/gcov + CUDA host)
+        run: bash scripts/check.sh
+
+  interop-fibc:
+    name: Cross-engine FIBC v1 and sci interop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Verify tools.env sync and root Markdown links
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: bash scripts/check.sh --root-only
+
+      - name: Run cross-engine interop suite (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: bash scripts/test-interop.sh
+
+      - name: Run cross-engine interop suite (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-interop.ps1

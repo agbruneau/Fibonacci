@@ -7,8 +7,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/metrics"
+	"github.com/agbruneau/Fib/CPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/metrics"
 )
 
 // EMA smoothing constants for speed calculation.

@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // TestConfigureFFTCacheDefault verifies that configureFFTCache applies dynamic

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -10,8 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibc"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibc"
+	"github.com/agbruneau/Fib/CPU/internal/metrics"
 )
 
 type errWriter struct{}
@@ -114,6 +116,86 @@ func TestWriteResultToFile(t *testing.T) {
 			t.Error("nil result with non-empty path must fail")
 		}
 	})
+}
+
+type failOnNthWrite struct {
+	failAt int
+	calls  int
+}
+
+func (w *failOnNthWrite) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls >= w.failAt {
+		return 0, errors.New("write error")
+	}
+	return len(p), nil
+}
+
+func TestWriteOutputFileAndDisplayIndicatorsCoverage(t *testing.T) {
+	t.Parallel()
+
+	// writeOutputFile empty path is a no-op.
+	if err := writeOutputFile("", func(io.Writer) error { return errors.New("must not run") }); err != nil {
+		t.Fatalf("writeOutputFile empty path: got %v, want nil", err)
+	}
+
+	// writeOutputFile cleans up temp file on callback failure and does not create target.
+	tmpDir := t.TempDir()
+	failPath := filepath.Join(tmpDir, "should-not-exist.out")
+	boom := errors.New("callback failed")
+	if err := writeOutputFile(failPath, func(io.Writer) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("writeOutputFile callback failure: got %v, want %v", err, boom)
+	}
+	if _, err := os.Stat(failPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target file should not exist after failed write, stat err=%v", err)
+	}
+
+	// writeOutputFile rejects impossible parent directory (existing regular file).
+	blocker := filepath.Join(tmpDir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+	if err := writeOutputFile(filepath.Join(blocker, "child.out"), func(io.Writer) error { return nil }); err == nil {
+		t.Fatal("expected error when parent directory is a regular file")
+	}
+
+	// displayIndicators: even and odd parity + error propagation on each Fprintf call.
+	for _, isEven := range []bool{true, false} {
+		ind := &metrics.Indicators{
+			BitsPerSecond:        1e6,
+			DigitsPerSecond:      3e5,
+			DoublingSteps:        20,
+			StepsPerSecond:       1000,
+			GoldenRatioDeviation: 0.0012,
+			IsEven:               isEven,
+		}
+		var buf bytes.Buffer
+		if err := displayIndicators(&buf, ind); err != nil {
+			t.Fatalf("displayIndicators(isEven=%v): %v", isEven, err)
+		}
+		wantParity := "odd"
+		if isEven {
+			wantParity = "even"
+		}
+		if !strings.Contains(buf.String(), wantParity) {
+			t.Errorf("displayIndicators missing parity %q:\n%s", wantParity, buf.String())
+		}
+		for failAt := 1; failAt <= 6; failAt++ {
+			if err := displayIndicators(&failOnNthWrite{failAt: failAt}, ind); err == nil {
+				t.Errorf("displayIndicators should fail when write #%d errors", failAt)
+			}
+		}
+	}
+
+	// formatThreshold disabled + PrintExecutionMode empty slice.
+	if got := formatThreshold(config.ThresholdDisabled); got != "disabled" {
+		t.Errorf("formatThreshold(disabled) = %q, want \"disabled\"", got)
+	}
+	var emptyBuf bytes.Buffer
+	PrintExecutionMode(nil, &emptyBuf)
+	if emptyBuf.Len() != 0 {
+		t.Errorf("PrintExecutionMode(nil) wrote %q, want empty", emptyBuf.String())
+	}
 }
 
 func TestWriteListToFile(t *testing.T) {

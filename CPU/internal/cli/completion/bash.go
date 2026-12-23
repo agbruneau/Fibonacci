@@ -15,8 +15,7 @@ type bashCase struct {
 func bashStaticValueCase(f FlagCompletion) bashCase {
 	return bashCase{
 		patterns: []string{"--" + f.Long},
-		//nolint:gocritic // %s intentionnel: litteral bash -W, %q=quoting Go non-shell; echappement via escape.go
-		body: fmt.Sprintf(`COMPREPLY=( $(compgen -W "%s" -- "${cur}") )`, formatAlgoListBash(f.Values)),
+		body:     `COMPREPLY=( $(compgen -W "` + formatAlgoListBash(f.Values) + `" -- "${cur}") )`,
 	}
 }
 

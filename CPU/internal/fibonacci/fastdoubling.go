@@ -10,9 +10,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // maxArenaPoolWords caps the size of a CalculationArena retained in the pool

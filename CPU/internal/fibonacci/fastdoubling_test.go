@@ -8,7 +8,7 @@ import (
 	"math/bits"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
 )
 
 func TestShouldParallelizeMultiplication(t *testing.T) {

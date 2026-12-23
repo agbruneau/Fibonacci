@@ -1,12 +1,12 @@
-# `FibTitan` — Cinquième Moteur Universel Autonome (`F(0)..F(2T)` `<= 60 min` Local `0 CU`, Extension `F(4,39T+)` & `TitanCert v1.1`)
+# `FibTitan` (`GPU/`) — Moteur Universel Autonome CPU/CUDA/OOC (`F(0)..F(2T)` `<= 60 min` Local `0 CU`, Extension `F(4,39T+)` & `TitanCert v1.1`)
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/`](../FibCPU/README.md) · [`FibPolyglotte/`](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · **`FibTitan/` (ici)** · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md)
+> **Monorepo [`agbruneau/Fib`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · **`GPU/` (`FibTitan`, ici)**
 
-`FibTitan` est le cinquième moteur autonome du monorepo `agbruneau/Fibonacci`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`), avec attestation cryptographique légère `TitanCert v1 / v1.1` (`<= 4 Kio`, `16..32` premiers de 63 bits, Merkle RFC 6962 et signature Ed25519 optionnels).
+`FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26.1+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`), avec attestation cryptographique légère `TitanCert v1 / v1.1` (`<= 4 Kio`, `16..32` premiers de 63 bits, Merkle RFC 6962 et signature Ed25519 optionnels).
 
 ## 1. Architecture Boîte Noire, DAG `10/11/4` & Contrats
 
-- **Isolation stricte (`ARC-01`, `AGENTS.md`)** : module `github.com/agbruneau/Fibonacci/FibTitan` (`go 1.26`, `0` dépendance externe), zéro import vers `FibCPU`, `FibPolyglotte`, `FibGPU`, `FibCPUGPU`, `cockpit` ou `tests` (vérifié par `TestRepoInvariants/NoNeighborInternalImports`).
+- **Isolation stricte (`ARC-01`)** : module `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance externe), zéro import vers `CPU` ou les anciens modules frères (vérifié par `TestRepoInvariants/NoNeighborInternalImports`).
 - **Bijection Clean Architecture (`ARC-02`)** : exactement **`10` paquets / `11` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), verrouillés dans `internal/arch_test.go` (`TestArchitectureLayering`).
 - **Exécution directe sans shell (`SEC-EXEC-01`)** : liste blanche AST stricte (`fibtitan-cpu`, `fibtitan-cuda`, `nvidia-smi`), zéro shell (`sh`/`bash`/`cmd`/`powershell`), zéro `os.StartProcess` / `syscall.Exec`, zéro `unsafe` sur 100 % du code Linux/WSL2 (seul confinement AST admis : les `3` appels Win32 `kernel32.dll` de `internal/sysinfo/probe_windows.go` sous `//go:build windows`).
 - **Codes de sortie alignés `ARC-07` (`D-07`)** : `0` (`ExitOK`), `2` (`ExitUsage`), `3` (`ExitVerifyFail`), `4` (`ExitRuntimeIO` : infra/ressource/RAM/VRAM/disque/worker/E-S), `5` (`ExitTimeout` : `--timeout` ou signal `SIGINT`/`SIGTERM` ; délai par défaut de `120m` / `7 200 s` pour `calc` et `list`, surchargeable par `--timeout <durée>`).
@@ -40,10 +40,10 @@ Conformément à la décision actée `D-08` (`EF-01`, `ENF-09`) :
 
 ```bash
 # WSL2 Ubuntu 24.04 LTS — compilation Go + workers natifs C++20/CUDA
-cd /mnt/c/Github/Fibonacci/FibTitan
+cd /mnt/c/Github/Fib/GPU
 make build-go build-cpu build-cuda
 
-# Porte qualité complète POSIX/WSL2 (Go > 90,0 % strict, >= 95,0 % fibc/oracle, C++20 > 90,0 %, lint, govulncheck, purge D-08)
+# Porte qualité complète POSIX/WSL2 (Go > 90,0 % strict, >= 95,0 % fibc/oracle, C++20 > 90,0 %, CUDA host/spill/device, lint, govulncheck, purge D-08)
 ./scripts/check.sh
 
 # Validation native détaillée C++20 et CUDA (ASan/UBSan, TSan, SHA-NI, couverture > 90,0 %, 0 spill PTX, compute-sanitizer)
@@ -53,14 +53,14 @@ make -C engines/cuda check-ptxas-spill test test-sanitizer coverage-host
 
 ```powershell
 # Windows 11 — PowerShell 5.1 (porte qualité Go + invariants AST + lint + govulncheck + purge D-08)
-Set-Location c:\Github\Fibonacci\FibTitan
+Set-Location C:\Github\Fib\GPU
 .\scripts\check.ps1
 ```
 
 ### Utilisation CLI & Validation OOC Déterministe (`--leaf-limbs 64`, `< 1 s`)
 
 ```bash
-cd /mnt/c/Github/Fibonacci/FibTitan
+cd /mnt/c/Github/Fib/GPU
 
 # Diagnostic hôte, planification pré-vol, calcul défaut D-08 et vérification
 ./build/fibtitan version
@@ -194,4 +194,4 @@ Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 h
 
 - Spécification et plan : [`PRD.md`](PRD.md) (v2.2) · [`PLAN.md`](PLAN.md) · [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`LICENSE`](LICENSE)
 - Portes et build : [`Makefile`](Makefile) · [`scripts/check.sh`](scripts/check.sh) · [`scripts/check.ps1`](scripts/check.ps1)
-- Référentiels monorepo : [`../README.md`](../README.md) · [`../AGENTS.md`](../AGENTS.md) · [`../AuditCriteria.md`](../AuditCriteria.md) · [`../cockpit/README.md`](../cockpit/README.md) · [`../tests/README.md`](../tests/README.md) · [`../architecture/README.md`](../architecture/README.md)
+- Référentiels monorepo : [`../README.md`](../README.md) · [`../CPU/README.md`](../CPU/README.md)

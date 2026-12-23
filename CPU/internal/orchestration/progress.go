@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 const maxETADuration = 24 * time.Hour

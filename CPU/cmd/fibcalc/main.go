@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/app"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/app"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 )
 
 func main() {

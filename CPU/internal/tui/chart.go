@@ -7,7 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/format"
 )
 
 // ChartModel renders a progress bar, ETA, and system metrics sparklines.

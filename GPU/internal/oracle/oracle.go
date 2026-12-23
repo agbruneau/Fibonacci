@@ -72,7 +72,6 @@ const (
 )
 
 var (
-	smallPrimes    = [16]uint64{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53}
 	sinclair7Bases = [7]uint64{2, 325, 9375, 28178, 450775, 9780504, 1795265022}
 
 	// ForbiddenPrimes lists the 42 fixed NTT and witness primes excluded from interactive challenges.
@@ -178,18 +177,13 @@ func ExactBitlen(n uint64) uint64 {
 }
 
 // IsPrime64 deterministically tests primality for any 64-bit unsigned integer
-// using a small-prime pre-sieve and the 7-base Sinclair Miller-Rabin set.
+// using a constant-divisor small-prime pre-sieve and the 7-base Sinclair Miller-Rabin set.
 func IsPrime64(n uint64) bool {
 	if n < 2 {
 		return false
 	}
-	for _, p := range smallPrimes {
-		if n == p {
-			return true
-		}
-		if n%p == 0 {
-			return false
-		}
+	if smallPrime, decided := checkSmallPrimes(n); decided {
+		return smallPrime
 	}
 	if n < 59*59 {
 		return true
@@ -197,26 +191,65 @@ func IsPrime64(n uint64) bool {
 
 	s := bits.TrailingZeros64(n - 1)
 	d := (n - 1) >> uint(s)
-	for _, a := range sinclair7Bases {
-		base := a % n
-		if base == 0 {
-			continue
+	m := newMont64Base(n)
+	negOneMont := n - m.r1
+	// Test base 2 first without computing r2 (rejects virtually all composites in 1 base).
+	base2Mont := addMod64(m.r1, m.r1, n)
+	if !passesMillerRabinBaseMont(m, base2Mont, d, s, negOneMont) {
+		return false
+	}
+	_, m.r2 = bits.Div64(m.r1, 0, n)
+	for _, a := range sinclair7Bases[1:] {
+		base := a
+		if base >= n {
+			base %= n
+			if base == 0 {
+				continue
+			}
 		}
-		if !passesMillerRabinBase(n, base, d, s) {
+		if !passesMillerRabinBaseMont(m, m.mul(base, m.r2), d, s, negOneMont) {
 			return false
 		}
 	}
 	return true
 }
 
-func passesMillerRabinBase(n, base, d uint64, s int) bool {
-	x := powMod64(base, d, n)
-	if x == 1 || x == n-1 {
+func checkSmallPrimes(n uint64) (isPrime, decided bool) {
+	if n&1 == 0 {
+		return n == 2, true
+	}
+	if n <= 53 {
+		switch n {
+		case 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53:
+			return true, true
+		default:
+			return false, true
+		}
+	}
+	if dividesSmallPrimeLo(n) || dividesSmallPrimeHi(n) {
+		return false, true
+	}
+	return false, false
+}
+
+func dividesSmallPrimeLo(n uint64) bool {
+	return n%3 == 0 || n%5 == 0 || n%7 == 0 || n%11 == 0 ||
+		n%13 == 0 || n%17 == 0 || n%19 == 0 || n%23 == 0
+}
+
+func dividesSmallPrimeHi(n uint64) bool {
+	return n%29 == 0 || n%31 == 0 || n%37 == 0 || n%41 == 0 ||
+		n%43 == 0 || n%47 == 0 || n%53 == 0
+}
+
+func passesMillerRabinBaseMont(m mont64, baseMont, d uint64, s int, negOneMont uint64) bool {
+	x := m.pow(baseMont, d)
+	if x == m.r1 || x == negOneMont {
 		return true
 	}
 	for range s - 1 {
-		x = mulMod64(x, x, n)
-		if x == n-1 {
+		x = m.mul(x, x)
+		if x == negOneMont {
 			return true
 		}
 	}
@@ -276,6 +309,9 @@ func FastDoublingModUint64(n, mod uint64) (fn, fn1 uint64) {
 	if mod <= 1 {
 		return 0, 0
 	}
+	if mod&1 == 1 {
+		return fastDoublingModOddMont(n, mod)
+	}
 	a, b := uint64(0), uint64(1)
 	for i := bits.Len64(n) - 1; i >= 0; i-- {
 		twoB := addMod64(b, b, mod)
@@ -293,18 +329,46 @@ func FastDoublingModUint64(n, mod uint64) (fn, fn1 uint64) {
 	return a, b
 }
 
+func fastDoublingModOddMont(n, mod uint64) (fn, fn1 uint64) {
+	m := newMont64Base(mod)
+	a := uint64(0)
+	b := m.r1
+	for i := bits.Len64(n) - 1; i >= 0; i-- {
+		twoB := addMod64(b, b, mod)
+		twoBMinusA := subMod64(twoB, a, mod)
+		c := m.mul(a, twoBMinusA)
+		d := addMod64(m.mul(a, a), m.mul(b, b), mod)
+		if (n>>uint(i))&1 != 0 {
+			a = d
+			b = addMod64(c, d, mod)
+		} else {
+			a = c
+			b = d
+		}
+	}
+	return m.mul(a, 1), m.mul(b, 1)
+}
+
 // FastDoublingMod2Pow64W computes F(n) mod 2^(64*words) as a little-endian slice of uint64 limbs.
 func FastDoublingMod2Pow64W(n uint64, words int) []uint64 {
 	if words <= 0 {
 		return []uint64{}
 	}
-	a := make([]uint64, words)
-	b := make([]uint64, words)
+	const stackWordCap = 8
+	var stackBuf [6 * stackWordCap]uint64
+	var work []uint64
+	if words <= stackWordCap {
+		work = stackBuf[:6*words]
+	} else {
+		work = make([]uint64, 6*words)
+	}
+	a := work[0*words : 1*words]
+	b := work[1*words : 2*words]
+	c := work[2*words : 3*words]
+	d := work[3*words : 4*words]
+	t1 := work[4*words : 5*words]
+	t2 := work[5*words : 6*words]
 	b[0] = 1
-	c := make([]uint64, words)
-	d := make([]uint64, words)
-	t1 := make([]uint64, words)
-	t2 := make([]uint64, words)
 
 	for i := bits.Len64(n) - 1; i >= 0; i-- {
 		addModW(t1, b, b)
@@ -314,14 +378,17 @@ func FastDoublingMod2Pow64W(n uint64, words int) []uint64 {
 		mulModW(t2, b, b)
 		addModW(d, t1, t2)
 		if (n>>uint(i))&1 != 0 {
-			copy(a, d)
-			addModW(b, c, d)
+			addModW(t1, c, d)
+			a, d = d, a
+			b, t1 = t1, b
 		} else {
-			copy(a, c)
-			copy(b, d)
+			a, c = c, a
+			b, d = d, b
 		}
 	}
-	return a
+	out := make([]uint64, words)
+	copy(out, a)
+	return out
 }
 
 // VerifyTopLimbsBinet validates topLimbs against exact values (n <= 93) or zero-float
@@ -742,14 +809,44 @@ func subMod64(a, b, mod uint64) uint64 {
 	return mod - (b - a)
 }
 
-func powMod64(base, exp, mod uint64) uint64 {
-	res := uint64(1)
-	b := base % mod
+type mont64 struct {
+	p    uint64
+	nInv uint64
+	r1   uint64
+	r2   uint64
+}
+
+func newMont64Base(p uint64) mont64 {
+	inv := p
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	inv *= 2 - p*inv
+	_, r1 := bits.Div64(1, 0, p)
+	return mont64{p: p, nInv: -inv, r1: r1}
+}
+
+func (m mont64) mul(a, b uint64) uint64 {
+	tHi, tLo := bits.Mul64(a, b)
+	q := tLo * m.nInv
+	mpHi, mpLo := bits.Mul64(q, m.p)
+	_, c := bits.Add64(tLo, mpLo, 0)
+	u, carry := bits.Add64(tHi, mpHi, c)
+	if carry != 0 || u >= m.p {
+		u -= m.p
+	}
+	return u
+}
+
+func (m mont64) pow(baseMont, exp uint64) uint64 {
+	res := m.r1
+	cur := baseMont
 	for exp > 0 {
 		if exp&1 != 0 {
-			res = mulMod64(res, b, mod)
+			res = m.mul(res, cur)
 		}
-		b = mulMod64(b, b, mod)
+		cur = m.mul(cur, cur)
 		exp >>= 1
 	}
 	return res
@@ -772,8 +869,17 @@ func subModW(dst, x, y []uint64) {
 func mulModW(dst, x, y []uint64) {
 	clear(dst)
 	w := len(dst)
+	if w == 0 {
+		return
+	}
+	_ = x[w-1]
+	_ = y[w-1]
+	_ = dst[w-1]
 	for i := range w {
 		xi := x[i]
+		if xi == 0 {
+			continue
+		}
 		var carry uint64
 		for j := 0; i+j < w; j++ {
 			hi, lo := bits.Mul64(xi, y[j])

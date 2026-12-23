@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
+	"github.com/agbruneau/Fib/CPU/internal/testutil"
 )
 
 // TestSetCustomUsage_NoColor pins the NO_COLOR contract: the usage text must

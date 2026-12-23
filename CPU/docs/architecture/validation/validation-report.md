@@ -1,6 +1,6 @@
 # Architecture Validation
 
-**Project**: FibCalc (github.com/agbruneau/Fibonacci/FibCPU)
+**Project**: FibCalc (github.com/agbruneau/Fib/CPU)
 
 This document records the architectural invariants that the documentation
 suite asserts and that have been checked against the source code. It is a
@@ -41,8 +41,8 @@ the one `dependency-graph.md` draws. It must print nothing:
 ```sh
 go list -deps=false -f '{{$p := .ImportPath}}{{range .Imports}}{{$p}} -> {{.}}
 {{end}}' ./... \
- | grep -E '^github\.com/agbruneau/Fibonacci/FibCPU/\S+ -> github\.com/agbruneau/Fibonacci/FibCPU/internal/' \
- | sed 's|github.com/agbruneau/Fibonacci/FibCPU/||g' \
+ | grep -E '^github\.com/agbruneau/Fib/CPU/\S+ -> github\.com/agbruneau/Fib/CPU/internal/' \
+ | sed 's|github.com/agbruneau/Fib/CPU/||g' \
  | sed -E 's|internal/fibonacci/memory|fibmem|g;
            s|internal/fibonacci/fibmath|fibmath|g;
            s|internal/cli/completion|completion|g; s|cmd/fibcalc|main|g;

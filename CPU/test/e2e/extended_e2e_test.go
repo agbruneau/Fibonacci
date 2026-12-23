@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -193,5 +194,48 @@ func TestCLI_Formatting(t *testing.T) {
 	// F(70) = 190392490709135 -> 1.903925e+14 (48 bits)
 	if !strings.Contains(outStr, "1.903925e+14") || !strings.Contains(outStr, "48 bits") {
 		t.Errorf("Result missing O(1) scientific or bit-size metadata.\nGot:\n%s", outStr)
+	}
+}
+
+// TestCLI_CryptoCertVerifyAndCompare exercises the full TitanCert v1.1 CLI
+// workflow: -cert-out + -format bin -o, -verify on .fibc and .cert.json,
+// -compare-cert match (exit 0), and tampered/mismatched failure (exit 3).
+func TestCLI_CryptoCertVerifyAndCompare(t *testing.T) {
+	skipShortE2E(t)
+	binPath := buildBinary(t)
+	t.Parallel()
+
+	dir := t.TempDir()
+	fibcPath := filepath.Join(dir, "f500.fibc")
+	certPath := filepath.Join(dir, "f500.cert.json")
+	otherCert := filepath.Join(dir, "f501.cert.json")
+
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(binPath, args...)
+		cmd.Env = append(os.Environ(), "NO_COLOR=1")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	if out, err := run("-n", "500", "-algo", "fast", "-format", "bin", "-o", fibcPath, "-precision", "34", "-merkle-chunk", "16M", "-cert-out", certPath); err != nil {
+		t.Fatalf("cert emit failed: %v\n%s", err, out)
+	}
+	if out, err := run("-verify", fibcPath, "-merkle-chunk", "16M", "-compare-cert", certPath); err != nil ||
+		!strings.Contains(out, "VERIFIED_END_TO_END") || !strings.Contains(out, "CERT_COMPARE: MATCH") {
+		t.Fatalf("verify fibc+compare failed: err=%v\n%s", err, out)
+	}
+	if out, err := run("-verify", certPath); err != nil || !strings.Contains(out, "CERT_CONSISTENT_NOT_E2E_PROOF") {
+		t.Fatalf("verify cert failed: err=%v\n%s", err, out)
+	}
+	if out, err := run("-n", "501", "-algo", "fast", "-precision", "34", "-cert-out", otherCert, "-q"); err != nil {
+		t.Fatalf("f501 cert emit failed: %v\n%s", err, out)
+	}
+	if out, err := run("-verify", certPath, "-compare-cert", otherCert); err == nil {
+		t.Fatalf("expected exit 3 mismatch comparing F(500) vs F(501), got exit 0:\n%s", out)
+	} else {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+			t.Errorf("expected exit code 3 on mismatch, got %v", err)
+		}
 	}
 }

@@ -7,7 +7,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // Options configures the Fibonacci calculation.

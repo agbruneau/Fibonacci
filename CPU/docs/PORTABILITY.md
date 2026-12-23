@@ -19,7 +19,7 @@ E10-R5 / Sprint S4-T5.
 **32-bit: compiles, but is not tested by CI nor distributed.** Since 2026-09-07
 (audit TYP-01), `GOOS=linux GOARCH=386 go build ./...`, `GOARCH=arm` and
 `GOARCH=arm64` all exit 0, and CI guards these three targets
-(`.github/workflows/ci.yml`, job `cross-build`; the `arm` step was missing
+([`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml), job `cpu-cross-build`; the `arm` step was missing
 until 2026-11-07, although this paragraph already claimed it). Since
 2026-11-07 the same job also runs `GOOS=linux GOARCH=386 go vet ./...`, which
 type-checks the test files: three 64-bit constants had kept
@@ -55,11 +55,12 @@ statement of support.
   exported test-oracle wrappers `AddVV`, `SubVV`, `AddMulVVW`.
 - **Native amd64 kernels** (`internal/bigfft/arith_amd64.go` +
   `internal/bigfft/arith_amd64.s`, `//go:build amd64 && !purego`): implements
-  `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW` using baseline
-  x86-64 instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`, `MULQ`) with
-  `//go:noescape`, **zero `unsafe` imports**, and **zero `go:linkname`**.
+  `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`,
+  `negVV` using baseline x86-64 instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`/`ORQ`,
+  `MULQ`, `NEGQ`/`NOTQ`) with `//go:noescape`, **zero `unsafe` imports**, and
+  **zero `go:linkname`**.
 - **Pure-Go fallback** (EVAL-21): `internal/bigfft/arith_purego.go`
-  (`//go:build !amd64 || purego`) implements the same six functions in pure Go
+  (`//go:build !amd64 || purego`) implements the same nine functions in pure Go
   with `math/bits` (4×-unrolled carry/borrow loops). Built automatically on
   non-amd64 targets (`arm64`, `386`, `arm`, `riscv64`, `ppc64le`, etc.) and
   explicitly on `amd64` under `-tags purego`. `go test -tags purego -race ./...`
@@ -159,16 +160,14 @@ The Go race detector requires CGO. The canonical `make test` target runs
   without gcc, use the target without `-race`, **`make test-win`** (equivalent to
   `go test -v -cover ./...`). `-race` remains **recommended**: run it
   via WSL or on a Linux/macOS workstation.
-- **`scripts/check.ps1` is no longer a fallback without `-race`** (2026-09-03,
-  [ADR-0010 D4](adr/0010-audit-2026-09-decisions.md)): it probes `CGO_ENABLED`
-  and the presence of a C compiler, and enables `-race` when both are
-  present — verified green on Windows (`go test -race -count=1 ./...` exits 0 with no *data race*; the module now spans **23 packages** including `internal/fibc`, up from 22 at the 2026-10-11 reading). Without a C toolchain,
-  it falls back to the same suite without `-race`. The former wording described
-  an installation, not a platform limit.
+- **`scripts/check.ps1` requires `-race` by default** (2026-09-03,
+  [ADR-0010 D4](adr/0010-audit-2026-09-decisions.md), hardened by `PRE-13`): it probes `CGO_ENABLED=1`
+  and the presence of a C compiler (`gcc`/`clang`), enables `-race` when both are
+  present — verified green on Windows (`go test -race -shuffle=on -count=1 ./...` exits 0 with no *data race*; the module now spans **23 packages** including `internal/fibc`, up from 22 at the 2026-10-11 reading) — and **fails hard** when unavailable unless the caller explicitly passes `-AllowNoRace`.
 
 > Summary: `make test` = full suite with `-race` (CGO and a C compiler
 > required); `make test-win` = explicit fallback without `-race`;
-> `scripts/check.ps1` = `-race` if the host can, otherwise without.
+> `scripts/check.ps1` = `-race` required by default (hard failure without CGO/gcc unless `-AllowNoRace` is passed).
 
 For cross-compiled builds (`linux/arm64`, `darwin/arm64`), the race
 detector is not run — only CGO-free **compilability** is

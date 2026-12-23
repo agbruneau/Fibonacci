@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 func TestPrintCalibrationOutput(t *testing.T) {

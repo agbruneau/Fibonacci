@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // mockCoreCalculator is a simple implementation of CoreCalculator for testing.

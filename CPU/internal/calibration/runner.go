@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/clock"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // noTiming is the duration findBest reports when no candidate produced a

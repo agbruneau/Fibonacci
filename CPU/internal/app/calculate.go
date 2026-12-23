@@ -7,13 +7,13 @@ import (
 	"io"
 	"math/big"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/cli"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/cli"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // runCalculate dispatches between list/range streaming and single-value
@@ -254,13 +254,7 @@ func (a *Application) analyzeResultsWithOutput(results []orchestration.Calculati
 	rawStdout := outputCfg.OutputFile == "" && (outputCfg.Format == config.FormatBin || outputCfg.Format == config.FormatSci)
 	exitCode := a.present(results, bestPtr, outputCfg, rawStdout, out)
 	if best != nil && exitCode == apperrors.ExitSuccess {
-		if err := a.saveResultIfNeeded(best, outputCfg); err != nil {
-			return apperrors.ExitErrorGeneric
-		}
-		if outputCfg.OutputFile != "" && !outputCfg.Quiet {
-			fmt.Fprintf(out, "\n%s✓ Result saved to: %s%s%s\n",
-				ui.ColorGreen(), ui.ColorCyan(), outputCfg.OutputFile, ui.ColorReset())
-		}
+		return a.finalizeCryptoAndSave(best, outputCfg, rawStdout, out)
 	}
 	return exitCode
 }
@@ -276,6 +270,9 @@ func (a *Application) present(
 		if orchestration.HasResultMismatch(results) {
 			fmt.Fprintf(a.ErrWriter, "%s\n", orchestration.MismatchMessage)
 			return apperrors.ExitErrorMismatch
+		}
+		if outputCfg.OutputFile != "" && outputCfg.Format == config.FormatBin {
+			return apperrors.ExitSuccess
 		}
 		stdoutFmt := outputCfg.Format
 		if stdoutFmt == "" {

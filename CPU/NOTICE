@@ -1,4 +1,4 @@
-FibCalc (github.com/agbruneau/Fibonacci/FibCPU)
+FibCalc (github.com/agbruneau/Fib/CPU)
 Copyright 2026 André-Guy Bruneau
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
@@ -18,7 +18,6 @@ Rémy Oudompheng:
 
 Derived files, and the upstream file each one comes from:
 
-  internal/bigfft/arith_decl.go     <- arith_decl.go
   internal/bigfft/fermat.go         <- fermat.go
   internal/bigfft/fft.go            <- fft.go
   internal/bigfft/fft_core.go       <- fft.go (fourier, fftmul)
@@ -32,11 +31,12 @@ Version 2.0. Each derived file opens with a header listing what it took from
 upstream and what was changed. Upstream's scan.go (removed from this
 repository, ADR-0009 R1) and upstream's test files are not included.
 
-internal/bigfft/arith_purego.go (build tag purego) does not come from
-bigfft: it follows the generic, non-assembly versions of the same six
-functions in the Go standard library's math/big (arith.go), Copyright The
-Go Authors, under the same BSD-3-Clause terms as the Go distribution
-(https://go.dev/LICENSE); that notice applies to the portions it follows.
+internal/bigfft/arith_amd64.{go,s} (build tag amd64 && !purego) and
+internal/bigfft/arith_purego.go (build tag !amd64 || purego) do not come from
+bigfft: they implement native baseline x86-64 assembly and pure-Go math/bits
+vector arithmetic kernels (following the semantics of math/big's arith.go,
+Copyright The Go Authors, under the same BSD-3-Clause terms as the Go
+distribution, https://go.dev/LICENSE, for the portions followed).
 
 The upstream license text follows, unmodified:
 

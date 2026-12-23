@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/big"
 	"testing"
+
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 func TestExecuteDoublingStepFFT(t *testing.T) {
@@ -22,16 +24,11 @@ func TestExecuteDoublingStepFFT(t *testing.T) {
 			T3:  new(big.Int),
 		}
 
-		opts := Options{
-			ParallelThreshold: 4096,
-			FFTThreshold:      10000, // Low threshold to trigger FFT
-		}
-
 		// Capture operands before the step mutates state.
 		fk := new(big.Int).Set(state.FK)
 		fk1 := new(big.Int).Set(state.FK1)
 
-		err := executeDoublingStepFFT(context.Background(), state, opts, false)
+		err := executeDoublingStepFFT(context.Background(), state, false)
 		if err != nil {
 			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
 		}
@@ -49,15 +46,10 @@ func TestExecuteDoublingStepFFT(t *testing.T) {
 			T3:  new(big.Int),
 		}
 
-		opts := Options{
-			ParallelThreshold: 4096,
-			FFTThreshold:      10000,
-		}
-
 		fk := new(big.Int).Set(state.FK)
 		fk1 := new(big.Int).Set(state.FK1)
 
-		err := executeDoublingStepFFT(context.Background(), state, opts, true)
+		err := executeDoublingStepFFT(context.Background(), state, true)
 		if err != nil {
 			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
 		}
@@ -75,15 +67,10 @@ func TestExecuteDoublingStepFFT(t *testing.T) {
 			T3:  new(big.Int),
 		}
 
-		opts := Options{
-			ParallelThreshold: 4096,
-			FFTThreshold:      10000,
-		}
-
 		fk := new(big.Int).Set(state.FK)
 		fk1 := new(big.Int).Set(state.FK1)
 
-		err := executeDoublingStepFFT(context.Background(), state, opts, false)
+		err := executeDoublingStepFFT(context.Background(), state, false)
 		if err != nil {
 			t.Errorf("executeDoublingStepFFT returned unexpected error: %v", err)
 		}
@@ -215,7 +202,7 @@ func TestExecuteDoublingStepFFT_ZeroProductRetainsArena(t *testing.T) {
 	_, slotWords, _ := acquireSizingForN(100_000)
 	wantCap := slotWords
 
-	if err := executeDoublingStepFFT(context.Background(), s, Options{}, false); err != nil {
+	if err := executeDoublingStepFFT(context.Background(), s, false); err != nil {
 		t.Fatalf("executeDoublingStepFFT(FK=0, FK1=1) error: %v", err)
 	}
 	if s.T3.Sign() != 0 || s.T2.Sign() != 0 || s.T1.Cmp(big.NewInt(1)) != 0 {
@@ -359,6 +346,62 @@ func TestSmallWordInPlaceAndTakahashiCombine(t *testing.T) {
 		}
 		if s.FK.Cmp(want) != 0 {
 			t.Error("executeTakahashiFinalStep odd boundary mismatch")
+		}
+	})
+
+	t.Run("ExecuteTwoFFTSquares_SeqParAndCancel", func(t *testing.T) {
+		t.Parallel()
+		x := new(big.Int).Lsh(big.NewInt(1234567), 4000)
+		y := new(big.Int).Lsh(big.NewInt(7654321), 4000)
+		wantX := new(big.Int).Mul(x, x)
+		wantY := new(big.Int).Mul(y, y)
+
+		targetWords := 2*len(x.Bits()) + FFTSafetyMarginWords
+		k, m := bigfft.GetFFTParams(targetWords)
+		nWords := bigfft.ValueSize(k, m, 2)
+
+		for _, parallel := range []bool{false, true} {
+			ba := bigfft.AcquireBumpAllocator(bigfft.EstimateTransformBumpCapacity(2 * len(x.Bits())))
+			pX := bigfft.PolyFromIntPooled(x, k, m)
+			pY := bigfft.PolyFromIntPooled(y, k, m)
+			vX, err := pX.TransformWithBump(nWords, ba)
+			if err != nil {
+				t.Fatalf("Transform x: %v", err)
+			}
+			vY, err := pY.TransformWithBump(nWords, ba)
+			if err != nil {
+				t.Fatalf("Transform y: %v", err)
+			}
+			pX.Release()
+			pY.Release()
+
+			dst1, dst2 := new(big.Int), new(big.Int)
+			if err := executeTwoFFTSquares(context.Background(), &vX, &vY, dst1, dst2, m, ba, parallel); err != nil {
+				t.Fatalf("executeTwoFFTSquares(parallel=%v): %v", parallel, err)
+			}
+			bigfft.ReleaseBumpAllocator(ba)
+
+			if dst1.Cmp(wantX) != 0 || dst2.Cmp(wantY) != 0 {
+				t.Fatalf("executeTwoFFTSquares(parallel=%v) mismatch", parallel)
+			}
+		}
+
+		// Canceled context before sequential execution returns context.Canceled.
+		ba := bigfft.AcquireBumpAllocator(bigfft.EstimateTransformBumpCapacity(2 * len(x.Bits())))
+		defer bigfft.ReleaseBumpAllocator(ba)
+		pX := bigfft.PolyFromIntPooled(x, k, m)
+		pY := bigfft.PolyFromIntPooled(y, k, m)
+		vX, _ := pX.TransformWithBump(nWords, ba)
+		vY, _ := pY.TransformWithBump(nWords, ba)
+		pX.Release()
+		pY.Release()
+		defer vX.Release()
+		defer vY.Release()
+
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := executeTwoFFTSquares(canceledCtx, &vX, &vY, new(big.Int), new(big.Int), m, ba, false); err == nil {
+			t.Fatal("expected error for canceled context in executeTwoFFTSquares")
 		}
 	})
 }

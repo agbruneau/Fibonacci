@@ -498,13 +498,14 @@ private:
             std::max<size_t>(4096U, io_block_bytes & ~static_cast<size_t>(4095U));
         auto* raw = static_cast<uint8_t*>(aligned_buf);
 
+        const size_t max_batch = std::min<size_t>(qd_, 64U);
         size_t cursor = 0;
         while (cursor < len) {
-            std::vector<PendingOp> batch;
-            batch.reserve(qd_);
-            while (cursor < len && batch.size() < qd_) {
+            std::array<PendingOp, 64> batch{};
+            size_t batch_len = 0U;
+            while (cursor < len && batch_len < max_batch) {
                 const size_t chunk = std::min<size_t>(blk, len - cursor);
-                batch.push_back(PendingOp{cursor, chunk, 0U, off + cursor});
+                batch[batch_len++] = PendingOp{cursor, chunk, 0U, off + cursor};
                 cursor += chunk;
             }
 
@@ -512,7 +513,7 @@ private:
                 uint32_t submitted = 0;
                 uint32_t tail =
                     __atomic_load_n(sq_tail_, __ATOMIC_RELAXED);
-                for (size_t i = 0; i < batch.size(); ++i) {
+                for (size_t i = 0; i < batch_len; ++i) {
                     const PendingOp& op = batch[i];
                     if (op.done >= op.expected) {
                         continue;
@@ -570,13 +571,13 @@ private:
                                 if (first_err == 0) {
                                     first_err = EIO;
                                 }
-                            } else if (idx < batch.size()) {
+                            } else if (idx < batch_len) {
                                 PendingOp& op = batch[idx];
                                 std::memset(raw + op.buf_off + op.done, 0,
                                             op.expected - op.done);
                                 op.done = op.expected;
                             }
-                        } else if (idx < batch.size()) {
+                        } else if (idx < batch_len) {
                             batch[idx].done += static_cast<size_t>(res);
                         }
                         ++c_head;

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/calibration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/calibration"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // Note: the TUI dispatch branch (runDispatch -> runTUI) is intentionally not

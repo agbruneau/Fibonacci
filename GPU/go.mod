@@ -1,3 +1,3 @@
-module github.com/agbruneau/Fibonacci/FibTitan
+module github.com/agbruneau/Fib/GPU
 
-go 1.26
+go 1.26.1

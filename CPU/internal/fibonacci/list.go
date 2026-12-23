@@ -8,8 +8,8 @@ import (
 	"math/bits"
 	"runtime"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
 )
 
 const (
@@ -23,6 +23,24 @@ const (
 	opportunisticAddMaxDelta = 64
 )
 
+// calculateSmallPair returns (F(n), F(n+1)) for n <= MaxFibUint64 (93).
+func calculateSmallPair(n uint64) (fn, fn1 *big.Int) {
+	switch {
+	case n == 0:
+		return new(big.Int), big.NewInt(1)
+	case n == 1:
+		return big.NewInt(1), big.NewInt(1)
+	case n < MaxFibUint64:
+		a, b := calculateSmallPairUint64(n)
+		return new(big.Int).SetUint64(a), new(big.Int).SetUint64(b)
+	default:
+		a, b := calculateSmallPairUint64(MaxFibUint64 - 1)
+		f93 := new(big.Int).SetUint64(b)
+		f94 := new(big.Int).Add(new(big.Int).SetUint64(a), f93)
+		return f93, f94
+	}
+}
+
 // CalculatePair computes the consecutive pair (F(n), F(n+1)) in a single Fast
 // Doubling pass (no redundant second calculation). Used to seed contiguous
 // range streaming and opportunistic additive advances in arbitrary lists.
@@ -30,21 +48,9 @@ func CalculatePair(ctx context.Context, n uint64, opts Options) (fn, fn1 *big.In
 	if err := ctx.Err(); err != nil {
 		return nil, nil, fmt.Errorf("pair calculation canceled before start: %w", err)
 	}
-	if n == 0 {
-		return new(big.Int), big.NewInt(1), nil
-	}
-	if n == 1 {
-		return big.NewInt(1), big.NewInt(1), nil
-	}
-	if n < MaxFibUint64 {
-		a, b := calculateSmallPairUint64(n)
-		return new(big.Int).SetUint64(a), new(big.Int).SetUint64(b), nil
-	}
-	if n == MaxFibUint64 {
-		a, b := calculateSmallPairUint64(MaxFibUint64 - 1)
-		f93 := new(big.Int).SetUint64(b)
-		f94 := new(big.Int).Add(new(big.Int).SetUint64(a), f93)
-		return f93, f94, nil
+	if n <= MaxFibUint64 {
+		fn, fn1 = calculateSmallPair(n)
+		return fn, fn1, nil
 	}
 
 	if ok, est := CanCalculate(n, opts.MemoryLimitBytes); !ok {
@@ -92,14 +98,20 @@ func CalculatePair(ctx context.Context, n uint64, opts Options) (fn, fn1 *big.In
 			ReleaseState(s)
 			return nil, nil, fmt.Errorf("pair doubling step failed at bit %d/%d: %w", i, numBits-1, err)
 		}
+		if i == 0 {
+			// Write the final F(n) directly into a detached heap big.Int so it
+			// never aliases s.arena and needs no post-loop full-size copy.
+			s.FK = new(big.Int)
+		}
 		bitSet := (n>>i)&1 == 1
 		takahashiCombine(s, bitSet, signMinus)
 		signMinus = bitSet
 	}
 
-	// After all bits of n: s.FK = F(n), s.FK1 = F(n-1), so F(n+1) = F(n) + F(n-1).
-	fn = new(big.Int).Set(s.FK)
-	fn1 = new(big.Int).Add(s.FK, s.FK1)
+	// After all bits of n: s.FK = F(n) (detached on i == 0), s.FK1 = F(n-1),
+	// so F(n+1) = F(n) + F(n-1).
+	fn = s.FK
+	fn1 = new(big.Int).Add(fn, s.FK1)
 	ReleaseState(s)
 	return fn, fn1, nil
 }

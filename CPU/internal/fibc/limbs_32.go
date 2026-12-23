@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math/big"
+	"math/bits"
 )
 
 const (
@@ -61,7 +62,7 @@ func makeWordsBuffer(count uint64) []big.Word {
 	return make([]big.Word, 0, min(count, maxPreallocLimbs)*2)
 }
 
-func appendLimbsAsWords(words []big.Word, raw []byte, batch uint64) (out []big.Word, topLimb uint64) {
+func appendLimbsAsWords(words []big.Word, raw []byte, batch int) (out []big.Word, topLimb uint64) {
 	out = words
 	for i := range batch {
 		limb := binary.LittleEndian.Uint64(raw[i*8 : (i+1)*8])
@@ -79,4 +80,67 @@ func finalizeBigIntWords(words []big.Word) *big.Int {
 		return new(big.Int)
 	}
 	return new(big.Int).SetBits(words)
+}
+
+func wordsLimbCount(words []big.Word) int {
+	if len(words) == 0 {
+		return 0
+	}
+	return (len(words) + 1) / 2
+}
+
+func wordLimbAt(words []big.Word, limbIdx int) uint64 {
+	lo := uint64(words[2*limbIdx]) & 0xffffffff
+	var hi uint64
+	if 2*limbIdx+1 < len(words) {
+		hi = uint64(words[2*limbIdx+1]) & 0xffffffff
+	}
+	return lo | (hi << 32)
+}
+
+func reduceWordsSinglePrime(words []big.Word, st *primeModState) uint64 {
+	numLimbs := wordsLimbCount(words)
+	if st.fastMont63 {
+		return reduceLimbsFuncMont63(numLimbs, words, st)
+	}
+	var acc uint64
+	for i := numLimbs - 1; i >= 0; i-- {
+		_, acc = bits.Div64(acc, wordLimbAt(words, i), st.p)
+	}
+	return acc
+}
+
+func reduceLimbsFuncMont63(numLimbs int, words []big.Word, st *primeModState) uint64 {
+	p := st.p
+	p2 := st.p2
+	nInv := st.nInv
+	r2 := st.r2
+	r3 := st.r3
+
+	var acc0, acc1 uint64
+	i := numLimbs
+	for i >= 2 {
+		w0 := reduceWordMod63(wordLimbAt(words, i-1), p, p2)
+		w1 := reduceWordMod63(wordLimbAt(words, i-2), p, p2)
+		acc0 = montMul63(acc0, r3, p, nInv) + w0
+		if acc0 >= p {
+			acc0 -= p
+		}
+		acc1 = montMul63(acc1, r3, p, nInv) + w1
+		if acc1 >= p {
+			acc1 -= p
+		}
+		i -= 2
+	}
+	acc := montMul63(acc0, r2, p, nInv) + acc1
+	if acc >= p {
+		acc -= p
+	}
+	if i == 1 {
+		acc = montMul63(acc, r2, p, nInv) + reduceWordMod63(wordLimbAt(words, 0), p, p2)
+		if acc >= p {
+			acc -= p
+		}
+	}
+	return acc
 }

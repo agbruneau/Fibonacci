@@ -3,7 +3,7 @@ package orchestration
 import (
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // TestGetCalculatorsToRun tests the GetCalculatorsToRun function.

@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Protocole cryptographique `TitanCert v1/v1.1` compatible `GPU/` et comparaison `F(10B)` (2026-12-23)
+
+Portage complet du protocole cryptographique de [`GPU/`](../GPU/README.md) (`FibTitan`) dans `CPU/` avec **zéro nouvelle dépendance tierce**, **`0` `unsafe`**, **`0` `//nolint` en production** et **zéro surcoût** lorsque les drapeaux crypto sont inactifs. Porte le graphe vérifié par `internal/arch_test.go` à **24 paquets (`22` prod) et 49 arêtes exactes**.
+
+#### Ajouté
+
+- **Extension `internal/fibc/` (feuille pure, couverture `95,6 %`)** : `BoundarySHA256` (`FIBTITAN-BOUNDARY-V1`), arbre de Merkle RFC 6962 en streaming (`FIBTITAN-MERKLE-LEAF-V1`/`NODE-V1`, preuve d'inclusion et `ComputeFileMerkleRoot`), `InspectSingleFrame`/`InspectFrameStream` en RAM $O(1)$ avec Horner Montgomery 64 bits (`0 DIVQ`), `ReduceWordsModPrimes` parallèle directement sur `val.Bits()` sans copie, `StreamFrameAndHash` en une seule passe et `FormatScientific61`.
+- **Nouveau paquet feuille `internal/oracle/` (couverture `95,6 %`)** : `ExactBitlen` 128 bits (`0 float64`), `IsPrime64` Sinclair-7, 42 `ForbiddenPrimes`, `DrawChallengePrimes` CSPRNG (16..32 premiers 63 bits), `FastDoublingModUint64` Montgomery 64 bits, `FastDoublingMod2Pow64W`, encadrement Binet 832 bits, témoins `M1 = 2^63-25` / `M2 = 2^62-57` + Cassini mod `M1`, `TitanCertificate` v1/v1.1 (`<= 4096` o), signatures Ed25519 `FIBTITAN-SIG-V1` (garde `0600` hors Windows) et `CompareCerts`.
+- **Intégration CLI & complétion (`internal/{config,cli,app}`, `test/e2e`)** : drapeaux optionnels `-cert-out`, `-merkle-chunk`, `-challenge-primes`, `-sign-key`, `-verify` (`VERIFIED_END_TO_END` / `CERT_CONSISTENT_NOT_E2E_PROOF`), `-merkle-root`, `-verify-pubkey`, `-require-ed25519` et `-compare-cert` (code de sortie `3` en cas de divergence), enregistrés dans les 4 générateurs de complétion shell.
+
+#### Vérification (`F(10 000 000 000)` `CPU` vs `GPU` RTX 5080)
+
+- **Comparaison croisée réelle sur `F(10B)` (WSL2 `go1.27.5`, Core Ultra 9 275HX + RTX 5080)** :
+  - `CPU/fibcalc` (`-algo fast -format sci -precision 34 -merkle-chunk 16M -cert-out`) : **`9,019 s`** wall (`7,813 s` calc + certification complète sur 868 Mio).
+  - `GPU/fibtitan` (`calc 10B --engine cuda --format sci -p 34 --merkle-chunk 16M --cert-out`) : **`2,045 s`** wall (`1,845 s` calc+cert).
+  - **Parité cryptographique 100 % exacte** : `n = 10000000000`, `bitlen = 6942419136`, `limbs = 108475299`, `fibc_sha256 = 725499faec5be51a9b92be7583ddbc1103573e68a5b6ce07b095bbf93d3d4217`, `boundary_sha256 = 2f7d7597eae91a99b3a04ca1ea6a7dce018025ff6a384722815acf818397ed9d`, `merkle_root_sha256 (16 MiB) = fa794b84144488d5fb07b5a3443aa8677c52f54eb70bc10ad5d8d61ef40dd52d`, `M1 = 6913710879381407361`, `M2 = 2906778216089848510`, `sci (P=7/15/34)` identique (`1.413521229614702456409615186418409e+2089876402`), `fibtitan verify cpu_10b.fibc` & `fibcalc -verify cpu_10b.fibc` = `VERIFIED_END_TO_END`, `fibtitan verify cpu_10b.cert.json` & `fibcalc -verify gpu_10b.cert.json` = `CERT_CONSISTENT_NOT_E2E_PROOF`, `fibcalc -verify cpu_10b.cert.json -compare-cert gpu_10b.cert.json` = `CERT_COMPARE: MATCH`.
+- **Portes qualité** : `159` fichiers `*_test.go` (`999` tests), couverture **`93,9 %`** Windows / **`93,8 %`** WSL2, `0` lint, `0` vulnérabilité, `-tags gmp -race` et `-tags purego -race` verts.
+
+### Alignement monorepo `Fib/CPU`, noyaux x86-64 sans `SHLDQ`/`SHRDQ` et réduction des allocations (2026-12-23)
+
+Alignement complet du module Go sur le monorepo `agbruneau/Fib` (`github.com/agbruneau/Fib/CPU`), correction de trois bogues de justesse et de mesure, réduction majeure des allocations `bigfft`/`fibc`, fusion des papillons Fermat en assembleur x86-64 de base (`0 unsafe`, `0 go:linkname`, `0 //nolint` en production) et comblement des écarts de couverture (`>= 90 %` sur chaque paquet de production).
+
+#### Corrigé
+
+- **Alignement module et hygiène dépôt** : renommage complet de l'ancien chemin de module `FibCPU` → `github.com/agbruneau/Fib/CPU` (0 occurrence résiduelle), suppression des binaires locaux périmés `fibcalc`/`fibcalc.exe`, mise à jour des gardes `invariants_test.go` (`isIgnoredOutput`, `neighborModulePrefixes` bloquant `Fib/GPU` et `Fibonacci/FibTitan`, nouveau contrôle `MarkdownLinksValid`) et `.dockerignore` ; réparation des 19 liens Markdown relatifs cassés et des divergences documentaires (`README.md`, `CONTRIBUTING.md`, `NOTICE`, `Audit.md`, `docs/`).
+- **Test NTT d'intégration (`internal/fibonacci/ntt_integration_test.go`)** : `TestFastDoublingFullNTTCycle` exerce désormais réellement `executeTakahashiStepNTT` (`80,0 %`), `nttSquareInto` (`66,7 %`) et `executeTakahashiFinalStepNTT` (`87,0 %`) ainsi que l'annulation en vol strictement pendant la phase NTT.
+- **Débordement `uint64` sur `ListSpec.Count()` (`internal/orchestration/list.go`)** : saturation propre de `[0, math.MaxUint64]` à `math.MaxUint64` (aligné sur `internal/config/list.go`) avec tests limites dédiés.
+- **Biais `TransformCache` en calibration (`internal/calibration/microbench.go`)** : ajout de `bigfft.MulUncached` / `fftmulUncached` pour mesurer la FFT sans cache contre `math/big.Mul` + test de non-régression.
+- **Robustesse `"FIBC"` v1 (`internal/fibc/format.go`)** : gardes `w == nil` / `r == nil` sur tous les lecteurs/écrivains, suppression des gardes morts `topBits < 0` et vérification des 6 condensats SHA-256 canoniques (`n=0,1,2,10,93,94`).
+- **Zéro `//nolint` en production et zéro code mort** : retrait de `cli.FormatDuration`, `testResult.parallel`, `//nolint:gocritic` (`bash.go`) et `//nolint:unparam` (`executeDoublingStepFFT` dans `fft.go`).
+
+#### Performance
+
+- **Réduction des allocations `bigfft` et `fibc`** : mise en pool de `fourierAsyncState` et `parallelSteal` + `acquireFermatUnsafePtr`/`ba.allocFermatUnsafe` ; `benchstat` contre la baseline `5b93e9a` (`docs/audits/bench-baseline.txt` rafraîchie sous `go1.27.5`) mesure **`−41,51 %` en `allocs/op`** geomean (`FFTBased/1M −61,37 %`, `FFTBased/100K −57,44 %`, `FFTBased/10M −55,06 %`, `FastDoubling/10M −52,14 %`, `MatrixExp/10M −44,58 %`, `FastDoubling/1M −44,49 %`), **`−6,43 %` en `B/op`** (`FFTBased/1M −52,44 %`) et **`−0,21 %` en `sec/op`** (`FFTBased/100K −11,28 %`, `FFTBased/1M −4,72 %`), compensant entièrement le retrait antérieur de `go:linkname` à `0 unsafe`. Sur `internal/fibc`, le pooling `4 KiB` / `256 KiB` et le déroulage `4×` d'`appendLimbsAsWords` ramènent `WriteBigInt/Small_F100` à `38,8 ns/op` (`24 B/op` vs `256 KiB`).
+- **Noyaux x86-64 de base (`arith_amd64.s` + parité `arith_purego.go`)** : fusion papillon `addSubVV` / `fermatAddSub` (par ligne de cache 8 mots L1, `−26 %` à `−32 %` vs `subVV`+`addVV`), `negVV` sans `clear` dans `fermat.Shift`, `shrVU` et réécriture `shlVU` déroulée `3×` en `SHLQ`/`SHRQ`/`ORQ` (évitant les décrochages `8×` des `SHLDQ`/`SHRDQ` variables sur E-cores Skymont), déroulage `4×` d'`addMulVVW` et des boucles `copy_loop` d'`addVW`/`subVW`.
+- **Recalibrage et micro-optimisations** : seuil FFT récursive Fermat abaissé à `704` mots (`fermat.go`), rembourrage `nttTileStride = rows + 8` anti-aliasing 4K L1D et sortie du dispatch `primeIdx` dans `ntt_4step.go`, tampon pile `4 KiB` dans `ComputePolyKey` (`fft_cache.go`), détachement zéro-copie de `s.FK` dans `CalculatePair` (`list.go`), et régénération de `cmd/fibcalc/default.pgo` (`72 226` octets) pour `github.com/agbruneau/Fib/CPU`.
+
+#### Vérification
+
+- **Suite élargie** : `152` fichiers `*_test.go`, `983` tests, `61` benchmarks (ajouts NTT, `fibc`, `scientific`, noyaux `arith`), `7` fuzzers ; couverture **`93,8 %`** Windows / **`93,5 %`** WSL2 (`>= 90 %` sur chaque paquet de production), `0` lint, `0` vulnérabilité, `-tags gmp -race`, `-tags purego -race` et `make fuzz-smoke` verts.
+
 ### Moteur hybride Fermat + NTT 3×64 bits `5-smooth` (`50B`/`100B`) et I/O `"FIBC"` v1 `256 KiB` (2026-12-15)
 
 Extension du noyau `internal/bigfft` vers un moteur hybride conservant la FFT de Fermat jusqu'à `192M` mots (`~F(17,7B)`) et basculant au-delà sur une NTT 4-step *Strip-Mined L2-Fused* à 3 premiers 64 bits `5-smooth` (modes Direct et Compact), documentée dans [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md). Les **23 paquets / 48 arêtes exactes** (`internal/arch_test.go`), `0` `//nolint`/`//nosec` et `0` `unsafe` sont intégralement préservés.

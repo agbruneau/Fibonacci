@@ -155,4 +155,66 @@ func TestFourierRecursionCancel(t *testing.T) {
 			t.Fatalf("fourierRecursiveUnifiedCancel: got %v, want context.Canceled", err)
 		}
 	})
+
+	t.Run("active Context round-trip and MulUncached", func(t *testing.T) {
+		t.Parallel()
+		localBA := AcquireBumpAllocator(EstimateTransformBumpCapacity(2 * len(x.Bits())))
+		defer ReleaseBumpAllocator(localBA)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		p := PolyFromIntPooled(x, k, m)
+		defer p.Release()
+		pv, err := p.TransformWithBumpContext(ctx, nWords, localBA)
+		if err != nil {
+			t.Fatalf("TransformWithBumpContext: %v", err)
+		}
+		defer pv.Release()
+
+		// Exercise PolValues.SqrInPlace (pool-backed) and InvTransformContext + InvTransformWithBumpContext.
+		pvClone := pv.Clone()
+		defer pvClone.Release()
+		pv.SqrInPlace()
+		pvClone.SqrInPlaceWithBump(localBA)
+
+		rp1, err := pv.InvTransformContext(ctx)
+		if err != nil {
+			t.Fatalf("InvTransformContext: %v", err)
+		}
+		defer rp1.Release()
+		rp1.M = m
+
+		rp2, err := pvClone.InvTransformWithBumpContext(ctx, localBA)
+		if err != nil {
+			t.Fatalf("InvTransformWithBumpContext: %v", err)
+		}
+		defer rp2.Release()
+		rp2.M = m
+
+		want := new(big.Int).Mul(x, x)
+		if got1 := new(big.Int).SetBits(rp1.Int()); got1.Cmp(want) != 0 {
+			t.Fatal("SqrInPlace + InvTransformContext mismatch")
+		}
+		if got2 := new(big.Int).SetBits(rp2.Int()); got2.Cmp(want) != 0 {
+			t.Fatal("SqrInPlaceWithBump + InvTransformWithBumpContext mismatch")
+		}
+
+		// MulUncached: nil guard, small fallback, FFT path, negative signs.
+		if _, nilErr := MulUncached(nil, x); nilErr == nil {
+			t.Fatal("MulUncached(nil, x) expected error")
+		}
+		small := big.NewInt(12345)
+		if got, smallErr := MulUncached(small, big.NewInt(-7)); smallErr != nil || got.Cmp(big.NewInt(-12345*7)) != 0 {
+			t.Fatalf("MulUncached small failed: got=%v err=%v", got, smallErr)
+		}
+		negX := new(big.Int).Neg(x)
+		gotNeg, negErr := MulUncached(negX, x)
+		if negErr != nil {
+			t.Fatalf("MulUncached FFT negative: %v", negErr)
+		}
+		if gotNeg.Cmp(new(big.Int).Neg(want)) != 0 {
+			t.Fatal("MulUncached FFT negative mismatch")
+		}
+	})
 }

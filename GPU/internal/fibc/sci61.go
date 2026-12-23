@@ -21,7 +21,13 @@ const (
 	// floor(log10(2) * 2^64) for zero-float initial decimal exponent estimation.
 	log10Of2Q64 uint64 = 0x4d104d427de7fbcc
 	tenPow18    uint64 = 1_000_000_000_000_000_000
+
+	// maxExactMidpointShift10 bounds O(1) exact stack midpoint resolution.
+	// Any <= 8-limb top slice has 5-adic valuation <= 220, so exact ties are impossible above 220.
+	maxExactMidpointShift10 uint64 = 512
 )
+
+const exactMidpointStackWords = 32
 
 var (
 	// ErrInvalidPrecision indicates a scientific precision outside [1, 34].
@@ -112,8 +118,9 @@ func FormatScientific61(bitlen uint64, topLimbs []uint64, exactIn bool, precisio
 
 	scaledLo := mulBF768Lo(lo, scale)
 	scaledHi := mulBF768Hi(hi, scale)
+	skippedLimbs := totalLimbs - uint64(len(topLimbs))
 
-	rounded, err := resolveRoundedMantissa(scaledLo, scaledHi, exactIn, precision)
+	rounded, err := resolveRoundedMantissa(scaledLo, scaledHi, topLimbs, skippedLimbs, exp10, exactIn, precision)
 	if err != nil {
 		return "", err
 	}
@@ -153,23 +160,144 @@ func formatDecadeStraddle(lo, hi, scale bf768, exp10 uint64, precision int) (str
 	return "", fmt.Errorf("%w: insufficient top limbs across decade boundary for precision %d", ErrInvalidTopLimbs, precision)
 }
 
-func resolveRoundedMantissa(scaledLo, scaledHi bf768, exactIn bool, precision int) (u128, error) {
+func resolveRoundedMantissa(scaledLo, scaledHi bf768, topLimbs []uint64, skippedLimbs, exp10 uint64, exactIn bool, precision int) (u128, error) {
 	rLo := roundBF768ToU128(scaledLo)
 	rHi := roundBF768ToU128(scaledHi)
 	if rLo == rHi {
 		return rLo, nil
 	}
 	diff := subU128(rHi, rLo)
-	if diff.hi != 0 || diff.lo > 1 {
+	if diff.hi != 0 || diff.lo > 1 || exp10 < uint64(precision-1) {
 		return u128{}, fmt.Errorf("%w: insufficient top limbs for precision %d", ErrInvalidTopLimbs, precision)
 	}
-	if !exactIn {
+	shift10 := exp10 - uint64(precision-1)
+	if shift10 > maxExactMidpointShift10 {
+		if !exactIn && exp10 > 0 && cmpBF768ToHalfInt(scaledLo, rLo) >= 0 {
+			return rHi, nil
+		}
+		return u128{}, fmt.Errorf("%w: interval straddles midpoint for precision %d", ErrInvalidTopLimbs, precision)
+	}
+	return resolveExactMidpointInterval(rLo, rHi, topLimbs, skippedLimbs, shift10, exactIn, precision)
+}
+
+func resolveExactMidpointInterval(rLo, rHi u128, topLimbs []uint64, skippedLimbs, shift10 uint64, exactIn bool, precision int) (u128, error) {
+	if skippedLimbs+uint64(len(topLimbs))+1 > exactMidpointStackWords {
+		return u128{}, fmt.Errorf("%w: midpoint check exceeds stack bound for precision %d", ErrInvalidTopLimbs, precision)
+	}
+	cmpLo := compareExactMidpoint(topLimbs, skippedLimbs, rLo, shift10, false)
+	if exactIn {
+		if cmpLo < 0 {
+			return rLo, nil
+		}
+		if cmpLo > 0 {
+			return rHi, nil
+		}
+		if rLo.lo&1 == 0 {
+			return rLo, nil
+		}
 		return rHi, nil
 	}
-	if rLo.lo&1 == 0 {
-		return rLo, nil
+	if cmpLo >= 0 {
+		// Lower bound is >= exact midpoint (m+0.5)*10^shift10; non-zero truncated lower bits
+		// guarantee the true value lies strictly above the midpoint.
+		return rHi, nil
 	}
-	return rHi, nil
+	if skippedLimbs > 0 {
+		cmpHi := compareExactMidpoint(topLimbs, skippedLimbs, rLo, shift10, true)
+		if cmpHi < 0 || (cmpHi == 0 && rLo.lo&1 == 0) {
+			return rLo, nil
+		}
+	}
+	return u128{}, fmt.Errorf("%w: interval straddles rounding midpoint for precision %d", ErrInvalidTopLimbs, precision)
+}
+
+func cmpBF768ToHalfInt(x bf768, m u128) int {
+	twoMPlus1 := u128{
+		hi: (m.hi << 1) | (m.lo >> 63),
+		lo: (m.lo << 1) | 1,
+	}
+	halfInt := bf768FromU128(twoMPlus1)
+	halfInt.exp--
+	return cmpBF768(x, halfInt)
+}
+
+// compareExactMidpoint compares 2 * X_cand against (2*m + 1) * 10^shift10, where
+// X_cand is topLimbs * 2^(64*skippedLimbs) (or + (2^(64*skippedLimbs) - 1) if addMaxSkipped).
+func compareExactMidpoint(topLimbs []uint64, skippedLimbs uint64, m u128, shift10 uint64, addMaxSkipped bool) int {
+	lhs, lhsLen := buildScaledCandidate2X(topLimbs, skippedLimbs, addMaxSkipped)
+	rhs, rhsLen := buildMidpointRHS(m, shift10)
+	return cmpLimbSlices(lhs[:lhsLen], rhs[:rhsLen])
+}
+
+func buildScaledCandidate2X(topLimbs []uint64, skippedLimbs uint64, addMaxSkipped bool) (out [exactMidpointStackWords]uint64, n int) {
+	var carry uint64
+	if addMaxSkipped && skippedLimbs > 0 {
+		out[0] = ^uint64(1)
+		for i := uint64(1); i < skippedLimbs; i++ {
+			out[i] = ^uint64(0)
+		}
+		carry = 1
+	}
+	for i, w := range topLimbs {
+		out[skippedLimbs+uint64(i)] = (w << 1) | carry
+		carry = w >> 63
+	}
+	n = int(skippedLimbs) + len(topLimbs)
+	if carry != 0 {
+		out[n] = carry
+		n++
+	}
+	for n > 0 && out[n-1] == 0 {
+		n--
+	}
+	return out, n
+}
+
+func buildMidpointRHS(m u128, shift10 uint64) (out [exactMidpointStackWords]uint64, n int) {
+	out[0] = (m.lo << 1) | 1
+	n = 1
+	if hi := (m.hi << 1) | (m.lo >> 63); hi != 0 {
+		out[1] = hi
+		n = 2
+	}
+	for rem := shift10; rem > 0; {
+		step := min(rem, 18)
+		mult := pow10U128[step].lo
+		var mulCarry uint64
+		for i := range n {
+			hi, lo := bits.Mul64(out[i], mult)
+			sum, c := bits.Add64(lo, mulCarry, 0)
+			out[i] = sum
+			mulCarry = hi + c
+		}
+		if mulCarry != 0 {
+			out[n] = mulCarry
+			n++
+		}
+		rem -= step
+	}
+	for n > 0 && out[n-1] == 0 {
+		n--
+	}
+	return out, n
+}
+
+func cmpLimbSlices(a, b []uint64) int {
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	for i := len(a) - 1; i >= 0; i-- {
+		if a[i] != b[i] {
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 func buildInputInterval(bitlen, totalLimbs uint64, topLimbs []uint64, exactIn bool) (outLo, outHi bf768) {

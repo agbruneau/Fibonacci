@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // TestExecuteDoublingStepFFT_NoDataRace verifies that the parallel FFT execution
@@ -26,11 +26,6 @@ func TestExecuteDoublingStepFFT_NoDataRace(t *testing.T) {
 		T3:  new(big.Int),
 	}
 
-	opts := Options{
-		ParallelThreshold: 4096,
-		FFTThreshold:      10000,
-	}
-
 	// Run multiple times to increase chance of detecting race conditions
 	for i := 0; i < 10; i++ {
 		// Reset state for each iteration
@@ -38,7 +33,7 @@ func TestExecuteDoublingStepFFT_NoDataRace(t *testing.T) {
 		state.T2 = new(big.Int)
 		state.T3 = new(big.Int)
 
-		err := executeDoublingStepFFT(context.Background(), state, opts, true)
+		err := executeDoublingStepFFT(context.Background(), state, true)
 		if err != nil {
 			t.Logf("executeDoublingStepFFT returned error (may be expected for small test values): %v", err)
 		}
@@ -51,11 +46,6 @@ func TestExecuteDoublingStepFFT_ConcurrentCalls(t *testing.T) {
 	t.Parallel()
 
 	const numGoroutines = 4
-
-	opts := Options{
-		ParallelThreshold: 4096,
-		FFTThreshold:      10000,
-	}
 
 	var wg sync.WaitGroup
 	wg.Add(numGoroutines)
@@ -74,7 +64,7 @@ func TestExecuteDoublingStepFFT_ConcurrentCalls(t *testing.T) {
 			}
 
 			// Run parallel FFT
-			_ = executeDoublingStepFFT(context.Background(), state, opts, true)
+			_ = executeDoublingStepFFT(context.Background(), state, true)
 		}()
 	}
 
@@ -163,8 +153,6 @@ func TestFFTRaceArenaAliasing_ParallelStep(t *testing.T) {
 	s.T2 = new(big.Int)
 	s.T3 = new(big.Int)
 
-	opts := Options{ParallelThreshold: 4096, FFTThreshold: 4096}
-
 	const iters = 8
 	for it := 0; it < iters; it++ {
 		s.FK.Set(fk)
@@ -173,7 +161,7 @@ func TestFFTRaceArenaAliasing_ParallelStep(t *testing.T) {
 		s.T2 = new(big.Int)
 		s.T3 = new(big.Int)
 
-		if err := executeDoublingStepFFT(context.Background(), s, opts, true); err != nil {
+		if err := executeDoublingStepFFT(context.Background(), s, true); err != nil {
 			t.Fatalf("iter %d: executeDoublingStepFFT(parallel) error: %v", it, err)
 		}
 

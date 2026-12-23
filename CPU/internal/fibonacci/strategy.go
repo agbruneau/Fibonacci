@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"math/big"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // Multiplier defines pure multiplication and squaring operations used in
@@ -120,7 +120,7 @@ func (s *AdaptiveStrategy) Square(z, x *big.Int, opts Options) (*big.Int, error)
 func (s *AdaptiveStrategy) ExecuteStep(ctx context.Context, state *CalculationState, opts Options, inParallel bool) error {
 	// If operands are large enough for FFT, use specialized reuse logic
 	if opts.FFTThreshold > 0 && state.FK1.BitLen() > opts.FFTThreshold {
-		return executeDoublingStepFFT(ctx, state, opts, inParallel)
+		return executeDoublingStepFFT(ctx, state, inParallel)
 	}
 	// Fallback to standard doubling step multiplication
 	return executeDoublingStepMultiplications(ctx, s, state, opts, inParallel)
@@ -215,8 +215,8 @@ func (s *FFTOnlyStrategy) Square(z, x *big.Int, _ Options) (*big.Int, error) {
 }
 
 // ExecuteStep performs a doubling step using FFT transform reuse.
-func (s *FFTOnlyStrategy) ExecuteStep(ctx context.Context, state *CalculationState, opts Options, inParallel bool) error {
-	return executeDoublingStepFFT(ctx, state, opts, inParallel)
+func (s *FFTOnlyStrategy) ExecuteStep(ctx context.Context, state *CalculationState, _ Options, inParallel bool) error {
+	return executeDoublingStepFFT(ctx, state, inParallel)
 }
 
 // ExecuteFinalStep computes only F(n) on the final doubling iteration using

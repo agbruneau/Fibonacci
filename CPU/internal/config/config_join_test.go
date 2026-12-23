@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 )
 
 // Validate reports every problem, not just the first (audit API-07 / CFG-01).

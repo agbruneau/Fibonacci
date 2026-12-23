@@ -212,6 +212,53 @@ func TestFormatScientific61GoldenAndEdgeCases(t *testing.T) {
 		t.Fatalf("decade straddle P=3: want ErrInvalidTopLimbs, got %v", straddleP3Err)
 	}
 
+	// Straddling rounding midpoint regressions (cross-checked with C++ test_sci61_guards_and_decade_boundary):
+	// 1. bitlen=70, topLimbs=[46], exactIn=false: [46*2^64, 47*2^64-1] = [8.4855e20, 8.6699e20] straddles 8.5e20 at P=1.
+	if _, err := FormatScientific61(70, []uint64{46}, false, 1); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("straddle 8.5e20 P=1: want ErrInvalidTopLimbs, got %v", err)
+	}
+	// 2. M = 125 * 10^40 (140 bits, not divisible by 2^64): top 2 limbs straddle 1.25e42 at P=2.
+	pow10_40 := new(big.Int).Exp(big.NewInt(10), big.NewInt(40), nil)
+	mid40 := new(big.Int).Mul(big.NewInt(125), pow10_40)
+	mid40Limbs := bigToLimbsTest(mid40)
+	if len(mid40Limbs) != 3 || mid40Limbs[0] == 0 {
+		t.Fatalf("unexpected 125*10^40 limb layout: %v", mid40Limbs)
+	}
+	if _, err := FormatScientific61(uint64(mid40.BitLen()), mid40Limbs[1:], false, 2); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("straddle 1.25e42 P=2: want ErrInvalidTopLimbs, got %v", err)
+	}
+	// Exact 125*10^40 (all 3 limbs, exactIn=true) resolves exact midpoint tie-to-even -> 1.2e+42.
+	if got, err := FormatScientific61(uint64(mid40.BitLen()), mid40Limbs, true, 2); err != nil || got != "1.2e+42" {
+		t.Fatalf("exact 125*10^40 P=2: got (%q, %v), want (1.2e+42, nil)", got, err)
+	}
+	// Exact 125*10^40 + 1 -> 1.3e+42; 125*10^40 - 1 -> 1.2e+42.
+	mid40Plus1 := new(big.Int).Add(mid40, big.NewInt(1))
+	if got, err := FormatScientificFromLimbs(uint64(mid40Plus1.BitLen()), bigToLimbsTest(mid40Plus1), 2); err != nil || got != "1.3e+42" {
+		t.Fatalf("exact 125*10^40+1 P=2: got (%q, %v), want (1.3e+42, nil)", got, err)
+	}
+	mid40Minus1 := new(big.Int).Sub(mid40, big.NewInt(1))
+	if got, err := FormatScientificFromLimbs(uint64(mid40Minus1.BitLen()), bigToLimbsTest(mid40Minus1), 2); err != nil || got != "1.2e+42" {
+		t.Fatalf("exact 125*10^40-1 P=2: got (%q, %v), want (1.2e+42, nil)", got, err)
+	}
+	// 3. Large scale shift10 > 512: bitlen=2000 (32 limbs, 31 skipped), top=[48518] straddles 8.5e601 at P=1.
+	if _, err := FormatScientific61(2000, []uint64{48518}, false, 1); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("large-scale straddle 8.5e601 P=1: want ErrInvalidTopLimbs, got %v", err)
+	}
+	// 4. Upper bound strictly below midpoint: top3 with limb[0] decremented by 1 => X_hi_max = 125*10^64 - 1 < M.
+	top3Below := []uint64{top3[0] - 1, top3[1], top3[2]}
+	if got, err := FormatScientific61(tieBitlen, top3Below, false, 2); err != nil || got != "1.2e+66" {
+		t.Fatalf("truncated strictly below midpoint: got (%q, %v), want (1.2e+66, nil)", got, err)
+	}
+	// 5. Odd exact midpoint 135 * 10^64: exactIn=true -> 1.4e+66 (tie-to-even), exactIn=false -> 1.4e+66.
+	oddTieVal := new(big.Int).Mul(big.NewInt(135), pow10_64)
+	oddTieLimbs := bigToLimbsTest(oddTieVal)
+	if got, err := FormatScientific61(uint64(oddTieVal.BitLen()), oddTieLimbs[1:], true, 2); err != nil || got != "1.4e+66" {
+		t.Fatalf("odd exact tie: got (%q, %v), want (1.4e+66, nil)", got, err)
+	}
+	if got, err := FormatScientific61(uint64(oddTieVal.BitLen()), oddTieLimbs[1:], false, 2); err != nil || got != "1.4e+66" {
+		t.Fatalf("odd truncated tie: got (%q, %v), want (1.4e+66, nil)", got, err)
+	}
+
 	// Rejections.
 	if _, err := FormatScientific61(1, []uint64{1}, true, 0); !errors.Is(err, ErrInvalidPrecision) {
 		t.Fatalf("precision 0: want ErrInvalidPrecision, got %v", err)
@@ -242,6 +289,60 @@ func TestFormatScientific61GoldenAndEdgeCases(t *testing.T) {
 	}
 	if _, err := FormatScientificFromLimbs(MaxBitlen+1, []uint64{1}, 7); !errors.Is(err, ErrInvalidTopLimbs) {
 		t.Fatalf("FormatScientificFromLimbs bitlen > MaxBitlen: want ErrInvalidTopLimbs, got %v", err)
+	}
+}
+
+func TestSci61ExactMidpointResolution(t *testing.T) {
+	// Direct unit verification of exact midpoint comparator and interval resolver branches.
+	rLo := u128{lo: 12}
+	rHi := u128{lo: 13}
+
+	// 124 < 125 < 126 at shift10 = 1, m = 12 (midpoint 12.5 * 10 = 125).
+	if cmp := compareExactMidpoint([]uint64{124}, 0, rLo, 1, false); cmp >= 0 {
+		t.Fatalf("124 vs 125: got %d, want < 0", cmp)
+	}
+	if cmp := compareExactMidpoint([]uint64{125}, 0, rLo, 1, false); cmp != 0 {
+		t.Fatalf("125 vs 125: got %d, want 0", cmp)
+	}
+	if cmp := compareExactMidpoint([]uint64{126}, 0, rLo, 1, false); cmp <= 0 {
+		t.Fatalf("126 vs 125: got %d, want > 0", cmp)
+	}
+
+	// ExactIn=true resolves strictly below, strictly above, and exact even/odd midpoints.
+	if got, err := resolveExactMidpointInterval(rLo, rHi, []uint64{124}, 0, 1, true, 2); err != nil || got != rLo {
+		t.Fatalf("exact < midpoint: got (%v, %v), want (%v, nil)", got, err, rLo)
+	}
+	if got, err := resolveExactMidpointInterval(rLo, rHi, []uint64{126}, 0, 1, true, 2); err != nil || got != rHi {
+		t.Fatalf("exact > midpoint: got (%v, %v), want (%v, nil)", got, err, rHi)
+	}
+	if got, err := resolveExactMidpointInterval(rLo, rHi, []uint64{125}, 0, 1, true, 2); err != nil || got != rLo {
+		t.Fatalf("exact == even midpoint: got (%v, %v), want (%v, nil)", got, err, rLo)
+	}
+	if got, err := resolveExactMidpointInterval(u128{lo: 13}, u128{lo: 14}, []uint64{135}, 0, 1, true, 2); err != nil || got != (u128{lo: 14}) {
+		t.Fatalf("exact == odd midpoint: got (%v, %v), want (14, nil)", got, err)
+	}
+
+	// ExactIn=false with skipped==0 and cmpLo < 0 must fail-closed.
+	if _, err := resolveExactMidpointInterval(rLo, rHi, []uint64{124}, 0, 1, false, 2); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("exactIn=false skipped=0 cmpLo<0: want ErrInvalidTopLimbs, got %v", err)
+	}
+	// Stack bound guard.
+	if _, err := resolveExactMidpointInterval(rLo, rHi, []uint64{1}, exactMidpointStackWords, 1, true, 2); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("stack bound exceeded: want ErrInvalidTopLimbs, got %v", err)
+	}
+
+	// cmpBF768ToHalfInt on large-scale shift10 > maxExactMidpointShift10 when scaledLo == m + 0.5 exactly.
+	half12 := bf768FromU128(u128{lo: 25})
+	half12.exp--
+	if c := cmpBF768ToHalfInt(half12, rLo); c != 0 {
+		t.Fatalf("cmpBF768ToHalfInt(12.5, 12) = %d, want 0", c)
+	}
+	above12 := addBitBF768(half12, 0)
+	if got, err := resolveRoundedMantissa(half12, above12, []uint64{1}, 100, maxExactMidpointShift10+10, false, 2); err != nil || got != rHi {
+		t.Fatalf("large-scale scaledLo==m+0.5 !exactIn: got (%v, %v), want (%v, nil)", got, err, rHi)
+	}
+	if _, err := resolveRoundedMantissa(half12, above12, []uint64{1}, 100, maxExactMidpointShift10+10, true, 2); !errors.Is(err, ErrInvalidTopLimbs) {
+		t.Fatalf("large-scale exactIn ambiguous: want ErrInvalidTopLimbs, got %v", err)
 	}
 }
 

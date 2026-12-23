@@ -38,13 +38,14 @@ import (
 const smallMulThreshold = 30
 
 // defaultFermatRecursiveFFTThreshold is the default residue size (in words)
-// above which fermat.Mul and fermat.Sqr switch from math/big Karatsuba +
-// reduceTo to bump-hosted negacyclic FFT. Calibrated empirically via
-// BenchmarkFermatRecursiveVsKaratsuba on 64-bit: negacyclic FFT avoids cyclic
-// polynomial doubling and runs ~1.2x-1.4x faster at n=1280, ~2.1x faster at
-// n=1792 (F(10B) step 1), and ~3.4x faster at n=3328 (F(10B) step 0) with
-// 0 allocs/op (PERF-16).
-const defaultFermatRecursiveFFTThreshold = 1152
+// above which fermat.Mul switches from math/big Karatsuba + reduceTo to
+// bump-hosted negacyclic FFT. defaultFermatRecursiveFFTSqrThreshold sets the
+// squaring threshold separately (recalibrated via BenchmarkFermatRecursiveVsKaratsuba
+// so F(1B) k=15 residues at n=768 take recursive negacyclic FFT squaring).
+const (
+	defaultFermatRecursiveFFTThreshold    = 704
+	defaultFermatRecursiveFFTSqrThreshold = 704
+)
 
 // fermatRecursiveFFTThresholdOverride, when positive, overrides the recursive
 // FFT activation threshold in fermat.mulTo and fermat.sqrTo. Held in an
@@ -54,13 +55,23 @@ const defaultFermatRecursiveFFTThreshold = 1152
 var fermatRecursiveFFTThresholdOverride atomic.Int64
 
 // getFermatRecursiveFFTThreshold returns the residue size (in words) above
-// which fermat.Mul and fermat.Sqr switch from math/big Karatsuba + reduceTo
-// to recursive FFT multiplication in O(n log n log log n) (PERF-16).
+// which fermat.Mul switches from math/big Karatsuba + reduceTo to recursive
+// FFT multiplication in O(n log n log log n) (PERF-16).
 func getFermatRecursiveFFTThreshold() int {
 	if v := int(fermatRecursiveFFTThresholdOverride.Load()); v > 0 {
 		return v
 	}
 	return defaultFermatRecursiveFFTThreshold
+}
+
+// getFermatRecursiveFFTSqrThreshold returns the residue size (in words) above
+// which fermat.Sqr switches from math/big Karatsuba + reduceTo to recursive
+// FFT squaring.
+func getFermatRecursiveFFTSqrThreshold() int {
+	if v := int(fermatRecursiveFFTThresholdOverride.Load()); v > 0 {
+		return v
+	}
+	return defaultFermatRecursiveFFTSqrThreshold
 }
 
 // setFermatRecursiveFFTThresholdOverride sets (when v > 0) or clears (when
@@ -128,39 +139,6 @@ func (z fermat) norm() {
 		return
 	}
 	addVWInPlace(z, 1)
-}
-
-// shrVU computes z = x >> s and returns the shifted-out low bits in the high
-// bits of c (c = x[0] << (_W - s)), supporting in-place aliasing (z == x).
-// Masks s before checking s == 0 so multiples of _W behave identically to s == 0
-// (ANOM-15) and unrolls 4x to pipeline loads/shifts (PERF-16).
-func shrVU(z, x []Word, s uint) (c Word) {
-	if len(z) == 0 {
-		return 0
-	}
-	s &= bits.UintSize - 1
-	if s == 0 {
-		copy(z, x)
-		return 0
-	}
-	l := bits.UintSize - s
-	c = x[0] << l
-	last := len(z) - 1
-	_ = x[last]
-	_ = z[last]
-	i := 0
-	for ; i+3 < last; i += 4 {
-		x0, x1, x2, x3, x4 := x[i], x[i+1], x[i+2], x[i+3], x[i+4]
-		z[i] = x0>>s | x1<<l
-		z[i+1] = x1>>s | x2<<l
-		z[i+2] = x2>>s | x3<<l
-		z[i+3] = x3>>s | x4<<l
-	}
-	for ; i < last; i++ {
-		z[i] = x[i]>>s | x[i+1]<<l
-	}
-	z[last] = x[last] >> s
-	return c
 }
 
 // divByPow2 divides z by 2^k modulo 2^(n*_W)+1 in place, where n = len(z)-1
@@ -232,22 +210,25 @@ func (z fermat) Shift(x fermat, k int) {
 
 	z[n] = 1 // Add (-1)
 	if !neg {
-		clear(z[:kw])
 		// Shift left by kw words: x = a·2^(n-k) + b, x<<k = (b<<k) - a.
-		copy(z[kw:], x[:n-kw])
-		b := subVV(z[:kw+1], z[:kw+1], x[n-kw:])
-		if b != 0 {
+		// negVV writes 0 - x[n-kw:n] directly into z[:kw] without a prior clear.
+		copy(z[kw:n], x[:n-kw])
+		b := negVV(z[:kw], x[n-kw:n], 0)
+		d, bw := bits.Sub(uint(z[kw]), uint(x[n]), uint(b))
+		z[kw] = Word(d)
+		if bw != 0 {
 			if z[kw+1] > 0 {
-				z[kw+1] -= b
+				z[kw+1] -= Word(bw)
 			} else {
-				subVWInPlace(z[kw+1:], b)
+				subVWInPlace(z[kw+1:], Word(bw))
 			}
 		}
 	} else {
-		clear(z[kw+1 : n])
 		// Shift left and negate, by kw words.
-		copy(z[:kw+1], x[n-kw:n+1])
-		b := subVV(z[kw:n], z[kw:n], x[:n-kw])
+		copy(z[:kw], x[n-kw:n])
+		d, bw := bits.Sub(uint(x[n]), uint(x[0]), 0)
+		z[kw] = Word(d)
+		b := negVV(z[kw+1:n], x[1:n-kw], Word(bw))
 		z[n] -= b
 	}
 	// Add back 1.
@@ -402,6 +383,31 @@ func (z fermat) Sub(x, y fermat) fermat {
 	return z
 }
 
+// fermatAddSub computes sumDst = (x + y) mod (2^(n*_W)+1) and
+// diffDst = (x - y) mod (2^(n*_W)+1) in a single pass over x[:n] and y[:n].
+// Safe when sumDst aliases x; sumDst and diffDst must not alias each other.
+func fermatAddSub(sumDst, diffDst, x, y fermat) {
+	if len(sumDst) != len(x) || len(diffDst) != len(x) || len(x) != len(y) {
+		panic("fermatAddSub: mismatched operand lengths")
+	}
+	n := len(x) - 1
+	xn := x[n]
+	yn := y[n]
+	c, b := addSubVV(sumDst[:n], diffDst[:n], x[:n], y[:n])
+
+	sumDst[n] = xn + yn + c
+	sumDst.norm()
+
+	b += yn
+	diffDst[n] = xn
+	if diffDst[0] <= ^big.Word(0)-b {
+		diffDst[0] += b
+	} else {
+		addVWInPlace(diffDst, b)
+	}
+	diffDst.norm()
+}
+
 // Mul computes x*y mod 2^(n*_W)+1 using z as scratch and returning the
 // (n+1)-word reduced residue stored in z[:n+1].
 func (z fermat) Mul(x, y fermat) fermat {
@@ -511,7 +517,7 @@ func (z fermat) sqrTo(dst, x fermat) fermat {
 // (PERF-16).
 func (z fermat) sqrToWithBump(dst, x fermat, ba *BumpAllocator) fermat {
 	n := len(x) - 1
-	if n > getFermatRecursiveFFTThreshold() && x[n] <= 1 {
+	if n > getFermatRecursiveFFTSqrThreshold() && x[n] <= 1 {
 		if res, ok := fermatRecursiveSqrToWithBump(dst, x, n, ba); ok {
 			return res
 		}

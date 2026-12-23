@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibc"
+	"github.com/agbruneau/Fib/CPU/internal/fibc"
 )
 
 // GoldenData represents a canonical binary golden file entry (zero base 10).

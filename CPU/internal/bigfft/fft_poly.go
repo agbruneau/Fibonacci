@@ -280,14 +280,15 @@ func intToParallel(n nat, coeffs []nat, activeCoeffs, m int, needsClear bool, wo
 		return
 	}
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(len(stripes), 1)
 	helpers := min(workers-1, remBlocks)
 	sem := getSemaphore()
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go intToStripeWorker(n, coeffs, m, needsClear, stripes, sem, &ps)
+			go intToStripeWorker(n, coeffs, m, needsClear, stripes, sem, ps)
 		} else {
 			break
 		}
@@ -596,14 +597,15 @@ func prepareTransformInput(input []fermat, inbits []big.Word, coeffs []nat, numC
 		workers = K
 	}
 	block := computeStealBlock(K, workers, n+1, 6)
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(K, block)
 	helpers := min(workers-1, remBlocks)
 	sem := getSemaphore()
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go fillTransformInputWorker(input, coeffs, numCoeffs, sem, &ps)
+			go fillTransformInputWorker(input, coeffs, numCoeffs, sem, ps)
 		} else {
 			break
 		}
@@ -823,7 +825,8 @@ func normalizeInvTransform(a []nat, p []fermat, k uint, n int) {
 	}
 	block := computeStealBlock(K, workers, n+1, 6)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(K, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -831,7 +834,7 @@ func normalizeInvTransform(a []nat, p []fermat, k uint, n int) {
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go normalizeInvTransformStealWorker(a, p, k, sem, &ps)
+			go normalizeInvTransformStealWorker(a, p, k, sem, ps)
 		} else {
 			break
 		}
@@ -993,7 +996,8 @@ func twistWithBump(twisted []fermat, coeffs []nat, thetaShift, n int, ba *BumpAl
 	}
 	block := computeStealBlock(K, workers, n+1, 6)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(K, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -1001,7 +1005,7 @@ func twistWithBump(twisted []fermat, coeffs []nat, thetaShift, n int, ba *BumpAl
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go twistStealWorker(twisted, coeffs, thetaShift, n, sem, &ps)
+			go twistStealWorker(twisted, coeffs, thetaShift, n, sem, ps)
 		} else {
 			break
 		}
@@ -1119,7 +1123,8 @@ func untwistWithBump(a []nat, q []fermat, k uint, thetaShift, n int, ba *BumpAll
 	}
 	block := computeStealBlock(K, workers, n+1, 6)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(K, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -1127,7 +1132,7 @@ func untwistWithBump(a []nat, q []fermat, k uint, thetaShift, n int, ba *BumpAll
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go untwistStealWorker(a, q, k, thetaShift, n, sem, &ps)
+			go untwistStealWorker(a, q, k, thetaShift, n, sem, ps)
 		} else {
 			break
 		}
@@ -1250,7 +1255,8 @@ func runPointwise(count, n int, alloc tempAllocator, body func(i int, buf fermat
 	}
 	block := computeStealBlock(count, workers, n+1, 8)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(count, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -1258,7 +1264,7 @@ func runPointwise(count, n int, alloc tempAllocator, body func(i int, buf fermat
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go runPointwiseStealWorker(n, body, sem, &ps)
+			go runPointwiseStealWorker(n, body, sem, ps)
 		} else {
 			break
 		}
@@ -1323,8 +1329,12 @@ func (ws *pointwiseScratch) release() {
 //     BumpAllocator sized to negBumpCap (0 word-pool round-trips per residue);
 //   - otherwise: one exact (2*n+2)-word fermat scratch (4x smaller than 8*n)
 //     (PERF-16).
-func acquirePointwiseWorkerScratch(n int, callerBa *BumpAllocator) pointwiseScratch {
-	if n > getFermatRecursiveFFTThreshold() {
+func acquirePointwiseWorkerScratch(n int, callerBa *BumpAllocator, isSqr bool) pointwiseScratch {
+	thresh := getFermatRecursiveFFTThreshold()
+	if isSqr {
+		thresh = getFermatRecursiveFFTSqrThreshold()
+	}
+	if n > thresh {
 		if _, _, _, negBumpCap, ok := selectNegacyclicFFTParams(n); ok {
 			if callerBa != nil && callerBa.Remaining() >= negBumpCap {
 				return pointwiseScratch{
@@ -1365,7 +1375,7 @@ func pointwiseMulStealWorker(dst, x, y []fermat, n int, sem chan struct{}, ps *p
 			ps.recordPanic(r)
 		}
 	}()
-	ws := acquirePointwiseWorkerScratch(n, nil)
+	ws := acquirePointwiseWorkerScratch(n, nil, false)
 	defer ws.release()
 	for {
 		lo, hi, ok := ps.claim()
@@ -1386,7 +1396,7 @@ func pointwiseSqrStealWorker(dst, x []fermat, n int, sem chan struct{}, ps *para
 			ps.recordPanic(r)
 		}
 	}()
-	ws := acquirePointwiseWorkerScratch(n, nil)
+	ws := acquirePointwiseWorkerScratch(n, nil, true)
 	defer ws.release()
 	for {
 		lo, hi, ok := ps.claim()
@@ -1407,7 +1417,7 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	ba, _ := alloc.(*BumpAllocator)
 	workers := maxFFTWorkers()
 	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
-		ws := acquirePointwiseWorkerScratch(n, ba)
+		ws := acquirePointwiseWorkerScratch(n, ba, false)
 		defer ws.release()
 		for i := 0; i < count; i++ {
 			ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
@@ -1419,7 +1429,8 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	}
 	block := computeStealBlock(count, workers, n+1, 16)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(count, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -1427,7 +1438,7 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go pointwiseMulStealWorker(dst, x, y, n, sem, &ps)
+			go pointwiseMulStealWorker(dst, x, y, n, sem, ps)
 		} else {
 			break
 		}
@@ -1436,7 +1447,7 @@ func runPointwiseMulSlices(dst, x, y []fermat, n int, alloc tempAllocator) {
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		ws := acquirePointwiseWorkerScratch(n, ba)
+		ws := acquirePointwiseWorkerScratch(n, ba, false)
 		defer ws.release()
 		for i := 0; i < firstHi; i++ {
 			ws.scratch.mulToWithBump(dst[i], x[i], y[i], ws.workerBa)
@@ -1462,7 +1473,7 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	ba, _ := alloc.(*BumpAllocator)
 	workers := maxFFTWorkers()
 	if count*(n+1) < pointwiseMinParallelWords || workers <= 1 {
-		ws := acquirePointwiseWorkerScratch(n, ba)
+		ws := acquirePointwiseWorkerScratch(n, ba, true)
 		defer ws.release()
 		for i := 0; i < count; i++ {
 			ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)
@@ -1474,7 +1485,8 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	}
 	block := computeStealBlock(count, workers, n+1, 16)
 
-	var ps parallelSteal
+	ps := acquireParallelSteal(nil)
+	defer releaseParallelSteal(ps)
 	firstHi, remBlocks := ps.init(count, block)
 	helpers := min(workers-1, remBlocks)
 
@@ -1482,7 +1494,7 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	for w := 0; w < helpers; w++ {
 		if tryAcquireFFTToken(sem) {
 			ps.wg.Add(1)
-			go pointwiseSqrStealWorker(dst, x, n, sem, &ps)
+			go pointwiseSqrStealWorker(dst, x, n, sem, ps)
 		} else {
 			break
 		}
@@ -1491,7 +1503,7 @@ func runPointwiseSqrSlices(dst, x []fermat, n int, alloc tempAllocator) {
 	var rSync any
 	func() {
 		defer func() { rSync = recover() }()
-		ws := acquirePointwiseWorkerScratch(n, ba)
+		ws := acquirePointwiseWorkerScratch(n, ba, true)
 		defer ws.release()
 		for i := 0; i < firstHi; i++ {
 			ws.scratch.sqrToWithBump(dst[i], x[i], ws.workerBa)

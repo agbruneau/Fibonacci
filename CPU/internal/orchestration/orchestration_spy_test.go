@@ -6,8 +6,8 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // TestExecuteCalculationsRespectsStrassenConfig verifies that the orchestration layer

@@ -3,6 +3,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"math"
 	"math/big"
 	"testing"
 )
@@ -89,5 +90,31 @@ func TestExecuteList_RangeAndIndices(t *testing.T) {
 		Emit: func(uint64, []big.Word) error { return boom },
 	}); !errors.Is(err, boom) {
 		t.Errorf("emit error: got %v, want %v", err, boom)
+	}
+}
+
+func TestListSpecCountOverflowAndBoundaries(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		spec ListSpec
+		want uint64
+	}{
+		{"full uint64 range saturates", ListSpec{IsRange: true, Start: 0, End: math.MaxUint64}, math.MaxUint64},
+		{"one to max uint64", ListSpec{IsRange: true, Start: 1, End: math.MaxUint64}, math.MaxUint64},
+		{"singleton max uint64", ListSpec{IsRange: true, Start: math.MaxUint64, End: math.MaxUint64}, 1},
+		{"singleton zero", ListSpec{IsRange: true, Start: 0, End: 0}, 1},
+		{"inverted range", ListSpec{IsRange: true, Start: math.MaxUint64, End: 0}, 0},
+		{"empty explicit indices", ListSpec{IsRange: false}, 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.spec.Count(); got != tc.want {
+				t.Fatalf("Count() = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }

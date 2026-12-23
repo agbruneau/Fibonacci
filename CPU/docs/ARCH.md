@@ -46,7 +46,7 @@ Without a figure, but part of the same corpus:
 
 **FibCPU** (module/library name: **FibCalc**) is a high-performance Fibonacci computation system implemented in Go.
 
-- **Go module path:** `github.com/agbruneau/Fibonacci/FibCPU`
+- **Go module path:** `github.com/agbruneau/Fib/CPU`
 - **Go version:** 1.26.1+ (`go.mod` declares `go 1.26.1`, no `toolchain` directive). Raised from 1.26.0 on 2026-09-07: govulncheck found GO-2026-4602 (`os`, FileInfo escaping a Root) reachable through `gopsutil`'s `cpu.init`, fixed in go1.26.1.
 - **Primary binary:** `cmd/fibcalc`
 - **Codebase stats:** run `make stats` for the canonical Go-package and LOC counts (the totals drift on every refactor; encoding them statically here has historically caused divergence between this document and reality).
@@ -170,7 +170,7 @@ edge and neither belongs in this diagram.
 its allowlist (`allowedImports`) does not name, on any package the allowlist
 does not classify, and on any listed edge that no longer exists — a **test**
 gate, not a compile gate: the package
-`github.com/agbruneau/Fibonacci/FibCPU/internal` has `GoFiles = []` and
+`github.com/agbruneau/Fib/CPU/internal` has `GoFiles = []` and
 `XTestGoFiles = [arch_test.go]`, so `go build ./...` compiles none of it and
 passes regardless. Since 2026-10-10 (ADR-0014 D4) the allowlist is the exact
 graph of [`dependency-graph.md`](architecture/dependency-graph.md); it replaced
@@ -1036,9 +1036,9 @@ The project uses standard Go tooling + Makefile workflows.
 
 Build-time version injection via linker flags:
 ```bash
--X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Version=$(VERSION)
--X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Commit=$(COMMIT)
--X github.com/agbruneau/Fibonacci/FibCPU/internal/app.BuildDate=$(BUILD_DATE)
+-X github.com/agbruneau/Fib/CPU/internal/app.Version=$(VERSION)
+-X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(COMMIT)
+-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(BUILD_DATE)
 ```
 
 ### PGO support

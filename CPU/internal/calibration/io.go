@@ -9,7 +9,7 @@ package calibration
 import (
 	"fmt"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/config"
 )
 
 // formatThresholdBits renders a threshold value for calibration notices,

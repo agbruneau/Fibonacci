@@ -26,7 +26,7 @@ import (
 	"math/bits"
 	"runtime"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 	"github.com/ncw/gmp"
 )
 

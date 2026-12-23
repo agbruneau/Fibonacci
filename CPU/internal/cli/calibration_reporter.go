@@ -8,9 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/calibration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/calibration"
+	"github.com/agbruneau/Fib/CPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // CalibrationReporter renders calibration narration for a terminal reader. It

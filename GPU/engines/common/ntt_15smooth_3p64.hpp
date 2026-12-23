@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -241,6 +243,53 @@ inline std::vector<u64> build_pow2_twiddles(size_t n2, bool inverse, ThreadPool&
     return tw;
 }
 
+// Monotonic thread-safe cache of per-stage pow2 twiddle tables by (PrimeIdx, inverse).
+// Any table built for N2 >= n2 has identical prefix [0 .. n2 - 2] because w_{2m}^2 == w_m.
+template <int PrimeIdx>
+inline std::shared_ptr<const std::vector<u64>> get_pow2_twiddles(size_t n2,
+                                                                 bool inverse,
+                                                                 ThreadPool& pool) {
+    if (n2 <= 1) {
+        static const auto empty = std::make_shared<const std::vector<u64>>();
+        return empty;
+    }
+    struct CacheEntry {
+        std::mutex mu;
+        std::shared_ptr<const std::vector<u64>> table;
+    };
+    static std::array<CacheEntry, 2> cache{};
+    CacheEntry& entry = cache[inverse ? 1U : 0U];
+    {
+        std::lock_guard<std::mutex> lk(entry.mu);
+        if (entry.table && entry.table->size() >= n2 - 1) {
+            return entry.table;
+        }
+    }
+    auto built =
+        std::make_shared<std::vector<u64>>(build_pow2_twiddles<PrimeIdx>(n2, inverse, pool));
+    std::lock_guard<std::mutex> lk(entry.mu);
+    if (!entry.table || entry.table->size() < built->size()) {
+        entry.table = built;
+    }
+    return entry.table;
+}
+
+// Per-thread scratch cache for mul_15smooth_64 (zero lock contention, TSan/ASan-safe).
+// Capped at 16M elements per buffer so huge one-off leaves return memory to the OS immediately.
+inline constexpr size_t NTT_SCRATCH_CACHE_MAX_ELEMS = 16ULL << 20U;
+
+struct NttThreadScratch {
+    std::vector<u64> r1;
+    std::vector<u64> r2;
+    std::vector<u64> r3;
+    std::vector<u64> tmp_b;
+};
+
+inline NttThreadScratch& ntt_thread_scratch() noexcept {
+    thread_local NttThreadScratch scratch;
+    return scratch;
+}
+
 template <int PrimeIdx>
 inline void dif_small_block(u64* blk, size_t sub_len, const u64* tw_base) noexcept {
     using T = PrimeTraits<PrimeIdx>;
@@ -278,80 +327,79 @@ inline void dit_small_block(u64* blk, size_t sub_len, const u64* tw_base) noexce
 }
 
 template <int PrimeIdx>
-inline void ntt_15smooth_fwd_with_tw(u64* data,
-                                     size_t m,
-                                     size_t r0,
-                                     size_t n2,
-                                     const std::vector<u64>& pow2_tw,
-                                     ThreadPool& pool) {
-    using T = PrimeTraits<PrimeIdx>;
-
-    // 1. Parallel radix-r0 DIF head stage + twist omega_M^{j * s}.
-    if (r0 > 1) {
-        const auto k = WinogradHeadConstants<PrimeIdx>::make(false);
-        const u64 wm_std = primitive_root_15smooth<PrimeIdx>(static_cast<u64>(m), false);
-        const u64 wm_dom = T::to_domain(wm_std);
-
-        pool.parallel_for(n2, 256, [&](size_t j_begin, size_t j_end) {
-            u64 wj = T::to_domain(pow_mod<T::P>(wm_std, static_cast<u64>(j_begin)));
-            if (r0 == 3) {
-                for (size_t j = j_begin; j < j_end; ++j) {
-                    u64 y0, y1, y2;
-                    dft3_winograd<PrimeIdx>(data[j], data[n2 + j], data[2 * n2 + j],
-                                            y0, y1, y2, k);
-                    const u64 w2 = T::mul(wj, wj);
-                    data[j] = y0;
-                    data[n2 + j] = T::mul(y1, wj);
-                    data[2 * n2 + j] = T::mul(y2, w2);
-                    wj = T::mul(wj, wm_dom);
-                }
-            } else if (r0 == 5) {
-                for (size_t j = j_begin; j < j_end; ++j) {
-                    u64 y0, y1, y2, y3, y4;
-                    dft5_winograd<PrimeIdx>(data[j], data[n2 + j], data[2 * n2 + j],
-                                            data[3 * n2 + j], data[4 * n2 + j],
-                                            y0, y1, y2, y3, y4, k);
-                    const u64 w2 = T::mul(wj, wj);
-                    const u64 w3 = T::mul(w2, wj);
-                    const u64 w4 = T::mul(w2, w2);
-                    data[j] = y0;
-                    data[n2 + j] = T::mul(y1, wj);
-                    data[2 * n2 + j] = T::mul(y2, w2);
-                    data[3 * n2 + j] = T::mul(y3, w3);
-                    data[4 * n2 + j] = T::mul(y4, w4);
-                    wj = T::mul(wj, wm_dom);
-                }
-            } else {
-                u64 x[15];
-                u64 y[15];
-                for (size_t j = j_begin; j < j_end; ++j) {
-                    for (size_t t = 0; t < 15; ++t) {
-                        x[t] = data[t * n2 + j];
-                    }
-                    dft15_winograd<PrimeIdx>(x, y, k);
-                    data[j] = y[0];
-                    u64 ws = wj;
-                    for (size_t s = 1; s < 15; ++s) {
-                        data[s * n2 + j] = T::mul(y[s], ws);
-                        ws = T::mul(ws, wj);
-                    }
-                    wj = T::mul(wj, wm_dom);
-                }
-            }
-        });
-    }
-
-    // 2. r0 independent power-of-2 DIF sub-NTTs (no bit-reversal).
-    if (n2 <= 1) {
+inline void ntt_15smooth_head_fwd(u64* data,
+                                  size_t m,
+                                  size_t r0,
+                                  size_t n2,
+                                  ThreadPool& pool) {
+    if (r0 <= 1) {
         return;
     }
+    using T = PrimeTraits<PrimeIdx>;
+    const auto k = WinogradHeadConstants<PrimeIdx>::make(false);
+    const u64 wm_std = primitive_root_15smooth<PrimeIdx>(static_cast<u64>(m), false);
+    const u64 wm_dom = T::to_domain(wm_std);
 
+    pool.parallel_for(n2, 256, [&](size_t j_begin, size_t j_end) {
+        u64 wj = T::to_domain(pow_mod<T::P>(wm_std, static_cast<u64>(j_begin)));
+        if (r0 == 3) {
+            for (size_t j = j_begin; j < j_end; ++j) {
+                u64 y0, y1, y2;
+                dft3_winograd<PrimeIdx>(data[j], data[n2 + j], data[2 * n2 + j], y0, y1, y2, k);
+                const u64 w2 = T::mul(wj, wj);
+                data[j] = y0;
+                data[n2 + j] = T::mul(y1, wj);
+                data[2 * n2 + j] = T::mul(y2, w2);
+                wj = T::mul(wj, wm_dom);
+            }
+        } else if (r0 == 5) {
+            for (size_t j = j_begin; j < j_end; ++j) {
+                u64 y0, y1, y2, y3, y4;
+                dft5_winograd<PrimeIdx>(data[j], data[n2 + j], data[2 * n2 + j], data[3 * n2 + j],
+                                        data[4 * n2 + j], y0, y1, y2, y3, y4, k);
+                const u64 w2 = T::mul(wj, wj);
+                const u64 w3 = T::mul(w2, wj);
+                const u64 w4 = T::mul(w2, w2);
+                data[j] = y0;
+                data[n2 + j] = T::mul(y1, wj);
+                data[2 * n2 + j] = T::mul(y2, w2);
+                data[3 * n2 + j] = T::mul(y3, w3);
+                data[4 * n2 + j] = T::mul(y4, w4);
+                wj = T::mul(wj, wm_dom);
+            }
+        } else {
+            u64 x[15];
+            u64 y[15];
+            for (size_t j = j_begin; j < j_end; ++j) {
+                for (size_t t = 0; t < 15; ++t) {
+                    x[t] = data[t * n2 + j];
+                }
+                dft15_winograd<PrimeIdx>(x, y, k);
+                data[j] = y[0];
+                u64 ws = wj;
+                for (size_t s = 1; s < 15; ++s) {
+                    data[s * n2 + j] = T::mul(y[s], ws);
+                    ws = T::mul(ws, wj);
+                }
+                wj = T::mul(wj, wm_dom);
+            }
+        }
+    });
+}
+
+template <int PrimeIdx>
+inline void ntt_pow2_dif_outer(u64* data,
+                               size_t m,
+                               size_t n2,
+                               const u64* pow2_tw,
+                               ThreadPool& pool) {
+    using T = PrimeTraits<PrimeIdx>;
     const size_t total_bf = m >> 1U;
     for (size_t len = n2; len > L1_SUB_NTT_LEN; len >>= 1U) {
         const size_t half = len >> 1U;
         const u32 half_shift = static_cast<u32>(std::countr_zero(half));
         const size_t half_mask = half - 1;
-        const u64* tw = pow2_tw.data() + (half - 1);
+        const u64* tw = pow2_tw + (half - 1);
 
         pool.parallel_for(total_bf, 512, [&](size_t begin, size_t end) {
             size_t idx = begin;
@@ -370,90 +418,85 @@ inline void ntt_15smooth_fwd_with_tw(u64* data,
             }
         });
     }
+}
+
+template <int PrimeIdx>
+inline void ntt_15smooth_fwd_with_tw(u64* data,
+                                     size_t m,
+                                     size_t r0,
+                                     size_t n2,
+                                     const u64* pow2_tw,
+                                     ThreadPool& pool) {
+    ntt_15smooth_head_fwd<PrimeIdx>(data, m, r0, n2, pool);
+    if (n2 <= 1) {
+        return;
+    }
+    ntt_pow2_dif_outer<PrimeIdx>(data, m, n2, pow2_tw, pool);
 
     const size_t sub_len = std::min(n2, L1_SUB_NTT_LEN);
     const size_t num_sub = m / sub_len;
     pool.parallel_for(num_sub, 1, [&](size_t b_begin, size_t b_end) {
         for (size_t b = b_begin; b < b_end; ++b) {
-            dif_small_block<PrimeIdx>(data + b * sub_len, sub_len, pow2_tw.data());
+            dif_small_block<PrimeIdx>(data + b * sub_len, sub_len, pow2_tw);
         }
     });
 }
 
 template <int PrimeIdx>
-inline void ntt_15smooth_inv_to_std_with_tw(u64* data,
-                                            size_t m,
-                                            size_t r0,
-                                            size_t n2,
-                                            const std::vector<u64>& pow2_inv_tw,
-                                            ThreadPool& pool) {
+inline void ntt_pow2_dit_outer(u64* data,
+                               size_t m,
+                               size_t r0,
+                               size_t n2,
+                               size_t sub_len,
+                               const u64* pow2_inv_tw,
+                               u64 inv_m_std,
+                               ThreadPool& pool) {
     using T = PrimeTraits<PrimeIdx>;
-    const u64 inv_m_std = inv_mod<T::P>(static_cast<u64>(m));
+    const size_t total_bf = m >> 1U;
+    for (size_t len = sub_len << 1U; len <= n2; len <<= 1U) {
+        const size_t half = len >> 1U;
+        const u32 half_shift = static_cast<u32>(std::countr_zero(half));
+        const size_t half_mask = half - 1;
+        const u64* tw = pow2_inv_tw + (half - 1);
 
-    if (m == 1) {
-        data[0] = T::from_domain(data[0]);
-        return;
-    }
-
-    // 1. r0 independent power-of-2 DIT sub-NTTs (consumes bit-reversed order -> natural order).
-    if (n2 >= 2) {
-        const size_t sub_len = std::min(n2, L1_SUB_NTT_LEN);
-        const size_t num_sub = m / sub_len;
-        pool.parallel_for(num_sub, 1, [&](size_t b_begin, size_t b_end) {
-            for (size_t b = b_begin; b < b_end; ++b) {
-                dit_small_block<PrimeIdx>(data + b * sub_len, sub_len, pow2_inv_tw.data());
+        const bool fuse_scale = (r0 == 1 && len == n2);
+        pool.parallel_for(total_bf, 512, [&](size_t begin, size_t end) {
+            size_t idx = begin;
+            while (idx < end) {
+                const size_t blk_id = idx >> half_shift;
+                const size_t j0 = idx & half_mask;
+                const size_t chunk_len = std::min(end - idx, half - j0);
+                u64* p = data + (blk_id * len);
+                if (fuse_scale) {
+                    for (size_t j = j0; j < j0 + chunk_len; ++j) {
+                        const u64 u = p[j];
+                        const u64 v = T::mul(p[j + half], tw[j]);
+                        // T::mul with standard inv_m_std fuses *M^{-1} and from_mont.
+                        p[j] = T::mul(T::add(u, v), inv_m_std);
+                        p[j + half] = T::mul(T::sub(u, v), inv_m_std);
+                    }
+                } else {
+                    for (size_t j = j0; j < j0 + chunk_len; ++j) {
+                        const u64 u = p[j];
+                        const u64 v = T::mul(p[j + half], tw[j]);
+                        p[j] = T::add(u, v);
+                        p[j + half] = T::sub(u, v);
+                    }
+                }
+                idx += chunk_len;
             }
         });
-
-        const size_t total_bf = m >> 1U;
-        for (size_t len = sub_len << 1U; len <= n2; len <<= 1U) {
-            const size_t half = len >> 1U;
-            const u32 half_shift = static_cast<u32>(std::countr_zero(half));
-            const size_t half_mask = half - 1;
-            const u64* tw = pow2_inv_tw.data() + (half - 1);
-
-            const bool fuse_scale = (r0 == 1 && len == n2);
-            pool.parallel_for(total_bf, 512, [&](size_t begin, size_t end) {
-                size_t idx = begin;
-                while (idx < end) {
-                    const size_t blk_id = idx >> half_shift;
-                    const size_t j0 = idx & half_mask;
-                    const size_t chunk_len = std::min(end - idx, half - j0);
-                    u64* p = data + (blk_id * len);
-                    if (fuse_scale) {
-                        for (size_t j = j0; j < j0 + chunk_len; ++j) {
-                            const u64 u = p[j];
-                            const u64 v = T::mul(p[j + half], tw[j]);
-                            // T::mul with standard inv_m_std fuses *M^{-1} and from_mont.
-                            p[j] = T::mul(T::add(u, v), inv_m_std);
-                            p[j + half] = T::mul(T::sub(u, v), inv_m_std);
-                        }
-                    } else {
-                        for (size_t j = j0; j < j0 + chunk_len; ++j) {
-                            const u64 u = p[j];
-                            const u64 v = T::mul(p[j + half], tw[j]);
-                            p[j] = T::add(u, v);
-                            p[j + half] = T::sub(u, v);
-                        }
-                    }
-                    idx += chunk_len;
-                }
-            });
-        }
     }
+}
 
-    if (r0 == 1) {
-        if (n2 <= L1_SUB_NTT_LEN) {
-            pool.parallel_for(m, 512, [&](size_t begin, size_t end) {
-                for (size_t i = begin; i < end; ++i) {
-                    data[i] = T::mul(data[i], inv_m_std);
-                }
-            });
-        }
-        return;
-    }
-
-    // 2. Parallel radix-r0 DIT inverse head stage + fused *M^{-1} & from_mont.
+template <int PrimeIdx>
+inline void ntt_15smooth_head_inv_to_std(u64* data,
+                                         size_t m,
+                                         size_t r0,
+                                         size_t n2,
+                                         u64 inv_m_std,
+                                         ThreadPool& pool) {
+    using T = PrimeTraits<PrimeIdx>;
     const auto k = WinogradHeadConstants<PrimeIdx>::make(true);
     const u64 wm_inv_std = primitive_root_15smooth<PrimeIdx>(static_cast<u64>(m), true);
     const u64 wm_inv_dom = T::to_domain(wm_inv_std);
@@ -510,6 +553,46 @@ inline void ntt_15smooth_inv_to_std_with_tw(u64* data,
             }
         }
     });
+}
+
+template <int PrimeIdx>
+inline void ntt_15smooth_inv_to_std_with_tw(u64* data,
+                                            size_t m,
+                                            size_t r0,
+                                            size_t n2,
+                                            const u64* pow2_inv_tw,
+                                            ThreadPool& pool) {
+    using T = PrimeTraits<PrimeIdx>;
+    const u64 inv_m_std = inv_mod<T::P>(static_cast<u64>(m));
+
+    if (m == 1) {
+        data[0] = T::from_domain(data[0]);
+        return;
+    }
+
+    if (n2 >= 2) {
+        const size_t sub_len = std::min(n2, L1_SUB_NTT_LEN);
+        const size_t num_sub = m / sub_len;
+        pool.parallel_for(num_sub, 1, [&](size_t b_begin, size_t b_end) {
+            for (size_t b = b_begin; b < b_end; ++b) {
+                dit_small_block<PrimeIdx>(data + b * sub_len, sub_len, pow2_inv_tw);
+            }
+        });
+        ntt_pow2_dit_outer<PrimeIdx>(data, m, r0, n2, sub_len, pow2_inv_tw, inv_m_std, pool);
+    }
+
+    if (r0 == 1) {
+        if (n2 <= L1_SUB_NTT_LEN) {
+            pool.parallel_for(m, 512, [&](size_t begin, size_t end) {
+                for (size_t i = begin; i < end; ++i) {
+                    data[i] = T::mul(data[i], inv_m_std);
+                }
+            });
+        }
+        return;
+    }
+
+    ntt_15smooth_head_inv_to_std<PrimeIdx>(data, m, r0, n2, inv_m_std, pool);
 }
 
 inline void decompose_15smooth(size_t m, size_t& r0, size_t& n2) {
@@ -586,8 +669,47 @@ inline void convolve_prime(const u64* a,
         }
     });
 
-    const std::vector<u64> fwd_tw = build_pow2_twiddles<PrimeIdx>(n2, false, pool);
-    ntt_15smooth_fwd_with_tw<PrimeIdx>(r_out, m, r0, n2, fwd_tw, pool);
+    const auto fwd_tw = get_pow2_twiddles<PrimeIdx>(n2, false, pool);
+    const auto inv_tw = get_pow2_twiddles<PrimeIdx>(n2, true, pool);
+
+    if (is_square && n2 >= 2) {
+        // L1-fused roundtrip: outer DIF -> [L1 dif_small + sqr + dit_small] -> outer DIT.
+        // Eliminates two full RAM passes per prime (six RAM passes across the 3-prime triad).
+        ntt_15smooth_head_fwd<PrimeIdx>(r_out, m, r0, n2, pool);
+        ntt_pow2_dif_outer<PrimeIdx>(r_out, m, n2, fwd_tw->data(), pool);
+
+        const size_t sub_len = std::min(n2, L1_SUB_NTT_LEN);
+        const size_t num_sub = m / sub_len;
+        const u64 inv_m_std = inv_mod<T::P>(static_cast<u64>(m));
+        const bool fuse_scale_l1 = (r0 == 1 && n2 <= L1_SUB_NTT_LEN);
+        const u64* fwd_ptr = fwd_tw->data();
+        const u64* inv_ptr = inv_tw->data();
+
+        pool.parallel_for(num_sub, 1, [&](size_t b_begin, size_t b_end) {
+            for (size_t b = b_begin; b < b_end; ++b) {
+                u64* blk = r_out + b * sub_len;
+                dif_small_block<PrimeIdx>(blk, sub_len, fwd_ptr);
+                for (size_t i = 0; i < sub_len; ++i) {
+                    const u64 v = blk[i];
+                    blk[i] = T::mul(v, v);
+                }
+                dit_small_block<PrimeIdx>(blk, sub_len, inv_ptr);
+                if (fuse_scale_l1) {
+                    for (size_t i = 0; i < sub_len; ++i) {
+                        blk[i] = T::mul(blk[i], inv_m_std);
+                    }
+                }
+            }
+        });
+
+        ntt_pow2_dit_outer<PrimeIdx>(r_out, m, r0, n2, sub_len, inv_ptr, inv_m_std, pool);
+        if (r0 > 1) {
+            ntt_15smooth_head_inv_to_std<PrimeIdx>(r_out, m, r0, n2, inv_m_std, pool);
+        }
+        return;
+    }
+
+    ntt_15smooth_fwd_with_tw<PrimeIdx>(r_out, m, r0, n2, fwd_tw->data(), pool);
 
     if (is_square) {
         pool.parallel_for(m, 1024, [&](size_t begin, size_t end) {
@@ -607,7 +729,7 @@ inline void convolve_prime(const u64* a,
             }
         });
 
-        ntt_15smooth_fwd_with_tw<PrimeIdx>(tmp_b, m, r0, n2, fwd_tw, pool);
+        ntt_15smooth_fwd_with_tw<PrimeIdx>(tmp_b, m, r0, n2, fwd_tw->data(), pool);
 
         pool.parallel_for(m, 1024, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; ++i) {
@@ -616,8 +738,7 @@ inline void convolve_prime(const u64* a,
         });
     }
 
-    const std::vector<u64> inv_tw = build_pow2_twiddles<PrimeIdx>(n2, true, pool);
-    ntt_15smooth_inv_to_std_with_tw<PrimeIdx>(r_out, m, r0, n2, inv_tw, pool);
+    ntt_15smooth_inv_to_std_with_tw<PrimeIdx>(r_out, m, r0, n2, inv_tw->data(), pool);
 }
 
 }  // namespace detail
@@ -627,8 +748,8 @@ inline void ntt_15smooth_fwd(u64* data, size_t m, ThreadPool& pool) {
     size_t r0 = 1;
     size_t n2 = 1;
     detail::decompose_15smooth(m, r0, n2);
-    const std::vector<u64> fwd_tw = detail::build_pow2_twiddles<PrimeIdx>(n2, false, pool);
-    detail::ntt_15smooth_fwd_with_tw<PrimeIdx>(data, m, r0, n2, fwd_tw, pool);
+    const auto fwd_tw = detail::get_pow2_twiddles<PrimeIdx>(n2, false, pool);
+    detail::ntt_15smooth_fwd_with_tw<PrimeIdx>(data, m, r0, n2, fwd_tw->data(), pool);
 }
 
 template <int PrimeIdx>
@@ -636,8 +757,8 @@ inline void ntt_15smooth_inv_to_std(u64* data, size_t m, ThreadPool& pool) {
     size_t r0 = 1;
     size_t n2 = 1;
     detail::decompose_15smooth(m, r0, n2);
-    const std::vector<u64> inv_tw = detail::build_pow2_twiddles<PrimeIdx>(n2, true, pool);
-    detail::ntt_15smooth_inv_to_std_with_tw<PrimeIdx>(data, m, r0, n2, inv_tw, pool);
+    const auto inv_tw = detail::get_pow2_twiddles<PrimeIdx>(n2, true, pool);
+    detail::ntt_15smooth_inv_to_std_with_tw<PrimeIdx>(data, m, r0, n2, inv_tw->data(), pool);
 }
 
 inline void mul_15smooth_64(const u64* a,
@@ -663,20 +784,51 @@ inline void mul_15smooth_64(const u64* a,
     size_t n2 = 1;
     detail::decompose_15smooth(m, r0, n2);
 
-    std::vector<u64> r1(m);
-    std::vector<u64> r2(m);
-    std::vector<u64> r3(m);
-    std::vector<u64> tmp_b;
-    if (!is_square) {
-        tmp_b.resize(m);
+    u64* r1_ptr = nullptr;
+    u64* r2_ptr = nullptr;
+    u64* r3_ptr = nullptr;
+    u64* tmp_b_ptr = nullptr;
+
+    std::vector<u64> local_r1;
+    std::vector<u64> local_r2;
+    std::vector<u64> local_r3;
+    std::vector<u64> local_tmp_b;
+
+    if (m <= detail::NTT_SCRATCH_CACHE_MAX_ELEMS) {
+        auto& sc = detail::ntt_thread_scratch();
+        if (sc.r1.size() < m) {
+            sc.r1.resize(m);
+            sc.r2.resize(m);
+            sc.r3.resize(m);
+        }
+        r1_ptr = sc.r1.data();
+        r2_ptr = sc.r2.data();
+        r3_ptr = sc.r3.data();
+        if (!is_square) {
+            if (sc.tmp_b.size() < m) {
+                sc.tmp_b.resize(m);
+            }
+            tmp_b_ptr = sc.tmp_b.data();
+        }
+    } else {
+        local_r1.resize(m);
+        local_r2.resize(m);
+        local_r3.resize(m);
+        r1_ptr = local_r1.data();
+        r2_ptr = local_r2.data();
+        r3_ptr = local_r3.data();
+        if (!is_square) {
+            local_tmp_b.resize(m);
+            tmp_b_ptr = local_tmp_b.data();
+        }
     }
 
-    detail::convolve_prime<0>(a, na, b, nb, is_square, m, r0, n2, r1.data(), tmp_b.data(), pool);
-    detail::convolve_prime<1>(a, na, b, nb, is_square, m, r0, n2, r2.data(), tmp_b.data(), pool);
-    detail::convolve_prime<2>(a, na, b, nb, is_square, m, r0, n2, r3.data(), tmp_b.data(), pool);
+    detail::convolve_prime<0>(a, na, b, nb, is_square, m, r0, n2, r1_ptr, tmp_b_ptr, pool);
+    detail::convolve_prime<1>(a, na, b, nb, is_square, m, r0, n2, r2_ptr, tmp_b_ptr, pool);
+    detail::convolve_prime<2>(a, na, b, nb, is_square, m, r0, n2, r3_ptr, tmp_b_ptr, pool);
 
     reconstruct_and_carry_64(
-        r1.data(), r2.data(), r3.data(), m, out, nout,
+        r1_ptr, r2_ptr, r3_ptr, m, out, nout,
         [&pool](size_t count, const std::function<void(size_t, size_t)>& fn) {
             pool.parallel_for(count, 1, fn);
         });

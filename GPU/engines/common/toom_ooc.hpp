@@ -692,15 +692,79 @@ private:
     std::vector<uint64_t> zero_buf_;
 };
 
-// Generalized 24T 2-pass exact division by D_odd in {3, 45} with incoming borrow_in.
+template <uint64_t D_odd, size_t Period>
+consteval std::array<uint64_t, Period> build_pow64_mod_table() noexcept {
+    constexpr uint64_t pow64_d =
+        static_cast<uint64_t>((static_cast<__uint128_t>(1) << 64U) % D_odd);
+    std::array<uint64_t, Period> tbl{};
+    tbl[0] = 1ULL;
+    for (size_t i = 1U; i < Period; ++i) {
+        tbl[i] = (tbl[i - 1U] * pow64_d) % D_odd;
+    }
+    return tbl;
+}
+
+// Shared 24T parallel exact right shift by shift_bits in [1, 63] on a raw limb buffer.
+inline void shr_exact_small_buf_par(uint64_t* data,
+                                    size_t n,
+                                    unsigned shift_bits,
+                                    ThreadPool* pool) {
+    if (shift_bits == 0U || n == 0U) {
+        return;
+    }
+    const uint64_t shift_mask = (1ULL << shift_bits) - 1ULL;
+    if ((data[0] & shift_mask) != 0ULL) {
+        throw std::runtime_error("shr_exact_small_buf_par: non-zero shift remainder");
+    }
+    const unsigned lshift = 64U - shift_bits;
+    if (n >= 65536U && pool != nullptr && pool->thread_count() > 1U) {
+        const size_t nb = std::min<size_t>(pool->thread_count(), n / 32768U);
+        std::vector<size_t> blo(nb);
+        std::vector<size_t> bhi(nb);
+        std::vector<uint64_t> guard_next(nb, 0ULL);
+        for (size_t blk = 0; blk < nb; ++blk) {
+            blo[blk] = (blk * n) / nb;
+            bhi[blk] = ((blk + 1U) * n) / nb;
+            guard_next[blk] = (bhi[blk] < n) ? data[bhi[blk]] : 0ULL;
+        }
+        pool->parallel_for(nb, 1U, [&](size_t beg, size_t end) {
+            for (size_t blk = beg; blk < end; ++blk) {
+                const size_t lo = blo[blk];
+                const size_t hi = bhi[blk];
+                for (size_t i = lo; i + 1U < hi; ++i) {
+                    data[i] = (data[i] >> shift_bits) | (data[i + 1U] << lshift);
+                }
+                if (hi > lo) {
+                    data[hi - 1U] = (data[hi - 1U] >> shift_bits) | (guard_next[blk] << lshift);
+                }
+            }
+        });
+    } else {
+        for (size_t i = 0; i + 1U < n; ++i) {
+            data[i] = (data[i] >> shift_bits) | (data[i + 1U] << lshift);
+        }
+        data[n - 1U] >>= shift_bits;
+    }
+}
+
+// Generalized 24T 2-pass exact division by D_odd in {3, 45, 1575, 7875} with incoming borrow_in.
+// Uses division-free periodic __uint128_t lane sums and exact inverse-power borrow propagation.
 // Returns exact outgoing borrow at index n (works both for full RAM buffers and 32 MiB disk windows).
 template <uint64_t D_odd, uint64_t D_odd_inv>
 [[nodiscard]] inline uint64_t div_exact_odd_chunk_par(uint64_t* data,
                                                       size_t n,
                                                       uint64_t borrow_in,
                                                       ThreadPool* pool) {
-    static_assert(D_odd == 3ULL || D_odd == 45ULL);
+    static_assert(D_odd == 3ULL || D_odd == 45ULL || D_odd == 1575ULL || D_odd == 7875ULL);
     static_assert(static_cast<uint64_t>(D_odd * D_odd_inv) == 1ULL);
+    constexpr size_t PERIOD =
+        (D_odd == 3ULL) ? 1U : ((D_odd == 45ULL) ? 3U : ((D_odd == 1575ULL) ? 15U : 75U));
+    constexpr uint64_t POW64_D =
+        static_cast<uint64_t>((static_cast<__uint128_t>(1) << 64U) % D_odd);
+    constexpr auto POW_TBL = build_pow64_mod_table<D_odd, PERIOD>();
+    static_assert((POW_TBL[PERIOD - 1U] * POW64_D) % D_odd == 1ULL,
+                  "2^(64*PERIOD) must be congruent to 1 mod D_odd");
+
     if (n == 0U) {
         return borrow_in;
     }
@@ -728,7 +792,7 @@ template <uint64_t D_odd, uint64_t D_odd_inv>
     blo[0] = 0U;
     for (size_t b = 1U; b < nb; ++b) {
         size_t lo = (b * n) / nb;
-        lo -= lo % 3U;
+        lo -= lo % PERIOD;
         blo[b] = lo;
     }
     for (size_t b = 0U; b < nb; ++b) {
@@ -746,7 +810,7 @@ template <uint64_t D_odd, uint64_t D_odd_inv>
                     s += data[i];
                 }
                 block_mod[b] = static_cast<uint64_t>(s % 3U);
-            } else {
+            } else if constexpr (D_odd == 45ULL) {
                 __uint128_t s0 = 0;
                 __uint128_t s1 = 0;
                 __uint128_t s2 = 0;
@@ -766,6 +830,22 @@ template <uint64_t D_odd, uint64_t D_odd_inv>
                 const uint64_t m1 = static_cast<uint64_t>(s1 % 45U);
                 const uint64_t m2 = static_cast<uint64_t>(s2 % 45U);
                 block_mod[b] = (m0 + 16ULL * m1 + 31ULL * m2) % 45ULL;
+            } else {
+                std::array<__uint128_t, PERIOD> lanes{};
+                size_t i = lo;
+                for (; i + PERIOD <= hi; i += PERIOD) {
+                    for (size_t r = 0; r < PERIOD; ++r) {
+                        lanes[r] += data[i + r];
+                    }
+                }
+                for (size_t r = 0; i < hi; ++i, ++r) {
+                    lanes[r] += data[i];
+                }
+                uint64_t acc = 0ULL;
+                for (size_t r = 0; r < PERIOD; ++r) {
+                    acc = (acc + static_cast<uint64_t>(lanes[r] % D_odd) * POW_TBL[r]) % D_odd;
+                }
+                block_mod[b] = acc;
             }
         }
     });
@@ -774,8 +854,11 @@ template <uint64_t D_odd, uint64_t D_odd_inv>
     uint64_t cur_b = borrow_in % D_odd;
     b_in[0] = borrow_in;
     for (size_t b = 0U; b < nb; ++b) {
-        cur_b = (cur_b >= block_mod[b]) ? (cur_b - block_mod[b])
-                                        : (cur_b + D_odd - block_mod[b]);
+        const uint64_t diff =
+            (cur_b >= block_mod[b]) ? (cur_b - block_mod[b]) : (cur_b + D_odd - block_mod[b]);
+        const size_t blen = bhi[b] - blo[b];
+        const size_t inv_idx = (PERIOD - (blen % PERIOD)) % PERIOD;
+        cur_b = (diff * POW_TBL[inv_idx]) % D_odd;
         b_in[b + 1U] = cur_b;
     }
 
@@ -1407,6 +1490,7 @@ inline void finalize_acc_fused(SlabBigInt& acc,
                                uint64_t emit_limit_limbs = std::numeric_limits<uint64_t>::max(),
                                SlabBigInt* carry_out = nullptr,
                                SlabBigInt* direct_ram_out = nullptr) {
+    (void)denom_odd_inv;
     const uint64_t n_acc = acc.size_limbs();
     if (n_acc == 0ULL) {
         acc.clear();
@@ -1429,57 +1513,18 @@ inline void finalize_acc_fused(SlabBigInt& acc,
         carry_out == nullptr) {
         uint64_t* data = acc.ram_data();
         const size_t n = static_cast<size_t>(n_acc);
-        if (shift_bits > 0U) {
-            if ((data[0] & shift_mask) != 0ULL) {
-                throw std::runtime_error("finalize_acc_fused: non-zero shift remainder");
-            }
-            if (n >= 65536U && pool != nullptr && pool->thread_count() > 1U) {
-                const size_t nb = std::min<size_t>(pool->thread_count(), n / 32768U);
-                std::vector<size_t> blo(nb);
-                std::vector<size_t> bhi(nb);
-                std::vector<uint64_t> guard_next(nb, 0ULL);
-                for (size_t blk = 0; blk < nb; ++blk) {
-                    blo[blk] = (blk * n) / nb;
-                    bhi[blk] = ((blk + 1U) * n) / nb;
-                    guard_next[blk] = (bhi[blk] < n) ? data[bhi[blk]] : 0ULL;
-                }
-                pool->parallel_for(nb, 1U, [&](size_t beg, size_t end) {
-                    for (size_t blk = beg; blk < end; ++blk) {
-                        const size_t lo = blo[blk];
-                        const size_t hi = bhi[blk];
-                        for (size_t i = lo; i + 1U < hi; ++i) {
-                            data[i] = (data[i] >> shift_bits) | (data[i + 1U] << lshift);
-                        }
-                        if (hi > lo) {
-                            data[hi - 1U] = (data[hi - 1U] >> shift_bits) | (guard_next[blk] << lshift);
-                        }
-                    }
-                });
-            } else {
-                for (size_t i = 0; i + 1U < n; ++i) {
-                    data[i] = (data[i] >> shift_bits) | (data[i + 1U] << lshift);
-                }
-                data[n - 1U] >>= shift_bits;
-            }
-        }
+        shr_exact_small_buf_par(data, n, shift_bits, pool);
         uint64_t final_borrow = 0ULL;
         if (denom_odd == 3ULL) {
             final_borrow = div_exact_odd_chunk_par<3ULL, INV_MOD64_3>(data, n, 0ULL, pool);
         } else if (denom_odd == 45ULL) {
             final_borrow = div_exact_odd_chunk_par<45ULL, INV_MOD64_45>(data, n, 0ULL, pool);
+        } else if (denom_odd == 1575ULL) {
+            final_borrow = div_exact_odd_chunk_par<1575ULL, INV_MOD64_1575>(data, n, 0ULL, pool);
+        } else if (denom_odd == 7875ULL) {
+            final_borrow = div_exact_odd_chunk_par<7875ULL, INV_MOD64_7875>(data, n, 0ULL, pool);
         } else if (denom_odd != 1ULL) {
-            for (size_t i = 0; i < n; ++i) {
-                const uint64_t shifted = data[i];
-                const uint64_t cur = shifted - final_borrow;
-                const uint64_t uf = (shifted < final_borrow) ? 1ULL : 0ULL;
-                const uint64_t qi = cur * denom_odd_inv;
-                final_borrow = static_cast<uint64_t>(
-                                   (static_cast<__uint128_t>(qi) *
-                                    static_cast<__uint128_t>(denom_odd)) >>
-                                   64U) +
-                               uf;
-                data[i] = qi;
-            }
+            throw std::invalid_argument("finalize_acc_fused: unsupported odd divisor");
         }
         if (final_borrow != 0ULL) {
             throw std::runtime_error("finalize_acc_fused: non-zero final borrow in div_exact_odd");
@@ -1562,18 +1607,14 @@ inline void finalize_acc_fused(SlabBigInt& acc,
         } else if (denom_odd == 45ULL) {
             borrow =
                 div_exact_odd_chunk_par<45ULL, INV_MOD64_45>(out_buf.data(), batch, borrow, pool);
+        } else if (denom_odd == 1575ULL) {
+            borrow = div_exact_odd_chunk_par<1575ULL, INV_MOD64_1575>(out_buf.data(), batch, borrow,
+                                                                      pool);
+        } else if (denom_odd == 7875ULL) {
+            borrow = div_exact_odd_chunk_par<7875ULL, INV_MOD64_7875>(out_buf.data(), batch, borrow,
+                                                                      pool);
         } else if (denom_odd != 1ULL) {
-            for (size_t i = 0; i < batch; ++i) {
-                const uint64_t shifted = out_buf[i];
-                const uint64_t cur = shifted - borrow;
-                const uint64_t uf = (shifted < borrow) ? 1ULL : 0ULL;
-                const uint64_t qi = cur * denom_odd_inv;
-                borrow = static_cast<uint64_t>(
-                             (static_cast<__uint128_t>(qi) * static_cast<__uint128_t>(denom_odd)) >>
-                             64U) +
-                         uf;
-                out_buf[i] = qi;
-            }
+            throw std::invalid_argument("finalize_acc_fused: unsupported odd divisor");
         }
 
         // Punch consumed prefix of acc BEFORE writing destination to keep peak disk flat (+0.00x).

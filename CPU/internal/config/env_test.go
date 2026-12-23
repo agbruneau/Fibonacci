@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
 )
 
 // TestEnvOverridesIntegrity guards against silent drift between the

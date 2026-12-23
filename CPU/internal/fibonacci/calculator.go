@@ -7,10 +7,10 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/apperrors"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/apperrors"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/fibmath"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/memory"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // MaxFibUint64 = 93 because F(93) is the largest Fibonacci number that fits in

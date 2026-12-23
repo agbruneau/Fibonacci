@@ -3,7 +3,7 @@ package ui
 import (
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/testutil"
+	"github.com/agbruneau/Fib/CPU/internal/testutil"
 )
 
 // These tests mutate NO_COLOR, so they use t.Setenv / testutil.Unsetenv rather

@@ -455,5 +455,157 @@ func TestArithKernels_BigIntOracle(t *testing.T) {
 		if gotMul.Cmp(wantMul) != 0 {
 			t.Fatalf("n=%d AddMulVVW mismatch", n)
 		}
+
+		// shrVU (out-of-place and in-place) for s in {0, 1, 17, _W-1, _W}
+		for _, s := range []uint{0, 1, 17, _W - 1, _W} {
+			zShr := make([]Word, n)
+			rem := shrVU(zShr, x, s)
+			sMod := s & (_W - 1)
+			wantShr := new(big.Int).Rsh(xBig, sMod)
+			if new(big.Int).SetBits(zShr).Cmp(wantShr) != 0 {
+				t.Fatalf("n=%d s=%d shrVU quotient mismatch", n, s)
+			}
+			var wantRem Word
+			if n > 0 && sMod > 0 {
+				wantRem = x[0] << (_W - sMod)
+			}
+			if rem != wantRem {
+				t.Fatalf("n=%d s=%d shrVU rem=%#x, want %#x", n, s, rem, wantRem)
+			}
+			// In-place aliasing z == x
+			zInPlace := copyWords(x)
+			remIP := shrVU(zInPlace, zInPlace, s)
+			if remIP != rem || new(big.Int).SetBits(zInPlace).Cmp(wantShr) != 0 {
+				t.Fatalf("n=%d s=%d shrVU in-place mismatch", n, s)
+			}
+		}
+
+		// shlVU in-place aliasing z == x
+		for _, s := range []uint{0, 1, 17, _W - 1, _W} {
+			zInPlace := copyWords(x)
+			cIP := shlVU(zInPlace, zInPlace, s)
+			sMod := s & (_W - 1)
+			wantShl := new(big.Int).Lsh(xBig, sMod)
+			gotWords := append(copyWords(zInPlace), cIP)
+			if new(big.Int).SetBits(gotWords).Cmp(wantShl) != 0 {
+				t.Fatalf("n=%d s=%d shlVU in-place mismatch", n, s)
+			}
+		}
+
+		// addSubVV: disjoint, sum==x, and diff==x aliasing against addVV + subVV
+		refSum := make([]Word, n)
+		refDiff := make([]Word, n)
+		refC := addVV(refSum, x, y)
+		refB := subVV(refDiff, x, y)
+
+		gotSum := make([]Word, n)
+		gotDiff := make([]Word, n)
+		gotC, gotB := addSubVV(gotSum, gotDiff, x, y)
+		if gotC != refC || gotB != refB {
+			t.Fatalf("n=%d addSubVV carry/borrow=(%d,%d), want (%d,%d)", n, gotC, gotB, refC, refB)
+		}
+		for i := range n {
+			if gotSum[i] != refSum[i] || gotDiff[i] != refDiff[i] {
+				t.Fatalf("n=%d addSubVV mismatch at %d", n, i)
+			}
+		}
+
+		// sum == x aliasing (the FFT butterfly pattern)
+		aliasSum := copyWords(x)
+		aliasDiff := make([]Word, n)
+		gotC, gotB = addSubVV(aliasSum, aliasDiff, aliasSum, y)
+		if gotC != refC || gotB != refB {
+			t.Fatalf("n=%d addSubVV(sum==x) carry/borrow=(%d,%d), want (%d,%d)", n, gotC, gotB, refC, refB)
+		}
+		for i := range n {
+			if aliasSum[i] != refSum[i] || aliasDiff[i] != refDiff[i] {
+				t.Fatalf("n=%d addSubVV(sum==x) mismatch at %d", n, i)
+			}
+		}
+
+		// diff == x aliasing (fallback path)
+		aliasSum2 := make([]Word, n)
+		aliasDiff2 := copyWords(x)
+		gotC, gotB = addSubVV(aliasSum2, aliasDiff2, aliasDiff2, y)
+		if gotC != refC || gotB != refB {
+			t.Fatalf("n=%d addSubVV(diff==x) carry/borrow=(%d,%d), want (%d,%d)", n, gotC, gotB, refC, refB)
+		}
+		for i := range n {
+			if aliasSum2[i] != refSum[i] || aliasDiff2[i] != refDiff[i] {
+				t.Fatalf("n=%d addSubVV(diff==x) mismatch at %d", n, i)
+			}
+		}
+
+		// negVV against zero-minus-y-minus-borrow via subVV + subVW
+		for _, initB := range []Word{0, 1} {
+			for _, yCase := range [][]Word{y, make([]Word, n)} {
+				zeros := make([]Word, n)
+				refNeg := make([]Word, n)
+				b1 := subVV(refNeg, zeros, yCase)
+				b2 := subVW(refNeg, refNeg, initB)
+				wantB := b1 + b2
+
+				gotNeg := make([]Word, n)
+				for i := range gotNeg {
+					gotNeg[i] = ^Word(0) ^ Word(i) // dirty buffer: negVV must not read z
+				}
+				gotB := negVV(gotNeg, yCase, initB)
+				if gotB != wantB {
+					t.Fatalf("n=%d initB=%d negVV borrow=%d, want %d", n, initB, gotB, wantB)
+				}
+				for i := range n {
+					if gotNeg[i] != refNeg[i] {
+						t.Fatalf("n=%d initB=%d negVV[%d]=%#x, want %#x", n, initB, i, gotNeg[i], refNeg[i])
+					}
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkShlVU(b *testing.B) {
+	b.ReportAllocs()
+	for _, size := range []int{8, 64, 256, 1024, 4096} {
+		x := generateRandomWords(size, 42)
+		z := make([]Word, size)
+		b.Run(itoa(size), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				shlVU(z, x, 17)
+			}
+		})
+	}
+}
+
+func BenchmarkShrVU(b *testing.B) {
+	b.ReportAllocs()
+	for _, size := range []int{8, 64, 256, 1024, 4096} {
+		x := generateRandomWords(size, 42)
+		z := make([]Word, size)
+		b.Run(itoa(size), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				shrVU(z, x, 17)
+			}
+		})
+	}
+}
+
+func BenchmarkAddSubVV(b *testing.B) {
+	b.ReportAllocs()
+	for _, size := range []int{8, 64, 256, 1024, 4096} {
+		x := generateRandomWords(size, 42)
+		y := generateRandomWords(size, 43)
+		sum := make([]Word, size)
+		diff := make([]Word, size)
+		b.Run("Fused/"+itoa(size), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				addSubVV(sum, diff, x, y)
+			}
+		})
+		b.Run("Separate/"+itoa(size), func(b *testing.B) {
+			for i := 0; i < b.N; i++ {
+				subVV(diff, x, y)
+				addVV(sum, x, y)
+			}
+		})
 	}
 }

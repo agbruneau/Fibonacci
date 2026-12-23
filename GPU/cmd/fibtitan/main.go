@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/cli"
+	"github.com/agbruneau/Fib/GPU/internal/cli"
 )
 
 var exitFunc = os.Exit

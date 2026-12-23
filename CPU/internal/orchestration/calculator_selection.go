@@ -1,7 +1,7 @@
 package orchestration
 
 import (
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci"
 )
 
 // GetCalculatorsToRun determines which calculators should be executed based on

@@ -7,11 +7,11 @@ import (
 	"math/big"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/fibc"
+	"github.com/agbruneau/Fib/CPU/internal/format"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // StreamListOutput returns a zero-allocation streaming emit callback and a

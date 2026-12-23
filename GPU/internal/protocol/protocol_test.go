@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc"
-	"github.com/agbruneau/Fibonacci/FibTitan/internal/oracle"
+	"github.com/agbruneau/Fib/GPU/internal/fibc"
+	"github.com/agbruneau/Fib/GPU/internal/oracle"
 )
 
 const testWorkerModeEnv = "FIBTITAN_PROTOCOL_TEST_WORKER_MODE"

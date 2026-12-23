@@ -4,7 +4,7 @@ import (
 	"math/big"
 	"math/bits"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/fibmath"
+	"github.com/agbruneau/Fib/CPU/internal/fibonacci/fibmath"
 )
 
 // MaxReasonableWords caps arena sizing well above any computable F(n). It

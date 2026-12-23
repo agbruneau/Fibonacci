@@ -3,8 +3,8 @@ package tui
 import (
 	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/metrics"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/orchestration"
+	"github.com/agbruneau/Fib/CPU/internal/metrics"
+	"github.com/agbruneau/Fib/CPU/internal/orchestration"
 )
 
 // ProgressMsg carries a progress update from a calculator to the TUI.

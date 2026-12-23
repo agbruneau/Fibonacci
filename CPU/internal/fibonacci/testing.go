@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"sort"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // MockCalculator is a mock implementation of the Calculator interface.

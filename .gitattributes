@@ -1,0 +1,33 @@
+# Normalize text files to LF in index and working tree across Windows, WSL, Linux, and macOS.
+* text=auto eol=lf
+
+# Explicit text formats
+*.go text eol=lf
+*.s text eol=lf
+*.c text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.hpp text eol=lf
+*.cu text eol=lf
+*.cuh text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.env text eol=lf
+.env text eol=lf
+.env.example text eol=lf
+Makefile text eol=lf
+Dockerfile text eol=lf
+
+# Explicit binary formats — never line-ending normalized or diffed as text
+*.pgo binary
+*.fibc binary
+*.fibs binary
+*.fibm binary
+*.zst binary
+*.png binary
+*.ico binary
+*.exe binary

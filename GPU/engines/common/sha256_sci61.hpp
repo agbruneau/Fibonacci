@@ -790,24 +790,50 @@ inline u128 round_bf_to_u128(const BF768& bf) {
     return int_part + (round_up ? u128(1) : u128(0));
 }
 
-inline int compare_exact_midpoint(const std::vector<u64>& x_limbs, u128 m, u64 shift10) {
-    // Compare 2 * X against (2 * m + 1) * 10^shift10.
-    std::vector<u64> lhs(x_limbs.size() + 1, 0ULL);
+inline constexpr u64 MAX_EXACT_MIDPOINT_SHIFT10 = 512ULL;
+inline constexpr size_t EXACT_MIDPOINT_STACK_WORDS = 32U;
+
+inline int cmp_bf768_to_half_int(const BF768& x, u128 m) noexcept {
+    BF768 half_int = bf768_from_u128((m << 1U) | u128(1));
+    --half_int.exp;
+    return cmp_bf768(x, half_int);
+}
+
+inline int compare_exact_midpoint(const u64* top_limbs,
+                                  size_t top_len,
+                                  u64 skipped_limbs,
+                                  u128 m,
+                                  u64 shift10,
+                                  bool add_max_skipped) noexcept {
+    // Compare 2 * X_cand against (2 * m + 1) * 10^shift10 using fixed stack storage.
+    std::array<u64, EXACT_MIDPOINT_STACK_WORDS> lhs{};
     u64 carry = 0ULL;
-    for (size_t i = 0; i < x_limbs.size(); ++i) {
-        lhs[i] = (x_limbs[i] << 1U) | carry;
-        carry = x_limbs[i] >> 63U;
+    if (add_max_skipped && skipped_limbs > 0ULL) {
+        lhs[0] = ~1ULL;
+        for (u64 i = 1ULL; i < skipped_limbs; ++i) {
+            lhs[static_cast<size_t>(i)] = ~0ULL;
+        }
+        carry = 1ULL;
     }
-    lhs[x_limbs.size()] = carry;
-    while (!lhs.empty() && lhs.back() == 0ULL) {
-        lhs.pop_back();
+    for (size_t i = 0; i < top_len; ++i) {
+        lhs[static_cast<size_t>(skipped_limbs) + i] = (top_limbs[i] << 1U) | carry;
+        carry = top_limbs[i] >> 63U;
+    }
+    size_t lhs_len = static_cast<size_t>(skipped_limbs) + top_len;
+    if (carry != 0ULL) {
+        lhs[lhs_len++] = carry;
+    }
+    while (lhs_len > 0 && lhs[lhs_len - 1] == 0ULL) {
+        --lhs_len;
     }
 
     const u128 two_m_plus_1 = (m << 1U) | u128(1);
-    std::vector<u64> rhs;
-    rhs.push_back(static_cast<u64>(two_m_plus_1));
+    std::array<u64, EXACT_MIDPOINT_STACK_WORDS> rhs{};
+    rhs[0] = static_cast<u64>(two_m_plus_1);
+    size_t rhs_len = 1U;
     if (static_cast<u64>(two_m_plus_1 >> 64U) != 0ULL) {
-        rhs.push_back(static_cast<u64>(two_m_plus_1 >> 64U));
+        rhs[1] = static_cast<u64>(two_m_plus_1 >> 64U);
+        rhs_len = 2U;
     }
     // Multiply rhs by 10^shift10 in chunks of 10^18 (< 2^60).
     u64 rem = shift10;
@@ -818,24 +844,24 @@ inline int compare_exact_midpoint(const std::vector<u64>& x_limbs, u128 m, u64 s
             mult *= 10ULL;
         }
         u128 c = 0;
-        for (u64& limb : rhs) {
-            const u128 cur = static_cast<u128>(limb) * static_cast<u128>(mult) + c;
-            limb = static_cast<u64>(cur);
+        for (size_t i = 0; i < rhs_len; ++i) {
+            const u128 cur = static_cast<u128>(rhs[i]) * static_cast<u128>(mult) + c;
+            rhs[i] = static_cast<u64>(cur);
             c = cur >> 64U;
         }
         if (c != 0) {
-            rhs.push_back(static_cast<u64>(c));
+            rhs[rhs_len++] = static_cast<u64>(c);
         }
         rem -= step;
     }
-    while (!rhs.empty() && rhs.back() == 0ULL) {
-        rhs.pop_back();
+    while (rhs_len > 0 && rhs[rhs_len - 1] == 0ULL) {
+        --rhs_len;
     }
 
-    if (lhs.size() != rhs.size()) {
-        return (lhs.size() < rhs.size()) ? -1 : 1;
+    if (lhs_len != rhs_len) {
+        return (lhs_len < rhs_len) ? -1 : 1;
     }
-    for (size_t i = lhs.size(); i > 0; --i) {
+    for (size_t i = lhs_len; i > 0; --i) {
         if (lhs[i - 1] != rhs[i - 1]) {
             return (lhs[i - 1] < rhs[i - 1]) ? -1 : 1;
         }
@@ -881,6 +907,9 @@ inline std::string u128_to_dec(u128 v, int min_width) {
     }
 
     const u64 total_limbs = (bitlen - 1ULL) / 64ULL + 1ULL;
+    if (static_cast<u64>(top_limbs.size()) > total_limbs) {
+        throw std::invalid_argument("sci61 top_limbs length exceeds total limbs");
+    }
     const u32 expected_top_bits = static_cast<u32>(((bitlen - 1ULL) % 64ULL) + 1ULL);
     const u64 top_word = top_limbs.back();
     const u32 actual_top_bits =
@@ -980,21 +1009,44 @@ inline std::string u128_to_dec(u128 v, int min_width) {
     u128 digits = r_lo;
 
     if (r_lo != r_hi) {
-        if (r_hi < r_lo || (r_hi - r_lo) > u128(1)) {
+        if (r_hi < r_lo || (r_hi - r_lo) > u128(1) || e10 < static_cast<u64>(precision - 1)) {
             throw std::invalid_argument("sci61 insufficient top limbs for requested precision");
         }
-        if (!exact_in) {
-            // Truncated lower limbs break midpoint ties strictly upward.
-            digits = r_hi;
-        } else if (e10 >= static_cast<u64>(precision - 1)) {
-            const u64 shift10 = e10 - static_cast<u64>(precision - 1);
-            const int cmp = compare_exact_midpoint(top_limbs, r_lo, shift10);
-            if (cmp < 0) {
-                digits = r_lo;
-            } else if (cmp > 0) {
+        const u64 shift10 = e10 - static_cast<u64>(precision - 1);
+        const u64 effective_skipped = total_limbs - static_cast<u64>(keep);
+        if (shift10 > MAX_EXACT_MIDPOINT_SHIFT10 ||
+            effective_skipped + static_cast<u64>(keep) + 1ULL > EXACT_MIDPOINT_STACK_WORDS) {
+            if (!exact_in && e10 > 0ULL && cmp_bf768_to_half_int(s_lo, r_lo) >= 0) {
                 digits = r_hi;
             } else {
-                digits = ((r_lo & u128(1)) == 0) ? r_lo : r_hi;
+                throw std::invalid_argument("sci61 interval straddles midpoint");
+            }
+        } else {
+            const int cmp_lo = compare_exact_midpoint(
+                top_limbs.data() + start, keep, effective_skipped, r_lo, shift10, false);
+            if (exact_in) {
+                if (cmp_lo < 0) {
+                    digits = r_lo;
+                } else if (cmp_lo > 0) {
+                    digits = r_hi;
+                } else {
+                    digits = ((r_lo & u128(1)) == 0) ? r_lo : r_hi;
+                }
+            } else if (cmp_lo >= 0) {
+                // Lower bound is >= exact midpoint; non-zero truncated lower bits break ties upward.
+                digits = r_hi;
+            } else {
+                if (effective_skipped > 0ULL) {
+                    const int cmp_hi = compare_exact_midpoint(
+                        top_limbs.data() + start, keep, effective_skipped, r_lo, shift10, true);
+                    if (cmp_hi < 0 || (cmp_hi == 0 && (r_lo & u128(1)) == 0)) {
+                        digits = r_lo;
+                    } else {
+                        throw std::invalid_argument("sci61 interval straddles rounding midpoint");
+                    }
+                } else {
+                    throw std::invalid_argument("sci61 interval straddles rounding midpoint");
+                }
             }
         }
     }

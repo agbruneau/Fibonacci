@@ -18,6 +18,8 @@
 
 # Build outputs and generated profiles
 build/
+dist/
+fibcalc
 coverage.out
 coverage.html
 *.prof

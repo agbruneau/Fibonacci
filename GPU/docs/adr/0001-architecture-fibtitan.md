@@ -1,12 +1,12 @@
-# ADR-0001 : Architecture du Cinquième Moteur Autonome `FibTitan` (v2.2)
+# ADR-0001 : Architecture du Moteur Autonome `FibTitan` (`GPU/`, v2.2)
 
-- **Statut** : Accepté et normatif (`PRD.md` v2.2, `2026-12-22`)
-- **Module Go** : `github.com/agbruneau/Fibonacci/FibTitan` (`go 1.26`, `0` dépendance tierce, `0` `go.sum`)
-- **Références normatives** : [`PRD.md`](../../PRD.md) · [`PLAN.md`](../../PLAN.md) · [`AGENTS.md`](../../../AGENTS.md) · [`AuditCriteria.md`](../../../AuditCriteria.md)
+- **Statut** : Accepté et normatif (`PRD.md` v2.2, `2026-12-22`, aligné monorepo `C:\Github\Fib\GPU`)
+- **Module Go** : `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance tierce, `0` `go.sum`)
+- **Références normatives** : [`PRD.md`](../../PRD.md) · [`PLAN.md`](../../PLAN.md) · [`README.md`](../../README.md) · [`../README.md`](../../../README.md) · [`CPU/README.md`](../../../CPU/README.md)
 
 ## 1. Contexte et Objectifs
 
-`FibTitan` est le cinquième moteur autonome du monorepo `agbruneau/Fibonacci`, isolé en boîte noire (`0` import interne inter-modules) et conçu pour calculer $F(N)$ de $F(0)$ jusqu'aux paliers trans-téra ($F(2\text{T})$ `<= 60 min` en local à `0 CU`, extension $F(4{,}39\text{T}+)$ sur profil disque étendu), tout en conservant une latence microscopique (`< 1 ms` en processus Go, `< 10 ms` CLI WSL2) sur $F(0)..F(93)$.
+`FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules) et conçu pour calculer $F(N)$ de $F(0)$ jusqu'aux paliers trans-téra ($F(2\text{T})$ `<= 60 min` en local à `0 CU`, extension $F(4{,}39\text{T}+)$ sur profil disque étendu), tout en conservant une latence microscopique (`< 1 ms` en processus Go, `< 10 ms` CLI WSL2) sur $F(0)..F(93)$.
 
 ## 2. Décisions Architecturales Actées (`D-01` à `D-10`)
 

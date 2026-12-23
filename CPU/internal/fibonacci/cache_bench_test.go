@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // BenchmarkCacheImpact measures the performance impact of FFT cache configuration

@@ -146,6 +146,29 @@ carry_loop:
 copy_rest:
 	CMPQ R10, R8
 	JE zero_out
+	MOVQ BX, CX
+	SHRQ $2, CX
+	ANDQ $3, BX
+	TESTQ CX, CX
+	JZ copy_tail
+
+copy_loop4:
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ CX
+	JNZ copy_loop4
+
+copy_tail:
+	TESTQ BX, BX
+	JZ zero_out
 
 copy_loop:
 	MOVQ 0(R8), AX
@@ -198,6 +221,29 @@ borrow_loop:
 copy_rest:
 	CMPQ R10, R8
 	JE zero_out
+	MOVQ BX, CX
+	SHRQ $2, CX
+	ANDQ $3, BX
+	TESTQ CX, CX
+	JZ copy_tail
+
+copy_loop4:
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ CX
+	JNZ copy_loop4
+
+copy_tail:
+	TESTQ BX, BX
+	JZ zero_out
 
 copy_loop:
 	MOVQ 0(R8), R11
@@ -220,46 +266,87 @@ done:
 	RET
 
 // func shlVU(z, x []Word, s uint) (c Word)
+// 3x-unrolled baseline x86-64 shift-left using SHLQ/SHRQ/ORQ instead of
+// microcoded variable-count SHLDQ (which stalls ~8x on Intel E-cores).
+// Safe for in-place aliasing (z == x).
 TEXT ·shlVU(SB), NOSPLIT, $0-64
 	MOVQ z_base+0(FP), R10
 	MOVQ z_len+8(FP), BX
 	MOVQ x_base+24(FP), R8
-	MOVQ s+48(FP), R13
-	ANDQ $63, R13
+	MOVQ s+48(FP), SI
+	ANDQ $63, SI
 	TESTQ BX, BX
 	JZ zero_out
-	TESTQ R13, R13
+	TESTQ SI, SI
 	JZ copy_zero
 
-	MOVQ $64, R14
-	SUBQ R13, R14             // R14 = 64 - s (1..63)
+	MOVQ $64, DI
+	SUBQ SI, DI               // DI = 64 - s (1..63)
 
 	LEAQ -8(R8)(BX*8), R8
 	LEAQ -8(R10)(BX*8), R10
 	MOVQ 0(R8), R11           // R11 = x[n-1]
 	MOVQ R11, AX
-	MOVQ R14, CX
+	MOVQ DI, CX
 	SHRQ CX, AX               // AX = x[n-1] >> (64 - s) = carry out
 	DECQ BX
 	JZ last_word
 
-loop:
-	MOVQ -8(R8), R12          // R12 = x[i-1]
-	MOVQ R13, CX
-	SHLQ CX, R11              // R11 = x[i] << s
+	CMPQ BX, $3
+	JB tail
+
+loop3:
+	MOVQ -8(R8), R12          // x[i-1]
+	MOVQ -16(R8), R13         // x[i-2]
+	MOVQ -24(R8), R14         // x[i-3]
 	MOVQ R12, R15
-	MOVQ R14, CX
-	SHRQ CX, R15              // R15 = x[i-1] >> (64 - s)
+	MOVQ R13, DX
+	MOVQ R14, R9
+
+	MOVQ SI, CX
+	SHLQ CX, R11
+	SHLQ CX, R12
+	SHLQ CX, R13
+
+	MOVQ DI, CX
+	SHRQ CX, R15
+	SHRQ CX, DX
+	SHRQ CX, R9
+
+	ORQ R15, R11
+	ORQ DX, R12
+	ORQ R9, R13
+	MOVQ R11, 0(R10)
+	MOVQ R12, -8(R10)
+	MOVQ R13, -16(R10)
+	MOVQ R14, R11
+	SUBQ $24, R8
+	SUBQ $24, R10
+	SUBQ $3, BX
+	CMPQ BX, $3
+	JAE loop3
+
+tail:
+	TESTQ BX, BX
+	JZ last_word
+
+tail_loop:
+	MOVQ -8(R8), R12
+	MOVQ R12, R15
+	MOVQ SI, CX
+	SHLQ CX, R11
+	MOVQ DI, CX
+	SHRQ CX, R15
 	ORQ R15, R11
 	MOVQ R11, 0(R10)
 	MOVQ R12, R11
 	SUBQ $8, R8
 	SUBQ $8, R10
 	DECQ BX
-	JNZ loop
+	JNZ tail_loop
 
 last_word:
-	MOVQ R13, CX
+	MOVQ SI, CX
 	SHLQ CX, R11              // z[0] = x[0] << s
 	MOVQ R11, 0(R10)
 	MOVQ AX, c+56(FP)
@@ -268,6 +355,154 @@ last_word:
 copy_zero:
 	CMPQ R10, R8
 	JE zero_out
+	MOVQ BX, CX
+	SHRQ $2, CX
+	ANDQ $3, BX
+	TESTQ CX, CX
+	JZ copy_tail
+
+copy_loop4:
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ CX
+	JNZ copy_loop4
+
+copy_tail:
+	TESTQ BX, BX
+	JZ zero_out
+
+copy_loop:
+	MOVQ 0(R8), R11
+	MOVQ R11, 0(R10)
+	ADDQ $8, R8
+	ADDQ $8, R10
+	DECQ BX
+	JNZ copy_loop
+
+zero_out:
+	XORQ AX, AX
+	MOVQ AX, c+56(FP)
+	RET
+
+// func shrVU(z, x []Word, s uint) (c Word)
+// 3x-unrolled baseline x86-64 shift-right using SHRQ/SHLQ/ORQ instead of
+// microcoded variable-count SHRDQ (consistent latency on both P- and E-cores).
+// Safe for in-place aliasing (z == x).
+TEXT ·shrVU(SB), NOSPLIT, $0-64
+	MOVQ z_base+0(FP), R10
+	MOVQ z_len+8(FP), BX
+	MOVQ x_base+24(FP), R8
+	MOVQ s+48(FP), SI
+	ANDQ $63, SI
+	TESTQ BX, BX
+	JZ zero_out
+	TESTQ SI, SI
+	JZ copy_zero
+
+	MOVQ $64, DI
+	SUBQ SI, DI               // DI = 64 - s (1..63)
+
+	MOVQ 0(R8), R11           // R11 = x[0]
+	MOVQ R11, AX
+	MOVQ DI, CX
+	SHLQ CX, AX               // AX = x[0] << (64 - s) = shifted-out low bits
+	DECQ BX
+	JZ last_word
+
+	CMPQ BX, $3
+	JB tail
+
+loop3:
+	MOVQ 8(R8), R12           // x[i+1]
+	MOVQ 16(R8), R13          // x[i+2]
+	MOVQ 24(R8), R14          // x[i+3]
+	MOVQ R12, R15
+	MOVQ R13, DX
+	MOVQ R14, R9
+
+	MOVQ SI, CX
+	SHRQ CX, R11
+	SHRQ CX, R12
+	SHRQ CX, R13
+
+	MOVQ DI, CX
+	SHLQ CX, R15
+	SHLQ CX, DX
+	SHLQ CX, R9
+
+	ORQ R15, R11
+	ORQ DX, R12
+	ORQ R9, R13
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, R11
+	ADDQ $24, R8
+	ADDQ $24, R10
+	SUBQ $3, BX
+	CMPQ BX, $3
+	JAE loop3
+
+tail:
+	TESTQ BX, BX
+	JZ last_word
+
+tail_loop:
+	MOVQ 8(R8), R12
+	MOVQ R12, R15
+	MOVQ SI, CX
+	SHRQ CX, R11
+	MOVQ DI, CX
+	SHLQ CX, R15
+	ORQ R15, R11
+	MOVQ R11, 0(R10)
+	MOVQ R12, R11
+	ADDQ $8, R8
+	ADDQ $8, R10
+	DECQ BX
+	JNZ tail_loop
+
+last_word:
+	MOVQ SI, CX
+	SHRQ CX, R11              // z[n-1] = x[n-1] >> s
+	MOVQ R11, 0(R10)
+	MOVQ AX, c+56(FP)
+	RET
+
+copy_zero:
+	CMPQ R10, R8
+	JE zero_out
+	MOVQ BX, CX
+	SHRQ $2, CX
+	ANDQ $3, BX
+	TESTQ CX, CX
+	JZ copy_tail
+
+copy_loop4:
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ CX
+	JNZ copy_loop4
+
+copy_tail:
+	TESTQ BX, BX
+	JZ zero_out
 
 copy_loop:
 	MOVQ 0(R8), R11
@@ -292,7 +527,59 @@ TEXT ·addMulVVW(SB), NOSPLIT, $0-64
 	TESTQ BX, BX
 	JZ done
 
-loop:
+	MOVQ BX, SI
+	SHRQ $2, SI
+	ANDQ $3, BX
+	TESTQ SI, SI
+	JZ tail
+
+loop4:
+	MOVQ 0(R8), AX
+	MULQ R9
+	ADDQ 0(R10), AX
+	ADCQ $0, DX
+	ADDQ CX, AX
+	ADCQ $0, DX
+	MOVQ AX, 0(R10)
+	MOVQ DX, CX
+
+	MOVQ 8(R8), AX
+	MULQ R9
+	ADDQ 8(R10), AX
+	ADCQ $0, DX
+	ADDQ CX, AX
+	ADCQ $0, DX
+	MOVQ AX, 8(R10)
+	MOVQ DX, CX
+
+	MOVQ 16(R8), AX
+	MULQ R9
+	ADDQ 16(R10), AX
+	ADCQ $0, DX
+	ADDQ CX, AX
+	ADCQ $0, DX
+	MOVQ AX, 16(R10)
+	MOVQ DX, CX
+
+	MOVQ 24(R8), AX
+	MULQ R9
+	ADDQ 24(R10), AX
+	ADCQ $0, DX
+	ADDQ CX, AX
+	ADCQ $0, DX
+	MOVQ AX, 24(R10)
+	MOVQ DX, CX
+
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ SI
+	JNZ loop4
+
+tail:
+	TESTQ BX, BX
+	JZ done
+
+tail_loop:
 	MOVQ 0(R8), AX
 	MULQ R9
 	ADDQ 0(R10), AX
@@ -304,8 +591,257 @@ loop:
 	ADDQ $8, R8
 	ADDQ $8, R10
 	DECQ BX
-	JNZ loop
+	JNZ tail_loop
 
 done:
 	MOVQ CX, c+56(FP)
+	RET
+
+// func addSubVV(sum, diff, x, y []Word) (c, b Word)
+// Single-pass fused butterfly: sum = x + y (carry c), diff = x - y (borrow b).
+// Uses an 8-word-per-block L1-resident fast path when diff does not alias x or
+// y (always true in FFT butterflies, including sum == x), and a fully
+// alias-safe scalar fallback otherwise.
+TEXT ·addSubVV(SB), NOSPLIT, $0-112
+	MOVQ sum_base+0(FP), R10
+	MOVQ sum_len+8(FP), BX
+	MOVQ diff_base+24(FP), DX
+	MOVQ x_base+48(FP), R8
+	MOVQ y_base+72(FP), R9
+	XORQ SI, SI               // SI = carry (0 or 1)
+	XORQ DI, DI               // DI = borrow (0 or 1)
+	TESTQ BX, BX
+	JZ done
+
+	// If diff overlaps x or y, use the register-buffered scalar fallback so
+	// storing diff cannot overwrite unread x/y words.
+	CMPQ DX, R8
+	JE tail_loop
+	CMPQ DX, R9
+	JE tail_loop
+
+	MOVQ BX, CX
+	SHRQ $3, CX
+	ANDQ $7, BX
+	TESTQ CX, CX
+	JZ tail4
+
+loop8:
+	// Phase 1: diff[0..7] = x[0..7] - y[0..7] - borrow (64B = 1 cache line)
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	NEGQ DI
+	SBBQ 0(R9), R11
+	SBBQ 8(R9), R12
+	SBBQ 16(R9), R13
+	SBBQ 24(R9), R14
+	MOVQ R11, 0(DX)
+	MOVQ R12, 8(DX)
+	MOVQ R13, 16(DX)
+	MOVQ R14, 24(DX)
+
+	MOVQ 32(R8), R11
+	MOVQ 40(R8), R12
+	MOVQ 48(R8), R13
+	MOVQ 56(R8), R14
+	SBBQ 32(R9), R11
+	SBBQ 40(R9), R12
+	SBBQ 48(R9), R13
+	SBBQ 56(R9), R14
+	MOVQ $0, DI
+	ADCQ $0, DI
+	MOVQ R11, 32(DX)
+	MOVQ R12, 40(DX)
+	MOVQ R13, 48(DX)
+	MOVQ R14, 56(DX)
+
+	// Phase 2: sum[0..7] = x[0..7] + y[0..7] + carry (x/y hot in L1D)
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	NEGQ SI
+	ADCQ 0(R9), R11
+	ADCQ 8(R9), R12
+	ADCQ 16(R9), R13
+	ADCQ 24(R9), R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+
+	MOVQ 32(R8), R11
+	MOVQ 40(R8), R12
+	MOVQ 48(R8), R13
+	MOVQ 56(R8), R14
+	ADCQ 32(R9), R11
+	ADCQ 40(R9), R12
+	ADCQ 48(R9), R13
+	ADCQ 56(R9), R14
+	MOVQ $0, SI
+	ADCQ $0, SI
+	MOVQ R11, 32(R10)
+	MOVQ R12, 40(R10)
+	MOVQ R13, 48(R10)
+	MOVQ R14, 56(R10)
+
+	LEAQ 64(R8), R8
+	LEAQ 64(R9), R9
+	LEAQ 64(R10), R10
+	LEAQ 64(DX), DX
+	DECQ CX
+	JNZ loop8
+
+tail4:
+	CMPQ BX, $4
+	JB tail
+
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	NEGQ DI
+	SBBQ 0(R9), R11
+	SBBQ 8(R9), R12
+	SBBQ 16(R9), R13
+	SBBQ 24(R9), R14
+	MOVQ $0, DI
+	ADCQ $0, DI
+	MOVQ R11, 0(DX)
+	MOVQ R12, 8(DX)
+	MOVQ R13, 16(DX)
+	MOVQ R14, 24(DX)
+
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	NEGQ SI
+	ADCQ 0(R9), R11
+	ADCQ 8(R9), R12
+	ADCQ 16(R9), R13
+	ADCQ 24(R9), R14
+	MOVQ $0, SI
+	ADCQ $0, SI
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+
+	LEAQ 32(R8), R8
+	LEAQ 32(R9), R9
+	LEAQ 32(R10), R10
+	LEAQ 32(DX), DX
+	SUBQ $4, BX
+
+tail:
+	TESTQ BX, BX
+	JZ done
+
+tail_loop:
+	MOVQ 0(R8), R11
+	MOVQ 0(R9), R13
+	MOVQ R11, AX
+
+	NEGQ SI
+	ADCQ R13, AX
+	MOVQ $0, SI
+	ADCQ $0, SI
+
+	NEGQ DI
+	SBBQ R13, R11
+	MOVQ $0, DI
+	ADCQ $0, DI
+
+	MOVQ AX, 0(R10)
+	MOVQ R11, 0(DX)
+
+	LEAQ 8(R8), R8
+	LEAQ 8(R9), R9
+	LEAQ 8(R10), R10
+	LEAQ 8(DX), DX
+	DECQ BX
+	JNZ tail_loop
+
+done:
+	MOVQ SI, c+96(FP)
+	MOVQ DI, b+104(FP)
+	RET
+
+// func negVV(z, y []Word, borrow Word) (b Word)
+// Computes z = 0 - y - borrow (for borrow in {0, 1}) without reading z.
+TEXT ·negVV(SB), NOSPLIT, $0-64
+	MOVQ z_base+0(FP), R10
+	MOVQ z_len+8(FP), BX
+	MOVQ y_base+24(FP), R8
+	MOVQ borrow+48(FP), AX
+	TESTQ BX, BX
+	JZ done
+	TESTQ AX, AX
+	JNZ not_phase
+
+zero_scan:
+	MOVQ 0(R8), R11
+	TESTQ R11, R11
+	JNZ first_nonzero
+	MOVQ $0, 0(R10)
+	LEAQ 8(R8), R8
+	LEAQ 8(R10), R10
+	DECQ BX
+	JNZ zero_scan
+	XORQ AX, AX
+	JMP done
+
+first_nonzero:
+	NEGQ R11
+	MOVQ R11, 0(R10)
+	LEAQ 8(R8), R8
+	LEAQ 8(R10), R10
+	MOVQ $1, AX
+	DECQ BX
+	JZ done
+
+not_phase:
+	MOVQ $1, AX
+	MOVQ BX, CX
+	SHRQ $2, CX
+	ANDQ $3, BX
+	TESTQ CX, CX
+	JZ not_tail
+
+not_loop4:
+	MOVQ 0(R8), R11
+	MOVQ 8(R8), R12
+	MOVQ 16(R8), R13
+	MOVQ 24(R8), R14
+	NOTQ R11
+	NOTQ R12
+	NOTQ R13
+	NOTQ R14
+	MOVQ R11, 0(R10)
+	MOVQ R12, 8(R10)
+	MOVQ R13, 16(R10)
+	MOVQ R14, 24(R10)
+	LEAQ 32(R8), R8
+	LEAQ 32(R10), R10
+	DECQ CX
+	JNZ not_loop4
+
+not_tail:
+	TESTQ BX, BX
+	JZ done
+
+not_tail_loop:
+	MOVQ 0(R8), R11
+	NOTQ R11
+	MOVQ R11, 0(R10)
+	LEAQ 8(R8), R8
+	LEAQ 8(R10), R10
+	DECQ BX
+	JNZ not_tail_loop
+
+done:
+	MOVQ AX, b+56(FP)
 	RET

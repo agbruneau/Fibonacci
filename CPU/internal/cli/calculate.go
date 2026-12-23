@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"io"
 	"runtime"
-	"time"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/config"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/format"
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/ui"
+	"github.com/agbruneau/Fib/CPU/internal/config"
+	"github.com/agbruneau/Fib/CPU/internal/ui"
 )
 
 // PrintExecutionConfig displays the current execution configuration to the user.
@@ -55,11 +53,4 @@ func PrintExecutionMode(names []string, out io.Writer) {
 	}
 	fmt.Fprintf(out, "Execution mode: %s.\n", modeDesc)
 	fmt.Fprintf(out, "\n--- Starting Execution ---\n")
-}
-
-// FormatDuration formats an execution duration with sub-millisecond precision
-// (microseconds below 1ms, milliseconds below 1s, standard Go duration above)
-// so callers in internal/app avoid importing internal/format directly.
-func FormatDuration(d time.Duration) string {
-	return format.FormatExecutionDuration(d)
 }

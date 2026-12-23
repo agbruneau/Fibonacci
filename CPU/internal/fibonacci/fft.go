@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"runtime/debug"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // FFTSafetyMarginWords is the safety margin added to FFT word count to avoid overflow.
@@ -245,15 +245,7 @@ func transformPairWithBump(
 // executeDoublingStepFFT performs the three multiplications of a doubling step
 // while minimizing redundant FFT transforms.
 // It transforms F_k and F_k1 only once and then performs the calculations.
-//
-// The `opts` parameter is currently unused inside the body (thresholds are
-// only consulted by the caller to decide whether to route here), but the
-// signature is kept symmetrical with executeDoublingStepMultiplications so
-// both can be invoked uniformly from the strategy dispatcher — see
-// strategy.go AdaptiveStrategy.ExecuteStep / FFTOnlyStrategy.ExecuteStep.
-// Extra tuning knobs (e.g. an FFT-specific threshold override) will plug
-// in through this parameter without a signature break.
-func executeDoublingStepFFT(ctx context.Context, s *CalculationState, opts Options, inParallel bool) error { //nolint:unparam // opts kept for dispatcher signature parity, documented above
+func executeDoublingStepFFT(ctx context.Context, s *CalculationState, inParallel bool) error {
 	// This function computes only the three raw FFT products of a doubling
 	// step: T3 = F(k)*F(k+1), T1 = F(k+1)^2, T2 = F(k)^2. The identity
 	// combination F(2k) = 2*T3 - T2 and F(2k+1) = T1 + T2 is applied later in

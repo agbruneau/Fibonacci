@@ -1,0 +1,72 @@
+Fib (github.com/agbruneau/Fib)
+Copyright 2026 André-Guy Bruneau
+
+This repository and its subprojects (`CPU/` — FibCalc, `GPU/` — FibTitan) are
+licensed under the Apache License, Version 2.0 (see LICENSE, CPU/LICENSE, and
+GPU/LICENSE).
+
+-------------------------------------------------------------------------------
+Subproject dependency summary
+-------------------------------------------------------------------------------
+
+- `CPU/` (github.com/agbruneau/Fib/CPU): Apache-2.0 with BSD-3-Clause
+  third-party attributions detailed below and in `CPU/NOTICE` and
+  `CPU/internal/bigfft/LICENSE`.
+- `GPU/` (github.com/agbruneau/Fib/GPU): Apache-2.0 with zero third-party Go
+  dependencies (no `go.sum`) and zero external C/C++ libraries.
+
+-------------------------------------------------------------------------------
+Third-party code in CPU/internal/bigfft/ (BSD-3-Clause)
+-------------------------------------------------------------------------------
+
+The package `CPU/internal/bigfft` contains code derived from bigfft by
+Rémy Oudompheng (see `CPU/NOTICE` for the full file-by-file breakdown):
+
+  Source:   https://github.com/remyoudompheng/bigfft
+  Revision: 24d4a6f8daece64d3c9a7660d4ee0974c4e31021 (2023-01-29),
+            Go module version v0.0.0-20230129092748-24d4a6f8daec
+  License:  BSD-3-Clause, reproduced verbatim below and in
+            CPU/internal/bigfft/LICENSE
+
+Derived files under `CPU/internal/bigfft/`:
+
+  CPU/internal/bigfft/fermat.go         <- fermat.go
+  CPU/internal/bigfft/fft.go            <- fft.go
+  CPU/internal/bigfft/fft_core.go       <- fft.go (fourier, fftmul)
+  CPU/internal/bigfft/fft_poly.go       <- fft.go (poly, polValues and methods)
+  CPU/internal/bigfft/fft_recursion.go  <- fft.go (the recursion inside fourier)
+
+`CPU/internal/bigfft/arith_amd64.{go,s}` and `CPU/internal/bigfft/arith_purego.go`
+implement native baseline x86-64 assembly and pure-Go math/bits vector
+arithmetic kernels following the semantics of Go's `math/big` `arith.go`
+(Copyright The Go Authors, BSD-3-Clause, https://go.dev/LICENSE).
+
+The upstream BSD-3-Clause license text follows, unmodified:
+
+Copyright (c) 2012 The Go Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

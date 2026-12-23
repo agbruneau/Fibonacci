@@ -22,7 +22,7 @@ import (
 	"testing"
 )
 
-const modulePath = "github.com/agbruneau/Fibonacci/FibCPU/"
+const modulePath = "github.com/agbruneau/Fib/CPU/"
 
 // allowedImports maps each package (path relative to the module) to the
 // internal packages it may import directly. Test files are not covered: the
@@ -51,7 +51,8 @@ var allowedImports = map[string][]string{
 	// Presentation: reaches fibonacci only through orchestration (audit STR-04).
 	"internal/cli": {
 		"internal/apperrors", "internal/calibration", "internal/config", "internal/fibc",
-		"internal/format", "internal/metrics", "internal/orchestration", "internal/progress", "internal/ui",
+		"internal/format", "internal/metrics", "internal/oracle", "internal/orchestration",
+		"internal/progress", "internal/ui",
 	},
 	"internal/cli/completion": nil,
 	"internal/clock":          nil,
@@ -67,6 +68,7 @@ var allowedImports = map[string][]string{
 	"internal/fibonacci/memory":  {"internal/fibonacci/fibmath"},
 	"internal/format":            nil,
 	"internal/metrics":           nil,
+	"internal/oracle":            nil,
 	// Owns progress aggregation; never the presentation-only internal/format
 	// (audit APP-10).
 	"internal/orchestration": {

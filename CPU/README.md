@@ -1,9 +1,9 @@
 # FibCalc — Calculateur Fibonacci haute performance
 
-> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · **`FibCPU/` (FibCalc, ici)** · [`FibPolyglotte/` (Fib)](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md) · [`architecture/`](../architecture/README.md)
+> **Monorepo [`agbruneau/Fib`](../README.md)** · **`CPU/` (FibCalc, ici)** · [`GPU/` (FibTitan)](../GPU/README.md)
 
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=for-the-badge&logo=go)](https://go.dev/)
-[![Release](https://img.shields.io/github/v/tag/agbruneau/FiboGo?style=for-the-badge&label=Release&color=2ea44f)](CHANGELOG.md)
+[![Release](https://img.shields.io/github/v/tag/agbruneau/Fib?style=for-the-badge&label=Release&color=2ea44f)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=for-the-badge&logo=apache)](LICENSE)
 ![Status](https://img.shields.io/badge/Status-Prototype_acad%C3%A9mique-orange?style=for-the-badge)
 
@@ -20,13 +20,10 @@ commit est dans [`CHANGELOG.md`](CHANGELOG.md), les décisions dans
 [`docs/adr/`](docs/adr/) (`0001`–`0017`), et l'index des identifiants dans
 [`docs/audits/INDEX.md`](docs/audits/INDEX.md).
 
-**État vérifié (moteur hybride Fermat + NTT 3×64 bits `5-smooth`, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) et passe de durcissement `2026-12-17`)** dans [`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci)
+**État vérifié (alignement monorepo `Fib/CPU`, noyaux x86-64 sans `SHLDQ`/`SHRDQ`, pooling `bigfft`/`fibc`, protocole cryptographique `TitanCert v1/v1.1` et passe de durcissement `2026-12-23`)** dans [`agbruneau/Fib`](https://github.com/agbruneau/Fib)
 (Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM `go1.27.5` + Windows 11 natif `go1.27.5`, `golangci-lint v2.15.0`, `govulncheck v1.7.0`, `0 CU`, `0` swap) :
-`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **23 paquets** (`21` de production, **48 arêtes d'import exactes** dans `internal/arch_test.go`, `139` fichiers `.go` prod / `27 730` LOC + `1` noyau assembleur de base `arith_amd64.s`, `149` fichiers `*_test.go` / `39 542` LOC, `971` tests, `54` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `17` ADR `0001`–`0017`, `2` `//nolint` + `16` `#nosec` locaux justifiés et vérifiés par `invariants_test.go`, **`0` `unsafe` en production**), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **92,4 %** Windows / **92,1 %** WSL2 (plancher 90 %), et certification croisée cryptographique `"FIBC"` v1 `SHA-256` (`64/64` exacte) contre `FibCPUGPU` CUDA sur **`1B`, `10B`, `50B` et `100B`**.
-Relevés antérieurs : 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). La même séquence tourne en CI sur Ubuntu et Windows à chaque poussée
-vers FiboGo, avec en plus le backend `gmp`, un build 32 bits et l'image Docker. Dans
-[`agbruneau/Fibonacci`](https://github.com/agbruneau/Fibonacci), où ce projet vit sous `FibCPU/`, ce workflow
-ne s'exécute pas : GitHub ne lit que le `.github/` de la racine.
+`bash scripts/check.sh` et `scripts/check.ps1` verts sur les **24 paquets** (`22` de production, **49 arêtes d'import exactes** dans `internal/arch_test.go`, `149` fichiers `.go` prod / `32 182` LOC + `1` noyau assembleur de base `arith_amd64.s` à `9` primitives, `159` fichiers `*_test.go` / `42 345` LOC, `999` tests, `61` benchmarks, `7` fuzzers dont `FuzzNTTMulSqr`, `17` ADR `0001`–`0017`, **`0` `//nolint` en production** + `16` `#nosec` locaux justifiés et vérifiés par `invariants_test.go`, **`0` `unsafe` en production**), `-tags gmp`, `-tags purego` et `GOARCH=386` verts, couverture **93,9 %** Windows / **93,8 %** WSL2 (plancher 90 %, `internal/fibc` **95,6 %**, `internal/oracle` **95,6 %**), et certification croisée cryptographique `TitanCert v1.1` (`"FIBC"` v1 `SHA-256`, `BoundarySHA256`, Merkle RFC 6962 `16 MiB`, `M1`/`M2`, `sci` `P=7/15/34`) contre `GPU/` (`fibtitan --engine cuda`, RTX 5080) sur **`10B`** (`CERT_COMPARE: MATCH` et `VERIFIED_END_TO_END`, plus `1B`/`50B`/`100B` et `6` vecteurs canoniques `n=0,1,2,10,93,94`).
+Relevés antérieurs : 2026-12-17 (couv. 92,4 % Win / 92,1 % WSL2), 2026-12-08 (`ADR-0016`, `5b93e9a`, couv. 93,1 % WSL2 / 93,3 % Win), 2026-12-04 (`v5.1.0`, Linux 2 vCPUs, couv. 93,3 %), 2026-11-07 (`642e7ae`, Windows 11, couv. 94,3 %) et 2026-10-11 (`0590ab8`, couv. 96,0 %). Dans [`agbruneau/Fib`](https://github.com/agbruneau/Fib), le workflow GitHub Actions de la racine orchestre la CI Ubuntu/Windows (y compris le backend `gmp`, le build 32 bits et Docker).
 
 ⚠ **Limites déclarées.** Le backend `gmp` exige les en-têtes `libgmp-dev` (vérifié sous Linux/WSL et par le
 job CI `gmp` ; sauté sous Windows natif sans MinGW/WSL). `govulncheck v1.7.0` passe sous Windows natif (`check.ps1`) comme sous WSL2 (`check.sh`) avec `0` vulnérabilité atteignable. Les cibles 32 bits compilent depuis le 2026-09-07
@@ -58,17 +55,13 @@ Prérequis : **Go 1.26.1+** (`go.mod` déclare `go 1.26.1`, sans directive `tool
 `-o fibcalc` produit un fichier **sans extension** que le shell refuse d'exécuter : écrire
 `go build -o fibcalc.exe ./cmd/fibcalc` puis `.\fibcalc.exe`.
 
-Le projet vit dans le dossier `FibCPU/` du dépôt [**`agbruneau/Fibonacci`**](../README.md), aux côtés de
-[Fib (`FibPolyglotte/`)](../FibPolyglotte/README.md), [FibGPU (`FibGPU/`)](../FibGPU/README.md),
-[FibCPUGPU (`FibCPUGPU/`)](../FibCPUGPU/README.md), du tableau de bord [`cockpit/`](../cockpit/README.md),
-de la suite d'orchestration [`tests/`](../tests/README.md) et du dossier d'architecture
-[`architecture/`](../architecture/README.md). Son dépôt d'origine, avec l'historique des commits et les
-étiquettes de version, est **`agbruneau/FiboGo`**. Le chemin de module est
-`github.com/agbruneau/Fibonacci/FibCPU` (aligné sur ceux de `FibGPU/` et `FibCPUGPU/`).
+Le projet vit dans le dossier `CPU/` du dépôt [**`agbruneau/Fib`**](../README.md), aux côtés du moteur
+[FibTitan (`GPU/`)](../GPU/README.md). Le chemin de module Go est
+`github.com/agbruneau/Fib/CPU` (aligné sur `github.com/agbruneau/Fib/GPU`).
 
 ```bash
-git clone https://github.com/agbruneau/Fibonacci.git
-cd Fibonacci/FibCPU
+git clone https://github.com/agbruneau/Fib.git
+cd Fib/CPU
 go build -o fibcalc ./cmd/fibcalc
 ./fibcalc -n 1000000 -algo fast        # 694 241 bits (la durée dépend de l'hôte, cf. Performance)
 ./fibcalc -n 100 -c                    # → F(100) ≈ 3.542248e+20 (69 bits)
@@ -92,15 +85,16 @@ make all      # clean + build + test
 
 | `-algo` | Coût de F(n) | Notes |
 |---|---|---|
-| `fast` (défaut) — **Fast Doubling** | Θ(M(n)) — O(log n) carrés | Récurrence de **Takahashi à 2 carrés** (`takahashiCombine` parallèle en 2 passes, `ADR-0017`), 1 seul produit au bit final, préfixe pur `uint64` ; `AdaptiveStrategy` bascule en FFT Fermat au-delà de **220 000 bits** puis en **NTT 3×64 bits `5-smooth`** au-delà de **`192M` mots** (`~F(17,7B)`, modes Direct / Compact) ; arène `~2,66×` + `detachedResult` zéro-copie + `largeWordPools` |
+| `all` (défaut) — **Comparaison** | Exécute tous les algorithmes disponibles | Lance `fast`, `matrix` et `fft` (plus `gmp` sous `-tags gmp`) en parallèle et vérifie leur cohérence exacte (`DefaultAlgo = "all"` dans `internal/config/config.go`) |
+| `fast` — **Fast Doubling** | Θ(M(n)) — O(log n) carrés | Récurrence de **Takahashi à 2 carrés** (`takahashiCombine` parallèle en 2 passes, `ADR-0017`), 1 seul produit au bit final, préfixe pur `uint64` ; `AdaptiveStrategy` bascule en FFT Fermat au-delà de **220 000 bits** puis en **NTT 3×64 bits `5-smooth`** au-delà de **`192M` mots** (`~F(17,7B)`, modes Direct / Compact) ; arène `~2,66×` + `detachedResult` zéro-copie + `largeWordPools` |
 | `matrix` — **Exponentiation matricielle** | Θ(M(n)) — O(log n) produits matriciels | Produit symétrique Fibonacci **3 produits** (`isFibSymMatrix`), carré `Q^(2^i)` réduit à **2 carrés** (`knownFibDet`, `ADR-0016`), repli Strassen-Winograd (6–7 produits) pour matrices arbitraires, partage FFT local et réutilisation bump |
 | `fft` — **FFT-Based Doubling** | Θ(M(n)), M **toujours** FFT | **Pas un troisième algorithme** : `FFTBasedCalculator.CalculateCore` relance la même boucle de Takahashi via `FFTOnlyStrategy` (sans test de seuil), avec son propre `stateCache` GC-immune et le parallélisme aligné sur `fast`. Banc d'essai du chemin FFT isolé (`10,85 s` à `F(10B)` en WSL2) |
 | `gmp` (tag de build `gmp`) — **GMP** | Θ(M(n)), M de GMP | Même boucle de **Takahashi à 2 carrés** (carrés parallèles via `executeParallel2`) avec échanges de pointeurs sur les entiers `mpz` de GNU MP (`ncw/gmp`) ; annulation par bit et progression préservées ; vérifié par `scripts/check.sh` étape 3b quand `libgmp-dev` est présent (`check.ps1` n'a pas d'équivalent) |
 
 M(n) est le coût d'**une** multiplication de deux nombres de n bits, pas celui de F(n) : `math/big`
 (Karatsuba [[3]](docs/REFERENCES.md#ref-3), M(n) = Θ(n^1,585) [[13]](docs/REFERENCES.md#ref-13)) sous le seuil FFT, `internal/bigfft` au-dessus.
-Depuis `v5.1.0` (`PERF-13`, recalibré en [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3), `internal/bigfft` implémente une **FFT de Schönhage-Strassen récursive** [[1]](docs/REFERENCES.md#ref-1) :
-au-delà de **`1 152` mots** de résidu Fermat, `fermat.Mul` et `fermat.Sqr` récursent directement par FFT
+Depuis `v5.1.0` (`PERF-13`, recalibré en [ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3 puis en `2026-12-23`), `internal/bigfft` implémente une **FFT de Schönhage-Strassen récursive** [[1]](docs/REFERENCES.md#ref-1) :
+au-delà de **`704` mots** de résidu Fermat, `fermat.Mul` et `fermat.Sqr` récursent directement par FFT
 négacyclique 100 % sur bump worker (`0 alloc/op`, `fourierSequential`) avec un exposant `k'` non plafonné à 16,
 faisant passer la complexité asymptotique de $\Theta(n^{\log_2 3})$ à **$O(n \log n \log \log n)$** (O(n log n)
 est le résultat de Harvey et van der Hoeven [[2]](docs/REFERENCES.md#ref-2), non implémenté). Les trois
@@ -131,9 +125,9 @@ du routage. Bibliographie : [`docs/REFERENCES.md`](docs/REFERENCES.md).
 - **GC monotone sans pauses STW et budget par morceaux `10B..100B`** : `GCController` (`runtime/metrics`, hausse monotone `gcAppliedLimit`, idempotence `begun`) assure `gc_cycles = 0` sur `1M..10B` sans `GOMEMLIMIT` manuel. `EstimateMemoryUsage` par morceaux (genou `nttBudgetKneeBytes = 868 MiB`, pente marginale `3×` au-dessus, [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)) préserve `15,81 GiB` à `10B` et prévoit **`26,10 GiB`** à `50B` et **`38,22 GiB`** à `100B`.
 - **Parallélisme hybride P/E-cores ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3)** : `maxParallelFFTDepth = max(3, ceil(log2(GOMAXPROCS)))` (`5` sur 24 threads), work-stealing atomique lock-free `parallelSteal`, `prepareTransformInput`/`IntTo` parallèles, fenêtre outer-parallel `(1M, 4M]` bits, `//go:noescape`.
 - **Cache LRU de transformées FFT ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D5)** : clé `hash/maphash` à séparation de domaine incluant `p.M` et les longueurs de tranches (`0 alloc/op`, `REV-14`), plafonné à `512 MiB` (`FFTCacheMaxBytesCap`), copie hors verrou et partage local `localFFTCache` sur `matrix`.
-- **Formatage binaire `FIBC` v1 optimisé et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4 / [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D5)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, tampon `256 KiB` écrit par lots `4 096` mots déroulés `4×` via `binary.LittleEndian.PutUint64`, `0 unsafe`), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
-- **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés, profil **v5** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
-- **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-08`, `402 411` octets, `828,66 s` d'échantillons CPU).
+- **Formatage binaire `FIBC` v1 optimisé et notation scientifique $O(1)$ ([ADR-0016](docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md) D4 / [ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) D5)** : zéro conversion base 10 sur les résultats Fibonacci ; `-format bin` émet le format binaire canonique `FIBC` v1 (`internal/fibc`, tampons poolés `4 KiB` pour petits entiers et `256 KiB` pour grands flux, déroulés `4×` via `binary.LittleEndian.PutUint64`, `0 unsafe`), `-format sci` / `-d` calcule la notation scientifique exacte en $O(1)$ (`1..34` chiffres significatifs, arrondi half-to-even, zéro `float64`), et `-o` écrit atomiquement.
+- **Auto-calibration** (`-calibrate` / `-auto-calibrate`) stabilisée par chauffe + médiane sur 3 essais entrelacés (contournant `TransformCache` via `bigfft.MulUncached` pour mesurer la FFT à froid), profil **v5** aligné `GOMAXPROCS(0)` ([`docs/CALIBRATION.md`](docs/CALIBRATION.md)).
+- **PGO** : `make build-pgo` (profil `cmd/fibcalc/default.pgo` régénéré le `2026-12-23` pour `github.com/agbruneau/Fib/CPU`, `72 226` octets).
 - **Mode listes et plages (`-list`, `-range`)** : calcul en streaming de `0..N`, `A..B` (1 seul Fast Doubling initial + additions binaires en place sur 2 tampons roulants, $O(B)$ RAM, 0 alloc/terme) ou d'indices arbitraires `n1,n2,...` en formats `none`, `bin` (`FIBC` v1) ou `sci`.
 
 ### Interfaces
@@ -167,7 +161,8 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 | `internal/calibration` | Calibration adaptative au matériel, micro-benchmarks, profils |
 | `internal/cli` / `internal/tui` | Couches de présentation (`ProgressReporter` / `ResultPresenter` partagés) ; sous-package `cli/completion` (génération complétion shell) |
 | `internal/config` | Parsing flags + variables d'environnement, estimation des seuils |
-| `internal/fibc` | Codec binaire canonique `"FIBC"` v1 (feuille pure : en-tête 24 o, tampon `256 KiB` déroulé `4×`, `0 unsafe`, flux multi-trames) |
+| `internal/fibc` | Codec binaire canonique `"FIBC"` v1, `BoundarySHA256`, arbre de Merkle RFC 6962 en streaming, `sci61` et réduction Montgomery 64 bits (feuille pure, `0 unsafe`) |
+| `internal/oracle` | Oracle cryptographique compatible `GPU/` : `ExactBitlen` 128 bits, `IsPrime64` Sinclair-7, 42 `ForbiddenPrimes`, défis CSPRNG 63 bits, `FastDoublingModUint64` Montgomery, Binet 832 bits, `TitanCert v1/v1.1`, Ed25519 `FIBTITAN-SIG-V1`, `CompareCerts` (feuille pure, `0` dep) |
 | `internal/progress` | Pattern observer (chemin de production : `Freeze`) |
 | `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration via `GetSystemTimePreciseAsFileTime` sous Windows (`100 ns`, `0 unsafe`) |
 | `test/e2e` | Tests bout-en-bout du binaire CLI (hors `internal/`) |
@@ -280,7 +275,7 @@ l'estimateur `--memory-limit`, majorant d'au plus **2,47×**) mesurait :
 pour la pédagogie et la validation croisée (`1M..1B`) ; `fft` — la même boucle Takahashi que `fast` avec FFT forcée
 à chaque pas — pour isoler le moteur `bigfft` ; `gmp` (`-tags gmp`) pour disposer de la référence GNU MP.
 Méthodologie, tuning et suivi de non-régression : [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) ;
-baseline du gate perf : `docs/audits/bench-baseline.txt` (rafraîchie le `2026-12-08`, `5b93e9a`).
+baseline du gate perf : [`docs/audits/bench-baseline.txt`](docs/audits/bench-baseline.txt) (rafraîchie le `2026-12-23`, `go1.27.5` : geomean `1,825 ms`, `680,8 KiB`, `216,1 allocs/op`, soit **`−41,51 %` d'allocations** vs `5b93e9a`).
 
 ---
 
@@ -316,6 +311,13 @@ fibcalc [flags]
 | `-calibration-profile` | | | Chemin du profil de calibration |
 | `-profile-max-age` | | `168h` | Âge maximal d'un profil de calibration en cache avant recalibration |
 | `-cpuprofile` / `-memprofile` | | | Profils pprof (CPU pendant le calcul, tas après) écrits dans le fichier donné |
+| `-cert-out` | | | Écrit une attestation cryptographique `TitanCert v1.1` JSON compatible `GPU/` (`fibtitan`) |
+| `-merkle-chunk` | | `16M` (si `-cert-out`) | Taille de bloc Merkle RFC 6962 (`0` désactive ; puissance de 2 dans `1M..64M`) |
+| `-challenge-primes` | | `16` | Nombre de nombres premiers de défi CSPRNG 63 bits (`16..32`) |
+| `-sign-key` | | | Clé privée Ed25519 (permissions `0600` sous POSIX) pour signer `TitanCert v1.1` (`FIBTITAN-SIG-V1`) |
+| `-verify` | | | Vérifie un fichier `.fibc` (`VERIFIED_END_TO_END`) ou `.cert.json` (`CERT_CONSISTENT_NOT_E2E_PROOF`) |
+| `-merkle-root` / `-verify-pubkey` / `-require-ed25519` | | | Contrôles optionnels de racine Merkle RFC 6962 et de signature Ed25519 pour `-verify` / `-compare-cert` |
+| `-compare-cert` | | | Compare le certificat généré ou vérifié contre un certificat externe (`GPU/` `fibtitan`), code de sortie `3` en cas de divergence |
 | `-completion` | | | Script de complétion (`bash`, `zsh`, `fish`, `powershell`) |
 | `-version` | `-V` | | Informations de version |
 
@@ -372,7 +374,7 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
 
 ## Développement et tests
 
-- **CI GitHub Actions** (`.github/workflows/ci.yml`, réintroduite le 2026-09-07,
+- **CI GitHub Actions** ([`../.github/workflows/ci.yml`](../.github/workflows/ci.yml), réintroduite le 2026-09-07,
   [ADR-0012](docs/adr/0012-audit-2026-09-livre-decisions.md) D1) : le gate tourne sur Ubuntu et
   Windows à chaque poussée, plus les vérifications que l'hôte de développement ne peut pas faire
   (`-tags gmp`, build 32 bits, image Docker) et un fuzzing hebdomadaire. Le gate local
@@ -381,15 +383,15 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
   `go run <pkg>@<version>` : rien à installer, et un binaire ne peut plus périmer en silence
   contre la chaîne Go (c'est ce qui avait cassé le lint, puis `govulncheck`, `gosec` et
   `staticcheck` d'un coup).
-- **Suite de tests et fuzzing** : `149` fichiers `*_test.go` (`39 542` LOC), **`971` tests**, **`54` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `gopter` et `26` vecteurs golden (`N <= 200 000`).
+- **Suite de tests et fuzzing** : `159` fichiers `*_test.go` (`42 345` LOC), **`999` tests**, **`61` benchmarks**, **`7` cibles fuzz** (`FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`, `FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`), `4` propriétés `gopter` et `26` vecteurs golden (`N <= 200 000`).
 - **Couverture** : plancher garanti **90 %** via `make coverage-check`, `check.sh`/`check.ps1` et la CI ;
-  dernière mesure **92,4 %** des instructions sous Windows natif et **92,1 %** en WSL2 (passe de durcissement `2026-12-17`, **23 paquets / 48 arêtes**). Le chiffre est daté, pas figé ; le plancher,
+  dernière mesure **93,9 %** des instructions sous Windows natif et **93,8 %** en WSL2 (passe `2026-12-23`, **24 paquets / 49 arêtes**, `internal/fibc` **95,6 %**, `internal/oracle` **95,6 %**). Le chiffre est daté, pas figé ; le plancher,
   relevé de 80 à 90 % le 2026-09-23, reste strictement bloquant. Détail, commande de re-datation et
   angles morts : [`docs/TESTING.md` § Coverage](docs/TESTING.md#coverage).
 - **Golden tests immuables** : `internal/fibonacci/testdata/fibonacci_golden.json` est l'oracle de
   non-régression (étendu à F(50k/100k/200k) sous ADR-0004 §B5) — aucune mise à jour sans ADR.
 - **Race detector** : exige CGO et un compilateur C. `scripts/check.sh` et `scripts/check.ps1` activent
-  `-race -shuffle=on -count=1` sur les **23 paquets** — verts sous Linux et Windows. Les scripts shell sont épinglés en LF (`.gitattributes`) pour rester exécutables côté WSL.
+  `-race -shuffle=on -count=1` sur les **24 paquets** — verts sous Linux et Windows. Les scripts shell sont épinglés en LF (`.gitattributes`) pour rester exécutables côté WSL.
 - **Lint bloquant** : depuis l'audit 2026-09 (GATE-01), `golangci-lint` **v2** (`v2.15.0`) fait échouer
   `check.sh`/`check.ps1`, y compris quand le binaire est absent.
 - **Backend GMP sous gate** : depuis 2026-07, `scripts/check.sh` compile et teste `-tags gmp -race`
@@ -419,7 +421,7 @@ make benchmark       # benchmarks fibonacci    (équiv. : go test -bench=. -benc
 make bench-baseline  # rafraîchit docs/audits/bench-baseline.txt (chauffe 1x + -count=8 -benchtime=3x)
 make build-pgo       # build avec PGO
 make build-all       # cross-compilation linux/windows/darwin (amd64 + arm64)
-make stats           # décompte canonique packages/LOC (23 paquets [21 prod], 139 fichiers .go / 27 730 LOC prod + 1 .s, 149 fichiers / 39 542 LOC test)
+make stats           # décompte canonique packages/LOC (24 paquets [22 prod], 149 fichiers .go / 32 182 LOC prod + 1 .s, 159 fichiers / 42 345 LOC test)
 ```
 
 Stratégie de test (table-driven, `t.Parallel()`, doubles de test, fuzzing, golden, property-based) :

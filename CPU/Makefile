@@ -31,9 +31,9 @@ BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # Linker flags for version injection
 LDFLAGS=-ldflags="-s -w \
-	-X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Version=$(VERSION) \
-	-X github.com/agbruneau/Fibonacci/FibCPU/internal/app.Commit=$(COMMIT) \
-	-X github.com/agbruneau/Fibonacci/FibCPU/internal/app.BuildDate=$(BUILD_DATE)"
+	-X github.com/agbruneau/Fib/CPU/internal/app.Version=$(VERSION) \
+	-X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(COMMIT) \
+	-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(BUILD_DATE)"
 # NOT named GOFLAGS: that is a Go environment variable, and make re-exports any
 # variable that also exists in the environment. The devcontainer, the Dockerfile
 # and the CI workflow all set GOFLAGS=-trimpath, so `make build` there handed

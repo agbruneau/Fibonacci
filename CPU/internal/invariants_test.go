@@ -155,6 +155,19 @@ func TestRepoInvariants(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("MarkdownLinksValid", func(t *testing.T) {
+		t.Parallel()
+		for _, rel := range findFilesWithExt(t, root, ".md") {
+			data, err := os.ReadFile(filepath.Join(root, rel))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			if vErr := checkMarkdownLinks(root, rel, data); vErr != nil {
+				t.Error(vErr)
+			}
+		}
+	})
 }
 
 // TestInvariantCheckersRejectViolations proves every invariant guard can fail
@@ -204,8 +217,18 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	if err := checkNeighborImports("p/n.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/FibGPU/internal/fibc\"\n")); err == nil {
 		t.Error("expected neighbor import rejection")
 	}
+	if err := checkNeighborImports("p/n2.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/GPU/internal/fibc\"\n")); err == nil {
+		t.Error("expected Fib/GPU neighbor import rejection")
+	}
+	if err := checkNeighborImports("p/n3.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/FibTitan/internal/fibc\"\n")); err == nil {
+		t.Error("expected FibTitan neighbor import rejection")
+	}
 	if err := checkNeighborImports("p/n.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/cockpit/internal/api\"\n")); err == nil {
 		t.Error("expected cockpit import rejection")
+	}
+
+	if err := checkMarkdownLinks(t.TempDir(), "README.md", []byte("See [broken](missing-target.md).\n")); err == nil {
+		t.Error("expected broken relative Markdown link rejection")
 	}
 
 	for _, bad := range []string{
@@ -271,7 +294,7 @@ func walkFibCPUFiles(t *testing.T, root string) []string {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if rel == ".git" || rel == "build" {
+			if rel == ".git" || rel == "build" || rel == "dist" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -289,7 +312,7 @@ func walkFibCPUFiles(t *testing.T, root string) []string {
 }
 
 func isIgnoredOutput(rel string) bool {
-	if strings.HasPrefix(rel, "coverage.") {
+	if rel == "fibcalc" || strings.HasPrefix(rel, "dist/") || strings.HasPrefix(rel, "coverage.") {
 		return true
 	}
 	for _, suffix := range []string{".exe", ".test", ".tmp", ".prof", ".out"} {
@@ -398,6 +421,8 @@ func checkPowerShell51(rel string, data []byte) error {
 }
 
 var neighborModulePrefixes = []string{
+	"github.com/agbruneau/Fib/GPU",
+	"github.com/agbruneau/Fibonacci/FibTitan",
 	"github.com/agbruneau/Fibonacci/FibGPU",
 	"github.com/agbruneau/Fibonacci/FibCPUGPU",
 	"github.com/agbruneau/Fibonacci/FibPolyglotte",
@@ -554,6 +579,39 @@ var colabReferenceRe = regexp.MustCompile(`(?i)\bco` + `lab\b|--target[=\s]+hyb`
 func checkNoColabReferences(rel string, data []byte) error {
 	if m := colabReferenceRe.Find(data); m != nil {
 		return fmt.Errorf("%s contains forbidden Colab/hybrid reference %q", rel, string(m))
+	}
+	return nil
+}
+
+var markdownLinkRe = regexp.MustCompile(`\]\(([^)#\s]+)(?:#[^)\s]*)?\)`)
+
+func checkMarkdownLinks(root, rel string, data []byte) error {
+	baseDir := filepath.Dir(filepath.Join(root, filepath.FromSlash(rel)))
+	inFence := false
+	lineNo := 0
+	for line := range strings.SplitSeq(string(data), "\n") {
+		lineNo++
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		for _, m := range markdownLinkRe.FindAllStringSubmatch(line, -1) {
+			target := m[1]
+			if strings.HasPrefix(target, "http://") ||
+				strings.HasPrefix(target, "https://") ||
+				strings.HasPrefix(target, "mailto:") ||
+				strings.HasPrefix(target, "#") {
+				continue
+			}
+			resolved := filepath.Join(baseDir, filepath.FromSlash(target))
+			if _, err := os.Stat(resolved); err != nil {
+				return fmt.Errorf("%s:%d broken relative Markdown link %q", rel, lineNo, target)
+			}
+		}
 	}
 	return nil
 }

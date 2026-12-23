@@ -22,6 +22,7 @@
 #include <linux/falloc.h>
 #endif
 
+#include "fast_mod63.hpp"
 #include "primes_3p64.hpp"
 #include "sha256_sci61.hpp"
 #include "slab_file.hpp"
@@ -303,8 +304,9 @@ struct StateWriteStats {
 inline StateWriteStats write_slab_to_fibc_tmp(const std::string& tmp_path,
                                               u64 n,
                                               const SlabBigInt& s,
-                                              size_t win_limbs) {
-    const size_t w = std::max<size_t>(64U, std::min<size_t>(win_limbs, 65536U));
+                                              size_t win_limbs,
+                                              ThreadPool* pool = nullptr) {
+    const size_t w = std::max<size_t>(64U, std::min<size_t>(win_limbs, STREAM_WINDOW_LIMBS));
     const u64 num_limbs = s.size_limbs();
     u64 bitlen = 0ULL;
     if (num_limbs > 0ULL) {
@@ -346,41 +348,50 @@ inline StateWriteStats write_slab_to_fibc_tmp(const std::string& tmp_path,
     h.update(hdr, 24U);
     write_all_fd(fd, hdr, 24U);
 
-    constexpr u128 M1_128 = static_cast<u128>(STEP_WITNESS_PRIME_M1);
-    constexpr u128 M2_128 = static_cast<u128>(STEP_WITNESS_PRIME_M2);
-    constexpr u64 POW64_M1 = static_cast<u64>((static_cast<u128>(1) << 64U) % M1_128);
-    constexpr u64 POW64_M2 = static_cast<u64>((static_cast<u128>(1) << 64U) % M2_128);
-    u64 base1 = 1ULL;
+    const detail::FastMod63 fm1(STEP_WITNESS_PRIME_M1);
+    const detail::FastMod63 fm2(STEP_WITNESS_PRIME_M2);
+    const std::vector<u64> witness_primes = {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2};
+    u64 pow1 = 1ULL;
     u64 acc1 = 0ULL;
-    u64 base2 = 1ULL;
+    u64 pow2 = 1ULL;
     u64 acc2 = 0ULL;
 
-    std::vector<u64> limb_buf(w);
-    std::vector<uint8_t> byte_buf(w * 8U);
+    const size_t alloc_w =
+        static_cast<size_t>(std::min<u64>(static_cast<u64>(w), std::max<u64>(1ULL, num_limbs)));
+    HugeU64Vec limb_buf = HugeU64Vec::alloc_uninit(alloc_w);
+    std::vector<uint8_t> byte_buf;
+    if constexpr (std::endian::native != std::endian::little) {
+        byte_buf.resize(alloc_w * 8U);
+    }
     for (u64 off = 0; off < num_limbs; off += w) {
         const size_t batch =
             static_cast<size_t>(std::min<u64>(static_cast<u64>(w), num_limbs - off));
         s.read_window(off, limb_buf.data(), batch);
-        for (size_t i = 0; i < batch; ++i) {
-            const u64 val = limb_buf[i];
-            put_u64_le(byte_buf.data() + i * 8U, val);
-
-            const u64 lm1 = val % STEP_WITNESS_PRIME_M1;
-            acc1 = static_cast<u64>(
-                (static_cast<u128>(acc1) + static_cast<u128>(lm1) * static_cast<u128>(base1)) %
-                M1_128);
-            base1 = static_cast<u64>((static_cast<u128>(base1) * static_cast<u128>(POW64_M1)) %
-                                     M1_128);
-
-            const u64 lm2 = val % STEP_WITNESS_PRIME_M2;
-            acc2 = static_cast<u64>(
-                (static_cast<u128>(acc2) + static_cast<u128>(lm2) * static_cast<u128>(base2)) %
-                M2_128);
-            base2 = static_cast<u64>((static_cast<u128>(base2) * static_cast<u128>(POW64_M2)) %
-                                     M2_128);
+        const auto chunk_res =
+            detail::mod_limbs_multi_fast(limb_buf.data(), batch, witness_primes, pool);
+        acc1 += fm1.mul(chunk_res[0], pow1);
+        if (acc1 >= fm1.p) {
+            acc1 -= fm1.p;
         }
-        h.update(byte_buf.data(), batch * 8U);
-        write_all_fd(fd, byte_buf.data(), batch * 8U);
+        acc2 += fm2.mul(chunk_res[1], pow2);
+        if (acc2 >= fm2.p) {
+            acc2 -= fm2.p;
+        }
+        if (off + batch < num_limbs) {
+            pow1 = fm1.mul(pow1, fm1.pow(fm1.r1, static_cast<u64>(batch)));
+            pow2 = fm2.mul(pow2, fm2.pow(fm2.r1, static_cast<u64>(batch)));
+        }
+        if constexpr (std::endian::native == std::endian::little) {
+            const auto* raw = reinterpret_cast<const uint8_t*>(limb_buf.data());
+            h.update(raw, batch * 8U);
+            write_all_fd(fd, raw, batch * 8U);
+        } else {
+            for (size_t i = 0; i < batch; ++i) {
+                put_u64_le(byte_buf.data() + i * 8U, limb_buf[i]);
+            }
+            h.update(byte_buf.data(), batch * 8U);
+            write_all_fd(fd, byte_buf.data(), batch * 8U);
+        }
     }
 
     if (::fsync(fd) != 0) {
@@ -397,7 +408,8 @@ inline void stream_verify_and_load_fibc(const std::string& path,
                                         SlabBigInt& out_slab,
                                         const SlabIoConfig* io_cfg,
                                         SlabDiskTracker* tracker,
-                                        size_t win_limbs) {
+                                        size_t win_limbs,
+                                        ThreadPool* pool = nullptr) {
     const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         throw CheckpointVerifyError("checkpoint: open(O_NOFOLLOW) failed for " + path);
@@ -449,42 +461,51 @@ inline void stream_verify_and_load_fibc(const std::string& path,
     Sha256 h;
     h.update(hdr, 24U);
 
-    constexpr u128 M1_128 = static_cast<u128>(STEP_WITNESS_PRIME_M1);
-    constexpr u128 M2_128 = static_cast<u128>(STEP_WITNESS_PRIME_M2);
-    constexpr u64 POW64_M1 = static_cast<u64>((static_cast<u128>(1) << 64U) % M1_128);
-    constexpr u64 POW64_M2 = static_cast<u64>((static_cast<u128>(1) << 64U) % M2_128);
-    u64 base1 = 1ULL;
+    const detail::FastMod63 fm1(STEP_WITNESS_PRIME_M1);
+    const detail::FastMod63 fm2(STEP_WITNESS_PRIME_M2);
+    const std::vector<u64> witness_primes = {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2};
+    u64 pow1 = 1ULL;
     u64 acc1 = 0ULL;
-    u64 base2 = 1ULL;
+    u64 pow2 = 1ULL;
     u64 acc2 = 0ULL;
 
-    const size_t w = std::max<size_t>(64U, std::min<size_t>(win_limbs, 65536U));
-    std::vector<uint8_t> byte_buf(w * 8U);
-    std::vector<u64> limb_buf(w);
+    const size_t w = std::max<size_t>(64U, std::min<size_t>(win_limbs, STREAM_WINDOW_LIMBS));
+    const size_t alloc_w =
+        static_cast<size_t>(std::min<u64>(static_cast<u64>(w), std::max<u64>(1ULL, num_limbs)));
+    HugeU64Vec limb_buf = HugeU64Vec::alloc_uninit(alloc_w);
+    std::vector<uint8_t> byte_buf;
+    if constexpr (std::endian::native != std::endian::little) {
+        byte_buf.resize(alloc_w * 8U);
+    }
     u64 top_limb = 0ULL;
 
     for (u64 off = 0; off < num_limbs; off += w) {
         const size_t batch =
             static_cast<size_t>(std::min<u64>(static_cast<u64>(w), num_limbs - off));
-        read_exact_fd(fd, byte_buf.data(), batch * 8U);
-        h.update(byte_buf.data(), batch * 8U);
-        for (size_t i = 0; i < batch; ++i) {
-            const u64 val = get_u64_le(byte_buf.data() + i * 8U);
-            limb_buf[i] = val;
-
-            const u64 lm1 = val % STEP_WITNESS_PRIME_M1;
-            acc1 = static_cast<u64>(
-                (static_cast<u128>(acc1) + static_cast<u128>(lm1) * static_cast<u128>(base1)) %
-                M1_128);
-            base1 = static_cast<u64>((static_cast<u128>(base1) * static_cast<u128>(POW64_M1)) %
-                                     M1_128);
-
-            const u64 lm2 = val % STEP_WITNESS_PRIME_M2;
-            acc2 = static_cast<u64>(
-                (static_cast<u128>(acc2) + static_cast<u128>(lm2) * static_cast<u128>(base2)) %
-                M2_128);
-            base2 = static_cast<u64>((static_cast<u128>(base2) * static_cast<u128>(POW64_M2)) %
-                                     M2_128);
+        if constexpr (std::endian::native == std::endian::little) {
+            auto* raw = reinterpret_cast<uint8_t*>(limb_buf.data());
+            read_exact_fd(fd, raw, batch * 8U);
+            h.update(raw, batch * 8U);
+        } else {
+            read_exact_fd(fd, byte_buf.data(), batch * 8U);
+            h.update(byte_buf.data(), batch * 8U);
+            for (size_t i = 0; i < batch; ++i) {
+                limb_buf[i] = get_u64_le(byte_buf.data() + i * 8U);
+            }
+        }
+        const auto chunk_res =
+            detail::mod_limbs_multi_fast(limb_buf.data(), batch, witness_primes, pool);
+        acc1 += fm1.mul(chunk_res[0], pow1);
+        if (acc1 >= fm1.p) {
+            acc1 -= fm1.p;
+        }
+        acc2 += fm2.mul(chunk_res[1], pow2);
+        if (acc2 >= fm2.p) {
+            acc2 -= fm2.p;
+        }
+        if (off + batch < num_limbs) {
+            pow1 = fm1.mul(pow1, fm1.pow(fm1.r1, static_cast<u64>(batch)));
+            pow2 = fm2.mul(pow2, fm2.pow(fm2.r1, static_cast<u64>(batch)));
         }
         out_slab.write_window(off, limb_buf.data(), batch);
         if (off + batch == num_limbs) {
@@ -750,7 +771,8 @@ inline CheckpointManifest write_checkpoint_atomic(const std::string& dir,
                                                   const SlabBigInt& state_a,
                                                   const SlabBigInt& state_b,
                                                   bool parent_cassini_ok,
-                                                  size_t win_limbs = STREAM_WINDOW_LIMBS) {
+                                                  size_t win_limbs = STREAM_WINDOW_LIMBS,
+                                                  ThreadPool* pool = nullptr) {
     const int dfd = ckpt_detail::open_dir_nofollow(dir, true);
     (void)::close(dfd);
 
@@ -775,8 +797,10 @@ inline CheckpointManifest write_checkpoint_atomic(const std::string& dir,
         }
     } cleaner{tmp_a, tmp_b, tmp_j, true};
 
-    const auto st_a = ckpt_detail::write_slab_to_fibc_tmp(tmp_a, step_m, state_a, win_limbs);
-    const auto st_b = ckpt_detail::write_slab_to_fibc_tmp(tmp_b, step_m + 1ULL, state_b, win_limbs);
+    const auto st_a =
+        ckpt_detail::write_slab_to_fibc_tmp(tmp_a, step_m, state_a, win_limbs, pool);
+    const auto st_b =
+        ckpt_detail::write_slab_to_fibc_tmp(tmp_b, step_m + 1ULL, state_b, win_limbs, pool);
 
     if (::rename(tmp_a.c_str(), dst_a.c_str()) != 0 ||
         ::rename(tmp_b.c_str(), dst_b.c_str()) != 0) {
@@ -831,7 +855,8 @@ inline void load_and_verify_checkpoint(const std::string& dir,
                                        CheckpointManifest& out_manifest,
                                        const SlabIoConfig* io_cfg = nullptr,
                                        SlabDiskTracker* tracker = nullptr,
-                                       size_t win_limbs = STREAM_WINDOW_LIMBS) {
+                                       size_t win_limbs = STREAM_WINDOW_LIMBS,
+                                       ThreadPool* pool = nullptr) {
     const int dfd = ckpt_detail::open_dir_nofollow(dir, false);
     (void)::close(dfd);
 
@@ -903,11 +928,11 @@ inline void load_and_verify_checkpoint(const std::string& dir,
 
     ckpt_detail::stream_verify_and_load_fibc(
         dir + "/state_a.fibc", m.step_m, m.state_a_sha256, m.state_a_mod_m1, m.state_a_mod_m2,
-        out_state_a, io_cfg, tracker, win_limbs);
+        out_state_a, io_cfg, tracker, win_limbs, pool);
     try {
         ckpt_detail::stream_verify_and_load_fibc(
             dir + "/state_b.fibc", m.step_m + 1ULL, m.state_b_sha256, m.state_b_mod_m1,
-            m.state_b_mod_m2, out_state_b, io_cfg, tracker, win_limbs);
+            m.state_b_mod_m2, out_state_b, io_cfg, tracker, win_limbs, pool);
     } catch (...) {
         out_state_a.clear();
         throw;

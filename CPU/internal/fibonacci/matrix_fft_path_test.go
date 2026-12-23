@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
 // TestMatrixExponentiation_FFTPathIsolation closes an audit coverage gap:

@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 )
 
-const expectedModule = "github.com/agbruneau/Fibonacci/FibTitan"
+const expectedModule = "github.com/agbruneau/Fib/GPU"
 
 type goldenVector struct {
 	File    string
@@ -216,7 +216,7 @@ func TestRepoInvariants(t *testing.T) {
 
 	t.Run("GoldenVectorsAligned", func(t *testing.T) {
 		t.Parallel()
-		if vErr := checkGoldenVectors(filepath.Join(root, "contracts"), filepath.Join(root, "..", "FibCPUGPU", "contracts")); vErr != nil {
+		if vErr := checkGoldenVectors(filepath.Join(root, "contracts"), ""); vErr != nil {
 			t.Error(vErr)
 		}
 	})
@@ -338,9 +338,12 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 
 	// 3. ZeroThirdPartyDeps negative cases.
 	for _, directive := range []string{"require foo v1.0.0", "replace a => b", "exclude a v1.0.0", "retract v1.0.0", "toolchain go1.27.5", "tool example.com/x"} {
-		if err := checkGoMod([]byte("module " + expectedModule + "\ngo 1.26\n" + directive + "\n")); err == nil {
+		if err := checkGoMod([]byte("module " + expectedModule + "\ngo 1.26.1\n" + directive + "\n")); err == nil {
 			t.Errorf("expected %q rejection in go.mod", directive)
 		}
+	}
+	if err := checkGoMod([]byte("module " + expectedModule + "\ngo 1.25\n")); err == nil {
+		t.Error("expected mismatched go directive rejection in go.mod")
 	}
 
 	// 4. NoUnsafeImports negative cases (outside probe_windows.go and disallowed ops inside probe_windows.go).
@@ -409,7 +412,7 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 
 	// 8. ZeroCULocalPaths & NoColabTPU negative cases.
 	for _, badCU := range []string{
-		"package p\nimport \"github.com/agbruneau/Fibonacci/FibTitan/internal/co" + "lab\"\n",
+		"package p\nimport \"github.com/agbruneau/Fib/GPU/internal/co" + "lab\"\n",
 		"package p\nvar args = []string{\"--target\", \"hyb\"+\"rid\"}\n",
 		"package p\nvar s = \"--target=hyb\"+\"rid\"\n",
 		"package p\nvar args = []string{\"--target\", \"co\"+\"lab\"}\n",
@@ -427,7 +430,10 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected --tpu rejection in scripts/check.sh")
 	}
 
-	// 9. NoNeighborInternalImports negative cases (including FibCPUGPU and tests).
+	// 9. NoNeighborInternalImports negative cases (including Fib/CPU, FibCPUGPU and tests).
+	if err := checkNeighborImports("p/n0.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/CPU/internal/fibc\"\n")); err == nil {
+		t.Error("expected Fib/CPU neighbor import rejection")
+	}
 	if err := checkNeighborImports("p/n1.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc\"\n")); err == nil {
 		t.Error("expected FibCPUGPU neighbor import rejection")
 	}
@@ -435,7 +441,7 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected tests neighbor import rejection")
 	}
 
-	// 10. MarkdownLinksValid negative cases.
+	// 10. MarkdownLinksValid negative cases (including reporting ALL broken links per file).
 	tmpMD := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tmpMD, "target.md"), []byte("line1\nline2\n"), 0o600); err != nil {
 		t.Fatalf("write temp target.md: %v", err)
@@ -443,8 +449,10 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[ok](target.md#L1-L2)\n")); err != nil {
 		t.Errorf("expected valid markdown link to pass, got %v", err)
 	}
-	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[broken](missing-target.md)\n")); err == nil {
-		t.Error("expected broken relative markdown link rejection")
+	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[b1](missing-1.md) and [b2](missing-2.md)\n")); err == nil {
+		t.Error("expected broken relative markdown links rejection")
+	} else if !strings.Contains(err.Error(), "missing-1.md") || !strings.Contains(err.Error(), "missing-2.md") {
+		t.Errorf("expected checkMarkdownLinks to report all broken links, got: %v", err)
 	}
 	if err := checkMarkdownLinks(tmpMD, "doc.md", []byte("[oob](target.md#L1-L99999)\n")); err == nil {
 		t.Error("expected out-of-range markdown line anchor rejection")
@@ -703,8 +711,8 @@ func checkGoMod(data []byte) error {
 			}
 			seenModule = true
 		case "go":
-			if len(fields) != 2 || fields[1] != "1.26" {
-				return fmt.Errorf("go.mod go directive = %q, want %q", trimmed, "go 1.26")
+			if len(fields) != 2 || fields[1] != "1.26.1" {
+				return fmt.Errorf("go.mod go directive = %q, want %q", trimmed, "go 1.26.1")
 			}
 			seenGo = true
 		case "require", "replace", "exclude", "retract", "toolchain", "tool":
@@ -1376,6 +1384,7 @@ func checkNeighborImports(rel string, data []byte) error {
 		return fmt.Errorf("parse imports of %s: %w", rel, err)
 	}
 	forbiddenPrefixes := []string{
+		"github.com/agbruneau/Fib/CPU",
 		"github.com/agbruneau/Fibonacci/FibCPU",
 		"github.com/agbruneau/Fibonacci/FibGPU",
 		"github.com/agbruneau/Fibonacci/FibCPUGPU",
@@ -1422,6 +1431,7 @@ var mdLineAnchorRe = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 
 func checkMarkdownLinks(root, rel string, data []byte) error {
 	baseDir := filepath.Dir(filepath.Join(root, rel))
+	var errs []error
 	for _, target := range extractMarkdownLinkTargets(string(data)) {
 		if target == "" ||
 			strings.HasPrefix(target, "#") ||
@@ -1438,7 +1448,8 @@ func checkMarkdownLinks(root, rel string, data []byte) error {
 		absTarget := filepath.Join(baseDir, filepath.FromSlash(filePart))
 		info, err := os.Stat(absTarget)
 		if err != nil {
-			return fmt.Errorf("%s contains broken relative markdown link %q: %w", rel, target, err)
+			errs = append(errs, fmt.Errorf("%s contains broken relative markdown link %q: %w", rel, target, err))
+			continue
 		}
 		if fragPart == "" || info.IsDir() {
 			continue
@@ -1454,17 +1465,18 @@ func checkMarkdownLinks(root, rel string, data []byte) error {
 		}
 		targetBytes, rErr := os.ReadFile(absTarget)
 		if rErr != nil {
-			return fmt.Errorf("%s link target %q unreadable: %w", rel, target, rErr)
+			errs = append(errs, fmt.Errorf("%s link target %q unreadable: %w", rel, target, rErr))
+			continue
 		}
 		lineCount := bytes.Count(targetBytes, []byte{'\n'})
 		if len(targetBytes) > 0 && targetBytes[len(targetBytes)-1] != '\n' {
 			lineCount++
 		}
 		if startLine < 1 || endLine < startLine || endLine > lineCount {
-			return fmt.Errorf("%s link %q line anchor out of range (1..%d)", rel, target, lineCount)
+			errs = append(errs, fmt.Errorf("%s link %q line anchor out of range (1..%d)", rel, target, lineCount))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func extractMarkdownLinkTargets(text string) []string {

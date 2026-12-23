@@ -4,7 +4,7 @@ import (
 	"context"
 	"math/big"
 
-	"github.com/agbruneau/Fibonacci/FibCPU/internal/progress"
+	"github.com/agbruneau/Fib/CPU/internal/progress"
 )
 
 // MatrixExponentiationCalculator offers a classic and efficient approach to calculating
