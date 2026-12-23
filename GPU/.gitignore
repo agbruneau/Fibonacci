@@ -1,0 +1,17 @@
+build/
+/coverage.*
+coverage.out
+*.exe
+*.test
+*.tmp
+*.spill
+*.prof
+*.out
+*.o
+*.a
+*.so
+*.gcda
+*.gcno
+*.gcov
+*.key
+*.pem

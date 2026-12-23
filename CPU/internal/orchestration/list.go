@@ -1,0 +1,81 @@
+package orchestration
+
+import (
+	"context"
+	"math/big"
+	"time"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/clock"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci"
+)
+
+// ListSpec describes a parsed Fibonacci list target: either a contiguous range
+// [Start, End] inclusive (IsRange == true) or an explicit ordered list of
+// arbitrary indices (IsRange == false).
+type ListSpec struct {
+	IsRange bool
+	Start   uint64
+	End     uint64
+	Indices []uint64
+}
+
+// Count returns the total number of Fibonacci terms in the spec.
+func (s ListSpec) Count() uint64 {
+	if s.IsRange {
+		if s.End < s.Start {
+			return 0
+		}
+		return s.End - s.Start + 1
+	}
+	return uint64(len(s.Indices))
+}
+
+// MaxN returns the largest Fibonacci index requested by the spec.
+func (s ListSpec) MaxN() uint64 {
+	if s.IsRange {
+		return s.End
+	}
+	var maxN uint64
+	for _, n := range s.Indices {
+		if n > maxN {
+			maxN = n
+		}
+	}
+	return maxN
+}
+
+// ListExecutionConfig configures streaming execution of a Fibonacci list.
+type ListExecutionConfig struct {
+	Spec       ListSpec
+	Calculator fibonacci.Calculator
+	Opts       fibonacci.Options
+	Emit       func(n uint64, words []big.Word) error
+}
+
+// ListExecutionResult summarizes a completed list execution.
+type ListExecutionResult struct {
+	Count    uint64
+	Duration time.Duration
+}
+
+// ExecuteList runs either a contiguous range (rolling in-place binary additions)
+// or an arbitrary index list (stateCache + large-word pool reuse + opportunistic
+// additive advance), streaming each term directly to cfg.Emit without any
+// base-10 conversion.
+func ExecuteList(ctx context.Context, cfg ListExecutionConfig) (ListExecutionResult, error) {
+	start := clock.Now()
+	var err error
+	if cfg.Spec.IsRange {
+		err = fibonacci.ComputeRange(ctx, cfg.Spec.Start, cfg.Spec.End, cfg.Opts, cfg.Emit)
+	} else {
+		err = fibonacci.ComputeIndices(ctx, cfg.Spec.Indices, cfg.Calculator, cfg.Opts, cfg.Emit)
+	}
+	elapsed := clock.Since(start)
+	if err != nil {
+		return ListExecutionResult{Duration: elapsed}, wrapCalculationFailure(err, cfg.Spec.MaxN(), cfg.Opts)
+	}
+	return ListExecutionResult{
+		Count:    cfg.Spec.Count(),
+		Duration: elapsed,
+	}, nil
+}

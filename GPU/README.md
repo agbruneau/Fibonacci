@@ -1,0 +1,197 @@
+# `FibTitan` — Cinquième Moteur Universel Autonome (`F(0)..F(2T)` `<= 60 min` Local `0 CU`, Extension `F(4,39T+)` & `TitanCert v1.1`)
+
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [Architecture globale](../architecture/README.md) · [Atlas interactif](../architecture/atlas/README.md) · [`FibCPU/`](../FibCPU/README.md) · [`FibPolyglotte/`](../FibPolyglotte/README.md) · [`FibGPU/`](../FibGPU/README.md) · [`FibCPUGPU/`](../FibCPUGPU/README.md) · **`FibTitan/` (ici)** · [`cockpit/`](../cockpit/README.md) · [`tests/`](../tests/README.md)
+
+`FibTitan` est le cinquième moteur autonome du monorepo `agbruneau/Fibonacci`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`), avec attestation cryptographique légère `TitanCert v1 / v1.1` (`<= 4 Kio`, `16..32` premiers de 63 bits, Merkle RFC 6962 et signature Ed25519 optionnels).
+
+## 1. Architecture Boîte Noire, DAG `10/11/4` & Contrats
+
+- **Isolation stricte (`ARC-01`, `AGENTS.md`)** : module `github.com/agbruneau/Fibonacci/FibTitan` (`go 1.26`, `0` dépendance externe), zéro import vers `FibCPU`, `FibPolyglotte`, `FibGPU`, `FibCPUGPU`, `cockpit` ou `tests` (vérifié par `TestRepoInvariants/NoNeighborInternalImports`).
+- **Bijection Clean Architecture (`ARC-02`)** : exactement **`10` paquets / `11` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), verrouillés dans `internal/arch_test.go` (`TestArchitectureLayering`).
+- **Exécution directe sans shell (`SEC-EXEC-01`)** : liste blanche AST stricte (`fibtitan-cpu`, `fibtitan-cuda`, `nvidia-smi`), zéro shell (`sh`/`bash`/`cmd`/`powershell`), zéro `os.StartProcess` / `syscall.Exec`, zéro `unsafe` sur 100 % du code Linux/WSL2 (seul confinement AST admis : les `3` appels Win32 `kernel32.dll` de `internal/sysinfo/probe_windows.go` sous `//go:build windows`).
+- **Codes de sortie alignés `ARC-07` (`D-07`)** : `0` (`ExitOK`), `2` (`ExitUsage`), `3` (`ExitVerifyFail`), `4` (`ExitRuntimeIO` : infra/ressource/RAM/VRAM/disque/worker/E-S), `5` (`ExitTimeout` : `--timeout` ou signal `SIGINT`/`SIGTERM` ; délai par défaut de `120m` / `7 200 s` pour `calc` et `list`, surchargeable par `--timeout <durée>`).
+- **Portée honnête de `verify` (`SEC-CERT-01`)** : sur `.cert.json` seul, `fibtitan verify` retourne `"status": "CERT_CONSISTENT_NOT_E2E_PROOF"` (cohérence algébrique `ExactBitlen` 128 bits, Binet, résidus `16..32` premiers, intégrité `cert_sha256` et Ed25519 si présent) ; seule la vérification d'un fichier `.fibc` complet retourne `"status": "VERIFIED_END_TO_END"`.
+- **Étalons `"FIBC"` v1 (`7/7` SHA-256)** : `F(0)`, `F(1)`, `F(2)`, `F(10)`, `F(93)`, `F(94)` (`contracts/fib_*.fibc`) et `F(1M)` (`465629b3b1ae63ef284e686f412853634563615852500f66ddb3dc528cde98ab`, `sci = 1.953282e+208987`).
+
+## 2. Règle `D-08` — Zéro Empreinte Disque Persistante par Défaut
+
+Conformément à la décision actée `D-08` (`EF-01`, `ENF-09`) :
+
+- **Mode par défaut (`--format sci`, sans `-o` ni `--keep-checkpoints`)** : **`100 %` de l'espace disque temporaire mobilisé pendant le calcul** (`--spill-dir`, dalles `.fibtitan_slab_*`, fichiers `.tmp`, et trames `--checkpoint-dir` dès la réussite complète) est intégralement libéré (`fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)` par tranches `4–16 Mio` + `unlink` + restitution `ext4 discard` / SCSI UNMAP sur VHDX `SparseFile` WSL2) sur **succès, erreur, `--timeout` et signal (`SIGINT`/`SIGTERM`)**.
+- **Seules les statistiques et l'attestation légère subsistent** : `TitanCert v1.1` (`<= 4 Kio`, `0 o` de données de calcul résiduelles).
+- **Persistance strictement opt-in** : `--format bin -o <chemin.fibc>` (pour conserver la trame binaire complète `"FIBC"` v1, avec fusion `bin == sci` à `+0,00x` de pic transitoire) et `--keep-checkpoints` (pour conserver `state_a.fibc`, `state_b.fibc` et `checkpoint.json` après un calcul réussi).
+- **Hygiène des portes qualité (`ENF-11`, `D-10`)** : `scripts/check.sh` (`trap EXIT`) et `scripts/check.ps1` (`try-finally`) ainsi que `engines/cpu/Makefile` et `engines/cuda/Makefile` purgent systématiquement `coverage.out`, `*.gcda`, `*.gcno` et `*.gcov` après vérification.
+
+## 3. Double Profil Disque (`D-01` / `D-05`) & Prérequis WSL2
+
+| Profil normatif | Enveloppe physique (`libre - 35 Gio` marge) | Contrat de paliers & Temps mur (`0 CU` local) `[PROJETÉ]` |
+|---|---|---|
+| **Profil A — Station locale `C:` *(garanti)*** | `~412 Gio` utiles conservateurs (`447 Gio` libres mesurés sur `C:` - `35 Gio`), gardé *fail-closed* par `min(statfs(spillDir), statfs("/mnt/c"))` | `F(0)..F(1T)` (`161,6 Gio` transitoire) : **`<= 60 min` garanti** (`18–28 min` @ `3–5 Go/s`) ; `F(1,5T)..F(2T)` (`262,7–350,2 Gio`) : **`<= 60 min`** sous `io_uring` + GPU-Garner (`41–56 min` @ `5 Go/s`, `64–88 min` @ `3 Go/s`) ; `F(2,42T)` Mode Compact `SB2x2` (`342,3 Gio`) : atteignable sur `C:` (`> 60 min`). |
+| **Profil B — Volume NVMe étendu** | `>= 515 Gio` libres / SSD NVMe local dédié `>= 1 To` (`0 CU`) ou VM GPU dédiée à NVMe `>= 1 To` | `F(3,21T)` (`605,3 Gio`), `F(4T)` (`592,7 Gio` `SB2x2` / `754,3 Gio` `[6,5,4]`), `F(4,39T)` (`827,9 Gio`) : `~2,3–5,5 h` en local `0 CU` (`<= 60 min` sur VM GPU dédiée NVMe `>= 5 Go/s`). |
+
+### Prérequis poste local (Windows 11 + WSL2 Ubuntu 24.04 LTS)
+
+- **Toolchains** : Go `>= 1.26` (`go1.27.5` recommandé sous Windows et `/home/agbruneau/sdk/go1.27.5` sous WSL2 pour `0` CVE stdlib sous `govulncheck`), `gcc` (pour `-race`), `g++ 13+` (`-std=c++20`), `nvcc 13.0+` (`sm_80..sm_120`, `RTX 5080 Laptop 16 Go`, plafond VRAM sûr WDDM `12,0–12,5 Gio`, `B_leaf_GPU = 3 * 2^26` = `1,50 Gio`).
+- **Stockage WSL2 (`R-01`)** : placer `--spill-dir` et `--checkpoint-dir` sur le système de fichiers `ext4` natif WSL2 (ex. `/var/tmp/fibtitan_spill`), jamais sur `/mnt/c`, et vérifier que le VHDX est en mode épars (`wsl --manage <distro> --set-sparse true`). Les systèmes `FAT32`/`vfat`/`msdos` et montages Google Drive (`G:\`, `/mnt/g`, `fuse.drivefs`) sont rejetés *fail-closed* (`ExitRuntimeIO = 4`).
+
+## 4. Commandes Rapides (`0 CU`)
+
+### Compilation & Portes Qualité Bloquantes (`> 90,0 %` global, `>= 95,0 %` `fibc`/`oracle`)
+
+```bash
+# WSL2 Ubuntu 24.04 LTS — compilation Go + workers natifs C++20/CUDA
+cd /mnt/c/Github/Fibonacci/FibTitan
+make build-go build-cpu build-cuda
+
+# Porte qualité complète POSIX/WSL2 (Go > 90,0 % strict, >= 95,0 % fibc/oracle, C++20 > 90,0 %, lint, govulncheck, purge D-08)
+./scripts/check.sh
+
+# Validation native détaillée C++20 et CUDA (ASan/UBSan, TSan, SHA-NI, couverture > 90,0 %, 0 spill PTX, compute-sanitizer)
+make -C engines/cpu test test-tsan bench-scaling bench-shani coverage
+make -C engines/cuda check-ptxas-spill test test-sanitizer coverage-host
+```
+
+```powershell
+# Windows 11 — PowerShell 5.1 (porte qualité Go + invariants AST + lint + govulncheck + purge D-08)
+Set-Location c:\Github\Fibonacci\FibTitan
+.\scripts\check.ps1
+```
+
+### Utilisation CLI & Validation OOC Déterministe (`--leaf-limbs 64`, `< 1 s`)
+
+```bash
+cd /mnt/c/Github/Fibonacci/FibTitan
+
+# Diagnostic hôte, planification pré-vol, calcul défaut D-08 et vérification
+./build/fibtitan version
+./build/fibtitan help
+./build/fibtitan doctor --json
+./build/fibtitan plan 1T --engine cuda --format sci --punch-hole --json
+./build/fibtitan plan 2T --engine cuda --format sci --punch-hole --json
+./build/fibtitan plan 2420B --engine cuda --compact sb2 --format sci --punch-hole --json
+./build/fibtitan calc 10 --json
+./build/fibtitan list 10,93,94,100K,100_005,300K --json
+./build/fibtitan verify contracts/fib_94.fibc --json
+
+# Validation OOC déterministe R3 sur F(1M) + contrôle 0 o résiduel (D-08)
+SPILL_TMP="$(mktemp -d)"
+CKPT_TMP="$(mktemp -d)"
+./build/fibtitan calc 1M --engine cpu --leaf-limbs 64 --compact off --spill-dir "$SPILL_TMP" --checkpoint-dir "$CKPT_TMP" --punch-hole --json
+./build/fibtitan calc 1M --engine cpu --leaf-limbs 64 --compact sb2 --spill-dir "$SPILL_TMP" --checkpoint-dir "$CKPT_TMP" --punch-hole --json
+test -z "$(ls -A "$SPILL_TMP")" && test -z "$(ls -A "$CKPT_TMP")"
+rmdir "$SPILL_TMP" "$CKPT_TMP"
+```
+
+## 5. Protocole Exécutable de Campagne Locale Profil A (`C:` `~412 Gio`, `0 CU`) & Profil B
+
+> [!IMPORTANT]
+> **Garde TBW (`R-04`)** : ne jamais engager `F(1T)..F(2,42T)` avant fermeture complète des tests M2 (`E-15`, `E-16`, `io_uring`, GPU-Garner, `SHA-NI`) et validation `0 o` résiduel sur `--leaf-limbs 64`.
+
+### Étape 0 — Pré-vol, `SparseFile` & Compteur SMART (`R-01`, `R-04`)
+
+1. Sous WSL2, vérifier `./build/fibtitan doctor --json` : confirmer `"local_cu_cost": 0`, `wsl_mnt_c_free_bytes >= 447 Gio`, `disk_usable_bytes >= 412 Gio`, `"disk_profile": "A"`, `spill_fs_safe: true` et présence de `fibtitan-cuda`.
+2. Sous PowerShell Windows, relever `(Get-PSDrive C).Free`, confirmer `SparseFile` actif via `fsutil sparse queryflag <chemin-ext4.vhdx>`, noter la taille allouée initiale (`VHDX_Phys_avant`) et le compteur SMART `Data Units Written`.
+3. Créer les dossiers de travail dédiés : `mkdir -p /var/tmp/fibtitan_spill ~/fibtitan_ckpt ~/fibtitan_certs`.
+4. Note sur le délai : `calc` et `list` appliquent désormais un délai par défaut de **`120m` (`7 200 s`)** sans drapeau requis (les commandes ci-dessous explicitent `--timeout 120m` à titre documentaire ; toute autre durée `--timeout <durée>` le surcharge).
+
+### Étape 1 — `F(250B)` (`<= 4 min`, `peak <= 45 Gio`)
+
+```bash
+./build/fibtitan calc 250B --engine cuda \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --cert-out ~/fibtitan_certs/fib_250B.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)"
+```
+
+### Étape 2 — `F(500B)` (vérifié live en `25m 33,7 s`, `peak = 80,82 Gio`, calibrage débit `io_uring` `R-03`)
+
+```bash
+./build/fibtitan calc 500B --engine cuda \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --cert-out ~/fibtitan_certs/fib_500B.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)"
+```
+
+Confirmer un débit NVMe agrégé soutenu effectif `>= 3,0 Go/s` avant d'engager les paliers `1T..2T`.
+
+### Étape 3 — `F(1T)` (jalon garanti `<= 60 min`, délai par défaut CLI `120m`, fermeture `E-04` `VHDX_Phys`)
+
+```bash
+./build/fibtitan calc 1T --engine cuda \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --checkpoint-dir ~/fibtitan_ckpt \
+  --cert-out ~/fibtitan_certs/fib_1T.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)" && test -z "$(ls -A ~/fibtitan_ckpt)"
+test "$(stat -c%s ~/fibtitan_certs/fib_1T.cert.json)" -le 4096
+```
+
+Relever `VHDX_Phys_pic` pendant l'exécution puis `VHDX_Phys_apres` (`t + 5 s` post-sortie) pour prouver la restitution `>= 90 %` via `ext4 discard` / SCSI UNMAP (`R-01`, `E-04`).
+
+### Étape 4 — `F(1,5T)` & `F(2T)` (délai par défaut CLI `120m` sous `io_uring` + GPU-Garner)
+
+```bash
+./build/fibtitan calc 1500B --engine cuda \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --checkpoint-dir ~/fibtitan_ckpt \
+  --cert-out ~/fibtitan_certs/fib_1_5T.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)" && test -z "$(ls -A ~/fibtitan_ckpt)"
+
+./build/fibtitan calc 2T --engine cuda \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --checkpoint-dir ~/fibtitan_ckpt \
+  --cert-out ~/fibtitan_certs/fib_2T.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)" && test -z "$(ls -A ~/fibtitan_ckpt)"
+```
+
+Cibles : `F(1,5T)` `peak <= 268 Gio`, `F(2T)` `peak <= 355 Gio`, `0 o` résiduel dans `--spill-dir` et `--checkpoint-dir`.
+
+### Étape 5 — `F(2,42T)` Mode Compact `SB2x2` (plafond Profil A `C:`)
+
+```bash
+./build/fibtitan calc 2420B --engine cuda --compact sb2 \
+  --format sci -p 34 --challenge-primes 32 \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --checkpoint-dir ~/fibtitan_ckpt \
+  --cert-out ~/fibtitan_certs/fib_2_42T.cert.json --timeout 120m --json
+test -z "$(ls -A /var/tmp/fibtitan_spill)" && test -z "$(ls -A ~/fibtitan_ckpt)"
+```
+
+Cibles : `peak <= 350 Gio` (sans checkpoint) / `<= 395 Gio` (avec checkpoint `m = floor(N/2)` auto-purgé après succès), `0 o` résiduel.
+
+### Étape 6 — Validation `.fibc` Opt-In Bout-en-Bout (`EF-03`, `D-05`)
+
+```bash
+./build/fibtitan calc 1T --engine cuda --format bin \
+  -o /var/tmp/fibtitan_spill/fib_1T.fibc \
+  --spill-dir /var/tmp/fibtitan_spill --punch-hole \
+  --merkle-chunk 16M \
+  --cert-out ~/fibtitan_certs/fib_1T_bin.cert.json --timeout 120m --json
+./build/fibtitan verify /var/tmp/fibtitan_spill/fib_1T.fibc --challenge-primes 32 --json
+rm -f /var/tmp/fibtitan_spill/fib_1T.fibc
+```
+
+Confirmer `"status": "VERIFIED_END_TO_END"` et `"merkle_verified": true`, puis supprimer le `.fibc` opt-in après preuve.
+
+### Étape 7 — Procédure Profil B (`>= 1 To` `0 CU` local)
+
+Monter un volume SSD NVMe dédié `ext4` (`rw,relatime,discard`, `>= 1 To` libres), vérifier `./build/fibtitan doctor --spill-dir <montage> --json` (`"disk_profile": "B"`), puis exécuter `F(3,21T)` (`605,3 Gio`), `F(4T)` (`592,7 Gio` `SB2x2` / `754,3 Gio` `[6,5,4]`) et `F(4,39T)` (`827,9 Gio` `[6,5,4]`) avec `--checkpoint-dir` (auto-purgé après succès selon `D-08`) et suivi SMART TBW (`R-04`). En cas d'interruption, reprendre par `--resume <ckpt_dir>`.
+
+## 6. État des Benchmarks & Preuves Vérifiées (`PROTO-01` / `PROTO-02` / `PROTO-06`)
+
+Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 hôte / `50,98 Gio` WSL2), `NVIDIA GeForce RTX 5080 Laptop` (`16 303 MiB` GDDR7, `sm_120`, `nvcc 13.0 V13.0.88`), Windows 11 + WSL2 Ubuntu 24.04 LTS (`go 1.27.5`, `g++ 13.3.0`).
+
+| Périmètre | SHA Git | Statut & Mesures vérifiées |
+|---|---|---|
+| **Orchestrateur Go `M0`–`M2` (`T0.1`–`T0.13`, `T1.8`–`T1.11`, `T2.5`/`T2.7`/`T2.8`)** | `28273f0` · `1021f0e` · `1317aa4` | `[MESURÉ]` Couverture Go `-race` **95,0 %** Win / **95,3 %** WSL2 (`internal/fibc` **97,3 % / 97,3 %**, `internal/oracle` **97,1 % / 97,3 %**, `internal/sysinfo` **95,5 % / 96,2 %**, `internal/cli` **92,7 % / 93,0 %**, `internal/protocol` **92,3 %**, `cmd/fibtitan` **100,0 %**), bijection `10/11/4`, `14/14` invariants AST, `golangci-lint@v2.15.0` `0` issue, `govulncheck@v1.7.0` `0` CVE (Win & WSL2 `go1.27.5`), `contracts` E2E `R2`/`R3` + checkpoints/`--resume`/`SIGTERM` `0` résiduel `D-08`. |
+| **Noyau C++20 & `fibtitan-cpu` (`T1.1`–`T1.5`, `T2.1`–`T2.9` + opt. CPU/OOC)** | `be9e6ab` · `ed3d2eb` · `1fd0a6c` · `947df18` | `[MESURÉ]` Couverture lignes C++20 **`90,50 %`** (`7 069 / 7 811 > 90,0 %` sur `10/10` fichiers), ASan/UBSan **`44/44`** PASS, TSan **`8/8`** PASS, scaling 24T **`9,85x`**, **`SHA-NI` `4,34 Go/s`** (256 Mio), `0` `zmm`, `0` lib dynamique interdite, `0` `liburing`, R3 OOC `F(1M)` (`off`/`sb2`/`auto` + ckpt `half`) SHA-256 exact & `0 o` résiduel. |
+| **Worker CUDA `sm_120` & GPU-Garner (`T1.6`–`T1.7`, `T2.8`–`T2.9` + opt. CUDA)** | `4e7aaee` · `41f3250` · `1fd0a6c` · `947df18` | `[MESURÉ]` **`300/300`** instanciations `0` spill registre (`sm_80..sm_120`), `compute-sanitizer` (`memcheck`/`racecheck`/`initcheck`) **`0` erreur / `0` hazard**, `test-host` `3/3`, `test-device` `3/3` (incl. OOC R3 `F(20K)` & feuille `1,50 Gio` `peak_vram = 12 295 MiB`, `VmHWM = 6 406 MiB`), **`GPU-Garner` `19,35 ms`**, `32` `sha256rnds2` + `0` `zmm`, couverture hôte **`91,48 % > 90,0 %`**. |
+| **Jalon `F(100B)` CUDA en direct (`100_000_000_000`, `8,68 Gio`, `0 CU`)** | `947df18` | `[MESURÉ]` **`22,43 s`** (`1fd0a6c`) / **`23,91 s <= 25 s`** (`elapsed_ms = 23 914`, `wall_ms = 24 214` sur `947df18`), `ram_peak = 21,80 Gio <= 45 Gio`, `peak_disk_bytes = 0` (`100%_RAM`, `disk_released = true`, `local_cu_cost = 0`), `sci = 4.450291e+20898764024`, `fibc_sha256 = a958718e6c54be3e160dd7deefd93bbda9337995213bda187f0e7400ff3f0f05`, `16/16` premiers + Cassini + StepMod + `fibtitan verify` PASS (`cert = 1 914 o`, `0 o` résiduel). |
+| **Jalon `F(500B)` CUDA OOC en direct (`500_000_000_000`, `40,41 Gio`, `0 CU`)** | `947df18` | `[MESURÉ]` **`25m 33,7 s`** (`wall_ms = 1 533 720`, `exit = 0`, régime `R3`), `bitlen = 347 120 956 815`, `limbs = 5 423 764 951`, `sci = 4.363971e+104493820124`, `fibc_sha256 = 52c64c3a69beef4f7d3454137e54f04f4736186a0e82c461c572a2928e90a4ad`, `merkle_root = 015df424da8b18745524ca84b786e160c30b8416154ff803c4735a0c77028cac`, `peak_disk_bytes = 86 780 239 224` (**`80,82 Gio`**, à `40 o` du plan), `ram_peak = 46,04 Gio` (`0 o` swap), `16/16` premiers + Cassini + StepMod, `cert = 2 058 o` (`verify` PASS `10 ms`), **`0 o` résiduel `D-08`**. |
+| **Intégration Monorepo `M3` (`T3.1`–`T3.12` : Cockpit, `tests/`, Atlas)** | `237176e` · `e8485be` · `61f2292` | `[MESURÉ]` Cockpit Go `22/22` paquets `-race` PASS (`0` lint, `0` CVE, `6/6` invariants AST 5 moteurs, tous paquets M3 `> 90,0 %`) ; Cockpit Web `tsc` `0` erreur + Vitest `23/23` (`163/163`, **`91,05 %`**, `24/24` fichiers M3 `> 90,0 %`, `0` style inline JSX) + Playwright E2E **`13/13`** PASS (`38,5 s`) ; `tests/` **`16` cibles** (`runner` **`92,5 %`** Win / **`90,3 %`** WSL2, `0` lint, `conformance` `128,3 s` / `highvalue` `14,3 s` PASS) ; Atlas hors ligne **`12/12`** artefacts (`7` piliers, portail **`3/3`** PASS, `0` CDN). |
+| **Campagne OOC longue (`F(1T)..F(2,42T)` Profil A & `F(3,21T)..F(4,39T)` Profil B)** | — | **`NON EXÉCUTÉ — `F(500B)` OOC vérifié ci-dessus (`80,82 Gio`, `0 o` résiduel) ; paliers `F(1T)..F(4,39T)` non encore consignés`** (`PROTO-02`). Les chiffres `1T..4,39T` du §3 demeurent `[PROJETÉ]` d'après `PRD.md` §3.3–§3.4 jusqu'à consignation des mesures réelles du protocole §5. |
+
+## 7. Index Documentaire
+
+- Spécification et plan : [`PRD.md`](PRD.md) (v2.2) · [`PLAN.md`](PLAN.md) · [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`LICENSE`](LICENSE)
+- Portes et build : [`Makefile`](Makefile) · [`scripts/check.sh`](scripts/check.sh) · [`scripts/check.ps1`](scripts/check.ps1)
+- Référentiels monorepo : [`../README.md`](../README.md) · [`../AGENTS.md`](../AGENTS.md) · [`../AuditCriteria.md`](../AuditCriteria.md) · [`../cockpit/README.md`](../cockpit/README.md) · [`../tests/README.md`](../tests/README.md) · [`../architecture/README.md`](../architecture/README.md)

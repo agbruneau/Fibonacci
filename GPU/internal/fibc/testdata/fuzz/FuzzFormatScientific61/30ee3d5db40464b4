@@ -1,0 +1,5 @@
+go test fuzz v1
+uint64(70)
+[]byte("6\x00\x00\x00\x00\x00\x00\x00")
+bool(false)
+int(2)

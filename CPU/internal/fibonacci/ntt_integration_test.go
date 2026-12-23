@@ -1,0 +1,244 @@
+package fibonacci
+
+import (
+	"context"
+	"errors"
+	"math/big"
+	"testing"
+
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/bigfft"
+	"github.com/agbruneau/Fibonacci/FibCPU/internal/fibonacci/memory"
+)
+
+// TestFastDoublingFullNTTCycle exercises the full Fermat -> NTT transition in
+// FastDoublingCalculator (interior SqrNTTTo, PurgeLargeWordPools,
+// releaseArenaBeforeGiantFinal, Direct and Compact MulNTTFinalTo) and verifies
+// exact parity against FFTBasedCalculator and MatrixExponentiationCalculator.
+// Does not call t.Parallel() because it temporarily lowers bigfft.NTTThresholdWords.
+func TestFastDoublingFullNTTCycle(t *testing.T) {
+	origThresh := bigfft.NTTThresholdWords()
+	t.Cleanup(func() {
+		bigfft.SetNTTThresholdWords(origThresh)
+	})
+
+	ctx := context.Background()
+	fd := &FastDoublingCalculator{}
+	fftCalc := &FFTBasedCalculator{}
+	matCalc := &MatrixExponentiationCalculator{}
+
+	// Choose even and odd indices whose F(n) exceeds 2048 machine words on both
+	// 64-bit (~190k bits -> ~2970 words) and 32-bit (~5940 words) so both
+	// interior NTT steps (executeTakahashiStepNTT) and the final NTT step
+	// (executeTakahashiFinalStepNTT) execute end-to-end.
+	indices := []uint64{260_000, 260_001}
+
+	// Compute reference values under default (Fermat) threshold first.
+	refs := make(map[uint64]*big.Int, len(indices))
+	for _, n := range indices {
+		ref, err := fd.CalculateCore(ctx, noopReporter, n, Options{})
+		if err != nil {
+			t.Fatalf("reference FastDoubling(%d) failed: %v", n, err)
+		}
+		refs[n] = ref
+	}
+
+	// Lower NTT threshold to 2048 words and verify all modes and calculators.
+	bigfft.SetNTTThresholdWords(2048)
+
+	modeCases := []struct {
+		name     string
+		memLimit uint64
+	}{
+		{"Direct_Unlimited", 0},
+		{"Direct_64GiB", 64 << 30},
+		{"Compact_32GiB", 32 << 30},
+	}
+
+	for _, n := range indices {
+		want := refs[n]
+		for _, mc := range modeCases {
+			opts := Options{MemoryLimitBytes: mc.memLimit}
+			gotFD, err := fd.CalculateCore(ctx, noopReporter, n, opts)
+			if err != nil {
+				t.Fatalf("FastDoubling(%d, %s) NTT failed: %v", n, mc.name, err)
+			}
+			if gotFD.Cmp(want) != 0 {
+				t.Fatalf("FastDoubling(%d, %s) NTT mismatch", n, mc.name)
+			}
+		}
+
+		gotFFT, err := fftCalc.CalculateCore(ctx, noopReporter, n, Options{})
+		if err != nil {
+			t.Fatalf("FFTBased(%d) NTT failed: %v", n, err)
+		}
+		if gotFFT.Cmp(want) != 0 {
+			t.Fatalf("FFTBased(%d) NTT mismatch", n)
+		}
+
+		gotMat, err := matCalc.CalculateCore(ctx, noopReporter, n, Options{})
+		if err != nil {
+			t.Fatalf("MatrixExp(%d) NTT failed: %v", n, err)
+		}
+		if gotMat.Cmp(want) != 0 {
+			t.Fatalf("MatrixExp(%d) NTT mismatch", n)
+		}
+	}
+
+	// Verify pre-canceled and mid-flight NTT cancellation are honored cleanly.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := fd.CalculateCore(canceledCtx, noopReporter, 260_000, Options{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-canceled context, got %v", err)
+	}
+
+	// Cancel mid-flight once the calculation has entered the NTT regime (strictly
+	// before the final bit report at p == 1.0, where operand word count already
+	// exceeds the lowered 2048-word NTT threshold).
+	midCtx, midCancel := context.WithCancel(ctx)
+	defer midCancel()
+	var nttCanceled bool
+	midReporter := func(p float64) {
+		if p >= 0.05 && p < 0.99 && !nttCanceled {
+			nttCanceled = true
+			midCancel()
+		}
+	}
+	res, err := fd.CalculateCore(midCtx, midReporter, 2_000_000, Options{})
+	if !nttCanceled {
+		t.Fatal("mid-flight reporter did not reach NTT phase before completion")
+	}
+	if !errors.Is(err, context.Canceled) || res != nil {
+		t.Fatalf("mid-flight NTT cancel: got (res!=nil=%v, err=%v), want (false, context.Canceled)", res != nil, err)
+	}
+}
+
+// TestParallelTakahashiCombineAndFinalBuilders verifies the 2-pass parallel
+// paths (>= 65,536 words) of takahashiCombineOdd, takahashiCombineEven,
+// buildFinalEvenOperand, buildFinalOddOperands, and cloneWordsParallel against
+// math/big, including saturated all-ones carry-chain inputs across chunk seams.
+func TestParallelTakahashiCombineAndFinalBuilders(t *testing.T) {
+	t.Parallel()
+
+	const wordCount = parallelCombineThresholdWords + 777
+	makePattern := func(seed uint64, n int) []big.Word {
+		w := make([]big.Word, n)
+		s := seed ^ 0x9e3779b97f4a7c15
+		for i := range w {
+			s ^= s << 13
+			s ^= s >> 7
+			s ^= s << 17
+			w[i] = big.Word(s)
+		}
+		w[n-1] |= 1
+		return w
+	}
+	makeOnes := func(n int) []big.Word {
+		w := make([]big.Word, n)
+		for i := range w {
+			w[i] = ^big.Word(0)
+		}
+		return w
+	}
+
+	pairs := []struct {
+		name string
+		a    []big.Word
+		c    []big.Word
+	}{
+		{"pseudorandom_large", makePattern(11, wordCount), makePattern(22, wordCount-100)},
+		{"all_ones_carry_chain", makeOnes(wordCount), makeOnes(wordCount - 1)},
+	}
+
+	for _, tc := range pairs {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Ensure a > c so 4*sa - sc, 3*sa - 2*sc, and 2*a - c stay positive.
+			aBig := new(big.Int).SetBits(append([]big.Word(nil), tc.a...))
+			cBig := new(big.Int).SetBits(append([]big.Word(nil), tc.c...))
+			// Scale aBig >= 2*cBig for Takahashi squares invariants.
+			aScaled := new(big.Int).Lsh(aBig, 2)
+			sa := aScaled.Bits()
+			sc := cBig.Bits()
+
+			for _, delta := range []int{2, -2} {
+				// Odd combine: F(2k+1) = 4*sa - sc + delta, F(2k) = 3*sa - 2*sc + delta.
+				dstA, dstC := new(big.Int), new(big.Int)
+				takahashiCombineOdd(dstA, dstC, sa, sc, delta)
+
+				wantA := new(big.Int).Lsh(aScaled, 2)
+				wantA.Sub(wantA, cBig)
+				wantA.Add(wantA, big.NewInt(int64(delta)))
+
+				wantC := new(big.Int).Mul(big.NewInt(3), aScaled)
+				wantC.Sub(wantC, new(big.Int).Lsh(cBig, 1))
+				wantC.Add(wantC, big.NewInt(int64(delta)))
+
+				if dstA.Cmp(wantA) != 0 || dstC.Cmp(wantC) != 0 {
+					t.Fatalf("takahashiCombineOdd(delta=%d) mismatch", delta)
+				}
+
+				// Even combine: F(2k) = 3*sa - 2*sc + delta, F(2k-1) = sa + sc.
+				dstAE, dstCE := new(big.Int), new(big.Int)
+				takahashiCombineEven(dstAE, dstCE, sa, sc, delta)
+
+				wantCE := new(big.Int).Add(aScaled, cBig)
+				if dstAE.Cmp(wantC) != 0 || dstCE.Cmp(wantCE) != 0 {
+					t.Fatalf("takahashiCombineEven(delta=%d) mismatch", delta)
+				}
+			}
+
+			// Final even operand: a + 2*c.
+			evenWords := buildFinalEvenOperand(sa, sc)
+			wantEven := new(big.Int).Add(aScaled, new(big.Int).Lsh(cBig, 1))
+			if new(big.Int).SetBits(evenWords).Cmp(wantEven) != 0 {
+				t.Fatal("buildFinalEvenOperand mismatch")
+			}
+
+			// Final odd operands: (2*a - c, 2*a + c).
+			xOdd, yOdd := buildFinalOddOperands(sa, sc)
+			wantX := new(big.Int).Sub(new(big.Int).Lsh(aScaled, 1), cBig)
+			wantY := new(big.Int).Add(new(big.Int).Lsh(aScaled, 1), cBig)
+			if new(big.Int).SetBits(xOdd).Cmp(wantX) != 0 {
+				t.Fatal("buildFinalOddOperands(2a-c) mismatch")
+			}
+			if new(big.Int).SetBits(yOdd).Cmp(wantY) != 0 {
+				t.Fatal("buildFinalOddOperands(2a+c) mismatch")
+			}
+
+			// Parallel clone.
+			cloned := cloneWordsParallel(sa)
+			if new(big.Int).SetBits(cloned).Cmp(aScaled) != 0 {
+				t.Fatal("cloneWordsParallel mismatch")
+			}
+		})
+	}
+}
+
+// TestCompactModeReachableAt100B guards the budget/Compact invariant: F(100B)'s
+// memory estimate must pass a 40 GiB --memory-limit while staying strictly
+// below compactNTTMemoryThreshold (48 GiB) so Compact Karatsuba mode is
+// reachable across [39G, 47G].
+func TestCompactModeReachableAt100B(t *testing.T) {
+	t.Parallel()
+
+	const (
+		limit40GiB uint64 = 40 << 30
+		limit44GiB uint64 = 44 << 30
+		limit48GiB uint64 = 48 << 30
+	)
+	if compactNTTMemoryThreshold != limit48GiB {
+		t.Fatalf("compactNTTMemoryThreshold = %d, want 48 GiB (%d)", compactNTTMemoryThreshold, limit48GiB)
+	}
+	if limit44GiB >= compactNTTMemoryThreshold {
+		t.Fatalf("44 GiB (%d) must be strictly below compactNTTMemoryThreshold (%d)", limit44GiB, compactNTTMemoryThreshold)
+	}
+	est100B := memory.EstimateMemoryUsage(100_000_000_000)
+	if est100B.TotalBytes > limit40GiB {
+		t.Fatalf("EstimateMemoryUsage(100B) = %d bytes > 40 GiB (%d); -memory-limit 40G would reject F(100B)",
+			est100B.TotalBytes, limit40GiB)
+	}
+	if est100B.TotalBytes >= compactNTTMemoryThreshold {
+		t.Fatalf("EstimateMemoryUsage(100B) = %d bytes >= compactNTTMemoryThreshold (%d); Compact mode unreachable",
+			est100B.TotalBytes, compactNTTMemoryThreshold)
+	}
+}
