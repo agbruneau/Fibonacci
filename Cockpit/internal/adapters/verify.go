@@ -1,0 +1,345 @@
+package adapters
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/artifacts"
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+)
+
+type rawFibTitanVerify struct {
+	Status           string `json:"status"`
+	TargetKind       string `json:"target_kind"`
+	Verified         bool   `json:"verified"`
+	N                uint64 `json:"n"`
+	Bitlen           uint64 `json:"bitlen"`
+	Limbs            uint64 `json:"limbs"`
+	FIBCSHA256       string `json:"fibc_sha256"`
+	Sci              string `json:"sci"`
+	MerkleRootSHA256 string `json:"merkle_root_sha256"`
+	MerkleVerified   bool   `json:"merkle_verified"`
+	Ed25519Verified  bool   `json:"ed25519_verified"`
+	VerifyMS         uint64 `json:"verify_ms"`
+}
+
+// VerifyArtifact verifies a confined .fibc or .cert.json artifact using either
+// fibtitan verify --json or fibcalc -verify -machine (key=value with boundary_sha256).
+func (r *Runner) VerifyArtifact(ctx context.Context, req domain.VerifyRequestDTO) domain.VerifyResponseDTO {
+	start := time.Now()
+	verifier := strings.ToLower(strings.TrimSpace(req.Verifier))
+	if verifier == "" {
+		verifier = "fibtitan"
+	}
+	resp := domain.VerifyResponseDTO{
+		OK:        false,
+		Verifier:  verifier,
+		Scope:     req.Scope,
+		ID:        req.ID,
+		Status:    "FAILED",
+		ErrorCode: domain.ErrCodeUsage,
+	}
+
+	if verifier != "fibtitan" && verifier != "fibcalc" {
+		resp.Error = fmt.Sprintf("unsupported verifier %q (allowed: fibtitan, fibcalc)", req.Verifier)
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+	if r.artifacts == nil {
+		resp.ErrorCode = domain.ErrCodeRuntimeIO
+		resp.Error = "artifact store not configured"
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+	targetPath, err := r.artifacts.ResolvePath(req.Scope, req.ID)
+	if err != nil {
+		resp.ErrorCode = domain.ErrCodeNotFound
+		resp.Error = err.Error()
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+
+	if strings.HasSuffix(strings.ToLower(req.ID), ".cert.json") {
+		if raw, rErr := r.artifacts.ReadArtifact(req.Scope, req.ID, artifacts.MaxCertPreviewBytes); rErr == nil {
+			if cert, pErr := domain.ParseNativeTitanCertificate(raw); pErr == nil {
+				resp.Details = cert.ToDTO()
+				if cert.BoundarySHA256 != "" {
+					resp.BoundarySHA256 = cert.BoundarySHA256
+				}
+			}
+		}
+	}
+
+	if verifier == "fibtitan" {
+		return r.verifyWithFibTitan(ctx, req, targetPath, resp, start)
+	}
+	return r.verifyWithFibCalc(ctx, req, targetPath, resp, start)
+}
+
+func (r *Runner) verifyWithFibTitan(
+	ctx context.Context,
+	req domain.VerifyRequestDTO,
+	targetPath string,
+	resp domain.VerifyResponseDTO,
+	start time.Time,
+) domain.VerifyResponseDTO {
+	args := []string{"verify", targetPath, "--json"}
+	if req.ChallengePrimes > 0 {
+		args = append(args, "--challenge-primes", strconv.Itoa(req.ChallengePrimes))
+	}
+	if req.MerkleChunk != "" {
+		args = append(args, "--merkle-chunk", req.MerkleChunk)
+	}
+	if req.MerkleRoot != "" {
+		args = append(args, "--merkle-root", req.MerkleRoot)
+	}
+	if req.VerifyMerkleChunk != nil {
+		args = append(args, "--verify-merkle-chunk", strconv.FormatUint(*req.VerifyMerkleChunk, 10))
+	}
+	if req.RequireEd25519 {
+		args = append(args, "--require-ed25519")
+	}
+
+	proc := r.execFn(ctx, ProcessSpec{
+		Bin:           r.fibTitanNativeBin(),
+		Args:          args,
+		Mode:          ProcessModeLocal,
+		CaptureStdout: true,
+	})
+	resp.ElapsedMS = elapsedMS(start)
+
+	var raw rawFibTitanVerify
+	if len(proc.Stdout) > 0 && json.Unmarshal(proc.Stdout, &raw) == nil {
+		resp.OK = raw.Verified && proc.ExitCode == 0
+		resp.Status = firstNonEmpty(raw.Status, resp.Status)
+		resp.N = uint64Ptr(raw.N)
+		resp.Bitlen = uint64Ptr(raw.Bitlen)
+		resp.Limbs = uint64Ptr(raw.Limbs)
+		resp.Sci = raw.Sci
+		resp.FIBCSHA256 = raw.FIBCSHA256
+		resp.MerkleRootSHA256 = raw.MerkleRootSHA256
+		resp.MerkleVerified = boolPtr(raw.MerkleVerified)
+		resp.Ed25519Verified = boolPtr(raw.Ed25519Verified)
+		if raw.VerifyMS > 0 {
+			resp.ElapsedMS = raw.VerifyMS
+		}
+		if resp.OK {
+			resp.ErrorCode = domain.ErrCodeOK
+			return resp
+		}
+	}
+	resp.OK = false
+	resp.ErrorCode = NormalizeExitCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
+	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan verify exited %d", proc.ExitCode))
+	return resp
+}
+
+func (r *Runner) verifyWithFibCalc(
+	ctx context.Context,
+	req domain.VerifyRequestDTO,
+	targetPath string,
+	resp domain.VerifyResponseDTO,
+	start time.Time,
+) domain.VerifyResponseDTO {
+	args := []string{"-verify", targetPath, "-machine"}
+	if req.ChallengePrimes > 0 {
+		args = append(args, "-challenge-primes", strconv.Itoa(req.ChallengePrimes))
+	}
+	if req.MerkleChunk != "" {
+		args = append(args, "-merkle-chunk", req.MerkleChunk)
+	}
+	if req.MerkleRoot != "" {
+		args = append(args, "-merkle-root", req.MerkleRoot)
+	}
+	if req.RequireEd25519 {
+		args = append(args, "-require-ed25519")
+	}
+
+	proc := r.execFn(ctx, ProcessSpec{
+		Bin:           r.fibCalcNativeBin(),
+		Args:          args,
+		Mode:          ProcessModeLocal,
+		CaptureStdout: true,
+	})
+	resp.ElapsedMS = elapsedMS(start)
+
+	parseFibCalcVerifyOutput(string(proc.Stdout), &resp)
+	if proc.Err == nil && proc.ExitCode == 0 {
+		resp.OK = true
+		resp.ErrorCode = domain.ErrCodeOK
+		return resp
+	}
+	resp.OK = false
+	resp.ErrorCode = NormalizeExitCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
+	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), strings.TrimSpace(string(proc.Stdout)), errString(proc.Err))
+	return resp
+}
+
+// parseFibCalcVerifyOutput parses key=value output produced by fibcalc -verify.
+func parseFibCalcVerifyOutput(stdout string, resp *domain.VerifyResponseDTO) {
+	for line := range strings.SplitSeq(stdout, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "notice:") {
+			continue
+		}
+		if prefix, rest, hasColon := strings.Cut(trimmed, ":"); hasColon && !strings.Contains(prefix, "=") && !strings.Contains(prefix, " ") {
+			resp.Status = prefix
+			trimmed = strings.TrimSpace(rest)
+		}
+		for tok := range strings.FieldsSeq(trimmed) {
+			k, v, ok := strings.Cut(tok, "=")
+			if !ok {
+				continue
+			}
+			applyVerifyKV(k, v, resp)
+		}
+	}
+}
+
+func applyVerifyKV(k, v string, resp *domain.VerifyResponseDTO) {
+	if applyVerifyNumericKV(k, v, resp) {
+		return
+	}
+	applyVerifyStringKV(k, v, resp)
+}
+
+func applyVerifyNumericKV(k, v string, resp *domain.VerifyResponseDTO) bool {
+	switch k {
+	case "N":
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			resp.N = uint64Ptr(n)
+		}
+		return true
+	case "bitlen":
+		if bl, err := strconv.ParseUint(v, 10, 64); err == nil {
+			resp.Bitlen = uint64Ptr(bl)
+		}
+		return true
+	case "limbs":
+		if l, err := strconv.ParseUint(v, 10, 64); err == nil {
+			resp.Limbs = uint64Ptr(l)
+		}
+		return true
+	case "verify_ms":
+		if ms, err := strconv.ParseUint(v, 10, 64); err == nil && ms > 0 {
+			resp.ElapsedMS = ms
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func applyVerifyStringKV(k, v string, resp *domain.VerifyResponseDTO) {
+	switch k {
+	case "fibc_sha256":
+		resp.FIBCSHA256 = v
+	case "boundary_sha256":
+		resp.BoundarySHA256 = v
+	case "sci":
+		resp.Sci = v
+	case "merkle_root_sha256":
+		resp.MerkleRootSHA256 = v
+	case "merkle_verified":
+		if b, err := strconv.ParseBool(v); err == nil {
+			resp.MerkleVerified = boolPtr(b)
+		}
+	case "ed25519_verified":
+		if b, err := strconv.ParseBool(v); err == nil {
+			resp.Ed25519Verified = boolPtr(b)
+		}
+	}
+}
+
+// CompareCerts compares two confined certificates using
+// `fibcalc -verify <left> -compare-cert <right> -machine` WITHOUT `-q` (CRIT-03).
+func (r *Runner) CompareCerts(ctx context.Context, req domain.CompareCertsRequestDTO) domain.CompareCertsResponseDTO {
+	start := time.Now()
+	resp := domain.CompareCertsResponseDTO{
+		Match:     false,
+		Status:    "ERROR",
+		Diffs:     []domain.CertDiffDTO{},
+		ErrorCode: domain.ErrCodeUsage,
+	}
+	if r.artifacts == nil {
+		resp.ErrorCode = domain.ErrCodeRuntimeIO
+		resp.Error = "artifact store not configured"
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+	leftPath, err := r.artifacts.ResolvePath(req.LeftScope, req.LeftID)
+	if err != nil {
+		resp.ErrorCode = domain.ErrCodeNotFound
+		resp.Error = "left artifact: " + err.Error()
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+	rightPath, err := r.artifacts.ResolvePath(req.RightScope, req.RightID)
+	if err != nil {
+		resp.ErrorCode = domain.ErrCodeNotFound
+		resp.Error = "right artifact: " + err.Error()
+		resp.ElapsedMS = elapsedMS(start)
+		return resp
+	}
+
+	// CRIT-03 invariant: ALWAYS pass -verify <left> -compare-cert <right> -machine WITHOUT -q.
+	args := []string{"-verify", leftPath, "-compare-cert", rightPath, "-machine"}
+	proc := r.execFn(ctx, ProcessSpec{
+		Bin:           r.fibCalcNativeBin(),
+		Args:          args,
+		Mode:          ProcessModeLocal,
+		CaptureStdout: true,
+	})
+
+	resp.ElapsedMS = elapsedMS(start)
+	resp.RawOutput = strings.TrimSpace(string(proc.Stdout))
+	parseCompareReportOutput(resp.RawOutput, &resp)
+
+	if proc.Err == nil && proc.ExitCode == 0 {
+		resp.Match = true
+		resp.Status = "MATCH"
+		resp.ErrorCode = domain.ErrCodeOK
+		return resp
+	}
+	if resp.Status == "MISMATCH" || proc.ExitCode == 3 {
+		resp.Match = false
+		resp.Status = "MISMATCH"
+		resp.ErrorCode = domain.ErrCodeVerifyFailed
+		resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), "certificates disagree")
+		return resp
+	}
+	resp.ErrorCode = NormalizeExitCode(domain.EngineCPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
+	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibcalc compare-cert exited %d", proc.ExitCode))
+	return resp
+}
+
+func parseCompareReportOutput(raw string, resp *domain.CompareCertsResponseDTO) {
+	for line := range strings.SplitSeq(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "CERT_COMPARE:") {
+			switch {
+			case strings.Contains(trimmed, "MISMATCH"):
+				resp.Status = "MISMATCH"
+			case strings.Contains(trimmed, "MATCH"):
+				resp.Status = "MATCH"
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "DIFF "); ok {
+			fields := strings.Fields(rest)
+			if len(fields) >= 3 {
+				left := strings.TrimPrefix(fields[1], "left=")
+				right := strings.TrimPrefix(fields[2], "right=")
+				resp.Diffs = append(resp.Diffs, domain.CertDiffDTO{
+					Field: fields[0],
+					Left:  left,
+					Right: right,
+				})
+			}
+		}
+	}
+}

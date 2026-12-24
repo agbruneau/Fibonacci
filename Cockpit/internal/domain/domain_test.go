@@ -1,0 +1,510 @@
+package domain_test
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+)
+
+func TestBuildAndTargetHelpers(t *testing.T) {
+	t.Parallel()
+
+	targets := domain.ValidBuildTargets()
+	if len(targets) != 9 {
+		t.Fatalf("ValidBuildTargets len = %d, want 9", len(targets))
+	}
+	for _, bt := range targets {
+		if !domain.IsValidBuildTarget(bt) {
+			t.Errorf("IsValidBuildTarget(%q) = false, want true", bt)
+		}
+		if domain.EngineForBuildTarget(bt) == "" {
+			t.Errorf("EngineForBuildTarget(%q) = empty", bt)
+		}
+	}
+	if domain.IsValidBuildTarget("bogus") {
+		t.Error("IsValidBuildTarget(bogus) should be false")
+	}
+	if domain.EngineForBuildTarget("bogus") != "" {
+		t.Error("EngineForBuildTarget(bogus) should be empty")
+	}
+
+	targetEngines := map[string]string{
+		domain.TargetCPUFibCalc:       domain.EngineCPU,
+		domain.TargetGPUInproc:        domain.EngineGPU,
+		domain.TargetGPUCPU:           domain.EngineGPU,
+		domain.TargetGPUCUDA:          domain.EngineGPU,
+		domain.TargetColabProbe:       domain.EngineColab,
+		domain.TargetColabGPU:         domain.EngineColab,
+		domain.TargetColabCPU:         domain.EngineColab,
+		domain.TargetColabCrossVerify: domain.EngineColab,
+	}
+	for id, wantEng := range targetEngines {
+		if !domain.IsValidTargetID(id) {
+			t.Errorf("IsValidTargetID(%q) = false", id)
+		}
+		if got := domain.EngineForTargetID(id); got != wantEng {
+			t.Errorf("EngineForTargetID(%q) = %q, want %q", id, got, wantEng)
+		}
+		wantColab := wantEng == domain.EngineColab
+		if domain.IsColabTarget(id) != wantColab {
+			t.Errorf("IsColabTarget(%q) = %v, want %v", id, !wantColab, wantColab)
+		}
+	}
+	if domain.IsValidTargetID("unknown") || domain.EngineForTargetID("unknown") != "" || domain.IsColabTarget("unknown") {
+		t.Error("unknown target should not be recognized")
+	}
+}
+
+func TestParseIndexAndEstimators(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		raw  string
+		want uint64
+	}{
+		{"0", 0},
+		{"1", 1},
+		{"93", 93},
+		{"100_000", 100_000},
+		{"1k", 1_000},
+		{"2K", 2_000},
+		{"10m", 10_000_000},
+		{"50M", 50_000_000},
+		{"1b", 1_000_000_000},
+		{"2G", 2_000_000_000},
+		{"1t", 1_000_000_000_000},
+		{"2_500_000_000_000_000_000", domain.MaxSupportedIndex},
+	}
+	for _, tc := range valid {
+		got, err := domain.ParseIndex(tc.raw)
+		if err != nil {
+			t.Errorf("ParseIndex(%q) unexpected error: %v", tc.raw, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ParseIndex(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"", "   ", "-1", "+1", "01", "00", "1_", "1__0", "1x", "10_000_000_000_000_000_000",
+		"99999999999999999999999", "2500000000000000001", "3000000T", "M",
+	}
+	for _, raw := range invalid {
+		if _, err := domain.ParseIndex(raw); err == nil {
+			t.Errorf("ParseIndex(%q) expected error, got nil", raw)
+		}
+	}
+
+	// Exact bitlen & limbs checks against known Fib values.
+	bitCases := []struct {
+		n      uint64
+		bitlen uint64
+		limbs  uint64
+		fibc   uint64
+		digits uint64
+	}{
+		{0, 0, 0, 24, 1},
+		{1, 1, 1, 32, 1},
+		{2, 1, 1, 32, 1},
+		{3, 2, 1, 32, 1},
+		{10, 6, 1, 32, 2},
+		{93, 64, 1, 32, 20},
+		{94, 65, 2, 40, 20},
+		{100_000, 69424, 1085, 8704, 20899},
+	}
+	for _, tc := range bitCases {
+		bl := domain.EstimateBitlenExact(tc.n)
+		if bl != tc.bitlen {
+			t.Errorf("EstimateBitlenExact(%d) = %d, want %d", tc.n, bl, tc.bitlen)
+		}
+		if l := domain.LimbsCount(bl); l != tc.limbs {
+			t.Errorf("LimbsCount(%d) = %d, want %d", bl, l, tc.limbs)
+		}
+		if fb := domain.EstimateFIBCBytes(tc.n); fb != tc.fibc {
+			t.Errorf("EstimateFIBCBytes(%d) = %d, want %d", tc.n, fb, tc.fibc)
+		}
+		if dig := domain.EstimateDecimalDigits(bl); dig != tc.digits {
+			t.Errorf("EstimateDecimalDigits(%d) = %d, want %d", bl, dig, tc.digits)
+		}
+	}
+	if ram := domain.EstimateCPURAMBytes(100_000); ram < 10<<20 {
+		t.Errorf("EstimateCPURAMBytes(100000) = %d, expected >= 10MiB", ram)
+	}
+	// Saturating arithmetic safety at max supported index.
+	if fb := domain.EstimateFIBCBytes(domain.MaxSupportedIndex); fb == 0 {
+		t.Error("EstimateFIBCBytes(MaxSupportedIndex) should be positive")
+	}
+	if ram := domain.EstimateCPURAMBytes(domain.MaxSupportedIndex); ram == 0 {
+		t.Error("EstimateCPURAMBytes(MaxSupportedIndex) should not wrap to 0")
+	}
+}
+
+func TestParseListAndRange(t *testing.T) {
+	t.Parallel()
+
+	list, lErr := domain.ParseList("0, 10, 93, 1K")
+	if lErr != nil || len(list) != 4 || list[3] != 1000 {
+		t.Fatalf("ParseList failed: list=%v err=%v", list, lErr)
+	}
+	if _, e1 := domain.ParseList(""); e1 == nil {
+		t.Error("expected error for empty list")
+	}
+	if _, e2 := domain.ParseList("1,bad"); e2 == nil {
+		t.Error("expected error for invalid element in list")
+	}
+
+	start, end, err := domain.ParseRange("10..15")
+	if err != nil || start != 10 || end != 15 {
+		t.Fatalf("ParseRange failed: %d..%d err=%v", start, end, err)
+	}
+	for _, bad := range []string{"10", "1..2..3", "bad..5", "5..bad", "10..5"} {
+		if _, _, rErr := domain.ParseRange(bad); rErr == nil {
+			t.Errorf("ParseRange(%q) expected error", bad)
+		}
+	}
+
+	exp, err := domain.ExpandRange(10, 12, 64)
+	if err != nil || len(exp) != 3 || exp[0] != 10 || exp[2] != 12 {
+		t.Fatalf("ExpandRange failed: %v err=%v", exp, err)
+	}
+	if _, err := domain.ExpandRange(10, 5, 64); err == nil {
+		t.Error("expected error when end < start")
+	}
+	if _, err := domain.ExpandRange(0, 1, 0); err == nil {
+		t.Error("expected error when maxTerms <= 0")
+	}
+	if _, err := domain.ExpandRange(0, 64, 64); err == nil {
+		t.Error("expected error when range has 65 terms > 64")
+	}
+}
+
+func TestWSLPathTranslation(t *testing.T) {
+	t.Parallel()
+
+	winCases := []struct {
+		in   string
+		want string
+	}{
+		{`C:\Github\Fib\GPU`, "/mnt/c/Github/Fib/GPU"},
+		{`D:/Work//Sub/`, "/mnt/d/Work/Sub"},
+		{`c:\`, "/mnt/c"},
+		{`C:`, "/mnt/c"},
+	}
+	for _, tc := range winCases {
+		got, err := domain.WindowsToWSLPath(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("WindowsToWSLPath(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "relative\\path", `\\server\share\a`, "//server/share", "1:\\a", "C:rel", "C:\\bad\x00path"} {
+		if _, err := domain.WindowsToWSLPath(bad); err == nil {
+			t.Errorf("WindowsToWSLPath(%q) expected error", bad)
+		}
+	}
+
+	wslCases := []struct {
+		in   string
+		want string
+	}{
+		{"/mnt/c/Github/Fib", `C:\Github\Fib`},
+		{"/mnt/D//a/b/", `D:\a\b`},
+		{"/mnt/c", `C:\`},
+		{"/mnt/c/", `C:\`},
+	}
+	for _, tc := range wslCases {
+		got, err := domain.WSLToWindowsPath(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("WSLToWindowsPath(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"", "/var/tmp/x", "/mnt/", "/mnt/1/a", "/mnt/cd/a", "/mnt/c/a\x00b"} {
+		if _, err := domain.WSLToWindowsPath(bad); err == nil {
+			t.Errorf("WSLToWindowsPath(%q) expected error", bad)
+		}
+	}
+}
+
+func TestUint64SliceAndNativeCertJSON(t *testing.T) {
+	t.Parallel()
+
+	bigVal := uint64(2_500_000_000_000_000_000)
+	s := domain.Uint64Slice{0, 42, bigVal}
+	raw, mErr := json.Marshal(s)
+	if mErr != nil {
+		t.Fatalf("marshal Uint64Slice: %v", mErr)
+	}
+	want := `["0","42","2500000000000000000"]`
+	if string(raw) != want {
+		t.Fatalf("Uint64Slice JSON = %s, want %s", raw, want)
+	}
+	var decoded domain.Uint64Slice
+	if uErr := json.Unmarshal(raw, &decoded); uErr != nil {
+		t.Fatalf("unmarshal Uint64Slice: %v", uErr)
+	}
+	if len(decoded) != 3 || decoded[2] != bigVal {
+		t.Fatalf("decoded = %v", decoded)
+	}
+
+	emptyRaw, eErr := json.Marshal(domain.Uint64Slice(nil))
+	if eErr != nil || string(emptyRaw) != "[]" {
+		t.Fatalf("nil Uint64Slice JSON = %s, err=%v", emptyRaw, eErr)
+	}
+	var nullSlice domain.Uint64Slice
+	if uErr := json.Unmarshal([]byte("null"), &nullSlice); uErr != nil || nullSlice != nil {
+		t.Fatalf("null Uint64Slice: %v, %v", nullSlice, uErr)
+	}
+	if uErr := json.Unmarshal([]byte(`[123]`), &decoded); uErr == nil {
+		t.Error("expected numeric array to be rejected by Uint64Slice")
+	}
+	if uErr := json.Unmarshal([]byte(`["not-a-num"]`), &decoded); uErr == nil {
+		t.Error("expected invalid uint64 string to be rejected by Uint64Slice")
+	}
+
+	// NativeTitanCertificate -> TitanCertDTO string encoding check.
+	certRaw := `{
+		"cert_version":"1.1","protocol_version":4,"engine":"inproc","regime":"R1",
+		"n":94,"bitlen":65,"limbs":2,"fibc_sha256":"abc","boundary_sha256":"def",
+		"low_limbs":[1,2],"top_limbs":[3],"sci":"1.974027e+19","sci_precision":7,
+		"parent_cassini_ok":true,"step_mod_ok":true,
+		"challenge_primes":[9007199254740993],"residues":[7],
+		"peak_disk_bytes":0,"ram_peak_bytes":65536,"elapsed_ms":12,"local_cu_cost":0,
+		"merkle_chunk_bytes":16777216,"merkle_root_sha256":"deadbeef","cert_sha256":"cafe"
+	}`
+	native, err := domain.ParseNativeTitanCertificate([]byte(certRaw))
+	if err != nil {
+		t.Fatalf("ParseNativeTitanCertificate: %v", err)
+	}
+	dto := native.ToDTO()
+	dtoJSON, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatalf("marshal TitanCertDTO: %v", err)
+	}
+	if !strings.Contains(string(dtoJSON), `"challenge_primes":["9007199254740993"]`) {
+		t.Errorf("expected string-encoded challenge_primes in %s", dtoJSON)
+	}
+	if !strings.Contains(string(dtoJSON), `"n":"94"`) || !strings.Contains(string(dtoJSON), `"ram_peak_bytes":"65536"`) {
+		t.Errorf("expected string-encoded uint64 fields in %s", dtoJSON)
+	}
+	if (*domain.NativeTitanCertificate)(nil).ToDTO() != nil {
+		t.Error("nil NativeTitanCertificate.ToDTO() should return nil")
+	}
+	if _, err := domain.ParseNativeTitanCertificate(nil); err == nil {
+		t.Error("expected error on empty cert payload")
+	}
+	if _, err := domain.ParseNativeTitanCertificate([]byte("{bad")); err == nil {
+		t.Error("expected error on malformed cert JSON")
+	}
+}
+
+func TestValidators(t *testing.T) {
+	t.Parallel()
+
+	// Loopback addresses.
+	for _, okAddr := range []string{"127.0.0.1:8787", "localhost:0", "[::1]:8080"} {
+		if _, _, err := domain.ValidateLoopbackAddr(okAddr); err != nil {
+			t.Errorf("ValidateLoopbackAddr(%q) unexpected error: %v", okAddr, err)
+		}
+	}
+	for _, badAddr := range []string{"0.0.0.0:8787", "192.168.1.5:8787", "example.com:80", "127.0.0.1", "127.0.0.1:70000", "127.0.0.1:-1"} {
+		if _, _, err := domain.ValidateLoopbackAddr(badAddr); err == nil {
+			t.Errorf("ValidateLoopbackAddr(%q) expected error", badAddr)
+		}
+	}
+
+	// Artifact ID and scope.
+	if err := domain.ValidateArtifactID("job_123.cert.json"); err != nil {
+		t.Errorf("valid artifact id rejected: %v", err)
+	}
+	for _, badID := range []string{"", "../secret", "a/b", `a\b`, "a:b", ".hidden", "a..b"} {
+		if err := domain.ValidateArtifactID(badID); err == nil {
+			t.Errorf("ValidateArtifactID(%q) expected error", badID)
+		}
+	}
+	for _, s := range []string{domain.ScopeCerts, domain.ScopeExports, domain.ScopeContracts} {
+		if err := domain.ValidateArtifactScope(s); err != nil {
+			t.Errorf("ValidateArtifactScope(%q) error: %v", s, err)
+		}
+	}
+	if err := domain.ValidateArtifactScope("spill"); err == nil {
+		t.Error("expected spill scope to be rejected")
+	}
+
+	// Memory limit.
+	for _, okMem := range []string{"", "512M", "8G", "1024K", "1T", "4096"} {
+		if err := domain.ValidateMemoryLimit(okMem); err != nil {
+			t.Errorf("ValidateMemoryLimit(%q) unexpected error: %v", okMem, err)
+		}
+	}
+	for _, badMem := range []string{"8GiB", "512MB", "1.5G", "0G", "-4G", "abc"} {
+		if err := domain.ValidateMemoryLimit(badMem); err == nil {
+			t.Errorf("ValidateMemoryLimit(%q) expected error", badMem)
+		}
+	}
+
+	// Merkle chunk.
+	for _, tc := range [][2]string{{"", "16M"}, {"0", "0"}, {"1M", "1M"}, {"16MiB", "16M"}, {"67108864", "64M"}} {
+		got, err := domain.ValidateMerkleChunk(tc[0])
+		if err != nil || got != tc[1] {
+			t.Errorf("ValidateMerkleChunk(%q) = (%q, %v), want %q", tc[0], got, err, tc[1])
+		}
+	}
+	for _, bad := range []string{"3M", "128M", "512K", "badM", "badMiB", "bad"} {
+		if _, err := domain.ValidateMerkleChunk(bad); err == nil {
+			t.Errorf("ValidateMerkleChunk(%q) expected error", bad)
+		}
+	}
+
+	// GPU tiers, profiles, sessions, hex64.
+	for _, tier := range []string{"none", "T4", "L4", "G4", "A100", "H100"} {
+		if got, err := domain.ValidateGPUTier(strings.ToLower(tier)); err != nil || got != tier {
+			t.Errorf("ValidateGPUTier(%q) = (%q, %v)", tier, got, err)
+		}
+	}
+	if _, err := domain.ValidateGPUTier("TPU"); err == nil {
+		t.Error("expected TPU tier rejection")
+	}
+	if domain.TierRequiresBurnRate("L4") || domain.TierRequiresBurnRate("A100") {
+		t.Error("L4 and A100 should not require burn_rate")
+	}
+	if !domain.TierRequiresBurnRate("T4") || !domain.TierRequiresBurnRate("G4") || !domain.TierRequiresBurnRate("H100") || !domain.TierRequiresBurnRate("none") || !domain.TierRequiresBurnRate("bad") {
+		t.Error("unmeasured tiers must require burn_rate")
+	}
+	for _, prof := range []string{"T4", "L4", "A100-40", "A100-80", "H100-80", "G4-96", "CPU"} {
+		if got, err := domain.ValidateGPUProfile(strings.ToLower(prof)); err != nil || got != prof {
+			t.Errorf("ValidateGPUProfile(%q) = (%q, %v)", prof, got, err)
+		}
+	}
+	if _, err := domain.ValidateGPUProfile("V100"); err == nil {
+		t.Error("expected V100 profile rejection")
+	}
+	if err := domain.ValidateSessionName("fc-ckp-1234-ab12"); err != nil {
+		t.Errorf("valid session name rejected: %v", err)
+	}
+	if err := domain.ValidateSessionName("BAD_SESSION"); err == nil {
+		t.Error("invalid session name accepted")
+	}
+	if err := domain.ValidateStopTarget("m-s-abc123.us-central1"); err != nil {
+		t.Errorf("valid stop target rejected: %v", err)
+	}
+	if err := domain.ValidateStopTarget("../bad"); err == nil {
+		t.Error("invalid stop target accepted")
+	}
+	if !domain.IsValidHex64(strings.Repeat("a", 64)) || domain.IsValidHex64("xyz") {
+		t.Error("IsValidHex64 check failed")
+	}
+}
+
+func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
+	t.Parallel()
+
+	// Valid CPU + GPU multi-target job.
+	req := &domain.CreateJobRequestDTO{
+		N: "100000",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "fast", MemoryLimit: "4G", GCControl: "auto"},
+			{TargetID: domain.TargetGPUInproc, GPUEngine: "inproc", Compact: "auto", CheckpointPolicy: "off", LeafLimbs: "64", Threads: 4, Resume: "job_prev"},
+		},
+	}
+	if err := domain.ValidateCreateJobRequest(req); err != nil {
+		t.Fatalf("valid multi-target job rejected: %v", err)
+	}
+	if req.MerkleChunk != domain.DefaultMerkleChunk {
+		t.Errorf("MerkleChunk = %q, want %q", req.MerkleChunk, domain.DefaultMerkleChunk)
+	}
+
+	// Colab probe without N defaults to N="0", MaxCU=1.0.
+	probeReq := &domain.CreateJobRequestDTO{
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetColabProbe, GPUTier: "L4", ConfirmSpendCU: true},
+		},
+	}
+	if err := domain.ValidateCreateJobRequest(probeReq); err != nil {
+		t.Fatalf("valid colab probe rejected: %v", err)
+	}
+	if probeReq.N != "0" || probeReq.Targets[0].MaxCU == nil || *probeReq.Targets[0].MaxCU != 1.0 {
+		t.Errorf("probe defaults wrong: N=%q MaxCU=%v", probeReq.N, probeReq.Targets[0].MaxCU)
+	}
+
+	// Colab paid target validation guards.
+	rate := 2.5
+	negRate := -1.0
+	bigCU := 51.0
+	nanVal := math.NaN()
+
+	badJobs := []*domain.CreateJobRequestDTO{
+		nil,
+		{N: "10"},
+		{Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", List: "1,2", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "bad", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{List: "bad", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{Range: "10..5", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{Range: "0..100", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc}}},
+		{N: "10", MerkleChunk: "3M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", Precision: 99, Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", ChallengePrimes: 8, Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", TimeoutSec: -1, Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: "bogus"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "invalid"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, MemoryLimit: "8GiB"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, GCControl: "nope"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc, Threshold: -2}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, GPUEngine: "tpu"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, Compact: "sb9"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, CheckpointPolicy: "never"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, LeafLimbs: "bad"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, Threads: 9999}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc, Resume: "../bad"}}},
+		// Colab rules:
+		{List: "1,2", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: false}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "", ConfirmSpendCU: true}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, MaxCU: &bigCU}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "T4", ConfirmSpendCU: true}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "T4", ConfirmSpendCU: true, BurnRate: &negRate}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, MaxCU: &nanVal}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true, Session: "BAD_SESS"}}},
+		{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabCPU, GPUTier: "L4", ConfirmSpendCU: true, CPUAlgo: "gmp"}}},
+	}
+	for i, bad := range badJobs {
+		if err := domain.ValidateCreateJobRequest(bad); err == nil {
+			t.Errorf("badJobs[%d] expected validation error, got nil", i)
+		}
+	}
+
+	// Colab valid with T4 + explicit burn_rate + session + cpu_algo.
+	okColab := &domain.CreateJobRequestDTO{
+		N: "1M",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetColabCrossVerify, GPUTier: "T4", ConfirmSpendCU: true, BurnRate: &rate, Session: "fc-ckp-test-01", CPUAlgo: "fast"},
+		},
+	}
+	if err := domain.ValidateCreateJobRequest(okColab); err != nil {
+		t.Fatalf("valid colab job rejected: %v", err)
+	}
+
+	// ValidateColabSessionUpRequest tests.
+	okUp := &domain.ColabSessionUpRequestDTO{GPUTier: "L4", TTLSec: 600, ConfirmSpendCU: true, Session: "fc-ckp-sess-01"}
+	if err := domain.ValidateColabSessionUpRequest(okUp); err != nil || okUp.MaxCU != domain.DefaultColabMaxCU {
+		t.Fatalf("valid session up rejected: err=%v max_cu=%v", err, okUp.MaxCU)
+	}
+	badUps := []*domain.ColabSessionUpRequestDTO{
+		nil,
+		{GPUTier: "L4", TTLSec: 600, ConfirmSpendCU: false},
+		{GPUTier: "TPU", TTLSec: 600, ConfirmSpendCU: true},
+		{GPUTier: "L4", TTLSec: 0, ConfirmSpendCU: true},
+		{GPUTier: "L4", TTLSec: 3001, ConfirmSpendCU: true},
+		{GPUTier: "L4", TTLSec: 600, MaxCU: 51, ConfirmSpendCU: true},
+		{GPUTier: "T4", TTLSec: 600, MaxCU: 5, ConfirmSpendCU: true},
+		{GPUTier: "L4", TTLSec: 600, MaxCU: 5, Session: "INVALID", ConfirmSpendCU: true},
+	}
+	for i, bad := range badUps {
+		if err := domain.ValidateColabSessionUpRequest(bad); err == nil {
+			t.Errorf("badUps[%d] expected validation error", i)
+		}
+	}
+}

@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  INDEX_PRESETS,
+  MAX_FIB_INDEX,
+  estimateFibonacciMetrics,
+  formatBigIntGrouped,
+  formatBytes,
+  formatCompactIndex,
+  formatDurationMs,
+  formatUint64Grouped,
+  parseIndexBigInt,
+  parseUint64,
+} from './bigint';
+import { copyToClipboard, jobsToCsv, triggerTextDownload } from './export';
+import {
+  COLAB_PROFILES,
+  isColabTarget,
+  isStreamingProgressTarget,
+  validateColabBudget,
+  validateIndexList,
+  validateIndexRange,
+  validateMemoryLimit,
+  validateMerkleChunk,
+} from './validators';
+import { mockComputeJob } from '../test/fixtures';
+
+describe('lib/bigint', () => {
+  it('parses exact BigInt indices up to 2.5e18 without precision loss', () => {
+    expect(parseIndexBigInt('0')).toEqual({ ok: true, value: 0n, canonical: '0' });
+    expect(parseIndexBigInt('2_500_000_000_000_000_000')).toEqual({
+      ok: true,
+      value: MAX_FIB_INDEX,
+      canonical: '2500000000000000000',
+    });
+    expect(parseIndexBigInt('100M')).toEqual({
+      ok: true,
+      value: 100_000_000n,
+      canonical: '100000000',
+    });
+    expect(parseIndexBigInt('1T')).toEqual({
+      ok: true,
+      value: 1_000_000_000_000n,
+      canonical: '1000000000000',
+    });
+    expect(parseIndexBigInt('5g')).toEqual({
+      ok: true,
+      value: 5_000_000_000n,
+      canonical: '5000000000',
+    });
+    expect(parseIndexBigInt('12k')).toEqual({
+      ok: true,
+      value: 12_000n,
+      canonical: '12000',
+    });
+  });
+
+  it('rejects invalid, negative, empty, and overflow indices', () => {
+    expect(parseIndexBigInt('').ok).toBe(false);
+    expect(parseIndexBigInt('-5').ok).toBe(false);
+    expect(parseIndexBigInt('1.5M').ok).toBe(false);
+    expect(parseIndexBigInt('2500000000000000001').ok).toBe(false);
+    expect(parseIndexBigInt('abc').ok).toBe(false);
+  });
+
+  it('computes O(1) Fibonacci metrics accurately across small and huge N', () => {
+    expect(estimateFibonacciMetrics(0n)).toEqual({
+      bitlen: 0n,
+      limbs: 0n,
+      fibcBytes: 64n,
+      decimalDigitsApprox: 1n,
+    });
+    expect(estimateFibonacciMetrics(1n).limbs).toBe(1n);
+    expect(estimateFibonacciMetrics(2n).bitlen).toBe(1n);
+
+    const billion = estimateFibonacciMetrics(1_000_000_000n);
+    expect(billion.bitlen).toBe(694_241_913n);
+    expect(billion.limbs).toBe(10_847_530n);
+    expect(billion.decimalDigitsApprox).toBe(208_987_640n);
+    expect(billion.fibcBytes).toBe(64n + billion.limbs * 8n);
+
+    const huge = estimateFibonacciMetrics(MAX_FIB_INDEX);
+    expect(huge.bitlen).toBeGreaterThan(1_700_000_000_000_000_000n);
+  });
+
+  it('formats uint64 strings, bytes, compact indices, and durations', () => {
+    expect(INDEX_PRESETS.map((p) => p.label)).toEqual(['1M', '100M', '1B', '10B', '100B', '500B', '1T']);
+    expect(parseUint64('18446744073709551615')).toBe(18_446_744_073_709_551_615n);
+    expect(parseUint64(-5n)).toBe(0n);
+    expect(parseUint64('bad')).toBe(0n);
+    expect(parseUint64(undefined)).toBe(0n);
+    expect(formatBigIntGrouped(-1234567n)).toBe('-1\u202f234\u202f567');
+    expect(formatUint64Grouped(undefined)).toBe('—');
+    expect(formatUint64Grouped('1000')).toBe('1\u202f000');
+
+    expect(formatCompactIndex(2_000_000_000_000n)).toBe('2T');
+    expect(formatCompactIndex(5_000_000_000n)).toBe('5B');
+    expect(formatCompactIndex(7_000_000n)).toBe('7M');
+    expect(formatCompactIndex(3_000n)).toBe('3K');
+    expect(formatCompactIndex(42n)).toBe('42');
+
+    expect(formatBytes(undefined)).toBe('—');
+    expect(formatBytes('512')).toBe('512 o');
+    expect(formatBytes('2048')).toContain('Kio');
+    expect(formatBytes('5242880')).toContain('Mio');
+    expect(formatBytes('2147483648')).toContain('Gio');
+    expect(formatBytes('2199023255552')).toContain('Tio');
+
+    expect(formatDurationMs(undefined)).toBe('—');
+    expect(formatDurationMs('412')).toBe('412 ms');
+    expect(formatDurationMs('2350')).toBe('2,35 s');
+    expect(formatDurationMs('125000')).toBe('2 min 05 s');
+    expect(formatDurationMs('7320000')).toBe('2 h 02 min');
+  });
+});
+
+describe('lib/validators', () => {
+  it('validates memory-limit, merkle-chunk, lists, ranges, and Colab budgets', () => {
+    expect(COLAB_PROFILES).toHaveLength(7);
+    expect(isColabTarget('colab:probe')).toBe(true);
+    expect(isColabTarget('cpu:fibcalc')).toBe(false);
+    expect(isStreamingProgressTarget('gpu:cuda')).toBe(true);
+    expect(isStreamingProgressTarget('gpu:inproc')).toBe(false);
+
+    expect(validateMemoryLimit('')).toBeNull();
+    expect(validateMemoryLimit('8G')).toBeNull();
+    expect(validateMemoryLimit('512M')).toBeNull();
+    expect(validateMemoryLimit('8GiB')).not.toBeNull();
+    expect(validateMemoryLimit('1.5G')).not.toBeNull();
+
+    expect(validateMerkleChunk('0')).toBeNull();
+    expect(validateMerkleChunk('16M')).toBeNull();
+    expect(validateMerkleChunk('64M')).toBeNull();
+    expect(validateMerkleChunk('3M')).not.toBeNull();
+    expect(validateMerkleChunk('128M')).not.toBeNull();
+    expect(validateMerkleChunk('invalid')).not.toBeNull();
+
+    expect(validateIndexList('10, 1M')).toEqual({ ok: true, items: ['10', '1000000'] });
+    expect(validateIndexList(' , ').ok).toBe(false);
+    expect(validateIndexList('10, bad').ok).toBe(false);
+
+    expect(validateIndexRange('90..100')).toEqual({
+      ok: true,
+      start: 90n,
+      end: 100n,
+      count: 11n,
+      canonical: '90..100',
+    });
+    expect(validateIndexRange('100..90').ok).toBe(false);
+    expect(validateIndexRange('100').ok).toBe(false);
+    expect(validateIndexRange('bad..10').ok).toBe(false);
+    expect(validateIndexRange('10..bad').ok).toBe(false);
+
+    expect(
+      validateColabBudget({ gpuTier: 'L4', maxCu: 10, burnRate: undefined, allowUnmeasured: false }).valid,
+    ).toBe(true);
+    expect(
+      validateColabBudget({ gpuTier: 'L4', maxCu: 0, burnRate: undefined, allowUnmeasured: false }).valid,
+    ).toBe(false);
+    expect(
+      validateColabBudget({ gpuTier: 'L4', maxCu: 55, burnRate: undefined, allowUnmeasured: false }).valid,
+    ).toBe(false);
+    expect(
+      validateColabBudget({ gpuTier: 'T4', maxCu: 10, burnRate: undefined, allowUnmeasured: false }).valid,
+    ).toBe(false);
+    expect(
+      validateColabBudget({ gpuTier: 'T4', maxCu: 10, burnRate: 2.0, allowUnmeasured: false }).valid,
+    ).toBe(true);
+    expect(
+      validateColabBudget({ gpuTier: 'T4', maxCu: 10, burnRate: undefined, allowUnmeasured: true }).valid,
+    ).toBe(true);
+  });
+});
+
+describe('lib/export', () => {
+  it('exports jobs to CSV escaping commas/quotes and triggers downloads/clipboard', async () => {
+    const csv = jobsToCsv([{ ...mockComputeJob, job_id: 'job,"quoted"' }]);
+    expect(csv).toContain('"job,""quoted"""');
+    expect(csv).toContain('1000000000');
+
+    const createUrl = vi.fn().mockReturnValue('blob:mock');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    triggerTextDownload('test.csv', csv, 'text/csv');
+    expect(createUrl).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeUrl).toHaveBeenCalledWith('blob:mock');
+    clickSpy.mockRestore();
+    vi.unstubAllGlobals();
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    expect(await copyToClipboard('hello')).toBe(true);
+    expect(writeText).toHaveBeenCalledWith('hello');
+
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    expect(await copyToClipboard('fail')).toBe(false);
+  });
+});

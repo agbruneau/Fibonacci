@@ -1,0 +1,592 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import {
+  createMockApiClient,
+  mockColabStatus,
+  mockComputeJob,
+  mockDoctor,
+  mockPlanResponse,
+} from '../test/fixtures';
+
+describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', () => {
+  it('DashboardView triggers 0-CU local builds, opens compute jobs, and handles empty/orphan states', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient({
+      getDoctor: vi.fn().mockResolvedValue({
+        ...mockDoctor,
+        local_windows: { ...mockDoctor.local_windows!, cpu_model: '' },
+        colab: {
+          ...mockColabStatus,
+          orphans: [
+            {
+              name: 'fc-orp-1',
+              endpoint: 'e1',
+              hardware: 'L4',
+              shape: 'std',
+              variant: 'gpu',
+              status: 'orphan',
+              orphan: true,
+            },
+          ],
+        },
+      }),
+    });
+
+    render(<App apiClient={api} initialRoute="dashboard" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/NVIDIA GeForce RTX 5080/i).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText(/16 cœurs \(windows\)/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Build GMP (WSL2)' }));
+    expect(api.triggerBuild).toHaveBeenCalledWith('cpu-gmp');
+
+    await user.click(screen.getByRole('button', { name: 'Relancer doctor' }));
+    expect(api.getDoctor).toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /Actualiser \(0 CU\)/i }));
+    expect(api.getDiscovery).toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /Arrêt d'urgence \(Stop all\)/i }));
+    expect(api.colabStop).toHaveBeenCalledWith({ scope: 'all' });
+
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+    expect(screen.getByText(/Studio comparatif multi-moteurs/i)).toBeInTheDocument();
+
+    // Navigate back and exercise dashboard quick links
+    await user.click(screen.getByRole('link', { name: 'Tableau de bord' }));
+    await user.click(screen.getByRole('button', { name: /Voir tout l'historique/i }));
+    expect(screen.getByText(/Historique des calculs/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Tableau de bord' }));
+    await user.click(screen.getByRole('button', { name: /Panneau expert Colab/i }));
+    expect(screen.getByText(/Expert Google Colab \/ FibColab/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Tableau de bord' }));
+    await user.click(screen.getByRole('button', { name: /Ouvrir le Studio comparatif/i }));
+    expect(screen.getByText(/Studio comparatif multi-moteurs/i)).toBeInTheDocument();
+  });
+
+  it('StudioView exercises single/list/range modes, options, pre-flight plan, cancel, and Colab modal', async () => {
+    const user = userEvent.setup();
+    const runningJob = {
+      ...mockComputeJob,
+      status: 'running' as const,
+      targets: [
+        { ...mockComputeJob.targets[0]!, status: 'running' as const },
+        { ...mockComputeJob.targets[1]!, status: 'running' as const, error_code: 'ERR_TIMEOUT' as const },
+      ],
+    };
+    const api = createMockApiClient({
+      listJobs: vi.fn().mockResolvedValue({ jobs: [runningJob] }),
+      runPlan: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ...mockPlanResponse,
+          cpu: { ...mockPlanResponse.cpu!, feasible: false, reason: 'RAM insuffisante' },
+          gpu: { ...mockPlanResponse.gpu!, ok: false, feasible: false, reason: 'VRAM insuffisante' },
+          colab: { ...mockPlanResponse.colab!, requires_burn_rate: true, reason: 'Taux estimé' },
+        })
+        .mockRejectedValueOnce(new Error('plan error')),
+    });
+
+    render(<App apiClient={api} initialRoute="studio" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Studio comparatif multi-moteurs/i)).toBeInTheDocument();
+    });
+
+    // Adjust global studio options
+    await user.selectOptions(screen.getByLabelText(/--merkle-chunk/i), '32M');
+    const precInput = screen.getByLabelText(/Précision scientifique/i);
+    await user.clear(precInput);
+    await user.type(precInput, '10');
+    const primesInput = screen.getByLabelText(/Challenge primes/i);
+    await user.clear(primesInput);
+    await user.type(primesInput, '20');
+    const timeoutInput = screen.getByLabelText(/Timeout \(s\)/i);
+    await user.clear(timeoutInput);
+    await user.type(timeoutInput, '900');
+    await user.click(screen.getByLabelText(/Exporter \.fibc/i));
+
+    await user.click(screen.getByRole('button', { name: /Planifier pré-vol/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/^RAM insuffisante$/i)).toBeInTheDocument();
+      expect(screen.getByText(/^VRAM insuffisante$/i)).toBeInTheDocument();
+    });
+
+    // Trigger plan error path
+    await user.click(screen.getByRole('button', { name: /Planifier pré-vol/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/plan error/i);
+    });
+
+    // Cancel running job
+    await user.click(screen.getByRole('button', { name: /Annuler le job/i }));
+    expect(api.cancelJob).toHaveBeenCalledWith(runningJob.job_id);
+
+    // Local compute submit
+    await user.click(screen.getByRole('button', { name: /Lancer le calcul \(0 CU\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Parité multi-moteurs confirmée/i)).toBeInTheDocument();
+    });
+    expect(api.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        n: '1000000',
+        merkle_chunk: '32M',
+        export_fibc: true,
+      }),
+    );
+
+    // Enable colab:gpu -> fill tier/maxcu/burn-rate, test modal cancel then confirm
+    await user.click(screen.getByLabelText(/colab:gpu/i));
+    await user.selectOptions(screen.getByLabelText(/Tier GPU Colab/i), 'T4');
+    await user.type(screen.getByLabelText(/--burn-rate/i), '2.1');
+    const maxCuInput = screen.getByLabelText(/Plafond --max-cu/i);
+    await user.clear(maxCuInput);
+    await user.type(maxCuInput, '5');
+
+    await user.click(screen.getByRole('button', { name: /Lancer \(avec confirmation CU\)/i }));
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await user.click(screen.getByRole('button', { name: /Lancer \(avec confirmation CU\)/i }));
+    await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targets: expect.arrayContaining([
+          expect.objectContaining({ target_id: 'colab:gpu', gpu_tier: 'T4', burn_rate: 2.1, confirm_spend_cu: true }),
+        ]),
+      }),
+    );
+
+    // Uncheck colab:gpu and submit list & range modes
+    await user.click(screen.getByLabelText(/colab:gpu/i));
+    await user.click(screen.getByRole('tab', { name: /Liste/i }));
+    await user.click(screen.getByRole('button', { name: /Lancer le calcul/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ list: '1000,100000,1000000' }));
+
+    await user.click(screen.getByRole('tab', { name: /Plage/i }));
+    const rangeInput = screen.getByLabelText(/Plage A\.\.B/i);
+    await user.clear(rangeInput);
+    await user.type(rangeInput, '1..100');
+    expect(screen.getByText(/dépasse 64 termes/i)).toBeInTheDocument();
+
+    await user.clear(rangeInput);
+    await user.type(rangeInput, '90..95');
+    await user.click(screen.getByRole('button', { name: /Lancer le calcul/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ range: '90..95' }));
+
+    // Verify cert button navigates to verify
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier cert' })[0]!);
+    expect(screen.getByText(/Vérification & Artefacts confinés/i)).toBeInTheDocument();
+  });
+
+  it('CPUView validates -memory-limit and exercises every fibcalc option across single/list/range', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient();
+
+    render(<App apiClient={api} initialRoute="cpu" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Expert CPU \/ FibCalc/i)).toBeInTheDocument();
+    });
+
+    const memInput = screen.getByLabelText(/-memory-limit/i);
+    await user.clear(memInput);
+    await user.type(memInput, '8GiB');
+    expect(screen.getByRole('button', { name: /Exécuter fibcalc/i })).toBeDisabled();
+
+    await user.clear(memInput);
+    await user.type(memInput, '4G');
+    await user.selectOptions(screen.getByLabelText(/Algorithme/i), 'fft');
+    await user.selectOptions(screen.getByLabelText(/-gc-control/i), 'aggressive');
+    await user.type(screen.getByLabelText(/-threshold \(parallélisme\)/i), '4096');
+    await user.type(screen.getByLabelText(/-fft-threshold/i), '65536');
+    await user.type(screen.getByLabelText(/-strassen-threshold/i), '2048');
+    await user.selectOptions(screen.getByLabelText(/-merkle-chunk/i), '32M');
+    const primes = screen.getByLabelText(/-challenge-primes/i);
+    await user.clear(primes);
+    await user.type(primes, '24');
+    await user.type(screen.getByLabelText(/-calibration-profile/i), 'ryzen9');
+    await user.click(screen.getByLabelText(/^-calibrate$/i));
+    await user.click(screen.getByLabelText(/-auto-calibrate/i));
+    await user.click(screen.getByLabelText(/Exporter \.fibc/i));
+    const timeout = screen.getByLabelText(/-timeout/i);
+    await user.clear(timeout);
+    await user.type(timeout, '600');
+    const prec = screen.getByLabelText(/Précision \(-p\)/i);
+    await user.clear(prec);
+    await user.type(prec, '12');
+
+    await user.click(screen.getByRole('button', { name: /Exécuter fibcalc/i }));
+    expect(api.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        n: '1000000',
+        merkle_chunk: '32M',
+        precision: 12,
+        challenge_primes: 24,
+        export_fibc: true,
+        timeout_sec: 600,
+        targets: [
+          expect.objectContaining({
+            target_id: 'cpu:fibcalc',
+            cpu_algo: 'fft',
+            memory_limit: '4G',
+            gc_control: 'aggressive',
+            threshold: 4096,
+            fft_threshold: 65536,
+            strassen_threshold: 2048,
+            calibrate: true,
+            auto_calibrate: true,
+            calibration_profile: 'ryzen9',
+          }),
+        ],
+      }),
+    );
+
+    await user.click(screen.getByRole('tab', { name: /Liste \(-list\)/i }));
+    await user.type(screen.getByLabelText(/Liste d'indices/i), ',500');
+    await user.click(screen.getByRole('button', { name: /Exécuter fibcalc/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ list: '93,94,100000,500' }));
+
+    await user.click(screen.getByRole('tab', { name: /Plage \(-range\)/i }));
+    const rangeInput = screen.getByLabelText(/Plage d'indices/i);
+    await user.clear(rangeInput);
+    await user.type(rangeInput, '10..20');
+    await user.click(screen.getByRole('button', { name: /Exécuter fibcalc/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ range: '10..20' }));
+  });
+
+  it('GPUView exercises doctor, plan simulator, and every fibtitan calc & list parameter', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient({
+      runPlan: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ...mockPlanResponse,
+          gpu: { ...mockPlanResponse.gpu!, reason: 'Mode OOC conseillé' },
+        })
+        .mockRejectedValueOnce(new Error('plan gpu fail')),
+    });
+
+    render(<App apiClient={api} initialRoute="gpu" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Expert GPU \/ FibTitan/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Actualiser doctor/i }));
+    expect(api.getDoctor).toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /Simuler plan \(0 CU\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Toom-3 → Toom-3/i)).toBeInTheDocument();
+      expect(screen.getByText(/Mode OOC conseillé/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Simuler plan \(0 CU\)/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/plan gpu fail/i);
+    });
+
+    await user.selectOptions(screen.getByLabelText(/--engine/i), 'cpu');
+    await user.selectOptions(screen.getByLabelText(/--compact/i), 'sb3');
+    await user.type(screen.getByLabelText(/--leaf-limbs/i), '131072');
+    await user.selectOptions(screen.getByLabelText(/--checkpoint-policy/i), 'half');
+    await user.selectOptions(screen.getByLabelText(/--merkle-chunk/i), '8M');
+    const prec = screen.getByLabelText('Précision scientifique');
+    await user.clear(prec);
+    await user.type(prec, '9');
+    const primes = screen.getByLabelText('Nombre de challenge primes');
+    await user.clear(primes);
+    await user.type(primes, '20');
+    await user.type(screen.getByLabelText(/--resume/i), 'job_prev_1');
+    await user.type(screen.getByLabelText(/--threads/i), '8');
+    const timeout = screen.getByLabelText(/--timeout/i);
+    await user.clear(timeout);
+    await user.type(timeout, '3600');
+    await user.click(screen.getByLabelText(/--punch-hole/i));
+    await user.click(screen.getByLabelText(/--keep-checkpoints/i));
+    await user.click(screen.getByLabelText(/Exporter \.fibc/i));
+
+    await user.click(screen.getByRole('button', { name: /Lancer fibtitan calc/i }));
+    expect(api.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        merkle_chunk: '8M',
+        export_fibc: true,
+        targets: [
+          expect.objectContaining({
+            target_id: 'gpu:cpu',
+            compact: 'sb3',
+            leaf_limbs: '131072',
+            checkpoint_policy: 'half',
+            resume: 'job_prev_1',
+            threads: 8,
+            punch_hole: false,
+            keep_checkpoints: true,
+          }),
+        ],
+      }),
+    );
+
+    await user.selectOptions(screen.getByLabelText(/--engine/i), 'inproc');
+    await user.click(screen.getByRole('tab', { name: /list/i }));
+    const listInput = screen.getByLabelText(/Liste d'indices/i);
+    await user.clear(listInput);
+    await user.type(listInput, '10,20');
+    await user.click(screen.getByRole('button', { name: /Lancer fibtitan list/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        list: '10,20',
+        targets: [expect.objectContaining({ target_id: 'gpu:inproc' })],
+      }),
+    );
+  });
+
+  it('ColabView exercises 7 profiles, offline planner, paid flags, and <dialog> cancel/confirm', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient({
+      runPlan: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ...mockPlanResponse,
+          colab: { ...mockPlanResponse.colab!, requires_burn_rate: true, reason: 'Estimé T4' },
+        })
+        .mockRejectedValueOnce(new Error('colab plan fail')),
+    });
+
+    render(<App apiClient={api} initialRoute="colab" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Planificateur CU hors-ligne — 7 profils/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('radio', { name: /T4/i }));
+    await user.click(screen.getByRole('button', { name: /Planifier hors-ligne/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Estimé T4/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /Planifier hors-ligne/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/colab plan fail/i);
+    });
+
+    await user.click(screen.getByRole('tab', { name: /probe/i }));
+    await user.click(screen.getByRole('tab', { name: /run CPU/i }));
+    await user.click(screen.getByRole('tab', { name: /cross-verify/i }));
+
+    const maxCu = screen.getByLabelText(/--max-cu/i);
+    await user.clear(maxCu);
+    await user.type(maxCu, '8');
+    await user.selectOptions(screen.getByLabelText(/--merkle-chunk/i), '16M');
+    await user.selectOptions(screen.getByLabelText(/--cpu-algo/i), 'fft');
+    await user.type(screen.getByLabelText(/Réutiliser session/i), 'fc-custom-1');
+    const prec = screen.getByLabelText(/-p \/ --precision/i);
+    await user.clear(prec);
+    await user.type(prec, '10');
+    const primes = screen.getByLabelText(/--challenge-primes/i);
+    await user.clear(primes);
+    await user.type(primes, '20');
+    await user.type(screen.getByLabelText(/--lease-file/i), 'leases.json');
+
+    await user.click(screen.getByLabelText(/--fallback-tier/i));
+    await user.click(screen.getByLabelText(/--fallback-cpu/i));
+    await user.click(screen.getByLabelText(/--high-mem/i));
+    await user.click(screen.getByLabelText(/--allow-unmeasured/i));
+    await user.click(screen.getByLabelText(/--remote-fibc-verify/i));
+    await user.click(screen.getByLabelText(/--checkpoint/i));
+    await user.click(screen.getByLabelText(/--keep-session/i));
+    await user.click(screen.getByLabelText(/--export-notebook/i));
+
+    await user.click(screen.getByRole('button', { name: /Exécuter cross-verify/i }));
+    await user.click(screen.getByRole('button', { name: 'Annuler' }));
+    await user.click(screen.getByRole('button', { name: /Exécuter cross-verify/i }));
+    await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
+    expect(api.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targets: [
+          expect.objectContaining({
+            target_id: 'colab:cross-verify',
+            confirm_spend_cu: true,
+            fallback_tier: true,
+            fallback_cpu: true,
+            high_mem: true,
+            allow_unmeasured: true,
+            remote_fibc_verify: true,
+            colab_checkpoint: true,
+            keep_session: true,
+            export_notebook: true,
+            session: 'fc-custom-1',
+            lease_file: 'leases.json',
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('ColabView exercises sessions up/url/stop and 0-CU kill switches', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient({
+      colabSessionUrl: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, session: 'fc-ckp-1234', url: 'https://colab.mock/s1' })
+        .mockRejectedValueOnce(new Error('url fail')),
+    });
+
+    render(<App apiClient={api} initialRoute="colab" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Sessions Colab actives/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Actualiser statut/i }));
+    expect(api.getColabStatus).toHaveBeenCalled();
+
+    const ttl = screen.getByLabelText(/TTL session up/i);
+    await user.clear(ttl);
+    await user.type(ttl, '1200');
+    await user.click(screen.getByRole('button', { name: /Démarrer session \(up\)/i }));
+    await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
+    expect(api.colabSessionUp).toHaveBeenCalledWith(
+      expect.objectContaining({ ttl_sec: 1200, confirm_spend_cu: true }),
+    );
+
+    await user.click(screen.getByRole('button', { name: /Réutiliser \(-s\)/i }));
+    await user.click(screen.getByRole('button', { name: /URL \(0 CU\)/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/https:\/\/colab\.mock\/s1/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getAllByRole('button', { name: 'Fermer' }).at(-1)!);
+    await user.click(screen.getByRole('button', { name: /URL \(0 CU\)/i }));
+
+    await user.click(screen.getByRole('button', { name: /^Stop \(0 CU\)$/i }));
+    expect(api.colabStop).toHaveBeenCalledWith({ scope: 'single', session: 'fc-ckp-1234' });
+    await user.click(screen.getByRole('button', { name: /Purger orphelins \(0 CU\)/i }));
+    await user.click(screen.getByRole('button', { name: /Arrêt d'urgence — Stop all/i }));
+  });
+
+  it('VerifyView inspects BigInt certs, verifies with fibcalc, handles MISMATCH diffs, and downloads via ticket', async () => {
+    const user = userEvent.setup();
+    const api = createMockApiClient({
+      compareCerts: vi.fn().mockResolvedValue({
+        match: false,
+        status: 'MISMATCH',
+        diffs: [{ field: 'merkle_root_sha256', left: 'aaa', right: 'bbb' }],
+        raw_output: 'status=MISMATCH\ndiff=merkle_root_sha256',
+        elapsed_ms: '50',
+        error_code: 'ERR_VERIFY_FAILED',
+      }),
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    render(<App apiClient={api} initialRoute="verify" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('job_gpu.cert.json').length).toBeGreaterThanOrEqual(1);
+    });
+
+    await user.selectOptions(screen.getByLabelText('Vérificateur'), 'fibcalc');
+    await user.selectOptions(screen.getByLabelText('--merkle-chunk'), '16M');
+    const primes = screen.getByLabelText('Challenge primes');
+    await user.clear(primes);
+    await user.type(primes, '20');
+    await user.type(screen.getByLabelText(/Racine Merkle attendue/i), 'c'.repeat(64));
+    await user.type(screen.getByLabelText(/--verify-merkle-chunk/i), '0');
+    await user.click(screen.getByLabelText(/Exiger signature Ed25519/i));
+
+    await user.click(screen.getAllByRole('button', { name: 'Inspecter' })[0]!);
+    expect(screen.getByText(/low_limbs \(2\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
+    await waitFor(() => {
+      expect(api.verifyArtifact).toHaveBeenCalledWith(
+        expect.objectContaining({
+          verifier: 'fibcalc',
+          merkle_root: 'c'.repeat(64),
+          verify_merkle_chunk: '0',
+          require_ed25519: true,
+        }),
+      );
+    });
+
+    await user.selectOptions(screen.getByLabelText('Certificat gauche'), 'job_gpu.cert.json');
+    await user.selectOptions(screen.getByLabelText('Certificat droit'), 'job_cpu.cert.json');
+    await user.click(screen.getByRole('button', { name: /Comparer les 2 certificats/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/MISMATCH \(ERR_VERIFY_FAILED\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/aaa ≠ bbb/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /Télécharger \(30s\)/i })[0]!);
+    expect(api.createArtifactTicket).toHaveBeenCalledWith('certs', 'job_gpu.cert.json');
+    clickSpy.mockRestore();
+
+    await user.click(screen.getByRole('tab', { name: /Contrats dorés/i }));
+    expect(screen.getByText('fib_94.fibc')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Actualiser la liste/i }));
+  });
+
+  it('HistoryView exercises all sort keys, filters, CSV server/fallback export, and open action', async () => {
+    const user = userEvent.setup();
+    const job2 = {
+      ...mockComputeJob,
+      job_id: 'job_cpu_2',
+      n: '5000000000',
+      elapsed_ms: '1200',
+      created_at: '2026-12-24T13:00:00Z',
+      targets: [{ ...mockComputeJob.targets[1]! }],
+    };
+    const job3 = {
+      ...mockComputeJob,
+      job_id: 'job_colab_3',
+      n: '100000',
+      elapsed_ms: '2500',
+      created_at: '2026-12-24T11:00:00Z',
+      targets: [{ ...mockComputeJob.targets[0]!, target_id: 'colab:gpu' }],
+    };
+
+    const api = createMockApiClient({
+      getHistory: vi.fn().mockResolvedValue({ jobs: [mockComputeJob, job2, job3], total: 3 }),
+      getHistoryCsv: vi
+        .fn()
+        .mockResolvedValueOnce('job_id,n\nj1,1000\n')
+        .mockRejectedValueOnce(new Error('csv error')),
+    });
+
+    const createUrl = vi.fn().mockReturnValue('blob:hist');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { ...URL, createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    render(<App apiClient={api} initialRoute="history" enableSSE={false} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('img', { name: /Comparatif des latences/i })).toBeInTheDocument();
+    });
+
+    await user.selectOptions(screen.getByLabelText('Moteur'), 'gpu');
+    await user.selectOptions(screen.getByLabelText('Statut'), 'completed');
+    await user.type(screen.getByLabelText(/Indice N minimal/i), '100');
+    await user.type(screen.getByLabelText(/Indice N maximal/i), '999999999999');
+    await user.click(screen.getByRole('button', { name: /Appliquer les filtres/i }));
+    expect(api.getHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ engine: 'gpu', status: 'completed', min_n: '100', max_n: '999999999999' }),
+    );
+
+    await user.selectOptions(screen.getByLabelText('Tri'), 'n_desc');
+    await user.selectOptions(screen.getByLabelText('Tri'), 'elapsed_asc');
+    await user.selectOptions(screen.getByLabelText('Tri'), 'elapsed_desc');
+
+    await user.click(screen.getByRole('button', { name: 'Exporter JSON' }));
+    await user.click(screen.getByRole('button', { name: 'Exporter CSV' }));
+    await user.click(screen.getByRole('button', { name: 'Exporter CSV' }));
+
+    await user.click(screen.getAllByRole('button', { name: 'Ouvrir' })[0]!);
+    expect(screen.getByText(/Studio comparatif multi-moteurs/i)).toBeInTheDocument();
+
+    clickSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
+});

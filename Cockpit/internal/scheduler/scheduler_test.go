@@ -1,0 +1,474 @@
+package scheduler_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/adapters"
+	"github.com/agbruneau/Fib/Cockpit/internal/artifacts"
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+	"github.com/agbruneau/Fib/Cockpit/internal/scheduler"
+)
+
+type fakeExecutor struct {
+	fn          func(ctx context.Context, jobID string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, cb adapters.ExecutionCallbacks) domain.TargetResultDTO
+	orphanStops atomic.Int32
+}
+
+func (f *fakeExecutor) ExecuteTarget(ctx context.Context, jobID string, req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, cb adapters.ExecutionCallbacks) domain.TargetResultDTO {
+	if f.fn != nil {
+		return f.fn(ctx, jobID, req, spec, cb)
+	}
+	return domain.TargetResultDTO{
+		TargetID:  spec.TargetID,
+		Engine:    domain.EngineForTargetID(spec.TargetID),
+		Status:    domain.JobStatusCompleted,
+		ErrorCode: domain.ErrCodeOK,
+		Logs:      []string{"ok"},
+	}
+}
+
+func (f *fakeExecutor) ColabStop(_ context.Context, req domain.ColabStopRequestDTO) domain.ColabStopResponseDTO {
+	if req.Scope == "orphans" {
+		f.orphanStops.Add(1)
+	}
+	return domain.ColabStopResponseDTO{OK: true, Scope: req.Scope, Stopped: []string{}, RemainingSessions: []domain.ColabSessionDTO{}}
+}
+
+type fakeBuilder struct {
+	fn func(ctx context.Context, target string, onLog func(stream, line string)) error
+}
+
+func (b *fakeBuilder) Build(ctx context.Context, target string, onLog func(stream, line string)) error {
+	if onLog != nil {
+		onLog("stdout", "building "+target)
+	}
+	if b.fn != nil {
+		return b.fn(ctx, target, onLog)
+	}
+	return nil
+}
+
+type fakeHistory struct {
+	mu   sync.Mutex
+	jobs []domain.JobDTO
+}
+
+func (h *fakeHistory) Record(job domain.JobDTO) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.jobs = append(h.jobs, job)
+	return nil
+}
+
+func (h *fakeHistory) Count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.jobs)
+}
+
+type fakeEvents struct {
+	jobs     atomic.Int32
+	progress atomic.Int32
+	logs     atomic.Int32
+}
+
+func (e *fakeEvents) PublishJob(domain.JobDTO)                 { e.jobs.Add(1) }
+func (e *fakeEvents) PublishProgress(domain.TargetProgressDTO) { e.progress.Add(1) }
+func (e *fakeEvents) PublishLog(domain.TargetLogDTO)           { e.logs.Add(1) }
+
+func waitJobTerminal(t *testing.T, s *scheduler.Scheduler, jobID string) domain.JobDTO {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		j, err := s.Get(jobID)
+		if err != nil {
+			t.Fatalf("Get(%s): %v", jobID, err)
+		}
+		if j.Status == domain.JobStatusCompleted || j.Status == domain.JobStatusFailed || j.Status == domain.JobStatusCanceled {
+			return j
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job %s", jobID)
+	return domain.JobDTO{}
+}
+
+func TestSchedulerComputeBuildHistoryAndEvents(t *testing.T) {
+	t.Parallel()
+
+	art, err := artifacts.Open(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = art.Close() })
+
+	hist := &fakeHistory{}
+	ev := &fakeEvents{}
+	exec := &fakeExecutor{
+		fn: func(_ context.Context, jobID string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, cb adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			if cb.OnLog != nil {
+				cb.OnLog("stdout", "running "+spec.TargetID)
+			}
+			if cb.OnProgress != nil {
+				cb.OnProgress(domain.TargetProgressDTO{JobID: jobID, TargetID: spec.TargetID, Phase: "ntt", Step: 1, Total: 2})
+			}
+			if cb.OnColabSession != nil && domain.IsColabTarget(spec.TargetID) {
+				cb.OnColabSession("fc-ckp-test-01")
+			}
+			return domain.TargetResultDTO{
+				TargetID:  spec.TargetID,
+				Engine:    domain.EngineForTargetID(spec.TargetID),
+				Status:    domain.JobStatusCompleted,
+				ErrorCode: domain.ErrCodeOK,
+			}
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{
+		Executor:   exec,
+		Builder:    &fakeBuilder{},
+		Artifacts:  art,
+		Store:      hist,
+		Events:     ev,
+		MaxTracked: 2,
+	})
+
+	// Submit compute job with CPU + Colab.
+	job, err := s.SubmitCompute(domain.CreateJobRequestDTO{
+		N: "100",
+		Targets: []domain.TargetSpecDTO{
+			{TargetID: domain.TargetCPUFibCalc},
+			{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SubmitCompute: %v", err)
+	}
+	done := waitJobTerminal(t, s, job.JobID)
+	if done.Status != domain.JobStatusCompleted || len(done.Targets) != 2 {
+		t.Fatalf("unexpected compute job result: %+v", done)
+	}
+	if hist.Count() != 1 {
+		t.Errorf("expected 1 recorded compute job, got %d", hist.Count())
+	}
+	if ev.jobs.Load() == 0 || ev.progress.Load() == 0 || ev.logs.Load() == 0 {
+		t.Errorf("expected SSE events published: jobs=%d progress=%d logs=%d", ev.jobs.Load(), ev.progress.Load(), ev.logs.Load())
+	}
+
+	// Submit 2 build jobs (must NOT record in compute history, and triggers MaxTracked=2 pruning!).
+	bld, err := s.SubmitBuild(domain.BuildCPUWin)
+	if err != nil {
+		t.Fatalf("SubmitBuild: %v", err)
+	}
+	doneBld := waitJobTerminal(t, s, bld.JobID)
+	if doneBld.Status != domain.JobStatusCompleted || doneBld.JobKind != domain.JobKindBuild {
+		t.Fatalf("unexpected build job result: %+v", doneBld)
+	}
+	bld2, err := s.SubmitBuild(domain.BuildGPUWin)
+	if err != nil {
+		t.Fatalf("SubmitBuild 2: %v", err)
+	}
+	_ = waitJobTerminal(t, s, bld2.JobID)
+	if hist.Count() != 1 {
+		t.Errorf("build jobs must not be recorded in compute history, got %d", hist.Count())
+	}
+	// Oldest completed job should have been pruned once count > MaxTracked (2).
+	if len(s.List("all", 0)) != 2 {
+		t.Errorf("expected 2 tracked jobs after pruning, got %d", len(s.List("all", 0)))
+	}
+	if len(s.List(domain.JobKindBuild, 1)) != 1 {
+		t.Errorf("List kind=build limit=1 failed")
+	}
+
+	// Validation & error paths.
+	if _, e := s.SubmitCompute(domain.CreateJobRequestDTO{}); e == nil {
+		t.Error("expected invalid compute request error")
+	}
+	if _, e := s.SubmitBuild("invalid-target"); e == nil {
+		t.Error("expected invalid build target error")
+	}
+	if _, e := s.Get("missing"); !errors.Is(e, scheduler.ErrJobNotFound) {
+		t.Errorf("expected ErrJobNotFound, got %v", e)
+	}
+	if _, e := s.Cancel("missing"); !errors.Is(e, scheduler.ErrJobNotFound) {
+		t.Errorf("expected ErrJobNotFound on cancel, got %v", e)
+	}
+	if _, e := s.Cancel(bld2.JobID); !errors.Is(e, scheduler.ErrJobNotCancelable) {
+		t.Errorf("expected ErrJobNotCancelable on completed job, got %v", e)
+	}
+
+	// Shutdown triggers Colab orphan cleanup because a Colab job ran.
+	if shErr := s.Shutdown(t.Context()); shErr != nil {
+		t.Fatalf("Shutdown: %v", shErr)
+	}
+	if exec.orphanStops.Load() != 1 {
+		t.Errorf("expected Colab orphan stop on shutdown, got %d", exec.orphanStops.Load())
+	}
+	// Second shutdown is idempotent; submissions after shutdown fail.
+	if shErr := s.Shutdown(t.Context()); shErr != nil {
+		t.Errorf("second Shutdown: %v", shErr)
+	}
+	if _, e := s.SubmitBuild(domain.BuildCPUWin); !errors.Is(e, scheduler.ErrShuttingDown) {
+		t.Errorf("expected ErrShuttingDown, got %v", e)
+	}
+}
+
+func TestSchedulerConcurrencyLocksCancelWhileWaitingAndShutdown(t *testing.T) {
+	t.Parallel()
+
+	// Verify heavyLocalSem + gpuLocalSem + colabSem serialize concurrent jobs and
+	// allow immediate cancellation of a job waiting on a held lock.
+	var activeCUDA atomic.Int32
+	var maxCUDA atomic.Int32
+	started := make(chan string, 4)
+	release := make(chan struct{})
+
+	exec := &fakeExecutor{
+		fn: func(ctx context.Context, jobID string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			if spec.TargetID == domain.TargetGPUCUDA {
+				cur := activeCUDA.Add(1)
+				for {
+					prev := maxCUDA.Load()
+					if cur <= prev || maxCUDA.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				defer activeCUDA.Add(-1)
+			}
+			select {
+			case started <- jobID:
+			default:
+			}
+			select {
+			case <-release:
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: domain.EngineForTargetID(spec.TargetID), Status: domain.JobStatusCompleted, ErrorCode: domain.ErrCodeOK}
+			case <-ctx.Done():
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: domain.EngineForTargetID(spec.TargetID), Status: domain.JobStatusCanceled, ErrorCode: domain.ErrCodeCanceled}
+			}
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{Executor: exec, Builder: &fakeBuilder{}})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	// 1. Submit two heavy CUDA jobs: one acquires the lock, the second waits on heavyLocalSem.
+	j1, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "60M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUCUDA}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "60M", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUCUDA}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	activeID := <-started
+	waitingID := j2.JobID
+	if activeID == j2.JobID {
+		waitingID = j1.JobID
+	}
+	time.Sleep(30 * time.Millisecond)
+	if maxCUDA.Load() != 1 {
+		t.Fatalf("expected heavy/gpu locks to cap concurrency at 1, saw %d", maxCUDA.Load())
+	}
+
+	// Cancel the waiting job while activeID still holds the lock (verifies context-aware lock cancel!).
+	if _, cErr := s.Cancel(waitingID); cErr != nil {
+		t.Fatalf("Cancel waiting job: %v", cErr)
+	}
+	if doneWait := waitJobTerminal(t, s, waitingID); doneWait.Status != domain.JobStatusCanceled {
+		t.Errorf("expected waiting job canceled immediately, got %s", doneWait.Status)
+	}
+
+	// Also verify canceling a second GPU CUDA job waiting strictly on gpuLocalSem (N <= 50M) and Colab job waiting on colabSem.
+	jSmallCUDA, _ := s.SubmitCompute(domain.CreateJobRequestDTO{N: "100", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUCUDA}}})
+	time.Sleep(25 * time.Millisecond)
+	_, _ = s.Cancel(jSmallCUDA.JobID)
+	if doneSmall := waitJobTerminal(t, s, jSmallCUDA.JobID); doneSmall.Status != domain.JobStatusCanceled {
+		t.Errorf("expected small CUDA job waiting on gpuLocalSem to cancel, got %s", doneSmall.Status)
+	}
+
+	// Colab concurrency cancellation test.
+	jCol1, _ := s.SubmitCompute(domain.CreateJobRequestDTO{N: "100", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}}})
+	<-started
+	jCol2, _ := s.SubmitCompute(domain.CreateJobRequestDTO{N: "100", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}}})
+	time.Sleep(25 * time.Millisecond)
+	_, _ = s.Cancel(jCol2.JobID)
+	if doneCol2 := waitJobTerminal(t, s, jCol2.JobID); doneCol2.Status != domain.JobStatusCanceled {
+		t.Errorf("expected jCol2 waiting on colabSem to cancel, got %s", doneCol2.Status)
+	}
+
+	close(release)
+	if doneAct := waitJobTerminal(t, s, activeID); doneAct.Status != domain.JobStatusCompleted {
+		t.Errorf("expected active CUDA job completed, got %s", doneAct.Status)
+	}
+	if doneCol1 := waitJobTerminal(t, s, jCol1.JobID); doneCol1.Status != domain.JobStatusCompleted {
+		t.Errorf("expected jCol1 completed, got %s", doneCol1.Status)
+	}
+}
+
+func TestSchedulerFailuresBuildCancelAndNilDeps(t *testing.T) {
+	t.Parallel()
+
+	failExec := &fakeExecutor{
+		fn: func(_ context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			if spec.TargetID == domain.TargetGPUInproc {
+				return domain.TargetResultDTO{
+					TargetID:  spec.TargetID,
+					Engine:    "inproc",
+					Status:    domain.JobStatusCanceled,
+					ErrorCode: domain.ErrCodeCanceled,
+				}
+			}
+			return domain.TargetResultDTO{
+				TargetID:  spec.TargetID,
+				Engine:    "cpu",
+				Status:    domain.JobStatusFailed,
+				ErrorCode: domain.ErrCodePreflightRAM,
+			}
+		},
+	}
+	buildBlock := make(chan struct{})
+	b := &fakeBuilder{
+		fn: func(ctx context.Context, target string, _ func(string, string)) error {
+			if target == domain.BuildGPUWin {
+				<-buildBlock
+				return ctx.Err()
+			}
+			return errors.New("compile error")
+		},
+	}
+
+	s := scheduler.New(scheduler.Config{Executor: failExec, Builder: b, MaxQueued: 4})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+
+	// Failed compute job (with empty ErrorMessage falling back to ErrorCode).
+	fj, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitJobTerminal(t, s, fj.JobID); done.Status != domain.JobStatusFailed || done.Error == "" {
+		t.Fatalf("expected failed compute job, got %+v", done)
+	}
+
+	// Target returning canceled status propagates job canceled status.
+	cj, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetGPUInproc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitJobTerminal(t, s, cj.JobID); done.Status != domain.JobStatusCanceled {
+		t.Fatalf("expected canceled compute job, got %+v", done)
+	}
+
+	// Failed build job.
+	fb, err := s.SubmitBuild(domain.BuildCPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitJobTerminal(t, s, fb.JobID); done.Status != domain.JobStatusFailed {
+		t.Fatalf("expected failed build job, got %+v", done)
+	}
+
+	// Canceled build job.
+	cb, err := s.SubmitBuild(domain.BuildGPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	_, _ = s.Cancel(cb.JobID)
+	close(buildBlock)
+	if done := waitJobTerminal(t, s, cb.JobID); done.Status != domain.JobStatusCanceled {
+		t.Fatalf("expected canceled build job, got %+v", done)
+	}
+
+	// Nil Executor and Builder cleanly fail jobs instead of panicking.
+	sNil := scheduler.New(scheduler.Config{})
+	t.Cleanup(func() { _ = sNil.Shutdown(context.Background()) })
+	nj, err := sNil.SubmitCompute(domain.CreateJobRequestDTO{N: "5", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitJobTerminal(t, sNil, nj.JobID); done.Status != domain.JobStatusFailed {
+		t.Fatalf("expected failed job with nil executor, got %+v", done)
+	}
+	nb, err := sNil.SubmitBuild(domain.BuildCPUWin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := waitJobTerminal(t, sNil, nb.JobID); done.Status != domain.JobStatusFailed {
+		t.Fatalf("expected failed build with nil builder, got %+v", done)
+	}
+}
+
+func TestSchedulerQueueFullQueuedCancelAndShutdownQueued(t *testing.T) {
+	t.Parallel()
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	exec := &fakeExecutor{
+		fn: func(ctx context.Context, _ string, _ domain.CreateJobRequestDTO, spec domain.TargetSpecDTO, _ adapters.ExecutionCallbacks) domain.TargetResultDTO {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: "cpu", Status: domain.JobStatusCompleted, ErrorCode: domain.ErrCodeOK}
+			case <-ctx.Done():
+				return domain.TargetResultDTO{TargetID: spec.TargetID, Engine: "cpu", Status: domain.JobStatusCanceled, ErrorCode: domain.ErrCodeCanceled}
+			}
+		},
+	}
+
+	hist := &fakeHistory{}
+	s := scheduler.New(scheduler.Config{
+		Executor:   exec,
+		Store:      hist,
+		MaxWorkers: 1,
+		MaxQueued:  2,
+		MaxTracked: 2,
+	})
+
+	// Job 1 occupies the single worker.
+	j1, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "10", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	// Job 2 and Job 3 fill the 2-slot FIFO queue and remain queued.
+	j2, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "11", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j3, err := s.SubmitCompute(domain.CreateJobRequestDTO{N: "12", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Job 4 overflows MaxQueued=2 -> ErrQueueFull!
+	if _, qErr := s.SubmitCompute(domain.CreateJobRequestDTO{N: "13", Targets: []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}}}); !errors.Is(qErr, scheduler.ErrQueueFull) {
+		t.Fatalf("expected ErrQueueFull, got %v", qErr)
+	}
+
+	// Cancel j2 while still strictly queued!
+	canceled2, cErr := s.Cancel(j2.JobID)
+	if cErr != nil || canceled2.Status != domain.JobStatusCanceled || canceled2.Targets[0].ErrorCode != domain.ErrCodeCanceled {
+		t.Fatalf("Cancel queued job failed: %+v err=%v", canceled2, cErr)
+	}
+
+	// Shutdown cancels queued j3 AND running j1 cleanly!
+	close(release)
+	if shErr := s.Shutdown(t.Context()); shErr != nil {
+		t.Fatalf("Shutdown failed: %v", shErr)
+	}
+	got3, _ := s.Get(j3.JobID)
+	if got3.Status != domain.JobStatusCanceled {
+		t.Errorf("expected queued j3 canceled on shutdown, got %s", got3.Status)
+	}
+	_ = j1
+}

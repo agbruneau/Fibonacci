@@ -1,0 +1,105 @@
+# `FibCockpit` (`Cockpit/`) — Cockpit Web Local Windows 11 pour `CPU/`, `GPU/` et `Colab/`
+
+> **Monorepo [`agbruneau/Fib`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · [`GPU/` (`fibtitan`)](../GPU/README.md) · [`Colab/` (`fibcolab`)](../Colab/README.md) · **`Cockpit/` (`FibCockpit`, ici)**
+
+`FibCockpit` (`module github.com/agbruneau/Fib/Cockpit`, Go `1.26.1`, **`0` dépendance tierce Go**, **`0` `go.sum`**) est l'interface Web locale du monorepo `Fib`. Elle réunit dans un seul exécutable autonome (`cockpit.exe`, avec SPA React `19+` / TypeScript / Vite `8+` embarquée par `//go:embed -tags embed_web`) le diagnostic matériel, la planification pré-vol, l'exécution multi-moteurs en temps réel (SSE), la vérification cryptographique (`TitanCert v1.1` / trames `"FIBC"` v1) et l'historique des calculs sur [`CPU/`](../CPU/README.md), [`GPU/`](../GPU/README.md) et [`Colab/`](../Colab/README.md) en boîte noire — sans aucun import Go croisé ni modification du code de production des trois moteurs.
+
+> **Politique `0 CU` par défaut & confinement local strict** : `cockpit.exe` écoute exclusivement sur `127.0.0.1:<port>` (hors-ligne absolu, `0` CDN, `0` télémétrie, `0` cookie). Le démarrage, le diagnostic (`doctor`/`auth-check`), la planification (`plan`), les builds locaux, la vérification d'artefacts et **`100 %` des tests automatisés consomment `0 CU`**. Toute action Colab payante exige une double barrière (`confirm_spend_cu: true` + modale `<dialog>` native `ColabConfirmModal`, `--max-cu` défaut `10.0`, `1.0` pour `probe`), et la politique disque **`D-08`** ne laisse par défaut `0 o` de `.fibc` résiduel.
+
+---
+
+## Interface Web — Thème Black Dark Orange Brûlé & `7` vues
+
+L'interface adopte une direction visuelle de salle de contrôle sobre, ergonomique et vérifiée WCAG AA/AAA (**Black Dark Orange Brûlé**, `7` fichiers CSS alignés sur `@layer reset, tokens, base, layout, components, views, utilities;`, `0` prop JSX `style={...}`, initialisation zéro-FOUC par `public/theme-init.js`) :
+
+- **Thème `dark` par défaut (Black Dark Orange Brûlé)** : fond obsidienne `#09090b`, surfaces carbone `#111114` / `#17161a` / `#211e22`, bordures charbon-braise `#272329` / `#47362e`, texte ivoire chaud `#f5f2ed` (`> 17:1` AAA) / `#b8afa5` / `#92887d`, boutons CTA orange brûlé `#ea580c` / `#f97316` avec encre `#09090b` (`font-weight: 600`), accents texte/focus `#fb923c` / `#fdba74`, statuts sémantiques `#4ade80` / `#fbbf24` / `#f87171` / `#38bdf8`.
+- **Thème `high-contrast` (`[data-theme="high-contrast"]`)** : noir pur `#000000`, surfaces `#0a0a0c` / `#121215`, bordures `2px` `#ff9f43`, texte `#ffffff` (`21:1` AAA), accents ambre brûlé `#ff9f43` / `#ffb347` (`>= 10:1` AAA), plus support intégral `@media (forced-colors: active)` et `@media (prefers-reduced-motion: no-preference)`.
+- **Ergonomie temps réel** : barre latérale fixe (`240px`, repliable), bandeau supérieur persistant (`56px` : état SSE, santé des `3` moteurs, solde CU, compteur de sessions Colab avec bouton rouge `Stop all`, bascule thème), tiroir `JobsDrawer`, chiffres alignés `font-variant-numeric: tabular-nums` et annonces accessibilité (`aria-live="polite"`, `role="alert"`).
+
+| Vue (hash) | Rôle principal |
+|---|---|
+| **`#dashboard`** | Découverte des `3` modules + `9` boutons de build local (`0 CU`), `doctor` matériel (Windows + WSL2 `/var/tmp`, RTX 5080, profil disque `A`/`B`), statut/solde/orphelins Colab (`0 CU`) et `5` derniers jobs. |
+| **`#studio`** | Studio comparatif multi-moteurs (`N` unique `0..2,5e18` en `BigInt`, liste ou plage), pré-vol `POST /api/v1/plan`, `--merkle-chunk 16M` synchronisé, barres `<progress>` + console `LogViewer` SSE et tableau comparatif. |
+| **`#cpu`** | Pilotage expert `fibcalc` (`fast`, `matrix`, `fft`, `all`, `gmp`), `-list`/`-range`, `-memory-limit <entier>[K\|M\|G\|T]`, `-gc-control`, calibration (`-calibrate`, `-calibration-profile`, `-auto-calibrate`) et `TitanCert v1.1`. |
+| **`#gpu`** | Pilotage expert `fibtitan` (`doctor` Windows + WSL2 `/var/tmp`, simulateur `plan` `R0..R3` / `B_leaf_GPU` / Toom / `SB2x2`, `calc`/`list` avec éclatement des certificats unitaires, `--resume`, `--keep-checkpoints`, `--verify-merkle-chunk`). |
+| **`#colab`** | Planificateur hors-ligne `7` profils (`T4`, `L4`, `A100-40`, `A100-80`, `H100-80`, `G4-96`, `CPU`), `probe`/`run`/`cross-verify` gardés par `<dialog>` natif `ColabConfirmModal` (`Esc`, `autofocus` sur `Annuler`), sessions (`up`/`url`/`stop`) et coupe-circuits `0 CU` (`--orphans`, `--all`). |
+| **`#verify`** | Explorateur d'artefacts confinés (`certs`, `exports`, `contracts`), `fibtitan verify` / `fibcalc -verify` (avec `boundary_sha256`), `fibcalc -verify <c1> -compare-cert <c2> -machine`, inspecteur `TitanCert v1.1` (`BigInt`) et téléchargement par ticket `30s`. |
+| **`#history`** | Historique JSONL persistant des jobs mathématiques (`compute` uniquement, hors builds), filtres, graphique SVG natif (`role="img"` + `<title>`) et export JSON/CSV. |
+
+---
+
+## Architecture (`10/22/2` DAG, `0-dep` Go & `//go:embed`)
+
+- **Clean Architecture verrouillée (`internal/arch_test.go`)** : exactement **`10` paquets Go** (`cmd/cockpit`, `internal/api`, `internal/webui`, `internal/scheduler`, `internal/discovery`, `internal/adapters`, `internal/artifacts`, `internal/store`, `internal/domain`, `internal`), **`22` arêtes dirigées exactes** et **`2` feuilles zéro-import interne** (`internal/webui` pour les assets embarqués et `internal/domain` pour les DTOs purs `uint64 -> string` et `wslpath.go`).
+- **Zéro dépendance tierce Go** : `go.mod` ne contient aucune ligne `require` (`0` `go.sum`, `net/http` stdlib Go `1.26` avec `http.CrossOriginProtection` et `http.NewResponseController`).
+- **Empaquetage binaire unique (`//go:embed`)** :
+  - `-tags embed_web` (`internal/webui/embed_prod.go`) embarque `internal/webui/dist` produit par `pnpm --dir web build` : **aucun runtime Node n'est requis** pour exécuter `cockpit.exe`.
+  - Sans tag (`internal/webui/embed_dev.go`), `go build ./...`, `go vet ./...` et `go test -race ./...` passent sur un clone frais avant tout build frontend.
+- **Pont Windows 11 $\leftrightarrow$ WSL2 & teardown coopératif** :
+  - Routage natif Windows pour `fibcalc.exe`, `fibtitan.exe` (`R0`/`R1`) et `fibcolab.exe` ; routage WSL2 pour `fibtitan-cpu`, `fibtitan-cuda` et `fibcalc-gmp` avec spill/checkpoints strictement en **`ext4` natif `/var/tmp/fibcockpit/`** (jamais `/mnt/c/...`).
+  - Arrêt garanti sans orphelins : Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), superviseur Python stdlib embarqué (`internal/adapters/embedded/wsl_supervisor.py`, `os.setsid()` + watchdog `EOF` `stdin`) pour WSL2, et `CREATE_NEW_PROCESS_GROUP` + `CTRL_BREAK_EVENT` (`35s` de grâce `SessionLease`) + filet `fibcolab stop -s <name>` / `--orphans` pour Colab.
+- **Ordonnanceur & intégrité numérique** : verrous `gpuLocalMu`, `heavyLocalMu` (`N > 50M`), `colabMu` et `engineBuildMu` (`RWMutex` anti-verrou `.exe` Windows) ; tous les `uint64` / `[]uint64` API et SSE sérialisés en `json:",string"` et manipulés via `BigInt()` côté TypeScript ; `--merkle-chunk 16M` synchronisé entre les `3` moteurs.
+
+---
+
+## Prérequis
+
+- **Go `>= 1.26.1`** + compilateur C (`gcc`/`clang`, `CGO_ENABLED=1`) pour `-race`.
+- **Node `>= 22`** et **`pnpm`** : requis **uniquement** pour compiler, linter et tester le frontend (`Cockpit/web/`) ; zéro dépendance Node à l'exécution de `cockpit.exe`.
+- **WSL2 Ubuntu** (recommandé sur Windows 11) : optionnel pour `CPU/` natif Windows et `GPU/ inproc`, requis pour `fibtitan-cpu`, `fibtitan-cuda`, `fibcalc-gmp` et `Colab/` (`google-colab-cli` ADC).
+- **Playwright** : Chromium (`pnpm --dir web exec playwright install chromium`) ou Microsoft Edge / Google Chrome déjà présents sous Windows 11 pour la suite E2E locale.
+
+---
+
+## Démarrage rapide & Portes qualité (`0 CU`)
+
+### Windows 11 (PowerShell 5.1)
+
+```powershell
+# Depuis C:\Github\Fib\Cockpit
+# 1. Compiler le frontend et le binaire autonome embarqué (-tags embed_web)
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+go build -tags embed_web -trimpath -o build\cockpit.exe ./cmd/cockpit
+
+# 2. Lancer FibCockpit sur 127.0.0.1:8787 et ouvrir le navigateur (0 CU)
+.\build\cockpit.exe --open
+# Drapeaux utiles : --addr 127.0.0.1:8787  --repo-root ..  --data-dir <dir>  --open  --version
+
+# 3. Porte qualité complète Windows 11 (Go -race + Frontend pnpm + embed_web + Playwright E2E, 0 CU)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1
+
+# 4. Variante backend Go seule (validation rapide sans rebuild frontend, 0 CU)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1 -GoOnly
+```
+
+### Linux / WSL2 Ubuntu
+
+```bash
+# Depuis /mnt/c/Github/Fib/Cockpit (WSL2 local sans Node Linux natif)
+# check.sh rejette explicitement les shims Windows /mnt/* pour pnpm et exécute Go + py_compile (0 CU)
+bash scripts/check.sh --go-only
+
+# Sur Linux natif / CI (ubuntu-latest avec Node >= 22 + pnpm Linux) : porte complète Go + Frontend + E2E (0 CU)
+bash scripts/check.sh
+# Ou via Makefile :
+make check
+```
+
+---
+
+## Garanties de sécurité & politique `0 CU`
+
+- **Boucle locale stricte (`SEC-CKP-01`)** : refus de démarrer (`ExitUsage = 2`) sur toute adresse autre que `127.0.0.1`, `localhost` ou `::1`.
+- **Auth & anti-CSRF (`SEC-CKP-02`)** : allowlist `Host`, jeton CSPRNG `256` bits en `<meta name="cockpit-token">` (`Cache-Control: no-store`) vérifié en temps constant (`X-Cockpit-Token`) sur tous `/api/v1/*` — y compris le flux **`fetch()` streaming SSE** `GET /api/v1/events` (`0` `EventSource`, `0` cookie, `0` secret en URL) — et `net/http.CrossOriginProtection` + `Origin`/`Sec-Fetch-Site` sur les mutations ; téléchargements protégés par ticket à usage unique `30s`.
+- **CSP stricte & confinement (`SEC-CKP-03`..`05`)** : `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'` + `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `CORP`/`COOP`/`Permissions-Policy` ; confinement Windows `os.OpenRoot` (`spillRoot.RemoveAll`), spill WSL2 `ext4` `/var/tmp/fibcockpit/`, zéro shell (`SEC-EXEC-01`), tampons `stdout`/`stderr` bornés.
+- **Garde-fou CU (`EF-CKP-08`)** : `0 CU` hors consentement explicite (`confirm_spend_cu: true` + `gpu_tier` + `max_cu` `(0, 50.0]` défaut `10.0` + `burn_rate` sur tiers non mesurés), boutons permanents `Stop session` / `Purger orphelins` / `Stop all` à `0 CU`, et arrêt automatique `fibcolab stop` en cas d'annulation ou de fermeture du serveur.
+
+---
+
+## Références
+
+- Spécification produit & ingénierie (`v1.2`) : [`PRD.md`](PRD.md)
+- Plan d'implémentation (`K0`–`K4`) & journal de validation : [`PLAN.md`](PLAN.md)
+- Guide du monorepo `Fib` : [`../README.md`](../README.md)
+- Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md)

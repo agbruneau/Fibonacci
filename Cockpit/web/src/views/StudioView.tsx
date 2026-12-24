@@ -1,0 +1,767 @@
+import { useMemo, useState, type ReactElement } from 'react';
+import { ColabConfirmModal, type ColabConfirmSummary } from '../components/ColabConfirmModal';
+import { IndexInput } from '../components/IndexInput';
+import { LogViewer } from '../components/LogViewer';
+import { ProofBadge } from '../components/ProofBadge';
+import { StatusBadge } from '../components/StatusBadge';
+import { collectJobLogs, useCockpit } from '../context/CockpitContext';
+import { formatBytes, formatDurationMs, formatUint64Grouped, parseIndexBigInt } from '../lib/bigint';
+import {
+  MERKLE_CHUNK_OPTIONS,
+  isColabTarget,
+  isStreamingProgressTarget,
+  validateColabBudget,
+  validateIndexList,
+  validateIndexRange,
+} from '../lib/validators';
+import type {
+  ColabGPUTier,
+  CreateJobRequest,
+  JobTargetRequest,
+  PlanResponseDTO,
+  TargetID,
+} from '../types/api';
+
+type InputMode = 'single' | 'list' | 'range';
+
+interface StudioTargetOption {
+  id: TargetID;
+  label: string;
+  group: 'CPU' | 'GPU' | 'Colab';
+  note: string;
+}
+
+const STUDIO_TARGETS: readonly StudioTargetOption[] = [
+  { id: 'cpu:fibcalc', label: 'cpu:fibcalc', group: 'CPU', note: 'Natif Win / WSL2' },
+  { id: 'gpu:inproc', label: 'gpu:inproc', group: 'GPU', note: 'Go R0/R1 Win' },
+  { id: 'gpu:cpu', label: 'gpu:cpu', group: 'GPU', note: 'Worker C++20 WSL2' },
+  { id: 'gpu:cuda', label: 'gpu:cuda', group: 'GPU', note: 'CUDA RTX 5080 WSL2' },
+  { id: 'colab:probe', label: 'colab:probe', group: 'Colab', note: 'Sonde ≤ 1,0 CU' },
+  { id: 'colab:gpu', label: 'colab:gpu', group: 'Colab', note: 'GPU distant opt-in' },
+  { id: 'colab:cpu', label: 'colab:cpu', group: 'Colab', note: 'CPU distant opt-in' },
+  { id: 'colab:cross-verify', label: 'colab:cross-verify', group: 'Colab', note: 'Double moteur CPU×GPU' },
+];
+
+const TARGET_STATUS_FR: Readonly<Record<string, string>> = {
+  queued: 'En file',
+  running: 'En cours',
+  completed: 'Terminé',
+  failed: 'Échec',
+  canceled: 'Annulé',
+};
+
+export function StudioView(): ReactElement {
+  const {
+    api,
+    jobs,
+    colabStatus,
+    progressMap,
+    logsByJob,
+    activeJobId,
+    submitJob,
+    cancelJob,
+    reportError,
+    announce,
+    navigate,
+  } = useCockpit();
+
+  const [mode, setMode] = useState<InputMode>('single');
+  const [nValue, setNValue] = useState<string>('1000000');
+  const [listValue, setListValue] = useState<string>('1000,100000,1000000');
+  const [rangeValue, setRangeValue] = useState<string>('90..100');
+  const [selectedTargets, setSelectedTargets] = useState<TargetID[]>(['cpu:fibcalc', 'gpu:inproc']);
+  const [merkleChunk, setMerkleChunk] = useState<string>('16M');
+  const [precision, setPrecision] = useState<number>(7);
+  const [challengePrimes, setChallengePrimes] = useState<number>(16);
+  const [timeoutSec, setTimeoutSec] = useState<number>(1800);
+  const [exportFibc, setExportFibc] = useState<boolean>(false);
+
+  // Colab quick options when a colab:* target is selected
+  const [colabTier, setColabTier] = useState<ColabGPUTier>('L4');
+  const [colabMaxCu, setColabMaxCu] = useState<number>(10.0);
+  const [colabBurnRate, setColabBurnRate] = useState<string>('');
+
+  const [plan, setPlan] = useState<PlanResponseDTO | null>(null);
+  const [planning, setPlanning] = useState<boolean>(false);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [pendingRequest, setPendingRequest] = useState<CreateJobRequest | null>(null);
+  const [modalSummary, setModalSummary] = useState<ColabConfirmSummary | null>(null);
+
+  const hasColabTarget = selectedTargets.some(isColabTarget);
+  const isProbeOnly = selectedTargets.filter(isColabTarget).every((t) => t === 'colab:probe');
+
+  const activeJob = useMemo(() => {
+    if (activeJobId) {
+      const found = jobs.find((j) => j.job_id === activeJobId);
+      if (found) {
+        return found;
+      }
+    }
+    return jobs.find((j) => j.job_kind === 'compute');
+  }, [jobs, activeJobId]);
+
+  const activeLogs = useMemo(
+    () => collectJobLogs(activeJob, activeJob ? logsByJob[activeJob.job_id] : undefined),
+    [activeJob, logsByJob],
+  );
+
+  const hasMultiEngineParity = useMemo(() => {
+    if (!activeJob) {
+      return false;
+    }
+    const completed = activeJob.targets.filter(
+      (t) => t.status === 'completed' && Boolean(t.sci) && Boolean(t.fibc_sha256) && Boolean(t.merkle_root_sha256),
+    );
+    if (completed.length < 2) {
+      return false;
+    }
+    const first = completed[0]!;
+    return completed.every(
+      (t) =>
+        t.sci === first.sci &&
+        t.fibc_sha256 === first.fibc_sha256 &&
+        t.merkle_root_sha256 === first.merkle_root_sha256,
+    );
+  }, [activeJob]);
+
+  const toggleTarget = (id: TargetID): void => {
+    setSelectedTargets((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const validationError = useMemo(() => {
+    if (selectedTargets.length === 0) {
+      return 'Sélectionnez au moins une cible de calcul.';
+    }
+    if (mode === 'single') {
+      const parsed = parseIndexBigInt(nValue);
+      if (!parsed.ok) {
+        return parsed.error;
+      }
+    } else if (mode === 'list') {
+      const parsed = validateIndexList(listValue);
+      if (!parsed.ok) {
+        return parsed.error;
+      }
+    } else {
+      const parsed = validateIndexRange(rangeValue);
+      if (!parsed.ok) {
+        return parsed.error;
+      }
+      if (parsed.count > 64n && selectedTargets.some((t) => t.startsWith('gpu:'))) {
+        return 'La plage dépasse 64 termes : limite d’expansion GPU dépassée (utilisez CPU seul ou ≤ 64 termes).';
+      }
+    }
+    if (hasColabTarget) {
+      const effectiveMaxCu = isProbeOnly ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
+      const burn = colabBurnRate.trim() ? Number(colabBurnRate) : undefined;
+      const check = validateColabBudget({
+        gpuTier: colabTier,
+        maxCu: effectiveMaxCu,
+        burnRate: burn,
+        allowUnmeasured: false,
+      });
+      if (!check.valid) {
+        return check.error;
+      }
+    }
+    return null;
+  }, [selectedTargets, mode, nValue, listValue, rangeValue, hasColabTarget, isProbeOnly, colabMaxCu, colabBurnRate, colabTier]);
+
+  const handlePlan = async (): Promise<void> => {
+    const parsed = parseIndexBigInt(nValue);
+    if (!parsed.ok) {
+      return;
+    }
+    setPlanning(true);
+    try {
+      const res = await api.runPlan({
+        n: parsed.canonical,
+        targets: selectedTargets,
+        gpu_profile: colabTier === 'L4' ? 'L4' : colabTier === 'A100' ? 'A100-40' : colabTier === 'T4' ? 'T4' : colabTier === 'H100' ? 'H100-80' : colabTier === 'G4' ? 'G4-96' : 'CPU',
+      });
+      setPlan(res);
+      announce('Planification pré-vol (0 CU) terminée.');
+    } catch (err) {
+      reportError(err, 'Échec de la planification pré-vol.');
+    } finally {
+      setPlanning(false);
+    }
+  };
+
+  const buildJobRequest = (confirmSpendCu: boolean): CreateJobRequest | null => {
+    const burn = colabBurnRate.trim() ? Number(colabBurnRate) : undefined;
+    const targets: JobTargetRequest[] = selectedTargets.map((tid) => {
+      if (isColabTarget(tid)) {
+        const cap = tid === 'colab:probe' ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
+        const req: JobTargetRequest = {
+          target_id: tid,
+          gpu_tier: colabTier,
+          max_cu: cap,
+          confirm_spend_cu: confirmSpendCu,
+        };
+        if (burn !== undefined && Number.isFinite(burn) && burn > 0) {
+          req.burn_rate = burn;
+        }
+        return req;
+      }
+      if (tid === 'cpu:fibcalc') {
+        return { target_id: tid, cpu_algo: 'fast' };
+      }
+      return {
+        target_id: tid,
+        gpu_engine: tid === 'gpu:inproc' ? 'inproc' : tid === 'gpu:cpu' ? 'cpu' : 'cuda',
+      };
+    });
+
+    const base: CreateJobRequest = {
+      targets,
+      merkle_chunk: merkleChunk,
+      precision,
+      challenge_primes: challengePrimes,
+      export_fibc: exportFibc,
+      timeout_sec: timeoutSec,
+    };
+
+    if (mode === 'single') {
+      const parsed = parseIndexBigInt(nValue);
+      if (!parsed.ok) {
+        return null;
+      }
+      base.n = parsed.canonical;
+    } else if (mode === 'list') {
+      const parsed = validateIndexList(listValue);
+      if (!parsed.ok) {
+        return null;
+      }
+      base.list = parsed.items.join(',');
+    } else {
+      const parsed = validateIndexRange(rangeValue);
+      if (!parsed.ok) {
+        return null;
+      }
+      base.range = parsed.canonical;
+    }
+    return base;
+  };
+
+  const handleLaunch = async (): Promise<void> => {
+    if (validationError) {
+      return;
+    }
+    if (hasColabTarget) {
+      const req = buildJobRequest(true);
+      if (!req) {
+        return;
+      }
+      const cap = isProbeOnly ? Math.min(colabMaxCu, 1.0) : colabMaxCu;
+      const summary: ColabConfirmSummary = {
+        actionLabel: `Studio (${selectedTargets.filter(isColabTarget).join(', ')})`,
+        gpuTier: colabTier,
+        estimatedMaxCu: cap,
+      };
+      if (plan?.colab?.derived_timeout_sec !== undefined) {
+        summary.derivedTimeoutSec = plan.colab.derived_timeout_sec;
+      }
+      if (colabBurnRate.trim() && Number.isFinite(Number(colabBurnRate))) {
+        summary.burnRateCuHour = Number(colabBurnRate);
+      }
+      if (colabStatus) {
+        summary.balanceCu = colabStatus.usage_balance_cu;
+      }
+      setPendingRequest(req);
+      setModalSummary(summary);
+      return;
+    }
+
+    const req = buildJobRequest(false);
+    if (!req) {
+      return;
+    }
+    setSubmitting(true);
+    await submitJob(req);
+    setSubmitting(false);
+  };
+
+  const handleConfirmColab = async (): Promise<void> => {
+    const req = pendingRequest;
+    setPendingRequest(null);
+    setModalSummary(null);
+    if (!req) {
+      return;
+    }
+    setSubmitting(true);
+    await submitJob(req);
+    setSubmitting(false);
+  };
+
+  return (
+    <div className="flex-col gap-4">
+      <header className="view-header">
+        <div>
+          <h1 className="view-title">Studio comparatif multi-moteurs</h1>
+          <p className="view-subtitle">
+            Exécutez et comparez CPU, GPU et Colab avec <code>--merkle-chunk {merkleChunk}</code> synchronisé.
+          </p>
+        </div>
+        <div className="tab-bar" role="tablist" aria-label="Mode d'entrée Studio">
+          {(['single', 'list', 'range'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={mode === m}
+              className={`tab-btn${mode === m ? ' tab-btn-active' : ''}`}
+              onClick={() => setMode(m)}
+            >
+              {m === 'single' ? 'Indice unique (N)' : m === 'list' ? 'Liste (n1,n2,…)' : 'Plage (A..B)'}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <section className="card card-accent" aria-label="Configuration du calcul">
+        {mode === 'single' && (
+          <IndexInput id="studio-n-input" value={nValue} onChange={setNValue} />
+        )}
+
+        {mode === 'list' && (
+          <div className="field">
+            <label className="field-label" htmlFor="studio-list-input">
+              <span>Liste d&apos;indices (CPU + GPU, certificats GPU éclatés par N)</span>
+            </label>
+            <input
+              id="studio-list-input"
+              type="text"
+              className="input mono"
+              value={listValue}
+              onChange={(e) => setListValue(e.target.value)}
+              placeholder="1000,100000,1M"
+            />
+          </div>
+        )}
+
+        {mode === 'range' && (
+          <div className="field">
+            <label className="field-label" htmlFor="studio-range-input">
+              <span>Plage A..B (CPU natif, expansion GPU ≤ 64 termes)</span>
+            </label>
+            <input
+              id="studio-range-input"
+              type="text"
+              className="input mono"
+              value={rangeValue}
+              onChange={(e) => setRangeValue(e.target.value)}
+              placeholder="90..100"
+            />
+          </div>
+        )}
+
+        <div className="field">
+          <span className="field-label">Cibles d&apos;exécution ({selectedTargets.length} sélectionnée(s))</span>
+          <div className="target-grid">
+            {STUDIO_TARGETS.map((opt) => {
+              const checked = selectedTargets.includes(opt.id);
+              return (
+                <label
+                  key={opt.id}
+                  className={`target-option${checked ? ' target-option-selected' : ''}`}
+                >
+                  <span className="target-option-header">
+                    <span className="mono">{opt.label}</span>
+                    <input
+                      type="checkbox"
+                      className="checkbox-input"
+                      checked={checked}
+                      onChange={() => toggleTarget(opt.id)}
+                    />
+                  </span>
+                  <span className="text-xs text-muted">
+                    {opt.group} · {opt.note}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="form-grid-3">
+          <div className="field">
+            <label className="field-label" htmlFor="studio-merkle">
+              <span>--merkle-chunk (synchronisé 3 moteurs)</span>
+            </label>
+            <select
+              id="studio-merkle"
+              className="select mono"
+              value={merkleChunk}
+              onChange={(e) => setMerkleChunk(e.target.value)}
+            >
+              {MERKLE_CHUNK_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === '16M' ? '16M (défaut synchronisé)' : opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="studio-precision">
+              <span>Précision scientifique (-p)</span>
+            </label>
+            <input
+              id="studio-precision"
+              type="number"
+              min={1}
+              max={34}
+              className="input mono tabular-nums"
+              value={precision}
+              onChange={(e) => setPrecision(Number(e.target.value))}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="studio-primes">
+              <span>Challenge primes (16..32)</span>
+            </label>
+            <input
+              id="studio-primes"
+              type="number"
+              min={16}
+              max={32}
+              className="input mono tabular-nums"
+              value={challengePrimes}
+              onChange={(e) => setChallengePrimes(Number(e.target.value))}
+            />
+          </div>
+        </div>
+
+        {hasColabTarget && (
+          <div className="form-grid-3">
+            <div className="field">
+              <label className="field-label" htmlFor="studio-colab-tier">
+                <span>Tier GPU Colab (--gpu)</span>
+              </label>
+              <select
+                id="studio-colab-tier"
+                className="select mono"
+                value={colabTier}
+                onChange={(e) => setColabTier(e.target.value as ColabGPUTier)}
+              >
+                <option value="L4">L4 (mesuré)</option>
+                <option value="A100">A100 (mesuré)</option>
+                <option value="T4">T4 (--burn-rate requis)</option>
+                <option value="H100">H100 (--burn-rate requis)</option>
+                <option value="G4">G4 (--burn-rate requis)</option>
+                <option value="none">CPU / none (--burn-rate requis)</option>
+              </select>
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="studio-colab-maxcu">
+                <span>Plafond --max-cu (défaut 10.0, probe 1.0)</span>
+              </label>
+              <input
+                id="studio-colab-maxcu"
+                type="number"
+                step="0.5"
+                min={0.1}
+                max={50}
+                className="input mono tabular-nums"
+                value={colabMaxCu}
+                onChange={(e) => setColabMaxCu(Number(e.target.value))}
+              />
+            </div>
+            <div className="field">
+              <label className="field-label" htmlFor="studio-colab-burn">
+                <span>--burn-rate (CU/h)</span>
+              </label>
+              <input
+                id="studio-colab-burn"
+                type="number"
+                step="0.1"
+                min={0.1}
+                className="input mono tabular-nums"
+                value={colabBurnRate}
+                onChange={(e) => setColabBurnRate(e.target.value)}
+                placeholder="Requis sur T4/G4/H100/none"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="banner banner-info">
+          <div className="banner-body">
+            <strong className="banner-title">Politique disque D-08 active par défaut</strong>
+            <span className="text-xs text-secondary">
+              0 o de fichier <code>.fibc</code> résiduel : seuls la notation scientifique et le{' '}
+              <code>TitanCert v1.1</code> (≤ 4 Kio) sont conservés dans <code>certs/</code>.
+            </span>
+          </div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              className="checkbox-input"
+              checked={exportFibc}
+              onChange={(e) => setExportFibc(e.target.checked)}
+            />
+            <span>Exporter .fibc (opt-in)</span>
+          </label>
+        </div>
+
+        <div className="flex-between flex-wrap gap-3">
+          <div className="flex-row gap-2">
+            <label className="text-xs text-muted nowrap" htmlFor="studio-timeout">
+              Timeout (s) :
+            </label>
+            <input
+              id="studio-timeout"
+              type="number"
+              min={10}
+              max={86400}
+              className="input input-compact mono tabular-nums"
+              value={timeoutSec}
+              onChange={(e) => setTimeoutSec(Number(e.target.value))}
+            />
+          </div>
+
+          <div className="flex-row gap-2 flex-wrap">
+            {mode === 'single' && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void handlePlan()}
+                disabled={planning || !parseIndexBigInt(nValue).ok}
+              >
+                {planning ? 'Planification…' : 'Planifier pré-vol (0 CU)'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleLaunch()}
+              disabled={submitting || validationError !== null}
+            >
+              {submitting
+                ? 'Lancement…'
+                : hasColabTarget
+                  ? 'Lancer (avec confirmation CU)'
+                  : 'Lancer le calcul (0 CU)'}
+            </button>
+          </div>
+        </div>
+
+        {validationError && (
+          <p className="field-error" role="status">
+            {validationError}
+          </p>
+        )}
+      </section>
+
+      {plan && (
+        <section className="card" aria-label="Résultat de planification pré-vol">
+          <div className="card-header">
+            <h2 className="card-title">Planification pré-vol (0 CU) — N = {formatUint64Grouped(plan.n)}</h2>
+            <span className="badge badge-info tabular-nums">
+              FIBC {formatBytes(plan.fibc_bytes)} · {formatUint64Grouped(plan.limbs)} limbs
+            </span>
+          </div>
+
+          <div className="grid-3">
+            {plan.cpu && (
+              <article className="drawer-job-card">
+                <div className="flex-between">
+                  <strong>CPU ({plan.cpu.algo})</strong>
+                  <StatusBadge status={plan.cpu.feasible ? 'ok' : 'warning'} label={plan.cpu.feasible ? 'Faisable' : 'Limite'} />
+                </div>
+                <span className="text-xs text-secondary tabular-nums">
+                  RAM estimée : {formatBytes(plan.cpu.estimated_ram_bytes)}
+                </span>
+                {plan.cpu.reason && <span className="text-xs text-warn">{plan.cpu.reason}</span>}
+              </article>
+            )}
+
+            {plan.gpu && (
+              <article className="drawer-job-card">
+                <div className="flex-between">
+                  <strong>GPU ({plan.gpu.engine} · {plan.gpu.regime})</strong>
+                  <StatusBadge status={plan.gpu.ok && plan.gpu.feasible ? 'ok' : 'warning'} label={plan.gpu.ok && plan.gpu.feasible ? 'Faisable' : 'Non faisable'} />
+                </div>
+                <span className="text-xs text-secondary tabular-nums">
+                  Pic RAM : {formatBytes(plan.gpu.peak_ram_bytes)} · Pic disque : {formatBytes(plan.gpu.peak_disk_bytes)}
+                </span>
+                {plan.gpu.reason && <span className="text-xs text-warn">{plan.gpu.reason}</span>}
+              </article>
+            )}
+
+            {plan.colab && (
+              <article className="drawer-job-card">
+                <div className="flex-between">
+                  <strong>Colab ({plan.colab.gpu_profile})</strong>
+                  <StatusBadge status={plan.colab.feasible ? 'ok' : 'warning'} label={plan.colab.feasible ? 'Faisable' : 'Hors budget'} />
+                </div>
+                <span className="text-xs text-secondary tabular-nums">
+                  Max CU : {plan.colab.estimated_max_cu.toFixed(2)} · Timeout : {formatUint64Grouped(plan.colab.derived_timeout_sec)} s
+                </span>
+                {plan.colab.requires_burn_rate && (
+                  <span className="text-xs text-warn">--burn-rate requis pour ce profil.</span>
+                )}
+                {plan.colab.reason && <span className="text-xs text-warn">{plan.colab.reason}</span>}
+              </article>
+            )}
+          </div>
+        </section>
+      )}
+
+      {activeJob && (
+        <section className="card" aria-label="Résultats du job actif">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">
+                Job actif <code className="mono">{activeJob.job_id}</code>
+              </h2>
+              <p className="card-subtitle tabular-nums">
+                N = {formatUint64Grouped(activeJob.n)} · Merkle {activeJob.merkle_chunk} · Durée{' '}
+                {formatDurationMs(activeJob.elapsed_ms)}
+              </p>
+            </div>
+            <div className="flex-row gap-2">
+              <StatusBadge status={activeJob.status} />
+              {(activeJob.status === 'queued' || activeJob.status === 'running') && (
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  onClick={() => void cancelJob(activeJob.job_id)}
+                >
+                  Annuler le job
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasMultiEngineParity && (
+            <div className="banner banner-ok" role="status">
+              <div className="banner-body">
+                <strong className="banner-title">Parité multi-moteurs confirmée</strong>
+                <span className="text-xs text-secondary">
+                  <code>sci</code>, <code>fibc_sha256</code> et <code>merkle_root_sha256</code> identiques sur toutes les cibles terminées.
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex-col gap-3">
+            {activeJob.targets.map((target) => {
+              const prog = progressMap[`${activeJob.job_id}:${target.target_id}`];
+              const streaming = isStreamingProgressTarget(target.target_id);
+              const isRunning = target.status === 'running';
+              const statusLabel = TARGET_STATUS_FR[target.status] ?? target.status;
+              return (
+                <div key={target.target_id} className="progress-wrap">
+                  <div className="progress-meta">
+                    <span className="mono">{target.target_id}</span>
+                    <span className="tabular-nums">
+                      {isRunning
+                        ? streaming && prog
+                          ? `${prog.phase} · étape ${formatUint64Grouped(prog.step)} / ${formatUint64Grouped(prog.total)} (${prog.percent.toFixed(1)} %)`
+                          : 'Progression non granulaire (indéterminé)'
+                        : `${statusLabel} · ${formatDurationMs(target.elapsed_ms)}`}
+                    </span>
+                  </div>
+                  {isRunning ? (
+                    streaming && prog ? (
+                      <progress
+                        className="progress-bar"
+                        value={Math.max(0, Math.min(100, prog.percent))}
+                        max={100}
+                      />
+                    ) : (
+                      <progress className="progress-bar" aria-label={`Avancement indéterminé ${target.target_id}`} />
+                    )
+                  ) : (
+                    <progress
+                      className="progress-bar"
+                      value={target.status === 'completed' ? 100 : 0}
+                      max={100}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Cible</th>
+                  <th>Statut</th>
+                  <th>sci</th>
+                  <th>FIBC / Merkle SHA-256</th>
+                  <th>Durée</th>
+                  <th>Pic RAM / Disque</th>
+                  <th>Preuve</th>
+                </tr>
+              </thead>
+              <tbody>
+                {activeJob.targets.map((target) => (
+                  <tr key={target.target_id}>
+                    <td className="mono nowrap">{target.target_id}</td>
+                    <td>
+                      <StatusBadge status={target.status} />
+                      {target.error_code !== 'OK' && (
+                        <div className="mono text-xs text-danger">{target.error_code}</div>
+                      )}
+                    </td>
+                    <td className="mono text-xs tabular-nums nowrap">{target.sci ?? '—'}</td>
+                    <td className="mono text-xs">
+                      <div className="flex-col gap-1">
+                        <span title={target.fibc_sha256}>
+                          <span className="text-muted">FIBC </span>
+                          {target.fibc_sha256 ? `${target.fibc_sha256.slice(0, 14)}…` : '—'}
+                        </span>
+                        <span title={target.merkle_root_sha256}>
+                          <span className="text-muted">Merkle </span>
+                          {target.merkle_root_sha256 ? `${target.merkle_root_sha256.slice(0, 14)}…` : '—'}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="mono tabular-nums nowrap">{formatDurationMs(target.elapsed_ms)}</td>
+                    <td className="mono text-xs tabular-nums">
+                      {formatBytes(target.peak_ram_bytes)} / {formatBytes(target.peak_disk_bytes)}
+                    </td>
+                    <td>
+                      <ProofBadge status={target.proof_status} />
+                      {target.cert_artifact_id && (
+                        <div>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => navigate('verify')}
+                          >
+                            Vérifier cert
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <LogViewer logs={activeLogs} onAnnounce={announce} />
+
+      <ColabConfirmModal
+        open={modalSummary !== null}
+        summary={modalSummary}
+        onConfirm={() => void handleConfirmColab()}
+        onCancel={() => {
+          setPendingRequest(null);
+          setModalSummary(null);
+        }}
+      />
+    </div>
+  );
+}

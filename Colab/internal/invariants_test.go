@@ -291,6 +291,9 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	if err := checkNeighborImports("p/b.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/GPU/internal/oracle\"\n")); err == nil {
 		t.Error("expected GPU neighbor import rejection")
 	}
+	if err := checkNeighborImports("p/c.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/Cockpit/internal/api\"\n")); err == nil {
+		t.Error("expected Cockpit neighbor import rejection")
+	}
 
 	// 8. ZeroCUAutomatedGates negative cases.
 	if err := checkZeroCUGateScript("scripts/check.sh", []byte("fibcolab run 1M --yes-"+"spend-cu\n")); err == nil {
@@ -745,6 +748,7 @@ func checkNeighborImports(rel string, data []byte) error {
 	forbidden := []string{
 		"github.com/agbruneau/Fib/CPU",
 		"github.com/agbruneau/Fib/GPU",
+		"github.com/agbruneau/Fib/Cockpit",
 		"github.com/agbruneau/Fibonacci/",
 	}
 	for _, imp := range file.Imports {

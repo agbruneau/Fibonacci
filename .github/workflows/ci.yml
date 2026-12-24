@@ -1,9 +1,10 @@
-# Continuous integration for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + Colab/ FibColab + cross-engine interop).
+# Continuous integration for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + Colab/ FibColab + Cockpit/ FibCockpit + cross-engine interop).
 #
 # Tool versions for Go linters and vulnerability scanners are read directly from
-# CPU/scripts/tools.env, GPU/scripts/tools.env, and Colab/scripts/tools.env
-# (validated for 3-way synchronization by scripts/check.sh --root-only and
-# scripts/check.ps1 -RootOnly). Nothing installs tools at @latest.
+# CPU/scripts/tools.env, GPU/scripts/tools.env, Colab/scripts/tools.env, and
+# Cockpit/scripts/tools.env (validated for 4-way synchronization by
+# scripts/check.sh --root-only and scripts/check.ps1 -RootOnly).
+# Nothing installs tools at @latest.
 
 name: CI
 
@@ -422,6 +423,72 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
 
+  cockpit-gate:
+    name: Cockpit gate (0 CU, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: Cockpit
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: Cockpit/go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: Cockpit/web/pnpm-lock.yaml
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "FAIL: Cockpit/ is not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "OK: gofmt"
+
+      - name: Install web dependencies
+        working-directory: Cockpit/web
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: Cockpit/web
+        shell: bash
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Install Playwright Chromium (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: Cockpit/web
+        shell: powershell
+        run: pnpm exec playwright install chromium
+
+      - name: Run Cockpit gate (Linux, 0 CU)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: bash scripts/check.sh
+
+      - name: Run Cockpit gate (Windows, 0 CU)
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+
   interop-fibc:
     name: Cross-engine FIBC v1 and sci interop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -438,12 +505,12 @@ jobs:
           cache: true
           cache-dependency-path: CPU/go.sum
 
-      - name: Verify 3-way tools.env sync and root Markdown links (Linux)
+      - name: Verify 4-way tools.env sync and root Markdown links (Linux)
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: bash scripts/check.sh --root-only
 
-      - name: Verify 3-way tools.env sync and root Markdown links (Windows)
+      - name: Verify 4-way tools.env sync and root Markdown links (Windows)
         if: matrix.os == 'windows-latest'
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -RootOnly

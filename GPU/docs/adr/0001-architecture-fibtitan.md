@@ -2,7 +2,7 @@
 
 - **Statut** : Accepté et normatif (`PRD.md` v2.2, `2026-12-22`, aligné monorepo `C:\Github\Fib\GPU`)
 - **Module Go** : `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance tierce, `0` `go.sum`)
-- **Références normatives** : [`PRD.md`](../../PRD.md) · [`PLAN.md`](../../PLAN.md) · [`README.md`](../../README.md) · [`../README.md`](../../../README.md) · [`CPU/README.md`](../../../CPU/README.md)
+- **Références normatives** : [`README.md`](../../README.md) · [`../README.md`](../../../README.md) · [`CPU/README.md`](../../../CPU/README.md)
 
 ## 1. Contexte et Objectifs
 

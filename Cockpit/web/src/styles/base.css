@@ -1,0 +1,91 @@
+@layer base {
+  html,
+  body {
+    min-block-size: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a {
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+
+  a:hover {
+    color: var(--accent-text-strong);
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family: var(--font-mono);
+  }
+
+  code {
+    font-size: 0.9em;
+    background-color: var(--bg-surface-3);
+    padding-inline: 0.3rem;
+    padding-block: 0.08rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
+  }
+
+  [data-theme='high-contrast'] :focus-visible {
+    outline-width: 3px;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+    max-inline-size: min(38rem, calc(100vw - 2rem));
+    max-block-size: calc(100vh - 2rem);
+    margin: auto;
+  }
+
+  dialog::backdrop {
+    background-color: rgba(0, 0, 0, 0.8);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  ::selection {
+    background-color: var(--accent-solid);
+    color: var(--accent-on-solid);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    a,
+    button,
+    input,
+    select,
+    textarea {
+      transition:
+        background-color 140ms ease,
+        border-color 140ms ease,
+        color 140ms ease,
+        opacity 140ms ease;
+    }
+  }
+
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    dialog:modal {
+      border: 2px solid Highlight;
+      background-color: Canvas;
+    }
+  }
+}

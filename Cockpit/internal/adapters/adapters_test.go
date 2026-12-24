@@ -1,0 +1,720 @@
+package adapters_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/adapters"
+	"github.com/agbruneau/Fib/Cockpit/internal/artifacts"
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+)
+
+// TestHelperProcess serves as a fast self-contained child process for real
+// RunProcess tests on Windows and Linux without spawning external shells.
+func TestHelperProcess(t *testing.T) {
+	idx := slices.Index(os.Args, "--")
+	if idx < 0 || idx+1 >= len(os.Args) {
+		return
+	}
+	switch os.Args[idx+1] {
+	case "echo":
+		fmt.Fprintln(os.Stdout, "hello-out")
+		fmt.Fprintln(os.Stderr, "hello-err")
+		os.Exit(0)
+	case "exit3":
+		fmt.Fprintln(os.Stderr, "verify mismatch")
+		os.Exit(3)
+	case "sleep":
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	}
+}
+
+func openArtifactsForTest(t *testing.T) *artifacts.Manager {
+	t.Helper()
+	mgr, err := artifacts.Open(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("artifacts.Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if cErr := mgr.Close(); cErr != nil {
+			t.Errorf("artifacts.Close: %v", cErr)
+		}
+	})
+	return mgr
+}
+
+func TestLineCapWriterAndProgressParser(t *testing.T) {
+	t.Parallel()
+
+	var streamed []string
+	w := adapters.NewLineCapWriter(func(line string) {
+		streamed = append(streamed, line)
+	})
+	_, _ = w.Write([]byte("first\r\nsecond"))
+	w.Flush()
+	if len(streamed) != 2 || streamed[0] != "first" || streamed[1] != "second" {
+		t.Fatalf("unexpected lines: %v", streamed)
+	}
+
+	// Oversized line truncation.
+	longLine := strings.Repeat("x", adapters.MaxLineBytes+50) + "\n"
+	_, _ = w.Write([]byte(longLine))
+	lines := w.Lines()
+	if !strings.HasSuffix(lines[len(lines)-1], "...[truncated]") {
+		t.Errorf("expected truncation suffix, got len=%d", len(lines[len(lines)-1]))
+	}
+	// Eviction beyond MaxRetainedLogBytes.
+	chunk := strings.Repeat("a", 2048) + "\n"
+	for range 200 {
+		_, _ = w.Write([]byte(chunk))
+	}
+	if len(w.Joined()) > adapters.MaxRetainedLogBytes+4096 {
+		t.Errorf("retained logs exceeded cap: %d", len(w.Joined()))
+	}
+
+	// Worker progress parser.
+	phase, step, total, ms, ok := adapters.ParseWorkerProgressLine("[worker] phase=takahashi step=12/40 elapsed=345ms")
+	if !ok || phase != "takahashi" || step != 12 || total != 40 || ms != 345 {
+		t.Fatalf("ParseWorkerProgressLine failed: %q %d/%d %d %v", phase, step, total, ms, ok)
+	}
+	if _, _, _, _, ok := adapters.ParseWorkerProgressLine("random log line"); ok {
+		t.Error("expected non-progress line to return ok=false")
+	}
+}
+
+func TestNormalizeExitCodeMatrix(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		engine string
+		code   int
+		ctxErr error
+		stderr string
+		reason string
+		want   string
+	}{
+		{domain.EngineCPU, 0, nil, "", "", domain.ErrCodeOK},
+		{domain.EngineCPU, 1, nil, "io fail", "", domain.ErrCodeRuntimeIO},
+		{domain.EngineCPU, 2, nil, "", "", domain.ErrCodeTimeout},
+		{domain.EngineCPU, 3, nil, "", "", domain.ErrCodeVerifyFailed},
+		{domain.EngineCPU, 4, nil, "memory-limit exceeded", "", domain.ErrCodePreflightRAM},
+		{domain.EngineCPU, 4, nil, "insufficient disk space", "", domain.ErrCodePreflightDisk},
+		{domain.EngineCPU, 4, nil, "bad flag", "", domain.ErrCodeUsage},
+		{domain.EngineCPU, 130, nil, "", "", domain.ErrCodeCanceled},
+		{domain.EngineCPU, -1, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{domain.EngineCPU, -1, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+
+		{domain.EngineGPU, 0, nil, "", "", domain.ErrCodeOK},
+		{domain.EngineGPU, 2, nil, "", "", domain.ErrCodeUsage},
+		{domain.EngineGPU, 3, nil, "", "", domain.ErrCodeVerifyFailed},
+		{domain.EngineGPU, 4, nil, "native worker not found", "", domain.ErrCodeBinaryMissing},
+		{domain.EngineGPU, 4, nil, "spill fs 9p rejected", "", domain.ErrCodePreflightDisk},
+		{domain.EngineGPU, 4, nil, "insufficient RAM", "", domain.ErrCodePreflightRAM},
+		{domain.EngineGPU, 4, nil, "unknown io", "", domain.ErrCodeRuntimeIO},
+		{domain.EngineGPU, 5, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{domain.EngineGPU, 5, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+
+		{domain.EngineColab, 0, nil, "", "", domain.ErrCodeOK},
+		{domain.EngineColab, 2, nil, "", "", domain.ErrCodeUsage},
+		{domain.EngineColab, 3, nil, "", "", domain.ErrCodeVerifyFailed},
+		{domain.EngineColab, 4, nil, "gcloud adc scope missing", "", domain.ErrCodeAuthColab},
+		{domain.EngineColab, 4, nil, "quota exhausted", "", domain.ErrCodeQuotaColab},
+		{domain.EngineColab, 4, nil, "requires --allow-unmeasured", "", domain.ErrCodeUnmeasuredRange},
+		{domain.EngineColab, 4, nil, "nvcc toolchain missing", "", domain.ErrCodeToolchainMissing},
+		{domain.EngineColab, 4, nil, "binary not found", "", domain.ErrCodeBinaryMissing},
+		{domain.EngineColab, 4, nil, "/tmp disk full", "", domain.ErrCodePreflightDisk},
+		{domain.EngineColab, 4, nil, "vm ram too low", "", domain.ErrCodePreflightRAM},
+		{domain.EngineColab, 4, nil, "transport failed", "", domain.ErrCodeRuntimeIO},
+		{domain.EngineColab, 5, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{domain.EngineColab, 5, nil, "", "", domain.ErrCodeTimeout},
+		{"other", 1, context.Canceled, "", "", domain.ErrCodeCanceled},
+		{"other", 1, context.DeadlineExceeded, "", "", domain.ErrCodeTimeout},
+		{"other", 1, nil, "", "", domain.ErrCodeRuntimeIO},
+	}
+
+	for _, tc := range cases {
+		got := adapters.NormalizeExitCode(tc.engine, tc.code, tc.ctxErr, tc.stderr, tc.reason)
+		if got != tc.want {
+			t.Errorf("NormalizeExitCode(%s, %d, %v, %q) = %q, want %q", tc.engine, tc.code, tc.ctxErr, tc.stderr, got, tc.want)
+		}
+	}
+}
+
+func TestArgBuildersEnforcePRDContracts(t *testing.T) {
+	t.Parallel()
+
+	// CPU single N: explicit -algo, -timeout, pure decimal -n, -merkle-chunk 16M, NO -d.
+	cpuReq := domain.CreateJobRequestDTO{N: "100K", Precision: 12, ChallengePrimes: 20}
+	cpuSpec := domain.TargetSpecDTO{
+		TargetID:           domain.TargetCPUFibCalc,
+		MemoryLimit:        "4G",
+		GCControl:          "aggressive",
+		Threshold:          1024,
+		FFTThreshold:       2048,
+		StrassenThreshold:  512,
+		Calibrate:          true,
+		AutoCalibrate:      true,
+		CalibrationProfile: "prof.json",
+	}
+	cpuArgs := adapters.BuildFibCalcArgs(cpuReq, cpuSpec, 100000, "/tmp/c.cert.json", "")
+	if slices.Contains(cpuArgs, "-d") {
+		t.Errorf("fibcalc args must never include -d: %v", cpuArgs)
+	}
+	for _, pair := range [][2]string{{"-algo", "fast"}, {"-n", "100000"}, {"-format", "sci"}, {"-merkle-chunk", "16M"}, {"-cert-out", "/tmp/c.cert.json"}} {
+		idx := slices.Index(cpuArgs, pair[0])
+		if idx < 0 || idx+1 >= len(cpuArgs) || cpuArgs[idx+1] != pair[1] {
+			t.Errorf("expected %s %s in %v", pair[0], pair[1], cpuArgs)
+		}
+	}
+
+	// CPU list mode: MUST NOT pass -cert-out.
+	listArgs := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{List: "0,1,10"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 0, "/tmp/c.cert.json", "")
+	if slices.Contains(listArgs, "-cert-out") {
+		t.Errorf("fibcalc -list must not pass -cert-out: %v", listArgs)
+	}
+
+	// GPU default D-08 vs opt-in export (-o NEVER combined with --format sci, NEVER -q).
+	phFalse := false
+	gpuArgsSci := adapters.BuildFibTitanArgs(
+		domain.CreateJobRequestDTO{N: "100", Precision: 10, ChallengePrimes: 24},
+		domain.TargetSpecDTO{TargetID: domain.TargetGPUCUDA, Compact: "sb2", LeafLimbs: "64", PunchHole: &phFalse, CheckpointPolicy: "half", KeepCheckpoints: true, Threads: 8},
+		"calc", "100", "cuda",
+		adapters.FibTitanRunPaths{SpillDir: "/var/tmp/fibcockpit/spill/j1", CertOutPath: "/mnt/c/c.cert.json"},
+	)
+	if slices.Contains(gpuArgsSci, "-q") || slices.Contains(gpuArgsSci, "-o") {
+		t.Errorf("fibtitan D-08 must not pass -q or -o: %v", gpuArgsSci)
+	}
+	if !slices.Contains(gpuArgsSci, "--no-punch-hole") || !slices.Contains(gpuArgsSci, "--merkle-chunk") {
+		t.Errorf("missing expected flags in %v", gpuArgsSci)
+	}
+
+	gpuArgsBin := adapters.BuildFibTitanArgs(
+		domain.CreateJobRequestDTO{N: "100", ExportFIBC: true},
+		domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc},
+		"calc", "100", "inproc",
+		adapters.FibTitanRunPaths{OutputPath: "/tmp/out.fibc", CertOutPath: "/tmp/c.cert.json"},
+	)
+	if slices.Contains(gpuArgsBin, "--format") {
+		t.Errorf("fibtitan with -o must not combine --format sci: %v", gpuArgsBin)
+	}
+
+	// Colab args: --yes-spend-cu, --merkle-chunk 16M, --burn-rate, clamped timeout.
+	rate := 2.0
+	maxCU := 5.0
+	colabArgs := adapters.BuildFibColabArgs(
+		domain.CreateJobRequestDTO{N: "1M", TimeoutSec: 9999, Precision: 12, ChallengePrimes: 20},
+		domain.TargetSpecDTO{
+			TargetID:         domain.TargetColabCrossVerify,
+			GPUTier:          "T4",
+			ConfirmSpendCU:   true,
+			MaxCU:            &maxCU,
+			BurnRate:         &rate,
+			FallbackTier:     true,
+			FallbackCPU:      true,
+			HighMem:          true,
+			AllowUnmeasured:  true,
+			RemoteFIBCVerify: true,
+			ColabCheckpoint:  true,
+			KeepSession:      true,
+			CPUAlgo:          "fast",
+			LeaseFile:        "leases.json",
+		},
+		1_000_000, "fc-ckp-abc", "/tmp/col.cert.json",
+	)
+	if !slices.Contains(colabArgs, "--yes-spend-cu") || !slices.Contains(colabArgs, "3000s") || !slices.Contains(colabArgs, "16M") {
+		t.Errorf("unexpected colab args: %v", colabArgs)
+	}
+
+	// WSL supervised command uses python3 -I and embedded script (0 shell).
+	wslBin, wslArgs := adapters.BuildWSLSupervisedCommand("", "/mnt/c/GPU/build/fibtitan", []string{"calc", "10"}, []string{"/var/tmp/fibcockpit/spill/j1"})
+	if wslBin != "wsl.exe" || !slices.Contains(wslArgs, "/usr/bin/python3") || !slices.Contains(wslArgs, "-I") || !strings.Contains(adapters.WSLSupervisorScript(), "os.killpg") {
+		t.Errorf("unexpected WSL supervisor command: %s %v", wslBin, wslArgs)
+	}
+}
+
+func TestRunProcessRealSubprocess(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+
+	// Success run capturing stdout and stderr.
+	var gotOut, gotErr []string
+	res := adapters.RunProcess(t.Context(), adapters.ProcessSpec{
+		Bin:           exe,
+		Args:          []string{"-test.run=^TestHelperProcess$", "--", "echo"},
+		Mode:          adapters.ProcessModeLocal,
+		CaptureStdout: true,
+		OnStdoutLine:  func(l string) { gotOut = append(gotOut, l) },
+		OnStderrLine:  func(l string) { gotErr = append(gotErr, l) },
+	})
+	if res.ExitCode != 0 || res.Err != nil || !strings.Contains(string(res.Stdout), "hello-out") || !strings.Contains(res.Stderr, "hello-err") {
+		t.Fatalf("unexpected echo result: %+v", res)
+	}
+	if len(gotOut) == 0 || len(gotErr) == 0 {
+		t.Errorf("callbacks missed output: out=%v err=%v", gotOut, gotErr)
+	}
+
+	// Non-zero exit code propagation.
+	res3 := adapters.RunProcess(t.Context(), adapters.ProcessSpec{
+		Bin:  exe,
+		Args: []string{"-test.run=^TestHelperProcess$", "--", "exit3"},
+		Mode: adapters.ProcessModeLocal,
+	})
+	if res3.ExitCode != 3 {
+		t.Errorf("expected exit 3, got %d (err=%v)", res3.ExitCode, res3.Err)
+	}
+
+	// Cancellation kills sleeping child cleanly.
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	resKill := adapters.RunProcess(ctx, adapters.ProcessSpec{
+		Bin:  exe,
+		Args: []string{"-test.run=^TestHelperProcess$", "--", "sleep"},
+		Mode: adapters.ProcessModeLocal,
+	})
+	if resKill.ExitCode == 0 {
+		t.Error("expected canceled sleep process to fail")
+	}
+}
+
+func TestRunnerDoctorPlanExecuteVerifyCompare(t *testing.T) {
+	t.Parallel()
+	art := openArtifactsForTest(t)
+	tmpRepo := t.TempDir()
+
+	// Seed a certificate for verify & compare tests.
+	sampleCert := `{"cert_version":"1.1","protocol_version":4,"engine":"inproc","regime":"R0","n":94,"bitlen":65,"limbs":2,"fibc_sha256":"4ceedd99","boundary_sha256":"bbbb","low_limbs":[1,2],"top_limbs":[3],"sci":"1.974027e+19","sci_precision":7,"parent_cassini_ok":true,"step_mod_ok":true,"challenge_primes":[7],"residues":[3],"peak_disk_bytes":0,"ram_peak_bytes":4096,"elapsed_ms":5,"local_cu_cost":0,"merkle_chunk_bytes":16777216,"merkle_root_sha256":"mmmm","cert_sha256":"cccc"}`
+	if err := art.WriteCert("left.cert.json", []byte(sampleCert)); err != nil {
+		t.Fatal(err)
+	}
+	if err := art.WriteCert("right.cert.json", []byte(sampleCert)); err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedSpecs []adapters.ProcessSpec
+	fakeExec := func(ctx context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		capturedSpecs = append(capturedSpecs, spec)
+		if spec.OnStderrLine != nil && slices.Contains(spec.Args, "calc") {
+			spec.OnStderrLine("[worker] phase=ntt step=2/4 elapsed=10ms")
+		}
+		switch {
+		case slices.Contains(spec.Args, "doctor"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"os":"linux","cpu_cores":24,"ram_total_bytes":68000000000,"ram_avail_bytes":40000000000,"spill_dir":"/var/tmp","spill_fs":"ext4","disk_free_bytes":100000000000,"disk_profile":"B","wsl2":true,"wsl_mnt_c_free_bytes":90000000000,"has_gpu":true,"gpu_name":"RTX 5080","gpu_vram_total_bytes":17000000000,"gpu_vram_free_bytes":14000000000,"cuda_worker_path":"/mnt/c/GPU/build/fibtitan-cuda","ok":true}`),
+			}
+		case slices.Contains(spec.Args, "auth-check"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"colab_bin":"colab","colab_version":"0.2.0","auth_mode":"adc","email":"u@example.com","missing_scopes":[],"usage_balance_cu":42.5,"usage_rate_cu_hour":3.09,"active_assignments":1,"sessions":[{"name":"fc-1","endpoint":"m-1"}],"orphan_sessions":[{"name":"fc-orph","endpoint":"m-2","orphan":true}],"ok":true}`),
+			}
+		case slices.Contains(spec.Args, "plan") && slices.Contains(spec.Args, "--gpu-profile"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"n":"1000000","mode":"gpu","gpu_profile":"L4","gpu_tier":"L4","regime":"R1","derived_timeout_sec":"180","burn_rate_cu_hour":3.09,"burn_rate_measured":true,"estimated_max_cu":0.19,"feasible":true,"warnings":[]}`),
+			}
+		case slices.Contains(spec.Args, "plan") && slices.Contains(spec.Args, "999999999999"):
+			// Simulate fibtitan plan exit 4 with empty stdout (D6 / CRIT-05).
+			return adapters.ProcessResult{ExitCode: 4, Stderr: "insufficient disk space", Err: errors.New("exit 4")}
+		case slices.Contains(spec.Args, "plan"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"n":100000,"regime":"R1","engine":"inproc","leaf_limbs":0,"toom_chain":[],"peak_ram_bytes":65536,"peak_disk_bytes":0,"ok":true}`),
+			}
+		case slices.Contains(spec.Args, "calc"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"n":94,"regime":"R2","engine":"cuda","bitlen":65,"limbs":2,"fibc_sha256":"4ceedd99","boundary_sha256":"bbbb","sci":"1.974027e+19","sci_precision":7,"peak_disk_bytes":0,"ram_peak_bytes":65536,"elapsed_ms":15,"local_cu_cost":0,"disk_released":true,"certificate":{"cert_version":"1.1","merkle_root_sha256":"mmmm"}}`),
+			}
+		case slices.Contains(spec.Args, "list") && !slices.Contains(spec.Args, "-algo"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"targets":[10,94],"engine":"inproc","regime":"R1","peak_disk_bytes":0,"ram_peak_bytes":65536,"elapsed_ms":7,"local_cu_cost":0,"disk_released":true,"items":[{"n":10,"bitlen":6,"limbs":1,"sci":"5.5e+1","sci_precision":7,"fibc_sha256":"aa","boundary_sha256":"bb","certificate":{"cert_version":"1.1","n":10,"bitlen":6,"limbs":1,"sci":"5.5e+1"}},{"n":94,"bitlen":65,"limbs":2,"sci":"1.974027e+19","sci_precision":7,"fibc_sha256":"cc","boundary_sha256":"dd","certificate":{"cert_version":"1.1","n":94,"bitlen":65,"limbs":2,"sci":"1.974027e+19"}}]}`),
+			}
+		case slices.Contains(spec.Args, "probe"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"session":"fc-ckp-1","gpu_tier":"L4","gpu_name":"NVIDIA L4","ram_total_bytes":"55000000000","elapsed_ms":"1200","ok":true}`),
+			}
+		case slices.Contains(spec.Args, "cross-verify") || (slices.Contains(spec.Args, "run") && slices.Contains(spec.Args, "--yes-spend-cu")):
+			if ctx.Err() != nil {
+				return adapters.ProcessResult{ExitCode: 5, Stderr: "canceled", Err: ctx.Err()}
+			}
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"command":"cross-verify","mode":"cross-verify","bitlen":"65","limbs":"2","session":"fc-ckp-1","gpu_tier":"L4","proof_status":"REMOTE_DUAL_ENGINE_AGREEMENT","sci":"1.974027e+19","sci_precision":7,"fibc_sha256":"4ceedd99","boundary_sha256":"bbbb","merkle_root_sha256":"mmmm","ed25519_verified":true,"elapsed_ms":"2500","remote_purged":true,"ok":true,"gpu":{"engine":"cuda","regime":"R2","peak_ram_bytes":"1000","peak_disk_bytes":"0"}}`),
+			}
+		case slices.Contains(spec.Args, "up"):
+			return adapters.ProcessResult{Stdout: []byte(`{"action":"up","session":"fc-ckp-up","endpoint":"m-1","gpu_tier":"L4","url":"https://colab.local/m-1","ok":true}`)}
+		case slices.Contains(spec.Args, "url"):
+			return adapters.ProcessResult{Stdout: []byte(`{"action":"url","session":"fc-ckp-up","url":"https://colab.local/m-1","ok":true}`)}
+		case slices.Contains(spec.Args, "stop"):
+			return adapters.ProcessResult{Stdout: []byte(`{"action":"stop","stopped_sessions":["fc-ckp-up"],"sessions":[],"ok":true}`)}
+		case slices.Contains(spec.Args, "verify") && slices.Contains(spec.Args, "--json"):
+			return adapters.ProcessResult{Stdout: []byte(`{"status":"VERIFIED_END_TO_END","target_kind":"fibc","verified":true,"n":94,"bitlen":65,"limbs":2,"fibc_sha256":"4ceedd99","sci":"1.974027e+19","merkle_root_sha256":"mmmm","merkle_verified":true,"ed25519_verified":false,"verify_ms":4}`)}
+		case slices.Contains(spec.Args, "-compare-cert"):
+			return adapters.ProcessResult{Stdout: []byte("CERT_COMPARE: MATCH (inproc vs fibcalc)\n  n : 94\n")}
+		case slices.Contains(spec.Args, "-verify"):
+			return adapters.ProcessResult{Stdout: []byte("CERT_CONSISTENT_NOT_E2E_PROOF: kind=cert items=1 N=94 bitlen=65 limbs=2 fibc_sha256=4ceedd99\nboundary_sha256=bbbb sci=1.974027e+19 primes=16 verify_ms=3\nmerkle_chunk_bytes=16777216 merkle_root_sha256=mmmm merkle_verified=true\ned25519_verified=true\n")}
+		case slices.Contains(spec.Args, "-algo"):
+			if idx := slices.Index(spec.Args, "-cert-out"); idx >= 0 && idx+1 < len(spec.Args) {
+				_ = os.WriteFile(spec.Args[idx+1], []byte(sampleCert), 0o600)
+			}
+			return adapters.ProcessResult{Stdout: []byte("1.974027e+19\n")}
+		default:
+			return adapters.ProcessResult{ExitCode: 1, Err: errors.New("unhandled mock spec")}
+		}
+	}
+
+	runner := adapters.New(tmpRepo, art).WithTestConfig("linux", fakeExec, adapters.BinaryOverrides{
+		FibCalcWSL:  "/fake/fibcalc",
+		FibTitanWSL: "/fake/fibtitan",
+		FibColabWSL: "/fake/fibcolab",
+		WSLBin:      "wsl.exe",
+	})
+
+	// Doctor aggregates WSL/Linux + Colab orphan warning.
+	doc := runner.Doctor(t.Context())
+	if doc.LocalWSL == nil || !doc.LocalWSL.OK || doc.Colab == nil || len(doc.Colab.Orphans) != 1 || len(doc.Warnings) == 0 {
+		t.Fatalf("unexpected Doctor result: %+v", doc)
+	}
+
+	// Plan happy path + D6 empty-stdout non-zero plan returning structured GPUPlanDTO.
+	planOK, err := runner.Plan(t.Context(), domain.PlanRequestDTO{N: "100000"})
+	if err != nil || planOK.CPU == nil || planOK.GPU == nil || !planOK.GPU.OK || planOK.Colab == nil || !planOK.Colab.OK {
+		t.Fatalf("unexpected Plan OK result: %+v err=%v", planOK, err)
+	}
+	planFailGPU, err := runner.Plan(t.Context(), domain.PlanRequestDTO{N: "999999999999", Targets: []string{domain.TargetGPUCUDA}})
+	if err != nil || planFailGPU.GPU == nil || planFailGPU.GPU.OK || planFailGPU.GPU.Feasible {
+		t.Fatalf("expected HTTP-200 resilient GPUPlanDTO{ok:false}, got %+v err=%v", planFailGPU, err)
+	}
+
+	// Execute CPU single + list.
+	cpuRes := runner.ExecuteTarget(t.Context(), "job_cpu1", domain.CreateJobRequestDTO{N: "94"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{})
+	if cpuRes.Status != domain.JobStatusCompleted || cpuRes.CertArtifactID == "" || cpuRes.BoundarySHA256 != "bbbb" {
+		t.Fatalf("unexpected CPU result: %+v", cpuRes)
+	}
+	cpuList := runner.ExecuteTarget(t.Context(), "job_cpu2", domain.CreateJobRequestDTO{List: "0,1,94"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{})
+	if cpuList.Status != domain.JobStatusCompleted || cpuList.Sci != "1.974027e+19" {
+		t.Fatalf("unexpected CPU list result: %+v", cpuList)
+	}
+
+	// Execute GPU calc with progress callback + GPU list with D11 unit cert splitting.
+	var gotProgress bool
+	gpuRes := runner.ExecuteTarget(t.Context(), "job_gpu1", domain.CreateJobRequestDTO{N: "94"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUCUDA}, adapters.ExecutionCallbacks{
+		OnProgress: func(p domain.TargetProgressDTO) {
+			if p.Phase == "ntt" && p.Step == 2 && p.Total == 4 {
+				gotProgress = true
+			}
+		},
+	})
+	if gpuRes.Status != domain.JobStatusCompleted || !gotProgress || gpuRes.MerkleRootSHA256 != "mmmm" {
+		t.Fatalf("unexpected GPU calc result: %+v progress=%v", gpuRes, gotProgress)
+	}
+
+	gpuList := runner.ExecuteTarget(t.Context(), "job_gpu2", domain.CreateJobRequestDTO{List: "10,94"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{})
+	if gpuList.Status != domain.JobStatusCompleted || len(gpuList.CertArtifactIDs) != 2 {
+		t.Fatalf("expected 2 split unit certs from fibtitan list, got %+v", gpuList)
+	}
+	if _, err := art.ResolvePath(domain.ScopeCerts, "job_gpu2_n10.cert.json"); err != nil {
+		t.Errorf("missing split cert job_gpu2_n10.cert.json: %v", err)
+	}
+
+	// Execute Colab probe + cross-verify + session up/url/stop.
+	var colabSession string
+	probeRes := runner.ExecuteTarget(t.Context(), "job_col1", domain.CreateJobRequestDTO{N: "0"}, domain.TargetSpecDTO{TargetID: domain.TargetColabProbe, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{
+		OnColabSession: func(s string) { colabSession = s },
+	})
+	if probeRes.Status != domain.JobStatusCompleted || !strings.HasPrefix(colabSession, "fc-ckp-") {
+		t.Fatalf("unexpected Colab probe result: %+v session=%q", probeRes, colabSession)
+	}
+	cvRes := runner.ExecuteTarget(t.Context(), "job_col2", domain.CreateJobRequestDTO{N: "94"}, domain.TargetSpecDTO{TargetID: domain.TargetColabCrossVerify, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if cvRes.Status != domain.JobStatusCompleted || cvRes.ProofStatus != domain.ProofRemoteDualEngine {
+		t.Fatalf("unexpected Colab cross-verify result: %+v", cvRes)
+	}
+	noConsent := runner.ExecuteTarget(t.Context(), "job_col3", domain.CreateJobRequestDTO{N: "94"}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: false}, adapters.ExecutionCallbacks{})
+	if noConsent.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected ERR_USAGE without confirm_spend_cu, got %+v", noConsent)
+	}
+
+	upResp := runner.ColabSessionUp(t.Context(), domain.ColabSessionUpRequestDTO{GPUTier: "L4", TTLSec: 600, MaxCU: 5, ConfirmSpendCU: true})
+	if !upResp.OK || upResp.Session == "" {
+		t.Fatalf("ColabSessionUp failed: %+v", upResp)
+	}
+	urlResp := runner.ColabSessionURL(t.Context(), "fc-ckp-up")
+	if !urlResp.OK || urlResp.URL == "" {
+		t.Fatalf("ColabSessionURL failed: %+v", urlResp)
+	}
+	stopResp := runner.ColabStop(t.Context(), domain.ColabStopRequestDTO{Scope: "orphans"})
+	if !stopResp.OK || len(stopResp.Stopped) != 1 {
+		t.Fatalf("ColabStop failed: %+v", stopResp)
+	}
+
+	// Verify (fibtitan JSON + fibcalc key=value with boundary_sha256) and CompareCerts (NO -q!).
+	vTitan := runner.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "left.cert.json", Verifier: "fibtitan"})
+	if !vTitan.OK || vTitan.Status != domain.ProofVerifiedEndToEnd || vTitan.Details == nil {
+		t.Fatalf("VerifyArtifact fibtitan failed: %+v", vTitan)
+	}
+	vCalc := runner.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "left.cert.json", Verifier: "fibcalc"})
+	if !vCalc.OK || vCalc.BoundarySHA256 != "bbbb" || vCalc.Ed25519Verified == nil || !*vCalc.Ed25519Verified {
+		t.Fatalf("VerifyArtifact fibcalc failed: %+v", vCalc)
+	}
+	cmp := runner.CompareCerts(t.Context(), domain.CompareCertsRequestDTO{
+		LeftScope: domain.ScopeCerts, LeftID: "left.cert.json",
+		RightScope: domain.ScopeCerts, RightID: "right.cert.json",
+	})
+	if !cmp.Match || cmp.Status != "MATCH" {
+		t.Fatalf("CompareCerts failed: %+v", cmp)
+	}
+
+	// Verify CRIT-03: CompareCerts invoked fibcalc with -verify, -compare-cert, -machine, and NEVER -q.
+	foundCmp := false
+	for _, sp := range capturedSpecs {
+		if slices.Contains(sp.Args, "-compare-cert") {
+			foundCmp = true
+			if !slices.Contains(sp.Args, "-verify") || !slices.Contains(sp.Args, "-machine") || slices.Contains(sp.Args, "-q") {
+				t.Errorf("CRIT-03 violation in compare-cert args: %v", sp.Args)
+			}
+		}
+	}
+	if !foundCmp {
+		t.Error("did not capture compare-cert invocation")
+	}
+
+	// Windows WSL spill routing invariant (D1): verify /var/tmp/fibcockpit/spill/<job_id>, NEVER /mnt/c!
+	winMockRepo := tmpRepo
+	if filepath.VolumeName(winMockRepo) == "" {
+		winMockRepo = "/fake/repo"
+	}
+	var wslSpecs []adapters.ProcessSpec
+	winRunner := adapters.New(winMockRepo, art).WithTestConfig("windows", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		wslSpecs = append(wslSpecs, spec)
+		return adapters.ProcessResult{
+			Stdout: []byte(`{"n":100,"regime":"R2","engine":"cuda","bitlen":69,"limbs":2,"fibc_sha256":"aa","boundary_sha256":"bb","sci":"3.54e+20","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1"}}`),
+		}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+	_ = winRunner.ExecuteTarget(t.Context(), "job_wsl1", domain.CreateJobRequestDTO{N: "100"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUCUDA, CheckpointPolicy: "half"}, adapters.ExecutionCallbacks{})
+	if len(wslSpecs) != 1 || wslSpecs[0].Mode != adapters.ProcessModeWSLSupervised {
+		t.Fatalf("expected WSLSupervised mode for gpu:cuda on Windows, got %+v", wslSpecs)
+	}
+	spillIdx := slices.Index(wslSpecs[0].Args, "--spill-dir")
+	if spillIdx < 0 || wslSpecs[0].Args[spillIdx+1] != "/var/tmp/fibcockpit/spill/job_wsl1" {
+		t.Errorf("D1 violation: expected ext4 /var/tmp/fibcockpit/spill/job_wsl1, got args %v", wslSpecs[0].Args)
+	}
+}
+
+func TestRunnerErrorBranchesAndEdgeCases(t *testing.T) {
+	t.Parallel()
+	art := openArtifactsForTest(t)
+	tmpRepo := t.TempDir()
+	if err := art.WriteCert("a.cert.json", []byte(`{"cert_version":"1.1","n":10,"boundary_sha256":"b1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := art.WriteCert("b.cert.json", []byte(`{"cert_version":"1.1","n":10,"boundary_sha256":"b2"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	failExec := func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "-compare-cert") {
+			return adapters.ProcessResult{
+				ExitCode: 3,
+				Stdout:   []byte("CERT_COMPARE: MISMATCH (a vs b)\n  DIFF fibc_sha256 left=aa right=bb\n"),
+				Stderr:   "mismatch",
+				Err:      errors.New("exit 3"),
+			}
+		}
+		return adapters.ProcessResult{ExitCode: 4, Stderr: "process failure", Err: errors.New("exit 4")}
+	}
+
+	r := adapters.New(tmpRepo, art).WithTestConfig("windows", failExec, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+
+	// Doctor on Windows exercises both LocalWindows and LocalWSL failure warnings + emptyColabStatus.
+	doc := r.Doctor(t.Context())
+	if doc.LocalWindows == nil || doc.LocalWindows.OK || doc.LocalWSL == nil || doc.LocalWSL.OK || len(doc.Warnings) < 2 {
+		t.Fatalf("expected failing Windows+WSL doctor warnings, got %+v", doc)
+	}
+
+	// Plan edge cases: invalid N, CPU large N + gmp, GPU inproc/cuda, Colab invalid profile & failure.
+	if _, err := r.Plan(t.Context(), domain.PlanRequestDTO{N: "bad"}); err == nil {
+		t.Error("expected Plan error on bad N")
+	}
+	pLarge, err := r.Plan(t.Context(), domain.PlanRequestDTO{
+		N:          "2B",
+		Targets:    []string{domain.TargetCPUFibCalc, domain.TargetGPUInproc, domain.TargetGPUCPU, domain.TargetColabCPU},
+		CPUAlgo:    "gmp",
+		GPUProfile: "INVALID",
+		ColabMode:  "cpu",
+		Compact:    "sb2",
+	})
+	if err != nil || pLarge.CPU == nil || len(pLarge.CPU.Warnings) == 0 || pLarge.Colab == nil || pLarge.Colab.OK {
+		t.Fatalf("unexpected large plan: %+v err=%v", pLarge, err)
+	}
+
+	// Unsupported target ID.
+	badTarget := r.ExecuteTarget(t.Context(), "j_bad", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: "nope"}, adapters.ExecutionCallbacks{})
+	if badTarget.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected ERR_USAGE for unsupported target, got %+v", badTarget)
+	}
+
+	// CPU error branches: invalid N, non-zero exit, canceled exit, exportFIBC, gmp.
+	if res := r.ExecuteTarget(t.Context(), "j_c1", domain.CreateJobRequestDTO{N: "bad"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected CPU bad N ERR_USAGE, got %+v", res)
+	}
+	if res := r.ExecuteTarget(t.Context(), "j_c2", domain.CreateJobRequestDTO{N: "10", ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc, CPUAlgo: "gmp"}, adapters.ExecutionCallbacks{}); res.Status != domain.JobStatusFailed {
+		t.Errorf("expected CPU gmp failure, got %+v", res)
+	}
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if res := r.ExecuteTarget(cancelCtx, "j_c3", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{}); res.Status != domain.JobStatusFailed && res.Status != domain.JobStatusCanceled {
+		t.Errorf("expected failed/canceled CPU, got %+v", res)
+	}
+
+	// GPU error branches: invalid input, range expansion, exportFIBC, malformed JSON.
+	if res := r.ExecuteTarget(t.Context(), "j_g1", domain.CreateJobRequestDTO{N: "bad"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeUsage {
+		t.Errorf("expected GPU bad N ERR_USAGE, got %+v", res)
+	}
+	if res := r.ExecuteTarget(t.Context(), "j_g2", domain.CreateJobRequestDTO{Range: "1..3", ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc, CheckpointPolicy: "all"}, adapters.ExecutionCallbacks{}); res.Status != domain.JobStatusFailed {
+		t.Errorf("expected GPU range fail, got %+v", res)
+	}
+
+	rBadJSON := adapters.New(tmpRepo, art).WithTestConfig("linux", func(_ context.Context, _ adapters.ProcessSpec) adapters.ProcessResult {
+		return adapters.ProcessResult{Stdout: []byte("{bad-json")}
+	}, adapters.BinaryOverrides{})
+	if res := rBadJSON.ExecuteTarget(t.Context(), "j_g3", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeRuntimeIO {
+		t.Errorf("expected malformed GPU calc JSON error, got %+v", res)
+	}
+	if res := rBadJSON.ExecuteTarget(t.Context(), "j_g4", domain.CreateJobRequestDTO{List: "1,2"}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{}); res.ErrorCode != domain.ErrCodeRuntimeIO {
+		t.Errorf("expected malformed GPU list JSON error, got %+v", res)
+	}
+
+	// Colab failure + cancel safety-net stop + session error branches.
+	var stopCalled bool
+	rCol := adapters.New(tmpRepo, art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if slices.Contains(spec.Args, "stop") {
+			stopCalled = true
+		}
+		return adapters.ProcessResult{ExitCode: 5, Stderr: "canceled", Err: context.Canceled}
+	}, adapters.BinaryOverrides{})
+	cRes := rCol.ExecuteTarget(cancelCtx, "j_col_c", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if !stopCalled || cRes.Status != domain.JobStatusCanceled {
+		t.Errorf("expected cancel safety-net stop and canceled status, got stop=%v res=%+v", stopCalled, cRes)
+	}
+	if pRes := rCol.ExecuteTarget(cancelCtx, "j_col_p", domain.CreateJobRequestDTO{N: "0"}, domain.TargetSpecDTO{TargetID: domain.TargetColabProbe, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{}); pRes.Status != domain.JobStatusCanceled {
+		t.Errorf("expected canceled probe, got %+v", pRes)
+	}
+	if up := r.ColabSessionUp(t.Context(), domain.ColabSessionUpRequestDTO{GPUTier: "L4", TTLSec: 60, ConfirmSpendCU: false}); up.OK {
+		t.Error("expected session up failure without consent")
+	}
+	if up := r.ColabSessionUp(t.Context(), domain.ColabSessionUpRequestDTO{GPUTier: "L4", TTLSec: 60, MaxCU: 5, HighMem: true, AllowUnmeasured: true, LeaseFile: "l.json", ConfirmSpendCU: true}); up.OK {
+		t.Error("expected session up failure from failing exec")
+	}
+	if u := r.ColabSessionURL(t.Context(), "BAD"); u.OK {
+		t.Error("expected session URL validation error")
+	}
+	if u := r.ColabSessionURL(t.Context(), "fc-ckp-1"); u.OK {
+		t.Error("expected session URL exec error")
+	}
+	if st := r.ColabStop(t.Context(), domain.ColabStopRequestDTO{Scope: "single", Session: "../bad"}); st.OK {
+		t.Error("expected stop bad target error")
+	}
+	if st := r.ColabStop(t.Context(), domain.ColabStopRequestDTO{Scope: "bad"}); st.OK {
+		t.Error("expected stop bad scope error")
+	}
+	if st := r.ColabStop(t.Context(), domain.ColabStopRequestDTO{Scope: "all"}); st.OK {
+		t.Error("expected stop exec failure")
+	}
+
+	// Verify & Compare error branches + DIFF parsing.
+	if v := r.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "bad"}); v.OK {
+		t.Error("expected bad verifier failure")
+	}
+	if v := r.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "missing.cert.json", Verifier: "fibtitan"}); v.ErrorCode != domain.ErrCodeNotFound {
+		t.Errorf("expected ERR_NOT_FOUND, got %+v", v)
+	}
+	chkIdx := uint64(0)
+	if v := r.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "fibtitan", ChallengePrimes: 16, MerkleChunk: "16M", MerkleRoot: strings.Repeat("a", 64), VerifyMerkleChunk: &chkIdx, RequireEd25519: true}); v.OK {
+		t.Error("expected failing fibtitan verify")
+	}
+	if v := r.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "a.cert.json", Verifier: "fibcalc", ChallengePrimes: 16, MerkleChunk: "16M", MerkleRoot: strings.Repeat("a", 64), RequireEd25519: true}); v.OK {
+		t.Error("expected failing fibcalc verify")
+	}
+	cmpMis := r.CompareCerts(t.Context(), domain.CompareCertsRequestDTO{LeftScope: domain.ScopeCerts, LeftID: "a.cert.json", RightScope: domain.ScopeCerts, RightID: "b.cert.json"})
+	if cmpMis.Match || cmpMis.Status != "MISMATCH" || len(cmpMis.Diffs) != 1 || cmpMis.Diffs[0].Field != "fibc_sha256" {
+		t.Fatalf("expected parsed MISMATCH diff, got %+v", cmpMis)
+	}
+	if cmpMiss := r.CompareCerts(t.Context(), domain.CompareCertsRequestDTO{LeftScope: domain.ScopeCerts, LeftID: "missing.cert.json", RightScope: domain.ScopeCerts, RightID: "b.cert.json"}); cmpMiss.ErrorCode != domain.ErrCodeNotFound {
+		t.Errorf("expected left missing ERR_NOT_FOUND, got %+v", cmpMiss)
+	}
+	if cmpMissR := r.CompareCerts(t.Context(), domain.CompareCertsRequestDTO{LeftScope: domain.ScopeCerts, LeftID: "a.cert.json", RightScope: domain.ScopeCerts, RightID: "missing.cert.json"}); cmpMissR.ErrorCode != domain.ErrCodeNotFound {
+		t.Errorf("expected right missing ERR_NOT_FOUND, got %+v", cmpMissR)
+	}
+
+	// Nil artifacts guard on Verify & Compare.
+	rNilArt := adapters.New(tmpRepo, nil)
+	if v := rNilArt.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "a.cert.json"}); v.ErrorCode != domain.ErrCodeRuntimeIO {
+		t.Errorf("expected nil artifacts error on Verify, got %+v", v)
+	}
+	if c := rNilArt.CompareCerts(t.Context(), domain.CompareCertsRequestDTO{}); c.ErrorCode != domain.ErrCodeRuntimeIO {
+		t.Errorf("expected nil artifacts error on Compare, got %+v", c)
+	}
+
+	// Real subprocess cancel in ProcessModeColabCooperative mode.
+	exe, exeErr := os.Executable()
+	if exeErr == nil {
+		cCtx, cCancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+		defer cCancel()
+		cProc := adapters.RunProcess(cCtx, adapters.ProcessSpec{
+			Bin:         exe,
+			Args:        []string{"-test.run=^TestHelperProcess$", "--", "sleep"},
+			Mode:        adapters.ProcessModeColabCooperative,
+			GracePeriod: 80 * time.Millisecond,
+		})
+		if cProc.ExitCode == 0 {
+			t.Error("expected cooperative canceled sleep process to exit non-zero")
+		}
+	}
+
+	// Additional binary fallback, OnLog callback, WSL resume/export, and doctor exit-non-zero JSON coverage.
+	fbRepo := t.TempDir()
+	for _, rel := range []string{"CPU/fibcalc.exe", "Colab/build/fibcolab"} {
+		p := filepath.Join(fbRepo, filepath.FromSlash(rel))
+		if mkErr := os.MkdirAll(filepath.Dir(p), 0o700); mkErr != nil {
+			t.Fatal(mkErr)
+		}
+		if wErr := os.WriteFile(p, []byte("bin"), 0o600); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+	var logCount int
+	rFB := adapters.New(fbRepo, art).WithTestConfig("windows", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		if spec.OnStdoutLine != nil {
+			spec.OnStdoutLine("line-out")
+		}
+		if spec.OnStderrLine != nil {
+			spec.OnStderrLine("line-err")
+		}
+		if slices.Contains(spec.Args, "doctor") {
+			return adapters.ProcessResult{ExitCode: 4, Stdout: []byte(`{"os":"windows","ok":true}`), Stderr: "partial fail"}
+		}
+		if slices.Contains(spec.Args, "calc") {
+			return adapters.ProcessResult{Stdout: []byte(`{"n":10,"regime":"R2","engine":"cpu","bitlen":6,"limbs":1,"fibc_sha256":"aa","sci":"5.5e+1","sci_precision":7,"disk_released":true,"certificate":{"cert_version":"1.1","ed25519_sig":"sig"}}`)}
+		}
+		return adapters.ProcessResult{Stdout: []byte(`{"ok":true}`)}
+	}, adapters.BinaryOverrides{WSLBin: "wsl.exe"})
+	_ = rFB.Doctor(t.Context())
+	_ = rFB.ColabStatus(t.Context())
+	_ = rFB.ExecuteTarget(t.Context(), "j_fb1", domain.CreateJobRequestDTO{N: "10"}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{
+		OnLog: func(_, _ string) { logCount++ },
+	})
+	gCPU := rFB.ExecuteTarget(t.Context(), "j_fb2", domain.CreateJobRequestDTO{N: "10", ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetGPUCPU, Resume: "prev_job", CheckpointPolicy: "half"}, adapters.ExecutionCallbacks{
+		OnLog: func(_, _ string) { logCount++ },
+	})
+	if gCPU.Status != domain.JobStatusCompleted || gCPU.Ed25519Verified == nil || !*gCPU.Ed25519Verified {
+		t.Errorf("unexpected gpu:cpu result: %+v", gCPU)
+	}
+	if logCount == 0 {
+		t.Error("expected OnLog callback invocations")
+	}
+}

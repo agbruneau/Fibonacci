@@ -1,0 +1,371 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/adapters"
+	"github.com/agbruneau/Fib/Cockpit/internal/api"
+	"github.com/agbruneau/Fib/Cockpit/internal/artifacts"
+	"github.com/agbruneau/Fib/Cockpit/internal/discovery"
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+	"github.com/agbruneau/Fib/Cockpit/internal/scheduler"
+	"github.com/agbruneau/Fib/Cockpit/internal/store"
+)
+
+func TestCLIFlagsVersionAndLoopbackGuard(t *testing.T) {
+	t.Parallel()
+
+	// --version prints version and exits 0.
+	var out, errBuf bytes.Buffer
+	if rc := run(t.Context(), []string{"--version"}, &out, &errBuf); rc != 0 || !strings.Contains(out.String(), "cockpit") {
+		t.Fatalf("--version rc=%d out=%q err=%q", rc, out.String(), errBuf.String())
+	}
+
+	// Non-loopback bind address exits 2 (SEC-CKP-01).
+	for _, bad := range []string{"0.0.0.0:8787", "192.168.1.10:8787", "example.com:8787"} {
+		out.Reset()
+		errBuf.Reset()
+		if rc := run(t.Context(), []string{"--addr", bad}, &out, &errBuf); rc != domain.ExitUsage {
+			t.Errorf("--addr %s rc=%d, want 2", bad, rc)
+		}
+	}
+
+	// Positional arg exits 2; --help exits 0; bad flag exits 2.
+	if rc := run(t.Context(), []string{"extra"}, &out, &errBuf); rc != domain.ExitUsage {
+		t.Errorf("positional arg rc=%d, want 2", rc)
+	}
+	if rc := run(t.Context(), []string{"--unknown-flag"}, &out, &errBuf); rc != domain.ExitUsage {
+		t.Errorf("unknown flag rc=%d, want 2", rc)
+	}
+	if rc := run(t.Context(), []string{"--help"}, &out, &errBuf); rc != domain.ExitOK {
+		t.Errorf("--help rc=%d, want 0", rc)
+	}
+
+	// Helpers resolveRepoRoot & resolveDataDir and invalid data-dir error branch.
+	tmp := t.TempDir()
+	if got := resolveRepoRoot(tmp); got != tmp {
+		t.Errorf("resolveRepoRoot explicit = %q, want %q", got, tmp)
+	}
+	if got := resolveRepoRoot(""); got == "" {
+		t.Error("resolveRepoRoot auto returned empty")
+	}
+	if got, err := resolveDataDir(""); err != nil || got == "" {
+		t.Errorf("resolveDataDir default = (%q, %v)", got, err)
+	}
+	blockFile := filepath.Join(tmp, "file")
+	if err := os.WriteFile(blockFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc := run(t.Context(), []string{"--addr", "127.0.0.1:0", "--data-dir", blockFile}, &out, &errBuf); rc != 1 {
+		t.Errorf("expected rc=1 for file data-dir, got %d", rc)
+	}
+	if walkUpForMonorepo(tmp) != "" {
+		t.Error("expected empty walkUpForMonorepo on isolated TempDir")
+	}
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		bin, args := buildOpenURLCommand(goos, "http://127.0.0.1:8787/")
+		if bin == "" || len(args) == 0 {
+			t.Errorf("buildOpenURLCommand(%s) returned empty", goos)
+		}
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestServerLiveStartupAndGracefulShutdown(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var out, errBuf syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", t.TempDir()}, &out, &errBuf)
+	}()
+
+	// Wait for startup banner to print the ephemeral loopback URL.
+	deadline := time.Now().Add(5 * time.Second)
+	var url string
+	for time.Now().Before(deadline) {
+		line := out.String()
+		if idx := strings.Index(line, "http://127.0.0.1:"); idx >= 0 {
+			rest := line[idx:]
+			if sp := strings.IndexByte(rest, ' '); sp > 0 {
+				url = rest[:sp]
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if url == "" {
+		cancel()
+		t.Fatalf("server failed to print URL; out=%q err=%q", out.String(), errBuf.String())
+	}
+
+	resp, err := http.Get(url + "api/v1/health")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET health failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
+		cancel()
+		t.Fatalf("health unexpected: status=%d body=%s", resp.StatusCode, body)
+	}
+
+	cancel()
+	select {
+	case rc := <-done:
+		if rc != 0 {
+			t.Fatalf("graceful shutdown rc=%d err=%q", rc, errBuf.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for graceful shutdown")
+	}
+}
+
+// TestRealLocalEnginesIntegration exercises the full wired FibCockpit backend
+// at 0 CU against real CPU/ (fibcalc) and GPU/ (fibtitan) binaries and
+// GPU/contracts/fib_94.fibc: compute F(0)/F(93)/F(94)/F(100000), synced
+// --merkle-chunk 16M, cross-engine compare-certs, verify (both verifiers),
+// plan, ticket download, history JSON/CSV, and Colab 400 consent guards.
+func TestRealLocalEnginesIntegration(t *testing.T) {
+	t.Parallel()
+
+	repoRoot := walkUpForMonorepo(".")
+	if repoRoot == "" {
+		t.Skip("monorepo root with CPU/GPU/Colab not found")
+	}
+
+	fibCalcBin, fibTitanBin := ensureRealLocalBinaries(t, repoRoot)
+
+	dataDir := t.TempDir()
+	artMgr, err := artifacts.Open(dataDir, repoRoot)
+	if err != nil {
+		t.Fatalf("artifacts.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = artMgr.Close() })
+
+	histStore, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = histStore.Close() })
+
+	var ov adapters.BinaryOverrides
+	if runtime.GOOS == "windows" {
+		ov.FibCalcWin = fibCalcBin
+		ov.FibTitanWin = fibTitanBin
+	} else {
+		ov.FibCalcWSL = fibCalcBin
+		ov.FibTitanWSL = fibTitanBin
+	}
+
+	runner := adapters.New(repoRoot, artMgr).WithTestConfig(runtime.GOOS, nil, ov)
+	discSvc := discovery.New(repoRoot)
+	sseHub := api.NewSSEHub()
+	sched := scheduler.New(scheduler.Config{
+		Executor:  runner,
+		Builder:   discSvc,
+		Artifacts: artMgr,
+		Store:     histStore,
+		Events:    sseHub,
+	})
+	t.Cleanup(func() { _ = sched.Shutdown(context.Background()) })
+
+	srv, err := api.NewServer(api.Config{
+		Version:   "integ-test",
+		Token:     "integ-token-0cu",
+		Runner:    runner,
+		Scheduler: sched,
+		Discovery: discSvc,
+		Artifacts: artMgr,
+		Store:     histStore,
+		SSE:       sseHub,
+	})
+	if err != nil {
+		t.Fatalf("api.NewServer: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. Real plan on F(100000) and infeasible GPU plan both return HTTP 200.
+	planResp := apiJSONRequest[domain.PlanResponseDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/plan", `{"n":"100000","targets":["cpu:fibcalc","gpu:inproc"]}`, http.StatusOK)
+	if planResp.Bitlen != 69424 || planResp.GPU == nil || !planResp.GPU.OK {
+		t.Fatalf("unexpected real plan F(100000): %+v", planResp)
+	}
+
+	// 2. Real verify on GPU/contracts/fib_94.fibc with BOTH fibtitan and fibcalc (including boundary_sha256).
+	vTitan := apiJSONRequest[domain.VerifyResponseDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/verify", `{"scope":"contracts","id":"fib_94.fibc","verifier":"fibtitan"}`, http.StatusOK)
+	if !vTitan.OK || vTitan.Status != domain.ProofVerifiedEndToEnd || vTitan.N == nil || *vTitan.N != 94 {
+		t.Fatalf("real fibtitan verify fib_94.fibc failed: %+v", vTitan)
+	}
+	vCalc := apiJSONRequest[domain.VerifyResponseDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/verify", `{"scope":"contracts","id":"fib_94.fibc","verifier":"fibcalc"}`, http.StatusOK)
+	if !vCalc.OK || vCalc.Status != domain.ProofVerifiedEndToEnd || vCalc.BoundarySHA256 == "" {
+		t.Fatalf("real fibcalc verify fib_94.fibc failed: %+v", vCalc)
+	}
+
+	// 3. Real multi-engine compute jobs on F(0), F(93), F(94), and F(100_000) with synced --merkle-chunk 16M.
+	var cpuCertID94, gpuCertID94 string
+	for _, nStr := range []string{"0", "93", "94", "100000"} {
+		created := apiJSONRequest[domain.JobDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+			`{"n":"`+nStr+`","merkle_chunk":"16M","targets":[{"target_id":"cpu:fibcalc","cpu_algo":"fast"},{"target_id":"gpu:inproc"}]}`,
+			http.StatusAccepted)
+		finished := pollJobDone(t, ts.URL, srv.Token(), created.JobID)
+		if finished.Status != domain.JobStatusCompleted || len(finished.Targets) != 2 {
+			t.Fatalf("F(%s) job failed: %+v", nStr, finished)
+		}
+		tCPU, tGPU := finished.Targets[0], finished.Targets[1]
+		if tCPU.FIBCSHA256 == "" || tCPU.FIBCSHA256 != tGPU.FIBCSHA256 {
+			t.Fatalf("F(%s) fibc_sha256 mismatch: cpu=%q gpu=%q", nStr, tCPU.FIBCSHA256, tGPU.FIBCSHA256)
+		}
+		if tCPU.MerkleRootSHA256 == "" || tCPU.MerkleRootSHA256 != tGPU.MerkleRootSHA256 {
+			t.Fatalf("F(%s) merkle_root mismatch (D5): cpu=%q gpu=%q", nStr, tCPU.MerkleRootSHA256, tGPU.MerkleRootSHA256)
+		}
+		if nStr == "94" {
+			cpuCertID94 = tCPU.CertArtifactID
+			gpuCertID94 = tGPU.CertArtifactID
+		}
+	}
+
+	// 4. Real cross-engine compare-certs (fibcalc cert vs fibtitan cert -> MATCH).
+	cmp := apiJSONRequest[domain.CompareCertsResponseDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/compare-certs",
+		`{"left_scope":"certs","left_id":"`+cpuCertID94+`","right_scope":"certs","right_id":"`+gpuCertID94+`"}`,
+		http.StatusOK)
+	if !cmp.Match || cmp.Status != "MATCH" {
+		t.Fatalf("real cross-engine compare-certs F(94) failed: %+v", cmp)
+	}
+
+	// 5. Real ticket download of emitted cert.
+	tk := apiJSONRequest[domain.DownloadTicketDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/artifacts/certs/"+cpuCertID94+"/ticket", "", http.StatusOK)
+	dlResp, err := http.Get(ts.URL + tk.DownloadURL)
+	if err != nil {
+		t.Fatalf("ticket download failed: %v", err)
+	}
+	dlBytes, _ := io.ReadAll(dlResp.Body)
+	_ = dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK || !strings.Contains(string(dlBytes), `"cert_version"`) {
+		t.Fatalf("ticket download unexpected: code=%d len=%d", dlResp.StatusCode, len(dlBytes))
+	}
+
+	// 6. Real history contains all 4 completed compute jobs.
+	hist := apiJSONRequest[domain.HistoryDTO](t, ts.URL, srv.Token(), http.MethodGet, "/api/v1/history", "", http.StatusOK)
+	if hist.Total != 4 {
+		t.Fatalf("expected 4 compute jobs in history, got %d", hist.Total)
+	}
+
+	// 7. 0-CU Colab safety guard: paid target without confirm_spend_cu or burn_rate rejected with 400.
+	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+		`{"n":"100","targets":[{"target_id":"colab:gpu","gpu_tier":"L4"}]}`, http.StatusBadRequest)
+	apiJSONRequest[domain.APIErrorDTO](t, ts.URL, srv.Token(), http.MethodPost, "/api/v1/jobs",
+		`{"n":"100","targets":[{"target_id":"colab:gpu","gpu_tier":"T4","confirm_spend_cu":true}]}`, http.StatusBadRequest)
+}
+
+func ensureRealLocalBinaries(t *testing.T, repoRoot string) (fibCalcBin, fibTitanBin string) {
+	t.Helper()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	tmpBins := t.TempDir()
+
+	candCalc := filepath.Join(repoRoot, "CPU", "build", "fibcalc"+ext)
+	if _, err := os.Stat(candCalc); err == nil {
+		fibCalcBin = candCalc
+	} else {
+		fibCalcBin = filepath.Join(tmpBins, "fibcalc"+ext)
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-C", filepath.Join(repoRoot, "CPU"), "-o", fibCalcBin, "./cmd/fibcalc")
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+		if out, bErr := cmd.CombinedOutput(); bErr != nil {
+			t.Fatalf("build temp fibcalc: %v\n%s", bErr, out)
+		}
+	}
+
+	candTitan := filepath.Join(repoRoot, "GPU", "build", "fibtitan"+ext)
+	if _, err := os.Stat(candTitan); err == nil {
+		fibTitanBin = candTitan
+	} else {
+		fibTitanBin = filepath.Join(tmpBins, "fibtitan"+ext)
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-C", filepath.Join(repoRoot, "GPU"), "-o", fibTitanBin, "./cmd/fibtitan")
+		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+		if out, bErr := cmd.CombinedOutput(); bErr != nil {
+			t.Fatalf("build temp fibtitan: %v\n%s", bErr, out)
+		}
+	}
+	return fibCalcBin, fibTitanBin
+}
+
+func apiJSONRequest[T any](t *testing.T, baseURL, token, method, path, body string, wantStatus int) T {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, baseURL+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(api.TokenHeaderName, token)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("%s %s status=%d want=%d body=%s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode %s %s: %v (raw=%s)", method, path, err, raw)
+	}
+	return out
+}
+
+func pollJobDone(t *testing.T, baseURL, token, jobID string) domain.JobDTO {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		j := apiJSONRequest[domain.JobDTO](t, baseURL, token, http.MethodGet, "/api/v1/jobs/"+jobID, "", http.StatusOK)
+		if j.Status == domain.JobStatusCompleted || j.Status == domain.JobStatusFailed || j.Status == domain.JobStatusCanceled {
+			return j
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for job %s", jobID)
+	return domain.JobDTO{}
+}

@@ -8,7 +8,7 @@
 | **Granularité** | **`21` tâches atomiques** sur `4` jalons : **`C0`** (`T0.1`–`T0.7`), **`C1`** (`T1.1`–`T1.4`), **`C2`** (`T2.1`–`T2.5`), **`C3`** (`T3.1`–`T3.5`) |
 | **Portes qualité (`0 CU`)** | Couverture globale **`> 90,0 %`** strict (`>= 95,0 %` sur `internal/budget` & `internal/remoteprobe`), `-race -shuffle=on -covermode=atomic`, `golangci-lint@v2.15.0`, `govulncheck@v1.7.0`, `python3 -m py_compile`, UTF-8 sans BOM + LF strict, `.ps1` ASCII 7 bits pur |
 | **Validation finale opt-in** | Fumée `C3` (`L4 --fallback-tier`, `--timeout 4m --max-cu 0.35`) + comparaison cryptographique 3 voies / 4 moteurs **`F(10B)`** (`Google Colab T4 --high-mem` × `GPU local RTX 5080` × `CPU local fibcalc`) avec `TitanCert v1.1` + `CompareCerts` — **EXÉCUTÉE & PASS (`0,07 CU` total)** |
-| **Référentiels monorepo** | [`../README.md`](../README.md) · [`../GPU/PRD.md`](../GPU/PRD.md) · [`../GPU/PLAN.md`](../GPU/PLAN.md) · [`notebooks/fibcolab_ondemand.ipynb`](notebooks/fibcolab_ondemand.ipynb) |
+| **Référentiels monorepo** | [`../README.md`](../README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../GPU/docs/adr/0001-architecture-fibtitan.md`](../GPU/docs/adr/0001-architecture-fibtitan.md) · [`notebooks/fibcolab_ondemand.ipynb`](notebooks/fibcolab_ondemand.ipynb) |
 
 > **Convention d'hygiène Markdown :** les fichiers encore à créer dans `Colab/` (`.go`, `.py`, `.sh`, `.ps1`, `README.md`, `Makefile`, etc.) sont notés en code inline (`` `...` ``) ; seuls les fichiers présents sur disque et les ancres internes utilisent des liens Markdown afin de maintenir `0` lien relatif brisé dès `C0`.
 
@@ -39,7 +39,7 @@
 
 ### 1.3 Vecteurs Dorés Statiques (`F(0)..F(10T)`) & Référence `F(10B)`
 
-Les tests automatisés verrouillent `internal/remoteprobe` contre les vecteurs dimensionnels statiques de [`../GPU/PRD.md`](../GPU/PRD.md) §2.4 (et ne lancent `fibtitan plan --json` en direct que pour `N <= 50M` afin de rester CI-safe sur GitHub Actions) :
+Les tests automatisés verrouillent `internal/remoteprobe` contre les vecteurs dimensionnels statiques de `GPU/` (`GPU/PRD.md` §2.4, voir [`../GPU/README.md`](../GPU/README.md)) (et ne lancent `fibtitan plan --json` en direct que pour `N <= 50M` afin de rester CI-safe sur GitHub Actions) :
 
 | Palier $N$ | `bitlen` exact | `limbs` | `S_FIBC` (octets) | Régime Colab `L4` (`2,50 Gio` feuille, `52 Gio` RAM) |
 |---|---:|---:|---:|---|

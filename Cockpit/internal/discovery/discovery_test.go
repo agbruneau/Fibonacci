@@ -1,0 +1,275 @@
+package discovery_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/agbruneau/Fib/Cockpit/internal/discovery"
+	"github.com/agbruneau/Fib/Cockpit/internal/domain"
+)
+
+func setupFakeMonorepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, rel := range []string{
+		"CPU/build/fibcalc.exe",
+		"CPU/build/fibcalc",
+		"GPU/build/fibtitan.exe",
+		"GPU/build/fibtitan",
+		"GPU/build/fibtitan-cpu",
+		"GPU/build/fibtitan-cuda",
+		"GPU/engines/cpu/Makefile",
+		"GPU/engines/cuda/Makefile",
+		"Colab/build/fibcolab.exe",
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("stub"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	return root
+}
+
+func TestDiscoverWindowsLinuxAndDarwin(t *testing.T) {
+	t.Parallel()
+	root := setupFakeMonorepo(t)
+
+	// Windows discovery with mocked WSL + Go probes.
+	svcWin := discovery.New(root).WithOverrides(
+		"windows",
+		func(name string) (string, error) {
+			if name == "go" {
+				return `C:\Go\bin\go.exe`, nil
+			}
+			if name == "wsl.exe" {
+				return `C:\Windows\System32\wsl.exe`, nil
+			}
+			return "", errors.New("not found")
+		},
+		nil,
+		func(_ context.Context, _ string, args []string) (string, error) {
+			if slices.Contains(args, "/usr/bin/true") {
+				return "", nil
+			}
+			return "/home/user/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64/bin/go", nil
+		},
+	)
+
+	if svcWin.RepoRoot() != root {
+		t.Errorf("RepoRoot = %q, want %q", svcWin.RepoRoot(), root)
+	}
+	dto := svcWin.Discover(t.Context())
+	if !dto.WSLAvailable || !dto.GoAvailable {
+		t.Fatalf("expected WSL and Go available: %+v", dto)
+	}
+	if !strings.Contains(dto.WSLGoPath, "go1.27.5") {
+		t.Errorf("unexpected WSLGoPath: %q", dto.WSLGoPath)
+	}
+	if !dto.Engines.CPU.Present || !dto.Engines.GPU.Present || !dto.Engines.Colab.Present {
+		t.Errorf("expected all 3 engines present: %+v", dto.Engines)
+	}
+	if len(dto.Engines.CPU.Binaries) != 3 || !dto.Engines.CPU.Binaries[0].Exists || dto.Engines.CPU.Binaries[2].Exists {
+		t.Errorf("unexpected CPU binaries: %+v", dto.Engines.CPU.Binaries)
+	}
+
+	// Fallback CPU/fibcalc.exe when CPU/build/fibcalc.exe absent.
+	if err := os.Remove(filepath.Join(root, "CPU", "build", "fibcalc.exe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "CPU", "fibcalc.exe"), []byte("fb"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dtoFallback := svcWin.Discover(t.Context())
+	if !dtoFallback.Engines.CPU.Binaries[0].Exists || !strings.HasSuffix(dtoFallback.Engines.CPU.Binaries[0].Path, filepath.Join("CPU", "fibcalc.exe")) {
+		t.Errorf("expected fallback CPU/fibcalc.exe, got %+v", dtoFallback.Engines.CPU.Binaries[0])
+	}
+
+	// Darwin OS reports no WSL.
+	svcDarwin := discovery.New(root).WithOverrides("darwin", func(string) (string, error) { return "", errors.New("no") }, nil, nil)
+	dtoDar := svcDarwin.Discover(t.Context())
+	if dtoDar.WSLAvailable || dtoDar.GoAvailable || dtoDar.WSLGoPath != "" {
+		t.Errorf("unexpected darwin discovery: %+v", dtoDar)
+	}
+
+	// Linux discovery path (resolves local Go >= 1.26, rejects go1.22).
+	fakeGo := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(fakeGo, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	svcLin := discovery.New(root).WithOverrides(
+		"linux",
+		func(name string) (string, error) {
+			if name == "go" {
+				return fakeGo, nil
+			}
+			return "", errors.New("not found")
+		},
+		nil,
+		func(_ context.Context, _ string, _ []string) (string, error) {
+			return "go1.26.1", nil
+		},
+	)
+	dtoLin := svcLin.Discover(t.Context())
+	if !dtoLin.WSLAvailable || dtoLin.WSLGoPath != fakeGo {
+		t.Errorf("linux discovery failed: wsl=%v goPath=%q", dtoLin.WSLAvailable, dtoLin.WSLGoPath)
+	}
+
+	// Old Go 1.22 rejected cleanly; unparseable version string ignored.
+	svcOldGo := discovery.New(root).WithOverrides(
+		"linux",
+		func(name string) (string, error) { return fakeGo, nil },
+		nil,
+		func(_ context.Context, _ string, _ []string) (string, error) { return "go1.22.2", nil },
+	)
+	if dtoOld := svcOldGo.Discover(t.Context()); dtoOld.WSLGoPath != "" {
+		t.Errorf("expected go1.22.2 rejected, got %q", dtoOld.WSLGoPath)
+	}
+	svcBadVer := discovery.New(root).WithOverrides(
+		"linux",
+		func(name string) (string, error) { return fakeGo, nil },
+		nil,
+		func(_ context.Context, _ string, _ []string) (string, error) { return "notgo", nil },
+	)
+	if dtoBad := svcBadVer.Discover(t.Context()); dtoBad.WSLGoPath != "" {
+		t.Errorf("expected unparseable version rejected, got %q", dtoBad.WSLGoPath)
+	}
+	svcWinFailProbe := discovery.New(root).WithOverrides(
+		"windows",
+		func(name string) (string, error) { return name, nil },
+		nil,
+		func(_ context.Context, _ string, _ []string) (string, error) { return "", errors.New("wsl down") },
+	)
+	if dtoFail := svcWinFailProbe.Discover(t.Context()); dtoFail.WSLAvailable || dtoFail.WSLGoPath != "" {
+		t.Errorf("expected failed WSL probe to report unavailable, got %+v", dtoFail)
+	}
+}
+
+func TestBuildAllNineAllowlistedTargetsAndRealDefaultRunner(t *testing.T) {
+	t.Parallel()
+	root := setupFakeMonorepo(t)
+
+	type call struct {
+		bin  string
+		args []string
+		env  []string
+	}
+	var calls []call
+
+	fakeGo := filepath.Join(t.TempDir(), "go")
+	if err := os.WriteFile(fakeGo, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	svcLinux := discovery.New(root).WithOverrides(
+		"linux",
+		func(name string) (string, error) {
+			if name == "go" {
+				return fakeGo, nil
+			}
+			return "/usr/bin/" + name, nil
+		},
+		func(_ context.Context, bin string, args, extraEnv []string, onLog func(string, string)) error {
+			calls = append(calls, call{bin: bin, args: slices.Clone(args), env: slices.Clone(extraEnv)})
+			if onLog != nil {
+				onLog("stdout", "built "+bin)
+			}
+			return nil
+		},
+		func(_ context.Context, _ string, _ []string) (string, error) {
+			return "go1.26.1", nil
+		},
+	)
+
+	for _, target := range domain.ValidBuildTargets() {
+		var logged bool
+		if err := svcLinux.Build(t.Context(), target, func(_, _ string) { logged = true }); err != nil {
+			t.Errorf("Build(%q) linux error: %v", target, err)
+		}
+		if !logged {
+			t.Errorf("Build(%q) did not stream log", target)
+		}
+	}
+	if len(calls) != 9 {
+		t.Fatalf("expected 9 build calls, got %d", len(calls))
+	}
+
+	// Verify unknown target rejected.
+	if err := svcLinux.Build(t.Context(), "rm-rf", nil); !errors.Is(err, discovery.ErrUnknownBuildTarget) {
+		t.Errorf("expected ErrUnknownBuildTarget, got %v", err)
+	}
+
+	// Verify Windows WSL build routing when root has a drive letter.
+	if len(root) >= 2 && root[1] == ':' {
+		var winCalls []call
+		svcWin := discovery.New(root).WithOverrides(
+			"windows",
+			func(name string) (string, error) { return name, nil },
+			func(_ context.Context, bin string, args, extraEnv []string, _ func(string, string)) error {
+				winCalls = append(winCalls, call{bin: bin, args: slices.Clone(args), env: slices.Clone(extraEnv)})
+				return nil
+			},
+			func(_ context.Context, _ string, _ []string) (string, error) {
+				return "/usr/local/go/bin/go", nil
+			},
+		)
+		for _, target := range []string{domain.BuildCPUWSL, domain.BuildCPUGMP, domain.BuildGPUCPU, domain.BuildGPUCUDA} {
+			if err := svcWin.Build(t.Context(), target, nil); err != nil {
+				t.Errorf("windows WSL build(%q) error: %v", target, err)
+			}
+		}
+		if len(winCalls) != 4 {
+			t.Fatalf("expected 4 windows WSL build calls, got %d", len(winCalls))
+		}
+		for _, c := range winCalls {
+			if c.bin != "wsl.exe" {
+				t.Errorf("expected wsl.exe for WSL build, got %q", c.bin)
+			}
+		}
+	}
+
+	// Error paths: missing go / missing WSL Go / missing make.
+	svcMissing := discovery.New(root).WithOverrides(
+		"windows",
+		func(string) (string, error) { return "", errors.New("missing") },
+		nil,
+		func(context.Context, string, []string) (string, error) { return "", errors.New("fail") },
+	)
+	if err := svcMissing.Build(t.Context(), domain.BuildCPUWin, nil); err == nil {
+		t.Error("expected error when go missing")
+	}
+	if err := svcMissing.Build(t.Context(), domain.BuildCPUWSL, nil); err == nil {
+		t.Error("expected error when WSL go missing")
+	}
+	if err := svcMissing.Build(t.Context(), domain.BuildGPUCPU, nil); err == nil {
+		t.Error("expected error when wsl.exe missing")
+	}
+	svcLinNoMake := discovery.New(root).WithOverrides("linux", func(string) (string, error) { return "", errors.New("no make") }, nil, nil)
+	if err := svcLinNoMake.Build(t.Context(), domain.BuildGPUCPU, nil); err == nil {
+		t.Error("expected error when linux make missing")
+	}
+
+	// Exercise real defaultCommandRunner and defaultProbeRunner with a real tiny Go module in TempDir.
+	realRoot := t.TempDir()
+	cpuPkg := filepath.Join(realRoot, "CPU", "cmd", "fibcalc")
+	if err := os.MkdirAll(cpuPkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realRoot, "CPU", "go.mod"), []byte("module example.com/fakefib\n\ngo 1.26.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cpuPkg, "main.go"), []byte("package main\nfunc main(){}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svcReal := discovery.New(realRoot)
+	_ = svcReal.Discover(t.Context())
+	if err := svcReal.Build(t.Context(), domain.BuildCPUWin, func(_, _ string) {}); err != nil {
+		t.Errorf("real defaultCommandRunner build cpu-win failed: %v", err)
+	}
+}

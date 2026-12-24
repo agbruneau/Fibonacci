@@ -1,0 +1,26 @@
+# Build and runtime artifacts
+build/
+internal/webui/dist/
+/coverage.*
+coverage.out
+coverage.html
+*.test
+*.tmp
+*.exe
+*.out
+*.prof
+*.cert.json
+*.fibc
+*.key
+*.pem
+*.pub
+*.seed
+__pycache__/
+*.pyc
+
+# Frontend dependencies, caches, and test outputs
+web/node_modules/
+web/coverage/
+web/test-results/
+web/playwright-report/
+web/.vite/

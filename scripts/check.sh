@@ -2,12 +2,13 @@
 # check.sh - Monorepo quality gate for Fib (Linux / WSL / macOS).
 #
 # Steps (stop at first failure):
-#   1. Verify CPU/scripts/tools.env, GPU/scripts/tools.env, and Colab/scripts/tools.env pin sync (GOLANGCI_LINT, GOVULNCHECK)
+#   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
 #   3. Run CPU/scripts/check.sh
 #   4. Run GPU/scripts/check.sh
 #   5. Run Colab/scripts/check.sh (0 CU)
-#   6. Run scripts/test-interop.sh
+#   6. Run Cockpit/scripts/check.sh (0 CU; --go-only on WSL2 without native Linux node >= 22 + pnpm)
+#   7. Run scripts/test-interop.sh
 #
 # --root-only: run only steps 1 and 2 (monorepo root hygiene checks).
 
@@ -37,16 +38,17 @@ read_env_key() {
 }
 
 check_tools_env_sync() {
-    step "1. tools.env synchronization (CPU vs GPU vs Colab)"
+    step "1. tools.env synchronization (CPU vs GPU vs Colab vs Cockpit)"
     local cpu_env="${REPO_ROOT}/CPU/scripts/tools.env"
     local gpu_env="${REPO_ROOT}/GPU/scripts/tools.env"
     local colab_env="${REPO_ROOT}/Colab/scripts/tools.env"
-    if [ ! -f "${cpu_env}" ] || [ ! -f "${gpu_env}" ] || [ ! -f "${colab_env}" ]; then
-        echo "FAIL: missing CPU/scripts/tools.env, GPU/scripts/tools.env, or Colab/scripts/tools.env" >&2
+    local cockpit_env="${REPO_ROOT}/Cockpit/scripts/tools.env"
+    if [ ! -f "${cpu_env}" ] || [ ! -f "${gpu_env}" ] || [ ! -f "${colab_env}" ] || [ ! -f "${cockpit_env}" ]; then
+        echo "FAIL: missing CPU, GPU, Colab, or Cockpit scripts/tools.env" >&2
         exit 1
     fi
 
-    local key cpu_val gpu_val colab_val
+    local key cpu_val gpu_val colab_val cockpit_val
     for key in GOLANGCI_LINT GOVULNCHECK; do
         cpu_val="$(read_env_key "${cpu_env}" "${key}")" || {
             echo "FAIL: ${key} missing from CPU/scripts/tools.env" >&2
@@ -60,13 +62,17 @@ check_tools_env_sync() {
             echo "FAIL: ${key} missing from Colab/scripts/tools.env" >&2
             exit 1
         }
-        if [ "${cpu_val}" != "${gpu_val}" ] || [ "${cpu_val}" != "${colab_val}" ]; then
-            echo "FAIL: ${key} mismatch: CPU='${cpu_val}' vs GPU='${gpu_val}' vs Colab='${colab_val}'" >&2
+        cockpit_val="$(read_env_key "${cockpit_env}" "${key}")" || {
+            echo "FAIL: ${key} missing from Cockpit/scripts/tools.env" >&2
+            exit 1
+        }
+        if [ "${cpu_val}" != "${gpu_val}" ] || [ "${cpu_val}" != "${colab_val}" ] || [ "${cpu_val}" != "${cockpit_val}" ]; then
+            echo "FAIL: ${key} mismatch: CPU='${cpu_val}' vs GPU='${gpu_val}' vs Colab='${colab_val}' vs Cockpit='${cockpit_val}'" >&2
             exit 1
         fi
         printf '  %s = %s\n' "${key}" "${cpu_val}"
     done
-    echo "OK: tools.env pins synchronized (CPU, GPU, Colab)"
+    echo "OK: tools.env pins synchronized (4-way: CPU, GPU, Colab, Cockpit)"
 }
 
 check_root_markdown_links() {
@@ -135,6 +141,43 @@ if [ "${1:-}" = "--root-only" ]; then
     exit 0
 fi
 
+COCKPIT_GATE_MODE="full"
+
+run_cockpit_gate() {
+    local check_path="${HOME}/.local/bin:${PATH}"
+    local node_bin pnpm_bin node_major has_native_web=0
+    node_bin="$(PATH="${check_path}" command -v node 2>/dev/null || true)"
+    pnpm_bin="$(PATH="${check_path}" command -v pnpm 2>/dev/null || true)"
+
+    if [ -n "${node_bin}" ] && [ -n "${pnpm_bin}" ]; then
+        case "${node_bin}" in
+            /mnt/*) ;;
+            *)
+                case "${pnpm_bin}" in
+                    /mnt/*) ;;
+                    *)
+                        node_major="$(PATH="${check_path}" node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+                        if [ "${node_major}" -ge 22 ] 2>/dev/null; then
+                            has_native_web=1
+                        fi
+                        ;;
+                esac
+                ;;
+        esac
+    fi
+
+    if [ "${has_native_web}" -eq 1 ]; then
+        step "6. Cockpit/scripts/check.sh (0 CU, full Go + web + E2E)"
+        COCKPIT_GATE_MODE="full"
+        bash "${REPO_ROOT}/Cockpit/scripts/check.sh"
+    else
+        step "6. Cockpit/scripts/check.sh --go-only (0 CU, WSL2/local without native Linux node >= 22 + pnpm)"
+        echo "INFO: native Linux node >= 22 and non-/mnt/* pnpm not found (node=${node_bin:-none}, pnpm=${pnpm_bin:-none}); running Cockpit/ Go + py_compile gate (--go-only). Run Cockpit/scripts/check.ps1 on Windows 11 for the full frontend + Playwright E2E gate."
+        COCKPIT_GATE_MODE="--go-only"
+        bash "${REPO_ROOT}/Cockpit/scripts/check.sh" --go-only
+    fi
+}
+
 step "3. CPU/scripts/check.sh"
 bash "${REPO_ROOT}/CPU/scripts/check.sh"
 
@@ -144,16 +187,19 @@ bash "${REPO_ROOT}/GPU/scripts/check.sh"
 step "5. Colab/scripts/check.sh (0 CU)"
 bash "${REPO_ROOT}/Colab/scripts/check.sh"
 
-step "6. scripts/test-interop.sh"
+run_cockpit_gate
+
+step "7. scripts/test-interop.sh"
 bash "${REPO_ROOT}/scripts/test-interop.sh"
 
 echo ""
 echo "================ monorepo summary ================"
-echo "tools.env sync (3-way):  PASS"
+echo "tools.env sync (4-way):  PASS"
 echo "root markdown links:     PASS"
 echo "CPU/ gate:               PASS"
 echo "GPU/ gate:               PASS"
 echo "Colab/ gate (0 CU):      PASS"
+echo "Cockpit/ gate (0 CU):    PASS (${COCKPIT_GATE_MODE})"
 echo "FIBC v1 & sci interop:   PASS"
 echo "=================================================="
 echo "Overall: PASS"

@@ -3,8 +3,8 @@
 | Métadonnée | Valeur normative |
 |---|---|
 | **Titre** | Product & Engineering Requirements Document (PRD) — `FibCockpit` (`Cockpit/`) |
-| **Version & Date** | **`1.1`** · `2026-12-24` |
-| **Statut** | **Spécification révisée (`v1.1`, post-audit & `/grill-me` `D1`–`D12`), prête pour implémentation (`K0`–`K4`)** |
+| **Version & Date** | **`1.2`** · `2026-12-24` |
+| **Statut** | **Implémentée & validée (`v1.2`, thème normatif Black Dark Orange Brûlé, jalons `K0`–`K4`, QA E2E Playwright & audit visuel complétés à `0 CU`)** |
 | **Architecture retenue** | **Option A** : serveur HTTP/SSE en Go `1.26.1` (`module github.com/agbruneau/Fib/Cockpit`, **`0` dépendance tierce Go**, **`0` `go.sum`**) + SPA React `19+` / TypeScript / Vite `8+` (`pnpm`) embarquée dans un binaire unique `cockpit.exe` via `//go:embed` (`-tags embed_web`) |
 | **Plateforme cible** | **Laptop Windows 11 (`amd64`) + WSL2 Ubuntu** (également compilable et testable sous Linux/WSL2) ; écoute stricte **`127.0.0.1:<port>`**, hors-ligne absolu (`0` CDN) |
 | **Moteurs pilotés (boîte noire)** | [`../CPU/`](../CPU/README.md) (**FibCalc** / `fibcalc`), [`../GPU/`](../GPU/README.md) (**FibTitan** / `fibtitan`, `fibtitan-cpu`, `fibtitan-cuda`) et [`../Colab/`](../Colab/README.md) (**FibColab** / `fibcolab`) |
@@ -137,10 +137,12 @@ flowchart LR
    - `0` dépendance tierce Go (`0` `go.sum`), `0` `//nolint` en production, `0` `@ts-ignore`/`eslint-disable`/`any` en TypeScript, `0` import Go depuis `CPU/`, `GPU/` ou `Colab/`.
    - Encodage UTF-8 sans BOM + fins de lignes LF sur tous les fichiers texte, scripts `.ps1` conformes PowerShell 5.1 (ASCII 7 bits pur, `Set-StrictMode -Version Latest`, sans `&&`/`||`).
    - `100 %` des portes qualité (`scripts/check.ps1`, `scripts/check.sh`, CI GitHub Actions) s'exécutent à **`0 CU`** (vérifié par `ZeroCUAutomatedGates`).
-8. **`SEC-CKP-08` — Standards Web modernes, Accessibilité & Thèmes (`D12`)** :
-   - Cascade CSS à **7 couches exactes** (`@layer reset, tokens, base, layout, components, views, utilities;`, 1 fichier CSS par couche, aucun reset global `*`).
-   - `<meta name="color-scheme" content="dark">` + `color-scheme` sur `:root` ; thèmes `dark` (défaut) et `high-contrast` (`[data-theme="high-contrast"]`, persisté dans `localStorage`, appliqué sans FOUC par `theme-init.js`), plus support complet **`@media (forced-colors: active)`** (Windows High Contrast Mode : bordures/`outline` avec mots-clés système, jamais couleur ou `box-shadow` seule).
-   - Contraste WCAG AA (`>= 4,5:1` texte, `>= 3,0:1` éléments interactifs) et AAA (`>= 7,0:1` en mode contraste élevé), `:focus-visible` avec `outline` + `outline-offset` (`>= 3:1`), cibles `>= 24x24px` (`min-block-size`/`min-inline-size`), unités `rem` sans `height` fixe sur boutons/badges, animations en opt-in **`@media (prefers-reduced-motion: no-preference)`**, **`font-variant-numeric: tabular-nums`** sur les métriques, indices et CU temps réel.
+8. **`SEC-CKP-08` — Standards Web modernes, Accessibilité & Thème normatif Black Dark Orange Brûlé (`D12` / `v1.2`)** :
+   - Cascade CSS à **7 couches exactes** (`@layer reset, tokens, base, layout, components, views, utilities;`, 1 fichier CSS par couche dans `web/src/styles/`, aucun reset global `*`).
+   - `<meta name="color-scheme" content="dark">` + `color-scheme` sur `:root` ; identité visuelle normative **Black Dark Orange Brûlé** ergonomique, professionnelle et vérifiée WCAG AA/AAA, déclinée en deux thèmes persistés dans `localStorage` et appliqués sans FOUC par `theme-init.js` :
+     - **Thème `dark` par défaut (`Black Dark Orange Brûlé`)** : fond canvas obsidienne `#09090b` (`--bg-canvas`), surface primaire carbone mat `#111114` (`--bg-surface`), surface secondaire/cartes charbon chaud `#17161a` (`--bg-surface-2`), survol interactif `#211e22` (`--bg-surface-3`), bordures `#272329` (`--border-subtle`) et `#47362e` (`--border-strong`), texte `#f5f2ed` (`--text-primary`, `> 17:1` AAA) / `#b8afa5` (`--text-secondary`, `> 8,2:1` AAA) / `#92887d` (`--text-muted`, `>= 5,2:1` AA+), CTA orange brûlé `#ea580c` (`--accent-solid`) / survol `#f97316` (`--accent-solid-hover`) avec encre AAA `#09090b` (`--accent-on-solid`, `font-weight: 600`, `>= 6,2:1`), accent texte/icône/focus `#fb923c` (`--accent-text`, `> 8,5:1` AAA) / `#fdba74` actif (`--accent-text-strong`, halo `rgba(234, 88, 12, 0.14)`), couleurs sémantiques `#4ade80` (succès) / `#fbbf24` (avertissement) / `#f87171` (danger) / `#38bdf8` (info, `>= 7:1` AAA).
+     - **Thème `high-contrast` (`[data-theme="high-contrast"]`)** : fond canvas noir pur `#000000`, surfaces `#0a0a0c` / `#121215` / `#1c1a1f`, bordures `#7a6855` / `#ff9f43` (`2px`), texte `#ffffff` (`21:1` AAA) / `#e8e2da` / `#c8bfb4`, accents ambre brûlé `#ff9f43` / `#ffb347` avec encre `#000000` (`>= 10:1` AAA) et focus `#ffb347` (`> 11:1` AAA, `outline: 2px solid`), sémantique `#6ee7b7` / `#fde047` / `#ff6b6b` / `#7dd3fc`, complété par le support intégral **`@media (forced-colors: active)`** (Windows High Contrast Mode : bordures/`outline` avec mots-clés système, jamais couleur ou `box-shadow` seule).
+   - Contraste WCAG AA (`>= 4,5:1` texte, `>= 3,0:1` éléments interactifs) et AAA (`>= 7,0:1` en mode contraste élevé, `>= 10:1` sur CTA ambre brûlé), `:focus-visible` orange brûlé avec `outline: 2px solid var(--accent-text)` + `outline-offset: 2px` (`>= 3:1`), cibles `>= 24x24px` (`min-block-size`/`min-inline-size`), unités `rem` sans `height` fixe sur boutons/badges, animations en opt-in **`@media (prefers-reduced-motion: no-preference)`**, **`font-variant-numeric: tabular-nums`** sur les métriques, indices et CU temps réel.
    - Modale `ColabConfirmModal` sur **`<dialog>` natif** : `showModal()`, `closedby="closerequest"` (`Esc` uniquement, empêchant tout clic extérieur accidentel), `aria-labelledby` + `<h1>`, `<form method="dialog">`, **`autofocus` sur `Annuler`** (action sûre), reset `dialog.returnValue = ''` sur `close`, blocage du scroll arrière-plan via `dialog:modal { overscroll-behavior: contain; }` et `dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }` (`0` `role="dialog"`, `0` `aria-modal`, `0` focus-trap manuel, `0` `body { overflow: hidden }`).
    - Sémantique temps réel & SVG : `<progress>` pour l'avancement, `aria-live="polite"` centralisé/debounced pour les statuts, `role="alert"` uniquement pour les erreurs critiques et orphelins Colab, `role="img"` + `<title>` sur les graphiques SVG, `aria-hidden="true"` sur les icônes décoratives.
 
@@ -160,7 +162,7 @@ Pour livrer un binaire unique `cockpit.exe` tout en évitant de commiter les bun
 
 ```text
 Cockpit/
-├── PRD.md                            # Présent document de spécification (v1.1)
+├── PRD.md                            # Présent document de spécification (v1.2)
 ├── PLAN.md                           # Plan d'architecture, jalons K0-K4 et décisions détaillées
 ├── README.md                         # Guide de démarrage Windows 11 / WSL2 et architecture
 ├── Makefile                          # build-web, build, build-win, test, lint, vulncheck, check, clean
@@ -404,9 +406,35 @@ Sur le handler SSE, le serveur appelle `http.NewResponseController(w).SetWriteDe
 
 ---
 
-## 7. Conception UX & Vues du Cockpit Web (`web/src/`)
+## 7. Conception UX, Thème Black Dark Orange Brûlé & Vues du Cockpit Web (`web/src/`)
 
-L'interface est structurée en **7 vues** accessibles par barre latérale fixe (routeur par hash `#dashboard`, `#studio`, `#cpu`, `#gpu`, `#colab`, `#verify`, `#history`), accompagnées d'un **tiroir global des jobs (`JobsDrawer`)** et d'un **bandeau supérieur** affichant en permanence : statut connexion SSE (`fetch()` streaming), santé des 3 moteurs, solde Colab (`CU`), compteur de sessions Colab actives (avec bouton `Stop all` rouge si `> 0`) et bascule de thème `dark` / `high-contrast`. Toutes les valeurs numériques temps réel utilisent `font-variant-numeric: tabular-nums` ; les mises à jour de statut passent par un canal `aria-live="polite"` centralisé/debounced et les erreurs critiques ou orphelins Colab par `role="alert"`.
+### 7.1 Identité visuelle normative — Black Dark Orange Brûlé (`tokens.css`) & Ergonomie
+
+L'interface adopte une identité de salle de contrôle sobre, ergonomique et professionnelle fondée sur le thème **Black Dark Orange Brûlé** (défini dans `web/src/styles/tokens.css`, couches `@layer reset, tokens, base, layout, components, views, utilities;`, `0` prop JSX `style={...}`) :
+
+| Rôle visuel & Token CSS | Thème `dark` par défaut (**Black Dark Orange Brûlé**) | Thème `high-contrast` (`[data-theme="high-contrast"]`) | Contraste vérifié |
+|---|---|---|---|
+| **Fond canvas (`--bg-canvas`)** | `#09090b` (noir obsidienne profond) | `#000000` (noir pur) | — |
+| **Surface primaire (`--bg-surface`)** | `#111114` (carbone mat) | `#0a0a0c` | — |
+| **Surface secondaire / cartes (`--bg-surface-2`)** | `#17161a` (charbon chaud) | `#121215` | — |
+| **Surface interactive hover (`--bg-surface-3`)** | `#211e22` | `#1c1a1f` | — |
+| **Bordures (`--border-subtle` / `--border-strong`)** | `#272329` / `#47362e` (charbon-braise) ; accent `#ea580c` | `#7a6855` / `#ff9f43` (`2px`) | `>= 3,0:1` |
+| **Texte principal (`--text-primary`)** | `#f5f2ed` (ivoire chaud) | `#ffffff` | `> 17:1` / `21:1` (AAA) |
+| **Texte secondaire (`--text-secondary`)** | `#b8afa5` | `#e8e2da` | `> 8,2:1` (AAA) |
+| **Texte discret (`--text-muted`)** | `#92887d` | `#c8bfb4` | `>= 5,2:1` (AA+) |
+| **CTA Orange Brûlé (`--accent-solid` / hover)** | `#ea580c` / `#f97316` avec encre `#09090b` (`font-weight: 600`) | `#ff9f43` / `#ffb347` avec encre `#000000` (`font-weight: 600`) | `>= 6,2:1` / `>= 10:1` (AA+/AAA) |
+| **Accent texte / icône / focus (`--accent-text` / actif)** | `#fb923c` / `#fdba74` (halo subtil `rgba(234, 88, 12, 0.14)`) | `#ffb347` (`outline: 2px solid`) | `> 8,5:1` / `> 11:1` (AAA) |
+| **Sémantique (`ok` / `warn` / `danger` / `info`)** | `#4ade80` / `#fbbf24` / `#f87171` / `#38bdf8` | `#6ee7b7` / `#fde047` / `#ff6b6b` / `#7dd3fc` | `>= 7,0:1` (AAA) |
+
+Contraintes ergonomiques normatives :
+
+- **Gabarit fixe & lisible** : barre latérale fixe (`240px`, repliable sur fenêtres étroites), bandeau supérieur persistant (`56px`), zone principale bornée (`max-inline-size: 1440px`) et tiroir global `JobsDrawer` escamotable sans déplacement de mise en page.
+- **Typographie scientifique** : polices système hors-ligne (`0` CDN), `font-variant-numeric: tabular-nums` sur tous les compteurs, durées, octets et CU temps réel, police monospace système pour les empreintes `SHA-256`, notations `sci`, indices `BigInt` et journaux SSE.
+- **Accessibilité & sobriété** : anneau `:focus-visible` orange brûlé très lisible (`outline: 2px solid var(--accent-text); outline-offset: 2px`), cibles interactives `>= 24x24px` (`min-block-size`/`min-inline-size`, unités `rem`), support complet `@media (forced-colors: active)`, animations strictement en opt-in `@media (prefers-reduced-motion: no-preference)` et bascule sans FOUC `dark` ↔ `high-contrast` via `public/theme-init.js`.
+
+### 7.2 Les 7 vues du Cockpit Web
+
+L'interface est structurée en **7 vues** accessibles par barre latérale fixe (routeur par hash `#dashboard`, `#studio`, `#cpu`, `#gpu`, `#colab`, `#verify`, `#history`), accompagnées d'un **tiroir global des jobs (`JobsDrawer`)** et d'un **bandeau supérieur** affichant en permanence : statut connexion SSE (`fetch()` streaming), santé des 3 moteurs, solde Colab (`CU`), compteur de sessions Colab actives (avec bouton `Stop all` rouge si `> 0`) et bascule de thème `dark` (Black Dark Orange Brûlé) ↔ `high-contrast`. Toutes les valeurs numériques temps réel utilisent `font-variant-numeric: tabular-nums` ; les mises à jour de statut passent par un canal `aria-live="polite"` centralisé/debounced et les erreurs critiques ou orphelins Colab par `role="alert"`.
 
 1. **Tableau de bord (`#dashboard`)** :
    - 3 cartes moteur (`CPU/ FibCalc`, `GPU/ FibTitan`, `Colab/ FibColab`) indiquant les binaires détectés (Windows/WSL2, dont `fibcalc-gmp`) avec déclenchement des 9 cibles de build local `0 CU` si manquant.
@@ -462,11 +490,13 @@ L'interface est structurée en **7 vues** accessibles par barre latérale fixe (
 
 ### 8.3 Critères d'acceptation finaux
 
-- [ ] `Cockpit/scripts/check.ps1` (porte complète Windows 11 PowerShell 5.1) et `Cockpit/scripts/check.sh` (complet Linux CI `ubuntu-latest` ; mode `--go-only` explicite avec diagnostic sous WSL2 local sans Node Linux natif, rejet du shim `/mnt/*`) passent à `100 %` à `0 CU` sans laisser de fichier temporaire (`/coverage.*`, `dist/` non suivi, processus fils orphelin).
-- [ ] `cockpit.exe` (compilé avec `-tags embed_web`) démarre en autonome sur `127.0.0.1:<port>` sans Node en cours d'exécution, sert la SPA complète et `theme-init.js`, bloque toute liaison non-loopback et valide `Host`, `X-Cockpit-Token` (y compris sur `fetch()` streaming SSE), `CrossOriginProtection` / `Origin`, CSP et en-têtes compagnons.
-- [ ] Un calcul `CPU/` (`fibcalc`) et un calcul `GPU/` (`fibtitan` Windows `inproc` + WSL2 `cuda`/`cpu` avec spill `ext4` `/var/tmp/fibcockpit/`) s'exécutent depuis le Studio avec `--merkle-chunk 16M` synchronisé, diffusent logs/progression en SSE, produisent des `TitanCert v1.1` inspectables et comparables par `fibcalc -verify <c1> -compare-cert <c2> -machine` sans `MISMATCH`, et conservent la précision exacte sur `N = 2_500_000_000_000_000_000` (`BigInt` / `json:",string"`).
-- [ ] Toute action Colab payante exige `confirm_spend_cu: true` + `gpu_tier` explicite + `max_cu` valide (défaut `10.0`, `1.0` pour `probe`) + `burn_rate` sur tiers non mesurés côté serveur et `<dialog>` natif UI ; les boutons `Stop` / `Purger orphelins` fonctionnent à `0 CU` ; l'annulation d'un job Colab déclenche `CTRL_BREAK_EVENT` (`35s`) puis le filet `fibcolab stop -s <name>`.
-- [ ] Les suites de tests et d'invariants de `CPU/`, `GPU/` et `Colab/` (incluant le verrou bidirectionnel `Fib/Cockpit` ajouté en `K4`) passent à `100 %` sans aucune régression.
+- [x] `Cockpit/scripts/check.ps1` (porte complète Windows 11 PowerShell 5.1) et `Cockpit/scripts/check.sh` (complet Linux CI `ubuntu-latest` ; mode `--go-only` explicite avec diagnostic sous WSL2 local sans Node Linux natif, rejet du shim `/mnt/*`) passent à `100 %` à `0 CU` sans laisser de fichier temporaire (`/coverage.*`, `dist/` non suivi, processus fils orphelin).
+- [x] `cockpit.exe` (compilé avec `-tags embed_web`) démarre en autonome sur `127.0.0.1:<port>` sans Node en cours d'exécution, sert la SPA complète et `theme-init.js`, bloque toute liaison non-loopback et valide `Host`, `X-Cockpit-Token` (y compris sur `fetch()` streaming SSE), `CrossOriginProtection` / `Origin`, CSP et en-têtes compagnons.
+- [x] Un calcul `CPU/` (`fibcalc`) et un calcul `GPU/` (`fibtitan` Windows `inproc` + WSL2 `cuda`/`cpu` avec spill `ext4` `/var/tmp/fibcockpit/`) s'exécutent depuis le Studio avec `--merkle-chunk 16M` synchronisé, diffusent logs/progression en SSE, produisent des `TitanCert v1.1` inspectables et comparables par `fibcalc -verify <c1> -compare-cert <c2> -machine` sans `MISMATCH`, et conservent la précision exacte sur `N = 2_500_000_000_000_000_000` (`BigInt` / `json:",string"`).
+- [x] Toute action Colab payante exige `confirm_spend_cu: true` + `gpu_tier` explicite + `max_cu` valide (défaut `10.0`, `1.0` pour `probe`) + `burn_rate` sur tiers non mesurés côté serveur et `<dialog>` natif UI ; les boutons `Stop` / `Purger orphelins` fonctionnent à `0 CU` ; l'annulation d'un job Colab déclenche `CTRL_BREAK_EVENT` (`35s`) puis le filet `fibcolab stop -s <name>`.
+- [x] Les suites de tests et d'invariants de `CPU/`, `GPU/` et `Colab/` (incluant le verrou bidirectionnel `Fib/Cockpit` ajouté en `K4`) passent à `100 %` sans aucune régression.
+
+> **Synthèse de validation QA (`2026-12-24`, `0 CU`) :** les `5/5` critères d'acceptation ci-dessus sont validés (voir [`PLAN.md`](PLAN.md) §8) — porte Windows complète `Cockpit/scripts/check.ps1` **PASS** (Go `-race` **`91,2 %`** global, `domain` **`98,7 %`**, `artifacts` **`95,5 %`**, `scheduler` **`96,8 %`**, `golangci-lint` `0`, `govulncheck` `0`, DAG `10/22/2` ; Vitest **`32/32` PASS**, **`95,53 %`** lignes / **`97,77 %`** fonctions ; Vite `8.4.5` `-tags embed_web` ; Playwright E2E **`6/6` PASS** `12,5 s`, `0` erreur console, `0` requête externe, `6` captures visuelles `1440×900` auditées avec `2` cycles QA résolus) et porte WSL2 `Cockpit/scripts/check.sh --go-only` **PASS** (Go **`91,0 %`**, `py_compile` + watchdog EOF `wsl_supervisor.py` vérifié).
 
 ### 8.4 Points `[À VALIDER EN RUNTIME]` sur Windows 11 lors de `K1`–`K4`
 
@@ -476,10 +506,11 @@ L'interface est structurée en **7 vues** accessibles par barre latérale fixe (
 
 ---
 
-## 9. Historique des révisions (`v1.0 → v1.1`) & Synthèse `/grill-me` (`D1`–`D12`)
+## 9. Historique des révisions (`v1.0 → v1.2`) & Synthèse `/grill-me` (`D1`–`D12`)
 
 - **`v1.0` (`2026-12-23`)** : spécification initiale `FibCockpit` (Option A : Go `1.26.1` `0-dep` + SPA React/TS/Vite embarquée `//go:embed`).
 - **`v1.1` (`2026-12-24`)** : intégration complète de l'audit adversaire (`9` critiques `CRIT-01..09`, `9` majeures `MAJ-01..09`, `8` mineures `MIN-01..08`), de l'audit environnement Windows 11 / WSL2 / Go `1.26.1` / Web 2026, et des **12 décisions `/grill-me` (`D1`–`D12`)** ci-dessous.
+- **`v1.2` (`2026-12-24`)** : formalisation du thème visuel obligatoire **Black Dark Orange Brûlé** (palette `dark` obsidienne `#09090b` / surfaces `#111114`–`#211e22` / accents orange brûlé `#ea580c`–`#fdba74` vérifiés WCAG AA/AAA, palette `high-contrast` noir pur `#000000` / ambre brûlé `#ff9f43`–`#ffb347` `>= 10:1` AAA / texte `#ffffff` `21:1` + `@media (forced-colors: active)`, gabarit ergonomique de salle de contrôle) dans §3 `SEC-CKP-08`, §7 et §9, tout en conservant `100 %` des décisions `v1.1` (`D1`–`D12`).
 
 | ID | Décision `/grill-me` | Option retenue & justification concise | Anomalies résolues |
 |---|---|---|---|

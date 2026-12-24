@@ -192,6 +192,6 @@ Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 h
 
 ## 7. Index Documentaire
 
-- Spécification et plan : [`PRD.md`](PRD.md) (v2.2) · [`PLAN.md`](PLAN.md) · [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`LICENSE`](LICENSE)
+- Architecture et licence : [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`LICENSE`](LICENSE)
 - Portes et build : [`Makefile`](Makefile) · [`scripts/check.sh`](scripts/check.sh) · [`scripts/check.ps1`](scripts/check.ps1)
 - Référentiels monorepo : [`../README.md`](../README.md) · [`../CPU/README.md`](../CPU/README.md)

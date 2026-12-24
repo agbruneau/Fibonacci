@@ -430,12 +430,15 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected --tpu rejection in scripts/check.sh")
 	}
 
-	// 9. NoNeighborInternalImports negative cases (including Fib/CPU, Fib/Colab, FibCPUGPU and tests).
+	// 9. NoNeighborInternalImports negative cases (including Fib/CPU, Fib/Colab, Fib/Cockpit, FibCPUGPU and tests).
 	if err := checkNeighborImports("p/n0.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/CPU/internal/fibc\"\n")); err == nil {
 		t.Error("expected Fib/CPU neighbor import rejection")
 	}
 	if err := checkNeighborImports("p/n0b.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/Colab/internal/budget\"\n")); err == nil {
 		t.Error("expected Fib/Colab neighbor import rejection")
+	}
+	if err := checkNeighborImports("p/n0c.go", []byte("package p\nimport _ \"github.com/agbruneau/Fib/Cockpit/internal/api\"\n")); err == nil {
+		t.Error("expected Fib/Cockpit neighbor import rejection")
 	}
 	if err := checkNeighborImports("p/n1.go", []byte("package p\nimport _ \"github.com/agbruneau/Fibonacci/FibCPUGPU/internal/fibc\"\n")); err == nil {
 		t.Error("expected FibCPUGPU neighbor import rejection")
@@ -1389,6 +1392,7 @@ func checkNeighborImports(rel string, data []byte) error {
 	forbiddenPrefixes := []string{
 		"github.com/agbruneau/Fib/CPU",
 		"github.com/agbruneau/Fib/Colab",
+		"github.com/agbruneau/Fib/Cockpit",
 		"github.com/agbruneau/Fibonacci/FibCPU",
 		"github.com/agbruneau/Fibonacci/FibGPU",
 		"github.com/agbruneau/Fibonacci/FibCPUGPU",
