@@ -470,8 +470,21 @@ func (c *WSLClient) RunSSH(ctx context.Context, session string, argv []string) (
 	return &ExecResult{ExitCode: rc, Stdout: stdout, Stderr: stderr}, nil
 }
 
+const controlExecAttemptTimeout = 45 * time.Second
+
+func isFastControlExecOp(op string) bool {
+	switch op {
+	case "probe", "write_secret", "purge":
+		return true
+	default:
+		return false
+	}
+}
+
 // RunExec executes the embedded stdlib remote_agent.py via
-// `colab exec -s <session> --timeout 0 --env FIBCOLAB_SPEC_B64=<b64> --file <agent.py>`.
+// `colab exec -s <session> --timeout <0|30> --env FIBCOLAB_SPEC_B64=<b64> --file <agent.py>`.
+// Idempotent fast control operations (probe, write_secret, purge) use a bounded
+// 45s per-attempt deadline and retry once on dropped/stalled Jupyter WebSockets.
 func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec) (*AgentResponse, error) {
 	specB64, err := EncodeAgentSpec(spec)
 	if err != nil {
@@ -495,16 +508,56 @@ func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec)
 	if err != nil {
 		return nil, err
 	}
-	stdout, stderr, rc, err := c.invokeColab(
-		ctx,
-		"exec",
-		"-s", session,
-		"--timeout", "0",
-		"--env", "FIBCOLAB_SPEC_B64="+specB64,
-		"--file", colabAgentPath,
-	)
-	if err != nil {
-		return nil, err
+
+	fastControl := isFastControlExecOp(spec.Op)
+	timeoutArg := "0"
+	maxAttempts := 1
+	if fastControl {
+		timeoutArg = "30"
+		maxAttempts = 2
+	}
+
+	var lastErr error
+	for attempt := range maxAttempts {
+		callCtx := ctx
+		var cancel context.CancelFunc
+		if fastControl {
+			callCtx, cancel = context.WithTimeout(ctx, controlExecAttemptTimeout)
+		}
+		stdout, stderr, rc, runErr := c.invokeColab(
+			callCtx,
+			"exec",
+			"-s", session,
+			"--timeout", timeoutArg,
+			"--env", "FIBCOLAB_SPEC_B64="+specB64,
+			"--file", colabAgentPath,
+		)
+		attemptTimedOut := cancel != nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+		if cancel != nil {
+			cancel()
+		}
+
+		resp, stepErr := decodeRunExecOutcome(stdout, stderr, rc, runErr, attemptTimedOut)
+		if stepErr == nil {
+			return resp, nil
+		}
+		lastErr = stepErr
+		if !shouldRetryControlExec(ctx, fastControl, attempt, maxAttempts, stepErr) {
+			return nil, lastErr
+		}
+		if sErr := c.sleepFn(ctx, 1*time.Second); sErr != nil {
+			return nil, lastErr
+		}
+	}
+	return nil, lastErr
+}
+
+func decodeRunExecOutcome(stdout, stderr string, rc int, runErr error, attemptTimedOut bool) (*AgentResponse, error) {
+	if runErr != nil {
+		if attemptTimedOut {
+			return nil, fmt.Errorf("%w: colab exec timed out waiting for kernel reply", ErrTransport)
+		}
+		return nil, runErr
 	}
 	if rc != 0 {
 		if resp, pErr := ParseAgentResponse(stdout); pErr == nil {
@@ -513,6 +566,13 @@ func (c *WSLClient) RunExec(ctx context.Context, session string, spec AgentSpec)
 		return nil, ClassifyCLIError(rc, stdout, stderr)
 	}
 	return ParseAgentResponse(stdout)
+}
+
+func shouldRetryControlExec(parentCtx context.Context, fastControl bool, attempt, maxAttempts int, err error) bool {
+	if !fastControl || attempt+1 >= maxAttempts || parentCtx.Err() != nil {
+		return false
+	}
+	return errors.Is(err, ErrTransport) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (c *WSLClient) hostPathForColab(localPath string) (string, error) {

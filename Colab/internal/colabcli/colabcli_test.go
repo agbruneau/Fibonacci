@@ -880,3 +880,80 @@ runpy.run_path(sys.argv[1], run_name="__main__")
 		t.Fatalf("ParseAgentResponse = (%+v, %v), raw=%q", resp, pErr, string(out))
 	}
 }
+
+func TestWSLClientRunExecControlOpBoundedRetry(t *testing.T) {
+	t.Parallel()
+
+	var (
+		seenTimeouts []string
+		hasDeadlines []bool
+		attempts     int
+	)
+	runner := func(ctx context.Context, _ string, args []string) (string, string, int, error) {
+		attempts++
+		_, ok := ctx.Deadline()
+		hasDeadlines = append(hasDeadlines, ok)
+		for i := range len(args) - 1 {
+			if args[i] == "--timeout" {
+				seenTimeouts = append(seenTimeouts, args[i+1])
+			}
+		}
+		if attempts == 1 {
+			return "", "RuntimeError: Connection was lost.", 1, nil
+		}
+		return AgentSentinelBegin + "\n{\"rc\":0}\n" + AgentSentinelEnd + "\n", "", 0, nil
+	}
+
+	client, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/local/bin/colab",
+		AuthMode: "adc",
+		GOOS:     "linux",
+		RunFn:    runner,
+		SleepFn:  func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := client.RunExec(t.Context(), "fc-1", AgentSpec{Op: "write_secret", Path: "/dev/shm/fibcolab-1/seed", DataB64: "AA=="})
+	if err != nil || resp == nil || resp.RC != 0 {
+		t.Fatalf("RunExec(write_secret) = (%+v, %v), want rc=0 after retry", resp, err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+	if len(seenTimeouts) != 2 || seenTimeouts[0] != "30" || seenTimeouts[1] != "30" {
+		t.Errorf("control op timeouts = %v, want [30 30]", seenTimeouts)
+	}
+	if !hasDeadlines[0] || !hasDeadlines[1] {
+		t.Errorf("control op deadlines = %v, want [true true]", hasDeadlines)
+	}
+
+	// Non-control op ("exec") must keep --timeout 0 and never retry automatically.
+	execCalls := 0
+	execTimeout := ""
+	execClient, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/local/bin/colab",
+		AuthMode: "adc",
+		GOOS:     "linux",
+		RunFn: func(_ context.Context, _ string, args []string) (string, string, int, error) {
+			execCalls++
+			for i := range len(args) - 1 {
+				if args[i] == "--timeout" {
+					execTimeout = args[i+1]
+				}
+			}
+			return "", "RuntimeError: Connection was lost.", 1, nil
+		},
+		SleepFn: func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execClient.RunExec(t.Context(), "fc-1", AgentSpec{Op: "exec", Argv: []string{"true"}}); !errors.Is(err, ErrTransport) {
+		t.Fatalf("RunExec(exec) err = %v, want ErrTransport", err)
+	}
+	if execCalls != 1 || execTimeout != "0" {
+		t.Errorf("RunExec(exec) calls=%d timeout=%q, want calls=1 timeout=0", execCalls, execTimeout)
+	}
+}
