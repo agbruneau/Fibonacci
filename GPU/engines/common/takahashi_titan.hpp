@@ -91,6 +91,9 @@ struct TitanEvalOptions {
     std::function<void(u64)> test_interrupt_after_checkpoint_cb;
     size_t ooc_stream_window_limbs = STREAM_WINDOW_LIMBS;
     u64 ooc_punch_granularity_bytes = 4ULL << 20U;
+    bool simulate_io_uring_eperm = false;
+    bool force_buffered_io = false;
+    uint32_t direct_pool_threads = 2U;
 };
 
 struct TitanCommittedItem {
@@ -180,6 +183,9 @@ public:
         bin_tmp_limbs_ = 0ULL;
         ooc_slab_ = std::move(slab);
         ooc_tracker_ = std::move(tracker);
+        if (ooc_tracker_ && ooc_tracker_->has_io_backend()) {
+            io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
+        }
         peak_disk_bytes_ = peak_disk_bytes;
         has_ooc_slab_ = true;
         committed_ = true;
@@ -196,6 +202,9 @@ public:
         ooc_slab_.clear();
         has_ooc_slab_ = false;
         ooc_tracker_ = std::move(tracker);
+        if (ooc_tracker_ && ooc_tracker_->has_io_backend()) {
+            io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
+        }
         bin_tmp_path_ = std::move(path);
         bin_tmp_limbs_ = num_limbs;
         peak_disk_bytes_ = peak_disk_bytes;
@@ -219,6 +228,10 @@ public:
         return peak_disk_bytes_;
     }
 
+    [[nodiscard]] const std::string& io_backend_mode() const noexcept {
+        return io_backend_mode_;
+    }
+
     [[nodiscard]] size_t live_ram_bytes() const noexcept {
         return (limbs_.size() + fast_limbs_.size()) * sizeof(u64);
     }
@@ -234,6 +247,9 @@ public:
         bin_tmp_limbs_ = 0ULL;
         if (ooc_tracker_) {
             peak_disk_bytes_ = std::max(peak_disk_bytes_, ooc_tracker_->peak_bytes());
+            if (ooc_tracker_->has_io_backend()) {
+                io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
+            }
             ooc_tracker_.reset();
         }
         committed_ = false;
@@ -245,6 +261,7 @@ private:
     SlabBigInt ooc_slab_;
     std::unique_ptr<SlabDiskTracker> ooc_tracker_;
     std::string bin_tmp_path_;
+    std::string io_backend_mode_;
     u64 bin_tmp_limbs_{0ULL};
     u64 peak_disk_bytes_{0ULL};
     bool has_fast_limbs_{false};
@@ -1734,6 +1751,9 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
     ctx.io.spill_dir = opts.spill_dir;
     ctx.io.punch_hole = opts.punch_hole;
     ctx.io.punch_granularity_bytes = opts.ooc_punch_granularity_bytes;
+    ctx.io.simulate_io_uring_eperm = opts.simulate_io_uring_eperm;
+    ctx.io.force_buffered_fallback = opts.force_buffered_io;
+    ctx.io.direct_pool_threads = opts.direct_pool_threads;
     ctx.tracker = tracker.get();
     ctx.leaf_limbs = std::max<u64>(opts.leaf_limbs, OOC_MIN_CONFIGURABLE_LEAF_LIMBS);
     ctx.leaf_hook = opts.leaf_mul_hook ? opts.leaf_mul_hook : make_cpu_leaf_mul_hook(pool);

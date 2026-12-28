@@ -45,6 +45,7 @@ type DoctorJSONReport struct {
 	WSL2              bool   `json:"wsl2"`
 	WSLMntCFreeBytes  uint64 `json:"wsl_mnt_c_free_bytes"`
 	DiskProfile       string `json:"disk_profile"`
+	IOBackendMode     string `json:"io_backend_mode,omitempty"`
 	HasGPU            bool   `json:"has_gpu"`
 	GPUName           string `json:"gpu_name,omitempty"`
 	GPUVRAMTotalBytes uint64 `json:"gpu_vram_total_bytes"`
@@ -211,6 +212,7 @@ func (r *runner) runDoctor(ctx context.Context, cmd *Command, stdout io.Writer) 
 		WSL2:              host.WSL2,
 		WSLMntCFreeBytes:  host.WSLMntCFreeBytes,
 		DiskProfile:       host.DiskProfile,
+		IOBackendMode:     host.IOBackendMode,
 		HasGPU:            host.HasGPU,
 		GPUName:           host.GPUName,
 		GPUVRAMTotalBytes: host.GPUVRAMTotalBytes,

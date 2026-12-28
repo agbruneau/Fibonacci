@@ -1492,6 +1492,203 @@ void test_slab_io_uring_and_buffered_fallback_parity() {
     verify_mode(true);
 }
 
+void test_slab_direct_pread_pool_o_direct_and_tsan() {
+    using namespace titan::common;
+
+    // Verify enum name mapping across all 3 stages
+    TITAN_REQUIRE(std::string(io_backend_mode_name(IoBackendMode::IoUringDirect)) ==
+                  "io_uring_direct");
+    TITAN_REQUIRE(std::string(io_backend_mode_name(IoBackendMode::PreadPoolDirect)) ==
+                  "pread_pool_direct");
+    TITAN_REQUIRE(std::string(io_backend_mode_name(IoBackendMode::BufferedFadvise)) ==
+                  "buffered_fadvise");
+
+    // Verify DirectPreadPoolEngine thread clamping [2..4], zero-length no-op, and bad-fd error
+    {
+        DirectPreadPoolEngine eng_lo(1);
+        TITAN_REQUIRE(eng_lo.thread_count() == 2U);
+        DirectPreadPoolEngine eng_hi(16);
+        TITAN_REQUIRE(eng_hi.thread_count() == 4U);
+        uint64_t dummy = 0ULL;
+        TITAN_REQUIRE(eng_lo.pread_direct_rc(-1, &dummy, 0U, 0ULL) == 0);
+        TITAN_REQUIRE(eng_lo.pwrite_direct_rc(-1, &dummy, 0U, 0ULL) == 0);
+        TITAN_REQUIRE(eng_lo.pread_direct_rc(-1, &dummy, 4096U, 0ULL) != 0);
+        TITAN_REQUIRE(eng_lo.pwrite_direct_rc(-1, &dummy, 4096U, 0ULL) != 0);
+    }
+
+    // PROTO-04 negative witness: simulate_io_uring_eperm=true activates Stage 2 pread_pool_direct
+    // keeping O_DIRECT active over disjoint 2 MiB-aligned slices under 4 threads (0 TSan races).
+    ScopedTempDir dir("fibtitan_t2_1_pread_pool");
+    {
+        SlabDiskTracker tracker;
+        SlabIoConfig cfg;
+        cfg.spill_dir = dir.path;
+        cfg.punch_hole = true;
+        cfg.prefer_io_uring = true;
+        cfg.simulate_io_uring_eperm = true;
+        cfg.direct_pool_threads = 4U;
+        cfg.io_block_bytes = 2ULL << 20U;
+        cfg.prealloc_window_bytes = 4ULL << 20U;
+
+        // 12 MiB (6 x 2 MiB slices) THP-aligned HugeU64Vec for true zero-copy O_DIRECT fan-out
+        const size_t nlimbs = 3ULL << 19U;  // 12 MiB = 1,572,864 limbs
+        HugeU64Vec payload = HugeU64Vec::alloc_uninit(nlimbs);
+        for (size_t i = 0; i < nlimbs; ++i) {
+            payload[i] = (static_cast<u64>(i) * 0x9e3779b97f4a7c15ULL) ^ 0xcafebabe01234567ULL;
+        }
+
+        SlabFile sf(cfg, &tracker, 0);
+        TITAN_REQUIRE(!sf.using_io_uring());
+        TITAN_REQUIRE(tracker.has_io_backend());
+#ifdef __linux__
+        if (sf.using_direct_io()) {
+            TITAN_REQUIRE(sf.io_backend_enum() == IoBackendMode::PreadPoolDirect);
+            TITAN_REQUIRE(std::string(sf.io_backend_mode()) == "pread_pool_direct");
+            TITAN_REQUIRE(std::string(tracker.io_backend_mode_str()) == "pread_pool_direct");
+        }
+#endif
+        // Aligned 12 MiB write + read (multi-slice parallel fan-out + rolling fallocate under io_mu_)
+        sf.write_limbs_at(0, payload.data(), nlimbs);
+        TITAN_REQUIRE(sf.size_limbs() == nlimbs);
+        HugeU64Vec got_aligned = HugeU64Vec::alloc_uninit(nlimbs);
+        sf.read_limbs(0, got_aligned.data(), nlimbs);
+        TITAN_REQUIRE(std::memcmp(got_aligned.data(), payload.data(), nlimbs * sizeof(u64)) == 0);
+
+        // Unaligned head/tail RMW write + read + EOF zero-fill via Stage 2 bounce path
+        std::vector<u64> small_patch(13337U, 0xfeedface11223344ULL);
+        sf.write_limbs_at(513U, small_patch.data(), small_patch.size());
+        std::vector<u64> got_patch(small_patch.size(), 0ULL);
+        sf.read_limbs(513U, got_patch.data(), got_patch.size());
+        TITAN_REQUIRE(got_patch == small_patch);
+
+        // Move constructor & move assignment preserve backend_mode_ and pread_pool_
+        SlabFile moved(std::move(sf));
+        std::vector<u64> eof_read(1024U, 1ULL);
+        moved.read_limbs(nlimbs - 512U, eof_read.data(), eof_read.size());
+        for (size_t i = 512U; i < eof_read.size(); ++i) {
+            TITAN_REQUIRE(eof_read[i] == 0ULL);
+        }
+    }
+    TITAN_REQUIRE(dir.is_empty());
+}
+
+void test_r3_ooc_f1m_three_io_backends_and_jsonl_done() {
+    using namespace titan::common;
+
+    const std::string want_sha =
+        "465629b3b1ae63ef284e686f412853634563615852500f66ddb3dc528cde98ab";
+    const std::string want_sci = "1.953282e+208987";
+    const auto primes = make_test_16_primes();
+    ThreadPool pool(4);
+
+    struct BackendCase {
+        const char* label;
+        bool sim_eperm;
+        bool force_buf;
+    };
+    const std::vector<BackendCase> backend_cases = {
+        {"default", false, false},
+        {"pread_pool_direct", true, false},
+        {"buffered_fadvise", false, true},
+    };
+
+    for (const auto& bc : backend_cases) {
+        for (const std::string& cm : std::vector<std::string>{"off", "sb2"}) {
+            ScopedTempDir spill("fibtitan_t2_8_3mode");
+            TitanEvalOptions opts;
+            opts.regime = "R3";
+            opts.leaf_limbs = 64ULL;
+            opts.format = "sci";
+            opts.sci_precision = 7;
+            opts.compact_mode = cm;
+            opts.spill_dir = spill.path;
+            opts.punch_hole = true;
+            opts.simulate_io_uring_eperm = bc.sim_eperm;
+            opts.force_buffered_io = bc.force_buf;
+            opts.direct_pool_threads = 3U;
+            opts.ooc_punch_granularity_bytes = 4096ULL;
+            opts.ooc_stream_window_limbs = 128U;
+            opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+
+            u64 peak_disk = 0ULL;
+            std::string reported_backend;
+            TitanCommittedItem committed;
+            std::vector<u64> proof_res;
+            execute_dag_session(
+                {1000000ULL}, nullptr, opts, pool,
+                [&](const TitanCommittedItem& item) {
+                    committed = item;
+                    return primes;
+                },
+                [&](int, const std::vector<u64>& res) { proof_res = res; },
+                &peak_disk, &reported_backend);
+
+            TITAN_REQUIRE(committed.fibc_sha256 == want_sha);
+            TITAN_REQUIRE(committed.sci == want_sci);
+            TITAN_REQUIRE(peak_disk > 0ULL);
+            TITAN_REQUIRE(!reported_backend.empty());
+            if (bc.force_buf) {
+                TITAN_REQUIRE(reported_backend == "buffered_fadvise");
+            } else if (bc.sim_eperm) {
+                TITAN_REQUIRE(reported_backend == "pread_pool_direct" ||
+                              reported_backend == "buffered_fadvise");
+            } else {
+                TITAN_REQUIRE(reported_backend == "io_uring_direct" ||
+                              reported_backend == "pread_pool_direct" ||
+                              reported_backend == "buffered_fadvise");
+            }
+            TITAN_REQUIRE(proof_res.size() == primes.size());
+            for (size_t i = 0; i < primes.size(); ++i) {
+                TITAN_REQUIRE(proof_res[i] == fast_doubling_mod_u64(1000000ULL, primes[i]));
+            }
+            TITAN_REQUIRE(spill.is_empty());
+        }
+    }
+
+    // Verify JSONL v4 DONE includes "io_backend_mode" on R3 OOC and omits it on pure RAM R2.
+    {
+        ScopedTempDir spill("fibtitan_t2_8_jsonl_io");
+        std::ostringstream in_ss;
+        in_ss << "{\"type\":\"INIT\",\"protocol_version\":4,\"mode\":\"calc\",\"targets\":[1000000],"
+                 "\"format\":\"sci\",\"sci_precision\":7,\"regime\":\"R3\",\"leaf_limbs\":64,"
+                 "\"compact_mode\":\"off\",\"spill_dir\":"
+              << jsonl::escape_json_string(spill.path) << ",\"punch_hole\":true,\"threads\":2}\n";
+        in_ss << "{\"type\":\"CHALLENGE_ITEM\",\"protocol_version\":4,\"item_index\":0,\"primes\":";
+        jsonl::write_u64_array(in_ss, primes);
+        in_ss << "}\n";
+
+        std::istringstream in(in_ss.str());
+        std::ostringstream out;
+        std::ostringstream err_log;
+        char arg0[] = "fibtitan-cpu";
+        char arg1[] = "--stdio-v4";
+        char* argv[] = {arg0, arg1};
+        const int rc = run_cpu_cli(2, argv, in, out, err_log);
+        TITAN_REQUIRE(rc == 0);
+        TITAN_REQUIRE(spill.is_empty());
+
+        std::istringstream out_lines(out.str());
+        std::string line;
+        bool saw_done_with_backend = false;
+        while (std::getline(out_lines, line)) {
+            if (line.empty()) {
+                continue;
+            }
+            const auto val = jsonl::Parser(line).parse_root();
+            const auto& obj = val.as_object();
+            if (obj.at("type").as_string() == "DONE") {
+                const auto it = obj.find("io_backend_mode");
+                TITAN_REQUIRE(it != obj.end());
+                const std::string& mode = it->second.as_string();
+                TITAN_REQUIRE(mode == "io_uring_direct" || mode == "pread_pool_direct" ||
+                              mode == "buffered_fadvise");
+                saw_done_with_backend = true;
+            }
+        }
+        TITAN_REQUIRE(saw_done_with_backend);
+    }
+}
+
 void test_slab_o_direct_einval_fallback() {
     using namespace titan::common;
 
@@ -1511,6 +1708,8 @@ void test_slab_o_direct_einval_fallback() {
     {
         SlabFile sf(cfg, &tracker);
         TITAN_REQUIRE(!sf.using_io_uring());
+        TITAN_REQUIRE(!sf.using_direct_io());
+        TITAN_REQUIRE(std::string(sf.io_backend_mode()) == "buffered_fadvise");
         sf.write_limbs_at(0, payload.data(), payload.size());
         std::vector<u64> got(nlimbs, 0ULL);
         sf.read_limbs(0, got.data(), got.size());
@@ -4432,6 +4631,7 @@ int main(int argc, char** argv) {
         {"t1_5", "test_cpu_worker_ipc_v4_rejects_malformed_and_oversized", test_cpu_worker_ipc_v4_rejects_malformed_and_oversized},
         {"t1_5", "test_worker_d08_cleanup_on_error_and_sigterm", test_worker_d08_cleanup_on_error_and_sigterm},
         {"t2_1", "test_slab_io_uring_and_buffered_fallback_parity", test_slab_io_uring_and_buffered_fallback_parity},
+        {"t2_1", "test_slab_direct_pread_pool_o_direct_and_tsan", test_slab_direct_pread_pool_o_direct_and_tsan},
         {"t2_1", "test_slab_o_direct_einval_fallback", test_slab_o_direct_einval_fallback},
         {"t2_1", "test_slab_punch_hole_4mib_zero_blocks", test_slab_punch_hole_4mib_zero_blocks},
         {"t2_1", "test_slab_null_tracker_distinct_ids", test_slab_null_tracker_distinct_ids},
@@ -4456,6 +4656,7 @@ int main(int argc, char** argv) {
         {"t2_7", "test_checkpoint_policies_quarter_all_and_lock", test_checkpoint_policies_quarter_all_and_lock},
         {"t2_7", "test_checkpoint_resume_rejects_corrupt_and_symlink", test_checkpoint_resume_rejects_corrupt_and_symlink},
         {"t2_8", "test_r3_ooc_f1m_all_compact_modes_bin_and_ipc", test_r3_ooc_f1m_all_compact_modes_bin_and_ipc},
+        {"t2_8", "test_r3_ooc_f1m_three_io_backends_and_jsonl_done", test_r3_ooc_f1m_three_io_backends_and_jsonl_done},
         {"t2_8", "test_parallel_fastmod_merkle_and_toom_perf_parity", test_parallel_fastmod_merkle_and_toom_perf_parity},
         {"t2_8", "test_p1_parallel_div_and_edge_coverage", test_p1_parallel_div_and_edge_coverage},
     };

@@ -7,6 +7,7 @@
 #
 # Steps:
 #   1. go build ./...
+#   1b. 0 AVX-512 zmm instruction check on fibcalc (x86_64 + PROTO-04 negative witness)
 #   2. go vet ./...
 #   3. go test -race -shuffle=on -count=1 -coverprofile=<temp> ./...
 #      (coverage floor derived from this run; temp profile cleaned via trap EXIT)
@@ -120,7 +121,12 @@ fi
 . "${SCRIPT_DIR}/tools.env"
 
 COVERAGE_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcpu-coverage.XXXXXX.out")"
-trap 'rm -f "${COVERAGE_FILE}"' EXIT
+ZMM_BIN_FILE=""
+ZMM_DISASM_FILE=""
+cleanup() {
+    rm -f "${COVERAGE_FILE}" "${ZMM_BIN_FILE}" "${ZMM_DISASM_FILE}"
+}
+trap cleanup EXIT
 
 step() {
     printf '\n==> %s\n' "$1"
@@ -156,6 +162,51 @@ fi
 step "go build ./..."
 go build ./...
 echo "OK: go build"
+
+# 1b. Zero AVX-512 zmm check on fibcalc module symbols (x86_64) + PROTO-04 negative witness
+step "zero AVX-512 zmm check on fibcalc (module symbols)"
+ZMM_STATUS="SKIP (non-x86_64 host)"
+HOST_ARCH="$(uname -m)"
+if [ "${HOST_ARCH}" = "x86_64" ] || [ "${HOST_ARCH}" = "amd64" ]; then
+    if ! command -v objdump >/dev/null 2>&1; then
+        echo "FAIL: objdump is required on x86_64 for the zero-zmm check"
+        exit 1
+    fi
+    extract_module_disasm() {
+        LC_ALL=C awk '/^[0-9a-fA-F]+ <.*>:$/ { in_mod = (index($0, "<github.com/agbruneau/Fib/CPU/") > 0) } in_mod { print }'
+    }
+    count_zmm_hits() {
+        grep -cE '(^|[^[:alnum:]_])zmm[0-9]+([^[:alnum:]_]|$)' || true
+    }
+    # PROTO-04 negative witness: verify that the exact module filter rejects a synthetic zmm instruction.
+    witness_hits="$(printf '0000000000001000 <github.com/agbruneau/Fib/CPU/internal/bigfft.proto04Witness>:\n  1000: 62 f1 fd 48 58 c1    vaddpd %%zmm1,%%zmm0,%%zmm0\n' | extract_module_disasm | count_zmm_hits)"
+    if [ "${witness_hits}" -ne 1 ]; then
+        echo "FAIL: zero-zmm filter failed PROTO-04 negative witness (got ${witness_hits}, want 1)"
+        exit 1
+    fi
+    ZMM_BIN_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcalc-zmm.XXXXXX")"
+    ZMM_DISASM_FILE="$(mktemp "${TMPDIR:-/tmp}/fibcalc-zmm-disasm.XXXXXX")"
+    go build -o "${ZMM_BIN_FILE}" ./cmd/fibcalc
+    objdump -d "${ZMM_BIN_FILE}" | extract_module_disasm > "${ZMM_DISASM_FILE}"
+    rm -f "${ZMM_BIN_FILE}"
+    ZMM_BIN_FILE=""
+    mod_syms="$(grep -cE '^[0-9a-fA-F]+ <github\.com/agbruneau/Fib/CPU/' "${ZMM_DISASM_FILE}" || true)"
+    if [ "${mod_syms}" -lt 20 ]; then
+        echo "FAIL: expected >= 20 module symbols in fibcalc disassembly, got ${mod_syms}"
+        exit 1
+    fi
+    zmm_hits="$(count_zmm_hits < "${ZMM_DISASM_FILE}")"
+    rm -f "${ZMM_DISASM_FILE}"
+    ZMM_DISASM_FILE=""
+    if [ "${zmm_hits}" -ne 0 ]; then
+        echo "FAIL: found ${zmm_hits} AVX-512 zmm instructions in fibcalc module symbols"
+        exit 1
+    fi
+    ZMM_STATUS="PASS (0 zmm across ${mod_syms} module symbols, PROTO-04 witness OK)"
+    echo "OK: 0 AVX-512 zmm instructions across ${mod_syms} module symbols (PROTO-04 witness PASS)"
+else
+    echo "SKIP: zero-zmm check (host arch: ${HOST_ARCH})"
+fi
 
 # 2. Vet
 step "go vet ./..."
@@ -211,6 +262,7 @@ fi
 echo ""
 echo "================ summary ================"
 echo "race detector:           ENABLED"
+echo "zero AVX-512 zmm:        ${ZMM_STATUS}"
 echo "gmp build tag:           ${GMP_STATUS}"
 echo "build/vet/test/coverage: PASS"
 echo "lint:                    PASS"

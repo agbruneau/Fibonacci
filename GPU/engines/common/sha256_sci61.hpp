@@ -15,8 +15,18 @@
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
 #include <immintrin.h>
 #define TITAN_HAS_X86_SHANI_TARGET 1
+#define TITAN_HAS_ARM_SHA2_TARGET 0
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(__CUDACC__)
+#include <arm_neon.h>
+#ifdef __linux__
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
+#define TITAN_HAS_X86_SHANI_TARGET 0
+#define TITAN_HAS_ARM_SHA2_TARGET 1
 #else
 #define TITAN_HAS_X86_SHANI_TARGET 0
+#define TITAN_HAS_ARM_SHA2_TARGET 0
 #endif
 
 #include "primes_3p64.hpp"
@@ -161,6 +171,15 @@ public:
                                       (__builtin_cpu_supports("ssse3") != 0) &&
                                       (__builtin_cpu_supports("sse4.1") != 0);
         return supported;
+#elif TITAN_HAS_ARM_SHA2_TARGET && defined(__linux__)
+        static const bool supported = []() noexcept -> bool {
+#ifdef HWCAP_SHA2
+            return (::getauxval(AT_HWCAP) & HWCAP_SHA2) != 0UL;
+#else
+            return false;
+#endif
+        }();
+        return supported;
 #else
         return false;
 #endif
@@ -170,13 +189,18 @@ public:
         force_scalar_flag().store(force, std::memory_order_relaxed);
     }
 
-    // Runtime-dispatched block compression (SHA-NI fast path + bit-exact scalar fallback, E-24).
+    // Runtime-dispatched block compression (x86 SHA-NI / ARMv8.2 SHA2 + bit-exact scalar fallback, E-24).
     static void compress_blocks(uint32_t state[8],
                                 const uint8_t* blocks,
                                 size_t num_blocks) noexcept {
 #if TITAN_HAS_X86_SHANI_TARGET
         if (shani_supported() && !force_scalar_flag().load(std::memory_order_relaxed)) {
             compress_blocks_shani(state, blocks, num_blocks);
+            return;
+        }
+#elif TITAN_HAS_ARM_SHA2_TARGET
+        if (shani_supported() && !force_scalar_flag().load(std::memory_order_relaxed)) {
+            compress_blocks_arm_sha2(state, blocks, num_blocks);
             return;
         }
 #endif
@@ -373,6 +397,71 @@ public:
         state1 = _mm_alignr_epi8(state1, tmp, 8);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(state), state0);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(state + 4), state1);
+    }
+#elif TITAN_HAS_ARM_SHA2_TARGET
+    [[gnu::target("+crypto")]] static void compress_blocks_arm_sha2(
+        uint32_t state[8],
+        const uint8_t* data,
+        size_t num_blocks) noexcept {
+        if (num_blocks == 0U) {
+            return;
+        }
+        static constexpr uint32_t K[64] = {
+            0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U,
+            0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+            0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U,
+            0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+            0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
+            0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+            0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+            0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+            0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU,
+            0x5b9cca4fU, 0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+            0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+        };
+
+        uint32x4_t abcd = vld1q_u32(state);
+        uint32x4_t efgh = vld1q_u32(state + 4);
+
+        auto round4 = [&](uint32x4_t msg, int k_off) noexcept {
+            const uint32x4_t wk = vaddq_u32(msg, vld1q_u32(K + k_off));
+            const uint32x4_t prev_abcd = abcd;
+            abcd = vsha256hq_u32(abcd, efgh, wk);
+            efgh = vsha256h2q_u32(efgh, prev_abcd, wk);
+        };
+
+        for (size_t blk = 0; blk < num_blocks; ++blk) {
+            const uint8_t* p = data + blk * 64U;
+            const uint32x4_t abcd_save = abcd;
+            const uint32x4_t efgh_save = efgh;
+
+            uint32x4_t m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 0)));
+            uint32x4_t m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16)));
+            uint32x4_t m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 32)));
+            uint32x4_t m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 48)));
+
+            round4(m0, 0);
+            round4(m1, 4);
+            round4(m2, 8);
+            round4(m3, 12);
+
+            for (int r = 16; r < 64; r += 16) {
+                m0 = vsha256su1q_u32(vsha256su0q_u32(m0, m1), m2, m3);
+                round4(m0, r);
+                m1 = vsha256su1q_u32(vsha256su0q_u32(m1, m2), m3, m0);
+                round4(m1, r + 4);
+                m2 = vsha256su1q_u32(vsha256su0q_u32(m2, m3), m0, m1);
+                round4(m2, r + 8);
+                m3 = vsha256su1q_u32(vsha256su0q_u32(m3, m0), m1, m2);
+                round4(m3, r + 12);
+            }
+
+            abcd = vaddq_u32(abcd, abcd_save);
+            efgh = vaddq_u32(efgh, efgh_save);
+        }
+
+        vst1q_u32(state, abcd);
+        vst1q_u32(state + 4, efgh);
     }
 #endif
 

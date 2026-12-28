@@ -210,6 +210,24 @@ private:
     bool aligned_alloc_{false};
 };
 
+enum class IoBackendMode : uint8_t {
+    IoUringDirect = 0,
+    PreadPoolDirect = 1,
+    BufferedFadvise = 2,
+};
+
+[[nodiscard]] inline const char* io_backend_mode_name(IoBackendMode mode) noexcept {
+    switch (mode) {
+        case IoBackendMode::IoUringDirect:
+            return "io_uring_direct";
+        case IoBackendMode::PreadPoolDirect:
+            return "pread_pool_direct";
+        case IoBackendMode::BufferedFadvise:
+            return "buffered_fadvise";
+    }
+    return "buffered_fadvise";
+}
+
 class SlabDiskTracker {
 public:
     static constexpr size_t MAX_ACTIVE_SLABS = 1024;
@@ -272,6 +290,24 @@ public:
         return total_write_bytes_.load(std::memory_order_relaxed);
     }
 
+    void record_io_backend(IoBackendMode mode) noexcept {
+        last_io_backend_.store(static_cast<uint8_t>(mode), std::memory_order_relaxed);
+        has_io_backend_.store(true, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool has_io_backend() const noexcept {
+        return has_io_backend_.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] IoBackendMode io_backend_mode() const noexcept {
+        return static_cast<IoBackendMode>(
+            last_io_backend_.load(std::memory_order_relaxed));
+    }
+
+    [[nodiscard]] const char* io_backend_mode_str() const noexcept {
+        return io_backend_mode_name(io_backend_mode());
+    }
+
     static int register_active_path(const char* path) noexcept {
         if (path == nullptr || path[0] == '\0') {
             return -1;
@@ -330,6 +366,9 @@ private:
     std::atomic<uint64_t> peak_bytes_{0};
     std::atomic<uint64_t> total_read_bytes_{0};
     std::atomic<uint64_t> total_write_bytes_{0};
+    std::atomic<uint8_t> last_io_backend_{
+        static_cast<uint8_t>(IoBackendMode::BufferedFadvise)};
+    std::atomic<bool> has_io_backend_{false};
 };
 
 struct SlabIoConfig {
@@ -337,11 +376,119 @@ struct SlabIoConfig {
     bool punch_hole{true};
     bool prefer_io_uring{true};
     bool force_buffered_fallback{false};
+    bool simulate_io_uring_eperm{false};
     bool simulate_odirect_einval{false};
     uint64_t punch_granularity_bytes{4ULL << 20};
     uint64_t prealloc_window_bytes{64ULL << 20};
     uint64_t io_block_bytes{2ULL << 20};
     uint32_t queue_depth{16};
+    uint32_t direct_pool_threads{2};
+};
+
+// Stage 2 O_DIRECT backend: dedicated 2..4-thread pread/pwrite worker pool over
+// disjoint 2 MiB-aligned slices of the same fd_ (0 libaio, 0 liburing, TSan-clean).
+// The worker pool is initialized lazily on the first multi-slice transfer (> io_block_bytes)
+// so small slabs execute O_DIRECT inline with zero thread-spawn overhead.
+class DirectPreadPoolEngine {
+public:
+    explicit DirectPreadPoolEngine(uint32_t num_threads = 2) noexcept
+        : num_threads_(std::clamp<uint32_t>(num_threads, 2U, 4U)) {}
+
+    DirectPreadPoolEngine(const DirectPreadPoolEngine&) = delete;
+    DirectPreadPoolEngine& operator=(const DirectPreadPoolEngine&) = delete;
+    DirectPreadPoolEngine(DirectPreadPoolEngine&&) noexcept = default;
+    DirectPreadPoolEngine& operator=(DirectPreadPoolEngine&&) noexcept = default;
+    ~DirectPreadPoolEngine() noexcept = default;
+
+    [[nodiscard]] uint32_t thread_count() const noexcept { return num_threads_; }
+
+    int pread_direct_rc(int fd, void* aligned_buf, size_t len, uint64_t off,
+                        size_t io_block_bytes = (2ULL << 20)) noexcept {
+        return submit_io_rc(fd, aligned_buf, len, off, false, io_block_bytes);
+    }
+
+    int pwrite_direct_rc(int fd, const void* aligned_buf, size_t len,
+                         uint64_t off,
+                         size_t io_block_bytes = (2ULL << 20)) noexcept {
+        return submit_io_rc(fd, const_cast<void*>(aligned_buf), len, off, true,
+                            io_block_bytes);
+    }
+
+private:
+    int submit_io_rc(int fd, void* aligned_buf, size_t len, uint64_t off,
+                     bool is_write, size_t io_block_bytes) noexcept {
+        if (len == 0U) {
+            return 0;
+        }
+        const size_t blk =
+            std::max<size_t>(4096U, io_block_bytes & ~static_cast<size_t>(4095U));
+        auto* raw = static_cast<uint8_t*>(aligned_buf);
+        const size_t num_slices = (len + blk - 1U) / blk;
+        std::atomic<int> first_err{0};
+
+        auto exec_slice = [&](size_t s) noexcept {
+            const size_t slice_off = s * blk;
+            const size_t slice_len = std::min<size_t>(blk, len - slice_off);
+            size_t done = 0U;
+            while (done < slice_len) {
+                if (first_err.load(std::memory_order_acquire) != 0) {
+                    return;
+                }
+                const ssize_t rc =
+                    is_write
+                        ? ::pwrite(fd, raw + slice_off + done, slice_len - done,
+                                   static_cast<off_t>(off + slice_off + done))
+                        : ::pread(fd, raw + slice_off + done, slice_len - done,
+                                  static_cast<off_t>(off + slice_off + done));
+                if (rc < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    int expected = 0;
+                    (void)first_err.compare_exchange_strong(
+                        expected, errno, std::memory_order_acq_rel,
+                        std::memory_order_relaxed);
+                    return;
+                }
+                if (rc == 0) {
+                    if (is_write) {
+                        int expected = 0;
+                        (void)first_err.compare_exchange_strong(
+                            expected, EIO, std::memory_order_acq_rel,
+                            std::memory_order_relaxed);
+                        return;
+                    }
+                    std::memset(raw + slice_off + done, 0, slice_len - done);
+                    return;
+                }
+                done += static_cast<size_t>(rc);
+            }
+        };
+
+        if (num_slices <= 1U) {
+            exec_slice(0U);
+        } else {
+            if (!pool_) {
+                try {
+                    pool_ = std::make_unique<ThreadPool>(num_threads_);
+                } catch (...) {
+                    return ENOMEM;
+                }
+            }
+            pool_->parallel_for(num_slices, 1U, [&](size_t beg, size_t end) {
+                for (size_t s = beg; s < end; ++s) {
+                    if (first_err.load(std::memory_order_acquire) != 0) {
+                        return;
+                    }
+                    exec_slice(s);
+                }
+            });
+        }
+        return first_err.load(std::memory_order_acquire);
+    }
+
+    uint32_t num_threads_{2};
+    std::unique_ptr<ThreadPool> pool_;
 };
 
 class IoUringEngine {
@@ -701,24 +848,30 @@ public:
         path_ = cfg_.spill_dir + "/.fibtitan_slab_" +
                 std::to_string(::getpid()) + "_" + std::to_string(id) + ".bin";
 
-        if (cfg_.prefer_io_uring && !cfg_.force_buffered_fallback) {
-            auto candidate = std::make_unique<IoUringEngine>(cfg_.queue_depth);
-            if (candidate->is_available()) {
-                uring_ = std::move(candidate);
-            }
-        }
-
         const int base_flags = O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC;
         bool opened = false;
 #ifdef __linux__
-        if (uring_ && !cfg_.simulate_odirect_einval) {
+        if (!cfg_.force_buffered_fallback && !cfg_.simulate_odirect_einval) {
             fd_ = ::open(path_.c_str(), base_flags | O_DIRECT, 0600);
             if (fd_ >= 0) {
                 use_direct_ = true;
-                use_uring_ = true;
                 opened = true;
-            } else if (errno == EINVAL) {
-                uring_.reset();
+                if (cfg_.prefer_io_uring && !cfg_.simulate_io_uring_eperm) {
+                    auto candidate =
+                        std::make_unique<IoUringEngine>(cfg_.queue_depth);
+                    if (candidate->is_available()) {
+                        uring_ = std::move(candidate);
+                        use_uring_ = true;
+                        backend_mode_ = IoBackendMode::IoUringDirect;
+                    }
+                }
+                if (!uring_) {
+                    pread_pool_ = std::make_unique<DirectPreadPoolEngine>(
+                        cfg_.direct_pool_threads);
+                    use_uring_ = false;
+                    backend_mode_ = IoBackendMode::PreadPoolDirect;
+                }
+            } else if (errno == EINVAL || errno == EOPNOTSUPP) {
                 use_direct_ = false;
                 use_uring_ = false;
             } else {
@@ -730,13 +883,19 @@ public:
 #endif
         if (!opened) {
             uring_.reset();
+            pread_pool_.reset();
             use_direct_ = false;
             use_uring_ = false;
+            backend_mode_ = IoBackendMode::BufferedFadvise;
             fd_ = ::open(path_.c_str(), base_flags, 0600);
             if (fd_ < 0) {
                 throw std::runtime_error("SlabFile: open failed for " + path_ +
                                          ": errno=" + std::to_string(errno));
             }
+        }
+
+        if (tracker_ != nullptr) {
+            tracker_->record_io_backend(backend_mode_);
         }
 
         active_slot_ = SlabDiskTracker::register_active_path(path_.c_str());
@@ -877,6 +1036,18 @@ public:
         return use_uring_;
     }
 
+    [[nodiscard]] bool using_direct_io() const noexcept {
+        return use_direct_;
+    }
+
+    [[nodiscard]] IoBackendMode io_backend_enum() const noexcept {
+        return backend_mode_;
+    }
+
+    [[nodiscard]] const char* io_backend_mode() const noexcept {
+        return io_backend_mode_name(backend_mode_);
+    }
+
     [[nodiscard]] const std::string& path() const noexcept {
         return path_;
     }
@@ -949,6 +1120,19 @@ private:
         return counter;
     }
 
+    void downgrade_uring_to_pread_pool_locked() const {
+        uring_.reset();
+        use_uring_ = false;
+        if (!pread_pool_) {
+            pread_pool_ = std::make_unique<DirectPreadPoolEngine>(
+                cfg_.direct_pool_threads);
+        }
+        backend_mode_ = IoBackendMode::PreadPoolDirect;
+        if (tracker_ != nullptr) {
+            tracker_->record_io_backend(backend_mode_);
+        }
+    }
+
     void downgrade_to_buffered_locked() const noexcept {
 #ifdef __linux__
         if (fd_ >= 0) {
@@ -960,7 +1144,12 @@ private:
 #endif
         use_direct_ = false;
         use_uring_ = false;
+        backend_mode_ = IoBackendMode::BufferedFadvise;
         uring_.reset();
+        pread_pool_.reset();
+        if (tracker_ != nullptr) {
+            tracker_->record_io_backend(backend_mode_);
+        }
     }
 
     void maybe_rolling_prealloc_locked(uint64_t byte_end) {
@@ -1032,22 +1221,58 @@ private:
     }
 
     int direct_read_aligned_locked(uint64_t aligned_off, uint8_t* aligned_buf,
-                                   size_t aligned_len) const noexcept {
-        return uring_->pread_direct_rc(fd_, aligned_buf, aligned_len,
-                                       aligned_off,
-                                       static_cast<size_t>(io_block_bytes_));
+                                   size_t aligned_len) const {
+        if (uring_) {
+            const int rc = uring_->pread_direct_rc(
+                fd_, aligned_buf, aligned_len, aligned_off,
+                static_cast<size_t>(io_block_bytes_));
+            if (rc == 0) {
+                return 0;
+            }
+            if (rc == EINVAL || rc == ENOSYS || rc == EPERM) {
+                downgrade_uring_to_pread_pool_locked();
+                return pread_pool_->pread_direct_rc(
+                    fd_, aligned_buf, aligned_len, aligned_off,
+                    static_cast<size_t>(io_block_bytes_));
+            }
+            return rc;
+        }
+        if (pread_pool_) {
+            return pread_pool_->pread_direct_rc(
+                fd_, aligned_buf, aligned_len, aligned_off,
+                static_cast<size_t>(io_block_bytes_));
+        }
+        return EINVAL;
     }
 
     int direct_write_aligned_locked(uint64_t aligned_off,
                                     const uint8_t* aligned_buf,
-                                    size_t aligned_len) const noexcept {
-        return uring_->pwrite_direct_rc(fd_, aligned_buf, aligned_len,
-                                        aligned_off,
-                                        static_cast<size_t>(io_block_bytes_));
+                                    size_t aligned_len) const {
+        if (uring_) {
+            const int rc = uring_->pwrite_direct_rc(
+                fd_, aligned_buf, aligned_len, aligned_off,
+                static_cast<size_t>(io_block_bytes_));
+            if (rc == 0) {
+                return 0;
+            }
+            if (rc == EINVAL || rc == ENOSYS || rc == EPERM) {
+                downgrade_uring_to_pread_pool_locked();
+                return pread_pool_->pwrite_direct_rc(
+                    fd_, aligned_buf, aligned_len, aligned_off,
+                    static_cast<size_t>(io_block_bytes_));
+            }
+            return rc;
+        }
+        if (pread_pool_) {
+            return pread_pool_->pwrite_direct_rc(
+                fd_, aligned_buf, aligned_len, aligned_off,
+                static_cast<size_t>(io_block_bytes_));
+        }
+        return EINVAL;
     }
 
     void read_bytes_locked(uint64_t byte_off, uint8_t* dst, size_t len) const {
-        if (!use_direct_ || !uring_) {
+        if (!use_direct_ || (!uring_ && !pread_pool_)) {
             read_bytes_buffered_locked(byte_off, dst, len);
             return;
         }
@@ -1060,13 +1285,13 @@ private:
             if (rc == 0) {
                 return;
             }
-            if (rc == EINVAL) {
+            if (rc == EINVAL || rc == EOPNOTSUPP) {
                 downgrade_to_buffered_locked();
                 read_bytes_buffered_locked(byte_off, dst, len);
                 return;
             }
             throw std::runtime_error(
-                "SlabFile: io_uring read failed: errno=" + std::to_string(rc));
+                "SlabFile: direct read failed: errno=" + std::to_string(rc));
         }
 
         const uint64_t aligned_start = byte_off & ~(SECTOR_ALIGN - 1ULL);
@@ -1084,14 +1309,14 @@ private:
                 std::min<uint64_t>(bounce_cap, aligned_end - cur_aligned));
             const int rc =
                 direct_read_aligned_locked(cur_aligned, bounce_.ptr, chunk);
-            if (rc == EINVAL) {
+            if (rc == EINVAL || rc == EOPNOTSUPP) {
                 downgrade_to_buffered_locked();
                 read_bytes_buffered_locked(byte_off, dst, len);
                 return;
             }
             if (rc != 0) {
                 throw std::runtime_error(
-                    "SlabFile: io_uring read failed: errno=" +
+                    "SlabFile: direct read failed: errno=" +
                     std::to_string(rc));
             }
             const uint64_t copy_start = std::max(cur_aligned, byte_off);
@@ -1107,7 +1332,7 @@ private:
     }
 
     void write_bytes_locked(uint64_t byte_off, const uint8_t* src, size_t len) {
-        if (!use_direct_ || !uring_) {
+        if (!use_direct_ || (!uring_ && !pread_pool_)) {
             write_bytes_buffered_locked(byte_off, src, len);
             return;
         }
@@ -1122,13 +1347,13 @@ private:
                     std::max(physical_written_bytes_, byte_off + len);
                 return;
             }
-            if (rc == EINVAL) {
+            if (rc == EINVAL || rc == EOPNOTSUPP) {
                 downgrade_to_buffered_locked();
                 write_bytes_buffered_locked(byte_off, src, len);
                 return;
             }
             throw std::runtime_error(
-                "SlabFile: io_uring write failed: errno=" + std::to_string(rc));
+                "SlabFile: direct write failed: errno=" + std::to_string(rc));
         }
 
         const uint64_t byte_end = byte_off + len;
@@ -1152,7 +1377,7 @@ private:
                 if (cur_aligned < physical_written_bytes_) {
                     const int rc = direct_read_aligned_locked(
                         cur_aligned, bounce_.ptr, SECTOR_ALIGN);
-                    if (rc == EINVAL) {
+                    if (rc == EINVAL || rc == EOPNOTSUPP) {
                         downgrade_to_buffered_locked();
                         write_bytes_buffered_locked(byte_off, src, len);
                         return;
@@ -1178,7 +1403,7 @@ private:
                         const int rc = direct_read_aligned_locked(
                             tail_sec, bounce_.ptr + tail_off_in_buf,
                             SECTOR_ALIGN);
-                        if (rc == EINVAL) {
+                        if (rc == EINVAL || rc == EOPNOTSUPP) {
                             downgrade_to_buffered_locked();
                             write_bytes_buffered_locked(byte_off, src, len);
                             return;
@@ -1203,14 +1428,14 @@ private:
 
             const int rc =
                 direct_write_aligned_locked(cur_aligned, bounce_.ptr, chunk);
-            if (rc == EINVAL) {
+            if (rc == EINVAL || rc == EOPNOTSUPP) {
                 downgrade_to_buffered_locked();
                 write_bytes_buffered_locked(byte_off, src, len);
                 return;
             }
             if (rc != 0) {
                 throw std::runtime_error(
-                    "SlabFile: io_uring write failed: errno=" +
+                    "SlabFile: direct write failed: errno=" +
                     std::to_string(rc));
             }
             physical_written_bytes_ =
@@ -1305,7 +1530,9 @@ private:
         active_slot_ = other.active_slot_;
         use_direct_ = other.use_direct_;
         use_uring_ = other.use_uring_;
+        backend_mode_ = other.backend_mode_;
         uring_ = std::move(other.uring_);
+        pread_pool_ = std::move(other.pread_pool_);
         bounce_ = std::move(other.bounce_);
         punch_gran_ = other.punch_gran_;
         prealloc_window_ = other.prealloc_window_;
@@ -1323,6 +1550,7 @@ private:
         other.active_slot_ = -1;
         other.use_direct_ = false;
         other.use_uring_ = false;
+        other.backend_mode_ = IoBackendMode::BufferedFadvise;
         other.size_limbs_ = 0;
         other.file_size_bytes_ = 0;
         other.physical_written_bytes_ = 0;
@@ -1361,6 +1589,7 @@ private:
         }
         live_bytes_ = 0;
         uring_.reset();
+        pread_pool_.reset();
         bounce_.reset();
     }
 
@@ -1371,7 +1600,9 @@ private:
     int active_slot_{-1};
     mutable bool use_direct_{false};
     mutable bool use_uring_{false};
+    mutable IoBackendMode backend_mode_{IoBackendMode::BufferedFadvise};
     mutable std::unique_ptr<IoUringEngine> uring_;
+    mutable std::unique_ptr<DirectPreadPoolEngine> pread_pool_;
     mutable AlignedBuffer bounce_;
     mutable std::mutex io_mu_;
     uint64_t punch_gran_{4ULL << 20};

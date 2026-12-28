@@ -47,6 +47,28 @@ func TestM2OOCParity7of7NominalAndCompact(t *testing.T) {
 		t.Fatalf("default binary version = %q, want 0.2.0-m2", verOut)
 	}
 
+	// Verify doctor --json exposes valid io_backend_mode on all platforms.
+	docOut, docErr, docCode := runCLI(t, "doctor", "--json")
+	if docCode != 0 {
+		t.Fatalf("doctor --json failed (%d): %s", docCode, docErr)
+	}
+	var docRep struct {
+		IOBackendMode string `json:"io_backend_mode"`
+		LocalCUCost   uint64 `json:"local_cu_cost"`
+		OK            bool   `json:"ok"`
+	}
+	if err := json.Unmarshal([]byte(docOut), &docRep); err != nil {
+		t.Fatalf("unmarshal doctor --json: %v", err)
+	}
+	switch docRep.IOBackendMode {
+	case "io_uring_direct", "pread_pool_direct", "buffered_fadvise":
+	default:
+		t.Fatalf("doctor --json unexpected io_backend_mode=%q (ok=%v)", docRep.IOBackendMode, docRep.OK)
+	}
+	if !docRep.OK || docRep.LocalCUCost != 0 {
+		t.Fatalf("doctor --json invalid status: %+v", docRep)
+	}
+
 	cpuDir := findNativeWorkerDir("fibtitan-cpu")
 	if cpuDir == "" {
 		t.Skipf("fibtitan-cpu worker unavailable on %s (native C++20 M2 worker required for R3 OOC tests)", runtime.GOOS)

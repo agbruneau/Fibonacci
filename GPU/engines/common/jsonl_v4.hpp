@@ -389,11 +389,14 @@ inline void emit_proof_item(std::ostream& out, int item_index, const std::vector
 inline void emit_done(std::ostream& out,
                       size_t items_completed,
                       u64 peak_disk_bytes,
-                      u64 ram_peak_bytes) {
+                      u64 ram_peak_bytes,
+                      std::string_view io_backend_mode = {}) {
     out << "{\"type\":\"DONE\",\"protocol_version\":4,\"items_completed\":" << items_completed
-        << ",\"peak_disk_bytes\":" << peak_disk_bytes << ",\"ram_peak_bytes\":" << ram_peak_bytes
-        << "}\n"
-        << std::flush;
+        << ",\"peak_disk_bytes\":" << peak_disk_bytes << ",\"ram_peak_bytes\":" << ram_peak_bytes;
+    if (!io_backend_mode.empty()) {
+        out << ",\"io_backend_mode\":" << escape_json_string(io_backend_mode);
+    }
+    out << "}\n" << std::flush;
 }
 
 [[nodiscard]] inline DagOp parse_dag_op(const std::string& s) {
@@ -621,6 +624,7 @@ inline int run_worker_stdio_v4(
         };
 
         u64 peak_disk_bytes = 0ULL;
+        std::string io_backend_mode;
         execute_dag_session(
             targets, parsed_dag.get(), opts, pool,
             [&](const TitanCommittedItem& item) -> std::vector<u64> {
@@ -661,10 +665,12 @@ inline int run_worker_stdio_v4(
             [&](int idx, const std::vector<u64>& residues) {
                 jsonl::emit_proof_item(out, idx, residues);
             },
-            &peak_disk_bytes);
+            &peak_disk_bytes,
+            &io_backend_mode);
 
         tmp_guard.armed = false;  // Hand off committed .fibc.tmp to Go verifier for atomic rename.
-        jsonl::emit_done(out, targets.size(), peak_disk_bytes, detail::read_vm_hwm_bytes());
+        jsonl::emit_done(out, targets.size(), peak_disk_bytes, detail::read_vm_hwm_bytes(),
+                         io_backend_mode);
         return 0;
     } catch (const std::exception& ex) {
         jsonl::emit_error(out, ex.what());

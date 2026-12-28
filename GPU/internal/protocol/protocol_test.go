@@ -1068,3 +1068,27 @@ func TestVerifyCommittedFIBCFileChecksMerkle(t *testing.T) {
 		t.Errorf("oversized INIT without DAG: got %v, want ErrLineTooLong", wErr)
 	}
 }
+
+func TestDoneMessageIOBackendModeDecode(t *testing.T) {
+	t.Parallel()
+
+	cfg := SessionConfig{Init: InitMessage{Targets: []uint64{94}, SciPrecision: 7}, ChallengePrimes: 16}
+
+	withMode := `{"type":"DONE","protocol_version":4,"items_completed":1,"peak_disk_bytes":4096,"ram_peak_bytes":8192,"io_backend_mode":"pread_pool_direct"}` + "\n"
+	msg, err := readDoneMessage(context.Background(), bufio.NewReader(strings.NewReader(withMode)), cfg)
+	if err != nil {
+		t.Fatalf("readDoneMessage with io_backend_mode failed: %v", err)
+	}
+	if msg.IOBackendMode != "pread_pool_direct" || msg.PeakDiskBytes != 4096 || msg.RAMPeakBytes != 8192 {
+		t.Errorf("unexpected DONE with io_backend_mode: %+v", msg)
+	}
+
+	withoutMode := `{"type":"DONE","protocol_version":4,"items_completed":1,"peak_disk_bytes":0}` + "\n"
+	msgLegacy, err := readDoneMessage(context.Background(), bufio.NewReader(strings.NewReader(withoutMode)), cfg)
+	if err != nil {
+		t.Fatalf("readDoneMessage legacy failed: %v", err)
+	}
+	if msgLegacy.IOBackendMode != "" || msgLegacy.ItemsCompleted != 1 {
+		t.Errorf("unexpected legacy DONE: %+v", msgLegacy)
+	}
+}

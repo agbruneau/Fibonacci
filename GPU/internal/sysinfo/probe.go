@@ -36,6 +36,12 @@ const (
 	DiskProfileA = "A"
 	// DiskProfileB identifies an extended NVMe disk profile (>= 515 GiB free).
 	DiskProfileB = "B"
+	// IOBackendIoUringDirect identifies Stage 1 O_DIRECT + native Linux io_uring I/O.
+	IOBackendIoUringDirect = "io_uring_direct"
+	// IOBackendPreadPoolDirect identifies Stage 2 O_DIRECT + 2..4-thread pread/pwrite pool I/O.
+	IOBackendPreadPoolDirect = "pread_pool_direct"
+	// IOBackendBufferedFadvise identifies Stage 3 buffered pread/pwrite + POSIX_FADV_DONTNEED fallback.
+	IOBackendBufferedFadvise = "buffered_fadvise"
 )
 
 const (
@@ -85,6 +91,7 @@ type HostInfo struct {
 	WSL2              bool   `json:"wsl2"`
 	WSLMntCFreeBytes  uint64 `json:"wsl_mnt_c_free_bytes"`
 	DiskProfile       string `json:"disk_profile"`
+	IOBackendMode     string `json:"io_backend_mode,omitempty"`
 	HasGPU            bool   `json:"has_gpu"`
 	GPUName           string `json:"gpu_name,omitempty"`
 	GPUVRAMTotalBytes uint64 `json:"gpu_vram_total_bytes"`
@@ -147,6 +154,7 @@ func Probe(ctx context.Context, spillDir, workerDir string) (*HostInfo, error) {
 		WSL2:             vol.isWSL2,
 		WSLMntCFreeBytes: vol.wslMntCFree,
 		DiskProfile:      classifyDiskProfile(vol.diskFree),
+		IOBackendMode:    probeIOBackendOS(vol.resolvedPath),
 		CPUWorkerPath:    findWorkerBinary("fibtitan-cpu", workerDir),
 		CUDAWorkerPath:   findWorkerBinary("fibtitan-cuda", workerDir),
 	}
@@ -194,6 +202,25 @@ func classifyDiskProfile(diskFree uint64) string {
 		return DiskProfileB
 	}
 	return DiskProfileA
+}
+
+func parseIoUringDisabledSysctl(data []byte) int {
+	trimmed := strings.TrimSpace(string(data))
+	v, err := strconv.Atoi(trimmed)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func resolveIOBackendMode(oDirectOK bool, sysctlDisabled int, isRoot, uringBlocked bool) string {
+	if !oDirectOK {
+		return IOBackendBufferedFadvise
+	}
+	if uringBlocked || sysctlDisabled >= 2 || (sysctlDisabled == 1 && !isRoot) {
+		return IOBackendPreadPoolDirect
+	}
+	return IOBackendIoUringDirect
 }
 
 func isWSL2KernelVersion(procVersion []byte) bool {

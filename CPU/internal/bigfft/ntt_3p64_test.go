@@ -299,6 +299,7 @@ func FuzzNTTMulSqr(f *testing.F) {
 }
 
 func BenchmarkNTT(b *testing.B) {
+	applyBenchNTTMode(b)
 	cases := []struct {
 		name  string
 		words int

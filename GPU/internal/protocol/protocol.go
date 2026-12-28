@@ -145,6 +145,7 @@ type DoneMessage struct {
 	ItemsCompleted  int    `json:"items_completed"`
 	PeakDiskBytes   uint64 `json:"peak_disk_bytes"`
 	RAMPeakBytes    uint64 `json:"ram_peak_bytes,omitempty"`
+	IOBackendMode   string `json:"io_backend_mode,omitempty"`
 }
 
 // ErrorMessage reports a fatal worker-side failure.
@@ -189,6 +190,7 @@ type SessionResult struct {
 	Items         []CommittedResult
 	PeakDiskBytes uint64
 	RAMPeakBytes  uint64
+	IOBackendMode string
 	ElapsedMS     uint64
 	StderrTail    string
 }
@@ -317,6 +319,7 @@ func RunSessionStreams(ctx context.Context, stdin io.Writer, stdout io.Reader, c
 		Items:         items,
 		PeakDiskBytes: doneMsg.PeakDiskBytes,
 		RAMPeakBytes:  doneMsg.RAMPeakBytes,
+		IOBackendMode: doneMsg.IOBackendMode,
 		ElapsedMS:     elapsedMS,
 	}, nil
 }

@@ -1,6 +1,7 @@
+//go:build (!amd64 && !arm64) || purego
+
 // Package bigfft: portable Go math/bits dispatch for the NTT kernels.
-// On amd64/arm64 Go lowers bits.Mul64/Add64/Sub64 directly to native
-// MULQ/ADCQ/SBBQ instructions without branches.
+// Selected on architectures other than amd64/arm64 or when built with -tags purego.
 
 package bigfft
 
@@ -54,10 +55,6 @@ func nttPointwiseMul(dst, src []uint64, primeIdx int) {
 
 func garnerStage1X2(x2Out, r1, r2 []uint64) {
 	garnerStage1X2Ref(x2Out, r1, r2)
-}
-
-func garnerCarryPass1Chunk(r1InOut, x2, r3 []uint64) (carryLo, carryHi uint64) {
-	return garnerCarryPass1ChunkRef(r1InOut, x2, r3)
 }
 
 func garnerCarryPass1ChunkWithCarry(r1InOut, x2, r3 []uint64, carryLo, carryHi uint64) (outCarryLo, outCarryHi uint64) {

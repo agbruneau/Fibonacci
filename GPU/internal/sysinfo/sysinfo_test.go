@@ -1000,3 +1000,69 @@ func TestSolveOptimalToomChainPRDMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestIOBackendModeClassificationAndProbe(t *testing.T) {
+	t.Parallel()
+
+	// Sysctl parser edge cases.
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"0\n", 0},
+		{"1\n", 1},
+		{"2\n", 2},
+		{"-1", 0},
+		{"invalid", 0},
+		{"", 0},
+	} {
+		if got := parseIoUringDisabledSysctl([]byte(tc.raw)); got != tc.want {
+			t.Errorf("parseIoUringDisabledSysctl(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+
+	// Decision tree covering O_DIRECT failure, seccomp ENOSYS/EPERM, sysctl=1/2, and root.
+	cases := []struct {
+		name           string
+		oDirectOK      bool
+		sysctlDisabled int
+		isRoot         bool
+		uringBlocked   bool
+		want           string
+	}{
+		{"o_direct_einval", false, 0, false, false, IOBackendBufferedFadvise},
+		{"o_direct_einval_and_blocked", false, 2, false, true, IOBackendBufferedFadvise},
+		{"seccomp_eperm_o_direct_ok", true, 0, false, true, IOBackendPreadPoolDirect},
+		{"sysctl_disabled_all", true, 2, true, false, IOBackendPreadPoolDirect},
+		{"sysctl_disabled_unpriv", true, 1, false, false, IOBackendPreadPoolDirect},
+		{"sysctl_1_root_allowed", true, 1, true, false, IOBackendIoUringDirect},
+		{"full_io_uring_direct", true, 0, false, false, IOBackendIoUringDirect},
+	}
+	for _, tc := range cases {
+		got := resolveIOBackendMode(tc.oDirectOK, tc.sysctlDisabled, tc.isRoot, tc.uringBlocked)
+		if got != tc.want {
+			t.Errorf("%s: resolveIOBackendMode = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// Live probe under a fresh TempDir must return a valid mode and leave 0 residual files (D-08).
+	tmpDir := t.TempDir()
+	mode := probeIOBackendOS(tmpDir)
+	switch mode {
+	case IOBackendIoUringDirect, IOBackendPreadPoolDirect, IOBackendBufferedFadvise:
+	default:
+		t.Fatalf("unexpected live probeIOBackendOS mode %q", mode)
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", tmpDir, err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("D-08 violation: probeIOBackendOS left %d residual entries in %s", len(entries), tmpDir)
+	}
+
+	// Empty spillDir falls back cleanly without error.
+	if emptyMode := probeIOBackendOS(""); emptyMode != IOBackendBufferedFadvise {
+		t.Errorf("probeIOBackendOS(\"\") = %q, want %q", emptyMode, IOBackendBufferedFadvise)
+	}
+}

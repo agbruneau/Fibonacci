@@ -57,6 +57,32 @@ Measured serially without contention (`0 CU`, `0` swap, `Intel Core Ultra 9 275H
 
 *(Before `ADR-0017`, `10B` took `13.56 s` in binary `"FIBC"` v1 streaming and `10.66 s` WSL2 / `8.80 s` Win calc, while `50B` and `100B` OOM'd past `128 GiB` on pure Fermat FFT.)*
 
+### AMD64 BMI2/ADX NTT & 192-bit Garner Assembly Kernels (`2026-12-28`, `ADR-0018`)
+
+Measured with double-order ABBA `benchstat` (`-count=8`, `n=8`, `p < 0.01`, `0 CU`, `windows/amd64`,
+Intel Core Ultra 9 275HX, `GOMAXPROCS=24`, toggling `FIBCALC_BENCH_NTT_MODE=baseline` vs `asm`
+via runtime `golang.org/x/sys/cpu` BMI2/ADX dispatch; full 20-kernel decision matrix in
+[`docs/adr/0018-ntt-asm-amd64-arm64.md`](adr/0018-ntt-asm-amd64-arm64.md)):
+
+- **Isolated NTT & 192-bit Garner kernels (`BenchmarkNTTKernel`, `20/20` kept, `0` removed)**:
+  geomean `4.715 µs → 2.039 µs` (**`−56.75 %`**, **`2.31×`** faster, all `20/20` kernels at
+  `p = 0.000`, individual gains from `−35.09 %` on `PointwiseSqr/P3` to `−68.74 %` on
+  `DIFSmallStages/P1`; `GarnerStage1X2` `−58.16 %`, `GarnerCarryPass1Chunk` `−63.76 %`).
+- **End-to-end 3-prime 64-bit NTT (`BenchmarkNTT`, `4K`/`32K`/`128K` words, Direct & Compact)**:
+
+| Size | `SqrNTTTo` (baseline → BMI2/ADX) | `MulNTTFinalTo_Direct` | `MulNTTFinalTo_Compact` | `p` (`n=8`) |
+|---|---:|---:|---:|---:|
+| `4K` words | `1.385 ms → 0.825 ms` (**`−40.44 %`**) | `1.935 ms → 1.166 ms` (**`−39.73 %`**) | `3.181 ms → 2.083 ms` (**`−34.52 %`**) | `0.000` |
+| `32K` words | `4.526 ms → 3.337 ms` (**`−26.27 %`**) | `6.478 ms → 4.727 ms` (**`−27.03 %`**) | `11.754 ms → 8.784 ms` (**`−25.27 %`**) | `0.000` |
+| `128K` words | `9.121 ms → 7.081 ms` (**`−22.36 %`**) | `13.35 ms → 10.19 ms` (**`−23.65 %`**) | `26.00 ms → 19.39 ms` (**`−25.41 %`**) | `0.000` |
+| **Geomean (`9/9`)** | **`5.947 ms → 4.179 ms` (`−29.73 %`)** | `B/op`: **`−0.00 %`** | `allocs/op`: **`+0.01 %`** | **`9/9` `0.000`** |
+
+- **`100K`/`1M`/`10M` non-regression (`BenchmarkFibonacci`, `n=8` ABBA)**: geomean
+  `1.777 ms → 1.749 ms` (**`−1.58 %`**), **`0/9` regressions** (`~`, all `p > 0.05`).
+- **`arm64` parity**: `arith_arm64.s` (`9` kernels) and `ntt_kernels_arm64.s` (`20` kernels)
+  use baseline ARMv8 (`MUL`/`UMULH`/`ADDS`/`ADCS`/`SUBS`/`SBCS`/`CSEL`), validated by native
+  `-race` execution in CI job `#11 cpu-arm64` (`ubuntu-24.04-arm`).
+
 ### Scale & Cross-Engine Benchmarks (`1M..10B`, `2026-12-08`, `ADR-0016`)
 
 Measured serially on an idle 24-thread host (`Intel Core Ultra 9 275HX`, 8P+16E, 63.38 GiB RAM,

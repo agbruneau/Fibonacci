@@ -156,6 +156,74 @@ jobs:
           go test -tags purego -race -count=1 ./internal/bigfft/ ./internal/fibonacci/
           GOOS=linux GOARCH=386 go build -tags purego ./...
 
+  cpu-arm64:
+    # Native public ARM64 runner (0 CU / 0 USD on public repo agbruneau/Fibonacci;
+    # private forks without hosted ARM64 runners can fall back to qemu-aarch64-static).
+    name: CPU native ARM64 gate (0 CU)
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: CPU
+    env:
+      GOFLAGS: -trimpath
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: CPU/go.mod
+          cache: true
+          cache-dependency-path: CPU/go.sum
+
+      - name: Build and vet native linux/arm64
+        run: |
+          uname -m
+          go build ./...
+          go vet ./...
+
+      - name: Test native arm64 ASM kernels (-race)
+        run: go test -race -shuffle=on -count=1 ./internal/bigfft/ ./internal/fibonacci/
+
+      - name: Test -tags purego fallback on arm64 (-race)
+        run: |
+          go vet -tags purego ./internal/bigfft/ ./internal/fibonacci/
+          go test -tags purego -race -count=1 ./internal/bigfft/ ./internal/fibonacci/
+
+      - name: Parity check arm64 ASM vs purego up to F(10M)
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          go build -o "${tmp_dir}/fibcalc-arm64" ./cmd/fibcalc
+          go build -tags purego -o "${tmp_dir}/fibcalc-purego" ./cmd/fibcalc
+          for n in 0 1 93 94 1000000 10000000; do
+            fibc_asm="${tmp_dir}/asm_${n}.fibc"
+            fibc_pure="${tmp_dir}/pure_${n}.fibc"
+            cert_asm="${tmp_dir}/asm_${n}.cert.json"
+            cert_pure="${tmp_dir}/pure_${n}.cert.json"
+            "${tmp_dir}/fibcalc-arm64" -n "${n}" -algo fast -format bin -o "${fibc_asm}" -cert-out "${cert_asm}" -merkle-chunk 16M >/dev/null
+            "${tmp_dir}/fibcalc-purego" -n "${n}" -algo fast -format bin -o "${fibc_pure}" -cert-out "${cert_pure}" -merkle-chunk 16M >/dev/null
+            sha_asm="$(sha256sum "${fibc_asm}" | awk '{print $1}')"
+            sha_pure="$(sha256sum "${fibc_pure}" | awk '{print $1}')"
+            if [ "${sha_asm}" != "${sha_pure}" ]; then
+              echo "FAIL: arm64 ASM vs purego FIBC SHA-256 mismatch at N=${n}: ${sha_asm} != ${sha_pure}" >&2
+              exit 1
+            fi
+            sci_asm="$("${tmp_dir}/fibcalc-arm64" -n "${n}" -algo fast -format sci -precision 15 | tr -d '\r\n')"
+            sci_pure="$("${tmp_dir}/fibcalc-purego" -n "${n}" -algo fast -format sci -precision 15 | tr -d '\r\n')"
+            if [ "${sci_asm}" != "${sci_pure}" ]; then
+              echo "FAIL: arm64 ASM vs purego sci mismatch at N=${n}: '${sci_asm}' != '${sci_pure}'" >&2
+              exit 1
+            fi
+            cmp_out="$("${tmp_dir}/fibcalc-arm64" -verify "${cert_asm}" -compare-cert "${cert_pure}")"
+            if ! printf '%s\n' "${cmp_out}" | grep -q "CERT_COMPARE: MATCH"; then
+              echo "FAIL: arm64 ASM vs purego TitanCert mismatch at N=${n}" >&2
+              exit 1
+            fi
+          done
+          echo "OK: arm64 ASM vs purego parity verified through F(10M)"
+
   cpu-docker:
     name: CPU Docker image
     runs-on: ubuntu-latest
@@ -383,6 +451,77 @@ jobs:
 
       - name: Run full GPU gate (Go + C++20 ASan/TSan/gcov + CUDA host)
         run: bash scripts/check.sh
+
+  gpu-native-arm64:
+    # Native public ARM64 runner (0 CU / 0 USD on public repo agbruneau/Fibonacci).
+    name: GPU native ARM64 C++20 and Go gate (0 CU)
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        working-directory: GPU
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: GPU/go.mod
+          cache: false
+
+      - name: Build fibtitan-cpu native aarch64 worker (-march=armv8.2-a, readelf -d)
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          make build-cpu
+
+      - name: Run C++20 ASan/UBSan tests on aarch64
+        shell: bash
+        run: make -C engines/cpu test
+
+      - name: Run C++20 TSan tests on aarch64
+        shell: bash
+        run: make -C engines/cpu test-tsan
+
+      - name: Run C++20 gcov coverage gate (> 90.0%) on aarch64
+        shell: bash
+        run: make -C engines/cpu coverage
+
+      - name: Build and test GPU Go module on aarch64 (-race)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GOTOOLCHAIN=local
+          trap 'find . -maxdepth 5 \( -name "*.gcda" -o -name "*.gcno" -o -name "*.gcov" \) -delete 2>/dev/null || true' EXIT
+
+          go build ./...
+          go vet ./...
+          if [ -e go.sum ]; then
+            echo "FAIL: go.sum must not exist in zero-dependency module" >&2
+            exit 1
+          fi
+
+          mkdir -p build
+          VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo '0.2.0-m2')"
+          COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+          go build -ldflags="-s -w -X github.com/agbruneau/Fib/GPU/internal/cli.Version=${VERSION} -X github.com/agbruneau/Fib/GPU/internal/cli.Commit=${COMMIT}" -trimpath -o build/fibtitan ./cmd/fibtitan
+          export FIBTITAN_BIN="${PWD}/build/fibtitan"
+
+          go test -p=1 -race -shuffle=on -count=1 -timeout 30m ./...
+          go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants|TestInvariantCheckersRejectViolations)$'
+
+          doctor_json="$(./build/fibtitan doctor --json)"
+          if ! printf '%s\n' "${doctor_json}" | grep -q '"io_backend_mode"'; then
+            echo "FAIL: fibtitan doctor --json missing io_backend_mode" >&2
+            exit 1
+          fi
+
+          vec_count=0
+          for f in contracts/fib_*.fibc; do
+            ./build/fibtitan verify -q "${f}"
+            vec_count=$((vec_count + 1))
+          done
+          test "${vec_count}" -eq 6
+          echo "OK: GPU native aarch64 C++20 + Go gate PASS"
 
   colab-gate:
     name: Colab gate (0 CU, ${{ matrix.os }})

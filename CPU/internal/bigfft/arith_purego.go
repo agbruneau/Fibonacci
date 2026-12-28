@@ -1,4 +1,4 @@
-//go:build !amd64 || purego
+//go:build (!amd64 && !arm64) || purego
 
 // Pure-Go vector arithmetic kernels using math/bits (zero unsafe and no
 // math/big linkname bindings). Built on non-amd64 targets and whenever

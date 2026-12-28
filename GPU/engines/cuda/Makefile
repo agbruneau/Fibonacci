@@ -2,9 +2,11 @@ export PATH := /usr/local/cuda-13.0/bin:/usr/local/cuda/bin:$(PATH)
 
 NVCC      ?= nvcc
 CXX       ?= g++
+READELF   ?= readelf
 BUILD_DIR := ../../build
 OBJ_DIR   := $(BUILD_DIR)/cuda-obj
 COV_DIR   := $(BUILD_DIR)/cuda-cov-host
+FORBIDDEN_NEEDED_RE := \(NEEDED\).*\[(libcudart|libcufft|libgmp|libzstd|libcrypto|libssl|liburing|libaio)\.so
 
 CUDA_ARCH_FLAGS ?= \
 	-gencode arch=compute_80,code=sm_80 \
@@ -60,12 +62,16 @@ $(BIN): $(CUDA_OBJS)
 		echo "ERROR: AVX-512 zmm instruction found in $@" >&2; \
 		exit 1; \
 	fi
-	@if ldd $@ | grep -qE 'libcudart\.so|libcufft\.so|libgmp\.so|libzstd\.so|libcrypto\.so|libssl\.so|liburing\.so'; then \
-		echo "ERROR: forbidden dynamic library dependency in $@" >&2; \
-		ldd $@ >&2; \
+	@if ! printf ' 0x0000000000000001 (NEEDED) Shared library: [libaio.so.1]\n' | grep -qE '$(FORBIDDEN_NEEDED_RE)'; then \
+		echo "ERROR: PROTO-04 negative check failed (readelf -d filter must reject libaio.so.1)" >&2; \
 		exit 1; \
 	fi
-	@echo "[OK] built $@ (0 zmm, 0 forbidden dynamic libs)"
+	@if $(READELF) -d $@ | grep -qE '$(FORBIDDEN_NEEDED_RE)'; then \
+		echo "ERROR: forbidden dynamic library dependency in $@" >&2; \
+		$(READELF) -d $@ >&2; \
+		exit 1; \
+	fi
+	@echo "[OK] built $@ (0 zmm, 0 forbidden dynamic libs via readelf -d)"
 
 check-ptxas-spill: | $(OBJ_DIR)
 	@echo "==> Checking ptxas stack frames and register spills across sm_80..sm_120..."

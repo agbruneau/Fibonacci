@@ -433,6 +433,7 @@ func TestRunExitCodesARC07(t *testing.T) {
 				SpillFS:         "NTFS",
 				DiskFreeBytes:   447 << 30,
 				DiskUsableBytes: 412 << 30,
+				IOBackendMode:   sysinfo.IOBackendPreadPoolDirect,
 			}, nil
 		},
 		probeRAMFn: func() (uint64, uint64, error) {
@@ -465,7 +466,7 @@ func TestRunExitCodesARC07(t *testing.T) {
 	if err := json.Unmarshal(docOut.Bytes(), &docRep); err != nil {
 		t.Fatalf("unmarshal doctor JSON: %v", err)
 	}
-	if docRep.LocalCUCost != 0 || !docRep.OK {
+	if docRep.LocalCUCost != 0 || !docRep.OK || docRep.IOBackendMode != sysinfo.IOBackendPreadPoolDirect {
 		t.Errorf("unexpected doctor report: %+v", docRep)
 	}
 

@@ -83,6 +83,7 @@ The Architectural Decision Records live in [`docs/adr/`](../adr/):
 | [0015](../adr/0015-perf-audit-2026-12-decisions.md) | 2026-12-04 performance and profiling audit (`v5.1.0`) — decisions D1 to D8 | Accepted *(historical pre-FIBC v1 notes)* |
 | [0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) | 2026-12-08 `F(10B)` scaling, hybrid parallelism & `TransformCache` integrity — decisions D1 to D6 | Accepted *(historical pre-FIBC v1 notes)* |
 | [0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md) | 2026-12-15 hybrid Fermat + 3-prime 64-bit `5-smooth` 4-step NTT (`50B`/`100B`), Direct/Compact modes & `256 KiB` FIBC I/O — decisions D1 to D5 | Accepted |
+| [0018](../adr/0018-ntt-asm-amd64-arm64.md) | 2026-12-28 `amd64` BMI2/ADX & `arm64` NTT + 192-bit Garner assembly kernels, `arith_arm64.s` parity, `0 zmm` gate & ABBA `benchstat` verdict — decisions D1 to D4 | Accepted |
 
 ⚠ **ADR-0006 carries "Accepted" and its subject is no longer in the tree.** The opt-in `FFTContext` API
 (`NewFFTContext`, `*WithContext`, `fourierRecursiveCtx`) was **removed** — zero occurrences in

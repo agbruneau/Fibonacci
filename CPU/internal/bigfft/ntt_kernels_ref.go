@@ -4,7 +4,23 @@
 
 package bigfft
 
-import "math/bits"
+import (
+	"math/bits"
+	"sync/atomic"
+)
+
+// NTT kernel dispatch override for tests and benchmarks (atomic for -race safety).
+const (
+	nttDispatchAuto int32 = iota
+	nttDispatchBaseline
+	nttDispatchASM
+)
+
+var nttDispatchOverride atomic.Int32
+
+func setNTTDispatchMode(mode int32) int32 {
+	return nttDispatchOverride.Swap(mode)
+}
 
 // nttRadix5Consts stores Winograd 5-point DFT constants in the working domain
 // of a prime (standard for p1/p2, Montgomery for p3).
@@ -938,8 +954,8 @@ func garnerCarryPass1ChunkWithCarryRef(r1InOut, x2, r3 []uint64, carryLo, carryH
 	return cLo, cHi
 }
 
-// garnerCarryPass1ChunkRef runs garnerCarryPass1ChunkWithCarryRef with zero
+// garnerCarryPass1Chunk runs garnerCarryPass1ChunkWithCarry with zero
 // initial carry (Pass 1 of parallel 2-pass Garner carry propagation).
-func garnerCarryPass1ChunkRef(r1InOut, x2, r3 []uint64) (carryLo, carryHi uint64) {
-	return garnerCarryPass1ChunkWithCarryRef(r1InOut, x2, r3, 0, 0)
+func garnerCarryPass1Chunk(r1InOut, x2, r3 []uint64) (carryLo, carryHi uint64) {
+	return garnerCarryPass1ChunkWithCarry(r1InOut, x2, r3, 0, 0)
 }
