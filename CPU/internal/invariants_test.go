@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -168,6 +169,21 @@ func TestRepoInvariants(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("DockerfileMakefileLdflagsParity", func(t *testing.T) {
+		t.Parallel()
+		makefileData, err := os.ReadFile(filepath.Join(root, "Makefile"))
+		if err != nil {
+			t.Fatalf("read Makefile: %v", err)
+		}
+		dockerfileData, err := os.ReadFile(filepath.Join(root, "Dockerfile"))
+		if err != nil {
+			t.Fatalf("read Dockerfile: %v", err)
+		}
+		if vErr := checkDockerfileMakefileLdflagsParity(makefileData, dockerfileData); vErr != nil {
+			t.Error(vErr)
+		}
+	})
 }
 
 // TestInvariantCheckersRejectViolations proves every invariant guard can fail
@@ -284,6 +300,35 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 	}
 	if err := checkNoColabReferences("p/c2.go", []byte("package p\nvar x = \"co"+"lab.research.google.com\"\n")); err == nil {
 		t.Error("expected colab reference rejection")
+	}
+
+	sampleMakefile := []byte("LDFLAGS=-ldflags=\"-s -w \\\n" +
+		"\t-X github.com/agbruneau/Fib/CPU/internal/app.Version=$(VERSION) \\\n" +
+		"\t-X github.com/agbruneau/Fib/CPU/internal/app.Commit=$(COMMIT) \\\n" +
+		"\t-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=$(BUILD_DATE)\"\n")
+	validDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
+		"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
+		"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT} " +
+		"-X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=${BUILD_DATE}\" ./cmd/fibcalc\n")
+	if err := checkDockerfileMakefileLdflagsParity(sampleMakefile, validDockerfile); err != nil {
+		t.Errorf("expected valid Dockerfile/Makefile pair to pass STR-02 guard: %v", err)
+	}
+	missingSymDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
+		"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
+		"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT}\" ./cmd/fibcalc\n")
+	if err := checkDockerfileMakefileLdflagsParity(sampleMakefile, missingSymDockerfile); err == nil {
+		t.Error("expected missing -X symbol in Dockerfile to be rejected (STR-02)")
+	}
+	divergentSymDockerfile := []byte("FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS builder\n" +
+		"RUN go build -ldflags=\"-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} " +
+		"-X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT} " +
+		"-X github.com/agbruneau/Fib/CPU/internal/app.BuiltAt=${BUILD_DATE}\" ./cmd/fibcalc\n")
+	if err := checkDockerfileMakefileLdflagsParity(sampleMakefile, divergentSymDockerfile); err == nil {
+		t.Error("expected divergent -X symbol in Dockerfile to be rejected (STR-02)")
+	}
+	aptGetDockerfile := append([]byte("RUN apt-get update && apt-get install -y make\n"), validDockerfile...)
+	if err := checkDockerfileMakefileLdflagsParity(sampleMakefile, aptGetDockerfile); err == nil {
+		t.Error("expected apt-get invocation in Dockerfile to be rejected (STR-02)")
 	}
 }
 
@@ -620,6 +665,50 @@ func checkMarkdownLinks(root, rel string, data []byte) error {
 				return fmt.Errorf("%s:%d broken relative Markdown link %q", rel, lineNo, target)
 			}
 		}
+	}
+	return nil
+}
+
+var (
+	ldflagXSymbolRe = regexp.MustCompile(`-X\s+([A-Za-z0-9_./-]+)=`)
+	dockerfileAptRe = regexp.MustCompile(`(?i)\bapt-get\b`)
+)
+
+func extractLdflagXSymbols(data []byte) []string {
+	var syms []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		for _, m := range ldflagXSymbolRe.FindAllStringSubmatch(line, -1) {
+			syms = append(syms, m[1])
+		}
+	}
+	slices.Sort(syms)
+	return slices.Compact(syms)
+}
+
+// checkDockerfileMakefileLdflagsParity enforces STR-02: Dockerfile must never
+// invoke apt-get and must inject the exact same -X version symbols as Makefile.
+func checkDockerfileMakefileLdflagsParity(makefileData, dockerfileData []byte) error {
+	for line := range strings.SplitSeq(string(dockerfileData), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if dockerfileAptRe.MatchString(trimmed) {
+			return fmt.Errorf("Dockerfile invokes apt-get in instruction %q (breaks reproducible build)", trimmed)
+		}
+	}
+
+	makeSyms := extractLdflagXSymbols(makefileData)
+	dockerSyms := extractLdflagXSymbols(dockerfileData)
+	if len(makeSyms) < 3 {
+		return fmt.Errorf("Makefile defines %d -X version symbol(s) (%v), want at least 3 (STR-02)", len(makeSyms), makeSyms)
+	}
+	if !slices.Equal(makeSyms, dockerSyms) {
+		return fmt.Errorf("Dockerfile -X version symbols %v do not match Makefile symbols %v (STR-02)", dockerSyms, makeSyms)
 	}
 	return nil
 }

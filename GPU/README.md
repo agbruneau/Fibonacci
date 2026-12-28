@@ -4,10 +4,10 @@
 
 `FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26.1+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`) pour les suites Fibonacci (`--sequence fib`), Lucas (`--sequence lucas`) et bi-trame (`--sequence pair`), avec attestation cryptographique légère `TitanCert v1 / v1.1 / v1.2` (`<= 4 Kio` / `<= 6 Kio` en `pair`, `16..32` premiers de 63 bits, identité de Pell $L(N)^2 - 5F(N)^2 \equiv 4(-1)^N \pmod{p_i}$, Merkle RFC 6962 et signature Ed25519 optionnels).
 
-## 1. Architecture Boîte Noire, DAG `10/11/4` & Contrats
+## 1. Architecture Boîte Noire, DAG `11/13/4` & Contrats
 
-- **Isolation stricte (`ARC-01`)** : module `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance externe), zéro import vers `CPU` ou les anciens modules frères (vérifié par `TestRepoInvariants/NoNeighborInternalImports`).
-- **Bijection Clean Architecture (`ARC-02`)** : exactement **`10` paquets / `11` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), verrouillés dans `internal/arch_test.go` (`TestArchitectureLayering`).
+- **Isolation stricte (`ARC-01`)** : module `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance externe, `0` `package.json`), zéro import vers `CPU` ou les anciens modules frères (vérifié par `TestRepoInvariants/NoNeighborInternalImports`).
+- **Bijection Clean Architecture (`ARC-02`)** : exactement **`11` paquets / `13` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), verrouillés dans [`internal/arch_test.go`](internal/arch_test.go) (`TestArchitectureLayering`), incluant le vérificateur public WebAssembly [`cmd/titancert-wasm`](cmd/titancert-wasm/verifier.go) (`cmd/titancert-wasm` → `internal/fibc`, `internal/oracle`).
 - **Exécution directe sans shell (`SEC-EXEC-01`)** : liste blanche AST stricte (`fibtitan-cpu`, `fibtitan-cuda`, `nvidia-smi`), zéro shell (`sh`/`bash`/`cmd`/`powershell`), zéro `os.StartProcess` / `syscall.Exec`, zéro `unsafe` sur 100 % du code Linux/WSL2 (seul confinement AST admis : les `3` appels Win32 `kernel32.dll` de `internal/sysinfo/probe_windows.go` sous `//go:build windows`).
 - **Codes de sortie alignés `ARC-07` (`D-07`)** : `0` (`ExitOK`), `2` (`ExitUsage`), `3` (`ExitVerifyFail`), `4` (`ExitRuntimeIO` : infra/ressource/RAM/VRAM/disque/worker/E-S), `5` (`ExitTimeout` : `--timeout` ou signal `SIGINT`/`SIGTERM` ; délai par défaut de `120m` / `7 200 s` pour `calc` et `list`, surchargeable par `--timeout <durée>`).
 - **Portée honnête de `verify` (`SEC-CERT-01`)** : sur `.cert.json` seul, `fibtitan verify` retourne `"status": "CERT_CONSISTENT_NOT_E2E_PROOF"` (cohérence algébrique `ExactBitlen`/`ExactBitlenLucas` 128 bits, Binet 832 bits, identité de Pell, résidus `16..32` premiers, intégrité `cert_sha256` et Ed25519 si présent) ; seule la vérification d'un fichier `.fibc`, `.lucc` ou bi-trame `pair` complet retourne `"status": "VERIFIED_END_TO_END"`.
@@ -47,6 +47,13 @@ make build-go build-cpu build-cuda
 # Porte qualité complète POSIX/WSL2 (Go > 90,0 % strict, >= 95,0 % fibc/oracle, C++20 > 90,0 %, CUDA host/spill/device, lint, govulncheck, purge D-08)
 ./scripts/check.sh
 
+# Vérificateur public WebAssembly hors-ligne (cmd/titancert-wasm + web/verifier/ -> build/verifier/, 0 package.json dans GPU/)
+make build-wasm
+bash ../scripts/test-wasm-verifier.sh
+
+# Vérification de provenance SLSA v1 Build L2 des archives de release (agbruneau/Fibonacci)
+gh attestation verify <archive> --repo agbruneau/Fibonacci
+
 # Validation native détaillée C++20 et CUDA (ASan/UBSan, TSan, SHA-NI, couverture > 90,0 %, 0 spill PTX, compute-sanitizer)
 make -C engines/cpu test test-tsan bench-scaling bench-shani coverage
 make -C engines/cuda check-ptxas-spill test test-sanitizer coverage-host
@@ -56,7 +63,17 @@ make -C engines/cuda check-ptxas-spill test test-sanitizer coverage-host
 # Windows 11 — PowerShell 5.1 (porte qualité Go + invariants AST + lint + govulncheck + purge D-08)
 Set-Location C:\Github\Fib\GPU
 .\scripts\check.ps1
+
+# Vérificateur public WebAssembly hors-ligne (build-wasm + tsc --checkJs + Playwright E2E 0 requête externe)
+Set-Location C:\Github\Fib
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-wasm-verifier.ps1
 ```
+
+### Vérificateur Public WebAssembly (`cmd/titancert-wasm` & `web/verifier/`)
+
+- **Paquet `0-dep` multi-OS ([`cmd/titancert-wasm/verifier.go`](cmd/titancert-wasm/verifier.go))** : découpé en `verifier.go` (sans tag de build, testé `-race`, linté et couvert sous Linux/Windows), `main_wasm.go` (`//go:build js && wasm`) et `main_stub.go` (`//go:build !(js && wasm)`), sans `net/http` ni dépendance tierce, pour préserver la bijection DAG **`11/13/4`** sur tous les OS.
+- **Portail statique autonome ([`web/verifier/index.html`](web/verifier/index.html))** : ES2022 `// @ts-check` (`0` `package.json` dans `GPU/`, `0` CDN, `0` cookie, `0` requête externe, `0` style inline, CSP stricte `default-src 'self'; script-src 'self' 'wasm-unsafe-eval'`, palette Black Dark Orange Brûlé `dark` / `high-contrast`). Vérifie localement `TitanCert v1 / v1.1 / v1.2` (`<= 4 Kio` / `<= 6 Kio` en `pair`, Ed25519 opt-in, `CompareCerts`) et les flux binaires `.fibc` / `.lucc` par tranches `File.slice()` `16 Mio` ($O(1)$ RAM, preuve Merkle RFC 6962).
+- **Provenance de release SLSA v1 Build L2** : après publication d'un tag SemVer stable (`vX.Y.Z`), chaque archive (`fibtitan`, `fibtitan-cpu`, `titancert-verifier-web.tar.gz`) se vérifie par `gh attestation verify <archive> --repo agbruneau/Fibonacci`.
 
 ### Utilisation CLI & Validation OOC Déterministe (`--leaf-limbs 64`, `< 1 s`)
 
@@ -230,5 +247,6 @@ Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 h
 ## 7. Index Documentaire
 
 - Architecture et licence : [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`docs/adr/0002-lucas-lucc-titancert-v12.md`](docs/adr/0002-lucas-lucc-titancert-v12.md) (ADR-0002 Lucas/`LUCC` v1/`TitanCert v1.2`) · [`LICENSE`](LICENSE)
+- Vérificateur public WASM : [`cmd/titancert-wasm/verifier.go`](cmd/titancert-wasm/verifier.go) · [`web/verifier/index.html`](web/verifier/index.html) · [`../scripts/test-wasm-verifier.sh`](../scripts/test-wasm-verifier.sh) · [`../scripts/test-wasm-verifier.ps1`](../scripts/test-wasm-verifier.ps1)
 - Portes et build : [`Makefile`](Makefile) · [`scripts/check.sh`](scripts/check.sh) · [`scripts/check.ps1`](scripts/check.ps1)
 - Référentiels monorepo : [`../README.md`](../README.md) · [`../CPU/README.md`](../CPU/README.md)

@@ -1,72 +1,41 @@
-# FibCalc container build image.
-#
-# Not "reproducible": the base images are pinned by digest (see each FROM), but
-# `apt-get install make` in the builder takes whatever the Debian archive serves
-# that day, and BUILD_DATE is compiled into the binary. Fixed base, not
-# reproducible artifact — the header claimed the stronger property until
-# 2026-09-07.
+# FibCalc reproducible multi-arch container build image.
 #
 # Two-stage build:
-#  1. builder — CGO-disabled static build of the default binary (no `gmp`
-#     build tag). Profile-guided optimisation consumes
-#     cmd/fibcalc/default.pgo when present.
-#  2. runtime — distroless minimal base shipping only the linked binary.
+#  1. builder — native cross-compilation on $BUILDPLATFORM with CGO disabled
+#     (no `gmp` build tag, no external OS package install). Profile-guided
+#     optimisation consumes cmd/fibcalc/default.pgo automatically (-pgo=auto)
+#     and builds deterministically with -trimpath -buildvcs=false.
+#  2. runtime — distroless minimal multi-arch base shipping only the static
+#     binary plus LICENSE and NOTICE (EVAL-01).
 #
-# Build responsibility is delegated to the Makefile (audit STR-02): the compile
-# flags — -trimpath, the PGO profile, and the three -X version symbols — live in
-# exactly one place. This image used to repeat a bare `go build -ldflags="-s -w"`
-# that omitted the version symbols entirely, so `docker run ... --version`
-# reported "fibcalc dev / Commit: unknown / Built: unknown".
+# Parity of the three -X version symbols with CPU/Makefile is mechanically
+# enforced by DockerfileMakefileLdflagsParity (audit STR-02) in
+# internal/invariants_test.go.
 #
 # .dockerignore excludes .git, so `git describe` cannot run inside the build.
-# Pass the identity in explicitly; the defaults below are honest placeholders,
-# not guesses at a version:
+# Pass deterministic identity values derived from SOURCE_DATE_EPOCH:
 #
-#   docker build \
+#   SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+#   BUILD_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+#   docker buildx build --platform linux/amd64,linux/arm64 \
 #     --build-arg VERSION="$(git describe --tags --always --dirty)" \
 #     --build-arg COMMIT="$(git rev-parse --short HEAD)" \
-#     --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+#     --build-arg BUILD_DATE="${BUILD_DATE}" \
 #     -t fibcalc:local .
 
-# Base pinned by digest (SEC-04, closed 2026-09-07). When a reference carries
-# both a tag and a digest it is fetched by digest and the tag is never checked
-# against it: the tag is a label for humans, the digest is the identity. Bump
-# both together.
-#
-# Provenance of the value, which is the whole point of it being here: resolved
-# by the CI `docker` job, run 34135480664, step "base image digests", which ran
-#     docker buildx imagetools inspect golang:1.26-bookworm --format '{{.Manifest.Digest}}'
-# on a GitHub runner. This is the multi-arch INDEX digest — the same run printed
-# MediaType `application/vnd.oci.image.index.v1+json` and listed linux/amd64,
-# arm/v7, arm64/v8, 386, ppc64le and s390x under it. A single platform's manifest
-# digest would still build green on the amd64 runner, so nothing in CI would
-# catch that mistake; the MediaType line next to the digest is the check.
-#
-# The pin stayed open through four audits for one reason: no environment this
-# repository had been edited from had a docker CLI or outbound registry access,
-# and a guessed digest is worse than a tag. The CI job added by the 2026-09-07
-# audit is the first environment with both.
-#
-# What the pin buys: an upstream re-push of golang:1.26-bookworm can no longer
-# change the toolchain under an unchanged source tree, and a version bump becomes
-# a readable commit instead of silent drift.
-# What it does not buy: a reproducible build. The `apt-get install make` below
-# still takes whatever the Debian archive serves that day, and BUILD_DATE is
-# compiled into the binary. This is a fixed base, not a reproducible artifact.
-#
-# ARG GO_VERSION is gone with the tag: sitting next to a digest it would select
-# nothing, so it could only mislead.
-FROM golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 AS builder
+# Base pinned by multi-arch OCI index digest (SEC-04, closed 2026-09-07).
+# Provenance: resolved by CI job `docker` run 34135480664 via
+#   docker buildx imagetools inspect golang:1.26-bookworm --format '{{.Manifest.Digest}}'
+# MediaType `application/vnd.oci.image.index.v1+json` (linux/amd64, arm64/v8, ...).
+FROM --platform=$BUILDPLATFORM golang:1.26-bookworm@sha256:9fdc884aacc3bec89b20ffc69f4bb369c78210e3e4f600387b5128b12c199f81 AS builder
 
-ENV CGO_ENABLED=0 \
-    GOFLAGS=-trimpath
+ARG TARGETOS
+ARG TARGETARCH
+ARG BUILDARCH
+
+ENV CGO_ENABLED=0
 
 WORKDIR /src
-
-# The Makefile is the build contract; golang:*-bookworm ships git but not make.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends make \
-    && rm -rf /var/lib/apt/lists/*
 
 # Cache module downloads independently of source edits.
 COPY go.mod go.sum ./
@@ -74,39 +43,29 @@ RUN go mod download
 
 COPY . .
 
-# Identity of the build, supplied by the caller (see header). The Makefile reads
-# these as overridable variables and injects them via -X.
+# Identity of the build, supplied by the caller (see header). The three -X
+# symbols match CPU/Makefile (STR-02).
 ARG VERSION=docker
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 
-# `make build` applies -trimpath, the -X version symbols and the PGO profile
-# from cmd/fibcalc/default.pgo when it is present. The --version call is a smoke
-# test: it fails the build if the binary cannot start.
-RUN make build VERSION="${VERSION}" COMMIT="${COMMIT}" BUILD_DATE="${BUILD_DATE}" \
-    && mkdir -p /out \
-    && cp build/fibcalc /out/fibcalc \
-    && /out/fibcalc --version
+# Deterministic static build (-pgo=auto -trimpath -buildvcs=false) with native
+# cross-compilation. The --version smoke test runs when target == build arch.
+RUN mkdir -p /out \
+    && CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build \
+        -pgo=auto \
+        -trimpath \
+        -buildvcs=false \
+        -ldflags="-s -w -X github.com/agbruneau/Fib/CPU/internal/app.Version=${VERSION} -X github.com/agbruneau/Fib/CPU/internal/app.Commit=${COMMIT} -X github.com/agbruneau/Fib/CPU/internal/app.BuildDate=${BUILD_DATE}" \
+        -o /out/fibcalc ./cmd/fibcalc \
+    && if [ -z "${TARGETARCH}" ] || [ "${TARGETARCH}" = "${BUILDARCH}" ]; then \
+        /out/fibcalc --version; \
+    fi
 
 
-# Same rule as the builder stage: index digest, tag decorative. Same provenance —
-# run 34135480664 printed MediaType `application/vnd.oci.image.index.v1+json`
-# with linux/amd64, arm64/v8, arm/v7, s390x and ppc64le beneath it.
-#
-# A wrong pin here would NOT fail the build. BuildKit resolves the metadata of
-# every stage before running anything, and it applies a platform matcher only
-# when the descriptor is an index; pointed at a single manifest it takes it as
-# given. The failure would be an arm64 rootfs holding an amd64 binary, surfacing
-# at `docker run` on someone else's machine — which is why the MediaType check
-# above is done by eye at paste time and not by a CI gate.
-#
-# This is the plain tag's digest, not the `:nonroot` variant's: that variant only
-# changes the default USER, and the explicit USER line below already does that.
-#
-# Nothing in this repository will refresh this line. There is no Dependabot or
-# Renovate configuration, and govulncheck reads the Go module graph, not this
-# layer. The pin trades silent update for silent staleness; the only signal is
-# comparing this value against what the CI job prints.
+# Multi-arch OCI index digest, tag decorative (same provenance: run 34135480664,
+# MediaType `application/vnd.oci.image.index.v1+json` with linux/amd64 and
+# linux/arm64/v8). Plain tag digest; explicit nonroot user is set below.
 FROM gcr.io/distroless/base-debian12@sha256:fabbf1c0c357a3d42550111351daed089b20a2c954df13ee2fcff60602515e84 AS runtime
 
 COPY --from=builder /out/fibcalc /usr/local/bin/fibcalc

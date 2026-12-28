@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>TitanCert Public Verifier (WASM Offline)</title>
+  <script src="./theme-init.js"></script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">TC</span>
+      <div>
+        <h1>TitanCert Public Verifier</h1>
+        <p class="subtitle">Zero-dependency WebAssembly · 100% Local Offline · FIBC v1 / LUCC v1 / TitanCert v1–v1.2</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="wasm-status" class="badge badge-info" data-testid="wasm-status" role="status">WASM: Loading...</span>
+      <button id="theme-toggle" type="button" class="btn btn-secondary" data-testid="theme-toggle" aria-pressed="false">
+        High Contrast
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" role="tablist" aria-label="Verification modes">
+      <button id="tab-cert" type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="panel-cert" data-testid="tab-cert">
+        Verify Certificate (.cert.json)
+      </button>
+      <button id="tab-frame" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-frame" data-testid="tab-frame">
+        Verify Binary Stream (.fibc / .lucc)
+      </button>
+      <button id="tab-compare" type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-compare" data-testid="tab-compare">
+        Compare Certificates
+      </button>
+    </nav>
+
+    <section id="panel-cert" class="panel" role="tabpanel" aria-labelledby="tab-cert">
+      <div class="card">
+        <h2>TitanCert v1 / v1.1 / v1.2 Cryptographic Verification</h2>
+        <p class="hint">
+          Verifies exact Q128 bit length, Binet 832-bit top limbs, M1/M2 step witnesses, Cassini identity, Pell identity (v1.2), 16–32 challenge prime residues, sci61 consistency, and optional Ed25519 signature strictly inside local browser memory (<= 4 KiB v1/v1.1/lucas, <= 6 KiB pair).
+        </p>
+
+        <div id="cert-dropzone" class="dropzone" data-testid="cert-dropzone">
+          <label for="cert-file-input" class="dropzone-label">
+            Drop a <code>.cert.json</code> file here or choose a local file
+          </label>
+          <input id="cert-file-input" type="file" accept=".json,application/json" data-testid="cert-file-input">
+        </div>
+
+        <label class="field-label" for="cert-json-input">Certificate JSON</label>
+        <textarea id="cert-json-input" class="mono-input" rows="7" spellcheck="false" placeholder='{"cert_version":"titancert-v1.2", ...}' data-testid="cert-json-input"></textarea>
+
+        <div class="form-row">
+          <div class="field-grow">
+            <label class="field-label" for="cert-pubkey-input">Expected Ed25519 Public Key (64 hex chars, optional)</label>
+            <input id="cert-pubkey-input" type="text" class="text-input mono" spellcheck="false" placeholder="optional 64 lowercase hex characters" data-testid="cert-pubkey-input">
+          </div>
+          <label class="checkbox-label">
+            <input id="cert-require-ed25519" type="checkbox" data-testid="cert-require-ed25519">
+            <span>Require Ed25519</span>
+          </label>
+        </div>
+
+        <div class="actions">
+          <button id="cert-verify-btn" type="button" class="btn btn-primary" data-testid="cert-verify-btn" disabled>
+            Verify Certificate
+          </button>
+          <button id="cert-clear-btn" type="button" class="btn btn-secondary" data-testid="cert-clear-btn">
+            Clear
+          </button>
+        </div>
+      </div>
+
+      <div id="cert-result" class="card result-card" data-testid="cert-result" hidden aria-live="polite"></div>
+    </section>
+
+    <section id="panel-frame" class="panel" role="tabpanel" aria-labelledby="tab-frame" hidden>
+      <div class="card">
+        <h2>End-to-End Streaming Frame Verification (.fibc / .lucc)</h2>
+        <p class="hint">
+          Streams local files in 16 MiB <code>File.slice()</code> chunks (O(1) RAM) with fresh 63-bit CSPRNG challenge primes, Binet 832-bit &amp; Pell checks, and RFC 6962 Merkle root/branch proof. No bytes ever leave your browser.
+        </p>
+
+        <div id="frame-dropzone" class="dropzone" data-testid="frame-dropzone">
+          <label for="frame-file-input" class="dropzone-label">
+            Drop a <code>.fibc</code> or <code>.lucc</code> binary file here or choose a local file
+          </label>
+          <input id="frame-file-input" type="file" accept=".fibc,.lucc" data-testid="frame-file-input">
+        </div>
+
+        <div class="form-grid">
+          <div>
+            <label class="field-label" for="frame-kind-select">Expected Frame Kind</label>
+            <select id="frame-kind-select" class="text-input" data-testid="frame-kind-select">
+              <option value="auto" selected>Auto-detect (FIBC / LUCC / Pair)</option>
+              <option value="fibc">FIBC v1 only (Fibonacci)</option>
+              <option value="lucc">LUCC v1 only (Lucas)</option>
+              <option value="pair">Pair bi-frame (FIBC + LUCC)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="frame-primes-input">Challenge Primes (16–32)</label>
+            <input id="frame-primes-input" type="number" class="text-input mono" min="16" max="32" value="16" data-testid="frame-primes-input">
+          </div>
+          <div>
+            <label class="field-label" for="frame-merkle-chunk-select">Merkle Chunk Size</label>
+            <select id="frame-merkle-chunk-select" class="text-input" data-testid="frame-merkle-chunk-select">
+              <option value="16777216" selected>16 MiB (default)</option>
+              <option value="1048576">1 MiB</option>
+              <option value="67108864">64 MiB</option>
+              <option value="0">Disabled (0)</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="field-label" for="frame-merkle-root-input">Expected RFC 6962 Merkle Root SHA-256 (64 hex chars, optional)</label>
+        <input id="frame-merkle-root-input" type="text" class="text-input mono" spellcheck="false" placeholder="optional 64 hex characters" data-testid="frame-merkle-root-input">
+
+        <div id="frame-progress-wrap" class="progress-wrap" hidden>
+          <progress id="frame-progress" value="0" max="100"></progress>
+          <span id="frame-progress-text" class="mono small"></span>
+        </div>
+
+        <div class="actions">
+          <button id="frame-verify-btn" type="button" class="btn btn-primary" data-testid="frame-verify-btn" disabled>
+            Verify Binary Stream
+          </button>
+          <button id="frame-clear-btn" type="button" class="btn btn-secondary" data-testid="frame-clear-btn">
+            Clear
+          </button>
+        </div>
+      </div>
+
+      <div id="frame-result" class="card result-card" data-testid="frame-result" hidden aria-live="polite"></div>
+    </section>
+
+    <section id="panel-compare" class="panel" role="tabpanel" aria-labelledby="tab-compare" hidden>
+      <div class="card">
+        <h2>Cross-Engine Certificate Comparison (CompareCerts)</h2>
+        <p class="hint">
+          Independently verifies two TitanCert documents (e.g. CPU vs GPU) and checks cryptographic equivalence across sequence, digests, boundaries, witnesses, Merkle roots, and shared challenge primes.
+        </p>
+
+        <div class="compare-grid">
+          <div>
+            <label class="field-label" for="compare-a-file">Certificate A (Left)</label>
+            <input id="compare-a-file" type="file" accept=".json,application/json" data-testid="compare-a-file">
+            <textarea id="compare-a-input" class="mono-input" rows="7" spellcheck="false" placeholder="Left TitanCert JSON" data-testid="compare-a-input"></textarea>
+          </div>
+          <div>
+            <label class="field-label" for="compare-b-file">Certificate B (Right)</label>
+            <input id="compare-b-file" type="file" accept=".json,application/json" data-testid="compare-b-file">
+            <textarea id="compare-b-input" class="mono-input" rows="7" spellcheck="false" placeholder="Right TitanCert JSON" data-testid="compare-b-input"></textarea>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="compare-btn" type="button" class="btn btn-primary" data-testid="compare-btn" disabled>
+            Compare Certificates
+          </button>
+          <button id="compare-clear-btn" type="button" class="btn btn-secondary" data-testid="compare-clear-btn">
+            Clear
+          </button>
+        </div>
+      </div>
+
+      <div id="compare-result" class="card result-card" data-testid="compare-result" hidden aria-live="polite"></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Offline Cryptographic Verifier · Zero Telemetry · Zero Cookies · Zero External Requests</span>
+    <span class="mono">CSP: default-src 'self' · wasm-unsafe-eval</span>
+  </footer>
+
+  <script src="./wasm_exec.js"></script>
+  <script type="module" src="./verifier.js"></script>
+</body>
+</html>

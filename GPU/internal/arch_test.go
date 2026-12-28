@@ -12,19 +12,20 @@ import (
 
 const modulePath = "github.com/agbruneau/Fib/GPU/"
 
-// allowedImports defines the exact 10-package / 11-edge / 4-pure-leaf module DAG (ADR-0001 v2.2).
+// allowedImports defines the exact 11-package / 13-edge / 4-pure-leaf module DAG (ADR-0001 v2.2 + J7 titancert-wasm).
 // Both forward allowlist and reverse bijection checks are enforced strictly.
 var allowedImports = map[string][]string{
-	"cmd/fibtitan":      {"internal/cli"},
-	"contracts":         nil,
-	"internal":          nil,
-	"internal/cli":      {"internal/dag", "internal/fastpath", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
-	"internal/dag":      nil,
-	"internal/fastpath": {"internal/fibc", "internal/oracle"},
-	"internal/fibc":     nil,
-	"internal/oracle":   nil,
-	"internal/protocol": {"internal/fibc", "internal/oracle"},
-	"internal/sysinfo":  nil,
+	"cmd/fibtitan":       {"internal/cli"},
+	"cmd/titancert-wasm": {"internal/fibc", "internal/oracle"},
+	"contracts":          nil,
+	"internal":           nil,
+	"internal/cli":       {"internal/dag", "internal/fastpath", "internal/fibc", "internal/oracle", "internal/protocol", "internal/sysinfo"},
+	"internal/dag":       nil,
+	"internal/fastpath":  {"internal/fibc", "internal/oracle"},
+	"internal/fibc":      nil,
+	"internal/oracle":    nil,
+	"internal/protocol":  {"internal/fibc", "internal/oracle"},
+	"internal/sysinfo":   nil,
 }
 
 func TestArchitectureLayering(t *testing.T) {
@@ -43,8 +44,8 @@ func TestArchitectureLayering(t *testing.T) {
 			pureLeaves++
 		}
 	}
-	if len(allowedImports) != 10 || edgeCount != 11 || pureLeaves != 4 {
-		t.Errorf("FibTitan module graph invariant violated: packages=%d edges=%d pureLeaves=%d (want 10/11/4)",
+	if len(allowedImports) != 11 || edgeCount != 13 || pureLeaves != 4 {
+		t.Errorf("FibTitan module graph invariant violated: packages=%d edges=%d pureLeaves=%d (want 11/13/4)",
 			len(allowedImports), edgeCount, pureLeaves)
 	}
 }

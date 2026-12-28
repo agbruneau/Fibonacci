@@ -700,6 +700,8 @@ var (
 	staleCPU23PkgRe    = regexp.MustCompile(`(?i)\b23[*` + "`" + `]*\s*(?:packages?|paquets?)\b`)
 	staleCPU48EdgeRe   = regexp.MustCompile(`(?i)\b48[*` + "`" + `]*\s*(?:edges?|arêtes?|direct\s+internal\s+imports?)\b`)
 	staleCPU2348Re     = regexp.MustCompile(`\b23\s*/\s*48\b`)
+	staleGPU10114Re    = regexp.MustCompile(`\b10\s*/\s*11\s*/\s*4\b`)
+	staleGPU1011Re     = regexp.MustCompile(`(?i)\b10[*` + "`" + `]*\s*(?:paquets?|packages?)(?:\s+Go)?[^.]{0,25}\b11[*` + "`" + `]*\s*(?:arêtes?|edges?)`)
 )
 
 func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
@@ -739,6 +741,11 @@ func checkRule3DAGCounters(snap *repoSnapshot) (string, error) {
 	if cpuDAG.Packages != 23 || cpuDAG.Edges != 48 {
 		if m := findStaleCPUDAG(readmeCollapsed); m != "" {
 			errs = append(errs, fmt.Errorf("  - README.md contains stale CPU DAG reference %q (want %d/%d)", m, cpuDAG.Packages, cpuDAG.Edges))
+		}
+	}
+	if gpuDAG.Packages != 10 || gpuDAG.Edges != 11 {
+		if m := findStaleGPUDAG(readmeCollapsed); m != "" {
+			errs = append(errs, fmt.Errorf("  - README.md contains stale GPU DAG reference %q (want %d/%d/%d)", m, gpuDAG.Packages, gpuDAG.Edges, gpuDAG.Leaves))
 		}
 	}
 
@@ -901,6 +908,16 @@ func findStaleCPUDAG(collapsed string) string {
 		return m
 	}
 	if m := staleCPU48EdgeRe.FindString(collapsed); m != "" {
+		return m
+	}
+	return ""
+}
+
+func findStaleGPUDAG(collapsed string) string {
+	if m := staleGPU10114Re.FindString(collapsed); m != "" {
+		return m
+	}
+	if m := staleGPU1011Re.FindString(collapsed); m != "" {
 		return m
 	}
 	return ""
@@ -1408,7 +1425,12 @@ func runSelfTest() error {
 	if _, err := checkRule3DAGCounters(s3b); err == nil {
 		return errors.New("self-test 3/6 FAILED: expected CPU/docs/ARCH.md 23 packages / 48 direct internal imports to be rejected")
 	}
-	fmt.Println("[self-test 3/6] 23 paquets / 48 arêtes DAG drift rejected: PASS")
+	s3c := makeCleanSyntheticSnapshot()
+	s3c.ReadmeMD = bytes.ReplaceAll(s3c.ReadmeMD, []byte("11 paquets / 13 arêtes / 4 feuilles"), []byte("10 paquets / 11 arêtes / 4 feuilles"))
+	if _, err := checkRule3DAGCounters(s3c); err == nil {
+		return errors.New("self-test 3/6 FAILED: expected README.md stale GPU 10 paquets / 11 arêtes / 4 feuilles to be rejected")
+	}
+	fmt.Println("[self-test 3/6] 23/48 CPU & 10/11/4 GPU DAG drift rejected: PASS")
 
 	// 4. Negative case (d): 1 152 mots Fermat in doc AND 1,152 words in .go comment.
 	s4a := makeCleanSyntheticSnapshot()
@@ -1462,12 +1484,12 @@ func makeCleanSyntheticSnapshot() *repoSnapshot {
 	readme := []byte(`# Fib
 ## Vue d'ensemble — Architecture
 - Voir [Architecture](#vue-densemble--architecture) et [SAD](Architecture/Solution%20Architecture%20Document%20-%20SAD.md).
-- CPU: 24 paquets / 49 arêtes; GPU: 10 paquets / 11 arêtes / 4 feuilles; Colab: 9 paquets / 10 arêtes / 5 feuilles; Cockpit: 10 paquets / 22 arêtes / 2 feuilles.
+- CPU: 24 paquets / 49 arêtes; GPU: 11 paquets / 13 arêtes / 4 feuilles; Colab: 9 paquets / 10 arêtes / 5 feuilles; Cockpit: 10 paquets / 22 arêtes / 2 feuilles.
 `)
 	sad := []byte(`# SAD
 ## 1. Contrats
 - Voir [README](../README.md#vue-densemble--architecture).
-- DAGs: 24/49, 10/11/4, 9/10/5, 10/22/2.
+- DAGs: 24/49, 11/13/4, 9/10/5, 10/22/2.
 `)
 	files := map[string][]byte{
 		"README.md": readme,
@@ -1497,7 +1519,7 @@ export const COLAB_PROFILES = [
 `),
 		ColabReadmeMD: []byte("# FibColab\nRates (2026-12-23): L4 = 3.09, A100 = 13.10, DefaultProvisionOverhead = 45s.\n"),
 		CPUArchTest:   makeSyntheticArchTest(24, 49, 13),
-		GPUArchTest:   makeSyntheticArchTest(10, 11, 4),
+		GPUArchTest:   makeSyntheticArchTest(11, 13, 4),
 		ColabArchTest: makeSyntheticArchTest(9, 10, 5),
 		CockpitArchTest: makeSyntheticArchTest(
 			10, 22, 2,

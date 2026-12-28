@@ -34,10 +34,14 @@ var (
 // MerkleBuilder computes an RFC 6962 chunked Merkle root in O(1) stack memory
 // with right promotion (CVE-2012-2459 immune).
 type MerkleBuilder struct {
-	chunkBytes uint64
-	count      uint64
-	stack      [64][32]byte
-	buf        []byte
+	chunkBytes     uint64
+	count          uint64
+	stack          [64][32]byte
+	buf            []byte
+	maxProofLeaves int
+	proofOverflow  bool
+	leaves         [][32]byte
+	leafLens       []uint64
 }
 
 // MerkleProof holds an O(log C) RFC 6962 inclusion proof for a single FIBC chunk.
@@ -73,6 +77,54 @@ func newMerkleBuilderUnchecked(chunkBytes uint64) *MerkleBuilder {
 	return &MerkleBuilder{chunkBytes: chunkBytes}
 }
 
+// EnableProofTracking opts into recording up to maxLeaves 32-byte chunk leaf hashes
+// so BuildProof can produce an RFC 6962 inclusion proof after streaming without
+// buffering chunk payloads. If more than maxLeaves chunks are streamed, leaf tracking
+// stops cleanly while root computation continues in O(1) stack memory.
+func (b *MerkleBuilder) EnableProofTracking(maxLeaves int) {
+	if maxLeaves <= 0 {
+		b.maxProofLeaves = 0
+		b.leaves = nil
+		b.leafLens = nil
+		b.proofOverflow = false
+		return
+	}
+	b.maxProofLeaves = maxLeaves
+}
+
+// BuildProof returns an O(log C) RFC 6962 inclusion proof and root hash for
+// targetChunkIdx without mutating builder state. Requires EnableProofTracking.
+func (b *MerkleBuilder) BuildProof(targetChunkIdx uint64) (MerkleProof, [32]byte, error) {
+	if b.maxProofLeaves <= 0 || b.proofOverflow {
+		return MerkleProof{}, [32]byte{}, fmt.Errorf("%w: proof tracking disabled or leaf cap exceeded", ErrInvalidMerkleProof)
+	}
+	leaves := make([][32]byte, len(b.leaves), len(b.leaves)+1)
+	copy(leaves, b.leaves)
+	lens := make([]uint64, len(b.leafLens), len(b.leafLens)+1)
+	copy(lens, b.leafLens)
+	if len(b.buf) > 0 {
+		if len(leaves) >= b.maxProofLeaves {
+			return MerkleProof{}, [32]byte{}, fmt.Errorf("%w: proof leaf cap exceeded", ErrInvalidMerkleProof)
+		}
+		leaves = append(leaves, hashMerkleLeaf(uint64(len(leaves)), b.buf))
+		lens = append(lens, uint64(len(b.buf)))
+	}
+	totalChunks := uint64(len(leaves))
+	if totalChunks == 0 || targetChunkIdx >= totalChunks {
+		return MerkleProof{}, [32]byte{}, fmt.Errorf("%w: chunk index %d out of range for %d chunks", ErrInvalidMerkleProof, targetChunkIdx, totalChunks)
+	}
+	root, siblings, sides := buildProofAndRoot(leaves, targetChunkIdx)
+	return MerkleProof{
+		ChunkIndex:   targetChunkIdx,
+		ChunkLen:     lens[targetChunkIdx],
+		TotalChunks:  totalChunks,
+		ChunkBytes:   b.chunkBytes,
+		LeafHash:     leaves[targetChunkIdx],
+		Siblings:     siblings,
+		SiblingSides: sides,
+	}, root, nil
+}
+
 // Write feeds bytes into the streaming Merkle builder, hashing complete chunks on the fly.
 func (b *MerkleBuilder) Write(p []byte) (int, error) {
 	total := len(p)
@@ -87,13 +139,13 @@ func (b *MerkleBuilder) Write(p []byte) (int, error) {
 		b.buf = append(b.buf, p[:take]...)
 		p = p[take:]
 		if len(b.buf) == csz {
-			b.pushLeaf(hashMerkleLeaf(b.count, b.buf))
+			b.pushLeaf(hashMerkleLeaf(b.count, b.buf), b.chunkBytes)
 			b.buf = b.buf[:0]
 		}
 	}
 
 	for len(p) >= csz {
-		b.pushLeaf(hashMerkleLeaf(b.count, p[:csz]))
+		b.pushLeaf(hashMerkleLeaf(b.count, p[:csz]), b.chunkBytes)
 		p = p[csz:]
 	}
 
@@ -132,7 +184,17 @@ func (b *MerkleBuilder) Sum() (root [32]byte, totalChunks uint64, err error) {
 	return acc, count, nil
 }
 
-func (b *MerkleBuilder) pushLeaf(leaf [32]byte) {
+func (b *MerkleBuilder) pushLeaf(leaf [32]byte, chunkLen uint64) {
+	if b.maxProofLeaves > 0 && !b.proofOverflow {
+		if len(b.leaves) < b.maxProofLeaves {
+			b.leaves = append(b.leaves, leaf)
+			b.leafLens = append(b.leafLens, chunkLen)
+		} else {
+			b.proofOverflow = true
+			b.leaves = nil
+			b.leafLens = nil
+		}
+	}
 	pushLeafInto(&b.stack, &b.count, leaf)
 }
 

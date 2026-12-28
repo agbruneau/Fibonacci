@@ -1,12 +1,12 @@
 # Root POSIX/WSL Makefile for the Fib monorepo (CPU/ FibCalc + GPU/ FibTitan + Colab/ FibColab + Cockpit/ FibCockpit).
 # On native Windows hosts, run scripts/check.ps1 and scripts/test-interop.ps1.
 
-.PHONY: help check check-cpu check-gpu check-colab check-cockpit test-interop build clean
+.PHONY: help check check-cpu check-gpu check-colab check-cockpit test-interop test-wasm-verifier build clean
 
 ## help: Display available monorepo targets
 help:
 	@echo "Fib monorepo targets:"
-	@awk 'BEGIN {FS = ":[[:space:]]*"} /^##[[:space:]]+/ {sub(/^##[[:space:]]+/, "", $$0); split($$0, a, ":[[:space:]]*"); printf "  %-16s %s\n", a[1], substr($$0, length(a[1]) + 2)}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":[[:space:]]*"} /^##[[:space:]]+/ {sub(/^##[[:space:]]+/, "", $$0); split($$0, a, ":[[:space:]]*"); printf "  %-20s %s\n", a[1], substr($$0, length(a[1]) + 2)}' $(MAKEFILE_LIST)
 
 ## check: Run the full monorepo quality gate (root checks, CPU, GPU, Colab 0 CU, Cockpit 0 CU, and cross-engine interop)
 check:
@@ -44,9 +44,13 @@ check-cockpit:
 		$(MAKE) -C Cockpit check-go; \
 	fi
 
-## test-interop: Run cross-engine FIBC v1 and scientific notation interoperability tests
+## test-interop: Run cross-engine FIBC v1, LUCC v1, TitanCert v1.1/v1.2 and scientific notation interoperability tests
 test-interop:
 	@bash scripts/test-interop.sh
+
+## test-wasm-verifier: Build titancert-wasm and run offline tsc + Playwright E2E verifier gate (0 CU / 0 USD)
+test-wasm-verifier:
+	@bash scripts/test-wasm-verifier.sh
 
 ## build: Build CPU/ (fibcalc), GPU/ (fibtitan), Colab/ (fibcolab), and Cockpit/ (cockpit) binaries
 build:

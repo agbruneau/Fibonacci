@@ -400,8 +400,22 @@ Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FI
 - **Backend GMP sous gate** : depuis 2026-07, `scripts/check.sh` compile et teste `-tags gmp -race`
   (étape 3b, **dure** quand les headers libgmp sont présents, SKIP sinon) — vert le 2026-12-04 avec
   `libgmp 6.3.0`. Validation manuelle : `go test -tags gmp -race ./internal/fibonacci/`.
-- Environnement reproductible : [`.devcontainer/`](.devcontainer/devcontainer.json) (Go + CGO + libgmp +
-  benchstat) ou [`Dockerfile`](Dockerfile) multi-étages.
+- **Image Docker multi-arch reproductible ([`Dockerfile`](Dockerfile))** : compilation croisée native `FROM --platform=$BUILDPLATFORM` (base `golang:1.26-bookworm` et runtime `distroless/base-debian12` épinglés par digest d'index OCI multi-arch), **zéro `apt-get`**, build statique déterministe (`CGO_ENABLED=0 -pgo=auto -trimpath -buildvcs=false`), embarquement de `LICENSE` et `NOTICE`, et parité des `3` symboles `-X` avec [`Makefile`](Makefile) verrouillée par `DockerfileMakefileLdflagsParity` (`STR-02` dans `internal/invariants_test.go`). Exemple de build reproductible dérivé de `SOURCE_DATE_EPOCH` :
+  ```bash
+  SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+  BUILD_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+  docker buildx build --platform linux/amd64,linux/arm64 \
+    --build-arg VERSION="$(git describe --tags --always --dirty)" \
+    --build-arg COMMIT="$(git rev-parse --short HEAD)" \
+    --build-arg BUILD_DATE="${BUILD_DATE}" \
+    -t fibcalc:local .
+  ```
+- **Vérification de provenance SLSA v1 Build L2 (`v2.0.0+`)** : les archives publiées sur le dépôt GitHub public `agbruneau/Fibonacci` (distinct du préfixe de module Go `github.com/agbruneau/Fib/CPU`) portent une attestation de provenance vérifiable hors-ligne/CLI :
+  ```bash
+  gh attestation verify <archive> --repo agbruneau/Fibonacci
+  ```
+- Environnement de développement : [`.devcontainer/`](.devcontainer/devcontainer.json) (Go + CGO + libgmp +
+  benchstat).
 - Décisions architecturales : [`docs/adr/`](docs/adr/) (`0001`–`0017`, plus `0000-template.md`).
   **Dernière campagne : mise à l'échelle `F(50B)`/`F(100B)` par moteur hybride Fermat + NTT 3×64 bits `5-smooth` du 2026-12-15**
   ([ADR-0017](docs/adr/0017-hybrid-fermat-ntt-scale-100b.md)), après l'audit `F(10B)` du 2026-12-08 (112 constats,

@@ -438,3 +438,59 @@ func mthRef(leaves [][32]byte) [32]byte {
 	right := mthRef(leaves[k:])
 	return hashMerkleNode(left, right)
 }
+
+func TestMerkleBuilderStreamingProofTracking(t *testing.T) {
+	t.Parallel()
+
+	data := makeDeterministicBytes(2*int(MinMerkleChunkBytes) + 513)
+	mb, err := NewMerkleBuilder(MinMerkleChunkBytes)
+	if err != nil {
+		t.Fatalf("NewMerkleBuilder: %v", err)
+	}
+	// Disabled by default.
+	if _, _, bErr := mb.BuildProof(0); !errors.Is(bErr, ErrInvalidMerkleProof) {
+		t.Fatalf("expected error when proof tracking disabled, got %v", bErr)
+	}
+
+	mb.EnableProofTracking(16)
+	for off := 0; off < len(data); off += 65536 {
+		end := min(off+65536, len(data))
+		if _, wErr := mb.Write(data[off:end]); wErr != nil {
+			t.Fatalf("Write: %v", wErr)
+		}
+	}
+	wantRoot, totalChunks, sErr := mb.Sum()
+	if sErr != nil || totalChunks != 3 {
+		t.Fatalf("Sum = (%d, %v), want 3", totalChunks, sErr)
+	}
+	for idx := range totalChunks {
+		proof, root, pErr := mb.BuildProof(idx)
+		if pErr != nil || root != wantRoot {
+			t.Fatalf("BuildProof(%d) = (%x, %v)", idx, root, pErr)
+		}
+		start := int(idx * MinMerkleChunkBytes)
+		end := min(start+int(MinMerkleChunkBytes), len(data))
+		if vErr := VerifyMerkleInclusion(data[start:end], proof, wantRoot); vErr != nil {
+			t.Fatalf("VerifyMerkleInclusion(%d) failed: %v", idx, vErr)
+		}
+	}
+	if _, _, oobErr := mb.BuildProof(totalChunks); !errors.Is(oobErr, ErrInvalidMerkleProof) {
+		t.Errorf("expected out-of-range proof error, got %v", oobErr)
+	}
+
+	// Cap overflow keeps Sum intact while cleanly disabling BuildProof.
+	mbCap, _ := NewMerkleBuilder(MinMerkleChunkBytes)
+	mbCap.EnableProofTracking(2)
+	_, _ = mbCap.Write(data)
+	capRoot, _, _ := mbCap.Sum()
+	if capRoot != wantRoot {
+		t.Error("root changed after proof leaf cap overflow")
+	}
+	if _, _, capErr := mbCap.BuildProof(0); !errors.Is(capErr, ErrInvalidMerkleProof) {
+		t.Errorf("expected proof error after cap overflow, got %v", capErr)
+	}
+	mbCap.EnableProofTracking(0)
+	if _, _, disErr := mbCap.BuildProof(0); !errors.Is(disErr, ErrInvalidMerkleProof) {
+		t.Errorf("expected proof error after disabling tracking, got %v", disErr)
+	}
+}

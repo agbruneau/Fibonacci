@@ -256,7 +256,7 @@ jobs:
         continue-on-error: true
         run: |
           set -x
-          for ref in $(sed -n 's/^FROM \([^ @]*\).*/\1/p' CPU/Dockerfile); do
+          for ref in $(awk '/^FROM / { for (i=2; i<=NF; i++) if ($i !~ /^--/) { split($i, a, "@"); print a[1]; break } }' CPU/Dockerfile); do
             echo "===================================================== $ref"
             docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}' || echo "MANIFEST-DIGEST-FAILED"
             docker buildx imagetools inspect "$ref" --format '{{.Manifest.MediaType}}' || true
@@ -265,18 +265,45 @@ jobs:
           echo "Pinned in CPU/Dockerfile:"
           grep -n '^FROM' CPU/Dockerfile
 
-      - name: Compute build metadata
+      - name: Verify zero apt-get in CPU/Dockerfile
+        run: |
+          if grep -qiE 'apt-get' CPU/Dockerfile; then
+            echo "FAIL: CPU/Dockerfile must not invoke apt-get" >&2
+            exit 1
+          fi
+          echo "OK: CPU/Dockerfile has zero apt-get"
+
+      - name: Compute deterministic build metadata (SOURCE_DATE_EPOCH)
         id: meta
         run: |
+          source_date_epoch="$(git log -1 --pretty=%ct)"
+          build_date="$(date -u -d "@${source_date_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
           echo "version=$(git describe --tags --always --dirty)" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "source_date_epoch=${source_date_epoch}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "Metadata: source_date_epoch=${source_date_epoch} build_date=${build_date}"
 
-      - name: Build image
+      - name: Build multi-arch image (linux/amd64, linux/arm64)
         uses: docker/build-push-action@v6
         with:
           context: ./CPU
           file: ./CPU/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: false
+          load: false
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.commit }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            SOURCE_DATE_EPOCH=${{ steps.meta.outputs.source_date_epoch }}
+
+      - name: Build and load host image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./CPU
+          file: ./CPU/Dockerfile
+          platforms: linux/amd64
           push: false
           load: true
           tags: fibcalc:ci
@@ -284,8 +311,9 @@ jobs:
             VERSION=${{ steps.meta.outputs.version }}
             COMMIT=${{ steps.meta.outputs.commit }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
+            SOURCE_DATE_EPOCH=${{ steps.meta.outputs.source_date_epoch }}
 
-      - name: Verify version is injected
+      - name: Verify version is injected and deterministic
         run: |
           out="$(docker run --rm fibcalc:ci --version)"
           echo "$out"
@@ -293,7 +321,11 @@ jobs:
             echo "FAIL: version symbols not injected"
             exit 1
           fi
-          echo "OK: version injected"
+          if ! echo "$out" | grep -q "${{ steps.meta.outputs.build_date }}"; then
+            echo "FAIL: expected BUILD_DATE ${{ steps.meta.outputs.build_date }} in --version output"
+            exit 1
+          fi
+          echo "OK: deterministic version injected"
 
       - name: Smoke test binary
         run: docker run --rm fibcalc:ci -n 1000 -algo fast
@@ -695,3 +727,43 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-interop.ps1
+
+  wasm-verifier-gate:
+    name: WASM TitanCert verifier gate (0 CU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: GPU/go.mod
+          cache: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.10.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: Cockpit/web/pnpm-lock.yaml
+
+      - name: Install web toolchain (tsc and Playwright via Cockpit/web)
+        working-directory: Cockpit/web
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        working-directory: Cockpit/web
+        shell: bash
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Vet titancert-wasm (GOOS=js GOARCH=wasm)
+        working-directory: GPU
+        shell: bash
+        run: GOOS=js GOARCH=wasm go vet ./cmd/titancert-wasm
+
+      - name: Run offline WASM verifier gate (0 CU / 0 USD)
+        shell: bash
+        run: bash scripts/test-wasm-verifier.sh

@@ -15,7 +15,7 @@ BUILD_FLAGS := -ldflags="-s -w -X github.com/agbruneau/Fib/GPU/internal/cli.Vers
 
 include scripts/tools.env
 
-.PHONY: build build-go build-win build-cpu build-cuda check test lint vuln vulncheck clean help
+.PHONY: build build-go build-win build-wasm build-cpu build-cuda check test lint vuln vulncheck clean help
 
 build:
 	@mkdir -p $(BUILD_DIR)
@@ -26,6 +26,19 @@ build-go: build
 build-win:
 	@mkdir -p $(BUILD_DIR)
 	GOTOOLCHAIN=local GOOS=windows GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -trimpath -o $(BUILD_DIR)/$(BINARY_WIN) $(CMD_DIR)
+
+build-wasm:
+	@mkdir -p $(BUILD_DIR)/verifier
+	GOTOOLCHAIN=local GOOS=js GOARCH=wasm $(GO) build -trimpath -buildvcs=false -ldflags="-s -w" -o $(BUILD_DIR)/verifier/titancert.wasm ./cmd/titancert-wasm
+	@goroot="$$(GOTOOLCHAIN=local $(GO) env GOROOT)"; \
+	if [ -f "$$goroot/lib/wasm/wasm_exec.js" ]; then \
+		cp "$$goroot/lib/wasm/wasm_exec.js" $(BUILD_DIR)/verifier/wasm_exec.js; \
+	elif [ -f "$$goroot/misc/wasm/wasm_exec.js" ]; then \
+		cp "$$goroot/misc/wasm/wasm_exec.js" $(BUILD_DIR)/verifier/wasm_exec.js; \
+	else \
+		echo "FAIL: wasm_exec.js not found under $$goroot"; exit 1; \
+	fi
+	@cp web/verifier/* $(BUILD_DIR)/verifier/
 
 build-cpu:
 	@$(MAKE) -C engines/cpu
@@ -52,6 +65,6 @@ clean:
 	@GOTOOLCHAIN=local $(GO) clean
 
 help:
-	@echo "Available targets: build, build-go, build-win, build-cpu, build-cuda, check, test, lint, vuln, vulncheck, clean, help"
+	@echo "Available targets: build, build-go, build-win, build-wasm, build-cpu, build-cuda, check, test, lint, vuln, vulncheck, clean, help"
 
 .DEFAULT_GOAL := help
