@@ -64,6 +64,10 @@ coverage_new
 .DS_Store
 Thumbs.db
 
+# Binary calculation outputs (FIBC / LUCC frames)
+*.fibc
+*.lucc
+
 # Temporary files
 *.bak
 *.swp

@@ -212,3 +212,100 @@ func TestCheck(t *testing.T) {
 		t.Errorf("A100 50m > 10.0 CU: res=%+v err=%v, want ErrBudgetExceeded", exceedRes, err)
 	}
 }
+
+func TestBestTierAndAllowUnmeasured(t *testing.T) {
+	t.Parallel()
+
+	for _, alias := range []string{"best", "BEST", "auto", " AUTO "} {
+		if got, err := ValidateGPUTier(alias); err != nil || got != TierBest {
+			t.Errorf("ValidateGPUTier(%q) = (%q, %v), want (%q, nil)", alias, got, err, TierBest)
+		}
+	}
+
+	if got, err := FallbackTiers(TierBest); err != nil || !slices.Equal(got, []string{"H100", "G4", "A100", "L4", "T4"}) {
+		t.Errorf("FallbackTiers(best) = (%v, %v)", got, err)
+	}
+
+	// EstimatedRate covers all concrete tiers and rejects best/invalid.
+	for tier, want := range map[string]float64{
+		"L4":   RateL4CUHour,
+		"A100": RateA100CUHour,
+		"T4":   EstimatedT4CUHour,
+		"G4":   EstimatedG4CUHour,
+		"H100": EstimatedH100CUHour,
+		"none": EstimatedCPUCUHour,
+	} {
+		if got, ok := EstimatedRate(tier); !ok || got != want {
+			t.Errorf("EstimatedRate(%q) = (%v, %v), want (%v, true)", tier, got, ok, want)
+		}
+	}
+	if _, ok := EstimatedRate(TierBest); ok {
+		t.Error("EstimatedRate(best) should return false")
+	}
+	if _, ok := EstimatedRate("bogus"); ok {
+		t.Error("EstimatedRate(bogus) should return false")
+	}
+
+	// AllowUnmeasured uses conservative reference rate while still returning measured=false.
+	resH100, err := Check(CheckRequest{
+		YesSpendCU:      true,
+		GPUTier:         "H100",
+		MaxCU:           2.0,
+		AllowUnmeasured: true,
+		Timeout:         2 * time.Minute,
+	})
+	if err != nil || !resH100.Allowed || resH100.RateMeasured || resH100.BurnRateCUHour != EstimatedH100CUHour {
+		t.Fatalf("Check(H100, AllowUnmeasured) = (%+v, %v)", resH100, err)
+	}
+
+	// TierBest with MaxCU=1.0 on 2m probe skips H100 (1.146 CU > 1.0) and starts at G4 (0.825 CU).
+	cands, err := ResolveBestCandidateTiers(CheckRequest{
+		YesSpendCU: true,
+		GPUTier:    TierBest,
+		MaxCU:      1.0,
+		Timeout:    2 * time.Minute,
+	}, false)
+	if err != nil {
+		t.Fatalf("ResolveBestCandidateTiers(1.0 CU, 2m) err = %v", err)
+	}
+	gotTiers := make([]string, len(cands))
+	for i, c := range cands {
+		gotTiers[i] = c.GPUTier
+	}
+	if !slices.Equal(gotTiers, []string{"G4", "A100", "L4", "T4"}) {
+		t.Errorf("ResolveBestCandidateTiers(1.0 CU) = %v, want [G4 A100 L4 T4]", gotTiers)
+	}
+
+	// TierBest with MaxCU=2.0 on 2m probe includes H100 first, and Check returns H100.
+	topBest, err := Check(CheckRequest{
+		YesSpendCU: true,
+		GPUTier:    TierBest,
+		MaxCU:      2.0,
+		Timeout:    2 * time.Minute,
+	})
+	if err != nil || topBest.GPUTier != "H100" || !topBest.Allowed {
+		t.Fatalf("Check(best, 2.0 CU, 2m) = (%+v, %v)", topBest, err)
+	}
+
+	// includeCPU appends "none" at the end.
+	withCPU, err := ResolveBestCandidateTiers(CheckRequest{
+		YesSpendCU: true,
+		GPUTier:    TierBest,
+		MaxCU:      0.05,
+		Timeout:    2 * time.Minute,
+	}, true)
+	if err != nil || len(withCPU) != 1 || withCPU[0].GPUTier != "none" {
+		t.Fatalf("ResolveBestCandidateTiers(0.05 CU, includeCPU) = (%+v, %v), want [none]", withCPU, err)
+	}
+
+	// Fail closed if no tier fits MaxCU or inputs are invalid.
+	if _, err := Check(CheckRequest{YesSpendCU: true, GPUTier: TierBest, MaxCU: 0.01, Timeout: 2 * time.Minute}); !errors.Is(err, ErrBudgetExceeded) {
+		t.Errorf("Check(best, 0.01 CU) err = %v, want ErrBudgetExceeded", err)
+	}
+	if _, err := ResolveBestCandidateTiers(CheckRequest{YesSpendCU: false, GPUTier: TierBest, MaxCU: 1.0, Timeout: 2 * time.Minute}, false); !errors.Is(err, ErrConsentRequired) {
+		t.Errorf("ResolveBestCandidateTiers missing consent err = %v, want ErrConsentRequired", err)
+	}
+	if _, err := ResolveBestCandidateTiers(CheckRequest{YesSpendCU: true, GPUTier: TierBest, MaxCU: 1.0, BurnRateOverride: -1, Timeout: 2 * time.Minute}, false); !errors.Is(err, ErrInvalidBurnRate) {
+		t.Errorf("ResolveBestCandidateTiers negative burn rate err = %v, want ErrInvalidBurnRate", err)
+	}
+}

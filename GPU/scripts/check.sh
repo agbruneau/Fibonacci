@@ -187,18 +187,27 @@ step "3. go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile cove
 go test -p=1 -race -shuffle=on -count=1 -timeout 30m -covermode=atomic -coverprofile coverage.out ./...
 echo "OK: go test -race -shuffle=on"
 
-# 4. Architecture layering, repository invariants, negative guards, golden vectors, and closed-stderr smoke
-step "4. arch_test, invariants_test, negative guards, 6 golden FIBC vectors, and closed-stderr smoke"
+# 4. Architecture layering, repository invariants, negative guards, 12 golden vectors (FIBC + LUCC), and closed-stderr smoke
+step "4. arch_test, invariants_test, negative guards, 12 golden FIBC/LUCC vectors, and closed-stderr smoke"
 go test -count=1 ./internal -run '^(TestArchitectureLayering|TestRepoInvariants|TestInvariantCheckersRejectViolations)$'
-vec_count=0
+fib_vec_count=0
+lucas_vec_count=0
 shopt -s nullglob
 for f in contracts/fib_*.fibc; do
     ./build/fibtitan verify -q "${f}"
-    vec_count=$((vec_count + 1))
+    fib_vec_count=$((fib_vec_count + 1))
+done
+for f in contracts/lucas_*.lucc; do
+    ./build/fibtitan verify -q "${f}"
+    lucas_vec_count=$((lucas_vec_count + 1))
 done
 shopt -u nullglob
-if [ "${vec_count}" -ne 6 ]; then
-    echo "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found ${vec_count}"
+if [ "${fib_vec_count}" -ne 6 ]; then
+    echo "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found ${fib_vec_count}"
+    exit 1
+fi
+if [ "${lucas_vec_count}" -ne 6 ]; then
+    echo "FAIL: expected 6 golden vectors in contracts/lucas_*.lucc, found ${lucas_vec_count}"
     exit 1
 fi
 ver_out="$(./build/fibtitan --version 2>&-)"
@@ -210,7 +219,7 @@ if printf '%s' "${ver_out}" | grep -q $'\r'; then
     echo "FAIL: ./build/fibtitan --version emitted CR bytes"
     exit 1
 fi
-echo "OK: arch, invariants, 6 golden vectors, and closed-stderr check (${ver_out})"
+echo "OK: arch, invariants, 12 golden vectors (6 FIBC + 6 LUCC), and closed-stderr check (${ver_out})"
 
 # 5. Linter
 step "5. golangci-lint run ./... (${GOLANGCI_LINT})"

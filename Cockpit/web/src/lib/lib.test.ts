@@ -169,6 +169,9 @@ describe('lib/validators', () => {
       validateColabBudget({ gpuTier: 'L4', maxCu: 10, burnRate: undefined, allowUnmeasured: false }).valid,
     ).toBe(true);
     expect(
+      validateColabBudget({ gpuTier: 'best', maxCu: 10, burnRate: undefined, allowUnmeasured: false }).valid,
+    ).toBe(true);
+    expect(
       validateColabBudget({ gpuTier: 'L4', maxCu: 0, burnRate: undefined, allowUnmeasured: false }).valid,
     ).toBe(false);
     expect(

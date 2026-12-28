@@ -42,6 +42,8 @@ type FakeClient struct {
 	WorkFSType    string
 	WorkFreeBytes uint64
 	Calls         []string
+	NewHistory    []NewSessionOptions
+	NewHook       func(opts NewSessionOptions) error
 	StoppedIDs    []string
 	UploadedFiles map[string][]byte
 }
@@ -140,11 +142,17 @@ func (f *FakeClient) Status(_ context.Context, session string) (*SessionInfo, er
 	return nil, ErrSessionNotFound
 }
 
-// NewSession allocates a simulated session unless NewErrQueue pops an error.
+// NewSession allocates a simulated session unless NewHook or NewErrQueue returns an error.
 func (f *FakeClient) NewSession(_ context.Context, opts NewSessionOptions) (*SessionInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("new:" + opts.SessionName + ":" + opts.GPUTier)
+	f.NewHistory = append(f.NewHistory, opts)
+	if f.NewHook != nil {
+		if err := f.NewHook(opts); err != nil {
+			return nil, err
+		}
+	}
 	if len(f.NewErrQueue) > 0 {
 		err := f.NewErrQueue[0]
 		f.NewErrQueue = f.NewErrQueue[1:]
@@ -156,11 +164,15 @@ func (f *FakeClient) NewSession(_ context.Context, opts NewSessionOptions) (*Ses
 	if hw == "" || strings.EqualFold(hw, "none") {
 		hw = "CPU"
 	}
+	shape := "STANDARD"
+	if opts.HighMem && SupportsHighMem(opts.GPUTier) {
+		shape = "HIGH_RAM"
+	}
 	info := SessionInfo{
 		Name:     opts.SessionName,
 		Endpoint: "m-s-fake-" + opts.SessionName,
 		Hardware: hw,
-		Shape:    "STANDARD",
+		Shape:    shape,
 		Variant:  "GPU",
 		Status:   "IDLE",
 	}

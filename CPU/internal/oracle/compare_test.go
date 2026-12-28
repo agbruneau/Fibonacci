@@ -85,3 +85,81 @@ func TestCompareCertsMatchAndMismatches(t *testing.T) {
 		t.Errorf("expected 2 diffs (sci_precision + challenge_residues_len), got %+v", pRep.Diffs)
 	}
 }
+
+func TestCompareCertsV12LucasPairAndSequenceMismatch(t *testing.T) {
+	t.Parallel()
+
+	fibCert := makeValidTestCert(t, 1000, true)
+	lucasLeft := makeValidV12TestCert(t, 1000, SequenceLucas, true)
+	lucasRight := makeValidV12TestCert(t, 1000, SequenceLucas, true)
+	lucasRight.ChallengePrimes[0] = lucasLeft.ChallengePrimes[0]
+	lucasRight.LucasResidues[0] = lucasLeft.LucasResidues[0]
+	lucasRight.Engine = "cuda"
+	if err := SealCert(lucasRight); err != nil {
+		t.Fatalf("SealCert(lucasRight): %v", err)
+	}
+
+	rep, err := CompareCerts(lucasLeft, lucasRight)
+	if err != nil {
+		t.Fatalf("CompareCerts(lucas): %v", err)
+	}
+	if !rep.Match || len(rep.Diffs) != 0 || rep.Sequence != SequenceLucas || rep.SharedChallengePrimes < 1 {
+		t.Fatalf("expected lucas MATCH, got %+v", rep)
+	}
+
+	// Cross-sequence comparisons MUST fail closed (fib vs lucas, lucas vs pair, fib vs pair).
+	pairCert := makeValidV12TestCert(t, 1000, SequencePair, true)
+	for _, pair := range [][2]*TitanCertificate{
+		{fibCert, lucasLeft},
+		{lucasLeft, pairCert},
+		{fibCert, pairCert},
+	} {
+		crossRep, cErr := CompareCerts(pair[0], pair[1])
+		if cErr != nil {
+			t.Fatalf("CompareCerts cross: %v", cErr)
+		}
+		if crossRep.Match {
+			t.Errorf("expected Match=false for %s vs %s", EffectiveSequence(pair[0]), EffectiveSequence(pair[1]))
+		}
+	}
+
+	// Tamper every Lucas field in pair mode.
+	pairRight := makeValidV12TestCert(t, 1000, SequencePair, true)
+	pairRight.ChallengePrimes[0] = pairCert.ChallengePrimes[0]
+	pairRight.Residues[0] = pairCert.Residues[0]
+	pairRight.LucasResidues[0] = pairCert.LucasResidues[0]
+	if sErr := SealCert(pairRight); sErr != nil {
+		t.Fatalf("SealCert(pairRight): %v", sErr)
+	}
+	pairMatch, err := CompareCerts(pairCert, pairRight)
+	if err != nil || !pairMatch.Match {
+		t.Fatalf("expected pair MATCH, got rep=%+v err=%v", pairMatch, err)
+	}
+
+	tampered := *pairRight
+	okFalse := false
+	tampered.LucasIdentityOK = &okFalse
+	tampered.LucasBitlen--
+	tampered.LucasLimbs--
+	tampered.LUCCSHA256 = strings.Repeat("1", 64)
+	tampered.LucasBoundarySHA256 = strings.Repeat("2", 64)
+	tampered.LucasLowLimbs = append([]uint64(nil), pairRight.LucasLowLimbs...)
+	tampered.LucasLowLimbs[0] ^= 1
+	tampered.LucasTopLimbs = append([]uint64(nil), pairRight.LucasTopLimbs...)
+	tampered.LucasTopLimbs[0] ^= 1
+	tampered.LucasMerkleRootSHA256 = strings.Repeat("3", 64)
+	tampered.LucasSci = "9.999999e+208"
+	tampered.LucasResidues = append([]uint64(nil), pairRight.LucasResidues...)
+	tampered.LucasResidues[0] ^= 1
+	badRep, err := CompareCerts(pairCert, &tampered)
+	if err != nil || badRep.Match || len(badRep.Diffs) < 10 {
+		t.Fatalf("expected >= 10 lucas diffs, got rep=%+v err=%v", badRep, err)
+	}
+
+	lenMismatch := *lucasRight
+	lenMismatch.LucasResidues = lenMismatch.LucasResidues[:1]
+	lenRep, err := CompareCerts(lucasLeft, &lenMismatch)
+	if err != nil || lenRep.Match {
+		t.Fatalf("expected lucas_challenge_residues_len mismatch, got rep=%+v err=%v", lenRep, err)
+	}
+}

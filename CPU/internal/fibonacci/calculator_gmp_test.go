@@ -225,3 +225,44 @@ func TestGMPCalculator_EvenOddBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestGMPCalculator_LucasAndPairParity(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	gmpCalc := MustNewCalculator(&GMPCalculator{})
+	fd := MustNewCalculator(&FastDoublingCalculator{})
+	mat := MustNewCalculator(&MatrixExponentiationCalculator{})
+
+	indices := []uint64{0, 1, 2, 3, 10, 46, 47, 92, 93, 94, 95, 1000, 1001, 10_000, 10_001}
+	for _, n := range indices {
+		for _, seq := range []string{SequenceLucas, SequencePair} {
+			opts := Options{
+				Sequence:          seq,
+				ParallelThreshold: 128,
+				FFTThreshold:      DefaultFFTThreshold,
+			}
+			gotGMP, err := CalculateSequence(ctx, gmpCalc, nil, 0, n, opts)
+			if err != nil {
+				t.Fatalf("GMP(%s, %d): %v", seq, n, err)
+			}
+			wantFD, err := CalculateSequence(ctx, fd, nil, 0, n, opts)
+			if err != nil {
+				t.Fatalf("FastDoubling(%s, %d): %v", seq, n, err)
+			}
+			wantMat, err := CalculateSequence(ctx, mat, nil, 0, n, opts)
+			if err != nil {
+				t.Fatalf("Matrix(%s, %d): %v", seq, n, err)
+			}
+			if gotGMP.Lucas == nil || gotGMP.Lucas.Cmp(wantFD.Lucas) != 0 || gotGMP.Lucas.Cmp(wantMat.Lucas) != 0 {
+				t.Fatalf("GMP L(%d) disagrees with FastDoubling/Matrix", n)
+			}
+			if seq == SequencePair {
+				if gotGMP.Fib == nil || gotGMP.Fib.Cmp(wantFD.Fib) != 0 || gotGMP.Fib.Cmp(wantMat.Fib) != 0 {
+					t.Fatalf("GMP F(%d) disagrees with FastDoubling/Matrix", n)
+				}
+				assertPellExact(t, n, gotGMP.Fib, gotGMP.Lucas)
+			}
+		}
+	}
+}

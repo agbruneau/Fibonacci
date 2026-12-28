@@ -10,8 +10,32 @@ import (
 	"github.com/agbruneau/Fib/CPU/internal/bigfft"
 )
 
+const (
+	// SequenceFib selects Fibonacci numbers F(N).
+	SequenceFib = "fib"
+	// SequenceLucas selects Lucas numbers L(N).
+	SequenceLucas = "lucas"
+	// SequencePair selects both F(N) and L(N).
+	SequencePair = "pair"
+)
+
+// NormalizeSequence returns the canonical sequence identifier ("fib", "lucas", or "pair").
+// Empty input defaults to SequenceFib.
+func NormalizeSequence(seq string) string {
+	switch seq {
+	case SequenceLucas:
+		return SequenceLucas
+	case SequencePair:
+		return SequencePair
+	default:
+		return SequenceFib
+	}
+}
+
 // Options configures the Fibonacci calculation.
 type Options struct {
+	// Sequence selects which sequence to compute: "fib" (default), "lucas", or "pair".
+	Sequence string
 	// ParallelThreshold is the bit size threshold for parallelizing multiplications.
 	// If 0, a default value may be used by the implementation.
 	ParallelThreshold int

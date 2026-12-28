@@ -17,6 +17,7 @@ type SessionUpRequest struct {
 	GPUTier          string
 	HighMem          bool
 	FallbackTier     bool
+	AllowUnmeasured  bool
 	YesSpendCU       bool
 	MaxCU            float64
 	BurnRateOverride float64
@@ -29,24 +30,59 @@ func (o *Orchestrator) SessionUp(ctx context.Context, req SessionUpRequest) (*re
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
 	}
-	bRes, err := budget.Check(budget.CheckRequest{
-		YesSpendCU:       req.YesSpendCU,
-		GPUTier:          req.GPUTier,
-		MaxCU:            req.MaxCU,
-		BurnRateOverride: req.BurnRateOverride,
-		Timeout:          ttl,
-	})
-	if err != nil {
-		return nil, WithExitCode(ExitUsage, err)
+	canonTier, tErr := budget.ValidateGPUTier(req.GPUTier)
+	if tErr != nil {
+		return nil, WithExitCode(ExitUsage, tErr)
+	}
+
+	var (
+		resolvedTier string
+		candidates   []TierCandidate
+	)
+	if canonTier == budget.TierBest {
+		cands, cErr := budget.ResolveBestCandidateTiers(budget.CheckRequest{
+			YesSpendCU:       req.YesSpendCU,
+			GPUTier:          budget.TierBest,
+			MaxCU:            req.MaxCU,
+			BurnRateOverride: req.BurnRateOverride,
+			AllowUnmeasured:  true,
+			Timeout:          ttl,
+		}, false)
+		if cErr != nil {
+			return nil, WithExitCode(ExitUsage, cErr)
+		}
+		resolvedTier = cands[0].GPUTier
+		candidates = make([]TierCandidate, 0, len(cands))
+		for _, c := range cands {
+			candidates = append(candidates, TierCandidate{
+				GPUTier: c.GPUTier,
+				HighMem: req.HighMem && colabcli.SupportsHighMem(c.GPUTier),
+			})
+		}
+	} else {
+		bRes, err := budget.Check(budget.CheckRequest{
+			YesSpendCU:       req.YesSpendCU,
+			GPUTier:          canonTier,
+			MaxCU:            req.MaxCU,
+			BurnRateOverride: req.BurnRateOverride,
+			AllowUnmeasured:  req.AllowUnmeasured,
+			Timeout:          ttl,
+		})
+		if err != nil {
+			return nil, WithExitCode(ExitUsage, err)
+		}
+		resolvedTier = bRes.GPUTier
 	}
 
 	lease, err := o.acquireLease(ctx, AcquireLeaseOptions{
-		SessionName:  req.SessionName,
-		GPUTier:      bRes.GPUTier,
-		HighMem:      req.HighMem,
-		FallbackTier: req.FallbackTier,
-		KeepSession:  true,
-		TTL:          ttl,
+		SessionName:               req.SessionName,
+		GPUTier:                   resolvedTier,
+		HighMem:                   req.HighMem,
+		FallbackTier:              req.FallbackTier || len(candidates) > 1,
+		Candidates:                candidates,
+		AllowA100StandardFallback: true,
+		KeepSession:               true,
+		TTL:                       ttl,
 	})
 	if err != nil {
 		return nil, err

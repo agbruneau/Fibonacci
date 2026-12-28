@@ -552,14 +552,15 @@ private:
 };
 
 // Canonical BoundarySHA256 aligned byte-for-byte with internal/fibc.BoundarySHA256 (PLAN.md §1.2).
-[[nodiscard]] inline std::array<uint8_t, 32> compute_boundary_sha256(
+[[nodiscard]] inline std::array<uint8_t, 32> compute_boundary_sha256_with_domain(
+    std::string_view domain,
     u64 n,
     u64 bitlen,
     u64 limbs,
     const std::vector<u64>& low_limbs,
     const std::vector<u64>& top_limbs) {
     Sha256 h;
-    h.update("FIBTITAN-BOUNDARY-V1");
+    h.update(domain);
     h.update_u64_le(n);
     h.update_u64_le(bitlen);
     h.update_u64_le(limbs);
@@ -572,6 +573,27 @@ private:
         h.update_u64_le(v);
     }
     return h.finalize();
+}
+
+[[nodiscard]] inline std::array<uint8_t, 32> compute_boundary_sha256(
+    u64 n,
+    u64 bitlen,
+    u64 limbs,
+    const std::vector<u64>& low_limbs,
+    const std::vector<u64>& top_limbs) {
+    return compute_boundary_sha256_with_domain("FIBTITAN-BOUNDARY-V1", n, bitlen, limbs, low_limbs,
+                                               top_limbs);
+}
+
+// Canonical LucasBoundarySHA256 aligned byte-for-byte with internal/fibc.LucasBoundarySHA256.
+[[nodiscard]] inline std::array<uint8_t, 32> compute_lucas_boundary_sha256(
+    u64 n,
+    u64 bitlen,
+    u64 limbs,
+    const std::vector<u64>& low_limbs,
+    const std::vector<u64>& top_limbs) {
+    return compute_boundary_sha256_with_domain("FIBTITAN-LUCAS-BOUNDARY-V1", n, bitlen, limbs,
+                                               low_limbs, top_limbs);
 }
 
 namespace sci61_detail {

@@ -3,6 +3,7 @@ package colabcli
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 const (
@@ -62,9 +63,22 @@ type SessionInfo struct {
 
 // NewSessionOptions configures `colab new`.
 type NewSessionOptions struct {
-	SessionName string
-	GPUTier     string // "none", "T4", "L4", "G4", "A100", "H100"
-	HighMem     bool
+	SessionName   string
+	GPUTier       string // "none", "T4", "L4", "G4", "A100", "H100"
+	HighMem       bool
+	AssignRetries *int // nil uses default (1); 0 disables inner 503 retries for fast multi-tier fallback
+}
+
+// SupportsHighMem reports whether Google Colab's /tun/m/assign endpoint accepts
+// --high-mem (shape=hm) for tier. Single-shape accelerators (L4, G4, H100) only
+// offer one machine shape and reject shape=hm with HTTP 400 on google-colab-cli 0.8.1.
+func SupportsHighMem(tier string) bool {
+	switch strings.ToUpper(strings.TrimSpace(tier)) {
+	case "", "NONE", "T4", "A100":
+		return true
+	default:
+		return false
+	}
 }
 
 // ExecResult captures stdout, stderr, and exit code of a remote command.

@@ -41,6 +41,7 @@ var ErrUsage = errors.New("cli: usage error")
 // Command holds the parsed subcommand, targets, and validated flag values.
 type Command struct {
 	Subcommand           string
+	Sequence             string
 	Targets              []uint64
 	TargetPath           string
 	Engine               string
@@ -170,6 +171,7 @@ func ParseArgs(args []string) (*Command, error) {
 
 	cmd := &Command{
 		Subcommand:       sub,
+		Sequence:         "fib",
 		Engine:           "auto",
 		Format:           "sci",
 		Precision:        fibc.DefaultSciPrecision,
@@ -323,7 +325,16 @@ func resolveFlagValue(name, eqVal string, hasEq bool, rest []string, idx int) (v
 }
 
 func applyStringFlag(cmd *Command, name, val string) (bool, error) {
+	if handled, err := applyEnumStringFlag(cmd, name, val); handled {
+		return true, err
+	}
+	return applyPathStringFlag(cmd, name, val)
+}
+
+func applyEnumStringFlag(cmd *Command, name, val string) (bool, error) {
 	switch name {
+	case "--sequence":
+		return true, setEnumValue(&cmd.Sequence, val, "--sequence", "fib", "lucas", "pair")
 	case "--engine":
 		return true, setEnumValue(&cmd.Engine, val, "--engine", "auto", "inproc", "cpu", "cuda")
 	case "--format":
@@ -334,6 +345,13 @@ func applyStringFlag(cmd *Command, name, val string) (bool, error) {
 		return true, setEnumValue(&cmd.Compact, val, "--compact", "auto", "off", "sb2", "sb3")
 	case "--checkpoint-policy":
 		return true, setEnumValue(&cmd.CheckpointPolicy, val, "--checkpoint-policy", "auto", "half", "quarter", "all", "off")
+	default:
+		return false, nil
+	}
+}
+
+func applyPathStringFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
 	case "--spill-dir":
 		cmd.SpillDir = val
 		return true, nil
@@ -525,8 +543,12 @@ func finalizeAndValidateCommand(cmd *Command) error {
 			return fmt.Errorf("%w: -o/--output requires --format bin", ErrUsage)
 		}
 		if !cmd.FormatExplicit {
-			if !strings.HasSuffix(strings.ToLower(cmd.Output), ".fibc") {
-				return fmt.Errorf("%w: -o/--output without --format bin must end in .fibc", ErrUsage)
+			wantExt := ".fibc"
+			if cmd.Sequence == "lucas" {
+				wantExt = ".lucc"
+			}
+			if !strings.HasSuffix(strings.ToLower(cmd.Output), wantExt) {
+				return fmt.Errorf("%w: -o/--output without --format bin must end in %s", ErrUsage, wantExt)
 			}
 			cmd.Format = "bin"
 		}

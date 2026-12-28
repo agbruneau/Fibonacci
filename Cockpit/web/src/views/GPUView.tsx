@@ -14,6 +14,7 @@ import type {
   GPUEngine,
   JobTargetRequest,
   PlanResponseDTO,
+  SequenceMode,
   TargetID,
 } from '../types/api';
 
@@ -24,6 +25,7 @@ export function GPUView(): ReactElement {
     useCockpit();
 
   const [mode, setMode] = useState<GPUMode>('calc');
+  const [sequence, setSequence] = useState<SequenceMode>('fib');
   const [nValue, setNValue] = useState<string>('100000000');
   const [listValue, setListValue] = useState<string>('100000,1000000,10000000');
   const [gpuEngine, setGpuEngine] = useState<GPUEngine>('cuda');
@@ -127,6 +129,7 @@ export function GPUView(): ReactElement {
     try {
       const res = await api.runPlan({
         n: parsed.canonical,
+        sequence,
         targets: [targetIdForEngine(gpuEngine)],
         compact,
       });
@@ -163,6 +166,7 @@ export function GPUView(): ReactElement {
     }
 
     const req: CreateJobRequest = {
+      sequence,
       targets: [target],
       merkle_chunk: merkleChunk,
       precision,
@@ -481,6 +485,21 @@ export function GPUView(): ReactElement {
         </div>
 
         <div className="flex-row gap-4 flex-wrap">
+          <div className="flex-row gap-2">
+            <label className="text-xs text-muted nowrap" htmlFor="gpu-sequence">
+              --sequence :
+            </label>
+            <select
+              id="gpu-sequence"
+              className="select select-compact mono"
+              value={sequence}
+              onChange={(e) => setSequence(e.target.value as SequenceMode)}
+            >
+              <option value="fib">fib</option>
+              <option value="lucas">lucas</option>
+              <option value="pair">pair</option>
+            </select>
+          </div>
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -666,7 +685,8 @@ export function GPUView(): ReactElement {
         <section className="card" aria-label="Dernier job GPU">
           <div className="card-header">
             <h2 className="card-title">
-              Dernier calcul GPU · <code className="mono">{latestGpuJob.job_id}</code>
+              Dernier calcul GPU · <code className="mono">{latestGpuJob.job_id}</code>{' '}
+              <span className="badge badge-info mono">{latestGpuJob.sequence ?? 'fib'}</span>
             </h2>
             <StatusBadge status={latestGpuJob.status} />
           </div>
@@ -698,9 +718,17 @@ export function GPUView(): ReactElement {
                   </div>
                   <div className="kv-item">
                     <dt className="kv-key">sci / Preuve</dt>
-                    <dd className="kv-val">
-                      <span className="mono">{t.sci ?? '—'}</span>{' '}
+                    <dd className="kv-val flex-row gap-2 flex-wrap">
+                      <span className="mono">
+                        {t.sci && t.lucas_sci ? `F=${t.sci} · L=${t.lucas_sci}` : t.sci || t.lucas_sci || '—'}
+                      </span>
                       <ProofBadge status={t.proof_status} />
+                      {t.lucas_identity_ok !== undefined && (
+                        <StatusBadge
+                          status={t.lucas_identity_ok ? 'ok' : 'failed'}
+                          label={t.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                        />
+                      )}
                     </dd>
                   </div>
                 </dl>

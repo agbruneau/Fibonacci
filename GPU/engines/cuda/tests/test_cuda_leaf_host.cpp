@@ -761,6 +761,32 @@ void test_cuda_worker_stdio_v4_e2e_host() {
         require(mock.has_no_leaks(), "CUDA OOM during worker INIT must leak 0 resources");
     }
 
+    // 4. Lucas & pair JSONL v4 worker E2E through CUDA runtime mock
+    for (const std::string& seq : {std::string("lucas"), std::string("pair")}) {
+        MockCudaRuntimeOps mock;
+        std::ostringstream in_ss;
+        in_ss << "{\"type\":\"INIT\",\"protocol_version\":4,\"mode\":\"calc\",\"targets\":[2000],"
+              << "\"format\":\"sci\",\"sequence\":\"" << seq << "\",\"leaf_limbs\":65536}\n"
+              << "{\"type\":\"CHALLENGE_ITEM\",\"protocol_version\":4,\"item_index\":0,\"primes\":["
+              << "4611686018427388039,4611686018427388081,4611686018427388111,4611686018427388121,"
+              << "4611686018427388139,4611686018427388147,4611686018427388153,4611686018427388177,"
+              << "4611686018427388201,4611686018427388213,4611686018427388249,4611686018427388279,"
+              << "4611686018427388303,4611686018427388333,4611686018427388339,4611686018427388347]}\n";
+        std::istringstream in(in_ss.str());
+        std::ostringstream out;
+        std::ostringstream err;
+        const int rc = titan::cuda::run_cuda_worker_stdio_v4(in, out, err, mock);
+        require(rc == 0, "CUDA worker lucas/pair E2E must exit 0");
+        const std::string s = out.str();
+        require(s.find("\"sequence\":\"" + seq + "\"") != std::string::npos,
+                "CUDA worker must echo sequence in COMMIT_ITEM");
+        require(s.find("\"lucas_identity_ok\":true") != std::string::npos,
+                "CUDA worker must attest lucas_identity_ok=true");
+        require(s.find("\"lucas_residues\":[") != std::string::npos,
+                "CUDA worker must emit lucas_residues in PROOF_ITEM");
+        require(mock.has_no_leaks(), "CUDA worker lucas/pair must leak 0 resources");
+    }
+
     std::cout << "[PASS] test_cuda_worker_stdio_v4_e2e_host\n";
 }
 

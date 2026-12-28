@@ -184,19 +184,30 @@ try {
         go test '-count=1' ./internal -run '^(TestArchitectureLayering|TestRepoInvariants|TestInvariantCheckersRejectViolations)$'
     }
 
-    Write-Step "4. verify 6 golden FIBC v1 vectors (cli verify)"
-    $vecs = @(Get-ChildItem (Join-Path 'contracts' 'fib_*.fibc'))
-    if ($vecs.Count -ne 6) {
-        throw "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found $($vecs.Count)"
+    Write-Step "4. verify 12 golden FIBC v1 / LUCC v1 vectors (cli verify)"
+    $fibVecs = @(Get-ChildItem (Join-Path 'contracts' 'fib_*.fibc'))
+    if ($fibVecs.Count -ne 6) {
+        throw "FAIL: expected 6 golden vectors in contracts/fib_*.fibc, found $($fibVecs.Count)"
     }
-    foreach ($v in $vecs) {
+    foreach ($v in $fibVecs) {
         $global:LASTEXITCODE = 0
         & $env:FIBTITAN_BIN verify -q $v.FullName
         if ($LASTEXITCODE -ne 0) {
             throw "FAIL: verify failed on golden vector $($v.Name) (exit $LASTEXITCODE)"
         }
     }
-    Write-Host "OK: 6 golden FIBC v1 vectors verified via compiled binary" -ForegroundColor Green
+    $lucasVecs = @(Get-ChildItem (Join-Path 'contracts' 'lucas_*.lucc'))
+    if ($lucasVecs.Count -ne 6) {
+        throw "FAIL: expected 6 golden vectors in contracts/lucas_*.lucc, found $($lucasVecs.Count)"
+    }
+    foreach ($v in $lucasVecs) {
+        $global:LASTEXITCODE = 0
+        & $env:FIBTITAN_BIN verify -q $v.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: verify failed on golden vector $($v.Name) (exit $LASTEXITCODE)"
+        }
+    }
+    Write-Host "OK: 12 golden vectors (6 FIBC v1 + 6 LUCC v1) verified via compiled binary" -ForegroundColor Green
 
     Write-Step "4. compiled binary --version smoke check"
     $global:LASTEXITCODE = 0

@@ -21,15 +21,17 @@ import (
 )
 
 const (
-	campaignSchemaVersion     = "fibtitan-campaign-v1"
-	defaultCampaignStepDur    = 2 * time.Hour
-	maxCampaignReportPullByte = 1 << 20 // 1 MiB bounded pull for campaign_report.json
-	maxCampaignCertPullBytes  = 4096    // 4 KiB strict TitanCert v1.1 bound (EF-P5-04)
+	campaignSchemaVersion        = "fibtitan-campaign-v1"
+	defaultCampaignStepDur       = 2 * time.Hour
+	maxCampaignReportPullByte    = 1 << 20 // 1 MiB bounded pull for campaign_report.json
+	maxCampaignCertPullBytes     = 4096    // 4 KiB strict TitanCert v1.1/v1.2-lucas bound (EF-P5-04)
+	maxCampaignPairCertPullBytes = 6144    // 6 KiB strict TitanCert v1.2 pair bound (J6)
 )
 
 // CampaignRequest configures `fibcolab campaign` (EF-P5-04, SEC-P5-01, ISS-02).
 type CampaignRequest struct {
 	Provider         string
+	Sequence         string // "fib" (default), "lucas", or "pair"
 	Profile          string // "A" or "B" (default "B")
 	Steps            string // optional comma-separated override (e.g. "3210B,4T,4390B")
 	DryRun           bool
@@ -53,6 +55,7 @@ type CampaignRequest struct {
 
 type rawRemoteCampaignReport struct {
 	SchemaVersion   string                       `json:"schema_version"`
+	Sequence        string                       `json:"sequence,omitempty"`
 	Profile         string                       `json:"profile"`
 	DryRun          bool                         `json:"dry_run"`
 	ProjectedTBWGiB float64                      `json:"projected_tbw_gib"`
@@ -141,6 +144,9 @@ func (o *Orchestrator) Campaign(ctx context.Context, req CampaignRequest) (*repo
 		EstimatedMaxUSD: uRes.EstimatedMaxUSD,
 		TeardownNotice:  report.DefaultSSHTeardownNotice,
 	}
+	if norm.Sequence != remoteprobe.SequenceFib {
+		rep.Sequence = norm.Sequence
+	}
 
 	execErr := o.executeCampaignInLease(runCtx, lease, norm, stepIndices, hostArts, kp, localStage, workDir, start, rep)
 	rep.SessionStopped = lease.Stopped
@@ -167,6 +173,11 @@ func normalizeCampaignRequest(req CampaignRequest, sshMode bool) (norm CampaignR
 	}
 	norm = req
 	norm.Provider = ProviderSSH
+	seq, seqErr := remoteprobe.NormalizeSequence(req.Sequence)
+	if seqErr != nil {
+		return norm, nil, nil, 0, WithExitCode(ExitUsage, seqErr)
+	}
+	norm.Sequence = seq
 	norm.Profile = strings.ToUpper(strings.TrimSpace(norm.Profile))
 	if norm.Profile == "" {
 		norm.Profile = "B"
@@ -287,6 +298,7 @@ func (o *Orchestrator) runCampaignDryRun(
 	for _, n := range stepIndices {
 		offPlan, pErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 			N:           n,
+			Sequence:    norm.Sequence,
 			Provider:    ProviderSSH,
 			ProfileName: "A100-80",
 			Mode:        "gpu",
@@ -327,6 +339,9 @@ func (o *Orchestrator) runCampaignDryRun(
 		TeardownNotice:  report.DefaultSSHTeardownNotice,
 		OK:              allFeasible,
 		Reason:          firstReason,
+	}
+	if norm.Sequence != remoteprobe.SequenceFib {
+		rep.Sequence = norm.Sequence
 	}
 	if !allFeasible {
 		rep.OverallStatus = "FAIL"
@@ -479,6 +494,9 @@ func buildRemoteCampaignArgs(dp *deployedPaths, req CampaignRequest, spillDir, c
 		"--timeout", req.StepTimeout.String(),
 		"--json",
 	}
+	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
+		args = append(args, "--sequence", req.Sequence)
+	}
 	if strings.TrimSpace(req.Steps) != "" {
 		args = append(args, "--steps", req.Steps)
 	}
@@ -517,6 +535,9 @@ func (o *Orchestrator) collectAndVerifyCampaignArtifacts(
 	rep.SchemaVersion = parsed.SchemaVersion
 	if rep.SchemaVersion == "" {
 		rep.SchemaVersion = campaignSchemaVersion
+	}
+	if parsed.Sequence != "" {
+		rep.Sequence = parsed.Sequence
 	}
 	rep.ProjectedTBWGiB = parsed.ProjectedTBWGiB
 	rep.MeasuredTBWGiB = parsed.MeasuredTBWGiB
@@ -576,7 +597,11 @@ func (o *Orchestrator) pullAndVerifyStepCert(
 	// Always confine certificate pulls strictly inside remoteOutDir (SEC-P5-03).
 	remoteCertPath := remoteOutDir + "/" + baseName
 	localCertPath := filepath.Join(certDestDir, baseName)
-	if err := o.Client.Download(ctx, session, remoteCertPath, localCertPath, maxCampaignCertPullBytes); err != nil {
+	maxCertBytes := int64(maxCampaignCertPullBytes)
+	if rep.Sequence == remoteprobe.SequencePair {
+		maxCertBytes = maxCampaignPairCertPullBytes
+	}
+	if err := o.Client.Download(ctx, session, remoteCertPath, localCertPath, maxCertBytes); err != nil {
 		return WithExitCode(ExitRuntimeIO, fmt.Errorf("download step cert %s: %w", baseName, err))
 	}
 	ver, err := o.verifyLocalCert(ctx, localFibtitan, localCertPath, localPub)

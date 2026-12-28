@@ -12,6 +12,7 @@ export function jobsToCsv(jobs: readonly JobDTO[]): string {
     'job_id',
     'created_at',
     'status',
+    'sequence',
     'n',
     'elapsed_ms',
     'targets',
@@ -23,13 +24,14 @@ export function jobsToCsv(jobs: readonly JobDTO[]): string {
   for (const job of jobs) {
     const targets = job.targets.map((t) => t.target_id).join(';');
     const proofs = job.targets.map((t) => t.proof_status ?? '').filter(Boolean).join(';');
-    const sci = job.targets.map((t) => t.sci ?? '').filter(Boolean).join(';');
-    const hashes = job.targets.map((t) => t.fibc_sha256 ?? '').filter(Boolean).join(';');
+    const sci = job.targets.map((t) => t.sci || t.lucas_sci || '').filter(Boolean).join(';');
+    const hashes = job.targets.map((t) => t.fibc_sha256 || t.lucc_sha256 || '').filter(Boolean).join(';');
     rows.push(
       [
         csvCell(job.job_id),
         csvCell(job.created_at),
         csvCell(job.status),
+        csvCell(job.sequence ?? 'fib'),
         csvCell(job.n),
         csvCell(job.elapsed_ms),
         csvCell(targets),

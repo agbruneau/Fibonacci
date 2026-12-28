@@ -40,6 +40,13 @@ func TestCampaignPreFlightAndDryRun(t *testing.T) {
 			t.Errorf("Campaign(%+v) exit = %d, want 2", req, ExitCodeOf(err))
 		}
 	}
+	if _, err := orch.Campaign(t.Context(), CampaignRequest{Provider: ProviderSSH, Sequence: "bogus", Profile: "B", DryRun: true}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("Campaign invalid sequence exit = %d, want 2", ExitCodeOf(err))
+	}
+	dryLucas, err := orch.Campaign(t.Context(), CampaignRequest{Provider: ProviderSSH, Sequence: "lucas", Profile: "B", DryRun: true})
+	if err != nil || !dryLucas.OK || dryLucas.Sequence != "lucas" {
+		t.Fatalf("Campaign(dry-run lucas) = (%+v, %v)", dryLucas, err)
+	}
 
 	// Offline --dry-run Profile B & Profile A run at strictly 0 USD and 0 SSH calls.
 	outDir := t.TempDir()
@@ -385,6 +392,17 @@ func TestCampaignSSHNominalPartialFailureAndOversizedCert(t *testing.T) {
 		_ = os.WriteFile(fc.MapRemotePath(outRemote+"/ok.cert.json"), []byte(`{"n":10}`), 0o600)
 		if pErr := noSigOrch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "ok.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{}); ExitCodeOf(pErr) != ExitVerifyFail {
 			t.Errorf("pullAndVerifyStepCert unsigned exit = %d, want 3", ExitCodeOf(pErr))
+		}
+		// Pair TitanCert v1.2 allows up to 6144 bytes (4 KiB < 5 KiB <= 6 KiB), rejecting > 6144 bytes.
+		pairCertPath := outRemote + "/pair_5k.cert.json"
+		_ = os.WriteFile(fc.MapRemotePath(pairCertPath), bytes.Repeat([]byte(" "), 5000), 0o600)
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "pair_5k.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); pErr != nil {
+			t.Errorf("pullAndVerifyStepCert(pair 5KB) failed: %v", pErr)
+		}
+		overPairCertPath := outRemote + "/pair_7k.cert.json"
+		_ = os.WriteFile(fc.MapRemotePath(overPairCertPath), bytes.Repeat([]byte(" "), maxCampaignPairCertPullBytes+64), 0o600)
+		if pErr := orch.pullAndVerifyStepCert(t.Context(), "fc-1", outRemote, &report.CampaignStepSummary{CertPath: "pair_7k.cert.json"}, t.TempDir(), "fibtitan", "pub", &report.CampaignReport{Sequence: "pair"}); ExitCodeOf(pErr) != ExitRuntimeIO {
+			t.Errorf("pullAndVerifyStepCert(pair >6KB) exit = %d, want 4", ExitCodeOf(pErr))
 		}
 	})
 }

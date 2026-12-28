@@ -63,6 +63,7 @@ type Command struct {
 	SSHKnownHosts    string
 	RemoteWorkDir    string
 	Mode             string
+	Sequence         string
 	GPUTier          string
 	GPUProfile       string
 	FallbackTier     bool
@@ -259,6 +260,7 @@ func ParseArgs(args []string) (*Command, error) {
 		SSHPort:         defaultSSHPort,
 		RemoteWorkDir:   defaultRemoteWorkDir,
 		Mode:            "gpu",
+		Sequence:        remoteprobe.SequenceFib,
 		GPUProfile:      "L4",
 		AuthMode:        "adc",
 		MaxCU:           budget.DefaultMaxCU,
@@ -544,12 +546,9 @@ func applyCampaignStringFlag(cmd *Command, name, val string) (bool, error) {
 func applyTargetStringFlag(cmd *Command, name, val string) (bool, error) {
 	switch name {
 	case "--mode":
-		low := strings.ToLower(strings.TrimSpace(val))
-		if low != "gpu" && low != "cpu" && low != "cross-verify" {
-			return true, fmt.Errorf("%w: invalid --mode %q (allowed: gpu, cpu, cross-verify)", ErrUsage, val)
-		}
-		cmd.Mode = low
-		return true, nil
+		return true, setMode(cmd, val)
+	case "--sequence":
+		return true, setSequence(cmd, val)
 	case "--gpu":
 		tier, err := budget.ValidateGPUTier(val)
 		if err != nil {
@@ -583,6 +582,24 @@ func applyTargetStringFlag(cmd *Command, name, val string) (bool, error) {
 	default:
 		return false, nil
 	}
+}
+
+func setMode(cmd *Command, val string) error {
+	low := strings.ToLower(strings.TrimSpace(val))
+	if low != "gpu" && low != "cpu" && low != "cross-verify" {
+		return fmt.Errorf("%w: invalid --mode %q (allowed: gpu, cpu, cross-verify)", ErrUsage, val)
+	}
+	cmd.Mode = low
+	return nil
+}
+
+func setSequence(cmd *Command, val string) error {
+	seq, err := remoteprobe.NormalizeSequence(val)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUsage, err)
+	}
+	cmd.Sequence = seq
+	return nil
 }
 
 func setCPUAlgo(cmd *Command, val string) error {
@@ -830,9 +847,9 @@ func finalizeCommand(cmd *Command) error {
 		return err
 	}
 	if cmd.PullFIBC != "" && (cmd.Subcommand == "run" || cmd.Subcommand == "cross-verify") {
-		if sz := remoteprobe.EstimateFIBCBytes(cmd.TargetN); sz > cmd.MaxPullBytes {
-			return fmt.Errorf("%w: F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)",
-				ErrUsage, cmd.TargetN, sz, cmd.MaxPullBytes)
+		if sz := remoteprobe.EstimateSequenceBytes(cmd.TargetN, cmd.Sequence); sz > cmd.MaxPullBytes {
+			return fmt.Errorf("%w: target N=%d (%s) binary frame size (%d bytes) exceeds --max-pull-bytes (%d bytes)",
+				ErrUsage, cmd.TargetN, cmd.Sequence, sz, cmd.MaxPullBytes)
 		}
 	}
 	return nil
@@ -885,7 +902,7 @@ func validateColabSubcommandReqs(cmd *Command) error {
 		return validateColabRunReqs(cmd)
 	case "probe", "cross-verify":
 		if cmd.GPUTier == "" {
-			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for %s", ErrUsage, cmd.Subcommand)
+			return fmt.Errorf("%w: --gpu <best|none|T4|L4|G4|A100|H100> is mandatory for %s", ErrUsage, cmd.Subcommand)
 		}
 	case "session":
 		return validateColabSessionReqs(cmd)
@@ -902,14 +919,14 @@ func validateColabRunReqs(cmd *Command) error {
 		return fmt.Errorf("%w: run --mode must be gpu or cpu", ErrUsage)
 	}
 	if cmd.GPUTier == "" {
-		return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for run", ErrUsage)
+		return fmt.Errorf("%w: --gpu <best|none|T4|L4|G4|A100|H100> is mandatory for run", ErrUsage)
 	}
 	return nil
 }
 
 func validateColabSessionReqs(cmd *Command) error {
 	if cmd.SessionAction == "up" && cmd.GPUTier == "" {
-		return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for session up", ErrUsage)
+		return fmt.Errorf("%w: --gpu <best|none|T4|L4|G4|A100|H100> is mandatory for session up", ErrUsage)
 	}
 	if (cmd.SessionAction == "url" || cmd.SessionAction == "stop") && cmd.SessionName == "" {
 		return fmt.Errorf("%w: -s/--session is mandatory for session %s", ErrUsage, cmd.SessionAction)

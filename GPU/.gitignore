@@ -15,3 +15,5 @@ coverage.out
 *.gcov
 *.key
 *.pem
+*.lucc
+!contracts/lucas_*.lucc

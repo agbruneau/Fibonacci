@@ -63,10 +63,14 @@ func SignCertificateEd25519(c *TitanCertificate, priv ed25519.PrivateKey) error 
 		return fmt.Errorf("%w: private key length %d != %d", ErrInvalidEd25519Key, len(priv), ed25519.PrivateKeySize)
 	}
 	if c.CertVersion == "" {
-		c.CertVersion = CertVersionV11
+		if hasAnyV12Field(c) {
+			c.CertVersion = CertVersionV12
+		} else {
+			c.CertVersion = CertVersionV11
+		}
 	}
-	if c.CertVersion != CertVersionV11 {
-		return fmt.Errorf("oracle: ed25519 signing requires %s, got %q", CertVersionV11, c.CertVersion)
+	if c.CertVersion != CertVersionV11 && c.CertVersion != CertVersionV12 {
+		return fmt.Errorf("oracle: ed25519 signing requires %s or %s, got %q", CertVersionV11, CertVersionV12, c.CertVersion)
 	}
 	if c.ProtocolVersion == 0 {
 		c.ProtocolVersion = ProtocolVersion
@@ -99,8 +103,8 @@ func VerifyCertificateEd25519(c *TitanCertificate, expectedPub ed25519.PublicKey
 	if expectedPub != nil && len(expectedPub) != ed25519.PublicKeySize {
 		return fmt.Errorf("%w: expected public key length %d != %d", ErrInvalidEd25519Key, len(expectedPub), ed25519.PublicKeySize)
 	}
-	if c.CertVersion != CertVersionV11 {
-		return fmt.Errorf("oracle: ed25519 verification requires %s, got %q", CertVersionV11, c.CertVersion)
+	if c.CertVersion != CertVersionV11 && c.CertVersion != CertVersionV12 {
+		return fmt.Errorf("oracle: ed25519 verification requires %s or %s, got %q", CertVersionV11, CertVersionV12, c.CertVersion)
 	}
 
 	pubBytes, sigBytes, certHashRaw, err := decodeEd25519CertFields(c)
@@ -159,8 +163,12 @@ func checkCertJSONSizeLimit(c *TitanCertificate) error {
 	if err != nil {
 		return err
 	}
-	if len(raw) > MaxCertJSONBytes {
-		return fmt.Errorf("oracle: serialized certificate %d bytes exceeds %d", len(raw), MaxCertJSONBytes)
+	limit := MaxCertJSONBytes
+	if c.CertVersion == CertVersionV12 && c.Sequence == SequencePair {
+		limit = MaxCertPairJSONBytes
+	}
+	if len(raw) > limit {
+		return fmt.Errorf("oracle: serialized certificate %d bytes exceeds %d", len(raw), limit)
 	}
 	return nil
 }

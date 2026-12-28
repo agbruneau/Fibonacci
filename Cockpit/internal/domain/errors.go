@@ -106,6 +106,9 @@ const (
 	MaxSSHTimeoutSec          int     = 43200
 	CheckpointLocationWindows string  = "windows"
 	CheckpointLocationWSL2    string  = "wsl2"
+	SequenceFib               string  = "fib"
+	SequenceLucas             string  = "lucas"
+	SequencePair              string  = "pair"
 )
 
 // Allowlisted local build targets (0 CU).

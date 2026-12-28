@@ -26,6 +26,7 @@ var flagRegistry = []FlagCompletion{
 	{Long: "details", Short: "d", Help: "Show performance details"},
 	{Long: "timeout", Help: "Maximum execution time", Values: []string{"1m", "5m", "10m", "30m", "1h"}, ValueName: "duration"},
 	{Long: "algo", Help: "Algorithm to use", IsAlgo: true, ValueName: "algorithm"},
+	{Long: "sequence", Help: "Sequence to compute (fib, lucas, pair)", Values: []string{"fib", "lucas", "pair"}, ValueName: "sequence"},
 	// "-1" disables the threshold outright (config.ThresholdDisabled); it is a
 	// valid value since audit H-02 and is what calibration persists when the
 	// sequential / no-FFT baseline wins, so it belongs in the suggestions.

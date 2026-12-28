@@ -10,4 +10,5 @@ coverage.out
 *.seed
 *.pub
 *.fibc
+*.lucc
 *.cert.json

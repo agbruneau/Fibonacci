@@ -22,16 +22,31 @@ const (
 	CertVersionV1 = "titancert-v1"
 	// CertVersionV11 is the TitanCert v1.1 schema version identifier.
 	CertVersionV11 = "titancert-v1.1"
+	// CertVersionV12 is the TitanCert v1.2 schema version identifier (Lucas / Pair).
+	CertVersionV12 = "titancert-v1.2"
 	// CertDomainV1 is the SHA-256 domain separation prefix for TitanCert v1.
 	CertDomainV1 = "FIBTITAN-CERT-V1"
 	// CertDomainV11 is the SHA-256 domain separation prefix for TitanCert v1.1.
 	CertDomainV11 = "FIBTITAN-CERT-V1.1"
-	// SigDomainV1 is the domain separation prefix for Ed25519 signatures over TitanCert v1.1.
+	// CertDomainV12 is the SHA-256 domain separation prefix for TitanCert v1.2.
+	CertDomainV12 = "FIBTITAN-CERT-V1.2"
+	// LucasBoundaryDomain is the SHA-256 domain separation prefix for LucasBoundarySHA256.
+	LucasBoundaryDomain = "FIBTITAN-LUCAS-BOUNDARY-V1"
+	// SigDomainV1 is the domain separation prefix for Ed25519 signatures over TitanCert v1.1 and v1.2.
 	SigDomainV1 = "FIBTITAN-SIG-V1"
-	// MaxCertJSONBytes is the normative upper bound (4 KiB) for serialized TitanCert JSON.
+	// MaxCertJSONBytes is the normative upper bound (4 KiB) for serialized TitanCert v1/v1.1/v1.2-lucas JSON.
 	MaxCertJSONBytes = 4096
+	// MaxCertPairJSONBytes is the normative upper bound (6 KiB) for serialized TitanCert v1.2 pair JSON.
+	MaxCertPairJSONBytes = 6144
 	// ProtocolVersion is the IPC JSONL control protocol version.
 	ProtocolVersion = 4
+
+	// SequenceFib selects Fibonacci sequence F(n) (default).
+	SequenceFib = "fib"
+	// SequenceLucas selects Lucas sequence L(n).
+	SequenceLucas = "lucas"
+	// SequencePair selects both F(n) and L(n).
+	SequencePair = "pair"
 
 	// MaxSupportedIndex is the maximum Fibonacci index supported by FibTitan (2.5 * 10^18).
 	MaxSupportedIndex uint64 = 2_500_000_000_000_000_000
@@ -126,34 +141,45 @@ var (
 	halfLog2FiveVal *big.Float
 )
 
-// TitanCertificate holds the TitanCert v1 / v1.1 cryptographic execution integrity attestation.
+// TitanCertificate holds the TitanCert v1 / v1.1 / v1.2 cryptographic execution integrity attestation.
 type TitanCertificate struct {
-	CertVersion      string   `json:"cert_version"`
-	ProtocolVersion  int      `json:"protocol_version"`
-	Engine           string   `json:"engine"`
-	Regime           string   `json:"regime"`
-	N                uint64   `json:"n"`
-	Bitlen           uint64   `json:"bitlen"`
-	Limbs            uint64   `json:"limbs"`
-	FIBCSHA256       string   `json:"fibc_sha256"`
-	BoundarySHA256   string   `json:"boundary_sha256"`
-	LowLimbs         []uint64 `json:"low_limbs"`
-	TopLimbs         []uint64 `json:"top_limbs"`
-	Sci              string   `json:"sci"`
-	SciPrecision     int      `json:"sci_precision"`
-	ParentCassiniOK  bool     `json:"parent_cassini_ok"`
-	StepModOK        bool     `json:"step_mod_ok"`
-	ChallengePrimes  []uint64 `json:"challenge_primes"`
-	Residues         []uint64 `json:"residues"`
-	PeakDiskBytes    *uint64  `json:"peak_disk_bytes,omitempty"`
-	RAMPeakBytes     *uint64  `json:"ram_peak_bytes,omitempty"`
-	ElapsedMS        *uint64  `json:"elapsed_ms,omitempty"`
-	LocalCUCost      *uint64  `json:"local_cu_cost,omitempty"`
-	MerkleChunkBytes uint64   `json:"merkle_chunk_bytes,omitempty"`
-	MerkleRootSHA256 string   `json:"merkle_root_sha256,omitempty"`
-	CertSHA256       string   `json:"cert_sha256"`
-	Ed25519Pubkey    string   `json:"ed25519_pubkey,omitempty"`
-	Ed25519Sig       string   `json:"ed25519_sig,omitempty"`
+	CertVersion           string   `json:"cert_version"`
+	ProtocolVersion       int      `json:"protocol_version"`
+	Sequence              string   `json:"sequence,omitempty"`
+	Engine                string   `json:"engine"`
+	Regime                string   `json:"regime"`
+	N                     uint64   `json:"n"`
+	Bitlen                uint64   `json:"bitlen"`
+	Limbs                 uint64   `json:"limbs"`
+	FIBCSHA256            string   `json:"fibc_sha256"`
+	BoundarySHA256        string   `json:"boundary_sha256"`
+	LowLimbs              []uint64 `json:"low_limbs"`
+	TopLimbs              []uint64 `json:"top_limbs"`
+	Sci                   string   `json:"sci"`
+	SciPrecision          int      `json:"sci_precision"`
+	ParentCassiniOK       bool     `json:"parent_cassini_ok"`
+	StepModOK             bool     `json:"step_mod_ok"`
+	ChallengePrimes       []uint64 `json:"challenge_primes"`
+	Residues              []uint64 `json:"residues"`
+	LucasBitlen           uint64   `json:"lucas_bitlen,omitempty"`
+	LucasLimbs            uint64   `json:"lucas_limbs,omitempty"`
+	LUCCSHA256            string   `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string   `json:"lucas_boundary_sha256,omitempty"`
+	LucasLowLimbs         []uint64 `json:"lucas_low_limbs,omitempty"`
+	LucasTopLimbs         []uint64 `json:"lucas_top_limbs,omitempty"`
+	LucasSci              string   `json:"lucas_sci,omitempty"`
+	LucasResidues         []uint64 `json:"lucas_residues,omitempty"`
+	LucasMerkleRootSHA256 string   `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool    `json:"lucas_identity_ok,omitempty"`
+	PeakDiskBytes         *uint64  `json:"peak_disk_bytes,omitempty"`
+	RAMPeakBytes          *uint64  `json:"ram_peak_bytes,omitempty"`
+	ElapsedMS             *uint64  `json:"elapsed_ms,omitempty"`
+	LocalCUCost           *uint64  `json:"local_cu_cost,omitempty"`
+	MerkleChunkBytes      uint64   `json:"merkle_chunk_bytes,omitempty"`
+	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
+	CertSHA256            string   `json:"cert_sha256"`
+	Ed25519Pubkey         string   `json:"ed25519_pubkey,omitempty"`
+	Ed25519Sig            string   `json:"ed25519_sig,omitempty"`
 }
 
 // ExactBitlen computes the exact bit length of F(n) for all n in [0, MaxSupportedIndex]
@@ -500,7 +526,7 @@ func exp2BigFloat(frac *big.Float) *big.Float {
 	return sum
 }
 
-// ComputeCertSHA256 computes the canonical SHA-256 transcript digest for TitanCert v1 or v1.1.
+// ComputeCertSHA256 computes the canonical SHA-256 transcript digest for TitanCert v1, v1.1, or v1.2.
 func ComputeCertSHA256(c *TitanCertificate) (string, error) {
 	if c == nil {
 		return "", errors.New("oracle: nil certificate")
@@ -510,8 +536,11 @@ func ComputeCertSHA256(c *TitanCertificate) (string, error) {
 	}
 
 	domain := CertDomainV1
-	if c.CertVersion == CertVersionV11 {
+	switch c.CertVersion {
+	case CertVersionV11:
 		domain = CertDomainV11
+	case CertVersionV12:
+		domain = CertDomainV12
 	}
 
 	h := sha256.New()
@@ -535,13 +564,26 @@ func ComputeCertSHA256(c *TitanCertificate) (string, error) {
 	writeTranscriptU64Slice(h, &scratch, c.ChallengePrimes)
 	writeTranscriptU64Slice(h, &scratch, c.Residues)
 
-	if c.CertVersion == CertVersionV11 {
+	if c.CertVersion == CertVersionV11 || c.CertVersion == CertVersionV12 {
 		writeTranscriptU64(h, &scratch, c.MerkleChunkBytes)
 		writeTranscriptStr(h, &scratch, c.MerkleRootSHA256)
 		writeTranscriptU64(h, &scratch, *c.PeakDiskBytes)
 		writeTranscriptU64(h, &scratch, *c.RAMPeakBytes)
 		writeTranscriptU64(h, &scratch, *c.ElapsedMS)
 		writeTranscriptU64(h, &scratch, *c.LocalCUCost)
+	}
+	if c.CertVersion == CertVersionV12 {
+		writeTranscriptStr(h, &scratch, c.Sequence)
+		writeTranscriptU64(h, &scratch, c.LucasBitlen)
+		writeTranscriptU64(h, &scratch, c.LucasLimbs)
+		writeTranscriptStr(h, &scratch, c.LUCCSHA256)
+		writeTranscriptStr(h, &scratch, c.LucasBoundarySHA256)
+		writeTranscriptU64Slice(h, &scratch, c.LucasLowLimbs)
+		writeTranscriptU64Slice(h, &scratch, c.LucasTopLimbs)
+		writeTranscriptStr(h, &scratch, c.LucasSci)
+		writeTranscriptU64Slice(h, &scratch, c.LucasResidues)
+		writeTranscriptStr(h, &scratch, c.LucasMerkleRootSHA256)
+		writeTranscriptBool(h, c.LucasIdentityOK != nil && *c.LucasIdentityOK)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -553,9 +595,12 @@ func SealCert(c *TitanCertificate) error {
 		return errors.New("oracle: nil certificate")
 	}
 	if c.CertVersion == "" {
-		if hasAnyV11Field(c) {
+		switch {
+		case hasAnyV12Field(c):
+			c.CertVersion = CertVersionV12
+		case hasAnyV11Field(c):
 			c.CertVersion = CertVersionV11
-		} else {
+		default:
 			c.CertVersion = CertVersionV1
 		}
 	}
@@ -571,7 +616,7 @@ func SealCert(c *TitanCertificate) error {
 }
 
 // VerifyCertCore performs full fail-closed cryptographic and algebraic verification
-// of a TitanCertificate (v1 or v1.1 core invariants).
+// of a TitanCertificate (v1, v1.1, or v1.2 core invariants).
 func VerifyCertCore(c *TitanCertificate) error {
 	if c == nil {
 		return errors.New("oracle: nil certificate")
@@ -587,6 +632,11 @@ func VerifyCertCore(c *TitanCertificate) error {
 	}
 	if err := validateCertChallenges(c); err != nil {
 		return err
+	}
+	if c.CertVersion == CertVersionV12 {
+		if err := validateLucasCertInvariants(c); err != nil {
+			return err
+		}
 	}
 
 	expectedSHA, err := ComputeCertSHA256(c)
@@ -615,14 +665,27 @@ func validateCertMetadata(c *TitanCertificate) error {
 	if c.N > MaxSupportedIndex {
 		return fmt.Errorf("oracle: index %d exceeds max %d", c.N, MaxSupportedIndex)
 	}
-	if c.Sci == "" || c.SciPrecision < 1 || c.SciPrecision > 34 {
-		return errors.New("oracle: invalid sci or sci_precision")
+	if c.SciPrecision < 1 || c.SciPrecision > 34 {
+		return errors.New("oracle: invalid sci_precision")
 	}
-	if !isLowerHexOfLen(c.FIBCSHA256, 64) || !isLowerHexOfLen(c.BoundarySHA256, 64) || !isLowerHexOfLen(c.CertSHA256, 64) {
-		return errors.New("oracle: invalid hex digest in certificate")
+	if !isLowerHexOfLen(c.CertSHA256, 64) {
+		return errors.New("oracle: invalid cert_sha256 hex digest in certificate")
 	}
 	if !c.ParentCassiniOK || !c.StepModOK {
 		return errors.New("oracle: witness flags parent_cassini_ok and step_mod_ok must be true")
+	}
+	if c.isLucasOnly() {
+		return nil
+	}
+	return validateFibCertMetadata(c)
+}
+
+func validateFibCertMetadata(c *TitanCertificate) error {
+	if c.Sci == "" {
+		return errors.New("oracle: invalid sci")
+	}
+	if !isLowerHexOfLen(c.FIBCSHA256, 64) || !isLowerHexOfLen(c.BoundarySHA256, 64) {
+		return errors.New("oracle: invalid hex digest in certificate")
 	}
 	wantBitlen := ExactBitlen(c.N)
 	if c.Bitlen != wantBitlen {
@@ -636,6 +699,9 @@ func validateCertMetadata(c *TitanCertificate) error {
 }
 
 func validateCertBoundaries(c *TitanCertificate) error {
+	if c.isLucasOnly() {
+		return nil
+	}
 	expectedWindow := min(c.Limbs, boundaryLimbWindow)
 	if uint64(len(c.LowLimbs)) != expectedWindow || uint64(len(c.TopLimbs)) != expectedWindow {
 		return fmt.Errorf("oracle: boundary limbs length mismatch for L=%d", c.Limbs)
@@ -670,7 +736,7 @@ func validateCertChallenges(c *TitanCertificate) error {
 	if count < MinChallengePrimes || count > MaxChallengePrimes {
 		return fmt.Errorf("oracle: challenge_primes count %d not in [%d,%d]", count, MinChallengePrimes, MaxChallengePrimes)
 	}
-	if len(c.Residues) != count {
+	if !c.isLucasOnly() && len(c.Residues) != count {
 		return fmt.Errorf("oracle: residues count %d != challenge_primes count %d", len(c.Residues), count)
 	}
 	for i, p := range c.ChallengePrimes {
@@ -680,9 +746,11 @@ func validateCertChallenges(c *TitanCertificate) error {
 		if slices.Contains(c.ChallengePrimes[:i], p) {
 			return fmt.Errorf("oracle: duplicate challenge prime at index %d", i)
 		}
-		wantRes, _ := FastDoublingModUint64(c.N, p)
-		if c.Residues[i] != wantRes {
-			return fmt.Errorf("oracle: modular residue mismatch at index %d", i)
+		if !c.isLucasOnly() {
+			wantRes, _ := FastDoublingModUint64(c.N, p)
+			if c.Residues[i] != wantRes {
+				return fmt.Errorf("oracle: modular residue mismatch at index %d", i)
+			}
 		}
 	}
 	return nil
@@ -691,15 +759,23 @@ func validateCertChallenges(c *TitanCertificate) error {
 func validateCertVersionFields(c *TitanCertificate) error {
 	switch c.CertVersion {
 	case CertVersionV1:
-		if hasAnyV11Field(c) {
-			return errors.New("oracle: v1.1 fields are forbidden on titancert-v1")
+		if hasAnyV11Field(c) || hasAnyV12Field(c) {
+			return errors.New("oracle: v1.1/v1.2 fields are forbidden on titancert-v1")
 		}
 		return nil
 	case CertVersionV11:
+		if hasAnyV12Field(c) {
+			return errors.New("oracle: v1.2 fields are forbidden on titancert-v1.1")
+		}
 		if c.PeakDiskBytes == nil || c.RAMPeakBytes == nil || c.ElapsedMS == nil || c.LocalCUCost == nil {
 			return errors.New("oracle: titancert-v1.1 requires all 4 execution stat pointers")
 		}
 		return validateV11OptionalPairs(c)
+	case CertVersionV12:
+		if c.PeakDiskBytes == nil || c.RAMPeakBytes == nil || c.ElapsedMS == nil || c.LocalCUCost == nil {
+			return errors.New("oracle: titancert-v1.2 requires all 4 execution stat pointers")
+		}
+		return validateV12Fields(c)
 	default:
 		return fmt.Errorf("oracle: unsupported cert_version %q", c.CertVersion)
 	}

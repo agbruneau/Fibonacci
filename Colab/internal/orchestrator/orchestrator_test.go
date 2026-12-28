@@ -14,6 +14,7 @@ import (
 	"github.com/agbruneau/Fib/Colab/internal/budget"
 	"github.com/agbruneau/Fib/Colab/internal/bundle"
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
+	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
@@ -1032,5 +1033,318 @@ func TestProgressStderrSevenPhasesRelayAndQuietMode(t *testing.T) {
 	}
 	if !strings.Contains(fbErr.String(), "[worker] phase=doubling step=5/10 elapsed=50ms") {
 		t.Errorf("execRemote fallback did not relay [worker] line: %q", fbErr.String())
+	}
+}
+
+func TestBestGPUAllocationSweepA100ShapeAndOrphanReconciliation(t *testing.T) {
+	t.Parallel()
+
+	// 1. Probe with --gpu best, HighMem=true, MaxCU=2.0:
+	// H100 (hm=false) -> 503 + spawns untracked orphan -> stopped immediately!
+	// G4   (hm=false) -> 503
+	// A100 (hm=true)  -> 503
+	// A100 (hm=false) -> SUCCESS! (lands A100 standard before dropping to L4)
+	fc := colabcli.NewFakeClient()
+	fc.LocalRootDir = t.TempDir()
+	// Pre-existing unrelated user session must NEVER be touched by orphan cleanup.
+	fc.Active = []colabcli.SessionInfo{{Name: "?", Endpoint: "gpu-t4-preexisting", Hardware: "T4"}}
+	fc.NewHook = func(opts colabcli.NewSessionOptions) error {
+		switch {
+		case opts.GPUTier == "H100":
+			// Simulate upstream #398: backend finished provisioning an untracked GPU after 30s 503.
+			fc.Active = append(fc.Active, colabcli.SessionInfo{
+				Name:     "?",
+				Endpoint: "gpu-h100-orphan-503",
+				Hardware: "H100",
+			})
+			return colabcli.ErrQuotaUnavailable
+		case opts.GPUTier == "G4":
+			return context.DeadlineExceeded
+		case opts.GPUTier == "A100" && opts.HighMem:
+			return colabcli.ErrQuotaUnavailable
+		default:
+			return nil
+		}
+	}
+
+	var stderr bytes.Buffer
+	orch := New(Config{Client: fc, Stderr: &stderr})
+	rep, err := orch.Probe(t.Context(), ProbeRequest{
+		GPUTier:    "best",
+		HighMem:    true,
+		YesSpendCU: true,
+		MaxCU:      2.0,
+		Timeout:    2 * time.Minute,
+	})
+	if err != nil || !rep.OK || rep.GPUTier != "A100" || !rep.SessionStopped {
+		t.Fatalf("Probe(--gpu best) = (%+v, %v)\nstderr:\n%s", rep, err, stderr.String())
+	}
+
+	// Verify exact attempt sequence, high-mem suppression on H100/G4, and fast-fail retries=0 on intermediate tiers.
+	if len(fc.NewHistory) != 4 {
+		t.Fatalf("expected 4 NewSession attempts, got %d: %+v", len(fc.NewHistory), fc.NewHistory)
+	}
+	wantSeq := []struct {
+		tier    string
+		hm      bool
+		retries int
+	}{
+		{"H100", false, 0},
+		{"G4", false, 0},
+		{"A100", true, 0},
+		{"A100", false, 0},
+	}
+	for i, w := range wantSeq {
+		got := fc.NewHistory[i]
+		gotR := -1
+		if got.AssignRetries != nil {
+			gotR = *got.AssignRetries
+		}
+		if got.GPUTier != w.tier || got.HighMem != w.hm || gotR != w.retries {
+			t.Errorf("attempt[%d] = (tier=%s hm=%t retries=%d), want (tier=%s hm=%t retries=%d)",
+				i, got.GPUTier, got.HighMem, gotR, w.tier, w.hm, w.retries)
+		}
+	}
+	// Verify the spawned H100 orphan was stopped, while gpu-t4-preexisting survived untouched.
+	stoppedOrphan := false
+	for _, id := range fc.StoppedIDs {
+		if id == "gpu-h100-orphan-503" {
+			stoppedOrphan = true
+		}
+		if id == "gpu-t4-preexisting" {
+			t.Error("pre-existing unrelated session was erroneously stopped")
+		}
+	}
+	if !stoppedOrphan {
+		t.Errorf("expected gpu-h100-orphan-503 to be stopped during reconciliation, stopped=%v", fc.StoppedIDs)
+	}
+	// EstimatedMaxCU must reflect resolved A100 (13.10 * 2.75/60 = 0.6004), not H100 (1.1458).
+	if rep.EstimatedMaxCU > 0.7 || rep.EstimatedMaxCU < 0.5 {
+		t.Errorf("rep.EstimatedMaxCU = %.4f, want ~0.6004 for A100", rep.EstimatedMaxCU)
+	}
+
+	// 2. Post-503 recovery via Status(sessName): if colab reconciled the session locally, adopt it!
+	fcAdopt := colabcli.NewFakeClient()
+	fcAdopt.LocalRootDir = t.TempDir()
+	fcAdopt.NewHook = func(opts colabcli.NewSessionOptions) error {
+		fcAdopt.Active = append(fcAdopt.Active, colabcli.SessionInfo{
+			Name:     opts.SessionName,
+			Endpoint: "gpu-g4-recovered",
+			Hardware: "G4",
+			Status:   "IDLE",
+		})
+		return colabcli.ErrQuotaUnavailable
+	}
+	orchAdopt := New(Config{Client: fcAdopt})
+	repAdopt, err := orchAdopt.Probe(t.Context(), ProbeRequest{
+		GPUTier:         "G4",
+		AllowUnmeasured: true,
+		YesSpendCU:      true,
+		MaxCU:           1.0,
+		Timeout:         2 * time.Minute,
+	})
+	if err != nil || !repAdopt.OK || repAdopt.Endpoint != "gpu-g4-recovered" || repAdopt.GPUTier != "G4" {
+		t.Fatalf("Probe adopt recovered session = (%+v, %v)", repAdopt, err)
+	}
+
+	// 3. SessionUp with --gpu best + budget filtering (MaxCU=1.0, TTL=2m -> skips H100, starts at G4).
+	fcUp := colabcli.NewFakeClient()
+	fcUp.NewErrQueue = []error{colabcli.ErrQuotaUnavailable, nil}
+	orchUp := New(Config{Client: fcUp})
+	upRep, err := orchUp.SessionUp(t.Context(), SessionUpRequest{
+		SessionName: "fc-best-up",
+		GPUTier:     "best",
+		YesSpendCU:  true,
+		MaxCU:       1.0,
+		TTL:         2 * time.Minute,
+	})
+	if err != nil || !upRep.OK || upRep.GPUTier != "A100" {
+		t.Fatalf("SessionUp(--gpu best) = (%+v, %v)", upRep, err)
+	}
+	if len(fcUp.NewHistory) != 2 || fcUp.NewHistory[0].GPUTier != "G4" || fcUp.NewHistory[1].GPUTier != "A100" {
+		t.Errorf("SessionUp best history unexpected: %+v", fcUp.NewHistory)
+	}
+
+	// 4. prepareColabBestPreFlight for F(10B) cross-verify auto-enables HighMem on T4 candidate (12.7 GiB -> 51 GiB).
+	_, best10B, err := prepareColabBestPreFlight(RunRequest{
+		N:          10_000_000_000,
+		Mode:       "cross-verify",
+		GPUTier:    "best",
+		YesSpendCU: true,
+		MaxCU:      25.0,
+	}, false)
+	if err != nil {
+		t.Fatalf("prepareColabBestPreFlight(10B cross-verify) err = %v", err)
+	}
+	foundT4HM := false
+	for _, c := range best10B.Candidates {
+		if c.GPUTier == "T4" && c.HighMem {
+			foundT4HM = true
+		}
+		if (c.GPUTier == "H100" || c.GPUTier == "G4" || c.GPUTier == "L4") && c.HighMem {
+			t.Errorf("single-shape tier %s must not set HighMem=true", c.GPUTier)
+		}
+	}
+	if !foundT4HM {
+		t.Errorf("expected T4 candidate for F(10B) cross-verify to auto-enable HighMem, got %+v", best10B.Candidates)
+	}
+
+	// 5. Run & CrossVerify with --gpu best fail closed when budget is too small or N >= 2T.
+	if _, _, _, bErr := prepareRunPreFlight(RunRequest{
+		N: 1000, Mode: "gpu", GPUTier: "best", YesSpendCU: true, MaxCU: 0.01,
+	}, false); ExitCodeOf(bErr) != ExitUsage {
+		t.Errorf("prepareRunPreFlight(best, 0.01 CU) exit = %d, want 2", ExitCodeOf(bErr))
+	}
+	if _, _, _, pErr := prepareCrossVerifyPreFlight(CrossVerifyRequest{
+		N: 2_000_000_000_000, GPUTier: "best", YesSpendCU: true, MaxCU: 50.0,
+	}, false); ExitCodeOf(pErr) != ExitRuntimeIO {
+		t.Errorf("prepareCrossVerifyPreFlight(best, 2T) exit = %d, want 4", ExitCodeOf(pErr))
+	}
+
+	// 6. Run & CrossVerify with --gpu best succeed end-to-end (with FakeClient).
+	sampleCert := `{"cert_version":"titancert-v1.1","n":1000,"bitlen":695,"limbs":11,"engine":"cpu","regime":"R1","fibc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","boundary_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sci":"4.346656e+208","sci_precision":34,"cert_sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","ed25519_pubkey":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","ed25519_sig":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}`
+	fcBest := colabcli.NewFakeClient()
+	fcBest.LocalRootDir = t.TempDir()
+	fcBest.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		for i := 0; i+1 < len(argv); i++ {
+			if argv[i] == "-cert-out" || argv[i] == "--cert-out" {
+				dst := fcBest.MapRemotePath(argv[i+1])
+				_ = os.MkdirAll(filepath.Dir(dst), 0o700)
+				_ = os.WriteFile(dst, []byte(sampleCert), 0o600)
+			}
+		}
+		return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"sci":"4.346656e+208"}`}, nil
+	}
+	orchBestRun := New(Config{
+		Client: fcBest,
+		LocalRunner: func(_ context.Context, _ string, argv []string) (string, string, int, error) {
+			if strings.Contains(strings.Join(argv, " "), "-compare-cert") {
+				return "CERT_COMPARE: MATCH\n", "", 0, nil
+			}
+			return `{"status":"CERT_CONSISTENT_NOT_E2E_PROOF","verified":true,"ed25519_verified":true,"fibc_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, "", 0, nil
+		},
+		BuildLinuxFn: func(_ context.Context, _ bundle.RepoPaths, opts bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error) {
+			_ = os.MkdirAll(opts.StagingDir, 0o700)
+			stub := filepath.Join(opts.StagingDir, "stub")
+			_ = os.WriteFile(stub, []byte("x"), 0o600)
+			return &bundle.LinuxArtifacts{FibcalcPath: stub, FibtitanPath: stub, TargetArch: "amd64", BundleSHA256: "0123456789abcdef"}, nil
+		},
+		BuildHostFn: func(_ context.Context, _ bundle.RepoPaths, _ bundle.BuildHostOptions) (*bundle.HostArtifacts, error) {
+			return &bundle.HostArtifacts{FibcalcPath: "fibcalc", FibtitanPath: "fibtitan"}, nil
+		},
+	})
+	runBestRep, err := orchBestRun.Run(t.Context(), RunRequest{
+		N: 1000, Mode: "gpu", GPUTier: "best", YesSpendCU: true, MaxCU: 5.0,
+	})
+	if err != nil || !runBestRep.OK || runBestRep.GPUTier != "H100" {
+		t.Fatalf("Run(--gpu best) = (%+v, %v)", runBestRep, err)
+	}
+	xverBestRep, err := orchBestRun.CrossVerify(t.Context(), CrossVerifyRequest{
+		N: 1000, GPUTier: "best", YesSpendCU: true, MaxCU: 5.0,
+	})
+	if err != nil || !xverBestRep.OK || xverBestRep.GPUTier != "H100" {
+		t.Fatalf("CrossVerify(--gpu best) = (%+v, %v)", xverBestRep, err)
+	}
+
+	// 7. Canceled parent context aborts allocation cleanly and stops any raced session.
+	fcCancel := colabcli.NewFakeClient()
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	orchCancel := New(Config{Client: fcCancel})
+	if _, cErr := orchCancel.Probe(cctx, ProbeRequest{
+		GPUTier: "L4", YesSpendCU: true, MaxCU: 1.0, Timeout: 2 * time.Minute,
+	}); ExitCodeOf(cErr) != ExitTimeout {
+		t.Errorf("Probe canceled ctx exit = %d, want ExitTimeout", ExitCodeOf(cErr))
+	}
+	fcCancel.Active = []colabcli.SessionInfo{{Name: "fc-raced", Endpoint: "gpu-raced", Hardware: "L4"}}
+	if got := orchCancel.reconcileFailedAssign(cctx, "fc-raced", "L4", map[string]bool{}, true); got != nil {
+		t.Errorf("expected nil adoption on canceled ctx, got %+v", got)
+	}
+	if len(fcCancel.StoppedIDs) == 0 || fcCancel.StoppedIDs[0] != "fc-raced" {
+		t.Errorf("expected raced session to be stopped on canceled ctx, stopped=%v", fcCancel.StoppedIDs)
+	}
+
+	// 8. buildAllocationAttempts directly with TierBest builds H100..T4 with single-shape HighMem stripped.
+	bestAtt := buildAllocationAttempts(AcquireLeaseOptions{
+		GPUTier:                   budget.TierBest,
+		HighMem:                   true,
+		AllowA100StandardFallback: true,
+	})
+	if len(bestAtt) != 6 || bestAtt[0].GPUTier != "H100" || bestAtt[0].HighMem || bestAtt[2].GPUTier != "A100" || !bestAtt[2].HighMem || bestAtt[3].GPUTier != "A100" || bestAtt[3].HighMem {
+		t.Errorf("buildAllocationAttempts(best, high-mem) unexpected: %+v", bestAtt)
+	}
+}
+
+func TestSequenceValidationAndArtifactDigestHelpers(t *testing.T) {
+	t.Parallel()
+
+	if got := ExitCodeOf(remoteprobe.ErrInvalidSequence); got != ExitUsage {
+		t.Errorf("ExitCodeOf(ErrInvalidSequence) = %d, want %d", got, ExitUsage)
+	}
+
+	orch := New(Config{Client: colabcli.NewFakeClient()})
+	if _, err := orch.Plan(PlanRequest{N: 100, Sequence: "bogus", ProfileName: "L4"}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("Plan invalid sequence exit = %d, want 2", ExitCodeOf(err))
+	}
+	if _, err := orch.Run(t.Context(), RunRequest{N: 100, Sequence: "bogus", GPUTier: "L4", YesSpendCU: true}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("Run invalid sequence exit = %d, want 2", ExitCodeOf(err))
+	}
+	if _, err := orch.CrossVerify(t.Context(), CrossVerifyRequest{N: 100, Sequence: "bogus", GPUTier: "L4", YesSpendCU: true}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("CrossVerify invalid sequence exit = %d, want 2", ExitCodeOf(err))
+	}
+
+	if remoteBinExt(remoteprobe.SequenceLucas) != ".lucc" || remoteBinExt(remoteprobe.SequenceFib) != ".fibc" || remoteBinExt(remoteprobe.SequencePair) != ".fibc" {
+		t.Error("unexpected remoteBinExt mapping")
+	}
+
+	cert := &report.NativeTitanCertificate{
+		FIBCSHA256:            strings.Repeat("a", 64),
+		LUCCSHA256:            strings.Repeat("b", 64),
+		MerkleRootSHA256:      strings.Repeat("c", 64),
+		LucasMerkleRootSHA256: strings.Repeat("d", 64),
+	}
+	if expectedPulledMerkleRoot(remoteprobe.SequenceFib, cert) != cert.MerkleRootSHA256 ||
+		expectedPulledMerkleRoot(remoteprobe.SequenceLucas, cert) != cert.LucasMerkleRootSHA256 ||
+		expectedPulledMerkleRoot(remoteprobe.SequencePair, cert) != "" {
+		t.Error("unexpected expectedPulledMerkleRoot mapping")
+	}
+
+	idTrue := true
+	idFalse := false
+	okVer := &fibtitanVerifyJSON{
+		FIBCSHA256:      cert.FIBCSHA256,
+		LUCCSHA256:      cert.LUCCSHA256,
+		LucasIdentityOK: &idTrue,
+	}
+	if err := verifyPulledArtifactHashes(remoteprobe.SequenceFib, okVer, cert); err != nil {
+		t.Errorf("verifyPulledArtifactHashes(fib) failed: %v", err)
+	}
+	if err := verifyPulledArtifactHashes(remoteprobe.SequenceLucas, okVer, cert); err != nil {
+		t.Errorf("verifyPulledArtifactHashes(lucas) failed: %v", err)
+	}
+	if err := verifyPulledArtifactHashes(remoteprobe.SequencePair, okVer, cert); err != nil {
+		t.Errorf("verifyPulledArtifactHashes(pair) failed: %v", err)
+	}
+
+	// PROTO-04: tampered lucc_sha256 or lucas_identity_ok=false rejected in ExitVerifyFail.
+	badLUCC := *okVer
+	badLUCC.LUCCSHA256 = strings.Repeat("f", 64)
+	if err := verifyPulledArtifactHashes(remoteprobe.SequenceLucas, &badLUCC, cert); ExitCodeOf(err) != ExitVerifyFail {
+		t.Errorf("tampered lucc_sha256 exit = %d, want 3", ExitCodeOf(err))
+	}
+	badID := *okVer
+	badID.LucasIdentityOK = &idFalse
+	if err := verifyPulledArtifactHashes(remoteprobe.SequencePair, &badID, cert); ExitCodeOf(err) != ExitVerifyFail {
+		t.Errorf("lucas_identity_ok=false exit = %d, want 3", ExitCodeOf(err))
+	}
+
+	if err := verifyRemoteCrossVerifyDigests(remoteprobe.SequencePair, okVer, okVer); err != nil {
+		t.Errorf("verifyRemoteCrossVerifyDigests(pair match) failed: %v", err)
+	}
+	if err := verifyRemoteCrossVerifyDigests(remoteprobe.SequenceLucas, okVer, &badLUCC); ExitCodeOf(err) != ExitVerifyFail {
+		t.Errorf("remote lucc mismatch exit = %d, want 3", ExitCodeOf(err))
+	}
+	if err := verifyRemoteCrossVerifyDigests(remoteprobe.SequenceLucas, okVer, &badID); ExitCodeOf(err) != ExitVerifyFail {
+		t.Errorf("remote lucas_identity_ok=false exit = %d, want 3", ExitCodeOf(err))
 	}
 }

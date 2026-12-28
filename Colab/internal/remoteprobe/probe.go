@@ -37,6 +37,13 @@ const (
 	// DefaultMaxCertBytes bounds remote probe / certificate JSON payloads.
 	DefaultMaxCertBytes = 64 * 1024
 
+	// SequenceFib selects Fibonacci sequence F(n) (default).
+	SequenceFib = "fib"
+	// SequenceLucas selects Lucas sequence L(n).
+	SequenceLucas = "lucas"
+	// SequencePair selects both F(n) and L(n).
+	SequencePair = "pair"
+
 	kiBBytes uint64 = 1 << 10
 	miBBytes uint64 = 1 << 20
 	giBBytes uint64 = 1 << 30
@@ -71,6 +78,8 @@ var (
 	ErrUnknownProfile = errors.New("remoteprobe: unknown GPU profile")
 	// ErrInvalidMode indicates an unsupported execution mode.
 	ErrInvalidMode = errors.New("remoteprobe: unsupported execution mode")
+	// ErrInvalidSequence indicates an unsupported sequence mode.
+	ErrInvalidSequence = errors.New("remoteprobe: unsupported sequence (allowed: fib, lucas, pair)")
 	// ErrExceedsColabLimit indicates N >= 2T on standard Colab runtimes.
 	ErrExceedsColabLimit = errors.New("remoteprobe: N >= 2T exceeds standard Colab ephemeral /tmp and proxy limits")
 	// ErrInsufficientDisk indicates /tmp lacks PeakDisk + 35 GiB safety margin.
@@ -212,10 +221,57 @@ func LimbsCount(bitlen uint64) uint64 {
 	return (bitlen-1)/64 + 1
 }
 
+// NormalizeSequence normalizes a sequence selector ("", "fib", "lucas", "pair")
+// and rejects unknown values with ErrInvalidSequence.
+func NormalizeSequence(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SequenceFib:
+		return SequenceFib, nil
+	case SequenceLucas:
+		return SequenceLucas, nil
+	case SequencePair:
+		return SequencePair, nil
+	default:
+		return "", fmt.Errorf("%w: got %q", ErrInvalidSequence, raw)
+	}
+}
+
+// ExactBitlenLucas computes the exact bit length of L(n) for all n in [0, MaxSupportedIndex]
+// using Q128 fixed-point arithmetic (zero float64): ExactBitlenLucas(0) = 2 and
+// ExactBitlenLucas(n >= 1) = floor(n * log2(phi)) + 1.
+func ExactBitlenLucas(n uint64) uint64 {
+	if n == 0 {
+		return 2
+	}
+	p2, p1 := bits.Mul64(n, log2PhiHi)
+	q1, _ := bits.Mul64(n, log2PhiLo)
+	_, c1 := bits.Add64(p1, q1, 0)
+	return p2 + c1 + 1
+}
+
 // EstimateFIBCBytes computes the exact FIBC v1 frame byte size (24 + 8*limbs).
 func EstimateFIBCBytes(n uint64) uint64 {
 	limbs := LimbsCount(ExactBitlen(n))
 	return satAdd64(24, satMul64(limbs, 8))
+}
+
+// EstimateLUCCBytes computes the exact LUCC v1 frame byte size (24 + 8*lucas_limbs).
+func EstimateLUCCBytes(n uint64) uint64 {
+	limbs := LimbsCount(ExactBitlenLucas(n))
+	return satAdd64(24, satMul64(limbs, 8))
+}
+
+// EstimateSequenceBytes computes the exact binary stream byte size for the requested
+// sequence ("fib" -> FIBC v1, "lucas" -> LUCC v1, "pair" -> FIBC v1 + LUCC v1).
+func EstimateSequenceBytes(n uint64, sequence string) uint64 {
+	switch strings.ToLower(strings.TrimSpace(sequence)) {
+	case SequenceLucas:
+		return EstimateLUCCBytes(n)
+	case SequencePair:
+		return satAdd64(EstimateFIBCBytes(n), EstimateLUCCBytes(n))
+	default:
+		return EstimateFIBCBytes(n)
+	}
 }
 
 // CalibrateGPULeafLimbs mirrors GPU/internal/sysinfo.CalibrateGPULeafLimbs (D-02).
@@ -285,6 +341,7 @@ func EstimateCPUMemoryBytes(n uint64) uint64 {
 // Colab 2T /tmp cap while preserving RAM and disk safety margins.
 type OfflinePlanRequest struct {
 	N                uint64
+	Sequence         string
 	ProfileName      string
 	Mode             string
 	Provider         string
@@ -299,8 +356,11 @@ type OfflinePlanRequest struct {
 // OfflinePlan holds the deterministic pre-flight dimensioning and feasibility verdict.
 type OfflinePlan struct {
 	N               uint64
+	Sequence        string
 	Bitlen          uint64
 	Limbs           uint64
+	LucasBitlen     uint64
+	LucasLimbs      uint64
 	ResultBytes     uint64
 	Mode            string
 	Profile         Profile
@@ -319,11 +379,15 @@ type OfflinePlan struct {
 	Reason          string
 }
 
-// PlanOffline evaluates exact Fibonacci sizing, R0..R3 regime, RAM/disk budgets,
+// PlanOffline evaluates exact Fibonacci/Lucas sizing, R0..R3 regime, RAM/disk budgets,
 // and Colab runtime feasibility at 0 CU.
 func PlanOffline(req OfflinePlanRequest) (*OfflinePlan, error) {
 	if req.N > MaxSupportedIndex {
 		return nil, fmt.Errorf("%w: %d > %d", ErrInvalidIndex, req.N, MaxSupportedIndex)
+	}
+	seq, seqErr := NormalizeSequence(req.Sequence)
+	if seqErr != nil {
+		return nil, seqErr
 	}
 	mode := normalizeMode(req.Mode)
 	if mode == "" {
@@ -352,7 +416,7 @@ func PlanOffline(req OfflinePlanRequest) (*OfflinePlan, error) {
 
 	bitlen := ExactBitlen(req.N)
 	limbs := LimbsCount(bitlen)
-	resBytes := EstimateFIBCBytes(req.N)
+	resBytes := EstimateSequenceBytes(req.N, seq)
 	cpuPeakRAM := EstimateCPUMemoryBytes(req.N)
 
 	plan := &OfflinePlan{
@@ -363,6 +427,11 @@ func PlanOffline(req OfflinePlanRequest) (*OfflinePlan, error) {
 		Mode:            mode,
 		Profile:         profile,
 		CPUPeakRAMBytes: cpuPeakRAM,
+	}
+	if seq != SequenceFib {
+		plan.Sequence = seq
+		plan.LucasBitlen = ExactBitlenLucas(req.N)
+		plan.LucasLimbs = LimbsCount(plan.LucasBitlen)
 	}
 
 	populateGPUDimensioning(plan)

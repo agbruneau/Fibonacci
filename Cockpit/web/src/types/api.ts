@@ -28,6 +28,7 @@ export type TargetID =
   | 'colab:cross-verify';
 
 export type CPUAlgo = 'fast' | 'matrix' | 'fft' | 'all' | 'gmp';
+export type SequenceMode = 'fib' | 'lucas' | 'pair';
 export type CPUGCControl = 'auto' | 'aggressive' | 'disabled';
 export type GPUEngine = 'auto' | 'inproc' | 'cpu' | 'cuda';
 export type GPUCompactMode = 'auto' | 'off' | 'sb2' | 'sb3';
@@ -42,7 +43,7 @@ export type ColabProfileID =
   | 'G4-96'
   | 'CPU';
 
-export type ColabGPUTier = 'A100' | 'L4' | 'T4' | 'G4' | 'H100' | 'none';
+export type ColabGPUTier = 'best' | 'A100' | 'L4' | 'T4' | 'G4' | 'H100' | 'none';
 export type RemoteProvider = 'colab' | 'ssh';
 export type CheckpointLocation = 'windows' | 'wsl2';
 
@@ -76,7 +77,7 @@ export type ProofStatus =
   | 'NONE';
 
 export type ArtifactScope = 'certs' | 'exports' | 'contracts';
-export type ArtifactKind = 'cert' | 'fibc' | 'other';
+export type ArtifactKind = 'cert' | 'fibc' | 'lucc' | 'other';
 
 export interface HealthDTO {
   ok: boolean;
@@ -167,6 +168,7 @@ export interface DoctorDTO {
 
 export interface PlanRequest {
   n: string;
+  sequence?: SequenceMode;
   targets?: TargetID[];
   gpu_profile?: ColabProfileID;
   colab_mode?: string;
@@ -272,6 +274,7 @@ export interface CreateJobRequest {
   n?: string;
   list?: string;
   range?: string;
+  sequence?: SequenceMode;
   targets: JobTargetRequest[];
   merkle_chunk?: string;
   precision?: number;
@@ -289,6 +292,7 @@ export interface TargetResultDTO {
   target_id: string;
   engine: string;
   regime?: string;
+  sequence?: SequenceMode;
   status: JobStatus;
   error_code: ErrorCode;
   error_message?: string;
@@ -299,6 +303,13 @@ export interface TargetResultDTO {
   fibc_sha256?: string;
   boundary_sha256?: string;
   merkle_root_sha256?: string;
+  lucas_bitlen?: Uint64String;
+  lucas_limbs?: Uint64String;
+  lucas_sci?: string;
+  lucc_sha256?: string;
+  lucas_boundary_sha256?: string;
+  lucas_merkle_root_sha256?: string;
+  lucas_identity_ok?: boolean;
   peak_ram_bytes?: Uint64String;
   peak_disk_bytes?: Uint64String;
   elapsed_ms: Uint64String;
@@ -315,6 +326,7 @@ export interface TargetResultDTO {
 export interface JobDTO {
   job_id: string;
   job_kind: JobKind;
+  sequence?: SequenceMode;
   n: Uint64String;
   list?: string;
   range?: string;
@@ -384,6 +396,7 @@ export interface TitanCertDTO {
   protocol_version: number;
   engine: string;
   regime: string;
+  sequence?: SequenceMode;
   n: Uint64String;
   bitlen: Uint64String;
   limbs: Uint64String;
@@ -403,6 +416,16 @@ export interface TitanCertDTO {
   local_cu_cost?: Uint64String;
   merkle_chunk_bytes?: Uint64String;
   merkle_root_sha256?: string;
+  lucas_bitlen?: Uint64String;
+  lucas_limbs?: Uint64String;
+  lucc_sha256?: string;
+  lucas_boundary_sha256?: string;
+  lucas_low_limbs?: Uint64String[];
+  lucas_top_limbs?: Uint64String[];
+  lucas_sci?: string;
+  lucas_residues?: Uint64String[];
+  lucas_merkle_root_sha256?: string;
+  lucas_identity_ok?: boolean;
   cert_sha256: string;
   ed25519_pubkey?: string;
   ed25519_sig?: string;
@@ -455,6 +478,7 @@ export interface VerifyResponseDTO {
   scope: ArtifactScope;
   id: string;
   status: string;
+  sequence?: SequenceMode;
   n?: Uint64String;
   bitlen?: Uint64String;
   limbs?: Uint64String;
@@ -462,6 +486,13 @@ export interface VerifyResponseDTO {
   fibc_sha256?: string;
   boundary_sha256?: string;
   merkle_root_sha256?: string;
+  lucas_bitlen?: Uint64String;
+  lucas_limbs?: Uint64String;
+  lucas_sci?: string;
+  lucc_sha256?: string;
+  lucas_boundary_sha256?: string;
+  lucas_merkle_root_sha256?: string;
+  lucas_identity_ok?: boolean;
   merkle_verified?: boolean;
   ed25519_verified?: boolean;
   elapsed_ms: Uint64String;

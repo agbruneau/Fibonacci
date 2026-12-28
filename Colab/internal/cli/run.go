@@ -136,6 +136,7 @@ func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, 
 func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.Plan(orchestrator.PlanRequest{
 		N:                cmd.TargetN,
+		Sequence:         cmd.Sequence,
 		Provider:         cmd.Provider,
 		ProfileName:      cmd.GPUProfile,
 		Mode:             cmd.Mode,
@@ -159,6 +160,7 @@ func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Co
 		GPUTier:          cmd.GPUTier,
 		HighMem:          cmd.HighMem,
 		FallbackTier:     cmd.FallbackTier,
+		AllowUnmeasured:  cmd.AllowUnmeasured,
 		SessionName:      cmd.SessionName,
 		KeepSession:      cmd.KeepSession,
 		YesSpendCU:       cmd.YesSpendCU,
@@ -180,6 +182,7 @@ func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Co
 func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.Run(ctx, orchestrator.RunRequest{
 		N:                  cmd.TargetN,
+		Sequence:           cmd.Sequence,
 		Mode:               cmd.Mode,
 		Provider:           cmd.Provider,
 		RemoteWorkDir:      cmd.RemoteWorkDir,
@@ -220,6 +223,7 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.CrossVerify(ctx, orchestrator.CrossVerifyRequest{
 		N:                  cmd.TargetN,
+		Sequence:           cmd.Sequence,
 		Provider:           cmd.Provider,
 		RemoteWorkDir:      cmd.RemoteWorkDir,
 		GPUTier:            cmd.GPUTier,
@@ -260,6 +264,7 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.Campaign(ctx, orchestrator.CampaignRequest{
 		Provider:         cmd.Provider,
+		Sequence:         cmd.Sequence,
 		Profile:          cmd.Profile,
 		Steps:            cmd.Steps,
 		DryRun:           cmd.DryRun,
@@ -294,6 +299,7 @@ func dispatchSession(ctx context.Context, orch *orchestrator.Orchestrator, cmd *
 			GPUTier:          cmd.GPUTier,
 			HighMem:          cmd.HighMem,
 			FallbackTier:     cmd.FallbackTier,
+			AllowUnmeasured:  cmd.AllowUnmeasured,
 			YesSpendCU:       cmd.YesSpendCU,
 			MaxCU:            cmd.MaxCU,
 			BurnRateOverride: cmd.BurnRate,

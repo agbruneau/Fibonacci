@@ -281,13 +281,249 @@ fi
 echo "  negative witness (F(10000) vs F(94)): rejected with exit 3"
 echo "OK: cross-engine TitanCert, Merkle RFC 6962, CompareCerts, and negative guard verified"
 
+step "7. Lucas (LUCC v1) and pair bi-frame byte-for-byte SHA-256 parity (fibcalc == fibtitan)"
+LUCAS_INDICES=(0 1 2 10 92 93 1000 10000 100000)
+for n in "${LUCAS_INDICES[@]}"; do
+    cpu_lucc="${TMP_DIR}/cpu_l_${n}.lucc"
+    gpu_lucc="${TMP_DIR}/gpu_l_${n}.lucc"
+    "${FIBCALC_BIN}" -n "${n}" -algo fast -sequence lucas -format bin -o "${cpu_lucc}" >/dev/null
+    gpu_l_json="$("${FIBTITAN_BIN}" calc "${n}" --engine inproc --sequence lucas --format bin -o "${gpu_lucc}" --json)"
+
+    cpu_l_hash="$(sha256_file "${cpu_lucc}")"
+    gpu_l_hash="$(sha256_file "${gpu_lucc}")"
+    json_l_hash="$(json_top_string "${gpu_l_json}" "lucc_sha256")"
+    cpu_l_len="$(wc -c < "${cpu_lucc}" | tr -d ' ')"
+    gpu_l_len="$(wc -c < "${gpu_lucc}" | tr -d ' ')"
+    if [ "${cpu_l_hash}" != "${gpu_l_hash}" ] || [ "${cpu_l_len}" != "${gpu_l_len}" ] || [ "${gpu_l_hash}" != "${json_l_hash}" ]; then
+        echo "FAIL: LUCC byte mismatch for L(${n}): cpu=(${cpu_l_len} B, ${cpu_l_hash}) vs gpu=(${gpu_l_len} B, ${gpu_l_hash}, json=${json_l_hash})" >&2
+        exit 1
+    fi
+
+    ver_l_json="$("${FIBTITAN_BIN}" verify "${cpu_lucc}" --json)"
+    vl_status="$(json_top_string "${ver_l_json}" "status")"
+    vl_verified="$(json_top_scalar "${ver_l_json}" "verified")"
+    vl_kind="$(json_top_string "${ver_l_json}" "target_kind")"
+    vl_seq="$(json_top_string "${ver_l_json}" "sequence")"
+    vl_id_ok="$(json_top_scalar "${ver_l_json}" "lucas_identity_ok")"
+    if [ "${vl_status}" != "VERIFIED_END_TO_END" ] || [ "${vl_verified}" != "true" ] || [ "${vl_kind}" != "lucc" ] || [ "${vl_seq}" != "lucas" ] || [ "${vl_id_ok}" != "true" ]; then
+        echo "FAIL: fibtitan verify cpu LUCC failed for L(${n}): status=${vl_status} kind=${vl_kind} seq=${vl_seq} id_ok=${vl_id_ok}" >&2
+        exit 1
+    fi
+    cpu_ver_l="$("${FIBCALC_BIN}" -verify "${gpu_lucc}")"
+    if ! printf '%s\n' "${cpu_ver_l}" | grep -q "VERIFIED_END_TO_END"; then
+        echo "FAIL: fibcalc -verify gpu LUCC failed for L(${n})" >&2
+        exit 1
+    fi
+
+    cpu_pair="${TMP_DIR}/cpu_p_${n}.pair"
+    gpu_pair="${TMP_DIR}/gpu_p_${n}.pair"
+    "${FIBCALC_BIN}" -n "${n}" -algo fast -sequence pair -format bin -o "${cpu_pair}" >/dev/null
+    "${FIBTITAN_BIN}" calc "${n}" --engine inproc --sequence pair --format bin -o "${gpu_pair}" --json >/dev/null
+
+    cpu_p_hash="$(sha256_file "${cpu_pair}")"
+    gpu_p_hash="$(sha256_file "${gpu_pair}")"
+    cpu_p_len="$(wc -c < "${cpu_pair}" | tr -d ' ')"
+    gpu_p_len="$(wc -c < "${gpu_pair}" | tr -d ' ')"
+    if [ "${cpu_p_hash}" != "${gpu_p_hash}" ] || [ "${cpu_p_len}" != "${gpu_p_len}" ]; then
+        echo "FAIL: pair bi-frame byte mismatch for N=${n}: cpu=(${cpu_p_len} B, ${cpu_p_hash}) vs gpu=(${gpu_p_len} B, ${gpu_p_hash})" >&2
+        exit 1
+    fi
+
+    ver_p_json="$("${FIBTITAN_BIN}" verify "${cpu_pair}" --json)"
+    vp_status="$(json_top_string "${ver_p_json}" "status")"
+    vp_verified="$(json_top_scalar "${ver_p_json}" "verified")"
+    vp_kind="$(json_top_string "${ver_p_json}" "target_kind")"
+    vp_items="$(json_top_scalar "${ver_p_json}" "items")"
+    vp_id_ok="$(json_top_scalar "${ver_p_json}" "lucas_identity_ok")"
+    if [ "${vp_status}" != "VERIFIED_END_TO_END" ] || [ "${vp_verified}" != "true" ] || [ "${vp_kind}" != "pair" ] || [ "${vp_items}" != "2" ] || [ "${vp_id_ok}" != "true" ]; then
+        echo "FAIL: fibtitan verify cpu pair failed for N=${n}: status=${vp_status} kind=${vp_kind} items=${vp_items} id_ok=${vp_id_ok}" >&2
+        exit 1
+    fi
+    cpu_ver_p="$("${FIBCALC_BIN}" -verify "${gpu_pair}")"
+    if ! printf '%s\n' "${cpu_ver_p}" | grep -q "VERIFIED_END_TO_END"; then
+        echo "FAIL: fibcalc -verify gpu pair failed for N=${n}" >&2
+        exit 1
+    fi
+    printf '  N=%s: LUCC (%s B, %s) & pair (%s B) exact match\n' "${n}" "${cpu_l_len}" "${cpu_l_hash}" "${cpu_p_len}"
+done
+printf 'OK: LUCC v1 and pair bi-frame parity verified (%d/%d indices)\n' "${#LUCAS_INDICES[@]}" "${#LUCAS_INDICES[@]}"
+
+step "8. Cross-engine TitanCert v1.2 attestation (lucas & pair, Pell, Binet 832b, Merkle 16M, Ed25519, CompareCerts)"
+ED25519_PRIV="${TMP_DIR}/interop_ed25519.priv"
+ED25519_PUB="${TMP_DIR}/interop_ed25519.pub"
+printf '0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20\n' > "${ED25519_PRIV}"
+chmod 600 "${ED25519_PRIV}"
+
+CPU_LUCAS_BIN="${TMP_DIR}/crypto_cpu_l10000.lucc"
+CPU_LUCAS_CERT="${TMP_DIR}/crypto_cpu_l10000.cert.json"
+GPU_LUCAS_BIN="${TMP_DIR}/crypto_gpu_l10000.lucc"
+GPU_LUCAS_CERT="${TMP_DIR}/crypto_gpu_l10000.cert.json"
+
+"${FIBCALC_BIN}" -n 10000 -algo fast -sequence lucas -format bin -o "${CPU_LUCAS_BIN}" -cert-out "${CPU_LUCAS_CERT}" -merkle-chunk 16M -sign-key "${ED25519_PRIV}" >/dev/null
+"${FIBTITAN_BIN}" calc 10000 --engine inproc --sequence lucas --format bin -o "${GPU_LUCAS_BIN}" --cert-out "${GPU_LUCAS_CERT}" --merkle-chunk 16M --sign-key "${ED25519_PRIV}" --json >/dev/null
+
+cpu_lcert_raw="$(cat "${CPU_LUCAS_CERT}")"
+gpu_lcert_raw="$(cat "${GPU_LUCAS_CERT}")"
+cpu_lver="$(json_top_string "${cpu_lcert_raw}" "cert_version")"
+gpu_lver="$(json_top_string "${gpu_lcert_raw}" "cert_version")"
+cpu_lseq="$(json_top_string "${cpu_lcert_raw}" "sequence")"
+gpu_lseq="$(json_top_string "${gpu_lcert_raw}" "sequence")"
+cpu_lid="$(json_top_scalar "${cpu_lcert_raw}" "lucas_identity_ok")"
+gpu_lid="$(json_top_scalar "${gpu_lcert_raw}" "lucas_identity_ok")"
+cpu_lsha="$(json_top_string "${cpu_lcert_raw}" "lucc_sha256")"
+gpu_lsha="$(json_top_string "${gpu_lcert_raw}" "lucc_sha256")"
+cpu_lbnd="$(json_top_string "${cpu_lcert_raw}" "lucas_boundary_sha256")"
+gpu_lbnd="$(json_top_string "${gpu_lcert_raw}" "lucas_boundary_sha256")"
+cpu_lmrk="$(json_top_string "${cpu_lcert_raw}" "lucas_merkle_root_sha256")"
+gpu_lmrk="$(json_top_string "${gpu_lcert_raw}" "lucas_merkle_root_sha256")"
+ed_pub_hex="$(json_top_string "${cpu_lcert_raw}" "ed25519_pubkey")"
+gpu_pub_hex="$(json_top_string "${gpu_lcert_raw}" "ed25519_pubkey")"
+
+if [ "${cpu_lver}" != "titancert-v1.2" ] || [ "${gpu_lver}" != "titancert-v1.2" ] || [ "${cpu_lseq}" != "lucas" ] || [ "${gpu_lseq}" != "lucas" ] || [ "${cpu_lid}" != "true" ] || [ "${gpu_lid}" != "true" ]; then
+    echo "FAIL: invalid TitanCert v1.2 lucas header metadata" >&2
+    exit 1
+fi
+if [ "${cpu_lsha}" != "${gpu_lsha}" ] || [ "${cpu_lbnd}" != "${gpu_lbnd}" ] || [ "${#cpu_lmrk}" -ne 64 ] || [ "${cpu_lmrk}" != "${gpu_lmrk}" ] || [ "${#ed_pub_hex}" -ne 64 ] || [ "${ed_pub_hex}" != "${gpu_pub_hex}" ]; then
+    echo "FAIL: TitanCert v1.2 lucas digest/merkle/pubkey mismatch between CPU and GPU" >&2
+    exit 1
+fi
+printf '%s\n' "${ed_pub_hex}" > "${ED25519_PUB}"
+
+gpu_ver_cpu_lcert="$("${FIBTITAN_BIN}" verify "${CPU_LUCAS_CERT}" --verify-pubkey "${ED25519_PUB}" --require-ed25519 --json)"
+if [ "$(json_top_string "${gpu_ver_cpu_lcert}" "status")" != "CERT_CONSISTENT_NOT_E2E_PROOF" ] || [ "$(json_top_scalar "${gpu_ver_cpu_lcert}" "verified")" != "true" ] || [ "$(json_top_scalar "${gpu_ver_cpu_lcert}" "ed25519_verified")" != "true" ] || [ "$(json_top_scalar "${gpu_ver_cpu_lcert}" "lucas_identity_ok")" != "true" ]; then
+    echo "FAIL: fibtitan verify CPU v1.2 lucas cert (Ed25519) failed" >&2
+    exit 1
+fi
+cpu_ver_gpu_lcert="$("${FIBCALC_BIN}" -verify "${GPU_LUCAS_CERT}" -verify-pubkey "${ED25519_PUB}" -require-ed25519)"
+if ! printf '%s\n' "${cpu_ver_gpu_lcert}" | grep -q "CERT_CONSISTENT_NOT_E2E_PROOF" || ! printf '%s\n' "${cpu_ver_gpu_lcert}" | grep -q "ed25519_verified=true"; then
+    echo "FAIL: fibcalc -verify GPU v1.2 lucas cert (Ed25519) failed" >&2
+    exit 1
+fi
+cmp_lucas_out="$("${FIBCALC_BIN}" -verify "${CPU_LUCAS_CERT}" -compare-cert "${GPU_LUCAS_CERT}" -verify-pubkey "${ED25519_PUB}" -require-ed25519)"
+if ! printf '%s\n' "${cmp_lucas_out}" | grep -q "CERT_COMPARE: MATCH"; then
+    echo "FAIL: fibcalc -compare-cert v1.2 lucas did not report MATCH" >&2
+    exit 1
+fi
+gpu_ver_cpu_lucc_m="$("${FIBTITAN_BIN}" verify "${CPU_LUCAS_BIN}" --merkle-chunk 16M --merkle-root "${cpu_lmrk}" --json)"
+if [ "$(json_top_string "${gpu_ver_cpu_lucc_m}" "status")" != "VERIFIED_END_TO_END" ] || [ "$(json_top_scalar "${gpu_ver_cpu_lucc_m}" "merkle_verified")" != "true" ]; then
+    echo "FAIL: fibtitan verify CPU .lucc with Merkle root failed" >&2
+    exit 1
+fi
+cpu_ver_gpu_lucc_m="$("${FIBCALC_BIN}" -verify "${GPU_LUCAS_BIN}" -merkle-chunk 16M -merkle-root "${cpu_lmrk}")"
+if ! printf '%s\n' "${cpu_ver_gpu_lucc_m}" | grep -q "VERIFIED_END_TO_END"; then
+    echo "FAIL: fibcalc -verify GPU .lucc with Merkle root failed" >&2
+    exit 1
+fi
+echo "  TitanCert v1.2 lucas (Ed25519 + Merkle 16M + CompareCerts): MATCH"
+
+CPU_PAIR_BIN="${TMP_DIR}/crypto_cpu_p10000.pair"
+CPU_PAIR_CERT="${TMP_DIR}/crypto_cpu_p10000.cert.json"
+GPU_PAIR_BIN="${TMP_DIR}/crypto_gpu_p10000.pair"
+GPU_PAIR_CERT="${TMP_DIR}/crypto_gpu_p10000.cert.json"
+
+"${FIBCALC_BIN}" -n 10000 -algo fast -sequence pair -format bin -o "${CPU_PAIR_BIN}" -cert-out "${CPU_PAIR_CERT}" -merkle-chunk 16M -sign-key "${ED25519_PRIV}" >/dev/null
+"${FIBTITAN_BIN}" calc 10000 --engine inproc --sequence pair --format bin -o "${GPU_PAIR_BIN}" --cert-out "${GPU_PAIR_CERT}" --merkle-chunk 16M --sign-key "${ED25519_PRIV}" --json >/dev/null
+
+cpu_pcert_raw="$(cat "${CPU_PAIR_CERT}")"
+gpu_pcert_raw="$(cat "${GPU_PAIR_CERT}")"
+if [ "$(json_top_string "${cpu_pcert_raw}" "cert_version")" != "titancert-v1.2" ] || [ "$(json_top_string "${cpu_pcert_raw}" "sequence")" != "pair" ] || [ "$(json_top_scalar "${cpu_pcert_raw}" "lucas_identity_ok")" != "true" ]; then
+    echo "FAIL: invalid CPU TitanCert v1.2 pair metadata" >&2
+    exit 1
+fi
+if [ "$(json_top_string "${cpu_pcert_raw}" "fibc_sha256")" != "$(json_top_string "${gpu_pcert_raw}" "fibc_sha256")" ] || [ "$(json_top_string "${cpu_pcert_raw}" "lucc_sha256")" != "$(json_top_string "${gpu_pcert_raw}" "lucc_sha256")" ] || [ "$(json_top_string "${cpu_pcert_raw}" "merkle_root_sha256")" != "$(json_top_string "${gpu_pcert_raw}" "merkle_root_sha256")" ] || [ "$(json_top_string "${cpu_pcert_raw}" "lucas_merkle_root_sha256")" != "$(json_top_string "${gpu_pcert_raw}" "lucas_merkle_root_sha256")" ]; then
+    echo "FAIL: TitanCert v1.2 pair hash/merkle mismatch between CPU and GPU" >&2
+    exit 1
+fi
+
+gpu_ver_cpu_pcert="$("${FIBTITAN_BIN}" verify "${CPU_PAIR_CERT}" --verify-pubkey "${ED25519_PUB}" --require-ed25519 --json)"
+if [ "$(json_top_string "${gpu_ver_cpu_pcert}" "status")" != "CERT_CONSISTENT_NOT_E2E_PROOF" ] || [ "$(json_top_scalar "${gpu_ver_cpu_pcert}" "verified")" != "true" ] || [ "$(json_top_scalar "${gpu_ver_cpu_pcert}" "ed25519_verified")" != "true" ] || [ "$(json_top_scalar "${gpu_ver_cpu_pcert}" "lucas_identity_ok")" != "true" ]; then
+    echo "FAIL: fibtitan verify CPU v1.2 pair cert (Ed25519) failed" >&2
+    exit 1
+fi
+cpu_ver_gpu_pcert="$("${FIBCALC_BIN}" -verify "${GPU_PAIR_CERT}" -verify-pubkey "${ED25519_PUB}" -require-ed25519)"
+if ! printf '%s\n' "${cpu_ver_gpu_pcert}" | grep -q "CERT_CONSISTENT_NOT_E2E_PROOF" || ! printf '%s\n' "${cpu_ver_gpu_pcert}" | grep -q "ed25519_verified=true"; then
+    echo "FAIL: fibcalc -verify GPU v1.2 pair cert (Ed25519) failed" >&2
+    exit 1
+fi
+cmp_pair_out="$("${FIBCALC_BIN}" -verify "${CPU_PAIR_CERT}" -compare-cert "${GPU_PAIR_CERT}" -verify-pubkey "${ED25519_PUB}" -require-ed25519)"
+if ! printf '%s\n' "${cmp_pair_out}" | grep -q "CERT_COMPARE: MATCH"; then
+    echo "FAIL: fibcalc -compare-cert v1.2 pair did not report MATCH" >&2
+    exit 1
+fi
+cpu_ver_gpu_pair_cmp="$("${FIBCALC_BIN}" -verify "${GPU_PAIR_BIN}" -merkle-chunk 16M -compare-cert "${GPU_PAIR_CERT}")"
+if ! printf '%s\n' "${cpu_ver_gpu_pair_cmp}" | grep -q "VERIFIED_END_TO_END" || ! printf '%s\n' "${cpu_ver_gpu_pair_cmp}" | grep -q "CERT_COMPARE: MATCH"; then
+    echo "FAIL: fibcalc -verify GPU pair bi-frame -compare-cert failed" >&2
+    exit 1
+fi
+echo "  TitanCert v1.2 pair (Ed25519 + Merkle 16M + CompareCerts + bi-frame): MATCH"
+echo "OK: cross-engine TitanCert v1.2 (lucas & pair) verified"
+
+step "9. PROTO-04 negative witnesses for LUCC v1 & TitanCert v1.2 (exit code 3)"
+# 9a. Altered L(N) limb in .lucc -> exit 3 on both engines
+TAMPERED_LUCC="${TMP_DIR}/tampered_l10000.lucc"
+cp "${CPU_LUCAS_BIN}" "${TAMPERED_LUCC}"
+last_byte_hex="$(tail -c 1 "${TAMPERED_LUCC}" | od -An -tx1 | tr -d ' \n')"
+flipped_dec=$(( (0x${last_byte_hex}) ^ 1 ))
+printf "\\$(printf '%03o' "${flipped_dec}")" | dd of="${TAMPERED_LUCC}" bs=1 seek=$(( $(wc -c < "${TAMPERED_LUCC}") - 1 )) count=1 conv=notrunc 2>/dev/null
+
+set +e
+"${FIBTITAN_BIN}" verify "${TAMPERED_LUCC}" --json >/dev/null 2>&1
+rc_gpu_tamper=$?
+"${FIBCALC_BIN}" -verify "${TAMPERED_LUCC}" >/dev/null 2>&1
+rc_cpu_tamper=$?
+set -e
+if [ "${rc_gpu_tamper}" -ne 3 ] || [ "${rc_cpu_tamper}" -ne 3 ]; then
+    echo "FAIL: tampered .lucc expected exit 3 on both engines, got gpu=${rc_gpu_tamper} cpu=${rc_cpu_tamper}" >&2
+    exit 1
+fi
+echo "  negative witness 1 (altered L(10000) limb): rejected with exit 3 (CPU & GPU)"
+
+# 9b. FIBC/LUCC magic confusion -> exit 3 on both engines
+CONFUSED_AS_FIBC="${TMP_DIR}/lucc_as_fibc.bin"
+CONFUSED_AS_LUCC="${TMP_DIR}/fibc_as_lucc.bin"
+cp "${CPU_LUCAS_BIN}" "${CONFUSED_AS_FIBC}"
+printf 'FIBC' | dd of="${CONFUSED_AS_FIBC}" bs=1 count=4 conv=notrunc 2>/dev/null
+cp "${CPU_CRYPTO_FIBC}" "${CONFUSED_AS_LUCC}"
+printf 'LUCC' | dd of="${CONFUSED_AS_LUCC}" bs=1 count=4 conv=notrunc 2>/dev/null
+
+set +e
+"${FIBTITAN_BIN}" verify "${CONFUSED_AS_FIBC}" --json >/dev/null 2>&1
+rc_gpu_cf=$?
+"${FIBCALC_BIN}" -verify "${CONFUSED_AS_FIBC}" >/dev/null 2>&1
+rc_cpu_cf=$?
+"${FIBTITAN_BIN}" verify "${CONFUSED_AS_LUCC}" --json >/dev/null 2>&1
+rc_gpu_cl=$?
+"${FIBCALC_BIN}" -verify "${CONFUSED_AS_LUCC}" >/dev/null 2>&1
+rc_cpu_cl=$?
+set -e
+if [ "${rc_gpu_cf}" -ne 3 ] || [ "${rc_cpu_cf}" -ne 3 ] || [ "${rc_gpu_cl}" -ne 3 ] || [ "${rc_cpu_cl}" -ne 3 ]; then
+    echo "FAIL: FIBC/LUCC magic confusion expected exit 3, got gpu_cf=${rc_gpu_cf} cpu_cf=${rc_cpu_cf} gpu_cl=${rc_gpu_cl} cpu_cl=${rc_cpu_cl}" >&2
+    exit 1
+fi
+echo "  negative witness 2 (FIBC/LUCC magic confusion): rejected with exit 3 (CPU & GPU)"
+
+# 9c. Cross-sequence CompareCerts (fib vs lucas at same N=10000) -> exit 3
+set +e
+"${FIBCALC_BIN}" -verify "${CPU_CRYPTO_CERT}" -compare-cert "${GPU_LUCAS_CERT}" >/dev/null 2>&1
+rc_cross_seq=$?
+set -e
+if [ "${rc_cross_seq}" -ne 3 ]; then
+    echo "FAIL: CompareCerts fib vs lucas expected exit 3, got ${rc_cross_seq}" >&2
+    exit 1
+fi
+echo "  negative witness 3 (CompareCerts fib vs lucas): rejected with exit 3"
+echo "OK: all 3 PROTO-04 Lucas/v1.2 negative witnesses verified"
+
 echo ""
 echo "================ interop summary ================"
 printf 'single-frame FIBC v1:    PASS (%d indices)\n' "${#SINGLE_INDICES[@]}"
 echo "multi-frame FIBC v1:     PASS (6 items)"
 printf 'reverse SHA-256 parity:  PASS (%d indices)\n' "${#REVERSE_INDICES[@]}"
 printf 'scientific parity:       PASS (%d cases)\n' "${sci_checked}"
-echo "crypto attestation:      PASS (TitanCert + Merkle + CompareCerts + exit-3 guard)"
+echo "crypto attestation v1.1: PASS (TitanCert + Merkle + CompareCerts + exit-3 guard)"
+printf 'LUCC v1 & pair parity:   PASS (%d indices)\n' "${#LUCAS_INDICES[@]}"
+echo "crypto attestation v1.2: PASS (lucas & pair + Pell + Merkle + Ed25519 + CompareCerts)"
+echo "PROTO-04 Lucas guards:   PASS (3/3 exit-3 negative witnesses)"
 echo "================================================="
 echo "Overall: PASS"
 exit 0

@@ -480,3 +480,54 @@ func TestCheckpointsInventoryPathAndConfinedDeletion(t *testing.T) {
 		t.Errorf("ListCheckpoints on closed manager = (%+v, %v)", listed, lErr)
 	}
 }
+
+func TestLuccArtifactClassificationAndTitanCertV12Preview(t *testing.T) {
+	t.Parallel()
+
+	mgr, dataDir := openTestManager(t, true)
+	repoRoot := filepath.Join(filepath.Dir(dataDir), "repo")
+	// Seed lucas_93.lucc in contracts/ and an export .lucc plus a v1.2 cert.
+	luccContract := filepath.Join(repoRoot, "GPU", "contracts", "lucas_93.lucc")
+	if err := os.WriteFile(luccContract, make([]byte, 40), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.WriteExport("job_lucas_93.lucc", make([]byte, 40)); err != nil {
+		t.Fatalf("WriteExport lucc: %v", err)
+	}
+	certV12 := `{"cert_version":"titancert-v1.2","protocol_version":4,"engine":"cuda","regime":"R2","sequence":"lucas","n":93,"lucas_bitlen":65,"lucas_limbs":2,"lucc_sha256":"dd","lucas_sci":"2.728039e+19","lucas_identity_ok":true,"cert_sha256":"11"}`
+	if err := mgr.WriteCert("job_lucas_93.cert.json", []byte(certV12)); err != nil {
+		t.Fatalf("WriteCert v1.2: %v", err)
+	}
+
+	listed, err := mgr.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	foundContractLucc := false
+	for _, it := range listed.Contracts {
+		if it.ID == "lucas_93.lucc" && it.Kind == "lucc" {
+			foundContractLucc = true
+		}
+	}
+	if !foundContractLucc {
+		t.Errorf("expected contracts/lucas_93.lucc with kind=lucc, got %+v", listed.Contracts)
+	}
+	foundExportLucc := false
+	for _, it := range listed.Exports {
+		if it.ID == "job_lucas_93.lucc" && it.Kind == "lucc" {
+			foundExportLucc = true
+		}
+	}
+	if !foundExportLucc {
+		t.Errorf("expected exports/job_lucas_93.lucc with kind=lucc, got %+v", listed.Exports)
+	}
+	foundCertPreview := false
+	for _, it := range listed.Certs {
+		if it.ID == "job_lucas_93.cert.json" && it.Preview != nil && it.Preview.Sequence == "lucas" && it.Preview.LucasIdentityOK != nil && *it.Preview.LucasIdentityOK {
+			foundCertPreview = true
+		}
+	}
+	if !foundCertPreview {
+		t.Errorf("expected TitanCert v1.2 preview in certs, got %+v", listed.Certs)
+	}
+}

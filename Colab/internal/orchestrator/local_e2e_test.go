@@ -300,6 +300,133 @@ func TestLocalRealBinariesE2E(t *testing.T) {
 		assertZeroRunDirs(t, filepath.Join(vmRoot, "var", "tmp", "fibcolab"))
 		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
 	})
+
+	// 5. Real-binary J6 Lucas & Pair E2E (TitanCert v1.2, LUCC v1, Pell identity, D-08) at 0 CU / 0 USD.
+	for _, n := range []uint64{0, 92, 93, 100_000} {
+		t.Run("CrossVerify_Lucas_CertOnly", func(t *testing.T) {
+			t.Parallel()
+			orch, _, vmRoot := makeOrch(t)
+			outDir := t.TempDir()
+			rep, err := orch.CrossVerify(t.Context(), CrossVerifyRequest{
+				N:               n,
+				Sequence:        "lucas",
+				GPUTier:         "L4",
+				YesSpendCU:      true,
+				MaxCU:           0.5,
+				Timeout:         3 * time.Minute,
+				Precision:       34,
+				ChallengePrimes: 16,
+				MerkleChunk:     "16M",
+				CPUAlgo:         "fast",
+				CertOutPath:     filepath.Join(outDir, "lucas.cert.json"),
+				ReportOutPath:   filepath.Join(outDir, "lucas.report.json"),
+			})
+			if err != nil {
+				t.Fatalf("CrossVerify(lucas, %d) failed: %v", n, err)
+			}
+			if !rep.OK || rep.Sequence != "lucas" || rep.ProofStatus != report.ProofRemoteDualEngine || !rep.Ed25519Verified || !rep.SessionStopped || !rep.RemotePurged {
+				t.Fatalf("CrossVerify(lucas, %d) unexpected report: %+v", n, rep)
+			}
+			if rep.Comparison == nil || !rep.Comparison.Match || !rep.Comparison.LUCCSHA256Match || !rep.Comparison.LucasIdentityMatch || rep.LUCCSHA256 == "" {
+				t.Fatalf("CrossVerify(lucas, %d) comparison failed: %+v", n, rep.Comparison)
+			}
+			assertZeroResidualDir(t, filepath.Join(vmRoot, "tmp"))
+			assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+		})
+	}
+
+	t.Run("CrossVerify_Pair_RemoteVerifyAndPull", func(t *testing.T) {
+		t.Parallel()
+		orch, _, vmRoot := makeOrch(t)
+		outDir := t.TempDir()
+		pullPath := filepath.Join(outDir, "pair_100k.fibc")
+		rep, err := orch.CrossVerify(t.Context(), CrossVerifyRequest{
+			N:                100_000,
+			Sequence:         "pair",
+			GPUTier:          "L4",
+			YesSpendCU:       true,
+			MaxCU:            0.5,
+			Timeout:          3 * time.Minute,
+			Precision:        34,
+			ChallengePrimes:  16,
+			MerkleChunk:      "16M",
+			RemoteFIBCVerify: true,
+			PullFIBCPath:     pullPath,
+		})
+		if err != nil {
+			t.Fatalf("CrossVerify(pair, remote+pull) failed: %v", err)
+		}
+		if !rep.OK || rep.Sequence != "pair" || rep.ProofStatus != report.ProofLocalFIBCVerified || !rep.Comparison.Match || !rep.Comparison.FIBCSHA256Match || !rep.Comparison.LUCCSHA256Match || !rep.Comparison.LucasIdentityMatch {
+			t.Fatalf("CrossVerify(pair) unexpected report: %+v cmp=%+v", rep, rep.Comparison)
+		}
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "tmp"))
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+	})
+
+	for _, mode := range []string{"gpu", "cpu"} {
+		t.Run("Run_Lucas_PullLUCC_"+mode, func(t *testing.T) {
+			t.Parallel()
+			orch, _, vmRoot := makeOrch(t)
+			outDir := t.TempDir()
+			pullPath := filepath.Join(outDir, "lucas_100k.lucc")
+			rep, err := orch.Run(t.Context(), RunRequest{
+				N:               100_000,
+				Sequence:        "lucas",
+				Mode:            mode,
+				GPUTier:         "L4",
+				YesSpendCU:      true,
+				MaxCU:           0.5,
+				Timeout:         3 * time.Minute,
+				Precision:       15,
+				ChallengePrimes: 16,
+				MerkleChunk:     "16M",
+				PullFIBCPath:    pullPath,
+				CertOutPath:     filepath.Join(outDir, "lucas.cert.json"),
+			})
+			if err != nil {
+				t.Fatalf("Run(lucas, %s) failed: %v", mode, err)
+			}
+			if !rep.OK || rep.Sequence != "lucas" || rep.ProofStatus != report.ProofLocalFIBCVerified || !rep.Ed25519Verified || !rep.RemotePurged {
+				t.Fatalf("Run(lucas, %s) unexpected report: %+v", mode, rep)
+			}
+			luccBytes, rErr := os.ReadFile(pullPath)
+			if rErr != nil {
+				t.Fatalf("read pulled .lucc: %v", rErr)
+			}
+			sum := sha256.Sum256(luccBytes)
+			if hex.EncodeToString(sum[:]) != rep.LUCCSHA256 {
+				t.Errorf("pulled .lucc sha256 mismatch: got %x want %s", sum, rep.LUCCSHA256)
+			}
+			assertZeroResidualDir(t, filepath.Join(vmRoot, "tmp"))
+			assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+		})
+	}
+
+	t.Run("SSH_Campaign_Lucas_RealFibtitan", func(t *testing.T) {
+		t.Parallel()
+		orch, _, vmRoot := makeSSHOrch(t)
+		outDir := t.TempDir()
+		rep, err := orch.Campaign(t.Context(), CampaignRequest{
+			Provider:        ProviderSSH,
+			Sequence:        "lucas",
+			Profile:         "A",
+			Steps:           "100000",
+			OutDir:          outDir,
+			YesSpendUSD:     true,
+			HourlyRateUSD:   1.50,
+			MaxUSD:          10.0,
+			StepTimeout:     1 * time.Hour,
+			CampaignTimeout: 2 * time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("SSH Campaign(lucas) real fibtitan failed: %v", err)
+		}
+		if !rep.OK || rep.Sequence != "lucas" || rep.OverallStatus != "PASS" || !rep.RemotePurged || len(rep.CertPaths) != 1 || !rep.Steps[0].Ed25519Verified {
+			t.Fatalf("SSH Campaign(lucas) unexpected report: %+v", rep)
+		}
+		assertZeroRunDirs(t, filepath.Join(vmRoot, "var", "tmp", "fibcolab"))
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+	})
 }
 
 func runEmulatedVMCommand(ctx context.Context, fc *colabcli.FakeClient, hostArts *bundle.HostArtifacts, argv []string) (*colabcli.ExecResult, error) {

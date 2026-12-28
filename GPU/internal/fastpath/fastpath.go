@@ -16,6 +16,7 @@ import (
 
 const (
 	r0MaxIndex             uint64 = 93
+	r0LucasMaxIndex        uint64 = 92
 	greedyMaxPrefix        uint64 = 92
 	r0RAMBytes             uint64 = 4096
 	r1MinRAMBytes          uint64 = 64 * 1024
@@ -27,10 +28,13 @@ var (
 	ErrRAMBudgetExceeded = errors.New("fastpath: RAM budget exceeded")
 	// ErrInvalidDAGPlan is returned when ComputeDAG receives a malformed or out-of-order DAGPlan.
 	ErrInvalidDAGPlan = errors.New("fastpath: invalid DAG plan")
+	// ErrInvalidSequence is returned when Options.Sequence is outside {fib, lucas, pair}.
+	ErrInvalidSequence = errors.New("fastpath: invalid sequence")
 )
 
 // Options configures single-target and DAG in-process evaluation.
 type Options struct {
+	Sequence        string
 	SciPrecision    int
 	ChallengePrimes int
 	MaxRAMBytes     uint64
@@ -74,18 +78,24 @@ type DAGPlan struct {
 	TargetNodeIDs []int
 }
 
-// Result holds the verified output, digests, scientific notation, and sealed TitanCert for F(N).
+// Result holds the verified output, digests, scientific notation, and sealed TitanCert for F(N) / L(N).
 type Result struct {
-	N              uint64
-	Regime         string
-	Bitlen         uint64
-	Limbs          uint64
-	FIBCSHA256     string
-	BoundarySHA256 string
-	Sci            string
-	ElapsedMS      uint64
-	RAMPeakBytes   uint64
-	Certificate    oracle.TitanCertificate
+	N                   uint64
+	Sequence            string
+	Regime              string
+	Bitlen              uint64
+	Limbs               uint64
+	FIBCSHA256          string
+	BoundarySHA256      string
+	Sci                 string
+	LucasBitlen         uint64
+	LucasLimbs          uint64
+	LUCCSHA256          string
+	LucasBoundarySHA256 string
+	LucasSci            string
+	ElapsedMS           uint64
+	RAMPeakBytes        uint64
+	Certificate         oracle.TitanCertificate
 }
 
 type fibPair struct {
@@ -105,8 +115,7 @@ func EstimateR1RAMBytes(n uint64) uint64 {
 	return max(r1MinRAMBytes, satMul64(resBytes, 6))
 }
 
-// ComputeSingle evaluates F(n) in-process (R0 uint64 registers for n <= 93, R1 Takahashi-GMP
-// 2-squares V3 + unified Lucas 1-product final step for n >= 94) and seals a TitanCertificate.
+// ComputeSingle evaluates F(n), L(n), or (F(n), L(n)) in-process and seals a TitanCertificate.
 func ComputeSingle(ctx context.Context, n uint64, opts Options) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -119,11 +128,17 @@ func ComputeSingle(ctx context.Context, n uint64, opts Options) (*Result, error)
 		return nil, err
 	}
 	estRAM := EstimateR1RAMBytes(n)
+	if norm.Sequence == "pair" && n > r0LucasMaxIndex {
+		estRAM = satMul64(estRAM, 2)
+	}
 	if norm.MaxRAMBytes > 0 && estRAM > norm.MaxRAMBytes {
 		return nil, fmt.Errorf("%w: estimated %d bytes > budget %d bytes", ErrRAMBudgetExceeded, estRAM, norm.MaxRAMBytes)
 	}
 
 	start := time.Now()
+	if norm.Sequence != "fib" {
+		return computeLucasOrPairSingle(ctx, n, estRAM, start, norm)
+	}
 	if n <= r0MaxIndex {
 		return computeR0Single(n, estRAM, start, norm)
 	}
@@ -145,6 +160,9 @@ func ComputeDAG(ctx context.Context, plan DAGPlan, opts Options) ([]*Result, err
 		return nil, err
 	}
 	estRAM := EstimateR1RAMBytes(maxN)
+	if norm.Sequence == "pair" && maxN > r0LucasMaxIndex {
+		estRAM = satMul64(estRAM, 2)
+	}
 	if norm.MaxRAMBytes > 0 && estRAM > norm.MaxRAMBytes {
 		return nil, fmt.Errorf("%w: estimated %d bytes > budget %d bytes", ErrRAMBudgetExceeded, estRAM, norm.MaxRAMBytes)
 	}
@@ -164,7 +182,7 @@ func ComputeDAG(ctx context.Context, plan DAGPlan, opts Options) ([]*Result, err
 		if !ok {
 			return nil, fmt.Errorf("%w: target node %d missing from live set", ErrInvalidDAGPlan, tid)
 		}
-		res, fErr := finalizeBigIntResult(pair.n, pair.fn, verifyPairCassiniModM1(pair.n, pair.fn, pair.fn1), estRAM, start, norm)
+		res, fErr := finalizeDAGPairResult(pair, estRAM, start, norm)
 		if fErr != nil {
 			return nil, fErr
 		}
@@ -173,7 +191,33 @@ func ComputeDAG(ctx context.Context, plan DAGPlan, opts Options) ([]*Result, err
 	return results, nil
 }
 
+func finalizeDAGPairResult(pair fibPair, estRAM uint64, start time.Time, opts Options) (*Result, error) {
+	cassiniOK := verifyPairCassiniModM1(pair.n, pair.fn, pair.fn1)
+	if opts.Sequence == "fib" {
+		return finalizeBigIntResult(pair.n, pair.fn, cassiniOK, estRAM, start, opts)
+	}
+	// L(n) = 2*F(n+1) - F(n) in O(L) linear time from the already-computed DAG pair.
+	ln := new(big.Int).Lsh(pair.fn1, 1)
+	ln.Sub(ln, pair.fn)
+	regime := "R1"
+	if pair.n <= r0LucasMaxIndex {
+		regime = "R0"
+	}
+	if opts.Sequence == "lucas" {
+		return buildSealedLucasResult(pair.n, regime, oracle.ExactBitlenLucas(pair.n), bigIntToLimbs(ln), cassiniOK, estRAM, start, opts)
+	}
+	return buildSealedPairResult(pair.n, regime, oracle.ExactBitlen(pair.n), bigIntToLimbs(pair.fn),
+		oracle.ExactBitlenLucas(pair.n), bigIntToLimbs(ln), cassiniOK, estRAM, start, opts)
+}
+
 func normalizeOptions(opts Options) (Options, error) {
+	switch opts.Sequence {
+	case "", "fib":
+		opts.Sequence = "fib"
+	case "lucas", "pair":
+	default:
+		return Options{}, fmt.Errorf("%w: %q", ErrInvalidSequence, opts.Sequence)
+	}
 	if opts.SciPrecision == 0 {
 		opts.SciPrecision = fibc.DefaultSciPrecision
 	}

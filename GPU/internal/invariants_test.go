@@ -37,6 +37,12 @@ var goldenVectors = []goldenVector{
 	{File: "fib_10.fibc", N: 10, Bitlen: 6, ByteLen: 32, SHA256: "f79e25801337ebbd09b18b2472c262daa98e6fd40ca68cf94bb03536e1d3665b"},
 	{File: "fib_93.fibc", N: 93, Bitlen: 64, ByteLen: 32, SHA256: "09d4cd1a9ef5b7c8e0f422d89e80d9cff8edeb61b338d5a3d3e874b4e318a08c"},
 	{File: "fib_94.fibc", N: 94, Bitlen: 65, ByteLen: 40, SHA256: "4ceedd994c273333e2ae4a89099f651904bb9a1a9f563533d55eb44cee7d52cc"},
+	{File: "lucas_0.lucc", N: 0, Bitlen: 2, ByteLen: 32, SHA256: "4235ada0e1c6eb91158c30e0d04e02d33943f13c5b8ec7b211b730e25976d156"},
+	{File: "lucas_1.lucc", N: 1, Bitlen: 1, ByteLen: 32, SHA256: "7aec85ac944b7adcc4d325dbc74fdeb8a317d0ff3d9ab97ee33711cdcae39062"},
+	{File: "lucas_2.lucc", N: 2, Bitlen: 2, ByteLen: 32, SHA256: "81fb8d68a670375be5f61ee84d23b771d1e4b597033fe7b20b93af6e2f1052b0"},
+	{File: "lucas_10.lucc", N: 10, Bitlen: 7, ByteLen: 32, SHA256: "89576a3f1a41cc622573a869f251db827d9a797cd0f8eafb3dee7a9cb91d3e8b"},
+	{File: "lucas_92.lucc", N: 92, Bitlen: 64, ByteLen: 32, SHA256: "e03abfd1e476281d84b2eba3a8e4379ae19199849b24164c62dfbb0a2dd0283f"},
+	{File: "lucas_93.lucc", N: 93, Bitlen: 65, ByteLen: 40, SHA256: "d00efd1260458d98c87bdc99a476def29b79edaa61d093c953a0db741647660f"},
 }
 
 func fibTitanRoot(t *testing.T) string {
@@ -464,9 +470,21 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected out-of-range markdown line anchor rejection")
 	}
 
-	// 11. GoldenVectorsAligned negative case.
+	// 11. GoldenVectorsAligned negative cases (missing all vectors, and missing .lucc vectors).
 	if err := checkGoldenVectors(t.TempDir(), ""); err == nil {
 		t.Error("expected missing golden vectors rejection")
+	}
+	if !isBinaryPath("contracts/lucas_93.lucc") {
+		t.Error("expected isBinaryPath to classify .lucc as binary")
+	}
+	fibOnlyDir := t.TempDir()
+	for _, gv := range goldenVectors {
+		if strings.HasSuffix(gv.File, ".fibc") {
+			_ = os.WriteFile(filepath.Join(fibOnlyDir, gv.File), make([]byte, gv.ByteLen), 0o600)
+		}
+	}
+	if err := checkGoldenVectors(fibOnlyDir, ""); err == nil {
+		t.Error("expected missing .lucc golden vectors rejection")
 	}
 
 	// 12. NoBase10Residuals negative cases.
@@ -566,7 +584,7 @@ func isIgnoredOutput(rel string) bool {
 }
 
 func isBinaryPath(rel string) bool {
-	for _, suffix := range []string{".fibc", ".fibs", ".fibm", ".zst", ".png", ".ico", ".tar.gz", ".zip"} {
+	for _, suffix := range []string{".fibc", ".lucc", ".fibs", ".fibm", ".zst", ".png", ".ico", ".tar.gz", ".zip"} {
 		if strings.HasSuffix(rel, suffix) {
 			return true
 		}
@@ -1553,7 +1571,7 @@ func checkGoldenVectors(contractsDir, refContractsDir string) error {
 	}
 	foundFiles := 0
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".fibc") {
+		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".fibc") && !strings.HasSuffix(entry.Name(), ".lucc")) {
 			continue
 		}
 		if _, ok := expectedFiles[entry.Name()]; !ok {
@@ -1562,7 +1580,7 @@ func checkGoldenVectors(contractsDir, refContractsDir string) error {
 		foundFiles++
 	}
 	if foundFiles != len(expectedFiles) {
-		return fmt.Errorf("expected %d .fibc files in %s, found %d", len(expectedFiles), contractsDir, foundFiles)
+		return fmt.Errorf("expected %d .fibc/.lucc files in %s, found %d", len(expectedFiles), contractsDir, foundFiles)
 	}
 
 	for _, gv := range goldenVectors {

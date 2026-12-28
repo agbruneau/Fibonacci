@@ -22,6 +22,7 @@ import type {
   JobTargetRequest,
   PlanResponseDTO,
   RemoteProvider,
+  SequenceMode,
   TargetID,
 } from '../types/api';
 
@@ -69,6 +70,7 @@ export function StudioView(): ReactElement {
   } = useCockpit();
 
   const [mode, setMode] = useState<InputMode>('single');
+  const [sequence, setSequence] = useState<SequenceMode>('fib');
   const [nValue, setNValue] = useState<string>('1000000');
   const [listValue, setListValue] = useState<string>('1000,100000,1000000');
   const [rangeValue, setRangeValue] = useState<string>('90..100');
@@ -120,18 +122,34 @@ export function StudioView(): ReactElement {
     if (!activeJob) {
       return false;
     }
-    const completed = activeJob.targets.filter(
-      (t) => t.status === 'completed' && Boolean(t.sci) && Boolean(t.fibc_sha256) && Boolean(t.merkle_root_sha256),
-    );
+    const seq = activeJob.sequence ?? 'fib';
+    const completed = activeJob.targets.filter((t) => {
+      if (t.status !== 'completed') {
+        return false;
+      }
+      if (seq === 'lucas') {
+        return Boolean(t.lucas_sci) && Boolean(t.lucc_sha256);
+      }
+      return Boolean(t.sci) && Boolean(t.fibc_sha256) && Boolean(t.merkle_root_sha256);
+    });
     if (completed.length < 2) {
       return false;
     }
     const first = completed[0]!;
+    if (seq === 'lucas') {
+      return completed.every(
+        (t) =>
+          t.lucas_sci === first.lucas_sci &&
+          t.lucc_sha256 === first.lucc_sha256 &&
+          t.lucas_merkle_root_sha256 === first.lucas_merkle_root_sha256,
+      );
+    }
     return completed.every(
       (t) =>
         t.sci === first.sci &&
         t.fibc_sha256 === first.fibc_sha256 &&
-        t.merkle_root_sha256 === first.merkle_root_sha256,
+        t.merkle_root_sha256 === first.merkle_root_sha256 &&
+        (seq !== 'pair' || (t.lucas_sci === first.lucas_sci && t.lucc_sha256 === first.lucc_sha256)),
     );
   }, [activeJob]);
 
@@ -226,6 +244,7 @@ export function StudioView(): ReactElement {
     try {
       const res = await api.runPlan({
         n: parsed.canonical,
+        sequence,
         targets: selectedTargets,
         gpu_profile: colabTier === 'L4' ? 'L4' : colabTier === 'A100' ? 'A100-40' : colabTier === 'T4' ? 'T4' : colabTier === 'H100' ? 'H100-80' : colabTier === 'G4' ? 'G4-96' : 'CPU',
       });
@@ -283,6 +302,7 @@ export function StudioView(): ReactElement {
     });
 
     const base: CreateJobRequest = {
+      sequence,
       targets,
       merkle_chunk: merkleChunk,
       precision,
@@ -476,6 +496,22 @@ export function StudioView(): ReactElement {
 
         <div className="form-grid-3">
           <div className="field">
+            <label className="field-label" htmlFor="studio-sequence">
+              <span>Séquence (--sequence)</span>
+            </label>
+            <select
+              id="studio-sequence"
+              className="select mono"
+              value={sequence}
+              onChange={(e) => setSequence(e.target.value as SequenceMode)}
+            >
+              <option value="fib">fib — Fibonacci F(N) (défaut)</option>
+              <option value="lucas">lucas — Lucas L(N) (LUCC v1)</option>
+              <option value="pair">pair — Paire (F(N), L(N)) (v1.2)</option>
+            </select>
+          </div>
+
+          <div className="field">
             <label className="field-label" htmlFor="studio-merkle">
               <span>--merkle-chunk (synchronisé 3 moteurs)</span>
             </label>
@@ -494,33 +530,29 @@ export function StudioView(): ReactElement {
           </div>
 
           <div className="field">
-            <label className="field-label" htmlFor="studio-precision">
-              <span>Précision scientifique (-p)</span>
-            </label>
-            <input
-              id="studio-precision"
-              type="number"
-              min={1}
-              max={34}
-              className="input mono tabular-nums"
-              value={precision}
-              onChange={(e) => setPrecision(Number(e.target.value))}
-            />
-          </div>
-
-          <div className="field">
-            <label className="field-label" htmlFor="studio-primes">
-              <span>Challenge primes (16..32)</span>
-            </label>
-            <input
-              id="studio-primes"
-              type="number"
-              min={16}
-              max={32}
-              className="input mono tabular-nums"
-              value={challengePrimes}
-              onChange={(e) => setChallengePrimes(Number(e.target.value))}
-            />
+            <span className="field-label">Précision (-p) &amp; Primes (16..32)</span>
+            <div className="flex-row gap-2">
+              <input
+                id="studio-precision"
+                type="number"
+                min={1}
+                max={34}
+                className="input mono tabular-nums"
+                value={precision}
+                onChange={(e) => setPrecision(Number(e.target.value))}
+                aria-label="Précision scientifique (-p)"
+              />
+              <input
+                id="studio-primes"
+                type="number"
+                min={16}
+                max={32}
+                className="input mono tabular-nums"
+                value={challengePrimes}
+                onChange={(e) => setChallengePrimes(Number(e.target.value))}
+                aria-label="Challenge primes (16..32)"
+              />
+            </div>
           </div>
         </div>
 
@@ -664,6 +696,7 @@ export function StudioView(): ReactElement {
                     value={colabTier}
                     onChange={(e) => setColabTier(e.target.value as ColabGPUTier)}
                   >
+                    <option value="best">best (meilleur GPU dispo : H100 → T4)</option>
                     <option value="L4">L4 (mesuré)</option>
                     <option value="A100">A100 (mesuré)</option>
                     <option value="T4">T4 (--burn-rate requis)</option>
@@ -837,7 +870,8 @@ export function StudioView(): ReactElement {
           <div className="card-header">
             <div>
               <h2 className="card-title">
-                Job actif <code className="mono">{activeJob.job_id}</code>
+                Job actif <code className="mono">{activeJob.job_id}</code>{' '}
+                <span className="badge badge-info mono">{activeJob.sequence ?? 'fib'}</span>
               </h2>
               <p className="card-subtitle tabular-nums">
                 N = {formatUint64Grouped(activeJob.n)} · Merkle {activeJob.merkle_chunk} · Durée{' '}
@@ -932,17 +966,42 @@ export function StudioView(): ReactElement {
                         <div className="mono text-xs text-danger">{target.error_code}</div>
                       )}
                     </td>
-                    <td className="mono text-xs tabular-nums nowrap">{target.sci ?? '—'}</td>
+                    <td className="mono text-xs tabular-nums nowrap">
+                      <div className="flex-col gap-1">
+                        {target.sci && <span>F: {target.sci}</span>}
+                        {target.lucas_sci && <span>L: {target.lucas_sci}</span>}
+                        {!target.sci && !target.lucas_sci && <span>—</span>}
+                      </div>
+                    </td>
                     <td className="mono text-xs">
                       <div className="flex-col gap-1">
-                        <span title={target.fibc_sha256}>
-                          <span className="text-muted">FIBC </span>
-                          {target.fibc_sha256 ? `${target.fibc_sha256.slice(0, 14)}…` : '—'}
-                        </span>
-                        <span title={target.merkle_root_sha256}>
-                          <span className="text-muted">Merkle </span>
-                          {target.merkle_root_sha256 ? `${target.merkle_root_sha256.slice(0, 14)}…` : '—'}
-                        </span>
+                        {target.fibc_sha256 && (
+                          <span title={target.fibc_sha256}>
+                            <span className="text-muted">FIBC </span>
+                            {target.fibc_sha256.slice(0, 14)}…
+                          </span>
+                        )}
+                        {target.lucc_sha256 && (
+                          <span title={target.lucc_sha256}>
+                            <span className="text-muted">LUCC </span>
+                            {target.lucc_sha256.slice(0, 14)}…
+                          </span>
+                        )}
+                        {target.merkle_root_sha256 && (
+                          <span title={target.merkle_root_sha256}>
+                            <span className="text-muted">Merkle </span>
+                            {target.merkle_root_sha256.slice(0, 14)}…
+                          </span>
+                        )}
+                        {target.lucas_merkle_root_sha256 && (
+                          <span title={target.lucas_merkle_root_sha256}>
+                            <span className="text-muted">L-Merkle </span>
+                            {target.lucas_merkle_root_sha256.slice(0, 14)}…
+                          </span>
+                        )}
+                        {!target.fibc_sha256 && !target.lucc_sha256 && !target.merkle_root_sha256 && !target.lucas_merkle_root_sha256 && (
+                          <span>—</span>
+                        )}
                       </div>
                     </td>
                     <td className="mono tabular-nums nowrap">{formatDurationMs(target.elapsed_ms)}</td>
@@ -950,7 +1009,15 @@ export function StudioView(): ReactElement {
                       {formatBytes(target.peak_ram_bytes)} / {formatBytes(target.peak_disk_bytes)}
                     </td>
                     <td>
-                      <ProofBadge status={target.proof_status} />
+                      <div className="flex-col gap-1">
+                        <ProofBadge status={target.proof_status} />
+                        {target.lucas_identity_ok !== undefined && (
+                          <StatusBadge
+                            status={target.lucas_identity_ok ? 'ok' : 'failed'}
+                            label={target.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                          />
+                        )}
+                      </div>
                       {target.cert_artifact_id && (
                         <div>
                           <button

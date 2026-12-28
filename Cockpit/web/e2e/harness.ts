@@ -240,7 +240,7 @@ function prepareSandboxRepo(monorepoRoot: string, tmpRoot: string): string {
   const realContractsDir = path.join(monorepoRoot, 'GPU', 'contracts');
   if (fs.existsSync(realContractsDir)) {
     for (const entry of fs.readdirSync(realContractsDir)) {
-      if (entry.endsWith('.fibc')) {
+      if (entry.endsWith('.fibc') || entry.endsWith('.lucc')) {
         fs.copyFileSync(path.join(realContractsDir, entry), path.join(gpuContractsDir, entry));
       }
     }

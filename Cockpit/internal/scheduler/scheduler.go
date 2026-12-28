@@ -156,6 +156,7 @@ func (s *Scheduler) SubmitCompute(req domain.CreateJobRequestDTO) (domain.JobDTO
 		targets[i] = domain.TargetResultDTO{
 			TargetID:  req.Targets[i].TargetID,
 			Engine:    domain.EngineForTargetID(req.Targets[i].TargetID),
+			Sequence:  req.Sequence,
 			Status:    domain.JobStatusQueued,
 			ErrorCode: domain.ErrCodeOK,
 			Logs:      []string{},
@@ -165,6 +166,7 @@ func (s *Scheduler) SubmitCompute(req domain.CreateJobRequestDTO) (domain.JobDTO
 	dto := domain.JobDTO{
 		JobID:       jobID,
 		JobKind:     domain.JobKindCompute,
+		Sequence:    req.Sequence,
 		N:           parsedN,
 		List:        req.List,
 		Range:       req.Range,

@@ -114,6 +114,8 @@ func ValidateMerkleChunk(raw string) (string, error) {
 // ValidateGPUTier validates a Colab GPU tier and returns its canonical casing.
 func ValidateGPUTier(raw string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "BEST", "AUTO":
+		return "best", nil
 	case "NONE":
 		return "none", nil
 	case "T4":
@@ -127,7 +129,7 @@ func ValidateGPUTier(raw string) (string, error) {
 	case "H100":
 		return "H100", nil
 	default:
-		return "", fmt.Errorf("unsupported gpu_tier %q (allowed: none, T4, L4, G4, A100, H100)", raw)
+		return "", fmt.Errorf("unsupported gpu_tier %q (allowed: best, none, T4, L4, G4, A100, H100)", raw)
 	}
 }
 
@@ -160,7 +162,7 @@ func TierRequiresBurnRate(tier string) bool {
 	if err != nil {
 		return true
 	}
-	return canon != "L4" && canon != "A100"
+	return canon != "L4" && canon != "A100" && canon != "best"
 }
 
 // ValidateSessionName enforces SEC-COL-03 session naming ^[a-z0-9][a-z0-9-]{1,30}$.
@@ -182,6 +184,21 @@ func ValidateStopTarget(name string) error {
 // IsValidHex64 reports whether s is a 64-character lowercase hexadecimal string.
 func IsValidHex64(s string) bool {
 	return hex64Re.MatchString(strings.ToLower(strings.TrimSpace(s)))
+}
+
+// ValidateSequence validates and normalizes sequence ("fib", "lucas", or "pair").
+// An empty string defaults to "fib".
+func ValidateSequence(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", SequenceFib:
+		return SequenceFib, nil
+	case SequenceLucas:
+		return SequenceLucas, nil
+	case SequencePair:
+		return SequencePair, nil
+	default:
+		return "", fmt.Errorf("invalid sequence %q (allowed: fib, lucas, pair)", raw)
+	}
 }
 
 // ValidateCreateJobRequest validates and normalizes a job creation request.
@@ -207,6 +224,12 @@ func ValidateCreateJobRequest(req *CreateJobRequestDTO) error {
 }
 
 func validateJobGlobalOptions(req *CreateJobRequestDTO) error {
+	seq, err := ValidateSequence(req.Sequence)
+	if err != nil {
+		return err
+	}
+	req.Sequence = seq
+
 	mc, err := ValidateMerkleChunk(req.MerkleChunk)
 	if err != nil {
 		return err

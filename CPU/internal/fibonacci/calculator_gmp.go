@@ -265,3 +265,114 @@ func (c *GMPCalculator) CalculateCore(ctx context.Context, reporter progress.Pro
 	progress.ReportStepProgress(reporter, &lastReported, 0, numBits)
 	return st.toStdBigIntAndClear(res), nil
 }
+
+// takahashiLucasFinalStep computes L(n) on the final bit (i == 0) in a single
+// GMP squaring (even n = 2k) or multiplication (odd n = 2k+1) from
+// (a, c) = (F(k), F(k-1)) without mutating st.a or st.c:
+//   - even (n = 2k):   L(2k)   = (a + 2*c)^2 - 2*(-1)^k
+//   - odd  (n = 2k+1): L(2k+1) = (a + 2*c)*(3*a + c) - (-1)^k
+func (st *gmpTakahashiState) takahashiLucasFinalStep(nOdd, signMinus bool) *gmp.Int {
+	// Form L(k) = a + 2c in t1.
+	st.t1.Lsh(st.c, 1)
+	st.t1.Add(st.t1, st.a)
+	if !nOdd {
+		st.t3.Mul(st.t1, st.t1)
+		if signMinus {
+			st.t3.AddUint32(st.t3, 2)
+		} else {
+			st.t3.SubUint32(st.t3, 2)
+		}
+		return st.t3
+	}
+	// Form L(k+1) = 3a + c in t2.
+	st.t2.Lsh(st.a, 1)
+	st.t2.Add(st.t2, st.a)
+	st.t2.Add(st.t2, st.c)
+	st.t3.Mul(st.t1, st.t2)
+	if signMinus {
+		st.t3.AddUint32(st.t3, 1)
+	} else {
+		st.t3.SubUint32(st.t3, 1)
+	}
+	return st.t3
+}
+
+func smallGMPSequenceResult(seq string, n uint64) SequenceResult {
+	if seq == SequenceLucas {
+		return SequenceResult{Lucas: calculateSmallLucas(n)}
+	}
+	return SequenceResult{Fib: calculateSmall(n), Lucas: calculateSmallLucas(n)}
+}
+
+func (st *gmpTakahashiState) finalizeSequence(seq string, nOdd, signMinus bool) SequenceResult {
+	var fibOut *big.Int
+	if seq == SequencePair {
+		fRes := st.takahashiFinalStep(nOdd, signMinus)
+		if fRes.Sign() == 0 {
+			fibOut = new(big.Int)
+		} else {
+			fibOut = new(big.Int).SetBytes(fRes.Bytes())
+		}
+	}
+	lRes := st.takahashiLucasFinalStep(nOdd, signMinus)
+	return SequenceResult{Fib: fibOut, Lucas: st.toStdBigIntAndClear(lRes)}
+}
+
+func (c *GMPCalculator) calculateSequenceCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (SequenceResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SequenceResult{}, err
+	}
+	seq := NormalizeSequence(opts.Sequence)
+	if seq == SequenceFib {
+		fVal, err := c.CalculateCore(ctx, reporter, n, opts)
+		return SequenceResult{Fib: fVal}, err
+	}
+	if n <= MaxLucasUint64 {
+		if reporter != nil {
+			reporter(1.0)
+		}
+		return smallGMPSequenceResult(seq, n), nil
+	}
+
+	normalizedOpts := normalizeOptions(opts)
+	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
+	parallelThreshold := float64(normalizedOpts.ParallelThreshold)
+
+	numBits := bits.Len64(n)
+	lastReported := -1.0
+
+	fkU64, fk1U64, startBit, done := advanceUint64PrefixForSequence(n, numBits, true)
+	if done {
+		progress.ReportStepProgress(reporter, &lastReported, 0, numBits)
+		return smallGMPSequenceResult(seq, n), nil
+	}
+
+	st := newGMPTakahashiState()
+	defer st.clearAll()
+
+	st.a.SetUint64(fkU64)
+	st.c.SetUint64(fk1U64 - fkU64)
+	signMinus := ((n >> (startBit + 1)) & 1) == 1
+
+	for i := startBit; i >= 1; i-- {
+		if err := ctx.Err(); err != nil {
+			return SequenceResult{}, err
+		}
+
+		bitSet := (n>>i)&1 == 1
+		inParallel := useParallel && float64(n>>(i+1))*FibonacciGrowthFactor > parallelThreshold
+		if err := st.takahashiStep(ctx, bitSet, signMinus, inParallel); err != nil {
+			return SequenceResult{}, err
+		}
+		signMinus = bitSet
+		progress.ReportStepProgress(reporter, &lastReported, i, numBits)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return SequenceResult{}, err
+	}
+
+	res := st.finalizeSequence(seq, n&1 == 1, signMinus)
+	progress.ReportStepProgress(reporter, &lastReported, 0, numBits)
+	return res, nil
+}

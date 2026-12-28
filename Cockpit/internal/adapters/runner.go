@@ -158,6 +158,10 @@ func (r *Runner) Plan(ctx context.Context, req domain.PlanRequestDTO) (domain.Pl
 	if err != nil {
 		return domain.PlanResponseDTO{}, fmt.Errorf("invalid index n: %w", err)
 	}
+	seq, seqErr := domain.ValidateSequence(req.Sequence)
+	if seqErr != nil {
+		return domain.PlanResponseDTO{}, seqErr
+	}
 	bitlen := domain.EstimateBitlenExact(n)
 	limbs := domain.LimbsCount(bitlen)
 	fibcBytes := domain.EstimateFIBCBytes(n)
@@ -178,7 +182,7 @@ func (r *Runner) Plan(ctx context.Context, req domain.PlanRequestDTO) (domain.Pl
 		resp.CPU = &cpuPlan
 	}
 	if wantGPU {
-		gpuPlan := r.planGPU(ctx, n, gpuEngine, req.Compact)
+		gpuPlan := r.planGPU(ctx, n, gpuEngine, req.Compact, seq)
 		resp.GPU = &gpuPlan
 	}
 	if wantColab {
@@ -347,6 +351,14 @@ func uint64Ptr(v uint64) *uint64 {
 
 func boolPtr(v bool) *bool {
 	return &v
+}
+
+func normalizedSequence(raw string) string {
+	seq, err := domain.ValidateSequence(raw)
+	if err != nil {
+		return domain.SequenceFib
+	}
+	return seq
 }
 
 func elapsedMS(start time.Time) uint64 {

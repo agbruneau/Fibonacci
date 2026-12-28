@@ -40,29 +40,50 @@ func selectInprocWriter(wantBin bool, binBuf *bytes.Buffer, merkleWriter io.Writ
 	}
 }
 
-func attachMerkleToCert(cert *oracle.TitanCertificate, chunkBytes uint64, mb *fibc.MerkleBuilder) error {
-	root, _, err := mb.Sum()
-	if err != nil {
-		return err
+func attachMerkleToCert(cert *oracle.TitanCertificate, chunkBytes uint64, roots []string) error {
+	if cert.Sequence == "pair" {
+		if len(roots) != 2 {
+			return fmt.Errorf("%w: expected 2 merkle roots for pair, got %d", errVerifyIntegrity, len(roots))
+		}
+		cert.MerkleChunkBytes = chunkBytes
+		cert.MerkleRootSHA256 = roots[0]
+		cert.LucasMerkleRootSHA256 = roots[1]
+		return oracle.SealCert(cert)
+	}
+	if len(roots) != 1 {
+		return fmt.Errorf("%w: expected 1 merkle root, got %d", errVerifyIntegrity, len(roots))
 	}
 	cert.MerkleChunkBytes = chunkBytes
-	cert.MerkleRootSHA256 = hex.EncodeToString(root[:])
+	if cert.Sequence == "lucas" {
+		cert.LucasMerkleRootSHA256 = roots[0]
+	} else {
+		cert.MerkleRootSHA256 = roots[0]
+	}
 	return oracle.SealCert(cert)
 }
 
 func attachPerFrameMerkle(results []*fastpath.Result, chunkBytes uint64, roots []string) error {
-	if len(roots) != len(results) {
-		return fmt.Errorf("%w: merkle frame count %d != results %d", errVerifyIntegrity, len(roots), len(results))
+	perItem := 1
+	if len(results) > 0 && results[0].Sequence == "pair" {
+		perItem = 2
 	}
-	for i := 0; i < len(results) && i < len(roots); i++ {
-		res := results[i]
-		res.Certificate.MerkleChunkBytes = chunkBytes
-		res.Certificate.MerkleRootSHA256 = roots[i]
-		if err := oracle.SealCert(&res.Certificate); err != nil {
+	if len(roots) != len(results)*perItem {
+		return fmt.Errorf("%w: merkle frame count %d != expected %d", errVerifyIntegrity, len(roots), len(results)*perItem)
+	}
+	for i := range results {
+		slice := roots[i*perItem : (i+1)*perItem]
+		if err := attachMerkleToCert(&results[i].Certificate, chunkBytes, slice); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func decodeAnyFrameHeader(buf []byte) (fibc.Header, error) {
+	if len(buf) >= 4 && string(buf[0:4]) == fibc.LucasMagic {
+		return fibc.DecodeLucasHeader(buf)
+	}
+	return fibc.DecodeHeader(buf)
 }
 
 type perFrameMerkleCollector struct {
@@ -90,7 +111,7 @@ func (c *perFrameMerkleCollector) Write(p []byte) (int, error) {
 			if c.hdrLen < fibc.HeaderSize {
 				continue
 			}
-			hdr, err := fibc.DecodeHeader(c.hdrBuf[:])
+			hdr, err := decodeAnyFrameHeader(c.hdrBuf[:])
 			if err != nil {
 				return 0, err
 			}
@@ -156,7 +177,7 @@ func purgeSpillDir(spillDir string) {
 }
 
 func isTempSpillName(name string) bool {
-	if strings.HasPrefix(name, ".fibtitan_slab_") || strings.HasSuffix(name, ".fibc.tmp") {
+	if strings.HasPrefix(name, ".fibtitan_slab_") || strings.HasSuffix(name, ".fibc.tmp") || strings.HasSuffix(name, ".lucc.tmp") {
 		return true
 	}
 	return strings.HasPrefix(name, ".fibtitan-") && strings.HasSuffix(name, ".tmp")
@@ -234,15 +255,35 @@ func emitCalcOutput(stdout io.Writer, cmd *Command, rep *CalcJSONReport) error {
 	if cmd.JSON {
 		return writeJSONOutput(stdout, rep)
 	}
-	switch cmd.Format {
-	case "none":
-		_, _ = fmt.Fprintf(stdout, "F(%d) bitlen=%d limbs=%d sha256=%s regime=%s engine=%s\n",
-			rep.N, rep.Bitlen, rep.Limbs, rep.FIBCSHA256, rep.Regime, rep.Engine)
+	switch rep.Sequence {
+	case "lucas":
+		if cmd.Format == "none" {
+			_, _ = fmt.Fprintf(stdout, "L(%d) bitlen=%d limbs=%d sha256=%s regime=%s engine=%s\n",
+				rep.N, rep.LucasBitlen, rep.LucasLimbs, rep.LUCCSHA256, rep.Regime, rep.Engine)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "L(%d) = %s (bitlen=%d, sha256=%s)\n",
+				rep.N, rep.LucasSci, rep.LucasBitlen, rep.LUCCSHA256)
+		}
+		return nil
+	case "pair":
+		if cmd.Format == "none" {
+			_, _ = fmt.Fprintf(stdout, "F(%d) bitlen=%d sha256=%s | L(%d) bitlen=%d sha256=%s regime=%s engine=%s\n",
+				rep.N, rep.Bitlen, rep.FIBCSHA256, rep.N, rep.LucasBitlen, rep.LUCCSHA256, rep.Regime, rep.Engine)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "F(%d) = %s | L(%d) = %s (fibc=%s, lucc=%s)\n",
+				rep.N, rep.Sci, rep.N, rep.LucasSci, rep.FIBCSHA256, rep.LUCCSHA256)
+		}
+		return nil
 	default:
-		_, _ = fmt.Fprintf(stdout, "F(%d) = %s (bitlen=%d, sha256=%s)\n",
-			rep.N, rep.Sci, rep.Bitlen, rep.FIBCSHA256)
+		if cmd.Format == "none" {
+			_, _ = fmt.Fprintf(stdout, "F(%d) bitlen=%d limbs=%d sha256=%s regime=%s engine=%s\n",
+				rep.N, rep.Bitlen, rep.Limbs, rep.FIBCSHA256, rep.Regime, rep.Engine)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "F(%d) = %s (bitlen=%d, sha256=%s)\n",
+				rep.N, rep.Sci, rep.Bitlen, rep.FIBCSHA256)
+		}
+		return nil
 	}
-	return nil
 }
 
 func emitListOutput(stdout io.Writer, cmd *Command, rep *ListJSONReport) error {
@@ -251,8 +292,17 @@ func emitListOutput(stdout io.Writer, cmd *Command, rep *ListJSONReport) error {
 	}
 	for i := range rep.Items {
 		it := &rep.Items[i]
-		_, _ = fmt.Fprintf(stdout, "F(%d) = %s (bitlen=%d, sha256=%s)\n",
-			it.N, it.Sci, it.Bitlen, it.FIBCSHA256)
+		switch it.Sequence {
+		case "lucas":
+			_, _ = fmt.Fprintf(stdout, "L(%d) = %s (bitlen=%d, sha256=%s)\n",
+				it.N, it.LucasSci, it.LucasBitlen, it.LUCCSHA256)
+		case "pair":
+			_, _ = fmt.Fprintf(stdout, "F(%d) = %s | L(%d) = %s (fibc=%s, lucc=%s)\n",
+				it.N, it.Sci, it.N, it.LucasSci, it.FIBCSHA256, it.LUCCSHA256)
+		default:
+			_, _ = fmt.Fprintf(stdout, "F(%d) = %s (bitlen=%d, sha256=%s)\n",
+				it.N, it.Sci, it.Bitlen, it.FIBCSHA256)
+		}
 	}
 	return nil
 }
@@ -264,8 +314,12 @@ func emitVerifyOutput(stdout io.Writer, cmd *Command, rep *VerifyJSONReport) err
 	if cmd.Quiet {
 		return nil
 	}
+	digest := rep.FIBCSHA256
+	if digest == "" {
+		digest = rep.LUCCSHA256
+	}
 	_, _ = fmt.Fprintf(stdout, "%s: kind=%s items=%d N=%d sha256=%s\n",
-		rep.Status, rep.TargetKind, rep.Items, rep.N, rep.FIBCSHA256)
+		rep.Status, rep.TargetKind, rep.Items, rep.N, digest)
 	if rep.Notice != "" {
 		_, _ = fmt.Fprintf(stdout, "notice: %s\n", rep.Notice)
 	}

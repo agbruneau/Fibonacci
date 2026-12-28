@@ -2224,6 +2224,28 @@ struct ToomPlan {
     return w2 - b1;
 }
 
+// Exact 128-bit Lucas bit-length matching internal/oracle.ExactBitlenLucas (0 float64).
+[[nodiscard]] inline uint64_t estimate_lucas_bitlen_exact(uint64_t n) noexcept {
+    if (n == 0ULL) {
+        return 2ULL;  // L(0) = 2 = 0b10
+    }
+    if (n == 1ULL) {
+        return 1ULL;  // L(1) = 1
+    }
+    constexpr uint64_t LOG2_PHI_HI = 0xb1b9d68a8e53425dULL;
+    constexpr uint64_t LOG2_PHI_LO = 0xe48fc7426f0c4428ULL;
+
+    const __uint128_t p = static_cast<__uint128_t>(n) * static_cast<__uint128_t>(LOG2_PHI_HI);
+    const __uint128_t q = static_cast<__uint128_t>(n) * static_cast<__uint128_t>(LOG2_PHI_LO);
+    const uint64_t p2 = static_cast<uint64_t>(p >> 64U);
+    const uint64_t p1 = static_cast<uint64_t>(p);
+    const uint64_t q1 = static_cast<uint64_t>(q >> 64U);
+
+    const __uint128_t w1_full = static_cast<__uint128_t>(p1) + static_cast<__uint128_t>(q1);
+    const uint64_t w2 = p2 + static_cast<uint64_t>(w1_full >> 64U);
+    return w2 + 1ULL;
+}
+
 namespace planner_detail {
 
 [[nodiscard]] inline uint64_t sat_add64(uint64_t a, uint64_t b) noexcept {

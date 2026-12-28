@@ -161,8 +161,8 @@ Vue d'ensemble : [`docs/ARCH.md`](docs/ARCH.md) ; référence détaillée :
 | `internal/calibration` | Calibration adaptative au matériel, micro-benchmarks, profils |
 | `internal/cli` / `internal/tui` | Couches de présentation (`ProgressReporter` / `ResultPresenter` partagés) ; sous-package `cli/completion` (génération complétion shell) |
 | `internal/config` | Parsing flags + variables d'environnement, estimation des seuils |
-| `internal/fibc` | Codec binaire canonique `"FIBC"` v1, `BoundarySHA256`, arbre de Merkle RFC 6962 en streaming, `sci61` et réduction Montgomery 64 bits (feuille pure, `0 unsafe`) |
-| `internal/oracle` | Oracle cryptographique compatible `GPU/` : `ExactBitlen` 128 bits, `IsPrime64` Sinclair-7, 42 `ForbiddenPrimes`, défis CSPRNG 63 bits, `FastDoublingModUint64` Montgomery, Binet 832 bits, `TitanCert v1/v1.1`, Ed25519 `FIBTITAN-SIG-V1`, `CompareCerts` (feuille pure, `0` dep) |
+| `internal/fibc` | Codec binaire canonique `"FIBC"` v1 et `"LUCC"` v1 (trames Lucas et flux bi-trames `pair`), `BoundarySHA256` / `LucasBoundarySHA256`, arbre de Merkle RFC 6962 en streaming, `sci61` et réduction Montgomery 64 bits (feuille pure, `0 unsafe`) |
+| `internal/oracle` | Oracle cryptographique compatible `GPU/` : `ExactBitlen` / `ExactBitlenLucas` 128 bits, `IsPrime64` Sinclair-7, 42 `ForbiddenPrimes`, défis CSPRNG 63 bits, `FastDoublingModUint64` / `FastDoublingLucasModUint64`, identité de Pell $L(N)^2 - 5F(N)^2 \equiv 4(-1)^N \pmod{p_i}$, Binet 832 bits, `TitanCert v1/v1.1/v1.2`, Ed25519 `FIBTITAN-SIG-V1`, `CompareCerts` v1.2 (feuille pure, `0` dep) |
 | `internal/progress` | Pattern observer (chemin de production : `Freeze`) |
 | `internal/{apperrors,clock,format,metrics,ui,testutil}` | Packages de support (feuilles) ; `clock` chronomètre calculs et calibration via `GetSystemTimePreciseAsFileTime` sous Windows (`100 ns`, `0 unsafe`) |
 | `test/e2e` | Tests bout-en-bout du binaire CLI (hors `internal/`) |
@@ -289,7 +289,8 @@ fibcalc [flags]
 |---|---|---|---|
 | `-n` | | 100 000 000 | Indice Fibonacci décimal strict (`0` ou `[1-9][0-9]*`, rejette `010`, `0x10`, `+5`, espaces, `1_000`, `1e9`). Un n dont l'estimation mémoire dépasse la RAM disponible de l'hôte (par défaut sans `-memory-limit`) ou le tas adressable par Go (`256 Tio` en 64 bits, soit n au-delà d'environ `1,08·10¹⁵` avec le budget par morceaux ADR-0017 ; `4 Gio` en 32 bits) est refusé avant allocation, code 4. Aucun argument positionnel : `fibcalc 100` est une erreur, code 4 |
 | `-algo` | | `all` | `fast`, `matrix`, `fft` ou `all` (comparaison) ; `gmp` en plus sous `-tags gmp` |
-| `-format` | | `none` | Format de sortie : `none` (résumé standard), `bin` (flux binaire canonique `FIBC` v1) ou `sci` (notation scientifique $O(1)$) |
+| `-sequence` | | `fib` | Suite cible : `fib` ($F(N)$, défaut), `lucas` ($L(N)$, `LUCC` v1) ou `pair` ($F(N)$ et $L(N)$, flux bi-trames `FIBC` v1 + `LUCC` v1) sur les 4 moteurs (`fast`, `matrix`, `fft`, `gmp`) |
+| `-format` | | `none` | Format de sortie : `none` (résumé standard), `bin` (flux binaire canonique `FIBC` v1 / `LUCC` v1) ou `sci` (notation scientifique $O(1)$) |
 | `-precision` | | `7` | Nombre de chiffres significatifs en notation scientifique (`1..34`, arrondi half-to-even) |
 | `-list` | | | Liste Fibonacci : `N` (`0..N`), `A..B` (plage contiguë) ou `n1,n2,...` (indices arbitraires) |
 | `-range` | | | Plage Fibonacci contiguë inclusive `A..B` (mutuellement exclusif avec `-list`) |
@@ -311,11 +312,11 @@ fibcalc [flags]
 | `-calibration-profile` | | | Chemin du profil de calibration |
 | `-profile-max-age` | | `168h` | Âge maximal d'un profil de calibration en cache avant recalibration |
 | `-cpuprofile` / `-memprofile` | | | Profils pprof (CPU pendant le calcul, tas après) écrits dans le fichier donné |
-| `-cert-out` | | | Écrit une attestation cryptographique `TitanCert v1.1` JSON compatible `GPU/` (`fibtitan`) |
+| `-cert-out` | | | Écrit une attestation cryptographique `TitanCert v1.1` (`fib`) ou `TitanCert v1.2` (`lucas`/`pair`, séparation stricte des clés et identité de Pell) compatible `GPU/` (`fibtitan`) |
 | `-merkle-chunk` | | `16M` (si `-cert-out`) | Taille de bloc Merkle RFC 6962 (`0` désactive ; puissance de 2 dans `1M..64M`) |
 | `-challenge-primes` | | `16` | Nombre de nombres premiers de défi CSPRNG 63 bits (`16..32`) |
-| `-sign-key` | | | Clé privée Ed25519 (permissions `0600` sous POSIX) pour signer `TitanCert v1.1` (`FIBTITAN-SIG-V1`) |
-| `-verify` | | | Vérifie un fichier `.fibc` (`VERIFIED_END_TO_END`) ou `.cert.json` (`CERT_CONSISTENT_NOT_E2E_PROOF`) |
+| `-sign-key` | | | Clé privée Ed25519 (permissions `0600` sous POSIX) pour signer `TitanCert v1.1/v1.2` (`FIBTITAN-SIG-V1`) |
+| `-verify` | | | Vérifie un fichier `.fibc` / `.lucc` / bi-trames `pair` (`VERIFIED_END_TO_END`) ou `.cert.json` `v1/v1.1/v1.2` (`CERT_CONSISTENT_NOT_E2E_PROOF`) |
 | `-merkle-root` / `-verify-pubkey` / `-require-ed25519` | | | Contrôles optionnels de racine Merkle RFC 6962 et de signature Ed25519 pour `-verify` / `-compare-cert` |
 | `-compare-cert` | | | Compare le certificat généré ou vérifié contre un certificat externe (`GPU/` `fibtitan`), code de sortie `3` en cas de divergence |
 | `-completion` | | | Script de complétion (`bash`, `zsh`, `fish`, `powershell`) |
@@ -326,6 +327,8 @@ Exemples :
 ```bash
 ./fibcalc -n 10000000 -algo all -d                  # compare les trois algorithmes
 ./fibcalc -n 100 -algo fast -format bin -q > f100.fibc  # trame binaire FIBC v1
+./fibcalc -n 93 -algo fast -sequence lucas -format bin -q > l93.lucc  # trame binaire LUCC v1
+./fibcalc -n 1000 -algo all -sequence pair -cert-out p1000.cert.json  # attestation TitanCert v1.2 (F(N) + L(N))
 ./fibcalc -list 0..10000 -format sci -precision 7 -q    # liste en notation scientifique O(1)
 ./fibcalc -n 1000000000 -memory-limit 8G            # validation mémoire préalable
 ./fibcalc -calibrate                                # calibre les seuils pour cet hôte
@@ -365,7 +368,7 @@ Une variable `FIBCALC_*` n'est lue que si le flag correspondant est absent de la
 > fraîche de `--calibrate` / `--auto-calibrate` reste hors de cette règle : vous avez demandé une mesure,
 > elle est affichée, et c'est elle qui est enregistrée et appliquée.
 
-Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FIBCALC_ALGO`, `FIBCALC_TIMEOUT`,
+Liste complète : [`.env.example`](.env.example). Principales : `FIBCALC_N`, `FIBCALC_ALGO`, `FIBCALC_SEQUENCE`, `FIBCALC_TIMEOUT`,
 `FIBCALC_THRESHOLD`, `FIBCALC_FFT_THRESHOLD`, `FIBCALC_STRASSEN_THRESHOLD`, `FIBCALC_FORMAT`, `FIBCALC_PRECISION`, `FIBCALC_LIST`, `FIBCALC_RANGE`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`,
 `FIBCALC_CALIBRATION_PROFILE`, `FIBCALC_PROFILE_MAX_AGE` (168h), `FIBCALC_MEMORY_LIMIT`, `FIBCALC_GC_CONTROL` et
 [`NO_COLOR`](https://no-color.org/).

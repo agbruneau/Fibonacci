@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,14 +80,44 @@ func TestClassifyCLIErrorAndToWSLPath(t *testing.T) {
 		{"HTTP 429 too many ssh connections", ErrRateLimited},
 		{"404 session not found", ErrSessionNotFound},
 		{"HTTP 400 Backend rejected accelerator", ErrQuotaUnavailable},
+		{"HTTP 412 Precondition Failed", ErrQuotaUnavailable},
+		{"[colab] Allocation refused (precondition failed)", ErrQuotaUnavailable},
+		{"[colab] Allocation request for H100 timed out.", ErrQuotaUnavailable},
+		{"HTTPSConnectionPool: Read timed out", ErrQuotaUnavailable},
+		{"RemoteDisconnected('Remote end closed connection')", ErrQuotaUnavailable},
+		{"Connection aborted", ErrQuotaUnavailable},
 		{"HTTP 503 capacity unavailable", ErrQuotaUnavailable},
 		{"Permission denied (publickey)", ErrSSHUnavailable},
+		{"ssh: connect to host 10.0.0.1 port 22: Connection timed out", ErrSSHUnavailable},
 		{"unexpected crash", ErrTransport},
+		{
+			"╭─── Traceback (most recent call last) ───╮\n" +
+				"│ /home/u/urllib3/connectionpool.py:503 in _make_request │\n" +
+				"│   502   conn.request(...)                              │\n" +
+				"│ ❱ 503   self._validate_conn(conn)                      │\n" +
+				"╰────────────────────────────────────────────────────────╯\n" +
+				"SSLError: HTTPSConnectionPool(host='8080-gpu-t4-hm-ut-euw4c0-abc-c.europe-west4.prod.r.colab.dev', port=443): [SSL: RECORD_LAYER_FAILURE] (_ssl.c:1081)",
+			ErrTransport,
+		},
+		{
+			"Traceback (most recent call last):\n" +
+				"  File \"/usr/lib/python3/requests/adapters.py\", line 404, in send\n" +
+				"    resp = conn.urlopen(...)\n" +
+				"ssl.SSLError: [SSL: RECORD_LAYER_FAILURE] record layer failure (_ssl.c:400)\n",
+			ErrTransport,
+		},
 	}
 	for _, tc := range cases {
 		if err := ClassifyCLIError(1, "", tc.msg); !errors.Is(err, tc.want) {
 			t.Errorf("ClassifyCLIError(%q) = %v, want %v", tc.msg, err, tc.want)
 		}
+	}
+	richSSL := "╭─── Traceback (most recent call last) ───╮\n" +
+		strings.Repeat("│ /home/u/urllib3/connectionpool.py:503 in _make_request │\n", 12) +
+		"╰────────────────────────────────────────────────────────╯\n" +
+		"SSLError: [SSL: RECORD_LAYER_FAILURE] record layer failure"
+	if err := ClassifyCLIError(1, "", richSSL); !errors.Is(err, ErrTransport) || !strings.Contains(err.Error(), "RECORD_LAYER_FAILURE") {
+		t.Errorf("ClassifyCLIError(richSSL) = %v, want ErrTransport containing RECORD_LAYER_FAILURE", err)
 	}
 
 	wslCases := []struct {
@@ -685,5 +716,167 @@ func TestWSLClientEdgePathsAndHelpers(t *testing.T) {
 		},
 	}); !errors.Is(e, ErrColabNotFound) {
 		t.Errorf("NewWSLClient auto-resolve fail = %v", e)
+	}
+}
+
+func TestSupportsHighMemAndWSLEnvPropagation(t *testing.T) {
+	t.Parallel()
+
+	for _, tier := range []string{"", "none", "NONE", "T4", "t4", "A100", "a100"} {
+		if !SupportsHighMem(tier) {
+			t.Errorf("SupportsHighMem(%q) = false, want true", tier)
+		}
+	}
+	for _, tier := range []string{"L4", "l4", "G4", "g4", "H100", "h100"} {
+		if SupportsHighMem(tier) {
+			t.Errorf("SupportsHighMem(%q) = true, want false", tier)
+		}
+	}
+
+	// Verify NewSession strips --high-mem for H100/G4/L4 and keeps it for A100/T4,
+	// while propagating AssignRetries via context.
+	var seenArgs [][]string
+	var seenRetries []int
+	capture := func(ctx context.Context, _ string, args []string) (string, string, int, error) {
+		cp := append([]string(nil), args...)
+		seenArgs = append(seenArgs, cp)
+		if r, ok := assignRetriesFromContext(ctx); ok {
+			seenRetries = append(seenRetries, r)
+		} else {
+			seenRetries = append(seenRetries, -1)
+		}
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " status ") {
+			return "[fc-hm] m-s-hm1 | Hardware: H100 | Shape: STANDARD | Variant: GPU | Status: IDLE\n", "", 0, nil
+		}
+		return "[colab] Session READY.\n", "", 0, nil
+	}
+	client, err := NewWSLClient(t.Context(), WSLClientConfig{
+		ColabBin: "/usr/bin/colab",
+		GOOS:     "linux",
+		RunFn:    capture,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zero := 0
+	if _, err := client.NewSession(t.Context(), NewSessionOptions{SessionName: "fc-hm", GPUTier: "H100", HighMem: true, AssignRetries: &zero}); err != nil {
+		t.Fatalf("NewSession(H100, high-mem): %v", err)
+	}
+	if _, err := client.NewSession(t.Context(), NewSessionOptions{SessionName: "fc-hm", GPUTier: "G4", HighMem: true, AssignRetries: &zero}); err != nil {
+		t.Fatalf("NewSession(G4, high-mem): %v", err)
+	}
+	if _, err := client.NewSession(t.Context(), NewSessionOptions{SessionName: "fc-hm", GPUTier: "A100", HighMem: true}); err != nil {
+		t.Fatalf("NewSession(A100, high-mem): %v", err)
+	}
+
+	// NewSession calls invokeColab("new", ...) then invokeColab("status", ...).
+	h100New := strings.Join(seenArgs[0], " ")
+	g4New := strings.Join(seenArgs[2], " ")
+	a100New := strings.Join(seenArgs[4], " ")
+	if strings.Contains(h100New, "--high-mem") || seenRetries[0] != 0 {
+		t.Errorf("H100 new args/retries unexpected: args=%q retries=%d", h100New, seenRetries[0])
+	}
+	if strings.Contains(g4New, "--high-mem") || seenRetries[2] != 0 {
+		t.Errorf("G4 new args/retries unexpected: args=%q retries=%d", g4New, seenRetries[2])
+	}
+	if !strings.Contains(a100New, "--high-mem") || seenRetries[4] != -1 {
+		t.Errorf("A100 new args/retries unexpected: args=%q retries=%d", a100New, seenRetries[4])
+	}
+
+	// Verify buildColabExecEnv sets defaults and merges WSLENV on Windows without clobbering.
+	envMap := func(kvs []string) map[string]string {
+		m := make(map[string]string, len(kvs))
+		for _, kv := range kvs {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				m[k] = v
+			}
+		}
+		return m
+	}
+
+	winEnv := envMap(buildColabExecEnv([]string{"PATH=/usr/bin"}, true, nil))
+	if winEnv["COLAB_CLI_ASSIGN_RETRIES"] != "1" || winEnv["COLAB_CLI_RETRY_BACKOFF"] != "5" || winEnv["COLAB_CLI_REQUEST_TIMEOUT"] != "120" {
+		t.Errorf("unexpected default win env: %+v", winEnv)
+	}
+	if winEnv["WSLENV"] != "COLAB_CLI_ASSIGN_RETRIES:COLAB_CLI_RETRY_BACKOFF:COLAB_CLI_REQUEST_TIMEOUT" {
+		t.Errorf("unexpected default WSLENV: %q", winEnv["WSLENV"])
+	}
+
+	// Override retries=0 and merge existing WSLENV without duplicating entries.
+	merged := envMap(buildColabExecEnv([]string{
+		"COLAB_CLI_ASSIGN_RETRIES=3",
+		"COLAB_CLI_RETRY_BACKOFF=15",
+		"COLAB_CLI_REQUEST_TIMEOUT=180",
+		"wslenv=FOO/u:COLAB_CLI_RETRY_BACKOFF:",
+	}, true, &zero))
+	if merged["COLAB_CLI_ASSIGN_RETRIES"] != "0" || merged["COLAB_CLI_RETRY_BACKOFF"] != "15" || merged["COLAB_CLI_REQUEST_TIMEOUT"] != "180" {
+		t.Errorf("unexpected overridden win env: %+v", merged)
+	}
+	if merged["WSLENV"] != "FOO/u:COLAB_CLI_RETRY_BACKOFF:COLAB_CLI_ASSIGN_RETRIES:COLAB_CLI_REQUEST_TIMEOUT" {
+		t.Errorf("unexpected merged WSLENV: %q", merged["WSLENV"])
+	}
+
+	// On Linux (isWSL=false), WSLENV is not injected.
+	linuxEnv := envMap(buildColabExecEnv([]string{"HOME=/home/u"}, false, nil))
+	if _, hasWSL := linuxEnv["WSLENV"]; hasWSL {
+		t.Errorf("unexpected WSLENV on Linux: %+v", linuxEnv)
+	}
+	if _, ok := assignRetriesFromContext(context.TODO()); ok {
+		t.Error("expected no retries in empty context")
+	}
+}
+
+func TestRemoteAgentEmitBufferlessOutStream(t *testing.T) {
+	t.Parallel()
+
+	src := string(RemoteAgentSource())
+	if !strings.Contains(src, `getattr(sys.stdout, "buffer", None)`) {
+		t.Fatal("remote_agent.py emit() must guard sys.stdout.buffer for IPython OutStream compatibility")
+	}
+
+	var pyBin string
+	for _, cand := range []string{"python3", "python"} {
+		if p, lookErr := exec.LookPath(cand); lookErr == nil {
+			if exec.CommandContext(t.Context(), p, "--version").Run() == nil {
+				pyBin = p
+				break
+			}
+		}
+	}
+	if pyBin == "" {
+		t.Skip("no working local python interpreter on PATH (structural guard already verified)")
+	}
+	agentPath := filepath.Join(t.TempDir(), "remote_agent.py")
+	if wErr := os.WriteFile(agentPath, RemoteAgentSource(), 0o600); wErr != nil {
+		t.Fatal(wErr)
+	}
+	specB64, err := EncodeAgentSpec(AgentSpec{Op: "unknown_noop_check"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate Colab IPython ipykernel.iostream.OutStream (no .buffer attribute).
+	driver := `
+import io, os, runpy, sys
+class FakeOutStream:
+    def __init__(self, real):
+        self._real = real
+    def write(self, s):
+        return self._real.write(s)
+    def flush(self):
+        self._real.flush()
+sys.stdout = FakeOutStream(sys.stdout)
+runpy.run_path(sys.argv[1], run_name="__main__")
+`
+	cmd := exec.CommandContext(t.Context(), pyBin, "-c", driver, agentPath)
+	cmd.Env = append(os.Environ(), "FIBCOLAB_SPEC_B64="+specB64)
+	out, runErr := cmd.CombinedOutput()
+	if runErr != nil {
+		t.Fatalf("remote_agent.py failed under bufferless OutStream: %v\noutput:\n%s", runErr, string(out))
+	}
+	resp, pErr := ParseAgentResponse(string(out))
+	if pErr != nil || resp.RC != 2 || !strings.Contains(resp.Error, "unknown op") {
+		t.Fatalf("ParseAgentResponse = (%+v, %v), raw=%q", resp, pErr, string(out))
 	}
 }

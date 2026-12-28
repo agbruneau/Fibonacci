@@ -784,3 +784,63 @@ func TestProgressStderrFlagAndEnv(t *testing.T) {
 		t.Error("expected malformed FIBCALC_PROGRESS_STDERR error")
 	}
 }
+
+func TestSequenceFlagEnvValidationAndOutputEstimate(t *testing.T) {
+	algos := []string{"fast", "matrix", "fft"}
+
+	for _, seq := range []string{SequenceFib, SequenceLucas, SequencePair} {
+		cfg, err := ParseConfig("fibcalc", []string{"-n", "100", "-sequence", seq}, io.Discard, algos)
+		if err != nil {
+			t.Fatalf("ParseConfig(-sequence %s): %v", seq, err)
+		}
+		if cfg.EffectiveSequence() != seq {
+			t.Errorf("EffectiveSequence() = %q, want %q", cfg.EffectiveSequence(), seq)
+		}
+	}
+
+	// Default sequence is fib.
+	defCfg, err := ParseConfig("fibcalc", []string{"-n", "100"}, io.Discard, algos)
+	if err != nil || defCfg.EffectiveSequence() != SequenceFib {
+		t.Fatalf("default sequence failed: cfg=%+v err=%v", defCfg, err)
+	}
+
+	// Env override FIBCALC_SEQUENCE.
+	t.Setenv("FIBCALC_SEQUENCE", "lucas")
+	envCfg, err := ParseConfig("fibcalc", []string{"-n", "100"}, io.Discard, algos)
+	if err != nil || envCfg.EffectiveSequence() != SequenceLucas {
+		t.Fatalf("FIBCALC_SEQUENCE=lucas failed: cfg=%+v err=%v", envCfg, err)
+	}
+
+	// CLI flag wins over env.
+	cliWin, err := ParseConfig("fibcalc", []string{"-n", "100", "-sequence", "pair"}, io.Discard, algos)
+	if err != nil || cliWin.EffectiveSequence() != SequencePair {
+		t.Fatalf("CLI flag -sequence pair did not override env: cfg=%+v err=%v", cliWin, err)
+	}
+
+	// Invalid sequence rejected as ConfigError.
+	_, err = ParseConfig("fibcalc", []string{"-n", "100", "-sequence", "tribonacci"}, io.Discard, algos)
+	if err == nil {
+		t.Fatal("expected error for invalid -sequence")
+	}
+	var cfgErr apperrors.ConfigError
+	if !errors.As(err, &cfgErr) {
+		t.Fatalf("expected apperrors.ConfigError, got %T", err)
+	}
+
+	// TUI + sequence pair rejected.
+	if _, err := ParseConfig("fibcalc", []string{"-tui", "-sequence", "pair"}, io.Discard, algos); err == nil {
+		t.Error("expected -tui -sequence pair conflict error")
+	}
+
+	// EstimateOutputBytes doubles binary/list estimates for pair mode.
+	fibEst := EstimateOutputBytes(AppConfig{N: 10000, OutputFile: "out.fibc", Format: FormatBin, Sequence: SequenceFib})
+	pairEst := EstimateOutputBytes(AppConfig{N: 10000, OutputFile: "out.pair", Format: FormatBin, Sequence: SequencePair})
+	if pairEst != 2*fibEst {
+		t.Errorf("pair EstimateOutputBytes = %d, want 2*%d", pairEst, fibEst)
+	}
+	listFibEst := EstimateOutputBytes(AppConfig{List: "0..100", OutputFile: "l.fibc", Format: FormatBin, Sequence: SequenceFib})
+	listPairEst := EstimateOutputBytes(AppConfig{List: "0..100", OutputFile: "l.pair", Format: FormatBin, Sequence: SequencePair})
+	if listPairEst != 2*listFibEst {
+		t.Errorf("pair list EstimateOutputBytes = %d, want 2*%d", listPairEst, listFibEst)
+	}
+}

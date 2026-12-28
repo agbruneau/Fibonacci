@@ -267,6 +267,7 @@ export function HistoryView(): ReactElement {
                 <tr>
                   <th>Date</th>
                   <th>Job</th>
+                  <th>Séquence</th>
                   <th>Indice N</th>
                   <th>Cibles</th>
                   <th>Statut</th>
@@ -277,38 +278,57 @@ export function HistoryView(): ReactElement {
                 </tr>
               </thead>
               <tbody>
-                {sortedJobs.map((job) => (
-                  <tr key={job.job_id}>
-                    <td className="mono text-xs nowrap tabular-nums">{formatHistoryTimestamp(job.created_at)}</td>
-                    <td className="mono text-xs nowrap">
-                      <span className="history-job-id" title={job.job_id}>
-                        {job.job_id}
-                      </span>
-                    </td>
-                    <td className="mono tabular-nums nowrap">{formatUint64Grouped(job.n)}</td>
-                    <td className="mono text-xs">{job.targets.map((t) => t.target_id).join(', ')}</td>
-                    <td className="nowrap">
-                      <StatusBadge status={job.status} />
-                    </td>
-                    <td className="mono tabular-nums nowrap">{formatDurationMs(job.elapsed_ms)}</td>
-                    <td className="mono text-xs nowrap">{job.targets[0]?.sci ?? '—'}</td>
-                    <td className="nowrap">
-                      <ProofBadge status={job.targets[0]?.proof_status} />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => {
-                          setActiveJobId(job.job_id);
-                          navigate('studio');
-                        }}
-                      >
-                        Ouvrir
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {sortedJobs.map((job) => {
+                  const firstTarget = job.targets[0];
+                  const seq = job.sequence ?? firstTarget?.sequence ?? 'fib';
+                  const sciLabel =
+                    firstTarget?.sci && firstTarget?.lucas_sci
+                      ? `F:${firstTarget.sci} / L:${firstTarget.lucas_sci}`
+                      : firstTarget?.sci || firstTarget?.lucas_sci || '—';
+                  return (
+                    <tr key={job.job_id}>
+                      <td className="mono text-xs nowrap tabular-nums">{formatHistoryTimestamp(job.created_at)}</td>
+                      <td className="mono text-xs nowrap">
+                        <span className="history-job-id" title={job.job_id}>
+                          {job.job_id}
+                        </span>
+                      </td>
+                      <td className="nowrap">
+                        <div className="flex-row gap-1 flex-wrap">
+                          <span className="badge badge-info mono">{seq}</span>
+                          {firstTarget?.lucas_identity_ok !== undefined && (
+                            <StatusBadge
+                              status={firstTarget.lucas_identity_ok ? 'ok' : 'failed'}
+                              label={firstTarget.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                            />
+                          )}
+                        </div>
+                      </td>
+                      <td className="mono tabular-nums nowrap">{formatUint64Grouped(job.n)}</td>
+                      <td className="mono text-xs">{job.targets.map((t) => t.target_id).join(', ')}</td>
+                      <td className="nowrap">
+                        <StatusBadge status={job.status} />
+                      </td>
+                      <td className="mono tabular-nums nowrap">{formatDurationMs(job.elapsed_ms)}</td>
+                      <td className="mono text-xs nowrap">{sciLabel}</td>
+                      <td className="nowrap">
+                        <ProofBadge status={firstTarget?.proof_status} />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setActiveJobId(job.job_id);
+                            navigate('studio');
+                          }}
+                        >
+                          Ouvrir
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

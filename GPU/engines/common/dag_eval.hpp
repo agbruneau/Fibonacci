@@ -132,13 +132,13 @@ namespace titan::common {
     return plan;
 }
 
-inline void execute_dag_session(
+inline void execute_dag_session_pair(
     const std::vector<u64>& targets,
     const TitanDagPlan* optional_dag,
     const TitanEvalOptions& opts,
     ThreadPool& pool,
     const std::function<std::vector<u64>(const TitanCommittedItem&)>& on_commit_get_challenge,
-    const std::function<void(int, const std::vector<u64>&)>& on_proof,
+    const std::function<void(int, const std::vector<u64>&, const std::vector<u64>&)>& on_proof_pair,
     u64* out_peak_disk_bytes = nullptr,
     std::string* out_io_backend_mode = nullptr,
     u64* out_total_read_bytes = nullptr,
@@ -146,6 +146,10 @@ inline void execute_dag_session(
     if (targets.empty()) {
         throw std::invalid_argument("targets cannot be empty");
     }
+    if (!detail::is_valid_sequence(opts.sequence)) {
+        throw std::invalid_argument("sequence must be fib, lucas, or pair");
+    }
+    const std::string_view seq = detail::normalized_sequence(opts.sequence);
 
     u64 total_bin_bytes = 0ULL;
 
@@ -155,12 +159,18 @@ inline void execute_dag_session(
         const TitanCommittedItem item =
             compute_target_pre_challenge(targets[0], 0, opts, pool, state);
         if (opts.format == "bin") {
-            total_bin_bytes = 24ULL + item.limbs * 8ULL;
+            if (seq == "fib") {
+                total_bin_bytes = 24ULL + item.limbs * 8ULL;
+            } else if (seq == "lucas") {
+                total_bin_bytes = 24ULL + item.lucas_limbs * 8ULL;
+            } else {
+                total_bin_bytes = (24ULL + item.limbs * 8ULL) + (24ULL + item.lucas_limbs * 8ULL);
+            }
         }
         const std::vector<u64> primes = on_commit_get_challenge(item);
-        const std::vector<u64> residues =
-            evaluate_challenge_residues_and_release(primes, state, &pool);
-        on_proof(0, residues);
+        const auto [fib_residues, lucas_residues] =
+            evaluate_challenge_pair_and_release(primes, state, &pool);
+        on_proof_pair(0, fib_residues, lucas_residues);
 
         // D-08 auto-purge checkpoint directories on complete success unless keep_checkpoints opt-in
         if (!opts.keep_checkpoints) {
@@ -197,7 +207,8 @@ inline void execute_dag_session(
         throw std::invalid_argument("DAG target_node_ids length mismatch");
     }
 
-    // Determine which nodes are needed as parents (requiring the pair (F(n), F(n+1))).
+    // Determine which nodes need the pair (F(n), F(n+1)): all parents, plus target nodes when
+    // sequence != "fib" so L(n) = 2*F(n+1) - F(n) is derived in O(L) linear time.
     std::vector<bool> needed_as_parent(plan->nodes.size(), false);
     for (const auto& node : plan->nodes) {
         if (node.parent_a >= 0) {
@@ -206,6 +217,14 @@ inline void execute_dag_session(
                 throw std::invalid_argument("DAG parent_a out of topological bounds");
             }
             needed_as_parent[static_cast<size_t>(node.parent_a)] = true;
+        }
+    }
+    if (seq != "fib") {
+        for (int nid : plan->target_node_ids) {
+            if (nid < 0 || static_cast<size_t>(nid) >= plan->nodes.size()) {
+                throw std::invalid_argument("DAG target_node_id out of bounds");
+            }
+            needed_as_parent[static_cast<size_t>(nid)] = true;
         }
     }
 
@@ -356,30 +375,86 @@ inline void execute_dag_session(
         --remaining_target_uses[static_cast<size_t>(nid)];
         const bool last_use = (remaining_target_uses[static_cast<size_t>(nid)] == 0);
 
-        TitanCommittedItem item = detail::commit_limbs_single_pass(
-            targets[item_idx], static_cast<int>(item_idx), nv.parent_cassini_ok, nv.fn, opts,
-            bin_out.get(), &total_bin_bytes, &pool);
+        detail::FrameCommitResult fib_res;
+        detail::FrameCommitResult lucas_res;
+        std::vector<u64> lucas_val;
+
+        if (seq != "lucas") {
+            fib_res = detail::commit_frame_single_pass(
+                targets[item_idx], false, nv.fn.data(), nv.fn.size(), opts, bin_out.get(),
+                &total_bin_bytes, &pool);
+        }
+        if (seq != "fib") {
+            lucas_val = detail::linear_comb_nonneg_par(nv.fn1, 2LL, nv.fn, -1LL, 0LL, pool);
+            lucas_res = detail::commit_frame_single_pass(
+                targets[item_idx], true, lucas_val.data(), lucas_val.size(), opts, bin_out.get(),
+                &total_bin_bytes, &pool);
+        }
+
+        TitanCommittedItem item = detail::build_committed_item_from_frames(
+            targets[item_idx], static_cast<int>(item_idx), nv.parent_cassini_ok, seq, opts,
+            (seq == "lucas") ? nullptr : &fib_res,
+            (seq == "fib") ? nullptr : &lucas_res);
 
         TitanSessionState item_state;
-        if (last_use) {
-            item_state.set_committed_limbs(std::move(nv.fn));
-            nv.fn.clear();
-            nv.fn.shrink_to_fit();
-            nv.fn1.clear();
-            nv.fn1.shrink_to_fit();
+        if (seq == "fib") {
+            if (last_use) {
+                item_state.set_committed_limbs(std::move(nv.fn));
+                nv.fn.clear();
+                nv.fn.shrink_to_fit();
+                nv.fn1.clear();
+                nv.fn1.shrink_to_fit();
+            } else {
+                item_state.set_committed_limbs(nv.fn);
+            }
+        } else if (seq == "lucas") {
+            item_state.set_committed_lucas_limbs(std::move(lucas_val));
+            if (last_use) {
+                nv.fn.clear();
+                nv.fn.shrink_to_fit();
+                nv.fn1.clear();
+                nv.fn1.shrink_to_fit();
+            }
         } else {
-            item_state.set_committed_limbs(nv.fn);
+            if (last_use) {
+                item_state.set_committed_pair_limbs(std::move(nv.fn), std::move(lucas_val));
+                nv.fn.clear();
+                nv.fn.shrink_to_fit();
+                nv.fn1.clear();
+                nv.fn1.shrink_to_fit();
+            } else {
+                item_state.set_committed_pair_limbs(nv.fn, std::move(lucas_val));
+            }
         }
 
         const std::vector<u64> primes = on_commit_get_challenge(item);
-        const std::vector<u64> residues =
-            evaluate_challenge_residues_and_release(primes, item_state, &pool);
-        on_proof(static_cast<int>(item_idx), residues);
+        const auto [fib_residues, lucas_residues] =
+            evaluate_challenge_pair_and_release(primes, item_state, &pool);
+        on_proof_pair(static_cast<int>(item_idx), fib_residues, lucas_residues);
     }
 
     if (out_peak_disk_bytes != nullptr) {
         *out_peak_disk_bytes = total_bin_bytes;
     }
+}
+
+inline void execute_dag_session(
+    const std::vector<u64>& targets,
+    const TitanDagPlan* optional_dag,
+    const TitanEvalOptions& opts,
+    ThreadPool& pool,
+    const std::function<std::vector<u64>(const TitanCommittedItem&)>& on_commit_get_challenge,
+    const std::function<void(int, const std::vector<u64>&)>& on_proof,
+    u64* out_peak_disk_bytes = nullptr,
+    std::string* out_io_backend_mode = nullptr,
+    u64* out_total_read_bytes = nullptr,
+    u64* out_total_write_bytes = nullptr) {
+    execute_dag_session_pair(
+        targets, optional_dag, opts, pool, on_commit_get_challenge,
+        [&](int idx, const std::vector<u64>& fib_res, const std::vector<u64>& lucas_res) {
+            on_proof(idx, !fib_res.empty() ? fib_res : lucas_res);
+        },
+        out_peak_disk_bytes, out_io_backend_mode, out_total_read_bytes, out_total_write_bytes);
 }
 
 }  // namespace titan::common

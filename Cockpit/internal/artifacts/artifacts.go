@@ -604,6 +604,8 @@ func classifyArtifactKind(name string) string {
 		return "cert"
 	case strings.HasSuffix(low, ".fibc"):
 		return "fibc"
+	case strings.HasSuffix(low, ".lucc"):
+		return "lucc"
 	default:
 		return "other"
 	}

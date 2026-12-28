@@ -109,6 +109,7 @@ var usageErrorSentinels = []error{
 	remoteprobe.ErrInvalidIndex,
 	remoteprobe.ErrUnknownProfile,
 	remoteprobe.ErrInvalidMode,
+	remoteprobe.ErrInvalidSequence,
 }
 
 // ExitCodeOf extracts the canonical ARC-07 exit code from any orchestrator error.

@@ -208,10 +208,22 @@ func TestCLIRunSubcommandsWithFakeOrchestrator(t *testing.T) {
 		t.Fatalf("auth-check text rc=%d out=%q", rc, out.String())
 	}
 
-	// probe (text and JSON)
+	// probe (text, JSON, and --gpu best / --gpu auto / --allow-unmeasured)
 	out.Reset()
 	if rc := r.run(t.Context(), []string{"probe", "--gpu", "L4", "--yes-spend-cu", "--max-cu", "0.5", "--json"}, &out, &errBuf); rc != ExitOK {
 		t.Fatalf("probe --json rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"probe", "--gpu", "best", "--yes-spend-cu", "--max-cu", "2.0", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("probe --gpu best rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"probe", "--gpu", "auto", "--yes-spend-cu", "--max-cu", "1.0", "--json"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("probe --gpu auto rc=%d err=%s", rc, errBuf.String())
+	}
+	out.Reset()
+	if rc := r.run(t.Context(), []string{"probe", "--gpu", "H100", "--allow-unmeasured", "--yes-spend-cu", "--max-cu", "2.0"}, &out, &errBuf); rc != ExitOK {
+		t.Fatalf("probe --gpu H100 --allow-unmeasured rc=%d err=%s", rc, errBuf.String())
 	}
 	out.Reset()
 	if rc := r.run(t.Context(), []string{"probe", "--gpu", "L4", "--yes-spend-cu", "--max-cu", "0.5"}, &out, &errBuf); rc != ExitOK {
@@ -518,5 +530,69 @@ func TestCLIProgressStderrFlagParsing(t *testing.T) {
 	var planRep report.PlanReport
 	if uErr := json.Unmarshal(out.Bytes(), &planRep); uErr != nil || !planRep.Feasible {
 		t.Fatalf("plan JSON polluted or invalid: err=%v out=%q", uErr, out.String())
+	}
+}
+
+func TestCLISequenceFlagParsingAndFormatting(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"plan", "1M", "--sequence", "lucas"},
+		{"plan", "1M", "--sequence=pair"},
+		{"run", "1M", "--sequence", "lucas", "--gpu", "L4", "--yes-spend-cu"},
+		{"cross-verify", "1M", "--sequence", "pair", "--gpu", "L4", "--yes-spend-cu"},
+		{"campaign", "--provider", "ssh", "--sequence", "lucas", "--profile", "B", "--dry-run"},
+	} {
+		cmd, err := ParseArgs(args)
+		if err != nil {
+			t.Errorf("ParseArgs(%v) failed: %v", args, err)
+			continue
+		}
+		if cmd.Sequence != "lucas" && cmd.Sequence != "pair" {
+			t.Errorf("ParseArgs(%v) sequence = %q", args, cmd.Sequence)
+		}
+	}
+
+	// PROTO-04: unknown --sequence rejected in ExitUsage.
+	if _, err := ParseArgs([]string{"run", "1M", "--sequence", "pell", "--gpu", "L4"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("ParseArgs(--sequence pell) err = %v, want ErrUsage", err)
+	}
+
+	// Pair doubles frame size: N=500M fib (~41.4 MiB) fits 64M, pair (~82.8 MiB) exceeds 64M.
+	if _, err := ParseArgs([]string{"run", "500M", "--sequence", "fib", "--gpu", "L4", "--pull-fibc", "a.fibc"}); err != nil {
+		t.Errorf("500M fib pull should fit 64M, got: %v", err)
+	}
+	if _, err := ParseArgs([]string{"run", "500M", "--sequence", "pair", "--gpu", "L4", "--pull-fibc", "a.fibc"}); !errors.Is(err, ErrUsage) {
+		t.Errorf("500M pair pull should exceed 64M, got: %v", err)
+	}
+
+	// Offline plan --sequence lucas & campaign --dry-run --sequence lucas (0 CU / 0 USD).
+	var out, errBuf bytes.Buffer
+	if rc := Run(t.Context(), []string{"plan", "1M", "--sequence", "lucas", "--gpu-profile", "L4"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "sequence=lucas") || !strings.Contains(out.String(), "lucas_bitlen=694242") {
+		t.Fatalf("Run(plan 1M --sequence lucas) rc=%d out=%q err=%s", rc, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if rc := Run(t.Context(), []string{"campaign", "--provider", "ssh", "--sequence", "lucas", "--profile", "B", "--dry-run"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "sequence=lucas") {
+		t.Fatalf("Run(campaign --sequence lucas --dry-run) rc=%d out=%q err=%s", rc, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	if err := emitRun(&out, &report.RunReport{
+		Command: "run", Sequence: "lucas", N: 10, LucasSci: "1.230000e+2", LUCCSHA256: "deadbeef",
+		ProofStatus: report.ProofRemoteCertConsistent, Ed25519Verified: true, Session: "fc-1",
+	}, false); err != nil || !strings.Contains(out.String(), "L(10) = 1.230000e+2") || !strings.Contains(out.String(), "lucc_sha256=deadbeef") {
+		t.Errorf("emitRun(lucas) = (%v, %q)", err, out.String())
+	}
+	out.Reset()
+	if err := emitRun(&out, &report.RunReport{
+		Command: "cross-verify", Sequence: "pair", N: 10, Sci: "5.500000e+1", LucasSci: "1.230000e+2",
+		FIBCSHA256: "aaa", LUCCSHA256: "bbb", ProofStatus: report.ProofRemoteDualEngine, Ed25519Verified: true, Session: "fc-1",
+	}, false); err != nil || !strings.Contains(out.String(), "F(10) = 5.500000e+1, L(10) = 1.230000e+2") {
+		t.Errorf("emitRun(pair) = (%v, %q)", err, out.String())
+	}
+	out.Reset()
+	printHelp(&out)
+	if !strings.Contains(out.String(), "--sequence <fib|lucas|pair>") {
+		t.Errorf("help text missing --sequence flag")
 	}
 }

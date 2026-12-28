@@ -11,6 +11,7 @@ coverage.html
 *.prof
 *.cert.json
 *.fibc
+*.lucc
 *.key
 *.pem
 *.pub

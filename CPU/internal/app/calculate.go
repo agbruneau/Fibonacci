@@ -40,6 +40,7 @@ func (a *Application) runCalculate(ctx context.Context, out io.Writer) int {
 	// Build output config and present results
 	outputCfg := cli.OutputConfig{
 		OutputFile:     a.Config.OutputFile,
+		Sequence:       a.Config.EffectiveSequence(),
 		Format:         formatMode,
 		FormatExplicit: a.Config.FormatExplicit,
 		Precision:      a.Config.EffectivePrecision(),
@@ -50,8 +51,8 @@ func (a *Application) runCalculate(ctx context.Context, out io.Writer) int {
 	return a.analyzeResultsWithOutput(results, outputCfg, out)
 }
 
-// runList executes a contiguous Fibonacci range or arbitrary index list with
-// streaming binary ("FIBC" v1), O(1) scientific, or pure-compute ("none") output.
+// runList executes a contiguous Fibonacci/Lucas range or arbitrary index list
+// with streaming binary (FIBC/LUCC v1), O(1) scientific, or pure-compute output.
 func (a *Application) runList(ctx context.Context, out io.Writer) int {
 	if code := a.validateMemoryBudget(out); code != apperrors.ExitSuccess {
 		return code
@@ -82,13 +83,84 @@ func (a *Application) runList(ctx context.Context, out io.Writer) int {
 	}
 	formatMode := a.Config.EffectiveFormat()
 	precision := a.Config.EffectivePrecision()
+	seq := a.Config.EffectiveSequence()
 
-	if a.Config.OutputFile != "" {
-		return a.runListToFile(ctx, out, spec, orchSpec, calc, opts, formatMode, precision)
+	if seq == config.SequencePair {
+		return a.runListPair(ctx, out, spec, orchSpec, calc, opts, formatMode, precision)
 	}
 
-	emit, flush := cli.StreamListOutput(out, formatMode, precision)
+	if a.Config.OutputFile != "" {
+		return a.runListToFile(ctx, out, spec, orchSpec, calc, opts, formatMode, seq, precision)
+	}
+
+	emit, flush := cli.StreamListOutputForSequence(out, formatMode, seq, precision)
 	res, err := orchestration.ExecuteList(ctx, orchestration.ListExecutionConfig{
+		Spec:       orchSpec,
+		Calculator: calc,
+		Opts:       opts,
+		Emit:       emit,
+	})
+	if err != nil {
+		return cli.WriteCalculationStatus(a.ErrWriter, err, res.Duration)
+	}
+	if err := flush(); err != nil {
+		fmt.Fprintf(a.ErrWriter, "Error writing list output: %v\n", err)
+		return apperrors.ExitErrorGeneric
+	}
+	if formatMode == config.FormatNone && !a.Config.Quiet {
+		cli.DisplayListSummary(out, spec, res.Count, res.Duration, formatMode)
+	}
+	return apperrors.ExitSuccess
+}
+
+func (a *Application) runListPair(
+	ctx context.Context,
+	out io.Writer,
+	spec config.ListSpec,
+	orchSpec orchestration.ListSpec,
+	calc fibonacci.Calculator,
+	opts fibonacci.Options,
+	formatMode string,
+	precision int,
+) int {
+	if a.Config.OutputFile != "" {
+		var listRes orchestration.ListExecutionResult
+		var calcErr error
+		fileErr := cli.WriteListPairToFile(a.Config.OutputFile, formatMode, precision, func(emit func(uint64, []big.Word, []big.Word) error) error {
+			var err error
+			listRes, err = orchestration.ExecuteListPair(ctx, orchestration.ListPairExecutionConfig{
+				Spec:       orchSpec,
+				Calculator: calc,
+				Opts:       opts,
+				Emit:       emit,
+			})
+			if err != nil {
+				calcErr = err
+				return err
+			}
+			return nil
+		})
+		if calcErr != nil {
+			return cli.WriteCalculationStatus(a.ErrWriter, calcErr, listRes.Duration)
+		}
+		if fileErr != nil {
+			fmt.Fprintf(a.ErrWriter, "Error saving list result: %v\n", fileErr)
+			return apperrors.ExitErrorGeneric
+		}
+		if !a.Config.Quiet {
+			effective := formatMode
+			if effective == config.FormatNone {
+				effective = config.FormatBin
+			}
+			cli.DisplayListSummary(out, spec, listRes.Count, listRes.Duration, effective)
+			fmt.Fprintf(out, "\n%s✓ Result saved to: %s%s%s\n",
+				ui.ColorGreen(), ui.ColorCyan(), a.Config.OutputFile, ui.ColorReset())
+		}
+		return apperrors.ExitSuccess
+	}
+
+	emit, flush := cli.StreamListPairOutput(out, formatMode, precision)
+	res, err := orchestration.ExecuteListPair(ctx, orchestration.ListPairExecutionConfig{
 		Spec:       orchSpec,
 		Calculator: calc,
 		Opts:       opts,
@@ -115,11 +187,12 @@ func (a *Application) runListToFile(
 	calc fibonacci.Calculator,
 	opts fibonacci.Options,
 	formatMode string,
+	sequence string,
 	precision int,
 ) int {
 	var listRes orchestration.ListExecutionResult
 	var calcErr error
-	fileErr := cli.WriteListToFile(a.Config.OutputFile, formatMode, precision, func(emit func(uint64, []big.Word) error) error {
+	fileErr := cli.WriteListToFileForSequence(a.Config.OutputFile, formatMode, sequence, precision, func(emit func(uint64, []big.Word) error) error {
 		var err error
 		listRes, err = orchestration.ExecuteList(ctx, orchestration.ListExecutionConfig{
 			Spec:       orchSpec,
@@ -154,6 +227,7 @@ func (a *Application) runListToFile(
 
 func (a *Application) buildFibonacciOptions() fibonacci.Options {
 	return fibonacci.Options{
+		Sequence:          a.Config.EffectiveSequence(),
 		ParallelThreshold: a.Config.Threshold,
 		FFTThreshold:      a.Config.FFTThreshold,
 		StrassenThreshold: a.Config.StrassenThreshold,
@@ -285,7 +359,7 @@ func (a *Application) present(
 		if stdoutFmt == config.FormatNone && outputCfg.Quiet && !outputCfg.FormatExplicit {
 			stdoutFmt = config.FormatSci
 		}
-		if err := cli.WriteFormattedOutput(out, best.Result, a.Config.N, stdoutFmt, outputCfg.Precision); err != nil {
+		if err := cli.WriteFormattedSequenceOutput(out, best.Result, best.LucasResult, a.Config.N, outputCfg.Sequence, stdoutFmt, outputCfg.Precision); err != nil {
 			fmt.Fprintf(a.ErrWriter, "Error writing result: %v\n", err)
 			return apperrors.ExitErrorGeneric
 		}
@@ -294,6 +368,7 @@ func (a *Application) present(
 
 	presOpts := orchestration.PresentationOptions{
 		N:         a.Config.N,
+		Sequence:  outputCfg.Sequence,
 		Verbose:   a.Config.Verbose,
 		Details:   a.Config.Details,
 		ShowValue: a.Config.ShowValue,
@@ -301,6 +376,7 @@ func (a *Application) present(
 	var writeErr error
 	presenter := cli.CLIResultPresenter{
 		MachineOutput: a.Config.MachineOutput,
+		Sequence:      outputCfg.Sequence,
 		Precision:     outputCfg.Precision,
 		WriteErr:      &writeErr,
 	}
@@ -329,7 +405,7 @@ func (a *Application) saveResultIfNeeded(res *orchestration.CalculationResult, c
 	if cfg.OutputFile == "" {
 		return nil
 	}
-	if err := cli.WriteResultToFile(res.Result, a.Config.N, res.Duration, res.Name, cfg); err != nil {
+	if err := cli.WriteSequenceResultToFile(res.Result, res.LucasResult, a.Config.N, res.Duration, res.Name, cfg); err != nil {
 		fmt.Fprintf(a.ErrWriter, "Error saving result: %v\n", err)
 		return err
 	}

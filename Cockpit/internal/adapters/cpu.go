@@ -27,8 +27,11 @@ func BuildFibCalcArgs(req domain.CreateJobRequestDTO, spec domain.TargetSpecDTO,
 		merkleChunk = domain.DefaultMerkleChunk
 	}
 
-	args := make([]string, 0, 28)
+	args := make([]string, 0, 30)
 	args = append(args, "-algo", algo, "-timeout", fmt.Sprintf("%ds", timeoutSec))
+	if seq := normalizedSequence(req.Sequence); seq != domain.SequenceFib {
+		args = append(args, "-sequence", seq)
+	}
 
 	isListOrRange := strings.TrimSpace(req.List) != "" || strings.TrimSpace(req.Range) != ""
 	switch {
@@ -125,10 +128,12 @@ func (r *Runner) executeCPU(
 	if algo == "" {
 		algo = "fast"
 	}
+	seq := normalizedSequence(req.Sequence)
 	res := domain.TargetResultDTO{
 		TargetID:     spec.TargetID,
 		Engine:       "fibcalc-" + algo,
 		Regime:       "CPU",
+		Sequence:     seq,
 		Status:       domain.JobStatusFailed,
 		ErrorCode:    domain.ErrCodeRuntimeIO,
 		DiskReleased: true,
@@ -157,7 +162,7 @@ func (r *Runner) executeCPU(
 		return res
 	}
 
-	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, isListOrRange, req.ExportFIBC, useWSL)
+	certID, certArg, fibcID, fibcArg, pathErr := r.prepareCPUArtifactPaths(jobID, seq, isListOrRange, req.ExportFIBC, useWSL)
 	if pathErr != nil {
 		res.ErrorCode = domain.ErrCodeUsage
 		res.ErrorMessage = pathErr.Error()
@@ -236,7 +241,7 @@ func (r *Runner) resolveCPUBinary(algo string, useWSL bool) (string, error) {
 	return r.fibCalcNativeBin(), nil
 }
 
-func (r *Runner) prepareCPUArtifactPaths(jobID string, isListOrRange, exportFIBC, useWSL bool) (certID, certArg, fibcID, fibcArg string, err error) {
+func (r *Runner) prepareCPUArtifactPaths(jobID, seq string, isListOrRange, exportFIBC, useWSL bool) (certID, certArg, fibcID, fibcArg string, err error) {
 	if r.artifacts == nil {
 		return "", "", "", "", nil
 	}
@@ -255,7 +260,11 @@ func (r *Runner) prepareCPUArtifactPaths(jobID string, isListOrRange, exportFIBC
 		certArg = p
 	}
 	if exportFIBC {
-		fibcID = jobID + "_cpu_fibcalc.fibc"
+		ext := ".fibc"
+		if seq == domain.SequenceLucas {
+			ext = ".lucc"
+		}
+		fibcID = jobID + "_cpu_fibcalc" + ext
 		p, pErr := r.artifacts.ExportPath(fibcID)
 		if pErr != nil {
 			return "", "", "", "", pErr
@@ -273,13 +282,31 @@ func (r *Runner) prepareCPUArtifactPaths(jobID string, isListOrRange, exportFIBC
 
 func applyCertToTargetResult(res *domain.TargetResultDTO, cert *domain.NativeTitanCertificate, certID string) {
 	res.CertArtifactID = certID
-	res.Bitlen = uint64Ptr(cert.Bitlen)
-	res.Limbs = uint64Ptr(cert.Limbs)
+	if cert.Sequence != "" {
+		res.Sequence = cert.Sequence
+	}
+	if cert.Sequence != domain.SequenceLucas {
+		res.Bitlen = uint64Ptr(cert.Bitlen)
+		res.Limbs = uint64Ptr(cert.Limbs)
+	}
 	res.Sci = cert.Sci
 	res.SciPrecision = cert.SciPrecision
 	res.FIBCSHA256 = cert.FIBCSHA256
 	res.BoundarySHA256 = cert.BoundarySHA256
 	res.MerkleRootSHA256 = cert.MerkleRootSHA256
+	if cert.LucasBitlen != nil {
+		res.LucasBitlen = uint64Ptr(*cert.LucasBitlen)
+	}
+	if cert.LucasLimbs != nil {
+		res.LucasLimbs = uint64Ptr(*cert.LucasLimbs)
+	}
+	res.LucasSci = cert.LucasSci
+	res.LUCCSHA256 = cert.LUCCSHA256
+	res.LucasBoundarySHA256 = cert.LucasBoundarySHA256
+	res.LucasMerkleRootSHA256 = cert.LucasMerkleRootSHA256
+	if cert.LucasIdentityOK != nil {
+		res.LucasIdentityOK = boolPtr(*cert.LucasIdentityOK)
+	}
 	if cert.RAMPeakBytes != nil {
 		res.PeakRAMBytes = uint64Ptr(*cert.RAMPeakBytes)
 	}

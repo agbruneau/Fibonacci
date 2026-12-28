@@ -89,6 +89,7 @@ func (o *Orchestrator) AuthCheck(ctx context.Context) (*report.AuthCheckReport, 
 // PlanRequest configures 0-CU / 0-USD offline sizing and cost estimation (EF-COL-02, EF-P5-03).
 type PlanRequest struct {
 	N                uint64
+	Sequence         string
 	Provider         string
 	ProfileName      string
 	Mode             string
@@ -107,6 +108,7 @@ func (o *Orchestrator) Plan(req PlanRequest) (*report.PlanReport, error) {
 	sshMode := o.isSSH(req.Provider)
 	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 		N:                req.N,
+		Sequence:         req.Sequence,
 		Provider:         req.Provider,
 		ProfileName:      req.ProfileName,
 		Mode:             req.Mode,
@@ -154,8 +156,11 @@ func derivePlanTimeout(override time.Duration, offPlan *remoteprobe.OfflinePlan,
 func buildPlanReport(offPlan *remoteprobe.OfflinePlan, derivedTimeout time.Duration, req PlanRequest, sshMode bool) *report.PlanReport {
 	rep := &report.PlanReport{
 		N:                 offPlan.N,
+		Sequence:          offPlan.Sequence,
 		Bitlen:            offPlan.Bitlen,
 		Limbs:             offPlan.Limbs,
+		LucasBitlen:       offPlan.LucasBitlen,
+		LucasLimbs:        offPlan.LucasLimbs,
 		ResultBytes:       offPlan.ResultBytes,
 		Mode:              offPlan.Mode,
 		GPUProfile:        offPlan.Profile.Name,
@@ -198,6 +203,7 @@ type ProbeRequest struct {
 	GPUTier          string
 	HighMem          bool
 	FallbackTier     bool
+	AllowUnmeasured  bool
 	SessionName      string
 	KeepSession      bool
 	YesSpendCU       bool
@@ -211,6 +217,22 @@ type ProbeRequest struct {
 	ExportNotebook   string
 }
 
+type probeBudgetOutcome struct {
+	Tier              string
+	Candidates        []TierCandidate
+	EstimatedMaxCU    float64
+	EstimatedCUByTier map[string]float64
+	HourlyRateUSD     float64
+	EstimatedMaxUSD   float64
+}
+
+func (p probeBudgetOutcome) estimatedCUFor(tier string) float64 {
+	if v, ok := p.EstimatedCUByTier[tier]; ok {
+		return v
+	}
+	return p.EstimatedMaxCU
+}
+
 // Probe allocates (or connects to) a remote VM, probes real hardware/toolchain/FS
 // facts via embedded remote_agent.py, and guarantees session teardown.
 func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.ProbeReport, error) {
@@ -221,35 +243,37 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 		timeout = budget.DeriveTimeout(0, 0, true)
 	}
 
-	resolvedTier, estCU, usdRate, estUSD, err := validateProbeBudget(req, timeout, sshMode)
+	bOut, err := validateProbeBudget(req, timeout, sshMode)
 	if err != nil {
 		return nil, WithExitCode(ExitUsage, err)
 	}
-
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	workDir := ""
 	if sshMode {
 		workDir = o.remoteWorkDir(req.RemoteWorkDir)
 	}
-	lease, err := o.acquireLease(runCtx, AcquireLeaseOptions{
-		Provider:      req.Provider,
-		RemoteWorkDir: workDir,
-		SessionName:   req.SessionName,
-		GPUTier:       resolvedTier,
-		HighMem:       req.HighMem,
-		FallbackTier:  req.FallbackTier,
-		KeepSession:   req.KeepSession,
-		ReuseExisting: req.SessionName != "",
-		TTL:           req.TTL,
-		ExportPath:    req.ExportNotebook,
+	lease, err := o.acquireLease(ctx, AcquireLeaseOptions{
+		Provider:                  req.Provider,
+		RemoteWorkDir:             workDir,
+		SessionName:               req.SessionName,
+		GPUTier:                   bOut.Tier,
+		HighMem:                   req.HighMem,
+		FallbackTier:              req.FallbackTier || len(bOut.Candidates) > 1,
+		Candidates:                bOut.Candidates,
+		AllowA100StandardFallback: true,
+		KeepSession:               req.KeepSession,
+		ReuseExisting:             req.SessionName != "",
+		TTL:                       req.TTL,
+		ExportPath:                req.ExportNotebook,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	rep := newProbeReport(lease, sshMode, estCU, usdRate, estUSD)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	rep := newProbeReport(lease, sshMode, bOut.estimatedCUFor(lease.GPUTier), bOut.HourlyRateUSD, bOut.EstimatedMaxUSD)
 	probeErr := o.runProbeInLease(runCtx, lease, workDir, sshMode, rep)
 
 	rep.SessionStopped = lease.Stopped
@@ -263,7 +287,7 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 	return rep, nil
 }
 
-func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) (tier string, estCU, usdRate, estUSD float64, err error) {
+func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) (probeBudgetOutcome, error) {
 	if sshMode {
 		maxUSD := req.MaxUSD
 		if maxUSD == 0 {
@@ -276,25 +300,68 @@ func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) 
 			Timeout:       timeout,
 		})
 		if uErr != nil {
-			return "", 0, 0, 0, uErr
+			return probeBudgetOutcome{}, uErr
 		}
 		t := req.GPUTier
 		if t == "" {
 			t = "none"
 		}
-		return t, 0, uRes.HourlyRateUSD, uRes.EstimatedMaxUSD, nil
+		return probeBudgetOutcome{
+			Tier:            t,
+			HourlyRateUSD:   uRes.HourlyRateUSD,
+			EstimatedMaxUSD: uRes.EstimatedMaxUSD,
+		}, nil
 	}
+
+	canonTier, tErr := budget.ValidateGPUTier(req.GPUTier)
+	if tErr != nil {
+		return probeBudgetOutcome{}, tErr
+	}
+	if canonTier == budget.TierBest {
+		cands, cErr := budget.ResolveBestCandidateTiers(budget.CheckRequest{
+			YesSpendCU:       req.YesSpendCU,
+			GPUTier:          budget.TierBest,
+			MaxCU:            req.MaxCU,
+			BurnRateOverride: req.BurnRateOverride,
+			AllowUnmeasured:  true,
+			Timeout:          timeout,
+		}, false)
+		if cErr != nil {
+			return probeBudgetOutcome{}, cErr
+		}
+		tierCands := make([]TierCandidate, 0, len(cands))
+		cuByTier := make(map[string]float64, len(cands))
+		for _, c := range cands {
+			tierCands = append(tierCands, TierCandidate{
+				GPUTier: c.GPUTier,
+				HighMem: req.HighMem && colabcli.SupportsHighMem(c.GPUTier),
+			})
+			cuByTier[c.GPUTier] = c.EstimatedMaxCU
+		}
+		return probeBudgetOutcome{
+			Tier:              cands[0].GPUTier,
+			Candidates:        tierCands,
+			EstimatedMaxCU:    cands[0].EstimatedMaxCU,
+			EstimatedCUByTier: cuByTier,
+		}, nil
+	}
+
 	bRes, bErr := budget.Check(budget.CheckRequest{
 		YesSpendCU:       req.YesSpendCU,
-		GPUTier:          req.GPUTier,
+		GPUTier:          canonTier,
 		MaxCU:            req.MaxCU,
 		BurnRateOverride: req.BurnRateOverride,
+		AllowUnmeasured:  req.AllowUnmeasured,
 		Timeout:          timeout,
 	})
 	if bErr != nil {
-		return "", 0, 0, 0, bErr
+		return probeBudgetOutcome{}, bErr
 	}
-	return bRes.GPUTier, bRes.EstimatedMaxCU, 0, 0, nil
+	return probeBudgetOutcome{
+		Tier:              bRes.GPUTier,
+		EstimatedMaxCU:    bRes.EstimatedMaxCU,
+		EstimatedCUByTier: map[string]float64{bRes.GPUTier: bRes.EstimatedMaxCU},
+	}, nil
 }
 
 func newProbeReport(lease *SessionLease, sshMode bool, estCU, usdRate, estUSD float64) *report.ProbeReport {

@@ -11,7 +11,7 @@ import {
   validateIndexRange,
   validateMemoryLimit,
 } from '../lib/validators';
-import type { CPUAlgo, CPUGCControl, CreateJobRequest, JobTargetRequest } from '../types/api';
+import type { CPUAlgo, CPUGCControl, CreateJobRequest, JobTargetRequest, SequenceMode } from '../types/api';
 
 type CPUMode = 'single' | 'list' | 'range';
 
@@ -19,6 +19,7 @@ export function CPUView(): ReactElement {
   const { jobs, progressMap, logsByJob, submitJob, announce } = useCockpit();
 
   const [mode, setMode] = useState<CPUMode>('single');
+  const [sequence, setSequence] = useState<SequenceMode>('fib');
   const [nValue, setNValue] = useState<string>('1000000');
   const [listValue, setListValue] = useState<string>('93,94,100000');
   const [rangeValue, setRangeValue] = useState<string>('0..50');
@@ -94,6 +95,7 @@ export function CPUView(): ReactElement {
     }
 
     const req: CreateJobRequest = {
+      sequence,
       targets: [target],
       merkle_chunk: merkleChunk,
       precision,
@@ -337,6 +339,21 @@ export function CPUView(): ReactElement {
 
         <div className="flex-row gap-4 flex-wrap">
           <div className="flex-row gap-2">
+            <label className="text-xs text-muted nowrap" htmlFor="cpu-sequence">
+              -sequence :
+            </label>
+            <select
+              id="cpu-sequence"
+              className="select select-compact mono"
+              value={sequence}
+              onChange={(e) => setSequence(e.target.value as SequenceMode)}
+            >
+              <option value="fib">fib</option>
+              <option value="lucas">lucas</option>
+              <option value="pair">pair</option>
+            </select>
+          </div>
+          <div className="flex-row gap-2">
             <label className="text-xs text-muted nowrap" htmlFor="cpu-gc-control">
               -gc-control :
             </label>
@@ -416,7 +433,8 @@ export function CPUView(): ReactElement {
         <section className="card" aria-label="Dernier résultat CPU">
           <div className="card-header">
             <h2 className="card-title">
-              Dernier calcul CPU · <code className="mono">{latestCpuJob.job_id}</code>
+              Dernier calcul CPU · <code className="mono">{latestCpuJob.job_id}</code>{' '}
+              <span className="badge badge-info mono">{latestCpuJob.sequence ?? 'fib'}</span>
             </h2>
             <StatusBadge status={latestCpuJob.status} />
           </div>
@@ -450,7 +468,9 @@ export function CPUView(): ReactElement {
                   <dl className="kv-list">
                     <div className="kv-item">
                       <dt className="kv-key">Notation scientifique</dt>
-                      <dd className="kv-val mono">{t.sci ?? '—'}</dd>
+                      <dd className="kv-val mono">
+                        {t.sci && t.lucas_sci ? `F=${t.sci} · L=${t.lucas_sci}` : t.sci || t.lucas_sci || '—'}
+                      </dd>
                     </div>
                     <div className="kv-item">
                       <dt className="kv-key">Durée / Pic RAM</dt>
@@ -459,13 +479,19 @@ export function CPUView(): ReactElement {
                       </dd>
                     </div>
                     <div className="kv-item">
-                      <dt className="kv-key">SHA-256 FIBC</dt>
-                      <dd className="kv-val mono">{t.fibc_sha256 ?? '—'}</dd>
+                      <dt className="kv-key">{t.lucc_sha256 && !t.fibc_sha256 ? 'SHA-256 LUCC' : 'SHA-256 FIBC / LUCC'}</dt>
+                      <dd className="kv-val mono">{t.fibc_sha256 || t.lucc_sha256 || '—'}</dd>
                     </div>
                     <div className="kv-item">
                       <dt className="kv-key">Attestation</dt>
-                      <dd className="kv-val">
+                      <dd className="kv-val flex-row gap-2 flex-wrap">
                         <ProofBadge status={t.proof_status} showDetail />
+                        {t.lucas_identity_ok !== undefined && (
+                          <StatusBadge
+                            status={t.lucas_identity_ok ? 'ok' : 'failed'}
+                            label={t.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                          />
+                        )}
                       </dd>
                     </div>
                   </dl>

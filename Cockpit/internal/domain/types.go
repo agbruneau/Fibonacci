@@ -161,6 +161,7 @@ type DoctorDTO struct {
 // PlanRequestDTO is the request payload for POST /api/v1/plan.
 type PlanRequestDTO struct {
 	N          string   `json:"n"`
+	Sequence   string   `json:"sequence,omitempty"`
 	Targets    []string `json:"targets,omitempty"`
 	GPUProfile string   `json:"gpu_profile,omitempty"`
 	ColabMode  string   `json:"colab_mode,omitempty"`
@@ -272,6 +273,7 @@ type CreateJobRequestDTO struct {
 	N               string          `json:"n,omitempty"`
 	List            string          `json:"list,omitempty"`
 	Range           string          `json:"range,omitempty"`
+	Sequence        string          `json:"sequence,omitempty"`
 	Targets         []TargetSpecDTO `json:"targets"`
 	MerkleChunk     string          `json:"merkle_chunk,omitempty"`
 	Precision       int             `json:"precision,omitempty"`
@@ -282,36 +284,45 @@ type CreateJobRequestDTO struct {
 
 // TargetResultDTO records execution outcome and metrics for one target of a job.
 type TargetResultDTO struct {
-	TargetID         string   `json:"target_id"`
-	Engine           string   `json:"engine"`
-	Regime           string   `json:"regime,omitempty"`
-	Status           string   `json:"status"`
-	ErrorCode        string   `json:"error_code"`
-	ErrorMessage     string   `json:"error_message,omitempty"`
-	Bitlen           *uint64  `json:"bitlen,string,omitempty"`
-	Limbs            *uint64  `json:"limbs,string,omitempty"`
-	Sci              string   `json:"sci,omitempty"`
-	SciPrecision     int      `json:"sci_precision,omitempty"`
-	FIBCSHA256       string   `json:"fibc_sha256,omitempty"`
-	BoundarySHA256   string   `json:"boundary_sha256,omitempty"`
-	MerkleRootSHA256 string   `json:"merkle_root_sha256,omitempty"`
-	PeakRAMBytes     *uint64  `json:"peak_ram_bytes,string,omitempty"`
-	PeakDiskBytes    *uint64  `json:"peak_disk_bytes,string,omitempty"`
-	ElapsedMS        uint64   `json:"elapsed_ms,string"`
-	LocalCUCost      uint64   `json:"local_cu_cost,string"`
-	DiskReleased     bool     `json:"disk_released"`
-	ProofStatus      string   `json:"proof_status,omitempty"`
-	Ed25519Verified  *bool    `json:"ed25519_verified,omitempty"`
-	CertArtifactID   string   `json:"cert_artifact_id,omitempty"`
-	CertArtifactIDs  []string `json:"cert_artifact_ids,omitempty"`
-	FIBCArtifactID   string   `json:"fibc_artifact_id,omitempty"`
-	Logs             []string `json:"logs"`
+	TargetID              string   `json:"target_id"`
+	Engine                string   `json:"engine"`
+	Regime                string   `json:"regime,omitempty"`
+	Sequence              string   `json:"sequence,omitempty"`
+	Status                string   `json:"status"`
+	ErrorCode             string   `json:"error_code"`
+	ErrorMessage          string   `json:"error_message,omitempty"`
+	Bitlen                *uint64  `json:"bitlen,string,omitempty"`
+	Limbs                 *uint64  `json:"limbs,string,omitempty"`
+	Sci                   string   `json:"sci,omitempty"`
+	SciPrecision          int      `json:"sci_precision,omitempty"`
+	FIBCSHA256            string   `json:"fibc_sha256,omitempty"`
+	BoundarySHA256        string   `json:"boundary_sha256,omitempty"`
+	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
+	LucasBitlen           *uint64  `json:"lucas_bitlen,string,omitempty"`
+	LucasLimbs            *uint64  `json:"lucas_limbs,string,omitempty"`
+	LucasSci              string   `json:"lucas_sci,omitempty"`
+	LUCCSHA256            string   `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string   `json:"lucas_boundary_sha256,omitempty"`
+	LucasMerkleRootSHA256 string   `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool    `json:"lucas_identity_ok,omitempty"`
+	PeakRAMBytes          *uint64  `json:"peak_ram_bytes,string,omitempty"`
+	PeakDiskBytes         *uint64  `json:"peak_disk_bytes,string,omitempty"`
+	ElapsedMS             uint64   `json:"elapsed_ms,string"`
+	LocalCUCost           uint64   `json:"local_cu_cost,string"`
+	DiskReleased          bool     `json:"disk_released"`
+	ProofStatus           string   `json:"proof_status,omitempty"`
+	Ed25519Verified       *bool    `json:"ed25519_verified,omitempty"`
+	CertArtifactID        string   `json:"cert_artifact_id,omitempty"`
+	CertArtifactIDs       []string `json:"cert_artifact_ids,omitempty"`
+	FIBCArtifactID        string   `json:"fibc_artifact_id,omitempty"`
+	Logs                  []string `json:"logs"`
 }
 
 // JobDTO is the canonical job representation across REST, SSE, and history.
 type JobDTO struct {
 	JobID       string            `json:"job_id"`
 	JobKind     string            `json:"job_kind"`
+	Sequence    string            `json:"sequence,omitempty"`
 	N           uint64            `json:"n,string"`
 	List        string            `json:"list,omitempty"`
 	Range       string            `json:"range,omitempty"`
@@ -395,65 +406,87 @@ type VerifyRequestDTO struct {
 	RequireEd25519    bool    `json:"require_ed25519,omitempty"`
 }
 
-// TitanCertDTO is the Cockpit API representation of a TitanCert v1/v1.1 JSON
+// TitanCertDTO is the Cockpit API representation of a TitanCert v1/v1.1/v1.2 JSON
 // with all uint64 and []uint64 fields encoded as decimal strings.
 type TitanCertDTO struct {
-	CertVersion      string      `json:"cert_version"`
-	ProtocolVersion  int         `json:"protocol_version"`
-	Engine           string      `json:"engine"`
-	Regime           string      `json:"regime"`
-	N                uint64      `json:"n,string"`
-	Bitlen           uint64      `json:"bitlen,string"`
-	Limbs            uint64      `json:"limbs,string"`
-	FIBCSHA256       string      `json:"fibc_sha256"`
-	BoundarySHA256   string      `json:"boundary_sha256"`
-	LowLimbs         Uint64Slice `json:"low_limbs"`
-	TopLimbs         Uint64Slice `json:"top_limbs"`
-	Sci              string      `json:"sci"`
-	SciPrecision     int         `json:"sci_precision"`
-	ParentCassiniOK  bool        `json:"parent_cassini_ok"`
-	StepModOK        bool        `json:"step_mod_ok"`
-	ChallengePrimes  Uint64Slice `json:"challenge_primes"`
-	Residues         Uint64Slice `json:"residues"`
-	PeakDiskBytes    *uint64     `json:"peak_disk_bytes,string,omitempty"`
-	RAMPeakBytes     *uint64     `json:"ram_peak_bytes,string,omitempty"`
-	ElapsedMS        *uint64     `json:"elapsed_ms,string,omitempty"`
-	LocalCUCost      *uint64     `json:"local_cu_cost,string,omitempty"`
-	MerkleChunkBytes uint64      `json:"merkle_chunk_bytes,string,omitempty"`
-	MerkleRootSHA256 string      `json:"merkle_root_sha256,omitempty"`
-	CertSHA256       string      `json:"cert_sha256"`
-	Ed25519Pubkey    string      `json:"ed25519_pubkey,omitempty"`
-	Ed25519Sig       string      `json:"ed25519_sig,omitempty"`
+	CertVersion           string      `json:"cert_version"`
+	ProtocolVersion       int         `json:"protocol_version"`
+	Engine                string      `json:"engine"`
+	Regime                string      `json:"regime"`
+	Sequence              string      `json:"sequence,omitempty"`
+	N                     uint64      `json:"n,string"`
+	Bitlen                uint64      `json:"bitlen,string"`
+	Limbs                 uint64      `json:"limbs,string"`
+	FIBCSHA256            string      `json:"fibc_sha256"`
+	BoundarySHA256        string      `json:"boundary_sha256"`
+	LowLimbs              Uint64Slice `json:"low_limbs"`
+	TopLimbs              Uint64Slice `json:"top_limbs"`
+	Sci                   string      `json:"sci"`
+	SciPrecision          int         `json:"sci_precision"`
+	ParentCassiniOK       bool        `json:"parent_cassini_ok"`
+	StepModOK             bool        `json:"step_mod_ok"`
+	ChallengePrimes       Uint64Slice `json:"challenge_primes"`
+	Residues              Uint64Slice `json:"residues"`
+	PeakDiskBytes         *uint64     `json:"peak_disk_bytes,string,omitempty"`
+	RAMPeakBytes          *uint64     `json:"ram_peak_bytes,string,omitempty"`
+	ElapsedMS             *uint64     `json:"elapsed_ms,string,omitempty"`
+	LocalCUCost           *uint64     `json:"local_cu_cost,string,omitempty"`
+	MerkleChunkBytes      uint64      `json:"merkle_chunk_bytes,string,omitempty"`
+	MerkleRootSHA256      string      `json:"merkle_root_sha256,omitempty"`
+	LucasBitlen           *uint64     `json:"lucas_bitlen,string,omitempty"`
+	LucasLimbs            *uint64     `json:"lucas_limbs,string,omitempty"`
+	LUCCSHA256            string      `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string      `json:"lucas_boundary_sha256,omitempty"`
+	LucasLowLimbs         Uint64Slice `json:"lucas_low_limbs,omitempty"`
+	LucasTopLimbs         Uint64Slice `json:"lucas_top_limbs,omitempty"`
+	LucasSci              string      `json:"lucas_sci,omitempty"`
+	LucasResidues         Uint64Slice `json:"lucas_residues,omitempty"`
+	LucasMerkleRootSHA256 string      `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool       `json:"lucas_identity_ok,omitempty"`
+	CertSHA256            string      `json:"cert_sha256"`
+	Ed25519Pubkey         string      `json:"ed25519_pubkey,omitempty"`
+	Ed25519Sig            string      `json:"ed25519_sig,omitempty"`
 }
 
 // NativeTitanCertificate matches raw .cert.json files produced by fibcalc and fibtitan.
 type NativeTitanCertificate struct {
-	CertVersion      string   `json:"cert_version"`
-	ProtocolVersion  int      `json:"protocol_version"`
-	Engine           string   `json:"engine"`
-	Regime           string   `json:"regime"`
-	N                uint64   `json:"n"`
-	Bitlen           uint64   `json:"bitlen"`
-	Limbs            uint64   `json:"limbs"`
-	FIBCSHA256       string   `json:"fibc_sha256"`
-	BoundarySHA256   string   `json:"boundary_sha256"`
-	LowLimbs         []uint64 `json:"low_limbs"`
-	TopLimbs         []uint64 `json:"top_limbs"`
-	Sci              string   `json:"sci"`
-	SciPrecision     int      `json:"sci_precision"`
-	ParentCassiniOK  bool     `json:"parent_cassini_ok"`
-	StepModOK        bool     `json:"step_mod_ok"`
-	ChallengePrimes  []uint64 `json:"challenge_primes"`
-	Residues         []uint64 `json:"residues"`
-	PeakDiskBytes    *uint64  `json:"peak_disk_bytes,omitempty"`
-	RAMPeakBytes     *uint64  `json:"ram_peak_bytes,omitempty"`
-	ElapsedMS        *uint64  `json:"elapsed_ms,omitempty"`
-	LocalCUCost      *uint64  `json:"local_cu_cost,omitempty"`
-	MerkleChunkBytes uint64   `json:"merkle_chunk_bytes,omitempty"`
-	MerkleRootSHA256 string   `json:"merkle_root_sha256,omitempty"`
-	CertSHA256       string   `json:"cert_sha256"`
-	Ed25519Pubkey    string   `json:"ed25519_pubkey,omitempty"`
-	Ed25519Sig       string   `json:"ed25519_sig,omitempty"`
+	CertVersion           string   `json:"cert_version"`
+	ProtocolVersion       int      `json:"protocol_version"`
+	Engine                string   `json:"engine"`
+	Regime                string   `json:"regime"`
+	Sequence              string   `json:"sequence,omitempty"`
+	N                     uint64   `json:"n"`
+	Bitlen                uint64   `json:"bitlen"`
+	Limbs                 uint64   `json:"limbs"`
+	FIBCSHA256            string   `json:"fibc_sha256"`
+	BoundarySHA256        string   `json:"boundary_sha256"`
+	LowLimbs              []uint64 `json:"low_limbs"`
+	TopLimbs              []uint64 `json:"top_limbs"`
+	Sci                   string   `json:"sci"`
+	SciPrecision          int      `json:"sci_precision"`
+	ParentCassiniOK       bool     `json:"parent_cassini_ok"`
+	StepModOK             bool     `json:"step_mod_ok"`
+	ChallengePrimes       []uint64 `json:"challenge_primes"`
+	Residues              []uint64 `json:"residues"`
+	PeakDiskBytes         *uint64  `json:"peak_disk_bytes,omitempty"`
+	RAMPeakBytes          *uint64  `json:"ram_peak_bytes,omitempty"`
+	ElapsedMS             *uint64  `json:"elapsed_ms,omitempty"`
+	LocalCUCost           *uint64  `json:"local_cu_cost,omitempty"`
+	MerkleChunkBytes      uint64   `json:"merkle_chunk_bytes,omitempty"`
+	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
+	LucasBitlen           *uint64  `json:"lucas_bitlen,omitempty"`
+	LucasLimbs            *uint64  `json:"lucas_limbs,omitempty"`
+	LUCCSHA256            string   `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string   `json:"lucas_boundary_sha256,omitempty"`
+	LucasLowLimbs         []uint64 `json:"lucas_low_limbs,omitempty"`
+	LucasTopLimbs         []uint64 `json:"lucas_top_limbs,omitempty"`
+	LucasSci              string   `json:"lucas_sci,omitempty"`
+	LucasResidues         []uint64 `json:"lucas_residues,omitempty"`
+	LucasMerkleRootSHA256 string   `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool    `json:"lucas_identity_ok,omitempty"`
+	CertSHA256            string   `json:"cert_sha256"`
+	Ed25519Pubkey         string   `json:"ed25519_pubkey,omitempty"`
+	Ed25519Sig            string   `json:"ed25519_sig,omitempty"`
 }
 
 // ParseNativeTitanCertificate decodes raw fibcalc/fibtitan .cert.json bytes.
@@ -475,36 +508,55 @@ func (c *NativeTitanCertificate) ToDTO() *TitanCertDTO {
 		return nil
 	}
 	return &TitanCertDTO{
-		CertVersion:      c.CertVersion,
-		ProtocolVersion:  c.ProtocolVersion,
-		Engine:           c.Engine,
-		Regime:           c.Regime,
-		N:                c.N,
-		Bitlen:           c.Bitlen,
-		Limbs:            c.Limbs,
-		FIBCSHA256:       c.FIBCSHA256,
-		BoundarySHA256:   c.BoundarySHA256,
-		LowLimbs:         Uint64Slice(c.LowLimbs),
-		TopLimbs:         Uint64Slice(c.TopLimbs),
-		Sci:              c.Sci,
-		SciPrecision:     c.SciPrecision,
-		ParentCassiniOK:  c.ParentCassiniOK,
-		StepModOK:        c.StepModOK,
-		ChallengePrimes:  Uint64Slice(c.ChallengePrimes),
-		Residues:         Uint64Slice(c.Residues),
-		PeakDiskBytes:    copyUint64Ptr(c.PeakDiskBytes),
-		RAMPeakBytes:     copyUint64Ptr(c.RAMPeakBytes),
-		ElapsedMS:        copyUint64Ptr(c.ElapsedMS),
-		LocalCUCost:      copyUint64Ptr(c.LocalCUCost),
-		MerkleChunkBytes: c.MerkleChunkBytes,
-		MerkleRootSHA256: c.MerkleRootSHA256,
-		CertSHA256:       c.CertSHA256,
-		Ed25519Pubkey:    c.Ed25519Pubkey,
-		Ed25519Sig:       c.Ed25519Sig,
+		CertVersion:           c.CertVersion,
+		ProtocolVersion:       c.ProtocolVersion,
+		Engine:                c.Engine,
+		Regime:                c.Regime,
+		Sequence:              c.Sequence,
+		N:                     c.N,
+		Bitlen:                c.Bitlen,
+		Limbs:                 c.Limbs,
+		FIBCSHA256:            c.FIBCSHA256,
+		BoundarySHA256:        c.BoundarySHA256,
+		LowLimbs:              Uint64Slice(c.LowLimbs),
+		TopLimbs:              Uint64Slice(c.TopLimbs),
+		Sci:                   c.Sci,
+		SciPrecision:          c.SciPrecision,
+		ParentCassiniOK:       c.ParentCassiniOK,
+		StepModOK:             c.StepModOK,
+		ChallengePrimes:       Uint64Slice(c.ChallengePrimes),
+		Residues:              Uint64Slice(c.Residues),
+		PeakDiskBytes:         copyUint64Ptr(c.PeakDiskBytes),
+		RAMPeakBytes:          copyUint64Ptr(c.RAMPeakBytes),
+		ElapsedMS:             copyUint64Ptr(c.ElapsedMS),
+		LocalCUCost:           copyUint64Ptr(c.LocalCUCost),
+		MerkleChunkBytes:      c.MerkleChunkBytes,
+		MerkleRootSHA256:      c.MerkleRootSHA256,
+		LucasBitlen:           copyUint64Ptr(c.LucasBitlen),
+		LucasLimbs:            copyUint64Ptr(c.LucasLimbs),
+		LUCCSHA256:            c.LUCCSHA256,
+		LucasBoundarySHA256:   c.LucasBoundarySHA256,
+		LucasLowLimbs:         Uint64Slice(c.LucasLowLimbs),
+		LucasTopLimbs:         Uint64Slice(c.LucasTopLimbs),
+		LucasSci:              c.LucasSci,
+		LucasResidues:         Uint64Slice(c.LucasResidues),
+		LucasMerkleRootSHA256: c.LucasMerkleRootSHA256,
+		LucasIdentityOK:       copyBoolPtr(c.LucasIdentityOK),
+		CertSHA256:            c.CertSHA256,
+		Ed25519Pubkey:         c.Ed25519Pubkey,
+		Ed25519Sig:            c.Ed25519Sig,
 	}
 }
 
 func copyUint64Ptr(p *uint64) *uint64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func copyBoolPtr(p *bool) *bool {
 	if p == nil {
 		return nil
 	}
@@ -548,25 +600,33 @@ type CheckpointListDTO struct {
 
 // VerifyResponseDTO is returned by POST /api/v1/verify.
 type VerifyResponseDTO struct {
-	OK               bool            `json:"ok"`
-	Verifier         string          `json:"verifier"`
-	Scope            string          `json:"scope"`
-	ID               string          `json:"id"`
-	Status           string          `json:"status"`
-	N                *uint64         `json:"n,string,omitempty"`
-	Bitlen           *uint64         `json:"bitlen,string,omitempty"`
-	Limbs            *uint64         `json:"limbs,string,omitempty"`
-	Sci              string          `json:"sci,omitempty"`
-	FIBCSHA256       string          `json:"fibc_sha256,omitempty"`
-	BoundarySHA256   string          `json:"boundary_sha256,omitempty"`
-	MerkleRootSHA256 string          `json:"merkle_root_sha256,omitempty"`
-	MerkleVerified   *bool           `json:"merkle_verified,omitempty"`
-	Ed25519Verified  *bool           `json:"ed25519_verified,omitempty"`
-	ElapsedMS        uint64          `json:"elapsed_ms,string"`
-	Details          *TitanCertDTO   `json:"details,omitempty"`
-	MerkleProof      *MerkleProofDTO `json:"merkle_proof,omitempty"`
-	ErrorCode        string          `json:"error_code"`
-	Error            string          `json:"error,omitempty"`
+	OK                    bool            `json:"ok"`
+	Verifier              string          `json:"verifier"`
+	Scope                 string          `json:"scope"`
+	ID                    string          `json:"id"`
+	Status                string          `json:"status"`
+	Sequence              string          `json:"sequence,omitempty"`
+	N                     *uint64         `json:"n,string,omitempty"`
+	Bitlen                *uint64         `json:"bitlen,string,omitempty"`
+	Limbs                 *uint64         `json:"limbs,string,omitempty"`
+	Sci                   string          `json:"sci,omitempty"`
+	FIBCSHA256            string          `json:"fibc_sha256,omitempty"`
+	BoundarySHA256        string          `json:"boundary_sha256,omitempty"`
+	MerkleRootSHA256      string          `json:"merkle_root_sha256,omitempty"`
+	LucasBitlen           *uint64         `json:"lucas_bitlen,string,omitempty"`
+	LucasLimbs            *uint64         `json:"lucas_limbs,string,omitempty"`
+	LucasSci              string          `json:"lucas_sci,omitempty"`
+	LUCCSHA256            string          `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string          `json:"lucas_boundary_sha256,omitempty"`
+	LucasMerkleRootSHA256 string          `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool           `json:"lucas_identity_ok,omitempty"`
+	MerkleVerified        *bool           `json:"merkle_verified,omitempty"`
+	Ed25519Verified       *bool           `json:"ed25519_verified,omitempty"`
+	ElapsedMS             uint64          `json:"elapsed_ms,string"`
+	Details               *TitanCertDTO   `json:"details,omitempty"`
+	MerkleProof           *MerkleProofDTO `json:"merkle_proof,omitempty"`
+	ErrorCode             string          `json:"error_code"`
+	Error                 string          `json:"error,omitempty"`
 }
 
 // CompareCertsRequestDTO is the request payload for POST /api/v1/compare-certs.

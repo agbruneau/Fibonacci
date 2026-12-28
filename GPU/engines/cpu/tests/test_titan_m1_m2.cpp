@@ -4601,6 +4601,359 @@ void test_p1_parallel_div_and_edge_coverage() {
 #undef expect_throws
 }
 
+void test_lucas_bitlen_mod_pell_and_small_limbs() {
+    using namespace titan::common;
+
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(0ULL) == 2ULL);
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(1ULL) == 1ULL);
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(2ULL) == 2ULL);
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(10ULL) == 7ULL);
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(92ULL) == 64ULL);
+    TITAN_REQUIRE(estimate_lucas_bitlen_exact(93ULL) == 65ULL);
+
+    const auto l0 = detail::lucas_small_limbs(0ULL);
+    const auto l1 = detail::lucas_small_limbs(1ULL);
+    const auto l2 = detail::lucas_small_limbs(2ULL);
+    const auto l10 = detail::lucas_small_limbs(10ULL);
+    const auto l92 = detail::lucas_small_limbs(92ULL);
+    const auto l93 = detail::lucas_small_limbs(93ULL);
+    TITAN_REQUIRE(l0.size() == 1U && l0[0] == 2ULL);
+    TITAN_REQUIRE(l1.size() == 1U && l1[0] == 1ULL);
+    TITAN_REQUIRE(l2.size() == 1U && l2[0] == 3ULL);
+    TITAN_REQUIRE(l10.size() == 1U && l10[0] == 123ULL);
+    TITAN_REQUIRE(l92.size() == 1U && l92[0] == 16860207025497407047ULL);
+    TITAN_REQUIRE(l93.size() == 2U && l93[0] == 8833643950905017980ULL && l93[1] == 1ULL);
+
+    const std::vector<u64> ns = {0ULL, 1ULL, 2ULL, 10ULL, 92ULL, 93ULL, 1000ULL, 1001ULL, 100001ULL};
+    for (u64 n : ns) {
+        const u64 fn1 = fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M1);
+        const u64 ln1 = fast_doubling_lucas_mod_u64(n, STEP_WITNESS_PRIME_M1);
+        TITAN_REQUIRE(check_pell_identity_mod_u64(n, fn1, ln1, STEP_WITNESS_PRIME_M1));
+        TITAN_REQUIRE(!check_pell_identity_mod_u64(n, fn1, (ln1 + 1ULL) % STEP_WITNESS_PRIME_M1,
+                                                   STEP_WITNESS_PRIME_M1));
+    }
+
+    // Domain separation between FIBC boundary and LUCC boundary
+    const auto b_fib = compute_boundary_sha256(10ULL, 7ULL, 1ULL, {123ULL}, {123ULL});
+    const auto b_luc = compute_lucas_boundary_sha256(10ULL, 7ULL, 1ULL, {123ULL}, {123ULL});
+    TITAN_REQUIRE(b_fib != b_luc);
+
+    bool threw = false;
+    try {
+        (void)check_pell_identity_mod_u64(10ULL, 0ULL, 0ULL, 1ULL);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    TITAN_REQUIRE(threw);
+}
+
+void test_lucas_and_pair_r2_and_dag() {
+    using namespace titan::common;
+
+    ScopedTempDir dir("fibtitan_j6_r2");
+    ThreadPool pool(4);
+    const std::vector<u64> primes = {
+        4611686018427388039ULL, 4611686018427388081ULL, 4611686018427388111ULL,
+        4611686018427388121ULL, 4611686018427388139ULL, 4611686018427388147ULL,
+        4611686018427388153ULL, 4611686018427388177ULL, 4611686018427388201ULL,
+        4611686018427388213ULL, 4611686018427388249ULL, 4611686018427388279ULL,
+        4611686018427388303ULL, 4611686018427388333ULL, 4611686018427388339ULL,
+        4611686018427388347ULL};
+
+    // Cover small (0, 1, 2, 10, 92, 93) + all 4 parity combos of (n%2, (n/2)%2): 1000, 1001, 1002, 1003
+    const std::vector<u64> test_ns = {0ULL, 1ULL, 2ULL, 10ULL, 92ULL, 93ULL,
+                                      1000ULL, 1001ULL, 1002ULL, 1003ULL};
+    for (u64 n : test_ns) {
+        for (const std::string& seq : {std::string("lucas"), std::string("pair")}) {
+            TitanEvalOptions opts;
+            opts.engine_name = "cpu";
+            opts.regime = "R2";
+            opts.sequence = seq;
+            opts.format = (n == 93ULL || n == 1000ULL || n == 1001ULL) ? "bin" : "sci";
+            opts.merkle_chunk_bytes = (n == 1000ULL) ? (1ULL << 20U) : 0ULL;
+            if (opts.format == "bin") {
+                opts.output_tmp_path = dir.path + "/r2_" + seq + "_" + std::to_string(n) + ".bin";
+            }
+            opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+
+            TitanSessionState st;
+            const TitanCommittedItem item = compute_target_pre_challenge(n, 0, opts, pool, st);
+            TITAN_REQUIRE(item.sequence == seq);
+            TITAN_REQUIRE(item.step_mod_ok);
+            TITAN_REQUIRE(item.lucas_identity_ok);
+            TITAN_REQUIRE(item.lucas_bitlen == estimate_lucas_bitlen_exact(n));
+            TITAN_REQUIRE(!item.lucc_sha256.empty());
+            TITAN_REQUIRE(!item.lucas_boundary_sha256.empty());
+            if (seq == "lucas") {
+                TITAN_REQUIRE(item.fibc_sha256.empty());
+                TITAN_REQUIRE(item.bitlen == 0ULL);
+            } else {
+                TITAN_REQUIRE(!item.fibc_sha256.empty());
+                TITAN_REQUIRE(item.bitlen == estimate_fib_bitlen_exact(n));
+            }
+            if (opts.merkle_chunk_bytes > 0ULL) {
+                TITAN_REQUIRE(!item.lucas_merkle_root_sha256.empty());
+                if (seq == "pair") {
+                    TITAN_REQUIRE(!item.merkle_root_sha256.empty());
+                }
+            }
+
+            const auto [fib_res, lucas_res] = evaluate_challenge_pair_and_release(primes, st, &pool);
+            TITAN_REQUIRE(st.live_ram_bytes() == 0U);
+            TITAN_REQUIRE(lucas_res.size() == primes.size());
+            if (seq == "lucas") {
+                TITAN_REQUIRE(fib_res.empty());
+            } else {
+                TITAN_REQUIRE(fib_res.size() == primes.size());
+            }
+            for (size_t i = 0; i < primes.size(); ++i) {
+                const u64 exp_l = fast_doubling_lucas_mod_u64(n, primes[i]);
+                TITAN_REQUIRE(lucas_res[i] == exp_l);
+                const u64 exp_f = fast_doubling_mod_u64(n, primes[i]);
+                if (seq == "pair") {
+                    TITAN_REQUIRE(fib_res[i] == exp_f);
+                }
+                TITAN_REQUIRE(check_pell_identity_mod_u64(n, exp_f, lucas_res[i], primes[i]));
+            }
+            if (opts.format == "bin") {
+                std::ifstream ifs(opts.output_tmp_path, std::ios::binary);
+                TITAN_REQUIRE(ifs.good());
+                char magic[4] = {};
+                ifs.read(magic, 4);
+                if (seq == "lucas") {
+                    TITAN_REQUIRE(std::string(magic, 4) == "LUCC");
+                } else {
+                    TITAN_REQUIRE(std::string(magic, 4) == "FIBC");
+                    ifs.seekg(static_cast<std::streamoff>(24ULL + item.limbs * 8ULL));
+                    char magic2[4] = {};
+                    ifs.read(magic2, 4);
+                    TITAN_REQUIRE(std::string(magic2, 4) == "LUCC");
+                }
+                ifs.close();
+                std::remove(opts.output_tmp_path.c_str());
+            }
+        }
+    }
+
+    // Multi-target DAG in lucas & pair modes (including duplicate targets for last_use=false branch)
+    for (const std::string& seq : {std::string("lucas"), std::string("pair")}) {
+        TitanEvalOptions opts;
+        opts.engine_name = "cpu";
+        opts.regime = "R2";
+        opts.sequence = seq;
+        opts.format = "bin";
+        opts.output_tmp_path = dir.path + "/dag_" + seq + ".bin";
+        opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+
+        const std::vector<u64> targets = {0ULL, 10ULL, 92ULL, 93ULL, 200ULL, 201ULL, 200ULL};
+        size_t proof_count = 0;
+        u64 peak_disk = 0ULL;
+        execute_dag_session_pair(
+            targets, nullptr, opts, pool,
+            [&](const TitanCommittedItem& it) -> std::vector<u64> {
+                TITAN_REQUIRE(it.sequence == seq);
+                TITAN_REQUIRE(it.step_mod_ok);
+                TITAN_REQUIRE(it.lucas_identity_ok);
+                return primes;
+            },
+            [&](int idx, const std::vector<u64>& fres, const std::vector<u64>& lres) {
+                const u64 n = targets[static_cast<size_t>(idx)];
+                TITAN_REQUIRE(lres.size() == primes.size());
+                TITAN_REQUIRE(lres[0] == fast_doubling_lucas_mod_u64(n, primes[0]));
+                if (seq == "pair") {
+                    TITAN_REQUIRE(fres.size() == primes.size());
+                    TITAN_REQUIRE(fres[0] == fast_doubling_mod_u64(n, primes[0]));
+                } else {
+                    TITAN_REQUIRE(fres.empty());
+                }
+                ++proof_count;
+            },
+            &peak_disk);
+        TITAN_REQUIRE(proof_count == targets.size());
+        TITAN_REQUIRE(peak_disk > 0ULL);
+        std::remove(opts.output_tmp_path.c_str());
+    }
+}
+
+void test_lucas_and_pair_r3_ooc_and_ipc_v4() {
+    using namespace titan::common;
+
+    ScopedTempDir dir("fibtitan_j6_r3");
+    ThreadPool pool(4);
+    const std::vector<u64> primes = {
+        4611686018427388039ULL, 4611686018427388081ULL, 4611686018427388111ULL,
+        4611686018427388121ULL, 4611686018427388139ULL, 4611686018427388147ULL,
+        4611686018427388153ULL, 4611686018427388177ULL, 4611686018427388201ULL,
+        4611686018427388213ULL, 4611686018427388249ULL, 4611686018427388279ULL,
+        4611686018427388303ULL, 4611686018427388333ULL, 4611686018427388339ULL,
+        4611686018427388347ULL};
+
+    // Test R3 OOC across all 4 parity combinations (even/odd n x even/odd k) for lucas & pair, sci & bin
+    const std::vector<u64> ooc_ns = {10000ULL, 10001ULL, 10002ULL, 10003ULL};
+    for (u64 n : ooc_ns) {
+        // Compute R2 pair reference hashes
+        TitanEvalOptions r2_opts;
+        r2_opts.engine_name = "cpu";
+        r2_opts.regime = "R2";
+        r2_opts.sequence = "pair";
+        r2_opts.format = "sci";
+        r2_opts.merkle_chunk_bytes = 1ULL << 20U;
+        r2_opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+        TitanSessionState r2_st;
+        const TitanCommittedItem r2_ref = compute_target_pre_challenge(n, 0, r2_opts, pool, r2_st);
+        r2_st.release();
+
+        for (const std::string& seq : {std::string("lucas"), std::string("pair")}) {
+            for (const std::string& fmt : {std::string("sci"), std::string("bin")}) {
+                TitanEvalOptions ooc_opts;
+                ooc_opts.engine_name = "cpu";
+                ooc_opts.regime = "R3";
+                ooc_opts.sequence = seq;
+                ooc_opts.format = fmt;
+                ooc_opts.leaf_limbs = 64ULL;
+                ooc_opts.spill_dir = dir.path;
+                ooc_opts.ooc_stream_window_limbs = 64U;
+                ooc_opts.ooc_punch_granularity_bytes = 4096ULL;
+                ooc_opts.force_buffered_io = true;
+                ooc_opts.merkle_chunk_bytes = (n == 10000ULL) ? (1ULL << 20U) : 0ULL;
+                if (fmt == "bin") {
+                    ooc_opts.output_tmp_path =
+                        dir.path + "/ooc_" + seq + "_" + std::to_string(n) + ".bin.tmp";
+                }
+                ooc_opts.leaf_mul_hook = make_cpu_leaf_mul_hook(pool);
+
+                TitanSessionState st;
+                const TitanCommittedItem it = compute_target_pre_challenge(n, 0, ooc_opts, pool, st);
+                TITAN_REQUIRE(it.step_mod_ok);
+                TITAN_REQUIRE(it.lucas_identity_ok);
+                TITAN_REQUIRE(it.lucc_sha256 == r2_ref.lucc_sha256);
+                TITAN_REQUIRE(it.lucas_boundary_sha256 == r2_ref.lucas_boundary_sha256);
+                if (seq == "pair") {
+                    TITAN_REQUIRE(it.fibc_sha256 == r2_ref.fibc_sha256);
+                    TITAN_REQUIRE(it.boundary_sha256 == r2_ref.boundary_sha256);
+                }
+                if (ooc_opts.merkle_chunk_bytes > 0ULL) {
+                    TITAN_REQUIRE(it.lucas_merkle_root_sha256 == r2_ref.lucas_merkle_root_sha256);
+                    if (seq == "pair") {
+                        TITAN_REQUIRE(it.merkle_root_sha256 == r2_ref.merkle_root_sha256);
+                    }
+                }
+
+                const auto [fres, lres] = evaluate_challenge_pair_and_release(primes, st, &pool);
+                TITAN_REQUIRE(lres.size() == primes.size());
+                for (size_t i = 0; i < primes.size(); ++i) {
+                    TITAN_REQUIRE(lres[i] == fast_doubling_lucas_mod_u64(n, primes[i]));
+                    if (seq == "pair") {
+                        TITAN_REQUIRE(fres[i] == fast_doubling_mod_u64(n, primes[i]));
+                    }
+                }
+                if (fmt == "bin") {
+                    std::remove(ooc_opts.output_tmp_path.c_str());
+                }
+                TITAN_REQUIRE(dir.is_empty());
+            }
+        }
+    }
+
+    // IPC JSONL v4 worker tests: lucas, pair (with Merkle + bin), and PROTO-04 invalid sequence
+    auto build_challenge_line = [&](int item_idx) {
+        std::ostringstream oss;
+        oss << "{\"type\":\"CHALLENGE_ITEM\",\"protocol_version\":4,\"item_index\":" << item_idx
+            << ",\"primes\":[";
+        for (size_t i = 0; i < primes.size(); ++i) {
+            if (i > 0U) {
+                oss << ",";
+            }
+            oss << primes[i];
+        }
+        oss << "]}\n";
+        return oss.str();
+    };
+
+    // 1. lucas calc
+    {
+        std::istringstream in(
+            "{\"type\":\"INIT\",\"protocol_version\":4,\"mode\":\"calc\",\"targets\":[1000],"
+            "\"format\":\"sci\",\"sequence\":\"lucas\",\"merkle_chunk_bytes\":1048576}\n" +
+            build_challenge_line(0));
+        std::ostringstream out;
+        std::ostringstream err;
+        const int rc = run_worker_stdio_v4(
+            in, out, err, "cpu",
+            [](const TitanEvalOptions&, ThreadPool& p) { return make_cpu_leaf_mul_hook(p); });
+        TITAN_REQUIRE(rc == 0);
+        const std::string s = out.str();
+        TITAN_REQUIRE(s.find("\"sequence\":\"lucas\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucc_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucas_merkle_root_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucas_identity_ok\":true") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"fibc_sha256\"") == std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucas_residues\":[") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"residues\":") == std::string::npos);
+        // Every JSONL line <= 4096 bytes
+        std::istringstream lines(s);
+        std::string ln;
+        while (std::getline(lines, ln)) {
+            TITAN_REQUIRE(ln.size() <= 4096U);
+        }
+    }
+
+    // 2. pair calc (bin + Merkle)
+    {
+        const std::string out_bin = dir.path + "/ipc_pair.bin.tmp";
+        std::istringstream in(
+            "{\"type\":\"INIT\",\"protocol_version\":4,\"mode\":\"calc\",\"targets\":[1001],"
+            "\"format\":\"bin\",\"sequence\":\"pair\",\"merkle_chunk_bytes\":1048576,"
+            "\"output_tmp_path\":\"" +
+            out_bin + "\"}\n" + build_challenge_line(0));
+        std::ostringstream out;
+        std::ostringstream err;
+        const int rc = run_worker_stdio_v4(
+            in, out, err, "cpu",
+            [](const TitanEvalOptions&, ThreadPool& p) { return make_cpu_leaf_mul_hook(p); });
+        TITAN_REQUIRE(rc == 0);
+        const std::string s = out.str();
+        TITAN_REQUIRE(s.find("\"sequence\":\"pair\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"fibc_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucc_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"merkle_root_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucas_merkle_root_sha256\":\"") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"residues\":[") != std::string::npos);
+        TITAN_REQUIRE(s.find("\"lucas_residues\":[") != std::string::npos);
+        std::istringstream lines(s);
+        std::string ln;
+        while (std::getline(lines, ln)) {
+            TITAN_REQUIRE(ln.size() <= 4096U);
+        }
+        std::remove(out_bin.c_str());
+    }
+
+    // 3. PROTO-04: invalid sequence rejected by IPC & direct API
+    {
+        std::istringstream in(
+            "{\"type\":\"INIT\",\"protocol_version\":4,\"mode\":\"calc\",\"targets\":[100],"
+            "\"format\":\"sci\",\"sequence\":\"tribonacci\"}\n");
+        std::ostringstream out;
+        std::ostringstream err;
+        const int rc = run_worker_stdio_v4(
+            in, out, err, "cpu",
+            [](const TitanEvalOptions&, ThreadPool& p) { return make_cpu_leaf_mul_hook(p); });
+        TITAN_REQUIRE(rc == 1);
+        TITAN_REQUIRE(out.str().find("\"type\":\"ERROR\"") != std::string::npos);
+
+        TitanEvalOptions bad_opts;
+        bad_opts.sequence = "bad";
+        TitanSessionState st;
+        bool threw = false;
+        try {
+            (void)compute_target_pre_challenge(100ULL, 0, bad_opts, pool, st);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        TITAN_REQUIRE(threw);
+    }
+}
+
 struct TestCase {
     std::string group;
     std::string name;
@@ -4667,6 +5020,9 @@ int main(int argc, char** argv) {
         {"t2_8", "test_r3_ooc_f1m_three_io_backends_and_jsonl_done", test_r3_ooc_f1m_three_io_backends_and_jsonl_done},
         {"t2_8", "test_parallel_fastmod_merkle_and_toom_perf_parity", test_parallel_fastmod_merkle_and_toom_perf_parity},
         {"t2_8", "test_p1_parallel_div_and_edge_coverage", test_p1_parallel_div_and_edge_coverage},
+        {"j6_lucas", "test_lucas_bitlen_mod_pell_and_small_limbs", test_lucas_bitlen_mod_pell_and_small_limbs},
+        {"j6_lucas", "test_lucas_and_pair_r2_and_dag", test_lucas_and_pair_r2_and_dag},
+        {"j6_lucas", "test_lucas_and_pair_r3_ooc_and_ipc_v4", test_lucas_and_pair_r3_ooc_and_ipc_v4},
     };
 
     size_t ran = 0;

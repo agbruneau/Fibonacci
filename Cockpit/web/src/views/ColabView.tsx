@@ -23,6 +23,7 @@ import type {
   JobTargetRequest,
   PlanResponseDTO,
   RemoteProvider,
+  SequenceMode,
 } from '../types/api';
 
 type ColabActionMode = 'probe' | 'run-gpu' | 'run-cpu' | 'cross-verify';
@@ -46,6 +47,7 @@ export function ColabView(): ReactElement {
   } = useCockpit();
 
   const [provider, setProvider] = useState<RemoteProvider>('colab');
+  const [sequence, setSequence] = useState<SequenceMode>('fib');
   const [nValue, setNValue] = useState<string>('1000000000');
   const [profile, setProfile] = useState<ColabProfileID>('L4');
   const [actionMode, setActionMode] = useState<ColabActionMode>('run-gpu');
@@ -63,6 +65,7 @@ export function ColabView(): ReactElement {
   const [sshCheckpointPolicy, setSshCheckpointPolicy] = useState<GPUCheckpointPolicy>('auto');
   const [sshResume, setSshResume] = useState<boolean>(false);
   const [fallbackTier, setFallbackTier] = useState<boolean>(false);
+  const [bestGpu, setBestGpu] = useState<boolean>(false);
   const [fallbackCpu, setFallbackCpu] = useState<boolean>(false);
   const [highMem, setHighMem] = useState<boolean>(false);
   const [allowUnmeasured, setAllowUnmeasured] = useState<boolean>(false);
@@ -90,7 +93,8 @@ export function ColabView(): ReactElement {
     [profile],
   );
 
-  const effectiveTier: ColabGPUTier = actionMode === 'run-cpu' ? 'none' : selectedSpec.gpuTier;
+  const effectiveTier: ColabGPUTier =
+    actionMode === 'run-cpu' ? 'none' : bestGpu ? 'best' : selectedSpec.gpuTier;
   const parsedBurnRate = burnRate.trim() ? Number(burnRate) : undefined;
   const budgetCheck = validateColabBudget({
     gpuTier: effectiveTier,
@@ -228,6 +232,7 @@ export function ColabView(): ReactElement {
 
       const request: CreateJobRequest = {
         n: parsedN.canonical,
+        sequence,
         targets: [target],
         merkle_chunk: merkleChunk,
         precision,
@@ -285,6 +290,7 @@ export function ColabView(): ReactElement {
 
     const request: CreateJobRequest = {
       n: parsedN.canonical,
+      sequence,
       targets: [target],
       merkle_chunk: merkleChunk,
       precision,
@@ -808,7 +814,22 @@ export function ColabView(): ReactElement {
           </div>
         )}
 
-        <div className="form-grid-2">
+        <div className="form-grid-3">
+          <div className="field">
+            <label className="field-label" htmlFor="colab-sequence">
+              <span>--sequence</span>
+            </label>
+            <select
+              id="colab-sequence"
+              className="select mono"
+              value={sequence}
+              onChange={(e) => setSequence(e.target.value as SequenceMode)}
+            >
+              <option value="fib">fib — Fibonacci F(N)</option>
+              <option value="lucas">lucas — Lucas L(N)</option>
+              <option value="pair">pair — Paire (F(N), L(N))</option>
+            </select>
+          </div>
           <div className="field">
             <label className="field-label" htmlFor="colab-cpu-algo">
               <span>--cpu-algo</span>
@@ -885,6 +906,12 @@ export function ColabView(): ReactElement {
         </div>
 
         <div className="flex-row gap-4 flex-wrap">
+          {!isSSH && actionMode !== 'run-cpu' && (
+            <label className="checkbox-row">
+              <input type="checkbox" className="checkbox-input" checked={bestGpu} onChange={(e) => setBestGpu(e.target.checked)} />
+              <span>--gpu best (meilleur GPU dispo)</span>
+            </label>
+          )}
           <label className="checkbox-row">
             <input type="checkbox" className="checkbox-input" checked={fallbackTier} onChange={(e) => setFallbackTier(e.target.checked)} />
             <span>--fallback-tier</span>

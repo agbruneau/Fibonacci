@@ -29,10 +29,20 @@ const (
 	// DefaultProvisionOverhead accounts for measured VM cold-boot duration (21-44s).
 	DefaultProvisionOverhead = 45 * time.Second
 
+	// TierBest selects the strongest available GPU fitting budget and plan constraints.
+	TierBest = "best"
+
 	// RateL4CUHour is the measured Compute Unit burn rate for an L4 runtime.
 	RateL4CUHour = 3.09
 	// RateA100CUHour is the measured Compute Unit burn rate for an A100 runtime.
 	RateA100CUHour = 13.10
+
+	// Conservative reference CU/h rates for unmeasured tiers (aligned with
+	// Cockpit COLAB_PROFILES). Used only when AllowUnmeasured or TierBest is set.
+	EstimatedT4CUHour   = 1.96
+	EstimatedG4CUHour   = 18.0
+	EstimatedH100CUHour = 25.0
+	EstimatedCPUCUHour  = 0.10
 )
 
 var (
@@ -52,7 +62,10 @@ var (
 	ErrBudgetExceeded = errors.New("budget: worst-case estimated CU exceeds --max-cu ceiling")
 )
 
-var descendingFallbackOrder = []string{"H100", "G4", "A100", "L4", "T4", "none"}
+var (
+	descendingFallbackOrder = []string{"H100", "G4", "A100", "L4", "T4", "none"}
+	bestGPUOrder            = []string{"H100", "G4", "A100", "L4", "T4"}
+)
 
 // CheckRequest holds all inputs required to evaluate SEC-COL-01 before calling colab new.
 type CheckRequest struct {
@@ -60,6 +73,7 @@ type CheckRequest struct {
 	GPUTier           string
 	MaxCU             float64
 	BurnRateOverride  float64
+	AllowUnmeasured   bool
 	Timeout           time.Duration
 	ProvisionOverhead time.Duration
 }
@@ -78,9 +92,12 @@ type CheckResult struct {
 }
 
 // ValidateGPUTier validates a requested GPU tier against the strict allowlist
-// {none, T4, L4, G4, A100, H100} and returns its canonical casing.
+// {best, none, T4, L4, G4, A100, H100} (accepting "auto" as an alias for "best")
+// and returns its canonical casing.
 func ValidateGPUTier(raw string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "BEST", "AUTO":
+		return TierBest, nil
 	case "NONE":
 		return "none", nil
 	case "T4":
@@ -94,8 +111,15 @@ func ValidateGPUTier(raw string) (string, error) {
 	case "H100":
 		return "H100", nil
 	default:
-		return "", fmt.Errorf("%w %q (allowed: none, T4, L4, G4, A100, H100)", ErrInvalidGPUTier, raw)
+		return "", fmt.Errorf("%w %q (allowed: best, none, T4, L4, G4, A100, H100)", ErrInvalidGPUTier, raw)
 	}
+}
+
+// BestGPUTiers returns the descending GPU performance order used by --gpu best.
+func BestGPUTiers() []string {
+	out := make([]string, len(bestGPUOrder))
+	copy(out, bestGPUOrder)
+	return out
 }
 
 // MeasuredRate returns the versioned empirical CU/h rate for a canonical tier.
@@ -115,9 +139,41 @@ func MeasuredRate(tier string) (rate float64, measured bool) {
 	}
 }
 
+// EstimatedRate returns the measured CU/h rate when available, or the
+// conservative reference estimate for unmeasured concrete tiers.
+func EstimatedRate(tier string) (rate float64, ok bool) {
+	canon, err := ValidateGPUTier(tier)
+	if err != nil {
+		return 0, false
+	}
+	switch canon {
+	case "L4":
+		return RateL4CUHour, true
+	case "A100":
+		return RateA100CUHour, true
+	case "T4":
+		return EstimatedT4CUHour, true
+	case "G4":
+		return EstimatedG4CUHour, true
+	case "H100":
+		return EstimatedH100CUHour, true
+	case "none":
+		return EstimatedCPUCUHour, true
+	default:
+		return 0, false
+	}
+}
+
 // ResolveBurnRate returns the CU/h burn rate for tier, honoring an explicit
 // positive override or failing closed for unmeasured tiers.
 func ResolveBurnRate(tier string, override float64) (rate float64, measured bool, err error) {
+	return ResolveBurnRateWithPolicy(tier, override, false)
+}
+
+// ResolveBurnRateWithPolicy returns the CU/h burn rate for tier. When
+// allowUnmeasured is true and override is zero, unmeasured tiers fall back to
+// conservative reference rates while still returning measured=false.
+func ResolveBurnRateWithPolicy(tier string, override float64, allowUnmeasured bool) (rate float64, measured bool, err error) {
 	canon, err := ValidateGPUTier(tier)
 	if err != nil {
 		return 0, false, err
@@ -131,15 +187,24 @@ func ResolveBurnRate(tier string, override float64) (rate float64, measured bool
 	if r, ok := MeasuredRate(canon); ok {
 		return r, true, nil
 	}
+	if allowUnmeasured {
+		if r, ok := EstimatedRate(canon); ok {
+			return r, false, nil
+		}
+	}
 	return 0, false, fmt.Errorf("%w (%s)", ErrUnmeasuredBurnRate, canon)
 }
 
 // FallbackTiers returns strictly cheaper runtime tiers after startTier so
 // quota fallback never upgrades to a more expensive accelerator.
+// For TierBest, it returns the full descending GPU preference list.
 func FallbackTiers(startTier string) ([]string, error) {
 	canon, err := ValidateGPUTier(startTier)
 	if err != nil {
 		return nil, err
+	}
+	if canon == TierBest {
+		return BestGPUTiers(), nil
 	}
 	for i, t := range descendingFallbackOrder {
 		if t == canon {
@@ -191,21 +256,71 @@ func ValidateTimeout(d time.Duration) error {
 }
 
 // Check evaluates all SEC-COL-01 spending invariants before any VM allocation.
+// When GPUTier is TierBest, it resolves the strongest GPU tier fitting MaxCU.
 func Check(req CheckRequest) (CheckResult, error) {
-	if !req.YesSpendCU {
-		return CheckResult{}, ErrConsentRequired
-	}
-	if math.IsNaN(req.MaxCU) || math.IsInf(req.MaxCU, 0) || req.MaxCU <= 0 || req.MaxCU > MaxAllowedMaxCU {
-		return CheckResult{}, fmt.Errorf("%w: got %v", ErrInvalidMaxCU, req.MaxCU)
-	}
-	if err := ValidateTimeout(req.Timeout); err != nil {
+	if err := validateCommonCheckInputs(req); err != nil {
 		return CheckResult{}, err
 	}
 	tier, err := ValidateGPUTier(req.GPUTier)
 	if err != nil {
 		return CheckResult{}, err
 	}
-	rate, measured, err := ResolveBurnRate(tier, req.BurnRateOverride)
+	if tier == TierBest {
+		candidates, cErr := ResolveBestCandidateTiers(req, false)
+		if cErr != nil {
+			return CheckResult{}, cErr
+		}
+		return candidates[0], nil
+	}
+	return checkConcreteTier(req, tier)
+}
+
+// ResolveBestCandidateTiers evaluates GPU tiers in descending performance order
+// (H100 -> G4 -> A100 -> L4 -> T4, plus optional CPU "none") and returns every
+// tier that satisfies SEC-COL-01 within req.MaxCU.
+func ResolveBestCandidateTiers(req CheckRequest, includeCPU bool) ([]CheckResult, error) {
+	if err := validateCommonCheckInputs(req); err != nil {
+		return nil, err
+	}
+	if math.IsNaN(req.BurnRateOverride) || math.IsInf(req.BurnRateOverride, 0) || req.BurnRateOverride < 0 {
+		return nil, fmt.Errorf("%w: got %v", ErrInvalidBurnRate, req.BurnRateOverride)
+	}
+	order := BestGPUTiers()
+	if includeCPU {
+		order = append(order, "none")
+	}
+
+	candidates := make([]CheckResult, 0, len(order))
+	var lastBudgetErr error
+	for _, tier := range order {
+		subReq := req
+		subReq.GPUTier = tier
+		subReq.AllowUnmeasured = true
+		res, err := checkConcreteTier(subReq, tier)
+		if err != nil {
+			lastBudgetErr = err
+			continue
+		}
+		candidates = append(candidates, res)
+	}
+	if len(candidates) == 0 {
+		return nil, lastBudgetErr
+	}
+	return candidates, nil
+}
+
+func validateCommonCheckInputs(req CheckRequest) error {
+	if !req.YesSpendCU {
+		return ErrConsentRequired
+	}
+	if math.IsNaN(req.MaxCU) || math.IsInf(req.MaxCU, 0) || req.MaxCU <= 0 || req.MaxCU > MaxAllowedMaxCU {
+		return fmt.Errorf("%w: got %v", ErrInvalidMaxCU, req.MaxCU)
+	}
+	return ValidateTimeout(req.Timeout)
+}
+
+func checkConcreteTier(req CheckRequest, tier string) (CheckResult, error) {
+	rate, measured, err := ResolveBurnRateWithPolicy(tier, req.BurnRateOverride, req.AllowUnmeasured)
 	if err != nil {
 		return CheckResult{}, err
 	}

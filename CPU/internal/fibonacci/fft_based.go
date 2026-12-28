@@ -83,3 +83,17 @@ func (c *FFTBasedCalculator) CalculateCore(ctx context.Context, reporter progres
 	}
 	return c.releaseStateWithResult(s, raw), nil
 }
+
+func (c *FFTBasedCalculator) calculateSequenceCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (SequenceResult, error) {
+	s := c.acquireStateForN(n)
+	normalizedOpts := normalizeOptions(opts)
+	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
+	framework := NewDoublingFramework(&FFTOnlyStrategy{})
+
+	seqRes, err := framework.ExecuteDoublingLoopSequence(ctx, reporter, n, normalizedOpts, s, useParallel)
+	if err != nil {
+		c.releaseState(s)
+		return SequenceResult{}, err
+	}
+	return c.releaseStateWithSequenceResult(s, seqRes), nil
+}

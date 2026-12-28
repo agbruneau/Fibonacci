@@ -79,6 +79,7 @@ type CampaignStepReport struct {
 // CampaignReport is the structured JSON report emitted by `fibtitan campaign --json` (fibtitan-campaign-v1).
 type CampaignReport struct {
 	SchemaVersion   string                `json:"schema_version"`
+	Sequence        string                `json:"sequence,omitempty"`
 	Profile         string                `json:"profile"`
 	DryRun          bool                  `json:"dry_run"`
 	StartedAt       string                `json:"started_at"`
@@ -239,8 +240,13 @@ func (r *runner) runCampaign(ctx context.Context, cmd *Command, stdout, stderr i
 	}
 
 	specs := resolveCampaignStepSpecs(cmd)
+	campSeq := ""
+	if cmd.Sequence != "" && cmd.Sequence != "fib" {
+		campSeq = cmd.Sequence
+	}
 	report := &CampaignReport{
 		SchemaVersion: CampaignSchemaVersion,
+		Sequence:      campSeq,
 		Profile:       cmd.Profile,
 		DryRun:        cmd.DryRun,
 		StartedAt:     time.Now().UTC().Format(time.RFC3339),
@@ -363,6 +369,7 @@ func (r *runner) preflightCampaignSteps(
 func planCampaignStep(cmd *Command, spec campaignStepSpec, host *sysinfo.HostInfo, format string) (*sysinfo.ExecutionPlan, error) {
 	opts := sysinfo.PlanOptions{
 		TargetN:           spec.N,
+		Sequence:          cmd.Sequence,
 		Engine:            cmd.Engine,
 		Format:            format,
 		LeafLimbsOverride: cmd.LeafLimbs,
@@ -535,6 +542,7 @@ func (r *runner) runOneCampaignStep(
 
 	stepCmd := &Command{
 		Subcommand:       "calc",
+		Sequence:         cmd.Sequence,
 		Targets:          []uint64{spec.N},
 		Engine:           cmd.Engine,
 		Format:           "sci",
@@ -577,7 +585,11 @@ func (r *runner) runOneCampaignStep(
 		return nil, fmt.Errorf("%w: certificate self-verify for N=%d: %w", errVerifyIntegrity, spec.N, vErr)
 	}
 	if cmd.OutDir != "" {
-		certPath := filepath.Join(cmd.OutDir, fmt.Sprintf("fib_%d.cert.json", spec.N))
+		prefix := "fib"
+		if cmd.Sequence == "lucas" || cmd.Sequence == "pair" {
+			prefix = cmd.Sequence
+		}
+		certPath := filepath.Join(cmd.OutDir, fmt.Sprintf("%s_%d.cert.json", prefix, spec.N))
 		if wErr := writeCertAtomically(certPath, &calcRep.Certificate); wErr != nil {
 			return nil, wErr
 		}
@@ -598,7 +610,16 @@ func (r *runner) runCampaignBinE2E(
 	if strings.TrimSpace(binDir) == "" {
 		binDir = os.TempDir()
 	}
-	fibcPath := filepath.Join(binDir, fmt.Sprintf("fib_%d_e2e.fibc", spec.N))
+	ext := ".fibc"
+	prefix := "fib"
+	switch cmd.Sequence {
+	case "lucas":
+		ext = ".lucc"
+		prefix = "lucas"
+	case "pair":
+		prefix = "pair"
+	}
+	fibcPath := filepath.Join(binDir, fmt.Sprintf("%s_%d_e2e%s", prefix, spec.N, ext))
 	defer func() {
 		_ = os.Remove(fibcPath)
 	}()
@@ -616,6 +637,7 @@ func (r *runner) runCampaignBinE2E(
 
 	binCmd := &Command{
 		Subcommand:       "calc",
+		Sequence:         cmd.Sequence,
 		Targets:          []uint64{spec.N},
 		Engine:           cmd.Engine,
 		Format:           "bin",
@@ -639,13 +661,17 @@ func (r *runner) runCampaignBinE2E(
 		return 0, err
 	}
 
+	expRoot := calcRep.Certificate.MerkleRootSHA256
+	if cmd.Sequence == "lucas" {
+		expRoot = calcRep.Certificate.LucasMerkleRootSHA256
+	}
 	verifyCmd := &Command{
 		Subcommand:         "verify",
 		TargetPath:         fibcPath,
 		Precision:          spec.Precision,
 		ChallengePrimes:    oracle.MaxChallengePrimes,
 		MerkleChunkBytes:   fibc.DefaultMerkleChunkBytes,
-		ExpectedMerkleRoot: calcRep.Certificate.MerkleRootSHA256,
+		ExpectedMerkleRoot: expRoot,
 		Quiet:              true,
 	}
 	if vErr := r.runVerify(verifyCmd, io.Discard); vErr != nil {
@@ -666,7 +692,11 @@ func (r *runner) resolveBinE2ETargetN() uint64 {
 
 func fillStepMeasuredFields(dst *CampaignStepReport, calcRep *CalcJSONReport, fallbackIO string, residualBytes uint64) {
 	dst.Regime = calcRep.Regime
-	dst.Bitlen = calcRep.Bitlen
+	if calcRep.Sequence == "lucas" {
+		dst.Bitlen = calcRep.LucasBitlen
+	} else {
+		dst.Bitlen = calcRep.Bitlen
+	}
 	if calcRep.IOBackendMode != "" {
 		dst.IOBackendMode = calcRep.IOBackendMode
 	} else {

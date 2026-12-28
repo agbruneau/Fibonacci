@@ -76,6 +76,7 @@ var envOverrides = []envOverride{
 
 	// String overrides
 	override("ALGO", flagsOf("algo"), func(c *AppConfig) *string { return &c.Algo }, parseString),
+	override("SEQUENCE", flagsOf("sequence"), func(c *AppConfig) *string { return &c.Sequence }, parseString),
 	override("FORMAT", flagsOf("format"), func(c *AppConfig) *string { return &c.Format }, parseString),
 	override("LIST", flagsOf("list"), func(c *AppConfig) *string { return &c.List }, parseString),
 	override("RANGE", flagsOf("range"), func(c *AppConfig) *string { return &c.Range }, parseString),
@@ -147,7 +148,7 @@ func markExplicitThresholds(config *AppConfig, fs *flag.FlagSet) {
 // This implements the priority: CLI flags > Environment variables > Defaults.
 //
 // Supported environment variables (all prefixed with FIBCALC_):
-//   - N, ALGO, FORMAT, PRECISION, LIST, RANGE, TIMEOUT, THRESHOLD,
+//   - N, ALGO, SEQUENCE, FORMAT, PRECISION, LIST, RANGE, TIMEOUT, THRESHOLD,
 //     FFT_THRESHOLD, STRASSEN_THRESHOLD, VERBOSE, DETAILS, QUIET,
 //     MACHINE_OUTPUT, PROGRESS_STDERR, CALIBRATE, AUTO_CALIBRATE, CALCULATE,
 //     OUTPUT, CALIBRATION_PROFILE, MEMORY_LIMIT, GC_CONTROL, LOG_LEVEL,

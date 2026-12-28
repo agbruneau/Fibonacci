@@ -10,11 +10,37 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type cmdRunFunc func(ctx context.Context, bin string, args []string) (stdout, stderr string, rc int, err error)
+
+type assignEnvContextKey struct{}
+
+type assignEnvOverride struct {
+	retries *int
+}
+
+func withAssignRetries(ctx context.Context, retries *int) context.Context {
+	if retries == nil {
+		return ctx
+	}
+	v := max(0, *retries)
+	return context.WithValue(ctx, assignEnvContextKey{}, assignEnvOverride{retries: &v})
+}
+
+func assignRetriesFromContext(ctx context.Context) (int, bool) {
+	if ctx == nil {
+		return 0, false
+	}
+	ov, ok := ctx.Value(assignEnvContextKey{}).(assignEnvOverride)
+	if !ok || ov.retries == nil {
+		return 0, false
+	}
+	return *ov.retries, true
+}
 
 // WSLClientConfig configures WSLClient construction.
 type WSLClientConfig struct {
@@ -227,15 +253,18 @@ func (c *WSLClient) Status(ctx context.Context, session string) (*SessionInfo, e
 }
 
 // NewSession allocates a Colab VM via `colab new -s <name> [--gpu <tier>] [--high-mem]`.
+// Single-shape accelerators (L4, G4, H100) omit --high-mem to avoid HTTP 400
+// on google-colab-cli 0.8.1.
 func (c *WSLClient) NewSession(ctx context.Context, opts NewSessionOptions) (*SessionInfo, error) {
 	args := []string{"new", "-s", opts.SessionName}
 	if opts.GPUTier != "" && !strings.EqualFold(opts.GPUTier, "none") {
 		args = append(args, "--gpu", opts.GPUTier)
 	}
-	if opts.HighMem {
+	if opts.HighMem && SupportsHighMem(opts.GPUTier) {
 		args = append(args, "--high-mem")
 	}
-	stdout, stderr, rc, err := c.invokeColab(ctx, args...)
+	callCtx := withAssignRetries(ctx, opts.AssignRetries)
+	stdout, stderr, rc, err := c.invokeColab(callCtx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +524,12 @@ func (c *WSLClient) hostPathForColab(localPath string) (string, error) {
 
 func defaultExecRunner(ctx context.Context, bin string, args []string) (stdout, stderr string, rc int, err error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Env = withDefaultAssignEnv(os.Environ())
+	var retriesOverride *int
+	if r, ok := assignRetriesFromContext(ctx); ok {
+		retriesOverride = &r
+	}
+	isWSL := strings.EqualFold(filepath.Base(bin), "wsl.exe")
+	cmd.Env = buildColabExecEnv(os.Environ(), isWSL, retriesOverride)
 	cmd.Stdin = bytes.NewReader(nil)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -511,32 +545,82 @@ func defaultExecRunner(ctx context.Context, bin string, args []string) (stdout, 
 	return outBuf.String(), errBuf.String(), -1, runErr
 }
 
-// withDefaultAssignEnv caps google-colab-cli's internal HTTP 503 retry loop
-// (default 3 retries + 10/20/40s backoff = ~190s) when unset, so fibcolab
-// surfaces ErrQuotaUnavailable cleanly within a 3m timeout and can trigger
-// --fallback-tier promptly.
-func withDefaultAssignEnv(env []string) []string {
-	var hasRetries, hasBackoff bool
+// buildColabExecEnv configures google-colab-cli's HTTP assign retry loop and
+// request timeout, and registers those variables in WSLENV on Windows so
+// wsl.exe forwards them into the Linux guest instead of dropping them.
+func buildColabExecEnv(env []string, isWSL bool, retriesOverride *int) []string {
+	out := make([]string, 0, len(env)+4)
+	var hasRetries, hasBackoff, hasTimeout bool
+	wslEnvIdx := -1
+
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "COLAB_CLI_ASSIGN_RETRIES=") {
+		switch {
+		case strings.HasPrefix(kv, "COLAB_CLI_ASSIGN_RETRIES="):
+			if retriesOverride != nil {
+				continue
+			}
 			hasRetries = true
-		}
-		if strings.HasPrefix(kv, "COLAB_CLI_RETRY_BACKOFF=") {
+		case strings.HasPrefix(kv, "COLAB_CLI_RETRY_BACKOFF="):
 			hasBackoff = true
+		case strings.HasPrefix(kv, "COLAB_CLI_REQUEST_TIMEOUT="):
+			hasTimeout = true
+		case isWSL && hasEnvKeyFold(kv, "WSLENV"):
+			wslEnvIdx = len(out)
 		}
+		out = append(out, kv)
 	}
-	if hasRetries && hasBackoff {
-		return env
-	}
-	out := make([]string, len(env), len(env)+2)
-	copy(out, env)
-	if !hasRetries {
+
+	if retriesOverride != nil {
+		out = append(out, "COLAB_CLI_ASSIGN_RETRIES="+strconv.Itoa(*retriesOverride))
+	} else if !hasRetries {
 		out = append(out, "COLAB_CLI_ASSIGN_RETRIES=1")
 	}
 	if !hasBackoff {
 		out = append(out, "COLAB_CLI_RETRY_BACKOFF=5")
 	}
+	if !hasTimeout {
+		out = append(out, "COLAB_CLI_REQUEST_TIMEOUT=120")
+	}
+	if isWSL {
+		required := []string{
+			"COLAB_CLI_ASSIGN_RETRIES",
+			"COLAB_CLI_RETRY_BACKOFF",
+			"COLAB_CLI_REQUEST_TIMEOUT",
+		}
+		if wslEnvIdx >= 0 {
+			_, val, _ := strings.Cut(out[wslEnvIdx], "=")
+			out[wslEnvIdx] = "WSLENV=" + mergeWSLEnvValue(val, required)
+		} else {
+			out = append(out, "WSLENV="+strings.Join(required, ":"))
+		}
+	}
 	return out
+}
+
+func hasEnvKeyFold(kv, key string) bool {
+	k, _, ok := strings.Cut(kv, "=")
+	return ok && strings.EqualFold(k, key)
+}
+
+func mergeWSLEnvValue(existing string, required []string) string {
+	var parts []string
+	seen := make(map[string]bool)
+	for tok := range strings.SplitSeq(existing, ":") {
+		t := strings.TrimSpace(tok)
+		if t == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(t, "/")
+		seen[strings.ToUpper(name)] = true
+		parts = append(parts, t)
+	}
+	for _, req := range required {
+		if !seen[strings.ToUpper(req)] {
+			parts = append(parts, req)
+			seen[strings.ToUpper(req)] = true
+		}
+	}
+	return strings.Join(parts, ":")
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

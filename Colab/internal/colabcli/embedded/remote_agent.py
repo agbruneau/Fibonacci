@@ -30,9 +30,14 @@ FORBIDDEN_ROOTS = frozenset({"/", "/home", "/root", "/etc", "/usr", "/var", "/de
 
 
 def emit(payload):
-    out = (BEGIN + "\n" + json.dumps(payload, separators=(",", ":")) + "\n" + END + "\n").encode("utf-8")
-    sys.stdout.buffer.write(out)
-    sys.stdout.buffer.flush()
+    text = BEGIN + "\n" + json.dumps(payload, separators=(",", ":")) + "\n" + END + "\n"
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(text.encode("utf-8"))
+        buf.flush()
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
 
 
 def read_exact(stream, size):

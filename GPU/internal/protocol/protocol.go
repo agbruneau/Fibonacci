@@ -72,6 +72,7 @@ type InitMessage struct {
 	Type             string      `json:"type"`
 	ProtocolVersion  int         `json:"protocol_version"`
 	Mode             string      `json:"mode"`
+	Sequence         string      `json:"sequence,omitempty"`
 	Targets          []uint64    `json:"targets"`
 	Format           string      `json:"format"`
 	SciPrecision     int         `json:"sci_precision"`
@@ -103,23 +104,33 @@ type ProgressMessage struct {
 
 // CommitItemMessage fixes a worker's result commitment prior to challenge sampling.
 type CommitItemMessage struct {
-	Type             string   `json:"type"`
-	ProtocolVersion  int      `json:"protocol_version"`
-	ItemIndex        int      `json:"item_index"`
-	N                uint64   `json:"n"`
-	Engine           string   `json:"engine"`
-	Regime           string   `json:"regime"`
-	Bitlen           uint64   `json:"bitlen"`
-	Limbs            uint64   `json:"limbs"`
-	FIBCSHA256       string   `json:"fibc_sha256"`
-	BoundarySHA256   string   `json:"boundary_sha256"`
-	LowLimbs         []uint64 `json:"low_limbs"`
-	TopLimbs         []uint64 `json:"top_limbs"`
-	Sci              string   `json:"sci"`
-	ParentCassiniOK  bool     `json:"parent_cassini_ok"`
-	StepModOK        bool     `json:"step_mod_ok"`
-	MerkleChunkBytes uint64   `json:"merkle_chunk_bytes,omitempty"`
-	MerkleRootSHA256 string   `json:"merkle_root_sha256,omitempty"`
+	Type                  string   `json:"type"`
+	ProtocolVersion       int      `json:"protocol_version"`
+	ItemIndex             int      `json:"item_index"`
+	N                     uint64   `json:"n"`
+	Engine                string   `json:"engine"`
+	Regime                string   `json:"regime"`
+	Sequence              string   `json:"sequence,omitempty"`
+	Bitlen                uint64   `json:"bitlen"`
+	Limbs                 uint64   `json:"limbs"`
+	FIBCSHA256            string   `json:"fibc_sha256"`
+	BoundarySHA256        string   `json:"boundary_sha256"`
+	LowLimbs              []uint64 `json:"low_limbs"`
+	TopLimbs              []uint64 `json:"top_limbs"`
+	Sci                   string   `json:"sci"`
+	ParentCassiniOK       bool     `json:"parent_cassini_ok"`
+	StepModOK             bool     `json:"step_mod_ok"`
+	MerkleChunkBytes      uint64   `json:"merkle_chunk_bytes,omitempty"`
+	MerkleRootSHA256      string   `json:"merkle_root_sha256,omitempty"`
+	LucasBitlen           uint64   `json:"lucas_bitlen,omitempty"`
+	LucasLimbs            uint64   `json:"lucas_limbs,omitempty"`
+	LUCCSHA256            string   `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string   `json:"lucas_boundary_sha256,omitempty"`
+	LucasLowLimbs         []uint64 `json:"lucas_low_limbs,omitempty"`
+	LucasTopLimbs         []uint64 `json:"lucas_top_limbs,omitempty"`
+	LucasSci              string   `json:"lucas_sci,omitempty"`
+	LucasMerkleRootSHA256 string   `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       bool     `json:"lucas_identity_ok,omitempty"`
 }
 
 // ChallengeItemMessage delivers 16..32 freshly sampled 63-bit primes after COMMIT_ITEM.
@@ -135,7 +146,8 @@ type ProofItemMessage struct {
 	Type            string   `json:"type"`
 	ProtocolVersion int      `json:"protocol_version"`
 	ItemIndex       int      `json:"item_index"`
-	Residues        []uint64 `json:"residues"`
+	Residues        []uint64 `json:"residues,omitempty"`
+	LucasResidues   []uint64 `json:"lucas_residues,omitempty"`
 }
 
 // DoneMessage closes a successful worker session and reports peak resource telemetry.
@@ -159,20 +171,30 @@ type ErrorMessage struct {
 
 // CommittedResult holds one verified item and its sealed TitanCertificate from a worker session.
 type CommittedResult struct {
-	ItemIndex        int
-	N                uint64
-	Engine           string
-	Regime           string
-	Bitlen           uint64
-	Limbs            uint64
-	FIBCSHA256       string
-	BoundarySHA256   string
-	LowLimbs         []uint64
-	TopLimbs         []uint64
-	Sci              string
-	MerkleChunkBytes uint64
-	MerkleRootSHA256 string
-	Certificate      oracle.TitanCertificate
+	ItemIndex             int
+	N                     uint64
+	Engine                string
+	Regime                string
+	Sequence              string
+	Bitlen                uint64
+	Limbs                 uint64
+	FIBCSHA256            string
+	BoundarySHA256        string
+	LowLimbs              []uint64
+	TopLimbs              []uint64
+	Sci                   string
+	MerkleChunkBytes      uint64
+	MerkleRootSHA256      string
+	LucasBitlen           uint64
+	LucasLimbs            uint64
+	LUCCSHA256            string
+	LucasBoundarySHA256   string
+	LucasLowLimbs         []uint64
+	LucasTopLimbs         []uint64
+	LucasSci              string
+	LucasMerkleRootSHA256 string
+	LucasIdentityOK       bool
+	Certificate           oracle.TitanCertificate
 }
 
 // SessionConfig configures an IPC v4 session over streams or a native worker subprocess.
@@ -205,9 +227,10 @@ type controlEnvelope struct {
 }
 
 type pendingItem struct {
-	commit   CommitItemMessage
-	primes   []uint64
-	residues []uint64
+	commit        CommitItemMessage
+	primes        []uint64
+	residues      []uint64
+	lucasResidues []uint64
 }
 
 type boundedRingBuffer struct {
@@ -455,7 +478,11 @@ func prepareBinTmpPath(cfg *SessionConfig) (string, error) {
 	if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
 		return "", fmt.Errorf("protocol: create output dir: %w", mkErr)
 	}
-	f, err := os.CreateTemp(dir, ".fibtitan-*.fibc.tmp")
+	tmpPattern := ".fibtitan-*.fibc.tmp"
+	if cfg.Init.Sequence == "lucas" {
+		tmpPattern = ".fibtitan-*.lucc.tmp"
+	}
+	f, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return "", fmt.Errorf("protocol: create temp output: %w", err)
 	}
@@ -506,6 +533,13 @@ func normalizeSessionConfig(cfg SessionConfig) (SessionConfig, error) {
 	if cfg.Init.CompactMode == "" {
 		cfg.Init.CompactMode = "auto"
 	}
+	switch cfg.Init.Sequence {
+	case "", "fib":
+		cfg.Init.Sequence = ""
+	case "lucas", "pair":
+	default:
+		return SessionConfig{}, fmt.Errorf("%w: invalid sequence %q", ErrProtocolViolation, cfg.Init.Sequence)
+	}
 	return cfg, nil
 }
 
@@ -543,13 +577,14 @@ func runSingleItemExchange(
 	if err != nil {
 		return pendingItem{}, err
 	}
-	if pErr := validateProofMessage(&proof, idx, targetN, primes); pErr != nil {
+	if pErr := validateProofMessageForSeq(&proof, idx, targetN, primes, cfg.Init.Sequence); pErr != nil {
 		return pendingItem{}, pErr
 	}
 	return pendingItem{
-		commit:   commit,
-		primes:   primes,
-		residues: proof.Residues,
+		commit:        commit,
+		primes:        primes,
+		residues:      proof.Residues,
+		lucasResidues: proof.LucasResidues,
 	}, nil
 }
 
@@ -721,6 +756,17 @@ func validateCommitMessage(c *CommitItemMessage, wantIdx int, wantN uint64, init
 		return fmt.Errorf("%w: worker witness flags false (cassini=%t step=%t)",
 			ErrProtocolViolation, c.ParentCassiniOK, c.StepModOK)
 	}
+	wantSeq := normalizeProtoSequence(initMsg.Sequence)
+	if wantSeq != "fib" {
+		return validateLucasOrPairCommit(c, wantN, wantSeq, initMsg)
+	}
+	if c.Sequence != "" && c.Sequence != "fib" {
+		return fmt.Errorf("%w: unexpected sequence %q in fib COMMIT_ITEM", ErrProtocolViolation, c.Sequence)
+	}
+	return validateFibCommitFields(c, wantN, initMsg)
+}
+
+func validateFibCommitFields(c *CommitItemMessage, wantN uint64, initMsg InitMessage) error {
 	wantBitlen := oracle.ExactBitlen(wantN)
 	if c.Bitlen != wantBitlen {
 		return fmt.Errorf("%w: commit bitlen %d != exact %d", ErrProtocolViolation, c.Bitlen, wantBitlen)
@@ -770,8 +816,16 @@ func validateCommitBoundariesAndSci(c *CommitItemMessage, wantN uint64, initMsg 
 }
 
 func validateProofMessage(p *ProofItemMessage, wantIdx int, wantN uint64, primes []uint64) error {
+	return validateProofMessageForSeq(p, wantIdx, wantN, primes, "fib")
+}
+
+func validateProofMessageForSeq(p *ProofItemMessage, wantIdx int, wantN uint64, primes []uint64, seq string) error {
 	if p.ItemIndex != wantIdx {
 		return fmt.Errorf("%w: PROOF_ITEM index %d != %d", ErrProtocolViolation, p.ItemIndex, wantIdx)
+	}
+	wantSeq := normalizeProtoSequence(seq)
+	if wantSeq != "fib" {
+		return validateLucasOrPairProof(p, wantN, primes, wantSeq)
 	}
 	if len(p.Residues) != len(primes) {
 		return fmt.Errorf("%w: PROOF_ITEM residues len %d != %d", ErrProtocolViolation, len(p.Residues), len(primes))
@@ -791,6 +845,10 @@ func sealSessionItems(
 	elapsedMS uint64,
 	cfg SessionConfig,
 ) ([]CommittedResult, error) {
+	wantSeq := normalizeProtoSequence(cfg.Init.Sequence)
+	if wantSeq != "fib" {
+		return sealLucasOrPairSessionItems(pending, done, elapsedMS, cfg, wantSeq)
+	}
 	items := make([]CommittedResult, 0, len(pending))
 	for i := range pending {
 		it := &pending[i]
@@ -867,6 +925,9 @@ func verifyCommittedFIBCFile(path string, items []CommittedResult) error {
 	}
 	defer func() { _ = f.Close() }()
 
+	if len(items) > 0 && normalizeProtoSequence(items[0].Sequence) != "fib" {
+		return verifyCommittedLucasOrPairFile(f, items)
+	}
 	if len(items) == 1 {
 		return verifySingleCommittedFrame(f, items[0])
 	}

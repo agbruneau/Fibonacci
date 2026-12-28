@@ -18,8 +18,15 @@ import (
 //   - out: The writer for standard output.
 func PrintExecutionConfig(cfg config.AppConfig, out io.Writer) {
 	fmt.Fprintf(out, "--- Execution Configuration ---\n")
-	fmt.Fprintf(out, "Calculating %sF(%d)%s with a timeout of %s%s%s.\n",
-		ui.ColorMagenta(), cfg.N, ui.ColorReset(), ui.ColorYellow(), cfg.Timeout, ui.ColorReset())
+	targetLabel := fmt.Sprintf("F(%d)", cfg.N)
+	switch cfg.EffectiveSequence() {
+	case config.SequenceLucas:
+		targetLabel = fmt.Sprintf("L(%d)", cfg.N)
+	case config.SequencePair:
+		targetLabel = fmt.Sprintf("F(%d) and L(%d)", cfg.N, cfg.N)
+	}
+	fmt.Fprintf(out, "Calculating %s%s%s with a timeout of %s%s%s.\n",
+		ui.ColorMagenta(), targetLabel, ui.ColorReset(), ui.ColorYellow(), cfg.Timeout, ui.ColorReset())
 	fmt.Fprintf(out, "Environment: %s%d%s logical processors, Go %s%s%s.\n",
 		ui.ColorCyan(), max(runtime.GOMAXPROCS(0), 1), ui.ColorReset(), ui.ColorCyan(), runtime.Version(), ui.ColorReset())
 	fmt.Fprintf(out, "Optimization thresholds: Parallelism=%s%s%s, FFT=%s%s%s.\n",

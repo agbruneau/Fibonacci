@@ -472,3 +472,71 @@ func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
 		t.Errorf("IOBackendWarning(buffered_fadvise) = %q, want non-empty warning", warn)
 	}
 }
+
+func TestExactBitlenLucasAndSequencePlanning(t *testing.T) {
+	t.Parallel()
+
+	lucasVectors := []struct {
+		n      uint64
+		bitlen uint64
+		limbs  uint64
+	}{
+		{0, 2, 1},   // L(0) = 2
+		{1, 1, 1},   // L(1) = 1
+		{2, 2, 1},   // L(2) = 3
+		{10, 7, 1},  // L(10) = 123
+		{92, 64, 1}, // L(92) fits in uint64
+		{93, 65, 2}, // L(93) spills to 2 limbs
+		{1_000_000, 694_242, 10_848},
+	}
+	for _, tc := range lucasVectors {
+		gotBits := ExactBitlenLucas(tc.n)
+		gotLimbs := LimbsCount(gotBits)
+		gotLUCC := EstimateLUCCBytes(tc.n)
+		wantLUCC := 24 + 8*tc.limbs
+		if gotBits != tc.bitlen || gotLimbs != tc.limbs || gotLUCC != wantLUCC {
+			t.Errorf("L(%d): got (bits=%d, limbs=%d, bytes=%d), want (%d, %d, %d)",
+				tc.n, gotBits, gotLimbs, gotLUCC, tc.bitlen, tc.limbs, wantLUCC)
+		}
+	}
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"", SequenceFib},
+		{"fib", SequenceFib},
+		{"LUCAS", SequenceLucas},
+		{" pair ", SequencePair},
+	} {
+		got, err := NormalizeSequence(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("NormalizeSequence(%q) = (%q, %v), want (%q, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+	if _, err := NormalizeSequence("tribonacci"); !errors.Is(err, ErrInvalidSequence) {
+		t.Errorf("NormalizeSequence(tribonacci) err = %v, want ErrInvalidSequence", err)
+	}
+
+	if EstimateSequenceBytes(1_000_000, SequenceFib) != EstimateFIBCBytes(1_000_000) {
+		t.Error("EstimateSequenceBytes(fib) mismatch")
+	}
+	if EstimateSequenceBytes(1_000_000, SequenceLucas) != EstimateLUCCBytes(1_000_000) {
+		t.Error("EstimateSequenceBytes(lucas) mismatch")
+	}
+	if EstimateSequenceBytes(1_000_000, SequencePair) != EstimateFIBCBytes(1_000_000)+EstimateLUCCBytes(1_000_000) {
+		t.Error("EstimateSequenceBytes(pair) mismatch")
+	}
+
+	pLuc, err := PlanOffline(OfflinePlanRequest{N: 1_000_000, Sequence: SequenceLucas, ProfileName: "L4", Mode: "gpu"})
+	if err != nil || !pLuc.Feasible || pLuc.Sequence != SequenceLucas || pLuc.LucasBitlen != 694_242 || pLuc.LucasLimbs != 10_848 {
+		t.Fatalf("PlanOffline(1M, lucas) = (%+v, %v)", pLuc, err)
+	}
+	pPair, err := PlanOffline(OfflinePlanRequest{N: 1_000_000, Sequence: SequencePair, ProfileName: "L4", Mode: "cross-verify"})
+	if err != nil || !pPair.Feasible || pPair.Sequence != SequencePair || pPair.ResultBytes != EstimateFIBCBytes(1_000_000)+EstimateLUCCBytes(1_000_000) {
+		t.Fatalf("PlanOffline(1M, pair) = (%+v, %v)", pPair, err)
+	}
+	if _, err := PlanOffline(OfflinePlanRequest{N: 100, Sequence: "invalid", ProfileName: "L4", Mode: "gpu"}); !errors.Is(err, ErrInvalidSequence) {
+		t.Errorf("PlanOffline invalid sequence err = %v, want ErrInvalidSequence", err)
+	}
+}

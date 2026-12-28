@@ -163,17 +163,8 @@ func ComputeRange(ctx context.Context, start, end uint64, opts Options, emit fun
 	// so every in-place a.Add(a, b) executes Go's assembly addVV with 0 allocs.
 	a := new(big.Int).SetBits(make([]big.Word, 0, capWords))
 	b := new(big.Int).SetBits(make([]big.Word, 0, capWords))
-
-	if start == 0 {
-		a.SetInt64(0)
-		b.SetInt64(1)
-	} else {
-		fa, fb, err := CalculatePair(ctx, start, opts)
-		if err != nil {
-			return err
-		}
-		a.Set(fa)
-		b.Set(fb)
+	if err := seedRollingRange(ctx, start, NormalizeSequence(opts.Sequence), opts, a, b); err != nil {
+		return err
 	}
 
 	for k := start; ; k++ {
@@ -193,6 +184,33 @@ func ComputeRange(ctx context.Context, start, end uint64, opts Options, emit fun
 		a.Add(a, b)
 		a, b = b, a
 	}
+	return nil
+}
+
+func seedRollingRange(ctx context.Context, start uint64, seq string, opts Options, a, b *big.Int) error {
+	if start == 0 {
+		if seq == SequenceLucas {
+			a.SetInt64(2)
+			b.SetInt64(1)
+			return nil
+		}
+		a.SetInt64(0)
+		b.SetInt64(1)
+		return nil
+	}
+	fa, fb, err := CalculatePair(ctx, start, opts)
+	if err != nil {
+		return err
+	}
+	if seq == SequenceLucas {
+		a.Lsh(fb, 1)
+		a.Sub(a, fa)
+		b.Lsh(fa, 1)
+		b.Add(b, fb)
+		return nil
+	}
+	a.Set(fa)
+	b.Set(fb)
 	return nil
 }
 
@@ -228,7 +246,15 @@ func (c *indexCursor) resolve(
 		if err != nil {
 			return nil, err
 		}
-		c.cur, c.next = fa, fb
+		if NormalizeSequence(opts.Sequence) == SequenceLucas {
+			la := new(big.Int).Lsh(fb, 1)
+			la.Sub(la, fa)
+			lb := new(big.Int).Lsh(fa, 1)
+			lb.Add(lb, fb)
+			c.cur, c.next = la, lb
+		} else {
+			c.cur, c.next = fa, fb
+		}
 		c.lastK = target
 		c.hasLast = true
 		c.hasNext = true
@@ -311,6 +337,107 @@ func ComputeIndices(ctx context.Context, indices []uint64, calc Calculator, opts
 		}
 		if emit != nil {
 			if err := emit(target, val.Bits()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ComputeRangePair streams both F(k) and L(k) for k in [start, end] inclusive
+// using rolling in-place binary additions for both sequences.
+func ComputeRangePair(ctx context.Context, start, end uint64, opts Options, emit func(n uint64, fibWords, lucasWords []big.Word) error) error {
+	if start > end {
+		return fmt.Errorf("invalid range: start (%d) > end (%d)", start, end)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	wordsNeeded, _, _ := acquireSizingForN(end)
+	capWords := max(wordsNeeded+2, 4)
+	rollingBytes := uint64(capWords) * 4 * uint64(bits.UintSize/8)
+	if rollingBytes > memory.AddressableHeapBytes {
+		return apperrors.MemoryError{Requested: rollingBytes, Available: memory.AddressableHeapBytes, Limit: opts.MemoryLimitBytes}
+	}
+	if opts.MemoryLimitBytes > 0 && rollingBytes > opts.MemoryLimitBytes {
+		return apperrors.MemoryError{Requested: rollingBytes, Available: opts.MemoryLimitBytes, Limit: opts.MemoryLimitBytes}
+	}
+
+	fa := new(big.Int).SetBits(make([]big.Word, 0, capWords))
+	fb := new(big.Int).SetBits(make([]big.Word, 0, capWords))
+	la := new(big.Int).SetBits(make([]big.Word, 0, capWords))
+	lb := new(big.Int).SetBits(make([]big.Word, 0, capWords))
+
+	if start == 0 {
+		fa.SetInt64(0)
+		fb.SetInt64(1)
+		la.SetInt64(2)
+		lb.SetInt64(1)
+	} else {
+		f0, f1, err := CalculatePair(ctx, start, opts)
+		if err != nil {
+			return err
+		}
+		fa.Set(f0)
+		fb.Set(f1)
+		la.Lsh(f1, 1)
+		la.Sub(la, f0)
+		lb.Lsh(f0, 1)
+		lb.Add(lb, f1)
+	}
+
+	for k := start; ; k++ {
+		if (k-start)&rangeCtxCheckMask == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if emit != nil {
+			if err := emit(k, fa.Bits(), la.Bits()); err != nil {
+				return err
+			}
+		}
+		if k == end {
+			break
+		}
+		fa.Add(fa, fb)
+		fa, fb = fb, fa
+		la.Add(la, lb)
+		la, lb = lb, la
+	}
+	return nil
+}
+
+// ComputeIndicesPair computes both F(n) and L(n) for each index in indices.
+func ComputeIndicesPair(ctx context.Context, indices []uint64, calc Calculator, opts Options, emit func(n uint64, fibWords, lucasWords []big.Word) error) error {
+	if len(indices) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	maxN, err := maxIndexAndCheckBudget(indices, opts.MemoryLimitBytes)
+	if err != nil {
+		return err
+	}
+	if calc == nil {
+		calc = MustNewCalculator(&FastDoublingCalculator{})
+	}
+	releaseLargeCap := reserveLargeWordCapForN(maxN)
+	defer releaseLargeCap()
+
+	pairOpts := opts
+	pairOpts.Sequence = SequencePair
+	for _, target := range indices {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, cErr := CalculateSequence(ctx, calc, nil, 0, target, pairOpts)
+		if cErr != nil {
+			return cErr
+		}
+		if emit != nil {
+			if err := emit(target, res.Fib.Bits(), res.Lucas.Bits()); err != nil {
 				return err
 			}
 		}

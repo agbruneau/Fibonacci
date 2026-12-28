@@ -66,21 +66,28 @@ type rawFibTitanPlan struct {
 }
 
 type rawFibTitanCalc struct {
-	N              uint64                        `json:"n"`
-	Regime         string                        `json:"regime"`
-	Engine         string                        `json:"engine"`
-	Bitlen         uint64                        `json:"bitlen"`
-	Limbs          uint64                        `json:"limbs"`
-	FIBCSHA256     string                        `json:"fibc_sha256"`
-	BoundarySHA256 string                        `json:"boundary_sha256"`
-	Sci            string                        `json:"sci"`
-	SciPrecision   int                           `json:"sci_precision"`
-	PeakDiskBytes  uint64                        `json:"peak_disk_bytes"`
-	RAMPeakBytes   uint64                        `json:"ram_peak_bytes"`
-	ElapsedMS      uint64                        `json:"elapsed_ms"`
-	LocalCUCost    uint64                        `json:"local_cu_cost"`
-	DiskReleased   bool                          `json:"disk_released"`
-	Certificate    domain.NativeTitanCertificate `json:"certificate"`
+	N                   uint64                        `json:"n"`
+	Regime              string                        `json:"regime"`
+	Engine              string                        `json:"engine"`
+	Sequence            string                        `json:"sequence,omitempty"`
+	Bitlen              uint64                        `json:"bitlen"`
+	Limbs               uint64                        `json:"limbs"`
+	FIBCSHA256          string                        `json:"fibc_sha256"`
+	BoundarySHA256      string                        `json:"boundary_sha256"`
+	Sci                 string                        `json:"sci"`
+	SciPrecision        int                           `json:"sci_precision"`
+	LucasBitlen         *uint64                       `json:"lucas_bitlen,omitempty"`
+	LucasLimbs          *uint64                       `json:"lucas_limbs,omitempty"`
+	LUCCSHA256          string                        `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256 string                        `json:"lucas_boundary_sha256,omitempty"`
+	LucasSci            string                        `json:"lucas_sci,omitempty"`
+	LucasIdentityOK     *bool                         `json:"lucas_identity_ok,omitempty"`
+	PeakDiskBytes       uint64                        `json:"peak_disk_bytes"`
+	RAMPeakBytes        uint64                        `json:"ram_peak_bytes"`
+	ElapsedMS           uint64                        `json:"elapsed_ms"`
+	LocalCUCost         uint64                        `json:"local_cu_cost"`
+	DiskReleased        bool                          `json:"disk_released"`
+	Certificate         domain.NativeTitanCertificate `json:"certificate"`
 }
 
 type rawFibTitanList struct {
@@ -164,44 +171,13 @@ func parseDoctorSnapshot(proc ProcessResult, fallbackOS string) domain.DoctorSna
 	}
 }
 
-func (r *Runner) planGPU(ctx context.Context, n uint64, engine, compact string) domain.GPUPlanDTO {
+func (r *Runner) planGPU(ctx context.Context, n uint64, engine, compact, seq string) domain.GPUPlanDTO {
 	if engine == "" {
 		engine = "auto"
 	}
-	useWSL := shouldRouteGPUToWSL(engine, n, 0, "") && r.goos == "windows"
-	args := []string{"plan", strconv.FormatUint(n, 10), "--engine", engine, "--json"}
-	if compact != "" {
-		args = append(args, "--compact", compact)
-	}
-
-	var bin string
-	mode := ProcessModeLocal
-	if useWSL {
-		if !r.hasWSL() {
-			return domain.GPUPlanDTO{
-				OK:        false,
-				Engine:    engine,
-				Feasible:  false,
-				ToomChain: []int{},
-				Reason:    "WSL2 unavailable for GPU native worker planning",
-				Warnings:  []string{},
-			}
-		}
-		wslBinPath, workerDir, err := r.fibTitanWSLBin()
-		if err != nil {
-			return domain.GPUPlanDTO{OK: false, Engine: engine, ToomChain: []int{}, Reason: err.Error(), Warnings: []string{}}
-		}
-		bin = wslBinPath
-		args = append(args, "--spill-dir", "/var/tmp", "--worker-dir", workerDir)
-		mode = ProcessModeWSLSupervised
-	} else {
-		bin = r.fibTitanNativeBin()
-		if r.goos == "linux" {
-			_, workerDir, err := r.fibTitanWSLBin()
-			if err == nil {
-				args = append(args, "--spill-dir", "/var/tmp", "--worker-dir", workerDir)
-			}
-		}
+	bin, args, mode, errPlan := r.prepareGPUPlanCommand(n, engine, compact, seq)
+	if errPlan != nil {
+		return *errPlan
 	}
 
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -247,6 +223,42 @@ func (r *Runner) planGPU(ctx context.Context, n uint64, engine, compact string) 
 		Reason:    reason,
 		Warnings:  []string{code},
 	}
+}
+
+func (r *Runner) prepareGPUPlanCommand(n uint64, engine, compact, seq string) (bin string, args []string, mode ProcessMode, errPlan *domain.GPUPlanDTO) {
+	useWSL := shouldRouteGPUToWSL(engine, n, 0, "") && r.goos == "windows"
+	args = []string{"plan", strconv.FormatUint(n, 10), "--engine", engine, "--json"}
+	if compact != "" {
+		args = append(args, "--compact", compact)
+	}
+	if seq != "" && seq != domain.SequenceFib {
+		args = append(args, "--sequence", seq)
+	}
+	mode = ProcessModeLocal
+	if useWSL {
+		if !r.hasWSL() {
+			return "", nil, mode, &domain.GPUPlanDTO{
+				OK:        false,
+				Engine:    engine,
+				Feasible:  false,
+				ToomChain: []int{},
+				Reason:    "WSL2 unavailable for GPU native worker planning",
+				Warnings:  []string{},
+			}
+		}
+		wslBinPath, workerDir, err := r.fibTitanWSLBin()
+		if err != nil {
+			return "", nil, mode, &domain.GPUPlanDTO{OK: false, Engine: engine, ToomChain: []int{}, Reason: err.Error(), Warnings: []string{}}
+		}
+		return wslBinPath, append(args, "--spill-dir", "/var/tmp", "--worker-dir", workerDir), ProcessModeWSLSupervised, nil
+	}
+	bin = r.fibTitanNativeBin()
+	if r.goos == "linux" {
+		if _, workerDir, err := r.fibTitanWSLBin(); err == nil {
+			args = append(args, "--spill-dir", "/var/tmp", "--worker-dir", workerDir)
+		}
+	}
+	return bin, args, mode, nil
 }
 
 func inferRegime(n uint64) string {
@@ -309,13 +321,16 @@ func BuildFibTitanArgs(
 		merkleChunk = domain.DefaultMerkleChunk
 	}
 
-	args := make([]string, 0, 32)
+	args := make([]string, 0, 34)
 	args = append(args, subcommand, positional,
 		"--engine", engine,
 		"--json",
 		"--timeout", fmt.Sprintf("%ds", timeoutSec),
 		"--merkle-chunk", merkleChunk,
 	)
+	if seq := normalizedSequence(req.Sequence); seq != domain.SequenceFib {
+		args = append(args, "--sequence", seq)
+	}
 
 	// D-08 vs opt-in .fibc export: never combine -o with --format sci (exit 2).
 	if req.ExportFIBC && paths.OutputPath != "" {
@@ -388,9 +403,11 @@ func (r *Runner) executeGPU(
 ) domain.TargetResultDTO {
 	start := time.Now()
 	engine := resolveRequestedGPUEngine(spec)
+	seq := normalizedSequence(req.Sequence)
 	res := domain.TargetResultDTO{
 		TargetID:     spec.TargetID,
 		Engine:       engine,
+		Sequence:     seq,
 		Status:       domain.JobStatusFailed,
 		ErrorCode:    domain.ErrCodeRuntimeIO,
 		DiskReleased: true,
@@ -554,7 +571,7 @@ func (r *Runner) prepareGPURun(
 	if err != nil {
 		return prep, err
 	}
-	prep.certID, prep.fibcID, err = r.prepareGPUOutputPaths(jobID, subcmd, engine, req.ExportFIBC, useWSL, &prep.paths)
+	prep.certID, prep.fibcID, err = r.prepareGPUOutputPaths(jobID, subcmd, engine, normalizedSequence(req.Sequence), req.ExportFIBC, useWSL, &prep.paths)
 	return prep, err
 }
 
@@ -632,7 +649,7 @@ func (r *Runner) prepareLocalGPURun(jobID string, spec domain.TargetSpecDTO, res
 	return bin, paths, cleanupFn, nil
 }
 
-func (r *Runner) prepareGPUOutputPaths(jobID, subcmd, engine string, exportFIBC, useWSL bool, paths *FibTitanRunPaths) (certID, fibcID string, err error) {
+func (r *Runner) prepareGPUOutputPaths(jobID, subcmd, engine, seq string, exportFIBC, useWSL bool, paths *FibTitanRunPaths) (certID, fibcID string, err error) {
 	if r.artifacts == nil {
 		return "", "", nil
 	}
@@ -651,7 +668,11 @@ func (r *Runner) prepareGPUOutputPaths(jobID, subcmd, engine string, exportFIBC,
 		paths.CertOutPath = p
 	}
 	if exportFIBC {
-		fibcID = fmt.Sprintf("%s_gpu_%s.fibc", jobID, engine)
+		ext := ".fibc"
+		if seq == domain.SequenceLucas {
+			ext = ".lucc"
+		}
+		fibcID = fmt.Sprintf("%s_gpu_%s%s", jobID, engine, ext)
 		p, pErr := r.artifacts.ExportPath(fibcID)
 		if pErr != nil {
 			return "", "", pErr
@@ -678,8 +699,11 @@ func finalizeGPUCalcResult(res domain.TargetResultDTO, certID string, stdout []b
 	res.ErrorCode = domain.ErrCodeOK
 	res.Engine = firstNonEmpty(raw.Engine, res.Engine)
 	res.Regime = raw.Regime
-	res.Bitlen = uint64Ptr(raw.Bitlen)
-	res.Limbs = uint64Ptr(raw.Limbs)
+	applyGPULucasFields(&res, &raw)
+	if res.Sequence != domain.SequenceLucas {
+		res.Bitlen = uint64Ptr(raw.Bitlen)
+		res.Limbs = uint64Ptr(raw.Limbs)
+	}
 	res.Sci = raw.Sci
 	res.SciPrecision = raw.SciPrecision
 	res.FIBCSHA256 = raw.FIBCSHA256
@@ -700,6 +724,31 @@ func finalizeGPUCalcResult(res domain.TargetResultDTO, certID string, stdout []b
 		res.Ed25519Verified = boolPtr(true)
 	}
 	return res
+}
+
+func applyGPULucasFields(res *domain.TargetResultDTO, raw *rawFibTitanCalc) {
+	if seq := firstNonEmpty(raw.Sequence, raw.Certificate.Sequence); seq != "" {
+		res.Sequence = seq
+	}
+	if raw.LucasBitlen != nil {
+		res.LucasBitlen = uint64Ptr(*raw.LucasBitlen)
+	} else if raw.Certificate.LucasBitlen != nil {
+		res.LucasBitlen = uint64Ptr(*raw.Certificate.LucasBitlen)
+	}
+	if raw.LucasLimbs != nil {
+		res.LucasLimbs = uint64Ptr(*raw.LucasLimbs)
+	} else if raw.Certificate.LucasLimbs != nil {
+		res.LucasLimbs = uint64Ptr(*raw.Certificate.LucasLimbs)
+	}
+	res.LucasSci = firstNonEmpty(raw.LucasSci, raw.Certificate.LucasSci)
+	res.LUCCSHA256 = firstNonEmpty(raw.LUCCSHA256, raw.Certificate.LUCCSHA256)
+	res.LucasBoundarySHA256 = firstNonEmpty(raw.LucasBoundarySHA256, raw.Certificate.LucasBoundarySHA256)
+	res.LucasMerkleRootSHA256 = raw.Certificate.LucasMerkleRootSHA256
+	if raw.LucasIdentityOK != nil {
+		res.LucasIdentityOK = boolPtr(*raw.LucasIdentityOK)
+	} else if raw.Certificate.LucasIdentityOK != nil {
+		res.LucasIdentityOK = boolPtr(*raw.Certificate.LucasIdentityOK)
+	}
 }
 
 func (r *Runner) finalizeGPUListResult(res domain.TargetResultDTO, jobID string, stdout []byte) domain.TargetResultDTO {
@@ -727,8 +776,11 @@ func (r *Runner) finalizeGPUListResult(res domain.TargetResultDTO, jobID string,
 	for i := range raw.Items {
 		item := &raw.Items[i]
 		if i == len(raw.Items)-1 {
-			res.Bitlen = uint64Ptr(item.Bitlen)
-			res.Limbs = uint64Ptr(item.Limbs)
+			applyGPULucasFields(&res, item)
+			if res.Sequence != domain.SequenceLucas {
+				res.Bitlen = uint64Ptr(item.Bitlen)
+				res.Limbs = uint64Ptr(item.Limbs)
+			}
 			res.Sci = item.Sci
 			res.SciPrecision = item.SciPrecision
 			res.FIBCSHA256 = item.FIBCSHA256

@@ -62,13 +62,15 @@ type ExecutionConfig struct {
 	Out io.Writer
 }
 
-// CalculationResult encapsulates the outcome of a single Fibonacci calculation.
+// CalculationResult encapsulates the outcome of a single Fibonacci/Lucas calculation.
 // It serves as the shared domain type between orchestration and presentation layers.
 type CalculationResult struct {
 	// Name is the identifier of the algorithm used (e.g., "Fast Doubling").
 	Name string
-	// Result is the computed Fibonacci number. It is nil if an error occurred.
+	// Result is the primary computed value (F(N) in fib/pair mode, L(N) in lucas mode).
 	Result *big.Int
+	// LucasResult holds L(N) when computing lucas or pair sequences (nil in fib mode).
+	LucasResult *big.Int
 	// Duration is the time taken to complete the calculation.
 	Duration time.Duration
 	// Err contains any error that occurred during the calculation.
@@ -78,6 +80,7 @@ type CalculationResult struct {
 // PresentationOptions configures how results are presented to the user.
 type PresentationOptions struct {
 	N         uint64
+	Sequence  string
 	Verbose   bool
 	Details   bool
 	ShowValue bool

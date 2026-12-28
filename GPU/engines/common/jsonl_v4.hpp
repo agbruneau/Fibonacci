@@ -358,31 +358,66 @@ inline void emit_progress(std::ostream& out,
 }
 
 inline void emit_commit_item(std::ostream& out, const TitanCommittedItem& item) {
+    const bool is_lucas_only = (item.sequence == "lucas");
+    const bool is_pair = (item.sequence == "pair");
     out << "{\"type\":\"COMMIT_ITEM\",\"protocol_version\":4"
         << ",\"item_index\":" << item.item_index << ",\"n\":" << item.n
         << ",\"engine\":" << escape_json_string(item.engine)
-        << ",\"regime\":" << escape_json_string(item.regime) << ",\"bitlen\":" << item.bitlen
-        << ",\"limbs\":" << item.limbs
-        << ",\"fibc_sha256\":" << escape_json_string(item.fibc_sha256)
-        << ",\"boundary_sha256\":" << escape_json_string(item.boundary_sha256)
-        << ",\"low_limbs\":";
-    write_u64_array(out, item.low_limbs);
-    out << ",\"top_limbs\":";
-    write_u64_array(out, item.top_limbs);
-    out << ",\"sci\":" << escape_json_string(item.sci)
-        << ",\"parent_cassini_ok\":" << (item.parent_cassini_ok ? "true" : "false")
+        << ",\"regime\":" << escape_json_string(item.regime);
+    if (is_lucas_only || is_pair) {
+        out << ",\"sequence\":" << escape_json_string(item.sequence);
+    }
+    if (!is_lucas_only) {
+        out << ",\"bitlen\":" << item.bitlen << ",\"limbs\":" << item.limbs
+            << ",\"fibc_sha256\":" << escape_json_string(item.fibc_sha256)
+            << ",\"boundary_sha256\":" << escape_json_string(item.boundary_sha256)
+            << ",\"low_limbs\":";
+        write_u64_array(out, item.low_limbs);
+        out << ",\"top_limbs\":";
+        write_u64_array(out, item.top_limbs);
+        out << ",\"sci\":" << escape_json_string(item.sci);
+    }
+    out << ",\"parent_cassini_ok\":" << (item.parent_cassini_ok ? "true" : "false")
         << ",\"step_mod_ok\":" << (item.step_mod_ok ? "true" : "false");
-    if (item.merkle_chunk_bytes > 0ULL && !item.merkle_root_sha256.empty()) {
-        out << ",\"merkle_chunk_bytes\":" << item.merkle_chunk_bytes
-            << ",\"merkle_root_sha256\":" << escape_json_string(item.merkle_root_sha256);
+    if (item.merkle_chunk_bytes > 0ULL &&
+        (!item.merkle_root_sha256.empty() || !item.lucas_merkle_root_sha256.empty())) {
+        out << ",\"merkle_chunk_bytes\":" << item.merkle_chunk_bytes;
+        if (!item.merkle_root_sha256.empty()) {
+            out << ",\"merkle_root_sha256\":" << escape_json_string(item.merkle_root_sha256);
+        }
+    }
+    if (is_lucas_only || is_pair) {
+        out << ",\"lucas_bitlen\":" << item.lucas_bitlen
+            << ",\"lucas_limbs\":" << item.lucas_limbs
+            << ",\"lucc_sha256\":" << escape_json_string(item.lucc_sha256)
+            << ",\"lucas_boundary_sha256\":" << escape_json_string(item.lucas_boundary_sha256)
+            << ",\"lucas_low_limbs\":";
+        write_u64_array(out, item.lucas_low_limbs);
+        out << ",\"lucas_top_limbs\":";
+        write_u64_array(out, item.lucas_top_limbs);
+        out << ",\"lucas_sci\":" << escape_json_string(item.lucas_sci);
+        if (!item.lucas_merkle_root_sha256.empty()) {
+            out << ",\"lucas_merkle_root_sha256\":"
+                << escape_json_string(item.lucas_merkle_root_sha256);
+        }
+        out << ",\"lucas_identity_ok\":" << (item.lucas_identity_ok ? "true" : "false");
     }
     out << "}\n" << std::flush;
 }
 
-inline void emit_proof_item(std::ostream& out, int item_index, const std::vector<u64>& residues) {
-    out << "{\"type\":\"PROOF_ITEM\",\"protocol_version\":4,\"item_index\":" << item_index
-        << ",\"residues\":";
-    write_u64_array(out, residues);
+inline void emit_proof_item(std::ostream& out,
+                            int item_index,
+                            const std::vector<u64>& residues,
+                            const std::vector<u64>& lucas_residues = {}) {
+    out << "{\"type\":\"PROOF_ITEM\",\"protocol_version\":4,\"item_index\":" << item_index;
+    if (!residues.empty() || lucas_residues.empty()) {
+        out << ",\"residues\":";
+        write_u64_array(out, residues);
+    }
+    if (!lucas_residues.empty()) {
+        out << ",\"lucas_residues\":";
+        write_u64_array(out, lucas_residues);
+    }
     out << "}\n" << std::flush;
 }
 
@@ -550,6 +585,13 @@ inline int run_worker_stdio_v4(
                 throw std::invalid_argument("INIT.format must be sci, bin, or none");
             }
         }
+        if (const auto it = init_obj.find("sequence"); it != init_obj.end()) {
+            const std::string& seq = it->second.as_string();
+            if (seq != "fib" && seq != "lucas" && seq != "pair") {
+                throw std::invalid_argument("INIT.sequence must be fib, lucas, or pair");
+            }
+            opts.sequence = seq;
+        }
         if (const auto it = init_obj.find("sci_precision"); it != init_obj.end()) {
             opts.sci_precision = static_cast<int>(it->second.as_u64());
             if (opts.sci_precision < MIN_SCI_PRECISION || opts.sci_precision > MAX_SCI_PRECISION) {
@@ -635,7 +677,7 @@ inline int run_worker_stdio_v4(
         u64 total_read_bytes = 0ULL;
         u64 total_write_bytes = 0ULL;
         std::string io_backend_mode;
-        execute_dag_session(
+        execute_dag_session_pair(
             targets, parsed_dag.get(), opts, pool,
             [&](const TitanCommittedItem& item) -> std::vector<u64> {
                 jsonl::emit_commit_item(out, item);
@@ -672,8 +714,8 @@ inline int run_worker_stdio_v4(
                 }
                 return primes;
             },
-            [&](int idx, const std::vector<u64>& residues) {
-                jsonl::emit_proof_item(out, idx, residues);
+            [&](int idx, const std::vector<u64>& fib_res, const std::vector<u64>& lucas_res) {
+                jsonl::emit_proof_item(out, idx, fib_res, lucas_res);
             },
             &peak_disk_bytes,
             &io_backend_mode,

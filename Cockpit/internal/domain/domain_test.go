@@ -359,16 +359,19 @@ func TestValidators(t *testing.T) {
 	}
 
 	// GPU tiers, profiles, sessions, hex64.
-	for _, tier := range []string{"none", "T4", "L4", "G4", "A100", "H100"} {
+	for _, tier := range []string{"best", "none", "T4", "L4", "G4", "A100", "H100"} {
 		if got, err := domain.ValidateGPUTier(strings.ToLower(tier)); err != nil || got != tier {
 			t.Errorf("ValidateGPUTier(%q) = (%q, %v)", tier, got, err)
 		}
 	}
+	if got, err := domain.ValidateGPUTier("auto"); err != nil || got != "best" {
+		t.Errorf("ValidateGPUTier(auto) = (%q, %v), want (best, nil)", got, err)
+	}
 	if _, err := domain.ValidateGPUTier("TPU"); err == nil {
 		t.Error("expected TPU tier rejection")
 	}
-	if domain.TierRequiresBurnRate("L4") || domain.TierRequiresBurnRate("A100") {
-		t.Error("L4 and A100 should not require burn_rate")
+	if domain.TierRequiresBurnRate("L4") || domain.TierRequiresBurnRate("A100") || domain.TierRequiresBurnRate("best") {
+		t.Error("L4, A100, and best should not require burn_rate")
 	}
 	if !domain.TierRequiresBurnRate("T4") || !domain.TierRequiresBurnRate("G4") || !domain.TierRequiresBurnRate("H100") || !domain.TierRequiresBurnRate("none") || !domain.TierRequiresBurnRate("bad") {
 		t.Error("unmeasured tiers must require burn_rate")
@@ -476,11 +479,12 @@ func TestValidateCreateJobAndColabSessionUp(t *testing.T) {
 		}
 	}
 
-	// Colab valid with T4 + explicit burn_rate + session + cpu_algo.
+	// Colab valid with T4 + explicit burn_rate + session + cpu_algo, and with best GPU on demand.
 	okColab := &domain.CreateJobRequestDTO{
 		N: "1M",
 		Targets: []domain.TargetSpecDTO{
 			{TargetID: domain.TargetColabCrossVerify, GPUTier: "T4", ConfirmSpendCU: true, BurnRate: &rate, Session: "fc-ckp-test-01", CPUAlgo: "fast"},
+			{TargetID: domain.TargetColabGPU, GPUTier: "best", ConfirmSpendCU: true},
 		},
 	}
 	if err := domain.ValidateCreateJobRequest(okColab); err != nil {
@@ -678,5 +682,108 @@ func TestJ5CheckpointsMerkleProofAndSSHValidation(t *testing.T) {
 	}
 	if err := domain.ValidateSSHLocalPath("ssh_key", "/tmp/bad\nkey"); err == nil {
 		t.Error("expected control char in ssh_key rejected")
+	}
+}
+
+func TestJ6SequenceValidationAndTitanCertV12RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	// 1. ValidateSequence cases + PROTO-04 negative witness.
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", domain.SequenceFib},
+		{"fib", domain.SequenceFib},
+		{" LUCAS ", domain.SequenceLucas},
+		{"Pair", domain.SequencePair},
+	} {
+		got, err := domain.ValidateSequence(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ValidateSequence(%q) = (%q, %v), want %q", tc.in, got, err, tc.want)
+		}
+	}
+	if _, err := domain.ValidateSequence("tribonacci"); err == nil {
+		t.Error("expected invalid sequence tribonacci to be rejected")
+	}
+
+	// CreateJobRequestDTO rejects invalid sequence and normalizes valid sequence.
+	validReq := &domain.CreateJobRequestDTO{
+		N:        "93",
+		Sequence: "LUCAS",
+		Targets:  []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}},
+	}
+	if err := domain.ValidateCreateJobRequest(validReq); err != nil {
+		t.Fatalf("valid lucas job rejected: %v", err)
+	}
+	if validReq.Sequence != domain.SequenceLucas {
+		t.Errorf("normalized sequence = %q, want lucas", validReq.Sequence)
+	}
+	if err := domain.ValidateCreateJobRequest(&domain.CreateJobRequestDTO{
+		N:        "93",
+		Sequence: "invalid_seq",
+		Targets:  []domain.TargetSpecDTO{{TargetID: domain.TargetCPUFibCalc}},
+	}); err == nil {
+		t.Error("expected CreateJobRequestDTO with invalid sequence to fail")
+	}
+
+	// 2. NativeTitanCertificate v1.2 (pair & lucas) -> TitanCertDTO decimal string encoding.
+	rawV12 := `{
+		"cert_version": "titancert-v1.2",
+		"protocol_version": 4,
+		"engine": "cuda",
+		"regime": "R2",
+		"sequence": "pair",
+		"n": 93,
+		"bitlen": 64,
+		"limbs": 1,
+		"fibc_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"boundary_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		"low_limbs": [12200160415121876738],
+		"top_limbs": [12200160415121876738],
+		"sci": "1.220016e+19",
+		"sci_precision": 7,
+		"parent_cassini_ok": true,
+		"step_mod_ok": true,
+		"challenge_primes": [9223372036854775783],
+		"residues": [42],
+		"merkle_chunk_bytes": 16777216,
+		"merkle_root_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+		"lucas_bitlen": 65,
+		"lucas_limbs": 2,
+		"lucc_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+		"lucas_boundary_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		"lucas_low_limbs": [8833643950905017980, 1],
+		"lucas_top_limbs": [8833643950905017980, 1],
+		"lucas_sci": "2.728039e+19",
+		"lucas_residues": [99],
+		"lucas_merkle_root_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+		"lucas_identity_ok": true,
+		"cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+	}`
+	parsed, err := domain.ParseNativeTitanCertificate([]byte(rawV12))
+	if err != nil {
+		t.Fatalf("ParseNativeTitanCertificate v1.2: %v", err)
+	}
+	dto := parsed.ToDTO()
+	encoded, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatalf("marshal TitanCertDTO v1.2: %v", err)
+	}
+	s := string(encoded)
+	for _, want := range []string{
+		`"cert_version":"titancert-v1.2"`,
+		`"sequence":"pair"`,
+		`"lucas_bitlen":"65"`,
+		`"lucas_limbs":"2"`,
+		`"lucas_low_limbs":["8833643950905017980","1"]`,
+		`"lucas_top_limbs":["8833643950905017980","1"]`,
+		`"lucas_residues":["99"]`,
+		`"lucas_sci":"2.728039e+19"`,
+		`"lucas_identity_ok":true`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("TitanCertDTO v1.2 JSON missing %s: %s", want, s)
+		}
 	}
 }

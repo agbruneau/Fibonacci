@@ -330,7 +330,7 @@ func isIgnoredOutput(rel string) bool {
 }
 
 func isBinaryPath(rel string) bool {
-	for _, suffix := range []string{".pgo", ".fibc", ".fibs", ".fibm", ".zst", ".pdf", ".png", ".ico", ".tar.gz", ".zip"} {
+	for _, suffix := range []string{".pgo", ".fibc", ".lucc", ".fibs", ".fibm", ".zst", ".pdf", ".png", ".ico", ".tar.gz", ".zip"} {
 		if strings.HasSuffix(rel, suffix) {
 			return true
 		}

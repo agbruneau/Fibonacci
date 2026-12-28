@@ -674,4 +674,239 @@ describe('7 Cockpit Views — Comprehensive Functional & Security Workflows', ()
       expect(screen.getByText(/Calcul CPU en cours/i)).toBeInTheDocument();
     });
   });
+
+  it('J6: sequence selectors (#studio/#cpu/#gpu/#colab), .lucc & TitanCert v1.2 Pell Identity OK/FAIL (#verify & #history)', async () => {
+    const user = userEvent.setup();
+    const certV12Pair = {
+      cert_version: 'titancert-v1.2',
+      protocol_version: 4,
+      engine: 'cuda',
+      regime: 'R2',
+      sequence: 'pair' as const,
+      n: '93',
+      bitlen: '64',
+      limbs: '1',
+      fibc_sha256: 'a'.repeat(64),
+      boundary_sha256: 'b'.repeat(64),
+      low_limbs: ['12200160415121876738'],
+      top_limbs: ['12200160415121876738'],
+      sci: '1.220016e+19',
+      sci_precision: 7,
+      parent_cassini_ok: true,
+      step_mod_ok: true,
+      challenge_primes: ['9223372036854775783'],
+      residues: ['42'],
+      merkle_chunk_bytes: '16777216',
+      merkle_root_sha256: 'c'.repeat(64),
+      lucas_bitlen: '65',
+      lucas_limbs: '2',
+      lucc_sha256: 'd'.repeat(64),
+      lucas_boundary_sha256: 'e'.repeat(64),
+      lucas_low_limbs: ['8833643950905017980', '1'],
+      lucas_top_limbs: ['8833643950905017980', '1'],
+      lucas_sci: '2.728039e+19',
+      lucas_residues: ['99'],
+      lucas_merkle_root_sha256: 'f'.repeat(64),
+      lucas_identity_ok: true,
+      cert_sha256: '1'.repeat(64),
+    };
+    const lucasJob = {
+      ...mockComputeJob,
+      job_id: 'job_j6_lucas_93',
+      sequence: 'lucas' as const,
+      n: '93',
+      targets: [
+        {
+          ...mockComputeJob.targets[0]!,
+          sequence: 'lucas' as const,
+          sci: '',
+          fibc_sha256: '',
+          merkle_root_sha256: '',
+          lucas_bitlen: '65',
+          lucas_limbs: '2',
+          lucas_sci: '2.728039e+19',
+          lucc_sha256: 'd'.repeat(64),
+          lucas_merkle_root_sha256: 'f'.repeat(64),
+          lucas_identity_ok: true,
+        },
+        {
+          ...mockComputeJob.targets[1]!,
+          sequence: 'lucas' as const,
+          sci: '',
+          fibc_sha256: '',
+          merkle_root_sha256: '',
+          lucas_bitlen: '65',
+          lucas_limbs: '2',
+          lucas_sci: '2.728039e+19',
+          lucc_sha256: 'd'.repeat(64),
+          lucas_merkle_root_sha256: 'f'.repeat(64),
+          lucas_identity_ok: true,
+        },
+      ],
+    };
+    const pellFailJob = {
+      ...mockComputeJob,
+      job_id: 'job_j6_pell_fail',
+      sequence: 'pair' as const,
+      n: '93',
+      targets: [
+        {
+          ...mockComputeJob.targets[0]!,
+          sequence: 'pair' as const,
+          lucas_sci: '2.728039e+19',
+          lucc_sha256: 'd'.repeat(64),
+          lucas_identity_ok: false,
+        },
+      ],
+    };
+
+    const api = createMockApiClient({
+      listJobs: vi.fn().mockResolvedValue({ jobs: [lucasJob] }),
+      getHistory: vi.fn().mockResolvedValue({ jobs: [lucasJob, pellFailJob], total: 2 }),
+      listArtifacts: vi.fn().mockResolvedValue({
+        certs: [
+          {
+            scope: 'certs',
+            id: 'job_pair_93.cert.json',
+            size_bytes: '3200',
+            mod_time: '2026-12-28T14:00:00Z',
+            kind: 'cert',
+            preview: certV12Pair,
+          },
+        ],
+        exports: [
+          {
+            scope: 'exports',
+            id: 'lucas_93.lucc',
+            size_bytes: '40',
+            mod_time: '2026-12-28T14:01:00Z',
+            kind: 'lucc',
+          },
+        ],
+        contracts: [
+          {
+            scope: 'contracts',
+            id: 'lucas_93.lucc',
+            size_bytes: '40',
+            mod_time: '2026-12-28T14:00:00Z',
+            kind: 'lucc',
+          },
+        ],
+      }),
+      verifyArtifact: vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          verifier: 'fibtitan',
+          scope: 'contracts',
+          id: 'lucas_93.lucc',
+          status: 'VERIFIED_END_TO_END',
+          sequence: 'lucas',
+          n: '93',
+          lucas_bitlen: '65',
+          lucas_limbs: '2',
+          lucas_sci: '2.728039e+19',
+          lucc_sha256: 'd'.repeat(64),
+          lucas_boundary_sha256: 'e'.repeat(64),
+          lucas_merkle_root_sha256: 'f'.repeat(64),
+          lucas_identity_ok: true,
+          merkle_verified: true,
+          ed25519_verified: false,
+          elapsed_ms: '4',
+          error_code: 'OK',
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          verifier: 'fibtitan',
+          scope: 'certs',
+          id: 'job_pair_93.cert.json',
+          status: 'FAILED',
+          sequence: 'pair',
+          n: '93',
+          lucas_identity_ok: false,
+          elapsed_ms: '3',
+          error_code: 'ERR_VERIFY_FAILED',
+          error: 'Pell mismatch',
+        }),
+    });
+
+    // 1. StudioView: select lucas & submit + parity banner & Pell Identity OK
+    const { unmount: uStudio } = render(<App apiClient={api} initialRoute="studio" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Séquence \(--sequence\)/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Parité multi-moteurs confirmée/i)).toBeInTheDocument();
+    expect(screen.getAllByText('Pell Identity OK').length).toBeGreaterThanOrEqual(1);
+    await user.selectOptions(screen.getByLabelText(/Séquence \(--sequence\)/i), 'pair');
+    await user.click(screen.getByRole('button', { name: /Lancer le calcul \(0 CU\)/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 'pair' }));
+    uStudio();
+
+    // 2. CPUView: select lucas & submit
+    const { unmount: uCpu } = render(<App apiClient={api} initialRoute="cpu" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/-sequence/i)).toBeInTheDocument();
+    });
+    await user.selectOptions(screen.getByLabelText(/-sequence/i), 'lucas');
+    await user.click(screen.getByRole('button', { name: /Exécuter fibcalc \(0 CU\)/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 'lucas' }));
+    uCpu();
+
+    // 3. GPUView: select pair & submit
+    const { unmount: uGpu } = render(<App apiClient={api} initialRoute="gpu" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/--sequence/i)).toBeInTheDocument();
+    });
+    await user.selectOptions(screen.getByLabelText(/--sequence/i), 'pair');
+    await user.click(screen.getByRole('button', { name: /Simuler plan \(0 CU\)/i }));
+    expect(api.runPlan).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 'pair' }));
+    await user.click(screen.getByRole('button', { name: /Lancer fibtitan calc/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 'pair' }));
+    uGpu();
+
+    // 4. ColabView: select lucas & open confirm modal + confirm
+    const { unmount: uColab } = render(<App apiClient={api} initialRoute="colab" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/--sequence/i)).toBeInTheDocument();
+    });
+    await user.selectOptions(screen.getByLabelText(/--sequence/i), 'lucas');
+    await user.click(screen.getByRole('button', { name: /Exécuter run-gpu \(confirmation CU\)/i }));
+    await user.click(screen.getByRole('button', { name: /Confirmer la dépense/i }));
+    expect(api.createJob).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 'lucas' }));
+    uColab();
+
+    // 5. VerifyView: inspect TitanCert v1.2 (pair), verify lucas_93.lucc (Pell OK) and Pell FAIL
+    const { unmount: uVerify } = render(<App apiClient={api} initialRoute="verify" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getAllByText('job_pair_93.cert.json').length).toBeGreaterThanOrEqual(1);
+    });
+    await user.click(screen.getAllByRole('button', { name: 'Inspecter' })[0]!);
+    expect(screen.getByText('Sequence: pair')).toBeInTheDocument();
+    expect(screen.getByText('Pell Identity OK')).toBeInTheDocument();
+    expect(screen.getByText(/lucas_low_limbs \(2\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Contrats dorés/i }));
+    expect(screen.getByText('lucas_93.lucc')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
+    await waitFor(() => {
+      expect(screen.getByText('Sequence: lucas')).toBeInTheDocument();
+      expect(screen.getAllByText('Pell Identity OK').length).toBeGreaterThanOrEqual(1);
+    });
+
+    await user.click(screen.getByRole('tab', { name: /Certificats/i }));
+    await user.click(screen.getAllByRole('button', { name: 'Vérifier' })[0]!);
+    await waitFor(() => {
+      expect(screen.getByText('Pell Identity FAIL')).toBeInTheDocument();
+    });
+    uVerify();
+
+    // 6. HistoryView: displays Sequence badges and Pell Identity OK / FAIL
+    render(<App apiClient={api} initialRoute="history" enableSSE={false} />);
+    await waitFor(() => {
+      expect(screen.getByText('Pell Identity OK')).toBeInTheDocument();
+      expect(screen.getByText('Pell Identity FAIL')).toBeInTheDocument();
+      expect(screen.getByText('lucas')).toBeInTheDocument();
+      expect(screen.getByText('pair')).toBeInTheDocument();
+    });
+  });
 });

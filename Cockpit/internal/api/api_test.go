@@ -574,6 +574,7 @@ func TestAPINilDependenciesAndValidationErrors(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/plan", `{"n":"10"} {}`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/jobs", `{bad`, http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/jobs", `{"n":"93","sequence":"bogus","targets":[{"target_id":"cpu:fibcalc"}]}`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/jobs/missing/cancel", "", http.StatusNotFound},
 		{http.MethodPost, "/api/v1/jobs/done_1/cancel", "", http.StatusConflict},
 		{http.MethodPost, "/api/v1/colab/sessions/up", `{bad`, http.StatusBadRequest},

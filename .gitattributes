@@ -27,6 +27,7 @@ Dockerfile text eol=lf
 # Explicit binary formats — never line-ending normalized or diffed as text
 *.pgo binary
 *.fibc binary
+*.lucc binary
 *.fibs binary
 *.fibm binary
 *.zst binary

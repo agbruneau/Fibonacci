@@ -904,3 +904,113 @@ func TestJ5UniversalProgressMerkleProofCheckpointsAndSSHArgs(t *testing.T) {
 		t.Errorf("DeleteCheckpoint(../bad) = %v, want ErrInvalidID", dErr)
 	}
 }
+
+func TestJ6SequencePropagationLuccAndTitanCertV12(t *testing.T) {
+	t.Parallel()
+
+	// 1. CLI argument builders propagate -sequence / --sequence only when non-fib.
+	cpuFib := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceFib}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 93, "", "")
+	if slices.Contains(cpuFib, "-sequence") {
+		t.Errorf("fib default should omit -sequence on fibcalc: %v", cpuFib)
+	}
+	cpuLucas := adapters.BuildFibCalcArgs(domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceLucas}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, 93, "", "")
+	if !containsPair(cpuLucas, "-sequence", "lucas") {
+		t.Errorf("expected -sequence lucas in fibcalc args: %v", cpuLucas)
+	}
+	gpuPair := adapters.BuildFibTitanArgs(domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequencePair}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, "calc", "93", "inproc", adapters.FibTitanRunPaths{})
+	if !containsPair(gpuPair, "--sequence", "pair") {
+		t.Errorf("expected --sequence pair in fibtitan args: %v", gpuPair)
+	}
+	colabLucas := adapters.BuildFibColabArgs(domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceLucas}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, 93, "fc-ckp-j6", "")
+	if !containsPair(colabLucas, "--sequence", "lucas") {
+		t.Errorf("expected --sequence lucas in fibcolab args: %v", colabLucas)
+	}
+
+	// 2. Plan validates sequence and forwards --sequence pair to GPU plan.
+	var gpuPlanArgs []string
+	rPlan := adapters.New(t.TempDir(), nil).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		gpuPlanArgs = spec.Args
+		return adapters.ProcessResult{Stdout: []byte(`{"n":93,"regime":"R0","engine":"inproc","ok":true}`)}
+	}, adapters.BinaryOverrides{FibTitanWSL: "/bin/fibtitan"})
+	if _, err := rPlan.Plan(t.Context(), domain.PlanRequestDTO{N: "93", Sequence: "bogus"}); err == nil {
+		t.Error("expected Plan to reject invalid sequence")
+	}
+	if _, err := rPlan.Plan(t.Context(), domain.PlanRequestDTO{N: "93", Sequence: domain.SequencePair, Targets: []string{domain.TargetGPUInproc}}); err != nil {
+		t.Fatalf("Plan pair failed: %v", err)
+	}
+	if !containsPair(gpuPlanArgs, "--sequence", "pair") {
+		t.Errorf("expected --sequence pair in fibtitan plan args: %v", gpuPlanArgs)
+	}
+
+	// 3. Execute CPU/GPU/Colab with sequence=lucas/pair decodes v1.2 fields and uses .lucc for lucas exports.
+	art, err := artifacts.Open(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = art.Close() })
+
+	certV12 := `{"cert_version":"titancert-v1.2","protocol_version":4,"engine":"fibcalc-fast","regime":"CPU","sequence":"lucas","n":93,"lucas_bitlen":65,"lucas_limbs":2,"lucc_sha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","lucas_boundary_sha256":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","lucas_sci":"2.728039e+19","lucas_merkle_root_sha256":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","lucas_identity_ok":true,"cert_sha256":"1111111111111111111111111111111111111111111111111111111111111111"}`
+	if wErr := art.WriteCert("job_j6_cpu_fibcalc.cert.json", []byte(certV12)); wErr != nil {
+		t.Fatal(wErr)
+	}
+	if wErr := art.WriteExport("lucas_93.lucc", make([]byte, 40)); wErr != nil {
+		t.Fatal(wErr)
+	}
+
+	rExec := adapters.New(t.TempDir(), art).WithTestConfig("linux", func(_ context.Context, spec adapters.ProcessSpec) adapters.ProcessResult {
+		switch {
+		case strings.Contains(spec.Bin, "fibcalc") && slices.Contains(spec.Args, "-verify"):
+			return adapters.ProcessResult{
+				Stdout: []byte("CERT_CONSISTENT_NOT_E2E_PROOF: N=93 sequence=lucas lucas_bitlen=65 lucas_limbs=2 lucc_sha256=dd lucas_boundary_sha256=ee lucas_sci=2.728039e+19 lucas_merkle_root_sha256=ff lucas_identity_ok=true verify_ms=4\n"),
+			}
+		case strings.Contains(spec.Bin, "fibcalc"):
+			return adapters.ProcessResult{Stdout: []byte("2.728039e+19\n")}
+		case strings.Contains(spec.Bin, "fibtitan") && len(spec.Args) > 0 && spec.Args[0] == "verify":
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"status":"VERIFIED_END_TO_END","target_kind":"lucc","sequence":"lucas","verified":true,"n":93,"lucas_bitlen":65,"lucas_limbs":2,"lucc_sha256":"dd","lucas_boundary_sha256":"ee","lucas_sci":"2.728039e+19","lucas_merkle_root_sha256":"ff","lucas_identity_ok":true,"merkle_verified":true,"ed25519_verified":false,"verify_ms":3}`),
+			}
+		case strings.Contains(spec.Bin, "fibtitan"):
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"n":93,"regime":"R1","engine":"inproc","sequence":"lucas","lucas_bitlen":65,"lucas_limbs":2,"lucc_sha256":"dd","lucas_boundary_sha256":"ee","lucas_sci":"2.728039e+19","lucas_identity_ok":true,"disk_released":true,"certificate":{"cert_version":"titancert-v1.2","sequence":"lucas","lucas_merkle_root_sha256":"ff","lucas_identity_ok":true}}`),
+			}
+		default:
+			return adapters.ProcessResult{
+				Stdout: []byte(`{"ok":true,"sequence":"pair","bitlen":"64","limbs":"1","sci":"1.220016e+19","fibc_sha256":"aa","lucas_bitlen":"65","lucas_limbs":"2","lucas_sci":"2.728039e+19","lucc_sha256":"dd","lucas_boundary_sha256":"ee","lucas_merkle_root_sha256":"ff","lucas_identity_ok":true,"proof_status":"REMOTE_CERT_CONSISTENT","remote_purged":true,"elapsed_ms":"15"}`),
+			}
+		}
+	}, adapters.BinaryOverrides{FibCalcWSL: "/bin/fibcalc", FibTitanWSL: "/bin/fibtitan", FibColabWSL: "/bin/fibcolab"})
+
+	cpuRes := rExec.ExecuteTarget(t.Context(), "job_j6", domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceLucas, ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetCPUFibCalc}, adapters.ExecutionCallbacks{})
+	if cpuRes.Status != domain.JobStatusCompleted || cpuRes.Sequence != domain.SequenceLucas || !strings.HasSuffix(cpuRes.FIBCArtifactID, ".lucc") || cpuRes.LucasSci != "2.728039e+19" || cpuRes.LucasIdentityOK == nil || !*cpuRes.LucasIdentityOK {
+		t.Errorf("unexpected CPU lucas result: %+v", cpuRes)
+	}
+
+	gpuRes := rExec.ExecuteTarget(t.Context(), "job_j6", domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequenceLucas, ExportFIBC: true}, domain.TargetSpecDTO{TargetID: domain.TargetGPUInproc}, adapters.ExecutionCallbacks{})
+	if gpuRes.Status != domain.JobStatusCompleted || gpuRes.Sequence != domain.SequenceLucas || !strings.HasSuffix(gpuRes.FIBCArtifactID, ".lucc") || gpuRes.LUCCSHA256 != "dd" || gpuRes.LucasIdentityOK == nil || !*gpuRes.LucasIdentityOK {
+		t.Errorf("unexpected GPU lucas result: %+v", gpuRes)
+	}
+
+	colabRes := rExec.ExecuteTarget(t.Context(), "job_j6", domain.CreateJobRequestDTO{N: "93", Sequence: domain.SequencePair}, domain.TargetSpecDTO{TargetID: domain.TargetColabGPU, GPUTier: "L4", ConfirmSpendCU: true}, adapters.ExecutionCallbacks{})
+	if colabRes.Status != domain.JobStatusCompleted || colabRes.Sequence != domain.SequencePair || colabRes.LUCCSHA256 != "dd" || colabRes.LucasIdentityOK == nil || !*colabRes.LucasIdentityOK {
+		t.Errorf("unexpected Colab pair result: %+v", colabRes)
+	}
+
+	// 4. VerifyArtifact supports .lucc (fibtitan) and TitanCert v1.2 (fibcalc).
+	verLucc := rExec.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeExports, ID: "lucas_93.lucc", Verifier: "fibtitan"})
+	if !verLucc.OK || verLucc.Sequence != domain.SequenceLucas || verLucc.LUCCSHA256 != "dd" || verLucc.LucasSci != "2.728039e+19" || verLucc.LucasIdentityOK == nil || !*verLucc.LucasIdentityOK {
+		t.Errorf("unexpected fibtitan verify .lucc result: %+v", verLucc)
+	}
+	verCert := rExec.VerifyArtifact(t.Context(), domain.VerifyRequestDTO{Scope: domain.ScopeCerts, ID: "job_j6_cpu_fibcalc.cert.json", Verifier: "fibcalc"})
+	if !verCert.OK || verCert.Sequence != domain.SequenceLucas || verCert.LUCCSHA256 != "dd" || verCert.LucasBoundarySHA256 != "ee" || verCert.LucasIdentityOK == nil || !*verCert.LucasIdentityOK {
+		t.Errorf("unexpected fibcalc verify v1.2 cert result: %+v", verCert)
+	}
+}
+
+func containsPair(args []string, flag, val string) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag && args[i+1] == val {
+			return true
+		}
+	}
+	return false
+}

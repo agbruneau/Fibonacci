@@ -307,21 +307,6 @@ func (o *Orchestrator) relayRemoteWorkerLines(remoteStderr string) {
 	}
 }
 
-func (o *Orchestrator) warnOrphanSessions(ctx context.Context, excludeSession string) {
-	if o.Client == nil || o.LeaseStore == nil {
-		return
-	}
-	active, err := o.Client.Sessions(ctx)
-	if err != nil || len(active) == 0 {
-		return
-	}
-	orphans, err := o.LeaseStore.FindOrphans(active, excludeSession, "")
-	if err != nil || len(orphans) == 0 {
-		return
-	}
-	o.logf("warn: detected %d orphan FibColab session(s); run 'fibcolab stop --orphans' to release them\n", len(orphans))
-}
-
 // execRemote runs argv over colab ssh first, falling back transparently to
 // colab exec (embedded remote_agent.py) on ErrSSHUnavailable or ErrRateLimited (EF-COL-08).
 func (o *Orchestrator) execRemote(ctx context.Context, session string, argv []string, transport string) (*colabcli.ExecResult, string, error) {
@@ -594,12 +579,77 @@ func generateEphemeralKeypair(localStageDir string) (*ephemeralEd25519, error) {
 }
 
 type fibtitanVerifyJSON struct {
-	Status           string `json:"status"`
-	Verified         bool   `json:"verified"`
-	FIBCSHA256       string `json:"fibc_sha256"`
-	Sci              string `json:"sci"`
-	MerkleRootSHA256 string `json:"merkle_root_sha256"`
-	Ed25519Verified  bool   `json:"ed25519_verified"`
+	Status                string `json:"status"`
+	Sequence              string `json:"sequence,omitempty"`
+	Verified              bool   `json:"verified"`
+	FIBCSHA256            string `json:"fibc_sha256,omitempty"`
+	Sci                   string `json:"sci,omitempty"`
+	LUCCSHA256            string `json:"lucc_sha256,omitempty"`
+	LucasSci              string `json:"lucas_sci,omitempty"`
+	MerkleRootSHA256      string `json:"merkle_root_sha256,omitempty"`
+	LucasMerkleRootSHA256 string `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool  `json:"lucas_identity_ok,omitempty"`
+	Ed25519Verified       bool   `json:"ed25519_verified"`
+}
+
+func remoteBinExt(sequence string) string {
+	if sequence == remoteprobe.SequenceLucas {
+		return ".lucc"
+	}
+	return ".fibc"
+}
+
+func expectedPulledMerkleRoot(sequence string, cert *report.NativeTitanCertificate) string {
+	switch sequence {
+	case remoteprobe.SequenceLucas:
+		return cert.LucasMerkleRootSHA256
+	case remoteprobe.SequencePair:
+		// Pair binary output concatenates two frames (FIBC + LUCC), whereas TitanCert v1.2
+		// stores per-frame Merkle roots; verify both frame SHA-256 digests and Pell identity.
+		return ""
+	default:
+		return cert.MerkleRootSHA256
+	}
+}
+
+func verifyPulledArtifactHashes(sequence string, fVer *fibtitanVerifyJSON, cert *report.NativeTitanCertificate) error {
+	if sequence != remoteprobe.SequenceLucas {
+		if fVer.FIBCSHA256 == "" || !strings.EqualFold(fVer.FIBCSHA256, cert.FIBCSHA256) {
+			return WithExitCode(ExitVerifyFail, fmt.Errorf("pulled .fibc sha256 %s != cert sha256 %s", fVer.FIBCSHA256, cert.FIBCSHA256))
+		}
+	}
+	if sequence == remoteprobe.SequenceLucas || sequence == remoteprobe.SequencePair {
+		if fVer.LUCCSHA256 == "" || !strings.EqualFold(fVer.LUCCSHA256, cert.LUCCSHA256) {
+			return WithExitCode(ExitVerifyFail, fmt.Errorf("pulled .lucc sha256 %s != cert sha256 %s", fVer.LUCCSHA256, cert.LUCCSHA256))
+		}
+		if fVer.LucasIdentityOK == nil || !*fVer.LucasIdentityOK {
+			return WithExitCode(ExitVerifyFail, errors.New("pulled .lucc verify did not confirm lucas_identity_ok=true"))
+		}
+	}
+	return nil
+}
+
+func applyCertFieldsToRunReport(rep *report.RunReport, cert *report.NativeTitanCertificate, edVerified bool, localStatus string) {
+	if cert.Sequence != "" {
+		rep.Sequence = cert.Sequence
+	}
+	rep.Sci = cert.Sci
+	rep.SciPrecision = cert.SciPrecision
+	rep.FIBCSHA256 = cert.FIBCSHA256
+	rep.BoundarySHA256 = cert.BoundarySHA256
+	rep.MerkleChunkBytes = cert.MerkleChunkBytes
+	rep.MerkleRootSHA256 = cert.MerkleRootSHA256
+	if cert.LucasBitlen > 0 {
+		rep.LucasBitlen = cert.LucasBitlen
+		rep.LucasLimbs = cert.LucasLimbs
+	}
+	rep.LucasSci = cert.LucasSci
+	rep.LUCCSHA256 = cert.LUCCSHA256
+	rep.LucasBoundarySHA256 = cert.LucasBoundarySHA256
+	rep.LucasMerkleRootSHA256 = cert.LucasMerkleRootSHA256
+	rep.LucasIdentityOK = cert.LucasIdentityOK
+	rep.Ed25519Verified = edVerified
+	rep.LocalVerifyStatus = localStatus
 }
 
 func (o *Orchestrator) verifyLocalCert(ctx context.Context, fibtitanBin, certPath, pubKeyPath string) (*fibtitanVerifyJSON, error) {
@@ -758,21 +808,29 @@ func certToSummary(c *report.NativeTitanCertificate, verifyStatus string, edVeri
 		elapsed = *c.ElapsedMS
 	}
 	return &report.EngineRunSummary{
-		Engine:           c.Engine,
-		Regime:           c.Regime,
-		Bitlen:           c.Bitlen,
-		Limbs:            c.Limbs,
-		Sci:              c.Sci,
-		SciPrecision:     c.SciPrecision,
-		FIBCSHA256:       c.FIBCSHA256,
-		BoundarySHA256:   c.BoundarySHA256,
-		MerkleChunkBytes: c.MerkleChunkBytes,
-		MerkleRootSHA256: c.MerkleRootSHA256,
-		CertSHA256:       c.CertSHA256,
-		Ed25519Verified:  edVerified,
-		VerifyStatus:     verifyStatus,
-		ElapsedMS:        elapsed,
-		PeakRAMBytes:     peakRAM,
-		PeakDiskBytes:    peakDisk,
+		Engine:                c.Engine,
+		Sequence:              c.Sequence,
+		Regime:                c.Regime,
+		Bitlen:                c.Bitlen,
+		Limbs:                 c.Limbs,
+		Sci:                   c.Sci,
+		SciPrecision:          c.SciPrecision,
+		FIBCSHA256:            c.FIBCSHA256,
+		BoundarySHA256:        c.BoundarySHA256,
+		LucasBitlen:           c.LucasBitlen,
+		LucasLimbs:            c.LucasLimbs,
+		LucasSci:              c.LucasSci,
+		LUCCSHA256:            c.LUCCSHA256,
+		LucasBoundarySHA256:   c.LucasBoundarySHA256,
+		LucasMerkleRootSHA256: c.LucasMerkleRootSHA256,
+		LucasIdentityOK:       c.LucasIdentityOK,
+		MerkleChunkBytes:      c.MerkleChunkBytes,
+		MerkleRootSHA256:      c.MerkleRootSHA256,
+		CertSHA256:            c.CertSHA256,
+		Ed25519Verified:       edVerified,
+		VerifyStatus:          verifyStatus,
+		ElapsedMS:             elapsed,
+		PeakRAMBytes:          peakRAM,
+		PeakDiskBytes:         peakDisk,
 	}
 }

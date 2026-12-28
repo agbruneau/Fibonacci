@@ -197,6 +197,41 @@ func CanCalculate(n, memLimitBytes uint64) (bool, memory.MemoryEstimate) {
 	return est.TotalBytes <= memLimitBytes, est
 }
 
+func checkCalculateBudget(n, memLimitBytes uint64) error {
+	if ok, est := CanCalculate(n, memLimitBytes); !ok {
+		available := memLimitBytes
+		if available == 0 || available > memory.AddressableHeapBytes {
+			available = memory.AddressableHeapBytes
+		}
+		return apperrors.MemoryError{
+			Requested: est.TotalBytes,
+			Available: available,
+			Limit:     memLimitBytes,
+		}
+	}
+	return nil
+}
+
+func makeProgressReporter(subject *progress.ProgressSubject, calcIndex int) progress.ProgressCallback {
+	if subject != nil && subject.ObserverCount() > 0 {
+		return subject.Freeze(calcIndex)
+	}
+	return func(float64) {}
+}
+
+func tryCalculateSmallSequence(seq string, n uint64) (SequenceResult, bool) {
+	if seq == SequenceFib && n <= MaxFibUint64 {
+		return SequenceResult{Fib: calculateSmall(n)}, true
+	}
+	if seq == SequenceLucas && n <= MaxLucasUint64 {
+		return SequenceResult{Lucas: calculateSmallLucas(n)}, true
+	}
+	if seq == SequencePair && n <= MaxLucasUint64 {
+		return SequenceResult{Fib: calculateSmall(n), Lucas: calculateSmallLucas(n)}, true
+	}
+	return SequenceResult{}, false
+}
+
 // CalculateWithObservers executes the calculation with observer-based progress reporting.
 // This method allows for dynamic registration of multiple progress observers,
 // enabling decoupled handling of progress events for UI, logging, metrics, etc.
@@ -216,36 +251,45 @@ func CanCalculate(n, memLimitBytes uint64) (bool, memory.MemoryEstimate) {
 //   - *big.Int: The calculated Fibonacci number.
 //   - error: An error if one occurred.
 func (c *FibCalculator) CalculateWithObservers(ctx context.Context, subject *progress.ProgressSubject, calcIndex int, n uint64, opts Options) (result *big.Int, err error) {
-	// Defense-in-depth memory budget check. Runs before any heavy allocation
-	// or pool warm-up so an over-budget request fails fast. Mirrors the
-	// contract of config.ValidateMemoryBudget but at the calculator boundary,
-	// so the guard holds even when the config-level validator is bypassed
-	// (programmatic embedding, tests, future entry points). It runs with no
-	// budget too: an unaddressable n would otherwise reach the arena
-	// allocation, which panics ("makeslice: len out of range").
-	if ok, est := CanCalculate(n, opts.MemoryLimitBytes); !ok {
-		available := opts.MemoryLimitBytes
-		if available == 0 || available > memory.AddressableHeapBytes {
-			available = memory.AddressableHeapBytes
-		}
-		return nil, apperrors.MemoryError{
-			Requested: est.TotalBytes,
-			Available: available,
-			Limit:     opts.MemoryLimitBytes,
-		}
+	seqRes, err := c.CalculateSequenceWithObservers(ctx, subject, calcIndex, n, opts)
+	if err != nil {
+		return nil, err
+	}
+	if NormalizeSequence(opts.Sequence) == SequenceLucas {
+		return seqRes.Lucas, nil
+	}
+	return seqRes.Fib, nil
+}
+
+// CalculateSequence computes F(n), L(n), or both (pair) according to opts.Sequence,
+// applying the same memory budget guard, GC control, FFT cache configuration, and
+// progress reporting as Calculate.
+func (c *FibCalculator) CalculateSequence(ctx context.Context, progressChan chan<- progress.ProgressUpdate, calcIndex int, n uint64, opts Options) (SequenceResult, error) {
+	if progressChan == nil {
+		return c.CalculateSequenceWithObservers(ctx, nil, calcIndex, n, opts)
+	}
+	subject := progress.NewProgressSubject()
+	subject.Register(progress.NewChannelObserver(progressChan))
+	return c.CalculateSequenceWithObservers(ctx, subject, calcIndex, n, opts)
+}
+
+// CalculateSequenceWithObservers computes F(n), L(n), or both (pair) with observer
+// progress reporting.
+func (c *FibCalculator) CalculateSequenceWithObservers(ctx context.Context, subject *progress.ProgressSubject, calcIndex int, n uint64, opts Options) (seqRes SequenceResult, err error) {
+	if bErr := checkCalculateBudget(n, opts.MemoryLimitBytes); bErr != nil {
+		return SequenceResult{}, bErr
 	}
 
-	// GC control for large calculations
 	gcMode := opts.GCMode
 	if gcMode == "" {
 		gcMode = "auto"
 	}
 	logger := optionsLogger(opts)
 	gcCtrl := memory.NewGCController(gcMode, n, logger)
+	seq := NormalizeSequence(opts.Sequence)
 
 	start := time.Now()
 	defer func() {
-		duration := time.Since(start).Seconds()
 		status := "success"
 		if err != nil {
 			status = "error"
@@ -253,52 +297,40 @@ func (c *FibCalculator) CalculateWithObservers(ctx context.Context, subject *pro
 		logger.LogAttrs(ctx, slog.LevelDebug, "calculation completed",
 			slog.String("algo", c.core.Name()),
 			slog.Uint64("n", n),
-			slog.Float64("duration_seconds", duration),
+			slog.String("sequence", seq),
+			slog.Float64("duration_seconds", time.Since(start).Seconds()),
 			slog.String("status", status),
 		)
 	}()
 
-	// Create a reporter that notifies all observers.
-	// Fast path: if no observers are registered, use a no-op reporter
-	// to avoid lock acquisition and iteration overhead on every progress update.
-	// Use Freeze() to create a lock-free snapshot for the calculation loop.
-	var reporter progress.ProgressCallback
-	if subject != nil && subject.ObserverCount() > 0 {
-		reporter = subject.Freeze(calcIndex)
-	} else {
-		reporter = func(float64) {} // No-op reporter
-	}
-
+	reporter := makeProgressReporter(subject, calcIndex)
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, ctxErr
+		return SequenceResult{}, ctxErr
 	}
 
-	if n <= MaxFibUint64 {
+	if small, ok := tryCalculateSmallSequence(seq, n); ok {
 		reporter(1.0)
-		return calculateSmall(n), nil
+		return small, nil
 	}
 
-	// Configure FFT cache based on options for calculators that use bigfft (ANOM-11).
 	if skipper, ok := c.core.(fftCacheSkipper); !ok || !skipper.skipFFTCacheConfig() {
 		configureFFTCache(opts, n)
 	}
 
-	// FFT pools are warmed lazily inside internal/fibonacci/fft.go only when a
-	// calculation actually enters a bigfft path, so non-FFT workloads (small N
-	// FastDoubling, GMP) avoid paying pool pre-allocation costs (PERF-07, ANOM-05).
-
-	// Run the core calculation under panic-safe GC control. WithGC guarantees
-	// debug.SetGCPercent restoration even if CalculateCore panics, preventing
-	// process-wide GC leaks.
 	err = gcCtrl.WithGC(func() error {
+		if seq == SequenceFib {
+			fVal, coreErr := c.core.CalculateCore(ctx, reporter, n, opts)
+			seqRes = SequenceResult{Fib: fVal}
+			return coreErr
+		}
 		var coreErr error
-		result, coreErr = c.core.CalculateCore(ctx, reporter, n, opts)
+		seqRes, coreErr = calculateCoreSequence(ctx, c.core, reporter, n, opts)
 		return coreErr
 	})
-	if err == nil && result != nil {
+	if err == nil && (seqRes.Fib != nil || seqRes.Lucas != nil) {
 		reporter(1.0)
 	}
-	return result, err
+	return seqRes, err
 }
 
 // calculateSmall returns the n-th Fibonacci number for n <= MaxFibUint64 (93)

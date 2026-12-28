@@ -171,43 +171,54 @@ func EstimateOutputBytes(cfg AppConfig) uint64 {
 		return 0
 	}
 	formatMode := cfg.EffectiveFormat()
+	isPair := cfg.EffectiveSequence() == SequencePair
 	if cfg.IsListMode() {
-		spec, err := cfg.ParsedListSpec()
-		if err != nil {
-			return 0
-		}
-		if formatMode == FormatSci {
-			prec := cfg.EffectivePrecision()
-			if prec < 0 {
-				prec = 0
-			}
-			perLine := uint64(prec) + 16
-			count := spec.Count()
-			if count > 0 && perLine > math.MaxUint64/count {
-				return math.MaxUint64
-			}
-			return count * perLine
-		}
-		// List mode with -o defaults to FIBC v1 binary when format == none.
-		if spec.IsRange {
-			return memory.EstimateFIBCRangeBytes(spec.Start, spec.End)
-		}
-		var total uint64
-		for _, n := range spec.Indices {
-			frame := memory.EstimateFIBCBytes(n)
-			if total > math.MaxUint64-frame {
-				return math.MaxUint64
-			}
-			total += frame
-		}
-		return total
+		return estimateListOutputBytes(cfg, formatMode, isPair)
 	}
-
 	if formatMode == FormatBin {
-		return memory.EstimateFIBCBytes(cfg.N)
+		return scaleForPair(memory.EstimateFIBCBytes(cfg.N), isPair)
 	}
 	// Scientific or metadata report is O(1) (< 4 KiB).
 	return 4096
+}
+
+func estimateListOutputBytes(cfg AppConfig, formatMode string, isPair bool) uint64 {
+	spec, err := cfg.ParsedListSpec()
+	if err != nil {
+		return 0
+	}
+	if formatMode == FormatSci {
+		prec := max(cfg.EffectivePrecision(), 0)
+		perLine := scaleForPair(uint64(prec)+16, isPair)
+		count := spec.Count()
+		if count > 0 && perLine > math.MaxUint64/count {
+			return math.MaxUint64
+		}
+		return count * perLine
+	}
+	// List mode with -o defaults to FIBC/LUCC v1 binary when format == none.
+	if spec.IsRange {
+		return scaleForPair(memory.EstimateFIBCRangeBytes(spec.Start, spec.End), isPair)
+	}
+	var total uint64
+	for _, n := range spec.Indices {
+		frame := memory.EstimateFIBCBytes(n)
+		if total > math.MaxUint64-frame {
+			return math.MaxUint64
+		}
+		total += frame
+	}
+	return scaleForPair(total, isPair)
+}
+
+func scaleForPair(v uint64, isPair bool) uint64 {
+	if !isPair {
+		return v
+	}
+	if v > math.MaxUint64/2 {
+		return math.MaxUint64
+	}
+	return v * 2
 }
 
 // ValidateOutputDiskSpace verifies that the filesystem hosting cfg.OutputFile

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agbruneau/Fib/Colab/internal/budget"
 	"github.com/agbruneau/Fib/Colab/internal/bundle"
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
 	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
@@ -19,6 +20,7 @@ import (
 // CrossVerifyRequest configures `fibcolab cross-verify <N>` (EF-COL-06, EF-P5-02).
 type CrossVerifyRequest struct {
 	N                  uint64
+	Sequence           string // "fib" (default), "lucas", or "pair"
 	Provider           string // "colab" (default) or "ssh"
 	RemoteWorkDir      string
 	GPUTier            string
@@ -101,63 +103,51 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, bOut.Timeout)
-	defer cancel()
-
 	workDir := ""
 	if sshMode {
 		workDir = o.remoteWorkDir(norm.RemoteWorkDir)
 	}
-	lease, err := o.acquireLease(runCtx, AcquireLeaseOptions{
-		Provider:      norm.Provider,
-		RemoteWorkDir: workDir,
-		SessionName:   norm.SessionName,
-		GPUTier:       bOut.GPUTier,
-		HighMem:       norm.HighMem,
-		FallbackTier:  norm.FallbackTier,
-		KeepSession:   norm.KeepSession,
-		ReuseExisting: norm.SessionName != "",
-		TTL:           norm.TTL,
-		ExportPath:    norm.ExportNotebookPath,
+	lease, err := o.acquireLease(ctx, AcquireLeaseOptions{
+		Provider:                  norm.Provider,
+		RemoteWorkDir:             workDir,
+		SessionName:               norm.SessionName,
+		GPUTier:                   bOut.GPUTier,
+		HighMem:                   norm.HighMem,
+		FallbackTier:              norm.FallbackTier || len(bOut.Candidates) > 1,
+		Candidates:                bOut.Candidates,
+		AllowA100StandardFallback: bOut.AllowA100StandardFallback,
+		KeepSession:               norm.KeepSession,
+		ReuseExisting:             norm.SessionName != "",
+		TTL:                       norm.TTL,
+		ExportPath:                norm.ExportNotebookPath,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if sshMode {
-		o.emitProgress("provision", 1, 7, start)
-	} else {
-		o.emitProgress("provision", 2, 7, start)
-	}
-	lease.OnTeardown = func() {
-		o.emitProgress("teardown", 7, 7, start)
-	}
+	execTimeout := bOut.timeoutFor(lease.GPUTier)
+	norm.Timeout = execTimeout
+	runCtx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+
+	o.emitProvisionAndHook(lease, sshMode, 7, start)
 
 	rep := newRunReport("cross-verify", "cross-verify", norm.N, offPlan, lease, norm.Precision, norm.ExportNotebookPath, bOut)
 	execErr := o.executeCrossVerifyInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, start, rep)
-	rep.SessionStopped = lease.Stopped
-	rep.RemotePurged = lease.Purged
-	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
-	if execErr != nil {
-		rep.OK = false
-		rep.Reason = execErr.Error()
-		return rep, execErr
-	}
-	rep.OK = true
-	if norm.ReportOutPath != "" {
-		if wErr := report.WriteJSONAtomic(norm.ReportOutPath, rep); wErr != nil {
-			return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("write --report-out: %w", wErr))
-		}
-	}
-	return rep, nil
+	return finalizeRunOutput(rep, lease, start, norm.ReportOutPath, execErr)
 }
 
 func prepareCrossVerifyPreFlight(req CrossVerifyRequest, sshMode bool) (CrossVerifyRequest, *remoteprobe.OfflinePlan, runBudgetOutcome, error) {
 	norm := normalizeCrossVerifyDefaults(req, sshMode)
+	seq, seqErr := remoteprobe.NormalizeSequence(norm.Sequence)
+	if seqErr != nil {
+		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, seqErr)
+	}
+	norm.Sequence = seq
 	if norm.PullFIBCPath != "" {
-		fibcBytes := remoteprobe.EstimateFIBCBytes(norm.N)
-		if fibcBytes > norm.MaxPullBytes {
+		frameBytes := remoteprobe.EstimateSequenceBytes(norm.N, norm.Sequence)
+		if frameBytes > norm.MaxPullBytes {
 			return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, fmt.Errorf(
-				"F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, fibcBytes, norm.MaxPullBytes))
+				"target N=%d (%s) binary frame size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, norm.Sequence, frameBytes, norm.MaxPullBytes))
 		}
 	}
 
@@ -167,12 +157,35 @@ func prepareCrossVerifyPreFlight(req CrossVerifyRequest, sshMode bool) (CrossVer
 	}
 	norm.GPUTier = tier
 
+	if !sshMode && tier == budget.TierBest {
+		offPlan, bOut, bErr := prepareColabBestPreFlight(RunRequest{
+			N:                norm.N,
+			Sequence:         norm.Sequence,
+			Mode:             "cross-verify",
+			Provider:         ProviderColab,
+			GPUTier:          tier,
+			HighMem:          norm.HighMem,
+			FallbackCPU:      norm.FallbackCPU,
+			AllowUnmeasured:  norm.AllowUnmeasured,
+			YesSpendCU:       norm.YesSpendCU,
+			MaxCU:            norm.MaxCU,
+			BurnRateOverride: norm.BurnRateOverride,
+			Timeout:          norm.Timeout,
+		}, norm.RemoteFIBCVerify)
+		if bErr != nil {
+			return norm, nil, runBudgetOutcome{}, bErr
+		}
+		norm.Timeout = bOut.Timeout
+		return norm, offPlan, bOut, nil
+	}
+
 	provider := ProviderColab
 	if sshMode {
 		provider = ProviderSSH
 	}
 	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 		N:                norm.N,
+		Sequence:         norm.Sequence,
 		Provider:         provider,
 		ProfileName:      profileName,
 		Mode:             "cross-verify",
@@ -186,6 +199,7 @@ func prepareCrossVerifyPreFlight(req CrossVerifyRequest, sshMode bool) (CrossVer
 
 	bOut, err := checkRunBudget(RunRequest{
 		GPUTier:          norm.GPUTier,
+		AllowUnmeasured:  norm.AllowUnmeasured,
 		YesSpendCU:       norm.YesSpendCU,
 		MaxCU:            norm.MaxCU,
 		BurnRateOverride: norm.BurnRateOverride,
@@ -196,6 +210,9 @@ func prepareCrossVerifyPreFlight(req CrossVerifyRequest, sshMode bool) (CrossVer
 	}, offPlan, sshMode)
 	if err != nil {
 		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, err)
+	}
+	if !sshMode {
+		bOut.AllowA100StandardFallback = isA100StandardFeasible(norm.N, norm.Sequence, "cross-verify", norm.AllowUnmeasured, norm.RemoteFIBCVerify)
 	}
 	norm.Timeout = bOut.Timeout
 	return norm, offPlan, bOut, nil
@@ -384,12 +401,14 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	start time.Time,
 ) error {
 	// Pass 1: CPU (fibcalc).
+	binExt := remoteBinExt(req.Sequence)
 	remoteCPUFIBC := ""
 	if req.RemoteFIBCVerify {
-		remoteCPUFIBC = lease.RemoteTmpDir + "/cpu.fibc"
+		remoteCPUFIBC = lease.RemoteTmpDir + "/cpu" + binExt
 	}
 	cpuRunReq := RunRequest{
 		N:               req.N,
+		Sequence:        req.Sequence,
 		Mode:            "cpu",
 		Precision:       req.Precision,
 		ChallengePrimes: req.ChallengePrimes,
@@ -402,22 +421,23 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	}
 	o.emitProgress("remote_cpu", 4, 7, start)
 
-	var cpuFIBCSha string
+	var cpuVer *fibtitanVerifyJSON
 	if req.RemoteFIBCVerify {
-		sha, vErr := o.verifyRemoteFIBCAndUnlink(ctx, lease.SessionName, dp, remoteCPUFIBC, req.ChallengePrimes, req.MerkleChunk, true)
+		ver, vErr := o.verifyRemoteFIBCAndUnlink(ctx, lease.SessionName, dp, remoteCPUFIBC, req.ChallengePrimes, req.MerkleChunk, true)
 		if vErr != nil {
 			return vErr
 		}
-		cpuFIBCSha = sha
+		cpuVer = ver
 	}
 
 	// Pass 2: GPU (fibtitan).
 	remoteGPUFIBC := ""
 	if req.RemoteFIBCVerify || req.PullFIBCPath != "" {
-		remoteGPUFIBC = lease.RemoteTmpDir + "/gpu.fibc"
+		remoteGPUFIBC = lease.RemoteTmpDir + "/gpu" + binExt
 	}
 	gpuRunReq := RunRequest{
 		N:                req.N,
+		Sequence:         req.Sequence,
 		Mode:             "gpu",
 		Precision:        req.Precision,
 		ChallengePrimes:  req.ChallengePrimes,
@@ -433,22 +453,39 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 	o.emitProgress("remote_gpu", 5, 7, start)
 
 	if req.RemoteFIBCVerify {
-		gpuFIBCSha, vErr := o.verifyRemoteFIBCAndUnlink(ctx, lease.SessionName, dp, remoteGPUFIBC, req.ChallengePrimes, req.MerkleChunk, false)
+		gpuVer, vErr := o.verifyRemoteFIBCAndUnlink(ctx, lease.SessionName, dp, remoteGPUFIBC, req.ChallengePrimes, req.MerkleChunk, false)
 		if vErr != nil {
 			return vErr
 		}
-		if !strings.EqualFold(cpuFIBCSha, gpuFIBCSha) {
-			return WithExitCode(ExitVerifyFail, fmt.Errorf("remote .fibc SHA-256 mismatch: cpu=%s gpu=%s", cpuFIBCSha, gpuFIBCSha))
+		if dErr := verifyRemoteCrossVerifyDigests(req.Sequence, cpuVer, gpuVer); dErr != nil {
+			return dErr
 		}
 	}
 	if req.PullFIBCPath != "" && remoteGPUFIBC != "" {
 		if err := o.Client.Download(ctx, lease.SessionName, remoteGPUFIBC, req.PullFIBCPath, clampUint64ToInt64(req.MaxPullBytes)); err != nil {
-			return WithExitCode(ExitRuntimeIO, fmt.Errorf("download gpu.fibc: %w", err))
+			return WithExitCode(ExitRuntimeIO, fmt.Errorf("download remote binary artifact: %w", err))
 		}
 	}
 	if remoteGPUFIBC != "" {
 		_, tr, _ := o.execRemote(ctx, lease.SessionName, []string{"rm", "-f", remoteGPUFIBC}, dp.Transport)
 		dp.Transport = tr
+	}
+	return nil
+}
+
+func verifyRemoteCrossVerifyDigests(sequence string, cpuVer, gpuVer *fibtitanVerifyJSON) error {
+	if sequence != remoteprobe.SequenceLucas {
+		if cpuVer.FIBCSHA256 == "" || !strings.EqualFold(cpuVer.FIBCSHA256, gpuVer.FIBCSHA256) {
+			return WithExitCode(ExitVerifyFail, fmt.Errorf("remote .fibc SHA-256 mismatch: cpu=%s gpu=%s", cpuVer.FIBCSHA256, gpuVer.FIBCSHA256))
+		}
+	}
+	if sequence == remoteprobe.SequenceLucas || sequence == remoteprobe.SequencePair {
+		if cpuVer.LUCCSHA256 == "" || !strings.EqualFold(cpuVer.LUCCSHA256, gpuVer.LUCCSHA256) {
+			return WithExitCode(ExitVerifyFail, fmt.Errorf("remote .lucc SHA-256 mismatch: cpu=%s gpu=%s", cpuVer.LUCCSHA256, gpuVer.LUCCSHA256))
+		}
+		if cpuVer.LucasIdentityOK == nil || !*cpuVer.LucasIdentityOK || gpuVer.LucasIdentityOK == nil || !*gpuVer.LucasIdentityOK {
+			return WithExitCode(ExitVerifyFail, fmt.Errorf("remote .lucc verify did not confirm lucas_identity_ok=true"))
+		}
 	}
 	return nil
 }
@@ -461,7 +498,7 @@ func (o *Orchestrator) verifyRemoteFIBCAndUnlink(
 	challengePrimes int,
 	merkleChunk string,
 	unlinkAfter bool,
-) (string, error) {
+) (*fibtitanVerifyJSON, error) {
 	args := []string{
 		dp.FibtitanPath, "verify", remoteFIBC,
 		"--challenge-primes", strconv.Itoa(challengePrimes),
@@ -477,19 +514,19 @@ func (o *Orchestrator) verifyRemoteFIBCAndUnlink(
 		dp.Transport = tr2
 	}
 	if err != nil {
-		return "", WithExitCode(ExitCodeOf(err), err)
+		return nil, WithExitCode(ExitCodeOf(err), err)
 	}
 	if res.ExitCode != 0 {
-		return "", remoteCommandError("fibtitan", res.ExitCode, res.Stderr)
+		return nil, remoteCommandError("fibtitan", res.ExitCode, res.Stderr)
 	}
 	var ver fibtitanVerifyJSON
 	if jErr := json.Unmarshal([]byte(colabcli.StripColabBanners(res.Stdout)), &ver); jErr != nil {
-		return "", WithExitCode(ExitVerifyFail, fmt.Errorf("parse remote fibtitan verify JSON: %w", jErr))
+		return nil, WithExitCode(ExitVerifyFail, fmt.Errorf("parse remote fibtitan verify JSON: %w", jErr))
 	}
 	if !ver.Verified || ver.Status != "VERIFIED_END_TO_END" {
-		return "", WithExitCode(ExitVerifyFail, fmt.Errorf("remote .fibc verify failed: status=%s", ver.Status))
+		return nil, WithExitCode(ExitVerifyFail, fmt.Errorf("remote binary verify failed: status=%s", ver.Status))
 	}
-	return ver.FIBCSHA256, nil
+	return &ver, nil
 }
 
 func loadCrossVerifyCertPair(localCPUCert, localGPUCert string) (cpuCert, gpuCert *report.NativeTitanCertificate, gpuBytes []byte, err error) {
@@ -573,14 +610,7 @@ func populateCrossVerifyReport(
 	rep.CPU = cpuSum
 	rep.GPU = gpuSum
 	rep.Comparison = cmp
-	rep.Sci = gpuCert.Sci
-	rep.SciPrecision = gpuCert.SciPrecision
-	rep.FIBCSHA256 = gpuCert.FIBCSHA256
-	rep.BoundarySHA256 = gpuCert.BoundarySHA256
-	rep.MerkleChunkBytes = gpuCert.MerkleChunkBytes
-	rep.MerkleRootSHA256 = gpuCert.MerkleRootSHA256
-	rep.Ed25519Verified = edVerified
-	rep.LocalVerifyStatus = localStatus
+	applyCertFieldsToRunReport(rep, gpuCert, edVerified, localStatus)
 }
 
 func (o *Orchestrator) verifyPulledCrossVerifyFIBC(
@@ -590,12 +620,13 @@ func (o *Orchestrator) verifyPulledCrossVerifyFIBC(
 	gpuCert *report.NativeTitanCertificate,
 	rep *report.RunReport,
 ) error {
-	fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, req.PullFIBCPath, req.ChallengePrimes, req.MerkleChunk, gpuCert.MerkleRootSHA256)
+	expRoot := expectedPulledMerkleRoot(req.Sequence, gpuCert)
+	fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, req.PullFIBCPath, req.ChallengePrimes, req.MerkleChunk, expRoot)
 	if fErr != nil {
 		return fErr
 	}
-	if !strings.EqualFold(fVer.FIBCSHA256, gpuCert.FIBCSHA256) {
-		return WithExitCode(ExitVerifyFail, fmt.Errorf("pulled .fibc sha256 %s != cert sha256 %s", fVer.FIBCSHA256, gpuCert.FIBCSHA256))
+	if hErr := verifyPulledArtifactHashes(req.Sequence, fVer, gpuCert); hErr != nil {
+		return hErr
 	}
 	rep.LocalVerifyStatus = fVer.Status
 	rep.ProofStatus = report.ProofLocalFIBCVerified

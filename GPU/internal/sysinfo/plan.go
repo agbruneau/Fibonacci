@@ -7,9 +7,13 @@ import (
 	"strings"
 )
 
+// ErrInvalidSequence indicates an unsupported sequence mode (must be fib, lucas, or pair).
+var ErrInvalidSequence = fmt.Errorf("sysinfo: invalid sequence")
+
 // PlanOptions configures pre-flight execution planning across regimes R0..R3.
 type PlanOptions struct {
 	TargetN           uint64
+	Sequence          string
 	Engine            string
 	Format            string
 	LeafLimbsOverride uint64
@@ -23,6 +27,7 @@ type PlanOptions struct {
 // ExecutionPlan is the deterministic pre-flight plan emitted by plan and consumed by calc/list.
 type ExecutionPlan struct {
 	N                 uint64  `json:"n"`
+	Sequence          string  `json:"sequence,omitempty"`
 	Regime            string  `json:"regime"`
 	Engine            string  `json:"engine"`
 	Strategy          string  `json:"strategy"`
@@ -98,28 +103,70 @@ func PlanExecution(opts PlanOptions, host *HostInfo) (*ExecutionPlan, error) {
 	if opts.LeafLimbsOverride > 0 && (opts.LeafLimbsOverride < MinConfigurableLeafLimbs || opts.LeafLimbsOverride > Max15SmoothNTTLen/2) {
 		return nil, fmt.Errorf("%w: %d", ErrInvalidLeafLimbs, opts.LeafLimbsOverride)
 	}
-
-	bitlen := estimateBitlenExact(opts.TargetN)
-	limbs := limbsCount(bitlen)
-	resBytes := uint64(24) + satMul64(limbs, 8)
-	plan := &ExecutionPlan{
-		N:           opts.TargetN,
-		Bitlen:      bitlen,
-		Limbs:       limbs,
-		ResultBytes: resBytes,
-		LocalCUCost: 0,
+	seq, err := normalizePlanSequence(opts.Sequence)
+	if err != nil {
+		return nil, err
 	}
 
+	plan := initExecutionPlan(opts.TargetN, seq)
 	if ShouldUseInproc(opts.Engine, opts.TargetN, opts.LeafLimbsOverride) {
 		return planInproc(opts, host, plan)
 	}
 	return planNativeWorker(opts, host, plan)
 }
 
+func normalizePlanSequence(raw string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	switch s {
+	case "", "fib":
+		return "fib", nil
+	case "lucas", "pair":
+		return s, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidSequence, raw)
+	}
+}
+
+func initExecutionPlan(targetN uint64, seq string) *ExecutionPlan {
+	fibBitlen := estimateBitlenExact(targetN)
+	fibLimbs := limbsCount(fibBitlen)
+	fibBytes := uint64(24) + satMul64(fibLimbs, 8)
+
+	lucasBitlen := estimateLucasBitlenExact(targetN)
+	lucasLimbs := limbsCount(lucasBitlen)
+	lucasBytes := uint64(24) + satMul64(lucasLimbs, 8)
+
+	plan := &ExecutionPlan{
+		N:           targetN,
+		LocalCUCost: 0,
+	}
+	switch seq {
+	case "lucas":
+		plan.Sequence = "lucas"
+		plan.Bitlen = lucasBitlen
+		plan.Limbs = lucasLimbs
+		plan.ResultBytes = lucasBytes
+	case "pair":
+		plan.Sequence = "pair"
+		plan.Bitlen = fibBitlen
+		plan.Limbs = fibLimbs
+		plan.ResultBytes = satAdd64(fibBytes, lucasBytes)
+	default:
+		plan.Bitlen = fibBitlen
+		plan.Limbs = fibLimbs
+		plan.ResultBytes = fibBytes
+	}
+	return plan
+}
+
 func planInproc(opts PlanOptions, host *HostInfo, plan *ExecutionPlan) (*ExecutionPlan, error) {
 	plan.Engine = "inproc"
 	plan.ProbeInvoked = false
-	if opts.TargetN <= R0MaxIndex {
+	r0Limit := R0MaxIndex
+	if plan.Sequence != "" {
+		r0Limit = R0MaxIndex - 1 // L(92) < 2^64, L(93) requires 65 bits
+	}
+	if opts.TargetN <= r0Limit {
 		plan.Regime = "R0"
 		plan.Strategy = "uint64-registers"
 		plan.PeakRAMBytes = 4096
@@ -204,6 +251,9 @@ func planR2Direct(engine string, parentLimbs uint64, host *HostInfo, plan *Execu
 		mult = 4
 	}
 	plan.PeakRAMBytes = max(64*kiBBytes, satMul64(satMul64(parentLimbs, 8), mult))
+	if plan.Sequence == "pair" {
+		plan.PeakRAMBytes = satAdd64(plan.PeakRAMBytes, satMul64(plan.Limbs, 8))
+	}
 	plan.PeakDiskBytes = 0
 	if host.RAMAvailBytes == 0 || plan.PeakRAMBytes > host.RAMAvailBytes {
 		plan.Reason = fmt.Sprintf("R2 requires %d bytes RAM, available %d bytes", plan.PeakRAMBytes, host.RAMAvailBytes)
@@ -249,6 +299,15 @@ func planR3OOC(opts PlanOptions, engine string, parentLimbs, leafLimbs uint64, h
 	plan.RAMMode = toomPlan.RAMMode
 	plan.PeakRAMBytes = toomPlan.PeakRAMBytes
 	plan.PeakDiskBytes = satAdd64(toomPlan.PeakDiskBytes, toomPlan.CheckpointBytes)
+	if plan.Sequence == "pair" && toomPlan.RAMMode != "100%_RAM" {
+		// Pair R3 holds the Fibonacci result slab alongside the Lucas pass (RSK-PGM-11).
+		fibFrameBytes := satAdd64(24, satMul64(plan.Limbs, 8))
+		plan.PeakDiskBytes = satAdd64(plan.PeakDiskBytes, fibFrameBytes)
+		if satAdd64(plan.PeakDiskBytes, DiskSafetyMarginBytes) > host.DiskFreeBytes {
+			plan.Reason = fmt.Sprintf("pair R3 peak disk %d + 35 GiB margin exceeds %d bytes free", plan.PeakDiskBytes, host.DiskFreeBytes)
+			return plan, fmt.Errorf("%w: %s", ErrInsufficientDiskBudget, plan.Reason)
+		}
+	}
 	plan.EstimatedCostSec = toomPlan.EstimatedCostSec
 	plan.EstimatedRWFactor = toomPlan.EstimatedRWFactor
 	plan.EstimatedTBWGiB = estimateStepTBWGiB(plan.PeakDiskBytes, toomPlan.EstimatedRWFactor, opts.Format == "bin", plan.ResultBytes)
@@ -319,6 +378,19 @@ func estimateBitlenExact(n uint64) uint64 {
 	_, b0 := bits.Sub64(q0, fracHalfLog2FiveLo, 0)
 	_, b1 := bits.Sub64(w1, fracHalfLog2FiveHi, b0)
 	return w2 - b1
+}
+
+func estimateLucasBitlenExact(n uint64) uint64 {
+	switch n {
+	case 0:
+		return 2
+	case 1:
+		return 1
+	}
+	p2, p1 := bits.Mul64(n, log2PhiHi)
+	q1, _ := bits.Mul64(n, log2PhiLo)
+	_, c1 := bits.Add64(p1, q1, 0)
+	return p2 + c1 + 1
 }
 
 func limbsCount(bitlen uint64) uint64 {

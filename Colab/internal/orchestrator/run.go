@@ -22,6 +22,7 @@ const DefaultMaxPullBytes uint64 = 64 << 20
 // RunRequest configures `fibcolab run <N>`.
 type RunRequest struct {
 	N                  uint64
+	Sequence           string // "fib" (default), "lucas", or "pair"
 	Mode               string // "gpu" or "cpu"
 	Provider           string // "colab" (default) or "ssh"
 	RemoteWorkDir      string
@@ -55,12 +56,30 @@ type RunRequest struct {
 }
 
 type runBudgetOutcome struct {
-	GPUTier         string
-	Timeout         time.Duration
-	EstimatedMaxCU  float64
-	HourlyRateUSD   float64
-	EstimatedMaxUSD float64
-	SSHMode         bool
+	GPUTier                   string
+	Candidates                []TierCandidate
+	AllowA100StandardFallback bool
+	Timeout                   time.Duration
+	TimeoutByTier             map[string]time.Duration
+	EstimatedMaxCU            float64
+	EstimatedCUByTier         map[string]float64
+	HourlyRateUSD             float64
+	EstimatedMaxUSD           float64
+	SSHMode                   bool
+}
+
+func (b runBudgetOutcome) estimatedCUFor(tier string) float64 {
+	if v, ok := b.EstimatedCUByTier[tier]; ok {
+		return v
+	}
+	return b.EstimatedMaxCU
+}
+
+func (b runBudgetOutcome) timeoutFor(tier string) time.Duration {
+	if d, ok := b.TimeoutByTier[tier]; ok && d > 0 {
+		return d
+	}
+	return b.Timeout
 }
 
 // Run orchestrates a single-engine remote computation (`gpu` or `cpu`) with
@@ -112,39 +131,55 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, bOut.Timeout)
-	defer cancel()
-
 	workDir := ""
 	if sshMode {
 		workDir = o.remoteWorkDir(norm.RemoteWorkDir)
 	}
-	lease, err := o.acquireLease(runCtx, AcquireLeaseOptions{
-		Provider:      norm.Provider,
-		RemoteWorkDir: workDir,
-		SessionName:   norm.SessionName,
-		GPUTier:       bOut.GPUTier,
-		HighMem:       norm.HighMem,
-		FallbackTier:  norm.FallbackTier,
-		KeepSession:   norm.KeepSession,
-		ReuseExisting: norm.SessionName != "",
-		TTL:           norm.TTL,
-		ExportPath:    norm.ExportNotebookPath,
-	})
+	lease, err := o.acquireLease(ctx, buildRunLeaseOptions(norm, workDir, bOut))
 	if err != nil {
 		return nil, err
 	}
-	if sshMode {
-		o.emitProgress("provision", 1, 6, start)
-	} else {
-		o.emitProgress("provision", 2, 6, start)
-	}
-	lease.OnTeardown = func() {
-		o.emitProgress("teardown", 6, 6, start)
-	}
+	execTimeout := bOut.timeoutFor(lease.GPUTier)
+	norm.Timeout = execTimeout
+	runCtx, cancel := context.WithTimeout(ctx, execTimeout)
+	defer cancel()
+
+	o.emitProvisionAndHook(lease, sshMode, 6, start)
 
 	rep := newRunReport("run", norm.Mode, norm.N, offPlan, lease, norm.Precision, norm.ExportNotebookPath, bOut)
 	execErr := o.executeRunInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, start, rep)
+	return finalizeRunOutput(rep, lease, start, norm.ReportOutPath, execErr)
+}
+
+func buildRunLeaseOptions(norm RunRequest, workDir string, bOut runBudgetOutcome) AcquireLeaseOptions {
+	return AcquireLeaseOptions{
+		Provider:                  norm.Provider,
+		RemoteWorkDir:             workDir,
+		SessionName:               norm.SessionName,
+		GPUTier:                   bOut.GPUTier,
+		HighMem:                   norm.HighMem,
+		FallbackTier:              norm.FallbackTier || len(bOut.Candidates) > 1,
+		Candidates:                bOut.Candidates,
+		AllowA100StandardFallback: bOut.AllowA100StandardFallback,
+		KeepSession:               norm.KeepSession,
+		ReuseExisting:             norm.SessionName != "",
+		TTL:                       norm.TTL,
+		ExportPath:                norm.ExportNotebookPath,
+	}
+}
+
+func (o *Orchestrator) emitProvisionAndHook(lease *SessionLease, sshMode bool, totalPhases uint64, start time.Time) {
+	if sshMode {
+		o.emitProgress("provision", 1, totalPhases, start)
+	} else {
+		o.emitProgress("provision", 2, totalPhases, start)
+	}
+	lease.OnTeardown = func() {
+		o.emitProgress("teardown", totalPhases, totalPhases, start)
+	}
+}
+
+func finalizeRunOutput(rep *report.RunReport, lease *SessionLease, start time.Time, reportOutPath string, execErr error) (*report.RunReport, error) {
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -154,8 +189,8 @@ func (o *Orchestrator) Run(ctx context.Context, req RunRequest) (*report.RunRepo
 		return rep, execErr
 	}
 	rep.OK = true
-	if norm.ReportOutPath != "" {
-		if wErr := report.WriteJSONAtomic(norm.ReportOutPath, rep); wErr != nil {
+	if reportOutPath != "" {
+		if wErr := report.WriteJSONAtomic(reportOutPath, rep); wErr != nil {
 			return rep, WithExitCode(ExitRuntimeIO, fmt.Errorf("write --report-out: %w", wErr))
 		}
 	}
@@ -174,9 +209,12 @@ func newRunReport(
 	rep := &report.RunReport{
 		Command:            command,
 		Mode:               mode,
+		Sequence:           offPlan.Sequence,
 		N:                  n,
 		Bitlen:             offPlan.Bitlen,
 		Limbs:              offPlan.Limbs,
+		LucasBitlen:        offPlan.LucasBitlen,
+		LucasLimbs:         offPlan.LucasLimbs,
 		ResultBytes:        offPlan.ResultBytes,
 		Session:            lease.SessionName,
 		Endpoint:           lease.Endpoint,
@@ -184,7 +222,7 @@ func newRunReport(
 		Transport:          "ssh",
 		ProofStatus:        report.ProofNone,
 		SciPrecision:       precision,
-		EstimatedMaxCU:     bOut.EstimatedMaxCU,
+		EstimatedMaxCU:     bOut.estimatedCUFor(lease.GPUTier),
 		NotebookExportPath: nbPath,
 	}
 	if bOut.SSHMode {
@@ -198,11 +236,16 @@ func newRunReport(
 
 func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe.OfflinePlan, runBudgetOutcome, error) {
 	norm := normalizeRunDefaults(req, sshMode)
+	seq, seqErr := remoteprobe.NormalizeSequence(norm.Sequence)
+	if seqErr != nil {
+		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, seqErr)
+	}
+	norm.Sequence = seq
 	if norm.PullFIBCPath != "" {
-		fibcBytes := remoteprobe.EstimateFIBCBytes(norm.N)
-		if fibcBytes > norm.MaxPullBytes {
+		frameBytes := remoteprobe.EstimateSequenceBytes(norm.N, norm.Sequence)
+		if frameBytes > norm.MaxPullBytes {
 			return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, fmt.Errorf(
-				"F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, fibcBytes, norm.MaxPullBytes))
+				"target N=%d (%s) binary frame size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, norm.Sequence, frameBytes, norm.MaxPullBytes))
 		}
 	}
 
@@ -212,12 +255,22 @@ func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe
 	}
 	norm.GPUTier = tier
 
+	if !sshMode && tier == budget.TierBest {
+		offPlan, bOut, bErr := prepareColabBestPreFlight(norm, false)
+		if bErr != nil {
+			return norm, nil, runBudgetOutcome{}, bErr
+		}
+		norm.Timeout = bOut.Timeout
+		return norm, offPlan, bOut, nil
+	}
+
 	provider := ProviderColab
 	if sshMode {
 		provider = ProviderSSH
 	}
 	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 		N:               norm.N,
+		Sequence:        norm.Sequence,
 		Provider:        provider,
 		ProfileName:     profileName,
 		Mode:            norm.Mode,
@@ -232,8 +285,125 @@ func prepareRunPreFlight(req RunRequest, sshMode bool) (RunRequest, *remoteprobe
 	if err != nil {
 		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, err)
 	}
+	if !sshMode {
+		bOut.AllowA100StandardFallback = isA100StandardFeasible(norm.N, norm.Sequence, norm.Mode, norm.AllowUnmeasured, false)
+	}
 	norm.Timeout = bOut.Timeout
 	return norm, offPlan, bOut, nil
+}
+
+func isA100StandardFeasible(n uint64, sequence, mode string, allowUnmeasured, remoteFIBCVerify bool) bool {
+	_, err := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
+		N:                n,
+		Sequence:         sequence,
+		Provider:         ProviderColab,
+		ProfileName:      "A100-40",
+		Mode:             mode,
+		RemoteFIBCVerify: remoteFIBCVerify,
+		AllowUnmeasured:  allowUnmeasured,
+		HighMem:          false,
+	})
+	return err == nil
+}
+
+func prepareColabBestPreFlight(norm RunRequest, remoteFIBCVerify bool) (*remoteprobe.OfflinePlan, runBudgetOutcome, error) {
+	order := budget.BestGPUTiers()
+	if norm.FallbackCPU && norm.Mode != "cross-verify" {
+		order = append(order, "none")
+	}
+
+	candidates := make([]TierCandidate, 0, len(order))
+	cuByTier := make(map[string]float64, len(order))
+	timeoutByTier := make(map[string]time.Duration, len(order))
+	var (
+		bestPlan       *remoteprobe.OfflinePlan
+		bestTimeout    time.Duration
+		bestEstCU      float64
+		firstPlanErr   error
+		firstBudgetErr error
+	)
+
+	for _, tier := range order {
+		plan, hm, pErr := planOfflineForCandidateTier(norm, tier, remoteFIBCVerify)
+		if pErr != nil {
+			if firstPlanErr == nil {
+				firstPlanErr = pErr
+			}
+			continue
+		}
+		candTimeout := derivePlanTimeout(norm.Timeout, plan, false)
+		bRes, bErr := budget.Check(budget.CheckRequest{
+			YesSpendCU:       norm.YesSpendCU,
+			GPUTier:          tier,
+			MaxCU:            norm.MaxCU,
+			BurnRateOverride: norm.BurnRateOverride,
+			AllowUnmeasured:  true,
+			Timeout:          candTimeout,
+		})
+		if bErr != nil {
+			if firstBudgetErr == nil {
+				firstBudgetErr = bErr
+			}
+			continue
+		}
+		candidates = append(candidates, TierCandidate{GPUTier: tier, HighMem: hm})
+		cuByTier[tier] = bRes.EstimatedMaxCU
+		timeoutByTier[tier] = bRes.Timeout
+		if bestPlan == nil {
+			bestPlan = plan
+			bestTimeout = bRes.Timeout
+			bestEstCU = bRes.EstimatedMaxCU
+		}
+	}
+
+	if len(candidates) == 0 {
+		if firstBudgetErr != nil {
+			return nil, runBudgetOutcome{}, WithExitCode(ExitUsage, firstBudgetErr)
+		}
+		return nil, runBudgetOutcome{}, WithExitCode(ExitCodeOf(firstPlanErr), firstPlanErr)
+	}
+	return bestPlan, runBudgetOutcome{
+		GPUTier:                   candidates[0].GPUTier,
+		Candidates:                candidates,
+		AllowA100StandardFallback: isA100StandardFeasible(norm.N, norm.Sequence, norm.Mode, norm.AllowUnmeasured, remoteFIBCVerify),
+		Timeout:                   bestTimeout,
+		TimeoutByTier:             timeoutByTier,
+		EstimatedMaxCU:            bestEstCU,
+		EstimatedCUByTier:         cuByTier,
+	}, nil
+}
+
+func planOfflineForCandidateTier(norm RunRequest, tier string, remoteFIBCVerify bool) (*remoteprobe.OfflinePlan, bool, error) {
+	hm := norm.HighMem && colabcli.SupportsHighMem(tier)
+	plan, err := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
+		N:                norm.N,
+		Sequence:         norm.Sequence,
+		Provider:         ProviderColab,
+		ProfileName:      profileForTier(tier),
+		Mode:             norm.Mode,
+		RemoteFIBCVerify: remoteFIBCVerify,
+		AllowUnmeasured:  norm.AllowUnmeasured,
+		HighMem:          hm,
+	})
+	if err == nil {
+		return plan, hm, nil
+	}
+	if !hm && colabcli.SupportsHighMem(tier) {
+		hmPlan, hmErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
+			N:                norm.N,
+			Sequence:         norm.Sequence,
+			Provider:         ProviderColab,
+			ProfileName:      profileForTier(tier),
+			Mode:             norm.Mode,
+			RemoteFIBCVerify: remoteFIBCVerify,
+			AllowUnmeasured:  norm.AllowUnmeasured,
+			HighMem:          true,
+		})
+		if hmErr == nil {
+			return hmPlan, true, nil
+		}
+	}
+	return nil, hm, err
 }
 
 func normalizeRunDefaults(req RunRequest, sshMode bool) RunRequest {
@@ -303,16 +473,19 @@ func checkRunBudget(norm RunRequest, offPlan *remoteprobe.OfflinePlan, sshMode b
 		GPUTier:          norm.GPUTier,
 		MaxCU:            norm.MaxCU,
 		BurnRateOverride: norm.BurnRateOverride,
+		AllowUnmeasured:  norm.AllowUnmeasured,
 		Timeout:          timeout,
 	})
 	if err != nil {
 		return runBudgetOutcome{}, err
 	}
 	return runBudgetOutcome{
-		GPUTier:        bRes.GPUTier,
-		Timeout:        bRes.Timeout,
-		EstimatedMaxCU: bRes.EstimatedMaxCU,
-		SSHMode:        false,
+		GPUTier:           bRes.GPUTier,
+		Timeout:           bRes.Timeout,
+		TimeoutByTier:     map[string]time.Duration{bRes.GPUTier: bRes.Timeout},
+		EstimatedMaxCU:    bRes.EstimatedMaxCU,
+		EstimatedCUByTier: map[string]float64{bRes.GPUTier: bRes.EstimatedMaxCU},
+		SSHMode:           false,
 	}, nil
 }
 
@@ -352,7 +525,7 @@ func (o *Orchestrator) executeRunInLease(
 	remoteCert := lease.RemoteShmDir + "/result.cert.json"
 	remoteFIBC := ""
 	if req.PullFIBCPath != "" {
-		remoteFIBC = lease.RemoteTmpDir + "/result.fibc"
+		remoteFIBC = lease.RemoteTmpDir + "/result" + remoteBinExt(req.Sequence)
 	}
 	if err := o.writeRemoteSecret(ctx, lease.SessionName, remoteSeed, kp.Seed); err != nil {
 		return err
@@ -545,9 +718,11 @@ func (o *Orchestrator) invokeRemoteFibtitan(
 		"--timeout", req.Timeout.String(),
 		"--json",
 	}
+	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
+		args = append(args, "--sequence", req.Sequence)
+	}
 	if remoteFIBC != "" {
-		// finalizeAndValidateCommand rejects -o + --format sci; omit --format so -o *.fibc implies bin.
-		args = append(args, "-o", remoteFIBC)
+		args = append(args, "--format", "bin", "-o", remoteFIBC)
 	} else {
 		args = append(args, "--format", "sci")
 	}
@@ -592,6 +767,9 @@ func (o *Orchestrator) invokeRemoteFibcalc(
 		"-sign-key", remoteSeed,
 		"-timeout", req.Timeout.String(),
 		"-q", "-machine",
+	}
+	if req.Sequence != "" && req.Sequence != remoteprobe.SequenceFib {
+		args = append(args, "-sequence", req.Sequence)
 	}
 	if remoteFIBC != "" {
 		args = append(args, "-format", "bin", "-o", remoteFIBC)
@@ -641,23 +819,17 @@ func (o *Orchestrator) finalizeLocalRunVerification(
 	} else {
 		rep.CPU = summary
 	}
-	rep.Sci = cert.Sci
-	rep.SciPrecision = cert.SciPrecision
-	rep.FIBCSHA256 = cert.FIBCSHA256
-	rep.BoundarySHA256 = cert.BoundarySHA256
-	rep.MerkleChunkBytes = cert.MerkleChunkBytes
-	rep.MerkleRootSHA256 = cert.MerkleRootSHA256
-	rep.Ed25519Verified = ver.Ed25519Verified
-	rep.LocalVerifyStatus = ver.Status
+	applyCertFieldsToRunReport(rep, cert, ver.Ed25519Verified, ver.Status)
 	rep.ProofStatus = report.ProofRemoteCertConsistent
 
 	if req.PullFIBCPath != "" {
-		fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, req.PullFIBCPath, req.ChallengePrimes, req.MerkleChunk, cert.MerkleRootSHA256)
+		expRoot := expectedPulledMerkleRoot(req.Sequence, cert)
+		fVer, fErr := o.verifyLocalFIBC(ctx, localFibtitan, req.PullFIBCPath, req.ChallengePrimes, req.MerkleChunk, expRoot)
 		if fErr != nil {
 			return fErr
 		}
-		if !strings.EqualFold(fVer.FIBCSHA256, cert.FIBCSHA256) {
-			return WithExitCode(ExitVerifyFail, fmt.Errorf("pulled .fibc sha256 %s != cert sha256 %s", fVer.FIBCSHA256, cert.FIBCSHA256))
+		if hErr := verifyPulledArtifactHashes(req.Sequence, fVer, cert); hErr != nil {
+			return hErr
 		}
 		rep.LocalVerifyStatus = fVer.Status
 		rep.ProofStatus = report.ProofLocalFIBCVerified
@@ -678,7 +850,7 @@ func profileForTier(tier string) string {
 		return "CPU"
 	case "A100":
 		return "A100-80"
-	case "H100":
+	case "H100", budget.TierBest:
 		return "H100-80"
 	case "G4":
 		return "G4-96"

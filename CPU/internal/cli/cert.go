@@ -23,10 +23,12 @@ import (
 )
 
 // CertBuildConfig configures construction and optional persistence of a
-// FibTitan-compatible TitanCert v1.1 for a computed Fibonacci result F(N).
+// FibTitan-compatible TitanCert v1.1 (fib) or v1.2 (lucas/pair).
 type CertBuildConfig struct {
 	N                uint64
+	Sequence         string
 	Result           *big.Int
+	LucasResult      *big.Int
 	Algo             string
 	Duration         time.Duration
 	Precision        int
@@ -51,31 +53,43 @@ type VerifyTargetConfig struct {
 
 // VerifyResult holds the structured result of VerifyTarget.
 type VerifyResult struct {
-	Status               string
-	TargetKind           string
-	Items                int
-	N                    uint64
-	Bitlen               uint64
-	Limbs                uint64
-	FIBCSHA256           string
-	BoundarySHA256       string
-	Sci                  string
-	CertVersion          string
-	ChallengePrimesCount int
-	MerkleChunkBytes     uint64
-	MerkleRootSHA256     string
-	MerkleVerified       bool
-	Ed25519Verified      bool
-	VerifyDuration       time.Duration
-	Notice               string
-	Cert                 *oracle.TitanCertificate
-	Summary              *fibc.FrameSummary
+	Status                string
+	TargetKind            string
+	Sequence              string
+	Items                 int
+	N                     uint64
+	Bitlen                uint64
+	Limbs                 uint64
+	FIBCSHA256            string
+	BoundarySHA256        string
+	Sci                   string
+	LucasBitlen           uint64
+	LucasLimbs            uint64
+	LUCCSHA256            string
+	LucasBoundarySHA256   string
+	LucasSci              string
+	LucasMerkleRootSHA256 string
+	LucasIdentityOK       bool
+	CertVersion           string
+	ChallengePrimesCount  int
+	MerkleChunkBytes      uint64
+	MerkleRootSHA256      string
+	MerkleVerified        bool
+	Ed25519Verified       bool
+	VerifyDuration        time.Duration
+	Notice                string
+	Cert                  *oracle.TitanCertificate
+	Summary               *fibc.FrameSummary
+	LucasSummary          *fibc.LucasFrameSummary
 }
 
 // BuildTitanCertificate constructs, algebraically verifies, seals, optionally
-// signs, and optionally persists a FibTitan-compatible TitanCert v1.1 from
-// cfg.Result without duplicating the full limb slice.
+// signs, and optionally persists a FibTitan-compatible TitanCert v1.1 (fib) or
+// TitanCert v1.2 (lucas/pair) without duplicating the full limb slice.
 func BuildTitanCertificate(cfg CertBuildConfig) (*oracle.TitanCertificate, error) {
+	if seq := normalizeCertSequence(cfg.Sequence); seq != oracle.SequenceFib {
+		return buildTitanCertificateV12(cfg, seq)
+	}
 	if cfg.Result == nil || cfg.Result.Sign() < 0 {
 		return nil, errors.New("cannot certify nil or negative calculation result")
 	}
@@ -330,84 +344,10 @@ func VerifyTarget(cfg VerifyTargetConfig) (*VerifyResult, error) {
 	}
 	stream := io.MultiReader(bytes.NewReader(magic[:nRead]), f)
 
-	if nRead == 4 && string(magic[:]) == fibc.Magic {
-		return verifyFIBCStream(stream, cfg, start)
+	if nRead == 4 && (string(magic[:]) == fibc.Magic || string(magic[:]) == fibc.LucasMagic) {
+		return verifyBinaryFrameStream(stream, cfg, start)
 	}
 	return verifyCertStream(stream, cfg, start)
-}
-
-func verifyFIBCStream(r io.Reader, cfg VerifyTargetConfig, start time.Time) (*VerifyResult, error) {
-	primeCount := cfg.ChallengePrimes
-	if primeCount <= 0 {
-		primeCount = oracle.DefaultChallengePrimes
-	}
-	primes, err := oracle.DrawChallengePrimes(primeCount)
-	if err != nil {
-		return nil, fmt.Errorf("draw challenge primes: %w", err)
-	}
-
-	allModuli := make([]uint64, 0, len(primes)+2)
-	allModuli = append(allModuli, oracle.StepWitnessPrimeM1, oracle.StepWitnessPrimeM2)
-	allModuli = append(allModuli, primes...)
-
-	var (
-		mb      *fibc.MerkleBuilder
-		inspect = r
-	)
-	if cfg.MerkleChunkBytes > 0 {
-		mb, err = fibc.NewMerkleBuilder(cfg.MerkleChunkBytes)
-		if err != nil {
-			return nil, err
-		}
-		inspect = io.TeeReader(r, mb)
-	}
-
-	prec := cfg.Precision
-	if prec < fibc.MinSciPrecision {
-		prec = fibc.DefaultSciPrecision
-	}
-	var (
-		lastFrame *fibc.FrameSummary
-		lastSci   string
-	)
-	count, err := fibc.InspectFrameStream(inspect, allModuli, func(s *fibc.FrameSummary) error {
-		if vErr := verifySingleFrameMath(s, allModuli); vErr != nil {
-			return vErr
-		}
-		sci, sErr := fibc.FormatScientific61(s.Bitlen, s.TopLimbs, s.Limbs <= fibc.BoundaryLimbWindow, prec)
-		if sErr != nil {
-			return fmt.Errorf("format sci61: %w", sErr)
-		}
-		lastFrame = s
-		lastSci = sci
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	merkleRootHex, merkleVerified, err := finalizeVerifiedMerkle(mb, cfg.ExpectedMerkleRoot)
-	if err != nil {
-		return nil, err
-	}
-
-	return &VerifyResult{
-		Status:               oracle.StatusVerifiedEndToEnd,
-		TargetKind:           "fibc",
-		Items:                count,
-		N:                    lastFrame.N,
-		Bitlen:               lastFrame.Bitlen,
-		Limbs:                lastFrame.Limbs,
-		FIBCSHA256:           lastFrame.FIBCSHA256,
-		BoundarySHA256:       lastFrame.BoundarySHA256,
-		Sci:                  lastSci,
-		ChallengePrimesCount: len(primes),
-		MerkleChunkBytes:     cfg.MerkleChunkBytes,
-		MerkleRootSHA256:     merkleRootHex,
-		MerkleVerified:       merkleVerified,
-		VerifyDuration:       time.Since(start),
-		Summary:              lastFrame,
-	}, nil
 }
 
 func finalizeVerifiedMerkle(mb *fibc.MerkleBuilder, expectedRoot string) (rootHex string, verified bool, err error) {
@@ -459,27 +399,44 @@ func verifyCertStream(r io.Reader, cfg VerifyTargetConfig, start time.Time) (*Ve
 	if err != nil {
 		return nil, err
 	}
+	seq := oracle.EffectiveSequence(cert)
 	ed25519Verified := cert.Ed25519Pubkey != "" && cert.Ed25519Sig != ""
-	merkleVerified := cfg.ExpectedMerkleRoot != "" && cert.MerkleRootSHA256 == cfg.ExpectedMerkleRoot
+	merkleVerified := false
+	if cfg.ExpectedMerkleRoot != "" {
+		if seq == oracle.SequenceLucas {
+			merkleVerified = cert.LucasMerkleRootSHA256 == cfg.ExpectedMerkleRoot
+		} else {
+			merkleVerified = cert.MerkleRootSHA256 == cfg.ExpectedMerkleRoot
+		}
+	}
+	lucasOK := cert.LucasIdentityOK != nil && *cert.LucasIdentityOK
 	return &VerifyResult{
-		Status:               oracle.StatusCertConsistentNotE2E,
-		TargetKind:           "cert",
-		Items:                1,
-		N:                    cert.N,
-		Bitlen:               cert.Bitlen,
-		Limbs:                cert.Limbs,
-		FIBCSHA256:           cert.FIBCSHA256,
-		BoundarySHA256:       cert.BoundarySHA256,
-		Sci:                  cert.Sci,
-		CertVersion:          cert.CertVersion,
-		ChallengePrimesCount: len(cert.ChallengePrimes),
-		MerkleChunkBytes:     cert.MerkleChunkBytes,
-		MerkleRootSHA256:     cert.MerkleRootSHA256,
-		MerkleVerified:       merkleVerified,
-		Ed25519Verified:      ed25519Verified,
-		VerifyDuration:       time.Since(start),
-		Notice:               "TitanCert internal consistency verified; only a .fibc frame verified with fresh challenge primes constitutes an end-to-end proof.",
-		Cert:                 cert,
+		Status:                oracle.StatusCertConsistentNotE2E,
+		TargetKind:            "cert",
+		Sequence:              seq,
+		Items:                 1,
+		N:                     cert.N,
+		Bitlen:                cert.Bitlen,
+		Limbs:                 cert.Limbs,
+		FIBCSHA256:            cert.FIBCSHA256,
+		BoundarySHA256:        cert.BoundarySHA256,
+		Sci:                   cert.Sci,
+		LucasBitlen:           cert.LucasBitlen,
+		LucasLimbs:            cert.LucasLimbs,
+		LUCCSHA256:            cert.LUCCSHA256,
+		LucasBoundarySHA256:   cert.LucasBoundarySHA256,
+		LucasSci:              cert.LucasSci,
+		LucasMerkleRootSHA256: cert.LucasMerkleRootSHA256,
+		LucasIdentityOK:       lucasOK,
+		CertVersion:           cert.CertVersion,
+		ChallengePrimesCount:  len(cert.ChallengePrimes),
+		MerkleChunkBytes:      cert.MerkleChunkBytes,
+		MerkleRootSHA256:      cert.MerkleRootSHA256,
+		MerkleVerified:        merkleVerified,
+		Ed25519Verified:       ed25519Verified,
+		VerifyDuration:        time.Since(start),
+		Notice:                "TitanCert internal consistency verified; only a .fibc/.lucc frame verified with fresh challenge primes constitutes an end-to-end proof.",
+		Cert:                  cert,
 	}, nil
 }
 
@@ -510,22 +467,40 @@ func verifyCertReader(r io.Reader, verifyPubkeyPath string, requireEd25519 bool,
 	}); vErr != nil {
 		return nil, vErr
 	}
-
-	derivedSci, err := fibc.FormatScientific61(cert.Bitlen, cert.TopLimbs, cert.Limbs <= fibc.BoundaryLimbWindow, cert.SciPrecision)
-	if err != nil || derivedSci != cert.Sci {
-		return nil, fmt.Errorf("certificate sci %q disagrees with sci61 %q", cert.Sci, derivedSci)
-	}
-
-	if expectedMerkleRoot != "" {
-		if subtle.ConstantTimeCompare([]byte(cert.MerkleRootSHA256), []byte(expectedMerkleRoot)) != 1 {
-			return nil, fmt.Errorf("certificate merkle_root_sha256 %q != expected %q", cert.MerkleRootSHA256, expectedMerkleRoot)
-		}
+	if err := verifyCertSciAndMerkle(cert, expectedMerkleRoot); err != nil {
+		return nil, err
 	}
 	return cert, nil
 }
 
-// CompareVerifyResultToCert compares a verified VerifyResult (either .cert.json
-// or .fibc stream) against an external TitanCertificate.
+func verifyCertSciAndMerkle(cert *oracle.TitanCertificate, expectedMerkleRoot string) error {
+	seq := oracle.EffectiveSequence(cert)
+	if seq != oracle.SequenceLucas {
+		derivedSci, sErr := fibc.FormatScientific61(cert.Bitlen, cert.TopLimbs, cert.Limbs <= fibc.BoundaryLimbWindow, cert.SciPrecision)
+		if sErr != nil || derivedSci != cert.Sci {
+			return fmt.Errorf("certificate sci %q disagrees with sci61 %q", cert.Sci, derivedSci)
+		}
+	}
+	if cert.CertVersion == oracle.CertVersionV12 {
+		derivedLucasSci, sErr := fibc.FormatScientific61(cert.LucasBitlen, cert.LucasTopLimbs, cert.LucasLimbs <= fibc.BoundaryLimbWindow, cert.SciPrecision)
+		if sErr != nil || derivedLucasSci != cert.LucasSci {
+			return fmt.Errorf("certificate lucas_sci %q disagrees with sci61 %q", cert.LucasSci, derivedLucasSci)
+		}
+	}
+	if expectedMerkleRoot != "" {
+		targetRoot := cert.MerkleRootSHA256
+		if seq == oracle.SequenceLucas {
+			targetRoot = cert.LucasMerkleRootSHA256
+		}
+		if subtle.ConstantTimeCompare([]byte(targetRoot), []byte(expectedMerkleRoot)) != 1 {
+			return fmt.Errorf("certificate merkle_root_sha256 %q != expected %q", targetRoot, expectedMerkleRoot)
+		}
+	}
+	return nil
+}
+
+// CompareVerifyResultToCert compares a verified VerifyResult (.cert.json,
+// .fibc, .lucc, or pair bi-frame stream) against an external TitanCertificate.
 func CompareVerifyResultToCert(vr *VerifyResult, ext *oracle.TitanCertificate) (*oracle.CompareReport, error) {
 	if vr == nil || ext == nil {
 		return nil, errors.New("cannot compare nil verification result or certificate")
@@ -533,36 +508,16 @@ func CompareVerifyResultToCert(vr *VerifyResult, ext *oracle.TitanCertificate) (
 	if vr.Cert != nil {
 		return oracle.CompareCerts(vr.Cert, ext)
 	}
-	if vr.Summary == nil {
-		return nil, errors.New("missing FIBC frame summary for comparison")
-	}
-	synth := &oracle.TitanCertificate{
-		N:                vr.Summary.N,
-		Bitlen:           vr.Summary.Bitlen,
-		Limbs:            vr.Summary.Limbs,
-		FIBCSHA256:       vr.Summary.FIBCSHA256,
-		BoundarySHA256:   vr.Summary.BoundarySHA256,
-		LowLimbs:         vr.Summary.LowLimbs,
-		TopLimbs:         vr.Summary.TopLimbs,
-		Sci:              vr.Sci,
-		SciPrecision:     ext.SciPrecision,
-		ParentCassiniOK:  true,
-		StepModOK:        true,
-		MerkleChunkBytes: vr.MerkleChunkBytes,
-		MerkleRootSHA256: vr.MerkleRootSHA256,
-		Engine:           "fibc-stream",
-		Regime:           "FIBC",
-	}
-	if derived, err := fibc.FormatScientific61(vr.Summary.Bitlen, vr.Summary.TopLimbs, vr.Summary.Limbs <= fibc.BoundaryLimbWindow, ext.SciPrecision); err == nil {
-		synth.Sci = derived
-	}
-	return oracle.CompareCerts(synth, ext)
+	return compareStreamVerifyResultToCert(vr, ext)
 }
 
 // WriteVerifyReport prints the verification report to out.
 func WriteVerifyReport(out io.Writer, res *VerifyResult) error {
 	if res == nil {
 		return nil
+	}
+	if res.Sequence == oracle.SequenceLucas {
+		return writeLucasVerifyReport(out, res)
 	}
 	if _, err := fmt.Fprintf(out, "%s: kind=%s items=%d N=%d bitlen=%d limbs=%d fibc_sha256=%s\n",
 		res.Status, res.TargetKind, res.Items, res.N, res.Bitlen, res.Limbs, res.FIBCSHA256); err != nil {
@@ -571,6 +526,11 @@ func WriteVerifyReport(out io.Writer, res *VerifyResult) error {
 	if _, err := fmt.Fprintf(out, "boundary_sha256=%s sci=%s primes=%d verify_ms=%d\n",
 		res.BoundarySHA256, res.Sci, res.ChallengePrimesCount, durationToUint64MS(res.VerifyDuration)); err != nil {
 		return err
+	}
+	if res.Sequence == oracle.SequencePair {
+		if err := writePairLucasVerifyLines(out, res); err != nil {
+			return err
+		}
 	}
 	if res.MerkleRootSHA256 != "" {
 		if _, err := fmt.Fprintf(out, "merkle_chunk_bytes=%d merkle_root_sha256=%s merkle_verified=%t\n",
@@ -614,25 +574,45 @@ func formatCompareReportLines(rep *oracle.CompareReport) []string {
 	leftEngine := certEngineOrDefault(rep.LeftCert, "left")
 	rightEngine := certEngineOrDefault(rep.RightCert, "right")
 
-	lines := make([]string, 0, 10+len(rep.Diffs))
+	lines := make([]string, 0, 14+len(rep.Diffs))
 	lines = append(lines,
 		fmt.Sprintf("CERT_COMPARE: %s (%s vs %s)\n", status, leftEngine, rightEngine),
 		fmt.Sprintf("  n                  : %d\n", rep.N),
-		fmt.Sprintf("  bitlen / limbs     : %d / %d\n", rep.Bitlen, rep.Limbs),
-		fmt.Sprintf("  witness M1 / M2    : %d / %d\n", rep.M1, rep.M2),
 	)
+	if rep.Sequence != "" && rep.Sequence != oracle.SequenceFib {
+		lines = append(lines, fmt.Sprintf("  sequence           : %s\n", rep.Sequence))
+	}
+	if rep.Sequence != oracle.SequenceLucas {
+		lines = append(lines, fmt.Sprintf("  bitlen / limbs     : %d / %d\n", rep.Bitlen, rep.Limbs))
+	}
+	if rep.Sequence == oracle.SequenceLucas || rep.Sequence == oracle.SequencePair {
+		lines = append(lines, fmt.Sprintf("  lucas bitlen/limbs : %d / %d\n", rep.LucasBitlen, rep.LucasLimbs))
+	}
+	lines = append(lines, fmt.Sprintf("  witness M1 / M2    : %d / %d\n", rep.M1, rep.M2))
 	if rep.LeftCert != nil {
-		lines = append(lines,
-			fmt.Sprintf("  fibc_sha256        : %s\n", rep.LeftCert.FIBCSHA256),
-			fmt.Sprintf("  boundary_sha256    : %s\n", rep.LeftCert.BoundarySHA256),
-		)
-		if rep.LeftCert.MerkleRootSHA256 != "" {
+		if rep.Sequence != oracle.SequenceLucas {
 			lines = append(lines,
-				fmt.Sprintf("  merkle_chunk_bytes : %d\n", rep.LeftCert.MerkleChunkBytes),
-				fmt.Sprintf("  merkle_root_sha256 : %s\n", rep.LeftCert.MerkleRootSHA256),
+				fmt.Sprintf("  fibc_sha256        : %s\n", rep.LeftCert.FIBCSHA256),
+				fmt.Sprintf("  boundary_sha256    : %s\n", rep.LeftCert.BoundarySHA256),
 			)
+			if rep.LeftCert.MerkleRootSHA256 != "" {
+				lines = append(lines,
+					fmt.Sprintf("  merkle_chunk_bytes : %d\n", rep.LeftCert.MerkleChunkBytes),
+					fmt.Sprintf("  merkle_root_sha256 : %s\n", rep.LeftCert.MerkleRootSHA256),
+				)
+			}
+			lines = append(lines, fmt.Sprintf("  sci (P=%d)         : %s\n", rep.LeftCert.SciPrecision, rep.LeftCert.Sci))
 		}
-		lines = append(lines, fmt.Sprintf("  sci (P=%d)         : %s\n", rep.LeftCert.SciPrecision, rep.LeftCert.Sci))
+		if rep.Sequence == oracle.SequenceLucas || rep.Sequence == oracle.SequencePair {
+			lines = append(lines,
+				fmt.Sprintf("  lucc_sha256        : %s\n", rep.LeftCert.LUCCSHA256),
+				fmt.Sprintf("  lucas_boundary_sha : %s\n", rep.LeftCert.LucasBoundarySHA256),
+			)
+			if rep.LeftCert.LucasMerkleRootSHA256 != "" {
+				lines = append(lines, fmt.Sprintf("  lucas_merkle_root  : %s\n", rep.LeftCert.LucasMerkleRootSHA256))
+			}
+			lines = append(lines, fmt.Sprintf("  lucas_sci (P=%d)   : %s\n", rep.LeftCert.SciPrecision, rep.LeftCert.LucasSci))
+		}
 	}
 	lines = append(lines, fmt.Sprintf("  shared_primes      : %d\n", rep.SharedChallengePrimes))
 	for _, d := range rep.Diffs {

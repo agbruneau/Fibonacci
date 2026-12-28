@@ -294,21 +294,56 @@ func inspectFrameBody(
 	modStates []primeModState,
 	chunkBuf []byte,
 ) (*FrameSummary, []byte, error) {
+	raw, nextChunkBuf, err := inspectRawFrameBody(r, hdrRaw, hdr, modStates, chunkBuf, 0)
+	if err != nil {
+		return nil, nextChunkBuf, err
+	}
+	summary := &FrameSummary{
+		N:              hdr.N,
+		Bitlen:         hdr.Bitlen,
+		Limbs:          hdr.Limbs,
+		FIBCSHA256:     raw.sha256Hex,
+		BoundarySHA256: BoundarySHA256(hdr.N, hdr.Bitlen, hdr.Limbs, raw.lowLimbs, raw.topLimbs),
+		LowLimbs:       raw.lowLimbs,
+		TopLimbs:       raw.topLimbs,
+		Residues:       raw.residues,
+	}
+	return summary, nextChunkBuf, nil
+}
+
+type rawFrameInspect struct {
+	sha256Hex        string
+	merkleRootSHA256 string
+	lowLimbs         []uint64
+	topLimbs         []uint64
+	residues         []uint64
+}
+
+func inspectRawFrameBody(
+	r io.Reader,
+	hdrRaw []byte,
+	hdr Header,
+	modStates []primeModState,
+	chunkBuf []byte,
+	merkleChunkBytes uint64,
+) (rawFrameInspect, []byte, error) {
+	var mb *MerkleBuilder
+	if merkleChunkBytes > 0 {
+		var err error
+		mb, err = NewMerkleBuilder(merkleChunkBytes)
+		if err != nil {
+			return rawFrameInspect{}, chunkBuf, err
+		}
+	}
+
 	h := sha256.New()
-	_, _ = h.Write(hdrRaw)
+	writeInspectDigests(h, mb, hdrRaw)
 
 	lowLimbs := make([]uint64, 0, min(hdr.Limbs, BoundaryLimbWindow))
 	var topRing [BoundaryLimbWindow]uint64
 
 	residues := make([]uint64, len(modStates))
-	basePow := make([]uint64, len(modStates))
-	for j := range modStates {
-		if modStates[j].fastMont63 {
-			basePow[j] = modStates[j].r1
-		} else {
-			basePow[j] = 1
-		}
-	}
+	basePow := initPrimeBasePow(modStates)
 
 	var (
 		limbIdx  uint64
@@ -324,9 +359,9 @@ func inspectFrameBody(
 		}
 		buf := chunkBuf[:needBytes]
 		if err := readExact(r, buf); err != nil {
-			return nil, chunkBuf, err
+			return rawFrameInspect{}, chunkBuf, err
 		}
-		_, _ = h.Write(buf)
+		writeInspectDigests(h, mb, buf)
 
 		if limbIdx < BoundaryLimbWindow {
 			needLow := boundedChunkInt(min(take, BoundaryLimbWindow-limbIdx))
@@ -347,22 +382,45 @@ func inspectFrameBody(
 	}
 
 	if err := validateTopLimb(hdr.Limbs, hdr.Bitlen, lastLimb); err != nil {
-		return nil, chunkBuf, err
+		return rawFrameInspect{}, chunkBuf, err
 	}
 
-	topLimbs := extractTopLimbs(lowLimbs, &topRing, hdr.Limbs)
-	var sum [sha256.Size]byte
-	summary := &FrameSummary{
-		N:              hdr.N,
-		Bitlen:         hdr.Bitlen,
-		Limbs:          hdr.Limbs,
-		FIBCSHA256:     hex.EncodeToString(h.Sum(sum[:0])),
-		BoundarySHA256: BoundarySHA256(hdr.N, hdr.Bitlen, hdr.Limbs, lowLimbs, topLimbs),
-		LowLimbs:       lowLimbs,
-		TopLimbs:       topLimbs,
-		Residues:       residues,
+	var merkleRoot string
+	if mb != nil {
+		root, _, sumErr := mb.Sum()
+		if sumErr != nil {
+			return rawFrameInspect{}, chunkBuf, sumErr
+		}
+		merkleRoot = hex.EncodeToString(root[:])
 	}
-	return summary, chunkBuf, nil
+
+	var sum [sha256.Size]byte
+	return rawFrameInspect{
+		sha256Hex:        hex.EncodeToString(h.Sum(sum[:0])),
+		merkleRootSHA256: merkleRoot,
+		lowLimbs:         lowLimbs,
+		topLimbs:         extractTopLimbs(lowLimbs, &topRing, hdr.Limbs),
+		residues:         residues,
+	}, chunkBuf, nil
+}
+
+func writeInspectDigests(h hash.Hash, mb *MerkleBuilder, data []byte) {
+	_, _ = h.Write(data)
+	if mb != nil {
+		_, _ = mb.Write(data)
+	}
+}
+
+func initPrimeBasePow(modStates []primeModState) []uint64 {
+	basePow := make([]uint64, len(modStates))
+	for j := range modStates {
+		if modStates[j].fastMont63 {
+			basePow[j] = modStates[j].r1
+		} else {
+			basePow[j] = 1
+		}
+	}
+	return basePow
 }
 
 func boundedChunkInt(v uint64) int {

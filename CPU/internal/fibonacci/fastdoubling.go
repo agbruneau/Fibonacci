@@ -171,6 +171,32 @@ func (fd *FastDoublingCalculator) CalculateCore(ctx context.Context, reporter pr
 	return fd.releaseStateWithResult(s, raw), nil
 }
 
+func (fd *FastDoublingCalculator) calculateSequenceCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (SequenceResult, error) {
+	s := fd.acquireStateForN(n)
+	normalizedOpts := normalizeOptions(opts)
+	useParallel := runtime.GOMAXPROCS(0) > 1 && normalizedOpts.ParallelThreshold > 0
+	framework := NewDoublingFramework(&AdaptiveStrategy{})
+
+	seqRes, err := framework.ExecuteDoublingLoopSequence(ctx, reporter, n, normalizedOpts, s, useParallel)
+	if err != nil {
+		fd.releaseState(s)
+		return SequenceResult{}, err
+	}
+	return fd.releaseStateWithSequenceResult(s, seqRes), nil
+}
+
+func (sc *stateCache) releaseStateWithSequenceResult(s *CalculationState, src SequenceResult) SequenceResult {
+	if s == nil {
+		return src
+	}
+	out := SequenceResult{
+		Fib:   extractDetachedOrCopy(s, src.Fib),
+		Lucas: extractDetachedOrCopy(s, src.Lucas),
+	}
+	finalizeStateReleaseTo(s, sc.cacheOrPool)
+	return out
+}
+
 // shouldParallelizeMultiplicationCached determines whether the multiplication
 // operations should be parallelized based on the operand sizes and
 // configuration options.
@@ -265,11 +291,12 @@ type CalculationState struct {
 	// sync.Pools once for the final step's peak operand size (n/2 + 2) upon
 	// first FFT entry (PERF-07, PERF-11, ANOM-05).
 	targetN uint64
-	// detachedResult points to a heap-allocated final-step *big.Int whose
-	// backing slice does not alias s.arena, enabling zero-copy handoff in
-	// releaseStateWithResult / ReleaseStateWithResult without violating P1-04
-	// arena isolation (PERF-02).
+	// detachedResult and detachedLucas point to heap-allocated final-step
+	// *big.Int values whose backing slices do not alias s.arena, enabling
+	// zero-copy handoff in releaseStateWithResult / releaseStateWithSequenceResult
+	// without violating P1-04 arena isolation (PERF-02).
 	detachedResult *big.Int
+	detachedLucas  *big.Int
 	// fftWarmed records whether bigfft's sync.Pools have already been warmed
 	// for targetN during this calculation (PERF-11).
 	fftWarmed bool
@@ -289,6 +316,7 @@ func (s *CalculationState) Reset() {
 	s.FK.SetInt64(0)
 	s.FK1.SetInt64(1)
 	s.detachedResult = nil
+	s.detachedLucas = nil
 	s.fftWarmed = false
 	s.nttEntered = false
 	// T1..T3 are temporaries used as scratch space, so we don't need to clear them.
@@ -374,6 +402,7 @@ func AcquireStateForN(n uint64) *CalculationState {
 func prepareStateForN(s *CalculationState, n uint64) {
 	s.targetN = n
 	s.detachedResult = nil
+	s.detachedLucas = nil
 	s.fftWarmed = false
 	s.nttEntered = false
 	if n > 1000 {
@@ -448,7 +477,7 @@ func extractDetachedOrCopy(s *CalculationState, src *big.Int) *big.Int {
 	if src == nil {
 		return nil
 	}
-	if src == s.detachedResult {
+	if src == s.detachedResult || src == s.detachedLucas {
 		return src
 	}
 	return new(big.Int).Set(src)
@@ -492,6 +521,7 @@ func clearStateAliases(s *CalculationState) {
 	s.T2 = new(big.Int)
 	s.T3 = new(big.Int)
 	s.detachedResult = nil
+	s.detachedLucas = nil
 	s.fftWarmed = false
 	s.nttEntered = false
 }

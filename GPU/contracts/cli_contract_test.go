@@ -560,3 +560,111 @@ func TestContractCampaignDryRunAndDeterministic1M(t *testing.T) {
 		}
 	}
 }
+
+func TestContractLucas6GoldenVectorsAndPairV12(t *testing.T) {
+	t.Parallel()
+
+	vectors := []struct {
+		indexArg   string
+		n          uint64
+		bitlen     uint64
+		limbs      uint64
+		byteLen    int
+		sci        string
+		sha256     string
+		goldenFile string
+	}{
+		{"0", 0, 2, 1, 32, "2.000000e+00", "4235ada0e1c6eb91158c30e0d04e02d33943f13c5b8ec7b211b730e25976d156", "lucas_0.lucc"},
+		{"1", 1, 1, 1, 32, "1.000000e+00", "7aec85ac944b7adcc4d325dbc74fdeb8a317d0ff3d9ab97ee33711cdcae39062", "lucas_1.lucc"},
+		{"2", 2, 2, 1, 32, "3.000000e+00", "81fb8d68a670375be5f61ee84d23b771d1e4b597033fe7b20b93af6e2f1052b0", "lucas_2.lucc"},
+		{"10", 10, 7, 1, 32, "1.230000e+02", "89576a3f1a41cc622573a869f251db827d9a797cd0f8eafb3dee7a9cb91d3e8b", "lucas_10.lucc"},
+		{"92", 92, 64, 1, 32, "1.686021e+19", "e03abfd1e476281d84b2eba3a8e4379ae19199849b24164c62dfbb0a2dd0283f", "lucas_92.lucc"},
+		{"93", 93, 65, 2, 40, "2.728039e+19", "d00efd1260458d98c87bdc99a476def29b79edaa61d093c953a0db741647660f", "lucas_93.lucc"},
+		{"1M", 1_000_000, 694_242, 10_848, 86_808, "4.367672e+208987", "78da303e0d4a90d82d7318ad83ff48b060d3924ba4455f759379f95744908368", ""},
+	}
+
+	type lucasCalcResp struct {
+		N           uint64 `json:"n"`
+		Sequence    string `json:"sequence"`
+		LucasBitlen uint64 `json:"lucas_bitlen"`
+		LucasLimbs  uint64 `json:"lucas_limbs"`
+		LUCCSHA256  string `json:"lucc_sha256"`
+		LucasSci    string `json:"lucas_sci"`
+		LocalCUCost uint64 `json:"local_cu_cost"`
+	}
+
+	tmpDir := t.TempDir()
+	for _, tc := range vectors {
+		outPath := filepath.Join(tmpDir, "out_"+tc.indexArg+".lucc")
+		stdout, stderr, code := runCLI(t, "calc", tc.indexArg, "--sequence", "lucas", "-o", outPath, "--json")
+		if code != 0 {
+			t.Fatalf("calc lucas %s failed (exit %d): %s", tc.indexArg, code, stderr)
+		}
+		var rep lucasCalcResp
+		if err := json.Unmarshal([]byte(stdout), &rep); err != nil {
+			t.Fatalf("unmarshal calc lucas %s: %v", tc.indexArg, err)
+		}
+		if rep.N != tc.n || rep.Sequence != "lucas" || rep.LucasBitlen != tc.bitlen ||
+			rep.LucasLimbs != tc.limbs || rep.LucasSci != tc.sci || rep.LUCCSHA256 != tc.sha256 || rep.LocalCUCost != 0 {
+			t.Errorf("L(%s) mismatch: got %+v", tc.indexArg, rep)
+		}
+
+		raw, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", outPath, err)
+		}
+		if len(raw) != tc.byteLen {
+			t.Errorf("L(%s) byte_len = %d, want %d", tc.indexArg, len(raw), tc.byteLen)
+		}
+		sum := sha256.Sum256(raw)
+		if gotHex := hex.EncodeToString(sum[:]); gotHex != tc.sha256 {
+			t.Errorf("L(%s) sha256 = %s, want %s", tc.indexArg, gotHex, tc.sha256)
+		}
+		if tc.goldenFile != "" {
+			golden, gErr := os.ReadFile(tc.goldenFile)
+			if gErr != nil {
+				t.Fatalf("read golden %s: %v", tc.goldenFile, gErr)
+			}
+			if !bytes.Equal(raw, golden) {
+				t.Errorf("L(%s) diverges byte-for-byte from %s", tc.indexArg, tc.goldenFile)
+			}
+			vOut, vErr, vCode := runCLI(t, "verify", tc.goldenFile, "--json")
+			if vCode != 0 {
+				t.Fatalf("verify %s failed (%d): %s", tc.goldenFile, vCode, vErr)
+			}
+			if strings.Contains(vOut, "parent_cassini_ok") || strings.Contains(vOut, "step_mod_ok") {
+				t.Errorf("verify %s must omit parent_cassini_ok/step_mod_ok (E-01)", tc.goldenFile)
+			}
+		}
+	}
+
+	// Mutated .lucc -> exit 3; invalid --sequence -> exit 2.
+	orig, _ := os.ReadFile("lucas_93.lucc")
+	mut := append([]byte(nil), orig...)
+	mut[len(mut)-1] ^= 0x01
+	mutPath := filepath.Join(tmpDir, "mut.lucc")
+	_ = os.WriteFile(mutPath, mut, 0o600)
+	if _, _, code := runCLI(t, "verify", mutPath); code != 3 {
+		t.Errorf("mutated .lucc exit code = %d, want 3", code)
+	}
+	if _, _, code := runCLI(t, "calc", "10", "--sequence", "tribonacci"); code != 2 {
+		t.Errorf("invalid --sequence exit code = %d, want 2", code)
+	}
+
+	// Pair bi-frame + TitanCert v1.2 verification.
+	pairBin := filepath.Join(tmpDir, "pair_93.fibc")
+	pairCert := filepath.Join(tmpDir, "pair_93.cert.json")
+	if _, stderr, code := runCLI(t, "calc", "93", "--sequence", "pair", "-o", pairBin, "--cert-out", pairCert, "--json"); code != 0 {
+		t.Fatalf("calc pair 93 failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, "verify", pairBin, "--json"); code != 0 {
+		t.Fatalf("verify pair 93 bin failed (%d): %s", code, stderr)
+	}
+	if _, stderr, code := runCLI(t, "verify", pairCert, "--json"); code != 0 {
+		t.Fatalf("verify pair 93 cert failed (%d): %s", code, stderr)
+	}
+	info, err := os.Stat(pairCert)
+	if err != nil || info.Size() > 6144 {
+		t.Errorf("expected pair cert <= 6144 bytes, stat=%v err=%v", info, err)
+	}
+}

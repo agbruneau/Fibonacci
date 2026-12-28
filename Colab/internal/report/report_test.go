@@ -322,3 +322,85 @@ func TestSSHAndCampaignReportRoundTripAndColabBackwardsCompat(t *testing.T) {
 		t.Errorf("SessionReport round-trip mismatch: got %+v", sessOut)
 	}
 }
+
+func TestCompareEngineSummariesLucasAndPair(t *testing.T) {
+	t.Parallel()
+
+	idTrue := true
+	idFalse := false
+
+	// 1. Lucas-only match (Fibonacci fields omitted as required by TitanCert v1.2).
+	cpuLucas := &EngineRunSummary{
+		Engine:                "fibcalc",
+		Sequence:              "lucas",
+		SciPrecision:          34,
+		LucasBitlen:           694_242,
+		LucasLimbs:            10_848,
+		LucasSci:              "4.367671525438397843699807144963512e+208987",
+		LUCCSHA256:            strings.Repeat("1", 64),
+		LucasBoundarySHA256:   strings.Repeat("2", 64),
+		MerkleChunkBytes:      16 << 20,
+		LucasMerkleRootSHA256: strings.Repeat("3", 64),
+		LucasIdentityOK:       &idTrue,
+	}
+	gpuLucas := *cpuLucas
+	gpuLucas.Engine = "cuda"
+
+	matchLuc := CompareEngineSummaries(cpuLucas, &gpuLucas, true)
+	if !matchLuc.Match || !matchLuc.LUCCSHA256Match || !matchLuc.LucasSciMatch || !matchLuc.LucasBoundarySHA256Match || !matchLuc.LucasMerkleRootMatch || !matchLuc.LucasIdentityMatch {
+		t.Fatalf("expected full lucas match, got %+v", matchLuc)
+	}
+
+	// 2. Pair match (both Fibonacci and Lucas fields verified).
+	cpuPair := *cpuLucas
+	cpuPair.Sequence = "pair"
+	cpuPair.Bitlen = 694_241
+	cpuPair.Limbs = 10_848
+	cpuPair.Sci = "1.953282128707757731632014947596256e+208987"
+	cpuPair.FIBCSHA256 = strings.Repeat("a", 64)
+	cpuPair.BoundarySHA256 = strings.Repeat("b", 64)
+	cpuPair.MerkleRootSHA256 = strings.Repeat("c", 64)
+	gpuPair := cpuPair
+	gpuPair.Engine = "cuda"
+
+	matchPair := CompareEngineSummaries(&cpuPair, &gpuPair, true)
+	if !matchPair.Match || !matchPair.FIBCSHA256Match || !matchPair.LUCCSHA256Match || !matchPair.LucasIdentityMatch {
+		t.Fatalf("expected full pair match, got %+v", matchPair)
+	}
+
+	// 3. PROTO-04: fib vs lucas sequence mismatch rejected immediately.
+	fibOnly := &EngineRunSummary{Engine: "fibcalc", Sequence: "fib", FIBCSHA256: strings.Repeat("a", 64)}
+	seqMis := CompareEngineSummaries(fibOnly, &gpuLucas, false)
+	if seqMis.Match || len(seqMis.Diffs) != 1 || seqMis.Diffs[0].Field != "sequence" {
+		t.Fatalf("expected sequence mismatch, got %+v", seqMis)
+	}
+
+	// 4. PROTO-04: every Lucas divergence (including lucas_identity_ok=false) is flagged.
+	badLucas := gpuLucas
+	badLucas.LucasBitlen++
+	badLucas.LucasLimbs++
+	badLucas.LucasSci = "1e+0"
+	badLucas.LUCCSHA256 = strings.Repeat("9", 64)
+	badLucas.LucasBoundarySHA256 = strings.Repeat("8", 64)
+	badLucas.LucasMerkleRootSHA256 = strings.Repeat("7", 64)
+	badLucas.LucasIdentityOK = &idFalse
+	misLuc := CompareEngineSummaries(cpuLucas, &badLucas, false)
+	if misLuc.Match || len(misLuc.Diffs) != 7 {
+		t.Fatalf("expected 7 lucas diffs, got %+v", misLuc)
+	}
+
+	// 5. ParseNativeTitanCertificate + canonical JSON round-trip for v1.2 Lucas/Pair.
+	certJSON := []byte(`{"cert_version":"titancert-v1.2","sequence":"lucas","n":10,"lucas_bitlen":7,"lucas_limbs":1,"lucc_sha256":"` + strings.Repeat("1", 64) + `","lucas_sci":"1.230000e+2","sci_precision":7,"lucas_identity_ok":true}`)
+	cert, err := ParseNativeTitanCertificate(certJSON)
+	if err != nil || cert.Sequence != "lucas" || cert.LucasBitlen != 7 || cert.LucasIdentityOK == nil || !*cert.LucasIdentityOK {
+		t.Fatalf("ParseNativeTitanCertificate(v1.2) = (%+v, %v)", cert, err)
+	}
+
+	rawRun, err := MarshalCanonicalJSON(RunReport{
+		Command: "cross-verify", Mode: "cross-verify", Sequence: "lucas",
+		N: 10, LucasBitlen: 7, LucasLimbs: 1, LUCCSHA256: strings.Repeat("1", 64), LucasIdentityOK: &idTrue, OK: true,
+	})
+	if err != nil || !strings.Contains(string(rawRun), `"lucas_bitlen": "7"`) || !strings.Contains(string(rawRun), `"sequence": "lucas"`) {
+		t.Fatalf("RunReport v1.2 JSON unexpected: err=%v json=%s", err, string(rawRun))
+	}
+}

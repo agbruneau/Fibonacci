@@ -56,30 +56,21 @@ func ExecuteCalculations(ctx context.Context, cfg ExecutionConfig) []Calculation
 
 	// Fast path: single calculator doesn't need errgroup overhead
 	if len(cfg.Calculators) == 1 {
-		startTime := clock.Now()
-		res, err := cfg.Calculators[0].Calculate(ctx, progressChan, 0, cfg.N, cfg.Opts)
-		results[0] = CalculationResult{
-			Name: cfg.Calculators[0].Name(), Result: res, Duration: clock.Since(startTime),
-			Err: wrapCalculationFailure(err, cfg.N, cfg.Opts),
-		}
+		results[0] = runSingleCalculator(ctx, cfg.Calculators[0], progressChan, 0, cfg.N, cfg.Opts)
 	} else {
 		g, groupCtx := errgroup.WithContext(ctx)
 		for i, calc := range cfg.Calculators {
 			idx, calculator := i, calc
 			g.Go(func() error {
-				startTime := clock.Now()
-				res, err := calculator.Calculate(groupCtx, progressChan, idx, cfg.N, cfg.Opts)
-				results[idx] = CalculationResult{
-					Name: calculator.Name(), Result: res, Duration: clock.Since(startTime),
-					Err: wrapCalculationFailure(err, cfg.N, cfg.Opts),
-				}
-				// Propagate the raw calculation error to errgroup so that a
+				res := runSingleCalculator(groupCtx, calculator, progressChan, idx, cfg.N, cfg.Opts)
+				results[idx] = res
+				// Propagate the calculation error to errgroup so that a
 				// failure in one calculator cancels sibling goroutines via the
 				// shared context. Each goroutine's error is already captured
 				// in results[idx].Err above, so g.Wait()'s return value is
 				// redundant for callers — but propagating here enables
 				// cross-calculator cancellation (P0-08).
-				return err
+				return res.Err
 			})
 		}
 		// g.Wait() returns the first non-nil error from a goroutine. We
@@ -94,6 +85,39 @@ func ExecuteCalculations(ctx context.Context, cfg ExecutionConfig) []Calculation
 	displayWg.Wait()
 
 	return results
+}
+
+func runSingleCalculator(
+	ctx context.Context,
+	calc fibonacci.Calculator,
+	progressChan chan<- progress.ProgressUpdate,
+	idx int,
+	n uint64,
+	opts fibonacci.Options,
+) CalculationResult {
+	startTime := clock.Now()
+	seq := fibonacci.NormalizeSequence(opts.Sequence)
+	if seq == fibonacci.SequenceFib {
+		res, err := calc.Calculate(ctx, progressChan, idx, n, opts)
+		return CalculationResult{
+			Name:     calc.Name(),
+			Result:   res,
+			Duration: clock.Since(startTime),
+			Err:      wrapCalculationFailure(err, n, opts),
+		}
+	}
+	seqRes, err := fibonacci.CalculateSequence(ctx, calc, progressChan, idx, n, opts)
+	primary := seqRes.Fib
+	if seq == fibonacci.SequenceLucas {
+		primary = seqRes.Lucas
+	}
+	return CalculationResult{
+		Name:        calc.Name(),
+		Result:      primary,
+		LucasResult: seqRes.Lucas,
+		Duration:    clock.Since(startTime),
+		Err:         wrapCalculationFailure(err, n, opts),
+	}
 }
 
 func wrapCalculationFailure(err error, n uint64, opts fibonacci.Options) error {
@@ -201,7 +225,7 @@ const MismatchMessage = "Global Status: CRITICAL ERROR! An inconsistency was det
 // cross-algorithm consistency check, shared by the comparison report and the
 // quiet-mode fast path so the two cannot drift.
 func HasResultMismatch(results []CalculationResult) bool {
-	var firstResult *big.Int
+	var firstResult, firstLucas *big.Int
 	hasFirst := false
 	for i := range results {
 		if results[i].Err != nil {
@@ -209,19 +233,20 @@ func HasResultMismatch(results []CalculationResult) bool {
 		}
 		if !hasFirst {
 			firstResult = results[i].Result
+			firstLucas = results[i].LucasResult
 			hasFirst = true
 			continue
 		}
-		a := results[i].Result
-		if a == nil || firstResult == nil {
-			if a != firstResult {
-				return true
-			}
-			continue
-		}
-		if a.Cmp(firstResult) != 0 {
+		if !bigIntsEqual(results[i].Result, firstResult) || !bigIntsEqual(results[i].LucasResult, firstLucas) {
 			return true
 		}
 	}
 	return false
+}
+
+func bigIntsEqual(a, b *big.Int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Cmp(b) == 0
 }

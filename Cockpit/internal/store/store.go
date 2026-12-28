@@ -271,7 +271,7 @@ func FormatCSV(jobs []domain.JobDTO) ([]byte, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
 	header := []string{
-		"job_id", "status", "n", "list", "range", "targets",
+		"job_id", "status", "sequence", "n", "list", "range", "targets",
 		"sci", "fibc_sha256", "proof_status", "elapsed_ms",
 		"created_at", "finished_at", "error",
 	}
@@ -280,15 +280,25 @@ func FormatCSV(jobs []domain.JobDTO) ([]byte, error) {
 	}
 	for i := range jobs {
 		j := &jobs[i]
+		seq := j.Sequence
+		if seq == "" {
+			seq = domain.SequenceFib
+		}
 		var targetIDs, scis, hashes, proofs []string
 		for k := range j.Targets {
 			t := &j.Targets[k]
 			targetIDs = append(targetIDs, t.TargetID)
-			if t.Sci != "" {
+			switch {
+			case t.Sci != "":
 				scis = append(scis, t.Sci)
+			case t.LucasSci != "":
+				scis = append(scis, t.LucasSci)
 			}
-			if t.FIBCSHA256 != "" {
+			switch {
+			case t.FIBCSHA256 != "":
 				hashes = append(hashes, t.FIBCSHA256)
+			case t.LUCCSHA256 != "":
+				hashes = append(hashes, t.LUCCSHA256)
 			}
 			if t.ProofStatus != "" {
 				proofs = append(proofs, t.ProofStatus)
@@ -297,6 +307,7 @@ func FormatCSV(jobs []domain.JobDTO) ([]byte, error) {
 		row := []string{
 			j.JobID,
 			j.Status,
+			seq,
 			strconv.FormatUint(j.N, 10),
 			j.List,
 			j.Range,

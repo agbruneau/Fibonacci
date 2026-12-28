@@ -16,6 +16,7 @@ var (
 	urlRe         = regexp.MustCompile(`https://\S+`)
 	floatTokenRe  = regexp.MustCompile(`(\d+(?:\.\d+)?)`)
 	intTokenRe    = regexp.MustCompile(`(\d+)`)
+	httpStatusRe  = regexp.MustCompile(`(?:^|[^a-z0-9_.:/-])(400|401|403|404|412|429|502|503|504)(?:$|[^0-9])`)
 )
 
 // StripColabBanners removes `[colab] ...` status and auto_update notice lines from stdout.
@@ -219,31 +220,67 @@ func ParseEndpointFromOutput(raw string) string {
 
 var cliErrorMatchers = []struct {
 	sentinel error
+	statuses []string
 	tokens   []string
 }{
-	{ErrAuthRequired, []string{"401", "403", "unauthorized", "credentials", "application default", "reauth"}},
-	{ErrRateLimited, []string{"429", "too many ssh"}},
-	{ErrSessionNotFound, []string{"404", "not found", "no active session"}},
-	{ErrQuotaUnavailable, []string{"400", "503", "502", "504", "rejected accelerator", "allocation refused", "capacity", "quota"}},
-	{ErrSSHUnavailable, []string{
-		"no ssh key",
-		"ssh executable not found",
-		"permission denied (publickey)",
-		"host key verification failed",
-		"remote host identification has changed",
-		"could not resolve hostname",
-		"connection refused",
-		"connection timed out",
-		"no route to host",
-		"bad permissions",
-		"unprotected private key file",
-	}},
+	{
+		ErrAuthRequired,
+		[]string{"401", "403"},
+		[]string{"unauthorized", "credentials", "application default", "reauth"},
+	},
+	{
+		ErrRateLimited,
+		[]string{"429"},
+		[]string{"too many ssh"},
+	},
+	{
+		ErrSessionNotFound,
+		[]string{"404"},
+		[]string{"not found", "no active session"},
+	},
+	{
+		ErrQuotaUnavailable,
+		[]string{"400", "412", "502", "503", "504"},
+		[]string{
+			"rejected accelerator", "allocation refused", "precondition failed",
+			"allocation request", "read timed out", "remotedisconnected", "connection aborted",
+			"capacity", "quota",
+		},
+	},
+	{
+		ErrSSHUnavailable,
+		nil,
+		[]string{
+			"no ssh key",
+			"ssh executable not found",
+			"permission denied (publickey)",
+			"host key verification failed",
+			"remote host identification has changed",
+			"could not resolve hostname",
+			"connection refused",
+			"connection timed out",
+			"no route to host",
+			"bad permissions",
+			"unprotected private key file",
+		},
+	},
 }
 
 // ClassifyCLIError maps google-colab-cli output and exit code to a typed sentinel.
+// Python/Rich traceback frames are stripped before classification so source line
+// numbers (e.g. `:404`, `│ 503 │`) never false-match HTTP status codes.
 func ClassifyCLIError(rc int, stdout, stderr string) error {
-	combined := strings.ToLower(stdout + "\n" + stderr)
+	cleanOut := stripTracebackFrames(stdout)
+	cleanErr := stripTracebackFrames(stderr)
+	combined := strings.ToLower(cleanOut + "\n" + cleanErr)
+	statuses := extractHTTPStatusCodes(combined)
+
 	for _, m := range cliErrorMatchers {
+		for _, code := range m.statuses {
+			if statuses[code] {
+				return fmt.Errorf("%w (rc=%d): %s", m.sentinel, rc, compactErrText(stderr, stdout))
+			}
+		}
 		for _, tok := range m.tokens {
 			if strings.Contains(combined, tok) {
 				return fmt.Errorf("%w (rc=%d): %s", m.sentinel, rc, compactErrText(stderr, stdout))
@@ -253,13 +290,88 @@ func ClassifyCLIError(rc int, stdout, stderr string) error {
 	return fmt.Errorf("%w (rc=%d): %s", ErrTransport, rc, compactErrText(stderr, stdout))
 }
 
+func extractHTTPStatusCodes(text string) map[string]bool {
+	matches := httpStatusRe.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(matches))
+	for _, m := range matches {
+		if len(m) >= 2 {
+			out[m[1]] = true
+		}
+	}
+	return out
+}
+
+func stripTracebackFrames(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if stripped, ok := stripRichTracebackBox(norm); ok {
+		return stripped
+	}
+	if !strings.Contains(norm, "Traceback (most recent call last):") {
+		return strings.TrimSpace(norm)
+	}
+	return stripStdPythonTraceback(norm)
+}
+
+func stripRichTracebackBox(norm string) (string, bool) {
+	start := strings.Index(norm, "╭")
+	if start < 0 {
+		return "", false
+	}
+	end := strings.LastIndex(norm, "╯")
+	if end <= start {
+		return "", false
+	}
+	before := strings.TrimSpace(norm[:start])
+	after := strings.TrimSpace(norm[end+len("╯"):])
+	if before != "" && after != "" {
+		return before + "\n" + after, true
+	}
+	if after != "" {
+		return after, true
+	}
+	if before != "" {
+		return before, true
+	}
+	return "", false
+}
+
+func stripStdPythonTraceback(norm string) string {
+	var kept []string
+	inTraceback := false
+	for line := range strings.SplitSeq(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "Traceback (most recent call last):" {
+			inTraceback = true
+			continue
+		}
+		if inTraceback && (strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t") || trimmed == "") {
+			continue
+		}
+		inTraceback = false
+		if trimmed != "" {
+			kept = append(kept, trimmed)
+		}
+	}
+	if len(kept) == 0 {
+		return strings.TrimSpace(norm)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func compactErrText(stderr, stdout string) string {
 	s := strings.TrimSpace(stderr)
 	if s == "" {
 		s = strings.TrimSpace(stdout)
 	}
-	if len(s) > 400 {
-		s = s[:400] + "..."
+	if cleaned := strings.TrimSpace(stripTracebackFrames(s)); cleaned != "" {
+		s = cleaned
+	}
+	runes := []rune(s)
+	if len(runes) > 400 {
+		s = string(runes[:180]) + "..." + string(runes[len(runes)-220:])
 	}
 	if s == "" {
 		return "no error output"

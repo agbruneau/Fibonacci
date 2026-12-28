@@ -101,6 +101,9 @@ func (c AppConfig) validateTUIConflicts(add func(string, ...any)) {
 	if c.OutputFile != "" {
 		add("--tui is incompatible with --output: the TUI dashboard does not save results to a file")
 	}
+	if c.EffectiveSequence() == SequencePair {
+		add("--tui is incompatible with --sequence pair: the TUI dashboard renders a single value")
+	}
 }
 
 func (c AppConfig) validateCryptoFlags(add func(string, ...any)) {

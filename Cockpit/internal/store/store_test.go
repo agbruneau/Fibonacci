@@ -105,13 +105,23 @@ func TestStoreRecordQueryReloadRotateAndCSV(t *testing.T) {
 		t.Errorf("limit filter failed: total=%d len=%d", res.Total, len(res.Jobs))
 	}
 
-	// CSV export preserves full 64-bit string precision.
-	csvData, csvErr := store.FormatCSV(all.Jobs)
+	// CSV export preserves full 64-bit string precision and sequence (including lucas fallback).
+	jLucas := domain.JobDTO{
+		JobID:    "job_lucas",
+		JobKind:  domain.JobKindCompute,
+		Sequence: domain.SequenceLucas,
+		N:        93,
+		Status:   domain.JobStatusCompleted,
+		Targets: []domain.TargetResultDTO{
+			{TargetID: domain.TargetGPUInproc, Engine: "inproc", Sequence: domain.SequenceLucas, Status: domain.JobStatusCompleted, LucasSci: "2.728039e+19", LUCCSHA256: "ddd", ProofStatus: domain.ProofCertConsistent},
+		},
+	}
+	csvData, csvErr := store.FormatCSV(append(all.Jobs, jLucas))
 	if csvErr != nil {
 		t.Fatalf("FormatCSV: %v", csvErr)
 	}
 	csvText := string(csvData)
-	if !strings.Contains(csvText, "2500000000000000000") || !strings.Contains(csvText, "3.542248e+20") {
+	if !strings.Contains(csvText, "2500000000000000000") || !strings.Contains(csvText, "3.542248e+20") || !strings.Contains(csvText, "lucas") || !strings.Contains(csvText, "2.728039e+19") || !strings.Contains(csvText, "ddd") {
 		t.Errorf("CSV missing expected values:\n%s", csvText)
 	}
 

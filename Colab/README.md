@@ -19,11 +19,11 @@
 | Commande | Coût CU | Usage |
 |---|---:|---|
 | `fibcolab auth-check [--json]` | `0 CU` | Vérifie `colab version`, `whoami` (4 scopes ADC), `usage` et les sessions actives/orphelines. |
-| `fibcolab plan <N> --gpu-profile L4 [--mode gpu\|cpu\|cross-verify] [--json]` | `0 CU` | Calcule le dimensionnement exact 128 bits (`bitlen`, `limbs`, `S_FIBC`), le régime `R0..R3`, la faisabilité et le pire cas CU. |
+| `fibcolab plan <N> [--sequence fib\|lucas\|pair] --gpu-profile L4 [--mode gpu\|cpu\|cross-verify] [--json]` | `0 CU` | Calcule le dimensionnement exact 128 bits (`bitlen`, `limbs`, `lucas_bitlen`, `S_FIBC`/`S_LUCC`), le régime `R0..R3`, la faisabilité et le pire cas CU. |
 | `fibcolab probe --gpu L4 --yes-spend-cu [--max-cu 0.5] [--json]` | Opt-in | Sonde matériel/toolchain/FS réels sur la VM puis stoppe la session. |
-| `fibcolab run <N> --gpu L4 [--mode gpu\|cpu] --yes-spend-cu [flags]` | Opt-in | Compile localement `linux/amd64`, déploie, signe `TitanCert v1.1` Ed25519 en `/dev/shm` (`0600`), vérifie localement et libère la VM. |
-| `fibcolab cross-verify <N> --gpu L4 [--merkle-chunk 16M] [--remote-fibc-verify] --yes-spend-cu [flags]` | Opt-in | Exécute `fibcalc` (`CPU/`) et `fibtitan` (`GPU/`) sur la même VM, compare les certificats (`fibcalc -compare-cert`) et optionnellement les `.fibc` en 2 passes séquentielles. |
-| `fibcolab campaign --provider ssh --profile B [--steps ...] [--dry-run] --yes-spend-usd [flags]` | Opt-in (`0 USD` en `--dry-run`) | Orchestre `fibtitan campaign` sur une VM GPU NVMe (`x86_64` ou `aarch64`, `--timeout <= 12h` par palier, `--campaign-timeout <= 24h`, `--remote-work-dir` défaut `/var/tmp/fibcolab`), rapatrie `campaign_report.json` et `TitanCert v1.1` (`<= 4 KiB`, `0` `.fibc` WAN), re-vérifie Ed25519 et applique `D-08`. |
+| `fibcolab run <N> [--sequence fib\|lucas\|pair] --gpu L4 [--mode gpu\|cpu] --yes-spend-cu [flags]` | Opt-in | Compile localement `linux/amd64`, déploie, signe `TitanCert v1.1`/`v1.2` Ed25519 en `/dev/shm` (`0600`), vérifie localement et libère la VM. |
+| `fibcolab cross-verify <N> [--sequence fib\|lucas\|pair] --gpu L4 [--merkle-chunk 16M] [--remote-fibc-verify] --yes-spend-cu [flags]` | Opt-in | Exécute `fibcalc` (`CPU/`) et `fibtitan` (`GPU/`) sur la même VM, compare les certificats `TitanCert v1.1`/`v1.2` (`fibcalc -compare-cert`, y compris `lucc_sha256` et l'identité de Pell) et optionnellement les `.fibc`/`.lucc` en 2 passes séquentielles. |
+| `fibcolab campaign --provider ssh [--sequence fib\|lucas\|pair] --profile B [--steps ...] [--dry-run] --yes-spend-usd [flags]` | Opt-in (`0 USD` en `--dry-run`) | Orchestre `fibtitan campaign` sur une VM GPU NVMe (`x86_64` ou `aarch64`, `--timeout <= 12h` par palier, `--campaign-timeout <= 24h`, `--remote-work-dir` défaut `/var/tmp/fibcolab`), rapatrie `campaign_report.json` et `TitanCert v1.1`/`v1.2` (`<= 4 KiB` en `fib`/`lucas`, `<= 6 KiB` en `pair`, `0` `.fibc`/`.lucc` WAN), re-vérifie Ed25519 et applique `D-08`. |
 | `fibcolab session <up\|status\|url\|stop> [-s <nom>] [flags]` | Opt-in (`up`) / `0 CU` | Gère une session réutilisable bornée par `--ttl <= 50m`. |
 | `fibcolab stop <-s <nom\|endpoint> \| --orphans \| --all>` | `0 CU` | Libère une session, les orphelins suivis dans `leases.json` (`[?] <endpoint>`) ou toutes les sessions actives. |
 
@@ -34,9 +34,13 @@
 fibcolab auth-check --json
 fibcolab plan 10B --gpu-profile L4 --mode cross-verify --json
 
-# 2. Certification croisée CPU x GPU sur L4 (0 octet .fibc sur disque, TitanCert v1.1 + Merkle 16M + Ed25519)
+# 2. Certification croisée CPU x GPU sur L4 (0 octet .fibc/.lucc sur disque, TitanCert v1.1/v1.2 + Merkle 16M + Ed25519)
 fibcolab cross-verify 10B --gpu L4 --merkle-chunk 16M --challenge-primes 32 \
   --yes-spend-cu --max-cu 10.0 --cert-out colab_10b.cert.json --report-out colab_10b.report.json --json
+
+# 2b. Certification croisée Lucas L(N) ou paire (F(N), L(N)) (LUCC v1 + TitanCert v1.2)
+fibcolab cross-verify 10B --sequence pair --gpu L4 --merkle-chunk 16M --challenge-primes 32 \
+  --yes-spend-cu --max-cu 10.0 --cert-out colab_10b_pair.cert.json --json
 
 # 3. Libération des sessions orphelines éventuelles (0 CU)
 fibcolab stop --orphans
@@ -55,9 +59,10 @@ fibcolab campaign --provider ssh --profile B \
 - **Reprise, architecture et backend I/O** : sonde automatique `uname -m` (`x86_64`/`aarch64`, cross-build `linux/amd64` ou `linux/arm64`) et `fibtitan doctor --spill-dir <work_dir> --json` (`io_backend_mode` journalisé, avertissement si `buffered_fadvise`), reprise `--checkpoint-policy auto` / `--resume` sur `--remote-work-dir` (`/var/tmp/fibcolab`, rejet `vfat`/`fuse.drivefs`/`/mnt/g`), `shred`/`unlink` de `/dev/shm/<run_id>` garanti.
 - **AVERTISSEMENT — Résiliation manuelle de la VM fournisseur** : `FibColab` n'appelle **aucune API cloud** de fournisseur externe (Lambda, RunPod, Vast, AWS, GCP, etc.). En fin d'exécution ou en cas d'échec, `FibColab` purge `/dev/shm/<run_id>` et le spill distant (`D-08`) et affiche un rappel explicite (`teardown_notice`), mais **l'opérateur doit impérativement arrêter ou résilier manuellement la VM dans la console du fournisseur** pour stopper la facturation horaire USD.
 
-## Barèmes CU/h, repli GPU et périmètre (`budget.go`)
+## Barèmes CU/h, sélection du meilleur GPU (`--gpu best`), repli et périmètre (`budget.go`)
 
-- **Barèmes mesurés (`RateVersion = "2026-12-23"`)** : `L4 = 3.09` CU/h (`RateL4CUHour`), `A100 = 13.10` CU/h (`RateA100CUHour`). Tout autre tier (`T4`, `G4`, `H100`, `none`) échoue en mode *fail-closed* sans `--burn-rate` explicite.
+- **Barèmes mesurés (`RateVersion = "2026-12-23"`)** : `L4 = 3.09` CU/h (`RateL4CUHour`), `A100 = 13.10` CU/h (`RateA100CUHour`). Tout autre tier concret (`T4`, `G4`, `H100`, `none`) échoue en mode *fail-closed* sans `--burn-rate` explicite ni `--allow-unmeasured`.
+- **Meilleur GPU sur demande (`--gpu best` / `--gpu auto`)** : balaie les accélérateurs en ordre décroissant `H100 -> G4 -> A100 (high-mem puis standard) -> L4 -> T4` en filtrant pré-vol selon `--max-cu` et la faisabilité RAM/disque, sans jamais envoyer `--high-mem` aux GPU à forme unique (`H100`, `G4`, `L4` — évite HTTP `400` sur `google-colab-cli 0.8.1`), en propageant `COLAB_CLI_ASSIGN_RETRIES` / `COLAB_CLI_RETRY_BACKOFF` / `COLAB_CLI_REQUEST_TIMEOUT` via `WSLENV` sous Windows 11, et en réconciliant/libérant tout runtime orphelin `[?]` après un HTTP `503` / timeout proxy 30 s.
 - **Marge de démarrage VM (`DefaultProvisionOverhead = 45s`)** : ajoutée à `--timeout` dans le contrôle pré-vol `EstimatedMaxCU = rate * (timeout + 45s).Hours()`.
 - **Chaîne de repli strictement décroissante (`descendingFallbackOrder`)** : `["H100", "G4", "A100", "L4", "T4", "none"]` (le repli sur quota ne monte jamais vers un GPU plus coûteux).
 - **Périmètre `CPU/` sur Colab (`ISS-03a`)** : le mode `--with-gmp` est explicitement **hors périmètre** sur VM Google Colab (les algorithmes Go purs `CGO_ENABLED=0` `fast`, `matrix`, `fft`, `all` restent disponibles).

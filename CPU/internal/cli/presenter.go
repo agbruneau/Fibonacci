@@ -18,6 +18,8 @@ import (
 type CLIResultPresenter struct {
 	// MachineOutput disables ANSI in error messages (use with [github.com/agbruneau/Fib/CPU/internal/ui.InitTheme]).
 	MachineOutput bool
+	// Sequence selects "fib" (default), "lucas", or "pair" labeling.
+	Sequence string
 	// Precision sets significant digits for O(1) scientific output (0 uses default 7).
 	Precision int
 	// WriteErr, when non-nil, captures the first write error from PresentResult.
@@ -76,9 +78,9 @@ func (CLIResultPresenter) PresentComparisonTable(results []orchestration.Calcula
 }
 
 // PresentResult displays the final calculation result using the CLI's
-// WriteDisplayResult function with the configured scientific precision.
+// WriteDisplaySequenceResult function with the configured scientific precision.
 func (p CLIResultPresenter) PresentResult(result orchestration.CalculationResult, n uint64, verbose, details, showValue bool, out io.Writer) {
-	err := WriteDisplayResult(result.Result, n, result.Duration, verbose, details, showValue, p.Precision, out)
+	err := WriteDisplaySequenceResult(result.Result, result.LucasResult, p.Sequence, n, result.Duration, verbose, details, showValue, p.Precision, out)
 	if p.WriteErr != nil {
 		*p.WriteErr = err
 	}

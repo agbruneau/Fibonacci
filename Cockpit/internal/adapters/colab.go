@@ -52,25 +52,33 @@ type rawColabPlan struct {
 }
 
 type rawColabRun struct {
-	Command          string                 `json:"command"`
-	Mode             string                 `json:"mode"`
-	Bitlen           uint64                 `json:"bitlen,string"`
-	Limbs            uint64                 `json:"limbs,string"`
-	Session          string                 `json:"session"`
-	GPUTier          string                 `json:"gpu_tier"`
-	ProofStatus      string                 `json:"proof_status"`
-	Sci              string                 `json:"sci"`
-	SciPrecision     int                    `json:"sci_precision"`
-	FIBCSHA256       string                 `json:"fibc_sha256"`
-	BoundarySHA256   string                 `json:"boundary_sha256"`
-	MerkleRootSHA256 string                 `json:"merkle_root_sha256"`
-	Ed25519Verified  bool                   `json:"ed25519_verified"`
-	ElapsedMS        uint64                 `json:"elapsed_ms,string"`
-	RemotePurged     bool                   `json:"remote_purged"`
-	OK               bool                   `json:"ok"`
-	Reason           string                 `json:"reason"`
-	GPU              *rawColabEngineSummary `json:"gpu,omitempty"`
-	CPU              *rawColabEngineSummary `json:"cpu,omitempty"`
+	Command               string                 `json:"command"`
+	Mode                  string                 `json:"mode"`
+	Sequence              string                 `json:"sequence,omitempty"`
+	Bitlen                uint64                 `json:"bitlen,string"`
+	Limbs                 uint64                 `json:"limbs,string"`
+	Session               string                 `json:"session"`
+	GPUTier               string                 `json:"gpu_tier"`
+	ProofStatus           string                 `json:"proof_status"`
+	Sci                   string                 `json:"sci"`
+	SciPrecision          int                    `json:"sci_precision"`
+	FIBCSHA256            string                 `json:"fibc_sha256"`
+	BoundarySHA256        string                 `json:"boundary_sha256"`
+	MerkleRootSHA256      string                 `json:"merkle_root_sha256"`
+	LucasBitlen           *uint64                `json:"lucas_bitlen,string,omitempty"`
+	LucasLimbs            *uint64                `json:"lucas_limbs,string,omitempty"`
+	LucasSci              string                 `json:"lucas_sci,omitempty"`
+	LUCCSHA256            string                 `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string                 `json:"lucas_boundary_sha256,omitempty"`
+	LucasMerkleRootSHA256 string                 `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool                  `json:"lucas_identity_ok,omitempty"`
+	Ed25519Verified       bool                   `json:"ed25519_verified"`
+	ElapsedMS             uint64                 `json:"elapsed_ms,string"`
+	RemotePurged          bool                   `json:"remote_purged"`
+	OK                    bool                   `json:"ok"`
+	Reason                string                 `json:"reason"`
+	GPU                   *rawColabEngineSummary `json:"gpu,omitempty"`
+	CPU                   *rawColabEngineSummary `json:"cpu,omitempty"`
 }
 
 type rawColabEngineSummary struct {
@@ -354,6 +362,9 @@ func appendColabComputeFlags(args []string, req domain.CreateJobRequestDTO, spec
 		merkleChunk = domain.DefaultMerkleChunk
 	}
 	args = append(args, "--merkle-chunk", merkleChunk)
+	if seq := normalizedSequence(req.Sequence); seq != domain.SequenceFib {
+		args = append(args, "--sequence", seq)
+	}
 	if req.Precision > 0 {
 		args = append(args, "-p", strconv.Itoa(req.Precision))
 	}
@@ -391,6 +402,7 @@ func (r *Runner) executeColab(
 	res := domain.TargetResultDTO{
 		TargetID:     spec.TargetID,
 		Engine:       engineLabel,
+		Sequence:     normalizedSequence(req.Sequence),
 		Status:       domain.JobStatusFailed,
 		ErrorCode:    domain.ErrCodeRuntimeIO,
 		DiskReleased: true,
@@ -555,8 +567,11 @@ func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr er
 	res.Status = domain.JobStatusCompleted
 	res.ErrorCode = domain.ErrCodeOK
 	if parsed {
-		res.Bitlen = uint64Ptr(raw.Bitlen)
-		res.Limbs = uint64Ptr(raw.Limbs)
+		applyColabLucasFields(&res, &raw)
+		if res.Sequence != domain.SequenceLucas {
+			res.Bitlen = uint64Ptr(raw.Bitlen)
+			res.Limbs = uint64Ptr(raw.Limbs)
+		}
 		res.Sci = raw.Sci
 		res.SciPrecision = raw.SciPrecision
 		res.FIBCSHA256 = raw.FIBCSHA256
@@ -582,6 +597,25 @@ func finalizeColabRunResult(res domain.TargetResultDTO, certID string, ctxErr er
 		}
 	}
 	return res
+}
+
+func applyColabLucasFields(res *domain.TargetResultDTO, raw *rawColabRun) {
+	if raw.Sequence != "" {
+		res.Sequence = raw.Sequence
+	}
+	if raw.LucasBitlen != nil {
+		res.LucasBitlen = uint64Ptr(*raw.LucasBitlen)
+	}
+	if raw.LucasLimbs != nil {
+		res.LucasLimbs = uint64Ptr(*raw.LucasLimbs)
+	}
+	res.LucasSci = raw.LucasSci
+	res.LUCCSHA256 = raw.LUCCSHA256
+	res.LucasBoundarySHA256 = raw.LucasBoundarySHA256
+	res.LucasMerkleRootSHA256 = raw.LucasMerkleRootSHA256
+	if raw.LucasIdentityOK != nil {
+		res.LucasIdentityOK = boolPtr(*raw.LucasIdentityOK)
+	}
 }
 
 // ColabSessionUp starts a bounded reusable Colab session (opt-in CU).

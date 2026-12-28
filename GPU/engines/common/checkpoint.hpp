@@ -33,13 +33,13 @@ namespace titan::common {
 inline constexpr u64 STEP_WITNESS_PRIME_M1 = 0x7fffffffffffffe7ULL;  // 2^63 - 25
 inline constexpr u64 STEP_WITNESS_PRIME_M2 = 0x3fffffffffffffc7ULL;  // 2^62 - 57
 
-// Fast doubling Fibonacci modulo any p in [2, 2^63).
-[[nodiscard]] inline u64 fast_doubling_mod_u64(u64 n, u64 mod) {
+// Fast doubling Fibonacci pair (F(n) mod p, F(n+1) mod p) for p in [2, 2^63).
+[[nodiscard]] inline std::pair<u64, u64> fast_doubling_pair_mod_u64(u64 n, u64 mod) {
     if (mod < 2ULL || mod >= (1ULL << 63U)) {
         throw std::invalid_argument("fast_doubling_mod_u64 modulus must be in [2, 2^63)");
     }
     if (n == 0ULL) {
-        return 0ULL;
+        return {0ULL, 1ULL};
     }
     u64 a = 0ULL;
     u64 b = 1ULL;
@@ -61,7 +61,35 @@ inline constexpr u64 STEP_WITNESS_PRIME_M2 = 0x3fffffffffffffc7ULL;  // 2^62 - 5
             b = d;
         }
     }
-    return a;
+    return {a, b};
+}
+
+// Fast doubling Fibonacci modulo any p in [2, 2^63).
+[[nodiscard]] inline u64 fast_doubling_mod_u64(u64 n, u64 mod) {
+    return fast_doubling_pair_mod_u64(n, mod).first;
+}
+
+// Fast doubling Lucas L(n) = 2*F(n+1) - F(n) modulo any p in [2, 2^63).
+[[nodiscard]] inline u64 fast_doubling_lucas_mod_u64(u64 n, u64 mod) {
+    const auto [a, b] = fast_doubling_pair_mod_u64(n, mod);
+    const u64 two_b = (b >= mod - b) ? (b - (mod - b)) : (b + b);
+    return (two_b >= a) ? (two_b - a) : (two_b + (mod - a));
+}
+
+// Verifies the algebraic Pell identity L(n)^2 - 5*F(n)^2 == 4*(-1)^n (mod p).
+[[nodiscard]] inline bool check_pell_identity_mod_u64(u64 n, u64 fn_mod, u64 ln_mod, u64 mod) {
+    if (mod < 2ULL || mod >= (1ULL << 63U)) {
+        throw std::invalid_argument("check_pell_identity_mod_u64 modulus must be in [2, 2^63)");
+    }
+    const u64 fn = fn_mod % mod;
+    const u64 ln = ln_mod % mod;
+    const u64 ln2 = static_cast<u64>((static_cast<u128>(ln) * static_cast<u128>(ln)) % mod);
+    const u64 fn2 = static_cast<u64>((static_cast<u128>(fn) * static_cast<u128>(fn)) % mod);
+    const u64 five_fn2 = static_cast<u64>((static_cast<u128>(5ULL) * static_cast<u128>(fn2)) % mod);
+    const u64 lhs = (ln2 >= five_fn2) ? (ln2 - five_fn2) : (ln2 + (mod - five_fn2));
+    const u64 four = 4ULL % mod;
+    const u64 rhs = ((n & 1ULL) == 0ULL) ? four : ((four == 0ULL) ? 0ULL : (mod - four));
+    return lhs == rhs;
 }
 
 class CheckpointVerifyError : public std::runtime_error {

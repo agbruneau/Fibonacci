@@ -63,6 +63,34 @@ type ListExecutionResult struct {
 	Duration time.Duration
 }
 
+// ListPairExecutionConfig configures streaming execution of a Fibonacci+Lucas pair list.
+type ListPairExecutionConfig struct {
+	Spec       ListSpec
+	Calculator fibonacci.Calculator
+	Opts       fibonacci.Options
+	Emit       func(n uint64, fibWords, lucasWords []big.Word) error
+}
+
+// ExecuteListPair streams both F(n) and L(n) across a contiguous range or
+// arbitrary index list.
+func ExecuteListPair(ctx context.Context, cfg ListPairExecutionConfig) (ListExecutionResult, error) {
+	start := clock.Now()
+	var err error
+	if cfg.Spec.IsRange {
+		err = fibonacci.ComputeRangePair(ctx, cfg.Spec.Start, cfg.Spec.End, cfg.Opts, cfg.Emit)
+	} else {
+		err = fibonacci.ComputeIndicesPair(ctx, cfg.Spec.Indices, cfg.Calculator, cfg.Opts, cfg.Emit)
+	}
+	elapsed := clock.Since(start)
+	if err != nil {
+		return ListExecutionResult{Duration: elapsed}, wrapCalculationFailure(err, cfg.Spec.MaxN(), cfg.Opts)
+	}
+	return ListExecutionResult{
+		Count:    cfg.Spec.Count(),
+		Duration: elapsed,
+	}, nil
+}
+
 // ExecuteList runs either a contiguous range (rolling in-place binary additions)
 // or an arbitrary index list (stateCache + large-word pool reuse + opportunistic
 // additive advance), streaming each term directly to cfg.Emit without any

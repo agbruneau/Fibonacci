@@ -58,27 +58,34 @@ type DoctorJSONReport struct {
 
 // CalcJSONReport is the structured JSON output emitted by `fibtitan calc --json`.
 type CalcJSONReport struct {
-	N               uint64                  `json:"n"`
-	Regime          string                  `json:"regime"`
-	Engine          string                  `json:"engine"`
-	Bitlen          uint64                  `json:"bitlen"`
-	Limbs           uint64                  `json:"limbs"`
-	FIBCSHA256      string                  `json:"fibc_sha256"`
-	BoundarySHA256  string                  `json:"boundary_sha256"`
-	Sci             string                  `json:"sci"`
-	SciPrecision    int                     `json:"sci_precision"`
-	PeakDiskBytes   uint64                  `json:"peak_disk_bytes"`
-	RAMPeakBytes    uint64                  `json:"ram_peak_bytes"`
-	TotalReadBytes  uint64                  `json:"total_read_bytes,omitempty"`
-	TotalWriteBytes uint64                  `json:"total_write_bytes,omitempty"`
-	SustainedIOGBs  float64                 `json:"sustained_io_gbs,omitempty"`
-	IOBackendMode   string                  `json:"io_backend_mode,omitempty"`
-	ElapsedMS       uint64                  `json:"elapsed_ms"`
-	LocalCUCost     uint64                  `json:"local_cu_cost"`
-	DiskReleased    bool                    `json:"disk_released"`
-	OutputPath      string                  `json:"output_path,omitempty"`
-	CertPath        string                  `json:"cert_path,omitempty"`
-	Certificate     oracle.TitanCertificate `json:"certificate"`
+	N                   uint64                  `json:"n"`
+	Sequence            string                  `json:"sequence,omitempty"`
+	Regime              string                  `json:"regime"`
+	Engine              string                  `json:"engine"`
+	Bitlen              uint64                  `json:"bitlen"`
+	Limbs               uint64                  `json:"limbs"`
+	FIBCSHA256          string                  `json:"fibc_sha256,omitempty"`
+	BoundarySHA256      string                  `json:"boundary_sha256,omitempty"`
+	Sci                 string                  `json:"sci,omitempty"`
+	LucasBitlen         uint64                  `json:"lucas_bitlen,omitempty"`
+	LucasLimbs          uint64                  `json:"lucas_limbs,omitempty"`
+	LUCCSHA256          string                  `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256 string                  `json:"lucas_boundary_sha256,omitempty"`
+	LucasSci            string                  `json:"lucas_sci,omitempty"`
+	LucasIdentityOK     *bool                   `json:"lucas_identity_ok,omitempty"`
+	SciPrecision        int                     `json:"sci_precision"`
+	PeakDiskBytes       uint64                  `json:"peak_disk_bytes"`
+	RAMPeakBytes        uint64                  `json:"ram_peak_bytes"`
+	TotalReadBytes      uint64                  `json:"total_read_bytes,omitempty"`
+	TotalWriteBytes     uint64                  `json:"total_write_bytes,omitempty"`
+	SustainedIOGBs      float64                 `json:"sustained_io_gbs,omitempty"`
+	IOBackendMode       string                  `json:"io_backend_mode,omitempty"`
+	ElapsedMS           uint64                  `json:"elapsed_ms"`
+	LocalCUCost         uint64                  `json:"local_cu_cost"`
+	DiskReleased        bool                    `json:"disk_released"`
+	OutputPath          string                  `json:"output_path,omitempty"`
+	CertPath            string                  `json:"cert_path,omitempty"`
+	Certificate         oracle.TitanCertificate `json:"certificate"`
 }
 
 // ListJSONReport is the structured JSON output emitted by `fibtitan list --json`.
@@ -118,27 +125,34 @@ type VerifyMerkleProofJSON struct {
 }
 
 // VerifyJSONReport is the structured JSON output emitted by `fibtitan verify --json`.
-// ParentCassiniOK and StepModOK are intentionally omitted on .fibc targets (E-01).
+// ParentCassiniOK and StepModOK are intentionally omitted on .fibc/.lucc targets (E-01).
 type VerifyJSONReport struct {
-	Status               string                 `json:"status"`
-	TargetKind           string                 `json:"target_kind"`
-	Verified             bool                   `json:"verified"`
-	Items                int                    `json:"items"`
-	N                    uint64                 `json:"n"`
-	Bitlen               uint64                 `json:"bitlen"`
-	Limbs                uint64                 `json:"limbs"`
-	FIBCSHA256           string                 `json:"fibc_sha256"`
-	Sci                  string                 `json:"sci"`
-	CertVersion          string                 `json:"cert_version,omitempty"`
-	ChallengePrimesCount int                    `json:"challenge_primes_count"`
-	ParentCassiniOK      *bool                  `json:"parent_cassini_ok,omitempty"`
-	StepModOK            *bool                  `json:"step_mod_ok,omitempty"`
-	MerkleRootSHA256     string                 `json:"merkle_root_sha256,omitempty"`
-	MerkleVerified       bool                   `json:"merkle_verified"`
-	MerkleProof          *VerifyMerkleProofJSON `json:"merkle_proof,omitempty"`
-	Ed25519Verified      bool                   `json:"ed25519_verified"`
-	VerifyMS             uint64                 `json:"verify_ms"`
-	Notice               string                 `json:"notice,omitempty"`
+	Status                string                 `json:"status"`
+	TargetKind            string                 `json:"target_kind"`
+	Sequence              string                 `json:"sequence,omitempty"`
+	Verified              bool                   `json:"verified"`
+	Items                 int                    `json:"items"`
+	N                     uint64                 `json:"n"`
+	Bitlen                uint64                 `json:"bitlen"`
+	Limbs                 uint64                 `json:"limbs"`
+	FIBCSHA256            string                 `json:"fibc_sha256,omitempty"`
+	Sci                   string                 `json:"sci,omitempty"`
+	LucasBitlen           uint64                 `json:"lucas_bitlen,omitempty"`
+	LucasLimbs            uint64                 `json:"lucas_limbs,omitempty"`
+	LUCCSHA256            string                 `json:"lucc_sha256,omitempty"`
+	LucasSci              string                 `json:"lucas_sci,omitempty"`
+	LucasIdentityOK       *bool                  `json:"lucas_identity_ok,omitempty"`
+	CertVersion           string                 `json:"cert_version,omitempty"`
+	ChallengePrimesCount  int                    `json:"challenge_primes_count"`
+	ParentCassiniOK       *bool                  `json:"parent_cassini_ok,omitempty"`
+	StepModOK             *bool                  `json:"step_mod_ok,omitempty"`
+	MerkleRootSHA256      string                 `json:"merkle_root_sha256,omitempty"`
+	LucasMerkleRootSHA256 string                 `json:"lucas_merkle_root_sha256,omitempty"`
+	MerkleVerified        bool                   `json:"merkle_verified"`
+	MerkleProof           *VerifyMerkleProofJSON `json:"merkle_proof,omitempty"`
+	Ed25519Verified       bool                   `json:"ed25519_verified"`
+	VerifyMS              uint64                 `json:"verify_ms"`
+	Notice                string                 `json:"notice,omitempty"`
 }
 
 const minInprocProgressIndex uint64 = 1_000_000
@@ -354,18 +368,16 @@ func (r *runner) runCalcInproc(ctx context.Context, cmd *Command, targetN uint64
 
 	var (
 		binBuf  bytes.Buffer
-		mb      *fibc.MerkleBuilder
+		mc      *perFrameMerkleCollector
 		merkleW io.Writer
 	)
 	if cmd.MerkleChunkBytes > 0 {
-		mb, err = fibc.NewMerkleBuilder(cmd.MerkleChunkBytes)
-		if err != nil {
-			return nil, err
-		}
-		merkleW = mb
+		mc = newPerFrameMerkleCollector(cmd.MerkleChunkBytes)
+		merkleW = mc
 	}
 
 	fpOpts := fastpath.Options{
+		Sequence:        cmd.Sequence,
 		SciPrecision:    cmd.Precision,
 		ChallengePrimes: cmd.ChallengePrimes,
 		MaxRAMBytes:     maxRAM,
@@ -382,8 +394,8 @@ func (r *runner) runCalcInproc(ctx context.Context, cmd *Command, targetN uint64
 	if err != nil {
 		return nil, err
 	}
-	if mb != nil {
-		if mErr := attachMerkleToCert(&res.Certificate, cmd.MerkleChunkBytes, mb); mErr != nil {
+	if mc != nil {
+		if mErr := attachMerkleToCert(&res.Certificate, cmd.MerkleChunkBytes, mc.roots); mErr != nil {
 			return nil, mErr
 		}
 	}
@@ -405,29 +417,7 @@ func (r *runner) runCalcWorker(ctx context.Context, cmd *Command, targetN uint64
 	if err != nil {
 		return nil, err
 	}
-	item := sessRes.Items[0]
-	return &CalcJSONReport{
-		N:               item.N,
-		Regime:          item.Regime,
-		Engine:          item.Engine,
-		Bitlen:          item.Bitlen,
-		Limbs:           item.Limbs,
-		FIBCSHA256:      item.FIBCSHA256,
-		BoundarySHA256:  item.BoundarySHA256,
-		Sci:             item.Sci,
-		SciPrecision:    cmd.Precision,
-		PeakDiskBytes:   sessRes.PeakDiskBytes,
-		RAMPeakBytes:    sessRes.RAMPeakBytes,
-		TotalReadBytes:  sessRes.TotalReadBytes,
-		TotalWriteBytes: sessRes.TotalWriteBytes,
-		SustainedIOGBs:  computeSustainedIOGBs(sessRes.TotalReadBytes, sessRes.TotalWriteBytes, sessRes.ElapsedMS),
-		IOBackendMode:   sessRes.IOBackendMode,
-		ElapsedMS:       sessRes.ElapsedMS,
-		LocalCUCost:     0,
-		DiskReleased:    true,
-		OutputPath:      cmd.Output,
-		Certificate:     item.Certificate,
-	}, nil
+	return calcReportFromCommitted(&sessRes.Items[0], sessRes, cmd), nil
 }
 
 func (r *runner) runList(ctx context.Context, cmd *Command, stdout, stderr io.Writer) error {
@@ -495,6 +485,7 @@ func (r *runner) runListInproc(ctx context.Context, cmd *Command, dagPlan *dag.P
 		merkleW = mc
 	}
 	fpOpts := fastpath.Options{
+		Sequence:        cmd.Sequence,
 		SciPrecision:    cmd.Precision,
 		ChallengePrimes: cmd.ChallengePrimes,
 		MaxRAMBytes:     maxRAM,
@@ -559,31 +550,8 @@ func (r *runner) runListWorker(ctx context.Context, cmd *Command, dagPlan *dag.P
 		return nil, err
 	}
 	items := make([]CalcJSONReport, len(sessRes.Items))
-	sustained := computeSustainedIOGBs(sessRes.TotalReadBytes, sessRes.TotalWriteBytes, sessRes.ElapsedMS)
 	for i := range sessRes.Items {
-		it := &sessRes.Items[i]
-		items[i] = CalcJSONReport{
-			N:               it.N,
-			Regime:          it.Regime,
-			Engine:          it.Engine,
-			Bitlen:          it.Bitlen,
-			Limbs:           it.Limbs,
-			FIBCSHA256:      it.FIBCSHA256,
-			BoundarySHA256:  it.BoundarySHA256,
-			Sci:             it.Sci,
-			SciPrecision:    cmd.Precision,
-			PeakDiskBytes:   sessRes.PeakDiskBytes,
-			RAMPeakBytes:    sessRes.RAMPeakBytes,
-			TotalReadBytes:  sessRes.TotalReadBytes,
-			TotalWriteBytes: sessRes.TotalWriteBytes,
-			SustainedIOGBs:  sustained,
-			IOBackendMode:   sessRes.IOBackendMode,
-			ElapsedMS:       sessRes.ElapsedMS,
-			LocalCUCost:     0,
-			DiskReleased:    true,
-			OutputPath:      cmd.Output,
-			Certificate:     it.Certificate,
-		}
+		items[i] = *calcReportFromCommitted(&sessRes.Items[i], sessRes, cmd)
 	}
 	return &ListJSONReport{
 		Targets:       dagPlan.Targets,
@@ -649,6 +617,7 @@ func selectWorkerPath(engine string, host *sysinfo.HostInfo) string {
 func buildPlanOptions(cmd *Command, targetN uint64, engine string) sysinfo.PlanOptions {
 	return sysinfo.PlanOptions{
 		TargetN:           targetN,
+		Sequence:          cmd.Sequence,
 		Engine:            engine,
 		Format:            cmd.Format,
 		LeafLimbsOverride: cmd.LeafLimbs,
@@ -668,10 +637,15 @@ func buildProtocolSessionConfig(
 	dagPayload *protocol.DAGPayload,
 	stderr io.Writer,
 ) protocol.SessionConfig {
+	seq := ""
+	if cmd.Sequence != "" && cmd.Sequence != "fib" {
+		seq = cmd.Sequence
+	}
 	return protocol.SessionConfig{
 		WorkerBinaryPath: workerBin,
 		Init: protocol.InitMessage{
 			Mode:             mode,
+			Sequence:         seq,
 			Targets:          targets,
 			Format:           cmd.Format,
 			SciPrecision:     cmd.Precision,
@@ -697,24 +671,71 @@ func buildProtocolSessionConfig(
 	}
 }
 
-func calcReportFromFastpath(res *fastpath.Result, cmd *Command) *CalcJSONReport {
+func calcReportFromCommitted(it *protocol.CommittedResult, sessRes *protocol.SessionResult, cmd *Command) *CalcJSONReport {
+	seq := ""
+	if it.Sequence != "" && it.Sequence != "fib" {
+		seq = it.Sequence
+	}
 	return &CalcJSONReport{
-		N:              res.N,
-		Regime:         res.Regime,
-		Engine:         "inproc",
-		Bitlen:         res.Bitlen,
-		Limbs:          res.Limbs,
-		FIBCSHA256:     res.FIBCSHA256,
-		BoundarySHA256: res.BoundarySHA256,
-		Sci:            res.Sci,
-		SciPrecision:   cmd.Precision,
-		PeakDiskBytes:  0,
-		RAMPeakBytes:   res.RAMPeakBytes,
-		ElapsedMS:      res.ElapsedMS,
-		LocalCUCost:    0,
-		DiskReleased:   true,
-		OutputPath:     cmd.Output,
-		Certificate:    res.Certificate,
+		N:                   it.N,
+		Sequence:            seq,
+		Regime:              it.Regime,
+		Engine:              it.Engine,
+		Bitlen:              it.Bitlen,
+		Limbs:               it.Limbs,
+		FIBCSHA256:          it.FIBCSHA256,
+		BoundarySHA256:      it.BoundarySHA256,
+		Sci:                 it.Sci,
+		LucasBitlen:         it.LucasBitlen,
+		LucasLimbs:          it.LucasLimbs,
+		LUCCSHA256:          it.LUCCSHA256,
+		LucasBoundarySHA256: it.LucasBoundarySHA256,
+		LucasSci:            it.LucasSci,
+		LucasIdentityOK:     it.Certificate.LucasIdentityOK,
+		SciPrecision:        cmd.Precision,
+		PeakDiskBytes:       sessRes.PeakDiskBytes,
+		RAMPeakBytes:        sessRes.RAMPeakBytes,
+		TotalReadBytes:      sessRes.TotalReadBytes,
+		TotalWriteBytes:     sessRes.TotalWriteBytes,
+		SustainedIOGBs:      computeSustainedIOGBs(sessRes.TotalReadBytes, sessRes.TotalWriteBytes, sessRes.ElapsedMS),
+		IOBackendMode:       sessRes.IOBackendMode,
+		ElapsedMS:           sessRes.ElapsedMS,
+		LocalCUCost:         0,
+		DiskReleased:        true,
+		OutputPath:          cmd.Output,
+		Certificate:         it.Certificate,
+	}
+}
+
+func calcReportFromFastpath(res *fastpath.Result, cmd *Command) *CalcJSONReport {
+	seq := ""
+	if res.Sequence != "" && res.Sequence != "fib" {
+		seq = res.Sequence
+	}
+	return &CalcJSONReport{
+		N:                   res.N,
+		Sequence:            seq,
+		Regime:              res.Regime,
+		Engine:              "inproc",
+		Bitlen:              res.Bitlen,
+		Limbs:               res.Limbs,
+		FIBCSHA256:          res.FIBCSHA256,
+		BoundarySHA256:      res.BoundarySHA256,
+		Sci:                 res.Sci,
+		LucasBitlen:         res.LucasBitlen,
+		LucasLimbs:          res.LucasLimbs,
+		LUCCSHA256:          res.LUCCSHA256,
+		LucasBoundarySHA256: res.LucasBoundarySHA256,
+		LucasSci:            res.LucasSci,
+		LucasIdentityOK:     res.Certificate.LucasIdentityOK,
+		SciPrecision:        cmd.Precision,
+		PeakDiskBytes:       0,
+		RAMPeakBytes:        res.RAMPeakBytes,
+		ElapsedMS:           res.ElapsedMS,
+		LocalCUCost:         0,
+		DiskReleased:        true,
+		OutputPath:          cmd.Output,
+		Certificate:         res.Certificate,
 	}
 }
 
@@ -767,6 +788,8 @@ func classifyError(err error) int {
 		errors.Is(err, dag.ErrTargetOutOfRange),
 		errors.Is(err, dag.ErrTooManyTargets),
 		errors.Is(err, fibc.ErrInvalidPrecision),
+		errors.Is(err, fastpath.ErrInvalidSequence),
+		errors.Is(err, sysinfo.ErrInvalidSequence),
 		errors.Is(err, sysinfo.ErrInvalidLeafLimbs):
 		return ExitUsage
 	case errors.Is(err, errVerifyIntegrity),
@@ -803,6 +826,7 @@ Usage:
   fibtitan help | -h | --help
 
 Flags:
+  --sequence <fib|lucas|pair>              Sequence to evaluate (default: fib)
   --engine <auto|inproc|cpu|cuda>          Execution engine (default: auto)
   --format <sci|bin|none>                  Output format (default: sci; bin opt-in with -o)
   -p, --precision <1..34>                  Scientific significant digits (default: 7)
@@ -811,8 +835,8 @@ Flags:
   --spill-dir <dir>                        Temporary OOC spill directory (purged on exit)
   --punch-hole / --no-punch-hole           Enable/disable FALLOC_FL_PUNCH_HOLE (default: true)
   --compact <auto|off|sb2|sb3>             Compact OOC decomposition mode (default: auto)
-  -o, --output <path>                      Opt-in atomic .fibc output path
-  --cert-out <path>                        Atomic TitanCert v1/v1.1 JSON output path (<= 4 KiB)
+  -o, --output <path>                      Opt-in atomic .fibc/.lucc output path
+  --cert-out <path>                        Atomic TitanCert v1/v1.1/v1.2 JSON output path
   --merkle-chunk <0|1M..64M>               Power-of-2 RFC 6962 Merkle chunk size
   --merkle-root <64-hex>                   Expected RFC 6962 Merkle root during verify
   --verify-merkle-chunk <idx>              Verify O(log C) RFC 6962 inclusion proof for chunk idx

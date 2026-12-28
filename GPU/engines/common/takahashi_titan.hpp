@@ -73,6 +73,7 @@ struct TitanEvalOptions {
     u64 ram_budget_bytes = 45ULL << 30U;   // Budget RAM <= 45 GiB WSL2 (E-05/E-09)
     std::string regime = "R2";             // "R2" | "R3"
     std::string engine_name = "cpu";       // "cpu" | "cuda"
+    std::string sequence = "fib";          // "fib" | "lucas" | "pair"
     std::string format = "sci";            // "sci" | "bin" | "none"
     std::string compact_mode = "auto";     // "auto" | "off" | "sb2" | "sb3"
     int sci_precision = 7;                 // [1, 34]
@@ -101,6 +102,7 @@ struct TitanCommittedItem {
     u64 n = 0;
     std::string engine;
     std::string regime;
+    std::string sequence;  // "" or "fib" (v1/v1.1), "lucas", "pair" (v1.2)
     u64 bitlen = 0;
     u64 limbs = 0;
     std::string fibc_sha256;
@@ -112,6 +114,15 @@ struct TitanCommittedItem {
     bool step_mod_ok = false;
     u64 merkle_chunk_bytes = 0;
     std::string merkle_root_sha256;
+    u64 lucas_bitlen = 0;
+    u64 lucas_limbs = 0;
+    std::string lucc_sha256;
+    std::string lucas_boundary_sha256;
+    std::vector<u64> lucas_low_limbs;
+    std::vector<u64> lucas_top_limbs;
+    std::string lucas_sci;
+    std::string lucas_merkle_root_sha256;
+    bool lucas_identity_ok = false;
 };
 
 enum class DagOp { SMALL, ADD_DELTA, TRIPLE, DOUBLE, DOUBLE_ADD1 };
@@ -144,13 +155,8 @@ public:
     ~TitanSessionState() noexcept { release(); }
 
     void set_committed_limbs(std::vector<u64> limbs) noexcept {
-        fast_limbs_.clear();
-        has_fast_limbs_ = false;
-        ooc_slab_.clear();
-        ooc_tracker_.reset();
-        bin_tmp_path_.clear();
-        bin_tmp_limbs_ = 0ULL;
-        has_ooc_slab_ = false;
+        clear_payload_only();
+        sequence_ = "fib";
         limbs_ = std::move(limbs);
         committed_ = true;
     }
@@ -160,38 +166,92 @@ public:
             set_committed_limbs(limbs.to_vector());
             return;
         }
-        limbs_.clear();
-        limbs_.shrink_to_fit();
-        ooc_slab_.clear();
-        ooc_tracker_.reset();
-        bin_tmp_path_.clear();
-        bin_tmp_limbs_ = 0ULL;
-        has_ooc_slab_ = false;
+        clear_payload_only();
+        sequence_ = "fib";
         fast_limbs_ = std::move(limbs);
         has_fast_limbs_ = true;
+        committed_ = true;
+    }
+
+    void set_committed_lucas_limbs(std::vector<u64> limbs) noexcept {
+        clear_payload_only();
+        sequence_ = "lucas";
+        lucas_limbs_ = std::move(limbs);
+        committed_ = true;
+    }
+
+    void set_committed_lucas_fast_limbs(HugeU64Vec limbs) {
+        if (limbs.size() < HugeU64Vec::THP_THRESHOLD_LIMBS) {
+            set_committed_lucas_limbs(limbs.to_vector());
+            return;
+        }
+        clear_payload_only();
+        sequence_ = "lucas";
+        lucas_fast_limbs_ = std::move(limbs);
+        has_lucas_fast_limbs_ = true;
+        committed_ = true;
+    }
+
+    void set_committed_pair_limbs(std::vector<u64> fib_limbs,
+                                  std::vector<u64> lucas_limbs) noexcept {
+        clear_payload_only();
+        sequence_ = "pair";
+        limbs_ = std::move(fib_limbs);
+        lucas_limbs_ = std::move(lucas_limbs);
+        committed_ = true;
+    }
+
+    void set_committed_pair_fast_limbs(HugeU64Vec fib_limbs, HugeU64Vec lucas_limbs) {
+        clear_payload_only();
+        sequence_ = "pair";
+        if (fib_limbs.size() < HugeU64Vec::THP_THRESHOLD_LIMBS) {
+            limbs_ = fib_limbs.to_vector();
+        } else {
+            fast_limbs_ = std::move(fib_limbs);
+            has_fast_limbs_ = true;
+        }
+        if (lucas_limbs.size() < HugeU64Vec::THP_THRESHOLD_LIMBS) {
+            lucas_limbs_ = lucas_limbs.to_vector();
+        } else {
+            lucas_fast_limbs_ = std::move(lucas_limbs);
+            has_lucas_fast_limbs_ = true;
+        }
         committed_ = true;
     }
 
     void set_committed_ooc(SlabBigInt slab,
                            std::unique_ptr<SlabDiskTracker> tracker,
                            u64 peak_disk_bytes) noexcept {
-        limbs_.clear();
-        limbs_.shrink_to_fit();
-        fast_limbs_.clear();
-        has_fast_limbs_ = false;
-        bin_tmp_path_.clear();
-        bin_tmp_limbs_ = 0ULL;
+        clear_payload_only();
+        sequence_ = "fib";
         ooc_slab_ = std::move(slab);
-        ooc_tracker_ = std::move(tracker);
-        if (ooc_tracker_) {
-            total_read_bytes_ = std::max(total_read_bytes_, ooc_tracker_->total_read_bytes());
-            total_write_bytes_ = std::max(total_write_bytes_, ooc_tracker_->total_write_bytes());
-            if (ooc_tracker_->has_io_backend()) {
-                io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
-            }
-        }
-        peak_disk_bytes_ = peak_disk_bytes;
+        attach_tracker(std::move(tracker), peak_disk_bytes);
         has_ooc_slab_ = true;
+        committed_ = true;
+    }
+
+    void set_committed_lucas_ooc(SlabBigInt slab,
+                                 std::unique_ptr<SlabDiskTracker> tracker,
+                                 u64 peak_disk_bytes) noexcept {
+        clear_payload_only();
+        sequence_ = "lucas";
+        lucas_ooc_slab_ = std::move(slab);
+        attach_tracker(std::move(tracker), peak_disk_bytes);
+        has_lucas_ooc_slab_ = true;
+        committed_ = true;
+    }
+
+    void set_committed_pair_ooc(SlabBigInt fib_slab,
+                                SlabBigInt lucas_slab,
+                                std::unique_ptr<SlabDiskTracker> tracker,
+                                u64 peak_disk_bytes) noexcept {
+        clear_payload_only();
+        sequence_ = "pair";
+        ooc_slab_ = std::move(fib_slab);
+        lucas_ooc_slab_ = std::move(lucas_slab);
+        attach_tracker(std::move(tracker), peak_disk_bytes);
+        has_ooc_slab_ = true;
+        has_lucas_ooc_slab_ = true;
         committed_ = true;
     }
 
@@ -199,35 +259,58 @@ public:
                                 u64 num_limbs,
                                 std::unique_ptr<SlabDiskTracker> tracker,
                                 u64 peak_disk_bytes) noexcept {
-        limbs_.clear();
-        limbs_.shrink_to_fit();
-        fast_limbs_.clear();
-        has_fast_limbs_ = false;
-        ooc_slab_.clear();
-        has_ooc_slab_ = false;
-        ooc_tracker_ = std::move(tracker);
-        if (ooc_tracker_) {
-            total_read_bytes_ = std::max(total_read_bytes_, ooc_tracker_->total_read_bytes());
-            total_write_bytes_ = std::max(total_write_bytes_, ooc_tracker_->total_write_bytes());
-            if (ooc_tracker_->has_io_backend()) {
-                io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
-            }
-        }
+        clear_payload_only();
+        sequence_ = "fib";
+        attach_tracker(std::move(tracker), peak_disk_bytes);
         bin_tmp_path_ = std::move(path);
         bin_tmp_limbs_ = num_limbs;
-        peak_disk_bytes_ = peak_disk_bytes;
         committed_ = true;
     }
 
+    void set_committed_bin_lucas_file(std::string path,
+                                      u64 lucas_limbs,
+                                      std::unique_ptr<SlabDiskTracker> tracker,
+                                      u64 peak_disk_bytes) noexcept {
+        clear_payload_only();
+        sequence_ = "lucas";
+        attach_tracker(std::move(tracker), peak_disk_bytes);
+        bin_tmp_path_ = std::move(path);
+        bin_tmp_lucas_limbs_ = lucas_limbs;
+        committed_ = true;
+    }
+
+    void set_committed_bin_pair_file(std::string path,
+                                     u64 fib_limbs,
+                                     u64 lucas_limbs,
+                                     std::unique_ptr<SlabDiskTracker> tracker,
+                                     u64 peak_disk_bytes) noexcept {
+        clear_payload_only();
+        sequence_ = "pair";
+        attach_tracker(std::move(tracker), peak_disk_bytes);
+        bin_tmp_path_ = std::move(path);
+        bin_tmp_limbs_ = fib_limbs;
+        bin_tmp_lucas_limbs_ = lucas_limbs;
+        committed_ = true;
+    }
+
+    [[nodiscard]] const std::string& sequence() const noexcept { return sequence_; }
     [[nodiscard]] const std::vector<u64>& committed_limbs() const noexcept { return limbs_; }
     [[nodiscard]] std::vector<u64>& mutable_limbs_for_test() noexcept { return limbs_; }
     [[nodiscard]] bool has_fast_limbs() const noexcept { return has_fast_limbs_; }
     [[nodiscard]] const HugeU64Vec& fast_limbs() const noexcept { return fast_limbs_; }
+    [[nodiscard]] const std::vector<u64>& lucas_committed_limbs() const noexcept {
+        return lucas_limbs_;
+    }
+    [[nodiscard]] bool has_lucas_fast_limbs() const noexcept { return has_lucas_fast_limbs_; }
+    [[nodiscard]] const HugeU64Vec& lucas_fast_limbs() const noexcept { return lucas_fast_limbs_; }
     [[nodiscard]] bool has_committed() const noexcept { return committed_; }
     [[nodiscard]] bool has_ooc_slab() const noexcept { return has_ooc_slab_; }
     [[nodiscard]] SlabBigInt& ooc_slab() noexcept { return ooc_slab_; }
+    [[nodiscard]] bool has_lucas_ooc_slab() const noexcept { return has_lucas_ooc_slab_; }
+    [[nodiscard]] SlabBigInt& lucas_ooc_slab() noexcept { return lucas_ooc_slab_; }
     [[nodiscard]] const std::string& bin_tmp_path() const noexcept { return bin_tmp_path_; }
     [[nodiscard]] u64 bin_tmp_limbs() const noexcept { return bin_tmp_limbs_; }
+    [[nodiscard]] u64 bin_tmp_lucas_limbs() const noexcept { return bin_tmp_lucas_limbs_; }
     [[nodiscard]] SlabDiskTracker* ooc_tracker() const noexcept { return ooc_tracker_.get(); }
     [[nodiscard]] u64 peak_disk_bytes() const noexcept {
         if (ooc_tracker_) {
@@ -255,18 +338,13 @@ public:
     }
 
     [[nodiscard]] size_t live_ram_bytes() const noexcept {
-        return (limbs_.size() + fast_limbs_.size()) * sizeof(u64);
+        return (limbs_.size() + fast_limbs_.size() + lucas_limbs_.size() +
+                lucas_fast_limbs_.size()) *
+               sizeof(u64);
     }
 
     void release() noexcept {
-        limbs_.clear();
-        limbs_.shrink_to_fit();
-        fast_limbs_.clear();
-        has_fast_limbs_ = false;
-        ooc_slab_.clear();
-        has_ooc_slab_ = false;
-        bin_tmp_path_.clear();
-        bin_tmp_limbs_ = 0ULL;
+        clear_payload_only();
         if (ooc_tracker_) {
             peak_disk_bytes_ = std::max(peak_disk_bytes_, ooc_tracker_->peak_bytes());
             total_read_bytes_ = std::max(total_read_bytes_, ooc_tracker_->total_read_bytes());
@@ -276,22 +354,60 @@ public:
             }
             ooc_tracker_.reset();
         }
+        sequence_ = "fib";
         committed_ = false;
     }
 
 private:
+    void clear_payload_only() noexcept {
+        limbs_.clear();
+        limbs_.shrink_to_fit();
+        fast_limbs_.clear();
+        has_fast_limbs_ = false;
+        lucas_limbs_.clear();
+        lucas_limbs_.shrink_to_fit();
+        lucas_fast_limbs_.clear();
+        has_lucas_fast_limbs_ = false;
+        ooc_slab_.clear();
+        has_ooc_slab_ = false;
+        lucas_ooc_slab_.clear();
+        has_lucas_ooc_slab_ = false;
+        bin_tmp_path_.clear();
+        bin_tmp_limbs_ = 0ULL;
+        bin_tmp_lucas_limbs_ = 0ULL;
+    }
+
+    void attach_tracker(std::unique_ptr<SlabDiskTracker> tracker, u64 peak_disk_bytes) noexcept {
+        ooc_tracker_ = std::move(tracker);
+        if (ooc_tracker_) {
+            total_read_bytes_ = std::max(total_read_bytes_, ooc_tracker_->total_read_bytes());
+            total_write_bytes_ = std::max(total_write_bytes_, ooc_tracker_->total_write_bytes());
+            if (ooc_tracker_->has_io_backend()) {
+                io_backend_mode_ = ooc_tracker_->io_backend_mode_str();
+            }
+        }
+        peak_disk_bytes_ = peak_disk_bytes;
+    }
+
+    std::string sequence_{"fib"};
     std::vector<u64> limbs_;
     HugeU64Vec fast_limbs_;
+    std::vector<u64> lucas_limbs_;
+    HugeU64Vec lucas_fast_limbs_;
     SlabBigInt ooc_slab_;
+    SlabBigInt lucas_ooc_slab_;
     std::unique_ptr<SlabDiskTracker> ooc_tracker_;
     std::string bin_tmp_path_;
     std::string io_backend_mode_;
     u64 bin_tmp_limbs_{0ULL};
+    u64 bin_tmp_lucas_limbs_{0ULL};
     u64 peak_disk_bytes_{0ULL};
     u64 total_read_bytes_{0ULL};
     u64 total_write_bytes_{0ULL};
     bool has_fast_limbs_{false};
+    bool has_lucas_fast_limbs_{false};
     bool has_ooc_slab_{false};
+    bool has_lucas_ooc_slab_{false};
     bool committed_{false};
 };
 
@@ -1153,6 +1269,36 @@ inline void div_exact_odd_mag_par(HugeU64Vec& v, ThreadPool& pool) {
     return {{f93}, std::move(v94)};
 }
 
+[[nodiscard]] inline bool is_valid_sequence(std::string_view seq) noexcept {
+    return seq.empty() || seq == "fib" || seq == "lucas" || seq == "pair";
+}
+
+[[nodiscard]] inline std::string_view normalized_sequence(std::string_view seq) noexcept {
+    return seq.empty() ? std::string_view("fib") : seq;
+}
+
+// Exact Lucas L(n) limbs for n <= SMALL_FIB_THRESHOLD (93): 1 limb for n <= 92, 2 limbs for n == 93.
+[[nodiscard]] inline std::vector<u64> lucas_small_limbs(u64 n) {
+    if (n == 0ULL) {
+        return {2ULL};
+    }
+    if (n == 1ULL) {
+        return {1ULL};
+    }
+    u128 a = 2U;
+    u128 b = 1U;
+    for (u64 i = 2ULL; i <= n; ++i) {
+        const u128 c = a + b;
+        a = b;
+        b = c;
+    }
+    std::vector<u64> out = {static_cast<u64>(b)};
+    if ((b >> 64U) != 0U) {
+        out.push_back(static_cast<u64>(b >> 64U));
+    }
+    return out;
+}
+
 // Takahashi-GMP 2-squares V3 doubling step on (F(m), F(m+1)) -> (F(2m), F(2m+1)).
 // Unsigned underflow-free for every m >= 1; in-place 2*b - 3*a +/- 2 saves 10.1 GiB peak RAM on F(125B).
 inline void takahashi_v3_double_pair_huge(u64 m,
@@ -1307,12 +1453,119 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
     return prod;
 }
 
-// Single-pass LSW->MSW commitment feeding SHA-256 (SHA-NI), optional parallel Merkle (24T SHA-NI),
-// parallel Montgomery step witnesses (M1, M2), boundary windows, sci61 and optional .fibc.tmp (E-02).
-[[nodiscard]] inline TitanCommittedItem commit_limbs_single_pass(
+// Unified 1-product Lucas target final step from (F(k), F(k+1)) to L(n) where k = n / 2.
+// Even n=2k: L(2k) = L(k)^2 - 2*(-1)^k (1 square, frees fk & fk1 before multiplying).
+// Odd n=2k+1: L(2k+1) = L(k)*L(k+1) - (-1)^k with L(k+1) = 2*F(k) + F(k+1) (1 product).
+[[nodiscard]] inline HugeU64Vec lucas_target_final_one_product_huge(u64 n,
+                                                                    HugeU64Vec fk,
+                                                                    HugeU64Vec fk1,
+                                                                    const TitanEvalOptions& opts,
+                                                                    ThreadPool& pool) {
+    check_not_stopped();
+    const u64 k = n >> 1U;
+    HugeU64Vec lk =
+        linear_comb_nonneg_par_huge(fk1.data(), fk1.size(), 2LL, fk.data(), fk.size(), -1LL, 0LL,
+                                    pool);
+    if ((n & 1ULL) == 0ULL) {
+        fk.clear();
+        fk1.clear();
+        HugeU64Vec prod =
+            mul_big_huge(lk.data(), lk.size(), lk.data(), lk.size(), true, opts, pool);
+        lk.clear();
+        if ((k & 1ULL) == 0ULL) {
+            sub_u64_huge_inplace(prod, 2ULL);
+        } else {
+            add_u64_huge_inplace(prod, 2ULL);
+        }
+        return prod;
+    }
+    HugeU64Vec lk1 =
+        linear_comb_nonneg_par_huge(fk.data(), fk.size(), 2LL, fk1.data(), fk1.size(), 1LL, 0LL,
+                                    pool);
+    fk.clear();
+    fk1.clear();
+    HugeU64Vec prod =
+        mul_big_huge(lk.data(), lk.size(), lk1.data(), lk1.size(), false, opts, pool);
+    lk.clear();
+    lk1.clear();
+    if ((k & 1ULL) == 0ULL) {
+        sub_u64_huge_inplace(prod, 1ULL);
+    } else {
+        add_u64_huge_inplace(prod, 1ULL);
+    }
+    return prod;
+}
+
+// Pair target final step from (F(k), F(k+1)) to (F(n), L(n)) in 2 products total (k = n / 2).
+[[nodiscard]] inline std::pair<HugeU64Vec, HugeU64Vec> pair_target_final_huge(
     u64 n,
-    int item_index,
-    bool parent_cassini_ok,
+    HugeU64Vec fk,
+    HugeU64Vec fk1,
+    const TitanEvalOptions& opts,
+    ThreadPool& pool) {
+    check_not_stopped();
+    const u64 k = n >> 1U;
+    HugeU64Vec lk =
+        linear_comb_nonneg_par_huge(fk1.data(), fk1.size(), 2LL, fk.data(), fk.size(), -1LL, 0LL,
+                                    pool);
+    if ((n & 1ULL) == 0ULL) {
+        fk1.clear();
+        HugeU64Vec fn =
+            mul_big_huge(fk.data(), fk.size(), lk.data(), lk.size(), false, opts, pool);
+        fk.clear();
+        HugeU64Vec ln =
+            mul_big_huge(lk.data(), lk.size(), lk.data(), lk.size(), true, opts, pool);
+        lk.clear();
+        if ((k & 1ULL) == 0ULL) {
+            sub_u64_huge_inplace(ln, 2ULL);
+        } else {
+            add_u64_huge_inplace(ln, 2ULL);
+        }
+        return {std::move(fn), std::move(ln)};
+    }
+    HugeU64Vec lk1 =
+        linear_comb_nonneg_par_huge(fk.data(), fk.size(), 2LL, fk1.data(), fk1.size(), 1LL, 0LL,
+                                    pool);
+    fk.clear();
+    HugeU64Vec fn =
+        mul_big_huge(fk1.data(), fk1.size(), lk.data(), lk.size(), false, opts, pool);
+    fk1.clear();
+    if ((k & 1ULL) == 0ULL) {
+        sub_u64_huge_inplace(fn, 1ULL);
+    } else {
+        add_u64_huge_inplace(fn, 1ULL);
+    }
+    HugeU64Vec ln =
+        mul_big_huge(lk.data(), lk.size(), lk1.data(), lk1.size(), false, opts, pool);
+    lk.clear();
+    lk1.clear();
+    if ((k & 1ULL) == 0ULL) {
+        sub_u64_huge_inplace(ln, 1ULL);
+    } else {
+        add_u64_huge_inplace(ln, 1ULL);
+    }
+    return {std::move(fn), std::move(ln)};
+}
+
+struct FrameCommitResult {
+    u64 bitlen = 0;
+    u64 limbs = 0;
+    std::string frame_sha256;
+    std::string boundary_sha256;
+    std::vector<u64> low_limbs;
+    std::vector<u64> top_limbs;
+    std::string sci;
+    bool step_mod_ok = false;
+    u64 mod_m1 = 0;
+    u64 mod_m2 = 0;
+    u64 merkle_chunk_bytes = 0;
+    std::string merkle_root_sha256;
+};
+
+// Single-pass LSW->MSW commitment for either FIBC v1 (is_lucas == false) or LUCC v1 (is_lucas == true).
+[[nodiscard]] inline FrameCommitResult commit_frame_single_pass(
+    u64 n,
+    bool is_lucas,
     const u64* limbs_ptr,
     size_t num_limbs_sz,
     const TitanEvalOptions& opts,
@@ -1322,12 +1575,19 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
     const u64 bitlen = bitlen_of(limbs_ptr, num_limbs_sz);
     const u64 num_limbs = static_cast<u64>(num_limbs_sz);
 
-    // Build canonical 24-byte FIBC v1 header.
+    // Build canonical 24-byte FIBC v1 or LUCC v1 header.
     uint8_t hdr[24];
-    hdr[0] = 'F';
-    hdr[1] = 'I';
-    hdr[2] = 'B';
-    hdr[3] = 'C';
+    if (is_lucas) {
+        hdr[0] = 'L';
+        hdr[1] = 'U';
+        hdr[2] = 'C';
+        hdr[3] = 'C';
+    } else {
+        hdr[0] = 'F';
+        hdr[1] = 'I';
+        hdr[2] = 'B';
+        hdr[3] = 'C';
+    }
     auto put_u32 = [](uint8_t* p, u32 v) {
         p[0] = static_cast<uint8_t>(v & 0xffU);
         p[1] = static_cast<uint8_t>((v >> 8U) & 0xffU);
@@ -1343,7 +1603,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
     put_u64(hdr + 8, n);
     put_u64(hdr + 16, bitlen);
 
-    std::array<uint8_t, 32> fibc_digest{};
+    std::array<uint8_t, 32> frame_digest{};
     std::array<uint8_t, 32> merkle_root{};
     bool has_merkle = (opts.merkle_chunk_bytes > 0ULL);
     u64 acc1 = 0ULL;
@@ -1351,8 +1611,6 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
 
     if (pool != nullptr && num_limbs_sz >= 65536U &&
         std::endian::native == std::endian::little) {
-        // Overlap linear FIBC SHA-NI (+ optional .fibc.tmp write) on 1 thread with 24T parallel
-        // SHA-NI Merkle + 24T Montgomery M1/M2!
         std::exception_ptr hash_exc;
         std::thread hash_thread([&]() {
             try {
@@ -1361,7 +1619,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                 if (bin_stream != nullptr) {
                     bin_stream->write(reinterpret_cast<const char*>(hdr), 24);
                     if (!bin_stream->good()) {
-                        throw std::runtime_error("failed writing FIBC header to output_tmp_path");
+                        throw std::runtime_error("failed writing frame header to output_tmp_path");
                     }
                     if (bytes_written_counter != nullptr) {
                         *bytes_written_counter += 24ULL;
@@ -1379,7 +1637,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                                           static_cast<std::streamsize>(take));
                         if (!bin_stream->good()) {
                             throw std::runtime_error(
-                                "failed writing FIBC limbs to output_tmp_path");
+                                "failed writing frame limbs to output_tmp_path");
                         }
                         if (bytes_written_counter != nullptr) {
                             *bytes_written_counter += static_cast<u64>(take);
@@ -1392,7 +1650,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                         throw std::runtime_error("failed flushing output_tmp_path");
                     }
                 }
-                fibc_digest = h.finalize();
+                frame_digest = h.finalize();
             } catch (...) {
                 hash_exc = std::current_exception();
             }
@@ -1418,8 +1676,8 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
             std::rethrow_exception(hash_exc);
         }
     } else {
-        Sha256 fibc_hasher;
-        fibc_hasher.update(hdr, 24);
+        Sha256 frame_hasher;
+        frame_hasher.update(hdr, 24);
 
         std::unique_ptr<MerkleTreeBuilder> merkle;
         if (has_merkle) {
@@ -1430,7 +1688,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
         if (bin_stream != nullptr) {
             bin_stream->write(reinterpret_cast<const char*>(hdr), 24);
             if (!bin_stream->good()) {
-                throw std::runtime_error("failed writing FIBC header to output_tmp_path");
+                throw std::runtime_error("failed writing frame header to output_tmp_path");
             }
             if (bytes_written_counter != nullptr) {
                 *bytes_written_counter += 24ULL;
@@ -1469,7 +1727,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                 base2_m = fm2.mont_mul(base2_m, fm2.r2);
             }
             const size_t nbytes = batch * 8;
-            fibc_hasher.update(io_buf.data(), nbytes);
+            frame_hasher.update(io_buf.data(), nbytes);
             if (merkle) {
                 merkle->update(io_buf.data(), nbytes);
             }
@@ -1477,7 +1735,7 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                 bin_stream->write(reinterpret_cast<const char*>(io_buf.data()),
                                   static_cast<std::streamsize>(nbytes));
                 if (!bin_stream->good()) {
-                    throw std::runtime_error("failed writing FIBC limbs to output_tmp_path");
+                    throw std::runtime_error("failed writing frame limbs to output_tmp_path");
                 }
                 if (bytes_written_counter != nullptr) {
                     *bytes_written_counter += static_cast<u64>(nbytes);
@@ -1492,15 +1750,16 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
                 throw std::runtime_error("failed flushing output_tmp_path");
             }
         }
-        fibc_digest = fibc_hasher.finalize();
+        frame_digest = frame_hasher.finalize();
         if (merkle) {
             merkle_root = merkle->finalize();
         }
     }
 
-    const u64 exp_m1 = fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M1);
-    const u64 exp_m2 = fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M2);
-    const bool step_mod_ok = (acc1 == exp_m1) && (acc2 == exp_m2);
+    const u64 exp_m1 = is_lucas ? fast_doubling_lucas_mod_u64(n, STEP_WITNESS_PRIME_M1)
+                                : fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M1);
+    const u64 exp_m2 = is_lucas ? fast_doubling_lucas_mod_u64(n, STEP_WITNESS_PRIME_M2)
+                                : fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M2);
 
     const size_t low_cnt = std::min<size_t>(num_limbs_sz, 8U);
     const size_t top_cnt = std::min<size_t>(num_limbs_sz, 8U);
@@ -1513,26 +1772,118 @@ inline void takahashi_v3_double_pair_huge_consume(u64 m,
 
     const u64 skipped = num_limbs - static_cast<u64>(top_cnt);
 
+    FrameCommitResult res;
+    res.bitlen = bitlen;
+    res.limbs = num_limbs;
+    res.frame_sha256 = Sha256::to_hex(frame_digest);
+    res.boundary_sha256 = Sha256::to_hex(
+        is_lucas ? compute_lucas_boundary_sha256(n, bitlen, num_limbs, low_limbs, top_limbs)
+                 : compute_boundary_sha256(n, bitlen, num_limbs, low_limbs, top_limbs));
+    res.low_limbs = std::move(low_limbs);
+    res.top_limbs = std::move(top_limbs);
+    res.sci = format_scientific_61(bitlen, res.top_limbs, skipped, opts.sci_precision);
+    res.step_mod_ok = (acc1 == exp_m1) && (acc2 == exp_m2);
+    res.mod_m1 = acc1;
+    res.mod_m2 = acc2;
+    if (has_merkle) {
+        res.merkle_chunk_bytes = opts.merkle_chunk_bytes;
+        res.merkle_root_sha256 = Sha256::to_hex(merkle_root);
+    }
+    return res;
+}
+
+[[nodiscard]] inline TitanCommittedItem build_committed_item_from_frames(
+    u64 n,
+    int item_index,
+    bool parent_cassini_ok,
+    std::string_view seq,
+    const TitanEvalOptions& opts,
+    const FrameCommitResult* fib_res,
+    const FrameCommitResult* lucas_res) {
     TitanCommittedItem item;
     item.item_index = item_index;
     item.n = n;
     item.engine = opts.engine_name;
     item.regime = opts.regime;
-    item.bitlen = bitlen;
-    item.limbs = num_limbs;
-    item.fibc_sha256 = Sha256::to_hex(fibc_digest);
-    item.boundary_sha256 =
-        Sha256::to_hex(compute_boundary_sha256(n, bitlen, num_limbs, low_limbs, top_limbs));
-    item.low_limbs = std::move(low_limbs);
-    item.top_limbs = std::move(top_limbs);
-    item.sci = format_scientific_61(bitlen, item.top_limbs, skipped, opts.sci_precision);
     item.parent_cassini_ok = parent_cassini_ok;
-    item.step_mod_ok = step_mod_ok;
-    if (has_merkle) {
-        item.merkle_chunk_bytes = opts.merkle_chunk_bytes;
-        item.merkle_root_sha256 = Sha256::to_hex(merkle_root);
+
+    if (seq == "fib") {
+        item.bitlen = fib_res->bitlen;
+        item.limbs = fib_res->limbs;
+        item.fibc_sha256 = fib_res->frame_sha256;
+        item.boundary_sha256 = fib_res->boundary_sha256;
+        item.low_limbs = fib_res->low_limbs;
+        item.top_limbs = fib_res->top_limbs;
+        item.sci = fib_res->sci;
+        item.step_mod_ok = fib_res->step_mod_ok;
+        item.merkle_chunk_bytes = fib_res->merkle_chunk_bytes;
+        item.merkle_root_sha256 = fib_res->merkle_root_sha256;
+        return item;
     }
+
+    item.sequence = std::string(seq);
+    if (seq == "lucas") {
+        const u64 fn_m1 = fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M1);
+        const u64 fn_m2 = fast_doubling_mod_u64(n, STEP_WITNESS_PRIME_M2);
+        const bool pell_ok =
+            check_pell_identity_mod_u64(n, fn_m1, lucas_res->mod_m1, STEP_WITNESS_PRIME_M1) &&
+            check_pell_identity_mod_u64(n, fn_m2, lucas_res->mod_m2, STEP_WITNESS_PRIME_M2);
+        item.lucas_bitlen = lucas_res->bitlen;
+        item.lucas_limbs = lucas_res->limbs;
+        item.lucc_sha256 = lucas_res->frame_sha256;
+        item.lucas_boundary_sha256 = lucas_res->boundary_sha256;
+        item.lucas_low_limbs = lucas_res->low_limbs;
+        item.lucas_top_limbs = lucas_res->top_limbs;
+        item.lucas_sci = lucas_res->sci;
+        item.merkle_chunk_bytes = lucas_res->merkle_chunk_bytes;
+        item.lucas_merkle_root_sha256 = lucas_res->merkle_root_sha256;
+        item.step_mod_ok = lucas_res->step_mod_ok && pell_ok;
+        item.lucas_identity_ok = item.step_mod_ok;
+        return item;
+    }
+
+    // seq == "pair"
+    const bool pell_ok =
+        check_pell_identity_mod_u64(n, fib_res->mod_m1, lucas_res->mod_m1, STEP_WITNESS_PRIME_M1) &&
+        check_pell_identity_mod_u64(n, fib_res->mod_m2, lucas_res->mod_m2, STEP_WITNESS_PRIME_M2);
+    item.bitlen = fib_res->bitlen;
+    item.limbs = fib_res->limbs;
+    item.fibc_sha256 = fib_res->frame_sha256;
+    item.boundary_sha256 = fib_res->boundary_sha256;
+    item.low_limbs = fib_res->low_limbs;
+    item.top_limbs = fib_res->top_limbs;
+    item.sci = fib_res->sci;
+    item.merkle_chunk_bytes = fib_res->merkle_chunk_bytes;
+    item.merkle_root_sha256 = fib_res->merkle_root_sha256;
+
+    item.lucas_bitlen = lucas_res->bitlen;
+    item.lucas_limbs = lucas_res->limbs;
+    item.lucc_sha256 = lucas_res->frame_sha256;
+    item.lucas_boundary_sha256 = lucas_res->boundary_sha256;
+    item.lucas_low_limbs = lucas_res->low_limbs;
+    item.lucas_top_limbs = lucas_res->top_limbs;
+    item.lucas_sci = lucas_res->sci;
+    item.lucas_merkle_root_sha256 = lucas_res->merkle_root_sha256;
+    item.lucas_identity_ok = lucas_res->step_mod_ok && pell_ok;
+    item.step_mod_ok = fib_res->step_mod_ok && item.lucas_identity_ok;
     return item;
+}
+
+// Legacy wrapper committing Fibonacci FIBC v1 single-pass.
+[[nodiscard]] inline TitanCommittedItem commit_limbs_single_pass(
+    u64 n,
+    int item_index,
+    bool parent_cassini_ok,
+    const u64* limbs_ptr,
+    size_t num_limbs_sz,
+    const TitanEvalOptions& opts,
+    std::ofstream* bin_stream,
+    u64* bytes_written_counter,
+    ThreadPool* pool = nullptr) {
+    const FrameCommitResult fib_res = commit_frame_single_pass(
+        n, false, limbs_ptr, num_limbs_sz, opts, bin_stream, bytes_written_counter, pool);
+    return build_committed_item_from_frames(n, item_index, parent_cassini_ok, "fib", opts,
+                                            &fib_res, nullptr);
 }
 
 [[nodiscard]] inline TitanCommittedItem commit_limbs_single_pass(
@@ -1947,30 +2298,48 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
     // Fused single-pass OOC Lucas prep: simultaneously compute L(k) = 2*F(k+1) - F(k) (eliminating
     // the 20.2 GiB two_fk1 temp slab) AND parent Cassini M1 residues (zero-DIVQ 24T FastMod63)!
     const bool is_odd_n = ((target_n & 1ULL) != 0ULL);
-    const int final_delta = is_odd_n ? (((k & 1ULL) == 0ULL) ? -1 : 1) : 0;
+    if (!is_valid_sequence(opts.sequence)) {
+        throw std::invalid_argument("sequence must be fib, lucas, or pair");
+    }
+    const std::string_view seq = normalized_sequence(opts.sequence);
+    const bool need_lucas = (seq == "lucas" || seq == "pair");
+    const bool need_lk1 = is_odd_n && need_lucas;
+
     SlabBigInt lk;
+    SlabBigInt lk1;
     bool parent_cassini_ok = true;
     {
         const u64 n_lk = std::max(fm.size_limbs(), fm1.size_limbs());
         const bool lk_on_disk = !ctx.io.spill_dir.empty() && fm1.size_limbs() > ctx.leaf_limbs;
         if (lk_on_disk) {
             lk.init_disk(ctx.io, ctx.tracker, 0);
+            if (need_lk1) {
+                lk1.init_disk(ctx.io, ctx.tracker, 0);
+            }
         } else {
             lk.init_ram_uninit(n_lk + 1ULL);
+            if (need_lk1) {
+                lk1.init_ram_uninit(n_lk + 1ULL);
+            }
         }
         const size_t w = static_cast<size_t>(
             std::min<u64>(std::max<size_t>(1U, ctx.stream_window_limbs), std::max<u64>(n_lk, 1ULL)));
         HugeU64Vec b_fm = HugeU64Vec::alloc_uninit(w);
         HugeU64Vec b_fm1 = HugeU64Vec::alloc_uninit(w);
         HugeU64Vec b_lk;
+        HugeU64Vec b_lk1;
         if (lk_on_disk) {
             b_lk = HugeU64Vec::alloc_uninit(w);
+            if (need_lk1) {
+                b_lk1 = HugeU64Vec::alloc_uninit(w);
+            }
         }
         const FastMod63 fm_m1(STEP_WITNESS_PRIME_M1);
         u64 a_m1 = 0ULL;
         u64 b_m1 = 0ULL;
         u64 pow_m1 = 1ULL;
         __int128 carry = 0;
+        u128 carry_lk1 = 0;
 
         for (u64 off = 0; off < n_lk; off += w) {
             const size_t batch =
@@ -1978,8 +2347,15 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
             fm.read_window(off, b_fm.data(), batch);
             fm1.read_window(off, b_fm1.data(), batch);
 
-            // Punch dead parent half on-the-fly during Lucas prep (cuts peak disk by 20.2 GiB!)
-            if (is_odd_n && fm.is_on_disk()) {
+            // Punch dead parent half(ves) on-the-fly during Lucas prep.
+            if (seq == "lucas") {
+                if (fm.is_on_disk()) {
+                    fm.punch_consumed_prefix_limbs(off + batch);
+                }
+                if (fm1.is_on_disk()) {
+                    fm1.punch_consumed_prefix_limbs(off + batch);
+                }
+            } else if (is_odd_n && fm.is_on_disk()) {
                 fm.punch_consumed_prefix_limbs(off + batch);
             } else if (!is_odd_n && fm1.is_on_disk()) {
                 fm1.punch_consumed_prefix_limbs(off + batch);
@@ -2047,6 +2423,19 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
             if (lk_on_disk) {
                 lk.write_window(off, b_lk.data(), batch);
             }
+
+            if (need_lk1) {
+                u64* dst1 = lk_on_disk ? b_lk1.data() : (lk1.ram_data() + off);
+                for (size_t i = 0; i < batch; ++i) {
+                    const u128 s = 2U * static_cast<u128>(b_fm[i]) +
+                                   static_cast<u128>(b_fm1[i]) + carry_lk1;
+                    dst1[i] = static_cast<u64>(s);
+                    carry_lk1 = s >> 64U;
+                }
+                if (lk_on_disk) {
+                    lk1.write_window(off, b_lk1.data(), batch);
+                }
+            }
         }
         if (carry < 0) {
             throw std::runtime_error("OOC Lucas prep underflow in 2*F(k+1) - F(k)");
@@ -2059,36 +2448,27 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
         }
         lk.set_logical_limbs(lk_len);
         lk.trim_trailing_zeros(w);
+
+        if (need_lk1) {
+            u64 lk1_len = n_lk;
+            if (carry_lk1 > 0U) {
+                const u64 c1 = static_cast<u64>(carry_lk1);
+                lk1.write_window(n_lk, &c1, 1U);
+                lk1_len = n_lk + 1ULL;
+            }
+            lk1.set_logical_limbs(lk1_len);
+            lk1.trim_trailing_zeros(w);
+        }
         parent_cassini_ok = check_cassini_residues_m1(k, a_m1, b_m1);
     }
 
-    if (is_odd_n) {
+    if (seq == "lucas") {
+        fm.clear();
+        fm1.clear();
+    } else if (is_odd_n) {
         fm.clear();
     } else {
         fm1.clear();
-    }
-    SlabBigInt& lhs_op = is_odd_n ? fm1 : fm;
-
-    const u64 expected_bitlen = estimate_fib_bitlen_exact(target_n);
-    const u64 expected_limbs =
-        (expected_bitlen == 0ULL) ? 0ULL : ((expected_bitlen - 1ULL) / 64ULL + 1ULL);
-
-    uint8_t hdr[24];
-    hdr[0] = 'F';
-    hdr[1] = 'I';
-    hdr[2] = 'B';
-    hdr[3] = 'C';
-    ckpt_detail::put_u32_le(hdr + 4, 1U);
-    ckpt_detail::put_u64_le(hdr + 8, target_n);
-    ckpt_detail::put_u64_le(hdr + 16, expected_bitlen);
-
-    Sha256 fibc_hasher;
-    fibc_hasher.update(hdr, 24U);
-
-    std::unique_ptr<StreamingParallelMerkle> merkle;
-    if (opts.merkle_chunk_bytes > 0ULL) {
-        merkle = std::make_unique<StreamingParallelMerkle>(opts.merkle_chunk_bytes);
-        merkle->update(hdr, 24U, &pool);
     }
 
     std::unique_ptr<std::ofstream> bin_out;
@@ -2102,186 +2482,319 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
         if (!bin_out->good()) {
             throw std::runtime_error("unable to open output_tmp_path for writing");
         }
-        bin_out->write(reinterpret_cast<const char*>(hdr), 24);
-        if (!bin_out->good()) {
-            throw std::runtime_error("failed writing FIBC header to output_tmp_path");
-        }
-        bin_bytes_written = 24ULL;
     }
 
-    SlabBigInt result_slab;
-    if (opts.format != "bin" && !ctx.io.spill_dir.empty() && expected_limbs > ctx.leaf_limbs) {
-        result_slab.init_disk(ctx.io, ctx.tracker, 0);
-    }
-
-    const FastMod63 fm1_w(STEP_WITNESS_PRIME_M1);
-    const FastMod63 fm2_w(STEP_WITNESS_PRIME_M2);
-    u64 pow1_w = 1ULL;
-    u64 acc1 = 0ULL;
-    u64 pow2_w = 1ULL;
-    u64 acc2 = 0ULL;
-
-    std::vector<u64> low_limbs;
-    low_limbs.reserve(8U);
-    std::array<u64, 8> top_ring{};
-    u64 streamed_limbs = 0ULL;
     u64 combined_peak = 0ULL;
 
-    u64 adj_carry = (final_delta == 1) ? 1ULL : 0ULL;
-    u64 adj_borrow = (final_delta == -1) ? 1ULL : 0ULL;
-    std::vector<u64> adj_buf;
-    std::vector<uint8_t> byte_buf;
+    auto stream_final_frame = [&](bool is_lucas_frame,
+                                  int final_delta,
+                                  SlabBigInt& op_a,
+                                  SlabBigInt& op_b,
+                                  bool is_square_op,
+                                  bool allow_punch_inputs,
+                                  SlabBigInt& out_slab) -> FrameCommitResult {
+        const u64 expected_bitlen = is_lucas_frame ? estimate_lucas_bitlen_exact(target_n)
+                                                   : estimate_fib_bitlen_exact(target_n);
+        const u64 expected_limbs =
+            (expected_bitlen == 0ULL) ? 0ULL : ((expected_bitlen - 1ULL) / 64ULL + 1ULL);
 
-    auto consume_final_limbs = [&](const u64* ptr, size_t cnt) {
-        if (cnt == 0U) {
-            return;
-        }
-        const u64 write_off = streamed_limbs;
-        const size_t nbytes = cnt * sizeof(u64);
-        for (size_t i = 0; i < cnt && low_limbs.size() < 8U; ++i) {
-            low_limbs.push_back(ptr[i]);
-        }
-        const size_t tail_start = (cnt > 8U) ? (cnt - 8U) : 0U;
-        for (size_t i = tail_start; i < cnt; ++i) {
-            top_ring[static_cast<size_t>((streamed_limbs + i) & 7ULL)] = ptr[i];
-        }
-        streamed_limbs += static_cast<u64>(cnt);
-
-        const uint8_t* raw_bytes = nullptr;
-        if constexpr (std::endian::native == std::endian::little) {
-            raw_bytes = reinterpret_cast<const uint8_t*>(ptr);
+        uint8_t hdr[24];
+        if (is_lucas_frame) {
+            hdr[0] = 'L';
+            hdr[1] = 'U';
+            hdr[2] = 'C';
+            hdr[3] = 'C';
         } else {
-            if (byte_buf.size() < nbytes) {
-                byte_buf.resize(nbytes);
-            }
-            for (size_t i = 0; i < cnt; ++i) {
-                ckpt_detail::put_u64_le(byte_buf.data() + i * 8U, ptr[i]);
-            }
-            raw_bytes = byte_buf.data();
+            hdr[0] = 'F';
+            hdr[1] = 'I';
+            hdr[2] = 'B';
+            hdr[3] = 'C';
+        }
+        ckpt_detail::put_u32_le(hdr + 4, 1U);
+        ckpt_detail::put_u64_le(hdr + 8, target_n);
+        ckpt_detail::put_u64_le(hdr + 16, expected_bitlen);
+
+        Sha256 frame_hasher;
+        frame_hasher.update(hdr, 24U);
+
+        std::unique_ptr<StreamingParallelMerkle> merkle;
+        if (opts.merkle_chunk_bytes > 0ULL) {
+            merkle = std::make_unique<StreamingParallelMerkle>(opts.merkle_chunk_bytes);
+            merkle->update(hdr, 24U, &pool);
         }
 
-        std::vector<u64> w_mods;
-        if (cnt >= 65536U && pool.thread_count() > 1U) {
-            // Overlap linear FIBC SHA-NI (Thread 1) + disk write (Thread 2) + 24T Merkle & M1/M2!
-            std::exception_ptr hash_exc;
-            std::exception_ptr io_exc;
-            std::thread hash_thread([&]() {
-                try {
-                    fibc_hasher.update(raw_bytes, nbytes);
-                } catch (...) {
-                    hash_exc = std::current_exception();
+        if (bin_out) {
+            bin_out->write(reinterpret_cast<const char*>(hdr), 24);
+            if (!bin_out->good()) {
+                throw std::runtime_error("failed writing OOC frame header to output_tmp_path");
+            }
+            bin_bytes_written += 24ULL;
+        } else if (!ctx.io.spill_dir.empty() && expected_limbs > ctx.leaf_limbs) {
+            out_slab.init_disk(ctx.io, ctx.tracker, 0);
+        }
+
+        const FastMod63 fm1_w(STEP_WITNESS_PRIME_M1);
+        const FastMod63 fm2_w(STEP_WITNESS_PRIME_M2);
+        u64 pow1_w = 1ULL;
+        u64 acc1 = 0ULL;
+        u64 pow2_w = 1ULL;
+        u64 acc2 = 0ULL;
+
+        std::vector<u64> low_limbs;
+        low_limbs.reserve(8U);
+        std::array<u64, 8> top_ring{};
+        u64 streamed_limbs = 0ULL;
+
+        u64 adj_carry = (final_delta > 0) ? static_cast<u64>(final_delta) : 0ULL;
+        u64 adj_borrow = (final_delta < 0) ? static_cast<u64>(-final_delta) : 0ULL;
+        std::vector<u64> adj_buf;
+        std::vector<uint8_t> byte_buf;
+
+        auto consume_final_limbs = [&](const u64* ptr, size_t cnt) {
+            if (cnt == 0U) {
+                return;
+            }
+            const u64 write_off = streamed_limbs;
+            const size_t nbytes = cnt * sizeof(u64);
+            for (size_t i = 0; i < cnt && low_limbs.size() < 8U; ++i) {
+                low_limbs.push_back(ptr[i]);
+            }
+            const size_t tail_start = (cnt > 8U) ? (cnt - 8U) : 0U;
+            for (size_t i = tail_start; i < cnt; ++i) {
+                top_ring[static_cast<size_t>((streamed_limbs + i) & 7ULL)] = ptr[i];
+            }
+            streamed_limbs += static_cast<u64>(cnt);
+
+            const uint8_t* raw_bytes = nullptr;
+            if constexpr (std::endian::native == std::endian::little) {
+                raw_bytes = reinterpret_cast<const uint8_t*>(ptr);
+            } else {
+                if (byte_buf.size() < nbytes) {
+                    byte_buf.resize(nbytes);
                 }
-            });
-            std::thread io_thread([&]() {
-                try {
-                    if (bin_out) {
-                        bin_out->write(reinterpret_cast<const char*>(raw_bytes),
-                                       static_cast<std::streamsize>(nbytes));
-                        if (!bin_out->good()) {
-                            throw std::runtime_error(
-                                "failed writing OOC FIBC limbs to output_tmp_path");
-                        }
-                    } else {
-                        result_slab.write_window(write_off, ptr, cnt);
+                for (size_t i = 0; i < cnt; ++i) {
+                    ckpt_detail::put_u64_le(byte_buf.data() + i * 8U, ptr[i]);
+                }
+                raw_bytes = byte_buf.data();
+            }
+
+            std::vector<u64> w_mods;
+            if (cnt >= 65536U && pool.thread_count() > 1U) {
+                std::exception_ptr hash_exc;
+                std::exception_ptr io_exc;
+                std::thread hash_thread([&]() {
+                    try {
+                        frame_hasher.update(raw_bytes, nbytes);
+                    } catch (...) {
+                        hash_exc = std::current_exception();
                     }
+                });
+                std::thread io_thread([&]() {
+                    try {
+                        if (bin_out) {
+                            bin_out->write(reinterpret_cast<const char*>(raw_bytes),
+                                           static_cast<std::streamsize>(nbytes));
+                            if (!bin_out->good()) {
+                                throw std::runtime_error(
+                                    "failed writing OOC frame limbs to output_tmp_path");
+                            }
+                        } else {
+                            out_slab.write_window(write_off, ptr, cnt);
+                        }
+                    } catch (...) {
+                        io_exc = std::current_exception();
+                    }
+                });
+                std::exception_ptr main_exc;
+                try {
+                    if (merkle) {
+                        merkle->update(raw_bytes, nbytes, &pool);
+                    }
+                    w_mods = mod_limbs_multi_fast(
+                        ptr, cnt, {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2}, &pool);
                 } catch (...) {
-                    io_exc = std::current_exception();
+                    main_exc = std::current_exception();
                 }
-            });
-            std::exception_ptr main_exc;
-            try {
+                hash_thread.join();
+                io_thread.join();
+                if (main_exc) {
+                    std::rethrow_exception(main_exc);
+                }
+                if (hash_exc) {
+                    std::rethrow_exception(hash_exc);
+                }
+                if (io_exc) {
+                    std::rethrow_exception(io_exc);
+                }
+                if (bin_out) {
+                    bin_bytes_written += static_cast<u64>(nbytes);
+                }
+            } else {
+                frame_hasher.update(raw_bytes, nbytes);
                 if (merkle) {
                     merkle->update(raw_bytes, nbytes, &pool);
                 }
                 w_mods = mod_limbs_multi_fast(
-                    ptr, cnt, {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2}, &pool);
-            } catch (...) {
-                main_exc = std::current_exception();
-            }
-            hash_thread.join();
-            io_thread.join();
-            if (main_exc) {
-                std::rethrow_exception(main_exc);
-            }
-            if (hash_exc) {
-                std::rethrow_exception(hash_exc);
-            }
-            if (io_exc) {
-                std::rethrow_exception(io_exc);
-            }
-            if (bin_out) {
-                bin_bytes_written += static_cast<u64>(nbytes);
-            }
-        } else {
-            fibc_hasher.update(raw_bytes, nbytes);
-            if (merkle) {
-                merkle->update(raw_bytes, nbytes, &pool);
-            }
-            w_mods = mod_limbs_multi_fast(
-                ptr, cnt, {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2}, nullptr);
-            if (bin_out) {
-                bin_out->write(reinterpret_cast<const char*>(raw_bytes),
-                               static_cast<std::streamsize>(nbytes));
-                if (!bin_out->good()) {
-                    throw std::runtime_error("failed writing OOC FIBC limbs to output_tmp_path");
+                    ptr, cnt, {STEP_WITNESS_PRIME_M1, STEP_WITNESS_PRIME_M2}, nullptr);
+                if (bin_out) {
+                    bin_out->write(reinterpret_cast<const char*>(raw_bytes),
+                                   static_cast<std::streamsize>(nbytes));
+                    if (!bin_out->good()) {
+                        throw std::runtime_error(
+                            "failed writing OOC frame limbs to output_tmp_path");
+                    }
+                    bin_bytes_written += static_cast<u64>(nbytes);
+                } else {
+                    out_slab.write_window(write_off, ptr, cnt);
                 }
-                bin_bytes_written += static_cast<u64>(nbytes);
-            } else {
-                result_slab.write_window(write_off, ptr, cnt);
             }
-        }
 
-        acc1 += fm1_w.mul(w_mods[0], pow1_w);
-        if (acc1 >= fm1_w.p) {
-            acc1 -= fm1_w.p;
-        }
-        pow1_w = fm1_w.mul(pow1_w, fm1_w.pow(fm1_w.r1, static_cast<u64>(cnt)));
+            acc1 += fm1_w.mul(w_mods[0], pow1_w);
+            if (acc1 >= fm1_w.p) {
+                acc1 -= fm1_w.p;
+            }
+            pow1_w = fm1_w.mul(pow1_w, fm1_w.pow(fm1_w.r1, static_cast<u64>(cnt)));
 
-        acc2 += fm2_w.mul(w_mods[1], pow2_w);
-        if (acc2 >= fm2_w.p) {
-            acc2 -= fm2_w.p;
-        }
-        pow2_w = fm2_w.mul(pow2_w, fm2_w.pow(fm2_w.r1, static_cast<u64>(cnt)));
+            acc2 += fm2_w.mul(w_mods[1], pow2_w);
+            if (acc2 >= fm2_w.p) {
+                acc2 -= fm2_w.p;
+            }
+            pow2_w = fm2_w.mul(pow2_w, fm2_w.pow(fm2_w.r1, static_cast<u64>(cnt)));
 
-        combined_peak = std::max(combined_peak, tracker->live_bytes() + bin_bytes_written);
-    };
+            combined_peak = std::max(combined_peak, tracker->live_bytes() + bin_bytes_written);
+        };
 
-    FinalStreamSink lucas_sink;
-    lucas_sink.on_limbs = [&](const u64* ptr, size_t cnt) {
-        check_not_stopped();
-        if (adj_carry == 0ULL && adj_borrow == 0ULL) {
-            consume_final_limbs(ptr, cnt);
-            return;
-        }
-        adj_buf.assign(ptr, ptr + cnt);
+        FinalStreamSink sink;
+        sink.on_limbs = [&](const u64* ptr, size_t cnt) {
+            check_not_stopped();
+            if (adj_carry == 0ULL && adj_borrow == 0ULL) {
+                consume_final_limbs(ptr, cnt);
+                return;
+            }
+            adj_buf.assign(ptr, ptr + cnt);
+            if (adj_carry != 0ULL) {
+                for (size_t i = 0; i < cnt && adj_carry != 0ULL; ++i) {
+                    const u64 v = adj_buf[i] + adj_carry;
+                    adj_carry = (v < adj_buf[i]) ? 1ULL : 0ULL;
+                    adj_buf[i] = v;
+                }
+            } else if (adj_borrow != 0ULL) {
+                for (size_t i = 0; i < cnt && adj_borrow != 0ULL; ++i) {
+                    const u64 orig = adj_buf[i];
+                    adj_buf[i] = orig - adj_borrow;
+                    adj_borrow = (orig < adj_borrow) ? 1ULL : 0ULL;
+                }
+            }
+            consume_final_limbs(adj_buf.data(), cnt);
+        };
+
+        SlabBigInt unused_out;
+        ooc_mul_slab(op_a, op_b, unused_out, is_square_op, allow_punch_inputs, opts, ctx, &sink);
+
         if (adj_carry != 0ULL) {
-            for (size_t i = 0; i < cnt && adj_carry != 0ULL; ++i) {
-                const u64 v = adj_buf[i] + adj_carry;
-                adj_carry = (v < adj_buf[i]) ? 1ULL : 0ULL;
-                adj_buf[i] = v;
-            }
-        } else if (adj_borrow != 0ULL) {
-            for (size_t i = 0; i < cnt && adj_borrow != 0ULL; ++i) {
-                const u64 orig = adj_buf[i];
-                adj_buf[i] = orig - adj_borrow;
-                adj_borrow = (orig < adj_borrow) ? 1ULL : 0ULL;
-            }
+            consume_final_limbs(&adj_carry, 1U);
+            adj_carry = 0ULL;
         }
-        consume_final_limbs(adj_buf.data(), cnt);
+        if (adj_borrow != 0ULL) {
+            throw std::underflow_error("OOC final step borrow underflow");
+        }
+
+        if (!bin_out) {
+            out_slab.set_logical_limbs(streamed_limbs);
+        }
+
+        if (streamed_limbs != expected_limbs) {
+            throw std::runtime_error("OOC final limb count mismatch against ExactBitlen");
+        }
+
+        const size_t top_cnt = static_cast<size_t>(std::min<u64>(streamed_limbs, 8ULL));
+        std::vector<u64> top_limbs(top_cnt);
+        for (size_t i = 0; i < top_cnt; ++i) {
+            const u64 limb_idx = streamed_limbs - top_cnt + i;
+            top_limbs[i] = top_ring[static_cast<size_t>(limb_idx & 7ULL)];
+        }
+
+        u64 actual_bitlen = 0ULL;
+        if (!top_limbs.empty() && top_limbs.back() != 0ULL) {
+            actual_bitlen =
+                64ULL * (streamed_limbs - 1ULL) +
+                static_cast<u64>(64U - static_cast<u32>(std::countl_zero(top_limbs.back())));
+        }
+        if (actual_bitlen != expected_bitlen) {
+            throw std::runtime_error("OOC final bitlen mismatch against ExactBitlen");
+        }
+
+        const u64 exp_m1 = is_lucas_frame ? fast_doubling_lucas_mod_u64(target_n, STEP_WITNESS_PRIME_M1)
+                                          : fast_doubling_mod_u64(target_n, STEP_WITNESS_PRIME_M1);
+        const u64 exp_m2 = is_lucas_frame ? fast_doubling_lucas_mod_u64(target_n, STEP_WITNESS_PRIME_M2)
+                                          : fast_doubling_mod_u64(target_n, STEP_WITNESS_PRIME_M2);
+        const u64 skipped = streamed_limbs - static_cast<u64>(top_cnt);
+
+        FrameCommitResult res;
+        res.bitlen = actual_bitlen;
+        res.limbs = streamed_limbs;
+        res.frame_sha256 = Sha256::to_hex(frame_hasher.finalize());
+        res.boundary_sha256 = Sha256::to_hex(
+            is_lucas_frame
+                ? compute_lucas_boundary_sha256(target_n, actual_bitlen, streamed_limbs, low_limbs,
+                                                top_limbs)
+                : compute_boundary_sha256(target_n, actual_bitlen, streamed_limbs, low_limbs,
+                                          top_limbs));
+        res.low_limbs = std::move(low_limbs);
+        res.top_limbs = std::move(top_limbs);
+        res.sci = format_scientific_61(actual_bitlen, res.top_limbs, skipped, opts.sci_precision);
+        res.step_mod_ok = (acc1 == exp_m1) && (acc2 == exp_m2);
+        res.mod_m1 = acc1;
+        res.mod_m2 = acc2;
+        if (merkle) {
+            res.merkle_chunk_bytes = opts.merkle_chunk_bytes;
+            res.merkle_root_sha256 = Sha256::to_hex(merkle->finalize());
+        }
+        return res;
     };
 
-    SlabBigInt unused_out;
     const bool can_punch_inputs = opts.resume_path.empty();
-    ooc_mul_slab(lhs_op, lk, unused_out, false, can_punch_inputs, opts, ctx, &lucas_sink);
-    lhs_op.clear();
-    lk.clear();
+    const int fib_delta = is_odd_n ? (((k & 1ULL) == 0ULL) ? -1 : 1) : 0;
+    const int lucas_delta = is_odd_n ? (((k & 1ULL) == 0ULL) ? -1 : 1)
+                                     : (((k & 1ULL) == 0ULL) ? -2 : 2);
 
-    if (adj_carry != 0ULL) {
-        consume_final_limbs(&adj_carry, 1U);
-        adj_carry = 0ULL;
-    }
-    if (adj_borrow != 0ULL) {
-        throw std::underflow_error("OOC Lucas final step borrow underflow");
+    FrameCommitResult fib_res;
+    FrameCommitResult lucas_res;
+    SlabBigInt fib_result_slab;
+    SlabBigInt lucas_result_slab;
+
+    if (seq == "fib") {
+        SlabBigInt& lhs_op = is_odd_n ? fm1 : fm;
+        fib_res = stream_final_frame(false, fib_delta, lhs_op, lk, false, can_punch_inputs,
+                                     fib_result_slab);
+        lhs_op.clear();
+        lk.clear();
+    } else if (seq == "lucas") {
+        if (is_odd_n) {
+            lucas_res = stream_final_frame(true, lucas_delta, lk, lk1, false, can_punch_inputs,
+                                           lucas_result_slab);
+            lk.clear();
+            lk1.clear();
+        } else {
+            lucas_res = stream_final_frame(true, lucas_delta, lk, lk, true, can_punch_inputs,
+                                           lucas_result_slab);
+            lk.clear();
+        }
+    } else {
+        // seq == "pair": Frame 1 = FIBC (keep lk alive), Frame 2 = LUCC (can punch inputs).
+        SlabBigInt& lhs_op = is_odd_n ? fm1 : fm;
+        fib_res = stream_final_frame(false, fib_delta, lhs_op, lk, false, false, fib_result_slab);
+        lhs_op.clear();
+        if (is_odd_n) {
+            lucas_res = stream_final_frame(true, lucas_delta, lk, lk1, false, can_punch_inputs,
+                                           lucas_result_slab);
+            lk.clear();
+            lk1.clear();
+        } else {
+            lucas_res = stream_final_frame(true, lucas_delta, lk, lk, true, can_punch_inputs,
+                                           lucas_result_slab);
+            lk.clear();
+        }
     }
 
     if (bin_out) {
@@ -2290,61 +2803,35 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
             throw std::runtime_error("failed flushing OOC output_tmp_path");
         }
         bin_out->close();
-    } else {
-        result_slab.set_logical_limbs(streamed_limbs);
     }
 
-    if (streamed_limbs != expected_limbs) {
-        throw std::runtime_error("OOC Lucas final limb count mismatch against ExactBitlen");
-    }
-
-    const size_t top_cnt = static_cast<size_t>(std::min<u64>(streamed_limbs, 8ULL));
-    std::vector<u64> top_limbs(top_cnt);
-    for (size_t i = 0; i < top_cnt; ++i) {
-        const u64 limb_idx = streamed_limbs - top_cnt + i;
-        top_limbs[i] = top_ring[static_cast<size_t>(limb_idx & 7ULL)];
-    }
-
-    u64 actual_bitlen = 0ULL;
-    if (!top_limbs.empty() && top_limbs.back() != 0ULL) {
-        actual_bitlen = 64ULL * (streamed_limbs - 1ULL) +
-                        static_cast<u64>(64U - static_cast<u32>(std::countl_zero(top_limbs.back())));
-    }
-    if (actual_bitlen != expected_bitlen) {
-        throw std::runtime_error("OOC Lucas final bitlen mismatch against ExactBitlen");
-    }
-
-    const u64 exp_m1 = fast_doubling_mod_u64(target_n, STEP_WITNESS_PRIME_M1);
-    const u64 exp_m2 = fast_doubling_mod_u64(target_n, STEP_WITNESS_PRIME_M2);
-    const bool step_mod_ok = (acc1 == exp_m1) && (acc2 == exp_m2);
-    const u64 skipped = streamed_limbs - static_cast<u64>(top_cnt);
-
-    TitanCommittedItem item;
-    item.item_index = item_index;
-    item.n = target_n;
-    item.engine = opts.engine_name;
-    item.regime = opts.regime;
-    item.bitlen = actual_bitlen;
-    item.limbs = streamed_limbs;
-    item.fibc_sha256 = Sha256::to_hex(fibc_hasher.finalize());
-    item.boundary_sha256 = Sha256::to_hex(
-        compute_boundary_sha256(target_n, actual_bitlen, streamed_limbs, low_limbs, top_limbs));
-    item.low_limbs = std::move(low_limbs);
-    item.top_limbs = std::move(top_limbs);
-    item.sci = format_scientific_61(actual_bitlen, item.top_limbs, skipped, opts.sci_precision);
-    item.parent_cassini_ok = parent_cassini_ok;
-    item.step_mod_ok = step_mod_ok;
-    if (merkle) {
-        item.merkle_chunk_bytes = opts.merkle_chunk_bytes;
-        item.merkle_root_sha256 = Sha256::to_hex(merkle->finalize());
-    }
+    TitanCommittedItem item = build_committed_item_from_frames(
+        target_n, item_index, parent_cassini_ok, seq, opts,
+        (seq == "lucas") ? nullptr : &fib_res,
+        (seq == "fib") ? nullptr : &lucas_res);
 
     combined_peak = std::max(combined_peak, tracker->peak_bytes());
     if (opts.format == "bin") {
-        state.set_committed_bin_file(opts.output_tmp_path, streamed_limbs, std::move(tracker),
-                                     combined_peak);
+        if (seq == "fib") {
+            state.set_committed_bin_file(opts.output_tmp_path, fib_res.limbs, std::move(tracker),
+                                         combined_peak);
+        } else if (seq == "lucas") {
+            state.set_committed_bin_lucas_file(opts.output_tmp_path, lucas_res.limbs,
+                                               std::move(tracker), combined_peak);
+        } else {
+            state.set_committed_bin_pair_file(opts.output_tmp_path, fib_res.limbs, lucas_res.limbs,
+                                              std::move(tracker), combined_peak);
+        }
     } else {
-        state.set_committed_ooc(std::move(result_slab), std::move(tracker), combined_peak);
+        if (seq == "fib") {
+            state.set_committed_ooc(std::move(fib_result_slab), std::move(tracker), combined_peak);
+        } else if (seq == "lucas") {
+            state.set_committed_lucas_ooc(std::move(lucas_result_slab), std::move(tracker),
+                                          combined_peak);
+        } else {
+            state.set_committed_pair_ooc(std::move(fib_result_slab), std::move(lucas_result_slab),
+                                         std::move(tracker), combined_peak);
+        }
     }
     return item;
 }
@@ -2360,21 +2847,33 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
     if (target_n > MAX_SUPPORTED_INDEX) {
         throw std::invalid_argument("target_n exceeds MAX_SUPPORTED_INDEX");
     }
+    if (!detail::is_valid_sequence(opts.sequence)) {
+        throw std::invalid_argument("sequence must be fib, lucas, or pair");
+    }
+    const std::string_view seq = detail::normalized_sequence(opts.sequence);
+
     if (target_n > SMALL_FIB_THRESHOLD &&
         (opts.regime == "R3" || !opts.checkpoint_dir.empty() || !opts.resume_path.empty())) {
-        // Keep 100%_RAM R3 plans (e.g., F(100B) with B_leaf=1.50 GiB <= 45 GiB RAM, no checkpoint)
-        // on the 24T parallel 100%-RAM path with zero disk spill (PeakDiskBytes == 0).
+        // Keep 100%_RAM R3 plans on the 24T parallel 100%-RAM path with zero disk spill.
         bool force_ooc_disk = !opts.checkpoint_dir.empty() || !opts.resume_path.empty() ||
                               (!opts.spill_dir.empty() && opts.leaf_limbs <= 4096ULL);
         if (!force_ooc_disk && opts.regime == "R3") {
-            const u64 bl = estimate_fib_bitlen_exact(target_n);
+            const u64 bl = (seq == "fib") ? estimate_fib_bitlen_exact(target_n)
+                                          : estimate_lucas_bitlen_exact(target_n);
             const u64 full_limbs = (bl == 0ULL) ? 0ULL : ((bl - 1ULL) / 64ULL + 1ULL);
             const u64 parent_limbs = full_limbs / 2ULL + 2ULL;
+            u64 eff_ram_budget = opts.ram_budget_bytes;
+            if (seq == "pair") {
+                const u64 extra_pair_bytes = full_limbs * sizeof(u64);
+                eff_ram_budget = (eff_ram_budget > extra_pair_bytes)
+                                     ? (eff_ram_budget - extra_pair_bytes)
+                                     : 0ULL;
+            }
             ToomPlanRequest req;
             req.operand_limbs = parent_limbs;
             req.leaf_limbs = std::max<u64>(opts.leaf_limbs, OOC_MIN_CONFIGURABLE_LEAF_LIMBS);
             req.ram_avail_bytes =
-                std::max<u64>(opts.ram_budget_bytes + OOC_OS_RAM_MARGIN_BYTES, 16ULL << 30U);
+                std::max<u64>(eff_ram_budget + OOC_OS_RAM_MARGIN_BYTES, 16ULL << 30U);
             req.phys_free_bytes = 2048ULL << 30U;
             req.compact_mode = opts.compact_mode.empty() ? "auto" : opts.compact_mode;
             req.gpu_garner = (opts.engine_name == "cuda");
@@ -2392,14 +2891,20 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
     state.release();
     const auto t_start = std::chrono::steady_clock::now();
 
-    HugeU64Vec result;
+    HugeU64Vec fib_result;
+    HugeU64Vec lucas_result;
     bool parent_cassini_ok = true;
 
-    if (target_n == 0ULL) {
-        result.clear();
-    } else if (target_n <= SMALL_FIB_THRESHOLD) {
-        result = HugeU64Vec::alloc_uninit(1U);
-        result[0] = detail::fib_small_u64(target_n);
+    if (target_n <= SMALL_FIB_THRESHOLD) {
+        if (seq != "lucas") {
+            if (target_n > 0ULL) {
+                fib_result = HugeU64Vec::alloc_uninit(1U);
+                fib_result[0] = detail::fib_small_u64(target_n);
+            }
+        }
+        if (seq != "fib") {
+            lucas_result = HugeU64Vec::from_vector(detail::lucas_small_limbs(target_n));
+        }
     } else {
         const u64 k = target_n >> 1U;
         auto [fk, fk1] = detail::compute_fib_pair_v3_huge(k, opts, pool, t_start);
@@ -2411,8 +2916,18 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - t_start).count());
             opts.progress_cb("final_lucas", 1ULL, 1ULL, ms);
         }
-        result = detail::lucas_final_one_product_huge(target_n, std::move(fk), std::move(fk1), opts,
-                                                      pool);
+        if (seq == "fib") {
+            fib_result = detail::lucas_final_one_product_huge(target_n, std::move(fk),
+                                                              std::move(fk1), opts, pool);
+        } else if (seq == "lucas") {
+            lucas_result = detail::lucas_target_final_one_product_huge(target_n, std::move(fk),
+                                                                       std::move(fk1), opts, pool);
+        } else {
+            auto [fn_h, ln_h] = detail::pair_target_final_huge(target_n, std::move(fk),
+                                                               std::move(fk1), opts, pool);
+            fib_result = std::move(fn_h);
+            lucas_result = std::move(ln_h);
+        }
     }
 
     std::unique_ptr<std::ofstream> bin_out;
@@ -2427,17 +2942,45 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
         }
     }
 
-    TitanCommittedItem item = detail::commit_limbs_single_pass(
-        target_n, item_index, parent_cassini_ok, result.data(), result.size(), opts, bin_out.get(),
-        nullptr, &pool);
-    state.set_committed_fast_limbs(std::move(result));
+    detail::FrameCommitResult fib_res;
+    detail::FrameCommitResult lucas_res;
+    if (seq != "lucas") {
+        fib_res = detail::commit_frame_single_pass(target_n, false, fib_result.data(),
+                                                   fib_result.size(), opts, bin_out.get(), nullptr,
+                                                   &pool);
+    }
+    if (seq != "fib") {
+        lucas_res = detail::commit_frame_single_pass(target_n, true, lucas_result.data(),
+                                                     lucas_result.size(), opts, bin_out.get(),
+                                                     nullptr, &pool);
+    }
+    if (bin_out) {
+        bin_out->flush();
+        if (!bin_out->good()) {
+            throw std::runtime_error("failed flushing output_tmp_path");
+        }
+        bin_out->close();
+    }
+
+    TitanCommittedItem item = detail::build_committed_item_from_frames(
+        target_n, item_index, parent_cassini_ok, seq, opts,
+        (seq == "lucas") ? nullptr : &fib_res,
+        (seq == "fib") ? nullptr : &lucas_res);
+
+    if (seq == "fib") {
+        state.set_committed_fast_limbs(std::move(fib_result));
+    } else if (seq == "lucas") {
+        state.set_committed_lucas_fast_limbs(std::move(lucas_result));
+    } else {
+        state.set_committed_pair_fast_limbs(std::move(fib_result), std::move(lucas_result));
+    }
     return item;
 }
 
-[[nodiscard]] inline std::vector<u64> evaluate_challenge_residues_and_release(
-    const std::vector<u64>& challenge_primes,
-    TitanSessionState& state,
-    ThreadPool* pool = nullptr) {
+[[nodiscard]] inline std::pair<std::vector<u64>, std::vector<u64>>
+evaluate_challenge_pair_and_release(const std::vector<u64>& challenge_primes,
+                                    TitanSessionState& state,
+                                    ThreadPool* pool = nullptr) {
     if (challenge_primes.size() < MIN_CHALLENGE_PRIMES ||
         challenge_primes.size() > MAX_CHALLENGE_PRIMES) {
         state.release();
@@ -2450,46 +2993,48 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
         }
     }
 
+    const std::string seq = state.sequence();
+    const bool want_fib = (seq != "lucas");
+    const bool want_lucas = (seq != "fib");
     const size_t k = challenge_primes.size();
-    std::vector<u64> residues(k, 0ULL);
 
-    if (!state.has_ooc_slab() && state.bin_tmp_path().empty()) {
-        if (state.has_fast_limbs()) {
-            const auto& fl = state.fast_limbs();
-            residues = detail::mod_limbs_multi_fast(fl.data(), fl.size(), challenge_primes, pool);
-        } else {
-            const auto& limbs = state.committed_limbs();
-            residues = detail::mod_limbs_multi_fast(limbs.data(), limbs.size(), challenge_primes,
-                                                    pool);
+    if (!state.has_ooc_slab() && !state.has_lucas_ooc_slab() && state.bin_tmp_path().empty()) {
+        std::vector<u64> fib_res;
+        std::vector<u64> lucas_res;
+        if (want_fib) {
+            if (state.has_fast_limbs()) {
+                const auto& fl = state.fast_limbs();
+                fib_res = detail::mod_limbs_multi_fast(fl.data(), fl.size(), challenge_primes, pool);
+            } else {
+                const auto& limbs = state.committed_limbs();
+                fib_res =
+                    detail::mod_limbs_multi_fast(limbs.data(), limbs.size(), challenge_primes, pool);
+            }
+        }
+        if (want_lucas) {
+            if (state.has_lucas_fast_limbs()) {
+                const auto& fl = state.lucas_fast_limbs();
+                lucas_res =
+                    detail::mod_limbs_multi_fast(fl.data(), fl.size(), challenge_primes, pool);
+            } else {
+                const auto& limbs = state.lucas_committed_limbs();
+                lucas_res =
+                    detail::mod_limbs_multi_fast(limbs.data(), limbs.size(), challenge_primes, pool);
+            }
         }
         state.release();
-        return residues;
+        return {std::move(fib_res), std::move(lucas_res)};
     }
 
     std::vector<detail::FastMod63> mods;
     mods.reserve(k);
-    std::vector<u64> pow_off(k, 1ULL);
     for (size_t j = 0; j < k; ++j) {
         mods.emplace_back(challenge_primes[j]);
     }
 
-    // Zero-DIVQ 24T streaming LSW->MSW Montgomery reduction for OOC slab / .fibc.tmp paths.
-    auto reduce_chunk_par = [&](const u64* ptr, size_t cnt, bool has_more) {
-        const auto chunk_res = detail::mod_limbs_multi_fast(ptr, cnt, challenge_primes, pool);
-        for (size_t j = 0; j < k; ++j) {
-            const detail::FastMod63& fm = mods[j];
-            residues[j] += fm.mul(chunk_res[j], pow_off[j]);
-            if (residues[j] >= fm.p) {
-                residues[j] -= fm.p;
-            }
-            if (has_more) {
-                pow_off[j] = fm.mul(pow_off[j], fm.pow(fm.r1, static_cast<u64>(cnt)));
-            }
-        }
-    };
-
-    if (state.has_ooc_slab()) {
-        SlabBigInt& slab = state.ooc_slab();
+    auto reduce_ooc_slab = [&](SlabBigInt& slab) -> std::vector<u64> {
+        std::vector<u64> residues(k, 0ULL);
+        std::vector<u64> pow_off(k, 1ULL);
         const u64 total = slab.size_limbs();
         if (total > 0ULL) {
             const size_t w = static_cast<size_t>(
@@ -2499,23 +3044,34 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
                 const size_t batch =
                     static_cast<size_t>(std::min<u64>(static_cast<u64>(w), total - off));
                 slab.read_window(off, buf.data(), batch);
-                reduce_chunk_par(buf.data(), batch, off + batch < total);
+                const auto chunk_res =
+                    detail::mod_limbs_multi_fast(buf.data(), batch, challenge_primes, pool);
+                const bool has_more = (off + batch < total);
+                for (size_t j = 0; j < k; ++j) {
+                    const detail::FastMod63& fm = mods[j];
+                    residues[j] += fm.mul(chunk_res[j], pow_off[j]);
+                    if (residues[j] >= fm.p) {
+                        residues[j] -= fm.p;
+                    }
+                    if (has_more) {
+                        pow_off[j] = fm.mul(pow_off[j], fm.pow(fm.r1, static_cast<u64>(batch)));
+                    }
+                }
                 slab.punch_consumed_prefix_limbs(off + batch);
             }
         }
         slab.clear();
-        if (state.ooc_tracker() != nullptr && state.ooc_tracker()->live_bytes() != 0ULL) {
-            state.release();
-            throw std::runtime_error("D-08 violation: non-zero live slab bytes after challenge");
-        }
-    } else {
-        std::ifstream ifs(state.bin_tmp_path(), std::ios::binary);
+        return residues;
+    };
+
+    auto reduce_bin_frame = [&](std::ifstream& ifs, u64 byte_offset, u64 total) -> std::vector<u64> {
+        std::vector<u64> residues(k, 0ULL);
+        std::vector<u64> pow_off(k, 1ULL);
+        ifs.seekg(static_cast<std::streamoff>(byte_offset));
         if (!ifs.good()) {
             state.release();
-            throw std::runtime_error("unable to re-read committed .fibc.tmp for challenge");
+            throw std::runtime_error("unable to seek committed binary frame for challenge");
         }
-        ifs.seekg(24);
-        const u64 total = state.bin_tmp_limbs();
         if (total > 0ULL) {
             const size_t chunk_limbs = static_cast<size_t>(
                 std::min<u64>(static_cast<u64>(STREAM_WINDOW_LIMBS), total));
@@ -2536,15 +3092,59 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
                 }
                 if (!ifs.good()) {
                     state.release();
-                    throw std::runtime_error("truncated read on .fibc.tmp during challenge");
+                    throw std::runtime_error("truncated read on committed binary file during challenge");
                 }
                 if constexpr (std::endian::native != std::endian::little) {
                     for (size_t i = 0; i < batch; ++i) {
                         buf[i] = ckpt_detail::get_u64_le(raw.data() + i * 8U);
                     }
                 }
-                reduce_chunk_par(buf.data(), batch, off + batch < total);
+                const auto chunk_res =
+                    detail::mod_limbs_multi_fast(buf.data(), batch, challenge_primes, pool);
+                const bool has_more = (off + batch < total);
+                for (size_t j = 0; j < k; ++j) {
+                    const detail::FastMod63& fm = mods[j];
+                    residues[j] += fm.mul(chunk_res[j], pow_off[j]);
+                    if (residues[j] >= fm.p) {
+                        residues[j] -= fm.p;
+                    }
+                    if (has_more) {
+                        pow_off[j] = fm.mul(pow_off[j], fm.pow(fm.r1, static_cast<u64>(batch)));
+                    }
+                }
             }
+        }
+        return residues;
+    };
+
+    std::vector<u64> fib_res;
+    std::vector<u64> lucas_res;
+
+    if (state.has_ooc_slab() || state.has_lucas_ooc_slab()) {
+        if (state.has_ooc_slab()) {
+            fib_res = reduce_ooc_slab(state.ooc_slab());
+        }
+        if (state.has_lucas_ooc_slab()) {
+            lucas_res = reduce_ooc_slab(state.lucas_ooc_slab());
+        }
+        if (state.ooc_tracker() != nullptr && state.ooc_tracker()->live_bytes() != 0ULL) {
+            state.release();
+            throw std::runtime_error("D-08 violation: non-zero live slab bytes after challenge");
+        }
+    } else {
+        std::ifstream ifs(state.bin_tmp_path(), std::ios::binary);
+        if (!ifs.good()) {
+            state.release();
+            throw std::runtime_error("unable to re-read committed binary file for challenge");
+        }
+        if (seq == "fib") {
+            fib_res = reduce_bin_frame(ifs, 24ULL, state.bin_tmp_limbs());
+        } else if (seq == "lucas") {
+            lucas_res = reduce_bin_frame(ifs, 24ULL, state.bin_tmp_lucas_limbs());
+        } else {
+            fib_res = reduce_bin_frame(ifs, 24ULL, state.bin_tmp_limbs());
+            const u64 lucas_off = 24ULL + state.bin_tmp_limbs() * 8ULL + 24ULL;
+            lucas_res = reduce_bin_frame(ifs, lucas_off, state.bin_tmp_lucas_limbs());
         }
         if (state.ooc_tracker() != nullptr && state.ooc_tracker()->live_bytes() != 0ULL) {
             state.release();
@@ -2553,7 +3153,18 @@ inline void ooc_takahashi_v3_double_pair(u64 m,
     }
 
     state.release();
-    return residues;
+    return {std::move(fib_res), std::move(lucas_res)};
+}
+
+[[nodiscard]] inline std::vector<u64> evaluate_challenge_residues_and_release(
+    const std::vector<u64>& challenge_primes,
+    TitanSessionState& state,
+    ThreadPool* pool = nullptr) {
+    auto [fib_res, lucas_res] = evaluate_challenge_pair_and_release(challenge_primes, state, pool);
+    if (!fib_res.empty()) {
+        return std::move(fib_res);
+    }
+    return std::move(lucas_res);
 }
 
 }  // namespace titan::common

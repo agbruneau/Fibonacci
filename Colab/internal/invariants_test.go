@@ -337,9 +337,13 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected out-of-range line anchor rejection")
 	}
 
-	// 10. CoverageGateAndHygieneRules negative case.
+	// 10. CoverageGateAndHygieneRules negative cases.
 	if err := checkCoverageGateAndHygiene([]byte("version: \"1\"\n"), nil, nil, nil); err == nil {
 		t.Error("expected non-v2 golangci-lint config rejection")
+	}
+	missingLUCCIgnore := "/coverage.*\ncoverage.out\n*.key\n*.pem\n*.seed\n*.pub\n*.fibc\n*.cert.json\n"
+	if err := checkCoverageGateAndHygiene([]byte("version: \"2\"\n"), []byte(missingLUCCIgnore), nil, nil); err == nil {
+		t.Error("expected .gitignore missing *.lucc rejection")
 	}
 }
 
@@ -386,7 +390,7 @@ func isIgnoredOutput(rel string) bool {
 }
 
 func isBinaryPath(rel string) bool {
-	for _, suffix := range []string{".fibc", ".png", ".ico", ".tar.gz", ".zip"} {
+	for _, suffix := range []string{".fibc", ".lucc", ".png", ".ico", ".tar.gz", ".zip"} {
 		if strings.HasSuffix(rel, suffix) {
 			return true
 		}
@@ -947,7 +951,7 @@ func checkCoverageGateAndHygiene(lintData, ignoreData, shData, psData []byte) er
 		return errors.New(".golangci.yml must specify version: \"2\"")
 	}
 	ignoreText := string(ignoreData)
-	for _, req := range []string{"/coverage.*", "coverage.out", "*.key", "*.pem", "*.seed", "*.pub", "*.fibc", "*.cert.json"} {
+	for _, req := range []string{"/coverage.*", "coverage.out", "*.key", "*.pem", "*.seed", "*.pub", "*.fibc", "*.lucc", "*.cert.json"} {
 		if !strings.Contains(ignoreText, req) {
 			return fmt.Errorf(".gitignore missing required hygiene entry %q", req)
 		}

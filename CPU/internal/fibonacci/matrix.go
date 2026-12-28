@@ -80,3 +80,11 @@ func (c *MatrixExponentiationCalculator) CalculateCore(ctx context.Context, repo
 	framework := NewMatrixFramework()
 	return framework.ExecuteMatrixLoop(ctx, reporter, n, opts, state)
 }
+
+func (c *MatrixExponentiationCalculator) calculateSequenceCore(ctx context.Context, reporter progress.ProgressCallback, n uint64, opts Options) (SequenceResult, error) {
+	state := acquireMatrixState()
+	defer releaseMatrixState(state)
+
+	framework := NewMatrixFramework()
+	return framework.ExecuteMatrixLoopSequence(ctx, reporter, n, opts, state)
+}

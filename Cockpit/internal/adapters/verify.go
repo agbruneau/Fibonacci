@@ -28,19 +28,28 @@ type rawFibTitanMerkleProof struct {
 }
 
 type rawFibTitanVerify struct {
-	Status           string                  `json:"status"`
-	TargetKind       string                  `json:"target_kind"`
-	Verified         bool                    `json:"verified"`
-	N                uint64                  `json:"n"`
-	Bitlen           uint64                  `json:"bitlen"`
-	Limbs            uint64                  `json:"limbs"`
-	FIBCSHA256       string                  `json:"fibc_sha256"`
-	Sci              string                  `json:"sci"`
-	MerkleRootSHA256 string                  `json:"merkle_root_sha256"`
-	MerkleVerified   bool                    `json:"merkle_verified"`
-	MerkleProof      *rawFibTitanMerkleProof `json:"merkle_proof,omitempty"`
-	Ed25519Verified  bool                    `json:"ed25519_verified"`
-	VerifyMS         uint64                  `json:"verify_ms"`
+	Status                string                  `json:"status"`
+	TargetKind            string                  `json:"target_kind"`
+	Sequence              string                  `json:"sequence,omitempty"`
+	Verified              bool                    `json:"verified"`
+	N                     uint64                  `json:"n"`
+	Bitlen                uint64                  `json:"bitlen"`
+	Limbs                 uint64                  `json:"limbs"`
+	FIBCSHA256            string                  `json:"fibc_sha256"`
+	BoundarySHA256        string                  `json:"boundary_sha256,omitempty"`
+	Sci                   string                  `json:"sci"`
+	MerkleRootSHA256      string                  `json:"merkle_root_sha256"`
+	LucasBitlen           *uint64                 `json:"lucas_bitlen,omitempty"`
+	LucasLimbs            *uint64                 `json:"lucas_limbs,omitempty"`
+	LUCCSHA256            string                  `json:"lucc_sha256,omitempty"`
+	LucasBoundarySHA256   string                  `json:"lucas_boundary_sha256,omitempty"`
+	LucasSci              string                  `json:"lucas_sci,omitempty"`
+	LucasMerkleRootSHA256 string                  `json:"lucas_merkle_root_sha256,omitempty"`
+	LucasIdentityOK       *bool                   `json:"lucas_identity_ok,omitempty"`
+	MerkleVerified        bool                    `json:"merkle_verified"`
+	MerkleProof           *rawFibTitanMerkleProof `json:"merkle_proof,omitempty"`
+	Ed25519Verified       bool                    `json:"ed25519_verified"`
+	VerifyMS              uint64                  `json:"verify_ms"`
 }
 
 // VerifyArtifact verifies a confined .fibc or .cert.json artifact using either
@@ -79,15 +88,16 @@ func (r *Runner) VerifyArtifact(ctx context.Context, req domain.VerifyRequestDTO
 		return resp
 	}
 
-	if strings.HasSuffix(strings.ToLower(req.ID), ".cert.json") {
+	lowID := strings.ToLower(req.ID)
+	switch {
+	case strings.HasSuffix(lowID, ".cert.json"):
 		if raw, rErr := r.artifacts.ReadArtifact(req.Scope, req.ID, artifacts.MaxCertPreviewBytes); rErr == nil {
 			if cert, pErr := domain.ParseNativeTitanCertificate(raw); pErr == nil {
-				resp.Details = cert.ToDTO()
-				if cert.BoundarySHA256 != "" {
-					resp.BoundarySHA256 = cert.BoundarySHA256
-				}
+				seedVerifyRespFromCert(&resp, cert)
 			}
 		}
+	case strings.HasSuffix(lowID, ".lucc"):
+		resp.Sequence = domain.SequenceLucas
 	}
 
 	if verifier == "fibtitan" {
@@ -133,16 +143,7 @@ func (r *Runner) verifyWithFibTitan(
 		resp.OK = raw.Verified && proc.ExitCode == 0
 		resp.Status = firstNonEmpty(raw.Status, resp.Status)
 		resp.N = uint64Ptr(raw.N)
-		resp.Bitlen = uint64Ptr(raw.Bitlen)
-		resp.Limbs = uint64Ptr(raw.Limbs)
-		resp.Sci = raw.Sci
-		resp.FIBCSHA256 = raw.FIBCSHA256
-		resp.MerkleRootSHA256 = raw.MerkleRootSHA256
-		resp.MerkleVerified = boolPtr(raw.MerkleVerified)
-		resp.Ed25519Verified = boolPtr(raw.Ed25519Verified)
-		if raw.MerkleProof != nil {
-			resp.MerkleProof = mapRawMerkleProof(raw.MerkleProof)
-		}
+		applyFibTitanVerifyPayload(&resp, &raw)
 		if raw.VerifyMS > 0 {
 			resp.ElapsedMS = raw.VerifyMS
 		}
@@ -155,6 +156,81 @@ func (r *Runner) verifyWithFibTitan(
 	resp.ErrorCode = NormalizeExitCode(domain.EngineGPU, proc.ExitCode, ctx.Err(), proc.Stderr, errString(proc.Err))
 	resp.Error = firstNonEmpty(strings.TrimSpace(proc.Stderr), errString(proc.Err), fmt.Sprintf("fibtitan verify exited %d", proc.ExitCode))
 	return resp
+}
+
+func seedVerifyRespFromCert(resp *domain.VerifyResponseDTO, cert *domain.NativeTitanCertificate) {
+	resp.Details = cert.ToDTO()
+	if cert.Sequence != "" {
+		resp.Sequence = cert.Sequence
+	}
+	if cert.BoundarySHA256 != "" {
+		resp.BoundarySHA256 = cert.BoundarySHA256
+	}
+	if cert.LUCCSHA256 != "" {
+		resp.LUCCSHA256 = cert.LUCCSHA256
+	}
+	if cert.LucasBoundarySHA256 != "" {
+		resp.LucasBoundarySHA256 = cert.LucasBoundarySHA256
+	}
+	if cert.LucasMerkleRootSHA256 != "" {
+		resp.LucasMerkleRootSHA256 = cert.LucasMerkleRootSHA256
+	}
+	if cert.LucasSci != "" {
+		resp.LucasSci = cert.LucasSci
+	}
+	if cert.LucasBitlen != nil {
+		resp.LucasBitlen = uint64Ptr(*cert.LucasBitlen)
+	}
+	if cert.LucasLimbs != nil {
+		resp.LucasLimbs = uint64Ptr(*cert.LucasLimbs)
+	}
+	if cert.LucasIdentityOK != nil {
+		resp.LucasIdentityOK = boolPtr(*cert.LucasIdentityOK)
+	}
+}
+
+func applyFibTitanVerifyPayload(resp *domain.VerifyResponseDTO, raw *rawFibTitanVerify) {
+	if raw.Sequence != "" {
+		resp.Sequence = raw.Sequence
+	} else if strings.EqualFold(raw.TargetKind, "lucc") {
+		resp.Sequence = domain.SequenceLucas
+	}
+	if raw.Bitlen > 0 || resp.Sequence != domain.SequenceLucas {
+		resp.Bitlen = uint64Ptr(raw.Bitlen)
+		resp.Limbs = uint64Ptr(raw.Limbs)
+	}
+	assignIfNonEmpty(&resp.Sci, raw.Sci)
+	assignIfNonEmpty(&resp.FIBCSHA256, raw.FIBCSHA256)
+	assignIfNonEmpty(&resp.BoundarySHA256, raw.BoundarySHA256)
+	assignIfNonEmpty(&resp.MerkleRootSHA256, raw.MerkleRootSHA256)
+	applyFibTitanVerifyLucas(resp, raw)
+	resp.MerkleVerified = boolPtr(raw.MerkleVerified)
+	resp.Ed25519Verified = boolPtr(raw.Ed25519Verified)
+	if raw.MerkleProof != nil {
+		resp.MerkleProof = mapRawMerkleProof(raw.MerkleProof)
+	}
+}
+
+func applyFibTitanVerifyLucas(resp *domain.VerifyResponseDTO, raw *rawFibTitanVerify) {
+	if raw.LucasBitlen != nil {
+		resp.LucasBitlen = uint64Ptr(*raw.LucasBitlen)
+	}
+	if raw.LucasLimbs != nil {
+		resp.LucasLimbs = uint64Ptr(*raw.LucasLimbs)
+	}
+	assignIfNonEmpty(&resp.LUCCSHA256, raw.LUCCSHA256)
+	assignIfNonEmpty(&resp.LucasBoundarySHA256, raw.LucasBoundarySHA256)
+	assignIfNonEmpty(&resp.LucasSci, raw.LucasSci)
+	assignIfNonEmpty(&resp.LucasMerkleRootSHA256, raw.LucasMerkleRootSHA256)
+	if raw.LucasIdentityOK != nil {
+		resp.LucasIdentityOK = boolPtr(*raw.LucasIdentityOK)
+	}
+}
+
+func assignIfNonEmpty(dst *string, val string) {
+	if val != "" {
+		*dst = val
+	}
 }
 
 func mapRawMerkleProof(raw *rawFibTitanMerkleProof) *domain.MerkleProofDTO {
@@ -262,6 +338,16 @@ func applyVerifyNumericKV(k, v string, resp *domain.VerifyResponseDTO) bool {
 			resp.Limbs = uint64Ptr(l)
 		}
 		return true
+	case "lucas_bitlen":
+		if bl, err := strconv.ParseUint(v, 10, 64); err == nil {
+			resp.LucasBitlen = uint64Ptr(bl)
+		}
+		return true
+	case "lucas_limbs":
+		if l, err := strconv.ParseUint(v, 10, 64); err == nil {
+			resp.LucasLimbs = uint64Ptr(l)
+		}
+		return true
 	case "verify_ms":
 		if ms, err := strconv.ParseUint(v, 10, 64); err == nil && ms > 0 {
 			resp.ElapsedMS = ms
@@ -274,6 +360,8 @@ func applyVerifyNumericKV(k, v string, resp *domain.VerifyResponseDTO) bool {
 
 func applyVerifyStringKV(k, v string, resp *domain.VerifyResponseDTO) {
 	switch k {
+	case "sequence":
+		resp.Sequence = v
 	case "fibc_sha256":
 		resp.FIBCSHA256 = v
 	case "boundary_sha256":
@@ -282,14 +370,31 @@ func applyVerifyStringKV(k, v string, resp *domain.VerifyResponseDTO) {
 		resp.Sci = v
 	case "merkle_root_sha256":
 		resp.MerkleRootSHA256 = v
+	case "lucc_sha256":
+		resp.LUCCSHA256 = v
+	case "lucas_boundary_sha256":
+		resp.LucasBoundarySHA256 = v
+	case "lucas_sci":
+		resp.LucasSci = v
+	case "lucas_merkle_root_sha256":
+		resp.LucasMerkleRootSHA256 = v
+	default:
+		applyVerifyBoolKV(k, v, resp)
+	}
+}
+
+func applyVerifyBoolKV(k, v string, resp *domain.VerifyResponseDTO) {
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return
+	}
+	switch k {
+	case "lucas_identity_ok":
+		resp.LucasIdentityOK = boolPtr(b)
 	case "merkle_verified":
-		if b, err := strconv.ParseBool(v); err == nil {
-			resp.MerkleVerified = boolPtr(b)
-		}
+		resp.MerkleVerified = boolPtr(b)
 	case "ed25519_verified":
-		if b, err := strconv.ParseBool(v); err == nil {
-			resp.Ed25519Verified = boolPtr(b)
-		}
+		resp.Ed25519Verified = boolPtr(b)
 	}
 }
 

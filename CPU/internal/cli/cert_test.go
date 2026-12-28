@@ -283,3 +283,205 @@ func (w *failingCertWriter) Write(p []byte) (int, error) {
 	w.failAfter--
 	return len(p), nil
 }
+
+func lucasBigForTest(n uint64) *big.Int {
+	if n == 0 {
+		return big.NewInt(2)
+	}
+	if n == 1 {
+		return big.NewInt(1)
+	}
+	a, b := big.NewInt(2), big.NewInt(1)
+	for i := uint64(2); i <= n; i++ {
+		a.Add(a, b)
+		a, b = b, a
+	}
+	return b
+}
+
+func TestBuildVerifyAndCompareTitanCertV12LucasAndPair(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	privPath := filepath.Join(dir, "ed25519.priv")
+	pubPath := filepath.Join(dir, "ed25519.pub")
+	if wErr := os.WriteFile(privPath, []byte(hex.EncodeToString(priv.Seed())+"\n"), 0o600); wErr != nil {
+		t.Fatalf("write priv: %v", wErr)
+	}
+	if wErr := os.WriteFile(pubPath, []byte(hex.EncodeToString(pub)+"\n"), 0o644); wErr != nil {
+		t.Fatalf("write pub: %v", wErr)
+	}
+
+	const n uint64 = 1000
+	fibVal := fibBigForTest(n)
+	lucasVal := lucasBigForTest(n)
+
+	// 1. Sequence Lucas (v1.2) + .lucc + Merkle + Ed25519
+	luccPath := filepath.Join(dir, "l1000.lucc")
+	lucasCertPath := filepath.Join(dir, "l1000.cert.json")
+	lucasCert, err := BuildTitanCertificate(CertBuildConfig{
+		N:                n,
+		Sequence:         oracle.SequenceLucas,
+		LucasResult:      lucasVal,
+		Algo:             "fast",
+		Duration:         10 * time.Millisecond,
+		Precision:        15,
+		ChallengePrimes:  16,
+		MerkleChunkBytes: fibc.DefaultMerkleChunkBytes,
+		SignKeyPath:      privPath,
+		CertOutPath:      lucasCertPath,
+		BinOutPath:       luccPath,
+	})
+	if err != nil {
+		t.Fatalf("BuildTitanCertificate(lucas): %v", err)
+	}
+	if lucasCert.CertVersion != oracle.CertVersionV12 || lucasCert.Sequence != oracle.SequenceLucas {
+		t.Fatalf("unexpected lucas cert metadata: ver=%q seq=%q", lucasCert.CertVersion, lucasCert.Sequence)
+	}
+
+	vrLUCC, err := VerifyTarget(VerifyTargetConfig{
+		Path:               luccPath,
+		Precision:          15,
+		ChallengePrimes:    16,
+		MerkleChunkBytes:   fibc.DefaultMerkleChunkBytes,
+		ExpectedMerkleRoot: lucasCert.LucasMerkleRootSHA256,
+	})
+	if err != nil {
+		t.Fatalf("VerifyTarget(.lucc): %v", err)
+	}
+	if vrLUCC.Status != oracle.StatusVerifiedEndToEnd || vrLUCC.TargetKind != "lucc" || !vrLUCC.LucasIdentityOK || !vrLUCC.MerkleVerified {
+		t.Fatalf("unexpected LUCC VerifyResult: %+v", vrLUCC)
+	}
+
+	vrLucasCert, err := VerifyTarget(VerifyTargetConfig{
+		Path:               lucasCertPath,
+		Precision:          15,
+		ExpectedMerkleRoot: lucasCert.LucasMerkleRootSHA256,
+		VerifyPubkeyPath:   pubPath,
+		RequireEd25519:     true,
+	})
+	if err != nil {
+		t.Fatalf("VerifyTarget(lucas cert): %v", err)
+	}
+	if vrLucasCert.Status != oracle.StatusCertConsistentNotE2E || !vrLucasCert.Ed25519Verified || !vrLucasCert.LucasIdentityOK {
+		t.Fatalf("unexpected lucas cert VerifyResult: %+v", vrLucasCert)
+	}
+
+	loadedLucas, err := LoadAndVerifyCertFile(lucasCertPath, pubPath, true)
+	if err != nil {
+		t.Fatalf("LoadAndVerifyCertFile(lucas): %v", err)
+	}
+	for _, vr := range []*VerifyResult{vrLUCC, vrLucasCert} {
+		rep, cErr := CompareVerifyResultToCert(vr, loadedLucas)
+		if cErr != nil || !rep.Match {
+			t.Fatalf("CompareVerifyResultToCert(%s) failed: rep=%+v err=%v", vr.TargetKind, rep, cErr)
+		}
+		var buf bytes.Buffer
+		if wErr := WriteVerifyReport(&buf, vr); wErr != nil {
+			t.Fatalf("WriteVerifyReport(%s): %v", vr.TargetKind, wErr)
+		}
+		if wErr := WriteCompareReport(&buf, rep); wErr != nil {
+			t.Fatalf("WriteCompareReport(%s): %v", vr.TargetKind, wErr)
+		}
+		if !strings.Contains(buf.String(), "CERT_COMPARE: MATCH") || !strings.Contains(buf.String(), "lucc_sha256") {
+			t.Errorf("unexpected lucas report:\n%s", buf.String())
+		}
+	}
+
+	// 2. Sequence Pair (v1.2) + bi-frame FIBC+LUCC + Merkle + Ed25519
+	pairBinPath := filepath.Join(dir, "p1000.pair")
+	pairCertPath := filepath.Join(dir, "p1000.cert.json")
+	pairCert, err := BuildTitanCertificate(CertBuildConfig{
+		N:                n,
+		Sequence:         oracle.SequencePair,
+		Result:           fibVal,
+		LucasResult:      lucasVal,
+		Algo:             "matrix",
+		Duration:         12 * time.Millisecond,
+		Precision:        7,
+		ChallengePrimes:  16,
+		MerkleChunkBytes: fibc.DefaultMerkleChunkBytes,
+		SignKeyPath:      privPath,
+		CertOutPath:      pairCertPath,
+		BinOutPath:       pairBinPath,
+	})
+	if err != nil {
+		t.Fatalf("BuildTitanCertificate(pair): %v", err)
+	}
+
+	vrPairBin, err := VerifyTarget(VerifyTargetConfig{
+		Path:               pairBinPath,
+		Precision:          7,
+		ChallengePrimes:    16,
+		MerkleChunkBytes:   fibc.DefaultMerkleChunkBytes,
+		ExpectedMerkleRoot: pairCert.MerkleRootSHA256,
+	})
+	if err != nil {
+		t.Fatalf("VerifyTarget(pair bin): %v", err)
+	}
+	if vrPairBin.TargetKind != "pair" || vrPairBin.Sequence != oracle.SequencePair || !vrPairBin.LucasIdentityOK {
+		t.Fatalf("unexpected pair bin VerifyResult: %+v", vrPairBin)
+	}
+
+	loadedPair, err := LoadAndVerifyCertFile(pairCertPath, pubPath, true)
+	if err != nil {
+		t.Fatalf("LoadAndVerifyCertFile(pair): %v", err)
+	}
+	pairRep, err := CompareVerifyResultToCert(vrPairBin, loadedPair)
+	if err != nil || !pairRep.Match {
+		t.Fatalf("CompareVerifyResultToCert(pair): rep=%+v err=%v", pairRep, err)
+	}
+	var pairBuf bytes.Buffer
+	if wErr := WriteVerifyReport(&pairBuf, vrPairBin); wErr != nil {
+		t.Fatalf("WriteVerifyReport(pair): %v", wErr)
+	}
+	if wErr := WriteCompareReport(&pairBuf, pairRep); wErr != nil {
+		t.Fatalf("WriteCompareReport(pair): %v", wErr)
+	}
+	if !strings.Contains(pairBuf.String(), "sequence=pair") || !strings.Contains(pairBuf.String(), "CERT_COMPARE: MATCH") {
+		t.Errorf("unexpected pair report:\n%s", pairBuf.String())
+	}
+
+	// 3. Negative witnesses: cross-sequence compare (fib vs lucas), tampered .lucc, bad mixed order (LUCC before FIBC)
+	fibCert, err := BuildTitanCertificate(CertBuildConfig{
+		N:         n,
+		Result:    fibVal,
+		Algo:      "fast",
+		Precision: 15,
+	})
+	if err != nil {
+		t.Fatalf("BuildTitanCertificate(fib): %v", err)
+	}
+	crossRep, err := CompareVerifyResultToCert(vrLucasCert, fibCert)
+	if err != nil || crossRep.Match {
+		t.Fatalf("expected fib vs lucas mismatch, got rep=%+v err=%v", crossRep, err)
+	}
+
+	tamperedLUCC := filepath.Join(dir, "tampered.lucc")
+	rawLUCC, _ := os.ReadFile(luccPath)
+	rawLUCC[len(rawLUCC)-1] ^= 0x01
+	_ = os.WriteFile(tamperedLUCC, rawLUCC, 0o600)
+	if _, vErr := VerifyTarget(VerifyTargetConfig{Path: tamperedLUCC, ChallengePrimes: 16}); vErr == nil {
+		t.Error("expected tampered .lucc verification failure")
+	}
+
+	// Invalid mixed stream: LUCC followed by FIBC must be rejected.
+	reversedPair := filepath.Join(dir, "reversed.bin")
+	var revBuf bytes.Buffer
+	_ = fibc.WriteLucasBigInt(&revBuf, n, lucasVal)
+	_ = fibc.WriteBigInt(&revBuf, n, fibVal)
+	_ = os.WriteFile(reversedPair, revBuf.Bytes(), 0o600)
+	if _, vErr := VerifyTarget(VerifyTargetConfig{Path: reversedPair, ChallengePrimes: 16}); vErr == nil {
+		t.Error("expected reversed LUCC+FIBC stream rejection")
+	}
+
+	// Corrupt Lucas value passed to BuildTitanCertificate fails closed.
+	badLucas := new(big.Int).Add(lucasVal, big.NewInt(1))
+	if _, bErr := BuildTitanCertificate(CertBuildConfig{N: n, Sequence: oracle.SequenceLucas, LucasResult: badLucas, Precision: 7}); bErr == nil {
+		t.Error("expected BuildTitanCertificate(lucas) failure on corrupted L(n)")
+	}
+}

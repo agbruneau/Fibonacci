@@ -142,8 +142,13 @@ export function VerifyView(): ReactElement {
   const cert: TitanCertDTO | undefined = selected?.preview ?? verifyResult?.details;
   const lowLimbs = cert?.low_limbs ?? [];
   const topLimbs = cert?.top_limbs ?? [];
+  const lucasLowLimbs = cert?.lucas_low_limbs ?? [];
+  const lucasTopLimbs = cert?.lucas_top_limbs ?? [];
+  const lucasResidues = cert?.lucas_residues ?? [];
   const previewPrimes = cert?.challenge_primes ?? [];
   const previewResidues = cert?.residues ?? [];
+  const verifySequence = verifyResult?.sequence ?? (selected?.kind === 'lucc' ? 'lucas' : 'fib');
+  const certSequence = cert?.sequence ?? (selected?.kind === 'lucc' ? 'lucas' : 'fib');
 
   return (
     <div className="flex-col gap-4">
@@ -165,7 +170,7 @@ export function VerifyView(): ReactElement {
             {(
               [
                 ['certs', `Certificats (${artifacts.certs.length})`],
-                ['exports', `Exports .fibc (${artifacts.exports.length})`],
+                ['exports', `Exports .fibc / .lucc (${artifacts.exports.length})`],
                 ['contracts', `Contrats dorés RO (${artifacts.contracts.length})`],
               ] as const
             ).map(([scope, label]) => (
@@ -337,7 +342,14 @@ export function VerifyView(): ReactElement {
             <h2 className="card-title">
               Résultat <code>{verifyResult.verifier}</code> — <code className="mono">{verifyResult.id}</code>
             </h2>
-            <div className="flex-row gap-2">
+            <div className="flex-row gap-2 flex-wrap">
+              <span className="badge badge-info mono">Sequence: {verifySequence}</span>
+              {verifyResult.lucas_identity_ok !== undefined && (
+                <StatusBadge
+                  status={verifyResult.lucas_identity_ok ? 'ok' : 'failed'}
+                  label={verifyResult.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                />
+              )}
               <StatusBadge status={verifyResult.ok ? 'ok' : 'failed'} label={verifyResult.ok ? 'Valide' : verifyResult.error_code} />
               <ProofBadge status={verifyResult.status} />
             </div>
@@ -351,13 +363,18 @@ export function VerifyView(): ReactElement {
             <div className="kv-item">
               <dt className="kv-key">bitlen / limbs</dt>
               <dd className="kv-val mono">
-                {formatUint64Grouped(verifyResult.bitlen)} / {formatUint64Grouped(verifyResult.limbs)}
+                {verifyResult.bitlen !== undefined || verifyResult.limbs !== undefined
+                  ? `${formatUint64Grouped(verifyResult.bitlen)} / ${formatUint64Grouped(verifyResult.limbs)}`
+                  : `${formatUint64Grouped(verifyResult.lucas_bitlen)} / ${formatUint64Grouped(verifyResult.lucas_limbs)}`}
               </dd>
             </div>
             <div className="kv-item">
               <dt className="kv-key">sci / Durée</dt>
               <dd className="kv-val mono">
-                {verifyResult.sci ?? '—'} · {formatDurationMs(verifyResult.elapsed_ms)}
+                {verifyResult.sci && verifyResult.lucas_sci
+                  ? `F=${verifyResult.sci} · L=${verifyResult.lucas_sci}`
+                  : verifyResult.sci || verifyResult.lucas_sci || '—'}{' '}
+                · {formatDurationMs(verifyResult.elapsed_ms)}
               </dd>
             </div>
             <div className="kv-item">
@@ -385,6 +402,24 @@ export function VerifyView(): ReactElement {
             <div className="field">
               <span className="field-label">merkle_root_sha256</span>
               <div className="hash-box">{verifyResult.merkle_root_sha256}</div>
+            </div>
+          )}
+          {verifyResult.lucc_sha256 && (
+            <div className="field">
+              <span className="field-label">lucc_sha256</span>
+              <div className="hash-box">{verifyResult.lucc_sha256}</div>
+            </div>
+          )}
+          {verifyResult.lucas_boundary_sha256 && (
+            <div className="field">
+              <span className="field-label">lucas_boundary_sha256</span>
+              <div className="hash-box">{verifyResult.lucas_boundary_sha256}</div>
+            </div>
+          )}
+          {verifyResult.lucas_merkle_root_sha256 && (
+            <div className="field">
+              <span className="field-label">lucas_merkle_root_sha256</span>
+              <div className="hash-box">{verifyResult.lucas_merkle_root_sha256}</div>
             </div>
           )}
           {verifyResult.merkle_proof && <MerkleProofTree proof={verifyResult.merkle_proof} />}
@@ -483,10 +518,19 @@ export function VerifyView(): ReactElement {
         <article className="card" aria-label="Inspecteur visuel TitanCert v1.1">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Inspecteur TitanCert v1.1 (BigInt)</h2>
+              <h2 className="card-title">Inspecteur TitanCert v1.1 / v1.2 (BigInt)</h2>
               {selected && <p className="card-subtitle mono break-all">{selected.id}</p>}
             </div>
-            {selected && <span className="badge badge-accent mono">{selected.kind}</span>}
+            <div className="flex-row gap-2 flex-wrap">
+              {cert && <span className="badge badge-info mono">Sequence: {certSequence}</span>}
+              {cert?.lucas_identity_ok !== undefined && (
+                <StatusBadge
+                  status={cert.lucas_identity_ok ? 'ok' : 'failed'}
+                  label={cert.lucas_identity_ok ? 'Pell Identity OK' : 'Pell Identity FAIL'}
+                />
+              )}
+              {selected && <span className="badge badge-accent mono">{selected.kind}</span>}
+            </div>
           </div>
 
           {!cert ? (
@@ -500,16 +544,34 @@ export function VerifyView(): ReactElement {
                   <span className="kv-key">n (BigInt)</span>
                   <span className="kv-val mono">{formatUint64Grouped(cert.n)}</span>
                 </div>
-                <div className="kv-item">
-                  <span className="kv-key">bitlen / limbs</span>
-                  <span className="kv-val mono">
-                    {formatUint64Grouped(cert.bitlen)} / {formatUint64Grouped(cert.limbs)}
-                  </span>
-                </div>
-                <div className="kv-item">
-                  <span className="kv-key">sci</span>
-                  <span className="kv-val mono">{cert.sci || '—'}</span>
-                </div>
+                {certSequence !== 'lucas' && (
+                  <div className="kv-item">
+                    <span className="kv-key">bitlen / limbs</span>
+                    <span className="kv-val mono">
+                      {formatUint64Grouped(cert.bitlen)} / {formatUint64Grouped(cert.limbs)}
+                    </span>
+                  </div>
+                )}
+                {cert.lucas_bitlen !== undefined && (
+                  <div className="kv-item">
+                    <span className="kv-key">lucas_bitlen / lucas_limbs</span>
+                    <span className="kv-val mono">
+                      {formatUint64Grouped(cert.lucas_bitlen)} / {formatUint64Grouped(cert.lucas_limbs)}
+                    </span>
+                  </div>
+                )}
+                {certSequence !== 'lucas' && (
+                  <div className="kv-item">
+                    <span className="kv-key">sci</span>
+                    <span className="kv-val mono">{cert.sci || '—'}</span>
+                  </div>
+                )}
+                {cert.lucas_sci && (
+                  <div className="kv-item">
+                    <span className="kv-key">lucas_sci</span>
+                    <span className="kv-val mono">{cert.lucas_sci}</span>
+                  </div>
+                )}
                 <div className="kv-item">
                   <span className="kv-key">Version / Moteur / Régime</span>
                   <span className="kv-val mono">
@@ -528,18 +590,42 @@ export function VerifyView(): ReactElement {
                 </div>
               </div>
 
-              <div className="field">
-                <span className="field-label">fibc_sha256</span>
-                <div className="hash-box">{cert.fibc_sha256 || '—'}</div>
-              </div>
-              <div className="field">
-                <span className="field-label">boundary_sha256</span>
-                <div className="hash-box">{cert.boundary_sha256 || '—'}</div>
-              </div>
-              <div className="field">
-                <span className="field-label">merkle_root_sha256</span>
-                <div className="hash-box">{cert.merkle_root_sha256 || '—'}</div>
-              </div>
+              {cert.fibc_sha256 && (
+                <div className="field">
+                  <span className="field-label">fibc_sha256</span>
+                  <div className="hash-box">{cert.fibc_sha256}</div>
+                </div>
+              )}
+              {cert.boundary_sha256 && (
+                <div className="field">
+                  <span className="field-label">boundary_sha256</span>
+                  <div className="hash-box">{cert.boundary_sha256}</div>
+                </div>
+              )}
+              {cert.merkle_root_sha256 && (
+                <div className="field">
+                  <span className="field-label">merkle_root_sha256</span>
+                  <div className="hash-box">{cert.merkle_root_sha256}</div>
+                </div>
+              )}
+              {cert.lucc_sha256 && (
+                <div className="field">
+                  <span className="field-label">lucc_sha256</span>
+                  <div className="hash-box">{cert.lucc_sha256}</div>
+                </div>
+              )}
+              {cert.lucas_boundary_sha256 && (
+                <div className="field">
+                  <span className="field-label">lucas_boundary_sha256</span>
+                  <div className="hash-box">{cert.lucas_boundary_sha256}</div>
+                </div>
+              )}
+              {cert.lucas_merkle_root_sha256 && (
+                <div className="field">
+                  <span className="field-label">lucas_merkle_root_sha256</span>
+                  <div className="hash-box">{cert.lucas_merkle_root_sha256}</div>
+                </div>
+              )}
 
               {lowLimbs.length > 0 && (
                 <div className="field">
@@ -553,12 +639,31 @@ export function VerifyView(): ReactElement {
                   <div className="hash-box">{topLimbs.join(', ')}</div>
                 </div>
               )}
+              {lucasLowLimbs.length > 0 && (
+                <div className="field">
+                  <span className="field-label">lucas_low_limbs ({lucasLowLimbs.length})</span>
+                  <div className="hash-box">{lucasLowLimbs.join(', ')}</div>
+                </div>
+              )}
+              {lucasTopLimbs.length > 0 && (
+                <div className="field">
+                  <span className="field-label">lucas_top_limbs ({lucasTopLimbs.length})</span>
+                  <div className="hash-box">{lucasTopLimbs.join(', ')}</div>
+                </div>
+              )}
               {previewPrimes.length > 0 && (
                 <div className="field">
                   <span className="field-label">challenge_primes / residues ({previewPrimes.length})</span>
                   <div className="hash-box">
                     {previewPrimes
-                      .map((p, idx) => `${p} → ${previewResidues[idx] ?? '—'}`)
+                      .map((p, idx) => {
+                        const fibR = previewResidues[idx];
+                        const lucasR = lucasResidues[idx];
+                        if (fibR !== undefined && lucasR !== undefined) {
+                          return `${p} → F:${fibR}, L:${lucasR}`;
+                        }
+                        return `${p} → ${fibR ?? lucasR ?? '—'}`;
+                      })
                       .join(' | ')}
                   </div>
                 </div>

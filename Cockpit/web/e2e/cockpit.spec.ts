@@ -860,7 +860,7 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     await expect(verifyResSection).toContainText('ERR_VERIFY_FAILED', { timeout: 15_000 });
   });
 
-  test('9. SSH VM (USD/h) 400 guards, #colab & #studio UI toggle + unified USD modal (0 USD), and global zero-error audit', async () => {
+  test('9. SSH VM (USD/h) 400 guards, #colab & #studio UI toggle + unified USD modal (0 USD)', async () => {
     const token = await readMetaToken(sharedPage);
 
     // Backend 400 guards for --provider ssh (0 USD).
@@ -941,6 +941,132 @@ test.describe.serial('FibCockpit E2E — Real Embedded Binary (0 CU)', () => {
     await expect(dialog).toContainText(/résiliez manuellement/i);
     await sharedPage.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+    // Uncheck colab:gpu so #studio returns to local 0-CU targets for Test 10.
+    await sharedPage.locator('label.target-option', { hasText: 'colab:gpu' }).click();
+  });
+
+  test('10. Lucas LUCC v1 & TitanCert v1.2 — 400 invalid sequence guard, lucas_93.lucc verify, dual-engine pair & global zero-error audit', async () => {
+    const token = await readMetaToken(sharedPage);
+
+    // PROTO-04 negative witnesses: invalid sequence rejected with 400 on /api/v1/jobs and /api/v1/plan.
+    const badJobSeq = await sharedPage.request.post(`${harness.baseUrl}/api/v1/jobs`, {
+      headers: { 'X-Cockpit-Token': token, 'Content-Type': 'application/json' },
+      data: { n: '93', sequence: 'tribonacci', targets: [{ target_id: 'cpu:fibcalc' }] },
+    });
+    expect(badJobSeq.status()).toBe(400);
+
+    const badPlanSeq = await sharedPage.request.post(`${harness.baseUrl}/api/v1/plan`, {
+      headers: { 'X-Cockpit-Token': token, 'Content-Type': 'application/json' },
+      data: { n: '93', sequence: 'tribonacci', targets: ['gpu:inproc'] },
+    });
+    expect(badPlanSeq.status()).toBe(400);
+
+    // Verify sequence selectors exist across #cpu, #gpu, #colab, and #studio.
+    await sharedPage.locator('#cockpit-sidenav a[href="#cpu"]').click();
+    await expect(sharedPage.locator('#cpu-sequence')).toBeVisible();
+    await sharedPage.locator('#cockpit-sidenav a[href="#gpu"]').click();
+    await expect(sharedPage.locator('#gpu-sequence')).toBeVisible();
+    await sharedPage.locator('#cockpit-sidenav a[href="#colab"]').click();
+    await expect(sharedPage.locator('#colab-sequence')).toBeVisible();
+
+    // Verify golden contract GPU/contracts/lucas_93.lucc in #verify.
+    await sharedPage.locator('#cockpit-sidenav a[href="#verify"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Vérification/i })).toBeVisible();
+    await sharedPage.getByRole('tab', { name: /Contrats dorés RO/i }).click();
+    await sharedPage.locator('#verify-engine').selectOption('fibtitan');
+    await sharedPage.locator('#verify-merkle-chunk-idx').fill('');
+
+    const lucas93Row = sharedPage.locator('tbody tr', { hasText: 'lucas_93.lucc' });
+    await expect(lucas93Row).toBeVisible({ timeout: 10_000 });
+    await expect(lucas93Row).toContainText('lucc');
+    await lucas93Row.getByRole('button', { name: 'Vérifier' }).click();
+
+    const verifyResSection = sharedPage.getByRole('region', { name: 'Résultat de vérification cryptographique' });
+    await expect(verifyResSection).toContainText('Vérifié E2E', { timeout: 15_000 });
+    await expect(verifyResSection).toContainText('Sequence: lucas');
+    await expect(verifyResSection).toContainText('2.728039e+19');
+
+    // Run REAL dual-engine CPU + GPU calculation in mode sequence=pair at N=93 -> TitanCert v1.2 + Pell Identity OK.
+    await sharedPage.locator('#cockpit-sidenav a[href="#studio"]').click();
+    await expect(sharedPage.getByRole('heading', { level: 1, name: /Studio comparatif/i })).toBeVisible();
+    await sharedPage.locator('#studio-sequence').selectOption('pair');
+    await sharedPage.locator('#studio-n-input').fill('93');
+
+    const createPairPromise = sharedPage.waitForResponse(
+      (res) => res.url().endsWith('/api/v1/jobs') && res.request().method() === 'POST',
+    );
+    await sharedPage.getByRole('button', { name: /Lancer le calcul \(0 CU\)/i }).click();
+    const createPairRes = await createPairPromise;
+    expect(createPairRes.status()).toBe(202);
+    const pairJob = (await createPairRes.json()) as { job_id: string };
+
+    const activeJobSection = sharedPage.getByRole('region', { name: 'Résultats du job actif' });
+    const cpuRow = activeJobSection.locator('tbody tr', { hasText: 'cpu:fibcalc' });
+    const gpuRow = activeJobSection.locator('tbody tr', { hasText: 'gpu:inproc' });
+    await expect(cpuRow).toContainText('1.220016e+19', { timeout: 25_000 });
+    await expect(cpuRow).toContainText('2.728039e+19', { timeout: 25_000 });
+    await expect(gpuRow).toContainText('1.220016e+19', { timeout: 25_000 });
+    await expect(gpuRow).toContainText('2.728039e+19', { timeout: 25_000 });
+    await expect(cpuRow).toContainText('Pell Identity OK');
+    await expect(gpuRow).toContainText('Pell Identity OK');
+    await expect(activeJobSection).toContainText('Parité multi-moteurs confirmée');
+
+    // Confirm backend v1.2 parity on both fibc_sha256 and lucc_sha256, and compare-certs MATCH.
+    const pairJobResp = await sharedPage.request.get(`${harness.baseUrl}/api/v1/jobs/${pairJob.job_id}`, {
+      headers: { 'X-Cockpit-Token': token },
+    });
+    expect(pairJobResp.status()).toBe(200);
+    const pairData = (await pairJobResp.json()) as {
+      status: string;
+      sequence: string;
+      targets: Array<{
+        target_id: string;
+        fibc_sha256: string;
+        lucc_sha256: string;
+        lucas_identity_ok: boolean;
+        cert_artifact_id: string;
+      }>;
+    };
+    expect(pairData.status).toBe('completed');
+    expect(pairData.sequence).toBe('pair');
+    const pairCpu = pairData.targets.find((t) => t.target_id === 'cpu:fibcalc');
+    const pairGpu = pairData.targets.find((t) => t.target_id === 'gpu:inproc');
+    expect(pairCpu?.lucas_identity_ok).toBe(true);
+    expect(pairGpu?.lucas_identity_ok).toBe(true);
+    expect(pairCpu?.fibc_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(pairGpu?.fibc_sha256).toBe(pairCpu?.fibc_sha256);
+    expect(pairCpu?.lucc_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(pairGpu?.lucc_sha256).toBe(pairCpu?.lucc_sha256);
+
+    // Inspect TitanCert v1.2 and run cross-compare MATCH in #verify.
+    await sharedPage.locator('#cockpit-sidenav a[href="#verify"]').click();
+    await sharedPage.getByRole('tab', { name: /Certificats/i }).click();
+    await sharedPage.getByRole('button', { name: 'Actualiser la liste' }).click();
+    const pairCpuCertId = pairCpu?.cert_artifact_id ?? '';
+    const pairGpuCertId = pairGpu?.cert_artifact_id ?? '';
+    const pairCertRow = sharedPage.locator('tbody tr', { hasText: pairCpuCertId });
+    await expect(pairCertRow).toBeVisible({ timeout: 10_000 });
+    await pairCertRow.getByRole('button', { name: 'Inspecter' }).click();
+    const inspector = sharedPage.getByRole('article', { name: 'Inspecteur visuel TitanCert v1.1' });
+    await expect(inspector).toContainText('titancert-v1.2');
+    await expect(inspector).toContainText('Sequence: pair');
+    await expect(inspector).toContainText('Pell Identity OK');
+    await expect(inspector).toContainText('lucc_sha256');
+
+    await sharedPage.locator('#compare-left').selectOption(pairCpuCertId);
+    await sharedPage.locator('#compare-right').selectOption(pairGpuCertId);
+    await sharedPage.getByRole('button', { name: /Comparer les 2 certificats/i }).click();
+    const compareCard = sharedPage.getByRole('article', { name: 'Comparaison croisée de certificats' });
+    await expect(compareCard).toContainText('MATCH', { timeout: 15_000 });
+
+    // Confirm #history shows sequence badge 'pair' and 'Pell Identity OK'.
+    await sharedPage.locator('#cockpit-sidenav a[href="#history"]').click();
+    const historyRow = sharedPage.locator('section[aria-label="Tableau des calculs persistés"] tbody tr', {
+      hasText: pairJob.job_id,
+    });
+    await expect(historyRow).toBeVisible({ timeout: 10_000 });
+    await expect(historyRow).toContainText('pair');
+    await expect(historyRow).toContainText('Pell Identity OK');
 
     // Final global zero-external-network, zero-console-error, zero-pageerror, zero-EventSource assertions.
     expect(collectors.externalRequests, `External requests detected: ${collectors.externalRequests.join(', ')}`).toEqual([]);

@@ -133,9 +133,9 @@ func WriteFrame(w io.Writer, n, bitlen uint64, limbs []uint64) (string, error) {
 	if uint64(len(limbs)) != expectedLimbs {
 		return "", fmt.Errorf("%w: limb count %d != expected %d", ErrInvalidFormat, len(limbs), expectedLimbs)
 	}
-	if expectedLimbs > 0 {
+	if len(limbs) > 0 {
 		expectedTopBits := int(bitlen - 64*(expectedLimbs-1))
-		if bits.Len64(limbs[expectedLimbs-1]) != expectedTopBits {
+		if bits.Len64(limbs[len(limbs)-1]) != expectedTopBits {
 			return "", fmt.Errorf("%w: top limb bit length mismatch", ErrInvalidFormat)
 		}
 	}

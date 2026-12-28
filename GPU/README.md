@@ -1,8 +1,8 @@
-# `FibTitan` (`GPU/`) — Moteur Universel Autonome CPU/CUDA/OOC (`F(0)..F(2T)` `<= 60 min` Local `0 CU`, Extension `F(4,39T+)` & `TitanCert v1.1`)
+# `FibTitan` (`GPU/`) — Moteur Universel Autonome CPU/CUDA/OOC (`F(N)` / `L(N)`, `F(0)..F(2T)` `<= 60 min` Local `0 CU`, `LUCC` v1 & `TitanCert v1.2`)
 
 > **Monorepo [`agbruneau/Fib`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · **`GPU/` (`FibTitan`, ici)**
 
-`FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26.1+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`), avec attestation cryptographique légère `TitanCert v1 / v1.1` (`<= 4 Kio`, `16..32` premiers de 63 bits, Merkle RFC 6962 et signature Ed25519 optionnels).
+`FibTitan` (`GPU/`) est le moteur autonome hybride CPU/CUDA/Out-of-Core du monorepo `agbruneau/Fib`, isolé en boîte noire (`0` import interne inter-modules, `0` dépendance tierce Go, `0` `go.sum`, `0 CU` local immuable). Un seul binaire frontal (`fibtitan`, Go `1.26.1+`) aiguille de façon paresseuse sur quatre régimes ($\mathcal{R}_0$ `uint64`, $\mathcal{R}_1$ Takahashi-GMP Go, $\mathcal{R}_2$ feuille unique NTT `3x64` bits `15-smooth` CPU/CUDA + GPU-Garner 192 bits, $\mathcal{R}_3$ Out-of-Core `K2` Toom incrémental `D_k` / Mode Compact `SB2x2` + `SlabFile` `io_uring` + `PUNCH_HOLE`) pour les suites Fibonacci (`--sequence fib`), Lucas (`--sequence lucas`) et bi-trame (`--sequence pair`), avec attestation cryptographique légère `TitanCert v1 / v1.1 / v1.2` (`<= 4 Kio` / `<= 6 Kio` en `pair`, `16..32` premiers de 63 bits, identité de Pell $L(N)^2 - 5F(N)^2 \equiv 4(-1)^N \pmod{p_i}$, Merkle RFC 6962 et signature Ed25519 optionnels).
 
 ## 1. Architecture Boîte Noire, DAG `10/11/4` & Contrats
 
@@ -10,8 +10,8 @@
 - **Bijection Clean Architecture (`ARC-02`)** : exactement **`10` paquets / `11` arêtes / `4` feuilles pures** (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), verrouillés dans `internal/arch_test.go` (`TestArchitectureLayering`).
 - **Exécution directe sans shell (`SEC-EXEC-01`)** : liste blanche AST stricte (`fibtitan-cpu`, `fibtitan-cuda`, `nvidia-smi`), zéro shell (`sh`/`bash`/`cmd`/`powershell`), zéro `os.StartProcess` / `syscall.Exec`, zéro `unsafe` sur 100 % du code Linux/WSL2 (seul confinement AST admis : les `3` appels Win32 `kernel32.dll` de `internal/sysinfo/probe_windows.go` sous `//go:build windows`).
 - **Codes de sortie alignés `ARC-07` (`D-07`)** : `0` (`ExitOK`), `2` (`ExitUsage`), `3` (`ExitVerifyFail`), `4` (`ExitRuntimeIO` : infra/ressource/RAM/VRAM/disque/worker/E-S), `5` (`ExitTimeout` : `--timeout` ou signal `SIGINT`/`SIGTERM` ; délai par défaut de `120m` / `7 200 s` pour `calc` et `list`, surchargeable par `--timeout <durée>`).
-- **Portée honnête de `verify` (`SEC-CERT-01`)** : sur `.cert.json` seul, `fibtitan verify` retourne `"status": "CERT_CONSISTENT_NOT_E2E_PROOF"` (cohérence algébrique `ExactBitlen` 128 bits, Binet, résidus `16..32` premiers, intégrité `cert_sha256` et Ed25519 si présent) ; seule la vérification d'un fichier `.fibc` complet retourne `"status": "VERIFIED_END_TO_END"`.
-- **Étalons `"FIBC"` v1 (`7/7` SHA-256)** : `F(0)`, `F(1)`, `F(2)`, `F(10)`, `F(93)`, `F(94)` (`contracts/fib_*.fibc`) et `F(1M)` (`465629b3b1ae63ef284e686f412853634563615852500f66ddb3dc528cde98ab`, `sci = 1.953282e+208987`).
+- **Portée honnête de `verify` (`SEC-CERT-01`)** : sur `.cert.json` seul, `fibtitan verify` retourne `"status": "CERT_CONSISTENT_NOT_E2E_PROOF"` (cohérence algébrique `ExactBitlen`/`ExactBitlenLucas` 128 bits, Binet 832 bits, identité de Pell, résidus `16..32` premiers, intégrité `cert_sha256` et Ed25519 si présent) ; seule la vérification d'un fichier `.fibc`, `.lucc` ou bi-trame `pair` complet retourne `"status": "VERIFIED_END_TO_END"`.
+- **Étalons `"FIBC"` v1 & `"LUCC"` v1 (`12` fichiers figés + `F(1M)`/`L(1M)`)** : `6` vecteurs `contracts/fib_{0,1,2,10,93,94}.fibc` (`F(1M)`: `465629b3b1ae63ef284e686f412853634563615852500f66ddb3dc528cde98ab`, `sci = 1.953282e+208987`) et `6` vecteurs `contracts/lucas_{0,1,2,10,92,93}.lucc` (`L(1M)`: `78da303e0d4a90d82d7318ad83ff48b060d3924ba4455f759379f95744908368`, `lucas_sci = 4.367672e+208987`), voir [`docs/adr/0002-lucas-lucc-titancert-v12.md`](docs/adr/0002-lucas-lucc-titancert-v12.md).
 - **Chaîne I/O OOC 3 étages (`SlabFile`, `D-PGM-07`) & portage `aarch64`** : (1) `io_uring_direct` (`O_DIRECT` + syscalls natifs Linux, `0` `liburing`) ; (2) repli `pread_pool_direct` (`DirectPreadPoolEngine`, `2..4` threads sur tranches disjointes alignées `2 Mio`, **`O_DIRECT` conservé** sous `seccomp` `ENOSYS`/`EPERM`, `0` `libaio`) ; (3) repli `buffered_fadvise` (`POSIX_FADV_DONTNEED`) uniquement si `O_DIRECT` est refusé (`EINVAL`/`EOPNOTSUPP`). Le mode actif (`io_backend_mode`) est sondé sans `unsafe` dans `fibtitan doctor --json` et propagé dans `DONE` JSONL v4. Le moteur `fibtitan-cpu` compile nativement sur `x86_64` (`-march=x86-64-v3`, `0` `zmm`, SHA-NI) et `aarch64` (`-march=armv8.2-a`, SHA-256 ARMv8.2 `+crypto` via `getauxval(AT_HWCAP)`), validé par `readelf -d` (`0` bibliothèque dynamique interdite, `libaio.so` incluse).
 
 ## 2. Règle `D-08` — Zéro Empreinte Disque Persistante par Défaut
@@ -71,8 +71,11 @@ cd /mnt/c/Github/Fib/GPU
 ./build/fibtitan plan 2T --engine cuda --format sci --punch-hole --json
 ./build/fibtitan plan 2420B --engine cuda --compact sb2 --format sci --punch-hole --json
 ./build/fibtitan calc 10 --json
+./build/fibtitan calc 93 --sequence lucas --json
+./build/fibtitan calc 93 --sequence pair --json
 ./build/fibtitan list 10,93,94,100K,100_005,300K --json
 ./build/fibtitan verify contracts/fib_94.fibc --json
+./build/fibtitan verify contracts/lucas_93.lucc --json
 
 # Validation OOC déterministe R3 sur F(1M) + contrôle 0 o résiduel (D-08)
 SPILL_TMP="$(mktemp -d)"
@@ -226,6 +229,6 @@ Station de référence : `Intel Core Ultra 9 275HX` (24C/24T, `63,38 Gio` DDR5 h
 
 ## 7. Index Documentaire
 
-- Architecture et licence : [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`LICENSE`](LICENSE)
+- Architecture et licence : [`docs/adr/0001-architecture-fibtitan.md`](docs/adr/0001-architecture-fibtitan.md) (ADR-0001 v2.2) · [`docs/adr/0002-lucas-lucc-titancert-v12.md`](docs/adr/0002-lucas-lucc-titancert-v12.md) (ADR-0002 Lucas/`LUCC` v1/`TitanCert v1.2`) · [`LICENSE`](LICENSE)
 - Portes et build : [`Makefile`](Makefile) · [`scripts/check.sh`](scripts/check.sh) · [`scripts/check.ps1`](scripts/check.ps1)
 - Référentiels monorepo : [`../README.md`](../README.md) · [`../CPU/README.md`](../CPU/README.md)

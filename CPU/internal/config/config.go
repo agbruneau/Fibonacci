@@ -30,6 +30,14 @@ const (
 	DefaultTimeout = 5 * time.Minute
 	// DefaultAlgo is the default algorithm selection.
 	DefaultAlgo = "all"
+	// DefaultSequence is the default sequence selection ("fib", "lucas", or "pair").
+	DefaultSequence = "fib"
+	// SequenceFib selects Fibonacci numbers F(N).
+	SequenceFib = "fib"
+	// SequenceLucas selects Lucas numbers L(N).
+	SequenceLucas = "lucas"
+	// SequencePair selects both F(N) and L(N).
+	SequencePair = "pair"
 	// DefaultFormat is the default CLI output format ("none", "bin", or "sci").
 	DefaultFormat = "none"
 	// FormatNone disables raw binary/scientific streaming (standard summary).
@@ -82,6 +90,8 @@ type AppConfig struct {
 	Timeout time.Duration
 	// Algo specifies the algorithm to use ("all", "fast", "matrix", etc.).
 	Algo string
+	// Sequence selects which sequence to compute: "fib" (default), "lucas", or "pair".
+	Sequence string
 	// Threshold determines the bit size at which multiplications are parallelized.
 	Threshold int
 	// FFTThreshold is the bit size threshold for using FFT-based multiplication.
@@ -217,6 +227,18 @@ func (c AppConfig) ParsedListSpec() (ListSpec, error) {
 	return ParseListSpec(c.List, c.Range)
 }
 
+// EffectiveSequence returns the normalized sequence ("fib", "lucas", or "pair").
+func (c AppConfig) EffectiveSequence() string {
+	switch strings.ToLower(strings.TrimSpace(c.Sequence)) {
+	case SequenceLucas:
+		return SequenceLucas
+	case SequencePair:
+		return SequencePair
+	default:
+		return SequenceFib
+	}
+}
+
 // EffectiveFormat returns the normalized output format ("none", "bin", or "sci").
 func (c AppConfig) EffectiveFormat() string {
 	switch strings.ToLower(strings.TrimSpace(c.Format)) {
@@ -295,12 +317,7 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("precision must be between %d and %d: %d", MinPrecision, MaxPrecision, c.Precision)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(c.Format)) {
-	case "", FormatNone, FormatBin, FormatSci:
-		// valid
-	default:
-		add("unrecognized format: '%s'. Valid formats are: none, bin, sci", c.Format)
-	}
+	c.validateSequenceAndModes(add)
 
 	if c.IsListMode() {
 		if _, err := ParseListSpec(c.List, c.Range); err != nil {
@@ -316,8 +333,37 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		}
 	}
 
-	if c.TUI && (c.IsListMode() || strings.EqualFold(strings.TrimSpace(c.Format), FormatBin) || c.OutputFile != "") {
+	if c.TUI && (c.IsListMode() || strings.EqualFold(strings.TrimSpace(c.Format), FormatBin) || c.OutputFile != "" || c.EffectiveSequence() == SequencePair) {
 		c.validateTUIConflicts(add)
+	}
+
+	if c.ProfileMaxAge < 0 {
+		add("profile-max-age cannot be negative: %v (0 uses the default)", c.ProfileMaxAge)
+	}
+
+	if c.Algo != "all" && !slices.Contains(availableAlgos, c.Algo) {
+		add("unrecognized algorithm: '%s'. Valid algorithms are: 'all' or [%s]",
+			c.Algo, strings.Join(availableAlgos, ", "))
+	}
+
+	c.validateCryptoFlags(add)
+
+	return errors.Join(problems...)
+}
+
+func (c AppConfig) validateSequenceAndModes(add func(string, ...any)) {
+	switch strings.ToLower(strings.TrimSpace(c.Sequence)) {
+	case "", SequenceFib, SequenceLucas, SequencePair:
+		// valid
+	default:
+		add("unrecognized sequence: '%s'. Valid sequences are: fib, lucas, pair", c.Sequence)
+	}
+
+	switch strings.ToLower(strings.TrimSpace(c.Format)) {
+	case "", FormatNone, FormatBin, FormatSci:
+		// valid
+	default:
+		add("unrecognized format: '%s'. Valid formats are: none, bin, sci", c.Format)
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.GCControl)) {
@@ -341,25 +387,12 @@ func (c AppConfig) Validate(availableAlgos []string) error {
 		add("unrecognized completion shell: '%s'. Valid shells are: bash, zsh, fish, powershell", c.Completion)
 	}
 
-	if c.ProfileMaxAge < 0 {
-		add("profile-max-age cannot be negative: %v (0 uses the default)", c.ProfileMaxAge)
-	}
-
 	switch strings.ToLower(strings.TrimSpace(c.TUITheme)) {
 	case "", "dark", "high-contrast", "highcontrast":
 		// valid
 	default:
 		add("unrecognized tui-theme: '%s'. Valid themes are: dark, high-contrast", c.TUITheme)
 	}
-
-	if c.Algo != "all" && !slices.Contains(availableAlgos, c.Algo) {
-		add("unrecognized algorithm: '%s'. Valid algorithms are: 'all' or [%s]",
-			c.Algo, strings.Join(availableAlgos, ", "))
-	}
-
-	c.validateCryptoFlags(add)
-
-	return errors.Join(problems...)
 }
 
 // parseStrictDecimalUint64 parses a canonical unsigned base-10 integer
@@ -418,6 +451,7 @@ func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string)
 	fs.BoolVar(&config.Details, "details", false, "Alias for -d.")
 	fs.DurationVar(&config.Timeout, "timeout", DefaultTimeout, "Maximum execution time for the calculation.")
 	fs.StringVar(&config.Algo, "algo", DefaultAlgo, algoHelp)
+	fs.StringVar(&config.Sequence, "sequence", DefaultSequence, "Sequence to compute: fib (default), lucas, or pair (F(N) and L(N)).")
 	fs.IntVar(&config.Threshold, "threshold", 0, "Threshold (in bits) for activating parallelism in multiplications (0 for auto, -1 to disable).")
 	fs.IntVar(&config.FFTThreshold, "fft-threshold", 0, "Threshold (in bits) to enable FFT multiplication (0 for auto, -1 to disable).")
 	fs.IntVar(&config.StrassenThreshold, "strassen-threshold", 0, "Threshold (in bits) to switch to Strassen's algorithm in matrix multiplication (0 for auto).")
@@ -446,11 +480,11 @@ func registerFlags(fs *flag.FlagSet, config *AppConfig, availableAlgos []string)
 	fs.StringVar(&config.TUITheme, "tui-theme", "", "TUI palette: dark (default) or high-contrast.")
 	fs.StringVar(&config.CPUProfile, "cpuprofile", "", "Write a pprof CPU profile of the run to this file.")
 	fs.StringVar(&config.MemProfile, "memprofile", "", "Write a pprof heap profile, taken after the run, to this file.")
-	fs.StringVar(&config.CertOut, "cert-out", "", "Write a TitanCert v1.1 JSON cryptographic attestation for F(N) to this file.")
+	fs.StringVar(&config.CertOut, "cert-out", "", "Write a TitanCert v1.1/v1.2 JSON cryptographic attestation for F(N)/L(N) to this file.")
 	fs.StringVar(&config.MerkleChunk, "merkle-chunk", "", "RFC 6962 Merkle chunk size (0 disables; power-of-2 in 1M..64M; default 16M with -cert-out).")
 	fs.IntVar(&config.ChallengePrimes, "challenge-primes", DefaultChallengePrimes, "Number of 63-bit CSPRNG challenge primes for TitanCert/verification (16..32).")
-	fs.StringVar(&config.SignKey, "sign-key", "", "Optional Ed25519 private key file to sign the emitted TitanCert v1.1.")
-	fs.StringVar(&config.VerifyPath, "verify", "", "Verify a .fibc frame stream or .cert.json TitanCert file and exit.")
+	fs.StringVar(&config.SignKey, "sign-key", "", "Optional Ed25519 private key file to sign the emitted TitanCert v1.1/v1.2.")
+	fs.StringVar(&config.VerifyPath, "verify", "", "Verify a .fibc/.lucc frame stream or .cert.json TitanCert file and exit.")
 	fs.StringVar(&config.ExpectedMerkleRoot, "merkle-root", "", "Expected 64-hex RFC 6962 Merkle root SHA-256 for -verify.")
 	fs.StringVar(&config.VerifyPubkey, "verify-pubkey", "", "Expected Ed25519 public key file for -verify or -compare-cert.")
 	fs.BoolVar(&config.RequireEd25519, "require-ed25519", false, "Require a valid Ed25519 signature when verifying a TitanCert.")
@@ -530,6 +564,10 @@ func ParseConfig(programName string, args []string, errorWriter io.Writer, avail
 	markExplicitThresholds(&config, fs)
 
 	config.Algo = strings.ToLower(config.Algo)
+	config.Sequence = strings.ToLower(strings.TrimSpace(config.Sequence))
+	if config.Sequence == "" {
+		config.Sequence = DefaultSequence
+	}
 	config.Format = strings.ToLower(strings.TrimSpace(config.Format))
 	if config.Format == "" {
 		config.Format = DefaultFormat

@@ -71,7 +71,9 @@ func (a *Application) finalizeCryptoAndSave(
 	certStart := time.Now()
 	cert, err := cli.BuildTitanCertificate(cli.CertBuildConfig{
 		N:                a.Config.N,
+		Sequence:         a.Config.EffectiveSequence(),
 		Result:           best.Result,
+		LucasResult:      best.LucasResult,
 		Algo:             best.Name,
 		Duration:         best.Duration,
 		Precision:        outputCfg.Precision,
@@ -89,7 +91,7 @@ func (a *Application) finalizeCryptoAndSave(
 		cli.WriteStderrWorkerProgress(a.ErrWriter, "cert", 1, 1, time.Since(certStart))
 	}
 
-	a.printSavedCryptoStatus(outputCfg, rawStdout, cert.FIBCSHA256, out)
+	a.printSavedCryptoStatus(outputCfg, rawStdout, cert.FIBCSHA256, cert.LUCCSHA256, out)
 	if a.Config.CompareCertPath == "" {
 		return apperrors.ExitSuccess
 	}
@@ -109,7 +111,7 @@ func (a *Application) prepareOutputBeforeCert(best *orchestration.CalculationRes
 	return "", apperrors.ExitSuccess
 }
 
-func (a *Application) printSavedCryptoStatus(outputCfg cli.OutputConfig, rawStdout bool, fibcSHA string, out io.Writer) {
+func (a *Application) printSavedCryptoStatus(outputCfg cli.OutputConfig, rawStdout bool, fibcSHA, luccSHA string, out io.Writer) {
 	if outputCfg.Quiet || rawStdout {
 		return
 	}
@@ -118,8 +120,17 @@ func (a *Application) printSavedCryptoStatus(outputCfg cli.OutputConfig, rawStdo
 			ui.ColorGreen(), ui.ColorCyan(), outputCfg.OutputFile, ui.ColorReset())
 	}
 	if a.Config.CertOut != "" {
-		fmt.Fprintf(out, "%s✓ TitanCert saved to: %s%s%s (fibc_sha256=%s)\n",
-			ui.ColorGreen(), ui.ColorCyan(), a.Config.CertOut, ui.ColorReset(), fibcSHA)
+		switch a.Config.EffectiveSequence() {
+		case config.SequenceLucas:
+			fmt.Fprintf(out, "%s✓ TitanCert saved to: %s%s%s (lucc_sha256=%s)\n",
+				ui.ColorGreen(), ui.ColorCyan(), a.Config.CertOut, ui.ColorReset(), luccSHA)
+		case config.SequencePair:
+			fmt.Fprintf(out, "%s✓ TitanCert saved to: %s%s%s (fibc_sha256=%s lucc_sha256=%s)\n",
+				ui.ColorGreen(), ui.ColorCyan(), a.Config.CertOut, ui.ColorReset(), fibcSHA, luccSHA)
+		default:
+			fmt.Fprintf(out, "%s✓ TitanCert saved to: %s%s%s (fibc_sha256=%s)\n",
+				ui.ColorGreen(), ui.ColorCyan(), a.Config.CertOut, ui.ColorReset(), fibcSHA)
+		}
 	}
 }
 

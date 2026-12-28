@@ -329,13 +329,306 @@ try {
     Write-Host "  negative witness (F(10000) vs F(94)): rejected with exit 3"
     Write-Host "OK: cross-engine TitanCert, Merkle RFC 6962, CompareCerts, and negative guard verified" -ForegroundColor Green
 
+    # 7. Lucas (LUCC v1) and pair bi-frame byte-for-byte SHA-256 parity (fibcalc == fibtitan)
+    Write-Step "7. Lucas (LUCC v1) and pair bi-frame byte-for-byte SHA-256 parity (fibcalc == fibtitan)"
+    $lucasIndices = @(0, 1, 2, 10, 92, 93, 1000, 10000, 100000)
+    foreach ($n in $lucasIndices) {
+        $cpuLucc = Join-Path $TmpDir ("cpu_l_{0}.lucc" -f $n)
+        $gpuLucc = Join-Path $TmpDir ("gpu_l_{0}.lucc" -f $n)
+
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -n "$n" -algo fast -sequence lucas -format bin -o $cpuLucc | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibcalc -n $n -sequence lucas -format bin exited $LASTEXITCODE"
+        }
+
+        $global:LASTEXITCODE = 0
+        $gpuLCalcRaw = & $FibtitanBin calc "$n" --engine inproc --sequence lucas --format bin -o $gpuLucc --json
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibtitan calc $n --sequence lucas failed (exit $LASTEXITCODE)"
+        }
+        $gpuLRep = ($gpuLCalcRaw -join "`n") | ConvertFrom-Json
+
+        $cpuLHash = Get-FileSha256Lower $cpuLucc
+        $gpuLHash = Get-FileSha256Lower $gpuLucc
+        $cpuLLen = (Get-Item -LiteralPath $cpuLucc).Length
+        $gpuLLen = (Get-Item -LiteralPath $gpuLucc).Length
+        if ($cpuLHash -cne $gpuLHash -or $cpuLLen -ne $gpuLLen -or $gpuLHash -cne [string]$gpuLRep.lucc_sha256) {
+            throw "FAIL: LUCC byte mismatch for L($n): cpu=($cpuLLen B, $cpuLHash) vs gpu=($gpuLLen B, $gpuLHash, json=$($gpuLRep.lucc_sha256))"
+        }
+
+        $global:LASTEXITCODE = 0
+        $verLRaw = & $FibtitanBin verify $cpuLucc --json
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibtitan verify cpu LUCC failed for L($n) (exit $LASTEXITCODE)"
+        }
+        $verLRep = ($verLRaw -join "`n") | ConvertFrom-Json
+        if ($verLRep.status -ne 'VERIFIED_END_TO_END' -or -not $verLRep.verified -or $verLRep.target_kind -ne 'lucc' -or $verLRep.sequence -ne 'lucas' -or -not $verLRep.lucas_identity_ok) {
+            throw "FAIL: unexpected fibtitan verify LUCC report for L($n): status=$($verLRep.status) kind=$($verLRep.target_kind)"
+        }
+
+        $global:LASTEXITCODE = 0
+        $cpuVerL = (& $FibcalcBin -verify $gpuLucc) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or -not $cpuVerL.Contains('VERIFIED_END_TO_END')) {
+            throw "FAIL: fibcalc -verify gpu LUCC failed for L($n) (exit $LASTEXITCODE)"
+        }
+
+        $cpuPair = Join-Path $TmpDir ("cpu_p_{0}.pair" -f $n)
+        $gpuPair = Join-Path $TmpDir ("gpu_p_{0}.pair" -f $n)
+
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -n "$n" -algo fast -sequence pair -format bin -o $cpuPair | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibcalc -n $n -sequence pair -format bin exited $LASTEXITCODE"
+        }
+
+        $global:LASTEXITCODE = 0
+        & $FibtitanBin calc "$n" --engine inproc --sequence pair --format bin -o $gpuPair --json | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibtitan calc $n --sequence pair failed (exit $LASTEXITCODE)"
+        }
+
+        $cpuPHash = Get-FileSha256Lower $cpuPair
+        $gpuPHash = Get-FileSha256Lower $gpuPair
+        $cpuPLen = (Get-Item -LiteralPath $cpuPair).Length
+        $gpuPLen = (Get-Item -LiteralPath $gpuPair).Length
+        if ($cpuPHash -cne $gpuPHash -or $cpuPLen -ne $gpuPLen) {
+            throw "FAIL: pair bi-frame byte mismatch for N=${n}: cpu=($cpuPLen B, $cpuPHash) vs gpu=($gpuPLen B, $gpuPHash)"
+        }
+
+        $global:LASTEXITCODE = 0
+        $verPRaw = & $FibtitanBin verify $cpuPair --json
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: fibtitan verify cpu pair failed for N=$n (exit $LASTEXITCODE)"
+        }
+        $verPRep = ($verPRaw -join "`n") | ConvertFrom-Json
+        if ($verPRep.status -ne 'VERIFIED_END_TO_END' -or -not $verPRep.verified -or $verPRep.target_kind -ne 'pair' -or [int]$verPRep.items -ne 2 -or -not $verPRep.lucas_identity_ok) {
+            throw "FAIL: unexpected fibtitan verify pair report for N=${n}: status=$($verPRep.status) kind=$($verPRep.target_kind) items=$($verPRep.items)"
+        }
+
+        $global:LASTEXITCODE = 0
+        $cpuVerP = (& $FibcalcBin -verify $gpuPair) -join "`n"
+        if ($LASTEXITCODE -ne 0 -or -not $cpuVerP.Contains('VERIFIED_END_TO_END')) {
+            throw "FAIL: fibcalc -verify gpu pair failed for N=$n (exit $LASTEXITCODE)"
+        }
+        Write-Host ("  N={0}: LUCC ({1} B, {2}) & pair ({3} B) exact match" -f $n, $cpuLLen, $cpuLHash, $cpuPLen)
+    }
+    Write-Host "OK: LUCC v1 and pair bi-frame parity verified ($($lucasIndices.Count)/$($lucasIndices.Count) indices)" -ForegroundColor Green
+
+    # 8. Cross-engine TitanCert v1.2 attestation (lucas & pair, Pell, Binet 832b, Merkle 16M, Ed25519, CompareCerts)
+    Write-Step "8. Cross-engine TitanCert v1.2 attestation (lucas & pair, Pell, Binet 832b, Merkle 16M, Ed25519, CompareCerts)"
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $edPrivPath = Join-Path $TmpDir "interop_ed25519.priv"
+    $edPubPath = Join-Path $TmpDir "interop_ed25519.pub"
+    [System.IO.File]::WriteAllText($edPrivPath, "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20`n", $utf8NoBom)
+
+    $cpuLucasBin = Join-Path $TmpDir "crypto_cpu_l10000.lucc"
+    $cpuLucasCert = Join-Path $TmpDir "crypto_cpu_l10000.cert.json"
+    $gpuLucasBin = Join-Path $TmpDir "crypto_gpu_l10000.lucc"
+    $gpuLucasCert = Join-Path $TmpDir "crypto_gpu_l10000.cert.json"
+
+    $global:LASTEXITCODE = 0
+    & $FibcalcBin -n "10000" -algo fast -sequence lucas -format bin -o $cpuLucasBin -cert-out $cpuLucasCert -merkle-chunk "16M" -sign-key $edPrivPath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL: fibcalc v1.2 lucas cert exited $LASTEXITCODE"
+    }
+    $global:LASTEXITCODE = 0
+    & $FibtitanBin calc "10000" --engine inproc --sequence lucas --format bin -o $gpuLucasBin --cert-out $gpuLucasCert --merkle-chunk "16M" --sign-key $edPrivPath --json | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL: fibtitan v1.2 lucas cert exited $LASTEXITCODE"
+    }
+
+    $cpuLCertObj = (Get-Content -LiteralPath $cpuLucasCert -Raw) | ConvertFrom-Json
+    $gpuLCertObj = (Get-Content -LiteralPath $gpuLucasCert -Raw) | ConvertFrom-Json
+    $lucasMerkle = [string]$cpuLCertObj.lucas_merkle_root_sha256
+    $edPubHex = [string]$cpuLCertObj.ed25519_pubkey
+
+    if ($cpuLCertObj.cert_version -ne 'titancert-v1.2' -or $gpuLCertObj.cert_version -ne 'titancert-v1.2' -or $cpuLCertObj.sequence -ne 'lucas' -or $gpuLCertObj.sequence -ne 'lucas' -or -not $cpuLCertObj.lucas_identity_ok -or -not $gpuLCertObj.lucas_identity_ok) {
+        throw "FAIL: invalid TitanCert v1.2 lucas metadata"
+    }
+    if ([string]$cpuLCertObj.lucc_sha256 -cne [string]$gpuLCertObj.lucc_sha256 -or [string]$cpuLCertObj.lucas_boundary_sha256 -cne [string]$gpuLCertObj.lucas_boundary_sha256 -or $lucasMerkle.Length -ne 64 -or $lucasMerkle -cne [string]$gpuLCertObj.lucas_merkle_root_sha256 -or $edPubHex.Length -ne 64 -or $edPubHex -cne [string]$gpuLCertObj.ed25519_pubkey) {
+        throw "FAIL: TitanCert v1.2 lucas digest/merkle/pubkey mismatch between CPU and GPU"
+    }
+    [System.IO.File]::WriteAllText($edPubPath, ($edPubHex + "`n"), $utf8NoBom)
+
+    $global:LASTEXITCODE = 0
+    $gpuVerCpuLCertRaw = & $FibtitanBin verify $cpuLucasCert --verify-pubkey $edPubPath --require-ed25519 --json
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL: fibtitan verify cpu v1.2 lucas cert exited $LASTEXITCODE"
+    }
+    $gpuVerCpuLCert = ($gpuVerCpuLCertRaw -join "`n") | ConvertFrom-Json
+    if ($gpuVerCpuLCert.status -ne 'CERT_CONSISTENT_NOT_E2E_PROOF' -or -not $gpuVerCpuLCert.verified -or -not $gpuVerCpuLCert.ed25519_verified -or -not $gpuVerCpuLCert.lucas_identity_ok) {
+        throw "FAIL: fibtitan verify cpu v1.2 lucas cert invalid report"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cpuVerGpuLCert = (& $FibcalcBin -verify $gpuLucasCert -verify-pubkey $edPubPath -require-ed25519) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cpuVerGpuLCert.Contains('CERT_CONSISTENT_NOT_E2E_PROOF') -or -not $cpuVerGpuLCert.Contains('ed25519_verified=true')) {
+        throw "FAIL: fibcalc -verify gpu v1.2 lucas cert failed (exit $LASTEXITCODE)"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cmpLucasOut = (& $FibcalcBin -verify $cpuLucasCert -compare-cert $gpuLucasCert -verify-pubkey $edPubPath -require-ed25519) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cmpLucasOut.Contains('CERT_COMPARE: MATCH')) {
+        throw "FAIL: fibcalc -compare-cert v1.2 lucas failed (exit $LASTEXITCODE)"
+    }
+
+    $global:LASTEXITCODE = 0
+    $gpuVerCpuLuccM = ((& $FibtitanBin verify $cpuLucasBin --merkle-chunk "16M" --merkle-root $lucasMerkle --json) -join "`n") | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $gpuVerCpuLuccM.status -ne 'VERIFIED_END_TO_END' -or -not $gpuVerCpuLuccM.merkle_verified) {
+        throw "FAIL: fibtitan verify cpu .lucc with merkle root failed"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cpuVerGpuLuccM = (& $FibcalcBin -verify $gpuLucasBin -merkle-chunk "16M" -merkle-root $lucasMerkle) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cpuVerGpuLuccM.Contains('VERIFIED_END_TO_END')) {
+        throw "FAIL: fibcalc -verify gpu .lucc with merkle root failed"
+    }
+    Write-Host "  TitanCert v1.2 lucas (Ed25519 + Merkle 16M + CompareCerts): MATCH"
+
+    $cpuPairBin = Join-Path $TmpDir "crypto_cpu_p10000.pair"
+    $cpuPairCert = Join-Path $TmpDir "crypto_cpu_p10000.cert.json"
+    $gpuPairBin = Join-Path $TmpDir "crypto_gpu_p10000.pair"
+    $gpuPairCert = Join-Path $TmpDir "crypto_gpu_p10000.cert.json"
+
+    $global:LASTEXITCODE = 0
+    & $FibcalcBin -n "10000" -algo fast -sequence pair -format bin -o $cpuPairBin -cert-out $cpuPairCert -merkle-chunk "16M" -sign-key $edPrivPath | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL: fibcalc v1.2 pair cert exited $LASTEXITCODE"
+    }
+    $global:LASTEXITCODE = 0
+    & $FibtitanBin calc "10000" --engine inproc --sequence pair --format bin -o $gpuPairBin --cert-out $gpuPairCert --merkle-chunk "16M" --sign-key $edPrivPath --json | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "FAIL: fibtitan v1.2 pair cert exited $LASTEXITCODE"
+    }
+
+    $cpuPCertObj = (Get-Content -LiteralPath $cpuPairCert -Raw) | ConvertFrom-Json
+    $gpuPCertObj = (Get-Content -LiteralPath $gpuPairCert -Raw) | ConvertFrom-Json
+    if ($cpuPCertObj.cert_version -ne 'titancert-v1.2' -or $cpuPCertObj.sequence -ne 'pair' -or -not $cpuPCertObj.lucas_identity_ok) {
+        throw "FAIL: invalid CPU TitanCert v1.2 pair metadata"
+    }
+    if ([string]$cpuPCertObj.fibc_sha256 -cne [string]$gpuPCertObj.fibc_sha256 -or [string]$cpuPCertObj.lucc_sha256 -cne [string]$gpuPCertObj.lucc_sha256 -or [string]$cpuPCertObj.merkle_root_sha256 -cne [string]$gpuPCertObj.merkle_root_sha256 -or [string]$cpuPCertObj.lucas_merkle_root_sha256 -cne [string]$gpuPCertObj.lucas_merkle_root_sha256) {
+        throw "FAIL: TitanCert v1.2 pair hash/merkle mismatch between CPU and GPU"
+    }
+
+    $global:LASTEXITCODE = 0
+    $gpuVerCpuPCert = ((& $FibtitanBin verify $cpuPairCert --verify-pubkey $edPubPath --require-ed25519 --json) -join "`n") | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $gpuVerCpuPCert.status -ne 'CERT_CONSISTENT_NOT_E2E_PROOF' -or -not $gpuVerCpuPCert.verified -or -not $gpuVerCpuPCert.ed25519_verified -or -not $gpuVerCpuPCert.lucas_identity_ok) {
+        throw "FAIL: fibtitan verify cpu v1.2 pair cert failed"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cpuVerGpuPCert = (& $FibcalcBin -verify $gpuPairCert -verify-pubkey $edPubPath -require-ed25519) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cpuVerGpuPCert.Contains('CERT_CONSISTENT_NOT_E2E_PROOF') -or -not $cpuVerGpuPCert.Contains('ed25519_verified=true')) {
+        throw "FAIL: fibcalc -verify gpu v1.2 pair cert failed"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cmpPairOut = (& $FibcalcBin -verify $cpuPairCert -compare-cert $gpuPairCert -verify-pubkey $edPubPath -require-ed25519) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cmpPairOut.Contains('CERT_COMPARE: MATCH')) {
+        throw "FAIL: fibcalc -compare-cert v1.2 pair failed"
+    }
+
+    $global:LASTEXITCODE = 0
+    $cpuVerGpuPairCmp = (& $FibcalcBin -verify $gpuPairBin -merkle-chunk "16M" -compare-cert $gpuPairCert) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or -not $cpuVerGpuPairCmp.Contains('VERIFIED_END_TO_END') -or -not $cpuVerGpuPairCmp.Contains('CERT_COMPARE: MATCH')) {
+        throw "FAIL: fibcalc -verify gpu pair bi-frame -compare-cert failed"
+    }
+    Write-Host "  TitanCert v1.2 pair (Ed25519 + Merkle 16M + CompareCerts + bi-frame): MATCH"
+    Write-Host "OK: cross-engine TitanCert v1.2 (lucas & pair) verified" -ForegroundColor Green
+
+    # 9. PROTO-04 negative witnesses for LUCC v1 & TitanCert v1.2 (exit code 3)
+    Write-Step "9. PROTO-04 negative witnesses for LUCC v1 & TitanCert v1.2 (exit code 3)"
+
+    # 9a. Altered L(N) limb -> exit 3 on both engines
+    $tamperedLucc = Join-Path $TmpDir "tampered_l10000.lucc"
+    $luccBytes = [System.IO.File]::ReadAllBytes($cpuLucasBin)
+    $luccBytes[$luccBytes.Length - 1] = [byte]($luccBytes[$luccBytes.Length - 1] -bxor 1)
+    [System.IO.File]::WriteAllBytes($tamperedLucc, $luccBytes)
+
+    $prevEAP = $ErrorActionPreference
+    $rcGpuTamper = 0
+    $rcCpuTamper = 0
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        & $FibtitanBin verify $tamperedLucc --json *> $null
+        $rcGpuTamper = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -verify $tamperedLucc *> $null
+        $rcCpuTamper = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($rcGpuTamper -ne 3 -or $rcCpuTamper -ne 3) {
+        throw "FAIL: tampered .lucc expected exit 3 on both engines, got gpu=$rcGpuTamper cpu=$rcCpuTamper"
+    }
+    Write-Host "  negative witness 1 (altered L(10000) limb): rejected with exit 3 (CPU & GPU)"
+
+    # 9b. FIBC/LUCC magic confusion -> exit 3 on both engines
+    $confusedAsFibc = Join-Path $TmpDir "lucc_as_fibc.bin"
+    $confusedAsLucc = Join-Path $TmpDir "fibc_as_lucc.bin"
+    $cfBytes = [System.IO.File]::ReadAllBytes($cpuLucasBin)
+    $fibcMagic = [System.Text.Encoding]::ASCII.GetBytes('FIBC')
+    [Array]::Copy($fibcMagic, 0, $cfBytes, 0, 4)
+    [System.IO.File]::WriteAllBytes($confusedAsFibc, $cfBytes)
+
+    $clBytes = [System.IO.File]::ReadAllBytes($cpuCryptoFibc)
+    $luccMagic = [System.Text.Encoding]::ASCII.GetBytes('LUCC')
+    [Array]::Copy($luccMagic, 0, $clBytes, 0, 4)
+    [System.IO.File]::WriteAllBytes($confusedAsLucc, $clBytes)
+
+    $prevEAP = $ErrorActionPreference
+    $rcGpuCf = 0; $rcCpuCf = 0; $rcGpuCl = 0; $rcCpuCl = 0
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        & $FibtitanBin verify $confusedAsFibc --json *> $null
+        $rcGpuCf = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -verify $confusedAsFibc *> $null
+        $rcCpuCf = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        & $FibtitanBin verify $confusedAsLucc --json *> $null
+        $rcGpuCl = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -verify $confusedAsLucc *> $null
+        $rcCpuCl = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($rcGpuCf -ne 3 -or $rcCpuCf -ne 3 -or $rcGpuCl -ne 3 -or $rcCpuCl -ne 3) {
+        throw "FAIL: FIBC/LUCC magic confusion expected exit 3, got gpu_cf=$rcGpuCf cpu_cf=$rcCpuCf gpu_cl=$rcGpuCl cpu_cl=$rcCpuCl"
+    }
+    Write-Host "  negative witness 2 (FIBC/LUCC magic confusion): rejected with exit 3 (CPU & GPU)"
+
+    # 9c. Cross-sequence CompareCerts (fib vs lucas at same N=10000) -> exit 3
+    $prevEAP = $ErrorActionPreference
+    $rcCrossSeq = 0
+    try {
+        $ErrorActionPreference = 'Continue'
+        $global:LASTEXITCODE = 0
+        & $FibcalcBin -verify $cpuCryptoCert -compare-cert $gpuLucasCert *> $null
+        $rcCrossSeq = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
+    if ($rcCrossSeq -ne 3) {
+        throw "FAIL: CompareCerts fib vs lucas expected exit 3, got $rcCrossSeq"
+    }
+    Write-Host "  negative witness 3 (CompareCerts fib vs lucas): rejected with exit 3"
+    Write-Host "OK: all 3 PROTO-04 Lucas/v1.2 negative witnesses verified" -ForegroundColor Green
+
     Write-Host ""
     Write-Host "================ interop summary ================"
     Write-Host "single-frame FIBC v1:    PASS ($($singleIndices.Count) indices)"
     Write-Host "multi-frame FIBC v1:     PASS (6 items)"
     Write-Host "reverse SHA-256 parity:  PASS ($($reverseIndices.Count) indices)"
     Write-Host "scientific parity:       PASS ($sciChecked cases)"
-    Write-Host "crypto attestation:      PASS (TitanCert + Merkle + CompareCerts + exit-3 guard)"
+    Write-Host "crypto attestation v1.1: PASS (TitanCert + Merkle + CompareCerts + exit-3 guard)"
+    Write-Host "LUCC v1 & pair parity:   PASS ($($lucasIndices.Count) indices)"
+    Write-Host "crypto attestation v1.2: PASS (lucas & pair + Pell + Merkle + Ed25519 + CompareCerts)"
+    Write-Host "PROTO-04 Lucas guards:   PASS (3/3 exit-3 negative witnesses)"
     Write-Host "================================================="
     Write-Host "Overall: PASS" -ForegroundColor Green
 } catch {

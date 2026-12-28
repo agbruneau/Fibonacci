@@ -52,8 +52,8 @@ func LoadEd25519PublicKeyFile(path string) (ed25519.PublicKey, error) {
 	return parseEd25519PublicKey(raw)
 }
 
-// SignCertificateEd25519 seals (if needed) and signs a TitanCert v1.1 certificate over
-// "FIBTITAN-SIG-V1" || pubkey(32B) || cert_sha256(32B).
+// SignCertificateEd25519 seals (if needed) and signs a TitanCert v1.1 or v1.2
+// certificate over "FIBTITAN-SIG-V1" || pubkey(32B) || cert_sha256(32B).
 func SignCertificateEd25519(c *TitanCertificate, priv ed25519.PrivateKey) error {
 	if c == nil {
 		return errors.New("oracle: nil certificate")
@@ -62,10 +62,14 @@ func SignCertificateEd25519(c *TitanCertificate, priv ed25519.PrivateKey) error 
 		return fmt.Errorf("%w: private key length %d != %d", ErrInvalidEd25519Key, len(priv), ed25519.PrivateKeySize)
 	}
 	if c.CertVersion == "" {
-		c.CertVersion = CertVersionV11
+		if hasAnyV12Field(c) {
+			c.CertVersion = CertVersionV12
+		} else {
+			c.CertVersion = CertVersionV11
+		}
 	}
-	if c.CertVersion != CertVersionV11 {
-		return fmt.Errorf("oracle: ed25519 signing requires %s, got %q", CertVersionV11, c.CertVersion)
+	if c.CertVersion != CertVersionV11 && c.CertVersion != CertVersionV12 {
+		return fmt.Errorf("oracle: ed25519 signing requires %s or %s, got %q", CertVersionV11, CertVersionV12, c.CertVersion)
 	}
 	if c.ProtocolVersion == 0 {
 		c.ProtocolVersion = ProtocolVersion
@@ -89,8 +93,8 @@ func SignCertificateEd25519(c *TitanCertificate, priv ed25519.PrivateKey) error 
 	return nil
 }
 
-// VerifyCertificateEd25519 verifies the Ed25519 signature of a TitanCert v1.1 certificate
-// against c.CertSHA256, recomputed transcript digest, and optional expectedPub.
+// VerifyCertificateEd25519 verifies the Ed25519 signature of a TitanCert v1.1 or v1.2
+// certificate against c.CertSHA256, recomputed transcript digest, and optional expectedPub.
 func VerifyCertificateEd25519(c *TitanCertificate, expectedPub ed25519.PublicKey) error {
 	if c == nil {
 		return errors.New("oracle: nil certificate")
@@ -98,8 +102,8 @@ func VerifyCertificateEd25519(c *TitanCertificate, expectedPub ed25519.PublicKey
 	if expectedPub != nil && len(expectedPub) != ed25519.PublicKeySize {
 		return fmt.Errorf("%w: expected public key length %d != %d", ErrInvalidEd25519Key, len(expectedPub), ed25519.PublicKeySize)
 	}
-	if c.CertVersion != CertVersionV11 {
-		return fmt.Errorf("oracle: ed25519 verification requires %s, got %q", CertVersionV11, c.CertVersion)
+	if c.CertVersion != CertVersionV11 && c.CertVersion != CertVersionV12 {
+		return fmt.Errorf("oracle: ed25519 verification requires %s or %s, got %q", CertVersionV11, CertVersionV12, c.CertVersion)
 	}
 
 	pubBytes, sigBytes, certHashRaw, err := decodeEd25519CertFields(c)
