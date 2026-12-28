@@ -46,7 +46,7 @@ flowchart LR
 
     subgraph HybridEngine["Hybrid Fermat FFT / 3-Prime 64-Bit NTT (internal/fibonacci/fft.go)"]
         D3 --> H0{"targetWords >= NTTThresholdWords()<br/>(192M words, ~F(17.7B), ADR-0017)?"}
-        H0 -->|"No (<= 192M words)"| F1["Regime 2: Fermat FFT (Z/(2^k+1))<br/>ensureStateFFTPoolsWarmed + acquireStateBump<br/>PolyFromIntPooled + TransformWithBump (no LRU)<br/>recursive negacyclic Fermat > 1,152 words<br/>parallelSteal + largeWordPools (gc = 0)"]
+        H0 -->|"No (<= 192M words)"| F1["Regime 2: Fermat FFT (Z/(2^k+1))<br/>ensureStateFFTPoolsWarmed + acquireStateBump<br/>PolyFromIntPooled + TransformWithBump (no LRU)<br/>recursive negacyclic Fermat > 704 words<br/>parallelSteal + largeWordPools (gc = 0)"]
         H0 -->|"Yes (> 192M words)"| N0["Clean Fermat -> NTT teardown:<br/>DiscardBumpAllocator + PurgeLargeWordPools<br/>+ releaseArenaBeforeGiantFinal (on i == 0)"]
         N0 --> N1{"Interior Sqr vs Final Mul?"}
         N1 -->|Interior| N2["Regime 3: SqrNTTTo (a^2, c^2)<br/>3x64b 5-smooth 4-step + Garner 192b"]

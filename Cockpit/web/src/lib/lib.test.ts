@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FIBC_HEADER_BYTES,
   INDEX_PRESETS,
   MAX_FIB_INDEX,
   estimateFibonacciMetrics,
@@ -14,6 +15,7 @@ import {
 import { copyToClipboard, jobsToCsv, triggerTextDownload } from './export';
 import {
   COLAB_PROFILES,
+  RATE_VERSION,
   isColabTarget,
   isStreamingProgressTarget,
   validateColabBudget,
@@ -66,7 +68,7 @@ describe('lib/bigint', () => {
     expect(estimateFibonacciMetrics(0n)).toEqual({
       bitlen: 0n,
       limbs: 0n,
-      fibcBytes: 64n,
+      fibcBytes: 24n,
       decimalDigitsApprox: 1n,
     });
     expect(estimateFibonacciMetrics(1n).limbs).toBe(1n);
@@ -75,8 +77,9 @@ describe('lib/bigint', () => {
     const billion = estimateFibonacciMetrics(1_000_000_000n);
     expect(billion.bitlen).toBe(694_241_913n);
     expect(billion.limbs).toBe(10_847_530n);
-    expect(billion.decimalDigitsApprox).toBe(208_987_640n);
-    expect(billion.fibcBytes).toBe(64n + billion.limbs * 8n);
+    expect(billion.decimalDigitsApprox).toBe(208_987_641n);
+    expect(billion.fibcBytes).toBe(FIBC_HEADER_BYTES + billion.limbs * 8n);
+    expect(billion.fibcBytes).toBe(86_780_264n);
 
     const huge = estimateFibonacciMetrics(MAX_FIB_INDEX);
     expect(huge.bitlen).toBeGreaterThan(1_700_000_000_000_000_000n);
@@ -116,6 +119,14 @@ describe('lib/bigint', () => {
 describe('lib/validators', () => {
   it('validates memory-limit, merkle-chunk, lists, ranges, and Colab budgets', () => {
     expect(COLAB_PROFILES).toHaveLength(7);
+    expect(RATE_VERSION).toBe('2026-12-23');
+    const byId = new Map(COLAB_PROFILES.map((p) => [p.id, p]));
+    expect(byId.get('L4')?.suggestedBurnRate).toBe(3.09);
+    expect(byId.get('L4')?.measured).toBe(true);
+    expect(byId.get('A100-40')?.suggestedBurnRate).toBe(13.10);
+    expect(byId.get('A100-40')?.measured).toBe(true);
+    expect(byId.get('A100-80')?.suggestedBurnRate).toBe(13.10);
+    expect(byId.get('A100-80')?.measured).toBe(true);
     expect(isColabTarget('colab:probe')).toBe(true);
     expect(isColabTarget('cpu:fibcalc')).toBe(false);
     expect(isStreamingProgressTarget('gpu:cuda')).toBe(true);

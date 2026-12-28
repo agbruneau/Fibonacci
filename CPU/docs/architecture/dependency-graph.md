@@ -1,6 +1,6 @@
 # Internal Dependency Graph
 
-The module's **48 direct internal imports** across **23 packages** (`21` production, including the `internal/fibc` leaf), one per edge — no more, no fewer. Enforced mechanically by `internal/arch_test.go` (`TestArchitectureLayering`) and reproducible via the `go list` pipeline in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction).
+The module's **49 direct internal imports** across **24 packages** (`22` production, including the `internal/fibc` and `internal/oracle` leaves), one per edge — no more, no fewer. Enforced mechanically by `internal/arch_test.go` (`TestArchitectureLayering`) and reproducible via the `go list` pipeline in the [validation record](./validation/validation-report.md#layer-tightness--dependency-direction).
 
 ```mermaid
 flowchart LR
@@ -44,6 +44,7 @@ flowchart LR
         testutil["internal/testutil"]
         clock["internal/clock<br/>High-resolution timing"]
         fibc["internal/fibc<br/>FIBC v1 codec (256 KiB, 0 unsafe)"]
+        oracle["internal/oracle<br/>TitanCert v1.1 oracle (0 unsafe)"]
     end
 
     main --> app
@@ -90,6 +91,7 @@ flowchart LR
     cli --> progress
     cli --> calib
     cli --> fibc
+    cli --> oracle
 
     tui --> format
     tui --> metrics

@@ -50,7 +50,7 @@ const (
 	// smartMultiply (both operands) and smartSquare hand the work to
 	// internal/bigfft (recursive Schönhage-Strassen FFT over Fermat rings:
 	// O(n log n log log n) via recursive negacyclic pointwise products above
-	// 1,152 words; see docs/algorithms/FFT.md) instead of math/big (schoolbook
+	// 704 words; see docs/algorithms/FFT.md) instead of math/big (schoolbook
 	// below 40 words, Karatsuba O(n^1.585) above). bigfft has its
 	// own threshold, 1800 words = 115,200 bits (defaultFFTThresholdWords),
 	// under which it falls back to math/big; at 220,000 bits that one is not

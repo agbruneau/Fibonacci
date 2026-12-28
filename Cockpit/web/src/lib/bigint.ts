@@ -5,18 +5,19 @@
 
 export const MAX_FIB_INDEX = 2_500_000_000_000_000_000n;
 
-// Fixed-point 18-decimal constants for O(1) BigInt telemetry without precision loss:
-// log2(phi)   = 0.69424191363061730173879...
-// log10(phi)  = 0.20898764024997873376927...
-// log2(sqrt5) = 1.16096404744368117393515...
-// log10(sqrt5)= 0.34948500216800940239313...
-const SCALE_18 = 1_000_000_000_000_000_000n;
-const LOG2_PHI_18 = 694_241_913_630_617_302n;
-const LOG10_PHI_18 = 208_987_640_249_978_734n;
-const LOG2_SQRT5_18 = 1_160_964_047_443_681_174n;
-const LOG10_SQRT5_18 = 349_485_002_168_009_402n;
+// High-precision 128-bit fixed-point constants matching Cockpit/internal/domain/index.go,
+// GPU/internal/sysinfo, and Colab/internal/remoteprobe (zero float64 rounding).
+const LOG2_PHI_HI = 0xb1b9d68a8e53425dn;
+const LOG2_PHI_LO = 0xe48fc7426f0c4428n;
+const FRAC_HALF_LOG2_FIVE_HI = 0x2934f0979a3715fcn;
+const FRAC_HALF_LOG2_FIVE_LO = 0x9257edfe9b5fb69an;
+// floor(log10(2) * 2^64) = 5553023288523357132.
+const LOG10_TWO_Q64 = 0x4d104d427de7fbccn;
 
-const FIBC_HEADER_BYTES = 64n;
+const LOG2_PHI_Q128 = (LOG2_PHI_HI << 64n) | LOG2_PHI_LO;
+const FRAC_HALF_LOG2_FIVE_Q128 = (FRAC_HALF_LOG2_FIVE_HI << 64n) | FRAC_HALF_LOG2_FIVE_LO;
+
+export const FIBC_HEADER_BYTES = 24n;
 
 const SUFFIX_MULTIPLIERS: Readonly<Record<string, bigint>> = {
   K: 1_000n,
@@ -115,21 +116,31 @@ export interface EstimatedFibMetrics {
   decimalDigitsApprox: bigint;
 }
 
-export function estimateFibonacciMetrics(n: bigint): EstimatedFibMetrics {
+export function estimateBitlenExact(n: bigint): bigint {
   if (n <= 0n) {
-    return { bitlen: 0n, limbs: 0n, fibcBytes: FIBC_HEADER_BYTES, decimalDigitsApprox: 1n };
+    return 0n;
   }
   if (n === 1n || n === 2n) {
-    return { bitlen: 1n, limbs: 1n, fibcBytes: FIBC_HEADER_BYTES + 8n, decimalDigitsApprox: 1n };
+    return 1n;
   }
+  if (n === 3n) {
+    return 2n;
+  }
+  return (n * LOG2_PHI_Q128 - FRAC_HALF_LOG2_FIVE_Q128) >> 128n;
+}
 
-  const bitScaled = n * LOG2_PHI_18 - LOG2_SQRT5_18;
-  const bitlen = bitScaled <= 0n ? 1n : bitScaled / SCALE_18 + 1n;
-  const limbs = (bitlen + 63n) / 64n;
+export function estimateDecimalDigits(bitlen: bigint): bigint {
+  if (bitlen <= 0n) {
+    return 1n;
+  }
+  return ((bitlen * LOG10_TWO_Q64) >> 64n) + 1n;
+}
+
+export function estimateFibonacciMetrics(n: bigint): EstimatedFibMetrics {
+  const bitlen = estimateBitlenExact(n);
+  const limbs = bitlen === 0n ? 0n : (bitlen - 1n) / 64n + 1n;
   const fibcBytes = FIBC_HEADER_BYTES + limbs * 8n;
-
-  const decScaled = n * LOG10_PHI_18 - LOG10_SQRT5_18;
-  const decimalDigitsApprox = decScaled <= 0n ? 1n : decScaled / SCALE_18 + 1n;
+  const decimalDigitsApprox = estimateDecimalDigits(bitlen);
 
   return { bitlen, limbs, fibcBytes, decimalDigitsApprox };
 }

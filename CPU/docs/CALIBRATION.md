@@ -104,7 +104,7 @@ modulo 2^N+1, splitting the operands into 2^k pieces. `fftSize` picks k from
 `fftSizeThreshold` according to bits(x)+bits(y). *(In `v5.0.0`, `fermat.Mul`
 handed every pointwise product back to `math/big` without recursing; since
 `v5.1.0` / `PERF-13` and `ADR-0016 D3`, `fermat.Mul` and `fermat.Sqr` recurse via bump-hosted negacyclic FFT
-above **`1,152` words**, achieving $O(n \log n \log \log n)$ asymptotically.)*
+above **`704` words** (`fermat.go`), achieving $O(n \log n \log \log n)$ asymptotically.)*
 
 - *Argument.* For a full product, an FFT with 2^k pieces does 2^k pointwise
   products. Each one is about 1/2^(k−2) of the operand size: pieces of

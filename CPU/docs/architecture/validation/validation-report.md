@@ -23,7 +23,7 @@ documented lateral imports config → fibonacci/memory and config → ui, and
 nothing else (its allowlist names every edge of the graph, since 2026-10-10).
 
 leaves (zero internal imports): bigfft, apperrors, clock, fibc, format,
-                                metrics, progress, ui, testutil,
+                                metrics, oracle, progress, ui, testutil,
                                 fibonacci/fibmath, cli/completion
                                 (fibonacci/threshold was one until its
                                 removal on 2026-09-23; fibonacci/memory
@@ -54,7 +54,7 @@ grep -oE '^ +[a-z]+ --> [a-z]+$' docs/architecture/dependency-graph.md \
 diff /tmp/real.txt /tmp/drawn.txt
 ```
 
-Updated through **[ADR-0017](../../adr/0017-hybrid-fermat-ntt-scale-100b.md)** (17 accepted ADRs `0001`–`0017`, 100% binary `"FIBC"` v1 convergence with zero base-10 / `--last-digits` residue, `-format none|bin|sci`, `-list`, `-range`, `--memory-limit`, and the hybrid Fermat + 3-prime 64-bit 5-smooth 4-step NTT engine in `internal/bigfft`): **23 packages** (`21` production, `139` non-test `.go` files / `27,127` LOC, `143` `*_test.go` files / `38,176` LOC) and **48 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`). The `internal/fibc` leaf (imported solely by `internal/cli`) carries the 256 KiB 4×-unrolled `"FIBC"` v1 binary codec (`0 unsafe`), while `internal/bigfft` stays a zero-internal-import kernel leaf (`23` non-test files: 16 Fermat/memory/sci + 7 NTT).
+Updated through **[ADR-0017](../../adr/0017-hybrid-fermat-ntt-scale-100b.md)** and `TitanCert v1.1` unification (17 accepted ADRs `0001`–`0017`, 100% binary `"FIBC"` v1 convergence with zero base-10 / `--last-digits` residue, `-format none|bin|sci`, `-list`, `-range`, `--memory-limit`, `-verify`/`-compare-cert`, and the hybrid Fermat + 3-prime 64-bit 5-smooth 4-step NTT engine in `internal/bigfft`): **24 packages** (`22` production) and **49 direct internal imports**, enforced at every `go test` by `internal/arch_test.go` (`TestArchitectureLayering`). The `internal/fibc` and `internal/oracle` leaves (both imported solely by `internal/cli`) carry the 256 KiB 4×-unrolled `"FIBC"` v1 binary codec (`0 unsafe`) and the `TitanCert v1.1` cryptographic oracle (`0 unsafe`), while `internal/bigfft` stays a zero-internal-import kernel leaf (`23` non-test files: 16 Fermat/memory/sci + 7 NTT).
 
 Earlier readings: re-run on **2026-10-10**, after the addition of `internal/clock` (imported by
 `orchestration` and `calibration`): `47` lines on each side, empty `diff`.
@@ -82,11 +82,11 @@ Verified properties (against Go `import` declarations in source):
 Only two of the diagrams carry package-import edges, and both were
 re-verified arrow-by-arrow against the `go list` command above:
 
-- `dependency-graph.md` — exact and complete. Its **48 arrows** match, one for
-  one, the **48 direct internal imports** `go list` reports across the **23 packages**
-  (`cmd/fibcalc` 2, `app` 10, `calibration` 6, `cli` 9 [including `cli → fibc`], `config` 3,
+- `dependency-graph.md` — exact and complete. Its **49 arrows** match, one for
+  one, the **49 direct internal imports** `go list` reports across the **24 packages**
+  (`cmd/fibcalc` 2, `app` 10, `calibration` 6, `cli` 10 [including `cli → fibc` and `cli → oracle`], `config` 3,
   `fibonacci` 5, `fibonacci/memory` 1, `orchestration` 5, `tui` 7; every
-  other package is a leaf — verified mechanically by `internal/arch_test.go`). Previous counts: `47` on 2026-10-10 before `internal/fibc` was added. **Re-verified 2026-09-07** after the "livre"
+  other package is a leaf — verified mechanically by `internal/arch_test.go`). Previous counts: `48` before `internal/oracle` was added, `47` on 2026-10-10 before `internal/fibc` was added. **Re-verified 2026-09-07** after the "livre"
   audit: `calibration → format` and `calibration → ui` are gone (T16);
   `cli → calibration`, `orchestration → fibonacci/threshold` and the two arrows
   into the new `fibonacci/fibmath` leaf (from `fibonacci` and
@@ -108,12 +108,12 @@ re-verified arrow-by-arrow against the `go list` command above:
   `Person` → `Container` relation that is not an import at all. The
   `orch → config` edge the diagram used to draw was **false**:
   `internal/orchestration` imports only `apperrors`, `clock`, `fibonacci`,
-  `fibonacci/memory`, `progress`. The leaf container now groups the **eleven**
+  `fibonacci/memory`, `progress`. The leaf container now groups the **twelve**
   support/leaf packages (`apperrors`, `clock`, `fibc`, `format`, `metrics`,
-  `progress`, `ui`, `testutil`, `fibonacci/memory`, `fibonacci/fibmath`,
+  `oracle`, `progress`, `ui`, `testutil`, `fibonacci/memory`, `fibonacci/fibmath`,
   `cli/completion` — all with zero internal imports except `fibonacci/memory` →
   `fibonacci/fibmath`), and the **eight** `Rel(*, support, …)` labels (`entry`,
-  `app`, `config`, `orch`, `fib`, `cli` including `fibc`, `tui`, `calib`)
+  `app`, `config`, `orch`, `fib`, `cli` including `fibc` and `oracle`, `tui`, `calib`)
   enumerate every remaining direct internal import.
 
 `system-context.md` has no package edges at all — its four `Rel`s are

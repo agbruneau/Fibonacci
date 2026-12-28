@@ -15,10 +15,10 @@ C4Container
         Container(orch, "Orchestration", "internal/orchestration", "Parallel execution via errgroup, result analysis")
         Container(fib, "Fibonacci Algorithms", "internal/fibonacci", "Takahashi Fast Doubling, Matrix (knownFibDet/isFibSymMatrix/Strassen), FFT-based, GMP, streaming lists")
         Container(bigfft, "FFT & NTT Engine", "internal/bigfft", "Recursive Fermat FFT (<=192M words), 3-prime 64-bit 5-smooth 4-step NTT (>192M words), LRU cache, O(1) sci")
-        Container(cli, "CLI Presentation", "internal/cli", "Spinner, progress bar, ETA, FIBC v1 binary (-format bin) & O(1) sci formatting, -list/-range")
+        Container(cli, "CLI Presentation", "internal/cli", "Spinner, progress bar, ETA, FIBC v1 binary (-format bin), TitanCert v1.1 (-verify) & O(1) sci formatting, -list/-range")
         Container(tui, "TUI Presentation", "internal/tui", "Bubble Tea Elm architecture, dashboard panels, non-STW runtime/metrics")
         Container(calib, "Calibration", "internal/calibration", "Benchmarking, threshold estimation, v5 profile persistence")
-        Container(support, "Leaf Packages", "internal/*", "apperrors, clock, fibc, format, metrics, progress, ui, testutil, fibonacci/memory, fibonacci/fibmath, cli/completion — every one has zero internal imports except fibonacci/memory, which imports fibonacci/fibmath")
+        Container(support, "Leaf Packages", "internal/*", "apperrors, clock, fibc, format, metrics, oracle, progress, ui, testutil, fibonacci/memory, fibonacci/fibmath, cli/completion — every one has zero internal imports except fibonacci/memory, which imports fibonacci/fibmath")
     }
 
     Rel(user, entry, "Invokes")
@@ -44,7 +44,7 @@ C4Container
     Rel(config, support, "apperrors, ui, fibonacci/memory")
     Rel(orch, support, "apperrors, clock, progress, fibonacci/memory")
     Rel(fib, support, "apperrors, progress, fibonacci/memory, fibonacci/fibmath")
-    Rel(cli, support, "apperrors, fibc, format, metrics, progress, ui")
+    Rel(cli, support, "apperrors, fibc, format, metrics, oracle, progress, ui")
     Rel(tui, support, "apperrors, format, metrics, progress, ui")
     Rel(calib, support, "apperrors, clock, progress")
 ```

@@ -1,6 +1,6 @@
 # FFT & NTT Multiplication Pipeline (`internal/bigfft`)
 
-Full hybrid path of `internal/bigfft`: outer word gate (`defaultFFTThresholdWords`), hybrid dispatch between recursive Fermat FFT (`<= 192M` words, negacyclic recursion above `1,152` words, `parallelSteal`, `largeWordPools`) and 3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words, Direct & Compact modes).
+Full hybrid path of `internal/bigfft`: outer word gate (`defaultFFTThresholdWords`), hybrid dispatch between recursive Fermat FFT (`<= 192M` words, negacyclic recursion above `704` words, `parallelSteal`, `largeWordPools`) and 3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words, Direct & Compact modes).
 
 ```mermaid
 flowchart LR
@@ -38,8 +38,8 @@ flowchart LR
     subgraph Pointwise["Pointwise Fermat Multiply / Square (runPointwise + parallelSteal)"]
         D5 --> E2{"fermat.Mul / Sqr residue size n<br/>(internal/bigfft/fermat.go)"}
         E2 -->|"n < 30 words"| E2a[basicMul / single-pass basicSqr]
-        E2 -->|"30 <= n < 1,152 words"| E2b[math/big Karatsuba + reduceTo]
-        E2 -->|"n >= 1,152 words (ADR-0016 D3)"| E2c["Recursive negacyclic FFT (O(n log n log log n))<br/>bump-hosted ntransformWithBump + fourierSequential<br/>(0 allocs/op; cyclic fallback for arbitrary n)"]
+        E2 -->|"30 <= n < 704 words"| E2b[math/big Karatsuba + reduceTo]
+        E2 -->|"n >= 704 words (fermat.go)"| E2c["Recursive negacyclic FFT (O(n log n log log n))<br/>bump-hosted ntransformWithBump + fourierSequential<br/>(0 allocs/op; cyclic fallback for arbitrary n)"]
         E2a --> E4["arith_amd64.s (baseline x86-64, 0 unsafe)<br/>or !amd64 / -tags purego arith_purego.go (math/bits)"]
         E2b --> E4
         E2c --> E4

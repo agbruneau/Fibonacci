@@ -99,7 +99,7 @@ make check
 
 ## Références
 
-- Spécification produit & ingénierie (`v1.2`) : [`PRD.md`](PRD.md)
-- Plan d'implémentation (`K0`–`K4`) & journal de validation : [`PLAN.md`](PLAN.md)
+- Spécification programme (monorepo) : [`../PRD.md`](../PRD.md)
+- Plan d'implémentation programme : [`../PLAN.md`](../PLAN.md)
 - Guide du monorepo `Fib` : [`../README.md`](../README.md)
 - Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md)

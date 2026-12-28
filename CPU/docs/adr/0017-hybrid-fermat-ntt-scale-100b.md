@@ -5,6 +5,8 @@
 - **Deciders**: André-Guy Bruneau (mainteneur)
 - **Context source**: Campagne Piste C (`FibCPU`) et campagne de vérification séquentielle croisée `FibCPU` ≡ `FibCPUGPU` (`0 CU`, `0` swap, Intel Core Ultra 9 275HX 24 threads, 63,38 Gio DDR5, WSL2 `52G` RAM + Windows 11 natif).
 
+> **Note de mise à jour (`2026-12-28`, jalon `J1` / `ISS-05b`)** : cet ADR conserve intact l'enregistrement du `2026-12-15` (`23` paquets / `48` arêtes en `D5`). Depuis l'unification `TitanCert v1.1`, l'ajout de la feuille `internal/oracle` (importée uniquement par `internal/cli`) porte le graphe du module à **`24` paquets / `49` arêtes** dans `internal/arch_test.go`, et `defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold` valent **`704` mots** dans `internal/bigfft/fermat.go`.
+
 ## Context
 
 L'audit précédent ([ADR-0016](0016-audit-2026-12-08-scale-10b-decisions.md)) avait porté `FibCPU` à **`F(10B)`** sans `GOMEMLIMIT` manuel ni cycle GC (`8,80 s` Windows natif / `10,66 s` WSL2, `~10,9 Gio` RSS). En revanche, franchir **`F(50B)`** (`34 712 095 681` bits, `~4,04 Gio` résultat) et **`F(100B)`** (`69 424 191 362` bits, `~8,08 Gio` résultat) exposait quatre verrous structurels du moteur Fermat pur :

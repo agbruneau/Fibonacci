@@ -304,7 +304,7 @@ there is `scripts/check.ps1`.
 
 | Target | Description |
 |--------|-------------|
-| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`: 23 packages [21 prod], 139 prod / 143 test files) |
+| `stats` | Print package and LOC counts (canonical source for the counts quoted in `docs/ARCH.md`: **24 packages** [`22` prod], **49 edges**) |
 | `fuzz-smoke` | Run bounded smoke mutation fuzzing across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
 | `bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (regression baseline; fixed flags, benchstat-comparable) |
 | `bench-versioned` | Record a benchmark snapshot with Go version and Git revision to `build/bench/` |
@@ -375,7 +375,7 @@ The race detector is **no longer** one of the differences (audit D4, 2026-09-03)
 are present — verified green on the 21 packages of the time (2026-09-03) on a Windows host. Without a C
 toolchain it runs the same suite without `-race`. Re-run 2026-09-07 on this
 host (`go1.27.0 windows/amd64`, `CGO_ENABLED=1`, MinGW-W64 gcc 16.1.0):
-`go test -race -count=1 ./...` exits 0 with `ok` on all packages (22 packages at that reading; now **23 packages** / `21` production after adding `internal/fibc` for `"FIBC"` v1).
+`go test -race -count=1 ./...` exits 0 with `ok` on all packages (22 packages at that reading; now **24 packages** / `22` production / **49 edges** after adding `internal/fibc` for `"FIBC"` v1 and `internal/oracle` for `TitanCert v1.1`).
 
 ```bash
 # CGO / Linux / macOS hosts (tests run WITH the race detector)

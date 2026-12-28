@@ -4,13 +4,14 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run CPU/scripts/check.sh
-#   4. Run GPU/scripts/check.sh
-#   5. Run Colab/scripts/check.sh (0 CU)
-#   6. Run Cockpit/scripts/check.sh (0 CU; --go-only on WSL2 without native Linux node >= 22 + pnpm)
-#   7. Run scripts/test-interop.sh
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test)
+#   4. Run CPU/scripts/check.sh
+#   5. Run GPU/scripts/check.sh
+#   6. Run Colab/scripts/check.sh (0 CU)
+#   7. Run Cockpit/scripts/check.sh (0 CU; --go-only on WSL2 without native Linux node >= 22 + pnpm)
+#   8. Run scripts/test-interop.sh
 #
-# --root-only: run only steps 1 and 2 (monorepo root hygiene checks).
+# --root-only: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs checks).
 
 set -euo pipefail
 
@@ -132,8 +133,61 @@ check_root_markdown_links() {
     printf 'OK: root Markdown links (%d relative links verified)\n' "${checked}"
 }
 
+ensure_go_toolchain() {
+    go_minor_ge_26() {
+        local v="$1"
+        case "$v" in
+            go1.*)
+                local rest="${v#go1.}"
+                local min="${rest%%.*}"
+                [ -n "$min" ] && [ "$min" -ge 26 ] 2>/dev/null
+                ;;
+            *) return 1 ;;
+        esac
+    }
+    local cur_ver="" cur_bin="" best_bin="" best_ver=""
+    if command -v go >/dev/null 2>&1; then
+        cur_bin="$(command -v go)"
+        cur_ver="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cur_ver}"; then
+            best_bin="${cur_bin}"
+            best_ver="${cur_ver}"
+        fi
+    fi
+    local gopath_val candidate cand_ver
+    gopath_val="$(GOTOOLCHAIN=local go env GOPATH 2>/dev/null || echo "${HOME}/go")"
+    shopt -s nullglob
+    for candidate in \
+        "/usr/local/go/bin/go" \
+        "${HOME}/sdk"/go1.*/bin/go \
+        "${gopath_val}/pkg/mod/golang.org"/toolchain@v0.0.1-go1.*.linux-*/bin/go; do
+        [ -x "${candidate}" ] || continue
+        cand_ver="$(GOTOOLCHAIN=local "${candidate}" env GOVERSION 2>/dev/null || true)"
+        if go_minor_ge_26 "${cand_ver}"; then
+            if [ -z "${best_ver}" ] || [ "$(printf '%s\n%s\n' "${best_ver}" "${cand_ver}" | sort -V | tail -n1)" = "${cand_ver}" ]; then
+                best_ver="${cand_ver}"
+                best_bin="${candidate}"
+            fi
+        fi
+    done
+    shopt -u nullglob
+    if [ -z "${best_bin}" ]; then
+        echo "FAIL: Go >= 1.26 toolchain not found on PATH or under ${gopath_val}/pkg/mod/golang.org" >&2
+        exit 1
+    fi
+    export PATH="$(dirname "${best_bin}"):${PATH}"
+}
+
+check_verify_docs() {
+    step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test)"
+    ensure_go_toolchain
+    GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go"
+    GOTOOLCHAIN=local go run "${REPO_ROOT}/scripts/verify_docs.go" --self-test
+}
+
 check_tools_env_sync
 check_root_markdown_links
+check_verify_docs
 
 if [ "${1:-}" = "--root-only" ]; then
     echo ""
@@ -167,35 +221,36 @@ run_cockpit_gate() {
     fi
 
     if [ "${has_native_web}" -eq 1 ]; then
-        step "6. Cockpit/scripts/check.sh (0 CU, full Go + web + E2E)"
+        step "7. Cockpit/scripts/check.sh (0 CU, full Go + web + E2E)"
         COCKPIT_GATE_MODE="full"
         bash "${REPO_ROOT}/Cockpit/scripts/check.sh"
     else
-        step "6. Cockpit/scripts/check.sh --go-only (0 CU, WSL2/local without native Linux node >= 22 + pnpm)"
+        step "7. Cockpit/scripts/check.sh --go-only (0 CU, WSL2/local without native Linux node >= 22 + pnpm)"
         echo "INFO: native Linux node >= 22 and non-/mnt/* pnpm not found (node=${node_bin:-none}, pnpm=${pnpm_bin:-none}); running Cockpit/ Go + py_compile gate (--go-only). Run Cockpit/scripts/check.ps1 on Windows 11 for the full frontend + Playwright E2E gate."
         COCKPIT_GATE_MODE="--go-only"
         bash "${REPO_ROOT}/Cockpit/scripts/check.sh" --go-only
     fi
 }
 
-step "3. CPU/scripts/check.sh"
+step "4. CPU/scripts/check.sh"
 bash "${REPO_ROOT}/CPU/scripts/check.sh"
 
-step "4. GPU/scripts/check.sh"
+step "5. GPU/scripts/check.sh"
 bash "${REPO_ROOT}/GPU/scripts/check.sh"
 
-step "5. Colab/scripts/check.sh (0 CU)"
+step "6. Colab/scripts/check.sh (0 CU)"
 bash "${REPO_ROOT}/Colab/scripts/check.sh"
 
 run_cockpit_gate
 
-step "7. scripts/test-interop.sh"
+step "8. scripts/test-interop.sh"
 bash "${REPO_ROOT}/scripts/test-interop.sh"
 
 echo ""
 echo "================ monorepo summary ================"
 echo "tools.env sync (4-way):  PASS"
 echo "root markdown links:     PASS"
+echo "verify_docs + self-test: PASS"
 echo "CPU/ gate:               PASS"
 echo "GPU/ gate:               PASS"
 echo "Colab/ gate (0 CU):      PASS"

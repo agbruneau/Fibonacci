@@ -17,7 +17,7 @@ re-checked against a copy of the text, and say so.
 (→ link.springer.com).
 The Fermat-ring FFT multiplication that `internal/bigfft` is built on, and the
 $O(n \log n \log \log n)$ bound — achieved here since `PERF-13` / `ADR-0016 D3` via recursive
-bump-hosted negacyclic FFT above `1,152` words ([FFT.md § Complexity Analysis](algorithms/FFT.md#complexity-analysis)).
+bump-hosted negacyclic FFT above `704` words ([FFT.md § Complexity Analysis](algorithms/FFT.md#complexity-analysis)).
 
 <a id="ref-2"></a>**[2]** D. Harvey and J. van der Hoeven, "Integer multiplication in time O(n log n)",
 *Annals of Mathematics* 193(2), 2021, pp. 563–617. DOI
@@ -95,7 +95,7 @@ Schonhage-Strassen method for multiplying integers" (its README), BSD-3-Clause.
 (the `go` directive of this module's `go.mod`),
 <https://github.com/golang/go/blob/go1.26.1/src/math/big/natmul.go>. Schoolbook
 multiplication below `karatsubaThreshold = 40` words, Karatsuba [3] above; no Toom–Cook and
-no FFT. Used below `FFTThreshold` (`220,000` bits) and for Fermat pointwise products between 30 and `1,152` words.
+no FFT. Used below `FFTThreshold` (`220,000` bits) and for Fermat pointwise products between 30 and `704` words.
 
 <a id="ref-14"></a>**[14]** Project Nayuki, "Fast Fibonacci algorithms",
 <https://www.nayuki.io/page/fast-fibonacci-algorithms> (page dated 2023-01-22). States the

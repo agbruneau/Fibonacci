@@ -41,6 +41,13 @@ fibcolab cross-verify 10B --gpu L4 --merkle-chunk 16M --challenge-primes 32 \
 fibcolab stop --orphans
 ```
 
+## Barèmes CU/h, repli GPU et périmètre (`budget.go`)
+
+- **Barèmes mesurés (`RateVersion = "2026-12-23"`)** : `L4 = 3.09` CU/h (`RateL4CUHour`), `A100 = 13.10` CU/h (`RateA100CUHour`). Tout autre tier (`T4`, `G4`, `H100`, `none`) échoue en mode *fail-closed* sans `--burn-rate` explicite.
+- **Marge de démarrage VM (`DefaultProvisionOverhead = 45s`)** : ajoutée à `--timeout` dans le contrôle pré-vol `EstimatedMaxCU = rate * (timeout + 45s).Hours()`.
+- **Chaîne de repli strictement décroissante (`descendingFallbackOrder`)** : `["H100", "G4", "A100", "L4", "T4", "none"]` (le repli sur quota ne monte jamais vers un GPU plus coûteux).
+- **Périmètre `CPU/` sur Colab (`ISS-03a`)** : le mode `--with-gmp` est explicitement **hors périmètre** sur VM Google Colab (les algorithmes Go purs `CGO_ENABLED=0` `fast`, `matrix`, `fft`, `all` restent disponibles).
+
 ## Portes qualité locales (`0 CU`)
 
 - **Windows PowerShell 5.1** :
@@ -58,7 +65,8 @@ fibcolab stop --orphans
 
 ## Références
 
-- Spécification complète : [PRD.md](PRD.md)
-- Plan d'implémentation (`C0`–`C3`) : [PLAN.md](PLAN.md)
+- Spécification programme (monorepo) : [`../PRD.md`](../PRD.md)
+- Plan d'implémentation programme : [`../PLAN.md`](../PLAN.md)
+- Guide du monorepo `Fib` : [`../README.md`](../README.md)
 - Notebook compagnon : [notebooks/fibcolab_ondemand.ipynb](notebooks/fibcolab_ondemand.ipynb)
 - Moteurs pilotés en boîte noire : [CPU/README.md](../CPU/README.md) · [GPU/README.md](../GPU/README.md)

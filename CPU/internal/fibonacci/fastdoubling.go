@@ -72,7 +72,7 @@ const maxCachedArenaWords = 4_000_000
 //   - math/big: schoolbook, then Karatsuba above 40 words — M(n) = Θ(n^log2(3)),
 //     n^1.585.
 //   - internal/bigfft: Schönhage–Strassen FFT over Fermat rings with
-//     recursive negacyclic FFT for pointwise products above 1,152 words
+//     recursive negacyclic FFT for pointwise products above 704 words
 //     (whose inner transform length scales dynamically past 2^16), yielding
 //     O(n log n log log n) asymptotic multiplication (PERF-16).
 //

@@ -1,7 +1,7 @@
 # BigFFT Subsystem: Implementation Internals
 
 > **Scope**: Implementation architecture of `internal/bigfft`
-> **Complexity**: hybrid **recursive Schönhage–Strassen FFT** over Fermat rings (`<= 192M` words; above **`1,152` words**, `fermat.Mul`/`Sqr` recurse via negacyclic FFT with `k'` unbounded past `16`, achieving **$O(n \log n \log \log n)$**, `PERF-13`, `ADR-0016 D3`) + **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, `~F(17.7B)` through `F(100B)`, `ADR-0017`) ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis))
+> **Complexity**: hybrid **recursive Schönhage–Strassen FFT** over Fermat rings (`<= 192M` words; above **`704` words**, `fermat.Mul`/`Sqr` recurse via negacyclic FFT with `k'` unbounded past `16`, achieving **$O(n \log n \log \log n)$**, `PERF-13`, `fermat.go`) + **3-prime 64-bit 5-smooth 4-step NTT** (`> 192M` words, `~F(17.7B)` through `F(100B)`, `ADR-0017`) ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis))
 > **Provenance**: Fermat FFT core derived from [`github.com/remyoudompheng/bigfft`](https://github.com/remyoudompheng/bigfft) (BSD-3-Clause); 3-prime 64-bit NTT engine and memory/formatting layers are original Apache-2.0 code — see [§ Provenance](#provenance)
 > **See also**: [FFT.md](FFT.md) for the mathematical theory, and [FFT.md § FFT Routing](FFT.md#fft-routing) — the canonical answer to *when* a calculation reaches each regime
 
@@ -29,7 +29,7 @@ concerns:
 
 1. **Public API** -- panic-safe entry points for Fermat/NTT multiplication, squaring (`Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`), and $O(1)$ scientific formatting
 2. **Fermat FFT core** -- polynomial decomposition, cyclic and negacyclic forward/inverse transforms, dynamic-depth `parallelSteal` work-stealing, and in-place normalization
-3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with bump-hosted recursive negacyclic FFT above **`1,152` words** (`PERF-13`, `ADR-0016 D3`)
+3. **Fermat arithmetic** -- modular arithmetic in `Z/(2^k+1)` with bump-hosted recursive negacyclic FFT above **`704` words** (`PERF-13`, `fermat.go`)
 4. **3-prime 64-bit 5-smooth 4-step NTT (`> 192M` words)** -- Goldilocks/Solinas/Montgomery primes, Bailey 4-step strip-mined L2-fused transforms, branchless `math/bits` kernels, parallel 2-pass 192-bit Garner CRT, zero-`unsafe` 32/64-bit word adapters, and Direct / Compact Karatsuba `N/2` modes (`ADR-0017`)
 5. **Memory management** -- four standard pool hierarchies (up to `k=18`) + 20-class 64-bit `largeWordPools` (`ReserveLargeWordCap`, `PurgeLargeWordPools`) + SA6002-clean pointer pools, 4-tier bump allocator (`DiscardBumpAllocator`, `EstimateTransformBumpCapacity`, `Cap`), monotone pool warming barrier, and capacity estimation (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
 6. **Transform caching & $O(1)$ scientific formatter** -- domain-separated `hash/maphash`-keyed LRU transform cache (`REV-14`, `512 MiB` cap) and `FormatScientific` / `AppendScientificWords` (`scientific.go`)
@@ -53,7 +53,7 @@ lists what it took and what changed; the table summarizes those headers.
 
 | File | Upstream origin | Main changes in this repository |
 |------|-----------------|---------------------------------|
-| `fermat.go` | `fermat.go`: the `fermat` type, `norm`, `Shift`, `ShiftHalf`, `Add`, `Sub`, `Mul`, and `basicMul` (which upstream marks "copied from math/big") | `*Safe` wrappers, `Sqr`/`basicSqr` (single-pass carry), `reduceTo`/`mulTo`/`sqrTo`, in-place `divByPow2`, inline carry helpers, bump-hosted recursive negacyclic FFT above **`1,152` words** (`PERF-04`, `PERF-13`, `ADR-0016 D3`) |
+| `fermat.go` | `fermat.go`: the `fermat` type, `norm`, `Shift`, `ShiftHalf`, `Add`, `Sub`, `Mul`, and `basicMul` (which upstream marks "copied from math/big") | `*Safe` wrappers, `Sqr`/`basicSqr` (single-pass carry), `reduceTo`/`mulTo`/`sqrTo`, in-place `divByPow2`, inline carry helpers, bump-hosted recursive negacyclic FFT above **`704` words** (`PERF-04`, `PERF-13`, `fermat.go`) |
 | `fft.go` | `fft.go`: `nat`, `_W`, `Mul`, `mulFFT`, `fftSize` and the `fftSizeThreshold` table, `valueSize`, the `defaultFFTThresholdWords` threshold and its calibration comment | atomic threshold (ADR-0003), error returns and panic recovery (ADR-0002), `MulTo`/`Sqr`/`SqrTo`, `PolyFromIntPooled`, `fftSizeThreshold[15] = 900<<20` (`ADR-0016 D3`), exported parameter helpers |
 | `fft_core.go` | `fft.go`: `fourier` entry point, `fftmul` | pooled/bump scratch buffers, `fftmulTo`, `fftsqr`/`fftsqrTo`, NTT hybrid handoff (`nttShouldActivate`), transform cache |
 | `fft_poly.go` | `fft.go`: `poly`/`polValues` (exported as `Poly`/`PolValues`), `polyFromNat`, `Int`, `trim`, `Mul`, `Transform`, `InvTransform`, `NTransform`, `InvNTransform`, pointwise `Mul` | pooled backing arrays and `Release`, `*WithBump` + `AllocUnsafe` variants, `IntTo`, pointwise `Sqr`, `Clone`, parallel pointwise, parallel in-place `normalizeInvTransform`, bump-backed `ntransformWithBump`/`invNTransformWithBump` (`PERF-02`, `PERF-04`, `PERF-13`) |
@@ -344,7 +344,7 @@ the FFT reduce to cyclic bit shifts and additions/subtractions.
 `mulTo` / `sqrTo` dispatch across three tiers:
 1. **Schoolbook (`n < smallMulThreshold = 30` words)**: `basicMul` and single-carry-pass `basicSqr` (`bits.Add`, `PERF-04`).
 2. **Karatsuba (`30 <= n < getFermatRecursiveFFTThreshold()`)**: `math/big` multiplication followed by direct `reduceTo`.
-3. **Recursive Negacyclic FFT (`n >= getFermatRecursiveFFTThreshold()`, default `1,152` words, `PERF-13` / `ADR-0016 D3`)**: `selectNegacyclicFFTParams(n)` chooses `K' = 2^k' >= 4` dividing `n` (growing smoothly past `k = 16` above 900 MiB bits) with strict `subN < n` termination, calling bump-backed `ntransformWithBump`/`invNTransformWithBump` over `fourierSequential` (`0 allocs/op`, zero semaphore contention, `fermatNegacyclicMulTo`/`SqrTo`); arbitrary `n` falls back to uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`). Preserves all `ADR-0002` `fermatPostConditionPanics` sentinels and `-tags purego` parity (lowering the threshold from `1,800` in `v5.1.0` to **`1,152` words** in `ADR-0016 D3` brings `F(10B)` step 1 at `n = 1,792` onto the recursive path: `~2.1×` faster at `n = 1,792` and `~3.4×` faster at `n = 3,328`).
+3. **Recursive Negacyclic FFT (`n >= getFermatRecursiveFFTThreshold()`, default `704` words for both `Mul` and `Sqr`, `PERF-13` / `fermat.go`)**: `selectNegacyclicFFTParams(n)` chooses `K' = 2^k' >= 4` dividing `n` (growing smoothly past `k = 16` above 900 MiB bits) with strict `subN < n` termination, calling bump-backed `ntransformWithBump`/`invNTransformWithBump` over `fourierSequential` (`0 allocs/op`, zero semaphore contention, `fermatNegacyclicMulTo`/`SqrTo`); arbitrary `n` falls back to uncached cyclic FFT (`fermatCyclicMulTo`/`SqrTo`). Preserves all `ADR-0002` `fermatPostConditionPanics` sentinels and `-tags purego` parity (lowered from `1,800` in `v5.1.0` to **`704` words** via `BenchmarkFermatRecursiveVsKaratsuba` so `F(1B)` `k=15` residues at `n = 768` and `F(10B)` step 1 at `n = 1,792` take the recursive path: `~2.1×` faster at `n = 1,792` and `~3.4×` faster at `n = 3,328`).
 
 ---
 
@@ -504,7 +504,7 @@ Twenty-three (**23**) non-test Go files plus one baseline assembly file (`arith_
 | `fft_poly.go` | `Poly` and `PolValues` types; cyclic & negacyclic bump transforms, parallel `normalizeInvTransform` (`PERF-04`, `PERF-13`) |
 | `fft_cache.go` | `TransformCache`: thread-safe LRU bounded in entries and bytes (`512 MiB` cap), domain-separated `hash/maphash` (`REV-14`) |
 | `scientific.go` | `FormatScientific` and `AppendScientificWords` ($O(1)$ interval arithmetic, 1..34 digits, half-to-even, zero `float64`) |
-| `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and bump-hosted recursive negacyclic FFT above `1,152` words (`PERF-04`, `PERF-13`, `ADR-0016 D3`) |
+| `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and bump-hosted recursive negacyclic FFT above `704` words (`PERF-04`, `PERF-13`) |
 | `ntt_primes.go` | 3-prime 64-bit RNS constants ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery), branchless modular arithmetic, Garner 192-bit constants, `next5Smooth` ($r_0 \in \{1, 3, 5\}$) (`ADR-0017`) |
 | `ntt_kernels_ref.go` | Branchless `math/bits` reference kernels: Radix-2/4 DIF/DIT, L1 small stages, Radix-3 and Winograd Radix-5 heads/tails, pointwise sqr/mul, 192-bit Garner CRT chunks (`ADR-0017`) |
 | `ntt_kernels_generic.go` | Portable `math/bits` dispatch wiring `ntt_4step.go` and `ntt_3p64.go` to the reference kernels (`ADR-0017`) |
@@ -544,7 +544,7 @@ Production files outside `internal/bigfft` importing it:
 |--------------------|---------|----------------|
 | `fibonacci.Options.FFTThreshold` | **220,000 bits** (`PERF-14`, 110,000 on 32-bit) | Bit-length gate: on `"fast"` selects `executeTakahashi*StepFFT` (`FK.BitLen() > t`), on `"matrix"` selects `localFFTCache`/`bigfft.MulTo`, on `"fft"` ignored. See [FFT.md § FFT Routing](FFT.md#fft-routing) |
 | `defaultFFTThresholdWords` (`fft.go`) | **1800 words** (~115 Kbits on 64-bit / 57.6 Kbits on 32-bit) | Package-internal outer word gate for `Mul`/`MulTo`/`Sqr`/`SqrTo` (`FFTThresholdWords()` / `SetFFTThreshold`) |
-| `defaultFermatRecursiveFFTThreshold` (`fermat.go`) | **1,152 words** (`ADR-0016 D3`) | Independent inner Fermat residue size at which `fermat.Mul`/`Sqr` recurse into bump-hosted negacyclic FFT (`getFermatRecursiveFFTThreshold()`) |
+| `defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold` (`fermat.go`) | **704 words** (recalibrated post-`ADR-0016 D3`) | Independent inner Fermat residue size at which `fermat.Mul`/`Sqr` recurse into bump-hosted negacyclic FFT (`getFermatRecursiveFFTThreshold()`) |
 | `defaultNTTThresholdWords` (`ntt_3p64.go`) | **192M words** (`192 << 20`, ~1.50 GiB, `~F(17.7B)`, `ADR-0017`) | Product word length at which doubling steps and `fftmulTo`/`fftsqrTo` switch from Fermat FFT to the 3-prime 64-bit 5-smooth 4-step NTT (`NTTThresholdWords()` / `SetNTTThresholdWords`) |
 | `compactNTTMemoryThreshold` (`fibonacci/fft.go`) | **48 GiB** (`48 << 30`, `ADR-0017 D3`) | When `0 < --memory-limit < 48 GiB`, switches the final giant NTT multiply from Direct mode to Compact 1-level Karatsuba `N/2` mode |
 

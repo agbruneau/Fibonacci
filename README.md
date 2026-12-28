@@ -415,12 +415,12 @@ Autres cibles de [`Cockpit/Makefile`](Cockpit/Makefile) : `build-web`, `build`, 
 ### `Colab/` (FibColab)
 
 - **Guide principal et notebook** : [`Colab/README.md`](Colab/README.md) · [`fibcolab_ondemand.ipynb`](Colab/notebooks/fibcolab_ondemand.ipynb)
-- **Spécification et plan d'implémentation** : [`Colab/PRD.md`](Colab/PRD.md) · [`Colab/PLAN.md`](Colab/PLAN.md)
+- **Spécification et plan programme unifiés** : [`PRD.md`](PRD.md) · [`PLAN.md`](PLAN.md) *(consolidés à la racine)*
 
 ### `Cockpit/` (FibCockpit)
 
 - **Guide principal** : [`Cockpit/README.md`](Cockpit/README.md)
-- **Spécification et plan d'implémentation** : [`Cockpit/PRD.md`](Cockpit/PRD.md) · [`Cockpit/PLAN.md`](Cockpit/PLAN.md)
+- **Spécification et plan programme unifiés** : [`PRD.md`](PRD.md) · [`PLAN.md`](PLAN.md) *(consolidés à la racine)*
 
 ## État d'unification du monorepo
 

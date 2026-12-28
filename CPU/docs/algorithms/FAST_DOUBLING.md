@@ -1,7 +1,7 @@
 # Fast Doubling Algorithm
 
 > **Arithmetic operations**: pure `uint64` prefix for leading bits (`k <= 92/93`), then Takahashi's 2-squaring recurrence per interior bit (2 squarings + parallel 2-pass `takahashiCombine`, `ADR-0017`) and **1 multiplication** on the final bit (`i == 0`) for both even and odd `n` (`PERF-08`, `PERF-09`)
-> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; with `internal/bigfft`'s hybrid engine (recursive negacyclic Fermat FFT above **`1,152` words** up to **`192M` words**, `ADR-0016 D3`, plus **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words**, `ADR-0017`), M(n) = O(n log n log log n) asymptotically and scales cleanly to `F(100B)`. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
+> **Bit complexity**: Θ(M(n)), M(n) the cost of one n-bit multiplication — the operands double at every step, so the steps sum to a geometric series; with `internal/bigfft`'s hybrid engine (recursive negacyclic Fermat FFT above **`704` words** up to **`192M` words**, `fermat.go`, plus **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words**, `ADR-0017`), M(n) = O(n log n log log n) asymptotically and scales cleanly to `F(100B)`. See [Complexity Analysis](#complexity-analysis). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
 
 ## Introduction
 
@@ -311,7 +311,7 @@ The routines behind `M`:
 - `math/big`: schoolbook under 40 words, Karatsuba above — `Θ(n^log2 3) ≈ n^1.585`
   [[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13).
 - `internal/bigfft`: hybrid multiplication engine — **recursive** Schönhage–Strassen
-  Fermat-ring FFT (`<= 192M` words; `fermat.Mul`/`Sqr` recurse via bump-hosted negacyclic FFT above **`1,152` words**, `ADR-0016 D3`, with `k'` growing past 16 — true **$O(n \log n \log \log n)$** [[1]](../REFERENCES.md#ref-1)) paired with the **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words** (`~F(17.7B)` through `F(100B)`, `ADR-0017`).
+  Fermat-ring FFT (`<= 192M` words; `fermat.Mul`/`Sqr` recurse via bump-hosted negacyclic FFT above **`704` words**, `fermat.go`, with `k'` growing past 16 — true **$O(n \log n \log \log n)$** [[1]](../REFERENCES.md#ref-1)) paired with the **3-prime 64-bit 5-smooth 4-step NTT** above **`192M` words** (`~F(17.7B)` through `F(100B)`, `ADR-0017`).
   Harvey–van der Hoeven $O(n \log n)$ [[2]](../REFERENCES.md#ref-2) is not implemented.
   Derivation in [FFT.md § Complexity Analysis](FFT.md#complexity-analysis).
 - `-tags gmp`: GMP's own multiplication [[11]](../REFERENCES.md#ref-11); the `Options`

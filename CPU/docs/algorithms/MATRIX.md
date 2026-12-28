@@ -376,7 +376,7 @@ The independent multiplications — the 3 Fibonacci symmetric products, the 6 (o
 
 ### 5. FFT Multiplication & Local Transform Sharing (`localFFTCache`)
 
-Every `math/big`-fallback product and square of matrix entries goes through `multiplicationTask` / `squaringTask` (`internal/fibonacci/common.go`), calling `smartMultiply` / `smartSquare` (`internal/fibonacci/fft.go`). Above `opts.FFTThreshold` (`DefaultFFTThreshold = 220,000` bits since `PERF-14`) and `bigfft.FFTThresholdWords()` (`defaultFFTThresholdWords = 1800` words; inner Fermat negacyclic recursion activates at **`1,152` words**, `ADR-0016 D3`), `matrix_ops.go` routes bulk operations through **`executeMatrixFFTProducts`**, **`squareTwoMatrixElementsFFT`**, and **`squareThreeMatrixElementsFFT`** with a per-operation **`localFFTCache`** (`PERF-10`, `ADR-0016`):
+Every `math/big`-fallback product and square of matrix entries goes through `multiplicationTask` / `squaringTask` (`internal/fibonacci/common.go`), calling `smartMultiply` / `smartSquare` (`internal/fibonacci/fft.go`). Above `opts.FFTThreshold` (`DefaultFFTThreshold = 220,000` bits since `PERF-14`) and `bigfft.FFTThresholdWords()` (`defaultFFTThresholdWords = 1800` words; inner Fermat negacyclic recursion activates at **`704` words**, `fermat.go`), `matrix_ops.go` routes bulk operations through **`executeMatrixFFTProducts`**, **`squareTwoMatrixElementsFFT`**, and **`squareThreeMatrixElementsFFT`** with a per-operation **`localFFTCache`** (`PERF-10`, `ADR-0016`):
 
 - Lazily warms `bigfft` pools only when FFT is actually entered (`PERF-07`).
 - Deduplicates repeated operands within a single matrix multiply (`multiplyMatrixFibSymmetric`, Strassen `S1 == m1.a`, `S3 == m1.d`, `S4 == m1.b`, `|S5| == |m2.d|`, or symmetric 2×2 `b == c`) using a small stack-local cache keyed by `(ptr, k, m, nWords)` before falling through to `TransformCachedWithBump`.
@@ -410,7 +410,7 @@ At iteration i the loop holds `p = Q^(2^i)` and `res = Q^r` with `r < 2^i`, so e
 T(n) ≤ 5 · Σ_{i < nb} M(γ·2^i)  ≤  5 · M(γ·2^nb)  ≤  5 · M(2γn),     nb = bits.Len64(n−1)
 ```
 
-so **T(n) = Θ(M(n))**, the same asymptotic class as Fast Doubling — **$O(n \log n \log \log n)$** asymptotically (`PERF-13` / `ADR-0016 D3` recursive negacyclic FFT above `1,152` words in `internal/bigfft`, [FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). The constant remains larger than Takahashi Fast Doubling (2 squarings per clear bit, 2 squarings + 3 products per set bit, against Takahashi's flat 2 squarings per interior bit and 1 product on the final bit).
+so **T(n) = Θ(M(n))**, the same asymptotic class as Fast Doubling — **$O(n \log n \log \log n)$** asymptotically (`PERF-13` recursive negacyclic FFT above `704` words in `internal/bigfft`, [FFT.md § Complexity Analysis](FFT.md#complexity-analysis)). The constant remains larger than Takahashi Fast Doubling (2 squarings per clear bit, 2 squarings + 3 products per set bit, against Takahashi's flat 2 squarings per interior bit and 1 product on the final bit).
 
 ## Comparison with Fast Doubling
 

@@ -4,13 +4,14 @@
 # Steps (stop at first failure):
 #   1. Verify CPU, GPU, Colab, and Cockpit scripts/tools.env 4-way pin sync (GOLANGCI_LINT, GOVULNCHECK)
 #   2. Verify relative Markdown links in root *.md files
-#   3. Run CPU/scripts/check.ps1
-#   4. Run GPU/scripts/check.ps1
-#   5. Run Colab/scripts/check.ps1 (0 CU)
-#   6. Run Cockpit/scripts/check.ps1 (0 CU, full Go + web + E2E)
-#   7. Run scripts/test-interop.ps1
+#   3. Run scripts/verify_docs.go (doc<->code AST invariants + 6/6 --self-test)
+#   4. Run CPU/scripts/check.ps1
+#   5. Run GPU/scripts/check.ps1
+#   6. Run Colab/scripts/check.ps1 (0 CU)
+#   7. Run Cockpit/scripts/check.ps1 (0 CU, full Go + web + E2E)
+#   8. Run scripts/test-interop.ps1
 #
-# -RootOnly: run only steps 1 and 2 (monorepo root hygiene checks).
+# -RootOnly: run only steps 1, 2, and 3 (monorepo root hygiene + verify_docs checks).
 
 param(
     [switch]$RootOnly
@@ -130,6 +131,104 @@ function Test-RootMarkdownLinks {
     Write-Host "OK: root Markdown links ($checked relative links verified)" -ForegroundColor Green
 }
 
+function Get-GoVersion {
+    param([string]$Version)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($Version -match '^go(\d+)\.(\d+)(?:\.(\d+))?') {
+        $major = [int]::Parse($Matches[1], $inv)
+        $minor = [int]::Parse($Matches[2], $inv)
+        $patch = if ($Matches.ContainsKey(3) -and -not [string]::IsNullOrEmpty($Matches[3])) {
+            [int]::Parse($Matches[3], $inv)
+        } else {
+            0
+        }
+        return [version]::new($major, $minor, $patch)
+    }
+    return $null
+}
+
+function Test-GoVersionGe26 {
+    param([string]$Version)
+    $ver = Get-GoVersion $Version
+    if ($null -eq $ver) { return $false }
+    return ($ver.Major -gt 1) -or ($ver.Major -eq 1 -and $ver.Minor -ge 26)
+}
+
+function Initialize-GoToolchain {
+    $goCmd = Get-Command go -ErrorAction SilentlyContinue
+    if ($null -ne $goCmd) {
+        $curVer = (& { $env:GOTOOLCHAIN = 'local'; go env GOVERSION 2>$null })
+        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $curVer)) {
+            return
+        }
+    }
+
+    $gopathVal = (& { $env:GOTOOLCHAIN = 'local'; go env GOPATH 2>$null })
+    if ([string]::IsNullOrWhiteSpace($gopathVal)) {
+        $gopathVal = Join-Path $HOME 'go'
+    }
+
+    $candidates = @()
+    $sdkRoot = Join-Path $HOME 'sdk'
+    if (Test-Path -LiteralPath $sdkRoot) {
+        $candidates += Get-ChildItem -LiteralPath $sdkRoot -Filter 'go*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'bin\go.exe' }
+    }
+    $modRoot = Join-Path $gopathVal 'pkg\mod\golang.org'
+    if (Test-Path -LiteralPath $modRoot) {
+        $candidates += Get-ChildItem -LiteralPath $modRoot -Filter 'toolchain@v0.0.1-go*.windows-*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'bin\go.exe' }
+    }
+
+    $bestBin = $null
+    $bestVer = $null
+    foreach ($cand in $candidates) {
+        if (-not (Test-Path -LiteralPath $cand)) { continue }
+        $candVerStr = (& { $env:GOTOOLCHAIN = 'local'; & $cand env GOVERSION 2>$null })
+        if ($LASTEXITCODE -eq 0 -and (Test-GoVersionGe26 $candVerStr)) {
+            $candVer = Get-GoVersion $candVerStr
+            if ($null -eq $bestVer -or $candVer -gt $bestVer) {
+                $bestVer = $candVer
+                $bestBin = $cand
+            }
+        }
+    }
+
+    if ($null -ne $bestBin) {
+        $env:PATH = "$(Split-Path -Parent $bestBin);$env:PATH"
+        return
+    }
+
+    throw "FAIL: Go >= 1.26 toolchain not found on PATH or under $modRoot"
+}
+
+function Invoke-VerifyDocs {
+    Write-Step "3. verify_docs (doc<->code AST invariants & 6/6 --self-test)"
+    Initialize-GoToolchain
+    $verifyScript = Join-Path $RepoRoot 'scripts\verify_docs.go'
+    $hadToolchain = Test-Path Env:GOTOOLCHAIN
+    $prevToolchain = if ($hadToolchain) { $env:GOTOOLCHAIN } else { $null }
+    try {
+        $env:GOTOOLCHAIN = 'local'
+        $global:LASTEXITCODE = 0
+        & go run $verifyScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: verify_docs.go exited $LASTEXITCODE"
+        }
+        $global:LASTEXITCODE = 0
+        & go run $verifyScript --self-test
+        if ($LASTEXITCODE -ne 0) {
+            throw "FAIL: verify_docs.go --self-test exited $LASTEXITCODE"
+        }
+    } finally {
+        if ($hadToolchain) {
+            $env:GOTOOLCHAIN = $prevToolchain
+        } else {
+            Remove-Item Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-SubScript {
     param(
         [string]$Label,
@@ -149,6 +248,7 @@ $exitCode = 0
 try {
     Test-ToolsEnvSync
     Test-RootMarkdownLinks
+    Invoke-VerifyDocs
 
     if ($RootOnly) {
         Write-Host ""
@@ -156,16 +256,17 @@ try {
         exit 0
     }
 
-    Invoke-SubScript -Label "3. CPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'CPU\scripts\check.ps1')
-    Invoke-SubScript -Label "4. GPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'GPU\scripts\check.ps1')
-    Invoke-SubScript -Label "5. Colab/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Colab\scripts\check.ps1')
-    Invoke-SubScript -Label "6. Cockpit/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Cockpit\scripts\check.ps1')
-    Invoke-SubScript -Label "7. scripts/test-interop.ps1" -ScriptPath (Join-Path $RepoRoot 'scripts\test-interop.ps1')
+    Invoke-SubScript -Label "4. CPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'CPU\scripts\check.ps1')
+    Invoke-SubScript -Label "5. GPU/scripts/check.ps1" -ScriptPath (Join-Path $RepoRoot 'GPU\scripts\check.ps1')
+    Invoke-SubScript -Label "6. Colab/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Colab\scripts\check.ps1')
+    Invoke-SubScript -Label "7. Cockpit/scripts/check.ps1 (0 CU)" -ScriptPath (Join-Path $RepoRoot 'Cockpit\scripts\check.ps1')
+    Invoke-SubScript -Label "8. scripts/test-interop.ps1" -ScriptPath (Join-Path $RepoRoot 'scripts\test-interop.ps1')
 
     Write-Host ""
     Write-Host "================ monorepo summary ================"
     Write-Host "tools.env sync (4-way):  PASS"
     Write-Host "root markdown links:     PASS"
+    Write-Host "verify_docs + self-test: PASS"
     Write-Host "CPU/ gate:               PASS"
     Write-Host "GPU/ gate:               PASS"
     Write-Host "Colab/ gate (0 CU):      PASS"

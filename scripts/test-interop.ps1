@@ -13,13 +13,16 @@ Set-Location $RepoRoot
 
 function Get-GoVersion {
     param([string]$Version)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
     if ($Version -match '^go(\d+)\.(\d+)(?:\.(\d+))?') {
+        $major = [int]::Parse($Matches[1], $inv)
+        $minor = [int]::Parse($Matches[2], $inv)
         $patch = if ($Matches.ContainsKey(3) -and -not [string]::IsNullOrEmpty($Matches[3])) {
-            [int]$Matches[3]
+            [int]::Parse($Matches[3], $inv)
         } else {
             0
         }
-        return [version]::new([int]$Matches[1], [int]$Matches[2], $patch)
+        return [version]::new($major, $minor, $patch)
     }
     return $null
 }
