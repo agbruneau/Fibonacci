@@ -4,16 +4,16 @@
 |---|---|
 | **Titre** | Product & Engineering Requirements Document (PRD) — Programme `Fib v2.0` (`agbruneau/Fib`) |
 | **Identifiant de programme** | `FIB-PGM-V2-2026` (dépôt [`README.md`](README.md), baseline `SAD v1.0.0` dans `Architecture/Solution Architecture Document - SAD.md`) |
-| **Version & Date** | **`1.0.0`** · `2026-12-28` |
-| **Statut** | **Approuvé pour exécution séquentielle (`J1`–`J7`)** — décisions `/grill-me` `D-PGM-01` à `D-PGM-16` résolues (Ronde 1 validée utilisateur + Rondes 2–4 résolues de manière autonome selon les options recommandées) |
+| **Version & Date** | **`1.1.0`** · `2026-12-28` (révision vérifiée de la `1.0.0`, voir [§11](#11-journal-des-révisions-et-questions-ouvertes)) |
+| **Statut** | **Proposé — validation des Rondes 2–4 requise** : `D-PGM-01` à `D-PGM-04` validées par l'utilisateur (Ronde 1) ; `D-PGM-05` à `D-PGM-16` recommandées de manière autonome, à valider avant l'ouverture de `J1` (voir [§11.2](#112-questions-ouvertes-à-trancher-avant-j1)) |
 | **Séquence normative** | **`P1 → P4 → P3 → P5 → P2 → P7 → P6`** (`7` jalons autonomes `J1`–`J7`, zéro reprise inter-jalons) |
 | **Périmètre modules** | 4 modules Go `1.26.1` isolés en boîte noire : `CPU/` (**FibCalc**), `GPU/` (**FibTitan**), `Colab/` (**FibColab**) et `Cockpit/` (**FibCockpit**) + orchestration racine (`Makefile`, `scripts/`, `.github/workflows/`) |
 | **Invariants intangibles** | **`0` import Go croisé** (aucun 5e module Go) · **`0` dépendance tierce Go (`0 go.sum`)** sur `GPU/`, `Colab/`, `Cockpit/` · **`0` lib dynamique C/C++ externe** sur `GPU/engines/` · **`0 zmm` AVX-512** · **`0` spill PTX** · **`0` `//nolint`** en prod (`GPU`/`Colab`/`Cockpit`, liste verrouillée `CPU/`) · **`0` `unsafe`** hors confinements Win32 · **`0 CU / 0 USD`** en tests et CI · **`D-08`** (`0 o` disque résiduel par défaut) |
 | **Plateforme de référence** | Station locale Windows 11 + WSL2 Ubuntu 24.04 · `Intel Core Ultra 9 275HX` (24C/24T) · `63,38 Gio` DDR5 · `NVIDIA GeForce RTX 5080 Laptop` `16 Go` WDDM · Profil disque **A** (`~412 Gio` utiles, **`0 CU`**) ; CI GitHub Actions gratuite (`0 CU / 0 USD`) |
-| **Discipline épistémique** | **`[VÉRIFIÉ]`** : constaté directement dans le code source ou les scripts du dépôt · **`[MESURÉ]`** : relevé empirique consigné dans le dépôt (`README.md`, `PRD.md`, `PLAN.md`, `ADR`) · **`[PROJETÉ]`** : cible analytique ou estimation non encore mesurée en direct · **`[À SONDER]`** : capacité matérielle ou environnement externe à mesurer au runtime |
-| **Références autoritaires** | [`README.md`](README.md) · [Architecture/](Architecture/) (`SAD v1.0.0`) · [`Colab/PRD.md`](Colab/PRD.md) · [`Cockpit/PRD.md`](Cockpit/PRD.md) · [`GPU/README.md`](GPU/README.md) · [`CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md`](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) · [`GPU/docs/adr/0001-architecture-fibtitan.md`](GPU/docs/adr/0001-architecture-fibtitan.md) |
+| **Discipline épistémique** | **`[VÉRIFIÉ]`** : constaté directement dans le code source ou les scripts du dépôt · **`[MESURÉ]`** : relevé empirique consigné dans le dépôt (`README.md`, `SAD`, `ADR`, docs de module ; jamais ce PRD lui-même) · **`[PROJETÉ]`** : cible analytique ou estimation non encore mesurée en direct · **`[À SONDER]`** : capacité matérielle ou environnement externe à mesurer au runtime |
+| **Références autoritaires** | [`README.md`](README.md) · [Architecture/](Architecture/) (`SAD v1.0.0`) · [`Colab/README.md`](Colab/README.md) · [`Cockpit/README.md`](Cockpit/README.md) · [`GPU/README.md`](GPU/README.md) · [`CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md`](CPU/docs/adr/0017-hybrid-fermat-ntt-scale-100b.md) · [`GPU/docs/adr/0001-architecture-fibtitan.md`](GPU/docs/adr/0001-architecture-fibtitan.md) |
 
-> **Convention d'hygiène Markdown :** les fichiers et répertoires **déjà présents sur disque** (sans espace dans le chemin) sont liés en Markdown relatif. Les fichiers et artefacts **à créer** durant les jalons `J1`–`J7`, ainsi que le document `Architecture/Solution Architecture Document - SAD.md` (dont le nom contient des espaces), sont cités en code inline (`` `...` ``) afin que la porte [`scripts/check.sh`](scripts/check.sh) / [`scripts/check.ps1`](scripts/check.ps1) (`--root-only` / `-RootOnly`) passe avec `0` lien brisé dès la création de ce PRD.
+> **Convention d'hygiène Markdown :** les fichiers et répertoires **déjà présents sur disque** (sans espace dans le chemin) sont liés en Markdown relatif. Les fichiers et artefacts **à créer** durant les jalons `J1`–`J7`, ainsi que le document `Architecture/Solution Architecture Document - SAD.md` (dont le nom contient des espaces), sont cités en code inline (`` `...` ``) afin que la porte [`scripts/check.sh`](scripts/check.sh) / [`scripts/check.ps1`](scripts/check.ps1) (`--root-only` / `-RootOnly`) passe avec `0` lien brisé. Les PRD et PLAN de module (`Colab/PRD.md`, `Colab/PLAN.md`, `Cockpit/PRD.md`, `Cockpit/PLAN.md`) ont été retirés au commit `254e3c0` : ils sont cités en code inline et leurs mises à jour sont reportées sur les `README.md` de module. Au `2026-12-28`, `scripts/check.ps1 -RootOnly` échoue encore sur `4` liens de [`README.md`](README.md) (lignes `418` et `423`) vers ces fichiers `[VÉRIFIÉ]` ; leur retrait entre dans `J1` (`EF-P1-03`).
 
 ---
 
@@ -66,8 +66,12 @@
   - [9.3 Discipline de tests négatifs (`PROTO-04`) et synchronisation `tools.env`](#93-discipline-de-tests-négatifs-proto-04-et-synchronisation-toolsenv)
 - [10. Feuille de Route Séquentielle, Portes Go/No-Go, Risques et Gouvernance SAD / ADRs](#10-feuille-de-route-séquentielle-portes-gono-go-risques-et-gouvernance-sad--adrs)
   - [10.1 Enchaînement opérationnel et portes Go/No-Go inter-jalons](#101-enchaînement-opérationnel-et-portes-gono-go-inter-jalons)
-  - [10.2 Registre des risques programme (`RSK-PGM-01` à `RSK-PGM-10`)](#102-registre-des-risques-programme-rsk-pgm-01-à-rsk-pgm-10)
+  - [10.2 Registre des risques programme (`RSK-PGM-01` à `RSK-PGM-11`)](#102-registre-des-risques-programme-rsk-pgm-01-à-rsk-pgm-11)
   - [10.3 Gouvernance documentaire, ADRs locales et mise à jour incrémentale du SAD](#103-gouvernance-documentaire-adrs-locales-et-mise-à-jour-incrémentale-du-sad)
+- [11. Journal des Révisions et Questions Ouvertes](#11-journal-des-révisions-et-questions-ouvertes)
+  - [11.1 Révision `1.1.0` : corrections vérifiées](#111-révision-110--corrections-vérifiées)
+  - [11.2 Questions ouvertes à trancher avant `J1`](#112-questions-ouvertes-à-trancher-avant-j1)
+  - [11.3 Glossaire](#113-glossaire)
 
 ---
 
@@ -124,19 +128,19 @@ Pourquoi cet ordre évite toute reprise majeure :
 
 | ID | Décision de cadrage | Option retenue | Origine | Jalon(s) |
 |---|---|---|---|---|
-| **`D-PGM-01`** | Emplacement et formalisme du PRD programme | `PRD.md` à la racine du dépôt, formalisme normatif aligné sur [`Colab/PRD.md`](Colab/PRD.md), [`Cockpit/PRD.md`](Cockpit/PRD.md) et le `SAD` (français canadien, IDs `EF`/`ENF`/`SEC`/`D-PGM`/`RSK-PGM`, tags épistémiques, Mermaid) | Ronde 1 (validée utilisateur) | Tous |
+| **`D-PGM-01`** | Emplacement et formalisme du PRD programme | `PRD.md` à la racine du dépôt, formalisme normatif aligné sur les anciens `Colab/PRD.md` / `Cockpit/PRD.md` (retirés au commit `254e3c0`) et le `SAD` (français canadien, IDs `EF`/`ENF`/`SEC`/`D-PGM`/`RSK-PGM`, tags épistémiques, Mermaid) | Ronde 1 (validée utilisateur) | Tous |
 | **`D-PGM-02`** | Ordre séquentiel des 7 projets | **`P1 → P4 → P3 → P5 → P2 → P7 → P6`**, chaque jalon livrable en PR/tag autonome avec CI verte et mise à jour incrémentale du `SAD` | Ronde 1 (validée utilisateur) | Tous |
 | **`D-PGM-03`** | Politique d'invariants d'architecture | Tous les invariants intangibles sont préservés (`0` import croisé, `0-dep` Go `GPU`/`Colab`/`Cockpit`, `0` lib C++ externe, `0 CU / 0 USD` en CI, `D-08`, couvertures `> 90 %` / `>= 95 %`). Seule l'évolution contrôlée et bijective des tables DAG `arch_test.go` et listes blanches `SEC-EXEC-01` est permise par jalon | Ronde 1 (validée utilisateur) | Tous |
 | **`D-PGM-04`** | Cibles matérielles de dimensionnement et validation | Station de référence Windows 11 + WSL2 Ubuntu 24.04 + RTX 5080 (Profil A `~412 Gio`, `0 CU`). Les cibles sans matériel local dédié (`ARM64`, Profil B `>= 1 To`, VMs GPU SSH) sont validées en CI gratuite `0 CU / 0 USD` (cross-compile, `ubuntu-24.04-arm` / `qemu-aarch64`, `FakeClient` + mock `ssh`), prêtes pour tir réel opt-in | Ronde 1 (validée utilisateur) + résolution autonome | `P4`, `P3`, `P5` |
-| **`D-PGM-05`** | `P1` — Mécanisme de garde Doc↔Code et périmètre `ISS-03..05` | Outil Go stdlib `0-dep` (`scripts/verify_docs.go`, invoqué par `scripts/check.sh --root-only` et `scripts/check.ps1 -RootOnly`, sans Python) + clôture complète `ISS-03c`, `ISS-04c`, `ISS-05b` (Q128 et `24n` dans `bigint.ts`, barèmes CU/h et `45s`/`G4` alignés, docs `CPU/`/`GPU/`, ancres `SAD`, témoin négatif `PROTO-04`). `--with-gmp` Colab acté hors périmètre ; `CTRL_CLOSE_EVENT` (`ISS-04b`) traité en `P2` | Ronde 2 (recommandée autonome) | `J1 (P1)` |
-| **`D-PGM-06`** | `P4` — Profondeur ASM NTT `CPU/internal/bigfft` et seuil de gain | Dispatch runtime via `golang.org/x/sys/cpu` (déjà dans [`CPU/go.mod`](CPU/go.mod), `0` nouvelle dép., `0 unsafe`, `0 go:linkname`, `0 zmm`) : `amd64` BMI2/ADX (`MULX`/`ADCX`/`ADOX` sur `P1`/`P2`/`P3`, Radix-4 DIF/DIT, SmallStages, pointwise Sqr/Mul, Garner 192 bits) + repli baseline `amd64` & `-tags purego` ; `arm64` (`arith_arm64.s` parité 9 noyaux + `ntt_kernels_arm64.s` `UMULH`/`ADCS`) validé CI. Seuil `benchstat` ABBA (`-count=8`, `p < 0,01`) : gain `>= 10 %` noyau isolé ou `>= 5 %` sur `F(50B)`/`F(100B)`, régression `<= 2 %` sur `100K..10B` | Ronde 2 (recommandée autonome) | `J2 (P4)` |
-| **`D-PGM-07`** | `P4` — Repli OOC sans `io_uring` et portage `aarch64` (`GPU/engines/`) | Chaîne I/O 3 étages dans [`GPU/engines/common/slab_file.hpp`](GPU/engines/common/slab_file.hpp) (`0` lib externe) : (1) `io_uring` `O_DIRECT` → (2) `DirectPreadPoolEngine` (`2..4` threads `pread`/`pwrite` alignés `2 MiB` sous `O_DIRECT`, zéro pollution page cache sous `seccomp`/Colab/Docker) → (3) `pread`/`pwrite` buffered + `POSIX_FADV_DONTNEED` si `EINVAL`/`EOPNOTSUPP`. Support `aarch64` (`-march=armv8.2-a+crypto`, SHA-256 ARMv8 `__ARM_FEATURE_CRYPTO`) dans [`GPU/engines/cpu/Makefile`](GPU/engines/cpu/Makefile) et [`GPU/engines/common/sha256_sci61.hpp`](GPU/engines/common/sha256_sci61.hpp) | Ronde 2 (recommandée autonome) | `J2 (P4)` |
-| **`D-PGM-08`** | `P3` — Forme du harnais Trans-Téra et métrologie VHDX / SMART TBW | Nouvelle sous-commande Go testable `> 90,0 %` `fibtitan campaign` dans `GPU/` (`--profile A|B`, `--steps`, `--dry-run`, `--max-tbw-gib` défaut `2500`, `--min-nvme-gbs` défaut `3.0`, `--spill-dir`, `--checkpoint-dir`, `--out-dir`, `--sign-key`, `--include-1t-bin-e2e`, `--json`) + wrapper hôte Windows PowerShell 5.1 ASCII 7 bits `scripts/campaign-win.ps1` (`fsutil sparse queryflag`, `VHDX_Phys_avant/pic/apres` à `t + 5 s`, SMART `Data Units Written`), coupe-circuits *fail-closed* et rapport `[MESURÉ]` JSON/Markdown clôturant `ISS-01`/`ASM-05` | Ronde 2 (recommandée autonome) | `J3 (P3)` |
-| **`D-PGM-09`** | `P5` — Transport SSH générique dans `Colab/` (`0-dep` Go) | Backend `SSHClient` (`Colab/internal/colabcli/ssh_client.go`) implémentant [`colabcli.Client`](Colab/internal/colabcli/client.go) existante (`--provider colab|ssh`, défaut `colab`), préservant le DAG `9/10/5` et `0 go.sum`. Exécution zéro-shell (`SEC-EXEC-01` étendu à `ssh`), options durcies (`BatchMode=yes`, `StrictHostKeyChecking=yes`, `IdentitiesOnly=yes`, `ConnectTimeout=15`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`), anti-injection `--ssh-host`, `ssh -- /usr/bin/python3 -I -`, Ed25519 directe `0600` `/dev/shm` + `shred`/`unlink` | Ronde 3 (recommandée autonome) | `J4 (P5)` |
-| **`D-PGM-10`** | `P5` — FinOps `USD/h`, plafond `> 50 min` et reprise Profil B | Miroir strict de `SEC-COL-01` en `USD` : `--yes-spend` + `--hourly-rate-usd` obligatoire + `--max-usd` (défaut `5.00`, borne `(0, 100.0]`, rejet pré-vol `ExitUsage = 2` si `EstimatedMaxUSD > MaxUSD`). Plafond `--timeout` levé à `12h` uniquement sur `--provider ssh` avec `--checkpoint-policy auto` et `--resume` sur `--remote-work-dir` (`/var/tmp/fibcolab-<run>`, rejet `vfat`/`fuse.drivefs`/`/mnt/g`), compatible `fibtitan campaign --profile B` (`ISS-02`). Tests CI `0 USD` (`FakeClient` + mock `ssh`), fumée opt-in derrière `FIBCOLAB_LIVE_SSH=1` | Ronde 3 (recommandée autonome) | `J4 (P5)` |
+| **`D-PGM-05`** | `P1` — Mécanisme de garde Doc↔Code et périmètre `ISS-03..05` | Outil Go stdlib `0-dep` (`scripts/verify_docs.go`, invoqué par `scripts/check.sh --root-only` et `scripts/check.ps1 -RootOnly`, sans Python) + clôture complète `ISS-03c`, `ISS-04c`, `ISS-05b` (Q128 et `24n` dans `bigint.ts`, barèmes CU/h et `45s`/`G4` alignés, docs `CPU/`/`GPU/`, ancres `SAD`, retrait des liens vers les PRD/PLAN de module retirés, témoin négatif `PROTO-04`). `--with-gmp` Colab acté hors périmètre ; `CTRL_CLOSE_EVENT` (`ISS-04b`) traité en `P2` | Ronde 2 (recommandée autonome) | `J1 (P1)` |
+| **`D-PGM-06`** | `P4` — Profondeur ASM NTT `CPU/internal/bigfft` et seuil de gain | Dispatch runtime via `golang.org/x/sys/cpu` (déjà dans [`CPU/go.mod`](CPU/go.mod), `0` nouvelle dép., `0 unsafe`, `0 go:linkname`, `0 zmm`) : `amd64` BMI2/ADX (`MULX`/`ADCX`/`ADOX` sur `p1`/`p2`/`p3`, Radix-4 DIF/DIT, SmallStages, pointwise Sqr/Mul, Garner 192 bits) + repli baseline `amd64` & `-tags purego` ; `arm64` (`arith_arm64.s` parité 9 noyaux + `ntt_kernels_arm64.s` `UMULH`/`ADCS`) validé CI. Seuil `benchstat` ABBA (`-count=8`, `p < 0,01`) : gain `>= 10 %` noyau isolé ou `>= 5 %` sur `F(50B)`/`F(100B)`, régression `<= 2 %` sur la baseline `100K`/`1M`/`10M` (`bench-baseline.txt`) et sur le temps mur `F(1B)`/`F(10B)` | Ronde 2 (recommandée autonome) | `J2 (P4)` |
+| **`D-PGM-07`** | `P4` — Repli OOC sans `io_uring` et portage `aarch64` (`GPU/engines/`) | Chaîne I/O 3 étages dans [`GPU/engines/common/slab_file.hpp`](GPU/engines/common/slab_file.hpp) (`0` lib externe) : (1) `io_uring` `O_DIRECT` → (2) `DirectPreadPoolEngine` (`2..4` threads `pread`/`pwrite` alignés `2 MiB` sous `O_DIRECT`, zéro pollution page cache sous `seccomp`/Colab/Docker) → (3) `pread`/`pwrite` buffered + `POSIX_FADV_DONTNEED` si `EINVAL`/`EOPNOTSUPP`. Support `aarch64` (`-march=armv8.2-a+crypto`, cible minimale ARMv8.2 ; SHA-256 ARMv8 via `__ARM_FEATURE_SHA2`) dans [`GPU/engines/cpu/Makefile`](GPU/engines/cpu/Makefile) et [`GPU/engines/common/sha256_sci61.hpp`](GPU/engines/common/sha256_sci61.hpp) | Ronde 2 (recommandée autonome) | `J2 (P4)` |
+| **`D-PGM-08`** | `P3` — Forme du harnais Trans-Téra et métrologie VHDX / SMART TBW | Nouvelle sous-commande Go testable `> 90,0 %` `fibtitan campaign` dans `GPU/` (`--profile A|B`, `--steps`, `--dry-run`, `--max-tbw-gib` défaut `2500`, `--min-nvme-gbs` défaut `3.0`, `--spill-dir`, `--checkpoint-dir`, `--out-dir`, `--sign-key`, `--include-1t-bin-e2e`, `--json`) + wrapper hôte Windows PowerShell 5.1 ASCII 7 bits `scripts/campaign-win.ps1` (`fsutil sparse queryflag`, `VHDX_Phys_avant/pic/apres` à `t + 5 s`, compteur logiciel `SlabDiskTracker` + SMART NVMe `Data Units Written` facultatif via `smartctl`), coupe-circuits *fail-closed* et rapport `[MESURÉ]` JSON/Markdown clôturant `ISS-01`/`ASM-05` | Ronde 2 (recommandée autonome) | `J3 (P3)` |
+| **`D-PGM-09`** | `P5` — Transport SSH générique dans `Colab/` (`0-dep` Go) | Backend `SSHClient` (`Colab/internal/colabcli/ssh_client.go`) implémentant [`colabcli.Client`](Colab/internal/colabcli/client.go) existante (`--provider colab|ssh`, défaut `colab`), préservant le DAG `9/10/5` et `0 go.sum`. Exécution zéro-shell **locale** (`SEC-EXEC-01` étendu à `ssh` ; côté distant, `sshd` passe toujours la commande au shell de connexion, d'où une commande distante constante sans interpolation de saisie), options durcies (`-F none`, `BatchMode=yes`, `StrictHostKeyChecking=yes`, `IdentitiesOnly=yes`, `ConnectTimeout=15`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`), validation par champ de `--ssh-host`/`--ssh-user`/`--ssh-port`/`--ssh-key`, amorce constante `python3 -I -c` lisant agent et charge utile tramés sur `stdin`, Ed25519 directe `0600` `/dev/shm` + `shred`/`unlink` | Ronde 3 (recommandée autonome) | `J4 (P5)` |
+| **`D-PGM-10`** | `P5` — FinOps `USD/h`, plafond `> 50 min` et reprise Profil B | Miroir strict de `SEC-COL-01` en `USD` : `--yes-spend-usd` (symétrique de `--yes-spend-cu` existant) + `--hourly-rate-usd` obligatoire + `--max-usd` (défaut `5.00`, borne `(0, 100.0]`, rejet pré-vol `ExitUsage = 2` si `EstimatedMaxUSD > MaxUSD`). Plafond `--timeout` levé à `12h` uniquement sur `--provider ssh` avec `--checkpoint-policy auto` et `--resume` sur `--remote-work-dir` (`/var/tmp/fibcolab/<run-id>`, rejet `vfat`/`fuse.drivefs`/`/mnt/g`), compatible `fibtitan campaign --profile B` (`ISS-02`). Tests CI `0 USD` (`FakeClient` + mock `ssh`), fumée opt-in derrière `FIBCOLAB_LIVE_SSH=1` | Ronde 3 (recommandée autonome) | `J4 (P5)` |
 | **`D-PGM-11`** | `P2` — Protocole universel de progression `stderr` → SSE | Normalisation de la ligne `[worker] phase=<p> step=<s>/<t> elapsed=<ms>ms` (déjà parsée par [`ParseWorkerProgressLine`](Cockpit/internal/adapters/gpu.go)) sur `CPU/` (`-progress-stderr` opt-in avec `-machine`), `GPU/` (`--engine inproc` si `!quiet` et `N >= 1_000_000`) et `Colab/` (phases `bundle|provision|remote_build|remote_cpu|remote_gpu|verify|teardown` + relais `[worker]` distant). Throttling SSE `>= 200 ms` dans `Cockpit/`, `<progress>` déterminé sur toutes les cibles | Ronde 3 (recommandée autonome) | `J5 (P2)` |
-| **`D-PGM-12`** | `P2` — Checkpoints, inspecteur Merkle, UI SSH et `CTRL_CLOSE_EVENT` | `+2` routes REST (`GET /api/v1/checkpoints`, `DELETE /api/v1/checkpoints/{id}` → `22` routes), champs `keep_checkpoints` / `resume_checkpoint_id` (ID confiné) sur `POST /api/v1/jobs` ; objet JSON `merkle_proof` dans [`GPU/internal/cli/verify.go`](GPU/internal/cli/verify.go) (`--verify-merkle-chunk`) + composant SVG `MerkleProofTree.tsx` (`0` prop `style={...}`) dans `#verify` ; sélecteur `Colab (CU)` / `SSH VM (USD/h)` dans `#colab` et `#studio` + `ColabConfirmModal` unifiée ; gestionnaire Win32 `SetConsoleCtrlHandler` (`CTRL_CLOSE_EVENT`/`CTRL_LOGOFF_EVENT`/`CTRL_SHUTDOWN_EVENT`) dans [`Cockpit/internal/adapters/proc_windows.go`](Cockpit/internal/adapters/proc_windows.go) avec liste blanche AST `allowedProcs` + test négatif | Ronde 3 (recommandée autonome) | `J5 (P2)` |
-| **`D-PGM-13`** | `P7` — Format binaire `LUCC` v1 et calcul des nombres de Lucas $L(N)$ | `FIBC` v1 strictement figé ; nouvelle trame binaire canonique symétrique **`LUCC` v1** (`24 + 8L` octets : `magic = "LUCC"`, `u32 version = 1`, `u64 n`, `u64 bitlen`, `L` limbes LE, `MaxBitlen = 2^61`, `bitlen >= 1`, $L(0)=2$, $L(1)=1$, $L(N)=2F(N+1)-F(N)$ en $O(L)$ sans produit NTT additionnel). Mode `pair` : flux bi-trames `FIBC` v1 + `LUCC` v1 en streaming $O(1)$ RAM | Ronde 4 (recommandée autonome) | `J6 (P7)` |
+| **`D-PGM-12`** | `P2` — Checkpoints, inspecteur Merkle, UI SSH et `CTRL_CLOSE_EVENT` | `+2` routes REST (`GET /api/v1/checkpoints`, `DELETE /api/v1/checkpoints/{id}` → `22` routes), champs `keep_checkpoints` / `resume_checkpoint_id` (ID confiné) sur `POST /api/v1/jobs` ; objet JSON `merkle_proof` dans [`GPU/internal/cli/verify.go`](GPU/internal/cli/verify.go) (`--verify-merkle-chunk`) + composant SVG `MerkleProofTree.tsx` (`0` prop `style={...}`) dans `#verify` ; sélecteur `Colab (CU)` / `SSH VM (USD/h)` dans `#colab` et `#studio` + `ColabConfirmModal` unifiée ; arrêt `CTRL_CLOSE_EVENT` par le chemin Go natif existant (`os/signal` convertit `CTRL_CLOSE_EVENT` en `SIGTERM`, déjà capté par `signal.NotifyContext` dans [`Cockpit/cmd/cockpit/main.go`](Cockpit/cmd/cockpit/main.go)) : `0` nouvel appel Win32, `allowedProcs` inchangée, test de délai d'arrêt | Ronde 3 (recommandée autonome) | `J5 (P2)` |
+| **`D-PGM-13`** | `P7` — Format binaire `LUCC` v1 et calcul des nombres de Lucas $L(N)$ | `FIBC` v1 strictement figé ; nouvelle trame binaire canonique symétrique **`LUCC` v1** (`24 + 8L` octets : `magic = "LUCC"`, `u32 version = 1`, `u64 n`, `u64 bitlen`, `L` limbes LE, `MaxBitlen = 2^61`, `bitlen >= 1`, $L(0)=2$, $L(1)=1$ ; $L(N)$ obtenu par **un** produit final depuis la paire $(F(k), F(k+1))$, $k = \lfloor N/2 \rfloor$, au même coût que $F(N)$ ; le mode `pair` coûte un produit pleine taille supplémentaire, voir §7.1). Mode `pair` : flux bi-trames `FIBC` v1 + `LUCC` v1 en streaming $O(1)$ RAM | Ronde 4 (recommandée autonome) | `J6 (P7)` |
 | **`D-PGM-14`** | `P7` — `TitanCert v1.2` rétrocompatible et double oracle algébrique | `CertVersionV12 = "titancert-v1.2"`, `CertDomainV12 = "FIBTITAN-CERT-V1.2"`, `LucasBoundaryDomain = "FIBTITAN-LUCAS-BOUNDARY-V1"`, `SigDomainV1 = "FIBTITAN-SIG-V1"` (`<= 4 KiB` `lucas`, `<= 6 KiB` `pair`), émis pour `--sequence lucas|pair` (`--sequence fib` reste `titancert-v1.1` par défaut). Double oracle : `ExactBitlenLucas` 128 bits (`0 float64`), `VerifyLucasTopLimbsBinet` 832 bits, résidus $L(N) \bmod p_i$ + identité de Pell/Diophante $L(N)^2 - 5F(N)^2 \equiv 4(-1)^N \pmod{p_i}$ (`lucas_identity_ok`) sur `16..32` premiers CSPRNG 63 bits. Propagé sur `CPU/`, `GPU/`, `Colab/`, `Cockpit/` + vecteurs dorés `GPU/contracts/lucas_*.lucc` + `test-interop` | Ronde 4 (recommandée autonome) | `J6 (P7)` |
 | **`D-PGM-15`** | `P6` — Chaîne de release reproductible SLSA et `CPU/Dockerfile` | Workflow `.github/workflows/release.yml` sur tags `v*.*.*` (`0 CU`, gating CI préalable, `-trimpath -buildvcs=false`, `SOURCE_DATE_EPOCH`), archives multi-OS/arch (`fibcalc`, `fibtitan`, `fibtitan-cpu`, `fibcolab`, `cockpit -tags embed_web`, `titancert-verifier-web.tar.gz`), `SHA256SUMS.txt`, SBOM CycloneDX 1.5 JSON par module, attestations SLSA (`actions/attest-build-provenance`, vérifiable via `gh attestation verify`), et suppression de `apt-get install make` dans [`CPU/Dockerfile`](CPU/Dockerfile) (`go build` direct multi-arch `linux/amd64` + `linux/arm64` épinglé par digest) | Ronde 4 (recommandée autonome) | `J7 (P6)` |
 | **`D-PGM-16`** | `P6` — Vérificateur public `TitanCert` WASM autonome hors-ligne | Binaire `GPU/cmd/titancert-wasm` (`//go:build js && wasm`, importe uniquement `GPU/internal/fibc` et `GPU/internal/oracle`, `0` dep Go, `0` duplication crypto) + SPA statique autonome `GPU/web/verifier/` (thème Black Dark Orange Brûlé `dark` + `high-contrast`, WCAG AA/AAA, `0` CDN, `0` requête externe, `0` cookie, `0` prop `style={...}`, CSP `'self' 'wasm-unsafe-eval'`). Support `TitanCert v1/v1.1/v1.2` (Fib/Lucas/Pair), Ed25519, `CompareCerts`, streaming local `.fibc`/`.lucc` via `File.slice()` `16 MiB` en $O(1)$ RAM (`VERIFIED_END_TO_END` + preuve d'inclusion Merkle), validé Playwright E2E CI (`0` requête externe, `0 CU`) | Ronde 4 (recommandée autonome) | `J7 (P6)` |
@@ -183,37 +187,37 @@ Tous les jalons `J1`–`J7` doivent préserver mécaniquement les dix invariants
 
 ### 2.1 Constats vérifiés et dérives à clore
 
-L'audit source de la baseline `v1.0.0` confirme les dérives exactes suivantes :
+L'audit source de la baseline `v1.0.0`, revérifié le `2026-12-28`, confirme les dérives suivantes :
 
 | Réf. | Emplacement exact | Valeur erronée ou divergente `[VÉRIFIÉ]` | Valeur canonique autoritaire `[VÉRIFIÉ]` |
 |---|---|---|---|
 | **`ISS-04c`** | [`Cockpit/web/src/lib/bigint.ts`](Cockpit/web/src/lib/bigint.ts) (`FIBC_HEADER_BYTES`, `estimateFibonacciMetrics`) | `FIBC_HEADER_BYTES = 64n` et approximation décimale `SCALE_18` (dérive potentielle `±1` bit près de `2.5e18`) | `FIBC_HEADER_BYTES = 24n` ([`GPU/internal/fibc/fibc.go`](GPU/internal/fibc/fibc.go)) et arithmétique `BigInt` Q128 calquée sur [`Cockpit/internal/domain/index.go`](Cockpit/internal/domain/index.go) |
 | **`ISS-03c-1`** | [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts) (`COLAB_PROFILES`) | `suggestedBurnRate` indicatifs divergents (`L4: 4.82`, `A100-40: 11.77`, `A100-80: 15.0`) | Barèmes mesurés de [`Colab/internal/budget/budget.go`](Colab/internal/budget/budget.go) : `RateL4CUHour = 3.09`, `RateA100CUHour = 13.10` (`RateVersion = "2026-12-23"`) |
-| **`ISS-03c-2`** | [`Colab/PRD.md`](Colab/PRD.md) | Mentionne `ProvisionOverhead = 1m` et chaîne de repli sans `G4` | `DefaultProvisionOverhead = 45 * time.Second` et `descendingFallbackOrder = ["H100", "G4", "A100", "L4", "T4", "none"]` ([`Colab/internal/budget/budget.go`](Colab/internal/budget/budget.go)) |
+| **`ISS-03c-2`** | `Colab/PRD.md` (**retiré** au commit `254e3c0`) | Mentionnait `ProvisionOverhead = 1m` et une chaîne de repli sans `G4` ; dérive éteinte par le retrait, mais [`README.md`](README.md) et le `SAD` (`ISS-03`, `ISS-04`) lient encore les PRD/PLAN de module retirés | `DefaultProvisionOverhead = 45 * time.Second` et `descendingFallbackOrder = ["H100", "G4", "A100", "L4", "T4", "none"]` ([`Colab/internal/budget/budget.go`](Colab/internal/budget/budget.go)) |
 | **`ISS-05b-1`** | [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md), [`CPU/docs/TESTING.md`](CPU/docs/TESTING.md) | Mentionnent `23` paquets / `48` arêtes | `24` paquets / `49` arêtes verrouillés par `CPU/internal/arch_test.go` |
-| **`ISS-05b-2`** | [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) (et note d'actualisation `ADR-0016`) | Cite un seuil récursif Fermat de `1 152` mots | `defaultFermatRecursiveFFTThreshold = 704` et `defaultFermatRecursiveFFTSqrThreshold = 704` ([`CPU/internal/bigfft/fermat.go`](CPU/internal/bigfft/fermat.go)) |
-| **`ISS-05b-3`** | [`GPU/README.md`](GPU/README.md) | Anciennes métriques sur la ligne `M3` et références en prose à `PRD.md` / `PLAN.md` absents de `GPU/` | Aligner sur les mesures consolidées de la baseline et retirer toute référence à des fichiers absents de `GPU/` |
+| **`ISS-05b-2`** | [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) (ligne `319`), [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md) (lignes `421`, `659`, `749`, `796`, `956`) et note d'actualisation `ADR-0016` | Citent un seuil récursif Fermat de `1,152` mots | `defaultFermatRecursiveFFTThreshold = 704` et `defaultFermatRecursiveFFTSqrThreshold = 704` ([`CPU/internal/bigfft/fermat.go`](CPU/internal/bigfft/fermat.go)) |
+| **`ISS-05b-3`** | [`GPU/README.md`](GPU/README.md) | Anciennes métriques sur la ligne `M3` (ligne `190`) ; les références à `PRD.md` / `PLAN.md` signalées par le `SAD` sont **déjà absentes** (`0` occurrence) | Aligner la ligne `M3` sur les mesures consolidées de la baseline |
 
 ### 2.2 Exigences fonctionnelles (`EF-P1-01` à `EF-P1-05`)
 
 | ID | Exigence | Contrat vérifiable |
 |---|---|---|
 | **`EF-P1-01`** | **Alignement Q128 et en-tête `FIBC` `24n` côté Web** | Corriger `FIBC_HEADER_BYTES = 24n` dans [`Cockpit/web/src/lib/bigint.ts`](Cockpit/web/src/lib/bigint.ts) et porter `estimateFibonacciMetrics` en constantes Q128 exactes (`LOG2_PHI_HI/LO`, `FRAC_HALF_LOG2_FIVE_HI/LO`) bit-identiques à [`Cockpit/internal/domain/index.go`](Cockpit/internal/domain/index.go). Ajouter un vecteur Vitest croisé couvrant `0`, `1`, `2`, `93`, `94`, `1M`, `10B`, `100B`, `500B`, `1T`, `2T`, `2.5e18`. |
-| **`EF-P1-02`** | **Synchronisation des barèmes et paramètres `Colab/` ↔ `Cockpit/`** | Aligner `COLAB_PROFILES` dans [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts) sur `L4: 3.09`, `A100-40: 13.10`, `A100-80: 13.10` avec export d'une constante `RATE_VERSION = '2026-12-23'`, et mettre à jour [`Colab/PRD.md`](Colab/PRD.md) (`45s` et `G4` dans `descendingFallbackOrder`, plus mention explicite `--with-gmp` hors périmètre `ISS-03a`). |
-| **`EF-P1-03`** | **Resynchronisation documentaire `CPU/` et `GPU/`** | Corriger `24` paquets / `49` arêtes dans [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md) et [`CPU/docs/TESTING.md`](CPU/docs/TESTING.md), `704` mots dans [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) (avec note de mise à jour datée dans `CPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md`), et nettoyer [`GPU/README.md`](GPU/README.md). |
-| **`EF-P1-04`** | **Outil Go stdlib `scripts/verify_docs.go` (`0-dep`, cross-OS)** | Écrire un vérificateur autonome en Go stdlib pur (sans Python, sans nouveau `go.mod`) analysant le code source et la documentation pour contrôler mécaniquement : (1) en-tête `FIBC` = `24` dans `CPU/`, `GPU/`, `Cockpit/internal/domain/index.go` et `Cockpit/web/src/lib/bigint.ts` ; (2) `RateL4CUHour`, `RateA100CUHour`, `RateVersion` et `DefaultProvisionOverhead` concordants entre `budget.go`, `validators.ts` et `Colab/PRD.md` ; (3) triplets DAG `(paquets, arêtes, feuilles)` extraits des 4 `arch_test.go` vs [`README.md`](README.md), `CPU/docs/{ARCH,TESTING}.md` et `SAD` ; (4) `defaultFermatRecursiveFFTThreshold` (`704`) dans `CPU/docs/PERFORMANCE.md` ; (5) résolution de **tous** les liens relatifs et ancres GFM (y compris chemins avec `%20` décodés) dans `*.md` racine et `Architecture/Solution Architecture Document - SAD.md`. |
+| **`EF-P1-02`** | **Synchronisation des barèmes et paramètres `Colab/` ↔ `Cockpit/`** | Aligner `COLAB_PROFILES` dans [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts) sur `L4: 3.09`, `A100-40: 13.10`, `A100-80: 13.10` avec export d'une constante `RATE_VERSION = '2026-12-23'`, et documenter dans [`Colab/README.md`](Colab/README.md), qui remplace `Colab/PRD.md` retiré, `45s`, `G4` dans `descendingFallbackOrder` et `--with-gmp` hors périmètre (`ISS-03a`). |
+| **`EF-P1-03`** | **Resynchronisation documentaire `CPU/` et `GPU/`** | Corriger `24` paquets / `49` arêtes dans [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md) et [`CPU/docs/TESTING.md`](CPU/docs/TESTING.md), `704` mots dans [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) et [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md) (avec note de mise à jour datée dans `CPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md`), aligner la ligne `M3` de [`GPU/README.md`](GPU/README.md), et retirer les liens vers `Colab/PRD.md`, `Colab/PLAN.md`, `Cockpit/PRD.md`, `Cockpit/PLAN.md` dans [`README.md`](README.md) et le `SAD`. |
+| **`EF-P1-04`** | **Outil Go stdlib `scripts/verify_docs.go` (`0-dep`, cross-OS)** | Écrire un vérificateur autonome en Go stdlib pur (sans Python, sans nouveau `go.mod`) analysant le code source et la documentation pour contrôler mécaniquement : (1) en-tête `FIBC` = `24` dans `CPU/`, `GPU/`, `Cockpit/internal/domain/index.go` et `Cockpit/web/src/lib/bigint.ts` ; (2) `RateL4CUHour`, `RateA100CUHour`, `RateVersion` et `DefaultProvisionOverhead` concordants entre `budget.go`, `validators.ts` et `Colab/README.md` ; (3) compteurs DAG extraits des 4 `arch_test.go` (paire `(paquets, arêtes)` pour `CPU/`, dont `arch_test.go` ne compte pas les feuilles ; triplet `(paquets, arêtes, feuilles)` pour `GPU/`, `Colab/`, `Cockpit/`) vs [`README.md`](README.md), `CPU/docs/{ARCH,TESTING}.md` et `SAD` ; (4) `defaultFermatRecursiveFFTThreshold` (`704`) dans `CPU/docs/PERFORMANCE.md` et `CPU/docs/ARCH.md` ; (5) résolution de **tous** les liens relatifs et ancres GFM (y compris chemins avec `%20` décodés) dans `*.md` racine et `Architecture/Solution Architecture Document - SAD.md`. |
 | **`EF-P1-05`** | **Intégration dans les portes qualité racine** | Exécuter `go run scripts/verify_docs.go` en étape dédiée dans [`scripts/check.sh`](scripts/check.sh) (`--root-only` inclus) et [`scripts/check.ps1`](scripts/check.ps1) (`-RootOnly` inclus), sous le contrôle du job CI `interop-fibc` (`ubuntu-latest` et `windows-latest`). |
 
 ### 2.3 Exigences non fonctionnelles et contrat `PROTO-04` (`ENF-P1-01` à `ENF-P1-03`)
 
 - **`ENF-P1-01` — Portabilité et zéro dépendance** : `scripts/verify_docs.go` n'importe que la bibliothèque standard Go (`go/ast`, `go/parser`, `go/token`, `os`, `path/filepath`, `regexp`, `net/url`), fonctionne à l'identique sous Linux, WSL2, macOS et Windows 11, en `< 2 s` (`0 CU`, `0` écriture disque).
-- **`ENF-P1-02` — Test négatif obligatoire (`PROTO-04`)** : créer `scripts/verify_docs_test.go` (ou mode `--self-test` invoqué par `check.{sh,ps1}`) prouvant que chaque règle échoue sur fixture synthétique altérée : (a) `FIBC_HEADER_BYTES = 64n`, (b) `L4: 4.82`, (c) `23 paquets / 48 arêtes`, (d) `1 152` mots Fermat, (e) lien relatif brisé ou ancre TDM inexistante.
+- **`ENF-P1-02` — Test négatif obligatoire (`PROTO-04`)** : mode normatif `go run scripts/verify_docs.go --self-test`, invoqué par `check.{sh,ps1}`, prouvant que chaque règle échoue sur fixture synthétique altérée : (a) `FIBC_HEADER_BYTES = 64n`, (b) `L4: 4.82`, (c) `23 paquets / 48 arêtes`, (d) `1 152` mots Fermat, (e) lien relatif brisé ou ancre TDM inexistante. Un `scripts/verify_docs_test.go` reste facultatif : sans `go.mod` racine, `go test ./scripts` échoue et seul `go test scripts/verify_docs.go scripts/verify_docs_test.go` fonctionne `[VÉRIFIÉ]` (Go `1.27.5`).
 - **`ENF-P1-03` — Déterminisme et non-régression** : aucune modification de logique mathématique ni de contrat binaire ; zéro impact sur `CPU/`, `GPU/` et `Colab/` en production.
 
 ### 2.4 Conception technique, fichiers impactés et critères d'acceptation
 
-- **Fichiers créés** : `scripts/verify_docs.go`, `scripts/verify_docs_test.go`.
-- **Fichiers modifiés** : [`Cockpit/web/src/lib/bigint.ts`](Cockpit/web/src/lib/bigint.ts), `Cockpit/web/src/lib/bigint.test.ts`, [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts), [`Colab/PRD.md`](Colab/PRD.md), [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md), [`CPU/docs/TESTING.md`](CPU/docs/TESTING.md), [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md), `CPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md`, [`GPU/README.md`](GPU/README.md), [`scripts/check.sh`](scripts/check.sh), [`scripts/check.ps1`](scripts/check.ps1), `Architecture/Solution Architecture Document - SAD.md` (clôture `ISS-03c`, `ISS-04c`, `ISS-05b`).
+- **Fichiers créés** : `scripts/verify_docs.go` (avec `--self-test` intégré).
+- **Fichiers modifiés** : [`Cockpit/web/src/lib/bigint.ts`](Cockpit/web/src/lib/bigint.ts), `Cockpit/web/src/lib/bigint.test.ts`, [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts), [`Colab/README.md`](Colab/README.md), [`README.md`](README.md), [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md), [`CPU/docs/TESTING.md`](CPU/docs/TESTING.md), [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md), `CPU/docs/adr/0016-audit-2026-12-08-scale-10b-decisions.md`, [`GPU/README.md`](GPU/README.md), [`scripts/check.sh`](scripts/check.sh), [`scripts/check.ps1`](scripts/check.ps1), `Architecture/Solution Architecture Document - SAD.md` (clôture `ISS-03c`, `ISS-04c`, `ISS-05b`).
 - **Critères d'acceptation** :
   1. `bash scripts/check.sh --root-only` et `scripts/check.ps1 -RootOnly` retournent `0` et affichent `verify_docs: PASS` + `self-test (5/5 negative cases): PASS`.
   2. `estimateFibonacciMetrics(n).bitlen` coïncide bit pour bit avec `ExactBitlen(n)` sur les `12` paliers de `0` à `2.5e18` (Vitest vert).
@@ -235,14 +239,14 @@ Architecture cible (`D-PGM-06`) :
   - Niveau 1 (baseline) : `amd64` sans BMI2/ADX → noyaux de référence Go (ou noyaux baseline uniquement si gain `>= 10 %` démontré).
   - Repli `-tags purego` et `!amd64 && !arm64` : `ntt_kernels_generic.go` inchangé.
 - **Périmètre des noyaux `amd64` (`ntt_kernels_amd64.s`)** :
-  1. Papillons **Radix-4 DIF/DIT** pour `P1` (Goldilocks `2^64 - 2^32 + 1`), `P2` (Solinas `2^64 - 2^40 + 1`) et `P3` (Montgomery `2^64 - 241·2^32 + 1`).
+  1. Papillons **Radix-4 DIF/DIT** pour `p1` (Goldilocks `2^64 - 2^32 + 1`), `p2` (Solinas `2^64 - 2^40 + 1`) et `p3` (Montgomery `2^64 - 241·2^32 + 1`) `[VÉRIFIÉ]` (`nttP1`..`nttP3` dans [`ntt_primes.go`](CPU/internal/bigfft/ntt_primes.go)), notés en minuscules pour éviter la collision avec les projets `P1`..`P7`.
   2. Étages L1 **`nttDIFSmallStages` / `nttDITSmallStages`**.
-  3. Boucles **`nttPointwiseSqr` / `nttPointwiseMul`** (`P1`/`P2`/`P3`).
+  3. Boucles **`nttPointwiseSqr` / `nttPointwiseMul`** (`p1`/`p2`/`p3`).
   4. Recombinaison **`garnerStage1X2` / `garnerCarryPass1Chunk`** (`192` bits sans branche).
   - Les têtes/queues Radix-3 et Radix-5 ne sont portées en ASM que si leur part de profil CPU (`-cpuprofile` à `F(100B)`) dépasse `5 %` et satisfait la porte `benchstat`.
 - **Portage `arm64` (`//go:build arm64 && !purego`)** :
   1. `internal/bigfft/arith_arm64.s` : parité exacte des `9` noyaux de [`arith_amd64.s`](CPU/internal/bigfft/arith_amd64.s) (`UMULH`/`MUL`/`ADDS`/`ADCS`/`SUBS`/`SBCS`).
-  2. `internal/bigfft/ntt_kernels_arm64.s` : papillons Radix-4 `P1`/`P2`/`P3`, pointwise Sqr/Mul et Garner `192` bits en `UMULH`/`ADCS`.
+  2. `internal/bigfft/ntt_kernels_arm64.s` : papillons Radix-4 `p1`/`p2`/`p3`, pointwise Sqr/Mul et Garner `192` bits en `UMULH`/`ADCS`.
   3. `0` `unsafe`, `0` `go:linkname`, annotations `//go:noescape` et conformité `go vet` / `asm` Go `1.26+`.
 - **Validations automatiques** : cross-validation exhaustive contre `ntt_*Ref` et `math/big`, `FuzzNTTMulSqr` (`>= 120 s` hebdomadaire), flag de test permettant de forcer le niveau de dispatch (`baseline` vs `BMI2/ADX`) afin de couvrir les deux chemins en `-race`, et job CI `cpu-arm64` (`ubuntu-24.04-arm` ou `qemu-aarch64`).
 
@@ -274,8 +278,8 @@ flowchart TD
 3. **Étage 3 (`buffered_fadvise`)** : activé uniquement si `O_DIRECT` échoue à l'ouverture ou en vol (`EINVAL`/`EOPNOTSUPP`).
 4. **Injection de faute déterministe** : ajouter `SlabIoConfig::simulate_io_uring_eperm` pour tester l'étage 2 sous ASan/UBSan, TSan et `gcov` même sur une machine où `io_uring` fonctionne.
 5. **Portage `aarch64` (`GPU/engines/cpu/`)** :
-   - [`GPU/engines/cpu/Makefile`](GPU/engines/cpu/Makefile) : détecter `uname -m` (ou `TARGET_ARCH=x86_64|aarch64`). Sur `x86_64`, conserver `-march=x86-64-v3` + contrôle `0 zmm`. Sur `aarch64`, utiliser `-O3 -march=armv8.2-a+crypto`, vérifier `0` lib dynamique interdite via `ldd`, et accepter un compilateur croisé `aarch64-linux-gnu-g++`.
-   - [`GPU/engines/common/sha256_sci61.hpp`](GPU/engines/common/sha256_sci61.hpp) : ajouter une branche `#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO)` (`<arm_neon.h>`, intrinsics `vsha256hq_u32`, `vsha256h2q_u32`, `vsha256su0q_u32`, `vsha256su1q_u32`) avec dispatch runtime `getauxval(AT_HWCAP) & HWCAP_SHA2` et repli scalaire portable.
+   - [`GPU/engines/cpu/Makefile`](GPU/engines/cpu/Makefile) : détecter `uname -m` (ou `TARGET_ARCH=x86_64|aarch64`). Sur `x86_64`, conserver `-march=x86-64-v3` + contrôle `0 zmm`. Sur `aarch64`, utiliser `-O3 -march=armv8.2-a+crypto` (cible minimale ARMv8.2 : Graviton2+, Ampere Altra, Grace ; les cœurs ARMv8.0 comme le Cortex-A72 ne sont pas pris en charge), vérifier `0` lib dynamique interdite via `ldd`, et accepter un compilateur croisé `aarch64-linux-gnu-g++`.
+   - [`GPU/engines/common/sha256_sci61.hpp`](GPU/engines/common/sha256_sci61.hpp) : ajouter une branche `#elif defined(__aarch64__) && (defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO))` (`__ARM_FEATURE_CRYPTO` est déprécié par l'ACLE au profit de `__ARM_FEATURE_SHA2`) (`<arm_neon.h>`, intrinsics `vsha256hq_u32`, `vsha256h2q_u32`, `vsha256su0q_u32`, `vsha256su1q_u32`) avec dispatch runtime `getauxval(AT_HWCAP) & HWCAP_SHA2` et repli scalaire portable.
 
 ### 3.3 Exigences fonctionnelles et non fonctionnelles (`EF-P4-01` à `EF-P4-06`, `ENF-P4-01` à `ENF-P4-04`)
 
@@ -298,9 +302,9 @@ Règle stricte **« mesurer ou retirer »** (`D-PGM-06`) :
 
 - Chaque noyau ASM `amd64` n'est conservé dans la branche principale que s'il démontre, sur `benchstat` ABBA double ordre (chauffe `1×`, `-count=8`, `p < 0,01`, machine au repos) :
   - un gain **`>= 10 %`** sur le micro-benchmark isolé du noyau, **ou** **`>= 5 %`** de temps mur sur `F(50B)` / `F(100B)` ;
-  - **et** zéro régression **`> 2 %`** sur la baseline `100K` / `1M` / `10M` (`CPU/docs/audits/bench-baseline.txt`).
+  - **et** zéro régression **`> 2 %`** sur la baseline `100K` / `1M` / `10M` (`CPU/docs/audits/bench-baseline.txt`) ni sur le temps mur `F(1B)` / `F(10B)`.
 - **Critères d'acceptation `J2 (P4)`** :
-  1. Parité SHA-256 `64/64` vérifiée sur `F(1B)`, `F(10B)`, `F(50B)`, `F(100B)` entre `-tags purego`, `baseline`, `BMI2/ADX` et `fibtitan-cuda`.
+  1. Parité SHA-256 `16/16` (`4` indices `F(1B)`, `F(10B)`, `F(50B)`, `F(100B)` × `4` variantes : `-tags purego`, `baseline`, `BMI2/ADX`, référence `fibtitan-cuda`), exécutée en local opt-in (hors CI, `0 CU`) ; parité `arm64` ↔ `amd64` jusqu'à `F(10M)` en CI.
   2. `FuzzNTTMulSqr` (`>= 120 s`) vert sous `amd64` et cross-test `arm64` vert en CI (`cpu-arm64` + `gpu-native-arm64`).
   3. Test C++20 `simulate_io_uring_eperm` prouvant que `SlabFile` active `pread_pool_direct` (`O_DIRECT` intact, `0 o` résiduel `D-08`) sous ASan/UBSan et TSan.
   4. Mise à jour des mesures `[MESURÉ]` dans [`CPU/docs/PERFORMANCE.md`](CPU/docs/PERFORMANCE.md) et création d'une nouvelle ADR locale `CPU/docs/adr/0018-ntt-asm-amd64-arm64.md`.
@@ -314,14 +318,14 @@ Règle stricte **« mesurer ou retirer »** (`D-PGM-06`) :
 Le protocole manuel en 7 étapes de [`GPU/README.md`](GPU/README.md) est transformé en une capacité logicielle testable, déterministe et réutilisable localement (**Profil A**, `0 CU`) comme sur une VM NVMe distante **Profil B** (`P5`) :
 
 - **Sous-commande Go `fibtitan campaign`** (ajoutée dans `GPU/internal/cli/campaign.go`, `0` nouvelle arête DAG, `0-dep` Go, testable à `> 90,0 %` avec faux runner) :
-  - Drapeaux : `--profile A|B` (défaut `A`), `--steps <liste>` (ex. `250B,500B,1T,1500B,2T,2420B`), `--dry-run` (exécute `doctor` + `plan` uniquement, `0` écriture spill), `--max-tbw-gib <uint>` (défaut `2500`), `--min-nvme-gbs <float>` (défaut `3.0`), `--spill-dir`, `--checkpoint-dir`, `--out-dir`, `--sign-key`, `--include-1t-bin-e2e`, `--timeout <dur>` (par palier, défaut `120m`), `--json`.
-  - Pré-vol obligatoire : exécute le même chemin interne que `doctor` et `plan` sur chaque palier **avant** de lancer le premier calcul, calcule l'estimation totale d'écritures TBW projetées et refuse (`ExitRuntimeIO = 4`) si `ProjectedTBWGiB > MaxTBWGiB` ou si `disk_profile` ne correspond pas à `--profile`.
+  - Drapeaux : `--profile A|B` (défaut `A`), `--steps <liste>` (ex. `250B,500B,1T,1500B,2T,2420B`), `--dry-run` (exécute `doctor` + `plan` uniquement, `0` écriture spill), `--max-tbw-gib <uint>` (défaut `2500`), `--min-nvme-gbs <float>` (défaut `3.0`), `--spill-dir`, `--checkpoint-dir`, `--out-dir`, `--sign-key`, `--include-1t-bin-e2e`, `--timeout <dur>` (par palier ; défaut = estimation `plan` × `2`, plancher `120m` : `F(500B)` a pris `25m 33,7 s` `[MESURÉ]` et les paliers `2T`+ dépasseront vraisemblablement `120m` `[PROJETÉ]`), `--leaf-limbs <n>` (relayé à `calc`, utilisé par les tests `1M`), `--json`.
+  - Pré-vol obligatoire : exécute le même chemin interne que `doctor` et `plan` sur chaque palier **avant** de lancer le premier calcul, calcule l'estimation totale d'écritures TBW projetées et refuse (`ExitRuntimeIO = 4`) si `ProjectedTBWGiB > MaxTBWGiB`, si `--profile B` est demandé alors que `disk_profile != "B"`, ou si un palier viole `min(statfs(spill), statfs("/mnt/c")) >= peak_disk + 35 Gio` (`DiskSafetyMarginBytes`). `--profile A` reste accepté sur un hôte classé `B` : `classifyDiskProfile` retourne `B` dès `515 Gio` libres `[VÉRIFIÉ]` ([`probe.go`](GPU/internal/sysinfo/probe.go)), une égalité stricte refuserait donc la campagne A sur un grand disque.
   - Exécution séquentielle stricte avec enregistrement des certificats `TitanCert v1.1` (`<= 4 KiB`), contrôle post-run `0` entrée dans `--spill-dir` et `--checkpoint-dir` (`D-08`), et calcul du débit NVMe agrégé soutenu effectif depuis les compteurs `SlabDiskTracker` (exposés en JSON par `fibtitan calc`).
   - Étape opt-in `--include-1t-bin-e2e` : calcule `F(1T)` avec `-o <spill_dir>/fib_1T.fibc --merkle-chunk 16M`, vérifie `VERIFIED_END_TO_END` + `merkle_verified: true`, puis supprime immédiatement `.fibc` (`D-08`).
 - **Wrapper hôte Windows PowerShell 5.1 `scripts/campaign-win.ps1`** (ASCII 7 bits pur, `Set-StrictMode -Version Latest`, zéro `&&`/`||`, `0 CU`) :
   - Contrôle `fsutil sparse queryflag <chemin-ext4.vhdx>` (refus *fail-closed* si non épars).
   - Relève `VHDX_Phys_avant`, échantillonne périodiquement `VHDX_Phys_pic` (toutes les `5 s` en tâche de fond), attend `t + 5 s` après la sortie WSL2 puis relève `VHDX_Phys_apres` et calcule `reclaim_ratio = (pic - apres) / (pic - avant)`.
-  - Relève le compteur SMART NVMe `Data Units Written` (`Get-PhysicalDisk | Get-StorageReliabilityCounter`, avec repli gracieux `smart_available: false` documenté si privilèges insuffisants).
+  - Relève le compteur SMART NVMe `Data Units Written` via `smartctl -j -A` (smartmontools, outil hôte facultatif, aucune bibliothèque liée ; `1` unité = `512 000` octets), avec repli `smart_available: false` si l'outil est absent ou les privilèges insuffisants. `Get-StorageReliabilityCounter` ne convient pas : la classe `MSFT_StorageReliabilityCounter` n'expose aucun compteur d'écritures hôte `[VÉRIFIÉ]` (schéma CIM de la station, `2026-12-28`). La garde TBW repose d'abord sur `SlabDiskTracker`.
   - Invoque `wsl.exe -e <abs_fibtitan> campaign ...` sans shell et fusionne la métrologie hôte dans le rapport final `campaign_report.json` + tableau Markdown `[MESURÉ]` prêt à copier dans `SAD` et [`GPU/README.md`](GPU/README.md).
 
 ### 4.2 Séquence Profil A (`C:` `~412 Gio`) et gabarit Profil B (`>= 1 To`)
@@ -329,7 +333,7 @@ Le protocole manuel en 7 étapes de [`GPU/README.md`](GPU/README.md) est transfo
 | Profil | Paliers par défaut | Compact / `p` / `primes` | Pic disque `[PROJETÉ]` | Pré-requis et coupe-circuit spécifique |
 |---|---|---|---|---|
 | **Profil A** (`C:` local, `0 CU`) | `250B` → `500B` → `1T` → `1500B` → `2T` → `2420B` | `off` (`250B..2T`), `sb2` + `p=34` + `primes=32` (`2420B`) | `45` / `80,82 [MESURÉ]` / `161,6` / `262,7` / `350,2` / `342,3 Gio` | `min(statfs(spill), statfs("/mnt/c")) >= peak + 35 Gio`, débit `500B >= 3,0 Go/s`, restitution VHDX `>= 90 %` à `1T` |
-| **Profil B** (NVMe dédié `>= 1 To`) | `3210B` → `4T` (`sb2`) → `4390B` | `off` (`3210B`, `4390B`), `sb2` (`4T`) | `605,3` / `592,7` / `827,9 Gio` | `disk_profile == "B"` (`>= 515 Gio` libres), montage `ext4`/`xfs` avec `discard`, budget `--max-tbw-gib` relevé explicitement |
+| **Profil B** (NVMe dédié `>= 1 To`) | `3210B` → `4T` (`sb2`) → `4390B` | `off` (`3210B`, `4390B`), `sb2` (`4T`) | `605,3` / `592,7` / `827,9 Gio` | `disk_profile == "B"` (`>= 515 Gio` libres) **et** garde par palier `peak + 35 Gio` (soit `~863 Gio` libres pour `4390B`), montage `ext4`/`xfs` avec `discard`, budget `--max-tbw-gib` relevé explicitement |
 
 ### 4.3 Exigences fonctionnelles et coupe-circuits (`EF-P3-01` à `EF-P3-06`, `SEC-P3-01` à `SEC-P3-04`)
 
@@ -341,7 +345,7 @@ Le protocole manuel en 7 étapes de [`GPU/README.md`](GPU/README.md) est transfo
 | **`EF-P3-04`** | **Signature Ed25519 des jalons** | Propagation optionnelle de `--sign-key` à chaque palier pour signer les `TitanCert v1.1` archivés dans `--out-dir` (`<= 4 KiB` chacun). |
 | **`EF-P3-05`** | **Génération de rapport Markdown `[MESURÉ]`** | Produit `campaign_report.json` (tous `uint64` sérialisés en chaînes dans le schéma rapport ou vérifiés compatibles) et `campaign_report.md` prêts à intégrer dans le `SAD` et [`GPU/README.md`](GPU/README.md). |
 | **`EF-P3-06`** | **Compatibilité distante (`P5`)** | `fibtitan campaign --profile B --json` fonctionne sans aucune dépendance à Windows ni `powershell` (directement invoqué par `Colab/` en mode `--provider ssh`). |
-| **`SEC-P3-01`** | **Garde TBW *fail-closed*** | Arrêt immédiat (`ExitRuntimeIO = 4`) avant le tir si l'écriture cumulée projetée ou mesurée (SMART `Data Units Written` ou `SlabDiskTracker`) dépasse `--max-tbw-gib`. |
+| **`SEC-P3-01`** | **Garde TBW *fail-closed*** | Arrêt immédiat (`ExitRuntimeIO = 4`) avant le tir si l'écriture cumulée projetée ou mesurée (`SlabDiskTracker`, ou SMART `Data Units Written` si `smart_available`) dépasse `--max-tbw-gib`. |
 | **`SEC-P3-02`** | **Garde débit `500B` et restitution VHDX** | Si `sustained_io_gbs < --min-nvme-gbs` (`3,0 Go/s`) sur `500B`, ou si `reclaim_ratio < 0,90` à `t + 5 s` après `1T`, `campaign` stoppe l'escalade vers `1,5T+` (`ExitRuntimeIO = 4`). |
 | **`SEC-P3-03`** | **Contrôle strict `D-08` inter-paliers** | Après chaque palier, vérifier que `--spill-dir` et `--checkpoint-dir` sont vides (`0 o` résiduel) ; sinon arrêt immédiat `ExitRuntimeIO = 4` sans écraser les preuves. |
 | **`SEC-P3-04`** | **Garde `FAT32` / `Drive` / `/mnt/c` & `0 CU`** | Réutilise `IsUnsafeSpillPath` + `min(statfs(spill), statfs("/mnt/c"))` ; `0 CU` et `0 USD` garantis en tests unitaires (aucun tir `>= 250B` dans la CI). |
@@ -403,10 +407,10 @@ L'interface [`colabcli.Client`](Colab/internal/colabcli/client.go) isole déjà 
 
 - **Résolution zéro-shell (`SEC-EXEC-01`)** : résolution absolue du binaire `ssh` (via `FIBCOLAB_SSH_BIN` ou sondes `/usr/bin/ssh`, `C:\Windows\System32\OpenSSH\ssh.exe`), ajoutée à la liste blanche AST de [`Colab/internal/invariants_test.go`](Colab/internal/invariants_test.go).
 - **Flags SSH durcis obligatoires** (non surchargeables par l'utilisateur) :
-  `-o BatchMode=yes`, `-o StrictHostKeyChecking=yes`, `-o IdentitiesOnly=yes`, `-o ConnectTimeout=15`, `-o ServerAliveInterval=30`, `-o ServerAliveCountMax=3`, `-o LogLevel=ERROR`.
-- **Anti-injection `--ssh-host` / `--ssh-port` / `--ssh-user` / `--ssh-key`** : validation regex stricte (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`, refus absolu d'un préfixe `-`, d'espaces ou de caractères de contrôle ; clé SSH privée vérifiée mode `0600` sous POSIX).
-- **Réutilisation de `remote_agent.py`** : extension mineure de `Colab/internal/colabcli/embedded/remote_agent.py` (toujours Python 3.10+ stdlib, validé `py_compile`) pour gérer le transfert binaire flux/base64 borné (`Upload`/`Download` via `ssh -- /usr/bin/python3 -I -`, sans dépendre de `scp`/`sftp` ni de `contents.py`) et la vérification `0` résidu.
-- **Adaptation sémantique de `colabcli.Client`** : `NewSession` ne provisionne aucune VM cloud propriétaire (il valide la joignabilité SSH, l'absence de montage `fuse.drivefs` / `vfat` sur `--remote-work-dir`, et crée un bail `leases.json` de type `provider="ssh"`), `StopSession` purge `/dev/shm/fibcolab-<id>` et `/tmp/fibcolab-<id>` (ou `--remote-work-dir`) sans tenter d'arrêter une VM louée par un fournisseur tiers (notification explicite de l'opérateur pour résilier la VM chez RunPod/Lambda/GCP/AWS).
+  `-F none` (ignore `~/.ssh/config`, donc tout `ProxyCommand`/`LocalCommand` hérité), `-T`, `-o BatchMode=yes`, `-o StrictHostKeyChecking=yes`, `-o IdentitiesOnly=yes`, `-o ConnectTimeout=15`, `-o ServerAliveInterval=30`, `-o ServerAliveCountMax=3`, `-o LogLevel=ERROR`, `-o ClearAllForwardings=yes`, `-o PermitLocalCommand=no`, `-o UserKnownHostsFile=<--ssh-known-hosts>` si fourni ; destination toujours précédée de `--`.
+- **Anti-injection, validation par champ** : `--ssh-host` = `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$` ou littéral IP accepté par `net.ParseIP` ; `--ssh-user` = `^[a-z_][a-z0-9_-]{0,31}$` ; `--ssh-port` = entier `1..65535` ; `--ssh-key` = chemin absolu vers un fichier régulier existant (mode `0600` sous POSIX, ACL restreinte au propriétaire sous Windows, comme l'exige OpenSSH). Refus d'un préfixe `-`, d'espaces et de caractères de contrôle sur tous les champs.
+- **Réutilisation de `remote_agent.py`** : extension mineure de `Colab/internal/colabcli/embedded/remote_agent.py` (toujours Python 3.10+ stdlib, validé `py_compile`) pour gérer le transfert binaire flux/base64 borné (`Upload`/`Download` via une amorce constante `/usr/bin/python3 -I -c <amorce>` qui lit sur `stdin` des trames préfixées par leur longueur, agent puis charge utile, sans dépendre de `scp`/`sftp` ni de `contents.py`). Deux contraintes l'imposent : `sshd` exécute toujours la commande distante via le shell de connexion (la chaîne distante doit donc être une constante sans interpolation de saisie), et `python3 -I -` lit tout `stdin` comme source avant d'exécuter, ce qui interdit d'y faire suivre une charge binaire et la vérification `0` résidu.
+- **Adaptation sémantique de `colabcli.Client`** : `NewSession` ne provisionne aucune VM cloud propriétaire (il valide la joignabilité SSH, l'absence de montage `fuse.drivefs` / `vfat` sur `--remote-work-dir`, et crée un bail `leases.json` de type `provider="ssh"`), `StopSession` purge `/dev/shm/fibcolab-<id>` et `<remote-work-dir>/<id>` sans tenter d'arrêter une VM louée par un fournisseur tiers (notification explicite de l'opérateur pour résilier la VM chez RunPod/Lambda/GCP/AWS).
 
 ### 5.2 Flux d'exécution distante et reprise `> 50 min`
 
@@ -417,10 +421,10 @@ sequenceDiagram
     participant BD as "internal/budget (USD/h)"
     participant VM as "VM GPU Linux NVMe (SSH)"
 
-    OP->>FC: "run/cross-verify/campaign --ssh-host H --hourly-rate-usd R --max-usd M --yes-spend"
+    OP->>FC: "run/cross-verify/campaign --ssh-host H --hourly-rate-usd R --max-usd M --yes-spend-usd"
     FC->>BD: "CheckBudgetUSD(R, timeout<=12h, overhead=45s, M)"
     BD-->>FC: "OK (sinon ExitUsage=2, 0 USD)"
-    FC->>VM: "ssh (StrictHostKeyChecking=yes) /usr/bin/python3 -I - (probe + df + io_backend)"
+    FC->>VM: "ssh -F none (StrictHostKeyChecking=yes) python3 -I -c amorce (probe + df + io_backend)"
     VM-->>FC: "Probe JSON (NVMe ext4, GPU, io_uring ou pread_pool_direct)"
     FC->>VM: "Upload linux/amd64 binaries + engines.tar.gz (cache sha16)"
     FC->>VM: "Create /dev/shm/fibcolab-{run}/ed25519.seed (0600 direct)"
@@ -434,14 +438,14 @@ sequenceDiagram
 
 | ID | Exigence | Contrat vérifiable |
 |---|---|---|
-| **`EF-P5-01`** | **Sélection explicite `--provider colab\|ssh`** | Défaut `colab` (rétrocompatibilité `100 %` CLI). Nouveaux drapeaux SSH : `--ssh-host`, `--ssh-port` (défaut `22`), `--ssh-user`, `--ssh-key`, `--ssh-known-hosts`, `--remote-work-dir` (défaut `/var/tmp/fibcolab`), `--hourly-rate-usd`, `--max-usd` (défaut `5.00`), `--yes-spend`. |
+| **`EF-P5-01`** | **Sélection explicite `--provider colab\|ssh`** | Défaut `colab` (rétrocompatibilité `100 %` CLI). Nouveaux drapeaux SSH : `--ssh-host`, `--ssh-port` (défaut `22`), `--ssh-user`, `--ssh-key`, `--ssh-known-hosts`, `--remote-work-dir` (racine, défaut `/var/tmp/fibcolab` ; répertoire de run `<racine>/<run-id>` ; `/tmp` écarté car souvent `tmpfs`), `--hourly-rate-usd`, `--max-usd` (défaut `5.00`), `--yes-spend-usd`. |
 | **`EF-P5-02`** | **Sonde distante et détection I/O (`P4`)** | Exécute `fibtitan doctor --spill-dir <remote_work_dir> --json` + `remote_agent.py` ; vérifie `io_backend_mode` (`io_uring_direct` ou `pread_pool_direct` livré par `P4`) et émet un avertissement explicite si seul `buffered_fadvise` est disponible. |
 | **`EF-P5-03`** | **Levée du plafond `50 min` → `12h` (`--provider ssh`)** | Le plafond proxy `50m` (`SEC-COL-05`) demeure intangible sur `--provider colab`, tandis que `--provider ssh` autorise `--timeout` jusqu'à `12h` avec `--checkpoint-policy auto` et reprise `--resume` sur `<remote_work_dir>/ckpt`. |
 | **`EF-P5-04`** | **Orchestration distante de `fibtitan campaign --profile B`** | Nouvelle sous-commande `fibcolab campaign --provider ssh --profile B ...` pilotant le binaire `fibtitan` livré en `P3`, rapatriant `campaign_report.json` + certificats `TitanCert v1.1` signés Ed25519 (`0` `.fibc` WAN par défaut) et préparant la clôture empirique de **`ISS-02`**. |
 | **`EF-P5-05`** | **Détection automatique `x86_64` / `aarch64`** | `internal/bundle` cross-compile `linux/amd64` ou `linux/arm64` selon `uname -m` retourné par la sonde SSH (bénéficie directement du portage `P4`). |
 | **`EF-P5-06`** | **Extension `leases.json` et `report`** | Ajout des champs `provider`, `estimated_max_usd`, `hourly_rate_usd` (et `uint64` toujours en `json:",string"`) sans casser la lecture des baux `leases.json` v1 existants. |
-| **`SEC-P5-01`** | **Garde FinOps `USD/h` *fail-closed*** | Miroir exact de `SEC-COL-01` : refus `ExitUsage = 2` avant toute connexion SSH si `--yes-spend` manque, si `--hourly-rate-usd` est absent / `<= 0` / `NaN` / `Inf`, si `--max-usd` hors `(0, 100.0]`, ou si `EstimatedMaxUSD = hourly_rate_usd * (timeout_h + 45s/3600) > max_usd`. |
-| **`SEC-P5-02`** | **SSH durci anti-MITM et anti-injection** | `StrictHostKeyChecking=yes` non désactivable (ou fichier `--ssh-known-hosts` explicite), `BatchMode=yes`, `IdentitiesOnly=yes`, rejet strict des options commençant par `-` dans `--ssh-host`/`--ssh-user`/`--remote-work-dir`. |
+| **`SEC-P5-01`** | **Garde FinOps `USD/h` *fail-closed*** | Miroir exact de `SEC-COL-01` : refus `ExitUsage = 2` avant toute connexion SSH si `--yes-spend-usd` manque, si `--hourly-rate-usd` est absent / `<= 0` / `NaN` / `Inf`, si `--max-usd` hors `(0, 100.0]`, ou si `EstimatedMaxUSD = hourly_rate_usd * (Σ timeout_h + 45s/3600) > max_usd` (somme des `--timeout` par palier pour `campaign`). |
+| **`SEC-P5-02`** | **SSH durci anti-MITM et anti-injection** | `StrictHostKeyChecking=yes` non désactivable (ou fichier `--ssh-known-hosts` explicite), `-F none`, `BatchMode=yes`, `IdentitiesOnly=yes`, rejet strict des options commençant par `-` dans `--ssh-host`/`--ssh-user`/`--remote-work-dir`. |
 | **`SEC-P5-03`** | **Confinement `--remote-work-dir` et purge `D-08`** | Rejet *fail-closed* de `vfat`, `msdos`, `fat32`, `fuse.drivefs`, `/mnt/g` et `/content/drive` ; création de `ed25519.seed` directement en `0600` dans `/dev/shm` + `shred`/`unlink` garanti dans `defer` et `SIGINT`/`SIGTERM`. |
 | **`SEC-P5-04`** | **Discipline `0 USD` en tests/CI** | Aucun test automatisé ni job CI n'ouvre de socket SSH réseau ; l'invariant `ZeroCUAutomatedGates` est étendu pour interdire `FIBCOLAB_LIVE_SSH=1` hors script opt-in. |
 
@@ -452,7 +456,7 @@ sequenceDiagram
 - **Critères d'acceptation `J4 (P5)`** :
   1. `Colab/scripts/check.sh` et `Colab/scripts/check.ps1` verts (`0 CU`, `0 USD`, `0 go.sum`, `0 unsafe`, DAG `9/10/5` inchangé).
   2. Validation E2E locale `0 USD` sous `FakeClient` pour `--provider ssh` couvrant `run`, `cross-verify` (`MATCH`) et `campaign --profile B --dry-run`.
-  3. Documentation mise à jour dans `Colab/README.md` et [`Colab/PRD.md`](Colab/PRD.md) (notice de résiliation fournisseur pour les VMs externes, prêt à clôturer `ISS-02` lors du premier tir NVMe `>= 1 To` opt-in).
+  3. Documentation mise à jour dans [`Colab/README.md`](Colab/README.md) (notice de résiliation fournisseur pour les VMs externes, prêt à clôturer `ISS-02` lors du premier tir NVMe `>= 1 To` opt-in).
 
 ---
 
@@ -466,7 +470,7 @@ Aujourd'hui, [`isStreamingProgressTarget`](Cockpit/web/src/lib/validators.ts) ne
 
 | Moteur | Flag / Activation | Phases `phase=<p>` émises sur `stderr` | Granularité et garde perf |
 |---|---|---|---|
-| **`CPU/` (`fibcalc`)** | Nouveau flag opt-in **`-progress-stderr`** (compatible `-machine -q`) | `doubling`, `ntt_prime1`, `ntt_prime2`, `ntt_prime3`, `garner`, `cert` | Uniquement si `bitlen >= 100_000` et throttle `>= 200 ms` (`0` surcoût hors flag) |
+| **`CPU/` (`fibcalc`)** | Nouveau flag opt-in **`-progress-stderr`** (compatible `-machine -q`) | `doubling` (`step=<i>/<t>`, `t` = nombre d'étapes de doublement, comme les workers natifs : `progress_cb("doubling", step, total_steps, ms)` dans `takahashi_titan.hpp` `[VÉRIFIÉ]`), `cert` | Uniquement si `N >= 1_000_000` et throttle `>= 200 ms` (`0` surcoût hors flag) ; les sous-phases intra-produit (`ntt_prime1..3`, `garner`) n'ont pas de `step/total` stable et sont exclues |
 | **`GPU/` (`fibtitan inproc`)** | Actif automatiquement si `!quiet` et `N >= 1_000_000` (`R1`) | `inproc_doubling`, `inproc_cert` | Throttle `>= 200 ms`, `stdout --json` inchangé |
 | **`GPU/` (`fibtitan cpu/cuda`)** | Existant (inchangé) | Phases workers natives | Throttle `>= 200 ms` côté `Cockpit` |
 | **`Colab/` (`fibcolab`)** | Actif automatiquement si `!quiet` (ou `--progress-stderr`) | `bundle`, `provision`, `remote_build`, `remote_cpu`, `remote_gpu`, `verify`, `teardown` + relais direct des lignes `[worker]` distantes | Aucune pollution de `stdout --json` |
@@ -476,7 +480,7 @@ Aujourd'hui, [`isStreamingProgressTarget`](Cockpit/web/src/lib/validators.ts) ne
 1. **Gestion et reprise des checkpoints OOC (`#gpu`)** : réutilise [`checkpointsRoot`](Cockpit/internal/artifacts/artifacts.go) (`os.OpenRoot`) déjà présent. Liste les dossiers valides contenant `checkpoint.json` (`fibtitan-ckpt-v1`), permet de relancer `fibtitan calc --resume` par identifiant confiné (`0` chemin brut HTTP), ou de supprimer manuellement un checkpoint conservé (`--keep-checkpoints`).
 2. **Inspecteur visuel de preuve d'inclusion Merkle RFC 6962 (`#verify`)** : enrichit [`GPU/internal/cli/verify.go`](GPU/internal/cli/verify.go) pour inclure l'objet JSON structuré `merkle_proof` (`chunk_index`, `total_chunks`, `chunk_bytes`, `leaf_sha256`, `root_sha256`, `siblings: [{hash, side: "left"|"right"}]`, `verified`) lorsque `--verify-merkle-chunk <idx>` est passé avec `--json`. Côté Web, nouveau composant SVG pur accessible `Cockpit/web/src/components/MerkleProofTree.tsx` (`role="img"` + `<title>`, `0` prop JSX `style={...}`, palette **Black Dark Orange Brûlé** `dark` + `high-contrast`).
 3. **Pilotage SSH (`P5`) et modale budgétaire unifiée (`#colab`, `#studio`)** : sélecteur `Colab (CU)` vs `SSH VM (USD/h)` exposant `--ssh-host`, `--ssh-port`, `--ssh-user`, `--ssh-key`, `--hourly-rate-usd`, `--max-usd` (avec `validateSSHBudget` dans [`Cockpit/web/src/lib/validators.ts`](Cockpit/web/src/lib/validators.ts)). `ColabConfirmModal` (`<dialog>` natif, `closedby="closerequest"`, `autofocus` sur `Annuler`) affiche clairement la devise (`CU` vs `USD`) et le pire cas calculé avant toute soumission.
-4. **Gestionnaire Windows `CTRL_CLOSE_EVENT` (`ISS-04b`)** : dans [`Cockpit/internal/adapters/proc_windows.go`](Cockpit/internal/adapters/proc_windows.go), enregistrer `SetConsoleCtrlHandler` pour intercepter `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` et `CTRL_SHUTDOWN_EVENT`, déclencher l'arrêt coopératif de la file (`Job Object`, EOF `stdin` `wsl_supervisor.py`, `CTRL_BREAK_EVENT` `fibcolab` + purge `/var/tmp/fibcockpit/`). Mettre à jour de façon ciblée la liste blanche AST `allowedProcs` de [`Cockpit/internal/invariants_test.go`](Cockpit/internal/invariants_test.go) (`procSetInformationJobObject`, `procSetConsoleCtrlHandler`) avec test négatif prouvant que toute autre proc non listée est rejetée.
+4. **Arrêt Windows `CTRL_CLOSE_EVENT` (`ISS-04b`)** : aucun nouvel appel Win32. `os/signal` convertit `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` et `CTRL_SHUTDOWN_EVENT` en `syscall.SIGTERM` (`go doc os/signal`), et [`Cockpit/cmd/cockpit/main.go`](Cockpit/cmd/cockpit/main.go) capte déjà `SIGTERM` par `signal.NotifyContext` `[VÉRIFIÉ]`. Le travail réel consiste à garantir que ce chemin déclenche l'arrêt coopératif de la file (`Job Object`, EOF `stdin` `wsl_supervisor.py`, `CTRL_BREAK_EVENT` `fibcolab`) **avant** l'expiration du délai OS (~`5 s` pour `CTRL_CLOSE_EVENT`) ; la purge lente de `/var/tmp/fibcockpit/` est reportée à la détection d'orphelins au redémarrage. Selon la documentation Win32 `HandlerRoutine`, `CTRL_LOGOFF_EVENT` et `CTRL_SHUTDOWN_EVENT` ne sont remis qu'aux services : seul `CTRL_CLOSE_EVENT` est donc couvert. La liste blanche AST `allowedProcs` de [`Cockpit/internal/invariants_test.go`](Cockpit/internal/invariants_test.go) reste `{procSetInformationJobObject}` `[VÉRIFIÉ]`, sans nouvelle surface `unsafe`.
 
 ### 6.3 Exigences fonctionnelles et sécurité (`EF-P2-01` à `EF-P2-07`, `SEC-P2-01` à `SEC-P2-04`)
 
@@ -488,11 +492,11 @@ Aujourd'hui, [`isStreamingProgressTarget`](Cockpit/web/src/lib/validators.ts) ne
 | **`EF-P2-04`** | **Preuve JSON `merkle_proof` (`GPU/`)** | `fibtitan verify <path> --verify-merkle-chunk <idx> --json` inclut la branche d'inclusion complète `O(log C)` avec `side` (`left`/`right`) et `verified`. |
 | **`EF-P2-05`** | **Composant `MerkleProofTree.tsx` (`#verify`)** | Saisie de `chunk_idx`, validation d'un `.fibc` confiné, visualisation SVG de la branche jusqu'à `merkle_root_sha256` et statut `VERIFIED_END_TO_END` / rejet `ExitVerifyFail`. |
 | **`EF-P2-06`** | **Pilotage `--provider ssh` dans `#colab` / `#studio`** | Support complet du backend `P5` (`USD/h`, `timeout <= 12h`, badge devise `USD` vs `CU`), double barrière backend (`confirm_spend: true`) + `<dialog>` native. |
-| **`EF-P2-07`** | **Fermeture console Windows `CTRL_CLOSE_EVENT`** | `SetConsoleCtrlHandler` déclenche le callback d'arrêt gracieux et purge les ressources éphémères dans la fenêtre OS. |
+| **`EF-P2-07`** | **Fermeture console Windows `CTRL_CLOSE_EVENT`** | Le `SIGTERM` issu de `CTRL_CLOSE_EVENT` (`os/signal`) déclenche le même arrêt coopératif que `Ctrl+C` ; un test Windows mesure l'arrêt de la file et du `Job Object` en `< 3 s` (marge sous le délai OS ~`5 s`). |
 | **`SEC-P2-01`** | **Zéro chemin brut HTTP** | `resume_checkpoint_id` et `DELETE /api/v1/checkpoints/{id}` valident `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$` et restent confinés sous `os.OpenRoot` / `/var/tmp/fibcockpit/checkpoints/`. |
 | **`SEC-P2-02`** | **Double barrière `0 CU / 0 USD` étendue à SSH** | Backend rejette (`400 Bad Request`) tout job `ssh` sans `confirm_spend: true`, `hourly_rate_usd > 0` ou `max_usd` dans `(0, 100.0]`. |
 | **`SEC-P2-03`** | **Zéro régression CSP / XSS / `style={...}`** | `MerkleProofTree.tsx` sans `style={...}` ni `innerHTML`, `0` `EventSource`, `0` requête externe Playwright, `X-Cockpit-Token` + `CrossOriginProtection` sur les nouvelles routes. |
-| **`SEC-P2-04`** | **Confinement `unsafe` Windows inchangé** | Seul `proc_windows.go` contient `unsafe`, avec `allowedProcs` exactement énuméré et testé négativement. |
+| **`SEC-P2-04`** | **Confinement `unsafe` Windows inchangé** | Seul `proc_windows.go` contient `unsafe` dans `Cockpit/` ; `allowedProcs` reste `{procSetInformationJobObject}` (aucun ajout en `J5`), toujours testé négativement. |
 
 ### 6.4 Évolution API REST (`20 → 22` routes) et critères d'acceptation
 
@@ -505,7 +509,7 @@ Ajouts sur [`Cockpit/internal/api/server.go`](Cockpit/internal/api/server.go) (`
 - **Critères d'acceptation `J5 (P2)`** :
   1. Toutes les portes Go + Web (`Cockpit/scripts/check.ps1` et `Cockpit/scripts/check.sh`) vertes à `0 CU / 0 USD` (Go `> 90,0 %`, `domain`/`artifacts`/`scheduler >= 95,0 %`, Vitest `> 90,0 %`, `0` style JSX).
   2. Playwright E2E étendu (`6 → 9+` tests) : progression SSE déterminée sur `cpu:fibcalc` et `gpu:inproc`, reprise/suppression d'un checkpoint factice, inspection SVG `MerkleProofTree` sur `GPU/contracts/fib_94.fibc`, rejet `400` SSH sans `confirm_spend` + modale `USD`, `0` requête externe, `0` erreur console.
-  3. Mise à jour de [`Cockpit/PRD.md`](Cockpit/PRD.md) en `v1.3` et clôture de `ISS-04a` et `ISS-04b` dans le `SAD`.
+  3. Mise à jour de [`Cockpit/README.md`](Cockpit/README.md) (`FibCockpit v1.3`) et clôture de `ISS-04a` et `ISS-04b` dans le `SAD`.
 
 ---
 
@@ -513,9 +517,14 @@ Ajouts sur [`Cockpit/internal/api/server.go`](Cockpit/internal/api/server.go) (`
 
 ### 7.1 Contrat mathématique et format binaire canonique `LUCC` v1
 
-Les moteurs de Takahashi manipulent déjà intrinsèquement le couple $(F(k), F(k+1))$ ([`GPU/docs/adr/0001-architecture-fibtitan.md`](GPU/docs/adr/0001-architecture-fibtitan.md), [`GPU/engines/common/takahashi_titan.hpp`](GPU/engines/common/takahashi_titan.hpp)). Le nombre de Lucas $L(N)$ se déduit en temps linéaire **$O(L)$ sans aucun produit NTT/FFT additionnel** :
+Les moteurs de Takahashi manipulent le couple $(F(k), F(k+1))$ jusqu'à l'avant-dernière étape seulement ([`GPU/docs/adr/0001-architecture-fibtitan.md`](GPU/docs/adr/0001-architecture-fibtitan.md)). L'étape finale `lucas_final_one_product_huge` ([`GPU/engines/common/takahashi_titan.hpp`](GPU/engines/common/takahashi_titan.hpp)) forme $L(k) = 2F(k+1) - F(k)$ en $O(L)$, puis **un seul** produit pleine taille donne $F(N)$, avec $k = \lfloor N/2 \rfloor$ ; $F(N+1)$ n'est jamais formé `[VÉRIFIÉ]` (chemin in-core). La formule $L(N) = 2F(N+1) - F(N)$ coûterait donc un produit de plus. On utilise plutôt les identités de duplication sur la même paire :
 
-$$L(N) = 2F(N+1) - F(N), \qquad L(0) = 2, \quad L(1) = 1, \quad L(N)^2 - 5F(N)^2 = 4(-1)^N$$
+$$L(2k) = L(k)^2 - 2(-1)^k, \qquad L(2k+1) = L(k)\,L(k+1) - (-1)^k, \qquad L(k+1) = 2F(k) + F(k+1)$$
+
+$$L(0) = 2, \quad L(1) = 1, \quad L(N)^2 - 5F(N)^2 = 4(-1)^N$$
+
+- **Coût** : `--sequence lucas` remplace le produit final de $F(N)$ par celui de $L(N)$ (coût identique à `fib`, une élévation au carré si $N$ est pair) ; `--sequence pair` ajoute **un produit pleine taille**, le plus coûteux du calcul, et double la sortie, donc le pic disque `R3` `[PROJETÉ]`, à intégrer aux estimations `plan` et aux gardes `P3`.
+- **Chemins à relever avant `J6`** `[À SONDER]` : étape finale du chemin OOC `R3` et des algorithmes `CPU/` (`fast`, `matrix`, `fft`, `gmp`).
 
 **Format binaire `LUCC` v1** (`D-PGM-13`, `FIBC` v1 strictement intact) :
 
@@ -534,7 +543,7 @@ $$L(N) = 2F(N+1) - F(N), \qquad L(0) = 2, \quad L(1) = 1, \quad L(N)^2 - 5F(N)^2
 
 `TitanCert v1.2` est **100 % rétrocompatible** (`D-PGM-14`) :
 
-- `titancert-v1` et `titancert-v1.1` continuent d'être lus et émis par défaut pour `--sequence fib`.
+- `titancert-v1` et `titancert-v1.1` continuent d'être lus ; l'émission pour `--sequence fib` reste inchangée (`v1.1` par défaut, `v1` dans les cas prévus par `GPU/internal/fastpath/fastpath.go`).
 - `titancert-v1.2` est émis uniquement lorsque `--sequence lucas` ou `--sequence pair` est demandé :
   - `CertVersionV12 = "titancert-v1.2"`, `CertDomainV12 = "FIBTITAN-CERT-V1.2"`, `LucasBoundaryDomain = "FIBTITAN-LUCAS-BOUNDARY-V1"`, `SigDomainV1 = "FIBTITAN-SIG-V1"`.
   - Plafond JSON strict : **`<= 4 096` octets** pour `lucas`, **`<= 6 144` octets** pour `pair`.
@@ -554,11 +563,11 @@ $$L(N) = 2F(N+1) - F(N), \qquad L(0) = 2, \quad L(1) = 1, \quad L(N)^2 - 5F(N)^2
 |---|---|---|
 | **`EF-P7-01`** | **Codec streaming `LUCC` v1 (`CPU/` + `GPU/`)** | Lecture/écriture $O(1)$ RAM, validation `Magic`, `Version == 1`, `1 <= Bitlen <= 2^61`, limbe de tête normalisé, détection de trame tronquée ou octets résiduels. |
 | **`EF-P7-02`** | **Flag `--sequence <fib\|lucas\|pair>`** | Exposé sur `fibcalc` (`-sequence`), `fibtitan` (`--sequence`), `fibcolab` (`--sequence`), `fibcolab cross-verify` et `FibCockpit` (`#studio`, `#cpu`, `#gpu`, `#colab`). Défaut : `fib` (aucune rupture ascendante). |
-| **`EF-P7-03`** | **Calcul $L(N)$ en $O(L)$ sans multiplication extra** | Calcul depuis $(F(N), F(N+1))$ via $L(N) = 2F(N+1) - F(N)$ en `CPU/` (`fast`, `matrix`, `fft`), `GPU/` (`R0..R3` inproc/CPU/CUDA/OOC) et vérification contre oracle itératif indépendant ($L(0)=2, L(1)=1, L(k)=L(k-1)+L(k-2)$). |
+| **`EF-P7-03`** | **Calcul $L(N)$ à coût de produit final constant** | Calcul depuis $(F(k), F(k+1))$, $k = \lfloor N/2 \rfloor$, par les identités de duplication du §7.1 (`lucas` : `0` produit supplémentaire par rapport à `fib` ; `pair` : `+1` produit pleine taille) en `CPU/` (`fast`, `matrix`, `fft`), `GPU/` (`R0..R3` inproc/CPU/CUDA/OOC) et vérification contre oracle itératif indépendant ($L(0)=2, L(1)=1, L(k)=L(k-1)+L(k-2)$). |
 | **`EF-P7-04`** | **Émission et validation `TitanCert v1.2`** | Domaines cryptographiques séparés (`FIBTITAN-CERT-V1.2`, `FIBTITAN-LUCAS-BOUNDARY-V1`), rejet de champs `v1.2` sur `v1`/`v1.1`, signature Ed25519 opt-in. |
 | **`EF-P7-05`** | **Parité croisée `CompareCerts` `v1.2`** | [`CompareCerts`](CPU/internal/oracle/compare.go) vérifie l'identité de `sequence`, `lucas_identity_ok`, `lucc_sha256`, `lucas_boundary_sha256`, `lucas_merkle_root_sha256`, `lucas_sci` et refuse de comparer un certificat `fib` contre `lucas` (`exit 3`). |
 | **`EF-P7-06`** | **Support UI `#verify` et `#history` (`Cockpit/`)** | Badge `Sequence` (`fib` / `lucas` / `pair`), indicateur `Pell Identity OK/FAIL`, sérialisation `uint64 -> string` stricte (`BigInt`). |
-| **`EF-P7-07`** | **Vecteurs dorés et interopérabilité croisée** | 6 vecteurs `GPU/contracts/lucas_{0,1,2,10,91,92}.lucc` (couvrant la borne `uint64` de $L(91)$ et premier dépassement `uint64` à $L(92)$) et extension de [`scripts/test-interop.sh`](scripts/test-interop.sh) / [`scripts/test-interop.ps1`](scripts/test-interop.ps1). |
+| **`EF-P7-07`** | **Vecteurs dorés et interopérabilité croisée** | 6 vecteurs `GPU/contracts/lucas_{0,1,2,10,92,93}.lucc` (dernier $L(N)$ tenant sur un limbe : $L(92) = 16\,860\,207\,025\,497\,407\,047 < 2^{64}$ ; premier dépassement à $L(93)$, `[VÉRIFIÉ]` par calcul exact) et extension de [`scripts/test-interop.sh`](scripts/test-interop.sh) / [`scripts/test-interop.ps1`](scripts/test-interop.ps1). |
 | **`SEC-P7-01`** | **Séparation stricte des domaines de hachage** | Impossible de rejouer un `BoundarySHA256` `FIBC` comme `LucasBoundarySHA256` `LUCC` (préfixes distincts vérifiés par tests négatifs). |
 | **`SEC-P7-02`** | **Immuabilité de `FIBC` v1 et `TitanCert v1/v1.1`** | `100 %` des 6 vecteurs `.fibc` existants et des certificats `v1`/`v1.1` archivés restent valides octet pour octet. |
 | **`SEC-P7-03`** | **Zéro résidu `D-08` et zéro base 10** | Mêmes garanties `D-08` (`0 o` résiduel par défaut) et `NoBase10Residuals` sur les flux `LUCC` v1 et `pair`. |
@@ -571,7 +580,7 @@ $$L(N) = 2F(N+1) - F(N), \qquad L(0) = 2, \quad L(1) = 1, \quad L(N)^2 - 5F(N)^2
   - `Colab/` : propagation `--sequence` et validation `v1.2` dans `internal/cli/`, `internal/orchestrator/`, `internal/report/` (`0` arête ajoutée, `9/10/5`).
   - `Cockpit/` : sélecteur `sequence` dans `#studio`/`#cpu`/`#gpu`/`#colab`, inspecteur `v1.2` dans `#verify` (`0` arête ajoutée, `10/22/2`).
 - **Critères d'acceptation `J6 (P7)`** :
-  1. Identité SHA-256 bit à bit `fibcalc` ↔ `fibtitan` sur `lucas` et `pair` pour `0`, `1`, `2`, `10`, `91`, `92`, `1000`, `10000`, `100000` dans `scripts/test-interop.{sh,ps1}`.
+  1. Identité SHA-256 bit à bit `fibcalc` ↔ `fibtitan` sur `lucas` et `pair` pour `0`, `1`, `2`, `10`, `92`, `93`, `1000`, `10000`, `100000` dans `scripts/test-interop.{sh,ps1}`.
   2. Validation croisée `TitanCert v1.2` (`CERT_COMPARE: MATCH`) avec `lucas_identity_ok: true`, Binet `832` bits `PASS` et Ed25519 `PASS`.
   3. Rejet `ExitVerifyFail = 3` vérifié sur altération d'un limbe de $L(N)$, confusion `FIBC`/`LUCC` ou comparaison `fib` vs `lucas`.
   4. `4/4` portes modules + `test-interop` + `100 %` CI verts à `0 CU / 0 USD`, nouvelle ADR locale `GPU/docs/adr/0002-lucas-lucc-titancert-v12.md`.
@@ -596,7 +605,7 @@ Aujourd'hui, l'en-tête de [`CPU/Dockerfile`](CPU/Dockerfile) indique explicitem
     - `fibcolab` (`linux/amd64`, `windows/amd64`),
     - `cockpit` (`windows/amd64`, `linux/amd64`, compilés avec `-tags embed_web`),
     - `titancert-verifier-web.tar.gz` (portail statique autonome Volet B).
-  - Génération de `SHA256SUMS.txt` + **SBOM CycloneDX 1.5 JSON** par module (généré en mode `0-dep` ou via outil d'action épinglé par SHA commit) + **attestations SLSA** via `actions/attest-build-provenance` (vérifiables par `gh attestation verify <archive> --owner agbruneau`).
+  - Génération de `SHA256SUMS.txt` + **SBOM CycloneDX 1.5 JSON** par module (généré en mode `0-dep` ou via outil d'action épinglé par SHA commit) + **attestations de provenance SLSA v1** (niveau Build L2 sur runner hébergé GitHub) via `actions/attest-build-provenance` (vérifiables par `gh attestation verify <archive> --owner agbruneau`).
 - **Durcissement multi-arch de [`CPU/Dockerfile`](CPU/Dockerfile)** :
   - Suppression totale de `RUN apt-get update && apt-get install ... make`.
   - Invocation directe `go build -pgo=auto -trimpath -buildvcs=false -ldflags="-s -w -X ..." -o /out/fibcalc ./cmd/fibcalc` avec les mêmes symboles de version.
@@ -642,7 +651,7 @@ flowchart LR
 | **`EF-P6-03`** | **Binaire `titancert-wasm` `0-dep`** | Compile avec `GOOS=js GOARCH=wasm go build` sans aucune dépendance externe ; réutilise directement `GPU/internal/fibc` et `GPU/internal/oracle`. |
 | **`EF-P6-04`** | **Vérification certificats `v1`/`v1.1`/`v1.2` et `CompareCerts`** | Vérifie `ExactBitlen`, `Binet 832` bits, `M1`/`M2`, Cassini, identité de Pell (`v1.2`), `16..32` premiers 63 bits, signature Ed25519 opt-in et comparaison croisée de deux certificats. |
 | **`EF-P6-05`** | **Streaming `File.slice()` `O(1)` RAM** | Vérification locale d'un `.fibc` ou `.lucc` par blocs de `16 MiB` sans chargement complet en mémoire JS/WASM ; renvoie `VERIFIED_END_TO_END` + vérification de branche Merkle. |
-| **`EF-P6-06`** | **Suite Playwright E2E vérificateur** | Teste hors-ligne sur serveur loopback jetable : `fib_94.fibc`, `lucas_92.lucc`, `TitanCert v1.1`/`v1.2`, Ed25519, `CompareCerts MATCH`/`MISMATCH`, `dark`/`high-contrast`, **`0` requête externe**. |
+| **`EF-P6-06`** | **Suite Playwright E2E vérificateur** | Teste hors-ligne sur serveur loopback jetable : `fib_94.fibc`, `lucas_93.lucc`, `TitanCert v1.1`/`v1.2`, Ed25519, `CompareCerts MATCH`/`MISMATCH`, `dark`/`high-contrast`, **`0` requête externe**. |
 | **`SEC-P6-01`** | **Actions CI épinglées et moindre privilège** | Toutes les actions tierces ajoutées dans `release.yml` sont épinglées par SHA complet, permissions `contents: read` par défaut (escalade ciblée au seul job de publication/attestation). |
 | **`SEC-P6-02`** | **Zéro exfiltration réseau WASM** | Aucun `fetch` externe, aucune télémétrie, aucun cookie ; tous les fichiers inspectés restent dans la mémoire locale du navigateur. |
 | **`SEC-P6-03`** | **Bornes strictes d'entrée WASM** | Rejet immédiat des certificats `> 4 KiB` (`v1`/`v1.1`/`lucas`) ou `> 6 KiB` (`pair`), `MaxBitlen = 2^61`, JSON inconnu (`DisallowUnknownFields`). |
@@ -664,7 +673,7 @@ flowchart LR
 
 | Jalon | Projet | Décisions `/grill-me` | Enjeux `SAD` adressés | Modules impactés | Évolution DAG | Garde-fous critiques |
 |---|---|---|---|---|---|---|
-| **`J1`** | **`P1`** | `D-PGM-01..05` | Clôture `ISS-03c`, `ISS-04c`, `ISS-05b` | `scripts/`, `Cockpit/web/`, `Colab/PRD.md`, `CPU/docs/`, `GPU/README.md` | Aucune | `INV-01`, `INV-07`, `INV-10`, `PROTO-04` |
+| **`J1`** | **`P1`** | `D-PGM-01..05` | Clôture `ISS-03c`, `ISS-04c`, `ISS-05b` | `scripts/`, `Cockpit/web/`, `Colab/README.md`, `README.md`, `CPU/docs/`, `GPU/README.md`, `SAD` | Aucune | `INV-01`, `INV-07`, `INV-10`, `PROTO-04` |
 | **`J2`** | **`P4`** | `D-PGM-06`, `D-PGM-07` | Clôture `ISS-03b` (repli `seccomp`) + `arm64` | `CPU/internal/bigfft/`, `GPU/engines/` | Aucune | `INV-02..05`, `INV-08`, `benchstat` ABBA |
 | **`J3`** | **`P3`** | `D-PGM-08` | Clôture `ISS-01`, `ASM-05` (après tir local opt-in) | `GPU/internal/cli/`, `scripts/campaign-win.ps1` | Aucune | `INV-02`, `INV-07..10`, `SEC-P3-01..04` |
 | **`J4`** | **`P5`** | `D-PGM-09`, `D-PGM-10` | Débloque `ISS-02` (NVMe `>= 1 To` opt-in) | `Colab/` | Aucune (`9/10/5`) | `INV-01..02`, `INV-05..08`, `SEC-P5-01..04` |
@@ -690,11 +699,11 @@ flowchart LR
 
 Chaque nouvelle garde statique ou runtime introduite par `J1`–`J7` doit être livrée avec un témoin négatif prouvant qu'elle échoue réellement sur une faute injectée :
 
-1. **`J1`** : `scripts/verify_docs_test.go` (5 fautes synthétiques : `64n`, `4.82`, `23/48`, `1 152`, lien/ancre brisée).
+1. **`J1`** : `verify_docs.go --self-test` (5 fautes synthétiques : `64n`, `4.82`, `23/48`, `1 152`, lien/ancre brisée).
 2. **`J2`** : test de rejet `zmm` dans `CPU/scripts/check.sh` et test d'échec `io_uring_setup` (`simulate_io_uring_eperm`).
 3. **`J3`** : fixtures négatives `campaign_test.go` (dépassement TBW, débit `< 3 Go/s`, `reclaim_ratio < 0,90`, résidu `D-08 > 0`).
-4. **`J4`** : tests négatifs `ssh_client_test.go` (injection `-oProxyCommand=...`, absence `--yes-spend`, absence `--hourly-rate-usd`, `StrictHostKeyChecking` absent).
-5. **`J5`** : témoin négatif `allowedProcs` (`proc_windows.go`), rejet traversal sur `DELETE /api/v1/checkpoints/{id}`, rejet `400` SSH sans `confirm_spend`.
+4. **`J4`** : tests négatifs `ssh_client_test.go` (injection `-oProxyCommand=...`, absence `--yes-spend-usd`, absence `--hourly-rate-usd`, `StrictHostKeyChecking` absent).
+5. **`J5`** : témoin négatif `allowedProcs` inchangé (`proc_windows.go`), test de délai d'arrêt sur `SIGTERM`, rejet traversal sur `DELETE /api/v1/checkpoints/{id}`, rejet `400` SSH sans `confirm_spend`.
 6. **`J6`** : rejet confusion domaine `FIBC` ↔ `LUCC`, rejet `bitlen == 0` sur `LUCC`, rejet `CompareCerts` `fib` vs `lucas`, rejet `lucas_identity_ok == false`.
 7. **`J7`** : rejet certificat `> 6 KiB`, rejet JSON inconnu dans WASM, assertion Playwright `0` requête externe.
 
@@ -712,31 +721,93 @@ La synchronisation 4 voies des outils Go épinglés (`tools.env` : `golangci-lin
 | **`J2 (P4)`** | `1–2 sem.` | `J1` fusionné | `v1.2.0-p4` | `benchstat` ABBA prouvé, `0 zmm`, `pread_pool_direct` ASan/TSan PASS, CI `12/12` (`arm64`) |
 | **`J3 (P3)`** | `2–4 j` *(+ tir local opt-in)* | `J2` fusionné | `v1.3.0-p3` | `fibtitan campaign` `> 90 %` couv., `campaign-win.ps1` PS 5.1 OK, `1M` `0 o` résiduel, CI `12/12` |
 | **`J4 (P5)`** | `5–8 j` | `J3` fusionné | `v1.4.0-p5` | `SSHClient` + `CheckBudgetUSD` `>= 95 %` couv., E2E mock `0 USD`, DAG `9/10/5` intact, CI `12/12` |
-| **`J5 (P2)`** | `3–5 j` | `J4` fusionné | `v1.5.0-p2` | `22` routes REST, Playwright E2E `0` req. externe, `CTRL_CLOSE_EVENT` AST OK, CI `12/12` |
+| **`J5 (P2)`** | `3–5 j` | `J4` fusionné | `v1.5.0-p2` | `22` routes REST, Playwright E2E `0` req. externe, arrêt `CTRL_CLOSE_EVENT` `< 3 s`, CI `12/12` |
 | **`J6 (P7)`** | `5–7 j` | `J5` fusionné | `v1.6.0-p7` | `LUCC` v1 + `TitanCert v1.2` + `lucas_*.lucc` + `test-interop` verts, CI `12/12` |
 | **`J7 (P6)`** | `3–5 j` | `J6` fusionné | **`v2.0.0`** | `release.yml` dry-run + `Dockerfile` multi-arch + `titancert-wasm` E2E, DAG `GPU` `11/13/4`, CI `13/13` |
 
 *Total estimé `[PROJETÉ]` : `~4 à 6 semaines` d'ingénierie séquentielle, à **`0 CU / 0 USD`** obligatoires en validation continue.*
 
-### 10.2 Registre des risques programme (`RSK-PGM-01` à `RSK-PGM-10`)
+### 10.2 Registre des risques programme (`RSK-PGM-01` à `RSK-PGM-11`)
 
 | ID | Jalon | Risque identifié | Impact | Atténuation déterministe retenue |
 |---|---|---|---|---|
 | **`RSK-PGM-01`** | `J1` | Faux positifs / fragilité du parseur regex dans `verify_docs.go` lors d'éditions de prose | Faible | Extraction des constantes de code via AST `go/parser` (jamais regex fragile sur le Go) et tests unitaires `5/5` |
-| **`RSK-PGM-02`** | `J2` | Noyaux ASM `amd64` plus lents ou neutres face au codegen Go `1.26+/1.27+` | Modéré | Règle stricte « mesurer ou retirer » (`>= 10 %` noyau ou `>= 5 %` `F(50B/100B)`, `p < 0,01`) avant fusion |
+| **`RSK-PGM-02`** | `J2` | Noyaux ASM `amd64` plus lents ou neutres face au codegen Go `1.26+/1.27+` | Modéré | Les premiers 64 bits à un mot profitent surtout de `MULX` ; le gain `ADCX`/`ADOX` (doubles chaînes de retenue) est attendu surtout sur les noyaux multi-mots (`arith`, Garner `192` bits) `[PROJETÉ]`. Règle stricte « mesurer ou retirer » (`>= 10 %` noyau ou `>= 5 %` `F(50B/100B)`, `p < 0,01`) avant fusion |
 | **`RSK-PGM-03`** | `J2` | Bugs subtils / émulation lente sous `qemu-aarch64` en CI pour `arm64` | Modéré | Privilégier runner GitHub gratuit `ubuntu-24.04-arm` si disponible, sinon tests ciblés `qemu-aarch64` bornés en timeout |
 | **`RSK-PGM-04`** | `J2` | Contention de verrou ou alignement `O_DIRECT` dans `DirectPreadPoolEngine` | Élevé | Buffers alignés `2 MiB` (`HugeU64Vec`), validation TSan + ASan/UBSan + fallback automatique `buffered_fadvise` |
 | **`RSK-PGM-05`** | `J3` | Usure SSD TBW ou saturation `C:` / rétention VHDX sur `F(1T..2,42T)` | Majeur | `--dry-run`, `--max-tbw-gib` *fail-closed*, contrôle `sparse` VHDX, coupure `500B < 3,0 Go/s` et `reclaim_ratio < 0,90` |
-| **`RSK-PGM-06`** | `J4` | Dérive ou dépassement de facturation sur VM GPU SSH tierce (pas d'API d'arrêt fournisseur) | Majeur | Double verrou `--yes-spend` + `--max-usd`, `ServerAliveInterval=30`, avertissement explicite de résiliation manuelle fournisseur |
+| **`RSK-PGM-06`** | `J4` | Dérive ou dépassement de facturation sur VM GPU SSH tierce (pas d'API d'arrêt fournisseur) | Majeur | Double verrou `--yes-spend-usd` + `--max-usd`, `ServerAliveInterval=30`, avertissement explicite de résiliation manuelle fournisseur |
 | **`RSK-PGM-07`** | `J4` | Injection d'option SSH ou attaque MITM via `--ssh-host` | Critique | Validation regex stricte (refus `-`), zéro shell `SEC-EXEC-01`, `StrictHostKeyChecking=yes` et `BatchMode=yes` forcés |
 | **`RSK-PGM-08`** | `J5` | Expiration rapide du délai OS Windows pendant `CTRL_CLOSE_EVENT` (~5 s) | Modéré | Prioriser la fermeture immédiate du `Job Object` et du `stdin` `wsl_supervisor.py` (purge `/var/tmp` asynchrone + détection d'orphelins au redémarrage) |
 | **`RSK-PGM-09`** | `J6` | Confusion entre preuves `FIBC` et `LUCC` ou rupture des certificats `v1`/`v1.1` archivés | Élevé | Domaines SHA-256 séparés (`FIBTITAN-LUCAS-BOUNDARY-V1`, `FIBTITAN-CERT-V1.2`), rejet champs `v1.2` sur `v1.1`, tests de non-régression |
 | **`RSK-PGM-10`** | `J7` | Taille excessive du binaire `titancert.wasm` ou non-reproductibilité de `release.yml` | Faible | Compilation dédiée `-ldflags="-s -w"` sans `net/http` (cible `< 4 Mio` brut / `< 1,2 Mio` gzip `[PROJETÉ]`), `-trimpath -buildvcs=false`, `SOURCE_DATE_EPOCH` |
+| **`RSK-PGM-11`** | `J6` | Surcoût du mode `pair` (`+1` produit pleine taille, sortie et pic disque `R3` doublés) sous-estimé par `plan` | Modéré | Estimation `plan` dédiée par `--sequence`, gardes disque `P3` appliquées à la somme des deux trames, mesure `[MESURÉ]` `F(10B)` `pair` avant d'ouvrir les paliers OOC |
 
 ### 10.3 Gouvernance documentaire, ADRs locales et mise à jour incrémentale du SAD
 
 Chaque jalon `J1`–`J7` est clos par trois actions documentaires atomiques dans sa propre PR :
 
-1. **ADR locale** (pour les décisions structurantes) : `CPU/docs/adr/0018-ntt-asm-amd64-arm64.md` (`J2`), `GPU/docs/adr/0002-lucas-lucc-titancert-v12.md` (`J6`), et mise à jour de [`Colab/PRD.md`](Colab/PRD.md) (`J1`, `J4`, `J6`) et [`Cockpit/PRD.md`](Cockpit/PRD.md) (`J5`, `J6`).
+1. **ADR locale** (pour les décisions structurantes) : `CPU/docs/adr/0018-ntt-asm-amd64-arm64.md` (`J2`), `GPU/docs/adr/0002-lucas-lucc-titancert-v12.md` (`J6`), et mise à jour de [`Colab/README.md`](Colab/README.md) (`J1`, `J4`, `J6`) et [`Cockpit/README.md`](Cockpit/README.md) (`J5`, `J6`), qui remplacent les PRD de module retirés.
 2. **Mise à jour incrémentale du `SAD`** (`Architecture/Solution Architecture Document - SAD.md`) : passage de `v1.0.0` → `v1.1.0` (`J1`–`J3`) → `v1.5.0` (`J4`–`J5`) → `v2.0.0` (`J6`–`J7`), clôture des enjeux `ISS-01..05` au fur et à mesure des preuves `[MESURÉ]`, actualisation des tableaux DAG (`GPU` `11/13/4`) et CI (`13` jobs).
 3. **Vérification mécanique finale** : exécution réussie de `go run scripts/verify_docs.go`, `scripts/check.sh` / `scripts/check.ps1` et `scripts/test-interop.{sh,ps1}` avant tout tag.
+
+---
+
+## 11. Journal des Révisions et Questions Ouvertes
+
+### 11.1 Révision `1.1.0` : corrections vérifiées
+
+Chaque correction ci-dessous a été vérifiée le `2026-12-28` contre le dépôt (commit `254e3c0`) ou la station de référence.
+
+| # | Section(s) | Constat dans la `1.0.0` | Preuve | Correction appliquée |
+|---|---|---|---|---|
+| 1 | En-tête, §1.3, §2, §5.4, §6.4, §10.3 | `11` liens vers `Colab/PRD.md` et `Cockpit/PRD.md`, retirés au commit `254e3c0` : la porte racine échouait | `scripts/check.ps1 -RootOnly` : `15` liens brisés, dont `11` dans ce PRD et `4` dans [`README.md`](README.md) | Renvoi vers les `README.md` de module ; retrait des liens morts de `README.md` et du `SAD` ajouté à `EF-P1-03` |
+| 2 | En-tête | Statut « Approuvé » alors que `D-PGM-05..16` ont été tranchées sans validation utilisateur | Texte même de la `1.0.0` | Statut « Proposé », validation demandée en §11.2 |
+| 3 | §1.3 `D-PGM-13`, §7.1, `EF-P7-03` | « $L(N) = 2F(N+1) - F(N)$ en $O(L)$ sans produit additionnel » : faux pour le moteur actuel | `lucas_final_one_product_huge` ne forme jamais $F(N+1)$ | Identités de duplication ; `lucas` au même coût que `fib`, `pair` à `+1` produit ; `RSK-PGM-11` |
+| 4 | `EF-P7-07`, §7.4, `EF-P6-06` | Vecteurs `lucas_91/92` : « premier dépassement `uint64` à $L(92)$ » est faux | $L(92) = 16\,860\,207\,025\,497\,407\,047 < 2^{64}$, $L(93) > 2^{64}$ | Vecteurs `lucas_{0,1,2,10,92,93}` |
+| 5 | `D-PGM-12`, §6.2, `EF-P2-07`, `SEC-P2-04` | Ajout de `SetConsoleCtrlHandler` et d'une proc `unsafe` | `os/signal` convertit déjà `CTRL_CLOSE_EVENT` en `SIGTERM` ; `main.go:41` le capte | `0` appel Win32 ajouté ; exigence recentrée sur le délai d'arrêt `< 3 s` |
+| 6 | `D-PGM-08`, §4.1, `SEC-P3-01` | SMART `Data Units Written` lu via `Get-StorageReliabilityCounter` | La classe CIM `MSFT_StorageReliabilityCounter` n'a aucun compteur d'écritures | `smartctl -j -A` facultatif ; `SlabDiskTracker` comme source primaire |
+| 7 | §4.1, §4.2 | Refus si `disk_profile` ≠ `--profile` : bloquerait le Profil A sur un disque `>= 515 Gio` ; seuil `B` insuffisant pour `4390B` | `classifyDiskProfile` ([`probe.go`](GPU/internal/sysinfo/probe.go)) | Contrôle unidirectionnel `B` + garde `peak + 35 Gio` par palier |
+| 8 | `D-PGM-10`, §5, §9.3, `RSK-PGM-06` | Consentement `--yes-spend` | Le consentement Colab est `--yes-spend-cu` (`budget.go:39`) | `--yes-spend-usd` |
+| 9 | `D-PGM-09`, §5.1, §5.2 | « Zéro shell » et transfert par `python3 -I -` sur `stdin` | `sshd` exécute toujours via le shell de connexion ; `python3 -` lit tout `stdin` avant d'exécuter | Commande distante constante, amorce `-c` à trames, `-F none`, validation par champ |
+| 10 | §2.1, `EF-P1-03`, `EF-P1-04` | Dérive `1,152` mots limitée à `PERFORMANCE.md` | `5` occurrences aussi dans [`CPU/docs/ARCH.md`](CPU/docs/ARCH.md) | `ARCH.md` ajouté au périmètre et à la garde |
+| 11 | §2.1 `ISS-05b-3` | Références `PRD.md`/`PLAN.md` dans `GPU/README.md` | `0` occurrence | Périmètre réduit à la ligne `M3` |
+| 12 | `EF-P1-04` | « Triplets » DAG pour les `4` modules | `CPU/internal/arch_test.go` ne compte pas les feuilles (`24` paquets / `49` arêtes confirmés) | Paire pour `CPU/`, triplet ailleurs |
+| 13 | `D-PGM-06`, §3.4 | Plages de régression divergentes (`100K..10B` contre `100K/1M/10M`) ; parité « `64/64` » sans référentiel | Texte de la `1.0.0` | Plage unifiée ; parité `16/16` explicitée, hors CI |
+| 14 | `D-PGM-06`, §3.1 | Premiers NTT nommés `P1`/`P2`/`P3`, comme les projets | Valeurs confirmées dans `ntt_primes.go` | Notés `p1`/`p2`/`p3` |
+| 15 | §6.1 | Phases `fibcalc` intra-produit sans `step/total` stable ; seuil sur `bitlen` | Workers natifs : `progress_cb("doubling", step, total_steps, ms)` | Phase `doubling` alignée ; seuil sur `N` |
+| 16 | `D-PGM-10`, §5.1, `EF-P5-01` | Trois répertoires distants divergents (`/var/tmp/fibcolab`, `/var/tmp/fibcolab-<run>`, `/tmp/fibcolab-<id>`) | Texte de la `1.0.0` | Racine `/var/tmp/fibcolab`, run `<racine>/<run-id>` |
+| 17 | §4.1, §4.4 | Défaut `--timeout 120m` probablement trop court ; `--leaf-limbs` utilisé par les critères mais absent des drapeaux | `F(500B)` = `25m 33,7 s` `[MESURÉ]` | Défaut dérivé de `plan` ; drapeau `--leaf-limbs` ajouté |
+| 18 | `D-PGM-07`, §3.2 | `__ARM_FEATURE_CRYPTO` seul, cible ARM implicite | Macro dépréciée par l'ACLE | `__ARM_FEATURE_SHA2` ; cible minimale ARMv8.2 explicite |
+| 19 | En-tête | `[MESURÉ]` sourcé dans `PRD.md` et `PLAN.md` (circulaire, puis fichier retiré) | Commit `254e3c0` | Sources : `README.md`, `SAD`, `ADR`, docs de module |
+| 20 | `ENF-P1-02`, §2.4, §9.3 | `verify_docs_test.go` présenté comme équivalent à `--self-test` | `go test ./scripts` échoue sans `go.mod` racine | `--self-test` normatif |
+| 21 | §8.1 | « Attestations SLSA » sans niveau | `actions/attest-build-provenance` sur runner hébergé | « SLSA v1, Build L2 » |
+
+### 11.2 Questions ouvertes à trancher avant `J1`
+
+1. **Validation des Rondes 2–4** : confirmer ou amender `D-PGM-05` à `D-PGM-16`, avec les corrections 3 à 9 de la §11.1.
+2. **Chemin critique de `J2`** : seul le volet B (I/O `O_DIRECT`, télémétrie `io_backend_mode`) conditionne `J3` et `J4`. Le volet A (ASM NTT), soumis à « mesurer ou retirer », pourrait sortir du chemin critique (`J2a`/`J2b`). Cela modifierait `D-PGM-02`, validée par l'utilisateur ; la révision ne l'applique donc pas.
+3. **Documentation de module** : les `README.md` suffisent-ils, ou faut-il recréer des PRD de module ?
+4. **Chaîne TypeScript du portail `GPU/web/verifier/`** : `GPU/` est un module Go `0-dep` sans Node. Options : JavaScript ES modules sans build avec `// @ts-check` ; build porté par la chaîne `Cockpit/web` existante ; ou Node ajouté à `GPU/` (nouvelle frontière d'outillage).
+5. **Schéma des tags** : `v1.1.0-p1` est une pré-version SemVer, triée **avant** `v1.1.0`, et correspond au motif `v*.*.*` de `release.yml`. Préférer `v1.1.0`, `v1.2.0`, … ?
+6. **Visibilité du dépôt** `[À SONDER]` : les runners `ubuntu-24.04-arm` ne sont gratuits que pour les dépôts publics. En privé, `cpu-arm64` et `gpu-native-arm64` doivent passer par `qemu-aarch64` pour tenir `INV-07`.
+7. **Profil B sous plafond `12h`** `[PROJETÉ]` : la tenue de `F(4,39T)` dans `12h` et `--max-usd` reste inconnue ; à estimer depuis les mesures `P3` avant d'ouvrir `J4`.
+
+### 11.3 Glossaire
+
+| Terme | Définition |
+|---|---|
+| **CU** | *Compute Unit* Google Colab, unité de facturation des VM Colab (`0 CU` = aucune dépense) |
+| **OOC** | *Out-of-core* : calcul dont les opérandes débordent de la RAM vers le disque (*spill*) |
+| **`R0`..`R3`** | Régimes de calcul de `fibtitan`, de l'in-process au hors-cœur (`R3` = OOC `io_uring` + `Toom-2..6`) ; détail dans le `SAD` |
+| **`D-08`** | Règle « `0 o` disque résiduel par défaut » sur succès, erreur, délai et signal |
+| **Profil A / B** | Profil disque : A = `C:` local (`~412 Gio` utiles) ; B = NVMe dédié (`>= 515 Gio` libres, `DiskProfileB`) |
+| **`FIBC` / `LUCC`** | Trames binaires canoniques *little-endian* de $F(N)$ / $L(N)$ (`24 + 8L` octets) |
+| **`TitanCert`** | Certificat JSON signé optionnellement (Ed25519) attestant un résultat sans le transmettre |
+| **`SB2x2` / `SB3x3`** | Modes compacts OOC (p. ex. `--compact sb2`) qui réduisent le pic disque |
+| **`sci61`** | Notation scientifique exacte de $F(N)$ en $O(1)$, sans conversion base 10 |
+| **ABBA** | Protocole de benchmark alterné (A, B, B, A) qui neutralise la dérive thermique |
+| **`PROTO-04`** | Discipline « chaque garde livrée avec un témoin négatif qui la fait échouer » |
+| **`SEC-EXEC-01`** | Exécution de processus par liste blanche AST, sans shell |
+| **`ISS-xx` / `ASM-xx`** | Enjeux ouverts et hypothèses du `SAD` |
+| **`VHDX_Phys`** | Taille physique occupée par le disque virtuel `ext4.vhdx` de WSL2 sur `C:` |
