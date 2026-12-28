@@ -477,24 +477,22 @@ Consulted only by `TransformCached*` / `MulCachedWithBump` / `SqrCachedWithBump`
 
 ---
 
-## Low-Level Arithmetic
+## Low-Level Arithmetic & Assembly Kernels (`ADR-0018`)
 
-Word-level vector arithmetic uses native baseline x86-64 kernels on `amd64`
-(`arith_amd64.go` + `arith_amd64.s`, zero `unsafe`, zero `go:linkname`) and
-pure-Go `math/bits` code (`arith_purego.go`) on non-amd64 targets and whenever
-`-tags purego` is set ([PORTABILITY.md § 2.1](../PORTABILITY.md#21-internalbigfftarithgo)).
+Word-level vector arithmetic and NTT/Garner hot loops use native assembly on
+both `amd64` and `arm64` (zero `unsafe`, zero `go:linkname`, zero AVX-512 `zmm`)
+and pure-Go `math/bits` code (`arith_purego.go`, `ntt_kernels_generic.go`) on
+other targets and whenever `-tags purego` is set ([PORTABILITY.md § 2.1](../PORTABILITY.md#21-internalbigfftarithgo)):
 
-### `//go:noescape` Assembly Declarations
-
-**Files**: `internal/bigfft/arith_amd64.go` + `internal/bigfft/arith_amd64.s` (`//go:build amd64 && !purego`)
-
-All six declarations (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `addMulVVW`) carry **`//go:noescape`** so Go's escape analyzer knows the assembly kernels never retain slice pointers.
+- **`amd64` (`//go:build amd64 && !purego`)**: 9 baseline x86-64 vector kernels (`arith_amd64.go` + `arith_amd64.s`) plus runtime `golang.org/x/sys/cpu` (`HasBMI2 && HasADX`) dispatch (`ntt_dispatch_amd64.go`) to 20 BMI2/ADX NTT & 192-bit Garner kernels (`ntt_kernels_amd64.s`, `−56.75 %` isolated / `−29.73 %` end-to-end NTT, automatic fallback to `ntt_*Ref`).
+- **`arm64` (`//go:build arm64 && !purego`)**: 9 baseline ARMv8 vector kernels (`arith_arm64.go` + `arith_arm64.s`) plus 20 ARMv8 NTT & 192-bit Garner kernels (`ntt_dispatch_arm64.go` + `ntt_kernels_arm64.s`).
+- All assembly declarations carry **`//go:noescape`** so Go's escape analyzer knows the kernels never retain slice pointers.
 
 ---
 
 ## Package Structure
 
-Twenty-three (**23**) non-test Go files plus one baseline assembly file (`arith_amd64.s`) (16 Fermat/memory/formatting `.go` files + 7 NTT `.go` files):
+Thirty (**30**) non-test files (**26** `.go` + **4** `.s` assembly files: `arith_amd64.s`, `arith_arm64.s`, `ntt_kernels_amd64.s`, `ntt_kernels_arm64.s`):
 
 | File | Responsibility |
 |------|---------------|
@@ -507,7 +505,9 @@ Twenty-three (**23**) non-test Go files plus one baseline assembly file (`arith_
 | `fermat.go` | Fermat ring arithmetic `Z/(2^k+1)`, `divByPow2`, `reduceTo`, and bump-hosted recursive negacyclic FFT above `704` words (`PERF-04`, `PERF-13`) |
 | `ntt_primes.go` | 3-prime 64-bit RNS constants ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery), branchless modular arithmetic, Garner 192-bit constants, `next5Smooth` ($r_0 \in \{1, 3, 5\}$) (`ADR-0017`) |
 | `ntt_kernels_ref.go` | Branchless `math/bits` reference kernels: Radix-2/4 DIF/DIT, L1 small stages, Radix-3 and Winograd Radix-5 heads/tails, pointwise sqr/mul, 192-bit Garner CRT chunks (`ADR-0017`) |
-| `ntt_kernels_generic.go` | Portable `math/bits` dispatch wiring `ntt_4step.go` and `ntt_3p64.go` to the reference kernels (`ADR-0017`) |
+| `ntt_kernels_generic.go` | Portable `math/bits` dispatch (`(!amd64 && !arm64) \|\| purego`) wiring `ntt_4step.go` and `ntt_3p64.go` to the reference kernels (`ADR-0017`, `ADR-0018`) |
+| `ntt_dispatch_amd64.go` / `ntt_kernels_amd64.s` | Runtime BMI2/ADX (`x/sys/cpu`) dispatch (`amd64 && !purego`, `0 zmm`) to 20 NTT & 192-bit Garner assembly kernels (`ADR-0018`) |
+| `ntt_dispatch_arm64.go` / `ntt_kernels_arm64.s` | Baseline ARMv8 dispatch (`arm64 && !purego`) to 20 NTT & 192-bit Garner assembly kernels (`ADR-0018`) |
 | `ntt_4step.go` | 4-step Bailey 5-smooth strip-mined L2-fused NTT planner and transforms (`nttColStripWidth = 16`), parallelized via `parallelSteal` + `getSemaphore()` (`ADR-0017`) |
 | `ntt_words_64.go` | 64-bit (`!386 && !arm && !mips && !mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters storing prime-1 and Garner output in place (`ADR-0017`) |
 | `ntt_words_32.go` | 32-bit (`386 || arm || mips || mipsle`) zero-`unsafe` limb-pairing `big.Word ↔ uint64` adapters (`ADR-0017`) |
@@ -518,8 +518,9 @@ Twenty-three (**23**) non-test Go files plus one baseline assembly file (`arith_
 | `allocator.go` | `tempAllocator` interface, `poolAllocator` (`*BumpAllocator` implements it directly) |
 | `memory_est.go` | Exact `EstimateMemoryNeeds` via `GetFFTParams`/`valueSize` (`PERF-02`) |
 | `arith.go` | `Word` alias and portable vector arithmetic wrappers (test-only oracles) |
-| `arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 `//go:noescape` kernels (`amd64 && !purego`, `0 unsafe`, `0 go:linkname`) |
-| `arith_purego.go` | Pure-Go `math/bits` versions of the six functions (`!amd64 \|\| purego`) |
+| `arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 `//go:noescape` 9 vector kernels (`amd64 && !purego`, `0 unsafe`, `0 go:linkname`) |
+| `arith_arm64.go` / `arith_arm64.s` | Baseline ARMv8 `//go:noescape` 9-kernel parity (`arm64 && !purego`, `0 unsafe`, `ADR-0018`) |
+| `arith_purego.go` | Pure-Go `math/bits` versions of the 9 vector kernels (`(!amd64 && !arm64) \|\| purego`) |
 | `doc.go` | Package documentation |
 
 ---

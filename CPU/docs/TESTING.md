@@ -7,13 +7,13 @@ combines unit tests, golden file validation, fuzz targets replayed as seed
 regression tests on every gate plus scheduled/manual mutation fuzzing (see
 [Fuzz Testing](#fuzz-testing)), property-based
 testing, panic-contract testing, an architecture-layering gate, benchmark
-testing, and end-to-end testing. The test suite spans **143 test files** across the
-**24 packages** (`22` production; `38,176`+ test LOC, **`960`+ tests**, **`54` benchmarks**, **`7` fuzz targets** including `FuzzNTTMulSqr`, `4` `gopter` properties, `26` goldens `N <= 200,000` — recount with `git ls-files '*_test.go' | wc -l` rather
-than trusting a dated figure) and covered **93.4 % (Windows) / 93.3 % (WSL2) of statements**
-post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (prior readings: 93.1 % WSL2 / 93.3 % Win at `5b93e9a`, 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
-floor is enforced — by `make coverage-check`, `scripts/check.ps1` and the CI
-`gate` job; `make coverage` renders `coverage.html` and asserts nothing. The
-3+ point margin between the reading and the floor is unenforced slack, not a
+testing, and end-to-end testing. The test suite spans **165 test files** across the
+**24 packages** (`22` production; `44,869` test LOC, **`1,024` tests**, **`62` benchmarks**, **`7` fuzz targets** including `FuzzNTTMulSqr`, `4` `gopter` properties, `26` goldens `N <= 200,000` — recount with `git ls-files '*_test.go' | wc -l` rather
+than trusting a dated figure) and covered **92.0 % (Windows) / 92.0 % (WSL2) of statements**
+on `2026-12-28` (`go1.27.5`, post-[ADR-0018](adr/0018-ntt-asm-amd64-arm64.md) and `LUCC` v1 / `TitanCert v1.2`; prior readings: 93.9 % Win / 93.8 % WSL2 on `2026-12-23`, 93.4 % Win / 93.3 % WSL2 post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md), 93.1 % WSL2 / 93.3 % Win at `5b93e9a`, 94.3 % on 2026-11-07, 96.0 % on 2026-10-11). Only the **90 %**
+floor is enforced — by `make coverage-check`, `scripts/check.ps1`, `scripts/check.sh`, and the CI
+`cpu-gate` job; `make coverage` renders `coverage.html` and asserts nothing. The
+margin between the reading and the floor is unenforced slack, not a
 guarantee; see [Coverage](#coverage) for the command that re-dates the figure.
 
 All tests follow standard Go conventions: table-driven subtests, `t.Parallel()` for independent cases, and the `-race` flag run locally (requires CGO).
@@ -38,11 +38,11 @@ make check             # delegates to scripts/check.sh: build + vet + test -race
 
 > `make test` and `make check` (via `check.sh`) use `-race` unconditionally,
 > which requires CGO and a C compiler. The PowerShell gate `scripts/check.ps1`
-> does **not** omit `-race`: since audit D4 (2026-09-03) it probes
-> `go env CGO_ENABLED` and looks for `gcc`/`clang` on `PATH`, and adds `-race`
-> when both are present (`scripts/check.ps1`, the `$raceArgs` block). On a
-> Windows host with no C toolchain it falls back to the same suite without
-> `-race`; `make test-win` is the equivalent Makefile target.
+> also **requires `-race` by default** (audit D4 2026-09-03, hardened by `PRE-13`):
+> it probes `go env CGO_ENABLED` and `gcc`/`clang` on `PATH`, enables `-race`
+> when both are present, and **fails hard** when unavailable unless the caller
+> explicitly passes `-AllowNoRace`. `make test-win` is the explicit no-race
+> Makefile fallback.
 
 ## Table-Driven Unit Tests
 
@@ -405,10 +405,10 @@ Two numbers live here and they are not interchangeable.
 
 | | Value | Status |
 |---|---|---|
-| **Enforced floor** | 90.0 % of statements, module total | Asserted by `make coverage-check`, which delegates to `scripts/check.sh --coverage-only` (`COVERAGE_FLOOR=90.0`), by `scripts/check.ps1` and by the CI `gate` job on Ubuntu. Raised from 80 % on 2026-09-23 (EVAL-12): the Ubuntu CI run of 2026-09-21 measured 94.0 %, and 90 % keeps a 4-point margin under the lowest platform. Below it, the gate fails. |
-| **Last measured** | **93.8 % (Windows) / 93.9 % (WSL2)** of statements, module total | Dated monorepo `v1.0.0` reading (**24 packages / 49 edges**, including `internal/fibc` and `internal/oracle`). Prior readings: 93.4 % Win / 93.3 % WSL2 post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`2026-12-15`), 93.1 % WSL2 / 93.3 % Win at `5b93e9a` (`2026-12-08`), 94.3 % on 2026-11-07 (`642e7ae`), 96.0 % on 2026-10-11 (`0590ab8`). Nothing enforces the slack above 90 % before the gate reacts. |
+| **Enforced floor** | 90.0 % of statements, module total | Asserted by `make coverage-check`, which delegates to `scripts/check.sh --coverage-only` (`COVERAGE_FLOOR=90.0`), by `scripts/check.ps1` and by the CI `cpu-gate` job on Ubuntu and Windows. Raised from 80 % on 2026-09-23 (EVAL-12). Below it, the gate fails. |
+| **Last measured** | **92.0 % (Windows) / 92.0 % (WSL2)** of statements, module total | Dated `2026-12-28` (`go1.27.5`, `v2.0.0`, **24 packages / 49 edges**, `internal/fibc` `96.5 %`, `internal/oracle` `95.7–95.8 %`, `internal/bigfft` `94.4–94.5 %`). Prior readings: 93.9 % Win / 93.8 % WSL2 (`2026-12-23`), 93.4 % Win / 93.3 % WSL2 post-[ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`2026-12-15`), 93.1 % WSL2 / 93.3 % Win at `5b93e9a` (`2026-12-08`), 94.3 % on 2026-11-07 (`642e7ae`), 96.0 % on 2026-10-11 (`0590ab8`). Nothing enforces the slack above 90 % before the gate reacts. |
 
-Read the 93.4 % / 93.3 % figures against [Coverage blind spots](#coverage-blind-spots-a5-08)
+Read the 92.0 % figures against [Coverage blind spots](#coverage-blind-spots-a5-08)
 below: they count no e2e subprocess path and no GMP backend, so they measure
 what the instrumentation can see, not all shipped code.
 
@@ -421,7 +421,7 @@ go test -coverprofile=coverage.out ./...   # regenerate the profile
 go tool cover -func=coverage.out           # per-function; the LAST line is the module total
 ```
 
-`coverage.out` is gitignored (`.gitignore`, the `coverage.*` glob), so
+`coverage.out` is gitignored (`.gitignore`, the anchored `/coverage.*` glob), so
 regenerating it does not dirty the tree. The other recipes:
 
 ```bash
@@ -503,13 +503,12 @@ go test -v ./test/e2e/
 
 Since 2026-09-07 (audit PRO-01 / ADR-0012 D1) [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs the
 same sequence on every push and pull request, with `-race -shuffle=on -count=1`,
-plus three things no development host here can do: the `-tags gmp` suite, a
-32-bit compile, and a Docker image build. The local guardrails below remain the
+plus jobs covering `-tags gmp` (`cpu-gmp`), 32-bit/cross-arch builds and `-tags purego` (`cpu-cross-build`), native Linux ARM64 `-race` + purego parity (`cpu-arm64`), multi-arch Docker (`cpu-docker`), and weekly fuzzing (`cpu-fuzz`). The local guardrails below remain the
 fast path and are still expected to be green before pushing:
 
 | Guardrail | Role |
 |---|---|
-| `scripts/check.ps1` / `scripts/check.sh` | One-shot pre-commit aggregator (lint + tests + coverage floor). `check.ps1` targets PowerShell 7; `check.sh` requires **bash**, not plain POSIX `sh` (its shebang is `#!/usr/bin/env bash`, and it uses `${BASH_SOURCE[0]}` to resolve `SCRIPT_DIR`). `check.sh` additionally runs a `-tags gmp` step, which `check.ps1` has no counterpart for; both run `-race` when the host has CGO and a C compiler (`check.ps1` probes for it since audit D4, 2026-09-03). In both, lint is a **hard** step — a missing or failing `golangci-lint` fails the gate (GATE-01) |
+| `scripts/check.ps1` / `scripts/check.sh` | One-shot pre-commit aggregator (build + vet + `-race` tests + lint + 90% coverage floor + `govulncheck`). `check.ps1` supports both Windows PowerShell 5.1 and PowerShell 7+ (requires `-race` by default unless `-AllowNoRace` is passed); `check.sh` requires **bash**, not plain POSIX `sh` (its shebang is `#!/usr/bin/env bash`, and it uses `${BASH_SOURCE[0]}` to resolve `SCRIPT_DIR`), and adds step `1b` (zero AVX-512 `zmm` check + `PROTO-04` witness) and step `3b` (`-tags gmp` when libgmp headers are present). In both, lint and `govulncheck` are **hard** steps (GATE-01) |
 | `make coverage-check` | Fails the run if **total** module coverage drops below 90 % (A5-10, EVAL-12) |
 | `make test-win` | Full test run **without** `-race` (Windows / no-CGO hosts) |
 | `make test` | Full test run **with** `-race`, requires CGO/gcc (run via WSL or a Linux/macOS host on Windows) |
@@ -531,11 +530,12 @@ The table lists key test files per package; it is **not exhaustive** (`internal/
 
 | Package | Key Test Files | Testing Approach |
 |---------|---------------|-----------------|
-| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `list_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `ntt_integration_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Strassen & `knownFibDet`/`isFibSymMatrix` correctness, streaming lists/ranges, NTT Direct/Compact & `TestCompactModeReachableAt100B` integration (`ADR-0017`), Fast Doubling state pooling, state/arena/bump cache guardians, calculator registry, strategy selection |
-| `internal/fibc` | `fibc_test.go` | Canonical `"FIBC"` v1 binary codec, header validation, `256 KiB` 4×-unrolled `StreamWriter` (`0 unsafe`), 32/64-bit limbs, multi-frame round-trip |
-| `internal/oracle` | `oracle_test.go`, `compare_test.go`, `ed25519_test.go` | `TitanCert v1.1` cryptographic attestation, Binet 832b, `M1`/`M2` + Cassini, Merkle RFC 6962 `16 MiB`, Ed25519 opt-in, `CompareCerts` |
+| `internal` | `arch_test.go`, `audit_ids_test.go`, `invariants_test.go` | Exact 24/49 DAG allowlist, audit-ID AST resolution (`docs/audits/INDEX.md`), repository hygiene/safety/Markdown/Dockerfile-Makefile parity invariants (+ negative witnesses) |
+| `internal/fibonacci` | `fibonacci_test.go`, `fibonacci_golden_test.go`, `fibonacci_fuzz_test.go`, `fibonacci_property_test.go`, `fibonacci_strassen_test.go`, `fibonacci_edge_test.go`, `list_test.go`, `lucas_test.go`, `fastdoubling_test.go`, `state_cache_test.go`, `ntt_integration_test.go`, `goroutine_leak_test.go`, `registry_test.go`, `strategy_test.go` | Unit, golden, fuzz, property-based, Lucas `L(N)` & `pair`, Strassen & `knownFibDet`/`isFibSymMatrix` correctness, streaming lists/ranges, NTT Direct/Compact & `TestCompactModeReachableAt100B` integration (`ADR-0017`), goroutine leak guards, state/arena/bump cache guardians, calculator registry, strategy selection |
+| `internal/fibc` | `fibc_test.go`, `lucc_test.go`, `merkle_boundary_test.go` | Canonical `"FIBC"` v1 & `"LUCC"` v1 binary codec, header validation, `256 KiB` 4×-unrolled `StreamWriter` (`0 unsafe`), RFC 6962 Merkle, `sci61`, 32/64-bit limbs, multi-frame & mixed `pair` round-trip |
+| `internal/oracle` | `oracle_test.go`, `lucas_test.go`, `compare_test.go`, `ed25519_test.go` | `TitanCert v1/v1.1/v1.2` cryptographic attestation, Lucas/Pell identity, Binet 832b, `M1`/`M2` + Cassini, Merkle RFC 6962 `16 MiB`, Ed25519 opt-in, `CompareCerts` |
 | `internal/fibonacci/memory` | `arena_test.go`, `arena_fallback_test.go`, `budget_test.go`, `gc_control_test.go` | `~2.66×` bump arena allocation, heap-fallback pre-sizing, piecewise memory-budget pre-flight estimation (`nttBudgetKneeBytes`), monotone GC controller |
-| `internal/bigfft` | `fft_precision_test.go`, `fft_parallel_test.go`, `fermat_recursive_test.go`, `fft_cache_test.go`, `fft_cache_shape_test.go`, `ntt_primes_test.go`, `ntt_3p64_test.go`, `scientific_test.go`, `pool_test.go`, `fermat_test.go`, `bump_test.go` | Unit, precision, parallel correctness, recursive negacyclic Fermat (`> 704` words), 3-prime 64-bit 5-smooth 4-step NTT + `FuzzNTTMulSqr` (`ADR-0017`), $O(1)$ scientific formatter, pool recycling (`largeWordPools`, `PurgeLargeWordPools`), bump allocator (`DiscardBumpAllocator`), domain-separated FFT cache (`REV-14`) |
+| `internal/bigfft` | `fft_precision_test.go`, `fft_parallel_test.go`, `fermat_recursive_test.go`, `fft_cache_test.go`, `fft_cache_shape_test.go`, `ntt_primes_test.go`, `ntt_3p64_test.go`, `ntt_kernels_asm_test.go`, `cancel_test.go`, `fft_poly_pool_leak_test.go`, `scientific_test.go`, `pool_test.go`, `fermat_test.go`, `bump_test.go` | Unit, precision, parallel correctness, recursive negacyclic Fermat (`> 704` words), 3-prime 64-bit 5-smooth 4-step NTT + `FuzzNTTMulSqr` (`ADR-0017`), ASM vs ref parity & benchmarks (`ADR-0018`), mid-flight cancellation, `!race` pool-leak/0-alloc guards, $O(1)$ scientific formatter, pool recycling (`largeWordPools`, `PurgeLargeWordPools`), bump allocator (`DiscardBumpAllocator`), domain-separated FFT cache (`REV-14`) |
 | `internal/cli` | `output_test.go`, `ui_test.go`, `goldens_test.go`, `presenter_test.go` | Unit, golden output, result presentation |
 | `internal/tui` | `model_test.go`, `bridge_test.go`, `header_test.go`, `chart_test.go`, `metrics_test.go`, `sparkline_test.go`, `footer_test.go`, `logs_test.go`, `keymap_test.go`, `cli_flags_test.go` | Unit, sub-model testing, message handling |
 | `internal/orchestration` | `orchestrator_test.go`, `orchestration_spy_test.go`, `calculator_selection_test.go` | Integration, spy-based config propagation, calculator selection |

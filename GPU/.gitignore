@@ -1,4 +1,5 @@
 build/
+/fibtitan
 /coverage.*
 coverage.out
 *.exe
@@ -10,10 +11,18 @@ coverage.out
 *.o
 *.a
 *.so
+*.wasm
 *.gcda
 *.gcno
 *.gcov
 *.key
 *.pem
+*.cert.json
+campaign_profile_*/
+*.fibc
+!contracts/fib_*.fibc
 *.lucc
 !contracts/lucas_*.lucc
+*.fibs
+*.fibm
+*.zst

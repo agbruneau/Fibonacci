@@ -49,4 +49,4 @@ baseline active du gate de non-régression est conservée ici :
 
 | Fichier | Contenu |
 |---|---|
-| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % ; rafraîchie le 2026-12-08 (`ADR-0016`, commit `5b93e9a` + PGO : `100K/1M/10M`, `-count=8 -benchtime=3x` après chauffe `1x`, `go1.27.4 linux/amd64` Intel Core Ultra 9 275HX 24 threads ; geomean `1,829 ms`, `−15,98 %` sec/op et `−43,40 %` allocs/op vs `a3e9b13`) |
+| [`bench-baseline.txt`](bench-baseline.txt) | Référence de non-régression comparée par `benchstat` au seuil de 5 % ; rafraîchie le 2026-12-23 (commit `3ee7735` + PGO : `100K/1M/10M`, `-count=8 -benchtime=3x` après chauffe `1x`, `go1.27.5 linux/amd64` Intel Core Ultra 9 275HX 24 threads ; geomean `1,825 ms`, `680,8 KiB`, `216,1 allocs/op`, soit `−41,51 %` `allocs/op` vs `5b93e9a`) |

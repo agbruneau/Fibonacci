@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document compares the Fibonacci calculation algorithms implemented in FibCalc (`FibCPU`): the three built-in pure-Go calculators (`"fast"`, `"matrix"`, `"fft"`) and the optional `-tags gmp` calculator (`"gmp"`).
+This document compares the Fibonacci calculation algorithms implemented in FibCalc (`CPU/`): the three built-in pure-Go calculators (`"fast"`, `"matrix"`, `"fft"`) and the optional `-tags gmp` calculator (`"gmp"`).
 
 ## Available Algorithms
 
@@ -29,11 +29,11 @@ All calculators have the same asymptotic bit complexity:
 
 where $M(n)$ is the cost of multiplying two $n$-bit numbers. The familiar $O(\log n \cdot M(n))$ — $O(\log n)$ steps times one multiplication each — is only an upper bound: the operands double at every step, so for any $M$ with $M(x)/x$ non-decreasing the per-step costs form a geometric series dominated by the final two steps ([FAST_DOUBLING.md § Total Complexity](FAST_DOUBLING.md#total-complexity), [MATRIX.md § Total Complexity](MATRIX.md#total-complexity)).
 
-With FibCalc's hybrid multiplication stack (`internal/bigfft`, `PERF-13`, [ADR-0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3, [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md)):
+With FibCalc's hybrid multiplication stack (`internal/bigfft`, `PERF-13`, [ADR-0016](../adr/0016-audit-2026-12-08-scale-10b-decisions.md) D3, [ADR-0017](../adr/0017-hybrid-fermat-ntt-scale-100b.md), [ADR-0018](../adr/0018-ntt-asm-amd64-arm64.md)):
 
 - **Below `220,000` bits** (`110,000` bits on 32-bit): `math/big` schoolbook (`< 40` words) and Karatsuba (`>= 40` words, $\Theta(n^{\log_2 3}) \approx n^{1.585}$) [[3]](../REFERENCES.md#ref-3), [[13]](../REFERENCES.md#ref-13).
 - **Recursive Fermat FFT (`> 220,000` bits up to `192M` words)**: Schönhage–Strassen over $\mathbb{Z}/(2^{n'}+1)$ [[1]](../REFERENCES.md#ref-1), [[12]](../REFERENCES.md#ref-12); above **`704` words** (`defaultFermatRecursiveFFTThreshold` / `defaultFermatRecursiveFFTSqrThreshold`, `fermat.go`), `fermat.Mul`/`Sqr` recurse into bump-hosted negacyclic FFT (`fourierSequential`, `0 allocs/op`) with `k'` unbounded past `16`, achieving true **$O(n \log n \log \log n)$** asymptotic bit complexity ([FFT.md § Complexity Analysis](FFT.md#complexity-analysis)).
-- **3-Prime 64-bit 5-Smooth 4-Step NTT (`> 192M` words, `~F(17.7B)` through `F(100B)`)**: three 64-bit RNS primes ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery) with $N = r_0 \cdot 2^k$ ($r_0 \in \{1, 3, 5\}$), strip-mined L2-fused 4-step Bailey transforms, and parallel 2-pass 192-bit Garner CRT, keeping peak RAM within `40.4 GiB` (Direct) or `28.32 GiB` (Compact Karatsuba `N/2`) at `F(100B)`.
+- **3-Prime 64-bit 5-Smooth 4-Step NTT (`> 192M` words, `~F(17.7B)` through `F(100B)`)**: three 64-bit RNS primes ($P_1$ Goldilocks, $P_2$ Solinas, $P_3$ Montgomery) with $N = r_0 \cdot 2^k$ ($r_0 \in \{1, 3, 5\}$), strip-mined L2-fused 4-step Bailey transforms, and parallel 2-pass 192-bit Garner CRT — accelerated by 20 `amd64` BMI2/ADX & `arm64` assembly kernels (`0` `zmm`, pure-Go fallback under `-tags purego` and other architectures, [ADR-0018](../adr/0018-ntt-asm-amd64-arm64.md)) — keeping peak RAM within `40.4 GiB` (Direct) or `28.32 GiB` (Compact Karatsuba `N/2`) at `F(100B)`.
 - **Harvey–van der Hoeven** $O(n \log n)$ [[2]](../REFERENCES.md#ref-2) is not implemented (nor in GMP 6.3.0 [[11]](../REFERENCES.md#ref-11)). Under `-tags gmp`, products use libgmp's own multiplication stack [[11]](../REFERENCES.md#ref-11). Numbers in brackets refer to [`docs/REFERENCES.md`](../REFERENCES.md).
 
 ### Detailed Operation Count
@@ -93,15 +93,15 @@ Measured sequentially without contention (`0 CU`, `0` swap, Intel Core Ultra 9 2
 | **`100B`** | **NTT Direct** | `2m 00.55 s` / **`1m 59.78 s`** | **`40.39 GiB`** | **`2m 13.40 s`** / `133.69 s` | **`40.41 GiB`** | **`a958718e6c54`** |
 | **`100B`** | **NTT Compact (`44G`)** | `2m 40.42 s` / **`2m 35.72 s`** | **`28.32 GiB`** | — | — | **`a958718e6c54`** |
 
-### Cross-Algorithm Regression Baseline (`bench-baseline.txt`, `2026-12-08`)
+### Cross-Algorithm Regression Baseline (`bench-baseline.txt`, `2026-12-23`)
 
-[`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) (`go1.27.4 linux/amd64`, `GOMAXPROCS=24`, commit `5b93e9a` + PGO, 1× warm-up discarded then `-count=8 -benchtime=3x`, geomean `1.829 ms`, `369.4 allocs/op`):
+[`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) (`go1.27.5 linux/amd64`, `GOMAXPROCS=24`, commit `3ee7735` + PGO, 1× warm-up discarded then `-count=8 -benchtime=3x`, geomean **`1.825 ms`**, **`680.8 KiB`**, **`216.1 allocs/op`**, `−41.51 %` `allocs/op` vs the prior `2026-12-08` `5b93e9a` `ADR-0016` reading):
 
 | $N$ | Fast Doubling (`"fast"`) | FFT-Based (`"fft"`) | Matrix Exp. (`"matrix"`) |
 |---:|---:|---:|---:|
-| `100K` | **82.41 µs** | 497.6 µs | 214.6 µs |
-| `1M` | **1.828 ms** | 2.217 ms | 3.155 ms |
-| `10M` | **10.84 ms** | 11.23 ms | 16.74 ms |
+| `100K` | **84.63 µs** (`13.5 allocs`) | 441.4 µs (`236.0 allocs`) | 215.6 µs (`76.5 allocs`) |
+| `1M` | **1.774 ms** (`73.0 allocs`) | 2.112 ms (`397.5 allocs`) | 3.175 ms (`152.5 allocs`) |
+| `10M` | **10.84 ms** (`781.5 allocs`) | 11.53 ms (`1,118.5 allocs`) | 18.80 ms (`1,088.5 allocs`) |
 
 At `100K`, `Fast < Matrix < FFT` (FFT overhead dominates small operands); from `1M` upward, `Fast < FFT < Matrix` because `"fft"` shares Takahashi's 2-squaring loop and `stateCache` while `"matrix"` still performs extra products on set exponent bits.
 

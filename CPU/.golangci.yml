@@ -65,9 +65,9 @@ linters:
       disable:
         - fieldalignment # Too strict for general use, can hurt readability. Enable manually if memory is critical.
       # shadow stays ENABLED (enable-all leaves it on). The known-shadowing
-      # sites in bigfft/pool.go were renamed. There is no remote CI, so new
-      # occurrences surface only in the local gate: scripts/check.sh (step 4)
-      # or scripts/check.ps1.
+      # sites in bigfft/pool.go were renamed. New occurrences are blocked by
+      # both the local gates (scripts/check.sh step 4, scripts/check.ps1) and
+      # remote CI (../.github/workflows/ci.yml, job cpu-gate).
 
     gocyclo:
       min-complexity: 15 # Allow slightly complex functions (algorithms)

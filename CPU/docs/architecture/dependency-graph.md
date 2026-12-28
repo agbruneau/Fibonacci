@@ -23,7 +23,7 @@ flowchart LR
 
     subgraph Business["Business Logic"]
         fib["internal/fibonacci<br/>Algorithms & Frameworks"]
-        bigfft["internal/bigfft<br/>Fermat FFT, NTT 3x64b &amp; O(1) sci"]
+        bigfft["internal/bigfft<br/>Fermat FFT, NTT 3x64b ASM &amp; O(1) sci"]
         calib["internal/calibration<br/>Benchmarking & Tuning"]
         fibmem["internal/fibonacci/memory<br/>Arena, GC, Budget"]
         fibmath["internal/fibonacci/fibmath<br/>Size of F(n): log₂ φ, 93, BitsFor"]
@@ -43,8 +43,8 @@ flowchart LR
         ui["internal/ui"]
         testutil["internal/testutil"]
         clock["internal/clock<br/>High-resolution timing"]
-        fibc["internal/fibc<br/>FIBC v1 codec (256 KiB, 0 unsafe)"]
-        oracle["internal/oracle<br/>TitanCert v1.1 oracle (0 unsafe)"]
+        fibc["internal/fibc<br/>FIBC v1 / LUCC v1 codec (256 KiB, 0 unsafe)"]
+        oracle["internal/oracle<br/>TitanCert v1/v1.1/v1.2 oracle (0 unsafe)"]
     end
 
     main --> app

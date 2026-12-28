@@ -2,8 +2,11 @@
 build/
 internal/webui/dist/
 /coverage.*
+/coverage_*
 coverage.out
 coverage.html
+*.coverprofile
+*.cov
 *.test
 *.tmp
 *.exe

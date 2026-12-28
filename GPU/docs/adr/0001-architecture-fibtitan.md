@@ -1,6 +1,6 @@
 # ADR-0001 : Architecture du Moteur Autonome `FibTitan` (`GPU/`, v2.2)
 
-- **Statut** : Accepté et normatif (`PRD.md` v2.2, `2026-12-22`, aligné monorepo `C:\Github\Fib\GPU`)
+- **Statut** : Accepté et normatif (issu de la spécification historique `PRD.md` v2.2 du `2026-12-22`, désormais archivée ; aligné monorepo `C:\Github\Fibonacci\GPU`)
 - **Module Go** : `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance tierce, `0` `go.sum`)
 - **Références normatives** : [`README.md`](../../README.md) · [`../README.md`](../../../README.md) · [`CPU/README.md`](../../../CPU/README.md)
 
@@ -28,11 +28,11 @@
 - **Candidat `K2` retenu** : tuilage Toom incrémental $D_k \cdot C(X)$ (`M2-A`, arités décroissantes `{6, 5, 4, 3, 2}` en accumulateur complément à deux, solveur coût total `T_GPU + T_NVMe`) et Mode Compact `SB2x2`/`SB3x3` fusionné (`M2-C`), sur `SlabFile` (`io_uring` + `O_DIRECT` + `FALLOC_FL_PUNCH_HOLE` regroupé `4–16 Mio`) et feuilles `15-smooth` `3x64` bits (`P1, P2, P3`).
 - **Récurrence** : Takahashi-GMP à 2 carrés purs (`V3`) dans la boucle intérieure + pas final unifié de Lucas à 1 produit (`L(k) = 2F(k+1) - F(k)`), avec témoin de Cassini mod `M1` et `step_mod_ok` mod `(M1, M2)`.
 
-## 4. Topologie Go Clean Architecture (`10` Paquets / `11` Arêtes / `4` Feuilles Pures)
+## 4. Topologie Go Clean Architecture (`11` Paquets / `13` Arêtes / `4` Feuilles Pures)
 
-Le graphe de dépendances internes Go est verrouillé par bijection stricte dans `internal/arch_test.go` :
+Le graphe de dépendances internes Go est verrouillé par bijection stricte dans [`internal/arch_test.go`](../../internal/arch_test.go) (initialement `10` paquets / `11` arêtes / `4` feuilles pures en `M0`–`M3`, étendu en `J7` / `v2.0.0` par le vérificateur public WebAssembly `cmd/titancert-wasm`) :
 
-- **Entrée** : `cmd/fibtitan` -> `internal/cli` (`1`).
+- **Entrées** : `cmd/fibtitan` -> `internal/cli` (`1`) ; `cmd/titancert-wasm` -> `internal/fibc`, `internal/oracle` (`2`).
 - **Application** : `internal/cli` -> `internal/dag`, `internal/fastpath`, `internal/fibc`, `internal/oracle`, `internal/protocol`, `internal/sysinfo` (`6`).
 - **Moteur & Transport** : `internal/fastpath` -> `internal/fibc`, `internal/oracle` (`2`) ; `internal/protocol` -> `internal/fibc`, `internal/oracle` (`2`).
 - **Feuilles pures (`0` import interne)** : `internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo` (`4`).

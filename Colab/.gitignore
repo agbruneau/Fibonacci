@@ -1,6 +1,11 @@
 build/
 /coverage.*
+/coverage_*
 coverage.out
+coverage.html
+*.coverprofile
+*.cov
+*.prof
 *.exe
 *.test
 *.tmp
@@ -12,3 +17,6 @@ coverage.out
 *.fibc
 *.lucc
 *.cert.json
+__pycache__/
+*.pyc
+.ipynb_checkpoints/

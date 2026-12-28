@@ -31,12 +31,13 @@ Version 2.0. Each derived file opens with a header listing what it took from
 upstream and what was changed. Upstream's scan.go (removed from this
 repository, ADR-0009 R1) and upstream's test files are not included.
 
-internal/bigfft/arith_amd64.{go,s} (build tag amd64 && !purego) and
-internal/bigfft/arith_purego.go (build tag !amd64 || purego) do not come from
-bigfft: they implement native baseline x86-64 assembly and pure-Go math/bits
-vector arithmetic kernels (following the semantics of math/big's arith.go,
-Copyright The Go Authors, under the same BSD-3-Clause terms as the Go
-distribution, https://go.dev/LICENSE, for the portions followed).
+internal/bigfft/arith_amd64.{go,s} (build tag amd64 && !purego),
+internal/bigfft/arith_arm64.{go,s} (build tag arm64 && !purego), and
+internal/bigfft/arith_purego.go (build tag (!amd64 && !arm64) || purego) do not
+come from bigfft: they implement native baseline x86-64/ARM64 assembly and
+pure-Go math/bits vector arithmetic kernels (following the semantics of
+math/big's arith.go, Copyright The Go Authors, under the same BSD-3-Clause terms
+as the Go distribution, https://go.dev/LICENSE, for the portions followed).
 
 The upstream license text follows, unmodified:
 

@@ -1,4 +1,4 @@
-# FibCPU / FibCalc Architecture
+# FibCalc (`CPU/`) Architecture
 
 > **This document narrates; [`docs/architecture/`](architecture/README.md) draws** — except
 > the CLI flow figure, which is drawn here, at the head of [§6](#6-data-flow-cli-input-to-final-result),
@@ -44,7 +44,7 @@ Without a figure, but part of the same corpus:
 
 ## 1) Project Overview
 
-**FibCPU** (module/library name: **FibCalc**) is a high-performance Fibonacci computation system implemented in Go.
+**FibCalc** (monorepo directory `CPU/`, historically named `FibCPU`) is a high-performance Fibonacci and Lucas computation system implemented in Go.
 
 - **Go module path:** `github.com/agbruneau/Fib/CPU`
 - **Go version:** 1.26.1+ (`go.mod` declares `go 1.26.1`, no `toolchain` directive). Raised from 1.26.0 on 2026-09-07: govulncheck found GO-2026-4602 (`os`, FileInfo escaping a Root) reachable through `gopsutil`'s `cpu.init`, fixed in go1.26.1.
@@ -58,7 +58,7 @@ Without a figure, but part of the same corpus:
   - Runtime calibration/adaptive thresholds with micro-benchmark support
   - Concurrency-aware orchestration with multi-level parallelism and progress reporting
   - Memory management via arena allocators, object pools, and GC control
-  - 100% binary `"FIBC"` v1 output (`internal/fibc`), $O(1)$ scientific notation (`scientific.go`), and streaming list/range modes (`-list`, `-range`)
+  - 100% binary `"FIBC"` v1 / `"LUCC"` v1 output (`internal/fibc`), `TitanCert v1/v1.1/v1.2` cryptographic attestation (`internal/oracle`), $O(1)$ scientific notation (`scientific.go`), and streaming list/range modes (`-list`, `-range`)
 
 At runtime, FibCalc can execute one or many calculators in parallel, aggregate progress, validate result consistency across algorithms, and present results through CLI or TUI presentation layers.
 
@@ -309,7 +309,9 @@ internal/
 │   ├── fft_poly.go              # Polynomial ops, parallel normalizeInvTransform, negacyclic bump FFT
 │   ├── fft_cache.go             # FFT transform cache (maphash keyed, byte-bounded LRU)
 │   ├── ntt_primes.go            # 3-prime 64-bit RNS primes (Goldilocks/Solinas/Montgomery) & 5-smooth lengths (ADR-0017)
-│   ├── ntt_kernels_ref.go, ntt_kernels_generic.go # Strip-mined L2-fused radix butterflies & row kernels
+│   ├── ntt_kernels_ref.go, ntt_kernels_generic.go # Strip-mined L2-fused radix butterflies & portable dispatch
+│   ├── ntt_dispatch_amd64.go, ntt_kernels_amd64.s # Runtime BMI2/ADX dispatch + 20 ASM NTT/Garner kernels (0 zmm, ADR-0018)
+│   ├── ntt_dispatch_arm64.go, ntt_kernels_arm64.s # Baseline ARMv8 dispatch + 20 ASM NTT/Garner kernels (ADR-0018)
 │   ├── ntt_4step.go             # 4-step strip-mined L2-fused NTT orchestration
 │   ├── ntt_words_64.go, ntt_words_32.go # Zero-unsafe portable big.Word <-> uint64 conversion
 │   ├── ntt_3p64.go              # SqrNTTTo/MulNTTFinalTo (Direct & Compact Karatsuba), 2-pass parallel Garner 192b
@@ -319,21 +321,22 @@ internal/
 │   ├── pool.go, pool_warming.go # Size-class pools, largeWordPools, PurgeLargeWordPools, monotone pre-warming
 │   ├── allocator.go, bump.go    # Allocators, AllocUnsafe, DiscardBumpAllocator, SA6002-clean *[]fermat bump pool
 │   ├── arith_amd64.go, .s       # native baseline x86-64 kernels (amd64 && !purego, 0 unsafe, 0 go:linkname)
-│   ├── arith_purego.go          # pure-Go math/bits fallback (!amd64 || purego, EVAL-21)
+│   ├── arith_arm64.go, .s       # native baseline ARMv8 9-kernel parity (arm64 && !purego, ADR-0018)
+│   ├── arith_purego.go          # pure-Go math/bits fallback ((!amd64 && !arm64) || purego, EVAL-21)
 │   └── arith.go                 # Word alias + AddVV/SubVV/AddMulVVW test-oracle wrappers
 ├── calibration/                 # Threshold benchmarking (warm-up + 3-trial median) + v5 profile
-├── cli/                         # CLI output/presenter/spinner, O(1) --details, 256 KiB bufio
+├── cli/                         # CLI output/presenter/spinner, O(1) --details, 256 KiB bufio, TitanCert v1.1/v1.2, stderr progress
 │   └── completion/              # Shell completion generators (bash/zsh/fish/powershell)
 ├── clock/                       # High-resolution interval timing (GetSystemTimePreciseAsFileTime on Windows, 0 unsafe)
 ├── config/                      # Flag parsing, env override, calibrated adaptive thresholds
 ├── apperrors/                   # Typed app errors + exit code handling
-├── fibc/                        # Leaf: canonical "FIBC" v1 binary codec (24-byte header, 256 KiB 4x-unrolled, 0 unsafe)
-├── fibonacci/                   # Core Fibonacci algorithms + framework/strategy/factory + list.go + scientific.go relay
+├── fibc/                        # Leaf: canonical "FIBC" v1 & "LUCC" v1 binary codec, Merkle RFC 6962, sci61 (0 unsafe)
+├── fibonacci/                   # Core Fibonacci/Lucas algorithms + framework/strategy/factory + list.go + scientific.go relay
 │   ├── fibmath/                 # Size of F(n): GrowthFactor, BitsFor
 │   └── memory/                  # ~2.66x arena, non-STW GC control, piecewise memory budget (nttBudgetKneeBytes)
 ├── format/                      # Duration/number/progress ETA formatting
 ├── metrics/                     # Zero-alloc L1-tiled indicators
-├── oracle/                      # Leaf: TitanCert v1.1 cryptographic attestation & CompareCerts (0 unsafe)
+├── oracle/                      # Leaf: TitanCert v1/v1.1/v1.2 cryptographic oracle, Lucas/Pell, Ed25519 & CompareCerts (0 unsafe)
 ├── orchestration/               # Concurrent execution, analysis, list.go, scientific.go relay
 ├── progress/                    # Observer pattern (subject/observers/update model)
 ├── testutil/                    # Shared test helpers
@@ -362,7 +365,7 @@ internal/
 
 ## `internal/config`
 - **Responsibility:** parse CLI flags, validate configuration, apply `FIBCALC_` env overrides, apply calibrated adaptive thresholds (`PERF-05`, `PERF-14`).
-- **Key types:** `AppConfig` (29 fields: 26 runtime parameters + the three `*Explicit` markers added by audit M-03 — `internal/config/config.go`), `HardwareHeuristic` / `SIMDKind` (CPU class for calibration profile invalidation keys).
+- **Key types:** `AppConfig` (42 fields: 36 runtime/config/crypto parameters + 6 `*Explicit` markers — `internal/config/config.go`), `HardwareHeuristic` / `SIMDKind` (CPU class for calibration profile invalidation keys).
 - **Key functions:** `ParseConfig`, `ApplyAdaptiveThresholds`, `DetectHardwareHeuristic`, `EstimateOptimalParallelThreshold` (`0`/`16384`/`32768`), `EstimateOptimalFFTThreshold` (`220,000` 64-bit / `110,000` 32-bit), `EstimateOptimalStrassenThreshold` (`1024`/`2048`).
 - **Precedence chain:** CLI flags > env vars (`applyEnvOverrides`) > valid v5 cached calibration profile > calibrated hardware heuristics > static defaults.
 
@@ -426,7 +429,7 @@ internal/
   - `hash/maphash`-keyed domain-separated (`REV-14`) byte-bounded LRU transform cache (`PERF-04`, `ADR-0016 D5`)
   - Size-class object pools + 64-bit `largeWordPools` (20 quarter-octave classes) with `PurgeLargeWordPools` and mutex + monotone `warmedMaxN` barrier (`PERF-02`, `ADR-0016 D1`, `ADR-0017 D3`)
   - Exact bump allocator (`EstimateBumpCapacity` supporting `k=16`, `AllocUnsafe`, `DiscardBumpAllocator`, SA6002-clean `*[]fermat` pool, `PERF-02`)
-  - Zero-`unsafe`, zero-`go:linkname` vector arithmetic (`arith_amd64.go` + `arith_amd64.s` with `//go:noescape` on `amd64 && !purego`, portable `math/bits` `arith_purego.go` on `!amd64 || purego`)
+  - Zero-`unsafe`, zero-`go:linkname` vector arithmetic and NTT/Garner assembly kernels (`arith_amd64.s` + runtime BMI2/ADX `ntt_kernels_amd64.s` [`0 zmm`] on `amd64 && !purego`; `arith_arm64.s` + `ntt_kernels_arm64.s` on `arm64 && !purego`; portable `math/bits` `arith_purego.go` + `ntt_kernels_generic.go` on `(!amd64 && !arm64) || purego`, `ADR-0018`)
 
 ## `internal/cli`
 - **Responsibility:** terminal UX for non-TUI mode (progress, table/result output, `O(1)` `--details`, deduplicated `-o` export over 256 KiB `bufio`, `PERF-12`).
@@ -799,7 +802,7 @@ Implementations:
   - **Zero-escape FFT recursion & parallel inverse normalization** (`reconstructRange`, `normalizeInvTransform`).
   - **Transform caching (`hash/maphash` keyed, domain-separated `REV-14`, byte-bounded LRU)**: consulted by `"matrix"` (`localFFTCache` misses & `smartMultiply`/`smartSquare`), `FFTOnlyStrategy.Multiply`/`Square`, and `calibration/microbench.go`.
   - **Size-class pools + 64-bit `largeWordPools` + exact bump allocator**: monotone mutex-barrier `EnsurePoolsWarmed`, exact `EstimateBumpCapacity`, `AllocUnsafe`, SA6002-clean pointer pools (`ADR-0016 D1`).
-  - **Zero-`unsafe` vector arithmetic**: native baseline x86-64 kernels (`arith_amd64.go` / `arith_amd64.s` with `//go:noescape` on `amd64 && !purego`), replaced by pure-Go `math/bits` (`arith_purego.go`) on non-amd64 targets and under `-tags purego`.
+  - **Zero-`unsafe` vector arithmetic & NTT/Garner assembly (`ADR-0018`)**: native `amd64` (`arith_amd64.s` + runtime BMI2/ADX `ntt_kernels_amd64.s`, `0 zmm`) and `arm64` (`arith_arm64.s` + `ntt_kernels_arm64.s`) kernels, replaced by pure-Go `math/bits` (`arith_purego.go` + `ntt_kernels_generic.go`) on `(!amd64 && !arm64) || purego`.
 - Public API: `Mul`, `MulTo`, `Sqr`, `SqrTo`, `SqrNTTTo`, `MulNTTFinalTo`, `NTTThresholdWords`, `SetNTTThresholdWords`, `DiscardBumpAllocator`, `PurgeLargeWordPools`, `ReserveLargeWordCap`, `FormatScientific`, `AppendScientificWords`.
 
 ---
@@ -906,6 +909,7 @@ Three-tier calibration approach:
 |---|---|
 | `-n` | Fibonacci index (default: 100,000,000) |
 | `-algo` | `all`, `fast`, `matrix`, `fft`, and `gmp` in a `-tags gmp` build |
+| `-sequence` | Target sequence: `fib` ($F(N)$, default), `lucas` ($L(N)$, `"LUCC"` v1), or `pair` ($F(N)+L(N)$) |
 | `-timeout` | Global execution timeout (default: 5m) |
 | `-threshold` | Parallelism threshold (bits), `0` = auto (`16384`/`32768`), `-1` = disabled |
 | `-fft-threshold` | FFT threshold (bits), `0` = auto (`220000` 64b / `110000` 32b), `-1` = disabled |
@@ -913,7 +917,7 @@ Three-tier calibration approach:
 | `-calibrate` / `-auto-calibrate` | Full calibration / startup calibration (v5 profile) |
 | `-calibration-profile` | Profile path override |
 | `-tui` | Launch TUI mode (non-STW `runtime/metrics` telemetry) |
-| `-format` | Output format: `none`, `bin` (`"FIBC"` v1 binary), or `sci` ($O(1)$ scientific) |
+| `-format` | Output format: `none`, `bin` (`"FIBC"` v1 / `"LUCC"` v1 binary), or `sci` ($O(1)$ scientific) |
 | `-precision` | Significant digits for `sci` notation (`1..34`, default `7`, half-to-even) |
 | `-list` / `-range` | Streaming list (`N`, `A..B`, `n1,n2,...`) or contiguous inclusive range `A..B` |
 | `-calculate` (`-c`) | Print value in $O(1)$ scientific notation (`FormatScientific`, no base-10 conversion) |
@@ -922,6 +926,8 @@ Three-tier calibration approach:
 | `-quiet` (`-q`) | Minimal output (raw `"FIBC"` v1 or `sci` stream with `-format bin`/`sci`) |
 | `-output` (`-o`) | Atomic write to file (`"FIBC"` v1 under `-format bin`, scientific otherwise) |
 | `-completion` | Shell completion script (bash, zsh, fish, powershell) |
+| `-progress-stderr` | Emit machine-parseable `[worker]` progress lines on stderr (`N >= 1M`) |
+| `-cert-out` / `-verify` / `-compare-cert` / `-sign-key` | Cryptographic attestation (`TitanCert v1.1/v1.2`), RFC 6962 Merkle (`-merkle-chunk`/`-merkle-root`), and Ed25519 signing/verification (`-verify-pubkey`/`-require-ed25519`) |
 | `--memory-limit` | Memory budget guard (`K`/`M`/`G`/`T`, e.g., `"8G"`, `"512M"`, `"1T"`) |
 | `--gc-control` | `auto` (no final `runtime.GC()`) / `aggressive` (final purge) / `disabled` |
 
@@ -931,13 +937,13 @@ A `FIBCALC_*` variable is read only when the matching flag is absent from the co
 
 Supported keys include:
 
-- `FIBCALC_N`, `FIBCALC_ALGO`, `FIBCALC_TIMEOUT`
+- `FIBCALC_N`, `FIBCALC_ALGO`, `FIBCALC_SEQUENCE`, `FIBCALC_TIMEOUT`
 - `FIBCALC_THRESHOLD`, `FIBCALC_FFT_THRESHOLD`, `FIBCALC_STRASSEN_THRESHOLD`
 - `FIBCALC_VERBOSE`, `FIBCALC_DETAILS`, `FIBCALC_QUIET`, `FIBCALC_CALCULATE`
 - `FIBCALC_CALIBRATE`, `FIBCALC_AUTO_CALIBRATE`, `FIBCALC_CALIBRATION_PROFILE`
 - `FIBCALC_OUTPUT`, `FIBCALC_MEMORY_LIMIT`, `FIBCALC_GC_CONTROL`
 - `FIBCALC_FORMAT`, `FIBCALC_PRECISION`, `FIBCALC_LIST`, `FIBCALC_RANGE`
-- `FIBCALC_MACHINE_OUTPUT`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`
+- `FIBCALC_MACHINE_OUTPUT`, `FIBCALC_PROGRESS_STDERR`, `FIBCALC_TUI`, `FIBCALC_TUI_THEME`
 - `FIBCALC_LOG_LEVEL`, `FIBCALC_PROFILE_MAX_AGE`
 
 Also honors standard `NO_COLOR` behavior.
@@ -1001,9 +1007,9 @@ Additional helpers: `WrapCalculationError` (contextual wrapping with `%w` around
 > **What the documentation itself guarantees —
 > [`architecture/validation/validation-report.md`](architecture/validation/validation-report.md).**
 
-FibCalc uses a layered testing approach with **143 `*_test.go` files** (`38,176` test LOC, `960` tests, `54` benchmarks; coverage **93.4 %** Windows / **93.3 %** WSL2, 90 % floor):
+FibCalc uses a layered testing approach with **165 `*_test.go` files** (`44,869` test LOC, `1,024` tests, `62` benchmarks; coverage **92.0 %** Windows / **92.0 %** WSL2 as of `2026-12-28`, 90 % floor):
 
-- **Unit tests:** extensive table-driven tests across all 24 packages (including `ntt_primes_test.go`, `ntt_3p64_test.go`, `ntt_integration_test.go`, `fibc_test.go`, `oracle_test.go`).
+- **Unit tests:** extensive table-driven tests across all 24 packages (including `ntt_primes_test.go`, `ntt_3p64_test.go`, `ntt_kernels_asm_test.go`, `ntt_integration_test.go`, `fibc_test.go`, `lucc_test.go`, `oracle_test.go`, `lucas_test.go`, `invariants_test.go`, plus `24/24` packages green under `GOARCH=386`).
 - **Golden file tests:** 26 canonical expected Fibonacci outputs (`N <= 200,000`, `internal/fibonacci/testdata/fibonacci_golden.json`), plus CLI output goldens.
 - **Fuzz testing:** **7** Go fuzz targets (`FuzzFastDoublingConsistency`, `FuzzFFTBasedConsistency`, `FuzzFibonacciIdentities`, `FuzzProgressMonotonicity`, `FuzzMul`, `FuzzSqr`, `FuzzNTTMulSqr`).
 - **Property-based tests:** `gopter` checks mathematical invariants (e.g., Cassini identity).
@@ -1044,13 +1050,13 @@ Build-time version injection via linker flags:
 ```
 
 ### PGO support
-- Profile path: `cmd/fibcalc/default.pgo` (regenerated `2026-12-08`, `402,411` bytes, `828.66 s` CPU samples, `ADR-0016`)
+- Profile path: `cmd/fibcalc/default.pgo` (regenerated `2026-12-23` for `github.com/agbruneau/Fib/CPU`, `72,226` bytes; prior `2026-12-08` `ADR-0016` profile was `402,411` bytes)
 - `make pgo-profile` generates profile from benchmark workload (`BenchmarkFibonacci/(FastDoubling|MatrixExp|FFTBased)` with `-benchtime=5s -count=3`).
 - `make build-pgo` compiles with `-pgo=...`.
 - Build target auto-detects PGO profile and uses it if present.
 
 ### Cross-compilation
-- `make build-all` covers Linux, Windows and macOS in both `amd64` and `arm64`. The PGO variant (`build-pgo-all`) covers linux/amd64, windows/amd64 and macOS amd64+arm64 only.
+- Both `make build-all` and `make build-pgo-all` cover Linux, Windows and macOS in `amd64` and `arm64`.
 
 ### GMP build tag
 - Optional calculator in `internal/fibonacci/calculator_gmp.go` (Takahashi 2-squaring over `ncw/gmp`, `PERF-11`).
@@ -1088,7 +1094,7 @@ From `go.mod`, direct dependencies are:
 
 ## 14) Architectural Decision Records (ADR)
 
-> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0017`, four-digit numbering and different subjects); read that directory for the canonical ADRs, especially [ADR-0015](adr/0015-perf-audit-2026-12-decisions.md) (`v5.1.0`), [ADR-0016](adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`F(10B)` scaling), and [ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`F(50B)`/`F(100B)` hybrid Fermat + 3-prime 64-bit `5-smooth` NTT).
+> The entries below (ADR-001..ADR-010) form a **narrative log internal to this document**, with its own three-digit numbering. They do not map one to one onto the files of [`docs/adr/`](adr/) (the formal register `0001`..`0018`, four-digit numbering and different subjects); read that directory for the canonical ADRs, especially [ADR-0015](adr/0015-perf-audit-2026-12-decisions.md) (`v5.1.0`), [ADR-0016](adr/0016-audit-2026-12-08-scale-10b-decisions.md) (`F(10B)` scaling), [ADR-0017](adr/0017-hybrid-fermat-ntt-scale-100b.md) (`F(50B)`/`F(100B)` hybrid Fermat + 3-prime 64-bit `5-smooth` NTT), and [ADR-0018](adr/0018-ntt-asm-amd64-arm64.md) (`amd64` BMI2/ADX & `arm64` ASM NTT/Garner kernels).
 
 ### ADR-001: Using `sync.Pool` for Calculation States
 - **Context:** Fibonacci calculations for large N require numerous temporary `big.Int` objects.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"math/bits"
 	"runtime"
 	"testing"
 
@@ -428,7 +429,7 @@ func TestMatrixFibOptimizationsAndGuards(t *testing.T) {
 		t.Parallel()
 		st := acquireMatrixState()
 		// Zeroed big.Int with huge retained backing slice must still be caught.
-		st.t1.SetBits(make([]big.Word, 0, MaxPooledBitLen/64+16))
+		st.t1.SetBits(make([]big.Word, 0, MaxPooledBitLen/bits.UintSize+16))
 		if !matrixStateOversized(st) {
 			t.Error("matrixStateOversized must detect oversized backing capacity even when BitLen == 0")
 		}

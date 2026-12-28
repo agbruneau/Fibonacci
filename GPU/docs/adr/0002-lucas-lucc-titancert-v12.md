@@ -1,6 +1,6 @@
 # ADR-0002 : Suite de Lucas $L(N)$, Trame Binaire `LUCC` v1 & Attestation `TitanCert v1.2` (`GPU/`, J6 · `v1.6.0`)
 
-- **Statut** : Accepté et normatif (`PRD.md` v1.2.0, `PLAN.md` jalon J6 · `P7`, aligné monorepo `C:\Github\Fibonacci\GPU`)
+- **Statut** : Accepté et normatif (jalon J6 · `v1.6.0`, issu des spécifications historiques `PRD.md` v1.2.0 / `PLAN.md` J6 · `P7` désormais archivées ; aligné monorepo `C:\Github\Fibonacci\GPU`)
 - **Module Go** : `github.com/agbruneau/Fib/GPU` (`go 1.26.1`, `0` dépendance tierce, `0` `go.sum`)
 - **Références normatives** : [`ADR-0001`](0001-architecture-fibtitan.md) · [`GPU/README.md`](../../README.md) · [`README.md`](../../../README.md)
 
@@ -12,7 +12,7 @@ L'objectif du jalon J6 (`v1.6.0`) est d'exposer `--sequence <fib|lucas|pair>` de
 
 1. **Immuabilité absolue de `FIBC` v1 et `TitanCert v1 / v1.1`** : aucun octet ni champ existant en mode `--sequence fib` (défaut) ne change.
 2. **Séparation cryptographique stricte** entre Fibonacci (`FIBC` v1) et Lucas (`LUCC` v1), tant sur les en-têtes binaires que sur les domaines SHA-256 et les clés JSON de `TitanCert v1.2`.
-3. **Préservation du DAG Clean Architecture** : exactement `10` paquets / `11` arêtes / `4` feuilles pures (`internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), `0` nouvelle dépendance et `0` `unsafe` supplémentaire.
+3. **Préservation du DAG Clean Architecture** : aucune nouvelle arête ni aucun nouveau paquet au jalon J6 (`10` paquets / `11` arêtes / `4` feuilles pures en J6, ensuite étendu à `11` paquets / `13` arêtes / `4` feuilles pures en J7 `v2.0.0` par `cmd/titancert-wasm` ; feuilles pures `internal/dag`, `internal/fibc`, `internal/oracle`, `internal/sysinfo`), `0` nouvelle dépendance et `0` `unsafe` supplémentaire.
 
 ## 2. Format Binaire Canonique `LUCC` v1
 

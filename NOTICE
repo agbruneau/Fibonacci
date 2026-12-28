@@ -1,9 +1,10 @@
-Fib (github.com/agbruneau/Fib)
+Fib (https://github.com/agbruneau/Fibonacci — Go modules github.com/agbruneau/Fib/*)
 Copyright 2026 André-Guy Bruneau
 
-This repository and its subprojects (`CPU/` — FibCalc, `GPU/` — FibTitan) are
-licensed under the Apache License, Version 2.0 (see LICENSE, CPU/LICENSE, and
-GPU/LICENSE).
+This repository and its four subprojects (`CPU/` — FibCalc, `GPU/` — FibTitan,
+`Colab/` — FibColab, `Cockpit/` — FibCockpit) are licensed under the Apache
+License, Version 2.0 (see LICENSE, CPU/LICENSE, and GPU/LICENSE; `Colab/` and
+`Cockpit/` inherit root LICENSE).
 
 -------------------------------------------------------------------------------
 Subproject dependency summary
@@ -14,6 +15,15 @@ Subproject dependency summary
   `CPU/internal/bigfft/LICENSE`.
 - `GPU/` (github.com/agbruneau/Fib/GPU): Apache-2.0 with zero third-party Go
   dependencies (no `go.sum`) and zero external C/C++ libraries.
+- `Colab/` (github.com/agbruneau/Fib/Colab): Apache-2.0 with zero third-party
+  Go dependencies (no `go.sum`) and stdlib-only embedded Python agent
+  (`Colab/internal/colabcli/embedded/remote_agent.py`).
+- `Cockpit/` (github.com/agbruneau/Fib/Cockpit): Apache-2.0 with zero
+  third-party Go dependencies (no `go.sum`) and stdlib-only embedded Python
+  supervisor (`Cockpit/internal/adapters/embedded/wsl_supervisor.py`); the
+  embedded frontend bundle (`Cockpit/web/`, `-tags embed_web`) includes `react`
+  and `react-dom` under the MIT License (Copyright Meta Platforms, Inc. and
+  affiliates).
 
 -------------------------------------------------------------------------------
 Third-party code in CPU/internal/bigfft/ (BSD-3-Clause)
@@ -36,10 +46,11 @@ Derived files under `CPU/internal/bigfft/`:
   CPU/internal/bigfft/fft_poly.go       <- fft.go (poly, polValues and methods)
   CPU/internal/bigfft/fft_recursion.go  <- fft.go (the recursion inside fourier)
 
-`CPU/internal/bigfft/arith_amd64.{go,s}` and `CPU/internal/bigfft/arith_purego.go`
-implement native baseline x86-64 assembly and pure-Go math/bits vector
-arithmetic kernels following the semantics of Go's `math/big` `arith.go`
-(Copyright The Go Authors, BSD-3-Clause, https://go.dev/LICENSE).
+`CPU/internal/bigfft/arith_amd64.{go,s}`, `CPU/internal/bigfft/arith_arm64.{go,s}`,
+and `CPU/internal/bigfft/arith_purego.go` implement native baseline x86-64/arm64
+assembly and pure-Go math/bits vector arithmetic kernels following the semantics
+of Go's `math/big` `arith.go` (Copyright The Go Authors, BSD-3-Clause,
+https://go.dev/LICENSE).
 
 The upstream BSD-3-Clause license text follows, unmodified:
 

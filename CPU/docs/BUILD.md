@@ -103,24 +103,28 @@ make pgo-rebuild
 | `pgo-check` | Verify PGO profile exists |
 | `pgo-clean` | Clean PGO artifacts |
 
-## Vector Arithmetic
+## Vector Arithmetic & Assembly Kernels
 
-The `internal/bigfft` package implements its nine vector arithmetic helpers (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`, `negVV`) with **zero `unsafe` imports and zero `go:linkname` coupling** to `math/big`:
+The `internal/bigfft` package implements its nine vector arithmetic helpers (`addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`, `negVV`) and its 20 NTT/192-bit Garner kernels (`ADR-0018`) with **zero `unsafe` imports, zero `go:linkname` coupling**, and **zero AVX-512 `zmm` instructions**:
 
 | File | Responsibility |
 |------|---------------|
 | `internal/bigfft/arith_amd64.go` / `arith_amd64.s` | Baseline x86-64 assembly (`//go:build amd64 && !purego`, `//go:noescape`, `0 unsafe`, `0 go:linkname`): `addVV`, `subVV`, `addVW`, `subVW`, `shlVU`, `shrVU`, `addMulVVW`, `addSubVV`, `negVV` |
-| `internal/bigfft/arith_purego.go` | Pure-Go `math/bits` implementation (`//go:build !amd64 \|\| purego`) used on non-amd64 targets and under `-tags purego` ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
+| `internal/bigfft/arith_arm64.go` / `arith_arm64.s` | Baseline ARMv8 assembly (`//go:build arm64 && !purego`, `//go:noescape`, `0 unsafe`, `ADR-0018`): exact 9-kernel parity with `arith_amd64.s` |
+| `internal/bigfft/arith_purego.go` | Pure-Go `math/bits` implementation (`//go:build (!amd64 && !arm64) \|\| purego`) used on 32-bit/other architectures and under `-tags purego` ([PORTABILITY.md § 2.1](PORTABILITY.md#21-internalbigfftarithgo)) |
+| `internal/bigfft/ntt_dispatch_amd64.go` / `ntt_kernels_amd64.s` | Runtime BMI2/ADX (`golang.org/x/sys/cpu`) dispatch (`//go:build amd64 && !purego`, `0 zmm`, `ADR-0018`) to 20 NTT & 192-bit Garner assembly kernels with automatic fallback to `ntt_*Ref` |
+| `internal/bigfft/ntt_dispatch_arm64.go` / `ntt_kernels_arm64.s` | Baseline ARMv8 dispatch (`//go:build arm64 && !purego`, `ADR-0018`) to 20 NTT & 192-bit Garner assembly kernels |
+| `internal/bigfft/ntt_kernels_generic.go` / `ntt_kernels_ref.go` | Portable `math/bits` NTT/Garner reference kernels and generic dispatch (`//go:build (!amd64 && !arm64) \|\| purego`) |
 | `internal/bigfft/arith.go` | `Word` alias and exported test-oracle wrappers `AddVV` / `SubVV` / `AddMulVVW`, portable — no build tags |
 | `internal/bigfft/ntt_words_64.go` / `ntt_words_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `big.Word ↔ uint64` adapters for the 3-prime 64-bit NTT engine (`ADR-0017 D2`) — see [PORTABILITY.md § 2.5](PORTABILITY.md#25-internalbigfftntt_words_64go--ntt_words_32go) |
-| `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 binary limb encoder/decoder (pooled `4 KiB` small / `256 KiB` streaming buffers, 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
+| `internal/fibc/limbs_64.go` / `limbs_32.go` | Word-size build-tagged (`!386 && !arm && !mips && !mipsle` vs `386 \|\| arm \|\| mips \|\| mipsle`) zero-`unsafe` `"FIBC"` v1 / `"LUCC"` v1 binary limb encoder/decoder (pooled `4 KiB` small / `256 KiB` streaming buffers, 4×-unrolled on 64-bit, limb-pairing on 32-bit, `ADR-0017 D5`) — see [PORTABILITY.md § 2.6](PORTABILITY.md#26-internalfibclimbs_64go--limbs_32go) |
 
 The exported wrappers are **not** the hot path: they exist as test oracles for
 `arith_test.go`, and each carries a `len(z) == 0` guard. Production code in
 `bigfft` calls the unexported kernels directly (see the
 doc comment on each wrapper in `arith.go`).
 
-On `amd64`, `arith_amd64.s` uses only baseline x86-64 integer instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`/`ORQ`, `MULQ`, `NEGQ`/`NOTQ` — avoiding microcoded variable-count `SHLDQ`/`SHRDQ` that stall on hybrid E-cores) — no AVX/AVX-512 requirement and zero `unsafe`. Runtime CPU feature detection (`golang.org/x/sys/cpu`) lives separately in `internal/config/hardware.go`, used for adaptive threshold heuristics — not by the `bigfft` vector arithmetic above. The module's other use of `golang.org/x/sys` is `x/sys/windows` in `internal/clock/clock_windows.go`, the high-resolution timer ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
+On `amd64`, `arith_amd64.s` uses only baseline x86-64 integer instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`/`ORQ`, `MULQ`, `NEGQ`/`NOTQ` — avoiding microcoded variable-count `SHLDQ`/`SHRDQ` that stall on hybrid E-cores), while `ntt_dispatch_amd64.go` probes `cpu.X86.HasBMI2 && cpu.X86.HasADX` (`golang.org/x/sys/cpu`) at runtime before selecting `ntt_kernels_amd64.s` (`0` AVX-512 `zmm` instructions, enforced by `scripts/check.sh` step `1b`). Separate CPU feature detection (`golang.org/x/sys/cpu`) also lives in `internal/config/hardware.go` for calibration profile invalidation keys, and `golang.org/x/sys/windows` powers the high-resolution timer in `internal/clock/clock_windows.go` ([PORTABILITY.md § 2.4](PORTABILITY.md#24-internalclock)).
 
 ## Cross-Compilation
 
@@ -152,13 +156,13 @@ GOOS=darwin GOARCH=arm64 go build -o fibcalc-darwin-arm64 ./cmd/fibcalc
 
 | Target | GOOS | GOARCH | Notes |
 |--------|------|--------|-------|
-| `build-linux` | linux | amd64 | baseline x86-64 `arith_amd64.s` (`0 unsafe`) |
-| `build-linux-arm64` | linux | arm64 | pure-Go `arith_purego.go` (`math/bits`) |
-| `build-windows` | windows | amd64 | baseline x86-64 `arith_amd64.s` (`0 unsafe`) |
-| `build-windows-arm64` | windows | arm64 | pure-Go `arith_purego.go` (`math/bits`) |
-| `build-darwin` | darwin | amd64 + arm64 | `arith_amd64.s` (amd64) / `arith_purego.go` (arm64) |
+| `build-linux` | linux | amd64 | baseline `arith_amd64.s` + runtime BMI2/ADX `ntt_kernels_amd64.s` (`0 unsafe`, `0 zmm`) |
+| `build-linux-arm64` | linux | arm64 | native ARMv8 `arith_arm64.s` + `ntt_kernels_arm64.s` (`0 unsafe`, `ADR-0018`) |
+| `build-windows` | windows | amd64 | baseline `arith_amd64.s` + runtime BMI2/ADX `ntt_kernels_amd64.s` (`0 unsafe`, `0 zmm`) |
+| `build-windows-arm64` | windows | arm64 | native ARMv8 `arith_arm64.s` + `ntt_kernels_arm64.s` (`0 unsafe`, `ADR-0018`) |
+| `build-darwin` | darwin | amd64 + arm64 | `arith_amd64.s`/`ntt_kernels_amd64.s` (amd64) / `arith_arm64.s`/`ntt_kernels_arm64.s` (arm64) |
 
-The wrappers in `arith.go` are portable (no build tags): `amd64` default builds select `arith_amd64.s` (`0 unsafe`, `0 go:linkname`), while non-amd64 targets and `-tags purego` select `arith_purego.go`. Run `make build-all` locally to exercise `linux/arm64`, `darwin/arm64`, and `darwin/amd64` so a latent platform-specific import surfaces immediately. Full matrix and portability contract: [`docs/PORTABILITY.md`](PORTABILITY.md).
+The wrappers in `arith.go` are portable (no build tags): default builds select native assembly on `amd64` and `arm64` (`0 unsafe`, `0 go:linkname`), while other targets (`386`, `arm`, etc.) and `-tags purego` select `arith_purego.go` and `ntt_kernels_generic.go`. Run `make build-all` locally to exercise `linux/arm64`, `darwin/arm64`, and `darwin/amd64` so a latent platform-specific import surfaces immediately. Full matrix and portability contract: [`docs/PORTABILITY.md`](PORTABILITY.md).
 
 Verified 2026-09-04 from a Windows host, running the same six `go build`
 invocations `build-all` issues (`GOOS=<os> GOARCH=<arch> go build -trimpath ./cmd/fibcalc`):
@@ -172,18 +176,19 @@ Two artifacts ship for environment isolation :
 ### Multi-stage `Dockerfile`
 
 ```bash
-docker build -t fibcalc:local .
+SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+BUILD_DATE="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --build-arg VERSION="$(git describe --tags --always --dirty)" \
+  --build-arg COMMIT="$(git rev-parse --short HEAD)" \
+  --build-arg BUILD_DATE="${BUILD_DATE}" \
+  -t fibcalc:local .
 docker run --rm fibcalc:local --help
 ```
 
-- Stage 1 (`golang:1.26-bookworm` builder) — `CGO_ENABLED=0`; installs `make`
-  from apt (the Dockerfile delegates the build to the Makefile, and the
-  `golang:*-bookworm` image ships git but not make); builds the static default
-  binary (no `gmp` tag). Consumes `cmd/fibcalc/default.pgo` if present.
-  *This line said "no `apt` packages installed" until 2026-09-07, which stopped
-  being true when the build was delegated to the Makefile.*
-- Stage 2 (`gcr.io/distroless/base-debian12` runtime) — ships only the
-  linked binary as `nonroot`. Image size < 50 MB (indicative — measure on
+- Stage 1 (`FROM --platform=$BUILDPLATFORM golang:1.26-bookworm@sha256:...` builder) — `CGO_ENABLED=0`, **zero `apt-get` calls** (enforced mechanically by `TestRepoInvariants/DockerfileMakefileLdflagsParity`, audit `STR-02`); natively cross-compiles with `go build -pgo=auto -trimpath -buildvcs=false` and the exact same three `-X` version symbols as `Makefile`, consuming `cmd/fibcalc/default.pgo` automatically (no `gmp` tag).
+- Stage 2 (`gcr.io/distroless/base-debian12@sha256:...` runtime) — ships only the
+  statically linked binary plus `LICENSE` and `NOTICE` (`/usr/share/doc/fibcalc/`, `EVAL-01`) as `nonroot:nonroot`. Image size < 50 MB (indicative — measure on
   your own image, e.g. `docker images fibcalc:local`).
 
 **Both bases are pinned by digest** (SEC-04, closed 2026-09-07). Each `FROM`
@@ -279,7 +284,7 @@ there is `scripts/check.ps1`.
 | `lint` | `golangci-lint run ./...` |
 | `security` | `gosec ./...` |
 | `format` | `go fmt` + `gofmt` |
-| `check` | Run the canonical pre-commit gate (`bash scripts/check.sh`): build, vet, `go test -race` + coverage profile, `-tags gmp` step, lint report, 90% coverage floor. No formatting step — run `make format` separately |
+| `check` | Run the canonical pre-commit gate (`bash scripts/check.sh`): build, step `1b` zero-`zmm` check (`x86_64`), vet, `go test -race` + coverage profile, `-tags gmp` step (`3b`), lint (`HARD`), 90% coverage floor, `govulncheck` (`HARD`). No formatting step — run `make format` separately |
 
 ### Run Targets
 
@@ -349,14 +354,15 @@ patterns, along with `gosec`, `unparam` and `noctx` (the e2e suites spawn
 
 [`../../.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every push and pull request to `main`
 (reinstated 2026-09-07, audit PRO-01 / ADR-0012 D1, reversing ADR-0004 §B3 and
-ADR-0010 D4, and consolidated at the monorepo root alongside the GPU and interop jobs). CPU jobs:
+ADR-0010 D4, and consolidated at the monorepo root alongside the GPU, Colab, Cockpit, WASM, and interop jobs). CPU jobs (`6`):
 
 | Job | What it covers |
 |---|---|
-| `cpu-gate` (ubuntu + windows) | gofmt, `go mod tidy -diff`, `scripts/check.sh` / `scripts/check.ps1` (build, vet, `go test -race -shuffle=on -count=1`, lint, 90% coverage floor, govulncheck) |
-| `cpu-gmp` | `-tags gmp` build/vet/test with libgmp installed — the step that is SKIP on the maintainer's host; then `-algo all` must print four calculators, and Fast Doubling is benchmarked against GMP (artifact `bench-gmp`) |
+| `cpu-gate` (ubuntu + windows) | gofmt, `go mod tidy -diff`, `scripts/check.sh` / `scripts/check.ps1` (build, zero-`zmm` check on Linux, vet, `go test -race -shuffle=on -count=1`, lint, 90% coverage floor, govulncheck) |
+| `cpu-gmp` | `-tags gmp` build/vet/test with `libgmp-dev` installed; verifies `-algo all` runs four calculators and `fast == gmp` SHA-256 parity across `fib`, `lucas`, and `pair`, plus benchmarks Fast Doubling against GMP (artifact `bench-gmp`) |
 | `cpu-cross-build` | `GOARCH=386`, `GOARCH=arm`, `GOARCH=arm64`, `windows`/`darwin` compile checks, `go vet` of the whole module (test files included) under `GOARCH=386`; `go test -tags purego -race ./internal/bigfft/ ./internal/fibonacci/` |
-| `cpu-docker` | builds the `./CPU` image, asserts the version symbols are injected, runs a calculation |
+| `cpu-arm64` (`ubuntu-24.04-arm`, 0 CU) | native `linux/arm64` build, vet, `-race` tests on `arith_arm64.s`/`ntt_kernels_arm64.s`, `-tags purego -race` fallback tests, and bit-for-bit ARM64 ASM vs purego FIBC/sci/`TitanCert` parity through `F(10M)` (`ADR-0018`) |
+| `cpu-docker` | verifies zero `apt-get` in `CPU/Dockerfile`, builds multi-arch `linux/amd64,linux/arm64` with deterministic `SOURCE_DATE_EPOCH`, asserts version symbols are injected, runs a calculation smoke test |
 | `cpu-fuzz` | weekly (and on demand) mutation fuzzing, 120s per target (all 7 fuzz targets) |
 
 Tool versions come from `scripts/tools.env`, the same file the local gates read.
@@ -365,24 +371,27 @@ Tool versions come from `scripts/tools.env`, the same file the local gates read.
 
 The local gate is the fast path; CI is the guarantee. Two gate scripts run the
 same core sequence (build, vet, test, lint, 90% coverage floor, govulncheck).
-One difference remains: `check.sh` has a step 3b that builds, vets
-and tests under `-tags gmp` when the libgmp headers are present
-(`scripts/check.sh`, the block headed `step "gmp build tag (-tags gmp)"`);
-`check.ps1` has no such step. CI closes that gap on every push.
+Two deliberate differences remain: `check.sh` adds step `1b` (zero AVX-512
+`zmm` check on `x86_64` module symbols + `PROTO-04` negative witness) and step
+`3b` that builds, vets and tests under `-tags gmp` when the libgmp headers are
+present; `check.ps1` has no counterpart for those two steps. CI closes that gap
+on every push.
 
-The race detector is **no longer** one of the differences (audit D4, 2026-09-03):
-`check.ps1` probes for `CGO_ENABLED` and a C compiler and adds `-race` when both
-are present — verified green on the 21 packages of the time (2026-09-03) on a Windows host. Without a C
-toolchain it runs the same suite without `-race`. Re-run 2026-09-07 on this
-host (`go1.27.0 windows/amd64`, `CGO_ENABLED=1`, MinGW-W64 gcc 16.1.0):
-`go test -race -count=1 ./...` exits 0 with `ok` on all packages (22 packages at that reading; now **24 packages** / `22` production / **49 edges** after adding `internal/fibc` for `"FIBC"` v1 and `internal/oracle` for `TitanCert v1.1`).
+The race detector is **required by default** in both gates (audit D4 2026-09-03,
+hardened by `PRE-13`): `check.ps1` probes `CGO_ENABLED=1` and a C compiler
+(`gcc`/`clang`), enables `-race` when both are present, and **fails hard** when
+unavailable unless the caller explicitly passes `-AllowNoRace`. Verified green
+on `2026-12-28` (`go1.27.5 windows/amd64` + WSL2 `go1.27.5 linux/amd64`,
+`CGO_ENABLED=1`): `go test -race -shuffle=on -count=1 ./...` exits 0 with `ok`
+on all **24 packages** (`22` production / **49 edges**, `92.0 %` total coverage,
+`0` lint issues, `0` reachable vulnerabilities).
 
 ```bash
-# CGO / Linux / macOS hosts (tests run WITH the race detector)
-./scripts/check.sh
+# CGO / Linux / macOS / WSL2 hosts (tests run WITH -race, step 1b zero-zmm, step 3b -tags gmp if libgmp present)
+bash scripts/check.sh
 
-# Windows hosts (with -race when CGO and a C compiler are detected, without otherwise)
-pwsh ./scripts/check.ps1
+# Windows hosts (PowerShell 5.1 and 7+; -race required by default, pass -AllowNoRace to opt out)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1
 ```
 
 Every step is a hard gate: build, vet, test, **lint** and the 90% coverage floor.
@@ -441,7 +450,8 @@ All environment variables use the `FIBCALC_` prefix (except the standard `NO_COL
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `FIBCALC_N` | Fibonacci index to compute | `100000000` |
-| `FIBCALC_ALGO` | Algorithm selection (`fast`, `matrix`, `fft`, `all`) | `all` |
+| `FIBCALC_ALGO` | Algorithm selection (`fast`, `matrix`, `fft`, `all`; plus `gmp` with `-tags gmp`) | `all` |
+| `FIBCALC_SEQUENCE` | Target sequence (`fib`, `lucas`, or `pair`) | `fib` |
 | `FIBCALC_TIMEOUT` | Calculation timeout | `5m` |
 
 ### Threshold Tuning
@@ -483,13 +493,14 @@ for a measurement, so the measurement is what gets stored and applied.
 | `FIBCALC_QUIET` | Suppress all non-essential output | `false` |
 | `FIBCALC_CALCULATE` | Display the computed Fibonacci value in $O(1)$ scientific notation | `false` |
 | `FIBCALC_OUTPUT` | Write result atomically to file path | (none) |
-| `FIBCALC_FORMAT` | Output format: `none`, `bin` (`"FIBC"` v1), or `sci` ($O(1)$ scientific) | `none` |
+| `FIBCALC_FORMAT` | Output format: `none`, `bin` (`"FIBC"` v1 / `"LUCC"` v1), or `sci` ($O(1)$ scientific) | `none` |
 | `FIBCALC_PRECISION` | Significant digits for scientific notation (`1..34`, half-to-even) | `7` |
 | `FIBCALC_LIST` | Streaming Fibonacci list (`N`, `A..B`, or `n1,n2,...`) | (none) |
 | `FIBCALC_RANGE` | Streaming contiguous inclusive Fibonacci range (`A..B`) | (none) |
 | `FIBCALC_TUI` | Launch interactive TUI dashboard | `false` |
 | `FIBCALC_TUI_THEME` | TUI palette; `high-contrast` for the accessible variant, empty for the dark default | (dark) |
 | `FIBCALC_MACHINE_OUTPUT` | Emit machine-readable output (same as `--machine`) | `false` |
+| `FIBCALC_PROGRESS_STDERR` | Emit machine-parseable `[worker]` progress lines on stderr when `N >= 1,000,000` | `false` |
 | `FIBCALC_MEMORY_LIMIT` | Memory budget ceiling; pre-flight piecewise estimator (`15.81 GiB` @ 10B, `26.10 GiB` @ 50B, `38.22 GiB` @ 100B) aborts if exceeded, and `0 < limit < 48 GiB` selects automatic Compact NTT mode (`ADR-0017`). Suffix is a **single letter** `K`/`M`/`G`/`T` (case-insensitive), e.g. `4G`, `44G`, `512M`, `1T` — `4GB` is rejected | (unbounded) |
 | `FIBCALC_GC_CONTROL` | GC control during calculation: `auto`, `aggressive`, `disabled` | `auto` |
 | `FIBCALC_LOG_LEVEL` | Diagnostic log verbosity on stderr: `off`, `error`, `warn`, `info`, `debug` (flag `--log-level`) | `off` |

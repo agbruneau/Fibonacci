@@ -8,8 +8,8 @@ E10-R5 / Sprint S4-T5.
 
 | OS | Architecture | CGO | Race detector | Local verification |
 |---|---|---|---|---|
-| Linux | amd64 | ✅ required for `-race` and `gmp` | ✅ via gcc | `make test` (native race) |
-| Linux | arm64 | ❌ disabled | ❌ (cross-compile only) | `make build-all` (build only) |
+| Linux | amd64 | ✅ required for `-race` and `gmp` | ✅ via gcc | `make test` / `scripts/check.sh` (native race + CI `cpu-gate`) |
+| Linux | arm64 | ✅ native in CI (`cpu-arm64`) / ❌ cross-compile | ✅ native in CI (`ubuntu-24.04-arm`) | CI `cpu-arm64` (`-race` + purego parity through `F(10M)`) & `make build-all` |
 | Windows | amd64 | ✅ required for `-race` (via MinGW) | ✅ via MinGW gcc if installed | `make test` or `go test -race` |
 | Windows | arm64 | ❌ disabled when cross-compiling | ❌ (cross-compile only) | `make build-windows-arm64` (build only) |
 | macOS | amd64 | ✅ for `-race` | ✅ via clang | `make test` (native race) |
@@ -24,9 +24,11 @@ until 2026-11-07, although this paragraph already claimed it). Since
 2026-11-07 the same job also runs `GOOS=linux GOARCH=386 go vet ./...`, which
 type-checks the test files: three 64-bit constants had kept
 `internal/bigfft`'s tests from compiling on 386 while the build step stayed
-green. The full suite, `GOARCH=386 go test ./...`, passed that day on a
-Windows amd64 host (which runs 386 binaries natively) once four tests that
-assumed a 64-bit word were fixed; CI does not run it.
+green. The full suite, `GOARCH=386 go test -count=1 ./...` (`24/24` packages), passed on
+a Windows amd64 host (which runs 386 binaries natively) on 2026-11-07 and was
+re-verified green across all 24 packages on **2026-12-28** after fixing four
+64-bit word/heap assumptions in `config`, `fibc`, `fibonacci`, and `oracle`
+tests; CI checks compilation and `go vet`, not 32-bit execution.
 
 What blocked it was not a design limit but a **compile
 error**: `maxReasonableWords = 1 << 60`, declared twice
@@ -59,25 +61,41 @@ statement of support.
   `negVV` using baseline x86-64 instructions (`ADCQ`, `SBBQ`, `SHLQ`/`SHRQ`/`ORQ`,
   `MULQ`, `NEGQ`/`NOTQ`) with `//go:noescape`, **zero `unsafe` imports**, and
   **zero `go:linkname`**.
-- **Pure-Go fallback** (EVAL-21): `internal/bigfft/arith_purego.go`
-  (`//go:build !amd64 || purego`) implements the same nine functions in pure Go
-  with `math/bits` (4×-unrolled carry/borrow loops). Built automatically on
-  non-amd64 targets (`arm64`, `386`, `arm`, `riscv64`, `ppc64le`, etc.) and
-  explicitly on `amd64` under `-tags purego`. `go test -tags purego -race ./...`
-  passes cleanly across all packages.
+- **Native amd64 NTT & 192-bit Garner kernels** (`internal/bigfft/ntt_dispatch_amd64.go` +
+  `internal/bigfft/ntt_kernels_amd64.s`, `//go:build amd64 && !purego`, [ADR-0018](adr/0018-ntt-asm-amd64-arm64.md)):
+  dispatches at runtime via `golang.org/x/sys/cpu` (`HasBMI2 && HasADX`) to 20
+  BMI2/ADX assembly kernels (`MULXQ`, `ADCXQ`/`ADOXQ`, branchless `LEAQ`+`CMOV`,
+  **zero AVX-512 `zmm`** enforced by `scripts/check.sh` step `1b`), falling back
+  automatically to `ntt_*Ref` on older x86-64 CPUs.
+- **Native arm64 kernels** ([ADR-0018](adr/0018-ntt-asm-amd64-arm64.md)):
+  `internal/bigfft/arith_arm64.go` + `arith_arm64.s` (`//go:build arm64 && !purego`)
+  provides exact 9-kernel parity with `arith_amd64.s`, and
+  `ntt_dispatch_arm64.go` + `ntt_kernels_arm64.s` provides 20 baseline ARMv8
+  (`MUL`/`UMULH`/`ADDS`/`ADCS`/`SUBS`/`SBCS`/`CSEL`) NTT & 192-bit Garner
+  kernels. Validated with `-race` and purego parity through `F(10M)` on the
+  native ARM64 CI runner (`cpu-arm64`, `ubuntu-24.04-arm`).
+- **Pure-Go fallback** (EVAL-21): `internal/bigfft/arith_purego.go` and
+  `internal/bigfft/ntt_kernels_generic.go` (`//go:build (!amd64 && !arm64) || purego`)
+  implement the same arithmetic and NTT/Garner kernels in pure Go with
+  `math/bits`. Built automatically on non-amd64/non-arm64 targets (`386`, `arm`,
+  `riscv64`, `ppc64le`, etc.) and explicitly on `amd64`/`arm64` under
+  `-tags purego`. `go test -tags purego -race ./internal/bigfft/ ./internal/fibonacci/`
+  passes cleanly.
 
-**Consequence**: the binary built for `linux/arm64` or `darwin/arm64`
-is functionally equivalent; raw arithmetic performance is
-slightly lower (5-10% gap expected on very large `big.Int`s,
-not formally profiled to date).
+**Consequence**: `linux/arm64`, `windows/arm64`, and `darwin/arm64` binaries
+ship native ARMv8 assembly kernels with full parity against `amd64` and
+`-tags purego`; only 32-bit/other targets or explicit `-tags purego` builds
+fall back to pure Go.
 
 ### 2.2 `internal/config/hardware.go`
 
 - No `//go:build`: `DetectHardwareHeuristic()` branches at run time on
   `runtime.GOARCH` and consults `golang.org/x/sys/cpu` (`HasAVX512F`,
   `HasAVX2`) only for `amd64`/`386`; every other architecture stays at
-  `SIMDNone`. **No code path in `internal/bigfft` depends on it**: the
-  FFT dispatch never consults `SIMDKind`. The result has two
+  `SIMDNone`. **No code path in `internal/bigfft` depends on `SIMDKind`** (AVX2/AVX-512
+  are never used — `0 zmm`); separately, `internal/bigfft/ntt_dispatch_amd64.go`
+  consults `cpu.X86.HasBMI2 && cpu.X86.HasADX` to enable its 20 scalar BMI2/ADX
+  NTT/Garner kernels (`ADR-0018`). The `DetectHardwareHeuristic()` result has two
   consumers, both in `internal/config`:
   - `HeuristicKey()` (`hardware.go:HardwareHeuristic.HeuristicKey`) /
     `CurrentHardwareHeuristicKey()` (`hardware.go:CurrentHardwareHeuristicKey`) —
@@ -99,7 +117,7 @@ not formally profiled to date).
 - Enabled via `go build -tags gmp`; requires `libgmp-dev` at build
   and run time.
 - Disabled by default. The `Dockerfile` (production image) builds with
-  `CGO_ENABLED=0` and only installs `make` (no `gcc` or `libgmp-dev`), so it
+  `CGO_ENABLED=0` and zero `apt-get` installs (`STR-02`, no `gcc` or `libgmp-dev`), so it
   cannot build this backend.
   Only `.devcontainer/devcontainer.json` installs `libgmp-dev` (development
   workstation); the `gmp` tag must then be added explicitly to the
@@ -120,7 +138,7 @@ not formally profiled to date).
   and the calibration sweeps. Deadlines, timeouts and timestamps stay on
   `time`.
 - `TestResolution` (`clock_test.go`) fails if the smallest observable step
-  exceeds 50 µs; the CI `gate` job runs it on `windows-latest`.
+  exceeds 50 µs; the CI `cpu-gate` job runs it on `windows-latest`.
 
 ### 2.5 `internal/bigfft/ntt_words_64.go` & `ntt_words_32.go`
 
@@ -139,7 +157,7 @@ not formally profiled to date).
 ### 2.6 `internal/fibc/limbs_64.go` & `limbs_32.go`
 
 - Split by the same word-size build tags (`ADR-0017 D5`) with **zero `unsafe`**
-  and strict little-endian canonical wire format (`"FIBC"` v1):
+  and strict little-endian canonical wire format (`"FIBC"` v1 and `"LUCC"` v1):
   - `limbs_64.go` (`//go:build !386 && !arm && !mips && !mipsle`): streams
     `big.Word` slices in `256 KiB` buffers (`4,096`-word batches) using a
     `4×`-unrolled `encodeWordsLE64` loop over `binary.LittleEndian.PutUint64`.
@@ -237,18 +255,12 @@ all six targets exit 0.
   `docs/audits/bench-baseline.txt` come from an amd64 host. An
   arm64 benchmark needs an Apple Silicon or ARM Linux workstation.
 - **GMP not tested when cross-compiling**: the `gmp` tag requires CGO, so no
-  cross target exercises it. The only **automated** check is step 3b of
-  `scripts/check.sh`, which triggers only if `/usr/include/gmp.h` or
-  `/usr/include/x86_64-linux-gnu/gmp.h` exists. The **first** guard is specific
-  neither to a distribution nor to an architecture — `/usr/include/gmp.h` is
-  the default header path of a `libgmp` installed by the package
-  manager, amd64 and arm64 alike; the second covers only the Debian/Ubuntu amd64
-  multiarch path. What the repository supports claiming is the shape of the
-  guard (`scripts/check.sh`, step 3b), not the list of hosts where it passes:
-  no host is exercised here. `check.ps1` has no equivalent of this step.
-  A manual build
-  `go build -tags gmp` remains possible on any CGO host with libgmp, macOS included
-  (`brew install gmp`), but no script in the repository checks it.
+  cross target exercises it. The automated local check is step `3b` of
+  `scripts/check.sh`, which triggers when `gmp.h` is found under `/usr/include`,
+  `/usr/include/x86_64-linux-gnu`, `/usr/include/aarch64-linux-gnu`,
+  `/opt/homebrew/include`, or `/usr/local/include` (hard failure when present,
+  SKIP otherwise; verified green under WSL2 with `libgmp-dev`), complemented by
+  the CI `cpu-gmp` job on `ubuntu-latest`. `check.ps1` has no equivalent of this step.
 - **WebAssembly**: not supported, but **not** because of the compute core.
   Verified on 2026-08-09, re-verified on 2026-09-04 (`go1.27.0`, same results):
   the compute core compiles for both WASM targets —
@@ -269,11 +281,12 @@ all six targets exit 0.
   `internal/invariants_test.go`. Specifically: `internal/bigfft/fft.go` uses
   `bits.UintSize`, `internal/bigfft/fft_cache.go` encodes words via a
   stack-allocated `binary.LittleEndian.PutUint64` buffer, `internal/bigfft`
-  vector arithmetic uses `arith_amd64.s` / `arith_purego.go` (no `go:linkname`),
-  `internal/bigfft/ntt_*.go` and `internal/fibc/*.go` use zero `unsafe`, and
-  `internal/clock/clock_windows.go` uses typed
-  `windows.GetSystemTimePreciseAsFileTime(&ft)`. The only remaining `unsafe`
-  references live in arena aliasing unit tests
+  `internal/bigfft` vector arithmetic and NTT/Garner kernels use
+  `arith_{amd64,arm64}.s` / `ntt_kernels_{amd64,arm64}.s` / `arith_purego.go`
+  (no `go:linkname`, `0 zmm`), `internal/bigfft/ntt_*.go` and `internal/fibc/*.go`
+  use zero `unsafe`, and `internal/clock/clock_windows.go` uses typed
+  `windows.GetSystemTimePreciseAsFileTime(&ft)`. The only `unsafe` imports in
+  the module live in two arena-aliasing unit tests
   (`internal/fibonacci/memory/arena_test.go`,
   `internal/fibonacci/state_pool_arena_test.go`).
 - **32-bit**: compiles since 2026-09-07, not tested by CI and not distributed; see §1.

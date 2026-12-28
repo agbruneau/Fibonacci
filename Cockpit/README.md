@@ -1,10 +1,10 @@
 # `FibCockpit v1.3` (`Cockpit/`) — Cockpit Web Local Windows 11 pour `CPU/`, `GPU/` et `Colab/`
 
-> **Monorepo [`agbruneau/Fib`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · [`GPU/` (`fibtitan`)](../GPU/README.md) · [`Colab/` (`fibcolab`)](../Colab/README.md) · **`Cockpit/` (`FibCockpit v1.3`, ici)**
+> **Monorepo [`agbruneau/Fibonacci`](../README.md)** · [`CPU/` (`fibcalc`)](../CPU/README.md) · [`GPU/` (`fibtitan`)](../GPU/README.md) · [`Colab/` (`fibcolab`)](../Colab/README.md) · **`Cockpit/` (`FibCockpit v1.3`, ici)**
 
 `FibCockpit v1.3` (`module github.com/agbruneau/Fib/Cockpit`, Go `1.26.1`, **`0` dépendance tierce Go**, **`0` `go.sum`**) est l'interface Web locale du monorepo `Fib`. Elle réunit dans un seul exécutable autonome (`cockpit.exe`, avec SPA React `19+` / TypeScript / Vite `8+` embarquée par `//go:embed -tags embed_web`) le diagnostic matériel, la planification pré-vol, l'exécution multi-moteurs (`--sequence fib|lucas|pair`) avec progression temps réel SSE universelle (`stderr` `[worker]` sur `CPU`, `GPU` `inproc`/`cpu`/`cuda` et `Colab`/`SSH`), la gestion confinée des checkpoints OOC (`fibtitan-ckpt-v1`), la vérification cryptographique avec inspecteur visuel SVG **`MerkleProofTree`** (`TitanCert v1.1` / `v1.2`, trames `"FIBC"` v1 & `"LUCC"` v1, identité de Pell et RFC 6962), le pilotage `--provider ssh` (`USD/h`) et l'historique des calculs sur [`CPU/`](../CPU/README.md), [`GPU/`](../GPU/README.md) et [`Colab/`](../Colab/README.md) en boîte noire — sans aucun import Go croisé.
 
-> **Politique `0 CU / 0 USD` par défaut & confinement local strict** : `cockpit.exe` écoute exclusivement sur `127.0.0.1:<port>` (hors-ligne absolu, `0` CDN, `0` télémétrie, `0` cookie). Le démarrage, le diagnostic (`doctor`/`auth-check`), la planification (`plan`), les builds locaux, la gestion des checkpoints, la vérification d'artefacts et **`100 %` des tests automatisés consomment `0 CU / 0 USD`**. Toute action distante payante exige une double barrière (`confirm_spend_cu: true` / `confirm_spend: true` + modale `<dialog>` native unifiée `ColabConfirmModal`, `--max-cu` défaut `10.0` / `1.0` pour `probe`, `--max-usd` défaut `5.00` borné `(0, 100.0]` et `--timeout <= 12h` sur SSH avec notice de résiliation manuelle fournisseur), et la politique disque **`D-08`** ne laisse par défaut `0 o` de `.fibc` résiduel.
+> **Politique `0 CU / 0 USD` par défaut & confinement local strict** : `cockpit.exe` écoute exclusivement sur `127.0.0.1:<port>` (hors-ligne absolu, `0` CDN, `0` télémétrie, `0` cookie). Le démarrage, le diagnostic (`doctor`/`auth-check`), la planification (`plan`), les builds locaux, la gestion des checkpoints, la vérification d'artefacts et **`100 %` des tests automatisés consomment `0 CU / 0 USD`**. Toute action distante payante exige une double barrière (`confirm_spend_cu: true` / `confirm_spend: true` + modale `<dialog>` native unifiée `ColabConfirmModal`, `--max-cu` défaut `10.0` / `1.0` pour `probe`, `--max-usd` défaut `5.00` borné `(0, 100.0]` et `--timeout <= 12h` sur SSH avec notice de résiliation manuelle fournisseur), et la politique disque **`D-08`** ne laisse par défaut `0 o` de `.fibc`/`.lucc` résiduel.
 
 ---
 
@@ -46,8 +46,8 @@ L'interface adopte une direction visuelle de salle de contrôle sobre, ergonomiq
 
 ## Prérequis
 
-- **Go `>= 1.26.1`** + compilateur C (`gcc`/`clang`, `CGO_ENABLED=1`) pour `-race`.
-- **Node `>= 22`** et **`pnpm`** : requis **uniquement** pour compiler, linter et tester le frontend (`Cockpit/web/`) ; zéro dépendance Node à l'exécution de `cockpit.exe`.
+- **Go `>= 1.26.1`** + compilateur C (`gcc`/`clang`, `CGO_ENABLED=1`) pour `-race` ; outils qualité épinglés dans [`scripts/tools.env`](scripts/tools.env) (`golangci-lint@v2.15.0`, `govulncheck@v1.7.0`).
+- **Node `>= 22`** et **`pnpm`** (`11.10.0` en CI) : requis **uniquement** pour compiler, linter et tester le frontend (`Cockpit/web/`) ; zéro dépendance Node à l'exécution de `cockpit.exe`.
 - **WSL2 Ubuntu** (recommandé sur Windows 11) : optionnel pour `CPU/` natif Windows et `GPU/ inproc`, requis pour `fibtitan-cpu`, `fibtitan-cuda`, `fibcalc-gmp` et `Colab/` (`google-colab-cli` ADC).
 - **Playwright** : Chromium (`pnpm --dir web exec playwright install chromium`) ou Microsoft Edge / Google Chrome déjà présents sous Windows 11 pour la suite E2E locale.
 
@@ -58,7 +58,7 @@ L'interface adopte une direction visuelle de salle de contrôle sobre, ergonomiq
 ### Windows 11 (PowerShell 5.1)
 
 ```powershell
-# Depuis C:\Github\Fib\Cockpit
+# Depuis C:\Github\Fibonacci\Cockpit
 # 1. Compiler le frontend et le binaire autonome embarqué (-tags embed_web)
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
@@ -78,7 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\check.ps1 -GoOnly
 ### Linux / WSL2 Ubuntu
 
 ```bash
-# Depuis /mnt/c/Github/Fib/Cockpit (WSL2 local sans Node Linux natif)
+# Depuis /mnt/c/Github/Fibonacci/Cockpit (WSL2 local sans Node Linux natif)
 # check.sh rejette explicitement les shims Windows /mnt/* pour pnpm et exécute Go + py_compile (0 CU)
 bash scripts/check.sh --go-only
 
@@ -93,15 +93,13 @@ make check
 ## Garanties de sécurité & politique `0 CU`
 
 - **Boucle locale stricte (`SEC-CKP-01`)** : refus de démarrer (`ExitUsage = 2`) sur toute adresse autre que `127.0.0.1`, `localhost` ou `::1`.
-- **Auth & anti-CSRF (`SEC-CKP-02`)** : allowlist `Host`, jeton CSPRNG `256` bits en `<meta name="cockpit-token">` (`Cache-Control: no-store`) vérifié en temps constant (`X-Cockpit-Token`) sur tous `/api/v1/*` — y compris le flux **`fetch()` streaming SSE** `GET /api/v1/events` (`0` `EventSource`, `0` cookie, `0` secret en URL) — et `net/http.CrossOriginProtection` + `Origin`/`Sec-Fetch-Site` sur les mutations ; téléchargements protégés par ticket à usage unique `30s`.
-- **CSP stricte & confinement (`SEC-CKP-03`..`05`)** : `default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'` + `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `CORP`/`COOP`/`Permissions-Policy` ; confinement Windows `os.OpenRoot` (`spillRoot.RemoveAll`), spill WSL2 `ext4` `/var/tmp/fibcockpit/`, zéro shell (`SEC-EXEC-01`), tampons `stdout`/`stderr` bornés.
+- **Auth & anti-CSRF (`SEC-CKP-02`)** : allowlist `Host`, jeton CSPRNG `256` bits en `<meta name="cockpit-token">` (`Cache-Control: no-store`) vérifié en temps constant (`X-Cockpit-Token`) sur tous `/api/v1/*` (hors `GET /api/v1/health` et téléchargement par ticket `30s`) — y compris le flux **`fetch()` streaming SSE** `GET /api/v1/events` (`0` `EventSource`, `0` cookie, `0` secret en URL) — et `net/http.CrossOriginProtection` + `Origin`/`Sec-Fetch-Site` sur les mutations ; téléchargements protégés par ticket à usage unique `30s`.
+- **CSP stricte & confinement (`SEC-CKP-03`..`05`)** : `default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'` + `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `CORP`/`COOP`/`Permissions-Policy` ; confinement Windows `os.OpenRoot` (`spillRoot.RemoveAll`), spill WSL2 `ext4` `/var/tmp/fibcockpit/`, zéro shell (`SEC-EXEC-01`), tampons `stdout`/`stderr` bornés.
 - **Garde-fou CU / USD (`EF-CKP-08`, `SEC-P2-02`)** : `0 CU / 0 USD` hors consentement explicite (`confirm_spend_cu: true` + `gpu_tier` + `max_cu` `(0, 50.0]` défaut `10.0` + `burn_rate` sur tiers non mesurés pour Colab ; `confirm_spend: true` + `hourly_rate_usd > 0` + `max_usd` `(0, 100.0]` défaut `5.00` + `timeout_sec <= 43200` + validation stricte anti-injection `-` pour SSH), boutons permanents `Stop session` / `Purger orphelins` / `Stop all` à `0 CU`, et arrêt automatique `fibcolab stop` en cas d'annulation ou de fermeture du serveur.
 
 ---
 
 ## Références
 
-- Spécification programme (monorepo) : [`../PRD.md`](../PRD.md)
-- Plan d'implémentation programme : [`../PLAN.md`](../PLAN.md)
 - Guide du monorepo `Fib` : [`../README.md`](../README.md)
 - Moteurs pilotés en boîte noire : [`../CPU/README.md`](../CPU/README.md) · [`../GPU/README.md`](../GPU/README.md) · [`../Colab/README.md`](../Colab/README.md)

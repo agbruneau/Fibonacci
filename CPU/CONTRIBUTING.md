@@ -30,17 +30,18 @@ This project adheres to a code of conduct. By participating, you are expected to
 1. **Fork the repository** on GitHub
 2. **Clone your fork** locally:
    ```bash
-   git clone https://github.com/YOUR-USERNAME/Fib.git
-   cd Fib/CPU
+   git clone https://github.com/YOUR-USERNAME/Fibonacci.git
+   cd Fibonacci/CPU
    ```
 3. **Add the upstream remote**:
    ```bash
-   git remote add upstream https://github.com/agbruneau/Fib.git
+   git remote add upstream https://github.com/agbruneau/Fibonacci.git
    ```
 
-   FibCalc lives in the `CPU/` folder of `agbruneau/Fib`, alongside FibTitan
-   (`GPU/`); run every command below from `CPU/`. The Go module path is
-   `github.com/agbruneau/Fib/CPU` (matching `github.com/agbruneau/Fib/GPU`).
+   FibCalc lives in the `CPU/` folder of `agbruneau/Fibonacci`, alongside FibTitan
+   (`GPU/`), FibColab (`Colab/`), and FibCockpit (`Cockpit/`); run every command
+   below from `CPU/`. The Go module path is
+   `github.com/agbruneau/Fib/CPU` (matching `github.com/agbruneau/Fib/{GPU,Colab,Cockpit}`).
 
 ## Development Setup
 
@@ -100,7 +101,7 @@ go build -o build/fibcalc ./cmd/fibcalc
 | `make bench-baseline` | Refresh `docs/audits/bench-baseline.txt` (1x warm-up + `-count=8 -benchtime=3x`) |
 | `make bench-versioned` | Fixed-flag benchmark snapshot + Git/Go metadata (`build/bench/`, see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)) |
 | `make fuzz-smoke` | Run short smoke pass across all 7 fuzz targets (including `FuzzNTTMulSqr`) |
-| `make stats`      | Print canonical package and LOC counts (24 packages, 149 prod + 1 asm / 159 test files) |
+| `make stats`      | Print canonical package and LOC counts (24 packages, 157 prod `.go` + 4 asm `.s` / 165 test files) |
 | `make lint`       | Run linter               |
 | `make format`     | Format code              |
 | `make check`      | Pre-commit gate — delegates to `bash scripts/check.sh` |
@@ -183,9 +184,11 @@ perf(bigfft): optimize FFT butterfly operations
    pwsh ./scripts/check.ps1
    ```
 
-   The two scripts are not equivalent: `check.sh` adds a step 3b that builds/vets/tests
-   under `-tags gmp` when the libgmp headers are present, which `check.ps1` has no
-   counterpart for. On the race detector, both gates require `-race` by default:
+   The two scripts are not equivalent: `check.sh` adds step `1b` (zero AVX-512 `zmm`
+   check on x86-64 module symbols + `PROTO-04` negative witness) and step `3b` that
+   builds/vets/tests under `-tags gmp` when the libgmp headers are present, which
+   `check.ps1` has no counterpart for. On the race detector, both gates require `-race`
+   by default:
    `check.ps1` probes for `CGO_ENABLED=1` and a C compiler and fails hard when
    unavailable unless the caller explicitly passes `-AllowNoRace`.
    Prefer `check.sh` (via WSL on Windows) before anything touching
@@ -212,7 +215,7 @@ perf(bigfft): optimize FFT butterfly operations
 ### Review rule
 
 Written on 2026-09-23 (EVAL-20). While the project has a single maintainer, a
-pull request stays open at least until the five CI jobs are green **and** its
+pull request stays open at least until the CI jobs are green **and** its
 diff has been read outside the tool that produced it — a change written with an
 AI assistant is reviewed in the GitHub diff view or a local `git diff`, not only
 in the assistant's own summary. From the second regular contributor on, every
@@ -297,10 +300,10 @@ The project uses the Decorator pattern. To add a new algorithm, you only need to
    ```
 
    Only prefixes listed in [`docs/audits/INDEX.md`](docs/audits/INDEX.md) may be
-   cited, and an audit report is archived under `docs/audits/` when its work is
-   done rather than deleted. Roughly 350 identifiers in this code base pointed
-   at reports that no longer existed anywhere in the tree; the index and that
-   rule are what make them resolvable (audit DOC-01).
+   cited: point-in-time audit reports are purged from the working tree after
+   remediation (remaining in Git history), while durable decisions are recorded
+   in `docs/adr/` and `CHANGELOG.md`, and `docs/audits/INDEX.md` keeps every
+   prefix resolvable (enforced by `TestAuditIdentifiersResolve`, audit DOC-01).
 
 4. **Language.** The language follows the genre of the document:
    - **French** for narrative: `README.md`, `CHANGELOG.md`, the ADRs

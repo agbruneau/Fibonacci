@@ -1,6 +1,6 @@
-# FibCPU Architecture — Detailed Reference
+# FibCalc (`CPU/`) Architecture — Detailed Reference
 
-> **Monorepo [`agbruneau/Fib`](../../../README.md)** · [`CPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`GPU/` (FibTitan)](../../../GPU/README.md)
+> **Monorepo [`agbruneau/Fibonacci`](../../../README.md)** · [`CPU/` (FibCalc)](../../README.md) › **`docs/architecture/` (here)** · [`GPU/` (FibTitan)](../../../GPU/README.md) · [`Colab/`](../../../Colab/README.md) · [`Cockpit/`](../../../Cockpit/README.md)
 
 This directory holds the detailed architecture documentation of the FibCalc project: technical diagrams, data flows, and the invariant validation record (§5). The ADRs (Architectural Decision Records) do not live here but in [`docs/adr/`](../adr/); §4 below gives only their index.
 

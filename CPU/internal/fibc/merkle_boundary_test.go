@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,7 +199,7 @@ func TestStreamFrameAndHashAndMerkle(t *testing.T) {
 
 	// Build a multi-chunk payload (~2.3 MiB) so Merkle spans 3 chunks at 1 MiB.
 	const chunkBytes = MinMerkleChunkBytes
-	nWords := (2*chunkBytes + 300_000) / 8
+	nWords := (2*chunkBytes + 300_000) / (bits.UintSize / 8)
 	words := make([]big.Word, nWords)
 	for i := range words {
 		words[i] = big.Word(uint64(i)*6364136223846793005 + 1442695040888963407)
@@ -398,10 +399,12 @@ func TestFormatScientific61ExactAndBoundaries(t *testing.T) {
 
 	// Test >8 topLimbs trimming in normalizeSci61Inputs (both exact and inexact)
 	big10Limbs := new(big.Int).Lsh(big.NewInt(1), 64*9+10)
-	bl10 := WordsBitLen(big10Limbs.Bits())
-	all10 := make([]uint64, len(big10Limbs.Bits()))
-	for i, w := range big10Limbs.Bits() {
-		all10[i] = uint64(w)
+	bits10 := big10Limbs.Bits()
+	bl10 := WordsBitLen(bits10)
+	numLimbs10 := wordsLimbCount(bits10)
+	all10 := make([]uint64, numLimbs10)
+	for i := range numLimbs10 {
+		all10[i] = wordLimbAt(bits10, i)
 	}
 	if got, sErr := FormatScientific61(bl10, all10, true, 15); sErr != nil || got == "" {
 		t.Errorf("FormatScientific61(10 limbs exact): (%q, %v)", got, sErr)
@@ -470,11 +473,15 @@ func TestFormatScientific61ExactAndBoundaries(t *testing.T) {
 
 	// Cover high-bit words (>= 2*p), trailing zeros in words, multi-word exact midpoint, and Write/Stream edge cases
 	p63 := uint64((1 << 63) - 25)
-	hiWords := []big.Word{^big.Word(0), ^big.Word(0), ^big.Word(0), 0}
+	wordsPerLimb := 64 / bits.UintSize
+	hiWords := make([]big.Word, 3*wordsPerLimb+1)
+	for i := range 3 * wordsPerLimb {
+		hiWords[i] = ^big.Word(0)
+	}
 	if got, rErr := ReduceWordsModPrimes(hiWords, []uint64{p63, 1_000_000_007}); rErr != nil || len(got) != 2 {
 		t.Errorf("ReduceWordsModPrimes(hiWords): (%v, %v)", got, rErr)
 	}
-	allOnes := new(big.Int).SetBits(hiWords[:3])
+	allOnes := new(big.Int).SetBits(hiWords[:3*wordsPerLimb])
 	var onesBuf bytes.Buffer
 	_ = WriteBigInt(&onesBuf, 200, allOnes)
 	if fs, iErr := InspectSingleFrame(bytes.NewReader(onesBuf.Bytes()), []uint64{p63}); iErr != nil || fs.Limbs != 3 {

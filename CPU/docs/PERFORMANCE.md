@@ -21,11 +21,23 @@ rest of [`docs/audits/`](audits/) holds targeted ABBA/A/B runs (Takahashi
 memclr, micro-benchmark stability) and resident-memory / CLI wall-clock readings
 (`mem-baseline-2026-12.txt`, `mem-baseline-2026-09.txt`).
 
-**Current baseline (`2026-12-08`, commit `5b93e9a`, `ADR-0016`).**
-Medians of 8 samples × `-benchtime=3x` after 1 discarded warm-up pass, computed
-by `benchstat` from [`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt)
+**Active baseline (`2026-12-23`, commit `3ee7735`, `go1.27.5 linux/amd64`).**
+[`docs/audits/bench-baseline.txt`](audits/bench-baseline.txt) was refreshed on
+`2026-12-23` after the `bigfft`/`fibc` pooling wave and `github.com/agbruneau/Fib/CPU`
+PGO regeneration (`go1.27.5 linux/amd64`, Intel Core Ultra 9 275HX, `GOMAXPROCS=24`,
+1× warm-up discarded then `-count=8 -benchtime=3x`): geomean **`1.825 ms`** (`−0.21 %` vs `5b93e9a`),
+**`680.8 KiB`** (`−6.43 %`), and **`216.1 allocs/op`** (**`−41.51 %`**):
+
+| N | Fast Doubling | Matrix Exp. | FFT-Based |
+|---|---|---|---|
+| 100,000 | **84.63 µs** / 15.53 KiB, 13.5 allocs | 215.6 µs / 80.76 KiB, 76.5 allocs | 441.4 µs / 131.4 KiB, 236.0 allocs |
+| 1,000,000 | **1.774 ms** / 348.3 KiB, 73.0 allocs | 3.175 ms / 1.064 MiB, 152.5 allocs | 2.112 ms / 697.3 KiB, 397.5 allocs |
+| 10,000,000 | **10.84 ms** / 7.401 MiB, 781.5 allocs | 18.80 ms / 13.18 MiB, 1,088.5 allocs | 11.53 ms / 6.879 MiB, 1,118.5 allocs |
+
+**Prior `ADR-0016` baseline (`2026-12-08`, commit `5b93e9a`).**
+Medians of 8 samples × `-benchtime=3x` after 1 discarded warm-up pass
 (`go1.27.4 linux/amd64`, Intel Core Ultra 9 275HX, `GOMAXPROCS=24`, commit `5b93e9a` +
-regenerated `cmd/fibcalc/default.pgo`), alongside the controlled pre/post delta vs
+PGO), alongside the controlled pre/post delta vs
 `a3e9b13` on the same idle host (`docs/audits/audit-et-bench-2026-12-08.md`, archived in Git history — see [`docs/audits/INDEX.md`](audits/INDEX.md)):
 
 | N | Fast Doubling | Matrix Exp. | FFT-Based |
@@ -42,7 +54,7 @@ offset by −12.6 % to −17.4 % lower latency at `10M` and **−66.4 % `B/op`**
 
 ### Hybrid Fermat + 3-Prime 64-bit `5-smooth` NTT Scale Benchmarks (`100M..100B`, `2026-12-15`, `ADR-0017`)
 
-Measured serially without contention (`0 CU`, `0` swap, `Intel Core Ultra 9 275HX` 24C/24T, 63.38 GiB DDR5, WSL2 `52G` RAM `go1.26.1` and native Windows 11 `go1.27.5` post-`wsl --shutdown`). All four giant milestones (`1B`, `10B`, `50B`, `100B`) match `FibCPUGPU` CUDA `SHA-256` `"FIBC"` v1 **64/64 exact**:
+Measured serially without contention (`0 CU`, `0` swap, `Intel Core Ultra 9 275HX` 24C/24T, 63.38 GiB DDR5, WSL2 `52G` RAM `go1.26.1` and native Windows 11 `go1.27.5` post-`wsl --shutdown`). All four giant milestones (`1B`, `10B`, `50B`, `100B`) match `GPU/` (`fibtitan` CUDA, formerly `FibCPUGPU`) `SHA-256` `"FIBC"` v1 **64/64 exact**:
 
 | N | Mode | WSL2 `calc` / `wall` (`bin`) | WSL2 `VmHWM` | Win `calc` / `wall` | Win `PeakWS` | `SHA-256[:12]` |
 |---:|---|---:|---:|---:|---:|---|
@@ -422,7 +434,7 @@ If the estimate exceeds the limit, the tool exits immediately with exit code 4 (
 
 Since the 100% binary `"FIBC"` v1 convergence, `fibcalc` eliminates all base-10 conversion and the legacy `--last-digits` / `modular.go` path in favor of:
 
-- **Canonical binary output (`-format bin`, `internal/fibc`, `ADR-0017 D5`)**: streams a 24-byte little-endian header plus normalized `uint64_le` limbs over a **`256 KiB` `StreamWriter`** writing `4×`-unrolled `4,096`-word batches (`binary.LittleEndian.PutUint64`, **`0 unsafe`**), matching `FibPolyglotte`, `FibGPU`, and `FibCPUGPU` byte for byte (`10B` binary streaming `9.97 s` in WSL2 vs `13.56 s` previously).
+- **Canonical binary output (`-format bin`, `internal/fibc`, `ADR-0017 D5`)**: streams a 24-byte little-endian header plus normalized `uint64_le` limbs (`"FIBC"` v1 for `fib`, `"LUCC"` v1 for `lucas`, bi-frame stream for `pair`) over a **`256 KiB` `StreamWriter`** writing `4×`-unrolled `4,096`-word batches (`binary.LittleEndian.PutUint64`, **`0 unsafe`**), matching `GPU/` (`fibtitan`) byte for byte (`10B` binary streaming `9.97 s` in WSL2 vs `13.56 s` previously).
 - **Streaming lists and ranges (`-list`, `-range`)**: computes `0..N`, contiguous ranges `A..B` (initialized by one Fast Doubling call followed by in-place binary additions on 2 rolling buffers in $O(B)$ RAM), or arbitrary index lists `n1,n2,...` in `none`, `bin`, or `sci` formats.
 
 ```bash
@@ -439,7 +451,7 @@ fibcalc -list 0..10000 -format sci -precision 7 -q
 
 ### 10. Profile-Guided Optimization (`cmd/fibcalc/default.pgo`)
 
-`cmd/fibcalc/default.pgo` was regenerated on `2026-12-08` (`commit d92852b`, `ADR-0016`) via `make pgo-profile` in WSL2 (`402,411` bytes, `265.29 s` wall / `828.66 s` CPU samples across `100K/1M/10M/100M`; top flat: `math/big.addMulVVWW` 45.56 %, `addVV` 13.94 %, `subVV` 12.10 %, `lshVU` 6.00 %, `memclrNoHeapPointers` 2.19 %, `basicSqr` 1.61 % / 19.91 % cum, `futex` 1.46 %, `memmove` 1.39 %). Both Windows and WSL2 `-pgo=cmd/fibcalc/default.pgo` release builds are verified.
+`cmd/fibcalc/default.pgo` was refreshed on `2026-12-23` for the `github.com/agbruneau/Fib/CPU` module path (`72,226` bytes; replacing the prior `2026-12-08` `ADR-0016` `402,411`-byte profile). Both Windows and WSL2 `-pgo=auto` / `-pgo=cmd/fibcalc/default.pgo` builds and the reproducible `CPU/Dockerfile` + SLSA release workflow consume it automatically.
 
 ## Tuning Guide
 

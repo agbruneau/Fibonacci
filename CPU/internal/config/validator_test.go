@@ -122,17 +122,35 @@ func TestValidateMemoryBudget_HostRAMGuardWithoutFlag(t *testing.T) {
 		return 1 << 30, nil // 1 GiB available host RAM
 	}
 
-	// F(1e15) (~236.8 TB < 256 TB addressable) must be rejected before allocation.
-	report, err := ValidateMemoryBudget(AppConfig{N: 1_000_000_000_000_000})
+	// F(1e8) (~1.35 GiB) fits in both 32-bit (4 GiB) and 64-bit (256 TiB)
+	// addressable heap, so it exercises the host RAM guard on every architecture.
+	report, err := ValidateMemoryBudget(AppConfig{N: 100_000_000})
 	var merr apperrors.MemoryError
 	if !errors.As(err, &merr) {
-		t.Fatalf("F(1e15) without --memory-limit: expected MemoryError, got %T: %v", err, err)
+		t.Fatalf("F(1e8) without --memory-limit: expected MemoryError, got %T: %v", err, err)
 	}
 	if !strings.Contains(report.LimitRaw, "available host RAM") {
 		t.Errorf("LimitRaw = %q, expected available host RAM description", report.LimitRaw)
 	}
 	if merr.Requested <= merr.Available {
 		t.Errorf("Requested (%d) should exceed Available (%d)", merr.Requested, merr.Available)
+	}
+
+	// F(1e15) (~236.8 TB) must also be rejected before allocation: by the host
+	// RAM guard on 64-bit (addressable < 256 TB) and by IndexTooLargeError on
+	// 32-bit (exceeds the 4 GiB addressable heap).
+	const hugeN = uint64(1_000_000_000_000_000)
+	_, hugeErr := ValidateMemoryBudget(AppConfig{N: hugeN})
+	if memory.IsAddressable(memory.EstimateMemoryUsage(hugeN)) {
+		var hugeMerr apperrors.MemoryError
+		if !errors.As(hugeErr, &hugeMerr) {
+			t.Fatalf("F(1e15) on 64-bit without --memory-limit: expected MemoryError, got %T: %v", hugeErr, hugeErr)
+		}
+	} else {
+		var itl IndexTooLargeError
+		if !errors.As(hugeErr, &itl) {
+			t.Fatalf("F(1e15) on 32-bit without --memory-limit: expected IndexTooLargeError, got %T: %v", hugeErr, hugeErr)
+		}
 	}
 
 	// Probe error degrades gracefully (no spurious refusal for small N).

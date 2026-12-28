@@ -8,6 +8,8 @@
 *.so
 *.dylib
 /fibcalc
+/fibcalc-*
+/fibcalc_*
 
 # Build directory
 build/
@@ -56,6 +58,7 @@ go.work.sum
 cover
 coverage
 coverage_new
+/coverage_*
 
 # Worktrees
 .worktrees/
@@ -64,9 +67,17 @@ coverage_new
 .DS_Store
 Thumbs.db
 
-# Binary calculation outputs (FIBC / LUCC frames)
+# Binary calculation outputs (FIBC / LUCC frames) and TitanCert attestations
 *.fibc
 *.lucc
+*.cert.json
+
+# Cryptographic keys and local calibration profiles
+*.key
+*.pem
+*.seed
+*.pub
+.fibcalc_calibration.json
 
 # Temporary files
 *.bak
@@ -104,6 +115,7 @@ e2e_rich_out.txt
 # produced at the repo root by audit iterations — never to be committed.
 # (Archived baselines live in docs/audits/ and use dashes, not underscores.)
 bench_*.txt
+/bench-gmp.txt
 benchstat_*.txt
 lint_*.txt
 coverage_by_pkg.txt

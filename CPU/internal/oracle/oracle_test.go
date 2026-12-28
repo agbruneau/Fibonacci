@@ -21,20 +21,32 @@ func fibBigReference(n uint64) *big.Int {
 	return a
 }
 
+func bigIntToUint64Limbs(val *big.Int) []uint64 {
+	if val.Sign() == 0 {
+		return nil
+	}
+	be := val.Bytes()
+	totalLimbs := (len(be) + 7) / 8
+	all := make([]uint64, totalLimbs)
+	for i := range totalLimbs {
+		end := len(be) - i*8
+		start := max(end-8, 0)
+		var v uint64
+		for _, b := range be[start:end] {
+			v = (v << 8) | uint64(b)
+		}
+		all[i] = v
+	}
+	return all
+}
+
 func makeValidTestCert(t *testing.T, n uint64, v11 bool) *TitanCertificate {
 	t.Helper()
 	val := fibBigReference(n)
 	bitlen := ExactBitlen(n)
 	limbs := limbsCount(bitlen)
 
-	var allLimbs []uint64
-	if limbs > 0 {
-		words := val.Bits()
-		allLimbs = make([]uint64, len(words))
-		for i, w := range words {
-			allLimbs[i] = uint64(w)
-		}
-	}
+	allLimbs := bigIntToUint64Limbs(val)
 
 	win := min(len(allLimbs), boundaryLimbWindow)
 	low := make([]uint64, win)
@@ -239,11 +251,7 @@ func TestVerifyTopLimbsBinet(t *testing.T) {
 	for _, n := range []uint64{0, 1, 93, 94, 100, 1000} {
 		val := fibBigReference(n)
 		bl := ExactBitlen(n)
-		words := val.Bits()
-		all := make([]uint64, len(words))
-		for i, w := range words {
-			all[i] = uint64(w)
-		}
+		all := bigIntToUint64Limbs(val)
 		win := min(len(all), boundaryLimbWindow)
 		top := all[len(all)-win:]
 		if err := VerifyTopLimbsBinet(n, bl, top); err != nil {
@@ -268,11 +276,8 @@ func TestVerifyTopLimbsBinet(t *testing.T) {
 		t.Error("expected empty top limbs rejection")
 	}
 	val1000 := fibBigReference(1000)
-	words1000 := val1000.Bits()
-	top1000 := make([]uint64, boundaryLimbWindow)
-	for i := range boundaryLimbWindow {
-		top1000[i] = uint64(words1000[len(words1000)-boundaryLimbWindow+i])
-	}
+	all1000 := bigIntToUint64Limbs(val1000)
+	top1000 := append([]uint64(nil), all1000[len(all1000)-boundaryLimbWindow:]...)
 	top1000[0] ^= 0x1000
 	if err := VerifyTopLimbsBinet(1000, ExactBitlen(1000), top1000); err == nil {
 		t.Error("expected tampered top limbs Binet rejection")

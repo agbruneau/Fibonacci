@@ -1,4 +1,4 @@
-# Monorepo root .gitignore for Fib (CPU/ and GPU/ retain their own .gitignore files).
+# Monorepo root .gitignore for Fib (CPU/, GPU/, Colab/, and Cockpit/ retain their own .gitignore files).
 
 # Go workspace files
 go.work
@@ -9,6 +9,8 @@ go.work.sum
 .env.local
 *.key
 *.pem
+*.seed
+*.pub
 
 # Editor / IDE
 .vscode/
@@ -19,12 +21,32 @@ go.work.sum
 Thumbs.db
 
 # Build, test, profiling, and coverage artifacts
+# Note (A-13): keep /coverage.* anchored so .github/workflows/coverage.yml can never be masked.
 dist/
 build/
+coverage/
 /coverage.*
 coverage.out
 coverage.html
+coverage_local
+coverage_*
+*.coverprofile
+*.cov
 *.out
 *.prof
 *.tmp
 *.test
+*.exe
+*.log
+
+# Web/E2E test outputs and Python bytecode
+test-results/
+playwright-report/
+__pycache__/
+*.pyc
+
+# Local calculation, verification, and campaign outputs (keep GPU/contracts/ golden vectors)
+/*.fibc
+/*.lucc
+*.cert.json
+campaign_profile_*/

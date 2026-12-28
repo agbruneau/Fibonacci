@@ -419,10 +419,11 @@ so **T(n) = Θ(M(n))**, the same asymptotic class as Fast Doubling — **$O(n \l
 | Ops per matrix operation | **2 squarings** (`knownFibDet`), **3 products** (`isFibSymMatrix`), 6/7 (Strassen fallback), 8 (classic), 2 (final bit) | n/a |
 | Ops per interior loop bit | **2** (bit clear) or **5** (bit set: 2 sqrs + 3 prods) | **2 squarings** (1 multiply on final bit) |
 | Mathematical complexity | More intuitive | More compact |
-| Measured performance (`bench-baseline.txt`, `2026-12-08`, 24T, 100K / 1M / 10M) | 214.6 µs / 3.155 ms / 16.74 ms | **82.41 µs / 1.828 ms / 10.84 ms** |
+| Measured performance (`bench-baseline.txt`, `2026-12-23`, `3ee7735`, 24T, 100K / 1M / 10M) | 215.6 µs / 3.175 ms / 18.80 ms | **84.63 µs / 1.774 ms / 10.84 ms** |
+| Prior `ADR-0016` reading (`2026-12-08`, `5b93e9a`, 24T, 100K / 1M / 10M) | 214.6 µs / 3.155 ms / 16.74 ms | **82.41 µs / 1.828 ms / 10.84 ms** |
 | Historical 2-vCPU baseline (`2026-12-04`, 100K / 1M / 10M) | 1.052 ms / 21.57 ms / 143.0 ms | **493.8 µs / 5.885 ms / 58.99 ms** |
 
-The active baseline row comes from [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) (`go1.27.4 linux/amd64`, 24 threads, commit `5b93e9a` + PGO, 8 × `3x` samples). Combining `knownFibDet` (2 squarings) and `isFibSymMatrix` (3 products) cut `MatrixExp/10M` by a further **−35.19 %** (`ADR-0016`), narrowing the gap against Fast Doubling to `~1.54×` at `10M`.
+The active baseline row comes from [`docs/audits/bench-baseline.txt`](../audits/bench-baseline.txt) (`go1.27.5 linux/amd64`, 24 threads, commit `3ee7735` + PGO, 8 × `3x` samples, geomean `1.825 ms`, `216.1 allocs/op`). Combining `knownFibDet` (2 squarings) and `isFibSymMatrix` (3 products) cut `MatrixExp/10M` by a further **−35.19 %** (`ADR-0016`).
 
 **Allocated bytes are not resident bytes, and the two still differ.** The
 `-benchmem` B/op figure counts every byte the allocator ever handed out during

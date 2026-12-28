@@ -1,7 +1,7 @@
-# Design Patterns — FibCPU
+# Design Patterns — FibCalc (`CPU/`)
 
 **Authoritative inventory.** It is here — and nowhere else — that the list
-of patterns in use in FibCPU is kept, each with its rationale and its implementation
+of patterns in use in FibCalc (`CPU/`) is kept, each with its rationale and its implementation
 site. [`docs/ARCH.md` §5](../../ARCH.md#5-design-patterns) points to it and keeps
 no copy: until 2026-09-04 the two files each kept their own table
 (14 entries on one side, 11 on the other, different sets, no mutual reference);
