@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -152,5 +154,73 @@ func TestBuildLocalLinuxAndHostArtifacts(t *testing.T) {
 	}
 	if _, sErr := sha256File(filepath.Join(t.TempDir(), "missing")); sErr == nil {
 		t.Error("expected sha256File error on missing file")
+	}
+}
+
+func TestGoArchFromUnameAndARM64CrossBuild(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"", "amd64"},
+		{"x86_64", "amd64"},
+		{"AMD64", "amd64"},
+		{"aarch64", "arm64"},
+		{"arm64", "arm64"},
+		{" AARCH64 ", "arm64"},
+	} {
+		got, err := GoArchFromUname(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("GoArchFromUname(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"riscv64", "i386", "ppc64le"} {
+		if _, err := GoArchFromUname(bad); !errors.Is(err, ErrUnsupportedArch) {
+			t.Errorf("GoArchFromUname(%q) err = %v, want ErrUnsupportedArch", bad, err)
+		}
+	}
+
+	paths, err := ResolveRepoPaths(".")
+	if err != nil {
+		t.Fatalf("ResolveRepoPaths: %v", err)
+	}
+	if _, bErr := BuildLocalLinuxArtifacts(t.Context(), paths, BuildLinuxOptions{
+		StagingDir: t.TempDir(),
+		TargetArch: "riscv64",
+		BuildGPU:   true,
+	}); !errors.Is(bErr, ErrUnsupportedArch) {
+		t.Errorf("BuildLocalLinuxArtifacts(riscv64) err = %v, want ErrUnsupportedArch", bErr)
+	}
+
+	armStage := t.TempDir()
+	armArts, err := BuildLocalLinuxArtifacts(t.Context(), paths, BuildLinuxOptions{
+		StagingDir:   armStage,
+		TargetArch:   "aarch64",
+		BuildCPU:     true,
+		BuildGPU:     true,
+		BuildEngines: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildLocalLinuxArtifacts(aarch64) failed: %v", err)
+	}
+	if armArts.TargetArch != "arm64" || len(armArts.FibcalcSHA256) != 64 || len(armArts.FibtitanSHA256) != 64 || len(armArts.BundleSHA256) != 64 {
+		t.Fatalf("unexpected arm64 LinuxArtifacts: %+v", armArts)
+	}
+
+	// Verify ELF64 EM_AARCH64 (0x00B7 = 183) on both cross-compiled binaries.
+	const elfMachineAArch64 uint16 = 183
+	for _, p := range []string{armArts.FibcalcPath, armArts.FibtitanPath} {
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", p, rErr)
+		}
+		if len(raw) < 20 || !bytes.Equal(raw[:4], []byte{0x7f, 'E', 'L', 'F'}) {
+			t.Fatalf("%s missing ELF magic", p)
+		}
+		if mach := binary.LittleEndian.Uint16(raw[18:20]); mach != elfMachineAArch64 {
+			t.Errorf("%s ELF e_machine = %d, want %d (EM_AARCH64)", p, mach, elfMachineAArch64)
+		}
 	}
 }

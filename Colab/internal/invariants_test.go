@@ -168,6 +168,13 @@ func TestRepoInvariants(t *testing.T) {
 		if vErr := checkOptInSmokeGuard(smokeData); vErr != nil {
 			t.Error(vErr)
 		}
+		sshSmokeData, err := os.ReadFile(filepath.Join(root, "scripts", "ssh_smoke_optin.sh"))
+		if err != nil {
+			t.Fatalf("read scripts/ssh_smoke_optin.sh: %v", err)
+		}
+		if vErr := checkOptInSSHSmokeGuard(sshSmokeData); vErr != nil {
+			t.Error(vErr)
+		}
 	})
 
 	t.Run("MarkdownLinksValid", func(t *testing.T) {
@@ -295,12 +302,24 @@ func TestInvariantCheckersRejectViolations(t *testing.T) {
 		t.Error("expected Cockpit neighbor import rejection")
 	}
 
-	// 8. ZeroCUAutomatedGates negative cases.
+	// 8. ZeroCUAutomatedGates negative cases (0 CU and 0 USD, PROTO-04).
 	if err := checkZeroCUGateScript("scripts/check.sh", []byte("fibcolab run 1M --yes-"+"spend-cu\n")); err == nil {
 		t.Error("expected --yes-spend-cu rejection in automated gate")
 	}
+	if err := checkZeroCUGateScript("scripts/check.sh", []byte("fibcolab run 1M --yes-"+"spend-usd\n")); err == nil {
+		t.Error("expected --yes-spend-usd rejection in automated gate")
+	}
+	if err := checkZeroCUGateScript("Makefile", []byte("FIBCOLAB_LIVE_"+"SSH=1 bash scripts/ssh_smoke_optin.sh\n")); err == nil {
+		t.Error("expected FIBCOLAB_LIVE_SSH=1 rejection in automated gate")
+	}
 	if err := checkOptInSmokeGuard([]byte("#!/usr/bin/env bash\nfibcolab run 1M\n")); err == nil {
 		t.Error("expected missing FIBCOLAB_LIVE_CU guard rejection")
+	}
+	if err := checkOptInSSHSmokeGuard([]byte("#!/usr/bin/env bash\nfibcolab cross-verify 1M --provider ssh --max-usd 0.50\n")); err == nil {
+		t.Error("expected missing FIBCOLAB_LIVE_SSH guard rejection")
+	}
+	if err := checkOptInSSHSmokeGuard([]byte("#!/usr/bin/env bash\n# FIBCOLAB_LIVE_SSH\nfibcolab cross-verify 1M --provider ssh --max-usd 5.00\n")); err == nil {
+		t.Error("expected missing --max-usd 0.50 cap rejection in ssh_smoke_optin.sh")
 	}
 
 	// 9. MarkdownLinksValid negative cases.
@@ -767,7 +786,12 @@ func checkNeighborImports(rel string, data []byte) error {
 
 func checkZeroCUGateScript(rel string, data []byte) error {
 	low := strings.ToLower(string(data))
-	for _, bad := range []string{"--yes-" + "spend-cu", "fibcolab_live_cu=1"} {
+	for _, bad := range []string{
+		"--yes-" + "spend-cu",
+		"fibcolab_live_cu=1",
+		"--yes-" + "spend-usd",
+		"fibcolab_live_" + "ssh=1",
+	} {
 		if strings.Contains(low, bad) {
 			return fmt.Errorf("ZeroCUAutomatedGates violation in %s: forbidden %q", rel, bad)
 		}
@@ -782,6 +806,32 @@ func checkOptInSmokeGuard(data []byte) error {
 	}
 	if !strings.Contains(text, "cross-verify 1M") {
 		return errors.New("remote_smoke_optin.sh must run L4 cross-verify 1M smoke check")
+	}
+	return nil
+}
+
+func checkOptInSSHSmokeGuard(data []byte) error {
+	text := string(data)
+	if !strings.Contains(text, "FIBCOLAB_LIVE_SSH") {
+		return errors.New("ssh_smoke_optin.sh must be locked behind FIBCOLAB_LIVE_SSH=1")
+	}
+	if !strings.Contains(text, "cross-verify 1M") {
+		return errors.New("ssh_smoke_optin.sh must run cross-verify 1M smoke check")
+	}
+	if !strings.Contains(text, "--provider ssh") {
+		return errors.New("ssh_smoke_optin.sh must explicitly pass --provider ssh")
+	}
+	if !strings.Contains(text, "--max-usd 0.50") {
+		return errors.New("ssh_smoke_optin.sh must enforce the --max-usd 0.50 cap")
+	}
+	if !strings.Contains(text, "--yes-"+"spend-usd") {
+		return errors.New("ssh_smoke_optin.sh must pass explicit --yes-spend-usd after FIBCOLAB_LIVE_SSH=1 check")
+	}
+	if !strings.Contains(text, "REMOTE_DUAL_ENGINE_AGREEMENT") {
+		return errors.New("ssh_smoke_optin.sh must verify REMOTE_DUAL_ENGINE_AGREEMENT")
+	}
+	if !strings.Contains(text, "remote_purged") {
+		return errors.New("ssh_smoke_optin.sh must verify D-08 remote_purged=true")
 	}
 	return nil
 }

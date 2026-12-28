@@ -22,15 +22,24 @@ type runner struct {
 func defaultRunner() *runner {
 	return &runner{
 		newOrchFn: func(ctx context.Context, cmd *Command, stderr io.Writer) (*orchestrator.Orchestrator, error) {
-			if cmd.Subcommand == "plan" {
+			if cmd.Subcommand == "plan" || (cmd.Subcommand == "campaign" && cmd.DryRun) {
 				return orchestrator.New(orchestrator.Config{
-					AuthMode: cmd.AuthMode,
-					Stderr:   stderr,
-					Quiet:    cmd.Quiet,
+					Provider:      cmd.Provider,
+					RemoteWorkDir: cmd.RemoteWorkDir,
+					AuthMode:      cmd.AuthMode,
+					Stderr:        stderr,
+					Quiet:         cmd.Quiet,
 				}), nil
 			}
-			ephemeral := cmd.SessionName == "" && (cmd.Subcommand == "run" || cmd.Subcommand == "cross-verify" || cmd.Subcommand == "probe")
+			ephemeral := cmd.SessionName == "" && (cmd.Subcommand == "run" || cmd.Subcommand == "cross-verify" || cmd.Subcommand == "probe" || cmd.Subcommand == "campaign")
 			return orchestrator.NewDefault(ctx, orchestrator.DefaultConfig{
+				Provider:       cmd.Provider,
+				SSHHost:        cmd.SSHHost,
+				SSHPort:        cmd.SSHPort,
+				SSHUser:        cmd.SSHUser,
+				SSHKeyPath:     cmd.SSHKey,
+				SSHKnownHosts:  cmd.SSHKnownHosts,
+				RemoteWorkDir:  cmd.RemoteWorkDir,
 				AuthMode:       cmd.AuthMode,
 				LeaseFile:      cmd.LeaseFile,
 				EphemeralState: ephemeral,
@@ -103,6 +112,8 @@ func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, 
 		return dispatchRun(ctx, orch, cmd, stdout)
 	case "cross-verify":
 		return dispatchCrossVerify(ctx, orch, cmd, stdout)
+	case "campaign":
+		return dispatchCampaign(ctx, orch, cmd, stdout)
 	case "session":
 		return dispatchSession(ctx, orch, cmd, stdout)
 	case "stop":
@@ -123,12 +134,14 @@ func (r *runner) dispatch(ctx context.Context, orch *orchestrator.Orchestrator, 
 func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.Plan(orchestrator.PlanRequest{
 		N:                cmd.TargetN,
+		Provider:         cmd.Provider,
 		ProfileName:      cmd.GPUProfile,
 		Mode:             cmd.Mode,
 		RemoteFIBCVerify: cmd.RemoteFIBCVerify,
 		AllowUnmeasured:  cmd.AllowUnmeasured,
 		HighMem:          cmd.HighMem,
 		BurnRateOverride: cmd.BurnRate,
+		HourlyRateUSD:    cmd.HourlyRateUSD,
 		TimeoutOverride:  cmd.Timeout,
 	})
 	if rep != nil {
@@ -139,6 +152,8 @@ func dispatchPlan(orch *orchestrator.Orchestrator, cmd *Command, stdout io.Write
 
 func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.Probe(ctx, orchestrator.ProbeRequest{
+		Provider:         cmd.Provider,
+		RemoteWorkDir:    cmd.RemoteWorkDir,
 		GPUTier:          cmd.GPUTier,
 		HighMem:          cmd.HighMem,
 		FallbackTier:     cmd.FallbackTier,
@@ -147,6 +162,9 @@ func dispatchProbe(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Co
 		YesSpendCU:       cmd.YesSpendCU,
 		MaxCU:            cmd.MaxCU,
 		BurnRateOverride: cmd.BurnRate,
+		YesSpendUSD:      cmd.YesSpendUSD,
+		HourlyRateUSD:    cmd.HourlyRateUSD,
+		MaxUSD:           cmd.MaxUSD,
 		Timeout:          cmd.Timeout,
 		TTL:              cmd.TTL,
 		ExportNotebook:   cmd.ExportNotebook,
@@ -161,6 +179,8 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 	rep, err := orch.Run(ctx, orchestrator.RunRequest{
 		N:                  cmd.TargetN,
 		Mode:               cmd.Mode,
+		Provider:           cmd.Provider,
+		RemoteWorkDir:      cmd.RemoteWorkDir,
 		GPUTier:            cmd.GPUTier,
 		HighMem:            cmd.HighMem,
 		FallbackTier:       cmd.FallbackTier,
@@ -169,6 +189,9 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 		YesSpendCU:         cmd.YesSpendCU,
 		MaxCU:              cmd.MaxCU,
 		BurnRateOverride:   cmd.BurnRate,
+		YesSpendUSD:        cmd.YesSpendUSD,
+		HourlyRateUSD:      cmd.HourlyRateUSD,
+		MaxUSD:             cmd.MaxUSD,
 		Timeout:            cmd.Timeout,
 		TTL:                cmd.TTL,
 		SessionName:        cmd.SessionName,
@@ -178,6 +201,8 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 		MerkleChunk:        cmd.MerkleChunk,
 		CPUAlgo:            cmd.CPUAlgo,
 		Checkpoint:         cmd.Checkpoint,
+		CheckpointPolicy:   cmd.CheckpointPolicy,
+		Resume:             cmd.Resume,
 		PullFIBCPath:       cmd.PullFIBC,
 		MaxPullBytes:       cmd.MaxPullBytes,
 		CertOutPath:        cmd.CertOut,
@@ -193,6 +218,8 @@ func dispatchRun(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Comm
 func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
 	rep, err := orch.CrossVerify(ctx, orchestrator.CrossVerifyRequest{
 		N:                  cmd.TargetN,
+		Provider:           cmd.Provider,
+		RemoteWorkDir:      cmd.RemoteWorkDir,
 		GPUTier:            cmd.GPUTier,
 		HighMem:            cmd.HighMem,
 		FallbackTier:       cmd.FallbackTier,
@@ -201,6 +228,9 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 		YesSpendCU:         cmd.YesSpendCU,
 		MaxCU:              cmd.MaxCU,
 		BurnRateOverride:   cmd.BurnRate,
+		YesSpendUSD:        cmd.YesSpendUSD,
+		HourlyRateUSD:      cmd.HourlyRateUSD,
+		MaxUSD:             cmd.MaxUSD,
 		Timeout:            cmd.Timeout,
 		TTL:                cmd.TTL,
 		SessionName:        cmd.SessionName,
@@ -209,6 +239,9 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 		ChallengePrimes:    cmd.ChallengePrimes,
 		MerkleChunk:        cmd.MerkleChunk,
 		CPUAlgo:            cmd.CPUAlgo,
+		Checkpoint:         cmd.Checkpoint,
+		CheckpointPolicy:   cmd.CheckpointPolicy,
+		Resume:             cmd.Resume,
 		RemoteFIBCVerify:   cmd.RemoteFIBCVerify,
 		PullFIBCPath:       cmd.PullFIBC,
 		MaxPullBytes:       cmd.MaxPullBytes,
@@ -218,6 +251,35 @@ func dispatchCrossVerify(ctx context.Context, orch *orchestrator.Orchestrator, c
 	})
 	if rep != nil {
 		_ = emitRun(stdout, rep, cmd.JSON)
+	}
+	return err
+}
+
+func dispatchCampaign(ctx context.Context, orch *orchestrator.Orchestrator, cmd *Command, stdout io.Writer) error {
+	rep, err := orch.Campaign(ctx, orchestrator.CampaignRequest{
+		Provider:         cmd.Provider,
+		Profile:          cmd.Profile,
+		Steps:            cmd.Steps,
+		DryRun:           cmd.DryRun,
+		MaxTBWGiB:        cmd.MaxTBWGiB,
+		MinNVMeGBs:       cmd.MinNVMeGBs,
+		OutDir:           cmd.OutDir,
+		ReportOutPath:    cmd.ReportOut,
+		RemoteWorkDir:    cmd.RemoteWorkDir,
+		CheckpointPolicy: cmd.CheckpointPolicy,
+		Resume:           cmd.Resume,
+		FallbackCPU:      cmd.FallbackCPU,
+		YesSpendUSD:      cmd.YesSpendUSD,
+		HourlyRateUSD:    cmd.HourlyRateUSD,
+		MaxUSD:           cmd.MaxUSD,
+		StepTimeout:      cmd.Timeout,
+		CampaignTimeout:  cmd.CampaignTimeout,
+		SessionName:      cmd.SessionName,
+		KeepSession:      cmd.KeepSession,
+		LeafLimbs:        cmd.LeafLimbs,
+	})
+	if rep != nil {
+		_ = emitCampaign(stdout, rep, cmd.JSON)
 	}
 	return err
 }

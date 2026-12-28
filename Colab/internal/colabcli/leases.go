@@ -10,15 +10,18 @@ import (
 	"time"
 )
 
-// LeaseRecord persists a Colab session created by FibColab so server-side
-// `[?] <endpoint>` orphans can be identified and stopped via `colab stop -s <endpoint>` (C6).
+// LeaseRecord persists a Colab or SSH session created by FibColab so server-side
+// `[?] <endpoint>` orphans and SSH work directories can be tracked across runs (C6, EF-P5-06).
 type LeaseRecord struct {
-	SessionName string    `json:"session_name"`
-	Endpoint    string    `json:"endpoint"`
-	GPUTier     string    `json:"gpu_tier,omitempty"`
-	ConfigPath  string    `json:"config_path,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+	SessionName   string    `json:"session_name"`
+	Endpoint      string    `json:"endpoint"`
+	GPUTier       string    `json:"gpu_tier,omitempty"`
+	ConfigPath    string    `json:"config_path,omitempty"`
+	Provider      string    `json:"provider,omitempty"`
+	SSHHost       string    `json:"ssh_host,omitempty"`
+	RemoteWorkDir string    `json:"remote_work_dir,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at,omitempty"`
 }
 
 // LeaseStore manages atomic persistence of active FibColab session leases.
@@ -126,11 +129,12 @@ func (s *LeaseStore) Remove(id string) error {
 		return err
 	}
 	kept := make([]LeaseRecord, 0, len(records))
-	for _, r := range records {
+	for i := range records {
+		r := &records[i]
 		if r.SessionName == id || (r.Endpoint != "" && r.Endpoint == id) {
 			continue
 		}
-		kept = append(kept, r)
+		kept = append(kept, *r)
 	}
 	return s.saveUnlocked(kept)
 }
@@ -144,12 +148,13 @@ func (s *LeaseStore) FindOrphans(active []SessionInfo, excludeSession, excludeEn
 	}
 	knownEndpoints := make(map[string]LeaseRecord, len(records))
 	knownNames := make(map[string]LeaseRecord, len(records))
-	for _, r := range records {
+	for i := range records {
+		r := &records[i]
 		if r.Endpoint != "" {
-			knownEndpoints[r.Endpoint] = r
+			knownEndpoints[r.Endpoint] = *r
 		}
 		if r.SessionName != "" {
-			knownNames[r.SessionName] = r
+			knownNames[r.SessionName] = *r
 		}
 	}
 

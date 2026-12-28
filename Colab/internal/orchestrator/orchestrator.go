@@ -24,39 +24,60 @@ import (
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
+const (
+	// ProviderColab selects the default Google Colab transport via google-colab-cli.
+	ProviderColab = "colab"
+	// ProviderSSH selects the opt-in generic hardened OpenSSH transport (P5).
+	ProviderSSH = "ssh"
+)
+
 // LocalExecFunc executes a compiled local host binary (fibtitan or fibcalc).
 type LocalExecFunc func(ctx context.Context, bin string, args []string) (stdout, stderr string, rc int, err error)
 
 // Config configures an Orchestrator instance.
 type Config struct {
-	Client       colabcli.Client
-	LeaseStore   *colabcli.LeaseStore
-	RepoPaths    bundle.RepoPaths
-	AuthMode     string
-	ConfigPath   string
-	LocalRunner  LocalExecFunc
-	BuildLinuxFn func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
-	BuildHostFn  func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
-	Stderr       io.Writer
-	Quiet        bool
+	Client        colabcli.Client
+	LeaseStore    *colabcli.LeaseStore
+	RepoPaths     bundle.RepoPaths
+	Provider      string
+	RemoteWorkDir string
+	SSHHost       string
+	AuthMode      string
+	ConfigPath    string
+	LocalRunner   LocalExecFunc
+	BuildLinuxFn  func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
+	BuildHostFn   func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
+	Stderr        io.Writer
+	Quiet         bool
 }
 
 // Orchestrator executes FibColab workflows using an injectable colabcli.Client.
 type Orchestrator struct {
-	Client       colabcli.Client
-	LeaseStore   *colabcli.LeaseStore
-	RepoPaths    bundle.RepoPaths
-	AuthMode     string
-	ConfigPath   string
-	LocalRunner  LocalExecFunc
-	BuildLinuxFn func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
-	BuildHostFn  func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
-	Stderr       io.Writer
-	Quiet        bool
+	Client        colabcli.Client
+	LeaseStore    *colabcli.LeaseStore
+	RepoPaths     bundle.RepoPaths
+	Provider      string
+	RemoteWorkDir string
+	SSHHost       string
+	AuthMode      string
+	ConfigPath    string
+	LocalRunner   LocalExecFunc
+	BuildLinuxFn  func(context.Context, bundle.RepoPaths, bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error)
+	BuildHostFn   func(context.Context, bundle.RepoPaths, bundle.BuildHostOptions) (*bundle.HostArtifacts, error)
+	Stderr        io.Writer
+	Quiet         bool
 }
 
 // DefaultConfig configures NewDefault for production CLI execution.
 type DefaultConfig struct {
+	Provider       string
+	SSHBin         string
+	SSHHost        string
+	SSHPort        int
+	SSHUser        string
+	SSHKeyPath     string
+	SSHKnownHosts  string
+	RemoteWorkDir  string
 	AuthMode       string
 	LeaseFile      string
 	EphemeralState bool
@@ -65,9 +86,46 @@ type DefaultConfig struct {
 	Quiet          bool
 }
 
-// NewDefault wires a real WSLClient, persistent LeaseStore, and resolved
-// sibling CPU/ & GPU/ paths without exposing colabcli/bundle to internal/cli.
+// NewDefault wires a real WSLClient (provider=colab) or hardened SSHClient
+// (provider=ssh), persistent LeaseStore, and resolved sibling CPU/ & GPU/ paths
+// without exposing colabcli/bundle to internal/cli.
 func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
+	provider := normalizeProvider(cfg.Provider)
+	if provider == "" {
+		return nil, WithExitCode(ExitUsage, fmt.Errorf("unsupported --provider %q (allowed: colab, ssh)", cfg.Provider))
+	}
+	leaseStore, err := colabcli.NewLeaseStore(cfg.LeaseFile)
+	if err != nil {
+		return nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("open lease store: %w", err))
+	}
+	paths, _ := bundle.ResolveRepoPaths(cfg.RepoStartDir)
+
+	if provider == ProviderSSH {
+		sshClient, sErr := colabcli.NewSSHClient(colabcli.SSHClientConfig{
+			SSHBin:        cfg.SSHBin,
+			Host:          cfg.SSHHost,
+			Port:          cfg.SSHPort,
+			User:          cfg.SSHUser,
+			KeyPath:       cfg.SSHKeyPath,
+			KnownHosts:    cfg.SSHKnownHosts,
+			RemoteWorkDir: cfg.RemoteWorkDir,
+			LeaseStore:    leaseStore,
+		})
+		if sErr != nil {
+			return nil, WithExitCode(ExitCodeOf(sErr), sErr)
+		}
+		return New(Config{
+			Client:        sshClient,
+			LeaseStore:    leaseStore,
+			RepoPaths:     paths,
+			Provider:      ProviderSSH,
+			RemoteWorkDir: sshClient.RemoteWorkDir(),
+			SSHHost:       sshClient.Host(),
+			Stderr:        cfg.Stderr,
+			Quiet:         cfg.Quiet,
+		}), nil
+	}
+
 	authMode := cfg.AuthMode
 	if authMode == "" {
 		authMode = "adc"
@@ -83,15 +141,11 @@ func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
-	leaseStore, err := colabcli.NewLeaseStore(cfg.LeaseFile)
-	if err != nil {
-		return nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("open lease store: %w", err))
-	}
-	paths, _ := bundle.ResolveRepoPaths(cfg.RepoStartDir)
 	return New(Config{
 		Client:     client,
 		LeaseStore: leaseStore,
 		RepoPaths:  paths,
+		Provider:   ProviderColab,
 		AuthMode:   authMode,
 		ConfigPath: configPath,
 		Stderr:     cfg.Stderr,
@@ -101,6 +155,14 @@ func NewDefault(ctx context.Context, cfg DefaultConfig) (*Orchestrator, error) {
 
 // New constructs an Orchestrator with safe defaults.
 func New(cfg Config) *Orchestrator {
+	provider := normalizeProvider(cfg.Provider)
+	if provider == "" {
+		provider = ProviderColab
+	}
+	workDir := strings.TrimRight(strings.TrimSpace(cfg.RemoteWorkDir), "/")
+	if provider == ProviderSSH && workDir == "" {
+		workDir = colabcli.DefaultRemoteWorkDir
+	}
 	authMode := cfg.AuthMode
 	if authMode == "" {
 		authMode = "adc"
@@ -122,17 +184,89 @@ func New(cfg Config) *Orchestrator {
 		stderr = io.Discard
 	}
 	return &Orchestrator{
-		Client:       cfg.Client,
-		LeaseStore:   cfg.LeaseStore,
-		RepoPaths:    cfg.RepoPaths,
-		AuthMode:     authMode,
-		ConfigPath:   cfg.ConfigPath,
-		LocalRunner:  localRunner,
-		BuildLinuxFn: buildLinux,
-		BuildHostFn:  buildHost,
-		Stderr:       stderr,
-		Quiet:        cfg.Quiet,
+		Client:        cfg.Client,
+		LeaseStore:    cfg.LeaseStore,
+		RepoPaths:     cfg.RepoPaths,
+		Provider:      provider,
+		RemoteWorkDir: workDir,
+		SSHHost:       strings.TrimSpace(cfg.SSHHost),
+		AuthMode:      authMode,
+		ConfigPath:    cfg.ConfigPath,
+		LocalRunner:   localRunner,
+		BuildLinuxFn:  buildLinux,
+		BuildHostFn:   buildHost,
+		Stderr:        stderr,
+		Quiet:         cfg.Quiet,
 	}
+}
+
+func normalizeProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ProviderColab:
+		return ProviderColab
+	case ProviderSSH:
+		return ProviderSSH
+	default:
+		return ""
+	}
+}
+
+func isSSHProvider(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), ProviderSSH)
+}
+
+func (o *Orchestrator) isSSH(reqProvider string) bool {
+	if strings.TrimSpace(reqProvider) != "" {
+		return isSSHProvider(reqProvider)
+	}
+	return o.Provider == ProviderSSH
+}
+
+func (o *Orchestrator) remoteWorkDir(reqWorkDir string) string {
+	if w := strings.TrimRight(strings.TrimSpace(reqWorkDir), "/"); w != "" {
+		return w
+	}
+	if o.RemoteWorkDir != "" {
+		return o.RemoteWorkDir
+	}
+	return colabcli.DefaultRemoteWorkDir
+}
+
+func (o *Orchestrator) remoteCacheRoot(shortSHA string, sshMode bool, workDir string) string {
+	if sshMode {
+		return o.remoteWorkDir(workDir) + "/cache/" + shortSHA
+	}
+	return "/content/fibcolab/cache/" + shortSHA
+}
+
+func (o *Orchestrator) probeRemoteArchAndGoArch(ctx context.Context, session, workDir string) (remoteArch, goArch string, err error) {
+	extra, err := o.probeExtraVM(ctx, session, workDir)
+	if err != nil {
+		return "", "", err
+	}
+	arch := strings.TrimSpace(extra.Arch)
+	if arch == "" {
+		res, _, uErr := o.execRemote(ctx, session, []string{"uname", "-m"}, "ssh")
+		if uErr == nil && res != nil && res.ExitCode == 0 {
+			arch = strings.TrimSpace(res.Stdout)
+		}
+	}
+	goArch, gErr := bundle.GoArchFromUname(arch)
+	if gErr != nil {
+		return arch, "", WithExitCode(ExitUsage, gErr)
+	}
+	return arch, goArch, nil
+}
+
+func (o *Orchestrator) logIOBackend(vm *remoteprobe.VMInfo) string {
+	mode := remoteprobe.ResolveIOBackendMode(vm)
+	if mode != "" {
+		o.logf("info: remote I/O backend mode: %s\n", mode)
+	}
+	if warn := remoteprobe.IOBackendWarning(vm); warn != "" {
+		o.logf("warn: %s\n", warn)
+	}
+	return mode
 }
 
 func (o *Orchestrator) logf(format string, args ...any) {
@@ -206,12 +340,13 @@ func (o *Orchestrator) writeRemoteSecret(ctx context.Context, session, remotePat
 	return nil
 }
 
-func (o *Orchestrator) shredRemoteDir(ctx context.Context, session, shmDir string) {
+func (o *Orchestrator) shredRemoteDir(ctx context.Context, session, shmDir, workDir string) {
 	if shmDir == "" {
 		return
 	}
 	_, _ = o.Client.RunExec(ctx, session, colabcli.AgentSpec{
 		Op:        "purge",
+		WorkDir:   workDir,
 		ShredDirs: []string{shmDir},
 	})
 }
@@ -234,12 +369,14 @@ func (o *Orchestrator) deployAndBuild(
 	preferCUDA bool,
 	fallbackCPU bool,
 	transport string,
+	sshMode bool,
+	workDir string,
 ) (*deployedPaths, error) {
 	shortSHA := arts.BundleSHA256
 	if len(shortSHA) > 16 {
 		shortSHA = shortSHA[:16]
 	}
-	cacheRoot := "/content/fibcolab/cache/" + shortSHA
+	cacheRoot := o.remoteCacheRoot(shortSHA, sshMode, workDir)
 	binDir := cacheRoot + "/bin"
 	workerDir := cacheRoot + "/build"
 
@@ -543,6 +680,14 @@ func stderrOrEmpty(r *colabcli.ExecResult) string {
 
 func clampedSecondsToDuration(sec uint64) time.Duration {
 	const maxSec = uint64(budget.MaxSyncTimeout / time.Second)
+	if sec > maxSec {
+		sec = maxSec
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func clampedSecondsToSSHDuration(sec uint64) time.Duration {
+	const maxSec = uint64(budget.MaxSSHStepTimeout / time.Second)
 	if sec > maxSec {
 		sec = maxSec
 	}

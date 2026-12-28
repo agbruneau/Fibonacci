@@ -280,11 +280,16 @@ func EstimateCPUMemoryBytes(n uint64) uint64 {
 	return satAdd64(satAdd64(satAdd64(stateBytes, fftBytes), cacheBytes), overheadBytes)
 }
 
-// OfflinePlanRequest configures 0-CU pre-flight Colab feasibility planning.
+// OfflinePlanRequest configures 0-CU pre-flight feasibility planning.
+// Provider defaults to "colab"; setting Provider to "ssh" lifts the standard
+// Colab 2T /tmp cap while preserving RAM and disk safety margins.
 type OfflinePlanRequest struct {
 	N                uint64
 	ProfileName      string
 	Mode             string
+	Provider         string
+	WorkFreeBytes    uint64
+	RAMAvailBytes    uint64
 	RemoteFIBCVerify bool
 	AllowUnmeasured  bool
 	CustomRuntime    bool
@@ -333,6 +338,16 @@ func PlanOffline(req OfflinePlanRequest) (*OfflinePlan, error) {
 	}
 	if req.HighMem && profile.Name == "T4" {
 		profile.RAMAvailBytes = 51 * giBBytes
+	}
+	if req.RAMAvailBytes > 0 {
+		profile.RAMAvailBytes = req.RAMAvailBytes
+	}
+	if req.WorkFreeBytes > 0 {
+		profile.TmpFreeBytes = req.WorkFreeBytes
+	} else if isSSHProvider(req.Provider) {
+		// External SSH VMs use a dedicated NVMe volume (--remote-work-dir, Profile B >= 1 TiB)
+		// rather than Colab's ephemeral 166-226 GiB /tmp.
+		profile.TmpFreeBytes = max(profile.TmpFreeBytes, 1024*giBBytes)
 	}
 
 	bitlen := ExactBitlen(req.N)
@@ -448,12 +463,13 @@ func populateR3Dimensioning(plan *OfflinePlan, parentLimbs, leafLimbs uint64) {
 
 	usableDisk := computeUsableDisk(plan.Profile.TmpFreeBytes)
 	diskNominal := satMul64(productBytes, 2)
+	ramNominal := satAdd64(baseRAM, productBytes/2)
 	diskSB2 := scaleSB2RatioCeil(productBytes)
 
-	if diskNominal <= usableDisk {
+	if diskNominal <= usableDisk && ramNominal <= ramBudget {
 		plan.Strategy = "ooc-toom-incremental"
 		plan.RAMMode = "FULL_RAM(L>=1)"
-		plan.PeakRAMBytes = satAdd64(baseRAM, productBytes/2)
+		plan.PeakRAMBytes = ramNominal
 		plan.PeakDiskBytes = diskNominal
 	} else {
 		plan.Strategy = "ooc-sb2-compact"
@@ -514,13 +530,17 @@ func buildPlanWarnings(plan *OfflinePlan) []string {
 }
 
 func evaluateOfflineFeasibility(plan *OfflinePlan, req OfflinePlanRequest) error {
-	if req.N >= ColabStandardMaxIndex && !req.CustomRuntime {
+	if req.N >= ColabStandardMaxIndex && !req.CustomRuntime && !isSSHProvider(req.Provider) {
 		return fmt.Errorf("%w: N=%d", ErrExceedsColabLimit, req.N)
 	}
 	if err := checkOfflineRAM(plan, req); err != nil {
 		return err
 	}
 	return checkOfflineDisk(plan, req)
+}
+
+func isSSHProvider(provider string) bool {
+	return strings.EqualFold(strings.TrimSpace(provider), "ssh")
 }
 
 func checkOfflineRAM(plan *OfflinePlan, req OfflinePlanRequest) error {
@@ -569,6 +589,7 @@ type DoctorReport struct {
 	SpillDir          string `json:"spill_dir"`
 	SpillFS           string `json:"spill_fs"`
 	SpillFSSafe       bool   `json:"spill_fs_safe"`
+	IOBackendMode     string `json:"io_backend_mode,omitempty"`
 	DiskFreeBytes     uint64 `json:"disk_free_bytes"`
 	DiskUsableBytes   uint64 `json:"disk_usable_bytes"`
 	WSL2              bool   `json:"wsl2"`
@@ -614,12 +635,14 @@ type EnginePlanReport struct {
 // (EF-COL-03, M8): toolchain binaries, x86-64-v3 CPU flags, /dev/shm, stat -f /tmp,
 // io_uring and FALLOC_FL_PUNCH_HOLE support, and GPU compute capability.
 type ExtraVMProbe struct {
+	Arch            string `json:"arch,omitempty"`
 	NVCCVersion     string `json:"nvcc_version"`
 	NVCCPath        string `json:"nvcc_path,omitempty"`
 	GXXVersion      string `json:"gxx_version"`
 	MakePresent     bool   `json:"make_present"`
 	ObjdumpPresent  bool   `json:"objdump_present"`
 	LDDPresent      bool   `json:"ldd_present"`
+	ReadelfPresent  bool   `json:"readelf_present,omitempty"`
 	NprocCount      int    `json:"nproc_count"`
 	BashPresent     bool   `json:"bash_present"`
 	AVX2            bool   `json:"avx2"`
@@ -627,6 +650,9 @@ type ExtraVMProbe struct {
 	DevShmBytes     uint64 `json:"dev_shm_bytes"`
 	TmpFSType       string `json:"tmp_fs_type"`
 	TmpFreeBytes    uint64 `json:"tmp_free_bytes"`
+	WorkDir         string `json:"work_dir,omitempty"`
+	WorkFSType      string `json:"work_fs_type,omitempty"`
+	WorkFreeBytes   uint64 `json:"work_free_bytes,omitempty"`
 	IOUringOK       bool   `json:"io_uring_ok"`
 	PunchHoleOK     bool   `json:"punch_hole_ok"`
 	GPUName         string `json:"gpu_name,omitempty"`
@@ -750,6 +776,36 @@ func ValidateVMForMode(vm *VMInfo, n uint64, mode string, needNativeBuild, needC
 	return validateLiveResources(vm, n, mode, remoteFIBCVerify)
 }
 
+// IsARM64Arch reports whether an architecture identifier represents ARM64/aarch64.
+func IsARM64Arch(arch string) bool {
+	switch strings.ToLower(strings.TrimSpace(arch)) {
+	case "aarch64", "arm64":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveIOBackendMode returns the normalized io_backend_mode reported by
+// `fibtitan doctor --json` ("io_uring_direct", "pread_pool_direct",
+// "buffered_fadvise"), or "" if unavailable.
+func ResolveIOBackendMode(vm *VMInfo) string {
+	if vm == nil || vm.Doctor == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(vm.Doctor.IOBackendMode))
+}
+
+// IOBackendWarning returns an explicit operator warning when only buffered I/O
+// (buffered_fadvise) is available on the remote spill filesystem, and returns ""
+// when O_DIRECT is active (io_uring_direct or pread_pool_direct) or unreported.
+func IOBackendWarning(vm *VMInfo) string {
+	if ResolveIOBackendMode(vm) == "buffered_fadvise" {
+		return "O_DIRECT unavailable on remote spill filesystem (io_backend_mode=buffered_fadvise); falling back to buffered I/O with POSIX_FADV_DONTNEED may increase page-cache pressure on giant OOC runs"
+	}
+	return ""
+}
+
 func validateLiveFilesystem(vm *VMInfo) error {
 	spillFS := ""
 	spillDir := "/tmp"
@@ -761,6 +817,11 @@ func validateLiveFilesystem(vm *VMInfo) error {
 	}
 	if bad, reason := IsUnsafeSpillFS(vm.Extra.TmpFSType, spillFS, spillDir); bad {
 		return fmt.Errorf("%w: %s", ErrUnsafeSpillFS, reason)
+	}
+	if vm.Extra.WorkFSType != "" || vm.Extra.WorkDir != "" {
+		if bad, reason := IsUnsafeSpillFS(vm.Extra.WorkFSType, spillFS, vm.Extra.WorkDir); bad {
+			return fmt.Errorf("%w: %s", ErrUnsafeSpillFS, reason)
+		}
 	}
 	if vm.Extra.DevShmBytes == 0 {
 		return ErrMissingDevShm
@@ -797,15 +858,38 @@ func validateLiveResources(vm *VMInfo, n uint64, mode string, remoteFIBCVerify b
 }
 
 func validateBuildToolchain(extra *ExtraVMProbe, needCUDA bool) error {
+	if err := validateCommonBuildTools(extra); err != nil {
+		return err
+	}
+	if err := validateArchBuildToolchain(extra); err != nil {
+		return err
+	}
+	if needCUDA && strings.TrimSpace(extra.NVCCVersion) == "" {
+		return fmt.Errorf("%w: nvcc not found for CUDA build", ErrMissingToolchain)
+	}
+	return nil
+}
+
+func validateCommonBuildTools(extra *ExtraVMProbe) error {
+	if strings.TrimSpace(extra.GXXVersion) == "" || !extra.MakePresent || extra.NprocCount <= 0 || !extra.BashPresent {
+		return fmt.Errorf("%w: native build requires g++, make, nproc, and bash", ErrMissingToolchain)
+	}
+	return nil
+}
+
+func validateArchBuildToolchain(extra *ExtraVMProbe) error {
+	if IsARM64Arch(extra.Arch) {
+		if !extra.ReadelfPresent && !extra.ObjdumpPresent {
+			return fmt.Errorf("%w: native aarch64 build requires readelf (or objdump)", ErrMissingToolchain)
+		}
+		return nil
+	}
 	if !extra.AVX2 || !extra.BMI2 {
 		return fmt.Errorf("%w: CPU lacks avx2/bmi2 required by -march=x86-64-v3 (avx2=%t bmi2=%t)",
 			ErrMissingToolchain, extra.AVX2, extra.BMI2)
 	}
-	if strings.TrimSpace(extra.GXXVersion) == "" || !extra.MakePresent || !extra.ObjdumpPresent || !extra.LDDPresent || extra.NprocCount <= 0 || !extra.BashPresent {
-		return fmt.Errorf("%w: native build requires g++, make, objdump, ldd, nproc, and bash", ErrMissingToolchain)
-	}
-	if needCUDA && strings.TrimSpace(extra.NVCCVersion) == "" {
-		return fmt.Errorf("%w: nvcc not found for CUDA build", ErrMissingToolchain)
+	if !extra.ObjdumpPresent || (!extra.ReadelfPresent && !extra.LDDPresent) {
+		return fmt.Errorf("%w: native x86_64 build requires objdump and readelf/ldd", ErrMissingToolchain)
 	}
 	return nil
 }
@@ -823,6 +907,9 @@ func resolveLiveRAMAvail(vm *VMInfo) uint64 {
 func resolveLiveTmpFree(vm *VMInfo) uint64 {
 	if vm.Doctor != nil && vm.Doctor.DiskFreeBytes > 0 {
 		return vm.Doctor.DiskFreeBytes
+	}
+	if vm.Extra != nil && vm.Extra.WorkFreeBytes > 0 {
+		return vm.Extra.WorkFreeBytes
 	}
 	if vm.Extra != nil && vm.Extra.TmpFreeBytes > 0 {
 		return vm.Extra.TmpFreeBytes

@@ -32,8 +32,14 @@ func emitPlan(w io.Writer, rep *report.PlanReport, asJSON bool) error {
 	if asJSON {
 		return emitJSON(w, rep)
 	}
-	_, err := fmt.Fprintf(w, "plan N=%d mode=%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_cu=%.4f feasible=%t\n",
-		rep.N, rep.Mode, rep.GPUProfile, rep.Regime, rep.Strategy, rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes, rep.DerivedTimeoutSec, rep.EstimatedMaxCU, rep.Feasible)
+	var err error
+	if rep.Provider == "ssh" {
+		_, err = fmt.Fprintf(w, "plan N=%d provider=ssh mode=%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_usd=%.4f feasible=%t\n",
+			rep.N, rep.Mode, rep.GPUProfile, rep.Regime, rep.Strategy, rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes, rep.DerivedTimeoutSec, rep.EstimatedMaxUSD, rep.Feasible)
+	} else {
+		_, err = fmt.Fprintf(w, "plan N=%d mode=%s profile=%s regime=%s strategy=%s bitlen=%d limbs=%d fibc_bytes=%d peak_ram=%d peak_disk=%d timeout=%ds est_max_cu=%.4f feasible=%t\n",
+			rep.N, rep.Mode, rep.GPUProfile, rep.Regime, rep.Strategy, rep.Bitlen, rep.Limbs, rep.ResultBytes, rep.PeakRAMBytes, rep.PeakDiskBytes, rep.DerivedTimeoutSec, rep.EstimatedMaxCU, rep.Feasible)
+	}
 	for _, warn := range rep.Warnings {
 		_, _ = fmt.Fprintf(w, "warn: %s\n", warn)
 	}
@@ -47,8 +53,11 @@ func emitProbe(w io.Writer, rep *report.ProbeReport, asJSON bool) error {
 	if asJSON {
 		return emitJSON(w, rep)
 	}
-	_, err := fmt.Fprintf(w, "probe session=%s gpu=%s (%s cc=%s) ram_avail=%d tmp_fs=%s tmp_free=%d nvcc=%q avx2=%t bmi2=%t io_uring=%t punch_hole=%t stopped=%t ok=%t\n",
-		rep.Session, rep.GPUTier, rep.GPUName, rep.GPUComputeCap, rep.RAMAvailBytes, rep.TmpFSType, rep.TmpFreeBytes, rep.NVCCVersion, rep.AVX2, rep.BMI2, rep.IOUringOK, rep.PunchHoleOK, rep.SessionStopped, rep.OK)
+	_, err := fmt.Fprintf(w, "probe session=%s gpu=%s (%s cc=%s) ram_avail=%d tmp_fs=%s tmp_free=%d nvcc=%q avx2=%t bmi2=%t io_uring=%t punch_hole=%t io_backend=%s arch=%s stopped=%t ok=%t\n",
+		rep.Session, rep.GPUTier, rep.GPUName, rep.GPUComputeCap, rep.RAMAvailBytes, rep.TmpFSType, rep.TmpFreeBytes, rep.NVCCVersion, rep.AVX2, rep.BMI2, rep.IOUringOK, rep.PunchHoleOK, rep.IOBackendMode, rep.RemoteArch, rep.SessionStopped, rep.OK)
+	if rep.TeardownNotice != "" {
+		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+	}
 	return err
 }
 
@@ -58,6 +67,24 @@ func emitRun(w io.Writer, rep *report.RunReport, asJSON bool) error {
 	}
 	_, err := fmt.Fprintf(w, "%s F(%d) = %s (status=%s, fibc_sha256=%s, ed25519=%t, session=%s, stopped=%t, purged=%t)\n",
 		rep.Command, rep.N, rep.Sci, rep.ProofStatus, rep.FIBCSHA256, rep.Ed25519Verified, rep.Session, rep.SessionStopped, rep.RemotePurged)
+	if rep.TeardownNotice != "" {
+		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+	}
+	return err
+}
+
+func emitCampaign(w io.Writer, rep *report.CampaignReport, asJSON bool) error {
+	if asJSON {
+		return emitJSON(w, rep)
+	}
+	_, err := fmt.Fprintf(w, "campaign provider=%s profile=%s dry_run=%t status=%s steps=%d arch=%s io_backend=%s est_max_usd=%.4f purged=%t ok=%t\n",
+		rep.Provider, rep.Profile, rep.DryRun, rep.OverallStatus, len(rep.Steps), rep.RemoteArch, rep.IOBackendMode, rep.EstimatedMaxUSD, rep.RemotePurged, rep.OK)
+	if rep.Reason != "" {
+		_, _ = fmt.Fprintf(w, "reason: %s\n", rep.Reason)
+	}
+	if rep.TeardownNotice != "" {
+		_, _ = fmt.Fprintf(w, "notice: %s\n", rep.TeardownNotice)
+	}
 	return err
 }
 
@@ -80,25 +107,45 @@ func emitSession(w io.Writer, rep *report.SessionReport, asJSON bool) error {
 }
 
 func printHelp(w io.Writer) {
-	const helpText = `fibcolab - External on-demand Google Colab orchestrator for CPU/ (fibcalc) and GPU/ (fibtitan)
+	const helpText = `fibcolab - External on-demand Google Colab & SSH VM orchestrator for CPU/ (fibcalc) and GPU/ (fibtitan)
 
 Usage:
   fibcolab auth-check [--auth adc|oauth2] [--lease-file <path>] [--json]
-  fibcolab plan <N> [--gpu-profile T4|L4|A100-40|A100-80|H100-80|G4-96|CPU] [--mode gpu|cpu|cross-verify] [--json]
-  fibcolab probe --gpu <tier> --yes-spend-cu [--max-cu <float>] [--json]
-  fibcolab run <N> --gpu <tier> [--mode gpu|cpu] --yes-spend-cu [--max-cu <float>] [flags]
-  fibcolab cross-verify <N> --gpu <tier> [--remote-fibc-verify] --yes-spend-cu [--max-cu <float>] [flags]
+  fibcolab plan <N> [--provider colab|ssh] [--gpu-profile T4|L4|A100-40|A100-80|H100-80|G4-96|CPU] [--mode gpu|cpu|cross-verify] [--json]
+  fibcolab probe [--provider colab|ssh] --gpu <tier> --yes-spend-cu [--max-cu <float>] [--json]
+  fibcolab run <N> [--provider colab|ssh] [--gpu <tier>] [--mode gpu|cpu] [budget flags] [flags]
+  fibcolab cross-verify <N> [--provider colab|ssh] [--gpu <tier>] [--remote-fibc-verify] [budget flags] [flags]
+  fibcolab campaign --provider ssh [--profile A|B] [--dry-run] [--yes-spend-usd --hourly-rate-usd <usd/h> --max-usd <usd>] [flags]
   fibcolab session <up|status|url|stop> [-s <session>] [flags]
   fibcolab stop <-s <session|endpoint> | --orphans | --all> [--json]
   fibcolab version | -v | --version
   fibcolab help | -h | --help
 
 Key Flags:
-  --gpu <none|T4|L4|G4|A100|H100>    Strict GPU tier allowlist (mandatory on spend commands; --tpu rejected)
+  --provider <colab|ssh>             Remote backend transport (default: colab)
+  --gpu <none|T4|L4|G4|A100|H100>    Strict GPU tier allowlist (mandatory on Colab spend commands; --tpu rejected)
   --yes-spend-cu                     Explicit consent required before allocating any Colab VM
   --max-cu <float>                   Worst-case Compute Unit ceiling in (0, 50] (default: 10.0)
   --burn-rate <float>                Explicit CU/h burn rate (required for unmeasured tiers T4/G4/H100/none)
-  --timeout <duration>               Synchronous timeout ceiling in (0, 50m] (derived from plan by default)
+  --ssh-host <host|ip>               Remote SSH hostname or IP literal (required on --provider ssh)
+  --ssh-port <1..65535>              Remote SSH port (default: 22)
+  --ssh-user <user>                  Remote POSIX SSH username (required on --provider ssh)
+  --ssh-key <path>                   Absolute path to 0600 private key (required on --provider ssh)
+  --ssh-known-hosts <path>           Optional explicit known_hosts file (StrictHostKeyChecking=yes always enforced)
+  --remote-work-dir <posix-path>     Remote non-tmpfs work directory on SSH VM (default: /var/tmp/fibcolab)
+  --yes-spend-usd                    Explicit consent required before opening any --provider ssh connection
+  --hourly-rate-usd <float>          Mandatory finite USD/h VM rate on --provider ssh
+  --max-usd <float>                  Worst-case USD ceiling in (0, 100.0] on --provider ssh (default: 5.00)
+  --timeout <duration>               Timeout ceiling: (0, 50m] on Colab, (0, 12h] per run/step on SSH
+  --campaign-timeout <duration>      Global campaign timeout ceiling in (0, 24h] on --provider ssh
+  --profile <A|B>                    Campaign profile for fibcolab campaign (default: B)
+  --steps <N1,N2,...>                Optional comma-separated index override for fibcolab campaign
+  --dry-run                          Evaluate campaign plan offline at 0 USD without SSH connection
+  --max-tbw-gib <uint64>             Optional TBW budget ceiling passed to fibtitan campaign
+  --min-nvme-gbs <float>             Optional minimum NVMe throughput floor passed to fibtitan campaign
+  --out-dir <path>                   Local directory to persist pulled campaign report and TitanCert v1.1 files
+  --checkpoint / --checkpoint-policy Enable OOC checkpointing (auto|half|quarter|all|off)
+  --resume                           Resume from preserved checkpoints under <remote-work-dir>/<run_id>/ckpt
   --merkle-chunk <0|1M..64M>         RFC 6962 Merkle chunk size propagated to both engines (default: 16M)
   --challenge-primes <16..32>        Interactive 63-bit challenge prime count (default: 16; 32 in cross-verify)
   -p, --precision <1..34>            Scientific notation significant digits (default: 7; 34 in cross-verify)

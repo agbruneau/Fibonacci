@@ -86,47 +86,72 @@ func (o *Orchestrator) AuthCheck(ctx context.Context) (*report.AuthCheckReport, 
 	return rep, nil
 }
 
-// PlanRequest configures 0-CU offline Colab sizing and cost estimation (EF-COL-02).
+// PlanRequest configures 0-CU / 0-USD offline sizing and cost estimation (EF-COL-02, EF-P5-03).
 type PlanRequest struct {
 	N                uint64
+	Provider         string
 	ProfileName      string
 	Mode             string
 	RemoteFIBCVerify bool
 	AllowUnmeasured  bool
 	HighMem          bool
 	BurnRateOverride float64
+	HourlyRateUSD    float64
+	WorkFreeBytes    uint64
+	RAMAvailBytes    uint64
 	TimeoutOverride  time.Duration
 }
 
-// Plan executes 0-CU offline sizing, feasibility, and worst-case CU projection.
+// Plan executes 0-CU / 0-USD offline sizing, feasibility, and worst-case cost projection.
 func (o *Orchestrator) Plan(req PlanRequest) (*report.PlanReport, error) {
+	sshMode := o.isSSH(req.Provider)
 	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
 		N:                req.N,
+		Provider:         req.Provider,
 		ProfileName:      req.ProfileName,
 		Mode:             req.Mode,
 		RemoteFIBCVerify: req.RemoteFIBCVerify,
 		AllowUnmeasured:  req.AllowUnmeasured,
 		HighMem:          req.HighMem,
+		WorkFreeBytes:    req.WorkFreeBytes,
+		RAMAvailBytes:    req.RAMAvailBytes,
 	})
 	if offPlan == nil {
 		return nil, WithExitCode(ExitCodeOf(planErr), planErr)
 	}
 
-	derivedTimeout := req.TimeoutOverride
-	if derivedTimeout <= 0 {
-		derivedTimeout = budget.DeriveTimeout(
-			clampedSecondsToDuration(offPlan.EstimatedRunSec),
-			clampedSecondsToDuration(offPlan.EstimatedBuildS),
-			false,
-		)
+	derivedTimeout := derivePlanTimeout(req.TimeoutOverride, offPlan, sshMode)
+	rep := buildPlanReport(offPlan, derivedTimeout, req, sshMode)
+	if planErr != nil {
+		return rep, WithExitCode(ExitRuntimeIO, planErr)
 	}
+	return rep, nil
+}
 
-	rate, measured, rateErr := budget.ResolveBurnRate(offPlan.Profile.GPUTier, req.BurnRateOverride)
-	var estMaxCU float64
-	if rateErr == nil {
-		estMaxCU = rate * (derivedTimeout + budget.DefaultProvisionOverhead).Hours()
+func derivePlanTimeout(override time.Duration, offPlan *remoteprobe.OfflinePlan, sshMode bool) time.Duration {
+	if override > 0 {
+		return override
 	}
+	if sshMode {
+		runDur := clampedSecondsToSSHDuration(offPlan.EstimatedRunSec)
+		buildDur := clampedSecondsToSSHDuration(offPlan.EstimatedBuildS)
+		cand := 2*runDur + buildDur
+		if cand < budget.MinRunTimeout {
+			cand = budget.MinRunTimeout
+		}
+		if cand > budget.MaxSSHStepTimeout {
+			cand = budget.MaxSSHStepTimeout
+		}
+		return cand
+	}
+	return budget.DeriveTimeout(
+		clampedSecondsToDuration(offPlan.EstimatedRunSec),
+		clampedSecondsToDuration(offPlan.EstimatedBuildS),
+		false,
+	)
+}
 
+func buildPlanReport(offPlan *remoteprobe.OfflinePlan, derivedTimeout time.Duration, req PlanRequest, sshMode bool) *report.PlanReport {
 	rep := &report.PlanReport{
 		N:                 offPlan.N,
 		Bitlen:            offPlan.Bitlen,
@@ -145,21 +170,31 @@ func (o *Orchestrator) Plan(req PlanRequest) (*report.PlanReport, error) {
 		PeakDiskBytes:     offPlan.PeakDiskBytes,
 		EstimatedRunSec:   offPlan.EstimatedRunSec,
 		DerivedTimeoutSec: durationToUint64Seconds(derivedTimeout),
-		BurnRateCUHour:    rate,
-		BurnRateMeasured:  measured,
-		EstimatedMaxCU:    estMaxCU,
 		Feasible:          offPlan.Feasible,
 		Reason:            offPlan.Reason,
 		Warnings:          offPlan.Warnings,
 	}
-	if planErr != nil {
-		return rep, WithExitCode(ExitRuntimeIO, planErr)
+	if sshMode {
+		rep.Provider = ProviderSSH
+		rep.HourlyRateUSD = req.HourlyRateUSD
+		if req.HourlyRateUSD > 0 {
+			rep.EstimatedMaxUSD = req.HourlyRateUSD * (derivedTimeout + budget.DefaultProvisionOverhead).Hours()
+		}
+		return rep
 	}
-	return rep, nil
+	rate, measured, rateErr := budget.ResolveBurnRate(offPlan.Profile.GPUTier, req.BurnRateOverride)
+	if rateErr == nil {
+		rep.BurnRateCUHour = rate
+		rep.BurnRateMeasured = measured
+		rep.EstimatedMaxCU = rate * (derivedTimeout + budget.DefaultProvisionOverhead).Hours()
+	}
+	return rep
 }
 
-// ProbeRequest configures live remote VM hardware probing (EF-COL-03).
+// ProbeRequest configures live remote VM hardware probing (EF-COL-03, EF-P5-02).
 type ProbeRequest struct {
+	Provider         string
+	RemoteWorkDir    string
 	GPUTier          string
 	HighMem          bool
 	FallbackTier     bool
@@ -168,26 +203,25 @@ type ProbeRequest struct {
 	YesSpendCU       bool
 	MaxCU            float64
 	BurnRateOverride float64
+	YesSpendUSD      bool
+	HourlyRateUSD    float64
+	MaxUSD           float64
 	Timeout          time.Duration
 	TTL              time.Duration
 	ExportNotebook   string
 }
 
-// Probe allocates (or attaches to) a Colab VM, probes real hardware/toolchain/FS
+// Probe allocates (or connects to) a remote VM, probes real hardware/toolchain/FS
 // facts via embedded remote_agent.py, and guarantees session teardown.
 func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.ProbeReport, error) {
 	start := time.Now()
+	sshMode := o.isSSH(req.Provider)
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = budget.DeriveTimeout(0, 0, true)
 	}
-	bRes, err := budget.Check(budget.CheckRequest{
-		YesSpendCU:       req.YesSpendCU,
-		GPUTier:          req.GPUTier,
-		MaxCU:            req.MaxCU,
-		BurnRateOverride: req.BurnRateOverride,
-		Timeout:          timeout,
-	})
+
+	resolvedTier, estCU, usdRate, estUSD, err := validateProbeBudget(req, timeout, sshMode)
 	if err != nil {
 		return nil, WithExitCode(ExitUsage, err)
 	}
@@ -195,9 +229,15 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	workDir := ""
+	if sshMode {
+		workDir = o.remoteWorkDir(req.RemoteWorkDir)
+	}
 	lease, err := o.acquireLease(runCtx, AcquireLeaseOptions{
+		Provider:      req.Provider,
+		RemoteWorkDir: workDir,
 		SessionName:   req.SessionName,
-		GPUTier:       bRes.GPUTier,
+		GPUTier:       resolvedTier,
 		HighMem:       req.HighMem,
 		FallbackTier:  req.FallbackTier,
 		KeepSession:   req.KeepSession,
@@ -209,41 +249,8 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 		return nil, err
 	}
 
-	rep := &report.ProbeReport{
-		Session:        lease.SessionName,
-		Endpoint:       lease.Endpoint,
-		GPUTier:        lease.GPUTier,
-		Transport:      "exec",
-		EstimatedMaxCU: bRes.EstimatedMaxCU,
-	}
-
-	probeErr := func() error {
-		defer lease.Release()
-		extra, pErr := o.probeExtraVM(runCtx, lease.SessionName)
-		if pErr != nil {
-			return pErr
-		}
-		rep.GPUName = extra.GPUName
-		rep.GPUComputeCap = extra.GPUComputeCap
-		rep.GPUVRAMTotalBytes = extra.GPUVRAMTotalMiB << 20
-		rep.GPUVRAMFreeBytes = extra.GPUVRAMFreeMiB << 20
-		rep.RAMTotalBytes = extra.RAMTotalBytes
-		rep.RAMAvailBytes = extra.RAMAvailBytes
-		rep.TmpFSType = extra.TmpFSType
-		rep.TmpFreeBytes = extra.TmpFreeBytes
-		rep.DevShmBytes = extra.DevShmBytes
-		rep.NVCCVersion = extra.NVCCVersion
-		rep.GXXVersion = extra.GXXVersion
-		rep.AVX2 = extra.AVX2
-		rep.BMI2 = extra.BMI2
-		rep.IOUringOK = extra.IOUringOK
-		rep.PunchHoleOK = extra.PunchHoleOK
-		rep.ToolchainReady = extra.AVX2 && extra.BMI2 && extra.MakePresent && extra.ObjdumpPresent && extra.LDDPresent && extra.BashPresent && extra.GXXVersion != ""
-		if bad, reason := remoteprobe.IsUnsafeSpillFS(extra.TmpFSType, "", "/tmp"); bad {
-			return WithExitCode(ExitRuntimeIO, errors.New(reason))
-		}
-		return nil
-	}()
+	rep := newProbeReport(lease, sshMode, estCU, usdRate, estUSD)
+	probeErr := o.runProbeInLease(runCtx, lease, workDir, sshMode, rep)
 
 	rep.SessionStopped = lease.Stopped
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -256,8 +263,112 @@ func (o *Orchestrator) Probe(ctx context.Context, req ProbeRequest) (*report.Pro
 	return rep, nil
 }
 
-func (o *Orchestrator) probeExtraVM(ctx context.Context, session string) (*remoteprobe.ExtraVMProbe, error) {
-	resp, err := o.Client.RunExec(ctx, session, colabcli.AgentSpec{Op: "probe"})
+func validateProbeBudget(req ProbeRequest, timeout time.Duration, sshMode bool) (tier string, estCU, usdRate, estUSD float64, err error) {
+	if sshMode {
+		maxUSD := req.MaxUSD
+		if maxUSD == 0 {
+			maxUSD = budget.DefaultMaxUSD
+		}
+		uRes, uErr := budget.CheckBudgetUSD(budget.CheckUSDRequest{
+			YesSpendUSD:   req.YesSpendUSD,
+			HourlyRateUSD: req.HourlyRateUSD,
+			MaxUSD:        maxUSD,
+			Timeout:       timeout,
+		})
+		if uErr != nil {
+			return "", 0, 0, 0, uErr
+		}
+		t := req.GPUTier
+		if t == "" {
+			t = "none"
+		}
+		return t, 0, uRes.HourlyRateUSD, uRes.EstimatedMaxUSD, nil
+	}
+	bRes, bErr := budget.Check(budget.CheckRequest{
+		YesSpendCU:       req.YesSpendCU,
+		GPUTier:          req.GPUTier,
+		MaxCU:            req.MaxCU,
+		BurnRateOverride: req.BurnRateOverride,
+		Timeout:          timeout,
+	})
+	if bErr != nil {
+		return "", 0, 0, 0, bErr
+	}
+	return bRes.GPUTier, bRes.EstimatedMaxCU, 0, 0, nil
+}
+
+func newProbeReport(lease *SessionLease, sshMode bool, estCU, usdRate, estUSD float64) *report.ProbeReport {
+	rep := &report.ProbeReport{
+		Session:        lease.SessionName,
+		Endpoint:       lease.Endpoint,
+		GPUTier:        lease.GPUTier,
+		Transport:      "exec",
+		EstimatedMaxCU: estCU,
+	}
+	if sshMode {
+		rep.Provider = ProviderSSH
+		rep.Transport = "ssh"
+		rep.HourlyRateUSD = usdRate
+		rep.EstimatedMaxUSD = estUSD
+		rep.TeardownNotice = report.DefaultSSHTeardownNotice
+	}
+	return rep
+}
+
+func (o *Orchestrator) runProbeInLease(ctx context.Context, lease *SessionLease, workDir string, sshMode bool, rep *report.ProbeReport) error {
+	defer lease.Release()
+	extra, pErr := o.probeExtraVM(ctx, lease.SessionName, workDir)
+	if pErr != nil {
+		return pErr
+	}
+	populateProbeReport(rep, extra, workDir, sshMode)
+	if sshMode {
+		rep.IOBackendMode = o.logIOBackend(&remoteprobe.VMInfo{Extra: extra})
+		if bad, reason := remoteprobe.IsUnsafeSpillFS(extra.WorkFSType, "", workDir); bad {
+			return WithExitCode(ExitRuntimeIO, errors.New(reason))
+		}
+		return nil
+	}
+	if bad, reason := remoteprobe.IsUnsafeSpillFS(extra.TmpFSType, "", "/tmp"); bad {
+		return WithExitCode(ExitRuntimeIO, errors.New(reason))
+	}
+	return nil
+}
+
+func populateProbeReport(rep *report.ProbeReport, extra *remoteprobe.ExtraVMProbe, workDir string, sshMode bool) {
+	rep.GPUName = extra.GPUName
+	rep.GPUComputeCap = extra.GPUComputeCap
+	rep.GPUVRAMTotalBytes = extra.GPUVRAMTotalMiB << 20
+	rep.GPUVRAMFreeBytes = extra.GPUVRAMFreeMiB << 20
+	rep.RAMTotalBytes = extra.RAMTotalBytes
+	rep.RAMAvailBytes = extra.RAMAvailBytes
+	rep.TmpFSType = extra.TmpFSType
+	rep.TmpFreeBytes = extra.TmpFreeBytes
+	rep.DevShmBytes = extra.DevShmBytes
+	rep.NVCCVersion = extra.NVCCVersion
+	rep.GXXVersion = extra.GXXVersion
+	rep.AVX2 = extra.AVX2
+	rep.BMI2 = extra.BMI2
+	rep.IOUringOK = extra.IOUringOK
+	rep.PunchHoleOK = extra.PunchHoleOK
+	if sshMode {
+		rep.RemoteArch = extra.Arch
+		rep.WorkDir = extra.WorkDir
+		if rep.WorkDir == "" {
+			rep.WorkDir = workDir
+		}
+		rep.WorkFSType = extra.WorkFSType
+		rep.WorkFreeBytes = extra.WorkFreeBytes
+	}
+	if remoteprobe.IsARM64Arch(extra.Arch) {
+		rep.ToolchainReady = extra.MakePresent && extra.ReadelfPresent && extra.BashPresent && extra.GXXVersion != ""
+	} else {
+		rep.ToolchainReady = extra.AVX2 && extra.BMI2 && extra.MakePresent && extra.ObjdumpPresent && extra.LDDPresent && extra.BashPresent && extra.GXXVersion != ""
+	}
+}
+
+func (o *Orchestrator) probeExtraVM(ctx context.Context, session, workDir string) (*remoteprobe.ExtraVMProbe, error) {
+	resp, err := o.Client.RunExec(ctx, session, colabcli.AgentSpec{Op: "probe", WorkDir: workDir})
 	if err != nil {
 		return nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("remote VM probe failed: %w", err))
 	}
@@ -271,8 +382,8 @@ func (o *Orchestrator) probeExtraVM(ctx context.Context, session string) (*remot
 	return extra, nil
 }
 
-func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote, spillDir string, targetN uint64, transport *string) (*remoteprobe.VMInfo, error) {
-	extra, err := o.probeExtraVM(ctx, session)
+func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote, spillDir, workDir string, targetN uint64, transport *string) (*remoteprobe.VMInfo, error) {
+	extra, err := o.probeExtraVM(ctx, session, workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +391,11 @@ func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote,
 	if fibtitanRemote == "" {
 		return vm, nil
 	}
-	docRes, tr, dErr := o.execRemote(ctx, session, []string{fibtitanRemote, "doctor", "--spill-dir", spillDir, "--json"}, *transport)
+	docDir := spillDir
+	if workDir != "" {
+		docDir = workDir
+	}
+	docRes, tr, dErr := o.execRemote(ctx, session, []string{fibtitanRemote, "doctor", "--spill-dir", docDir, "--json"}, *transport)
 	*transport = tr
 	if dErr == nil && docRes.ExitCode == 0 {
 		if doc, pErr := remoteprobe.ParseDoctorJSON([]byte(colabcli.StripColabBanners(docRes.Stdout))); pErr == nil {
@@ -288,7 +403,7 @@ func (o *Orchestrator) probeVMInfo(ctx context.Context, session, fibtitanRemote,
 		}
 	}
 	if targetN > 0 {
-		planRes, tr2, pErr := o.execRemote(ctx, session, []string{fibtitanRemote, "plan", fmt.Sprintf("%d", targetN), "--spill-dir", spillDir, "--json"}, *transport)
+		planRes, tr2, pErr := o.execRemote(ctx, session, []string{fibtitanRemote, "plan", fmt.Sprintf("%d", targetN), "--spill-dir", docDir, "--json"}, *transport)
 		*transport = tr2
 		if pErr == nil && planRes.ExitCode == 0 {
 			if pl, parseErr := remoteprobe.ParsePlanJSON([]byte(colabcli.StripColabBanners(planRes.Stdout))); parseErr == nil {

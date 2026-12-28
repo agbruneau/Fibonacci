@@ -1,8 +1,8 @@
-# `FibColab` (`Colab/`) — Orchestrateur Google Colab à la demande
+# `FibColab` (`Colab/`) — Orchestrateur Google Colab & VMs GPU SSH à la demande
 
-`FibColab` (`module github.com/agbruneau/Fib/Colab`, Go `1.26.1`, `0` dépendance tierce Go, `0` `go.sum`) pilote en boîte noire les binaires compilés de [`../CPU/`](../CPU/README.md) (`fibcalc`) et [`../GPU/`](../GPU/README.md) (`fibtitan`, `fibtitan-cuda`, `fibtitan-cpu`) sur une VM Google Colab éphémère via `google-colab-cli`, sans aucun import Go croisé ni couplage dans `CPU/` ou `GPU/`.
+`FibColab` (`module github.com/agbruneau/Fib/Colab`, Go `1.26.1`, `0` dépendance tierce Go, `0` `go.sum`) pilote en boîte noire les binaires compilés de [`../CPU/`](../CPU/README.md) (`fibcalc`) et [`../GPU/`](../GPU/README.md) (`fibtitan`, `fibtitan-cuda`, `fibtitan-cpu`) sur une VM Google Colab éphémère (`--provider colab`, défaut) ou sur une VM GPU NVMe distante via OpenSSH (`--provider ssh`, `0` dépendance Go tierce), sans aucun import Go croisé ni couplage dans `CPU/` ou `GPU/`.
 
-> **Politique `0 CU` par défaut** : toute allocation de VM Colab exige `--yes-spend-cu` et respecte un plafond strict `--max-cu` (défaut `10.0`), un plafond proxy `--timeout <= 50m`, une purge distante `/tmp` + `/dev/shm` et un arrêt garanti (`colab stop` avec `3` tentatives + registre local `~/.config/fibcolab/leases.json`). **`100 %` des tests automatisés consomment `0 CU`.**
+> **Politique `0 CU / 0 USD` par défaut** : toute allocation de VM Colab exige `--yes-spend-cu` (`--max-cu` défaut `10.0`, `--timeout <= 50m`) ; toute connexion SSH payante (`--provider ssh`) exige `--yes-spend-usd`, `--hourly-rate-usd > 0`, `--max-usd` (défaut `5.00`, borné `(0, 100.0]`), `--timeout <= 12h` par calcul/palier et `--campaign-timeout <= 24h`. Purge distante `/dev/shm` + `<work_dir>/<run_id>` garantie (`D-08`). **`100 %` des tests automatisés et jobs CI consomment `0 CU / 0 USD`.**
 
 ## Prérequis (`0 CU`)
 
@@ -23,6 +23,7 @@
 | `fibcolab probe --gpu L4 --yes-spend-cu [--max-cu 0.5] [--json]` | Opt-in | Sonde matériel/toolchain/FS réels sur la VM puis stoppe la session. |
 | `fibcolab run <N> --gpu L4 [--mode gpu\|cpu] --yes-spend-cu [flags]` | Opt-in | Compile localement `linux/amd64`, déploie, signe `TitanCert v1.1` Ed25519 en `/dev/shm` (`0600`), vérifie localement et libère la VM. |
 | `fibcolab cross-verify <N> --gpu L4 [--merkle-chunk 16M] [--remote-fibc-verify] --yes-spend-cu [flags]` | Opt-in | Exécute `fibcalc` (`CPU/`) et `fibtitan` (`GPU/`) sur la même VM, compare les certificats (`fibcalc -compare-cert`) et optionnellement les `.fibc` en 2 passes séquentielles. |
+| `fibcolab campaign --provider ssh --profile B [--steps ...] [--dry-run] --yes-spend-usd [flags]` | Opt-in (`0 USD` en `--dry-run`) | Orchestre `fibtitan campaign` sur une VM GPU NVMe (`x86_64` ou `aarch64`, `--timeout <= 12h` par palier, `--campaign-timeout <= 24h`, `--remote-work-dir` défaut `/var/tmp/fibcolab`), rapatrie `campaign_report.json` et `TitanCert v1.1` (`<= 4 KiB`, `0` `.fibc` WAN), re-vérifie Ed25519 et applique `D-08`. |
 | `fibcolab session <up\|status\|url\|stop> [-s <nom>] [flags]` | Opt-in (`up`) / `0 CU` | Gère une session réutilisable bornée par `--ttl <= 50m`. |
 | `fibcolab stop <-s <nom\|endpoint> \| --orphans \| --all>` | `0 CU` | Libère une session, les orphelins suivis dans `leases.json` (`[?] <endpoint>`) ou toutes les sessions actives. |
 
@@ -39,7 +40,20 @@ fibcolab cross-verify 10B --gpu L4 --merkle-chunk 16M --challenge-primes 32 \
 
 # 3. Libération des sessions orphelines éventuelles (0 CU)
 fibcolab stop --orphans
+
+# 4. Transport SSH générique vers une VM GPU NVMe (Profil B, sans plafond 50m ni 2T, opt-in USD/h)
+fibcolab campaign --provider ssh --profile B \
+  --ssh-host gpu-nvme.example.internal --ssh-user ubuntu --ssh-key ~/.ssh/id_ed25519 \
+  --remote-work-dir /var/tmp/fibcolab --hourly-rate-usd 2.50 --max-usd 25.0 --yes-spend-usd \
+  --timeout 6h --campaign-timeout 24h --out-dir ./campaign_profile_b --json
 ```
+
+## Transport SSH générique (`--provider ssh`), garde FinOps `USD/h` & résiliation fournisseur
+
+- **Options OpenSSH durcies (`0` dépendance Go, `0` shell local)** : `-F none`, `BatchMode=yes`, `StrictHostKeyChecking=yes`, `IdentitiesOnly=yes`, `ConnectTimeout=15`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`, `LogLevel=ERROR`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, `--`, suivies de l'amorce distante constante `/usr/bin/python3 -I -c <bootstrap>` (`--ssh-known-hosts` optionnel ; validation regex stricte refusant tout préfixe `-`).
+- **Garde FinOps `USD/h` *fail-closed* (`SEC-P5-01`)** : `--yes-spend-usd` obligatoire, `--hourly-rate-usd > 0`, `--max-usd` défaut `5.00` borné dans `(0, 100.0]`, `--timeout <= 12h` par calcul/palier, `--campaign-timeout <= 24h` (`effective_timeout = min(sum(step_timeouts), campaign_timeout)` + `45s` de démarrage). Sur `--provider colab`, `--timeout <= 50m` et `N < 2T` restent strictement inchangés.
+- **Reprise, architecture et backend I/O** : sonde automatique `uname -m` (`x86_64`/`aarch64`, cross-build `linux/amd64` ou `linux/arm64`) et `fibtitan doctor --spill-dir <work_dir> --json` (`io_backend_mode` journalisé, avertissement si `buffered_fadvise`), reprise `--checkpoint-policy auto` / `--resume` sur `--remote-work-dir` (`/var/tmp/fibcolab`, rejet `vfat`/`fuse.drivefs`/`/mnt/g`), `shred`/`unlink` de `/dev/shm/<run_id>` garanti.
+- **AVERTISSEMENT — Résiliation manuelle de la VM fournisseur** : `FibColab` n'appelle **aucune API cloud** de fournisseur externe (Lambda, RunPod, Vast, AWS, GCP, etc.). En fin d'exécution ou en cas d'échec, `FibColab` purge `/dev/shm/<run_id>` et le spill distant (`D-08`) et affiche un rappel explicite (`teardown_notice`), mais **l'opérateur doit impérativement arrêter ou résilier manuellement la VM dans la console du fournisseur** pour stopper la facturation horaire USD.
 
 ## Barèmes CU/h, repli GPU et périmètre (`budget.go`)
 
@@ -58,9 +72,15 @@ fibcolab stop --orphans
   ```bash
   bash scripts/check.sh
   ```
-- **Fumée distante réelle opt-in (plafond serré `--max-cu 0.35` sur `L4`)** :
+- **Fumée distante Colab réelle opt-in (plafond serré `--max-cu 0.35` sur `L4`)** :
   ```bash
   FIBCOLAB_LIVE_CU=1 bash scripts/remote_smoke_optin.sh
+  ```
+- **Fumée SSH distante réelle opt-in (plafond serré `--max-usd 0.50`, `exit 2` sans `FIBCOLAB_LIVE_SSH=1`)** :
+  ```bash
+  FIBCOLAB_LIVE_SSH=1 FIBCOLAB_SSH_HOST=<host> FIBCOLAB_SSH_USER=<user> \
+    FIBCOLAB_SSH_KEY=~/.ssh/id_ed25519 FIBCOLAB_HOURLY_RATE_USD=1.50 \
+    bash scripts/ssh_smoke_optin.sh
   ```
 
 ## Références
@@ -68,5 +88,6 @@ fibcolab stop --orphans
 - Spécification programme (monorepo) : [`../PRD.md`](../PRD.md)
 - Plan d'implémentation programme : [`../PLAN.md`](../PLAN.md)
 - Guide du monorepo `Fib` : [`../README.md`](../README.md)
+- Scripts opt-in (`0 CU / 0 USD` hors opt-in) : [`scripts/remote_smoke_optin.sh`](scripts/remote_smoke_optin.sh) · [`scripts/ssh_smoke_optin.sh`](scripts/ssh_smoke_optin.sh)
 - Notebook compagnon : [notebooks/fibcolab_ondemand.ipynb](notebooks/fibcolab_ondemand.ipynb)
 - Moteurs pilotés en boîte noire : [CPU/README.md](../CPU/README.md) · [GPU/README.md](../GPU/README.md)

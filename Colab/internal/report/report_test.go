@@ -20,6 +20,8 @@ func TestAllReportUint64FieldsAreStringEncoded(t *testing.T) {
 		reflect.TypeFor[EngineRunSummary](),
 		reflect.TypeFor[RunReport](),
 		reflect.TypeFor[SessionReport](),
+		reflect.TypeFor[CampaignStepSummary](),
+		reflect.TypeFor[CampaignReport](),
 	}
 
 	for _, typ := range reportTypes {
@@ -144,16 +146,179 @@ func TestWriteJSONAtomic(t *testing.T) {
 	}
 
 	// Overwrite existing file cleanly.
-	if err := WriteJSONAtomic(dst, PlanReport{N: 2000, Feasible: false}); err != nil {
-		t.Fatalf("WriteJSONAtomic overwrite failed: %v", err)
+	if wErr := WriteJSONAtomic(dst, PlanReport{N: 2000, Feasible: false}); wErr != nil {
+		t.Fatalf("WriteJSONAtomic overwrite failed: %v", wErr)
 	}
-	if err := WriteBytesAtomic("", []byte("x"), 0o600); err == nil {
+	if wErr := WriteBytesAtomic("", []byte("x"), 0o600); wErr == nil {
 		t.Error("expected empty path error")
 	}
-	if err := WriteBytesAtomic(dir, []byte("x"), 0o600); err == nil {
+	if wErr := WriteBytesAtomic(dir, []byte("x"), 0o600); wErr == nil {
 		t.Error("expected rename-over-directory error")
 	}
-	if err := WriteJSONAtomic(dst, make(chan int)); err == nil {
+	if wErr := WriteJSONAtomic(dst, make(chan int)); wErr == nil {
 		t.Error("expected marshal error for unserializable value")
+	}
+	entries, err := os.ReadDir(filepath.Dir(dst))
+	if err != nil {
+		t.Fatalf("readdir %s: %v", filepath.Dir(dst), err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("unexpected residual temp file %q after WriteJSONAtomic", e.Name())
+		}
+	}
+}
+
+func TestSSHAndCampaignReportRoundTripAndColabBackwardsCompat(t *testing.T) {
+	t.Parallel()
+
+	// 1. Legacy Colab JSON without SSH/USD fields must unmarshal cleanly and omit SSH keys on marshal.
+	legacyPlanJSON := `{"n":"10000000000","bitlen":"6942419136","limbs":"108475299","result_bytes":"867802416","mode":"cross-verify","gpu_profile":"L4","gpu_tier":"L4","regime":"R2","strategy":"cuda","leaf_limbs":"108475299","leaf_ntt_len":"0","peak_ram_bytes":"2000000000","cpu_peak_ram_bytes":"13000000000","peak_disk_bytes":"0","estimated_run_sec":"12","derived_timeout_sec":"180","burn_rate_cu_hour":3.09,"burn_rate_measured":true,"estimated_max_cu":0.1931,"feasible":true}`
+	var legacyPlan PlanReport
+	if err := json.Unmarshal([]byte(legacyPlanJSON), &legacyPlan); err != nil {
+		t.Fatalf("legacy PlanReport unmarshal failed: %v", err)
+	}
+	if legacyPlan.N != 10_000_000_000 || legacyPlan.Provider != "" || legacyPlan.HourlyRateUSD != 0 {
+		t.Fatalf("unexpected legacy PlanReport decode: %+v", legacyPlan)
+	}
+	reEncoded, err := MarshalCanonicalJSON(legacyPlan)
+	if err != nil {
+		t.Fatalf("re-encode legacy PlanReport failed: %v", err)
+	}
+	for _, omittedKey := range []string{"provider", "hourly_rate_usd", "estimated_max_usd", "io_backend_mode", "remote_arch", "teardown_notice"} {
+		if strings.Contains(string(reEncoded), `"`+omittedKey+`"`) {
+			t.Errorf("legacy PlanReport unexpectedly emitted omitempty key %q:\n%s", omittedKey, string(reEncoded))
+		}
+	}
+
+	// 2. SSH-extended ProbeReport, RunReport, SessionReport and CampaignReport round-trip with string uint64.
+	const n4390B uint64 = 4_390_000_000_000
+	probeIn := ProbeReport{
+		Session:         "ssh-nvme-1",
+		Provider:        "ssh",
+		GPUTier:         "none",
+		Transport:       "ssh",
+		RemoteArch:      "aarch64",
+		WorkDir:         "/var/tmp/fibcolab",
+		WorkFSType:      "ext4",
+		WorkFreeBytes:   2_199_023_255_552,
+		IOBackendMode:   "pread_pool_direct",
+		HourlyRateUSD:   1.75,
+		EstimatedMaxUSD: 0.45,
+		TeardownNotice:  DefaultSSHTeardownNotice,
+		ElapsedMS:       912,
+		OK:              true,
+	}
+	probeRaw, err := MarshalCanonicalJSON(probeIn)
+	if err != nil {
+		t.Fatalf("MarshalCanonicalJSON(ProbeReport) failed: %v", err)
+	}
+	if !strings.Contains(string(probeRaw), `"work_free_bytes": "2199023255552"`) {
+		t.Fatalf("expected string-encoded work_free_bytes, got:\n%s", string(probeRaw))
+	}
+	var probeOut ProbeReport
+	if uErr := json.Unmarshal(probeRaw, &probeOut); uErr != nil {
+		t.Fatalf("Unmarshal(ProbeReport) failed: %v", uErr)
+	}
+	if probeOut.WorkFreeBytes != probeIn.WorkFreeBytes || probeOut.IOBackendMode != "pread_pool_direct" || probeOut.RemoteArch != "aarch64" {
+		t.Errorf("ProbeReport round-trip mismatch: got %+v", probeOut)
+	}
+
+	campIn := CampaignReport{
+		SchemaVersion:   "fibtitan-campaign-v1",
+		Provider:        "ssh",
+		Profile:         "B",
+		DryRun:          false,
+		Session:         "ssh-nvme-1",
+		Endpoint:        "gpu.example.internal:22",
+		Transport:       "ssh",
+		HourlyRateUSD:   2.50,
+		EstimatedMaxUSD: 12.53125,
+		IOBackendMode:   "io_uring_direct",
+		RemoteArch:      "x86_64",
+		ProjectedTBWGiB: 1850.5,
+		MeasuredTBWGiB:  1790.2,
+		OverallStatus:   "PASS",
+		Steps: []CampaignStepSummary{
+			{
+				N:               n4390B,
+				Regime:          "R3",
+				Compact:         "off",
+				Bitlen:          3_047_722_000_838,
+				IOBackendMode:   "io_uring_direct",
+				Status:          "PASS",
+				ElapsedMS:       3_600_000,
+				PeakRAMBytes:    48_000_000_000,
+				PeakDiskBytes:   828_000_000_000,
+				TotalReadBytes:  900_000_000_000,
+				TotalWriteBytes: 910_000_000_000,
+				SustainedIOGBs:  5.2,
+				ResidualBytes:   0,
+				CertSHA256:      strings.Repeat("a", 64),
+				CertPath:        "out/fib_4390B.cert.json",
+				Verified:        true,
+				Ed25519Verified: true,
+				Feasible:        true,
+			},
+		},
+		CampaignPayload: json.RawMessage(`{"schema_version":"fibtitan-campaign-v1","overall_status":"PASS"}`),
+		CertPaths:       []string{"out/fib_4390B.cert.json"},
+		ElapsedMS:       3_605_432,
+		RemotePurged:    true,
+		SessionStopped:  true,
+		TeardownNotice:  DefaultSSHTeardownNotice,
+		OK:              true,
+	}
+
+	dir := t.TempDir()
+	campPath := filepath.Join(dir, "campaign_report.json")
+	if wErr := WriteJSONAtomic(campPath, campIn); wErr != nil {
+		t.Fatalf("WriteJSONAtomic(CampaignReport) failed: %v", wErr)
+	}
+	campBytes, err := os.ReadFile(campPath)
+	if err != nil {
+		t.Fatalf("read CampaignReport: %v", err)
+	}
+	for _, wantFrag := range []string{
+		`"n": "4390000000000"`,
+		`"elapsed_ms": "3605432"`,
+		`"peak_disk_bytes": "828000000000"`,
+		`"residual_bytes": "0"`,
+		`"provider": "ssh"`,
+		`"teardown_notice":`,
+	} {
+		if !strings.Contains(string(campBytes), wantFrag) {
+			t.Errorf("CampaignReport JSON missing %s:\n%s", wantFrag, string(campBytes))
+		}
+	}
+	var campOut CampaignReport
+	if uErr := json.Unmarshal(campBytes, &campOut); uErr != nil {
+		t.Fatalf("Unmarshal(CampaignReport) failed: %v", uErr)
+	}
+	if !campOut.OK || campOut.ElapsedMS != campIn.ElapsedMS || len(campOut.Steps) != 1 || campOut.Steps[0].N != n4390B || !campOut.RemotePurged {
+		t.Errorf("CampaignReport round-trip mismatch: got %+v", campOut)
+	}
+
+	sessIn := SessionReport{
+		Action:          "stop",
+		Provider:        "ssh",
+		Session:         "ssh-nvme-1",
+		HourlyRateUSD:   2.50,
+		EstimatedMaxUSD: 1.25,
+		IOBackendMode:   "io_uring_direct",
+		RemoteArch:      "x86_64",
+		TeardownNotice:  DefaultSSHTeardownNotice,
+		OK:              true,
+	}
+	sessRaw, err := MarshalCanonicalJSON(sessIn)
+	if err != nil {
+		t.Fatalf("MarshalCanonicalJSON(SessionReport) failed: %v", err)
+	}
+	var sessOut SessionReport
+	if err := json.Unmarshal(sessRaw, &sessOut); err != nil {
+		t.Fatalf("Unmarshal(SessionReport) failed: %v", err)
+	}
+	if sessOut.Provider != "ssh" || sessOut.TeardownNotice != DefaultSSHTeardownNotice {
+		t.Errorf("SessionReport round-trip mismatch: got %+v", sessOut)
 	}
 }

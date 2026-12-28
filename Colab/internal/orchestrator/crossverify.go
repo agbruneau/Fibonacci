@@ -10,16 +10,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbruneau/Fib/Colab/internal/budget"
 	"github.com/agbruneau/Fib/Colab/internal/bundle"
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
 	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
 	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
-// CrossVerifyRequest configures `fibcolab cross-verify <N>` (EF-COL-06).
+// CrossVerifyRequest configures `fibcolab cross-verify <N>` (EF-COL-06, EF-P5-02).
 type CrossVerifyRequest struct {
 	N                  uint64
+	Provider           string // "colab" (default) or "ssh"
+	RemoteWorkDir      string
 	GPUTier            string
 	HighMem            bool
 	FallbackTier       bool
@@ -28,6 +29,9 @@ type CrossVerifyRequest struct {
 	YesSpendCU         bool
 	MaxCU              float64
 	BurnRateOverride   float64
+	YesSpendUSD        bool
+	HourlyRateUSD      float64
+	MaxUSD             float64
 	Timeout            time.Duration
 	TTL                time.Duration
 	SessionName        string
@@ -36,6 +40,9 @@ type CrossVerifyRequest struct {
 	ChallengePrimes    int
 	MerkleChunk        string
 	CPUAlgo            string
+	Checkpoint         bool
+	CheckpointPolicy   string
+	Resume             bool
 	RemoteFIBCVerify   bool
 	PullFIBCPath       string
 	MaxPullBytes       uint64
@@ -45,12 +52,13 @@ type CrossVerifyRequest struct {
 }
 
 // CrossVerify runs independent CPU (fibcalc) and GPU (fibtitan) engines on the
-// same Colab VM, compares TitanCert v1.1 (zero .fibc disk by default, or 2-pass
-// sequential .fibc verification when --remote-fibc-verify is set), re-verifies
-// locally via host binaries, and guarantees VM teardown.
+// same remote VM (Colab or SSH), compares TitanCert v1.1 (zero .fibc disk by
+// default, or 2-pass sequential .fibc verification when --remote-fibc-verify is
+// set), re-verifies locally via host binaries, and guarantees teardown.
 func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) (*report.RunReport, error) {
 	start := time.Now()
-	norm, offPlan, bRes, err := prepareCrossVerifyPreFlight(req)
+	sshMode := o.isSSH(req.Provider)
+	norm, offPlan, bOut, err := prepareCrossVerifyPreFlight(req, sshMode)
 	if err != nil {
 		return nil, err
 	}
@@ -61,15 +69,19 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 	}
 	defer func() { _ = os.RemoveAll(localStage) }()
 
-	// Build local Linux & host binaries BEFORE allocating any Colab VM (0 CU).
-	linuxArts, err := o.BuildLinuxFn(ctx, o.RepoPaths, bundle.BuildLinuxOptions{
-		StagingDir:   filepath.Join(localStage, "linux"),
-		BuildCPU:     true,
-		BuildGPU:     true,
-		BuildEngines: norm.N > remoteprobe.R1AutoMaxIndex,
-	})
-	if err != nil {
-		return nil, WithExitCode(ExitRuntimeIO, err)
+	// On Colab, build local Linux binaries BEFORE allocating any VM (0 CU).
+	// On SSH, probe remote architecture first so TargetArch matches x86_64/aarch64.
+	var linuxArts *bundle.LinuxArtifacts
+	if !sshMode {
+		linuxArts, err = o.BuildLinuxFn(ctx, o.RepoPaths, bundle.BuildLinuxOptions{
+			StagingDir:   filepath.Join(localStage, "linux"),
+			BuildCPU:     true,
+			BuildGPU:     true,
+			BuildEngines: norm.N > remoteprobe.R1AutoMaxIndex,
+		})
+		if err != nil {
+			return nil, WithExitCode(ExitRuntimeIO, err)
+		}
 	}
 	hostArts, err := o.BuildHostFn(ctx, o.RepoPaths, bundle.BuildHostOptions{
 		StagingDir:    filepath.Join(localStage, "host"),
@@ -86,12 +98,18 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 		return nil, WithExitCode(ExitRuntimeIO, err)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, bRes.Timeout)
+	runCtx, cancel := context.WithTimeout(ctx, bOut.Timeout)
 	defer cancel()
 
+	workDir := ""
+	if sshMode {
+		workDir = o.remoteWorkDir(norm.RemoteWorkDir)
+	}
 	lease, err := o.acquireLease(runCtx, AcquireLeaseOptions{
+		Provider:      norm.Provider,
+		RemoteWorkDir: workDir,
 		SessionName:   norm.SessionName,
-		GPUTier:       bRes.GPUTier,
+		GPUTier:       bOut.GPUTier,
 		HighMem:       norm.HighMem,
 		FallbackTier:  norm.FallbackTier,
 		KeepSession:   norm.KeepSession,
@@ -103,24 +121,8 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 		return nil, err
 	}
 
-	rep := &report.RunReport{
-		Command:            "cross-verify",
-		Mode:               "cross-verify",
-		N:                  norm.N,
-		Bitlen:             offPlan.Bitlen,
-		Limbs:              offPlan.Limbs,
-		ResultBytes:        offPlan.ResultBytes,
-		Session:            lease.SessionName,
-		Endpoint:           lease.Endpoint,
-		GPUTier:            lease.GPUTier,
-		Transport:          "ssh",
-		ProofStatus:        report.ProofNone,
-		SciPrecision:       norm.Precision,
-		EstimatedMaxCU:     bRes.EstimatedMaxCU,
-		NotebookExportPath: norm.ExportNotebookPath,
-	}
-
-	execErr := o.executeCrossVerifyInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, rep)
+	rep := newRunReport("cross-verify", "cross-verify", norm.N, offPlan, lease, norm.Precision, norm.ExportNotebookPath, bOut)
+	execErr := o.executeCrossVerifyInLease(runCtx, lease, norm, linuxArts, hostArts, kp, localStage, sshMode, workDir, rep)
 	rep.SessionStopped = lease.Stopped
 	rep.RemotePurged = lease.Purged
 	rep.ElapsedMS = uint64(max(int64(0), time.Since(start).Milliseconds()))
@@ -138,7 +140,57 @@ func (o *Orchestrator) CrossVerify(ctx context.Context, req CrossVerifyRequest) 
 	return rep, nil
 }
 
-func prepareCrossVerifyPreFlight(req CrossVerifyRequest) (CrossVerifyRequest, *remoteprobe.OfflinePlan, budget.CheckResult, error) {
+func prepareCrossVerifyPreFlight(req CrossVerifyRequest, sshMode bool) (CrossVerifyRequest, *remoteprobe.OfflinePlan, runBudgetOutcome, error) {
+	norm := normalizeCrossVerifyDefaults(req, sshMode)
+	if norm.PullFIBCPath != "" {
+		fibcBytes := remoteprobe.EstimateFIBCBytes(norm.N)
+		if fibcBytes > norm.MaxPullBytes {
+			return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, fmt.Errorf(
+				"F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, fibcBytes, norm.MaxPullBytes))
+		}
+	}
+
+	tier, profileName, err := resolveRunTierAndProfile(norm.GPUTier, sshMode)
+	if err != nil {
+		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, err)
+	}
+	norm.GPUTier = tier
+
+	provider := ProviderColab
+	if sshMode {
+		provider = ProviderSSH
+	}
+	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
+		N:                norm.N,
+		Provider:         provider,
+		ProfileName:      profileName,
+		Mode:             "cross-verify",
+		RemoteFIBCVerify: norm.RemoteFIBCVerify,
+		AllowUnmeasured:  norm.AllowUnmeasured,
+		HighMem:          norm.HighMem,
+	})
+	if planErr != nil {
+		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitCodeOf(planErr), planErr)
+	}
+
+	bOut, err := checkRunBudget(RunRequest{
+		GPUTier:          norm.GPUTier,
+		YesSpendCU:       norm.YesSpendCU,
+		MaxCU:            norm.MaxCU,
+		BurnRateOverride: norm.BurnRateOverride,
+		YesSpendUSD:      norm.YesSpendUSD,
+		HourlyRateUSD:    norm.HourlyRateUSD,
+		MaxUSD:           norm.MaxUSD,
+		Timeout:          norm.Timeout,
+	}, offPlan, sshMode)
+	if err != nil {
+		return norm, nil, runBudgetOutcome{}, WithExitCode(ExitUsage, err)
+	}
+	norm.Timeout = bOut.Timeout
+	return norm, offPlan, bOut, nil
+}
+
+func normalizeCrossVerifyDefaults(req CrossVerifyRequest, sshMode bool) CrossVerifyRequest {
 	norm := req
 	if norm.Precision <= 0 {
 		norm.Precision = 34
@@ -155,53 +207,10 @@ func prepareCrossVerifyPreFlight(req CrossVerifyRequest) (CrossVerifyRequest, *r
 	if norm.MaxPullBytes == 0 {
 		norm.MaxPullBytes = DefaultMaxPullBytes
 	}
-
-	if norm.PullFIBCPath != "" {
-		fibcBytes := remoteprobe.EstimateFIBCBytes(norm.N)
-		if fibcBytes > norm.MaxPullBytes {
-			return norm, nil, budget.CheckResult{}, WithExitCode(ExitUsage, fmt.Errorf(
-				"F(%d) .fibc size (%d bytes) exceeds --max-pull-bytes (%d bytes)", norm.N, fibcBytes, norm.MaxPullBytes))
-		}
+	if sshMode && (norm.Checkpoint || norm.Resume) && norm.CheckpointPolicy == "" {
+		norm.CheckpointPolicy = "auto"
 	}
-
-	tier, err := budget.ValidateGPUTier(norm.GPUTier)
-	if err != nil {
-		return norm, nil, budget.CheckResult{}, WithExitCode(ExitUsage, err)
-	}
-	norm.GPUTier = tier
-
-	offPlan, planErr := remoteprobe.PlanOffline(remoteprobe.OfflinePlanRequest{
-		N:                norm.N,
-		ProfileName:      profileForTier(tier),
-		Mode:             "cross-verify",
-		RemoteFIBCVerify: norm.RemoteFIBCVerify,
-		AllowUnmeasured:  norm.AllowUnmeasured,
-		HighMem:          norm.HighMem,
-	})
-	if planErr != nil {
-		return norm, nil, budget.CheckResult{}, WithExitCode(ExitCodeOf(planErr), planErr)
-	}
-
-	timeout := norm.Timeout
-	if timeout <= 0 {
-		timeout = budget.DeriveTimeout(
-			clampedSecondsToDuration(offPlan.EstimatedRunSec),
-			clampedSecondsToDuration(offPlan.EstimatedBuildS),
-			false,
-		)
-	}
-	bRes, err := budget.Check(budget.CheckRequest{
-		YesSpendCU:       norm.YesSpendCU,
-		GPUTier:          tier,
-		MaxCU:            norm.MaxCU,
-		BurnRateOverride: norm.BurnRateOverride,
-		Timeout:          timeout,
-	})
-	if err != nil {
-		return norm, nil, budget.CheckResult{}, WithExitCode(ExitUsage, err)
-	}
-	norm.Timeout = bRes.Timeout
-	return norm, offPlan, bRes, nil
+	return norm
 }
 
 func (o *Orchestrator) executeCrossVerifyInLease(
@@ -212,15 +221,24 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	hostArts *bundle.HostArtifacts,
 	kp *ephemeralEd25519,
 	localStage string,
+	sshMode bool,
+	workDir string,
 	rep *report.RunReport,
 ) error {
 	defer lease.Release()
 
-	spillDir := lease.RemoteTmpDir + "/spill"
-	dp, vm, err := o.prepareRemoteCrossVerifyEnv(ctx, lease, req, linuxArts, spillDir)
+	var err error
+	linuxArts, err = o.ensureCrossVerifyLinuxArtifacts(ctx, lease.SessionName, req, linuxArts, localStage, sshMode, workDir, rep)
 	if err != nil {
 		return err
 	}
+
+	spillDir := lease.RemoteTmpDir + "/spill"
+	dp, vm, err := o.prepareRemoteCrossVerifyEnv(ctx, lease, req, linuxArts, spillDir, sshMode, workDir)
+	if err != nil {
+		return err
+	}
+	o.recordSSHRuntimeMeta(sshMode, vm, &rep.IOBackendMode, &rep.RemoteArch)
 
 	remoteSeed := lease.RemoteShmDir + "/ed25519.seed"
 	remoteCPUCert := lease.RemoteShmDir + "/cpu.cert.json"
@@ -229,7 +247,7 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 		return err
 	}
 	if err := o.runTwoPassCrossVerify(ctx, lease, dp, vm, req, spillDir, remoteSeed, remoteCPUCert, remoteGPUCert); err != nil {
-		o.shredRemoteDir(ctx, lease.SessionName, lease.RemoteShmDir)
+		o.handleSSHRemoteFailure(ctx, lease, sshMode, req.Checkpoint || req.Resume || req.CheckpointPolicy != "", workDir)
 		return err
 	}
 
@@ -245,24 +263,56 @@ func (o *Orchestrator) executeCrossVerifyInLease(
 	return o.finalizeCrossVerifyLocal(ctx, hostArts, localCPUCert, localGPUCert, kp.PubPath, req, rep)
 }
 
+func (o *Orchestrator) ensureCrossVerifyLinuxArtifacts(
+	ctx context.Context,
+	session string,
+	req CrossVerifyRequest,
+	linuxArts *bundle.LinuxArtifacts,
+	localStage string,
+	sshMode bool,
+	workDir string,
+	rep *report.RunReport,
+) (*bundle.LinuxArtifacts, error) {
+	if !sshMode || linuxArts != nil {
+		return linuxArts, nil
+	}
+	arch, goArch, err := o.probeRemoteArchAndGoArch(ctx, session, workDir)
+	if err != nil {
+		return nil, err
+	}
+	rep.RemoteArch = arch
+	arts, bErr := o.BuildLinuxFn(ctx, o.RepoPaths, bundle.BuildLinuxOptions{
+		StagingDir:   filepath.Join(localStage, "linux"),
+		TargetArch:   goArch,
+		BuildCPU:     true,
+		BuildGPU:     true,
+		BuildEngines: req.N > remoteprobe.R1AutoMaxIndex,
+	})
+	if bErr != nil {
+		return nil, WithExitCode(ExitRuntimeIO, bErr)
+	}
+	return arts, nil
+}
+
 func (o *Orchestrator) prepareRemoteCrossVerifyEnv(
 	ctx context.Context,
 	lease *SessionLease,
 	req CrossVerifyRequest,
 	linuxArts *bundle.LinuxArtifacts,
 	spillDir string,
+	sshMode bool,
+	workDir string,
 ) (*deployedPaths, *remoteprobe.VMInfo, error) {
 	needNative := req.N > remoteprobe.R1AutoMaxIndex
-	preferCUDA := lease.GPUTier != "none"
-
-	dp, err := o.deployAndBuild(ctx, lease.SessionName, linuxArts, nil, false, false, false, "ssh")
+	dp, err := o.deployAndBuild(ctx, lease.SessionName, linuxArts, nil, false, false, false, "ssh", sshMode, workDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	vm, err := o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, req.N, &dp.Transport)
+	vm, err := o.probeVMInfo(ctx, lease.SessionName, dp.FibtitanPath, spillDir, workDir, req.N, &dp.Transport)
 	if err != nil {
 		return nil, nil, err
 	}
+	preferCUDA := resolvePreferCUDA("cross-verify", lease.GPUTier, vm, sshMode)
 	if vErr := remoteprobe.ValidateVMForMode(vm, req.N, "cross-verify", needNative, preferCUDA && !req.FallbackCPU, req.RemoteFIBCVerify); vErr != nil {
 		return nil, nil, WithExitCode(ExitRuntimeIO, vErr)
 	}
@@ -273,7 +323,11 @@ func (o *Orchestrator) prepareRemoteCrossVerifyEnv(
 		}
 		dp.EngineBuilt = built
 	}
-	_, tr, mErr := o.execRemote(ctx, lease.SessionName, []string{"mkdir", "-p", spillDir}, dp.Transport)
+	mkDirs := []string{"mkdir", "-p", spillDir}
+	if req.Checkpoint || req.Resume || req.CheckpointPolicy != "" {
+		mkDirs = append(mkDirs, lease.RemoteTmpDir+"/ckpt")
+	}
+	_, tr, mErr := o.execRemote(ctx, lease.SessionName, mkDirs, dp.Transport)
 	if mErr != nil {
 		return nil, nil, WithExitCode(ExitRuntimeIO, fmt.Errorf("create remote spill dir: %w", mErr))
 	}
@@ -290,6 +344,7 @@ func (o *Orchestrator) downloadAndPurgeCrossVerify(ctx context.Context, lease *S
 	}
 	resp, pErr := o.Client.RunExec(ctx, lease.SessionName, colabcli.AgentSpec{
 		Op:        "purge",
+		WorkDir:   lease.RemoteWorkDir,
 		ShredDirs: []string{lease.RemoteShmDir},
 		Dirs:      []string{lease.RemoteTmpDir},
 	})
@@ -340,12 +395,15 @@ func (o *Orchestrator) runTwoPassCrossVerify(
 		remoteGPUFIBC = lease.RemoteTmpDir + "/gpu.fibc"
 	}
 	gpuRunReq := RunRequest{
-		N:               req.N,
-		Mode:            "gpu",
-		Precision:       req.Precision,
-		ChallengePrimes: req.ChallengePrimes,
-		MerkleChunk:     req.MerkleChunk,
-		Timeout:         req.Timeout,
+		N:                req.N,
+		Mode:             "gpu",
+		Precision:        req.Precision,
+		ChallengePrimes:  req.ChallengePrimes,
+		MerkleChunk:      req.MerkleChunk,
+		Checkpoint:       req.Checkpoint,
+		CheckpointPolicy: req.CheckpointPolicy,
+		Resume:           req.Resume,
+		Timeout:          req.Timeout,
 	}
 	if err := o.invokeRemoteFibtitan(ctx, lease, dp, gpuRunReq, spillDir, remoteGPUCert, remoteSeed, remoteGPUFIBC); err != nil {
 		return err

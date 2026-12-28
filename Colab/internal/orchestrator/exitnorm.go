@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/agbruneau/Fib/Colab/internal/budget"
+	"github.com/agbruneau/Fib/Colab/internal/bundle"
+	"github.com/agbruneau/Fib/Colab/internal/colabcli"
 	"github.com/agbruneau/Fib/Colab/internal/remoteprobe"
 )
 
@@ -97,6 +99,13 @@ var usageErrorSentinels = []error{
 	budget.ErrUnmeasuredBurnRate,
 	budget.ErrInvalidTimeout,
 	budget.ErrBudgetExceeded,
+	budget.ErrUSDConsentRequired,
+	budget.ErrInvalidHourlyRateUSD,
+	budget.ErrInvalidMaxUSD,
+	budget.ErrInvalidSSHTimeout,
+	budget.ErrUSDBudgetExceeded,
+	colabcli.ErrInvalidSSHConfig,
+	bundle.ErrUnsupportedArch,
 	remoteprobe.ErrInvalidIndex,
 	remoteprobe.ErrUnknownProfile,
 	remoteprobe.ErrInvalidMode,

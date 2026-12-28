@@ -203,6 +203,103 @@ func TestLocalRealBinariesE2E(t *testing.T) {
 			assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
 		})
 	}
+	// 4. Generic SSH provider real-binary E2E (Run, CrossVerify, Campaign) at strictly 0 USD.
+	makeSSHOrch := func(t *testing.T) (*Orchestrator, *colabcli.FakeClient, string) {
+		t.Helper()
+		orch, fc, vmRoot := makeOrch(t)
+		fc.Provider = ProviderSSH
+		fc.RemoteArch = "x86_64"
+		fc.WorkFSType = "ext4"
+		fc.WorkFreeBytes = 200 << 30
+		orch.Provider = ProviderSSH
+		orch.RemoteWorkDir = "/var/tmp/fibcolab"
+		orch.SSHHost = "10.0.0.99"
+		return orch, fc, vmRoot
+	}
+
+	t.Run("SSH_Run_GPU_CertOnly", func(t *testing.T) {
+		t.Parallel()
+		orch, _, vmRoot := makeSSHOrch(t)
+		outDir := t.TempDir()
+		rep, err := orch.Run(t.Context(), RunRequest{
+			N:                100_000,
+			Mode:             "gpu",
+			Provider:         ProviderSSH,
+			YesSpendUSD:      true,
+			HourlyRateUSD:    1.25,
+			MaxUSD:           10.0,
+			Timeout:          2 * time.Hour,
+			Precision:        15,
+			ChallengePrimes:  16,
+			MerkleChunk:      "16M",
+			CheckpointPolicy: "auto",
+			CertOutPath:      filepath.Join(outDir, "ssh_run.cert.json"),
+			ReportOutPath:    filepath.Join(outDir, "ssh_run.report.json"),
+		})
+		if err != nil {
+			t.Fatalf("SSH Run failed: %v", err)
+		}
+		if !rep.OK || rep.Provider != ProviderSSH || !rep.Ed25519Verified || !rep.RemotePurged || rep.TeardownNotice == "" {
+			t.Fatalf("SSH Run unexpected report: %+v", rep)
+		}
+		assertZeroRunDirs(t, filepath.Join(vmRoot, "var", "tmp", "fibcolab"))
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+	})
+
+	t.Run("SSH_CrossVerify_DualEngine", func(t *testing.T) {
+		t.Parallel()
+		orch, _, vmRoot := makeSSHOrch(t)
+		rep, err := orch.CrossVerify(t.Context(), CrossVerifyRequest{
+			N:               100_000,
+			Provider:        ProviderSSH,
+			YesSpendUSD:     true,
+			HourlyRateUSD:   1.25,
+			MaxUSD:          10.0,
+			Timeout:         2 * time.Hour,
+			Precision:       34,
+			ChallengePrimes: 16,
+			MerkleChunk:     "16M",
+		})
+		if err != nil {
+			t.Fatalf("SSH CrossVerify failed: %v", err)
+		}
+		if !rep.OK || rep.Provider != ProviderSSH || rep.ProofStatus != report.ProofRemoteDualEngine || !rep.Ed25519Verified || !rep.RemotePurged || rep.TeardownNotice == "" {
+			t.Fatalf("SSH CrossVerify unexpected report: %+v", rep)
+		}
+		if rep.Comparison == nil || !rep.Comparison.Match {
+			t.Fatalf("SSH CrossVerify mismatch: %+v", rep.Comparison)
+		}
+		assertZeroRunDirs(t, filepath.Join(vmRoot, "var", "tmp", "fibcolab"))
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+	})
+
+	t.Run("SSH_Campaign_RealFibtitan", func(t *testing.T) {
+		t.Parallel()
+		orch, _, vmRoot := makeSSHOrch(t)
+		outDir := t.TempDir()
+		rep, err := orch.Campaign(t.Context(), CampaignRequest{
+			Provider:        ProviderSSH,
+			Profile:         "A",
+			Steps:           "100000",
+			OutDir:          outDir,
+			YesSpendUSD:     true,
+			HourlyRateUSD:   1.50,
+			MaxUSD:          10.0,
+			StepTimeout:     1 * time.Hour,
+			CampaignTimeout: 2 * time.Hour,
+		})
+		if err != nil {
+			t.Fatalf("SSH Campaign real fibtitan failed: %v", err)
+		}
+		if !rep.OK || rep.Provider != ProviderSSH || rep.OverallStatus != "PASS" || !rep.RemotePurged || rep.TeardownNotice == "" {
+			t.Fatalf("SSH Campaign unexpected report: %+v", rep)
+		}
+		if len(rep.CertPaths) != 1 || !rep.Steps[0].Ed25519Verified {
+			t.Fatalf("SSH Campaign expected 1 Ed25519-verified step cert, got %+v", rep.Steps)
+		}
+		assertZeroRunDirs(t, filepath.Join(vmRoot, "var", "tmp", "fibcolab"))
+		assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+	})
 }
 
 func runEmulatedVMCommand(ctx context.Context, fc *colabcli.FakeClient, hostArts *bundle.HostArtifacts, argv []string) (*colabcli.ExecResult, error) {
@@ -210,6 +307,8 @@ func runEmulatedVMCommand(ctx context.Context, fc *colabcli.FakeClient, hostArts
 		return &colabcli.ExecResult{ExitCode: 2, Stderr: "empty argv"}, nil
 	}
 	switch argv[0] {
+	case "uname":
+		return &colabcli.ExecResult{ExitCode: 0, Stdout: "x86_64\n"}, nil
 	case "mkdir":
 		for _, a := range argv[1:] {
 			if strings.HasPrefix(a, "-") {
@@ -254,7 +353,7 @@ func runEmulatedVMCommand(ctx context.Context, fc *colabcli.FakeClient, hostArts
 	}
 	translated := make([]string, 0, len(argv)-1)
 	for _, a := range argv[1:] {
-		if strings.HasPrefix(a, "/content/") || strings.HasPrefix(a, "/tmp/") || strings.HasPrefix(a, "/dev/shm/") {
+		if strings.HasPrefix(a, "/content/") || strings.HasPrefix(a, "/tmp/") || strings.HasPrefix(a, "/var/tmp/") || strings.HasPrefix(a, "/dev/shm/") {
 			translated = append(translated, fc.MapRemotePath(a))
 		} else {
 			translated = append(translated, a)
@@ -287,5 +386,21 @@ func assertZeroResidualDir(t *testing.T, dir string) {
 	}
 	if len(entries) != 0 {
 		t.Errorf("expected 0 residual entries in %s, found %d", dir, len(entries))
+	}
+}
+
+func assertZeroRunDirs(t *testing.T, workRoot string) {
+	t.Helper()
+	entries, err := os.ReadDir(workRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		t.Fatalf("ReadDir(%s): %v", workRoot, err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "fibcolab-") {
+			t.Errorf("expected 0 residual run dir under %s, found %s", workRoot, e.Name())
+		}
 	}
 }

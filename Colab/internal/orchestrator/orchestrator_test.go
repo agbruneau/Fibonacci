@@ -308,8 +308,8 @@ func TestRunPreFlightGuardrails(t *testing.T) {
 	if ExitCodeOf(remoteCommandError("colab", 1, "net err")) != ExitRuntimeIO {
 		t.Error("expected colab exit 1 -> ExitRuntimeIO")
 	}
-	orch.shredRemoteDir(t.Context(), "fc-1", "/dev/shm/fibcolab-test")
-	orch.shredRemoteDir(t.Context(), "fc-1", "")
+	orch.shredRemoteDir(t.Context(), "fc-1", "/dev/shm/fibcolab-test", "")
+	orch.shredRemoteDir(t.Context(), "fc-1", "", "")
 	if clampedSecondsToDuration(999_999) != budget.MaxSyncTimeout {
 		t.Error("clampedSecondsToDuration did not clamp")
 	}
@@ -491,7 +491,7 @@ func TestOrchestratorErrorPathsAndHelpers(t *testing.T) {
 	if wErr := orch4.writeRemoteSecret(t.Context(), "fc-1", "/tmp/bad", []byte("x")); ExitCodeOf(wErr) != ExitRuntimeIO {
 		t.Errorf("writeRemoteSecret rc=2 exit = %d, want 4", ExitCodeOf(wErr))
 	}
-	if _, pErr := orch4.probeExtraVM(t.Context(), "fc-1"); ExitCodeOf(pErr) != ExitRuntimeIO {
+	if _, pErr := orch4.probeExtraVM(t.Context(), "fc-1", ""); ExitCodeOf(pErr) != ExitRuntimeIO {
 		t.Errorf("probeExtraVM rc=2 exit = %d, want 4", ExitCodeOf(pErr))
 	}
 
@@ -564,5 +564,242 @@ func TestOrchestratorErrorPathsAndHelpers(t *testing.T) {
 	}
 	if _, bErr := orchBuildFail.CrossVerify(t.Context(), CrossVerifyRequest{N: 1000, GPUTier: "L4", YesSpendCU: true, MaxCU: 0.5}); ExitCodeOf(bErr) != ExitRuntimeIO {
 		t.Errorf("CrossVerify build fail exit = %d, want 4", ExitCodeOf(bErr))
+	}
+}
+
+func TestSSHProviderPlanProbeRunAndExitSentinels(t *testing.T) {
+	t.Parallel()
+
+	// All USD FinOps, SSH config, and arch sentinels map to ExitUsage (2).
+	for _, sentinel := range []error{
+		budget.ErrUSDConsentRequired,
+		budget.ErrInvalidHourlyRateUSD,
+		budget.ErrInvalidMaxUSD,
+		budget.ErrInvalidSSHTimeout,
+		budget.ErrUSDBudgetExceeded,
+		colabcli.ErrInvalidSSHConfig,
+		bundle.ErrUnsupportedArch,
+	} {
+		if got := ExitCodeOf(sentinel); got != ExitUsage {
+			t.Errorf("ExitCodeOf(%v) = %d, want %d", sentinel, got, ExitUsage)
+		}
+	}
+
+	// NewDefault validation for invalid provider and SSH config.
+	if _, err := NewDefault(t.Context(), DefaultConfig{Provider: "tpu"}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("NewDefault(provider=tpu) exit = %d, want 2", ExitCodeOf(err))
+	}
+	if _, err := NewDefault(t.Context(), DefaultConfig{
+		Provider:  ProviderSSH,
+		SSHHost:   "-oProxyCommand=id",
+		SSHUser:   "ubuntu",
+		LeaseFile: filepath.Join(t.TempDir(), "leases.json"),
+	}); ExitCodeOf(err) != ExitUsage {
+		t.Errorf("NewDefault(ssh bad host) exit = %d, want 2", ExitCodeOf(err))
+	}
+
+	// NewDefault valid SSH wiring with dummy local key & ssh stub.
+	tmpSSH := t.TempDir()
+	keyPath := filepath.Join(tmpSSH, "id_ed25519")
+	if err := os.WriteFile(keyPath, []byte("dummy-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sshBin := filepath.Join(tmpSSH, "ssh-stub")
+	if err := os.WriteFile(sshBin, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshOrch, err := NewDefault(t.Context(), DefaultConfig{
+		Provider:      ProviderSSH,
+		SSHBin:        sshBin,
+		SSHHost:       "10.0.0.42",
+		SSHPort:       2222,
+		SSHUser:       "ubuntu",
+		SSHKeyPath:    keyPath,
+		RemoteWorkDir: "/var/tmp/fibcolab",
+		LeaseFile:     filepath.Join(tmpSSH, "leases.json"),
+	})
+	if err != nil || sshOrch == nil || sshOrch.Provider != ProviderSSH || sshOrch.SSHHost != "10.0.0.42" {
+		t.Fatalf("NewDefault(ssh) = (%+v, %v)", sshOrch, err)
+	}
+
+	// Offline SSH Plan allows N=4390B (> 2T Colab cap) and computes EstimatedMaxUSD.
+	planRep, err := sshOrch.Plan(PlanRequest{
+		N:             4_390_000_000_000,
+		Provider:      ProviderSSH,
+		ProfileName:   "A100-80",
+		Mode:          "gpu",
+		HourlyRateUSD: 2.50,
+		WorkFreeBytes: 2_000_000_000_000,
+		RAMAvailBytes: 256_000_000_000,
+	})
+	if err != nil || !planRep.Feasible || planRep.Provider != ProviderSSH || planRep.EstimatedMaxUSD <= 0 {
+		t.Fatalf("SSH Plan(4390B) = (%+v, %v)", planRep, err)
+	}
+
+	// SSH Probe on aarch64 with buffered_fadvise warning + TeardownNotice.
+	fc := colabcli.NewFakeClient()
+	fc.Provider = ProviderSSH
+	fc.RemoteArch = "aarch64"
+	fc.WorkFSType = "ext4"
+	fc.WorkFreeBytes = 200 << 30
+	fc.LocalRootDir = t.TempDir()
+	fc.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "doctor") {
+			return &colabcli.ExecResult{
+				ExitCode: 0,
+				Stdout:   `{"ram_total_bytes":68719476736,"ram_avail_bytes":64000000000,"io_backend_mode":"buffered_fadvise","punch_hole_ok":true,"io_uring_ok":false}`,
+			}, nil
+		}
+		return &colabcli.ExecResult{ExitCode: 0}, nil
+	}
+	var errBuf bytes.Buffer
+	store, _ := colabcli.NewLeaseStore(filepath.Join(t.TempDir(), "leases.json"))
+	orch := New(Config{
+		Client:        fc,
+		LeaseStore:    store,
+		Provider:      ProviderSSH,
+		RemoteWorkDir: "/var/tmp/fibcolab",
+		SSHHost:       "10.0.0.42",
+		Stderr:        &errBuf,
+		BuildLinuxFn: func(_ context.Context, _ bundle.RepoPaths, opts bundle.BuildLinuxOptions) (*bundle.LinuxArtifacts, error) {
+			if opts.TargetArch != "arm64" {
+				return nil, errors.New("expected arm64 cross-build target for aarch64 remote")
+			}
+			dir := opts.StagingDir
+			_ = os.MkdirAll(dir, 0o700)
+			stub := filepath.Join(dir, "stub")
+			_ = os.WriteFile(stub, []byte("x"), 0o600)
+			return &bundle.LinuxArtifacts{FibtitanPath: stub, FibcalcPath: stub, TargetArch: opts.TargetArch, BundleSHA256: "arm64deadbeef0123"}, nil
+		},
+		BuildHostFn: func(_ context.Context, _ bundle.RepoPaths, _ bundle.BuildHostOptions) (*bundle.HostArtifacts, error) {
+			return &bundle.HostArtifacts{FibcalcPath: "fibcalc", FibtitanPath: "fibtitan"}, nil
+		},
+	})
+
+	// Missing --yes-spend-usd rejected in ExitUsage at 0 SSH calls.
+	if _, pErr := orch.Probe(t.Context(), ProbeRequest{Provider: ProviderSSH, HourlyRateUSD: 1.5, MaxUSD: 2.0}); ExitCodeOf(pErr) != ExitUsage {
+		t.Errorf("SSH Probe without consent exit = %d, want 2", ExitCodeOf(pErr))
+	}
+
+	probeRep, err := orch.Probe(t.Context(), ProbeRequest{
+		Provider:      ProviderSSH,
+		YesSpendUSD:   true,
+		HourlyRateUSD: 1.50,
+		MaxUSD:        5.0,
+		Timeout:       5 * time.Minute,
+	})
+	if err != nil || !probeRep.OK || probeRep.RemoteArch != "aarch64" || probeRep.WorkDir != "/var/tmp/fibcolab" || probeRep.WorkFSType != "ext4" || !probeRep.ToolchainReady || probeRep.TeardownNotice == "" {
+		t.Fatalf("SSH Probe aarch64 = (%+v, %v)", probeRep, err)
+	}
+
+	// Unsafe WorkFSType (vfat) rejected fail-closed with TeardownNotice preserved.
+	fc.WorkFSType = "vfat"
+	badProbe, err := orch.Probe(t.Context(), ProbeRequest{
+		Provider:      ProviderSSH,
+		YesSpendUSD:   true,
+		HourlyRateUSD: 1.50,
+		MaxUSD:        5.0,
+		Timeout:       5 * time.Minute,
+	})
+	if ExitCodeOf(err) != ExitRuntimeIO || badProbe == nil || badProbe.TeardownNotice == "" {
+		t.Fatalf("SSH Probe vfat = (%+v, %v), want ExitRuntimeIO + TeardownNotice", badProbe, err)
+	}
+	fc.WorkFSType = "ext4"
+
+	// SSH Run failure with checkpointing preserves <work_dir>/<run_id>/ckpt while shredding /dev/shm and purging spill.
+	vmRoot := t.TempDir()
+	fc.LocalRootDir = vmRoot
+	var capturedRunDir string
+	fc.SSHHandler = func(_ context.Context, _ string, argv []string) (*colabcli.ExecResult, error) {
+		if len(argv) > 0 && argv[0] == "mkdir" {
+			for _, a := range argv[1:] {
+				if !strings.HasPrefix(a, "-") {
+					_ = os.MkdirAll(fc.MapRemotePath(a), 0o700)
+					if strings.HasSuffix(a, "/ckpt") {
+						capturedRunDir = strings.TrimSuffix(a, "/ckpt")
+						_ = os.WriteFile(filepath.Join(fc.MapRemotePath(a), "checkpoint.json"), []byte(`{"n":"1000"}`), 0o600)
+					}
+					if strings.HasSuffix(a, "/spill") {
+						_ = os.WriteFile(filepath.Join(fc.MapRemotePath(a), "scratch.bin"), []byte("tmp"), 0o600)
+					}
+				}
+			}
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+		if len(argv) > 0 && (argv[0] == "chmod" || argv[0] == "test") {
+			return &colabcli.ExecResult{ExitCode: 0}, nil
+		}
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "doctor") {
+			return &colabcli.ExecResult{ExitCode: 0, Stdout: `{"ram_total_bytes":68719476736,"ram_avail_bytes":64000000000,"io_backend_mode":"buffered_fadvise","punch_hole_ok":true}`}, nil
+		}
+		return &colabcli.ExecResult{ExitCode: 5, Stderr: "step timeout"}, nil
+	}
+	errBuf.Reset()
+	failRun, fErr := orch.Run(t.Context(), RunRequest{
+		N:                1000,
+		Mode:             "gpu",
+		Provider:         ProviderSSH,
+		YesSpendUSD:      true,
+		HourlyRateUSD:    1.0,
+		MaxUSD:           5.0,
+		Timeout:          2 * time.Hour,
+		CheckpointPolicy: "auto",
+		Resume:           true,
+	})
+	if ExitCodeOf(fErr) != ExitTimeout || failRun == nil || failRun.TeardownNotice == "" || failRun.IOBackendMode != "buffered_fadvise" {
+		t.Fatalf("SSH Run timeout = (%+v, %v), want ExitTimeout + TeardownNotice + buffered_fadvise", failRun, fErr)
+	}
+	if !strings.Contains(errBuf.String(), "buffered_fadvise") {
+		t.Errorf("expected buffered_fadvise warning on stderr during SSH Run, got: %s", errBuf.String())
+	}
+	if capturedRunDir == "" {
+		t.Fatal("expected remote run directory creation")
+	}
+	if _, statErr := os.Stat(filepath.Join(fc.MapRemotePath(capturedRunDir), "ckpt", "checkpoint.json")); statErr != nil {
+		t.Errorf("expected ckpt preserved after SSH failure: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(fc.MapRemotePath(capturedRunDir), "spill")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("expected spill purged after SSH failure, statErr=%v", statErr)
+	}
+	assertZeroResidualDir(t, filepath.Join(vmRoot, "dev", "shm"))
+
+	// SSH CrossVerify pre-flight USD budget exceeded rejected at 0 calls.
+	if _, xErr := orch.CrossVerify(t.Context(), CrossVerifyRequest{
+		N:             1000,
+		Provider:      ProviderSSH,
+		YesSpendUSD:   true,
+		HourlyRateUSD: 50.0,
+		MaxUSD:        1.0,
+		Timeout:       2 * time.Hour,
+	}); ExitCodeOf(xErr) != ExitUsage {
+		t.Errorf("SSH CrossVerify over budget exit = %d, want 2", ExitCodeOf(xErr))
+	}
+
+	// probeRemoteArchAndGoArch uname -m fallback and unsupported arch rejection + clampedSecondsToSSHDuration.
+	fcUname := colabcli.NewFakeClient()
+	fcUname.Provider = ProviderSSH
+	fcUname.ExecHandler = func(_ context.Context, _ string, _ colabcli.AgentSpec) (*colabcli.AgentResponse, error) {
+		return &colabcli.AgentResponse{RC: 0, DataJSON: []byte(`{"arch":""}`)}, nil
+	}
+	fcUname.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return &colabcli.ExecResult{ExitCode: 0, Stdout: "aarch64\n"}, nil
+	}
+	orchUname := New(Config{Client: fcUname, Provider: ProviderSSH})
+	if arch, goArch, aErr := orchUname.probeRemoteArchAndGoArch(t.Context(), "fc-1", "/var/tmp/fibcolab"); aErr != nil || arch != "aarch64" || goArch != "arm64" {
+		t.Errorf("probeRemoteArchAndGoArch uname fallback = (%q, %q, %v)", arch, goArch, aErr)
+	}
+	fcUname.SSHHandler = func(_ context.Context, _ string, _ []string) (*colabcli.ExecResult, error) {
+		return &colabcli.ExecResult{ExitCode: 0, Stdout: "riscv64\n"}, nil
+	}
+	if _, _, aErr := orchUname.probeRemoteArchAndGoArch(t.Context(), "fc-1", "/var/tmp/fibcolab"); ExitCodeOf(aErr) != ExitUsage {
+		t.Errorf("probeRemoteArchAndGoArch riscv64 exit = %d, want 2", ExitCodeOf(aErr))
+	}
+	if clampedSecondsToSSHDuration(999_999) != budget.MaxSSHStepTimeout {
+		t.Error("clampedSecondsToSSHDuration did not clamp to 12h")
+	}
+	if clampedSecondsToSSHDuration(0) != 0 {
+		t.Error("clampedSecondsToSSHDuration(0) != 0")
 	}
 }

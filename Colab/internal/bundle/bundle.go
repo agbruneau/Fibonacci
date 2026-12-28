@@ -21,15 +21,20 @@ import (
 	"time"
 )
 
+// ErrUnsupportedArch indicates an unrecognized or unsupported remote target architecture.
+var ErrUnsupportedArch = errors.New("bundle: unsupported target architecture")
+
 // RepoPaths identifies the sibling CPU/ and GPU/ module roots in the Fib monorepo.
 type RepoPaths struct {
 	CPUDir string
 	GPUDir string
 }
 
-// BuildLinuxOptions configures local cross-compilation for Google Colab Linux/amd64 VMs.
+// BuildLinuxOptions configures local cross-compilation for remote Linux VMs
+// (linux/amd64 default, linux/arm64 supported via TargetArch).
 type BuildLinuxOptions struct {
 	StagingDir   string
+	TargetArch   string
 	BuildCPU     bool
 	BuildGPU     bool
 	BuildEngines bool
@@ -38,6 +43,7 @@ type BuildLinuxOptions struct {
 
 // LinuxArtifacts holds the paths and SHA-256 digests of staged Linux deployment artifacts.
 type LinuxArtifacts struct {
+	TargetArch       string
 	FibcalcPath      string
 	FibcalcSHA256    string
 	FibtitanPath     string
@@ -45,6 +51,19 @@ type LinuxArtifacts struct {
 	EnginesTarGzPath string
 	EnginesSHA256    string
 	BundleSHA256     string
+}
+
+// GoArchFromUname maps a POSIX `uname -m` or Go architecture identifier to a
+// supported Linux GOARCH ("amd64" default when empty, or "arm64").
+func GoArchFromUname(unameM string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(unameM)) {
+	case "", "x86_64", "amd64":
+		return "amd64", nil
+	case "aarch64", "arm64":
+		return "arm64", nil
+	default:
+		return "", fmt.Errorf("%w: %q (supported: x86_64/amd64, aarch64/arm64)", ErrUnsupportedArch, unameM)
+	}
 }
 
 // BuildHostOptions configures native host binaries for local verification and 0-CU E2E tests.
@@ -113,17 +132,21 @@ type engineFileEntry struct {
 	mode    int64
 }
 
-// BuildLocalLinuxArtifacts cross-compiles fibcalc and/or fibtitan for linux/amd64
-// (CGO_ENABLED=0) in parallel and builds a deterministic engines.tar.gz archive
-// before any Colab VM is allocated (0 CU).
+// BuildLocalLinuxArtifacts cross-compiles fibcalc and/or fibtitan for linux/<TargetArch>
+// (CGO_ENABLED=0, defaulting to linux/amd64, also supporting linux/arm64) in parallel
+// and builds a deterministic engines.tar.gz archive before any remote VM is used (0 CU).
 func BuildLocalLinuxArtifacts(ctx context.Context, paths RepoPaths, opts BuildLinuxOptions) (*LinuxArtifacts, error) {
 	if strings.TrimSpace(opts.StagingDir) == "" {
 		return nil, errors.New("bundle: StagingDir is required")
 	}
+	targetArch, err := GoArchFromUname(opts.TargetArch)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(opts.StagingDir, 0o700); err != nil {
 		return nil, fmt.Errorf("bundle: create staging dir: %w", err)
 	}
-	res := &LinuxArtifacts{}
+	res := &LinuxArtifacts{TargetArch: targetArch}
 
 	var (
 		wg   sync.WaitGroup
@@ -145,7 +168,7 @@ func BuildLocalLinuxArtifacts(ctx context.Context, paths RepoPaths, opts BuildLi
 	if opts.BuildCPU {
 		runAsync(func() error {
 			dst, sum, err := buildAndHashBinary(ctx, goBuildSpec{
-				moduleDir: paths.CPUDir, goos: "linux", goarch: "amd64",
+				moduleDir: paths.CPUDir, goos: "linux", goarch: targetArch,
 				outPath: filepath.Join(opts.StagingDir, "fibcalc"), pkg: "./cmd/fibcalc", pgoAuto: true,
 			})
 			if err != nil {
@@ -160,7 +183,7 @@ func BuildLocalLinuxArtifacts(ctx context.Context, paths RepoPaths, opts BuildLi
 	if opts.BuildGPU {
 		runAsync(func() error {
 			dst, sum, err := buildAndHashBinary(ctx, goBuildSpec{
-				moduleDir: paths.GPUDir, goos: "linux", goarch: "amd64",
+				moduleDir: paths.GPUDir, goos: "linux", goarch: targetArch,
 				outPath: filepath.Join(opts.StagingDir, "fibtitan"), pkg: "./cmd/fibtitan",
 			})
 			if err != nil {

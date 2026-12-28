@@ -25,6 +25,8 @@ var (
 	ErrRateLimited = errors.New("colabcli: SSH rate limit (HTTP 429)")
 	// ErrSSHUnavailable indicates local SSH client or key is unavailable.
 	ErrSSHUnavailable = errors.New("colabcli: SSH transport unavailable")
+	// ErrInvalidSSHConfig indicates invalid or unsafe SSH configuration parameters.
+	ErrInvalidSSHConfig = errors.New("colabcli: invalid SSH configuration")
 	// ErrDownloadLimitExceeded indicates a downloaded file exceeded maxBytes.
 	ErrDownloadLimitExceeded = errors.New("colabcli: download exceeded --max-pull-bytes limit")
 	// ErrTransport indicates a generic colab CLI execution or I/O failure.
@@ -72,7 +74,8 @@ type ExecResult struct {
 	Stderr   string
 }
 
-// AgentSpec is the base64-JSON payload passed to embedded/remote_agent.py via --env.
+// AgentSpec is the JSON payload passed to embedded/remote_agent.py via
+// FIBCOLAB_SPEC_B64 (Colab) or length-prefixed stdin frames (SSH).
 type AgentSpec struct {
 	Op        string   `json:"op"`
 	Argv      []string `json:"argv,omitempty"`
@@ -81,6 +84,9 @@ type AgentSpec struct {
 	DataB64   string   `json:"data_b64,omitempty"`
 	Dirs      []string `json:"dirs,omitempty"`
 	ShredDirs []string `json:"shred_dirs,omitempty"`
+	WorkDir   string   `json:"work_dir,omitempty"`
+	MaxBytes  int64    `json:"max_bytes,omitempty"`
+	Mode      uint32   `json:"mode,omitempty"`
 }
 
 // AgentResponse is the sentinel-framed JSON envelope emitted by remote_agent.py.

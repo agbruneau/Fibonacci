@@ -225,7 +225,19 @@ var cliErrorMatchers = []struct {
 	{ErrRateLimited, []string{"429", "too many ssh"}},
 	{ErrSessionNotFound, []string{"404", "not found", "no active session"}},
 	{ErrQuotaUnavailable, []string{"400", "503", "502", "504", "rejected accelerator", "allocation refused", "capacity", "quota"}},
-	{ErrSSHUnavailable, []string{"no ssh key", "ssh executable not found", "permission denied (publickey)"}},
+	{ErrSSHUnavailable, []string{
+		"no ssh key",
+		"ssh executable not found",
+		"permission denied (publickey)",
+		"host key verification failed",
+		"remote host identification has changed",
+		"could not resolve hostname",
+		"connection refused",
+		"connection timed out",
+		"no route to host",
+		"bad permissions",
+		"unprotected private key file",
+	}},
 }
 
 // ClassifyCLIError maps google-colab-cli output and exit code to a typed sentinel.

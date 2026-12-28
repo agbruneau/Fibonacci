@@ -3,7 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
+	"net"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,6 +35,9 @@ const (
 	maxChallengePrimes = 32
 	minMerkleChunk     = uint64(1 << 20)
 	maxMerkleChunk     = uint64(64 << 20)
+
+	defaultSSHPort       = 22
+	defaultRemoteWorkDir = "/var/tmp/fibcolab"
 )
 
 // ErrUsage wraps CLI syntax and validation errors mapped to ExitUsage (2).
@@ -40,6 +46,8 @@ var ErrUsage = errors.New("cli: usage error")
 var (
 	sessionNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,30}$`)
 	stopTargetRe  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,80}$`)
+	sshHostRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,252}$`)
+	sshUserRe     = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 )
 
 // Command holds the parsed subcommand, positional arguments, and validated flags.
@@ -47,6 +55,13 @@ type Command struct {
 	Subcommand       string
 	SessionAction    string
 	TargetN          uint64
+	Provider         string
+	SSHHost          string
+	SSHPort          int
+	SSHUser          string
+	SSHKey           string
+	SSHKnownHosts    string
+	RemoteWorkDir    string
 	Mode             string
 	GPUTier          string
 	GPUProfile       string
@@ -56,7 +71,11 @@ type Command struct {
 	YesSpendCU       bool
 	MaxCU            float64
 	BurnRate         float64
+	YesSpendUSD      bool
+	HourlyRateUSD    float64
+	MaxUSD           float64
 	Timeout          time.Duration
+	CampaignTimeout  time.Duration
 	TTL              time.Duration
 	AllowUnmeasured  bool
 	HighMem          bool
@@ -74,6 +93,15 @@ type Command struct {
 	PullFIBC         string
 	MaxPullBytes     uint64
 	Checkpoint       bool
+	CheckpointPolicy string
+	Resume           bool
+	Profile          string
+	Steps            string
+	DryRun           bool
+	MaxTBWGiB        uint64
+	MinNVMeGBs       float64
+	OutDir           string
+	LeafLimbs        uint64
 	CertOut          string
 	ReportOut        string
 	ExportNotebook   string
@@ -226,14 +254,19 @@ func ParseArgs(args []string) (*Command, error) {
 
 	cmd := &Command{
 		Subcommand:      sub,
+		Provider:        orchestrator.ProviderColab,
+		SSHPort:         defaultSSHPort,
+		RemoteWorkDir:   defaultRemoteWorkDir,
 		Mode:            "gpu",
 		GPUProfile:      "L4",
 		AuthMode:        "adc",
 		MaxCU:           budget.DefaultMaxCU,
+		MaxUSD:          budget.DefaultMaxUSD,
 		Precision:       7,
 		ChallengePrimes: 16,
 		MerkleChunk:     "16M",
 		CPUAlgo:         "fast",
+		Profile:         "B",
 		MaxPullBytes:    orchestrator.DefaultMaxPullBytes,
 	}
 	if sub == "version" || sub == "help" {
@@ -262,7 +295,7 @@ func ParseArgs(args []string) (*Command, error) {
 
 func normalizeSubcommand(tok string) (string, bool) {
 	switch tok {
-	case "auth-check", "plan", "probe", "run", "cross-verify", "session", "stop":
+	case "auth-check", "plan", "probe", "run", "cross-verify", "campaign", "session", "stop":
 		return tok, true
 	case "version", "-v", "--version":
 		return "version", true
@@ -319,33 +352,8 @@ func applyFlag(cmd *Command, name, eqVal string, hasEq bool, rest []string, idx 
 }
 
 func applyBoolFlag(cmd *Command, name, eqVal string, hasEq bool) (bool, error) {
-	var dst *bool
-	switch name {
-	case "--fallback-tier":
-		dst = &cmd.FallbackTier
-	case "--fallback-cpu":
-		dst = &cmd.FallbackCPU
-	case "--yes-spend-cu":
-		dst = &cmd.YesSpendCU
-	case "--allow-unmeasured":
-		dst = &cmd.AllowUnmeasured
-	case "--high-mem":
-		dst = &cmd.HighMem
-	case "--keep-session":
-		dst = &cmd.KeepSession
-	case "--orphans":
-		dst = &cmd.Orphans
-	case "--all":
-		dst = &cmd.All
-	case "--remote-fibc-verify":
-		dst = &cmd.RemoteFIBCVerify
-	case "--checkpoint":
-		dst = &cmd.Checkpoint
-	case "--json":
-		dst = &cmd.JSON
-	case "-q", "--quiet":
-		dst = &cmd.Quiet
-	default:
+	dst := lookupBoolFlagPtr(cmd, name)
+	if dst == nil {
 		return false, nil
 	}
 	b := true
@@ -358,6 +366,57 @@ func applyBoolFlag(cmd *Command, name, eqVal string, hasEq bool) (bool, error) {
 	}
 	*dst = b
 	return true, nil
+}
+
+func lookupBoolFlagPtr(cmd *Command, name string) *bool {
+	if p := lookupColabBoolFlagPtr(cmd, name); p != nil {
+		return p
+	}
+	return lookupExecBoolFlagPtr(cmd, name)
+}
+
+func lookupColabBoolFlagPtr(cmd *Command, name string) *bool {
+	switch name {
+	case "--fallback-tier":
+		return &cmd.FallbackTier
+	case "--fallback-cpu":
+		return &cmd.FallbackCPU
+	case "--yes-spend-cu":
+		return &cmd.YesSpendCU
+	case "--yes-spend-usd":
+		return &cmd.YesSpendUSD
+	case "--allow-unmeasured":
+		return &cmd.AllowUnmeasured
+	case "--high-mem":
+		return &cmd.HighMem
+	case "--keep-session":
+		return &cmd.KeepSession
+	case "--orphans":
+		return &cmd.Orphans
+	case "--all":
+		return &cmd.All
+	default:
+		return nil
+	}
+}
+
+func lookupExecBoolFlagPtr(cmd *Command, name string) *bool {
+	switch name {
+	case "--remote-fibc-verify":
+		return &cmd.RemoteFIBCVerify
+	case "--checkpoint":
+		return &cmd.Checkpoint
+	case "--resume":
+		return &cmd.Resume
+	case "--dry-run":
+		return &cmd.DryRun
+	case "--json":
+		return &cmd.JSON
+	case "-q", "--quiet":
+		return &cmd.Quiet
+	default:
+		return nil
+	}
 }
 
 func parseStrictBool(raw string) (bool, error) {
@@ -385,7 +444,98 @@ func applyStringFlag(cmd *Command, name, val string) (bool, error) {
 	if handled, err := applyTargetStringFlag(cmd, name, val); handled {
 		return true, err
 	}
+	if handled, err := applySSHStringFlag(cmd, name, val); handled {
+		return true, err
+	}
+	if handled, err := applyCampaignStringFlag(cmd, name, val); handled {
+		return true, err
+	}
 	return applyPathStringFlag(cmd, name, val)
+}
+
+func applySSHStringFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--provider":
+		low := strings.ToLower(strings.TrimSpace(val))
+		if low != orchestrator.ProviderColab && low != orchestrator.ProviderSSH {
+			return true, fmt.Errorf("%w: invalid --provider %q (allowed: colab, ssh)", ErrUsage, val)
+		}
+		cmd.Provider = low
+		return true, nil
+	case "--ssh-host":
+		if err := validateSSHHostSyntax(val); err != nil {
+			return true, err
+		}
+		cmd.SSHHost = val
+		return true, nil
+	case "--ssh-user":
+		if !sshUserRe.MatchString(val) {
+			return true, fmt.Errorf("%w: invalid --ssh-user %q (must match ^[a-z_][a-z0-9_-]{0,31}$)", ErrUsage, val)
+		}
+		cmd.SSHUser = val
+		return true, nil
+	case "--ssh-key":
+		if err := validateSSHLocalPathSyntax("--ssh-key", val); err != nil {
+			return true, err
+		}
+		cmd.SSHKey = val
+		return true, nil
+	case "--ssh-known-hosts":
+		if err := validateSSHLocalPathSyntax("--ssh-known-hosts", val); err != nil {
+			return true, err
+		}
+		cmd.SSHKnownHosts = val
+		return true, nil
+	case "--remote-work-dir":
+		if err := validateRemoteWorkDirSyntax(val); err != nil {
+			return true, err
+		}
+		cmd.RemoteWorkDir = strings.TrimRight(val, "/")
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyCampaignStringFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--profile":
+		up := strings.ToUpper(strings.TrimSpace(val))
+		if up != "A" && up != "B" {
+			return true, fmt.Errorf("%w: invalid --profile %q (allowed: A, B)", ErrUsage, val)
+		}
+		cmd.Profile = up
+		return true, nil
+	case "--steps":
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" {
+			return true, fmt.Errorf("%w: --steps cannot be empty", ErrUsage)
+		}
+		for tok := range strings.SplitSeq(trimmed, ",") {
+			if _, err := ParseIndex(strings.TrimSpace(tok)); err != nil {
+				return true, fmt.Errorf("%w: invalid step in --steps: %w", ErrUsage, err)
+			}
+		}
+		cmd.Steps = trimmed
+		return true, nil
+	case "--checkpoint-policy":
+		low := strings.ToLower(strings.TrimSpace(val))
+		switch low {
+		case "auto", "half", "quarter", "all", "off":
+			cmd.CheckpointPolicy = low
+			return true, nil
+		default:
+			return true, fmt.Errorf("%w: invalid --checkpoint-policy %q (allowed: auto, half, quarter, all, off)", ErrUsage, val)
+		}
+	case "--out-dir":
+		if strings.TrimSpace(val) == "" {
+			return true, fmt.Errorf("%w: --out-dir cannot be empty", ErrUsage)
+		}
+		cmd.OutDir = val
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func applyTargetStringFlag(cmd *Command, name, val string) (bool, error) {
@@ -473,38 +623,123 @@ func applyValueFlag(cmd *Command, name, val string) (bool, error) {
 	if handled, err := applyBudgetValueFlag(cmd, name, val); handled {
 		return true, err
 	}
+	if handled, err := applyUSDValueFlag(cmd, name, val); handled {
+		return true, err
+	}
+	if handled, err := applyCampaignNumericFlag(cmd, name, val); handled {
+		return true, err
+	}
 	return applyCryptoValueFlag(cmd, name, val)
+}
+
+func parsePositiveFiniteFloat(val string) (float64, bool) {
+	v, err := strconv.ParseFloat(val, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func parsePositiveDuration(val string) (time.Duration, bool) {
+	d, err := time.ParseDuration(val)
+	if err != nil || d <= 0 {
+		return 0, false
+	}
+	return d, true
 }
 
 func applyBudgetValueFlag(cmd *Command, name, val string) (bool, error) {
 	switch name {
 	case "--max-cu":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil || v <= 0 || v > budget.MaxAllowedMaxCU {
+		v, ok := parsePositiveFiniteFloat(val)
+		if !ok || v > budget.MaxAllowedMaxCU {
 			return true, fmt.Errorf("%w: --max-cu must be in (0, %.0f]", ErrUsage, budget.MaxAllowedMaxCU)
 		}
 		cmd.MaxCU = v
 		return true, nil
 	case "--burn-rate":
-		v, err := strconv.ParseFloat(val, 64)
-		if err != nil || v <= 0 {
+		v, ok := parsePositiveFiniteFloat(val)
+		if !ok {
 			return true, fmt.Errorf("%w: --burn-rate must be > 0", ErrUsage)
 		}
 		cmd.BurnRate = v
 		return true, nil
 	case "--timeout":
-		d, err := time.ParseDuration(val)
-		if err != nil || budget.ValidateTimeout(d) != nil {
-			return true, fmt.Errorf("%w: --timeout must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+		d, ok := parsePositiveDuration(val)
+		if !ok {
+			return true, fmt.Errorf("%w: invalid --timeout %q (must be positive duration)", ErrUsage, val)
 		}
 		cmd.Timeout = d
 		return true, nil
 	case "--ttl":
-		d, err := time.ParseDuration(val)
-		if err != nil || budget.ValidateTimeout(d) != nil {
-			return true, fmt.Errorf("%w: --ttl must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+		d, ok := parsePositiveDuration(val)
+		if !ok {
+			return true, fmt.Errorf("%w: invalid --ttl %q (must be positive duration)", ErrUsage, val)
 		}
 		cmd.TTL = d
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyUSDValueFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--ssh-port":
+		v, err := strconv.Atoi(val)
+		if err != nil || v < 1 || v > 65535 {
+			return true, fmt.Errorf("%w: --ssh-port must be in 1..65535", ErrUsage)
+		}
+		cmd.SSHPort = v
+		return true, nil
+	case "--hourly-rate-usd":
+		v, ok := parsePositiveFiniteFloat(val)
+		if !ok {
+			return true, fmt.Errorf("%w: --hourly-rate-usd must be > 0", ErrUsage)
+		}
+		cmd.HourlyRateUSD = v
+		return true, nil
+	case "--max-usd":
+		v, ok := parsePositiveFiniteFloat(val)
+		if !ok || v > budget.MaxAllowedMaxUSD {
+			return true, fmt.Errorf("%w: --max-usd must be in (0, %.2f]", ErrUsage, budget.MaxAllowedMaxUSD)
+		}
+		cmd.MaxUSD = v
+		return true, nil
+	case "--campaign-timeout":
+		d, ok := parsePositiveDuration(val)
+		if !ok || budget.ValidateSSHCampaignTimeout(d) != nil {
+			return true, fmt.Errorf("%w: --campaign-timeout must be in (0, %s]", ErrUsage, budget.MaxSSHCampaignTimeout)
+		}
+		cmd.CampaignTimeout = d
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
+func applyCampaignNumericFlag(cmd *Command, name, val string) (bool, error) {
+	switch name {
+	case "--max-tbw-gib":
+		v, err := strconv.ParseUint(val, 10, 64)
+		if err != nil || v == 0 {
+			return true, fmt.Errorf("%w: --max-tbw-gib must be > 0", ErrUsage)
+		}
+		cmd.MaxTBWGiB = v
+		return true, nil
+	case "--min-nvme-gbs":
+		v, ok := parsePositiveFiniteFloat(val)
+		if !ok {
+			return true, fmt.Errorf("%w: --min-nvme-gbs must be > 0", ErrUsage)
+		}
+		cmd.MinNVMeGBs = v
+		return true, nil
+	case "--leaf-limbs":
+		v, err := strconv.ParseUint(val, 10, 64)
+		if err != nil || v == 0 {
+			return true, fmt.Errorf("%w: --leaf-limbs must be > 0", ErrUsage)
+		}
+		cmd.LeafLimbs = v
 		return true, nil
 	default:
 		return false, nil
@@ -543,7 +778,7 @@ func applyCryptoValueFlag(cmd *Command, name, val string) (bool, error) {
 
 func bindPositionals(cmd *Command, pos []string) error {
 	switch cmd.Subcommand {
-	case "auth-check", "probe", "stop":
+	case "auth-check", "probe", "stop", "campaign":
 		if len(pos) != 0 {
 			return fmt.Errorf("%w: %s takes no positional arguments", ErrUsage, cmd.Subcommand)
 		}
@@ -577,6 +812,9 @@ func finalizeCommand(cmd *Command) error {
 	if err := validateSessionFlag(cmd); err != nil {
 		return err
 	}
+	if err := validateProviderDurations(cmd); err != nil {
+		return err
+	}
 	if cmd.Subcommand == "cross-verify" {
 		if !cmd.PrecisionSet {
 			cmd.Precision = 34
@@ -597,6 +835,25 @@ func finalizeCommand(cmd *Command) error {
 	return nil
 }
 
+func validateProviderDurations(cmd *Command) error {
+	if cmd.Provider == orchestrator.ProviderSSH {
+		if cmd.Timeout > 0 && budget.ValidateSSHTimeout(cmd.Timeout) != nil {
+			return fmt.Errorf("%w: --timeout on --provider ssh must be in (0, %s]", ErrUsage, budget.MaxSSHStepTimeout)
+		}
+		if cmd.TTL > 0 && budget.ValidateSSHTimeout(cmd.TTL) != nil {
+			return fmt.Errorf("%w: --ttl on --provider ssh must be in (0, %s]", ErrUsage, budget.MaxSSHStepTimeout)
+		}
+		return nil
+	}
+	if cmd.Timeout > 0 && budget.ValidateTimeout(cmd.Timeout) != nil {
+		return fmt.Errorf("%w: --timeout must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+	}
+	if cmd.TTL > 0 && budget.ValidateTimeout(cmd.TTL) != nil {
+		return fmt.Errorf("%w: --ttl must be in (0, %s]", ErrUsage, budget.MaxSyncTimeout)
+	}
+	return nil
+}
+
 func validateSessionFlag(cmd *Command) error {
 	if cmd.SessionName == "" {
 		return nil
@@ -611,31 +868,169 @@ func validateSessionFlag(cmd *Command) error {
 }
 
 func validateSubcommandReqs(cmd *Command) error {
+	if cmd.Provider == orchestrator.ProviderSSH {
+		return validateSSHSubcommandReqs(cmd)
+	}
+	return validateColabSubcommandReqs(cmd)
+}
+
+func validateColabSubcommandReqs(cmd *Command) error {
 	switch cmd.Subcommand {
+	case "campaign":
+		return fmt.Errorf("%w: campaign requires --provider ssh", ErrUsage)
 	case "run":
-		if cmd.Mode != "gpu" && cmd.Mode != "cpu" {
-			return fmt.Errorf("%w: run --mode must be gpu or cpu", ErrUsage)
-		}
-		if cmd.GPUTier == "" {
-			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for run", ErrUsage)
-		}
+		return validateColabRunReqs(cmd)
 	case "probe", "cross-verify":
 		if cmd.GPUTier == "" {
 			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for %s", ErrUsage, cmd.Subcommand)
 		}
 	case "session":
-		if cmd.SessionAction == "up" && cmd.GPUTier == "" {
-			return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for session up", ErrUsage)
-		}
-		if (cmd.SessionAction == "url" || cmd.SessionAction == "stop") && cmd.SessionName == "" {
-			return fmt.Errorf("%w: -s/--session is mandatory for session %s", ErrUsage, cmd.SessionAction)
-		}
+		return validateColabSessionReqs(cmd)
 	case "stop":
 		if countStopModes(cmd) != 1 {
 			return fmt.Errorf("%w: stop requires exactly one of -s <session|endpoint>, --orphans, or --all", ErrUsage)
 		}
 	}
 	return nil
+}
+
+func validateColabRunReqs(cmd *Command) error {
+	if cmd.Mode != "gpu" && cmd.Mode != "cpu" {
+		return fmt.Errorf("%w: run --mode must be gpu or cpu", ErrUsage)
+	}
+	if cmd.GPUTier == "" {
+		return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for run", ErrUsage)
+	}
+	return nil
+}
+
+func validateColabSessionReqs(cmd *Command) error {
+	if cmd.SessionAction == "up" && cmd.GPUTier == "" {
+		return fmt.Errorf("%w: --gpu <none|T4|L4|G4|A100|H100> is mandatory for session up", ErrUsage)
+	}
+	if (cmd.SessionAction == "url" || cmd.SessionAction == "stop") && cmd.SessionName == "" {
+		return fmt.Errorf("%w: -s/--session is mandatory for session %s", ErrUsage, cmd.SessionAction)
+	}
+	return nil
+}
+
+func validateSSHSubcommandReqs(cmd *Command) error {
+	switch cmd.Subcommand {
+	case "auth-check":
+		return fmt.Errorf("%w: auth-check is only supported with --provider colab", ErrUsage)
+	case "plan":
+		return nil
+	case "run":
+		if cmd.Mode != "gpu" && cmd.Mode != "cpu" {
+			return fmt.Errorf("%w: run --mode must be gpu or cpu", ErrUsage)
+		}
+		return requireSSHConnectionFlags(cmd)
+	case "probe", "cross-verify":
+		return requireSSHConnectionFlags(cmd)
+	case "campaign":
+		if cmd.DryRun {
+			return nil
+		}
+		return requireSSHConnectionFlags(cmd)
+	case "session":
+		if (cmd.SessionAction == "url" || cmd.SessionAction == "stop") && cmd.SessionName == "" {
+			return fmt.Errorf("%w: -s/--session is mandatory for session %s", ErrUsage, cmd.SessionAction)
+		}
+		return requireSSHConnectionFlags(cmd)
+	case "stop":
+		if countStopModes(cmd) != 1 {
+			return fmt.Errorf("%w: stop requires exactly one of -s <session|endpoint>, --orphans, or --all", ErrUsage)
+		}
+		return requireSSHConnectionFlags(cmd)
+	default:
+		return nil
+	}
+}
+
+func requireSSHConnectionFlags(cmd *Command) error {
+	if cmd.SSHHost == "" {
+		return fmt.Errorf("%w: --ssh-host is required for --provider ssh", ErrUsage)
+	}
+	if cmd.SSHUser == "" {
+		return fmt.Errorf("%w: --ssh-user is required for --provider ssh", ErrUsage)
+	}
+	if cmd.SSHKey == "" {
+		return fmt.Errorf("%w: --ssh-key is required for --provider ssh", ErrUsage)
+	}
+	return nil
+}
+
+func validateSSHHostSyntax(host string) error {
+	if host == "" || strings.HasPrefix(host, "-") || hasControlOrSpace(host) {
+		return fmt.Errorf("%w: invalid --ssh-host %q", ErrUsage, host)
+	}
+	if strings.ContainsRune(host, '%') {
+		return fmt.Errorf("%w: zone identifier forbidden in --ssh-host %q", ErrUsage, host)
+	}
+	if net.ParseIP(host) != nil {
+		return nil
+	}
+	if !sshHostRe.MatchString(host) {
+		return fmt.Errorf("%w: --ssh-host %q must be a hostname or IP literal", ErrUsage, host)
+	}
+	return nil
+}
+
+func validateSSHLocalPathSyntax(flagName, path string) error {
+	if path == "" || strings.HasPrefix(path, "-") || hasControlChar(path) || strings.TrimSpace(path) != path {
+		return fmt.Errorf("%w: invalid %s path %q", ErrUsage, flagName, path)
+	}
+	if !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%w: %s %q must be an absolute path", ErrUsage, flagName, path)
+	}
+	return nil
+}
+
+func validateRemoteWorkDirSyntax(dir string) error {
+	if dir == "" || strings.HasPrefix(dir, "-") || !strings.HasPrefix(dir, "/") {
+		return fmt.Errorf("%w: --remote-work-dir %q must be an absolute POSIX path", ErrUsage, dir)
+	}
+	if hasControlOrSpace(dir) || strings.ContainsAny(dir, ";|&$`'\"\\") {
+		return fmt.Errorf("%w: --remote-work-dir %q contains forbidden characters", ErrUsage, dir)
+	}
+	for seg := range strings.SplitSeq(dir, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: --remote-work-dir %q must not contain '..'", ErrUsage, dir)
+		}
+	}
+	clean := strings.TrimRight(dir, "/")
+	if clean == "" {
+		return fmt.Errorf("%w: --remote-work-dir cannot be '/'", ErrUsage)
+	}
+	low := strings.ToLower(clean)
+	switch low {
+	case "/tmp", "/home", "/root", "/etc", "/usr", "/var", "/dev", "/dev/shm":
+		return fmt.Errorf("%w: --remote-work-dir %q is not permitted", ErrUsage, dir)
+	}
+	if low == "/content/drive" || strings.HasPrefix(low, "/content/drive/") ||
+		low == "/mnt/g" || strings.HasPrefix(low, "/mnt/g/") ||
+		strings.HasPrefix(low, "/home/") {
+		return fmt.Errorf("%w: --remote-work-dir %q points to a forbidden mount", ErrUsage, dir)
+	}
+	return nil
+}
+
+func hasControlOrSpace(s string) bool {
+	for i := range len(s) {
+		if s[i] <= 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlChar(s string) bool {
+	for i := range len(s) {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func countStopModes(cmd *Command) int {

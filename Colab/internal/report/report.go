@@ -23,6 +23,10 @@ const (
 	ProofRemoteCertConsistent = "REMOTE_CERT_CONSISTENT"
 	// ProofNone indicates no cryptographic proof was produced.
 	ProofNone = "NONE"
+
+	// DefaultSSHTeardownNotice reminds operators that FibColab never calls cloud
+	// provider billing APIs and cannot terminate external SSH VMs automatically.
+	DefaultSSHTeardownNotice = "REMINDER: FibColab purged remote run artifacts and /dev/shm secrets, but does NOT call cloud provider APIs. Manually stop or terminate your external SSH VM in your provider console to stop hourly USD billing."
 )
 
 // ProofRank returns an integer strength rank for SEC-COL-06 proof statuses.
@@ -133,6 +137,12 @@ type PlanReport struct {
 	BurnRateCUHour    float64  `json:"burn_rate_cu_hour"`
 	BurnRateMeasured  bool     `json:"burn_rate_measured"`
 	EstimatedMaxCU    float64  `json:"estimated_max_cu"`
+	Provider          string   `json:"provider,omitempty"`
+	HourlyRateUSD     float64  `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD   float64  `json:"estimated_max_usd,omitempty"`
+	IOBackendMode     string   `json:"io_backend_mode,omitempty"`
+	RemoteArch        string   `json:"remote_arch,omitempty"`
+	TeardownNotice    string   `json:"teardown_notice,omitempty"`
 	Feasible          bool     `json:"feasible"`
 	Reason            string   `json:"reason,omitempty"`
 	Warnings          []string `json:"warnings,omitempty"`
@@ -142,8 +152,10 @@ type PlanReport struct {
 type ProbeReport struct {
 	Session           string  `json:"session"`
 	Endpoint          string  `json:"endpoint,omitempty"`
+	Provider          string  `json:"provider,omitempty"`
 	GPUTier           string  `json:"gpu_tier"`
 	Transport         string  `json:"transport"`
+	RemoteArch        string  `json:"remote_arch,omitempty"`
 	GPUName           string  `json:"gpu_name,omitempty"`
 	GPUComputeCap     string  `json:"gpu_compute_cap,omitempty"`
 	GPUVRAMTotalBytes uint64  `json:"gpu_vram_total_bytes,string"`
@@ -153,6 +165,9 @@ type ProbeReport struct {
 	TmpFSType         string  `json:"tmp_fs_type,omitempty"`
 	SpillFS           string  `json:"spill_fs,omitempty"`
 	TmpFreeBytes      uint64  `json:"tmp_free_bytes,string"`
+	WorkDir           string  `json:"work_dir,omitempty"`
+	WorkFSType        string  `json:"work_fs_type,omitempty"`
+	WorkFreeBytes     uint64  `json:"work_free_bytes,string,omitempty"`
 	DevShmBytes       uint64  `json:"dev_shm_bytes,string"`
 	NVCCVersion       string  `json:"nvcc_version,omitempty"`
 	GXXVersion        string  `json:"gxx_version,omitempty"`
@@ -160,10 +175,14 @@ type ProbeReport struct {
 	BMI2              bool    `json:"bmi2"`
 	IOUringOK         bool    `json:"io_uring_ok"`
 	PunchHoleOK       bool    `json:"punch_hole_ok"`
+	IOBackendMode     string  `json:"io_backend_mode,omitempty"`
 	ToolchainReady    bool    `json:"toolchain_ready"`
 	ElapsedMS         uint64  `json:"elapsed_ms,string"`
 	EstimatedMaxCU    float64 `json:"estimated_max_cu"`
+	HourlyRateUSD     float64 `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD   float64 `json:"estimated_max_usd,omitempty"`
 	SessionStopped    bool    `json:"session_stopped"`
+	TeardownNotice    string  `json:"teardown_notice,omitempty"`
 	OK                bool    `json:"ok"`
 	Reason            string  `json:"reason,omitempty"`
 }
@@ -236,6 +255,12 @@ type RunReport struct {
 	Comparison         *CrossVerifyComparison `json:"comparison,omitempty"`
 	ElapsedMS          uint64                 `json:"elapsed_ms,string"`
 	EstimatedMaxCU     float64                `json:"estimated_max_cu"`
+	Provider           string                 `json:"provider,omitempty"`
+	HourlyRateUSD      float64                `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD    float64                `json:"estimated_max_usd,omitempty"`
+	IOBackendMode      string                 `json:"io_backend_mode,omitempty"`
+	RemoteArch         string                 `json:"remote_arch,omitempty"`
+	TeardownNotice     string                 `json:"teardown_notice,omitempty"`
 	SessionStopped     bool                   `json:"session_stopped"`
 	RemotePurged       bool                   `json:"remote_purged"`
 	OK                 bool                   `json:"ok"`
@@ -245,15 +270,75 @@ type RunReport struct {
 // SessionReport is the structured JSON output of `fibcolab session` and `fibcolab stop`.
 type SessionReport struct {
 	Action          string           `json:"action"`
+	Provider        string           `json:"provider,omitempty"`
 	Session         string           `json:"session,omitempty"`
 	Endpoint        string           `json:"endpoint,omitempty"`
 	GPUTier         string           `json:"gpu_tier,omitempty"`
 	URL             string           `json:"url,omitempty"`
+	HourlyRateUSD   float64          `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD float64          `json:"estimated_max_usd,omitempty"`
+	IOBackendMode   string           `json:"io_backend_mode,omitempty"`
+	RemoteArch      string           `json:"remote_arch,omitempty"`
+	TeardownNotice  string           `json:"teardown_notice,omitempty"`
 	Sessions        []SessionSummary `json:"sessions,omitempty"`
 	StoppedSessions []string         `json:"stopped_sessions,omitempty"`
 	FailedSessions  []string         `json:"failed_sessions,omitempty"`
 	OK              bool             `json:"ok"`
 	Reason          string           `json:"reason,omitempty"`
+}
+
+// CampaignStepSummary mirrors one step entry from `fibtitan campaign --json`
+// (`fibtitan-campaign-v1`) with unconditional string-encoded uint64 counters.
+type CampaignStepSummary struct {
+	N               uint64  `json:"n,string"`
+	Regime          string  `json:"regime"`
+	Compact         string  `json:"compact,omitempty"`
+	Bitlen          uint64  `json:"bitlen,string,omitempty"`
+	IOBackendMode   string  `json:"io_backend_mode,omitempty"`
+	Status          string  `json:"status"`
+	ElapsedMS       uint64  `json:"elapsed_ms,string"`
+	PeakRAMBytes    uint64  `json:"peak_ram_bytes,string"`
+	PeakDiskBytes   uint64  `json:"peak_disk_bytes,string"`
+	TotalReadBytes  uint64  `json:"total_read_bytes,string,omitempty"`
+	TotalWriteBytes uint64  `json:"total_write_bytes,string"`
+	EstimatedTBWGiB float64 `json:"estimated_tbw_gib,omitempty"`
+	SustainedIOGBs  float64 `json:"sustained_io_gbs"`
+	ResidualBytes   uint64  `json:"residual_bytes,string"`
+	CertSHA256      string  `json:"cert_sha256,omitempty"`
+	CertPath        string  `json:"cert_path,omitempty"`
+	Verified        bool    `json:"verified"`
+	Ed25519Verified bool    `json:"ed25519_verified,omitempty"`
+	Feasible        bool    `json:"feasible"`
+	Reason          string  `json:"reason,omitempty"`
+}
+
+// CampaignReport is the structured JSON output of `fibcolab campaign --json`.
+type CampaignReport struct {
+	SchemaVersion   string                `json:"schema_version,omitempty"`
+	Provider        string                `json:"provider"`
+	Profile         string                `json:"profile"`
+	DryRun          bool                  `json:"dry_run"`
+	Session         string                `json:"session,omitempty"`
+	Endpoint        string                `json:"endpoint,omitempty"`
+	Transport       string                `json:"transport,omitempty"`
+	HourlyRateUSD   float64               `json:"hourly_rate_usd,omitempty"`
+	EstimatedMaxUSD float64               `json:"estimated_max_usd,omitempty"`
+	EstimatedMaxCU  float64               `json:"estimated_max_cu,omitempty"`
+	IOBackendMode   string                `json:"io_backend_mode,omitempty"`
+	RemoteArch      string                `json:"remote_arch,omitempty"`
+	ProjectedTBWGiB float64               `json:"projected_tbw_gib,omitempty"`
+	MeasuredTBWGiB  float64               `json:"measured_tbw_gib,omitempty"`
+	OverallStatus   string                `json:"overall_status,omitempty"`
+	Steps           []CampaignStepSummary `json:"steps,omitempty"`
+	CampaignPayload json.RawMessage       `json:"campaign_payload,omitempty"`
+	CertPaths       []string              `json:"cert_paths,omitempty"`
+	ReportPath      string                `json:"report_path,omitempty"`
+	ElapsedMS       uint64                `json:"elapsed_ms,string"`
+	RemotePurged    bool                  `json:"remote_purged"`
+	SessionStopped  bool                  `json:"session_stopped"`
+	TeardownNotice  string                `json:"teardown_notice,omitempty"`
+	OK              bool                  `json:"ok"`
+	Reason          string                `json:"reason,omitempty"`
 }
 
 // CompareEngineSummaries performs a deterministic cryptographic comparison

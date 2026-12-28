@@ -37,6 +37,10 @@ type FakeClient struct {
 	SSHHandler    func(ctx context.Context, session string, argv []string) (*ExecResult, error)
 	ExecHandler   func(ctx context.Context, session string, spec AgentSpec) (*AgentResponse, error)
 	LocalRootDir  string
+	Provider      string
+	RemoteArch    string
+	WorkFSType    string
+	WorkFreeBytes uint64
 	Calls         []string
 	StoppedIDs    []string
 	UploadedFiles map[string][]byte
@@ -352,20 +356,44 @@ func (f *FakeClient) handleLocalAgentOp(spec AgentSpec) (*AgentResponse, error) 
 		return &AgentResponse{RC: 0}, nil
 	case "purge":
 		for _, d := range append(spec.ShredDirs, spec.Dirs...) {
+			if d == "/" || d == "/home" || strings.Contains(d, "..") {
+				return &AgentResponse{RC: 2, Error: "purge path rejected: " + d}, nil
+			}
 			_ = os.RemoveAll(f.MapRemotePath(d))
 		}
 		return &AgentResponse{RC: 0, Residual: 0}, nil
 	case "probe":
+		arch := f.RemoteArch
+		if arch == "" {
+			arch = "x86_64"
+		}
+		workDir := spec.WorkDir
+		if workDir == "" {
+			workDir = "/tmp"
+		}
+		workFS := f.WorkFSType
+		if workFS == "" {
+			workFS = "ext4"
+		}
+		workFree := f.WorkFreeBytes
+		if workFree == 0 {
+			workFree = uint64(200) << 30
+		}
 		raw, _ := json.Marshal(map[string]any{
+			"arch":               arch,
+			"work_dir":           workDir,
+			"work_fs_type":       workFS,
+			"work_free_bytes":    workFree,
 			"nvcc_version":       "release 13.0",
 			"gxx_version":        "g++ 13.3",
 			"make_present":       true,
 			"objdump_present":    true,
+			"readelf_present":    true,
 			"ldd_present":        true,
 			"nproc_count":        8,
 			"bash_present":       true,
-			"avx2":               true,
-			"bmi2":               true,
+			"avx2":               arch == "x86_64",
+			"bmi2":               arch == "x86_64",
 			"dev_shm_bytes":      uint64(16) << 30,
 			"tmp_fs_type":        "ext4",
 			"tmp_free_bytes":     uint64(200) << 30,

@@ -355,3 +355,120 @@ func TestHelpersAndOverflowSafety(t *testing.T) {
 		t.Error("empty VMInfo should return 0 RAM/disk")
 	}
 }
+
+func TestSSHProviderPlanningARM64AndIOBackend(t *testing.T) {
+	t.Parallel()
+
+	// N = 4390B: rejected on standard Colab, feasible on SSH NVMe Profile B.
+	if _, err := PlanOffline(OfflinePlanRequest{
+		N:           4_390_000_000_000,
+		ProfileName: "A100-80",
+		Mode:        "gpu",
+		Provider:    "colab",
+	}); !errors.Is(err, ErrExceedsColabLimit) {
+		t.Fatalf("N=4390B on colab err = %v, want ErrExceedsColabLimit", err)
+	}
+
+	pSSH, err := PlanOffline(OfflinePlanRequest{
+		N:           4_390_000_000_000,
+		ProfileName: "A100-80",
+		Mode:        "gpu",
+		Provider:    "ssh",
+	})
+	if err != nil || !pSSH.Feasible || pSSH.Regime != "R3" {
+		t.Fatalf("N=4390B on ssh A100-80 = (%+v, %v), want feasible R3", pSSH, err)
+	}
+
+	// Explicit WorkFreeBytes and RAMAvailBytes overrides are still strictly enforced under ssh.
+	if _, pErr := PlanOffline(OfflinePlanRequest{
+		N:             4_390_000_000_000,
+		ProfileName:   "A100-80",
+		Mode:          "gpu",
+		Provider:      "ssh",
+		WorkFreeBytes: 300 * giBBytes,
+		RAMAvailBytes: 256 * giBBytes,
+	}); !errors.Is(pErr, ErrInsufficientDisk) {
+		t.Errorf("N=4390B on ssh with 300 GiB disk err = %v, want ErrInsufficientDisk", pErr)
+	}
+
+	// aarch64 toolchain validation: succeeds without avx2/bmi2 when g++/make/readelf/nproc/bash are present.
+	armExtra := &ExtraVMProbe{
+		Arch:           "aarch64",
+		GXXVersion:     "13.3.0",
+		MakePresent:    true,
+		ReadelfPresent: true,
+		NprocCount:     16,
+		BashPresent:    true,
+		AVX2:           false,
+		BMI2:           false,
+		DevShmBytes:    16 * giBBytes,
+		TmpFSType:      "ext4",
+		TmpFreeBytes:   100 * giBBytes,
+		WorkDir:        "/var/tmp/fibcolab",
+		WorkFSType:     "ext4",
+		WorkFreeBytes:  1024 * giBBytes,
+	}
+	if !IsARM64Arch("aarch64") || !IsARM64Arch("ARM64") || IsARM64Arch("x86_64") {
+		t.Error("IsARM64Arch classification mismatch")
+	}
+	if vErr := ValidateVMForMode(&VMInfo{Extra: armExtra}, 1_000_000_000, "gpu", true, false, false); vErr != nil {
+		t.Fatalf("aarch64 native build validation failed: %v", vErr)
+	}
+	if got := resolveLiveTmpFree(&VMInfo{Extra: armExtra}); got != 1024*giBBytes {
+		t.Errorf("resolveLiveTmpFree(WorkFreeBytes) = %d, want 1024 GiB", got)
+	}
+
+	// aarch64 missing readelf/objdump must fail; x86_64 missing objdump must also fail.
+	armMissing := *armExtra
+	armMissing.ReadelfPresent = false
+	armMissing.ObjdumpPresent = false
+	if vErr := ValidateVMForMode(&VMInfo{Extra: &armMissing}, 1_000_000, "gpu", true, false, false); !errors.Is(vErr, ErrMissingToolchain) {
+		t.Errorf("aarch64 missing readelf err = %v, want ErrMissingToolchain", vErr)
+	}
+	x86Missing := *armExtra
+	x86Missing.Arch = "x86_64"
+	x86Missing.AVX2 = true
+	x86Missing.BMI2 = true
+	x86Missing.ObjdumpPresent = false
+	if vErr := ValidateVMForMode(&VMInfo{Extra: &x86Missing}, 1_000_000, "gpu", true, false, false); !errors.Is(vErr, ErrMissingToolchain) {
+		t.Errorf("x86_64 missing objdump err = %v, want ErrMissingToolchain", vErr)
+	}
+
+	// Forbidden work_dir filesystem or mount paths rejected fail-closed (SEC-P5-03).
+	for _, tc := range []struct {
+		workFS  string
+		workDir string
+	}{
+		{"vfat", "/var/tmp/fibcolab"},
+		{"msdos", "/var/tmp/fibcolab"},
+		{"fat32", "/var/tmp/fibcolab"},
+		{"fuse.drivefs", "/var/tmp/fibcolab"},
+		{"ext4", "/mnt/g/fibcolab"},
+		{"ext4", "/content/drive/MyDrive/fibcolab"},
+	} {
+		badWork := *armExtra
+		badWork.WorkFSType = tc.workFS
+		badWork.WorkDir = tc.workDir
+		if vErr := ValidateVMForMode(&VMInfo{Extra: &badWork}, 1_000_000, "gpu", false, false, false); !errors.Is(vErr, ErrUnsafeSpillFS) {
+			t.Errorf("workFS=%q workDir=%q err = %v, want ErrUnsafeSpillFS", tc.workFS, tc.workDir, vErr)
+		}
+	}
+
+	// IOBackendMode parsing and IOBackendWarning contract (EF-P5-02).
+	if got := IOBackendWarning(nil); got != "" {
+		t.Errorf("IOBackendWarning(nil) = %q, want empty", got)
+	}
+	for _, mode := range []string{"io_uring_direct", "pread_pool_direct", ""} {
+		vm := &VMInfo{Doctor: &DoctorReport{IOBackendMode: mode}}
+		if got := IOBackendWarning(vm); got != "" {
+			t.Errorf("IOBackendWarning(%q) = %q, want empty", mode, got)
+		}
+	}
+	docBuf, err := ParseDoctorJSON([]byte(`{"version":"0.2.0","os":"linux","arch":"arm64","io_backend_mode":"buffered_fadvise","ok":true}`))
+	if err != nil || docBuf.IOBackendMode != "buffered_fadvise" {
+		t.Fatalf("ParseDoctorJSON(io_backend_mode) = (%+v, %v)", docBuf, err)
+	}
+	if warn := IOBackendWarning(&VMInfo{Doctor: docBuf}); warn == "" || !strings.Contains(warn, "buffered_fadvise") {
+		t.Errorf("IOBackendWarning(buffered_fadvise) = %q, want non-empty warning", warn)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
 	"github.com/agbruneau/Fib/Colab/internal/orchestrator"
@@ -339,5 +340,152 @@ func TestCLIRunSubcommandsWithFakeOrchestrator(t *testing.T) {
 		N: 1000, Feasible: false, Warnings: []string{"cold boot"}, Reason: "too big",
 	}, false); pErr != nil || !strings.Contains(out.String(), "warn:") || !strings.Contains(out.String(), "reason:") {
 		t.Errorf("emitPlan warnings/reason = (%v, %q)", pErr, out.String())
+	}
+}
+
+func TestParseArgsSSHAndCampaign(t *testing.T) {
+	t.Parallel()
+
+	// Default provider remains colab; 51m rejected on colab.
+	defRun, err := ParseArgs([]string{"run", "1M", "--gpu", "L4", "--yes-spend-cu"})
+	if err != nil || defRun.Provider != orchestrator.ProviderColab || defRun.MaxUSD != 5.0 || defRun.SSHPort != 22 {
+		t.Fatalf("default provider ParseArgs = (%+v, %v)", defRun, err)
+	}
+	if _, pErr := ParseArgs([]string{"run", "1M", "--provider", "colab", "--gpu", "L4", "--timeout", "51m"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("colab --timeout 51m err = %v, want ErrUsage", pErr)
+	}
+	if _, pErr := ParseArgs([]string{"campaign", "--profile", "B", "--dry-run"}); !errors.Is(pErr, ErrUsage) {
+		t.Errorf("campaign without --provider ssh err = %v, want ErrUsage", pErr)
+	}
+
+	// SSH allows --timeout 12h regardless of flag order and --campaign-timeout 24h.
+	sshRun, err := ParseArgs([]string{
+		"run", "4390B",
+		"--timeout", "12h",
+		"--provider", "ssh",
+		"--ssh-host", "gpu-nvme-01.example.com",
+		"--ssh-port", "2222",
+		"--ssh-user", "ubuntu",
+		"--ssh-key", "/home/user/.ssh/id_ed25519",
+		"--ssh-known-hosts", "/home/user/.ssh/known_hosts",
+		"--remote-work-dir", "/mnt/nvme/fibcolab",
+		"--hourly-rate-usd", "2.75",
+		"--max-usd", "100.0",
+		"--yes-spend-usd",
+		"--checkpoint-policy", "auto",
+		"--resume",
+	})
+	if err != nil {
+		t.Fatalf("valid SSH run ParseArgs failed: %v", err)
+	}
+	if sshRun.Provider != orchestrator.ProviderSSH || sshRun.Timeout != 12*time.Hour || sshRun.SSHPort != 2222 || !sshRun.Resume || sshRun.CheckpointPolicy != "auto" || sshRun.MaxUSD != 100.0 {
+		t.Fatalf("unexpected SSH run cmd: %+v", sshRun)
+	}
+
+	campCmd, err := ParseArgs([]string{
+		"campaign",
+		"--provider", "ssh",
+		"--profile", "b",
+		"--steps", "3210B,4T,4390B",
+		"--timeout", "8h",
+		"--campaign-timeout", "24h",
+		"--max-tbw-gib", "2500",
+		"--min-nvme-gbs", "3.0",
+		"--leaf-limbs", "64",
+		"--out-dir", "./camp_out",
+		"--dry-run",
+		"--hourly-rate-usd", "1.80",
+	})
+	if err != nil {
+		t.Fatalf("valid campaign --dry-run ParseArgs failed: %v", err)
+	}
+	if campCmd.Subcommand != "campaign" || campCmd.Profile != "B" || !campCmd.DryRun || campCmd.CampaignTimeout != 24*time.Hour || campCmd.MaxTBWGiB != 2500 || campCmd.LeafLimbs != 64 {
+		t.Fatalf("unexpected campaign cmd: %+v", campCmd)
+	}
+
+	// PROTO-04 negative witnesses for SSH / USD / campaign CLI parsing (all ExitUsage).
+	badSSHCases := [][]string{
+		{"run", "1M", "--provider", "bogus"},
+		{"auth-check", "--provider", "ssh"},
+		{"run", "1M", "--provider", "ssh"}, // missing --ssh-host/user/key
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "-oProxyCommand=id", "--ssh-user", "ubuntu", "--ssh-key", "/id"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1%eth0", "--ssh-user", "ubuntu", "--ssh-key", "/id"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "Root", "--ssh-key", "/id"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-port", "70000", "--ssh-user", "ubuntu", "--ssh-key", "/id"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "relative/id"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--ssh-known-hosts", "-bad"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--remote-work-dir", "/mnt/g"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--remote-work-dir", "/tmp"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--remote-work-dir", "/var/tmp/../etc"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--timeout", "12h1s"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--ttl", "12h1s"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--max-usd", "100.01"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--max-usd", "0"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--hourly-rate-usd", "0"},
+		{"run", "1M", "--provider", "ssh", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id", "--checkpoint-policy", "invalid"},
+		{"run", "1M", "--provider", "ssh", "--mode", "cross-verify", "--ssh-host", "10.0.0.1", "--ssh-user", "ubuntu", "--ssh-key", "/id"},
+		{"campaign", "--provider", "ssh", "--dry-run", "extra"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--profile", "C"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--steps", ""},
+		{"campaign", "--provider", "ssh", "--dry-run", "--steps", "bad"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--campaign-timeout", "24h1s"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--max-tbw-gib", "0"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--min-nvme-gbs", "0"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--leaf-limbs", "0"},
+		{"campaign", "--provider", "ssh", "--dry-run", "--out-dir", "   "},
+		{"campaign", "--provider", "ssh", "--profile", "B"}, // live without --ssh-host
+	}
+	for _, args := range badSSHCases {
+		if _, err := ParseArgs(args); !errors.Is(err, ErrUsage) {
+			t.Errorf("ParseArgs(%v) err = %v, want ErrUsage", args, err)
+		}
+	}
+}
+
+func TestCLIRunSSHAndCampaignFormatting(t *testing.T) {
+	t.Parallel()
+
+	// Offline `Run()` for `campaign --provider ssh --profile B --dry-run --json` (0 USD).
+	var out, errBuf bytes.Buffer
+	rc := Run(t.Context(), []string{
+		"campaign", "--provider", "ssh", "--profile", "B", "--dry-run",
+		"--hourly-rate-usd", "2.0", "--timeout", "4h", "--json",
+	}, &out, &errBuf)
+	if rc != ExitOK {
+		t.Fatalf("Run(campaign --dry-run --json) rc=%d err=%s", rc, errBuf.String())
+	}
+	var campRep report.CampaignReport
+	if err := json.Unmarshal(out.Bytes(), &campRep); err != nil || !campRep.OK || !campRep.DryRun || len(campRep.Steps) != 3 {
+		t.Fatalf("campaign JSON decode failed: %v %+v", err, campRep)
+	}
+
+	// Text output of offline campaign --dry-run + SSH plan + notices.
+	out.Reset()
+	if rc := Run(t.Context(), []string{"campaign", "--provider", "ssh", "--profile", "A", "--dry-run"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "campaign provider=ssh") || !strings.Contains(out.String(), "notice:") {
+		t.Fatalf("Run(campaign --dry-run text) rc=%d out=%q", rc, out.String())
+	}
+	out.Reset()
+	if rc := Run(t.Context(), []string{"plan", "4390B", "--provider", "ssh", "--gpu-profile", "A100-80", "--hourly-rate-usd", "2.5"}, &out, &errBuf); rc != ExitOK || !strings.Contains(out.String(), "provider=ssh") || !strings.Contains(out.String(), "est_max_usd=") {
+		t.Fatalf("Run(plan 4390B --provider ssh) rc=%d out=%q err=%s", rc, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	if err := emitProbe(&out, &report.ProbeReport{Session: "ssh-1", OK: true, RemoteArch: "aarch64", IOBackendMode: "io_uring_direct", TeardownNotice: report.DefaultSSHTeardownNotice}, false); err != nil || !strings.Contains(out.String(), "notice:") {
+		t.Errorf("emitProbe SSH notice = (%v, %q)", err, out.String())
+	}
+	out.Reset()
+	if err := emitRun(&out, &report.RunReport{Command: "run", N: 100, TeardownNotice: report.DefaultSSHTeardownNotice}, false); err != nil || !strings.Contains(out.String(), "notice:") {
+		t.Errorf("emitRun SSH notice = (%v, %q)", err, out.String())
+	}
+	out.Reset()
+	if err := emitCampaign(&out, &report.CampaignReport{Provider: "ssh", Profile: "B", OverallStatus: "FAIL", Reason: "aborted", TeardownNotice: report.DefaultSSHTeardownNotice}, false); err != nil || !strings.Contains(out.String(), "reason:") || !strings.Contains(out.String(), "notice:") {
+		t.Errorf("emitCampaign fail = (%v, %q)", err, out.String())
+	}
+	out.Reset()
+	printHelp(&out)
+	if !strings.Contains(out.String(), "fibcolab campaign") || !strings.Contains(out.String(), "--yes-spend-usd") {
+		t.Errorf("help text missing campaign or --yes-spend-usd: %s", out.String())
 	}
 }

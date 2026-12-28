@@ -11,27 +11,32 @@ import (
 
 	"github.com/agbruneau/Fib/Colab/internal/budget"
 	"github.com/agbruneau/Fib/Colab/internal/colabcli"
+	"github.com/agbruneau/Fib/Colab/internal/report"
 )
 
 const teardownTimeout = 30 * time.Second
 
-// SessionLease guarantees remote /tmp + /dev/shm purge, optional notebook
-// export, and unconditional `colab stop` with a fresh 30s background context
-// even after run timeout or SIGINT/SIGTERM (SEC-COL-02).
+// SessionLease guarantees remote scratch + /dev/shm purge, optional notebook
+// export, and unconditional session teardown with a fresh 30s background context
+// even after run timeout or SIGINT/SIGTERM (SEC-COL-02, SEC-P5-03).
 type SessionLease struct {
-	Client             colabcli.Client
-	LeaseStore         *colabcli.LeaseStore
-	AuthMode           string
-	SessionName        string
-	Endpoint           string
-	GPUTier            string
-	ConfigPath         string
-	KeepSession        bool
-	ReusedExisting     bool
-	ExportNotebookPath string
-	RemoteTmpDir       string
-	RemoteShmDir       string
-	Stderr             io.Writer
+	Client              colabcli.Client
+	LeaseStore          *colabcli.LeaseStore
+	Provider            string
+	SSHHost             string
+	RemoteWorkDir       string
+	AuthMode            string
+	SessionName         string
+	Endpoint            string
+	GPUTier             string
+	ConfigPath          string
+	KeepSession         bool
+	ReusedExisting      bool
+	PreserveCheckpoints bool
+	ExportNotebookPath  string
+	RemoteTmpDir        string
+	RemoteShmDir        string
+	Stderr              io.Writer
 
 	Purged  bool
 	Stopped bool
@@ -39,6 +44,8 @@ type SessionLease struct {
 
 // AcquireLeaseOptions configures session creation or attachment.
 type AcquireLeaseOptions struct {
+	Provider      string
+	RemoteWorkDir string
 	SessionName   string
 	GPUTier       string
 	HighMem       bool
@@ -74,10 +81,24 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 	if runID == "" {
 		runID = GenerateRunID()
 	}
+	runDirName := "fibcolab-" + runID
+
+	sshMode := o.isSSH(opts.Provider)
+	provider := ProviderColab
+	remoteTmpDir := "/tmp/" + runDirName
+	remoteWorkDir := ""
+	if sshMode {
+		provider = ProviderSSH
+		remoteWorkDir = o.remoteWorkDir(opts.RemoteWorkDir)
+		remoteTmpDir = remoteWorkDir + "/" + runDirName
+	}
 
 	lease := &SessionLease{
 		Client:             o.Client,
 		LeaseStore:         o.LeaseStore,
+		Provider:           provider,
+		SSHHost:            o.SSHHost,
+		RemoteWorkDir:      remoteWorkDir,
 		AuthMode:           o.AuthMode,
 		SessionName:        sessName,
 		GPUTier:            opts.GPUTier,
@@ -85,12 +106,14 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 		KeepSession:        opts.KeepSession,
 		ReusedExisting:     opts.ReuseExisting,
 		ExportNotebookPath: opts.ExportPath,
-		RemoteTmpDir:       "/tmp/fibcolab-" + runID,
-		RemoteShmDir:       "/dev/shm/fibcolab-" + runID,
+		RemoteTmpDir:       remoteTmpDir,
+		RemoteShmDir:       "/dev/shm/" + runDirName,
 		Stderr:             o.Stderr,
 	}
 
-	o.warnOrphanSessions(ctx, sessName)
+	if !sshMode {
+		o.warnOrphanSessions(ctx, sessName)
+	}
 
 	if opts.ReuseExisting {
 		if info, err := o.Client.Status(ctx, sessName); err == nil && info != nil {
@@ -99,7 +122,7 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 		}
 	}
 
-	created, resolvedTier, err := o.allocateWithFallback(ctx, sessName, opts)
+	created, resolvedTier, err := o.allocateWithFallback(ctx, sessName, opts, sshMode)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +132,23 @@ func (o *Orchestrator) acquireLease(ctx context.Context, opts AcquireLeaseOption
 	return lease, nil
 }
 
-func (o *Orchestrator) allocateWithFallback(ctx context.Context, sessName string, opts AcquireLeaseOptions) (*colabcli.SessionInfo, string, error) {
+func (o *Orchestrator) allocateWithFallback(ctx context.Context, sessName string, opts AcquireLeaseOptions, sshMode bool) (*colabcli.SessionInfo, string, error) {
+	if sshMode {
+		tier := opts.GPUTier
+		if tier == "" {
+			tier = "none"
+		}
+		info, err := o.Client.NewSession(ctx, colabcli.NewSessionOptions{
+			SessionName: sessName,
+			GPUTier:     tier,
+			HighMem:     opts.HighMem,
+		})
+		if err != nil {
+			return nil, "", WithExitCode(ExitCodeOf(err), fmt.Errorf("connect SSH session %q: %w", sessName, err))
+		}
+		return info, tier, nil
+	}
+
 	tiersToTry := []string{opts.GPUTier}
 	if opts.FallbackTier {
 		if cheaper, err := budget.FallbackTiers(opts.GPUTier); err == nil {
@@ -145,12 +184,15 @@ func (o *Orchestrator) recordLease(lease *SessionLease, ttl time.Duration) {
 		exp = time.Now().UTC().Add(ttl)
 	}
 	_ = o.LeaseStore.Upsert(colabcli.LeaseRecord{
-		SessionName: lease.SessionName,
-		Endpoint:    lease.Endpoint,
-		GPUTier:     lease.GPUTier,
-		ConfigPath:  lease.ConfigPath,
-		CreatedAt:   time.Now().UTC(),
-		ExpiresAt:   exp,
+		SessionName:   lease.SessionName,
+		Endpoint:      lease.Endpoint,
+		GPUTier:       lease.GPUTier,
+		Provider:      lease.Provider,
+		SSHHost:       lease.SSHHost,
+		RemoteWorkDir: lease.RemoteWorkDir,
+		ConfigPath:    lease.ConfigPath,
+		CreatedAt:     time.Now().UTC(),
+		ExpiresAt:     exp,
 	})
 }
 
@@ -179,10 +221,16 @@ func (l *SessionLease) purgeOnRelease(ctx context.Context) {
 	if l.Purged || (l.RemoteTmpDir == "" && l.RemoteShmDir == "") {
 		return
 	}
+	dirs := []string{l.RemoteTmpDir}
+	if l.PreserveCheckpoints && l.RemoteTmpDir != "" {
+		// Preserve <work_dir>/<run_id>/ckpt for --resume while purging spill and shredding /dev/shm.
+		dirs = []string{l.RemoteTmpDir + "/spill"}
+	}
 	resp, err := l.Client.RunExec(ctx, l.SessionName, colabcli.AgentSpec{
 		Op:        "purge",
+		WorkDir:   l.RemoteWorkDir,
 		ShredDirs: []string{l.RemoteShmDir},
-		Dirs:      []string{l.RemoteTmpDir},
+		Dirs:      dirs,
 	})
 	if err == nil && resp != nil && resp.RC == 0 && resp.Residual == 0 {
 		l.Purged = true
@@ -201,13 +249,20 @@ func (l *SessionLease) stopOnRelease(ctx context.Context) {
 			targetHint = l.Endpoint
 		}
 		if l.Stderr != nil {
-			_, _ = fmt.Fprintf(l.Stderr,
-				"CRITICAL: failed to stop Colab session after retries (%v). Run manually: colab --auth=%s stop -s %s\n",
-				err, l.AuthMode, targetHint)
+			if l.Provider == ProviderSSH {
+				_, _ = fmt.Fprintf(l.Stderr, "warn: SSH session cleanup error (%v)\n%s\n", err, report.DefaultSSHTeardownNotice)
+			} else {
+				_, _ = fmt.Fprintf(l.Stderr,
+					"CRITICAL: failed to stop Colab session after retries (%v). Run manually: colab --auth=%s stop -s %s\n",
+					err, l.AuthMode, targetHint)
+			}
 		}
 		return
 	}
 	l.Stopped = true
+	if l.Provider == ProviderSSH && l.Stderr != nil {
+		_, _ = fmt.Fprintf(l.Stderr, "info: %s\n", report.DefaultSSHTeardownNotice)
+	}
 	if l.LeaseStore != nil {
 		_ = l.LeaseStore.Remove(l.SessionName)
 		if l.Endpoint != "" {
